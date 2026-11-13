@@ -196,6 +196,7 @@ deRfun loadFile(Ed* ed, long addr, long count): long {
   long fileOff = 0L;
   while (eof == 0L) {
     if (readFdLine(ed.home, fd, &buf, &len, &eof, &fileOff) != 1L) {
+      obr::proc::free(ed.home, buf, lineMax() * 8L);
       if (fd != 0L) {
         obr::proc::close(ed.home, fd);
       }
@@ -207,18 +208,24 @@ deRfun loadFile(Ed* ed, long addr, long count): long {
     long block = obr::proc::alloc(ed.home, len * 8L);
     copySpan(buf, block, len);
     if (pushLine(ed, len, block) != 1L) {
+      obr::proc::free(ed.home, block, len * 8L);
+      obr::proc::free(ed.home, buf, lineMax() * 8L);
       if (fd != 0L) {
         obr::proc::close(ed.home, fd);
       }
       return 0L;
     }
   }
+  obr::proc::free(ed.home, buf, lineMax() * 8L);
   if (fd != 0L) {
     obr::proc::close(ed.home, fd);
   }
   ed.dirty = 0L;
   ed.wrote = 1L;
   ed.fnameLen = count;
+  if (ed.fname != 0L) {
+    obr::proc::free(ed.home, ed.fname, ed.fnameLen * 8L);
+  }
   ed.fname = obr::proc::alloc(ed.home, count * 8L);
   copySpan(addr, ed.fname, count);
   if (ed.count < 1L) {
@@ -602,6 +609,7 @@ deRfun readBody(Ed* ed, long after): long {
   long fileOff = 0L;
   while (eof == 0L) {
     if (readFdLine(ed.home, 0L, &buf, &len, &eof, &fileOff) != 1L) {
+      obr::proc::free(ed.home, buf, lineMax() * 8L);
       return 0L;
     }
     if (len == 1L && u8(buf) == 46L) {
@@ -610,11 +618,14 @@ deRfun readBody(Ed* ed, long after): long {
     long block = obr::proc::alloc(ed.home, len * 8L);
     copySpan(buf, block, len);
     if (insertAt(ed, pos, len, block) != 1L) {
+      obr::proc::free(ed.home, block, len * 8L);
+      obr::proc::free(ed.home, buf, lineMax() * 8L);
       return 0L;
     }
     pos = pos + 1L;
     ed.cur = pos - 1L;
   }
+  obr::proc::free(ed.home, buf, lineMax() * 8L);
   return 1L;
 }
 
