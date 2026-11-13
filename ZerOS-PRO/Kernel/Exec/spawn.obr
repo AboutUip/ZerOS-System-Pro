@@ -190,6 +190,7 @@ deRfun execSpawn(long caller, long home): long {
       if (sharing == 1L) {
         long back = taskAt(old).held - 1L;
         if (back >= 0L) {
+          taskBind(core, old);
           obr::os::restore(core, back);
           Task* returned = taskAt(old);
           taskAccount(old, TaskState::Running);
@@ -223,6 +224,7 @@ deRfun execSpawn(long caller, long home): long {
     if (sharing == 1L) {
       long back = taskAt(old).held - 1L;
       if (back >= 0L) {
+        taskBind(core, old);
         obr::os::restore(core, back);
         Task* returned = taskAt(old);
         taskAccount(old, TaskState::Running);

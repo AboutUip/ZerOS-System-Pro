@@ -215,8 +215,8 @@ deRfun dispatch(long caller, long service): void {
     while (taskFind(core) >= 0L) {
       taskDrop(core);
     }
-    obr::os::install(core, imageAt(), size);
     obr::os::bound(core, kArena(core), kSlot());
+    obr::os::install(core, imageAt(), size);
     /* 新装入的程序是普通用户，不继承调用者的根凭证。 */
     long pid = spawnOn(core, 1L, 1L, 0L, TaskState::Ready);
     if (pid == 0L) {

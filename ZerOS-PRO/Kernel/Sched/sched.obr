@@ -39,12 +39,19 @@ deRfun passReply(long core, long index): void {
    没有就绪任务就卸下核心，让窗口装入器还能用这颗核。 */
 deRfun schedBlock(long core, long index): void {
   long next = taskReady(core, index);
-  long slot = slotHold(index);
   long to = -1L;
   if (next >= 0L) {
     to = taskAt(next).held - 1L;
   }
-  if (slot < 0L || (next >= 0L && to < 0L)) {
+  /* 换不过去就不要先 slotHold：那会把 held 记上、槽却没抄，
+     醒来时恢复一份全零上下文（sp=0，div 0）。 */
+  if (next >= 0L && to < 0L) {
+    taskAccount(index, TaskState::Sleeping);
+    taskAt(index).state = TaskState::Sleeping;
+    return;
+  }
+  long slot = slotHold(index);
+  if (slot < 0L) {
     /* 没有槽：保持旧行为，核停在 svc 上等回复。 */
     taskAccount(index, TaskState::Sleeping);
     taskAt(index).state = TaskState::Sleeping;
@@ -185,7 +192,10 @@ deRfun schedSweep(): void {
       core = core + 1L;
       continue;
     }
-    long index = taskFind(core);
+    long index = taskCurrent(core);
+    if (index < 0L) {
+      index = taskFind(core);
+    }
     if (index >= 0L) {
       /* 诊断：核心停在 fault（why==3）时，把该核任务 pid 记进监督核窗口。
          不改调度行为，只让宿主能定位是哪一份任务撞了 kSp。 */
@@ -232,6 +242,10 @@ deRfun schedSweep(): void {
         if (next >= 0L) {
           long from = slotHold(index);
           long to = taskAt(next).held - 1L;
+          /* 换不过去就退回刚领的槽，不能留下“held 有值、槽是空的”。 */
+          if (to < 0L) {
+            taskAt(index).held = 0L;
+          }
           if (from >= 0L && to >= 0L) {
             obr::os::capture(core, from);
             taskAccount(index, TaskState::Ready);
@@ -287,7 +301,10 @@ deRfun schedTick(): void {
       core = core + 1L;
       continue;
     }
-    long index = taskFind(core);
+    long index = taskCurrent(core);
+    if (index < 0L) {
+      index = taskFind(core);
+    }
     if (index >= 0L) {
       long running = query(1L, 5L, core);
       long why = query(1L, 11L, core);
@@ -301,6 +318,10 @@ deRfun schedTick(): void {
           if (next >= 0L) {
             long from = slotHold(index);
             long to = taskAt(next).held - 1L;
+            /* 换不过去就退回刚领的槽，不能留下“held 有值、槽是空的”。 */
+            if (to < 0L) {
+              taskAt(index).held = 0L;
+            }
             if (from >= 0L && to >= 0L) {
               obr::os::capture(core, from);
               taskAccount(index, TaskState::Ready);

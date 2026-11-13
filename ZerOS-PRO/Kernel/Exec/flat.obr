@@ -40,10 +40,9 @@ deRfun flatCoreIdle(long core): long {
     }
     return 0L;
   }
-  long why = query(1L, 11L, core);
-  if (why == 0L) {
-    return 1L;
-  }
+  /* 核没在跑。只有“上下文已经在槽里”的任务才能直接盖掉；
+     刚 taskSpawnWindow 出来、还没被调度过的 Running/Ready 任务不能当空核，
+     否则下一批 spawn 会覆盖同一颗核，窗口和任务表会串线。 */
   long index = taskFind(core);
   if (index >= 0L) {
     Task* task = taskAt(index);
@@ -53,8 +52,9 @@ deRfun flatCoreIdle(long core): long {
     if (task.state == TaskState::Zombie || task.state == TaskState::Empty) {
       return 1L;
     }
+    return 0L;
   }
-  return 0L;
+  return 1L;
 }
 
 deRfun flatStore(long home, long pid, long core, long origin): void {
@@ -172,7 +172,10 @@ deRfun flatLoaded(long caller, long home, long size, long pinArg): long {
     return 11L;
   }
   core = pick;
-  long old = taskFind(core);
+  long old = taskCurrent(core);
+  if (old < 0L) {
+    old = taskFind(core);
+  }
   long oldSlot = slotHold(old);
   if (oldSlot < 0L) {
     windowFree(origin);

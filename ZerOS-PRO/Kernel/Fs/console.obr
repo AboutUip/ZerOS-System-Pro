@@ -189,8 +189,7 @@ deRfun conShift(): void {
 
 deRfun conScroll(): void {
   long rows = conRows();
-  long bulk = conBulk(0L, 0L);
-  if (bulk == 0L && rows > 1L) {
+  if (rows > 1L) {
     conCommitRow(rows - 1L);
     conShift();
   }
@@ -207,11 +206,9 @@ deRfun conScroll(): void {
   if (rows > 0L) {
     conSetRow(rows - 1L, 0L);
     conCursor(rows - 1L, 0L);
-    if (bulk == 1L) {
-      conMarkAll();
-    } else {
-      conMark(rows - 1L);
-    }
+    /* 像素已经整体上移一行，只画新露出的最后一行。
+       不能再 conMarkAll：bulk feed 里每滚一行都重画整屏，长列表会退化到十几秒。 */
+    conMark(rows - 1L);
   }
 }
 

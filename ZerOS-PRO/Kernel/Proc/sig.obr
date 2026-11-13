@@ -247,7 +247,10 @@ deRfun reapSweep(long index): long {
   }
   /* 同核共享换上来的活上下文还占着核（多半是等 spawn 回复的父任务）：
      先收进它自己的槽，procRelease 交回时再从槽放回；不收就会被清扫上下文盖掉。 */
-  long live = taskFind(core);
+  long live = taskCurrent(core);
+  if (live < 0L) {
+    live = taskFind(core);
+  }
   /* 核上还是退出者自己的上下文（halt 或停在 svc 28）时，不能抓“活任务”：
      那会把退出者的上下文写进 Ready 子任务的槽。用运行槽判断，不靠 why。 */
   long selfStop = 0L;
@@ -278,6 +281,7 @@ deRfun reapSweep(long index): long {
     /* 4294967296 = pack()（调用值的进制，高 32 位是核心号）。 */
     dispatch(pending / 4294967296L, pending % 4294967296L);
   }
+  taskBind(core, index);
   obr::os::restore(core, slot + slotLimit());
   taskAccount(index, TaskState::Ready);
   task.state = TaskState::Ready;
@@ -422,6 +426,7 @@ deRfun procRelease(long index): long {
       owner.code = 0L;
       long back = owner.held - 1L;
       if (parentCore == resident && back >= 0L) {
+        taskBind(parentCore, parentIndex);
         obr::os::restore(parentCore, back);
       }
       taskAccount(parentIndex, TaskState::Running);

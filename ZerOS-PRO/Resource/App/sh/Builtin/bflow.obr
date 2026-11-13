@@ -180,5 +180,6 @@ deRfun bfDot(long home, long bs, long state, long work, long out, long env, long
     code = bsReturnTake(bs);
   }
   bsSourceOut(bs);
+  obr::proc::free(home, buf, fill * 8L);
   return code;
 }

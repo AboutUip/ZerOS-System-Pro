@@ -135,7 +135,8 @@ deRfun sync(long home): long {
   if (hold(home, 0L, 0L, &buf, &used, &place, &epoch) == 0L) {
     return 1L;
   }
-  if (used == 0L) {
+  /* 很小的行不按帧切开：一次字段就写一次会把一行拆成十几次写。 */
+  if (used < 512L) {
     return 0L;
   }
   long now = obr::proc::frame(home);

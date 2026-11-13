@@ -1,6 +1,6 @@
 /* 堆。每块前面两个字：载荷位数，以及空闲链表的下一块。使用中的链字是 -1。只有入口分配。
    一颗是 2MB，位地址上是 16777216。放得下一整块的数据留在同一颗里，这样一条 Tick 通道一次就能读完。
-   下一份能放到后面的颗上，就不要和上一份挤在同一颗。一颗放不下的大块才跨颗。
+   下一份不跨颗；当前颗还有位置就接着放，放不下才换到下一颗。
    49280 那个字记下上一份小块落在哪一颗。0 表示还没有。49344 那个字是消息上限，不要占用。 */
 #LINK /start.obr
 import proc;
@@ -47,6 +47,29 @@ deRfun insertFree(Task* task, long block): void {
     memory::store64(block, prev + 64L);
   }
   coalesce(task);
+}
+
+/* 最上面的空闲块正好顶到 brk 时，把 brk 收回去。
+   这样 alloc/free 循环（glob 临时块、file 的读缓冲）下次 bump 直接复用同一段，
+   不会每轮都把 shell 的堆往上推。 */
+deRfun trimTop(Task* task): void {
+  long prev = 0L;
+  long cursor = task.mm.freeHead;
+  while (cursor != 0L) {
+    long next = memory::load64(cursor + 64L);
+    long span = memory::load64(cursor);
+    if (next == 0L && cursor + 128L + span == task.mm.brk) {
+      if (prev == 0L) {
+        task.mm.freeHead = 0L;
+      } else {
+        memory::store64(0L, prev + 64L);
+      }
+      task.mm.brk = cursor;
+      return;
+    }
+    prev = cursor;
+    cursor = next;
+  }
 }
 
 deRfun grainBits(): long {
@@ -185,26 +208,15 @@ deRfun takeSmall(Task* task, long need): long {
   return 0L;
 }
 
-/* 堆还够伸到下一颗时，把这一份放到还没放过的颗上。伸不到就回复 0，让调用方改去填已有的空位。 */
+/* 从堆顶接着放，只保证这一份不跨颗。当前颗放得下就留在当前颗，
+   放不下才换到下一颗，把中间的空隙挂回空闲链。 */
 deRfun bumpSpread(long core, Task* task, long need): long {
   long base = task.mm.brk;
   long at = base;
   if (sameGrain(at, need) == 0L) {
     at = (grainOf(base) + 1L) * grainBits();
   }
-  long seen = lastGrain();
-  if (seen >= 0L && grainOf(at) == seen) {
-    long next = (seen + 1L) * grainBits();
-    if (next > base) {
-      at = next;
-    } else {
-      at = (grainOf(base) + 1L) * grainBits();
-    }
-  }
   if (at < base || sameGrain(at, need) == 0L) {
-    return 0L;
-  }
-  if (seen >= 0L && grainOf(at) == seen) {
     return 0L;
   }
   long limit = task.mm.origin + task.mm.length;
@@ -240,13 +252,16 @@ deRfun bumpSpread(long core, Task* task, long need): long {
 }
 
 deRfun mmAlloc(long core, long size): long {
-  long index = taskFind(core);
+  long index = taskCurrent(core);
+  if (index < 0L) {
+    index = taskFind(core);
+  }
   if (index < 0L || size < 1L) {
     return 0L;
   }
   Task* task = taskAt(index);
   long need = alignNeed(size);
-  /* 放得进一颗的，先占一颗还没放过的。池子伸不到新颗时，再填已有的空位。 */
+  /* 放得进一颗的，先从堆顶接着放；堆顶放不下，再填已有的空位。 */
   if (smallBlock(need) == 1L) {
     long spread = bumpSpread(core, task, need);
     if (spread != 0L) {
@@ -310,7 +325,10 @@ deRfun mmAlloc(long core, long size): long {
 }
 
 deRfun mmFree(long core, long origin, long size): long {
-  long index = taskFind(core);
+  long index = taskCurrent(core);
+  if (index < 0L) {
+    index = taskFind(core);
+  }
   if (index < 0L || size < 1L) {
     return 0L;
   }
@@ -332,5 +350,6 @@ deRfun mmFree(long core, long origin, long size): long {
     return 0L;
   }
   insertFree(task, block);
+  trimTop(task);
   return 1L;
 }

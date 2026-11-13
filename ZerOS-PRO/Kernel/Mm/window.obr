@@ -44,8 +44,10 @@ deRfun windowTake(): long {
   long index = 0L;
   while (index < 230L) {
     /* 每核 0 号窗口保留给旧布局任务（/kernel/idle、/kernel/init 等）。
-       它们的栈/帧在 kArena(core) 起始的旧布局区，会和窗口 0 重叠。 */
-    if (index % 46L == 0L) {
+       它们的栈/帧在 kArena(core) 起始的旧布局区，会和窗口 0 重叠。
+       1 号窗口保留给旧布局参数区：argAt(home) = home + 4194304 正好是
+       下一格窗口的起点，派生子任务时会把参数写进那里。 */
+    if (index % 46L < 2L) {
       index = index + 1L;
       continue;
     }
