@@ -23,7 +23,7 @@ deRfun main(): int {
   long home = obr::proc::home();
   long dir = obr::proc::alloc(home, 4096L);
   long head = obr::proc::alloc(home, 8192L);
-  long body = obr::proc::alloc(home, 131072L);
+  long body = obr::proc::alloc(home, 65536L * 8L);
   if (dir == 0L || head == 0L || body == 0L) {
     writeErr(home, "lp: out of memory\n");
     return finish(home, 1L);

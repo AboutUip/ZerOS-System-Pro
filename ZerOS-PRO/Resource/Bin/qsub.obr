@@ -170,8 +170,9 @@ deRfun main(): int {
   nqsSet(st, "owner", vAt, 0L);
   long oLen = putText(vAt, 0L, "root");
   nqsSet(st, "owner", vAt, oLen);
-  /* 脚本正文。 */
-  long bodyAt = 200000L;
+  /* 脚本正文。文件头也占同一块 64KiB 缓冲，正文从 20000 字节起，最多到缓冲尾。 */
+  long bodyAt = 20000L;
+  long bodyMax = 65536L - bodyAt;
   long bodyLen = 0L;
   if (scriptLen > 0L) {
     plant(home, scriptAt, scriptLen);
@@ -180,7 +181,7 @@ deRfun main(): int {
       return finish(home, 1L);
     }
     long fd = obr::proc::slot(home, 192L);
-    while (bodyLen < 65536L) {
+    while (bodyLen < bodyMax) {
       if (obr::proc::read(home, fd, bodyLen, 4096L) != 0L) {
         break;
       }
@@ -199,7 +200,7 @@ deRfun main(): int {
     }
     obr::proc::close(home, fd);
   } else {
-    while (bodyLen < 65536L) {
+    while (bodyLen < bodyMax) {
       if (obr::proc::read(home, 0L, bodyLen, 4096L) != 0L) {
         break;
       }

@@ -852,7 +852,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
       return 0L;
     }
     long cnt = a2 - a1 + 1L;
-    long blocks = obr::proc::alloc(ed.home, cnt * lineMax());
+    long blocks = obr::proc::alloc(ed.home, cnt * lineMax() * 8L);
     long blens = obr::proc::alloc(ed.home, cnt * 64L);
     long index = 0L;
     while (index < cnt) {

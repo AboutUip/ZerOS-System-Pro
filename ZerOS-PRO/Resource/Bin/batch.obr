@@ -77,7 +77,7 @@ deRfun main(): int {
         plant(home, path, dirLen + 1L + nlen);
         if (obr::proc::open(home, 0L) == 0L) {
           long fd = obr::proc::slot(home, 192L);
-          long text = obr::proc::alloc(home, 65536L);
+          long text = obr::proc::alloc(home, 65536L * 8L);
           long total = 0L;
           while (total < 65536L) {
             if (obr::proc::read(home, fd, total, 4096L) != 0L) {

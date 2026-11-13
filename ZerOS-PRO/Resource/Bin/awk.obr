@@ -68,6 +68,14 @@ deRfun plantPath(long home, long addr, long count): void {
 }
 
 deRfun splitFields(Awk* a): void {
+  long old = 0L;
+  while (old < a.nf) {
+    if (a.fields[old] != 0L) {
+      obr::proc::free(a.home, a.fields[old], a.fieldLen[old] * 8L);
+      a.fields[old] = 0L;
+    }
+    old = old + 1L;
+  }
   a.nf = 0L;
   long start = 0L;
   long index = 0L;
@@ -427,14 +435,23 @@ deRfun runProg(Awk* a): void {
 }
 
 deRfun readLine(Awk* a, long fd): long {
+  if (a.line != 0L) {
+    obr::proc::free(a.home, a.line, 8192L * 8L);
+    a.line = 0L;
+  }
   long buf = obr::proc::alloc(a.home, 8192L * 8L);
+  if (buf == 0L) {
+    return 2L;
+  }
   long filled = 0L;
   while (filled < 8192L) {
     if (obr::proc::read(a.home, fd, a.fileOff, 1L) != 0L) {
+      obr::proc::free(a.home, buf, 8192L * 8L);
       return 0L;
     }
     long n = obr::proc::slot(a.home, 320L);
     if (n < 1L) {
+      obr::proc::free(a.home, buf, 8192L * 8L);
       return 2L;
     }
     a.fileOff = a.fileOff + n;

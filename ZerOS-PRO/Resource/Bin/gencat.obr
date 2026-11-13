@@ -79,7 +79,7 @@ deRfun msgMax(): long {
 }
 
 deRfun bodyMax(): long {
-  return 131072L;
+  return 16384L;
 }
 
 deRfun isDel(long delBase, long delCount, long set): long {

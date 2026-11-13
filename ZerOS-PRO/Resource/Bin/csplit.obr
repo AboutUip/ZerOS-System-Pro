@@ -537,7 +537,8 @@ deRfun main(): int {
     writeErr(home, "csplit: missing pattern\n");
     return finish(home, 1L);
   }
-  long mem = obr::proc::alloc(home, 524288L);
+  long memSize = 262144L * 8L + 64L * 64L + 128L;
+  long mem = obr::proc::alloc(home, memSize);
   if (mem == 0L) {
     writeErr(home, "csplit: out of memory\n");
     return finish(home, 1L);
@@ -545,17 +546,17 @@ deRfun main(): int {
   plant(home, fileAt, fileLen);
   if (obr::proc::open(home, 0L) != 0L) {
     writeErr(home, "csplit: cannot open input\n");
-    obr::proc::free(home, mem, 524288L);
+    obr::proc::free(home, mem, memSize);
     return finish(home, 1L);
   }
   long fd = obr::proc::slot(home, 192L);
   long fSize = 0L;
   if (readFile(home, fd, mem, 262144L, &fSize) != 0L) {
     writeErr(home, "csplit: read error\n");
-    obr::proc::free(home, mem, 524288L);
+    obr::proc::free(home, mem, memSize);
     return finish(home, 1L);
   }
-  long cutBase = mem + 262144L;
+  long cutBase = mem + 262144L * 8L;
   long ncut = 0L;
   addCut(cutBase, &ncut, 64L, 0L);
   long failed = 0L;
@@ -648,12 +649,12 @@ deRfun main(): int {
         seq = seq + 1L;
       }
     }
-    obr::proc::free(home, mem, 524288L);
+    obr::proc::free(home, mem, memSize);
     obr::proc::free(home, prefixBlock, 8192L);
     return finish(home, 1L);
   }
   if (addCut(cutBase, &ncut, 64L, fSize) != 0L) {
-    obr::proc::free(home, mem, 524288L);
+    obr::proc::free(home, mem, memSize);
     writeErr(home, "csplit: too many splits\n");
     return finish(home, 1L);
   }
@@ -672,7 +673,7 @@ deRfun main(): int {
           rm = rm + 1L;
         }
       }
-      obr::proc::free(home, mem, 524288L);
+      obr::proc::free(home, mem, memSize);
       return finish(home, 1L);
     }
     seq = seq + 1L;
@@ -681,7 +682,7 @@ deRfun main(): int {
   if (silent == 0L) {
     writeErr(home, "\n");
   }
-  obr::proc::free(home, mem, 524288L);
+  obr::proc::free(home, mem, memSize);
   obr::proc::free(home, prefixBlock, 8192L);
   return finish(home, 0L);
 }

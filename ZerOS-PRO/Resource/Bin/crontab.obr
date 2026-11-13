@@ -134,7 +134,7 @@ deRfun main(): int {
       return finish(home, 1L);
     }
     long fd = obr::proc::slot(home, 192L);
-    long text = obr::proc::alloc(home, 65536L);
+    long text = obr::proc::alloc(home, 65536L * 8L);
     long total = 0L;
     while (total < 65536L) {
       if (obr::proc::read(home, fd, total, 4096L) != 0L) {
@@ -155,7 +155,7 @@ deRfun main(): int {
     }
     obr::proc::close(home, fd);
     /* 每行前五字段跳过后把命令拼成脚本交执行。 */
-    long script = obr::proc::alloc(home, 65536L);
+    long script = obr::proc::alloc(home, 131072L * 8L);
     long slen = 0L;
     long p = 0L;
     while (p < total) {
@@ -228,7 +228,7 @@ deRfun main(): int {
     }
   }
   long fd = obr::proc::slot(home, 192L);
-  long text = obr::proc::alloc(home, 65536L);
+  long text = obr::proc::alloc(home, 65536L * 8L);
   long total = 0L;
   if (fileLen > 0L) {
     while (total < 65536L) {
