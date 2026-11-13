@@ -132,6 +132,13 @@ deRfun deleteRange(Ed* ed, long from, long to): void {
     return;
   }
   long drop = to - from + 1L;
+  long gone = from;
+  while (gone <= to) {
+    if (ed.datas[gone] != 0L) {
+      obr::proc::free(ed.home, ed.datas[gone], ed.lens[gone] * 8L);
+    }
+    gone = gone + 1L;
+  }
   long index = from;
   while (index + drop < ed.count) {
     ed.lens[index] = ed.lens[index + drop];
@@ -552,6 +559,7 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
           ri = ri + 1L;
         }
         if (out >= lineMax()) {
+          obr::proc::free(ed.home, buf, lineMax() * 8L);
           return 0L;
         }
       }
@@ -568,11 +576,20 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
     }
   }
   if (replaced == 0L) {
+    obr::proc::free(ed.home, buf, lineMax() * 8L);
     return 1L;
   }
   long block = obr::proc::alloc(ed.home, out * 8L);
+  if (block == 0L) {
+    obr::proc::free(ed.home, buf, lineMax() * 8L);
+    return 0L;
+  }
   copySpan(buf, block, out);
   setLine(ed, index, out, block);
+  if (recData != 0L) {
+    obr::proc::free(ed.home, recData, recLen * 8L);
+  }
+  obr::proc::free(ed.home, buf, lineMax() * 8L);
   ed.dirty = 1L;
   return 1L;
 }
@@ -904,6 +921,8 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
       return 0L;
     }
     long buf = obr::proc::alloc(ed.home, total * 8L);
+    long oldData = lineData(ed, a1);
+    long oldLen = lineLen(ed, a1);
     long out = 0L;
     index = a1;
     while (index <= a2) {
@@ -916,9 +935,17 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
       index = index + 1L;
     }
     long block = obr::proc::alloc(ed.home, out * 8L);
+    if (block == 0L) {
+      obr::proc::free(ed.home, buf, total * 8L);
+      return 0L;
+    }
     copySpan(buf, block, out);
     deleteRange(ed, a1 + 1L, a2);
     setLine(ed, a1, out, block);
+    if (oldData != 0L) {
+      obr::proc::free(ed.home, oldData, oldLen * 8L);
+    }
+    obr::proc::free(ed.home, buf, total * 8L);
     ed.dirty = 1L;
     ed.cur = a1;
     return 1L;
