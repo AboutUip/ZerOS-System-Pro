@@ -1,4 +1,4 @@
-/* 客核的堆池。从映像后面切到槽尾，按空闲块借出和归还。
+/* 客核的堆池。从映像后面到 20MiB（高窗口起点）按空闲块借出和归还。
    不管任务状态。监督核的堆起点向文件层要。 */
 #LINK /task.obr, /mm.obr
 import proc;
@@ -6,10 +6,11 @@ import fs;
 import memory;
 import window;
 
-/* 编译器映像占窗口前 137904128 位。后面到槽尾是这一核的堆池，约 16316416 个八位组。
-   不再按份切死。先给 4194304 个八位组，池里不够就先给 65536，之后紧挨着的空闲块还能长。 */
+/* 编译器映像占窗口前 137904128 位。后面到 20MiB 是这一核的堆池，约 3.56MiB。
+   不再按份切死。先给 1048576 个八位组，池里不够就先给 65536，之后紧挨着的空闲块还能长。
+   单个 grant 不能太大：shell 先拿一份后，同核共享的 ls/长格式还要在剩下的池里长出来。 */
 deRfun heapGrant(): long {
-  return 33554432L;
+  return 8388608L;
 }
 
 deRfun heapMinimum(): long {
@@ -21,7 +22,7 @@ deRfun poolBase(long core): long {
 }
 
 deRfun poolLimit(long core): long {
-  return kArena(core) + kSlot();
+  return kArena(core) + 167772160L;
 }
 
 deRfun poolHead(long core): long {

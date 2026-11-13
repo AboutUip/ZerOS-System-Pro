@@ -731,7 +731,7 @@ deRfun main(): int {
   memory::store64(0L, kSupervisor() + 19008L);
   /* 窗口位图紧挨任务表。上电不是 0，不清就会把垃圾当成已占用，windowTake 一直失败。 */
   long map = 0L;
-  while (map < 230L) {
+  while (map < 200L) {
     memory::storeOctet(0L, kSupervisor() + 1048576L + map * 8L);
     map = map + 1L;
   }

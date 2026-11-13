@@ -1050,28 +1050,31 @@ function commandWindows(entries) {
   };
 }
 
-/* 只保留命令窗口内新发生的失败。启动自检留下的旧 fault 不再混进每条命令。 */
-function faultsInWindow(faults, start, end) {
+/* 只保留命令窗口内新发生的失败。启动自检留下的旧 fault 不再混进每条命令。
+   命令起点没记到时，用 traceStartAt 兜底；traceStartAt 也没有就不把任何旧记录算进命令。 */
+function faultsInWindow(faults, start, end, fallbackStart) {
   if (!Array.isArray(faults)) return [];
-  if (typeof start !== "number") return faults.map((fault) => ({ ...fault, Scope: "command" }));
+  const begin = typeof start === "number" ? start : (typeof fallbackStart === "number" ? fallbackStart : null);
+  if (begin === null) return [];
   return faults
     .filter((fault) => {
       const at = typeof fault?.At === "number" ? fault.At : 0;
       if (at <= 0) return false;
-      return at >= start && (typeof end !== "number" || at <= end);
+      return at >= begin && (typeof end !== "number" || at <= end);
     })
     .map((fault) => ({ ...fault, Scope: "command" }));
 }
 
 /* 只保留命令窗口内新发生的停机。启动自检的旧现场不再跟着每条命令走。 */
-function stopsInWindow(stops, start, end) {
+function stopsInWindow(stops, start, end, fallbackStart) {
   if (!Array.isArray(stops)) return [];
-  if (typeof start !== "number") return stops.map((stop) => ({ ...stop, Scope: "command" }));
+  const begin = typeof start === "number" ? start : (typeof fallbackStart === "number" ? fallbackStart : null);
+  if (begin === null) return [];
   return stops
     .filter((stop) => {
       const at = typeof stop?.At === "number" ? stop.At : 0;
       if (at <= 0) return false;
-      return at >= start && (typeof end !== "number" || at <= end);
+      return at >= begin && (typeof end !== "number" || at <= end);
     })
     .map((stop) => ({ ...stop, Scope: "command" }));
 }
@@ -1124,8 +1127,8 @@ async function captureCommand(cdp, command, options, index, total) {
     const allFaults = await readFaults(cdp, signal);
     const allStops = await readStops(cdp, signal);
     const metrics = commandWindows(entries);
-    const faults = faultsInWindow(allFaults, metrics.commandStartAt, metrics.promptAt);
-    const stops = stopsInWindow(allStops, metrics.commandStartAt, metrics.promptAt);
+    const faults = faultsInWindow(allFaults, metrics.commandStartAt, metrics.promptAt, metrics.traceStartAt);
+    const stops = stopsInWindow(allStops, metrics.commandStartAt, metrics.promptAt, metrics.traceStartAt);
     return {
       command,
       elapsedMs: Date.now() - started,
@@ -1177,8 +1180,8 @@ async function captureCommand(cdp, command, options, index, total) {
         promptAt: metrics.promptAt,
         commandMs: metrics.commandMs,
       };
-      faults = faultsInWindow(allFaults, metrics.commandStartAt, metrics.promptAt);
-      stops = stopsInWindow(allStops, metrics.commandStartAt, metrics.promptAt);
+      faults = faultsInWindow(allFaults, metrics.commandStartAt, metrics.promptAt, metrics.traceStartAt);
+      stops = stopsInWindow(allStops, metrics.commandStartAt, metrics.promptAt, metrics.traceStartAt);
       exitCode = metrics.exitCode;
       exitCodeSource = metrics.exitCodeSource;
       exitEvents = metrics.exitEvents;
