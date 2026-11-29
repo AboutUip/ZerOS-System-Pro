@@ -1,0 +1,159 @@
+{
+  "schema": "zeros.ztrace.scenarios/1",
+  "description": "按测试面分组的 ztrace 场景：管道、错误路径、文件属性、信号、指针、窗口。每条命令都要求回到提示符；checkFile/eval 再验证副作用。",
+  "scenarios": [
+    {
+      "name": "pipe-basic",
+      "commands": [
+        "echo hi | cat",
+        "seq 1 3 | wc -l"
+      ],
+      "exit": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "pipe-grep",
+      "commands": [
+        "seq 1 3 | grep 2"
+      ],
+      "exit": [
+        0
+      ]
+    },
+    {
+      "name": "pipe-file",
+      "commands": [
+        "cat /temp/test/c.c",
+        "ls -1 /temp/test > /temp/test/zs-ls.txt",
+        "cat /temp/test/c.c > /temp/test/zs-cat.txt"
+      ],
+      "exit": [
+        0,
+        0,
+        0
+      ],
+      "checkFile": [
+        "/temp/test/zs-ls.txt",
+        "/temp/test/zs-cat.txt"
+      ],
+      "requireNonEmpty": true
+    },
+    {
+      "name": "pipe-wc",
+      "commands": [
+        "ls /temp/test | wc -l"
+      ],
+      "exit": [
+        0
+      ]
+    },
+    {
+      "name": "pwd-then-ls",
+      "commands": [
+        "pwd",
+        "ls /temp/test"
+      ],
+      "exit": [
+        0,
+        0
+      ]
+    },
+    {
+      "name": "redirect-file",
+      "commands": [
+        "seq 1 3 > /temp/test/zs-seq.txt"
+      ],
+      "exit": [
+        0
+      ],
+      "checkFile": [
+        "/temp/test/zs-seq.txt"
+      ],
+      "requireNonEmpty": true
+    },
+    {
+      "name": "error-paths",
+      "commands": [
+        "cat /temp/test/zs-missing",
+        "ls /temp/test/zs-missing",
+        "cat /temp/test",
+        "chmod 644 /temp/test/zs-missing"
+      ],
+      "exit": [
+        1,
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "name": "error-cp",
+      "commands": [
+        "cp /temp/test/zs-missing /temp/test/zs-copy"
+      ],
+      "exit": [
+        1
+      ]
+    },
+    {
+      "name": "file-attributes",
+      "commands": [
+        "touch /temp/test/zs-attr.txt",
+        "chmod 600 /temp/test/zs-attr.txt",
+        "chown 0 /temp/test/zs-attr.txt",
+        "ls -l /temp/test/zs-attr.txt"
+      ],
+      "exit": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "checkFile": [
+        "/temp/test/zs-attr.txt"
+      ]
+    },
+    {
+      "name": "signal",
+      "commands": [
+        "kill 999999",
+        "kill"
+      ],
+      "exit": [
+        1,
+        1
+      ]
+    },
+    {
+      "name": "pointer",
+      "commands": [
+        "cat /temp/test/c.c"
+      ],
+      "exit": [
+        0
+      ],
+      "pointerPulse": true,
+      "eval": [
+        "globalThis.ZerOSDebug ? 'debug-surface-ok' : 'debug-surface-missing'"
+      ],
+      "expectEval": [
+        "debug-surface-ok"
+      ]
+    },
+    {
+      "name": "window",
+      "commands": [
+        "cat /temp/test/c.c"
+      ],
+      "exit": [
+        0
+      ],
+      "eval": [
+        "(() => { const c = document.querySelector('canvas'); return c ? [c.width, c.height] : null; })()"
+      ],
+      "evalCheck": "canvas"
+    }
+  ]
+}

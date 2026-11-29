@@ -1,7 +1,7 @@
 # AccelRegistry · `gpu.accel` 操作码
 
 > 路径：`Documents/Protocol/PhysicalHardware/Gpu/AccelRegistry.md`  
-> 所属协议：ZGP1 / ZCP1  
+> 所属协议：ZerOS GPU Protocol（ZGP1） / ZerOS CPU Protocol（ZCP1）  
 > 权威优先级：本登记表 > 协议正文里的摘要
 
 `gpu.accel rD, rOp, rA, rB, rC, rE` 是一条通用显卡指令。`rOp` 选择下表的操作。`rA` 到 `rE` 是四个二进制 64 位型，按 IEEE 754 解读。整数参数先变成恰好等于该整数的有限浮点，再取其位型。没有结果的操作仍把 `0` 写入 `rD`。

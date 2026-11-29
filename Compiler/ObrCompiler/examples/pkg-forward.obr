@@ -1,0 +1,11 @@
+/* M-J 正例：包目录头文件的转发声明 + 同签名实现（import 声明复用的另一种形态）。 */
+#VERSION 2
+import pkg.forward;
+
+deRfun pkg::forward::bump(long x): long {
+  return x + 1L;
+}
+
+deRfun main(): int {
+  return pkg::forward::bump(41L) == 42L ? 0 : 1;
+}

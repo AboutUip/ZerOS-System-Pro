@@ -3,6 +3,8 @@
  * 花括号按嵌套计数。enum、struct 和函数体里的 } 不会退出 namespace。
  */
 
+const { DECL_PREFIX } = require("./annotations");
+
 const CALL_SKIP = new Set([
   "deRfun",
   "if",
@@ -29,7 +31,19 @@ const CALL_SKIP = new Set([
   "await",
   "goto",
   "break",
-  "continue"
+  "continue",
+  /* M-H：defer / assert / panic 不是调用。 */
+  "defer",
+  "assert",
+  "panic",
+  /* 注解不是调用；`fn(...)` 是类型文本，也不是调用。 */
+  "Callfun",
+  "Overwrite",
+  "Destruct",
+  "Fails",
+  "Friend",
+  "Packed",
+  "fn"
 ]);
 
 class ScopeTracker {
@@ -101,14 +115,15 @@ function parseParams(raw) {
       start = index + 1;
     }
   }
-  const typePattern = /^(array\[[^\]]+\]|list\[[^\]]+\]|set\[[^\]]+\]|map\[[^\]]+\]|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\*)?)\s+([A-Za-z_]\w*)$/;
+  const typePattern = /^(array\[[^\]]+\]|list\[[^\]]+\]|set\[[^\]]+\]|map\[[^\]]+\]|span\[[^\]]+\]|(?:@Fails\s+)?fn\([^)]*\)\s*:\s*[^,\s]+|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\*)?)\s+([A-Za-z_]\w*)$/;
   return parts
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part, idx) => {
-      const bracket = part.match(/^\[([A-Za-z_]\w*(?:\s*\*)?)\]\s*([A-Za-z_]\w*)$/);
+      const normalized = part.replace(/^(?:out|ref)\s+/, "");
+      const bracket = normalized.match(/^\[([A-Za-z_]\w*(?:\s*\*)?)\]\s*([A-Za-z_]\w*)$/);
       if (bracket) return { type: bracket[1].replace(/\s+/g, ""), name: bracket[2] };
-      const typed = part.match(typePattern);
+      const typed = normalized.match(typePattern);
       if (typed) return { type: typed[1].replace(/\s+/g, ""), name: typed[2] };
       return { type: "any", name: `arg${idx + 1}` };
     });
@@ -127,10 +142,10 @@ function readFunctionHeader(lines, startLine) {
 }
 
 function parseFunctionFromHeader(headerText, namespaces) {
-  const typePattern = "(?:array|list|set|map)\\[[^\\]]+\\]|[A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*(?:\\s*\\*)?";
+  const typePattern = "(?:array|list|set|map|span)\\[[^\\]]+\\]|(?:@Fails\\s+)?fn\\([^)]*\\)\\s*:\\s*[^,\\s]+|[A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*(?:\\s*\\*)?";
   const fn = headerText.match(
     new RegExp(
-      `^(?:(?:export|public|private|static|async)\\s+)*deRfun\\s+([A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*)\\s*\\((.*)\\)\\s*:\\s*(${typePattern})\\s*([;{])\\s*$`
+      `^${DECL_PREFIX}(?:(?:export|public|private|static|async)\\s+)*deRfun\\s+([A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*)\\s*\\((.*)\\)\\s*:\\s*(${typePattern})\\s*([;{])\\s*$`
     )
   );
   if (!fn) return null;
@@ -172,7 +187,7 @@ function precedingDoc(rawLines, index) {
   let i = index - 1;
   while (i >= 0) {
     const trimmed = rawLines[i].trim();
-    if (trimmed === "" || /^@(Overwrite|Callfun)\b/.test(trimmed)) {
+    if (trimmed === "" || /^@[A-Za-z_]\w*(?:\([^)]*\))?\s*$/.test(trimmed)) {
       i -= 1;
       continue;
     }
@@ -218,10 +233,18 @@ function precedingAnnotations(rawLines, index) {
       i -= 1;
       continue;
     }
-    const ann = trimmed.match(/^@(Overwrite|Callfun)\s*\(([^)]*)\)\s*$/);
+    const ann = trimmed.match(/^(@[A-Za-z_]\w*(?:\([^)]*\))?)\s*$/);
     if (!ann) break;
-    found.unshift(`${ann[1]}(${ann[2] || ""})`);
+    found.unshift(ann[1].replace(/@([A-Za-z_]\w*)\(\s*\)/, "@$1"));
     i -= 1;
+  }
+  return found;
+}
+
+function annotationsFor(rawLines, index, line) {
+  const found = [...precedingAnnotations(rawLines, index)];
+  for (const match of line.matchAll(/@[A-Za-z_]\w*(?:\([^)]*\))?/g)) {
+    if (!found.includes(match[0])) found.push(match[0]);
   }
   return found;
 }
@@ -272,7 +295,9 @@ function parseDocumentSymbols(text) {
 
   for (let i = 0; i < structural.length; i += 1) {
     scope.feed(structural[i]);
-    const line = stripLineComment(structural[i]).trim();
+    const rawLine = stripLineComment(structural[i]).trim();
+    if (!rawLine) continue;
+    const line = rawLine.replace(new RegExp(`^${DECL_PREFIX}`), "").trim();
     if (!line) continue;
 
     const enumHead = line.match(/^enum\s+([A-Za-z_]\w*)\s*(?::\s*([A-Za-z_]\w*))?\s*\{/);
@@ -289,7 +314,7 @@ function parseDocumentSymbols(text) {
         signature: `enum ${fullName}: ${underlying}`,
         doc,
         params: [],
-        annotations: [],
+        annotations: annotationsFor(rawLines, i, rawLine),
         ending: ";",
         line: i,
         endLine
@@ -327,7 +352,7 @@ function parseDocumentSymbols(text) {
         signature: `struct ${fullName}`,
         doc: precedingDoc(rawLines, i),
         params: [],
-        annotations: [],
+        annotations: annotationsFor(rawLines, i, rawLine),
         ending: ";",
         line: i,
         endLine
@@ -352,7 +377,7 @@ function parseDocumentSymbols(text) {
         signature: `interface ${fullName}`,
         doc: precedingDoc(rawLines, i),
         params: [],
-        annotations: [],
+        annotations: annotationsFor(rawLines, i, rawLine),
         ending: ";",
         line: i,
         endLine
@@ -360,7 +385,7 @@ function parseDocumentSymbols(text) {
       const bodyLines = body.split(/\r?\n/);
       for (let offset = 0; offset < bodyLines.length; offset += 1) {
         const text = stripLineComment(bodyLines[offset] || "").trim();
-        if (!/^(?:(?:export|public|private|static|async)\s+)*deRfun\b/.test(text)) continue;
+        if (!/^(?:(?:export|public|private|static|async)\s+)*deRfun\b/.test(text.replace(new RegExp(`^${DECL_PREFIX}`), ""))) continue;
         const { merged, endLine: headerEnd } = readFunctionHeader(bodyLines, offset);
         const parsed = parseFunctionFromHeader(merged, [...scope.namespaces, interfaceName]);
         if (!parsed) continue;
@@ -370,7 +395,7 @@ function parseDocumentSymbols(text) {
           owner: interfaceName,
           inInterface: true,
           doc: precedingDoc(rawLines, i + offset),
-          annotations: precedingAnnotations(rawLines, i + offset),
+          annotations: annotationsFor(rawLines, i + offset, text),
           line: i + offset,
           endLine: i + headerEnd
         });
@@ -398,7 +423,7 @@ function parseDocumentSymbols(text) {
         signature: `class ${fullName}${clause}`,
         doc: precedingDoc(rawLines, i),
         params: [],
-        annotations: [],
+        annotations: annotationsFor(rawLines, i, rawLine),
         ending: ";",
         line: i,
         endLine
@@ -406,7 +431,7 @@ function parseDocumentSymbols(text) {
       const bodyLines = body.split(/\r?\n/);
       for (let offset = 0; offset < bodyLines.length; offset += 1) {
         const text = stripLineComment(bodyLines[offset] || "").trim();
-        if (!/^(?:(?:export|public|private|static|async)\s+)*deRfun\b/.test(text)) continue;
+        if (!/^(?:(?:export|public|private|static|async)\s+)*deRfun\b/.test(text.replace(new RegExp(`^${DECL_PREFIX}`), ""))) continue;
         const { merged, endLine: headerEnd } = readFunctionHeader(bodyLines, offset);
         const parsed = parseFunctionFromHeader(merged, [...scope.namespaces, className]);
         if (!parsed) continue;
@@ -416,7 +441,7 @@ function parseDocumentSymbols(text) {
           kind: parsed.ending === "{" ? "implementation" : "declaration",
           owner: className,
           doc: precedingDoc(rawLines, i + offset),
-          annotations: precedingAnnotations(rawLines, i + offset),
+          annotations: annotationsFor(rawLines, i + offset, text),
           line: i + offset,
           endLine: i + endLine
         });
@@ -437,7 +462,7 @@ function parseDocumentSymbols(text) {
         ...parsed,
         kind: parsed.ending === ";" ? "declaration" : "implementation",
         doc: precedingDoc(rawLines, i),
-        annotations: precedingAnnotations(rawLines, i),
+        annotations: annotationsFor(rawLines, i, rawLine),
         line: i,
         endLine
       });

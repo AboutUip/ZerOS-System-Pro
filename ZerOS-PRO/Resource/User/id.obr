@@ -1,0 +1,17 @@
+/* P3 身份命令：打印 uid/gid/euid/egid。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  obr::sys::puts(1L, home, "uid=");
+  obr::sys::putnum(1L, home, obr::sys::getuid());
+  obr::sys::puts(1L, home, " gid=");
+  obr::sys::putnum(1L, home, obr::sys::getgid());
+  obr::sys::puts(1L, home, " euid=");
+  obr::sys::putnum(1L, home, obr::sys::geteuid());
+  obr::sys::puts(1L, home, " egid=");
+  obr::sys::putnum(1L, home, obr::sys::getegid());
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

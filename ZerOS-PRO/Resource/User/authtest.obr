@@ -1,0 +1,65 @@
+/* P3 auth token 探针：ptmx 新 pty -> mint(SU) -> login_commit -> 目标 uid，
+   并验证 token 一次性、setuid 不能再提权。 */
+import memory;
+import obr.sys;
+
+deRfun writePath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  writePath(path, "/dev/ptmx");
+  long master = obr::sys::openAt(path, 0L);
+  if (master < 0L) {
+    obr::sys::exit(1L);
+  }
+  long numberAt = home + 3072L;
+  if (obr::sys::ioctl(master, 0x80045430L, numberAt) != 0L) {
+    obr::sys::exit(2L);
+  }
+  long number = memory::load64(numberAt);
+  long slavePath = home + 16640L;
+  writePath(slavePath, "/dev/pts/");
+  memory::storeOctet(48L + number % 10L, slavePath + 9L * 8L);
+  memory::storeOctet(0L, slavePath + 10L * 8L);
+  long lockAt = home + 3000L;
+  memory::store64(0L, lockAt);
+  if (obr::sys::ioctl(master, 0x40045431L, lockAt) != 0L) {
+    obr::sys::exit(3L);
+  }
+  long slave = obr::sys::openAt(slavePath, 0L);
+  if (slave < 0L) {
+    obr::sys::exit(4L);
+  }
+  long token = obr::sys::authMint(1000L, 1000L, slave, 2L);
+  if (token <= 0L) {
+    obr::sys::exit(5L);
+  }
+  long flagsAt = home + 3600L;
+  memory::store64(16L, flagsAt);
+  memory::store64(1L, flagsAt + 8L * 8L);
+  memory::store64(slave, flagsAt + 16L * 8L);
+  memory::store64(0L, flagsAt + 24L * 8L);
+  obr::sys::puts(1L, home, "auth pre\n");
+  if (obr::sys::authCommit(token, flagsAt) != 0L) {
+    obr::sys::exit(6L);
+  }
+  if (obr::sys::getuid() != 1000L || obr::sys::geteuid() != 1000L || obr::sys::getgid() != 1000L) {
+    obr::sys::exit(7L);
+  }
+  if (obr::sys::setuid(0L) >= 0L) {
+    obr::sys::exit(8L);
+  }
+  if (obr::sys::authCommit(token, flagsAt) >= 0L) {
+    obr::sys::exit(9L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -9,6 +9,7 @@
 | `niccore.obr` | 链接进 `/kernel/start` | 在监督核上执行 `xchg` / `offer` / `carry`，把原始帧搬给扩展口 |
 | `niclib.obr` | `/lib/nic.zdll` | 用户程序导入 `nic` 时装入；只填窗口并发系统调用 |
 | `nic.mr` | 编译器头 | `nic::probe`、`send`、`recv`、`selfCheck`、`info`、`configure` |
+| `net.mr` / `net.obr` | 静态链进 `ip`/`arp`/`ping` 和 `/app/netecho` | 初版 Ethernet II、ARP、IPv4、ICMP echo、单数据报 UDP；不新增内核服务 |
 
 ## 系统调用
 
@@ -18,33 +19,126 @@
 | 42 | 发送一帧。`+192` 地址，`+128` 长度。成功回复 0，失败回复负数状态 |
 | 43 | 接收一帧。`+192` 地址，`+128` 容量。成功回复帧长，失败回复负数状态；`-1` 是空 |
 | 44 | 本地自检。不访问网络 |
-| 45 | 配置线。`+128` 是控制字。第一个八位组 0 读能力，1 配置线；配置线时第二个八位组 0 是回环、1 是 UDP，接着 4 个八位组 IPv4，再接着 2 个八位组端口。返回状态 |
+| 45 | 配置线。`+128` 是控制字。第一个八位组 0 读能力，1 配置线；配置线时第二个八位组 0 是回环、1 是 UDP、2 是 virtual，接着 4 个八位组 IPv4，再接着 2 个八位组端口。返回状态 |
 
 `nic::recv` 返回负数时是状态的相反数，不是帧长。`-1` 是空，`-2` 是未就绪，`-5` 是 I/O，`-7` 是参数不合法。
 
-`nic::configure(mode, address, port)` 是驱动选线：`mode` 0 回环，1 UDP；`address` 是 IPv4 的 32 位值，`port` 是 16 位端口。回环忽略后两项。Rust 不替驱动选线，也不因为某条线不可用而改走另一条。
+`nic::configure(mode, address, port)` 是驱动选线：`mode` 0 回环，1 UDP，2 virtual；`address` 是 IPv4 的 32 位值，`port` 是 16 位端口。回环/virtual 忽略后两项。Rust 不替驱动选线，也不因为某条线不可用而改走另一条。
 
-## 现在有什么
+`virtual` 的默认值由 `/etc/network.conf` 的 `wire=virtual` 决定，并由 `net::load` 显式发 `nic::configure(2)`，宿主桥把它翻成 Rust `OP_CONFIG "virtual"`。这样 `/app/nic` 把同一连接配成 loopback 之后，后续 `arp`/`ping` 会切回虚拟交换机，不会误走回环。`nic` 能力字的 `wireKind` 是 0 回环、1 UDP、2 virtual；`net` 的配置枚举是 0 virtual、1 loopback、2 udp，`net::ready` 负责两者映射并在不匹配时返回 5，绝不回退。
 
-这一版是占位核心驱动：它只验证控制字、帧上界和扩展口通路。TCP/IP、ARP、路由、重传、拥塞控制和 socket 表都还没有写，之后全部由这里的 Obr 驱动从零搭建。Rust 侧不替驱动做任何网络决策。
+## 初版网络协议栈
 
-客人侧自检程序在 `ZerOS-PRO/Resource/App/nic/nic.obr`，编成客路径 `/app/nic`。在 shell 里运行 `/app/nic`：它先把线配成 loopback，再发一帧原始以太网报文并收回来逐字节比较。
+`net.mr` / `net.obr` 做 Ethernet II、ARP、IPv4（固定 20 字节头）、ICMP echo 和单数据报 UDP，不新增内核服务、不改 41–45 的 ABI。命令和 `/app/netecho` 静态链接 `net.obr + niclib.obr + obr.print.obr`，不依赖新的 `.zdll`。
+
+配置在 `/etc/network.conf`，由 `provision.mjs` 仅在文件不存在时写入：
+
+```text
+wire=virtual:default
+mac=02:00:00:00:00:01
+ip=10.0.0.2
+prefix=24
+gateway=10.0.0.1
+```
+
+`wire=virtual` 是默认值；`virtual:SEGMENT` 的后缀当前保留（单虚拟段），`wire=loopback` 和 `wire=udp:HOST:PORT` 只用于显式测试/外部 uplink。`net::load` 对 `virtual` 不调用配线；`arp`/`ping` 在真正收发前调用 `net::ready`，服务未启动或线不匹配时直接报 `nic not ready <状态>`，不会切到 loopback/UDP。
+
+`net::arpResolve` 在命令进程窗口内保留一条邻居缓存（有效字、IPv4、MAC），只在本进程生命周期内有效；ARP 请求重试 3 次，单次 1000ms。`ping` 先解析 ARP，再发 4 个 ICMP echo，seq 和 identifier 必须匹配，IPv4 头校验和、总长度、分片标志和 ICMP 校验和都要通过。
+
+### 命令
+
+| 命令 | 作用 | 成功 |
+|------|------|------|
+| `ip` | 读取并显示 `/etc/network.conf` | exit 0 |
+| `arp IP` | 发 ARP request，打印 `IP -> MAC` | exit 0；超时 exit 4 |
+| `ping IP` | ARP 解析后发 4 个 ICMP echo | `4/4 packets received`，exit 0；无 reply exit 4 |
+| `/app/netecho` | 向网关 `:7` 发 UDP `netecho`，等 peer 回显 | `netecho ok 7`，exit 0；无回显 exit 4 |
+
+实测（Rust `VirtualSwitch` + peer 第二端口）：
+
+```text
+root@zeros:/home/root# arp 10.0.0.1; ping 10.0.0.1
+10.0.0.1 -> 20:00:00:00:00:01
+PING 10.0.0.1
+4/4 packets received
+```
+
+Rust 服务关闭时：
+
+```text
+root@zeros:/home/root# arp 10.0.0.1; ip
+arp: nic not ready 2
+ip 10.0.0.2/24 gateway 10.0.0.1 mac 02:00:00:00:00:01 wire virtual
+```
+
+这证明默认线是虚拟设备本身，不是宿主 loopback/UDP；服务不可用时命令直接失败。
+
+### UDP 回显
+
+`net.mr` 还提供两个单数据报 API，不新增 socket 系统调用：
+
+```text
+net::udpSend(home, cfg, dstIp, srcPort, dstPort, payload, length): long
+net::udpRecv(home, cfg, port, timeoutMs): long
+```
+
+`udpSend` 先做 ARP 解析，再写 Ethernet + IPv4（protocol 17）+ UDP；payload 上限 1472，UDP checksum 写 0（IPv4 允许）。`udpRecv` 只接受目的 MAC/IP、目的端口匹配的帧，不做源过滤，payload 复制到 `home + 200704`，返回长度；超时返回 `-4`。
+
+`/app/netecho` 向网关的 7 端口发 `netecho`，peer 的 `udp-echo` 模式原样回显：
+
+```text
+root@zeros:/home/root# /app/netecho
+netecho ok 7
+```
+
+peer 不接管 UDP 时：
+
+```text
+root@zeros:/home/root# /app/netecho
+netecho: recv failed 4
+```
+
+### 自检与固定帧
+
+客人侧自检程序在 `ZerOS-PRO/Resource/App/nic/nic.obr`，编成客路径 `/app/nic`。它先把线配成 loopback，再发一帧原始以太网报文并收回来逐字节比较；`/app/nic` 输出 `nic self-check ok`。
+
+固定帧夹具在本地工作区 `<local-dev-root>/Debug/nic/frame-vectors.json`（由 `ZEROS_DEV_ROOT` 指定，不交付），离线校验：
+
+```text
+node "$ZEROS_DEV_ROOT/Debug/nic/frame-check.mjs"
+```
+
+本地夹具缺失时跳过这项校验，不影响仓库内构建。
+
+它覆盖 ARP request/reply、ICMP echo request/reply、UDP request/reply、截断 ARP、错误目标 IP、坏 IPv4 校验和和分片标志，并对 peer 的 `accept()` 做逐字节比对。
 
 ## 热驱动 `.zo`
 
-`Driver/Nic/niczo.obr` 编成 `/drivers/nic-v1.zo` 和 `/drivers/nic-v2.zo`。`.zo` 是**标准的 `-flat` Obr PIE**：栈、静态区、堆都在 512KiB 任务窗口内；版本放在文件名里。装入走内核服务 46（`spawnFlat`），不再直接用 `spawn`：
+`Driver/Nic/niczo.obr` 编成一个 `/drivers/nic-v1.zo`。`.zo` 是**标准的 `-flat` Obr PIE**：栈、静态区、堆都在 512KiB 任务窗口内。装入走内核服务 46（`spawnFlat`），不再直接用 `spawn`：
 
 - 内核从客核 3–7 的低 8MiB / 高 17–32MiB 空洞里分配 512KiB 窗口；
 - 先 `bound` 再 `install`，数据按 `windowOrigin - DataFloor` 重定位；
 - `niczo.obr` 是**自包含**驱动，直接发服务 45/41，不挂 zdll；
-- 需要库 API 的 flat 程序用 `/lib/nicflat.zdll`；旧 `/lib/nic.zdll` 仍是旧布局，给 `/app/nic` 用。
+- 只保留一个 `/lib/nic.zdll`，给 `/app/nic` 和需要的用户程序；`niczo.obr` 自包含驱动不需要第二个 zdll。
 
-驱动通过内核驱动 ABI 使用网卡（服务 45 配线、41 探测），不直接执行特权指令。热替换的 restart 路径是“停旧实例 → 新实例”；状态交接（handover）和带元数据的清单留给下一版。
+驱动通过内核驱动 ABI 使用网卡（服务 45 配线、41 探测），不直接执行特权指令。热替换的 restart 路径是“停旧实例 → 新实例”；状态交接（handover）和带元数据的清单留给下一版。`nic-v2.zo` 不是第二份实现，构建只保留 `nic-v1.zo`；需要 rollback 版本夹具时，显式复制并同时准备 manifest。
 
-实测：`/app/flatnic`（服务 46 装 `/drivers/nic-v1.zo`）进入 `main` 后出现 `svc 41` 与 `port 1 xchg`；旧 `/app/nic` 在同一页面仍 `port 1 xchg/offer/carry`。
+实测：服务 46 装 `/drivers/nic-v1.zo` 进入 `main` 后出现 `svc 41` 与 `port 1 xchg`；`/app/nic` 在同一页面仍 `port 1 xchg/offer/carry`。
 
 管理器不要做成一个长期占核的用户进程：实测它占掉最后一个空闲核后，驱动只能共享管理器的核，父进程恢复不了。管理器应做成 shell 内建命令或内核服务，由它调用服务 46。
 
 ## 编译
 
 `node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 会把 `niccore.obr` 链接进 `/kernel/start`，并把 `niclib.obr` 编成 `/lib/nic.zdll`。用户程序写 `import nic;`，并写 `#DYN`，由操作系统在进入 `main` 之前装入 `/lib/nic.zdll`。
+
+`ip`/`arp`/`ping` 和 `/app/netecho` 由默认全量构建和 `Toolchain/Build/Plan.mjs` 自动追加 `net.obr`、`niclib.obr` 和 `obr.print.obr`，不需要手工改命令源。默认构建只保留 `/lib/nic.zdll` 和 `/drivers/nic-v1.zo`，不再生成 `nicflat.zdll` 或 `nic-v2.zo`。
+
+Rust 侧：
+
+```text
+cargo test --release --target x86_64-pc-windows-gnu
+node ZerOS-PRO/Hardware/Nic/Server/build.mjs
+node "$ZEROS_DEV_ROOT/Debug/nic/virtual-smoke.mjs"
+```
+
+`virtual-smoke` 验证两个虚拟端口之间的广播和已知单播；`frame-check` 验证固定帧；`peer.mjs` 是 ARP/ICMP/UDP 对端，支持 `full`、`arp-only`、`bad-arp`、`bad-ip`、`wrong-seq`、`udp-echo` 六种模式。

@@ -1,7 +1,7 @@
 # AccelGlyph · 屏幕字形
 
 > 路径：`Documents/Protocol/PhysicalHardware/Gpu/AccelGlyph.md`  
-> 所属协议：ZGP1  
+> 所属协议：ZerOS GPU Protocol（ZGP1）  
 > 权威优先级：本文件 > 正文里提到屏幕字形的句子
 
 `ScreenGlyph` 使用的字形是封闭表，码点 `0x20` 至 `0x7E`，共 95 个。节点树的 `Glyph` 不使用这张表。

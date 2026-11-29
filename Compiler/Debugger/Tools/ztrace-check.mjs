@@ -2,7 +2,7 @@
  * 校验 ztrace capture.json 的最小结构。
  *
  * 用法：
- *   node Compiler/Debugger/Tools/ztrace-check.mjs --file dev/Debug/ztrace-test/capture.json
+ *   node Compiler/Debugger/Tools/ztrace-check.mjs --file ztrace-out/ztrace-test/capture.json
  *
  * 只检查结构和字段类型，不解释 trace 语义；语义由 TraceReport 负责。
  * 没有外部依赖，不修改输入文件。

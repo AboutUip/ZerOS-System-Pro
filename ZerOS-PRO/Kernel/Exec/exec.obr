@@ -1,7 +1,7 @@
 /* 映像。把程序放进监督核槽尾，认出 ELF，装上一颗核。
    不管引导先装谁，不管参数和创建子任务。
    程序正文在编译器映像之后，末尾 90176 个八位组留给目录窗。 */
-#LINK /start.obr, /boot.obr, /spawn.obr, /loader.obr, /flat.obr
+#LINK /start.obr, /boot.obr, /spawn.obr, /pool.obr, /loader.obr, /flat.obr
 import proc;
 import memory;
 import obr.nas;
@@ -122,9 +122,10 @@ deRfun loadLib(long caller, long home): long {
   return 0L;
 }
 
-/* 兼容尾区的起点。映射区到这里为止。前 4096 个八位组是陷入帧，任务从 4096 起。 */
+/* 兼容尾区的起点。映射区到这里为止。前 4096 个八位组是陷入帧，任务从 4096 起。
+   值由 MachineSpec 派生，经 proc.kCompatTail() 进入内核，不再手写。 */
 deRfun compatTail(): long {
-  return 2432696320L;
+  return kCompatTail();
 }
 
 deRfun elfByte(long base, long offset): long {
@@ -273,10 +274,25 @@ deRfun placeAt(long path, long core): long {
     return status;
   }
   if (elfImage(imageAt()) == 1L) {
-    return compatPlace(core, imageAt(), size);
+    long placed = compatPlace(core, imageAt(), size);
+    return placed;
   }
   /* 同 spawn：legacy 任务先设回 kArena bound，再 install。 */
   obr::os::bound(core, kArena(core), kSlot());
+  obr::os::install(core, imageAt(), size);
+  return 0L;
+}
+
+deRfun placeAtGlobal(long path, long core, long region): long {
+  long size = 0L;
+  long status = pullAt(path, &size);
+  if (status != 0L) {
+    return status;
+  }
+  if (elfImage(imageAt()) == 1L) {
+    return 1L;
+  }
+  obr::os::bound(core, region, legacyRegionBits());
   obr::os::install(core, imageAt(), size);
   return 0L;
 }

@@ -1,7 +1,7 @@
 /* Bin 命令的共享辅助模块（模块名 binutil）。
    只被 ZerOS-PRO/Resource/Bin 下的新命令引用；老命令不 import，构建上零变化。
    提供：错误/输出打印（writeErr、writeStr、writeSpan、writeNum、writeHex）、
-   跨度搬运（copySpan、putText、putNum、spanNum、spanSame、byteAt）、
+   跨度搬运（obr::oct::copy、putText、putNum、spanNum、spanSame、byteAt）、
    路径处理（plant、fileKind、hasSlash、resolve 按 PATH 找程序）、
    派生命令（saveWindow、publish、savedArg*，布局取自 nohup 的已验证实现）。
    所有文本诊断写描述符 2。结束用 finish（服务 28）。 */
@@ -13,14 +13,6 @@ import arg;
 
 deRfun byteAt(long addr): long {
   return obr::oct::get(addr);
-}
-
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(byteAt(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
 }
 
 /* 把字符串按 UTF-8 写成隔 8 位的八位组。返回下一个偏移。 */
@@ -144,7 +136,7 @@ deRfun writeSpan(long home, long fd, long offset, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, offset + done, chunk) != 0L) {
       return 1L;
     }
@@ -187,7 +179,7 @@ deRfun writeHex(long home, long fd, long value, long digits): void {
 /* 路径长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* stat 当前 plant 的路径。返回 +128 的种类；不存在或失败返回 -1。 */
@@ -217,7 +209,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
     if (nameLen < 1L || nameLen > 8192L) {
       return 0L;
     }
-    copySpan(name, scratch, nameLen);
+    obr::oct::copy(name, scratch, nameLen);
     plant(home, scratch, nameLen);
     long kind = fileKind(home);
     if (kind == 1L || kind == 5L) {
@@ -251,7 +243,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
         ok = 0L;
       } else {
         if (nameLen > 0L) {
-          copySpan(name, scratch, nameLen);
+          obr::oct::copy(name, scratch, nameLen);
         }
         joined = nameLen;
       }
@@ -264,12 +256,12 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
       if (nameLen < 0L || joined > 8192L) {
         ok = 0L;
       } else {
-        copySpan(path + start * 8L, scratch, compLen);
+        obr::oct::copy(path + start * 8L, scratch, compLen);
         if (extra == 1L) {
           memory::storeOctet(47L, scratch + compLen * 8L);
         }
         if (nameLen > 0L) {
-          copySpan(name, scratch + (compLen + extra) * 8L, nameLen);
+          obr::oct::copy(name, scratch + (compLen + extra) * 8L, nameLen);
         }
       }
     }
@@ -301,7 +293,7 @@ deRfun sumLens(long table, long index): long {
 
 deRfun copyWindow(long from, long to): void {
   long index = 0L;
-  while (index < 139520L) {
+  while (index < 213248L) {
     memory::store64(memory::load64(from + index), to + index);
     index = index + 64L;
   }
@@ -316,15 +308,15 @@ deRfun savedArgLen(long saved, long index): long {
 }
 
 deRfun savedArgPtr(long saved, long index): long {
-  return saved + 8448L + sumLens(saved + 256L, index) * 8L;
+  return saved + 16640L + sumLens(saved + 256L, index) * 8L;
 }
 
-/* 把本任务的参数与环境窗口整份抄到 saved（至少 139520 八位组）。
-   参数或环境超过 64 条、八位组超过 8192 时返回 1。 */
+/* 把本任务的参数与环境窗口整份抄到 saved（至少 213248 位）。
+   参数或环境超过 128 条、参数八位组超过 8192、环境八位组超过 16384 时返回 1。 */
 deRfun saveWindow(long home, long saved): long {
   long narg = argc(home);
   long nenv = envc(home);
-  if (narg < 0L || narg > 64L || nenv < 0L || nenv > 64L) {
+  if (narg < 0L || narg > 128L || nenv < 0L || nenv > 128L) {
     return 1L;
   }
   memory::store64(narg, saved);
@@ -338,13 +330,13 @@ deRfun saveWindow(long home, long saved): long {
     }
     memory::store64(len, saved + 256L + index * 64L);
     if (len > 0L) {
-      copySpan(argPtr(home, index), saved + 8448L + argBytes * 8L, len);
+      obr::oct::copy(argPtr(home, index), saved + 16640L + argBytes * 8L, len);
     }
     argBytes = argBytes + len;
     index = index + 1L;
   }
   memory::store64(argBytes, saved + 128L);
-  while (index < 64L) {
+  while (index < 128L) {
     memory::store64(0L, saved + 256L + index * 64L);
     index = index + 1L;
   }
@@ -352,19 +344,19 @@ deRfun saveWindow(long home, long saved): long {
   index = 0L;
   while (index < nenv) {
     long len = envLen(home, index);
-    if (len < 0L || len > 8192L || envBytes + len > 8192L) {
+    if (len < 0L || len > 16384L || envBytes + len > 16384L) {
       return 1L;
     }
-    memory::store64(len, saved + 4352L + index * 64L);
+    memory::store64(len, saved + 8448L + index * 64L);
     if (len > 0L) {
-      copySpan(envPtr(home, index), saved + 73984L + envBytes * 8L, len);
+      obr::oct::copy(envPtr(home, index), saved + 82176L + envBytes * 8L, len);
     }
     envBytes = envBytes + len;
     index = index + 1L;
   }
   memory::store64(envBytes, saved + 192L);
-  while (index < 64L) {
-    memory::store64(0L, saved + 4352L + index * 64L);
+  while (index < 128L) {
+    memory::store64(0L, saved + 8448L + index * 64L);
     index = index + 1L;
   }
   return 0L;
@@ -380,7 +372,7 @@ deRfun publish(long home, long saved, long begin): long {
     return 1L;
   }
   long argcOut = all - begin;
-  if (argcOut < 1L || argcOut > 64L) {
+  if (argcOut < 1L || argcOut > 128L) {
     return 1L;
   }
   long total = 0L;
@@ -397,7 +389,7 @@ deRfun publish(long home, long saved, long begin): long {
   memory::store64(argcOut, base);
   memory::store64(total, base + 128L);
   index = 0L;
-  while (index < 64L) {
+  while (index < 128L) {
     long len = 0L;
     if (index < argcOut) {
       len = savedArgLen(saved, begin + index);
@@ -406,7 +398,7 @@ deRfun publish(long home, long saved, long begin): long {
     index = index + 1L;
   }
   if (total > 0L) {
-    copySpan(saved + 8448L + skip * 8L, base + 8448L, total);
+    obr::oct::copy(saved + 16640L + skip * 8L, base + 16640L, total);
   }
   return 0L;
 }
@@ -422,12 +414,12 @@ deRfun setSolo(long home, long saved, string arg0): long {
   memory::store64(1L, base);
   memory::store64(raw, base + 128L);
   long index = 0L;
-  while (index < 64L) {
+  while (index < 128L) {
     memory::store64(0L, base + 256L + index * 64L);
     index = index + 1L;
   }
   memory::store64(raw, base + 256L);
-  putText(base + 8448L, 0L, arg0);
+  putText(base + 16640L, 0L, arg0);
   return 0L;
 }
 
@@ -440,7 +432,7 @@ deRfun argsBegin(long home, long saved): long {
   memory::store64(0L, base);
   memory::store64(0L, base + 128L);
   long index = 0L;
-  while (index < 64L) {
+  while (index < 128L) {
     memory::store64(0L, base + 256L + index * 64L);
     index = index + 1L;
   }
@@ -451,12 +443,12 @@ deRfun argsPush(long home, long addr, long count): long {
   long base = obr::proc::args(home);
   long have = memory::load64(base);
   long total = memory::load64(base + 128L);
-  if (have < 0L || have >= 64L || count < 0L || count > 8192L || total + count > 8192L) {
+  if (have < 0L || have >= 128L || count < 0L || count > 8192L || total + count > 8192L) {
     return 1L;
   }
   memory::store64(count, base + 256L + have * 64L);
   if (count > 0L) {
-    copySpan(addr, base + 8448L + total * 8L, count);
+    obr::oct::copy(addr, base + 16640L + total * 8L, count);
   }
   memory::store64(have + 1L, base);
   memory::store64(total + count, base + 128L);
@@ -489,7 +481,7 @@ deRfun shellRun(long home, long cmdAt, long cmdLen): long {
     return 2L;
   }
   obr::proc::close(home, readEnd);
-  long win = obr::proc::alloc(home, 139520L);
+  long win = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
     obr::proc::dup2(home, saved, 0L);

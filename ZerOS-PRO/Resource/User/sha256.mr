@@ -1,0 +1,2 @@
+/* SHA-256（FIPS 180-4）。address/length 是位地址 + 字节数；outAddress 是位地址。 */
+deRfun sha256(long address, long length, long outAddress): long;

@@ -1,0 +1,38 @@
+/* P3 chown：uid gid path。 */
+import memory;
+import obr.sys;
+
+deRfun parseNum(long at, long count): long {
+  long value = 0L;
+  long index = 0L;
+  while (index < count) {
+    long ch = memory::loadOctet(at + index * 8L);
+    if (ch < 48L || ch > 57L) {
+      return -1L;
+    }
+    value = value * 10L + (ch - 48L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 4L) {
+    obr::sys::puts(2L, home, "chown: uid gid path required\n");
+    obr::sys::exit(2L);
+  }
+  long uid = parseNum(obr::sys::argPtr(home, 1L), obr::sys::argLen(home, 1L));
+  long gid = parseNum(obr::sys::argPtr(home, 2L), obr::sys::argLen(home, 2L));
+  if (uid < 0L || gid < 0L) {
+    obr::sys::puts(2L, home, "chown: bad id\n");
+    obr::sys::exit(2L);
+  }
+  long path = obr::sys::cstr(home, obr::sys::argPtr(home, 3L), obr::sys::argLen(home, 3L));
+  if (obr::sys::chown(path, uid, gid) < 0L) {
+    obr::sys::puts(2L, home, "chown: failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

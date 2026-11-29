@@ -1,0 +1,112 @@
+{
+  "schema": "zeros.machine.spec/1",
+  "addressBits": 32,
+  "coreCount": 8,
+  "residentCore": 2,
+  "sandboxCore": 1,
+  "loaderCore": 3,
+  "userCores": [
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "dataFloorBits": 1048576,
+  "slotBits": 268435456,
+  "officialSlotCount": 256,
+  "ram": {
+    "unitCount": 256,
+    "unitSizeBytes": 2097152,
+    "shallowPolicy": "per-unit",
+    "deepDimension": 8
+  },
+  "compat": {
+    "spaceBytes": 16777216,
+    "userFloorBytes": 4096
+  },
+  "font": {
+    "fileOctetsMax": 33554432
+  },
+  "pool": {
+    "mapReserveOctets": 67108864,
+    "legacyRegionOctets": 35651584,
+    "largeRegionOctets": 41943040
+  },
+  "compiler": {
+    "spAtBits": 68173760,
+    "stackAtBits": 68173824,
+    "frameAtBits": 70729728,
+    "staticAtBits": 71319552,
+    "heapPtrAtBits": 70795264,
+    "heapAtBits": 71843840,
+    "uiAtBits": 70680576,
+    "stackStrideBits": 524288,
+    "heapStrideBits": 67108864,
+    "staticStrideBits": 65536,
+    "imageStageOctets": 2097152,
+    "taskDataFloorBits": 1048576,
+    "user": {
+      "spAtBits": 5636096,
+      "stackAtBits": 5636160,
+      "frameAtBits": 6356992,
+      "staticAtBits": 6430720,
+      "heapPtrAtBits": 6365184,
+      "heapAtBits": 6496256,
+      "uiAtBits": 6291456,
+      "stackStrideBits": 524288,
+      "heapStrideBits": 524288,
+      "staticStrideBits": 65536,
+      "spanBits": 5971968
+    }
+  },
+  "kernel": {
+    "taskCount": 512,
+    "taskWords": 19,
+    "slotCount": 256,
+    "inodeCount": 512,
+    "dentryCount": 512,
+    "pipeCount": 64,
+    "deviceCount": 16,
+    "ringRoomBytes": 4096,
+    "pathDepth": 128,
+    "scratchBytes": 8192,
+    "memSlots": 6,
+    "memCapBytes": 1048576,
+    "nasHoldOctets": 90176,
+    "tableOffsetBits": 65536,
+    "inodeStrideBits": 768,
+    "dentryStrideBits": 384,
+    "nameStrideBits": 4096,
+    "ofdCount": 2048,
+    "ofdStrideBits": 384,
+    "pipeStrideBits": 448,
+    "devStrideBits": 768,
+    "bucketCount": 512,
+    "fileCount": 4096,
+    "fileStrideBits": 128
+  },
+  "console": {
+    "cols": 160,
+    "rows": 48,
+    "cellBits": 32,
+    "attrBits": 64,
+    "stateBits": 1856,
+    "headBits": 1024,
+    "lineTableBits": 3072,
+    "inputQueueBits": 4096,
+    "gridEndBits": 253952,
+    "commBaseBits": 262144,
+    "commStrideBits": 320,
+    "attrBaseBits": 425984,
+    "attrEndBits": 917504
+  },
+  "window": {
+    "bits": 4194304,
+    "perCore": 40,
+    "lowCount": 16,
+    "highBaseBits": 167772160,
+    "argBlockBits": 4194304,
+    "heapOffsetBits": 720896
+  }
+}

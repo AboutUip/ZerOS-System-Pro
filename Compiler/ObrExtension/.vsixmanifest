@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 	<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011" xmlns:d="http://schemas.microsoft.com/developer/vsx-schema-design/2011">
 		<Metadata>
-			<Identity Language="en-US" Id="objective-r-file-support" Version="0.6.0" Publisher="kitepromiss" />
+			<Identity Language="en-US" Id="objective-r-file-support" Version="0.7.8" Publisher="kitepromiss" />
 			<DisplayName>ObjectiveR File Support</DisplayName>
-			<Description xml:space="preserve">Obr / ModuleR / ZAP：着色、补全、悬停、键入检查，并用 obrc 做动态诊断。ZPB1 与 ZNB1 程序映像预览。</Description>
+			<Description xml:space="preserve">Obr / ModuleR / ZAP：着色、补全、悬停、键入检查，并用 obrc 做动态诊断。ZPB1 / ZNB1 程序映像、ZLO1 对象与 ZLA1 归档预览。</Description>
 			<Tags>theme,icon-theme,snippet,objective-r-obr,ObjectiveRObr,Obr,__ext_obr,objective-r-mr,ObjectiveRModuleR,ModuleR,__ext_mr,zap,ZAP,__ext_zap,zap-binary,ZAPBinary,zap-library,ZAPLibrary,__ext_lib</Tags>
 			<Categories>Programming Languages</Categories>
 			<GalleryFlags>Public</GalleryFlags>

@@ -1,0 +1,6 @@
+import obr.sys;
+
+deRfun main(): int {
+  obr::sys::exit(0L);
+  return 0;
+}

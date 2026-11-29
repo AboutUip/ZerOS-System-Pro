@@ -45,14 +45,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -94,7 +86,7 @@ deRfun cannot(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun shut(long home, long fd): void {
@@ -181,11 +173,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -305,7 +297,7 @@ deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
       if (n > 4096L) {
         n = 4096L;
       }
-      copySpan(obr::proc::bytes(home), chunk, n);
+      obr::oct::copy(obr::proc::bytes(home), chunk, n);
       long pending = n;
       long at = 0L;
       while (pending > 0L) {
@@ -313,7 +305,7 @@ deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
         if (part > 4096L) {
           part = 4096L;
         }
-        copySpan(chunk + at * 8L, obr::proc::bytes(home), part);
+        obr::oct::copy(chunk + at * 8L, obr::proc::bytes(home), part);
         if (obr::proc::write(home, dstFd, offset, part) != 0L) {
           return 1L;
         }
@@ -379,7 +371,7 @@ deRfun place(long home, long src, long srcLen, long dst, long dstLen, long targe
         return 1L;
       }
     } else if (regular(kind) == 1L) {
-      copySpan(dst, target, dstLen);
+      obr::oct::copy(dst, target, dstLen);
       targetLen = dstLen;
     } else {
       cannot(home, dst, dstLen);
@@ -390,7 +382,7 @@ deRfun place(long home, long src, long srcLen, long dst, long dstLen, long targe
       cannot(home, dst, dstLen);
       return 1L;
     }
-    copySpan(dst, target, dstLen);
+    obr::oct::copy(dst, target, dstLen);
     targetLen = dstLen;
   } else {
     cannot(home, dst, dstLen);

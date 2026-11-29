@@ -24,6 +24,7 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as CpuConfigRoot } from "../Config/CpuConfig";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as MapConfigRoot } from "../Config/MapConfig";
 import { type ZerOS as TouchRoot } from "../Structure/MapTouch";
 
@@ -36,7 +37,7 @@ export namespace ZerOS {
       const DataFloor = CpuConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
       const SlotBits = CpuConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const CoreCount = CpuConfigRoot.Hardware.Cpu.Config.OfficialCoreCount;
-      const MapEndBits = CpuConfigRoot.Hardware.Cpu.Config.MapEndBits;
+      const MapArenaEndBits = MachineLayoutRoot.Hardware.Machine.MapArenaEndBits;
 
       type FillPage = TouchRoot.Hardware.Cpu.FillPage;
       type MapTouch = TouchRoot.Hardware.Cpu.MapTouch;
@@ -282,7 +283,7 @@ export namespace ZerOS {
        * 核心窗口里的栈和堆不会被 mmap 占走。尾区也不进这张表。
        */
       const machineOrigin = BigInt(DataFloor + CoreCount * SlotBits);
-      const machineLimit = BigInt(MapEndBits);
+      const machineLimit = BigInt(MapArenaEndBits);
       const machine = createLinearMap(machineOrigin, machineLimit);
 
       /** 主板和 mmap 指令共用这一张表。核心线程各有自己的模块副本，不能在那边记。 */

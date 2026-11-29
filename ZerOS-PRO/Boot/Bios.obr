@@ -16,8 +16,10 @@
    6272 由监督核在看到 shell 之后写成 1，这时还没读字体。6336 由固件看见 6272 之后写成 1，表示方标已经停笔。
    6400 是 Starting 的红点，0 到 5。6464 为 1 表示 Starting 已经画过一次。
    监督核读到 6336 之后才画终端。这四格和 4096、5952 一样走共享内存。
-   6528 是键盘环的写入次数。6592 是发布栅栏：槽里两个字写完后先把这格写成 0，再增加 6528。读的一侧忽略 6592 的值。6656 起五个槽，每槽两个字、共 128 位，到 7296 为止。
-   7296 这一个字是引导探针，不属于键盘环。装入程序、固件和监督核按阶段把编号写进去。4416 和 6592 都是整字，不压到这一个探针，也不写到 7360。
+   6528 是键盘环的写入次数。6656 起五个槽，每槽两个字、共 128 位，到 7296 为止。
+   发布栅栏不再写 6592（硬件不认识这一格）：槽里两个字写完后 memory::fence() 把已写的
+   交上主板，再增加 6528；读的一侧看见新次数时槽已经完整。
+   7296 这一个字是引导探针，不属于键盘环。装入程序、固件和监督核按阶段把编号写进去。4416 仍是整字；6592 保留为整字空档，不压到这一个探针，也不写到 7360。
    固件的 store.64 和监督核送出的邮箱段，主板都用宿主时钟记下时刻。不是协议字段。
    停笔之后、且不在设置里时，按下（含重复）先写入这个环，再交给原来的按键处理。
    这一段必须进共享内存，监督核才读得到。7360 起仍是显示器尺寸，不要写进去。
@@ -56,6 +58,7 @@ import memory;
 import pointer;
 import obr.widget;
 import panel;
+import obr.atomic;
 
 /* 从高位往低位把一个非负整数画成字形，返回写完后的横坐标。 */
 deRfun putnum(long x, long y, long value, long color): long {
@@ -854,7 +857,9 @@ deRfun paint(): void {
    方向 2 的载荷是 4544。宿主在同一次交换里写上五个字。队列空时返回 -1。 */
 deRfun poll(): int {
   long* port = (long*)4480;
-  long* count = (long*)4352;
+  /* 语义而非巧合：4352 是固件/宿主观测共享的键盘完成次数，必须逐次落到共享内存；
+     volatile 保证轮询里的读和写不会被合并或删掉。 */
+  volatile long* count = (volatile long*)4352;
   long* name = (long*)4864;
   long* mods = (long*)4928;
   if (*port == 4L) {
@@ -891,7 +896,8 @@ deRfun onkey(): void {
   long* depth = (long*)5376;
   long* selection = (long*)5568;
   if (*name == 0x323146L) {
-    long* done = (long*)5952;
+    /* 语义而非巧合：5952 是结束标志，固件/内核/固件装入程序共享。 */
+    volatile long* done = (volatile long*)5952;
     if (*done != 0L) {
       return;
     }
@@ -921,7 +927,8 @@ deRfun onkey(): void {
     }
     clear();
     /* 倒计时还没排上核心 3 时回到等待，否则完成标记来了也进不了加载。 */
-    if (*(long*)6016 == 0L && *(long*)5952 == 0L) {
+    volatile long* doneFlag = (volatile long*)5952;
+    if (*(long*)6016 == 0L && *doneFlag == 0L) {
       *mode = 0L;
     } else {
       *mode = 1L;
@@ -1012,12 +1019,15 @@ deRfun loadDebug(): void {
   if (read != 0L || closed != 0L || got != 1L) {
     return;
   }
+  /* 语义而非巧合：8128 是调试开关共享字。NAS 读回先落成八位组，这里再按整字
+     volatile 写回；每次读写都是真的访存，主板才看得见。 */
   long value = memory::loadOctet(8128L) & 255L;
+  volatile long* debug = (volatile long*)8128;
   if (value == 0L) {
-    *(long*)8128 = 0L;
+    *debug = 0L;
     return;
   }
-  *(long*)8128 = 1L;
+  *debug = 1L;
 }
 
 /* 固件类别里的调试页。 */
@@ -1040,11 +1050,13 @@ deRfun debugBarTop(): long {
 
 /* 在关和开之间换一档。整字写到 8128，页面看见之后落进 /boot/debug。 */
 deRfun flipDebug(): void {
-  if (*(long*)8128 == 0L) {
-    *(long*)8128 = 1L;
+  /* 语义而非巧合：8128 整字出核心，页面看见 store.64 才把同一位写入 /boot/debug。 */
+  volatile long* debug = (volatile long*)8128;
+  if (*debug == 0L) {
+    *debug = 1L;
     return;
   }
-  *(long*)8128 = 0L;
+  *debug = 0L;
 }
 
 /* 固件类别里的显示器页。详情层不算。 */
@@ -1660,7 +1672,8 @@ deRfun debugFace(): void {
   long ink = obr::ui::rgb(232L, 236L, 242L);
   long accent = obr::ui::rgb(88L, 168L, 255L);
   long fill = obr::ui::rgb(24L, 36L, 52L);
-  if (*(long*)8128 != 0L) {
+  volatile long* debug = (volatile long*)8128;
+  if (*debug != 0L) {
     fill = obr::ui::rgb(28L, 72L, 48L);
     ink = obr::ui::rgb(196L, 236L, 210L);
     obr::ui::round(left, y, wide, 28L, 6L, fill, 255L);
@@ -1841,19 +1854,26 @@ deRfun starting(long dot): void {
    监督核在字体已经映射、准备铺终端时把 6272 写成 1。这里先写下 6336 再停笔，方标不再盖住终端。 */
 deRfun main(): int {
   long* mode = (long*)4096;
-  long* count = (long*)4352;
+  /* 语义而非巧合：4352/5952 是固件/监督核共享格；6272/6336 是停笔握手。
+     volatile 访问保证每次读写都发射，不被编译器按「读过的值」省掉。 */
+  volatile long* count = (volatile long*)4352;
   long* port = (long*)4480;
   long* tick = (long*)5696;
-  long* done = (long*)5952;
+  volatile long* done = (volatile long*)5952;
   long* armed = (long*)6016;
+  volatile long* stop = (volatile long*)6272;
+  volatile long* ack = (volatile long*)6336;
   gl::load();
+  *(long*)7296 = 48L;
   *mode = 0L;
   *count = 0L;
   *tick = 0L;
   *done = 0L;
   *armed = 0L;
-  *(long*)6272 = 0L;
-  *(long*)6336 = 0L;
+  *stop = 0L;
+  *ack = 0L;
+  /* 先把复位后的握手字交上主板，再开始画加载画面/调度核心 3。 */
+  memory::fence();
   *(long*)6400 = 0L;
   *(long*)6464 = 0L;
   *(long*)7360 = 0L;
@@ -1868,7 +1888,9 @@ deRfun main(): int {
   *(long*)8000 = 0L;
   *(long*)8064 = 0L;
   loadPanel();
+  *(long*)7296 = 51L;
   loadDebug();
+  *(long*)7296 = 49L;
   long index = 0L;
   long matched = 0L;
   while (index != 4L && matched == 0L) {
@@ -1885,6 +1907,7 @@ deRfun main(): int {
     halt();
     return 0;
   }
+  *(long*)7296 = 50L;
   /* 编号 5：键盘口已经在，马上调度核心 3。F12 仍可进设置，直到 5952 写成 1。 */
   *(long*)7296 = 5L;
   obr::os::schedule(3L);
@@ -1913,6 +1936,7 @@ deRfun main(): int {
         long* intro = (long*)6144;
         *phase = 0L;
         *intro = 0L;
+        *(long*)7296 = 52L;
         loading();
       } else {
         /* 不在这里 dwell。内核正在读盘，墙钟等待会和这次读盘卡在同一条宿主线程上。
@@ -1930,9 +1954,12 @@ deRfun main(): int {
         }
       }
     } else if (*done != 0L) {
-      /* 6272 为 1 时终端已经准备好。先答应 6336，这一拍不再画方标，监督核才铺终端。 */
-      if (*(long*)6272 != 0L) {
-        *(long*)6336 = 1L;
+      /* 6272 为 1 时终端已经准备好。先答应 6336，这一拍不再画方标，监督核才铺终端。
+         语义而非巧合：volatile 写 + fence 是 release——应答先上主板，后面这拍不再
+         碰共享格。 */
+      if (*stop != 0L) {
+        *ack = 1L;
+        memory::fence();
         /* 终端已经在画。这里再睡 40 毫秒会占住宿主线程，壳要等这一拍结束才看得到按键。
            收件箱仍由前台等待时的让出上限交给固件，不再额外睡。 */
       } else {

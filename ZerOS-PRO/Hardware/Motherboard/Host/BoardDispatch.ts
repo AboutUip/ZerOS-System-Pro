@@ -35,6 +35,8 @@ import { ZerOS as PointerConfigRoot } from "../../Pointer/Config/PointerConfig";
 import { ZerOS as QueryRoot } from "./HardwareQuery";
 import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 
 export namespace ZerOS {
@@ -97,6 +99,10 @@ export namespace ZerOS {
       const debugRunDecision = DebugRunRoot.Hardware.Debug.debugRunDecision;
       const attachTracePage = TracePageRoot.Hardware.Diagnostics.attachTracePage;
       const detachTracePage = TracePageRoot.Hardware.Diagnostics.detachTracePage;
+      const attachPerfProbePage = PerfProbeRoot.Hardware.Diagnostics.attachPerfProbePage;
+      const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
+      const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
+      const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
       const traceSpanBegin = TracePageRoot.Hardware.Diagnostics.traceSpanBegin;
       const traceSpanEnd = TracePageRoot.Hardware.Diagnostics.traceSpanEnd;
@@ -292,12 +298,18 @@ export namespace ZerOS {
         });
       }
       let powering = false;
+      let probeFrameId = 0;
 
       /** 显卡已经坐上之后才接受 Present。副本原样送回页面。 */
       function onPresent(): void {
         const span = traceSpanBegin(TraceOp.Frame, TraceLayer.Host, -1, 0, 0, 0);
+        const probeId = ++probeFrameId;
+        perfMark(PerfProbeKind.FrameStart, probeId, 0, 0, 0);
+        perfCounter(PerfProbeKind.FrameStart);
         void presentFrame().then(
           (frame): void => {
+            perfMark(PerfProbeKind.FramePresent, probeId, frame.frameWidth, frame.frameHeight, 0);
+            perfCounter(PerfProbeKind.FramePresent);
             const pixels = frame.pixels;
             const buffer = pixels.buffer;
             if (!(buffer instanceof ArrayBuffer)) {
@@ -460,6 +472,29 @@ export namespace ZerOS {
             traceInstant(TraceOp.HostMessage, TraceLayer.Host, -1, code, 0);
           }
         }
+        if (readKind(record) === MailMessage.KernelRead) {
+          /* 调试：从内存线程读客机内核窗口的一段字节。只给页面诊断用。 */
+          const address = record["address"];
+          const length = record["length"];
+          if (typeof address === "number" && typeof length === "number"
+            && Number.isInteger(address) && Number.isInteger(length) && length > 0 && length <= 16384) {
+            try {
+              const bytes = sharedMemoryLink().readSpan(BigInt(address), length);
+              globalThis.postMessage({ kind: MailMessage.KernelBytes, bytes });
+            } catch {
+              globalThis.postMessage({ kind: MailMessage.KernelBytes, bytes: new Uint8Array(0) });
+            }
+          }
+          return;
+        }
+        if (readKind(record) === MailMessage.IrqTest) {
+          /* M2a host-only test: forward to the CPU thread; it replies with IrqTestResult. */
+          const id = record["id"];
+          if (typeof id === "number" && Number.isInteger(id)) {
+            CpuSeatRoot.Hardware.Motherboard.requestIrqTest(id, record["command"]);
+          }
+          return;
+        }
         if (readKind(record) === MailMessage.Run) {
           onRun(record);
           return;
@@ -489,6 +524,10 @@ export namespace ZerOS {
           const pushed = pushInbox(words);
           if (pushed === "ok") {
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Inbox, words.length);
+            if (words.length >= 7) {
+              perfMark(PerfProbeKind.HostKey, Number(words[6] ?? 0n), Number(words[4] ?? 0n), words.length, 0);
+              perfCounter(PerfProbeKind.HostKey);
+            }
             CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention();
           } else {
             traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Inbox, pushed === "overflow" ? TraceRejectReason.Overflow : TraceRejectReason.Invalid);
@@ -522,6 +561,11 @@ export namespace ZerOS {
             detachTracePage();
             CpuSeatRoot.Hardware.Motherboard.attachTrace(null);
           }
+          return;
+        }
+        if (readKind(record) === MailMessage.PerfProbe) {
+          const buffer = record["buffer"];
+          attachPerfProbePage(buffer instanceof SharedArrayBuffer ? buffer : null);
           return;
         }
         if (readKind(record) !== MailMessage.Power) {

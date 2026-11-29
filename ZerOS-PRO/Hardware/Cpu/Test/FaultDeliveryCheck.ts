@@ -115,6 +115,22 @@ export namespace ZerOS {
         ]);
       }
 
+      function deliveryErrorText(error: unknown): string {
+        return error instanceof Error ? error.message : String(error);
+      }
+
+      /**
+       * 把失败和清理结果合成一条。清理失败不能盖住原来的核对失败，
+       * 所以两条都写进消息，原错误留在 cause 里。
+       */
+      function withDeliveryCleanup(failure: unknown, cleanupErrors: readonly string[]): Error {
+        if (cleanupErrors.length === 0) {
+          return failure instanceof Error ? failure : new Error(deliveryErrorText(failure));
+        }
+        const message = `${deliveryErrorText(failure)}; delivery cleanup failed: ${cleanupErrors.join("; ")}`;
+        return new Error(message, { cause: failure });
+      }
+
       /** 先对完全部短语，再在核上核对三种上报。结束时 0 号和 3 号都回到停止，且 3 号不再是客核心。 */
       export async function runFaultDeliveryCheck(): Promise<void> {
         const seenCodes = new Set<number>();
@@ -146,6 +162,8 @@ export namespace ZerOS {
         parkInstalledFaults(true);
         openFaultDelivery();
         let opened = false;
+        let failure: unknown = null;
+        const cleanupErrors: string[] = [];
         try {
           seatImage(0, divZero());
           schedule(0);
@@ -218,7 +236,14 @@ export namespace ZerOS {
           if (logged.length !== beforeGuest + 1 || last?.Core !== 3) {
             fail("a guest-task fault was not kept in the log");
           }
+          if (coreState(0) !== CoreStateHalted || coreState(3) !== CoreStateHalted) {
+            fail("a core was still running after the delivery samples");
+          }
+        } catch (error: unknown) {
+          failure = error;
         } finally {
+          /* 不管核对停在哪一步，3 号都已经不再当客核心，0 号也不能留着除零程序。
+             清理放在 gate 交还之后；清理本身失败只记录，不覆盖上面的失败。 */
           if (opened) {
             try {
               await runGuest(0, guestLines([
@@ -226,17 +251,26 @@ export namespace ZerOS {
                 "release r1",
                 "halt",
               ]));
+            } catch (error: unknown) {
+              cleanupErrors.push(`the supervisor could not be released: ${deliveryErrorText(error)}`);
             } finally {
               clearGate();
             }
           }
+          for (const ordinal of [0, 3]) {
+            try {
+              clearInstalled(ordinal);
+            } catch (error: unknown) {
+              cleanupErrors.push(`core ${String(ordinal)} could not drop its test image: ${deliveryErrorText(error)}`);
+            }
+          }
         }
-        if (coreState(0) !== CoreStateHalted || coreState(3) !== CoreStateHalted) {
-          fail("a core was still running after the delivery samples");
+        if (failure !== null) {
+          throw withDeliveryCleanup(failure, cleanupErrors);
         }
-        /* 除零程序不能留着。0 号接下来要做寄存器核对，3 号稍后由固件装入装入程序。 */
-        clearInstalled(0);
-        clearInstalled(3);
+        if (cleanupErrors.length > 0) {
+          fail(cleanupErrors.join("; "));
+        }
       }
     }
   }

@@ -1,6 +1,6 @@
 # ZTrace 能力路线图
 
-> 当前交付：**ZTrace v1.1**（2026-11-02）。v2 P4 进行中；完整计划在 `dev/Plan/ZTrace-v2.md`，v1.1 交付计划在 `dev/Plan/ZTrace-v1.1.md`。
+> 当前交付：**ZTrace v1.1**（2026-11-02）。v2 P4 进行中；完整计划在本地（不交付）。
 
 ## 1. 目标
 
@@ -120,7 +120,7 @@
 
 当前：
 
-- 已有 54 条 `/bin` 命令的全量完成语料、受控 runner 和进程级硬超时。
+- 已有 171 条 `/bin` 命令的全量完成语料、受控 runner 和进程级硬超时。
 - 故障注入、压力/长跑、交互输入仍不足；语料只验证完成，不比较输出语义。
 
 下一步：
@@ -170,12 +170,12 @@
 
 ## 5. v2 开工资格
 
-ZTrace v2 的完整计划在本地 `dev/Plan/ZTrace-v2.md`，不进入版本库；v2 全量范围包含 2026-11-01 两次审计发现 A1–A15，不以首期范围替代全量范围。进入 v2 实现前必须满足：
+ZTrace v2 的完整计划在本地（不交付），不进入版本库；仓库内不保留计划摘要。v2 全量范围包含 2026-11-01 两次审计发现 A1–A15，不以首期范围替代全量范围。进入 v2 实现前必须满足：
 
 | Gate | 条件 | 证据 |
 |------|------|------|
 | G0 命名与边界 | 产品名 ZTrace；工具侧在 `Compiler/Debugger`；Hardware 实现不动 | 文档和目录评审 |
-| G1 基线产物 | 一张干净的 54/54 全量语料 capture，含预期退出码/诊断结果 | `corpus-summary.json`、`gate.json` |
+| G1 基线产物 | 一张干净的 171/171 全量语料 capture，含预期退出码/诊断结果 | `corpus-summary.json`、`gate.json` |
 | G2 格式契约 | v2 schema、兼容策略、v1 capture 仍可读 | schema 文档 + 迁移测试 |
 | G3 开销与长跑 | 默认开销预算、benchmark、`At` 回绕方案、至少 8 小时 soak | 基准报告 + 长跑 capture |
 | G4 深度 | command scope/provenance、全核符号、原生/解释器故障栈、服务内存逐批归属、TaskWait/TaskExit/exitCode | 设计评审 + 小样本 |
@@ -183,9 +183,9 @@ ZTrace v2 的完整计划在本地 `dev/Plan/ZTrace-v2.md`，不进入版本库�
 | G6 设计伙伴 | 3–5 个团队试用，至少 1 个官方链路试点 | 试用记录 + 定位时间对比 |
 | G7 发布承诺 | 支持边界、SLO、兼容窗口、责任人 | 发布检查表 |
 
-G1b 的退出传输已改用宿主侧 `ProcessExit`（ZAP 和 native 服务 28 调用点直接读 `home+128`）。全量曾停在 46/54，根因是 VFS 固定路径缓存耗尽；VFS 已扩到 512 项并加满时回收，最终全量 **54/54**、门禁 **8/8**。`--require-exit-codes` 可作为发布门禁。
+G1b 的退出传输已改用宿主侧 `ProcessExit`（ZAP 和 native 服务 28 调用点直接读 `home+128`）。全量曾停在 46/54，根因是 VFS 固定路径缓存耗尽；VFS 已扩到 512 项并加满时回收，最终 v1.1 全量 **54/54**；当前语料 **171 条**，门禁 **8/8** 的最近结果以实际 capture 为准。`--require-exit-codes` 可作为发布门禁。
 
-G4 正在进行：A2/A3 基础已完成，解释器核有 8 个寄存器、栈指针和失败栈字节通道；fault 有 `HostStack`/`GuestStack` 摘要，命令报告只留本次 stop/fault；全量 54/54、门禁 8/8 仍保持。A4（全核符号/构建 ID）和逐帧 `GuestStack` 仍未完成；`StackBytes` 还缺真实命令 fault 样本。
+G4 正在进行：A2/A3 基础已完成，解释器核有 8 个寄存器、栈指针和失败栈字节通道；fault 有 `HostStack`/`GuestStack` 摘要，命令报告只留本次 stop/fault；当前语料 171 条；门禁 8/8 的最近结果以实际 capture 为准。A4（全核符号/构建 ID）和逐帧 `GuestStack` 仍未完成；`StackBytes` 还缺真实命令 fault 样本。
 
 没有 G0–G7 的证据，不进入 v2 功能开发。
 

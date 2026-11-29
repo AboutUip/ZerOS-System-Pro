@@ -1,0 +1,97 @@
+import memory;
+import base64;
+
+deRfun b64Char(long index): long {
+  if (index < 26L) {
+    return 65L + index;
+  }
+  if (index < 52L) {
+    return 97L + index - 26L;
+  }
+  if (index < 62L) {
+    return 48L + index - 52L;
+  }
+  if (index == 62L) {
+    return 43L;
+  }
+  return 47L;
+}
+
+deRfun b64Value(long ch): long {
+  if (ch >= 65L && ch <= 90L) {
+    return ch - 65L;
+  }
+  if (ch >= 97L && ch <= 122L) {
+    return ch - 97L + 26L;
+  }
+  if (ch >= 48L && ch <= 57L) {
+    return ch - 48L + 52L;
+  }
+  if (ch == 43L) {
+    return 62L;
+  }
+  if (ch == 47L) {
+    return 63L;
+  }
+  return -1L;
+}
+
+deRfun base64Encode(long inAt, long inLen, long outAt): long {
+  long out = 0L;
+  long index = 0L;
+  while (index + 2L < inLen) {
+    long a = memory::loadOctet(inAt + index * 8L) & 0xFFL;
+    long b = memory::loadOctet(inAt + (index + 1L) * 8L) & 0xFFL;
+    long c = memory::loadOctet(inAt + (index + 2L) * 8L) & 0xFFL;
+    memory::storeOctet(b64Char(a >> 2L), outAt + out * 8L);
+    memory::storeOctet(b64Char(((a & 3L) << 4L) | (b >> 4L)), outAt + (out + 1L) * 8L);
+    memory::storeOctet(b64Char(((b & 15L) << 2L) | (c >> 6L)), outAt + (out + 2L) * 8L);
+    memory::storeOctet(b64Char(c & 63L), outAt + (out + 3L) * 8L);
+    out = out + 4L;
+    index = index + 3L;
+  }
+  if (index < inLen) {
+    long a = memory::loadOctet(inAt + index * 8L) & 0xFFL;
+    memory::storeOctet(b64Char(a >> 2L), outAt + out * 8L);
+    if (index + 1L < inLen) {
+      long b = memory::loadOctet(inAt + (index + 1L) * 8L) & 0xFFL;
+      memory::storeOctet(b64Char(((a & 3L) << 4L) | (b >> 4L)), outAt + (out + 1L) * 8L);
+      memory::storeOctet(b64Char((b & 15L) << 2L), outAt + (out + 2L) * 8L);
+      memory::storeOctet(61L, outAt + (out + 3L) * 8L);
+    } else {
+      memory::storeOctet(b64Char((a & 3L) << 4L), outAt + (out + 1L) * 8L);
+      memory::storeOctet(61L, outAt + (out + 2L) * 8L);
+      memory::storeOctet(61L, outAt + (out + 3L) * 8L);
+    }
+    out = out + 4L;
+  }
+  memory::storeOctet(0L, outAt + out * 8L);
+  return out;
+}
+
+deRfun base64Decode(long inAt, long inLen, long outAt): long {
+  long out = 0L;
+  long bits = 0L;
+  long acc = 0L;
+  long index = 0L;
+  while (index < inLen) {
+    long ch = memory::loadOctet(inAt + index * 8L) & 0xFFL;
+    if (ch == 61L) {
+      break;
+    }
+    long value = b64Value(ch);
+    if (value < 0L) {
+      return -22L;
+    }
+    acc = ((acc << 6L) | value) & 0xFFFFFFL;
+    bits = bits + 6L;
+    if (bits >= 8L) {
+      bits = bits - 8L;
+      memory::storeOctet((acc >> bits) & 0xFFL, outAt + out * 8L);
+      out = out + 1L;
+    }
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, outAt + out * 8L);
+  return out;
+}

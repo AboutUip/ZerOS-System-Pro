@@ -1,0 +1,192 @@
+{
+  "schema": "zeros.machine.spec/2",
+  "layout": {
+    "alignBytes": 4096
+  },
+  "addressBits": 32,
+  "coreCount": 8,
+  "residentCore": 2,
+  "sandboxCore": 1,
+  "loaderCore": 3,
+  "userCores": [
+    3,
+    4,
+    5,
+    6,
+    7
+  ],
+  "ram": {
+    "unitCount": 256,
+    "unitSizeBytes": 2097152,
+    "shallowPolicy": "per-unit",
+    "deepDimension": 8
+  },
+  "mmu": {
+    "vaBits": 32,
+    "vaBitAddressBits": 35,
+    "pointerBits": 64,
+    "pageBits": 12,
+    "levels": 2,
+    "pteBytes": 4,
+    "tableEntries": 1024,
+    "userLimitBytes": 3221225472,
+    "directMapBaseBytes": 3221225472,
+    "directMapBytes": 536870912,
+    "vmallocBaseBytes": 3758096384,
+    "kernelImageBaseBytes": 4278190080,
+    "asidBits": 16,
+    "tlbEntries": 64,
+    "shootdown": "descriptor-index-ipi",
+    "pageTableBudgetBytes": 25165824,
+    "kernelPageTableBytes": 1048576,
+    "pteMatBits": [
+      8,
+      9
+    ],
+    "pteProtNoneBit": 10,
+    "pteCowBit": 11,
+    "structPageBytes": 32,
+    "rmapEntryBytes": 16,
+    "mmioMemoryType": "uc",
+    "imageMaxBytes": 268435456,
+    "stackMaxBytes": 8388608,
+    "maxMapCount": 8192,
+    "vmaNodeBudgetBytes": 4194304,
+    "rmapBudgetBytes": 4194304
+  },
+  "kernel": {
+    "taskCount": 544,
+    "inodeCount": 512,
+    "dentryCount": 512,
+    "pipeCount": 64,
+    "deviceCount": 16,
+    "ringRoomBytes": 4096,
+    "pathDepth": 128,
+    "scratchBytes": 8192,
+    "memSlots": 6,
+    "memCapBytes": 1048576,
+    "nasHoldBytes": 90176,
+    "inodeStrideBits": 768,
+    "dentryStrideBits": 384,
+    "nameStrideBits": 4096,
+    "ofdCount": 8192,
+    "ofdStrideBits": 1024,
+    "fdSoftLimit": 256,
+    "fdHardLimit": 1024,
+    "pipeStrideBits": 448,
+    "devStrideBits": 768,
+    "bucketCount": 512,
+    "perCpuWindowBytes": 32768,
+    "perCpuStaticBytes": 98304,
+    "perCpuStaticTotalBytes": 786432,
+    "bootStackBytes": 16384,
+    "idleStackBytes": 16384,
+    "userTaskCount": 512,
+    "kernelThreadMax": 32,
+    "residentCeilingBytes": 100663296,
+    "userThreadCount": 2000,
+    "stackBytes": 16384,
+    "stackGuardBytes": 4096,
+    "irqStackBytes": 16384,
+    "emergencyStackBytes": 16384,
+    "suiteScratchBytes": 65536
+  },
+  "boot": {
+    "stageBaseBytes": 1048576,
+    "stageBytes": 8388608,
+    "kernelImageMaxBytes": 2097152,
+    "infoBytes": 4096,
+    "argvMaxBytes": 131072
+  },
+  "userInit": {
+    "pieBaseBytes": 1048576,
+    "stackTopBytes": 3221225472,
+    "stackBytes": 8388608,
+    "argvMaxBytes": 131072,
+    "guardBytes": 4096,
+    "envMaxBytes": 131072,
+    "auxvMaxEntries": 32
+  },
+  "console": {
+    "cols": 160,
+    "rows": 48,
+    "cellBits": 32,
+    "attrBits": 64,
+    "stateBits": 1856,
+    "headBits": 1024,
+    "lineTableBits": 3072,
+    "inputQueueBits": 4096,
+    "commStrideBits": 320
+  },
+  "irq": {
+    "controller": "ZIRQ1",
+    "lines": 32,
+    "msi": "optional"
+  },
+  "iommu": {
+    "iovaBits": 32,
+    "pageBits": 12,
+    "levels": 2,
+    "pteBytes": 4,
+    "tableEntries": 1024,
+    "guardBytes": 65536,
+    "domains": "per-device",
+    "defaultDeny": true,
+    "identityMap": false,
+    "baseBytes": 3762327552,
+    "fault_irq": 31,
+    "domain_count": 16
+  },
+  "entropy": {
+    "deviceId": "trng0",
+    "barIndex": 0,
+    "fifoWords": 64
+  },
+  "mmioAperture": {
+    "baseBytes": 3762323456,
+    "sizeBytes": 515866624,
+    "alignmentBytes": 4096
+  },
+  "devices": [
+    {
+      "deviceId": "trng0",
+      "class": "TRNG",
+      "owner": "kernel",
+      "reserved_for": "none",
+      "claim_policy": "kernel-only",
+      "bars": [
+        {
+          "barIndex": 0,
+          "barSizeBytes": 8192,
+          "regBlockOffsetBytes": 4096,
+          "regBlockSizeBytes": 4096,
+          "doorbellPages": 0
+        }
+      ],
+      "irqLine": 20,
+      "msi": false,
+      "dmaQueues": 0,
+      "coherency": "coherent",
+      "reset": {
+        "method": "mmio",
+        "maxMs": 100
+      }
+    }
+  ],
+  "zap": {
+    "baseBytes": 3758096384,
+    "windowBytes": 524288,
+    "guardBytes": 4096,
+    "perCpu": true
+  },
+  "memoryPolicy": {
+    "reserveBytes": 8388608,
+    "oomWatermarkBytes": 16777216,
+    "maxOrder": 10,
+    "zeroOnFree": true
+  },
+  "font": {
+    "fileBytesMax": 33554432,
+    "stageBytes": 65536
+  }
+}

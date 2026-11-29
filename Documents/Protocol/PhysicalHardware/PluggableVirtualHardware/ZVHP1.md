@@ -1,8 +1,10 @@
-# ZVHP1 — ZerOS Virtual Hardware Pluggable Protocol · 第 1 版
+# ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/ZVHP1.md`  
 > 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZVHP1`  
+> 协议全名：ZerOS Virtual Hardware Pluggable Protocol  
+> 协议短名：`ZVHP`  
+> 协议标识：`ZVHP1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Motherboard/Slot/`
 
 ---
@@ -11,7 +13,7 @@
 
 ### 0.1 目的
 
-本文是 **ZerOS Virtual Hardware Pluggable Protocol 第 1 版（ZVHP1）** 的对外契约。
+本文是 **ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）** 的对外契约。
 
 - 规定虚拟硬件**可插拔替换**时，主机与第三方实现必须共用的**插座名、Provider 形态、绑定语义**。
 - 使社区实现可在**不修改坐座主机源码**的前提下替换参考实现。
@@ -21,8 +23,8 @@
 
 | 协议 | 职责 |
 |------|------|
-| **ZVHP1**（本文） | 插槽、Provider 元数据、`Bind` / `GetActive`、替换规则 |
-| **ZMP1** 等 | 某一子系统（如内存）的配置、异常、单元状态、引导字段（如 `MachineMemory`） |
+| **ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）**（本文） | 插槽、Provider 元数据、`Bind` / `GetActive`、替换规则 |
+| **ZerOS Memory Protocol（ZMP1）** 等领域协议 | 某一子系统（如内存）的配置、异常、单元状态、引导字段（如 `MachineMemory`） |
 
 声称提供「可插拔内存实现」时：**必须**同时符合 ZVHP1 **与** 该子系统领域协议（内存为 ZMP1）。  
 **禁止**仅满足其一却声称「可在 ZerOS-PRO 下热换内存」。
@@ -40,7 +42,7 @@
 
 仅当实现同时满足以下全部条件时，方可声称「完全兼容 ZVHP1」或同等含义：
 
-1. 协议标识字符串精确为 `ZVHP1`（四个字符，大小写敏感）；
+1. 协议标识字符串精确为 `ZVHP1`（五个字符，大小写敏感）；
 2. 提供本文规定的**全部必选字段与方法名**，拼写与大小写逐字一致；
 3. 遵守本文对 Slot / Provider / Bind / GetActive 的语义与角色约束；
 4. 对已登记子系统 Slot，其 Provider 所暴露的领域门面符合对应领域协议（如 Memory → ZMP1）；

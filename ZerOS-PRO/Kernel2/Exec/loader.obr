@@ -1,0 +1,202 @@
+/* P2a ZZAP loader。布局常量来自旧内核的 MachineLayout 生成块；
+   读 NAS 用 obr.nas，校验 ZZAP 头后 install 到目标核心。 */
+import loader;
+import memory;
+import obr.nas;
+import obr.os;
+
+deRfun loaderImageAt(): long {
+  return 675823616L;
+}
+
+deRfun loaderArena(long core): long {
+  return 1048576L + core * 268435456L;
+}
+
+deRfun loaderSlot(): long {
+  return 268435456L;
+}
+
+/* 校验 zeros.zap/1 头。长度/魔数/版本/头长/可执行位/payload 长度任一不符即拒绝；
+   SHA-256 在 P2c 的完整校验器接入，这里先冻结头与长度语义。 */
+deRfun loaderCheckZap(long size): long {
+  long base = loaderImageAt();
+  if (size < 64L || size > 33554432L) {
+    return -8L;
+  }
+  if (memory::loadOctet(base) != 90L || memory::loadOctet(base + 8L) != 90L) {
+    return -8L;
+  }
+  if (memory::loadOctet(base + 16L) != 65L || memory::loadOctet(base + 24L) != 80L) {
+    return -8L;
+  }
+  long version = memory::load16(base + 32L);
+  long headerBytes = memory::load16(base + 48L);
+  long flags = memory::load32(base + 64L);
+  long payloadBytes = memory::load32(base + 96L);
+  if (version != 1L || headerBytes != 64L) {
+    return -8L;
+  }
+  /* 语言里 `&` 只表示取地址；位 0 用取模读。 */
+  if (flags % 2L == 0L) {
+    return -8L;
+  }
+  if (payloadBytes < 1L || size != 64L + payloadBytes) {
+    return -8L;
+  }
+  return 0L;
+}
+
+/* 分块读满 bytes：每块 64 KiB 落到 loaderImageAt()+offset*8。
+   NAS 超时（status 1）时让出一拍再补读，至多 3 次；其它状态不重试。
+   短读继续下一块，读满后由调用方 close。 */
+deRfun loaderFill(long handle, long bytes, long* size): long {
+  *size = 0L;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) {
+      piece = 65536L;
+    }
+    long got = 0L;
+    long status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    long tries = 0L;
+    while (status == 1L && tries < 3L) {
+      obr::os::dwell(1L);
+      got = 0L;
+      status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+      tries = tries + 1L;
+    }
+    if (status != 0L) {
+      return status;
+    }
+    if (got < 1L) {
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  *size = bytes;
+  return 0L;
+}
+
+deRfun loaderReadPath(long pathAt, long* size): long {
+  *size = 0L;
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::statAt(pathAt, &kind, &bytes);
+  if (status != 0L) {
+    return status;
+  }
+  if (kind != 1L) {
+    return -13L;
+  }
+  if (bytes < 64L || bytes > 33554432L) {
+    return -7L;
+  }
+  long handle = 0L;
+  status = obr::nas::openAt(pathAt, 0L, &handle);
+  if (status != 0L) {
+    return status;
+  }
+  status = loaderFill(handle, bytes, size);
+  obr::nas::close(handle);
+  return status;
+}
+
+deRfun loaderReadString(string path, long* size): long {
+  *size = 0L;
+  if (obr::nas::ready() != 1L) {
+    return -19L;
+  }
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat(path, &kind, &bytes);
+  if (status != 0L) {
+    return status;
+  }
+  if (kind != 1L) {
+    return -13L;
+  }
+  if (bytes < 64L || bytes > 33554432L) {
+    return -7L;
+  }
+  long handle = 0L;
+  status = obr::nas::open(path, 0L, &handle);
+  if (status != 0L) {
+    return status;
+  }
+  status = loaderFill(handle, bytes, size);
+  obr::nas::close(handle);
+  return status;
+}
+
+deRfun loaderPrepare(long core, long size): long {
+  long status = loaderCheckZap(size);
+  if (status != 0L) {
+    return status;
+  }
+  obr::os::bound(core, loaderArena(core), loaderSlot());
+  obr::os::install(core, loaderImageAt(), size);
+  return 0L;
+}
+
+/* 用户 execve/spawn 的装载入口：路径是用户窗口里的计数字符串。 */
+deRfun loaderInstall(long core, long pathAt, long* size): long {
+  long status = loaderReadPath(pathAt, size);
+  if (status != 0L) {
+    return status;
+  }
+  return loaderPrepare(core, *size);
+}
+
+/* 引导 /os/sh.p2a：失败时返回非 0，start 保持 fallback。 */
+deRfun loaderBoot(string path, long core, long* size): long {
+  long status = loaderReadString(path, size);
+  if (status != 0L) {
+    return status;
+  }
+  return loaderPrepare(core, *size);
+}
+
+deRfun loaderTest(): long {
+  long base = loaderImageAt();
+  /* 64 B 头：magic ZZAP、version 1、headerBytes 64、flags executable、payloadBytes 5。 */
+  memory::storeOctet(90L, base);
+  memory::storeOctet(90L, base + 8L);
+  memory::storeOctet(65L, base + 16L);
+  memory::storeOctet(80L, base + 24L);
+  memory::store16(1L, base + 4L * 8L);
+  memory::store16(64L, base + 6L * 8L);
+  memory::store32(1L, base + 8L * 8L);
+  string program = "place r1, 16\nsvc r0, r1\nhalt\n";
+  long programLength = (long)length(program);
+  memory::store32(programLength, base + 12L * 8L);
+  memory::store32(0L, base + 16L * 8L);
+  long index = 0L;
+  while (index < 12L) {
+    memory::storeOctet(0L, base + 160L + index * 8L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 16L) {
+    memory::storeOctet(0L, base + 256L + index * 8L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 16L) {
+    memory::storeOctet(0L, base + 384L + index * 8L);
+    index = index + 1L;
+  }
+  /* ZAP 文本负载：place 16 到 r1，svc r0,r1，halt。 */
+  index = 0L;
+  while (index < programLength) {
+    memory::storeOctet((long)program[index], base + (64L + index) * 8L);
+    index = index + 1L;
+  }
+
+  obr::os::gate();
+  obr::os::bound(3L, loaderArena(3L), loaderSlot());
+  obr::os::install(3L, base, 64L + programLength);
+  obr::os::schedule(3L);
+  return 0L;
+}

@@ -1,0 +1,57 @@
+/* P2a bootstrap shell：echo / cat / pipe 三条内核路径；P3 由用户态 shell 替换。 */
+import shell;
+import vfs;
+import fd;
+import console;
+
+deRfun shellWriteString(string text): long {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    if (consoleWrite((long)text[index]) != 0L) {
+      return -1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun shellInit(): long {
+  if (shellWriteString("echo hello\n") != 0L) {
+    return -1L;
+  }
+  if (consoleCount() < 11L) {
+    return -2L;
+  }
+  long node = vfsLookup("/etc/motd");
+  if (node < 0L) {
+    return -3L;
+  }
+  long fd = fdOpenNode(0L, node, 0L);
+  if (fd < 0L) {
+    return -4L;
+  }
+  if (fdRead(0L, fd, 6L) != 6L) {
+    return -5L;
+  }
+  if (fdClose(0L, fd) != 0L) {
+    return -6L;
+  }
+  if (shellWriteString(vfsData(node)) != 0L) {
+    return -7L;
+  }
+  long readFd = 0L;
+  long writeFd = 0L;
+  if (fdPipe(0L, &readFd, &writeFd) != 0L) {
+    return -8L;
+  }
+  if (fdWriteByte(0L, writeFd, 65L) != 0L) {
+    return -9L;
+  }
+  if (fdReadByte(0L, readFd) != 65L) {
+    return -10L;
+  }
+  if (fdClose(0L, readFd) != 0L || fdClose(0L, writeFd) != 0L) {
+    return -11L;
+  }
+  return 0L;
+}

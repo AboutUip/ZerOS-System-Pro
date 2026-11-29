@@ -23,10 +23,6 @@ deRfun main(): int {
   }
   long home = obr::proc::home();
   launch(home, "/os/display");
-  launch(home, "/os/sh");
-  obr::proc::alloc(home, 4096L);
-  while (1) {
-    obr::os::core();
-  }
+  launch(home, "/bin/login");
   return 0;
 }

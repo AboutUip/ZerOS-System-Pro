@@ -1,0 +1,8 @@
+/* P4 GPU 命令环 + fence：64 条命令，fence 单调递增。 */
+deRfun gpuInit(): long;
+deRfun gpuSubmit(long op, long a0, long a1): long;
+deRfun gpuFence(): long;
+deRfun gpuCompleted(): long;
+deRfun gpuComplete(long fence): long;
+deRfun gpuRingCount(): long;
+deRfun gpuErrors(): long;

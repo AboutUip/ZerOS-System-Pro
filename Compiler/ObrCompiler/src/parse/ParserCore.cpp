@@ -82,12 +82,17 @@ namespace parse {
     if (word != "out" && word != "ref") return ParamMode::None;
     const int next = at_ + 1;
     const int size = static_cast<int>(tokens_.size());
-    if (next >= size || tokens_[static_cast<std::size_t>(next)].kind != Tok::Ident) return ParamMode::None;
-    const std::string after = tokens_[static_cast<std::size_t>(next)].text;
-    bool modifier = typeName(after);
-    if (!modifier && next + 1 < size) {
-      const Tok third = tokens_[static_cast<std::size_t>(next + 1)].kind;
-      modifier = third == Tok::LBracket || third == Tok::Scope || third == Tok::Star || third == Tok::Ident;
+    if (next >= size) return ParamMode::None;
+    /* M-F：`out fn(...)` / `ref @Fails fn(...)` 的修饰词后面直接是函数指针类型。 */
+    bool modifier = tokens_[static_cast<std::size_t>(next)].kind == Tok::Fn
+      || tokens_[static_cast<std::size_t>(next)].kind == Tok::At;
+    if (!modifier && tokens_[static_cast<std::size_t>(next)].kind == Tok::Ident) {
+      const std::string after = tokens_[static_cast<std::size_t>(next)].text;
+      modifier = typeName(after);
+      if (!modifier && next + 1 < size) {
+        const Tok third = tokens_[static_cast<std::size_t>(next + 1)].kind;
+        modifier = third == Tok::LBracket || third == Tok::Scope || third == Tok::Star || third == Tok::Ident;
+      }
     }
     if (!modifier) return ParamMode::None;
     take();
@@ -121,20 +126,19 @@ namespace parse {
   }
 
   bool Parser::genericCallAhead() const {
-    int index = at_;
-    int depth = 0;
+    /* M-F：`名字[类型实参](...)` 才叫泛型调用。类型实参必须真的按类型语法扫描成功，
+       否则 `table[0](...)`（函数指针数组的间接调用）会被误认成泛型调用。 */
     const int size = static_cast<int>(tokens_.size());
-    while (index < size) {
-      if (tokens_[static_cast<std::size_t>(index)].kind == Tok::LBracket) depth += 1;
-      else if (tokens_[static_cast<std::size_t>(index)].kind == Tok::RBracket) {
-        depth -= 1;
-        if (depth == 0) {
-          return index + 1 < size && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::LParen;
-        }
-      }
+    int index = at_;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LBracket) return false;
+    index += 1;
+    if (!scanTypeAt(index)) return false;
+    while (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Comma) {
       index += 1;
+      if (!scanTypeAt(index)) return false;
     }
-    return false;
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+    return index + 1 < size && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::LParen;
   }
 
   bool Parser::genericDeclAhead() const {
@@ -190,6 +194,8 @@ namespace parse {
     if (type.kind == TypeKind::Map) return "map[" + type.typeName + "," + type.altName + "]";
     /* M-B：span[元素] 的描述与集合同一形状（typeName 是元素描述）。 */
     if (type.kind == TypeKind::Span) return "span[" + type.typeName + "]";
+    /* M-F：函数指针的 typeName 就是完整签名文本。 */
+    if (type.kind == TypeKind::Fn) return type.typeName;
     if (type.kind == TypeKind::Ptr) {
       std::string text;
       if (!type.typeName.empty() && type.pointee == TypeKind::Void) text = type.typeName + "*";
@@ -203,7 +209,36 @@ namespace parse {
 
   bool Parser::scanTypeAt(int& index) const {
     const int size = static_cast<int>(tokens_.size());
-    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+    if (index >= size) return false;
+    /* M-F：fn(参数): 返回 / @Fails fn(...)；`fn` 是关键字，扫描按类型位处理。 */
+    if (tokens_[static_cast<std::size_t>(index)].kind == Tok::At) {
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+      if (tokens_[static_cast<std::size_t>(index)].text != "Fails") return false;
+      index += 1;
+    }
+    if (index < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Fn) {
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LParen) return false;
+      int depth = 0;
+      while (index < size) {
+        const Tok kind = tokens_[static_cast<std::size_t>(index)].kind;
+        if (kind == Tok::LParen) depth += 1;
+        else if (kind == Tok::RParen) {
+          depth -= 1;
+          if (depth == 0) {
+            index += 1;
+            break;
+          }
+        }
+        index += 1;
+      }
+      if (depth != 0) return false;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Colon) return false;
+      index += 1;
+      return scanTypeAt(index);
+    }
+    if (tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
     const std::string name = tokens_[static_cast<std::size_t>(index)].text;
     /* M-B：span[元素] 与单元素集合同一扫描形状（span[ 后面是类型位置）。 */
     if (collectionWord(name) || spanWord(name)) {

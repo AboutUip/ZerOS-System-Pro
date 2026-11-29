@@ -7,7 +7,7 @@
  *
  * 用法：
  *   node Compiler/Debugger/Tools/ztrace-sched-gate.mjs --capture <capture.json>
- *   node Compiler/Debugger/Tools/ztrace-sched-gate.mjs --suite --out dev/Debug/ztrace-sched-suite
+ *   node Compiler/Debugger/Tools/ztrace-sched-gate.mjs --suite --out ztrace-out/ztrace-sched-suite
  */
 import { spawn } from "node:child_process";
 import fs from "node:fs";

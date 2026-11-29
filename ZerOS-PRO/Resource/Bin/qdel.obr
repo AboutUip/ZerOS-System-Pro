@@ -7,6 +7,7 @@
    诊断英文 ASCII，描述符 2，前缀 qdel:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -57,9 +58,9 @@ deRfun main(): int {
       long path = obr::proc::alloc(home, 8192L * 8L);
       long plen = nqsPath(dir, dirLen, 0L, path);
       /* 直接用操作数拼 job.<id>。 */
-      copySpan(dir, path, dirLen);
+      obr::oct::copy(dir, path, dirLen);
       putText(path, dirLen, "/job.");
-      copySpan(at, path + (dirLen + 5L) * 8L, idLen);
+      obr::oct::copy(at, path + (dirLen + 5L) * 8L, idLen);
       plen = dirLen + 5L + idLen;
       if (nqsLoad(home, st, buf, path, plen) != 0L) {
         writeErr(home, "qdel: ");

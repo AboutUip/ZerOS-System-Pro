@@ -35,14 +35,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -80,7 +72,7 @@ deRfun edErr(Ed* ed, string msg): void {
 
 deRfun plantPath(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun lineLen(Ed* ed, long index): long {
@@ -206,7 +198,7 @@ deRfun loadFile(Ed* ed, long addr, long count): long {
       break;
     }
     long block = obr::proc::alloc(ed.home, len * 8L);
-    copySpan(buf, block, len);
+    obr::oct::copy(buf, block, len);
     if (pushLine(ed, len, block) != 1L) {
       obr::proc::free(ed.home, block, len * 8L);
       obr::proc::free(ed.home, buf, lineMax() * 8L);
@@ -227,7 +219,7 @@ deRfun loadFile(Ed* ed, long addr, long count): long {
     obr::proc::free(ed.home, ed.fname, ed.fnameLen * 8L);
   }
   ed.fname = obr::proc::alloc(ed.home, count * 8L);
-  copySpan(addr, ed.fname, count);
+  obr::oct::copy(addr, ed.fname, count);
   if (ed.count < 1L) {
     ed.cur = 0L;
   }
@@ -241,7 +233,7 @@ deRfun writeOut(long home, long fd, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + off * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + off * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, 0L, chunk) != 0L) {
       return 0L;
     }
@@ -591,7 +583,7 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
     obr::proc::free(ed.home, buf, lineMax() * 8L);
     return 0L;
   }
-  copySpan(buf, block, out);
+  obr::oct::copy(buf, block, out);
   setLine(ed, index, out, block);
   if (recData != 0L) {
     obr::proc::free(ed.home, recData, recLen * 8L);
@@ -616,7 +608,7 @@ deRfun readBody(Ed* ed, long after): long {
       break;
     }
     long block = obr::proc::alloc(ed.home, len * 8L);
-    copySpan(buf, block, len);
+    obr::oct::copy(buf, block, len);
     if (insertAt(ed, pos, len, block) != 1L) {
       obr::proc::free(ed.home, block, len * 8L);
       obr::proc::free(ed.home, buf, lineMax() * 8L);
@@ -855,7 +847,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
         break;
       }
       long block = obr::proc::alloc(ed.home, llen * 8L);
-      copySpan(buf, block, llen);
+      obr::oct::copy(buf, block, llen);
       if (insertAt(ed, insert, llen, block) != 1L) {
         obr::proc::close(ed.home, fd);
         edErr(ed, "overflow");
@@ -885,7 +877,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
     long index = 0L;
     while (index < cnt) {
       memory::store64(lineLen(ed, a1 + index), blens + index * 64L);
-      copySpan(lineData(ed, a1 + index), blocks + index * lineMax() * 8L, lineLen(ed, a1 + index));
+      obr::oct::copy(lineData(ed, a1 + index), blocks + index * lineMax() * 8L, lineLen(ed, a1 + index));
       index = index + 1L;
     }
     deleteRange(ed, a1, a2);
@@ -897,7 +889,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
     while (index < cnt) {
       long ln = memory::load64(blens + index * 64L);
       long block = obr::proc::alloc(ed.home, ln * 8L);
-      copySpan(blocks + index * lineMax() * 8L, block, ln);
+      obr::oct::copy(blocks + index * lineMax() * 8L, block, ln);
       if (letter == 116L) {
         if (insertAt(ed, dest + index, ln, block) != 1L) {
           edErr(ed, "overflow");
@@ -937,7 +929,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
     long out = 0L;
     index = a1;
     while (index <= a2) {
-      copySpan(lineData(ed, index), buf + out * 8L, lineLen(ed, index));
+      obr::oct::copy(lineData(ed, index), buf + out * 8L, lineLen(ed, index));
       out = out + lineLen(ed, index);
       if (index < a2) {
         memory::storeOctet(10L, buf + out * 8L);
@@ -950,7 +942,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
       obr::proc::free(ed.home, buf, total * 8L);
       return 0L;
     }
-    copySpan(buf, block, out);
+    obr::oct::copy(buf, block, out);
     deleteRange(ed, a1 + 1L, a2);
     setLine(ed, a1, out, block);
     if (oldData != 0L) {

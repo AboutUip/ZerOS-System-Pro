@@ -51,6 +51,41 @@ namespace parse {
     return parsed;
   }
 
+  /* M-F：函数指针类型。语法 `fn(参数表): 返回`，可失败形 `@Fails fn(...)`。
+     参数可带 out/ref 修饰词（取 out/ref 形参函数的地址时签名保留修饰词）。
+     签名文本是规范形（逗号分隔、无空格），参与赋值/重载/接口比对与 mangling。 */
+  Parser::ParsedType Parser::parseFn() {
+    bool fails = false;
+    if (eat(Tok::At)) {
+      if (!check(Tok::Ident) || peek().text != "Fails") fail("类型位的 @ 只接受 @Fails fn(...)");
+      take();
+      fails = true;
+    }
+    expect(Tok::Fn, "缺少 fn");
+    expect(Tok::LParen, "fn 类型缺少 (");
+    std::string text = fails ? "@Fails fn(" : "fn(";
+    if (!check(Tok::RParen)) {
+      do {
+        if (text.back() != '(') text += ",";
+        const ParamMode mode = takeParamModifier();
+        if (mode == ParamMode::Out) text += "out ";
+        else if (mode == ParamMode::Ref) text += "ref ";
+        const ParsedType param = parseType();
+        if (param.kind == TypeKind::Void) fail("fn 类型的参数不能是 void");
+        text += describe(param);
+      } while (eat(Tok::Comma));
+    }
+    expect(Tok::RParen, "fn 类型缺少 )");
+    expect(Tok::Colon, "fn 类型缺少返回类型，要写 fn(...): 返回");
+    const ParsedType ret = parseType();
+    text += "):";
+    text += describe(ret);
+    ParsedType parsed;
+    parsed.kind = TypeKind::Fn;
+    parsed.typeName = text;
+    return parsed;
+  }
+
   Parser::ParsedType Parser::parseType() {
     /* M-D：`volatile T*` 是指向 volatile 的指针（MMIO/共享字访问面）。
        限定词只在「标量类型」「名字*」「名字::」「集合/span[」形态后认，见 volatileQualifier。 */
@@ -61,6 +96,9 @@ namespace parse {
       parsed.volatilePointee = true;
       return parsed;
     }
+    /* M-F：fn(参数): 返回 是函数指针类型；@Fails fn(...) 是可失败形。
+       类型位的 `@` 只出现在失败性标注；声明前的 @Fails 由 parseTop/parseClass 收。 */
+    if (check(Tok::Fn) || check(Tok::At)) return parseFn();
     if (check(Tok::Ident) && collectionWord(peek().text)) {
       const int next = at_ + 1;
       if (next < static_cast<int>(tokens_.size()) && tokens_[static_cast<std::size_t>(next)].kind == Tok::LBracket) return parseCollection();

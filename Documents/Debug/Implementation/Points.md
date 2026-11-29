@@ -48,7 +48,7 @@
 | 38 | 停机现场 | `CpuRuntime.coreSnapshot` → `CpuSeat.forwardCoreStop` → `PageCoreStop` | 核心停下 | `CoreStop.Snapshot`：`Mode`、解释器/原生寄存器、PC、栈指针、栈窗口；失败时补 `StackBytes` | 每次停机 |
 | 39 | GPU 分阶段 | `GpuDispatch.onPresent` | 每次 present 前结算 | `GpuStage`（scene/accel 命令数）、`GpuPhase`（capture/compose/accel 微秒） | 每 present |
 | 40 | 服务内存归因 | `CpuRuntime.attributeSvcMemory` | svc 进入、回复 | `MemServiceCount/Total/Max` 槽位 | 每个服务边界 |
-| 41 | 54 条语料 | `ztrace-corpus.mjs` / `ztrace-corpus.json` | 按 `/bin` 全覆盖调用 | `corpus-summary.json`、`capture.json` | 每次语料运行 |
+| 41 | 171 条语料 | `ztrace-corpus.mjs` / `ztrace-corpus.json` | 按 `/bin` 全覆盖调用 | `corpus-summary.json`、`capture.json` | 每次语料运行 |
 | 42 | 进程退出 | `CpuRuntime` / `NativeCore` 服务 28 调用点 | 宿主直接读 `home+128`，不等 guest 诊断字 | `ProcessExit`（`A0` 是退出码，`Core` 是核号） | 每次服务 28 |
 
 ## 2. 报告检查点

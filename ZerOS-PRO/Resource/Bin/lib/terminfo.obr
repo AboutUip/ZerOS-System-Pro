@@ -9,6 +9,7 @@
    名字和能力都按隔 8 位八位组跨度传入（命令行参数本来就是跨度）。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -59,7 +60,7 @@ deRfun entry(long home, long buf, long cap, long termAt, long termLen): long {
     return -1L;
   }
   long at = putText(buf, 0L, "/usr/share/terminfo/");
-  copySpan(termAt, buf + at * 8L, termLen);
+  obr::oct::copy(termAt, buf + at * 8L, termLen);
   plant(home, buf, at + termLen);
   if (obr::proc::open(home, 0L) == 0L) {
     long fd = obr::proc::slot(home, 192L);
@@ -84,7 +85,7 @@ deRfun entry(long home, long buf, long cap, long termAt, long termLen): long {
       if (got > want) {
         got = want;
       }
-      copySpan(obr::proc::bytes(home), buf + total * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
       total = total + got;
       if (got < want) {
         break;
@@ -330,7 +331,7 @@ deRfun compile(long src, long srcLen, long out, long cap): long {
       if (next + nameLen + 2L > cap) {
         return -1L;
       }
-      copySpan(src + nameStart * 8L, out + next * 8L, nameLen);
+      obr::oct::copy(src + nameStart * 8L, out + next * 8L, nameLen);
       next = next + nameLen;
       if (mark == 35L) {
         index = index + 1L;
@@ -480,7 +481,7 @@ deRfun defaultTerm(long home, long buf): long {
   long value = 0L;
   long valueLen = 0L;
   if (envLookup(home, buf, 4L, &value, &valueLen) == 1L && valueLen > 0L && valueLen < 512L) {
-    copySpan(value, buf, valueLen);
+    obr::oct::copy(value, buf, valueLen);
     return valueLen;
   }
   return putText(buf, 0L, "zeros");

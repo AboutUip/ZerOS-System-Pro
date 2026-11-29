@@ -1,35 +1,42 @@
-/* POSIX diff 的一个定死子集。形式是 diff 文件1 文件2。
-   必须正好两个文件。少了写 diff: missing operand，多了写 diff: too many arguments，
-   都立刻退出 2。-- 结束选项。第一个不是选项的参数也结束选项，后面的 -u 是文件名。
-   在那之前，长度至少为 2 且以 - 开头的参数都是 diff: invalid option，
-   包括 -u、-c、-r、-h 和 --help。这些格式都不做。立刻退出 2。
+/* POSIX.1-2017 diff（utilities/diff.html）的定死子集。
+   形式是 diff [-c|-e|-f|-u|-C n|-U n] [-br] 文件1 文件2。
+   选项按短选项簇解析：-u5 不是 -U 的参数，-U5 和 -U 5 都行；-C 的参数必须是
+   正整数，-U 的参数必须是非负整数。-- 结束选项。单独一个 - 是操作数，读标准输入。
+   不认识的选项写 diff: invalid option，参数不对写 diff: invalid context，
+   操作数不足写 diff: missing operand，过多写 diff: too many arguments，都退出 2。
+   两个都是 - 时写 diff: standard input used twice，退出 2。
+   最后一个格式选项生效；-b 和 -r 可以和任何格式一起用。
 
-   单独一个 - 读标准输入，并且不关闭描述符 0。
-   两个都是 - 时写 diff: standard input used twice，立刻退出 2，不去打开、也不去读。
-   打开失败写 diff: 路径: No such file or directory，退出 2，不比较。
-   第一个已经打开、第二个失败时，先关上第一个。描述符 0 不关。
+   按行号对齐，不是最长公共子序列。第 n 行只和第 n 行比。行以字节 10 分割，
+   换行不留在正文里。文件在换行之后结束，不会多出一行；末尾没有换行时，
+   已经收下的八位组仍是一行。整行八位组必须相同才算相同，短的一行不等于
+   长的那一行。-b 时行内连续的空格和制表符各算同样的一串，行尾空白忽略；
+   输出仍写原文。
 
-   按行号对齐，不是最长公共子序列。第 n 行只和第 n 行比。
-   行以字节 10 分割，换行不留在正文里，也不参加比较。
-   文件在换行之后结束，不会多出一行。末尾没有换行时，已经收下的八位组仍是一行。
-   整行八位组必须相同才算相同。短的一行不等于长的那一行。
-   一行不含换行最多 8192 个八位组，正好 8192 仍然是一行，再多一个写
-   diff: line too long，退出 2。已经写出的差异留着。
+   默认格式沿用本命令原来的写法：两边都有且不同写 行号c行号，接着 < 行、
+   ---、> 行；只有左边多写 行号d右边行数；只有右边多写 左边行数a行号。
+   有任何不同退出 1，全部相同退出 0。
+   -u / -U n 写 unified 格式，缺省上下文 3 行；-c / -C n 写 context 格式。
+   头两行带文件最后修改时间，平台按 UTC 写 +0000，context 用英文星期和月份。
+   -e 写反序 ed 脚本，-f 写正序替代脚本。脚本里只有 a、c、d 和补丁用的 s；
+   正文里单独一个点写成两个点，随后用 s/^[.][.]$/./ 收回。
+   格式之间不混用，-e/-f 不写文件头。
 
-   相同的行什么都不写，全部相同则退出 0。
-   两边都还有行、正文不同时，写左行号、c、右行号、换行，中间没有空格。
-   接着 <、空格、左行、换行、---、换行、>、空格、右行、换行。然后继续比后面的行。
-   有任何不同，最后退出 1。不合并连续差异，也不写 2,3 这种区间。
-   一边先没有行时，多出来的每一行单独一条：
-   左边还剩，写左行号、d、右边已经有的行数（没有则是 0），再只写 < 那一行。
-   右边还剩，写左边已经有的行数（没有则是 0）、a、右行号，再只写 > 那一行。
-   d 和 a 不写 ---，也不写空的另一边。
-   例如右边是空文件、左边有一行：1d0。左边是空文件、右边有一行：0a1。
+   两边都是目录时比较同名项：只在一侧出现的写 Only in 目录: 名字；共有子目录
+   在没有 -r 时写 Common subdirectories，有 -r 时递归进入；同名文件内容不同时
+   先写一行 diff 选项 文件1 文件2，再写该文件的差异。只有一边是目录时，按
+   POSIX 把另一边的最后一个名字接在目录后面比较。符号链接不存在，所以目录环
+   不可能出现；递归深度仍限制为 8 层，超过写 diff: too deep，退出 2。
 
-   读失败写 diff: read error，写失败写 diff: write error，都退出 2。
-   一次读写最多 4096 个八位组。两边各有自己的行缓冲和读入暂存，
-   因为字节区只有一块。标准输出的偏移从 0 累加。诊断写描述符 2，偏移每次从 0。
-   结束用服务 28。alloc 的单位是位。 */
+   每个文件最多 8192 行，一行不含换行最多 8192 个八位组，超过写
+   diff: too many lines 或 diff: line too long，退出 2。普通文件按偏移重读，
+   不整份放进堆；标准输入最多 131072 个八位组，超过写
+   diff: standard input too large，退出 2。读失败写 diff: read error，
+   写失败写 diff: write error，都退出 2。打不开写
+   diff: 路径: No such file or directory，退出 2。
+   诊断英文 ASCII，写描述符 2，前缀 diff:。标准输出偏移从 0 累加。
+   结束用服务 28。 */
+
 #DYN
 import memory;
 import obr.oct;
@@ -37,16 +44,92 @@ import obr.os;
 import obr.proc;
 import arg;
 
+/* 格式：0 默认，1 unified，2 context，3 ed 反序，4 正序替代。 */
+struct Diff {
+  long home;
+  long mode;
+  long context;
+  long ignoreBlank;
+  long recursive;
+  long opt;
+  long optLen;
+  long starts1;
+  long starts2;
+  long bufA;
+  long bufB;
+  long map;
+  long stamp;
+  long leaf;
+}
+
+/* 行表的第 i 项是这一行在文件里的起始偏移；第 count 项是文件末尾。
+   finalNl 是 1 时最后一行以换行结束。标准输入的正文放在 body。 */
+struct Lines {
+  long fd;
+  long owned;
+  long body;
+  long bodyLen;
+  long starts;
+  long count;
+  long finalNl;
+}
+
+deRfun lineMax(): long {
+  return 8192L;
+}
+
+deRfun rowMax(): long {
+  return 8192L;
+}
+
+deRfun chunkMax(): long {
+  return 4096L;
+}
+
+deRfun bodyMax(): long {
+  return 131072L;
+}
+
+deRfun depthMax(): long {
+  return 8L;
+}
+
+deRfun pathMax(): long {
+  return 2048L;
+}
+
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
+deRfun putText(long addr, long at, string text): long {
+  int raw = length(text);
+  int index = 0;
+  while (index < raw) {
+    memory::storeOctet(text[index], addr + (at + index) * 8L);
+    index = index + 1;
   }
+  return at + raw;
+}
+
+/* 十进制写进隔 8 位的缓冲区，返回下一个偏移。 */
+deRfun putNum(long addr, long at, long value): long {
+  long div = 1L;
+  long temp = value;
+  while (temp >= 10L) {
+    temp = temp / 10L;
+    div = div * 10L;
+  }
+  long rest = value;
+  long next = at;
+  while (div > 0L) {
+    long digit = rest / div;
+    memory::storeOctet(48L + digit, addr + next * 8L);
+    rest = rest % div;
+    div = div / 10L;
+    next = next + 1L;
+  }
+  return next;
 }
 
 deRfun writeErr(long home, string text): void {
@@ -63,14 +146,11 @@ deRfun writeErr(long home, string text): void {
 }
 
 deRfun writeErrSpan(long home, long addr, long count): void {
-  if (count < 0L) {
-    return;
-  }
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > chunkMax()) {
+      chunk = chunkMax();
     }
     long index = 0L;
     while (index < chunk) {
@@ -88,13 +168,23 @@ deRfun miss(long home, long addr, long count): void {
   writeErr(home, ": No such file or directory\n");
 }
 
+deRfun plant(long home, long addr, long count): void {
+  memory::store64(count, obr::proc::path(home));
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+}
+
+deRfun finish(long home, long code): int {
+  obr::proc::exit(home, code);
+  return 0;
+}
+
 /* 字节区开头已经放好 count 个八位组。失败返回 2，诊断已经写过。 */
 deRfun writeReady(long home, long* place, long count): long {
   long pending = count;
   while (pending > 0L) {
     long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > chunkMax()) {
+      chunk = chunkMax();
     }
     if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
       writeErr(home, "diff: write error\n");
@@ -111,14 +201,51 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
 }
 
-/* 十进制，不补前导零。0 写成一个 0。行号只会是 0 或正数。 */
-deRfun emitNum(long home, long* place, long value): long {
+deRfun outText(Diff* d, long* place, string text): long {
+  int raw = length(text);
+  long count = raw;
+  long offset = 0L;
+  while (offset < count) {
+    long chunk = count - offset;
+    if (chunk > chunkMax()) {
+      chunk = chunkMax();
+    }
+    long index = 0L;
+    while (index < chunk) {
+      memory::storeOctet(text[offset + index], obr::proc::bytes(d.home) + index * 8L);
+      index = index + 1L;
+    }
+    if (writeReady(d.home, place, chunk) != 0L) {
+      return 2L;
+    }
+    offset = offset + chunk;
+  }
+  return 0L;
+}
+
+deRfun outSpan(Diff* d, long* place, long addr, long count): long {
+  long offset = 0L;
+  while (offset < count) {
+    long chunk = count - offset;
+    if (chunk > chunkMax()) {
+      chunk = chunkMax();
+    }
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(d.home), chunk);
+    if (writeReady(d.home, place, chunk) != 0L) {
+      return 2L;
+    }
+    offset = offset + chunk;
+  }
+  return 0L;
+}
+
+deRfun outNum(Diff* d, long* place, long value): long {
   long div = 1L;
   long temp = value;
   while (temp >= 10L) {
@@ -127,7 +254,7 @@ deRfun emitNum(long home, long* place, long value): long {
   }
   long rest = value;
   long count = 0L;
-  long at = obr::proc::bytes(home);
+  long at = obr::proc::bytes(d.home);
   while (div > 0L) {
     long digit = rest / div;
     memory::storeOctet(48L + digit, at + count * 8L);
@@ -135,204 +262,27 @@ deRfun emitNum(long home, long* place, long value): long {
     div = div / 10L;
     count = count + 1L;
   }
-  return writeReady(home, place, count);
+  return writeReady(d.home, place, count);
 }
 
-deRfun emitText(long home, long* place, string text): long {
-  int raw = length(text);
-  long count = raw;
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(text[offset + index], obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    if (writeReady(home, place, chunk) != 0L) {
-      return 2L;
-    }
-    offset = offset + chunk;
+deRfun isDot(long addr, long count): long {
+  if (count == 1L && u8(addr) == 46L) {
+    return 1L;
   }
-  return 0L;
-}
-
-deRfun emitSpan(long home, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, place, chunk) != 0L) {
-      return 2L;
-    }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-/* 命令行是左行号、一个字母、右行号，中间没有空格。 */
-deRfun emitHead(long home, long* place, long leftNo, string letter, long rightNo): long {
-  if (emitNum(home, place, leftNo) != 0L) {
-    return 2L;
-  }
-  if (emitText(home, place, letter) != 0L) {
-    return 2L;
-  }
-  if (emitNum(home, place, rightNo) != 0L) {
-    return 2L;
-  }
-  return emitText(home, place, "\n");
-}
-
-/* mark 自带空格，是 "< " 或 "> "。正文后面补换行。空正文仍然有这一行。 */
-deRfun emitSide(long home, long* place, string mark, long addr, long len): long {
-  if (emitText(home, place, mark) != 0L) {
-    return 2L;
-  }
-  if (emitSpan(home, place, addr, len) != 0L) {
-    return 2L;
-  }
-  return emitText(home, place, "\n");
-}
-
-deRfun changed(long home, long* place, long leftNo, long rightNo, long left, long leftLen, long right, long rightLen): long {
-  if (emitHead(home, place, leftNo, "c", rightNo) != 0L) {
-    return 2L;
-  }
-  if (emitSide(home, place, "< ", left, leftLen) != 0L) {
-    return 2L;
-  }
-  if (emitText(home, place, "---\n") != 0L) {
-    return 2L;
-  }
-  return emitSide(home, place, "> ", right, rightLen);
-}
-
-deRfun deleted(long home, long* place, long leftNo, long rightNo, long left, long leftLen): long {
-  if (emitHead(home, place, leftNo, "d", rightNo) != 0L) {
-    return 2L;
-  }
-  return emitSide(home, place, "< ", left, leftLen);
-}
-
-deRfun added(long home, long* place, long leftNo, long rightNo, long right, long rightLen): long {
-  if (emitHead(home, place, leftNo, "a", rightNo) != 0L) {
-    return 2L;
-  }
-  return emitSide(home, place, "> ", right, rightLen);
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
-}
-
-/* 单独一个减号（字节 45）才是标准输入。更长的名字只是路径。 */
-deRfun isDash(long addr, long count): long {
-  if (count == 1L && u8(addr) == 45L) {
+  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
     return 1L;
   }
   return 0L;
 }
 
-/* 只读打开。成功时描述符在 +192，立刻抄走。描述符 0 留给标准输入，这里不关。
-   路径空或超过 8192 也当打不开。 */
-deRfun openRead(long home, long addr, long count, long* fd): long {
-  if (isDash(addr, count) == 1L) {
-    *fd = 0L;
-    return 0L;
-  }
-  if (count < 1L || count > 8192L) {
-    long shown = count;
-    if (shown < 0L) {
-      shown = 0L;
-    }
-    miss(home, addr, shown);
+deRfun isDirKind(long kind): long {
+  if (kind == 2L || kind == 4L || kind == 6L) {
     return 1L;
   }
-  plant(home, addr, count);
-  if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, addr, count);
-    return 1L;
-  }
-  *fd = obr::proc::slot(home, 192L);
   return 0L;
 }
 
-deRfun shut(long home, long fd): void {
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
-  }
-}
-
-/* 从 fileOff 读，最多 4096，马上抄进这一边自己的暂存。实际个数在 +320。
-   0 是结束。偏移按抄走的个数累加。返回 2 表示读失败。 */
-deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): long {
-  if (obr::proc::read(home, fd, *fileOff, 4096L) != 0L) {
-    writeErr(home, "diff: read error\n");
-    return 2L;
-  }
-  long n = obr::proc::slot(home, 320L);
-  if (n < 0L) {
-    writeErr(home, "diff: read error\n");
-    return 2L;
-  }
-  if (n > 4096L) {
-    n = 4096L;
-  }
-  copySpan(obr::proc::bytes(home), stage, n);
-  *fileOff = *fileOff + n;
-  *got = n;
-  return 0L;
-}
-
-/* 正文写在 buf 开头，暂存从 8192 个八位组之后开始。
-   hold 和 cursor 跨行保留。见到字节 10 就结束这一行，换行本身不放进正文。
-   没有行时 *has 是 0。太长或读失败返回 2。 */
-deRfun nextLine(long home, long fd, long buf, long* fileOff, long* hold, long* cursor, long* lineLen, long* has): long {
-  long stage = buf + 8192L * 8L;
-  *lineLen = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    if (*cursor >= *hold) {
-      long got = 0L;
-      if (readChunk(home, fd, stage, fileOff, &got) != 0L) {
-        return 2L;
-      }
-      *hold = got;
-      *cursor = 0L;
-      if (got == 0L) {
-        if (*lineLen > 0L) {
-          *has = 1L;
-        } else {
-          *has = 0L;
-        }
-        return 0L;
-      }
-    }
-    long bit = u8(stage + *cursor * 8L);
-    *cursor = *cursor + 1L;
-    if (bit == 10L) {
-      *has = 1L;
-      return 0L;
-    }
-    if (*lineLen >= 8192L) {
-      writeErr(home, "diff: line too long\n");
-      return 2L;
-    }
-    memory::storeOctet(bit, buf + *lineLen * 8L);
-    *lineLen = *lineLen + 1L;
-  }
-  return 0L;
-}
-
-deRfun sameLine(long a, long aLen, long b, long bLen): long {
+deRfun sameSpan(long a, long aLen, long b, long bLen): long {
   if (aLen != bLen) {
     return 0L;
   }
@@ -346,74 +296,1473 @@ deRfun sameLine(long a, long aLen, long b, long bLen): long {
   return 1L;
 }
 
-/* 返回 0 相同，1 有差异，2 读、写或行太长。行号从 1 起，某一边还没有行时用 0。 */
-deRfun compare(long home, long fd1, long buf1, long fd2, long buf2): long {
-  long off1 = 0L;
-  long hold1 = 0L;
-  long at1 = 0L;
-  long len1 = 0L;
-  long has1 = 0L;
-  long off2 = 0L;
-  long hold2 = 0L;
-  long at2 = 0L;
-  long len2 = 0L;
-  long has2 = 0L;
-  long place = 0L;
-  long leftNo = 0L;
-  long rightNo = 0L;
-  long differed = 0L;
-  if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1) != 0L) {
-    return 2L;
+deRfun entryKind(long home, long addr, long count): long {
+  if (count < 0L || count > 8192L) {
+    return -1L;
   }
-  if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2) != 0L) {
-    return 2L;
+  plant(home, addr, count);
+  if (obr::proc::stat(home) != 0L) {
+    return -1L;
   }
-  while (has1 == 1L && has2 == 1L) {
-    leftNo = leftNo + 1L;
-    rightNo = rightNo + 1L;
-    if (sameLine(buf1, len1, buf2, len2) == 0L) {
-      if (changed(home, &place, leftNo, rightNo, buf1, len1, buf2, len2) != 0L) {
-        return 2L;
-      }
-      differed = 1L;
-    }
-    if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1) != 0L) {
-      return 2L;
-    }
-    if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2) != 0L) {
-      return 2L;
-    }
-  }
-  while (has1 == 1L) {
-    leftNo = leftNo + 1L;
-    if (deleted(home, &place, leftNo, rightNo, buf1, len1) != 0L) {
-      return 2L;
-    }
-    differed = 1L;
-    if (nextLine(home, fd1, buf1, &off1, &hold1, &at1, &len1, &has1) != 0L) {
-      return 2L;
-    }
-  }
-  while (has2 == 1L) {
-    rightNo = rightNo + 1L;
-    if (added(home, &place, leftNo, rightNo, buf2, len2) != 0L) {
-      return 2L;
-    }
-    differed = 1L;
-    if (nextLine(home, fd2, buf2, &off2, &hold2, &at2, &len2, &has2) != 0L) {
-      return 2L;
-    }
-  }
-  return differed;
+  return obr::proc::slot(home, 128L);
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+/* 拼 parent/name。parent 已经以 / 结尾时不重复加斜杠。放不下返回 -1。 */
+deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest, long cap): long {
+  if (parentLen < 0L || nameLen < 0L) {
+    return -1L;
+  }
+  long slash = 0L;
+  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) != 47L) {
+    slash = 1L;
+  }
+  long total = parentLen + slash + nameLen;
+  if (total > cap) {
+    return -1L;
+  }
+  obr::oct::copy(parent, dest, parentLen);
+  if (slash == 1L) {
+    memory::storeOctet(47L, dest + parentLen * 8L);
+  }
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
+  return total;
+}
+
+/* 去掉末尾斜杠后的路径末尾。 */
+deRfun leafEnd(long addr, long count): long {
+  long end = count;
+  while (end > 0L && u8(addr + (end - 1L) * 8L) == 47L) {
+    end = end - 1L;
+  }
+  return end;
+}
+
+/* 最后一个路径分量的起点。全是斜杠或空时返回 -1。 */
+deRfun leafStart(long addr, long count): long {
+  long end = count;
+  while (end > 0L && u8(addr + (end - 1L) * 8L) == 47L) {
+    end = end - 1L;
+  }
+  if (end == 0L) {
+    return -1L;
+  }
+  long start = end;
+  while (start > 0L && u8(addr + (start - 1L) * 8L) != 47L) {
+    start = start - 1L;
+  }
+  return start;
+}
+
+/* 行表里第 index 行的长度。 */
+deRfun lineLen(Lines* ln, long index): long {
+  long start = memory::load64(ln.starts + index * 64L);
+  long end = memory::load64(ln.starts + (index + 1L) * 64L);
+  if (index + 1L == ln.count && ln.finalNl == 0L) {
+    return end - start;
+  }
+  return end - start - 1L;
+}
+
+/* 把第 index 行读进 dest。dest 至少 8192 个八位组。 */
+deRfun lineGet(long home, Lines* ln, long index, long dest): long {
+  long len = lineLen(ln, index);
+  if (len < 0L || len > lineMax()) {
+    writeErr(home, "diff: read error\n");
+    return 2L;
+  }
+  if (len == 0L) {
+    return 0L;
+  }
+  long start = memory::load64(ln.starts + index * 64L);
+  if (ln.body != 0L) {
+    obr::oct::copy(ln.body + start * 8L, dest, len);
+    return 0L;
+  }
+  if (obr::proc::read(home, ln.fd, start, len) != 0L) {
+    writeErr(home, "diff: read error\n");
+    return 2L;
+  }
+  long got = obr::proc::slot(home, 320L);
+  if (got != len) {
+    writeErr(home, "diff: read error\n");
+    return 2L;
+  }
+  obr::oct::copy(obr::proc::bytes(home), dest, len);
+  return 0L;
+}
+
+/* 放下已经打开的普通文件或标准输入缓冲。 */
+deRfun dropLines(Diff* d, Lines* ln): void {
+  if (ln.owned == 1L) {
+    obr::proc::close(d.home, ln.fd);
+    ln.owned = 0L;
+  }
+  if (ln.body != 0L) {
+    obr::proc::free(d.home, ln.body, bodyMax() * 8L);
+    ln.body = 0L;
+  }
+}
+
+/* 读入 path 或标准输入。普通文件只建行表，正文留在原文件里。 */
+deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, long starts, Lines* ln): long {
+  ln.owned = 0L;
+  ln.body = 0L;
+  ln.bodyLen = 0L;
+  ln.starts = starts;
+  ln.count = 0L;
+  ln.finalNl = 1L;
+  memory::store64(0L, starts);
+  if (stdinFlag == 1L) {
+    ln.fd = 0L;
+    ln.body = obr::proc::alloc(d.home, bodyMax() * 8L);
+    if (ln.body == 0L) {
+      writeErr(d.home, "diff: out of memory\n");
+      return 2L;
+    }
+  } else {
+    if (count < 1L || count > 8192L) {
+      miss(d.home, addr, count);
+      return 2L;
+    }
+    plant(d.home, addr, count);
+    if (obr::proc::open(d.home, 0L) != 0L) {
+      miss(d.home, addr, count);
+      return 2L;
+    }
+    ln.fd = obr::proc::slot(d.home, 192L);
+    ln.owned = 1L;
+  }
+  long off = 0L;
+  long cursorLen = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    if (obr::proc::read(d.home, ln.fd, off, chunkMax()) != 0L) {
+      writeErr(d.home, "diff: read error\n");
+      dropLines(d, ln);
+      return 2L;
+    }
+    long got = obr::proc::slot(d.home, 320L);
+    if (got < 0L) {
+      writeErr(d.home, "diff: read error\n");
+      dropLines(d, ln);
+      return 2L;
+    }
+    if (got > chunkMax()) {
+      got = chunkMax();
+    }
+    if (got == 0L) {
+      reading = 0L;
+    } else {
+      long index = 0L;
+      while (index < got) {
+        long octet = u8(obr::proc::bytes(d.home) + index * 8L);
+        long absolute = off + index;
+        if (ln.body != 0L) {
+          if (absolute >= bodyMax()) {
+            writeErr(d.home, "diff: standard input too large\n");
+            dropLines(d, ln);
+            return 2L;
+          }
+          memory::storeOctet(octet, ln.body + absolute * 8L);
+        }
+        if (octet == 10L) {
+          if (ln.count >= rowMax()) {
+            writeErr(d.home, "diff: too many lines\n");
+            dropLines(d, ln);
+            return 2L;
+          }
+          ln.count = ln.count + 1L;
+          memory::store64(absolute + 1L, starts + ln.count * 64L);
+          cursorLen = 0L;
+          ln.finalNl = 1L;
+        } else {
+          cursorLen = cursorLen + 1L;
+          if (cursorLen > lineMax()) {
+            writeErr(d.home, "diff: line too long\n");
+            dropLines(d, ln);
+            return 2L;
+          }
+          ln.finalNl = 0L;
+        }
+        index = index + 1L;
+      }
+      off = off + got;
+    }
+  }
+  ln.bodyLen = off;
+  if (ln.finalNl == 0L) {
+    if (ln.count >= rowMax()) {
+      writeErr(d.home, "diff: too many lines\n");
+      dropLines(d, ln);
+      return 2L;
+    }
+    ln.count = ln.count + 1L;
+    memory::store64(off, starts + ln.count * 64L);
+  }
+  return 0L;
+}
+
+deRfun isBlank(long octet): long {
+  if (octet == 32L || octet == 9L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* -b：连续空白各算一串，行尾空白忽略。其余八位组逐个比。 */
+deRfun sameBuffers(long a, long aLen, long b, long bLen, long ignoreBlank): long {
+  long ai = 0L;
+  long bi = 0L;
+  while (ai < aLen && bi < bLen) {
+    long ac = u8(a + ai * 8L);
+    long bc = u8(b + bi * 8L);
+    if (ignoreBlank == 1L) {
+      if (isBlank(ac) == 1L) {
+        if (isBlank(bc) == 0L) {
+          return 0L;
+        }
+        while (ai < aLen && isBlank(u8(a + ai * 8L)) == 1L) {
+          ai = ai + 1L;
+        }
+        while (bi < bLen && isBlank(u8(b + bi * 8L)) == 1L) {
+          bi = bi + 1L;
+        }
+      } else if (isBlank(bc) == 1L) {
+        return 0L;
+      } else if (ac != bc) {
+        return 0L;
+      } else {
+        ai = ai + 1L;
+        bi = bi + 1L;
+      }
+    } else {
+      if (ac != bc) {
+        return 0L;
+      }
+      ai = ai + 1L;
+      bi = bi + 1L;
+    }
+  }
+  if (ignoreBlank == 1L) {
+    while (ai < aLen && isBlank(u8(a + ai * 8L)) == 1L) {
+      ai = ai + 1L;
+    }
+    while (bi < bLen && isBlank(u8(b + bi * 8L)) == 1L) {
+      bi = bi + 1L;
+    }
+  }
+  if (ai == aLen && bi == bLen) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun mapAt(Diff* d, long index): long {
+  return u8(d.map + index * 8L);
+}
+
+/* 0 相同，1 不同，2 读失败。 */
+deRfun sameAt(Diff* d, Lines* a, Lines* b, long index): long {
+  long aLen = lineLen(a, index);
+  long bLen = lineLen(b, index);
+  if (lineGet(d.home, a, index, d.bufA) != 0L) {
+    return 2L;
+  }
+  if (lineGet(d.home, b, index, d.bufB) != 0L) {
+    return 2L;
+  }
+  if (sameBuffers(d.bufA, aLen, d.bufB, bLen, d.ignoreBlank) == 1L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun buildMap(Diff* d, Lines* a, Lines* b, long total, long* differed): long {
+  long index = 0L;
+  long count = 0L;
+  while (index < total) {
+    long mark = 0L;
+    if (index >= a.count || index >= b.count) {
+      mark = 1L;
+    } else {
+      long same = sameAt(d, a, b, index);
+      if (same == 2L) {
+        return 2L;
+      }
+      if (same == 0L) {
+        mark = 0L;
+      } else {
+        mark = 1L;
+      }
+    }
+    memory::storeOctet(mark, d.map + index * 8L);
+    if (mark == 1L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  *differed = count;
+  return 0L;
+}
+
+deRfun emitLine(Diff* d, Lines* ln, long index, string mark, long* place): long {
+  long len = lineLen(ln, index);
+  if (lineGet(d.home, ln, index, d.bufA) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, mark) != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, d.bufA, len) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, "\n");
+}
+
+deRfun showNormal(Diff* d, Lines* a, Lines* b, long total, long* place): long {
+  long index = 0L;
+  while (index < total) {
+    if (mapAt(d, index) == 1L) {
+      long left = 0L;
+      long right = 0L;
+      if (index < a.count) {
+        left = 1L;
+      }
+      if (index < b.count) {
+        right = 1L;
+      }
+      if (left == 1L && right == 1L) {
+        if (outNum(d, place, index + 1L) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "c") != 0L) {
+          return 2L;
+        }
+        if (outNum(d, place, index + 1L) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "\n") != 0L) {
+          return 2L;
+        }
+        if (emitLine(d, a, index, "< ", place) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "---\n") != 0L) {
+          return 2L;
+        }
+        if (emitLine(d, b, index, "> ", place) != 0L) {
+          return 2L;
+        }
+      } else if (left == 1L) {
+        if (outNum(d, place, index + 1L) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "d") != 0L) {
+          return 2L;
+        }
+        if (outNum(d, place, b.count) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "\n") != 0L) {
+          return 2L;
+        }
+        if (emitLine(d, a, index, "< ", place) != 0L) {
+          return 2L;
+        }
+      } else {
+        if (outNum(d, place, a.count) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "a") != 0L) {
+          return 2L;
+        }
+        if (outNum(d, place, index + 1L) != 0L) {
+          return 2L;
+        }
+        if (outText(d, place, "\n") != 0L) {
+          return 2L;
+        }
+        if (emitLine(d, b, index, "> ", place) != 0L) {
+          return 2L;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun nextDiff(Diff* d, long from, long total): long {
+  long index = from;
+  while (index < total) {
+    if (mapAt(d, index) == 1L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun rangeUnified(Diff* d, long first, long last, long emptyBase, long* place): long {
+  if (first < 0L) {
+    if (outNum(d, place, emptyBase) != 0L) {
+      return 2L;
+    }
+    return outText(d, place, ",0");
+  }
+  long count = last - first + 1L;
+  if (outNum(d, place, first + 1L) != 0L) {
+    return 2L;
+  }
+  if (count == 1L) {
+    return 0L;
+  }
+  if (outText(d, place, ",") != 0L) {
+    return 2L;
+  }
+  return outNum(d, place, count);
+}
+
+deRfun rangeContext(Diff* d, long first, long last, long emptyBase, long* place): long {
+  if (first < 0L) {
+    return outNum(d, place, emptyBase);
+  }
+  if (first == last) {
+    return outNum(d, place, first + 1L);
+  }
+  if (outNum(d, place, first + 1L) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, ",") != 0L) {
+    return 2L;
+  }
+  return outNum(d, place, last + 1L);
+}
+
+/* 在 [start,end] 里找两边各自的第一行和最后一行，空的一边保持 -1。 */
+deRfun hunkBounds(Lines* a, Lines* b, long start, long end, long* aFirst, long* aLast, long* bFirst, long* bLast): void {
+  *aFirst = -1L;
+  *aLast = -1L;
+  *bFirst = -1L;
+  *bLast = -1L;
+  long index = start;
+  while (index <= end) {
+    if (index < a.count) {
+      if (*aFirst < 0L) {
+        *aFirst = index;
+      }
+      *aLast = index;
+    }
+    if (index < b.count) {
+      if (*bFirst < 0L) {
+        *bFirst = index;
+      }
+      *bLast = index;
+    }
+    index = index + 1L;
+  }
+}
+
+deRfun emitUnifiedHunk(Diff* d, Lines* a, Lines* b, long start, long end, long* place): long {
+  long aFirst = 0L;
+  long aLast = 0L;
+  long bFirst = 0L;
+  long bLast = 0L;
+  hunkBounds(a, b, start, end, &aFirst, &aLast, &bFirst, &bLast);
+  if (outText(d, place, "@@ -") != 0L) {
+    return 2L;
+  }
+  if (rangeUnified(d, aFirst, aLast, a.count, place) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " +") != 0L) {
+    return 2L;
+  }
+  if (rangeUnified(d, bFirst, bLast, b.count, place) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " @@\n") != 0L) {
+    return 2L;
+  }
+  long index = start;
+  while (index <= end) {
+    long left = 0L;
+    long right = 0L;
+    if (index < a.count) {
+      left = 1L;
+    }
+    if (index < b.count) {
+      right = 1L;
+    }
+    if (left == 1L && right == 1L) {
+      if (mapAt(d, index) == 0L) {
+        if (emitLine(d, a, index, " ", place) != 0L) {
+          return 2L;
+        }
+      } else {
+        if (emitLine(d, a, index, "-", place) != 0L) {
+          return 2L;
+        }
+        if (emitLine(d, b, index, "+", place) != 0L) {
+          return 2L;
+        }
+      }
+    } else if (left == 1L) {
+      if (emitLine(d, a, index, "-", place) != 0L) {
+        return 2L;
+      }
+    } else if (right == 1L) {
+      if (emitLine(d, b, index, "+", place) != 0L) {
+        return 2L;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun emitContextHunk(Diff* d, Lines* a, Lines* b, long start, long end, long* place): long {
+  long aFirst = 0L;
+  long aLast = 0L;
+  long bFirst = 0L;
+  long bLast = 0L;
+  hunkBounds(a, b, start, end, &aFirst, &aLast, &bFirst, &bLast);
+  if (outText(d, place, "***************\n*** ") != 0L) {
+    return 2L;
+  }
+  if (rangeContext(d, aFirst, aLast, a.count, place) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " ****\n") != 0L) {
+    return 2L;
+  }
+  long index = start;
+  while (index <= end) {
+    if (index < a.count) {
+      if (index >= b.count) {
+        if (emitLine(d, a, index, "- ", place) != 0L) {
+          return 2L;
+        }
+      } else if (mapAt(d, index) == 0L) {
+        if (emitLine(d, a, index, "  ", place) != 0L) {
+          return 2L;
+        }
+      } else {
+        if (emitLine(d, a, index, "! ", place) != 0L) {
+          return 2L;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  if (outText(d, place, "--- ") != 0L) {
+    return 2L;
+  }
+  if (rangeContext(d, bFirst, bLast, b.count, place) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " ----\n") != 0L) {
+    return 2L;
+  }
+  index = start;
+  while (index <= end) {
+    if (index < b.count) {
+      if (index >= a.count) {
+        if (emitLine(d, b, index, "+ ", place) != 0L) {
+          return 2L;
+        }
+      } else if (mapAt(d, index) == 0L) {
+        if (emitLine(d, b, index, "  ", place) != 0L) {
+          return 2L;
+        }
+      } else {
+        if (emitLine(d, b, index, "! ", place) != 0L) {
+          return 2L;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun showFormatted(Diff* d, Lines* a, Lines* b, long total, long* place): long {
+  long index = nextDiff(d, 0L, total);
+  while (index >= 0L) {
+    long first = index;
+    long last = index;
+    long probe = nextDiff(d, index + 1L, total);
+    while (probe >= 0L && probe <= last + d.context * 2L + 1L) {
+      last = probe;
+      probe = nextDiff(d, last + 1L, total);
+    }
+    long start = first - d.context;
+    if (start < 0L) {
+      start = 0L;
+    }
+    long end = last + d.context;
+    if (end >= total) {
+      end = total - 1L;
+    }
+    if (d.mode == 1L) {
+      if (emitUnifiedHunk(d, a, b, start, end, place) != 0L) {
+        return 2L;
+      }
+    } else {
+      if (emitContextHunk(d, a, b, start, end, place) != 0L) {
+        return 2L;
+      }
+    }
+    index = nextDiff(d, last + 1L, total);
+  }
+  return 0L;
+}
+
+deRfun rangeEd(Diff* d, long first, long last, long* place): long {
+  if (outNum(d, place, first + 1L) != 0L) {
+    return 2L;
+  }
+  if (last > first) {
+    if (outText(d, place, ",") != 0L) {
+      return 2L;
+    }
+    if (outNum(d, place, last + 1L) != 0L) {
+      return 2L;
+    }
+  }
+  return 0L;
+}
+
+deRfun rangeForward(Diff* d, long first, long last, long* place): long {
+  if (outNum(d, place, first + 1L) != 0L) {
+    return 2L;
+  }
+  if (last > first) {
+    if (outText(d, place, " ") != 0L) {
+      return 2L;
+    }
+    if (outNum(d, place, last + 1L) != 0L) {
+      return 2L;
+    }
+  }
+  return 0L;
+}
+
+/* 写脚本里的新正文和终止点。base 是第一条新正文在应用后的行号。
+   单独一个点写成两个点，再用 s 命令收回。 */
+deRfun emitScriptBody(Diff* d, Lines* b, long first, long last, long base, long* place): long {
+  long index = first;
+  while (index <= last) {
+    long len = lineLen(b, index);
+    if (lineGet(d.home, b, index, d.bufA) != 0L) {
+      return 2L;
+    }
+    if (len == 1L && u8(d.bufA) == 46L) {
+      if (outText(d, place, "..\n") != 0L) {
+        return 2L;
+      }
+    } else {
+      if (outSpan(d, place, d.bufA, len) != 0L) {
+        return 2L;
+      }
+      if (outText(d, place, "\n") != 0L) {
+        return 2L;
+      }
+    }
+    index = index + 1L;
+  }
+  if (outText(d, place, ".\n") != 0L) {
+    return 2L;
+  }
+  index = first;
+  while (index <= last) {
+    long len = lineLen(b, index);
+    if (lineGet(d.home, b, index, d.bufA) != 0L) {
+      return 2L;
+    }
+    if (len == 1L && u8(d.bufA) == 46L) {
+      if (outNum(d, place, base + index - first) != 0L) {
+        return 2L;
+      }
+      if (outText(d, place, "s/^[.][.]$/./\n") != 0L) {
+        return 2L;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* 一段连续的差异。reverse 为 1 是 -e，0 是 -f。 */
+deRfun scriptRun(Diff* d, Lines* a, Lines* b, long start, long end, long reverse, long* place): long {
+  long aFirst = -1L;
+  long aLast = -1L;
+  long bFirst = -1L;
+  long bLast = -1L;
+  if (start < a.count) {
+    aFirst = start;
+    aLast = end;
+    if (aLast >= a.count) {
+      aLast = a.count - 1L;
+    }
+  }
+  if (start < b.count) {
+    bFirst = start;
+    bLast = end;
+    if (bLast >= b.count) {
+      bLast = b.count - 1L;
+    }
+  }
+  if (aFirst >= 0L && bFirst >= 0L) {
+    if (reverse == 1L) {
+      if (rangeEd(d, aFirst, aLast, place) != 0L) {
+        return 2L;
+      }
+      if (outText(d, place, "c\n") != 0L) {
+        return 2L;
+      }
+    } else {
+      if (outText(d, place, "c") != 0L) {
+        return 2L;
+      }
+      if (rangeForward(d, aFirst, aLast, place) != 0L) {
+        return 2L;
+      }
+      if (outText(d, place, "\n") != 0L) {
+        return 2L;
+      }
+    }
+    return emitScriptBody(d, b, bFirst, bLast, aFirst + 1L, place);
+  }
+  if (aFirst >= 0L) {
+    if (reverse == 1L) {
+      if (rangeEd(d, aFirst, aLast, place) != 0L) {
+        return 2L;
+      }
+      return outText(d, place, "d\n");
+    }
+    if (outText(d, place, "d") != 0L) {
+      return 2L;
+    }
+    if (rangeForward(d, aFirst, aLast, place) != 0L) {
+      return 2L;
+    }
+    return outText(d, place, "\n");
+  }
+  if (reverse == 1L) {
+    if (outNum(d, place, a.count) != 0L) {
+      return 2L;
+    }
+    if (outText(d, place, "a\n") != 0L) {
+      return 2L;
+    }
+  } else {
+    if (outText(d, place, "a") != 0L) {
+      return 2L;
+    }
+    if (outNum(d, place, a.count) != 0L) {
+      return 2L;
+    }
+    if (outText(d, place, "\n") != 0L) {
+      return 2L;
+    }
+  }
+  return emitScriptBody(d, b, bFirst, bLast, a.count + 1L, place);
+}
+
+deRfun showScript(Diff* d, Lines* a, Lines* b, long total, long* place): long {
+  if (d.mode == 3L) {
+    long index = total - 1L;
+    while (index >= 0L) {
+      while (index >= 0L && mapAt(d, index) == 0L) {
+        index = index - 1L;
+      }
+      if (index >= 0L) {
+        long last = index;
+        while (index > 0L && mapAt(d, index - 1L) == 1L) {
+          index = index - 1L;
+        }
+        long first = index;
+        if (scriptRun(d, a, b, first, last, 1L, place) != 0L) {
+          return 2L;
+        }
+        index = first - 1L;
+      }
+    }
+    return 0L;
+  }
+  long index = 0L;
+  while (index < total) {
+    if (mapAt(d, index) == 0L) {
+      index = index + 1L;
+    } else {
+      long first = index;
+      while (index < total && mapAt(d, index) == 1L) {
+        index = index + 1L;
+      }
+      if (scriptRun(d, a, b, first, index - 1L, 0L, place) != 0L) {
+        return 2L;
+      }
+    }
+  }
+  return 0L;
+}
+
+deRfun floorDiv(long n, long d): long {
+  long q = n / d;
+  if (n % d < 0L) {
+    q = q - 1L;
+  }
+  return q;
+}
+
+deRfun civilFromDays(long z, long* y, long* m, long* day): void {
+  z = z + 719468L;
+  long era = z / 146097L;
+  if (z < 0L) {
+    era = (z - 146096L) / 146097L;
+  }
+  long doe = z - era * 146097L;
+  long yoe = (doe - doe / 1460L + doe / 36524L - doe / 146096L) / 365L;
+  long year = yoe + era * 400L;
+  long doy = doe - (365L * yoe + yoe / 4L - yoe / 100L);
+  long mp = (5L * doy + 2L) / 153L;
+  long dayOf = doy - (153L * mp + 2L) / 5L + 1L;
+  long month = mp + 3L;
+  if (mp >= 10L) {
+    month = mp - 9L;
+  }
+  if (month <= 2L) {
+    year = year + 1L;
+  }
+  *y = year;
+  *m = month;
+  *day = dayOf;
+}
+
+deRfun breakMillis(long ms, long* year, long* month, long* day, long* hour, long* minute, long* second): void {
+  long days = floorDiv(ms, 86400000L);
+  long tod = ms - days * 86400000L;
+  long seconds = tod / 1000L;
+  *hour = seconds / 3600L;
+  *minute = (seconds % 3600L) / 60L;
+  *second = seconds % 60L;
+  civilFromDays(days, year, month, day);
+}
+
+deRfun putTwo(long buf, long at, long value): long {
+  memory::storeOctet(48L + value / 10L, buf + at * 8L);
+  memory::storeOctet(48L + value % 10L, buf + (at + 1L) * 8L);
+  return at + 2L;
+}
+
+deRfun putFour(long buf, long at, long value): long {
+  long d0 = value / 1000L;
+  long rest = value - d0 * 1000L;
+  long d1 = rest / 100L;
+  rest = rest - d1 * 100L;
+  long d2 = rest / 10L;
+  long d3 = rest - d2 * 10L;
+  memory::storeOctet(48L + d0, buf + at * 8L);
+  memory::storeOctet(48L + d1, buf + (at + 1L) * 8L);
+  memory::storeOctet(48L + d2, buf + (at + 2L) * 8L);
+  memory::storeOctet(48L + d3, buf + (at + 3L) * 8L);
+  return at + 4L;
+}
+
+deRfun monthText(long buf, long month): long {
+  if (month == 1L) {
+    return putText(buf, 0L, "Jan");
+  }
+  if (month == 2L) {
+    return putText(buf, 0L, "Feb");
+  }
+  if (month == 3L) {
+    return putText(buf, 0L, "Mar");
+  }
+  if (month == 4L) {
+    return putText(buf, 0L, "Apr");
+  }
+  if (month == 5L) {
+    return putText(buf, 0L, "May");
+  }
+  if (month == 6L) {
+    return putText(buf, 0L, "Jun");
+  }
+  if (month == 7L) {
+    return putText(buf, 0L, "Jul");
+  }
+  if (month == 8L) {
+    return putText(buf, 0L, "Aug");
+  }
+  if (month == 9L) {
+    return putText(buf, 0L, "Sep");
+  }
+  if (month == 10L) {
+    return putText(buf, 0L, "Oct");
+  }
+  if (month == 11L) {
+    return putText(buf, 0L, "Nov");
+  }
+  return putText(buf, 0L, "Dec");
+}
+
+deRfun weekText(long buf, long week): long {
+  if (week == 0L) {
+    return putText(buf, 0L, "Sun");
+  }
+  if (week == 1L) {
+    return putText(buf, 0L, "Mon");
+  }
+  if (week == 2L) {
+    return putText(buf, 0L, "Tue");
+  }
+  if (week == 3L) {
+    return putText(buf, 0L, "Wed");
+  }
+  if (week == 4L) {
+    return putText(buf, 0L, "Thu");
+  }
+  if (week == 5L) {
+    return putText(buf, 0L, "Fri");
+  }
+  return putText(buf, 0L, "Sat");
+}
+
+/* 普通文件看修改时间；标准输入看现在。失败按 0 写，即 1970-01-01。 */
+deRfun stampOf(Diff* d, long addr, long count, long stdinFlag): long {
+  if (stdinFlag == 1L) {
+    if (obr::proc::clock(d.home) != 0L) {
+      return 0L;
+    }
+    return obr::proc::slot(d.home, 128L);
+  }
+  if (count < 1L || count > 8192L) {
+    return 0L;
+  }
+  plant(d.home, addr, count);
+  if (obr::proc::stat(d.home) != 0L) {
+    return 0L;
+  }
+  return obr::proc::slot(d.home, 576L);
+}
+
+deRfun emitUnifiedStamp(Diff* d, long addr, long count, long stdinFlag, long* place): long {
+  long ms = stampOf(d, addr, count, stdinFlag);
+  long year = 0L;
+  long month = 0L;
+  long day = 0L;
+  long hour = 0L;
+  long minute = 0L;
+  long second = 0L;
+  breakMillis(ms, &year, &month, &day, &hour, &minute, &second);
+  long at = putFour(d.stamp, 0L, year);
+  memory::storeOctet(45L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, month);
+  memory::storeOctet(45L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, day);
+  memory::storeOctet(32L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, hour);
+  memory::storeOctet(58L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, minute);
+  memory::storeOctet(58L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, second);
+  at = putText(d.stamp, at, " +0000");
+  return outSpan(d, place, d.stamp, at);
+}
+
+deRfun emitContextStamp(Diff* d, long addr, long count, long stdinFlag, long* place): long {
+  long ms = stampOf(d, addr, count, stdinFlag);
+  long year = 0L;
+  long month = 0L;
+  long day = 0L;
+  long hour = 0L;
+  long minute = 0L;
+  long second = 0L;
+  breakMillis(ms, &year, &month, &day, &hour, &minute, &second);
+  long days = floorDiv(ms, 86400000L);
+  long week = (days % 7L + 4L) % 7L;
+  if (week < 0L) {
+    week = week + 7L;
+  }
+  long at = weekText(d.stamp, week);
+  memory::storeOctet(32L, d.stamp + at * 8L);
+  at = at + 1L;
+  long monthLen = monthText(d.stamp + at * 8L, month);
+  at = at + monthLen;
+  memory::storeOctet(32L, d.stamp + at * 8L);
+  at = at + 1L;
+  if (day < 10L) {
+    memory::storeOctet(32L, d.stamp + at * 8L);
+    memory::storeOctet(48L + day, d.stamp + (at + 1L) * 8L);
+    at = at + 2L;
+  } else {
+    at = putTwo(d.stamp, at, day);
+  }
+  memory::storeOctet(32L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, hour);
+  memory::storeOctet(58L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, minute);
+  memory::storeOctet(58L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putTwo(d.stamp, at, second);
+  memory::storeOctet(32L, d.stamp + at * 8L);
+  at = at + 1L;
+  at = putFour(d.stamp, at, year);
+  return outSpan(d, place, d.stamp, at);
+}
+
+deRfun emitUnifiedHead(Diff* d, long p1, long p1Len, long in1, long p2, long p2Len, long in2, long* place): long {
+  if (outText(d, place, "--- ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p1, p1Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, "\t") != 0L) {
+    return 2L;
+  }
+  if (emitUnifiedStamp(d, p1, p1Len, in1, place) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, "\n+++ ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p2, p2Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, "\t") != 0L) {
+    return 2L;
+  }
+  if (emitUnifiedStamp(d, p2, p2Len, in2, place) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, "\n");
+}
+
+deRfun emitContextHead(Diff* d, long p1, long p1Len, long in1, long p2, long p2Len, long in2, long* place): long {
+  if (outText(d, place, "*** ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p1, p1Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, "\t") != 0L) {
+    return 2L;
+  }
+  if (emitContextStamp(d, p1, p1Len, in1, place) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, "\n--- ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p2, p2Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, "\t") != 0L) {
+    return 2L;
+  }
+  if (emitContextStamp(d, p2, p2Len, in2, place) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, "\n");
+}
+
+deRfun emitCommandLine(Diff* d, long p1, long p1Len, long p2, long p2Len, long* place): long {
+  if (outText(d, place, "diff") != 0L) {
+    return 2L;
+  }
+  if (d.optLen > 0L) {
+    if (outText(d, place, " ") != 0L) {
+      return 2L;
+    }
+    if (outSpan(d, place, d.opt, d.optLen) != 0L) {
+      return 2L;
+    }
+  }
+  if (outText(d, place, " ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p1, p1Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p2, p2Len) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, "\n");
+}
+
+deRfun compareFiles(Diff* d, long p1, long p1Len, long in1, long p2, long p2Len, long in2, long announce, long* place): long {
+  Lines a;
+  Lines b;
+  if (loadLines(d, p1, p1Len, in1, d.starts1, &a) != 0L) {
+    return 2L;
+  }
+  if (loadLines(d, p2, p2Len, in2, d.starts2, &b) != 0L) {
+    dropLines(d, &a);
+    return 2L;
+  }
+  long total = a.count;
+  if (b.count > total) {
+    total = b.count;
+  }
+  long differed = 0L;
+  if (buildMap(d, &a, &b, total, &differed) != 0L) {
+    dropLines(d, &a);
+    dropLines(d, &b);
+    return 2L;
+  }
+  long status = 0L;
+  if (differed > 0L) {
+    status = 1L;
+    if (announce == 1L) {
+      if (emitCommandLine(d, p1, p1Len, p2, p2Len, place) != 0L) {
+        status = 2L;
+      }
+    }
+    if (status == 1L) {
+      if (d.mode == 0L) {
+        if (showNormal(d, &a, &b, total, place) != 0L) {
+          status = 2L;
+        }
+      } else if (d.mode == 3L || d.mode == 4L) {
+        if (showScript(d, &a, &b, total, place) != 0L) {
+          status = 2L;
+        }
+      } else {
+        if (d.mode == 1L) {
+          if (emitUnifiedHead(d, p1, p1Len, in1, p2, p2Len, in2, place) != 0L) {
+            status = 2L;
+          }
+        } else {
+          if (emitContextHead(d, p1, p1Len, in1, p2, p2Len, in2, place) != 0L) {
+            status = 2L;
+          }
+        }
+        if (status == 1L) {
+          if (showFormatted(d, &a, &b, total, place) != 0L) {
+            status = 2L;
+          }
+        }
+      }
+    }
+  }
+  dropLines(d, &a);
+  dropLines(d, &b);
+  return status;
+}
+
+deRfun onlyIn(Diff* d, long dir, long dirLen, long name, long nameLen, long* place): long {
+  if (outText(d, place, "Only in ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, dir, dirLen) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, ": ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, name, nameLen) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, "\n");
+}
+
+deRfun commonDirs(Diff* d, long p1, long p1Len, long p2, long p2Len, long* place): long {
+  if (outText(d, place, "Common subdirectories: ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p1, p1Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " and ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p2, p2Len) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, "\n");
+}
+
+deRfun typeClash(Diff* d, long p1, long p1Len, long p2, long p2Len, long* place): long {
+  if (outText(d, place, "File ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p1, p1Len) != 0L) {
+    return 2L;
+  }
+  if (outText(d, place, " is a directory while file ") != 0L) {
+    return 2L;
+  }
+  if (outSpan(d, place, p2, p2Len) != 0L) {
+    return 2L;
+  }
+  return outText(d, place, " is not a directory\n");
+}
+
+/* 两个目录已经确认存在。返回 0 相同，1 有差异，2 出错。 */
+deRfun compareDirs(Diff* d, long p1, long p1Len, long p2, long p2Len, long depth, long* place): long {
+  long trim1 = p1Len;
+  long trim2 = p2Len;
+  while (trim1 > 0L && u8(p1 + (trim1 - 1L) * 8L) == 47L) {
+    trim1 = trim1 - 1L;
+  }
+  while (trim2 > 0L && u8(p2 + (trim2 - 1L) * 8L) == 47L) {
+    trim2 = trim2 - 1L;
+  }
+  if (trim1 > 0L && trim1 == trim2 && sameSpan(p1, trim1, p2, trim2) == 1L) {
+    return 0L;
+  }
+  if (depth > depthMax()) {
+    writeErr(d.home, "diff: too deep\n");
+    return 2L;
+  }
+  long child1 = obr::proc::alloc(d.home, pathMax() * 8L);
+  long child2 = obr::proc::alloc(d.home, pathMax() * 8L);
+  long name = obr::proc::alloc(d.home, 1024L * 8L);
+  if (child1 == 0L || child2 == 0L || name == 0L) {
+    if (child1 != 0L) {
+      obr::proc::free(d.home, child1, pathMax() * 8L);
+    }
+    if (child2 != 0L) {
+      obr::proc::free(d.home, child2, pathMax() * 8L);
+    }
+    if (name != 0L) {
+      obr::proc::free(d.home, name, 1024L * 8L);
+    }
+    writeErr(d.home, "diff: out of memory\n");
+    return 2L;
+  }
+  long failed = 0L;
+  long index = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    plant(d.home, p1, p1Len);
+    long listed = obr::proc::readdir(d.home, index, 512L);
+    if (listed == 2L) {
+      reading = 0L;
+    } else if (listed != 0L) {
+      writeErr(d.home, "diff: ");
+      writeErrSpan(d.home, p1, p1Len);
+      writeErr(d.home, ": cannot read\n");
+      failed = 2L;
+      reading = 0L;
+    } else {
+      long nameLen = obr::proc::slot(d.home, 256L);
+      if (nameLen == 0L) {
+        reading = 0L;
+      } else if (nameLen < 0L || nameLen > 512L) {
+        writeErr(d.home, "diff: ");
+        writeErrSpan(d.home, p1, p1Len);
+        writeErr(d.home, ": cannot read\n");
+        failed = 2L;
+        reading = 0L;
+      } else {
+        obr::oct::copy(obr::proc::bytes(d.home), name, nameLen);
+        index = index + 1L;
+        if (isDot(name, nameLen) == 0L) {
+          long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
+          long len2 = joinPath(p2, p2Len, name, nameLen, child2, pathMax());
+          if (len1 < 0L || len2 < 0L) {
+            writeErr(d.home, "diff: path too long\n");
+            failed = 2L;
+            reading = 0L;
+          } else {
+            long kind1 = entryKind(d.home, child1, len1);
+            if (kind1 < 0L) {
+              writeErr(d.home, "diff: ");
+              writeErrSpan(d.home, child1, len1);
+              writeErr(d.home, ": No such file or directory\n");
+              failed = 2L;
+              reading = 0L;
+            } else {
+              long kind2 = entryKind(d.home, child2, len2);
+              if (kind2 < 0L) {
+                if (onlyIn(d, p1, p1Len, name, nameLen, place) != 0L) {
+                  failed = 2L;
+                  reading = 0L;
+                } else if (failed == 0L) {
+                  failed = 1L;
+                }
+              } else if (isDirKind(kind1) == 1L && isDirKind(kind2) == 1L) {
+                if (d.recursive == 1L) {
+                  long inner = compareDirs(d, child1, len1, child2, len2, depth + 1L, place);
+                  if (inner == 2L) {
+                    failed = 2L;
+                    reading = 0L;
+                  } else if (inner == 1L && failed == 0L) {
+                    failed = 1L;
+                  }
+                } else {
+                  if (commonDirs(d, child1, len1, child2, len2, place) != 0L) {
+                    failed = 2L;
+                    reading = 0L;
+                  }
+                }
+              } else if (isDirKind(kind1) == 1L || isDirKind(kind2) == 1L) {
+                long clash = 0L;
+                if (isDirKind(kind1) == 1L) {
+                  clash = typeClash(d, child1, len1, child2, len2, place);
+                } else {
+                  clash = typeClash(d, child2, len2, child1, len1, place);
+                }
+                if (clash != 0L) {
+                  failed = 2L;
+                  reading = 0L;
+                } else if (failed == 0L) {
+                  failed = 1L;
+                }
+              } else {
+                long inner = compareFiles(d, child1, len1, 0L, child2, len2, 0L, 1L, place);
+                if (inner == 2L) {
+                  failed = 2L;
+                  reading = 0L;
+                } else if (inner == 1L && failed == 0L) {
+                  failed = 1L;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  if (failed != 2L) {
+    index = 0L;
+    reading = 1L;
+    while (reading == 1L) {
+      plant(d.home, p2, p2Len);
+      long listed = obr::proc::readdir(d.home, index, 512L);
+      if (listed == 2L) {
+        reading = 0L;
+      } else if (listed != 0L) {
+        writeErr(d.home, "diff: ");
+        writeErrSpan(d.home, p2, p2Len);
+        writeErr(d.home, ": cannot read\n");
+        failed = 2L;
+        reading = 0L;
+      } else {
+        long nameLen = obr::proc::slot(d.home, 256L);
+        if (nameLen == 0L) {
+          reading = 0L;
+        } else if (nameLen < 0L || nameLen > 512L) {
+          writeErr(d.home, "diff: ");
+          writeErrSpan(d.home, p2, p2Len);
+          writeErr(d.home, ": cannot read\n");
+          failed = 2L;
+          reading = 0L;
+        } else {
+          obr::oct::copy(obr::proc::bytes(d.home), name, nameLen);
+          index = index + 1L;
+          if (isDot(name, nameLen) == 0L) {
+            long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
+            if (len1 < 0L) {
+              writeErr(d.home, "diff: path too long\n");
+              failed = 2L;
+              reading = 0L;
+            } else if (entryKind(d.home, child1, len1) < 0L) {
+              if (onlyIn(d, p2, p2Len, name, nameLen, place) != 0L) {
+                failed = 2L;
+                reading = 0L;
+              } else if (failed == 0L) {
+                failed = 1L;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  obr::proc::free(d.home, child1, pathMax() * 8L);
+  obr::proc::free(d.home, child2, pathMax() * 8L);
+  obr::proc::free(d.home, name, 1024L * 8L);
+  return failed;
+}
+
+/* 选项串写进 opt，返回长度。只写规范形式，供目录模式的 diff 命令行使用。 */
+deRfun buildOptions(Diff* d): long {
+  long at = 0L;
+  memory::storeOctet(45L, d.opt + at * 8L);
+  at = at + 1L;
+  if (d.ignoreBlank == 1L) {
+    memory::storeOctet(98L, d.opt + at * 8L);
+    at = at + 1L;
+  }
+  if (d.recursive == 1L) {
+    memory::storeOctet(114L, d.opt + at * 8L);
+    at = at + 1L;
+  }
+  if (d.mode == 1L) {
+    if (d.context == 3L) {
+      memory::storeOctet(117L, d.opt + at * 8L);
+      at = at + 1L;
+    } else {
+      at = putText(d.opt, at, "-U");
+      at = putNum(d.opt, at, d.context);
+    }
+  } else if (d.mode == 2L) {
+    if (d.context == 3L) {
+      memory::storeOctet(99L, d.opt + at * 8L);
+      at = at + 1L;
+    } else {
+      at = putText(d.opt, at, "-C");
+      at = putNum(d.opt, at, d.context);
+    }
+  } else if (d.mode == 3L) {
+    memory::storeOctet(101L, d.opt + at * 8L);
+    at = at + 1L;
+  } else if (d.mode == 4L) {
+    memory::storeOctet(102L, d.opt + at * 8L);
+    at = at + 1L;
+  }
+  if (at == 1L) {
+    return 0L;
+  }
+  d.optLen = at;
+  return at;
+}
+
+deRfun parseContext(long at, long len, long mode, long* value): long {
+  long cursor = 0L;
+  long total = 0L;
+  if (len < 1L || len > 6L) {
+    return 0L;
+  }
+  while (cursor < len) {
+    long octet = u8(at + cursor * 8L);
+    if (octet < 48L || octet > 57L) {
+      return 0L;
+    }
+    total = total * 10L + octet - 48L;
+    cursor = cursor + 1L;
+  }
+  if (mode == 2L && total < 1L) {
+    return 0L;
+  }
+  *value = total;
+  return 1L;
 }
 
 deRfun main(): int {
   long home = obr::proc::home();
+  Diff d;
+  d.home = home;
+  d.mode = 0L;
+  d.context = 3L;
+  d.ignoreBlank = 0L;
+  d.recursive = 0L;
+  d.optLen = 0L;
+  long place = 0L;
   long count = argc(home);
   long index = 1L;
   long ended = 0L;
@@ -421,11 +1770,64 @@ deRfun main(): int {
     long at = argPtr(home, index);
     long len = argLen(home, index);
     if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
       ended = 1L;
+      index = index + 1L;
     } else if (len >= 2L && u8(at) == 45L) {
-      writeErr(home, "diff: invalid option\n");
-      return finish(home, 2L);
+      long cursor = 1L;
+      while (cursor < len) {
+        long ch = u8(at + cursor * 8L);
+        if (ch == 99L) {
+          d.mode = 2L;
+          d.context = 3L;
+          cursor = cursor + 1L;
+        } else if (ch == 117L) {
+          d.mode = 1L;
+          d.context = 3L;
+          cursor = cursor + 1L;
+        } else if (ch == 101L) {
+          d.mode = 3L;
+          cursor = cursor + 1L;
+        } else if (ch == 102L) {
+          d.mode = 4L;
+          cursor = cursor + 1L;
+        } else if (ch == 98L) {
+          d.ignoreBlank = 1L;
+          cursor = cursor + 1L;
+        } else if (ch == 114L) {
+          d.recursive = 1L;
+          cursor = cursor + 1L;
+        } else if (ch == 67L || ch == 85L) {
+          long mode = 2L;
+          if (ch == 85L) {
+            mode = 1L;
+          }
+          d.mode = mode;
+          long value = 0L;
+          if (cursor + 1L < len) {
+            if (parseContext(at + (cursor + 1L) * 8L, len - cursor - 1L, mode, &value) == 0L) {
+              writeErr(home, "diff: invalid context\n");
+              return finish(home, 2L);
+            }
+            cursor = len;
+          } else {
+            index = index + 1L;
+            if (index >= count) {
+              writeErr(home, "diff: invalid context\n");
+              return finish(home, 2L);
+            }
+            if (parseContext(argPtr(home, index), argLen(home, index), mode, &value) == 0L) {
+              writeErr(home, "diff: invalid context\n");
+              return finish(home, 2L);
+            }
+            cursor = len;
+          }
+          d.context = value;
+        } else {
+          writeErr(home, "diff: invalid option\n");
+          return finish(home, 2L);
+        }
+      }
+      index = index + 1L;
     } else {
       ended = 1L;
     }
@@ -439,35 +1841,96 @@ deRfun main(): int {
     writeErr(home, "diff: too many arguments\n");
     return finish(home, 2L);
   }
-  long at1 = argPtr(home, index);
-  long len1 = argLen(home, index);
-  long at2 = argPtr(home, index + 1L);
-  long len2 = argLen(home, index + 1L);
-  if (isDash(at1, len1) == 1L && isDash(at2, len2) == 1L) {
+  long p1 = argPtr(home, index);
+  long p1Len = argLen(home, index);
+  long p2 = argPtr(home, index + 1L);
+  long p2Len = argLen(home, index + 1L);
+  long in1 = 0L;
+  long in2 = 0L;
+  if (p1Len == 1L && u8(p1) == 45L) {
+    in1 = 1L;
+  }
+  if (p2Len == 1L && u8(p2) == 45L) {
+    in2 = 1L;
+  }
+  if (in1 == 1L && in2 == 1L) {
     writeErr(home, "diff: standard input used twice\n");
     return finish(home, 2L);
   }
-  long fd1 = 0L;
-  long fd2 = 0L;
-  if (openRead(home, at1, len1, &fd1) != 0L) {
-    return finish(home, 2L);
-  }
-  if (openRead(home, at2, len2, &fd2) != 0L) {
-    shut(home, fd1);
-    return finish(home, 2L);
-  }
-  /* 两行正文各 8192 个八位组，后面再留 4096 当读入暂存。单位是位。 */
-  long span = (8192L + 4096L) * 8L;
-  long buf1 = obr::proc::alloc(home, span);
-  long buf2 = obr::proc::alloc(home, span);
-  if (buf1 == 0L || buf2 == 0L) {
+  d.opt = obr::proc::alloc(home, 128L * 8L);
+  d.starts1 = obr::proc::alloc(home, (rowMax() + 1L) * 64L);
+  d.starts2 = obr::proc::alloc(home, (rowMax() + 1L) * 64L);
+  d.bufA = obr::proc::alloc(home, lineMax() * 8L);
+  d.bufB = obr::proc::alloc(home, lineMax() * 8L);
+  d.map = obr::proc::alloc(home, rowMax() * 8L);
+  d.stamp = obr::proc::alloc(home, 128L * 8L);
+  d.leaf = obr::proc::alloc(home, 8192L * 8L);
+  if (d.opt == 0L || d.starts1 == 0L || d.starts2 == 0L || d.bufA == 0L || d.bufB == 0L || d.map == 0L || d.stamp == 0L || d.leaf == 0L) {
     writeErr(home, "diff: out of memory\n");
-    shut(home, fd1);
-    shut(home, fd2);
     return finish(home, 2L);
   }
-  long status = compare(home, fd1, buf1, fd2, buf2);
-  shut(home, fd1);
-  shut(home, fd2);
+  buildOptions(&d);
+  long kind1 = -1L;
+  long kind2 = -1L;
+  if (in1 == 0L) {
+    kind1 = entryKind(home, p1, p1Len);
+    if (kind1 < 0L) {
+      miss(home, p1, p1Len);
+      return finish(home, 2L);
+    }
+  }
+  if (in2 == 0L) {
+    kind2 = entryKind(home, p2, p2Len);
+    if (kind2 < 0L) {
+      miss(home, p2, p2Len);
+      return finish(home, 2L);
+    }
+  }
+  long status = 0L;
+  if (in1 == 0L && in2 == 0L && isDirKind(kind1) == 1L && isDirKind(kind2) == 1L) {
+    status = compareDirs(&d, p1, p1Len, p2, p2Len, 0L, &place);
+  } else if ((in1 == 0L && isDirKind(kind1) == 1L) || (in2 == 0L && isDirKind(kind2) == 1L)) {
+    long dirAt = 0L;
+    long dirLen = 0L;
+    long fileAt = 0L;
+    long fileLen = 0L;
+    long firstDir = 1L;
+    if (in1 == 0L && isDirKind(kind1) == 1L) {
+      dirAt = p1;
+      dirLen = p1Len;
+      fileAt = p2;
+      fileLen = p2Len;
+    } else {
+      dirAt = p2;
+      dirLen = p2Len;
+      fileAt = p1;
+      fileLen = p1Len;
+      firstDir = 0L;
+    }
+    if ((fileLen == 1L && u8(fileAt) == 45L) || fileLen < 1L) {
+      writeErr(home, "diff: cannot compare standard input with a directory\n");
+      return finish(home, 2L);
+    }
+    long leaf = leafStart(fileAt, fileLen);
+    if (leaf < 0L) {
+      writeErr(home, "diff: ");
+      writeErrSpan(home, fileAt, fileLen);
+      writeErr(home, ": is a directory\n");
+      return finish(home, 2L);
+    }
+    long leafStop = leafEnd(fileAt, fileLen);
+    long made = joinPath(dirAt, dirLen, fileAt + leaf * 8L, leafStop - leaf, d.leaf, 8192L);
+    if (made < 0L) {
+      writeErr(home, "diff: path too long\n");
+      return finish(home, 2L);
+    }
+    if (firstDir == 1L) {
+      status = compareFiles(&d, d.leaf, made, 0L, fileAt, fileLen, 0L, 0L, &place);
+    } else {
+      status = compareFiles(&d, fileAt, fileLen, 0L, d.leaf, made, 0L, 0L, &place);
+    }
+  } else {
+    status = compareFiles(&d, p1, p1Len, in1, p2, p2Len, in2, 0L, &place);
+  }
   return finish(home, status);
 }

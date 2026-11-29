@@ -1,0 +1,1543 @@
+/* P2a 用户态引导 shell：读 /etc/rc，按行解析空格分隔的命令和 `|`。
+   命令在核心 4/5 上运行；fork/exec 的完整语义由 P3 的 /os/sh 替换。
+   这里是真实用户程序：所有打开、读、管道、spawn、wait 都走 ABI v2。 */
+import memory;
+import obr.os;
+import obr.sys;
+import obr.text;
+
+deRfun byteAt(long home, long index): long {
+  return memory::loadOctet(home + 131072L + index * 8L);
+}
+
+deRfun wordAt(long home, long index): long {
+  return memory::load64(home + 24576L + index * 64L);
+}
+
+deRfun wordLen(long home, long index): long {
+  return memory::load64(home + 32768L + index * 64L);
+}
+
+deRfun wordEq(long at, long count, string text): long {
+  if (count != (long)length(text)) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (memory::loadOctet(at + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 环境表：count @+0，pool 游标（字节）@+64，32 个 {ptr,len} @+128（128 bit/项），
+   池 @+8192 bit。变量以 NAME=VALUE 存一条连续字节串。 */
+deRfun envBase(long home): long {
+  return home + 200000L;
+}
+
+deRfun envCount(long home): long {
+  return memory::load64(envBase(home));
+}
+
+deRfun envEntryPtr(long home, long index): long {
+  return memory::load64(envBase(home) + 128L + index * 128L);
+}
+
+deRfun envEntryLen(long home, long index): long {
+  return memory::load64(envBase(home) + 128L + index * 128L + 64L);
+}
+
+deRfun envNameLength(long ptr, long length): long {
+  long index = 0L;
+  while (index < length) {
+    if (memory::loadOctet(ptr + index * 8L) == 61L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return length;
+}
+
+deRfun envNameEq(long ptr, long length, long at, long count): long {
+  long nameLength = envNameLength(ptr, length);
+  if (nameLength != count) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (memory::loadOctet(ptr + index * 8L) != memory::loadOctet(at + index * 8L)) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun envFind(long home, long at, long count): long {
+  long total = envCount(home);
+  long index = 0L;
+  while (index < total) {
+    if (envNameEq(envEntryPtr(home, index), envEntryLen(home, index), at, count) == 1L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun putText(long at, string text): long {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  return index;
+}
+
+deRfun envFindLiteral(long home, string name): long {
+  long at = home + 300000L;
+  long count = putText(at, name);
+  return envFind(home, at, count);
+}
+
+deRfun envAdd(long home, long nameAt, long nameLen, long valueAt, long valueLen): long {
+  long index = envFind(home, nameAt, nameLen);
+  if (index < 0L) {
+    long total = envCount(home);
+    if (total >= 32L) {
+      return -1L;
+    }
+    index = total;
+    memory::store64(total + 1L, envBase(home));
+  }
+  long cursor = memory::load64(envBase(home) + 64L);
+  if (cursor + nameLen + 1L + valueLen > 4096L) {
+    return -1L;
+  }
+  long ptr = envBase(home) + 8192L + cursor * 8L;
+  long position = 0L;
+  while (position < nameLen) {
+    memory::storeOctet(memory::loadOctet(nameAt + position * 8L), ptr + position * 8L);
+    position = position + 1L;
+  }
+  memory::storeOctet(61L, ptr + position * 8L);
+  position = position + 1L;
+  long valuePos = 0L;
+  while (valuePos < valueLen) {
+    memory::storeOctet(memory::loadOctet(valueAt + valuePos * 8L), ptr + (position + valuePos) * 8L);
+    valuePos = valuePos + 1L;
+  }
+  memory::store64(ptr, envBase(home) + 128L + index * 128L);
+  memory::store64(position + valueLen, envBase(home) + 128L + index * 128L + 64L);
+  memory::store64(cursor + position + valueLen, envBase(home) + 64L);
+  return 0L;
+}
+
+deRfun envSetLiteral(long home, string name, string value): long {
+  long nameAt = home + 300000L;
+  long valueAt = home + 301000L;
+  long nameLen = putText(nameAt, name);
+  long valueLen = putText(valueAt, value);
+  return envAdd(home, nameAt, nameLen, valueAt, valueLen);
+}
+
+deRfun envValuePtr(long home, long index): long {
+  long ptr = envEntryPtr(home, index);
+  long nameLen = envNameLength(ptr, envEntryLen(home, index));
+  return ptr + (nameLen + 1L) * 8L;
+}
+
+deRfun envValueLen(long home, long index): long {
+  long ptr = envEntryPtr(home, index);
+  long nameLen = envNameLength(ptr, envEntryLen(home, index));
+  return envEntryLen(home, index) - nameLen - 1L;
+}
+
+deRfun envAppendValue(long home, long outPos, long index): long {
+  long ptr = envValuePtr(home, index);
+  long count = envValueLen(home, index);
+  long cursor = 0L;
+  while (cursor < count) {
+    memory::storeOctet(memory::loadOctet(ptr + cursor * 8L), home + 65536L + outPos * 8L);
+    outPos = outPos + 1L;
+    cursor = cursor + 1L;
+  }
+  return outPos;
+}
+
+deRfun appendNum(long home, long outPos, long value): long {
+  if (value == 0L) {
+    memory::storeOctet(48L, home + 65536L + outPos * 8L);
+    return outPos + 1L;
+  }
+  if (value < 0L) {
+    memory::storeOctet(45L, home + 65536L + outPos * 8L);
+    outPos = outPos + 1L;
+    value = 0L - value;
+  }
+  long digits = 0L;
+  long temp = value;
+  while (temp > 0L) {
+    temp = temp / 10L;
+    digits = digits + 1L;
+  }
+  long place = 1L;
+  long remaining = digits;
+  while (remaining > 1L) {
+    place = place * 10L;
+    remaining = remaining - 1L;
+  }
+  while (place > 0L) {
+    memory::storeOctet(48L + (value / place) % 10L, home + 65536L + outPos * 8L);
+    outPos = outPos + 1L;
+    place = place / 10L;
+  }
+  return outPos;
+}
+
+deRfun envValueIs(long home, long index, string text): long {
+  long count = envValueLen(home, index);
+  if (count != (long)length(text)) {
+    return 0L;
+  }
+  long ptr = envValuePtr(home, index);
+  long cursor = 0L;
+  while (cursor < count) {
+    if (memory::loadOctet(ptr + cursor * 8L) != (long)text[cursor]) {
+      return 0L;
+    }
+    cursor = cursor + 1L;
+  }
+  return 1L;
+}
+
+deRfun envPathCustom(long home): long {
+  long index = envFindLiteral(home, "PATH");
+  if (index < 0L) {
+    return 0L;
+  }
+  if (envValueIs(home, index, "/boot/p2a/bin") == 1L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun envRemove(long home, long at, long count): long {
+  long index = envFind(home, at, count);
+  if (index < 0L) {
+    return 0L;
+  }
+  long total = envCount(home);
+  long cursor = index;
+  while (cursor + 1L < total) {
+    memory::store64(envEntryPtr(home, cursor + 1L), envBase(home) + 128L + cursor * 128L);
+    memory::store64(envEntryLen(home, cursor + 1L), envBase(home) + 128L + cursor * 128L + 64L);
+    cursor = cursor + 1L;
+  }
+  memory::store64(total - 1L, envBase(home));
+  return 0L;
+}
+
+deRfun cstrLen(long at): long {
+  long count = 0L;
+  while (memory::loadOctet(at + count * 8L) != 0L) {
+    count = count + 1L;
+  }
+  return count;
+}
+
+deRfun appendLiteral(long home, long outPos, string text): long {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], home + 65536L + outPos * 8L);
+    outPos = outPos + 1L;
+    index = index + 1L;
+  }
+  return outPos;
+}
+
+deRfun appendBytes(long home, long outPos, long at, long count): long {
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet(at + index * 8L), home + 65536L + outPos * 8L);
+    outPos = outPos + 1L;
+    index = index + 1L;
+  }
+  return outPos;
+}
+
+deRfun envPrint(long home): long {
+  long total = envCount(home);
+  long index = 0L;
+  while (index < total) {
+    long ptr = envEntryPtr(home, index);
+    long count = envEntryLen(home, index);
+    long cursor = 0L;
+    while (cursor < count) {
+      obr::sys::putc(1L, home, memory::loadOctet(ptr + cursor * 8L));
+      cursor = cursor + 1L;
+    }
+    obr::sys::putc(1L, home, 10L);
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun bytesEq(long aAt, long aLen, long bAt, long bLen): long {
+  if (aLen != bLen) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < aLen) {
+    if (memory::loadOctet(aAt + index * 8L) != memory::loadOctet(bAt + index * 8L)) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun packArgs(long home, long from, long to): long {
+  long base = home + 4194304L;
+  memory::store64(to - from, base);
+  memory::store64(0L, base + 64L);
+  long filled = 0L;
+  long index = from;
+  while (index < to) {
+    long count = wordLen(home, index);
+    memory::store64(count, base + 256L + (index - from) * 64L);
+    long at = wordAt(home, index);
+    long cursor = 0L;
+    while (cursor < count) {
+      memory::storeOctet(memory::loadOctet(at + cursor * 8L), base + 16640L + filled * 8L);
+      filled = filled + 1L;
+      cursor = cursor + 1L;
+    }
+    index = index + 1L;
+  }
+  memory::store64(filled, base + 128L);
+  /* 环境块：envi 长度表 @+8448，字节 @+82176；argv 在 @+16640。 */
+  long envTotal = envCount(home);
+  memory::store64(envTotal, base + 64L);
+  long envFilled = 0L;
+  long envIndex = 0L;
+  while (envIndex < envTotal) {
+    long envLength = envEntryLen(home, envIndex);
+    memory::store64(envLength, base + 8448L + envIndex * 64L);
+    long envAt = envEntryPtr(home, envIndex);
+    long envCursor = 0L;
+    while (envCursor < envLength) {
+      memory::storeOctet(memory::loadOctet(envAt + envCursor * 8L), base + 82176L + (envFilled + envCursor) * 8L);
+      envCursor = envCursor + 1L;
+    }
+    envFilled = envFilled + envLength;
+    envIndex = envIndex + 1L;
+  }
+  return to - from;
+}
+
+/* 未硬编码的命令按 PATH 约定拼成 /boot/p2a/bin/<core>/<name>，交给 loader 试装。
+   spawnAt 的路径是计数串：长度在 +0，字节在 +64（位）。 */
+deRfun buildPath(long home, long index, long core): void {
+  long base = home + 16384L;
+  long chars = base + 64L;
+  long position = 0L;
+  long pathIndex = envFindLiteral(home, "PATH");
+  long custom = envPathCustom(home);
+  if (pathIndex >= 0L) {
+    long ptr = envValuePtr(home, pathIndex);
+    long length = envValueLen(home, pathIndex);
+    while (position < length) {
+      memory::storeOctet(memory::loadOctet(ptr + position * 8L), chars + position * 8L);
+      position = position + 1L;
+    }
+  } else {
+    string prefix = "/boot/p2a/bin";
+    while (position < (long)length(prefix)) {
+      memory::storeOctet((long)prefix[position], chars + position * 8L);
+      position = position + 1L;
+    }
+  }
+  if (position == 0L || memory::loadOctet(chars + (position - 1L) * 8L) != 47L) {
+    memory::storeOctet(47L, chars + position * 8L);
+    position = position + 1L;
+  }
+  if (custom == 0L) {
+    memory::storeOctet(core == 5L ? 53L : 52L, chars + position * 8L);
+    memory::storeOctet(47L, chars + (position + 1L) * 8L);
+    position = position + 2L;
+  }
+  long count = wordLen(home, index);
+  long at = wordAt(home, index);
+  long cursor = 0L;
+  while (cursor < count) {
+    memory::storeOctet(memory::loadOctet(at + cursor * 8L), chars + (position + cursor) * 8L);
+    cursor = cursor + 1L;
+  }
+  memory::store64(position + count, base);
+}
+
+/* 把已知命令映射到为该核心编译的映像；未知命令走 PATH 拼接。 */
+deRfun commandPath(long home, long index, long core): long {
+  long at = wordAt(home, index);
+  long count = wordLen(home, index);
+  if (envPathCustom(home) == 1L) {
+    buildPath(home, index, core);
+    return 0L;
+  }
+  if (wordEq(at, count, "echo") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/echo");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/echo");
+  }
+  if (wordEq(at, count, "cat") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/cat");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/cat");
+  }
+  if (wordEq(at, count, "ls") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/ls");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/ls");
+  }
+  if (wordEq(at, count, "id") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/id");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/id");
+  }
+  if (wordEq(at, count, "kill") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/kill");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/kill");
+  }
+  if (wordEq(at, count, "audit") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/audit");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/audit");
+  }
+  if (wordEq(at, count, "bench") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/bench");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/bench");
+  }
+  if (wordEq(at, count, "benchfull") == 1L) {
+    if (core == 5L) {
+      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/benchfull");
+    }
+    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/benchfull");
+  }
+  buildPath(home, index, core);
+  return 0L;
+}
+
+deRfun lastStatus(long home): long {
+  return (memory::load64(home + 3072L) / 256L) % 256L;
+}
+
+/* P2a Gate 诊断槽：count @home+8192，状态 @home+8256 + count*8（最多 256 条）。
+   这是 shell 内部诊断，不是 ABI；不占用 args/path/word 区
+   （4194304/16384/24576/32768），也不碰 wait/status/jobs（3072/3600/4096）。 */
+deRfun gateRecord(long home): void {
+  long count = memory::load64(home + 8192L);
+  if (count < 256L) {
+    memory::store64(memory::load64(home + 3600L), home + 8256L + count * 8L);
+    memory::store64(count + 1L, home + 8192L);
+  }
+}
+
+deRfun skipSpaces(long home, long start, long end): long {
+  long index = start;
+  while (index < end && (byteAt(home, index) == 32L || byteAt(home, index) == 9L)) {
+    index = index + 1L;
+  }
+  return index;
+}
+
+deRfun findWord(long home, long start, long end, string word): long {
+  long wordLen = (long)length(word);
+  long index = start;
+  while (index + wordLen <= end) {
+    long beforeOk = 1L;
+    if (index > start) {
+      long before = byteAt(home, index - 1L);
+      if (before != 32L && before != 9L && before != 59L) {
+        beforeOk = 0L;
+      }
+    }
+    long afterOk = 1L;
+    if (index + wordLen < end) {
+      long after = byteAt(home, index + wordLen);
+      if (after != 32L && after != 9L && after != 59L) {
+        afterOk = 0L;
+      }
+    }
+    long same = 1L;
+    long cursor = 0L;
+    while (cursor < wordLen) {
+      if (byteAt(home, index + cursor) != (long)word[cursor]) {
+        same = 0L;
+        break;
+      }
+      cursor = cursor + 1L;
+    }
+    if (beforeOk == 1L && afterOk == 1L && same == 1L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun countWord(long home, long start, long end, string word): long {
+  long count = 0L;
+  long at = start;
+  while (at < end) {
+    long found = findWord(home, at, end, word);
+    if (found < 0L) {
+      break;
+    }
+    count = count + 1L;
+    at = found + (long)length(word);
+  }
+  return count;
+}
+
+deRfun trimEnd(long home, long start, long end): long {
+  long index = end;
+  while (index > start
+      && (byteAt(home, index - 1L) == 32L || byteAt(home, index - 1L) == 9L || byteAt(home, index - 1L) == 59L)) {
+    index = index - 1L;
+  }
+  return index;
+}
+
+/* 单行 if：if cmd; then body; else body; fi。多行块留给后续。 */
+deRfun runIf(long home, long start, long end): long {
+  long thenAt = findWord(home, start, end, "then");
+  if (thenAt < 0L) {
+    obr::sys::puts(2L, home, "sh: if missing then\n");
+    return 126L;
+  }
+  long fiAt = findWord(home, thenAt + 4L, end, "fi");
+  if (fiAt < 0L) {
+    obr::sys::puts(2L, home, "sh: if missing fi\n");
+    return 126L;
+  }
+  long elseAt = findWord(home, thenAt + 4L, fiAt, "else");
+  long condStart = skipSpaces(home, start, thenAt);
+  long condEnd = trimEnd(home, condStart, thenAt);
+  parseSegment(home, condStart, condEnd);
+  long status = memory::load64(home + 3600L);
+  long bodyStart = skipSpaces(home, thenAt + 4L, fiAt);
+  long bodyEnd = elseAt >= 0L ? elseAt : fiAt;
+  bodyEnd = trimEnd(home, bodyStart, bodyEnd);
+  if (status == 0L) {
+    parseSegment(home, bodyStart, bodyEnd);
+  } else if (elseAt >= 0L) {
+    long elseStart = skipSpaces(home, elseAt + 4L, fiAt);
+    parseSegment(home, elseStart, fiAt);
+  }
+  memory::store64(status, home + 3600L);
+  return status;
+}
+
+/* 单行 for：for NAME in w1 w2 ...; do body; done。 */
+deRfun runFor(long home, long start, long end): long {
+  long inAt = findWord(home, start, end, "in");
+  if (inAt < 0L) {
+    obr::sys::puts(2L, home, "sh: for missing in\n");
+    return 126L;
+  }
+  long doAt = findWord(home, inAt + 2L, end, "do");
+  if (doAt < 0L) {
+    obr::sys::puts(2L, home, "sh: for missing do\n");
+    return 126L;
+  }
+  long doneAt = findWord(home, doAt + 2L, end, "done");
+  if (doneAt < 0L) {
+    obr::sys::puts(2L, home, "sh: for missing done\n");
+    return 126L;
+  }
+  long nameStart = skipSpaces(home, start, inAt);
+  long nameEnd = trimEnd(home, nameStart, inAt);
+  long nameLen = nameEnd - nameStart;
+  if (nameLen < 1L) {
+    obr::sys::puts(2L, home, "sh: for missing name\n");
+    return 126L;
+  }
+  long bodyStart = skipSpaces(home, doAt + 2L, doneAt);
+  long bodyEnd = trimEnd(home, bodyStart, doneAt);
+  long cursor = skipSpaces(home, inAt + 2L, doAt);
+  long status = 0L;
+  while (cursor < doAt) {
+    long wordStart = cursor;
+    while (cursor < doAt) {
+      long ch = byteAt(home, cursor);
+      if (ch == 32L || ch == 9L || ch == 59L) {
+        break;
+      }
+      cursor = cursor + 1L;
+    }
+    long wordEnd = cursor;
+    if (wordEnd > wordStart) {
+      envAdd(home, home + 131072L + nameStart * 8L, nameLen,
+          home + 131072L + wordStart * 8L, wordEnd - wordStart);
+      parseSegment(home, bodyStart, bodyEnd);
+      status = memory::load64(home + 3600L);
+    }
+    cursor = skipSpaces(home, cursor, doAt);
+    if (cursor < doAt && byteAt(home, cursor) == 59L) {
+      cursor = cursor + 1L;
+    }
+  }
+  return status;
+}
+
+/* 单行 while：while cmd; do body; done（上限 10000 次防挂死）。 */
+deRfun runWhile(long home, long start, long end): long {
+  long doAt = findWord(home, start, end, "do");
+  if (doAt < 0L) {
+    obr::sys::puts(2L, home, "sh: while missing do\n");
+    return 126L;
+  }
+  long doneAt = findWord(home, doAt + 2L, end, "done");
+  if (doneAt < 0L) {
+    obr::sys::puts(2L, home, "sh: while missing done\n");
+    return 126L;
+  }
+  long condStart = skipSpaces(home, start, doAt);
+  long condEnd = trimEnd(home, condStart, doAt);
+  long bodyStart = skipSpaces(home, doAt + 2L, doneAt);
+  long bodyEnd = trimEnd(home, bodyStart, doneAt);
+  long status = 0L;
+  long count = 0L;
+  while (count < 10000L) {
+    parseSegment(home, condStart, condEnd);
+    status = memory::load64(home + 3600L);
+    if (status != 0L) {
+      break;
+    }
+    parseSegment(home, bodyStart, bodyEnd);
+    status = memory::load64(home + 3600L);
+    count = count + 1L;
+  }
+  return status;
+}
+
+deRfun runOne(long home, long from, long to, long core): long {
+  if (packArgs(home, from, to) < 1L) {
+    return 127L;
+  }
+  if (commandPath(home, from, core) != 0L) {
+    obr::sys::puts(2L, home, "sh: not found\n");
+    return 127L;
+  }
+  long pid = obr::sys::spawnAt(home, home + 16384L, -1L, -1L, core);
+  if (pid < 0L) {
+    obr::sys::puts(2L, home, "sh: spawn failed\n");
+    return 126L;
+  }
+  obr::sys::wait(home);
+  return lastStatus(home);
+}
+
+deRfun runRedir(long home, long from, long to, long kind, long fileIndex): long {
+  long path = obr::sys::cstr(home, wordAt(home, fileIndex), wordLen(home, fileIndex));
+  long fd = 0L;
+  if (kind == 1L) {
+    fd = obr::sys::openAt(path, 0L);
+  } else if (kind == 3L) {
+    fd = obr::sys::openAt(path, 3L);
+  } else {
+    fd = obr::sys::openAt(path, 1L);
+  }
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "sh: redirect failed\n");
+    return 126L;
+  }
+  if (packArgs(home, from, to) < 1L || commandPath(home, from, 4L) != 0L) {
+    obr::sys::puts(2L, home, "sh: command failed\n");
+    obr::sys::close(fd);
+    return 126L;
+  }
+  long pid = 0L;
+  if (kind == 1L) {
+    pid = obr::sys::spawnAt(home, home + 16384L, fd, -1L, 4L);
+  } else {
+    pid = obr::sys::spawnAt(home, home + 16384L, -1L, fd, 4L);
+  }
+  obr::sys::close(fd);
+  if (pid < 0L) {
+    obr::sys::puts(2L, home, "sh: spawn failed\n");
+    return 126L;
+  }
+  obr::sys::wait(home);
+  return lastStatus(home);
+}
+
+deRfun runCommand(long home, long words, long pipeAt, long redirAt, long redirKind): long {
+  if (words < 1L) {
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "exit") == 1L) {
+    obr::sys::exit(0L);
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "test") == 1L
+      || wordEq(wordAt(home, 0L), wordLen(home, 0L), "[") == 1L) {
+    long testBracket = 0L;
+    if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "[") == 1L) {
+      testBracket = 1L;
+    }
+    long testLast = words;
+    if (testBracket == 1L) {
+      if (words < 2L || wordEq(wordAt(home, words - 1L), wordLen(home, words - 1L), "]") == 0L) {
+        obr::sys::puts(2L, home, "sh: missing ]\n");
+        return 2L;
+      }
+      testLast = words - 1L;
+    }
+    if (testLast < 2L) {
+      return 1L;
+    }
+    long testArgAt = wordAt(home, 1L);
+    long testArgLen = wordLen(home, 1L);
+    if (testArgLen == 2L && memory::loadOctet(testArgAt) == 45L) {
+      long testOp = memory::loadOctet(testArgAt + 8L);
+      if (testLast != 3L) {
+        return 2L;
+      }
+      long testValAt = wordAt(home, 2L);
+      long testValLen = wordLen(home, 2L);
+      if (testOp == 110L) {
+        return testValLen > 0L ? 0L : 1L;
+      }
+      if (testOp == 122L) {
+        return testValLen == 0L ? 0L : 1L;
+      }
+      if (testOp == 101L || testOp == 102L || testOp == 100L) {
+        long testPath = obr::sys::cstr(home, testValAt, testValLen);
+        long testInfo = home + 131072L;
+        if (obr::sys::stat(testPath, testInfo) != 0L) {
+          return 1L;
+        }
+        long testMode = memory::load32(testInfo + 16L * 8L);
+        if (testOp == 101L) {
+          return 0L;
+        }
+        if (testOp == 100L) {
+          return (testMode / 16384L) % 2L == 1L ? 0L : 1L;
+        }
+        return (testMode / 32768L) % 2L == 1L ? 0L : 1L;
+      }
+      return 2L;
+    }
+    if (testLast == 4L) {
+      long testCmpAt = wordAt(home, 2L);
+      long testCmpLen = wordLen(home, 2L);
+      long testEqual = 0L;
+      long testNotEqual = 0L;
+      if (testCmpLen == 1L && memory::loadOctet(testCmpAt) == 61L) {
+        testEqual = 1L;
+      }
+      if (testCmpLen == 2L && memory::loadOctet(testCmpAt) == 33L
+          && memory::loadOctet(testCmpAt + 8L) == 61L) {
+        testNotEqual = 1L;
+      }
+      if (testEqual == 1L || testNotEqual == 1L) {
+        long testSame = bytesEq(testArgAt, testArgLen, wordAt(home, 3L), wordLen(home, 3L));
+        if (testEqual == 1L) {
+          return testSame == 1L ? 0L : 1L;
+        }
+        return testSame == 0L ? 0L : 1L;
+      }
+    }
+    return 2L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "export") == 1L) {
+    long index = 1L;
+    while (index < words) {
+      long at = wordAt(home, index);
+      long count = wordLen(home, index);
+      long equal = -1L;
+      long cursor = 0L;
+      while (cursor < count) {
+        if (memory::loadOctet(at + cursor * 8L) == 61L) {
+          equal = cursor;
+          break;
+        }
+        cursor = cursor + 1L;
+      }
+      if (equal < 0L) {
+        if (envFind(home, at, count) < 0L) {
+          envAdd(home, at, count, home + 300000L, 0L);
+        }
+      } else {
+        envAdd(home, at, equal, at + (equal + 1L) * 8L, count - equal - 1L);
+      }
+      index = index + 1L;
+    }
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "unset") == 1L) {
+    long index = 1L;
+    while (index < words) {
+      envRemove(home, wordAt(home, index), wordLen(home, index));
+      index = index + 1L;
+    }
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "env") == 1L
+      || wordEq(wordAt(home, 0L), wordLen(home, 0L), "set") == 1L) {
+    envPrint(home);
+    return 0L;
+  }
+
+  /* rc-test: the full P2a test set (formerly all of /etc/rc). The kernel keeps
+     only the minimal boot rc; this full script lives in user space. */
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "rc-test") == 1L) {
+    string script = "echo hello\ncat /etc/motd\nls /\nid\nkill 1 0\nkill 999 0 || echo fallback\nkill 1 0 && echo ok\necho written > /tmp/out\ncat /tmp/out\naudit\nhello\nsigtest\nrand\nptytest\nauthtest\npermtest\nexport FOO=bar\necho $FOO\necho args: $0 count=$#\ntrue; echo true-status=$?\nfalse; echo false-status=$?\nenv\numask 022\numask\nrandtest\nshatest\npbkdf2test\nbase64test\nsutest\ncat /etc/motd | head 1\ncat /etc/motd | wc\ncat /etc/motd | grep hello\nuptime\nwho\nlast\nulimit\nps\nfree\ndf\ntty\nif true; then echo if-ok; fi\nif false; then echo if-bad; else echo else-ok; fi\ntest -f /etc/motd && echo test-file-ok\ntest -d /tmp && echo test-dir-ok\ntest -z '' && echo test-z-ok\nif test -f /etc/motd; then echo if-test-ok; fi\nfor x in a b c; do echo $x; done\nif true\nthen\necho multi-if-ok\nelse\necho multi-if-bad\nfi\nfor x in d e\ndo\necho $x\ndone\ntouch /tmp/w\nwhile test -f /tmp/w\ndo\necho while-ok\nrm /tmp/w\ndone\ncp /etc/motd /tmp/copy\ncat /tmp/copy\ntouch /tmp/t\nstat /tmp/t\nrm /tmp/copy\nrm /tmp/t\nstat /etc/motd\nchmod 0666 /tmp/out\nchown 0 0 /tmp/out\nstat /tmp/out\nmkdir /tmp/d\necho created > /tmp/new\ncat /tmp/new\nmv /tmp/new /tmp/new2\ncat /tmp/new2\nrm /tmp/new2\nrmdir /tmp/d\ntrue\nfalse || echo false-ok\npwd\nuname\nwhoami\nsleep 1\npwd\ncd /etc\npwd\ncat motd\ncd -\npwd\ncd ..\npwd\ncd /\necho background &\njobs\necho hi | cat\necho \"hello world\"; echo done\ncat < /etc/motd\n# comment line\n";
+    long scriptLength = (long)length(script);
+    long scriptIndex = 0L;
+    while (scriptIndex < scriptLength) {
+      memory::storeOctet((long)script[scriptIndex], home + 131072L + scriptIndex * 8L);
+      scriptIndex = scriptIndex + 1L;
+    }
+    runScript(home, scriptLength);
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "umask") == 1L) {
+    if (words < 2L) {
+      long maskIndex = envFindLiteral(home, "UMASK");
+      if (maskIndex >= 0L) {
+        long ptr = envValuePtr(home, maskIndex);
+        long count = envValueLen(home, maskIndex);
+        long cursor = 0L;
+        while (cursor < count) {
+          obr::sys::putc(1L, home, memory::loadOctet(ptr + cursor * 8L));
+          cursor = cursor + 1L;
+        }
+      }
+      obr::sys::putc(1L, home, 10L);
+      return 0L;
+    }
+    long at = wordAt(home, 1L);
+    long count = wordLen(home, 1L);
+    long value = 0L;
+    long cursor = 0L;
+    while (cursor < count) {
+      long ch = memory::loadOctet(at + cursor * 8L);
+      if (ch < 48L || ch > 55L) {
+        obr::sys::puts(2L, home, "sh: bad umask\n");
+        return 2L;
+      }
+      value = value * 8L + (ch - 48L);
+      cursor = cursor + 1L;
+    }
+    obr::sys::umask(value);
+    putText(home + 300000L, "UMASK");
+    envAdd(home, home + 300000L, 5L, at, count);
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "jobs") == 1L) {
+    long count = memory::load64(home + 4096L);
+    long index = 0L;
+    while (index < count) {
+      obr::sys::putnum(1L, home, memory::load64(home + 4160L + index * 64L));
+      obr::sys::putc(1L, home, 10L);
+      index = index + 1L;
+    }
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "pwd") == 1L) {
+    long path = home + 16384L;
+    obr::sys::getcwd(path);
+    long index = 0L;
+    while (1) {
+      long ch = memory::loadOctet(path + index * 8L);
+      if (ch == 0L) {
+        break;
+      }
+      obr::sys::putc(1L, home, ch);
+      index = index + 1L;
+    }
+    obr::sys::putc(1L, home, 10L);
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "cd") == 1L) {
+    long path = home + 16384L;
+    long oldPwd = home + 303000L;
+    obr::sys::getcwd(oldPwd);
+    long oldPwdLength = cstrLen(oldPwd);
+    long printPwd = 0L;
+    if (words < 2L) {
+      long homeIndex = envFindLiteral(home, "HOME");
+      if (homeIndex < 0L) {
+        obr::sys::puts(2L, home, "sh: cd needs path\n");
+        return 2L;
+      }
+      long ptr = envValuePtr(home, homeIndex);
+      long count = envValueLen(home, homeIndex);
+      long cursor = 0L;
+      while (cursor < count) {
+        memory::storeOctet(memory::loadOctet(ptr + cursor * 8L), path + cursor * 8L);
+        cursor = cursor + 1L;
+      }
+      memory::storeOctet(0L, path + count * 8L);
+    } else if (wordLen(home, 1L) == 1L
+        && memory::loadOctet(wordAt(home, 1L)) == 45L) {
+      long oldIndex = envFindLiteral(home, "OLDPWD");
+      if (oldIndex < 0L) {
+        obr::sys::puts(2L, home, "sh: OLDPWD not set\n");
+        return 2L;
+      }
+      long ptr = envValuePtr(home, oldIndex);
+      long count = envValueLen(home, oldIndex);
+      long cursor = 0L;
+      while (cursor < count) {
+        memory::storeOctet(memory::loadOctet(ptr + cursor * 8L), path + cursor * 8L);
+        cursor = cursor + 1L;
+      }
+      memory::storeOctet(0L, path + count * 8L);
+      printPwd = 1L;
+    } else {
+      path = obr::sys::cstr(home, wordAt(home, 1L), wordLen(home, 1L));
+    }
+    long status = obr::sys::chdir(path);
+    if (status < 0L) {
+      obr::sys::puts(2L, home, "sh: cd failed\n");
+      return 1L;
+    }
+    obr::sys::getcwd(home + 16384L);
+    long pwdLength = cstrLen(home + 16384L);
+    putText(home + 300000L, "PWD");
+    envAdd(home, home + 300000L, 3L, home + 16384L, pwdLength);
+    putText(home + 300000L, "OLDPWD");
+    envAdd(home, home + 300000L, 6L, oldPwd, oldPwdLength);
+    if (printPwd == 1L) {
+      long cursor = 0L;
+      while (cursor < pwdLength) {
+        obr::sys::putc(1L, home, memory::loadOctet(home + 16384L + cursor * 8L));
+        cursor = cursor + 1L;
+      }
+      obr::sys::putc(1L, home, 10L);
+    }
+    return 0L;
+  }
+  if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "fg") == 1L
+      || wordEq(wordAt(home, 0L), wordLen(home, 0L), "bg") == 1L) {
+    if (words < 2L) {
+      obr::sys::puts(2L, home, "sh: usage fg|bg pid\n");
+      return 2L;
+    }
+    long job = parseNumArg(home, 1L);
+    if (job < 0L) {
+      obr::sys::puts(2L, home, "sh: bad pid\n");
+      return 2L;
+    }
+    long jobPgid = obr::sys::getpgid(job);
+    if (jobPgid < 0L) {
+      jobPgid = job;
+    }
+    if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "fg") == 1L) {
+      long shellPgid = obr::sys::getpgid(0L);
+      obr::sys::tcsetpgrp(0L, jobPgid);
+      obr::sys::kill(job, 18L);
+      obr::sys::wait(home);
+      obr::sys::tcsetpgrp(0L, shellPgid);
+      return 0L;
+    }
+    obr::sys::kill(job, 18L);
+    return 0L;
+  }
+  if (redirAt >= 0L) {
+    if (pipeAt >= 0L) {
+      obr::sys::puts(2L, home, "sh: pipe+redir unsupported\n");
+      return 126L;
+    }
+    if (redirAt < 1L || redirAt + 1L != words) {
+      obr::sys::puts(2L, home, "sh: bad redirect\n");
+      return 126L;
+    }
+    return runRedir(home, 0L, redirAt, redirKind, redirAt);
+  }
+  if (pipeAt < 0L) {
+    return runOne(home, 0L, words, 4L);
+  }
+  if (pipeAt < 1L || pipeAt >= words) {
+    obr::sys::puts(2L, home, "sh: bad pipe\n");
+    return 126L;
+  }
+  if (obr::sys::pipe(home) != 0L) {
+    obr::sys::puts(2L, home, "sh: pipe failed\n");
+    return 126L;
+  }
+  long readFd = obr::sys::pipeRead(home);
+  long writeFd = obr::sys::pipeWrite(home);
+  if (packArgs(home, 0L, pipeAt) < 1L || commandPath(home, 0L, 4L) != 0L) {
+    obr::sys::puts(2L, home, "sh: left failed\n");
+    obr::sys::close(readFd);
+    obr::sys::close(writeFd);
+    return 126L;
+  }
+  long left = obr::sys::spawnAt(home, home + 16384L, -1L, writeFd, 4L);
+  if (left < 0L) {
+    obr::sys::puts(2L, home, "sh: left spawn failed\n");
+    obr::sys::close(readFd);
+    obr::sys::close(writeFd);
+    return 126L;
+  }
+  obr::sys::wait(home);
+  if (packArgs(home, pipeAt, words) < 1L || commandPath(home, pipeAt, 5L) != 0L) {
+    obr::sys::puts(2L, home, "sh: right failed\n");
+    obr::sys::close(readFd);
+    obr::sys::close(writeFd);
+    return 126L;
+  }
+  long right = obr::sys::spawnAt(home, home + 16384L, readFd, -1L, 5L);
+  obr::sys::close(readFd);
+  obr::sys::close(writeFd);
+  if (right < 0L) {
+    obr::sys::puts(2L, home, "sh: right spawn failed\n");
+    return 126L;
+  }
+  obr::sys::wait(home);
+  return lastStatus(home);
+}
+
+deRfun parseNumArg(long home, long index): long {
+  long at = wordAt(home, index);
+  long count = wordLen(home, index);
+  if (count < 1L) {
+    return -1L;
+  }
+  long value = 0L;
+  long cursor = 0L;
+  while (cursor < count) {
+    long ch = memory::loadOctet(at + cursor * 8L);
+    if (ch < 48L || ch > 57L) {
+      return -1L;
+    }
+    value = value * 10L + (ch - 48L);
+    cursor = cursor + 1L;
+  }
+  return value;
+}
+
+deRfun runCommandBg(long home, long words, long pipeAt, long redirAt, long redirKind): long {
+  if (words < 1L) {
+    return 0L;
+  }
+  if (pipeAt >= 0L || redirAt >= 0L) {
+    obr::sys::puts(2L, home, "sh: background only simple commands\n");
+    return 126L;
+  }
+  if (packArgs(home, 0L, words) < 1L || commandPath(home, 0L, 4L) != 0L) {
+    obr::sys::puts(2L, home, "sh: not found\n");
+    return 127L;
+  }
+  long pid = obr::sys::spawnAt(home, home + 16384L, -1L, -1L, 4L);
+  if (pid < 0L) {
+    obr::sys::puts(2L, home, "sh: background spawn failed\n");
+    return 126L;
+  }
+  obr::sys::setpgid(pid, pid);
+  long count = memory::load64(home + 4096L);
+  if (count < 16L) {
+    memory::store64(pid, home + 4160L + count * 64L);
+    memory::store64(count + 1L, home + 4096L);
+  }
+  return 0L;
+}
+
+/* 词法：空格分隔；单/双引号保留空格，反斜杠转义；`|`、`;`、`<`、`>`、`>>` 是操作符。
+   `#` 在词首到行尾是注释。规范化后的词写到 home+65536，参数块从那里取。 */
+deRfun parseSegment(long home, long lineStart, long lineEnd): void {
+  long words = 0L;
+  long pipeAt = -1L;
+  long redirAt = -1L;
+  long redirKind = 0L;
+  long outPos = 0L;
+  long status = 0L;
+  long skip = 0L;
+  long first = skipSpaces(home, lineStart, lineEnd);
+  if (first + 2L <= lineEnd && byteAt(home, first) == 105L && byteAt(home, first + 1L) == 102L
+      && (first + 2L == lineEnd || byteAt(home, first + 2L) == 32L
+          || byteAt(home, first + 2L) == 9L || byteAt(home, first + 2L) == 59L)) {
+    memory::store64(runIf(home, first + 2L, lineEnd), home + 3600L);
+    return;
+  }
+  if (first + 3L <= lineEnd && byteAt(home, first) == 102L && byteAt(home, first + 1L) == 111L
+      && byteAt(home, first + 2L) == 114L
+      && (first + 3L == lineEnd || byteAt(home, first + 3L) == 32L
+          || byteAt(home, first + 3L) == 9L || byteAt(home, first + 3L) == 59L)) {
+    memory::store64(runFor(home, first + 3L, lineEnd), home + 3600L);
+    return;
+  }
+  if (first + 5L <= lineEnd && byteAt(home, first) == 119L && byteAt(home, first + 1L) == 104L
+      && byteAt(home, first + 2L) == 105L && byteAt(home, first + 3L) == 108L
+      && byteAt(home, first + 4L) == 101L
+      && (first + 5L == lineEnd || byteAt(home, first + 5L) == 32L
+          || byteAt(home, first + 5L) == 9L || byteAt(home, first + 5L) == 59L)) {
+    memory::store64(runWhile(home, first + 5L, lineEnd), home + 3600L);
+    return;
+  }
+  long cursor = lineStart;
+  while (cursor < lineEnd) {
+    while (cursor < lineEnd && (byteAt(home, cursor) == 32L || byteAt(home, cursor) == 9L)) {
+      cursor = cursor + 1L;
+    }
+    if (cursor >= lineEnd) {
+      break;
+    }
+    long token = byteAt(home, cursor);
+    if (token == 35L) {
+      break;
+    }
+    if (token == 59L) {
+      if (skip == 0L) {
+        status = runCommand(home, words, pipeAt, redirAt, redirKind);
+    memory::store64(status, home + 3600L);
+      }
+      skip = 0L;
+      words = 0L;
+      pipeAt = -1L;
+      redirAt = -1L;
+      redirKind = 0L;
+      outPos = 0L;
+      cursor = cursor + 1L;
+      continue;
+    }
+    if (token == 38L) {
+      if (cursor + 1L < lineEnd && byteAt(home, cursor + 1L) == 38L) {
+        if (skip == 0L) {
+          status = runCommand(home, words, pipeAt, redirAt, redirKind);
+    memory::store64(status, home + 3600L);
+        }
+        skip = (status != 0L) ? 1L : 0L;
+        words = 0L;
+        pipeAt = -1L;
+        redirAt = -1L;
+        redirKind = 0L;
+        outPos = 0L;
+        cursor = cursor + 2L;
+        continue;
+      }
+      if (skip == 0L) {
+        status = runCommandBg(home, words, pipeAt, redirAt, redirKind);
+    memory::store64(status, home + 3600L);
+      }
+      skip = 0L;
+      words = 0L;
+      pipeAt = -1L;
+      redirAt = -1L;
+      redirKind = 0L;
+      outPos = 0L;
+      cursor = cursor + 1L;
+      continue;
+    }
+    if (token == 124L) {
+      if (cursor + 1L < lineEnd && byteAt(home, cursor + 1L) == 124L) {
+        if (skip == 0L) {
+          status = runCommand(home, words, pipeAt, redirAt, redirKind);
+    memory::store64(status, home + 3600L);
+        }
+        skip = (status == 0L) ? 1L : 0L;
+        words = 0L;
+        pipeAt = -1L;
+        redirAt = -1L;
+        redirKind = 0L;
+        outPos = 0L;
+        cursor = cursor + 2L;
+        continue;
+      }
+      pipeAt = words;
+      cursor = cursor + 1L;
+      continue;
+    }
+    if (token == 60L) {
+      redirAt = words;
+      redirKind = 1L;
+      cursor = cursor + 1L;
+      continue;
+    }
+    if (token == 62L) {
+      redirAt = words;
+      redirKind = 2L;
+      cursor = cursor + 1L;
+      if (cursor < lineEnd && byteAt(home, cursor) == 62L) {
+        redirKind = 3L;
+        cursor = cursor + 1L;
+      }
+      continue;
+    }
+    long wordStart = outPos;
+    long quote = 0L;
+    while (cursor < lineEnd) {
+      long value = byteAt(home, cursor);
+      if (value == 36L && quote != 39L) {
+        cursor = cursor + 1L;
+        if (cursor >= lineEnd) {
+          memory::storeOctet(36L, home + 65536L + outPos * 8L);
+          outPos = outPos + 1L;
+          continue;
+        }
+        long next = byteAt(home, cursor);
+        if (next == 63L) {
+          outPos = appendNum(home, outPos, memory::load64(home + 3600L));
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (next == 36L) {
+          outPos = appendNum(home, outPos, obr::sys::getpid());
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (next == 48L) {
+          outPos = appendLiteral(home, outPos, "sh");
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (next == 35L) {
+          long hashCount = obr::sys::argc(home);
+          if (hashCount > 0L) {
+            hashCount = hashCount - 1L;
+          }
+          outPos = appendNum(home, outPos, hashCount);
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (next >= 49L && next <= 57L) {
+          long digitIndex = next - 48L;
+          if (digitIndex < obr::sys::argc(home)) {
+            outPos = appendBytes(home, outPos, obr::sys::argPtr(home, digitIndex), obr::sys::argLen(home, digitIndex));
+          }
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (next == 64L || next == 42L) {
+          long atCount = obr::sys::argc(home);
+          long atIndex = 1L;
+          while (atIndex < atCount) {
+            if (atIndex > 1L) {
+              memory::storeOctet(32L, home + 65536L + outPos * 8L);
+              outPos = outPos + 1L;
+            }
+            outPos = appendBytes(home, outPos, obr::sys::argPtr(home, atIndex), obr::sys::argLen(home, atIndex));
+            atIndex = atIndex + 1L;
+          }
+          cursor = cursor + 1L;
+          continue;
+        }
+        long nameStart = cursor;
+        long nameLen = 0L;
+        if (next == 123L) {
+          cursor = cursor + 1L;
+          nameStart = cursor;
+          while (cursor < lineEnd && byteAt(home, cursor) != 125L) {
+            cursor = cursor + 1L;
+          }
+          nameLen = cursor - nameStart;
+          if (cursor < lineEnd) {
+            cursor = cursor + 1L;
+          }
+        } else {
+          while (cursor < lineEnd) {
+            long ch = byteAt(home, cursor);
+            long valid = 0L;
+            if (ch >= 48L && ch <= 57L) { valid = 1L; }
+            if (ch >= 65L && ch <= 90L) { valid = 1L; }
+            if (ch >= 97L && ch <= 122L) { valid = 1L; }
+            if (ch == 95L) { valid = 1L; }
+            if (valid == 0L) {
+              break;
+            }
+            cursor = cursor + 1L;
+          }
+          nameLen = cursor - nameStart;
+          if (nameLen == 0L) {
+            memory::storeOctet(36L, home + 65536L + outPos * 8L);
+            outPos = outPos + 1L;
+            continue;
+          }
+        }
+        long envIndex = envFind(home, home + 131072L + nameStart * 8L, nameLen);
+        if (envIndex >= 0L) {
+          outPos = envAppendValue(home, outPos, envIndex);
+        }
+        continue;
+      }
+      if (quote == 0L) {
+        if (value == 32L || value == 9L || value == 124L || value == 59L
+            || value == 60L || value == 62L || value == 38L) {
+          break;
+        }
+        if (value == 39L) {
+          quote = 39L;
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (value == 34L) {
+          quote = 34L;
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (value == 92L) {
+          cursor = cursor + 1L;
+          if (cursor < lineEnd) {
+            memory::storeOctet(byteAt(home, cursor), home + 65536L + outPos * 8L);
+            outPos = outPos + 1L;
+            cursor = cursor + 1L;
+          }
+          continue;
+        }
+      } else if (quote == 39L) {
+        if (value == 39L) {
+          quote = 0L;
+          cursor = cursor + 1L;
+          continue;
+        }
+      } else {
+        if (value == 34L) {
+          quote = 0L;
+          cursor = cursor + 1L;
+          continue;
+        }
+        if (value == 92L) {
+          cursor = cursor + 1L;
+          if (cursor < lineEnd) {
+            memory::storeOctet(byteAt(home, cursor), home + 65536L + outPos * 8L);
+            outPos = outPos + 1L;
+            cursor = cursor + 1L;
+          }
+          continue;
+        }
+      }
+      memory::storeOctet(value, home + 65536L + outPos * 8L);
+      outPos = outPos + 1L;
+      cursor = cursor + 1L;
+    }
+    if (quote != 0L) {
+      obr::sys::puts(2L, home, "sh: unclosed quote\n");
+      return;
+    }
+    memory::store64(home + 65536L + wordStart * 8L, home + 24576L + words * 64L);
+    memory::store64(outPos - wordStart, home + 32768L + words * 64L);
+    words = words + 1L;
+  }
+  if (skip == 0L) {
+    status = runCommand(home, words, pipeAt, redirAt, redirKind);
+    memory::store64(status, home + 3600L);
+  }
+  memory::store64(status, home + 3600L);
+}
+
+deRfun readLine(long home): long {
+  while (1) {
+    long got = obr::sys::read(0L, home + 131072L, 4096L);
+    if (got > 0L) {
+      return got;
+    }
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    return got;
+  }
+}
+
+deRfun runScript(long home, long total): void {
+  long position = 0L;
+  while (position < total) {
+    long lineStart = position;
+    while (position < total && byteAt(home, position) != 10L) {
+      position = position + 1L;
+    }
+    long lineEnd = position;
+    if (position < total) {
+      position = position + 1L;
+    }
+    long first = skipSpaces(home, lineStart, lineEnd);
+    if (findWord(home, first, lineEnd, "if") == first
+        && findWord(home, first, lineEnd, "fi") < 0L) {
+      long depth = 1L;
+      long scan = position;
+      long blockEnd = lineEnd;
+      while (scan < total) {
+        long ns = scan;
+        while (scan < total && byteAt(home, scan) != 10L) {
+          scan = scan + 1L;
+        }
+        long ne = scan;
+        if (scan < total) {
+          scan = scan + 1L;
+        }
+        long comment = skipSpaces(home, ns, ne);
+        if (comment < ne && byteAt(home, comment) == 35L) {
+          continue;
+        }
+        depth = depth + countWord(home, ns, ne, "if") - countWord(home, ns, ne, "fi");
+        if (depth <= 0L) {
+          blockEnd = ne;
+          position = scan;
+          break;
+        }
+      }
+      long join = lineStart;
+      while (join < blockEnd) {
+        if (byteAt(home, join) == 10L) {
+          memory::storeOctet(59L, home + 131072L + join * 8L);
+        }
+        join = join + 1L;
+      }
+      parseSegment(home, lineStart, blockEnd);
+      /* 顶层 if 块完成：记录块内最后一条命令的状态。 */
+      gateRecord(home);
+      continue;
+    }
+    if (findWord(home, first, lineEnd, "for") == first
+        && findWord(home, first, lineEnd, "done") < 0L) {
+      long depth2 = 1L;
+      long scan2 = position;
+      long blockEnd2 = lineEnd;
+      while (scan2 < total) {
+        long ns2 = scan2;
+        while (scan2 < total && byteAt(home, scan2) != 10L) {
+          scan2 = scan2 + 1L;
+        }
+        long ne2 = scan2;
+        if (scan2 < total) {
+          scan2 = scan2 + 1L;
+        }
+        long comment2 = skipSpaces(home, ns2, ne2);
+        if (comment2 < ne2 && byteAt(home, comment2) == 35L) {
+          continue;
+        }
+        depth2 = depth2 + countWord(home, ns2, ne2, "for") - countWord(home, ns2, ne2, "done");
+        if (depth2 <= 0L) {
+          blockEnd2 = ne2;
+          position = scan2;
+          break;
+        }
+      }
+      long join2 = lineStart;
+      while (join2 < blockEnd2) {
+        if (byteAt(home, join2) == 10L) {
+          memory::storeOctet(59L, home + 131072L + join2 * 8L);
+        }
+        join2 = join2 + 1L;
+      }
+      parseSegment(home, lineStart, blockEnd2);
+      /* 顶层 for 块完成：记录块内最后一条命令的状态。 */
+      gateRecord(home);
+      continue;
+    }
+    if (findWord(home, first, lineEnd, "while") == first
+        && findWord(home, first, lineEnd, "done") < 0L) {
+      long depth3 = 1L;
+      long scan3 = position;
+      long blockEnd3 = lineEnd;
+      while (scan3 < total) {
+        long ns3 = scan3;
+        while (scan3 < total && byteAt(home, scan3) != 10L) {
+          scan3 = scan3 + 1L;
+        }
+        long ne3 = scan3;
+        if (scan3 < total) {
+          scan3 = scan3 + 1L;
+        }
+        long comment3 = skipSpaces(home, ns3, ne3);
+        if (comment3 < ne3 && byteAt(home, comment3) == 35L) {
+          continue;
+        }
+        depth3 = depth3 + countWord(home, ns3, ne3, "while") - countWord(home, ns3, ne3, "done");
+        if (depth3 <= 0L) {
+          blockEnd3 = ne3;
+          position = scan3;
+          break;
+        }
+      }
+      long join3 = lineStart;
+      while (join3 < blockEnd3) {
+        if (byteAt(home, join3) == 10L) {
+          memory::storeOctet(59L, home + 131072L + join3 * 8L);
+        }
+        join3 = join3 + 1L;
+      }
+      parseSegment(home, lineStart, blockEnd3);
+      /* 顶层 while 块完成：记录块内最后一条命令的状态。 */
+      gateRecord(home);
+      continue;
+    }
+    parseSegment(home, lineStart, lineEnd);
+    /* 每条顶层 rc 行/块的完成状态；if/for/while 只记块结束后的最终状态。 */
+    gateRecord(home);
+  }
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  /* P2a 没有用户 handler；SIGCHLD 默认忽略，先屏蔽，避免 sigdispatch 走坏 fn 表。 */
+  obr::sys::sigprocmask(131072L);
+  envSetLiteral(home, "PATH", "/boot/p2a/bin");
+  envSetLiteral(home, "HOME", "/");
+  envSetLiteral(home, "USER", "root");
+  envSetLiteral(home, "SHELL", "/os/sh");
+  envSetLiteral(home, "TERM", "zerOS");
+  envSetLiteral(home, "PWD", "/");
+  envSetLiteral(home, "UMASK", "022");
+  obr::sys::umask(18L);
+  long path = home + 16384L;
+  memory::storeOctet(47L, path);
+  memory::storeOctet(101L, path + 8L);
+  memory::storeOctet(116L, path + 16L);
+  memory::storeOctet(99L, path + 24L);
+  memory::storeOctet(47L, path + 32L);
+  memory::storeOctet(114L, path + 40L);
+  memory::storeOctet(99L, path + 48L);
+  memory::storeOctet(0L, path + 56L);
+  long fd = obr::sys::openAt(path, 0L);
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "sh: no /etc/rc\n");
+    obr::sys::exit(1L);
+  }
+  long total = obr::sys::read(fd, home + 131072L, 4096L);
+  obr::sys::close(fd);
+  if (total <= 0L) {
+    obr::sys::exit(0L);
+  }
+  runScript(home, total);
+  /* /etc/rc 之后进入交互循环；没有键盘时停在 read 的 -11 重试。 */
+  while (1) {
+    obr::sys::puts(1L, home, "# ");
+    /* 服务 35：宿主在 svc 边界记 prompt 事件（P0 壳的 obr::proc::prompt 同号）。 */
+    obr::os::svc(35L);
+    long got = readLine(home);
+    if (got <= 0L) {
+      obr::sys::exit(0L);
+    }
+    long position2 = 0L;
+    while (position2 < got) {
+      long lineStart2 = position2;
+      while (position2 < got && byteAt(home, position2) != 10L) {
+        position2 = position2 + 1L;
+      }
+      long lineEnd2 = position2;
+      if (position2 < got) {
+        position2 = position2 + 1L;
+      }
+      parseSegment(home, lineStart2, lineEnd2);
+    }
+  }
+  return 0;
+}

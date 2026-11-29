@@ -1,0 +1,849 @@
+/* P2b per-CPU 数据模型。 */
+import cpu;
+import obr.os;
+
+class CpuSlot {
+  long id;
+  long online;
+  long current;
+  long idle;
+  long rq;
+  long irqStackTop;
+  long ksp;
+  long reschedPending;
+  long timerArmed;
+  long timerDeadline;
+  long ipiPending;
+  long ipiSource;
+  long bootState;
+  long bootAck;
+  long irqNest;
+  long irqMask;
+  long irqActive;
+  long bootDeadline;
+  long irqBottom;
+  long rtUsed;
+  long rtWindow;
+  long rtThrottledUntil;
+  long head;
+  long tail;
+  long count;
+  array[long] queue;
+}
+
+deRfun cpuSlots(): array[CpuSlot] {
+  static array[CpuSlot] slots = new array[CpuSlot](8);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 8L) {
+      slots[index] = new CpuSlot();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return slots;
+}
+
+deRfun cpuInit(): long {
+  if (sizeof(CpuInfo) != 17L * 64L) {
+    return -10L;
+  }
+  if (offsetof(CpuInfo, id) != 0L || offsetof(CpuInfo, reschedPending) != 7L * 64L) {
+    return -11L;
+  }
+  if (offsetof(CpuInfo, timerArmed) != 8L * 64L || offsetof(CpuInfo, ipiPending) != 10L * 64L) {
+    return -12L;
+  }
+  if (offsetof(CpuInfo, bootState) != 12L * 64L || offsetof(CpuInfo, bootAck) != 13L * 64L) {
+    return -13L;
+  }
+  if (offsetof(CpuInfo, irqNest) != 14L * 64L || offsetof(CpuInfo, irqMask) != 15L * 64L || offsetof(CpuInfo, irqActive) != 16L * 64L) {
+    return -14L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  long index = 0L;
+  while (index < 8L) {
+    slots[index].id = index;
+    slots[index].online = 1L;
+    slots[index].current = 0L;
+    slots[index].idle = 0L;
+    slots[index].rq = 0L;
+    slots[index].irqStackTop = 0L;
+    slots[index].ksp = 0L;
+    slots[index].reschedPending = 0L;
+    slots[index].timerArmed = 0L;
+    slots[index].timerDeadline = 0L;
+    slots[index].ipiPending = 0L;
+    slots[index].ipiSource = 0L;
+    slots[index].bootState = 2L;
+    slots[index].bootAck = 1L;
+    slots[index].irqNest = 0L;
+    slots[index].irqMask = 0L;
+    slots[index].irqActive = 0L;
+    slots[index].bootDeadline = 0L;
+    slots[index].irqBottom = 0L;
+    slots[index].rtUsed = 0L;
+    slots[index].rtWindow = 0L;
+    slots[index].rtThrottledUntil = 0L;
+    slots[index].head = 0L;
+    slots[index].tail = 0L;
+    slots[index].count = 0L;
+    slots[index].queue = new array[long](8);
+    index = index + 1L;
+  }
+  if (cpuCount() != 8L) {
+    return -1L;
+  }
+  long current = cpuCurrent();
+  if (cpuOnline(current) != 1L) {
+    return -2L;
+  }
+  if (cpuSetCurrent(current, 1L) != 0L) {
+    return -3L;
+  }
+  if (cpuResched(current) != 0L || cpuClearResched(current) != 0L) {
+    return -4L;
+  }
+  if (cpuEnqueue(current, 1L) != 0L || cpuEnqueue(current, 2L) != 0L) {
+    return -5L;
+  }
+  if (cpuRqCount(current) != 2L) {
+    return -6L;
+  }
+  if (cpuDequeue(current) != 1L || cpuDequeue(current) != 2L) {
+    return -7L;
+  }
+  if (cpuTimerArm(current, 10L) != 0L) {
+    return -8L;
+  }
+  if (cpuTimerFired(current, 9L) != 0L || cpuTimerFired(current, 10L) != 1L) {
+    return -9L;
+  }
+  if (cpuIpiSend(current, 3L) != 0L || cpuIpiTake(current) != 3L || cpuIpiTake(current) != -1L) {
+    return -10L;
+  }
+  if (cpuOnlineMask() != 255L) {
+    return -14L;
+  }
+  if (cpuBootStart(7L) != 0L || cpuBootAck(7L, 1L) != 0L || cpuOnlineMask() != 255L) {
+    return -15L;
+  }
+  if (cpuIrqMask(current, 3L) != 0L || cpuIrqMasked(current, 3L) != 1L) {
+    return -16L;
+  }
+  if (cpuIrqUnmask(current, 3L) != 0L || cpuIrqMasked(current, 3L) != 0L) {
+    return -17L;
+  }
+  if (cpuIrqActiveSet(current, 5L) != 0L || cpuIrqActive(current, 5L) != 1L || cpuIrqActiveClear(current, 5L) != 0L) {
+    return -18L;
+  }
+  if (cpuIrqEnter(current) != 0L || cpuIrqNest(current) != 1L || cpuIrqExit(current) != 0L || cpuIrqNest(current) != 0L) {
+    return -19L;
+  }
+  /* P2b WFQ/CFS 自检：权重 1:2:4 的选取次数必须单调，且 21 次全部命中。 */
+  if (cpuSetWeight(20L, 1L) != 0L || cpuSetWeight(21L, 2L) != 0L || cpuSetWeight(22L, 4L) != 0L) {
+    return -20L;
+  }
+  array[long] vtimes = cpuVtimes();
+  vtimes[20L] = 0L;
+  vtimes[21L] = 0L;
+  vtimes[22L] = 0L;
+  if (cpuEnqueue(current, 20L) != 0L || cpuEnqueue(current, 21L) != 0L || cpuEnqueue(current, 22L) != 0L) {
+    return -21L;
+  }
+  long picks = 0L;
+  long c20 = 0L;
+  long c21 = 0L;
+  long c22 = 0L;
+  while (picks < 21L) {
+    long tid = cpuPickWeighted(current);
+    if (tid == 20L) {
+      c20 = c20 + 1L;
+    } else if (tid == 21L) {
+      c21 = c21 + 1L;
+    } else if (tid == 22L) {
+      c22 = c22 + 1L;
+    } else {
+      return -22L;
+    }
+    if (cpuEnqueue(current, tid) != 0L) {
+      return -23L;
+    }
+    picks = picks + 1L;
+  }
+  if (c20 >= c21 || c21 >= c22 || c20 + c21 + c22 != 21L) {
+    return -24L;
+  }
+  cpuRemove(current, 20L);
+  cpuRemove(current, 21L);
+  cpuRemove(current, 22L);
+  if (cpuRqCount(current) != 0L) {
+    return -25L;
+  }
+  if (cpuEnqueue(current, 23L) != 0L) {
+    return -26L;
+  }
+  if (cpuMigrate(current, 1L, 23L) != 0L) {
+    return -27L;
+  }
+  if (cpuRqCount(current) != 0L || cpuRqCount(1L) != 1L) {
+    return -28L;
+  }
+  if (cpuPickWeighted(1L) != 23L) {
+    return -29L;
+  }
+  if (cpuEnqueue(current, 20L) != 0L || cpuEnqueue(current, 21L) != 0L) {
+    return -30L;
+  }
+  if (cpuRqWeight(current) != 3L) {
+    return -31L;
+  }
+  cpuRemove(current, 20L);
+  cpuRemove(current, 21L);
+  /* P2b IRQ 栈/ksp、resched IPI、AP 超时、top/bottom half 自检。 */
+  if (cpuSetIrqStack(current, 16384L) != 0L || cpuIrqStackTop(current) != 16384L) {
+    return -32L;
+  }
+  if (cpuSetKsp(current, 8192L) != 0L || cpuKsp(current) != 8192L) {
+    return -33L;
+  }
+  if (cpuReschedRemote(5L, 3L) != 0L) {
+    return -34L;
+  }
+  if (cpuClearResched(5L) != 0L) {
+    return -35L;
+  }
+  if (cpuIpiTake(5L) != 3L) {
+    return -36L;
+  }
+  if (cpuBootStart(6L) != 0L || cpuBootWait(6L, 100L) != 0L) {
+    return -37L;
+  }
+  if (cpuBootTimeout(6L, 99L) != 0L) {
+    return -38L;
+  }
+  if (cpuBootTimeout(6L, 100L) != 1L || cpuOnline(6L) != 0L || cpuBootState(6L) != 3L) {
+    return -39L;
+  }
+  if (cpuBootStart(6L) != 0L || cpuBootAck(6L, 1L) != 0L || cpuOnline(6L) != 1L) {
+    return -40L;
+  }
+  if (cpuTopHalfEnter(current, 7L) != 0L) {
+    return -41L;
+  }
+  if (cpuIrqMasked(current, 7L) != 1L || cpuIrqActive(current, 7L) != 1L || cpuBottomHalfPending(current, 7L) != 1L) {
+    return -42L;
+  }
+  if (cpuTopHalfLeave(current, 7L) != 0L) {
+    return -43L;
+  }
+  if (cpuBottomHalfPending(current, 7L) != 1L) {
+    return -44L;
+  }
+  if (cpuBottomHalfClear(current, 7L) != 0L || cpuBottomHalfPending(current, 7L) != 0L || cpuIrqMasked(current, 7L) != 0L) {
+    return -45L;
+  }
+  /* RT 950 ms/1 s throttle 自检。 */
+  if (cpuRtReset(current) != 0L) {
+    return -46L;
+  }
+  if (cpuRtCharge(current, 0L, 900L) != 0L) {
+    return -47L;
+  }
+  if (cpuRtCharge(current, 0L, 60L) != 1L) {
+    return -48L;
+  }
+  if (cpuRtThrottled(current, 0L) != 1L || cpuRtThrottled(current, 51L) != 0L) {
+    return -49L;
+  }
+  if (cpuRtCharge(current, 1100L, 100L) != 0L || cpuRtThrottled(current, 1100L) != 0L) {
+    return -50L;
+  }
+  cpuRtReset(current);
+  return 0L;
+}
+
+deRfun cpuIrqBit(long line): long {
+  if (line < 0L || line >= 32L) {
+    return -1L;
+  }
+  return 1L << line;
+}
+
+deRfun cpuIrqMask(long id, long line): long {
+  long bit = cpuIrqBit(line);
+  if (id < 0L || id >= 8L || bit < 0L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].irqMask = slots[id].irqMask | bit;
+  return 0L;
+}
+
+deRfun cpuIrqUnmask(long id, long line): long {
+  long bit = cpuIrqBit(line);
+  if (id < 0L || id >= 8L || bit < 0L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].irqMask = slots[id].irqMask & ~bit;
+  return 0L;
+}
+
+deRfun cpuIrqMasked(long id, long line): long {
+  long bit = cpuIrqBit(line);
+  if (id < 0L || id >= 8L || bit < 0L) {
+    return 0L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  return (slots[id].irqMask / bit) % 2L;
+}
+
+deRfun cpuIrqActiveSet(long id, long line): long {
+  long bit = cpuIrqBit(line);
+  if (id < 0L || id >= 8L || bit < 0L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].irqActive = slots[id].irqActive | bit;
+  return 0L;
+}
+
+deRfun cpuIrqActiveClear(long id, long line): long {
+  long bit = cpuIrqBit(line);
+  if (id < 0L || id >= 8L || bit < 0L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].irqActive = slots[id].irqActive & ~bit;
+  return 0L;
+}
+
+deRfun cpuIrqActive(long id, long line): long {
+  long bit = cpuIrqBit(line);
+  if (id < 0L || id >= 8L || bit < 0L) {
+    return 0L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  return (slots[id].irqActive / bit) % 2L;
+}
+
+deRfun cpuIrqEnter(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].irqNest >= 8L) {
+    return -1L;
+  }
+  slots[id].irqNest = slots[id].irqNest + 1L;
+  return 0L;
+}
+
+deRfun cpuIrqExit(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].irqNest == 0L) {
+    return -1L;
+  }
+  slots[id].irqNest = slots[id].irqNest - 1L;
+  return 0L;
+}
+
+deRfun cpuIrqNest(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  return slots[id].irqNest;
+}
+
+deRfun cpuIrqStackTop(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  return cpuSlots()[id].irqStackTop;
+}
+
+deRfun cpuSetIrqStack(long id, long top): long {
+  if (id < 0L || id >= 8L || top < 0L) {
+    return -22L;
+  }
+  cpuSlots()[id].irqStackTop = top;
+  return 0L;
+}
+
+deRfun cpuKsp(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  return cpuSlots()[id].ksp;
+}
+
+deRfun cpuSetKsp(long id, long ksp): long {
+  if (id < 0L || id >= 8L || ksp < 0L) {
+    return -22L;
+  }
+  cpuSlots()[id].ksp = ksp;
+  return 0L;
+}
+
+/* top half 只做 mask/active/nest + 记 BH；BH 清源后才 unmask。 */
+deRfun cpuBottoms(): array[long] {
+  static array[long] table = new array[long](256);
+  return table;
+}
+
+deRfun cpuBottomSet(long id, long line, long value): long {
+  if (id < 0L || id >= 8L || line < 0L || line >= 32L) {
+    return -22L;
+  }
+  cpuBottoms()[id * 32L + line] = value;
+  return 0L;
+}
+
+deRfun cpuBottomHalfPending(long id, long line): long {
+  if (id < 0L || id >= 8L || line < 0L || line >= 32L) {
+    return 0L;
+  }
+  return cpuBottoms()[id * 32L + line];
+}
+
+deRfun cpuTopHalfEnter(long id, long line): long {
+  long status = cpuIrqMask(id, line);
+  if (status != 0L) {
+    return status;
+  }
+  status = cpuIrqActiveSet(id, line);
+  if (status != 0L) {
+    return status;
+  }
+  status = cpuIrqEnter(id);
+  if (status != 0L) {
+    return status;
+  }
+  cpuBottomSet(id, line, 1L);
+  return 0L;
+}
+
+deRfun cpuTopHalfLeave(long id, long line): long {
+  long status = cpuIrqActiveClear(id, line);
+  if (status != 0L) {
+    return status;
+  }
+  return cpuIrqExit(id);
+}
+
+deRfun cpuBottomHalfClear(long id, long line): long {
+  long status = cpuBottomSet(id, line, 0L);
+  if (status != 0L) {
+    return status;
+  }
+  return cpuIrqUnmask(id, line);
+}
+
+deRfun cpuRtReset(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].rtUsed = 0L;
+  slots[id].rtWindow = 0L;
+  slots[id].rtThrottledUntil = 0L;
+  return 0L;
+}
+
+/* 1 s 窗口内 RT 预算 950 ms；超出后 throttle 50 ms。 */
+deRfun cpuRtCharge(long id, long now, long runtime): long {
+  if (id < 0L || id >= 8L || now < 0L || runtime < 0L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].rtWindow > now || now - slots[id].rtWindow >= 1000L) {
+    slots[id].rtWindow = now;
+    slots[id].rtUsed = 0L;
+  }
+  slots[id].rtUsed = slots[id].rtUsed + runtime;
+  if (slots[id].rtUsed > 950L) {
+    slots[id].rtThrottledUntil = now + 50L;
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun cpuRtThrottled(long id, long now): long {
+  if (id < 0L || id >= 8L || now < 0L) {
+    return 0L;
+  }
+  return now < cpuSlots()[id].rtThrottledUntil ? 1L : 0L;
+}
+
+deRfun cpuOnlineMask(): long {
+  array[CpuSlot] slots = cpuSlots();
+  long mask = 0L;
+  long index = 0L;
+  while (index < 8L) {
+    if (slots[index].online == 1L) {
+      mask = mask | (1L << index);
+    }
+    index = index + 1L;
+  }
+  return mask;
+}
+
+/* P2b-2e: guest mirror of the host online mask. Does not touch bootState/bootAck. */
+deRfun cpuApplyOnlineMask(long mask): long {
+  if (mask < 0L || mask > 255L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  long index = 0L;
+  while (index < 8L) {
+    slots[index].online = (mask / (1L << index)) % 2L;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun cpuBootStart(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].bootState = 1L;
+  slots[id].online = 0L;
+  slots[id].bootAck = 0L;
+  return 0L;
+}
+
+deRfun cpuBootAck(long id, long ok): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].bootState != 1L) {
+    return -22L;
+  }
+  slots[id].bootAck = 1L;
+  if (ok == 1L) {
+    slots[id].bootState = 2L;
+    slots[id].online = 1L;
+  } else {
+    slots[id].bootState = 3L;
+    slots[id].online = 0L;
+  }
+  return 0L;
+}
+
+deRfun cpuBootState(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  return slots[id].bootState;
+}
+
+deRfun cpuBootWait(long id, long deadline): long {
+  if (id < 0L || id >= 8L || deadline < 0L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].bootState != 1L) {
+    return -22L;
+  }
+  slots[id].bootDeadline = deadline;
+  return 0L;
+}
+
+/* AP bring-up 5 s 超时：未 ack 的核下线，不能继续等。 */
+deRfun cpuBootTimeout(long id, long now): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].bootState == 1L && slots[id].bootAck == 0L
+      && slots[id].bootDeadline > 0L && now >= slots[id].bootDeadline) {
+    slots[id].bootState = 3L;
+    slots[id].online = 0L;
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun cpuTimerArm(long id, long deadline): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].online == 0L) {
+    return -19L;
+  }
+  slots[id].timerArmed = 1L;
+  slots[id].timerDeadline = deadline;
+  return 0L;
+}
+
+deRfun cpuTimerFired(long id, long now): long {
+  if (id < 0L || id >= 8L) {
+    return 0L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].timerArmed == 0L || slots[id].timerDeadline > now) {
+    return 0L;
+  }
+  slots[id].timerArmed = 0L;
+  return 1L;
+}
+
+deRfun cpuIpiSend(long target, long source): long {
+  if (target < 0L || target >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[target].online == 0L) {
+    return -19L;
+  }
+  slots[target].ipiPending = 1L;
+  slots[target].ipiSource = source;
+  return 0L;
+}
+
+deRfun cpuIpiTake(long target): long {
+  if (target < 0L || target >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[target].ipiPending == 0L) {
+    return -1L;
+  }
+  slots[target].ipiPending = 0L;
+  long source = slots[target].ipiSource;
+  slots[target].ipiSource = 0L;
+  return source;
+}
+
+deRfun cpuEnqueue(long id, long tid): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].online == 0L) {
+    return -19L;
+  }
+  if (slots[id].count >= 8L) {
+    return -11L;
+  }
+  slots[id].queue[slots[id].tail] = tid;
+  slots[id].tail = (slots[id].tail + 1L) % 8L;
+  slots[id].count = slots[id].count + 1L;
+  return 0L;
+}
+
+deRfun cpuWeights(): array[long] {
+  static array[long] table = new array[long](64);
+  return table;
+}
+
+deRfun cpuVtimes(): array[long] {
+  static array[long] table = new array[long](64);
+  return table;
+}
+
+deRfun cpuSetWeight(long tid, long weight): long {
+  if (tid < 0L || tid >= 64L || weight < 1L || weight > 65535L) {
+    return -22L;
+  }
+  cpuWeights()[tid] = weight;
+  return 0L;
+}
+
+deRfun cpuWeightOf(long tid): long {
+  if (tid < 0L || tid >= 64L) {
+    return 1024L;
+  }
+  long weight = cpuWeights()[tid];
+  return weight > 0L ? weight : 1024L;
+}
+
+deRfun cpuVtimeOf(long tid): long {
+  if (tid < 0L || tid >= 64L) {
+    return 0L;
+  }
+  return cpuVtimes()[tid];
+}
+
+/* 从环形 rq 里删掉指定下标，后面的条目左移。 */
+deRfun cpuRemoveAt(long id, long at): long {
+  array[CpuSlot] slots = cpuSlots();
+  long cursor = at;
+  long remaining = slots[id].count - 1L;
+  while (remaining > 0L) {
+    long next = (cursor + 1L) % 8L;
+    slots[id].queue[cursor] = slots[id].queue[next];
+    cursor = next;
+    remaining = remaining - 1L;
+  }
+  slots[id].tail = (slots[id].tail + 7L) % 8L;
+  slots[id].count = slots[id].count - 1L;
+  return 0L;
+}
+
+deRfun cpuRemove(long id, long tid): long {
+  array[CpuSlot] slots = cpuSlots();
+  long index = 0L;
+  while (index < slots[id].count) {
+    long at = (slots[id].head + index) % 8L;
+    if (slots[id].queue[at] == tid) {
+      return cpuRemoveAt(id, at);
+    }
+    index = index + 1L;
+  }
+  return -3L;
+}
+
+/* 最小 vruntime 优先；选中的任务推进 2^20 / weight。 */
+deRfun cpuPickWeighted(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].count == 0L) {
+    return -11L;
+  }
+  long bestAt = slots[id].head;
+  long bestTid = slots[id].queue[bestAt];
+  long bestVtime = cpuVtimeOf(bestTid);
+  long index = 1L;
+  while (index < slots[id].count) {
+    long at = (slots[id].head + index) % 8L;
+    long tid = slots[id].queue[at];
+    long vtime = cpuVtimeOf(tid);
+    if (vtime < bestVtime) {
+      bestAt = at;
+      bestTid = tid;
+      bestVtime = vtime;
+    }
+    index = index + 1L;
+  }
+  cpuRemoveAt(id, bestAt);
+  cpuVtimes()[bestTid] = bestVtime + 1048576L / cpuWeightOf(bestTid);
+  return bestTid;
+}
+
+deRfun cpuDequeue(long id): long {
+  return cpuPickWeighted(id);
+}
+
+deRfun cpuMigrate(long from, long to, long tid): long {
+  if (from < 0L || from >= 8L || to < 0L || to >= 8L || from == to) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[from].online == 0L || slots[to].online == 0L) {
+    return -19L;
+  }
+  long status = cpuRemove(from, tid);
+  if (status != 0L) {
+    return status;
+  }
+  return cpuEnqueue(to, tid);
+}
+
+deRfun cpuRqWeight(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  long total = 0L;
+  long index = 0L;
+  while (index < slots[id].count) {
+    long at = (slots[id].head + index) % 8L;
+    total = total + cpuWeightOf(slots[id].queue[at]);
+    index = index + 1L;
+  }
+  return total;
+}
+
+deRfun cpuRqCount(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  return slots[id].count;
+}
+
+deRfun cpuSetCurrent(long id, long tid): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].online == 0L) {
+    return -19L;
+  }
+  slots[id].current = tid;
+  return 0L;
+}
+
+deRfun cpuResched(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].online == 0L) {
+    return -19L;
+  }
+  slots[id].reschedPending = 1L;
+  return 0L;
+}
+
+/* 跨核 resched：先投递 IPI，再置目标 reschedPending。 */
+deRfun cpuReschedRemote(long target, long source): long {
+  long status = cpuIpiSend(target, source);
+  if (status != 0L) {
+    return status;
+  }
+  return cpuResched(target);
+}
+
+deRfun cpuClearResched(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  slots[id].reschedPending = 0L;
+  return 0L;
+}
+
+/* P2b-AFF 观测口：不消费 IPI/resched，只读 pending 位。 */
+deRfun cpuReschedPending(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  return cpuSlots()[id].reschedPending;
+}
+
+deRfun cpuIpiPending(long id): long {
+  if (id < 0L || id >= 8L) {
+    return -22L;
+  }
+  return cpuSlots()[id].ipiPending;
+}
+
+deRfun cpuCurrent(): long {
+  return obr::os::core();
+}
+
+deRfun cpuOnline(long id): long {
+  if (id < 0L || id >= 8L) {
+    return 0L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  return slots[id].online;
+}
+
+deRfun cpuCount(): long {
+  return 8L;
+}

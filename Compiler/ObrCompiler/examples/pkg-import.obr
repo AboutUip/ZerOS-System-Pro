@@ -1,0 +1,15 @@
+/* M-J 包目录 import 正例：import pkg.constpack 先找平铺 pkg.constpack.mr，
+   再按点映射子目录 pkg/constpack.mr（与 obr.math → obr/math.mr 同一规则）。
+   constpack.mr 又 import pkg.base，常量和结构体一起复用。结果 0。 */
+#VERSION 2
+import pkg.constpack;
+
+deRfun main(): int {
+  PkgPoint p;
+  p.x = 1L;
+  p.y = 2L;
+  if (p.x + p.y != 3L) return 1;
+  if (BASE_VALUE != 7L) return 2;
+  if (PACKAGE_VALUE != 42L) return 3;
+  return 0;
+}

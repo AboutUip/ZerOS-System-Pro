@@ -53,14 +53,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 诊断和询问都进描述符 2。控制台不看偏移，每次从 0 写。一次最多 4096。 */
 deRfun writeSpan(long home, long addr, long count): void {
   long offset = 0L;
@@ -104,7 +96,7 @@ deRfun writeDiag(long home, long addr, long count, string suffix): void {
 /* 长度字在 path()，八位组从 +64 起、隔 8 位。每次 stat、readdir、unlink 前都重写。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
@@ -219,7 +211,7 @@ deRfun remember(long base, long cap, long addr, long count): long {
     return 1L;
   }
   memory::store64(count, base + next);
-  copySpan(addr, base + next + 64L, count);
+  obr::oct::copy(addr, base + next + 64L, count);
   memory::store64(next + step, base + 64L);
   memory::store64(memory::load64(base) + 1L, base);
   return 0L;
@@ -235,11 +227,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (nameLen < 1L || total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -471,7 +463,7 @@ deRfun descend(long home, long work, long operand, long operandLen): long {
           top = popFrame(stack, top, 1L, 0L);
         } else {
           /* 下一次 readdir 或询问会盖住字节区，名字先抄走。 */
-          copySpan(obr::proc::bytes(home), names, nameLen);
+          obr::oct::copy(obr::proc::bytes(home), names, nameLen);
           if (isDot(names, nameLen) == 1L) {
             memory::store64(index + 1L, frame + 192L);
           } else if (depth >= 32L) {

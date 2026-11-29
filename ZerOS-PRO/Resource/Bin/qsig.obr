@@ -8,6 +8,7 @@
    诊断英文 ASCII，描述符 2，前缀 qsig:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -55,9 +56,9 @@ deRfun main(): int {
         idLen = idLen + 1L;
       }
       long path = obr::proc::alloc(home, 8192L * 8L);
-      copySpan(dir, path, dirLen);
+      obr::oct::copy(dir, path, dirLen);
       putText(path, dirLen, "/job.");
-      copySpan(at, path + (dirLen + 5L) * 8L, idLen);
+      obr::oct::copy(at, path + (dirLen + 5L) * 8L, idLen);
       long plen = dirLen + 5L + idLen;
       if (nqsLoad(home, st, buf, path, plen) != 0L) {
         writeErr(home, "qsig: ");
@@ -70,7 +71,7 @@ deRfun main(): int {
       long vAt = obr::proc::bytes(home);
       long vLen = 0L;
       if (sigLen > 0L) {
-        copySpan(sigAt, vAt, sigLen);
+        obr::oct::copy(sigAt, vAt, sigLen);
         vLen = sigLen;
       } else {
         vLen = putText(vAt, 0L, "TERM");

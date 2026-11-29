@@ -1,0 +1,26 @@
+/* M-I：obr.io 的输出面——print/println/printBytes/flush。
+   函数体在 /lib/obr.io.zdll，调用方只写 #DYN 和 import；本示例按普通程序编出映像，
+   用来核对接口和 .zdll 的链接边界（运行要走客根里的描述符 1，不在宿主原生映像上跑）。
+   编译：obrc io-print.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
+              lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+              -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.io;
+import obr.proc;
+
+deRfun main(): long {
+  long home = obr::proc::home();
+  try {
+    obr::io::println(home, "io-print");
+    obr::io::print(home, "hello ");
+    var[span[byte]] buf = span[byte](1048576, 2L);
+    buf[0] = (byte)111;
+    buf[1] = (byte)107;
+    obr::io::printBytes(home, buf);
+    obr::io::println(home, "");
+    obr::io::flush(home);
+    return 0;
+  } catch (fail e) {
+    return 1;
+  }
+}

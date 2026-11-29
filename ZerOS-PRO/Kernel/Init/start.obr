@@ -1,5 +1,5 @@
 /* 入口。引导、系统调用分发和回复。回复只给进程层和文件层。 */
-#LINK /task.obr, /vfs.obr, /pipe.obr, /dev.obr, /console.obr, /frame.obr, /sig.obr, /drv.obr
+#LINK /task.obr, /pool.obr, /vfs.obr, /pipe.obr, /dev.obr, /console.obr, /frame.obr, /sig.obr, /drv.obr
 import proc;
 import mm;
 import sched;
@@ -11,11 +11,12 @@ import trap;
 import board;
 import memory;
 import obr.os;
+import obr.atomic;
 import niccore;
 import flat;
 import drv;
 
-/* 1 yield  2 alloc  3 free  4 stat  5 open  6 close  7 read  8 write  9 readdir  10 mkdir  11 unlink  12 load  13 unload  14 chmod  15 chown  16 chdir  17 spawn  18 kill  19 sigtake  20 pipe  21 wait  22 loadlib  23 devio  24 dup  25 dup2  26 font  27 compat  28 exit  29 getcwd  30 clock  31 utime  32 ident  33 task  34 list  35 prompt  36 command  37 frame  38 frameWait  39 present  40 feed  41 nicProbe  42 nicSend  43 nicReceive  44 nicSelfCheck  45 nicConfigure  46 spawnFlat  47 spawnMany  48 flatDone  49 monotonic  50 clockSet  51 flatDoneReset  52 idleMask  53 coreState  54 parkCore  55 restartDriver  56 drvManage  57 handover  58 inputRead  59 kbdState  60 inputHead  61 pointerPoll  62 mouseState  63 pointerPage  64 pointerCount  65 myHome  66/67/68 diag  69 gpuState  70 gpuPublish  71 gpuPacked  72 kbdPacked  80 bindWho  81 faultWho  83 mousePacked */
+/* 1 yield  2 alloc  3 free  4 stat  5 open  6 close  7 read  8 write  9 readdir  10 mkdir  11 unlink  12 load  13 unload  14 chmod  15 chown  16 chdir  17 spawn  18 kill  19 sigtake  20 pipe  21 wait  22 loadlib  23 devio  24 dup  25 dup2  26 font  27 compat  28 exit  29 getcwd  30 clock  31 utime  32 ident  33 task  34 list  35 prompt  36 command  37 frame  38 frameWait  39 present  40 feed  41 nicProbe  42 nicSend  43 nicReceive  44 nicSelfCheck  45 nicConfigure  46 spawnFlat  47 spawnMany  48 flatDone  49 monotonic  50 clockSet  51 flatDoneReset  52 idleMask  53 coreState  54 parkCore  55 restartDriver  56 drvManage  57 handover  58 inputRead  59 kbdState  60 inputHead  61 pointerPoll  62 mouseState  63 pointerPage  64 pointerCount  65 myHome  66/67/68 diag  69 gpuState  70 gpuPublish  71 gpuPacked  72 kbdPacked  73 gridInfo  74 gridRead  75 gridWrite  76 gridCursor  77 gridScroll  80 bindWho  81 faultWho  83 mousePacked  84 atomicCas  85 atomicFetchAdd  86 fence */
 
 deRfun pack(): long {
   return 4294967296L;
@@ -47,13 +48,8 @@ deRfun reply(long caller, long value): void {
      这次回复还没返回，再调度显示会套进同一次调用。主循环看见字节再叫。 */
   markRunning(caller);
   obr::os::pass(caller, value);
-  if (rowsDirty() == 1L) {
-    long woke = frameRelease(1L);
-    if (woke >= 0L && woke != caller) {
-      /* 显示任务的核可能已经跑着窗口任务；走同一条“标就绪/从槽恢复”的路。 */
-      frameWakeOn(woke);
-    }
-  }
+  /* 不在这里强制呈现：每次写都推一帧会让显示任务插在两条文件调用之间。
+     主循环看见环里有字节再交拍，呈现按面板自己的节奏走。 */
   obr::os::schedule(caller);
 }
 
@@ -106,8 +102,11 @@ deRfun compatSvc(long caller): void {
 }
 
 deRfun noteDone(): void {
-  long* done = (long*)5952;
+  /* 语义而非巧合：5952 是固件/监督核共享的结束标志，volatile 读写保证这条 store
+     不会被合并或删掉；fence 把已写的字节交上主板后才继续。 */
+  volatile long* done = (volatile long*)5952;
   *done = 1L;
+  memory::fence();
 }
 
 deRfun spawnOn(long core, long uid, long gid, long cap, long state): long {
@@ -180,6 +179,33 @@ deRfun callerHome(long caller): long {
   }
   return kArena(caller);
 }
+
+/* M-E 信箱：atomic.cas / atomic.fetchAdd 在监督核上串行化。参数在调用者窗口
+   +128 地址、+192 期望或增量、+256 新值（cas）；旧值回写 +320，回复 0 成功。
+   地址必须是 64 位对齐、且整个字落在八核窗口内（0..2148532224 位）；非法回复 13，
+   不访问内存，+320 写 0。监督核单线程分发，两次信箱调用之间天然原子。 */
+deRfun atomicMail(long caller, long home, long kind): void {
+  long address = word(home + 128L);
+  long old = 0L;
+  if (address < 0L || address % 64L != 0L || address > 2148532160L) {
+    memory::store64(0L, home + 320L);
+    reply(caller, 13L);
+    return;
+  }
+  volatile long* cell = (volatile long*)address;
+  old = *cell;
+  if (kind == 0L) {
+    if (old == word(home + 192L)) {
+      *cell = word(home + 256L);
+    }
+  } else {
+    *cell = old + word(home + 192L);
+  }
+  memory::store64(old, home + 320L);
+  reply(caller, 0L);
+}
+
+
 
 deRfun dispatch(long caller, long service): void {
   if (taskAllows(caller, service) == 0L) {
@@ -329,8 +355,14 @@ deRfun dispatch(long caller, long service): void {
     reply(caller, doTask(caller, home));
     return;
   }
-  /* 客程序画完一行后调用；只回 0。宿主在 svc 边界记下这一次，不改变任务状态。 */
+  /* 客程序画完一行后调用；只回 0。宿主在 svc 边界记下这一次，不改变任务状态。
+     第一次提示符同时收掉页面的加载画面；后续命令的提示符不再写。 */
   if (service == 35L) {
+    static long promptMarked = 0L;
+    if (promptMarked == 0L) {
+      promptMarked = 1L;
+      bootMark(53L);
+    }
     reply(caller, 0L);
     return;
   }
@@ -358,10 +390,9 @@ deRfun dispatch(long caller, long service): void {
     reply(caller, 0L);
     return;
   }
-  /* 把控制台环里的字节收成格子。不呈现。任何客程序都能调用，换一块玻璃可以不调用。 */
+  /* 把控制台环里的字节收成格子。返回收下的字节数；没有字节时返回 0，显示程序据此跳过呈现。 */
   if (service == 40L) {
-    conFeed();
-    reply(caller, 0L);
+    reply(caller, conFeed());
     return;
   }
   /* 网卡核心驱动。只有监督核能碰扩展口，所以客程序走这四个服务。 */
@@ -496,7 +527,7 @@ deRfun dispatch(long caller, long service): void {
   }
   /* 68 诊断：本核旧布局 kSp 单元的真实内存值。 */
   if (service == 68L) {
-    long cell = kArena(caller) + 68173760L - 1048576L;
+    long cell = kArena(caller) + kCompilerSp() - kFloor();
     reply(caller, memory::load64(cell));
     return;
   }
@@ -519,6 +550,34 @@ deRfun dispatch(long caller, long service): void {
     long kbdEvents = memory::load64(kbdAt);
     long kbdBase = memory::load64(kbdAt + 64L) & 4294967295L;
     reply(caller, (kbdEvents << 32L) | kbdBase);
+    return;
+  }
+  /* N-3 cell-grid 服务族。格子是呈现真源，字符流只是投影入口，混用以格子为准。
+     73 gridInfo 读列/行/光标；74 gridRead 批量读格+属性；75 gridWrite 批量写格+属性；
+     76 gridCursor 读/设光标；77 gridScroll 滚动/清屏。槽约定见 Kernel/Docs/README.md。 */
+  if (service == 73L) {
+    conGridInfo(home);
+    reply(caller, 0L);
+    return;
+  }
+  if (service == 74L) {
+    conGridRead(caller, home);
+    reply(caller, 0L);
+    return;
+  }
+  if (service == 75L) {
+    conGridWrite(caller, home);
+    reply(caller, 0L);
+    return;
+  }
+  if (service == 76L) {
+    conGridCursor(home);
+    reply(caller, 0L);
+    return;
+  }
+  if (service == 77L) {
+    conGridScroll(home);
+    reply(caller, 0L);
     return;
   }
   /* 69 gpuState: read frames/base (reply 16). */
@@ -632,6 +691,132 @@ deRfun dispatch(long caller, long service): void {
     reply(caller, 0L);
     return;
   }
+  /* 84/85 M-E 信箱：cas / fetchAdd。参数与旧值走调用者窗口 +128..+320。 */
+  if (service == 84L) {
+    atomicMail(caller, home, 0L);
+    return;
+  }
+  if (service == 85L) {
+    atomicMail(caller, home, 1L);
+    return;
+  }
+  /* 86 fence ping：svc 边界已经由宿主 publishDirty + forget-reads（release+acquire），
+     这里只回 0；内核不再追加动作，也不加 CPU 指令。 */
+  if (service == 86L) {
+    reply(caller, 0L);
+    return;
+  }
+  /* 87 setuid：uid 在 +128，gid 在 +192。euid 0 可以换；其余只能换成自己。 */
+  if (service == 87L) {
+    long setIndex = taskCurrent(caller);
+    if (setIndex < 0L) {
+      setIndex = taskFind(caller);
+    }
+    if (setIndex < 0L) {
+      reply(caller, -1L);
+      return;
+    }
+    long setUid = memory::load64(home + 128L);
+    long setGid = memory::load64(home + 192L);
+    Task* target = taskAt(setIndex);
+    if (setUid < 0L || setGid < 0L) {
+      reply(caller, -1L);
+      return;
+    }
+    if (target.cred.euid != 0L && (setUid != target.cred.euid || setGid != target.cred.egid)) {
+      reply(caller, -1L);
+      return;
+    }
+    target.cred.uid = setUid;
+    target.cred.gid = setGid;
+    target.cred.euid = setUid;
+    target.cred.egid = setGid;
+    reply(caller, 0L);
+    return;
+  }
+  /* 88 spawnAs：uid 在 +448，gid 在 +512。只有 euid 0 能换成别人；
+     换回自己的 uid/gid 不算越权。子任务在 execSpawn 里取父凭证，这里只借用一下。 */
+  if (service == 88L) {
+    long actorIndex = taskCurrent(caller);
+    if (actorIndex < 0L) {
+      actorIndex = taskFind(caller);
+    }
+    if (actorIndex < 0L) {
+      reply(caller, -1L);
+      return;
+    }
+    long wantUid = memory::load64(home + 448L);
+    long wantGid = memory::load64(home + 512L);
+    Task* actor = taskAt(actorIndex);
+    if (wantUid < 0L || wantGid < 0L) {
+      reply(caller, -1L);
+      return;
+    }
+    if (actor.cred.euid != 0L && (wantUid != actor.cred.euid || wantGid != actor.cred.egid)) {
+      reply(caller, -1L);
+      return;
+    }
+    long keepUid = actor.cred.uid;
+    long keepGid = actor.cred.gid;
+    long keepEuid = actor.cred.euid;
+    long keepEgid = actor.cred.egid;
+    actor.cred.uid = wantUid;
+    actor.cred.gid = wantGid;
+    actor.cred.euid = wantUid;
+    actor.cred.egid = wantGid;
+    long grew = execSpawn(caller, home);
+    actor.cred.uid = keepUid;
+    actor.cred.gid = keepGid;
+    actor.cred.euid = keepEuid;
+    actor.cred.egid = keepEgid;
+    if (grew >= 0L) {
+      reply(caller, grew);
+    }
+    return;
+  }
+  /* 89 parent：回复调用者的父任务 pid。 */
+  if (service == 89L) {
+    long whoIndex = taskCurrent(caller);
+    if (whoIndex < 0L) {
+      whoIndex = taskFind(caller);
+    }
+    if (whoIndex < 0L) {
+      reply(caller, -1L);
+      return;
+    }
+    reply(caller, taskAt(whoIndex).ppid);
+    return;
+  }
+  /* 90 killNow：把已停住/睡着的目标任务立即释放，不经过信号位；登录切换用它
+     腾出父壳的核。正在跑的目标不在这里处理，回复 11。 */
+  if (service == 90L) {
+    long targetPid = memory::load64(home + 128L);
+    long targetIndex = taskByPid(targetPid);
+    if (targetIndex < 0L) {
+      reply(caller, 2L);
+      return;
+    }
+    long callerIndex = taskCurrent(caller);
+    if (callerIndex < 0L) {
+      callerIndex = taskFind(caller);
+    }
+    if (callerIndex < 0L || taskAt(callerIndex).cred.euid != 0L) {
+      reply(caller, -1L);
+      return;
+    }
+    Task* doomed = taskAt(targetIndex);
+    if (doomed.state == TaskState::Running) {
+      reply(caller, 11L);
+      return;
+    }
+    if (doomed.state == TaskState::Zombie || doomed.state == TaskState::Empty) {
+      reply(caller, 2L);
+      return;
+    }
+    reapIndex(targetIndex);
+    reply(caller, 0L);
+    return;
+  }
   if ((service >= 4L && service <= 11L) || (service >= 14L && service <= 16L) || service == 20L || service == 23L || service == 24L || service == 25L || service == 29L || service == 31L || service == 34L) {
     long filed = vfsCall(caller, service);
     if (filed != -2L) {
@@ -645,7 +830,9 @@ deRfun dispatch(long caller, long service): void {
 /* 1 号进入等待，说明它已经派生子任务并开始等。6208 写成 1，驱动这才放行。
    这一字和 4096、5952 一样走共享内存。固件不靠它换画面。 */
 deRfun noteInstall(): void {
-  long* flag = (long*)6208;
+  /* 语义而非巧合：6208 是驱动放行字（固件/宿主侧读）。volatile 保证每次轮询访问
+     都真的发生；fence 让这一字先于后续工作对主板可见。 */
+  volatile long* flag = (volatile long*)6208;
   if (*flag != 0L) {
     return;
   }
@@ -654,6 +841,7 @@ deRfun noteInstall(): void {
     return;
   }
   *flag = 1L;
+  memory::fence();
   bootMark(34L);
 }
 
@@ -667,9 +855,13 @@ deRfun termBring(): void {
     return;
   }
   if (phase == 1L) {
-    if (memory::load64(6336L) == 0L) {
+    /* 语义而非巧合：6336 是固件的停笔应答，volatile 读 + fence 把「看见停笔」
+       作为 acquire 点，后面的字体映射/铺终端不会排到它前面。 */
+    volatile long* ack = (volatile long*)6336;
+    if (*ack == 0L) {
       return;
     }
+    memory::fence();
     bootMark(38L);
     if (termFont() == 0L) {
       termSet(3L);
@@ -686,30 +878,42 @@ deRfun termBring(): void {
   }
   bootMark(35L);
   if (termMap() == 0L) {
-    memory::store64(1L, 6272L);
+    /* 语义而非巧合：请固件停笔是 release——先 volatile 写 6272，fence 发布。 */
+    volatile long* stop = (volatile long*)6272;
+    *stop = 1L;
+    memory::fence();
     termSet(3L);
     return;
   }
   bootMark(36L);
-  memory::store64(1L, 6272L);
+  volatile long* stopDone = (volatile long*)6272;
+  *stopDone = 1L;
+  memory::fence();
   termSet(1L);
 }
 
 /* 面板快于 30 Hz 时，抢占仍大约 33 毫秒一次。使用不受墙上时钟调整影响的单调时钟。 */
 deRfun schedDue(): long {
+  /* 拍号在指标页上，读一次只是页读；主板时钟要走 6 次宿主往返，每圈都问太贵。 */
   static long last = 0L;
-  long now = query(0L, 6L, 0L);
-  if (now - last < 33L) {
+  long beat = frameEpoch();
+  if (beat - last < 1L) {
     return 0L;
   }
-  last = now;
+  last = beat;
   return 1L;
 }
+
 
 deRfun main(): int {
   /* 地址缓存紧挨任务上界。窗口里原来的数不是 0，不先清掉就会把垃圾当成文件系统末址。 */
   memory::store64(0L, kSupervisor() + 13312L);
   memory::store64(0L, kSupervisor() + 13376L);
+  /* 目录项高水位（布局字 2）。上电不是 0 时会把空表当成用过的，先从 0 起。 */
+  memory::store64(0L, kSupervisor() + 13440L);
+  /* 索引节点/目录项的下一空位提示（布局字 3/4）。 */
+  memory::store64(0L, kSupervisor() + 13504L);
+  memory::store64(0L, kSupervisor() + 13568L);
   /* GPU 帧计数槽上电不是 0，不清会把垃圾当成上一轮的基线。 */
   memory::store64(0L, kSupervisor() + 16000L);
   memory::store64(0L, kSupervisor() + 16064L);
@@ -745,6 +949,9 @@ deRfun main(): int {
   while (1) {
     /* 没有前台在跑或就绪时收回 16MB。有前台时写成 256MB，调度前还会再写一次。 */
     spanPublish();
+    /* 控制台环每两圈收一次。每圈都收会把主循环的周期拉长，命令尾部的呈现反而更慢。 */
+    static long houseTick = 0L;
+    houseTick = houseTick + 1L;
     conPump();
     /* 先取调用，再扫表。扫表要问每个核心，调用已经在保持位里时不该排在它后面。
        这一圈取到了调用，就不再抢占，回复之后客程序接着跑。 */
@@ -780,39 +987,52 @@ deRfun main(): int {
     if (memory::load64(537931776L) == 0L) {
       long pace = 30L;
       if (frameWaiting() == 1L) {
-        long panel = query(4L, 2L, 0L);
+        /* 面板频率只在装好时问一次。每一圈都走查询指令会把主循环的节拍
+           拖成几十毫秒，系统调用和显示拍都排在这一圈后面。 */
+        static long panel = 0L;
+        if (panel < 1L) {
+          long probed = query(4L, 2L, 0L);
+          if (probed >= 1L && probed <= 1000L) {
+            panel = probed;
+          }
+        }
         if (panel >= 1L && panel <= 1000L) {
           pace = panel;
         }
-      }
       long due = 0L;
-      if (pace == 30L || schedDue() == 1L) {
-        due = 1L;
-      }
-      if (found == 0L && due == 1L) {
-        if (schedIdle() == 0L) {
-          schedTick();
+        if (pace == 30L || schedDue() == 1L) {
+          due = 1L;
         }
-        /* 没有就绪任务时，停机的核心最多晚一个时间片才收掉。按键那一圈不再扫表。 */
-        if (schedWork() == 0L) {
-          schedSweep();
+        if (found == 0L && due == 1L) {
+          if (houseTick % 1L == 0L) {
+            if (schedIdle() == 0L) {
+              schedTick();
+            }
+          }
+          if (houseTick % 8L == 0L) {
+            /* 扫表要遍历任务和五个核，放在 1/32 圈；换人仍按 1/8 圈走。 */
+            if (schedWork() == 0L) {
+              schedSweep();
+            }
+          }
         }
-      }
-      obr::os::hertz(obr::os::core(), pace);
-      /* 没有脏行、环里也没有字节时，不要为了节拍去呈现。空呈现仍要占住监督核好几毫秒，按键会排在它后面。
-         字节还在环里时不能 frameHold：那会把这一拍记成已经看过，显示程序就再也醒不过来。 */
-      if (rowsDirty() == 1L || conPending() == 1L) {
+        /* 频率只在变化时写一次：每圈写两个值要两次宿主往返，调度预算已经不看 Hz。 */
+        static long lastHertz = 0L;
+        if (pace != lastHertz) {
+          obr::os::hertz(obr::os::core(), pace);
+          lastHertz = pace;
+        }
+        /* 没有脏行、环里也没有字节时，不要为了节拍去呈现。空呈现仍要占住监督核好几毫秒，按键会排在它后面。 */
         long woke = frameWake();
-        if (woke < 0L && conPending() == 1L) {
+        if (woke < 0L && rowsDirty() == 1L && conPending() == 0L) {
           woke = frameRelease(1L);
         }
         if (woke >= 0L) {
           frameWakeOn(woke);
+        } else if (frameWaiting() == 0L) {
+          frameHold();
         }
-      } else {
-        frameHold();
       }
-      obr::os::hertz(obr::os::core(), 100000000L);
     }
   }
   return 0;

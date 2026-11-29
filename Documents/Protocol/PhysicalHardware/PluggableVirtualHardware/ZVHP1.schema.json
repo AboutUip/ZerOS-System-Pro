@@ -1,0 +1,226 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZVHP1",
+  "version": 1,
+  "fullName": "ZerOS Virtual Hardware Pluggable Protocol",
+  "document": "PhysicalHardware/PluggableVirtualHardware/ZVHP1.md",
+  "documentSha256": "e9c2f76ce60f237ed253dd887ca593fd6bbfd67d8c0404fe9950d394ef8c8109",
+  "fieldTableSha256": "4d77e2cc759cf3500ab306f46114dcddd0acc1234a86d758e8e15d7e8799cb1e",
+  "tables": [
+    {
+      "section": "0.2 与领域协议的关系",
+      "headers": [
+        "协议",
+        "职责"
+      ],
+      "rows": [
+        [
+          "**ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）**（本文）",
+          "插槽、Provider 元数据、`Bind` / `GetActive`、替换规则"
+        ],
+        [
+          "**ZerOS Memory Protocol（ZMP1）** 等领域协议",
+          "某一子系统（如内存）的配置、异常、单元状态、引导字段（如 `MachineMemory`）"
+        ]
+      ]
+    },
+    {
+      "section": "0.3 规范性用语",
+      "headers": [
+        "用语",
+        "含义"
+      ],
+      "rows": [
+        [
+          "**必须（MUST）**",
+          "绝对要求；违反即不符合 ZVHP1"
+        ],
+        [
+          "**禁止（MUST NOT）**",
+          "绝对禁止"
+        ],
+        [
+          "**应（SHOULD）**",
+          "强烈建议"
+        ],
+        [
+          "**可以（MAY）**",
+          "可选"
+        ]
+      ]
+    },
+    {
+      "section": "3. 术语",
+      "headers": [
+        "术语",
+        "定义"
+      ],
+      "rows": [
+        [
+          "Slot",
+          "某一虚拟硬件子系统的插座；规范短名见登记表；同一时刻至多一个 Active Provider"
+        ],
+        [
+          "Provider",
+          "声称兼容 ZVHP1（及对应领域协议）的可绑定实现对象"
+        ],
+        [
+          "Active Provider",
+          "经 `Bind` 成功后，`GetActive` 返回的当前 Provider；未绑定则为空"
+        ],
+        [
+          "领域门面",
+          "Provider 上暴露的、由领域协议规定的挂载对象（如 ZMP1 的 `MachineMemory`）"
+        ],
+        [
+          "参考实现",
+          "ZerOS-PRO 自带实现；**不是**规范正文的一部分"
+        ]
+      ]
+    },
+    {
+      "section": "4.2 Provider（插头）必选形态",
+      "headers": [
+        "规范属性名",
+        "类型要求",
+        "约束"
+      ],
+      "rows": [
+        [
+          "`ProviderId`",
+          "字符串",
+          "长度 L 满足 **1 ≤ L ≤ 64**；每一位**必须**为可打印 ASCII（`U+0021`–`U+007E`）；**禁止**空串"
+        ],
+        [
+          "`ProviderVendor`",
+          "字符串",
+          "长度 L 满足 **1 ≤ L ≤ 32**；每一位**必须**为可打印 ASCII；**禁止**空串"
+        ],
+        [
+          "`ActiveProtocol`",
+          "字符串",
+          "**必须**为该子系统领域协议标识（内存 Provider **必须**为 `ZMP1`）；大小写敏感"
+        ]
+      ]
+    },
+    {
+      "section": "4.2.1 Memory Provider 额外必选字段",
+      "headers": [
+        "规范属性名",
+        "约束"
+      ],
+      "rows": [
+        [
+          "`MachineMemory`",
+          "**必须**符合 ZMP1 §4.14 与 §4.22：含字段 `MemoryInit`，且 `MemoryInit` **必须**提供无参、无返回值的 `Test` 与 `Initialize`"
+        ]
+      ]
+    },
+    {
+      "section": "4.3 绑定 API（必选方法名）",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "返回值",
+        "语义"
+      ],
+      "rows": [
+        [
+          "`Bind`",
+          "恰好 1 个参数：待激活的 Provider 对象",
+          "无（`void`）",
+          "将该 Provider 设为本 Slot 的 Active Provider；若已有 Active，**必须**替换为新 Provider"
+        ],
+        [
+          "`GetActive`",
+          "无",
+          "Provider 对象，或表示「未绑定」的空值（宿主语言 `null` / `undefined` 等价空）",
+          "返回当前 Active Provider；未绑定**必须**返回空，**禁止**抛错冒充未绑定"
+        ]
+      ]
+    },
+    {
+      "section": "4.4 访问角色",
+      "headers": [
+        "角色",
+        "约束"
+      ],
+      "rows": [
+        [
+          "坐座主机",
+          "**可以**调用 `Bind`；**必须**在调用领域 `Initialize` 之前确保 MemorySlot 已有 Active Provider。`MachineMemory.MemoryController` 仍为空时，**必须**先调用 ZMP1 的 `Test`，仅在裁定为通过后再调用 `Initialize`。参考实现的坐座主机是主板"
+        ],
+        [
+          "Kernel",
+          "**禁止**把 `Bind` 当作内核路径。ZMP1 不把 `MemoryController` 交给 Kernel"
+        ],
+        [
+          "其它子系统 / 用户态",
+          "**禁止**擅自 `Bind` 替换 Active Provider，除非主机另有明确的特权通道（该通道**不是** ZVHP1 符合性条件）"
+        ]
+      ]
+    },
+    {
+      "section": "4.7 主机 ActiveProvider 目录约定（强烈建议 · 参考实现采用）",
+      "headers": [
+        "约定项",
+        "要求"
+      ],
+      "rows": [
+        [
+          "目录路径",
+          "相对产品源码根：`Hardware/Memory/ActiveProvider/`（PascalCase）"
+        ],
+        [
+          "入口模块文件名",
+          "**必须**为 `Provider.ts`（若主机使用 TypeScript；其它语言应提供等价固定入口名并在清单中写明）"
+        ],
+        [
+          "规范导出名",
+          "**必须**导出 `ActiveMemoryProvider`（位于主机约定命名空间下，参考实现为 `ZerOS.Hardware.Memory.ActiveMemoryProvider`）"
+        ],
+        [
+          "清单文件",
+          "**应**提供 `ProviderManifest.json`，且含字段 `Schema` = `ZVHP1-ActiveProvider-Manifest`、`EntryModule`、`ExportName`"
+        ],
+        [
+          "坐座行为",
+          "**必须**仅从上述固定入口导入并 `Bind(ActiveMemoryProvider)`；**禁止**在坐座源码中写死某一社区厂商模块路径。参考实现的坐座源码是主板，不是 Boot"
+        ],
+        [
+          "替换操作",
+          "用社区实现**整体替换** `ActiveProvider/` 目录内容（保持入口文件名与导出名），然后重新构建/加载"
+        ]
+      ]
+    },
+    {
+      "section": "6. 修订记录",
+      "headers": [
+        "版本",
+        "说明"
+      ],
+      "rows": [
+        [
+          "ZVHP1",
+          "首版：Slot / Provider / Bind·GetActive；§4.7 ActiveProvider 目录约定（文件夹替换）"
+        ],
+        [
+          "ZVHP1（修订）",
+          "内存引导在发布总控之前必须先调用 ZMP1 的 `Test`"
+        ],
+        [
+          "ZVHP1（修订）",
+          "坐座主机调用 `Bind` / `Test` / `Initialize`。发布后的总控在 `MachineMemory.MemoryController`。参考实现的坐座主机是主板"
+        ],
+        [
+          "ZVHP1（修订）",
+          "`Cpu` 槽启用。领域协议为 `ZCP1`。固定入口 `Hardware/Cpu/ActiveProvider/Provider.ts`，导出名 `ActiveCpuProvider`"
+        ],
+        [
+          "ZVHP1（修订）",
+          "`Gpu` 槽启用。领域协议为 `ZGP1`。固定入口 `Hardware/Gpu/ActiveProvider/Provider.ts`，导出名 `ActiveGpuProvider`"
+        ]
+      ]
+    }
+  ]
+}

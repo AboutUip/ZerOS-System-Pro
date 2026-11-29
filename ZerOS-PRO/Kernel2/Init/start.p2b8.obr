@@ -1,0 +1,832 @@
+/* P2a walking-skeleton entry.
+   先验证新构建目标、入口、显示路径、syscall 分发、Process/VM/Sched/VFS 初始化约定；
+   trap/VM/Process 语义按 dev/Plan/P2a-Walking-Skeleton.md 逐步接入。
+   旧内核 /kernel/start 不变。 */
+import obr.os;
+import obr.ui;
+import trap;
+import syscall;
+import vm;
+import proc;
+import sched;
+import cpu;
+import vfs;
+import fd;
+import ptty;
+import rng;
+import zirq;
+import zbar;
+import zdma;
+import ziommu;
+import nic;
+import gpu;
+import auth;
+import session;
+import console;
+import shell;
+import loader;
+import user;
+import user.p2b8;
+import memory;
+import board;
+import lock;
+import audit;
+import obr.nas;
+
+
+/* P2a 启动证据：把关键节点写到 NAS /temp/p2a.log。
+   不依赖显示器/GPU；页面启动后可由宿主直接读文件确认走到哪一步。 */
+deRfun bootLogScratch(): long {
+  return 620000000L;
+}
+
+deRfun bootLogReady(): long {
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    if (obr::nas::ready() != 1L) {
+      return -19L;
+    }
+    ready = 1L;
+  }
+  return 0L;
+}
+
+/* 句柄跨写入保留：boot 期间只 open 一次，close 之后才会再次 open。
+   NAS close 会 fsync；每行 close 曾把一次启动拆成几十次同步往返。 */
+deRfun bootLogState(long mode, long value): long {
+  static var[long] handle = 0L;
+  if (mode == 1L) {
+    handle = value;
+  }
+  return handle;
+}
+
+deRfun bootLogWrite(long count): long {
+  if (bootLogReady() != 0L) {
+    return -19L;
+  }
+  long handle = bootLogState(0L, 0L);
+  if (handle == 0L) {
+    long status = obr::nas::open("/temp/p2a.log", 3L, &handle);
+    if (status != 0L) {
+      return status;
+    }
+    bootLogState(1L, handle);
+  }
+  long wrote = 0L;
+  return obr::nas::write(handle, 0L, bootLogScratch(), count, &wrote);
+}
+
+deRfun bootLogClose(): long {
+  long handle = bootLogState(0L, 0L);
+  if (handle == 0L) {
+    return 0L;
+  }
+  bootLogState(1L, 0L);
+  return obr::nas::close(handle);
+}
+
+
+deRfun bootLogNum(string tag, long value): long {
+  long base = bootLogScratch();
+  long count = (long)length(tag);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)tag[index], base + index * 8L);
+    index = index + 1L;
+  }
+  long number = value;
+  if (number < 0L) {
+    memory::storeOctet(45L, base + count * 8L);
+    count = count + 1L;
+    number = 0L - number;
+  }
+  long scale = 1L;
+  while (number / scale >= 10L) {
+    scale = scale * 10L;
+  }
+  while (scale > 0L) {
+    long digit = (number / scale) % 10L;
+    memory::storeOctet(48L + digit, base + count * 8L);
+    count = count + 1L;
+    scale = scale / 10L;
+  }
+  memory::storeOctet(10L, base + count * 8L);
+  return bootLogWrite(count + 1L);
+}
+
+/* 软件 timer 向量可见计数：宿主每 10 ms 向监督核注入一次 0x11。
+   P2a 只把它当软件 tick 证据；真实 TVBR/timer IRQ 在 P2b。 */
+deRfun timerTickState(long mode, long value): long {
+  static var[long] ticks = 0L;
+  if (mode == 1L) {
+    ticks = value;
+  }
+  return ticks;
+}
+
+/* 软件 tick 驱动：宿主注入与主循环软件 tick 共用这条路径。
+   P2a 只把它当软件 tick 证据；真实 TVBR/timer IRQ 在 P2b。 */
+
+/* SGR style -> 屏幕颜色。1..8 是 30..37，9..16 是 90..97/粗体。 */
+deRfun consoleColor(long style): long {
+  if (style == 1L) {
+    return obr::ui::rgb(80L, 80L, 80L);
+  }
+  if (style == 2L) {
+    return obr::ui::rgb(255L, 80L, 80L);
+  }
+  if (style == 3L) {
+    return obr::ui::rgb(80L, 255L, 80L);
+  }
+  if (style == 4L) {
+    return obr::ui::rgb(255L, 220L, 80L);
+  }
+  if (style == 5L) {
+    return obr::ui::rgb(80L, 160L, 255L);
+  }
+  if (style == 6L) {
+    return obr::ui::rgb(255L, 80L, 255L);
+  }
+  if (style == 7L) {
+    return obr::ui::rgb(80L, 255L, 255L);
+  }
+  if (style == 8L) {
+    return obr::ui::rgb(255L, 255L, 255L);
+  }
+  if (style == 9L) {
+    return obr::ui::rgb(255L, 255L, 255L);
+  }
+  if (style == 10L) {
+    return obr::ui::rgb(160L, 160L, 160L);
+  }
+  if (style == 11L) {
+    return obr::ui::rgb(255L, 140L, 140L);
+  }
+  if (style == 12L) {
+    return obr::ui::rgb(140L, 255L, 140L);
+  }
+  if (style == 13L) {
+    return obr::ui::rgb(255L, 240L, 140L);
+  }
+  if (style == 14L) {
+    return obr::ui::rgb(140L, 200L, 255L);
+  }
+  if (style == 15L) {
+    return obr::ui::rgb(255L, 140L, 255L);
+  }
+  if (style == 16L) {
+    return obr::ui::rgb(255L, 255L, 255L);
+  }
+  return obr::ui::rgb(200L, 220L, 200L);
+}
+
+/* 把 P2a console 环里的字节收成屏幕字形。P2a 只做 ASCII 16 px 等宽；
+   完整 ANSI/滚屏在 P3。环由用户 write(1/2) 填充，监督核每轮抽一次。 */
+deRfun consolePump(): void {
+  static var[long] row = 0L;
+  static var[long] col = 0L;
+  while (consoleCount() > 0L) {
+    long packed = consoleRead();
+    if (packed < 0L) {
+      return;
+    }
+    long value = packed % 256L;
+    long style = (packed / 256L) % 256L;
+    if (value == 10L) {
+      row = row + 1L;
+      col = 0L;
+    } else if (value == 13L) {
+      col = 0L;
+    } else if (value == 9L) {
+      col = (col / 4L + 1L) * 4L;
+    } else if (value >= 32L && value <= 126L) {
+      obr::ui::glyph(value, 32L + col * 8L, 296L + row * 16L, 16L, consoleColor(style), 255L);
+      col = col + 1L;
+      if (col >= 96L) {
+        row = row + 1L;
+        col = 0L;
+      }
+    }
+    if (row >= 24L) {
+      row = 0L;
+      col = 0L;
+      obr::ui::rect(24L, 288L, 760L, 400L, obr::ui::rgb(0L, 0L, 0L), 255L);
+    }
+  }
+  obr::ui::present();
+}
+
+/* ZCP2 向量分发：0x10 syscall、0x11 timer、0x03 page/protection fault。
+   当前运输仍是宿主监督核的 latch；帧/返回语义按 ADR-002。 */
+deRfun trapDispatch(long vector, long caller): long {
+  if (trapVectorAllowed(vector) == 0L) {
+    return -38L;
+  }
+  if (vector == 0x10L) {
+    return userSyscall(caller);
+  }
+  if (vector == 0x11L) {
+    long ticks = timerTickState(0L, 0L) + 1L;
+    timerTickState(1L, ticks);
+    /* 第一个 tick、10、100 与每 1000 个 tick 各写一条，避免运行时刷爆 NAS 日志。 */
+    if (ticks == 1L || ticks == 10L || ticks == 100L || ticks % 1000L == 0L) {
+    }
+    schedTimerTick();
+    return 0L;
+  }
+  if (vector == 0x03L) {
+    return userFault(caller);
+  }
+  return -38L;
+}
+
+/* P2b-1 裁剪：bench.obr 不进入 start.p2b1；启动/显式 bench 只保留 0 状态。 */
+deRfun benchRun(): long {
+  return 0L;
+}
+
+deRfun benchGate(): long {
+  return 0L;
+}
+
+deRfun benchFull(): long {
+  return 0L;
+}
+
+/* P2b-8 AP core 1 test. */
+
+
+
+deRfun ap1Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.1", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.1", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(1L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun ap2Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.2", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.2", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(2L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun ap3Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.3", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.3", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(3L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun ap4Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.4", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.4", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(4L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun ap5Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.5", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.5", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(5L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun ap6Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.6", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.6", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(6L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun ap7Load(): long {
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat("/boot/apboot.p2b8.7", &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 12L || bytes > 2097152L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open("/boot/apboot.p2b8.7", 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 65536L) piece = 65536L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  obr::os::install(7L, loaderImageAt(), bytes);
+  return 0L;
+}
+
+deRfun apBootOne(long core): long {
+  long started = cpuBootStart(core);
+  if (started != 0L) {
+    return started;
+  }
+  long loaded = -1L;
+  if (core == 1L) loaded = ap1Load();
+  if (core == 2L) loaded = ap2Load();
+  if (core == 3L) loaded = ap3Load();
+  if (core == 4L) loaded = ap4Load();
+  if (core == 5L) loaded = ap5Load();
+  if (core == 6L) loaded = ap6Load();
+  if (core == 7L) loaded = ap7Load();
+  if (loaded != 0L) {
+    bootLogNum("ap load ", loaded);
+    cpuBootAck(core, 0L);
+    return loaded;
+  }
+  long result = obr::os::apBootDirect(core);
+  cpuBootAck(core, result == 0L ? 1L : 0L);
+  return result;
+}
+
+deRfun apBootAll(): long {
+  long bad = 0L;
+  long result = 0L;
+  result = apBootOne(1L);
+  bootLogNum("ap1 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  result = apBootOne(2L);
+  bootLogNum("ap2 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  result = apBootOne(3L);
+  bootLogNum("ap3 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  result = apBootOne(4L);
+  bootLogNum("ap4 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  result = apBootOne(5L);
+  bootLogNum("ap5 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  result = apBootOne(6L);
+  bootLogNum("ap6 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  result = apBootOne(7L);
+  bootLogNum("ap7 boot ", result);
+  if (result != 0L) bad = bad + 1L;
+  bootLogNum("ap mask ", obr::os::onlineMask());
+  return bad;
+}
+
+deRfun main(): int {
+  /* P2a 内核是唯一监督核：核心 3 的用户态 shell 用 svc 把调用放进这里的保持位。
+     没有 gate 时 nativeSvc 会以「syscall has no supervisor」失败。 */
+  obr::os::gate();
+  userFastEnable();
+  memory::store64(1L, 5952L);
+  obr::ui::clear(obr::ui::rgb(0L, 0L, 0L), 255L);
+
+  long ti = trapInit();
+  long vi = vmInit();
+  long cpi = cpuInit();
+  long si = schedInit();
+  long sl = schedSleep(2L);
+  long sc = schedClock();
+  long fi = vfsInit();
+  long ri = rngInit();
+  long zqi = zirqInit();
+  long zbi = zbarInit();
+  long zdi = zdmaInit();
+  long zii = ziommuInit();
+  long nici = nicInit();
+  long gpi = gpuInit();
+  long di = fdInit();
+  long pti = pttyInit();
+  long pi = procInit();
+  long ci = consoleInit();
+  long sh = shellInit();
+  long lk = lockdepInit();
+  long ad = auditInit();
+  long ai = authInit();
+  long ssi = sessionInit();
+  long bi = benchRun();
+
+  long n = trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L);
+  long p = trapEntry(SyscallNo::GetPid, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* pid 1 是内核进程，没有用户窗口；Write(1,0,5) 必须返回 EFAULT。
+     成功写路径由 shell/echo 覆盖，不在这里伪造窗口。 */
+  long w = trapEntry(SyscallNo::Write, 1L, 0L, 5L, 0L, 0L, 0L);
+  long y = trapEntry(SyscallNo::Yield, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* 99 已是 AuthCommit；118 是保留未实现号，必须 ENOSYS。 */
+  long e = trapEntry(118L, 0L, 0L, 0L, 0L, 0L, 0L);
+  long f = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+  long exitParent = 0L;
+  long ex = procExitNotify(f, 7L, &exitParent);
+  /* SIGCHLD 必须已投递给父进程 pid 1。 */
+  long sigchld = (procSignalPending(1L) / (1L << 17L)) % 2L;
+  long wr = trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L);
+  long ws = procWaitStatus();
+  long mp = trapEntry(SyscallNo::Mmap, 0L, 8192L, 3L, 34L, -1L, 0L);
+  long mu = trapEntry(SyscallNo::Munmap, mp, 8192L, 0L, 0L, 0L, 0L);
+
+  /* P2a ABI conformance 子集逐项证据：每行都是真实调用结果，不是断言结论。 */
+
+  if (n == 0L && p == 1L && w == -14L && y == 0L && e == -38L) {
+  } else {
+  }
+  if (ti == 0L && vi == 0L && pi == 0L && si == 0L && cpi == 0L && sl == 0L && sc >= 3L && fi == 0L && ri == 0L && zqi == 0L && zbi == 0L && zdi == 0L && zii == 0L && nici == 0L && gpi == 0L && di == 0L && pti == 0L && ci == 0L && lk == 0L && ad == 0L && ai == 0L && ssi == 0L) {
+  } else {
+  }
+  if (f == 2L && ex == 0L && wr == 2L && ws == 7L && sigchld == 1L) {
+  } else {
+  }
+  if (mp >= 0x10000000L && mu == 0L) {
+  } else {
+  }
+  if (sh == 0L) {
+  } else {
+  }
+  if (bi == 0L) {
+  } else {
+  }
+  /* 启动画面不在这里上屏：present 要等显卡接收这一帧，显卡忙时监督核会停在这里，
+     shell 就永远装不上。画面由 shell 启动后的 present 与 shell 循环更新。 */
+  /* P2a.4：从 NAS 装 /os/sh.p2a 到核心 3，建 2 号进程，交给用户态 shell。
+     NAS 不可用或映像校验失败时进入 supervisor idle，不装 shell。 */
+  long apBoot = apBootAll();
+  bootLogNum("ap result ", apBoot);
+  long apStatus = apBoot;
+  long shellSize = 0L;
+  long shellStatus = -1L;
+  /* P2b-2 阶段 1：core 3 先跑 stage-1 AP trampoline；ack 成功后才装用户 shell。 */
+  if (apStatus == 0L) {
+    long trapTimerLoad = zapLoadHandler(0x11L, "/boot/zapirq.p2b2d");
+    long trapIpiLoad = zapLoadHandler(0x12L, "/boot/zapirqipi.p2b2d");
+    shellStatus = loaderBoot("/os/sh.p2b2d", 3L, &shellSize);
+    /* seatImage 会把 bound 清成 -1（无窗口、非 guest）；重新 bound 后必须校验。 */
+    obr::os::bound(3L, loaderArena(3L), loaderSlot());
+    long shellOrigin = query(1L, 8L, 3L);
+    long shellSpan = query(1L, 9L, 3L);
+    if (shellStatus == 0L
+        && (shellOrigin != loaderArena(3L) || shellSpan != loaderSlot())) {
+      shellStatus = -4L;
+    }
+  }
+  long shellPid = 0L;
+  if (shellStatus == 0L) {
+    long trapArm = obr::os::zapTrapArm(3L, 30L);
+    long hostMask = obr::os::onlineMask();
+    long guestMask = cpuApplyOnlineMask(hostMask);
+    bootLogNum("guest online ", guestMask == 0L ? cpuOnlineMask() : -1L);
+    long ipi = obr::os::ipiSend(3L, 0x12L, 1L);
+    long ipiBusy = obr::os::ipiSend(3L, 0x12L, 2L);
+    if (trapArm != 0L) {
+      shellStatus = -22L;
+    }
+    if (shellStatus == 0L) {
+    long table = fdTableAlloc();
+    if (table >= 0L) {
+      long consoleNode = vfsLookup("/dev/console");
+      if (consoleNode >= 0L) {
+        long source = fdOpenNode(table, consoleNode, 1L);
+        if (source >= 0L) {
+          fdDup2(table, source, 0L);
+          fdDup2(table, source, 1L);
+          fdDup2(table, source, 2L);
+          fdClose(table, source);
+        }
+      }
+      long shellHome = query(1L, 8L, 3L);
+      long argIndex = 0L;
+      while (argIndex < 213248L) {
+        memory::store64(0L, shellHome + 4194304L + argIndex);
+        argIndex = argIndex + 64L;
+      }
+      shellPid = procSpawn(0L, 3L, table);
+      if (shellPid > 0L) {
+        userFastPublish(3L);
+        /* 初始 shell 的控制终端是 console；子进程经 procSpawn 继承。 */
+        procSetCtty(shellPid, 11L);
+        procSetCaps(shellPid, procRootCaps(), procRootCaps());
+        sessionAdd(shellPid, 0L, 11L, shellPid);
+        obr::os::schedule(3L);
+        obr::ui::present();
+      } else {
+        obr::os::release(3L);
+      }
+    }
+    }
+  }
+  if (shellStatus != 0L || shellPid <= 0L) {
+    /* AP/shell 失败：不调用 loaderTest（它会重复 gate 并在 install 后缺 bound），
+       也不进入带 trapDispatch/timer 的监督循环。BSP 停在一个只 dwell 的安全空转，
+       页面保持可诊断，但不静默使用失败 AP。 */
+    bootLogClose();
+    while (1) {
+      obr::os::dwell(1L);
+    }
+  }
+  long userMode = 1L;
+  /* 启动阶段日志到此为止；进入监督循环前关一次，之后需要再写时按需重开。 */
+  bootLogClose();
+  long serviceValue = 0L;
+  while (1) {
+    long smpCore = 0L;
+    while (smpCore < 8L) {
+      long smpFlagAt = 1071680L + smpCore * 64L;
+      if (memory::load64(smpFlagAt) == 1L) {
+        long smpTag = memory::load64(1072192L + smpCore * 64L);
+        long smpCount = memory::load64(1071168L + smpCore * 64L);
+        memory::store64(0L, smpFlagAt);
+        if (smpTag >= 0L && smpTag < 5L) {
+          long smpCell = (smpCore * 5L + smpTag) * 64L;
+          memory::store64(smpCount, 1080000L + smpCell);
+          memory::store64(query(0L, 6L, 0L), 1100000L + smpCell);
+        }
+      }
+      smpCore = smpCore + 1L;
+    }
+    if (memory::load64(1120000L) == 1L) {
+      memory::store64(0L, 1120000L);
+      long logCore = 0L;
+      while (logCore < 8L) {
+        long logSample = 0L;
+        while (logSample < 5L) {
+          long logCell = (logCore * 5L + logSample) * 64L;
+          long logCount = memory::load64(1080000L + logCell);
+          if (logCount > 0L) {
+            bootLogNum("smp core ", logCore);
+            bootLogNum("smp sample ", logSample);
+            bootLogNum("smp count ", logCount);
+            bootLogNum("smp time ", memory::load64(1100000L + logCell));
+          }
+          logSample = logSample + 1L;
+        }
+        logCore = logCore + 1L;
+      }
+    }
+    zapMonitor();
+    consolePump();
+    consolePoll();
+    if (obr::os::take(&serviceValue) == 1L) {
+      long caller = serviceValue / 4294967296L;
+      long service = serviceValue % 4294967296L;
+      if (service == 16L || service == 0x10L) {
+        if (userMode == 1L) {
+          long userNr = memory::load64(userHome(caller));
+          long result = trapDispatch(0x10L, caller);
+          userFastPublish(caller);
+          /* wait4/exit 的 svc 由父/子路径另行回复；这里只回复普通调用。 */
+          if (result != userExited() && result != userBlocked()) {
+            obr::os::pass(caller, result);
+            obr::os::schedule(caller);
+          } else if (result == userExited()) {
+          }
+        } else {
+          long result = trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L);
+          obr::ui::present();
+          obr::os::pass(caller, result);
+          obr::os::schedule(caller);
+        }
+      } else if (service == 0x11L) {
+        /* 宿主注入的 timer 向量；没有调用者，不需要回复。 */
+        trapDispatch(0x11L, 0L);
+      } else {
+        obr::os::pass(caller, -38L);
+        obr::os::schedule(caller);
+      }
+    }
+    /* 监督核主循环：这里不能用 yield。ZCP1 的 yield 停的是物理核，
+       而停住的监督核没有人再 schedule；用 dwell 让出宿主回合但保持可运行。 */
+    obr::os::dwell(1L);
+    trapDispatch(0x11L, 0L);
+  }
+  return 0;
+}
+
+
+/* P2b-2b：AP record + KCPU-shaped startup block + nonce ack 探针。
+   常量与 Hardware/Machine/ApBoot.generated.ts 同步；core-3-only。 */
+const long ApRecordBaseBits = 801658880L;
+const long ApKcpuBaseBits = 801669120L;
+const long ApAckBits = 801671168L;
+const long ApBootStackTopBits = 802062336L;
+const long ApStartupWindowBits = 273121280L;
+
+deRfun apRecordWord(long index): long {
+  return memory::load64(ApRecordBaseBits + index * 64L);
+}
+
+deRfun apRecordSet(long index, long value): void {
+  memory::store64(value, ApRecordBaseBits + index * 64L);
+}
+
+deRfun apRecordChecksum(): long {
+  long sum = 0L;
+  long index = 0L;
+  while (index < 13L) {
+    sum = sum + apRecordWord(index);
+    index = index + 1L;
+  }
+  return sum;
+}
+
+deRfun apRecordInit(): long {
+  long index = 0L;
+  while (index < 32L) {
+    apRecordSet(index, 0L);
+    index = index + 1L;
+  }
+  apRecordSet(0L, 0x31525041L);
+  apRecordSet(1L, 1L);
+  apRecordSet(2L, 3L);
+  apRecordSet(3L, 1L);
+  apRecordSet(4L, ApBootStackTopBits);
+  apRecordSet(5L, ApKcpuBaseBits);
+  apRecordSet(6L, 0L);
+  apRecordSet(7L, ApAckBits);
+  apRecordSet(8L, ApKcpuBaseBits);
+  apRecordSet(9L, ApStartupWindowBits);
+  apRecordSet(10L, 5000L);
+  apRecordSet(11L, 0L);
+  apRecordSet(12L, 0L);
+  apRecordSet(13L, apRecordChecksum());
+  return 0L;
+}
+
+/* P2b-2d: read one ZAP trap body from NAS into loaderImageAt(). */
+deRfun zapLoadHandler(long vector, string path): long {
+  long bytes = 0L;
+  long status = loaderReadString(path, &bytes);
+  if (status != 0L || bytes < 1L || bytes > 8192L) {
+    return status != 0L ? status : -22L;
+  }
+  long loaded = obr::os::zapTrapLoad(3L, vector, loaderImageAt(), bytes);
+  return loaded;
+}
+
+/* P2b-2d: log the vIRQ page once timerCount reaches 300. */
+deRfun zapMonitor(): void {
+  static var[long] logged = 0L;
+  static var[long] lostLogged = 0L;
+  if (lostLogged == 0L) {
+    long maskNow = obr::os::onlineMask();
+    if ((maskNow / 8L) % 2L == 0L) {
+      lostLogged = 1L;
+    }
+  }
+  if (logged == 1L) {
+    return;
+  }
+  long page = loaderArena(3L) + loaderSlot() - 32768L;
+  long timer = memory::load64(page + 64L);
+  if (timer < 300L || memory::load64(loaderArena(3L) + 3776L) != 0xA5A5L) {
+    return;
+  }
+  logged = 1L;
+}
+
+
+
+

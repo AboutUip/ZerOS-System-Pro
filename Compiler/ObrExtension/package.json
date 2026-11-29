@@ -1,8 +1,8 @@
 {
 	"name": "objective-r-file-support",
 	"displayName": "ObjectiveR File Support",
-	"description": "Obr / ModuleR / ZAP：着色、补全、悬停、键入检查，并用 obrc 做动态诊断。ZPB1 与 ZNB1 程序映像预览。",
-	"version": "0.7.7",
+	"description": "Obr / ModuleR / ZAP：着色、补全、悬停、键入检查，并用 obrc 做动态诊断。ZPB1 / ZNB1 程序映像、ZLO1 对象与 ZLA1 归档预览。",
+	"version": "0.7.8",
 	"activationEvents": [
 		"onStartupFinished",
 		"onCommand:objectiveR.openZapBinary"
@@ -79,7 +79,9 @@
 				"editor.wordWrap": "off"
 			},
 			"workbench.editorAssociations": {
-				"*.lib": "objective-r.libPreview"
+				"*.lib": "objective-r.libPreview",
+				"*.zlo": "objective-r.zapBinary",
+				"*.zla": "objective-r.zapBinary"
 			}
 		},
 		"commands": [
@@ -113,6 +115,12 @@
 					},
 					{
 						"filenamePattern": "*.lib"
+					},
+					{
+						"filenamePattern": "*.zlo"
+					},
+					{
+						"filenamePattern": "*.zla"
 					}
 				],
 				"priority": "option"

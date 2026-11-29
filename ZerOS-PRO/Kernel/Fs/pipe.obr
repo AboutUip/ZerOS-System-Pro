@@ -22,13 +22,14 @@ deRfun pipeShut(long index, long flags): void {
   if (pipe.writers == 0L && pipe.readWait >= 0L && pipe.count == 0L) {
     long waiter = pipe.readWait;
     pipe.readWait = -1L;
-    memory::store64(0L, query(1L, 8L, waiter) + 320L);
-    reply(waiter, 0L);
+    long wcore = taskAt(waiter).core;
+    memory::store64(0L, query(1L, 8L, wcore) + 320L);
+    reply(wcore, 0L);
   }
   if (pipe.readers == 0L && pipe.writeWait >= 0L) {
     long waiter = pipe.writeWait;
     pipe.writeWait = -1L;
-    reply(waiter, 5L);
+    reply(taskAt(waiter).core, 5L);
   }
   if (pipe.readers == 0L && pipe.writers == 0L) {
     pipe.used = 0L;
@@ -38,14 +39,20 @@ deRfun pipeShut(long index, long flags): void {
   }
 }
 
-/* 又有一个描述符握住这条管道端。关闭只减一份，最后一份才把端拆掉。 */
-deRfun pipeHold(long index, long flags): void {
-  Pipe* pipe = pipeAt(index);
-  if (flags == 0L) {
-    pipe.readers = pipe.readers + 1L;
-  }
-  if (flags != 0L) {
-    pipe.writers = pipe.writers + 1L;
+/* 任务退役前先把自己的等待格清掉。最后一个 fd 关闭时 pipeShut 不能再 reply 一个正在退出的 core。 */
+deRfun pipeForget(long taskIndex): void {
+  long index = 0L;
+  while (index < pipeCount()) {
+    Pipe* pipe = pipeAt(index);
+    if (pipe.used == 1L) {
+      if (pipe.readWait == taskIndex) {
+        pipe.readWait = -1L;
+      }
+      if (pipe.writeWait == taskIndex) {
+        pipe.writeWait = -1L;
+      }
+    }
+    index = index + 1L;
   }
 }
 
@@ -57,7 +64,8 @@ deRfun pipeFinish(long slot): void {
     if (pipe.readWait >= 0L && pipe.count > 0L) {
       long waiter = pipe.readWait;
       pipe.readWait = -1L;
-      long home = query(1L, 8L, waiter);
+      long wcore = taskAt(waiter).core;
+      long home = query(1L, 8L, wcore);
       long count = memory::load64(home + 256L);
       long got = 0L;
       while (got < count && pipe.count > 0L) {
@@ -71,13 +79,14 @@ deRfun pipeFinish(long slot): void {
         got = got + 1L;
       }
       memory::store64(got, home + 320L);
-      reply(waiter, 0L);
+      reply(wcore, 0L);
     }
     pipe = pipeAt(slot);
     if (pipe.writeWait >= 0L && pipe.count < pipeRoom() && pipe.readers > 0L) {
       long waiter = pipe.writeWait;
       pipe.writeWait = -1L;
-      long home = query(1L, 8L, waiter);
+      long wcore = taskAt(waiter).core;
+      long home = query(1L, 8L, wcore);
       long count = memory::load64(home + 256L);
       long got = 0L;
       while (got < count && pipe.count < pipeRoom()) {
@@ -91,13 +100,45 @@ deRfun pipeFinish(long slot): void {
         got = got + 1L;
       }
       memory::store64(got, home + 320L);
-      reply(waiter, 0L);
+      reply(wcore, 0L);
     }
     pass = pass + 1L;
   }
 }
 
-deRfun pipeCopy(File* file, long home, long writing, long caller): long {
+/* 本任务握着这条管道全部写端时，读端等到死也不会有字节。
+   数的是不同的打开对象：dup 出来的多个 fd 只算一份写端。 */
+deRfun pipeWritersHere(long taskIndex, long slot): long {
+  long count = 0L;
+  long fd = 0L;
+  while (fd < 8L) {
+    File* file = fileAt(slotOf(taskIndex, fd));
+    if (file.used == 1L) {
+      long ofdIndex = file.ofd;
+      if (ofdIndex >= 0L && ofdIndex < ofdCount()) {
+        OpenFile* ofd = ofdAt(ofdIndex);
+        if (ofd.used == 1L && ofd.ino < 0L && ofd.handle == slot && ofd.flags == 1L) {
+          long seen = 0L;
+          long back = 0L;
+          while (back < fd) {
+            File* prior = fileAt(slotOf(taskIndex, back));
+            if (prior.used == 1L && prior.ofd == ofdIndex) {
+              seen = 1L;
+            }
+            back = back + 1L;
+          }
+          if (seen == 0L) {
+            count = count + 1L;
+          }
+        }
+      }
+    }
+    fd = fd + 1L;
+  }
+  return count;
+}
+
+deRfun pipeCopy(OpenFile* file, long home, long writing, long caller): long {
   Pipe* pipe = pipeAt(file.handle);
   if (pipe.used == 0L) {
     return 5L;
@@ -135,11 +176,24 @@ deRfun pipeCopy(File* file, long home, long writing, long caller): long {
   }
   memory::store64(got, home + 320L);
   pipeFinish(file.handle);
+  long self = taskCurrent(caller);
+  if (self < 0L) {
+    self = taskFind(caller);
+  }
   if (writing == 0L && got == 0L && pipeAt(file.handle).writers > 0L) {
     if (pipeAt(file.handle).readWait >= 0L) {
       return 11L;
     }
-    pipeAt(file.handle).readWait = caller;
+    pipeAt(file.handle).readWait = self;
+    /* 同核派生时写端可能全在这个读任务自己手里。只把状态记成睡下会把核
+       占死：父任务在槽里就绪，却永远轮不到它来 kill。先把上下文抄进槽、
+       把核让给同核的就绪任务；这个读任务醒来只能靠 kill，退役时 pipeForget
+       会清掉等待格。有外部写端的普通管道仍留在核上等回复。 */
+    long heldWriters = self >= 0L ? pipeWritersHere(self, file.handle) : -1L;
+    if (self >= 0L && heldWriters == pipeAt(file.handle).writers) {
+      schedBlockParent(caller, self);
+      return -2L;
+    }
     schedSleep(caller);
     return -2L;
   }
@@ -147,9 +201,11 @@ deRfun pipeCopy(File* file, long home, long writing, long caller): long {
     if (pipeAt(file.handle).writeWait >= 0L) {
       return 11L;
     }
-    pipeAt(file.handle).writeWait = caller;
+    pipeAt(file.handle).writeWait = self;
     schedSleep(caller);
     return -2L;
+  }
+  if (writing == 0L && got == 0L && pipeAt(file.handle).writers == 0L) {
   }
   return 0L;
 }
@@ -167,11 +223,29 @@ deRfun doPipe(long caller, long home): long {
   if (readFd < 0L) {
     return 7L;
   }
+  /* 占住读端再找写端。allocFd 只看 used，不占位时两次会拿到同一个 fd。 */
   File* reading = fileAt(slotOf(taskIndex, readFd));
   reading.used = 1L;
+  reading.ofd = 0L;
   long writeFd = allocFd(taskIndex);
   if (writeFd < 0L) {
     reading.used = 0L;
+    return 7L;
+  }
+  File* writing = fileAt(slotOf(taskIndex, writeFd));
+  writing.used = 1L;
+  writing.ofd = 0L;
+  long readOfd = allocOfd();
+  if (readOfd < 0L) {
+    reading.used = 0L;
+    writing.used = 0L;
+    return 7L;
+  }
+  long writeOfd = allocOfd();
+  if (writeOfd < 0L) {
+    reading.used = 0L;
+    writing.used = 0L;
+    freeOfd(readOfd);
     return 7L;
   }
   Pipe* pipe = pipeAt(slot);
@@ -182,18 +256,23 @@ deRfun doPipe(long caller, long home): long {
   pipe.count = 0L;
   pipe.readWait = -1L;
   pipe.writeWait = -1L;
-  reading.ino = -1L;
-  reading.offset = 0L;
-  reading.flags = 0L;
-  reading.handle = slot;
-  File* writing = fileAt(slotOf(taskIndex, writeFd));
-  writing.used = 1L;
-  writing.ino = -1L;
-  writing.offset = 0L;
-  writing.flags = 1L;
-  writing.handle = slot;
+  reading.ofd = readOfd;
+  OpenFile* readEnd = ofdAt(readOfd);
+  readEnd.used = 1L;
+  readEnd.refs = 1L;
+  readEnd.ino = -1L;
+  readEnd.offset = 0L;
+  readEnd.flags = 0L;
+  readEnd.handle = slot;
+  writing.ofd = writeOfd;
+  OpenFile* writeEnd = ofdAt(writeOfd);
+  writeEnd.used = 1L;
+  writeEnd.refs = 1L;
+  writeEnd.ino = -1L;
+  writeEnd.offset = 0L;
+  writeEnd.flags = 1L;
+  writeEnd.handle = slot;
   memory::store64(readFd, home + 128L);
   memory::store64(writeFd, home + 192L);
   return 0L;
 }
-

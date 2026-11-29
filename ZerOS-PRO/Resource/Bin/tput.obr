@@ -2,8 +2,12 @@
    tput [-T terminal] capname
    本平台没有标准 terminfo 二进制库：条目是本平台文本编译格式，库在
    /usr/share/terminfo/<名字>，内建 zeros（console）条目 cols#80 lines#24
-   （取自内核控制台缺省 80×24）。控制台不解释 ANSI 序列，clear 这类串能力
-   不在表里，按 tput 语义「找不到能力」处理，不假装。
+   （取自内核控制台缺省 80×24）。控制台支持常用 ANSI/CSI，但本内建条目只登记
+   cols/lines；clear 这类串能力仍不在表里，按 tput 语义「找不到能力」处理，不假装。
+   clear、init、reset 是 POSIX 操作数：clear 找 clear，init 先找 is2 再找 init，
+   reset 先找 rs1 再找 reset。找到串能力就写描述符 1 并退出 0；条目里没有
+   对应能力时写 tput: unknown capability: 操作数，退出 1。
+   -T 可写成 -T名字 或 -T 名字，可重复，最后一个生效；-- 结束选项。
    -T 指定终端名；缺省用 TERM 环境值，没有则 zeros。
    name 写主名字、longname 写长名并加换行。数值能力写十进制加换行。
    字符串能力把解码后的八位组写到描述符 1，不加换行。开关能力在条目里退出 0，
@@ -13,6 +17,7 @@
    结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -29,16 +34,51 @@ deRfun main(): int {
   }
   long count = argc(home);
   long index = 1L;
+  long ended = 0L;
   long termLen = 0L;
-  if (index + 1L < count && spanSame(argPtr(home, index), argLen(home, index), "-T") == 1L) {
-    index = index + 1L;
-    termLen = argLen(home, index);
-    if (termLen < 1L || termLen > 256L) {
-      writeErr(home, "tput: invalid terminal name\n");
-      return finish(home, 2L);
+  while (index < count && ended == 0L) {
+    long at = argPtr(home, index);
+    long len = argLen(home, index);
+    if (len == 2L && byteAt(at) == 45L && byteAt(at + 8L) == 45L) {
+      ended = 1L;
+      index = index + 1L;
+    } else if (len >= 2L && byteAt(at) == 45L) {
+      long cursor = 1L;
+      while (cursor < len) {
+        long ch = byteAt(at + cursor * 8L);
+        if (ch == 84L) {
+          cursor = cursor + 1L;
+          if (cursor < len) {
+            termLen = len - cursor;
+            if (termLen < 1L || termLen > 256L) {
+              writeErr(home, "tput: invalid terminal name\n");
+              return finish(home, 2L);
+            }
+            obr::oct::copy(at + cursor * 8L, term, termLen);
+            cursor = len;
+          } else {
+            index = index + 1L;
+            if (index >= count) {
+              writeErr(home, "tput: invalid terminal name\n");
+              return finish(home, 2L);
+            }
+            termLen = argLen(home, index);
+            if (termLen < 1L || termLen > 256L) {
+              writeErr(home, "tput: invalid terminal name\n");
+              return finish(home, 2L);
+            }
+            obr::oct::copy(argPtr(home, index), term, termLen);
+            cursor = len;
+          }
+        } else {
+          writeErr(home, "tput: invalid option\n");
+          return finish(home, 2L);
+        }
+      }
+      index = index + 1L;
+    } else {
+      ended = 1L;
     }
-    copySpan(argPtr(home, index), term, termLen);
-    index = index + 1L;
   }
   if (termLen == 0L) {
     termLen = defaultTerm(home, term);
@@ -81,6 +121,48 @@ deRfun main(): int {
   long num = 0L;
   long textAt = 0L;
   long textLen = 0L;
+  /* POSIX 的 clear/init/reset 操作数按终端能力别名处理。 */
+  long special = 0L;
+  if (spanSame(capAt, capLen, "clear") == 1L) {
+    special = 1L;
+  } else if (spanSame(capAt, capLen, "init") == 1L) {
+    special = 2L;
+  } else if (spanSame(capAt, capLen, "reset") == 1L) {
+    special = 3L;
+  }
+  if (special != 0L) {
+    long found = 0L;
+    if (special == 1L) {
+      found = find(buf, size, capAt, capLen, &kind, &num, &textAt, &textLen);
+    } else if (special == 2L) {
+      long probeLen = putText(out, 0L, "is2");
+      found = find(buf, size, out, probeLen, &kind, &num, &textAt, &textLen);
+      if (found == 0L) {
+        probeLen = putText(out, 0L, "init");
+        found = find(buf, size, out, probeLen, &kind, &num, &textAt, &textLen);
+      }
+    } else {
+      long probeLen = putText(out, 0L, "rs1");
+      found = find(buf, size, out, probeLen, &kind, &num, &textAt, &textLen);
+      if (found == 0L) {
+        probeLen = putText(out, 0L, "reset");
+        found = find(buf, size, out, probeLen, &kind, &num, &textAt, &textLen);
+      }
+    }
+    if (found == 0L || kind != 2L) {
+      writeErr(home, "tput: unknown capability: ");
+      writeSpan(home, 2L, 0L, capAt, capLen);
+      writeErr(home, "\n");
+      return finish(home, 1L);
+    }
+    long made = decodeValue(buf, textAt, textLen, out);
+    if (made < 0L) {
+      writeErr(home, "tput: bad capability value\n");
+      return finish(home, 2L);
+    }
+    writeSpan(home, 1L, 0L, out, made);
+    return finish(home, 0L);
+  }
   if (find(buf, size, capAt, capLen, &kind, &num, &textAt, &textLen) == 0L) {
     writeErr(home, "tput: unknown capability: ");
     writeSpan(home, 2L, 0L, capAt, capLen);

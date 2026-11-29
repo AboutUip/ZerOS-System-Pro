@@ -48,7 +48,7 @@ deRfun takeName(long home, long prefix, long prefixLen, long dest, long* outLen)
     }
     index = index + 1L;
   }
-  copySpan(bytes, dest, got);
+  obr::oct::copy(bytes, dest, got);
   *outLen = got;
   return 1L;
 }
@@ -56,13 +56,13 @@ deRfun takeName(long home, long prefix, long prefixLen, long dest, long* outLen)
 
 /* 目录末尾没有斜杠就补一个，再接上名字。 */
 deRfun joinDir(long dir, long dirLen, long name, long nameLen, long dest): long {
-  copySpan(dir, dest, dirLen);
+  obr::oct::copy(dir, dest, dirLen);
   long out = dirLen;
   if (out < 1L || u8(dest + (out - 1L) * 8L) != 47L) {
     memory::storeOctet(47L, dest + out * 8L);
     out = out + 1L;
   }
-  copySpan(name, dest + out * 8L, nameLen);
+  obr::oct::copy(name, dest + out * 8L, nameLen);
   return out + nameLen;
 }
 
@@ -70,7 +70,7 @@ deRfun joinDir(long dir, long dirLen, long name, long nameLen, long dest): long 
 /* 把名字并进已有的命中。公共前缀收到 compCommon，条数加一。 */
 deRfun keepCommon(long work, long name, long nameLen, long* matches, long* commonLen): void {
   if (*matches == 0L) {
-    copySpan(name, compCommonAt(work), nameLen);
+    obr::oct::copy(name, compCommonAt(work), nameLen);
     *commonLen = nameLen;
   } else {
     long limit = *commonLen;
@@ -219,7 +219,7 @@ deRfun offerFiles(long home, long work, long dir, long dirLen, long prefix, long
         break;
       }
       if ((kind == 1L || kind == 5L) && nameHit(at + 576L, got, prefix, prefixLen) == 1L) {
-        copySpan(at + 576L, scratchAt(work), got);
+        obr::oct::copy(at + 576L, scratchAt(work), got);
         if (listing == 1L) {
           saySpan(home, work, scratchAt(work), got);
           sayByte(home, work, 10L);
@@ -269,7 +269,7 @@ deRfun completeCommand(long home, long state, long work, long env, long cur, lon
   if (nameLen > 255L) {
     return;
   }
-  copySpan(obr::line::lineBytes(state) + nameFrom * 8L, compNameAt(work), nameLen);
+  obr::oct::copy(obr::line::lineBytes(state) + nameFrom * 8L, compNameAt(work), nameLen);
   long matches = 0L;
   long commonLen = 0L;
   offerBuiltins(home, work, compNameAt(work), nameLen, &matches, &commonLen, 0L);
@@ -284,7 +284,7 @@ deRfun completeCommand(long home, long state, long work, long env, long cur, lon
     offerPath(home, work, env, compNameAt(work), nameLen, &matches, &commonLen, 1L);
     return;
   }
-  copySpan(compCommonAt(work) + nameLen * 8L, scratchAt(work), extra);
+  obr::oct::copy(compCommonAt(work) + nameLen * 8L, scratchAt(work), extra);
   long suffix = extra;
   if (matches == 1L && (cur >= obr::line::editLen(state) || isBreak(obr::line::editAt(state, cur)) == 1L)) {
     memory::storeOctet(32L, scratchAt(work) + suffix * 8L);
@@ -319,7 +319,7 @@ deRfun listMatches(long home, long work, long dir, long dirLen, long prefix, lon
         break;
       }
       if (nameHit(at + 576L, got, prefix, prefixLen) == 1L) {
-        copySpan(at + 576L, scratchAt(work), got);
+        obr::oct::copy(at + 576L, scratchAt(work), got);
         saySpan(home, work, scratchAt(work), got);
         if (kind == 2L || kind == 4L || kind == 6L) {
           sayByte(home, work, 47L);
@@ -395,7 +395,7 @@ deRfun completePath(long home, long state, long work): void {
   if (nameLen > 255L) {
     return;
   }
-  copySpan(obr::line::lineBytes(state) + nameFrom * 8L, compNameAt(work), nameLen);
+  obr::oct::copy(obr::line::lineBytes(state) + nameFrom * 8L, compNameAt(work), nameLen);
   long matches = 0L;
   long commonLen = 0L;
   long hitKind = 0L;
@@ -417,9 +417,9 @@ deRfun completePath(long home, long state, long work): void {
         break;
       }
       if (nameHit(at + 576L, got, compNameAt(work), nameLen) == 1L) {
-        copySpan(at + 576L, scratchAt(work), got);
+        obr::oct::copy(at + 576L, scratchAt(work), got);
         if (matches == 0L) {
-          copySpan(scratchAt(work), compCommonAt(work), got);
+          obr::oct::copy(scratchAt(work), compCommonAt(work), got);
           commonLen = got;
         } else {
           long limit = commonLen;
@@ -448,7 +448,7 @@ deRfun completePath(long home, long state, long work): void {
     listMatches(home, work, destAt(work), normLen, compNameAt(work), nameLen);
     return;
   }
-  copySpan(compCommonAt(work) + nameLen * 8L, scratchAt(work), extra);
+  obr::oct::copy(compCommonAt(work) + nameLen * 8L, scratchAt(work), extra);
   long suffix = extra;
   long atEnd = 0L;
   if (cur >= obr::line::editLen(state) || isBreak(obr::line::editAt(state, cur)) == 1L) {

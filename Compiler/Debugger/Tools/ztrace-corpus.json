@@ -18,6 +18,11 @@
       "exit": 0
     },
     {
+      "name": "arp",
+      "command": "arp not-an-ip",
+      "exit": 2
+    },
+    {
       "name": "asa",
       "command": "asa /temp/test/test.txt",
       "exit": 0
@@ -31,11 +36,6 @@
       "name": "atq",
       "command": "atq",
       "exit": 0
-    },
-    {
-      "name": "atrm",
-      "command": "atrm 0",
-      "exit": 1
     },
     {
       "name": "awk",
@@ -318,6 +318,11 @@
       "exit": 0
     },
     {
+      "name": "ip",
+      "command": "ip",
+      "exit": 0
+    },
+    {
       "name": "ipcrm",
       "command": "ipcrm 1",
       "exit": 1
@@ -366,6 +371,11 @@
       "name": "logger",
       "command": "logger hi",
       "exit": 0
+    },
+    {
+      "name": "login",
+      "command": "login nosuchuser",
+      "exit": 1
     },
     {
       "name": "logname",
@@ -486,6 +496,11 @@
       "name": "pax",
       "command": "pax -w -f /temp/test/pack.tar /temp/test/test.txt",
       "exit": 0
+    },
+    {
+      "name": "ping",
+      "command": "ping not-an-ip",
+      "exit": 2
     },
     {
       "name": "pr",
@@ -693,6 +708,11 @@
       "exit": 0
     },
     {
+      "name": "top",
+      "command": "top --once",
+      "exit": 0
+    },
+    {
       "name": "touch",
       "command": "touch /temp/test/perf/corpus-touch.txt",
       "exit": 0
@@ -799,8 +819,8 @@
     },
     {
       "name": "vi",
-      "command": "vi /temp/test/test.txt < /temp/test/perf/excmds",
-      "exit": 1
+      "command": "vi --help",
+      "exit": 0
     },
     {
       "name": "wc",

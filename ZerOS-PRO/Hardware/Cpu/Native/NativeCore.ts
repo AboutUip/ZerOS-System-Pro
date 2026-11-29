@@ -44,11 +44,17 @@ import { ZerOS as EscapeRoot } from "../Enum/NativeEscape";
 import { ZerOS as RegisterRoot } from "../Enum/NativeRegister";
 import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
 import { ZerOS as NativeRoot } from "../Native/NativeRun";
+import { ZerOS as SmpLockRoot } from "../Native/SmpLockPage";
 import { ZerOS as OpcodeRoot } from "../../Motherboard/Enum/MemoryOpcode";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
+import { ZerOS as CpuIrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 import { ZerOS as MetricRoot } from "../../Motherboard/Host/MetricPage";
+import { ZerOS as BringupRoot } from "../../Machine/TrapCtl.generated";
+import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.generated";
+import { ZerOS as MachineRoot } from "../../Machine/MachineLayout.generated";
+import { ZerOS as ClockRoot } from "../../Clock/Bootstrap/HostClock";
 import type { ZerOS as StateRoot } from "../Structure/NativeState";
 
 export namespace ZerOS {
@@ -57,6 +63,7 @@ export namespace ZerOS {
       const RelocateDataFloor = ConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
       const RelocateSlotBits = ConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const MapEndBits = ConfigRoot.Hardware.Cpu.Config.MapEndBits;
+      const Machine = MachineRoot.Hardware.Machine;
       const NativeRax = RegisterRoot.Hardware.Cpu.NativeRax;
       const encodeCompatFrame = CompatRoot.Hardware.Cpu.encodeCompatFrame;
       const applyCompatFrame = CompatRoot.Hardware.Cpu.applyCompatFrame;
@@ -64,6 +71,7 @@ export namespace ZerOS {
       const stepNative = NativeRoot.Hardware.Cpu.stepNative;
       const isNativeMiss = NativeRoot.Hardware.Cpu.isNativeMiss;
       const nativeMiss = NativeRoot.Hardware.Cpu.nativeMiss;
+      const nativeFaultDetail = NativeRoot.Hardware.Cpu.nativeFaultDetail;
       const traceEnabled = TracePageRoot.Hardware.Diagnostics.traceEnabled;
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
       const traceSpanEvent = TracePageRoot.Hardware.Diagnostics.traceSpanEvent;
@@ -72,7 +80,7 @@ export namespace ZerOS {
       const traceParent = RuntimeRoot.Hardware.Cpu.traceParent;
       /** B1 原生采样累计：每 1024 条记一条，不逐条写。 */
       let nativeTraceCarry = 0;
-      const NativeInsnStride = 1024;
+      const NativeInsnStride = 16384;
 
       /** 原生指令采样。pc 是相对装入基址的八位组偏移，不是绝对位地址。 */
       function noteNativeInsn(ordinal: number, state: NativeState, baseBit: number, count: number): void {
@@ -100,6 +108,7 @@ export namespace ZerOS {
       const noteNativeWindow = RuntimeRoot.Hardware.Cpu.noteNativeWindow;
       const readNativeWindow = RuntimeRoot.Hardware.Cpu.readNativeWindow;
       const readBoundOrigin = RuntimeRoot.Hardware.Cpu.readBoundOrigin;
+      const readBoundLength = RuntimeRoot.Hardware.Cpu.readBoundLength;
       const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
       const bindNativeResume = RuntimeRoot.Hardware.Cpu.bindNativeResume;
       const nativeGate = RuntimeRoot.Hardware.Cpu.nativeGate;
@@ -116,6 +125,7 @@ export namespace ZerOS {
       const nativeYield = RuntimeRoot.Hardware.Cpu.nativeYield;
       const nativeQuery = RuntimeRoot.Hardware.Cpu.nativeQuery;
       const nativeInstall = RuntimeRoot.Hardware.Cpu.nativeInstall;
+      const nativeApBoot = RuntimeRoot.Hardware.Cpu.nativeApBoot;
       const nativeAdmit = RuntimeRoot.Hardware.Cpu.nativeAdmit;
       const nativeCapture = RuntimeRoot.Hardware.Cpu.nativeCapture;
       const nativeRestore = RuntimeRoot.Hardware.Cpu.nativeRestore;
@@ -137,6 +147,9 @@ export namespace ZerOS {
       const nativeUnmap = RuntimeRoot.Hardware.Cpu.nativeUnmap;
       const nativeInbox = RuntimeRoot.Hardware.Cpu.nativeInbox;
       const nativeDwell = RuntimeRoot.Hardware.Cpu.nativeDwell;
+      const nativeTimerEntry = RuntimeRoot.Hardware.Cpu.nativeTimerEntry;
+      const nativePreemptRequested = RuntimeRoot.Hardware.Cpu.nativePreemptRequested;
+      const nativeAcknowledgePreempt = RuntimeRoot.Hardware.Cpu.nativeAcknowledgePreempt;
       const nativeReadSpan = RuntimeRoot.Hardware.Cpu.nativeReadSpan;
       const nativeWriteSpan = RuntimeRoot.Hardware.Cpu.nativeWriteSpan;
       const nativeWriteSpans = RuntimeRoot.Hardware.Cpu.nativeWriteSpans;
@@ -185,6 +198,120 @@ export namespace ZerOS {
       const NativeEscapeMap = EscapeRoot.Hardware.Cpu.NativeEscapeMap;
       const NativeEscapeUnmap = EscapeRoot.Hardware.Cpu.NativeEscapeUnmap;
       const NativeEscapeDwell = EscapeRoot.Hardware.Cpu.NativeEscapeDwell;
+      const NativeEscapeTrapReturn = EscapeRoot.Hardware.Cpu.NativeEscapeTrapReturn;
+      const NativeEscapeTrapArm = EscapeRoot.Hardware.Cpu.NativeEscapeTrapArm;
+      const NativeEscapeTrapDisarm = EscapeRoot.Hardware.Cpu.NativeEscapeTrapDisarm;
+      const NativeEscapeApBoot = EscapeRoot.Hardware.Cpu.NativeEscapeApBoot;
+      const NativeEscapeApBootCore = EscapeRoot.Hardware.Cpu.NativeEscapeApBootCore;
+      const NativeEscapeApBootDirect = EscapeRoot.Hardware.Cpu.NativeEscapeApBootDirect;
+      const NativeEscapeTvbrGet = EscapeRoot.Hardware.Cpu.NativeEscapeTvbrGet;
+      const NativeEscapeTvbrSet = EscapeRoot.Hardware.Cpu.NativeEscapeTvbrSet;
+      const NativeEscapeIrqMask = EscapeRoot.Hardware.Cpu.NativeEscapeIrqMask;
+      const NativeEscapeIrqUnmask = EscapeRoot.Hardware.Cpu.NativeEscapeIrqUnmask;
+      const NativeEscapeIrqEoi = EscapeRoot.Hardware.Cpu.NativeEscapeIrqEoi;
+      const NativeEscapeIrqNesting = EscapeRoot.Hardware.Cpu.NativeEscapeIrqNesting;
+      const NativeEscapeIrqWaitGeneration = EscapeRoot.Hardware.Cpu.NativeEscapeIrqWaitGeneration;
+      const NativeEscapeIrqWaitArm = EscapeRoot.Hardware.Cpu.NativeEscapeIrqWaitArm;
+      const NativeEscapeIrqWaitCancel = EscapeRoot.Hardware.Cpu.NativeEscapeIrqWaitCancel;
+      const NativeEscapeIrqWaitComplete = EscapeRoot.Hardware.Cpu.NativeEscapeIrqWaitComplete;
+      const NativeEscapeIrqWaitActive = EscapeRoot.Hardware.Cpu.NativeEscapeIrqWaitActive;
+      const NativeEscapeIrqWaitTake = EscapeRoot.Hardware.Cpu.NativeEscapeIrqWaitTake;
+      const NativeEscapeSmpLoad = EscapeRoot.Hardware.Cpu.NativeEscapeSmpLoad;
+      const NativeEscapeSmpStore = EscapeRoot.Hardware.Cpu.NativeEscapeSmpStore;
+      const NativeEscapeSmpCas = EscapeRoot.Hardware.Cpu.NativeEscapeSmpCas;
+      const NativeEscapeSmpAdd = EscapeRoot.Hardware.Cpu.NativeEscapeSmpAdd;
+      /** L2-0 LockSharedPage: 32 KiB SAB owned by the CPU thread. */
+      const smpLockView = SmpLockRoot.Hardware.Cpu.smpLockView;
+      const smpLockIndex = SmpLockRoot.Hardware.Cpu.smpLockIndex;
+      const smpLockReadByte = SmpLockRoot.Hardware.Cpu.smpLockReadByte;
+      const smpLockWriteByte = SmpLockRoot.Hardware.Cpu.smpLockWriteByte;
+      const smpLockBaseBit = SmpLockRoot.Hardware.Cpu.SmpLockBaseBit;
+      const smpLockLimitBit = smpLockBaseBit + SmpLockRoot.Hardware.Cpu.SmpLockBitLength;
+      const cpuIrqNest = CpuIrqRoot.Hardware.Cpu.cpuIrqNest;
+      const maskCpuIrq = CpuIrqRoot.Hardware.Cpu.maskCpuIrq;
+      const unmaskCpuIrq = CpuIrqRoot.Hardware.Cpu.unmaskCpuIrq;
+      const eoiCpuIrq = CpuIrqRoot.Hardware.Cpu.eoiCpuIrq;
+      const irqWaitGeneration = CpuIrqRoot.Hardware.Cpu.irqWaitGeneration;
+      const irqWaitActive = CpuIrqRoot.Hardware.Cpu.irqWaitActive;
+      const irqWaitArm = CpuIrqRoot.Hardware.Cpu.irqWaitArm;
+      const irqWaitCancel = CpuIrqRoot.Hardware.Cpu.irqWaitCancel;
+      const irqWaitComplete = CpuIrqRoot.Hardware.Cpu.irqWaitComplete;
+      const irqWaitTake = CpuIrqRoot.Hardware.Cpu.irqWaitTake;
+      const nativeApBootCore = RuntimeRoot.Hardware.Cpu.nativeApBootCore;
+      const nativeApBootDirect = RuntimeRoot.Hardware.Cpu.nativeApBootDirect;
+      const nativeTvbrBase = RuntimeRoot.Hardware.Cpu.nativeTvbrBase;
+      const nativeTvbrSet = RuntimeRoot.Hardware.Cpu.nativeTvbrSet;
+      const nativeSetTimerEntry = RuntimeRoot.Hardware.Cpu.nativeSetTimerEntry;
+      const nativeTvbrStackTop = RuntimeRoot.Hardware.Cpu.nativeTvbrStackTop;
+      const nativeIpiPeek = RuntimeRoot.Hardware.Cpu.nativeIpiPeek;
+      const nativeIpiConsume = RuntimeRoot.Hardware.Cpu.nativeIpiConsume;
+      const nativeIpiDelivered = RuntimeRoot.Hardware.Cpu.nativeIpiDelivered;
+      const nativeIpiLost = RuntimeRoot.Hardware.Cpu.nativeIpiLost;
+      const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
+      const peekCpuIrq = CpuIrqRoot.Hardware.Cpu.peekCpuIrq;
+      const pickCpuIrq = CpuIrqRoot.Hardware.Cpu.pickCpuIrq;
+      const completeCpuIrq = CpuIrqRoot.Hardware.Cpu.completeCpuIrq;
+      const lineMeta = CpuIrqRoot.Hardware.Cpu.lineMeta;
+      const zapTrapLoad = RuntimeRoot.Hardware.Cpu.zapTrapLoad;
+      const zapTrapArm = RuntimeRoot.Hardware.Cpu.zapTrapArm;
+      const zapTrapDisarm = RuntimeRoot.Hardware.Cpu.zapTrapDisarm;
+      const zapIpiSend = RuntimeRoot.Hardware.Cpu.zapIpiSend;
+      const zapOnlineMask = RuntimeRoot.Hardware.Cpu.zapOnlineMask;
+      const zapTrapStats = RuntimeRoot.Hardware.Cpu.zapTrapStats;
+      const NativeEscapeZapTrapLoad = EscapeRoot.Hardware.Cpu.NativeEscapeZapTrapLoad;
+      const NativeEscapeZapTrapArm = EscapeRoot.Hardware.Cpu.NativeEscapeZapTrapArm;
+      const NativeEscapeZapTrapDisarm = EscapeRoot.Hardware.Cpu.NativeEscapeZapTrapDisarm;
+      const NativeEscapeIpiSend = EscapeRoot.Hardware.Cpu.NativeEscapeIpiSend;
+      const NativeEscapeOnlineMask = EscapeRoot.Hardware.Cpu.NativeEscapeOnlineMask;
+      const NativeEscapeZapTrapStats = EscapeRoot.Hardware.Cpu.NativeEscapeZapTrapStats;
+      const BringupLayout = BringupRoot.Hardware.Machine.BringupLayout;
+      const ApBootLayout = ApBootRoot.Hardware.Machine.ApBootLayout;
+      const nowNs = ClockRoot.Hardware.Clock.nowNs;
+      interface PendingTrapState {
+        valid: boolean;
+        cause: number;
+        gpr: bigint[];
+        pc: bigint;
+        sp: bigint;
+        flags: bigint;
+        restore: (() => Promise<void> | void) | null;
+      }
+      const timerNextNs = new Array<bigint>(8).fill(0n);
+      const timerLastCheckNs = new Array<bigint>(8).fill(0n);
+      const timerArmed = new Array<boolean>(8).fill(false);
+      const timerStackTopBits = new Array<bigint>(8).fill(0n);
+      const timerInTrap = new Array<boolean>(8).fill(false);
+      const timerLost = new Array<number>(8).fill(0);
+      const timerLateMaxNs = new Array<bigint>(8).fill(0n);
+      const pendingTraps: PendingTrapState[] = [];
+      for (let index = 0; index < 8; index += 1) {
+        pendingTraps.push({
+          valid: false,
+          cause: 0,
+          gpr: [],
+          pc: 0n,
+          sp: 0n,
+          flags: 0n,
+          restore: null,
+        });
+      }
+      const timerDebugCounts = new Array<number>(8).fill(0);
+      const timerPathLogs = new Array<number>(8).fill(0);
+      interface ExternalTrapFrame {
+        gpr: bigint[];
+        pc: bigint;
+        sp: bigint;
+        flags: bigint;
+        line: number;
+        vector: number;
+        restore: (() => Promise<void> | void) | null;
+      }
+      const externalTraps: ExternalTrapFrame[][] = [];
+      for (let index = 0; index < 8; index += 1) {
+        externalTraps.push([]);
+      }
+      /** P2b-8 快路写共享 sample 环后，要求这颗核丢掉对应的原生页缓存。 */
+      const nativeForgetHooks = new Map<number, (address: bigint, bytes: bigint) => void>();
       const NativeEscapeInbox = EscapeRoot.Hardware.Cpu.NativeEscapeInbox;
       const NativeEscapeFill = EscapeRoot.Hardware.Cpu.NativeEscapeFill;
       const load = RuntimeRoot.Hardware.Cpu.load;
@@ -261,6 +388,362 @@ export namespace ZerOS {
       }
 
       /** 取出转义操作数。编号越界或寄存器帧里没有这一格时是空。 */
+      /**
+       * P2b-1：每 1 ms 检查 TrapCtl；safe=1 且到期时在指令边界构造 256 B 帧，
+       * 跳到 timerEntryPc。只用于 BSP（core 2）。返回 true 表示已注入。
+       */
+      /** P2b-1：CPU-local shadow。只接受 TrapCtl IRQ 栈顶的 2048-bit 对齐位地址。 */
+      function validTimerStackTop(ordinal: number, top: bigint): boolean {
+        if (top < 0n || top >= (1n << 35n) || top % 2048n !== 0n) {
+          return false;
+        }
+        const tvbrTop = nativeTvbrStackTop(ordinal);
+        if (tvbrTop !== null) {
+          return top === tvbrTop;
+        }
+        if (ordinal === 3) {
+          return top === ApBootLayout.IrqStackTopBits;
+        }
+        const base = BringupLayout.TrapCtlBaseBits;
+        const stackBase = base + 256n * 8n;
+        const stackEnd = base + BringupLayout.TrapCtlTotalBytes * 8n;
+        return top >= stackBase + 2048n && top <= stackEnd;
+      }
+
+      async function maybeTimer(
+        ordinal: number,
+        state: NativeState,
+        captureShadow: (() => Promise<boolean>) | null = null,
+      ): Promise<boolean> {
+        if (!timerArmed[ordinal]!) {
+          return false;
+        }
+        const now = nowNs();
+        if (now - timerLastCheckNs[ordinal]! < 1000000n) {
+          return false;
+        }
+        timerLastCheckNs[ordinal] = now;
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 7);
+        if (timerPathLogs[ordinal]! < 6) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, captureShadow === null ? 1 : 3);
+          timerPathLogs[ordinal]! += 1;
+        }
+        const pending = pendingTraps[ordinal]!;
+        if (timerInTrap[ordinal]! || pending.valid || externalTraps[ordinal]!.length > 0) {
+          if (now >= timerNextNs[ordinal]!) {
+            timerLost[ordinal]! += 1;
+            timerNextNs[ordinal]! += 10000000n;
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 10);
+          }
+          return false;
+        }
+        if (now < timerNextNs[ordinal]!) {
+          return false;
+        }
+        if (captureShadow === null) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, 13);
+          return false;
+        }
+        const entry = nativeTimerEntry(ordinal);
+        const top = timerStackTopBits[ordinal]!;
+        if (entry === 0n || entry >= (1n << 35n) || !validTimerStackTop(ordinal, top)) {
+          timerLost[ordinal]! += 1;
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 10);
+          return false;
+        }
+        if (!(await captureShadow())) {
+          timerLost[ordinal]! += 1;
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 12);
+          return false;
+        }
+        const late = now > timerNextNs[ordinal]! ? now - timerNextNs[ordinal]! : 0n;
+        if (late > timerLateMaxNs[ordinal]!) {
+          timerLateMaxNs[ordinal] = late;
+        }
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 20);
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number(entry & 0xffffffffn));
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number(top & 0xffffffffn));
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number((top - 2048n) & 0xffffffffn));
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number((state.reg[4] ?? 0n) & 0xffffffffn));
+        if (timerDebugCounts[ordinal]! < 3) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 999, timerDebugCounts[ordinal]!);
+          for (let index = 0; index < 16; index += 1) {
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1000 + index, Number((state.reg[index] ?? 0n) & 0xffffffffn));
+          }
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1016, Number(state.rip & 0xffffffffn));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1017, Number((state.reg[4] ?? 0n) & 0xffffffffn));
+        }
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 11);
+        pending.gpr = state.reg.slice();
+        pending.cause = 0x11;
+        pending.pc = state.rip;
+        pending.sp = state.reg[4] ?? 0n;
+        let flags = 0x20n;
+        if (state.cf) flags |= 1n;
+        if (state.zf) flags |= 2n;
+        if (state.sf) flags |= 4n;
+        if (state.of) flags |= 8n;
+        if (state.pf) flags |= 16n;
+        pending.flags = flags;
+        pending.valid = true;
+        const frameBits = top - 2048n;
+        state.reg[0] = 0n;
+        state.reg[7] = frameBits;
+        state.reg[4] = frameBits / 8n;
+        state.rip = entry;
+        timerInTrap[ordinal] = true;
+        timerNextNs[ordinal]! += 10000000n;
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 6);
+        return true;
+      }
+
+      /** P2b-8：native IPI 在指令边界按 TVBR 0x12 注入，走和 timer 同样的 IRQ 栈帧。 */
+      async function maybeIpi(
+        ordinal: number,
+        state: NativeState,
+        captureShadow: (() => Promise<boolean>) | null,
+      ): Promise<boolean> {
+        if (timerInTrap[ordinal]! || pendingTraps[ordinal]!.valid || externalTraps[ordinal]!.length > 0) {
+          return false;
+        }
+        const ipi = nativeIpiPeek(ordinal);
+        if (ipi === null) {
+          return false;
+        }
+        const tvbr = nativeTvbrBase(ordinal);
+        if (tvbr === 0n) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2017, 0);
+          nativeIpiConsume(ordinal);
+          nativeIpiLost(ordinal);
+          return false;
+        }
+        let entry: Uint8Array;
+        try {
+          entry = await nativeReadSpan(ordinal, tvbr + BigInt(ipi.vector) * 128n, 16);
+        } catch {
+          nativeIpiConsume(ordinal);
+          nativeIpiLost(ordinal);
+          return false;
+        }
+        if (entry.length !== 16) {
+          nativeIpiConsume(ordinal);
+          nativeIpiLost(ordinal);
+          return false;
+        }
+        const view = new DataView(entry.buffer, entry.byteOffset, entry.byteLength);
+        const pc = view.getBigUint64(0, true);
+        const flags = view.getBigUint64(8, true);
+        if (pc === 0n || pc >= (1n << 35n) || pc % 8n !== 0n
+          || (flags & 0x1n) === 0n
+          || ((flags >> 1n) & 3n) !== 1n
+          || (flags & ~0x1fn) !== 0n) {
+          nativeIpiConsume(ordinal);
+          nativeIpiLost(ordinal);
+          return false;
+        }
+        const top = nativeTvbrStackTop(ordinal);
+        if (top === null || captureShadow === null || !(await captureShadow())) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2018, 0);
+          nativeIpiConsume(ordinal);
+          nativeIpiLost(ordinal);
+          return false;
+        }
+        const pending = pendingTraps[ordinal]!;
+        pending.gpr = state.reg.slice();
+        pending.cause = ipi.vector;
+        pending.pc = state.rip;
+        pending.sp = state.reg[4] ?? 0n;
+        let packFlags = 0x20n;
+        if (state.cf) packFlags |= 1n;
+        if (state.zf) packFlags |= 2n;
+        if (state.sf) packFlags |= 4n;
+        if (state.of) packFlags |= 8n;
+        if (state.pf) packFlags |= 16n;
+        pending.flags = packFlags;
+        pending.valid = true;
+        const frameBits = top - 2048n;
+        state.reg[0] = 0n;
+        state.reg[7] = frameBits;
+        state.reg[4] = frameBits / 8n;
+        state.rip = pc;
+        timerInTrap[ordinal] = true;
+        nativeIpiConsume(ordinal);
+        nativeIpiDelivered(ordinal);
+        return true;
+      }
+
+      /**
+       * M2a：在指令边界从 ZIRQ1 取一条外部线，读 TVBR 0x20，校验入口/栈后
+       * 构造 256 B 帧并跳到 handler。电平/边沿都由 CpuIrq 记录；电平线不在
+       * top half EOI。
+       */
+      async function maybeExternalIrq(
+        ordinal: number,
+        state: NativeState,
+        captureShadow: (() => Promise<boolean>) | null,
+      ): Promise<boolean> {
+        if (timerInTrap[ordinal]! || pendingTraps[ordinal]!.valid) {
+          return false;
+        }
+        const depth = externalTraps[ordinal]!.length;
+        if (depth >= 8 || captureShadow === null) {
+          return false;
+        }
+        const peek = peekCpuIrq(ordinal);
+        if (peek === null) {
+          return false;
+        }
+        const expected = nativeZirqEntry(ordinal);
+        const tvbr = nativeTvbrBase(ordinal);
+        if (expected === 0n || tvbr === 0n) {
+          return false;
+        }
+        let entry: Uint8Array;
+        try {
+          entry = await nativeReadSpan(ordinal, tvbr + BigInt(peek.vector) * 128n, 16);
+        } catch {
+          return false;
+        }
+        if (entry.length !== 16) {
+          return false;
+        }
+        const view = new DataView(entry.buffer, entry.byteOffset, entry.byteLength);
+        const pc = view.getBigUint64(0, true);
+        const flags = view.getBigUint64(8, true);
+        /* ADR-002 D2：bit0 K-only；bits1-2 栈模式，1 = 每 CPU IRQ 栈；其余保留位必须 0。 */
+        if (pc !== expected
+          || pc === 0n || pc >= (1n << 35n) || pc % 8n !== 0n
+          || (flags & 0x1n) === 0n
+          || ((flags >> 1n) & 3n) !== 1n
+          || (flags & ~0x1fn) !== 0n) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2021, Number(pc & 0xffffffffn));
+          return false;
+        }
+        const top = nativeTvbrStackTop(ordinal);
+        if (top === null || !validTimerStackTop(ordinal, top)) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2021, 1);
+          return false;
+        }
+        /* 每次嵌套向 IRQ 栈低地址走 256 B；第 8 层仍落在 16 KiB IRQ 栈内。 */
+        const frameBits = top - 2048n * BigInt(depth + 1);
+        if (frameBits < top - 2048n * 8n || frameBits % 8n !== 0n) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2021, 3);
+          return false;
+        }
+        if (!(await captureShadow())) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2021, 2);
+          return false;
+        }
+        const delivery = pickCpuIrq(ordinal);
+        if (delivery === null || delivery.vector !== peek.vector) {
+          pendingTraps[ordinal]!.restore = null;
+          return false;
+        }
+        let packFlags = 0x20n;
+        if (state.cf) packFlags |= 1n;
+        if (state.zf) packFlags |= 2n;
+        if (state.sf) packFlags |= 4n;
+        if (state.of) packFlags |= 8n;
+        if (state.pf) packFlags |= 16n;
+        const restore = pendingTraps[ordinal]!.restore;
+        pendingTraps[ordinal]!.restore = null;
+        externalTraps[ordinal]!.push({
+          gpr: state.reg.slice(),
+          pc: state.rip,
+          sp: state.reg[4] ?? 0n,
+          flags: packFlags,
+          line: delivery.line,
+          vector: delivery.vector,
+          restore,
+        });
+        state.reg[0] = 0n;
+        state.reg[6] = BigInt(lineMeta(delivery.line));
+        state.reg[7] = frameBits;
+        state.reg[4] = frameBits / 8n;
+        state.rip = pc;
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, delivery.line);
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, delivery.vector);
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, Number(frameBits & 0xffffffffn));
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, externalTraps[ordinal]!.length);
+        return true;
+      }
+
+      async function trapReturnFromShadow(ordinal: number, state: NativeState): Promise<"cont" | "fault"> {
+        const external = externalTraps[ordinal]!;
+        if (external.length > 0) {
+          const frame = external.pop()!;
+          for (let index = 0; index < 16; index += 1) {
+            if (index === 4) {
+              continue;
+            }
+            state.reg[index] = frame.gpr[index] ?? 0n;
+          }
+          state.reg[4] = frame.sp;
+          state.rip = frame.pc;
+          const flags = frame.flags;
+          if ((flags & 0x20n) === 0n || (flags >> 6n) !== 0n) {
+            return "fault";
+          }
+          state.cf = (flags & 1n) !== 0n;
+          state.zf = (flags & 2n) !== 0n;
+          state.sf = (flags & 4n) !== 0n;
+          state.of = (flags & 8n) !== 0n;
+          state.pf = (flags & 16n) !== 0n;
+          if (frame.restore !== null) {
+            await frame.restore();
+          }
+          const done = completeCpuIrq(ordinal, frame.line);
+          if (done !== null) {
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2022, done.line);
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2022, done.needsEoi ? 1 : 0);
+          }
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2022, external.length);
+          return "cont";
+        }
+
+        const pending = pendingTraps[ordinal]!;
+        if (!timerInTrap[ordinal]! || !pending.valid) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 5);
+          return "fault";
+        }
+        const gpr = pending.gpr;
+        for (let index = 0; index < 16; index += 1) {
+          if (index === 4) {
+            continue;
+          }
+          state.reg[index] = gpr[index] ?? 0n;
+        }
+        state.reg[4] = pending.sp;
+        state.rip = pending.pc;
+        const flags = pending.flags;
+        if ((flags & 0x20n) === 0n || (flags >> 6n) !== 0n) {
+          return "fault";
+        }
+        state.cf = (flags & 1n) !== 0n;
+        state.zf = (flags & 2n) !== 0n;
+        state.sf = (flags & 4n) !== 0n;
+        state.of = (flags & 8n) !== 0n;
+        state.pf = (flags & 16n) !== 0n;
+        const restore = pending.restore;
+        pending.restore = null;
+        if (restore !== null) {
+          await restore();
+        }
+        if (timerDebugCounts[ordinal]! < 3) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1999, timerDebugCounts[ordinal]!);
+          for (let index = 0; index < 16; index += 1) {
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2000 + index, Number((state.reg[index] ?? 0n) & 0xffffffffn));
+          }
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2016, Number(state.rip & 0xffffffffn));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2017, Number((state.reg[4] ?? 0n) & 0xffffffffn));
+        }
+        timerDebugCounts[ordinal]! += 1;
+        pending.valid = false;
+        timerInTrap[ordinal] = false;
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 4);
+        return "cont";
+      }
+
       function readReg(state: NativeState, regs: readonly number[], index: number): bigint | null {
         const slot = regs[index];
         if (slot === undefined) {
@@ -400,6 +883,50 @@ export namespace ZerOS {
           state.rip = escape.next;
           nativeYield(ordinal);
           return "yield";
+        }
+        if (escape.opcode === NativeEscapeSmpLoad) {
+          if (state.compat) return "fault";
+          const dest = regs[0];
+          const offset = readReg(state, regs, 1);
+          const index = offset === null ? null : smpLockIndex(offset);
+          if (dest === undefined || index === null) return "fault";
+          state.reg[dest] = Atomics.load(smpLockView(), index);
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeSmpStore) {
+          if (state.compat) return "fault";
+          const offset = readReg(state, regs, 0);
+          const value = readReg(state, regs, 1);
+          const index = offset === null ? null : smpLockIndex(offset);
+          if (index === null || value === null) return "fault";
+          Atomics.store(smpLockView(), index, value);
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeSmpCas) {
+          if (state.compat) return "fault";
+          const dest = regs[0];
+          const offset = readReg(state, regs, 1);
+          const expected = readReg(state, regs, 2);
+          const desired = readReg(state, regs, 3);
+          const index = offset === null ? null : smpLockIndex(offset);
+          if (dest === undefined || index === null || expected === null || desired === null) return "fault";
+          const old = Atomics.compareExchange(smpLockView(), index, expected, desired);
+          state.reg[dest] = old === expected ? 0n : 1n;
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeSmpAdd) {
+          if (state.compat) return "fault";
+          const dest = regs[0];
+          const offset = readReg(state, regs, 1);
+          const delta = readReg(state, regs, 2);
+          const index = offset === null ? null : smpLockIndex(offset);
+          if (dest === undefined || index === null || delta === null) return "fault";
+          state.reg[dest] = Atomics.add(smpLockView(), index, delta);
+          state.rip = escape.next;
+          return "cont";
         }
         if (escape.opcode === NativeEscapeQuery) {
           const dest = regs[0];
@@ -634,9 +1161,305 @@ export namespace ZerOS {
           if (milliseconds === null) {
             return "fault";
           }
+          /* Bare kernels use dwell 0 as memory::fence: publish the core's
+             pending guest stores before the next wait boundary. */
           await nativeDwell(ordinal, milliseconds);
           state.rip = escape.next;
           return "cont";
+        }
+        if (escape.opcode === NativeEscapeTrapArm) {
+          const dest = regs[0];
+          const top = readReg(state, regs, 1);
+          if (dest === undefined || top === null) {
+            return "fault";
+          }
+          if (timerInTrap[ordinal]! || pendingTraps[ordinal]!.valid || externalTraps[ordinal]!.length > 0) {
+            state.reg[dest] = -16n;
+            state.rip = escape.next;
+            return "cont";
+          }
+          let entryPc = nativeTimerEntry(ordinal);
+          const tvbr = nativeTvbrBase(ordinal);
+          if (tvbr !== 0n) {
+            let entry: Uint8Array;
+            try {
+              entry = await nativeReadSpan(ordinal, tvbr + 0x11n * 128n, 16);
+            } catch {
+              state.reg[dest] = -5n;
+              state.rip = escape.next;
+              return "cont";
+            }
+            if (entry.length !== 16) {
+              state.reg[dest] = -5n;
+              state.rip = escape.next;
+              return "cont";
+            }
+            const view = new DataView(entry.buffer, entry.byteOffset, entry.byteLength);
+            const pc = view.getBigUint64(0, true);
+            const flags = view.getBigUint64(8, true);
+            /* ADR-002 D2：bit0 K-only；bits1-2 栈模式，1 = 每 CPU IRQ 栈；其余保留位必须 0。 */
+            if (pc === 0n || pc >= (1n << 35n) || pc % 8n !== 0n
+              || (flags & 0x1n) === 0n
+              || ((flags >> 1n) & 3n) !== 1n
+              || (flags & ~0x1fn) !== 0n) {
+              state.reg[dest] = -22n;
+              state.rip = escape.next;
+              return "cont";
+            }
+            nativeSetTimerEntry(ordinal, pc);
+            entryPc = pc;
+          }
+          if (entryPc === 0n) {
+            state.reg[dest] = -2n;
+            state.rip = escape.next;
+            return "cont";
+          }
+          if (!validTimerStackTop(ordinal, top)) {
+            state.reg[dest] = -22n;
+            state.rip = escape.next;
+            return "cont";
+          }
+          timerArmed[ordinal] = true;
+          timerStackTopBits[ordinal] = top;
+          timerNextNs[ordinal] = nowNs();
+          timerLastCheckNs[ordinal] = 0n;
+          timerLost[ordinal] = 0;
+          timerLateMaxNs[ordinal] = 0n;
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 1);
+          state.reg[dest] = 0n;
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeTrapDisarm) {
+          timerArmed[ordinal] = false;
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 2);
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeApBoot) {
+          const dest = regs[0];
+          const record = readReg(state, regs, 1);
+          if (dest === undefined || record === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(await nativeApBoot(ordinal, record));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeApBootDirect) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          if (dest === undefined || core === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(await nativeApBootDirect(ordinal, Number(core)));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeApBootCore) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          const record = readReg(state, regs, 2);
+          if (dest === undefined || core === null || record === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(await nativeApBootCore(ordinal, Number(core), record));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeTvbrGet) {
+          const dest = regs[0];
+          if (dest === undefined) {
+            return "fault";
+          }
+          /* U 模式（compat）读写 TVBR 是 #PRIV；这里直接 fault。 */
+          if (state.compat) {
+            return "fault";
+          }
+          state.reg[dest] = nativeTvbrBase(ordinal);
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeTvbrSet) {
+          const dest = regs[0];
+          const base = readReg(state, regs, 1);
+          if (dest === undefined || base === null) {
+            return "fault";
+          }
+          if (state.compat) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(nativeTvbrSet(ordinal, base));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeZapTrapLoad) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          const vector = readReg(state, regs, 2);
+          const address = readReg(state, regs, 3);
+          const length = readReg(state, regs, 4);
+          if (dest === undefined || core === null || vector === null || address === null || length === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(await zapTrapLoad(ordinal, Number(core), Number(vector), address, Number(length)));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeZapTrapArm) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          const interval = readReg(state, regs, 2);
+          if (dest === undefined || core === null || interval === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(await zapTrapArm(ordinal, Number(core), Number(interval)));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeZapTrapDisarm) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          if (dest === undefined || core === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(zapTrapDisarm(ordinal, Number(core)));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeIpiSend) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          const vector = readReg(state, regs, 2);
+          const payload = readReg(state, regs, 3);
+          if (dest === undefined || core === null || vector === null || payload === null) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(await zapIpiSend(ordinal, Number(core), Number(vector), payload));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeOnlineMask) {
+          const dest = regs[0];
+          if (dest === undefined) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(zapOnlineMask(ordinal));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeZapTrapStats) {
+          const dest = regs[0];
+          const core = readReg(state, regs, 1);
+          if (dest === undefined || core === null) {
+            return "fault";
+          }
+          state.reg[dest] = zapTrapStats(ordinal, Number(core));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeIrqMask || escape.opcode === NativeEscapeIrqUnmask
+          || escape.opcode === NativeEscapeIrqEoi) {
+          if (state.compat) {
+            return "fault";
+          }
+          const dest = regs[0];
+          const lineValue = readReg(state, regs, 1);
+          if (dest === undefined || lineValue === null) {
+            return "fault";
+          }
+          const line = Number(lineValue);
+          const result = escape.opcode === NativeEscapeIrqMask
+            ? maskCpuIrq(ordinal, line)
+            : escape.opcode === NativeEscapeIrqUnmask
+              ? unmaskCpuIrq(ordinal, line)
+              : eoiCpuIrq(ordinal, line);
+          state.reg[dest] = result.ok ? 0n : -22n;
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeIrqNesting) {
+          if (state.compat) {
+            return "fault";
+          }
+          const dest = regs[0];
+          if (dest === undefined) {
+            return "fault";
+          }
+          state.reg[dest] = BigInt(cpuIrqNest(ordinal));
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeIrqWaitGeneration || escape.opcode === NativeEscapeIrqWaitActive
+          || escape.opcode === NativeEscapeIrqWaitComplete || escape.opcode === NativeEscapeIrqWaitTake) {
+          if (state.compat) {
+            return "fault";
+          }
+          const dest = regs[0];
+          const cpuValue = readReg(state, regs, 1);
+          const lineValue = readReg(state, regs, 2);
+          if (dest === undefined || cpuValue === null || lineValue === null) {
+            return "fault";
+          }
+          const cpu = Number(cpuValue);
+          const line = Number(lineValue);
+          if (escape.opcode === NativeEscapeIrqWaitComplete) {
+            const completed = irqWaitComplete(cpu, line);
+            const first = completed.woken[0];
+            state.reg[dest] = BigInt(first === undefined ? 0 : first.taskId);
+          } else if (escape.opcode === NativeEscapeIrqWaitTake) {
+            const waiter = irqWaitTake(cpu, line);
+            state.reg[dest] = BigInt(waiter?.taskId ?? 0);
+          } else {
+            state.reg[dest] = BigInt(escape.opcode === NativeEscapeIrqWaitGeneration
+              ? irqWaitGeneration(cpu, line)
+              : irqWaitActive(cpu, line));
+          }
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeIrqWaitArm) {
+          if (state.compat) {
+            return "fault";
+          }
+          const dest = regs[0];
+          const cpuValue = readReg(state, regs, 1);
+          const lineValue = readReg(state, regs, 2);
+          const taskValue = readReg(state, regs, 3);
+          const tokenValue = readReg(state, regs, 4);
+          const generationValue = readReg(state, regs, 5);
+          if (dest === undefined || cpuValue === null || lineValue === null || taskValue === null
+            || tokenValue === null || generationValue === null) {
+            return "fault";
+          }
+          const result = irqWaitArm(Number(cpuValue), Number(lineValue), Number(taskValue), Number(tokenValue), Number(generationValue));
+          const code = result.status === "ARMED" ? 0n
+            : result.status === "ALREADY_COMPLETED" ? 1n
+              : -22n;
+          state.reg[dest] = code;
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeIrqWaitCancel) {
+          if (state.compat) {
+            return "fault";
+          }
+          const dest = regs[0];
+          const waiterValue = readReg(state, regs, 1);
+          if (dest === undefined || waiterValue === null) {
+            return "fault";
+          }
+          state.reg[dest] = irqWaitCancel(Number(waiterValue)) === null ? 0n : 1n;
+          state.rip = escape.next;
+          return "cont";
+        }
+        if (escape.opcode === NativeEscapeTrapReturn) {
+          const frame = readReg(state, regs, 0);
+          if (frame === null) {
+            return "fault";
+          }
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 3);
+          return await trapReturnFromShadow(ordinal, state);
         }
         return "fault";
       }
@@ -677,6 +1500,14 @@ export namespace ZerOS {
           }
           const port: NativeOctetPort = {
             limitBit: baseBit + BigInt(windowOctets) * 8n,
+            loadWide(bit: bigint, count: number) {
+              const access = CpuIrqRoot.Hardware.Cpu.zirq1MmioRead(bit, count * 8, state.compat);
+              return access.hit ? { hit: true, ok: access.ok, value: access.value } : null;
+            },
+            storeWide(bit: bigint, count: number, value: bigint) {
+              const access = CpuIrqRoot.Hardware.Cpu.zirq1MmioWrite(bit, count * 8, value, state.compat);
+              return access.hit ? { hit: true, ok: access.ok } : null;
+            },
             load(bit: bigint): number {
               if (bit < baseBit || !nativeBitAllowed(ordinal, bit, 8)) {
                 return -1;
@@ -704,6 +1535,13 @@ export namespace ZerOS {
           const tracing = traceEnabled();
           while (steps < 64) {
             steps += 1;
+            /*
+             * P2b-1：runPrepared 的 port 只覆盖当前栈附近的 528 字节窗口，
+             * 够不到 timerTrapEntry 所在代码页，也没有 CompilerSp/CompilerFrame
+             * 的同步 shadow。timer 注入只发生在 runNativeImage；这里的到期
+             * timer 由下一次 runNativeImage 检查点接手（见 maybeTimer 的
+             * captureShadow === null 分支），不会丢失，也不会破坏编译器帧。
+             */
             if (tracing) {
               noteNativeInsn(ordinal, state, Number(baseBit), 1);
             }
@@ -794,6 +1632,7 @@ export namespace ZerOS {
           throw new Error("native image cannot start");
         }
         enterNativeImage(ordinal);
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2018, 100);
         const state = program.state;
         const code = program.code;
         const base = program.base;
@@ -803,7 +1642,11 @@ export namespace ZerOS {
             const frameBytes = await nativeReadSpan(ordinal, BigInt(MapEndBits), 152);
             if (!applyCompatFrame(state, frameBytes)) {
               leaveNativeImage(ordinal);
-              throw new Error("native syscall cannot resume");
+              /* 帧读回时要能看见是哪一个字不合法：rip 低于用户页或越出尾区都走这一支。 */
+              const view = new DataView(frameBytes.buffer, frameBytes.byteOffset, frameBytes.byteLength);
+              const badRip = frameBytes.length >= 136 ? view.getBigUint64(16 * 8, true) : 0n;
+              const badRax = frameBytes.length >= 8 ? view.getBigUint64(0, true) : 0n;
+              throw new Error(`native syscall cannot resume (rip=0x${badRip.toString(16)} rax=0x${badRax.toString(16)} octets=${String(frameBytes.length)})`);
             }
           } else {
             const slot = state.reg[reply.reg];
@@ -896,6 +1739,9 @@ export namespace ZerOS {
         const recall = (octet: bigint): number | undefined => {
           return recallNum(Number(octet));
         };
+        nativeForgetHooks.set(ordinal, (address: bigint, bytes: bigint): void => {
+          forgetRange(address, bytes);
+        });
         /* 自己的窗口不进脏表。每次 store 都算一遍大整数会把写出拖慢，这里只算一次。 */
         const ownKeepStart = Number((BigInt(RelocateDataFloor) + BigInt(ordinal) * BigInt(RelocateSlotBits)) / 8n);
         const ownKeepStop = ownKeepStart + Number(BigInt(RelocateSlotBits) / 8n);
@@ -1190,6 +2036,21 @@ export namespace ZerOS {
               pages.delete(key);
             }
           }
+          /* 全局池任务的窗口不在它自己那颗核心的老槽位上。监督核上一步可能
+             刚把 0 写进新窗口，读缓存里留着这份 0；子任务已经写了新的值，
+             不按真实 bound 丢掉这一段就会一直读到 0。 */
+          const legacyOrigin = BigInt(RelocateDataFloor) + BigInt(caller) * BigInt(RelocateSlotBits);
+          const boundOrigin = readBoundOrigin(caller);
+          const boundBits = readBoundLength(caller);
+          if (boundOrigin !== legacyOrigin && boundOrigin > 0n && boundBits > 0n) {
+            const bytes = boundBits / 8n;
+            if (bytes > 0n) {
+              const first = Number(boundOrigin / 8n);
+              if (Number.isSafeInteger(first)) {
+                forgetRange(boundOrigin, bytes);
+              }
+            }
+          }
         };
         /*
          * 同步切片大约 1 毫秒，然后用消息通道让出。
@@ -1360,29 +2221,61 @@ export namespace ZerOS {
         };
         const baseNum = Number(base);
         const boundFree = nativeBoundFree(ordinal);
+        const bytesAt = (rip: bigint): string => {
+          const offset = Math.floor((Number(rip) - baseNum) / 8);
+          if (!Number.isInteger(offset) || offset < 0 || offset >= code.length) {
+            return "outside";
+          }
+          return Array.from(code.slice(offset, Math.min(code.length, offset + 16)))
+            .map((value) => value.toString(16).padStart(2, "0"))
+            .join(" ");
+        };
+        let lastAccess = "none";
         const loadNumber = (bit: number): number => {
+          lastAccess = "load " + String(bit);
           if (bit < 0 || (bit & 7) !== 0) {
+            lastAccess += " reject-align";
             return -1;
+          }
+          if (!state.compat && bit >= smpLockBaseBit && bit < smpLockLimitBit) {
+            const lockByte = smpLockReadByte(BigInt(bit));
+            if (lockByte !== null) {
+              lastAccess += " lock";
+              return lockByte;
+            }
           }
           /* 位址会超过 2^31。不能用 >>，那是 32 位有符号移位，核心 1 往后的窗口会落成负数，同一页永远命不中。 */
           const index = (bit - baseNum) / 8;
           if (index >= 0 && index < code.length && Number.isInteger(index)) {
+            lastAccess += " code";
             return code[index] ?? 0;
           }
           if (!boundFree && !nativeBitAllowed(ordinal, BigInt(bit), 8)) {
+            lastAccess += " data reject-bound";
             return -1;
           }
           const found = recallNum(bit / 8);
           if (found !== undefined) {
+            lastAccess += " data";
             return found;
           }
+          lastAccess += " data miss";
           throw nativeMiss(BigInt(bit));
         };
         const storeNumber = (bit: number, value: number): void => {
+          lastAccess = "store " + String(bit) + "=" + String(value);
           if (bit < 0 || (bit & 7) !== 0) {
+            lastAccess += " reject-align";
             return;
           }
+          if (!state.compat && bit >= smpLockBaseBit && bit < smpLockLimitBit) {
+            if (smpLockWriteByte(BigInt(bit), value)) {
+              lastAccess += " lock";
+              return;
+            }
+          }
           if (!boundFree && !nativeBitAllowed(ordinal, BigInt(bit), 8)) {
+            lastAccess += " reject-bound";
             return;
           }
           const index = (bit - baseNum) / 8;
@@ -1393,6 +2286,14 @@ export namespace ZerOS {
         };
         const port: NativeOctetPort = {
           limitBit: 1n << 48n,
+          loadWide(bit: bigint, count: number) {
+            const access = CpuIrqRoot.Hardware.Cpu.zirq1MmioRead(bit, count * 8, state.compat);
+            return access.hit ? { hit: true, ok: access.ok, value: access.value } : null;
+          },
+          storeWide(bit: bigint, count: number, value: bigint) {
+            const access = CpuIrqRoot.Hardware.Cpu.zirq1MmioWrite(bit, count * 8, value, state.compat);
+            return access.hit ? { hit: true, ok: access.ok } : null;
+          },
           loadNumber,
           storeNumber,
           load(bit: bigint): number {
@@ -1401,6 +2302,78 @@ export namespace ZerOS {
           store(bit: bigint, value: number): void {
             storeNumber(Number(bit), value);
           },
+        };
+        /*
+         * P2b-1：trap 处理函数用普通编译器调用约定，会改写编译器 ABI 的两格
+         * （栈指针字、当前帧字）。trapReturn 跳回被打断的指令，处理函数的
+         * epilogue 不会运行，所以这两格要随 shadow 一起保存和还原。
+         */
+        const trapCellBits: readonly bigint[] = [
+          BigInt(Machine.CompilerSpAtBits) + BigInt(ordinal) * BigInt(RelocateSlotBits),
+          BigInt(Machine.CompilerFrameAtBits) + BigInt(ordinal) * BigInt(RelocateSlotBits),
+        ];
+        const cellWord = (bytes: Uint8Array): number => {
+          let value = 0;
+          for (let step = 0; step < 4; step += 1) {
+            value += (bytes[step] ?? 0) * (2 ** (step * 8));
+          }
+          return value >>> 0;
+        };
+        const readTrapCell = async (bit: bigint): Promise<Uint8Array | null> => {
+          const base = Number(bit / 8n);
+          let missing = false;
+          for (let step = 0; step < 8; step += 1) {
+            if (recallNum(base + step) === undefined) {
+              missing = true;
+              break;
+            }
+          }
+          if (missing) {
+            try {
+              await fill(bit);
+            } catch {
+              return null;
+            }
+          }
+          const bytes = new Uint8Array(8);
+          for (let step = 0; step < 8; step += 1) {
+            const value = recallNum(base + step);
+            if (value === undefined) {
+              return null;
+            }
+            bytes[step] = value;
+          }
+          return bytes;
+        };
+        let trapShadowLogged = 0;
+        const captureTrapShadow = async (): Promise<boolean> => {
+          const spCell = await readTrapCell(trapCellBits[0] ?? 0n);
+          const frameCell = await readTrapCell(trapCellBits[1] ?? 0n);
+          if (spCell === null || frameCell === null) {
+            pendingTraps[ordinal]!.restore = null;
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, 2);
+            return false;
+          }
+          pendingTraps[ordinal]!.restore = (): void => {
+            for (let step = 0; step < 8; step += 1) {
+              storeNumber(Number(trapCellBits[0] ?? 0n) + step * 8, spCell[step] ?? 0);
+            }
+            for (let step = 0; step < 8; step += 1) {
+              storeNumber(Number(trapCellBits[1] ?? 0n) + step * 8, frameCell[step] ?? 0);
+            }
+            if (trapShadowLogged < 3) {
+              traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, 100 + trapShadowLogged);
+              traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, cellWord(spCell));
+              traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, cellWord(frameCell));
+            }
+          };
+          if (trapShadowLogged < 3) {
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, 10 + trapShadowLogged);
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, cellWord(spCell));
+            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, cellWord(frameCell));
+          }
+          trapShadowLogged += 1;
+          return true;
         };
         try {
           /* 数据窗里已经改过、还没送出的字节。邮箱和监督核自己的窗口不算。
@@ -1429,7 +2402,10 @@ export namespace ZerOS {
           /* 这些出口会让别的核心或设备读刚才写下的字节，必须先整段送出。
              pass 只改本核心的保持位，紧接着的调度仍会送出。降频、空转和查询只碰邮箱。 */
           const mustExpose = (opcode: number): boolean => {
-            return opcode === NativeEscapeSchedule
+            /* yield 把核心交回宿主后私有缓存就丢了；本核窗口里的写必须先落到共享内存，
+               否则 AP 的 KCPU ack 这类写会随缓存一起消失。 */
+            return opcode === NativeEscapeYield
+              || opcode === NativeEscapeSchedule
               || opcode === NativeEscapePresent
               || opcode === NativeEscapeCharacter
               || opcode === NativeEscapeExchange
@@ -1463,6 +2439,7 @@ export namespace ZerOS {
             /* 回来先走一圈。拍号可能已经变了，再睡会把显示程序留到下一次系统调用。 */
             return false;
           };
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2018, 101);
           for (;;) {
             /* 30 Hz 的 core() 空转。有真实指令或未取走的调用时不进入下面的取指。 */
             if (await pauseIdleSpin(ordinal)) {
@@ -1527,6 +2504,18 @@ export namespace ZerOS {
             }
             const tracing = traceEnabled();
             while (ran < budget) {
+              if (ran % 64 === 0 && nativePreemptRequested(ordinal)) {
+                nativeAcknowledgePreempt(ordinal);
+                finishNativeYield(ordinal);
+                return;
+              }
+              if (ran % 64 === 0
+                && ((await maybeExternalIrq(ordinal, state, captureTrapShadow))
+                  || (await maybeIpi(ordinal, state, captureTrapShadow))
+                  || (await maybeTimer(ordinal, state, captureTrapShadow)))) {
+                ran += 1;
+                continue;
+              }
               if (tracing) {
                 noteNativeInsn(ordinal, state, baseNum, 1);
               }
@@ -1541,7 +2530,7 @@ export namespace ZerOS {
                   ringAdvanced = true;
                 }
                 if (recall(error.bit / 8n) === undefined) {
-                  throw new Error("native instruction failed");
+                  throw new Error("native fetch failed bit=" + String(error.bit) + " rip=" + String(state.rip) + " bytes=" + bytesAt(state.rip) + " last=" + lastAccess);
                 }
                 /* 键盘环刚读回来。下一拍开头会丢掉这份副本。
                    这一条 load 还没把次数写进寄存器就停的话，conPump 看不见已经进环的键，
@@ -1633,6 +2622,14 @@ export namespace ZerOS {
                   || opcode === NativeEscapePortChar
                   || opcode === NativeEscapePortByte;
                 mailboxOnly = dataOctets() < 65536 && (quiet || !expose);
+                if (opcode === NativeEscapeDwell) {
+                  const dwellMs = readReg(state, outcome.regs, 0);
+                  if (dwellMs === 0n) {
+                    /* memory::fence in a bare kernel: publish all pending
+                       octets, including the supervisor's low test words. */
+                    mailboxOnly = false;
+                  }
+                }
               }
               /* 调度、矩形和呈现读不到监督核窗口里的格子。那些字留到这一拍结束再送。
                  客程序窗口里的返回值仍在这一次送出。 */
@@ -1642,6 +2639,13 @@ export namespace ZerOS {
                   || outcome.opcode === NativeEscapeCharacter)
                 && dataOctets() < 65536;
               await flush(mailboxOnly, null, skipOwn);
+              if (typeof outcome === "object" && outcome.opcode === NativeEscapeDwell) {
+                const fenceMs = readReg(state, outcome.regs, 0);
+                if (fenceMs === 0n) {
+                  dropShared();
+                  forgetRange(1114112n, 4096n);
+                }
+              }
               /* 缓冲里缺的那一行已经写回主板。读回来留在本核心，绘制队列直接带上这些字节。 */
               if (fillFont !== null) {
                 const filled = await nativeReadSpan(ordinal, BigInt(fillFont.start), fillFont.glyphs * 4);
@@ -1655,7 +2659,8 @@ export namespace ZerOS {
                 return;
               }
               if (outcome === "fault") {
-                throw new Error("native instruction failed");
+                const detail = nativeFaultDetail();
+                throw new Error("native fault rip=" + String(state.rip) + " bytes=" + bytesAt(state.rip) + " last=" + lastAccess + " regs=" + state.reg.map((value) => value.toString(16)).join(",") + (detail.length > 0 ? " detail=" + detail : ""));
               }
               if (outcome === "syscall") {
                 await flush();
@@ -1711,7 +2716,7 @@ export namespace ZerOS {
                 serving = false;
               }
               if (applied === "fault") {
-                throw new Error("native instruction failed");
+                throw new Error("native escape fault rip=" + String(state.rip) + " bytes=" + bytesAt(state.rip) + " last=" + lastAccess + " regs=" + state.reg.map((value) => value.toString(16)).join(","));
               }
               if (applied === "wait") {
                 waiting = true;
@@ -1810,6 +2815,7 @@ export namespace ZerOS {
           }
           throw error;
         } finally {
+          nativeForgetHooks.delete(ordinal);
           leaveNativeImage(ordinal);
         }
       }
@@ -1841,8 +2847,15 @@ export namespace ZerOS {
         }
       }
 
+      const bindNativeForget = RuntimeRoot.Hardware.Cpu.bindNativeForget;
       bindNativeResume((ordinal: number): Promise<void> => resumeNative(ordinal));
       bindNativeImage((ordinal: number): Promise<void> => runNativeImage(ordinal));
+      bindNativeForget((ordinal: number, address: bigint, bytes: number): void => {
+        const hook = nativeForgetHooks.get(ordinal);
+        if (hook !== undefined) {
+          hook(address, BigInt(bytes));
+        }
+      });
     }
   }
 }

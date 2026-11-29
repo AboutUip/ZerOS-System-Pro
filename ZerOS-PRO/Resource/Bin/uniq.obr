@@ -53,14 +53,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 诊断写描述符 2。控制台不看偏移，这一路每次从 0 写。 */
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
@@ -102,7 +94,7 @@ deRfun miss(long home, long addr, long count): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 单独一个减号（字节 45）才是标准输入或标准输出。更长的名字只是路径。 */
@@ -176,7 +168,7 @@ deRfun writeReady(long home, long fd, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -217,7 +209,7 @@ deRfun emitSpan(long home, long fd, long* place, long addr, long count): long {
     if (chunk > chunkMax()) {
       chunk = chunkMax();
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, fd, place, chunk) != 0L) {
       return 1L;
     }
@@ -334,7 +326,7 @@ deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): long
   if (n > chunkMax()) {
     n = chunkMax();
   }
-  copySpan(obr::proc::bytes(home), stage, n);
+  obr::oct::copy(obr::proc::bytes(home), stage, n);
   *fileOff = *fileOff + n;
   *got = n;
   return 0L;

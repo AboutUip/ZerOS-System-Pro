@@ -1,7 +1,7 @@
 # ZMP1 初始化前测试用例登记表（Test Case Registry）
 
 > 路径：`Documents/Protocol/PhysicalHardware/Memory/TestCaseRegistry.md`  
-> 所属协议：`ZMP1`（见 [ZMP1.md](./ZMP1.md) §4.22）  
+> 所属协议：ZerOS Memory Protocol（ZMP1）；见 [ZMP1.md](./ZMP1.md) §4.22  
 > 规范状态：**规范性（已登记用例）**  
 > 配套索引：[TestCaseIndex.md](./TestCaseIndex.md)
 

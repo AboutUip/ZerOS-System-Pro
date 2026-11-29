@@ -12,6 +12,7 @@
    诊断英文 ASCII，描述符 2，前缀 localedef:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -103,7 +104,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         setNameLen = argLen(home, index);
-        copySpan(argPtr(home, index), setName, setNameLen);
+        obr::oct::copy(argPtr(home, index), setName, setNameLen);
       } else {
         writeErr(home, "localedef: invalid option\n");
         return finish(home, 1L);
@@ -145,7 +146,7 @@ deRfun main(): int {
   obr::proc::mkdir(home);
   long path = obr::proc::alloc(home, 8192L * 8L);
   putText(path, 0L, "/usr/lib/locale/");
-  copySpan(locAt, path + 16L * 8L, locLen);
+  obr::oct::copy(locAt, path + 16L * 8L, locLen);
   plant(home, path, 16L + locLen);
   if (obr::proc::open(home, 1L) != 0L) {
     writeErr(home, "localedef: cannot write locale\n");
@@ -154,7 +155,7 @@ deRfun main(): int {
   long fd = obr::proc::slot(home, 192L);
   long at = putText(obr::proc::bytes(home), 0L, "codeset: ");
   if (setNameLen > 0L) {
-    copySpan(setName, obr::proc::bytes(home) + at * 8L, setNameLen);
+    obr::oct::copy(setName, obr::proc::bytes(home) + at * 8L, setNameLen);
     at = at + setNameLen;
   }
   memory::storeOctet(10L, obr::proc::bytes(home) + at * 8L);

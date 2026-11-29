@@ -1,0 +1,10 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZRNG1",
+  "version": 1,
+  "fullName": "ZerOS Random Protocol",
+  "document": "PhysicalHardware/Entropy/ZRNG1.md",
+  "documentSha256": "77af799ff76cc880bfd309804a1bdd6a00ae644e8ad9b46f5d6fe647204b3296",
+  "fieldTableSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "tables": []
+}

@@ -35,14 +35,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -75,7 +67,7 @@ deRfun writeSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -136,11 +128,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (nameLen < 1L || total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -235,7 +227,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
           memory::storeOctet(47L, dest + out * 8L);
           out = out + 1L;
         }
-        copySpan(src + start * 8L, dest + out * 8L, n);
+        obr::oct::copy(src + start * 8L, dest + out * 8L, n);
         out = out + n;
       }
     }
@@ -253,7 +245,7 @@ deRfun resolve(long cwd, long cwdLen, long path, long pathLen, long scratch, lon
   }
   long absLen = 0L;
   if (cwdLen < 1L || u8(path) == 47L) {
-    copySpan(path, scratch, pathLen);
+    obr::oct::copy(path, scratch, pathLen);
     absLen = pathLen;
   } else {
     absLen = joinPath(cwd, cwdLen, path, pathLen, scratch);
@@ -325,7 +317,7 @@ deRfun readCwd(long home, long dest): long {
   if (n < 1L || n > 8192L) {
     return 0L;
   }
-  copySpan(obr::proc::bytes(home), dest, n);
+  obr::oct::copy(obr::proc::bytes(home), dest, n);
   return n;
 }
 
@@ -369,7 +361,7 @@ deRfun take(long home, long fd, long* off, long want, long hold, long* got): lon
     n = ask;
   }
   if (n > 0L) {
-    copySpan(obr::proc::bytes(home), hold, n);
+    obr::oct::copy(obr::proc::bytes(home), hold, n);
   }
   *off = *off + n;
   *got = n;
@@ -392,7 +384,7 @@ deRfun emit(long home, long fd, long* outOff, long* outFill, long obs, long* out
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(hold + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(hold + done * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, *outOff, chunk) != 0L) {
       return 1L;
     }
@@ -682,7 +674,7 @@ deRfun main(): int {
       if (chunk > 4096L) {
         chunk = 4096L;
       }
-      copySpan(hold + done * 8L, obr::proc::bytes(home), chunk);
+      obr::oct::copy(hold + done * 8L, obr::proc::bytes(home), chunk);
       if (obr::proc::write(home, 2L, fileAt, chunk) != 0L) {
         return die(home, "dd: write error\n");
       }

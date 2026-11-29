@@ -1,0 +1,29 @@
+/* P3 Unix98 pty：/dev/ptmx 分配一对 master/slave，slave 走 line discipline。
+   队列按字节保存；容量 64 对，每对输入 8 KiB、输出 16 KiB。 */
+deRfun pttyInit(): long;
+deRfun pttyCapacity(): long;
+deRfun pttyMasterCount(): long;
+deRfun pttySlaveCount(): long;
+deRfun pttyBytesIn(): long;
+deRfun pttyBytesOut(): long;
+deRfun pttyOpenMaster(long uid, long pid): long;
+deRfun pttyOpenSlave(long id, long uid): long;
+deRfun pttyRelease(long id, long role): long;
+deRfun pttyLocked(long id): long;
+deRfun pttyUnlock(long id): long;
+deRfun pttyLock(long id): long;
+deRfun pttyNumber(long id): long;
+deRfun pttyOwner(long id): long;
+deRfun pttyHangup(long id): long;
+deRfun pttyMasterRead(long id, long address, long count): long;
+deRfun pttyMasterWrite(long id, long address, long count): long;
+deRfun pttySlaveRead(long id, long address, long count): long;
+deRfun pttySlaveWrite(long id, long address, long count): long;
+deRfun pttyTermios(long id, long mode, long value): long;
+deRfun pttyFlush(long id, long mode): long;
+deRfun pttyRows(long id): long;
+deRfun pttyCols(long id): long;
+deRfun pttySetWinsize(long id, long rows, long cols): long;
+deRfun pttySetFg(long id, long pgid): long;
+deRfun pttyGetFg(long id): long;
+deRfun pttyTakeSignal(long id): long;

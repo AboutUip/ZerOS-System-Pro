@@ -181,7 +181,7 @@ void Generator::emitDispatch(const Expr& expr) {
         argHeld += 1;
         continue;
       }
-      if (argument.type == TypeKind::Struct || argument.type == TypeKind::Span) {
+      if (argument.type == TypeKind::Struct || argument.type == TypeKind::Union || argument.type == TypeKind::Span) {
         const std::size_t before = args.size();
         pushStructArgWords(argument, args, argKinds);
         argHeld += static_cast<int>(args.size() - before);
@@ -293,7 +293,7 @@ void Generator::emitVirtualCallTarget(int functionIndex, const std::string& rece
     frameHeld_ = false;
   }
 
-void Generator::emitIntegerCall(const std::string& label, const std::vector<int>& slots, const std::vector<TypeKind>& kinds) {
+int Generator::emitIntegerArgs(const std::vector<int>& slots, const std::vector<TypeKind>& kinds) {
   if (slots.size() != kinds.size()) fail("调用参数和类型对不上");
   const int count = static_cast<int>(slots.size());
   auto into = [&](int index, int dest) {
@@ -336,7 +336,10 @@ void Generator::emitIntegerCall(const std::string& label, const std::vector<int>
     emit("ldi.64 r0, r4");
     copy(4, 0);
   }
-  emit("call " + label);
+  return extra;
+}
+
+void Generator::emitIntegerArgsDone(int extra) {
   if (extra > 0) {
     emit("load.64 r4, " + std::to_string(kSp));
     emit("place r5, " + std::to_string(extra * 64));
@@ -348,6 +351,12 @@ void Generator::emitIntegerCall(const std::string& label, const std::vector<int>
   emit("sub r4, r4, r5");
   emit("store.64 r4, " + std::to_string(kFrame));
   frameHeld_ = true;
+}
+
+void Generator::emitIntegerCall(const std::string& label, const std::vector<int>& slots, const std::vector<TypeKind>& kinds) {
+  const int extra = emitIntegerArgs(slots, kinds);
+  emit("call " + label);
+  emitIntegerArgsDone(extra);
 }
 
 }  // namespace obr

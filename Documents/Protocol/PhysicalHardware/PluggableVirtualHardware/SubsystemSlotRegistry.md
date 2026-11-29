@@ -1,7 +1,7 @@
 # ZVHP1 子系统 Slot 短名登记表（Subsystem Slot Registry）
 
 > 路径：`Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/SubsystemSlotRegistry.md`  
-> 所属协议：`ZVHP1`（见 [ZVHP1.md](./ZVHP1.md)）  
+> 所属协议：ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）；见 [ZVHP1.md](./ZVHP1.md)  
 > 规范状态：**规范性（已登记 Slot 短名）**  
 > 配套索引：[SubsystemSlotIndex.md](./SubsystemSlotIndex.md)
 

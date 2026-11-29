@@ -2,12 +2,15 @@
  * 五件套一键门禁（Toolchain/gate.mjs，Toolchain 下 npm run gate）。
  *
  * 五件套是什么（顺序即执行顺序，任一失败立即以非 0 退出并标注是哪一件）：
- *   ① 编译器回归：dev/Debug/plan2/regress.mjs——本地 dev 探针；克隆仓库没有 dev/ 时跳过；
+ *   ① 编译器回归：$ZEROS_DEV_ROOT/Debug/plan2/regress.mjs——本地探针；缺失时跳过；
  *   ② Toolchain npm test：check-consistency + ztrace-corpus 语料表 + repo-checks
- *      + lint-SKILL 单源一致性；
+ *      + protocol-check + lint-SKILL 单源一致性；
  *   ③ 客根映像：node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs；
- *   ④ m2d 探针 9 例：dev/Debug/plan2/m2d-record-probe.mjs——本地 dev 探针，缺失时跳过；
- *   ⑤ 扩展 lint 探针：dev/Debug/plan2/extension-lint-probe.mjs——本地 dev 探针，缺失时跳过。
+ *   ④ m2d 探针 9 例：$ZEROS_DEV_ROOT/Debug/plan2/m2d-record-probe.mjs——本地探针，缺失时跳过；
+ *   ⑤ 扩展 lint 探针：$ZEROS_DEV_ROOT/Debug/plan2/extension-lint-probe.mjs——本地探针，缺失时跳过。
+ *
+ * 本地探针根目录：环境变量 ZEROS_DEV_ROOT；未设置时沿用仓库根已忽略的默认本地目录。
+ * 探针目录属于本地工作区，不随仓库交付，干净克隆会自动跳过 ①④⑤。
  *
  * 何时必须跑：任何编译器（Compiler/ObrCompiler）、内核（ZerOS-PRO/Kernel 等）、宿主
  * （ZerOS-PRO/Hardware/Nas/Server 等）改动后，合入前必须五件套全绿。语言表面变更还要
@@ -27,18 +30,21 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "..");
+const devRoot = process.env.ZEROS_DEV_ROOT
+  ? path.resolve(process.env.ZEROS_DEV_ROOT)
+  : path.join(repoRoot, "dev");
 
-/** 五件套的命令清单。cwd 除②在 Toolchain 外都是仓库根。 */
+/** 五件套的命令清单。cwd 除②在 Toolchain 外都是仓库根。probe 相对 devRoot。 */
 const STEPS = [
   {
     id: 1,
-    name: "编译器回归（本地 dev 探针，缺失时跳过）",
-    probe: "dev/Debug/plan2/regress.mjs",
-    run: () => ({ file: process.execPath, args: ["dev/Debug/plan2/regress.mjs"], cwd: repoRoot })
+    name: "编译器回归（本地探针，缺失时跳过）",
+    probe: "Debug/plan2/regress.mjs",
+    run: (probe) => ({ file: process.execPath, args: [probe], cwd: repoRoot })
   },
   {
     id: 2,
-    name: "Toolchain npm test（consistency + 语料表 + repo-checks + lint-SKILL 一致性）",
+    name: "Toolchain npm test（consistency + 语料表 + repo-checks + protocol-check + lint-SKILL 一致性）",
     run: () => npmTest()
   },
   {
@@ -48,15 +54,15 @@ const STEPS = [
   },
   {
     id: 4,
-    name: "m2d 探针（本地 dev 探针，缺失时跳过）",
-    probe: "dev/Debug/plan2/m2d-record-probe.mjs",
-    run: () => ({ file: process.execPath, args: ["dev/Debug/plan2/m2d-record-probe.mjs"], cwd: repoRoot })
+    name: "m2d 探针（本地探针，缺失时跳过）",
+    probe: "Debug/plan2/m2d-record-probe.mjs",
+    run: (probe) => ({ file: process.execPath, args: [probe], cwd: repoRoot })
   },
   {
     id: 5,
-    name: "extension-lint-probe（本地 dev 探针，缺失时跳过）",
-    probe: "dev/Debug/plan2/extension-lint-probe.mjs",
-    run: () => ({ file: process.execPath, args: ["dev/Debug/plan2/extension-lint-probe.mjs"], cwd: repoRoot })
+    name: "extension-lint-probe（本地探针，缺失时跳过）",
+    probe: "Debug/plan2/extension-lint-probe.mjs",
+    run: (probe) => ({ file: process.execPath, args: [probe], cwd: repoRoot })
   }
 ];
 
@@ -105,15 +111,18 @@ function seconds(ms) {
 
 const results = [];
 for (const step of chosen) {
-  const probe = step.probe ? path.join(repoRoot, step.probe) : null;
+  const probe = step.probe ? path.join(devRoot, step.probe) : null;
   if (probe !== null && !fs.existsSync(probe)) {
-    process.stdout.write(`\n↷ [${step.id}/${STEPS.length}] 跳过：${step.probe} 不存在（dev 探针只在本机）\n`);
+    process.stdout.write(
+      `\n↷ [${step.id}/${STEPS.length}] 跳过：${probe} 不存在（本地探针不随仓库交付；` +
+      "可设置 ZEROS_DEV_ROOT 指向本地工作区）\n"
+    );
     results.push({ step, ms: 0, ok: true, skipped: true });
     continue;
   }
   process.stdout.write(`\n▶ [${step.id}/${STEPS.length}] ${step.name}\n`);
   const started = Date.now();
-  const cmd = step.run();
+  const cmd = step.run(probe);
   const proc = spawnSync(cmd.file, cmd.args, {
     cwd: cmd.cwd || repoRoot,
     stdio: "inherit",

@@ -1,0 +1,17 @@
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long at = home + 131072L;
+  if (obr::sys::clockGettime(at) != 0L) {
+    obr::sys::puts(2L, home, "uptime: clock failed\n");
+    obr::sys::exit(1L);
+  }
+  long seconds = memory::load64(at);
+  obr::sys::puts(1L, home, "uptime ");
+  obr::sys::putnum(1L, home, seconds);
+  obr::sys::puts(1L, home, "s\n");
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -25,13 +25,16 @@ namespace sema {
     functionTemplates_ = &unit.functionTemplates;
     interfaceTemplates_ = &unit.interfaceTemplates;
     structs_ = &unit.structs;
+    unions_ = &unit.unions;
     enums_ = &unit.enums;
     interfaces_ = &unit.interfaces;
     unitStrings_ = &unit.strings;
     unitStructs_ = &unit.structConstants;
     unitClasses_ = &unit.classConstants;
     shared_ = unit.shared;
+    pie_ = unit.pie;
     version_ = unit.version;
+    currentModule_.clear();
     if (!unit.interfaces.empty() && version_ < 2) fail("interface 需要 #VERSION 2");
     /* M3 失败值：内置 fail 类（code/cause/note），追加在类表末尾（已有 class ID 不动）。
        名字保留给内置类型；客程序可以写同形类，但不能叫 fail。 */
@@ -68,6 +71,7 @@ namespace sema {
        用布局结果；布局本身只依赖类型名（字段类型解析），不读常量，无循环依赖。
        常量引用常量仍按 loadConstants 的声明序前后可见（头文件常量先于源文件常量）。 */
     layoutStructs(unit.structs);
+    layoutUnions(unit.unions);
     layoutInterfaces(unit.interfaces);
     resolveClassFields(unit.classes);
     layoutClasses(unit.classes);
@@ -78,20 +82,26 @@ namespace sema {
       unit.classes[index].id = unit.classes[index].headerWords > 0 ? static_cast<int>(index) + 1 : 0;
     }
     resolveSignatures();
+    validateFnTypes();
     validateOverrides();
     validateDestructors();
     validateFailure();
     validateFriends();
     for (const Function& fn : *functions_) {
       if (fn.exported && fn.name.rfind("__dtor_", 0) == 0) fail("__dtor_ 前缀保留给运行时 " + fn.name);
+      /* M-H：__panic 是 panic/assert 的运行时收尾例程的标签。 */
+      if (fn.exported && fn.name.rfind("__panic", 0) == 0) fail("__panic 前缀保留给运行时 " + fn.name);
       /* M-A：sizeof/offsetof/alignof 保留给编译期内建（同 __dtor_ 先例）。 */
       rejectReservedName(shortFunctionName(fn.name));
+      /* M-J：private 是模块内符号，不导出（.zdll 导出表只放 public）。 */
+      if (fn.exported && fn.isPrivate) fail("private 函数不能 export " + fn.name);
     }
     for (std::size_t index = 0; index < unit.functions.size(); index += 1) {
       if (!unit.functions[index].opcode.empty()) continue;
       self_ = static_cast<int>(index);
       checkFunction(unit.functions[index]);
     }
+    unit.staticCount = staticNext_;
   }
 
   Slot* Checker::find(const std::string& name) {
@@ -156,6 +166,7 @@ namespace sema {
     for (const ConstDecl& original : decls) {
       ConstDecl decl = original;
       rejectReservedName(decl.name);
+      currentModule_ = decl.module;
       resolveType(decl.type, decl.pointee, decl.typeName);
       repair(decl.type, decl.pointee, decl.alt, decl.typeName, decl.altName);
       if (!constScalar(decl.type)) fail("const 只支持标量或 string " + decl.name);
@@ -166,11 +177,15 @@ namespace sema {
       rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
       value = adaptConstant(std::move(value), decl.type, decl.typeName);
       moduleConsts_[decl.name] = std::move(value);
+      constModules_[decl.name] = decl.module;
+      if (decl.isPrivate) privateConsts_.insert(decl.name);
     }
+    currentModule_.clear();
   }
 
   void Checker::resolveSignatures() {
     for (Function& function : *functions_) {
+      currentModule_ = function.module;
       resolveType(function.ret, function.retPointee, function.retName);
       if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
       for (Param& param : function.params) {
@@ -184,6 +199,7 @@ namespace sema {
         }
       }
     }
+    currentModule_.clear();
   }
 
   void Checker::checkFunction(Function& function) {
@@ -193,6 +209,7 @@ namespace sema {
     loops_ = 0;
     sawGoto_ = false;
     tryDepth_ = 0;
+    currentModule_ = function.module;
     resolveType(function.ret, function.retPointee, function.retName);
     if (function.ret == TypeKind::None) fail("没有类型 " + function.retName);
     repair(function.ret, function.retPointee, function.retAlt, function.retName, function.retAltName);
@@ -206,7 +223,7 @@ namespace sema {
     collectLabels(function.body);
     /* 结构体返回值：隐藏目的槽（调用方把目的地址作为第一字参数传进来）。
        M-B：span 是两字值类型，按同一结构体返回通道（retSlot 隐藏目的槽）。 */
-    if (function.ret == TypeKind::Struct || function.ret == TypeKind::Span) {
+    if (function.ret == TypeKind::Struct || function.ret == TypeKind::Union || function.ret == TypeKind::Span) {
       function.retSlot = words_;
       words_ += 1;
     }
@@ -295,6 +312,8 @@ namespace sema {
       if (baseDtor != nullptr) insertBaseDtorCalls(function.body, *baseDtor, function);
     }
     if (sawGoto_ && function.dtorFrame) fail("有析构变量的函数里不能写 goto " + function.name);
+    /* M-H：defer 记在析构记录栈上，goto 会跳过登记/执行，同样禁止。 */
+    if (sawGoto_ && function.deferFrame) fail("有 defer 的函数里不能写 goto " + function.name);
     /* M-C：out 形参只写检查（收尾跑一遍：形参名不能当值用）。 */
     checkOutUse(function);
     function.words = words_;

@@ -28,6 +28,7 @@ Tok keyword(const std::string& text) {
   if (text == "interface") return Tok::Interface;
   if (text == "implements") return Tok::Implements;
   if (text == "struct") return Tok::Struct;
+  if (text == "union") return Tok::Union;
   if (text == "enum") return Tok::Enum;
   if (text == "new") return Tok::New;
   if (text == "async") return Tok::Async;
@@ -35,6 +36,12 @@ Tok keyword(const std::string& text) {
   if (text == "try") return Tok::Try;
   if (text == "catch") return Tok::Catch;
   if (text == "throw") return Tok::Throw;
+  /* M-F：`fn(参数): 返回` 是函数指针类型（值 = 裸 64 位代码地址）。 */
+  if (text == "fn") return Tok::Fn;
+  /* M-H：defer / assert / panic 进关键字表（资源清理与不可恢复停机的显式入口）。 */
+  if (text == "defer") return Tok::Defer;
+  if (text == "assert") return Tok::Assert;
+  if (text == "panic") return Tok::Panic;
   if (text == "break") return Tok::Break;
   if (text == "continue") return Tok::Continue;
   if (text == "return") return Tok::Return;

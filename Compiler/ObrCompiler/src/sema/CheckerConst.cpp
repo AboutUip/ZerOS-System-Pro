@@ -242,9 +242,15 @@ namespace sema {
 
   long long Checker::layoutSpan(TypeKind kind, TypeKind pointee, const std::string& typeName) {
     /* 存储跨度（槽粒度）：标量/指针/引用一槽 64；struct = 字段数×64（嵌套就地展开）；
-       class =（对象头 + 字段数）×64，即 new 的分配跨度（v2 含 1 字头、v1 无头）。 */
+       class =（对象头 + 字段数）×64，即 new 的分配跨度（v2 含 1 字头、v1 无头）。
+       M-G：packed 结构体 = 字段宽度和上取整到 8 位（位）；union = 成员 sizeof 最大值。 */
     if (kind == TypeKind::Void) fail("void 没有大小");
-    if (kind == TypeKind::Struct) return static_cast<long long>(structWords(typeName)) * 64;
+    if (kind == TypeKind::Struct) {
+      const StructDecl* decl = findStruct(typeName);
+      if (decl != nullptr && decl->packed) return decl->bits;
+      return static_cast<long long>(structWords(typeName)) * 64;
+    }
+    if (kind == TypeKind::Union) return unionBits(typeName);
     /* M-B：span 是两字值（元素位地址 + 元素个数），槽跨度 2×64。 */
     if (kind == TypeKind::Span) return 128;
     if (kind == TypeKind::Ptr && !typeName.empty() && pointee != TypeKind::Void) {
@@ -260,7 +266,11 @@ namespace sema {
       return 64;
     }
     if (kind == TypeKind::None && !typeName.empty()) {
-      if (findStruct(typeName) != nullptr) return static_cast<long long>(structWords(typeName)) * 64;
+      if (const StructDecl* decl = findStruct(typeName)) {
+        if (decl->packed) return decl->bits;
+        return static_cast<long long>(structWords(typeName)) * 64;
+      }
+      if (findUnion(typeName) != nullptr) return unionBits(typeName);
       const ClassDecl* decl = findClass(typeName);
       if (decl != nullptr) return static_cast<long long>(decl->headerWords + decl->fields.size()) * 64;
       if (findEnum(typeName) != nullptr || findInterface(typeName) != nullptr) return 64;
@@ -288,6 +298,19 @@ namespace sema {
     }
     if (kind == TypeKind::Struct || named) {
       const StructDecl* decl = findStruct(typeName);
+      if (decl != nullptr) {
+        /* M-G：packed 结构体没有填充，自然对齐是八位组（8 位）。 */
+        if (decl->packed) return 8;
+        long long align = 0;
+        for (const Field& field : decl->fields) {
+          const long long width = alignOfDesc(field.type, field.pointee, field.typeName, false);
+          if (width > align) align = width;
+        }
+        return align < 1 ? 64 : align;
+      }
+    }
+    if (kind == TypeKind::Union || (named && findUnion(typeName) != nullptr)) {
+      const UnionDecl* decl = findUnion(typeName);
       if (decl != nullptr) {
         long long align = 0;
         for (const Field& field : decl->fields) {
@@ -324,8 +347,10 @@ namespace sema {
        仅直接字段名：嵌套用两级相加 offsetof(外层, 内嵌) + offsetof(内嵌, 字段)。 */
     const StructDecl* structDecl = findStruct(typeName);
     const ClassDecl* classDecl = structDecl == nullptr ? findClass(typeName) : nullptr;
-    if (structDecl == nullptr && classDecl == nullptr) fail("offsetof 只接受结构体或类");
-    const std::vector<Field>& fields = structDecl != nullptr ? structDecl->fields : classDecl->fields;
+    const UnionDecl* unionDecl = (structDecl == nullptr && classDecl == nullptr) ? findUnion(typeName) : nullptr;
+    if (structDecl == nullptr && classDecl == nullptr && unionDecl == nullptr) fail("offsetof 只接受结构体、union 或类");
+    const std::vector<Field>& fields = structDecl != nullptr ? structDecl->fields
+      : (classDecl != nullptr ? classDecl->fields : unionDecl->fields);
     for (const Field& item : fields) {
       if (item.name == field) return item.offset;
     }
@@ -394,6 +419,7 @@ namespace sema {
       }
       const auto found = moduleConsts_.find(expr.text);
       if (found != moduleConsts_.end()) {
+        checkConstAccess(expr.text);
         return found->second;
       }
       if (takeEnum(expr)) return expr;
@@ -403,6 +429,9 @@ namespace sema {
       const StructDecl* structDecl = findStruct(expr.text);
       const ClassDecl* classDecl = structDecl == nullptr ? findClass(expr.text) : nullptr;
       if (structDecl == nullptr && classDecl == nullptr) fail("没有结构体或类 " + expr.text);
+      if (structDecl != nullptr && structDecl->packed) {
+        fail("packed 结构体不能用常量聚合字面量（按字节布局，请用字段赋值）");
+      }
       const std::vector<Field>& fields = structDecl != nullptr ? structDecl->fields : classDecl->fields;
       const std::string kindName = structDecl != nullptr ? "结构体" : "类";
       if (expr.labels.size() != fields.size()) fail(kindName + "字面量字段不完整 " + expr.text);

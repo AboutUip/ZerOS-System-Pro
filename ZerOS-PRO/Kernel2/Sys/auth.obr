@@ -1,0 +1,186 @@
+/* P3 auth token。P3 bootstrap 的 minter 门禁是 euid 0；后续替换为
+   CAP_AUTH + 签名 manifest。token 绑定 target/uid/pid/tty/purpose/nonce/expiry，
+   一次性消费；commit 后设置新 session、ctty 与 0/1/2。 */
+import auth;
+import proc;
+import fd;
+import ptty;
+import vfs;
+import session;
+import sched;
+import audit;
+import memory;
+import board;
+
+class AuthEnt {
+  long used;
+  long token;
+  long pid;
+  long ruid;
+  long rgid;
+  long targetUid;
+  long targetGid;
+  long ttyNode;
+  long purpose;
+  long nonce;
+  long expiry;
+  long state;
+}
+
+deRfun authSlots(): array[AuthEnt] {
+  static array[AuthEnt] table = new array[AuthEnt](64);
+  return table;
+}
+
+/* v1 的内核账户快照；后续从受保护 /etc/passwd 解析替换。 */
+deRfun authKnownUser(long uid, long gid): long {
+  if (uid == 0L && gid == 0L) {
+    return 1L;
+  }
+  if (uid == 1000L && gid == 1000L) {
+    return 1L;
+  }
+  if (uid == 1001L && gid == 1001L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun authInit(): long {
+  array[AuthEnt] table = authSlots();
+  long index = 0L;
+  while (index < 64L) {
+    table[index] = new AuthEnt();
+    table[index].used = 0L;
+    table[index].token = 0L;
+    table[index].pid = 0L;
+    table[index].state = 0L;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun authActive(long token): long {
+  array[AuthEnt] table = authSlots();
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].used == 1L && table[index].token == token && table[index].state == 1L) {
+      if (schedClock() <= table[index].expiry) {
+        return 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun authMint(long pid, long targetUid, long targetGid, long ttyFd, long purpose): long {
+  if (pid < 1L || pid > 512L || ttyFd < 0L || ttyFd >= 256L) {
+    return -22L;
+  }
+  if (purpose != 1L && purpose != 2L) {
+    return -22L;
+  }
+  if (authKnownUser(targetUid, targetGid) == 0L) {
+    return -1L;
+  }
+  /* 只有 CAP_AUTH 二进制（/bin/login、/bin/su）能 mint。 */
+  if (procCap(pid, 40L) != 1L) {
+    return -1L;
+  }
+  long tableId = procFdTable(pid);
+  if (tableId < 0L) {
+    return -9L;
+  }
+  long ttyNode = fdNode(tableId, ttyFd);
+  if (ttyNode < 0L) {
+    return -25L;
+  }
+  long ttyKind = vfsKind(ttyNode);
+  if (ttyNode != 11L && ttyKind != 5L) {
+    return -25L;
+  }
+  array[AuthEnt] table = authSlots();
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].used == 0L || table[index].state == 3L) {
+      table[index].used = 1L;
+      table[index].token = index + 1L;
+      table[index].pid = pid;
+      table[index].ruid = procUid(pid);
+      table[index].rgid = procGid(pid);
+      table[index].targetUid = targetUid;
+      table[index].targetGid = targetGid;
+      table[index].ttyNode = ttyNode;
+      table[index].purpose = purpose;
+      table[index].nonce = (query(1L, 20L, 0L) / 2L) | (query(1L, 20L, 0L) * 2L);
+      table[index].expiry = schedClock() + 5000L;
+      table[index].state = 1L;
+      auditAppend(pid, 10L, targetUid, targetGid, table[index].token);
+      return table[index].token;
+    }
+    index = index + 1L;
+  }
+  return -23L;
+}
+
+deRfun authCommit(long pid, long token, long flagsAt): long {
+  if (pid < 1L || pid > 512L || token < 1L || token > 64L || flagsAt < 0L) {
+    return -22L;
+  }
+  array[AuthEnt] table = authSlots();
+  long index = token - 1L;
+  if (table[index].used == 0L || table[index].token != token || table[index].state != 1L) {
+    return -1L;
+  }
+  if (table[index].pid != pid || schedClock() > table[index].expiry) {
+    return -1L;
+  }
+  long base = flagsAt * 8L;
+  long size = memory::load64(base);
+  long flags = memory::load64(base + 8L * 8L);
+  long sessionFd = memory::load64(base + 16L * 8L);
+  long reserved = memory::load64(base + 24L * 8L);
+  if (size != 16L || (flags != 1L && flags != 3L) || reserved != 0L || sessionFd < 0L || sessionFd >= 256L) {
+    return -22L;
+  }
+  long tableId = procFdTable(pid);
+  if (tableId < 0L) {
+    return -9L;
+  }
+  long sessionPty = fdPty(tableId, sessionFd, 2L);
+  if (sessionPty < 0L) {
+    return -9L;
+  }
+  long sessionNode = 19L + sessionPty;
+  if (vfsKind(sessionNode) != 5L) {
+    return -25L;
+  }
+  if (sessionCount() >= 8L || sessionUidCount(table[index].targetUid) >= 4L) {
+    return -23L;
+  }
+  if (procSetSid(pid) != 0L) {
+    return -1L;
+  }
+  if (procSetUidForced(pid, table[index].targetUid, table[index].targetGid) != 0L) {
+    return -1L;
+  }
+  if (procSetCtty(pid, sessionNode) != 0L) {
+    return -1L;
+  }
+  pttySetFg(sessionPty, pid);
+  sessionAdd(pid, table[index].targetUid, sessionNode, pid);
+  /* 0/1/2 重挂到新 pty slave，再关闭其余全部旧 fd。 */
+  fdDup2(tableId, sessionFd, 0L);
+  fdDup2(tableId, sessionFd, 1L);
+  fdDup2(tableId, sessionFd, 2L);
+  /* flags bit1 = KEEP_RELAY：保留 3/4/5（master/slave/console 中继）。 */
+  if (flags == 3L) {
+    fdCloseFrom(tableId, 6L);
+  } else {
+    fdCloseFrom(tableId, 3L);
+  }
+  table[index].state = 3L;
+  auditAppend(pid, 11L, table[index].targetUid, table[index].targetGid, sessionNode);
+  return 0L;
+}

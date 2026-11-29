@@ -25,6 +25,7 @@
    诊断英文 ASCII，描述符 2，前缀 make:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import time;
 import arg;
@@ -245,7 +246,7 @@ deRfun expand(long st, long src, long srcLen, long out, long cap, long tgAt, lon
           return -1L;
         }
         if (blen > 0L) {
-          copySpan(base, out + next * 8L, blen);
+          obr::oct::copy(base, out + next * 8L, blen);
           next = next + blen;
         }
         continue;
@@ -285,7 +286,7 @@ deRfun expand(long st, long src, long srcLen, long out, long cap, long tgAt, lon
       return -1L;
     }
     if (blen > 0L) {
-      copySpan(base, out + next * 8L, blen);
+      obr::oct::copy(base, out + next * 8L, blen);
       next = next + blen;
     }
   }
@@ -348,7 +349,7 @@ deRfun setMacroSpan(long st, long at, long len): long {
   }
   long entry = macroAt(st, count);
   memory::store64(nameEnd, entry);
-  copySpan(at, entry + 128L, nameEnd);
+  obr::oct::copy(at, entry + 128L, nameEnd);
   long valStart = eq + 1L;
   while (valStart < len && (byteAt(at + valStart * 8L) == 32L || byteAt(at + valStart * 8L) == 9L)) {
     valStart = valStart + 1L;
@@ -360,7 +361,7 @@ deRfun setMacroSpan(long st, long at, long len): long {
   if (valEnd - valStart > 256L) {
     return 1L;
   }
-  copySpan(at + valStart * 8L, entry + 640L, valEnd - valStart);
+  obr::oct::copy(at + valStart * 8L, entry + 640L, valEnd - valStart);
   memory::store64(valEnd - valStart, entry + 64L);
   memory::store64(count + 1L, st);
   return 0L;
@@ -416,8 +417,8 @@ deRfun addRule(long st, long tgAt, long tgLen, long prAt, long prLen): long {
   if (tgLen > 128L || prLen > 256L) {
     return -1L;
   }
-  copySpan(tgAt, at + 192L, tgLen);
-  copySpan(prAt, at + 1216L, prLen);
+  obr::oct::copy(tgAt, at + 192L, tgLen);
+  obr::oct::copy(prAt, at + 1216L, prLen);
   memory::store64(tgLen, at);
   memory::store64(prLen, at + 64L);
   memory::store64(0L, at + 128L);
@@ -431,7 +432,7 @@ deRfun appendCmd(long st, long rule, long at, long len): long {
   if (have + len + 1L > 1024L) {
     return 1L;
   }
-  copySpan(at, base + 3264L + have * 8L, len);
+  obr::oct::copy(at, base + 3264L + have * 8L, len);
   memory::storeOctet(10L, base + 3264L + (have + len) * 8L);
   memory::store64(have + len + 1L, base + 128L);
   return 0L;
@@ -525,7 +526,7 @@ deRfun runShell(long home, long cmdAt, long cmdLen): long {
     return 2L;
   }
   obr::proc::close(home, readEnd);
-  long win = obr::proc::alloc(home, 139520L);
+  long win = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
     obr::proc::dup2(home, saved, 0L);
@@ -656,7 +657,7 @@ deRfun readMakefile(long home, long st, long pathAt, long pathLen, long depth): 
     if (got > 4096L) {
       got = 4096L;
     }
-    copySpan(obr::proc::bytes(home), text + total * 8L, got);
+    obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
     total = total + got;
     if (got < 4096L) {
       break;
@@ -700,7 +701,7 @@ deRfun readMakefile(long home, long st, long pathAt, long pathLen, long depth): 
         writeErr(home, "make: line too long\n");
         return 1L;
       }
-      copySpan(text + start * 8L, line + llen * 8L, segLen);
+      obr::oct::copy(text + start * 8L, line + llen * 8L, segLen);
       llen = llen + segLen;
       if (cont == 0L) {
         break;
@@ -884,7 +885,7 @@ deRfun update(long home, long st, long nameAt, long nameLen, long depth): long {
             memory::storeOctet(32L, newer + newerLen * 8L);
             newerLen = newerLen + 1L;
           }
-          copySpan(allAt + start * 8L, newer + newerLen * 8L, pos - start);
+          obr::oct::copy(allAt + start * 8L, newer + newerLen * 8L, pos - start);
           newerLen = newerLen + (pos - start);
         }
       }

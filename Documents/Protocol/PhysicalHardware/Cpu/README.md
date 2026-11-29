@@ -1,4 +1,8 @@
-# ZCP1 · CPU 协议文档索引
+# ZerOS CPU Protocol（ZCP1）· 文档索引
+
+**全名**：ZerOS CPU Protocol  
+**短名**：`ZCP`  
+**标识**：`ZCP1`
 
 本目录存放 **ZerOS CPU Protocol（ZCP1）** 正文。
 
@@ -19,7 +23,14 @@
 
 ## 约定
 
-- 本文是 CPU 的领域协议。可插拔插座短名 `Cpu` 登记在 ZVHP1。
+- 本文是 CPU 的领域协议。可插拔插座短名 `Cpu` 登记在 ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）。
 - 指令文本的语言简称是 `ZAP`，写法在 [ZCP1.md](./ZCP1.md) §4.6。
 - 参考实现（非规范）：`ZerOS-PRO/Hardware/Cpu/`。其中 `Docs/` 只描述这一份官方实现。
 - 官方实现声明的核心数不是协议常量。另一份实现可以只声明 1 个核心。
+
+## P1 扩展协议
+
+| 标识 | 全名 | 正文 |
+|---|---|---|
+| **ZCP2** | ZerOS ZCP2 CPU Protocol | [ZCP2.md](./ZCP2.md) |
+| **ZKABI1** | ZerOS Kernel ABI | [ZKABI1.md](./ZKABI1.md) |

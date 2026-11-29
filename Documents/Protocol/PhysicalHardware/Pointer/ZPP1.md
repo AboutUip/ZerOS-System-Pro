@@ -1,8 +1,10 @@
-# ZPP1 · 鼠标协议
+# ZerOS Pointer Protocol（ZPP1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Pointer/ZPP1.md`
 > 规范状态：**规范性（Normative）**
-> 协议标识字符串（唯一）：`ZPP1`
+> 协议全名：ZerOS Pointer Protocol  
+> 协议短名：`ZPP`  
+> 协议标识：`ZPP1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Pointer/`
 > 索引：[README.md](./README.md)
 

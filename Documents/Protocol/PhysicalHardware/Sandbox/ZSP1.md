@@ -1,8 +1,10 @@
-# ZSP1 · 沙盒协议
+# ZerOS Sandbox Protocol（ZSP1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Sandbox/ZSP1.md`  
 > 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZSP1`  
+> 协议全名：ZerOS Sandbox Protocol  
+> 协议短名：`ZSP`  
+> 协议标识：`ZSP1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Sandbox/`  
 > 索引：[README.md](./README.md)
 

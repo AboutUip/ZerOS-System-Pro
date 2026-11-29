@@ -82,14 +82,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 行正文在块的开头。相邻八位组隔 8 位。 */
 deRfun bodyAt(long buf): long {
   return buf;
@@ -146,7 +138,7 @@ deRfun miss(long home, long addr, long count): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 单独一个减号才是标准输入。更长的名字只是路径。 */
@@ -343,7 +335,7 @@ deRfun writeReady(long home, long* outAt, long count): long {
     pending = pending - wrote;
     *outAt = *outAt + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -362,7 +354,7 @@ deRfun emitSpan(long home, long* outAt, long addr, long count): long {
     if (chunk > chunkMax()) {
       chunk = chunkMax();
     }
-    copySpan(addr + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, outAt, chunk) != 0L) {
       return 1L;
     }
@@ -436,7 +428,7 @@ deRfun fillCarry(long home, Col* col): long {
   if (n > chunkMax()) {
     n = chunkMax();
   }
-  copySpan(obr::proc::bytes(home), carryAt(col.buf), n);
+  obr::oct::copy(obr::proc::bytes(home), carryAt(col.buf), n);
   col.fileOff = col.fileOff + n;
   col.carryPos = 0L;
   col.carryLen = n;

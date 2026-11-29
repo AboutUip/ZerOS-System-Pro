@@ -1,0 +1,12 @@
+/* M-F 反例：函数指针不能跨映像传递——导出函数的签名面出现 fn 就是拒绝。
+   函数指针值在一个映像内部一致（链接映像=指令编号、原生映像=位地址），
+   跨映像传过去两边解释不同。编译应当失败。 */
+#VERSION 2
+
+export deRfun invoke(fn(long):long f, long v): long {
+  return f(v);
+}
+
+deRfun main(): long {
+  return 0;
+}

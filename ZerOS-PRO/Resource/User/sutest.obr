@@ -1,0 +1,123 @@
+/* 璁よ瘉娴嬭瘯锛氳 /etc/shadow.test 鐨?user 璁板綍锛岄獙璇?PBKDF2 鍙ｄ护銆?*/
+import memory;
+import obr.sys;
+import sha256;
+import pbkdf2;
+import base64;
+
+deRfun putPath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun findSub(long at, long start, long limit, string needle): long {
+  long needleLen = (long)length(needle);
+  long index = start;
+  while (index + needleLen <= limit) {
+    long cursor = 0L;
+    long same = 1L;
+    while (cursor < needleLen) {
+      if (memory::loadOctet(at + (index + cursor) * 8L) != (long)needle[cursor]) {
+        same = 0L;
+        break;
+      }
+      cursor = cursor + 1L;
+    }
+    if (same == 1L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  putPath(path, "/etc/shadow.test");
+  long fd = obr::sys::openAt(path, 0L);
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "sutest: open failed\n");
+    obr::sys::exit(1L);
+  }
+  long shadow = home + 131072L;
+  long total = obr::sys::read(fd, shadow, 4096L);
+  obr::sys::close(fd);
+  if (total <= 0L) {
+    obr::sys::puts(2L, home, "sutest: read failed\n");
+    obr::sys::exit(1L);
+  }
+  long line = findSub(shadow, 0L, total, "user:");
+  if (line < 0L) {
+    obr::sys::puts(2L, home, "sutest: no user\n");
+    obr::sys::exit(1L);
+  }
+  long iPos = findSub(shadow, line, total, "$i=");
+  long sPos = findSub(shadow, line, total, "$s=");
+  long hPos = findSub(shadow, line, total, "$h=");
+  if (iPos < 0L || sPos < 0L || hPos < 0L) {
+    obr::sys::puts(2L, home, "sutest: bad record\n");
+    obr::sys::exit(1L);
+  }
+  long iterations = 0L;
+  long cursor = iPos + 3L;
+  while (cursor < total) {
+    long ch = memory::loadOctet(shadow + cursor * 8L);
+    if (ch < 48L || ch > 57L) {
+      break;
+    }
+    iterations = iterations * 10L + (ch - 48L);
+    cursor = cursor + 1L;
+  }
+  long saltStart = sPos + 3L;
+  long saltEnd = saltStart;
+  while (saltEnd < total && memory::loadOctet(shadow + saltEnd * 8L) != 36L) {
+    saltEnd = saltEnd + 1L;
+  }
+  long hashStart = hPos + 3L;
+  long hashEnd = hashStart;
+  while (hashEnd < total && memory::loadOctet(shadow + hashEnd * 8L) != 58L) {
+    hashEnd = hashEnd + 1L;
+  }
+  if (iterations < 1L || saltEnd <= saltStart || hashEnd <= hashStart) {
+    obr::sys::puts(2L, home, "sutest: bad fields\n");
+    obr::sys::exit(1L);
+  }
+  long salt = home + 130304L;
+  long expected = home + 130400L;
+  long saltLen = base64Decode(shadow + saltStart * 8L, saltEnd - saltStart, salt);
+  long hashLen = base64Decode(shadow + hashStart * 8L, hashEnd - hashStart, expected);
+  if (saltLen != 4L || hashLen != 32L) {
+    obr::sys::puts(2L, home, "sutest: decode failed\n");
+    obr::sys::exit(1L);
+  }
+  long password = home + 130200L;
+  memory::storeOctet(112L, password);
+  memory::storeOctet(97L, password + 8L);
+  memory::storeOctet(115L, password + 16L);
+  memory::storeOctet(115L, password + 24L);
+  memory::storeOctet(119L, password + 32L);
+  memory::storeOctet(111L, password + 40L);
+  memory::storeOctet(114L, password + 48L);
+  memory::storeOctet(100L, password + 56L);
+  long computed = home + 130504L;
+  if (pbkdf2Sha256(password, 8L, salt, saltLen, iterations, computed, 32L) != 0L) {
+    obr::sys::puts(2L, home, "sutest: kdf failed\n");
+    obr::sys::exit(1L);
+  }
+  long index = 0L;
+  while (index < 32L) {
+    if (memory::loadOctet(computed + index * 8L) != memory::loadOctet(expected + index * 8L)) {
+      obr::sys::puts(2L, home, "su verify fail\n");
+      obr::sys::exit(1L);
+    }
+    index = index + 1L;
+  }
+  obr::sys::puts(1L, home, "su verify ok\n");
+  obr::sys::exit(0L);
+  return 0;
+}

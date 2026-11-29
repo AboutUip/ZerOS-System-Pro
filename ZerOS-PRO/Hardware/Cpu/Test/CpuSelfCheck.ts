@@ -46,8 +46,10 @@ export namespace ZerOS {
       const CoreStateRunning = StateRoot.Hardware.Cpu.CoreStateRunning;
       const declaredCount = RuntimeRoot.Hardware.Cpu.declaredCount;
       const coreState = RuntimeRoot.Hardware.Cpu.coreState;
+      const coreIsHalted = RuntimeRoot.Hardware.Cpu.coreIsHalted;
       const schedule = RuntimeRoot.Hardware.Cpu.schedule;
       const halt = RuntimeRoot.Hardware.Cpu.halt;
+      const clearInstalled = RuntimeRoot.Hardware.Cpu.clearInstalled;
       const restoreMounted = RuntimeRoot.Hardware.Cpu.restoreMounted;
       const pass = RuntimeRoot.Hardware.Cpu.pass;
       const take = RuntimeRoot.Hardware.Cpu.take;
@@ -761,79 +763,135 @@ export namespace ZerOS {
         }
       }
 
-      export async function runCpuRegisterCheck(): Promise<void> {
-        await runNativeCoreCheck();
-        await runUtf8GuestCheck();
-        await runLinearMapCheck();
-        await checkProgramBinary();
-        await checkInstall();
-        await checkSlice();
-        await checkDwell();
-        await checkBound();
-        await checkAttach();
-        await checkPieInstall();
-        await checkGuestPrivilege();
-        await checkMap();
-        await runLocalStraightCheck();
-        await runUserFaultCheck();
-        await runSyscallResumeCheck();
-        await runContextSlotCheck();
-        await runFaultDeliveryCheck();
-        await runFaultFrameCheck();
-        schedule(0);
-        const placedLeft = await place(0, 0, 1n);
-        const placedRight = await place(0, 1, 2n);
-        if (placedLeft.Value !== 1n || placedRight.Value !== 2n) {
-          fail("place did not write the integer into the register");
-        }
-        const sum = await add(0, 2, 0, 1);
-        if (sum.Value !== 3n) {
-          fail("add was not the exact sum of the two registers");
-        }
-        await store(0, MemoryOpcodeStoreOctet, 0n, 2);
-        try {
-          const loaded = await load(0, MemoryOpcodeLoadOctet, 0n, 3);
-          if (loaded.Value !== 3n) {
-            fail("load did not read back the sum stored from the register");
-          }
-          await place(0, 0, -2n);
-          await place(0, 1, 3n);
-          const product = await binary(0, "mul", 2, 0, 1);
-          if (product.Value !== -6n) {
-            fail("mul was not the exact product");
-          }
-          await store(0, MemoryOpcodeStore64, 64n, 2);
-          const signed = await load(0, MemoryOpcodeLoad64, 64n, 3);
-          if (signed.Value !== -6n) {
-            fail("load did not read the two's-complement negative back into the register");
-          }
-          await place(0, 2, 0n);
-          await store(0, MemoryOpcodeStore64, 64n, 2);
-          await place(0, 0, 0x4000000000000000n);
-          await place(0, 1, 0x4008000000000000n);
-          const scaled = await binary(0, "fmul", 2, 0, 1);
-          if (scaled.Value !== 0x4018000000000000n) {
-            fail("float multiply did not produce the binary64 of 6");
-          }
-          const remainder = await binary(0, "fmod", 2, 0, 1);
-          if (remainder.Value !== 0x4000000000000000n) {
-            fail("float remainder did not produce the binary64 of 2");
-          }
-          await place(0, 0, -1n);
-          await place(0, 1, 2n);
-          const order = await binary(0, "lt", 2, 0, 1);
-          if (order.Value !== 1n) {
-            fail("lt did not compare the negative in mathematical integer order");
-          }
-        } finally {
-          await place(0, 2, 0n);
-          await store(0, MemoryOpcodeStoreOctet, 0n, 2);
-          halt(0);
-        }
-        /* release 把窗口收成 0。装入程序和内核不是客程序，第一条写栈要回到刚挂载。 */
+      function selfCheckErrorText(error: unknown): string {
+        return error instanceof Error ? error.message : String(error);
+      }
+
+      /**
+       * 失败后把自检装过的映像从每一颗已挂载核心上拿走。
+       * 已经停下的核心直接清映像并交还窗口；状态不对时先记录，再试着 halt 一次。
+       * 还有序列在跑就明确记下「映像留在原地」，不假装清干净了。
+       */
+      function cleanupMountedCoresAfterFailure(): string[] {
+        const cleanupErrors: string[] = [];
         const mounted = declaredCount();
-        for (let ordinal = 1; ordinal < mounted; ordinal += 1) {
-          restoreMounted(ordinal);
+        clearGate();
+        for (let ordinal = 0; ordinal < mounted; ordinal += 1) {
+          try {
+            if (!coreIsHalted(ordinal)) {
+              const state = coreState(ordinal);
+              cleanupErrors.push(`core ${String(ordinal)} was not halted when the check failed (state ${String(state)})`);
+              try {
+                halt(ordinal);
+              } catch (error: unknown) {
+                cleanupErrors.push(`core ${String(ordinal)} could not be halted: ${selfCheckErrorText(error)}`);
+                continue;
+              }
+              if (!coreIsHalted(ordinal)) {
+                cleanupErrors.push(`core ${String(ordinal)} still has a sequence in flight; its test image was left in place`);
+                continue;
+              }
+            }
+            clearInstalled(ordinal);
+            restoreMounted(ordinal);
+          } catch (error: unknown) {
+            cleanupErrors.push(`core ${String(ordinal)} cleanup failed: ${selfCheckErrorText(error)}`);
+          }
+        }
+        return cleanupErrors;
+      }
+
+      export async function runCpuRegisterCheck(): Promise<void> {
+        let failure: unknown = null;
+        let cleanupErrors: string[] = [];
+        try {
+          await runNativeCoreCheck();
+          await runUtf8GuestCheck();
+          await runLinearMapCheck();
+          await checkProgramBinary();
+          await checkInstall();
+          await checkSlice();
+          await checkDwell();
+          await checkBound();
+          await checkAttach();
+          await checkPieInstall();
+          await checkGuestPrivilege();
+          await checkMap();
+          await runLocalStraightCheck();
+          await runUserFaultCheck();
+          await runSyscallResumeCheck();
+          await runContextSlotCheck();
+          await runFaultDeliveryCheck();
+          await runFaultFrameCheck();
+          schedule(0);
+          const placedLeft = await place(0, 0, 1n);
+          const placedRight = await place(0, 1, 2n);
+          if (placedLeft.Value !== 1n || placedRight.Value !== 2n) {
+            fail("place did not write the integer into the register");
+          }
+          const sum = await add(0, 2, 0, 1);
+          if (sum.Value !== 3n) {
+            fail("add was not the exact sum of the two registers");
+          }
+          await store(0, MemoryOpcodeStoreOctet, 0n, 2);
+          try {
+            const loaded = await load(0, MemoryOpcodeLoadOctet, 0n, 3);
+            if (loaded.Value !== 3n) {
+              fail("load did not read back the sum stored from the register");
+            }
+            await place(0, 0, -2n);
+            await place(0, 1, 3n);
+            const product = await binary(0, "mul", 2, 0, 1);
+            if (product.Value !== -6n) {
+              fail("mul was not the exact product");
+            }
+            await store(0, MemoryOpcodeStore64, 64n, 2);
+            const signed = await load(0, MemoryOpcodeLoad64, 64n, 3);
+            if (signed.Value !== -6n) {
+              fail("load did not read the two's-complement negative back into the register");
+            }
+            await place(0, 2, 0n);
+            await store(0, MemoryOpcodeStore64, 64n, 2);
+            await place(0, 0, 0x4000000000000000n);
+            await place(0, 1, 0x4008000000000000n);
+            const scaled = await binary(0, "fmul", 2, 0, 1);
+            if (scaled.Value !== 0x4018000000000000n) {
+              fail("float multiply did not produce the binary64 of 6");
+            }
+            const remainder = await binary(0, "fmod", 2, 0, 1);
+            if (remainder.Value !== 0x4000000000000000n) {
+              fail("float remainder did not produce the binary64 of 2");
+            }
+            await place(0, 0, -1n);
+            await place(0, 1, 2n);
+            const order = await binary(0, "lt", 2, 0, 1);
+            if (order.Value !== 1n) {
+              fail("lt did not compare the negative in mathematical integer order");
+            }
+          } finally {
+            await place(0, 2, 0n);
+            await store(0, MemoryOpcodeStoreOctet, 0n, 2);
+            halt(0);
+          }
+          /* release 把窗口收成 0。装入程序和内核不是客程序，第一条写栈要回到刚挂载。 */
+          const mounted = declaredCount();
+          for (let ordinal = 1; ordinal < mounted; ordinal += 1) {
+            restoreMounted(ordinal);
+          }
+        } catch (error: unknown) {
+          failure = error;
+        } finally {
+          /* 中途失败时 0 号和 3 号可能还装着除零样本，3 号还可能带着客核心窗口。
+             清理失败只记录，原错误仍然是这次探针失败的主体。 */
+          if (failure !== null) {
+            cleanupErrors = cleanupMountedCoresAfterFailure();
+          }
+        }
+        if (failure !== null) {
+          if (cleanupErrors.length === 0) {
+            throw failure;
+          }
+          throw new Error(`${selfCheckErrorText(failure)}; cleanup failed: ${cleanupErrors.join("; ")}`, { cause: failure });
         }
       }
     }

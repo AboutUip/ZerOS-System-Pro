@@ -1,0 +1,522 @@
+/* P2a 单核调度骨架：先冻结 Rq 位布局与静态时钟；RR/WFQ/context switch 在 P2a.2/P2b 接入。 */
+import sched;
+import cpu;
+import lock;
+import memory;
+import obr.os;
+
+deRfun schedClockState(long mode, long value): long {
+  static var[long] clock = 0L;
+  if (mode == 1L) {
+    clock = value;
+  } else if (mode == 2L) {
+    clock = clock + 1L;
+  }
+  return clock;
+}
+
+deRfun schedClock(): long {
+  return schedClockState(0L, 0L);
+}
+
+class ThreadSched {
+  long preemptCount;
+  long needResched;
+}
+
+deRfun schedThreads(): array[ThreadSched] {
+  static array[ThreadSched] threads = new array[ThreadSched](16);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 16L) {
+      threads[index] = new ThreadSched();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return threads;
+}
+
+deRfun schedPreemptDisable(long tid): long {
+  if (tid < 0L) {
+    return -22L;
+  }
+  array[ThreadSched] threads = schedThreads();
+  long index = tid % 16L;
+  threads[index].preemptCount = threads[index].preemptCount + 1L;
+  return threads[index].preemptCount;
+}
+
+deRfun schedPreemptEnable(long tid): long {
+  if (tid < 0L) {
+    return -22L;
+  }
+  array[ThreadSched] threads = schedThreads();
+  long index = tid % 16L;
+  if (threads[index].preemptCount > 0L) {
+    threads[index].preemptCount = threads[index].preemptCount - 1L;
+  }
+  if (threads[index].preemptCount == 0L && threads[index].needResched == 1L) {
+    threads[index].needResched = 0L;
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun schedNeedResched(long tid): long {
+  if (tid < 0L) {
+    return -22L;
+  }
+  array[ThreadSched] threads = schedThreads();
+  threads[tid % 16L].needResched = 1L;
+  return 0L;
+}
+
+deRfun waitqLockSlot(): array[long] {
+  static array[long] state = new array[long](1);
+  return state;
+}
+
+deRfun waitqLock(long owner): long {
+  array[long] state = waitqLockSlot();
+  if (state[0] != 0L) {
+    return -35L;
+  }
+  state[0] = owner;
+  return 0L;
+}
+
+deRfun waitqUnlock(long owner): long {
+  array[long] state = waitqLockSlot();
+  if (state[0] != owner) {
+    return -22L;
+  }
+  state[0] = 0L;
+  return 0L;
+}
+
+deRfun schedLockSlot(): array[long] {
+  static array[long] state = new array[long](1);
+  return state;
+}
+
+deRfun schedLock(long owner): long {
+  array[long] state = schedLockSlot();
+  if (state[0] != 0L) {
+    return -35L;
+  }
+  state[0] = owner;
+  return 0L;
+}
+
+deRfun schedUnlock(long owner): long {
+  array[long] state = schedLockSlot();
+  if (state[0] != owner) {
+    return -22L;
+  }
+  state[0] = 0L;
+  return 0L;
+}
+
+deRfun irqControllerLockSlot(): array[long] {
+  static array[long] state = new array[long](1);
+  return state;
+}
+
+deRfun irqControllerLock(long owner): long {
+  array[long] state = irqControllerLockSlot();
+  if (state[0] != 0L) {
+    return -35L;
+  }
+  state[0] = owner;
+  return 0L;
+}
+
+deRfun irqControllerUnlock(long owner): long {
+  array[long] state = irqControllerLockSlot();
+  if (state[0] != owner) {
+    return -22L;
+  }
+  state[0] = 0L;
+  return 0L;
+}
+
+deRfun schedPreemptCount(long tid): long {
+  if (tid < 0L) {
+    return -22L;
+  }
+  array[ThreadSched] threads = schedThreads();
+  return threads[tid % 16L].preemptCount;
+}
+
+deRfun schedPick(long cpu): long {
+  if (cpu < 0L || cpu >= 8L) {
+    return -22L;
+  }
+  long tid = cpuDequeue(cpu);
+  if (tid < 0L) {
+    return 0L;
+  }
+  if (cpuSetCurrent(cpu, tid) != 0L) {
+    return -19L;
+  }
+  return tid;
+}
+
+deRfun schedSchedule(long cpu): long {
+  long tid = schedPick(cpu);
+  if (tid < 0L) {
+    return tid;
+  }
+  return tid;
+}
+
+deRfun schedSleepers(): array[long] {
+  static array[long] sleepers = new array[long](16);
+  return sleepers;
+}
+
+deRfun schedSleepOn(long tid, long ticks): long {
+  if (ticks < 0L) {
+    return -22L;
+  }
+  array[long] sleepers = schedSleepers();
+  long index = 0L;
+  while (index < 8L) {
+    if (sleepers[index * 2L] == 0L) {
+      sleepers[index * 2L] = tid;
+      sleepers[index * 2L + 1L] = schedClock() + ticks;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -11L;
+}
+
+deRfun schedSleeping(long tid): long {
+  array[long] sleepers = schedSleepers();
+  long index = 0L;
+  while (index < 8L) {
+    if (sleepers[index * 2L] == tid) {
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun schedTimerTick(): long {
+  schedClockState(2L, 0L);
+  array[long] sleepers = schedSleepers();
+  long now = schedClock();
+  long woken = 0L;
+  long index = 0L;
+  while (index < 8L) {
+    if (sleepers[index * 2L] != 0L && sleepers[index * 2L + 1L] <= now) {
+      sleepers[index * 2L] = 0L;
+      sleepers[index * 2L + 1L] = 0L;
+      woken = woken + 1L;
+    }
+    index = index + 1L;
+  }
+  return woken;
+}
+
+deRfun schedSleep(long ticks): long {
+  if (ticks < 0L) {
+    return -22L;
+  }
+  if (schedSleepOn(1L, ticks) != 0L) {
+    return -11L;
+  }
+  while (schedSleeping(1L) == 1L) {
+    obr::os::dwell(1L);
+    schedTimerTick();
+  }
+  return 0L;
+}
+
+class WaitEnt {
+  long queue;
+  long tid;
+  long seq;
+  long deadline;
+  long state;
+}
+
+deRfun waitqSlots(): array[WaitEnt] {
+  static array[WaitEnt] table = new array[WaitEnt](64);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 64L) {
+      table[index] = new WaitEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun waitqSeqs(): array[long] {
+  static array[long] seqs = new array[long](8);
+  return seqs;
+}
+
+deRfun waitqReset(): void {
+  array[WaitEnt] table = waitqSlots();
+  array[long] seqs = waitqSeqs();
+  long index = 0L;
+  while (index < 64L) {
+    table[index].queue = 0L;
+    table[index].tid = 0L;
+    table[index].seq = 0L;
+    table[index].deadline = 0L;
+    table[index].state = 0L;
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 8L) {
+    seqs[index] = 0L;
+    index = index + 1L;
+  }
+}
+
+deRfun waitqSeq(long queue): long {
+  if (queue < 0L || queue >= 8L) {
+    return -22L;
+  }
+  return waitqSeqs()[queue];
+}
+
+/* 返回 0 = 已入队；1 = 条件在入队前已变化，不要睡眠；负数是错误。 */
+deRfun waitqWait(long queue, long tid, long expected): long {
+  if (queue < 0L || queue >= 8L || tid < 0L) {
+    return -22L;
+  }
+  if (waitqSeqs()[queue] != expected) {
+    return 1L;
+  }
+  array[WaitEnt] table = waitqSlots();
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state == 0L) {
+      table[index].queue = queue;
+      table[index].tid = tid;
+      table[index].seq = expected;
+      table[index].deadline = 0L;
+      table[index].state = 1L;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -11L;
+}
+
+deRfun waitqSleep(long queue, long tid, long ticks, long expected): long {
+  if (ticks < 0L) {
+    return -22L;
+  }
+  long status = waitqWait(queue, tid, expected);
+  if (status != 0L) {
+    return status;
+  }
+  array[WaitEnt] table = waitqSlots();
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state == 1L && table[index].queue == queue && table[index].tid == tid) {
+      table[index].deadline = schedClock() + ticks;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -3L;
+}
+
+deRfun waitqWake(long queue, long count): long {
+  if (queue < 0L || queue >= 8L || count < 0L) {
+    return -22L;
+  }
+  array[long] seqs = waitqSeqs();
+  seqs[queue] = seqs[queue] + 1L;
+  array[WaitEnt] table = waitqSlots();
+  long woken = 0L;
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state == 1L && table[index].queue == queue) {
+      table[index].state = 2L;
+      woken = woken + 1L;
+      if (woken >= count) {
+        break;
+      }
+    }
+    index = index + 1L;
+  }
+  return woken;
+}
+
+/* 只唤醒 deadline 已到的条目；每唤醒一个就推进 seq。 */
+deRfun waitqTimer(long queue, long now): long {
+  if (queue < 0L || queue >= 8L) {
+    return -22L;
+  }
+  array[WaitEnt] table = waitqSlots();
+  array[long] seqs = waitqSeqs();
+  long woken = 0L;
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state == 1L && table[index].queue == queue
+        && table[index].deadline > 0L && table[index].deadline <= now) {
+      table[index].state = 2L;
+      seqs[queue] = seqs[queue] + 1L;
+      woken = woken + 1L;
+    }
+    index = index + 1L;
+  }
+  return woken;
+}
+
+deRfun waitqWoken(long queue, long tid): long {
+  array[WaitEnt] table = waitqSlots();
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state == 2L && table[index].queue == queue && table[index].tid == tid) {
+      table[index].state = 0L;
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun waitqRemove(long queue, long tid): long {
+  if (queue < 0L || queue >= 8L || tid < 0L) {
+    return -22L;
+  }
+  array[WaitEnt] table = waitqSlots();
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state != 0L && table[index].queue == queue && table[index].tid == tid) {
+      table[index].queue = 0L;
+      table[index].tid = 0L;
+      table[index].seq = 0L;
+      table[index].deadline = 0L;
+      table[index].state = 0L;
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun waitqWaiting(long queue): long {
+  array[WaitEnt] table = waitqSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].state == 1L && table[index].queue == queue) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun schedQueue(): array[long] {
+  static array[long] queue = new array[long](8);
+  return queue;
+}
+
+deRfun schedTick(): long {
+  array[long] queue = schedQueue();
+  static var[long] cursor = 0L;
+  static var[long] count = 3L;
+  long tid = queue[cursor];
+  cursor = (cursor + 1L) % count;
+  return tid;
+}
+
+deRfun schedInit(): long {
+  if (sizeof(Rq) != 4L * 64L) {
+    return -1L;
+  }
+  if (offsetof(Rq, curr) != 0L) {
+    return -2L;
+  }
+  if (offsetof(Rq, head) != 64L) {
+    return -3L;
+  }
+  if (offsetof(Rq, clock) != 3L * 64L) {
+    return -4L;
+  }
+  schedClockState(1L, 0L);
+  if (schedClockState(2L, 0L) != 1L) {
+    return -5L;
+  }
+  array[long] queue = schedQueue();
+  queue[0] = 1L;
+  queue[1] = 2L;
+  queue[2] = 3L;
+  if (schedTick() != 1L || schedTick() != 2L || schedTick() != 3L || schedTick() != 1L) {
+    return -6L;
+  }
+  if (schedSleepOn(2L, 2L) != 0L) {
+    return -7L;
+  }
+  if (schedTimerTick() != 0L || schedSleeping(2L) != 1L) {
+    return -8L;
+  }
+  if (schedTimerTick() != 1L || schedSleeping(2L) != 0L) {
+    return -9L;
+  }
+  if (schedPreemptDisable(1L) != 1L) {
+    return -10L;
+  }
+  if (schedNeedResched(1L) != 0L) {
+    return -11L;
+  }
+  if (schedPreemptEnable(1L) != 1L) {
+    return -12L;
+  }
+  if (schedPreemptCount(1L) != 0L) {
+    return -13L;
+  }
+  long me = cpuCurrent();
+  if (cpuEnqueue(me, 1L) != 0L || cpuEnqueue(me, 2L) != 0L) {
+    return -14L;
+  }
+  if (schedPick(me) != 1L || schedPick(me) != 2L || schedPick(me) != 0L) {
+    return -15L;
+  }
+  /* P2b waitqueue 自检：正常唤醒、丢唤醒、timer 唤醒。 */
+  waitqReset();
+  long seq = waitqSeq(0L);
+  if (waitqWait(0L, 5L, seq) != 0L || waitqWaiting(0L) != 1L) {
+    return -16L;
+  }
+  if (waitqWake(0L, 1L) != 1L || waitqWoken(0L, 5L) != 1L || waitqWaiting(0L) != 0L) {
+    return -17L;
+  }
+  seq = waitqSeq(0L);
+  if (waitqWake(0L, 1L) != 0L) {
+    return -18L;
+  }
+  if (waitqWait(0L, 6L, seq) != 1L || waitqWaiting(0L) != 0L) {
+    return -19L;
+  }
+  seq = waitqSeq(0L);
+  if (waitqSleep(0L, 7L, 2L, seq) != 0L) {
+    return -20L;
+  }
+  if (waitqTimer(0L, schedClock() + 1L) != 0L) {
+    return -21L;
+  }
+  if (waitqTimer(0L, schedClock() + 2L) != 1L) {
+    return -22L;
+  }
+  if (waitqWoken(0L, 7L) != 1L) {
+    return -23L;
+  }
+  return 0L;
+}

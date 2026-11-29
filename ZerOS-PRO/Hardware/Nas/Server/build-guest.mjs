@@ -8,19 +8,23 @@
  * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Time/time 编成 /lib/time.zdll；
  * Driver/Nic/niccore 链接进内核。离线时区数据库由 provision.mjs 安装。
  * Resource/App 的每个子目录是一个程序：带 main 的那份是入口，目录树里其余 .obr 都链进去。
- * 本机红测/诊断程序放在未跟踪的 dev/App，默认不参与标准构建；
- * 需要时用 dev/App/build.mjs 按名字单独编进 /app。
+ * 本机红测/诊断程序放在本地工作区（ZEROS_DEV_ROOT，不随仓库交付），默认不参与标准构建；
+ * 需要时用本地工作区的 App/build.mjs 按名字单独编进 /app。
  * sh 的客路径仍是 /os/sh。其它程序写成 /app/目录名。*-check.obr 只在宿主编过，不装进客根。
  * 不写 .zap。编完再跑 provision.mjs，已有的 /boot/display 和 /boot/debug 不覆盖。
  * 默认不生成 .debug；需要 B2 源行映射时显式加 --debug-maps。
  * 普通构建会删除旧的 kernel/start.debug 和 os/sh.debug，避免用旧表错误归属源行。
  */
 
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { guestTargets, materializeTemporary } from "../../../../Toolchain/Build/Plan.mjs";
+import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
+import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
+import { resolveJobs, runPool } from "../../../../Toolchain/Build/Pool.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
@@ -35,7 +39,61 @@ const inputDriver = path.resolve(repo, "Driver/Input");
 const gpuDriver = path.resolve(repo, "Driver/Gpu");
 const testDriver = path.resolve(repo, "Driver/Test");
 const timeDriver = path.resolve(repo, "Driver/Time");
-const debugMaps = process.argv.includes("--debug-maps");
+
+function parseOptions(argv) {
+  const options = {
+    debugMaps: false,
+    jobs: "auto",
+    serial: false,
+    verify: false,
+    incremental: false,
+    full: false,
+    force: false,
+    dryRun: false,
+    verbose: false,
+    cacheDir: defaultCacheDir(repo),
+    cacheDirSet: false,
+    cacheMaxBytes: 0,
+    linkCache: false,
+    clearLinkCache: false,
+  };
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index];
+    if (arg === "--debug-maps") options.debugMaps = true;
+    else if (arg === "--serial") options.serial = true;
+    else if (arg === "--verify") options.verify = true;
+    else if (arg === "--incremental") options.incremental = true;
+    else if (arg === "--full") options.full = true;
+    else if (arg === "--force") options.force = true;
+    else if (arg === "--dry-run") options.dryRun = true;
+    else if (arg === "--verbose") options.verbose = true;
+    else if (arg === "--link-cache") options.linkCache = true;
+    else if (arg === "--clear-link-cache") options.clearLinkCache = true;
+    else if (arg === "--jobs" || arg === "--cache-dir" || arg === "--cache-max-bytes") {
+      const value = argv[index + 1];
+      if (value === undefined) throw new Error(`${arg} 缺少值`);
+      index += 1;
+      if (arg === "--jobs") options.jobs = value;
+      else if (arg === "--cache-dir") {
+        options.cacheDir = path.resolve(repo, value);
+        options.cacheDirSet = true;
+      } else {
+        const bytes = Number(value);
+        if (!Number.isInteger(bytes) || bytes < 0) throw new Error(`--cache-max-bytes 必须是非负整数，收到 ${value}`);
+        options.cacheMaxBytes = bytes;
+      }
+    }
+  }
+  options.jobs = resolveJobs(options.jobs);
+  if (options.serial) options.jobs = 1;
+  /* 增量路径的对象只作语法/缓存键，obrld 会按完整程序重建；链接缓存是最终产物级别的缓存，
+     默认跟 --incremental 一起开，避免每次重新链接 206 个目标。 */
+  if (options.incremental) options.linkCache = true;
+  return options;
+}
+
+const options = parseOptions(process.argv.slice(2));
+const debugMaps = options.debugMaps;
 const debugFiles = [
   path.resolve(root, "kernel/start.debug"),
   path.resolve(root, "os/sh.debug"),
@@ -44,6 +102,15 @@ if (!debugMaps) {
   for (const file of debugFiles) {
     fs.rmSync(file, { force: true });
   }
+}
+
+/* 默认走 modern 全量并行；--serial 明确回退到下面的旧串行路径。
+   --incremental 是迭代快路径：对象缓存 + 链接缓存，obrld 仍按完整程序重建，产物与全量逐字节一致。 */
+const modern = !options.serial && (options.incremental || options.full || options.force || options.dryRun
+  || options.verify || options.verbose || options.jobs !== 1 || options.cacheDirSet || options.linkCache || options.clearLinkCache);
+if (modern) {
+  const code = await runModernBuild(options);
+  process.exit(code);
 }
 
 const kernelIncludes = [
@@ -74,6 +141,248 @@ function compile(sources, output, extra) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`${sources[0]}\n${detail}`);
   }
+}
+
+function relative(file) {
+  return path.relative(repo, file).split(path.sep).join("/");
+}
+
+function runAsync(args, label) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(args[0], args.slice(1), { cwd: repo, windowsHide: true });
+    let stdout = "";
+    let stderr = "";
+    child.stdout?.on("data", (chunk) => { stdout += chunk.toString(); });
+    child.stderr?.on("data", (chunk) => { stderr += chunk.toString(); });
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolve();
+        return;
+      }
+      const detail = (stderr || stdout || `${label} 失败（退出码 ${code}）`).trim();
+      reject(new Error(detail));
+    });
+  });
+}
+
+function importNames(text) {
+  return [...text.matchAll(/^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/gm)].map((match) => match[1]);
+}
+
+function headerHashes(source, includes) {
+  const directories = [path.dirname(source), ...includes];
+  const seen = new Map();
+  const missing = [];
+  function visit(name) {
+    if (seen.has(name)) return;
+    let found = null;
+    for (const directory of directories) {
+      const candidate = path.join(directory, `${name}.mr`);
+      if (fs.existsSync(candidate)) {
+        found = candidate;
+        break;
+      }
+    }
+    if (found === null) {
+      seen.set(name, null);
+      missing.push(name);
+      return;
+    }
+    const text = fs.readFileSync(found, "utf8");
+    seen.set(name, sha256(text));
+    for (const inner of importNames(text)) visit(inner);
+  }
+  for (const name of importNames(fs.readFileSync(source, "utf8"))) visit(name);
+  return {
+    hashes: [...seen.entries()].sort(([left], [right]) => left.localeCompare(right)),
+    missing: missing.sort(),
+  };
+}
+
+function finalizeTarget(target, output) {
+  if (target.copyTo) {
+    for (const copy of target.copyTo) {
+      fs.copyFileSync(output, copy);
+      if (target.chmod !== undefined) fs.chmodSync(copy, target.chmod);
+    }
+  }
+  if (target.chmod !== undefined && fs.existsSync(output)) fs.chmodSync(output, target.chmod);
+}
+
+async function compileFullTarget(target, output) {
+  fs.mkdirSync(path.dirname(output), { recursive: true });
+  try {
+    await runAsync([compiler, ...target.sources, ...target.flags, "-o", output], target.id);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${target.sources[0]}\n${detail}`);
+  }
+  finalizeTarget(target, output);
+}
+
+function removeObsoleteNicArtifacts() {
+  for (const file of [
+    path.resolve(root, "lib/nicflat.zdll"),
+    path.resolve(root, "drivers/nic-v2.zo"),
+    path.resolve(root, "drivers/nic-v2.manifest"),
+  ]) {
+    fs.rmSync(file, { force: true });
+  }
+}
+
+function runProvision() {
+  const provision = spawnSync(process.execPath, [path.resolve(here, "provision.mjs")], { encoding: "utf8" });
+  if (provision.status !== 0) {
+    const detail = (provision.stderr || provision.stdout || provision.error?.message || "provision 失败").trim();
+    throw new Error(detail);
+  }
+}
+
+/* 验证增量/链接产物与整单元编译逐字节一致。当前只验内核：它跨模块最多，启动路径最敏感。
+   --verify 是门禁用，不进入默认构建；全量并行构建也可以加，代价是再编一次内核。 */
+async function verifyKernel(targets) {
+  const target = targets.find((item) => item.id === "kernel");
+  if (target === undefined) throw new Error("verify: 目标表里没有 kernel");
+  const temporary = path.join(os.tmpdir(), `zeros-verify-kernel-${process.pid}-${Date.now()}`);
+  try {
+    await runAsync([compiler, ...target.sources, ...target.flags, "-o", temporary], "verify/kernel");
+    const want = sha256(fs.readFileSync(target.output));
+    const got = sha256(fs.readFileSync(temporary));
+    if (want !== got) {
+      throw new Error(`verify kernel: 全量编译与当前产物不一致 want=${want} got=${got}`);
+    }
+    process.stdout.write(`verify kernel ok sha256=${want}\n`);
+  } finally {
+    fs.rmSync(temporary, { force: true });
+  }
+}
+
+async function runModernBuild(options) {
+  const incremental = options.incremental && !options.full;
+  if (options.clearLinkCache) {
+    await clearLinkCache(options.cacheDir);
+    process.stdout.write(`guest link-cache cleared ${relative(options.cacheDir)}\n`);
+    return 0;
+  }
+  const targets = guestTargets(repo, { debugMaps: options.debugMaps });
+  if (options.dryRun) {
+    process.stdout.write(`mode=${incremental ? "incremental" : "full"} jobs=${options.jobs} targets=${targets.length}\n`);
+    for (const target of targets) {
+      const output = target.temporary ? target.outputName : relative(target.output);
+      process.stdout.write(`${incremental ? "zlo" : "full"}: ${target.id} -> ${output} sources=${target.sources.length}\n`);
+    }
+    return 0;
+  }
+  if (!fs.existsSync(compiler)) throw new Error(`找不到宿主编译器 ${compiler}`);
+  const obrld = path.join(path.dirname(compiler), process.platform === "win32" ? "obrld.exe" : "obrld");
+  if (incremental && !fs.existsSync(obrld)) throw new Error(`找不到 ${obrld}`);
+  const started = Date.now();
+  let hits = 0;
+  let misses = 0;
+  let linkHits = 0;
+
+  if (!incremental) {
+    await runPool(targets, options.jobs, async (target) => {
+      const temporary = target.temporary === true;
+      const output = materializeTemporary(target);
+      try {
+        await compileFullTarget(target, output);
+      } finally {
+        if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
+      }
+    });
+    if (options.verify) await verifyKernel(targets);
+    removeObsoleteNicArtifacts();
+    runProvision();
+    process.stdout.write(`guest ok mode=full targets=${targets.length} jobs=${options.jobs} ms=${Date.now() - started}\n`);
+    return 0;
+  }
+
+  const compilerHash = hashFile(compiler);
+  const linkerHash = hashFile(obrld);
+  fs.mkdirSync(options.cacheDir, { recursive: true });
+  const inflight = new Map();
+  async function buildObject(source, includes, key, headers) {
+    if (!options.force) {
+      const cached = await readCache(options.cacheDir, key);
+      if (cached !== null) {
+        hits += 1;
+        if (options.verbose) process.stdout.write(`hit  ${relative(source)}\n`);
+        return cached.path;
+      }
+    }
+    const temp = path.join(options.cacheDir, `${key}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`);
+    fs.mkdirSync(path.dirname(temp), { recursive: true });
+    await runAsync([compiler, "-c", "-S", source, "-o", temp, "-version", "2", ...includes.flatMap((dir) => ["-I", dir])], relative(source));
+    const committed = await commitCache(options.cacheDir, key, temp, {
+      compiler: compilerHash,
+      source: relative(source),
+      sourceHash: sha256(fs.readFileSync(source)),
+      headers: headers.hashes,
+      missingHeaders: headers.missing,
+      includes: includes.map(relative),
+      flags: ["-c", "-S"],
+      languageVersion: 2,
+      format: "zlo1",
+    });
+    misses += 1;
+    if (options.verbose) process.stdout.write(`miss ${relative(source)}\n`);
+    return committed.path;
+  }
+  await runPool(targets, options.jobs, async (target) => {
+    const temporary = target.temporary === true;
+    const output = materializeTemporary(target);
+    const objects = [];
+    try {
+      for (const source of target.sources) {
+        const sourceRelative = relative(source);
+        const headers = headerHashes(source, target.includes);
+        const key = cacheKey({
+          format: "zlo1",
+          abiVersion: 1,
+          languageVersion: 2,
+          compiler: compilerHash,
+          source: sourceRelative,
+          sourceHash: sha256(fs.readFileSync(source)),
+          headers: headers.hashes,
+          includes: target.includes.map(relative),
+          flags: ["-c", "-S"],
+        });
+        if (!inflight.has(key)) inflight.set(key, buildObject(source, target.includes, key, headers));
+        objects.push(await inflight.get(key));
+      }
+      fs.mkdirSync(path.dirname(output), { recursive: true });
+      const dynamic = target.sources.some((source) => fs.readFileSync(source, "utf8").includes("#DYN"));
+      const linkFlags = [...target.linkFlags, ...(dynamic ? ["--dynamic"] : [])];
+      const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
+      const key = linkKey(objects, [...linkFlags, `linker:${linkerHash}`], target.id);
+      let linkHit = false;
+      if (options.linkCache && !options.force && !options.debugMaps) {
+        linkHit = await readLinkCache(options.cacheDir, key, writtenOutput);
+        if (linkHit) linkHits += 1;
+      }
+      if (!linkHit) {
+        try {
+          await runAsync([obrld, ...objects, ...linkFlags, "-o", output], target.id);
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          throw new Error(`${target.id}\n${detail}`);
+        }
+        if (options.linkCache && !options.debugMaps) await writeLinkCache(options.cacheDir, key, writtenOutput, { target: target.id });
+      }
+      finalizeTarget(target, writtenOutput);
+    } finally {
+      if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
+    }
+  });
+  if (options.verify) await verifyKernel(targets);
+  if (options.cacheMaxBytes > 0) await pruneCache(options.cacheDir, options.cacheMaxBytes);
+  removeObsoleteNicArtifacts();
+  runProvision();
+  const linkStatus = options.linkCache ? ` linkHits=${linkHits}` : "";
+  process.stdout.write(`guest ok mode=incremental targets=${targets.length} hits=${hits} misses=${misses}${linkStatus} jobs=${options.jobs} ms=${Date.now() - started}\n`);
+  return 0;
 }
 
 if (!fs.existsSync(compiler)) {
@@ -172,16 +481,25 @@ for (const entry of fs.readdirSync(appRoot, { withFileTypes: true })) {
       extras.push(full);
     }
   }
+  /* App 也可以静态链初版网络栈；只有源码真的 import 才追加，老 App 零变化。 */
+  const appText = bodies.map((full) => fs.readFileSync(full, "utf8")).join("\n");
+  const appExtras = [];
+  if (appText.includes("import net")) {
+    appExtras.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
+  }
+  if (appText.includes("import obr.print")) {
+    appExtras.push(path.resolve(lib, "obr.print.obr"));
+  }
   if (mainFile !== null) {
     const guest = entry.name === "sh" ? path.resolve(root, "os/sh") : path.resolve(root, "app", entry.name);
     const debug = debugMaps && entry.name === "sh" ? ["-debug"] : [];
-    compile([mainFile, ...extras, proc], guest, [...debug, ...userIncludes, ...includeArgs(dir)]);
+    compile([mainFile, ...extras, ...appExtras, proc], guest, [...debug, ...userIncludes, ...includeArgs(dir)]);
   }
   for (const full of checks) {
     const checkDir = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-app-"));
     try {
       compile(
-        [full, ...extras, ...guestLibs],
+        [full, ...extras, ...appExtras, ...guestLibs],
         path.resolve(checkDir, path.basename(full).slice(0, -4)),
         [...includeArgs(dir), "-I", memory],
       );
@@ -223,30 +541,35 @@ for (const name of ["obr.oct", "obr.path", "obr.line"]) {
     ["-shared", "-slot", "0", "-I", memory, "-I", board],
   );
 }
+/* M-I：obr.io 是带缓冲/设备状态的 .zdll，源码面依赖 print/proc/oct/text。 */
+compile(
+  [
+    path.resolve(lib, "obr.io.obr"),
+    path.resolve(lib, "obr.print.obr"),
+    proc,
+    path.resolve(lib, "obr.oct.obr"),
+    text,
+  ],
+  path.resolve(root, "lib/obr.io"),
+  ["-shared", "-slot", "0", "-I", memory, "-I", board],
+);
 compile(
   [path.resolve(nicDriver, "niclib.obr")],
   path.resolve(root, "lib/nic"),
   ["-shared", "-slot", "0", "-I", nicDriver, "-I", memory, "-I", board],
 );
-compile(
-  [path.resolve(nicDriver, "niclib.obr")],
-  path.resolve(root, "lib/nicflat"),
-  ["-shared", "-flat", "-slot", "0", "-I", nicDriver, "-I", memory, "-I", board],
-);
+removeObsoleteNicArtifacts();
 compile(
   [path.resolve(timeDriver, "time.obr"), proc],
   path.resolve(root, "lib/time"),
   ["-shared", "-slot", "0", "-I", timeDriver, "-I", memory, "-I", board],
 );
-/* 网卡热驱动测试程序。.zo 是标准 Obr PIE；版本放在文件名里。 */
+/* 网卡热驱动测试程序。.zo 是标准 Obr PIE；只保留一个可执行驱动。 */
 const zoDir = path.resolve(root, "drivers");
 fs.mkdirSync(zoDir, { recursive: true });
 const zoV1 = path.resolve(zoDir, "nic-v1.zo");
-const zoV2 = path.resolve(zoDir, "nic-v2.zo");
 compile([path.resolve(nicDriver, "niczo.obr")], zoV1, [...userIncludes, "-flat"]);
-fs.copyFileSync(zoV1, zoV2);
 fs.chmodSync(zoV1, 0o755);
-fs.chmodSync(zoV2, 0o755);
 compile(
   [path.resolve(testDriver, "flatmark.obr")],
   path.resolve(zoDir, "flat-v1.zo"),
@@ -294,6 +617,17 @@ for (const name of names) {
   if (source.includes("import obr.base")) {
     extra.push(base);
   }
+  /* M-I：obr.fmt 是无状态源码库；obr.io 走 .zdll，不需要把源码并进程序。 */
+  if (source.includes("import obr.fmt")) {
+    extra.push(path.resolve(lib, "obr.fmt.obr"), text);
+  }
+  /* 初版用户态网络命令：静态链 net + niclib；输出走 print 源库。 */
+  if (source.includes("import net")) {
+    extra.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
+  }
+  if (source.includes("import obr.print")) {
+    extra.push(path.resolve(lib, "obr.print.obr"));
+  }
   /* Bin/lib 下的公共源：按 import 追加，老命令不 import 就不进编译单元。
      同一公共源可能被多条 import 规则命中（如 binutil+nqslib），去重防重复定义。 */
   const binlib = path.resolve(bin, "lib", "binutil.obr");
@@ -309,13 +643,17 @@ for (const name of names) {
   if (source.includes("import editlib")) {
     extra.push(path.resolve(bin, "lib", "editlib.obr"));
   }
+  if (source.includes("import screen")) {
+    extra.push(path.resolve(bin, "lib", "screen.obr"));
+  }
   if (source.includes("import sccslib")) {
     extra.push(path.resolve(bin, "lib", "sccslib.obr"));
   }
   compile(
-    [path.resolve(bin, name), arg, proc, ...extra],
+    /* 同一公共源可能被多条 import 规则命中（obr.fmt 会带 obr.text），按路径去重防重复定义。 */
+    [path.resolve(bin, name), arg, proc, ...new Set(extra)],
     path.resolve(root, "bin", guest),
-    [...userIncludes, "-I", bin],
+    [...userIncludes, "-I", bin, "-I", path.resolve(bin, "lib")],
   );
 }
 

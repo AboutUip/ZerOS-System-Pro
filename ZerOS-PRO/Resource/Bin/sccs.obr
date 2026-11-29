@@ -10,6 +10,7 @@
    诊断英文 ASCII，描述符 2，前缀 sccs:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -48,7 +49,7 @@ deRfun main(): int {
         return finish(home, 1L);
       }
       pathLen = argLen(home, index);
-      copySpan(argPtr(home, index), pathBuf, pathLen);
+      obr::oct::copy(argPtr(home, index), pathBuf, pathLen);
     } else {
       break;
     }
@@ -66,7 +67,7 @@ deRfun main(): int {
   }
   index = index + 1L;
   /* 派生 /bin/<command>，改写操作数路径。 */
-  long saved = obr::proc::alloc(home, 139520L);
+  long saved = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   if (saved == 0L || scratch == 0L || saveWindow(home, saved) != 0L) {
     writeErr(home, "sccs: out of memory\n");
@@ -74,7 +75,7 @@ deRfun main(): int {
   }
   /* /bin/<command> 先落 scratch：cmdAt 指向活窗口，argsBegin/argsPush 会冲掉它。 */
   putText(scratch, 0L, "/bin/");
-  copySpan(cmdAt, scratch + 5L * 8L, cmdLen);
+  obr::oct::copy(cmdAt, scratch + 5L * 8L, cmdLen);
   if (argsBegin(home, saved) != 0L || argsPush(home, scratch + 5L * 8L, cmdLen) != 0L) {
     writeErr(home, "sccs: out of memory\n");
     return finish(home, 1L);
@@ -94,11 +95,11 @@ deRfun main(): int {
     } else {
       /* <path>/s.<name> */
       long g = obr::proc::alloc(home, 8192L * 8L);
-      copySpan(pathBuf, g, pathLen);
+      obr::oct::copy(pathBuf, g, pathLen);
       memory::storeOctet(47L, g + pathLen * 8L);
       memory::storeOctet(115L, g + (pathLen + 1L) * 8L);
       memory::storeOctet(46L, g + (pathLen + 2L) * 8L);
-      copySpan(at, g + (pathLen + 3L) * 8L, len);
+      obr::oct::copy(at, g + (pathLen + 3L) * 8L, len);
       ok = argsPush(home, g, pathLen + 3L + len);
     }
     index = index + 1L;

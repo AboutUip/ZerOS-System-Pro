@@ -50,7 +50,7 @@ deRfun main(): int {
       }
     }
   }
-  long saved = obr::proc::alloc(home, 139520L);
+  long saved = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   if (saved == 0L || scratch == 0L) {
     writeErr(home, "newgrp: out of memory\n");

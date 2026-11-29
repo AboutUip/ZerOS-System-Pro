@@ -43,17 +43,9 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 源在目的后面，从前向后拷。用于把后缀挪回段首。 */
 deRfun moveTail(long buf, long drop, long keep): void {
-  copySpan(buf + drop * 8L, buf, keep);
+  obr::oct::copy(buf + drop * 8L, buf, keep);
 }
 
 deRfun writeErr(long home, string text): void {
@@ -90,7 +82,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun miss(long home, long addr, long count): void {
@@ -120,7 +112,7 @@ deRfun emitReady(long home, Fold* run, long count): long {
     pending = pending - wrote;
     run.outAt = run.outAt + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -134,7 +126,7 @@ deRfun emitAt(long home, Fold* run, long addr, long count): long {
     if (chunk > room()) {
       chunk = room();
     }
-    copySpan(addr + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (emitReady(home, run, chunk) != 0L) {
       return 2L;
     }
@@ -406,7 +398,7 @@ deRfun pour(long home, Fold* run, long fd): long {
       }
       long base = obr::proc::bytes(home);
       long stash = base + room() * 8L;
-      copySpan(base, stash, n);
+      obr::oct::copy(base, stash, n);
       long index = 0L;
       while (index < n) {
         if (push(home, run, u8(stash + index * 8L)) != 0L) {

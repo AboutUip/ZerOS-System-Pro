@@ -15,6 +15,7 @@
    成功打印 job <N>。诊断英文 ASCII，描述符 2，前缀 uucp:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -50,7 +51,7 @@ deRfun main(): int {
         }
         if (o == 110L) {
           notifyLen = argLen(home, index);
-          copySpan(argPtr(home, index), notify, notifyLen);
+          obr::oct::copy(argPtr(home, index), notify, notifyLen);
         } else if (o == 103L) {
           grade = byteAt(argPtr(home, index));
         }
@@ -93,7 +94,7 @@ deRfun main(): int {
   plant(home, dir, dirLen);
   obr::proc::mkdir(home);
   /* 作业号。 */
-  copySpan(dir, p, dirLen);
+  obr::oct::copy(dir, p, dirLen);
   putText(p, dirLen, "/.next");
   long job = 1L;
   plant(home, p, dirLen + 5L);
@@ -140,7 +141,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), buf + total * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
       total = total + got;
       if (got < 4096L) {
         break;
@@ -148,7 +149,7 @@ deRfun main(): int {
     }
     obr::proc::close(home, fd);
     /* 内容副本 <dir>/data.<N> */
-    copySpan(dir, p, dirLen);
+    obr::oct::copy(dir, p, dirLen);
     putText(p, dirLen, "/data.");
     long plen = putNum(p, dirLen + 6L, job);
     plant(home, p, plen);
@@ -158,7 +159,7 @@ deRfun main(): int {
       obr::proc::close(home, fd);
     }
     /* 作业记录 <dir>/job.<N> */
-    copySpan(dir, p, dirLen);
+    obr::oct::copy(dir, p, dirLen);
     putText(p, dirLen, "/job.");
     plen = putNum(p, dirLen + 5L, job);
     plant(home, p, plen);
@@ -172,10 +173,10 @@ deRfun main(): int {
     long o = obr::proc::bytes(home);
     long n = 0L;
     n = putText(o, n, "state: Q\nsource: ");
-    copySpan(at, o + n * 8L, len);
+    obr::oct::copy(at, o + n * 8L, len);
     n = n + len;
     n = putText(o, n, "\ndest: ");
-    copySpan(destAt, o + n * 8L, destLen);
+    obr::oct::copy(destAt, o + n * 8L, destLen);
     n = n + destLen;
     memory::storeOctet(10L, o + n * 8L);
     n = n + 1L;
@@ -186,7 +187,7 @@ deRfun main(): int {
     n = n + 1L;
     if (notifyLen > 0L) {
       n = putText(o, n, "notify: ");
-      copySpan(notify, o + n * 8L, notifyLen);
+      obr::oct::copy(notify, o + n * 8L, notifyLen);
       n = n + notifyLen;
       memory::storeOctet(10L, o + n * 8L);
       n = n + 1L;

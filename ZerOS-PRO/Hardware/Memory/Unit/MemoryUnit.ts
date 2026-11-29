@@ -218,8 +218,8 @@ export namespace ZerOS {
           // 局部变量承接分配结果，避免 catch 路径对 readonly 字段二次赋值。
           let allocated: Uint8Array;
           try {
+            /* Uint8Array 规范保证零初始化；不要 fill(0) 重复写 8.5 GiB。 */
             allocated = new Uint8Array(size);
-            allocated.fill(0);
           } catch (caught: unknown) {
             this.Cells = new Uint8Array(0);
             this.CellCount = Uint32Root.Hardware.Memory.Uint32Zero;

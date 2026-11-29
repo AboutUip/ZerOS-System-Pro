@@ -7,7 +7,7 @@ const OBR = {
   volatile: "`volatile T*` 是指向 volatile 的指针：经 `*p` 的每次读写都真实发出（vld./vst. 面），窥孔的重复 load 合并、常量删读、store→load 转发、常量指针折叠全部屏蔽。点类型只接受单字标量。volatile↔普通指针隐式互转拒绝，同点类型显式转换才放行。",
   deRfun: "声明或定义一个函数。`.mr` 以分号结束，`.obr` 写函数体。",
   export: "导出这个函数。名字须是字母开头的标识符，才能作为 ZAP 的 `call` 标号。",
-  import: "引入一个模块。模块名是头文件名去掉 `.mr`。",
+  import: "引入一个模块。模块名是头文件名去掉 `.mr`（可带点）。先找平铺 `名字.mr`，再找点映射子目录（`obr.math` → `obr/math.mr`）；`obr.` 前缀只给官方库。同名两份编译失败。`.mr` 里也能 import 其它头（声明按传递闭包复用）。",
   namespace: "把后面的声明放进命名空间，调用时写成 `名字::函数`。",
   return: "从当前函数返回。返回值写在后面；`void` 函数只写 `return`。",
   if: "条件为真时执行后面的语句或块。条件按 ToBoolean 转成真假。",
@@ -16,7 +16,9 @@ const OBR = {
   for: "`for (初始; 条件; 步进)`。空条件当作真。`continue` 先做步进再回到条件。",
   async: "标在 `deRfun` 前面。只有这种函数里才能写 `await`。",
   await: "操作数必须是调用。现在就是一次普通调用，不挂起核心。",
-  struct: "值类型。字段按 64 位槽排开。`变量.字段` 读写。不能当参数或返回值。",
+  struct: "值类型。字段按 64 位槽排开。`变量.字段` 读写。结构体可以作参数和返回值（按字展平）。",
+  union: "`union 名字 { 成员; }`：成员全在偏移 0，裸重解释、无 tag（判别式由 class+enum 组合表达）。sizeof = 成员 sizeof 最大值（标量/指针按 64 位槽，packed 结构体按 bits）；值占 ceil(sizeof/64) 个 64 位字。成员只能是无析构的值类型（标量、指针、枚举、packed 结构体）；带 `@Destruct` 的类引用入 union 编译拒绝。成员按自己的值宽度做字节密度读写（byte 8 / short 16 / int 32 / long 64），整值赋值只允许同一 union。",
+  "@Packed": "写在 `struct` 声明前：字段按值自然宽度连续摆放、无填充（byte 8 / short 16 / int·char 32 / long·float·double·指针 64 位）。字段偏移是位偏移且必须 8 位对齐；`sizeof` = 各字段宽度和上取整到 8 位（位），`alignof` = 8（八位组粒度）。字段访问自动走字节密度（`ldi`/`sti` 的 octet/16/32/64 面），和手算八位组一致；未标注 struct 的布局完全不变（ABI 只加法）。字段只能是标量、指针、枚举或 packed 结构体；packed 结构体不能用常量聚合字面量。",
   enum: "整数常量。不写底层类型时是 `int`，`: long` 时是 `long`。使用时写成 `名字::值`。",
   class: "引用类型。`class 派生 : 基类`。方法的第一个参数是 `this`。`#VERSION 2` 的类在偏移 0 放 64 位对象头（class ID），字段从 64 位开始；版本 1 字段从 0 开始。",
   interface: "`#VERSION 2` 的接口。只声明方法（`deRfun 方法(参数): 返回;`），不写实现。实现写在 `class ... implements 接口`。接口变量是 64 位引用，通过对象头 class ID 动态派发。",
@@ -32,13 +34,13 @@ const OBR = {
   continue: "回到最近一层循环的条件。",
   goto: "跳到本函数里同名的标号。标号写成 `名字:`。",
   var: "声明一个变量。",
-  public: "公开可见。",
-  private: "仅本模块可见。",
+  public: "公开可见（缺省）。顶层声明缺省 public；private 是模块可见性，导入方看不到。",
+  private: "仅本模块可见。顶层声明（函数/常量/类型）用模块身份检查；类/结构体成员仍按类身份 + `@Friend` 检查。同模块的自由函数可以访问本模块类型的 private 成员。private 函数不能 export。",
   static: "静态存储。函数之间保留这份值。",
   out: "出参形参修饰词（写在参数类型前）：只写——调用前不必初始化，被调方负责写。ABI 逐位等于 `T*` + `&x`（传一个地址字），与存量 `long*` 函数互调。实参必须是可赋值左值（变量/字段/下标/*指针）；形参名不能当值用。多返回值 = 多个 out（状态返回 + 结果出参）。out 形参函数禁止内联；`@Fails` 失败路径不写出参。",
   ref: "出参形参修饰词（写在参数类型前）：读写——实参调用前必须已初始化。ABI 逐位等于 `T*` + `&x`。实参必须是可赋值左值。修饰词进签名：`f(out long)`、`f(ref long)`、`f(long)` 是三个函数（重载、接口实现比对都按修饰词区分）。",
   "#VERSION": "语言版本。可写 1 或 2，省略是 1。版本 2 启用 interface、implements、const、switch、for-in 和 64 位对象头；同一编译单元不能混用 1 和 2。",
-  "#LINK": "项目链接范围。列出本程序要一起编译的路径。",
+  "#LINK": "跨文件调用白名单（写在调用方文件头）：`/` 通配全部，`/文件名.obr` 只允许该调用方。无 `#LINK` = 同一编译单元全见；内核互指白名单就是它的用例。",
   "#DYN": "本文件要动态装入头文件里声明的函数。不写参数。真正的函数体在 .lib 里，装入时再接上。",
   void: "无返回值。只能作函数返回类型，不能用来声明变量。",
   boolean: "布尔类型。字面量是 true 和 false。",
@@ -60,18 +62,22 @@ const OBR = {
   set: "`set[元素]`。`new set[元素]()`。`has` / `add` / `remove`。不能用下标。",
   map: "`map[键, 值]`。`new map[键, 值]()`。`has` / `put` / `get` / `remove`。没有这个键时 `get` 停机。",
   span: "`span[T]` 两字切片值类型（元素位地址 + 元素个数），零分配、按结构体值语义传参/返回。`span[T](地址, 个数)` 构造（地址是指针或整数位址）；`s[i]`/`s[i] = v` 按元素值宽度（alignof：byte 8、short 16、int/char 32、long/float/double/指针 64 位）在八位组区访问；`s.sub(起, 个数)` 子切片；`.data`/`.count` 读两字（只读）。下标/子切片越界是失败值（code 1，try/?/throw 可接，未接住终止 rax = -code）。元素只收标量和指针；槽密度区（array/list/set/map）不用 span。",
+  fn: "`fn(参数): 返回` 是函数指针类型，值 = 裸 64 位代码地址（ZIP 链接映像里是指令编号、原生映像里是位地址），不带闭包上下文。`&函数名` 取地址；`fptr(实参)` / `table[i](实参)` / `obj.cb(实参)` 间接调用；可作参数、返回值、字段、数组元素。空指针调用产生失败值（code 4），走 try/@Fails/未接住终止 rax=-code 的既有链。`@Fails fn(...)` 是可失败形：可以指向不可失败函数（取过地址的函数返回前把 r1 归零），反之编译拒绝。签名参与赋值/实参/重载/mangling；`out`/`ref` 形参的修饰词保留在签名里。签名只接受单字类型（结构体/span 传指针）。需要 `#VERSION 2`；跨映像传递（导入/导出、动态库、PIE）拒绝。绑定方法（闭包上下文）不支持——要上下文就显式传结构体指针。",
   "@Overwrite": "写在派生类方法前，声明覆盖基类同签名方法。基类链上必须有同签名方法（参数类型序列、返回类型完全一致），否则编译失败。需要 `#VERSION 2`。方法槽里有 `@Overwrite` 后，解析到该槽的调用按对象头 class ID 走方法表派发；没有覆盖的槽保持静态直呼，没有虚表开销。不能写在构造上。",
   "@Destruct": "标注析构方法：零参、`: void`、每类至多一个，不能同时 `@Overwrite`，不能写在构造上。需要 `#VERSION 2`。析构绑定所有权：只有 `new` 直接初始化的类变量是所有者；作用域退出和 `return` 时按 LIFO 析构（循环体是每轮作用域）。派生析构跑完自动链基类析构。任务被放弃时由 `__dtor_sweep` 清扫记录链完成析构。",
-  "@Fails": "标注可失败函数。`throw 失败值;`、`try/catch`、`f(...)?` 都降级为早退和 goto。失败归宿：最近的 `try` → `catch` 绑定失败值；`@Fails` 函数 → 沿返回通道传给调用方（跨帧包一层原因）；都没有 → 终止，`rax = -状态`。不能标在析构上；接口实现的失败性必须与接口一致。",
+  "@Fails": "标注可失败函数，或写成 `@Fails fn(...)` 表示可失败函数指针类型。`throw 失败值;`、`try/catch`、`f(...)?` 都降级为早退和 goto。失败归宿：最近的 `try` → `catch` 绑定失败值；`@Fails` 函数 → 沿返回通道传给调用方（跨帧包一层原因）；都没有 → 终止，`rax = -状态`。不能标在析构上；接口实现的失败性必须与接口一致。可失败 fn 可以指向不可失败函数（取过地址的函数返回前把 r1 归零），不可失败 fn 不能收可失败函数地址。",
   "@Friend": "`@Friend(类名[, 类名...])` 写在类声明前（授权整类）或成员前（授权该成员）。被列出的类的方法可以访问对应 `private` 成员。friend 不继承，列出的必须是类。",
   "@Callfun": "`@Callfun(文件.obr)` 只允许列出的源文件调用本函数。`@Callfun(*)` 与不写一样；`@Callfun(!*)` 禁止用户代码调用。",
   fail: "内置失败值引用对象（`#VERSION 2`）。字段 `code: long`、`cause: fail`（原因链）、`note: string`。`fail.of(状态)` / `fail.of(状态, 备注)` 构造；同名局部变量可以遮蔽它。容器错误也是失败：下标越界 `code = 1`、空 `pop` `code = 2`、映射缺键 `code = 3`。",
   throw: "`throw 失败值;` 抛出失败。失败值原样出本帧；没有 `try` 也没有 `@Fails` 归宿时终止，`rax = -状态`。",
   try: "`try { ... } catch (fail e) { ... }`。接住最近的失败并绑定失败值；跳 `catch` 前析构被跳过的作用域。失败穿过 `await`（失败值随返回值通道走）。",
   catch: "`catch (fail e)` 绑定捕获的失败值（原样得到，含 `code` / `cause` / `note`）。",
-  sizeof: "编译期内建：`sizeof(T)` 是类型 T 的存储跨度（槽粒度，单位位）——标量/指针/引用 64 位一槽，struct = 字段数×64，class =（对象头+字段数）×64（含对象头，`#VERSION 2` 有 1 字头）。Sema 期折成 `long` 常量，零运行时。sizeof 是槽跨度：`byte` 的 sizeof 是 64。",
-  offsetof: "编译期内建：`offsetof(T, 字段名)` 是字段的位偏移（单位位，class 含对象头）。T 限 struct/class，只接受直接字段名，嵌套两级相加。折成 `long` 常量。",
-  alignof: "编译期内建：`alignof(T)` 是值在八位组区的自然宽度（单位位）：byte 8、short 16、int 32、char 32、boolean 8、long/float/double/指针/引用 64；struct/class 是各字段最大值。alignof 是值自然宽度：`byte` 的 alignof 是 8。",
+  defer: "`defer 表达式;`（调用或赋值）：执行到这一句时登记进析构记录栈（合成记录），到作用域退出 / `return` / 失败传播 / 放弃清扫时按 LIFO 执行——和 `@Destruct` 对象共用同一条栈、同一逆序（后注册先执行），两者按注册顺序自然交错。循环体是每轮的作用域：每轮登记、每轮执行；没走到的语句不补跑。带 `defer` 的函数不能写 `goto`、不能内联。表达式在出口执行（读到的是出口时的值），`?` 与可失败操作拒绝（清扫路径没有失败归宿）。",
+  assert: "`assert 表达式 [, \"消息\"];`：条件为假 = `panic`（带 file:line；消息进静态串表）。条件恒假的常量表达式编译期就报错；恒真也照常发运行时检查（assert 不剔除）。括号形 `assert (条件, \"消息\");` 同义。",
+  panic: "`panic(\"消息\");`：不可恢复停机——消息连同 file:line 写 fd 2，然后停机。退出码两条口径：guest（`-pie` 映像，build-guest 给每个用户程序（含 /bin）的标记）按服务 28 交出退出码 255（= -1 的八位组口径；核上的普通 halt 固定成 0）；裸映像/纯 CPU 仿真（含内核自身）halt 后 `rax = -1`。与失败值分开：可恢复用失败值（`rax = -code`），panic 不返回、不跑 defer 与析构。实参必须是字符串字面量。",
+  sizeof: "编译期内建：`sizeof(T)` 是类型 T 的存储跨度（槽粒度，单位位）——标量/指针/引用 64 位一槽，struct = 字段数×64，class =（对象头+字段数）×64（含对象头，`#VERSION 2` 有 1 字头）。`@Packed` 结构体 = 字段宽度和上取整到 8 位；union = 成员 sizeof 最大值。Sema 期折成 `long` 常量，零运行时。sizeof 是槽跨度：`byte` 的 sizeof 是 64。",
+  offsetof: "编译期内建：`offsetof(T, 字段名)` 是字段的位偏移（单位位，class 含对象头）。T 限 struct/union/class，只接受直接字段名，嵌套两级相加；union 的成员全是 0。折成 `long` 常量。",
+  alignof: "编译期内建：`alignof(T)` 是值在八位组区的自然宽度（单位位）：byte 8、short 16、int 32、char 32、boolean 8、long/float/double/指针/引用 64；struct/class 是各字段最大值，`@Packed` 结构体恒 8，union 是成员最大值。alignof 是值自然宽度：`byte` 的 alignof 是 8。",
 };
 
 const ZAP = {
@@ -239,11 +245,40 @@ const LIBRARY = {
   "memory::storeOctet": "`storeOctet(value, address)` — 按位地址写 8 位。",
   "obr::atomic::load": "`load(p, order)` — 读 `volatile long*` 共享字（volatile 读）。order 是 MemoryOrder 常量（Acquire/Release/SeqCst，编译期标注）。运行时动作余量，见 README 余量清单。",
   "obr::atomic::store": "`store(p, value, order)` — 写 `volatile long*` 共享字（volatile 写）。单字 64 位对齐 store 原子是语义下限。",
-  "obr::atomic::cas": "`cas(p, expect, value, order)` — 比较并交换，返回旧值。经监督核信箱服务序列化（运行时余量，本轮调用是停机桩）。",
-  "obr::atomic::fetchAdd": "`fetchAdd(p, delta, order)` — 原子加，返回旧值。经监督核信箱服务序列化（运行时余量，本轮调用是停机桩）。",
+  "obr::atomic::cas": "`cas(p, expect, value, order)` — 比较并交换，返回旧值。guest 经监督核信箱服务 84 序列化（64 位对齐；旧值 +320）；裸映像/动态库仍是停机桩。",
+  "obr::atomic::fetchAdd": "`fetchAdd(p, delta, order)` — 原子加，返回旧值。guest 经监督核信箱服务 85 序列化（64 位对齐；旧值 +320）；裸映像/动态库仍是停机桩。",
   "obr::atomic::MemoryOrder": "内存序三档：Acquire = 丢本核读缓存后读；Release = 写后发布到主板；SeqCst = 两者叠加。不提供 relaxed。是编译期标注参数，不进运行时。",
-  "memory::fence": "`fence()` — 内存栅栏：本核已写的交上主板 + 丢本核读缓存（release+acquire 全屏障，一档）。运行时下限是轻量 svc（余量，本轮调用是停机桩）。"
+  "memory::fence": "`fence()` — 内存栅栏：本核已写的交上主板 + 丢本核读缓存（release+acquire 全屏障，一档）。guest 发轻量 svc 86；裸映像/内核/固件走既有 flush 边界。",
+  "obr::fmt::text": "`text(value, base, width, fill, align)` — 整数转文本：进制 2..36、最小宽度 0..256、填充码点 0..255、align 0 右/1 左。负数减号算在宽度里，右对齐补零在减号之后。失败值：1 进制、2 宽度、3 填充、5 对齐；用 try/?/@Fails 接，失败不写返回值。",
+  "obr::fmt::format": "`format(spec, value)` — 简易格式串：文字原样抄，恰好一个 `%[0|-][宽度]d/i/x/X/o/b`，`%%` 是百分号本身；不支持正号、精度、多个转换。格式错失败值 4（宽度越界 2）。",
+  "obr::fmt::pad": "`pad(text, width, fill, align)` — 把字符串补到 width 个码点（不按 UTF-8 八位组），fill 是填充码点、align 0 右/1 左；已经够宽不截断。宽度/填充/对齐越界分别是失败值 2/3/5。",
+  "obr::fmt::hex": "`hex(value, digits)` — 十六进制文本，digits 是最小位数（补零），失败码同 `obr::fmt::text`。",
+  "obr::fmt::dec": "`dec(value)` — 十进制文本，失败码同 `obr::fmt::text`。",
+  "obr::fmt::bin": "`bin(value, digits)` — 二进制文本，digits 是最小位数（补零），失败码同 `obr::fmt::text`。",
+  "obr::io::print": "`print(home, text)` — 追加字符串到 obr.print 的 4096 八位组缓冲；输出失败是失败值 1。函数体在 /lib/obr.io.zdll（#DYN）。",
+  "obr::io::println": "`println(home, text)` — 追加字符串再加一个换行；输出失败是失败值 1。",
+  "obr::io::printBytes": "`printBytes(home, span[byte])` — 追加一段八位组；负容量/输出失败是失败值 9/1。",
+  "obr::io::flush": "`flush(home)` — 把 obr.print 缓冲里剩下的字节写到描述符 1；输出失败是失败值 1。",
+  "obr::io::read": "`read(home, fd, offset, span[byte])` — 从描述符按块读，span.count 是容量，返回实际个数；内核状态非 0 时失败值是 `100 + 状态`（101..107）。",
+  "obr::io::write": "`write(home, fd, offset, span[byte])` — 把 span 搬进窗口字节区再按块写，返回实际个数；内核状态非 0 时失败值是 `100 + 状态`（101..107）。",
+  "obr::io::writeAll": "`writeAll(home, fd, offset, span[byte])` — 反复写直到写完或没有进展；返回总个数，没有进展是失败值 9。",
+  "obr::io::writeText": "`writeText(home, fd, offset, text)` — 把字符串按 UTF-8 编进窗口字节区再写，返回八位组数；编码或容量错是失败值 9。",
+  "obr::io::lineOpen": "`lineOpen(home, fd)` — 分配一份行读状态（5 个字 + 4096 八位组缓存），从偏移 0 开始；分配失败是失败值 2。用完交给 lineClose。",
+  "obr::io::lineClose": "`lineClose(home, state)` — 释放 lineOpen 的状态块。",
+  "obr::io::readLine": "`readLine(home, state, span[byte] line, out long used)` — 读一行到 line（容量 = .count），去掉行尾 \\n 和紧邻的 \\r；0 = 一行、1 = 末尾残行；失败值 9 参数/容量、10 行太长（前缀不回退）、101..107 设备状态。失败路径不写 used。",
+  "obr::io::lineEnd": "`lineEnd(span[byte] buf, used)` — 纯函数，在前 used 个八位组里找第一个换行，返回下标；没有或 used 越界是 -1。",
+  "obr::io::lineFirst": "`lineFirst(span[byte] buf, used, out long consumed)` — 纯函数，交出第一行（去掉 \\n 和紧邻 \\r），consumed 包括换行；没有换行失败值 8、used 越界 9。返回的 span 指向 buf 本身。",
+  "obr::oct::zero": "`zero(span[byte])` / `zero(addr, count)` — memset(0)，返回清零的八位组数；旧 (地址, 个数) 形态转调 span 版。不失败。",
+  "obr::oct::eq": "`eq(span[byte], span[byte])` / `eq(a, b, count)` — memcmp：相同 1、不同 0、长度不齐 0；旧的字符串形态 `eq(addr, count, string)` 仍按码点比较。"
 };
+
+/* M-G：端序原语（obr.oct）。单参 = get，双参 = put；实现用乘除不用移位。 */
+for (const width of [16, 32, 64]) {
+  LIBRARY[`obr::oct::le${width}`] =
+    `le${width}(地址[, 值]) — 小端端序原语（低位在前）。单参读回值，双参把值写进八位组序列；地址是位地址、相邻八位组隔 8 位。与 packed 结构体字段访问同一字节密度口径。`;
+  LIBRARY[`obr::oct::be${width}`] =
+    `be${width}(地址[, 值]) — 大端端序原语（高位在前）。单参读回值，双参把值写进八位组序列；地址是位地址、相邻八位组隔 8 位。与 packed 结构体字段访问同一字节密度口径。`;
+}
 
 function lookupLibrary(word) {
   return LIBRARY[word] || null;

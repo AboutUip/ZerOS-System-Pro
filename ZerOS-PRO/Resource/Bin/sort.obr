@@ -105,14 +105,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun lineWord(long lines, long row, long word): long {
   return memory::load64(lines + row * rowStride() + word * 64L);
 }
@@ -162,7 +154,7 @@ deRfun miss(long home, long addr, long count): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 字节区开头已经放好 count 个八位组，count 不超过 4096。
@@ -190,7 +182,7 @@ deRfun writeReady(long home, long fd, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -204,7 +196,7 @@ deRfun writeSpan(long home, long fd, long* place, long addr, long count): long {
     if (chunk > chunkMax()) {
       chunk = chunkMax();
     }
-    copySpan(addr + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, fd, place, chunk) != 0L) {
       return 1L;
     }

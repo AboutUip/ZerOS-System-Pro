@@ -160,14 +160,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun copyWords(long from, long to, long count): void {
   long index = 0L;
   while (index < count) {
@@ -256,7 +248,7 @@ deRfun miss(long home, long addr, long count, long silent): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun isDash(long addr, long count): long {
@@ -316,7 +308,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -329,7 +321,7 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
     if (chunk > chunkMax()) {
       chunk = chunkMax();
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, place, chunk) != 0L) {
       return 1L;
     }
@@ -438,7 +430,7 @@ deRfun addOne(Box* box, long addr, long count): long {
   }
   long index = box.npat;
   memory::store64(count, patLenAt(box.pats, index));
-  copySpan(addr, patTextAt(box.pats, index), count);
+  obr::oct::copy(addr, patTextAt(box.pats, index), count);
   box.npat = index + 1L;
   return 0L;
 }
@@ -496,7 +488,7 @@ deRfun readAll(Box* box, long fd, long buf, long* got): long {
         writeErr(box.home, "grep: pattern file too large\n");
         return 1L;
       }
-      copySpan(obr::proc::bytes(box.home), buf + total * 8L, n);
+      obr::oct::copy(obr::proc::bytes(box.home), buf + total * 8L, n);
       total = total + n;
       offset = offset + n;
     }
@@ -1830,7 +1822,7 @@ deRfun readChunk(Box* box, long fd, long stage, long* fileOff, long* got): long 
   if (n > chunkMax()) {
     n = chunkMax();
   }
-  copySpan(obr::proc::bytes(box.home), stage, n);
+  obr::oct::copy(obr::proc::bytes(box.home), stage, n);
   *fileOff = *fileOff + n;
   *got = n;
   return 0L;

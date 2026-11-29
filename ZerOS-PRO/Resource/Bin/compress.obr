@@ -98,14 +98,37 @@ deRfun parseBits(long at, long len, long* out): long {
   return 1L;
 }
 
-deRfun writeFd(long home, long fd, long* off, long count): long {
-  long pending = count;
+/* 输出先攒在窗口里再整段写。每写几字节就做一次 NAS 的
+   begin/stage/finish 握手，会把编码拖成每个码一次往返。
+   outBuf（bytes(home)+512K 位之后）第一格放已攒字节数，数据从 +64 位起。 */
+deRfun outFill(long home): long {
+  return memory::load64(obr::proc::bytes(home) + 524288L);
+}
+
+deRfun outSetFill(long home, long value): void {
+  memory::store64(value, obr::proc::bytes(home) + 524288L);
+}
+
+deRfun outData(long home): long {
+  return obr::proc::bytes(home) + 524288L + 64L;
+}
+
+deRfun flushOut(long home, long fd, long* off): long {
+  long fill = outFill(home);
+  if (fill < 1L) {
+    return 0L;
+  }
+  long data = outData(home);
+  long pending = fill;
+  long moved = 0L;
+  long at = *off;
   while (pending > 0L) {
     long chunk = pending;
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    if (obr::proc::write(home, fd, *off, chunk) != 0L) {
+    copySpan(data + moved * 8L, obr::proc::bytes(home), chunk);
+    if (obr::proc::write(home, fd, at, chunk) != 0L) {
       return 1L;
     }
     long wrote = obr::proc::slot(home, 320L);
@@ -116,11 +139,29 @@ deRfun writeFd(long home, long fd, long* off, long count): long {
       wrote = chunk;
     }
     pending = pending - wrote;
-    *off = *off + wrote;
-    if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+    at = at + wrote;
+    moved = moved + wrote;
   }
+  *off = at;
+  outSetFill(home, 0L);
+  return 0L;
+}
+
+deRfun writeFd(long home, long fd, long* off, long count): long {
+  long fill = outFill(home);
+  if (fill + count > 32768L) {
+    if (flushOut(home, fd, off) != 0L) {
+      return 1L;
+    }
+    fill = 0L;
+  }
+  long data = outData(home);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet(obr::proc::bytes(home) + index * 8L) & 255L, data + (fill + index) * 8L);
+    index = index + 1L;
+  }
+  outSetFill(home, fill + count);
   return 0L;
 }
 
@@ -212,7 +253,8 @@ deRfun flushAcc(long home, long fd, long* outOff, long* acc, long* accBits): lon
   return 0L;
 }
 
-deRfun compressStream(long home, long inFd, long outFd, long maxbits, long verbose, long* origOut, long* compOut): long {
+deRfun compressStream(long home, long inFd, long outFd, long startOff, long maxbits, long verbose, long* origOut, long* compOut): long {
+  outSetFill(home, 0L);
   long tab = obr::proc::alloc(home, 65536L * 128L);
   long hold = obr::proc::alloc(home, 4096L * 8L);
   if (tab == 0L || hold == 0L) {
@@ -222,7 +264,7 @@ deRfun compressStream(long home, long inFd, long outFd, long maxbits, long verbo
   long nbits = 9L;
   long limit = 512L;
   tableInit(maxbits, &nextCode, &nbits, &limit);
-  long outOff = 0L;
+  long outOff = startOff;
   long acc = 0L;
   long accBits = 0L;
   long orig = 0L;
@@ -242,10 +284,18 @@ deRfun compressStream(long home, long inFd, long outFd, long maxbits, long verbo
   long w = 0L;
   while (1L == 1L) {
     if (bufPos >= bufLen) {
-      if (obr::proc::read(home, inFd, inOff, 4096L) != 0L) {
-        return 1L;
+      /* 0 个字节可能是暂存区一时没交上来，不能立刻当 EOF。 */
+      long tries = 0L;
+      while (tries < 4L) {
+        if (obr::proc::read(home, inFd, inOff, 4096L) != 0L) {
+          return 1L;
+        }
+        bufLen = obr::proc::slot(home, 320L);
+        if (bufLen > 0L) {
+          break;
+        }
+        tries = tries + 1L;
       }
-      bufLen = obr::proc::slot(home, 320L);
       if (bufLen < 1L) {
         break;
       }
@@ -257,7 +307,7 @@ deRfun compressStream(long home, long inFd, long outFd, long maxbits, long verbo
       orig = orig + bufLen;
       bufPos = 0L;
     }
-    long c = u8(hold + bufPos * 8L);
+    long c = u8(hold + bufPos * 8L) & 255L;
     bufPos = bufPos + 1L;
     if (gotFirst == 0L) {
       w = c;
@@ -296,6 +346,9 @@ deRfun compressStream(long home, long inFd, long outFd, long maxbits, long verbo
     }
   }
   if (flushAcc(home, outFd, &outOff, &acc, &accBits) != 0L) {
+    return 1L;
+  }
+  if (flushOut(home, outFd, &outOff) != 0L) {
     return 1L;
   }
   *origOut = orig;
@@ -355,7 +408,7 @@ deRfun compressPath(long home, long pathAt, long pathLen, long force, long verbo
   long outFd = obr::proc::slot(home, 192L);
   long orig = 0L;
   long comp = 0L;
-  long st = compressStream(home, inFd, outFd, maxbits, verbose, &orig, &comp);
+  long st = compressStream(home, inFd, outFd, 0L, maxbits, verbose, &orig, &comp);
   obr::proc::close(home, inFd);
   obr::proc::close(home, outFd);
   if (st != 0L) {
@@ -371,10 +424,45 @@ deRfun compressPath(long home, long pathAt, long pathLen, long force, long verbo
   return 0L;
 }
 
+/* -c：把每个文件压到标准输出。outOff 在多个文件之间累加，流不互相覆盖。 */
+deRfun stdoutOne(long home, long pathAt, long pathLen, long maxbits, long verbose, long* outOff): long {
+  long orig = 0L;
+  long comp = 0L;
+  if (pathLen == 1L && u8(pathAt) == 45L) {
+    if (compressStream(home, 0L, 1L, *outOff, maxbits, verbose, &orig, &comp) != 0L) {
+      return 1L;
+    }
+    *outOff = *outOff + comp;
+    return 0L;
+  }
+  if (pathLen < 1L || pathLen > 8192L) {
+    writeErr(home, "compress: ");
+    writeErrSpan(home, pathAt, pathLen);
+    writeErr(home, ": No such file or directory\n");
+    return 1L;
+  }
+  plant(home, pathAt, pathLen);
+  if (obr::proc::open(home, 0L) != 0L) {
+    writeErr(home, "compress: ");
+    writeErrSpan(home, pathAt, pathLen);
+    writeErr(home, ": No such file or directory\n");
+    return 1L;
+  }
+  long inFd = obr::proc::slot(home, 192L);
+  long st = compressStream(home, inFd, 1L, *outOff, maxbits, verbose, &orig, &comp);
+  obr::proc::close(home, inFd);
+  if (st != 0L) {
+    return 1L;
+  }
+  *outOff = *outOff + comp;
+  return 0L;
+}
+
 deRfun main(): int {
   long home = obr::proc::home();
   long force = 0L;
   long verbose = 0L;
+  long toStdout = 0L;
   long maxbits = 16L;
   long index = 1L;
   long count = argc(home);
@@ -394,6 +482,8 @@ deRfun main(): int {
         force = 1L;
       } else if (ch == 118L) {
         verbose = 1L;
+      } else if (ch == 99L) {
+        toStdout = 1L;
       } else if (ch == 98L) {
         cursor = cursor + 1L;
         if (cursor < len) {
@@ -431,10 +521,22 @@ deRfun main(): int {
   if (index >= count) {
     long orig = 0L;
     long comp = 0L;
-    if (compressStream(home, 0L, 1L, maxbits, verbose, &orig, &comp) != 0L) {
+    if (compressStream(home, 0L, 1L, 0L, maxbits, verbose, &orig, &comp) != 0L) {
       return finish(home, 1L);
     }
     return finish(home, 0L);
+  }
+  if (toStdout == 1L) {
+    long outOff = 0L;
+    while (index < count) {
+      long at = argPtr(home, index);
+      long len = argLen(home, index);
+      if (stdoutOne(home, at, len, maxbits, verbose, &outOff) != 0L) {
+        fail = 1L;
+      }
+      index = index + 1L;
+    }
+    return finish(home, fail);
   }
   while (index < count) {
     long at = argPtr(home, index);

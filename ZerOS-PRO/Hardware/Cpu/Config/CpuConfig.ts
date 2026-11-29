@@ -16,6 +16,8 @@
  *   2. 官方标定
  */
 
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
+
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
@@ -52,45 +54,48 @@ export namespace ZerOS {
 
         /**
          * 官方实现声明的核心数。
-         * 0 是固件画面。2 是内核。1 的数据窗给定沙盒客程序，平时由内核调度空转。
+         * 由 MachineSpec 的 coreCount 派生。0 是固件画面，1 是沙盒，2 是内核，
          * 3 至 7 给服务、驱动和用户程序。这不是协议要求的个数。
          */
-        export const OfficialCoreCount = 8;
+        export const OfficialCoreCount = MachineLayoutRoot.Hardware.Machine.CoreCount;
 
-        /**
-         * 版本 1 装入不改立即数，编译器用 -slot 把栈和堆写死在目标核心。
-         * 版本 2 种类 1 的数据重定位，以及动态库的 attach，都加上目标核心相对 0 号的这份位移。
-         * 槽距和数据下限与沙盒、内核窗口相同，是标定，不是协议。
-         */
         /**
          * 官方实现的上下文槽个数。
-         * 协议只规定 1 至 256。这一份标定取满 256。
+         * 协议只规定 1 至 256。由 MachineSpec 的 officialSlotCount 派生。
          * 任务表是 512 份，多出来的由内核在这 256 个槽里自动领。
          */
-        export const OfficialSlotCount = 256;
-
-        export const RelocateSlotBits = 268435456;
-
-        /** 小于这个地址的立即数属于固件格子，-slot 不加。 */
-        export const RelocateDataFloor = 1048576;
+        export const OfficialSlotCount = MachineLayoutRoot.Hardware.Machine.OfficialSlotCount;
 
         /**
-         * 映射区的终点。八颗窗口之后、兼容尾区之前。
+         * 一槽的位宽。由 MachineSpec 的 slotBits 派生。
+         * 编译器 -slot、内核 kSlot 和窗口布局都必须从这里取，不再各写一份。
+         */
+        export const RelocateSlotBits = MachineLayoutRoot.Hardware.Machine.SlotBits;
+
+        /** 小于这个地址的立即数属于固件格子，-slot 不加。由 MachineSpec 派生。 */
+        export const RelocateDataFloor = MachineLayoutRoot.Hardware.Machine.DataFloorBits;
+
+        /**
+         * 映射区的终点。由 MachineSpec 的 RAM 末端减兼容尾区派生。
          * mmap 和字体文件停在这里，不进入后面的 16 MiB。
          */
-        export const MapEndBits = 2432696320;
+        export const MapEndBits = MachineLayoutRoot.Hardware.Machine.MapEndBits;
 
-        /** 兼容尾区的位数。8 颗 2MiB，共 16 MiB。前 4096 个八位组只给陷入帧。 */
-        export const CompatTailBits = 134217728;
+        /** 兼容尾区的位数。由 CompatSpaceBytes × 8 派生，不再单独手写。 */
+        export const CompatTailBits = MachineLayoutRoot.Hardware.Machine.CompatTailBits;
 
-        /** 兼容任务的用户空间，单位是八位组。包含页 0。 */
-        export const CompatSpaceBytes = 16777216;
+        /** 兼容任务的用户空间，单位是八位组。包含页 0。由 MachineSpec 派生。 */
+        export const CompatSpaceBytes = MachineLayoutRoot.Hardware.Machine.CompatSpaceBytes;
 
         /** 任务自己能用的最低用户八位组地址。更低的一页是陷入帧。 */
-        export const CompatUserFloor = 4096;
+        export const CompatUserFloor = MachineLayoutRoot.Hardware.Machine.CompatUserFloorBytes;
 
-        /** 位元线长度。153 颗 2MiB。末尾 8 颗是兼容尾区。bound 未设置时查询返回这个长度。 */
-        export const LineBits = 2566914048;
+        /**
+         * 位元线长度。由 MachineSpec 的 addressBits 派生，是 CPU 地址宽度，
+         * 不再是“已装内存位数”。内存容量由 MemoryConfig / MachineLayout.RamBits 表示。
+         * bound 未设置时查询返回这个长度。
+         */
+        export const LineBits = MachineLayoutRoot.Hardware.Machine.LineBits;
       }
     }
   }

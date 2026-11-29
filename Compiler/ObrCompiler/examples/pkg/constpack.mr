@@ -1,0 +1,9 @@
+/* M-J：头文件可以 import 其它头，声明经传递闭包复用（这里用 pkg.base 的常量）。 */
+import pkg.base;
+
+const long PACKAGE_VALUE = BASE_VALUE + 35L;
+
+struct PkgPoint {
+  long x;
+  long y;
+}

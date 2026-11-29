@@ -55,6 +55,19 @@ namespace sema {
       checkStmtDecl(stmt);
       return;
     }
+    /* M-H：defer / assert / panic。 */
+    if (stmt.kind == Stmt::Kind::Defer) {
+      checkStmtDefer(stmt);
+      return;
+    }
+    if (stmt.kind == Stmt::Kind::Assert) {
+      checkStmtAssert(stmt);
+      return;
+    }
+    if (stmt.kind == Stmt::Kind::Panic) {
+      checkStmtPanic(stmt);
+      return;
+    }
     if (stmt.kind == Stmt::Kind::For) {
       push();
       for (Stmt& inner : stmt.other) checkStmt(inner);
@@ -135,6 +148,9 @@ namespace sema {
       /* M-D：volatile↔普通指针的返回流转同样隐式拒绝。 */
       if (volatileOnlyMismatch(stmt.expr, ret_, retName_, retPointee_, retVolatilePointee_)) {
         fail("volatile 指针和普通指针不能隐式互转，要显式转换");
+      }
+      if (fnFailsNarrowing(stmt.expr, ret_, retName_)) {
+        fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
       }
       if (!fits(stmt.expr, ret_, retName_, retAlt_, retAltName_, ParamMode::None, retPointee_, retVolatilePointee_)) {
         fail(std::string("返回类型是 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + "，函数要求 " + typeText(ret_, retName_, retAlt_, retAltName_));
@@ -224,24 +240,33 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       if (stmt.type == TypeKind::Void) fail("变量不能是 void");
       if (stmt.type == TypeKind::None) fail("没有类型 " + stmt.typeName);
       if (stmt.type == TypeKind::Struct && stmt.isStatic) fail("结构体不能是 static");
+      if (stmt.type == TypeKind::Union && stmt.isStatic) fail("union 不能是 static");
       if (stmt.type == TypeKind::Span && stmt.isStatic) fail("span 不能是 static");
       const int count = valueWords(stmt.type, stmt.typeName);
       stmt.words = count;
       if (hasInit) {
         checkExpr(stmt.expr);
         /* M-B：span 初值同结构体——只能用同类型、可给出地址的两字值（值拷贝初值）。 */
-        if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Span) {
+        if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Span || stmt.type == TypeKind::Union) {
           const Expr& init = stmt.expr;
           const bool fromStruct = init.type == stmt.type && init.typeName == stmt.typeName;
           const bool addressable = init.kind == Expr::Kind::Name || init.kind == Expr::Kind::Member
             || (init.kind == Expr::Kind::Binary && init.op == Tok::LBracket)
             || init.kind == Expr::Kind::Call || init.kind == Expr::Kind::VirtualCall
             || (init.kind == Expr::Kind::Unary && init.op == Tok::Star);
-          if (!fromStruct || !addressable) fail("结构体初值必须是同类型的变量、字段、下标或调用结果");
+          if (!fromStruct || !addressable) {
+            fail(stmt.type == TypeKind::Union
+              ? "union 初值必须是同类型的变量、字段、下标或调用结果"
+              : "结构体初值必须是同类型的变量、字段、下标或调用结果");
+          }
         }
         if (volatileOnlyMismatch(stmt.expr, stmt.type, stmt.typeName, stmt.pointee, stmt.volatilePointee)) {
           /* M-D：volatile↔普通指针的初值流转同样隐式拒绝。 */
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
+        }
+        if (fnFailsNarrowing(stmt.expr, stmt.type, stmt.typeName)) {
+          /* M-F：失败性收窄拒绝（可失败 fn 不能赋给不可失败 fn）。 */
+          fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         }
         if (!fits(stmt.expr, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee)) {
           fail(std::string("不能把 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + " 赋给 " + typeText(stmt.type, stmt.typeName, stmt.alt, stmt.altName));
@@ -267,10 +292,126 @@ void Checker::checkStmtDecl(Stmt& stmt) {
       return;
     }
 
+/* ===== M-H：defer / assert / panic（Sema） ===== */
+
+namespace {
+
+/* 消息里的文件名取交付给 obrc 的路径的最后一段（与对照表的「源文件」同源、
+   但 panic 是给人看的诊断，只留文件名）。 */
+std::string fileBase(const std::string& path) {
+  const std::size_t slash = path.find_last_of("/\\");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+/* defer 表达式里不许出现失败传播 / 可失败操作（清扫路径没有失败的归宿）。 */
+bool propagatesAnywhere(const Expr& expr) {
+  if (expr.propagates) return true;
+  for (const Expr& kid : expr.kids) {
+    if (propagatesAnywhere(kid)) return true;
+  }
+  return false;
+}
+
+/* 纯字面量形态：可以交给 constantValue 折（不做普适常量传播，够 assert 恒假检查用）。 */
+bool literalShape(const Expr& expr) {
+  if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat
+    || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar
+    || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) return true;
+  if (expr.kind == Expr::Kind::Unary && expr.kids.size() == 1) return literalShape(expr.kids[0]);
+  if (expr.kind == Expr::Kind::Cast && expr.kids.size() == 1) return literalShape(expr.kids[0]);
+  if ((expr.kind == Expr::Kind::Binary || expr.kind == Expr::Kind::Ternary)
+    && !expr.kids.empty()) {
+    for (const Expr& kid : expr.kids) {
+      if (!literalShape(kid)) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/* panic/assert 的消息要按八位组写 fd 2：把 UTF-8 字节序列收成「一个字节一个标量」
+   的静态串（下标 < 0x80 原样，>= 0x80 编成 U+00XX 两字节），串表解码后每个标量
+   正好是一个 UTF-8 八位组，发送循环按 `and 255` 原样写出。 */
+std::string bytesAsScalars(const std::string& text) {
+  std::string out;
+  for (const char unit : text) {
+    const unsigned char octet = static_cast<unsigned char>(unit);
+    if (octet < 0x80) {
+      out.push_back(static_cast<char>(octet));
+    } else {
+      out.push_back(static_cast<char>(0xC0 | (octet >> 6)));
+      out.push_back(static_cast<char>(0x80 | (octet & 0x3F)));
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+int Checker::allocStaticMessage(const std::string& text) {
+  /* panic/assert 的 file:line 与消息走 const string 静态串表（不依赖 .debug 读表）。 */
+  if (shared_) fail("动态库里不能写 panic/assert（消息串表只在程序入口初始化）");
+  if (unitStrings_ == nullptr) fail("字符串常量表还没有准备");
+  unitStrings_->push_back(bytesAsScalars(text));
+  return static_cast<int>(unitStrings_->size()) - 1;
+}
+
+bool Checker::constantTruthOf(const Expr& expr, bool& value) {
+  if (!literalShape(expr)) return false;
+  const Expr folded = constantValue(expr);
+  if (folded.kind != Expr::Kind::LitInt && folded.kind != Expr::Kind::LitBool
+    && folded.kind != Expr::Kind::LitChar && folded.kind != Expr::Kind::LitFloat) return false;
+  value = constantTrue(folded);
+  return true;
+}
+
+void Checker::checkStmtDefer(Stmt& stmt) {
+  if (propagatesAnywhere(stmt.expr)) {
+    fail("defer 表达式里不能写 ?：放弃清扫路径没有失败归宿");
+  }
+  checkExpr(stmt.expr);
+  const Expr::Kind kind = stmt.expr.kind;
+  if (kind != Expr::Kind::Call && kind != Expr::Kind::VirtualCall
+    && kind != Expr::Kind::Dispatch && kind != Expr::Kind::Assign) {
+    fail("defer 后面只能是函数调用或赋值");
+  }
+  if (fallibleExpr(stmt.expr)) {
+    fail("defer 表达式里不能有可失败操作：失败值在放弃清扫路径没有归宿");
+  }
+  /* 合成析构记录：armed 标志 1 字 + 影子记录 3 字（对象/标签/前一条 → defer 记
+     外层帧基址/清扫桩标签/前一条）。带 defer 的函数禁 goto、禁内联。 */
+  stmt.slot = words_;
+  words_ += 1;
+  stmt.recordSlot = words_;
+  words_ += 3;
+  (*functions_)[static_cast<std::size_t>(self_)].deferFrame = true;
+}
+
+void Checker::checkStmtAssert(Stmt& stmt) {
+  checkExpr(stmt.expr);
+  if (stmt.expr.type == TypeKind::Void) fail("assert 的条件不能是 void");
+  bool truth = false;
+  if ((integral(stmt.expr.type) || stmt.expr.type == TypeKind::Boolean
+      || stmt.expr.type == TypeKind::Float || stmt.expr.type == TypeKind::Double)
+    && constantTruthOf(stmt.expr, truth) && !truth) {
+    fail("assert 的条件是常量假：编译期就失败");
+  }
+  const Function& self = (*functions_)[static_cast<std::size_t>(self_)];
+  std::string text = fileBase(self.origin) + ":" + std::to_string(stmt.line) + ": assert failed";
+  if (!stmt.message.empty()) text += ": " + stmt.message;
+  /* 恒真的 assert 也照常发运行时检查（assert 不剔除）。 */
+  stmt.slot = allocStaticMessage(text);
+}
+
+void Checker::checkStmtPanic(Stmt& stmt) {
+  const Function& self = (*functions_)[static_cast<std::size_t>(self_)];
+  const std::string text = fileBase(self.origin) + ":" + std::to_string(stmt.line) + ": " + stmt.message;
+  stmt.slot = allocStaticMessage(text);
+}
+
 void Checker::checkStmtSwitch(Stmt& stmt) {
       checkExpr(stmt.expr);
       const TypeKind selector = stmt.expr.type;
-      if (!integral(selector)) fail("switch 的选择子必须是整数或枚举");
       push();
       std::set<long long> seen;
       bool hasDefault = false;

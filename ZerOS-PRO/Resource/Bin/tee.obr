@@ -26,14 +26,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -66,7 +58,7 @@ deRfun writeSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 2、4、6 是目录。目录不能当 tee 的输出文件。 */
@@ -91,7 +83,7 @@ deRfun writeAll(long home, long fd, long* place, long hold, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(hold + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(hold + done * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, *place, chunk) != 0L) {
       return 1L;
     }
@@ -246,7 +238,7 @@ deRfun main(): int {
       if (n > 4096L) {
         n = 4096L;
       }
-      copySpan(obr::proc::bytes(home), hold, n);
+      obr::oct::copy(obr::proc::bytes(home), hold, n);
       inOff = inOff + n;
       if (writeAll(home, 1L, &outOff, hold, n) != 0L) {
         writeErr(home, "tee: write error\n");

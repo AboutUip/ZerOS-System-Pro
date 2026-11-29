@@ -77,10 +77,11 @@ deRfun devWake(long index): void {
     if (dev.userReadWait >= 0L && dev.upCount > 0L) {
       long waiter = dev.userReadWait;
       dev.userReadWait = -1L;
-      long home = query(1L, 8L, waiter);
+      long wcore = taskAt(waiter).core;
+      long home = query(1L, 8L, wcore);
       long got = ringMove(dev, index, 0L, byteAt(home), memory::load64(home + 256L), 0L);
       memory::store64(got, home + 320L);
-      reply(waiter, 0L);
+      reply(wcore, 0L);
     }
     dev = devAt(index);
     if (dev.drvRecvWait >= 0L && dev.downCount > 0L) {
@@ -95,10 +96,11 @@ deRfun devWake(long index): void {
     if (dev.userWriteWait >= 0L && dev.downCount < ringRoom()) {
       long waiter = dev.userWriteWait;
       dev.userWriteWait = -1L;
-      long home = query(1L, 8L, waiter);
+      long wcore = taskAt(waiter).core;
+      long home = query(1L, 8L, wcore);
       long got = ringMove(dev, index, 1L, byteAt(home), memory::load64(home + 256L), 1L);
       memory::store64(got, home + 320L);
-      reply(waiter, 0L);
+      reply(wcore, 0L);
     }
     dev = devAt(index);
     if (dev.drvSendWait >= 0L && dev.upCount < ringRoom()) {
@@ -141,6 +143,10 @@ deRfun devMove(long index, long home, long which, long into, long caller, long w
   if (index < 0L || index >= devCount()) {
     return 5L;
   }
+  long self = taskCurrent(caller);
+  if (self < 0L) {
+    self = taskFind(caller);
+  }
   Dev* dev = devAt(index);
   if (dev.used == 0L) {
     return 5L;
@@ -179,16 +185,42 @@ deRfun devMove(long index, long home, long which, long into, long caller, long w
     return 11L;
   }
   if (waitKind == 1L) {
-    dev.userReadWait = caller;
+    dev.userReadWait = self;
+    /* 登记等待和搬空之间可能已经被另一端放满：登记后再看一眼。 */
+    if (dev.upCount > 0L) {
+      dev.userReadWait = -1L;
+      long moved = ringMove(dev, index, which, byteAt(home), count, into);
+      memory::store64(moved, home + 320L);
+      return 0L;
+    }
   }
   if (waitKind == 2L) {
-    dev.userWriteWait = caller;
+    dev.userWriteWait = self;
+    /* 同上：环在登记前一刻已经腾出空位时，devWake 看不到等待者。 */
+    if (dev.downCount < ringRoom()) {
+      dev.userWriteWait = -1L;
+      long moved = ringMove(dev, index, which, byteAt(home), count, into);
+      memory::store64(moved, home + 320L);
+      return 0L;
+    }
   }
   if (waitKind == 3L) {
     dev.drvRecvWait = caller;
+    if (dev.downCount > 0L) {
+      dev.drvRecvWait = -1L;
+      long moved = ringMove(dev, index, which, byteAt(home), count, into);
+      memory::store64(moved, home + 320L);
+      return 0L;
+    }
   }
   if (waitKind == 4L) {
     dev.drvSendWait = caller;
+    if (dev.upCount < ringRoom()) {
+      dev.drvSendWait = -1L;
+      long moved = ringMove(dev, index, which, byteAt(home), count, into);
+      memory::store64(moved, home + 320L);
+      return 0L;
+    }
   }
   schedSleep(caller);
   return -2L;
@@ -215,6 +247,23 @@ deRfun devIo(long caller, long home): long {
     return devMove(index, home, 0L, 1L, caller, 4L);
   }
   return 13L;
+}
+
+/* 任务退役前清掉自己留在设备环上的用户等待，避免以后的 devWake 回复一个已经离开的 core。 */
+deRfun devUserForget(long taskIndex): void {
+  long index = 0L;
+  while (index < devCount()) {
+    Dev* dev = devAt(index);
+    if (dev.used == 1L) {
+      if (dev.userReadWait == taskIndex) {
+        dev.userReadWait = -1L;
+      }
+      if (dev.userWriteWait == taskIndex) {
+        dev.userWriteWait = -1L;
+      }
+    }
+    index = index + 1L;
+  }
 }
 
 deRfun devList(long dent, long home): long {
@@ -322,13 +371,14 @@ deRfun devDrop(long pid): void {
       if (dev.userReadWait >= 0L) {
         long waiter = dev.userReadWait;
         dev.userReadWait = -1L;
-        memory::store64(0L, query(1L, 8L, waiter) + 320L);
-        reply(waiter, 0L);
+        long wcore = taskAt(waiter).core;
+        memory::store64(0L, query(1L, 8L, wcore) + 320L);
+        reply(wcore, 0L);
       }
       if (dev.userWriteWait >= 0L) {
         long waiter = dev.userWriteWait;
         dev.userWriteWait = -1L;
-        reply(waiter, 5L);
+        reply(taskAt(waiter).core, 5L);
       }
       dev.drvRecvWait = -1L;
       dev.drvSendWait = -1L;

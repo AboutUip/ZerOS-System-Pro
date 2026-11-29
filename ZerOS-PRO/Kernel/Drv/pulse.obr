@@ -5,8 +5,11 @@ import obr.os;
 
 deRfun main(): int {
   long home = query(1L, 8L, obr::os::core());
-  /* 960 是放行字。0 时按本核心的 Hz 空转，不发系统调用。 */
-  while (memory::load64(home + 960L) == 0L) {
+  /* 960 是放行字。0 时按本核心的 Hz 空转，不发系统调用。
+     语义而非巧合：这是监督核写作、驱动只读的共享字；volatile 轮询保证每次
+     都重新取，不会被编译器按上一次的值省成死循环/跳过。 */
+  volatile long* release = (volatile long*)(home + 960L);
+  while (*release == 0L) {
     obr::os::core();
   }
   obr::os::slice(16L);

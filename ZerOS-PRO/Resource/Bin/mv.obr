@@ -50,14 +50,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -98,7 +90,7 @@ deRfun blame(long home, long addr, long count, string suffix): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -215,11 +207,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -322,7 +314,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
           memory::storeOctet(47L, dest + out * 8L);
           out = out + 1L;
         }
-        copySpan(src + start * 8L, dest + out * 8L, n);
+        obr::oct::copy(src + start * 8L, dest + out * 8L, n);
         out = out + n;
       }
     }
@@ -340,7 +332,7 @@ deRfun resolve(long cwd, long cwdLen, long path, long pathLen, long scratch, lon
   }
   long absLen = 0L;
   if (cwdLen < 1L || u8(path) == 47L) {
-    copySpan(path, scratch, pathLen);
+    obr::oct::copy(path, scratch, pathLen);
     absLen = pathLen;
   } else {
     absLen = joinPath(cwd, cwdLen, path, pathLen, scratch);
@@ -359,7 +351,7 @@ deRfun readCwd(long home, long dest): long {
   if (n < 1L || n > 8192L) {
     return 0L;
   }
-  copySpan(obr::proc::bytes(home), dest, n);
+  obr::oct::copy(obr::proc::bytes(home), dest, n);
   return n;
 }
 
@@ -464,7 +456,7 @@ deRfun pour(long home, long inFd, long outFd): long {
         pending = pending - wrote;
         outOff = outOff + wrote;
         if (pending > 0L) {
-          copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+          obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
         }
       }
       inOff = inOff + n;
@@ -540,7 +532,7 @@ deRfun isEmpty(long home, long addr, long count, long names): long {
       blame(home, addr, count, ": cannot read\n");
       return -1L;
     }
-    copySpan(obr::proc::bytes(home), names, nameLen);
+    obr::oct::copy(obr::proc::bytes(home), names, nameLen);
     index = index + 1L;
     if (isDot(names, nameLen) == 0L) {
       return 0L;
@@ -600,8 +592,8 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
     writeErr(home, "mv: path too long\n");
     return 1L;
   }
-  copySpan(src, slots, srcLen);
-  copySpan(dst, dests, dstLen);
+  obr::oct::copy(src, slots, srcLen);
+  obr::oct::copy(dst, dests, dstLen);
   long top = frames;
   memory::store64(srcLen, top);
   memory::store64(dstLen, top + 64L);
@@ -610,7 +602,7 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
   memory::store64(1L, top + 256L);
   long absLen = resolve(memory::load64(work + 448L), memory::load64(work + 512L), slots, srcLen, scratch, fold);
   if (absLen >= 0L) {
-    copySpan(fold, anc, absLen);
+    obr::oct::copy(fold, anc, absLen);
     memory::store64(absLen, top + 384L);
   } else {
     memory::store64(-1L, top + 384L);
@@ -638,7 +630,7 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
         blame(home, node, nlen, ": cannot read\n");
         return 1L;
       } else {
-        copySpan(obr::proc::bytes(home), names, nameLen);
+        obr::oct::copy(obr::proc::bytes(home), names, nameLen);
         memory::store64(index + 1L, frame + 128L);
         if (isDot(names, nameLen) == 0L) {
           if (memory::load64(frame + 192L) >= 32L || sp >= 31L) {
@@ -706,7 +698,7 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
             memory::store64(memory::load64(frame + 192L) + 1L, child + 192L);
             memory::store64(1L, child + 256L);
             if (folded >= 0L) {
-              copySpan(fold, anc + (sp + 1L) * 65536L, folded);
+              obr::oct::copy(fold, anc + (sp + 1L) * 65536L, folded);
               memory::store64(folded, child + 384L);
             } else {
               memory::store64(-1L, child + 384L);
@@ -747,7 +739,7 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
   long names = memory::load64(work + 128L);
   long scratch = memory::load64(work + 576L);
   long fold = memory::load64(work + 640L);
-  copySpan(src, slots, srcLen);
+  obr::oct::copy(src, slots, srcLen);
   long top = frames;
   memory::store64(srcLen, top);
   memory::store64(0L, top + 64L);
@@ -757,7 +749,7 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
   memory::store64(0L, top + 320L);
   long absLen = resolve(memory::load64(work + 448L), memory::load64(work + 512L), slots, srcLen, scratch, fold);
   if (absLen >= 0L) {
-    copySpan(fold, anc, absLen);
+    obr::oct::copy(fold, anc, absLen);
     memory::store64(absLen, top + 384L);
   } else {
     memory::store64(-1L, top + 384L);
@@ -834,7 +826,7 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
             memory::store64(1L, frame + 320L);
             memory::store64(2L, frame + 64L);
           } else {
-            copySpan(obr::proc::bytes(home), names, nameLen);
+            obr::oct::copy(obr::proc::bytes(home), names, nameLen);
             if (isDot(names, nameLen) == 1L) {
               memory::store64(index + 1L, frame + 128L);
             } else if (memory::load64(frame + 192L) >= 32L || sp >= 31L) {
@@ -859,7 +851,7 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
                 memory::store64(0L, child + 320L);
                 long folded = resolve(memory::load64(work + 448L), memory::load64(work + 512L), childSrc, childLen, scratch, fold);
                 if (folded >= 0L) {
-                  copySpan(fold, anc + (sp + 1L) * 65536L, folded);
+                  obr::oct::copy(fold, anc + (sp + 1L) * 65536L, folded);
                   memory::store64(folded, child + 384L);
                 } else {
                   memory::store64(-1L, child + 384L);
@@ -971,7 +963,7 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
       return 1L;
     }
   } else {
-    copySpan(target, held, targetLen);
+    obr::oct::copy(target, held, targetLen);
   }
   long scratch = memory::load64(work + 576L);
   long fold = memory::load64(work + 640L);

@@ -6,3 +6,6 @@ deRfun windowBits(): long;
 deRfun windowHeapOffset(): long;
 deRfun windowTag(): long;
 deRfun windowTagged(long cap): long;
+/* 全局池区域的标记。bit 33；window 仍占 bit 32。 */
+deRfun globalTag(): long;
+deRfun globalTagged(long cap): long;

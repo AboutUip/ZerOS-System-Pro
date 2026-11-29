@@ -1,7 +1,7 @@
 # ZMP1 内存事件标号登记表（Event Code Registry）
 
 > 路径：`Documents/Protocol/PhysicalHardware/Memory/EventCodeRegistry.md`  
-> 所属协议：`ZMP1`（见 [ZMP1.md](./ZMP1.md) §4.13）  
+> 所属协议：ZerOS Memory Protocol（ZMP1）；见 [ZMP1.md](./ZMP1.md) §4.13  
 > 规范状态：**规范性（已登记标号）**  
 > 配套索引：[EventCodeIndex.md](./EventCodeIndex.md)
 

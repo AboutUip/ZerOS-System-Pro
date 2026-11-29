@@ -1,0 +1,111 @@
+/* HMAC-SHA256 / PBKDF2。scratch 固定在 home+2000000 起的 256 KiB 内，
+   sha256() 的输入/输出都是位地址。 */
+import memory;
+import obr.sys;
+import sha256;
+import pbkdf2;
+
+deRfun hmacSha256(long keyAt, long keyLen, long msgAt, long msgLen, long outAt): long {
+  long base = obr::sys::home() + 2000000L;
+  long keyBlock = base;
+  long keyPtr = keyAt;
+  long keySize = keyLen;
+  if (keyLen > 64L) {
+    if (sha256(keyAt, keyLen, base + 20480L * 8L) != 0L) {
+      return -1L;
+    }
+    keyPtr = base + 20480L * 8L;
+    keySize = 32L;
+  }
+  long index = 0L;
+  while (index < 64L) {
+    memory::storeOctet(0L, keyBlock + index * 8L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < keySize) {
+    memory::storeOctet(memory::loadOctet(keyPtr + index * 8L), keyBlock + index * 8L);
+    index = index + 1L;
+  }
+  long inner = base + 1024L * 8L;
+  index = 0L;
+  while (index < 64L) {
+    memory::storeOctet(memory::loadOctet(keyBlock + index * 8L) ^ 0x36L, inner + index * 8L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < msgLen) {
+    memory::storeOctet(memory::loadOctet(msgAt + index * 8L), inner + (64L + index) * 8L);
+    index = index + 1L;
+  }
+  if (sha256(inner, 64L + msgLen, base + 8192L * 8L) != 0L) {
+    return -1L;
+  }
+  long outer = base + 6144L * 8L;
+  index = 0L;
+  while (index < 64L) {
+    memory::storeOctet(memory::loadOctet(keyBlock + index * 8L) ^ 0x5CL, outer + index * 8L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 32L) {
+    memory::storeOctet(memory::loadOctet(base + 8192L * 8L + index * 8L), outer + (64L + index) * 8L);
+    index = index + 1L;
+  }
+  return sha256(outer, 96L, outAt);
+}
+
+deRfun pbkdf2Sha256(long passwordAt, long passwordLen, long saltAt, long saltLen, long iterations, long outAt, long outLen): long {
+  if (iterations < 1L || saltLen < 0L || saltLen > 256L || outLen < 0L) {
+    return -22L;
+  }
+  long base = obr::sys::home() + 2000000L;
+  long saltBlock = base + 16384L * 8L;
+  long u = base + 10240L * 8L;
+  long t = base + 12288L * 8L;
+  long produced = 0L;
+  long blockIndex = 1L;
+  while (produced < outLen) {
+    long index = 0L;
+    while (index < saltLen) {
+      memory::storeOctet(memory::loadOctet(saltAt + index * 8L), saltBlock + index * 8L);
+      index = index + 1L;
+    }
+    memory::storeOctet((blockIndex >> 24L) & 0xFFL, saltBlock + saltLen * 8L);
+    memory::storeOctet((blockIndex >> 16L) & 0xFFL, saltBlock + (saltLen + 1L) * 8L);
+    memory::storeOctet((blockIndex >> 8L) & 0xFFL, saltBlock + (saltLen + 2L) * 8L);
+    memory::storeOctet(blockIndex & 0xFFL, saltBlock + (saltLen + 3L) * 8L);
+    if (hmacSha256(passwordAt, passwordLen, saltBlock, saltLen + 4L, u) != 0L) {
+      return -1L;
+    }
+    index = 0L;
+    while (index < 32L) {
+      memory::storeOctet(memory::loadOctet(u + index * 8L), t + index * 8L);
+      index = index + 1L;
+    }
+    long round = 1L;
+    while (round < iterations) {
+      if (hmacSha256(passwordAt, passwordLen, u, 32L, u) != 0L) {
+        return -1L;
+      }
+      index = 0L;
+      while (index < 32L) {
+        memory::storeOctet(memory::loadOctet(t + index * 8L) ^ memory::loadOctet(u + index * 8L), t + index * 8L);
+        index = index + 1L;
+      }
+      round = round + 1L;
+    }
+    long take = outLen - produced;
+    if (take > 32L) {
+      take = 32L;
+    }
+    index = 0L;
+    while (index < take) {
+      memory::storeOctet(memory::loadOctet(t + index * 8L), outAt + (produced + index) * 8L);
+      index = index + 1L;
+    }
+    produced = produced + take;
+    blockIndex = blockIndex + 1L;
+  }
+  return 0L;
+}

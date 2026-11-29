@@ -1,0 +1,118 @@
+/* P2b-2c core-3 AP timer/IRQ probe (ZNB1 native).
+   Host shadow timer trap; KCPU counters/canaries; software EOI/spurious/IPI state machine.
+   Not a ZCP2 256 B frame, not ZIRQ1, not real ipi.send. */
+import memory;
+import obr.os;
+
+const long KcpuBaseBits = 801669120L;
+const long IrqStackTopBits = 802324480L;
+const long IrqNestBits = 576L;
+const long TimerAckBits = 512L;
+const long EoiCountBits = 704L;
+const long IrqActiveBits = 640L;
+const long NonceBits = 960L;
+const long TimerCountBits = 1024L;
+const long ProbeTimerAckBits = 1088L;
+const long NestMaxBits = 1152L;
+const long NestOverflowBits = 1216L;
+const long ProbeEoiCountBits = 1280L;
+const long DoubleEoiBits = 1344L;
+const long SpuriousBits = 1408L;
+const long IpiCountBits = 1472L;
+const long WorkCountBits = 1536L;
+const long StatusBits = 1600L;
+const long IpiPendingBits = 1664L;
+const long IrqPendingBits = 1728L;
+const long IrqLineBits = 1792L;
+const long WorkLimitBits = 1856L;
+const long AckMagicBits = 2048L;
+const long AckValueBits = 2112L;
+const long AckCpuBits = 2176L;
+const long AckNonceBits = 2240L;
+const long AckChecksumBits = 2304L;
+
+deRfun ack(long nonce): void {
+  memory::store64(0x32435041L, KcpuBaseBits + AckMagicBits);
+  memory::store64(1L, KcpuBaseBits + AckValueBits);
+  memory::store64(3L, KcpuBaseBits + AckCpuBits);
+  memory::store64(nonce, KcpuBaseBits + AckNonceBits);
+  long again = memory::load64(KcpuBaseBits + NonceBits);
+  memory::store64(again, KcpuBaseBits + AckChecksumBits);
+}
+
+deRfun main(): int {
+  long nonce = memory::load64(KcpuBaseBits + NonceBits);
+  memory::store64(0L, KcpuBaseBits + StatusBits);
+  memory::store64(0L, KcpuBaseBits + WorkLimitBits);
+  memory::store64(0L, KcpuBaseBits + NestOverflowBits);
+  memory::store64(0L, KcpuBaseBits + NestMaxBits);
+  memory::store64(0L, KcpuBaseBits + DoubleEoiBits);
+  memory::store64(0L, KcpuBaseBits + SpuriousBits);
+  memory::store64(0L, KcpuBaseBits + ProbeEoiCountBits);
+  memory::store64(0L, KcpuBaseBits + IpiCountBits);
+
+  if (memory::load64(KcpuBaseBits + IrqPendingBits) == 1L) {
+    memory::store64(1L, KcpuBaseBits + IrqActiveBits);
+    memory::store64(1L, KcpuBaseBits + IrqNestBits);
+    memory::store64(1L, KcpuBaseBits + EoiCountBits);
+    memory::store64(1L, KcpuBaseBits + ProbeEoiCountBits);
+    memory::store64(0L, KcpuBaseBits + IrqActiveBits);
+    memory::store64(0L, KcpuBaseBits + IrqNestBits);
+    memory::store64(1L, KcpuBaseBits + DoubleEoiBits);
+    memory::store64(0x20L, KcpuBaseBits + IrqLineBits);
+    memory::store64(0L, KcpuBaseBits + IrqPendingBits);
+  }
+  memory::store64(1L, KcpuBaseBits + SpuriousBits);
+
+  if (memory::load64(KcpuBaseBits + IpiPendingBits) == 1L) {
+    memory::store64(1L, KcpuBaseBits + IpiCountBits);
+    memory::store64(0L, KcpuBaseBits + IpiPendingBits);
+  }
+
+  long arm = obr::os::trapArm(IrqStackTopBits);
+  if (arm != 0L) {
+    memory::store64(2L, KcpuBaseBits + StatusBits);
+    ack(nonce);
+    obr::os::yield();
+    return 0;
+  }
+
+  long work = 0L;
+  while (work < 20000000L) {
+    work = work + 1L;
+    memory::store64(work, KcpuBaseBits + WorkCountBits);
+    if (memory::load64(KcpuBaseBits + TimerCountBits) >= 300L) {
+      break;
+    }
+  }
+  if (work >= 20000000L) {
+    memory::store64(1L, KcpuBaseBits + WorkLimitBits);
+    memory::store64(2L, KcpuBaseBits + StatusBits);
+    ack(nonce);
+    obr::os::yield();
+    return 0;
+  }
+
+  obr::os::trapDisarm();
+  memory::store64(1L, KcpuBaseBits + StatusBits);
+  ack(nonce);
+  obr::os::yield();
+  return 0;
+}
+
+export deRfun timerTrapEntry(long frame): void {
+  long count = memory::load64(KcpuBaseBits + TimerCountBits) + 1L;
+  memory::store64(count, KcpuBaseBits + TimerCountBits);
+  memory::store64(count, KcpuBaseBits + TimerAckBits);
+  memory::store64(count, KcpuBaseBits + ProbeTimerAckBits);
+  long nest = memory::load64(KcpuBaseBits + IrqNestBits);
+  if (nest != 0L) {
+    memory::store64(memory::load64(KcpuBaseBits + NestOverflowBits) + 1L, KcpuBaseBits + NestOverflowBits);
+  } else {
+    memory::store64(1L, KcpuBaseBits + IrqNestBits);
+    memory::store64(1L, KcpuBaseBits + NestMaxBits);
+  }
+  memory::store64(0x11L, KcpuBaseBits + IrqLineBits);
+  memory::store64(0L, KcpuBaseBits + IrqNestBits);
+  obr::os::trapReturn(0L);
+}

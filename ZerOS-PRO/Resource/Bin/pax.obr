@@ -20,14 +20,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -68,7 +60,7 @@ deRfun note(long home, long addr, long count, string suffix): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -222,7 +214,7 @@ deRfun splitName(long addr, long len, long prefDest, long nameDest, long* prefLe
   *prefLen = 0L;
   *nameLen = len;
   if (len <= 100L) {
-    copySpan(addr, nameDest, len);
+    obr::oct::copy(addr, nameDest, len);
     return;
   }
   long cut = len - 100L;
@@ -231,16 +223,16 @@ deRfun splitName(long addr, long len, long prefDest, long nameDest, long* prefLe
   }
   if (cut >= len) {
     *nameLen = 100L;
-    copySpan(addr + (len - 100L) * 8L, nameDest, 100L);
+    obr::oct::copy(addr + (len - 100L) * 8L, nameDest, 100L);
     *prefLen = len - 100L;
-    copySpan(addr, prefDest, *prefLen);
+    obr::oct::copy(addr, prefDest, *prefLen);
     return;
   }
   *prefLen = cut;
-  copySpan(addr, prefDest, cut);
+  obr::oct::copy(addr, prefDest, cut);
   long rest = len - cut - 1L;
   *nameLen = rest;
-  copySpan(addr + (cut + 1L) * 8L, nameDest, rest);
+  obr::oct::copy(addr + (cut + 1L) * 8L, nameDest, rest);
 }
 
 deRfun writeBlockFd(long home, long fd, long outOff, long base): long {
@@ -411,9 +403,9 @@ deRfun archivePath(long home, long archiveFd, long* arcOff, long pathAt, long pa
               obr::proc::free(home, joinHold, 65536L);
               return 1L;
             }
-            copySpan(pathAt, out, pathLen);
+            obr::oct::copy(pathAt, out, pathLen);
             memory::storeOctet(47L, out + pathLen * 8L);
-            copySpan(nameAt, out + (pathLen + 1L) * 8L, nameLen);
+            obr::oct::copy(nameAt, out + (pathLen + 1L) * 8L, nameLen);
             if (archivePath(home, archiveFd, arcOff, out, total, depth + 1L) != 0L) {
               obr::proc::free(home, joinHold, 65536L);
               return 1L;

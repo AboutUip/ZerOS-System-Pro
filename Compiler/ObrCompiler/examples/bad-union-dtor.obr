@@ -1,0 +1,21 @@
+/* M-G 反例：带 @Destruct 的类引用不能入 union（union 没有所有权语义，
+   析构会在作用域退出按所有权跑，裸重解释的成员会互相踩）；编译应当失败。
+   期望诊断：带 @Destruct 的类引用不能入 union handle */
+#VERSION 2
+
+class Res {
+  long x;
+
+  @Destruct deRfun cleanup(): void {
+    x = 0L;
+  }
+}
+
+union Holder {
+  long raw;
+  Res handle;
+}
+
+deRfun main(): long {
+  return 0;
+}

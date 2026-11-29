@@ -1,0 +1,2 @@
+/* M-J 反例夹具：与 dup.mod.mr 同名，编译时报「模块名对应了两个头文件」。 */
+const long DUP_NESTED = 2L;

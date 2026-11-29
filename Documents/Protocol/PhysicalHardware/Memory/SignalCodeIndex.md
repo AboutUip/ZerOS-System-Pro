@@ -1,7 +1,7 @@
 # ZMP1 内存信号索引（Signal Code Index）
 
 > 路径：`Documents/Protocol/PhysicalHardware/Memory/SignalCodeIndex.md`  
-> 所属协议：`ZMP1`（见 [ZMP1.md](./ZMP1.md) §4.13）  
+> 所属协议：ZerOS Memory Protocol（ZMP1）；见 [ZMP1.md](./ZMP1.md) §4.13  
 > 规范状态：**索引（冲突以登记表为准）**  
 > 编码登记册：[SignalCodeRegistry.md](./SignalCodeRegistry.md)
 

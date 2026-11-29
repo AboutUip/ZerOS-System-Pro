@@ -25,14 +25,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
@@ -64,7 +56,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
     offset = offset + chunk;
   }
@@ -93,7 +85,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -106,7 +98,7 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, place, chunk) != 0L) {
       return 1L;
     }
@@ -125,7 +117,7 @@ deRfun emitLine(long home, long* place, long addr, long count): long {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 种类在 slot 128。必须在这次 stat 之后、下一次系统调用之前抄出来。 */
@@ -166,11 +158,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -181,7 +173,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
     if (nameLen < 1L || nameLen > 8192L) {
       return 0L;
     }
-    copySpan(name, scratch, nameLen);
+    obr::oct::copy(name, scratch, nameLen);
     plant(home, scratch, nameLen);
     long kind = fileKind(home);
     if (kind == 1L || kind == 5L) {
@@ -215,7 +207,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
         ok = 0L;
       } else {
         if (nameLen > 0L) {
-          copySpan(name, scratch, nameLen);
+          obr::oct::copy(name, scratch, nameLen);
         }
         joined = nameLen;
       }
@@ -228,12 +220,12 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
       if (nameLen < 0L || joined > 8192L) {
         ok = 0L;
       } else {
-        copySpan(path + start * 8L, scratch, compLen);
+        obr::oct::copy(path + start * 8L, scratch, compLen);
         if (extra == 1L) {
           memory::storeOctet(47L, scratch + compLen * 8L);
         }
         if (nameLen > 0L) {
-          copySpan(name, scratch + (compLen + extra) * 8L, nameLen);
+          obr::oct::copy(name, scratch + (compLen + extra) * 8L, nameLen);
         }
       }
     }
@@ -260,7 +252,7 @@ deRfun makeAbsolute(long home, long scratch, long pathLen, long cwd, long out, l
     return -1L;
   }
   if (u8(scratch) == 47L) {
-    copySpan(scratch, out, pathLen);
+    obr::oct::copy(scratch, out, pathLen);
     *outLen = pathLen;
     return 1L;
   }
@@ -271,7 +263,7 @@ deRfun makeAbsolute(long home, long scratch, long pathLen, long cwd, long out, l
   if (n < 1L || n > 8192L) {
     return 0L;
   }
-  copySpan(obr::proc::bytes(home), cwd, n);
+  obr::oct::copy(obr::proc::bytes(home), cwd, n);
   long joined = joinPath(cwd, n, scratch, pathLen, out);
   if (joined < 0L) {
     return -1L;

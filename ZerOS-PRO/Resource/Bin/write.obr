@@ -20,14 +20,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -191,7 +183,7 @@ deRfun main(): int {
     return finish(home, 1L);
   }
   memory::store64(obr::text::len(pathBlock), obr::proc::path(home));
-  copySpan(pathBlock + 64L, obr::proc::path(home) + 64L, obr::text::len(pathBlock));
+  obr::oct::copy(pathBlock + 64L, obr::proc::path(home) + 64L, obr::text::len(pathBlock));
   if (obr::proc::open(home, 3L) != 0L) {
     obr::proc::free(home, pathBlock, 65536L);
     writeErr(home, "write: cannot open terminal\n");

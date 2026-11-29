@@ -1,0 +1,71 @@
+/* P2b-LOCK L1-C test-only kernel threads.
+   Creates two secondary kernel threads for pid 1, forces a logical online
+   mask (no AP boot), and exercises 100 BLOCKED<->RUNNABLE transitions with
+   threadSetState plus the L1 waitqueue. Two extra L1 slots are record-only.
+   This is a kernel scheduler model, not an AP context and not P2b-LOCK PASS. */
+import lockl1c;
+import lockl1;
+import obr.atomic;
+import proc;
+import cpu;
+import sched;
+import memory;
+import obr.os;
+
+deRfun l1cRun(long cycles): long {
+  long pid = procCurrentPid();
+  if (pid < 1L) return -1L;
+  long mask = cpuApplyOnlineMask(254L);
+  if (mask != 0L) return -2L;
+  long t1 = threadCreate(pid);
+  long t2 = threadCreate(pid);
+  if (t1 < 1L || t2 < 1L) return -3L;
+  long c1 = threadCore(t1);
+  long c2 = threadCore(t2);
+  if (c1 < 1L || c1 >= 8L || c2 < 1L || c2 >= 8L) return -4L;
+
+  l1Reset();
+  /* record-only waiters: enqueue once, persist for the whole run */
+  if (l1Wait(1L, 100L, l1Seq(1L)) != 0L) return -5L;
+  if (l1Wait(2L, 101L, l1Seq(2L)) != 0L) return -6L;
+  long errors = 0L;
+  long i = 0L;
+  while (i < cycles) {
+    long token = i + 1L;
+    /* both real threads BLOCKED: removed from rq */
+    if (threadSetState(t1, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t2, 2L) != 0L) errors = errors + 1L;
+    if (threadState(t1) != 2L || threadQueued(t1) != 0L) errors = errors + 1L;
+    if (threadState(t2) != 2L || threadQueued(t2) != 0L) errors = errors + 1L;
+
+    /* queue them on the L1 waitqueue and wake both */
+    if (l1Wait(0L, t1, l1Seq(0L)) != 0L) errors = errors + 1L;
+    if (l1Wait(0L, t2, l1Seq(0L)) != 0L) errors = errors + 1L;
+    if (l1WakeToken(0L, token) != 1L) errors = errors + 1L;
+    if (l1WakeToken(0L, token + 1000L) != 1L) errors = errors + 1L;
+
+    /* both real threads RUNNABLE: enqueued on their rq */
+    if (threadSetState(t1, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t2, 1L) != 0L) errors = errors + 1L;
+    if (threadState(t1) != 1L || threadQueued(t1) != 1L) errors = errors + 1L;
+    if (threadState(t2) != 1L || threadQueued(t2) != 1L) errors = errors + 1L;
+
+    if (l1Woken(0L, t1) != 1L || l1Woken(0L, t2) != 1L) errors = errors + 1L;
+    if (l1Waiting(0L) != 0L) errors = errors + 1L;
+
+    /* pull one task from a real rq to prove the queue path */
+    if (cpuDequeue(c1) < 1L) errors = errors + 1L;
+
+    memory::store64(i + 1L, 1114112L + 201L * 64L);
+    memory::fence();
+    obr::os::dwell(300L);
+    i = i + 1L;
+  }
+
+  l1Remove(1L, 100L);
+  l1Remove(2L, 101L);
+  if (errors != 0L || l1Waiting(1L) != 0L || l1Waiting(2L) != 0L) {
+    return 0L - 30L - errors;
+  }
+  return 0L;
+}

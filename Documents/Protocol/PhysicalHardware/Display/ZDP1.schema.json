@@ -1,0 +1,244 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZDP1",
+  "version": 1,
+  "fullName": "ZerOS Display Protocol",
+  "document": "PhysicalHardware/Display/ZDP1.md",
+  "documentSha256": "11f7274522a93d53adb838803db2f23ec50cff413b2ed9895c2c2f24ca5cfd10",
+  "fieldTableSha256": "b0a34d8cd1eea44a52322b3490bd364138e5a4da9d6da4af8b0a926ae9dd40f6",
+  "tables": [
+    {
+      "section": "0.2 规范性用语",
+      "headers": [
+        "用语",
+        "含义"
+      ],
+      "rows": [
+        [
+          "**必须（MUST）**",
+          "违反即不符合 ZDP1"
+        ],
+        [
+          "**禁止（MUST NOT）**",
+          "违反即不符合 ZDP1"
+        ],
+        [
+          "**应（SHOULD）**",
+          "强烈建议"
+        ],
+        [
+          "**可以（MAY）**",
+          "可选"
+        ]
+      ]
+    },
+    {
+      "section": "3. 术语",
+      "headers": [
+        "术语",
+        "定义"
+      ],
+      "rows": [
+        [
+          "正整数",
+          "有限整数，且 ≥ 1。不含 0、负数、非整数、NaN、Infinity"
+        ],
+        [
+          "像素",
+          "一个 24 位 RGB 颜色，整数闭区间 `0 .. 16777215`"
+        ],
+        [
+          "帧缓冲",
+          "长度等于 `Width × Height` 的像素序列"
+        ],
+        [
+          "呈现",
+          "把当前帧缓冲整幅显示到面板上，且不改写帧缓冲中的任何一个元素"
+        ]
+      ]
+    },
+    {
+      "section": "4.1 协议固定常量",
+      "headers": [
+        "规范名",
+        "取值",
+        "含义"
+      ],
+      "rows": [
+        [
+          "`BitsPerChannel`",
+          "`8`",
+          "每个颜色通道的位数"
+        ],
+        [
+          "`PixelMax`",
+          "`16777215`",
+          "像素整数上界，等于 `2^24 − 1`"
+        ],
+        [
+          "`MinEdge`",
+          "`1`",
+          "`Width` 与 `Height` 的下界"
+        ],
+        [
+          "`MaxEdge`",
+          "`16384`",
+          "`Width` 与 `Height` 的上界"
+        ],
+        [
+          "`MaxPixelCount`",
+          "`16777216`",
+          "`Width × Height` 的上界"
+        ],
+        [
+          "`MinHertz`",
+          "`1`",
+          "刷新率下界，单位 Hz"
+        ],
+        [
+          "`MaxHertz`",
+          "`1000`",
+          "刷新率上界，单位 Hz"
+        ]
+      ]
+    },
+    {
+      "section": "4.2 分辨率 `Width` / `Height`",
+      "headers": [
+        "项",
+        "要求"
+      ],
+      "rows": [
+        [
+          "类型",
+          "整数"
+        ],
+        [
+          "单位",
+          "像素"
+        ],
+        [
+          "值域",
+          "闭区间 `MinEdge .. MaxEdge`，且乘积 ≤ `MaxPixelCount`"
+        ],
+        [
+          "方向",
+          "`Width` 为水平像素数，`Height` 为垂直像素数"
+        ]
+      ]
+    },
+    {
+      "section": "4.3 刷新率 `Hertz`",
+      "headers": [
+        "项",
+        "要求"
+      ],
+      "rows": [
+        [
+          "类型",
+          "整数"
+        ],
+        [
+          "单位",
+          "Hz（每秒呈现次数）"
+        ],
+        [
+          "值域",
+          "闭区间 `MinHertz .. MaxHertz`"
+        ]
+      ]
+    },
+    {
+      "section": "4.4 像素打包",
+      "headers": [
+        "通道",
+        "位",
+        "提取"
+      ],
+      "rows": [
+        [
+          "R",
+          "23 .. 16",
+          "整除 `2^16` 后对 `256` 取余"
+        ],
+        [
+          "G",
+          "15 .. 8",
+          "整除 `2^8` 后对 `256` 取余"
+        ],
+        [
+          "B",
+          "7 .. 0",
+          "对 `256` 取余"
+        ]
+      ]
+    },
+    {
+      "section": "4.6 呈现 `Redraw`",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "返回值",
+        "语义"
+      ],
+      "rows": [
+        [
+          "`Redraw`",
+          "无",
+          "无",
+          "把当前 `Framebuffer` 整幅呈现到面板"
+        ]
+      ]
+    },
+    {
+      "section": "4.7 必选成员",
+      "headers": [
+        "规范名",
+        "种类"
+      ],
+      "rows": [
+        [
+          "`Width`",
+          "字段"
+        ],
+        [
+          "`Height`",
+          "字段"
+        ],
+        [
+          "`Hertz`",
+          "字段"
+        ],
+        [
+          "`Framebuffer`",
+          "字段"
+        ],
+        [
+          "`SetResolution`",
+          "方法"
+        ],
+        [
+          "`SetHertz`",
+          "方法"
+        ],
+        [
+          "`Redraw`",
+          "方法"
+        ]
+      ]
+    },
+    {
+      "section": "6. 修订记录",
+      "headers": [
+        "版本",
+        "说明"
+      ],
+      "rows": [
+        [
+          "ZDP1",
+          "首版：分辨率、刷新率、24 位 RGB、帧缓冲下标与 `Redraw`"
+        ]
+      ]
+    }
+  ]
+}

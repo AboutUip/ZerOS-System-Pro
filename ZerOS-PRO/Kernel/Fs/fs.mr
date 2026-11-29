@@ -1,6 +1,8 @@
 /* 文件层对外的形状和函数头。字段只写在这里，各文件引用，不另抄一份。
    管道、设备环、终端格子和命令名的实现不在 vfs.obr。 */
-/* 11 个字、704 位。末尾三个字是访问、修改、状态时间，从 Unix 纪元起的毫秒。 */
+/* 12 个字、768 位。末尾三个字是访问、修改、状态时间，从 Unix 纪元起的毫秒。
+   openRefs 是仍打开这个索引节点的打开对象数；nlink 是目录链接数。
+   没有这两个计数时，close 只能扫整张文件表来推断还能不能释放。 */
 struct Inode {
   long used;
   long kind;
@@ -10,6 +12,7 @@ struct Inode {
   long size;
   long parent;
   long nlink;
+  long openRefs;
   /* 从 Unix 纪元起的毫秒。atime 访问，mtime 修改，ctime 状态。 */
   long atime;
   long mtime;
@@ -27,12 +30,22 @@ struct Dentry {
   long next;
 }
 
-struct File {
+/* 6 个字、384 位。一个打开对象可以被多个 fd 共用：
+   dup 只增加 refs，offset 由所有 fd 共享；refs 归零时才关 NAS 句柄或拆管道端。
+   ino < 0 是管道；ino >= 0 时按索引节点的 kind 区分设备、内存文件和普通文件。 */
+struct OpenFile {
   long used;
+  long refs;
   long ino;
   long offset;
   long flags;
   long handle;
+}
+
+/* 2 个字、128 位。fd 槽只记占用和指向哪一个打开对象。 */
+struct File {
+  long used;
+  long ofd;
 }
 
 struct Pipe {
@@ -67,6 +80,7 @@ deRfun vfsInit(): void;
 deRfun bootMark(long id): void;
 deRfun vfsForget(long core): void;
 deRfun vfsForgetTask(long taskIndex): void;
+deRfun vfsClearTask(long taskIndex): void;
 deRfun vfsCall(long caller, long service): long;
 deRfun vfsPrepare(long caller, long path): long;
 /* 子任务得到调用者已经打开的描述符。关掉一边，另一边还在。 */
@@ -82,11 +96,16 @@ deRfun conShow(): void;
 /* 读键盘环。1 表示 Ctrl+C 已经停掉前台，0 是没有。 */
 deRfun conPump(): long;
 /* 任务收掉时清掉它的键盘等待。核心号对不上就不动。 */
-deRfun conForget(long core): void;
+deRfun conForget(long taskIndex): void;
 deRfun conPaint(): void;
 deRfun conDevice(): long;
 deRfun conPending(): long;
-deRfun conFeed(): void;
+deRfun conFeed(): long;
+deRfun conGridInfo(long home): void;
+deRfun conGridRead(long caller, long home): void;
+deRfun conGridWrite(long caller, long home): void;
+deRfun conGridCursor(long home): void;
+deRfun conGridScroll(long home): void;
 deRfun conPresent(): void;
 /* 标记字的低六位不是 0，就还有行没画上。 */
 deRfun rowsDirty(): long;
@@ -131,6 +150,10 @@ deRfun devDown(long index): long;
 deRfun dentryAt(long index): Dentry*;
 deRfun nameAt(long index): long;
 deRfun fileAt(long slot): File*;
+deRfun ofdAt(long index): OpenFile*;
+deRfun ofdCount(): long;
+deRfun allocOfd(): long;
+deRfun freeOfd(long index): void;
 deRfun pipeAt(long index): Pipe*;
 deRfun pipeData(long index): long;
 deRfun scratchClear(): void;
@@ -141,13 +164,14 @@ deRfun slotOf(long taskIndex, long fd): long;
 deRfun allocFd(long taskIndex): long;
 deRfun gridBase(): long;
 deRfun pipeShut(long index, long flags): void;
-deRfun pipeHold(long index, long flags): void;
-deRfun pipeCopy(File* file, long home, long writing, long caller): long;
+deRfun pipeForget(long core): void;
+deRfun pipeCopy(OpenFile* file, long home, long writing, long caller): long;
 deRfun doPipe(long caller, long home): long;
 deRfun devPullDown(long index): long;
 deRfun devWake(long index): void;
 deRfun devMove(long index, long home, long which, long into, long caller, long waitKind): long;
 deRfun devIo(long caller, long home): long;
 deRfun devList(long dent, long home): long;
+deRfun devUserForget(long core): void;
 deRfun devDir(): long;
 deRfun conPull(long caller, long home): long;

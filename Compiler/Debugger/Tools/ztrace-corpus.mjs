@@ -2,7 +2,7 @@
  * 跑 v1 全命令语料。
  *
  * 用法：
- *   node Compiler/Debugger/Tools/ztrace-corpus.mjs --out dev/Debug/ztrace-corpus
+ *   node Compiler/Debugger/Tools/ztrace-corpus.mjs --out ztrace-out/ztrace-corpus
  *
  * 一份语料验证命令能回到提示符，并拒绝「调用未回复、监督核只剩固件」的记录。
  * 不比较标准输出文本。开机后第二条命令和同核再派生见 ztrace-sched-gate.mjs。

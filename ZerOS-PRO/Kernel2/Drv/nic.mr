@@ -1,0 +1,11 @@
+/* P4 NIC transport 模型：8 TX / 8 RX 描述符，cookie 完成与 pending 计数。 */
+deRfun nicInit(): long;
+deRfun nicTx(long cookie, long length): long;
+deRfun nicRx(long cookie, long length): long;
+deRfun nicCompleteTx(long cookie, long bytes): long;
+deRfun nicCompleteRx(long cookie, long bytes): long;
+deRfun nicTxCount(): long;
+deRfun nicRxCount(): long;
+deRfun nicTxPending(): long;
+deRfun nicRxPending(): long;
+deRfun nicErrors(): long;

@@ -28,6 +28,7 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as Uint32Root } from "../Structure/Uint32";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 
 export namespace ZerOS {
   /**
@@ -194,39 +195,42 @@ export namespace ZerOS {
 
         /**
          * ShallowDimension：浅切所得的内存块个数（官方标定）。
-         * 必须通过 Uint32 门闩。当前：153。与颗粒数相同，每一块正好是一颗的位元数。
+         * 由 MachineSpec 的浅切策略派生，必须通过 Uint32 门闩。
+         * 本实现标定“一块 = 一颗”，所以当前等于 UnitCount；ZMP1 不要求这个关系。
          */
         export const ShallowDimension: ShallowDimension =
           Uint32Root.Hardware.Memory.uint32OrThrow(
-            153,
+            MachineLayoutRoot.Hardware.Machine.ShallowDimension,
             "ZerOS.Hardware.Memory.Config.ShallowDimension",
           );
 
         /**
          * DeepDimension：单个内存块的嵌套深度上限（官方标定）。
-         * 必须通过 Uint32 门闩。当前：8。浅切初值 NestingDepth = 1，必须 ≤ 本值。
+         * 由 MachineSpec 派生，必须通过 Uint32 门闩。浅切初值 NestingDepth = 1。
          */
         export const DeepDimension: DeepDimension =
           Uint32Root.Hardware.Memory.uint32OrThrow(
-            8,
+            MachineLayoutRoot.Hardware.Machine.DeepDimension,
             "ZerOS.Hardware.Memory.Config.DeepDimension",
           );
 
         /**
          * UnitCount：内存颗粒数量（官方标定，ZMP1 强制项）。
-         * 当前：153。前 145 颗是八颗核心的窗口和映射区，末尾 8 颗是兼容尾区。
+         * 由 MachineSpec 的 ram.unitCount 派生；当前 256 × 2 MiB = 512 MiB。
+         * 前 128 颗覆盖 8 颗核的固定 32 MiB 槽（256 MiB）；其余颗粒落在映射区。
          * 协议上界是 4294967296。颗粒数不是协议常量。
          */
-        export const UnitCount: UnitCount = 153;
+        export const UnitCount: UnitCount =
+          MachineLayoutRoot.Hardware.Machine.UnitCount;
 
         /**
          * UnitSizeBytes：单个内存颗粒大小（标定值，ZMP1 强制项）。
-         * 单位：字节（byte）。当前：2097152（2 MiB）。
+         * 单位：字节（byte）。由 MachineSpec 的 ram.unitSizeBytes 派生。
          * 必须通过 Uint32 门闩；非法标定在加载期中止，而不是留到颗粒构造再猜。
          */
         export const UnitSizeBytes: UnitSizeBytes =
           Uint32Root.Hardware.Memory.uint32OrThrow(
-            2097152,
+            MachineLayoutRoot.Hardware.Machine.UnitSizeBytes,
             "ZerOS.Hardware.Memory.Config.UnitSizeBytes",
           );
 

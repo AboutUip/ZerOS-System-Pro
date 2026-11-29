@@ -132,7 +132,7 @@ function obrFirmwarePlugin(): Plugin {
     },
     {
       sources: [
-        path.resolve(productRoot, "Boot/Load.obr"),
+        path.resolve(productRoot, process.env.ZEROS_P2B8 === "1" ? "Boot/Load.p2b8.obr" : "Boot/Load.obr"),
         path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr.nas.obr"),
       ],
       output: path.resolve(outputDir, "Load"),

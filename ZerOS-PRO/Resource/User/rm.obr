@@ -1,0 +1,21 @@
+/* P3 rm：先 unlink，目录再 rmdir。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 2L) {
+    obr::sys::puts(2L, home, "rm: path required\n");
+    obr::sys::exit(2L);
+  }
+  long path = obr::sys::cstr(home, obr::sys::argPtr(home, 1L), obr::sys::argLen(home, 1L));
+  long status = obr::sys::unlink(path);
+  if (status < 0L) {
+    status = obr::sys::rmdir(path);
+  }
+  if (status < 0L) {
+    obr::sys::puts(2L, home, "rm: failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

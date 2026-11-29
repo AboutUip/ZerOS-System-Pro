@@ -1,28 +1,16 @@
 /**
  * @module ZerOS.Hardware.Cpu.CoreDispatch
- * @description 一个 CPU 核心线程
+ * @description 一�?CPU 核心线程
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 每个核心一条 Worker。8 个寄存器只存在于这条线程，整数不取模。
- * 指令进核心后收成紧凑数组。同一种、下标已经落在 0 到 7 的整数运算连成一段，用直循环做完。
- * 直循环覆盖 add、sub、mul、除法、求余、位运算和比较。跳转、调用、place、浮点，以及下标不合法的那一条，仍逐条执行。
- * 除零、无符号操作数不合法、移位越界停在失败的那一条，不写目的寄存器，后面的指令也不做。
- * 不再为每条本地运算分配字段对象。
- * 碰到不能吸收的访存、查询或端口，能同批的收成一条消息交给主板。停机和让出仍是单条边界。
- * 不写回寄存器的显卡命令也在这里按出现顺序排成一队，一次送给主板。
- * 要回节点编号的命令，以及 Present，仍单独等待，好让后面的指令看见结果。
- * 已经发布的数值查询在核心里读完，不把绘制队列切开。
- * 这一核心写过的对齐字节留在核心里，没写过的 Load / Store 才去主板。
- * 不导入内存实现，也不自己决定挂载。
- *
+ * 每个核心一�?Worker�? 个寄存器只存在于这条线程，整数不取模�? * 指令进核心后收成紧凑数组。同一种、下标已经落�?0 �?7 的整数运算连成一段，用直循环做完�? * 直循环覆�?add、sub、mul、除法、求余、位运算和比较。跳转、调用、place、浮点，以及下标不合法的那一条，仍逐条执行�? * 除零、无符号操作数不合法、移位越界停在失败的那一条，不写目的寄存器，后面的指令也不做�? * 不再为每条本地运算分配字段对象�? * 碰到不能吸收的访存、查询或端口，能同批的收成一条消息交给主板。停机和让出仍是单条边界�? * 不写回寄存器的显卡命令也在这里按出现顺序排成一队，一次送给主板�? * 要回节点编号的命令，以及 Present，仍单独等待，好让后面的指令看见结果�? * 已经发布的数值查询在核心里读完，不把绘制队列切开�? * 这一核心写过的对齐字节留在核心里，没写过�?Load / Store 才去主板�? * 不导入内存实现，也不自己决定挂载�? *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
  * ---------------------------------------------------------------------------
  *   1. 导入
- *   2. 核心状态（同一种运算的直循环紧挨 runBurst）
- *   3. 消息
+ *   2. 核心状态（同一种运算的直循环紧�?runBurst�? *   3. 消息
  */
 
 /* -------------------------------------------------------------------------- */
@@ -31,6 +19,7 @@
 
 import { ZerOS as CompactRoot } from "./CompactProgram";
 import { ZerOS as ConfigRoot } from "../Config/CpuConfig";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as MemoryConfigRoot } from "../../Memory/Config/MemoryConfig";
 import { ZerOS as MetricPageRoot } from "../../Motherboard/Host/MetricPage";
@@ -42,6 +31,7 @@ export namespace ZerOS {
     export namespace Cpu {
       const RegisterCount = ConfigRoot.Hardware.Cpu.Config.RegisterCount;
       const RelocateSlotBits = ConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
+      const Machine = MachineLayoutRoot.Hardware.Machine;
       const corePrefix = "[ZerOS.Hardware.Cpu.Core]";
       const SpanCeilBytes = MailboxRoot.Hardware.Motherboard.SpanCeilBytes;
       const UnitSizeBytes = MemoryConfigRoot.Hardware.Memory.Config.UnitSizeBytes;
@@ -92,7 +82,7 @@ export namespace ZerOS {
       const LocalRet = CompactRoot.Hardware.Cpu.LocalRet;
       const LocalLink = CompactRoot.Hardware.Cpu.LocalLink;
       const LocalCall = CompactRoot.Hardware.Cpu.LocalCall;
-      /** 出核心批的内部种类。主板按同样的数字解释，客程序看不见。 */
+      /** 出核心批的内部种类。主板按同样的数字解释，客程序看不见�?*/
       const AccessExec = 1;
       const AccessQuery = 2;
       const AccessInbox = 3;
@@ -108,23 +98,23 @@ export namespace ZerOS {
       let board: MessagePort | null = null;
       let cpu: MessagePort | null = null;
       let waiting = false;
-      /** 正在等主板回复的端口 span；一条核心同期只有一条出核命令。 */
+      /** 正在等主板回复的端口 span；一条核心同期只有一条出核命令�?*/
       let portTrace = 0;
-      /** 当前局部执行拍的父 span。 */
+      /** 当前局部执行拍的父 span�?*/
       let burstTrace = 0;
-      /** 一段出核访问的汇总。 */
+      /** 一段出核访问的汇总�?*/
       let accessBatchStart = 0;
       let accessCount = 0;
       let accessTotal = 0;
       let accessMax = 0;
-      /** 端口 span 的种类，写在 A0 的高 8 位。 */
+      /** 端口 span 的种类，写在 A0 的高 8 位�?*/
       const PortXchg = 1;
       const PortFill = 2;
       const PortCarry = 3;
       const PortOffer = 4;
-      /** 读访存回来之后要写入的寄存器。写访存不使用。 */
+      /** 读访存回来之后要写入的寄存器。写访存不使用�?*/
       let pendingRegister: number | null = null;
-      /** inbox 还要把“是否取到”写入另一个寄存器。 */
+      /** inbox 还要把“是否取到”写入另一个寄存器�?*/
       let pendingFound: number | null = null;
       const registers = new Array<bigint>(RegisterCount).fill(0n);
 
@@ -135,7 +125,7 @@ export namespace ZerOS {
         return data as Record<string, unknown>;
       }
 
-      /** Array.isArray 的元素是 any。收成 unknown 之后再按字段辨认，避免把 any 传进后面的判断。 */
+      /** Array.isArray 的元素是 any。收�?unknown 之后再按字段辨认，避免把 any 传进后面的判断�?*/
       function isUnknownList(value: unknown): value is readonly unknown[] {
         return Array.isArray(value);
       }
@@ -143,18 +133,20 @@ export namespace ZerOS {
       let quiet = false;
       let quietFault = "";
       let program: readonly Record<string, unknown>[] | null = null;
+      /** P2b-8 per-core fast syscall state, shared with the CPU thread. */
+      let fastShared: BigInt64Array | null = null;
+      /** 0 armed、1 start release、2 end release。 */
+      let fastControl: Int32Array | null = null;
       /**
-       * 与 program 对齐的紧凑指令。
-       * 本地热路径只读这四条数组。对象步骤留给吸收和出核心，因为那些字段多、又不是每条都走。
-       */
+       * �?program 对齐的紧凑指令�?       * 本地热路径只读这四条数组。对象步骤留给吸收和出核心，因为那些字段多、又不是每条都走�?       */
       let packedOp: Uint8Array = new Uint8Array(0);
       let packedReg: Uint8Array = new Uint8Array(0);
       let packedImm: readonly (bigint | null)[] = [];
       let packedTarget: readonly (number | null)[] = [];
-      /** 浮点位型来回转换共用这一小块，避免本地突发里每条都分配缓冲。 */
+      /** 浮点位型来回转换共用这一小块，避免本地突发里每条都分配缓冲�?*/
       const floatRaw = new ArrayBuffer(8);
       const floatView = new DataView(floatRaw);
-      /** 浮点和整数转浮点仍走原来的检查。这一份对象反复改写，不在热路径上新分配。 */
+      /** 浮点和整数转浮点仍走原来的检查。这一份对象反复改写，不在热路径上新分配�?*/
       const operandScratch: Record<string, unknown> = {
         destination: 0,
         left: 0,
@@ -163,64 +155,44 @@ export namespace ZerOS {
         data: 0n,
         source: 0,
       };
-      /** 一队显卡命令已经送出，还要等主板做完才回答这次本地执行。 */
+      /** 一队显卡命令已经送出，还要等主板做完才回答这次本地执行�?*/
       let pendingBurst: { readonly cursor: number; readonly executed: number; readonly fault: string } | null = null;
-      /* carry 把字节写在主板上。这一核心若还留着同一段的旧八位组，下一次装入会读到旧的。 */
+      /* carry 把字节写在主板上。这一核心若还留着同一段的旧八位组，下一次装入会读到旧的�?*/
       let carriedSpan: { readonly start: bigint; readonly count: number } | null = null;
       /**
-       * 帧指针所在的那个字。0 号核心是 70729728。
-       * 其它核心在挂载时加上 核心号 × 槽距，与 obrc -slot 一致。
-       * 每次调用都对这个字做 store.64，返回时再 load.64。
-       * 字只给这一颗核心用。读和写都留在 frameWord 里，否则设置画面一帧要为这一个字进出内存六百多次。
-       */
-      let FrameAddress = 70729728n;
+       * 帧指针所在的那个字�? 号核心是 70729728�?       * 其它核心在挂载时加上 核心�?× 槽距，与 obrc -slot 一致�?       * 每次调用都对这个字做 store.64，返回时�?load.64�?       * 字只给这一颗核心用。读和写都留�?frameWord 里，否则设置画面一帧要为这一个字进出内存六百多次�?       */
+      let FrameAddress = BigInt(Machine.CompilerFrameAtBits);
       const Load64 = 9;
       const Store64 = 10;
       /**
-       * 界面库的临时槽。编译器把它们放在帧指针下面，只有这一颗核心自己读写。
-       * 每个字形都要来回读十几次。若每次都去内存，一页设置画面要等很久，按键就被堵住。
-       * 这些 64 位字留在核心里。范围之外的访存仍走内存。
-       */
-      let ScratchBase = 70680576n;
-      let ScratchLimit = 70729728n;
+       * 界面库的临时槽。编译器把它们放在帧指针下面，只有这一颗核心自己读写�?       * 每个字形都要来回读十几次。若每次都去内存，一页设置画面要等很久，按键就被堵住�?       * 这些 64 位字留在核心里。范围之外的访存仍走内存�?       */
+      let ScratchBase = BigInt(Machine.CompilerUiAtBits);
+      let ScratchLimit = BigInt(Machine.CompilerFrameAtBits);
       const scratchWords = new Array<bigint>(Number((ScratchLimit - ScratchBase) / 64n)).fill(0n);
       /**
-       * 这一核心已经写过、别的核心读不到的八位组。键是位地址除以 8。
-       * 设置画面每次重画都要再读同一批字符串、行表和栈上的局部变量。写过之后就在这里读，不再每个字节都问一次内存。
-       * 没写过的地址仍走内存，所以别的设备事先放好的数据还在。
-       * capture 把这张表、临时字和帧字一起抄走，restore 整份换上。install 与 release 成功时清掉，下一份程序才不会读到上一份留下的栈。
-       */
+       * 这一核心已经写过、别的核心读不到的八位组。键是位地址除以 8�?       * 设置画面每次重画都要再读同一批字符串、行表和栈上的局部变量。写过之后就在这里读，不再每个字节都问一次内存�?       * 没写过的地址仍走内存，所以别的设备事先放好的数据还在�?       * capture 把这张表、临时字和帧字一起抄走，restore 整份换上。install �?release 成功时清掉，下一份程序才不会读到上一份留下的栈�?       */
       const keptOctets = new Map<bigint, number>();
       /**
-       * 窗口外、还没交上主板的写入。键和 keptOctets 相同。
-       * 系统调用前只扫这张表，不必把栈上的局部变量再扫一遍。
-       * 交上主板之后从这里拿掉，下一次调用只交新写的字节。
-       */
+       * 窗口外、还没交上主板的写入。键�?keptOctets 相同�?       * 系统调用前只扫这张表，不必把栈上的局部变量再扫一遍�?       * 交上主板之后从这里拿掉，下一次调用只交新写的字节�?       */
       const dirtyOctets = new Set<bigint>();
-      /** 键盘环的写入先留在本核心，一次突发结束时合成一段交出去。 */
+      /** 键盘环的写入先留在本核心，一次突发结束时合成一段交出去�?*/
       const keyRingDirty = new Set<bigint>();
       /**
-       * 这一次执行里从内存读回来的八位组。
-       * 程序正文和字符串只在装入时写过，本核心没有 store，原先每个字节都要再问一次内存。
-       * 核心停下来时整表丢掉：系统调用返回前，监督核可能已经改过这些地址。
-       */
+       * 这一次执行里从内存读回来的八位组�?       * 程序正文和字符串只在装入时写过，本核心没�?store，原先每个字节都要再问一次内存�?       * 核心停下来时整表丢掉：系统调用返回前，监督核可能已经改过这些地址�?       */
       const readCache = new Map<bigint, number>();
       /**
-       * 一次读入只留一份 Uint8Array。满 4KB 的块用下标指回这份，不再每 4KB 新开一块。
-       * 每页十几块 4KB 数组会把年轻代撑满，回收一次就停一百多毫秒，命令中间出现整秒空档。
-       * 跨过块边界的头尾仍逐字节放进 readCache，避免把没读到的位置当成 0。
-       */
+       * 一次读入只留一�?Uint8Array。满 4KB 的块用下标指回这份，不再�?4KB 新开一块�?       * 每页十几�?4KB 数组会把年轻代撑满，回收一次就停一百多毫秒，命令中间出现整秒空档�?       * 跨过块边界的头尾仍逐字节放�?readCache，避免把没读到的位置当成 0�?       */
       const readBlockShift = 12n;
       const readBlockSize = 4096;
       const readSpans: { base: bigint; bytes: Uint8Array }[] = [];
       const readBlockIndex = new Map<bigint, number>();
 
-      /** 这一字节落在哪一块。 */
+      /** 这一字节落在哪一块�?*/
       function readBlockKey(octet: bigint): bigint {
         return octet >> readBlockShift;
       }
 
-      /** 先看逐字节缓存，再按块下标回到那一次读入。 */
+      /** 先看逐字节缓存，再按块下标回到那一次读入�?*/
       function recallRead(octet: bigint): number | undefined {
         const small = readCache.get(octet);
         if (small !== undefined) {
@@ -241,7 +213,7 @@ export namespace ZerOS {
         return span.bytes[offset];
       }
 
-      /** 这一字节是否已经在本核心的读缓存里。 */
+      /** 这一字节是否已经在本核心的读缓存里�?*/
       function hasRead(octet: bigint): boolean {
         if (readCache.has(octet)) {
           return true;
@@ -259,8 +231,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 把一次读入装进缓存。整段复制成一份，对齐且满 4KB 的部分只登记下标。
-       */
+       * 把一次读入装进缓存。整段复制成一份，对齐且满 4KB 的部分只登记下标�?       */
       function installRead(base: bigint, chunk: Uint8Array): void {
         const owned = new Uint8Array(chunk.length);
         owned.set(chunk);
@@ -283,7 +254,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 丢掉指向已作废读入的块下标。数组本身留在表里，没有下标就再不会被读到。 */
+      /** 丢掉指向已作废读入的块下标。数组本身留在表里，没有下标就再不会被读到�?*/
       function forgetSpanBlocks(spanIndex: number): void {
         for (const [key, index] of readBlockIndex) {
           if (index === spanIndex) {
@@ -292,7 +263,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 一段已经交给主板。逐字节条目和盖住这段的整块都丢掉，下次按主板的新值再读。 */
+      /** 一段已经交给主板。逐字节条目和盖住这段的整块都丢掉，下次按主板的新值再读�?*/
       function forgetReadRange(start: bigint, end: bigint): void {
         for (const key of readCache.keys()) {
           if (key >= start && key < end) {
@@ -316,46 +287,34 @@ export namespace ZerOS {
         }
       }
 
-      /** 固件单元格。栈指针那一个字不在这段里，它仍交给内存。 */
+      /** 固件单元格。栈指针那一个字不在这段里，它仍交给内存�?*/
       const KeptLow = 4096n;
       const KeptLowEnd = 1048576n;
       /**
-       * 启动结束标志。核心 0 读，核心 2 或 3 写。
-       * 落在固件格子里，但这一字必须进共享内存，不能只留在写它的那颗核心上。
-       */
+       * 启动结束标志。核�?0 读，核心 2 �?3 写�?       * 落在固件格子里，但这一字必须进共享内存，不能只留在写它的那颗核心上�?       */
       const SharedBootFlag = 5952n;
       /**
-       * 固件模式。核心 0 在清屏之后写成 1，核心 2 读到 1 才往帧上画字。
-       * 和结束标志一样落在固件格子里。若只留在 0 号核心的缓存，2 号核心永远读到 0，清屏之后面板就一直是黑的。
-       */
+       * 固件模式。核�?0 在清屏之后写�?1，核�?2 读到 1 才往帧上画字�?       * 和结束标志一样落在固件格子里。若只留�?0 号核心的缓存�? 号核心永远读�?0，清屏之后面板就一直是黑的�?       */
       const SharedModeWord = 4096n;
       /**
-       * 准备完成标记。核心 2 在 1 号进入等待后写成 1。
-       * 和结束标志一样落在固件格子里，必须进共享内存。固件不读它，加载画面不离开。
-       */
+       * 准备完成标记。核�?2 �?1 号进入等待后写成 1�?       * 和结束标志一样落在固件格子里，必须进共享内存。固件不读它，加载画面不离开�?       */
       const SharedInstallWord = 6208n;
-      /** 监督核请固件停笔。核心 2 写，核心 0 读。必须进共享内存。 */
+      /** 监督核请固件停笔。核�?2 写，核心 0 读。必须进共享内存�?*/
       const SharedStopWord = 6272n;
-      /** 固件已经停笔。核心 0 写，核心 2 读。必须进共享内存。 */
+      /** 固件已经停笔。核�?0 写，核心 2 读。必须进共享内存�?*/
       const SharedStopAck = 6336n;
       /**
-       * 键盘环。固件在停笔之后把按下写到 6528 起，五个槽到 7296 为止。
-       * 监督核用普通读看见这些字。若只留在 0 号核心的缓存里，终端永远等不到键。
-       */
+       * 键盘环。固件在停笔之后把按下写�?6528 起，五个槽到 7296 为止�?       * 监督核用普通读看见这些字。若只留�?0 号核心的缓存里，终端永远等不到键�?       */
       const SharedKeyRing = 6528n;
       const SharedKeyRingEnd = 7360n;
       /**
-       * 固件调试开关。核心 0 写成 0 或 1。
-       * 落在固件格子里。若只留在 0 号核心的缓存，主板看不见这次写入，页面也就挂不上入口。
-       */
+       * 固件调试开关。核�?0 写成 0 �?1�?       * 落在固件格子里。若只留�?0 号核心的缓存，主板看不见这次写入，页面也就挂不上入口�?       */
       const SharedDebugWord = 8128n;
       /**
-       * 任务诊断字。固件格子表记在 4416，不在键盘环 6528 到 7360 里面。
-       * 核心 2 的 store.64 必须出核心，主板才认得到这一字。
-       */
+       * 任务诊断字。固件格子表记在 4416，不在键盘环 6528 �?7360 里面�?       * 核心 2 �?store.64 必须出核心，主板才认得到这一字�?       */
       const SharedTaskDiag = 4416n;
 
-      /** 这次访存是否盖住结束标志、模式字、准备完成标记、停笔握手、键盘环、任务诊断字或调试开关。bitWidth 是这次访问的位数。 */
+      /** 这次访存是否盖住结束标志、模式字、准备完成标记、停笔握手、键盘环、任务诊断字或调试开关。bitWidth 是这次访问的位数�?*/
       function touchesSharedFirmware(address: bigint, bitWidth: bigint): boolean {
         const end = address + bitWidth;
         if (address < SharedBootFlag + 64n && end > SharedBootFlag) {
@@ -386,95 +345,78 @@ export namespace ZerOS {
       }
 
       /**
-       * 0 号核心的调用栈。编译器从 68173824 往上长，一帧远小于这段。
-       * 挂载后按核心号挪到 -slot 的窗口，局部变量才不必每个字都去问内存。
-       */
-      let KeptStack = 68173824n;
-      let KeptStackEnd = 68698112n;
-      /** 栈指针那个字。在栈数据前一个字，不占用窗口起点的调用参数。 */
-      let KeptSp = 68173760n;
-      let KeptSpEnd = 68173824n;
-      /* 最近一次已知的 kSp 字节；clear/plant 后用它保证 kept 里永远有 kSp。 */
+       * 0 号核心的调用栈。编译器�?68173824 往上长，一帧远小于这段�?       * 挂载后按核心号挪�?-slot 的窗口，局部变量才不必每个字都去问内存�?       */
+      let KeptStack = BigInt(Machine.CompilerStackAtBits);
+      let KeptStackEnd = BigInt(Machine.CompilerStackAtBits + Machine.CompilerStackStrideBits);
+      /** 栈指针那个字。在栈数据前一个字，不占用窗口起点的调用参数�?*/
+      let KeptSp = BigInt(Machine.CompilerSpAtBits);
+      let KeptSpEnd = BigInt(Machine.CompilerStackAtBits);
+      /* 最近一次已知的 kSp 字节；clear/plant 后用它保�?kept 里永远有 kSp�?*/
       let lastSpBytes: Uint8Array | null = null;
-      /** 堆指针那个字。造字符串时每次都要读它。 */
-      let KeptHeapPtr = 70795264n;
-      let KeptHeapPtrEnd = 70795328n;
-      /** 编译器静态区。一槽 65536 个位元。 */
-      let KeptStatic = 71319552n;
-      let KeptStaticEnd = 71385088n;
-      /** 字符串堆。起点按八位组对齐，盖住整段编译器堆。 */
-      let KeptHeap = 71843840n;
-      let KeptHeapEnd = 138952704n;
+      /** 堆指针那个字。造字符串时每次都要读它�?*/
+      let KeptHeapPtr = BigInt(Machine.CompilerHeapPtrAtBits);
+      let KeptHeapPtrEnd = BigInt(Machine.CompilerHeapPtrAtBits + 64);
+      /** 编译器静态区。一槽由 MachineSpec �?staticStrideBits 给出�?*/
+      let KeptStatic = BigInt(Machine.CompilerStaticAtBits);
+      let KeptStaticEnd = BigInt(Machine.CompilerStaticAtBits + Machine.CompilerStaticStrideBits);
+      /** 字符串堆。起点按八位组对齐，盖住整段编译器堆�?*/
+      let KeptHeap = BigInt(Machine.CompilerHeapAtBits);
+      let KeptHeapEnd = BigInt(Machine.CompilerImageLimitBits);
       /**
-       * 监督核的任务表。只在 2 号核心上启用。
-       * 每圈都要把 512 份任务扫一遍，表又在堆缓存外面，逐字问内存时按一个键要等好几秒。
-       * 表只由监督核读写。起点是 kArena(2)+65536，长度是 512×19 个字，接到 vfs 为止。
-       */
+       * 监督核的任务表。只�?2 号核心上启用�?       * 每圈都要�?512 份任务扫一遍，表又在堆缓存外面，逐字问内存时按一个键要等好几秒�?       * 表只由监督核读写。起点是 kArena(2)+65536，长度是 512×19 个字，接�?vfs 为止�?       */
       let KeptTable = 0n;
       let KeptTableEnd = 0n;
       /**
-       * 监督核的索引节点、目录项和名字。紧挨任务表，只在 2 号核心上启用。
-       * 客程序碰不到。列目录和查找都在这里逐字比较，留在核心里才不会每个字都问一次主板。
-       * 起点是任务表末尾。长度是 128×704 + 256×256 + 256×4096。内存文件正文和管道不在这里。
-       */
+       * 监督核的索引节点、目录项和名字。紧挨任务表，只�?2 号核心上启用�?       * 客程序碰不到。列目录和查找都在这里逐字比较，留在核心里才不会每个字都问一次主板�?       * 起点是任务表末尾。长度是 128×704 + 256×256 + 256×4096。内存文件正文和管道不在这里�?       */
       let KeptMeta = 0n;
       let KeptMetaEnd = 0n;
       /**
-       * 目录窗的头、路径和应答。请求缓冲不在这里，下一次 offer 会把它整段换掉。
-       * 起点按 nasHold：kFloor + 2×kSlot + kSpan + 让出映像尾的那一截。
-       */
+       * 目录窗的头、路径和应答。请求缓冲不在这里，下一�?offer 会把它整段换掉�?       * 起点�?nasHold：kFloor + 2×kSlot + kSpan + 让出映像尾的那一截�?       */
       let KeptNas = 0n;
       let KeptNasEnd = 0n;
       /**
-       * 监督核的终端格子。只在 2 号核心上启用，而且只在内核把起点写到布局字之后。
-       * 长度固定 253952 位。写来的起点越出本核心、或盖住任务表、目录表、目录窗时，整段不缓存。
-       * 客程序碰不到这块。字体绘制只读本核心刚写下的格子。
-       */
+       * 监督核的终端格子。只�?2 号核心上启用，而且只在内核把起点写到布局字之后�?       * 长度固定 253952 位。写来的起点越出本核心、或盖住任务表、目录表、目录窗时，整段不缓存�?       * 客程序碰不到这块。字体绘制只读本核心刚写下的格子�?       */
       let KeptGrid = 0n;
       let KeptGridEnd = 0n;
-      /** 这颗核心的槽号。只有 2 号公布的格子起点才启用上面的格子缓存。 */
+      /** 这颗核心的槽号。只�?2 号公布的格子起点才启用上面的格子缓存�?*/
       let slotOrdinal = 0;
       let frameWord: bigint | null = null;
-      /** 装入正在按八位组把一段映像读走。这不是下一条取指。字体面读文件时也用这一段。 */
+      /** 装入正在按八位组把一段映像读走。这不是下一条取指。字体面读文件时也用这一段�?*/
       let spanActive = false;
-      /** 客程序读缓存还没这几个字节。先向主板要一段，再留在这一次访问里。 */
+      /** 客程序读缓存还没这几个字节。先向主板要一段，再留在这一次访问里�?*/
       let linearPrime: { readonly bit: bigint; readonly length: number } | null = null;
-      /** 这一条预读失败过。改走原来的单条访存，避免同一条上反复预读。 */
+      /** 这一条预读失败过。改走原来的单条访存，避免同一条上反复预读�?*/
       let primeBlock = -1;
-      /** 原生写入正在等主板落下这一段。和上面的读取不能叠在一起。 */
+      /** 原生写入正在等主板落下这一段。和上面的读取不能叠在一起�?*/
       let depositActive = false;
-      /** 键盘环已经写在本核心，突发结束前要一次送到主板。 */
+      /** 键盘环已经写在本核心，突发结束前要一次送到主板�?*/
       let ringPublish = false;
-      /* 次数已经写上，不必等这一段突发结束再送环。等突发结束的话，键会在环里多停几十毫秒。 */
+      /* 次数已经写上，不必等这一段突发结束再送环。等突发结束的话，键会在环里多停几十毫秒�?*/
       let ringEager = false;
-      /** 这一批访问里，方向 2 已经带回一次事件。随 access 结果交给 CPU 线程。 */
+      /** 这一批访问里，方�?2 已经带回一次事件。随 access 结果交给 CPU 线程�?*/
       let accessSawKey = false;
       let ringFinish: { readonly ok: boolean; readonly message: string; readonly hostFault: string } | null = null;
       /**
-       * 下一次落盘不要丢掉私有字节。
-       * 系统调用前要把栈指针那个字交上主板，客程序返回后还要用核心里的同一份。
-       */
+       * 下一次落盘不要丢掉私有字节�?       * 系统调用前要把栈指针那个字交上主板，客程序返回后还要用核心里的同一份�?       */
       let keepOnStore = false;
       let depositBytes: Uint8Array | null = null;
       let depositBit = 0n;
       let depositParts: Uint8Array[] | null = null;
       let depositAddresses: bigint[] | null = null;
       /**
-       * 系统调用前还没交上主板的客程序写入。
-       * 一段最多到消息绝对上限，一次最多 128 段。短于上限的段按实际长度送，不会补齐。
-       * 交完一段就从这里拿掉，全部交完才回复宿主。
-       */
+       * 系统调用前还没交上主板的客程序写入�?       * 一段最多到消息绝对上限，一次最�?128 段。短于上限的段按实际长度送，不会补齐�?       * 交完一段就从这里拿掉，全部交完才回复宿主�?       */
       let dirtyLeft: { address: bigint; bytes: Uint8Array }[] | null = null;
       let spanBytes: Uint8Array | null = null;
-      /** 这段读完要附在加速命令上，而不是交回装入。 */
+      /** 这段读完要附在加速命令上，而不是交回装入�?*/
       let fontHold: { readonly payload: Record<string, unknown>; readonly register: number } | null = null;
       const fontBits = new DataView(new ArrayBuffer(8));
       let spanAt = 0;
       let spanBit = 0n;
       const InstallOctetLimit = 16777216;
       let pendingFrame = false;
-      /** 还没到必须看见画面的指令。访存可以穿插在中间，队列继续往后排。 */
+      /** 还没到必须看见画面的指令。访存可以穿插在中间，队列继续往后排�?*/
       let heldQueue: Record<string, unknown>[] = [];
+
 
       function reply(ok: boolean, isStore: boolean, value: bigint, message: string): void {
         if (quiet) {
@@ -495,18 +437,13 @@ export namespace ZerOS {
       }
 
       /**
-       * 这些显卡命令不把编号写回寄存器。
-       * 可以先记下寄存器里的数，和后面的寄存器运算穿插前进，到必须看见结果时再一次送出。
-       */
+       * 这些显卡命令不把编号写回寄存器�?       * 可以先记下寄存器里的数，和后面的寄存器运算穿插前进，到必须看见结果时再一次送出�?       */
       function isQueuedGpu(op: string): boolean {
         return op === "gpu.align" || op === "gpu.paint" || op === "gpu.glyph" || op === "gpu.drop" || op === "gpu.compose" || op === "gpu.clear" || op === "gpu.plot" || op === "gpu.character" || op === "gpu.hertz" || op === "gpu.store";
       }
 
       /**
-       * 下一条指令会不会读 r6。
-       * 加速绘制把结果放进 r6，但字形和矩形接着就不管它了。
-       * 这种可以先攒进队列。紧跟着用 r6 的查询必须当场做完，不能攒。
-       */
+       * 下一条指令会不会�?r6�?       * 加速绘制把结果放进 r6，但字形和矩形接着就不管它了�?       * 这种可以先攒进队列。紧跟着�?r6 的查询必须当场做完，不能攒�?       */
       function readsSix(step: Record<string, unknown> | undefined): boolean {
         if (step === undefined) {
           return false;
@@ -539,7 +476,7 @@ export namespace ZerOS {
         return false;
       }
 
-      /** 把一条不读回 r6 的加速命令抄成整数。参数仍是寄存器里的二进制 64 位。 */
+      /** 把一条不读回 r6 的加速命令抄成整数。参数仍是寄存器里的二进�?64 位�?*/
       function captureAccel(step: Record<string, unknown>): Record<string, unknown> | null {
         const operation = registerIndex(step["Operation"]);
         const a = registerIndex(step["A"]);
@@ -550,7 +487,7 @@ export namespace ZerOS {
           quietFault = `${corePrefix} accel command register is outside 0 to 7`;
           return null;
         }
-        /* 字体面要回编号，并且要先把内存里的字节读走。不能和矩形一起丢掉结果。 */
+        /* 字体面要回编号，并且要先把内存里的字节读走。不能和矩形一起丢掉结果�?*/
         const fontOp = readRegister(operation);
         if (fontOp === 40n || fontOp === 41n || fontOp === 42n) {
           return null;
@@ -566,16 +503,14 @@ export namespace ZerOS {
       }
 
       /**
-       * 界面临时槽的 load.64 / store.64 在核心里完成。
-       * 不是这个范围，或不是 64 位整字，就返回 false，仍交给内存。
-       */
+       * 界面临时槽的 load.64 / store.64 在核心里完成�?       * 不是这个范围，或不是 64 位整字，就返�?false，仍交给内存�?       */
       type ScratchPlan =
         | { readonly kind: "leave" }
         | { readonly kind: "fault" }
         | { readonly kind: "load"; readonly register: number; readonly index: number }
         | { readonly kind: "store"; readonly register: number; readonly index: number };
 
-      /** 界面临时槽能不能就地做完。只读，供出核心批在往前看时使用。 */
+      /** 界面临时槽能不能就地做完。只读，供出核心批在往前看时使用�?*/
       function scratchPlan(step: Record<string, unknown>): ScratchPlan {
         const op = step["Op"];
         if (op !== "load" && op !== "store") {
@@ -626,7 +561,7 @@ export namespace ZerOS {
         return true;
       }
 
-      /** 操作码对应的八位组个数。位访问和认不出的操作码返回 0，仍交给内存。 */
+      /** 操作码对应的八位组个数。位访问和认不出的操作码返回 0，仍交给内存�?*/
       function linearWidth(opcode: number): number {
         if (opcode === 3 || opcode === 4) {
           return 1;
@@ -648,9 +583,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 线性缓存能不能就地做完。只读，不改缓存。
-       * drop 是写入放不进位宽：真正执行时会先丢掉这几个字节，再改走内存。
-       */
+       * 线性缓存能不能就地做完。只读，不改缓存�?       * drop 是写入放不进位宽：真正执行时会先丢掉这几个字节，再改走内存�?       */
       type LinearPlan =
         | { readonly kind: "leave" }
         | { readonly kind: "fault"; readonly message: string }
@@ -689,13 +622,16 @@ export namespace ZerOS {
           return { kind: "leave" };
         }
         const bitWidth = BigInt(width * 8);
-        /* 键盘环由这一核心写、监督核读。突发里先留在本核心，结束时一次送出。
-           其它共享标志仍当时就走内存，模式字和停笔不能等。 */
+        /* 键盘环由这一核心写、监督核读。突发里先留在本核心，结束时一次送出�?           其它共享标志仍当时就走内存，模式字和停笔不能等�?*/
         const ringOnly = address >= SharedKeyRing && address + bitWidth <= SharedKeyRingEnd;
         if (!ringOnly && touchesSharedFirmware(address, bitWidth)) {
           return { kind: "leave" };
         }
         if (outsideBound(address, BigInt(width * 8))) {
+          return { kind: "leave" };
+        }
+        /* 全局池任务的调用窗口直接走主板：监督核不在同一核心�?           窗口里的 fd、计数、路径不能留在子任务私有缓存里等 svc 再交�?*/
+        if (boundOrigin > 2147483648n && address < boundOrigin + 65536n) {
           return { kind: "leave" };
         }
         const inLow = address >= KeptLow && address < KeptLowEnd;
@@ -740,9 +676,7 @@ export namespace ZerOS {
           return { kind: "leave" };
         }
         if (!inLow && !inStack && !inHeap && !inSp && !inHeapPtr && !inStatic && !inTable && !inMeta && !inNas && !inGrid) {
-          /* 客程序的栈和读写区不都落在编译器那几段里。界内的读写先留在这一次执行的缓存。
-             调用窗口里的个数和要写出去的字节也留在这里。系统调用前 publishDirty 一次交上主板。
-             监督核取出时读到的是已经交出去的字节，个数不会停在 0。 */
+          /* 客程序的栈和读写区不都落在编译器那几段里。界内的读写先留在这一次执行的缓存�?             调用窗口里的个数和要写出去的字节也留在这里。系统调用前 publishDirty 一次交上主板�?             监督核取出时读到的是已经交出去的字节，个数不会停�?0�?*/
           const lastBit = last + 8n;
           const guestSpan = guestCore
             && boundLength >= 0n
@@ -751,8 +685,7 @@ export namespace ZerOS {
           if (!guestSpan) {
             return { kind: "leave" };
           }
-          /* 调用窗口里的写入先留在本核心。系统调用前 publishDirty 一次交上主板。
-             逐字节送出会让一条写名字的命令做几百次往返。监督核取走调用时，字节已经在主板上。 */
+          /* 调用窗口里的写入先留在本核心。系统调用前 publishDirty 一次交上主板�?             逐字节送出会让一条写名字的命令做几百次往返。监督核取走调用时，字节已经在主板上�?*/
         }
         if (address < ScratchLimit && last >= ScratchBase) {
           return { kind: "leave" };
@@ -773,10 +706,9 @@ export namespace ZerOS {
           }
           return { kind: "store", register, base, width, value };
         }
-        /* 窗口任务的 kSp 单元（窗口起点 + 0x1000）必须由解释器吸收：
-           批量读只看主板内存，而入口 stub 的写入可能还在私有窗口里，
-           恢复点又可能正好落在入口函数的 load 上。 */
-        const flatCell = boundLength === 4194304n ? boundOrigin + 4096n : null;
+        /* 窗口任务�?kSp 单元（窗口起�?+ 0x1000）必须由解释器吸收：
+           批量读只看主板内存，而入�?stub 的写入可能还在私有窗口里�?           恢复点又可能正好落在入口函数�?load 上�?*/
+        const flatCell = boundLength === BigInt(Machine.WindowBits) ? boundOrigin + 4096n : null;
         const spLoad = flatCell !== null && address === flatCell && width === 8;
         for (let index = 0; index < width; index += 1) {
           const key = base + BigInt(index);
@@ -788,9 +720,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 读这一核心写过的对齐字节。八个位里只要有一个没写过，就返回 false，整次改走内存。
-       * 帧指针和界面临时槽另有记录，这里不碰。
-       */
+       * 读这一核心写过的对齐字节。八个位里只要有一个没写过，就返回 false，整次改走内存�?       * 帧指针和界面临时槽另有记录，这里不碰�?       */
       function absorbLinear(step: Record<string, unknown>): boolean {
         const plan = classifyLinear(step);
         if (plan.kind === "leave") {
@@ -817,7 +747,7 @@ export namespace ZerOS {
           const outside = regionEnd(plan.base * 8n) === null;
           const ringBit = plan.base * 8n;
           const ringStore = ringBit >= SharedKeyRing && ringBit + BigInt(plan.width * 8) <= SharedKeyRingEnd;
-          /* 旧布局的 kSp 单元同时写进脏表：私有缓存被清掉后，内存里仍有有效栈顶。 */
+          /* 旧布局�?kSp 单元同时写进脏表：私有缓存被清掉后，内存里仍有有效栈顶�?*/
           const spStore = ringBit >= KeptSp && ringBit + BigInt(plan.width * 8) <= KeptSpEnd;
           for (let index = 0; index < plan.width; index += 1) {
             const key = plan.base + BigInt(index);
@@ -832,7 +762,7 @@ export namespace ZerOS {
             readCache.delete(key);
             rest >>= 8n;
           }
-          /* 6528 的次数是发布点。槽里的两个字已经先写进脏表，这里一次送出。 */
+          /* 6528 的次数是发布点。槽里的两个字已经先写进脏表，这里一次送出�?*/
           const countKey = SharedKeyRing / 8n;
           if (spStore) {
             const spBase = KeptSp / 8n;
@@ -865,9 +795,8 @@ export namespace ZerOS {
           const octet = keptOctets.has(key) ? keptOctets.get(key) : recallRead(key);
           loaded = (loaded << 8n) | BigInt(octet ?? 0);
         }
-        /* 窗口任务的 kSp 读到 0：用窗口里的 kStack 顶（起点 + 0x2000）补回。
-           入口 stub 的 store 可能在上下文恢复时被清掉，内存仍是 0。 */
-        const flatCell = boundLength === 4194304n ? boundOrigin + 4096n : null;
+        /* 窗口任务�?kSp 读到 0：用窗口里的 kStack 顶（起点 + 0x2000）补回�?           入口 stub �?store 可能在上下文恢复时被清掉，内存仍�?0�?*/
+        const flatCell = boundLength === BigInt(Machine.WindowBits) ? boundOrigin + 4096n : null;
         if (flatCell !== null && plan.width === 8
           && plan.base === flatCell / 8n && loaded === 0n) {
           const top = flatCell + 4096n;
@@ -891,16 +820,14 @@ export namespace ZerOS {
       }
 
       /**
-       * 标识字符串和不变的个数。Hz、执行条数、口状态每次仍去问。
-       * 同一页会把同一个字符问很多遍。问过的留在核心里，这段不是协议里的缓存。
-       */
+       * 标识字符串和不变的个数。Hz、执行条数、口状态每次仍去问�?       * 同一页会把同一个字符问很多遍。问过的留在核心里，这段不是协议里的缓存�?       */
       const queryCache = new Map<string, bigint>();
 
       function queryKey(seat: number, field: number, index: number): string {
         return `${String(seat)}:${String(field)}:${String(index)}`;
       }
 
-      /** 把一组查询结果写进记录。列表里有非整数就一个都不留，并返回 false。 */
+      /** 把一组查询结果写进记录。列表里有非整数就一个都不留，并返回 false�?*/
       function rememberSpan(seat: number, field: number, index: number, list: unknown, single: bigint | null): boolean {
         if (!Array.isArray(list)) {
           if (single !== null) {
@@ -943,7 +870,9 @@ export namespace ZerOS {
           return field >= 3 && field <= 6;
         }
         if (seat === 1) {
-          return field === 5 || field === 6 || field === 7;
+          /* 5 至 12 都在变。窗口字段 8 至 12 也随 install/bound/slice 变，
+             不能把批里带回来的值留在核心缓存里。 */
+          return field >= 5 && field <= 12;
         }
         if (seat === 2) {
           return field === 5 || field === 6;
@@ -960,15 +889,13 @@ export namespace ZerOS {
       let pendingQuery: { readonly seat: number; readonly field: number; readonly index: number; readonly live: boolean } | null = null;
 
       /**
-       * 这条查询的结果已经在核心里时，直接写入寄存器并继续往下执行。
-       * 没有记录就返回 false，仍停下来去问主板。
-       */
+       * 这条查询的结果已经在核心里时，直接写入寄存器并继续往下执行�?       * 没有记录就返�?false，仍停下来去问主板�?       */
       type QueryPlan =
         | { readonly kind: "leave" }
         | { readonly kind: "fault"; readonly message: string }
         | { readonly kind: "hit"; readonly register: number; readonly value: bigint };
 
-      /** 查询缓存命中或命令本身不完整。未命中返回 leave，出核心批可以把它送去主板。 */
+      /** 查询缓存命中或命令本身不完整。未命中返回 leave，出核心批可以把它送去主板�?*/
       function queryPlan(step: Record<string, unknown>): QueryPlan {
         if (step["Op"] !== "query") {
           return { kind: "leave" };
@@ -990,16 +917,20 @@ export namespace ZerOS {
           return { kind: "fault", message: "[ZerOS.Hardware.Cpu.CpuRuntime] privileged instruction" };
         }
         /* 本核的窗口字段直接读实时 bound。指标页是异步发布的：刚 install/bound
-           完就读页，可能拿到上一个任务的窗口（甚至 0），驱动把 home 记成 0，
-           导出/scratch 就会写到低地址。 */
-        if (seat === 1 && index === selfOrdinal && (field === 8 || field === 9)) {
-          const live = field === 8
-            ? boundOrigin
-            : (boundLength < 0n ? BigInt(ConfigRoot.Hardware.Cpu.Config.LineBits) : boundLength);
-          /* bound 0 是“核被释放/还没定界”，不能当成 home；回退指标页拿上一次有效值。 */
-          if (live !== 0n) {
-            return { kind: "hit", register: destination, value: live };
+           完就读页，可能拿到上一个任务的窗口（甚�?0），驱动�?home 记成 0�?           导出/scratch 就会写到低地址�?*/
+        if (seat === 1 && field >= 8 && field <= 12) {
+          if (index === selfOrdinal && (field === 8 || field === 9)) {
+            const live = field === 8
+              ? boundOrigin
+              : (boundLength < 0n ? BigInt(ConfigRoot.Hardware.Cpu.Config.LineBits) : boundLength);
+            /* bound 0 表示核已释放或还没定界，不能当成 home；交给 CPU 线程回答。 */
+            if (live !== 0n) {
+              return { kind: "hit", register: destination, value: live };
+            }
           }
+          /* 别的核的实时记录不在这条线程上；交回 CPU 线程由 queryCpu 回答。
+             指标页是异步发布的，刚 install/bound 完就读页会拿到旧窗口甚至 0。 */
+          return { kind: "leave" };
         }
         const published = readMetric(seat, field, index);
         if (published.kind === "missing") {
@@ -1048,7 +979,7 @@ export namespace ZerOS {
         return value;
       }
 
-      /** 按这条指令当时的寄存器，抄出一条已经填好整数的显卡命令。失败时留下 quietFault。 */
+      /** 按这条指令当时的寄存器，抄出一条已经填好整数的显卡命令。失败时留下 quietFault�?*/
       function captureQueuedGpu(step: Record<string, unknown>, op: string): Record<string, unknown> | null {
         const gpuOp = op.slice(4);
         const payload: Record<string, unknown> = { gpuOp };
@@ -1102,11 +1033,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 帧指针这一字的 load.64 / store.64。
-       * 读要等 frameWord 里已经有值。写只要数据是 64 位无符号，就直接记下，不再送内存。
-       * 负数或超过 2^64−1 的写仍交给内存，失败句子和原来的单条 Store 一样。
-       * 划在界外的也不碰，让原来的越界检查生效。
-       */
+       * 帧指针这一字的 load.64 / store.64�?       * 读要�?frameWord 里已经有值。写只要数据�?64 位无符号，就直接记下，不再送内存�?       * 负数或超�?2^64�? 的写仍交给内存，失败句子和原来的单条 Store 一样�?       * 划在界外的也不碰，让原来的越界检查生效�?       */
       type FramePlan =
         | { readonly kind: "leave" }
         | { readonly kind: "fault" }
@@ -1170,11 +1097,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 后面这条会不会被核心吸收。
-       * take 要先做完才能碰下一条。drop 会改缓存，也不能提前送进同一条主板消息。
-       * leave 才是可以和前面的出核心访问排在一起的。
-       * 监督核不受 bound 限制。帧字已经在手里时，即使划界把它划在外面，单条路径仍用帧字。
-       */
+       * 后面这条会不会被核心吸收�?       * take 要先做完才能碰下一条。drop 会改缓存，也不能提前送进同一条主板消息�?       * leave 才是可以和前面的出核心访问排在一起的�?       * 监督核不�?bound 限制。帧字已经在手里时，即使划界把它划在外面，单条路径仍用帧字�?       */
       function predictAbsorb(step: Record<string, unknown>, checkBound: boolean): "take" | "drop" | "leave" {
         if (!checkBound && step["Op"] === "load" && step["Opcode"] === Load64 && step["Address"] === FrameAddress && frameWord !== null) {
           return "take";
@@ -1195,7 +1118,7 @@ export namespace ZerOS {
         return "leave";
       }
 
-      /** 监督核的帧读取。bound 划在外面时吸收路径会放过，单条 Load 仍用帧字。 */
+      /** 监督核的帧读取。bound 划在外面时吸收路径会放过，单�?Load 仍用帧字�?*/
       function takeSupervisorFrame(step: Record<string, unknown>): boolean {
         if (step["Op"] !== "load" || step["Opcode"] !== Load64 || step["Address"] !== FrameAddress || frameWord === null) {
           return false;
@@ -1212,12 +1135,12 @@ export namespace ZerOS {
       let boundOrigin = 0n;
       let boundLength = -1n;
       let burstLimit = 100000;
-      /** 这颗核心已被监督核划成客核心。显卡队列不得在交回宿主之前送出。 */
+      /** 这颗核心已被监督核划成客核心。显卡队列不得在交回宿主之前送出�?*/
       let guestCore = false;
-      /** 这颗核心自己的编号。客核心只能读自己的字段 5 至 12。 */
+      /** 这颗核心自己的编号。客核心只能读自己的字段 5 �?12�?*/
       let selfOrdinal = 0;
 
-      /** 开一条端口 span。父编号由 CPU 线程随命令带进来，父为 0 时是孤儿。 */
+      /** 开一条端�?span。父编号�?CPU 线程随命令带进来，父�?0 时是孤儿�?*/
       function beginPortTrace(record: Record<string, unknown>, kind: number, port: number, size: number): void {
         const parent = record["trace"];
         const parentSpan = typeof parent === "number" ? parent : 0;
@@ -1232,7 +1155,7 @@ export namespace ZerOS {
         portTrace = 0;
       }
 
-      /** 一个访存批次完成时只累加，不逐批打点。 */
+      /** 一个访存批次完成时只累加，不逐批打点�?*/
       function finishAccessBatchTrace(): void {
         if (accessBatchStart === 0) {
           return;
@@ -1246,7 +1169,7 @@ export namespace ZerOS {
         accessBatchStart = 0;
       }
 
-      /** 一段出核访问结束时累加到全局计数，不写记录环。 */
+      /** 一段出核访问结束时累加到全局计数，不写记录环�?*/
       function emitAccessTrace(): void {
         if (accessCount === 0) {
           return;
@@ -1269,32 +1192,17 @@ export namespace ZerOS {
       }
 
       /*
-       * 同一种本地整数运算的直循环。
-       *
-       * applyPacked 每条都要调用一次，并顺着 place、add、eq……判断下去。
-       * 一段里操作码不变时，这些判断的答案从头到尾一样。这里先把连续的同一种、
-       * 下标都在 0 到 7 的指令划成一段，再进只含这一种运算的循环。
-       * 循环体内不调用函数。若改成每条调用一个运算回调，又会回到逐条调用那条慢路上。
-       *
-       * 下标不合法的那一条留在段外，仍由 applyPacked 报原来的失败句子。
-       * 除零、无符号操作数不合法、移位超出 0 到 63，停在当前编号：不写目的寄存器，
-       * 编号更大的指令也不会被这个循环做掉。
-       * place、浮点、跳转和调用不进这里。跳转越界仍是 applyPacked 的失败。
-       * 寄存器保持 bigint。ZCP1 不设位宽，这里不改成定宽数组，也不按 2^n 取模。
-       */
+       * 同一种本地整数运算的直循环�?       *
+       * applyPacked 每条都要调用一次，并顺着 place、add、eq……判断下去�?       * 一段里操作码不变时，这些判断的答案从头到尾一样。这里先把连续的同一种�?       * 下标都在 0 �?7 的指令划成一段，再进只含这一种运算的循环�?       * 循环体内不调用函数。若改成每条调用一个运算回调，又会回到逐条调用那条慢路上�?       *
+       * 下标不合法的那一条留在段外，仍由 applyPacked 报原来的失败句子�?       * 除零、无符号操作数不合法、移位超�?0 �?63，停在当前编号：不写目的寄存器，
+       * 编号更大的指令也不会被这个循环做掉�?       * place、浮点、跳转和调用不进这里。跳转越界仍�?applyPacked 的失败�?       * 寄存器保�?bigint。ZCP1 不设位宽，这里不改成定宽数组，也不按 2^n 取模�?       */
 
       /**
-       * 直循环最少条数。
-       * 只有一条时仍走 applyPacked，失败句子才能和单条路径逐字相同。
-       * 这不是 burst 消息字段，也不改变本拍上限。
-       */
+       * 直循环最少条数�?       * 只有一条时仍走 applyPacked，失败句子才能和单条路径逐字相同�?       * 这不�?burst 消息字段，也不改变本拍上限�?       */
       const straightMinCount = 2;
 
       /**
-       * 这种操作码能不能进直循环，以及要核对几个下标。
-       * 2 是取反：目的和来源。3 是双操作数。0 表示留给 applyPacked。
-       * place、浮点、跳转、调用都是 0。名单以外的新操作码也是 0，避免被误收进错误的循环。
-       */
+       * 这种操作码能不能进直循环，以及要核对几个下标�?       * 2 是取反：目的和来源�? 是双操作数�? 表示留给 applyPacked�?       * place、浮点、跳转、调用都�?0。名单以外的新操作码也是 0，避免被误收进错误的循环�?       */
       function straightWidth(code: number): number {
         if (code === LocalNot) {
           return 2;
@@ -1311,10 +1219,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 从 from 起，把同一种且下标都合法的指令划到开区间右端。
-       * 不改寄存器，也不在这里失败。下标不合法就停在它前面，让 applyPacked 用原来的句子报错。
-       * 空槽必须当成 RegisterMissing。写成 0 会把空槽误认成 0 号寄存器，合法段就被放宽了。
-       */
+       * �?from 起，把同一种且下标都合法的指令划到开区间右端�?       * 不改寄存器，也不在这里失败。下标不合法就停在它前面，让 applyPacked 用原来的句子报错�?       * 空槽必须当成 RegisterMissing。写�?0 会把空槽误认�?0 号寄存器，合法段就被放宽了�?       */
       function findSameEnd(code: number, from: number, endLimit: number, width: number): number {
         const ops = packedOp;
         const slots = packedReg;
@@ -1322,7 +1227,7 @@ export namespace ZerOS {
         const count = RegisterCount;
         let end = from;
         while (end < endLimit) {
-          /* 中间夹了别的操作码，后面留给下一轮。下一轮可能是另一种直循环，也可能是跳转。 */
+          /* 中间夹了别的操作码，后面留给下一轮。下一轮可能是另一种直循环，也可能是跳转�?*/
           if ((ops[end] ?? LocalNone) !== code) {
             break;
           }
@@ -1332,7 +1237,7 @@ export namespace ZerOS {
           if (destination >= count || left >= count) {
             break;
           }
-          /* 取反只有目的和来源。右槽收指令时是空的，拿来核对会把合法的取反整段排掉。 */
+          /* 取反只有目的和来源。右槽收指令时是空的，拿来核对会把合法的取反整段排掉�?*/
           if (width === 3) {
             const right = slots[base + 2] ?? RegisterMissing;
             if (right >= count) {
@@ -1345,28 +1250,26 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续 add。调用方保证 [from, to) 全是 add，且三个下标都小于寄存器个数。
-       * 本地绑定数组，避免循环里反复去读外层 let。运算直接写在循环里，不经回调。
-       */
+       * 连续 add。调用方保证 [from, to) 全是 add，且三个下标都小于寄存器个数�?       * 本地绑定数组，避免循环里反复去读外层 let。运算直接写在循环里，不经回调�?       */
       function runAdd(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
         const stride = RegisterStride;
         for (let at = from; at < to; at += 1) {
           const base = at * stride;
-          /* (1) 下标已在划段时核对。0 只是类型上空槽的退路，正常段走不到。 */
+          /* (1) 下标已在划段时核对�? 只是类型上空槽的退路，正常段走不到�?*/
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* (2) 先读后写。目的和来源是同一个寄存器时，用的是本条之前的值。 */
+          /* (2) 先读后写。目的和来源是同一个寄存器时，用的是本条之前的值�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* (3) 和直接写回 bigint 寄存器，不按位宽截断。 */
+          /* (3) 和直接写�?bigint 寄存器，不按位宽截断�?*/
           regs[destination] = lhs + rhs;
         }
       }
 
-      /** 连续减法。装载和先读后写与 runAdd 相同，只把运算换成减。 */
+      /** 连续减法。装载和先读后写�?runAdd 相同，只把运算换成减�?*/
       function runSub(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1376,14 +1279,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs - rhs;
         }
       }
 
-      /** 连续乘法。不取模，乘积有多宽就写多宽。 */
+      /** 连续乘法。不取模，乘积有多宽就写多宽�?*/
       function runMul(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1393,14 +1296,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs * rhs;
         }
       }
 
-      /** 连续按位与。 */
+      /** 连续按位与�?*/
       function runAnd(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1410,14 +1313,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs & rhs;
         }
       }
 
-      /** 连续按位或。 */
+      /** 连续按位或�?*/
       function runOr(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1427,14 +1330,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs | rhs;
         }
       }
 
-      /** 连续按位异或。 */
+      /** 连续按位异或�?*/
       function runXor(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1444,7 +1347,7 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs ^ rhs;
@@ -1452,9 +1355,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续取反。右槽在收指令时是空的，这里不读。
-       * 先读来源再写目的，来源和目的是同一个寄存器时用的是旧值。
-       */
+       * 连续取反。右槽在收指令时是空的，这里不读�?       * 先读来源再写目的，来源和目的是同一个寄存器时用的是旧值�?       */
       function runNot(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1463,13 +1364,13 @@ export namespace ZerOS {
           const base = at * stride;
           const destination = slots[base] ?? 0;
           const sourceIndex = slots[base + 1] ?? 0;
-          /* 右槽是空位，不参与取反。先读来源再写目的。 */
+          /* 右槽是空位，不参与取反。先读来源再写目的�?*/
           const source = regs[sourceIndex] ?? 0n;
           regs[destination] = ~source;
         }
       }
 
-      /** 连续相等比较。结果写成 0 或 1，与单条 eq 相同，不把布尔值留在寄存器里。 */
+      /** 连续相等比较。结果写�?0 �?1，与单条 eq 相同，不把布尔值留在寄存器里�?*/
       function runEq(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1479,14 +1380,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs === rhs ? 1n : 0n;
         }
       }
 
-      /** 连续小于。结果写成 0 或 1，与 applyOrder 相同。 */
+      /** 连续小于。结果写�?0 �?1，与 applyOrder 相同�?*/
       function runLt(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1496,14 +1397,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs < rhs ? 1n : 0n;
         }
       }
 
-      /** 连续小于等于。结果写成 0 或 1。 */
+      /** 连续小于等于。结果写�?0 �?1�?*/
       function runLe(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1513,14 +1414,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs <= rhs ? 1n : 0n;
         }
       }
 
-      /** 连续大于。结果写成 0 或 1。 */
+      /** 连续大于。结果写�?0 �?1�?*/
       function runGt(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1530,14 +1431,14 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs > rhs ? 1n : 0n;
         }
       }
 
-      /** 连续大于等于。结果写成 0 或 1。 */
+      /** 连续大于等于。结果写�?0 �?1�?*/
       function runGe(from: number, to: number): void {
         const regs = registers;
         const slots = packedReg;
@@ -1547,7 +1448,7 @@ export namespace ZerOS {
           const destination = slots[base] ?? 0;
           const left = slots[base + 1] ?? 0;
           const right = slots[base + 2] ?? 0;
-          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模。 */
+          /* 先读后写。目的和来源重叠时用本条之前的值，写回不取模�?*/
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
           regs[destination] = lhs >= rhs ? 1n : 0n;
@@ -1555,10 +1456,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续有符号除法。
-       * 除数是 0 时用和 applyArith 相同的句子失败，返回这一条的编号，目的寄存器不写。
-       * 整段都成功时返回 to。调用方用这个返回值停住，不会把失败后面的指令做掉。
-       */
+       * 连续有符号除法�?       * 除数�?0 时用�?applyArith 相同的句子失败，返回这一条的编号，目的寄存器不写�?       * 整段都成功时返回 to。调用方用这个返回值停住，不会把失败后面的指令做掉�?       */
       function runDiv(from: number, to: number): number {
         const regs = registers;
         const slots = packedReg;
@@ -1570,7 +1468,7 @@ export namespace ZerOS {
           const right = slots[base + 2] ?? 0;
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* 除数是 0 先返回。写在检查之后，这一条不会改目的寄存器。 */
+          /* 除数�?0 先返回。写在检查之后，这一条不会改目的寄存器�?*/
           if (rhs === 0n) {
             fail("divisor is 0");
             return at;
@@ -1581,9 +1479,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续有符号求余。除数是 0 时与除法同一句失败。
-       * 余数与 applyArith 相同：商向零截断，再用被除数减去商乘除数。
-       */
+       * 连续有符号求余。除数是 0 时与除法同一句失败�?       * 余数�?applyArith 相同：商向零截断，再用被除数减去商乘除数�?       */
       function runMod(from: number, to: number): number {
         const regs = registers;
         const slots = packedReg;
@@ -1595,7 +1491,7 @@ export namespace ZerOS {
           const right = slots[base + 2] ?? 0;
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* 除数是 0 先返回。写在检查之后，这一条不会改目的寄存器。 */
+          /* 除数�?0 先返回。写在检查之后，这一条不会改目的寄存器�?*/
           if (rhs === 0n) {
             fail("divisor is 0");
             return at;
@@ -1607,9 +1503,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续无符号除法。
-       * 除数小于等于 0，或被除数小于 0，用和 applyArith 相同的句子失败，不写目的寄存器。
-       */
+       * 连续无符号除法�?       * 除数小于等于 0，或被除数小�?0，用�?applyArith 相同的句子失败，不写目的寄存器�?       */
       function runUdiv(from: number, to: number): number {
         const regs = registers;
         const slots = packedReg;
@@ -1621,7 +1515,7 @@ export namespace ZerOS {
           const right = slots[base + 2] ?? 0;
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* 无符号操作数不合法先返回，目的寄存器保持进入这一条之前的值。 */
+          /* 无符号操作数不合法先返回，目的寄存器保持进入这一条之前的值�?*/
           if (rhs <= 0n || lhs < 0n) {
             fail("unsigned division operand is illegal");
             return at;
@@ -1632,9 +1526,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续无符号求余。失败条件与无符号除法相同。
-       * 成功时用 %，与 applyArith 的无符号余数一致，不用有符号那条还原式。
-       */
+       * 连续无符号求余。失败条件与无符号除法相同�?       * 成功时用 %，与 applyArith 的无符号余数一致，不用有符号那条还原式�?       */
       function runUmod(from: number, to: number): number {
         const regs = registers;
         const slots = packedReg;
@@ -1646,7 +1538,7 @@ export namespace ZerOS {
           const right = slots[base + 2] ?? 0;
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* 无符号操作数不合法先返回，目的寄存器保持进入这一条之前的值。 */
+          /* 无符号操作数不合法先返回，目的寄存器保持进入这一条之前的值�?*/
           if (rhs <= 0n || lhs < 0n) {
             fail("unsigned division operand is illegal");
             return at;
@@ -1657,9 +1549,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 连续左移。次数不在 0 到 63 时停在这一条，不写目的寄存器。
-       * 检查放在移位前面，避免运行时抛错，也避免失败的这条被写上。
-       */
+       * 连续左移。次数不�?0 �?63 时停在这一条，不写目的寄存器�?       * 检查放在移位前面，避免运行时抛错，也避免失败的这条被写上�?       */
       function runShl(from: number, to: number): number {
         const regs = registers;
         const slots = packedReg;
@@ -1671,7 +1561,7 @@ export namespace ZerOS {
           const right = slots[base + 2] ?? 0;
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* 次数越界先返回。不能先移位，否则运行时抛错，目的寄存器也会被写上。 */
+          /* 次数越界先返回。不能先移位，否则运行时抛错，目的寄存器也会被写上�?*/
           if (rhs < 0n || rhs > 63n) {
             fail("shift count is outside 0 to 63");
             return at;
@@ -1681,7 +1571,7 @@ export namespace ZerOS {
         return to;
       }
 
-      /** 连续算术右移。次数范围和失败句子与左移相同，方向与 applyArith 的 shr 相同。 */
+      /** 连续算术右移。次数范围和失败句子与左移相同，方向�?applyArith �?shr 相同�?*/
       function runShr(from: number, to: number): number {
         const regs = registers;
         const slots = packedReg;
@@ -1693,7 +1583,7 @@ export namespace ZerOS {
           const right = slots[base + 2] ?? 0;
           const lhs = regs[left] ?? 0n;
           const rhs = regs[right] ?? 0n;
-          /* 次数越界先返回。不能先移位，否则运行时抛错，目的寄存器也会被写上。 */
+          /* 次数越界先返回。不能先移位，否则运行时抛错，目的寄存器也会被写上�?*/
           if (rhs < 0n || rhs > 63n) {
             fail("shift count is outside 0 to 63");
             return at;
@@ -1704,11 +1594,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 按操作码进入对应的直循环。这个 switch 一段只走一次，不在每条指令上走。
-       * 不会失败的运算做完整个 [from, to)，返回 to。
-       * 会失败的运算返回停住的编号。这个编号不能改成 to，否则失败那一条和它后面的会被当成已经做完。
-       * 名单和 straightWidth 不一致时什么都不做，返回 from，调用方再逐条执行。
-       */
+       * 按操作码进入对应的直循环。这�?switch 一段只走一次，不在每条指令上走�?       * 不会失败的运算做完整�?[from, to)，返�?to�?       * 会失败的运算返回停住的编号。这个编号不能改�?to，否则失败那一条和它后面的会被当成已经做完�?       * 名单�?straightWidth 不一致时什么都不做，返�?from，调用方再逐条执行�?       */
       function runSame(code: number, from: number, to: number): number {
         switch (code) {
           case LocalAdd:
@@ -1765,10 +1651,116 @@ export namespace ZerOS {
       }
 
       /**
-       * 从起点执行到程序结束、本拍条数用尽，或一条指令失败。
-       * 连续的同一种整数运算走直循环。其余本地指令仍逐条走 applyPacked。
-       * 失败时 cursor 停在失败的那一条，这一条不计入 executed。
+       * P2b-8：调用核自己的无状态 syscall。命中时直接写目的寄存器并计一次
+       * 快路调用，不再把这颗核停到 CPU 线程的 latch。状态由 CPU 线程发布到
+       * 共享页；没发布或不是这几号调用时返回 false，走原 gate。
        */
+      function absorbFastSvc(step: Record<string, unknown>): boolean {
+        const shared = fastShared;
+        if (shared === null) {
+          return false;
+        }
+        const base = selfOrdinal * 8;
+        const serviceIndex = registerIndex(step["Service"]);
+        const destination = registerIndex(step["Destination"]);
+        if (serviceIndex === null || destination === null || readRegister(serviceIndex) !== 16n || boundOrigin <= 0n) {
+          return false;
+        }
+        const start = boundOrigin / 8n;
+        let nr = 0n;
+        for (let index = 0; index < 8; index += 1) {
+          const key = start + BigInt(index);
+          const octet = keptOctets.get(key) ?? recallRead(key);
+          if (octet === undefined) {
+            return false;
+          }
+          nr |= BigInt(octet) << BigInt(index * 8);
+        }
+        let value = 0n;
+        if (nr === 0x7dn) {
+          const modeAt = start + 56n;
+          let mode = 0n;
+          for (let index = 0; index < 8; index += 1) {
+            const key = modeAt + BigInt(index);
+            const octet = keptOctets.get(key) ?? recallRead(key);
+            if (octet === undefined) {
+              return false;
+            }
+            mode |= BigInt(octet) << BigInt(index * 8);
+          }
+          if (mode === 1n) {
+            return false;
+          }
+          if (mode !== 3n && mode !== 4n) {
+            return false;
+          }
+          if (fastControl === null) {
+            return false;
+          }
+          /* 先等壳 arm（expected 已写好），再计到达；最后一个到达者放行全部。 */
+          while (Atomics.load(fastControl, 0) === 0) {
+            Atomics.wait(fastControl, 0, 0, 2000);
+          }
+          const index = mode === 4n ? 5 : 4;
+          const release = mode === 4n ? 2 : 1;
+          const expected = Atomics.load(fastControl, 3);
+          const arrived = Atomics.add(fastControl, index, 1) + 1;
+          if (arrived >= expected) {
+            Atomics.store(fastControl, release, 1);
+            Atomics.notify(fastControl, release);
+          }
+          while (Atomics.load(fastControl, release) === 0) {
+            Atomics.wait(fastControl, release, 0, 2000);
+          }
+          Atomics.add(shared, base + 6, 1n);
+          return true;
+        }
+        if (Atomics.load(shared, base) !== 1n) {
+          return false;
+        }
+        if (nr === 0x7en) {
+          const startAt = start + 448n / 8n;
+          let sample = 0n;
+          for (let index = 0; index < 8; index += 1) {
+            const key = startAt + BigInt(index);
+            const octet = keptOctets.get(key) ?? recallRead(key);
+            if (octet === undefined) {
+              return false;
+            }
+            sample |= BigInt(octet) << BigInt(index * 8);
+          }
+          if (sample < 0n || sample > 4n) {
+            return false;
+          }
+          const calls = Atomics.add(shared, base + 6, 1n) + 1n;
+          const slot = 128 + (selfOrdinal * 5 + Number(sample)) * 2;
+          Atomics.store(shared, slot, calls);
+          Atomics.store(shared, slot + 1, BigInt(Date.now()));
+          return true;
+        }
+        if (nr === 0n) {
+          value = 0n;
+        } else if (nr === 3n) {
+          value = Atomics.load(shared, base + 1);
+        } else if (nr === 4n) {
+          value = Atomics.load(shared, base + 2);
+        } else if (nr === 5n) {
+          value = Atomics.load(shared, base + 3);
+        } else if (nr === 138n) {
+          if (Atomics.load(shared, base + 5) !== 1n) {
+            return false;
+          }
+          value = Atomics.load(shared, base + 4);
+        } else {
+          return false;
+        }
+        registers[destination] = value;
+        Atomics.add(shared, base + 6, 1n);
+        return true;
+      }
+
+      /**
+       * 从起点执行到程序结束、本拍条数用尽，或一条指令失败�?       * 连续的同一种整数运算走直循环。其余本地指令仍逐条�?applyPacked�?       * 失败�?cursor 停在失败的那一条，这一条不计入 executed�?       */
       function runBurst(start: number): { readonly cursor: number; readonly executed: number; readonly flush: boolean; readonly stop: string } {
         const steps = program;
         if (steps === null || !Number.isInteger(start) || start < 0) {
@@ -1781,31 +1773,25 @@ export namespace ZerOS {
         let executed = 0;
         while (cursor < steps.length && executed < burstLimit) {
           /*
-           * 本地运算不读对象。操作码是小整数。
-           * 连续两条以上、下标都合法、又是同一种不改控制流的整数运算时，整段走直循环。
-           * 否则仍逐条 applyPacked，失败句子不变。
-           */
+           * 本地运算不读对象。操作码是小整数�?           * 连续两条以上、下标都合法、又是同一种不改控制流的整数运算时，整段走直循环�?           * 否则仍逐条 applyPacked，失败句子不变�?           */
           const code = cursor < packedOp.length ? (packedOp[cursor] ?? LocalNone) : LocalNone;
           if (code !== LocalNone) {
             const width = straightWidth(code);
             if (width !== 0) {
-              /* 上界取本拍剩余条数、程序长度、紧凑指令数的最小值。packedOp.length 是指令数，不是槽数组的长度。 */
+              /* 上界取本拍剩余条数、程序长度、紧凑指令数的最小值。packedOp.length 是指令数，不是槽数组的长度�?*/
               const roomEnd = cursor + (burstLimit - executed);
               const endLimit = Math.min(roomEnd, steps.length, packedOp.length);
-              /* 下一条已经不是同一种，最多只有一条，不值得划段。 */
+              /* 下一条已经不是同一种，最多只有一条，不值得划段�?*/
               if (cursor + 1 < endLimit && (packedOp[cursor + 1] ?? LocalNone) === code) {
                 const end = findSameEnd(code, cursor, endLimit, width);
                 if (end - cursor >= straightMinCount) {
                   const stopped = runSame(code, cursor, end);
                   /*
-                   * stopped 指向还没成功完成的那一条：整段成功时是段尾，失败时是失败编号。
-                   * 相减得到的是已经写入的条数，失败那一条本身不计入。
-                   * 直循环没收下时 stopped 仍是 cursor 且没有失败，退回逐条。
-                   */
+                   * stopped 指向还没成功完成的那一条：整段成功时是段尾，失败时是失败编号�?                   * 相减得到的是已经写入的条数，失败那一条本身不计入�?                   * 直循环没收下�?stopped 仍是 cursor 且没有失败，退回逐条�?                   */
                   if (stopped !== cursor || quietFault !== "") {
                     executed += stopped - cursor;
                     cursor = stopped;
-                    /* break 跳出的是本拍的 while。失败后不再执行后面的指令。 */
+                    /* break 跳出的是本拍�?while。失败后不再执行后面的指令�?*/
                     if (quietFault !== "") {
                       break;
                     }
@@ -1834,7 +1820,12 @@ export namespace ZerOS {
             quietFault = `${corePrefix} privileged instruction`;
             break;
           }
-          /* 收紧凑时漏掉的本地操作不能悄悄跳过，否则游标不前进，宿主会反复再发。 */
+          /* 收紧凑时漏掉的本地操作不能悄悄跳过，否则游标不前进，宿主会反复再发�?*/
+          if (op === "svc" && absorbFastSvc(step)) {
+            cursor += 1;
+            executed += 1;
+            continue;
+          }
           if (isLocalOp(op)) {
             quietFault = `${corePrefix} local instruction is incomplete`;
             break;
@@ -1871,6 +1862,7 @@ export namespace ZerOS {
             executed += 1;
             continue;
           }
+
           if (op === "gpu.accel" && !readsSix(steps[cursor + 1])) {
             const capturedAccel = captureAccel(step);
             if (capturedAccel === null) {
@@ -1894,7 +1886,7 @@ export namespace ZerOS {
         }
         quiet = false;
         if (burstTrace !== 0 && executed > 0) {
-          /* B1：一拍一条范围样本，A0 是起始指令号，A1 是执行条数。 */
+          /* B1：一拍一条范围样本，A0 是起始指令号，A1 是执行条数�?*/
           traceSpanEvent(TraceOp.Insn, TraceLayer.Core, selfOrdinal, burstTrace, 0, start, executed);
         }
         const stopped = cursor < steps.length ? steps[cursor]?.["Op"] : undefined;
@@ -1904,9 +1896,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 三个下标都在 0 到 7 才继续。
-       * 失败语句按原来的单条命令，宿主记录仍能对上同一种错。
-       */
+       * 三个下标都在 0 �?7 才继续�?       * 失败语句按原来的单条命令，宿主记录仍能对上同一种错�?       */
       function rejectTriple(destination: number, left: number, right: number, message: string): boolean {
         if (destination >= RegisterCount || left >= RegisterCount || right >= RegisterCount) {
           fail(message);
@@ -1916,9 +1906,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 减法、乘除和位运算。先读后写，除零和移位越界不改目的寄存器。
-       * 分支顺序与原来的 onArith 相同，无符号除法仍落在最后一支。
-       */
+       * 减法、乘除和位运算。先读后写，除零和移位越界不改目的寄存器�?       * 分支顺序与原来的 onArith 相同，无符号除法仍落在最后一支�?       */
       function applyArith(code: number, destination: number, left: number, right: number): void {
         const lhs = readRegister(left);
         const rhs = readRegister(right);
@@ -1957,7 +1945,7 @@ export namespace ZerOS {
         registers[destination] = result;
       }
 
-      /** 有序比较写成 0 或 1。目的寄存器在两个操作数都读完之后才写。 */
+      /** 有序比较写成 0 �?1。目的寄存器在两个操作数都读完之后才写�?*/
       function applyOrder(code: number, destination: number, left: number, right: number): void {
         const lhs = readRegister(left);
         const rhs = readRegister(right);
@@ -1975,9 +1963,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 执行一条已经收紧的本地指令。
-       * 成功时返回下一条的编号，跳转则返回目标编号。失败时编号不变，并留下原来的失败语句。
-       */
+       * 执行一条已经收紧的本地指令�?       * 成功时返回下一条的编号，跳转则返回目标编号。失败时编号不变，并留下原来的失败语句�?       */
       function applyPacked(cursor: number, length: number): number {
         const code = packedOp[cursor] ?? LocalNone;
         const base = cursor * RegisterStride;
@@ -2126,7 +2112,7 @@ export namespace ZerOS {
         return value;
       }
 
-      /** 加速参数里的有限整数。小数和越界都不当成地址或长度。 */
+      /** 加速参数里的有限整数。小数和越界都不当成地址或长度�?*/
       function finiteInteger(bits: bigint): number | null {
         fontBits.setBigInt64(0, BigInt.asIntN(64, bits), true);
         const value = fontBits.getFloat64(0, true);
@@ -2137,10 +2123,7 @@ export namespace ZerOS {
       }
 
       /**
-       * FontFace 和 FontDraw 要先把线性位元读进这条命令。
-       * 参数不合法时不读，原样送去显卡，由显卡拒绝并且不分配编号。
-       * 返回 true 表示已经开始读，调用方不要再送这一条。
-       */
+       * FontFace �?FontDraw 要先把线性位元读进这条命令�?       * 参数不合法时不读，原样送去显卡，由显卡拒绝并且不分配编号�?       * 返回 true 表示已经开始读，调用方不要再送这一条�?       */
       function beginFontRead(payload: Record<string, unknown>): boolean {
         const op = payload["operation"];
         const a = payload["a"];
@@ -2206,7 +2189,7 @@ export namespace ZerOS {
             return;
           }
           hold.payload["bytes"] = payload;
-          /* 监督核把这一行留到呈现。标量交回 CPU 入队，这一拍不进显卡。 */
+          /* 监督核把这一行留到呈现。标量交�?CPU 入队，这一拍不进显卡�?*/
           if (hold.payload["deferDraw"] === true) {
             pendingRegister = null;
             waiting = false;
@@ -2244,9 +2227,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 先用这一核心已经写过的八位组。没写过的一段一次问主板。
-       * 装入必须看见和 load 一样的字节，包括还留在核心里的那些。
-       */
+       * 先用这一核心已经写过的八位组。没写过的一段一次问主板�?       * 装入必须看见�?load 一样的字节，包括还留在核心里的那些�?       */
       function stepSpan(): void {
         const bytes = spanBytes;
         if (bytes === null) {
@@ -2255,8 +2236,7 @@ export namespace ZerOS {
         while (spanAt < bytes.length) {
           const bit = spanBit + BigInt(spanAt) * 8n;
           const key = bit / 8n;
-          /* 键盘环由固件写、监督核经这一次按段读走。
-             本核心里若留着上一拍的次数，会盖住主板上已经发布的新次数，键就一直停在环里。 */
+          /* 键盘环由固件写、监督核经这一次按段读走�?             本核心里若留着上一拍的次数，会盖住主板上已经发布的新次数，键就一直停在环里�?*/
           const inKeyRing = bit >= SharedKeyRing && bit < SharedKeyRingEnd;
           if (!inKeyRing && keptOctets.has(key)) {
             bytes[spanAt] = keptOctets.get(key) ?? 0;
@@ -2293,7 +2273,7 @@ export namespace ZerOS {
         finishSpan(true, "");
       }
 
-      /** 一条已经填好整数、准备离开核心的访问。主板按 tag 解释，不看客指令名。 */
+      /** 一条已经填好整数、准备离开核心的访问。主板按 tag 解释，不看客指令名�?*/
       interface AccessWire {
         readonly tag: number;
         readonly opcode: number;
@@ -2305,7 +2285,7 @@ export namespace ZerOS {
         readonly d: number;
       }
 
-      /** 主板把结果送回来之后，核心按这份记录写寄存器和缓存。 */
+      /** 主板把结果送回来之后，核心按这份记录写寄存器和缓存�?*/
       interface AccessMeta {
         readonly apply: "load" | "store" | "port" | "inbox" | "query";
         readonly register: number;
@@ -2331,9 +2311,7 @@ export namespace ZerOS {
         | { readonly kind: "fault"; readonly message: string; readonly hostFault: string };
 
       /**
-       * 一次出核心访问还没回答 CPU。
-       * 中间可以先吸收一段，再送一批主板命令。失败时游标停在那一条。
-       */
+       * 一次出核心访问还没回答 CPU�?       * 中间可以先吸收一段，再送一批主板命令。失败时游标停在那一条�?       */
       interface AccessJob {
         readonly origin: number;
         readonly end: number;
@@ -2347,7 +2325,7 @@ export namespace ZerOS {
       }
 
       let accessJob: AccessJob | null = null;
-      /* 空的方向 2 在本核心返回 -1。先让出一次，监督核才能在两次 poll 之间跑。 */
+      /* 空的方向 2 在本核心返回 -1。先让出一次，监督核才能在两次 poll 之间跑�?*/
       let emptyPollResume: (() => void) | null = null;
       const emptyPollChannel = new MessageChannel();
       emptyPollChannel.port1.onmessage = (): void => {
@@ -2377,7 +2355,7 @@ export namespace ZerOS {
         return 0;
       }
 
-      /** 监督核不检查。位数为 0 的操作码也算越界，与 CPU 线程的 withinBound 一致。 */
+      /** 监督核不检查。位数为 0 的操作码也算越界，与 CPU 线程�?withinBound 一致�?*/
       function hitsBound(address: bigint, bits: number, checkBound: boolean): boolean {
         if (!checkBound) {
           return false;
@@ -2477,7 +2455,7 @@ export namespace ZerOS {
         if (seat === null || field === null || index === null) {
           return { kind: "fault", message: `${corePrefix} query command integer is out of range`, hostFault: "" };
         }
-        /* 座位 1 的标识在 CPU 线程。停在这里，让原来的单条路径去答。 */
+        /* 座位 1 的标识在 CPU 线程。停在这里，让原来的单条路径去答�?*/
         if (seat === 1) {
           return { kind: "stop" };
         }
@@ -2710,7 +2688,7 @@ export namespace ZerOS {
         };
       }
 
-      /** 把一条没被吸收的指令收成主板批的一项。座位 1 的查询和停机类指令返回 stop。 */
+      /** 把一条没被吸收的指令收成主板批的一项。座�?1 的查询和停机类指令返�?stop�?*/
       function buildAccessItem(step: Record<string, unknown>, checkBound: boolean): AccessBuild {
         const op = step["Op"];
         if (op === "load" || op === "store" || op === "ldi" || op === "sti") {
@@ -2746,7 +2724,7 @@ export namespace ZerOS {
         return { kind: "stop" };
       }
 
-      /** 键盘环里这一拍改过的字节。相邻的空洞用本核心已经有的值补上，一次送给主板。 */
+      /** 键盘环里这一拍改过的字节。相邻的空洞用本核心已经有的值补上，一次送给主板�?*/
       function collectKeyRingSpans(): { address: bigint; bytes: Uint8Array }[] {
         const keys: bigint[] = [];
         for (const key of keyRingDirty) {
@@ -2802,7 +2780,7 @@ export namespace ZerOS {
         return spans;
       }
 
-      /** 次数已经可见。立刻把环送给主板，不等这一段突发结束。结果回来时突发还在跑，不要把它当成突发的收尾。 */
+      /** 次数已经可见。立刻把环送给主板，不等这一段突发结束。结果回来时突发还在跑，不要把它当成突发的收尾�?*/
       function publishKeyRingEager(): void {
         if (ringPublish || ringEager || depositActive || keyRingDirty.size === 0) {
           return;
@@ -2907,10 +2885,8 @@ export namespace ZerOS {
       }
 
       /**
-       * 先做还能留在核心里的前缀，再把连续的出核心访问收成一条主板消息。
-       * 吸收会改缓存的指令把这一条主板消息截断，成功之后再继续，失败时后面的不做。
-       */
-      /** 地址落在哪一段可缓存窗口里。窗口末址是开区间，不在任何窗口时是 null。 */
+       * 先做还能留在核心里的前缀，再把连续的出核心访问收成一条主板消息�?       * 吸收会改缓存的指令把这一条主板消息截断，成功之后再继续，失败时后面的不做�?       */
+      /** 地址落在哪一段可缓存窗口里。窗口末址是开区间，不在任何窗口时�?null�?*/
       function regionEnd(address: bigint): bigint | null {
         if (address >= KeptLow && address < KeptLowEnd) {
           return KeptLowEnd;
@@ -2946,11 +2922,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 这条读的字节还不在本核心。缺页只把当前这颗 2MB 颗粒里剩下的字节要来。
-       * 颗粒是一条 Tick 通道，一份落在同一颗里的数据一次就能到。不把后面的颗粒，也不把消息上限，一起拉进来。
-       * 调用方已经给出长度的搬运仍按那个长度送，上限只负责截断和加倍。
-       * 不盖共享标志，也不越过窗口和这颗核心的界。取不到时返回 null，调用方仍按一条访存送出。
-       */
+       * 这条读的字节还不在本核心。缺页只把当前这�?2MB 颗粒里剩下的字节要来�?       * 颗粒是一�?Tick 通道，一份落在同一颗里的数据一次就能到。不把后面的颗粒，也不把消息上限，一起拉进来�?       * 调用方已经给出长度的搬运仍按那个长度送，上限只负责截断和加倍�?       * 不盖共享标志，也不越过窗口和这颗核心的界。取不到时返�?null，调用方仍按一条访存送出�?       */
       function wantPrime(step: Record<string, unknown>, checkBound: boolean): { readonly bit: bigint; readonly length: number } | null {
         const op = step["Op"];
         if (op !== "load" && op !== "ldi") {
@@ -3138,7 +3110,7 @@ export namespace ZerOS {
           job.nextCursor = scan;
           job.faultAfter = faultAfter;
           job.hostAfter = hostAfter;
-          /* 队列空时方向 2 不进主板。让出一次，固件的空 poll 才不会占住宿主线程。 */
+          /* 队列空时方向 2 不进主板。让出一次，固件的空 poll 才不会占住宿主线程�?*/
           const only = wires[0];
           const onlyMeta = metas[0];
           if (
@@ -3156,7 +3128,7 @@ export namespace ZerOS {
               finishAccess(false, job.faultAfter, job.hostAfter);
               return;
             }
-            /* 推迟的这一拍里键可能已经进队。先写上 -1 再让出，这次按键就会留在队列里没人取。 */
+            /* 推迟的这一拍里键可能已经进队。先写上 -1 再让出，这次按键就会留在队列里没人取�?*/
             emptyPollResume = (): void => {
               if (MetricPageRoot.Hardware.Motherboard.keyAttention()) {
                 postAccessBatch(boardPort, wires);
@@ -3230,8 +3202,7 @@ export namespace ZerOS {
         registers[meta.register] = value;
         if (meta.dropCount > 0 && value >= 0n && meta.dropStart !== null) {
           forgetReadRange(meta.dropStart, meta.dropStart + BigInt(meta.dropCount));
-          /* 方向 2 带回事件时 dropCount 是 40。空队列的 -1 不会进这里。
-             结果里的快照直接装进读缓存，紧跟着的那几次加载不必再问主板。 */
+          /* 方向 2 带回事件�?dropCount �?40。空队列�?-1 不会进这里�?             结果里的快照直接装进读缓存，紧跟着的那几次加载不必再问主板�?*/
           if (span !== null && span.length > 0) {
             const bytes = new Uint8Array(span.length * 8);
             for (let step = 0; step < span.length; step += 1) {
@@ -3251,7 +3222,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 主板按顺序做完一批。成功的写回寄存器，失败的那一条不写结果，后面的丢掉。 */
+      /** 主板按顺序做完一批。成功的写回寄存器，失败的那一条不写结果，后面的丢掉�?*/
       function settleAccessBatch(record: Record<string, unknown>): void {
         finishAccessBatchTrace();
         const job = accessJob;
@@ -3296,8 +3267,7 @@ export namespace ZerOS {
           finishAccess(false, job.faultAfter, job.hostAfter);
           return;
         }
-        /* 这一批已经把键带回来。先在核心里把随后的本地指令跑掉，环的次数才能在回 CPU 之前写上。
-           下一条出核心的交换留在游标上，由 CPU 下一拍再发。 */
+        /* 这一批已经把键带回来。先在核心里把随后的本地指令跑掉，环的次数才能在�?CPU 之前写上�?           下一条出核心的交换留在游标上，由 CPU 下一拍再发�?*/
         if (accessSawKey && job.cursor >= job.end) {
           const steps = program;
           if (steps !== null) {
@@ -3324,10 +3294,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 把窗口外、界内、已经写进 keptOctets 的字节收成连续段。
-       * 窗口里的栈和堆仍留给客程序自己，不在这里交出去。
-       * 共享固件字也不交，那些写当时就已经走了内存。
-       */
+       * 把窗口外、界内、已经写�?keptOctets 的字节收成连续段�?       * 窗口里的栈和堆仍留给客程序自己，不在这里交出去�?       * 共享固件字也不交，那些写当时就已经走了内存�?       */
       function collectDirtySpans(): { address: bigint; bytes: Uint8Array }[] {
         if (!guestCore || boundLength < 0n) {
           return [];
@@ -3356,9 +3323,8 @@ export namespace ZerOS {
         keys.sort((left, right): number => (left < right ? -1 : left > right ? 1 : 0));
         const spans: { address: bigint; bytes: Uint8Array }[] = [];
         const spanCap = SpanCeilBytes;
-        /* 条目的几个字中间常常空 8 个字节。本核心已经有这些字节时并成一段，
-           一次系统调用交出去的是整条记录，不是十几个二十字节的碎片。
-           没留下的空洞不能填 0，否则会盖掉内存里原来的值。 */
+        /* 条目的几个字中间常常�?8 个字节。本核心已经有这些字节时并成一段，
+           一次系统调用交出去的是整条记录，不是十几个二十字节的碎片�?           没留下的空洞不能�?0，否则会盖掉内存里原来的值�?*/
         const holeLimit = 64;
         let start = 0;
         while (start < keys.length) {
@@ -3409,7 +3375,7 @@ export namespace ZerOS {
         return spans;
       }
 
-      /** 落盘应答。客程序的窗口外写入走 dirty-published，原生写入仍走 stored。 */
+      /** 落盘应答。客程序的窗口外写入�?dirty-published，原生写入仍�?stored�?*/
       function finishDeposit(ok: boolean, message: string): void {
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, selfOrdinal, 96, 0);
         const cpuPort = cpu;
@@ -3430,9 +3396,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 把下一批窗口外写入交给主板。
-       * 一段用 store-span，两段到 128 段用 store-spans。主板不接受只有一段的 store-spans。
-       */
+       * 把下一批窗口外写入交给主板�?       * 一段用 store-span，两段到 128 段用 store-spans。主板不接受只有一段的 store-spans�?       */
       function postDirtyBatch(): void {
         const left = dirtyLeft;
         const cpuPort = cpu;
@@ -3597,7 +3561,7 @@ export namespace ZerOS {
             finishDeposit(false, typeof storedMessage === "string" ? storedMessage : `${corePrefix} native store failed`);
             return;
           }
-          /* 栈指针那个字刚交给监督核。核心里还留着，返回后的栈恢复仍读这一份。 */
+          /* 栈指针那个字刚交给监督核。核心里还留着，返回后的栈恢复仍读这一份�?*/
           if (keepOnStore) {
             keepOnStore = false;
           } else {
@@ -3761,6 +3725,44 @@ export namespace ZerOS {
         reply(true, false, data, "");
       }
 
+      /** 两个寄存器一次写完。监督核每圈 take 的找到位和值都走这里，省一次往返�?*/
+      function onPlace2(record: Record<string, unknown>): void {
+        const first = registerIndex(record["register1"]);
+        const second = registerIndex(record["register2"]);
+        const one = record["data1"];
+        const two = record["data2"];
+        if (first === null || second === null || typeof one !== "bigint" || typeof two !== "bigint") {
+          fail("place2 register or immediate is illegal");
+          return;
+        }
+        registers[first] = one;
+        registers[second] = two;
+        reply(true, false, 0n, "");
+      }
+
+      /** 一次写完多个寄存器。NAS �?carry/offer 每个请求要写 5 个入口寄存器�?*/
+      function onPlaces(record: Record<string, unknown>): void {
+        const list = record["registers"];
+        const values = record["values"];
+        if (!Array.isArray(list) || !Array.isArray(values) || list.length !== values.length) {
+          fail("places register list is incomplete");
+          return;
+        }
+        const pairs: [number, bigint][] = [];
+        for (let index = 0; index < list.length; index += 1) {
+          const register = registerIndex(list[index]);
+          const value: unknown = values[index];
+          if (register === null || typeof value !== "bigint") {
+            fail("places register or immediate is illegal");
+            return;
+          }
+          pairs.push([register, value]);
+        }
+        for (const [register, value] of pairs) {
+          registers[register] = value;
+        }
+        reply(true, false, 0n, "");
+      }
       function onAdd(record: Record<string, unknown>): void {
         const destination = registerIndex(record["destination"]);
         const left = registerIndex(record["left"]);
@@ -4059,7 +4061,7 @@ export namespace ZerOS {
           fail("exchange command integer is out of range");
           return;
         }
-        /* 队列空时不进主板。回复延后一次，这段时间宿主线程可以跑监督核。 */
+        /* 队列空时不进主板。回复延后一次，这段时间宿主线程可以跑监督核�?*/
         if (
           directionNumber === 2
           && MetricPageRoot.Hardware.Motherboard.keyAttentionAttached()
@@ -4067,7 +4069,7 @@ export namespace ZerOS {
         ) {
           const register = data;
           emptyPollResume = (): void => {
-            /* 推迟的这一拍里键已经进队。不能再回 -1，否则这次按键留在队列里没人取。 */
+            /* 推迟的这一拍里键已经进队。不能再�?-1，否则这次按键留在队列里没人取�?*/
             if (MetricPageRoot.Hardware.Motherboard.keyAttention()) {
               beginPortTrace(record, PortXchg, portNumber, directionNumber);
               pendingRegister = data;
@@ -4347,7 +4349,7 @@ export namespace ZerOS {
         if (opcode === Store64 && address === FrameAddress) {
           frameWord = data;
         }
-        /* 格子起点只在监督核上公布。对不上的值整段不缓存。 */
+        /* 格子起点只在监督核上公布。对不上的值整段不缓存�?*/
         if (opcode === Store64 && address === 537932864n) {
           adoptGrid(data);
         }
@@ -4377,9 +4379,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 原生指令的寄存器不在这 8 个 ZAP 寄存器里。
-       * 宿主已经取出整数或二进制 64 位型。这里只核对，再送出和 ZAP 相同的显卡消息。
-       */
+       * 原生指令的寄存器不在�?8 �?ZAP 寄存器里�?       * 宿主已经取出整数或二进制 64 位型。这里只核对，再送出�?ZAP 相同的显卡消息�?       */
       function onResolvedGpu(record: Record<string, unknown>, payload: Record<string, unknown>, port: MessagePort): boolean {
         const gpuOp = payload["gpuOp"];
         if (gpuOp === "character") {
@@ -4585,6 +4585,17 @@ export namespace ZerOS {
           return;
         }
         const kind = record["kind"];
+        if (kind === "fast-init") {
+          const buffer = record["buffer"];
+          if (buffer instanceof SharedArrayBuffer && buffer.byteLength >= 256 * 8) {
+            fastShared = new BigInt64Array(buffer);
+          }
+          const control = record["control"];
+          if (control instanceof SharedArrayBuffer && control.byteLength >= 24) {
+            fastControl = new Int32Array(control);
+          }
+          return;
+        }
         if (kind === "burst") {
           const port = cpu;
           if (port === null) {
@@ -4635,6 +4646,7 @@ export namespace ZerOS {
           const length = record["boundLength"];
           boundOrigin = typeof origin === "bigint" ? origin : 0n;
           boundLength = typeof length === "bigint" ? length : -1n;
+          rebaseCompilerBound(boundOrigin, boundLength);
           guestCore = record["guest"] === true;
           burstTrace = typeof record["trace"] === "number" ? record["trace"] : 0;
           if (guestCore) {
@@ -4697,7 +4709,7 @@ export namespace ZerOS {
             executed: outcome.executed,
             stop: outcome.stop,
           };
-          /* 只有真的停机/等待时才带寄存器；普通执行段不增加消息体积。 */
+          /* 只有真的停机/等待时才带寄存器；普通执行段不增加消息体积�?*/
           if (outcome.stop.length > 0) {
             reply["registers"] = registers.slice();
           }
@@ -4767,7 +4779,7 @@ export namespace ZerOS {
         }
         if (kind === "state") {
           const next = record["running"] === true;
-          /* 停机期间监督核会改客内存。读缓存只在这一次连续执行里有效。 */
+          /* 停机期间监督核会改客内存。读缓存只在这一次连续执行里有效�?*/
           if (!next) {
             readCache.clear();
             readBlockIndex.clear();
@@ -4913,7 +4925,7 @@ export namespace ZerOS {
             }
             bytes[index] = stored;
           }
-          /* 先把字节交回宿主，再由宿主走原来的落盘。这里不占 depositActive，避免和正在进行的写入缠在一起。 */
+          /* 先把字节交回宿主，再由宿主走原来的落盘。这里不�?depositActive，避免和正在进行的写入缠在一起�?*/
           if (present) {
             keepOnStore = true;
           }
@@ -4931,7 +4943,7 @@ export namespace ZerOS {
           if (publishPort === null) {
             return;
           }
-          /* 栈指针那一次落盘已经结束。这里必须删掉交出去的字节，不能沿用 keepOnStore。 */
+          /* 栈指针那一次落盘已经结束。这里必须删掉交出去的字节，不能沿用 keepOnStore�?*/
           if (depositActive || spanActive || dirtyLeft !== null) {
             publishPort.postMessage({ kind: "dirty-published", ok: false, message: `${corePrefix} native store failed` });
             return;
@@ -5053,8 +5065,7 @@ export namespace ZerOS {
           fillPort.postMessage({ kind: "filled", ok: true });
           return;
         }
-        /* 作废读缓存（M2-(d) reap）：系统调用返回前监督核可能已经改过窗口，
-           缓存留着就是陈旧值。svc/换人边界各发一次。 */
+        /* 作废读缓存（M2-(d) reap）：系统调用返回前监督核可能已经改过窗口�?           缓存留着就是陈旧值。svc/换人边界各发一次�?*/
         if (kind === "forget-reads") {
           readCache.clear();
           readBlockIndex.clear();
@@ -5064,7 +5075,7 @@ export namespace ZerOS {
         if (kind === "pass" || kind === "take") {
           return;
         }
-        if (kind !== "place" && kind !== "add" && kind !== "eq" && kind !== "sub" && kind !== "udiv" && kind !== "umod" && kind !== "mul" && kind !== "div" && kind !== "mod" && kind !== "and" && kind !== "or" && kind !== "xor" && kind !== "shl" && kind !== "shr" && kind !== "lt" && kind !== "le" && kind !== "gt" && kind !== "ge" && kind !== "not" && kind !== "itof" && kind !== "fadd" && kind !== "fsub" && kind !== "fmul" && kind !== "fdiv" && kind !== "fpow" && kind !== "fmod" && kind !== "feq" && kind !== "load" && kind !== "store" && kind !== "gpu" && kind !== "inbox" && kind !== "xchg" && kind !== "fill" && kind !== "carry" && kind !== "offer" && kind !== "mmap" && kind !== "munmap" && kind !== "port-state" && kind !== "port-char" && kind !== "port-byte" && kind !== "query" && kind !== "mem-hertz" && kind !== "mem-metric") {
+        if (kind !== "place" && kind !== "place2" && kind !== "places" && kind !== "add" && kind !== "eq" && kind !== "sub" && kind !== "udiv" && kind !== "umod" && kind !== "mul" && kind !== "div" && kind !== "mod" && kind !== "and" && kind !== "or" && kind !== "xor" && kind !== "shl" && kind !== "shr" && kind !== "lt" && kind !== "le" && kind !== "gt" && kind !== "ge" && kind !== "not" && kind !== "itof" && kind !== "fadd" && kind !== "fsub" && kind !== "fmul" && kind !== "fdiv" && kind !== "fpow" && kind !== "fmod" && kind !== "feq" && kind !== "load" && kind !== "store" && kind !== "gpu" && kind !== "inbox" && kind !== "xchg" && kind !== "fill" && kind !== "carry" && kind !== "offer" && kind !== "mmap" && kind !== "munmap" && kind !== "port-state" && kind !== "port-char" && kind !== "port-byte" && kind !== "query" && kind !== "mem-hertz" && kind !== "mem-metric") {
           return;
         }
         if (!running) {
@@ -5077,6 +5088,14 @@ export namespace ZerOS {
         }
         if (kind === "place") {
           onPlace(record);
+          return;
+        }
+        if (kind === "place2") {
+          onPlace2(record);
+          return;
+        }
+        if (kind === "places") {
+          onPlaces(record);
           return;
         }
         if (kind === "add") {
@@ -5175,14 +5194,9 @@ export namespace ZerOS {
       }
 
       /**
-       * 接收主板交来的第一条消息，接上两条端口。
-       * 寄存器从全 0 开始。主板端口只用于访存结果。
-       */
+       * 接收主板交来的第一条消息，接上两条端口�?       * 寄存器从�?0 开始。主板端口只用于访存结果�?       */
       /**
-       * 把编译器窗口挪到这颗核心的槽上。
-       * obrc -slot 加的是 核心号 × 槽距。0 号保持原地址。
-       * 固件格子不加。5952 结束标志和 4096 模式字仍然进共享内存。
-       */
+       * 把编译器窗口挪到这颗核心的槽上�?       * obrc -slot 加的�?核心�?× 槽距�? 号保持原地址�?       * 固件格子不加�?952 结束标志�?4096 模式字仍然进共享内存�?       */
       function adoptSlot(ordinal: number): void {
         if (!Number.isInteger(ordinal) || ordinal <= 0 || ordinal > 255) {
           return;
@@ -5203,21 +5217,43 @@ export namespace ZerOS {
         KeptStatic += delta;
         KeptStaticEnd += delta;
         if (ordinal === 2) {
-          KeptTable = 537985024n;
-          KeptTableEnd = 538607616n;
-          KeptMeta = 538607616n;
-          KeptMetaEnd = 539811840n;
-          KeptNas = 805633536n;
-          KeptNasEnd = 806223872n;
+          KeptTable = BigInt(Machine.TaskTableOriginBits);
+          KeptTableEnd = BigInt(Machine.TaskTableEndBits);
+          KeptMeta = BigInt(Machine.VfsBaseBits);
+          KeptMetaEnd = BigInt(Machine.FileBaseBits);
+          KeptNas = BigInt(Machine.NasHoldBits);
+          /* 目录窗缓存只覆盖�?64 + 路径 8192 + 应答 65536 个八位组；请求缓冲由下一�?offer 整段换掉�?*/
+          KeptNasEnd = BigInt(Machine.NasHoldBits + (64 + 8192 + 65536) * 8);
           KeptGrid = 0n;
           KeptGridEnd = 0n;
         }
       }
 
       /**
-       * 内核把格子起点写到 kArena(2)+13376。
-       * 长度是 253952 位。起点不是 8 的倍数、越出 2 号槽，或盖住任务表、目录表、目录窗时，整段留在主板上。
-       */
+       * 任务的主段不再固定在 kArena(core)+kSlot 时，编译器缓存要跟着 bound 起点走�?       * 编译器数据地址 = 0 号核地址 + (boundOrigin - DataFloor)�?       * flat 窗口仍由 512KiB �?flatCell 特判，不走这条�?       */
+      function rebaseCompilerBound(origin: bigint, length: bigint): void {
+        /* flat 窗口仍由 512KiB �?flatCell 特判，不走这条�?*/
+        if (length === BigInt(Machine.WindowBits)) {
+          return;
+        }
+        const base = origin - BigInt(Machine.DataFloorBits);
+        FrameAddress = BigInt(Machine.UserFrameAtBits) + base;
+        ScratchBase = BigInt(Machine.UserUiAtBits) + base;
+        ScratchLimit = BigInt(Machine.UserFrameAtBits) + base;
+        KeptStack = BigInt(Machine.UserStackAtBits) + base;
+        KeptStackEnd = BigInt(Machine.UserStackAtBits + Machine.UserStackStrideBits) + base;
+        KeptSp = BigInt(Machine.UserSpAtBits) + base;
+        KeptSpEnd = BigInt(Machine.UserStackAtBits) + base;
+        KeptHeapPtr = BigInt(Machine.UserHeapPtrAtBits) + base;
+        KeptHeapPtrEnd = BigInt(Machine.UserHeapPtrAtBits + 64) + base;
+        KeptStatic = BigInt(Machine.UserStaticAtBits) + base;
+        KeptStaticEnd = BigInt(Machine.UserStaticAtBits + Machine.UserStaticStrideBits) + base;
+        KeptHeap = BigInt(Machine.UserHeapAtBits) + base;
+        KeptHeapEnd = BigInt(Machine.UserImageLimitBits) + base;
+      }
+
+      /**
+       * 内核把格子起点写�?kArena(2)+13376�?       * 长度�?253952 位。起点不�?8 的倍数、越�?2 号槽，或盖住任务表、目录表、目录窗时，整段留在主板上�?       */
       function adoptGrid(base: bigint): void {
         const empty = (): void => {
           KeptGrid = 0n;
@@ -5227,10 +5263,10 @@ export namespace ZerOS {
           empty();
           return;
         }
-        const span = 253952n;
+        const span = BigInt(Machine.ConsoleGridEndBits);
         const end = base + span;
-        const origin = 537919488n;
-        const limit = 806354944n;
+        const origin = BigInt(Machine.SupervisorOriginBits);
+        const limit = BigInt(Machine.SupervisorSlotEndBits);
         if (base < origin || end > limit) {
           empty();
           return;
@@ -5247,9 +5283,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 抄出这颗核心上别人读不到的写入。
-       * 地址保持原来的位地址，放回时不换算到另一颗核心。临时字和帧字一并带走。
-       */
+       * 抄出这颗核心上别人读不到的写入�?       * 地址保持原来的位地址，放回时不换算到另一颗核心。临时字和帧字一并带走�?       */
       function copyPrivate(): { addresses: bigint[]; bytes: number[]; scratch: bigint[]; frameHeld: boolean; frame: bigint } {
         const addresses: bigint[] = [];
         const bytes: number[] = [];
@@ -5289,7 +5323,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 新映像或卸下之后，上一份程序的栈、静态区和帧字都不再留下。 */
+      /** 新映像或卸下之后，上一份程序的栈、静态区和帧字都不再留下�?*/
       function clearPrivate(): void {
         const saved = readKeptSp() ?? lastSpBytes;
         keptOctets.clear();
@@ -5306,9 +5340,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 用槽里的一份替换当前私有写入。
-       * 先核对长度和每个八位组，核对失败时原表不动。
-       */
+       * 用槽里的一份替换当前私有写入�?       * 先核对长度和每个八位组，核对失败时原表不动�?       */
       function replacePrivate(record: Record<string, unknown>): boolean {
         const addresses = record["addresses"];
         const bytes = record["bytes"];
@@ -5381,7 +5413,7 @@ export namespace ZerOS {
         return true;
       }
 
-      /** 多段写入的地址和字节必须成对，并且每一段都能按八位组落下。 */
+      /** 多段写入的地址和字节必须成对，并且每一段都能按八位组落下�?*/
       function acceptStoreSpans(
         addresses: unknown,
         parts: unknown,

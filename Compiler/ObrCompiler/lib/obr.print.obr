@@ -135,8 +135,9 @@ deRfun sync(long home): long {
   if (hold(home, 0L, 0L, &buf, &used, &place, &epoch) == 0L) {
     return 1L;
   }
-  /* 很小的行不按帧切开：一次字段就写一次会把一行拆成十几次写。 */
-  if (used < 512L) {
+  /* 缓冲不到 4KB 就不按帧切开：整块一次写出，少等很多次显示拍。
+     程序退出时 finish 会显式 flush，提示符前一定看得到。 */
+  if (used < 4096L) {
     return 0L;
   }
   long now = obr::proc::frame(home);
@@ -151,7 +152,10 @@ deRfun sync(long home): long {
   return 0L;
 }
 
-/* 放入一个八位组。满 4096 或这个字节是换行时交出。 */
+/* 放入一个八位组。满 4096 才交出，换行不再单独触发。
+   列目录这类程序一条一行，按换行交出会把一次命令拆成几十次写，
+   每次写都要等一次 feed+present，这才是 ls 慢的主因。
+   程序结束前会显式 flush，提示符之前一定看得到。 */
 deRfun pour(long home, long byte): long {
   long buf = 0L;
   long used = 0L;
@@ -179,7 +183,7 @@ deRfun pour(long home, long byte): long {
   if (hold(home, 1L, used + 1L, &buf, &used, &place, &epoch) == 0L) {
     return 1L;
   }
-  if (unit == 10L || used >= 4096L) {
+  if (used >= 4096L) {
     if (drain(home) != 0L) {
       return 1L;
     }

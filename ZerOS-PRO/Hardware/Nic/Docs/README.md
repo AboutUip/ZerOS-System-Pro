@@ -32,14 +32,23 @@ target/x86_64-pc-windows-gnu/release/zeros-nic.exe
 
 它只使用 Rust 标准库，监听 `ws://127.0.0.1:8766/nic`。这个地址写在 `NicConfig.ServiceUrl` 里，两边必须一致。每一条二进制帧是一笔请求，每一条二进制帧是一笔答复，串行进行。进程没启动时，引导仍然成功，第一次交换返回状态 `1`（未就绪）。
 
+默认启动参数是 `--wire virtual`，可以显式写全：
+
+```bash
+cargo run --release --target x86_64-pc-windows-gnu -- --addr 127.0.0.1:8766 --wire virtual
+```
+
+`virtual` 模式允许多个 WebSocket 客户端同时注册虚拟端口，不再有单客户端 `gate`。每个端口有独立的有界队列；交换机按源 MAC 学习，未知单播/广播/多播泛洪到其它端口，队列满丢最旧帧。
+
 ## 线
 
-参考实现有两条线：
+参考实现有三条线：
 
+- `virtual`（默认）：独立虚拟交换机。VM 的 NIC 是交换机端口，帧只在端口之间交换；不打开 `UdpSocket`，不要求宿主有外部网络。两个虚拟端口即可完成 ARP/IPv4/ICMP。
 - `loopback`：发出的帧回到接收队列，自检用；
-- `udp:HOST:PORT`：一帧放进一个 UDP 数据报，零依赖的虚拟以太网段。
+- `udp:HOST:PORT`：一帧放进一个 UDP 数据报，只作显式外部测试或 gateway。
 
-驱动通过控制字 `CONFIG` 选线：回环，或 IPv4 + 端口。Rust 不替驱动选线，也不因为某条线不可用而改走另一条。启动参数 `--wire` 只给不经过驱动的调试和自检使用。
+`virtual` 是默认线；`loopback`/`udp:` 只能显式选择，`virtual` 失败时不会回退到它们。驱动通过控制字 `CONFIG` 选回环、UDP 或 virtual；`net::load` 在 `wire=virtual` 时显式发 `nic::configure(2)`，宿主桥翻成 `OP_CONFIG "virtual"`，因此 `/app/nic` 的 loopback 自检不会污染同会话的后续命令。`wire=virtual:SEGMENT` 的后缀当前保留，单虚拟段实现中所有端口在同一段。
 
 Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。驱动拥有完整网络栈，负责连接、重传、校验、调度和缓冲。
 
@@ -59,3 +68,12 @@ Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。
 内核侧的 `niccore::selfCheck` 通过服务 `44` 暴露：先探测控制字，再核对帧上界。它同样不要求 Rust 在线。
 
 客人树里还有 `/app/nic`：先通过服务 `45` 把线配成 loopback，再发一帧 18 个八位组的原始以太网报文，用 `carry` 收回并逐字节比较。通过时打印 `nic self-check ok` 并退出 0，否则打印失败并以 1 退出。源在 `ZerOS-PRO/Resource/App/nic/`。
+
+初版用户态协议栈在 `Driver/Nic/net.obr`，提供：
+
+- `ip`：显示 `/etc/network.conf` 的地址、前缀、网关、MAC 和线；
+- `arp IP`：发 ARP request，在线打印 `IP -> MAC`，超时退出 4；
+- `ping IP`：ARP 解析后发 4 个 ICMP echo，在线打印 `4/4 packets received`，无 reply 退出 4；
+- `/app/netecho`：向网关 `:7` 发 `netecho`，等 peer 的 `udp-echo` 回显，打印 `netecho ok 7`；无回显退出 4。
+
+默认 `wire=virtual`；`arp`/`ping`/`netecho` 在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动或线不匹配时显式失败，不静默回退。UDP 是单数据报、无 socket 表、无分片，UDP checksum 写 0。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。

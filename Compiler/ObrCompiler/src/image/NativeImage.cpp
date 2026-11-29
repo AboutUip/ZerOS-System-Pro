@@ -61,6 +61,34 @@ const EscapeForm kEscape[] = {
     {"offer", 0x1F, 6},
     {"tag", 0x20, 2},
     {"pass.task", 0x21, 3},
+    {"trap.return", 0x22, 1},
+    {"trap.arm", 0x23, 2},
+    {"trap.disarm", 0x24, 0},
+    {"ap.boot", 0x25, 2},
+    {"zap.trap.load", 0x26, 5},
+    {"zap.trap.arm", 0x27, 3},
+    {"zap.trap.disarm", 0x28, 2},
+    {"ipi.send", 0x29, 4},
+    {"online.mask", 0x2A, 1},
+    {"zap.trap.stats", 0x2B, 2},
+    {"ap.boot.core", 0x2C, 3},
+    {"ap.boot.direct", 0x2D, 2},
+    {"smp.load", 0x3A, 2},
+    {"smp.store", 0x3B, 2},
+    {"smp.cas", 0x3C, 4},
+    {"smp.add", 0x3D, 3},
+    {"tvbr.get", 0x2E, 1},
+    {"tvbr.set", 0x2F, 2},
+    {"irq.mask", 0x30, 2},
+    {"irq.wait.gen", 0x34, 3},
+    {"irq.wait.arm", 0x35, 6},
+    {"irq.wait.cancel", 0x36, 2},
+    {"irq.wait.complete", 0x37, 3},
+    {"irq.wait.active", 0x38, 3},
+    {"irq.wait.take", 0x39, 3},
+    {"irq.unmask", 0x31, 2},
+    {"irq.eoi", 0x32, 2},
+    {"irq.nesting", 0x33, 1},
 };
 
 const WideForm kWide[] = {
@@ -179,7 +207,7 @@ int scaleImmediate(const std::string& token) {
 
 int dispImmediate(const std::string& token) {
   const int64_t value = static_cast<int64_t>(bitsOf(token));
-  if (value < -128 || value > 127) fail("位移放不进 8 位 " + token);
+  if (value < -2147483648LL || value > 2147483647LL) fail("位移放不进 32 位 " + token);
   return static_cast<int>(value);
 }
 
@@ -220,7 +248,7 @@ const WideForm* absoluteAsIndirect(const std::string& name) {
   return nullptr;
 }
 
-enum class Kind { Bias, Restore, Halt, Return, Place, Jump, Call, Absolute, Indirect, Wide, Escape, Scale, SwitchTable, ItableCall };
+enum class Kind { Bias, Restore, Halt, Return, Place, Jump, Call, Absolute, Indirect, Wide, Escape, Scale, SwitchTable, ItableCall, FnAddr, FnCall };
 
 struct Plan {
   Kind kind = Kind::Halt;
@@ -239,6 +267,9 @@ bool supported(const std::vector<std::string>& parts) {
   if (head == "jz" || head == "jnz" || head == "link" || head == "call") return parts.size() == 3;
   if (head == "switch.table") return parts.size() >= 4;
   if (head == "itable.call") return parts.size() >= 5;
+  /* M-F：函数指针取址（fnaddr rD, 步号）与间接调用（fncall rN[, 返回标号]）。 */
+  if (head == "fnaddr") return parts.size() == 3;
+  if (head == "fncall") return parts.size() == 2 || parts.size() == 3;
   if (head == "lea" || head == "load.scale" || head == "store.scale") return parts.size() == 6;
   if (absoluteMemory(head)) return parts.size() == 3 && absoluteAsIndirect(head) != nullptr;
   const WideForm* indirect = findIndirect(head);
@@ -292,6 +323,20 @@ Plan planOf(const std::vector<std::string>& parts) {
     plan.size = 52 + plan.count * 8;
     return plan;
   }
+  if (head == "fnaddr") {
+    if (parts.size() != 3) fail("无法编码 fnaddr");
+    plan.kind = Kind::FnAddr;
+    plan.size = 10;
+    return plan;
+  }
+  if (head == "fncall") {
+    if (parts.size() != 2 && parts.size() != 3) fail("无法编码 fncall");
+    plan.kind = Kind::FnCall;
+    /* FF /2 是 call r/m64：rdi 到 r10 用 REX.B 前缀，指令长 2 或 3 字节。 */
+    plan.opcode = zapReg(parts[1]);
+    plan.size = plan.opcode >= 8 ? 3 : 2;
+    return plan;
+  }
   if (head == "jz" || head == "jnz") {
     if (parts.size() != 3) fail("无法编码 " + head);
     plan.kind = Kind::Jump;
@@ -308,7 +353,9 @@ Plan planOf(const std::vector<std::string>& parts) {
   if (head == "lea" || head == "load.scale" || head == "store.scale") {
     if (parts.size() != 6) fail("无法编码 " + head);
     plan.kind = Kind::Scale;
-    plan.size = 5;
+    /* disp8 用 5 字节（mod=01），disp32 用 8 字节（mod=10）。 */
+    const int64_t disp = static_cast<int64_t>(bitsOf(parts[5]));
+    plan.size = (disp >= -128 && disp <= 127) ? 5 : 8;
     return plan;
   }
   if (absoluteMemory(head)) {
@@ -358,7 +405,31 @@ void appendWide(std::vector<uint8_t>& out, int opcode, int dest, int left, int r
   appendByte(out, static_cast<uint8_t>(right));
 }
 
+/* M-F：函数指针伪指令的原生编码（fnaddr 取代码位地址、fncall = call r/m64）。
+   拆成独立函数，保持 emitOne 的任务域可读且不越过 200 行结构红线。 */
+bool emitFnPseudo(std::vector<uint8_t>& out, const std::vector<std::string>& parts, const Plan& plan, const std::vector<int>& starts) {
+  if (plan.kind == Kind::FnAddr) {
+    /* 函数地址 = 原生映像里的代码位地址（12 个八位组文件头 + 代码偏移，再乘 8）。 */
+    const uint32_t step = jumpIndex(parts[2]);
+    if (step >= starts.size()) fail("fnaddr 目标越出映像");
+    const uint64_t bit = (static_cast<uint64_t>(12) + static_cast<uint64_t>(starts[step])) * 8;
+    const std::vector<uint8_t> bytes = nativeMovImm(zapReg(parts[1]), bit);
+    out.insert(out.end(), bytes.begin(), bytes.end());
+    return true;
+  }
+  if (plan.kind == Kind::FnCall) {
+    /* FF /2 = call r/m64：压硬件返回地址，与 callee 的 ret（C3）配对。
+       返回标号只给链接映像的 place r7 用，原生映像不看。 */
+    if (plan.opcode >= 8) appendByte(out, 0x41);
+    appendByte(out, 0xFF);
+    appendByte(out, static_cast<uint8_t>(0xD0 | (plan.opcode & 7)));
+    return true;
+  }
+  return false;
+}
+
 void emitOne(std::vector<uint8_t>& out, const std::vector<std::string>& parts, const Plan& plan, int64_t at, const std::vector<int>& starts) {
+  if (emitFnPseudo(out, parts, plan, starts)) return;
   if (plan.kind == Kind::Bias) {
     const uint8_t bytes[] = {0x48, 0x83, 0xEC, 0x08};
     out.insert(out.end(), bytes, bytes + 4);

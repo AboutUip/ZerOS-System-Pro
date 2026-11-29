@@ -19,6 +19,7 @@ const TYPE_KEYWORDS = new Set([
   "string",
   "fail",
   "span",
+  "fn",
   "volatile"
 ]);
 
@@ -35,6 +36,7 @@ const STMT_KEYWORDS = new Set([
   "async",
   "await",
   "struct",
+  "union",
   "enum",
   "class",
   "interface",
@@ -56,6 +58,10 @@ const STMT_KEYWORDS = new Set([
   "try",
   "catch",
   "throw",
+  /* M-H：defer / assert / panic 语句关键字。 */
+  "defer",
+  "assert",
+  "panic",
   "true",
   "false",
   "null",
@@ -135,14 +141,31 @@ function readFunctionHeader(lines, startLine) {
 }
 
 function parseFunctionFromHeader(headerText, namespaceStack) {
-  const fn = headerText.match(
-    /^deRfun\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*(?:\[[^\]]*\])?\s*\(([^)]*)\)\s*:\s*([A-Za-z_]\w*(?:\[[^\]]*\])?)\s*([;{])/
-  );
-  if (!fn) return null;
-  const rawName = fn[1];
-  const paramsRaw = fn[2].trim();
-  const returnType = fn[3];
-  const ending = fn[4];
+  const head = headerText.match(/^(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:(?:public|private)\s+)?(?:export\s+)?(?:async\s+)?deRfun\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*(?:\[[^\]]*\])?\s*/);
+  if (!head) return null;
+  const rest = headerText.slice(head[0].length);
+  const open = rest.indexOf("(");
+  if (open !== 0) return null;
+  let depth = 0;
+  let close = -1;
+  for (let index = 0; index < rest.length; index += 1) {
+    if (rest[index] === "(") depth += 1;
+    else if (rest[index] === ")") {
+      depth -= 1;
+      if (depth === 0) {
+        close = index;
+        break;
+      }
+    }
+  }
+  if (close < 0) return null;
+  const paramsRaw = rest.slice(1, close);
+  const tail = rest.slice(close + 1).trim();
+  /* M-F：返回类型也可以是 fn(...): 返回（按括号配对切，返回类型里的冒号不吃亏）。 */
+  const ending = tail.endsWith("{") ? "{" : tail.endsWith(";") ? ";" : null;
+  if (ending === null || !tail.startsWith(":")) return null;
+  const returnType = tail.slice(1, tail.length - 1).trim().replace(/^:/, "").trim();
+  const rawName = head[1];
   const fullName =
     rawName.includes("::") || namespaceStack.length === 0
       ? rawName
@@ -158,15 +181,51 @@ function parseFunctionFromHeader(headerText, namespaceStack) {
   };
 }
 
+/* 顶层逗号切分：fn(long,long):long、array[map[a,b]] 里的逗号不切。 */
+function splitTopLevel(raw) {
+  const parts = [];
+  let current = "";
+  let depth = 0;
+  for (const ch of raw) {
+    if (ch === "(" || ch === "[" || ch === "<") depth += 1;
+    else if (ch === ")" || ch === "]" || ch === ">") depth = Math.max(0, depth - 1);
+    if (ch === "," && depth === 0) {
+      parts.push(current);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts;
+}
+
+/* 函数头里第一对括号的内容（fn 形参带自己的括号，不能按第一个 ) 截）。 */
+function paramsInner(text) {
+  const open = text.indexOf("(");
+  if (open < 0) return null;
+  let depth = 0;
+  for (let index = open; index < text.length; index += 1) {
+    if (text[index] === "(") depth += 1;
+    else if (text[index] === ")") {
+      depth -= 1;
+      if (depth === 0) return text.slice(open + 1, index);
+    }
+  }
+  return null;
+}
+
 function parseParams(raw) {
   if (!raw) return [];
-  return raw
-    .split(",")
+  return splitTopLevel(raw)
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part, idx) => {
       /* M-C：`[T] 名字`、`T 名字`、`名字* 名字`，都可带 out/ref 修饰词。
-         M-D：类型前还可带 volatile（`volatile T* 名字`）。 */
+         M-D：类型前还可带 volatile（`volatile T* 名字`）。
+         M-F：类型还可以是 fn(参数): 返回（参数名取最后一个标识符）。 */
+      const fnTail = part.match(/^(?:(out|ref)\s+)?(?:@Fails\s+)?fn\s*\(.*\)\s*:\s*.*\s+([A-Za-z_]\w*)$/);
+      if (fnTail) return { type: "fn", name: fnTail[2] };
       const m = part.match(/^(?:(out|ref)\s+)?(?:(volatile)\s+)?(?:\[([A-Za-z_]\w*(?:\[[^\]]*\])?)\]|([A-Za-z_]\w*(?:\[[^\]]*\])?\*?))\s+([A-Za-z_]\w*)$/);
       if (m) return { type: (m[1] ? `${m[1]} ` : "") + (m[2] ? `${m[2]} ` : "") + (m[3] || m[4]), name: m[5] };
       return { type: "any", name: `arg${idx + 1}` };
@@ -248,7 +307,7 @@ function buildSemanticTokens(vscode, document, obrIndex, legend) {
       scope.feed(lines[i]);
       let line = stripLineComment(lines[i]).trim();
       if (/^namespace\s+/.test(line)) continue;
-      if (/^deRfun\b/.test(line)) {
+      if (/^(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:(?:public|private)\s+)?deRfun\b/.test(line)) {
         const { merged, endLine } = readFunctionHeader(lines, i);
         const parsed = parseFunctionFromHeader(merged, scope.namespaces);
         if (parsed) {
@@ -258,13 +317,13 @@ function buildSemanticTokens(vscode, document, obrIndex, legend) {
             const start = hdrLine.indexOf(mName[1]);
             pushRange(i, start, start + mName[1].length, T.function, DECL);
           }
-          const inner = merged.match(/\(([^)]*)\)/);
+          const inner = paramsInner(merged);
           if (inner) {
-            const pr = inner[1];
-            const re = /(?:(?:out|ref)\s+)?(?:(volatile)\s+)?(?:\[([A-Za-z_]\w*(?:\[[^\]]*\])?)\]|([A-Za-z_]\w*(?:\[[^\]]*\])?\*?))\s+([A-Za-z_]\w*)/g;
+            const pr = inner;
+            const re = /(?:(?:out|ref)\s+)?(?:\[[^\]]+\]|(?:span|array|list|set|map)\[[^\]]+\]|(?:@Fails\s+)?fn\([^)]*\)\s*:\s*[^,\s]+|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\*)?)\s+([A-Za-z_]\w*)/g;
             let pm;
             while ((pm = re.exec(pr)) !== null) {
-              const name = pm[4] || pm[3];
+              const name = pm[1];
               const sub = hdrLine.indexOf(name);
               if (sub >= 0) {
                 pushRange(i, sub, sub + name.length, T.parameter, DECL);
@@ -304,7 +363,7 @@ function buildSemanticTokens(vscode, document, obrIndex, legend) {
       continue;
     }
 
-    if (/^(?:export\s+)?deRfun\b/.test(line)) {
+    if (/^(?:@[A-Za-z_]\w*(?:\([^)]*\))?\s+)*(?:(?:public|private)\s+)?(?:export\s+)?deRfun\b/.test(line)) {
       const { merged, endLine } = readFunctionHeader(lines, i);
       const parsed = parseFunctionFromHeader(merged, scope.namespaces);
       if (!parsed) {
@@ -323,9 +382,9 @@ function buildSemanticTokens(vscode, document, obrIndex, legend) {
         pushRange(i, start, start + mName[1].length, T.function, DECL);
       }
 
-      const inner = merged.match(/\(([^)]*)\)/);
+      const inner = paramsInner(merged);
       if (inner) {
-        const pr = inner[1];
+        const pr = inner;
         const re = /(?:(?:out|ref)\s+)?(?:(volatile)\s+)?(?:\[([A-Za-z_]\w*(?:\[[^\]]*\])?)\]|([A-Za-z_]\w*(?:\[[^\]]*\])?\*?))\s+([A-Za-z_]\w*)/g;
         let pm;
         while ((pm = re.exec(pr)) !== null) {
@@ -363,17 +422,18 @@ function buildSemanticTokens(vscode, document, obrIndex, legend) {
             }
 
             if (/\bvar\s*\[/.test(masked)) {
-              const varM = masked.match(/\bvar\s*\[([^\]]+)\]\s*(.+?)\s*;/);
+              /* M-F：类型里可能有 array[fn(...)] 这种嵌套方括号，取配对的 var[...]。 */
+              const varM = masked.match(/\bvar\s*\[((?:[^\[\]]|\[[^\[\]]*\])*)\]\s*(.+?)\s*;/);
               if (varM) {
                 const decl = varM[2].trim();
                 const names = parseVarDeclaratorNames(decl);
-                const ix = masked.indexOf("]");
-                const tail = ix >= 0 ? masked.slice(ix + 1) : "";
+                const tailStart = masked.indexOf(decl, varM.index);
+                const tail = tailStart >= 0 ? masked.slice(tailStart) : "";
                 for (const nm of names) {
                   scopeStack[scopeStack.length - 1].add(nm);
                   const rel = tail.indexOf(nm);
-                  if (rel >= 0 && ix >= 0) {
-                    const col = ix + 1 + rel;
+                  if (rel >= 0 && tailStart >= 0) {
+                    const col = tailStart + rel;
                     pushRange(li, col, col + nm.length, T.variable, DECL);
                   }
                 }

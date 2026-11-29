@@ -1,0 +1,70 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZXD1",
+  "version": 1,
+  "fullName": "ZerOS Expansion Data Exchange Protocol",
+  "document": "PhysicalHardware/Expansion/ZXD1.md",
+  "documentSha256": "9c5f88de372368b13cc8d6526a435f7ef4efa060ec4e46585eb0e4422367877b",
+  "fieldTableSha256": "dc17aeeca4d928ed1a828eafb9b91e13a64f3fac193ec37bd32a6b4654faec42",
+  "tables": [
+    {
+      "section": "3. 术语",
+      "headers": [
+        "术语",
+        "定义"
+      ],
+      "rows": [
+        [
+          "载荷",
+          "长度在 `0` 至 `4096` 的八位组序列，含两端。每个八位组是 `0` 至 `255`"
+        ],
+        [
+          "方向 `0`",
+          "宿主把载荷交给设备"
+        ],
+        [
+          "方向 `1`",
+          "设备把载荷交给宿主"
+        ]
+      ]
+    },
+    {
+      "section": "4.0 协议固定常量",
+      "headers": [
+        "名称",
+        "取值"
+      ],
+      "rows": [
+        [
+          "协议标识",
+          "`ZXD1`"
+        ],
+        [
+          "宿主到设备",
+          "`0`"
+        ],
+        [
+          "设备到宿主",
+          "`1`"
+        ],
+        [
+          "载荷长度上界",
+          "`4096`"
+        ]
+      ]
+    },
+    {
+      "section": "6. 修订记录",
+      "headers": [
+        "版本",
+        "说明"
+      ],
+      "rows": [
+        [
+          "ZXD1",
+          "首版：已引导扩展口上的一次八位组交换。方向 `0` 或 `1`，载荷最长 `4096`"
+        ]
+      ]
+    }
+  ]
+}

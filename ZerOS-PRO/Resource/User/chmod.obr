@@ -1,0 +1,31 @@
+/* P3 chmod：八进制 mode + path。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 3L) {
+    obr::sys::puts(2L, home, "chmod: mode path required\n");
+    obr::sys::exit(2L);
+  }
+  long modeAt = obr::sys::argPtr(home, 1L);
+  long modeLen = obr::sys::argLen(home, 1L);
+  long mode = 0L;
+  long index = 0L;
+  while (index < modeLen) {
+    long ch = memory::loadOctet(modeAt + index * 8L);
+    if (ch < 48L || ch > 55L) {
+      obr::sys::puts(2L, home, "chmod: bad mode\n");
+      obr::sys::exit(2L);
+    }
+    mode = mode * 8L + (ch - 48L);
+    index = index + 1L;
+  }
+  long path = obr::sys::cstr(home, obr::sys::argPtr(home, 2L), obr::sys::argLen(home, 2L));
+  if (obr::sys::chmod(path, mode) < 0L) {
+    obr::sys::puts(2L, home, "chmod: failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

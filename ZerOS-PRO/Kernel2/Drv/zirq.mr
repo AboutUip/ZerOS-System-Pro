@@ -1,0 +1,13 @@
+/* P4 ZIRQ1：32 条外部 IRQ 线的线号/向量/优先级/亲和性/触发方式。
+   CPU 只管 mask/active/nest；ZIRQ1 负责仲裁与投递。 */
+deRfun zirqInit(): long;
+deRfun zirqRegister(long line, long vector, long priority, long affinity, long trigger): long;
+deRfun zirqRaise(long line): long;
+deRfun zirqAck(long line): long;
+deRfun zirqMask(long line): long;
+deRfun zirqUnmask(long line): long;
+deRfun zirqPick(): long;
+deRfun zirqPendingCount(): long;
+deRfun zirqActive(long line): long;
+deRfun zirqCount(long line): long;
+deRfun zirqEnabled(long line): long;

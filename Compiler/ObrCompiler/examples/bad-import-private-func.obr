@@ -1,0 +1,7 @@
+/* M-J 反例：导入方看不到 .mr 里的 private 函数；编译应当失败。 */
+#VERSION 2
+import modpriv;
+
+deRfun main(): int {
+  return modpriv::hidden(1L) == 0L ? 0 : 1;
+}

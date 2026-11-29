@@ -1,0 +1,38 @@
+/* P3 ulimit：读/写 RLIMIT_NOFILE（资源 7）。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long limit = home + 131072L;
+  if (obr::sys::argc(home) < 2L) {
+    if (obr::sys::getrlimit(7L, limit) != 0L) {
+      obr::sys::puts(2L, home, "ulimit: get failed\n");
+      obr::sys::exit(1L);
+    }
+    obr::sys::putnum(1L, home, memory::load64(limit));
+    obr::sys::putc(1L, home, 10L);
+    obr::sys::exit(0L);
+  }
+  long at = obr::sys::argPtr(home, 1L);
+  long count = obr::sys::argLen(home, 1L);
+  long value = 0L;
+  long index = 0L;
+  while (index < count) {
+    long ch = memory::loadOctet(at + index * 8L);
+    if (ch < 48L || ch > 57L) {
+      obr::sys::puts(2L, home, "ulimit: bad value\n");
+      obr::sys::exit(2L);
+    }
+    value = value * 10L + (ch - 48L);
+    index = index + 1L;
+  }
+  memory::store64(value, limit);
+  memory::store64(value, limit + 8L * 8L);
+  if (obr::sys::setrlimit(7L, limit) != 0L) {
+    obr::sys::puts(2L, home, "ulimit: set failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

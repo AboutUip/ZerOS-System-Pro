@@ -1,0 +1,33 @@
+/* 全屏 cell-grid 辅助接口。坐标从 0 开始；格子缓冲每格两字（标量、属性）。 */
+namespace screen {
+/* 读屏幕尺寸。列数写 *cols，行数写 *rows。 */
+deRfun info(long home, long* cols, long* rows): void;
+/* 属性字：低 24 位前景、接着 24 位背景、8 位标志、最高 8 位宽度。 */
+deRfun attr(long fg, long bg, long flags, long width): long;
+/* 缺省纸/墨：30/30/30 与 230/230/230，单宽。 */
+deRfun defaultAttr(): long;
+/* 反显属性，用于状态行。 */
+deRfun reverseAttr(): long;
+/* 灰色属性，用于空行波浪号。 */
+deRfun mutedAttr(): long;
+/* 把第 index 格写成 scalar + attr。 */
+deRfun cell(long buf, long index, long scalar, long attr): void;
+/* 用空格填满 count 格。 */
+deRfun blank(long buf, long count, long attr): void;
+/* 写一段字符串标量，返回下一个列。 */
+deRfun text(long buf, long at, long max, string text, long attr): long;
+/* 写一段隔 8 位 UTF-8，返回下一个列。 */
+deRfun span(long buf, long at, long max, long addr, long count, long attr): long;
+/* 解一个 UTF-8。成功返回下一字节下标，*scalar 是码点；坏字节返回 -1。 */
+deRfun nextScalar(long addr, long count, long index, long* scalar): long;
+/* 写十进制整数。width > 0 时右对齐到 width 列；width 0 时左对齐。 */
+deRfun num(long buf, long at, long max, long value, long width, long attr): long;
+/* 把 count 格写到屏幕 row/col。 */
+deRfun write(long home, long row, long col, long count, long buf): long;
+/* 清屏并把光标放回左上角。 */
+deRfun clear(long home): void;
+/* 设置光标。 */
+deRfun cursor(long home, long row, long col): void;
+/* 0 上滚，1 下滚，2 清屏。 */
+deRfun scroll(long home, long op, long count): long;
+}

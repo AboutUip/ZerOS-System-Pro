@@ -1,0 +1,85 @@
+/* 初版 ip 命令：读取 /etc/network.conf 并显示静态地址。 */
+import net;
+import obr.print;
+import obr.proc;
+
+deRfun num(long home, long value): void {
+  if (value < 0L) {
+    obr::print::byte(home, 45L);
+    value = 0L - value;
+  }
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + value / div % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun ip(long home, long value): void {
+  num(home, value / 16777216L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value / 65536L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value / 256L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value % 256L);
+}
+
+deRfun mac(long home, long value): void {
+  long div = 1099511627776L;
+  long index = 0L;
+  while (index < 6L) {
+    if (index > 0L) obr::print::byte(home, 58L);
+    long octet = value / div % 256L;
+    if (octet < 16L) obr::print::byte(home, 48L);
+    long base = 16L;
+    long high = octet / base;
+    long low = octet % base;
+    obr::print::byte(home, high < 10L ? 48L + high : 55L + high);
+    obr::print::byte(home, low < 10L ? 48L + low : 55L + low);
+    div = div / 256L;
+    index = index + 1L;
+  }
+}
+
+deRfun finish(long home, long code): int {
+  obr::proc::exit(home, code);
+  return 0;
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok == 0L) {
+    obr::print::text(home, "ip: invalid network.conf\n");
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  obr::print::text(home, "ip ");
+  ip(home, cfg.ip);
+  obr::print::text(home, "/");
+  num(home, cfg.prefix);
+  obr::print::text(home, " gateway ");
+  ip(home, cfg.gateway);
+  obr::print::text(home, " mac ");
+  mac(home, cfg.mac);
+  obr::print::text(home, " wire ");
+  if (cfg.wire == net::WireVirtual) {
+    obr::print::text(home, "virtual");
+  } else if (cfg.wire == net::WireLoopback) {
+    obr::print::text(home, "loopback");
+  } else if (cfg.wire == net::WireUdp) {
+    obr::print::text(home, "udp ");
+    ip(home, cfg.host);
+    obr::print::text(home, ":");
+    num(home, cfg.port);
+  } else {
+    obr::print::text(home, "unknown");
+  }
+  obr::print::byte(home, 10L);
+  obr::print::flush(home);
+  return finish(home, 0L);
+}

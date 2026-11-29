@@ -1,0 +1,62 @@
+/* P3 权限矩阵探针：root 可读 shadow；user 1000 不能写 passwd/shadow，
+   不能重新提权；/tmp 可写。denial 走 audit kind 12。 */
+import memory;
+import obr.sys;
+
+deRfun writePath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  writePath(path, "/etc/shadow");
+  long fd = obr::sys::openAt(path, 0L);
+  if (fd < 0L) {
+    obr::sys::exit(1L);
+  }
+  obr::sys::close(fd);
+  writePath(path, "/tmp/out");
+  fd = obr::sys::openAt(path, 1L);
+  if (fd < 0L) {
+    obr::sys::exit(2L);
+  }
+  obr::sys::close(fd);
+  if (obr::sys::setuid(1000L) != 0L || obr::sys::getuid() != 1000L) {
+    obr::sys::exit(3L);
+  }
+  writePath(path, "/etc/passwd");
+  fd = obr::sys::openAt(path, 0L);
+  if (fd < 0L) {
+    obr::sys::exit(4L);
+  }
+  obr::sys::close(fd);
+  fd = obr::sys::openAt(path, 1L);
+  if (fd >= 0L) {
+    obr::sys::close(fd);
+    obr::sys::exit(5L);
+  }
+  writePath(path, "/etc/shadow");
+  fd = obr::sys::openAt(path, 0L);
+  if (fd >= 0L) {
+    obr::sys::close(fd);
+    obr::sys::exit(6L);
+  }
+  writePath(path, "/tmp/out");
+  fd = obr::sys::openAt(path, 1L);
+  if (fd < 0L) {
+    obr::sys::exit(7L);
+  }
+  obr::sys::close(fd);
+  if (obr::sys::setuid(0L) >= 0L) {
+    obr::sys::exit(8L);
+  }
+  obr::sys::puts(1L, home, "perm ok\n");
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -1,0 +1,12 @@
+/* M-F 反例：函数指针签名不匹配——`fn(long): long` 不能接 `add(long, long)`。
+   签名参与赋值/实参/重载与 mangling。编译应当失败。 */
+#VERSION 2
+
+deRfun add(long a, long b): long {
+  return a + b;
+}
+
+deRfun main(): long {
+  var[fn(long):long] f = &add;
+  return 0;
+}

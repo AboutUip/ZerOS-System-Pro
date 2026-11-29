@@ -11,6 +11,7 @@
    退出 1。诊断英文 ASCII，描述符 2，前缀 apply:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -50,7 +51,7 @@ deRfun substitute(long util, long utilLen, long argAt, long argLen, long mark, l
       if (next + argLen > 8192L) {
         return -1L;
       }
-      copySpan(argAt, work + next * 8L, argLen);
+      obr::oct::copy(argAt, work + next * 8L, argLen);
       next = next + argLen;
     } else {
       if (next >= 8192L) {
@@ -66,7 +67,7 @@ deRfun substitute(long util, long utilLen, long argAt, long argLen, long mark, l
 
 deRfun main(): int {
   long home = obr::proc::home();
-  long saved = obr::proc::alloc(home, 139520L);
+  long saved = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   long work = obr::proc::alloc(home, 66560L);
   if (saved == 0L || scratch == 0L || work == 0L) {

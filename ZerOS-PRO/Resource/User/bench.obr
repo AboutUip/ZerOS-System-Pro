@@ -1,0 +1,12 @@
+/* P2c Gate harness：跑 1 MiB 管道往返。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long status = obr::sys::benchGate();
+  obr::sys::puts(1L, home, "bench gate=");
+  obr::sys::putnum(1L, home, status);
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(status);
+  return (int)status;
+}

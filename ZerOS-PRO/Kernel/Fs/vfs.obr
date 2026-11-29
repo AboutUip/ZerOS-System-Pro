@@ -108,9 +108,9 @@ deRfun scratchRoom(): long {
   return 8192L;
 }
 
-/* 索引节点 11 个字、704 位。路径分量的 512 个八位组不在这个步长里。 */
+/* 索引节点 12 个字、768 位。路径分量的 512 个八位组不在这个步长里。 */
 deRfun inodeStride(): long {
-  return 704L;
+  return 768L;
 }
 
 deRfun inodeBytes(): long {
@@ -138,12 +138,43 @@ deRfun nameBytes(): long {
   return dentryCount() * nameStride();
 }
 
+/* 文件槽 2 个字：占用位和打开对象下标。fileAt、fileBytes 都引用这个步长。 */
+deRfun fileStride(): long {
+  return 128L;
+}
+
 deRfun fileBase(): long {
   return nameBase() + nameBytes();
 }
 
 deRfun fileBytes(): long {
-  return fileCount() * 320L;
+  return fileCount() * fileStride();
+}
+
+/* 打开对象表。2048 份 × 6 个字，和旧的 4096 个 5 字文件槽一样大；
+   4096 个 2 字 fd 槽加进来仍只多占用位图的 256 字节。 */
+deRfun ofdCount(): long {
+  return 2048L;
+}
+
+deRfun ofdStride(): long {
+  return 384L;
+}
+
+deRfun ofdBase(): long {
+  return fileBase() + fileBytes();
+}
+
+deRfun ofdBytes(): long {
+  return ofdCount() * ofdStride();
+}
+
+deRfun ofdBitsBase(): long {
+  return ofdBase() + ofdBytes();
+}
+
+deRfun ofdBitsWords(): long {
+  return 64L;
 }
 
 deRfun scratchBytes(): long {
@@ -151,7 +182,7 @@ deRfun scratchBytes(): long {
 }
 
 deRfun scratch(): long {
-  return fileBase() + fileBytes();
+  return ofdBitsBase() + ofdBitsWords() * 32L;
 }
 
 deRfun stackAt(): long {
@@ -246,7 +277,48 @@ deRfun nameAt(long index): long {
 }
 
 deRfun fileAt(long slot): File* {
-  return (File*)(fileBase() + slot * 320L);
+  return (File*)(fileBase() + slot * fileStride());
+}
+
+deRfun ofdAt(long index): OpenFile* {
+  return (OpenFile*)(ofdBase() + index * ofdStride());
+}
+
+/* 打开对象位图：0 表示空。一次最多扫 64 个 32 位字；分配是 O(64)，释放是一次写。
+   Obr 的移位只保留 32 位，所以位图按 32 位字读写，不按 64 位字。 */
+deRfun allocOfd(): long {
+  long word = 0L;
+  while (word < ofdBitsWords()) {
+    long addr = ofdBitsBase() + word * 32L;
+    long bits = memory::load32(addr);
+    if (bits != 4294967295L) {
+      long bit = 0L;
+      while (bit < 32L) {
+        long one = (bits >> bit) & 1L;
+        if (one == 0L) {
+          memory::store32(bits | (1L << bit), addr);
+          return word * 32L + bit;
+        }
+        bit = bit + 1L;
+      }
+    }
+    word = word + 1L;
+  }
+  return -1L;
+}
+
+deRfun freeOfd(long index): void {
+  if (index < 0L || index >= ofdCount()) {
+    return;
+  }
+  long word = index / 32L;
+  long bit = index % 32L;
+  long addr = ofdBitsBase() + word * 32L;
+  long bits = memory::load32(addr);
+  long one = (bits >> bit) & 1L;
+  if (one == 1L) {
+    memory::store32(bits ^ (1L << bit), addr);
+  }
 }
 
 deRfun pipeAt(long index): Pipe* {
@@ -379,7 +451,7 @@ deRfun memTake(): long {
 }
 
 /* 在内存文件和调用窗口之间搬八位组。偏移和个数仍由调用者放在 +192、+256。 */
-deRfun memMove(File* file, long home, long writing): long {
+deRfun memMove(OpenFile* file, long home, long writing): long {
   long slot = memory::load64(memSlotAt(file.ino));
   if (slot < 0L || slot >= memSlots()) {
     return 5L;
@@ -473,6 +545,11 @@ deRfun vfsInit(): void {
      目录项的 parent、内存文件槽、管道两端的等待号必须是 -1。写成 0 会被当成下标。
      child 和 next 保持 0，0 在孩子链上表示到头，不能改成 -1。 */
   long index = 0L;
+  while (index < ofdBitsWords()) {
+    memory::store32(0L, ofdBitsBase() + index * 32L);
+    index = index + 1L;
+  }
+  index = 0L;
   while (index < inodeCount()) {
     memory::store64(-1L, memSlotAt(index));
     index = index + 1L;
@@ -500,6 +577,7 @@ deRfun vfsInit(): void {
   root.uid = 0L;
   root.gid = 0L;
   root.nlink = 1L;
+  root.openRefs = 0L;
   bootMark(14L);
   if (memoryRoot() == 1L) {
     root.kind = 6L;
@@ -811,6 +889,7 @@ deRfun fillNode(long ino, long parent, long kind, long mode, long uid, long gid,
   node.size = size;
   node.parent = parent;
   node.nlink = 1L;
+  node.openRefs = 0L;
   node.atime = 0L;
   node.mtime = 0L;
   node.ctime = 0L;
@@ -920,15 +999,20 @@ deRfun attachChild(long parent, long path, long from, long count, long* out): lo
   }
   long kind = 0L;
   long size = 0L;
-  long status = obr::nas::statAt(scratch(), &kind, &size);
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long status = obr::nas::statMetaAt(scratch(), &kind, &size, &mode, &uid, &gid);
   if (status != 0L) {
     return status;
   }
-  long mode = modeFile();
-  if (kind == 2L) {
-    mode = modeDir();
+  if (kind != 1L && kind != 2L) {
+    return 8L;
   }
-  long dent = takeKnown(parent, path, from, count, kind, size, 0L, 0L, mode, obr::nas::statStamp());
+  if (mode == 0L) {
+    mode = kind == 2L ? modeDir() : modeFile();
+  }
+  long dent = takeKnown(parent, path, from, count, kind, size, uid, gid, mode, obr::nas::statStamp());
   if (dent < 0L) {
     return 7L;
   }
@@ -1021,7 +1105,7 @@ deRfun walk(long taskIndex, long path, long* out): long {
 }
 
 deRfun slotOf(long taskIndex, long fd): long {
-  if (fd < 0L || fd > 7L || taskIndex < 0L) {
+  if (fd < 0L || fd > 7L || taskIndex < 0L || taskIndex >= taskLimit()) {
     return -1L;
   }
   return taskIndex * 8L + fd;
@@ -1030,7 +1114,11 @@ deRfun slotOf(long taskIndex, long fd): long {
 deRfun allocFd(long taskIndex): long {
   long fd = 0L;
   while (fd < 8L) {
-    if (fileAt(slotOf(taskIndex, fd)).used == 0L) {
+    long slot = slotOf(taskIndex, fd);
+    if (slot < 0L) {
+      return -1L;
+    }
+    if (fileAt(slot).used == 0L) {
       return fd;
     }
     fd = fd + 1L;
@@ -1038,22 +1126,71 @@ deRfun allocFd(long taskIndex): long {
   return -1L;
 }
 
+/* 把刚分配的 fd 接到一个新的打开对象上。
+   普通文件和内存文件各算一个 openRef；设备、目录和管道不参与索引节点回收。 */
+deRfun bindFd(long taskIndex, long fd, long ino, long flags, long handle): long {
+  long slot = slotOf(taskIndex, fd);
+  if (slot < 0L) {
+    return -1L;
+  }
+  long index = allocOfd();
+  if (index < 0L) {
+    return -1L;
+  }
+  File* file = fileAt(slot);
+  file.used = 1L;
+  file.ofd = index;
+  OpenFile* ofd = ofdAt(index);
+  ofd.used = 1L;
+  ofd.refs = 1L;
+  ofd.ino = ino;
+  ofd.offset = 0L;
+  ofd.flags = flags;
+  ofd.handle = handle;
+  if (ino >= 0L) {
+    long kind = inodeAt(ino).kind;
+    if (kind == 1L || kind == 3L || kind == 5L) {
+      Inode* node = inodeAt(ino);
+      node.openRefs = node.openRefs + 1L;
+    }
+  }
+  return 0L;
+}
+
 deRfun vfsForgetTask(long taskIndex): void {
-  if (taskIndex < 0L) {
+  if (taskIndex < 0L || taskIndex >= taskLimit()) {
     return;
   }
+  pipeForget(taskIndex);
+  devUserForget(taskIndex);
   long fd = 0L;
   while (fd < 8L) {
     long slot = slotOf(taskIndex, fd);
     /* 占用的格和 close 走同一条释放，复制过的句柄只在最后一格真正关闭。
-       空格仍把句柄写成 0，丢掉任务时和以前一样。 */
+       空格仍把打开对象写成 0，丢掉任务时和以前一样。 */
     if (fileAt(slot).used == 1L) {
       releaseFd(taskIndex, fd);
     } else {
       File* file = fileAt(slot);
       file.used = 0L;
-      file.handle = 0L;
+      file.ofd = 0L;
     }
+    fd = fd + 1L;
+  }
+}
+
+/* 新任务分到槽位时先把 fd 表清干净。旧任务的收尾应当已经释放过；
+   这里只清占用位，不碰打开对象，避免槽位复用时把上一代的指针带进来。 */
+deRfun vfsClearTask(long taskIndex): void {
+  if (taskIndex < 0L || taskIndex >= taskLimit()) {
+    return;
+  }
+  long fd = 0L;
+  while (fd < 8L) {
+    long slot = slotOf(taskIndex, fd);
+    File* file = fileAt(slot);
+    file.used = 0L;
+    file.ofd = 0L;
     fd = fd + 1L;
   }
 }
@@ -1073,16 +1210,27 @@ deRfun dropDent(long dent): void {
   entry.nameLen = 0L;
   entry.child = 0L;
   entry.next = 0L;
-  long fd = 0L;
-  while (fd < fileCount()) {
-    if (fileAt(fd).used == 1L && fileAt(fd).ino == ino) {
-      return;
+  Inode* node = inodeAt(ino);
+  /* 打开对象还握着时保留索引节点；最后一个 close 会按 openRefs/nlink 释放。
+     没有打开对象就直接回收，和旧的一次 4096 格扫描等价。 */
+  if (node.openRefs == 0L) {
+    if (node.kind == 5L) {
+      memDrop(ino);
     }
-    fd = fd + 1L;
+    node.used = 0L;
   }
-  inodeAt(ino).used = 0L;
-  if (inodeAt(ino).kind == 5L) {
-    memDrop(ino);
+}
+
+deRfun releaseInodeIfUnused(long ino): void {
+  if (ino < 0L || ino >= inodeCount()) {
+    return;
+  }
+  Inode* node = inodeAt(ino);
+  if (node.used == 1L && node.nlink == 0L && node.openRefs == 0L) {
+    if (node.kind == 5L) {
+      memDrop(ino);
+    }
+    node.used = 0L;
   }
 }
 
@@ -1097,14 +1245,8 @@ deRfun evictCache(): long {
       long ino = entry.ino;
       Inode* node = inodeAt(ino);
       if (node.kind == 1L || node.kind == 5L) {
-        long held = 0L;
-        long slot = 0L;
-        while (slot < fileCount()) {
-          if (fileAt(slot).used == 1L && fileAt(slot).ino == ino) {
-            held = 1L;
-          }
-          slot = slot + 1L;
-        }
+        /* 打开对象计数就是「还有 fd 开着」的权威来源，不再扫 4096 个文件槽。 */
+        long held = node.openRefs == 0L ? 0L : 1L;
         long task = 0L;
         while (task < taskLimit()) {
           if (taskAt(task).cwd == dent) {
@@ -1138,7 +1280,7 @@ deRfun nasBusy(): long {
 }
 
 deRfun vfsPrepare(long caller, long path): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   if (taskIndex < 0L) {
     return -1L;
   }
@@ -1176,7 +1318,7 @@ deRfun vfsHand(long fromTask, long toTask): void {
 
 /* 只抄种类 5。正文按八位组放到 dest，相邻隔 8 位，和 NAS 读进暂存的排法一样。 */
 deRfun vfsPlant(long caller, long path, long dest, long* size): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long dent = 0L;
   long status = walk(taskIndex, path, &dent);
   if (status != 0L) {
@@ -1207,7 +1349,7 @@ deRfun vfsPlant(long caller, long path, long dest, long* size): long {
 
 deRfun doStat(long caller, long home): long {
   long dent = 0L;
-  long status = walk(taskFind(caller), home + 16384L, &dent);
+  long status = walk(taskCaller(caller), home + 16384L, &dent);
   if (status != 0L) {
     return status;
   }
@@ -1224,7 +1366,7 @@ deRfun doStat(long caller, long home): long {
 }
 
 deRfun doOpen(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long parent = 0L;
   long from = 0L;
   long count = 0L;
@@ -1261,12 +1403,10 @@ deRfun doOpen(long caller, long home): long {
         dropDent(dent);
         return 7L;
       }
-      File* madeFile = fileAt(slotOf(taskIndex, fresh));
-      madeFile.used = 1L;
-      madeFile.ino = dentryAt(dent).ino;
-      madeFile.offset = 0L;
-      madeFile.flags = flags;
-      madeFile.handle = slot;
+      if (bindFd(taskIndex, fresh, dentryAt(dent).ino, flags, slot) != 0L) {
+        dropDent(dent);
+        return 7L;
+      }
       memory::store64(fresh, home + 192L);
       return 0L;
     }
@@ -1295,12 +1435,11 @@ deRfun doOpen(long caller, long home): long {
       dropDent(dent);
       return 7L;
     }
-    File* file = fileAt(slotOf(taskIndex, fd));
-    file.used = 1L;
-    file.ino = dentryAt(dent).ino;
-    file.offset = 0L;
-    file.flags = flags;
-    file.handle = handle;
+    if (bindFd(taskIndex, fd, dentryAt(dent).ino, flags, handle) != 0L) {
+      obr::nas::close(handle);
+      dropDent(dent);
+      return 7L;
+    }
     memory::store64(fd, home + 192L);
     return 0L;
   }
@@ -1329,12 +1468,9 @@ deRfun doOpen(long caller, long home): long {
     if (fd < 0L) {
       return 7L;
     }
-    File* opened = fileAt(slotOf(taskIndex, fd));
-    opened.used = 1L;
-    opened.ino = dentryAt(dent).ino;
-    opened.offset = 0L;
-    opened.flags = flags;
-    opened.handle = slot;
+    if (bindFd(taskIndex, fd, dentryAt(dent).ino, flags, slot) != 0L) {
+      return 7L;
+    }
     memory::store64(fd, home + 192L);
     return 0L;
   }
@@ -1351,12 +1487,9 @@ deRfun doOpen(long caller, long home): long {
       return 7L;
     }
     long body = memory::load64(memSlotAt(dentryAt(dent).ino));
-    File* kept = fileAt(slotOf(taskIndex, fd));
-    kept.used = 1L;
-    kept.ino = dentryAt(dent).ino;
-    kept.offset = 0L;
-    kept.flags = flags;
-    kept.handle = body;
+    if (bindFd(taskIndex, fd, dentryAt(dent).ino, flags, body) != 0L) {
+      return 7L;
+    }
     memory::store64(fd, home + 192L);
     return 0L;
   }
@@ -1378,126 +1511,111 @@ deRfun doOpen(long caller, long home): long {
     obr::nas::close(handle);
     return 7L;
   }
-  File* file = fileAt(slotOf(taskIndex, fd));
-  file.used = 1L;
-  file.ino = dentryAt(dent).ino;
-  file.offset = 0L;
-  file.flags = flags;
-  file.handle = handle;
+  if (bindFd(taskIndex, fd, dentryAt(dent).ino, flags, handle) != 0L) {
+    obr::nas::close(handle);
+    return 7L;
+  }
   memory::store64(fd, home + 192L);
   return 0L;
 }
 
-/* 这个 NAS 句柄是否还被别的普通文件描述符握着。skip 是正要关掉的那一格，它还标着占用，不能把自己算进去。
-   设备槽号和句柄都是小整数，数值碰巧相同也不算同一份打开。管道的索引节点号是负的，进不了这里。 */
-deRfun nasHeld(long handle, long skip): long {
-  long index = 0L;
-  while (index < fileCount()) {
-    if (index != skip) {
-      File* other = fileAt(index);
-      if (other.used == 1L && other.ino >= 0L && other.handle == handle) {
-        long otherKind = inodeAt(other.ino).kind;
-        if (otherKind != 3L && otherKind != 5L) {
-          return 1L;
-        }
-      }
-    }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-/* 关掉任务里的一个描述符。管道按端上的计数减一。设备只放下这一格，设备本身还在。
-   普通文件要等没有别的描述符还握着同一个 NAS 句柄，才向 NAS 关闭。先关再清这一格，单独打开时和原来的 close 一样。
+/* 关掉任务里的一个描述符。fd 槽只释放自己；打开对象的 refs 归零时
+   才关 NAS 句柄、拆管道端或释放索引节点。close 是 O(1)，不再扫文件表。
    号码不在 0 到 7，或这一格是空的，回复 5。 */
 deRfun releaseFd(long taskIndex, long fd): long {
   long slot = slotOf(taskIndex, fd);
   if (slot < 0L) {
     return 5L;
   }
-  if (fileAt(slot).used == 0L) {
+  File* file = fileAt(slot);
+  if (file.used == 0L) {
     return 5L;
   }
-  long ino = fileAt(slot).ino;
-  long flags = fileAt(slot).flags;
-  long handle = fileAt(slot).handle;
+  long index = file.ofd;
+  file.used = 0L;
+  file.ofd = 0L;
+  if (index < 0L || index >= ofdCount()) {
+    return 5L;
+  }
+  OpenFile* ofd = ofdAt(index);
+  if (ofd.used == 0L || ofd.refs < 1L) {
+    return 5L;
+  }
+  ofd.refs = ofd.refs - 1L;
+  long closeIno = ofd.ino;
+  long closeKind = -1L;
+  if (closeIno >= 0L && closeIno < inodeCount()) {
+    closeKind = inodeAt(closeIno).kind;
+  }
+  if (closeKind == 3L && ofd.refs < 11L) {
+  }
+  if (ofd.refs > 0L) {
+    return 0L;
+  }
+  long ino = ofd.ino;
+  long flags = ofd.flags;
+  long handle = ofd.handle;
+  ofd.used = 0L;
+  freeOfd(index);
   if (ino < 0L) {
     pipeShut(handle, flags);
-    File* file = fileAt(slot);
-    file.used = 0L;
-    file.handle = 0L;
     return 0L;
   }
-  if (inodeAt(ino).kind == 3L) {
-    File* file = fileAt(slot);
-    file.used = 0L;
-    file.handle = 0L;
-    return 0L;
-  }
+  Inode* node = inodeAt(ino);
+  long kind = node.kind;
   long status = 0L;
-  long kind = inodeAt(ino).kind;
-  if (kind != 5L && handle != 0L && nasHeld(handle, slot) == 0L) {
+  if (kind == 3L) {
+    /* 设备索引节点不随最后一个 fd 释放：旧行为也是只放下这一格。
+       设备槽还指着这个 ino，提前释放会被后面的文件复用。 */
+    if (node.openRefs > 0L) {
+      node.openRefs = node.openRefs - 1L;
+    }
+    return 0L;
+  }
+  if (kind != 5L && handle != 0L) {
     status = obr::nas::close(handle);
   }
-  File* file = fileAt(slot);
-  file.used = 0L;
-  file.handle = 0L;
-  long still = 0L;
-  long index = 0L;
-  while (index < fileCount()) {
-    if (fileAt(index).used == 1L && fileAt(index).ino == ino) {
-      still = 1L;
+  if (kind == 1L || kind == 5L) {
+    if (node.openRefs > 0L) {
+      node.openRefs = node.openRefs - 1L;
     }
-    index = index + 1L;
-  }
-  if (still == 0L) {
-    long dent = 1L;
-    long live = 0L;
-    while (dent < dentryCount()) {
-      if (dentryAt(dent).used == 1L && dentryAt(dent).ino == ino) {
-        live = 1L;
-      }
-      dent = dent + 1L;
-    }
-    if (live == 0L) {
-      if (kind == 5L) {
-        memDrop(ino);
-      }
-      inodeAt(ino).used = 0L;
-    }
+    releaseInodeIfUnused(ino);
   }
   return status;
 }
 
 deRfun doClose(long caller, long home): long {
-  return releaseFd(taskFind(caller), memory::load64(home + 128L));
+  return releaseFd(taskCaller(caller), memory::load64(home + 128L));
 }
 
-/* 新格记下同一份打开对象，不向 NAS 再要句柄。文件共用句柄，管道多记一份读者或写者，设备仍指着原来的槽。
-   同一格再记一份会把管道计数加错，直接留下。 */
+/* 新 fd 指向同一个打开对象；refs 加一。offset、flags、句柄都由打开对象共享，
+   dup 之后两个 fd 读同一份偏移。管道端计数在创建时已经是一份，这里不再加。 */
 deRfun shareFd(long fromSlot, long toSlot): void {
   if (fromSlot == toSlot) {
     return;
   }
   File* from = fileAt(fromSlot);
-  long ino = from.ino;
-  long offset = from.offset;
-  long flags = from.flags;
-  long handle = from.handle;
   File* into = fileAt(toSlot);
-  into.used = 1L;
-  into.ino = ino;
-  into.offset = offset;
-  into.flags = flags;
-  into.handle = handle;
-  if (ino < 0L) {
-    pipeHold(handle, flags);
+  long index = from.ofd;
+  if (index < 0L || index >= ofdCount()) {
+    into.used = 0L;
+    into.ofd = 0L;
+    return;
   }
+  OpenFile* ofd = ofdAt(index);
+  if (ofd.used == 0L || ofd.refs < 1L) {
+    into.used = 0L;
+    into.ofd = 0L;
+    return;
+  }
+  into.used = 1L;
+  into.ofd = index;
+  ofd.refs = ofd.refs + 1L;
 }
 
 /* 24。新描述符是该任务最小的空位。没有空位回复 7，和打开、管道用尽同一号。旧的不存在回复 -1。 */
 deRfun doDup(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long fd = memory::load64(home + 128L);
   long slot = slotOf(taskIndex, fd);
   if (slot < 0L) {
@@ -1519,7 +1637,7 @@ deRfun doDup(long caller, long home): long {
    旧的不存在也回复 -1，并且不去关目标，避免把还要用的描述符拆掉。
    目标已经打开就先按 close 释放。释放得到非 0 时把这个状态交回去，目标不再占用。 */
 deRfun doDup2(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long from = memory::load64(home + 128L);
   long to = memory::load64(home + 192L);
   if (to < 0L || to > 7L) {
@@ -1544,7 +1662,7 @@ deRfun doDup2(long caller, long home): long {
 }
 
 deRfun doRead(long caller, long home, long writing): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long fd = memory::load64(home + 128L);
   long slot = slotOf(taskIndex, fd);
   if (slot < 0L) {
@@ -1563,24 +1681,32 @@ deRfun doRead(long caller, long home, long writing): long {
     }
     return 5L;
   }
-  if (file.ino < 0L) {
-    if (writing == 0L && file.flags != 0L) {
-      return -1L;
-    }
-    if (writing == 1L && file.flags == 0L) {
-      return -1L;
-    }
-    return pipeCopy(file, home, writing, caller);
+  long ofdIndex = file.ofd;
+  if (ofdIndex < 0L || ofdIndex >= ofdCount()) {
+    return 5L;
   }
-  if (inodeAt(file.ino).kind == 3L) {
-    if (writing == 0L && file.flags != 0L && file.flags != 2L) {
+  OpenFile* ofd = ofdAt(ofdIndex);
+  if (ofd.used == 0L) {
+    return 5L;
+  }
+  if (ofd.ino < 0L) {
+    if (writing == 0L && ofd.flags != 0L) {
       return -1L;
     }
-    if (writing == 1L && file.flags == 0L) {
+    if (writing == 1L && ofd.flags == 0L) {
+      return -1L;
+    }
+    return pipeCopy(ofd, home, writing, caller);
+  }
+  if (inodeAt(ofd.ino).kind == 3L) {
+    if (writing == 0L && ofd.flags != 0L && ofd.flags != 2L) {
+      return -1L;
+    }
+    if (writing == 1L && ofd.flags == 0L) {
       return -1L;
     }
     /* 监督核上的控制台。读不到字节就睡到键盘送来。写出的字节只进环，格子由显示程序来收。 */
-    if (devAt(file.handle).core == 2L && writing == 0L) {
+    if (devAt(ofd.handle).core == 2L && writing == 0L) {
       long pulled = conPull(caller, home);
       if (pulled == -2L) {
         schedSleep(caller);
@@ -1588,27 +1714,27 @@ deRfun doRead(long caller, long home, long writing): long {
       return pulled;
     }
     if (writing == 0L) {
-      return devMove(file.handle, home, 0L, 0L, caller, 1L);
+      return devMove(ofd.handle, home, 0L, 0L, caller, 1L);
     }
-    long wrote = devMove(file.handle, home, 1L, 1L, caller, 2L);
+    long wrote = devMove(ofd.handle, home, 1L, 1L, caller, 2L);
     if (wrote == 0L) {
-      stampWrite(inodeAt(file.ino));
+      stampWrite(inodeAt(ofd.ino));
     }
     return wrote;
   }
-  if (writing == 0L && file.flags != 0L && file.flags != 2L) {
+  if (writing == 0L && ofd.flags != 0L && ofd.flags != 2L) {
     return -1L;
   }
-  if (writing == 1L && file.flags == 0L) {
+  if (writing == 1L && ofd.flags == 0L) {
     return -1L;
   }
-  if (inodeAt(file.ino).kind == 5L) {
-    long moved = memMove(file, home, writing);
+  if (inodeAt(ofd.ino).kind == 5L) {
+    long moved = memMove(ofd, home, writing);
     if (moved == 0L) {
       if (writing == 1L) {
-        stampWrite(inodeAt(file.ino));
+        stampWrite(inodeAt(ofd.ino));
       } else {
-        stampAccess(inodeAt(file.ino));
+        stampAccess(inodeAt(ofd.ino));
       }
     }
     return moved;
@@ -1621,29 +1747,28 @@ deRfun doRead(long caller, long home, long writing): long {
   long got = 0L;
   long status = 0L;
   if (writing == 0L) {
-    status = obr::nas::read(file.handle, offset, byteAt(home), count, &got);
+    status = obr::nas::read(ofd.handle, offset, byteAt(home), count, &got);
   } else {
-    status = obr::nas::write(file.handle, offset, byteAt(home), count, &got);
+    status = obr::nas::write(ofd.handle, offset, byteAt(home), count, &got);
   }
   if (status != 0L) {
     return status;
   }
-  file.offset = offset + got;
+  ofd.offset = offset + got;
   if (writing == 1L) {
-    Inode* node = inodeAt(file.ino);
+    Inode* node = inodeAt(ofd.ino);
     if (offset + got > node.size) {
       node.size = offset + got;
     }
     stampWrite(node);
   } else {
-    stampAccess(inodeAt(file.ino));
+    stampAccess(inodeAt(ofd.ino));
   }
   memory::store64(got, home + 320L);
   return 0L;
 }
-
 deRfun doReaddir(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long dent = 0L;
   long status = walk(taskIndex, home + 16384L, &dent);
   if (status != 0L) {
@@ -1674,18 +1799,20 @@ deRfun doReaddir(long caller, long home): long {
     long kind = obr::nas::readdirKind();
     long size = obr::nas::readdirSize();
     if (kind == 1L || kind == 2L) {
-      long mode = modeFile();
-      if (kind == 2L) {
-        mode = modeDir();
+      long mode = obr::nas::readdirMode();
+      long uid = obr::nas::readdirUid();
+      long gid = obr::nas::readdirGid();
+      if (mode == 0L) {
+        mode = kind == 2L ? modeDir() : modeFile();
       }
-      takeKnown(dent, byteAt(home), 0L, got, kind, size, 0L, 0L, mode, obr::nas::readdirStamp());
+      takeKnown(dent, byteAt(home), 0L, got, kind, size, uid, gid, mode, obr::nas::readdirStamp());
     }
   }
   return 0L;
 }
 
 deRfun doMkdir(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long parent = 0L;
   long from = 0L;
   long count = 0L;
@@ -1740,7 +1867,7 @@ deRfun doMkdir(long caller, long home): long {
 }
 
 deRfun doUnlink(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long parent = 0L;
   long from = 0L;
   long count = 0L;
@@ -1770,10 +1897,14 @@ deRfun doUnlink(long caller, long home): long {
     return 0L;
   }
   if (inodeAt(dentryAt(dent).ino).kind == 5L) {
+    long ino = dentryAt(dent).ino;
+    inodeAt(ino).nlink = 0L;
     dropDent(dent);
     return 0L;
   }
   if (inodeAt(dentryAt(dent).ino).kind == 3L) {
+    long ino = dentryAt(dent).ino;
+    inodeAt(ino).nlink = 0L;
     dropDent(dent);
     return 0L;
   }
@@ -1785,12 +1916,14 @@ deRfun doUnlink(long caller, long home): long {
   if (status != 0L) {
     return status;
   }
+  long ino = dentryAt(dent).ino;
+  inodeAt(ino).nlink = 0L;
   dropDent(dent);
   return 0L;
 }
 
 deRfun doChmod(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long dent = 0L;
   long status = walk(taskIndex, home + 16384L, &dent);
   if (status != 0L) {
@@ -1801,13 +1934,24 @@ deRfun doChmod(long caller, long home): long {
   if (task.cred.euid != 0L && task.cred.euid != node.uid) {
     return -1L;
   }
-  node.mode = memory::load64(home + 128L) % 512L;
+  long mode = memory::load64(home + 128L) % 512L;
+  if (node.kind == 1L || node.kind == 2L) {
+    long built = pathOf(dent);
+    if (built != 0L) {
+      return built;
+    }
+    long stored = obr::nas::metaAt(scratch(), mode, node.uid, node.gid);
+    if (stored != 0L) {
+      return stored;
+    }
+  }
+  node.mode = mode;
   stampStatus(node);
   return 0L;
 }
 
 deRfun doChown(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   if (taskAt(taskIndex).cred.euid != 0L) {
     return -1L;
   }
@@ -1817,8 +1961,20 @@ deRfun doChown(long caller, long home): long {
     return status;
   }
   Inode* node = inodeAt(dentryAt(dent).ino);
-  node.uid = memory::load64(home + 128L);
-  node.gid = memory::load64(home + 192L);
+  long uid = memory::load64(home + 128L);
+  long gid = memory::load64(home + 192L);
+  if (node.kind == 1L || node.kind == 2L) {
+    long built = pathOf(dent);
+    if (built != 0L) {
+      return built;
+    }
+    long stored = obr::nas::metaAt(scratch(), node.mode, uid, gid);
+    if (stored != 0L) {
+      return stored;
+    }
+  }
+  node.uid = uid;
+  node.gid = gid;
   stampStatus(node);
   return 0L;
 }
@@ -1830,7 +1986,7 @@ deRfun doUtime(long caller, long home): long {
   long setModify = memory::load64(home + 192L);
   long access = memory::load64(home + 256L);
   long modify = memory::load64(home + 320L);
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long dent = 0L;
   long status = walk(taskIndex, home + 16384L, &dent);
   if (status != 0L) {
@@ -1841,11 +1997,23 @@ deRfun doUtime(long caller, long home): long {
   if (task.cred.euid != 0L && task.cred.euid != node.uid) {
     return -1L;
   }
+  long nextAccess = setAccess != 0L ? access : node.atime;
+  long nextModify = setModify != 0L ? modify : node.mtime;
+  if (node.kind == 1L || node.kind == 2L) {
+    long built = pathOf(dent);
+    if (built != 0L) {
+      return built;
+    }
+    long stored = obr::nas::utimeAt(scratch(), nextAccess, nextModify);
+    if (stored != 0L) {
+      return stored;
+    }
+  }
   if (setAccess != 0L) {
-    node.atime = access;
+    node.atime = nextAccess;
   }
   if (setModify != 0L) {
-    node.mtime = modify;
+    node.mtime = nextModify;
   }
   stampStatus(node);
   return 0L;
@@ -1853,7 +2021,7 @@ deRfun doUtime(long caller, long home): long {
 
 /* 从当前目录项走到绝对路径，抄到调用者的字节区。长度在 +256。 */
 deRfun doGetcwd(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   if (taskIndex < 0L) {
     return -1L;
   }
@@ -1877,7 +2045,7 @@ deRfun doGetcwd(long caller, long home): long {
 }
 
 deRfun doChdir(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long dent = 0L;
   long status = walk(taskIndex, home + 16384L, &dent);
   if (status != 0L) {
@@ -1911,32 +2079,30 @@ deRfun writeRec(long at, long nameLen, long kind, long size, long mode, long uid
 }
 
 /* 名字已经写在 at+576。有目录项就用它的权限和时间，没有就按种类登记。 */
-deRfun bindRec(long parent, long name, long nameLen, long kind, long size, long stamp, long at): long {
+deRfun bindRec(long parent, long name, long nameLen, long kind, long size, long mode, long uid, long gid, long stamp, long at): long {
   long child = findChild(parent, name, 0L, nameLen);
   if (child < 0L && (kind == 1L || kind == 2L)) {
-    long mode = modeFile();
-    if (kind == 2L) {
-      mode = modeDir();
+    if (mode == 0L) {
+      mode = kind == 2L ? modeDir() : modeFile();
     }
-    child = takeKnown(parent, name, 0L, nameLen, kind, size, 0L, 0L, mode, stamp);
+    child = takeKnown(parent, name, 0L, nameLen, kind, size, uid, gid, mode, stamp);
   }
   if (child >= 0L) {
     Inode* node = inodeAt(dentryAt(child).ino);
     writeRec(at, nameLen, node.kind, node.size, node.mode, node.uid, node.gid, node.atime, node.mtime, node.ctime);
     return 0L;
   }
-  long mode = modeFile();
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    mode = modeDir();
+  if (mode == 0L) {
+    mode = kind == 2L || kind == 4L || kind == 6L ? modeDir() : modeFile();
   }
-  writeRec(at, nameLen, kind, size, mode, 0L, 0L, stamp, stamp, stamp);
+  writeRec(at, nameLen, kind, size, mode, uid, gid, stamp, stamp, stamp);
   return 0L;
 }
 
 /* 服务 34。从下标起，把这一层放得进字节区的记录一次交回。
    +256 是条数，+320 是八位组数。下标已经越过末尾时返回 2。 */
 deRfun doList(long caller, long home): long {
-  long taskIndex = taskFind(caller);
+  long taskIndex = taskCaller(caller);
   long dent = 0L;
   long status = walk(taskIndex, home + 16384L, &dent);
   if (status != 0L) {
@@ -2035,7 +2201,7 @@ deRfun doList(long caller, long home): long {
           }
           reading = 0L;
         } else {
-          bindRec(dent, at + 576L, got, obr::nas::readdirKind(), obr::nas::readdirSize(), obr::nas::readdirStamp(), at);
+          bindRec(dent, at + 576L, got, obr::nas::readdirKind(), obr::nas::readdirSize(), obr::nas::readdirMode(), obr::nas::readdirUid(), obr::nas::readdirGid(), obr::nas::readdirStamp(), at);
           used = used + 576L + got * 8L;
           produced = produced + 1L;
           cursor = cursor + 1L;

@@ -20,14 +20,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
@@ -101,7 +93,7 @@ deRfun complain(long home, long addr, long count, long status): void {
 /* 长度在路径字，八位组从 +64 起隔 8 位。相对路径原样交给内核。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 种类 2、4、6 是目录。 */
@@ -317,7 +309,7 @@ deRfun main(): int {
       complain(home, at, len, 6L);
       failed = 1L;
     } else {
-      copySpan(at, hold, len);
+      obr::oct::copy(at, hold, len);
       if (makeOperand(home, hold, len, parents, hasMode, mode) != 0L) {
         failed = 1L;
       }

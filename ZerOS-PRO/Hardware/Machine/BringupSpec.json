@@ -1,0 +1,50 @@
+{
+  "schema": "zeros.bringup.spec/1",
+  "trapCtl": {
+    "baseBytes": 16777216,
+    "bytes": 256,
+    "irqStackBytes": 16384,
+    "alignBytes": 4096,
+    "entrySymbol": "timerTrapEntry",
+    "fields": {
+      "magic": 0,
+      "version": 8,
+      "irqStackTopBits": 16,
+      "timerEntryPc": 24,
+      "timerDeadlineNs": 32,
+      "timerTrapCount": 40,
+      "timerPending": 48,
+      "timerLost": 56,
+      "timerLateMaxNs": 64,
+      "irqStackHighWater": 72,
+      "safe": 80,
+      "inTrap": 88,
+      "guestSelfTicks": 96,
+      "reserved": 104
+    }
+  },
+  "apBoot": {
+    "probeCore": 3,
+    "record": {
+      "baseBytes": 32967424,
+      "bytes": 256,
+      "alignBytes": 64,
+      "maxAps": 1
+    },
+    "kcpu": {
+      "baseBytes": 32968704,
+      "controlBytes": 32768,
+      "bootStackBytes": 16384,
+      "emergencyStackBytes": 16384,
+      "irqStackBytes": 16384,
+      "idleStackBytes": 16384,
+      "alignBytes": 4096,
+      "maxAps": 1,
+      "ackOffsetBytes": 256,
+      "nonceOffsetBytes": 120,
+      "bootStackTopOffsetBytes": 49152,
+      "irqStackTopOffsetBytes": 81920
+    },
+    "deadlineMs": 5000
+  }
+}

@@ -1,0 +1,295 @@
+/* P2b-LOCK L2 crash/lost-wake injection (test-only, self-contained).
+   Simulates six crash points in the 32 KiB shared-page waitqueue/WakeJournal
+   protocol and verifies recovery does not lose a promised wake:
+     1 CLAIMED before WAITING
+     2 WAITING before journal
+     3 WAITING + journal PREPARED
+     4 WOKEN + journal PREPARED
+     5 WOKEN + journal APPLIED
+     6 WOKEN + journal DONE
+   Uses only obr::smp::* on the LockSharedPage. Not linked into product kernels. */
+import memory;
+import obr.smp;
+
+const long L2BaseBits = 16777216L;
+const long L2Slots = 64L;
+const long L2SlotWords = 6L;
+const long L2JournalStart = 384L;
+const long L2SeqStart = 388L;
+
+const long SEmpty = 0L;
+const long SClaimed = 1L;
+const long SWaiting = 2L;
+const long SWaking = 3L;
+const long SWoken = 4L;
+
+const long JEmpty = 0L;
+const long JPrepared = 1L;
+const long JApplied = 2L;
+const long JDone = 3L;
+
+deRfun l2cLoad(long word): long {
+  return obr::smp::ldAcquire(word * 8L);
+}
+
+deRfun l2cStore(long word, long value): void {
+  obr::smp::stRelease(word * 8L, value);
+}
+
+deRfun l2cSlotWord(long slot, long field): long {
+  return slot * L2SlotWords + field;
+}
+
+deRfun l2cSlot(long slot, long field): long {
+  return l2cLoad(l2cSlotWord(slot, field));
+}
+
+deRfun l2cSetSlot(long slot, long field, long value): void {
+  l2cStore(l2cSlotWord(slot, field), value);
+}
+
+deRfun l2cReset(): void {
+  long index = 0L;
+  while (index < 2304L) {
+    l2cStore(index, 0L);
+    index = index + 1L;
+  }
+}
+
+deRfun l2cSeq(): long {
+  return l2cLoad(L2SeqStart);
+}
+
+deRfun l2cWaiting(): long {
+  long count = 0L;
+  long index = 0L;
+  while (index < L2Slots) {
+    if (l2cSlot(index, 0L) == 0L && l2cSlot(index, 3L) == SWaiting) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+/* 0 = enqueued, 1 = sequence changed, negative = error. */
+deRfun l2cWait(long tid, long expected): long {
+  if (l2cSeq() != expected) {
+    return 1L;
+  }
+  long index = 0L;
+  while (index < L2Slots) {
+    long base = index * L2SlotWords;
+    if (l2cSlot(index, 3L) == SEmpty
+        && obr::smp::cas((base + 3L) * 8L, SEmpty, SClaimed) == 0L) {
+      l2cStore(base, 0L);
+      l2cStore(base + 1L, tid);
+      l2cStore(base + 2L, expected);
+      l2cStore(base + 4L, 0L);
+      l2cStore(base + 5L, 0L);
+      if (obr::smp::cas((base + 3L) * 8L, SClaimed, SWaiting) != 0L) {
+        return -12L;
+      }
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -11L;
+}
+
+deRfun l2cWakeToken(long token): long {
+  long index = 0L;
+  while (index < L2Slots) {
+    long base = index * L2SlotWords;
+    if (l2cSlot(index, 0L) == 0L && l2cSlot(index, 3L) == SWaiting) {
+      if (obr::smp::cas((base + 3L) * 8L, SWaiting, SWaking) == 0L) {
+        l2cStore(base + 4L, token);
+        if (obr::smp::cas((base + 3L) * 8L, SWaking, SWoken) != 0L) {
+          return -13L;
+        }
+        obr::smp::fetchAdd(L2SeqStart * 8L, 1L);
+        return 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun l2cJournalState(): long {
+  return (long)(l2cLoad(L2JournalStart) & 3L);
+}
+
+deRfun l2cJournalToken(): long {
+  return (long)(l2cLoad(L2JournalStart) >> 2L);
+}
+
+deRfun l2cJournalPrepare(long token): long {
+  long current = l2cLoad(L2JournalStart);
+  long state = (long)(current & 3L);
+  if (state != JEmpty) {
+    long tag = (long)(current >> 2L);
+    if (tag == token) return 1L;
+    return -17L;
+  }
+  long next = (token << 2L) | JPrepared;
+  if (obr::smp::cas(L2JournalStart * 8L, current, next) != 0L) {
+    return -18L;
+  }
+  return 0L;
+}
+
+deRfun l2cJournalStep(long token, long from, long to): long {
+  long expected = (token << 2L) | from;
+  long next = (token << 2L) | to;
+  if (obr::smp::cas(L2JournalStart * 8L, expected, next) != 0L) {
+    return -19L;
+  }
+  return 0L;
+}
+
+deRfun l2cJournalReset(): long {
+  long current = l2cLoad(L2JournalStart);
+  long state = (long)(current & 3L);
+  if (state != JDone) return -20L;
+  if (obr::smp::cas(L2JournalStart * 8L, current, 0L) != 0L) {
+    return -21L;
+  }
+  return 0L;
+}
+
+deRfun l2cReclaim(long token): long {
+  long reclaimed = 0L;
+  long index = 0L;
+  while (index < L2Slots) {
+    long base = index * L2SlotWords;
+    if (l2cSlot(index, 0L) == 0L && l2cSlot(index, 3L) == SWoken
+        && l2cSlot(index, 4L) == token) {
+      if (obr::smp::cas((base + 3L) * 8L, SWoken, SEmpty) == 0L) {
+        reclaimed = reclaimed + 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return reclaimed;
+}
+
+deRfun l2cSetup(long point, long tid, long token): long {
+  if (point == 1L) {
+    l2cSetSlot(0L, 0L, 0L);
+    l2cSetSlot(0L, 1L, tid);
+    l2cSetSlot(0L, 2L, 0L);
+    l2cSetSlot(0L, 3L, SClaimed);
+    return 0L;
+  }
+  if (l2cWait(tid, 0L) != 0L) {
+    return -1L;
+  }
+  if (point >= 3L) {
+    if (l2cJournalPrepare(token) != 0L) return -2L;
+  }
+  if (point >= 4L) {
+    if (l2cWakeToken(token) != 1L) return -3L;
+  }
+  if (point >= 5L) {
+    if (l2cJournalStep(token, JPrepared, JApplied) != 0L) return -4L;
+  }
+  if (point >= 6L) {
+    if (l2cJournalStep(token, JApplied, JDone) != 0L) return -5L;
+  }
+  return 0L;
+}
+
+deRfun l2cRecover(long point, long token): long {
+  long state = l2cJournalState();
+  if (state != JEmpty && l2cJournalToken() != token) {
+    return -10L;
+  }
+  long index = 0L;
+  while (index < L2Slots) {
+    if (l2cSlot(index, 0L) == 0L) {
+      long slotState = l2cSlot(index, 3L);
+      long base = index * L2SlotWords;
+      if (slotState == SClaimed) {
+        if (obr::smp::cas((base + 3L) * 8L, SClaimed, SEmpty) != 0L) return -11L;
+      } else if (slotState == SWaiting && state == JPrepared) {
+        if (obr::smp::cas((base + 3L) * 8L, SWaiting, SWaking) != 0L) return -12L;
+        l2cSetSlot(index, 4L, token);
+        if (obr::smp::cas((base + 3L) * 8L, SWaking, SWoken) != 0L) return -13L;
+        obr::smp::fetchAdd(L2SeqStart * 8L, 1L);
+      }
+    }
+    index = index + 1L;
+  }
+  if (state == JPrepared) {
+    if (l2cJournalStep(token, JPrepared, JApplied) != 0L) return -14L;
+    state = JApplied;
+  }
+  if (state == JApplied) {
+    if (l2cJournalStep(token, JApplied, JDone) != 0L) return -15L;
+    state = JDone;
+  }
+  if (state == JDone) {
+    if (l2cJournalReset() != 0L) return -16L;
+  }
+  long reclaimed = l2cReclaim(token);
+  if (point == 1L && reclaimed != 0L) return -17L;
+  if (point >= 3L && reclaimed != 1L) return -18L;
+  return 0L;
+}
+
+deRfun l2cCheck(long point, long token): long {
+  if (l2cJournalState() != JEmpty) return -20L;
+  long expectedSeq = 0L;
+  if (point >= 2L) expectedSeq = 1L;
+  if (l2cSeq() != expectedSeq) return -21L;
+  long index = 0L;
+  while (index < L2Slots) {
+    if (l2cSlot(index, 3L) != SEmpty) return -22L;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun l2cCompletePoint2(long token): long {
+  if (l2cWaiting() != 1L) return -30L;
+  if (l2cJournalState() != JEmpty) return -31L;
+  if (l2cJournalPrepare(token) != 0L) return -32L;
+  if (l2cWakeToken(token) != 1L) return -33L;
+  if (l2cJournalStep(token, JPrepared, JApplied) != 0L) return -34L;
+  if (l2cJournalStep(token, JApplied, JDone) != 0L) return -35L;
+  if (l2cReclaim(token) != 1L) return -36L;
+  if (l2cJournalReset() != 0L) return -37L;
+  if (l2cWaiting() != 0L) return -38L;
+  if (l2cSeq() != 1L) return -39L;
+  return 0L;
+}
+
+deRfun l2CrashRun(long base): long {
+  long errors = 0L;
+  long point = 1L;
+  while (point <= 6L) {
+    l2cReset();
+    long tid = 100L + point;
+    long token = point + 1L;
+    long code = l2cSetup(point, tid, token);
+    if (code == 0L) {
+      code = l2cRecover(point, token);
+    }
+    if (code == 0L && point == 2L) {
+      code = l2cCompletePoint2(token);
+    }
+    if (code == 0L) {
+      code = l2cCheck(point, token);
+    }
+    memory::store64(code, base + point * 64L);
+    if (code != 0L) {
+      errors = errors + 1L;
+    }
+    point = point + 1L;
+  }
+  if (errors != 0L) {
+    return -40L;
+  }
+  return 0L;
+}

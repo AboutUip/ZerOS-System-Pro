@@ -15,6 +15,8 @@
  *   2. 实现上限
  */
 
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
+
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Gpu {
@@ -35,8 +37,8 @@ export namespace ZerOS {
         /** 像素字号上界，含。 */
         export const FontPpemMax = 256;
 
-        /** FontFace 文件长度上界，含。单位是八位组。32 MiB，映射区放得下一份。 */
-        export const FontFileOctets = 33554432;
+        /** FontFace 文件长度上界，含。单位是八位组。由 MachineSpec 派生，映射区放得下一份。 */
+        export const FontFileOctets = MachineLayoutRoot.Hardware.Machine.FontFileOctetsMax;
 
         /** FontDraw 标量个数上界，含。0 也成功。 */
         export const FontDrawMax = 4096;

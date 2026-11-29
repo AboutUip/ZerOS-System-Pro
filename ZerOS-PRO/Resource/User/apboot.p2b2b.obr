@@ -1,0 +1,44 @@
+/* P2b-2b stage-2 AP trampoline。
+   运行在 core 3 的 ZAP 序列；启动 bound 是 [KCPU 基址, AP slot 结束] 的可信窗口。
+   只读 KCPU magic/version/cpu/nonce，写 nonce-bound ack，初始化 IRQ 计数，yield。
+   不发 svc，不打开文件，不分配内存，不写用户静态区。 */
+import memory;
+import obr.os;
+
+const long KcpuBaseBits = 801669120L;
+const long KcpuVersionBits = 64L;
+const long KcpuCpuBits = 128L;
+const long KcpuIrqNestBits = 576L;
+const long KcpuTimerAckBits = 512L;
+const long KcpuEoiCountBits = 704L;
+const long KcpuNonceBits = 960L;
+const long AckMagicBits = 2048L;
+const long AckValueBits = 2112L;
+const long AckCpuBits = 2176L;
+const long AckNonceBits = 2240L;
+const long AckChecksumBits = 2304L;
+
+deRfun main(): int {
+  long magic = memory::load64(KcpuBaseBits);
+  long version = memory::load64(KcpuBaseBits + KcpuVersionBits);
+  long cpu = memory::load64(KcpuBaseBits + KcpuCpuBits);
+  long nonce = memory::load64(KcpuBaseBits + KcpuNonceBits);
+  if (magic == 0x5550434BL && version == 1L && cpu == 3L) {
+    memory::store64(0x32435041L, KcpuBaseBits + AckMagicBits);
+    memory::store64(1L, KcpuBaseBits + AckValueBits);
+    memory::store64(3L, KcpuBaseBits + AckCpuBits);
+    memory::store64(nonce, KcpuBaseBits + AckNonceBits);
+    memory::store64(0x32435041L + 1L + 3L + nonce, KcpuBaseBits + AckChecksumBits);
+    memory::store64(0L, KcpuBaseBits + KcpuIrqNestBits);
+    memory::store64(0L, KcpuBaseBits + KcpuEoiCountBits);
+    memory::store64(0L, KcpuBaseBits + KcpuTimerAckBits);
+  } else {
+    memory::store64(0L, KcpuBaseBits + AckMagicBits);
+    memory::store64(0L, KcpuBaseBits + AckValueBits);
+    memory::store64(3L, KcpuBaseBits + AckCpuBits);
+    memory::store64(0L, KcpuBaseBits + AckNonceBits);
+    memory::store64(0L, KcpuBaseBits + AckChecksumBits);
+  }
+  obr::os::yield();
+  return 0;
+}

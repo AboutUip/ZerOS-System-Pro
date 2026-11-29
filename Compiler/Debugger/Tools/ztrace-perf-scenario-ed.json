@@ -1,0 +1,8 @@
+{
+  "schema": "zeros.ztrace.perf-scenario/1",
+  "description": "PerfProbe 事件场景：启动 /bin/ed 后按 q 回车退出；用于验证 CDP 键盘输入到 host-visible frame 的分段。",
+  "startDelayMs": 9000,
+  "events": [
+    { "type": "text", "text": "q\n", "at": 0 }
+  ]
+}

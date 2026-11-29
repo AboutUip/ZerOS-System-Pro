@@ -5,6 +5,8 @@ deRfun schedResume(long core): void;
 deRfun taskBind(long core, long index): void;
 /* 任务要睡下等回复时，把上下文抄进槽；核上有就绪任务就换上去，不长期占核。 */
 deRfun schedBlock(long core, long index): void;
+/* 同核嵌套派生：优先回父任务，父任务还停在 spawn 里等子任务的消息。 */
+deRfun schedBlockParent(long core, long index): void;
 /* 被换下核的等待者醒来：核空闲就恢复，核在跑别的就保持就绪等节拍。 */
 deRfun wakeReady(long core, long index): void;
 deRfun schedSweep(): void;

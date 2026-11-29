@@ -7,6 +7,11 @@
 namespace obr {
 
 void Generator::emitDtorCall(const DtorEntry& entry) {
+  /* M-H：defer 是合成记录——armed 测试 + 弹记录 + 执行表达式（与对象析构同一 LIFO 位）。 */
+  if (entry.deferExpr != nullptr) {
+    emitDeferCall(entry);
+    return;
+  }
   /* M2 触发点 (d)：销毁 = 先弹除影子记录，对象引用取记录里登记的那只
      （所有权绑定构造出来的对象，变量后来被重赋值也不转移所有权）。 */
   if (entry.recordSlot >= 0) {
@@ -57,8 +62,11 @@ void Generator::emitDtorCall(const DtorEntry& entry) {
 /* 作用域尽头：本帧内逆序（LIFO）。perIteration 记录（for-in 循环变量）不在这跑。 */
 
 void Generator::emitFrameEndDtors(DtorFrame& frame) {
-  for (std::size_t index = frame.entries.size(); index > 0; index -= 1) {
-    const DtorEntry& entry = frame.entries[index - 1];
+  /* 快照：被执行的表达式可能内联展开，展开会往 dtorFrames_ 里压新帧，
+     使 frame 引用（以及它的 entries 缓冲区）失效。 */
+  const std::vector<DtorEntry> entries = frame.entries;
+  for (std::size_t index = entries.size(); index > 0; index -= 1) {
+    const DtorEntry& entry = entries[index - 1];
     if (entry.perIteration) continue;
     emitDtorCall(entry);
   }
@@ -69,7 +77,7 @@ void Generator::emitFrameEndDtors(DtorFrame& frame) {
 
 void Generator::emitAllFrameDtors() {
   for (std::size_t frame = dtorFrames_.size(); frame > dtorBarrier_; frame -= 1) {
-    const std::vector<DtorEntry>& entries = dtorFrames_[frame - 1].entries;
+    const std::vector<DtorEntry> entries = dtorFrames_[frame - 1].entries;
     for (std::size_t index = entries.size(); index > 0; index -= 1) emitDtorCall(entries[index - 1]);
   }
 }
@@ -79,11 +87,11 @@ void Generator::emitAllFrameDtors() {
 
 void Generator::emitDtorsAbove(std::size_t frameIndex, bool withTargetPerIteration) {
   for (std::size_t frame = dtorFrames_.size(); frame > frameIndex + 1; frame -= 1) {
-    const std::vector<DtorEntry>& entries = dtorFrames_[frame - 1].entries;
+    const std::vector<DtorEntry> entries = dtorFrames_[frame - 1].entries;
     for (std::size_t index = entries.size(); index > 0; index -= 1) emitDtorCall(entries[index - 1]);
   }
   if (withTargetPerIteration && frameIndex < dtorFrames_.size()) {
-    const std::vector<DtorEntry>& entries = dtorFrames_[frameIndex].entries;
+    const std::vector<DtorEntry> entries = dtorFrames_[frameIndex].entries;
     for (std::size_t index = entries.size(); index > 0; index -= 1) {
       if (entries[index - 1].perIteration) emitDtorCall(entries[index - 1]);
     }
@@ -147,6 +155,11 @@ void Generator::emitDtorSweepRoutines() {
   emit("store.64 r7, " + dtorCell(kDtorLinkCell));
   emit("load.64 r5, " + std::to_string(kFrame));
   emit("store.64 r5, " + dtorCell(kDtorFrameCell));
+  /* M-H：defer 桩会把 kSp 切到外层帧，清扫例程返回前要还原调用方的栈指针。 */
+  if (!deferThunks_.empty()) {
+    emit("load.64 r5, " + std::to_string(kSp));
+    emit("store.64 r5, " + dtorCell(kDtorSpCell));
+  }
   const std::string loop = "__dtor_loop";
   const std::string done = "__dtor_done";
   emit(loop + ":");
@@ -173,11 +186,27 @@ void Generator::emitDtorSweepRoutines() {
     emit("jnz r6, " + loop);
     emit(next + ":");
   }
+  /* M-H：defer 的清扫桩与对象析构同一条链、同一 LIFO 位——记录标签对上就调桩，
+     桩拿 r1（记录第一字 = 外层帧基址）重放 deferred 表达式。 */
+  for (const DeferThunk& thunk : deferThunks_) {
+    const std::string next = fresh("k");
+    emit("place r5, " + thunk.label);
+    emit("eq r5, r2, r5");
+    emit("jz r5, " + next);
+    emit("call " + thunk.label);
+    emit("place r6, 1");
+    emit("jnz r6, " + loop);
+    emit(next + ":");
+  }
   emit("place r6, 1");
   emit("jnz r6, " + loop);
   emit(done + ":");
   emit("load.64 r5, " + dtorCell(kDtorFrameCell));
   emit("store.64 r5, " + std::to_string(kFrame));
+  if (!deferThunks_.empty()) {
+    emit("load.64 r5, " + dtorCell(kDtorSpCell));
+    emit("store.64 r5, " + std::to_string(kSp));
+  }
   emit("load.64 r7, " + dtorCell(kDtorLinkCell));
   emit("ret");
   emit("__dtor_sweep:");
@@ -190,7 +219,7 @@ void Generator::emitDtorSweepRoutines() {
 
 void Generator::emitDtorsThrough(std::size_t frameIndex) {
   for (std::size_t frame = dtorFrames_.size(); frame > frameIndex && frame > 0; frame -= 1) {
-    const std::vector<DtorEntry>& entries = dtorFrames_[frame - 1].entries;
+    const std::vector<DtorEntry> entries = dtorFrames_[frame - 1].entries;
     for (std::size_t index = entries.size(); index > 0; index -= 1) emitDtorCall(entries[index - 1]);
   }
 }

@@ -55,14 +55,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 诊断都走描述符 2，偏移固定从 0，不跟标准输出的位置混在一起。 */
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
@@ -143,7 +135,7 @@ deRfun fail(long home, string text): int {
 /* 长度字在 path()，八位组从 +64 起、隔 8 位。下一次 stat 或 readdir 会盖住。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun sameWord(long addr, long len, string text): long {
@@ -966,11 +958,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -1138,7 +1130,7 @@ deRfun visit(long home, long nodes, long root, long depthFirst, long paths, long
     *failed = 1L;
     return;
   }
-  copySpan(addr, paths, len);
+  obr::oct::copy(addr, paths, len);
   boot(frames, len, 1L);
   long sp = 0L;
   while (sp >= 0L) {
@@ -1204,7 +1196,7 @@ deRfun visit(long home, long nodes, long root, long depthFirst, long paths, long
           *failed = 1L;
           finishDir(frame, depthFirst, &sp);
         } else {
-          copySpan(obr::proc::bytes(home), names, nameLen);
+          obr::oct::copy(obr::proc::bytes(home), names, nameLen);
           memory::store64(dent + 1L, frame + 128L);
           if (isDot(names, nameLen) == 0L) {
             if (depth >= 32L) {

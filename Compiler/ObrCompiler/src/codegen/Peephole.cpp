@@ -1,6 +1,7 @@
 #include "Peephole.hpp"
 
 #include "../Diagnostic.hpp"
+#include "Layout.generated.hpp"
 
 #include <cstdint>
 #include <map>
@@ -122,10 +123,17 @@ std::string immAddr(int64_t imm) {
 }
 
 bool compilerCell(int64_t addr) {
-  static const int64_t kBase[] = {68173760, 68173824, 70729728, 71319552, 70795264, 71843840, 70680576};
-  constexpr int64_t kWindow = 268435456;
-  for (int slot = 0; slot < 8; slot += 1) {
-    const int64_t delta = slot * kWindow;
+  static const int64_t kBase[] = {
+    obr::layout::kSpAtBits,
+    obr::layout::kStackAtBits,
+    obr::layout::kFrameAtBits,
+    obr::layout::kStaticAtBits,
+    obr::layout::kHeapPtrAtBits,
+    obr::layout::kHeapAtBits,
+    obr::layout::kUiAtBits,
+  };
+  for (int slot = 0; slot < obr::layout::kCoreCount; slot += 1) {
+    const int64_t delta = slot * static_cast<int64_t>(obr::layout::kSlotBits);
     for (const int64_t base : kBase) {
       if (addr == base + delta) return true;
     }

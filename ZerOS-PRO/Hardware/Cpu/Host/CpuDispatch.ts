@@ -22,6 +22,7 @@
 
 import { ZerOS as ActiveRoot } from "../ActiveProvider/Provider";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
+import { ZerOS as CpuIrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as CpuSlotRoot } from "../../Motherboard/Slot/Cpu/CpuSlot";
 import { ZerOS as CpuSelfCheckRoot } from "../Test/CpuSelfCheck";
 import { ZerOS as InstructionRoot } from "../Structure/CpuInstruction";
@@ -29,6 +30,12 @@ import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
 import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as P2b8ApBootRoot } from "../../Machine/ApBoot.p2b8.generated";
+import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
+import { ZerOS as StateRoot } from "../Structure/NativeState";
+import { ZerOS as RegisterRoot } from "../Enum/NativeRegister";
+import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
+import { ZerOS as ConfigRoot } from "../Config/CpuConfig";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -51,6 +58,7 @@ export namespace ZerOS {
       const runBorrowed = RuntimeRoot.Hardware.Cpu.runBorrowed;
       const runGuest = RuntimeRoot.Hardware.Cpu.runGuest;
       const coreIsHalted = RuntimeRoot.Hardware.Cpu.coreIsHalted;
+      const releaseGateWait = RuntimeRoot.Hardware.Cpu.releaseGateWait;
       const seatImage = RuntimeRoot.Hardware.Cpu.seatImage;
       const seatNativeImage = RuntimeRoot.Hardware.Cpu.seatNativeImage;
       const debugRunDecision = DebugRunRoot.Hardware.Debug.debugRunDecision;
@@ -58,6 +66,40 @@ export namespace ZerOS {
       const detachTracePage = TracePageRoot.Hardware.Diagnostics.detachTracePage;
       const DebugRunMessage = MailboxRoot.Hardware.Motherboard.MailMessage.DebugRun;
       const DebugResultMessage = MailboxRoot.Hardware.Motherboard.MailMessage.DebugResult;
+      const IrqTestMessage = MailboxRoot.Hardware.Motherboard.MailMessage.IrqTest;
+      const IrqTestResultMessage = MailboxRoot.Hardware.Motherboard.MailMessage.IrqTestResult;
+      const runCpuIrqTest = CpuIrqRoot.Hardware.Cpu.runCpuIrqTest;
+      const scheduleIrq = RuntimeRoot.Hardware.Cpu.scheduleIrq;
+      const nativeReadSpan = RuntimeRoot.Hardware.Cpu.nativeReadSpan;
+      const debugWriteSpan = RuntimeRoot.Hardware.Cpu.debugWriteSpan;
+      const publishDirty = RuntimeRoot.Hardware.Cpu.publishDirty;
+      const nativeTestSetTvbrEntry = RuntimeRoot.Hardware.Cpu.nativeTestSetTvbrEntry;
+      const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
+      const nativeRelease = RuntimeRoot.Hardware.Cpu.nativeRelease;
+      const nativeInstallTestImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestImage;
+      const nativeApBootDirect = RuntimeRoot.Hardware.Cpu.nativeApBootDirect;
+      const nativeBound = RuntimeRoot.Hardware.Cpu.nativeBound;
+      const zapTrapPage = RuntimeRoot.Hardware.Cpu.zapTrapPage;
+      const debugCoreState = RuntimeRoot.Hardware.Cpu.debugCoreState;
+      const debugZapState = RuntimeRoot.Hardware.Cpu.debugZapState;
+      const CompatTailOrigin = CompatRoot.Hardware.Cpu.CompatTailOrigin;
+      const CompatSpaceBytes = ConfigRoot.Hardware.Cpu.Config.CompatSpaceBytes;
+      const CompatProbeBase = CompatTailOrigin + 4096n * 8n;
+      const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
+      const adoptNativeFrame = RuntimeRoot.Hardware.Cpu.adoptNativeFrame;
+      const readNativeWindow = RuntimeRoot.Hardware.Cpu.readNativeWindow;
+      const noteNativeWindow = RuntimeRoot.Hardware.Cpu.noteNativeWindow;
+      const clearNativeWindow = RuntimeRoot.Hardware.Cpu.clearNativeWindow;
+      const runNativeOnCore = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
+      const freshNativeState = StateRoot.Hardware.Cpu.freshNativeState;
+      const cpuIrqSnapshot = CpuIrqRoot.Hardware.Cpu.cpuIrqSnapshot;
+      const NativeRdi = RegisterRoot.Hardware.Cpu.NativeRdi;
+      const NativeRdx = RegisterRoot.Hardware.Cpu.NativeRdx;
+      const NativeRsp = RegisterRoot.Hardware.Cpu.NativeRsp;
+      type CpuIrqTestResult = CpuIrqRoot.Hardware.Cpu.CpuIrqTestResult;
+      type CpuIrqCompatOp = CpuIrqRoot.Hardware.Cpu.CpuIrqCompatOp;
+      const P2b8ApBoot = P2b8ApBootRoot.Hardware.Machine.P2b8ApBoot;
+      let gatePokeTimer: ReturnType<typeof setInterval> | null = null;
       const seatPrefix = "[ZerOS.Hardware.Motherboard.CpuSeat]";
 
       function asRecord(data: unknown): Record<string, unknown> | null {
@@ -110,6 +152,21 @@ export namespace ZerOS {
         if (trace instanceof SharedArrayBuffer) {
           attachTracePage(trace);
         }
+        /* 用户核 halt 时没有系统调用把它送进保持位；监督核可能睡在
+           nativeWaitLatch。它只等按键和显示拍。显示拍的 writeMetric 在共享页上，
+           这里每 8ms 看一次拍号，变了就交回等待。这样显示核的 frameWait 和
+           控制台反馈不必等到下一次按键。 */
+        if (gatePokeTimer === null) {
+          let lastBeat = -1n;
+          gatePokeTimer = setInterval((): void => {
+            const beat = RuntimeRoot.Hardware.Cpu.displayBeatValue();
+            if (beat === lastBeat) {
+              return;
+            }
+            lastBeat = beat;
+            releaseGateWait();
+          }, 8);
+        }
         globalThis.postMessage({ kind: "seated", coreCount: provider.CoreCount });
       }
 
@@ -148,6 +205,20 @@ export namespace ZerOS {
         }
       }
 
+      /**
+       * 自检失败时把原文留在宿主上，再送整机失败。
+       * 只靠核心停机记录看不出是哪一条断言；这里的字符串和栈是启动失败的第一现场。
+       */
+      function noteProbeFailure(error: unknown, message: string): void {
+        const host = globalThis as {
+          __zerosCpuSelfCheckError?: string;
+          __zerosCpuSelfCheckStack?: string;
+        };
+        host.__zerosCpuSelfCheckError = message;
+        host.__zerosCpuSelfCheckStack = error instanceof Error ? error.stack ?? "" : "";
+        console.error(`${seatPrefix} core trial failed: ${message}`, error);
+      }
+
       /** 内存已经坐稳之后，核对寄存器和一次八位组往返。 */
       function onProbe(): void {
         void runCpuRegisterCheck().then(
@@ -159,6 +230,7 @@ export namespace ZerOS {
           (error: unknown): void => {
             parkInstalledFaults(false);
             const message = error instanceof Error ? error.message : `${seatPrefix} the core trial did not finish`;
+            noteProbeFailure(error, message);
             postFault(message);
           },
         );
@@ -169,13 +241,39 @@ export namespace ZerOS {
        * `binary` 是无扩展名程序文件的字节，直接解码。
        * `lines` 仍是 ZAP 文本，先做助记符解析。两者都缺才算不完整。
        */
+      /** zeros.zap/1：64 B 头 + UTF-8 ZAP 文本。头校验在 Toolchain loader 已做；
+          这里是浏览器侧的最小防线：magic/版本/头长/负载长度。 */
+      function zapLines(binary: Uint8Array): string[] | null {
+        if (binary.length < 64) return null;
+        if (binary[0] !== 0x5a || binary[1] !== 0x5a || binary[2] !== 0x41 || binary[3] !== 0x50) return null;
+        const version = (binary[4] ?? 0) | ((binary[5] ?? 0) << 8);
+        if (version !== 1) return null;
+        const headerBytes = (binary[6] ?? 0) | ((binary[7] ?? 0) << 8);
+        if (headerBytes !== 64) return null;
+        const payloadBytes = ((binary[12] ?? 0) | ((binary[13] ?? 0) << 8) | ((binary[14] ?? 0) << 16) | ((binary[15] ?? 0) << 24)) >>> 0;
+        if (binary.length !== 64 + payloadBytes) return null;
+        const text = new TextDecoder().decode(binary.subarray(64));
+        return text.split(/\r?\n/).filter((line) => line.length > 0);
+      }
+
       function stepsOf(record: Record<string, unknown>): InstructionRoot.Hardware.Cpu.CpuInstruction[] | null {
         const binary = record["binary"];
         if (binary instanceof Uint8Array) {
-          if (!isProgramBinary(binary)) {
+          if (isProgramBinary(binary)) {
+            return decodeProgramBinary(binary);
+          }
+          const zap = zapLines(binary);
+          if (zap === null) {
             return null;
           }
-          return decodeProgramBinary(binary);
+          const steps: InstructionRoot.Hardware.Cpu.CpuInstruction[] = [];
+          for (const line of zap) {
+            const step = parseCpuInstruction(line);
+            if (step !== null) {
+              steps.push(step);
+            }
+          }
+          return steps;
         }
         const lines = record["lines"];
         if (!Array.isArray(lines)) {
@@ -367,6 +465,10 @@ export namespace ZerOS {
         }
         if (kind === DebugRunMessage) {
           onDebug(record);
+          return;
+        }
+        if (kind === IrqTestMessage) {
+          onIrqTest(record);
         }
       }
 
@@ -429,6 +531,385 @@ export namespace ZerOS {
           ok: message === "ok",
           message,
         });
+      }
+
+      /**
+       * M2c compat-mode probe image. It sets a sentinel in rdx and line 31 in
+       * rdi, then executes one 0F 3F irq.* escape and halts. The escape must
+       * fault before either the sentinel or the instruction pointer changes.
+       */
+      function compatIrqImage(opcode: number, arity: number, line: number): Uint8Array {
+        const bytes = [
+          0x48, 0xba, 0x5a, 0x5a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+          0x48, 0xbf, line & 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+          0x0f, 0x3f, opcode & 0xff, NativeRdx,
+        ];
+        if (arity === 2) {
+          bytes.push(NativeRdi);
+        }
+        bytes.push(0xf4);
+        return Uint8Array.from(bytes);
+      }
+
+      /** Run each irq.* escape once under a real compat/U-mode native frame. */
+      async function runCompatIrqPriv(cpu: number, line: number): Promise<CpuIrqCompatOp[]> {
+        /* Compat code must live in the 16 MiB tail and the core must be able to
+           fetch/store it. Temporarily widen the bound; restore it in finally. */
+        const base = CompatProbeBase;
+        const savedFrame = readNativeFrame(cpu);
+        const savedWindow = readNativeWindow(cpu);
+        const results: CpuIrqCompatOp[] = [];
+        try {
+          for (let attempt = 0; attempt < 100 && !coreIsHalted(cpu); attempt += 1) {
+            await new Promise<void>((resolve): void => {
+              setTimeout(resolve, 10);
+            });
+          }
+          await nativeBound(0, BigInt(cpu), CompatTailOrigin, BigInt(CompatSpaceBytes) * 8n);
+          const probes = [
+            { op: "irq.mask", opcode: 48, arity: 2 },
+            { op: "irq.unmask", opcode: 49, arity: 2 },
+            { op: "irq.eoi", opcode: 50, arity: 2 },
+            { op: "irq.nesting", opcode: 51, arity: 1 },
+          ] as const;
+          for (const probe of probes) {
+            const state = freshNativeState(base);
+            state.compat = true;
+            state.reg[NativeRdx] = 0x5a5an;
+            state.reg[NativeRdi] = BigInt(line);
+            state.reg[NativeRsp] = 0x1000n;
+            const stopped = await runNativeOnCore(
+              cpu,
+              compatIrqImage(probe.opcode, probe.arity, line),
+              state,
+              base,
+            );
+            results.push({
+              op: probe.op,
+              fault: stopped.kind === "fault",
+              code: stopped.kind,
+              dest: stopped.state.reg[NativeRdx] ?? 0n,
+              rip: stopped.state.rip,
+            });
+          }
+        } finally {
+          adoptNativeFrame(cpu, savedFrame);
+          if (savedWindow !== null) {
+            noteNativeWindow(cpu, savedWindow);
+          } else {
+            clearNativeWindow(cpu);
+          }
+          await nativeBound(
+            0,
+            BigInt(cpu),
+            P2b8ApBoot.StartupWindowBaseBits(cpu),
+            P2b8ApBoot.StartupWindowBits,
+          );
+        }
+        return results;
+      }
+
+      function readCommandNumber(value: unknown): number | null {
+        return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : null;
+      }
+
+      function hexOf(bytes: Uint8Array): string {
+        let text = "";
+        for (const byte of bytes) {
+          text += byte.toString(16).padStart(2, "0");
+        }
+        return text;
+      }
+
+      /** Host-only M2c ops. CpuIrq validates the common command shape. */
+      async function extraIrqTest(
+        op: string,
+        record: Record<string, unknown>,
+      ): Promise<CpuIrqTestResult | null> {
+        if (op === "coreState") {
+          const cpu = readCommandNumber(record["cpu"]);
+          if (cpu === null) {
+            return { ok: false, code: "INVALID_CPU" };
+          }
+          const state = debugCoreState(cpu);
+          return state === null
+            ? { ok: false, code: "CORE_NOT_MOUNTED" }
+            : { ok: true, code: "OK", coreState: state };
+        }
+        if (op === "smpStop") {
+          const bytes = new Uint8Array(8);
+          new DataView(bytes.buffer).setBigUint64(0, 1n, true);
+          try {
+            await RuntimeRoot.Hardware.Cpu.nativeWriteSpan(0, 1114112n + 500n * 64n, bytes);
+            return { ok: true, code: "OK" };
+          } catch (error) {
+            return { ok: false, code: "SMP_STOP_FAILED", message: String(error) };
+          }
+        }
+        if (op === "smpDeadline") {
+          const iterations = readCommandNumber(record["iterations"]);
+          if (iterations === null || iterations < 1 || iterations > 6000000) {
+            return { ok: false, code: "SMP_DEADLINE_INVALID" };
+          }
+          const bytes = new Uint8Array(8);
+          new DataView(bytes.buffer).setBigUint64(0, BigInt(iterations), true);
+          try {
+            await RuntimeRoot.Hardware.Cpu.nativeWriteSpan(0, 1114112n + 500n * 64n, bytes);
+            return { ok: true, code: "OK" };
+          } catch (error) {
+            return { ok: false, code: "SMP_DEADLINE_FAILED", message: String(error) };
+          }
+        }
+        if (op === "zapState") {
+          const cpu = readCommandNumber(record["cpu"]);
+          if (cpu === null) {
+            return { ok: false, code: "INVALID_CPU" };
+          }
+          const state = debugZapState(cpu);
+          return state === null
+            ? { ok: false, code: "ZAP_NOT_MOUNTED" }
+            : { ok: true, code: "OK", zapState: state };
+        }
+        if (op === "reseatAp") {
+          const cpu = readCommandNumber(record["cpu"]);
+          const encoded = record["imageBase64"];
+          if (cpu !== 3 || typeof encoded !== "string") {
+            return { ok: false, code: "RESEAT_UNAVAILABLE" };
+          }
+          let image: Uint8Array;
+          try {
+            image = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+          } catch {
+            return { ok: false, code: "RESEAT_IMAGE" };
+          }
+          if (image.length < 12 || image.length > 2 * 1024 * 1024) {
+            return { ok: false, code: "RESEAT_IMAGE" };
+          }
+          await nativeRelease(0, 3n);
+          await nativeInstallTestImage(0, 3n, image);
+          const status = await nativeApBootDirect(0, 3);
+          return {
+            ok: status === 0,
+            code: status === 0 ? "OK" : "AP_RESEAT_FAILED",
+            status,
+          };
+        }
+        if (op === "guestSpan") {
+          const cpu = readCommandNumber(record["cpu"]);
+          const offsetBits = readCommandNumber(record["offsetBits"]);
+          const length = readCommandNumber(record["length"]);
+          if (cpu === null || offsetBits === null || length === null
+            || offsetBits < 0 || length < 1 || length > 4096) {
+            return { ok: false, code: "GUEST_SPAN_INVALID" };
+          }
+          const base = P2b8ApBoot.KcpuBaseBits(cpu) + BigInt(offsetBits);
+          const bytes = await nativeReadSpan(cpu, base, length);
+          if (bytes.length !== length) {
+            return { ok: false, code: "GUEST_SPAN_FAILED" };
+          }
+          return { ok: true, code: "OK", guestHex: hexOf(bytes) };
+        }
+        if (op === "zapPageBase") {
+          const cpu = readCommandNumber(record["cpu"]);
+          if (cpu === null) {
+            return { ok: false, code: "ZAP_PAGE_INVALID" };
+          }
+          const page = zapTrapPage(cpu);
+          return page === null
+            ? { ok: false, code: "ZAP_PAGE_UNAVAILABLE" }
+            : { ok: true, code: "OK", zapPageBase: page };
+        }
+        if (op === "zapPage") {
+          const cpu = readCommandNumber(record["cpu"]);
+          const offsetBits = readCommandNumber(record["offsetBits"]);
+          const length = readCommandNumber(record["length"]);
+          if (cpu === null || offsetBits === null || length === null
+            || offsetBits < 0 || length < 1 || length > 4096) {
+            return { ok: false, code: "ZAP_PAGE_INVALID" };
+          }
+          const page = zapTrapPage(cpu);
+          if (page === null) {
+            return { ok: false, code: "ZAP_PAGE_UNAVAILABLE" };
+          }
+          for (let attempt = 0; attempt < 20; attempt += 1) {
+            try {
+              await publishDirty(cpu);
+              const bytes = await nativeReadSpan(cpu, page + BigInt(offsetBits), length);
+              if (bytes.length === length) {
+                return { ok: true, code: "OK", guestHex: hexOf(bytes), zapPageBase: page };
+              }
+            } catch {
+              /* Core may still be parked in a syscall; retry after a turn. */
+            }
+            await new Promise<void>((resolve): void => {
+              setTimeout(resolve, 10);
+            });
+          }
+          return { ok: false, code: "ZAP_PAGE_FAILED", zapPageBase: page };
+        }
+        if (op === "mmioPriv") {
+          const cpu = readCommandNumber(record["cpu"]);
+          if (cpu === null) {
+            return { ok: false, code: "INVALID_CPU" };
+          }
+          const base = CompatProbeBase;
+          const savedFrame = readNativeFrame(cpu);
+          const savedWindow = readNativeWindow(cpu);
+          try {
+            for (let attempt = 0; attempt < 100 && !coreIsHalted(cpu); attempt += 1) {
+              await new Promise<void>((resolve): void => { setTimeout(resolve, 10); });
+            }
+            await nativeBound(0, BigInt(cpu), CompatTailOrigin, BigInt(CompatSpaceBytes) * 8n);
+            const image = Uint8Array.from([0x0f, 0x3e, 0x27, 0x01, 0x00, 0x00, 0xf4]);
+            const state = freshNativeState(base);
+            state.compat = true;
+            state.reg[0] = 0xffff0000n;
+            state.reg[1] = 1n;
+            state.reg[NativeRsp] = 0x1000n;
+            const stopped = await runNativeOnCore(cpu, image, state, base);
+            return {
+              ok: stopped.kind === "fault",
+              code: stopped.kind,
+              message: stopped.kind === "fault" ? "user MMIO store faulted" : "user MMIO store was not rejected",
+            };
+          } finally {
+            adoptNativeFrame(cpu, savedFrame);
+            if (savedWindow !== null) {
+              noteNativeWindow(cpu, savedWindow);
+            } else {
+              clearNativeWindow(cpu);
+            }
+            await nativeBound(
+              0,
+              BigInt(cpu),
+              P2b8ApBoot.StartupWindowBaseBits(cpu),
+              P2b8ApBoot.StartupWindowBits,
+            );
+          }
+        }
+        if (op === "upriv") {
+          const cpu = readCommandNumber(record["cpu"]);
+          if (cpu === null) {
+            return { ok: false, code: "INVALID_CPU" };
+          }
+          const before = cpuIrqSnapshot();
+          const ops = await runCompatIrqPriv(cpu, 31);
+          const after = cpuIrqSnapshot();
+          const snapshotKey = (value: unknown): string => JSON.stringify(
+            value,
+            (_key, item: unknown) => typeof item === "bigint" ? item.toString() : item,
+          );
+          const unchanged = snapshotKey(before) === snapshotKey(after);
+          const expectedRip = CompatProbeBase + 160n;
+          const allFault = ops.length === 4
+            && ops.every((item) => item.fault
+              && item.code === "fault"
+              && item.dest === 0x5a5an
+              && item.rip === expectedRip);
+          const beforeCpu = before.cpus.find((item) => item.cpu === cpu);
+          const afterCpu = after.cpus.find((item) => item.cpu === cpu);
+          return {
+            ok: allFault && unchanged,
+            code: !allFault ? "PRIV_MISSED" : unchanged ? "PRIV_OK" : "PRIV_STATE_CHANGED",
+            compatOps: ops,
+            compatBase: CompatProbeBase,
+            ...(beforeCpu === undefined ? {} : { compatBefore: beforeCpu }),
+            ...(afterCpu === undefined ? {} : { compatAfter: afterCpu }),
+            compatControllerBefore: before.controller,
+            compatControllerAfter: after.controller,
+            compatUnchanged: unchanged,
+          };
+        }
+        return null;
+      }
+
+      /**
+       * M2a host-only test bridge. The command is validated in CpuIrq; this
+       * function only supplies CPU runtime hooks (schedule, TVBR tamper, guest
+       * counter read). Not a guest ABI.
+       */
+      function onIrqTest(record: Record<string, unknown>): void {
+        const id = record["id"];
+        if (typeof id !== "number" || !Number.isInteger(id)) {
+          return;
+        }
+        const delay = (ms: number): Promise<void> => new Promise((resolve): void => {
+          setTimeout(resolve, ms);
+        });
+        const writeTvbr = async (cpu: number, vector: number, pc: bigint, flags: bigint): Promise<number> => {
+          let status = -1;
+          for (let attempt = 0; attempt < 20; attempt += 1) {
+            status = await nativeTestSetTvbrEntry(cpu, vector, pc, flags);
+            if (status === 0) {
+              return 0;
+            }
+            await delay(10);
+          }
+          return status;
+        };
+        const command = record["command"];
+        void runCpuIrqTest(command, {
+          schedule: (cpu: number): void => {
+            scheduleIrq(cpu);
+          },
+          setTvbrEntry: (cpu: number, vector: number, pc: bigint, flags: bigint): Promise<number> => (
+            writeTvbr(cpu, vector, pc, flags)
+          ),
+          restoreTvbrEntry: (cpu: number, vector: number): Promise<number> => (
+            writeTvbr(cpu, vector, nativeZirqEntry(cpu), 3n)
+          ),
+          readGuestWord: async (cpu: number, offsetBits: number): Promise<bigint | null> => {
+            try {
+              for (let attempt = 0; attempt < 4; attempt += 1) {
+                try {
+                  await publishDirty(cpu);
+                  break;
+                } catch {
+                  await delay(10);
+                }
+              }
+              const base = P2b8ApBoot.KcpuBaseBits(cpu);
+              const bytes = await nativeReadSpan(cpu, base + BigInt(offsetBits), 8);
+              if (bytes.length !== 8) {
+                return null;
+              }
+              let value = 0n;
+              for (let index = 0; index < 8; index += 1) {
+                value |= BigInt(bytes[index] ?? 0) << BigInt(index * 8);
+              }
+              return value;
+            } catch {
+              return null;
+            }
+          },
+          writeGuestWord: async (cpu: number, offsetBits: number, value: bigint): Promise<boolean> => {
+            try {
+              const base = P2b8ApBoot.KcpuBaseBits(cpu);
+              const bytes = new Uint8Array(8);
+              let word = BigInt.asUintN(64, value);
+              for (let index = 0; index < 8; index += 1) {
+                bytes[index] = Number(word & 0xffn);
+                word >>= 8n;
+              }
+              await debugWriteSpan(cpu, base + BigInt(offsetBits), bytes);
+              return true;
+            } catch {
+              return false;
+            }
+          },
+          extra: extraIrqTest,
+        }).then(
+          (result): void => {
+            globalThis.postMessage({ kind: IrqTestResultMessage, id, result });
+          },
+          (error: unknown): void => {
+            globalThis.postMessage({
+              kind: IrqTestResultMessage,
+              id,
+              result: { ok: false, code: "TEST_FAILED", message: error instanceof Error ? error.message : String(error) },
+            });
+          },
+        );
       }
 
       /**

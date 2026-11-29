@@ -5,6 +5,7 @@
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import memory;
+import obr.oct;
 import obr.proc;
 import bcore;
 import bstate;
@@ -42,7 +43,7 @@ deRfun biIfs(long env, long work, long ifs): long {
   if (valueLen > 64L) {
     valueLen = 64L;
   }
-  copySpan(value, ifs, valueLen);
+  obr::oct::copy(value, ifs, valueLen);
   return valueLen;
 }
 

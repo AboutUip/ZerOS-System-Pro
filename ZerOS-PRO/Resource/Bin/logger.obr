@@ -19,14 +19,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -54,7 +46,7 @@ deRfun isDir(long kind): long {
 
 deRfun plantPath(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun putByte(long home, long buf, long* filled, long bit): void {
@@ -134,7 +126,7 @@ deRfun writeLine(long home, long fd, long offset, long buf, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(buf + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(buf + done * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, offset, chunk) != 0L) {
       return 1L;
     }
@@ -156,7 +148,7 @@ deRfun setPath(long home, long pathBlock, long fileAt, long fileLen, long hasFil
     plantPath(home, fileAt, fileLen);
   } else {
     memory::store64(obr::text::len(pathBlock), obr::proc::path(home));
-    copySpan(pathBlock + 64L, obr::proc::path(home) + 64L, obr::text::len(pathBlock));
+    obr::oct::copy(pathBlock + 64L, obr::proc::path(home) + 64L, obr::text::len(pathBlock));
   }
 }
 

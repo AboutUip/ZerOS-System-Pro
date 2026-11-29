@@ -1,0 +1,10 @@
+#VERSION 2
+import obr.os;
+
+deRfun target(): void { }
+
+deRfun main(): int {
+  fn(): void p = &target;
+  if (p == null) { return 1; }
+  return 0;
+}

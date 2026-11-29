@@ -1,8 +1,10 @@
-# ZXD1 · 扩展口数据交换协议
+# ZerOS Expansion Data Exchange Protocol（ZXD1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Expansion/ZXD1.md`  
 > 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZXD1`  
+> 协议全名：ZerOS Expansion Data Exchange Protocol  
+> 协议短名：`ZXD`  
+> 协议标识：`ZXD1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/`  
 > 索引：[README.md](./README.md)
 

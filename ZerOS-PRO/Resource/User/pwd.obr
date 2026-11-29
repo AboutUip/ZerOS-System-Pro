@@ -1,0 +1,18 @@
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  if (obr::sys::getcwd(path) < 0L) {
+    obr::sys::exit(1L);
+  }
+  long index = 0L;
+  while (memory::loadOctet(path + index * 8L) != 0L) {
+    obr::sys::putc(1L, home, memory::loadOctet(path + index * 8L));
+    index = index + 1L;
+  }
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -102,6 +102,18 @@ export namespace ZerOS {
       /** 一次调试运行的结果。同时只允许一路。 */
       let debugWait: ((text: string) => void) | null = null;
 
+      /** 调试：等待主板线程读回内核窗口字节。 */
+      let kernelWait: ((bytes: Uint8Array) => void) | null = null;
+
+      /** M2a host-only test：一次 IRQ 测试命令的答复。 */
+      interface IrqTestPending {
+        readonly id: number;
+        readonly resolve: (result: unknown) => void;
+        readonly reject: (error: Error) => void;
+      }
+      let irqTestWait: IrqTestPending | null = null;
+      let irqTestSeq = 0;
+
       function messageData(event: MessageEvent): unknown {
         return event.data as unknown;
       }
@@ -142,6 +154,14 @@ export namespace ZerOS {
           if (kind === MailMessage.DebugRun) {
             debugWait = null;
           }
+          if (kind === MailMessage.KernelRead) {
+            kernelWait = null;
+          }
+          if (kind === MailMessage.IrqTest) {
+            const pending = irqTestWait;
+            irqTestWait = null;
+            pending?.reject(error instanceof Error ? error : new Error(String(error)));
+          }
           if (kind === MailMessage.Exchange) {
             exchangeWait = null;
             exchangeFail = null;
@@ -161,6 +181,9 @@ export namespace ZerOS {
         const finishDebug = debugWait;
         debugWait = null;
         finishDebug?.("debug run was interrupted");
+        const pendingIrqTest = irqTestWait;
+        irqTestWait = null;
+        pendingIrqTest?.reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 主板线程停了"));
       }
 
       /** 主板线程报回来的失败。页面不把它变成同步异常，因为 Power 已经返回。 */
@@ -284,6 +307,23 @@ export namespace ZerOS {
           rememberFault(faultFromWire(record));
           return;
         }
+        if (kind === MailMessage.KernelBytes) {
+          const bytes = record["bytes"];
+          const wait = kernelWait;
+          kernelWait = null;
+          wait?.(bytes instanceof Uint8Array ? bytes : new Uint8Array(0));
+          return;
+        }
+        if (kind === MailMessage.IrqTestResult) {
+          const pending = irqTestWait;
+          irqTestWait = null;
+          if (pending !== null && record["id"] === pending.id) {
+            pending.resolve(record["result"] ?? { ok: false, code: "NO_RESULT" });
+          } else {
+            pending?.reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] IRQ test reply mismatch"));
+          }
+          return;
+        }
         if (kind === MailMessage.DebugResult && typeof message === "string") {
           const wait = debugWait;
           debugWait = null;
@@ -348,6 +388,11 @@ export namespace ZerOS {
          */
         Trace(buffer: SharedArrayBuffer | null): void {
           sendBoard({ kind: MailMessage.TracePage, buffer });
+        },
+
+        /** 把性能探针页交给主板线程。null 表示摘掉；默认关闭时页面不会调用。 */
+        PerfProbe(buffer: SharedArrayBuffer | null): void {
+          sendBoard({ kind: MailMessage.PerfProbe, buffer });
         },
 
         /**
@@ -490,6 +535,47 @@ export namespace ZerOS {
               lines,
               enabled: on,
             });
+          });
+        },
+
+        /** 调试：读客机内核窗口的一段字节。只给页面诊断用。 */
+        ReadKernel(address: number, length: number): Promise<Uint8Array> {
+          return new Promise((resolve, reject) => {
+            if (kernelWait !== null) {
+              reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 上一次内核读取还没回来"));
+              return;
+            }
+            kernelWait = resolve;
+            try {
+              sendBoard({ kind: MailMessage.KernelRead, address, length });
+            } catch (error) {
+              kernelWait = null;
+              reject(error instanceof Error ? error : new Error(String(error)));
+            }
+          });
+        },
+
+        /**
+         * M2a host-only test API：把一条 ZIRQ1/CPU IRQ 测试命令交给 CPU 线程。
+         * 只由调试入口调用；不是客程序 ABI，也不进内核协议。
+         */
+        IrqTest(command: unknown): Promise<unknown> {
+          return new Promise((resolve, reject) => {
+            if (irqTestWait !== null) {
+              reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 上一次 IRQ 测试还没回来"));
+              return;
+            }
+            irqTestSeq += 1;
+            const pending: IrqTestPending = { id: irqTestSeq, resolve, reject };
+            irqTestWait = pending;
+            try {
+              sendBoard({ kind: MailMessage.IrqTest, id: pending.id, command });
+            } catch (error) {
+              if (irqTestWait === pending) {
+                irqTestWait = null;
+              }
+              reject(error instanceof Error ? error : new Error(String(error)));
+            }
           });
         },
 

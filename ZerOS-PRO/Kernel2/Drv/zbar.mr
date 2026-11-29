@@ -1,0 +1,10 @@
+/* P4 ZBAR1：16 个设备 BAR 槽；内核校验基址/长度/标志并做 claim/release。 */
+deRfun zbarInit(): long;
+deRfun zbarRegister(long base, long length, long flags): long;
+deRfun zbarClaim(long bar, long pid): long;
+deRfun zbarRelease(long bar, long pid): long;
+deRfun zbarBase(long bar): long;
+deRfun zbarLength(long bar): long;
+deRfun zbarFlags(long bar): long;
+deRfun zbarOwner(long bar): long;
+deRfun zbarActive(long bar): long;

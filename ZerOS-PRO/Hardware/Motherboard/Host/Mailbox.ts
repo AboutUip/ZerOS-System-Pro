@@ -109,6 +109,7 @@ export namespace ZerOS {
         Run: "run",
         Trace: "trace",
         TracePage: "trace-page",
+        PerfProbe: "perf-probe",
         Inbox: "inbox",
         Panel: "panel",
         PanelSize: "panel-size",
@@ -144,6 +145,14 @@ export namespace ZerOS {
          * 必须先于同一次搬运的 Go 被内存线程收下，否则字节会写进旧缓冲。
          */
         SpanBind: "span-bind",
+        /** 调试：从主板读客机内核窗口的一段字节。只在页面和主板之间走，不是协议字段。 */
+        KernelRead: "kernel-read",
+        /** 调试：KernelRead 的答复，bytes 是 Uint8Array。 */
+        KernelBytes: "kernel-bytes",
+        /** M2a host-only 测试：ZIRQ1/IRQ 注入命令。只由调试入口使用，不是协议字段。 */
+        IrqTest: "irq-test",
+        /** M2a host-only 测试：IrqTest 的答复。 */
+        IrqTestResult: "irq-test-result",
       } as const;
 
       /* ------------------------------------------------------------------ */

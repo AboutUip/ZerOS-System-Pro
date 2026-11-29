@@ -285,3 +285,36 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --debug-maps
 | `Hardware/Cpu/Structure/CoreStop.ts` / `Hardware/Cpu/Host/PageCoreStop.ts` | 停机记录与现场快照 |
 | `Hardware/Gpu/Host/GpuDispatch.ts` | GPU 阶段事件与 trace 页挂载 |
 | `Hardware/Motherboard/Seat/GpuSeat.ts` | 把 trace 页交给 GPU 线程 |
+| `Hardware/Diagnostics/Config/PerfProbeConfig.ts` | 独立 PerfProbe 页形状（131072 条、40 字节） |
+| `Hardware/Diagnostics/Structure/PerfProbeEntry.ts` | PerfProbe 事件种类与快照类型 |
+| `Hardware/Diagnostics/Host/PerfProbePage.ts` | PerfProbe 开页、挂页、mark、snapshot |
+| `Hardware/Display/Host/PublishKeyboard.ts` | page-key + 输入关联号 |
+| `Hardware/Display/Host/AcceptGpuFrame.ts` | host-frame / raf |
+| `Hardware/Keyboard/Bootstrap/KeyboardRuntime.ts` | ring-key |
+| `Hardware/Motherboard/Host/BoardDispatch.ts` | host-key、frame-present |
+
+## 12. PerfProbe（2026-11-20）
+
+`ZerOSDebug.perf` 是 Debug 开时才挂的独立性能探针入口，和 65,536 条 ZTrace 环分开：
+
+- `snapshot(limit)`：读最近记录、`dropped`、计数；
+- `mark(kind,id,a,b,c)`：页面/调试器可写场景标记；
+- `clear()`：清空探针页。
+
+当前事件：
+
+```text
+page-key → host-key → ring-key → console-dirty → gpu-present → frame-present → host-frame → raf
+```
+
+`console-dirty` 是写入显示前的标记；`gpu-present` 是 GPU/座位交出客程序帧；`frame-present` 是页面收到整帧的 host-visible 边界；`host-frame`/`raf` 也是 host-visible，不是物理显示器。输入到 guest 的 `ring->guest` 仍由现有 ZTrace `KeyConsumed` 补足；没有新增 CPU 热路径事件。
+
+模式：
+
+```text
+?perf=event    默认，写事件环
+?perf=counter  只写计数，不写事件环
+?perf=off      不建探针页（on/off 对照）
+```
+
+`ztrace-perf --probe-mode` 显式选择；`--scenario` 交给 `ztrace --scenario`，用 CDP `Input.dispatchKeyEvent` 注入软件键盘事件。探针默认关闭，不写 Root，不改变调度/协议语义。

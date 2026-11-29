@@ -21,14 +21,6 @@ deRfun chunkMax(): long { return 4096L; }
 
 deRfun u8(long addr): long { return obr::oct::get(addr); }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -59,7 +51,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -106,7 +98,7 @@ deRfun writeReady(long home, Nl* run, long count): long {
     pending = pending - wrote;
     run.outAt = run.outAt + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -117,7 +109,7 @@ deRfun emitSpan(long home, Nl* run, long addr, long count): long {
   while (offset < count) {
     long chunk = count - offset;
     if (chunk > chunkMax()) { chunk = chunkMax(); }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, run, chunk) != 0L) { return 1L; }
     offset = offset + chunk;
   }
@@ -324,7 +316,7 @@ deRfun pour(long home, Nl* run, long buf, long fd): long {
         return 0L;
       }
       if (n > chunkMax()) { n = chunkMax(); }
-      copySpan(obr::proc::bytes(home), stage, n);
+      obr::oct::copy(obr::proc::bytes(home), stage, n);
       off = off + n;
       hold = n;
       cur = 0L;

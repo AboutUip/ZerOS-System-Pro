@@ -1,0 +1,206 @@
+/* 流式输入输出的实现。编成 /lib/obr.io.zdll，不链进调用方。
+   输出走 obr.print；fd 读写走 obr.proc 的窗口字节区；行读用 lineOpen 的堆块缓存。 */
+import memory;
+import obr.io;
+import obr.oct;
+import obr.print;
+import obr.proc;
+import obr.text;
+
+/* 行读状态整块的位数：5 个字的状态 + 4096 个八位组的缓存。 */
+deRfun lineSize(): long {
+  return 512L + 4096L * 8L;
+}
+
+/* 把窗口字节区里已有的 count 个八位组写到 fd。 */
+@Fails deRfun writeWindow(long home, long fd, long offset, long count): long {
+  long status = obr::proc::write(home, fd, offset, count);
+  if (status != 0L) {
+    throw fail.of(100L + status);
+  }
+  long wrote = obr::proc::slot(home, 320L);
+  if (wrote < 0L || wrote > count) {
+    throw fail.of(9);
+  }
+  return wrote;
+}
+
+@Fails export deRfun obr::io::print(long home, string text): void {
+  if (obr::print::text(home, text) != 0L) {
+    throw fail.of(1);
+  }
+}
+
+@Fails export deRfun obr::io::println(long home, string text): void {
+  if (obr::print::text(home, text) != 0L) {
+    throw fail.of(1);
+  }
+  if (obr::print::byte(home, 10L) != 0L) {
+    throw fail.of(1);
+  }
+}
+
+@Fails export deRfun obr::io::printBytes(long home, span[byte] buf): void {
+  if (buf.count < 0L) {
+    throw fail.of(9);
+  }
+  if (obr::print::out(home, buf.data, buf.count) != 0L) {
+    throw fail.of(1);
+  }
+}
+
+@Fails export deRfun obr::io::flush(long home): void {
+  if (obr::print::flush(home) != 0L) {
+    throw fail.of(1);
+  }
+}
+
+@Fails export deRfun obr::io::read(long home, long fd, long offset, span[byte] buf): long {
+  if (buf.count < 0L || buf.count > 262144L) {
+    throw fail.of(9);
+  }
+  long status = obr::proc::read(home, fd, offset, buf.count);
+  if (status != 0L) {
+    throw fail.of(100L + status);
+  }
+  long got = obr::proc::slot(home, 320L);
+  if (got < 0L || got > buf.count) {
+    throw fail.of(9);
+  }
+  if (got > 0L) {
+    obr::oct::copy(span[byte](obr::proc::bytes(home), got), buf.sub(0L, got));
+  }
+  return got;
+}
+
+@Fails export deRfun obr::io::write(long home, long fd, long offset, span[byte] buf): long {
+  if (buf.count < 0L || buf.count > 262144L) {
+    throw fail.of(9);
+  }
+  obr::oct::copy(buf, span[byte](obr::proc::bytes(home), buf.count));
+  return writeWindow(home, fd, offset, buf.count);
+}
+
+@Fails export deRfun obr::io::writeAll(long home, long fd, long offset, span[byte] buf): long {
+  if (buf.count < 0L) {
+    throw fail.of(9);
+  }
+  long total = 0L;
+  while (total < buf.count) {
+    long chunk = buf.count - total;
+    if (chunk > 262144L) {
+      chunk = 262144L;
+    }
+    long wrote = obr::io::write(home, fd, offset + total, buf.sub(total, chunk));
+    if (wrote < 1L) {
+      throw fail.of(9);
+    }
+    total = total + wrote;
+  }
+  return total;
+}
+
+@Fails export deRfun obr::io::writeText(long home, long fd, long offset, string text): long {
+  long need = obr::text::span(text);
+  if (need < 0L || need > 262144L) {
+    throw fail.of(9);
+  }
+  if (obr::text::encode(obr::proc::bytes(home), need, text) != need) {
+    throw fail.of(9);
+  }
+  return writeWindow(home, fd, offset, need);
+}
+
+@Fails export deRfun obr::io::lineOpen(long home, long fd): long {
+  long state = obr::proc::alloc(home, lineSize());
+  if (state < home) {
+    throw fail.of(2);
+  }
+  memory::store64(fd, state);
+  memory::store64(0L, state + 64L);
+  memory::store64(0L, state + 128L);
+  memory::store64(0L, state + 192L);
+  memory::store64(0L, state + 256L);
+  return state;
+}
+
+export deRfun obr::io::lineClose(long home, long state): void {
+  obr::proc::free(home, state, lineSize());
+}
+
+@Fails export deRfun obr::io::readLine(long home, long state, span[byte] line, out long used): long {
+  if (line.count < 1L) {
+    throw fail.of(9);
+  }
+  var[span[byte]] store = span[byte](state + 512L, 4096L);
+  long outCount = 0L;
+  while (1L) {
+    long start = memory::load64(state + 128L);
+    long fill = memory::load64(state + 192L);
+    while (start < fill) {
+      long unit = (long)store[start];
+      start = start + 1L;
+      memory::store64(start, state + 128L);
+      if (unit == 13L && start < fill && (long)store[start] == 10L) {
+        start = start + 1L;
+        memory::store64(start, state + 128L);
+        used = outCount;
+        return 0L;
+      }
+      if (unit == 10L) {
+        if (outCount > 0L && (long)line[outCount - 1L] == 13L) {
+          outCount = outCount - 1L;
+        }
+        used = outCount;
+        return 0L;
+      }
+      if (outCount >= line.count) {
+        throw fail.of(10);
+      }
+      line[outCount] = (byte)unit;
+      outCount = outCount + 1L;
+    }
+    if (memory::load64(state + 256L) != 0L) {
+      used = outCount;
+      return 1L;
+    }
+    long offset = memory::load64(state + 64L);
+    long got = obr::io::read(home, memory::load64(state), offset, store);
+    memory::store64(offset + got, state + 64L);
+    memory::store64(0L, state + 128L);
+    memory::store64(got, state + 192L);
+    if (got < 1L) {
+      memory::store64(1L, state + 256L);
+    }
+  }
+}
+
+export deRfun obr::io::lineEnd(span[byte] buf, long used): long {
+  if (used < 0L || used > buf.count) {
+    return -1L;
+  }
+  long index = 0L;
+  while (index < used) {
+    if ((long)buf[index] == 10L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+@Fails export deRfun obr::io::lineFirst(span[byte] buf, long used, out long consumed): span[byte] {
+  if (used < 0L || used > buf.count) {
+    throw fail.of(9);
+  }
+  long index = obr::io::lineEnd(buf, used);
+  if (index < 0L) {
+    throw fail.of(8);
+  }
+  long count = index;
+  if (count > 0L && (long)buf[count - 1L] == 13L) {
+    count = count - 1L;
+  }
+  consumed = index + 1L;
+  return buf.sub(0L, count);
+}

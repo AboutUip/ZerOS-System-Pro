@@ -1,4 +1,8 @@
-# ZVHP1 · Pluggable Virtual Hardware 协议文档索引
+# ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）· 文档索引
+
+**全名**：ZerOS Virtual Hardware Pluggable Protocol  
+**短名**：`ZVHP`  
+**标识**：`ZVHP1`
 
 本目录存放 **ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）** 正文及专一登记 / 索引。权威冲突时：登记表 > 索引 > 正文摘要。
 

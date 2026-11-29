@@ -65,6 +65,19 @@ export namespace ZerOS {
         },
 
         /**
+         * 固件刚切到加载画面时由页面接手动画。
+         * 这是宿主行为，不是 ZDP1 方法名。
+         */
+        BeginLoading(): void {
+          device.BeginLoading();
+        },
+
+        /** 终端已经铺好，交还正常的位图路径。这是宿主行为，不是 ZDP1 方法名。 */
+        EndLoading(): void {
+          device.EndLoading();
+        },
+
+        /**
          * 把一块比面板小的位图贴到指定位置。
          * 这是宿主呈现，不是 ZDP1 方法名。没改到的像素留着上一幅。
          */

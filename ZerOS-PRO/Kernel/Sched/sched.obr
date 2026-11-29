@@ -11,7 +11,7 @@ import memory;
 
 deRfun taskBind(long core, long index): void {
   Task* task = taskAt(index);
-  if (windowTagged(task.cap) != 0L) {
+  if (windowTagged(task.cap) != 0L || globalTagged(task.cap) != 0L) {
     obr::os::bound(core, task.mm.origin, task.mm.length);
   } else {
     obr::os::bound(core, kArena(core), kSlot());
@@ -35,10 +35,9 @@ deRfun passReply(long core, long index): void {
   obr::os::pass(core, value);
 }
 
-/* 任务要睡下等回复时，把上下文抄进槽，核让给下一份就绪任务；
+/* 任务要睡下等回复时，把上下文抄进槽，核让给指定的下一份任务；
    没有就绪任务就卸下核心，让窗口装入器还能用这颗核。 */
-deRfun schedBlock(long core, long index): void {
-  long next = taskReady(core, index);
+deRfun schedBlockAt(long core, long index, long next): void {
   long to = -1L;
   if (next >= 0L) {
     to = taskAt(next).held - 1L;
@@ -74,6 +73,22 @@ deRfun schedBlock(long core, long index): void {
   rankPublish(core);
   schedPace(core, next);
   obr::os::schedule(core);
+}
+
+deRfun schedBlock(long core, long index): void {
+  schedBlockAt(core, index, taskReady(core, index));
+}
+
+/* 同核嵌套派生：子任务要睡下时，先回父任务，再轮到别的就绪任务。
+   父任务还停在 spawn 里，必须由它继续 kill/wait；按表序抓 Ready 会把
+   更上层的 shell 先放回来，shell 以为命令已经结束，整条调用链错位。 */
+deRfun schedBlockParent(long core, long index): void {
+  long parent = taskByPid(taskAt(index).ppid);
+  if (parent >= 0L && taskAt(parent).core == core && taskAt(parent).state == TaskState::Ready && taskAt(parent).held > 0L) {
+    schedBlockAt(core, index, parent);
+    return;
+  }
+  schedBlock(core, index);
 }
 
 export deRfun schedWake(long core): void {
@@ -163,6 +178,29 @@ deRfun schedResume(long core): void {
 }
 
 deRfun schedSweep(): void {
+  /* 监督核每圈都扫表太贵：同一拍里不重复扫。面板按 60 Hz 走时扫表降到
+     约 1/8 拍（133 ms）；拍号 0（面板还没发布）时不限速，引导阶段照旧。 */
+  static long sweepBeat = -1L;
+  long beat = query(4L, 3L, 0L);
+  /* 清扫收尾每圈都看，但只看清扫核本身；其余扫表仍按 8 拍节流。
+     清扫变体停机后 procSwept 迟一圈，父任务就可能先睡进 wait。 */
+  long pendingCore = 3L;
+  while (pendingCore < 8L) {
+    if (sweepBusy(pendingCore) == 1L) {
+      long sweepRunning = query(1L, 5L, pendingCore);
+      long sweepWhy = query(1L, 11L, pendingCore);
+      if (sweepRunning == 0L && sweepWhy == 0L) {
+        procSwept(pendingCore);
+      } else if (sweepRunning == 0L && sweepWhy == 1L) {
+        obr::os::schedule(pendingCore);
+      }
+    }
+    pendingCore = pendingCore + 1L;
+  }
+  if (beat != 0L && beat - sweepBeat < 8L) {
+    return;
+  }
+  sweepBeat = beat;
   if (runLedger(8L, 0L) > 0L) {
     procCollect();
   }
@@ -219,13 +257,21 @@ deRfun schedSweep(): void {
         core = core + 1L;
         continue;
       }
-      if (running == 0L && sigPendingKill(core) == 1L) {
-        procExit(core, 9L);
+      long killIndex = sigKillIndex(core);
+      if (running == 0L && killIndex >= 0L) {
+        /* 被 kill 的任务若没有槽，先把当前停点抄进槽，析构才会有可恢复的上下文。 */
+        if (taskAt(killIndex).held <= 0L && why == 1L) {
+          long killSlot = slotHold(killIndex);
+          if (killSlot >= 0L) {
+            obr::os::capture(core, killSlot);
+          }
+        }
+        procExitAt(killIndex, 9L);
         /* 停在系统调用里时不能换任务，否则稍后的回复会落到另一份上。 */
         if (why != 2L) {
           schedResume(core);
         }
-      } else if (running == 0L && why == 0L && state == TaskState::Running) {
+      } else if (running == 0L && why == 0L && state != TaskState::Zombie && state != TaskState::Empty) {
         procExit(core, 0L);
         schedResume(core);
       } else if (running == 0L && why == 0L && sweepBusy(core) == 1L) {
@@ -293,6 +339,13 @@ deRfun schedTick(): void {
   if (runLedger(6L, 0L) == 0L) {
     return;
   }
+  /* 面板 60 Hz 时抢占约 33 ms 一次：每两拍扫一次就够。拍号 0 时每圈都扫。 */
+  static long tickBeat = -1L;
+  long beat = query(4L, 3L, 0L);
+  if (beat != 0L && beat - tickBeat < 2L) {
+    return;
+  }
+  tickBeat = beat;
   long core = 3L;
   while (core < 8L) {
     /* 清扫中的核不参与抢占轮换（M2-(d)）：taskFind 会指到同核槽里的父任务，

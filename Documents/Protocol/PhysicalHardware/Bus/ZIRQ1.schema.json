@@ -1,0 +1,80 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZIRQ1",
+  "version": 1,
+  "fullName": "ZerOS IRQ Protocol",
+  "document": "PhysicalHardware/Bus/ZIRQ1.md",
+  "documentSha256": "bce119bd3d4a638b70cb500ed429d6d1bcbaeb69c4d2ea50bfbb540a954f36ce",
+  "fieldTableSha256": "93ceba5058a160dbeeac8376dab975acdc4c98f1f5b76b2b39bb530683327b19",
+  "tables": [
+    {
+      "section": "2. 寄存器",
+      "headers": [
+        "偏移",
+        "寄存器"
+      ],
+      "rows": [
+        [
+          "`0x000`",
+          "`MAGIC` = `\"ZIRQ\"`"
+        ],
+        [
+          "`0x004`",
+          "`ABI`"
+        ],
+        [
+          "`0x008`",
+          "`LINE_COUNT` = 32"
+        ],
+        [
+          "`0x00C`",
+          "`CAPS`"
+        ],
+        [
+          "`0x010`",
+          "`RAW_STATUS`"
+        ],
+        [
+          "`0x014`",
+          "`PENDING`"
+        ],
+        [
+          "`0x018`",
+          "`ACTIVE`"
+        ],
+        [
+          "`0x01C`",
+          "`MASK`"
+        ],
+        [
+          "`0x020`",
+          "`EOI`（只由 CPU `irq.eoi` 写）"
+        ],
+        [
+          "`0x024`",
+          "`SPURIOUS` W1C"
+        ],
+        [
+          "`0x028`",
+          "`MISSED` W1C"
+        ],
+        [
+          "`0x100+4n`",
+          "`PRIO[n]`，n=0..31"
+        ],
+        [
+          "`0x180+8n`",
+          "`AFFINITY[n]` 64-bit CPU mask"
+        ],
+        [
+          "`0x280/0x284`",
+          "`MSI_ADDR_LO/HI`"
+        ],
+        [
+          "`0x288+4n`",
+          "`MSI_DATA[n]`"
+        ]
+      ]
+    }
+  ]
+}

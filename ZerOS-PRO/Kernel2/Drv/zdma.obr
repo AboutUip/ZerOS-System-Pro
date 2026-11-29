@@ -1,0 +1,140 @@
+import zdma;
+
+class ZdmaEnt {
+  long used;
+  long base;
+  long length;
+  long direction;
+  long cookie;
+  long active;
+  long completed;
+  long error;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun zdmaSlots(): array[ZdmaEnt] {
+  static array[ZdmaEnt] table = new array[ZdmaEnt](8);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 8L) {
+      table[index] = new ZdmaEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun zdmaInit(): long {
+  array[ZdmaEnt] table = zdmaSlots();
+  long index = 0L;
+  while (index < 8L) {
+    table[index].used = 0L;
+    table[index].base = 0L;
+    table[index].length = 0L;
+    table[index].direction = 0L;
+    table[index].cookie = 0L;
+    table[index].active = 0L;
+    table[index].completed = 0L;
+    table[index].error = 0L;
+    index = index + 1L;
+  }
+  if (zdmaSubmit(0L, 0x10000000L, 0x1000L, 0L) != 0L || zdmaActive(0L) != 1L) {
+    return -1L;
+  }
+  if (zdmaSubmit(0L, 0x10000000L, 0x1000L, 0L) != -16L) {
+    return -2L;
+  }
+  if (zdmaComplete(0L, 0x1000L) != 0L || zdmaActive(0L) != 0L || zdmaCompleted(0L) != 0x1000L) {
+    return -3L;
+  }
+  if (zdmaAbort(0L) != -1L) {
+    return -4L;
+  }
+  if (zdmaSubmit(1L, 0x10000000L, 0L, 0L) != -22L) {
+    return -5L;
+  }
+  /* 两个通道的 active/cookie/completed 互不覆盖。 */
+  if (zdmaSubmit(3L, 0x20000000L, 0x2000L, 1L) != 0L
+      || zdmaSubmit(4L, 0x30000000L, 0x4000L, 0L) != 0L) {
+    return -6L;
+  }
+  if (table[3L].active != 1L || table[4L].active != 1L
+      || table[3L].cookie != 1L || table[4L].cookie != 1L) {
+    return -7L;
+  }
+  if (zdmaComplete(3L, 0x2000L) != 0L
+      || table[3L].completed != 0x2000L
+      || table[4L].active != 1L || table[4L].completed != 0L) {
+    return -8L;
+  }
+  return 0L;
+}
+
+deRfun zdmaSubmit(long channel, long base, long length, long direction): long {
+  if (channel < 0L || channel >= 8L || base < 0L || (base % 4096L) != 0L
+      || length < 1L || (direction != 0L && direction != 1L)) {
+    return -22L;
+  }
+  array[ZdmaEnt] table = zdmaSlots();
+  if (table[channel].active == 1L) {
+    return -16L;
+  }
+  table[channel].used = 1L;
+  table[channel].base = base;
+  table[channel].length = length;
+  table[channel].direction = direction;
+  table[channel].cookie = table[channel].cookie + 1L;
+  table[channel].active = 1L;
+  table[channel].completed = 0L;
+  table[channel].error = 0L;
+  return 0L;
+}
+
+deRfun zdmaComplete(long channel, long bytes): long {
+  if (channel < 0L || channel >= 8L || bytes < 0L) {
+    return -22L;
+  }
+  array[ZdmaEnt] table = zdmaSlots();
+  if (table[channel].active != 1L || bytes > table[channel].length) {
+    return -1L;
+  }
+  table[channel].active = 0L;
+  table[channel].completed = bytes;
+  return 0L;
+}
+
+deRfun zdmaAbort(long channel): long {
+  if (channel < 0L || channel >= 8L) {
+    return -22L;
+  }
+  array[ZdmaEnt] table = zdmaSlots();
+  if (table[channel].active != 1L) {
+    return -1L;
+  }
+  table[channel].active = 0L;
+  table[channel].error = 1L;
+  return 0L;
+}
+
+deRfun zdmaActive(long channel): long {
+  if (channel < 0L || channel >= 8L) {
+    return 0L;
+  }
+  return zdmaSlots()[channel].active;
+}
+
+deRfun zdmaCompleted(long channel): long {
+  if (channel < 0L || channel >= 8L) {
+    return 0L;
+  }
+  return zdmaSlots()[channel].completed;
+}
+
+deRfun zdmaCookie(long channel): long {
+  if (channel < 0L || channel >= 8L) {
+    return 0L;
+  }
+  return zdmaSlots()[channel].cookie;
+}

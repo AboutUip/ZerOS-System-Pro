@@ -11,6 +11,7 @@
  * 主题：preflight -> 启动无头浏览器 -> CDP -> 等 term-up 和调试入口 -> 逐条命令抓取 -> 清理。
  */
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -57,6 +58,11 @@ function usage() {
     "  --out <dir>        输出目录，默认 ./ztrace-out（相对当前目录）",
     "  --timeout <ms>     每条命令的硬超时，默认 120000",
     "  --key-delay <ms>   每个字符的按键间隔，默认 500",
+    "  --key-mode <mode>  raw 只发 keydown/keyup；browser 额外发 keypress（默认 raw）",
+    "  --max-ms <ms>      每条命令的窗口预算；超出时 capture 记 timing，退出码 2",
+    "  --check-file <path> 命令跑完后检查 NAS 客根文件（可重复），记大小/SHA-256/预览",
+    "  --eval <js>        在页面里求值并记下结果（可重复）；启动后和命令跑完各执行一次",
+    "  --scenario <file>  命令回车后按 CDP 键盘事件执行场景（可选，不改变默认路径）",
     "  --url <url>        预览地址，默认 http://localhost:5173/",
     "  --chrome <path>    浏览器可执行文件；省略时自动找 Chrome/Edge",
     "  --keep-going       命令超时或出错后继续下一条；默认中止",
@@ -66,8 +72,8 @@ function usage() {
     "  预览返回 200，NAS 返回 426，boot/debug 是单个字节 0x01",
     "",
     "示例：",
-    '  node Compiler/Debugger/Tools/ztrace.mjs --out dev/Debug/ztrace-boot',
-    '  node Compiler/Debugger/Tools/ztrace.mjs --command "seq 1 5" --out dev/Debug/ztrace-test --key-delay 200 --timeout 60000',
+    '  node Compiler/Debugger/Tools/ztrace.mjs --out ztrace-out/ztrace-boot',
+    '  node Compiler/Debugger/Tools/ztrace.mjs --command "seq 1 5" --out ztrace-out/ztrace-test --key-delay 200 --timeout 60000',
     '  node Compiler/Debugger/Tools/ztrace.mjs --command "id" --command "pwd"',
     "",
     "输出：capture.json、report.txt、capture.log",
@@ -91,6 +97,11 @@ function parseArgs(argv) {
     out: path.resolve(process.cwd(), "ztrace-out"),
     timeoutMs: 120000,
     keyDelay: 500,
+    keyMode: "raw",
+    maxMs: 0,
+    checkFiles: [],
+    evals: [],
+    scenario: null,
     url: "http://localhost:5173/",
     chrome: null,
     keepGoing: false,
@@ -98,7 +109,7 @@ function parseArgs(argv) {
     pointerPulse: false,
     help: false,
   };
-  const valueFlags = new Set(["--command", "--out", "--timeout", "--key-delay", "--url", "--chrome"]);
+  const valueFlags = new Set(["--command", "--out", "--timeout", "--key-delay", "--key-mode", "--max-ms", "--check-file", "--eval", "--scenario", "--url", "--chrome"]);
   const noValueFlags = new Set(["--keep-going", "--pointer-autoplay", "--pointer-pulse", "--help"]);
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -138,6 +149,26 @@ function parseArgs(argv) {
       options.timeoutMs = parseInteger(value, "--timeout", 1);
     } else if (flag === "--key-delay") {
       options.keyDelay = parseInteger(value, "--key-delay", 0);
+    } else if (flag === "--key-mode") {
+      if (value !== "raw" && value !== "browser") {
+        throw new CliError("--key-mode 只支持 raw 或 browser");
+      }
+      options.keyMode = value;
+    } else if (flag === "--max-ms") {
+      options.maxMs = parseInteger(value, "--max-ms", 0);
+    } else if (flag === "--check-file") {
+      if (value.length === 0) throw new CliError("--check-file 不能为空");
+      options.checkFiles.push(value);
+    } else if (flag === "--eval") {
+      if (value.trim().length === 0) throw new CliError("--eval 不能为空");
+      options.evals.push(value);
+    } else if (flag === "--scenario") {
+      const file = path.resolve(process.cwd(), value);
+      try {
+        options.scenario = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch (error) {
+        throw new CliError(`--scenario 读取失败：${error instanceof Error ? error.message : String(error)}`);
+      }
     } else if (flag === "--url") {
       options.url = value;
     } else if (flag === "--chrome") {
@@ -700,6 +731,11 @@ const DEBUG_FAULTS = `(() => {
   return api.faults();
 })()`;
 
+/* 启动阶段的通用时间线：页面上的 __zerosBoot 每项都是绝对毫秒
+   （performance.timeOrigin + performance.now()）。 */
+const BOOT_MARKS = "JSON.stringify(globalThis.__zerosBoot ?? [])";
+const PAGE_CLOCK = "performance.timeOrigin + performance.now()";
+
 const DEBUG_STOPS = `(() => {
   const api = globalThis.ZerOSDebug;
   if (api === null || typeof api !== "object" || typeof api.stop !== "function") {
@@ -866,12 +902,33 @@ async function waitForInitialPrompt(cdp) {
       lastError = errorMessage(error);
       status = null;
     }
-    if (status !== null && status.Prompts > 0) return status;
+    if (status !== null && status.Prompts > 0) {
+      let at = 0;
+      try {
+        at = Number(await cdp.evaluate(PAGE_CLOCK));
+      } catch {
+        at = 0;
+      }
+      return { status, at: Number.isFinite(at) ? at : 0 };
+    }
     await sleep(100);
   }
   throw new Error(
-    `等待初始提示符超时（${String(PROMPT_TIMEOUT_MS)}ms）：status().Prompts 仍为 0${lastError.length > 0 ? `；${clip(lastError)}` : ""}`,
+    `等待初始提示符超时（${String(PROMPT_TIMEOUT_MS)}ms）：status().Prompts 仍为 0${lastError.length > 0 ? `；${clip(lastError)}` : ""}${await promptTimeoutDetail(cdp)}`,
   );
+}
+
+/* 启动提示符超时时附上最近 fault 和停机现场，便于定位卡在哪一步。 */
+async function promptTimeoutDetail(cdp) {
+  try {
+    const faults = await readFaults(cdp);
+    const stops = await readStops(cdp);
+    const lastFaults = faults.slice(-3).map((item) => JSON.stringify(item));
+    const lastStops = stops.slice(-3).map((item) => `${String(item.Core)}:${String(item.Why)}`);
+    return `；faults=${lastFaults.join("|")}；stops=${lastStops.join("|")}`;
+  } catch {
+    return "";
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -918,6 +975,17 @@ const PLAIN = {
 };
 
 function keyInfo(character) {
+  /* 语料里允许写 \n / \t / \b：分别当 Enter、Tab、Backspace 发。
+     宿主 PublishKeyboard 把 Backspace 收成短名 Back，固件按短名识别。 */
+  if (character === "\n" || character === "\r") {
+    return { key: "Enter", code: "Enter", keyCode: 13, shift: false };
+  }
+  if (character === "\t") {
+    return { key: "Tab", code: "Tab", keyCode: 9, shift: false };
+  }
+  if (character === "\b" || character === "\u007f") {
+    return { key: "Backspace", code: "Backspace", keyCode: 8, shift: false };
+  }
   if (character >= "a" && character <= "z") {
     return { key: character, code: `Key${character.toUpperCase()}`, keyCode: character.toUpperCase().charCodeAt(0), shift: false };
   }
@@ -953,24 +1021,92 @@ async function dispatchKey(cdp, type, info, signal) {
   );
 }
 
-async function typeText(cdp, text, keyDelay, signal) {
+async function typeText(cdp, text, keyDelay, keyMode, signal) {
+  /* 提示符事件到达时壳还没回到读行；先等一拍再敲第一个键，否则首个字符会丢。 */
+  if (keyDelay > 0) {
+    await sleep(keyDelay, signal);
+  }
   for (const character of Array.from(text)) {
     throwIfAborted(signal);
     const info = keyInfo(character);
     if (info === null) {
       const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
-      throw new Error(`没有按键映射：U+${code}（${JSON.stringify(character)}）；当前只支持可打印 ASCII`);
+      throw new Error(`没有按键映射：U+${code}（${JSON.stringify(character)}）；当前只支持可打印 ASCII 与 \\n/\\t/\\b`);
     }
     await dispatchKey(cdp, "rawKeyDown", info, signal);
+    if (keyMode === "browser") {
+      await dispatchChar(cdp, character, signal);
+    }
     await dispatchKey(cdp, "keyUp", info, signal);
     if (keyDelay > 0) await sleep(keyDelay, signal);
   }
 }
 
-async function pressEnter(cdp, signal) {
+async function dispatchChar(cdp, text, signal) {
+  await cdp.send(
+    "Input.dispatchKeyEvent",
+    { type: "char", text, unmodifiedText: text, key: text },
+    signal,
+  );
+}
+
+async function pressEnter(cdp, keyMode, signal) {
   const info = { key: "Enter", code: "Enter", keyCode: 13, shift: false };
   await dispatchKey(cdp, "rawKeyDown", info, signal);
+  if (keyMode === "browser") {
+    await dispatchChar(cdp, "\r", signal);
+  }
   await dispatchKey(cdp, "keyUp", info, signal);
+}
+
+/** 命令回车后，用 CDP 键盘事件执行可选场景；默认路径不调用。 */
+async function runScenario(cdp, scenario, keyMode, signal) {
+  if (scenario === null || typeof scenario !== "object" || !Array.isArray(scenario.events)) {
+    throw new CliError("--scenario 需要 { events: [...] }");
+  }
+  const startDelay = Number.isFinite(Number(scenario.startDelayMs)) ? Number(scenario.startDelayMs) : 1000;
+  const started = Date.now();
+  let cursor = 0;
+  for (const event of scenario.events) {
+    if (event === null || typeof event !== "object") throw new CliError("--scenario 事件必须是对象");
+    if (event.type !== "key" && event.type !== "text" && event.type !== "wait" && event.type !== "mark") {
+      throw new CliError(`--scenario 不支持事件类型 ${JSON.stringify(event.type)}`);
+    }
+    const at = Number.isFinite(Number(event.at)) ? Number(event.at) : cursor;
+    cursor = Math.max(cursor, at + 60);
+    const wait = startDelay + at - (Date.now() - started);
+    if (wait > 0) await sleep(wait, signal);
+    if (event.type === "text") {
+      await typeText(cdp, String(event.text ?? ""), 0, keyMode, signal);
+      continue;
+    }
+    if (event.type === "key") {
+      const key = String(event.key ?? "");
+      let info = keyInfo(key);
+      if (info === null && key === "Escape") {
+        info = { key: "Escape", code: "Escape", keyCode: 27, shift: false };
+      }
+      if (info === null && key === "Enter") {
+        info = { key: "Enter", code: "Enter", keyCode: 13, shift: false };
+      }
+      if (info === null && key === "Tab") {
+        info = { key: "Tab", code: "Tab", keyCode: 9, shift: false };
+      }
+      if (info === null && key === "Backspace") {
+        info = { key: "Backspace", code: "Backspace", keyCode: 8, shift: false };
+      }
+      if (info === null) throw new CliError(`--scenario 没有按键映射：${JSON.stringify(key)}`);
+      await dispatchKey(cdp, "rawKeyDown", info, signal);
+      await dispatchKey(cdp, "keyUp", info, signal);
+      continue;
+    }
+    if (event.type === "mark") {
+      const id = Number(event.id ?? 0);
+      await cdp.evaluate(`(() => { const p = globalThis.ZerOSDebug?.perf; if (p) p.mark(100, ${String(id)}, 0, 0, 0); return true; })()`);
+      continue;
+    }
+    /* wait 只消耗 at 时间；不写事件。 */
+  }
 }
 
 /** 打一串固定 pointer 脉冲：让真实鼠标设备产生一批事件后停下，不持续占门核。 */
@@ -1031,11 +1167,11 @@ function commandWindows(entries) {
     : null;
   const inCommand = commandStartAt === null
     ? []
-    : exits.filter((item) => item.at >= commandStartAt && (commandEndAt === null || item.at <= commandEndAt));
+    : exits.filter((item) => item.at >= commandStartAt && (commandEndAt === null || item.at <= commandEndAt + 100000));
   const hostInCommand = inCommand.filter((item) => item.source === "service-28");
   const preferred = hostInCommand.length > 0
     ? hostInCommand.reduce((left, right) => (right.at >= left.at ? right : left))
-    : (inCommand.length > 0 ? inCommand.reduce((left, right) => (right.at >= left.at ? right : left)) : null);
+    : (inCommand.length > 0 ? inCommand.reduce((left, right) => (right.at >= left.at ? right : left)) : (exits.length > 0 ? exits[exits.length - 1] : null));
   return {
     traceStartAt: typeof first?.At === "number" ? first.At : null,
     inputStartAt: null,
@@ -1103,8 +1239,11 @@ async function captureCommand(cdp, command, options, index, total) {
     await sleep(800, signal);
     const baseline = await readStatus(cdp, signal);
     lastStatus = baseline;
-    await typeText(cdp, command, options.keyDelay, signal);
-    await pressEnter(cdp, signal);
+    await typeText(cdp, command, options.keyDelay, options.keyMode, signal);
+    await pressEnter(cdp, options.keyMode, signal);
+    if (options.scenario !== null) {
+      await runScenario(cdp, options.scenario, options.keyMode, signal);
+    }
 
     let polls = 0;
     for (;;) {
@@ -1255,6 +1394,38 @@ function buildReportText(capture) {
       lines.push("");
     }
     lines.push(item.report.trimEnd());
+  }
+  if (Array.isArray(capture.checks) && capture.checks.length > 0) {
+    lines.push("");
+    lines.push("# file checks");
+    lines.push("");
+    for (const check of capture.checks) {
+      lines.push(`${check.exists ? "ok" : "missing"} ${check.path} size=${String(check.size)} sha256=${check.sha256}`);
+      if (check.exists && check.preview.length > 0) {
+        lines.push(`  preview=${JSON.stringify(check.preview.slice(0, 120))}`);
+      }
+    }
+  }
+  if (capture.timing !== undefined && capture.timing.maxMs > 0) {
+    lines.push("");
+    lines.push("# timing budget");
+    lines.push("");
+    lines.push(`maxMs=${String(capture.timing.maxMs)} violations=${String(capture.timing.violations.length)}`);
+    for (const violation of capture.timing.violations) {
+      lines.push(`  over ${violation.command} commandMs=${violation.commandMs.toFixed(1)}`);
+    }
+  }
+  if (Array.isArray(capture.evals) && capture.evals.length > 0) {
+    lines.push("");
+    lines.push("# page evals");
+    lines.push("");
+    for (const probe of capture.evals) {
+      if (typeof probe.error === "string") {
+        lines.push(`error [${probe.phase}] ${probe.expression} :: ${probe.error}`);
+      } else {
+        lines.push(`ok [${probe.phase}] ${probe.expression} => ${JSON.stringify(probe.value)}`);
+      }
+    }
   }
   lines.push("");
   return lines.join("\n");
@@ -1478,7 +1649,11 @@ async function main() {
     log(`boot term-up ok marks=${String(marks.length)}; waiting for ZerOSDebug`);
     await waitForSurface(cdp);
     log("debug surface ready; waiting for the initial prompt");
-    await waitForInitialPrompt(cdp);
+    const initialPrompt = await waitForInitialPrompt(cdp);
+    log(`initial prompt at page ms=${String(initialPrompt.at)}; prompts=${String(initialPrompt.status.Prompts)}`);
+    /* 提示符事件到达时壳可能还在画首屏/读字体；固件键盘环只有 5 个槽，
+       立刻连打会覆盖尾部按键（长命令被静默截尾）。先让壳静下来再开始。 */
+    await sleep(2500);
 
     if (options.pointerAutoplay) {
       let phase = 0;
@@ -1500,9 +1675,32 @@ async function main() {
       .map((fault) => ({ ...fault, Scope: "boot" }));
     const bootStops = (await withTimeout(readStops(cdp), COLLECT_TIMEOUT_MS, "boot stops"))
       .map((stop) => ({ ...stop, Scope: "boot" }));
+    let bootMarks = [];
+    try {
+      const raw = await withTimeout(cdp.evaluate(BOOT_MARKS), COLLECT_TIMEOUT_MS, "boot marks");
+      if (typeof raw === "string") bootMarks = JSON.parse(raw);
+    } catch {
+      bootMarks = [];
+    }
     log(
-      `boot report captured records=${String(bootStatus.Records)} prompts=${String(bootStatus.Prompts)} entries=${String(bootEntries.length)} faults=${String(bootFaults.length)} stops=${String(bootStops.length)} reportChars=${String(bootReport.length)}`,
+      `boot report captured records=${String(bootStatus.Records)} prompts=${String(bootStatus.Prompts)} entries=${String(bootEntries.length)} marks=${String(bootMarks.length)} faults=${String(bootFaults.length)} stops=${String(bootStops.length)} reportChars=${String(bootReport.length)}`,
     );
+
+    const evals = [];
+    async function runEvals(phase) {
+      for (const expression of options.evals) {
+        try {
+          const value = await withTimeout(cdp.evaluate(expression), 15000, `eval ${expression}`);
+          evals.push({ phase, expression, value });
+          log(`eval[${phase}] ${clip(expression, 120)} -> ${clip(JSON.stringify(value), 300)}`);
+        } catch (error) {
+          evals.push({ phase, expression, error: errorMessage(error) });
+          log(`eval[${phase}] ${clip(expression, 120)} ERROR ${clip(errorMessage(error), 300)}`);
+          exitCode = 1;
+        }
+      }
+    }
+    await runEvals("boot");
 
     const commands = [];
     const total = options.commands.length;
@@ -1532,7 +1730,33 @@ async function main() {
       }
     }
 
+    await runEvals("final");
+
     const metadata = captureMetadata(browser, bootReport);
+    const checks = options.checkFiles.map((guestPath) => {
+      const local = path.join(REPO_ROOT, "ZerOS-PRO/Hardware/Nas/Root", guestPath.replace(/^[/\\]+/, ""));
+      try {
+        const bytes = fs.readFileSync(local);
+        return {
+          path: guestPath,
+          local,
+          exists: true,
+          size: bytes.length,
+          sha256: createHash("sha256").update(bytes).digest("hex"),
+          preview: bytes.subarray(0, 256).toString("utf8"),
+        };
+      } catch {
+        return { path: guestPath, local, exists: false, size: 0, sha256: "", preview: "" };
+      }
+    });
+    const timing = {
+      maxMs: options.maxMs,
+      violations: options.maxMs > 0
+        ? commands
+          .filter((item) => typeof item.windows?.commandMs === "number" && item.windows.commandMs > options.maxMs)
+          .map((item) => ({ command: item.command, commandMs: item.windows.commandMs }))
+        : [],
+    };
     capture = {
       schema: SCHEMA,
       url: options.url,
@@ -1541,10 +1765,25 @@ async function main() {
       git: metadata.git,
       environment: metadata.environment,
       sourceMaps: metadata.sourceMaps,
-      boot: { status: bootStatus, report: bootReport, entries: bootEntries, faults: bootFaults, stops: bootStops },
+      boot: {
+        status: bootStatus,
+        report: bootReport,
+        entries: bootEntries,
+        faults: bootFaults,
+        stops: bootStops,
+        marks: bootMarks,
+        promptAt: initialPrompt.at,
+      },
       commands,
+      checks,
+      timing,
+      evals,
       log: logLines,
     };
+    if (timing.violations.length > 0) {
+      log(`timing budget exceeded: ${String(timing.violations.length)} command(s) over ${String(timing.maxMs)}ms`);
+      exitCode = 2;
+    }
     log(
       `capture complete commands=${String(commands.length)} errors=${String(commands.filter((item) => typeof item.error === "string").length)}`,
     );

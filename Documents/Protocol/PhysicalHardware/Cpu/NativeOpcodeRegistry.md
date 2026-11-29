@@ -1,7 +1,7 @@
 # ZCP1 原生操作码登记表（Native Opcode Registry）
 
 > 路径：`Documents/Protocol/PhysicalHardware/Cpu/NativeOpcodeRegistry.md`  
-> 所属协议：`ZCP1`（见 [ZCP1.md](./ZCP1.md) §4.12）  
+> 所属协议：ZerOS CPU Protocol（ZCP1）；见 [ZCP1.md](./ZCP1.md) §4.12  
 > 规范状态：**规范性（登记）**  
 > 配套索引：[NativeOpcodeIndex.md](./NativeOpcodeIndex.md)  
 > 权威优先级：本登记表 > [NativeOpcodeIndex.md](./NativeOpcodeIndex.md) > [ZCP1.md](./ZCP1.md) 摘要
@@ -138,6 +138,32 @@ rm 低 3 位为 `4` 且 mod 不是 `3` 时，后面是 SIB。SIB 的位 7–6 �
 | `0x0F`，`0x3F`，`0x1D`，四个寄存器字节 | `fill`。依次是结果、口、位地址、个数 | 已登记 |
 | `0x0F`，`0x3F`，`0x1E`，三个寄存器字节 | `admit`。依次是核心、描述符位地址、描述符八位组数。八位组数必须是 `32` | 已登记 |
 | `0x0F`，`0x3F`，`0x1F`，六个寄存器字节 | `offer`。依次是结果、口、请求位地址、请求长度、应答位地址、应答上限 | 已登记 |
+| `0x0F`，`0x3F`，`0x20`，两个寄存器字节 | `tag`。核心、任务下标。客核心不能执行 | 已登记（P2b bring-up） |
+| `0x0F`，`0x3F`，`0x21`，三个寄存器字节 | `pass.task`。核心、tag、值。客核心不能执行 | 已登记（P2b bring-up） |
+| `0x0F`，`0x3F`，`0x22`，一个寄存器字节 | `trap.return`。从 IRQ 256 B 帧返回；只给固定 trap 入口 | 已登记（P2b-1 bring-up） |
+| `0x0F`，`0x3F`，`0x23`，两个寄存器字节 | `trap.arm`。结果、IRQ 栈顶位地址；允许宿主 timer 投递 | 已登记（P2b-1 bring-up） |
+| `0x0F`，`0x3F`，`0x24`，没有寄存器字节 | `trap.disarm`。停止 timer 投递 | 已登记（P2b-1 bring-up） |
+| `0x0F`，`0x3F`，`0x25`，两个寄存器字节 | `ap.boot`。结果、BSP AP record 位地址；只给 gate 启动 core 3 AP | 已登记（P2b-2b bring-up） |
+| `0x0F`，`0x3F`，`0x26`，五个寄存器字节 | `zap.trap.load`。结果、核心、向量、文本位地址、八位组数；只给 gate，文本必须是直线 handler | 已登记（P2b-2d bring-up） |
+| `0x0F`，`0x3F`，`0x27`，三个寄存器字节 | `zap.trap.arm`。结果、核心、间隔毫秒；只给 gate，目标必须已装 handler | 已登记（P2b-2d bring-up） |
+| `0x0F`，`0x3F`，`0x28`，两个寄存器字节 | `zap.trap.disarm`。结果、核心；只给 gate | 已登记（P2b-2d bring-up） |
+| `0x0F`，`0x3F`，`0x29`，四个寄存器字节 | `ipi.send`。结果、核心、向量、载荷；只给 gate，单 pending | 已登记（P2b-2d bring-up） |
+| `0x0F`，`0x3F`，`0x2A`，一个寄存器字节 | `online.mask`。结果；只给 gate，返回 host online 位图 | 已登记（P2b-2d bring-up） |
+| `0x0F`，`0x3F`，`0x2B`，两个寄存器字节 | `zap.trap.stats`。结果、核心；只给 gate，返回 host trap 计数 | 已登记（P2b-2d bring-up） |
+| `0x0F`，`0x3F`，`0x30`，两个寄存器字节 | `irq.mask`。结果、线号；置 CPU-local IMR，K-only | 已登记（M2b bring-up） |
+| `0x0F`，`0x3F`，`0x31`，两个寄存器字节 | `irq.unmask`。结果、线号；清 CPU-local IMR，K-only | 已登记（M2b bring-up） |
+| `0x0F`，`0x3F`，`0x32`，两个寄存器字节 | `irq.eoi`。结果、线号；唯一外部 EOI 路径，K-only | 已登记（M2b bring-up） |
+| `0x0F`，`0x3F`，`0x33`，一个寄存器字节 | `irq.nesting`。结果；读 CPU-local IRQ_NEST，K-only | 已登记（M2b bring-up） |
+| `0x0F`，`0x3F`，`0x34`，两个寄存器字节 | `irq.wait.gen`。结果、线号；读该 CPU/线的 wait generation，K-only | 已登记（P2b-IRQ wait slice） |
+| `0x0F`，`0x3F`，`0x35`，五个寄存器字节 | `irq.wait.arm`。结果、线号、任务、token、generation；K-only | 已登记（P2b-IRQ wait slice） |
+| `0x0F`，`0x3F`，`0x36`，两个寄存器字节 | `irq.wait.cancel`。结果、waiter id；K-only | 已登记（P2b-IRQ wait slice） |
+| `0x0F`，`0x3F`，`0x37`，两个寄存器字节 | `irq.wait.complete`。结果、线号；返回被唤醒的第一个任务，K-only | 已登记（P2b-IRQ wait slice） |
+| `0x0F`，`0x3F`，`0x38`，两个寄存器字节 | `irq.wait.active`。结果、CPU、线号；返回该 CPU/线的 waiter 数，K-only | 已登记（P2b-IRQ wait slice） |
+| `0x0F`，`0x3F`，`0x39`，两个寄存器字节 | `irq.wait.take`。结果、CPU、线号；取一个已完成的 waiter，K-only | 已登记（P2b-IRQ wait slice） |
+| `0x0F`，`0x3F`，`0x3A`，两个寄存器字节 | `smp.load`。结果、页内字节偏移；64 位加载 LockSharedPage，偏移必须 8 字节对齐且在 0..32760，K-only | 已登记（P2b-LOCK L2-0） |
+| `0x0F`，`0x3F`，`0x3B`，两个寄存器字节 | `smp.store`。页内字节偏移、值；64 位写回 LockSharedPage，K-only | 已登记（P2b-LOCK L2-0） |
+| `0x0F`，`0x3F`，`0x3C`，四个寄存器字节 | `smp.cas`。结果、页内字节偏移、期望、新值；返回 0 成功/1 compare-failed，K-only | 已登记（P2b-LOCK L2-0） |
+| `0x0F`，`0x3F`，`0x3D`，三个寄存器字节 | `smp.add`。结果、页内字节偏移、增量；返回旧值，K-only | 已登记（P2b-LOCK L2-0） |
 | `0x0F`，`0x05` | 兼容任务的系统调用。没有寄存器字节。原生程序执行必须失败 | 已登记 |
 
 寄存器字节必须是 `0` 至 `15`。每条转义的寄存器个数是固定的，编码里没有计数字节。少一个字节，或未登记的编号，都必须失败，且不得改寄存器或指令指针。
@@ -198,6 +224,9 @@ rm 低 3 位为 `4` 且 mod 不是 `3` 时，后面是 SIB。SIB 的位 7–6 �
 | 2026-10-25 | `0F 3E` 登记三寄存器运算和位地址访存，共六个八位组，不是特权指令。`REX.W` `0x83` 登记 mod 为 `3` 的 8 位立即数加、减和比较 |
 | 2026-10-25 | `0F 3F` 增加 `0x14` 至 `0x1D`：扩展口、映射、`dwell`、`inbox` 和 `fill`。除 `dwell` 外客核心必须失败 |
 | 2026-10-26 | `0F 3F` 增加 `0x1E`：`admit`。另登记 `0F 05`，只给兼容任务。原生程序执行 `0F 05` 必须失败 |
+| 2026-11-21 | `0F 3F` 增加 `0x20`–`0x25`：`tag`、`pass.task`、`trap.return`、`trap.arm`、`trap.disarm`、`ap.boot`。前两者只给监督核；trap 三条只给固定 trap 入口；`ap.boot` 只给 gate，目标固定 core 3。它们是 P2b bring-up ABI，不改变 ZCP1 的 U/K 通用指令面 |
+| 2026-11-21 | `0F 3F` 增加 `0x26`–`0x2B`：`zap.trap.load`、`zap.trap.arm`、`zap.trap.disarm`、`ipi.send`、`online.mask`、`zap.trap.stats`。全部只给 gate；0x26 的文本必须是直线 ZAP handler；0x29 单 pending。它们是 P2b-2d bring-up ABI，不改变 ZCP1 的 U/K 通用指令。 |
 | 2026-10-26 | `0x83` 增加 reg `1`、`4`、`6`：或、与、异或。`0x81` 登记同一组的 32 位立即数。没有 `REX.W` 的 `0x31`、`0x33`、`0x89`、`0x8B` 在 mod 为 `3` 时按 32 位运算并零扩展。`0xB8` 至 `0xBF` 没有 W 时是 4 个八位组。`REX.W` `0x63` 把低 32 位按符号扩成 64 位。`lea` 不因地址落在可访存范围外而失败。`0xF3` `0xAB` 是向前重复写入，`0xAB` 单独只写一次。`0x74` 与 `0x75` 是 8 位条件跳转。`0xFF` 的 `/0` 与 `/1` 是加一和减一，不改 CF。`0x85` 只改标志 |
 | 2026-10-26 | 8 位传送、测试、比较、立即数运算和 `0xFE` 只改目的字节。没有 `REX` 时字段 `4` 至 `7` 是 `AH`、`CH`、`DH`、`BH`。`0xEB` 是 8 位无条件跳转。没有 `REX.W` 的 `0x89` 与 `0x8B` 内存形式只读写 4 个八位组。`0xF7` `/2` 按位取反且不改标志，`/3` 取负。`0x21` 与 `0x23` 是与，`0x09` 与 `0x0B` 是或。`0x70` 至 `0x7F` 与 `0x0F` `0x80` 至 `0x8F` 是全部条件跳转。`0xC7` `/0` 写入 32 位立即数。`0x05`、`0x2D`、`0x3D`、`0x0D`、`0x25`、`0x35` 是对 `rax` 的 32 位立即数运算。没有 `REX.W` 的 `0x83` 在 mod 为 `3` 时按 32 位运算并零扩展。带立即数的相对寻址从立即数之后的八位组起算 |
 | 2026-10-26 | `0x64` 是 FS 前缀，只加到非相对访存。`0x83` 的内存形式已登记，没有 `REX.W` 时只读写 4 个八位组。`0xFF` `/4` 跳到寄存器里的地址。`0xC1` 与 `0xD1` 登记左移、逻辑右移和算术右移。`0xFF` `/2` 调用寄存器里的地址。`0xF6` `/0` 是 8 位立即数测试。`0x0F` `0xB6` 把一个字节零扩展后写入寄存器。没有 `REX.W` 的 `0x39` 与 `0x3B` 在 mod 为 `3` 时按低 32 位比较。`0x38` 与 `0x3A` 是 8 位比较。`0x66` 后接 `0x83`、`0x89` 或 `0x8B` 按 16 位运算。`0x0F` `0x90` 至 `0x9F` 按条件把一个字节写成 `0` 或 `1`。`0x0F` `0xAF` 是有符号乘法。`0x0F` `0xB7` 把低 16 位零扩展后写入寄存器。没有 `REX.W` 的 `lea` 只写低 32 位 |
+| 2026-11-25 | `0F 3F` 增加 `0x3A`–`0x3D`：`smp.load`/`smp.store`/`smp.cas`/`smp.add`。只访问 32 KiB LockSharedPage，偏移 8 字节对齐；K-only，compat 用户执行必须失败。不改变 ZCP1 的 U/K 通用指令 |

@@ -1,0 +1,34 @@
+/* P2b lockdep：按 ADR/Locking.md 的外→内类序做嵌套检查。
+   debug 默认开启；生产在 P2c/P7 改为编译期关闭。只检查顺序，不实现锁本身。 */
+enum LockClass: long {
+  PidTable = 0,
+  AuthStore = 1,
+  Token = 2,
+  AuthCommit = 3,
+  Session = 4,
+  Process = 5,
+  ProcessExec = 6,
+  ChildWait = 7,
+  Thread = 8,
+  Reply = 9,
+  Sighand = 10,
+  Files = 11,
+  FileLock = 12,
+  Inode = 13,
+  Rename = 14,
+  Tmp = 15,
+  Mm = 16,
+  AnonVma = 17,
+  Page = 18,
+  WaitQueue = 19,
+  Device = 20,
+  Rq = 21,
+  IrqController = 22
+}
+
+deRfun lockdepInit(): long;
+deRfun lockdepAcquire(long id, long cls, long owner): long;
+deRfun lockdepRelease(long id, long owner): long;
+deRfun lockdepHeld(long id): long;
+deRfun lockdepCount(): long;
+deRfun lockdepInversions(): long;

@@ -18,17 +18,9 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun writeErr(long home, string text): void {
@@ -170,7 +162,7 @@ deRfun addFunc(long* funcCount, long funcs, long nameAt, long nameLen, long body
   memory::store64(nameLen, row);
   memory::store64(bodyStart, row + 64L);
   memory::store64(bodyEnd, row + 128L);
-  copySpan(nameAt, funcName(row), nameLen);
+  obr::oct::copy(nameAt, funcName(row), nameLen);
   long id = *funcCount;
   *funcCount = *funcCount + 1L;
   return id;
@@ -185,7 +177,7 @@ deRfun addEdge(long* edgeCount, long edges, long from, long to, long nameAt, lon
   memory::store64(to, row + 64L);
   memory::store64(nameLen, row + 128L);
   if (nameLen > 0L && nameLen <= 64L) {
-    copySpan(nameAt, row + 256L, nameLen);
+    obr::oct::copy(nameAt, row + 256L, nameLen);
   }
   *edgeCount = *edgeCount + 1L;
 }
@@ -253,7 +245,7 @@ deRfun readAll(long home, long fd, long buf, long limit, long* got): long {
     if (n > room) {
       n = room;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, n);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, n);
     total = total + n;
     offset = offset + n;
   }

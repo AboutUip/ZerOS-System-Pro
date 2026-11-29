@@ -1,0 +1,83 @@
+/* M-F 正例：函数指针 `fn(参数): 返回`。
+   值 = 裸 64 位代码地址（ZAP/链接映像是指令编号、原生映像是位地址），不带闭包上下文。
+   `&函数名` 取地址；`fptr(实参)` / `table[i](实参)` 间接调用；函数指针可作参数、
+   返回值、字段、数组元素；签名参与赋值/实参/重载与 mangling。
+   空指针调用产生失败值（code 4），走既有 try / @Fails / 未接住 halt 链。
+   失败性进签名：`@Fails fn(...)` 可以指向不可失败函数（取过地址的不可失败函数
+   在返回前把 r1 归零，失败通道恒为 0），反之拒绝（见 bad-fn-fails-widen）。结果 0。 */
+#VERSION 2
+
+deRfun add(long a, long b): long {
+  return a + b;
+}
+
+deRfun mul(long a, long b): long {
+  return a * b;
+}
+
+deRfun maxOf(long a, long b): long {
+  if (a > b) {
+    return a;
+  }
+  return b;
+}
+
+deRfun twice(long v): long {
+  return v + v;
+}
+
+@Fails deRfun guarded(long v): long {
+  if (v < 0L) {
+    throw fail.of(9);
+  }
+  return v * 3;
+}
+
+/* 比较器/回调：fn 形参沿普通调用 ABI（地址字）。 */
+deRfun apply(fn(long,long):long f, long a, long b): long {
+  if (f == null) {
+    return -1;
+  }
+  return f(a, b);
+}
+
+/* 分发表：数组元素是代码地址，下标调用走间接调用。 */
+deRfun runTable(array[fn(long,long):long] table, long a, long b): long {
+  return table[0](a, b) + table[1](a, b);
+}
+
+deRfun main(): long {
+  var[array[fn(long,long):long]] table = new array[fn(long,long):long](2);
+  table[0] = &add;
+  table[1] = &mul;
+  if (runTable(table, 3, 4) != 19L) {
+    return 1;
+  }
+  if (apply(&maxOf, 9, 2) != 9L) {
+    return 2;
+  }
+  var[fn(long,long):long] cmp = &maxOf;
+  if (apply(cmp, 2, 8) != 8L) {
+    return 3;
+  }
+  /* 可失败 fn ← 不可失败函数：取过地址的函数返回前把 r1 归零，加宽在任何拷贝路径上都成立。 */
+  var[@Fails fn(long):long] safe = &twice;
+  try {
+    if ((safe(4)?) != 8L) {
+      return 4;
+    }
+  } catch (fail e) {
+    return 5;
+  }
+  /* @Fails 函数地址直接取：失败沿同一 r1 通道传播。 */
+  var[@Fails fn(long):long] risky = &guarded;
+  try {
+    risky(-2)?;
+    return 6;
+  } catch (fail e) {
+    if (e.code != 9L) {
+      return 7;
+    }
+  }
+  return 0;
+}

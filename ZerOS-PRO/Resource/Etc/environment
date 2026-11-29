@@ -1,0 +1,9 @@
+# ZerOS 系统环境
+# 每行 NAME=value；空行和 # 开头为注释。
+# shell 启动时读取本文件，已有变量不会被覆盖。
+PATH=/bin:/os:/kernel
+HOME=/home/root
+USER=root
+LOGNAME=root
+SHELL=/os/sh
+TZ=Asia/Shanghai

@@ -19,9 +19,21 @@ deRfun windowTag(): long {
   return 4294967296L;
 }
 
+deRfun globalTag(): long {
+  return 8589934592L;
+}
+
 deRfun windowTagged(long cap): long {
-  /* 2^32 是窗口任务的标记；旧任务的能力位都远小于它。 */
-  if (cap >= 4294967296L) {
+  /* bit 32 是窗口任务。global 占 bit 33，不能再用 >= 2^32 一起吞掉。 */
+  if ((cap / 4294967296L) % 2L == 1L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun globalTagged(long cap): long {
+  /* bit 33 是全局池任务。 */
+  if ((cap / 8589934592L) % 2L == 1L) {
     return 1L;
   }
   return 0L;

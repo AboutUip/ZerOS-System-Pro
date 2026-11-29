@@ -43,6 +43,8 @@ void Generator::emitFunction(Function& function) {
     emit("store.64 r4, " + std::to_string(kFrame));
     emit("sti.64 r7, r4");
     frameHeld_ = true;
+    /* M-H：本函数全部 defer 的 armed 标志在入口清零（帧槽不保证为 0）。 */
+    armDeferFlags(function.body);
     /* 参数按字展平（结构体参数 = N 个字，逐字走 r1..r6/软件栈）；
        结构体返回值的隐藏目的地址是第 0 字。 */
     std::vector<int> wordSlots;
@@ -58,10 +60,10 @@ void Generator::emitFunction(Function& function) {
         wordKinds.push_back(TypeKind::Long);
         continue;
       }
-      const int words = param.type == TypeKind::Struct ? structWords(param.typeName) : (param.type == TypeKind::Span ? 2 : 1);
+      const int words = param.type == TypeKind::Struct ? structWords(param.typeName) : (param.type == TypeKind::Union ? unionWords(param.typeName) : (param.type == TypeKind::Span ? 2 : 1));
       for (int j = 0; j < words; j += 1) {
         wordSlots.push_back(param.slot + j);
-        wordKinds.push_back(param.type == TypeKind::Struct || param.type == TypeKind::Span ? TypeKind::Long : param.type);
+        wordKinds.push_back(param.type == TypeKind::Struct || param.type == TypeKind::Union || param.type == TypeKind::Span ? TypeKind::Long : param.type);
       }
     }
     const int count = static_cast<int>(wordSlots.size());
@@ -95,6 +97,8 @@ void Generator::emitFunction(Function& function) {
       storeSlot(wordSlots[static_cast<std::size_t>(index)], wordKinds[static_cast<std::size_t>(index)]);
     }
     currentFails_ = function.fails;
+    /* M-F：不可失败但取过地址的函数，每条返回前把 r1 归零（可失败 fn 指向它的契约）。 */
+    currentAddressed_ = function.addressed && !function.fails;
     failTargets_.clear();
     ctorDtorBase_.clear();
     ctorThisSlot_ = function.params.empty() ? -1 : function.params[0].slot;
@@ -112,7 +116,7 @@ void Generator::emitFunction(Function& function) {
     if (!endsWithReturn(function.body)) {
       emitAllFrameDtors();
       if (function.ret != TypeKind::Void) emit("place r0, 0");
-      if (currentFails_) emit("place r1, 0");
+      if (currentFails_ || currentAddressed_) emit("place r1, 0");
       emitReturn();
     }
     dtorFrames_.pop_back();
@@ -155,6 +159,19 @@ void Generator::emitStmt(const Stmt& stmt, TypeKind ret) {
     }
     if (stmt.kind == Stmt::Kind::Nop) return;
     if (stmt.kind == Stmt::Kind::Const) return;
+    /* M-H：defer 登记 / assert 检查 / panic 停机。 */
+    if (stmt.kind == Stmt::Kind::Defer) {
+      emitDeferRegister(stmt);
+      return;
+    }
+    if (stmt.kind == Stmt::Kind::Assert) {
+      emitAssert(stmt);
+      return;
+    }
+    if (stmt.kind == Stmt::Kind::Panic) {
+      emitPanicSite(stmt.slot);
+      return;
+    }
     if (stmt.kind == Stmt::Kind::Block) {
       dtorFrames_.emplace_back();
       for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
@@ -278,7 +295,7 @@ void Generator::emitStmtDecl(const Stmt& stmt, TypeKind ret) {
         entry.recordSlot = stmt.recordSlot;
         dtorFrames_.back().entries.push_back(entry);
       }
-      if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Span) {
+      if (stmt.type == TypeKind::Struct || stmt.type == TypeKind::Union || stmt.type == TypeKind::Span) {
         const bool hasStructInit = !(stmt.expr.kind == Expr::Kind::LitInt && stmt.expr.type == TypeKind::None && stmt.expr.kids.empty());
         if (hasStructInit) {
           /* 结构体/span 值拷贝初值（缺口 2 收口）：同型两字/多字值拷进声明的字块。 */
@@ -627,7 +644,7 @@ void Generator::emitStmtFor(const Stmt& stmt, TypeKind ret) {
 
 void Generator::emitStmtReturn(const Stmt& stmt, TypeKind ret) {
       const bool hasValue = !(stmt.expr.kind == Expr::Kind::LitInt && stmt.expr.type == TypeKind::None && stmt.expr.kids.empty());
-      if (hasValue && (ret == TypeKind::Struct || ret == TypeKind::Span)) {
+      if (hasValue && (ret == TypeKind::Struct || ret == TypeKind::Union || ret == TypeKind::Span)) {
         /* 结构体/span 返回值：拷进隐藏目的地址（retSlot_ 里存着调用方传入的目的）。 */
         emitStructValueTo(stmt.expr, retSlot_);
       } else if (hasValue) {
@@ -650,7 +667,7 @@ void Generator::emitStmtReturn(const Stmt& stmt, TypeKind ret) {
           release();
         }
       }
-      if (currentFails_) emit("place r1, 0");
+      if (currentFails_ || currentAddressed_) emit("place r1, 0");
       emitReturn();
       return;
     }

@@ -15,6 +15,7 @@
    诊断英文 ASCII，描述符 2，前缀 lp:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -60,7 +61,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "dest: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 116L && len == 2L) {
@@ -70,7 +71,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "title: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 84L && len == 2L) {
@@ -80,7 +81,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "type: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 110L && len == 2L) {
@@ -116,7 +117,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "pages: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 111L && len == 2L) {
@@ -126,7 +127,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "option: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else {
@@ -148,7 +149,7 @@ deRfun main(): int {
           if (got > 4096L) {
             got = 4096L;
           }
-          copySpan(obr::proc::bytes(home), body + bodyLen * 8L, got);
+          obr::oct::copy(obr::proc::bytes(home), body + bodyLen * 8L, got);
           bodyLen = bodyLen + got;
           if (got < 4096L) {
             break;
@@ -176,7 +177,7 @@ deRfun main(): int {
           if (got > 4096L) {
             got = 4096L;
           }
-          copySpan(obr::proc::bytes(home), body + bodyLen * 8L, got);
+          obr::oct::copy(obr::proc::bytes(home), body + bodyLen * 8L, got);
           bodyLen = bodyLen + got;
           if (got < 4096L) {
             break;
@@ -199,7 +200,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), body + bodyLen * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), body + bodyLen * 8L, got);
       bodyLen = bodyLen + got;
       if (got < 4096L) {
         break;
@@ -216,7 +217,7 @@ deRfun main(): int {
   plant(home, dir, dirLen);
   obr::proc::mkdir(home);
   long nextAt = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, nextAt, dirLen);
+  obr::oct::copy(dir, nextAt, dirLen);
   putText(nextAt, dirLen, "/.next");
   long job = 1L;
   plant(home, nextAt, dirLen + 5L);
@@ -231,7 +232,7 @@ deRfun main(): int {
   }
   /* 写作业文件 <dir>/lp-N。 */
   long path = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, path, dirLen);
+  obr::oct::copy(dir, path, dirLen);
   putText(path, dirLen, "/lp-");
   long plen = putNum(path, dirLen + 4L, job);
   plant(home, path, plen);

@@ -1,0 +1,38 @@
+/* P2a 用户态 cat：每个参数打开一次，按 4 KiB 块写到 fd 1。
+   没有参数时从 fd 0 读，供管道右端使用。 */
+import obr.sys;
+
+deRfun copyFd(long home, long fd): void {
+  while (1) {
+    long got = obr::sys::read(fd, home + 131072L, 4096L);
+    if (got <= 0L) {
+      return;
+    }
+    obr::sys::write(1L, home + 131072L, got);
+  }
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long count = obr::sys::argc(home);
+  if (count <= 1L) {
+    copyFd(home, 0L);
+    obr::sys::exit(0L);
+  }
+  long index = 1L;
+  while (index < count) {
+    long at = obr::sys::argPtr(home, index);
+    long len = obr::sys::argLen(home, index);
+    long path = obr::sys::cstr(home, at, len);
+    long fd = obr::sys::openAt(path, 0L);
+    if (fd < 0L) {
+      obr::sys::puts(2L, home, "cat: cannot open\n");
+    } else {
+      copyFd(home, fd);
+      obr::sys::close(fd);
+    }
+    index = index + 1L;
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

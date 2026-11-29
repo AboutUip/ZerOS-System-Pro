@@ -1,0 +1,77 @@
+/* 审计环：256 条定长记录（seq/pid/kind/arg0/arg1/result），从 0 开始编号；
+   写满后按序号取模覆盖，auditRead 按序号读回。
+   记录平铺成 long 数组：class 数组的元素是引用，必须先 new 出 256 个对象，
+   既占体积又依赖堆的初值；平铺后 auditInit 只清零。 */
+import audit;
+import memory;
+
+deRfun auditSlots(): array[long] {
+  static array[long] table = new array[long](1536);
+  return table;
+}
+
+deRfun auditState(long mode, long value): long {
+  static var[long] count = 0L;
+  if (mode == 1L) {
+    count = value;
+  }
+  return count;
+}
+
+deRfun auditCount(): long {
+  return auditState(0L, 0L);
+}
+
+deRfun auditAppend(long pid, long kind, long arg0, long arg1, long result): long {
+  array[long] table = auditSlots();
+  long count = auditCount();
+  long base = (count % 256L) * 6L;
+  table[base] = count;
+  table[base + 1L] = pid;
+  table[base + 2L] = kind;
+  table[base + 3L] = arg0;
+  table[base + 4L] = arg1;
+  table[base + 5L] = result;
+  auditState(1L, count + 1L);
+  return 0L;
+}
+
+deRfun auditRead(long index, long address): long {
+  if (index < 0L || index >= auditCount()) {
+    return -22L;
+  }
+  array[long] table = auditSlots();
+  long base = (index % 256L) * 6L;
+  long at = address * 8L;
+  memory::store64(table[base], at);
+  memory::store64(table[base + 1L], at + 8L * 8L);
+  memory::store64(table[base + 2L], at + 16L * 8L);
+  memory::store64(table[base + 3L], at + 24L * 8L);
+  memory::store64(table[base + 4L], at + 32L * 8L);
+  memory::store64(table[base + 5L], at + 40L * 8L);
+  return 0L;
+}
+
+deRfun auditInit(): long {
+  array[long] table = auditSlots();
+  long index = 0L;
+  while (index < 1536L) {
+    table[index] = 0L;
+    index = index + 1L;
+  }
+  auditState(1L, 0L);
+  if (auditAppend(1L, 9L, 10L, 11L, 12L) != 0L) {
+    return -1L;
+  }
+  if (auditCount() != 1L) {
+    return -2L;
+  }
+  if (auditRead(0L, 630002000L / 8L) != 0L) {
+    return -3L;
+  }
+  if (memory::load64(630002000L) != 0L || memory::load64(630002000L + 8L * 8L) != 1L) {
+    return -4L;
+  }
+  auditState(1L, 0L);
+  return 0L;
+}

@@ -22,6 +22,7 @@
 
 import { ZerOS as CpuConfigRoot } from "../Config/CpuConfig";
 import { ZerOS as FontLimitRoot } from "../../Gpu/Config/FontLimit";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as MapConfigRoot } from "../Config/MapConfig";
 import { ZerOS as MemoryConfigRoot } from "../../Memory/Config/MemoryConfig";
 import { ZerOS as MapRoot } from "../Map/LinearMap";
@@ -36,9 +37,9 @@ export namespace ZerOS {
       const DataFloor = CpuConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
       const SlotBits = CpuConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const CoreCount = CpuConfigRoot.Hardware.Cpu.Config.OfficialCoreCount;
-      const MapEndBits = CpuConfigRoot.Hardware.Cpu.Config.MapEndBits;
       const CompatTailBits = CpuConfigRoot.Hardware.Cpu.Config.CompatTailBits;
       const LineBits = CpuConfigRoot.Hardware.Cpu.Config.LineBits;
+      const Machine = MachineLayoutRoot.Hardware.Machine;
       const UnitCount = MemoryConfigRoot.Hardware.Memory.Config.UnitCount;
       const UnitSizeBytes = MemoryConfigRoot.Hardware.Memory.Config.UnitSizeBytes;
       const FontFileOctets = FontLimitRoot.Hardware.Gpu.Config.FontFileOctets;
@@ -55,13 +56,19 @@ export namespace ZerOS {
       /** 内存坐稳之后、寄存器核对之前调用。失败会抛出。 */
       export async function runLinearMapCheck(): Promise<void> {
         const origin = BigInt(DataFloor + CoreCount * SlotBits);
-        const limit = BigInt(MapEndBits);
-        const line = BigInt(UnitCount) * BigInt(UnitSizeBytes) * 8n;
-        if (machineMap().origin !== origin || machineMap().limit !== limit || line !== limit + BigInt(CompatTailBits)) {
+        const limit = BigInt(Machine.MapArenaEndBits);
+        const ram = BigInt(UnitCount) * BigInt(UnitSizeBytes) * 8n;
+        if (machineMap().origin !== origin || machineMap().limit !== limit) {
           fail("the map arena is not the free range above the core windows");
         }
-        if (BigInt(LineBits) !== line) {
-          fail("the bit line does not cover the compat tail");
+        if (ram !== BigInt(Machine.MapEndBits) + BigInt(CompatTailBits)) {
+          fail("the compat tail is not at the end of installed memory");
+        }
+        if (ram > BigInt(LineBits)) {
+          fail("installed memory does not fit the cpu address line");
+        }
+        if (ram !== BigInt(Machine.RamBits)) {
+          fail("installed memory does not match MachineSpec");
         }
         if ((limit - origin) / 8n < BigInt(FontFileOctets)) {
           fail("the map arena cannot hold a font file");

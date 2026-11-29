@@ -1,0 +1,4 @@
+/* P2b-IRQ test-only harness. Not linked into the boot kernel.
+   The minimal locked test kernels include this file; product kernels do not. */
+deRfun irqWaitLoop(long cpu, long line, long count): long;
+deRfun lockdepStress(long ticks): long;

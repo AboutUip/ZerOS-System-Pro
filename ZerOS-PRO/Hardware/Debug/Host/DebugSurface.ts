@@ -24,6 +24,7 @@ import { ZerOS as FlagRoot } from "../Config/DebugFlag";
 import { type ZerOS as FaultRoot } from "../../Cpu/Structure/FaultRecord";
 import { type ZerOS as StopRoot } from "../../Cpu/Structure/CoreStop";
 import { type ZerOS as EntryRoot } from "../../Diagnostics/Structure/TraceEntry";
+import { type ZerOS as ProbeRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -32,6 +33,7 @@ export namespace ZerOS {
       type FaultRecord = FaultRoot.Hardware.Cpu.FaultRecord;
       type CoreStop = StopRoot.Hardware.Cpu.CoreStop;
       type TraceEntry = EntryRoot.Hardware.Diagnostics.TraceEntry;
+      type PerfProbeSnapshot = ProbeRoot.Hardware.Diagnostics.PerfProbeSnapshot;
 
       /* ------------------------------------------------------------------ */
       /* 2. 入口                                                             */
@@ -43,11 +45,17 @@ export namespace ZerOS {
         readonly last: () => FaultRecord | null;
         readonly stop: (ordinal: number) => CoreStop | null;
         readonly exchange: (index: number, direction: number, word: bigint) => Promise<bigint>;
+        readonly kernelRead?: (address: number, length: number) => Promise<Uint8Array>;
+        /** M2a host-only IRQ test bridge; not a guest ABI. */
+        readonly irqTest?: (command: unknown) => Promise<unknown>;
         readonly run: (lines: readonly string[]) => Promise<string>;
         readonly report: () => string;
         readonly dump: () => readonly TraceEntry[];
         readonly clear: () => void;
         readonly status: () => { readonly Records: number; readonly Pending: number; readonly Dropped: number; readonly Prompts: number };
+        readonly perfSnapshot?: (limit?: number) => PerfProbeSnapshot;
+        readonly perfMark?: (kind: number, id?: number, a?: number, b?: number, c?: number) => void;
+        readonly perfClear?: () => void;
       }
 
       /**
@@ -69,6 +77,24 @@ export namespace ZerOS {
             }
             return hooks.exchange(index, direction, word);
           },
+          kernelRead: (address: number, length: number): Promise<Uint8Array> => {
+            if (!debugEnabled()) {
+              return Promise.reject(new Error("debug is off"));
+            }
+            if (hooks.kernelRead === undefined) {
+              return Promise.reject(new Error("kernel read is unavailable"));
+            }
+            return hooks.kernelRead(address, length);
+          },
+          irqTest: (command: unknown): Promise<unknown> => {
+            if (!debugEnabled()) {
+              return Promise.reject(new Error("debug is off"));
+            }
+            if (hooks.irqTest === undefined) {
+              return Promise.reject(new Error("irq test is unavailable"));
+            }
+            return hooks.irqTest(command);
+          },
           run: (lines: readonly string[]): Promise<string> => {
             if (!debugEnabled()) {
               return Promise.resolve("debug is off");
@@ -82,6 +108,20 @@ export namespace ZerOS {
               hooks.clear();
             },
             status: (): { readonly Records: number; readonly Pending: number; readonly Dropped: number; readonly Prompts: number } => hooks.status(),
+          },
+          perf: {
+            snapshot: (limit = 8192): PerfProbeSnapshot | null => {
+              if (!debugEnabled()) return null;
+              return hooks.perfSnapshot?.(limit) ?? null;
+            },
+            mark: (kind: number, id = 0, a = 0, b = 0, c = 0): void => {
+              if (!debugEnabled()) return;
+              hooks.perfMark?.(kind, id, a, b, c);
+            },
+            clear: (): void => {
+              if (!debugEnabled()) return;
+              hooks.perfClear?.();
+            },
           },
         };
         Object.defineProperty(target, "ZerOSDebug", {

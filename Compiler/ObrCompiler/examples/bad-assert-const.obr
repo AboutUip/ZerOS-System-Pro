@@ -1,0 +1,8 @@
+/* M-H 反例：assert 的条件是常量假 → 编译期就失败（不等运行时 panic）。
+   编译应当失败：assert 的条件是常量假：编译期就失败。 */
+#VERSION 2
+
+deRfun main(): int {
+  assert 1 == 2, "永远不成立";
+  return 0;
+}

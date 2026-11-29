@@ -1,0 +1,25 @@
+/* Regression fixture: loop head, conditional even/odd counters, published
+   final values. The boot-time counterpart is
+   dev/Temp/irqwait/compiler-loop-regression.mjs. */
+deRfun main(): int {
+  volatile long* countOut = (volatile long*)600000000L;
+  volatile long* otherOut = (volatile long*)600000064L;
+  volatile long* doneOut = (volatile long*)600000192L;
+  long i = 0L;
+  long count = 0L;
+  long other = 0L;
+  while (i < 4L) {
+    long r = i % 2L;
+    if (r == 0L) {
+      count = count + 1L;
+    } else {
+      other = other + 1L;
+    }
+    *countOut = count;
+    i = i + 1L;
+  }
+  *countOut = count;
+  *otherOut = other;
+  *doneOut = 1L;
+  return 0;
+}

@@ -10,6 +10,7 @@
    诊断英文 ASCII，描述符 2，前缀 delta:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -103,16 +104,16 @@ deRfun main(): int {
       long nameAt = at;
       long nameLen = len;
       if (slash >= 0L) {
-        copySpan(at, g, slash + 1L);
+        obr::oct::copy(at, g, slash + 1L);
         nameAt = at + (slash + 1L) * 8L;
         nameLen = len - slash - 1L;
         glen = slash + 1L;
       }
       if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-        copySpan(nameAt + 16L, g + glen * 8L, nameLen - 2L);
+        obr::oct::copy(nameAt + 16L, g + glen * 8L, nameLen - 2L);
         glen = glen + nameLen - 2L;
       } else {
-        copySpan(nameAt, g + glen * 8L, nameLen);
+        obr::oct::copy(nameAt, g + glen * 8L, nameLen);
         glen = glen + nameLen;
       }
       long bodyLen = 0L;
@@ -130,7 +131,7 @@ deRfun main(): int {
           if (got > 4096L) {
             got = 4096L;
           }
-          copySpan(obr::proc::bytes(home), out + bodyLen * 8L, got);
+          obr::oct::copy(obr::proc::bytes(home), out + bodyLen * 8L, got);
           bodyLen = bodyLen + got;
           if (got < 4096L) {
             break;
@@ -149,7 +150,7 @@ deRfun main(): int {
           if (got > 4096L) {
             got = 4096L;
           }
-          copySpan(obr::proc::bytes(home), out + bodyLen * 8L, got);
+          obr::oct::copy(obr::proc::bytes(home), out + bodyLen * 8L, got);
           bodyLen = bodyLen + got;
           if (got < 4096L) {
             break;
@@ -192,7 +193,7 @@ deRfun main(): int {
         sl = sl + 1L;
       }
       memory::store64(sl, e);
-      copySpan(sid, e + 64L, sl);
+      obr::oct::copy(sid, e + 64L, sl);
       sccsNow(home, e + 192L);
       long uLen = putText(e + 512L, 0L, "root");
       memory::store64(uLen, e + 448L);
@@ -200,11 +201,11 @@ deRfun main(): int {
       /* pred = 旧 sid 文本。 */
       long old = st + 8192L + oldIdx * 1536L;
       long ol = memory::load64(old);
-      copySpan(old + 64L, e + 896L, ol);
+      obr::oct::copy(old + 64L, e + 896L, ol);
       memory::store64(ol, e + 832L);
       if (bodyLen > 0L) {
         long total = memory::load64(st);
-        copySpan(out, buf + total * 8L, bodyLen);
+        obr::oct::copy(out, buf + total * 8L, bodyLen);
         memory::store64(total, e + 1024L);
       } else {
         memory::store64(0L, e + 1024L);
@@ -225,14 +226,14 @@ deRfun main(): int {
       long pn = obr::proc::alloc(home, 8192L * 8L);
       long po = 0L;
       if (slash >= 0L) {
-        copySpan(at, pn, slash + 1L);
+        obr::oct::copy(at, pn, slash + 1L);
         po = slash + 1L;
       }
       if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-        copySpan(nameAt + 16L, pn + po * 8L, nameLen - 2L);
+        obr::oct::copy(nameAt + 16L, pn + po * 8L, nameLen - 2L);
         po = po + nameLen - 2L;
       } else {
-        copySpan(nameAt, pn + po * 8L, nameLen);
+        obr::oct::copy(nameAt, pn + po * 8L, nameLen);
         po = po + nameLen;
       }
       putText(pn, po, "p");

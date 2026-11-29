@@ -61,7 +61,7 @@ deRfun copySpan(long from, long to, long count): void {
 /* 139520 位正好是 2180 个 64 位字。按字抄，不经过八位组的符号扩展。 */
 deRfun copyWindow(long from, long to): void {
   long index = 0L;
-  while (index < 139520L) {
+  while (index < 213248L) {
     memory::store64(memory::load64(from + index), to + index);
     index = index + 64L;
   }
@@ -161,7 +161,7 @@ deRfun savedArgLen(long saved, long index): long {
 }
 
 deRfun savedArgPtr(long saved, long index): long {
-  return saved + 8448L + sumLens(saved + 256L, index) * 8L;
+  return saved + 16640L + sumLens(saved + 256L, index) * 8L;
 }
 
 /* 头上的四个数必须落在限度里，并且和两张长度表加出来的一样。 */
@@ -170,10 +170,10 @@ deRfun windowOk(long saved): long {
   long envc = memory::load64(saved + 64L);
   long argBytes = memory::load64(saved + 128L);
   long envBytes = memory::load64(saved + 192L);
-  if (argc < 0L || argc > 64L || envc < 0L || envc > 64L) {
+  if (argc < 0L || argc > 128L || envc < 0L || envc > 128L) {
     return 0L;
   }
-  if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 8192L) {
+  if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 16384L) {
     return 0L;
   }
   long sum = 0L;
@@ -192,8 +192,8 @@ deRfun windowOk(long saved): long {
   sum = 0L;
   index = 0L;
   while (index < envc) {
-    long len = memory::load64(saved + 4352L + index * 64L);
-    if (len < 0L || len > 8192L || sum + len > 8192L) {
+    long len = memory::load64(saved + 8448L + index * 64L);
+    if (len < 0L || len > 16384L || sum + len > 16384L) {
       return 0L;
     }
     sum = sum + len;
@@ -373,7 +373,7 @@ deRfun publish(long home, long saved, long batch): void {
     index = index + 1L;
   }
   if (total > 0L) {
-    copySpan(batch + 4224L, base + 8448L, total);
+    copySpan(batch + 4224L, base + 16640L, total);
   }
 }
 
@@ -608,7 +608,7 @@ deRfun main(): int {
   long home = obr::proc::home();
   /* 139520 是活窗口。69760 是一批参数。65536 是一个词。
      33088 是输入流。65728 是路径拼接，末尾留给缺省 PATH 和名字 PATH。 */
-  long saved = obr::proc::alloc(home, 139520L);
+  long saved = obr::proc::alloc(home, 213248L);
   long batch = obr::proc::alloc(home, 69760L);
   long word = obr::proc::alloc(home, 65536L);
   long stream = obr::proc::alloc(home, 33088L);

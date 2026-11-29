@@ -1,0 +1,86 @@
+/* M-I：obr.io 的行切分纯函数——lineEnd/lineFirst 不碰设备，能直接跑原生映像。
+   行尾去掉 \n 和紧邻的 \r；没有换行、used 越界走失败值。全部通过时 main 返回 0。
+   编译：obrc io-line.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
+              lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+              -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.io;
+
+deRfun main(): long {
+  long base = 1048576L;
+  var[span[byte]] buf = span[byte](base, 8L);
+  buf[0] = (byte)97;
+  buf[1] = (byte)98;
+  buf[2] = (byte)13;
+  buf[3] = (byte)10;
+  buf[4] = (byte)99;
+  buf[5] = (byte)100;
+  buf[6] = (byte)10;
+  buf[7] = (byte)10;
+  if (obr::io::lineEnd(buf, 8L) != 3L) {
+    return 1;
+  }
+  try {
+    long consumed = 0L;
+    var[span[byte]] line = obr::io::lineFirst(buf, 8L, consumed);
+    if (consumed != 4L) {
+      return 2;
+    }
+    if (line.count != 2L || line.data != base) {
+      return 3;
+    }
+    if ((long)line[0] != 97L || (long)line[1] != 98L) {
+      return 4;
+    }
+    /* 第二行从 consumed 起：cd\n。 */
+    var[span[byte]] rest = buf.sub(consumed, 4L);
+    if (obr::io::lineEnd(rest, 4L) != 2L) {
+      return 5;
+    }
+    consumed = 0L;
+    line = obr::io::lineFirst(rest, 4L, consumed);
+    if (consumed != 3L || line.count != 2L) {
+      return 6;
+    }
+    if (line.data != base + 4L * 8L) {
+      return 7;
+    }
+    /* 空行：只有一个 \n，得到 0 个码点的 span。 */
+    var[span[byte]] blank = buf.sub(7L, 1L);
+    consumed = 0L;
+    line = obr::io::lineFirst(blank, 1L, consumed);
+    if (consumed != 1L || line.count != 0L) {
+      return 8;
+    }
+  } catch (fail e) {
+    return 9;
+  }
+  /* 没有换行：lineEnd 是 -1，lineFirst 是失败值 8。 */
+  var[span[byte]] tail = span[byte](base, 2L);
+  if (obr::io::lineEnd(tail, 2L) != -1L) {
+    return 10;
+  }
+  try {
+    long consumed = 0L;
+    var[span[byte]] line = obr::io::lineFirst(tail, 2L, consumed);
+    return 11;
+  } catch (fail e) {
+    if (e.code != 8L) {
+      return 12;
+    }
+  }
+  /* used 越界：查询是 -1，切分是失败值 9。 */
+  if (obr::io::lineEnd(tail, 3L) != -1L) {
+    return 13;
+  }
+  try {
+    long consumed = 0L;
+    var[span[byte]] line = obr::io::lineFirst(tail, 3L, consumed);
+    return 14;
+  } catch (fail e) {
+    if (e.code != 9L) {
+      return 15;
+    }
+  }
+  return 0;
+}

@@ -79,14 +79,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 诊断写描述符 2。控制台不看偏移，这一路每次从 0 写。 */
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
@@ -125,7 +117,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -187,7 +179,7 @@ deRfun emitSpan(long home, long* filled, long* place, long addr, long count): lo
     if (piece > room) {
       piece = room;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home) + *filled * 8L, piece);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home) + *filled * 8L, piece);
     *filled = *filled + piece;
     offset = offset + piece;
   }

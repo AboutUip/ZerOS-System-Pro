@@ -1,0 +1,19 @@
+/* M-J 正例：顶层 private 类型/常量/自由函数在同一模块内可用；
+   导出面和别的模块看不到（见 bad-import-private-*）。结果 0。 */
+#VERSION 2
+
+private struct Secret {
+  long value;
+}
+
+private const long PRIVATE_VALUE = 9L;
+
+private deRfun helper(long x): long {
+  return x + PRIVATE_VALUE;
+}
+
+deRfun main(): int {
+  Secret s;
+  s.value = helper(1L);
+  return s.value == 10L ? 0 : 1;
+}

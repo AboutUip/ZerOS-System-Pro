@@ -9,6 +9,7 @@
    诊断英文 ASCII，描述符 2，前缀 tset:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -72,7 +73,7 @@ deRfun main(): int {
           writeErr(home, "tset: invalid terminal name\n");
           return finish(home, 1L);
         }
-        copySpan(at, term, len);
+        obr::oct::copy(at, term, len);
         termLen = len;
       }
     }

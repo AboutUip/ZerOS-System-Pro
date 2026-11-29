@@ -6,6 +6,7 @@
    行表 1024 起：32 行 × 2048 位：键长 0、键 64(16 八位组)、值长 192、值 256(224 八位组)。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -33,7 +34,7 @@ deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
     if (got > 4096L) {
       got = 4096L;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, got);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
     total = total + got;
     if (got < 4096L) {
       break;
@@ -72,7 +73,7 @@ deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         kl = 16L;
       }
       memory::store64(kl, e);
-      copySpan(buf + start * 8L, e + 64L, kl);
+      obr::oct::copy(buf + start * 8L, e + 64L, kl);
       long vs = colon + 1L;
       while (vs < len && byteAt(buf + (start + vs) * 8L) == 32L) {
         vs = vs + 1L;
@@ -82,7 +83,7 @@ deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         vl = 224L;
       }
       memory::store64(vl, e + 192L);
-      copySpan(buf + (start + vs) * 8L, e + 256L, vl);
+      obr::oct::copy(buf + (start + vs) * 8L, e + 256L, vl);
       rows = rows + 1L;
     }
   }
@@ -157,7 +158,7 @@ deRfun nqsSet(long st, string key, long valAt, long valLen): long {
           vl = 224L;
         }
         memory::store64(vl, e + 192L);
-        copySpan(valAt, e + 256L, vl);
+        obr::oct::copy(valAt, e + 256L, vl);
         return 0L;
       }
     }
@@ -179,7 +180,7 @@ deRfun nqsSet(long st, string key, long valAt, long valLen): long {
     vl = 224L;
   }
   memory::store64(vl, e + 192L);
-  copySpan(valAt, e + 256L, vl);
+  obr::oct::copy(valAt, e + 256L, vl);
   memory::store64(rows + 1L, st);
   return 0L;
 }
@@ -198,11 +199,11 @@ deRfun nqsSave(long home, long st, long buf, long pathAt, long pathLen): long {
   while (i < rows) {
     long e = nqsRow(st, i);
     long kl = memory::load64(e);
-    copySpan(e + 64L, out + at * 8L, kl);
+    obr::oct::copy(e + 64L, out + at * 8L, kl);
     at = at + kl;
     at = putText(out, at, ": ");
     long vl = memory::load64(e + 192L);
-    copySpan(e + 256L, out + at * 8L, vl);
+    obr::oct::copy(e + 256L, out + at * 8L, vl);
     at = at + vl;
     memory::storeOctet(10L, out + at * 8L);
     at = at + 1L;
@@ -213,7 +214,7 @@ deRfun nqsSave(long home, long st, long buf, long pathAt, long pathLen): long {
   long bodyAt = memory::load64(st + 64L);
   long bodyLen = memory::load64(st + 128L);
   if (bodyLen > 0L) {
-    copySpan(buf + bodyAt * 8L, out + at * 8L, bodyLen);
+    obr::oct::copy(buf + bodyAt * 8L, out + at * 8L, bodyLen);
     at = at + bodyLen;
   }
   long off = 0L;
@@ -222,7 +223,7 @@ deRfun nqsSave(long home, long st, long buf, long pathAt, long pathLen): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(out + off * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(out + off * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, off, chunk) != 0L) {
       obr::proc::close(home, fd);
       return 1L;
@@ -236,7 +237,7 @@ deRfun nqsSave(long home, long st, long buf, long pathAt, long pathLen): long {
 /* 取下一个作业号（<dir>/.next 自增）。 */
 deRfun nqsNext(long home, long dir, long dirLen): long {
   long p = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, p, dirLen);
+  obr::oct::copy(dir, p, dirLen);
   putText(p, dirLen, "/.next");
   long job = 1L;
   plant(home, p, dirLen + 5L);
@@ -261,7 +262,7 @@ deRfun nqsNext(long home, long dir, long dirLen): long {
 
 /* 作业路径：<dir>/job.<n> 写进 out，返回长度。 */
 deRfun nqsPath(long dir, long dirLen, long n, long out): long {
-  copySpan(dir, out, dirLen);
+  obr::oct::copy(dir, out, dirLen);
   long at = putText(out, dirLen, "/job.");
   return putNum(out, at, n);
 }

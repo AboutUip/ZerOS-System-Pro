@@ -14,6 +14,7 @@
    诊断英文 ASCII，描述符 2，前缀 nm:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -140,7 +141,7 @@ deRfun main(): int {
     long fd = obr::proc::slot(home, 192L);
     long head = obr::proc::alloc(home, 64L);
     obr::proc::read(home, fd, 0L, 8L);
-    copySpan(obr::proc::bytes(home), head, 8L);
+    obr::oct::copy(obr::proc::bytes(home), head, 8L);
     long isAr = 0L;
     if (byteAt(head) == 33L && byteAt(head + 8L) == 60L) {
       isAr = 1L;
@@ -169,7 +170,7 @@ deRfun main(): int {
         if (got > 4096L) {
           got = 4096L;
         }
-        copySpan(obr::proc::bytes(home), buf + size * 8L, got);
+        obr::oct::copy(obr::proc::bytes(home), buf + size * 8L, got);
         size = size + got;
         if (got < 4096L) {
           break;
@@ -244,7 +245,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), buf + size * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), buf + size * 8L, got);
       size = size + got;
       if (got < 4096L) {
         break;
@@ -268,7 +269,7 @@ deRfun main(): int {
             memory::store64(84L, names + nCount * 192L);
             memory::store64(nl, names + nCount * 192L + 64L);
             memory::store64(u32At(buf + (cur + 1L + nl) * 8L), names + nCount * 192L + 128L);
-            copySpan(buf + (cur + 1L) * 8L, names + 24576L + nCount * 512L, nl);
+            obr::oct::copy(buf + (cur + 1L) * 8L, names + 24576L + nCount * 512L, nl);
             nCount = nCount + 1L;
           }
           cur = cur + 1L + nl + 4L;
@@ -282,7 +283,7 @@ deRfun main(): int {
             memory::store64(85L, names + nCount * 192L);
             memory::store64(nl, names + nCount * 192L + 64L);
             memory::store64(0L, names + nCount * 192L + 128L);
-            copySpan(buf + (cur + 1L) * 8L, names + 24576L + nCount * 512L, nl);
+            obr::oct::copy(buf + (cur + 1L) * 8L, names + 24576L + nCount * 512L, nl);
             nCount = nCount + 1L;
           }
           cur = cur + 1L + nl + 1L + ml + 4L;
@@ -301,7 +302,7 @@ deRfun main(): int {
           memory::store64(84L, names + nCount * 192L);
           memory::store64(nl, names + nCount * 192L + 64L);
           memory::store64(u32At(buf + (cur + 1L + nl) * 8L), names + nCount * 192L + 128L);
-          copySpan(buf + (cur + 1L) * 8L, names + 24576L + nCount * 512L, nl);
+          obr::oct::copy(buf + (cur + 1L) * 8L, names + 24576L + nCount * 512L, nl);
           nCount = nCount + 1L;
         }
         cur = cur + 1L + nl + 4L;
@@ -363,11 +364,11 @@ deRfun main(): int {
         memory::store64(memory::load64(names + best * 192L), names + a * 192L);
         memory::store64(memory::load64(names + best * 192L + 64L), names + a * 192L + 64L);
         memory::store64(memory::load64(names + best * 192L + 128L), names + a * 192L + 128L);
-        copySpan(names + 24576L + best * 512L, names + 24576L + a * 512L, 64L);
+        obr::oct::copy(names + 24576L + best * 512L, names + 24576L + a * 512L, 64L);
         memory::store64(t1, names + best * 192L);
         memory::store64(t2, names + best * 192L + 64L);
         memory::store64(t3, names + best * 192L + 128L);
-        copySpan(names + 24576L + a * 512L, names + 24576L + best * 512L, 64L);
+        obr::oct::copy(names + 24576L + a * 512L, names + 24576L + best * 512L, 64L);
       }
       a = a + 1L;
     }

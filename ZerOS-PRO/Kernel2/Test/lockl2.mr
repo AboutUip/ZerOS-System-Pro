@@ -1,0 +1,16 @@
+/* P2b-LOCK L2 test-only interface. Not linked into product kernels. */
+deRfun l2Run(long cycles): long;
+
+/* Shared-page helpers used by the L2 crash/lost-wake test-only module. */
+deRfun l2Reset(): void;
+deRfun l2Seq(long queue): long;
+deRfun l2Wait(long queue, long tid, long expected): long;
+deRfun l2Waiting(long queue): long;
+deRfun l2WakeToken(long queue, long token): long;
+deRfun l2Journal(long queue): long;
+deRfun l2JournalPrepare(long queue, long token): long;
+deRfun l2JournalStep(long queue, long token, long from, long to): long;
+deRfun l2JournalReset(long queue): long;
+deRfun l2Reclaim(long queue, long token): long;
+deRfun l2Slot(long slot, long field): long;
+deRfun l2SetSlot(long slot, long field, long value): void;

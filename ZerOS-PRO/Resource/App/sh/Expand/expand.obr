@@ -73,10 +73,10 @@ deRfun sideLen(long side, long index): long {
 deRfun sideAdd(long side, long addr, long len): long {
   long count = sideCount(side);
   long used = memory::load64(side + 64L);
-  if (count >= 64L || len < 1L || used + len > 8192L) {
+  if (count >= 128L || len < 1L || used + len > 8192L) {
     return 1L;
   }
-  copySpan(addr, side + 4288L + used * 8L, len);
+  obr::oct::copy(addr, side + 4288L + used * 8L, len);
   memory::store64(used, side + 128L + count * 64L);
   memory::store64(used + len, side + 128L + (count + 1L) * 64L);
   memory::store64(used + len, side + 64L);
@@ -86,12 +86,12 @@ deRfun sideAdd(long side, long addr, long len): long {
 
 
 deRfun pushArg(long base, long* count, long* used, long addr, long len): long {
-  if (*count >= 64L || len < 0L || *used + len > 8192L) {
+  if (*count >= 128L || len < 0L || *used + len > 8192L) {
     return 1L;
   }
   memory::store64(len, base + 256L + *count * 64L);
   if (len > 0L) {
-    copySpan(addr, base + 8448L + *used * 8L, len);
+    obr::oct::copy(addr, base + 16640L + *used * 8L, len);
   }
   *used = *used + len;
   *count = *count + 1L;
@@ -102,7 +102,7 @@ deRfun pushArg(long base, long* count, long* used, long addr, long len): long {
 /* 没有通配符时和原来的装入相同。begin 之前的赋值不进参数块。 */
 deRfun packPlain(long base, long cmd, long begin): long {
   long argc = cmdArgc(cmd) - begin;
-  if (argc < 0L || argc > 64L) {
+  if (argc < 0L || argc > 128L) {
     return 1L;
   }
   long total = 0L;
@@ -121,7 +121,7 @@ deRfun packPlain(long base, long cmd, long begin): long {
   while (index < argc) {
     long count = cmdArgLen(cmd, begin + index);
     memory::store64(count, base + 256L + index * 64L);
-    copySpan(cmdArgAt(cmd, begin + index), base + 8448L + filled * 8L, count);
+    obr::oct::copy(cmdArgAt(cmd, begin + index), base + 16640L + filled * 8L, count);
     filled = filled + count;
     index = index + 1L;
   }
@@ -285,12 +285,12 @@ deRfun joinComp(long base, long baseLen, long name, long nameLen, long dest, lon
   if (total > 512L) {
     return 1L;
   }
-  copySpan(base, dest, baseLen);
+  obr::oct::copy(base, dest, baseLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + baseLen * 8L);
   }
   if (nameLen > 0L) {
-    copySpan(name, dest + (baseLen + slash) * 8L, nameLen);
+    obr::oct::copy(name, dest + (baseLen + slash) * 8L, nameLen);
   }
   *outLen = total;
   return 0L;
@@ -311,7 +311,7 @@ deRfun parentPath(long addr, long len, long dest, long* outLen): long {
   if (end < 1L) {
     end = 1L;
   }
-  copySpan(addr, dest, end);
+  obr::oct::copy(addr, dest, end);
   *outLen = end;
   return 0L;
 }
@@ -340,7 +340,7 @@ deRfun pourDir(long home, long hold, long dir, long dirLen, long pat, long patLe
             reading = 0L;
             item = batch;
           } else {
-            copySpan(at + 576L, nameBuf(hold), got);
+            obr::oct::copy(at + 576L, nameBuf(hold), got);
             long skip = 0L;
             if (got == 1L && u8(nameBuf(hold)) == 46L) {
               skip = 1L;

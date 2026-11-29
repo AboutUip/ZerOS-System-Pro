@@ -11,7 +11,9 @@ enum class Tok {
   PlusPlus, MinusMinus,
   If, Else, Switch, Case, Default, Fallthrough, While, For, Break, Continue, Return, Goto, DeRfun, Import, Namespace, Static, Public, Private, Var, Const, Export, Zap, Version, Link, Dyn, Scope,
   Class, Interface, Implements, Struct, Enum, New, Async, Await, At, Dot,
-  Try, Catch, Throw
+  Try, Catch, Throw, Fn, Union,
+  /* M-H：defer / assert / panic 进关键字表（同 fn/union 先例，用户不得同名）。 */
+  Defer, Assert, Panic
 };
 
 }  // namespace obr

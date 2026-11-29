@@ -11,6 +11,7 @@
    诊断英文 ASCII，描述符 2，前缀 infocmp:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -60,7 +61,7 @@ deRfun main(): int {
           writeErr(home, "infocmp: option requires an argument\n");
           return finish(home, 1L);
         }
-        copySpan(argPtr(home, index), term, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), term, argLen(home, index));
         memory::store64(argLen(home, index), term + 2048L);
       } else if (o == 65L || o == 66L || o == 67L || o == 73L) {
         /* -A -B -C -I 传统选项：接受，dir/参数随后。 */

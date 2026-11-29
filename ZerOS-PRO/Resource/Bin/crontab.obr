@@ -12,6 +12,7 @@
    诊断英文 ASCII，描述符 2，前缀 crontab:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -86,9 +87,9 @@ deRfun main(): int {
     }
     index = index + 1L;
   }
-  copySpan(dir, path, dirLen);
+  obr::oct::copy(dir, path, dirLen);
   memory::storeOctet(47L, path + dirLen * 8L);
-  copySpan(user, path + (dirLen + 1L) * 8L, userLen);
+  obr::oct::copy(user, path + (dirLen + 1L) * 8L, userLen);
   long plen = dirLen + 1L + userLen;
   if (mode == 114L) {
     plant(home, path, plen);
@@ -147,7 +148,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), text + total * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
       total = total + got;
       if (got < 4096L) {
         break;
@@ -198,7 +199,7 @@ deRfun main(): int {
     long fd = obr::proc::slot(home, 192L);
     obr::proc::close(home, fd);
     /* 派生 /bin/vi 编辑该文件。 */
-    long win = obr::proc::alloc(home, 139520L);
+    long win = obr::proc::alloc(home, 213248L);
     long scratch = obr::proc::alloc(home, 65728L);
     if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
       return finish(home, 1L);
@@ -242,7 +243,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), text + total * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
       total = total + got;
       if (got < 4096L) {
         break;
@@ -261,7 +262,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), text + total * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
       total = total + got;
       if (got < 4096L) {
         break;

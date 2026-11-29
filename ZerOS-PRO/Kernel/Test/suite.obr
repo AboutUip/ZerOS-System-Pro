@@ -8,7 +8,9 @@ import board;
 import obr.ui;
 
 deRfun scratch(): long {
-  return 1048576L + 2L * 268435456L + 65536L;
+  /* @generated:begin suite-scratch */
+  return 537985024L;
+  /* @generated:end suite-scratch */
 }
 
 deRfun words(): long {
@@ -191,7 +193,9 @@ deRfun checkCapacity(): long {
 }
 
 deRfun suiteShow(long code): void {
-  *(long*)6272 = 1L;
+  /* 语义而非巧合：6272 是请固件停笔的共享字；失败帧不能被 Starting 盖掉。 */
+  volatile long* stop = (volatile long*)6272;
+  *stop = 1L;
   string line = "CHECK FAILED";
   if (code == 1L) {
     line = "CHECK FAILED 1";

@@ -1,0 +1,43 @@
+/* P4 getrandom 探针：两次 16 B，非零且不相同。 */
+import memory;
+import obr.sys;
+
+deRfun allZero(long at, long count): long {
+  long index = 0L;
+  while (index < count) {
+    if (memory::loadOctet(at + index * 8L) != 0L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long first = home + 131072L;
+  long second = home + 131200L;
+  if (obr::sys::getrandom(first, 16L, 0L) != 16L) {
+    obr::sys::puts(2L, home, "randtest: first failed\n");
+    obr::sys::exit(1L);
+  }
+  if (obr::sys::getrandom(second, 16L, 0L) != 16L) {
+    obr::sys::puts(2L, home, "randtest: second failed\n");
+    obr::sys::exit(1L);
+  }
+  if (allZero(first, 16L) == 1L || allZero(second, 16L) == 1L) {
+    obr::sys::puts(2L, home, "randtest: zero block\n");
+    obr::sys::exit(1L);
+  }
+  long index = 0L;
+  while (index < 16L) {
+    if (memory::loadOctet(first + index * 8L) != memory::loadOctet(second + index * 8L)) {
+      obr::sys::puts(1L, home, "rand ok\n");
+      obr::sys::exit(0L);
+    }
+    index = index + 1L;
+  }
+  obr::sys::puts(2L, home, "randtest: repeated block\n");
+  obr::sys::exit(1L);
+  return 0;
+}

@@ -75,8 +75,8 @@ int expandAt(ExpandEnv& env, int index) {
 }  // namespace
 
 bool Generator::calm(const Expr& expr) const {
-    if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined || expr.kind == Expr::Kind::Name) return true;
-    /* 显式 cast 会借用 r1/r2/r3 做截断和浮点拆位，不能走“两个操作数都很安静”的免落盘快路。 */
+    if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined || expr.kind == Expr::Kind::Name || expr.kind == Expr::Kind::FnAddr) return true;
+    /* 显式 cast 会借用 r1/r2/r3 做截断和浮点拆位，不能走“两个操作数都很安静”的免落盘快路�?*/
     if (expr.kind == Expr::Kind::Cast) return false;
     if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Plus) return calm(expr.kids[0]);
     if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star) return calm(expr.kids[0]);
@@ -140,20 +140,22 @@ void Generator::prepareInline() {
       collectStmtList((*functions_)[static_cast<std::size_t>(index)].body, calls[static_cast<std::size_t>(index)], seenZap);
       const Function& current = (*functions_)[static_cast<std::size_t>(index)];
       if (seenZap || current.imported || !current.opcode.empty()) zap[static_cast<std::size_t>(index)] = 1;
-      /* 接口派发和 @Overwrite 覆盖链派发只认函数标签，方法不能因为只有一次静态调用就被内联掉。 */
+      /* 接口派发�?@Overwrite 覆盖链派发只认函数标签，方法不能因为只有一次静态调用就被内联掉�?*/
       if ((overwriteAny || (interfaces_ != nullptr && !interfaces_->empty())) && !current.owner.empty()) zap[static_cast<std::size_t>(index)] = 1;
-      /* 构造被 new 按函数标签调用（Lower 的 New 总走 emitIntegerCall，不在调用图里），
-         不能因为别处只有一次调用就被内联掉。析构同理（作用域尽头按标签调用）。 */
+      /* 构造被 new 按函数标签调用（Lower �?New 总走 emitIntegerCall，不在调用图里）�?         不能因为别处只有一次调用就被内联掉。析构同理（作用域尽头按标签调用）�?*/
       if (!current.owner.empty() && shortFunctionName(current.name) == current.owner) zap[static_cast<std::size_t>(index)] = 1;
       if (current.destruct || current.dtorFrame) zap[static_cast<std::size_t>(index)] = 1;
-      /* @Fails 的返回值通道（r1）是调用约定的一部分，必须按标签整段调用。
-         结构体参数/返回值的展平 ABI 同理（内联器不认识隐藏目的槽）。 */
+      /* M-H：defer 的合成记录按外层帧布局重放（清扫桩�?kFrame），不能内联�?*/
+      if (current.deferFrame) zap[static_cast<std::size_t>(index)] = 1;
+      /* M-F：取过地址的函数必须留一份带标签的函数体（fnaddr 指它）�?*/
+      if (current.addressed) zap[static_cast<std::size_t>(index)] = 1;
+      /* @Fails 的返回值通道（r1）是调用约定的一部分，必须按标签整段调用�?         结构体参�?返回值的展平 ABI 同理（内联器不认识隐藏目的槽）�?*/
       if (current.fails) zap[static_cast<std::size_t>(index)] = 1;
-      if (current.ret == TypeKind::Struct || current.ret == TypeKind::Span) zap[static_cast<std::size_t>(index)] = 1;
+      if (current.ret == TypeKind::Struct || current.ret == TypeKind::Union || current.ret == TypeKind::Span) zap[static_cast<std::size_t>(index)] = 1;
       for (const Param& param : current.params) {
-        /* M-C：out/ref 形参函数禁止内联（地址字 ABI 是调用约定的一部分，同结构体展平护栏）。 */
+        /* M-C：out/ref 形参函数禁止内联（地址�?ABI 是调用约定的一部分，同结构体展平护栏）�?*/
         if (param.mode != ParamMode::None) zap[static_cast<std::size_t>(index)] = 1;
-        if (param.type == TypeKind::Struct || param.type == TypeKind::Span) zap[static_cast<std::size_t>(index)] = 1;
+        if (param.type == TypeKind::Struct || param.type == TypeKind::Union || param.type == TypeKind::Span) zap[static_cast<std::size_t>(index)] = 1;
       }
     }
     std::vector<int> color(static_cast<std::size_t>(count), 0);
@@ -182,7 +184,7 @@ void Generator::prepareInline() {
     for (int index = 0; index < count; index += 1) {
       const bool quiet = zap[static_cast<std::size_t>(index)] == 0 && cyclic[static_cast<std::size_t>(index)] == 0;
       const int called = sites[static_cast<std::size_t>(index)];
-      /* 只被调用一次的，整段嵌进那一处。短小、没有循环和 static 的，调用再多也展开，只要不超过 96 处、展开后不超过 8 条语句。 */
+      /* 只被调用一次的，整段嵌进那一处。短小、没有循环和 static 的，调用再多也展开，只要不超过 96 处、展开后不超过 8 条语句�?*/
       if (quiet && called == 1) {
         inlineOk_[static_cast<std::size_t>(index)] = 1;
       } else if (quiet && shapes[static_cast<std::size_t>(index)].open && called >= 2 && called <= 96 && expandAt(env, index) <= 8) {
@@ -194,7 +196,7 @@ void Generator::prepareInline() {
 bool Generator::standalone(const Function& function) {
     if (!function.opcode.empty() || function.imported) return false;
     prepareInline();
-    if (function.name == "main" || function.exported) return true;
+    if (function.name == "main" || function.exported || function.separateExport || function.addressed) return true;
     const int index = functionIndex(function);
     if (index < 0) return true;
     return !inlineable(index);
@@ -266,19 +268,17 @@ void Generator::emitInline(const Expr& expr, const Function& target) {
     next.file = target.origin;
     next.function = target.name;
     next.line = target.line;
-    /* 被调方自己的析构帧 + 内联边界：被调方的 return 只清自己的帧，
-       不许越过边界去清调用方的记录（否则析构会在调用中途被重复跑）。 */
+    /* 被调方自己的析构�?+ 内联边界：被调方�?return 只清自己的帧�?       不许越过边界去清调用方的记录（否则析构会在调用中途被重复跑）�?*/
     dtorFrames_.emplace_back();
     const std::size_t savedBarrier = dtorBarrier_;
     dtorBarrier_ = dtorFrames_.size() - 1;
-    /* M-C：展开体里的名字是被调方的槽（含偏移重映射），out/ref 判定按被调方查——
-       out/ref 函数禁内联，被调方没有 out/ref 形参，调用方的出参槽不会被误认。 */
+    /* M-C：展开体里的名字是被调方的槽（含偏移重映射），out/ref 判定按被调方查—�?       out/ref 函数禁内联，被调方没�?out/ref 形参，调用方的出参槽不会被误认�?*/
     const Function* savedFn = currentFn_;
     currentFn_ = &target;
     {
       const SiteGuard guard(*this, next);
       for (const Stmt& stmt : target.body) emitStmt(stmt, target.ret);
-      /* 落穿到内联尾的清理（return 都各自清完跳走了）；函数尾是 return 时没有落穿。 */
+      /* 落穿到内联尾的清理（return 都各自清完跳走了）；函数尾是 return 时没有落穿�?*/
       if (!endsWithReturn(target.body)) emitFrameEndDtors(dtorFrames_.back());
       emit(end + ":");
     }

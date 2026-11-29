@@ -17,6 +17,16 @@
 
 `arg.obr` 读这张表。每个命令自己有 `main`。
 
+## ip / arp / ping
+
+初版网络命令，静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.print.obr`，不依赖新的 `.zdll`。
+
+- `ip`：读取 `/etc/network.conf`，打印 `ip <地址>/<前缀> gateway <网关> mac <MAC> wire <线>`；只读，不探测 NIC。
+- `arp <IP>`：发 ARP request；在线打印 `<IP> -> <MAC>` 并退出 0，3 次重试后超时打印 `arp: no reply 4` 并退出 4，参数不合法退出 2。
+- `ping <IP>`：ARP 解析后发 4 个 ICMP echo；在线打印 `4/4 packets received` 并退出 0，无 reply 退出 4，参数不合法退出 2。
+
+`arp`/`ping` 收发前调用 `net::ready`；Rust 服务未启动或线不匹配时打印 `nic not ready <状态>` 并失败，不回退 loopback/UDP。默认线是 `wire=virtual`，由 Rust `VirtualSwitch` 提供独立虚拟段。
+
 ## pwd
 
 规范页：`utilities/pwd.html`。状态：待测。
@@ -92,3 +102,17 @@
 没有操作数就从 `.` 开始。`--` 结束选项。`-a` 显示点开头的名字，但仍不显示 `.` 和 `..`。`-d` 只显示目录；操作数自己是文件时仍打印。`-L` 是从操作数往下最多再显示几层，`0` 到 `31`，`-L2` 和 `-L 2` 相同。没有 `-L` 时最多 31 层。
 
 每一层按无符号八位组排序后画出。框线是 UTF-8。多个操作数各画一棵，最后空一行再写 `N directories, M files`，1 用单数。一层超过 256 项写 `tree: 路径: too many entries`。不认识的选项写 `tree: invalid option`。层数不合法写 `tree: invalid level`。诊断在标准错误。有失败则退出 1。
+
+## vi
+
+形式：`vi [-rR] [-c command] [-t tag] [-w size] [--] [file]`。全屏显示走服务 73–77（gridInfo/gridRead/gridWrite/gridCursor/gridScroll），不再用单行回车重画。
+
+普通模式：`h j k l`、方向键、`0`、`$`、`G`、`gg`、`x`、`dd`、`i`、`a`、`o`、`O`、`/`、`?`、`n`、`N`、`:`、`ZZ`。插入模式支持可打印字节、回车拆行、退格、Tab、ESC。命令模式支持 `:q`、`:q!`、`:w`、`:w path`、`:wq`、`:x`、`:e`、`:e!`、`:行号`、`:$`、`:help`。`-c` 的命令走同一套命令模式子集。
+
+当前不实现宏、寄存器、块选择、撤销栈、语法高亮、diff 模式、`?25` 光标隐藏/闪烁和备用屏幕。`-w` 只校验参数，窗口由实际屏幕行数决定。退出码：正常 0；带未写修改退出 1；文件/参数错误 1。
+
+## top
+
+形式：`top [-d seconds] [--once] [--]`。全屏显示任务表，数据来自服务 33，每 `d` 秒刷新（默认 1 秒）。`q` 或 Ctrl-C 退出，`r` 立即刷新；`--once` 画一帧后退出，供脚本和语料使用。
+
+列是 PID、PPID、状态（R/S/T/Z）、核心、UID、VSZ（KiB）和命令名。没有累计 CPU 时间，所以没有 `%CPU`。`-d` 接受 1 到 60 秒；`--help` 打印用法并退出 0。

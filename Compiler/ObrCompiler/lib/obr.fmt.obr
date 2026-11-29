@@ -1,0 +1,231 @@
+/* 整数和字符串格式化。无状态，和程序一起编译（不像 obr.print 那样编 .zdll）。
+   字符串构造走 obr.text::from；这里不做 UTF-8 编解码，也不碰文件。 */
+import obr.fmt;
+import obr.text;
+
+/* 一个数位的码点（小写）。 */
+deRfun fmtDigit(long digit): long {
+  if (digit < 10L) {
+    return 48L + digit;
+  }
+  return 97L + digit - 10L;
+}
+
+@Fails deRfun obr::fmt::text(long value, long base, long width, long fill, long align): string {
+  if (base < 2L || base > 36L) {
+    throw fail.of(1);
+  }
+  if (width < 0L || width > 256L) {
+    throw fail.of(2);
+  }
+  if (fill < 0L || fill > 255L) {
+    throw fail.of(3);
+  }
+  if (align != 0L && align != 1L) {
+    throw fail.of(5);
+  }
+  /* 先低位到高位收数位。remainder 对负数也是负的，取绝对值即可；
+     最小的负数不取相反数，直接按负值除到 0。 */
+  array[long] digits = new array[long](72);
+  long count = 0L;
+  long rest = value;
+  while (rest != 0L) {
+    long digit = rest % base;
+    if (digit < 0L) {
+      digit = 0L - digit;
+    }
+    digits[count] = fmtDigit(digit);
+    count = count + 1L;
+    rest = rest / base;
+  }
+  if (count == 0L) {
+    digits[0] = 48L;
+    count = 1L;
+  }
+  long sign = 0L;
+  if (value < 0L) {
+    sign = 1L;
+  }
+  long body = count + sign;
+  long pad = 0L;
+  if (width > body) {
+    pad = width - body;
+  }
+  long total = body + pad;
+  array[long] out = new array[long](total);
+  long at = 0L;
+  /* 右对齐的补零写在减号之后（同 printf：-42 的 %05d 是 -0042），
+     空格填充写在减号之前。 */
+  if (align == 0L && fill != 48L) {
+    while (at < pad) {
+      out[at] = fill;
+      at = at + 1L;
+    }
+  }
+  if (sign != 0L) {
+    out[at] = 45L;
+    at = at + 1L;
+  }
+  if (align == 0L && fill == 48L) {
+    while (at < pad + sign) {
+      out[at] = fill;
+      at = at + 1L;
+    }
+  }
+  long index = count - 1L;
+  while (index >= 0L) {
+    out[at] = digits[index];
+    at = at + 1L;
+    index = index - 1L;
+  }
+  while (at < total) {
+    out[at] = fill;
+    at = at + 1L;
+  }
+  return obr::text::from(out, total);
+}
+
+@Fails deRfun obr::fmt::format(string spec, long value): string {
+  long count = length(spec);
+  if (count < 1L || count > 256L) {
+    throw fail.of(4);
+  }
+  array[long] out = new array[long](1024);
+  long at = 0L;
+  long index = 0L;
+  long converted = 0L;
+  while (index < count) {
+    long unit = spec[index];
+    if (unit != 37L) {
+      out[at] = unit;
+      at = at + 1L;
+      index = index + 1L;
+    } else {
+      if (index + 1L < count && (long)spec[index + 1L] == 37L) {
+        out[at] = 37L;
+        at = at + 1L;
+        index = index + 2L;
+      } else {
+        if (converted != 0L) {
+          throw fail.of(4);
+        }
+        index = index + 1L;
+        long align = 0L;
+        long fill = 32L;
+        while (index < count) {
+          long flag = spec[index];
+          if (flag == 45L) {
+            align = 1L;
+            index = index + 1L;
+          } else if (flag == 48L) {
+            fill = 48L;
+            index = index + 1L;
+          } else {
+            break;
+          }
+        }
+        long width = 0L;
+        while (index < count && (long)spec[index] >= 48L && (long)spec[index] <= 57L) {
+          width = width * 10L + ((long)spec[index] - 48L);
+          if (width > 256L) {
+            throw fail.of(2);
+          }
+          index = index + 1L;
+        }
+        /* 左对齐时 '0' 不生效（同 printf）。 */
+        if (align != 0L) {
+          fill = 32L;
+        }
+        if (index >= count) {
+          throw fail.of(4);
+        }
+        long conv = spec[index];
+        index = index + 1L;
+        long base = 10L;
+        long upper = 0L;
+        if (conv == 100L || conv == 105L) {
+          base = 10L;
+        } else if (conv == 120L) {
+          base = 16L;
+        } else if (conv == 88L) {
+          base = 16L;
+          upper = 1L;
+        } else if (conv == 111L) {
+          base = 8L;
+        } else if (conv == 98L) {
+          base = 2L;
+        } else {
+          throw fail.of(4);
+        }
+        string piece = obr::fmt::text(value, base, width, fill, align);
+        long pieceLen = length(piece);
+        long pieceIndex = 0L;
+        while (pieceIndex < pieceLen) {
+          long pieceUnit = piece[pieceIndex];
+          if (upper != 0L && pieceUnit >= 97L && pieceUnit <= 122L) {
+            pieceUnit = pieceUnit - 32L;
+          }
+          if (at >= 1024L) {
+            throw fail.of(4);
+          }
+          out[at] = pieceUnit;
+          at = at + 1L;
+          pieceIndex = pieceIndex + 1L;
+        }
+        converted = 1L;
+      }
+    }
+  }
+  if (converted == 0L) {
+    throw fail.of(4);
+  }
+  return obr::text::from(out, at);
+}
+
+@Fails deRfun obr::fmt::pad(string text, long width, long fill, long align): string {
+  if (width < 0L || width > 256L) {
+    throw fail.of(2);
+  }
+  if (fill < 0L || fill > 255L) {
+    throw fail.of(3);
+  }
+  if (align != 0L && align != 1L) {
+    throw fail.of(5);
+  }
+  long count = length(text);
+  if (count >= width) {
+    return text;
+  }
+  long padCount = width - count;
+  array[long] out = new array[long](width);
+  long at = 0L;
+  if (align == 0L) {
+    while (at < padCount) {
+      out[at] = fill;
+      at = at + 1L;
+    }
+  }
+  long index = 0L;
+  while (index < count) {
+    out[at] = (long)text[index];
+    at = at + 1L;
+    index = index + 1L;
+  }
+  while (at < width) {
+    out[at] = fill;
+    at = at + 1L;
+  }
+  return obr::text::from(out, width);
+}
+
+@Fails deRfun obr::fmt::hex(long value, long digits): string {
+  return obr::fmt::text(value, 16L, digits, 48L, 0L);
+}
+
+@Fails deRfun obr::fmt::dec(long value): string {
+  return obr::fmt::text(value, 10L, 0L, 32L, 0L);
+}
+
+@Fails deRfun obr::fmt::bin(long value, long digits): string {
+  return obr::fmt::text(value, 2L, digits, 48L, 0L);
+}

@@ -1,0 +1,187 @@
+/* P3 passwd（bootstrap）：root 改指定用户口令。
+   读口令（关闭 echo）-> PBKDF2-HMAC-SHA256 200k -> base64 -> 重写 /etc/shadow。
+   用户自助改密/旧口令校验/锁定/限速留后续。 */
+import memory;
+import obr.sys;
+import sha256;
+import pbkdf2;
+import base64;
+
+deRfun appendByte(long base, long pos, long value): long {
+  memory::storeOctet(value, base + pos * 8L);
+  return pos + 1L;
+}
+
+deRfun appendText(long base, long pos, string text): long {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], base + pos * 8L);
+    pos = pos + 1L;
+    index = index + 1L;
+  }
+  return pos;
+}
+
+deRfun appendSlice(long base, long pos, long at, long count): long {
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet(at + index * 8L), base + pos * 8L);
+    pos = pos + 1L;
+    index = index + 1L;
+  }
+  return pos;
+}
+
+deRfun putPath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::getuid() != 0L) {
+    obr::sys::puts(2L, home, "passwd: root only (bootstrap)\n");
+    obr::sys::exit(1L);
+  }
+  long targetAt = home + 130500L;
+  long targetLen = 4L;
+  if (obr::sys::argc(home) > 1L) {
+    targetAt = obr::sys::argPtr(home, 1L);
+    targetLen = obr::sys::argLen(home, 1L);
+  } else {
+    memory::storeOctet(114L, targetAt);
+    memory::storeOctet(111L, targetAt + 8L);
+    memory::storeOctet(111L, targetAt + 16L);
+    memory::storeOctet(116L, targetAt + 24L);
+  }
+  long path = home + 16384L;
+  putPath(path, "/etc/shadow");
+  long attr = home + 130400L;
+  long oldTermios = 3L;
+  if (obr::sys::tcgetattr(0L, attr) == 0L) {
+    oldTermios = memory::load64(attr);
+    memory::store64(1L, attr);
+    obr::sys::tcsetattr(0L, attr);
+  }
+  obr::sys::puts(2L, home, "New password: ");
+  long password = home + 130000L;
+  long passwordLen = 0L;
+  while (1) {
+    long got = obr::sys::read(0L, password, 128L);
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    if (got <= 0L) {
+      memory::store64(oldTermios, attr);
+      obr::sys::tcsetattr(0L, attr);
+      obr::sys::puts(2L, home, "\npasswd: read failed\n");
+      obr::sys::exit(1L);
+    }
+    passwordLen = got;
+    if (passwordLen > 0L && memory::loadOctet(password + (passwordLen - 1L) * 8L) == 10L) {
+      passwordLen = passwordLen - 1L;
+    }
+    break;
+  }
+  memory::store64(oldTermios, attr);
+  obr::sys::tcsetattr(0L, attr);
+  obr::sys::putc(2L, home, 10L);
+  if (passwordLen < 1L) {
+    obr::sys::puts(2L, home, "passwd: empty password\n");
+    obr::sys::exit(1L);
+  }
+  long salt = home + 130200L;
+  long hash = home + 130300L;
+  if (obr::sys::getrandom(salt, 16L, 0L) != 16L) {
+    obr::sys::puts(2L, home, "passwd: no entropy\n");
+    obr::sys::exit(1L);
+  }
+  if (pbkdf2Sha256(password, passwordLen, salt, 16L, 200000L, hash, 32L) != 0L) {
+    obr::sys::puts(2L, home, "passwd: kdf failed\n");
+    obr::sys::exit(1L);
+  }
+  long saltB64 = home + 130600L;
+  long hashB64 = home + 130800L;
+  if (base64Encode(salt, 16L, saltB64) != 24L || base64Encode(hash, 32L, hashB64) != 44L) {
+    obr::sys::puts(2L, home, "passwd: base64 failed\n");
+    obr::sys::exit(1L);
+  }
+  long record = home + 132000L;
+  long recordLen = 0L;
+  recordLen = appendSlice(record, recordLen, targetAt, targetLen);
+  recordLen = appendText(record, recordLen, ":$pbkdf2-sha256$v=1$i=200000$s=");
+  recordLen = appendSlice(record, recordLen, saltB64, 24L);
+  recordLen = appendText(record, recordLen, "$h=");
+  recordLen = appendSlice(record, recordLen, hashB64, 44L);
+  recordLen = appendText(record, recordLen, ":0:0:99999:7:::\n");
+
+  long fd = obr::sys::openAt(path, 0L);
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "passwd: open shadow failed\n");
+    obr::sys::exit(1L);
+  }
+  long shadow = home + 140000L;
+  long shadowLen = obr::sys::read(fd, shadow, 4096L);
+  obr::sys::close(fd);
+  if (shadowLen < 0L) {
+    obr::sys::puts(2L, home, "passwd: read shadow failed\n");
+    obr::sys::exit(1L);
+  }
+  long out = home + 150000L;
+  long outLen = 0L;
+  long found = 0L;
+  long lineStart = 0L;
+  long cursor = 0L;
+  while (cursor <= shadowLen) {
+    if (cursor == shadowLen || memory::loadOctet(shadow + cursor * 8L) == 10L) {
+      long lineLen = cursor - lineStart;
+      long match = 1L;
+      if (lineLen < targetLen) {
+        match = 0L;
+      }
+      long index = 0L;
+      while (match == 1L && index < targetLen) {
+        if (memory::loadOctet(shadow + (lineStart + index) * 8L) != memory::loadOctet(targetAt + index * 8L)) {
+          match = 0L;
+        }
+        index = index + 1L;
+      }
+      if (match == 1L && lineLen > targetLen && memory::loadOctet(shadow + (lineStart + targetLen) * 8L) != 58L) {
+        match = 0L;
+      }
+      if (match == 1L) {
+        outLen = appendSlice(out, outLen, record, recordLen);
+        found = 1L;
+      } else {
+        outLen = appendSlice(out, outLen, shadow + lineStart * 8L, lineLen);
+        if (cursor < shadowLen) {
+          outLen = appendByte(out, outLen, 10L);
+        }
+      }
+      lineStart = cursor + 1L;
+    }
+    cursor = cursor + 1L;
+  }
+  if (found == 0L) {
+    outLen = appendSlice(out, outLen, record, recordLen);
+  }
+  fd = obr::sys::openAt(path, 1L);
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "passwd: write shadow failed\n");
+    obr::sys::exit(1L);
+  }
+  if (obr::sys::write(fd, out, outLen) != outLen) {
+    obr::sys::close(fd);
+    obr::sys::puts(2L, home, "passwd: short write\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::close(fd);
+  obr::sys::puts(1L, home, "passwd: updated\n");
+  obr::sys::exit(0L);
+  return 0;
+}

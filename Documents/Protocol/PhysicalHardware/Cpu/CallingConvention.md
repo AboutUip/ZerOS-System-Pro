@@ -1,7 +1,7 @@
 # ZAP 调用约定
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Cpu/CallingConvention.md`  
-> 规范状态：**规范性（Normative）**，约束使用短形式 `call` / `ret` / `icall` / `iret` 的程序、汇编器与编译器  
+> 规范状态：**规范性（Normative）**，约束使用短形式 `call` / `ret` / `icall` / `icret` 的程序、汇编器与编译器  
 > 不构成 ZCP1 符合性条件。CPU 必须把 8 个寄存器当作同一种整数寄存器，禁止因本约定拒绝一条指令
 
 寄存器文本名仍是 `r0` 至 `r7`。编号增加时沿用 `r` 加十进制编号。本约定不给寄存器另起硬件名字。
@@ -16,7 +16,7 @@
 | `r3` | 第 3 个参数，也可当临时 | 调用者 |
 | `r4` | 第 4 个参数，也可当临时 | 调用者 |
 | `r5` | 第 5 个参数，也可当临时 | 调用者 |
-| `r6` | 第 6 个参数。`icall` / `iret` 的链接也占用这里 | 调用者；链接见 §2 |
+| `r6` | 第 6 个参数。`icall` / `icret` 的链接也占用这里 | 调用者；链接见 §2 |
 | `r7` | `call` / `ret` 的链接 | 见 §2 |
 
 第 7 个及以后的参数放在调用双方约定的存储里，每个 64 位。调用方按参数顺序放下，被调用方返回前把栈指针对回进入时的位置。
@@ -32,7 +32,9 @@
 | `call 标号` | `link r7, 标号` |
 | `ret` | `jmp r7` |
 | `icall 标号` | `link r6, 标号` |
-| `iret` | `jmp r6` |
+| `icret` | `jmp r6` |
+
+ZCP2 的 `iret` 是中断返回，不再是 `jmp r6` 的短形式；旧写的 `iret` 短形式一律改名为 `icret`。汇编器遇到旧 `iret` 必须报错，不得静默展开。
 
 `call rD, 编号` 与 `ret rD` 是 ZCP1 指令，寄存器由程序自己写明。本约定不改写它们。
 
@@ -44,7 +46,7 @@
 
 一条序列既不被 `call` / `icall` 进入，自己也不执行 `call` / `icall` 时，可以借用 `r6` 和 `r7` 存放数据。
 
-`gpu.box` 的六个操作数已经占满 `r0` 至 `r5` 时，新编号可以写入 `r6` 或 `r7`。写入之前若该寄存器里有活着的链接，必须先存进存储，用完再写回，然后才能 `ret` 或 `iret`。
+`gpu.box` 的六个操作数已经占满 `r0` 至 `r5` 时，新编号可以写入 `r6` 或 `r7`。写入之前若该寄存器里有活着的链接，必须先存进存储，用完再写回，然后才能 `ret` 或 `icret`。
 
 `chars "文本"` 改写 `r0`，并把每个字形交给 `r1` 里已经存在的文本节点。执行 `chars` 之前 `r1` 必须是该节点。
 
@@ -52,9 +54,9 @@
 
 - CPU 如何检查寄存器编号；
 - 把 `r0` 至 `r7` 改成带职责的硬件名字；
-- 超过 8 个 ZAP 寄存器时的参数个数；
+- 超过 8 个 ZAP 文本寄存器时的参数个数；
 - 原生指令字节怎样压栈。那一条取指把线性位地址压进栈，见 [ZCP1.md](./ZCP1.md) §4.12。寄存器怎么对应见 §5；
-- 原生 `0F 3F` 系统调用的回复寄存器。回复写入编码指定的原生寄存器，不是本节的 `r0`。
+- syscall 的门禁/权限；只规定 ABI 寄存器与错误返回，权限归 ADR-002/010。
 
 ## 5. 原生编码
 
@@ -66,11 +68,21 @@
 | `r1` | `rdi`，第 1 个参数 |
 | `r2` | `rsi`，第 2 个参数 |
 | `r3` | `rdx`，第 3 个参数 |
-| `r4` | `rcx`，第 4 个参数 |
+| `r4` | `r10`，第 4 个参数 |
 | `r5` | `r8`，第 5 个参数 |
 | `r6` | `r9`，第 6 个参数。短形式 `icall` 仍展开成 `link r6`，所以带第 6 个参数的默认调用使用 `call` |
-| `r7` | `r10`，`call` 链接 |
+| `r7` | `r11`，`call` 链接 |
 
-第 7 个及以后的参数仍在双方的存储里。`rbx`、`rbp`、`r12` 至 `r15` 不参与这 8 个文本名，编译器不分配它们。使用它们的被调用方必须保存并写回。
+第 7 个及以后的参数仍在双方的存储里；syscall 走 §6 的用户栈规则。`rbx`、`rbp`、`r12` 至 `r15` 不参与这 8 个文本名，编译器不分配它们。使用它们的被调用方必须保存并写回。
+
+## 6. ZCP2 syscall ABI v2 与 trap frame
+
+- 原生 16 GPR：`rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi, r8, r9, r10, r11, r12, r13, r14, r15`。ZAP 文本 `r0–r7` 只按 §5 别名，不是原生编号。
+- `syscall`：`rax` = 号；参数 1–6 = `rdi, rsi, rdx, r10, r8, r9`；第 7 个及以后从用户 `sp+0`、`sp+8`… 取，每个 8 B。指针/长度/地址槽的 bits 63:32 必须为 0；整数标量允许完整 64-bit。
+- 返回：`rax` = 结果，或 `[-4095,-1]` 的负 errno；`r1` 无 errno 语义；`sp` 在返回后保持；除 `rax` 外 GPR 调用后 clobbered（`rcx`/`r11` 是 scratch）。
+- 每层 trap frame 固定 **256 B/32 字**：64 B 硬件帧（`pc, sp, flags, cause, error, cap, aux, reserved`）+ 192 B `pt_regs`（16 GPR 128 B + 8 metadata：`syscall_no, orig_rax, errno, tls, trap_depth, reserved×3`）。硬件帧在 `pt_regs+192`；`Thread.trapFrame` 指最外层 `pt_regs`，`Thread.ksp` 是 live kernel rsp，`Thread.current_pt_regs` 指最内层；三者都是 64-bit 字节地址。
+- 没有硬件 fixup 窗口/`FIXUP` cause；所有用户 `#PF` 正常投递，`handle_mm_fault` 先跑，只有不可解析 fault 才走软件 exception table 返回 `-EFAULT`。
+- `sret` 用于 syscall/同步 trap 返回；`iret` 用于 IRQ 返回；两者只校验 reserved/特权/canonical，不预检目标页权限。`pc` 是 35-bit 位地址；`sp` 是 64-bit 字节地址（bits 63:32=0）。
+- 旧 ZCP1 syscall/`iret` 短形式不兼容；旧二进制只放带 hash 的 artifact store，不提供 shim。
 
 原生 `call` 执行时，`rsp` 里的八位组地址必须能被 16 整除。被调用方入口把 `rsp` 减 8，返回前加回。没有红色区：调用方不得假定 `rsp` 之下的八位组在 `call` 之后仍保持。

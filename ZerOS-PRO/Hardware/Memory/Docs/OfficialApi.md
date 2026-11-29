@@ -49,9 +49,9 @@
 | `Config.MemoryIdByteLength` | `256` | 协议固定常量 |
 | `Config.MemoryVendorMaxLength` | `16` | 协议固定常量 |
 | `Config.BitsPerByte` | `8` | 协议固定常量 |
-| `Config.ShallowDimension` | `145` | 官方标定。浅切块数 |
+| `Config.ShallowDimension` | `256` | 官方标定。由 `MachineSpec.json` 的 `ram.shallowPolicy` 派生；ZMP1 不要求它等于 `UnitCount` |
 | `Config.DeepDimension` | `8` | 官方标定。单块嵌套深度上限 |
-| `Config.UnitCount` | `145` | 官方标定。协议上界是 `4294967296` |
+| `Config.UnitCount` | `256` | 官方标定。由 `MachineSpec.json` 的 `ram.unitCount` 派生；协议上界是 `4294967296` |
 | `Config.UnitSizeBytes` | `2097152` | 官方标定，单位字节；加载时经 `uint32OrThrow` |
 | `Config.TotalSizeBytes` | `0n` | 发布前的初值。发布后等于各颗 `Cells.length` 之和，类型是 `bigint` |
 | `Config.MemoryId` | 256 个字符 `0` | 发布前按 ZMP1 判定为禁用。发布后是一条已启用的可打印 ASCII |
@@ -61,7 +61,7 @@
 
 类型名 `BitsPerByte`、`UnitSizeBytes`、`ShallowDimension`、`DeepDimension`、`UnitCount`、`TotalSizeBytes`、`MemoryId`、`MemoryVendor`，以及 `DimensionConfig`、`UnitConfig`、`IdentityConfig`，是这份实现的 TypeScript 类型。数值规则以 ZMP1 为准。
 
-当前标定下，153 颗都成功时 `TotalSizeBytes` 为 `320864256n`。
+当前标定下，256 颗都成功时 `TotalSizeBytes` 为 `536870912n`（512 MiB）。
 
 ## 3. 颗粒与总控
 
@@ -93,7 +93,7 @@
 | 成员 | 官方含义 |
 |------|----------|
 | `Units` | `UnitIndexId → MemoryUnit`。成功时条目数等于 `Config.UnitCount`，构造后冻结增删改绑。键由 `crypto.getRandomValues` 生成，长度 `UnitIndexIdLength`（16），字符来自 `UnitIndexIdAlphabet` |
-| `Blocks` | 浅切根块。长度等于 `Config.ShallowDimension`（当前 145）。`BlockIndex` 从 0 升序。每块 `NestingDepth` 为 1，`ChildIndex` 为 `null`，`Children` 为空，`Owner` 为 `null`。当前标定下每一块是 `16777216` 个位元 |
+| `Blocks` | 浅切根块。长度等于 `Config.ShallowDimension`（当前 256）。`BlockIndex` 从 0 升序。每块 `NestingDepth` 为 1，`ChildIndex` 为 `null`，`Children` 为空，`Owner` 为 `null`。当前标定下每一块是 `16777216` 个位元 |
 | `Events` / `Signals` | 构造收尾追加 `ShallowCutCompleted`（`Subject` 为块数），并写入 `Ready`。`Deepen` 成功追加 `Deepened`。`Claim` / `Release` 成功追加 `Claimed` / `Released` |
 | `Exceptions` | 总控级 `MemoryException` 数组 |
 | `ReadBit` / `WriteBit` / `ReadOctet` / `WriteOctet` / `ReadInteger` / `WriteInteger` | 第一个参数是 `UnitOrdinal`。先检查序号，再转交那一颗 |
@@ -108,7 +108,7 @@
 
 `UnitIndexId` 只是颗粒表的键。它不是 ZMP1 的 `MemoryId`，也不是 `UnitOrdinal`。
 
-当前标定下，153 颗各 `16777216` 位元，合计 `2566914048`。浅切块数也是 153，所以每一块同样是 `16777216` 位元。前 `2148532224` 个位元是固件和八颗核心的窗口。接着到 `2432696320` 由监督核按页映射文件。最后 `134217728` 位是兼容尾区，映射表不包含这一段。颗粒数不是 ZMP1 要第三方照抄的常量。
+当前标定下，256 颗各 `16777216` 位元，合计 `4294967296`（512 MiB）。浅切块数也是 256，所以每一块同样是 `16777216` 位元。前 `2148532224` 个位元是固件和八颗核心的窗口。接着到 `4160749568` 由监督核按页映射文件。最后 `134217728` 位是兼容尾区，映射表不包含这一段。颗粒数不是 ZMP1 要第三方照抄的常量；改容量只改 `MachineSpec.json` 的 `ram`，再跑生成器。
 
 ### `MemoryBlock`
 

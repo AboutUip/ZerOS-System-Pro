@@ -134,6 +134,22 @@ namespace parse {
         expr = std::move(index);
         continue;
       }
+      /* M-F：函数指针值的间接调用——`fptr(实参)` 的 fptr 解析成变量后在这里收；
+         `table[i](实参)` / `obj.cb(实参)` / `(*p)(实参)` 也走这一支（Call + -30，kids[0] 是被调值）。 */
+      if (eat(Tok::LParen)) {
+        Expr call;
+        call.kind = Expr::Kind::Call;
+        call.integer = -30;
+        call.kids.push_back(std::move(expr));
+        if (!check(Tok::RParen)) {
+          do {
+            call.kids.push_back(parseExpr());
+          } while (eat(Tok::Comma));
+        }
+        expect(Tok::RParen, "调用缺少 )");
+        expr = std::move(call);
+        continue;
+      }
       break;
     }
     /* `?` 是失败传播后缀（M3）。三元的 `?` 后面一定是表达式；只有后面紧跟

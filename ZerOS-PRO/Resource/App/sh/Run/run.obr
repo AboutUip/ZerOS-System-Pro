@@ -25,6 +25,7 @@ import bjob;
 import run;
 
 
+
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
    ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun u8(long addr): long {
@@ -152,7 +153,8 @@ deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, lo
     return 1L;
   }
   plantRaw(home, destAt(work), got);
-  if (obr::proc::spawn(home, 0L) != 0L) {
+  long spawnCore = memory::load64(work + 50048L);
+  if (obr::proc::spawn(home, spawnCore) != 0L) {
     sayMissing(home, work, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), ": command not found\n");
     return 127L;
   }
@@ -166,121 +168,94 @@ deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, lo
 /* 内建分发。名字表在 builtin，实现分在 bflow/bvar/bopt/bcmd/bio/bjob。
    返回 -1 表示本壳不落这一条（newgrp），调用方改走外部派生。 */
 deRfun doBuiltin(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving, long id): long {
-  if (id == 1L) {
-    /* : 只回 0。 */
-    return 0L;
+  switch (id) {
+    case 1L:
+      /* : 只回 0。 */
+      return 0L;
+    case 2L:
+      return doCd(home, work, cmd, env, command);
+    case 3L:
+      return bfDot(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 4L:
+      return bfExit(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 5L:
+      return doHistory(home, state, work);
+    case 6L:
+      sayByte(home, work, 12L);
+      return 0L;
+    case 7L:
+      return bcAlias(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 8L:
+    case 18L:
+    case 21L:
+      /* bg fg jobs：没有作业表，明确报不支持。 */
+      sayErr(home, "sh: job control is not supported on this system\n");
+      return 1L;
+    case 9L:
+      return bfBreak(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 10L:
+      return bcCommand(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 11L:
+      return bfContinue(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 12L:
+      return bcEcho(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 13L:
+      return bfEval(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 14L:
+      return bfExec(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 15L:
+      return bvExport(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 16L:
+      return 1L;
+    case 17L:
+      return bcFc(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 19L:
+      return boGetopts(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 20L:
+      return bcHash(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 22L:
+    case 23L:
+      /* kill、newgrp：派生 /bin 同名工具，行为即工具行为。 */
+      return -1L;
+    case 24L:
+      return bcPwd(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 25L:
+      return biRead(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 26L:
+      return bvReadonly(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 27L:
+      return bfReturn(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 28L:
+      return bvSet(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 29L:
+      return bvShift(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 30L:
+      /* times：内核没有 CPU 记账面，不写假的 0m0.00s。 */
+      sayErr(home, "sh: times: CPU time accounting is not available on this system\n");
+      return 1L;
+    case 31L:
+      return boTrap(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 32L:
+      return 0L;
+    case 33L:
+      return bcType(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 34L:
+      /* ulimit：内核没有资源限制面，不记假状态。 */
+      sayErr(home, "sh: ulimit: resource limits are not available on this system\n");
+      return 1L;
+    case 35L:
+      return biUmask(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 36L:
+      return bcUnalias(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 37L:
+      return bvUnset(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 38L:
+      return bjWait(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    case 39L:
+      return bsu(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
+    default:
+      return -1L;
   }
-  if (id == 2L) {
-    return doCd(home, work, cmd, env, command);
-  }
-  if (id == 3L) {
-    return bfDot(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 4L) {
-    return bfExit(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 5L) {
-    return doHistory(home, state, work);
-  }
-  if (id == 6L) {
-    sayByte(home, work, 12L);
-    return 0L;
-  }
-  if (id == 7L) {
-    return bcAlias(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 8L || id == 18L || id == 21L) {
-    /* bg fg jobs：没有作业表，明确报不支持。 */
-    sayErr(home, "sh: job control is not supported on this system\n");
-    return 1L;
-  }
-  if (id == 9L) {
-    return bfBreak(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 10L) {
-    return bcCommand(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 11L) {
-    return bfContinue(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 12L) {
-    return bcEcho(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 13L) {
-    return bfEval(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 14L) {
-    return bfExec(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 15L) {
-    return bvExport(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 16L) {
-    return 1L;
-  }
-  if (id == 17L) {
-    return bcFc(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 19L) {
-    return boGetopts(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 20L) {
-    return bcHash(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 22L || id == 23L) {
-    /* kill、newgrp：派生 /bin 同名工具，行为即工具行为。 */
-    return -1L;
-  }
-  if (id == 24L) {
-    return bcPwd(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 25L) {
-    return biRead(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 26L) {
-    return bvReadonly(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 27L) {
-    return bfReturn(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 28L) {
-    return bvSet(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 29L) {
-    return bvShift(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 30L) {
-    /* times：内核没有 CPU 记账面，不写假的 0m0.00s。 */
-    sayErr(home, "sh: times: CPU time accounting is not available on this system\n");
-    return 1L;
-  }
-  if (id == 31L) {
-    return boTrap(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 32L) {
-    return 0L;
-  }
-  if (id == 33L) {
-    return bcType(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 34L) {
-    /* ulimit：内核没有资源限制面，不记假状态。 */
-    sayErr(home, "sh: ulimit: resource limits are not available on this system\n");
-    return 1L;
-  }
-  if (id == 35L) {
-    return biUmask(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 36L) {
-    return bcUnalias(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 37L) {
-    return bvUnset(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  if (id == 38L) {
-    return bjWait(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-  }
-  return -1L;
 }
 
 
@@ -373,7 +348,7 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
     plantRaw(home, cached, cachedLen);
     long kind = fileKind(home);
     if (kind == 1L || kind == 5L) {
-      copySpan(cached, destAt(work), cachedLen);
+      obr::oct::copy(cached, destAt(work), cachedLen);
       return cachedLen;
     }
   }
@@ -397,14 +372,14 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
     if (compLen == 0L) {
       joined = normalize(work, name, nameLen);
     } else {
-      copySpan(path + start * 8L, join, compLen);
+      obr::oct::copy(path + start * 8L, join, compLen);
       joined = compLen;
       if (u8(join + (joined - 1L) * 8L) != 47L) {
         memory::storeOctet(47L, join + joined * 8L);
         joined = joined + 1L;
       }
       if (joined + nameLen <= 1024L) {
-        copySpan(name, join + joined * 8L, nameLen);
+        obr::oct::copy(name, join + joined * 8L, nameLen);
         joined = joined + nameLen;
         joined = normalize(work, join, joined);
       } else {
@@ -445,7 +420,9 @@ deRfun steer(long home, long fd, long target): long {
   }
   saved = obr::proc::slot(home, 192L);
   if (obr::proc::dup2(home, fd, target) != 0L) {
-    closeFd(home, saved);
+    if (saved > 2L) {
+      closeFd(home, saved);
+    }
     return -1L;
   }
   return saved;
@@ -457,7 +434,10 @@ deRfun restore(long home, long saved, long target): void {
     return;
   }
   obr::proc::dup2(home, saved, target);
-  closeFd(home, saved);
+  /* dup 可能落到 0/1/2；那是壳自己的标准描述符，不能当临时副本关掉。 */
+  if (saved > 2L) {
+    closeFd(home, saved);
+  }
 }
 
 
@@ -485,8 +465,13 @@ deRfun openRedir(long home, long cmd, long redir): long {
 
 deRfun waitCode(long home, long pid): long {
   long waited = obr::proc::wait(home, pid);
-  if (waited < 1L) {
+  if (waited == 2L) {
+    /* 子任务已经被清扫收走，状态拿不到了：只能当 0。 */
     return 0L;
+  }
+  if (waited < 1L) {
+    /* 等待本身失败，不能当成功——否则写失败会被报成 exit 0。 */
+    return 125L;
   }
   long code = obr::proc::slot(home, 192L);
   if (code < 0L) {
@@ -717,6 +702,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     return 1L;
   }
   runTrack(work, 0L, 0L);
+  memory::store64(0L, work + 50048L);
   long slot = 0L;
   while (slot < 4L) {
     memory::store64(-1L, hereFdAt(work, slot));
@@ -927,7 +913,16 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
       lastStatus = 0L;
       lastExternal = 0L;
     } else {
-      long code = runWord(home, bs, state, work, out, env, envTmp, body, cmd, command, prior, leaving, 1L);
+      long code = 0L;
+      /* 这次派生要用的核；0 表示由内核选。 */
+      long stageCore = 0L;
+      if (index == 1L) {
+        stageCore = 4L;
+      } else if (index > 1L) {
+        stageCore = 7L;
+      }
+      memory::store64(stageCore, work + 50048L);
+      code = runWord(home, bs, state, work, out, env, envTmp, body, cmd, command, prior, leaving, 1L);
       if (code >= 0L) {
         lastStatus = code;
         lastExternal = 0L;
@@ -938,6 +933,9 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
         pids = pids + 1L;
       }
     }
+    /* 外部命令的 0/1/2 在 spawn 里已经由 vfsHand 抄给子任务，这里放回的是
+       父任务自己的描述符，不会截断子任务的输出；提示符要等下面的 waitCode
+       全部返回、管道和重定向都收掉之后才画。 */
     restore(home, saveIn, 0L);
     restore(home, saveOut, 1L);
     if (lazy == 1L) {
@@ -951,7 +949,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
   }
   index = 0L;
   while (index < pipes) {
-    closeFd(home, memory::load64(pipeReadAt(work, index)));
+    /* 关掉这一支管道的写端。 */
     closeFd(home, memory::load64(pipeWriteAt(work, index)));
     index = index + 1L;
   }
@@ -963,7 +961,24 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     if (lastExternal == 1L && pid == lastPid) {
       lastStatus = code;
     }
+    if (index == 0L) {
+      long closing = 0L;
+      while (closing < pipes) {
+        closeFd(home, memory::load64(pipeReadAt(work, closing)));
+        closing = closing + 1L;
+      }
+    }
     index = index + 1L;
+  }
+  /* 整条列表都是内建时没有 pids，上面的等待循环不会进来；
+     管道读端要在这里收掉，否则会一直留到下一次 runList。 */
+  if (pids == 0L) {
+    index = 0L;
+    while (index < pipes) {
+      closeFd(home, memory::load64(pipeReadAt(work, index)));
+      memory::store64(-1L, pipeReadAt(work, index));
+      index = index + 1L;
+    }
   }
   return lastStatus;
 }
@@ -1006,3 +1021,4 @@ deRfun runParsed(long home, long bs, long state, long work, long out, long env, 
   }
   return status;
 }
+

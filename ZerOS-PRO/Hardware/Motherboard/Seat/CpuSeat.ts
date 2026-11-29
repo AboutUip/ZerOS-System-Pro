@@ -40,6 +40,8 @@ import { ZerOS as QueuedRoot } from "../Host/QueuedWorker";
 import { ZerOS as MetricPageRoot } from "../Host/MetricPage";
 import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 
 export namespace ZerOS {
@@ -144,6 +146,9 @@ export namespace ZerOS {
       const markBoot = BootTraceRoot.Hardware.Debug.markBoot;
       const traceBuffer = TracePageRoot.Hardware.Diagnostics.traceBuffer;
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
+      const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
+      const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
+      const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       /** 这四个字在引导之后仍会被反复写成 1。只记第一次。 */
@@ -151,6 +156,8 @@ export namespace ZerOS {
       let sawInstallFlag = false;
       let sawStopFlag = false;
       let sawAckFlag = false;
+      /** 客程序 GPU Present 的探针关联号；与输入 correlation 分开。 */
+      let probeFrameId = 0;
 
       /** 共享标志从 0 变成 1 的那一次。后面的重复写入不再入表。 */
       function noteFlagOnce(which: "done" | "install" | "stop" | "ack"): void {
@@ -501,7 +508,7 @@ export namespace ZerOS {
       function forwardHostNote(data: unknown): void {
         const record = asRecord(data);
         const kind = record?.["kind"];
-        if (kind !== MailMessage.FaultLog && kind !== MailMessage.DebugResult) {
+        if (kind !== MailMessage.FaultLog && kind !== MailMessage.DebugResult && kind !== MailMessage.IrqTestResult) {
           return;
         }
         globalThis.postMessage(record);
@@ -579,6 +586,9 @@ export namespace ZerOS {
         void (async (): Promise<void> => {
           try {
             if (gpuOp === "present") {
+              const probeId = ++probeFrameId;
+              perfMark(PerfProbeKind.FrameStart, probeId, 0, 0, 0);
+              perfCounter(PerfProbeKind.FrameStart);
               const commands = record["commands"];
               const batch: Record<string, unknown>[] = [];
               if (Array.isArray(commands) && commands.length > 0) {
@@ -597,6 +607,8 @@ export namespace ZerOS {
               if (splashReadback) {
                 splashReadback = false;
                 const frame = await presentFrame();
+                perfMark(PerfProbeKind.GpuPresent, probeId, frame.frameWidth, frame.frameHeight, 0);
+                perfCounter(PerfProbeKind.GpuPresent);
                 if (!publishFrame(frame.frameWidth, frame.frameHeight, frame.pixels, null)) {
                   replyCore(port, false, true, 0n, `${seatPrefix} the frame copy could not be transferred`);
                   return;
@@ -607,6 +619,8 @@ export namespace ZerOS {
               /* 提交即完成。副本稍后送到页面，监督核不必等这一帧扫完。 */
               const hand = beginHandoff(batch);
               void hand.frame.then((frame): void => {
+                perfMark(PerfProbeKind.GpuPresent, probeId, frame.frameWidth, frame.frameHeight, 0);
+                perfCounter(PerfProbeKind.GpuPresent);
                 if (!publishFrame(frame.frameWidth, frame.frameHeight, frame.pixels, frame.bitmap, frame.originX, frame.originY, frame.scroll)) {
                   frame.bitmap?.close();
                 }
@@ -1665,6 +1679,23 @@ export namespace ZerOS {
           return;
         }
         worker.postMessage({ kind: MailMessage.DebugRun, lines, enabled });
+      }
+
+      /**
+       * M2a host-only test API：把 IRQ 测试命令交给 CPU 线程。
+       * 答复由 CPU 线程以 IrqTestResult 回来，forwardHostNote 再转给页面。
+       */
+      export function requestIrqTest(id: number, command: unknown): void {
+        const worker = cpuWorker;
+        if (worker === null) {
+          globalThis.postMessage({
+            kind: MailMessage.IrqTestResult,
+            id,
+            result: { ok: false, code: "CPU_NOT_SEATED" },
+          });
+          return;
+        }
+        worker.postMessage({ kind: MailMessage.IrqTest, id, command });
       }
 
       /**

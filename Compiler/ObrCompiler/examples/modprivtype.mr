@@ -1,0 +1,6 @@
+/* M-J 反例夹具：private 类型/常量不导出给导入方。 */
+private struct Secret {
+  long value;
+}
+
+private const long HIDDEN_CONST = 5L;

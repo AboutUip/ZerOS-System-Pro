@@ -1,0 +1,8 @@
+/* P4 ZIOMMU1：16 个 IOMMU 域；attach/detach 只做归属/范围登记。 */
+deRfun ziommuInit(): long;
+deRfun ziommuAttach(long domain, long pid, long base, long size): long;
+deRfun ziommuDetach(long domain, long pid): long;
+deRfun ziommuBase(long domain): long;
+deRfun ziommuSize(long domain): long;
+deRfun ziommuOwner(long domain): long;
+deRfun ziommuActive(long domain): long;

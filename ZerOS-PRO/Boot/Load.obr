@@ -4,29 +4,48 @@
 import board;
 import obr.nas;
 import obr.os;
+import obr.atomic;
 
 deRfun main(): int {
-  long* done = (long*)5952;
+  /* 语义而非巧合：5952 是固件/监督核共享结束标志；失败路径每次写完整字后用
+     memory::fence() 发布，固件才不再停在 Starting。 */
+  volatile long* done = (volatile long*)5952;
   if (obr::nas::ready() != 1L) {
     *done = 1L;
+    memory::fence();
     halt();
     return 0;
   }
   long kind = 0L;
   long size = 0L;
-  if (obr::nas::stat("/kernel/start", &kind, &size) != 0L) {
+  /* /boot/kernel-select 存在时走 P2a；文件缺失即回旧内核。
+     选择只看文件存在，旧内核 /kernel/start 始终保留。 */
+  string kernelPath = "/kernel/start";
+  long selectKind = 0L;
+  long selectSize = 0L;
+  if (obr::nas::stat("/boot/kernel-select", &selectKind, &selectSize) == 0L) {
+    long p2aKind = 0L;
+    long p2aSize = 0L;
+    if (obr::nas::stat("/kernel/start.p2a", &p2aKind, &p2aSize) == 0L && p2aKind == 1L) {
+      kernelPath = "/kernel/start.p2a";
+    }
+  }
+  if (obr::nas::stat(kernelPath, &kind, &size) != 0L) {
     *done = 1L;
+    memory::fence();
     halt();
     return 0;
   }
   if (kind != 1L || size < 1L || size > 2097152L) {
     *done = 1L;
+    memory::fence();
     halt();
     return 0;
   }
   long handle = 0L;
-  if (obr::nas::open("/kernel/start", 0L, &handle) != 0L) {
+  if (obr::nas::open(kernelPath, 0L, &handle) != 0L) {
     *done = 1L;
+    memory::fence();
     halt();
     return 0;
   }
@@ -46,6 +65,7 @@ deRfun main(): int {
     if (status != 0L || got < 1L) {
       obr::nas::close(handle);
       *done = 1L;
+      memory::fence();
       halt();
       return 0;
     }

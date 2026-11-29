@@ -108,7 +108,7 @@
       "patterns": [
         {
           "name": "storage.modifier.annotation.objective-r",
-          "match": "@\\s*(Overwrite|Callfun|Destruct|Fails|Friend)\\b"
+          "match": "@\\s*(Overwrite|Callfun|Destruct|Fails|Friend|Packed)\\b"
         }
       ]
     },
@@ -116,15 +116,19 @@
       "patterns": [
         {
           "name": "keyword.control.objective-r",
-          "match": "\\b(import|export|namespace|return|if|else|while|for|break|continue|goto|async|await|new|switch|case|default|fallthrough|in|try|catch|throw)\\b"
+          "match": "\\b(import|export|namespace|return|if|else|while|for|break|continue|goto|async|await|new|switch|case|default|fallthrough|in|try|catch|throw|defer|assert|panic)\\b"
         },
         {
           "name": "storage.type.function.objective-r",
           "match": "\\bdeRfun\\b"
         },
         {
+          "name": "storage.type.function.pointer.objective-r",
+          "match": "\\bfn\\b(?=\\s*\\()"
+        },
+        {
           "name": "storage.type.struct.objective-r",
-          "match": "\\b(struct|enum|class|interface)\\b"
+          "match": "\\b(struct|union|enum|class|interface)\\b"
         },
         {
           "name": "storage.modifier.objective-r",
@@ -183,7 +187,7 @@
       "patterns": [
         {
           "name": "storage.type.primitive.objective-r",
-          "match": "\\b(void|boolean|byte|short|int|long|float|double|char|string|array|list|set|map|span|fail)\\b"
+          "match": "\\b(void|boolean|byte|short|int|long|float|double|char|string|array|list|set|map|span|fn|fail)\\b"
         }
       ]
     },
@@ -220,7 +224,7 @@
       "patterns": [
         {
           "name": "meta.type.definition.objective-r",
-          "match": "\\b(class|interface|struct|enum)\\s+([A-Za-z_]\\w*)\\s*(\\[[^\\[\\]]*\\])?",
+          "match": "\\b(class|interface|struct|union|enum)\\s+([A-Za-z_]\\w*)\\s*(\\[[^\\[\\]]*\\])?",
           "captures": {
             "1": { "name": "storage.type.struct.objective-r" },
             "2": { "name": "entity.name.type.objective-r" },
@@ -255,7 +259,7 @@
         },
         {
           "name": "entity.name.namespace.objective-r",
-          "match": "(?<=\\bimport\\s)([A-Za-z_]\\w*)"
+          "match": "(?<=\\bimport\\s)([A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*)"
         }
       ]
     },

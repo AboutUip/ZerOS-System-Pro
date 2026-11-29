@@ -1,0 +1,37 @@
+/* P2a VM skeleton：结构按 ADR-003；v1 先落单核、2 级页表、COW。 */
+struct Vma {
+  long start;
+  long end;
+  long prot;
+  long flags;
+  long pgoff;
+  long file;
+  long anonVma;
+}
+
+struct Mm {
+  long pgd;
+  long asid;
+  long users;
+  long count;
+  long brk;
+  long startCode;
+  long endCode;
+  long startStack;
+  long startBrk;
+  long argStart;
+  long envStart;
+  long rss;
+}
+
+deRfun vmInit(): long;
+deRfun vmPageCapacity(): long;
+deRfun vmTotalPages(): long;
+deRfun vmFreePages(): long;
+deRfun vmAllocPage(): long;
+deRfun vmFreePage(long page): long;
+deRfun vmAllocRun(long count): long;
+deRfun vmFreeRun(long start, long count): long;
+deRfun vmMap(long length): long;
+deRfun vmUnmap(long address, long length): long;
+deRfun vmBrk(long requested): long;

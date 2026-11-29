@@ -1,4 +1,8 @@
-# NAS 协议文档索引
+# ZerOS NAS Protocol（ZNP1）· 文档索引
+
+**全名**：ZerOS NAS Protocol  
+**短名**：`ZNP`  
+**标识**：`ZNP1`
 
 本目录存放扩展口上的文件设备契约。权威冲突时以正文为准。口的加载见 [ZXP1](../Expansion/ZXP1.md)，一次交换的方向与长度见 [ZXD1](../Expansion/ZXD1.md)。
 

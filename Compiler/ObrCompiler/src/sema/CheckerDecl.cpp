@@ -93,6 +93,7 @@ namespace sema {
           if (item.name == decl.base) parent = &item;
         }
         if (parent == nullptr) fail("没有基类 " + decl.base);
+        if (parent->isPrivate && parent->module != decl.module) fail("访问私有类型 " + decl.base);
         self(self, *parent);
         parentFields = parent->fields;
         for (const std::string& name : parent->interfaces) {
@@ -233,6 +234,42 @@ namespace sema {
     return (*functions_)[static_cast<std::size_t>(self_)].owner;
   }
 
+  /* M-J：顶层可见性。类型/常量/成员的 module 是声明所在模块；
+     空模块（内置类型、布局阶段）不做限制。 */
+  std::string Checker::typeModule(const std::string& name) const {
+    for (const ClassDecl& decl : *classes_) if (decl.name == name) return decl.module;
+    for (const StructDecl& decl : *structs_) if (decl.name == name) return decl.module;
+    for (const UnionDecl& decl : *unions_) if (decl.name == name) return decl.module;
+    for (const EnumDecl& decl : *enums_) if (decl.name == name) return decl.module;
+    for (const InterfaceDecl& decl : *interfaces_) if (decl.name == name) return decl.module;
+    return std::string();
+  }
+
+  void Checker::rejectPrivateType(const std::string& name, const std::string& accessorModule) {
+    if (accessorModule.empty()) return;
+    const auto isPrivate = [&](bool priv, const std::string& module) {
+      if (priv && module != accessorModule) fail("访问私有类型 " + name);
+    };
+    for (const ClassDecl& decl : *classes_) if (decl.name == name) isPrivate(decl.isPrivate, decl.module);
+    for (const StructDecl& decl : *structs_) if (decl.name == name) isPrivate(decl.isPrivate, decl.module);
+    for (const UnionDecl& decl : *unions_) if (decl.name == name) isPrivate(decl.isPrivate, decl.module);
+    for (const EnumDecl& decl : *enums_) if (decl.name == name) isPrivate(decl.isPrivate, decl.module);
+    for (const InterfaceDecl& decl : *interfaces_) if (decl.name == name) isPrivate(decl.isPrivate, decl.module);
+  }
+
+  void Checker::checkTypeAccess(const std::string& name) {
+    rejectPrivateType(name, currentModule_);
+  }
+
+  void Checker::checkConstAccess(const std::string& name) {
+    if (currentModule_.empty()) return;
+    const auto found = constModules_.find(name);
+    if (found == constModules_.end()) return;
+    if (privateConsts_.count(name) != 0 && found->second != currentModule_) {
+      fail("访问私有常量 " + name);
+    }
+  }
+
   void Checker::checkFieldAccess(const Field& field) {
     if (!field.isPrivate) return;
     const std::string accessor = accessorName();
@@ -245,6 +282,12 @@ namespace sema {
     }
     for (const std::string& name : field.friends) {
       if (name == accessor) return;
+    }
+    /* M-J：自由函数获得模块身份——本模块的自由函数可以访问本模块类型的 private 成员
+       （实现 .obr 与 .mr 同属一个模块；别的模块仍要 @Friend）。类方法仍按类身份检查。 */
+    if (accessor.empty() && self_ >= 0 && self_ < static_cast<int>(functions_->size())) {
+      const Function& function = (*functions_)[static_cast<std::size_t>(self_)];
+      if (!function.module.empty() && function.module == typeModule(field.owner)) return;
     }
     fail("访问私有成员 " + (field.owner.empty() ? std::string("?") : field.owner) + "::" + field.name);
   }
@@ -261,6 +304,10 @@ namespace sema {
     }
     for (const std::string& name : target.friends) {
       if (name == accessor) return;
+    }
+    if (accessor.empty() && self_ >= 0 && self_ < static_cast<int>(functions_->size())) {
+      const Function& function = (*functions_)[static_cast<std::size_t>(self_)];
+      if (!function.module.empty() && function.module == typeModule(target.owner)) return;
     }
     fail("访问私有成员 " + target.owner + "::" + shortFunctionName(target.name));
   }
@@ -383,6 +430,7 @@ namespace sema {
         resolveType(method.ret, method.retPointee, method.retName);
         repair(method.ret, method.retPointee, method.retAlt, method.retName, method.retAltName);
         if (method.ret == TypeKind::Struct) fail("接口方法不能返回结构体 " + decl.name + "::" + name);
+        if (method.ret == TypeKind::Union) fail("接口方法不能返回 union " + decl.name + "::" + name);
         /* M-B：接口派发按字传参，span 两字值暂不进接口方法（同结构体；M-C 后随 out 再评估）。 */
         if (method.ret == TypeKind::Span) fail("接口方法不能返回 span " + decl.name + "::" + name);
         std::string key = name + "(";
@@ -392,7 +440,8 @@ namespace sema {
           /* M-B：span/结构体两字值暂不按值进接口方法（同展平密度约束）。
              M-C：out/ref 形参是一个地址字，收 span/结构体出参没有密度问题，放行。 */
           if (param.type == TypeKind::Void
-            || (param.mode == ParamMode::None && (param.type == TypeKind::Struct || param.type == TypeKind::Span))) {
+            || (param.mode == ParamMode::None && (param.type == TypeKind::Struct || param.type == TypeKind::Union
+              || param.type == TypeKind::Span))) {
             fail("接口方法参数类型不对 " + decl.name + "::" + name);
           }
           if (key.back() != '(') key += ",";
@@ -415,6 +464,7 @@ namespace sema {
         if (!seen.insert(name).second) fail("接口重复 " + decl.name + " implements " + name);
         const InterfaceDecl* iface = findInterface(name);
         if (iface == nullptr) fail("没有接口 " + name);
+        if (iface->isPrivate && iface->module != decl.module) fail("访问私有类型 " + name);
         for (const Function& method : iface->methods) {
           if (findImplementation(decl.name, method)) continue;
           /* 同签名但失败性不一致时给出专门诊断。 */

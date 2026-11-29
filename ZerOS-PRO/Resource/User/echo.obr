@@ -1,0 +1,18 @@
+/* P2a 用户态 echo：按顺序写出 argv[1..]，中间一个空格，最后换行。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long count = obr::sys::argc(home);
+  long index = 1L;
+  while (index < count) {
+    if (index > 1L) {
+      obr::sys::putc(1L, home, 32L);
+    }
+    obr::sys::write(1L, obr::sys::argPtr(home, index), obr::sys::argLen(home, index));
+    index = index + 1L;
+  }
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

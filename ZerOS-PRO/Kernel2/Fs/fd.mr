@@ -1,0 +1,34 @@
+/* P2a per-process fd table + 全局 OFD 表。fd 表按进程分配；OFD refcount 由 dup/fork 共享。 */
+struct FdEntry {
+  long used;
+  long node;
+  long offset;
+  long flags;
+  long pipeId;
+}
+
+deRfun fdInit(): long;
+deRfun fdTableAlloc(): long;
+deRfun fdTableFree(long table): long;
+deRfun fdFork(long parent, long child): long;
+deRfun fdOpenNode(long table, long node, long flags): long;
+/* pty master/slave：role 1 = master、2 = slave；ptyId 是 ptty 槽。 */
+deRfun fdOpenPty(long table, long node, long flags, long ptyId, long role): long;
+deRfun fdPty(long table, long fd, long role): long;
+deRfun fdClose(long table, long fd): long;
+/* 关闭 [first, 256) 的全部 fd；login_commit 的 fd 清理使用。 */
+deRfun fdCloseFrom(long table, long first): long;
+deRfun fdRead(long table, long fd, long count): long;
+deRfun fdReadUser(long table, long fd, long address, long count): long;
+deRfun fdWriteUser(long table, long fd, long address, long count): long;
+deRfun fdGetdents(long table, long fd, long address, long count): long;
+deRfun fdNode(long table, long fd): long;
+deRfun fdUsed(long table, long fd): long;
+deRfun fdIsPipe(long table, long fd): long;
+deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long;
+deRfun fdDup(long table, long fd): long;
+deRfun fdDup2(long table, long fd, long target): long;
+deRfun fdSeek(long table, long fd, long offset, long whence): long;
+deRfun fdPipe(long table, long* readFd, long* writeFd): long;
+deRfun fdWriteByte(long table, long fd, long value): long;
+deRfun fdReadByte(long table, long fd): long;

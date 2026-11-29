@@ -1,0 +1,67 @@
+/* P2a trap/ABI frame contract（ADR-001/002、Sync-Contract §1）。
+   256 B/层 = 64 B 硬件帧 + 192 B pt_regs。硬件帧在 pt_regs+192。 */
+struct PtRegs {
+  long rax;
+  long rcx;
+  long rdx;
+  long rbx;
+  long rsp;
+  long rbp;
+  long rsi;
+  long rdi;
+  long r8;
+  long r9;
+  long r10;
+  long r11;
+  long r12;
+  long r13;
+  long r14;
+  long r15;
+  long syscallNo;
+  long origRax;
+  long errno;
+  long tls;
+  long trapDepth;
+  long reserved0;
+  long reserved1;
+  long reserved2;
+}
+
+struct HwFrame {
+  long pc;
+  long sp;
+  long flags;
+  long cause;
+  long error;
+  long cap;
+  long aux;
+  long reserved;
+}
+
+struct TrapFrame {
+  PtRegs regs;
+  HwFrame hw;
+}
+
+enum TrapVector: long {
+  Breakpoint = 0,
+  Illegal = 1,
+  Align = 2,
+  PageFault = 3,
+  Protection = 4,
+  Privilege = 5,
+  IrqState = 6,
+  DoubleFault = 7,
+  Nmi = 8,
+  Tlb = 10,
+  Syscall = 16,
+  Timer = 17,
+  Ipi = 18,
+  TlbShootdown = 19,
+  Spurious = 31
+}
+
+deRfun trapEntry(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+deRfun trapInit(): long;
+/* ZCP2 TVBR 的 64 项内核侧登记表：未登记向量不得分发。 */
+deRfun trapVectorAllowed(long vector): long;

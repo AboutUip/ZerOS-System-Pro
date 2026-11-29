@@ -1,0 +1,229 @@
+/* P2a ABI microbench smoke。 */
+import bench;
+import trap;
+import syscall;
+import proc;
+import vfs;
+import fd;
+
+/* 通过 64 B 管道环做往返校验；rounds * 64 字节。 */
+deRfun benchPipe(long table, long rounds): long {
+  long readFd = 0L;
+  long writeFd = 0L;
+  if (fdPipe(table, &readFd, &writeFd) != 0L) {
+    return -22L;
+  }
+  long round = 0L;
+  while (round < rounds) {
+    long position = 0L;
+    while (position < 64L) {
+      long writeValue = (round * 64L + position) % 256L;
+      if (fdWriteByte(table, writeFd, writeValue) != 0L) {
+        return -23L;
+      }
+      position = position + 1L;
+    }
+    position = 0L;
+    while (position < 64L) {
+      long readValue = fdReadByte(table, readFd);
+      if (readValue != (round * 64L + position) % 256L) {
+        return -24L;
+      }
+      position = position + 1L;
+    }
+    round = round + 1L;
+  }
+  if (fdClose(table, readFd) != 0L || fdClose(table, writeFd) != 0L) {
+    return -25L;
+  }
+  return 0L;
+}
+
+deRfun benchFull(): long {
+  long self = procCurrentPid();
+  long index = 0L;
+  while (index < 1000000L) {
+    if (trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) {
+      return -1L;
+    }
+    if (trapEntry(SyscallNo::GetPid, 0L, 0L, 0L, 0L, 0L, 0L) != self) {
+      return -2L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 10000L) {
+    long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+    if (child < 0L) {
+      return -3L;
+    }
+    if (procExit(child, index % 256L) != 0L) {
+      return -4L;
+    }
+    if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) != child) {
+      return -5L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun benchGate(): long {
+  /* 从用户进程调用时不能拿 pid 1 的 fd 表；用当前进程。 */
+  long table = procFdTable(procCurrentPid());
+  if (table < 0L) {
+    return -1L;
+  }
+  if (benchPipe(table, 16384L) != 0L) {
+    return -22L;
+  }
+  if (benchForkCapacity() != 0L) {
+    return -23L;
+  }
+  return benchThreadCapacity();
+}
+
+/* 511 进程并发容量。每个 fork 的 fd 表首次分配会 eager 构造 256 个 FdSlot，
+   合计约 13 万个对象；这条在启动路径太重，改由 /bin/bench 调用。 */
+deRfun benchForkCapacity(): long {
+  long before = threadTotal();
+  array[long] pids = new array[long](512);
+  long count = 0L;
+  while (count < 511L) {
+    long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+    if (child < 0L) {
+      return -17L;
+    }
+    pids[count] = child;
+    count = count + 1L;
+  }
+  if (threadTotal() != before + 511L) {
+    return -18L;
+  }
+  count = 0L;
+  while (count < 511L) {
+    if (procExit(pids[count], 0L) != 0L) {
+      return -19L;
+    }
+    count = count + 1L;
+  }
+  count = 0L;
+  while (count < 511L) {
+    if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) < 0L) {
+      return -20L;
+    }
+    count = count + 1L;
+  }
+  if (threadTotal() != before) {
+    return -21L;
+  }
+  return 0L;
+}
+
+/* 线程槽容量：把当前总数补到 2032，再全部回收。只在 /bin/bench 显式跑。 */
+deRfun benchThreadCapacity(): long {
+  long before = threadTotal();
+  long room = 2032L - before;
+  if (room < 0L) {
+    return -30L;
+  }
+  if (room == 0L) {
+    return 0L;
+  }
+  if (room > 2032L) {
+    return -30L;
+  }
+  array[long] tids = new array[long](2032);
+  long pid = procCurrentPid();
+  long created = 0L;
+  while (created < room) {
+    long tid = threadCreate(pid);
+    if (tid < 0L) {
+      break;
+    }
+    tids[created] = tid;
+    created = created + 1L;
+  }
+  long status = 0L;
+  if (created != room || threadTotal() != 2032L) {
+    status = -31L;
+  }
+  while (created > 0L) {
+    created = created - 1L;
+    if (threadExit(tids[created]) != 0L && status == 0L) {
+      status = -32L;
+    }
+  }
+  if (threadTotal() != before) {
+    if (status == 0L) {
+      status = -33L;
+    }
+  }
+  return status;
+}
+
+deRfun benchRun(): long {
+  long index = 0L;
+  while (index < 100L) {
+    if (trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) {
+      return -1L;
+    }
+    if (trapEntry(SyscallNo::GetPid, 0L, 0L, 0L, 0L, 0L, 0L) != 1L) {
+      return -2L;
+    }
+    if (trapEntry(SyscallNo::Yield, 0L, 0L, 0L, 0L, 0L, 0L) != 0L) {
+      return -3L;
+    }
+    index = index + 100L / 100L;
+  }
+  index = 0L;
+  while (index < 10L) {
+    long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+    if (child < 0L) {
+      return -4L;
+    }
+    if (procExit(child, index % 256L) != 0L) {
+      return -5L;
+    }
+    if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) != child) {
+      return -6L;
+    }
+    index = index + 1L;
+  }
+  /* per-process fd/OFD：父打开，fork 子复制 fd 表并共享 OFD；父 close 后子仍可读。 */
+  long node = vfsLookup("/etc/motd");
+  if (node < 0L) {
+    return -7L;
+  }
+  long table = procFdTable(1L);
+  if (table < 0L) {
+    return -8L;
+  }
+  long fd = fdOpenNode(table, node, 0L);
+  if (fd != 3L) {
+    return -9L;
+  }
+  long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (child < 0L) {
+    return -10L;
+  }
+  long childTable = procFdTable(child);
+  if (childTable < 0L || fdRead(childTable, fd, 6L) != 6L) {
+    return -11L;
+  }
+  if (fdClose(table, fd) != 0L) {
+    return -12L;
+  }
+  if (procExit(child, 0L) != 0L) {
+    return -13L;
+  }
+  if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) != child) {
+    return -14L;
+  }
+  /* boot smoke 只跑 syscall/fork/fd；完整线程/进程容量在 /bin/bench 的
+     benchGate 里显式跑，不再拖慢每次启动。 */
+  return 0L;
+  /* 511 进程并发容量与 64 KiB/1 MiB 管道 smoke 已移到 benchGate（/bin/bench）；
+     启动路径只留 ABI 级 null/getpid/yield/fork/exit/wait 与 fd 共享。 */
+  return 0L;
+}

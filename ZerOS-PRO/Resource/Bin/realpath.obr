@@ -22,14 +22,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 八位组先搬进读写区再 write。一次最多 4096。文件偏移往后累加。 */
 deRfun writeFd(long home, long fd, long addr, long count): void {
   long offset = 0L;
@@ -76,7 +68,7 @@ deRfun showFail(long home, long addr, long count, string tail): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* getcwd 把绝对路径放在读写区，长度在 +256。马上抄走，后面的读写会盖住这一段。 */
@@ -88,7 +80,7 @@ deRfun readCwd(long home, long dest): long {
   if (count < 1L || count > 8192L) {
     return -1L;
   }
-  copySpan(obr::proc::bytes(home), dest, count);
+  obr::oct::copy(obr::proc::bytes(home), dest, count);
   return count;
 }
 
@@ -107,7 +99,7 @@ deRfun appendComp(long out, long outLen, long from, long comp): long {
     memory::storeOctet(47L, out + outLen * 8L);
     outLen = outLen + 1L;
   }
-  copySpan(from, out + outLen * 8L, comp);
+  obr::oct::copy(from, out + outLen * 8L, comp);
   return outLen + comp;
 }
 
@@ -140,7 +132,7 @@ deRfun canon(long cwd, long cwdLen, long path, long pathLen, long out): long {
     if (cwdLen < 1L || cwdLen > 8192L || u8(cwd) != 47L) {
       return -1L;
     }
-    copySpan(cwd, out, cwdLen);
+    obr::oct::copy(cwd, out, cwdLen);
     outLen = cwdLen;
     if (outLen > 1L && u8(out + (outLen - 1L) * 8L) == 47L) {
       outLen = outLen - 1L;

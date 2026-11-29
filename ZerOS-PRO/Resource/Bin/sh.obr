@@ -92,7 +92,7 @@ deRfun main(): int {
       return finish(home, 2L);
     }
     obr::proc::close(home, fd);
-    long win = obr::proc::alloc(home, 139520L);
+    long win = obr::proc::alloc(home, 213248L);
     long scratch = obr::proc::alloc(home, 65728L);
     if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
       return finish(home, 2L);
@@ -122,7 +122,7 @@ deRfun main(): int {
     return finish(home, status);
   }
   /* 无操作数或 -s：标准输入即命令流（fd 0 继承给壳）。 */
-  long win = obr::proc::alloc(home, 139520L);
+  long win = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
     return finish(home, 2L);

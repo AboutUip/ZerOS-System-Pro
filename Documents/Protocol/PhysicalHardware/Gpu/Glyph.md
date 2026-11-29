@@ -1,7 +1,7 @@
 # ZGP1 封闭字形
 
 > 路径：`Documents/Protocol/PhysicalHardware/Gpu/Glyph.md`  
-> 所属协议：[ZGP1.md](./ZGP1.md)  
+> 所属协议：ZerOS GPU Protocol（ZGP1）；见 [ZGP1.md](./ZGP1.md)  
 > 规范状态：**规范性。封闭集合，禁止追加。**
 
 本表不是可增长登记册。编码只有 `0x20` 至 `0x7E`。冲突时以本表的行字节为准。

@@ -19,6 +19,7 @@ bool alreadyVisible(const Function& function, int index);
 bool linkAllows(const std::vector<std::string>& links, const std::string& caller);
 bool findClassName(const Unit& unit, const std::string& name);
 bool findStructName(const Unit& unit, const std::string& name);
+bool findUnionName(const Unit& unit, const std::string& name);
 bool findEnumName(const Unit& unit, const std::string& name);
 bool findInterfaceName(const Unit& unit, const std::string& name);
 bool typeTaken(const Unit& unit, const std::string& name);
@@ -69,7 +70,11 @@ class Checker {
   std::vector<ConstStruct>* unitStructs_ = nullptr;
   std::vector<ConstClass>* unitClasses_ = nullptr;
   bool shared_ = false;
+  /** M-F：PIE 映像与动态库一样不允许函数指针（地址是装入期重定位，跨映像不通用）。 */
+  bool pie_ = false;
   const std::vector<StructDecl>* structs_ = nullptr;
+  /** M-G：union 表（layoutUnions 之后 fields 全在偏移 0）。 */
+  const std::vector<UnionDecl>* unions_ = nullptr;
   const std::vector<EnumDecl>* enums_ = nullptr;
   std::string retName_;
   TypeKind retAlt_ = TypeKind::None;
@@ -79,6 +84,11 @@ class Checker {
   bool retVolatilePointee_ = false;
   std::vector<std::map<std::string, Slot>> scopes_;
   std::map<std::string, Expr> moduleConsts_;
+  /** M-J：模块常量与私有常量的模块归属（顶层 private 只在本模块可见）。 */
+  std::map<std::string, std::string> constModules_;
+  std::set<std::string> privateConsts_;
+  /** M-J：当前检查的函数所属模块（布局/常量装载阶段为空 = 不做模块可见性检查）。 */
+  std::string currentModule_;
   int switchDepth_ = 0;
   int version_ = 1;
   int words_ = 0;
@@ -316,13 +326,39 @@ class Checker {
 
   StructDecl* findStructMut(std::vector<StructDecl>& structs, const std::string& name);
 
+  /* M-G：union 查表与布局（成员全在偏移 0；sizeof = 成员 sizeof 最大值）。 */
+  const UnionDecl* findUnion(const std::string& name) const;
+
+  int unionWords(const std::string& name) const;
+
+  int unionBits(const std::string& name) const;
+
+  /* M-G：成员/字段的原始位宽（字节密度）。标量/指针/枚举按值宽，packed 结构体按
+     bits，union 按成员最大宽度；其余（普通结构体、span、string、集合、接口、fn）
+     不是字节密度值，返回 -1。 */
+  int memberBits(TypeKind kind, TypeKind pointee, const std::string& typeName) const;
+
+  /* M-G：packed 结构体的字节总宽（位）；不是 packed 结构体时 *bits 不动、返回 false。 */
+  bool packedBits(const std::string& name, int& bits) const;
+
   const EnumDecl* findEnum(const std::string& name) const;
+
+  /** M-J：顶层可见性——类型/常量/成员的模块归属。 */
+  std::string typeModule(const std::string& name) const;
+
+  void rejectPrivateType(const std::string& name, const std::string& accessorModule);
+
+  void checkTypeAccess(const std::string& name);
+
+  void checkConstAccess(const std::string& name);
 
   int structWords(const std::string& name) const;
 
-  /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），其余一槽。 */
+  /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），
+     M-G：union = ceil(sizeof/64)；其余一槽。 */
   int valueWords(TypeKind kind, const std::string& typeName) const {
     if (kind == TypeKind::Struct) return structWords(typeName);
+    if (kind == TypeKind::Union) return unionWords(typeName);
     return kind == TypeKind::Span ? 2 : 1;
   }
 
@@ -377,12 +413,54 @@ class Checker {
   /* 当前函数的 out 形参槽号（checkOutUse 填；Name.integer 对槽号）。 */
   std::set<int> outSlots_;
 
+  /* ===== M-F：函数指针 fn(...) =====
+     类型文本（TypeKind::Fn + typeName）是规范签名；值 = 裸 64 位代码地址，
+     不带闭包上下文。失败性进签名（@Fails fn）。空调用产生失败值（code 4）。 */
+
+  /* 签名文本渲染：与 Parser::describe 同形（类/结构体/枚举名保留原名，指针带 *，
+     out/ref 修饰词进参数文本）。 */
+  std::string fnDescText(TypeKind kind, TypeKind pointee, const std::string& typeName,
+                         const std::string& altName, bool volatilePointee) const;
+
+  /* 函数的 fn 签名文本（`@Fails fn(...)` 或 `fn(...)`）。&函数名 的静态类型。 */
+  std::string fnSignatureOf(const Function& function) const;
+
+  /* 签名文本的合法性：拆得开、参数/返回是单字类型（结构体/span 用指针传）。 */
+  void validateFnTypeText(const std::string& text) const;
+
+  /* `&函数名`：被调函数必须在可见集里、唯一、不是导入/指令函数；标 addressed 防内联。 */
+  void checkExprFnAddress(Expr& expr);
+
+  /* 间接调用 `fptr(实参)`：按签名文本检查实参，结果类型取返回描述。
+     prepared = 被调值与实参已在 checkExprCall 里检查过（名字/成员路径）。 */
+  void checkExprFnCall(Expr& expr, bool prepared);
+
+  /* 普通调用解析失败后，若名字/成员是 fn 值，收成间接调用（值调用优先于报「没有函数」）。
+     memberName 是 -4 成员调用里的成员名（expr.text 已被改写成 Class::name）。 */
+  bool tryFnValueCall(Expr& expr, const std::string& memberName);
+
+  /* fn 形参/返回的失败性收窄专门诊断（可失败 fn 不能赋给不可失败 fn）。 */
+  bool fnFailsNarrowing(const Expr& expr, TypeKind kind, const std::string& typeName) const;
+
+  /* 调用候选里有 fn 形参、对应实参是 fn 值但失败性收窄——专门诊断（同 rejectOutArgShapes 口径）。 */
+  void rejectFnArgShapes(const std::string& name, const std::vector<Expr>& args) const;
+
+  /* 跨映像：导入/导出函数的 fn 签名，以及动态库/PIE 的 fn 类型，编译拒绝。 */
+  void validateFnTypes();
+
+  /* 成员值调用：obj.cb(...) 的 cb 是 fn 字段时收成间接调用；找不到字段返回 nullptr。 */
+  const Field* findMemberField(const Expr& object, const std::string& name) const;
+
   /* 完全匹配优先。没有完全匹配时，只有一个可加宽的候选才选用。多个可加宽由调用方报歧义。 */
   int pickOverload(const Function& self, const std::string& name, const std::vector<Expr>& args, int& widenedCount) const;
 
   void layoutEnums(std::vector<EnumDecl>& enums);
 
   void layoutStructs(std::vector<StructDecl>& structs);
+
+  /* M-G：union 布局——成员全在偏移 0；成员只能是无析构的值类型
+     （标量/指针/枚举/packed 结构体），带 @Destruct 的类引用拒绝。 */
+  void layoutUnions(std::vector<UnionDecl>& unions);
 
   void resolveClassFields(std::vector<ClassDecl>& classes);
 
@@ -395,6 +473,17 @@ class Checker {
   void checkStmtForIn(Stmt& stmt);
   void checkStmtDecl(Stmt& stmt);
   void checkStmtSwitch(Stmt& stmt);
+  /* M-H：defer / assert / panic。
+     - defer 表达式执行到时登记进 dtorFrames_（合成析构记录），禁 goto；
+     - assert 失败 = panic，条件恒假编译期报错；
+     - panic 的 file:line 与消息进单元静态串表（slot = 串索引）。 */
+  void checkStmtDefer(Stmt& stmt);
+  void checkStmtAssert(Stmt& stmt);
+  void checkStmtPanic(Stmt& stmt);
+  /** assert/panic 的静态消息进单元串表（同 const string 表），返回串索引。 */
+  int allocStaticMessage(const std::string& text);
+  /** assert 条件的编译期真假：只折纯字面量表达式（真=1 假=0），其余返回 false。 */
+  bool constantTruthOf(const Expr& expr, bool& value);
 
   /* `f()?`（M3）：失败传播后缀。必须是可失败操作，且本位置要有归宿
      （最近的 try，或 @Fails 函数的返回通道）；否则编译失败。 */

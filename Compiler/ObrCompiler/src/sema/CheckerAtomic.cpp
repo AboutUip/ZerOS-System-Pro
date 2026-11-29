@@ -27,7 +27,7 @@ namespace sema {
   namespace {
 
   /* 常量位址（`(volatile long*)字面量` 或字面量本身）。非常量位址返回假——
-     运行时对齐校验随信箱服务落地（余量清单）。 */
+     运行时的 64 位对齐与窗口上界由监督核信箱服务 84/85 再查一次。 */
   bool constantAddress(const Expr& expr, long long& value) {
     if (expr.kind == Expr::Kind::LitInt) {
       value = expr.integer;
@@ -45,11 +45,10 @@ namespace sema {
 
   /* M-E：obr::atomic::* / memory::fence 的编译期校验。
      - 地址参数必须是 `volatile long*`（签名面由 fits/identicalArg 逐位把关）；
-     - 常量位址必须 64 位对齐（非对齐编译拒绝）；非常量位址本轮不查（余量）；
+     - 常量位址必须 64 位对齐（非对齐编译拒绝）；非常量位址由信箱服务运行时再查；
      - 内存序是编译期标注参数：必须写 MemoryOrder 的枚举常量（Acquire/Release/SeqCst，
        没有 relaxed——枚举里没有这个值，写出来就是「没有枚举值」）；
-     - 运行时动作（丢读缓存/发布、信箱服务序列化、fence 的 svc 下限）本轮不发射，
-       见 README「运行时余量清单」。 */
+     - 运行时动作见 LowerAtomic.cpp（信箱 84/85、fence 86）。 */
   void Checker::checkAtomicCall(const Function& target, const Expr& expr) {
     if (!expr.kids.empty()) {
       const Expr& address = expr.kids[0];

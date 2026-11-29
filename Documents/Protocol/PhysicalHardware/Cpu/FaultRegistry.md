@@ -1,7 +1,7 @@
 # ZCP1 指令失败登记表（Fault Registry）
 
 > 路径：`Documents/Protocol/PhysicalHardware/Cpu/FaultRegistry.md`  
-> 所属协议：`ZCP1`（见 [ZCP1.md](./ZCP1.md) §4.11）  
+> 所属协议：ZerOS CPU Protocol（ZCP1）；见 [ZCP1.md](./ZCP1.md) §4.11  
 > 规范状态：**规范性（登记）**  
 > 配套索引：[FaultIndex.md](./FaultIndex.md)  
 > 权威优先级：本登记表 > [FaultIndex.md](./FaultIndex.md) > [ZCP1.md](./ZCP1.md) 摘要

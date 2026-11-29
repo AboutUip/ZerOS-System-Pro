@@ -9,6 +9,7 @@
    诊断英文 ASCII，描述符 2，前缀 tic:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -50,7 +51,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         dirLen = argLen(home, index);
-        copySpan(argPtr(home, index), dir, dirLen);
+        obr::oct::copy(argPtr(home, index), dir, dirLen);
       } else {
         writeErr(home, "tic: invalid option\n");
         return finish(home, 1L);
@@ -79,7 +80,7 @@ deRfun main(): int {
           if (got > 4096L) {
             got = 4096L;
           }
-          copySpan(obr::proc::bytes(home), src + srcLen * 8L, got);
+          obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
           srcLen = srcLen + got;
           if (got < 4096L) {
             break;
@@ -102,7 +103,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), src + srcLen * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
       if (got < 4096L) {
         break;
@@ -136,9 +137,9 @@ deRfun main(): int {
   obr::proc::mkdir(home);
   plant(home, dir, dirLen);
   obr::proc::mkdir(home);
-  copySpan(dir, path, dirLen);
+  obr::oct::copy(dir, path, dirLen);
   memory::storeOctet(47L, path + dirLen * 8L);
-  copySpan(out, path + (dirLen + 1L) * 8L, nameLen);
+  obr::oct::copy(out, path + (dirLen + 1L) * 8L, nameLen);
   plant(home, path, dirLen + 1L + nameLen);
   if (obr::proc::open(home, 1L) != 0L) {
     writeErr(home, "tic: cannot write entry\n");

@@ -1,0 +1,14 @@
+/* M-H 运行时探针：panic = 不可恢复停机。两种退出口径：
+   - guest（build-guest 给每个用户程序的 `-pie -slot 0`）：消息 + file:line 写
+     fd 2，再按服务 28 交出退出码 255（= -1 的八位组口径；核上的普通 halt 被调度固定成 0）；
+   - 裸映像/纯 CPU 仿真（无内核，内核自身同属这一类）：halt，rax = -1。
+   guest 复核照 build-guest 的用户程序口径编（不加 -pie 就是裸映像口径）：
+     obrc examples/panic-runtime.obr -pie -slot 0 -o Root/bin/panic-runtime
+   ztrace 的 last-task-exit / service-28 事件应给出 255。
+   这是运行时才终止的例子，不用 bad- 前缀（同 span-oob-runtime / fn-null-runtime）。 */
+#VERSION 2
+
+deRfun main(): long {
+  panic("panic probe: unrecoverable halt");
+  return 0L;
+}

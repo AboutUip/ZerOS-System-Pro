@@ -48,3 +48,17 @@ deRfun outOffAt(long work): long {
 deRfun trackAt(long work, long index): long {
   return work + 49728L + index * 64L;
 }
+
+/* 登录 Shell 的用户名，提示符用。最长 64 个八位组。 */
+deRfun userLenAt(long work): long {
+  return work + 56000L;
+}
+
+deRfun userAt(long work): long {
+  return work + 56064L;
+}
+
+/* $HOME/.environment 和 $HOME/.profile 的计数字符串路径。 */
+deRfun homePathAt(long work): long {
+  return work + 54000L;
+}

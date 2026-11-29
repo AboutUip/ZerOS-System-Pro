@@ -2,7 +2,7 @@
 
 > 这是 `Implementation/` 层：ZTrace v1.1 runner 的操作说明，不是实验标准。
 > 实验设计、重复和证据口径见 `../Standard/Experiments.md` 与 `../Standard/Evidence.md`。
-> 文中的批次和命令是验证载荷，不是调试目标。v1.1 已交付；v2 P4 进行中，完整计划在本地 `dev/Plan/ZTrace-v2.md`。
+> 文中的批次和命令是验证载荷，不是调试目标。v1.1 已交付；v2 P4 进行中，完整计划在本地计划（不交付）。
 
 ## 1. 前置
 
@@ -63,24 +63,24 @@ node ZerOS-PRO/Hardware/Nas/Server/serve.mjs
 - 工具在清空 trace 后等 800ms 再打字，避免抢在 shell 读循环就绪之前
 - `ZerOS-PRO/Hardware/Nas/Root/boot/debug` 是单个字节 `01`；工具只读检查，不打开、不改写
 - 预览默认 `http://localhost:5173/` 返回 `200`，NAS `http://127.0.0.1:8765/` 返回 `426`
-- 本轮规范化环境预览在 `http://localhost:5180/`；5173 被其它项目占用时用 `--url` 指定，`V1.1.md` 的验收命令已显式传 5180
+- 预览默认固定 `http://localhost:5173/`；只有临时环境才用 `--url` 指定别的端口，仓库内命令不写 5173
 
 只抓启动报告：
 
 ```powershell
-node Compiler\Debugger\Tools\ztrace.mjs --out dev\Debug\ztrace-boot
+node Compiler\Debugger\Tools\ztrace.mjs --out $env:TEMP\zeros-ztrace\ztrace-boot
 ```
 
 抓一条命令：
 
 ```powershell
-node Compiler\Debugger\Tools\ztrace.mjs --command "seq 1 5" --out dev\Debug\ztrace-test --key-delay 200 --timeout 60000
+node Compiler\Debugger\Tools\ztrace.mjs --command "seq 1 5" --out $env:TEMP\zeros-ztrace\ztrace-test --key-delay 200 --timeout 60000
 ```
 
 抓多条命令：
 
 ```powershell
-node Compiler\Debugger\Tools\ztrace.mjs --command "id" --command "pwd" --out dev\Debug\ztrace-basic
+node Compiler\Debugger\Tools\ztrace.mjs --command "id" --command "pwd" --out $env:TEMP\zeros-ztrace\ztrace-basic
 ```
 
 超时后继续下一条（后续样本可能受未完成命令影响）：
@@ -107,30 +107,11 @@ node Compiler\Debugger\Tools\ztrace.mjs --command "sleep 10" --command "pwd" --t
 
 输入只支持可打印 ASCII。遇到未映射字符会直接报错，不做隐藏的文本插入。
 
-### 3.2 本地普查 runner
+### 3.2 本地普查 runner（可选，不交付）
 
-`survey-a0.mjs` 是本地工具，`dev/` 不进入 Git；它不是仓库交付物，也不被 `ztrace.mjs` 依赖。
+`survey-a0.mjs` 是本地工具，不在仓库里；干净克隆没有它，也不需要它。需要本机普查时，自行在 `<local-dev-root>/Debug/tools/` 放一份（本地工作区由 `ZEROS_DEV_ROOT` 指定），输出写到本地临时目录。
 
-```powershell
-node dev\Debug\tools\survey-a0.mjs 6
-```
-
-批次定义在 runner 文件内。当前常用：
-
-| 批次 | 内容 | 用途 |
-|------|------|------|
-| 6 | `sleep 1 → id → pwd` | 最小功能与树结构 |
-| 8 | 10 次 `seq 1 5` | 滚屏/写路径回归 |
-| 9 | `clear` + `seq` 交替 | 区分滚屏与单次写 |
-| 10 | 文件重定向 + `cat` + 管道 | 长命令记录量和环容量验证 |
-
-输出：
-
-- `dev/Debug/batch-N.json`
-- `dev/Debug/batch-N.md`
-- `dev/Debug/run-batch-N.log`（实时进度）
-
-runner 以提示符事件为完成信号，不用固定等待时间判断命令结束。每条命令有硬超时；超时即中止并保留日志。
+`ztrace-corpus.mjs` 才是仓库内的全量语料入口，见下一节。
 
 ### 3.3 全命令语料
 
@@ -139,14 +120,60 @@ runner 以提示符事件为完成信号，不用固定等待时间判断命令�
 **客根目录政策**：根目录只放系统目录（`app bin boot drivers font home kernel lib os share var` + `temp`），禁止散乱文件；**`/home` 留给未来用户家目录（`/home/<用户>`），测试一律不许写**；**`/temp/test` 是全部测试夹具与测试输出的集中地**（可整体清空，不伤真实数据）；`/var` 放系统状态（`/var/spool/{lp,nqs,uucp}` 等），logger 系统日志默认落 `/var/log/syslog`。该政策由 `Toolchain/repo-checks.mjs` 的目录政策检查守门：语料与 Resource 测试面出现 `/home/` 引用即失败。
 
 ```powershell
-node Compiler\Debugger\Tools\ztrace-corpus.mjs --url "http://localhost:5180/" --out dev\Debug\ztrace-corpus --key-delay 200 --timeout 60000
+node Compiler\Debugger\Tools\ztrace-corpus.mjs --url "http://localhost:5173/" --out $env:TEMP\zeros-ztrace\ztrace-corpus --key-delay 200 --timeout 60000
 ```
 
 默认整个进程有硬超时（`--timeout × 本次条数 + 120000` 毫秒），单条命令仍各有 `--timeout`。结果写到 `corpus-summary.json` 和 `corpus-summary.txt`；只有本次语料全部回到提示符、无 `error` 才返回 0。`--only name,...` 只用于定位，结果会标 `complete=false`，不能当验收。
 
-v1.1 或 v2 要验证退出码时加 `--require-exit-codes`；v1.0 历史完成基线不加。退出码优先走宿主侧 `ProcessExit`：CPU 在服务 28 调用点直接读 `home+128`。全量曾停在 46/54，最后 8 条没有 `17 spawn`/`28 exit`，根因是 VFS 固定路径缓存耗尽；VFS 已扩到 512 项并加满时回收，最终全量 **54/54**、门禁 **8/8**，该开关可作为发布门禁。
+v1.1 或 v2 要验证退出码时加 `--require-exit-codes`；v1.0 历史完成基线不加。退出码优先走宿主侧 `ProcessExit`：CPU 在服务 28 调用点直接读 `home+128`。全量曾停在 46/54（v1.1 当时），最后 8 条没有 `17 spawn`/`28 exit`，根因是 VFS 固定路径缓存耗尽；VFS 已扩到 512 项并加满时回收，v1.1 最终 **54/54**，当前语料 **171 条**，门禁 **8/8** 的最近结果以实际 capture 为准，该开关可作为发布门禁。
 
 语料对会永久运行或读标准输入的命令使用有界调用：`xargs echo < /temp/test/test.txt` 用输入重定向制造 EOF，`yes --help` 走非法选项退出。它们验证的是命令入口和退出路径，不验证无限输出本身。
+
+### 3.6 程序性能（ztrace-perf）
+
+性能入口是 `Compiler\Debugger\Tools\ztrace-perf.mjs`，测量一个 Guest 可执行程序，不是 shell 内建或复合命令：
+
+```powershell
+# 稳定 3 样本 + 源行映射
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/id --repeat 3 --warmup 1 --profile deep --out ztrace-out\ztrace-perf-id
+
+# 带参数的程序；参数分别给，避免 shell 引号歧义
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/ls --arg /temp/test --repeat 3
+
+# 只看 JSON
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/id --repeat 3 --json
+
+# 输入/显示探针
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/id --repeat 5 --profile quick --probe
+
+# 事件场景（页面键盘路径，不是物理键盘）
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/ed --probe --scenario Compiler\Debugger\Tools\ztrace-perf-scenario-ed.json --timeout 30000
+
+# counter 模式：只留计数，不写事件
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/id --repeat 1 --probe-mode counter
+
+# 真实关闭探针页：用于 on/off 对照
+node Compiler\Debugger\Tools\ztrace-perf.mjs --program /bin/id --repeat 5 --probe-mode off --out ztrace-out\ztrace-perf-probe-off-control
+```
+
+前置与 `ztrace` 相同；工具会检查 5173/8765、`boot/debug=01` 和 Node 22+。每个 warmup/baseline/target 样本独立启动一次浏览器，避免同一壳会话的状态污染；`--retry` 默认 1，失败样本在新会话重试。命令窗口来自 `Command → CommandEnd`，不使用包含按键和采集的 `elapsedMs`。
+
+输出：
+
+- `perf.txt`：时间去向（shell/spawn/install/program/teardown）、program 内的 services/wait/display/residual、执行/镜像、热点服务/函数、候选结论、质量和限制；
+- `perf.json`：`zeros.ztrace.perf/1`，含每个有效样本、原始 capture 路径、镜像头、映射校验、聚合统计和 findings；
+- `captures/`：每个样本的原始 `capture.json`、`report.txt`、`capture.log`；
+- `perf.log`：预检、载荷、每个样本、重试和无效原因。
+
+`--profile deep` 会用 `Toolchain/Build/Plan.mjs` 的同一组 sources/flags 在临时目录跑 `obrc -debug -zap`，只有临时二进制与 `Root` 目标 SHA-256 一致时才使用 `.debug`；映射失败或不一致会降级为“未映射”，不会猜函数名。`--map` 显式文件不做哈希校验，报告会标 `verified:false`。
+
+读报告时先看 `samples`、`invalid`、`quality` 和 `限制`：目标核与壳共享时 `Exec` 包含同核壳/服务；`memory` 是宿主批次总耗时，可能与服务 span 重叠；`residual` 是残差，不是精确 CPU 时间；trace 始终开启，绝对时间包含观测开销，本版未做开/关对照；自动结论最高 E2。
+
+trace 环只有 65,536 条；高输出/高采样程序（例如某些 `ls` 调用）可能出现 `dropped>0`。这类样本被判 invalid，工具会在新会话重试；仍失败时应缩小载荷（单文件、重定向输出或更短路径），不要把 dropped 样本当完整结论。
+
+生产适用范围：低/中 trace 量、能在 `--timeout` 内回到提示符、退出码可观测（或明确 unknown）的 `/bin`/`/app` 程序。高输出/高采样/持续交互载荷、需要精确函数自耗时或 per-pid 内存的场景不在本版承诺内；报告会标 `shared-core`、`sample-low`、`trace 始终开启` 等限制。
+
+`--probe` 需要 Debug 开；探针是**独立 131072 条**页，不挤占 ZTrace 65k 环。它给 `page-key → host-key → ring-key → guest → console-dirty → gpu-present → frame-present → host-frame → raf` 分段；`console-dirty` 是写入显示前标记，`gpu-present` 是 GPU/座位交出帧，`frame-present` 是页面收到整帧的 host-visible 边界。`keysWithFrame` 只表示有后续帧的按键比例，命令输入只有触发输出的最后按键会有帧，不是完整率指标。`host-frame`/`raf` 是 host-visible，不是物理显示器。`--scenario` 交给 `ztrace --scenario`，用 CDP `Input.dispatchKeyEvent` 注入软件键盘事件，不是物理键盘；目标程序必须能被该场景退出。`--probe-mode counter` 只写计数；`--probe-mode off` 用 `?perf=off` 真正不建探针页，用于 on/off 对照。探针 on/off 目前只能做“是否超过噪声”的判断，不能给精确 overhead 数字。
 
 ### 3.5 单条端到端（reap 收口的固定跑法）
 
@@ -155,7 +182,7 @@ M2-(d) reap 收口与以后的析构/清扫回归都用单条语料跑，vite �
 ```powershell
 # 见证文件先清掉，避免读到上一轮残留
 Remove-Item 'ZerOS-PRO\Hardware\Nas\Root\temp\test\reap.txt' -ErrorAction SilentlyContinue
-node Compiler\Debugger\Tools\ztrace-corpus.mjs --only dtorreap --require-exit-codes --timeout 30000 --out dev\Debug\ztrace-reap
+node Compiler\Debugger\Tools\ztrace-corpus.mjs --only dtorreap --require-exit-codes --timeout 30000 --out $env:TEMP\zeros-ztrace\ztrace-reap
 # 见证应为两个八位组 21,2（LIFO 累积 21、析构调用次数 2）
 node -e "const b=require('fs').readFileSync('ZerOS-PRO/Hardware/Nas/Root/temp/test/reap.txt');console.log(b.length, Array.from(b).join(','))"
 ```
@@ -168,17 +195,17 @@ node -e "const b=require('fs').readFileSync('ZerOS-PRO/Hardware/Nas/Root/temp/te
 ### 3.4 结构对比与门禁
 
 ```powershell
-node Compiler\Debugger\Tools\ztrace-diff.mjs --base dev\Debug\ztrace-baseline\capture.json --head dev\Debug\ztrace-acceptance\capture.json --check
-node Compiler\Debugger\Tools\ztrace-gate.mjs --file dev\Debug\ztrace-acceptance\capture.json --require-features
-node Compiler\Debugger\Tools\ztrace-gate.mjs --file dev\Debug\ztrace-corpus\capture.json --require-corpus --require-features
-node Compiler\Debugger\Tools\ztrace-gate.mjs --file dev\Debug\ztrace-corpus\capture.json --require-corpus --require-exit-codes --require-features
+node Compiler\Debugger\Tools\ztrace-diff.mjs --base $env:TEMP\zeros-ztrace\ztrace-baseline\capture.json --head $env:TEMP\zeros-ztrace\ztrace-acceptance\capture.json --check
+node Compiler\Debugger\Tools\ztrace-gate.mjs --file $env:TEMP\zeros-ztrace\ztrace-acceptance\capture.json --require-features
+node Compiler\Debugger\Tools\ztrace-gate.mjs --file $env:TEMP\zeros-ztrace\ztrace-corpus\capture.json --require-corpus --require-features
+node Compiler\Debugger\Tools\ztrace-gate.mjs --file $env:TEMP\zeros-ztrace\ztrace-corpus\capture.json --require-corpus --require-exit-codes --require-features
 ```
 
 第二条是 v2 的 G1b 门禁；v1 完成基线只用第一条。
 
 `ztrace-diff` 只比较结构：schema、命令集合/顺序、每条命令的 `error` 类别、事件码集合、报告段落集合和停机快照签名；不比较耗时和记录条数。`--check` 有结构差异返回 1。
 
-`ztrace-gate` 先调用 `ztrace-check`，再按开关要求检查 `memory batches` 的 `by service`/`core` 行、`gpu stages`/`phases`、`latest stops` 和至少一条 `Snapshot`，以及 54 条语料覆盖。结果写到 capture 同目录的 `gate.json`。
+`ztrace-gate` 先调用 `ztrace-check`，再按开关要求检查 `memory batches` 的 `by service`/`core` 行、`gpu stages`/`phases`、`latest stops` 和至少一条 `Snapshot`，以及 171 条语料覆盖。结果写到 capture 同目录的 `gate.json`。
 
 ## 4. 读一次结果
 
@@ -191,7 +218,7 @@ node Compiler\Debugger\Tools\ztrace-gate.mjs --file dev\Debug\ztrace-corpus\capt
 - `capture.json` 可用仓库内校验器检查结构：
 
 ```powershell
-node Compiler\Debugger\Tools\ztrace-check.mjs --file dev\Debug\ztrace-check\capture.json
+node Compiler\Debugger\Tools\ztrace-check.mjs --file $env:TEMP\zeros-ztrace\ztrace-check\capture.json
 ```
 
 校验器接受 `zeros.ztrace.capture/1` 和 `/2`；只检查 schema/字段类型/每条命令的 status/report/entries/faults/stops，以及 v2 的 windows/exitCode/exitEvents/outputCaptured，不解释 trace 语义。
@@ -230,6 +257,8 @@ total=... top=...
 - `source maps: core 2, core 6`：两份对照表已可用。
 - `source maps: not started/loading`：普通构建没有生成 `.debug`，或页面还没读完。需要源行时用 `--debug-maps` 重编，再重载。
 - `.debug` 必须和当前客映像同一次构建；旧表比没有表更危险，会给出错误源行。
+- `obrc -c -debug` 写的是对象旁 `*.zlo.debug`，只用于检查单个对象；页面不读它。最终映射由 `obrld -debug` / `build-guest.mjs --debug-maps` 写成 `kernel/start.debug`、`os/sh.debug`，页面只读这两份最终表。
+- 对象缓存命中不会改变最终 `.debug` 的生成时机：增量构建仍会在链接阶段按同一组对象重新生成最终表；调试映射与缓存对象必须来自同一次源/头文件哈希。
 - core 7 的外部命令没有 `.debug` 表，会显示 `#地址`，这是预期。
 
 ## 5. 开关关闭测试
@@ -280,3 +309,17 @@ total=... top=...
 - 用单次最快值证明优化。
 - 为了让报告好看而改 runner 的完成信号或超时。
 - 在开关关闭时继续读旧 trace 页并当作当前样本。
+
+## 9. Plan 3 整根验收顺序（2026-11-14）
+
+手工把单个 `.obr` 编译进 `Hardware/Nas/Root/bin` 只适合语法检查，不能作为运行时证据：NAS/内核会按整根布局装入，零散替换容易出现旧二进制或半写入。运行时验收统一走：
+
+1. **编译器**：跑 `Compiler/ObrCompiler/build.ps1`（Linux/WSL 用 `Compiler/ObrCompiler/build.sh`）；仓库内跑 `Compiler/ObrCompiler/tools/golden-check.mjs` 和 `method-meter.mjs`。`<local-dev-root>/Debug/plan2/regress.mjs` 是本地探针，干净克隆没有时跳过。
+2. **整根客映像**：`node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs`。失败时按报错文件复现；不要在失败的根上继续手工补二进制。成功后确认 `Root/kernel/start`、`Root/bin/*` 时间戳一致。
+3. **服务重启**：重开 NAS（`node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`）与 Vite 5173；确认 `boot/debug` 字节 01。
+4. **ztrace 冒烟**：`ztrace --command "pwd"` 回提示符、`errors=0`；再跑全量语料（171 条）。
+   当前已知会话残留：`apply` 之后同一壳会话里的下一条管道命令（如 `echo 1+1 | bc`）会挂起；`drv list` 也会超时并卡住后续命令。全量回归按每批独立启动，或先清后台作业/修 apply 与驱动查询，再判零回归。
+   按键注入间隔必须 **≥1000ms**（工具在提示符后另静置 2.5s）：键盘环只有 5 个槽，固件可访问的低区没有连续空位扩环。实测 500ms 时 14 字符的路径只到 12，`cat` 会 open 失败并退 1；1000ms 下短命令正常，但 40 字符以上的 `diff -u` 仍偶发丢尾，长命令请用 **2000ms**。表现像文件命令失败，实际是输入丢了。验收脚本短命令 1000ms、长命令 2000ms。
+5. **N-1**：用 ztrace 输入 `| ; : [ ] { } \ ` ~` 等字符写入 `/temp/test/special.txt`，在宿主检查文件八位组；`\n/\t/\b` 走 enter/tab/backspace 映射。
+6. **N-2/N-3**：ANSI 序列回放（颜色/光标/擦除/滚动区）与 gridRead/gridWrite 对拍；`vi` 全屏和 `top --once` 已作为 73–77 的运行时样例；真机截图或格子回读仍按本条取证。
+7. **N-4/调度**：service 47 `spawnMany` 150 任务、service 48 `flatDone` 计数、每核创建数（+640 起）全通；多核只影响完成时间。

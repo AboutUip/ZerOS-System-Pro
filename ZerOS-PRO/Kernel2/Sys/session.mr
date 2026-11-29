@@ -1,0 +1,11 @@
+/* P3 会话表 + wtmp 环。authCommit 登记会话；exit 关闭；who/last 只读。 */
+deRfun sessionInit(): long;
+deRfun sessionAdd(long pid, long uid, long ttyNode, long sid): long;
+deRfun sessionRemove(long pid): long;
+deRfun sessionCount(): long;
+deRfun sessionUidCount(long uid): long;
+/* 0..7 槽；address*8 起写 7 个字：pid/uid/tty/sid/state/start/end。 */
+deRfun sessionRead(long index, long address): long;
+deRfun wtmpCount(): long;
+/* index 是事件序号；address*8 起写 6 个字：pid/uid/tty/state/time/seq。 */
+deRfun wtmpRead(long index, long address): long;

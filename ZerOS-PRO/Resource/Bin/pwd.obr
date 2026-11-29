@@ -12,14 +12,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeFd(long home, long fd, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
@@ -52,7 +44,7 @@ deRfun writeErr(long home, string text): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 字节区里的路径立刻抄走。下一次读写会盖住同一段。 */
@@ -64,7 +56,7 @@ deRfun readCwd(long home, long dest): long {
   if (count < 1L || count > 8192L) {
     return -1L;
   }
-  copySpan(obr::proc::bytes(home), dest, count);
+  obr::oct::copy(obr::proc::bytes(home), dest, count);
   return count;
 }
 

@@ -13,6 +13,7 @@
    诊断英文 ASCII，描述符 2，前缀 uux:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -86,9 +87,9 @@ deRfun main(): int {
       long nameAt = obr::proc::bytes(home);
       if (nlen > 8L && byteAt(nameAt) == 117L && byteAt(nameAt + 8L) == 117L && byteAt(nameAt + 16L) == 120L && byteAt(nameAt + 24L) == 46L) {
         long p = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(dir, p, dirLen);
+        obr::oct::copy(dir, p, dirLen);
         memory::storeOctet(47L, p + dirLen * 8L);
-        copySpan(nameAt, p + (dirLen + 1L) * 8L, nlen);
+        obr::oct::copy(nameAt, p + (dirLen + 1L) * 8L, nlen);
         plant(home, p, dirLen + 1L + nlen);
         if (obr::proc::open(home, 0L) == 0L) {
           long fd = obr::proc::slot(home, 192L);
@@ -105,7 +106,7 @@ deRfun main(): int {
             if (got > 4096L) {
               got = 4096L;
             }
-            copySpan(obr::proc::bytes(home), text + total * 8L, got);
+            obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
             total = total + got;
             if (got < 4096L) {
               break;
@@ -131,7 +132,7 @@ deRfun main(): int {
   obr::proc::mkdir(home);
   plant(home, dir, dirLen);
   obr::proc::mkdir(home);
-  copySpan(dir, p, dirLen);
+  obr::oct::copy(dir, p, dirLen);
   putText(p, dirLen, "/.uxnext");
   long job = 1L;
   plant(home, p, dirLen + 7L);
@@ -151,7 +152,7 @@ deRfun main(): int {
     obr::proc::write(home, fd, 0L, 8L);
     obr::proc::close(home, fd);
   }
-  copySpan(dir, p, dirLen);
+  obr::oct::copy(dir, p, dirLen);
   putText(p, dirLen, "/ux.");
   long plen = putNum(p, dirLen + 4L, job);
   plant(home, p, plen);

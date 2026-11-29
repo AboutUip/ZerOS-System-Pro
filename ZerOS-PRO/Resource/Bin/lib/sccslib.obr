@@ -22,6 +22,7 @@
    pred 896(16 八位组)、正文偏移 1024、正文长 1088。64 条 → 至 98304。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import time;
 import arg;
@@ -49,7 +50,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
     if (got > 4096L) {
       got = 4096L;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, got);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
     total = total + got;
     if (got < 4096L) {
       break;
@@ -92,7 +93,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
       if (n > 256L) {
         n = 256L;
       }
-      copySpan(buf + (start + 2L) * 8L, st + 256L, n);
+      obr::oct::copy(buf + (start + 2L) * 8L, st + 256L, n);
       memory::store64(n, st + 192L);
     } else if (tag == 100L && len >= 3L) {
       /* ^Ad D<sid> date time user serial pred */
@@ -113,12 +114,12 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         return 1L;
       }
       memory::store64(sidLen, e);
-      copySpan(buf + s0 * 8L, e + 64L, sidLen);
+      obr::oct::copy(buf + s0 * 8L, e + 64L, sidLen);
       /* date */
       p = p + 1L;
-      copySpan(buf + p * 8L, e + 192L, 8L);
+      obr::oct::copy(buf + p * 8L, e + 192L, 8L);
       p = p + 9L;
-      copySpan(buf + p * 8L, e + 320L, 8L);
+      obr::oct::copy(buf + p * 8L, e + 320L, 8L);
       p = p + 9L;
       /* user */
       s0 = p;
@@ -130,7 +131,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         ul = 32L;
       }
       memory::store64(ul, e + 448L);
-      copySpan(buf + s0 * 8L, e + 512L, ul);
+      obr::oct::copy(buf + s0 * 8L, e + 512L, ul);
       /* serial */
       p = p + 1L;
       long serial = 0L;
@@ -159,7 +160,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         pl = 16L;
       }
       memory::store64(pl, e + 832L);
-      copySpan(buf + s0 * 8L, e + 896L, pl);
+      obr::oct::copy(buf + s0 * 8L, e + 896L, pl);
       memory::store64(0L, e + 1024L);
       memory::store64(0L, e + 1088L);
       dcount = dcount + 1L;
@@ -206,7 +207,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
         if (l2 == 2L && byteAt(buf + s2 * 8L) == 1L && byteAt(buf + (s2 + 1L) * 8L) == 85L) {
           break;
         }
-        copySpan(buf + s2 * 8L, st + 2304L + n * 8L, l2 + 1L);
+        obr::oct::copy(buf + s2 * 8L, st + 2304L + n * 8L, l2 + 1L);
         n = n + l2 + 1L;
       }
       memory::store64(n, st + 3328L);
@@ -214,7 +215,7 @@ deRfun sccsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
       /* ^Af flag 行。 */
       long n = memory::load64(st + 4416L);
       if (n + len + 1L < 128L) {
-        copySpan(buf + start * 8L, st + 3392L + n * 8L, len + 1L);
+        obr::oct::copy(buf + start * 8L, st + 3392L + n * 8L, len + 1L);
         memory::store64(n + len + 1L, st + 4416L);
       }
     }
@@ -266,7 +267,7 @@ deRfun sccsBody(long st, long buf, long index, long out): long {
       long at = memory::load64(e + 1024L);
       long len = memory::load64(e + 1088L);
       if (len > 0L) {
-        copySpan(buf + at * 8L, out + total * 8L, len);
+        obr::oct::copy(buf + at * 8L, out + total * 8L, len);
         total = total + len;
       }
     }
@@ -289,7 +290,7 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
   memory::storeOctet(73L, out + (at + 1L) * 8L);
   at = at + 2L;
   long n = memory::load64(st + 192L);
-  copySpan(st + 256L, out + at * 8L, n);
+  obr::oct::copy(st + 256L, out + at * 8L, n);
   at = at + n;
   memory::storeOctet(10L, out + at * 8L);
   at = at + 1L;
@@ -310,20 +311,20 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
     at = at + 2L;
     at = putText(out, at, " D");
     long sl = memory::load64(e);
-    copySpan(e + 64L, out + at * 8L, sl);
+    obr::oct::copy(e + 64L, out + at * 8L, sl);
     at = at + sl;
     memory::storeOctet(32L, out + at * 8L);
     at = at + 1L;
-    copySpan(e + 192L, out + at * 8L, 8L);
+    obr::oct::copy(e + 192L, out + at * 8L, 8L);
     at = at + 8L;
     memory::storeOctet(32L, out + at * 8L);
     at = at + 1L;
-    copySpan(e + 320L, out + at * 8L, 8L);
+    obr::oct::copy(e + 320L, out + at * 8L, 8L);
     at = at + 8L;
     memory::storeOctet(32L, out + at * 8L);
     at = at + 1L;
     long ul = memory::load64(e + 448L);
-    copySpan(e + 512L, out + at * 8L, ul);
+    obr::oct::copy(e + 512L, out + at * 8L, ul);
     at = at + ul;
     memory::storeOctet(32L, out + at * 8L);
     at = at + 1L;
@@ -331,7 +332,7 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
     memory::storeOctet(32L, out + at * 8L);
     at = at + 1L;
     long pl = memory::load64(e + 832L);
-    copySpan(e + 896L, out + at * 8L, pl);
+    obr::oct::copy(e + 896L, out + at * 8L, pl);
     at = at + pl;
     memory::storeOctet(10L, out + at * 8L);
     at = at + 1L;
@@ -345,7 +346,7 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
   /* 用户段 */
   n = memory::load64(st + 3328L);
   if (n > 0L) {
-    copySpan(st + 2304L, out + at * 8L, n);
+    obr::oct::copy(st + 2304L, out + at * 8L, n);
     at = at + n;
   } else {
     /* 手写 ^Au 与 ^AU 两行。 */
@@ -360,7 +361,7 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
   /* 标志段 */
   n = memory::load64(st + 4416L);
   if (n > 0L) {
-    copySpan(st + 3392L, out + at * 8L, n);
+    obr::oct::copy(st + 3392L, out + at * 8L, n);
     at = at + n;
     memory::storeOctet(1L, out + at * 8L);
     memory::storeOctet(84L, out + (at + 1L) * 8L);
@@ -384,14 +385,14 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
     memory::storeOctet(32L, out + (at + 3L) * 8L);
     at = at + 4L;
     long sl = memory::load64(e);
-    copySpan(e + 64L, out + at * 8L, sl);
+    obr::oct::copy(e + 64L, out + at * 8L, sl);
     at = at + sl;
     memory::storeOctet(10L, out + at * 8L);
     at = at + 1L;
     long blen = memory::load64(e + 1088L);
     long bpos = memory::load64(e + 1024L);
     if (blen > 0L) {
-      copySpan(buf + bpos * 8L, out + at * 8L, blen);
+      obr::oct::copy(buf + bpos * 8L, out + at * 8L, blen);
       at = at + blen;
     }
     memory::storeOctet(1L, out + at * 8L);
@@ -406,7 +407,7 @@ deRfun sccsSave(long home, long st, long buf, long pathAt, long pathLen): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(out + off * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(out + off * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, off, chunk) != 0L) {
       obr::proc::close(home, fd);
       return 1L;

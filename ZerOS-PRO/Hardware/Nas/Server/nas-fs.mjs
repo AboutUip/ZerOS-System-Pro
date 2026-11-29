@@ -25,11 +25,15 @@ const StatusExists = 11;
 const StatusNotEmpty = 12;
 const StatusBadArgument = 13;
 
+/** 诊断开关：设 ZEROS_NAS_LOG_READS=1 时把每次读的句柄、偏移、长度打到 stderr。 */
+const LogReads = process.env.ZEROS_NAS_LOG_READS === "1";
+const LogWrites = process.env.ZEROS_NAS_LOG_WRITES === "1";
+
 const KindFile = 1;
 const KindDirectory = 2;
 
 function emptyReply(status) {
-  return { status, kind: 0, size: 0, handle: 0, name: "", data: "", length: 0, mtime: 0 };
+  return { status, kind: 0, size: 0, handle: 0, name: "", data: "", length: 0, mtime: 0, mode: 0, uid: 0, gid: 0 };
 }
 
 /**
@@ -46,6 +50,24 @@ function wholeMillis(info) {
     return null;
   }
   return whole;
+}
+
+/**
+ * 宿主目录在 Windows 上通常没有执行位；侧车没写 mode 时补成 0755，
+ * 否则非 root 客体连 /home、/etc 都走不进去。
+ */
+function unixMode(info, target = "") {
+  const mode = info.mode & 0o777;
+  if (info.isDirectory()) {
+    return (mode & 0o111) === 0 ? 0o755 : mode;
+  }
+  /* Windows 宿主文件没有执行位；/bin、/os、/app、/kernel、/drivers 下的
+     文件按可执行程序对待，否则非 root 客体无法启动它们。 */
+  const normalized = target.split("\\").join("/");
+  if ((mode & 0o111) === 0 && /\/(bin|os|app|kernel|drivers)\//.test(normalized)) {
+    return 0o755;
+  }
+  return mode;
 }
 
 function mapError(error) {
@@ -123,13 +145,13 @@ function look(target) {
     return { status: StatusIo };
   }
   if (info.isDirectory()) {
-    return { status: StatusOk, kind: KindDirectory, size: 0, mtime, info };
+    return { status: StatusOk, kind: KindDirectory, size: 0, mtime, mode: unixMode(info, target), uid: info.uid, gid: info.gid, info };
   }
   if (info.isFile()) {
     if (info.size > 0xffffffff) {
       return { status: StatusTooLong };
     }
-    return { status: StatusOk, kind: KindFile, size: info.size, mtime, info };
+    return { status: StatusOk, kind: KindFile, size: info.size, mtime, mode: unixMode(info, target), uid: info.uid, gid: info.gid, info };
   }
   return { status: StatusIo };
 }
@@ -138,6 +160,56 @@ export function createStore(root) {
   const base = path.resolve(root);
   fs.mkdirSync(base, { recursive: true });
   const handles = new Map();
+  /* 权限/属主/属组的持久化侧车。宿主 Windows 的 chmod 不能表达 0600，stat 也不能反推，
+     所以 NAS 在宿主目录旁边保存一份按客路径索引的元数据。 */
+  const metaPath = path.join(base, ".zeros-meta.json");
+  let metadata = {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    if (typeof parsed === "object" && parsed !== null) metadata = parsed;
+  } catch {
+    metadata = {};
+  }
+  function metaKey(target) {
+    const rel = path.relative(base, target).split(path.sep).join("/");
+    return rel.length === 0 ? "/" : `/${rel}`;
+  }
+  function metaFor(target) {
+    const found = metadata[metaKey(target)];
+    if (typeof found !== "object" || found === null) return null;
+    return found;
+  }
+  function saveMetadata() {
+    try {
+      fs.writeFileSync(metaPath, `${JSON.stringify(metadata)}\n`);
+    } catch {
+      /* 侧车写失败不改变已经完成的文件操作。 */
+    }
+    dropSnap();
+  }
+  function dropMetaTree(target) {
+    const key = metaKey(target);
+    const prefix = key === "/" ? "/" : `${key}/`;
+    for (const name of Object.keys(metadata)) {
+      if (name === key || name.startsWith(prefix)) delete metadata[name];
+    }
+  }
+  function moveMeta(from, to) {
+    const fromKey = metaKey(from);
+    const toKey = metaKey(to);
+    const fromPrefix = fromKey === "/" ? "/" : `${fromKey}/`;
+    const toPrefix = toKey === "/" ? "/" : `${toKey}/`;
+    const changed = [];
+    for (const name of Object.keys(metadata)) {
+      if (name === fromKey) changed.push([name, toKey]);
+      else if (name.startsWith(fromPrefix)) changed.push([name, toPrefix + name.slice(fromPrefix.length)]);
+    }
+    for (const [oldName, newName] of changed) {
+      metadata[newName] = metadata[oldName];
+      delete metadata[oldName];
+    }
+    if (changed.length > 0) saveMetadata();
+  }
   /** 同一条目录路径的种类、大小和修改时间。服务端写入会丢掉；宿主在外面改目录时，下一次从 0 起列会重读。 */
   let snap = null;
 
@@ -165,6 +237,7 @@ export function createStore(root) {
     const found = fs.readdirSync(dirPath, { withFileTypes: true });
     const names = [];
     for (const entry of found) {
+      if (entry.name === ".zeros-meta.json") continue;
       if (entry.isSymbolicLink()) {
         continue;
       }
@@ -181,7 +254,7 @@ export function createStore(root) {
    * 按已经核对过的名字重读种类、大小和修改时间。
    * 失败时带 status，成功时带 entries。
    */
-  function readEntries(dirPath, names) {
+  function readEntries(dirPath, names, metaFor = () => null) {
     const entries = [];
     for (const name of names) {
       let seen;
@@ -209,7 +282,16 @@ export function createStore(root) {
       } else {
         return { status: StatusIo };
       }
-      entries.push({ name, kind, size, mtime });
+      const meta = metaFor(path.join(dirPath, name));
+      entries.push({
+        name,
+        kind,
+        size,
+        mtime,
+        mode: meta?.mode ?? unixMode(seen, path.join(dirPath, name)),
+        uid: meta?.uid ?? seen.uid,
+        gid: meta?.gid ?? seen.gid,
+      });
     }
     return { entries };
   }
@@ -236,7 +318,7 @@ export function createStore(root) {
     if (snap !== null && snap.path === dirPath && snap.stamp === stamp && sameNames(snap.names, names)) {
       return snap;
     }
-    const loaded = readEntries(dirPath, names);
+    const loaded = readEntries(dirPath, names, metaFor);
     if (loaded.status !== undefined) {
       return loaded;
     }
@@ -293,18 +375,21 @@ export function createStore(root) {
       if (nameBytes.length > 65535) {
         return emptyReply(StatusTooLong);
       }
-      const record = 15 + nameBytes.length;
+      const record = 27 + nameBytes.length;
       if (used + record > limit) {
         if (chunks.length === 0) {
           return emptyReply(StatusTooLong);
         }
         break;
       }
-      const head = Buffer.alloc(15);
+      const head = Buffer.alloc(27);
       head[0] = entry.kind;
       head.writeUInt32LE(entry.size, 1);
       head.writeBigInt64LE(BigInt(entry.mtime), 5);
-      head.writeUInt16LE(nameBytes.length, 13);
+      head.writeUInt32LE(entry.mode & 0xffffffff, 13);
+      head.writeUInt32LE(entry.uid & 0xffffffff, 17);
+      head.writeUInt32LE(entry.gid & 0xffffffff, 21);
+      head.writeUInt16LE(nameBytes.length, 25);
       chunks.push(head, nameBytes);
       used += record;
     }
@@ -323,7 +408,7 @@ export function createStore(root) {
     if (op === "ping") {
       return emptyReply(StatusOk);
     }
-    if (op === "stat" || op === "mkdir" || op === "remove" || op === "open" || op === "readdir") {
+    if (op === "stat" || op === "mkdir" || op === "remove" || op === "open" || op === "readdir" || op === "utime" || op === "meta") {
       const located = resolveGuest(base, request.path);
       if (located.status !== undefined) {
         return emptyReply(located.status);
@@ -333,7 +418,54 @@ export function createStore(root) {
         if (seen.status !== StatusOk) {
           return emptyReply(seen.status);
         }
-        return { ...emptyReply(StatusOk), kind: seen.kind, size: seen.size, mtime: seen.mtime };
+        const meta = metaFor(located.path);
+        return {
+          ...emptyReply(StatusOk),
+          kind: seen.kind,
+          size: seen.size,
+          mtime: seen.mtime,
+          mode: meta?.mode ?? seen.mode,
+          uid: meta?.uid ?? seen.uid,
+          gid: meta?.gid ?? seen.gid,
+        };
+      }
+      if (op === "utime") {
+        const atime = request.offset;
+        const mtime = request.length;
+        if (typeof atime !== "number" || typeof mtime !== "number" || !Number.isSafeInteger(atime) || !Number.isSafeInteger(mtime)) {
+          return emptyReply(StatusBadArgument);
+        }
+        try {
+          fs.utimesSync(located.path, atime / 1000, mtime / 1000);
+        } catch (error) {
+          return emptyReply(mapError(error));
+        }
+        dropSnap();
+        return emptyReply(StatusOk);
+      }
+      if (op === "meta") {
+        const mode = request.mode;
+        const uid = request.offset;
+        const gid = request.length;
+        if (typeof mode !== "number" || typeof uid !== "number" || typeof gid !== "number"
+          || !Number.isInteger(mode) || mode < 0 || mode > 0o7777
+          || !Number.isSafeInteger(uid) || !Number.isSafeInteger(gid)) {
+          return emptyReply(StatusBadArgument);
+        }
+        try {
+          fs.chmodSync(located.path, mode);
+        } catch (error) {
+          return emptyReply(mapError(error));
+        }
+        /* Windows 不支持 chown；支持它的宿主上写回属主/组。 */
+        try {
+          fs.chownSync(located.path, uid, gid);
+        } catch {
+          /* 宿主不支持属主时保留权限位。 */
+        }
+        metadata[metaKey(located.path)] = { mode, uid, gid };
+        saveMetadata();
+        return emptyReply(StatusOk);
       }
       if (op === "mkdir") {
         try {
@@ -358,6 +490,8 @@ export function createStore(root) {
         } catch (error) {
           return emptyReply(mapError(error));
         }
+        dropMetaTree(located.path);
+        saveMetadata();
         dropSnap();
         return emptyReply(StatusOk);
       }
@@ -416,6 +550,9 @@ export function createStore(root) {
         fs.closeSync(fd);
         return emptyReply(StatusTooLong);
       }
+      if (LogWrites) {
+        console.error(`[nas-open] handle=${String(id)} mode=${String(mode)}`);
+      }
       /* 写打开会创建或截断，目录快照里的名字和大小不再可信。只读打开不动它。 */
       if (mode !== 0) {
         dropSnap();
@@ -429,6 +566,20 @@ export function createStore(root) {
       }
       handles.delete(request.handle);
       try {
+        if (LogWrites) {
+          console.error(`[nas-close] handle=${String(request.handle)} mode=${String(open.mode)}`);
+        }
+        /* 写过的句柄关闭前同步到宿主磁盘；只读句柄不做。 */
+        if (open.mode !== 0) fs.fsyncSync(open.fd);
+      } catch (error) {
+        try {
+          fs.closeSync(open.fd);
+        } catch {
+          /* close 失败已经由 fsync 的错误覆盖。 */
+        }
+        return emptyReply(mapError(error));
+      }
+      try {
         fs.closeSync(open.fd);
       } catch (error) {
         return emptyReply(mapError(error));
@@ -438,6 +589,9 @@ export function createStore(root) {
     if (op === "read" || op === "write") {
       const taken = takeHandle(request.handle, op === "write");
       if (taken.status !== StatusOk) {
+        if (LogWrites && op === "write") {
+          console.error(`[nas-write-bad-handle] handle=${String(request.handle)} status=${String(taken.status)}`);
+        }
         return emptyReply(taken.status);
       }
       const open = taken.open;
@@ -463,6 +617,9 @@ export function createStore(root) {
         } catch (error) {
           return emptyReply(mapError(error));
         }
+        if (LogReads) {
+          console.error(`[nas-read] handle=${String(request.handle)} offset=${String(offset)} length=${String(length)} filled=${String(filled)}`);
+        }
         return { ...emptyReply(StatusOk), data: buffer.subarray(0, filled).toString("base64"), length: filled };
       }
       const offset = request.offset;
@@ -480,18 +637,30 @@ export function createStore(root) {
         return emptyReply(StatusBadArgument);
       }
       let filled = 0;
+      if (LogWrites) {
+        console.error(`[nas-write] handle=${String(request.handle)} offset=${String(offset)} length=${String(bytes.length)} mode=${String(open.mode)}`);
+      }
       try {
         while (filled < bytes.length) {
           const wrote = open.mode === 3
             ? fs.writeSync(open.fd, bytes, filled, bytes.length - filled)
             : fs.writeSync(open.fd, bytes, filled, bytes.length - filled, offset + filled);
           if (wrote <= 0) {
+            if (LogWrites) {
+              console.error(`[nas-write-short] handle=${String(request.handle)} filled=${String(filled)} wrote=${String(wrote)}`);
+            }
             return emptyReply(StatusIo);
           }
           filled += wrote;
         }
       } catch (error) {
+        if (LogWrites) {
+          console.error(`[nas-write-err] handle=${String(request.handle)} filled=${String(filled)} ${String(error?.message ?? error)}`);
+        }
         return emptyReply(mapError(error));
+      }
+      if (LogWrites) {
+        console.error(`[nas-write-ok] handle=${String(request.handle)} filled=${String(filled)}`);
       }
       dropSnap();
       return { ...emptyReply(StatusOk), length: filled };
@@ -526,12 +695,14 @@ export function createStore(root) {
         } catch (error) {
           return emptyReply(mapError(error));
         }
+        dropMetaTree(dest.path);
       }
       try {
         fs.renameSync(source.path, dest.path);
       } catch (error) {
         return emptyReply(mapError(error));
       }
+      moveMeta(source.path, dest.path);
       dropSnap();
       return emptyReply(StatusOk);
     }

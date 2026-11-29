@@ -102,16 +102,27 @@ export namespace ZerOS {
         public async power(supported: readonly string[]): Promise<void> {
           await this.whenReady;
           if (!this.bound) {
-            this.worker.postMessage({
-              kind: MailMessage.Bind,
-              mailbox: this.buffer,
-              span: this.span.buffer,
-              clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
-            });
-            this.waitUntil(MailStatus.Bound, 0, 10000, `${linkPrefix} 内存线程没有接上信箱`);
+            const bind = (): void => {
+              this.worker.postMessage({
+                kind: MailMessage.Bind,
+                mailbox: this.buffer,
+                span: this.span.buffer,
+                clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
+              });
+            };
+            bind();
+            try {
+              this.waitUntil(MailStatus.Bound, 0, 60000, `${linkPrefix} 内存线程没有接上信箱`);
+            } catch (error) {
+              /* A cold Vite worker can lose the first Bind while its module graph is
+                 still being transformed.  Retry once after the longer window. */
+              console.error("[ZerOS.Hardware.Motherboard.MemoryLink] bind retry", String(error));
+              bind();
+              this.waitUntil(MailStatus.Bound, 0, 60000, `${linkPrefix} 内存线程没有接上信箱`);
+            }
             this.bound = true;
           }
-          this.transact(MailOp.Power, (): void => undefined, supported, 120000);
+          this.transact(MailOp.Power, (): void => undefined, supported, 300000);
         }
 
         /** 上电成功后，内存线程留在文本区的观测行。 */
@@ -132,8 +143,9 @@ export namespace ZerOS {
                 return;
               }
               settled = true;
+              console.error("[ZerOS.Hardware.Motherboard.MemoryLink] ready timeout");
               reject(new Error(`${linkPrefix} 内存线程没有就绪`));
-            }, 60000);
+            }, 180000);
             this.worker.onmessage = (event: MessageEvent): void => {
               if (settled) {
                 return;
@@ -156,6 +168,7 @@ export namespace ZerOS {
             this.worker.onerror = (event: ErrorEvent): void => {
               this.failed = true;
               this.failText = event.message;
+              console.error("[ZerOS.Hardware.Motherboard.MemoryLink] worker error", event.message, event.filename, event.lineno, event.colno);
               Atomics.add(this.control, MailSlot.Wake, 1);
               Atomics.notify(this.control, MailSlot.Wake);
               if (settled) {
@@ -312,6 +325,7 @@ export namespace ZerOS {
           for (;;) {
             if (this.failed) {
               const detail = this.failText.length > 0 ? this.failText : "内存线程停了";
+              console.error("[ZerOS.Hardware.Motherboard.MemoryLink] worker failed", detail);
               throw new Error(detail.startsWith("[") ? detail : `${linkPrefix} ${detail}`);
             }
             const seen = Atomics.load(this.control, MailSlot.Seq);
@@ -324,6 +338,7 @@ export namespace ZerOS {
               throw new Error(message.length > 0 ? message : `${linkPrefix} 内存线程拒绝了这次操作`);
             }
             if (performance.now() - start > timeout) {
+              console.error("[ZerOS.Hardware.Motherboard.MemoryLink] wait timeout", timeoutMessage, seq, status);
               throw new Error(timeoutMessage);
             }
             /* 先记下叫醒计数，再看这次是不是已经写完。

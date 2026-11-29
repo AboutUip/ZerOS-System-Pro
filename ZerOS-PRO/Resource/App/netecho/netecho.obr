@@ -1,0 +1,106 @@
+/* 初版 UDP 回显自检：向网关的 7 端口发 "netecho"，再等对端把同一数据报回显。
+   对端是本地工作区 Debug/nic/peer.mjs 的 udp-echo 模式（ZEROS_DEV_ROOT，不交付）；不建 socket 表、不做分片。 */
+import net;
+import memory;
+import obr.print;
+import obr.proc;
+
+deRfun payloadAt(long home): long {
+  return home + 200704L;
+}
+
+deRfun num(long home, long value): void {
+  if (value < 0L) {
+    obr::print::byte(home, 45L);
+    value = 0L - value;
+  }
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + value / div % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun fill(long home): void {
+  memory::storeOctet(110L, payloadAt(home) + 0L);
+  memory::storeOctet(101L, payloadAt(home) + 8L);
+  memory::storeOctet(116L, payloadAt(home) + 16L);
+  memory::storeOctet(101L, payloadAt(home) + 24L);
+  memory::storeOctet(99L, payloadAt(home) + 32L);
+  memory::storeOctet(104L, payloadAt(home) + 40L);
+  memory::storeOctet(111L, payloadAt(home) + 48L);
+}
+
+deRfun matches(long home, long got): long {
+  if (got != 7L) {
+    return 0L;
+  }
+  if (memory::loadOctet(payloadAt(home) + 0L) != 110L) return 0L;
+  if (memory::loadOctet(payloadAt(home) + 8L) != 101L) return 0L;
+  if (memory::loadOctet(payloadAt(home) + 16L) != 116L) return 0L;
+  if (memory::loadOctet(payloadAt(home) + 24L) != 101L) return 0L;
+  if (memory::loadOctet(payloadAt(home) + 32L) != 99L) return 0L;
+  if (memory::loadOctet(payloadAt(home) + 40L) != 104L) return 0L;
+  if (memory::loadOctet(payloadAt(home) + 48L) != 111L) return 0L;
+  return 1L;
+}
+
+deRfun finish(long home, long code): int {
+  obr::proc::exit(home, code);
+  return 0;
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok == 0L || cfg.gateway == 0L) {
+    obr::print::text(home, "netecho: invalid network.conf\n");
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  long ready = net::ready(home, cfg);
+  if (ready != net::StatusOk) {
+    obr::print::text(home, "netecho: nic not ready ");
+    num(home, ready);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  fill(home);
+  long sent = net::udpSend(home, cfg, cfg.gateway, 7L, 7L, payloadAt(home), 7L);
+  if (sent != net::StatusOk) {
+    obr::print::text(home, "netecho: send failed ");
+    num(home, sent);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, sent == net::StatusTimeout ? 4L : 1L);
+  }
+  long got = net::udpRecv(home, cfg, 7L, 1000L);
+  if (got < 0L) {
+    obr::print::text(home, "netecho: recv failed ");
+    num(home, 0L - got);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, (0L - got) == net::StatusTimeout ? 4L : 1L);
+  }
+  if (memory::load64(home + 200832L) != cfg.gateway || memory::load64(home + 200896L) != 7L) {
+    obr::print::text(home, "netecho: source mismatch\n");
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  if (matches(home, got) == 0L) {
+    obr::print::text(home, "netecho: payload mismatch ");
+    num(home, got);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  obr::print::text(home, "netecho ok ");
+  num(home, got);
+  obr::print::byte(home, 10L);
+  obr::print::flush(home);
+  return finish(home, 0L);
+}

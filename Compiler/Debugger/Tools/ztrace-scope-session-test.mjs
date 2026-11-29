@@ -8,9 +8,14 @@
  *   4. 切换 active 后对下一份 capture 立即生效；
  *   5. direct 与 core-attributed 分开计数，近似归属不冒充精确归属。
  *
+ * 语料在本地工作区：ZEROS_DEV_ROOT 未设置时沿用仓库根已忽略的默认本地目录；
+ * 语料缺失时整个测试跳过并说明，干净克隆不会因此失败。
+ *
  * 用法：node Compiler/Debugger/Tools/ztrace-scope-session-test.mjs
  */
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import {
   buildTaskGraph,
@@ -42,9 +47,23 @@ function check(name, ok, detail = "") {
   }
 }
 
-const fixedPath = "dev/Debug/ztrace-corpus-sched2/capture.json";
-const hangLsPath = "dev/Debug/ztrace-current-ls/capture.json";
-const sessionFile = "dev/Debug/ztrace-scope-session-test.json";
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const devRoot = process.env.ZEROS_DEV_ROOT
+  ? path.resolve(process.env.ZEROS_DEV_ROOT)
+  : path.resolve(scriptDir, "../../../dev");
+const traceDir = path.join(devRoot, "Debug");
+const fixedPath = path.join(traceDir, "ztrace-corpus-sched2/capture.json");
+const hangLsPath = path.join(traceDir, "ztrace-current-ls/capture.json");
+const sessionFile = path.join(traceDir, "ztrace-scope-session-test.json");
+
+const missing = [fixedPath, hangLsPath].filter((file) => !fs.existsSync(file));
+if (missing.length > 0) {
+  process.stdout.write(
+    `SKIP ztrace-scope-session-test：缺少本地语料 ${missing.join(", ")}；` +
+    "设置 ZEROS_DEV_ROOT 指向本地工作区后可运行\n"
+  );
+  process.exit(0);
+}
 
 /* -------------------------------------------------------------------------- */
 /* 1. 诊断字反解：A0 不是 pid                                                   */
@@ -208,7 +227,7 @@ check("CLI：切换 active 后对下一份 capture 立即生效（换 scope 就�
 fs.rmSync(sessionFile, { force: true });
 
 /* --out-file 写 UTF-8 + BOM：Windows 查看器按 ANSI 打开也不该乱码。 */
-const outFile = "dev/Debug/ztrace-scope-outfile-test.txt";
+const outFile = path.join(traceDir, "ztrace-scope-outfile-test.txt");
 const outRun = spawnSync(process.execPath, [
   "Compiler/Debugger/Tools/ztrace-scope.mjs",
   "--capture", fixedPath,

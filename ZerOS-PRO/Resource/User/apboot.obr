@@ -1,0 +1,12 @@
+/* P2b-2 阶段 1 AP trampoline。
+   运行在 core 3 的用户槽：先发一个固定的 boot 服务号（svc token），让 BSP 能证明
+   执行的是这段 trampoline；BSP 回复后再停在 yield。不打开文件、不分配内存、
+   不写用户静态区。真正的用户 shell 由 BSP 在 ack 后装入。
+   独立构建，不混入 build-p2a-user 的默认 shell 列表。 */
+import obr.os;
+
+deRfun main(): int {
+  obr::os::svc(0x5032L);
+  obr::os::yield();
+  return 0;
+}

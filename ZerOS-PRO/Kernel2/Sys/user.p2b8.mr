@@ -1,0 +1,4 @@
+/* P2b-8 每核 syscall 快路缓存发布；只由 p2b8 启动变体引用，旧内核不导入。 */
+deRfun userFastEnable(): void;
+deRfun userFastForget(long core): void;
+deRfun userFastPublish(long core): long;

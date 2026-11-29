@@ -11,6 +11,7 @@
    诊断英文 ASCII，描述符 2，前缀 get:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -125,12 +126,12 @@ deRfun main(): int {
           }
           k = k + 1L;
         }
-        copySpan(at, g, len);
+        obr::oct::copy(at, g, len);
         if (slash >= 0L && slash + 3L < len && byteAt(at + (slash + 1L) * 8L) == 115L && byteAt(at + (slash + 2L) * 8L) == 46L) {
-          copySpan(at + (slash + 3L) * 8L, g + (slash + 1L) * 8L, len - slash - 3L);
+          obr::oct::copy(at + (slash + 3L) * 8L, g + (slash + 1L) * 8L, len - slash - 3L);
           len = len - 2L;
         } else if (len > 2L && byteAt(at) == 115L && byteAt(at + 8L) == 46L) {
-          copySpan(at + 16L, g, len - 2L);
+          obr::oct::copy(at + 16L, g, len - 2L);
           len = len - 2L;
         }
         plant(home, g, len);
@@ -146,11 +147,11 @@ deRfun main(): int {
       if (lockEdit == 1L) {
         /* p 文件：<旧sid> <新sid> root <时间>。 */
         long p = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(at, p, 0L);
-        copySpan(at, p, len);
+        obr::oct::copy(at, p, 0L);
+        obr::oct::copy(at, p, len);
         /* p 文件名：同 g 文件规则 + "p"。 */
         long pn = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(at, pn, 0L);
+        obr::oct::copy(at, pn, 0L);
         long slash = -1L;
         long k = 0L;
         while (k < len) {
@@ -167,14 +168,14 @@ deRfun main(): int {
         }
         long o2 = 0L;
         if (slash >= 0L) {
-          copySpan(at, pn, slash + 1L);
+          obr::oct::copy(at, pn, slash + 1L);
           o2 = slash + 1L;
         }
         if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-          copySpan(nameAt + 16L, pn + o2 * 8L, nameLen - 2L);
+          obr::oct::copy(nameAt + 16L, pn + o2 * 8L, nameLen - 2L);
           o2 = o2 + nameLen - 2L;
         } else {
-          copySpan(nameAt, pn + o2 * 8L, nameLen);
+          obr::oct::copy(nameAt, pn + o2 * 8L, nameLen);
           o2 = o2 + nameLen;
         }
         putText(pn, o2, "p");
@@ -186,11 +187,11 @@ deRfun main(): int {
           /* 简化：旧 sid 写目标 sid 文本，新 sid 1.n+1 由 delta 认。 */
           o3 = 0L;
           long sl = memory::load64(e);
-          copySpan(e + 64L, line, sl);
+          obr::oct::copy(e + 64L, line, sl);
           o3 = sl;
           memory::storeOctet(32L, line + o3 * 8L);
           o3 = o3 + 1L;
-          copySpan(e + 64L, line + o3 * 8L, sl);
+          obr::oct::copy(e + 64L, line + o3 * 8L, sl);
           o3 = o3 + sl;
           memory::storeOctet(32L, line + o3 * 8L);
           o3 = o3 + 1L;

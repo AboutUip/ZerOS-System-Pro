@@ -1,0 +1,19 @@
+/* M-G 反例：@Packed 的字段必须能按 8/16/32/64 位的字节密度存取。
+   普通结构体是槽密度（字段隔 64 位），没有单一段的字节宽度——
+   嵌进 packed 结构体时宽度不是 8 位对齐的字节段，编译应当失败。
+   期望诊断：packed 结构体的字段只能是标量、指针、枚举或 packed 结构体 body */
+#VERSION 2
+
+struct Pair {
+  long a;
+  long b;
+}
+
+@Packed struct Frame {
+  byte kind;
+  Pair body;
+}
+
+deRfun main(): long {
+  return 0;
+}

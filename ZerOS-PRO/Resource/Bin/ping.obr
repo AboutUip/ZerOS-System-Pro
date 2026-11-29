@@ -1,0 +1,78 @@
+/* 初版 ping 命令：ARP 解析后发 4 个 ICMP echo。 */
+import net;
+import arg;
+import obr.print;
+import obr.proc;
+
+deRfun num(long home, long value): void {
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + value / div % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun ip(long home, long value): void {
+  num(home, value / 16777216L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value / 65536L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value / 256L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value % 256L);
+}
+
+deRfun finish(long home, long code): int {
+  obr::proc::exit(home, code);
+  return 0;
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  if (argc(home) < 2L) {
+    obr::print::text(home, "usage: ping IP\n");
+    obr::print::flush(home);
+    return finish(home, 2L);
+  }
+  long target = 0L;
+  if (net::parseIpText(argPtr(home, 1L), argLen(home, 1L), &target) == 0L) {
+    obr::print::text(home, "ping: invalid ip\n");
+    obr::print::flush(home);
+    return finish(home, 2L);
+  }
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok == 0L) {
+    obr::print::text(home, "ping: invalid network.conf\n");
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  long ready = net::ready(home, cfg);
+  if (ready != net::StatusOk) {
+    obr::print::text(home, "ping: nic not ready ");
+    num(home, ready);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  obr::print::text(home, "PING ");
+  ip(home, target);
+  obr::print::text(home, "\n");
+  long replies = net::ping(home, cfg, target, 4L, 1000L);
+  if (replies < 0L) {
+    obr::print::text(home, "ping: arp failed ");
+    num(home, 0L - replies);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, 4L);
+  }
+  num(home, replies);
+  obr::print::text(home, "/4 packets received\n");
+  obr::print::flush(home);
+  if (replies == 0L) {
+    return finish(home, 4L);
+  }
+  return finish(home, replies == 4L ? 0L : 1L);
+}

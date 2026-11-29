@@ -13,6 +13,7 @@
    诊断英文 ASCII，描述符 2，前缀 at:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -47,9 +48,9 @@ deRfun listJobs(long home, long dir, long dirLen): long {
 
 deRfun removeJob(long home, long dir, long dirLen, long idAt, long idLen): long {
   long path = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, path, dirLen);
+  obr::oct::copy(dir, path, dirLen);
   putText(path, dirLen, "/job.");
-  copySpan(idAt, path + (dirLen + 5L) * 8L, idLen);
+  obr::oct::copy(idAt, path + (dirLen + 5L) * 8L, idLen);
   plant(home, path, dirLen + 5L + idLen);
   if (obr::proc::unlink(home) != 0L) {
     writeErr(home, "at: ");
@@ -80,9 +81,9 @@ deRfun runJobs(long home, long dir, long dirLen): long {
     }
     if (isJob == 1L) {
       long path = obr::proc::alloc(home, 8192L * 8L);
-      copySpan(dir, path, dirLen);
+      obr::oct::copy(dir, path, dirLen);
       memory::storeOctet(47L, path + dirLen * 8L);
-      copySpan(nameAt, path + (dirLen + 1L) * 8L, nlen);
+      obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
       plant(home, path, dirLen + 1L + nlen);
       if (obr::proc::open(home, 0L) == 0L) {
         long fd = obr::proc::slot(home, 192L);
@@ -99,7 +100,7 @@ deRfun runJobs(long home, long dir, long dirLen): long {
           if (got > 4096L) {
             got = 4096L;
           }
-          copySpan(obr::proc::bytes(home), text + total * 8L, got);
+          obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
           total = total + got;
           if (got < 4096L) {
             break;
@@ -126,7 +127,7 @@ deRfun runJobs(long home, long dir, long dirLen): long {
         memory::storeOctet(101L, path + (dirLen + 5L + nlen) * 8L);
         /* 没有 rename 服务：写 done 标记文件并删除原作业。 */
         long mark = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(path, mark, dirLen + 1L + nlen);
+        obr::oct::copy(path, mark, dirLen + 1L + nlen);
         putText(mark, (dirLen + 1L + nlen) * 8L, ".done");
         plant(home, mark, dirLen + 6L + nlen);
         if (obr::proc::open(home, 1L) == 0L) {
@@ -201,7 +202,7 @@ deRfun main(): int {
           memory::storeOctet(32L, timeSpec + timeLen * 8L);
           timeLen = timeLen + 1L;
         }
-        copySpan(at, timeSpec + timeLen * 8L, len);
+        obr::oct::copy(at, timeSpec + timeLen * 8L, len);
         timeLen = timeLen + len;
       }
     }
@@ -250,7 +251,7 @@ deRfun main(): int {
   plant(home, dir, dirLen);
   obr::proc::mkdir(home);
   long nextPath = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, nextPath, dirLen);
+  obr::oct::copy(dir, nextPath, dirLen);
   putText(nextPath, dirLen, "/.next");
   long job = 1L;
   plant(home, nextPath, dirLen + 5L);
@@ -264,7 +265,7 @@ deRfun main(): int {
     obr::proc::close(home, fd);
   }
   long path = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, path, dirLen);
+  obr::oct::copy(dir, path, dirLen);
   putText(path, dirLen, "/job.");
   long plen = putNum(path, dirLen + 5L, job);
   plant(home, path, plen);
@@ -275,7 +276,7 @@ deRfun main(): int {
   long fd = obr::proc::slot(home, 192L);
   long at = 0L;
   at = putText(obr::proc::bytes(home), 0L, "time: ");
-  copySpan(timeSpec, obr::proc::bytes(home) + at * 8L, timeLen);
+  obr::oct::copy(timeSpec, obr::proc::bytes(home) + at * 8L, timeLen);
   at = at + timeLen;
   memory::storeOctet(10L, obr::proc::bytes(home) + at * 8L);
   at = at + 1L;

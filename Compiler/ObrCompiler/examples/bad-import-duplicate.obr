@@ -1,0 +1,5 @@
+/* M-J 反例：同一模块名同时有平铺 dup.mod.mr 和包目录 dup/mod.mr 两份，编译应当失败。 */
+#VERSION 2
+import dup.mod;
+
+deRfun main(): int { return 0; }

@@ -22,17 +22,9 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun copyWindow(long from, long to): void {
   long index = 0L;
-  while (index < 139520L) {
+  while (index < 213248L) {
     memory::store64(memory::load64(from + index), to + index);
     index = index + 64L;
   }
@@ -79,7 +71,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
     offset = offset + chunk;
   }
@@ -99,7 +91,7 @@ deRfun sayExec(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun fileKind(long home): long {
@@ -131,13 +123,13 @@ deRfun savedArgLen(long saved, long index): long {
 }
 
 deRfun savedArgPtr(long saved, long index): long {
-  return saved + 8448L + sumLens(saved + 256L, index) * 8L;
+  return saved + 16640L + sumLens(saved + 256L, index) * 8L;
 }
 
 deRfun saveWindow(long home, long dest): long {
   long narg = argc(home);
   long nenv = envc(home);
-  if (narg < 0L || narg > 64L || nenv < 0L || nenv > 64L) {
+  if (narg < 0L || narg > 128L || nenv < 0L || nenv > 128L) {
     return 1L;
   }
   memory::store64(narg, dest);
@@ -151,13 +143,13 @@ deRfun saveWindow(long home, long dest): long {
     }
     memory::store64(len, dest + 256L + index * 64L);
     if (len > 0L) {
-      copySpan(argPtr(home, index), dest + 8448L + argBytes * 8L, len);
+      obr::oct::copy(argPtr(home, index), dest + 16640L + argBytes * 8L, len);
     }
     argBytes = argBytes + len;
     index = index + 1L;
   }
   memory::store64(argBytes, dest + 128L);
-  while (index < 64L) {
+  while (index < 128L) {
     memory::store64(0L, dest + 256L + index * 64L);
     index = index + 1L;
   }
@@ -165,19 +157,19 @@ deRfun saveWindow(long home, long dest): long {
   index = 0L;
   while (index < nenv) {
     long len = envLen(home, index);
-    if (len < 0L || len > 8192L || envBytes + len > 8192L) {
+    if (len < 0L || len > 16384L || envBytes + len > 16384L) {
       return 1L;
     }
-    memory::store64(len, dest + 4352L + index * 64L);
+    memory::store64(len, dest + 8448L + index * 64L);
     if (len > 0L) {
-      copySpan(envPtr(home, index), dest + 73984L + envBytes * 8L, len);
+      obr::oct::copy(envPtr(home, index), dest + 82176L + envBytes * 8L, len);
     }
     envBytes = envBytes + len;
     index = index + 1L;
   }
   memory::store64(envBytes, dest + 192L);
-  while (index < 64L) {
-    memory::store64(0L, dest + 4352L + index * 64L);
+  while (index < 128L) {
+    memory::store64(0L, dest + 8448L + index * 64L);
     index = index + 1L;
   }
   return 0L;
@@ -188,7 +180,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
     if (nameLen < 1L || nameLen > 8192L) {
       return 0L;
     }
-    copySpan(name, scratch, nameLen);
+    obr::oct::copy(name, scratch, nameLen);
     plant(home, scratch, nameLen);
     long kind = fileKind(home);
     if (kind == 1L || kind == 5L) {
@@ -222,7 +214,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
         ok = 0L;
       } else {
         if (nameLen > 0L) {
-          copySpan(name, scratch, nameLen);
+          obr::oct::copy(name, scratch, nameLen);
         }
         joined = nameLen;
       }
@@ -235,12 +227,12 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
       if (nameLen < 0L || joined > 8192L) {
         ok = 0L;
       } else {
-        copySpan(path + start * 8L, scratch, compLen);
+        obr::oct::copy(path + start * 8L, scratch, compLen);
         if (extra == 1L) {
           memory::storeOctet(47L, scratch + compLen * 8L);
         }
         if (nameLen > 0L) {
-          copySpan(name, scratch + (compLen + extra) * 8L, nameLen);
+          obr::oct::copy(name, scratch + (compLen + extra) * 8L, nameLen);
         }
       }
     }
@@ -268,7 +260,7 @@ deRfun publish(long home, long saved, long begin): long {
     return 1L;
   }
   long argcOut = all - begin;
-  if (argcOut < 1L || argcOut > 64L) {
+  if (argcOut < 1L || argcOut > 128L) {
     return 1L;
   }
   long total = 0L;
@@ -285,7 +277,7 @@ deRfun publish(long home, long saved, long begin): long {
   memory::store64(argcOut, base);
   memory::store64(total, base + 128L);
   index = 0L;
-  while (index < 64L) {
+  while (index < 128L) {
     long len = 0L;
     if (index < argcOut) {
       len = savedArgLen(saved, begin + index);
@@ -294,7 +286,7 @@ deRfun publish(long home, long saved, long begin): long {
     index = index + 1L;
   }
   if (total > 0L) {
-    copySpan(saved + 8448L + skip * 8L, base + 8448L, total);
+    obr::oct::copy(saved + 16640L + skip * 8L, base + 16640L, total);
   }
   return 0L;
 }
@@ -348,7 +340,7 @@ deRfun report(long home, long diffMs): void {
 
 deRfun main(): int {
   long home = obr::proc::home();
-  long saved = obr::proc::alloc(home, 139520L);
+  long saved = obr::proc::alloc(home, 213248L);
   long scratch = obr::proc::alloc(home, 65728L);
   if (saved == 0L || scratch == 0L) {
     return finish(home, 1L);

@@ -16,12 +16,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-// 克隆from到向后8位count作为区间的内存数据到to(克隆数据任然是8位count)
-deRfun copySpan(long from, long to, long count): void {
-  // 交给八位组库逐项复制，避免在调用处重复展开读写循环。
-  obr::oct::copy(from, to, count);
-}
-
 /* 八位组先搬进读写字节区再 write。一次最多 4096。 */
 deRfun writeFd(long home, long fd, long addr, long count): void {
   for (long offset = 0L; offset < count;) {
@@ -29,7 +23,7 @@ deRfun writeFd(long home, long fd, long addr, long count): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, fd, 0L, chunk);
     offset = offset + chunk;
   }
@@ -51,7 +45,7 @@ deRfun writeErr(long home, string text): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun miss(long home, long addr, long count): void {
@@ -69,7 +63,9 @@ deRfun pour(long home, long fd): long {
   long outAt = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    /* 一次读 64KB。读小块会把 NAS 和内核的每次往返都摊到 4KB 上，
+       文件一大就变成每秒几十次系统调用；读大块再由写出侧切成 4KB。 */
+    if (obr::proc::read(home, fd, offset, 65536L) != 0L) {
       writeErr(home, "cat: read error\n");
       return 1L;
     }
@@ -81,8 +77,8 @@ deRfun pour(long home, long fd): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > 65536L) {
+        n = 65536L;
       }
       long pending = n;
       while (pending > 0L) {
@@ -105,7 +101,7 @@ deRfun pour(long home, long fd): long {
         pending = pending - wrote;
         outAt = outAt + wrote;
         if (pending > 0L) {
-          copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+          obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
         }
       }
       offset = offset + n;

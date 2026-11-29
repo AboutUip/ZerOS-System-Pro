@@ -72,6 +72,13 @@ export namespace ZerOS {
         if (Get(PointerPort) === null) {
           Bind(PointerPort, ActivePointerProvider);
         }
+        /* The loader needs the NAS port booted before the firmware countdown
+           reaches it. Boot NAS explicitly first; a later port failure must not
+           leave port 2 merely bound (state 0) and make /kernel/start unreadable. */
+        if (Get(NasPort) !== null && State(NasPort) === PortStateEmpty) {
+          Load(NasPort);
+          Boot(NasPort);
+        }
         for (let index = 0; index < PortCount; index += 1) {
           if (Get(index) === null || State(index) !== PortStateEmpty) {
             continue;

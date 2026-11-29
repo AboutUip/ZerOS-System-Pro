@@ -1,14 +1,25 @@
 /* 键盘交给监督核。停笔之后、且不在设置里时，把按下写入 6528 起的环。
    不管设置页自己怎么处理方向键。格子地址记在 Bios.obr，这里不另抄一张表。 */
 import firmware;
+import obr.atomic;
 
 /* 停笔之后把这一次按下交给监督核。设置画面自己留着用，不写入环。
-   先写两个字，再增加次数，读的一侧才不会拿到写了一半的槽。 */
+   先写两个字，再增加次数，读的一侧才不会拿到写了一半的槽。
+   语义而非巧合：6528/6656 是固件-监督核共享的键盘环，6336 是停笔应答；
+   环次数、槽字与应答用 volatile 访问，发布点用 memory::fence()——槽字先交上
+   主板，次数后写，读的一侧看见新次数时槽已经完整。 */
 deRfun keyOffer(): void {
-  if (*(long*)4096 == 2L || *(long*)6336 == 0L) {
+  volatile long* ack = (volatile long*)6336;
+  if (*(long*)4096 == 2L || *ack == 0L) {
     return;
   }
-  long count = *(long*)6528;
+  /* 只交按下。松开和 keypress 也走这里，若不过滤，一次按键会写三格，
+     5 格环很快被顶掉，终端收到的是重复/错位的字符。 */
+  if (*(long*)4544 % 256L != 0L) {
+    return;
+  }
+  volatile long* counter = (volatile long*)6528;
+  long count = *counter;
   long slot = count % 5L;
   long at = 6656L + slot * 128L;
   long unit = *(long*)4992;
@@ -21,9 +32,12 @@ deRfun keyOffer(): void {
   }
   /* 低 16 位是键值，接着 16 位是修饰位；高 32 位放 ZKP1 关联号。
      内核只读低 32 位，高 32 位对终端透明。 */
-  *(long*)at = unit + mods * 65536L + *(long*)5120 * 4294967296L;
-  *(long*)(at + 64L) = *(long*)4864;
-  /* 发布栅栏在 6592。地址记在 Bios.obr。先写这格，再让 6528 的新次数可见。 */
-  *(long*)6592 = 0L;
-  *(long*)6528 = count + 1L;
+  volatile long* cell = (volatile long*)at;
+  *cell = unit + mods * 65536L + *(long*)5120 * 4294967296L;
+  volatile long* nameCell = (volatile long*)(at + 64L);
+  *nameCell = *(long*)4864;
+  /* 发布栅栏：槽里两个字写完后先把已写的交上主板，再增加 6528。
+     旧实现写 6592 只是约定（硬件不认识这一格）；memory::fence() 才是语义。 */
+  memory::fence();
+  *counter = count + 1L;
 }

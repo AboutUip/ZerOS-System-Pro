@@ -1,0 +1,21 @@
+/* P3 df：VFS 节点容量/已用。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long info = home + 131072L;
+  if (obr::sys::vfsInfo(info) != 0L) {
+    obr::sys::puts(2L, home, "df: failed\n");
+    obr::sys::exit(1L);
+  }
+  long capacity = memory::load64(info);
+  long used = memory::load64(info + 8L * 8L);
+  obr::sys::puts(1L, home, "vfs nodes capacity=");
+  obr::sys::putnum(1L, home, capacity);
+  obr::sys::puts(1L, home, " used=");
+  obr::sys::putnum(1L, home, used);
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

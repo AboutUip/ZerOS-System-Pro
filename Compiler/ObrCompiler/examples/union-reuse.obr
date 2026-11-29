@@ -1,0 +1,65 @@
+/* M-G：union——成员全在偏移 0，裸重解释、无 tag。
+   sizeof(union) = 成员 sizeof 最大值；成员只能是无析构的值类型
+   （标量、指针、枚举、packed 结构体）。结果 0。 */
+#VERSION 2
+
+@Packed struct Half {
+  short lo;
+  short hi;
+}
+
+union Bits {
+  long whole;
+  int low;
+  short half;
+  byte first;
+}
+
+union Split {
+  long raw;
+  Half word;
+}
+
+deRfun pack(long value): Split {
+  var[Split] s;
+  s.raw = value;
+  return s;
+}
+
+deRfun main(): long {
+  /* ① 尺寸与偏移：成员全在 0，sizeof 取成员 sizeof 最大值。 */
+  if (sizeof(Bits) != 64L) return 1;
+  if (sizeof(Split) != 64L) return 2;
+  if (offsetof(Bits, whole) != 0L) return 3;
+  if (offsetof(Bits, low) != 0L) return 4;
+  if (offsetof(Split, word) != 0L) return 5;
+
+  /* ② 写一个成员、按其它成员读回（小端重解释）。 */
+  var[Bits] b;
+  b.whole = 0x1122334455667788L;
+  if (b.low != 0x55667788) return 6;
+  if ((int)b.half != 0x7788) return 7;
+  if ((long)b.first != 0x88L) return 8;
+
+  /* ③ 写窄成员只覆盖自己的字节，其它位保持。 */
+  b.first = (byte)0xAA;
+  if (b.whole != 0x11223344556677AAL) return 9;
+  b.half = (short)0x1234;
+  if (b.whole != 0x1122334455661234L) return 10;
+  if (b.low != 0x55661234) return 11;
+
+  /* ④ packed 结构体成员：字段偏移从 union 起点 0 起算。 */
+  var[Split] s;
+  s.raw = 0x0000000000030001L;
+  if ((long)s.word.lo != 1L) return 12;
+  if ((long)s.word.hi != 3L) return 13;
+  s.word.hi = (short)9;
+  if (s.raw != 0x0000000000090001L) return 14;
+
+  /* ⑤ 整值拷贝与返回通道（同一 union 才可赋值）。 */
+  var[Split] t = s;
+  if (t.raw != 0x0000000000090001L) return 15;
+  var[Split] p = pack(0x0000000000020005L);
+  if (p.raw != 0x0000000000020005L) return 16;
+  return 0;
+}

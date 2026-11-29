@@ -26,14 +26,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 八位组先搬进读写区再 write。一次最多 4096。文件偏移往后累加。 */
 deRfun writeFd(long home, long fd, long addr, long count): void {
   long offset = 0L;
@@ -74,7 +66,7 @@ deRfun writeLine(long home, long addr, long count): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun plantText(long addr, string text): long {
@@ -189,7 +181,7 @@ deRfun main(): int {
       writeErr(home, "mktemp: invalid template\n");
       return finish(home, 1L);
     }
-    copySpan(at, buf, len);
+    obr::oct::copy(at, buf, len);
   }
   long width = trailingX(buf, len);
   if (width < 3L) {

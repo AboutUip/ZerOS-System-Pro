@@ -16,6 +16,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "../Root");
 const resourceFont = path.resolve(here, "../../../Resource/Font");
 const resourceTimeZones = path.resolve(here, "../../../Resource/TimeZone/zoneinfo");
+const resourceEnvironment = path.resolve(here, "../../../Resource/Etc/environment");
+const resourceProfile = path.resolve(here, "../../../Resource/Etc/profile");
+const resourcePasswd = path.resolve(here, "../../../Resource/Etc/passwd");
+const resourceShadow = path.resolve(here, "../../../Resource/Etc/shadow");
+const resourceNetwork = path.resolve(here, "../../../Resource/Etc/network.conf");
 const driverSource = path.resolve(here, "../../../../Driver/Display/panel.obr");
 const hostSource = path.resolve(here, "../../Display/Config/DisplayConfig.ts");
 
@@ -51,6 +56,66 @@ export function seedDebug() {
 /** /var/log 是系统日志目录（logger 默认 /var/log/syslog 落在这里）。缺就建，不覆盖已有内容。 */
 export function seedVarLog() {
   fs.mkdirSync(path.join(root, "var", "log"), { recursive: true });
+}
+
+/** 系统环境变量文件。缺文件时从资源目录放一份，已有内容不覆盖。 */
+export function seedEnvironment() {
+  if (!fs.existsSync(resourceEnvironment)) {
+    throw new Error(`没有系统环境资源 ${resourceEnvironment}`);
+  }
+  const etc = path.join(root, "etc");
+  fs.mkdirSync(etc, { recursive: true });
+  const dest = path.join(etc, "environment");
+  if (!fs.existsSync(dest)) {
+    fs.copyFileSync(resourceEnvironment, dest);
+  }
+}
+
+/** 默认用户主目录。缺目录才建，不用它清掉用户文件。 */
+export function seedHome() {
+  fs.mkdirSync(path.join(root, "home", "root"), { recursive: true });
+  fs.mkdirSync(path.join(root, "home", "guest"), { recursive: true });
+}
+
+/** 用户数据库。缺文件时从资源目录放一份，已有内容不覆盖。 */
+export function seedUsers() {
+  for (const [source, name] of [[resourcePasswd, "passwd"], [resourceShadow, "shadow"]]) {
+    if (!fs.existsSync(source)) {
+      throw new Error(`没有用户数据库资源 ${source}`);
+    }
+    const etc = path.join(root, "etc");
+    fs.mkdirSync(etc, { recursive: true });
+    const dest = path.join(etc, name);
+    if (!fs.existsSync(dest)) {
+      fs.copyFileSync(source, dest);
+    }
+  }
+}
+
+/** /etc/profile 登录脚本。缺文件才从资源目录放一份。 */
+export function seedProfile() {
+  if (!fs.existsSync(resourceProfile)) {
+    throw new Error(`没有登录脚本资源 ${resourceProfile}`);
+  }
+  const etc = path.join(root, "etc");
+  fs.mkdirSync(etc, { recursive: true });
+  const dest = path.join(etc, "profile");
+  if (!fs.existsSync(dest)) {
+    fs.copyFileSync(resourceProfile, dest);
+  }
+}
+
+/** 静态网络配置。缺文件才从资源目录放一份，已有内容不覆盖。 */
+export function seedNetwork() {
+  if (!fs.existsSync(resourceNetwork)) {
+    throw new Error(`没有网络配置资源 ${resourceNetwork}`);
+  }
+  const etc = path.join(root, "etc");
+  fs.mkdirSync(etc, { recursive: true });
+  const dest = path.join(etc, "network.conf");
+  if (!fs.existsSync(dest)) {
+    fs.copyFileSync(resourceNetwork, dest);
+  }
 }
 
 /** 缺文件时写成小端 16 位宽、小端 16 位高。已有文件不改。 */
@@ -151,6 +216,11 @@ if (isDirectRun()) {
   seedDisplay();
   seedDebug();
   seedVarLog();
+  seedEnvironment();
+  seedHome();
+  seedProfile();
+  seedUsers();
+  seedNetwork();
   copyFonts();
   copyTimeZones();
 }

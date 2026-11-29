@@ -1,0 +1,2 @@
+/* M-J 反例夹具：用户模块用了保留的 obr. 前缀。 */
+const long LOCAL_VALUE = 1L;

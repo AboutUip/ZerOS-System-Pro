@@ -1,0 +1,12 @@
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::getuid() == 0L) {
+    obr::sys::puts(1L, home, "root\n");
+  } else {
+    obr::sys::puts(1L, home, "user\n");
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

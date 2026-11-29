@@ -3,6 +3,7 @@ const path = require("path");
 const { ANALYSIS_EXCLUDE, collectAnalysisUris, isInstallerCopy, isBadFixture } = require("./projectScan");
 const { registerSemanticTokensProvider } = require("./semanticTokens");
 const { registerZapBinary } = require("./zapBinary");
+const { ANNOTATIONS, ANNOTATION_NAMES, REQUIRES_ARGS, FORBIDS_ARGS, DECL_PREFIX } = require("./annotations");
 const { parseDocumentSymbols, collectCalls, callMatchesSymbol } = require("./symbols");
 const { lookupObr, lookupZap, inZapBlock, lookupLibrary } = require("./hoverDocs");
 const { scanLiveDiagnostics, registerCompilerLint } = require("./compilerLint");
@@ -36,6 +37,10 @@ const KEYWORDS = [
   "goto",
   "break",
   "continue",
+  /* M-H：defer / assert / panic 语句关键字。 */
+  "defer",
+  "assert",
+  "panic",
   "var",
   "public",
   "private",
@@ -330,6 +335,29 @@ class ObrIndex {
   allModuleNames() {
     return [...this.moduleNames].sort((a, b) => a.localeCompare(b));
   }
+
+  /* M-J：模块名 = 平铺 .mr 文件名；点分名也可以对应包目录（pkg/greeting.mr）。
+     索引里模块名仍取 basename，这里做包路径回退判定。 */
+  hasModule(name) {
+    if (!vscode.Uri || typeof vscode.Uri.parse !== "function") return false;
+    if (!vscode.workspace || typeof vscode.workspace.asRelativePath !== "function") return false;
+    for (const key of this.files.keys()) {
+      let uri = null;
+      try {
+        uri = vscode.Uri.parse(key);
+      } catch (_error) {
+        continue;
+      }
+      if (!uri || !uri.fsPath) continue;
+      const base = path.basename(uri.fsPath, path.extname(uri.fsPath));
+      if (name === base) return true;
+      if (!name.includes(".")) continue;
+      const nested = `${name.split(".").join("/")}.mr`;
+      const relative = vscode.workspace.asRelativePath(uri, false).replace(/\\/g, "/");
+      if (relative === nested || relative.endsWith(`/${nested}`)) return true;
+    }
+    return false;
+  }
 }
 
 function enclosingImplementation(symbols, line) {
@@ -440,8 +468,8 @@ function maskNonCode(lines) {
 }
 
 /* 合法特性集（与编译器 parse/ParserDecl.cpp 同步）：@Callfun(...) / @Friend(...) 带参，
-   @Overwrite / @Destruct / @Fails 裸写。注解可与声明同行、可多个连写、可与 public/private 交错。 */
-const ANNOTATION_NAMES = new Set(["Callfun", "Overwrite", "Destruct", "Fails", "Friend"]);
+   @Overwrite / @Destruct / @Fails / @Packed 裸写。注解可与声明同行、可多个连写、可与 public/private 交错。
+   清单与 snippet 共用 annotations.js，避免两处再漂移。 */
 
 /* Rule 4.2：特性形态检查。整行扫 @ 记号（注解可与声明同行、可在行中成员位、可多个连写、
    可与 public/private 交错）；字符串与注释里的 @ 不算。合法形态零误报，真错照报。 */
@@ -463,13 +491,13 @@ function scanAnnotationForm(lines, diagnostics) {
       const range = new vscode.Range(i, 0, i, Math.max(1, (lines[i] || "").length));
       if (!ANNOTATION_NAMES.has(name)) {
         diagnostics.push(
-          new vscode.Diagnostic(range, "特性只接受 @Callfun、@Overwrite、@Destruct、@Fails 或 @Friend。", vscode.DiagnosticSeverity.Error)
+          new vscode.Diagnostic(range, "特性只接受 @Callfun、@Overwrite、@Destruct、@Fails、@Friend 或 @Packed。", vscode.DiagnosticSeverity.Error)
         );
-      } else if ((name === "Callfun" || name === "Friend") && !hasArgs) {
+      } else if (REQUIRES_ARGS.has(name) && !hasArgs) {
         diagnostics.push(
           new vscode.Diagnostic(range, `@${name} 缺少 (`, vscode.DiagnosticSeverity.Error)
         );
-      } else if ((name === "Overwrite" || name === "Destruct" || name === "Fails") && hasArgs) {
+      } else if (FORBIDS_ARGS.has(name) && hasArgs) {
         diagnostics.push(
           new vscode.Diagnostic(range, `@${name} 不带参数`, vscode.DiagnosticSeverity.Error)
         );
@@ -492,12 +520,12 @@ function readFunctionHeader(lines, startLine) {
 
 function parseFunctionFromHeader(headerText, namespaceStack) {
   const fn = headerText.match(
-    /^(?:export\s+)?deRfun\s+([A-Za-z_]\w*(?:::[A-Za-z_]\w*)*)\s*\(([^)]*)\)\s*:\s*([A-Za-z_]\w*)\s*([;{])/
+    new RegExp(`^${DECL_PREFIX}deRfun\\s+([A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*)\\s*\\(([^)]*)\\)\\s*:\\s*((?:array|list|set|map|span)\\[[^\\]]+\\]|(?:@Fails\\s+)?fn\\([^)]*\\)\\s*:\\s*[^,\\s]+|[A-Za-z_]\\w*(?:::[A-Za-z_]\\w*)*(?:\\s*\\*)?)\\s*([;{])`)
   );
   if (!fn) return null;
   const rawName = fn[1];
   const paramsRaw = fn[2].trim();
-  const returnType = fn[3];
+  const returnType = fn[3].replace(/\s+/g, "");
   const ending = fn[4];
   const fullName =
     rawName.includes("::") || namespaceStack.length === 0
@@ -531,10 +559,11 @@ function parseParams(raw) {
     .map((part) => part.trim())
     .filter(Boolean)
     .map((part, idx) => {
-      const bracket = part.match(/^\[([A-Za-z_]\w*)\]\s*([A-Za-z_]\w*)$/);
-      if (bracket) return { type: bracket[1], name: bracket[2] };
-      const typed = part.match(/^([A-Za-z_]\w*)(\s*\*)?\s+([A-Za-z_]\w*)$/);
-      if (typed) return { type: typed[1] + (typed[2] ? "*" : ""), name: typed[3] };
+      const normalized = part.replace(/^(?:out|ref)\s+/, "");
+      const bracket = normalized.match(/^\[(.+)\]\s*([A-Za-z_]\w*)$/);
+      if (bracket) return { type: bracket[1].replace(/\s+/g, ""), name: bracket[2] };
+      const typed = normalized.match(/^(span\[[^\]]+\]|(?:@Fails\s+)?fn\([^)]*\)\s*:\s*[^,\s]+|[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*(?:\s*\*)?)\s+([A-Za-z_]\w*)$/);
+      if (typed) return { type: typed[1].replace(/\s+/g, ""), name: typed[2] };
       return { type: "any", name: `arg${idx + 1}` };
     });
 }
@@ -580,39 +609,41 @@ function buildImportCompletionItems(index) {
 }
 
 function buildDirectiveCompletionItems() {
-  const overwrite = new vscode.CompletionItem(
-    "@Overwrite",
-    vscode.CompletionItemKind.Snippet
-  );
-  overwrite.insertText = new vscode.SnippetString("@Overwrite");
-  overwrite.filterText = "Overwrite";
-  overwrite.detail = "Annotation";
-  overwrite.documentation = "覆盖基类方法；签名须完全一致（M1）。";
-
-  const callfun = new vscode.CompletionItem(
-    "@Callfun",
-    vscode.CompletionItemKind.Snippet
-  );
-  callfun.insertText = new vscode.SnippetString("@Callfun(${1:*})");
-  callfun.filterText = "Callfun";
-  callfun.detail = "Annotation";
-  callfun.documentation = "Restrict where this function can be called.";
+  const annotations = ANNOTATIONS.map((annotation) => {
+    const item = new vscode.CompletionItem(
+      `@${annotation.name}`,
+      vscode.CompletionItemKind.Snippet
+    );
+    item.insertText = new vscode.SnippetString(annotation.snippet);
+    item.filterText = annotation.name;
+    item.detail = `Annotation · ${annotation.detail}`;
+    item.documentation = annotation.documentation;
+    item.sortText = `0_@${annotation.name}`;
+    return item;
+  });
 
   const version = new vscode.CompletionItem(
     "#VERSION",
     vscode.CompletionItemKind.Snippet
   );
-  version.insertText = new vscode.SnippetString("#VERSION: ${1:1.0};");
+  version.insertText = new vscode.SnippetString("#VERSION ${1|1,2|}");
   version.detail = "Preprocessor";
 
   const link = new vscode.CompletionItem(
     "#LINK",
     vscode.CompletionItemKind.Snippet
   );
-  link.insertText = new vscode.SnippetString("#LINK: ${1:/};");
+  link.insertText = new vscode.SnippetString("#LINK ${1:/}");
   link.detail = "Preprocessor";
 
-  return [overwrite, callfun, version, link];
+  const dyn = new vscode.CompletionItem(
+    "#DYN",
+    vscode.CompletionItemKind.Snippet
+  );
+  dyn.insertText = new vscode.SnippetString("#DYN");
+  dyn.detail = "Preprocessor";
+
+  return [...annotations, version, link, dyn];
 }
 
 function getTokenSpan(document, position) {
@@ -672,11 +703,13 @@ function getImportModuleAtPosition(document, position) {
 
 async function findModuleUrisByName(moduleName) {
   if (!moduleName) return [];
-  const [mrUris, obrUris] = await Promise.all([
-    vscode.workspace.findFiles(`**/${moduleName}.mr`, ANALYSIS_EXCLUDE),
-    vscode.workspace.findFiles(`**/${moduleName}.obr`, ANALYSIS_EXCLUDE)
-  ]);
-  return [...mrUris, ...obrUris].filter((uri) => !isInstallerCopy(uri.fsPath));
+  const patterns = [`**/${moduleName}.mr`, `**/${moduleName}.obr`];
+  if (moduleName.includes(".")) {
+    const nested = moduleName.split(".").join("/");
+    patterns.push(`**/${nested}.mr`, `**/${nested}.obr`);
+  }
+  const groups = await Promise.all(patterns.map((pattern) => vscode.workspace.findFiles(pattern, ANALYSIS_EXCLUDE)));
+  return [...new Set(groups.flat())].filter((uri) => !isInstallerCopy(uri.fsPath));
 }
 
 function collectDiagnosticsForDocument(document, index, localOnly = false) {
@@ -769,7 +802,7 @@ function collectDiagnosticsForDocument(document, index, localOnly = false) {
   while ((m = importRegex.exec(text)) !== null) {
     const moduleName = m[1];
     if (moduleName === "system") continue;
-    if (modules.has(moduleName)) continue;
+    if (modules.has(moduleName) || index.hasModule(moduleName)) continue;
     const line = document.positionAt(m.index).line;
     const lineText = lines[line] || "";
     const range = new vscode.Range(
@@ -808,7 +841,7 @@ function collectDiagnosticsForDocument(document, index, localOnly = false) {
   }
 
   // Rule 4.2: annotation form（特性形态）。合法清单见 scanAnnotationForm——
-  // @Callfun/@Overwrite/@Destruct/@Fails/@Friend 全是现行特性，注解可与声明同行。
+  // @Callfun/@Overwrite/@Destruct/@Fails/@Friend/@Packed 全是现行特性，注解可与声明同行。
   scanAnnotationForm(lines, diagnostics);
 
   // Rule 5: main.obr should define main():void
@@ -1223,7 +1256,7 @@ async function activate(context) {
 
       const word = document.getWordRangeAtPosition(
         position,
-        /#VERSION|#LINK|#DYN|@(?:Overwrite|Callfun|Destruct|Fails|Friend)|[A-Za-z_][\w]*(?:\.[A-Za-z0-9]+)?/
+        /#VERSION|#LINK|#DYN|@(?:Overwrite|Callfun|Destruct|Fails|Friend|Packed)|[A-Za-z_][\w]*(?:\.[A-Za-z0-9]+)?/
       );
       if (word) {
         const text = document.getText(word);
@@ -1516,5 +1549,6 @@ module.exports = {
   activate,
   deactivate,
   scanAnnotationForm,
+  buildDirectiveCompletionItems,
   collectDiagnosticsForDocument
 };

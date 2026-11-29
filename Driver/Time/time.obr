@@ -349,17 +349,19 @@ deRfun timeZonePath(long home, long zone, long count): long {
   string prefix = "/usr/share/zoneinfo/";
   int prefixRaw = length(prefix);
   long prefixLength = prefixRaw;
+  /* 窗口路径区：第一个字是长度，字节从 +64 起。 */
+  memory::store64(prefixLength + count, path);
   index = 0L;
   while (index < prefixLength) {
-    memory::storeOctet((long)prefix[index], path + index * 8L);
+    memory::storeOctet((long)prefix[index], path + 64L + index * 8L);
     index = index + 1L;
   }
   long zoneIndex = 0L;
   while (zoneIndex < count) {
-    memory::storeOctet(timeTzByte(zone, zoneIndex), path + (prefixLength + zoneIndex) * 8L);
+    memory::storeOctet(timeTzByte(zone, zoneIndex), path + 64L + (prefixLength + zoneIndex) * 8L);
     zoneIndex = zoneIndex + 1L;
   }
-  memory::storeOctet(0L, path + (prefixLength + count) * 8L);
+  memory::storeOctet(0L, path + 64L + (prefixLength + count) * 8L);
   return 0L;
 }
 

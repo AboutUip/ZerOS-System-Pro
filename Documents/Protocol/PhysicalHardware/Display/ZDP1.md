@@ -1,8 +1,10 @@
-# ZDP1 — ZerOS Display Protocol · 第 1 版
+# ZerOS Display Protocol（ZDP1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Display/ZDP1.md`  
 > 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZDP1`  
+> 协议全名：ZerOS Display Protocol  
+> 协议短名：`ZDP`  
+> 协议标识：`ZDP1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Display/`
 
 ---
@@ -11,7 +13,7 @@
 
 ### 0.1 目的
 
-本文是 **ZerOS Display Protocol 第 1 版（ZDP1）** 的完整对外契约。
+本文是 **ZerOS Display Protocol（ZDP1）** 的完整对外契约。
 
 - 规定一块显示器如何以固定分辨率持有帧缓冲，并按刷新率把该帧缓冲呈现出来。
 - 供以后的图像输出设备（如显卡）按同一像素布局送帧。第三方只读本文即可判定是否兼容。

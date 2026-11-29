@@ -7,6 +7,7 @@
    诊断英文 ASCII，描述符 2，前缀 qmsg:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -45,9 +46,9 @@ deRfun main(): int {
         idLen = idLen + 1L;
       }
       long path = obr::proc::alloc(home, 8192L * 8L);
-      copySpan(dir, path, dirLen);
+      obr::oct::copy(dir, path, dirLen);
       putText(path, dirLen, "/job.");
-      copySpan(at, path + (dirLen + 5L) * 8L, idLen);
+      obr::oct::copy(at, path + (dirLen + 5L) * 8L, idLen);
       long plen = dirLen + 5L + idLen;
       if (nqsLoad(home, st, buf, path, plen) != 0L) {
         writeErr(home, "qmsg: ");
@@ -76,7 +77,7 @@ deRfun main(): int {
         msgLen = msgLen + 1L;
       }
       if (msgLen + len < 8000L) {
-        copySpan(at, msgBuf + msgLen * 8L, len);
+        obr::oct::copy(at, msgBuf + msgLen * 8L, len);
         msgLen = msgLen + len;
       }
     }

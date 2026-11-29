@@ -1,0 +1,71 @@
+/* PBKDF2-HMAC-SHA256 宸茬煡鍚戦噺锛歱assword/salt/1/32銆?*/
+import memory;
+import obr.sys;
+import pbkdf2;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long password = home + 130000L;
+  long salt = home + 130104L;
+  long output = home + 131072L;
+  long expected = home + 132000L;
+  long index = 0L;
+  memory::storeOctet(112L, password);
+  memory::storeOctet(97L, password + 8L);
+  memory::storeOctet(115L, password + 16L);
+  memory::storeOctet(115L, password + 24L);
+  memory::storeOctet(119L, password + 32L);
+  memory::storeOctet(111L, password + 40L);
+  memory::storeOctet(114L, password + 48L);
+  memory::storeOctet(100L, password + 56L);
+  memory::storeOctet(115L, salt);
+  memory::storeOctet(97L, salt + 8L);
+  memory::storeOctet(108L, salt + 16L);
+  memory::storeOctet(116L, salt + 24L);
+  memory::storeOctet(18L, expected);
+  memory::storeOctet(15L, expected + 8L);
+  memory::storeOctet(182L, expected + 16L);
+  memory::storeOctet(207L, expected + 24L);
+  memory::storeOctet(252L, expected + 32L);
+  memory::storeOctet(248L, expected + 40L);
+  memory::storeOctet(179L, expected + 48L);
+  memory::storeOctet(44L, expected + 56L);
+  memory::storeOctet(67L, expected + 64L);
+  memory::storeOctet(231L, expected + 72L);
+  memory::storeOctet(34L, expected + 80L);
+  memory::storeOctet(82L, expected + 88L);
+  memory::storeOctet(86L, expected + 96L);
+  memory::storeOctet(196L, expected + 104L);
+  memory::storeOctet(248L, expected + 112L);
+  memory::storeOctet(55L, expected + 120L);
+  memory::storeOctet(168L, expected + 128L);
+  memory::storeOctet(101L, expected + 136L);
+  memory::storeOctet(72L, expected + 144L);
+  memory::storeOctet(201L, expected + 152L);
+  memory::storeOctet(44L, expected + 160L);
+  memory::storeOctet(204L, expected + 168L);
+  memory::storeOctet(53L, expected + 176L);
+  memory::storeOctet(72L, expected + 184L);
+  memory::storeOctet(8L, expected + 192L);
+  memory::storeOctet(5L, expected + 200L);
+  memory::storeOctet(152L, expected + 208L);
+  memory::storeOctet(124L, expected + 216L);
+  memory::storeOctet(183L, expected + 224L);
+  memory::storeOctet(11L, expected + 232L);
+  memory::storeOctet(225L, expected + 240L);
+  memory::storeOctet(123L, expected + 248L);
+  if (pbkdf2Sha256(password, 8L, salt, 4L, 1L, output, 32L) != 0L) {
+    obr::sys::exit(2L);
+  }
+  index = 0L;
+  while (index < 32L) {
+    if (memory::loadOctet(output + index * 8L) != memory::loadOctet(expected + index * 8L)) {
+      obr::sys::puts(2L, home, "pbkdf2 fail\n");
+      obr::sys::exit(1L);
+    }
+    index = index + 1L;
+  }
+  obr::sys::puts(1L, home, "pbkdf2 ok\n");
+  obr::sys::exit(0L);
+  return 0;
+}

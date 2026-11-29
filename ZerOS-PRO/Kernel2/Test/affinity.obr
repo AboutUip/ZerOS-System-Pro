@@ -1,0 +1,436 @@
+/* P2b-AFF/P2b-PLACE 最小真实切片：线程掩码、threadCreate 继承、按负载落核、
+   RUNNABLE 迁移（旧 rq -> 新 rq）与 BLOCKED 保留；syscall 161/162 的
+   EINVAL/EFAULT 路径也走真实 trapEntry。只由 start.p2b8.aff 链接。 */
+import affinity;
+import proc;
+import cpu;
+import syscall;
+import trap;
+import memory;
+import board;
+import loader;
+import fd;
+import vfs;
+import obr.os;
+import obr.nas;
+import obr.atomic;
+
+/* 监督核 scratch：host 可用 ZerOSDebug.kernelRead(位地址, 字节数) 读取。 */
+const long AffinityRecordBase = 1130000L;
+/* 用户测试进程落在 Load 退出的 core3；记录在 home+131072 位（16 KiB）。 */
+const long AffinityUserCore = 3L;
+const long AffinityUserRecord = 131072L;
+const long AffinityUserMagic = 0x41464655L;
+const long AffinityKernelMagic = 0x41464631L;
+
+deRfun affinityRecordSet(long index, long value): void {
+  memory::store64(value, AffinityRecordBase + index * 64L);
+}
+
+deRfun affinityRecordGet(long index): long {
+  return memory::load64(AffinityRecordBase + index * 64L);
+}
+
+deRfun affinityUserHome(): long {
+  return 1048576L + AffinityUserCore * 268435456L;
+}
+
+deRfun affinityBit(long mask, long core): long {
+  return (mask / (1L << core)) % 2L;
+}
+
+deRfun affinitySubset(long mask, long allowed): long {
+  long core = 0L;
+  while (core < 8L) {
+    if (affinityBit(mask, core) != 0L && affinityBit(allowed, core) == 0L) {
+      return 0L;
+    }
+    core = core + 1L;
+  }
+  return 1L;
+}
+
+deRfun affinityFirstCores(long online, long which): long {
+  long found = 0L;
+  long core = 1L;
+  while (core < 8L) {
+    if (affinityBit(online, core) == 1L) {
+      if (found == which) {
+        return core;
+      }
+      found = found + 1L;
+    }
+    core = core + 1L;
+  }
+  return 0L;
+}
+
+deRfun affinityClearSignals(): void {
+  long core = 1L;
+  while (core < 8L) {
+    cpuIpiTake(core);
+    cpuClearResched(core);
+    core = core + 1L;
+  }
+}
+
+/* 返回值是失败数；通过项按位写进 record[1]，失败项写进 record[2]。 */
+deRfun affinitySelfTest(long pid): long {
+  long pass = 0L;
+  long fail = 0L;
+  long online = cpuOnlineMask() & 254L;
+  long core1 = affinityFirstCores(online, 0L);
+  long core2 = affinityFirstCores(online, 1L);
+  long core3 = affinityFirstCores(online, 2L);
+  long beforeThreads = threadTotal();
+  long parent = threadPrimary(pid);
+  affinityRecordSet(0L, AffinityKernelMagic);
+  affinityRecordSet(1L, 0L);
+  affinityRecordSet(2L, 0L);
+  affinityRecordSet(58L, pid);
+  affinityRecordSet(59L, 1L);
+  affinityRecordSet(3L, online);
+  if (parent < 1L || core1 == 0L || core2 == 0L || core3 == 0L) {
+    affinityRecordSet(2L, 99L);
+    return 99L;
+  }
+  long originalMask = threadAffinity(parent);
+  long originalCore = threadCore(parent);
+  affinityRecordSet(4L, originalMask);
+  if (originalMask != 0L && affinitySubset(originalMask, online) == 1L) {
+    pass = pass | (1L << 0L);
+  } else {
+    fail = fail + 1L;
+  }
+
+  long maskA = (1L << core1) | (1L << core2) | (1L << core3);
+  affinityRecordSet(5L, maskA);
+  if (threadSetAffinity(parent, maskA) == 0L) {
+    pass = pass | (1L << 1L);
+  } else {
+    fail = fail + 1L;
+  }
+  threadMigrate(parent, core1);
+  affinityRecordSet(6L, threadCore(parent));
+  if (threadCore(parent) == core1) {
+    pass = pass | (1L << 2L);
+  } else {
+    fail = fail + 1L;
+  }
+
+  long threadA = threadCreate(pid);
+  affinityRecordSet(7L, threadA);
+  affinityRecordSet(8L, threadA > 0L ? threadCore(threadA) : -1L);
+  affinityRecordSet(9L, threadA > 0L ? threadAffinity(threadA) : -1L);
+  if (threadA > 0L && threadAffinity(threadA) == maskA) {
+    pass = pass | (1L << 3L);
+  } else {
+    fail = fail + 1L;
+  }
+  if (threadA > 0L && threadCore(threadA) >= 1L && threadCore(threadA) != threadCore(parent)
+      && affinityBit(maskA, threadCore(threadA)) == 1L) {
+    pass = pass | (1L << 4L);
+  } else {
+    fail = fail + 1L;
+  }
+
+  /* 第二次继承：改父掩码后新线程必须复制新值。 */
+  long maskB = (1L << core2) | (1L << core3);
+  threadSetAffinity(parent, maskB);
+  long threadB = threadCreate(pid);
+  affinityRecordSet(10L, threadB);
+  affinityRecordSet(11L, threadB > 0L ? threadCore(threadB) : -1L);
+  affinityRecordSet(12L, threadB > 0L ? threadAffinity(threadB) : -1L);
+  if (threadB > 0L && threadAffinity(threadB) == maskB) {
+    pass = pass | (1L << 5L);
+  } else {
+    fail = fail + 1L;
+  }
+
+  /* RUNNABLE 迁移：旧 rq 减 1、新 rq 加 1，且旧/新核各有 resched+IPI。 */
+  long fromCore = threadA > 0L ? threadCore(threadA) : 0L;
+  long toCore = fromCore == core2 ? core3 : core2;
+  long toMask = 1L << toCore;
+  long rqFromBefore = fromCore >= 1L ? cpuRqCount(fromCore) : -1L;
+  long rqToBefore = cpuRqCount(toCore);
+  affinityClearSignals();
+  long moved = threadA > 0L ? threadSetAffinity(threadA, toMask) : -1L;
+  long rqFromAfter = fromCore >= 1L ? cpuRqCount(fromCore) : -1L;
+  long rqToAfter = cpuRqCount(toCore);
+  affinityRecordSet(13L, fromCore);
+  affinityRecordSet(14L, toCore);
+  affinityRecordSet(15L, rqFromBefore);
+  affinityRecordSet(16L, rqFromAfter);
+  affinityRecordSet(17L, rqToBefore);
+  affinityRecordSet(18L, rqToAfter);
+  if (moved == 0L && threadCore(threadA) == toCore
+      && threadAffinity(threadA) == toMask) {
+    pass = pass | (1L << 6L);
+  } else {
+    fail = fail + 1L;
+  }
+  if (rqFromAfter == rqFromBefore - 1L && rqToAfter == rqToBefore + 1L) {
+    pass = pass | (1L << 7L);
+  } else {
+    fail = fail + 1L;
+  }
+  affinityRecordSet(20L, cpuIpiPending(fromCore));
+  affinityRecordSet(21L, cpuIpiPending(toCore));
+  affinityRecordSet(22L, cpuReschedPending(fromCore));
+  affinityRecordSet(23L, cpuReschedPending(toCore));
+  if (cpuIpiPending(fromCore) == 1L && cpuIpiPending(toCore) == 1L
+      && cpuReschedPending(fromCore) == 1L && cpuReschedPending(toCore) == 1L) {
+    pass = pass | (1L << 8L);
+  } else {
+    fail = fail + 1L;
+  }
+  affinityClearSignals();
+
+  /* BLOCKED：出 rq，迁移只改 core，state 必须保持 2。 */
+  threadSetState(threadA, 2L);
+  long blockedFrom = threadCore(threadA);
+  long blockedTo = blockedFrom == core1 ? core3 : core1;
+  threadSetAffinity(threadA, (1L << blockedFrom) | (1L << blockedTo));
+  long blockedRqBefore = cpuRqCount(blockedTo);
+  threadMigrate(threadA, blockedTo);
+  long blockedRqAfter = cpuRqCount(blockedTo);
+  affinityRecordSet(19L, threadState(threadA));
+  affinityRecordSet(24L, blockedFrom);
+  affinityRecordSet(25L, blockedTo);
+  affinityRecordSet(26L, blockedRqBefore);
+  affinityRecordSet(27L, blockedRqAfter);
+  if (threadState(threadA) == 2L && threadCore(threadA) == blockedTo
+      && blockedRqAfter == blockedRqBefore) {
+    pass = pass | (1L << 9L);
+  } else {
+    fail = fail + 1L;
+  }
+  threadSetState(threadA, 1L);
+  threadExit(threadA);
+  threadExit(threadB);
+
+  /* syscall 161/162：EINVAL 由真实分发器返回；pid1 无窗口时 get 是 EFAULT。 */
+  long invalidZero = trapEntry(SyscallNo::SchedSetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
+  long invalidBit8 = trapEntry(SyscallNo::SchedSetaffinity, 0L, 256L, 0L, 0L, 0L, 0L);
+  long invalidCore0 = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L, 0L, 0L, 0L, 0L);
+  long validSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, maskA, 0L, 0L, 0L, 0L);
+  long getNoWindow = trapEntry(SyscallNo::SchedGetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
+  affinityRecordSet(28L, invalidZero);
+  affinityRecordSet(29L, invalidBit8);
+  affinityRecordSet(30L, invalidCore0);
+  affinityRecordSet(31L, validSet);
+  affinityRecordSet(32L, getNoWindow);
+  if (invalidZero == -22L && invalidBit8 == -22L && invalidCore0 == -22L) {
+    pass = pass | (1L << 10L);
+  } else {
+    fail = fail + 1L;
+  }
+  if (validSet == 0L && threadAffinity(parent) == maskA) {
+    pass = pass | (1L << 11L);
+  } else {
+    fail = fail + 1L;
+  }
+  if (getNoWindow == -14L) {
+    pass = pass | (1L << 12L);
+  } else {
+    fail = fail + 1L;
+  }
+
+  /* 当前主线程掩码排除当前核：必须迁移并投递 resched/IPI。 */
+  long currentCore = threadCore(parent);
+  long leaveCore = currentCore == core2 ? core3 : core2;
+  affinityClearSignals();
+  long currentLeave = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L << leaveCore, 0L, 0L, 0L, 0L);
+  long leaveIpi = cpuIpiPending(currentCore);
+  long leaveResched = cpuReschedPending(currentCore);
+  affinityRecordSet(33L, currentLeave);
+  affinityRecordSet(34L, currentCore);
+  affinityRecordSet(35L, threadCore(parent));
+  affinityRecordSet(36L, leaveIpi);
+  affinityRecordSet(37L, leaveResched);
+  if (currentLeave == 0L && threadCore(parent) == leaveCore
+      && leaveIpi == 1L && leaveResched == 1L) {
+    pass = pass | (1L << 15L);
+  } else {
+    fail = fail + 1L;
+  }
+  affinityClearSignals();
+
+  /* 空交集：把 core7 暂时标离线，只含 core7 的掩码必须 EINVAL。 */
+  cpuApplyOnlineMask(126L);
+  long offlineSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, 128L, 0L, 0L, 0L, 0L);
+  long onlineRestore = cpuApplyOnlineMask(254L);
+  affinityRecordSet(38L, offlineSet);
+  affinityRecordSet(39L, cpuOnlineMask());
+  if (offlineSet == -22L && onlineRestore == 0L && cpuOnlineMask() == 254L) {
+    pass = pass | (1L << 16L);
+  } else {
+    fail = fail + 1L;
+  }
+
+  /* 恢复主线程掩码/核，并确认线程表回到基线。 */
+  threadSetAffinity(parent, originalMask);
+  if (originalCore >= 1L) {
+    threadMigrate(parent, originalCore);
+  }
+  if (threadCore(parent) == originalCore && threadAffinity(parent) == originalMask) {
+    pass = pass | (1L << 13L);
+  } else {
+    fail = fail + 1L;
+  }
+  if (threadTotal() == beforeThreads) {
+    pass = pass | (1L << 14L);
+  } else {
+    fail = fail + 1L;
+  }
+  affinityRecordSet(1L, pass);
+  affinityRecordSet(2L, fail);
+  return fail;
+}
+
+/* 真实进程窗口 syscall 测试：core3 由 Load 退出后 bound 出一个 loader 窗口，
+   用 procSpawn 建立进程，再把 sched_getaffinity/setaffinity 的指针指向这个窗口。
+   不安装/运行 ZAP 用户程序；这是本切片对“用户态 syscall 路径”的真实测试。 */
+deRfun affinityProcessWindowTest(): long {
+  long pass = 0L;
+  long fail = 0L;
+  long core = 3L;
+  long window = loaderArena(core);
+  long slot = loaderSlot();
+  long record = 1130000L + 50L * 64L;
+  memory::store64(1L, 1136000L + (43L) * 64L);
+  obr::os::bound(core, window, slot);
+  memory::store64(query(1L, 8L, core), record + 6L * 64L);
+  memory::store64(query(1L, 9L, core), record + 7L * 64L);
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    memory::store64(1L, record + 2L * 64L);
+    return 1L;
+  }
+  long pid = procSpawn(1L, core, table);
+  if (pid <= 0L) {
+    fdTableFree(table);
+    memory::store64(1L, record + 2L * 64L);
+    return 2L;
+  }
+  procSetCurrent(pid);
+  long primary = threadPrimary(pid);
+  long defaultMask = threadAffinity(primary);
+  long addrBits = window + 16384L * 8L;
+  long addrBytes = addrBits / 8L;
+  long getStatus = trapEntry(SyscallNo::SchedGetaffinity, 0L, addrBytes, 0L, 0L, 0L, 0L);
+  long gotMask = memory::load64(addrBits);
+  if (getStatus == 0L && gotMask == defaultMask) {
+    pass = pass | (1L << 0L);
+  } else {
+    fail = fail + 1L;
+  }
+  long setMask = 1L << core;
+  long setStatus = trapEntry(SyscallNo::SchedSetaffinity, 0L, setMask, 0L, 0L, 0L, 0L);
+  if (setStatus == 0L && threadAffinity(primary) == setMask) {
+    pass = pass | (1L << 1L);
+  } else {
+    fail = fail + 1L;
+  }
+  long getStatus2 = trapEntry(SyscallNo::SchedGetaffinity, 0L, addrBytes, 0L, 0L, 0L, 0L);
+  long gotMask2 = memory::load64(addrBits);
+  if (getStatus2 == 0L && gotMask2 == setMask) {
+    pass = pass | (1L << 2L);
+  } else {
+    fail = fail + 1L;
+  }
+  long invalid = trapEntry(SyscallNo::SchedSetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (invalid == -22L) {
+    pass = pass | (1L << 3L);
+  } else {
+    fail = fail + 1L;
+  }
+  long affinityRestore = trapEntry(SyscallNo::SchedSetaffinity, 0L, defaultMask, 0L, 0L, 0L, 0L);
+  if (affinityRestore == 0L) {
+    pass = pass | (1L << 4L);
+  } else {
+    fail = fail + 1L;
+  }
+  memory::store64(pass, record);
+  memory::store64(fail, record + 64L);
+  memory::store64(gotMask, record + 2L * 64L);
+  memory::store64(gotMask2, record + 3L * 64L);
+  memory::store64(pid, record + 4L * 64L);
+  memory::store64(core, record + 5L * 64L);
+  procSetCurrent(1L);
+  long parent = 0L;
+  procExitNotify(pid, 0L, &parent);
+  procWait(1L);
+  return fail;
+}
+
+deRfun affinityUserStatus(long index, long value): void {
+  memory::store64(value, 1130000L + index * 64L);
+  memory::fence();
+}
+
+/* 8 KiB 分块读用户映像；core0 的 supervisor carry 不按 loaderFill 的 64 KiB 走。 */
+deRfun affinityLoadUser(string path, long core, long* size): long {
+  *size = 0L;
+  long kind = 0L;
+  long bytes = 0L;
+  long status = obr::nas::stat(path, &kind, &bytes);
+  if (status != 0L) return status;
+  if (kind != 1L || bytes < 64L || bytes > 33554432L) return -7L;
+  long handle = 0L;
+  status = obr::nas::open(path, 0L, &handle);
+  if (status != 0L) return status;
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    if (piece > 8192L) piece = 8192L;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    if (status != 0L || got < 1L) {
+      obr::nas::close(handle);
+      return status != 0L ? status : -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  affinityUserStatus(61L, bytes);
+  status = loaderCheckZap(bytes);
+  affinityUserStatus(62L, status);
+  if (status != 0L) return status;
+  /* 先划窗口，再 install；host seatImage 现在保留窗口，不再清成 0/-1。 */
+  long origin = loaderArena(core);
+  long slot = loaderSlot();
+  obr::os::bound(core, origin, slot);
+  affinityUserStatus(64L, 1L);
+  obr::os::install(core, loaderImageAt(), bytes);
+  affinityUserStatus(65L, 1L);
+  affinityUserStatus(68L, query(1L, 8L, core));
+  affinityUserStatus(69L, query(1L, 9L, core));
+  *size = bytes;
+  return 0L;
+}
+
+/* 在 core3 安装并启动真实用户 afftest；状态写入 record[60..67]。 */
+deRfun affinityUserSpawn(long core): long {
+  long size = 0L;
+  affinityUserStatus(60L, 1L);
+  long status = affinityLoadUser("/boot/p2b8/bin/3/afftest", core, &size);
+  if (status != 0L) {
+    affinityUserStatus(66L, status);
+    return status;
+  }
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    affinityUserStatus(66L, table);
+    return table;
+  }
+  long pid = procSpawn(1L, core, table);
+  affinityUserStatus(66L, pid);
+  if (pid <= 0L) {
+    fdTableFree(table);
+    return pid;
+  }
+  obr::os::schedule(core);
+  affinityUserStatus(67L, 1L);
+  return pid;
+}

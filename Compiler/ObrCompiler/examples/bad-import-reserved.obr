@@ -1,0 +1,5 @@
+/* M-J 反例：obr. 前缀保留给官方库，用户头文件不能占这个前缀；编译应当失败。 */
+#VERSION 2
+import obr.local;
+
+deRfun main(): int { return 0; }

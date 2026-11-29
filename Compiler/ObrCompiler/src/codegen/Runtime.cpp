@@ -63,8 +63,8 @@ void Generator::layoutConstStrings() {
     stringAddresses_.clear();
     structAddresses_.clear();
     classAddresses_.clear();
-    stringHeapEnd_ = kHeap;
-    int cursor = kHeap;
+    stringHeapEnd_ = kHeap + kConstBase;
+    int cursor = stringHeapEnd_;
     if (strings_ != nullptr) {
       for (const std::string& text : *strings_) {
         std::vector<std::uint32_t> scalars;

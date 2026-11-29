@@ -53,6 +53,30 @@ const OpcodeSpec* opcodeSpec(const std::string& name) {
       {"obr::os::gate", "gate", TypeKind::Void, 0, 0, false, false},
       {"obr::os::release", "release", TypeKind::Void, 1, 0, false, false},
       {"obr::os::yield", "yield", TypeKind::Void, 0, 0, false, false},
+      {"obr::os::trapReturn", "trap.return", TypeKind::Void, 1, 0, false, false},
+      {"obr::os::trapArm", "trap.arm", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::trapDisarm", "trap.disarm", TypeKind::Void, 0, 0, false, false},
+      {"obr::os::apBoot", "ap.boot", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::apBootCore", "ap.boot.core", TypeKind::Long, 2, 1, false, false},
+      {"obr::os::apBootDirect", "ap.boot.direct", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::tvbrRead", "tvbr.get", TypeKind::Long, 0, 1, false, false},
+      {"obr::os::tvbrWrite", "tvbr.set", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::irqMask", "irq.mask", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::irqUnmask", "irq.unmask", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::irqEoi", "irq.eoi", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::irqNesting", "irq.nesting", TypeKind::Long, 0, 1, false, false},
+      {"obr::os::irqWaitGeneration", "irq.wait.gen", TypeKind::Long, 2, 1, false, false},
+      {"obr::os::irqWaitActive", "irq.wait.active", TypeKind::Long, 2, 1, false, false},
+      {"obr::os::irqWaitArm", "irq.wait.arm", TypeKind::Long, 5, 1, false, false},
+      {"obr::os::irqWaitCancel", "irq.wait.cancel", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::irqWaitComplete", "irq.wait.complete", TypeKind::Long, 2, 1, false, false},
+      {"obr::os::irqWaitTake", "irq.wait.take", TypeKind::Long, 2, 1, false, false},
+      {"obr::os::zapTrapLoad", "zap.trap.load", TypeKind::Long, 4, 1, false, false},
+      {"obr::os::zapTrapArm", "zap.trap.arm", TypeKind::Long, 2, 1, false, false},
+      {"obr::os::zapTrapDisarm", "zap.trap.disarm", TypeKind::Long, 1, 1, false, false},
+      {"obr::os::ipiSend", "ipi.send", TypeKind::Long, 3, 1, false, false},
+      {"obr::os::onlineMask", "online.mask", TypeKind::Long, 0, 1, false, false},
+      {"obr::os::zapTrapStats", "zap.trap.stats", TypeKind::Long, 1, 1, false, false},
       {"obr::os::dwell", "dwell", TypeKind::Void, 1, 0, false, false},
       {"obr::os::mmap", "mmap", TypeKind::Long, 3, 1, false, false},
       {"obr::os::munmap", "munmap", TypeKind::Void, 2, 0, false, false},
@@ -63,6 +87,10 @@ const OpcodeSpec* opcodeSpec(const std::string& name) {
       {"obr::os::capture", "capture", TypeKind::Void, 2, 0, false, false},
       {"obr::os::restore", "restore", TypeKind::Void, 2, 0, false, false},
       {"obr::os::attach", "attach", TypeKind::Long, 3, 1, false, false},
+      {"obr::smp::ldAcquire", "smp.load", TypeKind::Long, 1, 1, false, false},
+      {"obr::smp::stRelease", "smp.store", TypeKind::Void, 2, 0, false, false},
+      {"obr::smp::cas", "smp.cas", TypeKind::Long, 3, 1, false, false},
+      {"obr::smp::fetchAdd", "smp.add", TypeKind::Long, 2, 1, false, false},
   };
   for (const OpcodeSpec& spec : table) {
     if (name == spec.name) return &spec;
@@ -82,7 +110,7 @@ bool sameShape(const Function& function, std::initializer_list<TypeKind> kinds, 
 
 /* M-E：obr::atomic 的签名面——地址参数必须是 `volatile long*`，其余参数是 long
    （内存序是编译期标注参数，Checker::checkAtomicCall 校验它必须是 MemoryOrder 常量）。
-   cas/fetchAdd 返回旧值。运行时动作（信箱服务/fence svc）本轮是余量。 */
+   cas/fetchAdd 返回旧值；信箱服务与 fence svc 的发射见 LowerAtomic.cpp。 */
 bool volatileLongPtr(const Param& param) {
   return param.type == TypeKind::Ptr && param.pointee == TypeKind::Long && param.volatilePointee
     && param.mode == ParamMode::None;
@@ -155,7 +183,7 @@ bool libraryFunction(const Function& function) {
       && function.params[1].type == TypeKind::Long;
   }
   /* M-E：memory::fence 内建签名（fence 语义 = release+acquire 全屏障，一档）。
-     运行时下限（轻量 svc ping）本轮不发——fence svc = 运行时余量，先落停机桩。 */
+     guest 走 svc 86，裸映像走逃逸边界 flush，见 LowerAtomic.cpp。 */
   if (function.name == "memory::fence") return sameShape(function, {}, TypeKind::Void);
   /* M-E：obr::atomic 四函数签名面（load/store/cas/fetchAdd）。 */
   if (function.name == "obr::atomic::load") return atomicShape(function, 1, TypeKind::Long);

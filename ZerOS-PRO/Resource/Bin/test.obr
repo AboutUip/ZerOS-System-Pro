@@ -4,7 +4,7 @@
    没有操作数退出 1。整个命令只有一个参数且这个参数正好是 ! 时退出 1。
    圆括号里的单个 !，以及别的单独非空字符串，仍按非空为真，所以 test ( ! ) 退出 0。
    语法对不上就写 test: invalid expression，退出 2。不认识的运算符也走这一条。
-   不做 <、>、==、-nt、-ot、-ef、-g、-u、-k。
+   不做 <、>、==、-nt、-ot、-ef、-k。
 
    零到四个参数按标准的个数规则：
    一个参数：非空为真。空串为假。上面的单独 ! 是唯一例外。
@@ -30,6 +30,8 @@
    -e 是 stat 成功。-r、-w、-x 也只看存在，因为当前只有根用户，没有 access。
    -f 是种类 1 或 5，-d 是 2、4 或 6，-c 是 3，-s 是大小大于 0。
    -b、-p、-S、-h、-L 永远为假：没有块设备、管道、套接字和符号链接。
+   -g、-u 看 stat 的权限字：内核只保留低 9 位，setgid/setuid 位无法表示，
+   因此在这台平台上如实为假；不假装成功。位以后真的出现时按位判断。
    操作数仍然必须在，缺了是语法错误；文件不存在则对应的存在类测试为假，不另写诊断。
    路径先写入 path，长度字在起点，八位组从 +64 起。stat 之后立刻抄走种类和大小。
    不关闭描述符 0。 */
@@ -44,7 +46,7 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
+deRfun obr::oct::copy(long from, long to, long count): void {
   long index = 0L;
   while (index < count) {
     memory::storeOctet(u8(from + index * 8L), to + index * 8L);
@@ -172,18 +174,19 @@ deRfun readInt(long addr, long len, long* out): long {
   return 1L;
 }
 
-/* 成功返回 1，并把种类、大小抄出来。失败返回 0，调用方把它当成假，不写诊断。 */
-deRfun probe(long home, long addr, long count, long* kind, long* size): long {
+/* 成功返回 1，并把种类、大小、权限抄出来。失败返回 0，调用方把它当成假，不写诊断。 */
+deRfun probe(long home, long addr, long count, long* kind, long* size, long* mode): long {
   if (count < 0L || count > 8192L) {
     return 0L;
   }
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
   if (obr::proc::stat(home) != 0L) {
     return 0L;
   }
   *kind = obr::proc::slot(home, 128L);
   *size = obr::proc::slot(home, 192L);
+  *mode = obr::proc::slot(home, 256L);
   return 1L;
 }
 
@@ -213,6 +216,9 @@ deRfun knownUnary(long home, long index): long {
   if (argSame(home, index, "-f") == 1L) {
     return 1L;
   }
+  if (argSame(home, index, "-g") == 1L) {
+    return 1L;
+  }
   if (argSame(home, index, "-h") == 1L) {
     return 1L;
   }
@@ -235,6 +241,9 @@ deRfun knownUnary(long home, long index): long {
     return 1L;
   }
   if (argSame(home, index, "-t") == 1L) {
+    return 1L;
+  }
+  if (argSame(home, index, "-u") == 1L) {
     return 1L;
   }
   if (argSame(home, index, "-w") == 1L) {
@@ -336,7 +345,26 @@ deRfun unary(long home, long* pos, long end): long {
   }
   long kind = 0L;
   long size = 0L;
-  long ok = probe(home, addr, len, &kind, &size);
+  long mode = 0L;
+  long ok = probe(home, addr, len, &kind, &size, &mode);
+  if (argSame(home, op, "-g") == 1L) {
+    if (ok == 0L) {
+      return 0L;
+    }
+    if ((mode / 1024L) % 2L == 1L) {
+      return 1L;
+    }
+    return 0L;
+  }
+  if (argSame(home, op, "-u") == 1L) {
+    if (ok == 0L) {
+      return 0L;
+    }
+    if ((mode / 2048L) % 2L == 1L) {
+      return 1L;
+    }
+    return 0L;
+  }
   if (argSame(home, op, "-e") == 1L || argSame(home, op, "-r") == 1L || argSame(home, op, "-w") == 1L || argSame(home, op, "-x") == 1L) {
     return ok;
   }

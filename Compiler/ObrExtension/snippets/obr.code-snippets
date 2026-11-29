@@ -6,6 +6,48 @@
     ],
     "description": "Import a module"
   },
+  "@Callfun": {
+    "prefix": "@Callfun",
+    "body": [
+      "@Callfun(${1:*})"
+    ],
+    "description": "限制调用来源"
+  },
+  "@Overwrite": {
+    "prefix": "@Overwrite",
+    "body": [
+      "@Overwrite"
+    ],
+    "description": "覆盖基类同签名方法（裸注解，不带参数）"
+  },
+  "@Destruct": {
+    "prefix": "@Destruct",
+    "body": [
+      "@Destruct"
+    ],
+    "description": "析构方法（零参、返回 void、每类至多一个）"
+  },
+  "@Fails": {
+    "prefix": "@Fails",
+    "body": [
+      "@Fails"
+    ],
+    "description": "可失败函数"
+  },
+  "@Friend": {
+    "prefix": "@Friend",
+    "body": [
+      "@Friend(${1:Class})"
+    ],
+    "description": "授权类访问私有成员"
+  },
+  "@Packed": {
+    "prefix": "@Packed",
+    "body": [
+      "@Packed"
+    ],
+    "description": "紧凑 struct 布局"
+  },
   "Version Directive": {
     "prefix": "#VERSION",
     "body": [

@@ -135,6 +135,21 @@ deRfun sigTrap(long home, long bs, long state, long work, long env, long envTmp,
 }
 
 
+deRfun parseDec(long addr, long count): long {
+  long value = 0L;
+  long index = 0L;
+  while (index < count) {
+    long ch = u8(addr + index * 8L);
+    if (ch < 48L || ch > 57L) {
+      break;
+    }
+    value = value * 10L + (ch - 48L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+
 /* 准备好控制台、环境和当前目录之后，循环就是提示符、读行、解析、派生、等待。 */
 deRfun main(): int {
   long home = obr::proc::home();
@@ -145,8 +160,8 @@ deRfun main(): int {
   long state = obr::proc::alloc(home, 131072L);
   long out = obr::proc::alloc(home, 262144L);
   long work = obr::proc::alloc(home, 65536L);
-  long env = obr::proc::alloc(home, envSpan());
-  long envTmp = obr::proc::alloc(home, envSpan());
+  long env = obr::proc::alloc(home, envSpan() + 32L);
+  long envTmp = obr::proc::alloc(home, envSpan() + 32L);
   long body = obr::proc::alloc(home, 131072L);
   long bs = obr::proc::alloc(home, bsSpan());
   if (state == 0L || out == 0L || work == 0L || env == 0L || envTmp == 0L || body == 0L || bs == 0L) {
@@ -155,10 +170,42 @@ deRfun main(): int {
   }
   bsInit(bs);
   obr::line::editInit(state);
-  memory::store64(0L, env);
-  memory::store64(0L, envTmp);
+  envInit(home, env);
+  envInit(home, envTmp);
+  envLoadInherited(home, env);
+  envLoadFile(home, env, "/etc/environment", 0L);
+  /* login 在派生参数里留下目标 uid/gid。shell 先在 root 身份下读到它，再自己降权；
+     后面的用户环境、profile 和所有子任务都按目标用户权限走。 */
+  long loginUidVal = 0L;
+  long loginUidLen = 0L;
+  if (envByName(env, work, "LOGIN_UID", &loginUidVal, &loginUidLen) == 1L) {
+    long wantUid = parseDec(loginUidVal, loginUidLen);
+    long loginGidVal = 0L;
+    long loginGidLen = 0L;
+    long wantGid = 0L;
+    if (envByName(env, work, "LOGIN_GID", &loginGidVal, &loginGidLen) == 1L) {
+      wantGid = parseDec(loginGidVal, loginGidLen);
+    }
+    obr::proc::setuid(home, wantUid, wantGid);
+    long key = paintAt(work);
+    long keyLen = putText(key, 0L, "LOGIN_UID");
+    envRemove(env, key, keyLen);
+    keyLen = putText(key, 0L, "LOGIN_GID");
+    envRemove(env, key, keyLen);
+  }
   memory::storeOctet(47L, cwdAt(work));
   memory::store64(1L, cwdLenAt(work));
+  if (obr::proc::getcwd(home) == 0L) {
+    long seenCwd = obr::proc::slot(home, 256L);
+    if (seenCwd > 0L && seenCwd <= 512L) {
+      long step = 0L;
+      while (step < seenCwd) {
+        memory::storeOctet(u8(obr::proc::bytes(home) + step * 8L), cwdAt(work) + step * 8L);
+        step = step + 1L;
+      }
+      memory::store64(seenCwd, cwdLenAt(work));
+    }
+  }
   memory::store64(0L, prevAt(work));
   memory::store64(0L, poolAt(work));
   memory::store64(0L, nestAt(work));
@@ -172,10 +219,89 @@ deRfun main(): int {
   long nameLen = putText(name, 0L, "PATH");
   long value = scratchAt(work);
   long valueLen = putText(value, 0L, "/bin:/os:/kernel");
-  envSet(env, name, nameLen, value, valueLen);
+  if (envFind(env, name, nameLen) < 0L) {
+    envSet(env, name, nameLen, value, valueLen);
+  }
+  nameLen = putText(name, 0L, "HOME");
+  valueLen = putText(value, 0L, "/home/root");
+  if (envFind(env, name, nameLen) < 0L) {
+    envSet(env, name, nameLen, value, valueLen);
+  }
+  /* 用户环境按 $HOME 取，不再固定 /home/root。 */
+  envHomePath(env, homePathAt(work), "/.environment");
+  envLoadPath(home, env, homePathAt(work), 1L);
   nameLen = putText(name, 0L, "PWD");
-  memory::storeOctet(47L, value);
-  envSet(env, name, nameLen, value, 1L);
+  long cwdLen = memory::load64(cwdLenAt(work));
+  long cwdStep = 0L;
+  while (cwdStep < cwdLen) {
+    memory::storeOctet(u8(cwdAt(work) + cwdStep * 8L), value + cwdStep * 8L);
+    cwdStep = cwdStep + 1L;
+  }
+  envSet(env, name, nameLen, value, cwdLen);
+  long userVal = 0L;
+  long userLen = 0L;
+  if (envByName(env, work, "USER", &userVal, &userLen) != 1L || userLen < 1L) {
+    userLen = putText(userAt(work), 64L, "root");
+  } else {
+    if (userLen > 64L) {
+      userLen = 64L;
+    }
+    long userStep = 0L;
+    while (userStep < userLen) {
+      memory::storeOctet(u8(userVal + userStep * 8L), userAt(work) + userStep * 8L);
+      userStep = userStep + 1L;
+    }
+  }
+  memory::store64(userLen, userLenAt(work));
+  /* 启动文件里的 export/unset 不回写用户环境；只有交互命令才持久化。 */
+  memory::store64(1L, work + 56192L);
+  long profileLen = 0L;
+  envReadText(home, "/etc/profile", body, 131072L, &profileLen);
+  if (profileLen > 0L) {
+    long profileLeaving = 0L;
+    long lineAt = 0L;
+    while (lineAt < profileLen) {
+      long lineEnd = lineAt;
+      while (lineEnd < profileLen && u8(body + lineEnd * 8L) != 10L) {
+        lineEnd = lineEnd + 1L;
+      }
+      long lineLen = lineEnd - lineAt;
+      while (lineLen > 0L && u8(body + (lineAt + lineLen - 1L) * 8L) == 13L) {
+        lineLen = lineLen - 1L;
+      }
+      if (lineLen > 0L) {
+        runText(home, bs, state, work, env, envTmp, body + lineAt * 8L, lineLen, 0L, &profileLeaving);
+        if (profileLeaving != 0L) {
+          return 0;
+        }
+      }
+      lineAt = lineEnd + 1L;
+    }
+  }
+  envHomePath(env, homePathAt(work), "/.profile");
+  envReadPath(home, homePathAt(work), body, 131072L, &profileLen);
+  if (profileLen > 0L) {
+    long userLeaving = 0L;
+    long userAt = 0L;
+    while (userAt < profileLen) {
+      long userEnd = userAt;
+      while (userEnd < profileLen && u8(body + userEnd * 8L) != 10L) {
+        userEnd = userEnd + 1L;
+      }
+      long userLineLen = userEnd - userAt;
+      while (userLineLen > 0L && u8(body + (userAt + userLineLen - 1L) * 8L) == 13L) {
+        userLineLen = userLineLen - 1L;
+      }
+      if (userLineLen > 0L) {
+        runText(home, bs, state, work, env, envTmp, body + userAt * 8L, userLineLen, 0L, &userLeaving);
+        if (userLeaving != 0L) {
+          return 0;
+        }
+      }
+      userAt = userEnd + 1L;
+    }
+  }
+  memory::store64(0L, work + 56192L);
   paintPrompt(home, work);
   long code = 0L;
   long gathering = 0L;
@@ -190,6 +316,11 @@ deRfun main(): int {
     }
     long action = readLine(home, state, work, env, gathering);
     if (action < 0L) {
+      /* 重定向/子任务退出可能把壳的 0/1/2 拆掉；先重新挂 console，
+         挂回来就继续读下一行，不要把整台会话停在 linger。 */
+      if (attach(home) == 0L) {
+        continue;
+      }
       linger();
       return 0;
     }

@@ -48,6 +48,11 @@ void Generator::gen(const Expr& expr) {
       emit("yield");
       return;
     }
+    /* M-F：&函数名 → 代码地址（不可失败函数给适配地址）。 */
+    if (expr.kind == Expr::Kind::FnAddr) {
+      genFnAddress(expr);
+      return;
+    }
     if (expr.kind == Expr::Kind::Dispatch || expr.kind == Expr::Kind::VirtualCall) {
       emitDispatch(expr);
       return;
@@ -57,14 +62,16 @@ void Generator::gen(const Expr& expr) {
       return;
     }
     if (expr.kind == Expr::Kind::Member) {
-      if (expr.type == TypeKind::Struct || expr.type == TypeKind::Span) {
-        /* 结构体/span 成员值：给出字段地址（值语义由拷贝点完成）。 */
+      if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) {
+        /* 结构体/union/span 成员值：给出字段地址（值语义由拷贝点完成）。 */
         emitAddress(expr);
         return;
       }
       emitAddress(expr);
       copy(5, 0);
-      emit("ldi.64 r0, r5");
+      /* M-G：packed 结构体 / union 的成员按字节密度读（宽度 = 成员值宽）。 */
+      if (expr.packedAccess) emitPackedLoad(expr.type, expr.fieldWidth);
+      else emit("ldi.64 r0, r5");
       frameHeld_ = false;
       return;
     }
@@ -219,7 +226,7 @@ void Generator::genCallStruct(const Expr& expr, const Function& target) {
         std::vector<int> slots;
         std::vector<TypeKind> kinds;
         int held = 0;
-        if (target.ret == TypeKind::Struct || target.ret == TypeKind::Span) {
+        if (target.ret == TypeKind::Struct || target.ret == TypeKind::Union || target.ret == TypeKind::Span) {
           if (structDestSlot_ < 0) fail("结构体返回值需要落点");
           slots.push_back(structDestSlot_);
           kinds.push_back(TypeKind::Long);
@@ -238,7 +245,7 @@ void Generator::genCallStruct(const Expr& expr, const Function& target) {
             held += 1;
             continue;
           }
-          if (argument.type == TypeKind::Struct || argument.type == TypeKind::Span) {
+          if (argument.type == TypeKind::Struct || argument.type == TypeKind::Union || argument.type == TypeKind::Span) {
             const std::size_t before = slots.size();
             pushStructArgWords(argument, slots, kinds);
             held += static_cast<int>(slots.size() - before);
@@ -272,6 +279,11 @@ void Generator::genCall(const Expr& expr) {
         genCallFailOf(expr);
         return;
       }
+      /* M-F：函数指针间接调用（-30；kids[0] 是被调值，其余是实参）。 */
+      if (expr.integer == -30) {
+        genCallFn(expr);
+        return;
+      }
       /* M-B：span 构造/子切片裸值位置（赋值/传参/返回都走 emitStructValueTo 的直写）：
          这里落临时块，值 = 块地址（与结构体值同一约定）。 */
       if (expr.integer == -10 || expr.integer == -11) {
@@ -301,10 +313,10 @@ void Generator::genCall(const Expr& expr) {
       /* 结构体值传递（缺口 1/2/3 收口）：结构体实参展平成字；结构体返回走隐藏目的地址。
          M-B：span 两字值同一路（值语义 = 结构体值语义）。
          M-C：out/ref 实参是一个地址字，不参与展平判定。 */
-      bool structCall = target.ret == TypeKind::Struct || target.ret == TypeKind::Span;
+      bool structCall = target.ret == TypeKind::Struct || target.ret == TypeKind::Union || target.ret == TypeKind::Span;
       for (std::size_t index = 0; index < expr.kids.size(); index += 1) {
         const Expr& argument = expr.kids[index];
-        if (target.params[index].mode == ParamMode::None && (argument.type == TypeKind::Struct || argument.type == TypeKind::Span)) structCall = true;
+        if (target.params[index].mode == ParamMode::None && (argument.type == TypeKind::Struct || argument.type == TypeKind::Union || argument.type == TypeKind::Span)) structCall = true;
       }
       if (structCall) {
         genCallStruct(expr, target);
@@ -498,7 +510,7 @@ void Generator::genNew(const Expr& expr) {
             held += 1;
             continue;
           }
-          if (argument.type == TypeKind::Struct || argument.type == TypeKind::Span) {
+          if (argument.type == TypeKind::Struct || argument.type == TypeKind::Union || argument.type == TypeKind::Span) {
             const std::size_t before = params.size();
             pushStructArgWords(argument, params, paramKinds);
             held += static_cast<int>(params.size() - before);
@@ -549,7 +561,7 @@ void Generator::genCast(const Expr& expr) {
           emitted = true;
         }
         if (!emitted) fail("强转检查没有可比的 class ID " + expr.typeName);
-        /* 检查失败停机，rax 置 -1 与成功区分（M3 后改为抛失败值）。 */
+        /* 检查失败停机，rax 是 -1 与成功区分（M3 后改为抛失败值）。 */
         emit("place r0, -1");
         emit("halt");
         emit(done + ":");
@@ -572,7 +584,7 @@ void Generator::genUnary(const Expr& expr) {
         return;
       }
       if (expr.op == Tok::Star) {
-        if (expr.type == TypeKind::Struct || expr.type == TypeKind::Span) {
+        if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) {
           /* *指针 的结构体/span 值：指针值就是两字块地址。 */
           gen(expr.kids[0]);
           return;
@@ -650,7 +662,7 @@ void Generator::genUpdate(const Expr& expr) {
     }
 
 void Generator::genAssign(const Expr& expr) {
-      if (expr.type == TypeKind::Struct || expr.type == TypeKind::Span) {
+      if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) {
         const int words = valueWordsOf(expr.kids[0]);
         (void)words;
         if (expr.kids[0].kind == Expr::Kind::Binary && expr.kids[0].op == Tok::LBracket) {
@@ -725,16 +737,23 @@ void Generator::genAssign(const Expr& expr) {
         return;
       }
       if (expr.kids[0].kind == Expr::Kind::Member) {
+        const Expr& field = expr.kids[0];
         gen(expr.kids[1]);
+        if (field.packedAccess && (expr.type == TypeKind::Float || expr.type == TypeKind::Double)
+          && expr.kids[1].type != TypeKind::Float && expr.kids[1].type != TypeKind::Double) {
+          emit("itof r0, r0");
+        }
         const int saved = words_ + temp_;
         hold();
         storeSlot(saved, TypeKind::Long);
-        emitAddress(expr.kids[0]);
+        emitAddress(field);
         copy(1, 0);
         loadSlot(saved, TypeKind::Long);
         release();
         copy(5, 1);
-        emit("sti.64 r0, r5");
+        /* M-G：packed 结构体 / union 的成员按字节密度写（宽度 = 成员值宽）。 */
+        if (field.packedAccess) emitPackedStore(field.type, field.fieldWidth);
+        else emit("sti.64 r0, r5");
         frameHeld_ = false;
         return;
       }

@@ -4,6 +4,8 @@ deRfun compatTail(): long;
 deRfun pull(string path, long* size): long;
 deRfun pullAt(long path, long* size): long;
 deRfun placeAt(long path, long core): long;
+/* 把映像装进全局池区域。ELF 返回 1，调用方释放区域后走 placeAt。 */
+deRfun placeAtGlobal(long path, long core, long region): long;
 deRfun drvLoad(): void;
 deRfun bootInit(): void;
 deRfun bootIdle(): void;
@@ -11,6 +13,9 @@ deRfun bootArm(): void;
 deRfun termChild(): long;
 deRfun bootPump(): void;
 deRfun execSpawn(long caller, long home): long;
+deRfun kUserSpan(): long;
+deRfun kUserStatic(): long;
+deRfun handFdsWindow(long fromTask, long toTask): void;
 deRfun loadLib(long caller, long home): long;
 /* 最近一次 pull 或 pullAt 读入的八位组数。writing 为 1 时记下 value。 */
 deRfun lastPull(long writing, long value): long;

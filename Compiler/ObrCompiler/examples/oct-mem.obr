@@ -1,0 +1,106 @@
+/* M-I：memcpy/memset/memcmp 并入 obr.oct——copy/zero/eq 的完整化。
+   span 版与旧 (address, count) 转调都跑一遍，失败值（下标越界）被 try 接住。
+   全部通过时 main 返回 0。
+   编译：obrc oct-mem.obr lib/obr.oct.obr -I ZerOS-PRO/Hardware/Memory */
+#VERSION 2
+import obr.oct;
+
+deRfun main(): long {
+  long a0 = 1048576L;
+  long b0 = 12582912L;
+  long z0 = 14680064L;
+  long len = 16L;
+  var[span[byte]] a = span[byte](a0, len);
+  var[span[byte]] b = span[byte](b0, len);
+  var[span[byte]] z = span[byte](z0, len);
+  /* memset：span 版清零，返回清零个数。 */
+  if (obr::oct::zero(a) != len) {
+    return 1;
+  }
+  long index = 0L;
+  while (index < len) {
+    if ((long)a[index] != 0L) {
+      return 2;
+    }
+    index = index + 1L;
+  }
+  /* put/get 的 span 版（@Fails）与单地址旧形态。 */
+  try {
+    obr::oct::put(a, 0L, 65L);
+    obr::oct::put(a, 3L, 200L);
+    if (obr::oct::get(a, 0L) != 65L) {
+      return 3;
+    }
+    if (obr::oct::get(a, 3L) != 200L) {
+      return 4;
+    }
+  } catch (fail e) {
+    return 5;
+  }
+  if (obr::oct::get(a0) != 65L) {
+    return 6;
+  }
+  if (obr::oct::get(a0 + 3L * 8L) != 200L) {
+    return 7;
+  }
+  /* memcpy：span 版返回搬运个数；memcmp：span 对 span。 */
+  if (obr::oct::copy(a, b) != len) {
+    return 8;
+  }
+  if (obr::oct::eq(a, b) != 1L) {
+    return 9;
+  }
+  if (obr::oct::eq(a0, b0, len) != 1L) {
+    return 10;
+  }
+  b[3] = (byte)201;
+  if (obr::oct::eq(a, b) != 0L) {
+    return 11;
+  }
+  if (obr::oct::eq(a0, b0, len) != 0L) {
+    return 12;
+  }
+  /* 长度不齐是 0；eq 的字符串形态仍按原样比较。 */
+  if (obr::oct::eq(span[byte](a0, 4L), span[byte](b0, 8L)) != 0L) {
+    return 13;
+  }
+  if (obr::oct::eq(span[byte](a0, 1L), "A") != 1L) {
+    return 14;
+  }
+  if (obr::oct::eq(span[byte](a0, 2L), "A") != 0L) {
+    return 15;
+  }
+  /* memset 的旧 (address, count) 形态转调 span 版。 */
+  if (obr::oct::zero(b0, 4L) != 4L) {
+    return 16;
+  }
+  if (obr::oct::zero(z) != len) {
+    return 17;
+  }
+  if (obr::oct::eq(span[byte](b0, 4L), span[byte](z0, 4L)) != 1L) {
+    return 18;
+  }
+  /* memcpy 的旧 (address, count) 形态也转调 span 版。 */
+  obr::oct::copy(a0, z0, 4L);
+  if (obr::oct::eq(a0, z0, 4L) != 1L) {
+    return 28;
+  }
+  /* 失败值：span 下标越界是 code 1。 */
+  try {
+    obr::oct::put(a, 16L, 1L);
+    return 19;
+  } catch (fail e) {
+    if (e.code != 1L) {
+      return 20;
+    }
+  }
+  try {
+    long value = obr::oct::get(a, 0L - 1L);
+    return 21;
+  } catch (fail e) {
+    if (e.code != 1L) {
+      return 22;
+    }
+  }
+  return 0;
+}

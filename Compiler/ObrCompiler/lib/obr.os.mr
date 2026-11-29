@@ -21,6 +21,44 @@ deRfun gate(): void;
 deRfun release(long core): void;
 /* 停在下一条，寄存器保留。 */
 deRfun yield(): void;
+/* 从 P2b-1 IRQ 帧返回；只给固定 trap 入口用。 */
+deRfun trapReturn(long frame): void;
+/* P2b-1：允许宿主在指令边界投递 timer；stackTopBits 是 IRQ 栈顶位地址。 */
+deRfun trapArm(long stackTopBits): long;
+/* P2b-1：停止宿主 timer 投递。 */
+deRfun trapDisarm(): void;
+/* P2b-2b：按 BSP 内存里的 AP record 启动一个停止的 AP。只给 gate 用。 */
+deRfun apBoot(long recordBits): long;
+/* P2b-8: start one AP by core + record. */
+deRfun apBootCore(long core, long recordBits): long;
+/* P2b-8: start an already installed AP without a guest record. */
+deRfun apBootDirect(long core): long;
+/* P2b-8: TVBR sysreg #0, K-only; base is a 35-bit bit address, 4 KiB aligned. */
+deRfun tvbrRead(): long;
+deRfun tvbrWrite(long baseBits): long;
+/* M2b: CPU-local IRQ operations. result, line; K-only. */
+deRfun irqMask(long line): long;
+deRfun irqUnmask(long line): long;
+deRfun irqEoi(long line): long;
+deRfun irqNesting(): long;
+/* P2b-IRQ wait table. K-only; the kernel owns waitq/schedSleep. */
+deRfun irqWaitGeneration(long cpu, long line): long;
+deRfun irqWaitActive(long cpu, long line): long;
+deRfun irqWaitArm(long cpu, long line, long taskId, long token, long generation): long;
+deRfun irqWaitCancel(long waiterId): long;
+deRfun irqWaitComplete(long cpu, long line): long;
+deRfun irqWaitTake(long cpu, long line): long;
+/* P2b-2d: register a straight-line ZAP trap body (core, vector, text bit address, bytes). Gate only. */
+deRfun zapTrapLoad(long core, long vector, long address, long length): long;
+/* P2b-2d: arm/disarm a target ZAP core timer. Gate only. */
+deRfun zapTrapArm(long core, long intervalMs): long;
+deRfun zapTrapDisarm(long core): long;
+/* P2b-2d: one IPI to a target ZAP core. Gate only. */
+deRfun ipiSend(long core, long vector, long payload): long;
+/* P2b-2d: host online mask. Gate only. */
+deRfun onlineMask(): long;
+/* P2b-2d: target ZAP core trap stats. Gate only. */
+deRfun zapTrapStats(long core): long;
 /* 按毫秒等待。0 马上继续，最大 1000。等待时核心仍在执行。 */
 deRfun dwell(long milliseconds): void;
 /* 把扩展口上的句柄按页映射进线性位元。返回起始位地址。客核心不能调用。 */

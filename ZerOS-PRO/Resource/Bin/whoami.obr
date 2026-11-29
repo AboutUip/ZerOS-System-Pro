@@ -64,9 +64,9 @@ deRfun writeDec(long home, long value): void {
     memory::storeOctet(u8(rev + count * 8L), obr::proc::bytes(home) + index * 8L);
     index = index + 1L;
   }
-  if (index > 0L) {
-    obr::proc::write(home, 1L, 0L, index);
-  }
+  memory::storeOctet(10L, obr::proc::bytes(home) + index * 8L);
+  index = index + 1L;
+  obr::proc::write(home, 1L, 0L, index);
 }
 
 deRfun finish(long home, long code): int {
@@ -103,6 +103,5 @@ deRfun main(): int {
     return finish(home, 1L);
   }
   writeDec(home, obr::proc::slot(home, 256L));
-  writeOut(home, "\n");
   return finish(home, 0L);
 }

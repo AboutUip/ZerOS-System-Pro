@@ -71,6 +71,8 @@ export namespace ZerOS {
       const NasVerbRemove = VerbRoot.Hardware.Nas.NasVerbRemove;
       const NasVerbRename = VerbRoot.Hardware.Nas.NasVerbRename;
       const NasVerbReaddir = VerbRoot.Hardware.Nas.NasVerbReaddir;
+      const NasVerbUtime = VerbRoot.Hardware.Nas.NasVerbUtime;
+      const NasVerbMeta = VerbRoot.Hardware.Nas.NasVerbMeta;
       const runtimePrefix = "[ZerOS.Hardware.Nas.NasRuntime]";
 
       type NasRequest = MessageRoot.Hardware.Nas.NasRequest;
@@ -165,6 +167,15 @@ export namespace ZerOS {
         return (b0 & 255) + (b1 & 255) * 256 + (b2 & 255) * 65536 + (b3 & 255) * 16777216;
       }
 
+      function s64(octets: ArrayLike<number>, at: number): number {
+        let value = 0n;
+        for (let index = 0; index < 8; index += 1) {
+          value |= BigInt((octets[at + index] ?? 0) & 255) << BigInt(index * 8);
+        }
+        if (value >= 9223372036854775808n) value -= 18446744073709551616n;
+        return Number(value);
+      }
+
       function requireWord(direction: number, payload: Uint8Array): void {
         if (direction !== 0) {
           fail("交换方向不是 0");
@@ -218,6 +229,9 @@ export namespace ZerOS {
         const name = record["name"];
         const data = record["data"];
         const mtime = record["mtime"];
+        const mode = record["mode"];
+        const uid = record["uid"];
+        const gid = record["gid"];
         return {
           status,
           kind: typeof kind === "number" ? kind : 0,
@@ -227,6 +241,9 @@ export namespace ZerOS {
           data: typeof data === "string" ? data : "",
           length: typeof record["length"] === "number" ? record["length"] : 0,
           mtime: typeof mtime === "number" && Number.isSafeInteger(mtime) ? mtime : Number.NaN,
+          mode: typeof mode === "number" && Number.isSafeInteger(mode) ? mode : 0,
+          uid: typeof uid === "number" && Number.isSafeInteger(uid) ? uid : 0,
+          gid: typeof gid === "number" && Number.isSafeInteger(gid) ? gid : 0,
         };
       }
 
@@ -253,6 +270,8 @@ export namespace ZerOS {
           && verb !== NasVerbRemove
           && verb !== NasVerbRename
           && verb !== NasVerbReaddir
+          && verb !== NasVerbUtime
+          && verb !== NasVerbMeta
         ) {
           return NasStatusBadArgument;
         }
@@ -269,10 +288,13 @@ export namespace ZerOS {
         if (verb === NasVerbWrite && session.stage.length > StageMax) {
           return NasStatusTooLong;
         }
-        if (verb === NasVerbStat || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbReaddir) {
+        if (verb === NasVerbStat || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbReaddir || verb === NasVerbUtime) {
           if (textFromOctets(session.path0) === null) {
             return NasStatusBadName;
           }
+        }
+        if (verb === NasVerbUtime && session.stage.length !== 16) {
+          return NasStatusBadArgument;
         }
         if (verb === NasVerbRename) {
           if (textFromOctets(session.path0) === null || textFromOctets(session.path1) === null) {
@@ -322,7 +344,25 @@ export namespace ZerOS {
         if (verb === NasVerbRename) {
           return { ...emptyRequest(), op: "rename", from: path0, to: path1 };
         }
-        return { ...emptyRequest(), op: "readdir", path: path0, index: session.offset };
+        if (verb === NasVerbUtime) {
+          return {
+            ...emptyRequest(),
+            op: "utime",
+            path: path0,
+            offset: s64(session.stage, 0),
+            length: s64(session.stage, 8),
+          };
+        }
+        /* 列目录：头 8 字节里带起始下标和应答预算，按预算一次回一批。 */
+        const readStart = u32(payload[2] ?? 0, payload[3] ?? 0, payload[4] ?? 0, payload[5] ?? 0);
+        const readSpan = u16(payload[6] ?? 0, payload[7] ?? 0);
+        return {
+          ...emptyRequest(),
+          op: "readdir",
+          path: path0,
+          index: readStart > 0 ? readStart : session.offset,
+          limit: readSpan,
+        };
       }
 
       function applyExec(session: NasSession, payload: Uint8Array, fetched: NasReply): Uint8Array {
@@ -378,14 +418,27 @@ export namespace ZerOS {
           return word(NasStatusOk, 0, octetOf(written, 0), octetOf(written, 1));
         }
         if (verb === NasVerbReaddir) {
-          let bytes: Uint8Array;
-          try {
-            bytes = new TextEncoder().encode(fetched.name);
-          } catch {
-            session.execStatus = NasStatusIo;
-            return word(NasStatusIo);
+          let bytes: Uint8Array | null = null;
+          if (typeof fetched.data === "string" && fetched.data.length > 0) {
+            /* 参考服务一次回一批：data 是 15 字节头 + 名字的连续记录。 */
+            bytes = decodeBase64(fetched.data);
+            if (bytes === null) {
+              session.execStatus = NasStatusIo;
+              return word(NasStatusIo);
+            }
+            if (Number.isInteger(fetched.length) && bytes.length !== fetched.length) {
+              session.execStatus = NasStatusIo;
+              return word(NasStatusIo);
+            }
+          } else {
+            try {
+              bytes = new TextEncoder().encode(fetched.name);
+            } catch {
+              session.execStatus = NasStatusIo;
+              return word(NasStatusIo);
+            }
           }
-          if (bytes.length > PathMax) {
+          if (bytes.length < 1 || bytes.length > 65535) {
             session.execStatus = NasStatusTooLong;
             return word(NasStatusTooLong);
           }
@@ -925,7 +978,12 @@ export namespace ZerOS {
           if (!Number.isInteger(reply.size) || reply.size < 0 || reply.size > 0xffffffff) {
             return null;
           }
-          const bytes = new Uint8Array(13);
+          if (!Number.isSafeInteger(reply.mode) || reply.mode < 0 || reply.mode > 0xffffffff
+            || !Number.isSafeInteger(reply.uid) || reply.uid < 0 || reply.uid > 0xffffffff
+            || !Number.isSafeInteger(reply.gid) || reply.gid < 0 || reply.gid > 0xffffffff) {
+            return null;
+          }
+          const bytes = new Uint8Array(25);
           bytes[0] = reply.kind;
           bytes[1] = reply.size & 255;
           bytes[2] = (reply.size >>> 8) & 255;
@@ -934,6 +992,18 @@ export namespace ZerOS {
           if (!writeSigned(bytes, 5, reply.mtime)) {
             return null;
           }
+          bytes[13] = reply.mode & 255;
+          bytes[14] = (reply.mode >>> 8) & 255;
+          bytes[15] = (reply.mode >>> 16) & 255;
+          bytes[16] = (reply.mode >>> 24) & 255;
+          bytes[17] = reply.uid & 255;
+          bytes[18] = (reply.uid >>> 8) & 255;
+          bytes[19] = (reply.uid >>> 16) & 255;
+          bytes[20] = (reply.uid >>> 24) & 255;
+          bytes[21] = reply.gid & 255;
+          bytes[22] = (reply.gid >>> 8) & 255;
+          bytes[23] = (reply.gid >>> 16) & 255;
+          bytes[24] = (reply.gid >>> 24) & 255;
           return bytes;
         }
         if (verb === NasVerbOpen) {
@@ -942,7 +1012,7 @@ export namespace ZerOS {
           }
           return Uint8Array.of(reply.handle & 255, (reply.handle >>> 8) & 255);
         }
-        if (verb === NasVerbClose || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename) {
+        if (verb === NasVerbClose || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbUtime || verb === NasVerbMeta) {
           return new Uint8Array(0);
         }
         if (verb === NasVerbReaddir) {
@@ -979,14 +1049,32 @@ export namespace ZerOS {
         const span = u16(request[6] ?? 0, request[7] ?? 0);
         let path0 = "";
         let path1 = "";
-        const withPath = verb === NasVerbStat || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbReaddir;
+        const withPath = verb === NasVerbStat || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbReaddir || verb === NasVerbUtime || verb === NasVerbMeta;
+        let atime = 0;
+        let mtime = 0;
+        let metaMode = 0;
+        let metaUid = 0;
+        let metaGid = 0;
         if (withPath) {
           const first = takePath(request, 8);
           if (first === null) {
             return { status: NasStatusBadName, bytes: empty };
           }
           path0 = first.text;
-          if (verb === NasVerbRename) {
+          if (verb === NasVerbUtime) {
+            if (first.next + 16 !== request.length) {
+              return { status: NasStatusBadArgument, bytes: empty };
+            }
+            atime = s64(request, first.next);
+            mtime = s64(request, first.next + 8);
+          } else if (verb === NasVerbMeta) {
+            if (first.next + 12 !== request.length) {
+              return { status: NasStatusBadArgument, bytes: empty };
+            }
+            metaMode = u32(request[first.next] ?? 0, request[first.next + 1] ?? 0, request[first.next + 2] ?? 0, request[first.next + 3] ?? 0);
+            metaUid = u32(request[first.next + 4] ?? 0, request[first.next + 5] ?? 0, request[first.next + 6] ?? 0, request[first.next + 7] ?? 0);
+            metaGid = u32(request[first.next + 8] ?? 0, request[first.next + 9] ?? 0, request[first.next + 10] ?? 0, request[first.next + 11] ?? 0);
+          } else if (verb === NasVerbRename) {
             const second = takePath(request, first.next);
             if (second === null) {
               return { status: NasStatusBadName, bytes: empty };
@@ -1018,12 +1106,16 @@ export namespace ZerOS {
                 : verb === NasVerbMkdir ? "mkdir"
                   : verb === NasVerbRemove ? "remove"
                     : verb === NasVerbRename ? "rename"
-                      : "readdir",
+                      : verb === NasVerbUtime ? "utime"
+                        : verb === NasVerbMeta ? "meta"
+                          : "readdir",
           path: path0,
           from: path0,
           to: path1,
           handle: start,
-          mode,
+          mode: verb === NasVerbMeta ? metaMode : mode,
+          offset: verb === NasVerbUtime ? atime : verb === NasVerbMeta ? metaUid : start,
+          length: verb === NasVerbUtime ? mtime : verb === NasVerbMeta ? metaGid : 0,
           index: start,
           limit: verb === NasVerbReaddir ? span : 0,
         };
@@ -1052,6 +1144,8 @@ export namespace ZerOS {
       /**
        * 按句柄读一段，等价于 Begin、设句柄、设窗口、Exec、一次取走、End。
        * 会话在返回前结束。服务没有应答时状态是未就绪，不留下会话。
+       * 每个句柄用独立会话，两个应用读不同文件可以同时在途，不共用 live 会话。
+       * 请求长度就是应用要的长度；大块由 cat/wc 这样的调用方一次要 64 KiB。
        */
       export async function readHandle(handle: number, offset: number, count: number): Promise<{ readonly status: number; readonly bytes: Uint8Array }> {
         const empty = new Uint8Array(0);
@@ -1064,6 +1158,12 @@ export namespace ZerOS {
         if (!Number.isInteger(count) || count < 0 || count > TransferCeil) {
           return { status: count > TransferCeil ? NasStatusTooLong : NasStatusBadArgument, bytes: empty };
         }
+        if (count === 0) {
+          return { status: NasStatusOk, bytes: empty };
+        }
+        /* 不做“多读后丢弃”：readHandle 只请求调用方要的字节。
+           顺序读的预取由上层显式合并，不能在这里放大后丢掉。 */
+        const want = count;
         if (live.locked) {
           return { status: NasStatusBusy, bytes: empty };
         }
@@ -1071,7 +1171,7 @@ export namespace ZerOS {
         live.locked = true;
         live.handle = handle;
         live.offset = offset;
-        live.length = count;
+        live.length = want;
         const payload = Uint8Array.of(NasOpcodeExec, NasVerbRead, 0, 0, 0, 0, 0, 0);
         const fault = serviceFault(live, payload);
         if (fault !== null) {

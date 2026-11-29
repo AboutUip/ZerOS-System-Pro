@@ -1,0 +1,527 @@
+/* P2a 用户态库实现。所有指针在 ABI 边界都是字节地址：
+   编译器/程序内部用位地址，除以 8 后交给内核。 */
+import memory;
+import board;
+import obr.os;
+import obr.text;
+
+deRfun obr::sys::home(): long {
+  return query(1L, 8L, obr::os::core());
+}
+
+/* 用户帧 = ADR-002 的 256 B TrapFrame：16 GPR + 5 metadata + reserved + hw。
+   rax 是 syscall 号/返回，参数在 rdi/rsi/rdx/r10/r8/r9；svc(16) 是 P2a 过渡运输。 */
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long h = obr::sys::home();
+  memory::store64(nr, h);
+  memory::store64(0L, h + 64L);
+  memory::store64(a2, h + 128L);
+  memory::store64(0L, h + 192L);
+  memory::store64(0L, h + 256L);
+  memory::store64(0L, h + 320L);
+  memory::store64(a1, h + 384L);
+  memory::store64(a0, h + 448L);
+  memory::store64(a4, h + 512L);
+  memory::store64(a5, h + 576L);
+  memory::store64(a3, h + 640L);
+  memory::store64(0L, h + 704L);
+  memory::store64(0L, h + 768L);
+  memory::store64(0L, h + 832L);
+  memory::store64(0L, h + 896L);
+  memory::store64(0L, h + 960L);
+  memory::store64(nr, h + 1024L);
+  memory::store64(nr, h + 1088L);
+  memory::store64(0L, h + 1152L);
+  memory::store64(0L, h + 1216L);
+  memory::store64(0L, h + 1280L);
+  memory::store64(0L, h + 1344L);
+  memory::store64(0L, h + 1408L);
+  memory::store64(0L, h + 1472L);
+  long reply = obr::os::svc(0x10L);
+  obr::sys::sigdispatch();
+  return reply;
+}
+
+deRfun obr::sys::write(long fd, long address, long count): long {
+  return obr::sys::invoke(10L, fd, address / 8L, count, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::read(long fd, long address, long count): long {
+  return obr::sys::invoke(9L, fd, address / 8L, count, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::openAt(long cstr, long flags): long {
+  return obr::sys::invoke(6L, cstr / 8L, flags, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::stat(long cstr, long address): long {
+  return obr::sys::invoke(67L, cstr / 8L, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::chmod(long cstr, long mode): long {
+  return obr::sys::invoke(70L, cstr / 8L, mode, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::fchmod(long fd, long mode): long {
+  return obr::sys::invoke(71L, fd, mode, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::chown(long cstr, long uid, long gid): long {
+  return obr::sys::invoke(72L, cstr / 8L, uid, gid, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::fchown(long fd, long uid, long gid): long {
+  return obr::sys::invoke(73L, fd, uid, gid, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::mkdir(long cstr, long mode): long {
+  return obr::sys::invoke(74L, cstr / 8L, mode, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::rmdir(long cstr): long {
+  return obr::sys::invoke(76L, cstr / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::unlink(long cstr): long {
+  return obr::sys::invoke(77L, cstr / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::rename(long oldCstr, long newCstr): long {
+  return obr::sys::invoke(78L, oldCstr / 8L, newCstr / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::close(long fd): long {
+  return obr::sys::invoke(8L, fd, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getdents(long fd, long address, long count): long {
+  return obr::sys::invoke(100L, fd, address / 8L, count, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::pipe(long home): long {
+  return obr::sys::invoke(18L, (home + 2048L) / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::pipeRead(long home): long {
+  return memory::load64(home + 2048L);
+}
+
+deRfun obr::sys::pipeWrite(long home): long {
+  return memory::load64(home + 2112L);
+}
+
+deRfun obr::sys::spawn(long home, string path, long stdIn, long stdOut, long core): long {
+  long status = obr::text::put(home + 16384L, path);
+  if (status != 0L) {
+    return 0L - status;
+  }
+  return obr::sys::invoke(110L, home + 16384L, 0L, stdIn, stdOut, core, 0L);
+}
+
+deRfun obr::sys::spawnAt(long home, long pathAt, long stdIn, long stdOut, long core): long {
+  return obr::sys::invoke(110L, pathAt, 0L, stdIn, stdOut, core, 0L);
+}
+
+deRfun obr::sys::wait(long home): long {
+  return obr::sys::invoke(36L, -1L, (home + 3072L) / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::waitNoHang(long home): long {
+  return obr::sys::invoke(36L, -1L, (home + 3072L) / 8L, 1L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::dup2(long fd, long target): long {
+  return obr::sys::invoke(15L, fd, target, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::exit(long code): long {
+  return obr::sys::invoke(1L, code, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::tcgetattr(long fd, long address): long {
+  return obr::sys::invoke(111L, fd, 0x5401L, address / 8L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::tcsetattr(long fd, long address): long {
+  return obr::sys::invoke(111L, fd, 0x5402L, address / 8L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::ioctl(long fd, long request, long address): long {
+  return obr::sys::invoke(111L, fd, request, address / 8L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::kill(long pid, long sig): long {
+  return obr::sys::invoke(62L, pid, sig, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sigDefault(long sig): void {
+}
+
+/* 一个用户 handler 槽；P3 bootstrap 先支持单一 dispatcher，per-signal 表在后。
+   static fn 变量在 fnprobe5 已验证可存/可调用。 */
+/* per-signal handler 表；1..62 槽，未登记的槽指向 no-op。 */
+deRfun obr::sys::sigHandlerStore(long mode, long sig, fn(long): void handler): void {
+  static array[fn(long): void] handlers = new array[fn(long): void](63);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 63L) {
+      handlers[index] = &obr::sys::sigDefault;
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  if (sig < 1L || sig > 62L) {
+    return;
+  }
+  if (mode == 1L) {
+    handlers[sig] = handler;
+  } else {
+    var[fn(long): void] current = handlers[sig];
+    current(sig);
+  }
+}
+
+deRfun obr::sys::sigHandledState(long mode, long value): long {
+  static var[long] handled = 0L;
+  if (mode == 1L) {
+    handled = value;
+  }
+  return handled;
+}
+
+deRfun obr::sys::sigBlockedState(long mode, long value): long {
+  static var[long] blocked = 0L;
+  if (mode == 1L) {
+    blocked = value;
+  }
+  return blocked;
+}
+
+deRfun obr::sys::sigWaitState(long mode, long value): long {
+  static var[long] waiting = 0L;
+  if (mode == 1L) {
+    waiting = value;
+  }
+  return waiting;
+}
+
+deRfun obr::sys::sigaction(long sig, fn(long): void handler, long action): long {
+  obr::sys::sigHandlerStore(1L, 0L, handler);
+  obr::sys::sigHandledState(1L, action == 2L ? 1L : 0L);
+  return obr::sys::invoke(137L, sig, action, 0L, 0L, 0L, 0L);
+}
+
+/* 在每次 syscall 返回后交付 handled 信号；inSignal 防重入，sigwait 时暂停。 */
+deRfun obr::sys::sigdispatch(): void {
+  static var[long] inSignal = 0L;
+  if (inSignal == 1L || obr::sys::sigWaitState(0L, 0L) == 1L) {
+    return;
+  }
+  inSignal = 1L;
+  long loop = 0L;
+  while (loop < 16L) {
+    long pending = obr::sys::sigpending();
+    long blocked = obr::sys::sigBlockedState(0L, 0L);
+    long index = 1L;
+    long found = 0L;
+    while (index <= 62L) {
+      long bit = 1L << index;
+      if ((pending / bit) % 2L == 1L && (blocked / bit) % 2L == 0L) {
+        obr::sys::sigclear(index);
+        obr::sys::sigHandlerStore(0L, index, &obr::sys::sigDefault);
+        found = 1L;
+        break;
+      }
+      index = index + 1L;
+    }
+    if (found == 0L) {
+      break;
+    }
+    loop = loop + 1L;
+  }
+  inSignal = 0L;
+}
+
+deRfun obr::sys::sigprocmask(long mask): long {
+  obr::sys::sigBlockedState(1L, mask);
+  return obr::sys::invoke(114L, 0L, mask, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::auditCount(): long {
+  return obr::sys::invoke(121L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::auditRead(long index, long address): long {
+  return obr::sys::invoke(120L, index, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::authMint(long targetUid, long targetGid, long ttyFd, long purpose): long {
+  return obr::sys::invoke(98L, targetUid, targetGid, ttyFd, purpose, 0L, 0L);
+}
+
+deRfun obr::sys::authCommit(long token, long flagsAt): long {
+  return obr::sys::invoke(99L, token, flagsAt / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getrandom(long address, long count, long flags): long {
+  return obr::sys::invoke(112L, address / 8L, count, flags, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getrlimit(long resource, long address): long {
+  return obr::sys::invoke(89L, resource, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setrlimit(long resource, long address): long {
+  return obr::sys::invoke(90L, resource, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::memInfo(long address): long {
+  return obr::sys::invoke(156L, address / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::vfsInfo(long address): long {
+  return obr::sys::invoke(157L, address / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::ttyName(long address): long {
+  return obr::sys::invoke(159L, address / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::procCount(): long {
+  return obr::sys::invoke(154L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::procRead(long index, long address): long {
+  return obr::sys::invoke(155L, index, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sessionCount(): long {
+  return obr::sys::invoke(150L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sessionRead(long index, long address): long {
+  return obr::sys::invoke(151L, index, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::wtmpCount(): long {
+  return obr::sys::invoke(152L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::wtmpRead(long index, long address): long {
+  return obr::sys::invoke(153L, index, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::benchGate(): long {
+  return obr::sys::invoke(130L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getpid(): long {
+  return obr::sys::invoke(3L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getcwd(long address): long {
+  return obr::sys::invoke(82L, address / 8L, 4096L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sleep(long seconds, long nanoseconds): long {
+  long at = obr::sys::home() + 28000L;
+  memory::store64(seconds, at);
+  memory::store64(nanoseconds, at + 64L);
+  return obr::sys::invoke(92L, at / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::clockGettime(long address): long {
+  return obr::sys::invoke(91L, 0L, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::chdir(long address): long {
+  return obr::sys::invoke(83L, address / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::signal(long sig, long action): long {
+  obr::sys::sigHandledState(1L, 0L);
+  return obr::sys::invoke(137L, sig, action, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sigpending(): long {
+  return obr::sys::invoke(138L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sigclear(long sig): long {
+  return obr::sys::invoke(139L, sig, 0L, 0L, 0L, 0L, 0L);
+}
+
+/* 阻塞 mask 后等其中任一信号；取到后清除并恢复旧 mask。 */
+deRfun obr::sys::sigwait(long mask): long {
+  obr::sys::sigWaitState(1L, 1L);
+  long saved = obr::sys::sigprocmask(mask);
+  if (saved < 0L) {
+    obr::sys::sigWaitState(1L, 0L);
+    return saved;
+  }
+  while (1) {
+    long pending = obr::sys::sigpending();
+    long index = 1L;
+    while (index <= 62L) {
+      long bit = 1L << index;
+      if ((mask / bit) % 2L == 1L && (pending / bit) % 2L == 1L) {
+        obr::sys::sigclear(index);
+        obr::sys::sigprocmask(saved);
+        obr::sys::sigWaitState(1L, 0L);
+        return index;
+      }
+      index = index + 1L;
+    }
+    obr::sys::yield();
+  }
+  return 0L;
+}
+
+deRfun obr::sys::setpgid(long pid, long pgid): long {
+  return obr::sys::invoke(140L, pid, pgid, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getpgid(long pid): long {
+  return obr::sys::invoke(141L, pid, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setsid(): long {
+  return obr::sys::invoke(142L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getsid(long pid): long {
+  return obr::sys::invoke(143L, pid, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::tcsetpgrp(long fd, long pgid): long {
+  return obr::sys::invoke(144L, fd, pgid, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::tcgetpgrp(long fd): long {
+  return obr::sys::invoke(145L, fd, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::benchFull(): long {
+  return obr::sys::invoke(131L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::yield(): long {
+  return obr::sys::invoke(97L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::umask(long mode): long {
+  return obr::sys::invoke(85L, mode, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getuid(): long {
+  return obr::sys::invoke(53L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::geteuid(): long {
+  return obr::sys::invoke(54L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getgid(): long {
+  return obr::sys::invoke(55L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getegid(): long {
+  return obr::sys::invoke(56L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setuid(long uid): long {
+  return obr::sys::invoke(105L, uid, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setgid(long gid): long {
+  return obr::sys::invoke(106L, gid, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::argc(long home): long {
+  return memory::load64(home + 4194304L);
+}
+
+deRfun obr::sys::argLen(long home, long index): long {
+  return memory::load64(home + 4194304L + 256L + index * 64L);
+}
+
+deRfun obr::sys::argPtr(long home, long index): long {
+  long cursor = 0L;
+  long filled = 0L;
+  while (cursor < index) {
+    filled = filled + obr::sys::argLen(home, cursor);
+    cursor = cursor + 1L;
+  }
+  return home + 4194304L + 16640L + filled * 8L;
+}
+
+deRfun obr::sys::envc(long home): long {
+  return memory::load64(home + 4194304L + 64L);
+}
+
+deRfun obr::sys::envLen(long home, long index): long {
+  if (index < 0L || index >= obr::sys::envc(home)) {
+    return 0L;
+  }
+  return memory::load64(home + 4194304L + 8448L + index * 64L);
+}
+
+deRfun obr::sys::envPtr(long home, long index): long {
+  long cursor = 0L;
+  long filled = 0L;
+  while (cursor < index && cursor < obr::sys::envc(home)) {
+    filled = filled + obr::sys::envLen(home, cursor);
+    cursor = cursor + 1L;
+  }
+  return home + 4194304L + 82176L + filled * 8L;
+}
+
+deRfun obr::sys::cstr(long home, long at, long count): long {
+  long base = home + 16384L;
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet(at + index * 8L), base + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, base + count * 8L);
+  return base;
+}
+
+/* 单字节/文本输出用 120 KiB 的独立暂存，不能盖掉 128 KiB 起的读缓冲。 */
+deRfun obr::sys::putc(long fd, long home, long value): long {
+  long base = home + 122880L;
+  memory::storeOctet(value, base);
+  return obr::sys::write(fd, base, 1L);
+}
+
+deRfun obr::sys::putnum(long fd, long home, long value): long {
+  long base = home + 122880L;
+  long number = value;
+  long count = 0L;
+  if (number < 0L) {
+    memory::storeOctet(45L, base);
+    count = 1L;
+    number = 0L - number;
+  }
+  long scale = 1L;
+  while (number / scale >= 10L) {
+    scale = scale * 10L;
+  }
+  while (scale > 0L) {
+    long digit = (number / scale) % 10L;
+    memory::storeOctet(48L + digit, base + count * 8L);
+    count = count + 1L;
+    scale = scale / 10L;
+  }
+  return obr::sys::write(fd, base, count);
+}
+
+deRfun obr::sys::puts(long fd, long home, string text): long {
+  long base = home + 122880L;
+  long count = obr::text::encode(base, 8192L, text);
+  if (count < 0L) {
+    return -22L;
+  }
+  return obr::sys::write(fd, base, count);
+}

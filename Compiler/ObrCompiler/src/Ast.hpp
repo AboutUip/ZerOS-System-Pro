@@ -9,7 +9,7 @@
 namespace obr {
 
 struct Expr {
-  enum class Kind { LitInt, LitFloat, LitBool, LitChar, LitString, LitStringStatic, LitNull, LitUndefined, Name, Unary, Binary, Assign, Update, Ternary, Call, Cast, New, Member, Dispatch, StructLiteral, StructConst, ClassConst, Await, VirtualCall };
+  enum class Kind { LitInt, LitFloat, LitBool, LitChar, LitString, LitStringStatic, LitNull, LitUndefined, Name, Unary, Binary, Assign, Update, Ternary, Call, Cast, New, Member, Dispatch, StructLiteral, StructConst, ClassConst, Await, VirtualCall, FnAddr };
   Kind kind = Kind::LitInt;
   Tok op = Tok::End;
   bool prefix = true;
@@ -28,6 +28,10 @@ struct Expr {
   std::vector<std::string> labels;
   /** `f()?` 的失败传播标记：Sema 校验归宿后照常按可失败调用发射检查。 */
   bool propagates = false;
+  /** M-G：成员访问落在 packed 结构体 / union 上——按字节密度读写（ldi/sti 的
+      octet/16/32/64 面），fieldWidth 是成员的原始位宽（8/16/32/64）。 */
+  bool packedAccess = false;
+  int fieldWidth = 64;
   /** 构造链调用（派生构造里的基类构造调用）：失败传播不重复销毁基类链。 */
   bool ctorChain = false;
   long long integer = 0;
@@ -36,7 +40,7 @@ struct Expr {
 };
 
 struct Stmt {
-  enum class Kind { Block, Decl, Const, If, Switch, Case, Default, Fallthrough, While, For, ForIn, Break, Continue, Return, Goto, Label, Expr, Zap, Nop, Try, Throw };
+  enum class Kind { Block, Decl, Const, If, Switch, Case, Default, Fallthrough, While, For, ForIn, Break, Continue, Return, Goto, Label, Expr, Zap, Nop, Try, Throw, Defer, Assert, Panic };
   Kind kind = Kind::Nop;
   TypeKind type = TypeKind::None;
   TypeKind pointee = TypeKind::None;
@@ -53,6 +57,9 @@ struct Stmt {
   bool isStatic = false;
   /** `for (var[T] x in ...)` 的 x 是否由这条语句声明。 */
   bool declares = false;
+  /** M-H：`assert 条件, "消息";` / `panic("消息");` 的静态消息（字面量正文，file:line 由
+      Sema 拼接后进单元串表，索引记在 slot）。 */
+  std::string message;
   Expr expr;
   std::vector<Stmt> body;
   std::vector<Stmt> other;
@@ -90,6 +97,9 @@ struct Field {
   std::string altName;
   int offset = 0;
   int words = 1;
+  /** M-G：成员的原始位宽（8/16/32/64 或 packed 结构体的 bits）；普通结构体字段是 words×64。
+      packed / union 的成员访问按这个宽度走字节密度存取。 */
+  int width = 64;
   /** M4：private 成员（缺省 public，存量行为不变）。owner 是声明它的类/结构体。 */
   bool isPrivate = false;
   std::vector<std::string> friends;
@@ -101,6 +111,10 @@ struct ClassDecl {
   std::string base;
   std::vector<std::string> interfaces;
   std::vector<Field> fields;
+  /** M-J：顶层可见性（缺省 public）。private 类型只在声明它的模块内可用。 */
+  bool isPrivate = false;
+  /** M-J：声明所属模块（.mr 模块名，或 .obr 的实现模块名）。 */
+  std::string module;
   /** `#VERSION 2` 类在偏移 0 放一个对象头，字段从 64 位开始。 */
   int headerWords = 0;
   /** 对象头里的 class ID；0 表示没有对象头。 */
@@ -116,6 +130,28 @@ struct ClassDecl {
 struct StructDecl {
   std::string name;
   std::vector<Field> fields;
+  /** M-J：顶层可见性（缺省 public）与所属模块。 */
+  bool isPrivate = false;
+  std::string module;
+  /** 槽跨度（64 位字数）：普通结构体 = 字段数，packed 结构体 = ceil(bits/64)。 */
+  int words = 0;
+  /** M-G：`@Packed` 注解——字段按值自然宽度连续摆放、无填充。 */
+  bool packed = false;
+  /** M-G：packed 结构体的字节总宽（位，已上取整到 8）；普通结构体为 0（用 words×64）。 */
+  int bits = 0;
+};
+
+/* M-G：`union 名字 { 成员; }`——成员全在偏移 0，sizeof = 成员 sizeof 最大值。
+   裸重解释（无 tag）；成员只能是无析构的值类型（标量、指针、枚举、packed 结构体）。 */
+struct UnionDecl {
+  std::string name;
+  std::vector<Field> fields;
+  /** M-J：顶层可见性（缺省 public）与所属模块。 */
+  bool isPrivate = false;
+  std::string module;
+  /** sizeof（位）：成员 sizeof 的最大值（沿用 M-A 的槽粒度——标量/指针 64）。 */
+  int bits = 0;
+  /** 值在帧/静态区占的 64 位字数（= ceil(bits/64)）。 */
   int words = 0;
 };
 
@@ -134,6 +170,9 @@ struct EnumDecl {
   std::string name;
   TypeKind underlying = TypeKind::Int;
   std::vector<EnumValue> values;
+  /** M-J：顶层可见性（缺省 public）与所属模块。 */
+  bool isPrivate = false;
+  std::string module;
 };
 
 struct Function {
@@ -147,7 +186,14 @@ struct Function {
   std::string name;
   std::string label;
   std::string origin;
+  /** M-J：顶层可见性（缺省 public）与所属模块（.mr 模块名 / .obr 实现模块名）。 */
+  bool isPrivate = false;
+  std::string module;
   bool exported = false;
+  /** 编译期是否被调用/取地址；对象只写真正用到的未定义符号。 */
+  bool used = false;
+  /** `obrc -c`：本函数在源文件 import 的头文件里有同名同签名声明，需作为对象全局符号。 */
+  bool separateExport = false;
   /** 头文件里有声明、这份程序里没有函数体。调用先跳到 halt，等 attach 改成库里的编号。 */
   bool imported = false;
   bool asyncFun = false;
@@ -160,8 +206,6 @@ struct Function {
   bool fails = false;
   /** 结构体返回值的隐藏目的槽（>= 0 时调用方传目的地址作第一字参数）。 */
   int retSlot = -1;
-  /** M4：private 方法（缺省 public）+ 成员级 @Friend(类名...)。 */
-  bool isPrivate = false;
   std::vector<std::string> friends;
   /** M5：泛型类型参数（非空 = 模板函数；顶层函数与类方法都可带）。 */
   std::vector<std::string> typeParams;
@@ -169,6 +213,8 @@ struct Function {
   std::vector<std::string> typeParamBounds;
   /** 函数里有带析构的所有权变量（new 直接初始化）：不能内联，不能写 goto。 */
   bool dtorFrame = false;
+  /** M-H：函数里有 `defer`（合成析构记录）：不能内联，不能写 goto。 */
+  bool deferFrame = false;
   std::string owner;
   std::vector<std::string> callfun;
   std::string opcode;
@@ -182,11 +228,16 @@ struct Function {
   int words = 0;
   /** `deRfun` 所在的行。0 表示没有。 */
   int line = 0;
+  /** M-F：函数地址被取过（`&函数名`）。取过地址的函数不能被内联掉，必须留一份带标签的函数体。 */
+  bool addressed = false;
 };
 
 struct InterfaceDecl {
   std::string name;
   std::vector<Function> methods;
+  /** M-J：顶层可见性（缺省 public）与所属模块。 */
+  bool isPrivate = false;
+  std::string module;
   /** M5/缺口 5：泛型类型参数（非空 = 泛型接口模板，单态化后生成实例）。 */
   std::vector<std::string> typeParams;
   /** 与 typeParams 平行的约束（`T : Base`，空串 = 无约束）。 */
@@ -209,6 +260,9 @@ struct ConstDecl {
   std::string name;
   std::string typeName;
   std::string altName;
+  /** M-J：顶层可见性（缺省 public）与所属模块。 */
+  bool isPrivate = false;
+  std::string module;
   Expr expr;
   int line = 0;
 };
@@ -229,16 +283,23 @@ struct ConstClass {
 
 struct SourceFile {
   std::string path;
+  /** 源文件正文；`.zlo` 编译单元携带它，供 obrld 重新合并。 */
+  std::string text;
+  /** M-J：实现模块名（.mr 模块名或去掉扩展名的文件名；由 obrc 解析后填）。 */
+  std::string moduleName;
   /** 0 表示源文件没有写 #VERSION，由 obrc 按 -version 填上。 */
   int version = 0;
   bool versionSet = false;
   bool dyn = false;
+  /** `obrc -c`：把本文件当作分离编译单元，头文件里的声明可作为外部符号。 */
+  bool separate = false;
   std::vector<std::string> imports;
   std::vector<std::string> links;
   std::vector<Function> functions;
   std::vector<ClassDecl> classes;
   std::vector<InterfaceDecl> interfaces;
   std::vector<StructDecl> structs;
+  std::vector<UnionDecl> unions;
   std::vector<EnumDecl> enums;
   std::vector<ConstDecl> consts;
   /** M5：泛型模板（带类型参数），单态化后生成实例进上面的表。 */
@@ -249,8 +310,15 @@ struct SourceFile {
 
 struct HeaderFile {
   std::string name;
+  /** M-J：找到的头文件路径（模块重名检测与“实现文件与本模块同名”判定用）。 */
+  std::string path;
+  /** 头文件正文；`.zlo` 编译单元携带它，供 obrld 离线恢复声明。 */
+  std::string text;
+  /** M-J：头文件可以 import 其它头（声明复用；加载时按传递闭包展开）。 */
+  std::vector<std::string> imports;
   std::vector<Function> decls;
   std::vector<StructDecl> structs;
+  std::vector<UnionDecl> unions;
   std::vector<EnumDecl> enums;
   std::vector<ConstDecl> consts;
 };
@@ -259,12 +327,19 @@ struct Unit {
   int version = 1;
   bool shared = false;
   bool pie = false;
+  /** `obrc -c`：只验证并生成对象代码，不要求 main。 */
+  bool compileOnly = false;
+  /** `obrld`：多对象合并链接；跨对象可见性按所有源文件的头文件 import 重算。 */
+  bool linking = false;
+  /** 本单元分配的 static 槽数；`.zlo` 元数据和链接布局用。 */
+  int staticCount = 0;
   std::vector<LinkName> exports;
   std::vector<LinkName> imports;
   std::vector<Function> functions;
   std::vector<ClassDecl> classes;
   std::vector<InterfaceDecl> interfaces;
   std::vector<StructDecl> structs;
+  std::vector<UnionDecl> unions;
   std::vector<EnumDecl> enums;
   std::vector<ConstDecl> consts;
   /** `const string` 的只读字符串表；索引写进 LitStringStatic。 */

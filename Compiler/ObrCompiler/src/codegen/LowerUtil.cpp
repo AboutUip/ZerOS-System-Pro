@@ -139,8 +139,8 @@ void Generator::emitAddress(const Expr& expr) {
       loadSlot(static_cast<int>(expr.integer), TypeKind::Long);
       return;
     }
-    if (expr.type == TypeKind::Struct || expr.type == TypeKind::Span) {
-      /* 结构体/span 两字值的地址就是字块地址（值语义由拷贝点完成）。 */
+    if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) {
+      /* 结构体/union/span 多字值的地址就是字块地址（值语义由拷贝点完成）。 */
       address(static_cast<int>(expr.integer));
       copy(0, 5);
       return;
@@ -208,7 +208,7 @@ void Generator::emitArgAddress(const Expr& expr) {
 
 void Generator::emitIndirectLoad(int paramSlot, TypeKind type) {
   loadSlot(paramSlot, TypeKind::Long);
-  if (type == TypeKind::Struct || type == TypeKind::Span) return;
+  if (type == TypeKind::Struct || type == TypeKind::Union || type == TypeKind::Span) return;
   copy(5, 0);
   emitLoad(type);
 }
@@ -234,6 +234,36 @@ int Generator::structWords(const std::string& name) const {
     }
   }
   fail("没有结构体 " + name);
+}
+
+int Generator::unionWords(const std::string& name) const {
+  if (unions_ != nullptr) {
+    for (const UnionDecl& decl : *unions_) {
+      if (decl.name == name) return decl.words;
+    }
+  }
+  fail("没有 union " + name);
+}
+
+int Generator::unionBitsOf(const std::string& name) const {
+  if (unions_ != nullptr) {
+    for (const UnionDecl& decl : *unions_) {
+      if (decl.name == name) return decl.bits;
+    }
+  }
+  fail("没有 union " + name);
+}
+
+bool Generator::packedStructBits(const std::string& name, int& bits) const {
+  if (structs_ != nullptr) {
+    for (const StructDecl& decl : *structs_) {
+      if (decl.name != name) continue;
+      if (!decl.packed) return false;
+      bits = decl.bits;
+      return true;
+    }
+  }
+  return false;
 }
 
 const InterfaceDecl* Generator::findInterface(const std::string& name) const {

@@ -1,0 +1,72 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZBAR1",
+  "version": 1,
+  "fullName": "ZerOS BAR Protocol",
+  "document": "PhysicalHardware/Bus/ZBAR1.md",
+  "documentSha256": "ac8ec5755ff455a91a8c643027d3d2231f9aed3405366bab8379f52c47c4c1b0",
+  "fieldTableSha256": "59d867768ed1004c7d142be8c2ea56d3b0e908e5ea235cc34e0357c9015c9392",
+  "tables": [
+    {
+      "section": "2. BAR0 与公共头",
+      "headers": [
+        "偏移",
+        "字段"
+      ],
+      "rows": [
+        [
+          "`0x000`",
+          "`MAGIC` = `\"ZBAR\"`"
+        ],
+        [
+          "`0x004`",
+          "`ABI` major/minor"
+        ],
+        [
+          "`0x008`",
+          "`DEVICE_ID`"
+        ],
+        [
+          "`0x00C`",
+          "`DEVICE_REV`"
+        ],
+        [
+          "`0x010/0x014`",
+          "`CAP_BITS_LO/HI`"
+        ],
+        [
+          "`0x018`",
+          "`BAR_COUNT`"
+        ],
+        [
+          "`0x01C`",
+          "`CAP_LIST_OFF`"
+        ],
+        [
+          "`0x020`",
+          "`CAP_LIST_LEN`"
+        ],
+        [
+          "`0x024`",
+          "`RESET_CTRL`"
+        ],
+        [
+          "`0x028`",
+          "`RESET_STATUS`"
+        ],
+        [
+          "`0x02C`",
+          "`DEVICE_STATUS`"
+        ],
+        [
+          "`0x030`",
+          "`ERROR` W1C"
+        ],
+        [
+          "`0x034–0xFFF`",
+          "能力项区；`CAP_LIST_OFF/LEN` 指向其中；未使用项读 0"
+        ]
+      ]
+    }
+  ]
+}

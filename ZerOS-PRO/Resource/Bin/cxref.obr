@@ -15,6 +15,7 @@
    诊断英文 ASCII，描述符 2，前缀 cxref:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -179,7 +180,7 @@ deRfun main(): int {
             memory::store64(1L, e + 64L);
             memory::store64(0L, e + 128L);
             memory::store64(0L, e + 192L);
-            copySpan(dat, e + 256L, nlen);
+            obr::oct::copy(dat, e + 256L, nlen);
             memory::store64(scount + 1L, tbl + 1040384L);
           }
         }
@@ -254,7 +255,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), text + total * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
       total = total + got;
       if (got < 4096L) {
         break;
@@ -369,24 +370,24 @@ deRfun main(): int {
           memory::store64(0L, e + 64L);
           memory::store64(0L, e + 128L);
           memory::store64(0L, e + 192L);
-          copySpan(text + start * 8L, e + 256L, nlen);
+          obr::oct::copy(text + start * 8L, e + 256L, nlen);
           memory::store64(scount + 1L, tbl + 1040384L);
         }
         if (found >= 0L) {
           long e = symAt(tbl, found);
           long refs = memory::load64(e + 192L);
-          long fn = curFunc;
+          long func = curFunc;
           if (isFunc == 1L) {
-            fn = memory::load64(tbl + 1040448L) + 1L;
+            func = memory::load64(tbl + 1040448L) + 1L;
             if (memory::load64(tbl + 1040448L) < 16L) {
               long fi = memory::load64(tbl + 1040448L);
               memory::store64(nlen, funLenAt(tbl, fi));
-              copySpan(text + start * 8L, funNameAt(tbl, fi), nlen);
+              obr::oct::copy(text + start * 8L, funNameAt(tbl, fi), nlen);
               memory::store64(fi + 1L, tbl + 1040448L);
             } else {
-              fn = 0L;
+              func = 0L;
             }
-            curFunc = fn;
+            curFunc = func;
           }
           if (refs < 48L) {
             long decl = 0L;
@@ -395,7 +396,7 @@ deRfun main(): int {
             }
             memory::store64(line + decl * 1024L * 1024L, e + 1024L + refs * 64L);
             if (memory::load64(e + 128L) == 0L) {
-              memory::store64(fn, e + 128L);
+              memory::store64(func, e + 128L);
             }
             memory::store64(refs + 1L, e + 192L);
           }
@@ -445,9 +446,9 @@ deRfun main(): int {
     long e = symAt(tbl, s);
     writeSpan(home, outFd, 0L, e + 256L, memory::load64(e));
     writeStr(home, outFd, "  ");
-    long fn = memory::load64(e + 128L);
-    if (fn > 0L && fn <= 16L && memory::load64(funLenAt(tbl, fn - 1L)) > 0L) {
-      writeSpan(home, outFd, 0L, funNameAt(tbl, fn - 1L), memory::load64(funLenAt(tbl, fn - 1L)));
+    long func = memory::load64(e + 128L);
+    if (func > 0L && func <= 16L && memory::load64(funLenAt(tbl, func - 1L)) > 0L) {
+      writeSpan(home, outFd, 0L, funNameAt(tbl, func - 1L), memory::load64(funLenAt(tbl, func - 1L)));
     } else {
       writeStr(home, outFd, "-");
     }

@@ -27,6 +27,78 @@ void Generator::emitStructCopyFrom(int count, int dstAddrSlot) {
   frameHeld_ = false;
 }
 
+/* M-G：packed 结构体 / union 的字节精确拷贝。值块按 64 位槽分配，但跨块拷贝只搬
+   ceil(bits/8) 个八位组——写进 wire 缓冲时不能把块尾填充盖到相邻字段上。 */
+
+void Generator::emitPackedCopyFrom(int bits, int dstAddrSlot) {
+  const int src = words_ + temp_;
+  hold();
+  storeSlot(src, TypeKind::Long);
+  const int octets = (bits + 7) / 8;
+  for (int j = 0; j < octets; j += 1) {
+    loadSlot(src, TypeKind::Long);
+    emit("place r5, " + std::to_string(j * 8));
+    emit("add r0, r0, r5");
+    emit("ldi.octet r0, r0");
+    emit("place r1, 255");
+    emit("and r1, r0, r1");
+    loadSlot(dstAddrSlot, TypeKind::Long);
+    emit("place r5, " + std::to_string(j * 8));
+    emit("add r5, r0, r5");
+    copy(0, 1);
+    emit("sti.octet r0, r5");
+  }
+  release();
+  frameHeld_ = false;
+}
+
+/* M-G：packed 成员 / union 成员的字节密度读写。地址在 r5；宽度来自成员原始位宽
+   （8/16/32/64），byte/boolean 读出压回 0..255（ldi.octet 是补码，与 obr::oct 同口径）。 */
+
+void Generator::emitPackedLoad(TypeKind type, int bits) {
+  if (bits == 8) {
+    emit("ldi.octet r0, r5");
+    emit("place r1, 255");
+    emit("and r0, r0, r1");
+    if (type == TypeKind::Boolean) narrow(TypeKind::Boolean);
+    return;
+  }
+  if (bits == 16) {
+    emit("ldi.16 r0, r5");
+    return;
+  }
+  if (bits == 32) {
+    emit("ldi.32 r0, r5");
+    return;
+  }
+  if (type == TypeKind::Float || type == TypeKind::Double) {
+    emit("ldi.f64 r0, r5");
+    return;
+  }
+  emit("ldi.64 r0, r5");
+}
+
+void Generator::emitPackedStore(TypeKind type, int bits) {
+  (void)type;
+  if (bits == 8) {
+    emit("sti.octet r0, r5");
+    return;
+  }
+  if (bits == 16) {
+    emit("sti.16 r0, r5");
+    return;
+  }
+  if (bits == 32) {
+    emit("sti.32 r0, r5");
+    return;
+  }
+  if (type == TypeKind::Float || type == TypeKind::Double) {
+    emit("sti.f64 r0, r5");
+    return;
+  }
+  emit("sti.64 r0, r5");
+}
+
 /* 结构体装箱：r0 = 源地址 → r0 = 堆上副本地址（集合槽存这个引用）。 */
 
 void Generator::emitStructBox(int count) {
@@ -86,7 +158,8 @@ void Generator::emitStructBoxValue(const Expr& arg) {
 }
 
 /* 结构体值落到目的地址：真正返回结构体的函数调用直写目的（省一次拷贝）；
-   其余（变量/字段/下标/集合 pop、get/装箱引用）取值地址再拷。 */
+   其余（变量/字段/下标/集合 pop、get/装箱引用）取值地址再拷。
+   M-G：packed 结构体 / union 按字节精确拷贝（bits/8 个八位组），不盖块尾填充。 */
 
 void Generator::emitStructValueTo(const Expr& expr, int dstAddrSlot) {
   /* M-B：span 构造/子切片是两字值生产点，直写目的块（同结构体调用直写省一次拷贝）。 */
@@ -96,9 +169,16 @@ void Generator::emitStructValueTo(const Expr& expr, int dstAddrSlot) {
     return;
   }
   const int count = valueWordsOf(expr);
+  int byteBits = 0;
+  if (expr.type == TypeKind::Struct) {
+    if (!packedStructBits(expr.typeName, byteBits)) byteBits = 0;
+  } else if (expr.type == TypeKind::Union) {
+    byteBits = unionBitsOf(expr.typeName);
+  }
   const bool direct = (expr.kind == Expr::Kind::Call || expr.kind == Expr::Kind::VirtualCall)
     && expr.integer >= 0
     && ((*functions_)[static_cast<std::size_t>(expr.integer)].ret == TypeKind::Struct
+      || (*functions_)[static_cast<std::size_t>(expr.integer)].ret == TypeKind::Union
       || (*functions_)[static_cast<std::size_t>(expr.integer)].ret == TypeKind::Span);
   if (direct) {
     structDestSlot_ = dstAddrSlot;
@@ -108,7 +188,8 @@ void Generator::emitStructValueTo(const Expr& expr, int dstAddrSlot) {
     return;
   }
   emitAddress(expr);
-  emitStructCopyFrom(count, dstAddrSlot);
+  if (byteBits > 0) emitPackedCopyFrom(byteBits, dstAddrSlot);
+  else emitStructCopyFrom(count, dstAddrSlot);
 }
 
 /* 结构体实参展平成 count 个字槽（值传递 ABI：参数按字走 r1..r6/软件栈）。

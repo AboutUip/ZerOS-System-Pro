@@ -20,6 +20,7 @@
    empty，退出 1。诊断英文 ASCII，描述符 2，前缀 yacc:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -126,7 +127,7 @@ deRfun addToken(long st, long at, long len): long {
   }
   long e = tokAt(st, n);
   memory::store64(len, e);
-  copySpan(at, e + 128L, len);
+  obr::oct::copy(at, e + 128L, len);
   memory::store64(n + 1L, st);
   return n;
 }
@@ -166,7 +167,7 @@ deRfun addNtl(long st, long at, long len): long {
   }
   long e = ntlAt(st, n);
   memory::store64(len, e);
-  copySpan(at, e + 128L, len);
+  obr::oct::copy(at, e + 128L, len);
   memory::store64(n + 1L, st + 64L);
   return n;
 }
@@ -221,7 +222,7 @@ deRfun yaccRun(long home, long st, long src): int {
           return finish(home, 1L);
         }
         prefixLen = argLen(home, index);
-        copySpan(argPtr(home, index), prefix, prefixLen);
+        obr::oct::copy(argPtr(home, index), prefix, prefixLen);
       } else if (o == 112L && len == 2L) {
         index = index + 1L;
         if (index >= count) {
@@ -229,7 +230,7 @@ deRfun yaccRun(long home, long st, long src): int {
           return finish(home, 1L);
         }
         symLen = argLen(home, index);
-        copySpan(argPtr(home, index), symPrefix, symLen);
+        obr::oct::copy(argPtr(home, index), symPrefix, symLen);
       } else {
         writeErr(home, "yacc: invalid option\n");
         return finish(home, 1L);
@@ -267,7 +268,7 @@ deRfun yaccRun(long home, long st, long src): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), src + srcLen * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
       if (got < 4096L) {
         break;
@@ -286,7 +287,7 @@ deRfun yaccRun(long home, long st, long src): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), src + srcLen * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
       if (got < 4096L) {
         break;
@@ -387,7 +388,7 @@ deRfun yaccRules(long home, long st, long src, long sec1, long sec2, long srcLen
             break;
           }
           if (hdrLen + (p - s2) + 2L < 8000L) {
-            copySpan(src + s2 * 8L, hdr + hdrLen * 8L, p - s2 + 1L);
+            obr::oct::copy(src + s2 * 8L, hdr + hdrLen * 8L, p - s2 + 1L);
             hdrLen = hdrLen + (p - s2) + 1L;
           }
           p = p + 1L;
@@ -708,7 +709,7 @@ deRfun yaccGen(long home, long st, long src, long sec2, long srcLen, long hdr, l
   /* 输出文件名：<prefix>.tab.c 等。 */
   long name = obr::proc::alloc(home, 4096L);
   long out = 1L;
-  copySpan(prefix, name, prefixLen);
+  obr::oct::copy(prefix, name, prefixLen);
   putText(name, prefixLen, ".tab.c");
   plant(home, name, prefixLen + 5L);
   if (obr::proc::open(home, 1L) != 0L) {
@@ -825,7 +826,7 @@ deRfun yaccGen(long home, long st, long src, long sec2, long srcLen, long hdr, l
   obr::proc::close(home, out);
   /* -d 头文件。 */
   if (wantD == 1L) {
-    copySpan(prefix, name, prefixLen);
+    obr::oct::copy(prefix, name, prefixLen);
     putText(name, prefixLen, ".tab.h");
     plant(home, name, prefixLen + 5L);
     if (obr::proc::open(home, 1L) == 0L) {
@@ -844,7 +845,7 @@ deRfun yaccGen(long home, long st, long src, long sec2, long srcLen, long hdr, l
   }
   /* -v 报告。 */
   if (wantV == 1L) {
-    copySpan(prefix, name, prefixLen);
+    obr::oct::copy(prefix, name, prefixLen);
     putText(name, prefixLen, ".output");
     plant(home, name, prefixLen + 7L);
     if (obr::proc::open(home, 1L) == 0L) {

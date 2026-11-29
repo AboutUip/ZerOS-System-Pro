@@ -21,12 +21,15 @@ import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
 import { ZerOS as DebugMapRoot } from "../../Debug/Host/DebugMap";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as TraceReportRoot } from "../../Diagnostics/Host/TraceReport";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { type ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { type ZerOS as EntryRoot } from "../../Diagnostics/Structure/TraceEntry";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Display {
       type DebugSiteRun = DebugMapRoot.Hardware.Debug.DebugSiteRun;
+      type PerfProbeSnapshot = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeSnapshot;
       const parseDebugText = DebugMapRoot.Hardware.Debug.parseDebugText;
       const readTraceText = NasRuntimeRoot.Hardware.Nas.readNasText;
 
@@ -73,6 +76,16 @@ export namespace ZerOS {
         }
         DisplayRoot.Hardware.Display.Display.Attach(canvas);
         const display = DisplayRoot.Hardware.Display.Display;
+        /* 固件切到四块方标时由页面接手动画；首提示符出来后再交还。 */
+        BootTraceRoot.Hardware.Debug.onBootMark((name): void => {
+          if (name === "boot-loading") {
+            display.BeginLoading();
+            return;
+          }
+          if (name === "prompt") {
+            display.EndLoading();
+          }
+        });
         MotherboardRoot.Hardware.Motherboard.Motherboard.PublishPanel(display.Width, display.Height, display.Hertz);
         SealRoot.Hardware.Display.sealHostPage(canvas);
         PublishKeyboardRoot.Hardware.Display.publishKeyboard();
@@ -125,6 +138,8 @@ export namespace ZerOS {
           last: (): FaultRecord | null => page.LastFault(),
           stop: (ordinal: number): CoreStop | null => readCoreStop(ordinal),
           exchange: (index: number, direction: number, word: bigint): Promise<bigint> => page.Exchange(index, direction, word),
+          kernelRead: (address: number, length: number): Promise<Uint8Array> => page.ReadKernel(address, length),
+          irqTest: (command: unknown): Promise<unknown> => page.IrqTest(command),
           run: (lines: readonly string[]): Promise<string> => page.DebugRun(lines),
           report: (): string => TraceReportRoot.Hardware.Diagnostics.reportTrace(),
           dump: (): readonly TraceEntry[] => TracePageRoot.Hardware.Diagnostics.readTrace(),
@@ -132,6 +147,13 @@ export namespace ZerOS {
             TracePageRoot.Hardware.Diagnostics.clearTrace();
           },
           status: (): { readonly Records: number; readonly Pending: number; readonly Dropped: number; readonly Prompts: number } => TracePageRoot.Hardware.Diagnostics.traceStatus(),
+          perfSnapshot: (limit = 8192): PerfProbeSnapshot => PerfProbeRoot.Hardware.Diagnostics.perfProbeSnapshot(limit),
+          perfMark: (kind: number, id = 0, a = 0, b = 0, c = 0): void => {
+            PerfProbeRoot.Hardware.Diagnostics.perfMark(kind, id, a, b, c);
+          },
+          perfClear: (): void => {
+            PerfProbeRoot.Hardware.Diagnostics.clearPerfProbe();
+          },
         };
         /**
          * 已经挂上的那一档。null 表示还没按文件或固件摆过。
@@ -148,11 +170,23 @@ export namespace ZerOS {
           applied = on;
           if (on) {
             page.Trace(TracePageRoot.Hardware.Diagnostics.openTracePage());
+            const perfSetting = new URLSearchParams(location.search).get("perf");
+            if (perfSetting === "off") {
+              page.PerfProbe(null);
+              PerfProbeRoot.Hardware.Diagnostics.closePerfProbePage();
+            } else {
+              const perfMode = perfSetting === "counter" ? 1 : 0;
+              page.PerfProbe(PerfProbeRoot.Hardware.Diagnostics.openPerfProbePage(perfMode));
+            }
             void loadTraceMaps();
-          } else if (TracePageRoot.Hardware.Diagnostics.traceBuffer() !== null) {
-            page.Trace(null);
-            TracePageRoot.Hardware.Diagnostics.closeTracePage();
-            (globalThis as DebugMapWindow).__zerosDebugMaps = new Map();
+          } else {
+            if (TracePageRoot.Hardware.Diagnostics.traceBuffer() !== null) {
+              page.Trace(null);
+              TracePageRoot.Hardware.Diagnostics.closeTracePage();
+              (globalThis as DebugMapWindow).__zerosDebugMaps = new Map();
+            }
+            page.PerfProbe(null);
+            PerfProbeRoot.Hardware.Diagnostics.closePerfProbePage();
           }
           /* 关闭时摘掉入口。打开时全局和被封住的控制台各有一份。 */
           SurfaceRoot.Hardware.Debug.installDebugSurface(globalThis, on, hooks);

@@ -41,6 +41,58 @@ export namespace ZerOS {
         }
         return octets.slice(12, 12 + codeLength);
       }
+
+      export interface NativeSymbol {
+        readonly name: string;
+        readonly index: number;
+      }
+
+      /** 读出 ZNB1 代码段后面的导出表；没有表返回空数组，格式坏返回 null。 */
+      export function nativeSymbols(octets: Uint8Array): NativeSymbol[] | null {
+        if (octets.length < 12) {
+          return null;
+        }
+        if (octets[0] !== 0x5a || octets[1] !== 0x4e || octets[2] !== 0x42 || octets[3] !== 0x31) {
+          return null;
+        }
+        const codeLength = ((octets[8] ?? 0) | ((octets[9] ?? 0) << 8) | ((octets[10] ?? 0) << 16) | ((octets[11] ?? 0) << 24)) >>> 0;
+        let cursor = 12 + codeLength;
+        if (cursor === octets.length) {
+          return [];
+        }
+        if (cursor + 4 > octets.length) {
+          return null;
+        }
+        const count = ((octets[cursor] ?? 0) | ((octets[cursor + 1] ?? 0) << 8) | ((octets[cursor + 2] ?? 0) << 16) | ((octets[cursor + 3] ?? 0) << 24)) >>> 0;
+        cursor += 4;
+        if (count > 256) {
+          return null;
+        }
+        const items: NativeSymbol[] = [];
+        for (let index = 0; index < count; index += 1) {
+          if (cursor >= octets.length) {
+            return null;
+          }
+          const nameLength = octets[cursor] ?? 0;
+          cursor += 1;
+          if (nameLength < 1 || nameLength > 64 || cursor + nameLength + 4 > octets.length) {
+            return null;
+          }
+          let name = "";
+          for (let offset = 0; offset < nameLength; offset += 1) {
+            const code = octets[cursor + offset] ?? 0;
+            if (code < 0x21 || code > 0x7e) {
+              return null;
+            }
+            name += String.fromCharCode(code);
+          }
+          cursor += nameLength;
+          const symbolIndex = ((octets[cursor] ?? 0) | ((octets[cursor + 1] ?? 0) << 8) | ((octets[cursor + 2] ?? 0) << 16) | ((octets[cursor + 3] ?? 0) << 24)) >>> 0;
+          cursor += 4;
+          items.push({ name, index: symbolIndex });
+        }
+        return items;
+      }
     }
   }
 }

@@ -2,7 +2,6 @@
  * 不启动浏览器的仓库检查。
  * 快照要看见宿主在外面新增和改名。
  * 语料夹具要能种进一个空的客根。
- * 没有 .cursor 的目录不是一致性失败。
  */
 import fs from "node:fs";
 import os from "node:os";
@@ -10,7 +9,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createStore } from "../ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs";
 import { plantCorpusHome } from "../Compiler/Debugger/Tools/ztrace-home.mjs";
-import { inspectCursorLinks } from "./check-consistency.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
@@ -133,33 +131,15 @@ function checkNoHomePaths() {
   }
 }
 
-function checkFreshCursor() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-cursor-"));
-  try {
-    const absent = inspectCursorLinks(root);
-    if (absent.length !== 0) {
-      fail(`没有 .cursor 仍报 ${absent.join("; ")}`);
-    }
-    fs.mkdirSync(path.join(root, ".cursor"));
-    const present = inspectCursorLinks(root);
-    if (present.length === 0) {
-      fail("有 .cursor 但没有接到权威源时应当失败");
-    }
-  } finally {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-}
-
 /**
  * 扩展插件 lint 探针不在这里跑。
- * 它放在未跟踪的 dev/Debug/plan2，属于本机逻辑验证；
- * 标准 npm test 不依赖 dev/，克隆仓库后也能单独通过。
+ * 它放在本地工作区（ZEROS_DEV_ROOT，未设置时为仓库根的默认本地目录），属于本机逻辑验证；
+ * 标准 npm test 不依赖本地工作区，克隆仓库后也能单独通过。
  */
 
 checkSnapshot();
 checkPlant();
 checkNoHomePaths();
-checkFreshCursor();
 if (process.exitCode === 1) {
   process.stderr.write("repo-checks failed\n");
 } else {

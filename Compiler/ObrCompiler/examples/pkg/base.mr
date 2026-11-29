@@ -1,0 +1,2 @@
+/* M-J 包目录 import：base 头的常量供 constpack 头复用。 */
+const long BASE_VALUE = 7L;

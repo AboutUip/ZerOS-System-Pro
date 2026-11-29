@@ -1,14 +1,17 @@
 /**
- * 核对协议页眉、目录索引、Cursor 链接、本机路径，以及 obrc 的输出位置。
- * 只使用 Node 自带模块。--sync 把 .cursor 里的技能和规则接成指向 Documents 的目录联接。
+ * 核对协议页眉、目录索引、本机路径，以及 obrc 的输出位置。
+ * 只使用 Node 自带模块。Cursor 技能链接是独立的可选工具（skills-sync.mjs），不在这里检查。
  */
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const toolchainDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(toolchainDir, "..");
 const failures = [];
+
+const protocolRegistry = JSON.parse(readFileSync(path.join(repoRoot, "Documents/Protocol/protocols.json"), "utf8"));
+const protocolById = new Map(protocolRegistry.protocols.map((protocol) => [protocol.id, protocol]));
 
 function fail(message) {
   failures.push(message);
@@ -24,67 +27,6 @@ function relPosix(full) {
 
 function mentions(text, id) {
   return new RegExp(`(?:^|[^A-Z0-9])${id}(?:[^A-Z0-9]|$)`).test(text);
-}
-
-/** Cursor 路径只是本地联接。左边是仓库里维护的那一份。 */
-const cursorLinks = [
-  ["Documents/Skills/ProtocolDocumentAuthoring", ".cursor/skills/protocol-document-authoring"],
-  ["Documents/Skills/CodingStandards", ".cursor/skills/coding-standards"],
-  ["Documents/Skills/ObrLanguage", ".cursor/skills/obr-language"],
-  ["Documents/Rules", ".cursor/rules"],
-];
-
-function syncCursorLinks() {
-  for (const [src, dest] of cursorLinks) {
-    const from = path.join(repoRoot, src);
-    const to = path.join(repoRoot, dest);
-    if (!existsSync(from)) {
-      fail(`缺少权威源 ${src}`);
-      continue;
-    }
-    rmSync(to, { recursive: true, force: true });
-    mkdirSync(path.dirname(to), { recursive: true });
-    symlinkSync(from, to, "junction");
-  }
-}
-
-/**
- * `.cursor/` 不在仓库里。全新克隆没有它，这不是仓库不一致。
- * 目录已经存在时，链接必须指向 Documents 里的权威源。
- */
-export function inspectCursorLinks(root) {
-  const found = [];
-  const cursorRoot = path.join(root, ".cursor");
-  if (!existsSync(cursorRoot)) {
-    return found;
-  }
-  for (const [src, dest] of cursorLinks) {
-    const from = path.join(root, src);
-    const to = path.join(root, dest);
-    if (!existsSync(from)) {
-      found.push(`缺少权威源 ${src}`);
-      continue;
-    }
-    if (!existsSync(to)) {
-      found.push(`${dest} 还没有接到 ${src}。在 Toolchain 执行 npm run skills:sync`);
-      continue;
-    }
-    const linked = lstatSync(to);
-    if (!linked.isSymbolicLink()) {
-      found.push(`${dest} 是实体目录，不是指向 ${src} 的链接`);
-      continue;
-    }
-    if (realpathSync(to) !== realpathSync(from)) {
-      found.push(`${dest} 没有指向 ${src}`);
-    }
-  }
-  return found;
-}
-
-function checkCursorLinks() {
-  for (const message of inspectCursorLinks(repoRoot)) {
-    fail(message);
-  }
 }
 
 /** 服务表第一格里出现过的编号。正文里的数字不算。 */
@@ -169,12 +111,28 @@ function checkProtocols() {
   for (const full of bodies) {
     const rel = relPosix(full);
     const id = path.basename(full, ".md");
-    const lines = readFileSync(full, "utf8").split(/\r?\n/).slice(0, 16).map((line) => line.trimEnd());
+    const lines = readFileSync(full, "utf8").split(/\r?\n/).slice(0, 24).map((line) => line.trimEnd());
+    const protocol = protocolById.get(id);
+    const statusHeader = {
+      normative: "> 规范状态：**规范性（Normative）**",
+      legacy: "> 规范状态：**旧版（Legacy）**",
+      deprecated: "> 规范状态：**已弃用（Deprecated）**",
+      withdrawn: "> 规范状态：**已撤销（Withdrawn）**",
+      reserved: "> 规范状态：**保留（Reserved）**",
+    }[protocol?.status ?? "normative"];
     const required = [
       `> 文档路径：\`${rel}\``,
-      "> 规范状态：**规范性（Normative）**",
-      `> 协议标识字符串（唯一）：\`${id}\``,
+      ...(statusHeader === undefined ? [] : [statusHeader]),
     ];
+    if (protocol !== undefined) {
+      required.push(
+        `> 协议全名：${protocol.fullName}`,
+        `> 协议短名：\`${protocol.shortName}\``,
+        `> 协议标识：\`${id}\``,
+      );
+    } else {
+      required.push(`> 协议标识：\`${id}\``);
+    }
     for (const line of required) {
       if (!lines.includes(line)) {
         fail(`${rel} 页眉缺少：${line}`);
@@ -236,7 +194,7 @@ function checkExamples() {
 }
 
 function checkDrivePaths() {
-  const roots = ["ZerOS-PRO", "Compiler", "Toolchain", "Documents", "Driver", ".cursor", ".github"];
+  const roots = ["ZerOS-PRO", "Compiler", "Toolchain", "Documents", "Driver", ".github"];
   const extensions = new Set([".ts", ".tsx", ".mjs", ".js", ".cjs", ".cpp", ".hpp", ".h", ".obr", ".mr", ".md", ".yml", ".yaml"]);
   const driveRe = /(?:^|[^A-Za-z])([A-Za-z]:[\\/][^\s"'`)\]}]*)/g;
   const walk = (current) => {
@@ -283,10 +241,6 @@ function checkDrivePaths() {
 
 const invokedDirectly = process.argv[1] !== undefined && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (invokedDirectly) {
-  if (process.argv.includes("--sync")) {
-    syncCursorLinks();
-  }
-  checkCursorLinks();
   checkProtocols();
   checkCompilerOutput();
   checkExamples();

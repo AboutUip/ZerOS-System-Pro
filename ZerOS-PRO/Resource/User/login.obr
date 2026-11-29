@@ -1,0 +1,55 @@
+/* P3 login（bootstrap）：读用户名；user 交给 /bin/su 完成口令与会话。
+   这样认证/会话逻辑只有一份；login 自身不持有 CAP_AUTH 使用路径。 */
+import memory;
+import obr.sys;
+
+deRfun putPath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  obr::sys::puts(2L, home, "login: ");
+  long name = home + 130000L;
+  long total = 0L;
+  while (1) {
+    long got = obr::sys::read(0L, name, 128L);
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    if (got <= 0L) {
+      obr::sys::puts(2L, home, "\nlogin: read failed\n");
+      obr::sys::exit(1L);
+    }
+    total = got;
+    if (total > 0L && memory::loadOctet(name + (total - 1L) * 8L) == 10L) {
+      total = total - 1L;
+    }
+    break;
+  }
+  if (total != 4L || memory::loadOctet(name) != 117L || memory::loadOctet(name + 8L) != 115L
+      || memory::loadOctet(name + 16L) != 101L || memory::loadOctet(name + 24L) != 114L) {
+    obr::sys::puts(2L, home, "Login incorrect\n");
+    obr::sys::exit(1L);
+  }
+  long path = home + 16384L;
+  putPath(path, "/boot/p2a/bin/4/su");
+  long child = obr::sys::spawnAt(home, path, -1L, -1L, 4L);
+  if (child < 0L) {
+    putPath(path, "/boot/p2a/bin/5/su");
+    child = obr::sys::spawnAt(home, path, -1L, -1L, 5L);
+  }
+  if (child < 0L) {
+    obr::sys::puts(2L, home, "login: spawn failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::wait(home);
+  obr::sys::exit(0L);
+  return 0;
+}

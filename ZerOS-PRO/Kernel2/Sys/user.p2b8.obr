@@ -1,0 +1,292 @@
+/* P2a 用户态 syscall 门：把 svc(16) 的调用者帧翻译成 syscallDispatch。
+   用户帧（位偏移）：0 号，64/128/192/256/320/384 六个参数，448 返回。
+   地址单位是 ZAP 位地址；内核只在门边界读写这一帧。 */
+import user;
+import syscall;
+import trap;
+import proc;
+import fd;
+import vfs;
+import memory;
+import loader;
+import board;
+import cpu;
+import obr.os;
+
+/* P2b-8 smpbench 诊断：supervisor hold 里的每核 syscall 计数/快照环。 */
+const long SmpCountBaseBits = 1071168L;
+const long SmpFlagBaseBits = 1071680L;
+const long SmpTagBaseBits = 1072192L;
+
+/* P2b-8 每核 syscall 快路缓存：supervisor hold 低地址，核 0 槽是启用标记，
+   核 1..7 各 8 个字（magic/magic-not/pid/ppid/tid/pending/seq/reserved）。
+   宿主只读这份缓存，不写；快路计数写回 0x7E 的 sample 环。 */
+const long FastCacheBaseBits = 1073152L;
+const long FastCacheStrideBits = 512L;
+const long FastMagic = 0x5A43504BL;
+const long FastMagicNot = 0xA5BCAFB4L;
+
+deRfun userFastBase(long core): long {
+  return FastCacheBaseBits + core * FastCacheStrideBits;
+}
+
+/* 在装 shell 之前写核 0 槽；宿主据此确认这是 p2b8 快路内核。 */
+deRfun userFastEnable(): void {
+  long at = userFastBase(0L);
+  memory::store64(FastMagicNot, at + 64L);
+  memory::store64(FastMagic, at);
+}
+
+/* 进程卸下时清掉这一核的缓存，宿主会重新走 gate。 */
+deRfun userFastForget(long core): void {
+  if (core < 0L || core > 7L) {
+    return;
+  }
+  long at = userFastBase(core);
+  memory::store64(0L, at);
+  memory::store64(0L, at + 64L);
+}
+
+/* 真正发布：pid/ppid/tid/pending 都是内核当前值；magic 最后写。 */
+deRfun userFastPublish(long core): long {
+  if (core < 1L || core > 7L) {
+    return 0L;
+  }
+  long pid = procByCore(core);
+  long at = userFastBase(core);
+  if (pid < 1L) {
+    userFastForget(core);
+    return 0L;
+  }
+  /* 先撤 magic，再写值，最后发布；宿主不会读到半份缓存。 */
+  memory::store64(0L, at);
+  long seq = memory::load64(at + 448L) + 1L;
+  memory::store64(pid, at + 128L);
+  memory::store64(procPpid(pid), at + 192L);
+  memory::store64(pid, at + 256L);
+  memory::store64(procSignalPending(pid), at + 320L);
+  memory::store64(seq, at + 448L);
+  memory::store64(FastMagicNot, at + 64L);
+  memory::store64(FastMagic, at);
+  return pid;
+}
+
+/* 被阻塞的 svc 不回复；这两个哨兵只在监督核内部使用。 */
+deRfun userBlocked(): long {
+  return -1001L;
+}
+
+deRfun userExited(): long {
+  return -1000L;
+}
+
+deRfun userHome(long caller): long {
+  return query(1L, 8L, caller);
+}
+
+/* 把父任务的标准参数块抄到子任务。布局见 Resource/Bin/arg.obr：
+   0 个数、+64 环境数、+256 长度表、+16640 参数字节；整段 213248 位。 */
+deRfun userCopyArgs(long fromHome, long toHome): void {
+  long index = 0L;
+  while (index < 213248L) {
+    memory::store64(memory::load64(fromHome + 4194304L + index), toHome + 4194304L + index);
+    index = index + 64L;
+  }
+}
+
+deRfun userInstallStdio(long table, long consoleNode): void {
+  long source = fdOpenNode(table, consoleNode, 1L);
+  if (source < 0L) {
+    return;
+  }
+  fdDup2(table, source, 0L);
+  fdDup2(table, source, 1L);
+  fdDup2(table, source, 2L);
+  fdClose(table, source);
+}
+
+deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core): long {
+  long parent = procByCore(caller);
+  if (parent < 1L) {
+    return -3L;
+  }
+  /* spawnAt 当前传的是位地址；检查路径字节串在父进程窗口内。 */
+  if (procUserCStringOk(parent, pathAt / 8L, 256L) == 0L) {
+    return -14L;
+  }
+  if (core < 0L) {
+    core = 1L;
+    while (core < 8L && procByCore(core) != 0L) {
+      core = core + 1L;
+    }
+  }
+  if (core < 1L || core >= 8L || procByCore(core) != 0L) {
+    return -16L;
+  }
+  /* P2b-2e 2/1：host/guest online 模型没把核心列为用户 CPU 时，不落任务。 */
+  if (cpuOnline(core) != 1L) {
+    return -16L;
+  }
+  long size = 0L;
+  long status = loaderInstall(core, pathAt, &size);
+  if (status != 0L) {
+    /* spawn 失败必须是负 errno；NAS/loader 有正数错误码，调用方按 pid 用时会把它们当成功。 */
+    return status > 0L ? 0L - status : status;
+  }
+  /* ZZAP 文本 install 会把 bound 清成 0；照 start 对 core 3 的做法重划，
+     否则 childHome、argv 指针和写缓冲都会落在窗口外（Write 返回 EFAULT）。 */
+  obr::os::bound(core, loaderArena(core), loaderSlot());
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    obr::os::release(core);
+    return table;
+  }
+  long console = vfsLookup("/dev/console");
+  if (console >= 0L) {
+    userInstallStdio(table, console);
+  }
+  long parentTable = procFdTable(parent);
+  if (stdIn >= 0L) {
+    fdTransfer(parentTable, stdIn, table, 0L);
+  }
+  if (stdOut >= 0L) {
+    fdTransfer(parentTable, stdOut, table, 1L);
+  }
+  long childHome = query(1L, 8L, core);
+  userCopyArgs(userHome(caller), childHome);
+  long child = procSpawn(parent, core, table);
+  if (child < 0L) {
+    fdTableFree(table);
+    obr::os::release(core);
+    return child;
+  }
+  userFastPublish(core);
+  /* 文件 cap：按 /bin/<name> 的 manifest 元数据授予 CAP_AUTH|CAP_FS_ETC。
+     pathAt 是位地址；vfsBinNode 按字节地址读计数串。 */
+  long binNode = vfsBinNode(pathAt / 8L);
+  if (binNode >= 0L) {
+    long fileCaps = vfsFileCaps(binNode);
+    if (fileCaps != 0L) {
+      long bounding = procCapsBounding(child);
+      long granted = fileCaps & bounding;
+      procSetCaps(child, granted, granted);
+    }
+  }
+  obr::os::schedule(core);
+  return child;
+}
+
+/* 向量 0x03 的兜底：无法由 VM 解析的 fault 以 SIGSEGV 状态终止进程。 */
+deRfun userFault(long caller): long {
+  long pid = procByCore(caller);
+  if (pid < 1L) {
+    return -3L;
+  }
+  long parent = 0L;
+  long status = procExitNotify(pid, 128L + 11L, &parent);
+  if (status != 0L) {
+    return status;
+  }
+  if (parent > 0L) {
+    long parentCore = procCore(parent);
+    if (parentCore >= 0L) {
+      userFastPublish(parentCore);
+      obr::os::pass(parentCore, pid);
+      obr::os::schedule(parentCore);
+    }
+  }
+  obr::os::release(caller);
+  return userExited();
+}
+
+deRfun userSyscall(long caller): long {
+  long home = userHome(caller);
+  TrapFrame* frame = (TrapFrame*)home;
+  long pid = procByCore(caller);
+  if (pid < 1L) {
+    return -3L;
+  }
+  long nr = frame.regs.rax;
+  long a0 = frame.regs.rdi;
+  long a1 = frame.regs.rsi;
+  long countAt = SmpCountBaseBits + caller * 64L;
+  memory::store64(memory::load64(countAt) + 1L, countAt);
+  /* P2b-8：0x7E 由宿主快路直接写 sample 环；内核不再置 flag，
+     避免同一格被 gate 的旧快照路径覆盖成较小的计数。 */
+  if (nr == 0x7EL) {
+    return 0L;
+  }
+  if (nr == 0x7FL) {
+    memory::store64(1L, 1120000L);
+    return 0L;
+  }
+  long a2 = frame.regs.rdx;
+  long a3 = frame.regs.r10;
+  long a4 = frame.regs.r8;
+  long a5 = frame.regs.r9;
+  procSetCurrent(pid);
+  if (nr == SyscallNo::Spawn) {
+    return userSpawn(caller, a0, a2, a3, a4);
+  }
+  if (nr == SyscallNo::Exit) {
+    long parent = 0L;
+    long status = procExitNotify(pid, a0, &parent);
+    if (status != 0L) {
+      return status;
+    }
+    if (parent > 0L) {
+      long parentCore = procCore(parent);
+      if (parentCore >= 0L) {
+        userFastPublish(parentCore);
+        obr::os::pass(parentCore, pid);
+        obr::os::schedule(parentCore);
+      }
+    }
+    /* 调用者的 svc 永远不返回；卸下这颗核心，让装载器可复用。 */
+    obr::os::release(caller);
+    return userExited();
+  }
+  if (nr == SyscallNo::Wait4) {
+    if (a1 != 0L && procUserAccessOk(pid, a1, 8L) == 0L) {
+      return -14L;
+    }
+    long reaped = procWait(pid);
+    if (reaped > 0L) {
+      if (a1 != 0L) {
+        memory::store64(procWaitStatus() * 256L, a1 * 8L);
+      }
+      return reaped;
+    }
+    /* WNOHANG：没有可回收子进程时返回 0，不阻塞。 */
+    if (a2 == 1L) {
+      return 0L;
+    }
+    procSetWait(pid, a1);
+    return userBlocked();
+  }
+  long result = syscallFrame(frame);
+  /* 信号在 syscall 返回边界交付；默认终止，忽略作业控制/子进程类信号。
+     完整 handler/sigframe 在 P3 后续接入。 */
+  long delivered = procTakeUnhandledSignal(pid);
+  if (delivered != 0L) {
+    if (delivered != 17L && delivered != 18L && delivered != 19L
+        && delivered != 20L && delivered != 23L && delivered != 28L) {
+      long parent = 0L;
+      long status = procExitNotify(pid, 128L + delivered, &parent);
+      if (status != 0L) {
+        return status;
+      }
+      if (parent > 0L) {
+        long parentCore = procCore(parent);
+        if (parentCore >= 0L) {
+          userFastPublish(parentCore);
+          obr::os::pass(parentCore, pid);
+          obr::os::schedule(parentCore);
+        }
+      }
+      obr::os::release(caller);
+      return userExited();
+    }
+  }
+  return result;
+}

@@ -1,0 +1,122 @@
+import gpu;
+
+class GpuEnt {
+  long op;
+  long a0;
+  long a1;
+  long fence;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun gpuSlots(): array[GpuEnt] {
+  static array[GpuEnt] table = new array[GpuEnt](64);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 64L) {
+      table[index] = new GpuEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun gpuState(): array[long] {
+  static array[long] state = new array[long](8);
+  return state;
+}
+
+deRfun gpuInit(): long {
+  array[GpuEnt] table = gpuSlots();
+  long index = 0L;
+  while (index < 64L) {
+    table[index].op = 0L;
+    table[index].a0 = 0L;
+    table[index].a1 = 0L;
+    table[index].fence = 0L;
+    index = index + 1L;
+  }
+  array[long] state = gpuState();
+  index = 0L;
+  while (index < 8L) {
+    state[index] = 0L;
+    index = index + 1L;
+  }
+  if (gpuSubmit(1L, 1L, 0L) != 1L || gpuSubmit(2L, 2L, 0L) != 2L) {
+    return -1L;
+  }
+  /* 两个 ring 槽位的 op/fence 互不覆盖。 */
+  if (table[0L].op != 1L || table[1L].op != 2L
+      || table[0L].fence != 1L || table[1L].fence != 2L) {
+    return -6L;
+  }
+  if (gpuFence() != 2L || gpuRingCount() != 2L || gpuCompleted() != 0L) {
+    return -2L;
+  }
+  if (gpuComplete(1L) != 0L || gpuCompleted() != 1L) {
+    return -3L;
+  }
+  if (gpuComplete(2L) != 0L || gpuCompleted() != 2L) {
+    return -4L;
+  }
+  if (gpuSubmit(99L, 0L, 0L) != -22L) {
+    return -5L;
+  }
+  return 0L;
+}
+
+deRfun gpuSubmit(long op, long a0, long a1): long {
+  if (op < 0L || op > 15L) {
+    gpuState()[5L] = gpuState()[5L] + 1L;
+    return -22L;
+  }
+  array[long] state = gpuState();
+  if (state[2L] >= 64L) {
+    state[5L] = state[5L] + 1L;
+    return -28L;
+  }
+  array[GpuEnt] table = gpuSlots();
+  long slot = state[1L];
+  table[slot].op = op;
+  table[slot].a0 = a0;
+  table[slot].a1 = a1;
+  table[slot].fence = state[3L] + 1L;
+  state[1L] = (slot + 1L) % 64L;
+  state[2L] = state[2L] + 1L;
+  state[3L] = state[3L] + 1L;
+  state[6L] = state[6L] + 1L;
+  return state[3L];
+}
+
+deRfun gpuFence(): long {
+  return gpuState()[3L];
+}
+
+deRfun gpuCompleted(): long {
+  return gpuState()[4L];
+}
+
+deRfun gpuComplete(long fence): long {
+  array[long] state = gpuState();
+  if (fence < state[4L] || fence > state[3L]) {
+    state[5L] = state[5L] + 1L;
+    return -22L;
+  }
+  long delta = fence - state[4L];
+  state[4L] = fence;
+  if (delta > state[2L]) {
+    state[2L] = 0L;
+  } else {
+    state[2L] = state[2L] - delta;
+  }
+  return 0L;
+}
+
+deRfun gpuRingCount(): long {
+  return gpuState()[2L];
+}
+
+deRfun gpuErrors(): long {
+  return gpuState()[5L];
+}

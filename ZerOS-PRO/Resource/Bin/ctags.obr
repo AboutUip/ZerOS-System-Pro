@@ -19,17 +19,9 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun writeErr(long home, string text): void {
@@ -223,9 +215,9 @@ deRfun addTag(long* tagCount, long table, long nameAt, long nameLen, long fileAt
   memory::store64(nameLen, row);
   memory::store64(fileLen, row + 64L);
   memory::store64(lineLen, row + 128L);
-  copySpan(nameAt, tagName(row), nameLen);
-  copySpan(fileAt, tagFile(row), fileLen);
-  copySpan(lineAt, tagLine(row), lineLen);
+  obr::oct::copy(nameAt, tagName(row), nameLen);
+  obr::oct::copy(fileAt, tagFile(row), fileLen);
+  obr::oct::copy(lineAt, tagLine(row), lineLen);
   *tagCount = *tagCount + 1L;
   return 1L;
 }
@@ -273,7 +265,7 @@ deRfun readAll(long home, long fd, long buf, long limit, long* got): long {
     if (n > room) {
       n = room;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, n);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, n);
     total = total + n;
     offset = offset + n;
   }

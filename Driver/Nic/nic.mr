@@ -11,7 +11,7 @@ deRfun recv(long address, long capacity): long;
 deRfun selfCheck(): long;
 /* 读取能力。frameMax 是帧上界，queueDepth 是参考队列深度，wireKind 是线的种类。 */
 deRfun info(long* frameMax, long* queueDepth, long* wireKind): long;
-/* 配置线。mode 0 是 loopback，1 是 udp。address 是 IPv4 的 32 位值，
-   port 是 16 位端口。loopback 时后两项忽略。0 是成功。 */
+/* 配置线。mode 0 是 loopback，1 是 udp，2 是 virtual。address 是 IPv4 的 32 位值，
+   port 是 16 位端口。loopback/virtual 时后两项忽略。0 是成功。 */
 deRfun configure(long mode, long address, long port): long;
 }

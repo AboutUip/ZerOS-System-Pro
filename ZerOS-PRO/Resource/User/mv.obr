@@ -1,0 +1,18 @@
+/* P3 mv：rename 动态文件。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 3L) {
+    obr::sys::puts(2L, home, "mv: old new required\n");
+    obr::sys::exit(2L);
+  }
+  long oldPath = obr::sys::cstr(home, obr::sys::argPtr(home, 1L), obr::sys::argLen(home, 1L));
+  long newPath = obr::sys::cstr(home, obr::sys::argPtr(home, 2L), obr::sys::argLen(home, 2L));
+  if (obr::sys::rename(oldPath, newPath) < 0L) {
+    obr::sys::puts(2L, home, "mv: failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -1,0 +1,8 @@
+/* P4 ZDMA1：8 个 DMA 通道的提交/完成/中止状态机。 */
+deRfun zdmaInit(): long;
+deRfun zdmaSubmit(long channel, long base, long length, long direction): long;
+deRfun zdmaComplete(long channel, long bytes): long;
+deRfun zdmaAbort(long channel): long;
+deRfun zdmaActive(long channel): long;
+deRfun zdmaCompleted(long channel): long;
+deRfun zdmaCookie(long channel): long;

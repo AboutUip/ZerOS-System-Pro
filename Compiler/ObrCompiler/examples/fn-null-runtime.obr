@@ -1,0 +1,9 @@
+/* M-F 探针：空函数指针调用没被接住——未接住的失败终止，rax = -code（这里 code 4 → -4）。
+   与 span-oob-runtime 同一口径：运行时才终止的例子不用 bad- 前缀。 */
+#VERSION 2
+
+deRfun main(): long {
+  var[fn(long):long] f = null;
+  f(1);
+  return 0;
+}

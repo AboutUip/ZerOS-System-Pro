@@ -1,4 +1,8 @@
-# ZMP1 · PhysicalHardware / Memory 协议文档索引
+# ZerOS Memory Protocol（ZMP1）· 文档索引
+
+**全名**：ZerOS Memory Protocol  
+**短名**：`ZMP`  
+**标识**：`ZMP1`
 
 本目录存放 **ZerOS Memory Protocol（ZMP1）** 正文及**专一登记 / 索引**附属文档。权威冲突时：登记表 > 索引 > 正文摘要。
 
@@ -21,3 +25,9 @@
 - **登记（Registry）**：编码与语义的权威表；新增「已遇到」项必须先改登记表。
 - **索引（Index）**：多维检索视图；必须与对应登记表同步，不得单独发明取值。
 - 实现代码不是规范来源；第三方只读本目录文档即可裁决兼容性。
+
+## P1 扩展协议
+
+| 标识 | 全名 | 正文 |
+|---|---|---|
+| **ZPMM1** | ZerOS Physical Memory Manager | [ZPMM1.md](./ZPMM1.md) |

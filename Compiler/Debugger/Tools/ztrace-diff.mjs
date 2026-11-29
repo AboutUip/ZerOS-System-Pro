@@ -2,7 +2,7 @@
  * 对比两份 ztrace capture.json 的结构。
  *
  * 用法：
- *   node Compiler/Debugger/Tools/ztrace-diff.mjs --base dev/Debug/base/capture.json --head dev/Debug/head/capture.json --check
+ *   node Compiler/Debugger/Tools/ztrace-diff.mjs --base ztrace-out/base/capture.json --head ztrace-out/head/capture.json --check
  *
  * 默认只打印差异；--check 时结构差异会让进程返回 1。
  * 不比较耗时、记录条数等会随调度漂移的数值。

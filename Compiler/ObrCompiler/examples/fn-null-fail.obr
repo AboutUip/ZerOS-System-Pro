@@ -1,0 +1,30 @@
+/* M-F 正例：空函数指针调用产生失败值（code 4），被 try 接住。
+   空判定在调用点发射（不是表项约定），走既有失败值归宿链——不另设停机。结果 0。 */
+#VERSION 2
+
+deRfun inc(long v): long {
+  return v + 1;
+}
+
+deRfun main(): long {
+  var[fn(long):long] cb = null;
+  try {
+    cb(1)?;
+    return 1;
+  } catch (fail e) {
+    if (e.code != 4L) {
+      return 2;
+    }
+  }
+  /* 非空指针照常调用：取过地址的不可失败函数在返回前把 r1 归零。 */
+  cb = &inc;
+  try {
+    var[long] r = cb(6)?;
+    if (r != 7L) {
+      return 3;
+    }
+  } catch (fail e) {
+    return 4;
+  }
+  return 0;
+}

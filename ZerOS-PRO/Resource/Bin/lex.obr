@@ -18,6 +18,7 @@
    诊断英文 ASCII，描述符 2，前缀 lex:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -557,7 +558,7 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
           p = p + 1L;
           break;
         }
-        copySpan(src + s2 * 8L, outDefs + outDefsLen * 8L, l2 + 1L);
+        obr::oct::copy(src + s2 * 8L, outDefs + outDefsLen * 8L, l2 + 1L);
         outDefsLen = outDefsLen + l2 + 1L;
         p = p + 1L;
       }
@@ -568,7 +569,7 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     }
     long o = byteAt(src + lineStart * 8L);
     if (o == 32L || o == 9L) {
-      copySpan(src + lineStart * 8L, outDefs + outDefsLen * 8L, lineLen + 1L);
+      obr::oct::copy(src + lineStart * 8L, outDefs + outDefsLen * 8L, lineLen + 1L);
       outDefsLen = outDefsLen + lineLen + 1L;
       continue;
     }
@@ -602,8 +603,8 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     long at = st + 462000L + dcount * 2560L;
     memory::store64(nend - lineStart, at);
     memory::store64(subLen, at + 64L);
-    copySpan(src + lineStart * 8L, at + 128L, nend - lineStart);
-    copySpan(src + subStart * 8L, at + 640L, subLen);
+    obr::oct::copy(src + lineStart * 8L, at + 128L, nend - lineStart);
+    obr::oct::copy(src + subStart * 8L, at + 640L, subLen);
     memory::store64(dcount + 1L, st + 461952L);
   }
   /* 规则段。 */
@@ -625,7 +626,7 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
     }
     long o = byteAt(src + lineStart * 8L);
     if (o == 32L || o == 9L) {
-      copySpan(src + lineStart * 8L, prologue + prologueLen * 8L, lineLen + 1L);
+      obr::oct::copy(src + lineStart * 8L, prologue + prologueLen * 8L, lineLen + 1L);
       prologueLen = prologueLen + lineLen + 1L;
       continue;
     }
@@ -731,7 +732,7 @@ deRfun lexRun(long home, long st, long src, long srcLen, long toStdout, long qui
               if (same == 1L) {
                 memory::storeOctet(40L, st + scratch + expLen * 8L);
                 expLen = expLen + 1L;
-                copySpan(at + 640L, st + scratch + expLen * 8L, memory::load64(at + 64L));
+                obr::oct::copy(at + 640L, st + scratch + expLen * 8L, memory::load64(at + 64L));
                 expLen = expLen + memory::load64(at + 64L);
                 memory::storeOctet(41L, st + scratch + expLen * 8L);
                 expLen = expLen + 1L;
@@ -1019,7 +1020,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), src + srcLen * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
       if (got < 4096L) {
         break;
@@ -1040,7 +1041,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), src + srcLen * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
       if (got < 4096L) {
         break;

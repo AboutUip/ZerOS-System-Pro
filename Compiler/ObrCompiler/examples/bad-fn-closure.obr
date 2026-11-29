@@ -1,0 +1,16 @@
+/* M-F 反例：闭包/绑定方法形态拒绝。函数指针是裸代码地址，不带上下文；
+   需要上下文就把结构体指针显式传过去（用户组合，语言不管）。编译应当失败。 */
+#VERSION 2
+
+class Counter {
+  long n;
+  deRfun bump(): void {
+    n = n + 1;
+  }
+}
+
+deRfun main(): long {
+  var[Counter] c = new Counter();
+  var[fn():void] f = &c.bump;
+  return 0;
+}

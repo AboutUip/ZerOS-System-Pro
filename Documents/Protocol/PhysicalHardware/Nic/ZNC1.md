@@ -1,8 +1,10 @@
-# ZNC1 · 网卡协议
+# ZerOS NIC Protocol（ZNC1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Nic/ZNC1.md`  
 > 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZNC1`  
+> 协议全名：ZerOS NIC Protocol  
+> 协议短名：`ZNC`  
+> 协议标识：`ZNC1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Nic/`  
 > 索引：[README.md](./README.md)
 

@@ -1,79 +1,48 @@
-/* POSIX.1-2017 vi（utilities/vi.html）的最小可用子集，参考 ed.obr 的引擎（editlib）。
-   选项（POSIX 选项集）：vi [-rR] [-c command] [-t tagstring] [-w size] [--] [file]
-   `+command` 与 -c command 等价（`+` 亦作选项引导）；`+` 单独出现等同 +$。
-   -R 只读：缓冲可改但任何写文件命令报 vi: file is readonly。
-   -c command：装入第一个文件后执行一条 ex 命令；纯地址（数字、$）落行。
-   -t tagstring：在 ./tags（ctags 格式）里查 tag，改开该文件并落到对应行。
-   -w size：接受并校验数值；本平台单行就地重画口径下窗口恒 1，无行为差别（如实注明）。
-   -r：本平台无恢复文件，写 vi: option -r: no recovery files on this platform，退出 1。
-   模式：普通模式与插入模式。键（描述符 0 的原始字节）：
-   移动 j k h l（上下左右，方向键 ESC [ A/B/C/D 同义）、0 行首、$ 行尾、G 末行；
-   x 删光标处字符；dd 删当前行（两个 d 连按，其它键取消）；
-   i 在光标前进入插入，a 在光标后进入插入；
-   插入模式里可打印字节插入，换行（10）拆行，退格（8/127）删字或并行，ESC 回普通模式；
-   /模式 换行结束，BRE 子集向前搜索（回绕）；
-   :命令 换行结束：q、q!、w、w [path]、wq、x 走 editlib 的 ed 命令引擎，
-   其它命令原样交给引擎（a c d i p n s m t r j = 等可用）。
-   本平台控制台不解释 ANSI 序列，无法清屏或上移光标：显示按当前行单行就地
-   重画（回车重写整行并补空格），是本平台的最小可用口径，不假装全屏。
-   q 在缓冲已改且未写时第一次只写 ?，第二次才退出；EOF 时缓冲已改则写
-   vi: no write since last change 并退出 1，否则退出 0。
-   退出码：有错误结束 1，否则 0。诊断英文 ASCII，描述符 2，前缀 vi:。
-   结束用服务 28。 */
+/* POSIX.1-2017 vi 的稳定子集。显示走 cell-grid 服务 73–77，不再用单行回车重画。
+   选项：vi [-rR] [-c command] [-t tagstring] [-w size] [--] [file]
+   普通模式：h j k l、0 $、G、gg、x、dd、i a o O、/ ?、n N、:、ZZ。
+   插入模式：可打印字节、回车拆行、退格、Tab、ESC 回普通模式。
+   命令模式：:q :q! :w :w path :wq :x :e :e! :<行号> :$ :help。
+   没有实现：宏、寄存器、块选择、撤销栈、语法高亮、diff 模式。
+   退出码：正常 0；带未写修改退出 1；参数/文件错误 1。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
 import editlib;
+import screen;
 
-/* 就地重画当前行：行号/行数> 正文。prevLen 是上次画的长度，用来补空格。
-   返回这次画的长度（不含回车），供下次补空格。col 是光标在行内的八位组偏移。 */
-deRfun drawLine(Ed* ed, long col, long prevLen): long {
-  long home = ed.home;
-  long buf = obr::proc::bytes(home);
-  long at = 0L;
-  long content = 0L;
-  if (ed.count < 1L) {
-    content = 0L;
-  } else {
-    content = lineLen(ed, ed.cur);
-  }
-  memory::storeOctet(13L, buf + at * 8L);
-  at = at + 1L;
-  long statusAt = at;
-  at = putNum(buf, at, ed.cur + 1L);
-  memory::storeOctet(47L, buf + at * 8L);
-  at = at + 1L;
-  at = putNum(buf, at, ed.count);
-  at = putText(buf, at, "> ");
-  long bodyAt = at;
-  if (content > 0L) {
-    copySpan(lineData(ed, ed.cur), buf + at * 8L, content);
-    at = at + content;
-  }
-  while (at - 1L < prevLen) {
-    memory::storeOctet(32L, buf + at * 8L);
-    at = at + 1L;
-  }
-  /* 回车后重放状态与正文前缀，把光标落到 col 处。 */
-  memory::storeOctet(13L, buf + at * 8L);
-  at = at + 1L;
-  long replay = bodyAt - statusAt;
-  long index = 0L;
-  while (index < replay) {
-    memory::storeOctet(byteAt(buf + (statusAt + index) * 8L), buf + at * 8L);
-    at = at + 1L;
-    index = index + 1L;
-  }
-  long cursor = col;
-  if (cursor > content) {
-    cursor = content;
-  }
-  copySpan(buf + bodyAt * 8L, buf + at * 8L, cursor);
-  at = at + cursor;
-  obr::proc::write(home, 1L, 0L, at);
-  return bodyAt - statusAt + content;
+struct View {
+  long home;
+  long cols;
+  long rows;
+  long textRows;
+  long top;
+  long cursorByte;
+  long cursorCol;
+  long cellBuf;
+  long rowLens;
+  long msgBuf;
+  long msgLen;
+  long cmdBuf;
+  long cmdLen;
+  long searchBuf;
+  long searchLen;
+  long searchDir;
+  long mode;      /* 0 普通，1 插入，2 命令，3 搜索 */
+  long pending;   /* 0 无，100 d，103 g */
+  long readOnly;
+}
+
+struct Input {
+  long home;
+  long buf;
+  long len;
+  long pos;
+  long off;
+  long eof;
 }
 
 deRfun lineSpan(Ed* ed): long {
@@ -83,7 +52,7 @@ deRfun lineSpan(Ed* ed): long {
   return lineLen(ed, ed.cur);
 }
 
-/* 在当前行 at 处插入一个八位组。行满 8192 返回 0。 */
+/* 当前行 at 处插入一个八位组。行满返回 0。 */
 deRfun editInsert(Ed* ed, long at, long octet): long {
   long old = lineData(ed, ed.cur);
   long oldLen = lineLen(ed, ed.cur);
@@ -94,17 +63,18 @@ deRfun editInsert(Ed* ed, long at, long octet): long {
   if (block == 0L) {
     return 0L;
   }
-  copySpan(old, block, at);
+  obr::oct::copy(old, block, at);
   memory::storeOctet(octet, block + at * 8L);
-  copySpan(old + at * 8L, block + (at + 1L) * 8L, oldLen - at);
+  obr::oct::copy(old + at * 8L, block + (at + 1L) * 8L, oldLen - at);
   setLine(ed, ed.cur, oldLen + 1L, block);
   if (oldLen > 0L) {
     obr::proc::free(ed.home, old, oldLen * 8L);
   }
+  ed.dirty = 1L;
   return 1L;
 }
 
-/* 删当前行 at 处的八位组。 */
+/* 删当前行 at 处的一个八位组。 */
 deRfun editDelete(Ed* ed, long at): void {
   long old = lineData(ed, ed.cur);
   long oldLen = lineLen(ed, ed.cur);
@@ -117,89 +87,1293 @@ deRfun editDelete(Ed* ed, long at): void {
     if (block == 0L) {
       return;
     }
-    copySpan(old, block, at);
-    copySpan(old + (at + 1L) * 8L, block + at * 8L, oldLen - at - 1L);
+    obr::oct::copy(old, block, at);
+    obr::oct::copy(old + (at + 1L) * 8L, block + at * 8L, oldLen - at - 1L);
   }
   setLine(ed, ed.cur, oldLen - 1L, block);
   obr::proc::free(ed.home, old, oldLen * 8L);
+  ed.dirty = 1L;
 }
 
-/* 在 col 处把当前行拆成两行。 */
+/* 删当前行 [at, at+count) 的一段。 */
+deRfun deleteSpan(Ed* ed, long at, long count): void {
+  long old = lineData(ed, ed.cur);
+  long oldLen = lineLen(ed, ed.cur);
+  if (at < 0L || count < 1L || at >= oldLen) {
+    return;
+  }
+  if (at + count > oldLen) {
+    count = oldLen - at;
+  }
+  long newLen = oldLen - count;
+  long block = 0L;
+  if (newLen > 0L) {
+    block = obr::proc::alloc(ed.home, newLen * 8L);
+    if (block == 0L) {
+      return;
+    }
+    obr::oct::copy(old, block, at);
+    obr::oct::copy(old + (at + count) * 8L, block + at * 8L, oldLen - at - count);
+  }
+  setLine(ed, ed.cur, newLen, block);
+  obr::proc::free(ed.home, old, oldLen * 8L);
+  ed.dirty = 1L;
+}
+
+/* 在 col 处拆行。 */
 deRfun splitLine(Ed* ed, long col): long {
   long old = lineData(ed, ed.cur);
   long oldLen = lineLen(ed, ed.cur);
   if (ed.count >= lineCap()) {
     return 0L;
   }
-  long head = obr::proc::alloc(ed.home, col * 8L + 8L);
-  long tail = obr::proc::alloc(ed.home, (oldLen - col) * 8L + 8L);
-  if (head == 0L || tail == 0L) {
+  long tailLen = oldLen - col;
+  long head = 0L;
+  long tail = 0L;
+  if (col > 0L) {
+    head = obr::proc::alloc(ed.home, col * 8L);
+    if (head == 0L) {
+      return 0L;
+    }
+  }
+  if (tailLen > 0L) {
+    tail = obr::proc::alloc(ed.home, tailLen * 8L);
+    if (tail == 0L) {
+      if (head != 0L) {
+        obr::proc::free(ed.home, head, col * 8L);
+      }
+      return 0L;
+    }
+  }
+  if (col > 0L) {
+    obr::oct::copy(old, head, col);
+  }
+  if (tailLen > 0L) {
+    obr::oct::copy(old + col * 8L, tail, tailLen);
+  }
+  setLine(ed, ed.cur, col, head);
+  if (insertAt(ed, ed.cur + 1L, tailLen, tail) != 1L) {
+    if (tailLen > 0L) {
+      obr::proc::free(ed.home, tail, tailLen * 8L);
+    }
     return 0L;
   }
-  copySpan(old, head, col);
-  copySpan(old + col * 8L, tail, oldLen - col);
-  setLine(ed, ed.cur, col, head);
-  insertAt(ed, ed.cur + 1L, oldLen - col, tail);
-  obr::proc::free(ed.home, old, oldLen * 8L);
+  ed.dirty = 1L;
   return 1L;
 }
 
-/* col 为 0 时退格：把当前行并进上一行。成功 1。 */
-deRfun joinBack(Ed* ed): long {
-  if (ed.cur < 1L) {
+/* col 为 0 时并格：把当前行接到上一行。成功返回 1，*at 是接点。 */
+deRfun joinBack(Ed* ed, long* at): long {
+  if (ed.cur < 1L || ed.count < 2L) {
     return 0L;
   }
-  long above = ed.cur - 1L;
-  long headLen = lineLen(ed, above);
-  long tailLen = lineLen(ed, ed.cur);
-  if (headLen + tailLen > lineMax()) {
+  long prev = ed.cur - 1L;
+  long prevLen = lineLen(ed, prev);
+  long curLen = lineLen(ed, ed.cur);
+  long total = prevLen + curLen;
+  if (total > lineMax()) {
     return 0L;
   }
-  long head = lineData(ed, above);
-  long tail = lineData(ed, ed.cur);
-  long block = obr::proc::alloc(ed.home, (headLen + tailLen) * 8L + 8L);
-  if (block == 0L) {
-    return 0L;
+  long block = 0L;
+  if (total > 0L) {
+    block = obr::proc::alloc(ed.home, total * 8L);
+    if (block == 0L) {
+      return 0L;
+    }
+    obr::oct::copy(lineData(ed, prev), block, prevLen);
+    obr::oct::copy(lineData(ed, ed.cur), block + prevLen * 8L, curLen);
   }
-  copySpan(head, block, headLen);
-  copySpan(tail, block + headLen * 8L, tailLen);
-  setLine(ed, above, headLen + tailLen, block);
-  if (headLen > 0L) {
-    obr::proc::free(ed.home, head, headLen * 8L);
-  }
+  long oldPrev = lineData(ed, prev);
+  long oldPrevLen = prevLen;
+  setLine(ed, prev, total, block);
   deleteRange(ed, ed.cur, ed.cur);
-  ed.cur = above;
-  return headLen;
+  if (oldPrevLen > 0L) {
+    obr::proc::free(ed.home, oldPrev, oldPrevLen * 8L);
+  }
+  *at = prevLen;
+  ed.cur = prev;
+  ed.dirty = 1L;
+  return 1L;
 }
 
-/* 从当前行下一行起向前找 pat（回绕一次）。命中把 cur 与 col 落到起点。 */
-deRfun doSearch(Ed* ed, long pat, long plen, long* col): void {
+/* UTF-8：at 处字符占几个八位组。坏字节按 1 处理。 */
+deRfun charLenAt(long data, long len, long at): long {
+  if (at < 0L || at >= len) {
+    return 0L;
+  }
+  long b = byteAt(data + at * 8L);
+  if (b < 128L) {
+    return 1L;
+  }
+  if (b >= 194L && b <= 223L && at + 1L < len) {
+    long b1 = byteAt(data + (at + 1L) * 8L);
+    if (b1 >= 128L && b1 <= 191L) {
+      return 2L;
+    }
+  } else if (b >= 224L && b <= 239L && at + 2L < len) {
+    long b1 = byteAt(data + (at + 1L) * 8L);
+    long b2 = byteAt(data + (at + 2L) * 8L);
+    if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L) {
+      return 3L;
+    }
+  } else if (b >= 240L && b <= 244L && at + 3L < len) {
+    long b1 = byteAt(data + (at + 1L) * 8L);
+    long b2 = byteAt(data + (at + 2L) * 8L);
+    long b3 = byteAt(data + (at + 3L) * 8L);
+    if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L && b3 >= 128L && b3 <= 191L) {
+      return 4L;
+    }
+  }
+  return 1L;
+}
+
+deRfun nextChar(Ed* ed, long at): long {
+  if (ed.count < 1L) {
+    return 0L;
+  }
+  long len = lineLen(ed, ed.cur);
+  if (at >= len) {
+    return len;
+  }
+  long step = charLenAt(lineData(ed, ed.cur), len, at);
+  if (step < 1L) {
+    step = 1L;
+  }
+  return at + step;
+}
+
+deRfun prevChar(Ed* ed, long at): long {
+  if (ed.count < 1L || at < 1L) {
+    return 0L;
+  }
+  long len = lineLen(ed, ed.cur);
+  if (at > len) {
+    at = len;
+  }
+  long pos = at - 1L;
+  long data = lineData(ed, ed.cur);
+  while (pos > 0L) {
+    long b = byteAt(data + pos * 8L);
+    if (b < 128L || b >= 192L) {
+      break;
+    }
+    pos = pos - 1L;
+  }
+  return pos;
+}
+
+deRfun clampCursor(View* v, Ed* ed, long normal): void {
+  long len = lineSpan(ed);
+  long col = v.cursorByte;
+  if (col < 0L) {
+    col = 0L;
+  }
+  if (col > len) {
+    col = len;
+  }
+  if (normal == 1L && len > 0L && col >= len) {
+    col = prevChar(ed, len);
+  }
+  v.cursorByte = col;
+}
+
+/* BRE 向前找。命中把 ed.cur 移过去，*col 是行内起点。 */
+deRfun findNext(Ed* ed, long pat, long plen, long* col): long {
   if (ed.count < 1L || plen < 1L) {
-    edErr(ed, "pattern not found");
+    return 0L;
+  }
+  long line = ed.cur + 1L;
+  long pass = 0L;
+  while (pass < 2L) {
+    while (line < ed.count) {
+      long ms = 0L;
+      long me = 0L;
+      if (breMatch(lineData(ed, line), lineLen(ed, line), 0L, pat, plen, &ms, &me) == 1L) {
+        ed.cur = line;
+        *col = 0L;
+        return 1L;
+      }
+      line = line + 1L;
+    }
+    line = 0L;
+    pass = pass + 1L;
+  }
+  return 0L;
+}
+
+/* BRE 向后找。 */
+deRfun findPrev(Ed* ed, long pat, long plen, long* col): long {
+  if (ed.count < 1L || plen < 1L) {
+    return 0L;
+  }
+  long line = ed.cur - 1L;
+  long pass = 0L;
+  while (pass < 2L) {
+    while (line >= 0L) {
+      long ms = 0L;
+      long me = 0L;
+      if (breMatch(lineData(ed, line), lineLen(ed, line), 0L, pat, plen, &ms, &me) == 1L) {
+        ed.cur = line;
+        *col = 0L;
+        return 1L;
+      }
+      line = line - 1L;
+    }
+    line = ed.count - 1L;
+    pass = pass + 1L;
+  }
+  return 0L;
+}
+
+deRfun setMsg(View* v, string msg): void {
+  int raw = length(msg);
+  long count = raw;
+  if (count > 511L) {
+    count = 511L;
+  }
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(msg[index], v.msgBuf + index * 8L);
+    index = index + 1L;
+  }
+  v.msgLen = count;
+}
+
+deRfun setMsgSpan(View* v, long addr, long count): void {
+  if (count > 511L) {
+    count = 511L;
+  }
+  if (count > 0L) {
+    obr::oct::copy(addr, v.msgBuf, count);
+  }
+  v.msgLen = count;
+}
+
+deRfun initView(View* v, long home): long {
+  v.home = home;
+  v.cols = 80L;
+  v.rows = 24L;
+  v.textRows = 22L;
+  v.top = 0L;
+  v.cursorByte = 0L;
+  v.cursorCol = 0L;
+  v.msgLen = 0L;
+  v.cmdLen = 0L;
+  v.searchLen = 0L;
+  v.searchDir = 1L;
+  v.mode = 0L;
+  v.pending = 0L;
+  v.readOnly = 0L;
+  v.cellBuf = obr::proc::alloc(home, 160L * 128L);
+  v.rowLens = obr::proc::alloc(home, 48L * 64L);
+  v.msgBuf = obr::proc::alloc(home, 512L * 8L);
+  v.cmdBuf = obr::proc::alloc(home, 4096L * 8L);
+  v.searchBuf = obr::proc::alloc(home, 4096L * 8L);
+  if (v.cellBuf == 0L || v.rowLens == 0L || v.msgBuf == 0L || v.cmdBuf == 0L || v.searchBuf == 0L) {
+    return 0L;
+  }
+  long row = 0L;
+  while (row < 48L) {
+    memory::store64(0L, v.rowLens + row * 64L);
+    row = row + 1L;
+  }
+  return 1L;
+}
+
+deRfun rowLenAt(View* v, long row): long {
+  if (row < 0L || row >= 48L) {
+    return 0L;
+  }
+  return memory::load64(v.rowLens + row * 64L);
+}
+
+deRfun setRowLen(View* v, long row, long len): void {
+  if (row >= 0L && row < 48L) {
+    memory::store64(len, v.rowLens + row * 64L);
+  }
+}
+
+deRfun ensureCursor(View* v, Ed* ed): long {
+  long old = v.top;
+  if (ed.count < 1L) {
+    v.top = 0L;
+    return old;
+  }
+  if (v.textRows < 1L) {
+    v.textRows = 1L;
+  }
+  if (v.top < 0L) {
+    v.top = 0L;
+  }
+  if (v.top >= ed.count) {
+    v.top = ed.count - 1L;
+  }
+  if (ed.cur < v.top) {
+    v.top = ed.cur;
+  }
+  if (ed.cur >= v.top + v.textRows) {
+    v.top = ed.cur - v.textRows + 1L;
+  }
+  long maxTop = ed.count - v.textRows;
+  if (maxTop < 0L) {
+    maxTop = 0L;
+  }
+  if (v.top > maxTop) {
+    v.top = maxTop;
+  }
+  return old;
+}
+
+/* 画一行正文。当前行返回光标显示列，其它行返回 -1。 */
+deRfun renderLine(View* v, Ed* ed, long line, long row): long {
+  long attr = screen::defaultAttr();
+  long prev = rowLenAt(v, row);
+  screen::blank(v.cellBuf, v.cols, attr);
+  if (line < 0L || line >= ed.count) {
+    if (prev > 0L) {
+      screen::write(v.home, row, 0L, prev, v.cellBuf);
+      setRowLen(v, row, 0L);
+    }
+    return -1L;
+  }
+  long len = lineLen(ed, line);
+  long data = lineData(ed, line);
+  long cursorCol = -1L;
+  long index = 0L;
+  long col = 0L;
+  while (index < len && col < v.cols) {
+    if (line == ed.cur && index == v.cursorByte) {
+      cursorCol = col;
+    }
+    long b = byteAt(data + index * 8L);
+    if (b == 9L) {
+      long stop = 8L - col % 8L;
+      while (stop > 0L && col < v.cols) {
+        screen::cell(v.cellBuf, col, 32L, attr);
+        col = col + 1L;
+        stop = stop - 1L;
+      }
+      index = index + 1L;
+    } else if (b < 32L || b == 127L) {
+      screen::cell(v.cellBuf, col, 94L, attr);
+      if (col + 1L < v.cols) {
+        long show = 63L;
+        if (b != 127L) {
+          show = 64L + b;
+        }
+        screen::cell(v.cellBuf, col + 1L, show, attr);
+      }
+      col = col + 2L;
+      index = index + 1L;
+    } else if (b < 128L) {
+      screen::cell(v.cellBuf, col, b, attr);
+      col = col + 1L;
+      index = index + 1L;
+    } else {
+      long scalar = 0L;
+      long next = screen::nextScalar(data, len, index, &scalar);
+      if (next < 0L) {
+        screen::cell(v.cellBuf, col, 63L, attr);
+        index = index + 1L;
+      } else {
+        screen::cell(v.cellBuf, col, scalar, attr);
+        index = next;
+      }
+      col = col + 1L;
+    }
+  }
+  if (line == ed.cur) {
+    if (cursorCol < 0L) {
+      cursorCol = col;
+    }
+  }
+  long used = col;
+  long writeCount = used > prev ? used : prev;
+  if (writeCount > v.cols) {
+    writeCount = v.cols;
+  }
+  if (writeCount > 0L) {
+    screen::write(v.home, row, 0L, writeCount, v.cellBuf);
+  }
+  setRowLen(v, row, used);
+  return cursorCol;
+}
+
+/* 只算当前行的光标显示列，不写格子。 */
+deRfun visualCursor(View* v, Ed* ed): long {
+  if (ed.count < 1L) {
+    return 0L;
+  }
+  long len = lineSpan(ed);
+  long data = lineData(ed, ed.cur);
+  long index = 0L;
+  long col = 0L;
+  while (index < len && col < v.cols) {
+    if (index >= v.cursorByte) {
+      return col;
+    }
+    long b = byteAt(data + index * 8L);
+    if (b == 9L) {
+      long stop = 8L - col % 8L;
+      col = col + stop;
+      index = index + 1L;
+    } else if (b < 32L || b == 127L) {
+      col = col + 2L;
+      index = index + 1L;
+    } else if (b < 128L) {
+      col = col + 1L;
+      index = index + 1L;
+    } else {
+      long scalar = 0L;
+      long next = screen::nextScalar(data, len, index, &scalar);
+      if (next < 0L) {
+        index = index + 1L;
+      } else {
+        index = next;
+      }
+      col = col + 1L;
+    }
+  }
+  return col;
+}
+
+deRfun moveOnly(View* v, Ed* ed): void {
+  long oldTop = ensureCursor(v, ed);
+  if (v.top != oldTop) {
+    renderAll(v, ed);
     return;
   }
-  long step = 1L;
-  while (step <= ed.count) {
-    long line = (ed.cur + step) % ed.count;
-    long ms = 0L;
-    long me = 0L;
-    if (breMatch(lineData(ed, line), lineLen(ed, line), 0L, pat, plen, &ms, &me) == 1L) {
-      ed.cur = line;
-      *col = ms;
-      return;
-    }
-    step = step + 1L;
+  long row = ed.cur - v.top;
+  if (row < 0L) {
+    row = 0L;
   }
-  edErr(ed, "pattern not found");
+  v.cursorCol = visualCursor(v, ed);
+  screen::cursor(v.home, row, v.cursorCol);
+}
+
+/* 插入模式逐键只重画当前行，不重画状态行/消息行。 */
+deRfun renderInsertRow(View* v, Ed* ed): void {
+  long oldTop = ensureCursor(v, ed);
+  if (v.top != oldTop) {
+    renderAll(v, ed);
+    return;
+  }
+  long row = ed.cur - v.top;
+  if (row < 0L) {
+    row = 0L;
+  }
+  long cursorCol = -1L;
+  if (row < v.textRows) {
+    cursorCol = renderLine(v, ed, ed.cur, row);
+  }
+  if (cursorCol < 0L) {
+    cursorCol = 0L;
+  }
+  screen::cursor(v.home, row, cursorCol);
+}
+
+deRfun renderStatus(View* v, Ed* ed): void {
+  long row = v.rows - 1L;
+  if (row < 0L) {
+    row = 0L;
+  }
+  long attr = screen::reverseAttr();
+  screen::blank(v.cellBuf, v.cols, attr);
+  long at = 0L;
+  if (v.mode == 1L) {
+    at = screen::text(v.cellBuf, at, v.cols, "-- INSERT --", attr);
+  } else if (v.mode == 2L) {
+    at = screen::text(v.cellBuf, at, v.cols, "-- COMMAND --", attr);
+  } else if (v.mode == 3L) {
+    at = screen::text(v.cellBuf, at, v.cols, "-- SEARCH --", attr);
+  } else {
+    at = screen::text(v.cellBuf, at, v.cols, "-- NORMAL --", attr);
+  }
+  at = screen::text(v.cellBuf, at, v.cols, "  ", attr);
+  if (ed.fnameLen > 0L && ed.fname != 0L) {
+    at = screen::span(v.cellBuf, at, v.cols, ed.fname, ed.fnameLen, attr);
+  } else {
+    at = screen::text(v.cellBuf, at, v.cols, "[No Name]", attr);
+  }
+  at = screen::text(v.cellBuf, at, v.cols, "  ", attr);
+  at = screen::num(v.cellBuf, at, v.cols, ed.cur + 1L, 0L, attr);
+  at = screen::text(v.cellBuf, at, v.cols, ",", attr);
+  at = screen::num(v.cellBuf, at, v.cols, v.cursorByte + 1L, 0L, attr);
+  if (ed.count > 0L) {
+    at = screen::text(v.cellBuf, at, v.cols, "  ", attr);
+    at = screen::num(v.cellBuf, at, v.cols, ed.cur + 1L, 0L, attr);
+    at = screen::text(v.cellBuf, at, v.cols, "/", attr);
+    at = screen::num(v.cellBuf, at, v.cols, ed.count, 0L, attr);
+  }
+  if (ed.dirty == 1L) {
+    at = screen::text(v.cellBuf, at, v.cols, " [modified]", attr);
+  }
+  screen::write(v.home, row, 0L, v.cols, v.cellBuf);
+}
+
+deRfun renderMessage(View* v): void {
+  if (v.rows < 2L) {
+    return;
+  }
+  long row = v.rows - 2L;
+  long attr = screen::defaultAttr();
+  screen::blank(v.cellBuf, v.cols, attr);
+  long at = 0L;
+  if (v.mode == 2L) {
+    screen::cell(v.cellBuf, 0L, 58L, attr);
+    at = screen::span(v.cellBuf, 1L, v.cols, v.cmdBuf, v.cmdLen, attr);
+  } else if (v.mode == 3L) {
+    screen::cell(v.cellBuf, 0L, 47L, attr);
+    at = screen::span(v.cellBuf, 1L, v.cols, v.searchBuf, v.searchLen, attr);
+  } else if (v.msgLen > 0L) {
+    at = screen::span(v.cellBuf, at, v.cols, v.msgBuf, v.msgLen, attr);
+  }
+  screen::write(v.home, row, 0L, v.cols, v.cellBuf);
+}
+
+deRfun renderAll(View* v, Ed* ed): void {
+  long colsNow = 0L;
+  long rowsNow = 0L;
+  screen::info(v.home, &colsNow, &rowsNow);
+  v.cols = colsNow;
+  v.rows = rowsNow;
+  if (v.cols < 1L) {
+    v.cols = 80L;
+  }
+  if (v.cols > 160L) {
+    v.cols = 160L;
+  }
+  if (v.rows < 1L) {
+    v.rows = 24L;
+  }
+  if (v.rows > 48L) {
+    v.rows = 48L;
+  }
+  if (v.rows >= 3L) {
+    v.textRows = v.rows - 2L;
+  } else if (v.rows >= 2L) {
+    v.textRows = 1L;
+  } else {
+    v.textRows = 1L;
+  }
+  ensureCursor(v, ed);
+  long cursorCol = -1L;
+  long row = 0L;
+  while (row < v.textRows) {
+    long c = renderLine(v, ed, v.top + row, row);
+    if (v.top + row == ed.cur) {
+      cursorCol = c;
+    }
+    row = row + 1L;
+  }
+  if (v.rows >= 2L) {
+    renderMessage(v);
+  }
+  renderStatus(v, ed);
+  if (v.mode == 2L || v.mode == 3L) {
+    long promptLen = v.cmdLen;
+    if (v.mode == 3L) {
+      promptLen = v.searchLen;
+    }
+    screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+  } else {
+    long screenRow = ed.cur - v.top;
+    if (screenRow < 0L) {
+      screenRow = 0L;
+    }
+    if (cursorCol < 0L) {
+      cursorCol = 0L;
+    }
+    screen::cursor(v.home, screenRow, cursorCol);
+  }
+}
+
+deRfun renderCurrent(View* v, Ed* ed): void {
+  long oldTop = ensureCursor(v, ed);
+  if (v.top != oldTop) {
+    renderAll(v, ed);
+    return;
+  }
+  long row = ed.cur - v.top;
+  long cursorCol = -1L;
+  if (row >= 0L && row < v.textRows) {
+    cursorCol = renderLine(v, ed, ed.cur, row);
+  }
+  if (v.rows >= 2L && (v.msgLen > 0L || v.mode >= 2L)) {
+    renderMessage(v);
+  }
+  renderStatus(v, ed);
+  if (v.mode == 2L || v.mode == 3L) {
+    long promptLen = v.cmdLen;
+    if (v.mode == 3L) {
+      promptLen = v.searchLen;
+    }
+    screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+  } else {
+    if (cursorCol < 0L) {
+      cursorCol = 0L;
+    }
+    screen::cursor(v.home, row < 0L ? 0L : row, cursorCol);
+  }
+}
+
+deRfun renderFromCursor(View* v, Ed* ed): void {
+  long oldTop = ensureCursor(v, ed);
+  if (v.top != oldTop) {
+    renderAll(v, ed);
+    return;
+  }
+  long row = ed.cur - v.top;
+  if (row < 0L) {
+    row = 0L;
+  }
+  long cursorCol = -1L;
+  long at = row;
+  while (at < v.textRows) {
+    long c = renderLine(v, ed, v.top + at, at);
+    if (v.top + at == ed.cur) {
+      cursorCol = c;
+    }
+    at = at + 1L;
+  }
+  if (v.rows >= 2L && (v.msgLen > 0L || v.mode >= 2L)) {
+    renderMessage(v);
+  }
+  renderStatus(v, ed);
+  if (v.mode == 2L || v.mode == 3L) {
+    long promptLen = v.cmdLen;
+    if (v.mode == 3L) {
+      promptLen = v.searchLen;
+    }
+    screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+  } else {
+    if (cursorCol < 0L) {
+      cursorCol = 0L;
+    }
+    screen::cursor(v.home, row, cursorCol);
+  }
+}
+
+deRfun inputInit(Input* in, long home): long {
+  in.home = home;
+  in.buf = obr::proc::alloc(home, 16L * 8L);
+  in.len = 0L;
+  in.pos = 0L;
+  in.off = 0L;
+  in.eof = 0L;
+  return in.buf == 0L ? 0L : 1L;
+}
+
+deRfun inputFill(Input* in): long {
+  if (in.pos < in.len) {
+    return 1L;
+  }
+  if (in.eof == 1L) {
+    return 0L;
+  }
+  if (obr::proc::read(in.home, 0L, in.off, 8L) != 0L) {
+    in.eof = 1L;
+    return 0L;
+  }
+  long got = obr::proc::slot(in.home, 320L);
+  if (got < 1L) {
+    in.eof = 1L;
+    return 0L;
+  }
+  long index = 0L;
+  while (index < got) {
+    memory::storeOctet(byteAt(obr::proc::bytes(in.home) + index * 8L), in.buf + index * 8L);
+    index = index + 1L;
+  }
+  in.off = in.off + got;
+  in.len = got;
+  in.pos = 0L;
+  return 1L;
+}
+
+deRfun inputKey(Input* in): long {
+  if (inputFill(in) == 0L) {
+    return -1L;
+  }
+  long key = byteAt(in.buf + in.pos * 8L);
+  in.pos = in.pos + 1L;
+  return key;
+}
+
+deRfun inputPeek(Input* in, long ahead): long {
+  if (inputFill(in) == 0L) {
+    return -1L;
+  }
+  long at = in.pos + ahead;
+  if (at >= in.len) {
+    return -1L;
+  }
+  return byteAt(in.buf + at * 8L);
+}
+
+deRfun inputDrop(Input* in, long count): void {
+  in.pos = in.pos + count;
+  if (in.pos > in.len) {
+    in.pos = in.len;
+  }
+}
+
+deRfun commandAddress(View* v, Ed* ed, long cmd, long len, long* pos): long {
+  long at = *pos;
+  while (at < len && byteAt(cmd + at * 8L) == 32L) {
+    at = at + 1L;
+  }
+  if (at >= len) {
+    *pos = at;
+    return 0L;
+  }
+  long first = byteAt(cmd + at * 8L);
+  long target = 0L;
+  if (first == 36L) {
+    target = ed.count;
+    at = at + 1L;
+  } else if (first == 46L) {
+    target = ed.cur + 1L;
+    at = at + 1L;
+  } else if (first >= 48L && first <= 57L) {
+    while (at < len) {
+      long b = byteAt(cmd + at * 8L);
+      if (b < 48L || b > 57L) {
+        break;
+      }
+      target = target * 10L + (b - 48L);
+      at = at + 1L;
+    }
+  } else {
+    *pos = at;
+    return 0L;
+  }
+  if (target < 1L) {
+    target = 1L;
+  }
+  if (ed.count < 1L) {
+    ed.cur = 0L;
+  } else {
+    if (target > ed.count) {
+      target = ed.count;
+    }
+    ed.cur = target - 1L;
+  }
+  *pos = at;
+  return 1L;
+}
+
+/* 返回 1 继续，2 退出。 */
+deRfun execCommand(View* v, Ed* ed, long cmd, long len): long {
+  long pos = 0L;
+  long addr = commandAddress(v, ed, cmd, len, &pos);
+  if (addr == 1L) {
+    if (pos >= len) {
+      v.cursorByte = 0L;
+      v.top = 0L;
+      renderAll(v, ed);
+      return 1L;
+    }
+    /* 地址后面还可以跟命令；继续从 pos 解析。 */
+  } else if (addr < 0L) {
+    setMsg(v, "not an editor command");
+    renderCurrent(v, ed);
+    return 1L;
+  }
+  while (pos < len && byteAt(cmd + pos * 8L) == 32L) {
+    pos = pos + 1L;
+  }
+  if (pos >= len) {
+    v.cursorByte = 0L;
+    renderAll(v, ed);
+    return 1L;
+  }
+  long letter = byteAt(cmd + pos * 8L);
+  pos = pos + 1L;
+  if (letter == 113L) { /* q */
+    long force = 0L;
+    while (pos < len && byteAt(cmd + pos * 8L) == 33L) {
+      force = 1L;
+      pos = pos + 1L;
+    }
+    if (ed.dirty == 1L && force == 0L) {
+      setMsg(v, "No write since last change (add ! to override)");
+      renderCurrent(v, ed);
+      return 1L;
+    }
+    if (force == 1L) {
+      ed.dirty = 0L;
+    }
+    return 2L;
+  }
+  if (letter == 119L) { /* w [path] */
+    long quitAfter = 0L;
+    if (pos < len && byteAt(cmd + pos * 8L) == 113L) {
+      quitAfter = 1L;
+      pos = pos + 1L;
+    }
+    while (pos < len && byteAt(cmd + pos * 8L) == 32L) {
+      pos = pos + 1L;
+    }
+    if (v.readOnly == 1L) {
+      setMsg(v, "file is readonly");
+      renderCurrent(v, ed);
+      return 1L;
+    }
+    long path = cmd + pos * 8L;
+    long pathLen = len - pos;
+    while (pathLen > 0L && (byteAt(path + (pathLen - 1L) * 8L) == 32L || byteAt(path + (pathLen - 1L) * 8L) == 9L)) {
+      pathLen = pathLen - 1L;
+    }
+    long rc = 0L;
+    if (pathLen > 0L) {
+      rc = cmdWrite(ed, path, pathLen);
+      if (rc == 1L) {
+        long oldNameLen = ed.fnameLen;
+        if (ed.fname != 0L) {
+          obr::proc::free(ed.home, ed.fname, oldNameLen * 8L);
+        }
+        ed.fnameLen = pathLen;
+        ed.fname = obr::proc::alloc(ed.home, pathLen * 8L);
+        if (ed.fname != 0L) {
+          obr::oct::copy(path, ed.fname, pathLen);
+        }
+      }
+    } else if (ed.fnameLen > 0L) {
+      rc = cmdWrite(ed, ed.fname, ed.fnameLen);
+    } else {
+      setMsg(v, "no filename");
+      renderCurrent(v, ed);
+      return 1L;
+    }
+    if (rc != 1L) {
+      setMsg(v, "write fail");
+      renderCurrent(v, ed);
+      return 1L;
+    }
+    ed.dirty = 0L;
+    ed.wrote = 1L;
+    if (quitAfter == 1L) {
+      return 2L;
+    }
+    setMsg(v, "written");
+    renderAll(v, ed);
+    return 1L;
+  }
+  if (letter == 120L) { /* x */
+    if (ed.dirty == 1L) {
+      if (v.readOnly == 1L) {
+        setMsg(v, "file is readonly");
+        renderCurrent(v, ed);
+        return 1L;
+      }
+      if (ed.fnameLen < 1L) {
+        setMsg(v, "no filename");
+        renderCurrent(v, ed);
+        return 1L;
+      }
+      if (cmdWrite(ed, ed.fname, ed.fnameLen) != 1L) {
+        setMsg(v, "write fail");
+        renderCurrent(v, ed);
+        return 1L;
+      }
+      ed.dirty = 0L;
+    }
+    return 2L;
+  }
+  if (letter == 101L) { /* e [path] */
+    long force = 0L;
+    if (pos < len && byteAt(cmd + pos * 8L) == 33L) {
+      force = 1L;
+      pos = pos + 1L;
+    }
+    if (ed.dirty == 1L && force == 0L) {
+      setMsg(v, "No write since last change (add ! to override)");
+      renderCurrent(v, ed);
+      return 1L;
+    }
+    while (pos < len && byteAt(cmd + pos * 8L) == 32L) {
+      pos = pos + 1L;
+    }
+    long path = cmd + pos * 8L;
+    long pathLen = len - pos;
+    if (pathLen > 0L) {
+      if (loadFile(ed, path, pathLen) != 1L) {
+        setMsg(v, "cannot open");
+        renderCurrent(v, ed);
+        return 1L;
+      }
+    } else if (ed.fnameLen > 0L) {
+      if (loadFile(ed, ed.fname, ed.fnameLen) != 1L) {
+        setMsg(v, "cannot open");
+        renderCurrent(v, ed);
+        return 1L;
+      }
+    } else {
+      setMsg(v, "no filename");
+      renderCurrent(v, ed);
+      return 1L;
+    }
+    ed.cur = 0L;
+    v.top = 0L;
+    v.cursorByte = 0L;
+    setMsg(v, "loaded");
+    renderAll(v, ed);
+    return 1L;
+  }
+  if (letter == 104L) { /* h / help */
+    setMsg(v, "h j k l 0 $ G gg  x dd  i a o O  / ? n N  :w :q :wq :x");
+    renderCurrent(v, ed);
+    return 1L;
+  }
+  setMsg(v, "not an editor command");
+  renderCurrent(v, ed);
+  return 1L;
+}
+
+/* 读一行命令/搜索。返回 1 回车，0 取消，-1 EOF。 */
+deRfun readPrompt(Input* in, View* v, long which): long {
+  long len = 0L;
+  while (len < 4096L) {
+    long key = inputKey(in);
+    if (key < 0L) {
+      return -1L;
+    }
+    if (key == 27L) {
+      return 0L;
+    }
+    if (key == 10L || key == 13L) {
+      if (which == 2L) {
+        v.cmdLen = len;
+      } else {
+        v.searchLen = len;
+      }
+      return 1L;
+    }
+    if (key == 8L || key == 127L) {
+      if (len > 0L) {
+        len = len - 1L;
+      }
+    } else if (key >= 32L) {
+      if (which == 2L) {
+        memory::storeOctet(key, v.cmdBuf + len * 8L);
+        v.cmdLen = len + 1L;
+      } else {
+        memory::storeOctet(key, v.searchBuf + len * 8L);
+        v.searchLen = len + 1L;
+      }
+      len = len + 1L;
+    }
+    if (which == 2L) {
+      v.cmdLen = len;
+    } else {
+      v.searchLen = len;
+    }
+    renderMessage(v);
+    long promptLen = which == 2L ? v.cmdLen : v.searchLen;
+    if (v.rows >= 2L) {
+      screen::cursor(v.home, v.rows - 2L, promptLen + 1L);
+    }
+  }
+  return 1L;
+}
+
+deRfun handleInsert(Input* in, View* v, Ed* ed, long key): long {
+  if (key == 27L || key == 3L) {
+    v.mode = 0L;
+    clampCursor(v, ed, 1L);
+    renderCurrent(v, ed);
+    return 0L;
+  }
+  if (key == 10L || key == 13L) {
+    if (splitLine(ed, v.cursorByte) == 1L) {
+      ed.cur = ed.cur + 1L;
+      v.cursorByte = 0L;
+      renderFromCursor(v, ed);
+    }
+    return 0L;
+  }
+  if (key == 8L || key == 127L) {
+    long joined = 0L;
+    if (v.cursorByte > 0L) {
+      long at = prevChar(ed, v.cursorByte);
+      deleteSpan(ed, at, v.cursorByte - at);
+      v.cursorByte = at;
+    } else {
+      long at = 0L;
+      if (joinBack(ed, &at) == 1L) {
+        v.cursorByte = at;
+        joined = 1L;
+      }
+    }
+    if (joined == 1L) {
+      renderFromCursor(v, ed);
+    } else {
+      renderInsertRow(v, ed);
+    }
+    return 0L;
+  }
+  if (key == 9L) {
+    if (editInsert(ed, v.cursorByte, 9L) == 1L) {
+      v.cursorByte = v.cursorByte + 1L;
+      renderInsertRow(v, ed);
+    }
+    return 0L;
+  }
+  if (key >= 32L && key != 127L) {
+    if (editInsert(ed, v.cursorByte, key) == 1L) {
+      v.cursorByte = v.cursorByte + 1L;
+      renderInsertRow(v, ed);
+    }
+  }
+  return 0L;
+}
+
+deRfun handleNormal(Input* in, View* v, Ed* ed, long key): long {
+  if (key == 27L) {
+    v.pending = 0L;
+    v.msgLen = 0L;
+    renderCurrent(v, ed);
+    return 0L;
+  }
+  if (key == 58L) { /* : */
+    v.mode = 2L;
+    v.cmdLen = 0L;
+    v.msgLen = 0L;
+    renderCurrent(v, ed);
+    long result = readPrompt(in, v, 2L);
+    if (result < 0L) {
+      return 2L;
+    }
+    if (result == 0L) {
+      v.mode = 0L;
+      v.cmdLen = 0L;
+      renderCurrent(v, ed);
+      return 0L;
+    }
+    v.mode = 0L;
+    long quit = execCommand(v, ed, v.cmdBuf, v.cmdLen);
+    v.cmdLen = 0L;
+    if (quit == 2L) {
+      return 2L;
+    }
+    return 0L;
+  }
+  if (key == 47L || key == 63L) { /* / ? */
+    v.mode = 3L;
+    v.searchLen = 0L;
+    v.searchDir = key == 47L ? 1L : -1L;
+    v.msgLen = 0L;
+    renderCurrent(v, ed);
+    long result = readPrompt(in, v, 3L);
+    if (result < 0L) {
+      return 2L;
+    }
+    if (result == 0L) {
+      v.mode = 0L;
+      v.searchLen = 0L;
+      renderCurrent(v, ed);
+      return 0L;
+    }
+    v.mode = 0L;
+    long col = 0L;
+    long found = 0L;
+    if (v.searchDir == 1L) {
+      found = findNext(ed, v.searchBuf, v.searchLen, &col);
+    } else {
+      found = findPrev(ed, v.searchBuf, v.searchLen, &col);
+    }
+    if (found == 1L) {
+      v.cursorByte = col;
+      clampCursor(v, ed, 1L);
+      v.msgLen = 0L;
+      renderAll(v, ed);
+    } else {
+      setMsg(v, "pattern not found");
+      renderCurrent(v, ed);
+    }
+    return 0L;
+  }
+  if (key == 110L || key == 78L) { /* n N */
+    if (v.searchLen < 1L) {
+      setMsg(v, "no previous search");
+      renderCurrent(v, ed);
+      return 0L;
+    }
+    long dir = v.searchDir;
+    if (key == 78L) {
+      dir = -dir;
+    }
+    long col = 0L;
+    long found = 0L;
+    if (dir == 1L) {
+      found = findNext(ed, v.searchBuf, v.searchLen, &col);
+    } else {
+      found = findPrev(ed, v.searchBuf, v.searchLen, &col);
+    }
+    if (found == 1L) {
+      v.cursorByte = col;
+      clampCursor(v, ed, 1L);
+      renderAll(v, ed);
+    } else {
+      setMsg(v, "pattern not found");
+      renderCurrent(v, ed);
+    }
+    return 0L;
+  }
+  if (key == 90L) { /* Z */
+    long second = inputPeek(in, 0L);
+    if (second == 90L) {
+      inputDrop(in, 1L);
+      if (ed.dirty == 1L) {
+        if (v.readOnly == 1L || ed.fnameLen < 1L) {
+          setMsg(v, "cannot write");
+          renderCurrent(v, ed);
+          return 0L;
+        }
+        if (cmdWrite(ed, ed.fname, ed.fnameLen) != 1L) {
+          setMsg(v, "write fail");
+          renderCurrent(v, ed);
+          return 0L;
+        }
+        ed.dirty = 0L;
+      }
+      return 2L;
+    }
+    v.pending = 0L;
+    return 0L;
+  }
+  if (key == 100L) { /* d */
+    if (v.pending == 100L) {
+      v.pending = 0L;
+      long from = ed.cur;
+      deleteRange(ed, from, from);
+      if (ed.count < 1L) {
+        pushLine(ed, 0L, 0L);
+        ed.cur = 0L;
+      } else if (ed.cur >= ed.count) {
+        ed.cur = ed.count - 1L;
+      }
+      v.cursorByte = 0L;
+      renderAll(v, ed);
+      return 0L;
+    }
+    v.pending = 100L;
+    return 0L;
+  }
+  if (key == 103L) { /* g */
+    if (v.pending == 103L) {
+      v.pending = 0L;
+      ed.cur = 0L;
+      v.cursorByte = 0L;
+      renderAll(v, ed);
+      return 0L;
+    }
+    v.pending = 103L;
+    return 0L;
+  }
+  v.pending = 0L;
+  if (key == 104L) { /* h */
+    v.cursorByte = prevChar(ed, v.cursorByte);
+    clampCursor(v, ed, 1L);
+    moveOnly(v, ed);
+    return 0L;
+  }
+  if (key == 108L) { /* l */
+    v.cursorByte = nextChar(ed, v.cursorByte);
+    clampCursor(v, ed, 1L);
+    moveOnly(v, ed);
+    return 0L;
+  }
+  if (key == 106L) { /* j */
+    if (ed.count > 0L && ed.cur + 1L < ed.count) {
+      ed.cur = ed.cur + 1L;
+    }
+    clampCursor(v, ed, 1L);
+    moveOnly(v, ed);
+    renderStatus(v, ed);
+    return 0L;
+  }
+  if (key == 107L) { /* k */
+    if (ed.cur > 0L) {
+      ed.cur = ed.cur - 1L;
+    }
+    clampCursor(v, ed, 1L);
+    moveOnly(v, ed);
+    renderStatus(v, ed);
+    return 0L;
+  }
+  if (key == 48L) { /* 0 */
+    v.cursorByte = 0L;
+    moveOnly(v, ed);
+    return 0L;
+  }
+  if (key == 36L) { /* $ */
+    long len = lineSpan(ed);
+    v.cursorByte = len > 0L ? prevChar(ed, len) : 0L;
+    moveOnly(v, ed);
+    return 0L;
+  }
+  if (key == 71L) { /* G */
+    if (ed.count > 0L) {
+      ed.cur = ed.count - 1L;
+    }
+    v.cursorByte = 0L;
+    clampCursor(v, ed, 1L);
+    renderAll(v, ed);
+    return 0L;
+  }
+  if (key == 120L) { /* x */
+    long data = lineData(ed, ed.cur);
+    long len = lineSpan(ed);
+    if (v.cursorByte < len) {
+      long step = charLenAt(data, len, v.cursorByte);
+      deleteSpan(ed, v.cursorByte, step);
+      clampCursor(v, ed, 1L);
+      renderCurrent(v, ed);
+    }
+    return 0L;
+  }
+  if (key == 105L) { /* i */
+    v.mode = 1L;
+    renderCurrent(v, ed);
+    return 0L;
+  }
+  if (key == 97L) { /* a */
+    v.cursorByte = nextChar(ed, v.cursorByte);
+    v.mode = 1L;
+    renderCurrent(v, ed);
+    return 0L;
+  }
+  if (key == 111L) { /* o */
+    long pos = ed.cur + 1L;
+    if (insertAt(ed, pos, 0L, 0L) == 1L) {
+      ed.cur = pos;
+      v.cursorByte = 0L;
+      v.mode = 1L;
+      renderAll(v, ed);
+    }
+    return 0L;
+  }
+  if (key == 79L) { /* O */
+    long pos = ed.cur;
+    if (insertAt(ed, pos, 0L, 0L) == 1L) {
+      ed.cur = pos;
+      v.cursorByte = 0L;
+      v.mode = 1L;
+      renderAll(v, ed);
+    }
+    return 0L;
+  }
+  return 0L;
+}
+
+deRfun usage(): string {
+  return "usage: vi [-rR] [-c command] [-t tag] [-w size] [--] [file]\n";
 }
 
 deRfun main(): int {
   long home = obr::proc::home();
-  Ed ed;
-  if (initEditor(&ed, home, 1L) != 1L) {
-    writeErr(home, "vi: out of memory\n");
-    return finish(home, 1L);
-  }
   long count = argc(home);
   long index = 1L;
   long ended = 0L;
@@ -213,7 +1387,10 @@ deRfun main(): int {
   while (index < count) {
     long at = argPtr(home, index);
     long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    if (ended == 0L && len == 6L && spanSame(at, len, "--help") == 1L) {
+      writeStr(home, 1L, usage());
+      return finish(home, 0L);
+    } else if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
       ended = 1L;
     } else if (ended == 0L && len == 2L && spanSame(at, len, "-r") == 1L) {
       writeErr(home, "vi: option -r: no recovery files on this platform\n");
@@ -248,7 +1425,7 @@ deRfun main(): int {
         writeErr(home, "vi: invalid window size\n");
         return finish(home, 1L);
       }
-      /* 单行就地重画口径下窗口恒 1：接受 -w 但无行为差别。 */
+      /* 全屏显示由屏幕行数决定；-w 只做参数校验，不缩窗口。 */
     } else if (ended == 0L && len >= 1L && byteAt(at) == 43L) {
       cmdAt = at + 8L;
       cmdLen = len - 1L;
@@ -266,6 +1443,12 @@ deRfun main(): int {
       operand = index;
     }
     index = index + 1L;
+  }
+
+  Ed ed;
+  if (initEditor(&ed, home, 1L) != 1L) {
+    writeErr(home, "vi: out of memory\n");
+    return finish(home, 1L);
   }
   if (operand >= 0L) {
     if (loadFile(&ed, argPtr(home, operand), argLen(home, operand)) != 1L) {
@@ -293,6 +1476,13 @@ deRfun main(): int {
       ed.cur = 0L;
     }
   }
+
+  View v;
+  if (initView(&v, home) != 1L) {
+    writeErr(home, "vi: out of memory\n");
+    return finish(home, 1L);
+  }
+  v.readOnly = readOnly;
   if (plusSeen == 1L || (cmdLen == 1L && spanSame(cmdAt, cmdLen, "$") == 1L)) {
     ed.cur = ed.count - 1L;
     if (ed.cur < 0L) {
@@ -305,262 +1495,74 @@ deRfun main(): int {
       if (ed.cur >= ed.count) {
         ed.cur = ed.count - 1L;
       }
-    } else {
-      runCmd(&ed, cmdAt, cmdLen);
-    }
-  }
-  long cmdbuf = obr::proc::alloc(home, 4096L * 8L);
-  long keyOff = 0L;
-  long eof = 0L;
-  long mode = 0L;
-  long col = 0L;
-  long prevLen = 0L;
-  long pending = 0L;
-  while (eof == 0L) {
-    /* 读一个键。 */
-    if (obr::proc::read(home, 0L, keyOff, 1L) != 0L) {
-      eof = 1L;
-      break;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 1L) {
-      eof = 1L;
-      break;
-    }
-    keyOff = keyOff + n;
-    long key = byteAt(obr::proc::bytes(home));
-    if (mode == 1L) {
-      /* 插入模式。 */
-      if (key == 27L) {
-        mode = 0L;
-        if (col > lineSpan(&ed)) {
-          col = lineSpan(&ed);
-        }
-        prevLen = drawLine(&ed, col, prevLen);
-        continue;
-      }
-      if (key == 10L) {
-        if (splitLine(&ed, col) != 1L) {
-          edErr(&ed, "line too long");
-          mode = 0L;
-        } else {
-          ed.cur = ed.cur + 1L;
-          col = 0L;
-        }
-        prevLen = drawLine(&ed, col, prevLen);
-        continue;
-      }
-      if (key == 8L || key == 127L) {
-        if (col > 0L) {
-          editDelete(&ed, col - 1L);
-          col = col - 1L;
-        } else {
-          long keep = joinBack(&ed);
-          if (keep >= 0L) {
-            col = keep;
-          }
-        }
-        prevLen = drawLine(&ed, col, prevLen);
-        continue;
-      }
-      if (editInsert(&ed, col, key) == 1L) {
-        col = col + 1L;
-      } else {
-        edErr(&ed, "line too long");
-        mode = 0L;
-      }
-      prevLen = drawLine(&ed, col, prevLen);
-      continue;
-    }
-    /* 普通模式。 */
-    if (key == 27L) {
-      /* ESC：可能是方向键序列的开头。 */
-      if (obr::proc::read(home, 0L, keyOff, 1L) != 0L) {
-        eof = 1L;
-        break;
-      }
-      long n2 = obr::proc::slot(home, 320L);
-      if (n2 < 1L) {
-        eof = 1L;
-        break;
-      }
-      keyOff = keyOff + n2;
-      long mid = byteAt(obr::proc::bytes(home));
-      if (mid != 91L) {
-        pending = 0L;
-        continue;
-      }
-      if (obr::proc::read(home, 0L, keyOff, 1L) != 0L) {
-        eof = 1L;
-        break;
-      }
-      n2 = obr::proc::slot(home, 320L);
-      if (n2 < 1L) {
-        eof = 1L;
-        break;
-      }
-      keyOff = keyOff + n2;
-      key = byteAt(obr::proc::bytes(home));
-      if (key == 65L) {
-        key = 107L;
-      } else if (key == 66L) {
-        key = 106L;
-      } else if (key == 67L) {
-        key = 108L;
-      } else if (key == 68L) {
-        key = 104L;
-      } else {
-        continue;
-      }
-    }
-    if (pending == 1L) {
-      pending = 0L;
-      if (key == 100L) {
-        deleteRange(&ed, ed.cur, ed.cur);
-        if (ed.cur >= ed.count) {
-          ed.cur = ed.count - 1L;
-        }
-        if (ed.cur < 0L) {
-          ed.cur = 0L;
-        }
-        if (col > lineSpan(&ed)) {
-          col = lineSpan(&ed);
-        }
-        prevLen = drawLine(&ed, col, prevLen);
-        continue;
-      }
-      /* 不成 dd：这一键按普通键继续处理。 */
-    }
-    if (key == 106L) {
-      if (ed.cur + 1L < ed.count) {
-        ed.cur = ed.cur + 1L;
-      }
-    } else if (key == 107L) {
-      if (ed.cur > 0L) {
-        ed.cur = ed.cur - 1L;
-      }
-    } else if (key == 104L) {
-      if (col > 0L) {
-        col = col - 1L;
-      }
-    } else if (key == 108L) {
-      if (col < lineSpan(&ed)) {
-        col = col + 1L;
-      }
-    } else if (key == 48L) {
-      col = 0L;
-    } else if (key == 36L) {
-      col = lineSpan(&ed);
-    } else if (key == 71L) {
-      ed.cur = ed.count - 1L;
       if (ed.cur < 0L) {
         ed.cur = 0L;
       }
-      col = lineSpan(&ed);
-    } else if (key == 120L) {
-      editDelete(&ed, col);
-      if (col > lineSpan(&ed)) {
-        col = lineSpan(&ed);
-      }
-    } else if (key == 100L) {
-      pending = 1L;
-    } else if (key == 105L) {
-      mode = 1L;
-    } else if (key == 97L) {
-      if (col < lineSpan(&ed)) {
-        col = col + 1L;
-      }
-      mode = 1L;
-    } else if (key == 47L) {
-      long plen = 0L;
-      while (plen < 4096L) {
-        if (obr::proc::read(home, 0L, keyOff, 1L) != 0L) {
-          eof = 1L;
-          break;
-        }
-        long n2 = obr::proc::slot(home, 320L);
-        if (n2 < 1L) {
-          eof = 1L;
-          break;
-        }
-        keyOff = keyOff + n2;
-        long bit = byteAt(obr::proc::bytes(home));
-        if (bit == 10L) {
-          break;
-        }
-        memory::storeOctet(bit, cmdbuf + plen * 8L);
-        plen = plen + 1L;
-      }
-      if (eof == 1L) {
-        break;
-      }
-      doSearch(&ed, cmdbuf, plen, &col);
-    } else if (key == 58L) {
-      long cmdLen = 0L;
-      while (cmdLen < 4096L) {
-        if (obr::proc::read(home, 0L, keyOff, 1L) != 0L) {
-          eof = 1L;
-          break;
-        }
-        long n2 = obr::proc::slot(home, 320L);
-        if (n2 < 1L) {
-          eof = 1L;
-          break;
-        }
-        keyOff = keyOff + n2;
-        long bit = byteAt(obr::proc::bytes(home));
-        if (bit == 10L) {
-          break;
-        }
-        memory::storeOctet(bit, cmdbuf + cmdLen * 8L);
-        cmdLen = cmdLen + 1L;
-      }
-      if (eof == 1L) {
-        break;
-      }
-      if (readOnly == 1L && cmdLen >= 1L && (byteAt(cmdbuf) == 119L || byteAt(cmdbuf) == 120L)) {
-        edErr(&ed, "file is readonly");
-        continue;
-      }
-      if (cmdLen == 2L && byteAt(cmdbuf) == 119L && byteAt(cmdbuf + 8L) == 113L) {
-        memory::storeOctet(119L, cmdbuf);
-        runCmd(&ed, cmdbuf, 1L);
-        memory::storeOctet(113L, cmdbuf);
-        if (runCmd(&ed, cmdbuf, 1L) == 2L) {
-          break;
-        }
-      } else if (cmdLen == 2L && byteAt(cmdbuf) == 113L && byteAt(cmdbuf + 8L) == 33L) {
-        memory::storeOctet(81L, cmdbuf);
-        runCmd(&ed, cmdbuf, 1L);
-        break;
-      } else if (cmdLen == 1L && byteAt(cmdbuf) == 120L) {
-        if (ed.dirty == 1L) {
-          memory::storeOctet(119L, cmdbuf);
-          if (runCmd(&ed, cmdbuf, 1L) != 1L) {
-            continue;
+    } else {
+      /* -c 的编辑命令在进入主循环后执行。 */
+    }
+  }
+
+  Input input;
+  if (inputInit(&input, home) != 1L) {
+    writeErr(home, "vi: out of memory\n");
+    return finish(home, 1L);
+  }
+  screen::clear(home);
+  v.mode = 0L;
+  v.cursorByte = 0L;
+  renderAll(&v, &ed);
+
+  if (cmdLen > 0L && plusSeen == 0L) {
+    long quit = execCommand(&v, &ed, cmdAt, cmdLen);
+    if (quit == 2L) {
+      screen::clear(home);
+      return finish(home, 0L);
+    }
+    renderAll(&v, &ed);
+  }
+
+  long quit = 0L;
+  while (quit == 0L) {
+    long key = inputKey(&input);
+    if (key < 0L) {
+      break;
+    }
+    /* ESC [ A/B/C/D 只有在三个字节已经一起到时才当方向键；否则 ESC 立即生效。
+       插入模式下也先识别方向键，避免 ESC 退出后把 "[A" 当普通命令。 */
+    if (key == 27L) {
+      long mid = inputPeek(&input, 0L);
+      if (mid == 91L) {
+        long final = inputPeek(&input, 1L);
+        if (final == 65L || final == 66L || final == 67L || final == 68L) {
+          inputDrop(&input, 2L);
+          if (v.mode == 1L) {
+            v.mode = 0L;
+          }
+          if (final == 65L) {
+            key = 107L;
+          } else if (final == 66L) {
+            key = 106L;
+          } else if (final == 67L) {
+            key = 108L;
+          } else {
+            key = 104L;
           }
         }
-        memory::storeOctet(113L, cmdbuf);
-        if (runCmd(&ed, cmdbuf, 1L) == 2L) {
-          break;
-        }
-      } else {
-        if (runCmd(&ed, cmdbuf, cmdLen) == 2L) {
-          break;
-        }
       }
-      if (col > lineSpan(&ed)) {
-        col = lineSpan(&ed);
-      }
+    }
+    if (v.mode == 1L) {
+      handleInsert(&input, &v, &ed, key);
     } else {
-      continue;
+      long result = handleNormal(&input, &v, &ed, key);
+      if (result == 2L) {
+        quit = 1L;
+      }
     }
-    if (col > lineSpan(&ed)) {
-      col = lineSpan(&ed);
-    }
-    prevLen = drawLine(&ed, col, prevLen);
   }
-  if (eof == 1L && ed.dirty == 1L) {
+
+  screen::clear(home);
+  if (ed.dirty == 1L) {
     writeErr(home, "vi: no write since last change\n");
     return finish(home, 1L);
   }

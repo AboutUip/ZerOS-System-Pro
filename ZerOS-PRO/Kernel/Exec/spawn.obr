@@ -11,14 +11,15 @@ import obr.os;
 
 /* 参数和环境放在界限起点 +4194304。客程序和 Resource/Bin/arg.obr 用同一张布局。
    字 0 个数，字 1 环境条数，字 2 参数八位组数，字 3 环境八位组数。
-   +256 起 64 个参数长度，+4352 起 64 个环境长度。
-   参数八位组从 +8448 起，环境从 +73984 起，相邻隔 8 位。整段 139520 位。 */
+   +256 起 128 个参数长度，+8448 起 128 个环境长度。
+   参数八位组从 +16640 起（最多 8192），环境从 +82176 起（最多 16384），
+   相邻隔 8 位。整段 213248 位。 */
 deRfun argAt(long home): long {
   return home + 4194304L;
 }
 
 deRfun argSpan(): long {
-  return 139520L;
+  return 213248L;
 }
 
 deRfun argOk(long home): long {
@@ -27,10 +28,10 @@ deRfun argOk(long home): long {
   long envc = memory::load64(base + 64L);
   long argBytes = memory::load64(base + 128L);
   long envBytes = memory::load64(base + 192L);
-  if (argc < 0L || argc > 64L || envc < 0L || envc > 64L) {
+  if (argc < 0L || argc > 128L || envc < 0L || envc > 128L) {
     return 0L;
   }
-  if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 8192L) {
+  if (argBytes < 0L || argBytes > 8192L || envBytes < 0L || envBytes > 16384L) {
     return 0L;
   }
   return 1L;
@@ -75,7 +76,7 @@ deRfun copyOctets(long from, long to, long count): void {
 /* 父任务窗口里已经声明的参数和环境抄进子任务。调用前要先 argOk。
    头四个字、用到的长度、参数八位组和环境八位组按个数抄。
    用不到的长度字写成 0，这样按长度去读不会走进上一个任务留下的八位组。
-   八位组尾部不整段清零：清掉剩下的 8192 和原来按 2180 个字整段抄是同一笔开销。
+   八位组尾部不整段清零：按最大长度整段清和原来按 2180 个字整段抄是同一笔开销。
    argLen、envLen 先看条数，条数之外的槽已经是 0，读不到那段尾部。 */
 deRfun handArgs(long from, long to): void {
   long src = argAt(from);
@@ -86,14 +87,14 @@ deRfun handArgs(long from, long to): void {
   long envBytes = memory::load64(src + 192L);
   copyWords(src, dst, 4L);
   copyWords(src + 256L, dst + 256L, argc);
-  zeroWords(dst + 256L + argc * 64L, 64L - argc);
-  copyWords(src + 4352L, dst + 4352L, envc);
-  zeroWords(dst + 4352L + envc * 64L, 64L - envc);
+  zeroWords(dst + 256L + argc * 64L, 128L - argc);
+  copyWords(src + 8448L, dst + 8448L, envc);
+  zeroWords(dst + 8448L + envc * 64L, 128L - envc);
   if (argBytes > 0L) {
-    copyOctets(src + 8448L, dst + 8448L, argBytes);
+    copyOctets(src + 16640L, dst + 16640L, argBytes);
   }
   if (envBytes > 0L) {
-    copyOctets(src + 73984L, dst + 73984L, envBytes);
+    copyOctets(src + 82176L, dst + 82176L, envBytes);
   }
 }
 
@@ -250,7 +251,7 @@ deRfun execSpawn(long caller, long home): long {
   rankSet(taskByPid(pid), rankGet(taskIndex));
   commFromPath(taskByPid(pid), home + 16384L);
   vfsHand(taskIndex, taskByPid(pid));
-  /* handArgs 按声明的条数和八位组数交接，不必先把 139520 位整段清零。
+  /* handArgs 按声明的条数和八位组数交接，不必先把 213248 位整段清零。
      用子任务所在核心的窗口起点，而不是 query(1,8,core)：子任务还没调度时，
      那颗核心上的 home 仍是上一个任务，参数会抄到旧窗口。 */
   handArgs(home, kArena(core));
@@ -273,5 +274,21 @@ deRfun execSpawn(long caller, long home): long {
     return -1L;
   }
   return 0L;
+}
+
+deRfun globalSpawn(): long {
+  return 1L;
+}
+
+/* 清掉窗口里的 static 段。origin 是这颗核心的窗口起点。只在独占核心、映像已装上且还没进 main 时调用。
+   用户 -pie/-shared 现在用紧凑布局，static 从 kUserStatic 起算。 */
+
+deRfun wipeStatics(long origin): void {
+  long at = origin + kUserStatic() - kFloor();
+  long end = at + 131072L;
+  while (at < end) {
+    memory::store64(0L, at);
+    at = at + 64L;
+  }
 }
 

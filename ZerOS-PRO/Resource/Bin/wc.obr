@@ -45,14 +45,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 诊断路径写到描述符 2。控制台不看偏移，所以这一路每次从 0 写。一次最多 4096。 */
 deRfun writeFd(long home, long fd, long addr, long count): void {
   long offset = 0L;
@@ -87,7 +79,7 @@ deRfun writeErr(long home, string text): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun miss(long home, long addr, long count): void {
@@ -222,7 +214,7 @@ deRfun tally(long home, long fd, Count* one): long {
   while (reading == 1L) {
     long n = 0L;
     long bad = 0L;
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, 65536L) != 0L) {
       bad = 1L;
     } else {
       n = obr::proc::slot(home, 320L);
@@ -237,8 +229,8 @@ deRfun tally(long home, long fd, Count* one): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > 65536L) {
+        n = 65536L;
       }
       /* -c 就是读到的八位组，和后面切成几个字、几个字符无关。 */
       one.bytes = one.bytes + n;
@@ -317,7 +309,7 @@ deRfun writeOut(long home, long* outAt, long count): long {
     pending = pending - wrote;
     *outAt = *outAt + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -380,7 +372,7 @@ deRfun emitSpan(long home, long* outAt, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeOut(home, outAt, chunk) != 0L) {
       return 2L;
     }

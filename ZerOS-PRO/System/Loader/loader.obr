@@ -3,7 +3,7 @@
    导入项是符号名、模块名、指令编号。符号名留给 attach，这里只按模块名去拉。
    loadlib 仍只按调用者给出的整条路径装入，不解释后缀。
    不画画面，不决定缓冲。 */
-#LINK /exec.obr, /spawn.obr, /flat.obr
+#LINK /task.obr, /exec.obr, /spawn.obr, /flat.obr
 import exec;
 import memory;
 import obr.os;
@@ -226,21 +226,6 @@ deRfun sameSlot(long home, long left, long right): long {
     index = index + 1L;
   }
   return 1L;
-}
-
-/* 编译器的 static 旗标和值在窗口里的固定一段。起点对齐
-   Compiler/ObrCompiler/src/codegen/Layout.hpp 的 kStatic（71319552），
-   减去 0 号窗口起点 1048576，得到 70270976。
-   主程序和现在的动态库都从这一段的起点排，一段 65536 位。
-   再多清一段，是给下一块 static 留的空位。
-   新程序若看见上一个程序留下的旗标，就会跳过初始化，把残留的 1 当成指针。 */
-deRfun wipeStatics(long origin): void {
-  long at = origin + 70270976L;
-  long end = at + 131072L;
-  while (at < end) {
-    memory::store64(0L, at);
-    at = at + 64L;
-  }
 }
 
 /* 读已经装上的那份映像。没有导入就返回 0。模块名先抄走，再按名去拉库，避免拉取盖住映像。 */

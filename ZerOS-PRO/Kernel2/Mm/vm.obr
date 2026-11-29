@@ -1,0 +1,256 @@
+/* P2a VM 骨架：先冻结 Mm/Vma 的位布局（ADR-003），页表/COW/fault 在 P2a.2 接入。
+   sizeof/offsetof 的单位是位；每个标量字段占 64 位槽。 */
+import vm;
+
+deRfun vmPageCapacity(): long {
+  return 131072L;
+}
+
+deRfun vmPages(): array[long] {
+  static array[long] pages = new array[long](131072);
+  return pages;
+}
+
+deRfun vmTotalPages(): long {
+  return vmPageCapacity();
+}
+
+deRfun vmFreePages(): long {
+  array[long] pages = vmPages();
+  long count = 0L;
+  long index = 0L;
+  while (index < vmPageCapacity()) {
+    if (pages[index] == 0L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun vmAllocPage(): long {
+  array[long] pages = vmPages();
+  long index = 0L;
+  while (index < vmPageCapacity()) {
+    if (pages[index] == 0L) {
+      pages[index] = 1L;
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -12L;
+}
+
+deRfun vmFreePage(long page): long {
+  if (page < 0L || page >= vmPageCapacity()) {
+    return -22L;
+  }
+  array[long] pages = vmPages();
+  if (pages[page] == 0L) {
+    return -22L;
+  }
+  pages[page] = 0L;
+  return 0L;
+}
+
+/* 连续页分配：先找整段空闲，再一次性标记。失败不留半段。 */
+deRfun vmAllocRun(long count): long {
+  if (count <= 0L || count > vmPageCapacity()) {
+    return -22L;
+  }
+  array[long] pages = vmPages();
+  long start = 0L;
+  while (start + count <= vmPageCapacity()) {
+    long index = 0L;
+    long free = 1L;
+    while (index < count) {
+      if (pages[start + index] != 0L) {
+        free = 0L;
+        break;
+      }
+      index = index + 1L;
+    }
+    if (free == 1L) {
+      index = 0L;
+      while (index < count) {
+        pages[start + index] = 1L;
+        index = index + 1L;
+      }
+      return start;
+    }
+    start = start + 1L;
+  }
+  return -12L;
+}
+
+/* 整段释放：任意一页不是已分配就整体拒绝，保证 unmap 原子。 */
+deRfun vmFreeRun(long start, long count): long {
+  if (start < 0L || count <= 0L || start + count > vmPageCapacity()) {
+    return -22L;
+  }
+  array[long] pages = vmPages();
+  long index = 0L;
+  while (index < count) {
+    if (pages[start + index] == 0L) {
+      return -22L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < count) {
+    pages[start + index] = 0L;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun vmMap(long length): long {
+  if (length <= 0L || length > vmPageCapacity() * 4096L) {
+    return -22L;
+  }
+  long pages = (length + 4095L) / 4096L;
+  long first = vmAllocRun(pages);
+  if (first < 0L) {
+    return first;
+  }
+  return 0x10000000L + first * 4096L;
+}
+
+deRfun vmUnmap(long address, long length): long {
+  if (address < 0x10000000L || length <= 0L) {
+    return -22L;
+  }
+  long first = (address - 0x10000000L) / 4096L;
+  long pages = (length + 4095L) / 4096L;
+  if (vmFreeRun(first, pages) != 0L) {
+    return -22L;
+  }
+  return 0L;
+}
+
+deRfun vmBrk(long requested): long {
+  static var[long] current = 0x20000000L;
+  if (requested == 0L) {
+    return current;
+  }
+  if (requested < 0L) {
+    return -22L;
+  }
+  if (requested < current) {
+    current = requested;
+    return current;
+  }
+  long pages = (requested - current + 4095L) / 4096L;
+  if (vmAllocRun(pages) < 0L) {
+    return -12L;
+  }
+  current = requested;
+  return current;
+}
+
+deRfun vmInit(): long {
+  if (sizeof(Vma) != 7L * 64L) {
+    return -1L;
+  }
+  if (sizeof(Mm) != 12L * 64L) {
+    return -2L;
+  }
+  if (offsetof(Mm, pgd) != 0L) {
+    return -3L;
+  }
+  if (offsetof(Mm, asid) != 64L) {
+    return -4L;
+  }
+  if (offsetof(Mm, brk) != 4L * 64L) {
+    return -5L;
+  }
+  if (offsetof(Mm, startStack) != 7L * 64L) {
+    return -6L;
+  }
+  long first = vmAllocPage();
+  long second = vmAllocPage();
+  long third = vmAllocPage();
+  if (first != 0L || second != 1L || third != 2L) {
+    return -7L;
+  }
+  if (vmFreePage(second) != 0L) {
+    return -8L;
+  }
+  if (vmAllocPage() != 1L) {
+    return -9L;
+  }
+  if (vmFreePage(0L) != 0L || vmFreePage(1L) != 0L || vmFreePage(2L) != 0L) {
+    return -10L;
+  }
+  long page = 0L;
+  while (page < 64L) {
+    if (vmAllocPage() != page) {
+      return -11L;
+    }
+    page = page + 1L;
+  }
+  page = 0L;
+  while (page < 64L) {
+    if (vmFreePage(page) != 0L) {
+      return -12L;
+    }
+    page = page + 1L;
+  }
+  /* P2c OOM/ENOMEM 回滚：整段失败不留半段，unmap 失败不部分释放。 */
+  if (vmAllocRun(3L) != 0L) {
+    return -13L;
+  }
+  if (vmFreePage(1L) != 0L) {
+    return -14L;
+  }
+  /* 页 0/2 占用、页 1 空闲；页 3 起仍连续。
+     先证明 3 页连续段可用，再请求整容量：页 0 已占用让 start=0 立即失败，
+     O(1) 覆盖“无整段连续空闲”的失败路径，不做 131k 页填充。 */
+  if (vmAllocRun(3L) != 3L) {
+    return -28L;
+  }
+  if (vmAllocRun(vmPageCapacity()) != -12L) {
+    return -15L;
+  }
+  if (vmFreeRun(0L, 2L) != -22L) {
+    return -16L;
+  }
+  if (vmFreePage(0L) != 0L || vmFreePage(2L) != 0L) {
+    return -17L;
+  }
+  if (vmFreePage(3L) != 0L || vmFreePage(4L) != 0L || vmFreePage(5L) != 0L) {
+    return -29L;
+  }
+  if (vmAllocRun(2L) != 0L) {
+    return -18L;
+  }
+  long mapped = vmMap(8192L);
+  if (mapped != 0x10002000L) {
+    return -19L;
+  }
+  if (vmUnmap(mapped, 8192L) != 0L) {
+    return -20L;
+  }
+  if (vmFreePage(0L) != 0L || vmFreePage(1L) != 0L) {
+    return -21L;
+  }
+  if (vmAllocRun(2L) != 0L) {
+    return -22L;
+  }
+  if (vmFreePage(1L) != 0L) {
+    return -23L;
+  }
+  if (vmUnmap(0x10000000L, 8192L) != -22L) {
+    return -24L;
+  }
+  if (vmFreePage(0L) != 0L) {
+    return -25L;
+  }
+  if (vmAllocRun(2L) != 0L) {
+    return -26L;
+  }
+  if (vmFreeRun(0L, 2L) != 0L) {
+    return -27L;
+  }
+  return 0L;
+}

@@ -104,14 +104,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 诊断写描述符 2。控制台不看偏移，这一路每次从 0 写。 */
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
@@ -155,7 +147,7 @@ deRfun miss(long home, long addr, long count): void {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 诊断已经写好。exit 不再返回。 */
@@ -188,7 +180,7 @@ deRfun flush(Dump* d, long count): void {
     pending = pending - wrote;
     d.outAt = d.outAt + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(d.home) + wrote * 8L, obr::proc::bytes(d.home), pending);
+      obr::oct::copy(obr::proc::bytes(d.home) + wrote * 8L, obr::proc::bytes(d.home), pending);
     }
   }
 }
@@ -661,7 +653,7 @@ deRfun emitFull(Dump* d): void {
     }
     d.starred = 0L;
   }
-  copySpan(d.cur, d.prev, 16L);
+  obr::oct::copy(d.cur, d.prev, 16L);
   d.havePrev = 1L;
   d.address = d.address + 16L;
 }
@@ -757,7 +749,7 @@ deRfun fill(In* in): long {
       if (n > 4096L) {
         n = 4096L;
       }
-      copySpan(obr::proc::bytes(in.home), in.buf, n);
+      obr::oct::copy(obr::proc::bytes(in.home), in.buf, n);
       in.pos = 0L;
       in.len = n;
       in.off = in.off + n;

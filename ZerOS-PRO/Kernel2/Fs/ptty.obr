@@ -1,0 +1,668 @@
+/* P3 Unix98 pty。每个 PtySlot 是一对 master/slave：
+   master 写入 -> line discipline -> slave 输入环；slave 写入 -> master 输出环。
+   termios bit0 canonical、bit1 echo、bit2 isig；默认 7。
+   队列按字节保存，数组元素是 64-bit 槽；容量 64 对。 */
+import ptty;
+import memory;
+
+class PtySlot {
+  long used;
+  long locked;
+  long masterRefs;
+  long slaveRefs;
+  long termios;
+  long fgPgid;
+  long ownerUid;
+  long creatorPid;
+  long rows;
+  long cols;
+  long hangup;
+  long pendingSignal;
+  long inHead;
+  long inTail;
+  long inCount;
+  array[long] input;
+  long lineCount;
+  array[long] line;
+  long outHead;
+  long outTail;
+  long outCount;
+  array[long] output;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun pttySlots(): array[PtySlot] {
+  static array[PtySlot] slots = new array[PtySlot](256);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 256L) {
+      slots[index] = new PtySlot();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return slots;
+}
+
+deRfun pttyCapacity(): long {
+  return 256L;
+}
+
+deRfun pttyReady(long id): long {
+  array[PtySlot] slots = pttySlots();
+  if (id < 0L || id >= 256L || slots[id].used == 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun pttyPushIn(long id, long octet): long {
+  array[PtySlot] slots = pttySlots();
+  if (slots[id].inCount >= 1024L) {
+    return -11L;
+  }
+  slots[id].input[slots[id].inTail] = octet % 256L;
+  slots[id].inTail = (slots[id].inTail + 1L) % 1024L;
+  slots[id].inCount = slots[id].inCount + 1L;
+  return 0L;
+}
+
+deRfun pttyPushOut(long id, long octet): long {
+  array[PtySlot] slots = pttySlots();
+  if (slots[id].outCount >= 2048L) {
+    return -11L;
+  }
+  slots[id].output[slots[id].outTail] = octet % 256L;
+  slots[id].outTail = (slots[id].outTail + 1L) % 2048L;
+  slots[id].outCount = slots[id].outCount + 1L;
+  return 0L;
+}
+
+deRfun pttyEcho(long id, long octet): long {
+  array[PtySlot] slots = pttySlots();
+  if ((slots[id].termios / 2L) % 2L == 1L) {
+    return pttyPushOut(id, octet);
+  }
+  return 0L;
+}
+
+deRfun pttyOpenMaster(long uid, long pid): long {
+  array[PtySlot] slots = pttySlots();
+  long uidCount = 0L;
+  long pidCount = 0L;
+  long scan = 0L;
+  while (scan < 256L) {
+    if (slots[scan].used == 1L) {
+      if (slots[scan].ownerUid == uid) {
+        uidCount = uidCount + 1L;
+      }
+      if (slots[scan].creatorPid == pid) {
+        pidCount = pidCount + 1L;
+      }
+    }
+    scan = scan + 1L;
+  }
+  if (uidCount >= 64L || pidCount >= 16L) {
+    return -28L;
+  }
+  long index = 0L;
+  while (index < 256L) {
+    if (slots[index].used == 0L) {
+      slots[index].used = 1L;
+      slots[index].locked = 1L;
+      slots[index].masterRefs = 1L;
+      slots[index].slaveRefs = 0L;
+      slots[index].termios = 7L;
+      slots[index].fgPgid = 1L;
+      slots[index].ownerUid = uid;
+      slots[index].creatorPid = pid;
+      slots[index].rows = 24L;
+      slots[index].cols = 80L;
+      slots[index].hangup = 0L;
+      slots[index].pendingSignal = 0L;
+      slots[index].inHead = 0L;
+      slots[index].inTail = 0L;
+      slots[index].inCount = 0L;
+      slots[index].input = new array[long](1024);
+      slots[index].lineCount = 0L;
+      slots[index].line = new array[long](256);
+      slots[index].outHead = 0L;
+      slots[index].outTail = 0L;
+      slots[index].outCount = 0L;
+      slots[index].output = new array[long](2048);
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -28L;
+}
+
+deRfun pttyOpenSlave(long id, long uid): long {
+  if (pttyReady(id) == 0L) {
+    return -5L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (slots[id].locked == 1L || slots[id].masterRefs == 0L) {
+    return -5L;
+  }
+  if (slots[id].ownerUid != uid && uid != 0L) {
+    return -13L;
+  }
+  if (slots[id].hangup == 1L) {
+    /* master 还开着时允许 getty 重开 slave：清 hangup、重置 sane termios。 */
+    slots[id].hangup = 0L;
+    slots[id].termios = 7L;
+    slots[id].inHead = 0L;
+    slots[id].inTail = 0L;
+    slots[id].inCount = 0L;
+    slots[id].lineCount = 0L;
+    slots[id].outHead = 0L;
+    slots[id].outTail = 0L;
+    slots[id].outCount = 0L;
+  }
+  slots[id].slaveRefs = slots[id].slaveRefs + 1L;
+  return 0L;
+}
+
+deRfun pttyRelease(long id, long role): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (role == 1L) {
+    if (slots[id].masterRefs > 0L) {
+      slots[id].masterRefs = slots[id].masterRefs - 1L;
+    }
+    if (slots[id].masterRefs == 0L) {
+      slots[id].hangup = 1L;
+    }
+  } else if (role == 2L) {
+    if (slots[id].slaveRefs > 0L) {
+      slots[id].slaveRefs = slots[id].slaveRefs - 1L;
+    }
+  } else {
+    return -22L;
+  }
+  if (slots[id].masterRefs == 0L && slots[id].slaveRefs == 0L) {
+    slots[id].used = 0L;
+    slots[id].locked = 0L;
+    slots[id].creatorPid = 0L;
+    slots[id].hangup = 0L;
+    slots[id].pendingSignal = 0L;
+    slots[id].inCount = 0L;
+    slots[id].outCount = 0L;
+    slots[id].lineCount = 0L;
+  }
+  return 0L;
+}
+
+deRfun pttyLocked(long id): long {
+  if (pttyReady(id) == 0L) {
+    return 0L;
+  }
+  return pttySlots()[id].locked;
+}
+
+deRfun pttyUnlock(long id): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  pttySlots()[id].locked = 0L;
+  return 0L;
+}
+
+deRfun pttyLock(long id): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  pttySlots()[id].locked = 1L;
+  return 0L;
+}
+
+deRfun pttyNumber(long id): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  return id;
+}
+
+deRfun pttyOwner(long id): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  return pttySlots()[id].ownerUid;
+}
+
+deRfun pttyHangup(long id): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  pttySlots()[id].hangup = 1L;
+  return 0L;
+}
+
+deRfun pttyMasterCount(): long {
+  array[PtySlot] slots = pttySlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 256L) {
+    if (slots[index].used == 1L) {
+      count = count + slots[index].masterRefs;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun pttySlaveCount(): long {
+  array[PtySlot] slots = pttySlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 256L) {
+    if (slots[index].used == 1L) {
+      count = count + slots[index].slaveRefs;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun pttyBytesIn(): long {
+  array[PtySlot] slots = pttySlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 256L) {
+    if (slots[index].used == 1L) {
+      count = count + slots[index].inCount;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun pttyBytesOut(): long {
+  array[PtySlot] slots = pttySlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 256L) {
+    if (slots[index].used == 1L) {
+      count = count + slots[index].outCount;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun pttyMasterWrite(long id, long address, long count): long {
+  if (pttyReady(id) == 0L || count < 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (slots[id].masterRefs == 0L) {
+    return -5L;
+  }
+  long canonical = slots[id].termios % 2L;
+  long echo = (slots[id].termios / 2L) % 2L;
+  long isig = (slots[id].termios / 4L) % 2L;
+  long index = 0L;
+  while (index < count) {
+    long octet = memory::loadOctet(address * 8L + index * 8L);
+    if (octet < 0L) {
+      octet = octet + 256L;
+    }
+    if (canonical == 1L && isig == 1L && (octet == 3L || octet == 26L || octet == 28L)) {
+      slots[id].lineCount = 0L;
+      if (octet == 3L) {
+        slots[id].pendingSignal = 2L;
+        if (echo == 1L) {
+          pttyPushOut(id, 94L);
+          pttyPushOut(id, 67L);
+          pttyPushOut(id, 10L);
+        }
+      } else if (octet == 26L) {
+        slots[id].pendingSignal = 20L;
+        if (echo == 1L) {
+          pttyPushOut(id, 94L);
+          pttyPushOut(id, 90L);
+          pttyPushOut(id, 10L);
+        }
+      } else {
+        slots[id].pendingSignal = 3L;
+        if (echo == 1L) {
+          pttyPushOut(id, 94L);
+          pttyPushOut(id, 92L);
+          pttyPushOut(id, 10L);
+        }
+      }
+      index = index + 1L;
+      continue;
+    }
+    if (canonical == 1L) {
+      if (octet == 10L) {
+        long lineIndex = 0L;
+        while (lineIndex < slots[id].lineCount) {
+          if (pttyPushIn(id, slots[id].line[lineIndex]) != 0L) {
+            return index > 0L ? index : -11L;
+          }
+          lineIndex = lineIndex + 1L;
+        }
+        if (pttyPushIn(id, 10L) != 0L) {
+          return index > 0L ? index : -11L;
+        }
+        slots[id].lineCount = 0L;
+        if (echo == 1L) {
+          pttyPushOut(id, 10L);
+        }
+        index = index + 1L;
+        continue;
+      }
+      if (octet == 8L || octet == 127L) {
+        if (slots[id].lineCount > 0L) {
+          slots[id].lineCount = slots[id].lineCount - 1L;
+          if (echo == 1L) {
+            pttyPushOut(id, 8L);
+            pttyPushOut(id, 32L);
+            pttyPushOut(id, 8L);
+          }
+        }
+        index = index + 1L;
+        continue;
+      }
+      if (octet >= 32L && octet <= 126L) {
+        if (slots[id].lineCount >= 256L) {
+          return index > 0L ? index : -11L;
+        }
+        slots[id].line[slots[id].lineCount] = octet;
+        slots[id].lineCount = slots[id].lineCount + 1L;
+        if (echo == 1L) {
+          pttyPushOut(id, octet);
+        }
+      }
+      index = index + 1L;
+      continue;
+    }
+    if (pttyPushIn(id, octet) != 0L) {
+      return index > 0L ? index : -11L;
+    }
+    if (echo == 1L) {
+      pttyPushOut(id, octet);
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun pttyMasterRead(long id, long address, long count): long {
+  if (pttyReady(id) == 0L || count < 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (count == 0L) {
+    return 0L;
+  }
+  if (slots[id].outCount == 0L) {
+    return slots[id].hangup == 1L ? 0L : -11L;
+  }
+  long index = 0L;
+  while (index < count && slots[id].outCount > 0L) {
+    long octet = slots[id].output[slots[id].outHead];
+    slots[id].outHead = (slots[id].outHead + 1L) % 2048L;
+    slots[id].outCount = slots[id].outCount - 1L;
+    memory::storeOctet(octet, address * 8L + index * 8L);
+    index = index + 1L;
+  }
+  return index;
+}
+
+deRfun pttySlaveRead(long id, long address, long count): long {
+  if (pttyReady(id) == 0L || count < 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (count == 0L) {
+    return 0L;
+  }
+  if (slots[id].inCount == 0L) {
+    return slots[id].hangup == 1L ? 0L : -11L;
+  }
+  long index = 0L;
+  while (index < count && slots[id].inCount > 0L) {
+    long octet = slots[id].input[slots[id].inHead];
+    slots[id].inHead = (slots[id].inHead + 1L) % 1024L;
+    slots[id].inCount = slots[id].inCount - 1L;
+    memory::storeOctet(octet, address * 8L + index * 8L);
+    index = index + 1L;
+    if (octet == 10L) {
+      break;
+    }
+  }
+  return index;
+}
+
+deRfun pttySlaveWrite(long id, long address, long count): long {
+  if (pttyReady(id) == 0L || count < 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (slots[id].masterRefs == 0L) {
+    return -5L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long octet = memory::loadOctet(address * 8L + index * 8L);
+    if (octet < 0L) {
+      octet = octet + 256L;
+    }
+    if (octet == 10L) {
+      if (pttyPushOut(id, 13L) != 0L) {
+        return index > 0L ? index : -11L;
+      }
+    }
+    if (pttyPushOut(id, octet) != 0L) {
+      return index > 0L ? index : -11L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun pttyTermios(long id, long mode, long value): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  long old = slots[id].termios;
+  if (mode == 1L) {
+    slots[id].termios = value % 8L;
+  }
+  return old;
+}
+
+deRfun pttyFlush(long id, long mode): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  array[PtySlot] slots = pttySlots();
+  if (mode == 2L) {
+    slots[id].inHead = 0L;
+    slots[id].inTail = 0L;
+    slots[id].inCount = 0L;
+    slots[id].lineCount = 0L;
+    slots[id].outHead = 0L;
+    slots[id].outTail = 0L;
+    slots[id].outCount = 0L;
+  } else if (mode == 1L) {
+    slots[id].outHead = 0L;
+    slots[id].outTail = 0L;
+    slots[id].outCount = 0L;
+  }
+  return 0L;
+}
+
+deRfun pttyRows(long id): long {
+  if (pttyReady(id) == 0L) {
+    return 0L;
+  }
+  return pttySlots()[id].rows;
+}
+
+deRfun pttyCols(long id): long {
+  if (pttyReady(id) == 0L) {
+    return 0L;
+  }
+  return pttySlots()[id].cols;
+}
+
+deRfun pttySetWinsize(long id, long rows, long cols): long {
+  if (pttyReady(id) == 0L || rows < 1L || rows > 65535L || cols < 1L || cols > 65535L) {
+    return -22L;
+  }
+  pttySlots()[id].rows = rows;
+  pttySlots()[id].cols = cols;
+  return 0L;
+}
+
+deRfun pttySetFg(long id, long pgid): long {
+  if (pttyReady(id) == 0L || pgid < 1L || pgid > 512L) {
+    return -22L;
+  }
+  pttySlots()[id].fgPgid = pgid;
+  return 0L;
+}
+
+deRfun pttyGetFg(long id): long {
+  if (pttyReady(id) == 0L) {
+    return -22L;
+  }
+  return pttySlots()[id].fgPgid;
+}
+
+deRfun pttyTakeSignal(long id): long {
+  if (pttyReady(id) == 0L) {
+    return 0L;
+  }
+  array[PtySlot] slots = pttySlots();
+  long signal = slots[id].pendingSignal;
+  slots[id].pendingSignal = 0L;
+  return signal;
+}
+
+deRfun pttyInit(): long {
+  array[PtySlot] slots = pttySlots();
+  long index = 0L;
+  while (index < 256L) {
+    slots[index].used = 0L;
+    slots[index].masterRefs = 0L;
+    slots[index].slaveRefs = 0L;
+    slots[index].locked = 0L;
+    slots[index].hangup = 0L;
+    slots[index].pendingSignal = 0L;
+    index = index + 1L;
+  }
+  long master = pttyOpenMaster(0L, 0L);
+  if (master != 0L || pttyLocked(master) != 1L) {
+    return -1L;
+  }
+  if (pttyOpenSlave(master, 0L) != -5L) {
+    return -2L;
+  }
+  if (pttyUnlock(master) != 0L || pttyOpenSlave(master, 0L) != 0L) {
+    return -3L;
+  }
+  if (pttyTermios(master, 1L, 1L) != 7L) {
+    return -4L;
+  }
+  /* pty 读写接口收字节地址；自检缓冲放在内核窗口内（位地址 630010000 起）。 */
+  long ttyTest = 630010000L / 8L;
+  memory::storeOctet(97L, ttyTest * 8L);
+  memory::storeOctet(98L, (ttyTest + 1L) * 8L);
+  memory::storeOctet(10L, (ttyTest + 2L) * 8L);
+  if (pttyMasterWrite(master, ttyTest, 3L) != 3L) {
+    return -5L;
+  }
+  long got = pttySlaveRead(master, ttyTest + 125L, 8L);
+  if (got != 3L || memory::loadOctet((ttyTest + 125L) * 8L) != 97L || memory::loadOctet((ttyTest + 127L) * 8L) != 10L) {
+    return -6L;
+  }
+  if (pttyMasterRead(master, ttyTest + 250L, 8L) != -11L) {
+    return -7L;
+  }
+  memory::storeOctet(99L, (ttyTest + 12L) * 8L);
+  memory::storeOctet(100L, (ttyTest + 13L) * 8L);
+  memory::storeOctet(10L, (ttyTest + 14L) * 8L);
+  if (pttySlaveWrite(master, ttyTest + 12L, 3L) != 3L) {
+    return -8L;
+  }
+  got = pttyMasterRead(master, ttyTest + 137L, 8L);
+  if (got != 4L || memory::loadOctet((ttyTest + 137L) * 8L) != 99L
+      || memory::loadOctet((ttyTest + 138L) * 8L) != 100L
+      || memory::loadOctet((ttyTest + 139L) * 8L) != 13L
+      || memory::loadOctet((ttyTest + 140L) * 8L) != 10L) {
+    return -9L;
+  }
+  if (pttyRelease(master, 2L) != 0L || pttyRelease(master, 1L) != 0L) {
+    return -10L;
+  }
+  if (pttyReady(master) != 0L) {
+    return -11L;
+  }
+  /* 多对象断言：两个不同 pty 的队列/槽状态互不串数据。
+     master 0 已释放，重新开两个 master，预期拿到 0 和 1。 */
+  long masterA = pttyOpenMaster(0L, 0L);
+  long masterB = pttyOpenMaster(0L, 0L);
+  if (masterA != 0L || masterB != 1L) {
+    return -12L;
+  }
+  if (pttyUnlock(masterA) != 0L || pttyUnlock(masterB) != 0L) {
+    return -13L;
+  }
+  if (pttyOpenSlave(masterA, 0L) != 0L || pttyOpenSlave(masterB, 0L) != 0L) {
+    return -14L;
+  }
+  if (pttyTermios(masterA, 1L, 1L) != 7L || pttyTermios(masterB, 1L, 1L) != 7L) {
+    return -15L;
+  }
+  /* A 写 AB\n，B 写 XY\n，字节不同。 */
+  memory::storeOctet(65L, (ttyTest + 375L) * 8L);
+  memory::storeOctet(66L, (ttyTest + 376L) * 8L);
+  memory::storeOctet(10L, (ttyTest + 377L) * 8L);
+  if (pttyMasterWrite(masterA, ttyTest + 375L, 3L) != 3L) {
+    return -16L;
+  }
+  memory::storeOctet(88L, (ttyTest + 500L) * 8L);
+  memory::storeOctet(89L, (ttyTest + 501L) * 8L);
+  memory::storeOctet(10L, (ttyTest + 502L) * 8L);
+  if (pttyMasterWrite(masterB, ttyTest + 500L, 3L) != 3L) {
+    return -17L;
+  }
+  if (pttySlots()[masterA].used != 1L || pttySlots()[masterB].used != 1L
+      || pttySlots()[masterA].masterRefs != 1L || pttySlots()[masterB].masterRefs != 1L
+      || pttySlots()[masterA].slaveRefs != 1L || pttySlots()[masterB].slaveRefs != 1L) {
+    return -18L;
+  }
+  long gotA = pttySlaveRead(masterA, ttyTest + 625L, 8L);
+  if (gotA != 3L || memory::loadOctet((ttyTest + 625L) * 8L) != 65L
+      || memory::loadOctet((ttyTest + 626L) * 8L) != 66L
+      || memory::loadOctet((ttyTest + 627L) * 8L) != 10L) {
+    return -19L;
+  }
+  /* 读空 A 不能动 B：A 的输入环归零，B 仍保留自己的 3 字节。 */
+  if (pttySlots()[masterA].inCount != 0L || pttySlots()[masterB].inCount != 3L) {
+    return -20L;
+  }
+  long gotB = pttySlaveRead(masterB, ttyTest + 750L, 8L);
+  if (gotB != 3L || memory::loadOctet((ttyTest + 750L) * 8L) != 88L
+      || memory::loadOctet((ttyTest + 751L) * 8L) != 89L
+      || memory::loadOctet((ttyTest + 752L) * 8L) != 10L) {
+    return -21L;
+  }
+  if (pttyRelease(masterA, 2L) != 0L || pttyRelease(masterB, 2L) != 0L
+      || pttyRelease(masterA, 1L) != 0L || pttyRelease(masterB, 1L) != 0L) {
+    return -22L;
+  }
+  if (pttyReady(masterA) != 0L || pttyReady(masterB) != 0L) {
+    return -23L;
+  }
+  return 0L;
+}

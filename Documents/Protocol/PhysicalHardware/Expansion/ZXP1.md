@@ -1,8 +1,10 @@
-# ZXP1 · 扩展口协议
+# ZerOS Expansion Port Protocol（ZXP1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Expansion/ZXP1.md`  
 > 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZXP1`  
+> 协议全名：ZerOS Expansion Port Protocol  
+> 协议短名：`ZXP`  
+> 协议标识：`ZXP1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/`  
 > 索引：[README.md](./README.md)
 

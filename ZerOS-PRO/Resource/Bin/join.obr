@@ -29,14 +29,6 @@ deRfun groupMax(): long { return 128L; }
 
 deRfun u8(long addr): long { return obr::oct::get(addr); }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -67,7 +59,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -138,7 +130,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -152,7 +144,7 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
   while (offset < count) {
     long chunk = count - offset;
     if (chunk > chunkMax()) { chunk = chunkMax(); }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, place, chunk) != 0L) { return 1L; }
     offset = offset + chunk;
   }
@@ -249,7 +241,7 @@ deRfun extractKey(long line, long len, long field, Join* cfg, long keyBuf): long
     return 0L;
   }
   long kLen = e - s;
-  copySpan(line + s * 8L, keyBuf + 64L, kLen);
+  obr::oct::copy(line + s * 8L, keyBuf + 64L, kLen);
   memory::store64(kLen, keyBuf);
   return kLen;
 }
@@ -291,7 +283,7 @@ deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): long
     return 1L;
   }
   if (n > chunkMax()) { n = chunkMax(); }
-  copySpan(obr::proc::bytes(home), stage, n);
+  obr::oct::copy(obr::proc::bytes(home), stage, n);
   *fileOff = *fileOff + n;
   *got = n;
   return 0L;
@@ -553,7 +545,7 @@ deRfun groupLenAt(long lens, long index): long {
 }
 
 deRfun storeGroupLine(long pool, long lens, long index, long line, long len): void {
-  copySpan(line, groupLineAt(pool, index), len);
+  obr::oct::copy(line, groupLineAt(pool, index), len);
   memory::store64(len, lens + index * 64L);
 }
 
@@ -744,7 +736,7 @@ deRfun main(): int {
             writeErr(home, "join: invalid option\n");
             return finish(home, 1L);
           }
-          copySpan(valAt, emptyHold + 64L, valLen);
+          obr::oct::copy(valAt, emptyHold + 64L, valLen);
           cfg.emptyAt = emptyHold + 64L;
           cfg.emptyLen = valLen;
           cfg.hasE = 1L;

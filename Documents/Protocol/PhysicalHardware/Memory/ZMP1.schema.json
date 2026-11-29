@@ -1,0 +1,1104 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZMP1",
+  "version": 1,
+  "fullName": "ZerOS Memory Protocol",
+  "document": "PhysicalHardware/Memory/ZMP1.md",
+  "documentSha256": "6d54fc6f692e8557a7710ef3156089031e1e661a6ceb7057d8e8644c7220cdf8",
+  "fieldTableSha256": "24ea32609b56b0c9f6a45e549a2733d22cfb7d8df8066313573eed8911e51fef",
+  "tables": [
+    {
+      "section": "0.2 规范性用语",
+      "headers": [
+        "用语",
+        "含义"
+      ],
+      "rows": [
+        [
+          "**必须（MUST）**",
+          "绝对要求；违反即不符合 ZMP1"
+        ],
+        [
+          "**禁止（MUST NOT）**",
+          "绝对禁止；违反即不符合 ZMP1"
+        ],
+        [
+          "**应（SHOULD）**",
+          "强烈建议；不满足不自动构成不符合，但可能影响互操作质量"
+        ],
+        [
+          "**可以（MAY）**",
+          "真正可选"
+        ]
+      ]
+    },
+    {
+      "section": "3. 术语",
+      "headers": [
+        "术语",
+        "定义"
+      ],
+      "rows": [
+        [
+          "配置面",
+          "实现对外提供的、可被主机侧读取的静态配置集合；声称兼容 ZMP1 时，其必选成员必须齐全且满足本文"
+        ],
+        [
+          "协议固定常量",
+          "配置面必须提供、取值由本文写死、禁止改写的常量"
+        ],
+        [
+          "可标定字段",
+          "配置面必须提供，取值在本文值域内可由实现自行选定的字段"
+        ],
+        [
+          "正整数",
+          "有限整数，且 **≥ 1**（不含 0、不含负数、不含非整数值、不含 NaN / Infinity）"
+        ],
+        [
+          "非负整数",
+          "有限整数，且 **≥ 0**（不含负数、不含非整数值、不含 NaN / Infinity；**允许 0**）"
+        ],
+        [
+          "Uint32",
+          "无符号 32 位整数：有限整数，且 **0 ≤ n ≤ 4294967295**（即 `2^32 − 1`）。**禁止**用 NaN、Infinity、非整数或该区间外的值冒充。宿主浮点数不是 Uint32；只有已落入本区间的整数才是"
+        ],
+        [
+          "位元",
+          "颗粒存储体的最小观测单位。规范取值**仅**整数 `0` 或 `1`。**禁止**把 `2`–`255` 或整个八位组称作一个位元的取值"
+        ],
+        [
+          "八位组",
+          "连续 `BitsPerByte`（8）个位元的紧凑载体。规范取值是整数 `0`–`255`。八位组不是位元"
+        ],
+        [
+          "`Cells`",
+          "内存单元上的八位组序列。成功实例化时，长度（八位组个数）等于 `UnitSizeBytes`"
+        ],
+        [
+          "`CellCount`",
+          "内存单元上的位元个数。成功实例化时等于精确乘积 `UnitSizeBytes × BitsPerByte`，且必须为 Uint32"
+        ],
+        [
+          "`CellIndex`",
+          "颗粒内位元下标，类型 Uint32。当且仅当 `0 ≤ CellIndex < CellCount` 时，该下标指向本颗粒内的一个位元"
+        ],
+        [
+          "ASCII 字符",
+          "Unicode 码点落在 `U+0000`–`U+007F` 的字符"
+        ],
+        [
+          "可打印 ASCII",
+          "码点落在 `U+0021`–`U+007E` 的字符（不含空格）"
+        ],
+        [
+          "数字字符 `0`",
+          "码点精确为 `U+0030` 的字符（不是 NUL `U+0000`，也不是其它看起来像零的字符）"
+        ],
+        [
+          "内存块",
+          "浅切所得的一块，或 `Deepen` 所得的子块。浅切块数等于 `ShallowDimension`。浅切完成时 `NestingDepth` 为 `1` 且 `Children` 为空。位元跨度见 §4.20"
+        ],
+        [
+          "`BlockIndex`",
+          "内存块在浅切序列中的下标，类型 Uint32。浅切序列必须恰好包含 `0 .. ShallowDimension-1` 各一次，并按升序排列"
+        ],
+        [
+          "`NestingDepth`",
+          "内存块的嵌套深度，类型 Uint32。浅切根必须为 `1`。子块为父深度加 `1`。任何块都必须满足 `1 ≤ NestingDepth ≤ DeepDimension`"
+        ],
+        [
+          "`Blocks`",
+          "内存总控上的浅切根序列。长度必须等于 `ShallowDimension`。子块不进入本序列，只进入父块的 `Children`"
+        ],
+        [
+          "内存颗粒",
+          "配置面所计数的最小同构容量单元。存储体见 §4.15。位元端口见 §4.17，八位组端口见 §4.18，序号见 §4.19。浅切根所有权见 §4.26"
+        ],
+        [
+          "内存异常对象",
+          "规范类型名 `MemoryException`；报告内存子系统异常时必须使用的对象形态；**必须**含四属性 `ExceptionCode`、`ExceptionCategory`、`ExceptionSummary`、`ExceptionChain`（见 §4.11.1）"
+        ],
+        [
+          "异常标号",
+          "`ExceptionCode`；十六进制记法下的异常编号，空间自 `0x0000` 起"
+        ],
+        [
+          "异常类别",
+          "`ExceptionCategory`；十六进制记法下的严重度档位，仅 `0x00`–`0x04` 五档"
+        ],
+        [
+          "异常概述",
+          "`ExceptionSummary`；人类可读摘要字符串，长度必须小于 256"
+        ],
+        [
+          "异常链",
+          "`ExceptionChain`；必须为非 null 的 object；存储形态必须含键 `Cause`（见 §4.11.5）"
+        ],
+        [
+          "内存单元初始化状态",
+          "`InitState`；内存单元必须维护；未操作前 `0x0`；六档 `0x0`–`0x5`；**仅 `0x4` 正式可用**"
+        ],
+        [
+          "事件数组",
+          "`Events`；内存单元与内存总控都必须维护；元素为 `EventCode`、`Subject`、`Detail`（见 §4.13）"
+        ],
+        [
+          "信号数组",
+          "`Signals`；内存单元与内存总控都必须维护；元素为 `SignalCode`、`Level`、`Subject`（见 §4.13）"
+        ],
+        [
+          "线性位元地址",
+          "`LinearBitIndex`；Uint64。等于更小序号颗粒的 `CellCount` 之和，再加上目标 `CellIndex`（见 §4.23）"
+        ],
+        [
+          "小端",
+          "下标最小的八位组是最低有效字节。整数宽度只允许 `2`、`4`、`8`（见 §4.24）"
+        ],
+        [
+          "`Owner`",
+          "浅切根上的主人标记，Uint32 或 `null`。不是端口锁（见 §4.26）"
+        ],
+        [
+          "异常数组",
+          "`Exceptions`；内存单元必须维护；元素必须为 `MemoryException`"
+        ],
+        [
+          "内存引导门面",
+          "规范名 `MachineMemory`；内存初始化入口的挂载面"
+        ],
+        [
+          "内存初始化入口",
+          "规范名 `MemoryInit`；必须挂在 `MachineMemory` 上。调用角色不在本协议内"
+        ],
+        [
+          "内存总控对外实例字段",
+          "规范名 `MemoryController`；必须挂在 `MachineMemory` 上。发布前为空，成功发布后为总控自身"
+        ]
+      ]
+    },
+    {
+      "section": "4.0 协议固定常量（必选 · 取值不可变）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "固定取值",
+        "附加约束"
+      ],
+      "rows": [
+        [
+          "`MemoryIdByteLength`",
+          "正整数",
+          "`256`",
+          "必须恒为 256"
+        ],
+        [
+          "`MemoryVendorMaxLength`",
+          "正整数",
+          "`16`",
+          "必须恒为 16"
+        ],
+        [
+          "`BitsPerByte`",
+          "正整数",
+          "`8`",
+          "必须恒为 8。表示一个字节所含位元数。**禁止**改为其它宽度后仍标识为 `ZMP1`"
+        ]
+      ]
+    },
+    {
+      "section": "4.1 协议修订标识（必选）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "取值约束"
+      ],
+      "rows": [
+        [
+          "`ActiveProtocol`",
+          "字符串",
+          "**必须**精确等于 `ZMP1`"
+        ]
+      ]
+    },
+    {
+      "section": "4.2 浅维度（必选 · 可标定）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "值域"
+      ],
+      "rows": [
+        [
+          "`ShallowDimension`",
+          "Uint32 且 ≥ 1",
+          "**1 ≤ n ≤ 4294967295**"
+        ]
+      ]
+    },
+    {
+      "section": "4.3 深维度（必选 · 可标定）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "值域"
+      ],
+      "rows": [
+        [
+          "`DeepDimension`",
+          "Uint32 且 ≥ 1",
+          "**1 ≤ n ≤ 4294967295**"
+        ]
+      ]
+    },
+    {
+      "section": "4.4 内存颗粒数量（必选 · 可标定）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "值域"
+      ],
+      "rows": [
+        [
+          "`UnitCount`",
+          "正整数",
+          "**1 ≤ n ≤ 4294967296**"
+        ]
+      ]
+    },
+    {
+      "section": "4.5 单个内存颗粒大小（必选 · 可标定 · 单位固定）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "值域",
+        "单位"
+      ],
+      "rows": [
+        [
+          "`UnitSizeBytes`",
+          "Uint32 中的正整数",
+          "**1 ≤ n ≤ 536870911**",
+          "**必须**为字节（byte，正好 `BitsPerByte` 个位元）；**禁止**改用 bit、字、页等其它单位表达同一字段"
+        ]
+      ]
+    },
+    {
+      "section": "4.6 总内存大小（必选 · 单位固定 · 默认 0 · 由初始化确定）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "值域",
+        "单位"
+      ],
+      "rows": [
+        [
+          "`TotalSizeBytes`",
+          "非负整数",
+          "≥ 0",
+          "**必须**为字节（byte，8 bit）；**禁止**改用其它单位表达同一字段"
+        ]
+      ]
+    },
+    {
+      "section": "4.6 总内存大小（必选 · 单位固定 · 默认 0 · 由初始化确定）",
+      "headers": [
+        "`TotalSizeBytes`",
+        "含义"
+      ],
+      "rows": [
+        [
+          "`0`",
+          "未由初始化确定（默认 / 未就绪）"
+        ],
+        [
+          "≥ 1",
+          "已确定的总容量（字节）"
+        ]
+      ]
+    },
+    {
+      "section": "4.7 内存 ID（必选）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "长度",
+        "字符集"
+      ],
+      "rows": [
+        [
+          "`MemoryId`",
+          "字符串",
+          "**必须**精确等于 `MemoryIdByteLength`（即 256）",
+          "每一位**必须**为可打印 ASCII（`U+0021`–`U+007E`）"
+        ]
+      ]
+    },
+    {
+      "section": "4.8 内存标识 / 厂商（必选 · 内容可自定）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "长度",
+        "字符集"
+      ],
+      "rows": [
+        [
+          "`MemoryVendor`",
+          "字符串",
+          "长度 L 满足 **1 ≤ L ≤ `MemoryVendorMaxLength`**（即 1–16）",
+          "每一位**必须**为可打印 ASCII（`U+0021`–`U+007E`）"
+        ]
+      ]
+    },
+    {
+      "section": "4.9 配置面必选成员总表（机器核对清单）",
+      "headers": [
+        "规范字段名",
+        "类别",
+        "约束摘要"
+      ],
+      "rows": [
+        [
+          "`ActiveProtocol`",
+          "标识",
+          "精确字符串 `ZMP1`"
+        ],
+        [
+          "`MemoryIdByteLength`",
+          "协议固定常量",
+          "正整数，值 = 256"
+        ],
+        [
+          "`MemoryVendorMaxLength`",
+          "协议固定常量",
+          "正整数，值 = 16"
+        ],
+        [
+          "`BitsPerByte`",
+          "协议固定常量",
+          "正整数，值 = 8"
+        ],
+        [
+          "`ShallowDimension`",
+          "可标定",
+          "Uint32，1 ≤ n ≤ 4294967295；块数必须等于该值"
+        ],
+        [
+          "`DeepDimension`",
+          "可标定",
+          "Uint32，1 ≤ n ≤ 4294967295；浅切根的 `NestingDepth` 为 1，任何块的深度都不得超过该值"
+        ],
+        [
+          "`UnitCount`",
+          "可标定",
+          "整数，1 ≤ n ≤ 4294967296"
+        ],
+        [
+          "`UnitSizeBytes`",
+          "可标定",
+          "整数，1 ≤ n ≤ 536870911，单位 = byte"
+        ],
+        [
+          "`TotalSizeBytes`",
+          "规模",
+          "非负整数 ≥ 0，单位 = byte；默认 0；发布时等于各颗 `Cells.length` 之和，且必须 ≥ 1"
+        ],
+        [
+          "`MemoryId`",
+          "身份",
+          "长度 256，可打印 ASCII；全 `U+0030` = 禁用；发布时按 §4.7.3 抽出"
+        ],
+        [
+          "`MemoryVendor`",
+          "身份",
+          "长度 1–16，可打印 ASCII"
+        ]
+      ]
+    },
+    {
+      "section": "4.11.1 对象与属性总表",
+      "headers": [
+        "规范属性名",
+        "类型要求",
+        "值域 / 约束"
+      ],
+      "rows": [
+        [
+          "`ExceptionCode`",
+          "非负整数",
+          "**必须**落在 `0x0000`–`0xFFFF`（含端点）；对外记法为十六进制；标号含义见 4.11.3"
+        ],
+        [
+          "`ExceptionCategory`",
+          "非负整数",
+          "**必须**精确为五档之一：`0x00` / `0x01` / `0x02` / `0x03` / `0x04`（见 4.11.2）"
+        ],
+        [
+          "`ExceptionSummary`",
+          "字符串",
+          "码点长度 L 满足 0 ≤ L 且 L 严格小于 256"
+        ],
+        [
+          "`ExceptionChain`",
+          "object",
+          "**必须**为非 `null` 的 object；存储形态见 §4.11.5；**禁止** `null` / 数组 / 原始类型"
+        ]
+      ]
+    },
+    {
+      "section": "4.11.2 异常类别（仅五档 · 自 `0x00` 递增至强制终止）",
+      "headers": [
+        "取值",
+        "规范档名",
+        "语义"
+      ],
+      "rows": [
+        [
+          "`0x00`",
+          "`Ignorable`",
+          "可忽略异常：可记录后继续，不要求中断当前内存操作语义"
+        ],
+        [
+          "`0x01`",
+          "`Advisory`",
+          "提示异常：应提示，默认不强制中断"
+        ],
+        [
+          "`0x02`",
+          "`Recoverable`",
+          "可恢复异常：出现故障但允许按实现策略恢复后继续"
+        ],
+        [
+          "`0x03`",
+          "`Severe`",
+          "严重异常：当前操作应视为失败；是否终止进程由宿主策略决定，但不得当作可忽略"
+        ],
+        [
+          "`0x04`",
+          "`Abort`",
+          "强制终止异常：必须终止相关内存操作路径；不得静默忽略"
+        ]
+      ]
+    },
+    {
+      "section": "4.11.3 异常标号空间与已登记标号",
+      "headers": [
+        "标号",
+        "规范短名",
+        "说明"
+      ],
+      "rows": [
+        [
+          "`0x0000`",
+          "`Unspecified`",
+          "未细分的通用内存异常占位；在尚未登记更具体标号前，允许使用本标号，但仍必须带合法的 `ExceptionCategory`、`ExceptionSummary`、`ExceptionChain`"
+        ],
+        [
+          "`0x0001`",
+          "`IllegalUnitSizeBytes`",
+          "非法颗粒大小（`UnitSizeBytes` 不在 1..536870911，或展开后的 `CellCount` 超出 Uint32）"
+        ],
+        [
+          "`0x0002`",
+          "`IllegalUnitCount`",
+          "非法颗粒数量（`UnitCount` 不在 1..4294967296，或关联表大小与之不一致）"
+        ],
+        [
+          "`0x0003`",
+          "`CryptoUnavailable`",
+          "宿主缺少可用的 `crypto.getRandomValues`（实现层索引 ID 生成失败）"
+        ],
+        [
+          "`0x0004`",
+          "`UnitIndexAlphabetInvalid`",
+          "颗粒索引 ID 字符表非法（实现层）"
+        ],
+        [
+          "`0x0005`",
+          "`IllegalShallowDimension`",
+          "非法浅维度（不是 1..4294967295 的整数，或浅切块数与 `ShallowDimension` 不一致）"
+        ],
+        [
+          "`0x0006`",
+          "`IllegalDeepDimension`",
+          "非法深维度（不是 1..4294967295 的整数，或 `NestingDepth` 不在 `1 .. DeepDimension`）"
+        ],
+        [
+          "`0x0007`",
+          "`UnitNotActive`",
+          "存储端口拒绝：`InitState` 不是 `0x4`"
+        ],
+        [
+          "`0x0008`",
+          "`BitIndexOutOfRange`",
+          "位元端口拒绝：`CellIndex` 不满足 `0 ≤ CellIndex < CellCount`"
+        ],
+        [
+          "`0x0009`",
+          "`IllegalBitValue`",
+          "位元端口拒绝：`WriteBit` 的 `BitValue` 不是 `0` 或 `1`"
+        ],
+        [
+          "`0x000A`",
+          "`OctetIndexOutOfRange`",
+          "八位组端口拒绝：`OctetIndex` 不满足 `0 ≤ OctetIndex < 八位组个数`"
+        ],
+        [
+          "`0x000B`",
+          "`IllegalOctetValue`",
+          "八位组端口拒绝：`WriteOctet` 的 `OctetValue` 不是整数 `0`–`255`"
+        ],
+        [
+          "`0x000C`",
+          "`UnitOrdinalOutOfRange`",
+          "跨颗粒端口拒绝：`UnitOrdinal` 不满足 `0 ≤ UnitOrdinal < UnitCount`"
+        ],
+        [
+          "`0x000D`",
+          "`BlockSpanExceedsUint32`",
+          "块的位元跨度大于 `4294967295`"
+        ],
+        [
+          "`0x000E`",
+          "`BlockBitOffsetOutOfRange`",
+          "块内位元端口拒绝：`BlockBitOffset` 不满足 `0 ≤ BlockBitOffset < BitLength`"
+        ],
+        [
+          "`0x000F`",
+          "`NestingAtCeiling`",
+          "`Deepen` 拒绝：深度已达到 `DeepDimension`"
+        ],
+        [
+          "`0x0010`",
+          "`AlreadyDeepened`",
+          "`Deepen` 拒绝：`Children` 已经非空"
+        ],
+        [
+          "`0x0011`",
+          "`TestsNotPassed`",
+          "`Initialize` 拒绝：总控尚未发布，且 `TestVerdict` 不是 `0x1`。类别必须为 Abort"
+        ],
+        [
+          "`0x0012`",
+          "`NoUsableStorage`",
+          "八位组之和小于 1，禁止发布。类别必须为 Abort"
+        ],
+        [
+          "`0x0013`",
+          "`LinearBitIndexOutOfRange`",
+          "线性位元地址越界。类别必须为 Abort"
+        ],
+        [
+          "`0x0014`",
+          "`IllegalIntegerWidth`",
+          "整数宽度不是 `2`、`4` 或 `8`。类别必须为 Abort"
+        ],
+        [
+          "`0x0015`",
+          "`IntegerSpanOutOfRange`",
+          "整数跨度越界。类别必须为 Abort"
+        ],
+        [
+          "`0x0016`",
+          "`IllegalIntegerValue`",
+          "整数值超出该宽度。类别必须为 Abort"
+        ],
+        [
+          "`0x0017`",
+          "`BlockOctetIndexOutOfRange`",
+          "块内八位组下标越界。类别必须为 Abort"
+        ],
+        [
+          "`0x0018`",
+          "`BlockIndexOutOfRange`",
+          "浅切根下标越界。类别必须为 Abort"
+        ],
+        [
+          "`0x0019`",
+          "`AlreadyClaimed`",
+          "浅切根已经有主人。类别必须为 Abort"
+        ],
+        [
+          "`0x001A`",
+          "`NotClaimed`",
+          "浅切根没有可归还的主人。类别必须为 Abort"
+        ],
+        [
+          "`0x001B`",
+          "`OwnerMismatch`",
+          "主人参数非法，或与当前主人不一致。类别必须为 Abort"
+        ]
+      ]
+    },
+    {
+      "section": "4.12.1 字段约束（摘要）",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "操作前初值",
+        "值域"
+      ],
+      "rows": [
+        [
+          "`InitState`",
+          "非负整数",
+          "**必须**为 `0x0`",
+          "**必须**为已登记六档之一"
+        ]
+      ]
+    },
+    {
+      "section": "4.12.2 专一登记与索引（权威表）",
+      "headers": [
+        "取值",
+        "规范短名（摘要）"
+      ],
+      "rows": [
+        [
+          "`0x0`",
+          "`InvalidPending`"
+        ],
+        [
+          "`0x1`",
+          "`Preparing`"
+        ],
+        [
+          "`0x2`",
+          "`InitFault`"
+        ],
+        [
+          "`0x3`",
+          "`InitComplete`"
+        ],
+        [
+          "`0x4`",
+          "`Active`"
+        ],
+        [
+          "`0x5`",
+          "`Unrecoverable`"
+        ]
+      ]
+    },
+    {
+      "section": "4.13.1 元素形态",
+      "headers": [
+        "数组",
+        "元素必须含有的键",
+        "追加规则"
+      ],
+      "rows": [
+        [
+          "`Events`",
+          "`EventCode`、`Subject`、`Detail`，三者都是 Uint32。`EventCode` 必须已登记",
+          "只追加。禁止按标号覆盖旧条目"
+        ],
+        [
+          "`Signals`",
+          "`SignalCode`、`Level`、`Subject`。`SignalCode` 与 `Subject` 是 Uint32。`Level` 只能是整数 `0` 或 `1`",
+          "同一 `SignalCode` 与同一 `Subject` 只保留一条，后写的 `Level` 覆盖先前的"
+        ],
+        [
+          "`Exceptions`",
+          "§4.11 的四属性",
+          "只追加合规 `MemoryException`"
+        ]
+      ]
+    },
+    {
+      "section": "4.14.1 字段总表",
+      "headers": [
+        "规范名",
+        "挂载位置",
+        "角色约束",
+        "本修订要求"
+      ],
+      "rows": [
+        [
+          "`MachineMemory`",
+          "实现提供的内存引导门面（对象或等价命名空间）",
+          "整机内存侧对外引导入口",
+          "**必须**存在"
+        ],
+        [
+          "`MemoryInit`",
+          "**必须**为 `MachineMemory` 上的字段",
+          "内存初始化入口。调用角色不在本协议内。内存实现**禁止**把发布结果写入其它子系统",
+          "**必须**存在；**必须**提供方法 `Test` 与 `Initialize`，以及字段 `TestVerdict`、`TestReport`、`Exceptions`（见 §4.14.3、§4.22）"
+        ],
+        [
+          "`MemoryController`",
+          "**必须**为 `MachineMemory` 上的字段",
+          "内存总控完成初始化后，将**自身**挂到该字段。**禁止**改挂到其它子系统后仍声称已按本条发布",
+          "字段名**必须**为 `MemoryController`；初始化前为空"
+        ]
+      ]
+    },
+    {
+      "section": "4.14.3 最小规范方法 `Initialize`（必选）",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "返回值",
+        "语义"
+      ],
+      "rows": [
+        [
+          "`Test`",
+          "**无**",
+          "**无**（`void` / 等价「无返回值」）",
+          "执行 §4.22 的全部已登记用例。**禁止**发布 `MemoryController`"
+        ],
+        [
+          "`Initialize`",
+          "**无**",
+          "**无**（`void` / 等价「无返回值」）",
+          "在 §4.22 允许时创建内存总控，写入 `TotalSizeBytes` 与已启用的 `MemoryId`，再把总控写入 `MachineMemory.MemoryController`"
+        ]
+      ]
+    },
+    {
+      "section": "4.15.1 字段",
+      "headers": [
+        "规范字段名",
+        "类型要求",
+        "实例化成功（进入 `0x3` 之前必须已经满足；升为 `0x4` 时保持）",
+        "实例化未成功（`0x2` 或 `0x5`）"
+      ],
+      "rows": [
+        [
+          "`Cells`",
+          "八位组序列",
+          "长度（八位组个数）**必须**等于 `UnitSizeBytes`；每个八位组**必须**为整数 `0`",
+          "长度**必须**为 `0`"
+        ],
+        [
+          "`CellCount`",
+          "Uint32",
+          "**必须**等于精确乘积 `UnitSizeBytes × BitsPerByte`",
+          "**必须**为 `0`"
+        ]
+      ]
+    },
+    {
+      "section": "4.15.2 位元取值（封闭二值）",
+      "headers": [
+        "取值",
+        "含义"
+      ],
+      "rows": [
+        [
+          "`0`",
+          "位元为零"
+        ],
+        [
+          "`1`",
+          "位元为一"
+        ]
+      ]
+    },
+    {
+      "section": "4.16.1 字段",
+      "headers": [
+        "规范字段名",
+        "挂载",
+        "类型要求",
+        "浅切完成时"
+      ],
+      "rows": [
+        [
+          "`Blocks`",
+          "内存总控",
+          "内存块序列",
+          "长度**必须**等于 `ShallowDimension`"
+        ],
+        [
+          "`BlockIndex`",
+          "序列中的每一块",
+          "Uint32",
+          "序列**必须**恰好包含 `0`、`1`、…、`ShallowDimension − 1` 各一次，并按升序排列"
+        ],
+        [
+          "`NestingDepth`",
+          "序列中的每一块",
+          "Uint32",
+          "**必须**为 `1`，且 **必须**满足 `1 ≤ NestingDepth ≤ DeepDimension`"
+        ]
+      ]
+    },
+    {
+      "section": "4.17.1 方法",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "成功时的返回值",
+        "成功语义"
+      ],
+      "rows": [
+        [
+          "`ReadBit`",
+          "`CellIndex`：Uint32",
+          "整数 `0` 或 `1`",
+          "按 §4.15.3 返回该位元的当前取值"
+        ],
+        [
+          "`WriteBit`",
+          "`CellIndex`：Uint32；`BitValue`：整数 `0` 或 `1`",
+          "无",
+          "只把该位元改为 `BitValue`。同一八位组内其它位元，以及其它八位组，必须保持不变"
+        ]
+      ]
+    },
+    {
+      "section": "4.17.3 失败",
+      "headers": [
+        "第一个失败项",
+        "标号",
+        "规范短名"
+      ],
+      "rows": [
+        [
+          "`InitState` 不是 `0x4`",
+          "`0x0007`",
+          "`UnitNotActive`"
+        ],
+        [
+          "下标不是合法 `CellIndex`",
+          "`0x0008`",
+          "`BitIndexOutOfRange`"
+        ],
+        [
+          "`WriteBit` 的 `BitValue` 不是 `0` 或 `1`",
+          "`0x0009`",
+          "`IllegalBitValue`"
+        ]
+      ]
+    },
+    {
+      "section": "4.18.1 方法",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "成功时的返回值",
+        "成功语义"
+      ],
+      "rows": [
+        [
+          "`ReadOctet`",
+          "`OctetIndex`：Uint32",
+          "整数 `0`–`255`",
+          "返回 `Cells` 中第 `OctetIndex` 个八位组的当前整数"
+        ],
+        [
+          "`WriteOctet`",
+          "`OctetIndex`：Uint32；`OctetValue`：整数 `0`–`255`",
+          "无",
+          "把该八位组整组改为 `OctetValue`。其它八位组必须保持不变"
+        ]
+      ]
+    },
+    {
+      "section": "4.18.3 失败",
+      "headers": [
+        "第一个失败项",
+        "标号",
+        "规范短名"
+      ],
+      "rows": [
+        [
+          "`InitState` 不是 `0x4`",
+          "`0x0007`",
+          "`UnitNotActive`"
+        ],
+        [
+          "下标不是合法 `OctetIndex`",
+          "`0x000A`",
+          "`OctetIndexOutOfRange`"
+        ],
+        [
+          "`WriteOctet` 的 `OctetValue` 不是 `0`–`255` 的整数",
+          "`0x000B`",
+          "`IllegalOctetValue`"
+        ]
+      ]
+    },
+    {
+      "section": "4.19.2 总控方法",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "成功时的返回值",
+        "成功语义"
+      ],
+      "rows": [
+        [
+          "`ReadBit`",
+          "`UnitOrdinal`：Uint32；`CellIndex`：Uint32",
+          "整数 `0` 或 `1`",
+          "转交该序号上内存单元的 `ReadBit`"
+        ],
+        [
+          "`WriteBit`",
+          "`UnitOrdinal`：Uint32；`CellIndex`：Uint32；`BitValue`：整数 `0` 或 `1`",
+          "无",
+          "转交该序号上内存单元的 `WriteBit`"
+        ],
+        [
+          "`ReadOctet`",
+          "`UnitOrdinal`：Uint32；`OctetIndex`：Uint32",
+          "整数 `0`–`255`",
+          "转交该序号上内存单元的 `ReadOctet`"
+        ],
+        [
+          "`WriteOctet`",
+          "`UnitOrdinal`：Uint32；`OctetIndex`：Uint32；`OctetValue`：整数 `0`–`255`",
+          "无",
+          "转交该序号上内存单元的 `WriteOctet`"
+        ]
+      ]
+    },
+    {
+      "section": "4.20.3 块上的位元端口",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "成功时的返回值",
+        "成功语义"
+      ],
+      "rows": [
+        [
+          "`ReadBit`",
+          "`BlockBitOffset`：Uint32",
+          "整数 `0` 或 `1`",
+          "读线性下标 `Start + BlockBitOffset` 上的那一个位元"
+        ],
+        [
+          "`WriteBit`",
+          "`BlockBitOffset`：Uint32；`BitValue`：整数 `0` 或 `1`",
+          "无",
+          "只写那一个位元"
+        ]
+      ]
+    },
+    {
+      "section": "4.22.1 裁定与报告",
+      "headers": [
+        "取值",
+        "规范短名",
+        "含义"
+      ],
+      "rows": [
+        [
+          "`0x0`",
+          "`NotRun`",
+          "还没有完成过一次 `Test`"
+        ],
+        [
+          "`0x1`",
+          "`Passed`",
+          "最近一次 `Test` 的每一个已登记用例都通过"
+        ],
+        [
+          "`0x2`",
+          "`Failed`",
+          "最近一次 `Test` 至少有一个已登记用例未通过"
+        ]
+      ]
+    },
+    {
+      "section": "4.22.2 方法 `Test`",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "返回值",
+        "语义"
+      ],
+      "rows": [
+        [
+          "`Test`",
+          "**无**",
+          "**无**",
+          "按登记表顺序执行每一个已登记用例"
+        ]
+      ]
+    },
+    {
+      "section": "4.23 线性位元地址（必选方法 · `ReadLinearBit` / `WriteLinearBit`）",
+      "headers": [
+        "规范方法名",
+        "参数",
+        "返回值"
+      ],
+      "rows": [
+        [
+          "`ReadLinearBit`",
+          "`LinearBitIndex`",
+          "位元 `0` 或 `1`"
+        ],
+        [
+          "`WriteLinearBit`",
+          "`LinearBitIndex`、`BitValue`",
+          "无"
+        ]
+      ]
+    },
+    {
+      "section": "6. 修订记录",
+      "headers": [
+        "版本",
+        "说明"
+      ],
+      "rows": [
+        [
+          "ZMP1",
+          "配置 / 异常对象形态 / 单元状态 / 侧信道数组 / §4.14 引导字段与最小方法 `Initialize`；专一文档见 README.md"
+        ],
+        [
+          "ZMP1（修订）",
+          "`InitState` 追加 `0x5 Unrecoverable`；值域升为六档 `0x0`–`0x5`（见 InitStateRegistry）"
+        ],
+        [
+          "ZMP1（修订）",
+          "固化 `InitState` 主路径：操作前 `0x0` → 实例化中 `0x1` → 完成 `0x3`/`0x2` → 全部初始化完成 `0x4`；仅 `0x4` 正式可用"
+        ],
+        [
+          "ZMP1（修订）",
+          "颗粒存储体：`BitsPerByte = 8`、`Cells` / `CellCount`、位元二值、位偏移 0 为最低有效位、成功则全 0；`UnitSizeBytes` 上界 `536870911`；阶段 D 禁止改写存储体。不规定读写方法"
+        ],
+        [
+          "ZMP1（修订）",
+          "浅切：块数 = `ShallowDimension`；`Blocks` / `BlockIndex` / `NestingDepth`；初值深度 `1`，上限 `DeepDimension`。不规定块与颗粒或位元的对应，也不规定加深嵌套"
+        ],
+        [
+          "ZMP1（修订）",
+          "颗粒内位元端口：`ReadBit` / `WriteBit`；仅 `0x4` 可成功；一次一个位元。失败标号 `0x0007`–`0x0009`，类别必须为 Abort，且不得改存储体"
+        ],
+        [
+          "ZMP1（修订）",
+          "八位组端口 `ReadOctet` / `WriteOctet`；`UnitOrdinal` 与总控跨颗粒端口；块按 `floor` 均分位元线，`BitLength` 必须落入 Uint32；`Deepen` 一次加一层。失败标号 `0x000A`–`0x0010`。`UnitCount` 上界 `4294967296`"
+        ],
+        [
+          "ZMP1（修订）",
+          "初始化前测试：`MemoryInit.Test` 必须一次执行全部已登记用例；仅 `TestVerdict = 0x1` 才允许尚未发布的 `Initialize` 继续。失败标号 `0x0011`。用例见 TestCaseRegistry"
+        ],
+        [
+          "ZMP1（修订）",
+          "发布时 `TotalSizeBytes` 等于各颗 `Cells.length` 之和；`MemoryId` 从可打印 ASCII 拒绝采样抽出。线性位元地址、小端整数、块内八位组、浅切根 `Owner`。`ExceptionChain.Cause`。事件 `0x0001`–`0x0008`，信号 `0x0001`–`0x0003`。失败标号 `0x0012`–`0x001B`。用例顺序 13–18"
+        ],
+        [
+          "ZMP1（修订）",
+          "`MemoryController` 挂在 `MachineMemory` 上。调用 `MemoryInit` 的主机角色不在本协议内。内存实现禁止把总控写入其它子系统"
+        ],
+        [
+          "ZMP1（修订）",
+          "内存有自己的 Hz。一次成功访问按字宽推进时间。`SetHertz` 改频率，`Metric` 读出 Hz 或已完成条数"
+        ],
+        [
+          "ZMP1（修订）",
+          "宽度 2、4、8 的整数是补码。最高位为 1 时读出负数。增加二进制 32 与二进制 64 的有限浮点端口"
+        ]
+      ]
+    }
+  ]
+}

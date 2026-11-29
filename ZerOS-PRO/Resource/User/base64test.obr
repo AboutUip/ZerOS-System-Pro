@@ -1,0 +1,33 @@
+/* Base64 已知向量：abc -> YWJj。 */
+import memory;
+import obr.sys;
+import base64;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long input = home + 130000L;
+  long encoded = home + 131072L;
+  long decoded = home + 131200L;
+  memory::storeOctet(97L, input);
+  memory::storeOctet(98L, input + 8L);
+  memory::storeOctet(99L, input + 16L);
+  if (base64Encode(input, 3L, encoded) != 4L) {
+    obr::sys::exit(2L);
+  }
+  if (memory::loadOctet(encoded) != 89L || memory::loadOctet(encoded + 8L) != 87L
+      || memory::loadOctet(encoded + 16L) != 74L || memory::loadOctet(encoded + 24L) != 106L) {
+    obr::sys::puts(2L, home, "base64 encode fail\n");
+    obr::sys::exit(1L);
+  }
+  if (base64Decode(encoded, 4L, decoded) != 3L) {
+    obr::sys::exit(3L);
+  }
+  if (memory::loadOctet(decoded) != 97L || memory::loadOctet(decoded + 8L) != 98L
+      || memory::loadOctet(decoded + 16L) != 99L) {
+    obr::sys::puts(2L, home, "base64 decode fail\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::puts(1L, home, "base64 ok\n");
+  obr::sys::exit(0L);
+  return 0;
+}

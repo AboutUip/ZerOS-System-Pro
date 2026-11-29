@@ -1,0 +1,328 @@
+/* P2a console 输出环：256 字节环形缓冲；每个条目是 packed byte + style。
+   style 在 8..15 位，P3 ANSI SGR 解析器维护当前前景色；控制序列不占环。 */
+import console;
+import memory;
+import obr.ui;
+
+class ConsoleSlot {
+  long head;
+  long tail;
+  long count;
+  long state;
+  long ansi;
+  long fg;
+  array[long] data;
+  long inHead;
+  long inTail;
+  long inCount;
+  array[long] input;
+  long lineCount;
+  array[long] line;
+  long termios;
+  long fgPgid;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时构造唯一的 ConsoleSlot。 */
+deRfun consoleSlot(): array[ConsoleSlot] {
+  static array[ConsoleSlot] ring = new array[ConsoleSlot](1);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    ring[0] = new ConsoleSlot();
+    ready = 1L;
+  }
+  return ring;
+}
+
+/* SGR：0 复位，1 粗体，30..37 前景，39 默认，90..97 亮前景。 */
+deRfun consoleApply(long code): void {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (code == 0L) {
+    ring[0].fg = 0L;
+  } else if (code == 1L) {
+    ring[0].fg = 9L;
+  } else if (code >= 30L && code <= 37L) {
+    ring[0].fg = code - 29L;
+  } else if (code == 39L) {
+    ring[0].fg = 0L;
+  } else if (code >= 90L && code <= 97L) {
+    ring[0].fg = code - 81L;
+  }
+}
+
+deRfun consoleEnqueue(long byte): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (ring[0].count >= 256L) {
+    return -11L;
+  }
+  ring[0].data[ring[0].tail] = byte + ring[0].fg * 256L;
+  ring[0].tail = (ring[0].tail + 1L) % 256L;
+  ring[0].count = ring[0].count + 1L;
+  return 0L;
+}
+
+deRfun consoleInit(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  ring[0].head = 0L;
+  ring[0].tail = 0L;
+  ring[0].count = 0L;
+  ring[0].state = 0L;
+  ring[0].ansi = 0L;
+  ring[0].fg = 0L;
+  ring[0].data = new array[long](256);
+  ring[0].inHead = 0L;
+  ring[0].inTail = 0L;
+  ring[0].inCount = 0L;
+  ring[0].input = new array[long](256);
+  ring[0].lineCount = 0L;
+  ring[0].line = new array[long](256);
+  ring[0].termios = 3L;
+  ring[0].fgPgid = 1L;
+  if (consoleCount() != 0L) {
+    return -1L;
+  }
+  if (consoleWrite(65L) != 0L) {
+    return -2L;
+  }
+  long value = consoleRead();
+  if (consoleCount() != 0L || value % 256L != 65L) {
+    return -3L;
+  }
+  /* ESC[31m X：X 必须带红色 style 2，且控制序列不入环。 */
+  if (consoleWrite(27L) != 0L || consoleWrite(91L) != 0L || consoleWrite(51L) != 0L
+      || consoleWrite(49L) != 0L || consoleWrite(109L) != 0L) {
+    return -4L;
+  }
+  if (consoleWrite(88L) != 0L) {
+    return -5L;
+  }
+  long styled = consoleRead();
+  if (styled % 256L != 88L || (styled / 256L) % 256L != 2L) {
+    return -6L;
+  }
+  if (consoleWrite(27L) != 0L || consoleWrite(91L) != 0L || consoleWrite(48L) != 0L
+      || consoleWrite(109L) != 0L) {
+    return -7L;
+  }
+  if (consoleCount() != 0L || ring[0].fg != 0L) {
+    return -8L;
+  }
+  /* canonical TTY：ab\n 必须按行交回。 */
+  if (consoleInput(97L) != 0L || consoleInput(98L) != 0L || consoleInput(10L) != 0L) {
+    return -9L;
+  }
+  if (consoleInputCount() != 3L) {
+    return -10L;
+  }
+  long got = consoleReadLine(630000000L, 8L);
+  if (got != 3L || memory::loadOctet(630000000L) != 97L || memory::loadOctet(630000008L) != 98L || memory::loadOctet(630000016L) != 10L) {
+    return -11L;
+  }
+  while (consoleCount() > 0L) {
+    consoleRead();
+  }
+  if (consoleTermios(1L, 0L) != 3L) {
+    return -12L;
+  }
+  if (consoleInput(120L) != 0L || consoleInputCount() != 1L) {
+    return -13L;
+  }
+  if (consoleReadLine(630000000L, 8L) != 1L || memory::loadOctet(630000000L) != 120L) {
+    return -14L;
+  }
+  if (consoleTermios(1L, 3L) != 0L) {
+    return -15L;
+  }
+  /* 单对象存在性：槽对象和三个工作数组都必须已构造。 */
+  if (consoleSlot()[0] == null) {
+    return -16L;
+  }
+  if (ring[0].data == null || ring[0].input == null || ring[0].line == null) {
+    return -17L;
+  }
+  return 0L;
+}
+
+deRfun consoleWrite(long value): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long byte = value % 256L;
+  if (ring[0].state == 0L) {
+    if (byte == 27L) {
+      ring[0].state = 1L;
+      return 0L;
+    }
+    return consoleEnqueue(byte);
+  }
+  if (ring[0].state == 1L) {
+    if (byte == 91L) {
+      ring[0].state = 2L;
+      ring[0].ansi = 0L;
+    } else {
+      ring[0].state = 0L;
+    }
+    return 0L;
+  }
+  if (byte >= 48L && byte <= 57L) {
+    ring[0].ansi = ring[0].ansi * 10L + (byte - 48L);
+    return 0L;
+  }
+  if (byte == 59L) {
+    consoleApply(ring[0].ansi);
+    ring[0].ansi = 0L;
+    return 0L;
+  }
+  if (byte == 109L) {
+    consoleApply(ring[0].ansi);
+    ring[0].ansi = 0L;
+    ring[0].state = 0L;
+    return 0L;
+  }
+  /* 其它 CSI 终结符：P3 暂不处理，吞掉整段，不把它当可打印字节。 */
+  ring[0].ansi = 0L;
+  ring[0].state = 0L;
+  return 0L;
+}
+
+deRfun consoleRead(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (ring[0].count == 0L) {
+    return -11L;
+  }
+  long value = ring[0].data[ring[0].head];
+  ring[0].head = (ring[0].head + 1L) % 256L;
+  ring[0].count = ring[0].count - 1L;
+  return value;
+}
+
+deRfun consoleCount(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  return ring[0].count;
+}
+
+/* 键盘字节进输入环；canonical 模式按行，raw 模式立即交付。
+   echo 位只影响回显，不影响行缓冲。 */
+deRfun consoleInput(long value): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long byte = value % 256L;
+  long canonical = ring[0].termios % 2L;
+  long echo = (ring[0].termios / 2L) % 2L;
+  if (canonical == 0L) {
+    if (ring[0].inCount >= 256L) {
+      return -11L;
+    }
+    ring[0].input[ring[0].inTail] = byte;
+    ring[0].inTail = (ring[0].inTail + 1L) % 256L;
+    ring[0].inCount = ring[0].inCount + 1L;
+    if (echo == 1L && ((byte >= 32L && byte <= 126L) || byte == 10L)) {
+      consoleEnqueue(byte);
+    }
+    return 0L;
+  }
+  if (byte == 10L) {
+    long index = 0L;
+    while (index < ring[0].lineCount) {
+      if (ring[0].inCount >= 256L) {
+        return -11L;
+      }
+      ring[0].input[ring[0].inTail] = ring[0].line[index];
+      ring[0].inTail = (ring[0].inTail + 1L) % 256L;
+      ring[0].inCount = ring[0].inCount + 1L;
+      index = index + 1L;
+    }
+    if (ring[0].inCount < 256L) {
+      ring[0].input[ring[0].inTail] = 10L;
+      ring[0].inTail = (ring[0].inTail + 1L) % 256L;
+      ring[0].inCount = ring[0].inCount + 1L;
+    }
+    ring[0].lineCount = 0L;
+    if (echo == 1L) {
+      consoleEnqueue(10L);
+    }
+    return 0L;
+  }
+  if (byte == 8L || byte == 127L) {
+    if (ring[0].lineCount > 0L) {
+      ring[0].lineCount = ring[0].lineCount - 1L;
+      if (echo == 1L) {
+        consoleEnqueue(8L);
+        consoleEnqueue(32L);
+        consoleEnqueue(8L);
+      }
+    }
+    return 0L;
+  }
+  if (byte >= 32L && byte <= 126L) {
+    if (ring[0].lineCount >= 256L) {
+      return -11L;
+    }
+    ring[0].line[ring[0].lineCount] = byte;
+    ring[0].lineCount = ring[0].lineCount + 1L;
+    if (echo == 1L) {
+      consoleEnqueue(byte);
+    }
+  }
+  return 0L;
+}
+
+deRfun consoleTermios(long mode, long value): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long old = ring[0].termios;
+  if (mode == 1L) {
+    ring[0].termios = value % 8L;
+  }
+  return old;
+}
+
+deRfun consoleInputCount(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  return ring[0].inCount;
+}
+
+/* 从输入环取最多 count 个字节，遇换行停止；返回实际个数。address 是位地址。 */
+deRfun consoleReadLine(long address, long count): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (count <= 0L || ring[0].inCount == 0L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count && ring[0].inCount > 0L) {
+    long value = ring[0].input[ring[0].inHead];
+    ring[0].inHead = (ring[0].inHead + 1L) % 256L;
+    ring[0].inCount = ring[0].inCount - 1L;
+    memory::storeOctet(value, address + index * 8L);
+    index = index + 1L;
+    if (value == 10L) {
+      break;
+    }
+  }
+  return index;
+}
+
+/* 轮询宿主键盘，喂给行缓冲。P3 的 termios 映射在后续阶段细化。 */
+deRfun consoleSetFg(long pgid): long {
+  if (pgid < 1L || pgid > 512L) {
+    return -22L;
+  }
+  consoleSlot()[0].fgPgid = pgid;
+  return 0L;
+}
+
+deRfun consoleGetFg(): long {
+  return consoleSlot()[0].fgPgid;
+}
+
+deRfun consolePoll(): long {
+  long key = obr::ui::key();
+  if (key == 0L) {
+    return 0L;
+  }
+  if (key == 10L || key == 13L) {
+    return consoleInput(10L);
+  }
+  if (key == 8L || key == 127L) {
+    return consoleInput(127L);
+  }
+  if (key >= 32L && key <= 126L) {
+    return consoleInput(key);
+  }
+  return 0L;
+}

@@ -86,7 +86,8 @@ function scanSyntaxRules(lines, diagnostics) {
   };
   const annsOf = (text) => {
     const found = new Set();
-    for (const m of text.matchAll(/@(Overwrite|Destruct|Fails)\b/g)) found.add(m[1]);
+    /* M-F：`@Fails fn(...)` 是类型位标注，不是声明特性；只有裸 @Fails 才算声明注解。 */
+    for (const m of text.matchAll(/@(Overwrite|Destruct|Fails(?!\s+fn\b))\b/g)) found.add(m[1]);
     return found;
   };
   /* 类/块栈照常维护：class 名归属紧随的 {，其余 { 压 null。 */
@@ -127,6 +128,10 @@ function scanSyntaxRules(lines, diagnostics) {
       }
       if (/\bfail\s*\.\s*of\s*\(/.test(masked) || /\bcatch\s*\(\s*fail\b/.test(masked)) {
         diagnostics.push(new vscode.Diagnostic(range, "失败值需要 #VERSION 2。", vscode.DiagnosticSeverity.Error));
+      }
+      /* M-F：函数指针类型需要 #VERSION 2（`@Fails fn(...)` 的 fn 也走这条）。 */
+      if (/\bfn\s*\(/.test(masked)) {
+        diagnostics.push(new vscode.Diagnostic(range, "fn 需要 #VERSION 2。", vscode.DiagnosticSeverity.Error));
       }
     }
 
@@ -184,20 +189,62 @@ function scanSyntaxRules(lines, diagnostics) {
     }
 
     /* 一行多声明按 deRfun 出现位置切段：注解只归属紧随其后的那个声明；
-       段间文本照常维护类/块栈，构造与析构同行时 owner 计数仍对得上。 */
-    const declRe = /\bdeRfun\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*:\s*([A-Za-z_]\w*(?:\[[^\]]*\])?)/g;
+       段间文本照常维护类/块栈，构造与析构同行时 owner 计数仍对得上。
+       M-F：形参里可能有 fn(参数): 返回（自带一层括号），按括号配对取参数表，
+       不能按第一个 ) 截断。 */
     let cursor = 0;
     let carry = pending;
     pending = new Set();
-    let decl;
-    while ((decl = declRe.exec(masked)) !== null) {
-      const region = masked.slice(cursor, decl.index);
+    for (;;) {
+      const at = masked.indexOf("deRfun", cursor);
+      if (at < 0) break;
+      if (at > 0 && /[A-Za-z0-9_]/.test(masked[at - 1])) {
+        cursor = at + 6;
+        continue;
+      }
+      let scan = at + 6;
+      while (scan < masked.length && /\s/.test(masked[scan])) scan += 1;
+      const nameMatch = /^([A-Za-z_]\w*)/.exec(masked.slice(scan));
+      if (nameMatch === null) {
+        cursor = at + 6;
+        continue;
+      }
+      const name = nameMatch[1];
+      scan += name.length;
+      while (scan < masked.length && /\s/.test(masked[scan])) scan += 1;
+      if (masked[scan] !== "(") {
+        cursor = at + 6;
+        continue;
+      }
+      let depth = 0;
+      let close = -1;
+      for (let index = scan; index < masked.length; index += 1) {
+        if (masked[index] === "(") depth += 1;
+        else if (masked[index] === ")") {
+          depth -= 1;
+          if (depth === 0) {
+            close = index;
+            break;
+          }
+        }
+      }
+      if (close < 0) break;
+      const params = masked.slice(scan + 1, close);
+      let after = close + 1;
+      while (after < masked.length && /\s/.test(masked[after])) after += 1;
+      if (masked[after] !== ":") {
+        cursor = close + 1;
+        continue;
+      }
+      after += 1;
+      while (after < masked.length && /\s/.test(masked[after])) after += 1;
+      let end = after;
+      while (end < masked.length && masked[end] !== ";" && masked[end] !== "{") end += 1;
+      const ret = masked.slice(after, end).trim();
+      const region = masked.slice(cursor, at);
       updateBlocks(region);
       const active = new Set([...carry, ...annsOf(region)]);
       carry = new Set();
-      const name = decl[1];
-      const params = decl[2];
-      const ret = decl[3];
       if (active.has("Destruct") && active.has("Overwrite")) {
         diagnostics.push(new vscode.Diagnostic(range, "@Destruct 不能同时 @Overwrite。", vscode.DiagnosticSeverity.Error));
       }
@@ -223,12 +270,98 @@ function scanSyntaxRules(lines, diagnostics) {
           }
         }
       }
-      cursor = decl.index + decl[0].length;
+      cursor = end;
     }
     const tail = masked.slice(cursor);
     updateBlocks(tail);
     const tailAnns = annsOf(tail);
     if (tailAnns.size > 0) pending = tailAnns;
+  }
+}
+
+/* M-G：@Packed / union 的声明形态检查（与编译器 parse/ParserDecl.cpp + layoutStructs/layoutUnions
+   同口径的静态面）。消息不放进 scanSyntaxRules：那里每条消息都由 Toolchain 的事实表认领
+   （lint-skill-consistency）；M-G 的规则表登记是下一轮 Toolchain 侧的事，这里只做与
+   Sema 同口径的形态拒绝。
+   - @Packed 只能紧接 struct（同一行写成 `@Packed class/union/enum/interface/deRfun` 拒绝）；
+   - union 只能写成员，不能写方法（同一行 `union X { deRfun ... }` 拒绝）。 */
+function scanLayoutForm(lines, diagnostics) {
+  const src = stripComments(lines);
+  for (let index = 0; index < src.length; index += 1) {
+    const text = maskStrings(src[index]);
+    const range = new vscode.Range(index, 0, index, Math.max(1, (lines[index] || "").length));
+    for (const m of text.matchAll(/@Packed\b/g)) {
+      const rest = text.slice(m.index + m[0].length).trim();
+      if (/^(?:class|union|enum|interface|deRfun)\b/.test(rest)) {
+        diagnostics.push(
+          new vscode.Diagnostic(range, "@Packed 只能写在 struct 声明前。", vscode.DiagnosticSeverity.Error)
+        );
+      }
+    }
+    if (/\bunion\s+[A-Za-z_]\w*\s*\{[^}]*\bdeRfun\b/.test(text)) {
+      diagnostics.push(
+        new vscode.Diagnostic(range, "union 里只能写成员。", vscode.DiagnosticSeverity.Error)
+      );
+    }
+  }
+}
+
+/* M-H：defer / assert / panic 的语句形态（与 parse/ParserStmt.cpp + sema/CheckerStmt.cpp 同口径）。
+   这三条消息不进 scanSyntaxRules：那里每条消息都由 Toolchain 的事实表认领
+   （lint-skill-consistency 的单源校验）；M-G 的 scanLayoutForm 同一处理方式。
+   - defer 后面只能是表达式（调用或赋值），不能是声明/控制语句；
+   - defer 表达式里不能写 `?`（放弃清扫路径没有失败归宿）；
+   - panic 的实参必须是括号里的字符串字面量；
+   - assert 缺条件、或顶层逗号后面不是字符串字面量的消息，静态报错。 */
+function scanFlowForm(lines, diagnostics) {
+  const src = stripComments(lines);
+  for (let index = 0; index < src.length; index += 1) {
+    const text = maskStrings(src[index]);
+    const range = new vscode.Range(index, 0, index, Math.max(1, (lines[index] || "").length));
+    for (const m of text.matchAll(/\bdefer\b/g)) {
+      const rest = text.slice(m.index + m[0].length).trim();
+      if (/^(?:var|const|if|while|for|switch|return|break|continue|goto|defer|assert|panic|try|throw|__zap__)\b/.test(rest)) {
+        diagnostics.push(new vscode.Diagnostic(range, "defer 后面必须是表达式（调用或赋值）。", vscode.DiagnosticSeverity.Error));
+      }
+      if (/\?\s*;/.test(rest)) {
+        diagnostics.push(
+          new vscode.Diagnostic(range, "defer 表达式里不能写 ?：放弃清扫路径没有失败归宿。", vscode.DiagnosticSeverity.Error)
+        );
+      }
+    }
+    for (const m of text.matchAll(/\bpanic\b/g)) {
+      const rest = text.slice(m.index + m[0].length).trim();
+      if (!/^\(\s*"/.test(rest)) {
+        diagnostics.push(
+          new vscode.Diagnostic(range, "panic 的实参必须是括号里的字符串字面量。", vscode.DiagnosticSeverity.Error)
+        );
+      }
+    }
+    const assertAt = text.search(/\bassert\b/);
+    if (assertAt >= 0) {
+      const rest = text.slice(assertAt + "assert".length).trim();
+      if (rest === "" || rest.startsWith(";") || rest.startsWith("}")) {
+        diagnostics.push(new vscode.Diagnostic(range, "assert 缺少条件表达式。", vscode.DiagnosticSeverity.Error));
+      }
+      /* 顶层逗号（括号外的最后一个）后面是消息位：必须是字符串字面量。 */
+      let depth = 0;
+      let lastComma = -1;
+      for (let at = 0; at < rest.length; at += 1) {
+        const ch = rest[at];
+        if (ch === "(" || ch === "[") depth += 1;
+        else if (ch === ")" || ch === "]") depth = Math.max(0, depth - 1);
+        else if (ch === ";" && depth === 0) break;
+        else if (ch === "," && depth === 0) lastComma = at;
+      }
+      if (lastComma >= 0) {
+        const message = rest.slice(lastComma + 1).trim();
+        if (message !== "" && !message.startsWith('"')) {
+          diagnostics.push(
+            new vscode.Diagnostic(range, "assert 的消息必须是字符串字面量。", vscode.DiagnosticSeverity.Error)
+          );
+        }
+      }
+    }
   }
 }
 
@@ -266,6 +399,10 @@ function scanLiveDiagnostics(document) {
     }
   }
   scanSyntaxRules(lines, diagnostics);
+  /* M-G：@Packed / union 的声明形态（scanSyntaxRules 之外，规则表登记见函数注释）。 */
+  scanLayoutForm(lines, diagnostics);
+  /* M-H：defer / assert / panic 的语句形态（同上，规则表登记见函数注释）。 */
+  scanFlowForm(lines, diagnostics);
   return diagnostics;
 }
 
@@ -288,29 +425,50 @@ function findCompiler(folders) {
 }
 
 async function findImportedHeaderDirectories(text, document, compiler) {
-  const imported = new Set();
-  for (const line of stripComments(text.split(/\r?\n/))) {
-    const match = line.trim().match(/^import\s+([A-Za-z_][\w.]*)\s*;/);
-    if (match) imported.add(match[1]);
-  }
-  if (imported.size === 0) return [];
-
   const sourceDir = path.resolve(path.dirname(document.uri.fsPath)).toLowerCase();
   const executableDir = path.dirname(compiler);
   const builtinDirs = new Set([
     path.resolve(executableDir, "lib").toLowerCase(),
     path.resolve(executableDir, "..", "lib").toLowerCase()
   ]);
-  const matches = await Promise.all(
-    [...imported].map(async (name) => vscode.workspace.findFiles(`**/${name}.mr`, ANALYSIS_EXCLUDE))
-  );
   const directories = new Set();
-  for (const uris of matches) {
-    for (const uri of uris) {
-      const directory = path.resolve(path.dirname(uri.fsPath));
-      const normalized = directory.toLowerCase();
-      if (normalized === sourceDir || builtinDirs.has(normalized)) continue;
-      directories.add(directory);
+  const seen = new Set();
+  const queue = [];
+  const collectNames = (content) => {
+    for (const line of stripComments(content.split(/\r?\n/))) {
+      const match = line.trim().match(/^import\s+([A-Za-z_][\w.]*)\s*;/);
+      if (match) queue.push(match[1]);
+    }
+  };
+  collectNames(text);
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (seen.has(name)) continue;
+    seen.add(name);
+    /* M-J：先平铺 `名字.mr`，再按点映射子目录 `名字/的/路径.mr`。 */
+    const patterns = [{ pattern: `**/${name}.mr`, nested: false }];
+    if (name.includes(".")) patterns.push({ pattern: `**/${name.split(".").join("/")}.mr`, nested: true });
+    for (const item of patterns) {
+      const uris = await vscode.workspace.findFiles(item.pattern, ANALYSIS_EXCLUDE);
+      for (const uri of uris) {
+        let directory = path.resolve(path.dirname(uri.fsPath));
+        const normalized = directory.toLowerCase();
+        if (normalized !== sourceDir && !builtinDirs.has(normalized)) {
+          if (item.nested) {
+            /* 包目录头 `pkg/foo.mr` 的 -I 根是 `pkg` 的上一级。 */
+            for (let depth = 1; depth < name.split(".").length; depth += 1) {
+              directory = path.dirname(directory);
+            }
+          }
+          directories.add(directory);
+        }
+        /* 头文件可以 import 其它头：把依赖头的目录也带进 -I。 */
+        try {
+          collectNames(fs.readFileSync(uri.fsPath, "utf8"));
+        } catch (_error) {
+          /* 读不到就不展开依赖；lint 仍按现有目录走。 */
+        }
+      }
     }
   }
   return [...directories];
@@ -506,5 +664,7 @@ function registerCompilerLint(context, status) {
 module.exports = {
   scanLiveDiagnostics,
   scanSyntaxRules,
+  scanLayoutForm,
+  scanFlowForm,
   registerCompilerLint
 };

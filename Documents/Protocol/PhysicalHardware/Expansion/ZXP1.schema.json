@@ -1,0 +1,102 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZXP1",
+  "version": 1,
+  "fullName": "ZerOS Expansion Port Protocol",
+  "document": "PhysicalHardware/Expansion/ZXP1.md",
+  "documentSha256": "5ae6e29f8208170190276777f154c3907202ff383ec053732fea979a4c504887",
+  "fieldTableSha256": "2cd705f4653da1ef53d4131bf6b53527ee3d619f19df480567212659e9d1fb17",
+  "tables": [
+    {
+      "section": "3. 术语",
+      "headers": [
+        "术语",
+        "定义"
+      ],
+      "rows": [
+        [
+          "扩展口",
+          "编号 `0` 至 `3` 的一个位置"
+        ],
+        [
+          "空口",
+          "没有完成 `Bind` 的口，状态 `0`"
+        ],
+        [
+          "设备插头",
+          "坐在某个口上的一份实现"
+        ],
+        [
+          "`DeviceProtocol`",
+          "该设备自己的协议标识。宿主保存它，不按它分支"
+        ]
+      ]
+    },
+    {
+      "section": "4.0 协议固定常量",
+      "headers": [
+        "名称",
+        "取值"
+      ],
+      "rows": [
+        [
+          "协议标识",
+          "`ZXP1`"
+        ],
+        [
+          "口的个数",
+          "`4`"
+        ],
+        [
+          "编号下界",
+          "`0`"
+        ],
+        [
+          "编号上界",
+          "`3`"
+        ],
+        [
+          "空",
+          "`0`"
+        ],
+        [
+          "已加载",
+          "`1`"
+        ],
+        [
+          "已引导",
+          "`2`"
+        ],
+        [
+          "`ProviderId` 长度",
+          "`1` 至 `64`"
+        ],
+        [
+          "`ProviderVendor` 长度",
+          "`1` 至 `32`"
+        ],
+        [
+          "`DeviceProtocol` 长度",
+          "`1` 至 `64`"
+        ]
+      ]
+    },
+    {
+      "section": "6. 修订记录",
+      "headers": [
+        "版本",
+        "说明"
+      ],
+      "rows": [
+        [
+          "ZXP1",
+          "首版：4 个可空扩展口。非空则 `Load` 再 `Boot`"
+        ],
+        [
+          "ZXP1",
+          "`Identity` 读出 `DeviceProtocol` 的一个字符码。宿主仍不按它分支"
+        ]
+      ]
+    }
+  ]
+}

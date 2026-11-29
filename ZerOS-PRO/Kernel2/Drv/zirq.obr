@@ -1,0 +1,196 @@
+import zirq;
+
+class ZirqEnt {
+  long registered;
+  long vector;
+  long priority;
+  long affinity;
+  long trigger;
+  long enabled;
+  long pending;
+  long active;
+  long count;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun zirqSlots(): array[ZirqEnt] {
+  static array[ZirqEnt] table = new array[ZirqEnt](32);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 32L) {
+      table[index] = new ZirqEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun zirqInit(): long {
+  array[ZirqEnt] table = zirqSlots();
+  long index = 0L;
+  while (index < 32L) {
+    table[index].registered = 0L;
+    table[index].vector = 0L;
+    table[index].priority = 255L;
+    table[index].affinity = 0L;
+    table[index].trigger = 0L;
+    table[index].enabled = 0L;
+    table[index].pending = 0L;
+    table[index].active = 0L;
+    table[index].count = 0L;
+    index = index + 1L;
+  }
+  if (zirqRegister(3L, 0x20L, 10L, 0xFFL, 1L) != 0L) {
+    return -1L;
+  }
+  if (zirqRaise(3L) != 0L || zirqPendingCount() != 1L || zirqPick() != 3L) {
+    return -2L;
+  }
+  if (zirqMask(3L) != 0L || zirqRaise(3L) != -11L) {
+    return -3L;
+  }
+  if (zirqUnmask(3L) != 0L || zirqRaise(3L) != 0L) {
+    return -4L;
+  }
+  if (zirqAck(3L) != 0L || zirqPendingCount() != 0L || zirqCount(3L) != 2L) {
+    return -5L;
+  }
+  if (zirqRegister(99L, 0x20L, 1L, 1L, 1L) != -22L) {
+    return -6L;
+  }
+  /* 两条 line 的 pending/enabled 互不覆盖。 */
+  if (zirqRegister(4L, 0x21L, 20L, 0x1L, 0L) != 0L
+      || zirqRegister(5L, 0x22L, 30L, 0x1L, 1L) != 0L) {
+    return -7L;
+  }
+  if (zirqRaise(4L) != 0L || zirqRaise(5L) != 0L) {
+    return -8L;
+  }
+  if (table[4L].pending != 1L || table[5L].pending != 1L) {
+    return -9L;
+  }
+  if (zirqMask(4L) != 0L || table[4L].enabled != 0L || table[5L].enabled != 1L) {
+    return -10L;
+  }
+  if (zirqAck(4L) != 0L || zirqAck(5L) != 0L) {
+    return -11L;
+  }
+  if (table[4L].pending != 0L || table[5L].pending != 0L) {
+    return -12L;
+  }
+  return 0L;
+}
+
+deRfun zirqRegister(long line, long vector, long priority, long affinity, long trigger): long {
+  if (line < 0L || line >= 32L || vector < 0x20L || vector > 0x3FL
+      || priority < 0L || priority > 255L || affinity == 0L
+      || (trigger != 0L && trigger != 1L)) {
+    return -22L;
+  }
+  array[ZirqEnt] table = zirqSlots();
+  table[line].registered = 1L;
+  table[line].vector = vector;
+  table[line].priority = priority;
+  table[line].affinity = affinity;
+  table[line].trigger = trigger;
+  table[line].enabled = 1L;
+  table[line].pending = 0L;
+  table[line].active = 0L;
+  table[line].count = 0L;
+  return 0L;
+}
+
+deRfun zirqRaise(long line): long {
+  if (line < 0L || line >= 32L) {
+    return -22L;
+  }
+  array[ZirqEnt] table = zirqSlots();
+  if (table[line].registered != 1L || table[line].enabled != 1L) {
+    return -11L;
+  }
+  table[line].pending = 1L;
+  table[line].active = 1L;
+  table[line].count = table[line].count + 1L;
+  return 0L;
+}
+
+deRfun zirqAck(long line): long {
+  if (line < 0L || line >= 32L || zirqSlots()[line].registered != 1L) {
+    return -22L;
+  }
+  array[ZirqEnt] table = zirqSlots();
+  if (table[line].pending == 0L) {
+    return -14L;
+  }
+  table[line].pending = 0L;
+  table[line].active = 0L;
+  return 0L;
+}
+
+deRfun zirqMask(long line): long {
+  if (line < 0L || line >= 32L || zirqSlots()[line].registered != 1L) {
+    return -22L;
+  }
+  zirqSlots()[line].enabled = 0L;
+  return 0L;
+}
+
+deRfun zirqUnmask(long line): long {
+  if (line < 0L || line >= 32L || zirqSlots()[line].registered != 1L) {
+    return -22L;
+  }
+  zirqSlots()[line].enabled = 1L;
+  return 0L;
+}
+
+deRfun zirqPick(): long {
+  array[ZirqEnt] table = zirqSlots();
+  long best = -1L;
+  long bestPriority = 256L;
+  long index = 0L;
+  while (index < 32L) {
+    if (table[index].registered == 1L && table[index].enabled == 1L
+        && table[index].pending == 1L && table[index].priority < bestPriority) {
+      best = index;
+      bestPriority = table[index].priority;
+    }
+    index = index + 1L;
+  }
+  return best;
+}
+
+deRfun zirqPendingCount(): long {
+  array[ZirqEnt] table = zirqSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 32L) {
+    if (table[index].registered == 1L && table[index].pending == 1L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun zirqActive(long line): long {
+  if (line < 0L || line >= 32L) {
+    return 0L;
+  }
+  return zirqSlots()[line].active;
+}
+
+deRfun zirqCount(long line): long {
+  if (line < 0L || line >= 32L) {
+    return 0L;
+  }
+  return zirqSlots()[line].count;
+}
+
+deRfun zirqEnabled(long line): long {
+  if (line < 0L || line >= 32L) {
+    return 0L;
+  }
+  return zirqSlots()[line].enabled;
+}

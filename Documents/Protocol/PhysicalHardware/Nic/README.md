@@ -1,8 +1,12 @@
-# 网卡协议索引
+# ZerOS NIC Protocol（ZNC1）· 文档索引
 
-| 协议 | 管什么 | 正文 |
-|------|--------|------|
-| **ZNC1** | 哑网卡：原始以太网帧收发与控制字 | [ZNC1.md](./ZNC1.md) |
+**全名**：ZerOS NIC Protocol  
+**短名**：`ZNC`  
+**标识**：`ZNC1`
+
+| 标识 | 全名 | 管什么 | 正文 |
+|------|------|--------|------|
+| `ZNC1` | ZerOS NIC Protocol | 哑网卡：原始以太网帧收发与控制字 | [ZNC1.md](./ZNC1.md) |
 
 ZNC1 坐 [ZXP1](../Expansion/ZXP1.md) 的扩展口，数据交换走 [ZXD1](../Expansion/ZXD1.md)。它不是 ZVHP1 的 `BusSlot`。
 

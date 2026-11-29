@@ -1,0 +1,13 @@
+/* M-H：assert 通过的样子。条件为真时什么都不做；assert 不剔除（恒真也发运行时检查），
+   失败才走 panic（不可恢复停机）。括号形与消息形都认。结果 0。 */
+#VERSION 2
+
+deRfun main(): int {
+  var[long] n = 4L;
+  assert n > 0L;
+  assert n == 4L, "n 应该是 4";
+  assert (n < 10L, "括号形也认");
+  assert true;
+  if (n != 4L) return 1;
+  return 0;
+}

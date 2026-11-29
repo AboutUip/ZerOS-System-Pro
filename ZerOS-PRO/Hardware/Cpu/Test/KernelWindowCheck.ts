@@ -24,6 +24,7 @@
 
 import { ZerOS as CpuConfigRoot } from "../Config/CpuConfig";
 import { ZerOS as FontLimitRoot } from "../../Gpu/Config/FontLimit";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { ZerOS as MemoryConfigRoot } from "../../Memory/Config/MemoryConfig";
 import { ZerOS as SandboxConfigRoot } from "../../Sandbox/Config/SandboxConfig";
 import { ZerOS as WindowRoot } from "../Config/KernelWindow";
@@ -32,6 +33,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       const KernelWindow = WindowRoot.Hardware.Cpu.KernelWindow;
+      const Machine = MachineLayoutRoot.Hardware.Machine;
       const OfficialCoreCount = CpuConfigRoot.Hardware.Cpu.Config.OfficialCoreCount;
       const RelocateSlotBits = CpuConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const RelocateDataFloor = CpuConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
@@ -39,6 +41,7 @@ export namespace ZerOS {
       const LineBits = CpuConfigRoot.Hardware.Cpu.Config.LineBits;
       const MapEndBits = CpuConfigRoot.Hardware.Cpu.Config.MapEndBits;
       const CompatTailBits = CpuConfigRoot.Hardware.Cpu.Config.CompatTailBits;
+      const CompatSpaceBytes = CpuConfigRoot.Hardware.Cpu.Config.CompatSpaceBytes;
       const UnitCount = MemoryConfigRoot.Hardware.Memory.Config.UnitCount;
       const UnitSizeBytes = MemoryConfigRoot.Hardware.Memory.Config.UnitSizeBytes;
       const BitsPerByte = MemoryConfigRoot.Hardware.Memory.Config.BitsPerByte;
@@ -146,12 +149,18 @@ export namespace ZerOS {
         if (widen(KernelWindow.ImageStageBits) !== widen(KernelWindow.ImageStageOctets) * 8) {
           fail("暂存位数不是八位组数乘 8");
         }
-        const lineBits = widen(UnitCount) * widen(UnitSizeBytes) * widen(BitsPerByte);
-        if (lineBits !== widen(LineBits)) {
-          fail("位元线长度和颗粒总容量不一致");
+        const ramBits = widen(UnitCount) * widen(UnitSizeBytes) * widen(BitsPerByte);
+        if (ramBits !== widen(Machine.RamBits)) {
+          fail("MemoryConfig 的颗粒总容量和 MachineSpec 派生值不一致");
         }
-        if (stageOrigin + widen(KernelWindow.ImageStageBits) > lineBits) {
-          fail("映像暂存越出位元线");
+        if (ramBits > widen(LineBits)) {
+          fail("已装内存越过 CPU 地址线");
+        }
+        if (widen(CompatSpaceBytes) * widen(BitsPerByte) !== widen(CompatTailBits)) {
+          fail("兼容尾区的位数和 CompatSpaceBytes × 8 不一致");
+        }
+        if (stageOrigin + widen(KernelWindow.ImageStageBits) > widen(LineBits)) {
+          fail("映像暂存越出地址线");
         }
         /*
          * 映射区从最后一颗核心的窗口终点开始，到 MapEndBits 为止。
@@ -160,10 +169,14 @@ export namespace ZerOS {
          */
         const arenaOrigin = dataFloor + widen(OfficialCoreCount) * slotBits;
         const mapEnd = widen(MapEndBits);
+        const mapArenaEnd = widen(Machine.MapArenaEndBits);
         const fontBits = widen(FontFileOctets) * widen(BitsPerByte);
         const granted = windowLimit - windowOrigin;
-        if (lineBits !== mapEnd + widen(CompatTailBits) || mapEnd <= arenaOrigin) {
+        if (ramBits !== mapEnd + widen(CompatTailBits) || mapEnd <= arenaOrigin) {
           fail("兼容尾区没有接在映射区后面");
+        }
+        if (mapArenaEnd < arenaOrigin || mapArenaEnd > mapEnd) {
+          fail("映射区终点不在核心窗口和兼容尾区之间");
         }
         if (arenaOrigin <= windowLimit || stageOrigin + widen(KernelWindow.ImageStageBits) > arenaOrigin) {
           fail("映射区压到内核窗口或映像暂存");
@@ -172,51 +185,49 @@ export namespace ZerOS {
           fail("入口划定的跨度盖过了下一颗核心");
         }
         const lastGuest = dataFloor + (widen(OfficialCoreCount) - 1) * slotBits + granted;
-        if (lastGuest > arenaOrigin || mapEnd < arenaOrigin + fontBits) {
+        if (lastGuest > arenaOrigin || mapArenaEnd < arenaOrigin + fontBits) {
           fail("映射区放不下一份最大的字体文件，或最后一颗核心写了进去");
+        }
+        if (widen(Machine.TaskPoolOriginBits) !== mapArenaEnd || widen(Machine.TaskPoolLimitBits) !== mapEnd) {
+          fail("任务池没有接在映射区之后、兼容尾区之前");
+        }
+        if (widen(Machine.TaskPoolBits) < widen(Machine.LargeRegionBits)) {
+          fail("任务池放不下一个 large region");
         }
         const core4Stack = widen(KernelWindow.CompilerStack) + (resident + 2) * slotBits;
         if (stageOrigin + widen(KernelWindow.ImageStageBits) > core4Stack) {
           fail("映像暂存写进核心 4 的栈");
         }
         /*
-         * 任务表在核心 2 窗口 +65536，512 份，每份 19 个字。
-         * 名字槽 4096 位，文件表 4096 格，路径草稿 8192 个八位组，目录栈 128 层。
-         * 管道 64 条，每条 4096 个八位组。内存文件 6 份，每份 1048576 个八位组。
-         * 这些都停在编译器栈之前。程序正文改放槽尾，不再挤在栈前面。
+         * 任务表、VFS、终端格子都由 MachineSpec 派生。
+         * 这里只核对生成值彼此接得上，并且停在编译器栈之前。
          */
         const stackOffset = widen(KernelWindow.CompilerStack) - dataFloor;
-        const taskStride = widen(19 * 64);
-        const tableOffset = widen(65536);
-        const taskLimit = widen(512);
-        if (tableOffset + taskLimit * taskStride >= stackOffset) {
-          fail("任务表写进了编译器栈");
-        }
-        const vfsBase = tableOffset + taskLimit * taskStride;
-        const vfsEndOffset =
-          vfsBase +
-          widen(128 * 512) +
-          widen(256 * 256) +
-          widen(256 * 4096) +
-          widen(4096 * 320) +
-          widen(64 + 8192 * 8) +
-          widen(128 * 64) +
-          widen(64 * 448) +
-          widen(64 * 4096 * 8) +
-          widen(16 * 768 + 16 * 2 * 4096 * 8) +
-          /* 孩子名字散列：512 个桶头，每个目录项一个后继。 */
-          widen(512 * 64) +
-          widen(512 * 64);
-        const memEndOffset = vfsEndOffset + widen(128 * 64) + widen(6) * widen(1048576) * widen(8);
-        const gridBits = widen(253952);
-        const memEnd = windowOrigin + memEndOffset;
         const stack2 = widen(KernelWindow.CompilerStack) + resident * slotBits;
-        if (memEnd + gridBits >= stack2 || memEnd + gridBits >= windowLimit) {
+        if (widen(Machine.TaskTableOriginBits) < windowOrigin || widen(Machine.TaskTableEndBits) > windowLimit) {
+          fail("任务表越出内核窗口");
+        }
+        if (widen(Machine.VfsBaseBits) !== widen(Machine.TaskTableEndBits)) {
+          fail("VFS 起点不是任务表终点");
+        }
+        if (widen(Machine.VfsEndBits) < widen(Machine.VfsBaseBits)) {
+          fail("VFS 终点在起点之前");
+        }
+        if (widen(Machine.MemBodiesEndBits) !== widen(Machine.GridBaseBits)) {
+          fail("内存文件正文终点不是终端格子起点");
+        }
+        if (widen(Machine.GridEndBits) >= stack2 || widen(Machine.GridEndBits) >= windowLimit) {
           fail("终端格子写进了编译器栈");
+        }
+        if (widen(Machine.AttrEndBits) >= stack2 || widen(Machine.AttrEndBits) >= windowLimit) {
+          fail("终端属性阵写进了编译器栈");
+        }
+        if (stackOffset <= 0) {
+          fail("编译器栈不在数据下限之上");
         }
         const span = windowLimit - windowOrigin;
         const imageBits = slotBits - span;
-        if (span !== widen(137904128) || imageBits !== widen(16316416) * widen(8)) {
+        if (span !== widen(Machine.SupervisorSpanBits) || imageBits !== widen(Machine.SlotImageBits)) {
           fail("槽尾不是程序暂存的那一段");
         }
         const imageEnd = windowOrigin + slotBits;

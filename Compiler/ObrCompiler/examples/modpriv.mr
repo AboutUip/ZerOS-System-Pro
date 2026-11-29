@@ -1,0 +1,5 @@
+/* M-J 反例夹具：private 头函数只在实现模块内可见，不导出给导入方。 */
+namespace modpriv {
+private deRfun hidden(long x): long;
+deRfun shown(long x): long;
+}

@@ -18,14 +18,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
@@ -52,7 +44,7 @@ deRfun writeErr(long home, string text): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -80,7 +72,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -93,7 +85,7 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, place, chunk) != 0L) {
       return 1L;
     }
@@ -162,8 +154,8 @@ deRfun joinMan(long scratch, long prefixAt, long prefixLen, long name, long name
   if (nameLen < 1L || prefixLen + nameLen > 8192L) {
     return -1L;
   }
-  copySpan(scratch + prefixAt * 8L, scratch, prefixLen);
-  copySpan(name, scratch + prefixLen * 8L, nameLen);
+  obr::oct::copy(scratch + prefixAt * 8L, scratch, prefixLen);
+  obr::oct::copy(name, scratch + prefixLen * 8L, nameLen);
   return prefixLen + nameLen;
 }
 
@@ -237,9 +229,9 @@ deRfun scanDir(long home, long dirPath, long dirLen, long key, long keyLen, long
         if (nlen > 512L) {
           nlen = 512L;
         }
-        copySpan(obr::proc::bytes(home), nameBuf, nlen);
+        obr::oct::copy(obr::proc::bytes(home), nameBuf, nlen);
         if (contains(nameBuf, nlen, key, keyLen) == 1L) {
-          copySpan(dirPath, scratch, dirLen);
+          obr::oct::copy(dirPath, scratch, dirLen);
           long base = dirLen;
           if (dirLen < 1L) {
             return 1L;
@@ -248,7 +240,7 @@ deRfun scanDir(long home, long dirPath, long dirLen, long key, long keyLen, long
             memory::storeOctet(47L, scratch + dirLen * 8L);
             base = dirLen + 1L;
           }
-          copySpan(nameBuf, scratch + base * 8L, nlen);
+          obr::oct::copy(nameBuf, scratch + base * 8L, nlen);
           long full = base + nlen;
           if (full <= 8192L) {
             if (emitLine(home, place, scratch, full) != 0L) {

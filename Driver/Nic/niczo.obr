@@ -1,15 +1,266 @@
-/* flat 网卡驱动：自包含 PIE，不挂 zdll；直接发内核服务 45/41。 */
+/* 常驻网卡驱动骨架：装入后拥有 NIC，回 ARP request 和 ICMP echo request。
+   P6.2 先做 ARP/ICMP responder；IPv4 配置解析、UDP socket、邻居/路由和客户端 ABI 后续补。
+   单函数、直接字节读写，避免在 flat 驱动尚未稳定的多层帧/嵌套调用路径上扩大风险。 */
 import board;
 import memory;
 import obr.os;
 
 deRfun main(): int {
   long home = query(1L, 8L, obr::os::core());
-  memory::store64(1L, home + 128L);
+  if (home == 0L) {
+    home = obr::os::svc(65L);
+  }
+  if (home == 0L) {
+    return 1;
+  }
+  /* 1 + mode 2 virtual；宿主桥把它翻成 OP_CONFIG "virtual"。 */
+  memory::store64(513L, home + 128L);
   obr::os::svc(45L);
-  while (1) {
-    obr::os::svc(41L);
-    obr::os::dwell(1000L);
+  memory::store64(2L, home + 64L);
+
+  long tx = home + 131072L;
+  long rx = home + 163840L;
+
+  while (1L) {
+    memory::store64(2048L, home + 128L);
+    memory::store64(rx, home + 192L);
+    long got = obr::os::svc(43L);
+    if (got >= 28L) {
+      long type = memory::loadOctet(rx + 12L * 8L);
+      if (type < 0L) type = type + 256L;
+      type = type * 256L;
+      long low = memory::loadOctet(rx + 13L * 8L);
+      if (low < 0L) low = low + 256L;
+      type = type + low;
+
+      if (type == 2054L) {
+        /* ARP request for 10.0.0.2. */
+        long op = memory::loadOctet(rx + 20L * 8L);
+        if (op < 0L) op = op + 256L;
+        op = op * 256L;
+        low = memory::loadOctet(rx + 21L * 8L);
+        if (low < 0L) low = low + 256L;
+        op = op + low;
+        if (op == 1L
+            && memory::loadOctet(rx + 38L * 8L) == 10L
+            && memory::loadOctet(rx + 39L * 8L) == 0L
+            && memory::loadOctet(rx + 40L * 8L) == 0L
+            && memory::loadOctet(rx + 41L * 8L) == 2L) {
+          long index = 0L;
+          while (index < 6L) {
+            memory::storeOctet(memory::loadOctet(rx + (22L + index) * 8L), tx + index * 8L);
+            index = index + 1L;
+          }
+          memory::storeOctet(2L, tx + 6L * 8L);
+          memory::storeOctet(0L, tx + 7L * 8L);
+          memory::storeOctet(0L, tx + 8L * 8L);
+          memory::storeOctet(0L, tx + 9L * 8L);
+          memory::storeOctet(0L, tx + 10L * 8L);
+          memory::storeOctet(1L, tx + 11L * 8L);
+          memory::storeOctet(8L, tx + 12L * 8L);
+          memory::storeOctet(6L, tx + 13L * 8L);
+          memory::storeOctet(0L, tx + 14L * 8L);
+          memory::storeOctet(1L, tx + 15L * 8L);
+          memory::storeOctet(8L, tx + 16L * 8L);
+          memory::storeOctet(0L, tx + 17L * 8L);
+          memory::storeOctet(6L, tx + 18L * 8L);
+          memory::storeOctet(4L, tx + 19L * 8L);
+          memory::storeOctet(0L, tx + 20L * 8L);
+          memory::storeOctet(2L, tx + 21L * 8L);
+          memory::storeOctet(2L, tx + 22L * 8L);
+          memory::storeOctet(0L, tx + 23L * 8L);
+          memory::storeOctet(0L, tx + 24L * 8L);
+          memory::storeOctet(0L, tx + 25L * 8L);
+          memory::storeOctet(0L, tx + 26L * 8L);
+          memory::storeOctet(1L, tx + 27L * 8L);
+          memory::storeOctet(10L, tx + 28L * 8L);
+          memory::storeOctet(0L, tx + 29L * 8L);
+          memory::storeOctet(0L, tx + 30L * 8L);
+          memory::storeOctet(2L, tx + 31L * 8L);
+          index = 0L;
+          while (index < 6L) {
+            memory::storeOctet(memory::loadOctet(rx + (22L + index) * 8L), tx + (32L + index) * 8L);
+            index = index + 1L;
+          }
+          index = 0L;
+          while (index < 4L) {
+            memory::storeOctet(memory::loadOctet(rx + (28L + index) * 8L), tx + (38L + index) * 8L);
+            index = index + 1L;
+          }
+          memory::store64(42L, home + 128L);
+          memory::store64(tx, home + 192L);
+          obr::os::svc(42L);
+        }
+      } else if (type == 2048L) {
+        /* IPv4 input: 10.0.0.2 only, ICMP echo request only. */
+        long total = memory::loadOctet(rx + 16L * 8L) * 256L
+          + memory::loadOctet(rx + 17L * 8L);
+        if (total >= 28L && total <= got
+            && memory::loadOctet(rx + 23L * 8L) == 1L
+            && memory::loadOctet(rx + 30L * 8L) == 10L
+            && memory::loadOctet(rx + 31L * 8L) == 0L
+            && memory::loadOctet(rx + 32L * 8L) == 0L
+            && memory::loadOctet(rx + 33L * 8L) == 2L
+            && memory::loadOctet(rx + 34L * 8L) == 8L) {
+          long index = 0L;
+          while (index < 6L) {
+            memory::storeOctet(memory::loadOctet(rx + (6L + index) * 8L), tx + index * 8L);
+            index = index + 1L;
+          }
+          memory::storeOctet(2L, tx + 6L * 8L);
+          memory::storeOctet(0L, tx + 7L * 8L);
+          memory::storeOctet(0L, tx + 8L * 8L);
+          memory::storeOctet(0L, tx + 9L * 8L);
+          memory::storeOctet(0L, tx + 10L * 8L);
+          memory::storeOctet(1L, tx + 11L * 8L);
+          memory::storeOctet(8L, tx + 12L * 8L);
+          memory::storeOctet(0L, tx + 13L * 8L);
+          memory::storeOctet(69L, tx + 14L * 8L);
+          memory::storeOctet(0L, tx + 15L * 8L);
+          memory::storeOctet(total / 256L, tx + 16L * 8L);
+          memory::storeOctet(total % 256L, tx + 17L * 8L);
+          memory::storeOctet(memory::loadOctet(rx + 18L * 8L), tx + 18L * 8L);
+          memory::storeOctet(memory::loadOctet(rx + 19L * 8L), tx + 19L * 8L);
+          memory::storeOctet(0L, tx + 20L * 8L);
+          memory::storeOctet(0L, tx + 21L * 8L);
+          memory::storeOctet(64L, tx + 22L * 8L);
+          memory::storeOctet(1L, tx + 23L * 8L);
+          memory::storeOctet(0L, tx + 24L * 8L);
+          memory::storeOctet(0L, tx + 25L * 8L);
+          memory::storeOctet(10L, tx + 26L * 8L);
+          memory::storeOctet(0L, tx + 27L * 8L);
+          memory::storeOctet(0L, tx + 28L * 8L);
+          memory::storeOctet(2L, tx + 29L * 8L);
+          memory::storeOctet(memory::loadOctet(rx + 26L * 8L), tx + 30L * 8L);
+          memory::storeOctet(memory::loadOctet(rx + 27L * 8L), tx + 31L * 8L);
+          memory::storeOctet(memory::loadOctet(rx + 28L * 8L), tx + 32L * 8L);
+          memory::storeOctet(memory::loadOctet(rx + 29L * 8L), tx + 33L * 8L);
+          /* IP header checksum. */
+          long sum = 0L;
+          index = 14L;
+          while (index + 1L < 34L) {
+            sum = sum + memory::loadOctet(tx + index * 8L) * 256L
+              + memory::loadOctet(tx + (index + 1L) * 8L);
+            index = index + 2L;
+          }
+          sum = sum % 65536L + sum / 65536L;
+          sum = sum % 65536L + sum / 65536L;
+          long check = 65535L - sum;
+          memory::storeOctet(check / 256L, tx + 24L * 8L);
+          memory::storeOctet(check % 256L, tx + 25L * 8L);
+          /* ICMP reply: type 0, copy id/seq/payload, then checksum. */
+          index = 0L;
+          while (index < total - 20L) {
+            memory::storeOctet(memory::loadOctet(rx + (34L + index) * 8L), tx + (34L + index) * 8L);
+            index = index + 1L;
+          }
+          memory::storeOctet(0L, tx + 34L * 8L);
+          memory::storeOctet(0L, tx + 35L * 8L);
+          memory::storeOctet(0L, tx + 36L * 8L);
+          memory::storeOctet(0L, tx + 37L * 8L);
+          sum = 0L;
+          index = 0L;
+          while (index + 1L < total - 20L) {
+            sum = sum + memory::loadOctet(tx + (34L + index) * 8L) * 256L
+              + memory::loadOctet(tx + (35L + index) * 8L);
+            index = index + 2L;
+          }
+          if (index < total - 20L) {
+            sum = sum + memory::loadOctet(tx + (34L + index) * 8L) * 256L;
+          }
+          sum = sum % 65536L + sum / 65536L;
+          sum = sum % 65536L + sum / 65536L;
+          check = 65535L - sum;
+          memory::storeOctet(check / 256L, tx + 36L * 8L);
+          memory::storeOctet(check % 256L, tx + 37L * 8L);
+          memory::store64(total + 14L, home + 128L);
+          memory::store64(tx, home + 192L);
+          obr::os::svc(42L);
+        } else if (memory::loadOctet(rx + 23L * 8L) == 17L
+            && memory::loadOctet(rx + 30L * 8L) == 10L
+            && memory::loadOctet(rx + 31L * 8L) == 0L
+            && memory::loadOctet(rx + 32L * 8L) == 0L
+            && memory::loadOctet(rx + 33L * 8L) == 2L) {
+          /* UDP echo on port 7: swap source/destination ports, keep payload. */
+          long udpLen = memory::loadOctet(rx + 38L * 8L) * 256L
+            + memory::loadOctet(rx + 39L * 8L);
+          long udpTotal = 20L + udpLen;
+          if (udpLen >= 8L && udpTotal <= got
+              && memory::loadOctet(rx + 36L * 8L) == 0L
+              && memory::loadOctet(rx + 37L * 8L) == 7L) {
+            long index = 0L;
+            while (index < 6L) {
+              memory::storeOctet(memory::loadOctet(rx + (6L + index) * 8L), tx + index * 8L);
+              index = index + 1L;
+            }
+            memory::storeOctet(2L, tx + 6L * 8L);
+            memory::storeOctet(0L, tx + 7L * 8L);
+            memory::storeOctet(0L, tx + 8L * 8L);
+            memory::storeOctet(0L, tx + 9L * 8L);
+            memory::storeOctet(0L, tx + 10L * 8L);
+            memory::storeOctet(1L, tx + 11L * 8L);
+            memory::storeOctet(8L, tx + 12L * 8L);
+            memory::storeOctet(0L, tx + 13L * 8L);
+            memory::storeOctet(69L, tx + 14L * 8L);
+            memory::storeOctet(0L, tx + 15L * 8L);
+            memory::storeOctet(udpTotal / 256L, tx + 16L * 8L);
+            memory::storeOctet(udpTotal % 256L, tx + 17L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 18L * 8L), tx + 18L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 19L * 8L), tx + 19L * 8L);
+            memory::storeOctet(0L, tx + 20L * 8L);
+            memory::storeOctet(0L, tx + 21L * 8L);
+            memory::storeOctet(64L, tx + 22L * 8L);
+            memory::storeOctet(17L, tx + 23L * 8L);
+            memory::storeOctet(0L, tx + 24L * 8L);
+            memory::storeOctet(0L, tx + 25L * 8L);
+            memory::storeOctet(10L, tx + 26L * 8L);
+            memory::storeOctet(0L, tx + 27L * 8L);
+            memory::storeOctet(0L, tx + 28L * 8L);
+            memory::storeOctet(2L, tx + 29L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 26L * 8L), tx + 30L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 27L * 8L), tx + 31L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 28L * 8L), tx + 32L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 29L * 8L), tx + 33L * 8L);
+            /* UDP: src = request dst (7), dst = request src. */
+            memory::storeOctet(0L, tx + 34L * 8L);
+            memory::storeOctet(7L, tx + 35L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 34L * 8L), tx + 36L * 8L);
+            memory::storeOctet(memory::loadOctet(rx + 35L * 8L), tx + 37L * 8L);
+            memory::storeOctet(udpLen / 256L, tx + 38L * 8L);
+            memory::storeOctet(udpLen % 256L, tx + 39L * 8L);
+            memory::storeOctet(0L, tx + 40L * 8L);
+            memory::storeOctet(0L, tx + 41L * 8L);
+            index = 0L;
+            while (index < udpLen - 8L) {
+              memory::storeOctet(memory::loadOctet(rx + (42L + index) * 8L), tx + (42L + index) * 8L);
+              index = index + 1L;
+            }
+            long sum = 0L;
+            index = 14L;
+            while (index + 1L < 34L) {
+              sum = sum + memory::loadOctet(tx + index * 8L) * 256L
+                + memory::loadOctet(tx + (index + 1L) * 8L);
+              index = index + 2L;
+            }
+            sum = sum % 65536L + sum / 65536L;
+            sum = sum % 65536L + sum / 65536L;
+            long check = 65535L - sum;
+            memory::storeOctet(check / 256L, tx + 24L * 8L);
+            memory::storeOctet(check % 256L, tx + 25L * 8L);
+            memory::store64(udpTotal + 14L, home + 128L);
+            memory::store64(tx, home + 192L);
+            obr::os::svc(42L);
+          }
+        }
+      }
+    }
+    long sig = obr::os::svc(19L);
+    if (sig == 15L) {
+      memory::store64(0L, home + 64L);
+      obr::os::svc(28L);
+      return 0;
+    }
+    obr::os::dwell(10L);
   }
   return 0;
 }

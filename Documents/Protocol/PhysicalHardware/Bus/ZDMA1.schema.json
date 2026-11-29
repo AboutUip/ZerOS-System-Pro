@@ -1,0 +1,48 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZDMA1",
+  "version": 1,
+  "fullName": "ZerOS DMA Protocol",
+  "document": "PhysicalHardware/Bus/ZDMA1.md",
+  "documentSha256": "fed2816860a0feebb6ef889b766f4bb016bf4de0dbc2b0ff96c8226624de41e0",
+  "fieldTableSha256": "9014215622111f7548979ed9273ea9cd55e4f31a4ce6f988b79b3dc7f9a90059",
+  "tables": [
+    {
+      "section": "1. 描述符",
+      "headers": [
+        "偏移",
+        "字段"
+      ],
+      "rows": [
+        [
+          "`0x00`",
+          "`IOVA_LO`"
+        ],
+        [
+          "`0x04`",
+          "`IOVA_HI`（v1=0）"
+        ],
+        [
+          "`0x08`",
+          "`LENGTH`（1–1 MiB）"
+        ],
+        [
+          "`0x0C`",
+          "`FLAGS`：TO_DEV/FROM_DEV/IE/FENCE/FIRST/LAST"
+        ],
+        [
+          "`0x0E`",
+          "`STATUS`：OWN/DONE/ERROR/CANCELLED"
+        ],
+        [
+          "`0x10`",
+          "`COOKIE` u64"
+        ],
+        [
+          "`0x18`",
+          "`RESERVED` 8 B，必须 0"
+        ]
+      ]
+    }
+  ]
+}

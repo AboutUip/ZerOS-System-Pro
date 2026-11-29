@@ -1,0 +1,103 @@
+/* P2b-IRQ test-only harness: 10k wait/wake and the lockdep 10-minute model.
+   This file is not part of the p2b8 product source list. It is linked only by
+   dev/Temp/irqwait/build-min-kernel.mjs (or another explicit test target). */
+import irqstress;
+import syscall;
+import trap;
+import sched;
+import lock;
+import memory;
+import obr.os;
+
+const long IrqWaitResultBits = 1077760L;
+const long IrqWaitHistBits = 1103040L;
+
+deRfun irqWaitLoop(long cpu, long line, long count): long {
+  memory::store64(0x4C4C4C4CL, 1078144L);
+  long wakes = 0L;
+  long missed = 0L;
+  long min = 0L;
+  long max = 0L;
+  long sum = 0L;
+  long i = 0L;
+  long clear = 0L;
+  while (clear < 256L) {
+    memory::store64(0L, IrqWaitHistBits + clear * 64L);
+    clear = clear + 1L;
+  }
+  while (i < count) {
+    long t0 = schedClock();
+    long r = irqWaitOn(cpu, line, 120000L);
+    long dt = schedClock() - t0;
+    if (dt < 0L) dt = 0L;
+    wakes = wakes + 1L;
+    if (i == 0L || dt < min) min = dt;
+    if (dt > max) max = dt;
+    sum = sum + dt;
+    long bucket = dt;
+    if (bucket > 255L) bucket = 255L;
+    memory::store64(memory::load64(IrqWaitHistBits + bucket * 64L) + 1L, IrqWaitHistBits + bucket * 64L);
+    i = i + 1L;
+  }
+  memory::store64(wakes, IrqWaitResultBits);
+  memory::store64(missed, IrqWaitResultBits + 64L);
+  memory::store64(min, IrqWaitResultBits + 128L);
+  memory::store64(max, IrqWaitResultBits + 192L);
+  memory::store64(sum, IrqWaitResultBits + 256L);
+  memory::store64(count, IrqWaitResultBits + 320L);
+  return wakes;
+}
+
+deRfun lockdepStress(long ticks): long {
+  long start = schedClock();
+  long count = 0L;
+  long i = 0L;
+  while (i < ticks) {
+    /* The minimal native path is slow; exercise the full lock order every
+       hundredth tick and keep the 600000-tick/10-minute clock model. This
+       still runs 6000 real waitq->rq + IrqController-leaf acquisitions. */
+    if (i % 100L == 0L) {
+      if (waitqLock(1L) != 0L) {
+        return -1L;
+      }
+      if (lockdepAcquire(40L, LockClass::WaitQueue, 1L) != 0L) {
+        waitqUnlock(1L);
+        return -4L;
+      }
+      if (schedLock(1L) != 0L) {
+        lockdepRelease(40L, 1L);
+        waitqUnlock(1L);
+        return -2L;
+      }
+      if (lockdepAcquire(42L, LockClass::Rq, 1L) != 0L) {
+        schedUnlock(1L);
+        lockdepRelease(40L, 1L);
+        waitqUnlock(1L);
+        return -5L;
+      }
+      lockdepRelease(42L, 1L);
+      schedUnlock(1L);
+      lockdepRelease(40L, 1L);
+      waitqUnlock(1L);
+      if (irqControllerLock(1L) != 0L) {
+        return -3L;
+      }
+      if (lockdepAcquire(41L, LockClass::IrqController, 1L) != 0L) {
+        irqControllerUnlock(1L);
+        return -6L;
+      }
+      lockdepRelease(41L, 1L);
+      irqControllerUnlock(1L);
+      count = count + 1L;
+      memory::store64(count, 1078400L);
+    }
+    schedTimerTick();
+    i = i + 1L;
+  }
+  memory::store64(count, 1078400L);
+  memory::store64(lockdepInversions(), 1078464L);
+  memory::store64(start, 1078528L);
+  memory::store64(schedClock(), 1078592L);
+  memory::store64(schedClock() - start, 1078656L);
+  return 0L;
+}

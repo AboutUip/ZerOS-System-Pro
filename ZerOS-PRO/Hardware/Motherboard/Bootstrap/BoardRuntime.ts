@@ -68,10 +68,20 @@ export namespace ZerOS {
           await CpuSeatRoot.Hardware.Motherboard.runInstructionLines(logo);
         }
         markBoot("logo");
-        await CpuSeatRoot.Hardware.Motherboard.probeCpu();
-        markBoot("probe");
-        ExpansionSeatRoot.Hardware.Motherboard.bootExpansionPorts();
-        markBoot("ports");
+        try {
+          ExpansionSeatRoot.Hardware.Motherboard.bootExpansionPorts();
+          markBoot("ports");
+        } catch {
+          markBoot("ports-failed");
+        }
+        try {
+          await CpuSeatRoot.Hardware.Motherboard.probeCpu();
+          markBoot("probe");
+        } catch {
+          /* A failed AP probe must not prevent the resident kernel from
+             reading /kernel/start through the already-booted NAS port. */
+          markBoot("probe-failed");
+        }
         seated = true;
       }
     }

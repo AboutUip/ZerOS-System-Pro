@@ -2,8 +2,8 @@
  * v1 trace 验收入口。
  *
  * 用法：
- *   node Compiler/Debugger/Tools/ztrace-gate.mjs --file dev/Debug/ztrace-acceptance/capture.json --require-features
- *   node Compiler/Debugger/Tools/ztrace-gate.mjs --file dev/Debug/ztrace-corpus/capture.json --require-corpus --baseline dev/Debug/ztrace-corpus-base/capture.json
+ *   node Compiler/Debugger/Tools/ztrace-gate.mjs --file ztrace-out/ztrace-acceptance/capture.json --require-features
+ *   node Compiler/Debugger/Tools/ztrace-gate.mjs --file ztrace-out/ztrace-corpus/capture.json --require-corpus --baseline ztrace-out/ztrace-corpus-base/capture.json
  *
  * 只读 capture.json 和语料清单，不启动浏览器。
  * 结构校验复用 ztrace-check.mjs，结构对比复用 ztrace-diff.mjs。

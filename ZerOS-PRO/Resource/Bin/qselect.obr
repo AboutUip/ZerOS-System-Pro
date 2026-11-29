@@ -10,6 +10,7 @@
    诊断英文 ASCII，描述符 2，前缀 qselect:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -150,9 +151,9 @@ deRfun main(): int {
     long nameAt = obr::proc::bytes(home);
     if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
       long path = obr::proc::alloc(home, 8192L * 8L);
-      copySpan(dir, path, dirLen);
+      obr::oct::copy(dir, path, dirLen);
       memory::storeOctet(47L, path + dirLen * 8L);
-      copySpan(nameAt, path + (dirLen + 1L) * 8L, nlen);
+      obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
       long plen = dirLen + 1L + nlen;
       if (nqsLoad(home, st, buf, path, plen) == 0L) {
         long hit = 1L;

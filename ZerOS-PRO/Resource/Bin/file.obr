@@ -23,14 +23,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -63,7 +55,7 @@ deRfun writeSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -199,7 +191,7 @@ deRfun readAll(long home, long fd, long buf, long max, long* size): long {
     if (n == 0L) {
       break;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, n);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, n);
     total = total + n;
     offset = offset + n;
   }

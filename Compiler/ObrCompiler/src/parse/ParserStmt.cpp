@@ -41,6 +41,16 @@ namespace parse {
       expect(Tok::Semi, "throw 缺少 ;");
       return finishStmt(std::move(stmt), opened);
     }
+    /* M-H：defer / assert / panic。三者都是语句，不进表达式管道。 */
+    if (eat(Tok::Defer)) {
+      return parseStmtDefer(opened);
+    }
+    if (eat(Tok::Assert)) {
+      return parseStmtAssert(opened);
+    }
+    if (eat(Tok::Panic)) {
+      return parseStmtPanic(opened);
+    }
     if (eat(Tok::Switch)) {
       return parseStmtSwitch(opened);
     }
@@ -131,6 +141,75 @@ namespace parse {
   Stmt Parser::finishStmt(Stmt stmt, int opened) {
     if (stmt.line == 0) stmt.line = opened;
     return stmt;
+  }
+
+  /* M-H：`defer 表达式;`（调用或赋值）。执行到这一句时登记进析构记录栈，
+     出口（作用域退出/return/失败传播/放弃清扫）按 LIFO 执行。 */
+  Stmt Parser::parseStmtDefer(int opened) {
+    Stmt stmt;
+    stmt.kind = Stmt::Kind::Defer;
+    if (check(Tok::Semi)) fail("defer 后面缺少表达式");
+    /* 只有表达式语句能 defer（调用或赋值）；声明/控制语句在这里就直接拒绝。 */
+    if (check(Tok::Var) || check(Tok::Const) || check(Tok::If) || check(Tok::While)
+      || check(Tok::For) || check(Tok::Switch) || check(Tok::Return) || check(Tok::Break)
+      || check(Tok::Continue) || check(Tok::Goto) || check(Tok::Defer) || check(Tok::Assert)
+      || check(Tok::Panic) || check(Tok::Zap) || check(Tok::Try) || check(Tok::Throw)) {
+      fail("defer 后面必须是表达式（调用或赋值）");
+    }
+    stmt.expr = parseExpr();
+    expect(Tok::Semi, "defer 缺少 ;");
+    return finishStmt(std::move(stmt), opened);
+  }
+
+  /* M-H：assert 的括号形前瞻：`(` 整组闭合后紧跟 `;` 或 `,`。
+     `assert (a) && b;` 的闭括号后是 `&&`，仍按普通表达式解析。 */
+  bool Parser::assertParenAhead() const {
+    if (!check(Tok::LParen)) return false;
+    int depth = 0;
+    for (int index = at_; index < static_cast<int>(tokens_.size()); index += 1) {
+      const Tok kind = tokens_[static_cast<std::size_t>(index)].kind;
+      if (kind == Tok::End) return false;
+      if (kind == Tok::LParen) depth += 1;
+      else if (kind == Tok::RParen) {
+        depth -= 1;
+        if (depth != 0) continue;
+        const std::size_t after = static_cast<std::size_t>(index) + 1;
+        if (after >= tokens_.size()) return false;
+        const Tok next = tokens_[after].kind;
+        return next == Tok::Semi || next == Tok::Comma;
+      }
+    }
+    return false;
+  }
+
+  /* M-H：`assert 表达式 [, "消息"];`——失败 = panic（带 file:line）。
+     括号形 `assert (条件, "消息");` 与无括号形同一结果。 */
+  Stmt Parser::parseStmtAssert(int opened) {
+    Stmt stmt;
+    stmt.kind = Stmt::Kind::Assert;
+    const bool parenthesized = assertParenAhead();
+    if (parenthesized) expect(Tok::LParen, "assert 缺少 (");
+    if (check(Tok::Semi) || check(Tok::RParen)) fail("assert 后面缺少条件");
+    stmt.expr = parseExpr();
+    if (eat(Tok::Comma)) {
+      if (!check(Tok::StringLit)) fail("assert 的消息必须是字符串字面量");
+      stmt.message = take().text;
+    }
+    if (parenthesized) expect(Tok::RParen, "assert 缺少 )");
+    expect(Tok::Semi, "assert 缺少 ;");
+    return finishStmt(std::move(stmt), opened);
+  }
+
+  /* M-H：`panic("消息");`——不可恢复停机（消息 + file:line 写 fd 2 后 halt）。 */
+  Stmt Parser::parseStmtPanic(int opened) {
+    Stmt stmt;
+    stmt.kind = Stmt::Kind::Panic;
+    expect(Tok::LParen, "panic 缺少 (");
+    if (!check(Tok::StringLit)) fail("panic 的实参必须是字符串字面量");
+    stmt.message = take().text;
+    expect(Tok::RParen, "panic 缺少 )");
+    expect(Tok::Semi, "panic 缺少 ;");
+    return finishStmt(std::move(stmt), opened);
   }
 
   Stmt Parser::parseStmtTry(int opened) {

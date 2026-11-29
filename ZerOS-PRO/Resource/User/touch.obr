@@ -1,0 +1,19 @@
+/* P3 touch：创建/保留文件（不截断）。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 2L) {
+    obr::sys::puts(2L, home, "touch: path required\n");
+    obr::sys::exit(2L);
+  }
+  long path = obr::sys::cstr(home, obr::sys::argPtr(home, 1L), obr::sys::argLen(home, 1L));
+  long fd = obr::sys::openAt(path, 3L);
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "touch: failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::close(fd);
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -5,6 +5,7 @@ namespace nas {
 deRfun ready(): long;
 /* 查看路径。成功时 kind 是 1 文件或 2 目录，size 是八位组数。返回值是 ZNP1 状态，0 是成功。 */
 deRfun stat(string path, long* kind, long* size): long;
+deRfun statMeta(string path, long* kind, long* size, long* mode, long* uid, long* gid): long;
 /* 打开。mode 0 只读，1 只写并截断，2 读写，3 追加。成功时 handle 是 1 到 32。 */
 deRfun open(string path, long mode, long* handle): long;
 /* 关闭句柄。 */
@@ -25,6 +26,9 @@ deRfun readdir(string path, long index, span[byte] name, long* got): long;
 deRfun readdirKind(): long;
 deRfun readdirSize(): long;
 deRfun readdirStamp(): long;
+deRfun readdirMode(): long;
+deRfun readdirUid(): long;
+deRfun readdirGid(): long;
 deRfun statStamp(): long;
 /* 创建这一层目录。父层必须已经存在。 */
 deRfun mkdir(string path): long;
@@ -34,6 +38,7 @@ deRfun unlink(string path): long;
 deRfun rename(string from, string to): long;
 /* 下面这些和上面同名操作相同，路径是已经放在位元线上的字符串：先一个 64 位长度，再每个八位组隔 8 位。 */
 deRfun statAt(long path, long* kind, long* size): long;
+deRfun statMetaAt(long path, long* kind, long* size, long* mode, long* uid, long* gid): long;
 deRfun openAt(long path, long mode, long* handle): long;
 deRfun readdirAt(long path, long index, long address, long capacity, long* got): long;
 deRfun readdirAt(long path, long index, span[byte] name, long* got): long;
@@ -42,6 +47,10 @@ deRfun readdirCached(long index, long address, long capacity, long* got): long;
 deRfun readdirCached(long index, span[byte] name, long* got): long;
 deRfun mkdirAt(long path): long;
 deRfun unlinkAt(long path): long;
+/* 把计数字符串路径的访问时间和修改时间写回 NAS。两个时间都是从 Unix 纪元起的毫秒。 */
+deRfun utimeAt(long path, long atime, long mtime): long;
+/* 把计数字符串路径的权限位和属主/属组写回 NAS。 */
+deRfun metaAt(long path, long mode, long uid, long gid): long;
 /* 两条路径都是计数字符串，分别放进槽 0 和槽 1。 */
 deRfun renameAt(long from, long to): long;
 }

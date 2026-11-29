@@ -11,6 +11,7 @@
    诊断英文 ASCII，描述符 2，前缀 strip:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -23,7 +24,7 @@ deRfun readAt(long home, long fd, long off, long count, long out): long {
   if (got < 0L) {
     return 0L;
   }
-  copySpan(obr::proc::bytes(home), out, got);
+  obr::oct::copy(obr::proc::bytes(home), out, got);
   return got;
 }
 
@@ -99,13 +100,13 @@ deRfun main(): int {
       continue;
     }
     long removed = 0L;
-    copySpan(at, name, len);
+    obr::oct::copy(at, name, len);
     long next = putText(name, len, ".debug");
     plant(home, name, next);
     if (obr::proc::unlink(home) == 0L) {
       removed = removed + 1L;
     }
-    copySpan(at, name, len);
+    obr::oct::copy(at, name, len);
     next = putText(name, len, ".zap");
     plant(home, name, next);
     if (obr::proc::unlink(home) == 0L) {

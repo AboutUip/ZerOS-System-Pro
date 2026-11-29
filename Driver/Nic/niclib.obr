@@ -49,7 +49,7 @@ export deRfun nic::configure(long mode, long address, long port): long {
   long base40 = base32 * 256L;
   long base48 = base32 * base16;
   long base56 = base48 * 256L;
-  if ((mode != 0L && mode != 1L) || address < 0L || address > base32 - 1L || port < 0L || port > 65535L) {
+  if ((mode != 0L && mode != 1L && mode != 2L) || address < 0L || address > base32 - 1L || port < 0L || port > 65535L) {
     return 7L;
   }
   long a = (address / base24) % 256L;

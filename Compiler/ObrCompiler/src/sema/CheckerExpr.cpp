@@ -19,7 +19,9 @@ namespace sema {
 
   bool Checker::fallibleExpr(const Expr& expr) const {
     if (expr.kind == Expr::Kind::Call || expr.kind == Expr::Kind::VirtualCall) {
-      /* M-B：span 的 sub 子切片（-11）越界走 Plan 2 失败值；下标（Binary [）同。 */
+      /* M-B：span 的 sub 子切片（-11）越界走 Plan 2 失败值；下标（Binary [）同。
+         M-F：间接调用（-30）在调用点判空，空指针产生失败值（code 4）——总是可失败。 */
+      if (expr.integer == -30) return true;
       if (expr.integer < 0) return expr.integer == -21 || expr.integer == -26 || expr.integer == -11;
       return (*functions_)[static_cast<std::size_t>(expr.integer)].fails;
     }
@@ -50,6 +52,8 @@ namespace sema {
     }
     if (expr.kind == Expr::Kind::StructLiteral) fail("结构体/类字面量只能用于 const");
     if (expr.kind == Expr::Kind::StructConst || expr.kind == Expr::Kind::ClassConst) return;
+    /* M-F：`&函数名` 的类型在 checkExprUnary 里已经定好（FnAddr）。 */
+    if (expr.kind == Expr::Kind::FnAddr) return;
     if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitFloat || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitString || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) return;
     if (expr.kind == Expr::Kind::Name) {
       checkExprName(expr);
@@ -101,6 +105,8 @@ namespace sema {
       checkExpr(expr.kids[2]);
       if (expr.kids[0].type == TypeKind::Void || expr.kids[1].type == TypeKind::Void || expr.kids[2].type == TypeKind::Void) fail("三元表达式不能是 void");
       if (expr.kids[1].type == TypeKind::Struct || expr.kids[2].type == TypeKind::Struct) fail("三元表达式不能选结构体值");
+      /* M-G：union 是裸重解释的多字值，三元同结构体不选。 */
+      if (expr.kids[1].type == TypeKind::Union || expr.kids[2].type == TypeKind::Union) fail("三元表达式不能选 union 值");
       /* M-B：span 是两字值，三元同结构体不选。 */
       if (expr.kids[1].type == TypeKind::Span || expr.kids[2].type == TypeKind::Span) fail("三元表达式不能选 span 值");
       if (expr.kids[1].type != expr.kids[2].type) fail("三元表达式的两个分支类型必须相同");
@@ -157,6 +163,8 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         const bool keyed = object.type == TypeKind::Set || object.type == TypeKind::Map;
         /* 集合的键按装箱引用散列（身份比较），结构体做键会失去值语义——拒绝。 */
         if (keyed && object.pointee == TypeKind::Struct) fail("集合的键不能是结构体");
+        /* M-G：union 同结构体——键按装箱引用散列会失去裸重解释的值语义。 */
+        if (keyed && object.pointee == TypeKind::Union) fail("集合的键不能是 union");
         if (keyed && method == "has" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
@@ -301,6 +309,15 @@ void Checker::checkExprCall(Expr& expr) {
         checkExprSpanCtor(expr);
         return;
       }
+      /* M-F：解析器直接收成的间接调用（`table[i](...)` / `(*p)(...)`）：kids[0] 是被调值。 */
+      if (expr.integer == -30) {
+        checkExprFnCall(expr, false);
+        return;
+      }
+      /* 成员调用 -4 的成员名在下面会被改写成 Class::name，先留一份给 fn 字段回退。 */
+      const std::string memberName = expr.text;
+      const std::string plainName = expr.text;
+      const std::size_t plainArgs = expr.kids.size();
       for (Expr& argument : expr.kids) checkExpr(argument);
       if (expr.integer == -4 && !expr.kids.empty() && collection(expr.kids[0].type)) {
         checkExprCollectionCall(expr);
@@ -356,11 +373,20 @@ void Checker::checkExprCall(Expr& expr) {
         expr.type = TypeKind::Int;
         return;
       }
+      /* M-F：没有同名函数时，名字/成员可能是 fn 值——`fptr(...)`、`obj.cb(...)` 收成间接调用。
+         方法回退可能往 kids 头插了 this 并改写过名字，先还原再按值解析。 */
+      if (chosen < 0) {
+        expr.text = plainName;
+        while (expr.kids.size() > plainArgs) expr.kids.erase(expr.kids.begin());
+        if (tryFnValueCall(expr, memberName)) return;
+      }
       if (chosen < 0) {
         /* M-C：先给 out/ref 实参形状的专门诊断（bad-out-literal 口径）。
-           M-D：再给 volatile 指针隐式互转的专门诊断。 */
+           M-D：再给 volatile 指针隐式互转的专门诊断。
+           M-F：再给 fn 失败性收窄的专门诊断。 */
         rejectOutArgShapes(expr.text, expr.kids);
         rejectVolatileArgShapes(expr.text, expr.kids);
+        rejectFnArgShapes(expr.text, expr.kids);
         fail(widenedCount > 1 ? "调用 " + expr.text + " 有多个可加宽的函数" : "没有函数 " + expr.text);
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(chosen)];
@@ -405,6 +431,7 @@ void Checker::checkExprName(Expr& expr) {
       if (slot == nullptr) {
         const auto found = moduleConsts_.find(expr.text);
         if (found != moduleConsts_.end()) {
+          checkConstAccess(expr.text);
           expr = found->second;
           return;
         }
@@ -530,9 +557,31 @@ void Checker::checkExprMember(Expr& expr) {
         expr.altName.clear();
         return;
       }
-      const bool aggregate = expr.kids[0].type == TypeKind::Struct;
-      const bool structPointer = expr.kids[0].type == TypeKind::Ptr && expr.kids[0].pointee == TypeKind::Struct;
+      const bool aggregate = expr.kids[0].type == TypeKind::Struct || expr.kids[0].type == TypeKind::Union;
+      const bool structPointer = expr.kids[0].type == TypeKind::Ptr
+        && (expr.kids[0].pointee == TypeKind::Struct || expr.kids[0].pointee == TypeKind::Union);
       if (aggregate || structPointer) {
+        if (expr.kids[0].type == TypeKind::Union
+          || (expr.kids[0].type == TypeKind::Ptr && expr.kids[0].pointee == TypeKind::Union)) {
+          /* M-G：union 成员全在偏移 0，按成员自己的值宽读写（字节密度，裸重解释）。 */
+          const UnionDecl* decl = findUnion(expr.kids[0].typeName);
+          if (decl == nullptr) fail("没有 union " + expr.kids[0].typeName);
+          expr.prefix = expr.kids[0].type == TypeKind::Union;
+          for (const Field& member : decl->fields) {
+            if (member.name != expr.text) continue;
+            checkFieldAccess(member);
+            expr.integer = member.offset;
+            expr.type = member.type;
+            expr.pointee = member.pointee;
+            expr.alt = member.alt;
+            expr.typeName = member.typeName;
+            expr.altName = member.altName;
+            expr.packedAccess = true;
+            expr.fieldWidth = member.width;
+            return;
+          }
+          fail("没有成员 " + expr.text);
+        }
         const StructDecl* decl = findStruct(expr.kids[0].typeName);
         if (decl == nullptr) fail("没有结构体 " + expr.kids[0].typeName);
         expr.prefix = aggregate;
@@ -545,6 +594,9 @@ void Checker::checkExprMember(Expr& expr) {
           expr.alt = field.alt;
           expr.typeName = field.typeName;
           expr.altName = field.altName;
+          /* M-G：packed 结构体的字段按字节密度读写（宽度即成员值宽）。 */
+          expr.packedAccess = decl->packed;
+          expr.fieldWidth = field.width;
           return;
         }
         fail("没有字段 " + expr.text);
@@ -631,9 +683,19 @@ void Checker::checkExprCast(Expr& expr) {
     }
 
 void Checker::checkExprUnary(Expr& expr) {
+      /* M-F：`&函数名` 取函数地址（对「& 只能取变量地址」开函数名例外）。
+         变量优先：同名的可寻址变量仍走变量取址。绑定方法带上下文，明确拒绝。 */
+      if (expr.op == Tok::BitAnd && expr.kids.size() == 1 && expr.kids[0].kind == Expr::Kind::Member) {
+        fail("& 不能取绑定方法的地址：函数指针是裸代码地址，不带闭包上下文");
+      }
+      if (expr.op == Tok::BitAnd && expr.kids.size() == 1 && expr.kids[0].kind == Expr::Kind::Name
+        && find(expr.kids[0].text) == nullptr && moduleConsts_.find(expr.kids[0].text) == moduleConsts_.end()) {
+        checkExprFnAddress(expr);
+        return;
+      }
       checkExpr(expr.kids[0]);
       if (expr.op == Tok::BitAnd) {
-        if (expr.kids[0].kind != Expr::Kind::Name) fail("& 只能取变量的地址");
+        if (expr.kids[0].kind != Expr::Kind::Name) fail("& 只能取变量或函数的地址（不支持闭包/绑定方法）");
         /* M-B：span 是两字值，不开放取址（要地址写 .data）。 */
         if (expr.kids[0].type == TypeKind::Span) fail("span 变量不能取址，用 .data/.count");
         expr.type = TypeKind::Ptr;
@@ -646,7 +708,8 @@ void Checker::checkExprUnary(Expr& expr) {
         if (expr.kids[0].type != TypeKind::Ptr) fail("* 只能用于指针");
         expr.type = expr.kids[0].pointee;
         expr.typeName = expr.kids[0].typeName;
-        expr.pointee = expr.kids[0].pointee == TypeKind::Struct ? TypeKind::None : expr.kids[0].pointee;
+        expr.pointee = (expr.kids[0].pointee == TypeKind::Struct || expr.kids[0].pointee == TypeKind::Union)
+          ? TypeKind::None : expr.kids[0].pointee;
         return;
       }
       if (expr.op == Tok::Not) {
@@ -700,9 +763,21 @@ void Checker::checkExprAssign(Expr& expr) {
             || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("结构体整值赋值的右边必须是变量、字段、下标或调用结果");
+        } else if (dest == TypeKind::Union || expr.kids[1].type == TypeKind::Union) {
+          /* M-G：union 整值赋值 = 同一 union 的字节块拷贝（裸重解释不跨类型）。 */
+          if (dest != TypeKind::Union || expr.kids[1].type != TypeKind::Union || expr.kids[0].typeName != expr.kids[1].typeName) fail("union 赋值必须是同一类型");
+          const Expr& rhs = expr.kids[1];
+          const bool rhsOk = rhs.kind == Expr::Kind::Name || rhs.kind == Expr::Kind::Member
+            || (rhs.kind == Expr::Kind::Binary && rhs.op == Tok::LBracket)
+            || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
+            || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
+          if (!rhsOk) fail("union 整值赋值的右边必须是变量、字段、下标或调用结果");
         } else if (volatileOnlyMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee)) {
           /* M-D：volatile↔普通指针隐式互转拒绝，显式转换才放行。 */
           fail("volatile 指针和普通指针不能隐式互转，要显式转换");
+        } else if (fnFailsNarrowing(expr.kids[1], dest, expr.kids[0].typeName)) {
+          /* M-F：失败性收窄拒绝（可失败 fn 不能赋给不可失败 fn）。 */
+          fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         } else if (!fits(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].alt, expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee, expr.kids[0].volatilePointee) && !(dest == TypeKind::Ptr && integral(expr.kids[1].type))) {
           fail("赋值类型不一致");
         }
@@ -745,15 +820,17 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       const bool leftNull = expr.kids[0].kind == Expr::Kind::LitNull;
       const bool rightNull = expr.kids[1].kind == Expr::Kind::LitNull;
       if (expr.kids[0].type == TypeKind::Struct || expr.kids[1].type == TypeKind::Struct) fail("结构体不能比较（按字段比较）");
+      /* M-G：union 同结构体，不能整值比较（按成员的当前重解释视图比较）。 */
+      if (expr.kids[0].type == TypeKind::Union || expr.kids[1].type == TypeKind::Union) fail("union 不能比较（按成员比较）");
       /* M-B：span 是两字值，同结构体不比较（按 .data/.count 比较）。 */
       if (expr.kids[0].type == TypeKind::Span || expr.kids[1].type == TypeKind::Span) fail("span 不能比较（按 .data/.count 比较）");
       if ((collection(left) && (rightNull || sameCollection(expr.kids[1], left, expr.kids[0].typeName, expr.kids[0].altName))) || (collection(right) && leftNull)) {
         expr.type = TypeKind::Boolean;
         return;
       }
-      /* 类引用/接口引用的 == 是引用相等，可与 null 比较。 */
-      const bool leftRef = left == TypeKind::Ptr || left == TypeKind::Interface;
-      const bool rightRef = right == TypeKind::Ptr || right == TypeKind::Interface;
+      /* 类引用/接口引用的 == 是引用相等，可与 null 比较。M-F：fn 值同样按代码地址比较（可与 null 比）。 */
+      const bool leftRef = left == TypeKind::Ptr || left == TypeKind::Interface || left == TypeKind::Fn;
+      const bool rightRef = right == TypeKind::Ptr || right == TypeKind::Interface || right == TypeKind::Fn;
       if (leftRef && (rightNull || (rightRef && left == right && expr.kids[0].typeName == expr.kids[1].typeName))) {
         expr.type = TypeKind::Boolean;
         return;

@@ -1,0 +1,7 @@
+/* P3 auth token 原语：用户态 KDF 校验通过后，由 CAP_AUTH 二进制 mint；
+   login_commit 一次性消费。P3 bootstrap 先以 euid 0 作为 minter 门禁，
+   capability/manifest 绑定在后续权限阶段替换。 */
+deRfun authInit(): long;
+deRfun authMint(long pid, long targetUid, long targetGid, long ttyFd, long purpose): long;
+deRfun authCommit(long pid, long token, long flagsAt): long;
+deRfun authActive(long token): long;

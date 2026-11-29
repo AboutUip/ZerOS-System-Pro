@@ -1,0 +1,220 @@
+import nic;
+
+class NicDesc {
+  long cookie;
+  long length;
+  long state;
+  long completed;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun nicTxSlots(): array[NicDesc] {
+  static array[NicDesc] table = new array[NicDesc](8);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 8L) {
+      table[index] = new NicDesc();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun nicRxSlots(): array[NicDesc] {
+  static array[NicDesc] table = new array[NicDesc](8);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 8L) {
+      table[index] = new NicDesc();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun nicStats(): array[long] {
+  static array[long] stats = new array[long](8);
+  return stats;
+}
+
+deRfun nicInit(): long {
+  array[NicDesc] tx = nicTxSlots();
+  array[NicDesc] rx = nicRxSlots();
+  long index = 0L;
+  while (index < 8L) {
+    tx[index].cookie = 0L;
+    tx[index].length = 0L;
+    tx[index].state = 0L;
+    tx[index].completed = 0L;
+    rx[index].cookie = 0L;
+    rx[index].length = 0L;
+    rx[index].state = 0L;
+    rx[index].completed = 0L;
+    index = index + 1L;
+  }
+  array[long] stats = nicStats();
+  index = 0L;
+  while (index < 8L) {
+    stats[index] = 0L;
+    index = index + 1L;
+  }
+  if (nicTx(1L, 64L) != 0L || nicTxCount() != 1L || nicTxPending() != 1L) {
+    return -1L;
+  }
+  if (nicTx(1L, 64L) != -17L) {
+    return -2L;
+  }
+  if (nicCompleteTx(1L, 64L) != 0L || nicTxPending() != 0L) {
+    return -3L;
+  }
+  if (nicTx(1L, 64L) != 0L || nicTxCount() != 2L) {
+    return -4L;
+  }
+  if (nicRx(2L, 128L) != 0L || nicRxCount() != 1L || nicRxPending() != 1L) {
+    return -5L;
+  }
+  if (nicCompleteRx(2L, 128L) != 0L || nicRxPending() != 0L) {
+    return -6L;
+  }
+  if (nicTx(0L, 64L) != -22L || nicCompleteTx(99L, 1L) != -3L) {
+    return -7L;
+  }
+  /* 两个 TX cookie 的 descriptor 互不覆盖。 */
+  if (nicTx(3L, 32L) != 0L || nicTx(4L, 48L) != 0L) {
+    return -8L;
+  }
+  if (tx[1L].cookie != 3L || tx[2L].cookie != 4L
+      || tx[1L].state != 1L || tx[2L].state != 1L) {
+    return -9L;
+  }
+  if (nicCompleteTx(3L, 32L) != 0L
+      || tx[1L].state != 2L || tx[1L].completed != 32L
+      || tx[2L].state != 1L || tx[2L].completed != 0L) {
+    return -10L;
+  }
+  nicCompleteTx(4L, 48L);
+  return 0L;
+}
+
+deRfun nicTx(long cookie, long length): long {
+  if (cookie < 1L || length < 1L || length > 65536L) {
+    nicStats()[7L] = nicStats()[7L] + 1L;
+    return -22L;
+  }
+  array[NicDesc] table = nicTxSlots();
+  long freeIndex = -1L;
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L && table[index].cookie == cookie) {
+      nicStats()[7L] = nicStats()[7L] + 1L;
+      return -17L;
+    }
+    if (table[index].state != 1L && freeIndex < 0L) {
+      freeIndex = index;
+    }
+    index = index + 1L;
+  }
+  if (freeIndex < 0L) {
+    nicStats()[7L] = nicStats()[7L] + 1L;
+    return -28L;
+  }
+  table[freeIndex].cookie = cookie;
+  table[freeIndex].length = length;
+  table[freeIndex].state = 1L;
+  table[freeIndex].completed = 0L;
+  nicStats()[0L] = nicStats()[0L] + 1L;
+  nicStats()[2L] = nicStats()[2L] + 1L;
+  return 0L;
+}
+
+deRfun nicRx(long cookie, long length): long {
+  if (cookie < 1L || length < 1L || length > 65536L) {
+    nicStats()[7L] = nicStats()[7L] + 1L;
+    return -22L;
+  }
+  array[NicDesc] table = nicRxSlots();
+  long freeIndex = -1L;
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L && table[index].cookie == cookie) {
+      nicStats()[7L] = nicStats()[7L] + 1L;
+      return -17L;
+    }
+    if (table[index].state != 1L && freeIndex < 0L) {
+      freeIndex = index;
+    }
+    index = index + 1L;
+  }
+  if (freeIndex < 0L) {
+    nicStats()[7L] = nicStats()[7L] + 1L;
+    return -28L;
+  }
+  table[freeIndex].cookie = cookie;
+  table[freeIndex].length = length;
+  table[freeIndex].state = 1L;
+  table[freeIndex].completed = 0L;
+  nicStats()[1L] = nicStats()[1L] + 1L;
+  nicStats()[3L] = nicStats()[3L] + 1L;
+  return 0L;
+}
+
+deRfun nicCompleteTx(long cookie, long bytes): long {
+  array[NicDesc] table = nicTxSlots();
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L && table[index].cookie == cookie) {
+      if (bytes < 0L || bytes > table[index].length) {
+        return -22L;
+      }
+      table[index].state = 2L;
+      table[index].completed = bytes;
+      nicStats()[2L] = nicStats()[2L] - 1L;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -3L;
+}
+
+deRfun nicCompleteRx(long cookie, long bytes): long {
+  array[NicDesc] table = nicRxSlots();
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L && table[index].cookie == cookie) {
+      if (bytes < 0L || bytes > table[index].length) {
+        return -22L;
+      }
+      table[index].state = 2L;
+      table[index].completed = bytes;
+      nicStats()[3L] = nicStats()[3L] - 1L;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -3L;
+}
+
+deRfun nicTxCount(): long {
+  return nicStats()[0L];
+}
+
+deRfun nicRxCount(): long {
+  return nicStats()[1L];
+}
+
+deRfun nicTxPending(): long {
+  return nicStats()[2L];
+}
+
+deRfun nicRxPending(): long {
+  return nicStats()[3L];
+}
+
+deRfun nicErrors(): long {
+  return nicStats()[7L];
+}

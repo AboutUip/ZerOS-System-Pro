@@ -1,0 +1,114 @@
+/* M-G：@Packed 结构体 = 字节密度布局（无填充）。NAS 帧的手算八位组与
+   packed 结构体字段读写逐字节一致，结果 0。
+   字段宽度：byte 8 / short 16 / int 32 / long 64；偏移是位偏移且 8 位对齐。
+   sizeof(@Packed) = 宽度和上取整到 8 位；alignof(@Packed) = 8（八位组粒度）。 */
+#VERSION 2
+import octmem;
+
+@Packed struct NasFrame {
+  byte kind;
+  byte flags;
+  short length;
+  int sequence;
+  long offset;
+}
+
+/* 4 字节的 packed 结构体：块尾不是 64 位整字，整值拷贝只搬 4 个八位组。 */
+@Packed struct Tiny {
+  byte tag;
+  short code;
+  byte tail;
+}
+
+deRfun octet(long addr): long {
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun main(): long {
+  /* ① 布局常量：连续摆放、无填充。 */
+  if (sizeof(NasFrame) != 128L) return 1;
+  if (alignof(NasFrame) != 8L) return 2;
+  if (offsetof(NasFrame, kind) != 0L) return 3;
+  if (offsetof(NasFrame, flags) != 8L) return 4;
+  if (offsetof(NasFrame, length) != 16L) return 5;
+  if (offsetof(NasFrame, sequence) != 32L) return 6;
+  if (offsetof(NasFrame, offset) != 64L) return 7;
+  if (sizeof(Tiny) != 32L) return 8;
+  if (offsetof(Tiny, code) != 8L) return 9;
+  if (offsetof(Tiny, tail) != 24L) return 10;
+
+  long base = 1048576L;
+  long mirror = 12582912L;
+
+  /* ② packed 字段写入 → 逐字节读回（小端，低位在前）。 */
+  NasFrame* wire = (NasFrame*)base;
+  wire.kind = (byte)42;
+  wire.flags = (byte)129;
+  wire.length = (short)4660;
+  wire.sequence = (int)16909060;
+  wire.offset = 1234605616436508552L;
+  if (octet(base) != 42L) return 11;
+  if (octet(base + 8L) != 129L) return 12;
+  if (octet(base + 16L) != 0x34L) return 13;
+  if (octet(base + 24L) != 0x12L) return 14;
+  if (octet(base + 32L) != 0x04L) return 15;
+  if (octet(base + 40L) != 0x03L) return 16;
+  if (octet(base + 48L) != 0x02L) return 17;
+  if (octet(base + 56L) != 0x01L) return 18;
+  if (octet(base + 64L) != 0x88L) return 19;
+  if (octet(base + 72L) != 0x77L) return 20;
+  if (octet(base + 80L) != 0x66L) return 21;
+  if (octet(base + 88L) != 0x55L) return 22;
+  if (octet(base + 96L) != 0x44L) return 23;
+  if (octet(base + 104L) != 0x33L) return 24;
+  if (octet(base + 112L) != 0x22L) return 25;
+  if (octet(base + 120L) != 0x11L) return 26;
+
+  /* ③ 手写同一帧 → packed 字段读回。 */
+  memory::storeOctet(42L, mirror);
+  memory::storeOctet(129L, mirror + 8L);
+  memory::storeOctet(0x34L, mirror + 16L);
+  memory::storeOctet(0x12L, mirror + 24L);
+  memory::storeOctet(0x04L, mirror + 32L);
+  memory::storeOctet(0x03L, mirror + 40L);
+  memory::storeOctet(0x02L, mirror + 48L);
+  memory::storeOctet(0x01L, mirror + 56L);
+  memory::storeOctet(0x88L, mirror + 64L);
+  memory::storeOctet(0x77L, mirror + 72L);
+  memory::storeOctet(0x66L, mirror + 80L);
+  memory::storeOctet(0x55L, mirror + 88L);
+  memory::storeOctet(0x44L, mirror + 96L);
+  memory::storeOctet(0x33L, mirror + 104L);
+  memory::storeOctet(0x22L, mirror + 112L);
+  memory::storeOctet(0x11L, mirror + 120L);
+  NasFrame* hand = (NasFrame*)mirror;
+  if ((long)hand.kind != 42L) return 27;
+  if ((long)hand.flags != 129L) return 28;
+  if ((long)hand.length != 4660L) return 29;
+  if ((long)hand.sequence != 16909060L) return 30;
+  if (hand.offset != 1234605616436508552L) return 31;
+
+  /* ④ 整值拷贝按字节精确搬：Tiny 只有 32 位，块尾哨兵不能被盖掉。 */
+  long src = base + 4096L;
+  long dst = base + 8192L;
+  memory::storeOctet(1L, src + 0L);
+  memory::storeOctet(0x34L, src + 8L);
+  memory::storeOctet(0x12L, src + 16L);
+  memory::storeOctet(9L, src + 24L);
+  memory::storeOctet(0x5AL, dst + 32L);
+  *(Tiny*)dst = *(Tiny*)src;
+  if (octet(dst + 0L) != 1L) return 32;
+  if (octet(dst + 8L) != 0x34L) return 33;
+  if (octet(dst + 16L) != 0x12L) return 34;
+  if (octet(dst + 24L) != 9L) return 35;
+  if (octet(dst + 32L) != 0x5AL) return 36;
+  Tiny* copy = (Tiny*)dst;
+  if ((long)copy.tag != 1L) return 37;
+  if ((long)copy.code != 4660L) return 38;
+  if ((long)copy.tail != 9L) return 39;
+  return 0;
+}

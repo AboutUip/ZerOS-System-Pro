@@ -1,0 +1,4 @@
+# M-J：包目录示例（pkg/、dup/）是 examples 语料的一部分。
+# 根 .gitignore 的 `Compiler/ObrCompiler/examples/*` 会忽略子目录；这里按目录放行。
+!pkg/
+!dup/

@@ -71,6 +71,40 @@ export deRfun obr::oct::eq(span[byte] buf, string text): long {
   return 1L;
 }
 
+/* M-I：memset 的完整化。返回清零的八位组数；旧 (address, count) 转调 span 版。 */
+export deRfun obr::oct::zero(span[byte] buf): long {
+  long count = buf.count;
+  long index = 0L;
+  while (index < count) {
+    buf[index] = (byte)0;
+    index = index + 1L;
+  }
+  return count;
+}
+
+export deRfun obr::oct::zero(long addr, long count): long {
+  return obr::oct::zero(span[byte](addr, count));
+}
+
+/* M-I：memcmp 的完整化。长度不齐先判 0；相同是 1，第一处不同就是 0。 */
+export deRfun obr::oct::eq(span[byte] a, span[byte] b): long {
+  if (a.count != b.count) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < a.count) {
+    if (a[index] != b[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+export deRfun obr::oct::eq(long a, long b, long count): long {
+  return obr::oct::eq(span[byte](a, count), span[byte](b, count));
+}
+
 /* memory:: 的 (address, count) 包装层 span 形态：八位组区批量操作，
    就建在 memory::loadOctet/storeOctet 之上（指令面不动，ABI 零变化）。 */
 
@@ -89,15 +123,117 @@ export deRfun memory::fill(span[byte] buf, long octet): long {
 }
 
 export deRfun memory::eq(span[byte] a, span[byte] b): long {
-  if (a.count != b.count) {
-    return 0L;
+  return obr::oct::eq(a, b);
+}
+
+/* M-G：端序原语。八位组序列 ↔ 值，实现用乘除不用移位（现存「移位收成 32 位」的限制
+   不在 M-G 修；所有存量端序代码本就用乘除绕开，先例一致）。
+   负数按二进制补码处理：floorDiv256 做算术右移 8 位的等价（除法向零截断，负数非整除时减一）。
+   单参 = get，双参 = put；地址是位地址，相邻八位组隔 8 位。 */
+
+deRfun floorDiv256(long value): long {
+  long q = value / 256L;
+  if (value < 0L && value % 256L != 0L) {
+    q = q - 1L;
   }
-  long index = 0L;
-  while (index < a.count) {
-    if (a[index] != b[index]) {
-      return 0L;
-    }
-    index = index + 1L;
+  return q;
+}
+
+deRfun lowOctet(long value): long {
+  return value - floorDiv256(value) * 256L;
+}
+
+/* 取 value 从低位数第 shift 个八位组（0..255）。 */
+deRfun octetAt(long value, long shift): long {
+  long v = value;
+  long i = 0L;
+  while (i < shift) {
+    v = floorDiv256(v);
+    i = i + 1L;
   }
-  return 1L;
+  return lowOctet(v);
+}
+
+deRfun putLe(long addr, long value, long count): void {
+  long i = 0L;
+  while (i < count) {
+    memory::storeOctet(octetAt(value, i), addr + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun putBe(long addr, long value, long count): void {
+  long i = 0L;
+  while (i < count) {
+    memory::storeOctet(octetAt(value, count - 1L - i), addr + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun getLe(long addr, long count): long {
+  long value = 0L;
+  long i = count - 1L;
+  while (i >= 0L) {
+    value = value * 256L + raw(addr + i * 8L);
+    i = i - 1L;
+  }
+  return value;
+}
+
+deRfun getBe(long addr, long count): long {
+  long value = 0L;
+  long i = 0L;
+  while (i < count) {
+    value = value * 256L + raw(addr + i * 8L);
+    i = i + 1L;
+  }
+  return value;
+}
+
+export deRfun obr::oct::le16(long addr): long {
+  return getLe(addr, 2L);
+}
+
+export deRfun obr::oct::le16(long addr, long value): void {
+  putLe(addr, value, 2L);
+}
+
+export deRfun obr::oct::le32(long addr): long {
+  return getLe(addr, 4L);
+}
+
+export deRfun obr::oct::le32(long addr, long value): void {
+  putLe(addr, value, 4L);
+}
+
+export deRfun obr::oct::le64(long addr): long {
+  return getLe(addr, 8L);
+}
+
+export deRfun obr::oct::le64(long addr, long value): void {
+  putLe(addr, value, 8L);
+}
+
+export deRfun obr::oct::be16(long addr): long {
+  return getBe(addr, 2L);
+}
+
+export deRfun obr::oct::be16(long addr, long value): void {
+  putBe(addr, value, 2L);
+}
+
+export deRfun obr::oct::be32(long addr): long {
+  return getBe(addr, 4L);
+}
+
+export deRfun obr::oct::be32(long addr, long value): void {
+  putBe(addr, value, 4L);
+}
+
+export deRfun obr::oct::be64(long addr): long {
+  return getBe(addr, 8L);
+}
+
+export deRfun obr::oct::be64(long addr, long value): void {
+  putBe(addr, value, 8L);
 }

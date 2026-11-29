@@ -9,10 +9,33 @@ deRfun eq(long addr, long count, string text): long;
 /* M-B：span 形态（两字切片：元素位地址 + 元素个数）。存量 (address, count) 签名不改不删；
    copy/eq 的旧签名转调 span 新实现，get/put 的单地址形态保留原实现（负下标语义不同）。
    get/put 的下标越界是 Plan 2 失败值（code 1，@Fails 可接）。 */
-deRfun get(span[byte] buf, long index): long;
-deRfun put(span[byte] buf, long index, long value): void;
+@Fails deRfun get(span[byte] buf, long index): long;
+@Fails deRfun put(span[byte] buf, long index, long value): void;
 deRfun copy(span[byte] from, span[byte] to): long;
 deRfun eq(span[byte] buf, string text): long;
+/* M-I：memcpy/memset/memcmp 并入这里，不另立 obr.mem。copy/zero/eq 的完整化：
+   zero 是 memset(0)（span 版返回清零的八位组数）；eq 是 memcmp 的完整化
+   （span 对 span，相同是 1、不同是 0，长度不齐也是 0）。
+   旧 (address, count) 形态转调 span 新实现。 */
+deRfun zero(span[byte] buf): long;
+deRfun zero(long addr, long count): long;
+deRfun eq(span[byte] a, span[byte] b): long;
+deRfun eq(long a, long b, long count): long;
+/* M-G：端序原语（八位组序列 ↔ 值）。单参 = get（读回值），双参 = put（写进 addr）。
+   地址是位地址，相邻八位组隔 8 位；实现用乘除，不用移位（避开「移位收成 32 位」的现行限制）。
+   le* 是小端（低位在前），be* 是大端（高位在前）。与 packed 结构体字段访问同一字节密度口径。 */
+deRfun le16(long addr): long;
+deRfun le16(long addr, long value): void;
+deRfun le32(long addr): long;
+deRfun le32(long addr, long value): void;
+deRfun le64(long addr): long;
+deRfun le64(long addr, long value): void;
+deRfun be16(long addr): long;
+deRfun be16(long addr, long value): void;
+deRfun be32(long addr): long;
+deRfun be32(long addr, long value): void;
+deRfun be64(long addr): long;
+deRfun be64(long addr, long value): void;
 }
 }
 

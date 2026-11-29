@@ -17,14 +17,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -57,7 +49,7 @@ deRfun writeSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -231,7 +223,7 @@ deRfun readFile(long home, long fd, long buf, long max, long* size): long {
     if (n == 0L) {
       break;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, n);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, n);
     total = total + n;
     offset = offset + n;
   }
@@ -382,7 +374,7 @@ deRfun writeSeg(long home, long prefixBlock, long width, long seq, long data, lo
   }
   pos = pos + digits;
   memory::store64(pos, obr::proc::path(home));
-  copySpan(nameBuf + 64L, obr::proc::path(home) + 64L, pos);
+  obr::oct::copy(nameBuf + 64L, obr::proc::path(home) + 64L, pos);
   if (obr::proc::open(home, 1L) != 0L) {
     return 1L;
   }
@@ -394,7 +386,7 @@ deRfun writeSeg(long home, long prefixBlock, long width, long seq, long data, lo
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(data + (start + done) * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(data + (start + done) * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, 0L, chunk) != 0L) {
       return 1L;
     }
@@ -435,7 +427,7 @@ deRfun unlinkSeg(long home, long prefixBlock, long width, long seq): void {
   pos = pos + digits;
   memory::store64(pos, nameBuf);
   memory::store64(pos, obr::proc::path(home));
-  copySpan(nameBuf + 64L, obr::proc::path(home) + 64L, pos);
+  obr::oct::copy(nameBuf + 64L, obr::proc::path(home) + 64L, pos);
   obr::proc::unlink(home);
 }
 
@@ -493,7 +485,7 @@ deRfun main(): int {
             cursor = len;
           }
           memory::store64(pLen, prefixBlock);
-          copySpan(pAt, prefixBlock + 64L, pLen);
+          obr::oct::copy(pAt, prefixBlock + 64L, pLen);
         } else if (bit == 110L) {
           long num = 0L;
           if (cursor + 1L < len) {

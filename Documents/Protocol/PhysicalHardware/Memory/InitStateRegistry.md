@@ -1,7 +1,7 @@
 # ZMP1 内存单元初始化状态登记表（InitState Registry）
 
 > 路径：`Documents/Protocol/PhysicalHardware/Memory/InitStateRegistry.md`  
-> 所属协议：`ZMP1`（见 [ZMP1.md](./ZMP1.md) §4.12）  
+> 所属协议：ZerOS Memory Protocol（ZMP1）；见 [ZMP1.md](./ZMP1.md) §4.12  
 > 规范状态：**规范性（状态编码登记）**  
 > 配套索引：[InitStateIndex.md](./InitStateIndex.md)
 

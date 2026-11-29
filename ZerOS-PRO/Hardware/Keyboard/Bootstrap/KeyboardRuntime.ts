@@ -21,6 +21,8 @@
 
 import { ZerOS as ConfigRoot } from "../Config/KeyboardConfig";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 
 export namespace ZerOS {
@@ -35,6 +37,9 @@ export namespace ZerOS {
       const QueryCorrelation = ConfigRoot.Hardware.Keyboard.KeyboardConfig.QueryCorrelation;
       const runtimePrefix = "[ZerOS.Hardware.Keyboard.KeyboardRuntime]";
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
+      const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
+      const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
+      const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       const TraceHostEvent = TraceOpRoot.Hardware.Diagnostics.TraceHostEvent;
@@ -144,6 +149,8 @@ export namespace ZerOS {
           completed += 1n;
           /* 一次事件收满 7 个字才记；键号进 A1，关联号由查询码 7 读回。 */
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Keyboard, Number(lastKey));
+          perfMark(PerfProbeKind.RingKey, Number(lastCorrelation), Number(lastKey), Number(lastKind), 0);
+          perfCounter(PerfProbeKind.RingKey);
         }
         return encodeWord(completed);
       }

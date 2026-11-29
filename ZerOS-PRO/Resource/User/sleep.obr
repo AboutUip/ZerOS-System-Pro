@@ -1,0 +1,24 @@
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long seconds = 0L;
+  if (obr::sys::argc(home) > 1L) {
+    long at = obr::sys::argPtr(home, 1L);
+    long count = obr::sys::argLen(home, 1L);
+    long index = 0L;
+    while (index < count) {
+      long ch = memory::loadOctet(at + index * 8L);
+      if (ch < 48L || ch > 57L) {
+        obr::sys::puts(2L, home, "sleep: bad seconds\n");
+        obr::sys::exit(2L);
+      }
+      seconds = seconds * 10L + (ch - 48L);
+      index = index + 1L;
+    }
+  }
+  obr::sys::sleep(seconds, 0L);
+  obr::sys::exit(0L);
+  return 0;
+}

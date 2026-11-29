@@ -48,6 +48,7 @@ export namespace ZerOS {
       const ControlConfig = ConfigRoot.Hardware.Nic.NicConfig.ControlConfig;
       const WireLoopback = ConfigRoot.Hardware.Nic.NicConfig.WireLoopback;
       const WireUdp = ConfigRoot.Hardware.Nic.NicConfig.WireUdp;
+      const WireVirtual = ConfigRoot.Hardware.Nic.NicConfig.WireVirtual;
       const runtimePrefix = "[ZerOS.Hardware.Nic.NicRuntime]";
 
       /* -------------------------------------------------------------------- */
@@ -288,6 +289,9 @@ export namespace ZerOS {
         if (wire === WireLoopback) {
           return statusWord(await configureWire("loopback"));
         }
+        if (wire === WireVirtual) {
+          return statusWord(await configureWire("virtual"));
+        }
         if (wire !== WireUdp) {
           return statusWord(NicStatusBadArgument);
         }
@@ -338,7 +342,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 配置网卡的线。载荷是 ASCII：loopback 或 udp:HOST:PORT。 */
+      /** 配置网卡的线。载荷是 ASCII：loopback、virtual 或 udp:HOST:PORT。 */
       export async function configureWire(text: string): Promise<number> {
         const encoded = new TextEncoder().encode(text);
         const message = new Uint8Array(1 + encoded.length);

@@ -1,0 +1,1679 @@
+/* P2a Process/Thread 骨架：先落 pid 表、fork、exit、wait4 的对象语义；
+   真正的地址空间切换/调度在 P2a.2/P2b 接入。字段按 ADR-004/005。 */
+import proc;
+import fd;
+import memory;
+import session;
+import board;
+import cpu;
+
+class ProcEntry {
+  long pid;
+  long ppid;
+  long state;
+  long exitCode;
+  long fdTable;
+  long core;
+  long waitStatusAt;
+  long waiting;
+  long uid;
+  long gid;
+  long euid;
+  long egid;
+  long umask;
+  long pending;
+  long blocked;
+  long ignored;
+  long handled;
+  long pgid;
+  long sid;
+  long cwd;
+  long ctty;
+  long capsPermitted;
+  long capsEffective;
+  long capsInheritable;
+  long capsBounding;
+  /* P2b-AFF：进程默认 cpuMask；主线程初值来自这里，fork/spawn 继承。 */
+  long cpuMask;
+}
+
+/* root.default：0..14 除 10、18..31、32..37、40..42。 */
+deRfun procRootCaps(): long {
+  long caps = 0L;
+  long index = 0L;
+  while (index <= 14L) {
+    if (index != 10L) {
+      caps = caps | (1L << index);
+    }
+    index = index + 1L;
+  }
+  index = 18L;
+  while (index <= 31L) {
+    caps = caps | (1L << index);
+    index = index + 1L;
+  }
+  index = 32L;
+  while (index <= 37L) {
+    caps = caps | (1L << index);
+    index = index + 1L;
+  }
+  index = 40L;
+  while (index <= 42L) {
+    caps = caps | (1L << index);
+    index = index + 1L;
+  }
+  return caps;
+}
+
+/* 固定 512 槽的 P2a pid 表；pid = 槽号 + 1。new array 只给 null 引用槽，
+   首次进入时逐槽 new 出对象。 */
+deRfun procSlots(): array[ProcEntry] {
+  static array[ProcEntry] table = new array[ProcEntry](512);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 512L) {
+      table[index] = new ProcEntry();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+class ThreadEntry {
+  long tid;
+  long pid;
+  long state;
+  /* P2b-AFF：state 1=RUNNABLE、2=BLOCKED；core=-1 表示未放置。
+     queued 记录该线程是否在 per-CPU rq 中，迁移/退出必须成对维护。 */
+  long core;
+  long cpuMask;
+  long queued;
+}
+
+deRfun threadSlots(): array[ThreadEntry] {
+  static array[ThreadEntry] table = new array[ThreadEntry](2032);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 2032L) {
+      table[index] = new ThreadEntry();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun threadCapacity(): long {
+  return 2032L;
+}
+
+/* 每 pid 的主线程 tid 与线程数：procExit 的常见单线程路径不再扫 2032 槽。
+   mode: 0=read primary, 1=set primary, 2=count+1, 3=count-1, 4=clear, 5=read count,
+   6=clear primary if equal。 */
+deRfun threadIndexState(long mode, long pid, long value): long {
+  static array[long] primary = new array[long](513);
+  static array[long] counts = new array[long](513);
+  long index = pid;
+  if (mode == 1L) {
+    primary[index] = value;
+  } else if (mode == 2L) {
+    counts[index] = counts[index] + 1L;
+  } else if (mode == 3L) {
+    if (counts[index] > 0L) {
+      counts[index] = counts[index] - 1L;
+    }
+  } else if (mode == 4L) {
+    counts[index] = 0L;
+    primary[index] = 0L;
+  } else if (mode == 5L) {
+    return counts[index];
+  } else if (mode == 6L) {
+    if (primary[index] == value) {
+      primary[index] = 0L;
+    }
+  }
+  return primary[index];
+}
+
+/* 线程槽分配游标：顺序创建时从上次位置继续，避免每次从 0 扫 2032 槽。
+   这是 boot 微基准（2031 线程）的 O(n²) 热点，不改变槽/计数语义。 */
+deRfun threadCursor(long mode, long value): long {
+  static var[long] cursor = 0L;
+  if (mode == 1L) {
+    cursor = value;
+  }
+  return cursor;
+}
+
+/* P2b-AFF：在线用户核只有 1..7；core0 是管理核。
+   cpuInit 之前 online 全为 0 时先按 1..7 处理，真正的掩码校验仍以
+   cpuOnlineMask 为准。 */
+deRfun procUserCoresOnline(): long {
+  long mask = cpuOnlineMask() & 254L;
+  if (mask == 0L) {
+    return 254L;
+  }
+  return mask;
+}
+
+deRfun threadPrimary(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  if (procSlots()[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  long tid = threadIndexState(0L, pid, 0L);
+  if (tid < 1L || tid > 2032L) {
+    return 0L;
+  }
+  if (threadSlots()[tid - 1L].tid != tid) {
+    return 0L;
+  }
+  return tid;
+}
+
+/* mask 必须非 0、只含在线用户核（1..7），且与在线集相交非空。
+   位测试用除法/取模，避免 32-bit int 位运算与 64-bit long 比较的类型冲突。 */
+deRfun threadMaskValid(long mask): long {
+  if (mask <= 0L || mask > 254L) {
+    return 0L;
+  }
+  if (mask % 2L != 0L) {
+    return 0L;
+  }
+  long onlineCount = 0L;
+  long core = 1L;
+  while (core < 8L) {
+    if ((mask / (1L << core)) % 2L != 0L) {
+      if (cpuOnline(core) != 1L) {
+        return 0L;
+      }
+      onlineCount = onlineCount + 1L;
+    }
+    core = core + 1L;
+  }
+  return onlineCount > 0L ? 1L : 0L;
+}
+
+/* 轮转游标 + 最小 rq 负载；只考虑 mask 中的在线用户核。 */
+deRfun threadChooseCore(long mask): long {
+  static var[long] cursor = 1L;
+  long best = -1L;
+  long bestLoad = 0L;
+  long step = 0L;
+  while (step < 7L) {
+    long core = ((cursor - 1L + step) % 7L) + 1L;
+    if ((mask / (1L << core)) % 2L != 0L && cpuOnline(core) == 1L) {
+      long load = cpuRqCount(core);
+      if (load < 0L) {
+        load = 0L;
+      }
+      if (best < 0L || load < bestLoad) {
+        best = core;
+        bestLoad = load;
+      }
+    }
+    step = step + 1L;
+  }
+  if (best > 0L) {
+    cursor = best % 7L + 1L;
+  }
+  return best;
+}
+
+deRfun threadAffinity(long tid): long {
+  if (tid < 1L || tid > 2032L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  if (table[tid - 1L].tid != tid) {
+    return -3L;
+  }
+  return table[tid - 1L].cpuMask;
+}
+
+deRfun threadCore(long tid): long {
+  if (tid < 1L || tid > 2032L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  if (table[tid - 1L].tid != tid) {
+    return -3L;
+  }
+  return table[tid - 1L].core;
+}
+
+deRfun threadState(long tid): long {
+  if (tid < 1L || tid > 2032L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  if (table[tid - 1L].tid != tid) {
+    return -3L;
+  }
+  return table[tid - 1L].state;
+}
+
+deRfun threadQueued(long tid): long {
+  if (tid < 1L || tid > 2032L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  if (table[tid - 1L].tid != tid) {
+    return -3L;
+  }
+  return table[tid - 1L].queued;
+}
+
+/* 0 选择当前进程主线程；pid 也可作为主线程选择器（本切片 gettid 仍回 pid）。
+   其它进程的线程返回 -EPERM，不存在的线程返回 -ESRCH。 */
+deRfun threadSelector(long pid, long value): long {
+  if (value == 0L) {
+    long primary = threadPrimary(pid);
+    return primary > 0L ? primary : -3L;
+  }
+  if (value >= 1L && value <= 2032L) {
+    array[ThreadEntry] table = threadSlots();
+    if (table[value - 1L].tid == value) {
+      if (table[value - 1L].pid != pid) {
+        return -1L;
+      }
+      return value;
+    }
+  }
+  if (value == pid) {
+    long primary = threadPrimary(pid);
+    return primary > 0L ? primary : -3L;
+  }
+  return -3L;
+}
+
+deRfun threadCreate(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  if (procSlots()[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  /* 僵尸进程不再接受新线程；否则 procExit 的二次调用会提前返回并漏清线程。 */
+  if (procSlots()[pid - 1L].state == 2L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  long start = threadCursor(0L, 0L);
+  if (start >= 2032L) {
+    start = 0L;
+  }
+  long found = -1L;
+  long index = start;
+  while (index < 2032L) {
+    if (table[index].tid == 0L) {
+      found = index;
+      break;
+    }
+    index = index + 1L;
+  }
+  if (found < 0L) {
+    index = 0L;
+    while (index < start) {
+      if (table[index].tid == 0L) {
+        found = index;
+        break;
+      }
+      index = index + 1L;
+    }
+  }
+  if (found < 0L) {
+    return -11L;
+  }
+  long primary = threadIndexState(0L, pid, 0L);
+  if (primary < 1L || primary > 2032L || table[primary - 1L].tid != primary) {
+    primary = 0L;
+  }
+  /* 首线程继承进程掩码；后续线程复制主线程（父线程）掩码。 */
+  long inherited = procSlots()[pid - 1L].cpuMask;
+  if (primary > 0L) {
+    inherited = table[primary - 1L].cpuMask;
+  }
+  if (inherited == 0L) {
+    inherited = procUserCoresOnline();
+  }
+  long core = -1L;
+  long processCore = procSlots()[pid - 1L].core;
+  if (primary == 0L && processCore >= 1L && processCore < 8L && cpuOnline(processCore) == 1L) {
+    /* 主线程被进程窗口绑定到 proc.core；不能把地址空间搬到另一个核。 */
+    core = processCore;
+    if ((inherited / (1L << core)) % 2L == 0L) {
+      inherited = inherited | (1L << core);
+    }
+  } else {
+    core = threadChooseCore(inherited);
+  }
+  if (core < 1L) {
+    table[found].tid = 0L;
+    table[found].pid = 0L;
+    table[found].state = 0L;
+    table[found].core = -1L;
+    table[found].cpuMask = 0L;
+    table[found].queued = 0L;
+    return -11L;
+  }
+  table[found].tid = found + 1L;
+  table[found].pid = pid;
+  table[found].state = 1L;
+  table[found].core = core;
+  table[found].cpuMask = inherited;
+  table[found].queued = 0L;
+  if (cpuEnqueue(core, found + 1L) == 0L) {
+    table[found].queued = 1L;
+  }
+  threadCursor(1L, found + 1L);
+  /* 单线程进程的主线程 tid 用于 procExit 快速清槽。 */
+  if (primary == 0L) {
+    threadIndexState(1L, pid, found + 1L);
+  }
+  threadIndexState(2L, pid, 0L);
+  return table[found].tid;
+}
+
+deRfun threadExit(long tid): long {
+  if (tid < 1L || tid > 2032L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  long index = tid - 1L;
+  if (table[index].tid != tid) {
+    return -3L;
+  }
+  long pid = table[index].pid;
+  if (table[index].queued == 1L && table[index].core >= 1L) {
+    cpuRemove(table[index].core, tid);
+  }
+  table[index].tid = 0L;
+  table[index].pid = 0L;
+  table[index].state = 0L;
+  table[index].core = -1L;
+  table[index].cpuMask = 0L;
+  table[index].queued = 0L;
+  if (index < threadCursor(0L, 0L)) {
+    threadCursor(1L, index);
+  }
+  threadIndexState(3L, pid, 0L);
+  threadIndexState(6L, pid, tid);
+  return 0L;
+}
+
+/* 把 RUNNABLE 线程从旧核 rq 摘下、改 core、挂到目标 rq，并给旧核/目标核
+   投递 resched IPI。BLOCKED 线程只改 core，不伪造 rq 成员。 */
+deRfun threadMigrate(long tid, long core): long {
+  if (tid < 1L || tid > 2032L || core < 1L || core >= 8L) {
+    return -22L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  long index = tid - 1L;
+  if (table[index].tid != tid) {
+    return -3L;
+  }
+  if (cpuOnline(core) != 1L) {
+    return -19L;
+  }
+  if ((table[index].cpuMask / (1L << core)) % 2L == 0L) {
+    return -22L;
+  }
+  long old = table[index].core;
+  if (old == core) {
+    return 0L;
+  }
+  long state = table[index].state;
+  if (state == 1L && table[index].queued == 1L && old >= 1L) {
+    cpuRemove(old, tid);
+    table[index].queued = 0L;
+  }
+  table[index].core = core;
+  long status = 0L;
+  if (state == 1L) {
+    status = cpuEnqueue(core, tid);
+    if (status == 0L) {
+      table[index].queued = 1L;
+    }
+  }
+  if (state == 1L) {
+    long source = cpuCurrent();
+    if (old >= 1L) {
+      cpuReschedRemote(old, source);
+    }
+    cpuReschedRemote(core, old >= 1L ? old : source);
+  }
+  return status;
+}
+
+/* 设置线程掩码；若当前 core 不在新掩码内，按负载选目标核并迁移。
+   这是可运行模型迁移，不做当前上下文切换；调用者仍在自己核上返回。 */
+deRfun threadSetAffinity(long tid, long mask): long {
+  if (threadMaskValid(mask) == 0L) {
+    return -22L;
+  }
+  if (tid < 1L || tid > 2032L) {
+    return -3L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  long index = tid - 1L;
+  if (table[index].tid != tid) {
+    return -3L;
+  }
+  table[index].cpuMask = mask;
+  long core = table[index].core;
+  if (core >= 1L && (mask / (1L << core)) % 2L != 0L) {
+    return 0L;
+  }
+  long target = threadChooseCore(mask);
+  if (target < 1L) {
+    return -22L;
+  }
+  return threadMigrate(tid, target);
+}
+
+/* 测试与后续调度器共用的状态切换：1=RUNNABLE（入 rq），2=BLOCKED（出 rq）。 */
+deRfun threadSetState(long tid, long state): long {
+  if (tid < 1L || tid > 2032L || state < 1L || state > 2L) {
+    return -22L;
+  }
+  array[ThreadEntry] table = threadSlots();
+  long index = tid - 1L;
+  if (table[index].tid != tid) {
+    return -3L;
+  }
+  long old = table[index].state;
+  if (old == state) {
+    return 0L;
+  }
+  if (state == 2L) {
+    if (table[index].queued == 1L && table[index].core >= 1L) {
+      cpuRemove(table[index].core, tid);
+      table[index].queued = 0L;
+    }
+  } else {
+    if (table[index].core >= 1L && cpuOnline(table[index].core) == 1L) {
+      if (cpuEnqueue(table[index].core, tid) == 0L) {
+        table[index].queued = 1L;
+      }
+    }
+  }
+  table[index].state = state;
+  return 0L;
+}
+
+/* procExit 的快速/全表两路共用：先从 rq 摘除，再清线程槽。 */
+deRfun threadReleaseAt(long index): void {
+  if (index < 0L || index >= 2032L) {
+    return;
+  }
+  array[ThreadEntry] table = threadSlots();
+  if (table[index].tid == 0L) {
+    return;
+  }
+  if (table[index].queued == 1L && table[index].core >= 1L) {
+    cpuRemove(table[index].core, table[index].tid);
+  }
+  table[index].tid = 0L;
+  table[index].pid = 0L;
+  table[index].state = 0L;
+  table[index].core = -1L;
+  table[index].cpuMask = 0L;
+  table[index].queued = 0L;
+  if (index < threadCursor(0L, 0L)) {
+    threadCursor(1L, index);
+  }
+}
+
+deRfun threadCount(long pid): long {
+  array[ThreadEntry] table = threadSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 2032L) {
+    if (table[index].pid == pid) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun threadTotal(): long {
+  array[ThreadEntry] table = threadSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 2032L) {
+    if (table[index].tid != 0L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+/* 进程槽分配游标：顺序 fork/exit 时从上次位置继续，避免每次从 0 扫 512 槽。 */
+deRfun procCursor(long mode, long value): long {
+  static var[long] cursor = 0L;
+  if (mode == 1L) {
+    cursor = value;
+  }
+  return cursor;
+}
+
+deRfun procAlloc(long ppid): long {
+  array[ProcEntry] table = procSlots();
+  long start = procCursor(0L, 0L);
+  if (start >= 512L) {
+    start = 0L;
+  }
+  long index = start;
+  while (index < 512L && table[index].pid != 0L) {
+    index = index + 1L;
+  }
+  if (index >= 512L) {
+    index = 0L;
+    while (index < start && table[index].pid != 0L) {
+      index = index + 1L;
+    }
+  }
+  if (table[index].pid != 0L) {
+    return -11L;
+  }
+  {
+      long fdTable = 0L;
+      if (ppid != 0L) {
+        fdTable = fdTableAlloc();
+        if (fdTable < 0L) {
+          return fdTable;
+        }
+      }
+      table[index].pid = index + 1L;
+      table[index].ppid = ppid;
+      table[index].state = 1L;
+      table[index].exitCode = 0L;
+      table[index].fdTable = fdTable;
+      table[index].pgid = index + 1L;
+      table[index].sid = index + 1L;
+      table[index].cwd = 0L;
+      table[index].ctty = -1L;
+      table[index].core = -1L;
+      table[index].waitStatusAt = 0L;
+      table[index].waiting = 0L;
+      table[index].uid = 0L;
+      table[index].gid = 0L;
+      table[index].euid = 0L;
+      table[index].egid = 0L;
+      table[index].umask = 18L;
+      table[index].pending = 0L;
+      table[index].blocked = 0L;
+      table[index].ignored = 0L;
+      table[index].handled = 0L;
+      table[index].capsPermitted = 0L;
+      table[index].capsEffective = 0L;
+      table[index].capsInheritable = 0L;
+      table[index].capsBounding = procRootCaps();
+      table[index].cpuMask = procUserCoresOnline();
+      if (ppid >= 1L && ppid <= 512L && table[ppid - 1L].pid == ppid) {
+        table[index].cpuMask = table[ppid - 1L].cpuMask;
+        if (table[index].cpuMask == 0L) {
+          table[index].cpuMask = procUserCoresOnline();
+        }
+      }
+      long tid = threadCreate(table[index].pid);
+      if (tid < 0L) {
+        table[index].pid = 0L;
+        table[index].ppid = 0L;
+        table[index].state = 0L;
+        table[index].fdTable = 0L;
+        if (fdTable != 0L) {
+          fdTableFree(fdTable);
+        }
+        procCursor(1L, index);
+        return tid;
+      }
+      procCursor(1L, index + 1L);
+      return table[index].pid;
+  }
+}
+
+deRfun procFork(long parent): long {
+  array[ProcEntry] table = procSlots();
+  long child = procAlloc(parent);
+  if (child < 0L) {
+    return child;
+  }
+  long index = child - 1L;
+  long parentIndex = parent - 1L;
+  if (fdFork(table[parentIndex].fdTable, table[index].fdTable) != 0L) {
+    fdTableFree(table[index].fdTable);
+    table[index].pid = 0L;
+    table[index].ppid = 0L;
+    table[index].state = 0L;
+    table[index].fdTable = 0L;
+    return -23L;
+  }
+  table[index].uid = table[parentIndex].uid;
+  table[index].gid = table[parentIndex].gid;
+  table[index].euid = table[parentIndex].euid;
+  table[index].egid = table[parentIndex].egid;
+  table[index].umask = table[parentIndex].umask;
+  table[index].pending = 0L;
+  table[index].blocked = table[parentIndex].blocked;
+  table[index].ignored = table[parentIndex].ignored;
+  table[index].handled = table[parentIndex].handled;
+  table[index].capsPermitted = table[parentIndex].capsPermitted;
+  table[index].capsEffective = table[parentIndex].capsEffective;
+  table[index].capsInheritable = table[parentIndex].capsInheritable;
+  table[index].capsBounding = table[parentIndex].capsBounding;
+  table[index].cpuMask = table[parentIndex].cpuMask;
+  if (table[index].cpuMask == 0L) {
+    table[index].cpuMask = procUserCoresOnline();
+  }
+  table[index].pgid = table[parentIndex].pgid;
+  table[index].sid = table[parentIndex].sid;
+  table[index].cwd = table[parentIndex].cwd;
+  table[index].ctty = table[parentIndex].ctty;
+  table[index].state = 1L;
+  return child;
+}
+
+deRfun procExit(long pid, long code): long {
+  array[ProcEntry] table = procSlots();
+  long index = pid - 1L;
+  if (pid < 1L || index >= 512L || table[index].pid != pid) {
+    return -3L;
+  }
+  if (table[index].state == 2L) {
+    return 0L;
+  }
+  /* 僵尸只保留 pid/ppid/exitCode；fd/OFD 在退出时释放（E2）。
+     管道写端因此立即减 writers，阻塞读端能看到 EOF。 */
+  table[index].state = 2L;
+  table[index].exitCode = code;
+  table[index].waiting = 0L;
+  array[ThreadEntry] threads = threadSlots();
+  long primaryTid = threadIndexState(0L, pid, 0L);
+  long pidThreads = threadIndexState(5L, pid, 0L);
+  long threadIndex = 0L;
+  /* 常见单线程进程：直接清主线程槽，不再扫 2032 槽。 */
+  if (pidThreads == 1L && primaryTid > 0L && primaryTid <= 2032L && threads[primaryTid - 1L].pid == pid) {
+    threadIndex = primaryTid - 1L;
+    threadReleaseAt(threadIndex);
+  } else {
+    while (threadIndex < 2032L) {
+      if (threads[threadIndex].pid == pid) {
+        threadReleaseAt(threadIndex);
+      }
+      threadIndex = threadIndex + 1L;
+    }
+  }
+  threadIndexState(4L, pid, 0L);
+  if (table[index].fdTable != 0L) {
+    fdTableFree(table[index].fdTable);
+    table[index].fdTable = 0L;
+  }
+  sessionRemove(pid);
+  return 0L;
+}
+
+/* 退出后通知等待的父任务。父任务正在 wait4 时，返回其 pid，由用户态门把
+   子 pid 作为被阻塞 svc 的回复；父任务不在等待时返回 0。 */
+deRfun procExitNotify(long pid, long code, long* parentPid): long {
+  *parentPid = 0L;
+  long status = procExit(pid, code);
+  if (status != 0L) {
+    return status;
+  }
+  array[ProcEntry] table = procSlots();
+  long parent = table[pid - 1L].ppid;
+  if (parent < 1L || parent > 512L) {
+    return 0L;
+  }
+  /* POSIX SIGCHLD：子进程终止时给父进程置 pending，handler 由用户态 dispatch。 */
+  procSignal(parent, 17L);
+  long parentIndex = parent - 1L;
+  if (table[parentIndex].pid != parent || table[parentIndex].waiting != 1L) {
+    return 0L;
+  }
+  table[parentIndex].waiting = 0L;
+  if (table[parentIndex].waitStatusAt != 0L) {
+    memory::store64(code * 256L, table[parentIndex].waitStatusAt * 8L);
+  }
+  /* 阻塞的 wait4 由 pass 直接回 pid，不会再走 procWait；这里释放槽位，
+     否则下一次 wait4 又取到同一个僵尸，父进程会误判新子进程已结束。 */
+  table[pid - 1L].pid = 0L;
+  if (pid - 1L < procCursor(0L, 0L)) {
+    procCursor(1L, pid - 1L);
+  }
+  *parentPid = parent;
+  return 0L;
+}
+
+deRfun procStatus(long mode, long value): long {
+  static var[long] status = 0L;
+  if (mode == 1L) {
+    status = value;
+  }
+  return status;
+}
+
+deRfun procWait(long parent): long {
+  array[ProcEntry] table = procSlots();
+  long index = 0L;
+  while (index < 512L) {
+    if (table[index].pid != 0L && table[index].ppid == parent && table[index].state == 2L) {
+      long pid = table[index].pid;
+      procStatus(1L, table[index].exitCode);
+      if (table[index].fdTable != 0L) {
+        fdTableFree(table[index].fdTable);
+      }
+      table[index].pid = 0L;
+      table[index].ppid = 0L;
+      table[index].state = 0L;
+      table[index].exitCode = 0L;
+      table[index].fdTable = 0L;
+      table[index].core = -1L;
+      table[index].waitStatusAt = 0L;
+      table[index].waiting = 0L;
+      if (index < procCursor(0L, 0L)) {
+        procCursor(1L, index);
+      }
+      return pid;
+    }
+    index = index + 1L;
+  }
+  return -10L;
+}
+
+deRfun procWaitStatus(): long {
+  return procStatus(0L, 0L);
+}
+
+deRfun procCurrentMode(long mode, long value): long {
+  static var[long] currentPid = 1L;
+  if (mode == 1L) {
+    currentPid = value;
+  }
+  return currentPid;
+}
+
+deRfun procCurrentPid(): long {
+  return procCurrentMode(0L, 0L);
+}
+
+deRfun procSetCurrent(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  procCurrentMode(1L, pid);
+  return 0L;
+}
+
+deRfun procFdTable(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -1L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = pid - 1L;
+  if (table[index].pid != pid) {
+    return -1L;
+  }
+  return table[index].fdTable;
+}
+
+deRfun procCore(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -1L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -1L;
+  }
+  return table[pid - 1L].core;
+}
+
+deRfun procByCore(long core): long {
+  if (core < 0L || core >= 8L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = 0L;
+  while (index < 512L) {
+    if (table[index].pid != 0L && table[index].core == core && table[index].state != 2L) {
+      return table[index].pid;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun procBindCore(long pid, long core): long {
+  if (pid < 1L || pid > 512L || core < -1L || core >= 8L) {
+    return -3L;
+  }
+  if (core >= 0L && procByCore(core) != 0L) {
+    return -16L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  table[pid - 1L].core = core;
+  long primary = threadPrimary(pid);
+  if (primary > 0L && core >= 1L) {
+    long mask = threadAffinity(primary);
+    if ((mask / (1L << core)) % 2L == 0L) {
+      mask = mask | (1L << core);
+    }
+    threadSetAffinity(primary, mask);
+    threadMigrate(primary, core);
+  }
+  return 0L;
+}
+
+deRfun procSpawn(long ppid, long core, long fdTable): long {
+  if (ppid < 0L || ppid > 512L || core < -1L || core >= 8L || fdTable < 0L) {
+    return -3L;
+  }
+  if (core >= 0L && procByCore(core) != 0L) {
+    return -16L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = 0L;
+  while (index < 512L) {
+    if (table[index].pid == 0L) {
+      table[index].pid = index + 1L;
+      table[index].ppid = ppid;
+      table[index].state = 1L;
+      table[index].exitCode = 0L;
+      table[index].fdTable = fdTable;
+      table[index].pgid = index + 1L;
+      table[index].sid = index + 1L;
+      table[index].cwd = 0L;
+      table[index].ctty = -1L;
+      if (ppid > 0L && ppid <= 512L && table[ppid - 1L].pid == ppid) {
+        table[index].pgid = table[ppid - 1L].pgid;
+        table[index].sid = table[ppid - 1L].sid;
+        table[index].cwd = table[ppid - 1L].cwd;
+        table[index].ctty = table[ppid - 1L].ctty;
+      }
+      table[index].core = core;
+      table[index].cpuMask = procUserCoresOnline();
+      if (ppid > 0L && ppid <= 512L && table[ppid - 1L].pid == ppid) {
+        table[index].cpuMask = table[ppid - 1L].cpuMask;
+      }
+      if (table[index].cpuMask == 0L) {
+        table[index].cpuMask = procUserCoresOnline();
+      }
+      if (core >= 1L && core < 8L) {
+        table[index].cpuMask = table[index].cpuMask | (1L << core);
+      }
+      table[index].waitStatusAt = 0L;
+      table[index].waiting = 0L;
+      table[index].uid = 0L;
+      table[index].gid = 0L;
+      table[index].euid = 0L;
+      table[index].egid = 0L;
+      table[index].umask = 18L;
+      table[index].pending = 0L;
+      table[index].blocked = 0L;
+      table[index].ignored = 0L;
+      table[index].handled = 0L;
+      table[index].capsPermitted = 0L;
+      table[index].capsEffective = 0L;
+      table[index].capsInheritable = 0L;
+      table[index].capsBounding = procRootCaps();
+      if (ppid > 0L && ppid <= 512L && table[ppid - 1L].pid == ppid) {
+        table[index].capsPermitted = table[ppid - 1L].capsPermitted;
+        table[index].capsEffective = table[ppid - 1L].capsEffective;
+        table[index].capsInheritable = table[ppid - 1L].capsInheritable;
+        table[index].capsBounding = table[ppid - 1L].capsBounding;
+      }
+      long tid = threadCreate(table[index].pid);
+      if (tid < 0L) {
+        table[index].pid = 0L;
+        table[index].ppid = 0L;
+        table[index].state = 0L;
+        table[index].fdTable = 0L;
+        table[index].core = -1L;
+        return tid;
+      }
+      return table[index].pid;
+    }
+    index = index + 1L;
+  }
+  return -11L;
+}
+
+deRfun procSetWait(long pid, long statusAt): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  table[pid - 1L].waiting = 1L;
+  table[pid - 1L].waitStatusAt = statusAt;
+  return 0L;
+}
+
+deRfun procWaiting(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  return table[pid - 1L].waiting;
+}
+
+deRfun procFreeCore(long core): long {
+  if (core < 0L || core >= 8L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = 0L;
+  while (index < 512L) {
+    if (table[index].pid != 0L && table[index].core == core) {
+      table[index].core = -1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun procPpid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  return table[pid - 1L].ppid;
+}
+
+deRfun procCount(): long {
+  array[ProcEntry] table = procSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 512L) {
+    if (table[index].pid != 0L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun procRead(long index, long address): long {
+  if (index < 0L || address < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  long seen = 0L;
+  long slot = 0L;
+  while (slot < 512L) {
+    if (table[slot].pid != 0L) {
+      if (seen == index) {
+        long base = address * 8L;
+        memory::store64(table[slot].pid, base);
+        memory::store64(table[slot].ppid, base + 8L * 8L);
+        memory::store64(table[slot].uid, base + 16L * 8L);
+        memory::store64(table[slot].state, base + 24L * 8L);
+        memory::store64(table[slot].core, base + 32L * 8L);
+        memory::store64(table[slot].exitCode, base + 40L * 8L);
+        return 0L;
+      }
+      seen = seen + 1L;
+    }
+    slot = slot + 1L;
+  }
+  return -22L;
+}
+
+deRfun procUid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].uid;
+}
+
+deRfun procEuid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].euid;
+}
+
+deRfun procGid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].gid;
+}
+
+deRfun procEgid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].egid;
+}
+
+deRfun procUmask(long pid, long mode, long set): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  long old = table[pid - 1L].umask;
+  if (set == 1L) {
+    table[pid - 1L].umask = mode & 511L;
+  }
+  return old;
+}
+
+/* euid 0 可换任意 uid/gid；其它进程只能换成自己的 euid/egid。
+   这一步只改进程 Cred，不做审计（P3 审计在 audit 层）。 */
+deRfun procSetUid(long pid, long uid, long gid): long {
+  if (pid < 1L || pid > 512L || uid < 0L || gid < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = pid - 1L;
+  if (table[index].pid != pid) {
+    return -3L;
+  }
+  if (table[index].euid == uid && table[index].egid == gid) {
+    return 0L;
+  }
+  if ((table[index].capsEffective / (1L << 7L)) % 2L != 1L) {
+    return -1L;
+  }
+  table[index].uid = uid;
+  table[index].euid = uid;
+  table[index].gid = gid;
+  table[index].egid = gid;
+  if (uid == 0L) {
+    table[index].capsPermitted = procRootCaps();
+    table[index].capsEffective = procRootCaps();
+  } else {
+    table[index].capsPermitted = 0L;
+    table[index].capsEffective = 0L;
+    table[index].capsInheritable = 0L;
+  }
+  return 0L;
+}
+
+/* token 提交路径：内核已校验 token，不再要求 CAP_SETUID。 */
+deRfun procSetUidForced(long pid, long uid, long gid): long {
+  if (pid < 1L || pid > 512L || uid < 0L || gid < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = pid - 1L;
+  if (table[index].pid != pid) {
+    return -3L;
+  }
+  table[index].uid = uid;
+  table[index].euid = uid;
+  table[index].gid = gid;
+  table[index].egid = gid;
+  if (uid == 0L) {
+    table[index].capsPermitted = procRootCaps();
+    table[index].capsEffective = procRootCaps();
+  } else {
+    table[index].capsPermitted = 0L;
+    table[index].capsEffective = 0L;
+    table[index].capsInheritable = 0L;
+  }
+  return 0L;
+}
+
+deRfun procCapsPermitted(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  return table[pid - 1L].capsPermitted;
+}
+
+deRfun procCapsEffective(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  return table[pid - 1L].capsEffective;
+}
+
+deRfun procCapsBounding(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  return table[pid - 1L].capsBounding;
+}
+
+deRfun procSetCaps(long pid, long permitted, long effective): long {
+  if (pid < 1L || pid > 512L || permitted < 0L || effective < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  table[pid - 1L].capsPermitted = permitted;
+  table[pid - 1L].capsEffective = effective;
+  return 0L;
+}
+
+deRfun procCap(long pid, long bit): long {
+  if (bit < 0L || bit > 63L) {
+    return 0L;
+  }
+  return (procCapsEffective(pid) / (1L << bit)) % 2L;
+}
+
+deRfun procSignal(long pid, long sig): long {
+  if (pid < 1L || pid > 512L || sig < 0L || sig > 62L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  if (sig == 0L) {
+    return 0L;
+  }
+  table[pid - 1L].pending = table[pid - 1L].pending | (1L << sig);
+  return 0L;
+}
+
+/* 进程组信号：只给仍存活的进程置 pending；返回投递数。 */
+deRfun procSignalGroup(long pgid, long sig): long {
+  if (pgid < 1L || pgid > 512L || sig < 0L || sig > 62L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = 0L;
+  long count = 0L;
+  while (index < 512L) {
+    if (table[index].pid != 0L && table[index].pgid == pgid && table[index].state == 1L) {
+      if (sig != 0L) {
+        table[index].pending = table[index].pending | (1L << sig);
+        count = count + 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun procTakeSignal(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  long index = 1L;
+  while (index <= 62L) {
+    long bit = 1L << index;
+    if ((table[pid - 1L].pending / bit) % 2L == 1L
+        && (table[pid - 1L].blocked / bit) % 2L == 0L) {
+      table[pid - 1L].pending = table[pid - 1L].pending - bit;
+      return index;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun procSignalPending(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  return table[pid - 1L].pending;
+}
+
+deRfun procSetSignalMask(long pid, long mask): long {
+  if (pid < 1L || pid > 512L || mask < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  long old = table[pid - 1L].blocked;
+  table[pid - 1L].blocked = mask;
+  return old;
+}
+
+deRfun procSignalMask(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  return table[pid - 1L].blocked;
+}
+
+/* action：0 默认、1 忽略、2 用户 handler。handled 信号留给用户态 dispatch。 */
+deRfun procSignalIgnore(long pid, long sig, long action): long {
+  if (pid < 1L || pid > 512L || sig < 1L || sig > 62L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  long bit = 1L << sig;
+  if (action == 1L) {
+    table[pid - 1L].ignored = table[pid - 1L].ignored | bit;
+    if ((table[pid - 1L].handled / bit) % 2L == 1L) {
+      table[pid - 1L].handled = table[pid - 1L].handled - bit;
+    }
+  } else if (action == 2L) {
+    table[pid - 1L].handled = table[pid - 1L].handled | bit;
+    if ((table[pid - 1L].ignored / bit) % 2L == 1L) {
+      table[pid - 1L].ignored = table[pid - 1L].ignored - bit;
+    }
+  } else {
+    if ((table[pid - 1L].handled / bit) % 2L == 1L) {
+      table[pid - 1L].handled = table[pid - 1L].handled - bit;
+    }
+    if ((table[pid - 1L].ignored / bit) % 2L == 1L) {
+      table[pid - 1L].ignored = table[pid - 1L].ignored - bit;
+    }
+  }
+  return 0L;
+}
+
+deRfun procSignalIgnored(long pid, long sig): long {
+  if (pid < 1L || pid > 512L || sig < 1L || sig > 62L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  long bit = 1L << sig;
+  return (table[pid - 1L].ignored / bit) % 2L;
+}
+
+deRfun procSignalHandled(long pid, long sig): long {
+  if (pid < 1L || pid > 512L || sig < 1L || sig > 62L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  long bit = 1L << sig;
+  return (table[pid - 1L].handled / bit) % 2L;
+}
+
+/* 内核只取未忽略、未 handled、未阻塞的信号；handled 留给用户态 sigdispatch。 */
+deRfun procTakeUnhandledSignal(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return 0L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return 0L;
+  }
+  long index = 1L;
+  while (index <= 62L) {
+    long bit = 1L << index;
+    if ((table[pid - 1L].pending / bit) % 2L == 1L) {
+      if ((table[pid - 1L].ignored / bit) % 2L == 1L) {
+        table[pid - 1L].pending = table[pid - 1L].pending - bit;
+      } else if ((table[pid - 1L].handled / bit) % 2L == 0L
+          && (table[pid - 1L].blocked / bit) % 2L == 0L) {
+        table[pid - 1L].pending = table[pid - 1L].pending - bit;
+        return index;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun procClearSignal(long pid, long sig): long {
+  if (pid < 1L || pid > 512L || sig < 1L || sig > 62L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  long bit = 1L << sig;
+  if ((table[pid - 1L].pending / bit) % 2L == 1L) {
+    table[pid - 1L].pending = table[pid - 1L].pending - bit;
+  }
+  return 0L;
+}
+
+deRfun procPgid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].pgid;
+}
+
+deRfun procSetPgid(long pid, long pgid): long {
+  if (pid < 1L || pid > 512L || pgid < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  long group = pgid;
+  if (group == 0L) {
+    group = pid;
+  }
+  if (group == pid) {
+    table[pid - 1L].pgid = pid;
+    return 0L;
+  }
+  if (group < 1L || group > 512L || table[group - 1L].pid != group) {
+    return -3L;
+  }
+  if (table[group - 1L].sid != table[pid - 1L].sid) {
+    return -1L;
+  }
+  table[pid - 1L].pgid = group;
+  return 0L;
+}
+
+deRfun procSid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].sid;
+}
+
+deRfun procSetSid(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  table[pid - 1L].sid = pid;
+  table[pid - 1L].pgid = pid;
+  return pid;
+}
+
+deRfun procCwd(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -3L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  return table[pid - 1L].cwd;
+}
+
+deRfun procSetCwd(long pid, long node): long {
+  if (pid < 1L || pid > 512L || node < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  table[pid - 1L].cwd = node;
+  return 0L;
+}
+
+/* 用户 ABI 的指针是 64-bit 字节地址；bound 窗口以位地址表示。 */
+deRfun procUserAccessOk(long pid, long address, long count): long {
+  if (pid < 1L || address < 0L || count < 0L) {
+    return 0L;
+  }
+  long core = procCore(pid);
+  if (core < 0L) {
+    return 0L;
+  }
+  long homeBits = query(1L, 8L, core);
+  long lengthBits = query(1L, 9L, core);
+  if (homeBits <= 0L || lengthBits <= 0L) {
+    return 0L;
+  }
+  long home = homeBits / 8L;
+  long length = lengthBits / 8L;
+  if (address < home) {
+    return 0L;
+  }
+  long end = address + count;
+  if (end < address || end > home + length || end > 0xC0000000L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun procUserCStringOk(long pid, long address, long max): long {
+  if (max < 1L || max > 4096L) {
+    return 0L;
+  }
+  if (procUserAccessOk(pid, address, max) == 0L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < max) {
+    if (memory::loadOctet(address * 8L + index * 8L) == 0L) {
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun procCtty(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -1L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -1L;
+  }
+  return table[pid - 1L].ctty;
+}
+
+deRfun procSetCtty(long pid, long node): long {
+  if (pid < 1L || pid > 512L || node < -1L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) {
+    return -3L;
+  }
+  table[pid - 1L].ctty = node;
+  return 0L;
+}
+
+deRfun procInit(): long {
+  if (sizeof(Thread) != 11L * 64L) {
+    return -4L;
+  }
+  if (offsetof(Thread, preemptCount) != 9L * 64L || offsetof(Thread, needResched) != 10L * 64L) {
+    return -5L;
+  }
+  long parent = procAlloc(0L);
+  if (parent != 1L) {
+    return -1L;
+  }
+  if (procSetCaps(parent, procRootCaps(), procRootCaps()) != 0L) {
+    return -6L;
+  }
+  long child = procFork(parent);
+  if (child != 2L) {
+    return -1L;
+  }
+  /* 线程槽多对象：parent/child 各加一个线程，tid 必须不同，计数随之上升；
+     退出后恢复 fork 后的 1/1/2，供末尾既有断言继续检查。 */
+  long parentThread = threadCreate(parent);
+  if (parentThread < 0L) {
+    return -31L;
+  }
+  long childThread = threadCreate(child);
+  if (childThread < 0L) {
+    return -32L;
+  }
+  if (parentThread == childThread) {
+    return -33L;
+  }
+  if (threadCount(parent) != 2L || threadCount(child) != 2L || threadTotal() != 4L) {
+    return -34L;
+  }
+  if (threadExit(parentThread) != 0L || threadExit(childThread) != 0L) {
+    return -35L;
+  }
+  if (threadCount(parent) != 1L || threadCount(child) != 1L || threadTotal() != 2L) {
+    return -36L;
+  }
+  if (procUid(parent) != 0L || procEuid(child) != 0L || procUmask(parent, 0L, 0L) != 18L) {
+    return -7L;
+  }
+  if (procSetUid(child, 1000L, 1000L) != 0L || procUid(child) != 1000L || procEuid(child) != 1000L || procGid(child) != 1000L) {
+    return -8L;
+  }
+  if (procSetUid(child, 1001L, 1001L) != -1L) {
+    return -9L;
+  }
+  if (procSetUid(child, 1000L, 1000L) != 0L) {
+    return -10L;
+  }
+  if (procUmask(child, 63L, 1L) != 18L || procUmask(child, 0L, 0L) != 63L) {
+    return -11L;
+  }
+  long mask9 = 1L << 9L;
+  if (procSignal(child, 15L) != 0L) {
+    return -12L;
+  }
+  if (procTakeSignal(child) != 15L) {
+    return -12L;
+  }
+  if (procTakeSignal(child) != 0L) {
+    return -12L;
+  }
+  if (procSignal(child, 9L) != 0L) {
+    return -13L;
+  }
+  if (procSetSignalMask(child, mask9) != 0L) {
+    return -14L;
+  }
+  if (procTakeSignal(child) != 0L) {
+    return -15L;
+  }
+  if (procSignalMask(child) != mask9) {
+    return -16L;
+  }
+  if (procSetSignalMask(child, 0L) != mask9) {
+    return -17L;
+  }
+  if (procTakeSignal(child) != 9L) {
+    return -18L;
+  }
+  if (procSignalIgnore(child, 15L, 1L) != 0L || procSignalIgnored(child, 15L) != 1L) {
+    return -19L;
+  }
+  if (procSignalIgnore(child, 15L, 0L) != 0L || procSignalIgnored(child, 15L) != 0L) {
+    return -20L;
+  }
+  if (procSignal(child, 15L) != 0L || procClearSignal(child, 15L) != 0L || procSignalPending(child) != 0L) {
+    return -21L;
+  }
+  if (procPgid(child) != 1L || procSid(child) != 1L) {
+    return -22L;
+  }
+  if (procSetSid(child) != 2L || procSid(child) != 2L || procPgid(child) != 2L) {
+    return -23L;
+  }
+  if (procSetPgid(child, 1L) != -1L) {
+    return -24L;
+  }
+  if (procSetPgid(child, 0L) != 0L || procPgid(child) != 2L) {
+    return -25L;
+  }
+  if (procSignalIgnore(child, 15L, 2L) != 0L || procSignalHandled(child, 15L) != 1L) {
+    return -26L;
+  }
+  if (procSignal(child, 15L) != 0L) {
+    return -27L;
+  }
+  if (procTakeUnhandledSignal(child) != 0L) {
+    return -28L;
+  }
+  if (procTakeSignal(child) != 15L) {
+    return -29L;
+  }
+  if (procSignalIgnore(child, 15L, 0L) != 0L || procSignalHandled(child, 15L) != 0L) {
+    return -30L;
+  }
+  if (procExit(child, 7L) != 0L) {
+    return -2L;
+  }
+  long reaped = procWait(parent);
+  if (reaped != 2L || procWaitStatus() != 7L) {
+    return -3L;
+  }
+  if (threadCount(parent) != 1L || threadCount(child) != 0L || threadTotal() != 1L) {
+    return -6L;
+  }
+  return 0L;
+}

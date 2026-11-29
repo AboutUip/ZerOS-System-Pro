@@ -7,6 +7,7 @@
    诊断英文 ASCII，描述符 2，前缀 batch:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -71,9 +72,9 @@ deRfun main(): int {
       long nameAt = obr::proc::bytes(home);
       if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
         long path = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(dir, path, dirLen);
+        obr::oct::copy(dir, path, dirLen);
         memory::storeOctet(47L, path + dirLen * 8L);
-        copySpan(nameAt, path + (dirLen + 1L) * 8L, nlen);
+        obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
         plant(home, path, dirLen + 1L + nlen);
         if (obr::proc::open(home, 0L) == 0L) {
           long fd = obr::proc::slot(home, 192L);
@@ -90,7 +91,7 @@ deRfun main(): int {
             if (got > 4096L) {
               got = 4096L;
             }
-            copySpan(obr::proc::bytes(home), text + total * 8L, got);
+            obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
             total = total + got;
             if (got < 4096L) {
               break;
@@ -124,7 +125,7 @@ deRfun main(): int {
   plant(home, dir, dirLen);
   obr::proc::mkdir(home);
   long nextPath = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, nextPath, dirLen);
+  obr::oct::copy(dir, nextPath, dirLen);
   putText(nextPath, dirLen, "/.next");
   long job = 1L;
   plant(home, nextPath, dirLen + 5L);
@@ -138,7 +139,7 @@ deRfun main(): int {
     obr::proc::close(home, fd);
   }
   long path = obr::proc::alloc(home, 8192L * 8L);
-  copySpan(dir, path, dirLen);
+  obr::oct::copy(dir, path, dirLen);
   putText(path, dirLen, "/job.");
   long plen = putNum(path, dirLen + 5L, job);
   plant(home, path, plen);

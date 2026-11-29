@@ -37,7 +37,7 @@ deRfun setCwd(long work, long addr, long count): void {
   if (count < 1L || count > 512L) {
     return;
   }
-  copySpan(addr, cwdAt(work), count);
+  obr::oct::copy(addr, cwdAt(work), count);
   memory::store64(count, cwdLenAt(work));
 }
 
@@ -184,7 +184,7 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
           }
           memory::storeOctet(47L, dest + out * 8L);
           out = out + 1L;
-          copySpan(addr + start * 8L, dest + out * 8L, size);
+          obr::oct::copy(addr + start * 8L, dest + out * 8L, size);
           out = out + size;
         }
       }
@@ -247,7 +247,7 @@ deRfun pullCwd(long home, long dest): long {
   if (count < 1L || count > 512L) {
     return -1L;
   }
-  copySpan(obr::proc::bytes(home), dest, count);
+  obr::oct::copy(obr::proc::bytes(home), dest, count);
   return count;
 }
 
@@ -257,7 +257,7 @@ deRfun pullCwd(long home, long dest): long {
    成功才写 PWD 和 OLDPWD。要打印时写的是这条新绝对路径，走标准输出。 */
 deRfun applyCd(long home, long work, long env, long pathLen, long logical, long printPath): long {
   long oldLen = memory::load64(cwdLenAt(work));
-  copySpan(cwdAt(work), oldCwdAt(work), oldLen);
+  obr::oct::copy(cwdAt(work), oldCwdAt(work), oldLen);
   plantRaw(home, destAt(work), pathLen);
   long status = obr::proc::chdir(home);
   if (status != 0L) {
@@ -311,19 +311,19 @@ deRfun joinCd(long work, long comp, long compLen, long rel, long relLen): long {
     if (compLen + 1L + relLen > 1024L) {
       return -1L;
     }
-    copySpan(comp, at, compLen);
+    obr::oct::copy(comp, at, compLen);
     filled = compLen;
     if (u8(at + (filled - 1L) * 8L) != 47L) {
       memory::storeOctet(47L, at + filled * 8L);
       filled = filled + 1L;
     }
-    copySpan(rel, at + filled * 8L, relLen);
+    obr::oct::copy(rel, at + filled * 8L, relLen);
     return filled + relLen;
   }
   if (relLen > 1024L) {
     return -1L;
   }
-  copySpan(rel, at, relLen);
+  obr::oct::copy(rel, at, relLen);
   return relLen;
 }
 

@@ -1,0 +1,8 @@
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  obr::sys::puts(1L, home, "ZerOS zcp2\n");
+  obr::sys::exit(0L);
+  return 0;
+}

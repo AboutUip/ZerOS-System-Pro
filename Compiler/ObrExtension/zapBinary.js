@@ -2,6 +2,7 @@ const vscode = require("vscode");
 const path = require("path");
 const { renderImageHtml, formatImageText } = require("./imageView");
 const { isNativeImage, renderNativeHtml, formatNativeText } = require("./nativeView");
+const { isLinkProduct, isObject, isArchive, renderObjectHtml, formatObjectText } = require("./objectView");
 
 const VIEW_TYPE = "objective-r.zapBinary";
 const LIB_VIEW = "objective-r.libPreview";
@@ -19,7 +20,7 @@ function isZapBinary(bytes) {
 }
 
 function isProgramImage(bytes) {
-  return isZapBinary(bytes) || isNativeImage(bytes);
+  return isZapBinary(bytes) || isNativeImage(bytes) || isLinkProduct(bytes);
 }
 
 async function readSidecar(uri) {
@@ -35,13 +36,15 @@ async function readSidecar(uri) {
 function renderHtml(bytes, debugText) {
   if (isNativeImage(bytes)) return renderNativeHtml(bytes, debugText);
   if (isZapBinary(bytes)) return renderImageHtml(bytes, debugText);
-  return `<!DOCTYPE html><html><body><p>这不是 ZPB1 或 ZNB1 程序映像。</p></body></html>`;
+  if (isLinkProduct(bytes)) return renderObjectHtml(bytes, debugText);
+  return `<!DOCTYPE html><html><body><p>这不是 ZPB1 / ZNB1 映像、ZLO1 对象或 ZLA1 归档。</p></body></html>`;
 }
 
 function formatPreview(bytes, debugText) {
   if (isNativeImage(bytes)) return formatNativeText(bytes, debugText);
   if (isZapBinary(bytes)) return formatImageText(bytes, debugText);
-  return "; 这不是 ZPB1 或 ZNB1 程序映像\n";
+  if (isLinkProduct(bytes)) return formatObjectText(bytes);
+  return "; 这不是 ZPB1 / ZNB1 映像、ZLO1 对象或 ZLA1 归档\n";
 }
 
 function extensionOf(uri) {
@@ -50,7 +53,7 @@ function extensionOf(uri) {
 
 function isPreviewFile(uri) {
   const ext = extensionOf(uri);
-  return ext === "" || ext === ".lib";
+  return ext === "" || ext === ".lib" || ext === ".zlo" || ext === ".zla";
 }
 
 function isPreviewView(viewType) {
@@ -116,11 +119,17 @@ function registerZapBinary(context) {
       }
       const library = extensionOf(file) === ".lib";
       const native = isNativeImage(bytes);
+      const object = isObject(bytes);
+      const archive = isArchive(bytes);
       const badge = library
         ? new vscode.FileDecoration("L", "动态库", new vscode.ThemeColor("charts.blue"))
-        : native
-          ? new vscode.FileDecoration("N", "原生程序映像", new vscode.ThemeColor("charts.purple"))
-          : new vscode.FileDecoration("Z", "ZAP 程序二进制", new vscode.ThemeColor("charts.green"));
+        : archive
+          ? new vscode.FileDecoration("A", "ZLA1 静态归档", new vscode.ThemeColor("charts.orange"))
+          : object
+            ? new vscode.FileDecoration("O", "ZLO1 可链接对象", new vscode.ThemeColor("charts.yellow"))
+            : native
+              ? new vscode.FileDecoration("N", "原生程序映像", new vscode.ThemeColor("charts.purple"))
+              : new vscode.FileDecoration("Z", "ZAP 程序二进制", new vscode.ThemeColor("charts.green"));
       decorationCache.set(key, badge);
       return badge;
     }

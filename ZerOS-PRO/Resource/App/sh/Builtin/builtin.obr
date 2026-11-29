@@ -132,6 +132,9 @@ deRfun builtinId(long addr, long count): long {
   if (bytesEq(addr, count, "wait") == 1L) {
     return 38L;
   }
+  if (bytesEq(addr, count, "su") == 1L) {
+    return 39L;
+  }
   return 0L;
 }
 

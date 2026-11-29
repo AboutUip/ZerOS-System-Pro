@@ -1,4 +1,8 @@
-# ZDP1 · 显示器协议文档索引
+# ZerOS Display Protocol（ZDP1）· 文档索引
+
+**全名**：ZerOS Display Protocol  
+**短名**：`ZDP`  
+**标识**：`ZDP1`
 
 本目录存放 **ZerOS Display Protocol（ZDP1）** 正文。
 

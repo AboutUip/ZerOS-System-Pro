@@ -46,6 +46,15 @@ export namespace ZerOS {
       /** 只在页面这条线程里累积。主板线程不保留第二份。 */
       const marks: BootMark[] = [];
 
+      /** 页面上的监听器。加载画面用它在固件切到方标时接手。 */
+      type BootMarkListener = (name: string, at: number) => void;
+      const listeners: BootMarkListener[] = [];
+
+      /** 订阅启动阶段。只在页面线程调用。 */
+      export function onBootMark(listener: BootMarkListener): void {
+        listeners.push(listener);
+      }
+
       /**
        * 客程序写进 7296 的编号。
        * 编号是这一轮测量的阶段，不是协议字段。
@@ -126,6 +135,18 @@ export namespace ZerOS {
             return "font-b";
           case 47:
             return "init-read";
+          case 48:
+            return "bios-gl";
+          case 49:
+            return "bios-panel";
+          case 50:
+            return "bios-scan";
+          case 51:
+            return "bios-panel-done";
+          case 52:
+            return "boot-loading";
+          case 53:
+            return "prompt";
           default:
             return "guest-" + String(id);
         }
@@ -144,6 +165,13 @@ export namespace ZerOS {
         }
         marks.push({ Name: name, At: at });
         publish();
+        for (const listener of listeners) {
+          try {
+            listener(name, at);
+          } catch {
+            /* 监听器失败不能打断启动记录。 */
+          }
+        }
       }
 
       /**

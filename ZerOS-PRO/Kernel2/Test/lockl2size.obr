@@ -1,0 +1,106 @@
+/* P2b-LOCK L2 size-spike module (test-only, compile-only).
+   Mirrors the 32 KiB L2 layout: 64 waiters x 6 words, 4 journals, 4 seqs,
+   256 pending rings x 6 words, 64 lockdep entries, 23x23 edge table.
+   It is not run and not linked into product kernels. */
+import lockl2size;
+import memory;
+
+const long L2BaseBits = 16777216L;
+const long L2Slots = 64L;
+const long L2SlotWords = 6L;
+const long L2JournalStart = 384L;
+const long L2SeqStart = 388L;
+const long L2RingStart = 392L;
+const long L2RingCount = 256L;
+const long L2RingWords = 6L;
+const long L2LockStart = 1928L; /* 392 + 256*6 */
+const long L2EdgeStart = 2184L; /* 1928 + 64*4 */
+
+deRfun l2Addr(long word): long {
+  return L2BaseBits + word * 64L;
+}
+
+deRfun l2Load(long word): long {
+  return memory::load64(l2Addr(word));
+}
+
+deRfun l2Store(long word, long value): void {
+  memory::store64(value, l2Addr(word));
+}
+
+deRfun l2Wait(long queue, long tid, long expected): long {
+  if (queue < 0L || queue >= 4L || tid < 0L) return -22L;
+  if (l2Load(L2SeqStart + queue) != expected) return 1L;
+  long i = 0L;
+  while (i < L2Slots) {
+    long base = i * L2SlotWords;
+    if (l2Load(base + 4L) == 0L) {
+      l2Store(base, queue);
+      l2Store(base + 1L, tid);
+      l2Store(base + 2L, expected);
+      l2Store(base + 3L, 0L);
+      l2Store(base + 4L, 1L);
+      l2Store(base + 5L, 0L);
+      return 0L;
+    }
+    i = i + 1L;
+  }
+  return -11L;
+}
+
+deRfun l2WakeToken(long queue, long token): long {
+  if (queue < 0L || queue >= 4L) return -22L;
+  long i = 0L;
+  while (i < L2Slots) {
+    long base = i * L2SlotWords;
+    if (l2Load(base) == queue && l2Load(base + 4L) == 2L && l2Load(base + 5L) == token) return 0L;
+    i = i + 1L;
+  }
+  i = 0L;
+  while (i < L2Slots) {
+    long base = i * L2SlotWords;
+    if (l2Load(base) == queue && l2Load(base + 4L) == 1L) {
+      l2Store(base + 4L, 2L);
+      l2Store(base + 5L, token);
+      l2Store(L2SeqStart + queue, l2Load(L2SeqStart + queue) + 1L);
+      return 1L;
+    }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun l2RecoverConsumed(long queue): long {
+  if (queue < 0L || queue >= 4L) return -22L;
+  long produced = l2Load(L2RingStart + queue * L2RingWords + 4L);
+  long consumed = l2Load(L2RingStart + queue * L2RingWords + 5L);
+  while (consumed < produced) {
+    long entry = l2Load(L2RingStart + queue * L2RingWords + (consumed - 1L) % 4L);
+    if ((long)(entry & 3L) != 0L) break;
+    consumed = consumed + 1L;
+  }
+  l2Store(L2RingStart + queue * L2RingWords + 5L, consumed);
+  return consumed;
+}
+
+deRfun l2Edge(long a, long b): long {
+  if (a < 0L || a >= 23L || b < 0L || b >= 23L) return -22L;
+  long index = a * 23L + b;
+  long word = L2EdgeStart + index / 8L;
+  long bit = 1L << (index % 8L);
+  l2Store(word, l2Load(word) | bit);
+  return 0L;
+}
+
+deRfun l2SizeProbe(): long {
+  l2Wait(0L, 1L, 0L);
+  l2WakeToken(0L, 1L);
+  l2RecoverConsumed(0L);
+  l2Edge(1L, 2L);
+  long i = 0L;
+  while (i < L2RingCount) {
+    l2Store(L2RingStart + i * L2RingWords, 0L);
+    i = i + 1L;
+  }
+  return 0L;
+}

@@ -1,4 +1,8 @@
-# ZGP1 · 显卡协议文档索引
+# ZerOS GPU Protocol（ZGP1）· 文档索引
+
+**全名**：ZerOS GPU Protocol  
+**短名**：`ZGP`  
+**标识**：`ZGP1`
 
 本目录存放 **ZerOS GPU Protocol（ZGP1）** 正文。
 
@@ -15,7 +19,7 @@
 
 ## 约定
 
-- 本文是显卡的领域协议。可插拔插座短名 `Gpu` 登记在 ZVHP1。
+- 本文是显卡的领域协议。可插拔插座短名 `Gpu` 登记在 ZerOS Virtual Hardware Pluggable Protocol（ZVHP1）。
 - 参考实现（非规范）：`ZerOS-PRO/Hardware/Gpu/`。其中 `Docs/` 只描述这一份官方实现。
 - 面板的分辨率、刷新率和呈现属于显示器协议 ZDP1。本协议不规定面板。
 - 官方实现声明的帧宽高、显存字节数和 Hz 都不是协议常量。另一份实现可以声明不同的合法值。

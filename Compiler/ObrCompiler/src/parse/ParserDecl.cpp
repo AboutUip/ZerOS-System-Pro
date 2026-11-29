@@ -13,7 +13,7 @@ namespace parse {
 
   void Parser::parseTop(SourceFile& file, const std::string& space) {
     if (eat(Tok::Import)) {
-      if (header_) fail(".mr 不能 import");
+      /* M-J：头文件可以 import 其它头，声明按传递闭包复用（如 obr.oct.mr 引 memory）。 */
       if (!space.empty()) fail("import 只能写在文件顶层");
       if (!check(Tok::Ident)) fail("import 缺少模块名");
       std::string name = take().text;
@@ -26,7 +26,17 @@ namespace parse {
       expect(Tok::Semi, "import 缺少 ;");
       return;
     }
+    /* M-J：顶层 public/private（缺省 public，存量行为不变）。写在声明前，
+       可与 @Packed / @Friend / export 组合（可见性在最前）。 */
+    bool isPrivate = false;
+    bool sawVisibility = false;
+    while (check(Tok::Public) || check(Tok::Private)) {
+      isPrivate = check(Tok::Private);
+      sawVisibility = true;
+      take();
+    }
     if (check(Tok::Namespace)) {
+      if (sawVisibility) fail("namespace 前不能写可见性");
       if (!header_) fail(".obr 不能声明 namespace");
       take();
       if (!check(Tok::Ident)) fail("namespace 缺少名字");
@@ -39,40 +49,59 @@ namespace parse {
       return;
     }
     if (eat(Tok::Interface)) {
-      if (header_) fail(".mr 接口声明还没接");
+      if (header_) fail(".mr 不能声明 interface");
       InterfaceDecl decl = parseInterface(space);
+      decl.isPrivate = isPrivate;
       if (!decl.typeParams.empty()) file.interfaceTemplates.push_back(std::move(decl));
       else file.interfaces.push_back(std::move(decl));
       return;
     }
     if (eat(Tok::Class)) {
+      if (header_) fail(".mr 不能声明 class");
       ClassDecl decl = parseClass(file, space);
+      decl.isPrivate = isPrivate;
       if (!decl.typeParams.empty()) file.classTemplates.push_back(std::move(decl));
       else file.classes.push_back(std::move(decl));
       return;
     }
     if (eat(Tok::Struct)) {
-      file.structs.push_back(parseStruct(space));
+      StructDecl decl = parseStruct(space);
+      decl.isPrivate = isPrivate;
+      file.structs.push_back(std::move(decl));
+      return;
+    }
+    if (eat(Tok::Union)) {
+      UnionDecl decl = parseUnion(space);
+      decl.isPrivate = isPrivate;
+      file.unions.push_back(std::move(decl));
       return;
     }
     if (eat(Tok::Enum)) {
-      file.enums.push_back(parseEnum(space));
+      EnumDecl decl = parseEnum(space);
+      decl.isPrivate = isPrivate;
+      file.enums.push_back(std::move(decl));
       return;
     }
     if (eat(Tok::Const)) {
-      file.consts.push_back(parseConst(space));
+      ConstDecl decl = parseConst(space);
+      decl.isPrivate = isPrivate;
+      file.consts.push_back(std::move(decl));
       return;
     }
     std::vector<std::string> callfun;
     bool callfunNone = false;
     bool fails = false;
+    /* M-G：`@Packed` 注解写在 struct 声明前（沿 @Overwrite 先例，不新增关键字）。 */
+    bool packedStruct = false;
     std::vector<std::string> classFriends;
     if (eat(Tok::At)) {
       if (!check(Tok::Ident)) fail("特性缺少名字");
       const std::string feature = take().text;
       if (feature == "Overwrite") fail("类方法才能写 @Overwrite");
       if (feature == "Destruct") fail("类方法才能写 @Destruct");
-      if (feature == "Friend") {
+      if (feature == "Packed") {
+        packedStruct = true;
+      } else if (feature == "Friend") {
         expect(Tok::LParen, "@Friend 缺少 (");
         while (!check(Tok::RParen) && !check(Tok::End)) {
           if (!check(Tok::Ident)) fail("@Friend 缺少名字");
@@ -83,7 +112,7 @@ namespace parse {
       } else if (feature == "Fails") {
         fails = true;
       } else if (feature != "Callfun") {
-        fail("特性只接受 @Callfun、@Fails 或 @Friend");
+        fail("特性只接受 @Callfun、@Fails、@Friend 或 @Packed");
       } else {
       expect(Tok::LParen, "@Callfun 缺少 (");
       if (eat(Tok::Not)) {
@@ -106,12 +135,25 @@ namespace parse {
       expect(Tok::RParen, "@Callfun 缺少 )");
       }
     }
+    /* M-G：@Packed 只能写在 struct 声明前；解析完把标记带进 StructDecl。 */
+    if (check(Tok::Struct)) {
+      if (!packedStruct) fail("struct 声明前只能写 @Packed");
+      take();
+      StructDecl packedDecl = parseStruct(space);
+      packedDecl.packed = true;
+      packedDecl.isPrivate = isPrivate;
+      file.structs.push_back(std::move(packedDecl));
+      return;
+    }
+    if (packedStruct) fail("@Packed 只能写在 struct 声明前");
     /* M4：@Friend(类名...) 只能写在类声明前（授权整类）。 */
     if (check(Tok::Class)) {
+      if (header_) fail(".mr 不能声明 class");
       if (!classFriends.empty() && callfun.empty() && !fails && !callfunNone) {
         take();
         ClassDecl friendDecl = parseClass(file, space);
         friendDecl.friends = std::move(classFriends);
+        friendDecl.isPrivate = isPrivate;
         if (!friendDecl.typeParams.empty()) file.classTemplates.push_back(std::move(friendDecl));
         else file.classes.push_back(std::move(friendDecl));
         return;
@@ -120,6 +162,7 @@ namespace parse {
     }
     if (!classFriends.empty()) fail("@Friend 只能写在类声明或成员前");
     Function function = parseFunction(space);
+    function.isPrivate = isPrivate;
     function.callfun = std::move(callfun);
     function.callfunNone = callfunNone;
     function.fails = fails;
@@ -188,6 +231,36 @@ namespace parse {
     }
     if (decl.fields.empty()) fail("结构体至少要有一个字段");
     expect(Tok::RBrace, "struct 缺少 }");
+    return decl;
+  }
+
+  /* M-G：union 成员只写「类型 名字;」——成员全在偏移 0，裸重解释、无 tag。
+     成员的合法性（无析构的值类型）在 Sema 的 layoutUnions 里核。 */
+  UnionDecl Parser::parseUnion(const std::string& space) {
+    UnionDecl decl;
+    decl.name = declaredName(space);
+    expect(Tok::LBrace, "union 缺少 {");
+    while (!check(Tok::RBrace) && !check(Tok::End)) {
+      if (check(Tok::DeRfun) || check(Tok::Async) || check(Tok::Class) || check(Tok::Struct)
+        || check(Tok::Union) || check(Tok::Enum)) fail("union 里只能写成员");
+      const ParsedType parsed = parseType();
+      if (!check(Tok::Ident)) fail("成员缺少名字");
+      Field member;
+      member.type = parsed.kind;
+      member.pointee = parsed.pointee;
+      member.volatilePointee = parsed.volatilePointee;
+      member.alt = parsed.alt;
+      member.typeName = parsed.typeName;
+      member.altName = parsed.altName;
+      member.name = take().text;
+      for (const Field& earlier : decl.fields) {
+        if (earlier.name == member.name) fail("成员重复 " + member.name);
+      }
+      decl.fields.push_back(member);
+      expect(Tok::Semi, "成员缺少 ;");
+    }
+    if (decl.fields.empty()) fail("union 至少要有一个成员");
+    expect(Tok::RBrace, "union 缺少 }");
     return decl;
   }
 

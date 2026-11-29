@@ -6,7 +6,6 @@ deRfun finish(long home, long code): int;
 /* 读隔 8 位布局里 addr 处的一个八位组。 */
 deRfun byteAt(long addr): long;
 /* 八位组从 from 搬到 to，相邻隔 8 位。 */
-deRfun copySpan(long from, long to, long count): void;
 /* 字符串按 UTF-8 写成隔 8 位八位组，返回下一个偏移。 */
 deRfun putText(long addr, long at, string text): long;
 /* 十进制整数写成隔 8 位八位组（负数带减号），返回下一个偏移。 */

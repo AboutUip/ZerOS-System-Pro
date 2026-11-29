@@ -115,6 +115,18 @@ export namespace ZerOS {
         /** 这一轮拖影从哪一毫秒开始。相位按墙上的时间算，迟到的回调不会停在第一拍。 */
         private loadingOrigin = 0;
 
+        /** 固件刚切到方标、终端还没铺好。此间由页面整幅接手，不被中间帧打断。 */
+        private bootLoading = false;
+
+        /** 引导阶段一直等不到终端时的兜底。 */
+        private bootLoadingTimer: number | null = null;
+
+        /** 终端帧先到、提示符还没到时留一份；收尾时直接贴回去。 */
+        private bootFrame: ImageBitmap | null = null;
+
+        /** 留着的 bootFrame 是终端画面，不是加载画面。 */
+        private bootFrameTerminal = false;
+
         /** 已经见过方标，并且后来的整幅不再是方标。此后不再抽样，BIOS 和终端不付读回的代价。 */
         private sawLoading = false;
 
@@ -162,6 +174,8 @@ export namespace ZerOS {
           }
           this.canvas = canvas;
           this.context = context;
+          /* 抽样画布必须在封印之前建好。封印之后 document.createElement 会被拒绝。 */
+          this.prepareEye();
           this.applyCanvasSize();
           this.Redraw();
           this.resetTimeline();
@@ -225,22 +239,49 @@ export namespace ZerOS {
             throw new Error(`${displayPrefix} 位图尺寸和面板不一致`);
           }
           /* 先在小画布上认方标，再贴主画布。主画布不读回，设置界面才不会被读像素拖死。 */
+          let bootTerminal = false;
+          if (this.bootLoading) {
+            /* 终端纸色是 30,30,30，加载画面角上是 0,0,0。只看角就能分出终端帧。 */
+            try {
+              const corner = this.sampleBitmap(bitmap, 2, 2);
+              if (corner !== null) {
+                bootTerminal = (corner[0] ?? 0) > 12 || (corner[1] ?? 0) > 12 || (corner[2] ?? 0) > 12;
+              }
+            } catch {
+              bootTerminal = false;
+            }
+          }
           let hold = false;
-          if (!this.settled) {
+          if (!this.settled && !this.bootLoading) {
             try {
               hold = this.bitmapLooksLoading(bitmap);
             } catch {
               hold = false;
             }
           }
+          /* 终端帧先到也不能马上交还：提示符还要等壳装好。先留一份，收尾时再画。 */
+          const keep = this.bootLoading && bootTerminal;
           try {
             context.drawImage(bitmap, 0, 0);
           } finally {
-            bitmap.close();
+            if (!keep) {
+              bitmap.close();
+            }
+          }
+          if (keep) {
+            if (this.bootFrame !== null) {
+              this.bootFrame.close();
+            }
+            this.bootFrame = bitmap;
+            this.bootFrameTerminal = true;
           }
           this.splash = null;
           this.splashDone = true;
           this.shown = true;
+          if (this.bootLoading) {
+            this.holdLoading();
+            return;
+          }
           if (this.settled) {
             return;
           }
@@ -254,6 +295,56 @@ export namespace ZerOS {
             this.settled = true;
           }
           this.stopLoading();
+        }
+
+        /**
+         * 固件刚切到四块方标，由页面整幅接手。
+         * 之后按墙上的毫秒走淡入和拖影，不再等固件的下一帧；终端铺好时调用 EndLoading。
+         */
+        public BeginLoading(): void {
+          if (this.context === null || this.bootLoading) {
+            return;
+          }
+          this.bootLoading = true;
+          if (this.bootLoadingTimer !== null) {
+            window.clearTimeout(this.bootLoadingTimer);
+          }
+          /* 终端一直不来时不能让方标永远盖住页面。 */
+          this.bootLoadingTimer = window.setTimeout((): void => {
+            this.bootLoadingTimer = null;
+            this.EndLoading();
+          }, 20000);
+          this.holdLoading();
+        }
+
+        /** 首提示符已经出来。撤掉页面接手的加载画面，恢复正常的位图路径。 */
+        public EndLoading(): void {
+          if (this.bootLoadingTimer !== null) {
+            window.clearTimeout(this.bootLoadingTimer);
+            this.bootLoadingTimer = null;
+          }
+          this.bootLoading = false;
+          this.settled = true;
+          this.stopLoading();
+          const context = this.context;
+          if (context !== null) {
+            /* 终端帧先到、提示符后到：交还时把它贴回画布，不能停在最后一帧方标上。 */
+            if (this.bootFrame !== null) {
+              try {
+                context.drawImage(this.bootFrame, 0, 0);
+                this.shown = true;
+              } catch {
+                /* 位图失效时交给下一帧。 */
+              } finally {
+                this.bootFrame.close();
+                this.bootFrame = null;
+              }
+            } else if (this.bootFrameTerminal) {
+              this.paintPixels(this.framebuffer);
+              this.shown = true;
+            }
+          }
+          this.bootFrameTerminal = false;
         }
 
         /**
@@ -272,7 +363,7 @@ export namespace ZerOS {
             bitmap.close();
             return;
           }
-          if (this.loading) {
+          if (this.loading && !this.bootLoading) {
             this.stopLoading();
           }
           if (
@@ -296,6 +387,9 @@ export namespace ZerOS {
           this.splash = null;
           this.splashDone = true;
           this.shown = true;
+          if (this.bootLoading) {
+            this.holdLoading();
+          }
         }
 
         /**
@@ -432,7 +526,9 @@ export namespace ZerOS {
           const elapsed = performance.now() - this.loadingOrigin;
           const steps = Math.floor(elapsed / 40);
           this.loadingPhase = ((steps % 24) + 24) % 24;
-          paintLoading(context, this.width, this.height, this.loadingPhase);
+          /* 入场比拖影快一拍：终端可能很快铺好，方标和拖影要先露出来。 */
+          const intro = Math.min(20, Math.floor(elapsed / 30));
+          paintLoading(context, this.width, this.height, this.loadingPhase, intro);
         }
 
         /** 终端或别的画面来了。停掉拖影，调用方已经把那一帧贴上。 */
@@ -536,6 +632,21 @@ export namespace ZerOS {
             return;
           }
           this.paintPixels(this.framebuffer);
+          if (this.bootLoading) {
+            /* 终端纸色不是黑的；角上是终端纸色就说明终端帧已经到了。
+               先记下，等首提示符再交还，免得方标在壳装好前停住。 */
+            const corner = this.framebuffer[2 * this.width + 2] ?? 0;
+            const terminalFrame = ((corner >> 16) & 255) > 12 || ((corner >> 8) & 255) > 12 || (corner & 255) > 12;
+            if (terminalFrame) {
+              if (this.bootFrame !== null) {
+                this.bootFrame.close();
+                this.bootFrame = null;
+              }
+              this.bootFrameTerminal = true;
+            }
+            this.holdLoading();
+            return;
+          }
           /* 像素路径送来的方标同样接上拖影。换成别的画面就停，免得圆圈盖住终端。 */
           if (this.bufferLooksLoading()) {
             this.holdLoading();

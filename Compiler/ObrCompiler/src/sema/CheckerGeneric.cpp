@@ -113,7 +113,8 @@ namespace sema {
     arg.typeName = text;
     /* 内置标量的常规解析形态是 typeName 为空；留着会让签名比较对不上手写的 int v。 */
     if (findEnum(text) == nullptr && findClass(text) == nullptr && findStruct(text) == nullptr
-      && arg.kind != TypeKind::Ptr && arg.kind != TypeKind::Struct) {
+      && findUnion(text) == nullptr && arg.kind != TypeKind::Ptr && arg.kind != TypeKind::Struct
+      && arg.kind != TypeKind::Union) {
       arg.typeName.clear();
     }
     return arg;

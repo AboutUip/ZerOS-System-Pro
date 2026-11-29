@@ -1,0 +1,222 @@
+import session;
+import memory;
+import sched;
+
+class SessionEnt {
+  long pid;
+  long uid;
+  long ttyNode;
+  long sid;
+  long state;
+  long startMs;
+  long endMs;
+}
+
+class WtmpEnt {
+  long pid;
+  long uid;
+  long ttyNode;
+  long state;
+  long at;
+  long seq;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun sessionSlots(): array[SessionEnt] {
+  static array[SessionEnt] table = new array[SessionEnt](8);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 8L) {
+      table[index] = new SessionEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun wtmpSlots(): array[WtmpEnt] {
+  static array[WtmpEnt] table = new array[WtmpEnt](256);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 256L) {
+      table[index] = new WtmpEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun wtmpState(long mode, long value): long {
+  static var[long] total = 0L;
+  if (mode == 1L) {
+    total = value;
+  }
+  return total;
+}
+
+deRfun wtmpAppend(long pid, long uid, long ttyNode, long state): void {
+  array[WtmpEnt] table = wtmpSlots();
+  long total = wtmpState(0L, 0L);
+  long slot = total % 256L;
+  table[slot].pid = pid;
+  table[slot].uid = uid;
+  table[slot].ttyNode = ttyNode;
+  table[slot].state = state;
+  table[slot].at = schedClock();
+  table[slot].seq = total;
+  wtmpState(1L, total + 1L);
+}
+
+deRfun sessionInit(): long {
+  array[SessionEnt] table = sessionSlots();
+  array[WtmpEnt] wtmp = wtmpSlots();
+  long index = 0L;
+  while (index < 8L) {
+    table[index].pid = 0L;
+    table[index].uid = 0L;
+    table[index].ttyNode = 0L;
+    table[index].sid = 0L;
+    table[index].state = 0L;
+    table[index].startMs = 0L;
+    table[index].endMs = 0L;
+    index = index + 1L;
+  }
+  wtmpState(1L, 0L);
+  if (sessionAdd(1L, 0L, 11L, 1L) < 0L) {
+    return -1L;
+  }
+  if (sessionCount() != 1L) {
+    return -2L;
+  }
+  if (sessionRemove(1L) != 0L || sessionCount() != 0L) {
+    return -3L;
+  }
+  if (wtmpCount() != 2L) {
+    return -4L;
+  }
+  /* 两个会话槽位的 pid/state 互不覆盖；两条 wtmp 记录 seq 不同。 */
+  long slotA = sessionAdd(2L, 0L, 12L, 2L);
+  long slotB = sessionAdd(3L, 1L, 13L, 3L);
+  if (slotA < 0L || slotB < 0L || slotA == slotB
+      || table[slotA].pid != 2L || table[slotB].pid != 3L
+      || table[slotA].state != 1L || table[slotB].state != 1L) {
+    return -5L;
+  }
+  if (wtmp[0L].seq == wtmp[1L].seq) {
+    return -6L;
+  }
+  if (sessionRemove(2L) != 0L || table[slotA].state != 2L || table[slotB].state != 1L) {
+    return -7L;
+  }
+  sessionRemove(3L);
+  return 0L;
+}
+
+deRfun sessionAdd(long pid, long uid, long ttyNode, long sid): long {
+  if (pid < 1L || pid > 512L) {
+    return -22L;
+  }
+  array[SessionEnt] table = sessionSlots();
+  if (sessionUidCount(uid) >= 4L) {
+    return -23L;
+  }
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 0L) {
+      table[index].pid = pid;
+      table[index].uid = uid;
+      table[index].ttyNode = ttyNode;
+      table[index].sid = sid;
+      table[index].state = 1L;
+      table[index].startMs = schedClock();
+      table[index].endMs = 0L;
+      wtmpAppend(pid, uid, ttyNode, 1L);
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -23L;
+}
+
+deRfun sessionRemove(long pid): long {
+  array[SessionEnt] table = sessionSlots();
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L && table[index].pid == pid) {
+      table[index].state = 2L;
+      table[index].endMs = schedClock();
+      wtmpAppend(table[index].pid, table[index].uid, table[index].ttyNode, 2L);
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun sessionCount(): long {
+  array[SessionEnt] table = sessionSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun sessionUidCount(long uid): long {
+  array[SessionEnt] table = sessionSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 8L) {
+    if (table[index].state == 1L && table[index].uid == uid) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun sessionRead(long index, long address): long {
+  if (index < 0L || index >= 8L) {
+    return -22L;
+  }
+  array[SessionEnt] table = sessionSlots();
+  long base = address * 8L;
+  memory::store64(table[index].pid, base);
+  memory::store64(table[index].uid, base + 8L * 8L);
+  memory::store64(table[index].ttyNode, base + 16L * 8L);
+  memory::store64(table[index].sid, base + 24L * 8L);
+  memory::store64(table[index].state, base + 32L * 8L);
+  memory::store64(table[index].startMs, base + 40L * 8L);
+  memory::store64(table[index].endMs, base + 48L * 8L);
+  return 0L;
+}
+
+deRfun wtmpCount(): long {
+  return wtmpState(0L, 0L);
+}
+
+deRfun wtmpRead(long index, long address): long {
+  long total = wtmpCount();
+  if (index < 0L || index >= total) {
+    return -22L;
+  }
+  array[WtmpEnt] table = wtmpSlots();
+  long slot = index % 256L;
+  long base = address * 8L;
+  memory::store64(table[slot].pid, base);
+  memory::store64(table[slot].uid, base + 8L * 8L);
+  memory::store64(table[slot].ttyNode, base + 16L * 8L);
+  memory::store64(table[slot].state, base + 24L * 8L);
+  memory::store64(table[slot].at, base + 32L * 8L);
+  memory::store64(table[slot].seq, base + 40L * 8L);
+  return 0L;
+}

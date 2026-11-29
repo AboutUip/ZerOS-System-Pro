@@ -963,7 +963,7 @@ export namespace ZerOS {
                   .LinearBitIndexOutOfRange,
               ExceptionCategory:
                 ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
-              ExceptionSummary: "LinearBitIndex 越出整机位元线",
+              ExceptionSummary: "LinearBitIndex 越出整机位元线 index=" + linearBitIndex.toString(),
               ExceptionChain: {
                 Source: "ZerOS.Hardware.Memory.MemoryController.requireLinearBit",
               },

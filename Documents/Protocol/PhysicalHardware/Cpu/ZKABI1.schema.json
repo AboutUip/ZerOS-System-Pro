@@ -1,0 +1,273 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZKABI1",
+  "version": 1,
+  "fullName": "ZerOS Kernel ABI",
+  "document": "PhysicalHardware/Cpu/ZKABI1.md",
+  "documentSha256": "7f82584209983c52a5330c007cda5865ca6fcf9a6161c3c3b70494c439e3fcef",
+  "fieldTableSha256": "d29dc0fe4988c00ad431450b369bc8c50e4afef8b8149cf8df5e0c1b813d8571",
+  "tables": [
+    {
+      "section": "2.2 syscall 编号范围",
+      "headers": [
+        "范围",
+        "状态"
+      ],
+      "rows": [
+        [
+          "`0`",
+          "`null`（nargs 0，返回 0）"
+        ],
+        [
+          "`1–100`",
+          "已分配；以 ADR-007 §2.2 表为准"
+        ],
+        [
+          "`101–117`",
+          "已分配（信号/futex/调度/prctl/随机/auth/sudo）"
+        ],
+        [
+          "`118–127`",
+          "保留；返回 `-ENOSYS`"
+        ],
+        [
+          "`128`",
+          "`abi_probe`（conformance 构建；生产 `-ENOSYS`）"
+        ],
+        [
+          "`129–255`",
+          "保留；返回 `-ENOSYS`"
+        ]
+      ]
+    },
+    {
+      "section": "2.2 syscall 115–117",
+      "headers": [
+        "编号",
+        "syscall",
+        "nargs",
+        "返回",
+        "错误集合",
+        "状态",
+        "权限/备注"
+      ],
+      "rows": [
+        [
+          "`115`",
+          "`sudo_token_mint`",
+          "`2`",
+          "`token`",
+          "`EPERM`/`EIO`/`EINVAL`/`ENOTSUP`/`EFAULT`",
+          "`draft`",
+          "`sudo_token_mint_req*`（64 B）+ `size`；签名 `/bin/sudo` + effective `CAP_AUTH`；v1 仅 target uid/gid=0；token 非 fd；ADR-021（草案）"
+        ],
+        [
+          "`116`",
+          "`sudo_exec`",
+          "`5`",
+          "`errno only`（成功不返回）",
+          "`EPERM`/`EIO`/`EINVAL`/`EFAULT`/`ENOEXEC`",
+          "`draft`",
+          "`token, cmd_fd, argv, envp, flags`（u32，v1=0）；签名 `/bin/sudo` + effective `CAP_AUTH`；原子 commit+exec；ADR-019 §2.4/ADR-021（草案）"
+        ],
+        [
+          "`117`",
+          "`auth_read`",
+          "`4`",
+          "`bytes`（并写 `out_len`）",
+          "`EACCES`/`EFAULT`/`EINVAL`/`EIO`",
+          "`draft`",
+          "`path*, buf, len, out_len*`；签名 `{/bin/login,/bin/su,/bin/sudo}` + effective `CAP_AUTH`；只读 `/etc/shadow`/`/etc/sudoers`；ADR-019 §2.4/ADR-021（草案）"
+        ]
+      ]
+    },
+    {
+      "section": "2.2 115–117 安全评审状态",
+      "headers": [
+        "范围",
+        "状态",
+        "阻断"
+      ],
+      "rows": [
+        [
+          "`115–117`",
+          "`draft`；ADR-021 pending security review",
+          "S1–S12 未关闭（`Sudo-Security-Backlog`）；P3-SUDO 不得启动，P5-PRIV 不得声称具备前置"
+        ],
+        [
+          "`118`",
+          "保留",
+          "本修订不新增 `auth_write`；是否采用由 S3 安全评审决定"
+        ],
+        [
+          "错误矩阵",
+          "ADR-019 §2.4 当前矩阵，未冻结",
+          "S10/S11 待补/裁决 `EBADF`/`ENOMEM`/`EAGAIN`/`ELOOP`/`ESTALE` 等；最终以 ADR-007/019 修订与安全评审 PASS 为准"
+        ]
+      ]
+    },
+    {
+      "section": "2.2 sudo_token_mint_req（64 B，8 B 对齐）",
+      "headers": [
+        "偏移",
+        "字段",
+        "宽度",
+        "类型",
+        "约束"
+      ],
+      "rows": [
+        [
+          "`0`",
+          "`size`",
+          "`4`",
+          "`u32`",
+          "必须 = 64"
+        ],
+        [
+          "`4`",
+          "`flags`",
+          "`4`",
+          "`u32`",
+          "v1 必须 = 0；未知位 `EINVAL`"
+        ],
+        [
+          "`8`",
+          "`target_uid`",
+          "`4`",
+          "`u32`",
+          "v1 仅接受 0；其它 `EINVAL`/`ENOTSUP`"
+        ],
+        [
+          "`12`",
+          "`target_gid`",
+          "`4`",
+          "`u32`",
+          "v1 仅接受 0；其它 `EINVAL`/`ENOTSUP`"
+        ],
+        [
+          "`16`",
+          "`tty_fd`",
+          "`4`",
+          "`u32`",
+          "调用者认证 tty"
+        ],
+        [
+          "`20`",
+          "`cmd_fd`",
+          "`4`",
+          "`u32`",
+          "可执行、root-owned、非 `O_PATH` 普通文件"
+        ],
+        [
+          "`24`",
+          "`policy_hash`",
+          "`8`",
+          "`u64`",
+          "sudoers per-command 策略摘要"
+        ],
+        [
+          "`32`",
+          "`reserved0`",
+          "`8`",
+          "`u64`",
+          "必须 = 0"
+        ],
+        [
+          "`40`",
+          "`reserved1`",
+          "`8`",
+          "`u64`",
+          "必须 = 0"
+        ],
+        [
+          "`48`",
+          "`reserved2`",
+          "`8`",
+          "`u64`",
+          "必须 = 0"
+        ],
+        [
+          "`56`",
+          "`pad[8]`",
+          "`8`",
+          "`u8[8]`",
+          "必须 = 0"
+        ]
+      ]
+    },
+    {
+      "section": "2.2 sudo_token_mint_req 布局常量",
+      "headers": [
+        "项",
+        "值"
+      ],
+      "rows": [
+        [
+          "`sizeof`",
+          "`64` B"
+        ],
+        [
+          "`alignof`",
+          "`8` B"
+        ],
+        [
+          "`target`",
+          "v1 仅 `target_uid=0`、`target_gid=0`"
+        ]
+      ]
+    },
+    {
+      "section": "2.2 ABI schema hash 输入",
+      "headers": [
+        "输入项",
+        "内容"
+      ],
+      "rows": [
+        [
+          "`abi_tag`",
+          "`zeros.syscall/2`"
+        ],
+        [
+          "`abi_version`",
+          "`2`"
+        ],
+        [
+          "`endianness`",
+          "小端"
+        ],
+        [
+          "`pointer_width`",
+          "`64`"
+        ],
+        [
+          "`syscalls`",
+          "每个 `{number,name,nargs,return}`"
+        ],
+        [
+          "`errnos`",
+          "每个 `{name,number}`"
+        ],
+        [
+          "`structs`",
+          "每个 `{name,size,align,fields[{name,offset,width}]}`；至少含 `stat`、`rusage`、`utimbuf`、`rlimit`、`pollfd`、`timespec`、`timeval`、`sigset_t`、`siginfo`、`sigval`、`stack_t`、`itimerval`、`sched_param`、`sigaction`、`login_commit_flags`、`sudo_token_mint_req`、`fd`、`file`"
+        ],
+        [
+          "`constants`",
+          "`RUSAGE_*`/`O_*`/`FMODE_*`/`FD_*`"
+        ],
+        [
+          "`canonicalization`",
+          "键排序、UTF-8、无空白"
+        ],
+        [
+          "`image_header`",
+          "SHA-256 前 16 B 存 `abi_schema_hash[16]`"
+        ],
+        [
+          "`full_digest`",
+          "完整摘要由 `Documents/Protocol/protocols.json` 登记；其 `schema.sha256` 是 schema 文件摘要，不是 ABI 结构摘要"
+        ]
+      ]
+    }
+  ]
+}

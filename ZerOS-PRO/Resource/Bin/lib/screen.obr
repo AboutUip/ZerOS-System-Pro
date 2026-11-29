@@ -1,0 +1,197 @@
+#DYN
+import memory;
+import obr.proc;
+import screen;
+
+deRfun screen::info(long home, long* cols, long* rows): void {
+  obr::proc::gridInfo(home);
+  *cols = obr::proc::slot(home, 128L);
+  *rows = obr::proc::slot(home, 192L);
+}
+
+deRfun screen::attr(long fg, long bg, long flags, long width): long {
+  if (fg < 0L) {
+    fg = 0L;
+  }
+  if (fg > 16777215L) {
+    fg = 16777215L;
+  }
+  if (bg < 0L) {
+    bg = 0L;
+  }
+  if (bg > 16777215L) {
+    bg = 16777215L;
+  }
+  if (flags < 0L) {
+    flags = 0L;
+  }
+  if (flags > 255L) {
+    flags = 255L;
+  }
+  if (width < 0L) {
+    width = 0L;
+  }
+  if (width > 255L) {
+    width = 255L;
+  }
+  return fg + bg * 16777216L + flags * 281474976710656L + width * 72057594037927936L;
+}
+
+deRfun screen::defaultAttr(): long {
+  return screen::attr(230L, 30L, 0L, 1L);
+}
+
+deRfun screen::reverseAttr(): long {
+  return screen::attr(30L, 230L, 0L, 1L);
+}
+
+deRfun screen::mutedAttr(): long {
+  return screen::attr(140L, 30L, 0L, 1L);
+}
+
+deRfun screen::cell(long buf, long index, long scalar, long attr): void {
+  memory::store64(scalar, buf + index * 128L);
+  memory::store64(attr, buf + index * 128L + 64L);
+}
+
+deRfun screen::blank(long buf, long count, long attr): void {
+  long index = 0L;
+  while (index < count) {
+    screen::cell(buf, index, 32L, attr);
+    index = index + 1L;
+  }
+}
+
+deRfun screen::text(long buf, long at, long max, string text, long attr): long {
+  int raw = length(text);
+  long count = raw;
+  long index = 0L;
+  long col = at;
+  while (index < count && col < max) {
+    screen::cell(buf, col, text[index], attr);
+    index = index + 1L;
+    col = col + 1L;
+  }
+  return col;
+}
+
+/* 解一个 UTF-8，成功返回下一个字节下标，*scalar 是码点；坏字节返回 -1。 */
+deRfun screen::nextScalar(long addr, long count, long index, long* scalar): long {
+  if (index < 0L || index >= count) {
+    return -1L;
+  }
+  long b0 = memory::loadOctet(addr + index * 8L) & 255L;
+  if (b0 < 128L) {
+    *scalar = b0;
+    return index + 1L;
+  }
+  if (b0 >= 194L && b0 <= 223L && index + 1L < count) {
+    long b1 = memory::loadOctet(addr + (index + 1L) * 8L) & 255L;
+    if (b1 >= 128L && b1 <= 191L) {
+      *scalar = (b0 & 31L) * 64L + (b1 & 63L);
+      return index + 2L;
+    }
+  } else if (b0 >= 224L && b0 <= 239L && index + 2L < count) {
+    long b1 = memory::loadOctet(addr + (index + 1L) * 8L) & 255L;
+    long b2 = memory::loadOctet(addr + (index + 2L) * 8L) & 255L;
+    if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L) {
+      *scalar = (b0 & 15L) * 4096L + (b1 & 63L) * 64L + (b2 & 63L);
+      return index + 3L;
+    }
+  } else if (b0 >= 240L && b0 <= 244L && index + 3L < count) {
+    long b1 = memory::loadOctet(addr + (index + 1L) * 8L) & 255L;
+    long b2 = memory::loadOctet(addr + (index + 2L) * 8L) & 255L;
+    long b3 = memory::loadOctet(addr + (index + 3L) * 8L) & 255L;
+    if (b1 >= 128L && b1 <= 191L && b2 >= 128L && b2 <= 191L && b3 >= 128L && b3 <= 191L) {
+      *scalar = (b0 & 7L) * 262144L + (b1 & 63L) * 4096L + (b2 & 63L) * 64L + (b3 & 63L);
+      return index + 4L;
+    }
+  }
+  *scalar = 63L;
+  return -1L;
+}
+
+deRfun screen::span(long buf, long at, long max, long addr, long count, long attr): long {
+  long index = 0L;
+  long col = at;
+  while (index < count && col < max) {
+    long scalar = 0L;
+    long next = screen::nextScalar(addr, count, index, &scalar);
+    if (next < 0L) {
+      screen::cell(buf, col, 63L, attr);
+      index = index + 1L;
+    } else {
+      screen::cell(buf, col, scalar, attr);
+      index = next;
+    }
+    col = col + 1L;
+  }
+  return col;
+}
+
+deRfun screen::num(long buf, long at, long max, long value, long width, long attr): long {
+  if (value < 0L) {
+    value = 0L;
+  }
+  if (width < 1L) {
+    long digits = 1L;
+    long left = value;
+    while (left >= 10L) {
+      left = left / 10L;
+      digits = digits + 1L;
+    }
+    long divisor = 1L;
+    long steps = digits - 1L;
+    while (steps > 0L) {
+      divisor = divisor * 10L;
+      steps = steps - 1L;
+    }
+    long col = at;
+    while (col < max && digits > 0L) {
+      screen::cell(buf, col, 48L + (value / divisor) % 10L, attr);
+      divisor = divisor / 10L;
+      digits = digits - 1L;
+      col = col + 1L;
+    }
+    return col;
+  }
+  long end = at + width;
+  if (end > max) {
+    end = max;
+  }
+  long pos = end;
+  long left = value;
+  if (left == 0L) {
+    if (pos > at) {
+      pos = pos - 1L;
+      screen::cell(buf, pos, 48L, attr);
+    }
+  }
+  while (left > 0L && pos > at) {
+    pos = pos - 1L;
+    screen::cell(buf, pos, 48L + left % 10L, attr);
+    left = left / 10L;
+  }
+  while (pos > at) {
+    pos = pos - 1L;
+    screen::cell(buf, pos, 32L, attr);
+  }
+  return end;
+}
+
+deRfun screen::write(long home, long row, long col, long count, long buf): long {
+  return obr::proc::gridWrite(home, row, col, count, buf);
+}
+
+deRfun screen::clear(long home): void {
+  obr::proc::gridScroll(home, 2L, 0L);
+  obr::proc::gridCursor(home, 1L, 0L, 0L);
+}
+
+deRfun screen::cursor(long home, long row, long col): void {
+  obr::proc::gridCursor(home, 1L, row, col);
+}
+
+deRfun screen::scroll(long home, long op, long count): long {
+  return obr::proc::gridScroll(home, op, count);
+}

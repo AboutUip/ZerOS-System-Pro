@@ -1,0 +1,47 @@
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long limit = 10L;
+  if (obr::sys::argc(home) > 1L) {
+    long at = obr::sys::argPtr(home, 1L);
+    long count = obr::sys::argLen(home, 1L);
+    long index = 0L;
+    limit = 0L;
+    while (index < count) {
+      long ch = memory::loadOctet(at + index * 8L);
+      if (ch < 48L || ch > 57L) {
+        obr::sys::puts(2L, home, "head: bad count\n");
+        obr::sys::exit(2L);
+      }
+      limit = limit * 10L + (ch - 48L);
+      index = index + 1L;
+    }
+  }
+  long lines = 0L;
+  while (lines < limit) {
+    long got = obr::sys::read(0L, home + 131072L, 4096L);
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    if (got <= 0L) {
+      break;
+    }
+    long index = 0L;
+    while (index < got) {
+      long ch = memory::loadOctet(home + 131072L + index * 8L);
+      obr::sys::putc(1L, home, ch);
+      index = index + 1L;
+      if (ch == 10L) {
+        lines = lines + 1L;
+        if (lines >= limit) {
+          break;
+        }
+      }
+    }
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

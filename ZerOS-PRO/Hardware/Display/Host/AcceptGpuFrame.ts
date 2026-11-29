@@ -22,6 +22,8 @@
 import { ZerOS as DisplayRoot } from "../Bootstrap/Display";
 import { ZerOS as PixelRoot } from "../Structure/Pixel";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 
 export namespace ZerOS {
@@ -31,7 +33,28 @@ export namespace ZerOS {
       const isPixel = PixelRoot.Hardware.Display.isPixel;
       const framePrefix = "[ZerOS.Hardware.Display.AcceptGpuFrame]";
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
+      const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
+      const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
+      const currentProbeInput = PerfProbeRoot.Hardware.Diagnostics.currentProbeInput;
+      const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
+      let probeFrameId = 0;
+
+      function probeFrame(inputId: number, width: number, height: number): void {
+        /* 非输入驱动的帧用独立高位命名空间，避免和输入 correlation 撞号。 */
+        const id = inputId !== 0 ? inputId : 0x40000000 + (++probeFrameId);
+        /* 页面收到一整帧，作为 host-visible 的 present 边界。 */
+        perfMark(PerfProbeKind.FramePresent, id, width, height, 0);
+        perfCounter(PerfProbeKind.FramePresent);
+        perfMark(PerfProbeKind.HostFrame, id, width, height, 0);
+        perfCounter(PerfProbeKind.HostFrame);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame((): void => {
+            perfMark(PerfProbeKind.Raf, id, width, height, 0);
+            perfCounter(PerfProbeKind.Raf);
+          });
+        }
+      }
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       const TraceHostEvent = TraceOpRoot.Hardware.Diagnostics.TraceHostEvent;
       const TraceRejectSource = TraceOpRoot.Hardware.Diagnostics.TraceRejectSource;
@@ -59,8 +82,11 @@ export namespace ZerOS {
             throw new Error(`${framePrefix} 帧里有非法像素`);
           }
         }
+        perfMark(PerfProbeKind.ConsoleDirty, currentProbeInput(2000), frameWidth, frameHeight, 0);
+        perfCounter(PerfProbeKind.ConsoleDirty);
         Display.Framebuffer.set(pixels);
         Display.Redraw();
+        probeFrame(currentProbeInput(2000), frameWidth, frameHeight);
       }
 
       /**
@@ -81,11 +107,15 @@ export namespace ZerOS {
         }
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Display, frameWidth * frameHeight);
         /* 整幅直接盖上。只改了一块时，位图比面板小，贴在改过的那一角，其余保持上一幅。 */
+        perfMark(PerfProbeKind.ConsoleDirty, currentProbeInput(2000), frameWidth, frameHeight, 0);
+        perfCounter(PerfProbeKind.ConsoleDirty);
         if (originX === 0 && originY === 0 && bitmap.width === frameWidth && bitmap.height === frameHeight) {
           Display.ShowBitmap(bitmap);
+          probeFrame(currentProbeInput(2000), frameWidth, frameHeight);
           return;
         }
         Display.ShowPatch(originX, originY, bitmap);
+        probeFrame(currentProbeInput(2000), frameWidth, frameHeight);
       }
     }
   }

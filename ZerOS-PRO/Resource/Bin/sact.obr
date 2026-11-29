@@ -8,6 +8,7 @@
    诊断英文 ASCII，描述符 2，前缀 sact:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -54,16 +55,16 @@ deRfun main(): int {
       long nameAt = at;
       long nameLen = len;
       if (slash >= 0L) {
-        copySpan(at, pn, slash + 1L);
+        obr::oct::copy(at, pn, slash + 1L);
         po = slash + 1L;
         nameAt = at + (slash + 1L) * 8L;
         nameLen = len - slash - 1L;
       }
       if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-        copySpan(nameAt + 16L, pn + po * 8L, nameLen - 2L);
+        obr::oct::copy(nameAt + 16L, pn + po * 8L, nameLen - 2L);
         po = po + nameLen - 2L;
       } else {
-        copySpan(nameAt, pn + po * 8L, nameLen);
+        obr::oct::copy(nameAt, pn + po * 8L, nameLen);
         po = po + nameLen;
       }
       putText(pn, po, "p");

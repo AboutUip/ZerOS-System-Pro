@@ -1,0 +1,133 @@
+import ziommu;
+
+class ZiommuEnt {
+  long used;
+  long owner;
+  long base;
+  long size;
+  long active;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun ziommuSlots(): array[ZiommuEnt] {
+  static array[ZiommuEnt] table = new array[ZiommuEnt](16);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 16L) {
+      table[index] = new ZiommuEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun ziommuInit(): long {
+  array[ZiommuEnt] table = ziommuSlots();
+  long index = 0L;
+  while (index < 16L) {
+    table[index].used = 0L;
+    table[index].owner = 0L;
+    table[index].base = 0L;
+    table[index].size = 0L;
+    table[index].active = 0L;
+    index = index + 1L;
+  }
+  if (ziommuAttach(0L, 1L, 0x20000000L, 0x10000L) != 0L || ziommuActive(0L) != 1L) {
+    return -1L;
+  }
+  if (ziommuOwner(0L) != 1L || ziommuBase(0L) != 0x20000000L || ziommuSize(0L) != 0x10000L) {
+    return -2L;
+  }
+  if (ziommuAttach(0L, 2L, 0x30000000L, 0x1000L) != -16L) {
+    return -3L;
+  }
+  if (ziommuDetach(0L, 2L) != -1L) {
+    return -4L;
+  }
+  if (ziommuDetach(0L, 1L) != 0L || ziommuActive(0L) != 0L) {
+    return -5L;
+  }
+  if (ziommuAttach(1L, 1L, 0x20000001L, 0x1000L) != -22L) {
+    return -6L;
+  }
+  if (ziommuAttach(1L, 1L, 0x20000000L, 0L) != -22L) {
+    return -7L;
+  }
+  /* 两个 domain 的 base/size/owner 互不覆盖。 */
+  if (ziommuAttach(1L, 2L, 0x40000000L, 0x2000L) != 0L
+      || ziommuAttach(2L, 3L, 0x50000000L, 0x4000L) != 0L) {
+    return -8L;
+  }
+  if (table[1L].active != 1L || table[2L].active != 1L
+      || table[1L].owner != 2L || table[2L].owner != 3L
+      || table[1L].base != 0x40000000L || table[2L].base != 0x50000000L
+      || table[1L].size != 0x2000L || table[2L].size != 0x4000L) {
+    return -9L;
+  }
+  if (ziommuDetach(1L, 2L) != 0L
+      || table[1L].active != 0L || table[2L].active != 1L) {
+    return -10L;
+  }
+  ziommuDetach(2L, 3L);
+  return 0L;
+}
+
+deRfun ziommuAttach(long domain, long pid, long base, long size): long {
+  if (domain < 0L || domain >= 16L || pid < 1L || pid > 512L
+      || base < 0L || (base % 4096L) != 0L || size < 1L) {
+    return -22L;
+  }
+  array[ZiommuEnt] table = ziommuSlots();
+  if (table[domain].active == 1L) {
+    return -16L;
+  }
+  table[domain].used = 1L;
+  table[domain].owner = pid;
+  table[domain].base = base;
+  table[domain].size = size;
+  table[domain].active = 1L;
+  return 0L;
+}
+
+deRfun ziommuDetach(long domain, long pid): long {
+  if (domain < 0L || domain >= 16L) {
+    return -22L;
+  }
+  array[ZiommuEnt] table = ziommuSlots();
+  if (table[domain].active != 1L || table[domain].owner != pid) {
+    return -1L;
+  }
+  table[domain].active = 0L;
+  table[domain].owner = 0L;
+  return 0L;
+}
+
+deRfun ziommuBase(long domain): long {
+  if (domain < 0L || domain >= 16L) {
+    return 0L;
+  }
+  return ziommuSlots()[domain].base;
+}
+
+deRfun ziommuSize(long domain): long {
+  if (domain < 0L || domain >= 16L) {
+    return 0L;
+  }
+  return ziommuSlots()[domain].size;
+}
+
+deRfun ziommuOwner(long domain): long {
+  if (domain < 0L || domain >= 16L) {
+    return 0L;
+  }
+  return ziommuSlots()[domain].owner;
+}
+
+deRfun ziommuActive(long domain): long {
+  if (domain < 0L || domain >= 16L) {
+    return 0L;
+  }
+  return ziommuSlots()[domain].active;
+}

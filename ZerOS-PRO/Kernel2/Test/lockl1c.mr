@@ -1,0 +1,2 @@
+/* P2b-LOCK L1-C test-only interface. Not linked into product kernels. */
+deRfun l1cRun(long cycles): long;

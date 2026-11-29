@@ -1,0 +1,64 @@
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 2L) {
+    obr::sys::puts(2L, home, "grep: pattern required\n");
+    obr::sys::exit(2L);
+  }
+  long pattern = obr::sys::argPtr(home, 1L);
+  long patternLen = obr::sys::argLen(home, 1L);
+  long total = 0L;
+  long buffer = home + 131072L;
+  while (1) {
+    long got = obr::sys::read(0L, buffer + total * 8L, 4096L - total);
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    if (got <= 0L) {
+      break;
+    }
+    total = total + got;
+    if (total >= 4096L) {
+      break;
+    }
+  }
+  long lineStart = 0L;
+  long cursor = 0L;
+  while (cursor <= total) {
+    if (cursor == total || memory::loadOctet(buffer + cursor * 8L) == 10L) {
+      long match = 0L;
+      long start = lineStart;
+      while (start + patternLen <= cursor) {
+        long index = 0L;
+        long same = 1L;
+        while (index < patternLen) {
+          if (memory::loadOctet(buffer + (start + index) * 8L) != memory::loadOctet(pattern + index * 8L)) {
+            same = 0L;
+            break;
+          }
+          index = index + 1L;
+        }
+        if (same == 1L) {
+          match = 1L;
+          break;
+        }
+        start = start + 1L;
+      }
+      if (match == 1L) {
+        long index = lineStart;
+        while (index < cursor) {
+          obr::sys::putc(1L, home, memory::loadOctet(buffer + index * 8L));
+          index = index + 1L;
+        }
+        obr::sys::putc(1L, home, 10L);
+      }
+      lineStart = cursor + 1L;
+    }
+    cursor = cursor + 1L;
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

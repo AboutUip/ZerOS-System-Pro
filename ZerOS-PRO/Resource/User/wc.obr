@@ -1,0 +1,43 @@
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long bytes = 0L;
+  long lines = 0L;
+  long words = 0L;
+  long inWord = 0L;
+  while (1) {
+    long got = obr::sys::read(0L, home + 131072L, 4096L);
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    if (got <= 0L) {
+      break;
+    }
+    long index = 0L;
+    while (index < got) {
+      long ch = memory::loadOctet(home + 131072L + index * 8L);
+      bytes = bytes + 1L;
+      if (ch == 10L) {
+        lines = lines + 1L;
+      }
+      if (ch == 32L || ch == 9L || ch == 10L) {
+        inWord = 0L;
+      } else if (inWord == 0L) {
+        words = words + 1L;
+        inWord = 1L;
+      }
+      index = index + 1L;
+    }
+  }
+  obr::sys::putnum(1L, home, lines);
+  obr::sys::putc(1L, home, 32L);
+  obr::sys::putnum(1L, home, words);
+  obr::sys::putc(1L, home, 32L);
+  obr::sys::putnum(1L, home, bytes);
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -1,0 +1,9 @@
+/* PATH 查找探针：没有在 shell 里硬编码命令名。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  obr::sys::puts(1L, home, "hello from path\n");
+  obr::sys::exit(0L);
+  return 0;
+}

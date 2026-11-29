@@ -13,6 +13,7 @@
    诊断英文 ASCII，描述符 2，前缀 admin:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -25,7 +26,7 @@ deRfun appendTag(long st, long base, long capLenAt, long cap, long tag, long val
   }
   memory::storeOctet(1L, base + n * 8L);
   memory::storeOctet(tag, base + (n + 1L) * 8L);
-  copySpan(valAt, base + (n + 2L) * 8L, valLen);
+  obr::oct::copy(valAt, base + (n + 2L) * 8L, valLen);
   memory::storeOctet(10L, base + (n + 2L + valLen) * 8L);
   memory::store64(n + valLen + 3L, capLenAt);
 }
@@ -105,19 +106,19 @@ deRfun main(): int {
         sidLen = vLen;
       } else if (o == 102L) {
         if (vLen > 0L && flagsLen + vLen + 1L < 8000L) {
-          copySpan(vAt, flags + flagsLen * 8L, vLen);
+          obr::oct::copy(vAt, flags + flagsLen * 8L, vLen);
           flagsLen = flagsLen + vLen;
         }
       } else if (o == 97L || o == 101L) {
         if (vLen > 0L && usersLen + vLen + 1L < 8000L) {
-          copySpan(vAt, users + usersLen * 8L, vLen);
+          obr::oct::copy(vAt, users + usersLen * 8L, vLen);
           usersLen = usersLen + vLen;
           memory::storeOctet(32L, users + usersLen * 8L);
           usersLen = usersLen + 1L;
         }
       } else if (o == 100L) {
         if (vLen > 0L && delsLen + vLen + 1L < 8000L) {
-          copySpan(vAt, dels + delsLen * 8L, vLen);
+          obr::oct::copy(vAt, dels + delsLen * 8L, vLen);
           delsLen = delsLen + vLen;
         }
       } else if (o == 104L) {
@@ -154,11 +155,11 @@ deRfun main(): int {
         memory::store64(0L, st + 128L);
         memory::store64(cmLen, st + 192L);
         if (cmLen > 0L) {
-          copySpan(cmAt, st + 256L, cmLen);
+          obr::oct::copy(cmAt, st + 256L, cmLen);
         }
         memory::store64(usersLen, st + 3328L);
         if (usersLen > 0L) {
-          copySpan(users, st + 2304L, usersLen);
+          obr::oct::copy(users, st + 2304L, usersLen);
         }
         memory::store64(0L, st + 4416L);
       } else {
@@ -170,17 +171,17 @@ deRfun main(): int {
         }
         if (cmLen > 0L) {
           memory::store64(cmLen, st + 192L);
-          copySpan(cmAt, st + 256L, cmLen);
+          obr::oct::copy(cmAt, st + 256L, cmLen);
         }
         if (usersLen > 0L) {
           memory::store64(usersLen, st + 3328L);
-          copySpan(users, st + 2304L, usersLen);
+          obr::oct::copy(users, st + 2304L, usersLen);
         }
       }
       /* 标志增删。 */
       if (flagsLen > 0L) {
         long n = memory::load64(st + 4416L);
-        copySpan(flags, st + 3392L + n * 8L, flagsLen);
+        obr::oct::copy(flags, st + 3392L + n * 8L, flagsLen);
         memory::store64(n + flagsLen, st + 4416L);
       }
       if (delsLen > 0L) {
@@ -209,7 +210,7 @@ deRfun main(): int {
             }
           }
           if (drop == 0L) {
-            copySpan(seg + s0 * 8L, seg + outLen * 8L, ll);
+            obr::oct::copy(seg + s0 * 8L, seg + outLen * 8L, ll);
             outLen = outLen + ll;
           }
         }
@@ -241,7 +242,7 @@ deRfun main(): int {
           sidUseLen = putText(sidUse, 0L, "1.1");
         }
         memory::store64(sidUseLen, e);
-        copySpan(sidUse, e + 64L, sidUseLen);
+        obr::oct::copy(sidUse, e + 64L, sidUseLen);
         long now = sccsNow(home, e + 192L);
         long uAt = e + 512L;
         long uLen = putText(uAt, 0L, "root");
@@ -268,12 +269,12 @@ deRfun main(): int {
             }
             k = k + 1L;
           }
-          copySpan(at, g, len);
+          obr::oct::copy(at, g, len);
           if (slash >= 0L && slash + 3L < len && byteAt(at + (slash + 1L) * 8L) == 115L && byteAt(at + (slash + 2L) * 8L) == 46L) {
-            copySpan(at + (slash + 3L) * 8L, g + (slash + 1L) * 8L, len - slash - 3L);
+            obr::oct::copy(at + (slash + 3L) * 8L, g + (slash + 1L) * 8L, len - slash - 3L);
             nameLen = len - 2L;
           } else if (len > 2L && byteAt(at) == 115L && byteAt(at + 8L) == 46L) {
-            copySpan(at + 16L, g, len - 2L);
+            obr::oct::copy(at + 16L, g, len - 2L);
             nameLen = len - 2L;
           }
           plant(home, g, nameLen);
@@ -290,7 +291,7 @@ deRfun main(): int {
               if (got > 4096L) {
                 got = 4096L;
               }
-              copySpan(obr::proc::bytes(home), body + bodyLen * 8L, got);
+              obr::oct::copy(obr::proc::bytes(home), body + bodyLen * 8L, got);
               bodyLen = bodyLen + got;
               if (got < 4096L) {
                 break;
@@ -315,7 +316,7 @@ deRfun main(): int {
               if (got > 4096L) {
                 got = 4096L;
               }
-              copySpan(obr::proc::bytes(home), body + bodyLen * 8L, got);
+              obr::oct::copy(obr::proc::bytes(home), body + bodyLen * 8L, got);
               bodyLen = bodyLen + got;
               if (got < 4096L) {
                 break;
@@ -326,7 +327,7 @@ deRfun main(): int {
         }
         if (bodyLen > 0L) {
           long total = memory::load64(st);
-          copySpan(body, buf + total * 8L, bodyLen);
+          obr::oct::copy(body, buf + total * 8L, bodyLen);
           memory::store64(total, e + 1024L);
         } else {
           memory::store64(0L, e + 1024L);
@@ -348,7 +349,7 @@ deRfun main(): int {
             if (got <= 0L) {
               break;
             }
-            copySpan(obr::proc::bytes(home), st + 256L + n * 8L, 1L);
+            obr::oct::copy(obr::proc::bytes(home), st + 256L + n * 8L, 1L);
             n = n + 1L;
           }
           memory::store64(n, st + 192L);

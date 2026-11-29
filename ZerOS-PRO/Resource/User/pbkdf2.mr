@@ -1,0 +1,3 @@
+/* HMAC-SHA256 + PBKDF2-HMAC-SHA256（用户态 KDF）。 */
+deRfun hmacSha256(long keyAt, long keyLen, long msgAt, long msgLen, long outAt): long;
+deRfun pbkdf2Sha256(long passwordAt, long passwordLen, long saltAt, long saltLen, long iterations, long outAt, long outLen): long;

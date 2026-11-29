@@ -42,7 +42,7 @@ export namespace ZerOS {
           throw new Error(`${channelPrefix} the channel width was not 1, 8, 16, 32, or 64`);
         }
         if (accepted !== ChannelWidthRoot.Hardware.Motherboard.ChannelWidthBit && address % 8n !== 0n) {
-          throw new Error(`${channelPrefix} an access wider than one bit was not aligned to an octet`);
+          throw new Error(`${channelPrefix} an access wider than one bit was not aligned to an octet address=${String(address)} width=${String(width)}`);
         }
         return accepted;
       }

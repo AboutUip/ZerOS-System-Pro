@@ -49,6 +49,11 @@ export namespace ZerOS {
          * 服务没给出整数时是 NaN，插头不得把它编成 1970。
          */
         readonly mtime: number;
+        /** 权限位（0..511）。 */
+        readonly mode: number;
+        /** 属主/组；宿主不支持时是 0。 */
+        readonly uid: number;
+        readonly gid: number;
       }
     }
   }

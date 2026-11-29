@@ -1,0 +1,15 @@
+/* M-F 反例：失败性收窄拒绝——可失败 fn 不能赋给不可失败 fn。
+   反方向（不可失败函数地址赋给 @Fails fn）允许：取过地址的函数返回前把 r1 归零。编译应当失败。 */
+#VERSION 2
+
+@Fails deRfun risky(long v): long {
+  if (v < 0L) {
+    throw fail.of(5);
+  }
+  return v;
+}
+
+deRfun main(): long {
+  var[fn(long):long] plain = &risky;
+  return 0;
+}

@@ -1,0 +1,109 @@
+/* P2a syscall ABI v2。编号以 ADR-007 §2.2 canonical 表为准，不得本地重排。 */
+import trap;
+
+enum SyscallNo: long {
+  Null = 0,
+  Exit = 1,
+  ExitGroup = 2,
+  GetPid = 3,
+  GetPpid = 4,
+  GetTid = 5,
+  Open = 6,
+  Openat = 7,
+  Close = 8,
+  Read = 9,
+  Write = 10,
+  Lseek = 13,
+  Dup = 14,
+  Dup2 = 15,
+  Dup3 = 16,
+  Pipe = 18,
+  Fstat = 23,
+  Mmap = 27,
+  Munmap = 28,
+  Mprotect = 29,
+  Brk = 30,
+  Fork = 33,
+  Execve = 35,
+  Wait4 = 36,
+  Getuid = 53,
+  Geteuid = 54,
+  Getgid = 55,
+  Getegid = 56,
+  Stat = 67,
+  Lstat = 68,
+  Access = 69,
+  Chmod = 70,
+  Fchmod = 71,
+  Chown = 72,
+  Fchown = 73,
+  Mkdir = 74,
+  Rmdir = 76,
+  Unlink = 77,
+  Rename = 78,
+  Chdir = 83,
+  Getcwd = 82,
+  Umask = 85,
+  Getrusage = 88,
+  Getrlimit = 89,
+  Setrlimit = 90,
+  ClockGettime = 91,
+  Nanosleep = 92,
+  ClockNanosleep = 93,
+  Times = 94,
+  Sysconf = 95,
+  Yield = 97,
+  Getdents = 100,
+  /* P3 身份扩展；P3 canonical 表收口时保持号码。 */
+  Setuid = 105,
+  Setgid = 106,
+  /* 本系统扩展：posix_spawn 的 P2a 快路径；P3 收口到 fork/exec 语义。 */
+  Spawn = 110,
+  /* P3 auth：用户态 KDF 通过后 mint；login_commit 一次性消费。 */
+  AuthMint = 98,
+  AuthCommit = 99,
+  /* P3 TTY：TCGETS/TCSETS 最小面。 */
+  Ioctl = 111,
+  /* P4 ZRNG1：用户态 getrandom(buf, buflen, flags)。 */
+  Getrandom = 112,
+  Kill = 62,
+  Sigprocmask = 114,
+  AuditRead = 120,
+  AuditCount = 121,
+  /* P2c Gate：1 MiB pipe 往返；只由 Gate harness 调用。 */
+  BenchGate = 130,
+  BenchFull = 131,
+  Sigaction = 137,
+  Sigpending = 138,
+  Sigclear = 139,
+  Setpgid = 140,
+  Getpgid = 141,
+  Setsid = 142,
+  Getsid = 143,
+  Tcsetpgrp = 144,
+  Tcgetpgrp = 145,
+  /* P3 会话/utmp 只读视图（本系统扩展）。 */
+  SessionCount = 150,
+  SessionRead = 151,
+  WtmpCount = 152,
+  WtmpRead = 153,
+  ProcCount = 154,
+  ProcRead = 155,
+  MemInfo = 156,
+  VfsInfo = 157,
+  TtyName = 159,
+  /* P2b-IRQ: K-only irq.wait(line, timeout); U gets -EACCES. */
+  IrqWait = 160,
+  /* P2b-AFF first-come extension (129..255):
+     sched_setaffinity(tid|0|pid, cpuMask), sched_getaffinity(tid|0|pid, u64*).
+     Mask bits are online user cores 1..7; core0/offline/0 => -EINVAL. */
+  SchedSetaffinity = 161,
+  SchedGetaffinity = 162,
+  /* P2b-IRQ product driver bridge: root/test app MMIO/MSI + wait primitives. */
+  IrqGate = 163
+}
+
+deRfun irqWait(long line, long timeout): long;
+deRfun irqWaitOn(long cpu, long line, long timeout): long;
+deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+deRfun syscallFrame(TrapFrame* frame): long;

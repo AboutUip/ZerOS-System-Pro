@@ -59,6 +59,16 @@ deRfun chdir(long home): long;
 deRfun pipe(long home): long;
 /* 服务 17。路径在 +16384。core 为 0 时由内核选一颗。pid 在 +192，实际核心在 +256。 */
 deRfun spawn(long home, long core): long;
+/* 服务 87。把调用者自己的 uid/gid 换成给定值：uid 在 +128，gid 在 +192。
+   只有 euid 0 能换成别人；其它任务只能换成自己。 */
+deRfun setuid(long home, long uid, long gid): long;
+/* 服务 88。按给定 uid/gid 派生子任务：uid 在 +448，gid 在 +512。只有 euid 0 能换成别人。
+   其余字段与 spawn 相同。 */
+deRfun spawnAs(long home, long uid, long gid, long core): long;
+/* 服务 89。回复调用者的父任务 pid；没有父任务时是 0。 */
+deRfun parent(): long;
+/* 服务 90。立即释放一个已停住/睡着的任务；pid 在 +128。成功 0，找不到 2，目标在跑 11。 */
+deRfun killNow(long home, long pid): long;
 /* 服务 18。不能把 1 号作为目标。 */
 deRfun kill(long home, long pid, long sig): long;
 /* 服务 19。返回取到的信号，没有则是 0。 */
@@ -92,6 +102,16 @@ deRfun frameWait(long home): long;
 deRfun present(long home): long;
 /* 服务 40。把已经写进控制台设备环的字节收成格子。不呈现。 */
 deRfun feed(long home): long;
+/* 服务 73。列数在 +128，行数在 +192，光标行在 +256，光标列在 +320。 */
+deRfun gridInfo(long home): long;
+/* 服务 74。起点行 +128、列 +192、格数 +256、目的地址 +320；每格两字（标量、属性），实际格数回 +384。 */
+deRfun gridRead(long home, long row, long col, long count, long dest): long;
+/* 服务 75。起点行 +128、列 +192、格数 +256、源地址 +320；每格两字（标量、属性），实际格数回 +384。 */
+deRfun gridWrite(long home, long row, long col, long count, long src): long;
+/* 服务 76。操作在 +128：0 读，1 设；读时行 +192、列 +256 回写，设时夹进屏幕。 */
+deRfun gridCursor(long home, long op, long row, long col): long;
+/* 服务 77。操作在 +128：0 上滚，1 下滚，2 清屏；行数在 +192。 */
+deRfun gridScroll(long home, long op, long count): long;
 /* 服务 2。返回块地址。 */
 deRfun alloc(long home, long size): long;
 /* 服务 3。 */

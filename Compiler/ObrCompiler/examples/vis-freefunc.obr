@@ -1,0 +1,16 @@
+/* M-J 正例：自由函数获得模块身份，可以访问同模块类的 private 成员。
+   Plan 2 的 bad-vis-freefunc 反例在本轮转正（同一个 .obr = 同一个模块）。
+   类方法与别的模块的自由函数仍按类身份/模块边界检查。结果 0。 */
+#VERSION 2
+
+class C {
+  private int x;
+  deRfun C(): void { x = 1; }
+}
+
+public deRfun peek(C c): int { return c.x; }
+
+deRfun main(): int {
+  C c = new C();
+  return peek(c) == 1 ? 0 : 1;
+}

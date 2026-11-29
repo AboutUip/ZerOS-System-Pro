@@ -1,0 +1,12 @@
+/* M-H 反例：带 defer 的函数里不能写 goto（会跳过登记与执行，与析构同一禁令）。
+   编译应当失败：有 defer 的函数里不能写 goto main。 */
+#VERSION 2
+
+deRfun note(): void { }
+
+deRfun main(): int {
+  defer note();
+  goto done;
+  done:
+  return 0;
+}

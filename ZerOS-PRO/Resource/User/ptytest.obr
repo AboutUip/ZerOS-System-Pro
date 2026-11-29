@@ -1,0 +1,144 @@
+/* P3 pty 鎺㈤拡锛歱tmx -> TIOCGPTN -> unlockpt -> pts/N -> master/slave 寰€杩斻€?*/
+import memory;
+import obr.sys;
+
+deRfun writePath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  writePath(path, "/dev/ptmx");
+  long master = obr::sys::openAt(path, 0L);
+  if (master < 0L) {
+    obr::sys::puts(2L, home, "ptytest: open ptmx failed\n");
+    obr::sys::exit(1L);
+  }
+  long numberAt = home + 3072L;
+  memory::store64(0L, numberAt);
+  if (obr::sys::ioctl(master, 0x80045430L, numberAt) != 0L) {
+    obr::sys::puts(2L, home, "ptytest: TIOCGPTN failed\n");
+    obr::sys::exit(1L);
+  }
+  long number = memory::load64(numberAt);
+  long slavePath = home + 16640L;
+  writePath(slavePath, "/dev/pts/");
+  memory::storeOctet(48L + number % 10L, slavePath + 9L * 8L);
+  memory::storeOctet(0L, slavePath + 10L * 8L);
+  long lockAt = home + 3000L;
+  memory::store64(0L, lockAt);
+  if (obr::sys::ioctl(master, 0x40045431L, lockAt) != 0L) {
+    obr::sys::puts(2L, home, "ptytest: TIOCSPTLCK failed\n");
+    obr::sys::exit(1L);
+  }
+  long slave = obr::sys::openAt(slavePath, 0L);
+  if (slave < 0L) {
+    obr::sys::puts(2L, home, "ptytest: open pts failed\n");
+    obr::sys::exit(1L);
+  }
+  long attrAt = home + 3200L;
+  if (obr::sys::tcgetattr(slave, attrAt) != 0L || memory::load64(attrAt) != 7L) {
+    obr::sys::puts(2L, home, "ptytest: termios failed\n");
+    obr::sys::exit(1L);
+  }
+  long input = home + 8192L;
+  memory::storeOctet(97L, input);
+  memory::storeOctet(98L, input + 8L);
+  memory::storeOctet(99L, input + 16L);
+  memory::storeOctet(10L, input + 24L);
+  if (obr::sys::write(master, input, 4L) != 4L) {
+    obr::sys::puts(2L, home, "ptytest: master write failed\n");
+    obr::sys::exit(1L);
+  }
+  long echo = home + 9000L;
+  long got = obr::sys::read(master, echo, 16L);
+  if (got != 4L || memory::loadOctet(echo) != 97L || memory::loadOctet(echo + 24L) != 10L) {
+    obr::sys::puts(2L, home, "ptytest: echo failed\n");
+    obr::sys::exit(1L);
+  }
+  long slaveIn = home + 9200L;
+  got = obr::sys::read(slave, slaveIn, 16L);
+  if (got != 4L || memory::loadOctet(slaveIn) != 97L || memory::loadOctet(slaveIn + 24L) != 10L) {
+    obr::sys::puts(2L, home, "ptytest: slave read failed\n");
+    obr::sys::exit(1L);
+  }
+  long slaveOut = home + 9400L;
+  memory::storeOctet(120L, slaveOut);
+  memory::storeOctet(121L, slaveOut + 8L);
+  memory::storeOctet(122L, slaveOut + 16L);
+  memory::storeOctet(10L, slaveOut + 24L);
+  if (obr::sys::write(slave, slaveOut, 4L) != 4L) {
+    obr::sys::puts(2L, home, "ptytest: slave write failed\n");
+    obr::sys::exit(1L);
+  }
+  long masterIn = home + 9600L;
+  got = obr::sys::read(master, masterIn, 16L);
+  if (got != 5L || memory::loadOctet(masterIn) != 120L || memory::loadOctet(masterIn + 24L) != 13L) {
+    obr::sys::puts(2L, home, "ptytest: master read failed\n");
+    obr::sys::exit(1L);
+  }
+  long winsizeAt = home + 3400L;
+  if (obr::sys::ioctl(slave, 0x5413L, winsizeAt) != 0L
+      || memory::load64(winsizeAt) != 24L || memory::load64(winsizeAt + 8L) != 80L) {
+    obr::sys::puts(2L, home, "ptytest: winsize read failed\n");
+    obr::sys::exit(1L);
+  }
+  memory::store64(30L, winsizeAt);
+  memory::store64(100L, winsizeAt + 8L);
+  if (obr::sys::ioctl(slave, 0x5414L, winsizeAt) != 0L
+      || obr::sys::ioctl(slave, 0x5413L, winsizeAt) != 0L
+      || memory::load64(winsizeAt) != 30L || memory::load64(winsizeAt + 8L) != 100L) {
+    obr::sys::puts(2L, home, "ptytest: winsize write failed\n");
+    obr::sys::exit(1L);
+  }
+  if (obr::sys::ioctl(slave, 0x5403L, attrAt) != 7L) {
+    obr::sys::puts(2L, home, "ptytest: TCSETSW failed\n");
+    obr::sys::exit(1L);
+  }
+  /* 鏂颁細璇?+ 鎶?pty slave 璁炬垚 ctty锛屽啀缁?/dev/tty 鍐欏洖 master銆?*/
+  if (obr::sys::ioctl(0L, 0x5422L, 0L) != 0L) {
+    obr::sys::puts(2L, home, "ptytest: TIOCNOTTY failed\n");
+    obr::sys::exit(1L);
+  }
+  if (obr::sys::setsid() <= 0L) {
+    obr::sys::puts(2L, home, "ptytest: setsid failed\n");
+    obr::sys::exit(1L);
+  }
+  if (obr::sys::ioctl(slave, 0x540EL, 0L) != 0L) {
+    obr::sys::puts(2L, home, "ptytest: TIOCSCTTY failed\n");
+    obr::sys::exit(1L);
+  }
+  writePath(path, "/dev/tty");
+  long tty = obr::sys::openAt(path, 0L);
+  if (tty < 0L) {
+    obr::sys::puts(2L, home, "ptytest: /dev/tty failed\n");
+    obr::sys::exit(1L);
+  }
+  long ttyOut = home + 9800L;
+  memory::storeOctet(116L, ttyOut);
+  memory::storeOctet(116L, ttyOut + 8L);
+  memory::storeOctet(121L, ttyOut + 16L);
+  memory::storeOctet(10L, ttyOut + 24L);
+  if (obr::sys::write(tty, ttyOut, 4L) != 4L) {
+    obr::sys::puts(2L, home, "ptytest: /dev/tty write failed\n");
+    obr::sys::exit(1L);
+  }
+  long ttyIn = home + 9904L;
+  if (obr::sys::read(master, ttyIn, 16L) != 5L
+      || memory::loadOctet(ttyIn) != 116L || memory::loadOctet(ttyIn + 24L) != 13L) {
+    obr::sys::puts(2L, home, "ptytest: /dev/tty read failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::close(tty);
+  obr::sys::close(slave);
+  obr::sys::close(master);
+  obr::sys::puts(1L, home, "pty ok\n");
+  obr::sys::exit(0L);
+  return 0;
+}

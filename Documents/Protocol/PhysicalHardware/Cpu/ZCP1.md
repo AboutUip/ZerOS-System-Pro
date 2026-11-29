@@ -1,8 +1,10 @@
-# ZCP1 — ZerOS CPU Protocol · 第 1 版
+# ZerOS CPU Protocol（ZCP1）
 
 > 文档路径：`Documents/Protocol/PhysicalHardware/Cpu/ZCP1.md`  
-> 规范状态：**规范性（Normative）**  
-> 协议标识字符串（唯一）：`ZCP1`  
+> 规范状态：**旧版（Legacy）**  
+> 协议全名：ZerOS CPU Protocol  
+> 协议短名：`ZCP`  
+> 协议标识：`ZCP1`  
 > 参考实现（非规范）：`ZerOS-PRO/Hardware/Cpu/`
 
 ---
@@ -11,7 +13,7 @@
 
 ### 0.1 目的
 
-本文是 **ZerOS CPU Protocol 第 1 版（ZCP1）** 的对外契约。
+本文是 **ZerOS CPU Protocol（ZCP1）** 的对外契约。
 
 - 规定一份 CPU 实现必须声明的核心数上限，以及核心的调度、执行和核心间传递。
 - 坐座主机只挂载或强制卸载核心。核心之间的交互由 CPU 实现自己完成。

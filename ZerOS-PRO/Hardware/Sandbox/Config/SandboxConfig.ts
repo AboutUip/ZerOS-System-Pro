@@ -14,9 +14,12 @@
  *   1. SandboxConfig
  */
 
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
+
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Sandbox {
+      const Machine = MachineLayoutRoot.Hardware.Machine;
       export const SandboxConfig = {
         /** 协议标识。扩展插头的 DeviceProtocol 必须逐字是这个字符串。 */
         Protocol: "ZSP1",
@@ -39,11 +42,11 @@ export namespace ZerOS {
         /**
          * 非协议。客核心的数据映像相对编译器默认地址错开的位数。
          * 编译器把栈、帧和堆放在固定位地址上，那些地址正被核心 0 的固件使用。
-         * 官方内存是 153 颗 2MiB，位元线到 2566914048 为止。映射区仍到 2432696320。这个槽距让客核心的编译器映像落在自己的窗口里。
+         * 槽距由 MachineSpec 派生；改容量或槽距不再改这里。
          */
-        CoreSlotBits: 268435456,
+        CoreSlotBits: Machine.SlotBits,
         /** 非协议。小于这个立即数的数不当成数据地址，避免改掉循环次数这类小常数。 */
-        DataFloor: 1048576,
+        DataFloor: Machine.DataFloorBits,
         /** 方向 0：清空文本、故障和寄存器，回到空闲。 */
         CommandReset: 0,
         /** 方向 0：追加一段 ASCII 文本。 */

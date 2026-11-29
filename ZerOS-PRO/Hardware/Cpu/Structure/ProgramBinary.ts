@@ -1111,7 +1111,8 @@ export namespace ZerOS {
       const LinkNameMax = 64;
       const LinkExportMax = 256;
       const LinkImportMax = 256;
-      const LinkRelocMax = 8192;
+      /* 对象级 20 源 shell 有 11348 条重定位；与 obrld/Write.cpp 的上限同步。 */
+      const LinkRelocMax = 65536;
 
       function readU16(reader: Reader): number {
         if (reader.at + 2 > reader.end) {

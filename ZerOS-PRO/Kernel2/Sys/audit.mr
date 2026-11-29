@@ -1,0 +1,7 @@
+/* P3 审计最小面：256 条环形记录；身份/信号/写打开/umask 入账。
+   完整 manifest/签名/远端汇聚按 ADR-012 在 P3/P4 接入。 */
+deRfun auditInit(): long;
+deRfun auditCount(): long;
+deRfun auditAppend(long pid, long kind, long arg0, long arg1, long result): long;
+/* 记录写到 address*8 起的 6 个字：seq/pid/kind/arg0/arg1/result。 */
+deRfun auditRead(long index, long address): long;

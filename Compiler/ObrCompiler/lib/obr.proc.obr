@@ -120,6 +120,28 @@ deRfun obr::proc::spawn(long home, long core): long {
   return obr::os::svc(17L);
 }
 
+deRfun obr::proc::setuid(long home, long uid, long gid): long {
+  memory::store64(uid, home + 128L);
+  memory::store64(gid, home + 192L);
+  return obr::os::svc(87L);
+}
+
+deRfun obr::proc::spawnAs(long home, long uid, long gid, long core): long {
+  memory::store64(uid, home + 448L);
+  memory::store64(gid, home + 512L);
+  memory::store64(core, home + 128L);
+  return obr::os::svc(88L);
+}
+
+deRfun obr::proc::parent(): long {
+  return obr::os::svc(89L);
+}
+
+deRfun obr::proc::killNow(long home, long pid): long {
+  memory::store64(pid, home + 128L);
+  return obr::os::svc(90L);
+}
+
 deRfun obr::proc::kill(long home, long pid, long sig): long {
   memory::store64(pid, home + 128L);
   memory::store64(sig, home + 192L);
@@ -198,6 +220,44 @@ deRfun obr::proc::present(long home): long {
 /* 服务 40。把控制台环里的字节收成格子。 */
 deRfun obr::proc::feed(long home): long {
   return obr::os::svc(40L);
+}
+
+/* 服务 73。列数 +128、行数 +192、光标行 +256、光标列 +320。 */
+deRfun obr::proc::gridInfo(long home): long {
+  return obr::os::svc(73L);
+}
+
+/* 服务 74。批量读格子和属性。 */
+deRfun obr::proc::gridRead(long home, long row, long col, long count, long dest): long {
+  memory::store64(row, home + 128L);
+  memory::store64(col, home + 192L);
+  memory::store64(count, home + 256L);
+  memory::store64(dest, home + 320L);
+  return obr::os::svc(74L);
+}
+
+/* 服务 75。批量写格子和属性。 */
+deRfun obr::proc::gridWrite(long home, long row, long col, long count, long src): long {
+  memory::store64(row, home + 128L);
+  memory::store64(col, home + 192L);
+  memory::store64(count, home + 256L);
+  memory::store64(src, home + 320L);
+  return obr::os::svc(75L);
+}
+
+/* 服务 76。0 读光标，1 设光标。 */
+deRfun obr::proc::gridCursor(long home, long op, long row, long col): long {
+  memory::store64(op, home + 128L);
+  memory::store64(row, home + 192L);
+  memory::store64(col, home + 256L);
+  return obr::os::svc(76L);
+}
+
+/* 服务 77。0 上滚，1 下滚，2 清屏。 */
+deRfun obr::proc::gridScroll(long home, long op, long count): long {
+  memory::store64(op, home + 128L);
+  memory::store64(count, home + 192L);
+  return obr::os::svc(77L);
 }
 
 deRfun obr::proc::alloc(long home, long size): long {

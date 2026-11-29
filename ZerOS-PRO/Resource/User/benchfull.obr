@@ -1,0 +1,12 @@
+/* P2a Gate harness：null/getpid 1M + fork/exit/wait 10k。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long status = obr::sys::benchFull();
+  obr::sys::puts(1L, home, "bench full=");
+  obr::sys::putnum(1L, home, status);
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(status);
+  return (int)status;
+}

@@ -1,0 +1,164 @@
+import zbar;
+
+class ZbarEnt {
+  long used;
+  long base;
+  long length;
+  long flags;
+  long owner;
+  long active;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun zbarSlots(): array[ZbarEnt] {
+  static array[ZbarEnt] table = new array[ZbarEnt](16);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 16L) {
+      table[index] = new ZbarEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun zbarInit(): long {
+  array[ZbarEnt] table = zbarSlots();
+  long index = 0L;
+  while (index < 16L) {
+    table[index].used = 0L;
+    table[index].base = 0L;
+    table[index].length = 0L;
+    table[index].flags = 0L;
+    table[index].owner = 0L;
+    table[index].active = 0L;
+    index = index + 1L;
+  }
+  if (zbarRegister(0x10000000L, 0x1000L, 0L) != 0L) {
+    return -1L;
+  }
+  if (zbarBase(0L) != 0x10000000L || zbarLength(0L) != 0x1000L || zbarFlags(0L) != 0L) {
+    return -2L;
+  }
+  if (zbarClaim(0L, 1L) != 0L || zbarActive(0L) != 1L || zbarOwner(0L) != 1L) {
+    return -3L;
+  }
+  if (zbarClaim(0L, 2L) != -16L) {
+    return -4L;
+  }
+  if (zbarRelease(0L, 2L) != -1L) {
+    return -5L;
+  }
+  if (zbarRelease(0L, 1L) != 0L || zbarActive(0L) != 0L) {
+    return -6L;
+  }
+  if (zbarRegister(0x10000001L, 0x1000L, 0L) != -22L) {
+    return -7L;
+  }
+  if (zbarRegister(0x10000000L, 0L, 0L) != -22L) {
+    return -8L;
+  }
+  /* 两个 bar 的 base/owner 互不覆盖。 */
+  if (zbarRegister(0x20000000L, 0x2000L, 1L) != 0L) {
+    return -9L;
+  }
+  if (zbarClaim(0L, 1L) != 0L || zbarClaim(1L, 2L) != 0L) {
+    return -10L;
+  }
+  if (table[0L].base != 0x10000000L || table[1L].base != 0x20000000L
+      || table[0L].owner != 1L || table[1L].owner != 2L) {
+    return -11L;
+  }
+  if (zbarRelease(0L, 1L) != 0L || table[0L].active != 0L || table[1L].active != 1L) {
+    return -12L;
+  }
+  zbarRelease(1L, 2L);
+  return 0L;
+}
+
+deRfun zbarRegister(long base, long length, long flags): long {
+  if (base < 0L || (base % 4096L) != 0L || length < 1L || flags < 0L || flags > 15L) {
+    return -22L;
+  }
+  array[ZbarEnt] table = zbarSlots();
+  long index = 0L;
+  while (index < 16L) {
+    if (table[index].used == 0L) {
+      table[index].used = 1L;
+      table[index].base = base;
+      table[index].length = length;
+      table[index].flags = flags;
+      table[index].owner = 0L;
+      table[index].active = 0L;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -28L;
+}
+
+deRfun zbarClaim(long bar, long pid): long {
+  if (bar < 0L || bar >= 16L || pid < 1L || pid > 512L) {
+    return -22L;
+  }
+  array[ZbarEnt] table = zbarSlots();
+  if (table[bar].used != 1L) {
+    return -9L;
+  }
+  if (table[bar].active == 1L) {
+    return -16L;
+  }
+  table[bar].owner = pid;
+  table[bar].active = 1L;
+  return 0L;
+}
+
+deRfun zbarRelease(long bar, long pid): long {
+  if (bar < 0L || bar >= 16L) {
+    return -22L;
+  }
+  array[ZbarEnt] table = zbarSlots();
+  if (table[bar].used != 1L || table[bar].active != 1L || table[bar].owner != pid) {
+    return -1L;
+  }
+  table[bar].owner = 0L;
+  table[bar].active = 0L;
+  return 0L;
+}
+
+deRfun zbarBase(long bar): long {
+  if (bar < 0L || bar >= 16L) {
+    return 0L;
+  }
+  return zbarSlots()[bar].base;
+}
+
+deRfun zbarLength(long bar): long {
+  if (bar < 0L || bar >= 16L) {
+    return 0L;
+  }
+  return zbarSlots()[bar].length;
+}
+
+deRfun zbarFlags(long bar): long {
+  if (bar < 0L || bar >= 16L) {
+    return 0L;
+  }
+  return zbarSlots()[bar].flags;
+}
+
+deRfun zbarOwner(long bar): long {
+  if (bar < 0L || bar >= 16L) {
+    return 0L;
+  }
+  return zbarSlots()[bar].owner;
+}
+
+deRfun zbarActive(long bar): long {
+  if (bar < 0L || bar >= 16L) {
+    return 0L;
+  }
+  return zbarSlots()[bar].active;
+}

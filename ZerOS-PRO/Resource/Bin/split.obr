@@ -24,14 +24,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -64,7 +56,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -192,10 +184,10 @@ deRfun buildName(long home, Split* run, long buf): long {
   if (total > 8192L) {
     return 1L;
   }
-  copySpan(run.prefixAt, nameAt(buf), run.prefixLen);
-  copySpan(suffixAt(buf), nameAt(buf) + run.prefixLen * 8L, run.suffixLen);
+  obr::oct::copy(run.prefixAt, nameAt(buf), run.prefixLen);
+  obr::oct::copy(suffixAt(buf), nameAt(buf) + run.prefixLen * 8L, run.suffixLen);
   memory::store64(total, buf);
-  copySpan(nameAt(buf), obr::proc::path(home) + 64L, total);
+  obr::oct::copy(nameAt(buf), obr::proc::path(home) + 64L, total);
   memory::store64(total, obr::proc::path(home));
   if (obr::text::len(obr::proc::path(home)) != total) {
     return 1L;
@@ -247,7 +239,7 @@ deRfun writeChunk(long home, Split* run, long addr, long count): long {
     if (piece > 4096L) {
       piece = 4096L;
     }
-    copySpan(addr + done * 8L, obr::proc::bytes(home), piece);
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), piece);
     if (obr::proc::write(home, run.outFd, run.outOff, piece) != 0L) {
       writeErr(home, "split: write error\n");
       return 1L;
@@ -337,7 +329,7 @@ deRfun runInput(long home, Split* run, long buf): long {
     if (n > 4096L) {
       n = 4096L;
     }
-    copySpan(obr::proc::bytes(home), hold, n);
+    obr::oct::copy(obr::proc::bytes(home), hold, n);
     if (emitBytes(home, run, buf, hold, n) != 0L) {
       return 1L;
     }

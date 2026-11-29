@@ -1,0 +1,10 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZCP2",
+  "version": 1,
+  "fullName": "ZerOS ZCP2 CPU Protocol",
+  "document": "PhysicalHardware/Cpu/ZCP2.md",
+  "documentSha256": "a44f76fe92b1ceeb8b1021a8af1dd3e46b2a78da93e67ed9b760497cf5818088",
+  "fieldTableSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "tables": []
+}

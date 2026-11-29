@@ -26,6 +26,7 @@ import { ZerOS as MemoryLinkRoot } from "../Host/MemoryLink";
 import { ZerOS as MemoryOpcodeRoot } from "../Enum/MemoryOpcode";
 import { ZerOS as MemoryInstructionRoot } from "../Structure/MemoryInstruction";
 import { ZerOS as QueryRoot } from "../Host/HardwareQuery";
+import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -38,14 +39,19 @@ export namespace ZerOS {
       export async function seatMemory(): Promise<void> {
         const supported = BoardSupportRoot.Hardware.Motherboard.SupportedMemoryProtocols;
         const link = MemoryLinkRoot.Hardware.Motherboard.sharedMemoryLink();
+        const markBoot = BootTraceRoot.Hardware.Debug.markBoot;
+        markBoot("mem-begin");
         await link.power(supported);
+        markBoot("mem-power");
         QueryRoot.Hardware.Motherboard.noteMemory(link.readText());
+        markBoot("mem-text");
         const probe = MemoryInstructionRoot.Hardware.Motherboard.createMemoryInstruction(
           MemoryOpcodeRoot.Hardware.Motherboard.MemoryOpcodeLoadBit,
           0n,
           0n,
         );
         ExecuteMemoryInstructionRoot.Hardware.Motherboard.ExecuteLoad(probe);
+        markBoot("mem-probe");
       }
     }
   }

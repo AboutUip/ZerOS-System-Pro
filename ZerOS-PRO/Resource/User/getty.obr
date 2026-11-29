@@ -1,0 +1,42 @@
+/* P3 getty（bootstrap）：打印 /etc/issue，循环派生 login 并等待。 */
+import memory;
+import obr.sys;
+
+deRfun putPath(long at, string text): void {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    memory::storeOctet((long)text[index], at + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, at + index * 8L);
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  putPath(path, "/etc/issue");
+  long fd = obr::sys::openAt(path, 0L);
+  if (fd >= 0L) {
+    long got = obr::sys::read(fd, home + 131072L, 256L);
+    obr::sys::close(fd);
+    long index = 0L;
+    while (index < got) {
+      obr::sys::putc(1L, home, memory::loadOctet(home + 131072L + index * 8L));
+      index = index + 1L;
+    }
+  }
+  while (1) {
+    putPath(path, "/boot/p2a/bin/4/login");
+    long child = obr::sys::spawnAt(home, path, -1L, -1L, 4L);
+    if (child < 0L) {
+      putPath(path, "/boot/p2a/bin/5/login");
+      child = obr::sys::spawnAt(home, path, -1L, -1L, 5L);
+    }
+    if (child < 0L) {
+      obr::sys::puts(2L, home, "getty: spawn failed\n");
+      obr::sys::exit(1L);
+    }
+    obr::sys::wait(home);
+  }
+  return 0;
+}

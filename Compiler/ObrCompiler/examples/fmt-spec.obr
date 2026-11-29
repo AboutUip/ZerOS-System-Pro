@@ -1,0 +1,96 @@
+/* M-I：obr.fmt 的简易格式串——文字原样抄、恰好一个转换、%% 是百分号本身。
+   %d/%i、%x/%X、%o、%b，宽度 0..256，'0' 补零、'-' 左对齐。
+   格式串不合法走失败值。全部通过时 main 返回 0。
+   编译：obrc fmt-spec.obr lib/obr.fmt.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory */
+import obr.fmt;
+import obr.text;
+
+deRfun main(): long {
+  try {
+    string s = obr::fmt::format("n=%05d|", 42L);
+    if (obr::text::same(s, "n=00042|") != 1L) {
+      return 1;
+    }
+    s = obr::fmt::format("%-6x", 255L);
+    if (obr::text::same(s, "ff    ") != 1L) {
+      return 2;
+    }
+    s = obr::fmt::format("%08X", 48879L);
+    if (obr::text::same(s, "0000BEEF") != 1L) {
+      return 3;
+    }
+    s = obr::fmt::format("%b", 10L);
+    if (obr::text::same(s, "1010") != 1L) {
+      return 4;
+    }
+    s = obr::fmt::format("%o", 8L);
+    if (obr::text::same(s, "10") != 1L) {
+      return 5;
+    }
+    s = obr::fmt::format("100%% = %d", 100L);
+    if (obr::text::same(s, "100% = 100") != 1L) {
+      return 6;
+    }
+    s = obr::fmt::format("%d%%", 7L);
+    if (obr::text::same(s, "7%") != 1L) {
+      return 7;
+    }
+    s = obr::fmt::format("[%3d]", 0L - 5L);
+    if (obr::text::same(s, "[ -5]") != 1L) {
+      return 8;
+    }
+    /* 格式串错误：未知转换、多个转换、没有转换、宽度越界、结尾的 %。 */
+    long cases = 0L;
+    try {
+      s = obr::fmt::format("%q", 1L);
+      return 9;
+    } catch (fail e) {
+      if (e.code != 4L) {
+        return 10;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::format("%d %d", 1L);
+      return 11;
+    } catch (fail e) {
+      if (e.code != 4L) {
+        return 12;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::format("no conversion", 1L);
+      return 13;
+    } catch (fail e) {
+      if (e.code != 4L) {
+        return 14;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::format("%999d", 1L);
+      return 15;
+    } catch (fail e) {
+      if (e.code != 2L) {
+        return 16;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::format("%", 1L);
+      return 17;
+    } catch (fail e) {
+      if (e.code != 4L) {
+        return 18;
+      }
+      cases = cases + 1L;
+    }
+    if (cases != 5L) {
+      return 19;
+    }
+    return 0;
+  } catch (fail e) {
+    return 99;
+  }
+}

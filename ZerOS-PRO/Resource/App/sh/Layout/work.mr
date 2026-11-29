@@ -9,3 +9,6 @@ deRfun scratchBufAt(long work): long;
 deRfun lineBufAt(long work): long;
 deRfun outOffAt(long work): long;
 deRfun trackAt(long work, long index): long;
+deRfun userLenAt(long work): long;
+deRfun userAt(long work): long;
+deRfun homePathAt(long work): long;

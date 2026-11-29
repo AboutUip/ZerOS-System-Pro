@@ -6,13 +6,40 @@
 #include "type/Type.hpp"
 
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 namespace obr {
+namespace {
 
+void markExprUsed(const Expr& expr, std::vector<Function>& functions) {
+  if ((expr.kind == Expr::Kind::Call || expr.kind == Expr::Kind::VirtualCall || expr.kind == Expr::Kind::FnAddr) &&
+      expr.integer >= 0 && expr.integer < static_cast<long long>(functions.size())) {
+    functions[static_cast<std::size_t>(expr.integer)].used = true;
+  }
+  for (const Expr& child : expr.kids) markExprUsed(child, functions);
+}
 
-void check(Unit& unit) { sema::Checker{}.run(unit); }
+void markStmtUsed(const Stmt& stmt, std::vector<Function>& functions) {
+  markExprUsed(stmt.expr, functions);
+  for (const Stmt& child : stmt.body) markStmtUsed(child, functions);
+  for (const Stmt& child : stmt.other) markStmtUsed(child, functions);
+}
+
+}  // namespace
+
+void check(Unit& unit) {
+  sema::Checker{}.run(unit);
+  markUsed(unit);
+}
+
+void markUsed(Unit& unit) {
+  for (Function& function : unit.functions) function.used = false;
+  for (const Function& function : unit.functions) {
+    for (const Stmt& stmt : function.body) markStmtUsed(stmt, unit.functions);
+  }
+}
 
 std::string paramSignature(const Function& function) {
   std::string text = function.name + "(";
@@ -66,6 +93,13 @@ bool findStructName(const Unit& unit, const std::string& name) {
   return false;
 }
 
+bool findUnionName(const Unit& unit, const std::string& name) {
+  for (const UnionDecl& decl : unit.unions) {
+    if (decl.name == name) return true;
+  }
+  return false;
+}
+
 bool findEnumName(const Unit& unit, const std::string& name) {
   for (const EnumDecl& decl : unit.enums) {
     if (decl.name == name) return true;
@@ -81,10 +115,78 @@ bool findInterfaceName(const Unit& unit, const std::string& name) {
 }
 
 bool typeTaken(const Unit& unit, const std::string& name) {
-  return findClassName(unit, name) || findStructName(unit, name) || findEnumName(unit, name) || findInterfaceName(unit, name);
+  return findClassName(unit, name) || findStructName(unit, name) || findUnionName(unit, name)
+    || findEnumName(unit, name) || findInterfaceName(unit, name);
 }
 
-Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& headers) {
+/* 分离编译/链接时的全局符号判定。独立函数，避免把 combine 撑成巨型方法。 */
+void markSeparateExports(Unit& unit, const std::vector<SourceFile>& sources,
+                         const std::vector<HeaderFile>& headers, bool linkMode) {
+  auto importedHeaders = [&](const SourceFile& source) {
+    std::set<std::string> modules;
+    std::vector<std::string> queue = source.imports;
+    for (std::size_t index = 0; index < queue.size(); index += 1) {
+      const std::string name = queue[index];
+      if (!modules.insert(name).second) continue;
+      for (const HeaderFile& header : headers) {
+        if (header.name != name) continue;
+        for (const std::string& inner : header.imports) queue.push_back(inner);
+      }
+    }
+    return modules;
+  };
+  auto declares = [&](const std::set<std::string>& modules, const Function& function) {
+    for (const std::string& module : modules) {
+      for (const HeaderFile& header : headers) {
+        if (header.name != module) continue;
+        for (const Function& decl : header.decls) {
+          if (sameSignature(decl, function)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  std::map<std::string, std::set<std::string>> importsBySource;
+  for (const SourceFile& source : sources) importsBySource[source.path] = importedHeaders(source);
+  for (Function& function : unit.functions) {
+    if (function.imported || !function.opcode.empty()) continue;
+    const SourceFile* source = nullptr;
+    for (const SourceFile& item : sources) {
+      if (item.path == function.origin) source = &item;
+    }
+    if (source == nullptr || !source->separate) continue;
+    if (declares(importsBySource[source->path], function)) function.separateExport = true;
+  }
+  if (!linkMode) return;
+  for (const HeaderFile& header : headers) {
+    bool imported = false;
+    for (const auto& entry : importsBySource) {
+      if (entry.second.contains(header.name)) imported = true;
+    }
+    if (!imported) continue;
+    for (const Function& decl : header.decls) {
+      if (decl.isPrivate) continue;
+      std::vector<Function*> candidates;
+      for (Function& function : unit.functions) {
+        if (function.imported || !function.opcode.empty() || function.origin.empty()) continue;
+        if (!sameSignature(decl, function)) continue;
+        for (const SourceFile& source : sources) {
+          if (source.path == function.origin && source.separate) candidates.push_back(&function);
+        }
+      }
+      bool marked = false;
+      for (Function* candidate : candidates) {
+        if (importsBySource[candidate->origin].contains(header.name)) {
+          candidate->separateExport = true;
+          marked = true;
+        }
+      }
+      if (!marked && candidates.size() == 1) candidates[0]->separateExport = true;
+    }
+  }
+}
+
+Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& headers, bool linkMode) {
   Unit unit;
   bool sawVersion1 = false;
   bool sawVersion2 = false;
@@ -102,54 +204,92 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
     unit.consts.push_back(decl);
   };
   for (const HeaderFile& header : headers) {
-    for (const ConstDecl& decl : header.consts) addConstant(decl);
+    for (const ConstDecl& original : header.consts) {
+      ConstDecl decl = original;
+      decl.module = header.name;
+      addConstant(decl);
+    }
   }
   for (const SourceFile& source : sources) {
-    for (const InterfaceDecl& decl : source.interfaces) {
+    for (const InterfaceDecl& original : source.interfaces) {
+      InterfaceDecl decl = original;
+      decl.module = source.moduleName;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.interfaces.push_back(decl);
+      unit.interfaces.push_back(std::move(decl));
     }
-    for (const InterfaceDecl& decl : source.interfaceTemplates) {
+    for (const InterfaceDecl& original : source.interfaceTemplates) {
+      InterfaceDecl decl = original;
+      decl.module = source.moduleName;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.interfaceTemplates.push_back(decl);
+      unit.interfaceTemplates.push_back(std::move(decl));
     }
-    for (const ClassDecl& decl : source.classes) {
+    for (const ClassDecl& original : source.classes) {
+      ClassDecl decl = original;
+      decl.module = source.moduleName;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.classes.push_back(decl);
+      unit.classes.push_back(std::move(decl));
     }
-    for (const ClassDecl& decl : source.classTemplates) {
+    for (const ClassDecl& original : source.classTemplates) {
+      ClassDecl decl = original;
+      decl.module = source.moduleName;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.classTemplates.push_back(decl);
+      unit.classTemplates.push_back(std::move(decl));
     }
     for (Function fn : source.functionTemplates) {
       fn.origin = source.path;
+      fn.module = source.moduleName;
       fn.links = source.links;
       unit.functionTemplates.push_back(fn);
     }
-    for (const StructDecl& decl : source.structs) {
+    for (const StructDecl& original : source.structs) {
+      StructDecl decl = original;
+      decl.module = source.moduleName;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.structs.push_back(decl);
+      unit.structs.push_back(std::move(decl));
     }
-    for (const EnumDecl& decl : source.enums) {
+    for (const UnionDecl& original : source.unions) {
+      UnionDecl decl = original;
+      decl.module = source.moduleName;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.enums.push_back(decl);
+      unit.unions.push_back(std::move(decl));
     }
-    for (const ConstDecl& decl : source.consts) addConstant(decl);
+    for (const EnumDecl& original : source.enums) {
+      EnumDecl decl = original;
+      decl.module = source.moduleName;
+      if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
+      unit.enums.push_back(std::move(decl));
+    }
+    for (const ConstDecl& original : source.consts) {
+      ConstDecl decl = original;
+      decl.module = source.moduleName;
+      addConstant(decl);
+    }
   }
   for (const HeaderFile& header : headers) {
-    for (const StructDecl& decl : header.structs) {
+    for (const StructDecl& original : header.structs) {
+      StructDecl decl = original;
+      decl.module = header.name;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.structs.push_back(decl);
+      unit.structs.push_back(std::move(decl));
     }
-    for (const EnumDecl& decl : header.enums) {
+    for (const UnionDecl& original : header.unions) {
+      UnionDecl decl = original;
+      decl.module = header.name;
       if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
-      unit.enums.push_back(decl);
+      unit.unions.push_back(std::move(decl));
+    }
+    for (const EnumDecl& original : header.enums) {
+      EnumDecl decl = original;
+      decl.module = header.name;
+      if (typeTaken(unit, decl.name)) fail("类型重复 " + decl.name);
+      unit.enums.push_back(std::move(decl));
     }
   }
   for (SourceFile& source : sources) {
     std::map<std::string, int> seen;
     for (Function& function : source.functions) {
       function.origin = source.path;
+      function.module = source.moduleName;
       function.links = source.links;
       bindOpcode(function);
       /* 返回类型不参与重载。参数类型或个数不同才是另一份函数。 */
@@ -164,7 +304,11 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
           }
           if (header == nullptr) fail("没有头文件 " + imported);
           for (const Function& decl : header->decls) {
-            if (sameSignature(decl, function)) matches += 1;
+            if (sameSignature(decl, function)) {
+              matches += 1;
+              /* 头文件声明为 private 时，同签名实现也是 private（不能 export）。 */
+              if (decl.isPrivate) function.isPrivate = true;
+            }
           }
         }
         if (matches > 1) fail("函数头重复 " + function.name);
@@ -179,7 +323,7 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       bool wanted = false;
       if (!opcode && !library) {
         for (const SourceFile& source : sources) {
-          if (!source.dyn) continue;
+          if (!source.dyn && !source.separate) continue;
           for (const std::string& imported : source.imports) {
             if (imported == header.name) wanted = true;
           }
@@ -194,14 +338,19 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
         if (opcode || library) fail(library ? "库函数不能再写函数体 " + decl.name : "指令不能再写函数体 " + decl.name);
         continue;
       }
+      /* M-J：private 头函数不导出（只在本模块实现里按函数头匹配使用）。
+         没有函数体时也不生成导入桩——私有不跨 .zdll 边界。 */
+      if (decl.isPrivate) continue;
       Function function = decl;
       function.origin = header.name;
+      function.module = header.name;
       if (library) function.opcode = "library";
       else if (opcode) bindOpcode(function);
       else function.imported = true;
       unit.functions.push_back(std::move(function));
     }
   }
+  markSeparateExports(unit, sources, headers, linkMode);
   for (std::size_t index = 0; index < unit.functions.size(); index += 1) {
     Function& function = unit.functions[index];
     for (std::size_t other = 0; other < unit.functions.size(); other += 1) {
@@ -219,6 +368,8 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
         for (const HeaderFile& header : headers) {
           if (header.name != imported) continue;
           for (const Function& decl : header.decls) {
+            /* M-J：private 头函数只对实现模块（source.moduleName == 模块名）可见。 */
+            if (decl.isPrivate && source->moduleName != header.name) continue;
             if (sameSignature(decl, candidate) && !alreadyVisible(function, static_cast<int>(other)) && linkAllows(candidate.links, function.origin)) {
               function.visible.push_back(static_cast<int>(other));
             }

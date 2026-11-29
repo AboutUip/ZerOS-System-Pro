@@ -9,6 +9,8 @@ import { ZerOS as ConfigRoot } from "../../Keyboard/Config/KeyboardConfig";
 import { ZerOS as KindRoot } from "../../Keyboard/Enum/EventKind";
 import { ZerOS as MotherboardRoot } from "../../Motherboard/Bootstrap/Motherboard";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 
 export namespace ZerOS {
@@ -20,6 +22,10 @@ export namespace ZerOS {
       const EventKindPress = KindRoot.Hardware.Keyboard.EventKindPress;
       const page = MotherboardRoot.Hardware.Motherboard.Motherboard;
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
+      const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
+      const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
+      const noteProbeInput = PerfProbeRoot.Hardware.Diagnostics.noteProbeInput;
+      const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       const TraceHostEvent = TraceOpRoot.Hardware.Diagnostics.TraceHostEvent;
@@ -79,13 +85,18 @@ export namespace ZerOS {
       /**
        * 把一次键盘事件收成 ZKP1 的 6 个语义字。
        * 种类只区分是哪一种监听被触发，不决定这个键做什么。
+       * 字符键的语义在 keyUnit（第 5 字）上：键位名装不下（Semicolon、BracketLeft、
+       * Backquote 等超过 8 字符）时名字写 0，事件不再整段丢弃；功能键仍靠短名。
        */
       function packEvent(kind: number, event: KeyboardEvent): readonly bigint[] | null {
+        const chars = Array.from(event.key);
+        const isCharacter = chars.length === 1;
+        const keyUnit = isCharacter ? (event.key.codePointAt(0) ?? 0) : 0;
         const name = packCode(fitName(event.code));
-        if (name === null) {
+        /* 名字装不下且不是字符键：没有可靠的语义字，仍丢弃（未知功能键）。 */
+        if (name === null && !isCharacter) {
           return null;
         }
-        const keyUnit = event.key.length < 1 ? 0 : event.key.charCodeAt(0);
         let modifiers = 0;
         if (event.shiftKey) {
           modifiers += 1;
@@ -109,7 +120,7 @@ export namespace ZerOS {
           BigInt(location),
           BigInt(modifiers),
           BigInt(keyUnit),
-          name,
+          name ?? 0n,
         ];
       }
 
@@ -123,6 +134,10 @@ export namespace ZerOS {
         }
         const id = correlation();
         const words = [...packed, BigInt(id)];
+        /* 帧关联只跟按下事件；keyup 不应覆盖最近一次按下的关联号。 */
+        if (kind === EventKindDown) noteProbeInput(id);
+        perfMark(PerfProbeKind.PageKey, id, kind, Number(words[4] ?? 0n), 0);
+        perfCounter(PerfProbeKind.PageKey);
         /* 先交给主板；同步投递失败会由 sendBoard 记 HostReject page，这里不再记成功事件。
            ZKP1 的第 7 个字就是关联号。 */
         page.Publish(words);

@@ -15,13 +15,19 @@ namespace obr {
 
 /** 析构记录：带析构的所有权变量（new 直接初始化）。perIteration 预留——for-in 循环变量
     是集合元素的别名，按所有权规则不析构（见 Lower 的 ForIn 注释）。
-    recordSlot 是 M2 触发点 (d) 的影子记录槽（3 个字：对象/析构标签/前一条），-1 = 没有。 */
+    recordSlot 是 M2 触发点 (d) 的影子记录槽（3 个字：对象/析构标签/前一条），-1 = 没有。
+    M-H：defer 也用同一条栈——合成记录（deferExpr 非空）登记外层帧基址 / 清扫桩标签 /
+    前一条，出口按注册顺序（后注册先执行）与对象析构自然交错。deferFlagSlot 是 armed 标志
+    （语句执行到时置 1、出口测试并清零：continue/switch 分支没走到时不能补跑）。 */
 struct DtorEntry {
   int slot = -1;
   std::string typeName;
   bool isInterface = false;
   bool perIteration = false;
   int recordSlot = -1;
+  const Expr* deferExpr = nullptr;
+  int deferFlagSlot = -1;
+  std::string deferThunk;
 };
 
 /** 析构作用域帧：与 Sema 的作用域一一对应（函数/块/if 分支/循环/switch）。 */
@@ -106,6 +112,8 @@ class Generator {
   std::vector<int> classAddresses_;
   int stringHeapEnd_ = 0;
   const std::vector<StructDecl>* structs_ = nullptr;
+  /* M-G：union 表（成员全在偏移 0，按成员值宽做字节密度读写）。 */
+  const std::vector<UnionDecl>* unions_ = nullptr;
 
   void emit(const std::string& line);
   void write(const std::string& line);
@@ -135,15 +143,24 @@ class Generator {
   /* 槽号是当前函数的 out/ref 形参槽时返回修饰词（内联展开时按被调方查，恒 None）。 */
   ParamMode outModeOf(int slot) const;
   int structWords(const std::string& name) const;
-  /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），其余一槽。 */
+  /* M-G：union 值占的 64 位字数（ceil(sizeof/64)）。 */
+  int unionWords(const std::string& name) const;
+  /* M-G：union 的 sizeof（位，成员 sizeof 最大值）。 */
+  int unionBitsOf(const std::string& name) const;
+  /* M-G：packed 结构体的字节总宽（位）；不是 packed 结构体返回 false。 */
+  bool packedStructBits(const std::string& name, int& bits) const;
+  /* M-B：多字值类型的字数：struct = 字段数、span = 2（元素位地址 + 元素个数），
+     M-G：union = ceil(sizeof/64)，其余一槽。 */
   int valueWordsOf(const Expr& expr) const {
     if (expr.type == TypeKind::Struct) return structWords(expr.typeName);
+    if (expr.type == TypeKind::Union) return unionWords(expr.typeName);
     return expr.type == TypeKind::Span ? 2 : 1;
   }
   void emitStore(TypeKind type, bool volatileAccess = false);
   void emitLoad(TypeKind type, bool volatileAccess = false);
   /* M-E：obr::atomic::* / memory::fence 的发射（LowerAtomic.cpp）：load/store 发 volatile
-     访存面，cas/fetchAdd/fence 的运行时动作本轮是余量，先发停机桩（不可恢复停机）。 */
+     访存面；cas/fetchAdd 走监督核信箱服务 84/85；fence 在 guest 发 svc 86、裸映像走
+     逃逸边界 flush。 */
   void emitAtomic(const Expr& expr, const Function& target);
   /** 基址 + 变址 × 8/16/32/64 位收成一条带比例的访存。对不上时不写指令。 */
   bool tryScaled(const Expr& address, const Expr* value, TypeKind type);
@@ -196,11 +213,39 @@ class Generator {
   void emitDtorsAbove(std::size_t frameIndex, bool withTargetPerIteration);
   void emitDtorsThrough(std::size_t frameIndex);
   bool anyDtorsPending() const;
+  /* ===== M-H：defer / assert / panic（LowerFlow.cpp）=====
+     defer 与 @Destruct 共用同一条 dtorFrames_ 栈与四条出口；放弃清扫（reap）用的
+     桩函数在外层帧基址上重放 deferred 表达式（清扫例程按标签比较链调用）。
+     assert 失败 = panic；panic = 消息 + file:line 写 fd 2 后 halt，rax = -1。 */
+  struct DeferThunk {
+    std::string label;
+    const Expr* expr = nullptr;
+    const Function* host = nullptr;
+    int words = 0;
+    int userWords = 0;
+    int retSlot = -1;
+    DebugSite site;
+  };
+  void emitDeferRegister(const Stmt& stmt);
+  void emitDeferCall(const struct DtorEntry& entry);
+  /** 函数入口把本函数全部 defer 的 armed 标志清零（帧槽不保证为 0）。 */
+  void armDeferFlags(const std::vector<Stmt>& body);
+  void emitDeferThunks();
+  void emitDeferThunk(const DeferThunk& thunk);
+  void emitPanicSite(int messageIndex);
+  void emitPanicRoutine();
+  void emitAssert(const Stmt& stmt);
   void emitFailAlloc();
   void emitFailWrap();
   void emitFailCheck(bool noObjectChain = false);
   void emitFailureSite(int failSlot, bool noObjectChain, bool wrap);
   void emitStructCopyFrom(int count, int dstAddrSlot);
+  /* M-G：packed 结构体 / union 的字节精确拷贝（只搬 ceil(bits/8) 个八位组，
+     不碰块尾填充——写进 wire 缓冲时不能盖掉相邻字节）。 */
+  void emitPackedCopyFrom(int bits, int dstAddrSlot);
+  /* M-G：packed 成员 / union 成员的字节密度读写（地址在 r5）。 */
+  void emitPackedLoad(TypeKind type, int bits);
+  void emitPackedStore(TypeKind type, int bits);
   void emitStructBox(int count);
   void emitStructBoxValue(const Expr& arg);
   void emitStructValueTo(const Expr& expr, int dstAddrSlot);
@@ -226,6 +271,13 @@ class Generator {
   void emitRecordUnlink(int recordSlot);
   void emitDtorSweepRoutines();
   bool hasDtorRecords_ = false;
+  /** M-H：defer 的放弃清扫桩（每个 defer 语句一个），清扫例程按标签比较链调用。 */
+  std::vector<DeferThunk> deferThunks_;
+  bool needPanic_ = false;
+  /** panic 收尾走不走 guest 口径（写 fd 2 + 服务 28 退出码 255）：
+      `-pie` 是 build-guest 给每个用户程序（含 /bin）的标记；内核（-slot 2 裸映像）与
+      纯 CPU 仿真都不是 guest：只 halt，rax = -1（内核自己就是服务分发，不能发 svc）。 */
+  bool panicHost_ = false;
   /** 结构体返回值的直写目的（>= 0 时调用发射把它当第一字参数传入）。 */
   int structDestSlot_ = -1;
   int structDestWords_ = 0;
@@ -333,6 +385,19 @@ class Generator {
   bool endsWithReturn(const std::vector<Stmt>& body);
   void emitReturn();
   void emitIntegerCall(const std::string& label, const std::vector<int>& slots, const std::vector<TypeKind>& kinds);
+  /* 参数种植与收尾拆开：普通调用 = 种植 + direct call + 收尾；fncall = 种植 + 间接调用 + 收尾。 */
+  int emitIntegerArgs(const std::vector<int>& slots, const std::vector<TypeKind>& kinds);
+  void emitIntegerArgsDone(int extra);
+  /* ===== M-F：函数指针 fn(...)（LowerFn.cpp）=====
+     值 = 裸 64 位代码地址（ZAP 映像是指令编号、原生映像位地址）；不可失败函数取址时
+     不需要适配层——`addressed` 的不可失败函数在每条返回前把 r1 归零（失败性加宽成立）。
+     间接调用在调用点判空：空 = 失败值 code 4（走既有 try/@Fails/未接住 halt 链）。 */
+  void genFnAddress(const Expr& expr);
+  void genCallFn(const Expr& expr);
+  /* 参数已种好后把 fn 目标装入 r0：只用 r7 做地址暂存（r4/r5 已装参数，不能碰）。 */
+  void emitCallTarget(int slot);
+  /* 当前函数是不可失败但取过地址的函数：返回前要把 r1 归零（失败性加宽的契约）。 */
+  bool currentAddressed_ = false;
   void emitStmt(const Stmt& stmt, TypeKind ret);
   /* 语句降级的任务域拆分（LowerStmt.cpp）：每个语句域一个收成方法。 */
   void emitStmtDecl(const Stmt& stmt, TypeKind ret);

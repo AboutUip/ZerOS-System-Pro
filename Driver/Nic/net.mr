@@ -1,0 +1,60 @@
+/* 初版网卡协议栈：Ethernet II、ARP、IPv4、ICMP echo。
+   函数体在 net.obr；本文件只放公开面。地址都是 ZMP1 位地址。 */
+
+struct NetConfig {
+  long ok;
+  long mac;
+  long ip;
+  long prefix;
+  long gateway;
+  long wire;
+  long host;
+  long port;
+}
+
+namespace net {
+const long WireVirtual = 0L;
+const long WireLoopback = 1L;
+const long WireUdp = 2L;
+const long StatusOk = 0L;
+const long StatusTimeout = 4L;
+const long StatusUnsupported = 5L;
+const long StatusBad = 7L;
+
+/* 读取 /etc/network.conf 并选择线。缺省文件不存在时用内置 10.0.0.2/24。
+   ok=0 表示配置格式/值不合法。 */
+deRfun load(long home, string path): NetConfig;
+
+/* 当前配置。MAC 是低 48 位有效。 */
+deRfun localMac(NetConfig cfg): long;
+deRfun localIp(NetConfig cfg): long;
+deRfun prefix(NetConfig cfg): long;
+deRfun gateway(NetConfig cfg): long;
+/* 0 virtual、1 loopback、2 udp；初版默认 virtual。 */
+deRfun wireKind(NetConfig cfg): long;
+
+/* 探测 NIC 是否按 cfg 选定的线就绪。0 成功；2 服务未就绪；5 线不匹配。
+   这条检查只用于 arp/ping 等真正收发帧的命令；ip 只显示配置，不探测。 */
+deRfun ready(long home, NetConfig cfg): long;
+
+/* 解析点分 IPv4；address 是位地址，count 是八位组数。 */
+deRfun parseIpText(long address, long count, long* out): long;
+
+/* 发 ARP request 并等 reply。成功写入 MAC，返回 0；超时 4；格式/参数 5/7。 */
+deRfun arpRequest(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
+/* 当前没有持久邻居缓存，等价于 arpRequest。 */
+deRfun arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
+
+/* ARP 解析后发 ICMP echo。返回收到的 reply 数（0..count）；ARP 失败返回负状态。 */
+deRfun ping(long home, NetConfig cfg, long targetIp, long count, long timeoutMs): long;
+
+/* 发一个 UDP 数据报。payload 是位地址，length 是八位组数（<=1472）。
+   返回 0 成功；4 ARP 超时；5 不支持/过长；7 参数不合法。UDP checksum 写 0。 */
+deRfun udpSend(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long;
+
+/* 收一个目的端口为 port 的 UDP 数据报。payload 复制到 home + 200704，返回长度；
+   源 IPv4 写到 home + 200832，源端口写到 home + 200896。
+   超时返回 -4；其它负状态与 nic 相同。只过滤目的 MAC/IP/端口；
+   UDP checksum 为 0 或未校验。 */
+deRfun udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long;
+}

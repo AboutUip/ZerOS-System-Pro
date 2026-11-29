@@ -65,11 +65,13 @@ const char* nameOf(TypeKind type) {
   if (type == TypeKind::Ptr) return "指针";
   if (type == TypeKind::Interface) return "接口";
   if (type == TypeKind::Struct) return "结构体";
+  if (type == TypeKind::Union) return "union";
   if (type == TypeKind::Array) return "array";
   if (type == TypeKind::List) return "list";
   if (type == TypeKind::Set) return "set";
   if (type == TypeKind::Map) return "map";
   if (type == TypeKind::Span) return "span";
+  if (type == TypeKind::Fn) return "函数指针";
   if (type == TypeKind::Undefined) return "undefined";
   if (type == TypeKind::Void) return "void";
   return "未知";
@@ -89,25 +91,119 @@ std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, c
   else if (kind == TypeKind::Map) text = "map[" + typeName + "," + altName + "]";
   /* M-B：span[T] 的 typeName 是元素描述（与集合同一形状）。 */
   else if (kind == TypeKind::Span) text = "span[" + typeName + "]";
+  /* M-F：函数指针的 typeName 就是完整签名文本。 */
+  else if (kind == TypeKind::Fn) text = typeName;
   else if (kind == TypeKind::Ptr) {
     /* M-C：pointee 进指针文本——`long*` 和 `string*` 不再是同一个「指针」符号；
        类引用（pointee 空）仍写类名（类名本身是指针），结构体指针/枚举指针补 `*`。
        M-D：volatile 进签名——`volatile long*` 与 `long*` 是两个符号。 */
     if (pointee == TypeKind::None || pointee == TypeKind::Void) {
       text = typeName.empty() ? nameOf(kind) : typeName;
-    } else if (pointee == TypeKind::Struct) {
+    } else if (pointee == TypeKind::Struct || pointee == TypeKind::Union) {
       text = typeName + "*";
     } else {
       text = (typeName.empty() ? std::string(nameOf(pointee)) : typeName) + "*";
     }
     if (volatilePointee) text = "volatile " + text;
   }
-  else if (kind == TypeKind::Struct || kind == TypeKind::Interface) text = typeName.empty() ? nameOf(kind) : typeName;
+  else if (kind == TypeKind::Struct || kind == TypeKind::Union || kind == TypeKind::Interface) text = typeName.empty() ? nameOf(kind) : typeName;
   else text = nameOf(kind);
   /* M-C：out/ref 修饰词进签名（含 mangling）。 */
   if (mode == ParamMode::Out) return "out " + text;
   if (mode == ParamMode::Ref) return "ref " + text;
   return text;
+}
+
+bool fnTypeText(const std::string& text) {
+  return text.rfind("fn(", 0) == 0 || text.rfind("@Fails fn(", 0) == 0;
+}
+
+bool fnTypeFails(const std::string& text) {
+  return text.rfind("@Fails fn(", 0) == 0;
+}
+
+ParamMode fnParamMode(const std::string& desc, std::string& rest) {
+  if (desc.rfind("out ", 0) == 0) {
+    rest = desc.substr(4);
+    return ParamMode::Out;
+  }
+  if (desc.rfind("ref ", 0) == 0) {
+    rest = desc.substr(4);
+    return ParamMode::Ref;
+  }
+  rest = desc;
+  return ParamMode::None;
+}
+
+namespace {
+
+/* 顶层逗号切分：括号、方括号、尖括号里的逗号不切（`fn(long,long):long`、`map[a,b]`、`Pair<int,int>`）。 */
+std::vector<std::string> splitFnTop(const std::string& text) {
+  std::vector<std::string> parts;
+  std::string current;
+  int depth = 0;
+  for (const char unit : text) {
+    if (unit == '(' || unit == '[' || unit == '<') depth += 1;
+    else if (unit == ')' || unit == ']' || unit == '>') depth -= 1;
+    if (unit == ',' && depth == 0) {
+      parts.push_back(current);
+      current.clear();
+      continue;
+    }
+    current.push_back(unit);
+  }
+  parts.push_back(current);
+  return parts;
+}
+
+bool fnSplit(const std::string& text, std::vector<std::string>& params, std::string& ret) {
+  const std::size_t open = text.find('(');
+  if (open == std::string::npos) return false;
+  int depth = 0;
+  std::size_t close = std::string::npos;
+  for (std::size_t index = open; index < text.size(); index += 1) {
+    if (text[index] == '(') depth += 1;
+    else if (text[index] == ')') {
+      depth -= 1;
+      if (depth == 0) {
+        close = index;
+        break;
+      }
+    }
+  }
+  if (close == std::string::npos || close + 1 >= text.size() || text[close + 1] != ':') return false;
+  ret = text.substr(close + 2);
+  if (ret.empty()) return false;
+  const std::string inner = text.substr(open + 1, close - open - 1);
+  if (inner.empty()) {
+    params.clear();
+    return true;
+  }
+  params = splitFnTop(inner);
+  for (std::string& param : params) {
+    if (param.empty()) return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool fnTypeParts(const std::string& text, std::vector<std::string>& params, std::string& ret) {
+  return fnSplit(text, params, ret);
+}
+
+bool fnSameSignature(const std::string& left, const std::string& right) {
+  std::vector<std::string> leftParams;
+  std::vector<std::string> rightParams;
+  std::string leftRet;
+  std::string rightRet;
+  if (!fnSplit(left, leftParams, leftRet) || !fnSplit(right, rightParams, rightRet)) return false;
+  return leftParams == rightParams && leftRet == rightRet;
+}
+
+bool fnFailsCompatible(const std::string& dest, const std::string& source) {
+  if (!fnSameSignature(dest, source)) return false;
+  return fnTypeFails(dest) || !fnTypeFails(source);
 }
 
 }  // namespace obr

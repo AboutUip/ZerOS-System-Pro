@@ -31,11 +31,11 @@ deRfun envLen(long home, long index): long {
   if (index < 0L || index >= envc(home)) {
     return 0L;
   }
-  return memory::load64(argBase(home) + 4352L + index * 64L);
+  return memory::load64(argBase(home) + 8448L + index * 64L);
 }
 
 deRfun argPtr(long home, long index): long {
-  long base = argBase(home) + 8448L;
+  long base = argBase(home) + 16640L;
   long cursor = 0L;
   long filled = 0L;
   while (cursor < index && cursor < argc(home)) {
@@ -46,7 +46,7 @@ deRfun argPtr(long home, long index): long {
 }
 
 deRfun envPtr(long home, long index): long {
-  long base = argBase(home) + 73984L;
+  long base = argBase(home) + 82176L;
   long cursor = 0L;
   long filled = 0L;
   while (cursor < index && cursor < envc(home)) {

@@ -1,0 +1,32 @@
+/* @generated p2b8 machine layout. Source: MachineSpec.p2b8.json; spec ece2c2800a41d93d. */
+export namespace ZerOS {
+  export namespace Hardware {
+    export namespace Machine {
+      export const P2b8Layout = {
+        Schema: "zeros.machine.spec/1",
+        ResidentCore: 0,
+        SandboxCore: 0,
+        SandboxMode: "off",
+        LoaderCore: 3,
+        UserCores: [1, 2, 3, 4, 5, 6, 7] as const,
+        SlotBits: 268435456n,
+        DataFloorBits: 1048576n,
+        KcpuReserveBytes: 131072n,
+        KcpuReserveBits: 1048576n,
+        UserWindowBits: 267386880n,
+        KcpuBaseBits(core: number): bigint {
+          if (core < 1) return 0n;
+          return 1048576n + BigInt(core + 1) * 268435456n - 1048576n;
+        },
+        UserWindowEndBits(core: number): bigint {
+          if (core < 1) return 1048576n + BigInt(core + 1) * 268435456n;
+          return P2b8Layout.KcpuBaseBits(core);
+        },
+        VIrqPageBits(core: number): bigint {
+          if (core < 1) return 0n;
+          return P2b8Layout.UserWindowEndBits(core) - 32768n;
+        },
+      } as const;
+    }
+  }
+}

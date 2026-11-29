@@ -1,0 +1,7 @@
+#VERSION 2
+import obr.os;
+
+deRfun main(): int {
+  obr::os::trapReturn(0L);
+  return 0;
+}

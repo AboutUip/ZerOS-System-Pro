@@ -104,6 +104,10 @@ class Parser {
   /* M-B：span[元素]（两字切片值类型）。 */
   ParsedType parseSpan();
 
+  /* M-F：`fn(参数): 返回` 函数指针类型（可失败形 `@Fails fn(...)`）。
+     进来时当前记号是 fn，或 @Fails 的 @；值 = 裸 64 位代码地址，不带闭包上下文。 */
+  ParsedType parseFn();
+
   ParsedType parseType();
 
   TypeKind typeOf(const std::string& name);
@@ -115,6 +119,9 @@ class Parser {
   std::string declaredName(const std::string& space);
 
   StructDecl parseStruct(const std::string& space);
+
+  /* M-G：`union 名字 { 成员; }`——成员全在偏移 0（裸重解释，无 tag）。 */
+  UnionDecl parseUnion(const std::string& space);
 
   ConstDecl parseConst(const std::string& space);
 
@@ -135,6 +142,12 @@ class Parser {
   Stmt parseStmtConst(int opened, bool isStatic);
   Stmt parseStmtVar(int opened, bool isStatic);
   Stmt parseStmtDecl(int opened, bool isStatic);
+  /* M-H：`defer 表达式;`、`assert 表达式 [, "消息"];`、`panic("消息");` 三个语句域。 */
+  Stmt parseStmtDefer(int opened);
+  Stmt parseStmtAssert(int opened);
+  Stmt parseStmtPanic(int opened);
+  /* M-H：assert 的括号形前瞻（`assert (条件, "消息");`）——整组闭合后紧跟 `;` 或 `,`。 */
+  bool assertParenAhead() const;
 
   Expr parseExpr() { return parseAssign(); }
 

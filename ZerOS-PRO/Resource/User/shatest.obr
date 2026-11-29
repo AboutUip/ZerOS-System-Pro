@@ -1,0 +1,60 @@
+/* SHA-256 已知向量：abc -> ba7816bf... */
+import memory;
+import obr.sys;
+import sha256;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long input = home + 130000L;
+  long output = home + 131072L;
+  long expected = home + 132000L;
+  memory::storeOctet(97L, input);
+  memory::storeOctet(98L, input + 8L);
+  memory::storeOctet(99L, input + 16L);
+  memory::storeOctet(186L, expected);
+  memory::storeOctet(120L, expected + 8L);
+  memory::storeOctet(22L, expected + 16L);
+  memory::storeOctet(191L, expected + 24L);
+  memory::storeOctet(143L, expected + 32L);
+  memory::storeOctet(1L, expected + 40L);
+  memory::storeOctet(207L, expected + 48L);
+  memory::storeOctet(234L, expected + 56L);
+  memory::storeOctet(65L, expected + 64L);
+  memory::storeOctet(65L, expected + 72L);
+  memory::storeOctet(64L, expected + 80L);
+  memory::storeOctet(222L, expected + 88L);
+  memory::storeOctet(93L, expected + 96L);
+  memory::storeOctet(174L, expected + 104L);
+  memory::storeOctet(34L, expected + 112L);
+  memory::storeOctet(35L, expected + 120L);
+  memory::storeOctet(176L, expected + 128L);
+  memory::storeOctet(3L, expected + 136L);
+  memory::storeOctet(97L, expected + 144L);
+  memory::storeOctet(163L, expected + 152L);
+  memory::storeOctet(150L, expected + 160L);
+  memory::storeOctet(23L, expected + 168L);
+  memory::storeOctet(122L, expected + 176L);
+  memory::storeOctet(156L, expected + 184L);
+  memory::storeOctet(180L, expected + 192L);
+  memory::storeOctet(16L, expected + 200L);
+  memory::storeOctet(255L, expected + 208L);
+  memory::storeOctet(97L, expected + 216L);
+  memory::storeOctet(242L, expected + 224L);
+  memory::storeOctet(0L, expected + 232L);
+  memory::storeOctet(21L, expected + 240L);
+  memory::storeOctet(173L, expected + 248L);
+  if (sha256(input, 3L, output) != 0L) {
+    obr::sys::exit(2L);
+  }
+  long index = 0L;
+  while (index < 32L) {
+    if (memory::loadOctet(output + index * 8L) != memory::loadOctet(expected + index * 8L)) {
+      obr::sys::puts(2L, home, "sha fail\n");
+      obr::sys::exit(1L);
+    }
+    index = index + 1L;
+  }
+  obr::sys::puts(1L, home, "sha ok\n");
+  obr::sys::exit(0L);
+  return 0;
+}

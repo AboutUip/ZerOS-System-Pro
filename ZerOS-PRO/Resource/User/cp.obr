@@ -1,0 +1,59 @@
+/* P3 cp：源 -> 目标（仅内容，不复制 mode/owner）。 */
+import memory;
+import obr.sys;
+
+deRfun copyCstr(long from, long to): void {
+  long index = 0L;
+  while (1) {
+    long ch = memory::loadOctet(from + index * 8L);
+    memory::storeOctet(ch, to + index * 8L);
+    if (ch == 0L) {
+      break;
+    }
+    index = index + 1L;
+  }
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 3L) {
+    obr::sys::puts(2L, home, "cp: source dest required\n");
+    obr::sys::exit(2L);
+  }
+  long source = obr::sys::cstr(home, obr::sys::argPtr(home, 1L), obr::sys::argLen(home, 1L));
+  long saved = home + 17000L;
+  copyCstr(source, saved);
+  long target = obr::sys::cstr(home, obr::sys::argPtr(home, 2L), obr::sys::argLen(home, 2L));
+  long input = obr::sys::openAt(saved, 0L);
+  if (input < 0L) {
+    obr::sys::puts(2L, home, "cp: source open failed\n");
+    obr::sys::exit(1L);
+  }
+  long output = obr::sys::openAt(target, 1L);
+  if (output < 0L) {
+    obr::sys::close(input);
+    obr::sys::puts(2L, home, "cp: target open failed\n");
+    obr::sys::exit(1L);
+  }
+  long buffer = home + 131072L;
+  while (1) {
+    long got = obr::sys::read(input, buffer, 4096L);
+    if (got == -11L) {
+      obr::sys::yield();
+      continue;
+    }
+    if (got <= 0L) {
+      break;
+    }
+    if (obr::sys::write(output, buffer, got) != got) {
+      obr::sys::close(input);
+      obr::sys::close(output);
+      obr::sys::puts(2L, home, "cp: write failed\n");
+      obr::sys::exit(1L);
+    }
+  }
+  obr::sys::close(input);
+  obr::sys::close(output);
+  obr::sys::exit(0L);
+  return 0;
+}

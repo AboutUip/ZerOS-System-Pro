@@ -1,0 +1,16 @@
+/* L2-0：32 KiB LockSharedPage 上的 64 位 SMP 原语（K-only）。
+   地址参数是页内字节偏移，必须按 8 字节对齐；越界或未对齐时停机。
+   这四条只在裸原生映像路径可用，客程序（compat）执行即失败。
+   与 obr.atomic 不同，这里直接使用宿主 Atomics，不经过监督核信箱。 */
+namespace obr {
+namespace smp {
+/* 取得页内一个 64 位字。 */
+deRfun ldAcquire(long offset): long;
+/* 写回页内一个 64 位字。 */
+deRfun stRelease(long offset, long value): void;
+/* 比较并交换；返回 0 表示已换成 desired，返回 1 表示旧值不等于 expected。 */
+deRfun cas(long offset, long expected, long desired): long;
+/* 原子加；返回旧值。 */
+deRfun fetchAdd(long offset, long delta): long;
+}
+}

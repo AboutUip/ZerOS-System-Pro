@@ -23,11 +23,65 @@ namespace sema {
     return decl->words;
   }
 
+  const UnionDecl* Checker::findUnion(const std::string& name) const {
+    if (unions_ == nullptr) return nullptr;
+    for (const UnionDecl& decl : *unions_) {
+      if (decl.name == name) return &decl;
+    }
+    return nullptr;
+  }
+
+  int Checker::unionWords(const std::string& name) const {
+    const UnionDecl* decl = findUnion(name);
+    if (decl == nullptr || decl->words < 1) fail("没有 union " + name);
+    return decl->words;
+  }
+
+  int Checker::unionBits(const std::string& name) const {
+    const UnionDecl* decl = findUnion(name);
+    if (decl == nullptr || decl->words < 1) fail("没有 union " + name);
+    return decl->bits;
+  }
+
+  bool Checker::packedBits(const std::string& name, int& bits) const {
+    const StructDecl* decl = findStruct(name);
+    if (decl == nullptr || !decl->packed) return false;
+    bits = decl->bits;
+    return true;
+  }
+
+  int Checker::memberBits(TypeKind kind, TypeKind pointee, const std::string& typeName) const {
+    (void)pointee;
+    /* M-G：字节密度成员的原始位宽。标量/指针/枚举按值宽（M-A alignof 同一尺），
+       packed 结构体按它的 bits；普通结构体/union/span/string/集合/接口/fn 没有
+       单一段的字节密度表示，返回 -1（上层给专门诊断）。 */
+    if (kind == TypeKind::Byte || kind == TypeKind::Boolean) return 8;
+    if (kind == TypeKind::Short) return 16;
+    if (kind == TypeKind::Int || kind == TypeKind::Char) return 32;
+    if (kind == TypeKind::Long || kind == TypeKind::Float || kind == TypeKind::Double) return 64;
+    if (kind == TypeKind::Ptr) return 64;
+    if (kind == TypeKind::Struct) {
+      int bits = 0;
+      return packedBits(typeName, bits) ? bits : -1;
+    }
+    return -1;
+  }
+
   void Checker::resolveType(TypeKind& kind, TypeKind& pointee, const std::string& typeName) {
+    /* M-F：函数指针类型在解析期就以字符串成形（fn(...) / @Fails fn(...)），
+       不需要名字解析。动态库/PIE 的地址跨映像不通用，直接拒绝。 */
+    if (kind == TypeKind::Fn) {
+      validateFnTypeText(typeName);
+      if (version_ < 2) fail("fn 需要 #VERSION 2");
+      if (shared_ || pie_) fail("函数指针不能跨映像传递：动态库/PIE 不使用 fn");
+      return;
+    }
     if (typeName.empty()) {
       if (kind == TypeKind::None) fail("缺少类型");
       return;
     }
+    /* M-J：private 类型只在本模块可见（空模块 = 布局/常量装载前置阶段，不检查）。 */
+    checkTypeAccess(typeName);
     if (kind != TypeKind::None && kind != TypeKind::Ptr) return;
     if (kind == TypeKind::Ptr && pointee != TypeKind::Void && pointee != TypeKind::None) return;
     const bool wroteStar = kind == TypeKind::Ptr && pointee == TypeKind::Void;
@@ -55,6 +109,15 @@ namespace sema {
       kind = TypeKind::Struct;
       return;
     }
+    if (findUnion(typeName) != nullptr) {
+      if (wroteStar) {
+        pointee = TypeKind::Union;
+        return;
+      }
+      if (kind == TypeKind::Ptr) return;
+      kind = TypeKind::Union;
+      return;
+    }
     if (findClass(typeName) != nullptr) {
       if (wroteStar) fail("类名本身就是指针 " + typeName);
       if (kind == TypeKind::Ptr) return;
@@ -80,9 +143,12 @@ namespace sema {
     if (name.rfind("set[", 0) == 0) return TypeKind::Set;
     if (name.rfind("map[", 0) == 0) return TypeKind::Map;
     if (name.rfind("span[", 0) == 0) return TypeKind::Span;
+    /* M-F：函数指针签名文本（`fn(` / `@Fails fn(`）。 */
+    if (fnTypeText(name)) return TypeKind::Fn;
     if (!name.empty() && name.back() == '*') return TypeKind::Ptr;
     if (const EnumDecl* decl = findEnum(name)) return decl->underlying;
     if (findStruct(name) != nullptr) return TypeKind::Struct;
+    if (findUnion(name) != nullptr) return TypeKind::Union;
     if (findClass(name) != nullptr) return TypeKind::Ptr;
     if (findInterface(name) != nullptr) return TypeKind::Interface;
     if (name.find('<') != std::string::npos) return TypeKind::Ptr;
@@ -113,6 +179,8 @@ namespace sema {
   void Checker::validateDesc(const std::string& desc) {
     /* M-B：槽密度区不用 span——集合元素不能是 span（元素槽是一字，span 是两字值）。 */
     if (desc.rfind("span[", 0) == 0) fail("集合元素不能是 span");
+    /* M-G：union 是裸重解释的值，集合元素没有装箱通道。 */
+    if (findUnion(desc) != nullptr) fail("集合元素不能是 union");
     if (desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0) {
       validateDesc(unwrap(desc));
       return;
@@ -138,8 +206,8 @@ namespace sema {
       fail("span 的元素类型只接受标量和指针");
     }
     pointee = kindOfName(desc);
-    if (pointee == TypeKind::String || pointee == TypeKind::Struct || pointee == TypeKind::Interface
-      || pointee == TypeKind::Void || collection(pointee) || pointee == TypeKind::Span) {
+    if (pointee == TypeKind::String || pointee == TypeKind::Struct || pointee == TypeKind::Union
+      || pointee == TypeKind::Interface || pointee == TypeKind::Void || collection(pointee) || pointee == TypeKind::Span) {
       fail("span 的元素类型只接受标量和指针");
     }
   }
@@ -159,6 +227,16 @@ namespace sema {
   }
 
   void Checker::fillDesc(Expr& expr, const std::string& desc) {
+    /* M-F：函数指针签名文本（typeName 就是规范签名）。 */
+    if (fnTypeText(desc)) {
+      expr.type = TypeKind::Fn;
+      expr.typeName = desc;
+      expr.pointee = TypeKind::None;
+      expr.volatilePointee = false;
+      expr.alt = TypeKind::None;
+      expr.altName.clear();
+      return;
+    }
     /* M-D：`volatile T*` 的描述带前缀（describe 往返）；位记在 volatilePointee 上，
        标量点类型与 parseType 同形（pointee 记值、typeName 留空）。 */
     if (desc.rfind("volatile ", 0) == 0) {
@@ -210,7 +288,8 @@ namespace sema {
     }
     expr.type = kindOfName(desc);
     expr.typeName.clear();
-    if (findEnum(desc) != nullptr || findClass(desc) != nullptr || findStruct(desc) != nullptr) expr.typeName = desc;
+    if (findEnum(desc) != nullptr || findClass(desc) != nullptr || findStruct(desc) != nullptr
+      || findUnion(desc) != nullptr) expr.typeName = desc;
     if (expr.type == TypeKind::Ptr && desc.size() > 1 && desc.back() == '*') expr.typeName = desc.substr(0, desc.size() - 1);
   }
 
@@ -231,8 +310,18 @@ namespace sema {
         && pointeeOk && expr.alt == alt && expr.altName == altName;
     }
     if (kind == TypeKind::Struct) return expr.type == TypeKind::Struct && expr.typeName == typeName;
+    /* M-G：union 值只按同一 union 名收（裸重解释不跨类型隐式转换）。 */
+    if (kind == TypeKind::Union) return expr.type == TypeKind::Union && expr.typeName == typeName;
     /* M-B：span 值只按同元素描述收（两字值语义同结构体）。 */
     if (kind == TypeKind::Span) return expr.type == TypeKind::Span && expr.typeName == typeName;
+    /* M-F：fn 值按签名收；null 可以赋给 fn；失败性按加宽规则（可失败 fn 收不可失败函数地址）。
+       值里没有失败性位——不可失败函数取址时编译器给的是“调用后把 r1 归零”的适配地址，
+       所以加宽在任何拷贝路径上都成立。 */
+    if (kind == TypeKind::Fn) {
+      if (expr.kind == Expr::Kind::LitNull) return true;
+      if (expr.type != TypeKind::Fn) return false;
+      return fnFailsCompatible(typeName, expr.typeName);
+    }
     if (kind == TypeKind::Ptr) {
       if (expr.kind == Expr::Kind::LitNull) return true;
       if (expr.type != TypeKind::Ptr) return false;
@@ -346,6 +435,7 @@ namespace sema {
       if (mark == 1) fail("结构体成环 " + decl.name);
       state[decl.name] = 1;
       int words = 0;
+      int bits = 0;
       for (Field& field : decl.fields) {
         resolveType(field.type, field.pointee, field.typeName);
         repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
@@ -358,18 +448,71 @@ namespace sema {
         } else if (field.type == TypeKind::Span) {
           /* M-B：span 字段是两字（元素位地址 + 元素个数）。 */
           field.words = 2;
+        } else if (field.type == TypeKind::Union) {
+          /* M-G：union 是裸重解释的值；结构体不内嵌 union（要组合请用指针）。 */
+          fail("结构体字段不能内嵌 union " + field.name);
         } else {
           field.words = 1;
         }
         field.owner = decl.name;
-        field.offset = words * 64;
-        words += field.words;
+        if (!decl.packed) {
+          field.offset = words * 64;
+          field.width = field.words * 64;
+          words += field.words;
+          continue;
+        }
+        /* M-G：@Packed 字段按值自然宽度连续摆放、无填充；偏移是位偏移且必须 8 位对齐。 */
+        const int width = memberBits(field.type, field.pointee, field.typeName);
+        if (width < 0) fail("packed 结构体的字段只能是标量、指针、枚举或 packed 结构体 " + field.name);
+        if (bits % 8 != 0) fail("packed 结构体的字段偏移必须是 8 位对齐 " + field.name);
+        field.offset = bits;
+        field.width = width;
+        field.words = (width + 63) / 64;
+        bits += width;
       }
-      if (words < 1) fail("结构体至少要有一个字段 " + decl.name);
-      decl.words = words;
+      if (decl.fields.empty()) fail("结构体至少要有一个字段 " + decl.name);
+      if (decl.packed) {
+        /* sizeof(@Packed 结构) = 各字段宽度和上取整到 8 位（位）。 */
+        decl.bits = (bits + 7) & ~7;
+        decl.words = (decl.bits + 63) / 64;
+        if (decl.words < 1) fail("结构体至少要有一个字段 " + decl.name);
+      } else {
+        if (words < 1) fail("结构体至少要有一个字段 " + decl.name);
+        decl.words = words;
+        decl.bits = 0;
+      }
       state[decl.name] = 2;
     };
     for (StructDecl& decl : structs) layoutOne(layoutOne, decl);
+  }
+
+  /* M-G：union 布局——成员全在偏移 0（裸重解释、无 tag）；
+     sizeof = 成员 sizeof 最大值（标量/指针按 M-A 的槽粒度 64，packed 结构体按 bits），
+     值占 ceil(sizeof/64) 个 64 位字。成员必须是无析构的值类型。 */
+  void Checker::layoutUnions(std::vector<UnionDecl>& unions) {
+    for (UnionDecl& decl : unions) {
+      int bits = 0;
+      for (Field& field : decl.fields) {
+        resolveType(field.type, field.pointee, field.typeName);
+        repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
+        if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("union 成员类型不对 " + field.name);
+        /* 带 @Destruct 的类引用不得入 union（析构会按所有权跑，union 没有所有权语义）。 */
+        if (field.type == TypeKind::Ptr && !field.typeName.empty() && findDtor(field.typeName) != nullptr) {
+          fail("带 @Destruct 的类引用不能入 union " + field.name);
+        }
+        const int width = memberBits(field.type, field.pointee, field.typeName);
+        if (width < 0) fail("union 成员只能是无析构的值类型（标量、指针、枚举或 packed 结构体）" + field.name);
+        field.owner = decl.name;
+        field.offset = 0;
+        field.width = width;
+        field.words = (width + 63) / 64;
+        const int size = field.type == TypeKind::Struct ? width : 64;
+        if (size > bits) bits = size;
+      }
+      if (decl.fields.empty()) fail("union 至少要有一个成员 " + decl.name);
+      decl.bits = bits < 1 ? 64 : bits;
+      decl.words = (decl.bits + 63) / 64;
+    }
   }
 
   void Checker::resolveClassFields(std::vector<ClassDecl>& classes) {
@@ -378,6 +521,8 @@ namespace sema {
         resolveType(field.type, field.pointee, field.typeName);
         repair(field.type, field.pointee, field.alt, field.typeName, field.altName);
         if (field.type == TypeKind::Struct) fail("类字段不能内嵌结构体 " + field.name);
+        /* M-G：union 是裸重解释的值，类字段是一字槽（同结构体不内嵌）。 */
+        if (field.type == TypeKind::Union) fail("类字段不能内嵌 union " + field.name);
         /* M-B：span 是两字值，类字段是一字槽（同结构体不内嵌）。 */
         if (field.type == TypeKind::Span) fail("类字段不能内嵌 span " + field.name);
         if (field.type == TypeKind::Void || field.type == TypeKind::None) fail("字段类型不对 " + field.name);
@@ -398,6 +543,7 @@ namespace sema {
     const std::string valueName = expr.text.substr(scope + 2);
     const EnumDecl* decl = findEnum(typeName);
     if (decl == nullptr) return false;
+    checkTypeAccess(typeName);
     for (const EnumValue& item : decl->values) {
       if (item.name != valueName) continue;
       /* M-A：折值期间只认已折完的值（`名字::值` 成环时这里是假，明确报错而不是读未定值）。 */

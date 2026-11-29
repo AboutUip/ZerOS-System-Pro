@@ -1,7 +1,7 @@
 # 字体面
 
 > 路径：`Documents/Protocol/PhysicalHardware/Gpu/Font.md`  
-> 所属协议：ZGP1  
+> 所属协议：ZerOS GPU Protocol（ZGP1）  
 > 权威优先级：本文件 > [AccelRegistry.md](./AccelRegistry.md) 里字体操作的摘要
 
 固件的 `Character` 与 `ScreenGlyph` 仍只使用封闭点阵，见 [Glyph.md](./Glyph.md) 与 [AccelGlyph.md](./AccelGlyph.md)。本文件不往那两张表增加码点。

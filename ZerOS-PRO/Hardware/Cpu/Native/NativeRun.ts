@@ -65,6 +65,14 @@ export namespace ZerOS {
       export function isNativeMiss(value: unknown): value is NativeMiss {
         return value instanceof NativeMiss;
       }
+      /**
+       * 上一条 0F 3E 宽操作被拒的原因。只在诊断消息里用；
+       * 每次 stepNative 开头清空，正常路径不读取。
+       */
+      let lastReject = "";
+      export function nativeFaultDetail(): string {
+        return lastReject;
+      }
       type NativeState = StateRoot.Hardware.Cpu.NativeState;
       type NativeOctetPort = StateRoot.Hardware.Cpu.NativeOctetPort;
       export type NativeStop = StateRoot.Hardware.Cpu.NativeStop;
@@ -220,7 +228,7 @@ export namespace ZerOS {
         if (port.loadNumber === undefined) {
           return readOctet(port, BigInt(bit));
         }
-        if (bit < 0 || (bit & 7) !== 0 || bit + 8 > Number(port.limitBit)) {
+        if (bit < 0 || (bit & 7) !== 0 || bit + 8 > readerLimit) {
           return null;
         }
         const value = port.loadNumber(bit);
@@ -231,6 +239,16 @@ export namespace ZerOS {
       }
 
       function readImm(port: NativeOctetPort, bit: bigint, count: number): bigint | null {
+        if (port.loadWide !== undefined && (count === 4 || count === 8)) {
+          const wide = port.loadWide(bit, count);
+          if (wide !== null && wide.hit) {
+            if (!wide.ok) {
+              return null;
+            }
+            const mask = (1n << BigInt(count * 8)) - 1n;
+            return wide.value & mask;
+          }
+        }
         if (port.loadNumber !== undefined && count >= 1 && count <= 8) {
           const cursor = Number(bit);
           if (Number.isSafeInteger(cursor) && cursor >= 0 && (cursor & 7) === 0) {
@@ -259,6 +277,12 @@ export namespace ZerOS {
       }
 
       function writeImm(port: NativeOctetPort, bit: bigint, value: bigint): boolean {
+        if (port.storeWide !== undefined) {
+          const wide = port.storeWide(bit, 8, value);
+          if (wide !== null && wide.hit) {
+            return wide.ok;
+          }
+        }
         const bits = wrap(value);
         if (port.storeNumber !== undefined) {
           const cursor = Number(bit);
@@ -370,6 +394,9 @@ export namespace ZerOS {
        * 复用这一只读取器，避免每条指令都新建一个对象。
        */
       let readerPort: NativeOctetPort | null = null;
+      /* 每拍取指按八位组走这里；上界与数字模式在每次 reader() 时缓存，避免逐字节转换大整数。 */
+      let readerLimit = 0;
+      let readerNumeric = false;
       /**
        * 游标是位地址的安全整数。取每个八位组只加 8，不再做大整数加法。
        * at 仍是位地址，指令算下一条时才物化一次。
@@ -387,7 +414,7 @@ export namespace ZerOS {
           if (port === null) {
             return null;
           }
-          const value = port.loadNumber !== undefined
+          const value = readerNumeric && port.loadNumber !== undefined
             ? readOctetNumber(port, this.cursor)
             : readOctet(port, BigInt(this.cursor));
           if (value === null) {
@@ -400,6 +427,8 @@ export namespace ZerOS {
 
       function reader(port: NativeOctetPort, rip: bigint): Reader {
         readerPort = port;
+        readerNumeric = port.loadNumber !== undefined;
+        readerLimit = Number(port.limitBit);
         reusedReader.at = rip;
         return reusedReader;
       }
@@ -635,6 +664,13 @@ export namespace ZerOS {
       }
 
       function writeCount(port: NativeOctetPort, bit: bigint, value: bigint, count: number): boolean {
+        if (port.storeWide !== undefined && (count === 4 || count === 8)) {
+          const mask = (1n << BigInt(count * 8)) - 1n;
+          const wide = port.storeWide(bit, count, value & mask);
+          if (wide !== null && wide.hit) {
+            return wide.ok;
+          }
+        }
         for (let index = 0; index < count; index += 1) {
           if (readOctet(port, bit + BigInt(index) * 8n) === null) {
             return false;
@@ -839,6 +875,7 @@ export namespace ZerOS {
         if (opcode >= 0x20 && opcode <= 0x2b) {
           const address = lhs;
           if (address < 0n || address % 8n !== 0n) {
+            lastReject = "wide " + opcode.toString(16) + " address=" + address.toString() + " (needs 8-aligned)";
             return false;
           }
           const storing = opcode === 0x21 || opcode === 0x23 || opcode === 0x25 || opcode === 0x27 || opcode === 0x29 || opcode === 0x2b;
@@ -861,6 +898,7 @@ export namespace ZerOS {
             }
             floatView.setFloat32(0, number, true);
             if (!writeCount(port, address, BigInt(floatView.getUint32(0, true)), 4)) {
+              lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
               return false;
             }
             state.rip = source.at;
@@ -868,6 +906,7 @@ export namespace ZerOS {
           }
           if (storing) {
             if (!writeCount(port, address, value, count)) {
+              lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
               return false;
             }
             state.rip = source.at;
@@ -875,6 +914,7 @@ export namespace ZerOS {
           }
           const loaded = readImm(port, address, count);
           if (loaded === null) {
+            lastReject = "wide " + opcode.toString(16) + " load at " + address.toString();
             return false;
           }
           if (opcode === 0x28) {
@@ -1131,6 +1171,7 @@ export namespace ZerOS {
        * 失败和 escape 都不改指令指针。
        */
       export function stepNative(state: NativeState, port: NativeOctetPort): NativeStep {
+        lastReject = "";
         if (state.compat && compatUserOfBit(state.rip) === null) {
           return "fault";
         }

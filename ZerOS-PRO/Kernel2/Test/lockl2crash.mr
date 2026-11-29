@@ -1,0 +1,2 @@
+/* P2b-LOCK L2 crash/lost-wake test-only interface. */
+deRfun l2CrashRun(long base): long;

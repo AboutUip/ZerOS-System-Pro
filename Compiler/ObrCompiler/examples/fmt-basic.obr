@@ -1,0 +1,122 @@
+/* M-I：obr.fmt 的整数/字符串格式化——进制、最小宽度、填充、左右对齐，
+   以及参数越界走失败值（try 接住 code）。全部通过时 main 返回 0。
+   编译：obrc fmt-basic.obr lib/obr.fmt.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory */
+import obr.fmt;
+import obr.text;
+
+deRfun main(): long {
+  try {
+    string s = obr::fmt::text(42L, 10L, 0L, 32L, 0L);
+    if (obr::text::same(s, "42") != 1L) {
+      return 1;
+    }
+    /* 负数：减号算在宽度里；右对齐补零在减号之后。 */
+    s = obr::fmt::text(0L - 255L, 16L, 4L, 48L, 0L);
+    if (obr::text::same(s, "-0ff") != 1L) {
+      return 2;
+    }
+    /* 空格填充在减号之前。 */
+    s = obr::fmt::text(0L - 42L, 10L, 5L, 32L, 0L);
+    if (obr::text::same(s, "  -42") != 1L) {
+      return 3;
+    }
+    /* 左对齐：填充写在右边。 */
+    s = obr::fmt::text(7L, 10L, 4L, 46L, 1L);
+    if (obr::text::same(s, "7...") != 1L) {
+      return 4;
+    }
+    /* 进制 2 与 36；大于 9 的数位用小写字母。 */
+    s = obr::fmt::text(10L, 2L, 8L, 48L, 0L);
+    if (obr::text::same(s, "00001010") != 1L) {
+      return 5;
+    }
+    s = obr::fmt::text(1234L, 36L, 0L, 32L, 0L);
+    if (obr::text::same(s, "ya") != 1L) {
+      return 6;
+    }
+    /* 0 和最小的 64 位负数。 */
+    s = obr::fmt::text(0L, 10L, 0L, 32L, 0L);
+    if (obr::text::same(s, "0") != 1L) {
+      return 7;
+    }
+    s = obr::fmt::text(0L - 9223372036854775807L - 1L, 10L, 0L, 32L, 0L);
+    if (obr::text::same(s, "-9223372036854775808") != 1L) {
+      return 8;
+    }
+    /* 字符串补宽：不截断，右对齐/左对齐各一。 */
+    s = obr::fmt::pad("hi", 5L, 46L, 0L);
+    if (obr::text::same(s, "...hi") != 1L) {
+      return 9;
+    }
+    s = obr::fmt::pad("hi", 5L, 46L, 1L);
+    if (obr::text::same(s, "hi...") != 1L) {
+      return 10;
+    }
+    s = obr::fmt::pad("hello", 3L, 46L, 0L);
+    if (obr::text::same(s, "hello") != 1L) {
+      return 11;
+    }
+    /* 宽度按码点算，不按 UTF-8 八位组。 */
+    s = obr::fmt::pad("中", 3L, 46L, 1L);
+    if (obr::text::same(s, "中..") != 1L) {
+      return 24;
+    }
+    /* 便捷面。 */
+    s = obr::fmt::hex(255L, 4L);
+    if (obr::text::same(s, "00ff") != 1L) {
+      return 12;
+    }
+    s = obr::fmt::bin(5L, 4L);
+    if (obr::text::same(s, "0101") != 1L) {
+      return 13;
+    }
+    s = obr::fmt::dec(0L - 7L);
+    if (obr::text::same(s, "-7") != 1L) {
+      return 14;
+    }
+    /* 失败值：进制、宽度、填充、对齐各一。失败时返回值不写。 */
+    long cases = 0L;
+    try {
+      s = obr::fmt::text(1L, 1L, 0L, 32L, 0L);
+      return 15;
+    } catch (fail e) {
+      if (e.code != 1L) {
+        return 16;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::text(1L, 10L, 257L, 32L, 0L);
+      return 17;
+    } catch (fail e) {
+      if (e.code != 2L) {
+        return 18;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::text(1L, 10L, 0L, 0L - 1L, 0L);
+      return 19;
+    } catch (fail e) {
+      if (e.code != 3L) {
+        return 20;
+      }
+      cases = cases + 1L;
+    }
+    try {
+      s = obr::fmt::text(1L, 10L, 0L, 32L, 2L);
+      return 21;
+    } catch (fail e) {
+      if (e.code != 5L) {
+        return 22;
+      }
+      cases = cases + 1L;
+    }
+    if (cases != 4L) {
+      return 23;
+    }
+    return 0;
+  } catch (fail e) {
+    return 99;
+  }
+}

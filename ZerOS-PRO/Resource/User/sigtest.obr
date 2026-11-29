@@ -1,0 +1,23 @@
+/* P3 signal handler 探针：SIGTERM/SIGUSR1 各走各的 handler。 */
+import obr.sys;
+
+deRfun onTerm(long sig): void {
+  long home = obr::sys::home();
+  obr::sys::puts(1L, home, "term\n");
+}
+
+deRfun onUsr(long sig): void {
+  long home = obr::sys::home();
+  obr::sys::puts(1L, home, "usr\n");
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  obr::sys::sigaction(15L, &onTerm, 2L);
+  obr::sys::sigaction(10L, &onUsr, 2L);
+  obr::sys::kill(obr::sys::getpid(), 15L);
+  obr::sys::kill(obr::sys::getpid(), 10L);
+  obr::sys::puts(1L, home, "after\n");
+  obr::sys::exit(0L);
+  return 0;
+}

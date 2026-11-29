@@ -1,0 +1,6 @@
+/* M-J：.mr 转发声明（函数头），实现在同签名的 .obr 里。 */
+namespace pkg {
+namespace forward {
+deRfun bump(long x): long;
+}
+}

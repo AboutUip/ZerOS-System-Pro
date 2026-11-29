@@ -42,6 +42,12 @@ export namespace ZerOS {
 
       /** 读取槽 0 目录的一项。 */
       export const NasVerbReaddir = 9;
+
+      /** 把槽 0 路径的访问/修改时间写回 NAS；时间在 stage 的 16 个八位组里。 */
+      export const NasVerbUtime = 10;
+
+      /** 把槽 0 路径的权限位、属主、属组写回 NAS；12 个八位组跟在路径后。 */
+      export const NasVerbMeta = 11;
     }
   }
 }

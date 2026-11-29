@@ -29,6 +29,23 @@ deRfun sigMask(long sig): long {
   return bit;
 }
 
+/* 找这颗核上挂着 SIGKILL 的任务下标；没有时 -1。
+   同核共享时只看 taskFind 会漏掉换进槽里的受害任务，所以扫全表。 */
+deRfun sigKillIndex(long core): long {
+  long mask = sigMask(9L);
+  long scan = 0L;
+  long end = taskScanEnd();
+  while (scan < end) {
+    Task* task = taskAt(scan);
+    if (task.pid != 0L && task.core == core && task.state != TaskState::Zombie && task.state != TaskState::Empty
+      && task.sig / mask % 2L == 1L && sweepHolds(scan) == 0L) {
+      return scan;
+    }
+    scan = scan + 1L;
+  }
+  return -1L;
+}
+
 deRfun sigPendingKill(long core): long {
   long index = taskFind(core);
   if (index < 0L) {
@@ -192,22 +209,89 @@ deRfun procExit(long core, long code): void {
 
 /* M2 触发点 (d)（2026-11-06）：reap(task)——放弃任务前清扫一次。
    清扫中的僵尸先不交回等待者：析构要先落输出、任务表和文件表也还活着。
-   一次只清扫一个（清扫很短，串行足够）；标记存在函数静态里，不动任务结构 19 字。 */
-/* 清扫中的任务下标 + 1（0 = 没有）。op: 0 读，1 写 value，2 清。 */
-deRfun sweepMark(long op, long value): long {
-  static long wait = 0L;
+   每个核一格：同一核同时只能有一个退出者，不同核的清扫不能互相覆盖。
+   标记存在函数静态里，不动任务结构 19 字。op: 0 读，1 写 value。 */
+deRfun sweepSlot(long op, long core, long value): long {
+  static long h3 = 0L;
+  static long h4 = 0L;
+  static long h5 = 0L;
+  static long h6 = 0L;
+  static long h7 = 0L;
   if (op == 1L) {
-    wait = value;
+    if (core == 3L) {
+      h3 = value;
+    } else if (core == 4L) {
+      h4 = value;
+    } else if (core == 5L) {
+      h5 = value;
+    } else if (core == 6L) {
+      h6 = value;
+    } else if (core == 7L) {
+      h7 = value;
+    }
+    return value;
   }
-  if (op == 2L) {
-    wait = 0L;
+  if (core == 3L) {
+    return h3;
   }
-  return wait;
+  if (core == 4L) {
+    return h4;
+  }
+  if (core == 5L) {
+    return h5;
+  }
+  if (core == 6L) {
+    return h6;
+  }
+  if (core == 7L) {
+    return h7;
+  }
+  return 0L;
+}
+
+/* 清扫变体换上核之前，被收进槽的同核活任务（通常是发起 kill 的父任务）。
+   清扫停机后必须把这一份放回核，不能让 schedResume 按表序抓到别的 Ready。 */
+deRfun sweepLive(long op, long core, long value): long {
+  static long h3 = -1L;
+  static long h4 = -1L;
+  static long h5 = -1L;
+  static long h6 = -1L;
+  static long h7 = -1L;
+  if (op == 1L) {
+    if (core == 3L) {
+      h3 = value;
+    } else if (core == 4L) {
+      h4 = value;
+    } else if (core == 5L) {
+      h5 = value;
+    } else if (core == 6L) {
+      h6 = value;
+    } else if (core == 7L) {
+      h7 = value;
+    }
+    return value;
+  }
+  if (core == 3L) {
+    return h3;
+  }
+  if (core == 4L) {
+    return h4;
+  }
+  if (core == 5L) {
+    return h5;
+  }
+  if (core == 6L) {
+    return h6;
+  }
+  if (core == 7L) {
+    return h7;
+  }
+  return -1L;
 }
 
 /* 这颗核心上是不是有一个清扫中的任务（清扫完成前不能把核让给别人）。 */
 deRfun sweepBusy(long core): long {
-  long held = sweepMark(0L, 0L);
+  long held = sweepSlot(0L, core, 0L);
   if (held > 0L && taskAt(held - 1L).core == core) {
     return 1L;
   }
@@ -215,9 +299,23 @@ deRfun sweepBusy(long core): long {
 }
 
 /* 这个任务是不是正在清扫（清扫完成前不能收掉）。 */
+/* 这个核上的系统调用属于哪一格。清扫变体上跑的是被清扫的任务，
+   taskFind 同核共享时会先看见睡在槽里的父任务。 */
+deRfun taskCaller(long core): long {
+  long held = sweepSlot(0L, core, 0L);
+  if (held > 0L && taskAt(held - 1L).core == core) {
+    return held - 1L;
+  }
+  return taskFind(core);
+}
+
 deRfun sweepHolds(long index): long {
-  if (sweepMark(0L, 0L) == index + 1L) {
-    return 1L;
+  long core = 3L;
+  while (core < 8L) {
+    if (sweepSlot(0L, core, 0L) == index + 1L) {
+      return 1L;
+    }
+    core = core + 1L;
   }
   return 0L;
 }
@@ -261,6 +359,7 @@ deRfun reapSweep(long index): long {
     long back = slotHold(live);
     if (back >= 0L) {
       obr::os::capture(core, back);
+      sweepLive(1L, core, live);
     }
   }
   /* 清扫入口（映像入口单元 __dtor_sweep 的标号）由 restore 的 reap 变体
@@ -291,14 +390,36 @@ deRfun reapSweep(long index): long {
 
 /* 清扫停机后的收尾：交回等待者/收掉僵尸，并把这颗核让回调度。 */
 deRfun procSwept(long core): void {
-  long held = sweepMark(0L, 0L);
+  long held = sweepSlot(0L, core, 0L);
   if (held <= 0L || taskAt(held - 1L).core != core) {
     return;
   }
-  sweepMark(2L, 0L);
+  sweepSlot(1L, core, 0L);
+  long live = sweepLive(0L, core, 0L);
+  sweepLive(1L, core, -1L);
+  /* 清扫变体跑完，退出者要回到僵尸状态再交回。
+     reapSweep 为了占住核把状态改成 Ready；若父任务还停在 spawn（code == -2），
+     procRelease 只恢复父任务、不 reapIndex，Ready 状态的退出者就不会被
+     procWait 的僵尸分支收走，外壳的 wait 只看见一个活着的子任务而永久睡下。
+     先记回僵尸，等父任务随后 wait 时按正常僵尸路径收掉。 */
+  long sweptIndex = held - 1L;
+  taskAccount(sweptIndex, TaskState::Zombie);
+  taskAt(sweptIndex).state = TaskState::Zombie;
   /* 交回已经把等待者放回核上并回过复时，再 schedResume 放回槽里的旧快照
      会把它整体倒回去（M2-(d) reap 实证）：只有没交回（无人等）才需要让回调度。 */
-  if (procRelease(held - 1L) == 0L) {
+  long released = procRelease(sweptIndex);
+  /* 清扫时被收进槽的同核活任务（通常就是发起 kill 的父任务）按具体下标放回。
+     schedResume 只按 Ready 表序找，可能抓到同核的外壳，外壳恢复到旧的
+     spawn 上下文后直接退出，下一条命令就没人执行。 */
+  if (live >= 0L && query(1L, 5L, core) == 0L && taskAt(live).core == core && taskAt(live).held > 0L) {
+    taskBind(core, live);
+    obr::os::restore(core, taskAt(live).held - 1L);
+    taskAccount(live, TaskState::Running);
+    taskAt(live).state = TaskState::Running;
+    obr::os::schedule(core);
+    return;
+  }
+  if (released == 0L) {
     schedResume(core);
   }
 }
@@ -333,20 +454,21 @@ deRfun procExitAt(long index, long code): void {
      清扫标记在 reapSweep 之前立起（M2-(d) reap 实证）：变体换上核之前，
      同核兄弟的 wait 可能还在保持位里没派发；标记先立，procWait 才会把
      清扫中的僵尸按未退出处理、乖乖睡下，不会把「没有子任务」的 2 回出去。 */
-  sweepMark(1L, index + 1L);
+  long sweepCore = task.core;
+  sweepSlot(1L, sweepCore, index + 1L);
   long swept = reapSweep(index);
   /* 不会再被放回去。槽交还给还没领到槽的任务。 */
   task.held = 0L;
   if (swept == 1L) {
     return;
   }
-  sweepMark(2L, 0L);
+  sweepSlot(1L, sweepCore, 0L);
   procRelease(index);
 }
 
 /* 任务自己的窗口起点。窗口任务用 mm.origin；旧任务用所在核的核窗口。 */
 deRfun taskHome(Task* owner): long {
-  if (windowTagged(owner.cap) != 0L) {
+  if (windowTagged(owner.cap) != 0L || globalTagged(owner.cap) != 0L) {
     return owner.mm.origin;
   }
   return kArena(owner.core);
@@ -357,6 +479,9 @@ deRfun wakeReady(long core, long index): void {
   long running = query(1L, 5L, core);
   long why = query(1L, 11L, core);
   if (running == 1L || why == 2L) {
+    if (running == 1L) {
+    } else {
+    }
     return;
   }
   long other = taskFind(core);
@@ -411,10 +536,10 @@ deRfun procRelease(long index): long {
   }
   /* 同核上一次写回会把 taskFind 指到正在 wait 的父任务，markRunning 把它改成正在跑。
      waitFor 还在就仍然是这次等待，不能因为状态不是 Sleeping 就把退出码留在僵尸上。 */
+  long parentCore = owner.core;
   if (owner.state == TaskState::Zombie || owner.state == TaskState::Empty) {
     return 0L;
   }
-  long parentCore = owner.core;
   /* 同核派生时父任务还停在 spawn 里，code 是 -2，waitFor 仍是 0。
      子任务先把 out of memory 写出来再退出的话，落在这个窗口。
      不在这里把 0 交回去，外壳就一直停在那次 spawn 上，画面只剩错误行。

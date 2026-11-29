@@ -33,14 +33,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -146,7 +138,7 @@ deRfun writeText(long home, long* outAt, string text): long {
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 /* 描述符 0 是标准输入，不关。 */
@@ -234,19 +226,19 @@ deRfun skipLines(long buf, long size, long skip): long {
 deRfun takeTail(long buf, long* kept, long chunk, long count, long room): void {
   long have = *kept;
   if (have + count <= room) {
-    copySpan(chunk, buf + have * 8L, count);
+    obr::oct::copy(chunk, buf + have * 8L, count);
     *kept = have + count;
     return;
   }
   if (count >= room) {
-    copySpan(chunk + (count - room) * 8L, buf, room);
+    obr::oct::copy(chunk + (count - room) * 8L, buf, room);
     *kept = room;
     return;
   }
   long drop = have + count - room;
   long stay = have - drop;
-  copySpan(buf + drop * 8L, buf, stay);
-  copySpan(chunk, buf + stay * 8L, count);
+  obr::oct::copy(buf + drop * 8L, buf, stay);
+  obr::oct::copy(chunk, buf + stay * 8L, count);
   *kept = room;
 }
 
@@ -263,7 +255,7 @@ deRfun trimLines(long buf, long* kept, long need): void {
     return;
   }
   if (start > 0L) {
-    copySpan(buf + start * 8L, buf, have - start);
+    obr::oct::copy(buf + start * 8L, buf, have - start);
     *kept = have - start;
   }
 }
@@ -322,7 +314,7 @@ deRfun readBody(long home, long fd, long buf, long byLine, long fromEnd, long ma
       if (fromEnd == 1L && byLine == 0L) {
         takeTail(buf, &have, obr::proc::bytes(home), n, magnitude);
       } else {
-        copySpan(obr::proc::bytes(home), buf + have * 8L, n);
+        obr::oct::copy(obr::proc::bytes(home), buf + have * 8L, n);
         have = have + n;
         if (fromEnd == 1L) {
           trimLines(buf, &have, magnitude);

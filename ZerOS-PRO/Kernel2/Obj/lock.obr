@@ -1,0 +1,190 @@
+/* lockdep 模型：64 个登记锁位，按 class 外→内检查嵌套。
+   违反顺序返回 -35 且不获取；递归/已占用返回 -35/-16。 */
+import lock;
+
+class LockEnt {
+  long id;
+  long cls;
+  long owner;
+  long held;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun lockdepSlots(): array[LockEnt] {
+  static array[LockEnt] table = new array[LockEnt](64);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 64L) {
+      table[index] = new LockEnt();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+/* Class occupancy summary: one bit per class plus a per-class count so that
+   duplicate locks in the same class do not clear the bit early. This keeps
+   the ordering check O(1) instead of scanning all 64 lock slots. */
+deRfun lockdepClasses(): array[long] {
+  static array[long] counts = new array[long](23);
+  return counts;
+}
+
+deRfun lockdepClassMask(): array[long] {
+  static array[long] mask = new array[long](1);
+  return mask;
+}
+
+deRfun lockdepSeq(long mode, long value): long {
+  static var[long] inversions = 0L;
+  if (mode == 1L) {
+    inversions = value;
+  } else if (mode == 2L) {
+    inversions = inversions + 1L;
+  }
+  return inversions;
+}
+
+deRfun lockdepInversions(): long {
+  return lockdepSeq(0L, 0L);
+}
+
+deRfun lockdepReset(): void {
+  array[LockEnt] table = lockdepSlots();
+  long index = 0L;
+  while (index < 64L) {
+    table[index].id = index;
+    table[index].cls = 0L;
+    table[index].owner = 0L;
+    table[index].held = 0L;
+    index = index + 1L;
+  }
+  array[long] counts = lockdepClasses();
+  index = 0L;
+  while (index < 23L) {
+    counts[index] = 0L;
+    index = index + 1L;
+  }
+  lockdepClassMask()[0] = 0L;
+  lockdepSeq(1L, 0L);
+}
+
+deRfun lockdepAcquire(long id, long cls, long owner): long {
+  if (id < 0L || id >= 64L || owner < 1L || cls < 0L || cls > 22L) {
+    return -22L;
+  }
+  array[LockEnt] table = lockdepSlots();
+  if (table[id].held == 1L) {
+    return -35L;
+  }
+  /* 已经持有更内层的锁时再取外层 = 逆序；同 class 允许多把。 */
+  array[long] mask = lockdepClassMask();
+  long shift = cls + 1L;
+  long higher = mask[0] >> shift;
+  if (higher != 0L) {
+    lockdepSeq(2L, 0L);
+    return -35L;
+  }
+  array[long] counts = lockdepClasses();
+  counts[cls] = counts[cls] + 1L;
+  mask[0] = mask[0] | (1L << cls);
+  table[id].cls = cls;
+  table[id].owner = owner;
+  table[id].held = 1L;
+  return 0L;
+}
+
+deRfun lockdepRelease(long id, long owner): long {
+  if (id < 0L || id >= 64L || owner < 1L) {
+    return -22L;
+  }
+  array[LockEnt] table = lockdepSlots();
+  if (table[id].held == 0L || table[id].owner != owner) {
+    return -22L;
+  }
+  long cls = table[id].cls;
+  array[long] counts = lockdepClasses();
+  if (cls >= 0L && cls < 23L && counts[cls] > 0L) {
+    counts[cls] = counts[cls] - 1L;
+    if (counts[cls] == 0L) {
+      long bit = 1L << cls;
+      lockdepClassMask()[0] = lockdepClassMask()[0] & (0L - bit - 1L);
+    }
+  }
+  table[id].cls = 0L;
+  table[id].owner = 0L;
+  table[id].held = 0L;
+  return 0L;
+}
+
+deRfun lockdepHeld(long id): long {
+  if (id < 0L || id >= 64L) {
+    return 0L;
+  }
+  return lockdepSlots()[id].held;
+}
+
+deRfun lockdepCount(): long {
+  array[LockEnt] table = lockdepSlots();
+  long count = 0L;
+  long index = 0L;
+  while (index < 64L) {
+    if (table[index].held == 1L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun lockdepInit(): long {
+  array[LockEnt] table = lockdepSlots();
+  lockdepReset();
+  if (lockdepAcquire(1L, LockClass::Process, 1L) != 0L) {
+    return -1L;
+  }
+  if (lockdepAcquire(2L, LockClass::Files, 1L) != 0L) {
+    return -2L;
+  }
+  if (lockdepRelease(2L, 1L) != 0L || lockdepRelease(1L, 1L) != 0L) {
+    return -3L;
+  }
+  /* 逆序：先 Files 再 Process，必须拒绝且计数。 */
+  if (lockdepAcquire(2L, LockClass::Files, 1L) != 0L) {
+    return -4L;
+  }
+  if (lockdepAcquire(1L, LockClass::Process, 1L) != -35L) {
+    return -5L;
+  }
+  if (lockdepInversions() != 1L || lockdepHeld(1L) != 0L) {
+    return -6L;
+  }
+  lockdepRelease(2L, 1L);
+  /* 递归获取同一把锁。 */
+  if (lockdepAcquire(3L, LockClass::Rq, 1L) != 0L) {
+    return -7L;
+  }
+  if (lockdepAcquire(3L, LockClass::Rq, 1L) != -35L) {
+    return -8L;
+  }
+  lockdepRelease(3L, 1L);
+  if (lockdepCount() != 0L) {
+    return -9L;
+  }
+  /* 两个不同 lock id 的 held/计数互不覆盖。 */
+  if (lockdepAcquire(4L, LockClass::Rq, 1L) != 0L
+      || lockdepAcquire(5L, LockClass::Rq, 1L) != 0L) {
+    return -10L;
+  }
+  if (table[4L].held != 1L || table[5L].held != 1L || lockdepCount() != 2L) {
+    return -11L;
+  }
+  lockdepRelease(4L, 1L);
+  lockdepRelease(5L, 1L);
+  if (table[4L].held != 0L || table[5L].held != 0L) {
+    return -12L;
+  }
+  return 0L;
+}

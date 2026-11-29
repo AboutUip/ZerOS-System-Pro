@@ -90,25 +90,33 @@ export namespace ZerOS {
 
       /**
        * 盖掉整幅：黑底、四块圆角蓝标、一段白色拖影。
-       * phase 是拖影头部，0 到 23。靠近头的几颗不透明，后面收成拖影。
+       * phase 是拖影头部，0 到 23；intro 是入场进度，0 到 20。
+       * intro 前 12 拍把方标淡入并抬到位，后 8 拍把拖影淡入。
        */
       export function paintLoading(
         context: CanvasRenderingContext2D,
         width: number,
         height: number,
         phase: number,
+        intro: number,
       ): void {
         const top = Math.trunc((height - Total) / 2);
         const left = Math.trunc((width - Block) / 2);
+        const rise = Math.max(0, Math.min(20, intro));
+        const turn = Math.min(1, rise / 12);
+        const eased = turn * turn * (3 - 2 * turn);
+        const lift = Math.round(14 * (1 - eased));
+        const spin = rise > 8 ? Math.min(1, (rise - 8) / 12) : 0;
         context.save();
         context.globalAlpha = 1;
         context.fillStyle = "#000000";
         context.fillRect(0, 0, width, height);
+        context.globalAlpha = eased;
         context.fillStyle = "rgb(0, 120, 212)";
-        fillRound(context, left, top, Mark);
-        fillRound(context, left + Jump, top, Mark);
-        fillRound(context, left, top + Jump, Mark);
-        fillRound(context, left + Jump, top + Jump, Mark);
+        fillRound(context, left, top + lift, Mark);
+        fillRound(context, left + Jump, top + lift, Mark);
+        fillRound(context, left, top + Jump + lift, Mark);
+        fillRound(context, left + Jump, top + Jump + lift, Mark);
         const centerX = Math.trunc(width / 2);
         const centerY = top + Block + 80 + 14 + 4;
         const head = ((phase % 24) + 24) % 24;
@@ -126,7 +134,7 @@ export namespace ZerOS {
           if (alpha <= 0) {
             continue;
           }
-          context.globalAlpha = alpha;
+          context.globalAlpha = alpha * spin;
           context.beginPath();
           context.ellipse(centerX + point[0], centerY + point[1], 4, 4, 0, 0, Math.PI * 2);
           context.fill();

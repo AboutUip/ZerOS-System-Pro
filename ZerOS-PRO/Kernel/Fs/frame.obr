@@ -94,6 +94,12 @@ deRfun frameRelease(long force): long {
   if (held < 0L) {
     return -1L;
   }
+  /* 登记和抄送之间还有一小段：任务还没睡下时不能交拍。
+     抢在这段里交拍会把拍号记成已经看过，抄送完的上下文再也没人叫醒。 */
+  long waiterIndex = taskFind(held);
+  if (waiterIndex < 0L || taskAt(waiterIndex).state != TaskState::Sleeping) {
+    return -1L;
+  }
   long now = frameEpoch();
   if (force == 0L && now == frameSeen(0L, 0L)) {
     return -1L;

@@ -1,0 +1,40 @@
+/* P2a 对象模型骨架：字段与 ADR-004/005、Sync-Contract §6/§7 对齐。
+   v1 用固定字段；数组/表由 P2a.2 之后从页分配器挂接。 */
+struct Cred {
+  long uid;
+  long gid;
+  long euid;
+  long egid;
+  long capsPermitted;
+  long capsEffective;
+  long capsInheritable;
+  long capsBounding;
+  long refs;
+}
+
+struct Files {
+  long refs;
+  long maxFds;
+  long fdTable;
+}
+
+struct Sighand {
+  long refs;
+  long handlerTable;
+}
+
+struct Signal {
+  long refs;
+  long pending;
+  long groupExit;
+  long groupExitCode;
+  long live;
+}
+
+struct Rlimits {
+  long refs;
+  long nprocSoft;
+  long nprocHard;
+  long asSoft;
+  long asHard;
+}

@@ -1,0 +1,44 @@
+/* P2a 只读 VFS：initramfs 静态表 + 路径查找；NAS 接入在 P2a.2/P2c。
+   节点索引是稳定句柄；真正的 inode/dentry 对象在 P2a.2 后接入。 */
+struct VfsNode {
+  long kind;
+  long size;
+  long data;
+  long mode;
+  long ownerUid;
+  long ownerGid;
+  long fileCaps;
+  long protect;
+}
+
+deRfun vfsInit(): long;
+deRfun vfsCapacity(): long;
+deRfun vfsLookup(string path): long;
+deRfun vfsLookupUser(long address): long;
+/* 相对路径解析：cwd 是当前目录节点；绝对路径直接走 vfsLookupUser。 */
+deRfun vfsResolveUser(long cwd, long address): long;
+deRfun vfsPathOf(long node): string;
+deRfun vfsKind(long node): long;
+deRfun vfsSize(long node): long;
+deRfun vfsMode(long node): long;
+deRfun vfsFileCaps(long node): long;
+/* chmod/fchmod：owner 或 CAP_FOWNER；受保护树额外要求 CAP_FS_ETC。 */
+deRfun vfsChmod(long node, long mode, long uid, long caps): long;
+deRfun vfsUsedCount(): long;
+/* chown/fchown：CAP_CHOWN 或 euid 0；受保护树额外要求 CAP_FS_ETC。 */
+deRfun vfsChown(long node, long uid, long gid, long callerUid, long caps): long;
+/* 动态节点：/tmp 等可写目录下创建普通文件/目录；仅动态节点可 unlink。 */
+deRfun vfsCreateUser(long cwd, long address, long mode, long uid, long gid, long caps): long;
+deRfun vfsMkdirUser(long cwd, long address, long mode, long uid, long gid, long caps): long;
+deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long;
+/* rename：仅动态普通文件；目标已存在返回 EEXIST。 */
+deRfun vfsRenameUser(long cwd, long oldAddress, long newAddress, long uid, long caps): long;
+/* want: bit2 read、bit1 write、bit0 exec；返回 0 允许，-1 拒绝。 */
+deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long;
+/* 从用户 C 路径取 basename，匹配 /bin/<name>，返回节点或 -2。 */
+deRfun vfsBinNode(long address): long;
+deRfun vfsData(long node): string;
+deRfun vfsReadUser(long node, long offset, long address, long count): long;
+deRfun vfsWriteUser(long node, long offset, long address, long count): long;
+deRfun vfsTruncate(long node): long;
+deRfun vfsGetdents(long node, long index, long address, long maxBytes): long;

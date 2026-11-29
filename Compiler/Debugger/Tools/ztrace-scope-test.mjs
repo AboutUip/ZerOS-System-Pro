@@ -9,9 +9,14 @@
  *   - --pid 只匹配带 pid 的记录，svc/exec 不能被悄悄算进去；
  *   - 计数必须闭合：included + excluded == 总数。
  *
+ * 语料在本地工作区：ZEROS_DEV_ROOT 未设置时沿用仓库根已忽略的默认本地目录；
+ * 语料缺失时整个测试跳过并说明，干净克隆不会因此失败。
+ *
  * 用法：node Compiler/Debugger/Tools/ztrace-scope-test.mjs
  */
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   TRACE_OPS,
   detectSchema,
@@ -77,9 +82,24 @@ check("每条语义都带 source",
 /* 2. schema 识别（含合成 legacy，避免依赖任何旧采集）                          */
 /* -------------------------------------------------------------------------- */
 
-const fixedPath = "dev/Debug/ztrace-corpus-sched2/capture.json";
-const hangLsPath = "dev/Debug/ztrace-current-ls/capture.json";
-const hangXargsPath = "dev/Debug/ztrace-xargs-deep/capture.json";
+const scriptDir = path.dirname(fileURLToPath(import.meta.url));
+const devRoot = process.env.ZEROS_DEV_ROOT
+  ? path.resolve(process.env.ZEROS_DEV_ROOT)
+  : path.resolve(scriptDir, "../../../dev");
+const traceDir = path.join(devRoot, "Debug");
+const fixedPath = path.join(traceDir, "ztrace-corpus-sched2/capture.json");
+const hangLsPath = path.join(traceDir, "ztrace-current-ls/capture.json");
+const hangXargsPath = path.join(traceDir, "ztrace-xargs-deep/capture.json");
+
+const required = [fixedPath, hangLsPath, hangXargsPath];
+const missing = required.filter((file) => !fs.existsSync(file));
+if (missing.length > 0) {
+  process.stdout.write(
+    `SKIP ztrace-scope-test：缺少本地语料 ${missing.join(", ")}；` +
+    "设置 ZEROS_DEV_ROOT 指向本地工作区后可运行\n"
+  );
+  process.exit(0);
+}
 
 const fixed = capture(fixedPath);
 const hangLs = capture(hangLsPath);

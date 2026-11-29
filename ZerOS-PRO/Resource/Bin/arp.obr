@@ -1,0 +1,92 @@
+/* 初版 arp 命令：发 ARP request，打印目标 IP 的 MAC。 */
+import net;
+import arg;
+import obr.print;
+import obr.proc;
+
+deRfun num(long home, long value): void {
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + value / div % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun ip(long home, long value): void {
+  num(home, value / 16777216L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value / 65536L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value / 256L % 256L);
+  obr::print::byte(home, 46L);
+  num(home, value % 256L);
+}
+
+deRfun mac(long home, long value): void {
+  long div = 1099511627776L;
+  long index = 0L;
+  while (index < 6L) {
+    if (index > 0L) obr::print::byte(home, 58L);
+    long octet = value / div % 256L;
+    if (octet < 16L) obr::print::byte(home, 48L);
+    long high = octet / 16L;
+    long low = octet % 16L;
+    obr::print::byte(home, high < 10L ? 48L + high : 55L + high);
+    obr::print::byte(home, low < 10L ? 48L + low : 55L + low);
+    div = div / 256L;
+    index = index + 1L;
+  }
+}
+
+deRfun finish(long home, long code): int {
+  obr::proc::exit(home, code);
+  return 0;
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  long count = argc(home);
+  if (count < 2L) {
+    obr::print::text(home, "usage: arp IP\n");
+    obr::print::flush(home);
+    return finish(home, 2L);
+  }
+  long target = 0L;
+  if (net::parseIpText(argPtr(home, 1L), argLen(home, 1L), &target) == 0L) {
+    obr::print::text(home, "arp: invalid ip\n");
+    obr::print::flush(home);
+    return finish(home, 2L);
+  }
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok == 0L) {
+    obr::print::text(home, "arp: invalid network.conf\n");
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  long ready = net::ready(home, cfg);
+  if (ready != net::StatusOk) {
+    obr::print::text(home, "arp: nic not ready ");
+    num(home, ready);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return finish(home, 1L);
+  }
+  long macValue = 0L;
+  long status = net::arpResolve(home, cfg, target, 1000L, &macValue);
+  if (status != net::StatusOk) {
+    obr::print::text(home, "arp: no reply ");
+    num(home, status);
+    obr::print::byte(home, 10L);
+    obr::print::flush(home);
+    return status == net::StatusTimeout ? 4 : 1;
+  }
+  ip(home, target);
+  obr::print::text(home, " -> ");
+  mac(home, macValue);
+  obr::print::byte(home, 10L);
+  obr::print::flush(home);
+  return finish(home, 0L);
+}

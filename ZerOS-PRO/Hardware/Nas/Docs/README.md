@@ -26,6 +26,23 @@ node ZerOS-PRO/Hardware/Nas/Server/serve.mjs
 node ZerOS-PRO/Hardware/Nas/Server/check.mjs
 ```
 
+## 构建入口与缓存
+
+默认入口仍是全量串行、无缓存：
+
+```bash
+node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs
+```
+
+只编内核时用 `build-kernel.mjs`；它默认逐文件 `.zlo`、内容缓存和并行，`--full` 回到旧全量路径。完整客根要显式加参数才启用新路径：
+
+```bash
+node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --incremental --jobs auto
+node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --jobs 1 --dry-run
+```
+
+缓存默认 `.cache/obr/`，用 `--cache-dir` 改；`--force` 忽略命中，`--jobs auto` 使用宿主并行度。缓存和 `.zlo` / `.zla` 都不进版本库，也不改变默认构建。
+
 ## Obr
 
 `import obr.nas;` 的函数头在 `Compiler/ObrCompiler/lib/obr.nas.mr`，函数体在旁边的 `obr.nas.obr`。编译时要把这个 `.obr` 和程序放在一起，并让 `board.mr`、`memory.mr` 处在搜索路径里。库内部通过 `xchg` 组 ZNP1 的字，再由插头经 WebSocket 询问参考服务。`Exec` 之后的拉回缓冲用 `fill` 一次写到位元线。客程序看不见 URL。

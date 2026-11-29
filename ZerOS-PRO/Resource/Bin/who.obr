@@ -2,6 +2,11 @@
    本系统没有 utmp/wtmp；选定只有一条固定记录，不是登录数据库。
    无选项或 -m 时写一行：root、console，以及 clock 给出的日期 YYYY-MM-DD HH:MM。
    -T 在 root 后写空格和 +。-u 在行尾写空格和一个点。
+   -s 只写 name、line、time，压掉 -T 和 -u 的附加字段。
+   -q 只写用户名和人数：root，下一行 # users=1；按 POSIX 忽略其它选项。
+   -H 先写表头：NAME [S] LINE TIME [IDLE]。
+   am i 或 am I 是两个独立参数，等价于 -m；file 操作数没有 utmp 可读，
+   写 who: file operand not supported，退出 1。
    不认识的选项写 who: invalid option 和换行，退出 1。
    成功退出 0。诊断英文 ASCII，描述符 2，前缀 who:。结束用 obr::proc::exit。 */
 #DYN
@@ -27,6 +32,27 @@ deRfun writeErr(long home, string text): void {
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
+}
+
+deRfun sameText(long addr, long count, string text): long {
+  int raw = length(text);
+  long expect = raw;
+  if (count != expect) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long ch = text[index];
+    if (u8(addr + index * 8L) != ch) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun argSame(long home, long index, string text): long {
+  return sameText(argPtr(home, index), argLen(home, index), text);
 }
 
 deRfun putByte(long home, long* filled, long bit): void {
@@ -136,40 +162,68 @@ deRfun main(): int {
   long home = obr::proc::home();
   long count = argc(home);
   long index = 1L;
+  long ended = 0L;
+  long flagM = 0L;
   long flagT = 0L;
   long flagU = 0L;
-  while (index < count) {
+  long flagS = 0L;
+  long flagQ = 0L;
+  long flagH = 0L;
+  while (index < count && ended == 0L) {
     long at = argPtr(home, index);
     long len = argLen(home, index);
-    if (len > 0L && u8(at) == 45L) {
-      if (len == 1L) {
-        writeErr(home, "who: invalid option\n");
-        return finish(home, 1L);
-      }
+    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
+      ended = 1L;
+      index = index + 1L;
+    } else if (len >= 2L && u8(at) == 45L) {
       long cursor = 1L;
       while (cursor < len) {
         long bit = u8(at + cursor * 8L);
         if (bit == 109L) {
-          cursor = cursor + 1L;
+          flagM = 1L;
         } else if (bit == 84L) {
           flagT = 1L;
-          cursor = cursor + 1L;
         } else if (bit == 117L) {
           flagU = 1L;
-          cursor = cursor + 1L;
+        } else if (bit == 115L) {
+          flagS = 1L;
+        } else if (bit == 113L) {
+          flagQ = 1L;
+        } else if (bit == 72L) {
+          flagH = 1L;
         } else {
           writeErr(home, "who: invalid option\n");
           return finish(home, 1L);
         }
+        cursor = cursor + 1L;
       }
       index = index + 1L;
     } else {
-      break;
+      ended = 1L;
     }
   }
   if (index < count) {
-    writeErr(home, "who: invalid option\n");
-    return finish(home, 1L);
+    long operands = count - index;
+    if (operands == 2L && argSame(home, index, "am") == 1L && (argSame(home, index + 1L, "i") == 1L || argSame(home, index + 1L, "I") == 1L)) {
+      flagM = 1L;
+      index = index + 2L;
+    } else if (operands == 1L) {
+      writeErr(home, "who: file operand not supported\n");
+      return finish(home, 1L);
+    } else {
+      writeErr(home, "who: invalid operand\n");
+      return finish(home, 1L);
+    }
+  }
+  if (flagQ == 1L) {
+    long quick = 0L;
+    putText(home, &quick, "root\n# users=1\n");
+    flushOut(home, quick);
+    return finish(home, 0L);
+  }
+  if (flagS == 1L) {
+    flagT = 0L;
+    flagU = 0L;
   }
   if (time::clock(home) != 0L) {
     writeErr(home, "who: cannot read clock\n");
@@ -184,6 +238,17 @@ deRfun main(): int {
   long second = 0L;
   breakMillis(ms, &year, &month, &day, &hour, &minute, &second);
   long filled = 0L;
+  if (flagH == 1L) {
+    putText(home, &filled, "NAME");
+    if (flagT == 1L) {
+      putText(home, &filled, " S");
+    }
+    putText(home, &filled, " LINE TIME");
+    if (flagU == 1L) {
+      putText(home, &filled, " IDLE");
+    }
+    putByte(home, &filled, 10L);
+  }
   putText(home, &filled, "root");
   if (flagT == 1L) {
     putText(home, &filled, " +");

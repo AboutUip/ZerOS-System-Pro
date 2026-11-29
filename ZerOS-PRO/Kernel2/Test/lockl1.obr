@@ -1,0 +1,334 @@
+/* P2b-LOCK L1 test-only 16-slot waitqueue + WakeJournal.
+   Not part of the product source list. Linked only by the L1 test kernel.
+   Layout (legacy 4 KiB shared page, 1114112..1146879 bits):
+     0..143   16 slots x 9 words (queue,tid,seq,deadline,state,class,owner,tag,wakeToken)
+     144..146 3 journals (token:62 | state:2)
+     147..154 8 queue sequences
+     155..172 3 pending rings x (4 entries + produced + consumed)
+     173..255 control/stats
+   This module never uses guest atomics; L1 host atomic mailbox is a separate
+   layer. The self-test is single-core and only validates the layout/state
+   machine. Cross-core L1 is gated on the host mailbox. */
+import lockl1;
+import memory;
+
+const long L1BaseBits = 1114112L;
+const long L1WordBits = 64L;
+const long L1Slots = 16L;
+const long L1SlotWords = 9L;
+const long L1JournalBase = L1BaseBits + 16L * 9L * L1WordBits;
+const long L1SeqBase = L1JournalBase + 3L * L1WordBits;
+const long L1PendingBase = L1SeqBase + 8L * L1WordBits;
+const long L1ControlBase = L1PendingBase + 3L * 6L * L1WordBits;
+const long L1ResultBits = L1ControlBase + 8L * L1WordBits;
+
+const long L1StateEmpty = 0L;
+const long L1StateWaiting = 1L;
+const long L1StateWoken = 2L;
+const long L1JournalEmpty = 0L;
+const long L1JournalPrepared = 1L;
+const long L1JournalApplied = 2L;
+const long L1JournalDone = 3L;
+const long L1EntryEmpty = 0L;
+const long L1EntryFull = 1L;
+const long L1EntryClaimed = 2L;
+
+deRfun l1Word(long word): long {
+  return L1BaseBits + word * L1WordBits;
+}
+
+deRfun l1Load(long word): long {
+  return memory::load64(l1Word(word));
+}
+
+deRfun l1Store(long word, long value): void {
+  memory::store64(value, l1Word(word));
+}
+
+deRfun l1SlotWord(long slot, long field): long {
+  return slot * L1SlotWords + field;
+}
+
+deRfun l1Slot(long slot, long field): long {
+  return l1Load(l1SlotWord(slot, field));
+}
+
+deRfun l1SetSlot(long slot, long field, long value): void {
+  l1Store(l1SlotWord(slot, field), value);
+}
+
+deRfun l1JournalWord(long queue): long {
+  return 144L + queue;
+}
+
+deRfun l1SeqWord(long queue): long {
+  return 147L + queue;
+}
+
+deRfun l1PendingWord(long queue, long index): long {
+  return 155L + queue * 6L + index;
+}
+
+deRfun l1Reset(): void {
+  long index = 0L;
+  while (index < 256L) {
+    l1Store(index, 0L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 3L) {
+    l1Store(l1PendingWord(index, 4L), 1L);
+    l1Store(l1PendingWord(index, 5L), 1L);
+    index = index + 1L;
+  }
+}
+
+deRfun l1Waiting(long queue): long {
+  long count = 0L;
+  long index = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 0L) == queue && l1Slot(index, 4L) == L1StateWaiting) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun l1Seq(long queue): long {
+  if (queue < 0L || queue >= 8L) {
+    return -22L;
+  }
+  return l1Load(l1SeqWord(queue));
+}
+
+/* 0 = enqueued; 1 = sequence already changed; negative = error. */
+deRfun l1Wait(long queue, long tid, long expected): long {
+  if (queue < 0L || queue >= 8L || tid < 0L) {
+    return -22L;
+  }
+  if (l1Seq(queue) != expected) {
+    return 1L;
+  }
+  long index = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 4L) == L1StateEmpty) {
+      l1SetSlot(index, 0L, queue);
+      l1SetSlot(index, 1L, tid);
+      l1SetSlot(index, 2L, expected);
+      l1SetSlot(index, 3L, 0L);
+      l1SetSlot(index, 4L, L1StateWaiting);
+      l1SetSlot(index, 5L, 0L);
+      l1SetSlot(index, 6L, 0L);
+      l1SetSlot(index, 7L, 0L);
+      l1SetSlot(index, 8L, 0L);
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -11L;
+}
+
+/* Idempotent by token: an already-WOKEN waiter with the same token is a no-op. */
+deRfun l1WakeToken(long queue, long token): long {
+  if (queue < 0L || queue >= 8L) {
+    return -22L;
+  }
+  long index = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 0L) == queue
+        && l1Slot(index, 4L) == L1StateWoken
+        && l1Slot(index, 8L) == token) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 0L) == queue && l1Slot(index, 4L) == L1StateWaiting) {
+      l1SetSlot(index, 4L, L1StateWoken);
+      l1SetSlot(index, 8L, token);
+      l1Store(l1SeqWord(queue), l1Load(l1SeqWord(queue)) + 1L);
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun l1Woken(long queue, long tid): long {
+  long index = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 0L) == queue
+        && l1Slot(index, 1L) == tid
+        && l1Slot(index, 4L) == L1StateWoken) {
+      l1SetSlot(index, 4L, L1StateEmpty);
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun l1Remove(long queue, long tid): long {
+  long index = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 0L) == queue
+        && l1Slot(index, 1L) == tid
+        && l1Slot(index, 4L) != L1StateEmpty) {
+      l1SetSlot(index, 4L, L1StateEmpty);
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun l1Timer(long queue, long now): long {
+  long index = 0L;
+  long woken = 0L;
+  while (index < L1Slots) {
+    if (l1Slot(index, 0L) == queue
+        && l1Slot(index, 4L) == L1StateWaiting
+        && l1Slot(index, 3L) > 0L
+        && l1Slot(index, 3L) <= now) {
+      l1SetSlot(index, 4L, L1StateWoken);
+      l1Store(l1SeqWord(queue), l1Load(l1SeqWord(queue)) + 1L);
+      woken = woken + 1L;
+    }
+    index = index + 1L;
+  }
+  return woken;
+}
+
+deRfun l1JournalState(long queue): long {
+  return (long)(l1Load(l1JournalWord(queue)) & 3L);
+}
+
+deRfun l1JournalToken(long queue): long {
+  return (long)(l1Load(l1JournalWord(queue)) >> 2L);
+}
+
+deRfun l1JournalSet(long queue, long state, long token): void {
+  l1Store(l1JournalWord(queue), (long)((token << 2L) | state));
+}
+
+deRfun l1JournalConfirm(long queue, long token): long {
+  long value = l1Load(l1JournalWord(queue));
+  long state = (long)(value & 3L);
+  long held = (long)(value >> 2L);
+  if (held != token) {
+    return -22L;
+  }
+  if (state == L1JournalPrepared) {
+    l1JournalSet(queue, L1JournalApplied, token);
+    return 0L;
+  }
+  if (state == L1JournalApplied) {
+    return 0L;
+  }
+  return -22L;
+}
+
+deRfun l1JournalDone(long queue, long token): long {
+  long value = l1Load(l1JournalWord(queue));
+  long state = (long)(value & 3L);
+  long held = (long)(value >> 2L);
+  if (held != token || state != L1JournalApplied) {
+    return -22L;
+  }
+  l1JournalSet(queue, L1JournalDone, token);
+  return 0L;
+}
+
+/* Recompute consumed by scanning committed EMPTY entries from the stored value.
+   Never increments past a FULL/CLAIMED entry. */
+deRfun l1RecoverConsumed(long queue): long {
+  long produced = l1Load(l1PendingWord(queue, 4L));
+  long consumed = l1Load(l1PendingWord(queue, 5L));
+  while (consumed < produced) {
+    long entry = l1Load(l1PendingWord(queue, (consumed - 1L) % 4L));
+    if ((long)(entry & 3L) != L1EntryEmpty) {
+      break;
+    }
+    consumed = consumed + 1L;
+  }
+  l1Store(l1PendingWord(queue, 5L), consumed);
+  return consumed;
+}
+
+deRfun l1JournalRecover(long queue): long {
+  long value = l1Load(l1JournalWord(queue));
+  long state = (long)(value & 3L);
+  long token = value >> 2L;
+  if (state == L1JournalEmpty || state == L1JournalDone) {
+    return 0L;
+  }
+  if (state == L1JournalPrepared) {
+    long applied = l1WakeToken(queue, token);
+    if (applied < 0L) return applied;
+    l1JournalSet(queue, L1JournalApplied, token);
+    state = L1JournalApplied;
+  }
+  if (state == L1JournalApplied) {
+    long entry = l1Load(l1PendingWord(queue, (l1Load(l1PendingWord(queue, 5L)) - 1L) % 4L));
+    if ((long)(entry & 3L) == L1EntryClaimed) {
+      l1Store(l1PendingWord(queue, (l1Load(l1PendingWord(queue, 5L)) - 1L) % 4L), L1EntryEmpty);
+    }
+    l1RecoverConsumed(queue);
+    l1JournalSet(queue, L1JournalDone, token);
+    return 1L;
+  }
+  return -22L;
+}
+
+deRfun l1SelfTest(): long {
+  l1Reset();
+  long seq = l1Seq(0L);
+  if (seq != 0L) return -1L;
+  if (l1Wait(0L, 5L, seq) != 0L || l1Waiting(0L) != 1L) return -2L;
+  if (l1WakeToken(0L, 1L) != 1L) return -3L;
+  if (l1Waiting(0L) != 0L) return -4L;
+  if (l1WakeToken(0L, 1L) != 0L) return -5L;
+  if (l1Woken(0L, 5L) != 1L) return -6L;
+
+  seq = l1Seq(0L);
+  if (l1Wait(0L, 6L, seq - 1L) != 1L) return -7L;
+  if (l1Waiting(0L) != 0L) return -8L;
+
+  seq = l1Seq(0L);
+  if (l1Wait(0L, 7L, seq) != 0L) return -9L;
+  if (l1WakeToken(0L, 2L) != 1L) return -10L;
+  if (l1Woken(0L, 7L) != 1L) return -11L;
+
+  seq = l1Seq(1L);
+  if (l1Wait(1L, 8L, seq) != 0L) return -12L;
+  if (l1Remove(1L, 8L) != 1L) return -13L;
+  if (l1WakeToken(1L, 3L) != 0L) return -14L;
+
+  seq = l1Seq(2L);
+  if (l1Wait(2L, 10L, seq) != 0L) return -15L;
+  seq = l1Seq(2L);
+  if (l1Wait(2L, 11L, seq) != 0L) return -16L;
+  if (l1WakeToken(2L, 4L) != 1L) return -17L;
+  if (l1Woken(2L, 10L) != 1L) return -18L;
+  if (l1WakeToken(2L, 5L) != 1L) return -19L;
+  if (l1Woken(2L, 11L) != 1L) return -20L;
+
+  l1JournalSet(0L, L1JournalEmpty, 0L);
+  l1JournalSet(0L, L1JournalPrepared, 7L);
+  if (l1JournalConfirm(0L, 7L) != 0L || l1JournalState(0L) != L1JournalApplied) return -21L;
+  if (l1JournalConfirm(0L, 8L) != -22L) return -22L;
+  if (l1JournalDone(0L, 7L) != 0L || l1JournalState(0L) != L1JournalDone) return -23L;
+
+  l1Store(l1PendingWord(1L, 4L), 3L);
+  l1Store(l1PendingWord(1L, 5L), 1L);
+  l1Store(l1PendingWord(1L, 0L), L1EntryEmpty);
+  l1Store(l1PendingWord(1L, 1L), L1EntryFull | (9L << 2L));
+  l1Store(l1PendingWord(1L, 2L), L1EntryEmpty);
+  if (l1RecoverConsumed(1L) != 2L) return -24L;
+
+  l1Store(L1ResultBits, 0x4C314F4BL);
+  return 0L;
+}
+

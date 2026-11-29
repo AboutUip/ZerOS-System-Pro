@@ -36,14 +36,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 /* 描述符上的八位组。一次最多 4096，和别的客程序一样切开写。 */
 deRfun writeSpan(long home, long fd, long addr, long count): void {
   long offset = 0L;
@@ -87,7 +79,7 @@ deRfun writeNote(long home, string prefix, long addr, long count, string suffix)
 /* 长度字在路径起点，八位组从 +64 起，相邻隔 8 位。 */
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
@@ -157,7 +149,7 @@ deRfun remember(long base, long cap, long addr, long count): long {
     return 1L;
   }
   memory::store64(count, base + next);
-  copySpan(addr, base + next + 64L, count);
+  obr::oct::copy(addr, base + next + 64L, count);
   memory::store64(next + step, base + 64L);
   memory::store64(memory::load64(base) + 1L, base);
   return 0L;
@@ -173,11 +165,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (nameLen < 1L || total > 8192L) {
     return -1L;
   }
-  copySpan(parent, dest, parentLen);
+  obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
     memory::storeOctet(47L, dest + parentLen * 8L);
   }
-  copySpan(name, dest + (parentLen + slash) * 8L, nameLen);
+  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
@@ -320,7 +312,7 @@ deRfun walk(long home, long work, long addr, long len, long depth): long {
         more = 0L;
       } else {
         /* readdir 把名字放在字节区，下一次调用会盖住，先抄走。 */
-        copySpan(obr::proc::bytes(home), names, nameLen);
+        obr::oct::copy(obr::proc::bytes(home), names, nameLen);
         index = index + 1L;
         if (isDot(names, nameLen) == 0L) {
           if (depth >= 32L) {

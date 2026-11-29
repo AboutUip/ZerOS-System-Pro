@@ -1,0 +1,18 @@
+/* P2b-LOCK L2 smp unaligned-fault negative (test-only). */
+import obr.os;
+import obr.smp;
+import memory;
+import board;
+
+const long PhaseBits = 1078720L;
+const long DoneBits = 1079040L;
+
+deRfun main(): int {
+  obr::os::gate();
+  memory::store64(0x4C324631L, PhaseBits); /* "L2F1" */
+  long value = obr::smp::ldAcquire(1L);
+  memory::store64(value, 1114112L + 200L * 64L);
+  memory::store64(1L, DoneBits);
+  halt();
+  return 0;
+}

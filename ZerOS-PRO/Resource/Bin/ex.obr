@@ -96,7 +96,7 @@ deRfun main(): int {
   }
   if (wantVi == 1L) {
     /* ex -v 等同 vi：派生 /bin/vi 并传递它的退出码。 */
-    long saved = obr::proc::alloc(home, 139520L);
+    long saved = obr::proc::alloc(home, 213248L);
     long scratch = obr::proc::alloc(home, 65728L);
     if (saved == 0L || scratch == 0L || saveWindow(home, saved) != 0L) {
       writeErr(home, "ex: out of memory\n");

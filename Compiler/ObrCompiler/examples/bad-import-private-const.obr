@@ -1,0 +1,7 @@
+/* M-J 反例：导入方不能使用 .mr 里的 private 常量；编译应当失败。 */
+#VERSION 2
+import modprivtype;
+
+deRfun main(): int {
+  return HIDDEN_CONST == 5L ? 0 : 1;
+}

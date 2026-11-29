@@ -1,0 +1,29 @@
+/* P3 stat：打印路径、mode、size。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 2L) {
+    obr::sys::puts(2L, home, "stat: path required\n");
+    obr::sys::exit(2L);
+  }
+  long path = obr::sys::cstr(home, obr::sys::argPtr(home, 1L), obr::sys::argLen(home, 1L));
+  long info = home + 131072L;
+  if (obr::sys::stat(path, info) != 0L) {
+    obr::sys::puts(2L, home, "stat: not found\n");
+    obr::sys::exit(1L);
+  }
+  long index = 0L;
+  while (memory::loadOctet(path + index * 8L) != 0L) {
+    obr::sys::putc(1L, home, memory::loadOctet(path + index * 8L));
+    index = index + 1L;
+  }
+  obr::sys::puts(1L, home, " mode=");
+  obr::sys::putnum(1L, home, memory::load32(info + 16L * 8L));
+  obr::sys::puts(1L, home, " size=");
+  obr::sys::putnum(1L, home, memory::load64(info + 40L * 8L));
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

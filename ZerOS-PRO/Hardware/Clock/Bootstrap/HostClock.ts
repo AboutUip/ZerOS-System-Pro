@@ -65,6 +65,11 @@ export namespace ZerOS {
         origin = value;
       }
 
+      /** ZCLK1 风格单调纳秒；H3 精度，只用于 timer deadline。 */
+      export function nowNs(): bigint {
+        return BigInt(Math.floor(performance.now() * 1000000));
+      }
+
       /**
        * 到期还差这么多毫秒。
        * 不足一个宿主节拍就立刻返回，把多条命令留在同一次让出之前。

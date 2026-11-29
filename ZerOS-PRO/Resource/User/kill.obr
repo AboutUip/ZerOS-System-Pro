@@ -1,0 +1,43 @@
+/* P3 kill：kill pid sig；sig 0 只做存在性检查。 */
+import memory;
+import obr.sys;
+
+deRfun parseNum(long home, long index): long {
+  long at = obr::sys::argPtr(home, index);
+  long count = obr::sys::argLen(home, index);
+  if (count < 1L) {
+    return -1L;
+  }
+  long value = 0L;
+  long cursor = 0L;
+  while (cursor < count) {
+    long ch = memory::loadOctet(at + cursor * 8L);
+    if (ch < 48L || ch > 57L) {
+      return -1L;
+    }
+    value = value * 10L + (ch - 48L);
+    cursor = cursor + 1L;
+  }
+  return value;
+}
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  if (obr::sys::argc(home) < 3L) {
+    obr::sys::puts(2L, home, "usage: kill pid sig\n");
+    obr::sys::exit(2L);
+  }
+  long pid = parseNum(home, 1L);
+  long sig = parseNum(home, 2L);
+  if (pid < 0L || sig < 0L) {
+    obr::sys::puts(2L, home, "kill: bad args\n");
+    obr::sys::exit(2L);
+  }
+  long status = obr::sys::kill(pid, sig);
+  if (status < 0L) {
+    obr::sys::puts(2L, home, "kill: failed\n");
+    obr::sys::exit(1L);
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

@@ -1,5 +1,8 @@
 /* POSIX.1-2017 df（utilities/df.html）的选定子集。
-   形式是 df [-k] [-P] [路径...]。-k 和 -P 接受，不改变下面固定数字。
+   形式是 df [-k] [-P|-t] [路径...]。-k 和 -P 接受，不改变下面固定数字。
+   -t 在已打印的行后面追加一行总计：total 0 0 0 0% -。总计由各行常量相加，
+   不是新的测量值；本平台没有磁盘统计，每行本来就是 0。
+   -P 与 -t 同时出现写 df: -P and -t are mutually exclusive，退出 1。
    没有磁盘统计。表头只在 -P 时输出：
    Filesystem 512-blocks Used Available Capacity Mounted on
    每行固定：文件系统名 nas，512 字节块数 0，已用 0，可用 0，容量 0%，
@@ -18,14 +21,6 @@ import arg;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
-}
-
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
 }
 
 deRfun putText(long addr, long at, string text): long {
@@ -59,7 +54,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
     offset = offset + chunk;
   }
@@ -67,7 +62,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -95,7 +90,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -130,13 +125,55 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, place, chunk) != 0L) {
       return 1L;
     }
     offset = offset + chunk;
   }
   return 0L;
+}
+
+deRfun emitNum(long home, long* place, long value): long {
+  long div = 1L;
+  long temp = value;
+  while (temp >= 10L) {
+    temp = temp / 10L;
+    div = div * 10L;
+  }
+  long rest = value;
+  long count = 0L;
+  long at = obr::proc::bytes(home);
+  while (div > 0L) {
+    long digit = rest / div;
+    memory::storeOctet(48L + digit, at + count * 8L);
+    rest = rest % div;
+    div = div / 10L;
+    count = count + 1L;
+  }
+  return writeReady(home, place, count);
+}
+
+deRfun showTotal(long home, long* place, long blocks, long used, long avail): long {
+  if (emitText(home, place, "total ") != 0L) {
+    return 1L;
+  }
+  if (emitNum(home, place, blocks) != 0L) {
+    return 1L;
+  }
+  if (emitText(home, place, " ") != 0L) {
+    return 1L;
+  }
+  if (emitNum(home, place, used) != 0L) {
+    return 1L;
+  }
+  if (emitText(home, place, " ") != 0L) {
+    return 1L;
+  }
+  if (emitNum(home, place, avail) != 0L) {
+    return 1L;
+  }
+  return emitText(home, place, " 0% -\n");
 }
 
 deRfun showRow(long home, long* place, long mount, long mountLen): long {
@@ -161,6 +198,7 @@ deRfun main(): int {
   long count = argc(home);
   long ended = 0L;
   long posix = 0L;
+  long totals = 0L;
   long fileBegin = 0L;
   long foundFile = 0L;
   while (index < count && ended == 0L) {
@@ -177,9 +215,11 @@ deRfun main(): int {
       long cursor = 1L;
       while (cursor < wordLen) {
         long bit = u8(word + cursor * 8L);
-        if (bit == 107L || bit == 80L) {
+        if (bit == 107L || bit == 80L || bit == 116L) {
           if (bit == 80L) {
             posix = 1L;
+          } else if (bit == 116L) {
+            totals = 1L;
           }
           cursor = cursor + 1L;
         } else {
@@ -195,12 +235,20 @@ deRfun main(): int {
     }
   }
   long place = 0L;
+  if (posix == 1L && totals == 1L) {
+    writeErr(home, "df: -P and -t are mutually exclusive\n");
+    return finish(home, 1L);
+  }
   if (posix == 1L) {
     if (emitText(home, &place, "Filesystem 512-blocks Used Available Capacity Mounted on\n") != 0L) {
       return finish(home, 1L);
     }
   }
   long fail = 0L;
+  long rows = 0L;
+  long sumBlocks = 0L;
+  long sumUsed = 0L;
+  long sumAvail = 0L;
   if (foundFile == 0L) {
     long root = obr::proc::alloc(home, 512L);
     if (root == 0L) {
@@ -215,6 +263,15 @@ deRfun main(): int {
     if (showRow(home, &place, root, rootLen) != 0L) {
       return finish(home, 1L);
     }
+    sumBlocks = sumBlocks + 0L;
+    sumUsed = sumUsed + 0L;
+    sumAvail = sumAvail + 0L;
+    rows = rows + 1L;
+    if (totals == 1L) {
+      if (showTotal(home, &place, sumBlocks, sumUsed, sumAvail) != 0L) {
+        return finish(home, 1L);
+      }
+    }
     return finish(home, 0L);
   }
   while (fileBegin < count) {
@@ -228,8 +285,17 @@ deRfun main(): int {
       if (showRow(home, &place, path, pathLen) != 0L) {
         return finish(home, 1L);
       }
+      sumBlocks = sumBlocks + 0L;
+      sumUsed = sumUsed + 0L;
+      sumAvail = sumAvail + 0L;
+      rows = rows + 1L;
     }
     fileBegin = fileBegin + 1L;
+  }
+  if (totals == 1L && rows > 0L) {
+    if (showTotal(home, &place, sumBlocks, sumUsed, sumAvail) != 0L) {
+      return finish(home, 1L);
+    }
   }
   return finish(home, fail);
 }

@@ -44,23 +44,35 @@ Generated Generator::run(Unit& unit) {
     unit.imports.clear();
     int mainIndex = -1;
     std::map<std::string, int> sharedNames;
+    /* `obrc -c` 的对象是分离编译单元：同文件里所有非 private 顶层函数都必须能被
+       别的对象按头文件符号解析，不能只导出写了 `export` 的函数。 */
+    /* 对象文件只导出显式 `export` 的函数；跨对象定义由 obrld 按完整程序
+       重算，不靠对象符号表扩大可见性。 */
+    const bool separateMode = unit.compileOnly || unit.linking;
+    auto separateExport = [&](const Function& function) {
+      return unit.linking && function.separateExport && !function.imported && function.opcode.empty() && !function.isPrivate && function.name != "main";
+    };
     for (const Function& function : unit.functions) {
-      if (!function.imported && !(function.exported && function.opcode.empty())) continue;
+      const bool exported = function.exported || separateExport(function);
+      if (!function.imported && !(exported && function.opcode.empty())) continue;
       sharedNames[linkSymbol(function.name)] += 1;
     }
     for (std::size_t index = 0; index < unit.functions.size(); index += 1) {
       Function& function = unit.functions[index];
       std::string symbol = linkSymbol(function.name);
-      /* 只有同名导出或导入多于一份时才带上参数。单独一份仍是原来的符号。 */
-      if (sharedNames[symbol] > 1) {
+      /* 只有同名导出或导入多于一份时才带上参数。单独一份仍是原来的符号。
+         M-J：符号长度上限 64 是文档承诺，只约束真正进链接目录的符号。 */
+      const bool exported = function.exported || separateExport(function);
+      const bool linked = function.imported || (exported && function.opcode.empty());
+      if (linked && sharedNames[symbol] > 1) {
         symbol += "__";
         symbol += paramSymbol(function);
-        if (symbol.size() > 64) fail("符号名超出范围");
       }
+      if (linked && symbol.size() > 64) fail("符号名超出范围");
       if (function.imported) {
         function.label = "z" + symbol;
-        unit.imports.push_back(LinkName{symbol, function.label, function.origin});
-      } else if (function.exported && function.opcode.empty()) {
+        if (!separateMode || function.used) unit.imports.push_back(LinkName{symbol, function.label, function.module});
+      } else if (exported && function.opcode.empty()) {
         function.label = symbol;
         unit.exports.push_back(LinkName{symbol, function.label, ""});
       } else {
@@ -77,6 +89,12 @@ Generated Generator::run(Unit& unit) {
     jumpTables_ = !unit.shared && !unit.pie && unit.imports.empty();
     itables_ = jumpTables_;
     failChecks_ = unit.version >= 2;
+    /* M-H：panic 的收尾口径。`-pie` 是 build-guest 给每个用户程序（含 /bin）的标记，
+       有内核就有 fd 2 与服务 28：写诊断后按服务 28 交出退出码 255（= -1 的八位组口径），
+       核上的普通 halt 会被 schedSweep 固定成 exit 0，靠 halt 表达不了非 0 退出。
+       内核自身（-slot 2，无 -pie）与裸映像/纯 CPU 仿真不做 svc（内核自己就是服务分发，
+       不能在自己的突发上再发 svc）：只 halt，rax = -1。 */
+    panicHost_ = !unit.shared && unit.pie;
     functions_ = &unit.functions;
     classes_ = &unit.classes;
     interfaces_ = &unit.interfaces;
@@ -84,15 +102,16 @@ Generated Generator::run(Unit& unit) {
     structConstants_ = &unit.structConstants;
     classConstants_ = &unit.classConstants;
     structs_ = &unit.structs;
+    unions_ = &unit.unions;
     layoutConstStrings();
     auto finish = [&]() {
-      Generated result{out_.str(), std::move(sites_)};
+      Generated result{out_.str(), std::move(sites_), kConstBase, stringHeapEnd_ - kHeap};
       /* 窥孔编出来的内核停在 Starting，自检画面被固件盖住。先关掉，等内核能到提示符再开。 */
       return result;
     };
     auto emitStubs = [&]() {
       for (const Function& function : unit.functions) {
-        if (!function.imported) continue;
+        if (!function.imported || (separateMode && !function.used)) continue;
         DebugSite next;
         next.file = function.origin;
         next.function = function.name;
@@ -112,7 +131,8 @@ Generated Generator::run(Unit& unit) {
       while (!stack.empty()) {
         const Stmt* stmt = stack.back();
         stack.pop_back();
-        if (stmt->kind == Stmt::Kind::Decl && stmt->recordSlot >= 0) hasDtorRecords_ = true;
+        /* M-H：defer 也压影子记录链——映像要带清扫入口与链根清零。 */
+        if ((stmt->kind == Stmt::Kind::Decl && stmt->recordSlot >= 0) || stmt->kind == Stmt::Kind::Defer) hasDtorRecords_ = true;
         for (const Stmt& inner : stmt->body) stack.push_back(&inner);
         for (const Stmt& inner : stmt->other) stack.push_back(&inner);
       }
@@ -121,6 +141,8 @@ Generated Generator::run(Unit& unit) {
       emitStubs();
       /* 运行时例程没有源行。清掉上一个函数，避免把它们记成用户函数。 */
       const SiteGuard guard(*this, DebugSite{});
+      /* M-H：defer 清扫桩先发——表达式里点到字符串/集合/panic 时先点亮 need 标志。 */
+      emitDeferThunks();
       if (needString_) {
         emitCopyRoutine();
         emitConcatRoutine();
@@ -128,10 +150,26 @@ Generated Generator::run(Unit& unit) {
       if (needFrom_) emitFromRoutine();
       if (needCollect_) emitCollectRoutines();
       if (hasDtorRecords_) emitDtorSweepRoutines();
+      if (needPanic_) emitPanicRoutine();
       emitUiRoutines();
     };
     if (unit.shared) {
       if (mainIndex >= 0) fail("动态库不能有 main");
+      for (Function& function : unit.functions) {
+        if (!standalone(function)) continue;
+        emitFunction(function);
+      }
+      emitTails();
+      return finish();
+    }
+    if (unit.compileOnly) {
+      /* 对象级链接需要每个对象自己初始化常量区（字符串/结构体/类常量），
+         因为源码级入口的 emitConstStringInit 不在对象 CODE 里。 */
+      if (!stringAddresses_.empty() || !structAddresses_.empty() || !classAddresses_.empty()) {
+        emit("__const_init:");
+        emitConstStringInit();
+        emit("iret");
+      }
       for (Function& function : unit.functions) {
         if (!standalone(function)) continue;
         emitFunction(function);

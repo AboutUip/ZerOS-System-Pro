@@ -1,0 +1,87 @@
+/* M-I：obr.io 输出面的宿主自测——print/println/printBytes/flush。
+   真实部署里这些函数在 /lib/obr.io.zdll，底层走 obr.proc。本示例为了让宿主原生映像
+   也能跑，在这里放了 obr::proc 的测试替身：alloc/bytes/slot/frame/read/write/free
+   只操作固定内存区，不发系统调用。它不是库的一部分，也不进客根。
+   结果验证：三次输出拼成 "hello\n!\n"；负容量的 span 走失败值 9；main 返回 0。
+   编译：obrc io-print-host.obr lib/obr.io.obr lib/obr.print.obr lib/obr.oct.obr
+              lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory */
+#VERSION 2
+import memory;
+import obr.io;
+import obr.proc;
+
+/* 1 MiB 起的 4096 八位组冒充 obr.print 的堆缓冲。 */
+deRfun obr::proc::alloc(long home, long size): long {
+  return 1048576L;
+}
+
+/* 12 MiB 起是窗口读写字节区。 */
+deRfun obr::proc::bytes(long home): long {
+  return 12582912L;
+}
+
+/* 14 MiB 起是窗口槽。 */
+deRfun obr::proc::slot(long home, long offset): long {
+  return memory::load64(14680064L + offset);
+}
+
+deRfun obr::proc::frame(long home): long {
+  return 0L;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  return 0L;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  memory::store64(0L, 14680064L + 320L);
+  return 0L;
+}
+
+/* 把窗口字节区抄到 15 MiB 起的“描述符”，offset 当文件位置。 */
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet(12582912L + index * 8L), 15728640L + (offset + index) * 8L);
+    index = index + 1L;
+  }
+  memory::store64(count, 14680064L + 320L);
+  return 0L;
+}
+
+deRfun main(): long {
+  /* obr.print 的缓冲头：前两个字表示“这块 4096 八位组在使用中”。 */
+  memory::store64(-1L, 1048576L - 64L);
+  memory::store64(32768L, 1048576L - 128L);
+  try {
+    obr::io::print(1048576L, "he");
+    obr::io::println(1048576L, "llo");
+    obr::io::flush(1048576L);
+    var[span[byte]] extra = span[byte](2097152L, 2L);
+    extra[0] = (byte)33;
+    extra[1] = (byte)10;
+    obr::io::printBytes(1048576L, extra);
+    obr::io::flush(1048576L);
+    string want = "hello\n!\n";
+    long index = 0L;
+    while (index < 8L) {
+      if (memory::loadOctet(15728640L + index * 8L) != (long)want[index]) {
+        return 1;
+      }
+      index = index + 1L;
+    }
+    /* 负容量：失败值 9，且不碰描述符。 */
+    var[span[byte]] bad = span[byte](2097152L, 0L - 1L);
+    try {
+      obr::io::printBytes(1048576L, bad);
+      return 2;
+    } catch (fail e) {
+      if (e.code != 9L) {
+        return 3;
+      }
+    }
+    return 0;
+  } catch (fail e) {
+    return 9;
+  }
+}

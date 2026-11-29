@@ -1,0 +1,5 @@
+/* P2b-AFF/P2b-PLACE test-only surface：只链接进 start.p2b8.aff。 */
+deRfun affinitySelfTest(long pid): long;
+deRfun affinityProcessWindowTest(): long;
+deRfun affinityUserSpawn(long core): long;
+deRfun affinityRecordGet(long index): long;

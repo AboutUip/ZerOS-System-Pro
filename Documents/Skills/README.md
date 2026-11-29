@@ -1,14 +1,14 @@
 # Documents/Skills
 
-本目录是技能正文。规则正文在 [Documents/Rules](../Rules/)。`.cursor` 不进版本库，里面只有指回这里的本地链接。
+本目录是技能正文。规则正文在 [Documents/Rules](../Rules/)。各 IDE 的本地目录不进版本库，里面只有指回这里的本地链接；具体目标由 `skills:sync` 的 `--ide` 选择。
 
-| 子目录 | Cursor 链接 | Skill `name` | 用途 |
-|--------|-------------|--------------|------|
+| 子目录 | Cursor 链接示例 | Skill `name` | 用途 |
+|--------|-----------------|--------------|------|
 | [ProtocolDocumentAuthoring](./ProtocolDocumentAuthoring/) | `.cursor/skills/protocol-document-authoring/` | `protocol-document-authoring` | 编写 / 修订 / 审查对外协议文档 |
 | [CodingStandards](./CodingStandards/) | `.cursor/skills/coding-standards/` | `coding-standards` | ZerOS-PRO 规范编码 |
 | [ObrLanguage](./ObrLanguage/) | `.cursor/skills/obr-language/` | `obr-language` | Obr 语法 |
 
-规则目录整份接到 `.cursor/rules/`：
+规则目录按 profile 接到 `.cursor/rules/`、`.qoder/rules/` 等；VS Code 使用 `.instructions.md`，默认只同步技能、不直接链接 `.mdc` 规则：
 
 | 文件 | 作用 |
 |------|------|
@@ -17,7 +17,18 @@
 | [source-isolation.mdc](../Rules/source-isolation.mdc) | Boot、内核、操作系统按职责分文件 |
 | [boot-fault-english.mdc](../Rules/boot-fault-english.mdc) | 字体面打开前的失败说明用英文 |
 
-克隆之后在 `Toolchain` 执行 `npm run skills:sync`，接上这些链接。`npm test` 只确认链接指向本目录和 `Documents/Rules`，不再保留第二份副本。改技能或规则时改这里，不要在 `.cursor` 里另存一份。
+各 IDE 的本地目录不是仓库内容，也不是构建或测试的前置条件。需要本地加载技能时，在 `Toolchain` 执行可选工具：
+
+```powershell
+npm run skills:sync -- --list
+npm run skills:sync -- --ide cursor
+npm run skills:sync -- --ide vscode
+npm run skills:sync -- --ide qoder
+npm run skills:sync -- --ide all
+npm run skills:sync -- --ide custom --skills-dir .myide/skills --rules-dir .myide/rules
+```
+
+缺省是 `cursor`；`--dry-run` 只打印计划。它不参与 `npm test` / `check` / `build` / `gate`，也不会覆盖实体目录，遇到实体会报错并要求先移走。
 
 ## 使用说明
 

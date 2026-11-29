@@ -3,6 +3,7 @@
 #include "TypeKind.hpp"
 
 #include <string>
+#include <vector>
 
 namespace obr {
 
@@ -15,8 +16,33 @@ const char* nameOf(TypeKind type);
 bool collection(TypeKind type);
 /** 把类型写成 `list[long]`、`map[string,long]` 这种表面。标量只用 kind。
     M-C：pointee 进指针文本（修 `long*` / `string*` 同符号碰撞），out/ref 修饰词进签名文本。
-    M-D：volatilePointee 让 `volatile long*` 与 `long*` 在签名/mangling 里分开。 */
+    M-D：volatilePointee 让 `volatile long*` 与 `long*` 在签名/mangling 里分开。
+    M-F：Fn 的 typeName 就是完整签名文本（`fn(long):long` / `@Fails fn(long):long`）。 */
 std::string typeText(TypeKind kind, const std::string& typeName, TypeKind alt, const std::string& altName,
                      TypeKind pointee = TypeKind::None, bool volatilePointee = false, ParamMode mode = ParamMode::None);
+
+/* ===== M-F：函数指针类型文本 =====
+   规范形 `fn(参数,参数):返回`，可失败形 `@Fails fn(...)`。值是一个 64 位代码地址，
+   不带闭包上下文。签名文本参与赋值/实参/重载/接口比对与 mangling。 */
+
+/** 文本是不是函数指针类型（`fn(` 或 `@Fails fn(` 开头）。 */
+bool fnTypeText(const std::string& text);
+
+/** 可失败函数指针类型（`@Fails fn(...)`）。 */
+bool fnTypeFails(const std::string& text);
+
+/** 拆签名：params 是各形参描述（可带 `out `/`ref ` 前缀），ret 是返回描述。
+    文本不合法时返回 false。 */
+bool fnTypeParts(const std::string& text, std::vector<std::string>& params, std::string& ret);
+
+/** 参数描述开头的 out/ref 修饰词；rest 得到去掉修饰词的类型描述。 */
+ParamMode fnParamMode(const std::string& desc, std::string& rest);
+
+/** 形参序列与返回类型完全一致（失败性不参与）。 */
+bool fnSameSignature(const std::string& left, const std::string& right);
+
+/** 失败性加宽：可失败 fn 可以指向不可失败函数（dest fails 收 non-fails 源）；
+    反之拒绝。参数/返回必须完全一致。 */
+bool fnFailsCompatible(const std::string& dest, const std::string& source);
 
 }  // namespace obr

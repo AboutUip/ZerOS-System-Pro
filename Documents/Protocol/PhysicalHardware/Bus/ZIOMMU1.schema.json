@@ -1,0 +1,10 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZIOMMU1",
+  "version": 1,
+  "fullName": "ZerOS IOMMU Protocol",
+  "document": "PhysicalHardware/Bus/ZIOMMU1.md",
+  "documentSha256": "555fadd1faf1a15573cc81dd9172c6bf9e5adce5d402aef335bd1115b0ef177c",
+  "fieldTableSha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+  "tables": []
+}

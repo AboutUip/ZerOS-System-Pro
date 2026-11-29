@@ -1,25 +1,36 @@
-# Cursor only keeps local links. Skills and rules are maintained in Documents/.
+# Optional local IDE skill links. Skills and rules are maintained in Documents/.
 .cursor/
+.github/skills/
+.github/instructions/
+.qoder/
+.windsurf/
 
 # Toolchain
 Toolchain/node_modules/
 Toolchain/Dist/
 
-# Compiler host products. obrc writes an extensionless program. -zap also writes a .zap sibling.
+# Compiler host products. obrc writes an extensionless program. -zap also writes a .zap
+# sibling, -shared writes a .zdll.
 Compiler/**/build/
 Compiler/**/*.exe
 Compiler/**/*.o
 Compiler/**/*.obj
 Compiler/**/*.zap
-# Compiler build system and ISO installer.
-# Source stays in Compiler/BuildSystem; only generated trees are ignored.
-Compiler/BuildSystem/build/
-Compiler/BuildSystem/out/
-Compiler/BuildSystem/CMakeUserPresets.json
-Compiler/BuildSystem/Installer/work/
-Compiler/BuildSystem/Installer/out/
-Compiler/BuildSystem/Installer/*.iso
-Compiler/BuildSystem/Installer/*.sha256
+Compiler/**/*.zdll
+
+# `.zlo` linkable objects, `.zla` archives and the content-addressed build cache are
+# always generated. They are never source and are never required by the default build.
+*.zlo
+*.zla
+*.zlo.debug
+.cache/
+# Compiler build and ISO installer are separate: ObrCompiler/ builds obrc,
+# Installer/ builds the ISO. Only generated trees are ignored.
+Compiler/ObrCompiler/CMakeUserPresets.json
+Compiler/Installer/work/
+Compiler/Installer/out/
+Compiler/Installer/*.iso
+Compiler/Installer/*.sha256
 Compiler/**/*.pdb
 Compiler/**/*.ilk
 Compiler/**/*.exp
@@ -30,10 +41,14 @@ Compiler/**/obrc
 # obrc -o beside an example. The .obr and .mr sources stay tracked.
 Compiler/ObrCompiler/examples/*
 Compiler/ObrCompiler/.vs/
-Compiler/ObrCompiler/tools/
+# Tool scripts are deliverables; pristine backups and the golden baseline are local.
+Compiler/ObrCompiler/tools/pristine/
+Compiler/ObrCompiler/tools/golden/
 !Compiler/ObrCompiler/examples/*.obr
 !Compiler/ObrCompiler/examples/*.mr
 !Compiler/ObrCompiler/examples/*.md
+# This file re-includes the package example dirs (pkg/, dup/); it must stay visible itself.
+!Compiler/ObrCompiler/examples/.gitignore
 
 # Preview firmware from Boot/*.obr. Logo, Bios, and Load are the three ROM images.
 # The .debug beside each is the fault map. This build does not write .zap.
@@ -56,10 +71,10 @@ ZerOS-PRO/Hardware/Nic/Server/target/
 **/.vite/
 
 # Local workspace. The whole tree stays untracked. Do not force-add a file from it.
+# No /.* here: it would also hide .gitignore, .gitattributes and .github/workflows.
+# Local IDE link dirs are listed one by one at the top instead.
 dev/
-@dev/
 .tmp-cx/
-/.*
 
 # Local ztrace captures and generated source maps.
 # `build-guest.mjs --debug-maps` writes .debug beside the guest images; those are never source.

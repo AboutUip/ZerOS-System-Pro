@@ -1,0 +1,30 @@
+/* P3 ps：进程表只读视图。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long record = home + 131072L;
+  long total = obr::sys::procCount();
+  obr::sys::puts(1L, home, "pid ppid uid state core exit\n");
+  long index = 0L;
+  while (index < total) {
+    if (obr::sys::procRead(index, record) == 0L) {
+      obr::sys::putnum(1L, home, memory::load64(record));
+      obr::sys::putc(1L, home, 32L);
+      obr::sys::putnum(1L, home, memory::load64(record + 8L * 8L));
+      obr::sys::putc(1L, home, 32L);
+      obr::sys::putnum(1L, home, memory::load64(record + 16L * 8L));
+      obr::sys::putc(1L, home, 32L);
+      obr::sys::putnum(1L, home, memory::load64(record + 24L * 8L));
+      obr::sys::putc(1L, home, 32L);
+      obr::sys::putnum(1L, home, memory::load64(record + 32L * 8L));
+      obr::sys::putc(1L, home, 32L);
+      obr::sys::putnum(1L, home, memory::load64(record + 40L * 8L));
+      obr::sys::putc(1L, home, 10L);
+    }
+    index = index + 1L;
+  }
+  obr::sys::exit(0L);
+  return 0;
+}

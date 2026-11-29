@@ -16,6 +16,7 @@
    诊断英文 ASCII，描述符 2，前缀 mailx:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -38,7 +39,7 @@ deRfun readBody(long home, long buf): long {
     if (got > 4096L) {
       got = 4096L;
     }
-    copySpan(obr::proc::bytes(home), buf + total * 8L, got);
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
     total = total + got;
     if (got < 4096L) {
       break;
@@ -52,8 +53,8 @@ deRfun deliver(long home, long maildir, long dirLen, long addrAt, long addrLen, 
   if (path == 0L) {
     return 1L;
   }
-  copySpan(maildir, path, dirLen);
-  copySpan(addrAt, path + dirLen * 8L, addrLen);
+  obr::oct::copy(maildir, path, dirLen);
+  obr::oct::copy(addrAt, path + dirLen * 8L, addrLen);
   plant(home, path, dirLen + addrLen);
   if (obr::proc::open(home, 3L) != 0L) {
     return 1L;
@@ -108,7 +109,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "Subject: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 99L && len == 2L) {
@@ -118,7 +119,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "Cc: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 98L && len == 2L) {
@@ -128,7 +129,7 @@ deRfun main(): int {
           return finish(home, 1L);
         }
         headLen = putText(head, headLen, "Bcc: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 114L && len == 2L) {
@@ -139,7 +140,7 @@ deRfun main(): int {
         }
         headLen = 0L;
         headLen = putText(head, headLen, "From: ");
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 97L && len == 2L) {
@@ -148,7 +149,7 @@ deRfun main(): int {
           writeErr(home, "mailx: option requires an argument\n");
           return finish(home, 1L);
         }
-        copySpan(argPtr(home, index), head + headLen * 8L, argLen(home, index));
+        obr::oct::copy(argPtr(home, index), head + headLen * 8L, argLen(home, index));
         headLen = headLen + argLen(home, index);
         headLen = putText(head, headLen, "\n");
       } else if (o == 102L && len == 2L) {

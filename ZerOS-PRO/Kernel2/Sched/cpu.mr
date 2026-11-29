@@ -1,0 +1,74 @@
+/* P2b per-CPU 数据模型：KCPU 窗口的软件镜像；AP bring-up/online mask 在 P2b 接入。 */
+struct CpuInfo {
+  long id;
+  long online;
+  long current;
+  long idle;
+  long rq;
+  long irqStackTop;
+  long ksp;
+  long reschedPending;
+  long timerArmed;
+  long timerDeadline;
+  long ipiPending;
+  long ipiSource;
+  long bootState;
+  long bootAck;
+  long irqNest;
+  long irqMask;
+  long irqActive;
+}
+
+deRfun cpuInit(): long;
+deRfun cpuCurrent(): long;
+deRfun cpuOnline(long id): long;
+deRfun cpuCount(): long;
+deRfun cpuSetCurrent(long id, long tid): long;
+deRfun cpuResched(long id): long;
+deRfun cpuClearResched(long id): long;
+deRfun cpuReschedPending(long id): long;
+deRfun cpuIpiPending(long id): long;
+deRfun cpuEnqueue(long id, long tid): long;
+deRfun cpuDequeue(long id): long;
+deRfun cpuRemove(long id, long tid): long;
+deRfun cpuRqCount(long id): long;
+/* P2b WFQ/CFS 最小面：权重、vruntime、最小 vruntime 选取、跨 CPU 迁移。 */
+deRfun cpuSetWeight(long tid, long weight): long;
+deRfun cpuWeightOf(long tid): long;
+deRfun cpuVtimeOf(long tid): long;
+deRfun cpuPickWeighted(long id): long;
+deRfun cpuMigrate(long from, long to, long tid): long;
+deRfun cpuRqWeight(long id): long;
+deRfun cpuTimerArm(long id, long deadline): long;
+deRfun cpuTimerFired(long id, long now): long;
+deRfun cpuIpiSend(long target, long source): long;
+deRfun cpuIpiTake(long target): long;
+deRfun cpuOnlineMask(): long;
+deRfun cpuApplyOnlineMask(long mask): long;
+deRfun cpuBootStart(long id): long;
+deRfun cpuBootAck(long id, long ok): long;
+deRfun cpuBootState(long id): long;
+deRfun cpuIrqMask(long id, long line): long;
+deRfun cpuIrqUnmask(long id, long line): long;
+deRfun cpuIrqMasked(long id, long line): long;
+deRfun cpuIrqActiveSet(long id, long line): long;
+deRfun cpuIrqActiveClear(long id, long line): long;
+deRfun cpuIrqActive(long id, long line): long;
+deRfun cpuIrqEnter(long id): long;
+deRfun cpuIrqExit(long id): long;
+deRfun cpuIrqNest(long id): long;
+deRfun cpuIrqStackTop(long id): long;
+deRfun cpuSetIrqStack(long id, long top): long;
+deRfun cpuKsp(long id): long;
+deRfun cpuSetKsp(long id, long ksp): long;
+deRfun cpuReschedRemote(long target, long source): long;
+deRfun cpuBootWait(long id, long deadline): long;
+deRfun cpuBootTimeout(long id, long now): long;
+deRfun cpuTopHalfEnter(long id, long line): long;
+deRfun cpuTopHalfLeave(long id, long line): long;
+deRfun cpuBottomHalfPending(long id, long line): long;
+deRfun cpuBottomHalfClear(long id, long line): long;
+/* RT 950 ms / 1 s 预算；返回 1 表示本次已触发 throttle。 */
+deRfun cpuRtReset(long id): long;
+deRfun cpuRtCharge(long id, long now, long runtime): long;
+deRfun cpuRtThrottled(long id, long now): long;

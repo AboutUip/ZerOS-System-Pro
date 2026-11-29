@@ -18,14 +18,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -58,7 +50,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun miss(long home, long addr, long count): void {
@@ -226,7 +218,7 @@ deRfun emitReady(long home, Tabs* tabs, long count): long {
     pending = pending - wrote;
     tabs.outAt = tabs.outAt + wrote;
     if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
     }
   }
   return 0L;
@@ -239,7 +231,7 @@ deRfun emitAt(long home, Tabs* tabs, long addr, long count): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(addr + done * 8L, obr::proc::bytes(home), chunk);
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (emitReady(home, tabs, chunk) != 0L) {
       return 2L;
     }
@@ -365,7 +357,7 @@ deRfun transformLine(long home, Tabs* tabs, long buf, long line, long len, long 
     pos = pos + 1L;
   }
   *newLen = filled;
-  copySpan(out, line, filled);
+  obr::oct::copy(out, line, filled);
   return 0L;
 }
 
@@ -388,7 +380,7 @@ deRfun pour(long home, Tabs* tabs, long buf, long work, long fd, long all): long
     }
     long pool = carryLen + n;
     if (n > 0L) {
-      copySpan(obr::proc::bytes(home), carryAt + carryLen * 8L, n);
+      obr::oct::copy(obr::proc::bytes(home), carryAt + carryLen * 8L, n);
       readOff = readOff + n;
     }
     long scan = 0L;
@@ -403,7 +395,7 @@ deRfun pour(long home, Tabs* tabs, long buf, long work, long fd, long all): long
         return 2L;
       }
       if (nl >= pool && n != 0L) {
-        copySpan(carryAt + scan * 8L, carryAt, pool - scan);
+        obr::oct::copy(carryAt + scan * 8L, carryAt, pool - scan);
         carryLen = pool - scan;
         break;
       }
@@ -412,7 +404,7 @@ deRfun pour(long home, Tabs* tabs, long buf, long work, long fd, long all): long
       if (nl < pool && u8(carryAt + nl * 8L) == 10L) {
         hasNl = 1L;
       }
-      copySpan(carryAt + scan * 8L, work, bodyLen);
+      obr::oct::copy(carryAt + scan * 8L, work, bodyLen);
       if (hasNl == 1L) {
         memory::storeOctet(10L, work + bodyLen * 8L);
         bodyLen = bodyLen + 1L;

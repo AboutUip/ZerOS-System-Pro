@@ -19,6 +19,7 @@
    诊断英文 ASCII，描述符 2，前缀 qsub:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -128,9 +129,9 @@ deRfun main(): int {
         long path = obr::proc::alloc(home, 8192L * 8L);
         long plen = nqsPath(dir, dirLen, 0L, path);
         /* 用 readdir 名字拼路径。 */
-        copySpan(dir, path, dirLen);
+        obr::oct::copy(dir, path, dirLen);
         memory::storeOctet(47L, path + dirLen * 8L);
-        copySpan(nameAt, path + (dirLen + 1L) * 8L, nlen);
+        obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
         plen = dirLen + 1L + nlen;
         if (nqsLoad(home, st, buf, path, plen) == 0L) {
           long vAt = 0L;
@@ -192,7 +193,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), buf + (bodyAt + bodyLen) * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), buf + (bodyAt + bodyLen) * 8L, got);
       bodyLen = bodyLen + got;
       if (got < 4096L) {
         break;
@@ -211,7 +212,7 @@ deRfun main(): int {
       if (got > 4096L) {
         got = 4096L;
       }
-      copySpan(obr::proc::bytes(home), buf + (bodyAt + bodyLen) * 8L, got);
+      obr::oct::copy(obr::proc::bytes(home), buf + (bodyAt + bodyLen) * 8L, got);
       bodyLen = bodyLen + got;
       if (got < 4096L) {
         break;

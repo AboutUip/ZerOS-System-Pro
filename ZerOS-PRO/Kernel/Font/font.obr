@@ -10,7 +10,9 @@ import obr.nas;
 import obr.os;
 
 deRfun fontBase(): long {
-  return 1048576L + 2L * 268435456L + 20480L;
+  /* @generated:begin font-base */
+  return 537939968L;
+  /* @generated:end font-base */
 }
 
 deRfun fontCount(): long {

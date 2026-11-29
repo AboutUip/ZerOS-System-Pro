@@ -1,0 +1,89 @@
+/* M-H：defer 与 @Destruct 共用同一条析构记录栈与同一 LIFO 序（后注册先执行），
+   四个出口全跑：作用域退出、return、失败传播、放弃清扫（__dtor_sweep_core）。
+   循环体 defer 每轮登记、每轮执行；没走到的语句不补跑（armed 标志）。
+   结果 0。 */
+#VERSION 2
+
+class Witness {
+  long sum;
+  deRfun Witness(): void { sum = 0L; }
+}
+
+class Res {
+  Witness w;
+  long tag;
+  deRfun Res(Witness x, long t): void { w = x; tag = t; }
+  @Destruct deRfun cleanup(): void { w.sum = w.sum * 10L + tag; }
+}
+
+deRfun mark(Witness w, long tag): void {
+  w.sum = w.sum * 10L + tag;
+}
+
+/* 作用域退出：defer 2、defer 1、对象 7 按注册逆序 → 217。 */
+deRfun scopeExit(Witness w): void {
+  Res a = new Res(w, 7L);
+  defer mark(w, 1L);
+  defer mark(w, 2L);
+}
+
+/* return：返回表达式先求值，再 defer 5、defer 4、对象 3 → 543。 */
+deRfun returnPath(Witness w): long {
+  Res a = new Res(w, 3L);
+  defer mark(w, 4L);
+  defer mark(w, 5L);
+  return 1L;
+}
+
+/* 失败传播：跳 catch 前 defer 8、defer 7、对象 6 → 876。 */
+@Fails deRfun failPath(Witness w): void {
+  Res a = new Res(w, 6L);
+  defer mark(w, 7L);
+  defer mark(w, 8L);
+  throw fail.of(9L);
+}
+
+/* 放弃清扫：reap 钩子换 PC 前的等价形态——直接调 __dtor_sweep_core。
+   记录链 LIFO：defer 3、defer 2、对象 1 → 321（清扫桩在登记它那一帧上重放）。 */
+deRfun sweepPath(Witness w): long {
+  Res a = new Res(w, 1L);
+  defer mark(w, 2L);
+  defer mark(w, 3L);
+  __zap__ {
+    call __dtor_sweep_core
+  }
+  return w.sum == 321L ? 0L : 1L;
+}
+
+/* 循环体是每轮的作用域：跑到的轮次登记并执行，continue 跳过的轮次不补跑。
+   第 1 轮 defer 1 → 1；第 2 轮跳过；第 3 轮 defer 3 → 13。 */
+deRfun loopPerRound(Witness w): void {
+  var[int] i = 0;
+  while (i < 3) {
+    i = i + 1;
+    if (i == 2) {
+      continue;
+    }
+    defer mark(w, i);
+  }
+}
+
+deRfun main(): int {
+  Witness w = new Witness();
+  scopeExit(w);
+  if (w.sum != 217L) return 1;
+  w.sum = 0L;
+  if (returnPath(w) != 1L || w.sum != 543L) return 2;
+  w.sum = 0L;
+  try {
+    failPath(w);
+  } catch (fail e) {
+    if (e.code != 9L) return 3;
+  }
+  if (w.sum != 876L) return 4;
+  w.sum = 0L;
+  if (sweepPath(w) != 0L) return 5;
+  w.sum = 0L;
+  loopPerRound(w);
+  return w.sum == 13L ? 0 : 6;
+}

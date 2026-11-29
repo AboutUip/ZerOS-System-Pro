@@ -11,8 +11,11 @@ deRfun main(): int {
     if (epoch < 0L) {
       obr::os::yield();
     } else {
-      obr::proc::feed(home);
-      obr::proc::present(home);
+      /* 没有新字节就不呈现。空呈现每帧要 30–40ms，会把文件调用排到主板后面。 */
+      long fed = obr::proc::feed(home);
+      if (fed > 0L) {
+        obr::proc::present(home);
+      }
     }
   }
   return 0;

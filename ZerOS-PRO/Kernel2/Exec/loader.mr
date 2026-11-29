@@ -1,0 +1,11 @@
+/* P2a ZZAP loader：构造最小映像的测试入口 + NAS 装载/校验入口。
+   真正的用户进程表由 Proc/Sys 接在 loaderInstall 之上。 */
+deRfun loaderImageAt(): long;
+deRfun loaderArena(long core): long;
+deRfun loaderSlot(): long;
+deRfun loaderCheckZap(long size): long;
+deRfun loaderPrepare(long core, long size): long;
+deRfun loaderInstall(long core, long pathAt, long* size): long;
+deRfun loaderBoot(string path, long core, long* size): long;
+deRfun loaderReadString(string path, long* size): long;
+deRfun loaderTest(): long;

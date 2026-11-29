@@ -1,0 +1,102 @@
+/* 核心 3。用 obrc -slot 3 编译。固件倒计时结束时�?schedule 这一核�?
+   �?/kernel/start 留在这里。成功时不写 5952：核�?2 还要装上其余映像�?
+   失败时写�?1，固件才清屏，避免一直停�?Starting�?*/
+import board;
+import obr.nas;
+import obr.os;
+import obr.atomic;
+
+deRfun main(): int {
+  /* 语义而非巧合�?952 是固�?监督核共享结束标志；失败路径每次写完整字后用
+     memory::fence() 发布，固件才不再停在 Starting�?*/
+  volatile long* done = (volatile long*)5952;
+  volatile long* loadStatus = (volatile long*)5960;
+  if (obr::nas::ready() != 1L) {
+    *loadStatus = 11L;
+    *done = 1L;
+    memory::fence();
+    halt();
+    return 0;
+  }
+  long kind = 0L;
+  long size = 0L;
+  /* /boot/kernel-select 存在时走 P2a；文件缺失即回旧内核�?
+     选择只看文件存在，旧内核 /kernel/start 始终保留�?*/
+  string kernelPath = "/kernel/start";
+  long selectKind = 0L;
+  long selectSize = 0L;
+  if (obr::nas::stat("/boot/kernel-select", &selectKind, &selectSize) == 0L) {
+    long p2aKind = 0L;
+    long p2aSize = 0L;
+    if (obr::nas::stat("/kernel/start.p2a", &p2aKind, &p2aSize) == 0L && p2aKind == 1L) {
+      kernelPath = "/kernel/start.p2a";
+    }
+  }
+  if (obr::nas::stat(kernelPath, &kind, &size) != 0L) {
+    *loadStatus = 12L;
+    *done = 1L;
+    memory::fence();
+    halt();
+    return 0;
+  }
+  if (kind != 1L || size < 1L || size > 2097152L) {
+    *loadStatus = 13L;
+    *done = 1L;
+    memory::fence();
+    halt();
+    return 0;
+  }
+  long handle = 0L;
+  if (obr::nas::open(kernelPath, 0L, &handle) != 0L) {
+    *loadStatus = 14L;
+    *done = 1L;
+    memory::fence();
+    halt();
+    return 0;
+  }
+  /* 暂存在核�?0 窗口中部：固件堆上限�?138900000 位，客核堆池从各自的 kArena+kSpan 起�?
+     不能放在核心 3 的堆池起点（944259072）：那里会被客任务的第一次分配覆盖，
+     监督核随后执行到被改写的指令并失败�?*/
+  long stage = 150000000L;
+  long offset = 0L;
+  long span = 256L * 1024L;
+  while (offset < size) {
+    long count = size - offset;
+    if (count > span) {
+      count = span;
+    }
+    long got = 0L;
+    long status = obr::nas::read(handle, offset, stage + offset * 8L, count, &got);
+    if (status != 0L || got < 1L) {
+      obr::nas::close(handle);
+      *loadStatus = 15L;
+    *done = 1L;
+      memory::fence();
+      halt();
+      return 0;
+    }
+    offset = offset + got;
+    if (got == span && span < 256L * 1024L * 1024L) {
+      span = span * 2L;
+    } else {
+      span = 256L * 1024L;
+    }
+  }
+  obr::nas::close(handle);
+  /* Let the BIOS reach a preemptible UI/dwell boundary before replacing core0. */
+  obr::os::dwell(50L);
+  obr::os::install(0L, stage, size);
+  obr::os::schedule(0L);
+  long waited = 0L;
+  while (waited < 5000L && *done == 0L) {
+    obr::os::dwell(1L);
+    waited = waited + 1L;
+  }
+  if (*done == 0L) {
+    *loadStatus = 2L;
+    *done = 2L;
+    memory::fence();
+  }
+  halt();
+  return 0;
+}

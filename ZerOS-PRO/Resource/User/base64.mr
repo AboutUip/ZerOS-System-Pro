@@ -1,0 +1,3 @@
+/* Base64（RFC 4648 标准字母表）。输入/输出都是位地址；输出带 NUL。 */
+deRfun base64Encode(long inAt, long inLen, long outAt): long;
+deRfun base64Decode(long inAt, long inLen, long outAt): long;

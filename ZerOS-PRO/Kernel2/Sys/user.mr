@@ -1,0 +1,9 @@
+/* P2a 用户态门的声明。用户帧在 bound 起点：
+   +0 号、+64..+384 六个参数、+448 返回。ZCP2 向量 0x10 是自愿 U→K 入口。 */
+deRfun userHome(long caller): long;
+deRfun userBlocked(): long;
+deRfun userExited(): long;
+deRfun userSyscall(long caller): long;
+/* 向量 0x03：不可解析的 fault；投递 SIGSEGV 状态并回收核心。 */
+deRfun userFault(long caller): long;
+deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core): long;

@@ -1,0 +1,100 @@
+/* P2a trap 入口：在 Thread 内核栈上构造 256 B 软件 trap frame
+   （64 B 硬件帧 + 192 B pt_regs，字段按 Sync-Contract §1 排列），
+   填 syscall 号/参数后交给分发器。真实 TVBR 向量 0x10 的硬件入口在 P2b
+   替换本函数；P2a 冻结的是寄存器/返回约定与帧布局。 */
+import trap;
+import syscall;
+
+deRfun trapVectors(): array[long] {
+  static array[long] table = new array[long](64);
+  return table;
+}
+
+deRfun trapVectorAllowed(long vector): long {
+  if (vector < 0L || vector >= 64L) {
+    return 0L;
+  }
+  return trapVectors()[vector];
+}
+
+deRfun trapInit(): long {
+  if (sizeof(PtRegs) != 24L * 64L) {
+    return -1L;
+  }
+  if (sizeof(HwFrame) != 8L * 64L) {
+    return -2L;
+  }
+  if (sizeof(TrapFrame) != 32L * 64L) {
+    return -3L;
+  }
+  if (offsetof(TrapFrame, regs) != 0L) {
+    return -4L;
+  }
+  if (offsetof(TrapFrame, hw) != 24L * 64L) {
+    return -5L;
+  }
+  if (offsetof(PtRegs, rax) != 0L) {
+    return -6L;
+  }
+  if (offsetof(PtRegs, r15) != 15L * 64L) {
+    return -7L;
+  }
+  if (offsetof(PtRegs, syscallNo) != 16L * 64L) {
+    return -8L;
+  }
+  if (offsetof(HwFrame, pc) != 0L) {
+    return -9L;
+  }
+  if (offsetof(HwFrame, sp) != 64L) {
+    return -10L;
+  }
+  array[long] vectors = trapVectors();
+  long index = 0L;
+  while (index < 64L) {
+    vectors[index] = 0L;
+    index = index + 1L;
+  }
+  vectors[0x03L] = 1L;
+  vectors[0x10L] = 1L;
+  vectors[0x11L] = 1L;
+  return 0L;
+}
+
+deRfun trapEntry(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  TrapFrame frame;
+  frame.regs.rax = nr;
+  frame.regs.rcx = 0L;
+  frame.regs.rdx = a2;
+  frame.regs.rbx = 0L;
+  frame.regs.rsp = 0L;
+  frame.regs.rbp = 0L;
+  frame.regs.rsi = a1;
+  frame.regs.rdi = a0;
+  frame.regs.r8 = a4;
+  frame.regs.r9 = a5;
+  frame.regs.r10 = a3;
+  frame.regs.r11 = 0L;
+  frame.regs.r12 = 0L;
+  frame.regs.r13 = 0L;
+  frame.regs.r14 = 0L;
+  frame.regs.r15 = 0L;
+  frame.regs.syscallNo = nr;
+  frame.regs.origRax = nr;
+  frame.regs.errno = 0L;
+  frame.regs.tls = 0L;
+  frame.regs.trapDepth = 0L;
+  frame.regs.reserved0 = 0L;
+  frame.regs.reserved1 = 0L;
+  frame.regs.reserved2 = 0L;
+
+  frame.hw.pc = 0L;
+  frame.hw.sp = 0L;
+  frame.hw.flags = 0L;
+  frame.hw.cause = TrapVector::Syscall;
+  frame.hw.error = 0L;
+  frame.hw.cap = 0L;
+  frame.hw.aux = 0L;
+  frame.hw.reserved = 0L;
+
+  return syscallFrame(&frame);
+}

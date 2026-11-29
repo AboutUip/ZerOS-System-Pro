@@ -1,0 +1,93 @@
+/* P2a 用户态库：ABI v2 门。用户帧在 bound 起点：
+   +0 号、+64..+384 六个参数、+448 返回；svc(16) 是唯一的自愿入口。 */
+namespace obr {
+namespace sys {
+deRfun home(): long;
+deRfun invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+deRfun write(long fd, long address, long count): long;
+deRfun read(long fd, long address, long count): long;
+deRfun openAt(long cstr, long flags): long;
+deRfun stat(long cstr, long address): long;
+deRfun chmod(long cstr, long mode): long;
+deRfun fchmod(long fd, long mode): long;
+deRfun chown(long cstr, long uid, long gid): long;
+deRfun fchown(long fd, long uid, long gid): long;
+deRfun mkdir(long cstr, long mode): long;
+deRfun rmdir(long cstr): long;
+deRfun unlink(long cstr): long;
+deRfun rename(long oldCstr, long newCstr): long;
+deRfun close(long fd): long;
+deRfun getdents(long fd, long address, long count): long;
+/* 管道两端的 fd 写在 home+2048 / home+2112。 */
+deRfun pipe(long home): long;
+deRfun pipeRead(long home): long;
+deRfun pipeWrite(long home): long;
+/* path 先写成 home+16384 的计数字符串；core 是 4..7。 */
+deRfun spawn(long home, string path, long stdIn, long stdOut, long core): long;
+/* 路径已经写成 home+16384 的计数字符串时直接用它。 */
+deRfun spawnAt(long home, long pathAt, long stdIn, long stdOut, long core): long;
+/* 状态写到 home+3072 的字节地址。 */
+deRfun wait(long home): long;
+deRfun waitNoHang(long home): long;
+deRfun dup2(long fd, long target): long;
+deRfun exit(long code): long;
+deRfun yield(): long;
+deRfun tcgetattr(long fd, long address): long;
+deRfun tcsetattr(long fd, long address): long;
+deRfun ioctl(long fd, long request, long address): long;
+deRfun kill(long pid, long sig): long;
+deRfun sigprocmask(long mask): long;
+deRfun auditCount(): long;
+deRfun auditRead(long index, long address): long;
+deRfun authMint(long targetUid, long targetGid, long ttyFd, long purpose): long;
+deRfun authCommit(long token, long flagsAt): long;
+deRfun getrandom(long address, long count, long flags): long;
+deRfun getrlimit(long resource, long address): long;
+deRfun setrlimit(long resource, long address): long;
+deRfun procCount(): long;
+deRfun procRead(long index, long address): long;
+deRfun memInfo(long address): long;
+deRfun vfsInfo(long address): long;
+deRfun ttyName(long address): long;
+deRfun sessionCount(): long;
+deRfun sessionRead(long index, long address): long;
+deRfun wtmpCount(): long;
+deRfun wtmpRead(long index, long address): long;
+deRfun benchGate(): long;
+deRfun benchFull(): long;
+deRfun signal(long sig, long action): long;
+deRfun sigaction(long sig, fn(long): void handler, long action): long;
+deRfun getpid(): long;
+deRfun sleep(long seconds, long nanoseconds): long;
+deRfun clockGettime(long address): long;
+deRfun getcwd(long address): long;
+deRfun chdir(long address): long;
+deRfun sigpending(): long;
+deRfun sigclear(long sig): long;
+deRfun sigwait(long mask): long;
+deRfun setpgid(long pid, long pgid): long;
+deRfun getpgid(long pid): long;
+deRfun setsid(): long;
+deRfun getsid(long pid): long;
+deRfun tcsetpgrp(long fd, long pgid): long;
+deRfun tcgetpgrp(long fd): long;
+deRfun umask(long mode): long;
+deRfun getuid(): long;
+deRfun geteuid(): long;
+deRfun getgid(): long;
+deRfun getegid(): long;
+deRfun setuid(long uid): long;
+deRfun setgid(long gid): long;
+deRfun argc(long home): long;
+deRfun argLen(long home, long index): long;
+deRfun argPtr(long home, long index): long;
+deRfun envc(long home): long;
+deRfun envLen(long home, long index): long;
+deRfun envPtr(long home, long index): long;
+/* 把参数块的 UTF-8 字节抄成 home+16384 的 C 字符串。 */
+deRfun cstr(long home, long at, long count): long;
+deRfun putc(long fd, long home, long value): long;
+deRfun puts(long fd, long home, string text): long;
+deRfun putnum(long fd, long home, long value): long;
+}
+}

@@ -1,0 +1,58 @@
+{
+  "schema": "zeros.bringup.p2b8/1",
+  "tvbr": {
+    "baseBytes": 16777216,
+    "bytesPerCore": 1024,
+    "strideBytes": 4096,
+    "alignBytes": 4096,
+    "cores": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ]
+  },
+  "apBoot": {
+    "probeCores": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "record": {
+      "baseBytes": 132096,
+      "bytes": 256,
+      "strideBytes": 256,
+      "alignBytes": 64,
+      "maxAps": 7,
+      "limitBytes": 33685504
+    },
+    "kcpu": {
+      "placement": "slotTop",
+      "reserveBytes": 131072,
+      "controlBytes": 32768,
+      "bootBytes": 16384,
+      "irqStackBytes": 16384,
+      "estkBytes": 16384,
+      "guardBytes": 64,
+      "alignBytes": 4096,
+      "maxAps": 7
+    },
+    "startupWindow": {
+      "kind": "slot",
+      "bytes": 33554432
+    },
+    "userWindow": {
+      "reserveRole": "kcpu",
+      "virqPageBytes": 4096
+    },
+    "deadlineMs": 5000
+  }
+}

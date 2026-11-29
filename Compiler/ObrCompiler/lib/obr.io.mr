@@ -1,0 +1,49 @@
+/* 流式输入输出。函数体编成 /lib/obr.io.zdll：缓冲和设备状态不随程序编译，
+   调用方只拿到失败值。输出建在 obr.print 的 4096 八位组缓冲上；
+   fd 读写建在 obr.proc 的按块 read/write（窗口字节区 home + 131072，一次最多 262144）。
+   行读状态是 lineOpen 分配的堆块：+0 描述符、+64 文件偏移、+128 缓存起点、
+   +192 缓存终点、+256 到末尾、+512 起 4096 个八位组的缓存，整块 33280 位。
+   编 .zdll 时把 obr.print、obr.proc、obr.oct、obr.text 的实现一起交给编译器
+   （examples/io-print.obr 的头注有命令）；本库自带一份 obr.print 的缓冲，
+   同一程序不要同时用 obr.print.zdll 和 obr.io.zdll 写同一个流。
+   新 API 走失败值：1 输出失败；2 分配失败；8 没有完整行；9 参数、编码或容量不对；
+   10 行超过调用方缓冲区；101..107 内核 read/write 状态（100 + 状态）。
+   失败时出参不写。 */
+namespace obr {
+namespace io {
+/* 追加字符串并交出缓冲（obr.print 的换行规则仍生效）。 */
+@Fails deRfun print(long home, string text): void;
+/* 追加字符串再加一个换行。 */
+@Fails deRfun println(long home, string text): void;
+/* 追加一段八位组（span 是位地址 + 个数）。 */
+@Fails deRfun printBytes(long home, span[byte] buf): void;
+/* 把 obr.print 缓冲里剩下的字节写到描述符 1。 */
+@Fails deRfun flush(long home): void;
+
+/* 从描述符 fd 的 offset（八位组）读一块，buf 的 .count 是容量。
+   返回实际读到的个数；内核状态非 0 时 fail.of(100 + 状态)。 */
+@Fails deRfun read(long home, long fd, long offset, span[byte] buf): long;
+/* 写一块，返回实际写出的个数。 */
+@Fails deRfun write(long home, long fd, long offset, span[byte] buf): long;
+/* 反复写，直到写完或写不动；返回总个数。没有进展是 9。 */
+@Fails deRfun writeAll(long home, long fd, long offset, span[byte] buf): long;
+/* 把 string 按 UTF-8 写进窗口字节区再写到 fd。返回写出的八位组数。 */
+@Fails deRfun writeText(long home, long fd, long offset, string text): long;
+
+/* 分配一份行读状态，从 fd 的 0 偏移开始。用完交给 lineClose。 */
+@Fails deRfun lineOpen(long home, long fd): long;
+/* 释放 lineOpen 的状态块。 */
+deRfun lineClose(long home, long state): void;
+/* 读一行到 line（容量 = .count），去掉行尾 \n 和紧邻的 \r。
+   返回 0 = 读到一行；1 = 文件末尾且没有更多字节（used 是最后一段残行）；
+   fail 9 = 参数错，fail 10 = 这一行比 line 能放的长（已消费的前缀不回退，
+   行缓冲要按最长行给足）。 */
+@Fails deRfun readLine(long home, long state, span[byte] line, out long used): long;
+
+/* 纯函数：在 buf 的前 used 个八位组里找第一个换行，返回下标；没有或 used 越界是 -1。 */
+deRfun lineEnd(span[byte] buf, long used): long;
+/* 纯函数：交出第一行（去掉 \n 和紧邻的 \r），consumed 是包括换行在内的八位组数。
+   没有换行是 8，used 越界是 9。返回的 span 指向 buf 本身，不复制。 */
+@Fails deRfun lineFirst(span[byte] buf, long used, out long consumed): span[byte];
+}
+}

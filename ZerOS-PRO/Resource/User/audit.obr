@@ -1,0 +1,11 @@
+/* P3 audit：打印审计环记录数。 */
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  obr::sys::puts(1L, home, "audit records=");
+  obr::sys::putnum(1L, home, obr::sys::auditCount());
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

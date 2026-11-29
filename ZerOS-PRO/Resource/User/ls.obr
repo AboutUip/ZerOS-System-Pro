@@ -1,0 +1,36 @@
+/* P2a 用户态 ls：列当前 VFS 根目录。getdents 每次返回一条记录：
+   +0 节点、+8 下标、+16 记录长、+18 种类、+19 名字（NUL 结尾）。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long path = home + 16384L;
+  memory::storeOctet(47L, path);
+  memory::storeOctet(0L, path + 8L);
+  long fd = obr::sys::openAt(path, 0L);
+  if (fd < 0L) {
+    obr::sys::puts(2L, home, "ls: cannot open /\n");
+    obr::sys::exit(2L);
+  }
+  while (1) {
+    long got = obr::sys::getdents(fd, home + 131072L, 4096L);
+    if (got <= 0L) {
+      break;
+    }
+    long name = home + 131072L + 19L * 8L;
+    long index = 0L;
+    while (1) {
+      long value = memory::loadOctet(name + index * 8L);
+      if (value == 0L) {
+        break;
+      }
+      obr::sys::putc(1L, home, value);
+      index = index + 1L;
+    }
+    obr::sys::putc(1L, home, 10L);
+  }
+  obr::sys::close(fd);
+  obr::sys::exit(0L);
+  return 0;
+}

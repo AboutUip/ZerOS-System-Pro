@@ -37,14 +37,6 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
-}
-
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
@@ -72,7 +64,7 @@ deRfun sedDie(Sed* s, string msg): void {
 
 deRfun plantPath(long home, long addr, long count): void {
   memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun writePartial(Sed* s, long count): void {
@@ -85,7 +77,7 @@ deRfun writePartial(Sed* s, long count): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(s.line + off * 8L, obr::proc::bytes(s.home), chunk);
+    obr::oct::copy(s.line + off * 8L, obr::proc::bytes(s.home), chunk);
     obr::proc::write(s.home, 1L, 0L, chunk);
     off = off + chunk;
   }
@@ -116,7 +108,7 @@ deRfun writeLine(Sed* s): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    copySpan(s.line + off * 8L, obr::proc::bytes(s.home), chunk);
+    obr::oct::copy(s.line + off * 8L, obr::proc::bytes(s.home), chunk);
     obr::proc::write(s.home, 1L, 0L, chunk);
     off = off + chunk;
   }
@@ -267,7 +259,7 @@ deRfun holdCopy(Sed* s): void {
   long old = s.hold;
   long oldCap = s.holdCap;
   s.hold = obr::proc::alloc(s.home, s.lineLen * 8L);
-  copySpan(s.line, s.hold, s.lineLen);
+  obr::oct::copy(s.line, s.hold, s.lineLen);
   s.holdLen = s.lineLen;
   s.holdCap = s.lineLen;
   if (old != 0L) {
@@ -281,11 +273,11 @@ deRfun holdAppend(Sed* s): void {
   long neoLen = s.holdLen + s.lineLen + 1L;
   long neo = obr::proc::alloc(s.home, neoLen * 8L);
   if (s.holdLen > 0L) {
-    copySpan(s.hold, neo, s.holdLen);
+    obr::oct::copy(s.hold, neo, s.holdLen);
   }
   if (s.lineLen > 0L) {
     memory::storeOctet(10L, neo + s.holdLen * 8L);
-    copySpan(s.line, neo + (s.holdLen + 1L) * 8L, s.lineLen);
+    obr::oct::copy(s.line, neo + (s.holdLen + 1L) * 8L, s.lineLen);
     s.holdLen = s.holdLen + 1L + s.lineLen;
   }
   s.hold = neo;
@@ -299,7 +291,7 @@ deRfun lineFromHold(Sed* s): void {
   long old = s.line;
   long oldCap = s.lineCap;
   s.line = obr::proc::alloc(s.home, s.holdLen * 8L);
-  copySpan(s.hold, s.line, s.holdLen);
+  obr::oct::copy(s.hold, s.line, s.holdLen);
   s.lineLen = s.holdLen;
   s.lineCap = s.holdLen;
   if (old != 0L) {
@@ -516,7 +508,7 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
       long oldCap = s.lineCap;
       long neoLen = s.lineLen - cut;
       long neo = obr::proc::alloc(s.home, neoLen * 8L);
-      copySpan(s.line + cut * 8L, neo, neoLen);
+      obr::oct::copy(s.line + cut * 8L, neo, neoLen);
       s.line = neo;
       s.lineLen = neoLen;
       s.lineCap = neoLen;
@@ -544,9 +536,9 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
       long oldCap = s.lineCap;
       long neoLen = s.lineLen + 1L + s.holdLen;
       long neo = obr::proc::alloc(s.home, neoLen * 8L);
-      copySpan(s.line, neo, s.lineLen);
+      obr::oct::copy(s.line, neo, s.lineLen);
       memory::storeOctet(10L, neo + s.lineLen * 8L);
-      copySpan(s.hold, neo + (s.lineLen + 1L) * 8L, s.holdLen);
+      obr::oct::copy(s.hold, neo + (s.lineLen + 1L) * 8L, s.holdLen);
       s.line = neo;
       s.lineLen = neoLen;
       s.lineCap = neoLen;
@@ -594,9 +586,9 @@ deRfun runCmdAt(Sed* s, long cmd, long len): long {
       long newCap = s.lineCap;
       long neoLen = oldLen + 1L + newLen;
       long neo = obr::proc::alloc(s.home, neoLen * 8L);
-      copySpan(old, neo, oldLen);
+      obr::oct::copy(old, neo, oldLen);
       memory::storeOctet(10L, neo + oldLen * 8L);
-      copySpan(newLine, neo + (oldLen + 1L) * 8L, newLen);
+      obr::oct::copy(newLine, neo + (oldLen + 1L) * 8L, newLen);
       s.line = neo;
       s.lineLen = neoLen;
       s.lineCap = neoLen;
@@ -914,9 +906,9 @@ deRfun appendScript(Sed* s, long text, long len): void {
   long oldLen = s.scriptLen;
   long neo = obr::proc::alloc(s.home, (s.scriptLen + len) * 8L);
   if (s.scriptLen > 0L) {
-    copySpan(s.script, neo, s.scriptLen);
+    obr::oct::copy(s.script, neo, s.scriptLen);
   }
-  copySpan(text, neo + s.scriptLen * 8L, len);
+  obr::oct::copy(text, neo + s.scriptLen * 8L, len);
   s.script = neo;
   s.scriptLen = s.scriptLen + len;
   if (old != 0L) {

@@ -436,11 +436,38 @@ struct Vout {
         }
         const gpu = navigator.gpu;
         if (device === null) {
-          const adapter = await gpu.requestAdapter();
+          /* 首次打开页面时浏览器的 GPU 进程可能还没起来，requestAdapter 会长时间不返回。
+             每 2 秒让出一次、最多等 16 秒；超时才报错，避免第一次进页面永远停在主板线程。 */
+          let adapter: GPUAdapter | null = null;
+          for (let attempt = 0; attempt < 8 && adapter === null; attempt += 1) {
+            adapter = await Promise.race([
+              gpu.requestAdapter(),
+              new Promise<null>((resolve) => {
+                setTimeout((): void => {
+                  resolve(null);
+                }, 2000);
+              }),
+            ]);
+            if (adapter === null) {
+              await new Promise<void>((resolve) => {
+                setTimeout(resolve, 250);
+              });
+            }
+          }
           if (adapter === null) {
             fail("没有 WebGPU 适配器");
           }
-          device = await adapter.requestDevice();
+          device = await Promise.race([
+            adapter.requestDevice(),
+            new Promise<null>((resolve) => {
+              setTimeout((): void => {
+                resolve(null);
+              }, 8000);
+            }),
+          ]);
+          if (device === null) {
+            fail("WebGPU 设备没有就绪");
+          }
           sampler = device.createSampler({ magFilter: "nearest", minFilter: "nearest" });
           white = device.createTexture({
             size: { width: 1, height: 1 },

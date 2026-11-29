@@ -1,0 +1,176 @@
+/* SHA-256。所有 32-bit 中间值用 0xFFFFFFFF 掩码；输出 32 字节大端。 */
+import memory;
+import sha256;
+
+deRfun shaK(): array[long] {
+  static array[long] k = new array[long](64);
+  return k;
+}
+
+deRfun shaW(): array[long] {
+  static array[long] w = new array[long](64);
+  return w;
+}
+
+deRfun shaH(): array[long] {
+  static array[long] h = new array[long](8);
+  return h;
+}
+
+deRfun shaBlockBytes(): array[long] {
+  static array[long] block = new array[long](64);
+  return block;
+}
+
+deRfun shaInitK(): void {
+  static var[long] ready = 0L;
+  if (ready == 1L) {
+    return;
+  }
+  array[long] k = shaK();
+  k[0L] = 0x428a2f98L; k[1L] = 0x71374491L; k[2L] = 0xb5c0fbcfL; k[3L] = 0xe9b5dba5L;
+  k[4L] = 0x3956c25bL; k[5L] = 0x59f111f1L; k[6L] = 0x923f82a4L; k[7L] = 0xab1c5ed5L;
+  k[8L] = 0xd807aa98L; k[9L] = 0x12835b01L; k[10L] = 0x243185beL; k[11L] = 0x550c7dc3L;
+  k[12L] = 0x72be5d74L; k[13L] = 0x80deb1feL; k[14L] = 0x9bdc06a7L; k[15L] = 0xc19bf174L;
+  k[16L] = 0xe49b69c1L; k[17L] = 0xefbe4786L; k[18L] = 0x0fc19dc6L; k[19L] = 0x240ca1ccL;
+  k[20L] = 0x2de92c6fL; k[21L] = 0x4a7484aaL; k[22L] = 0x5cb0a9dcL; k[23L] = 0x76f988daL;
+  k[24L] = 0x983e5152L; k[25L] = 0xa831c66dL; k[26L] = 0xb00327c8L; k[27L] = 0xbf597fc7L;
+  k[28L] = 0xc6e00bf3L; k[29L] = 0xd5a79147L; k[30L] = 0x06ca6351L; k[31L] = 0x14292967L;
+  k[32L] = 0x27b70a85L; k[33L] = 0x2e1b2138L; k[34L] = 0x4d2c6dfcL; k[35L] = 0x53380d13L;
+  k[36L] = 0x650a7354L; k[37L] = 0x766a0abbL; k[38L] = 0x81c2c92eL; k[39L] = 0x92722c85L;
+  k[40L] = 0xa2bfe8a1L; k[41L] = 0xa81a664bL; k[42L] = 0xc24b8b70L; k[43L] = 0xc76c51a3L;
+  k[44L] = 0xd192e819L; k[45L] = 0xd6990624L; k[46L] = 0xf40e3585L; k[47L] = 0x106aa070L;
+  k[48L] = 0x19a4c116L; k[49L] = 0x1e376c08L; k[50L] = 0x2748774cL; k[51L] = 0x34b0bcb5L;
+  k[52L] = 0x391c0cb3L; k[53L] = 0x4ed8aa4aL; k[54L] = 0x5b9cca4fL; k[55L] = 0x682e6ff3L;
+  k[56L] = 0x748f82eeL; k[57L] = 0x78a5636fL; k[58L] = 0x84c87814L; k[59L] = 0x8cc70208L;
+  k[60L] = 0x90befffaL; k[61L] = 0xa4506cebL; k[62L] = 0xbef9a3f7L; k[63L] = 0xc67178f2L;
+  ready = 1L;
+}
+
+deRfun shaRotr(long value, long bits): long {
+  return ((value >> bits) | (value << (32L - bits))) & 0xFFFFFFFFL;
+}
+
+deRfun shaBlockGlobal(): void {
+  array[long] w = shaW();
+  array[long] block = shaBlockBytes();
+  array[long] k = shaK();
+  long index = 0L;
+  while (index < 16L) {
+    w[index] = ((block[index * 4L] << 24L)
+        | (block[index * 4L + 1L] << 16L)
+        | (block[index * 4L + 2L] << 8L)
+        | block[index * 4L + 3L]) & 0xFFFFFFFFL;
+    index = index + 1L;
+  }
+  while (index < 64L) {
+    long x = w[index - 15L];
+    long y = w[index - 2L];
+    long s0 = shaRotr(x, 7L) ^ shaRotr(x, 18L) ^ (x >> 3L);
+    long s1 = shaRotr(y, 17L) ^ shaRotr(y, 19L) ^ (y >> 10L);
+    w[index] = (w[index - 16L] + s0 + w[index - 7L] + s1) & 0xFFFFFFFFL;
+    index = index + 1L;
+  }
+  array[long] h = shaH();
+  long a = h[0L];
+  long b = h[1L];
+  long c = h[2L];
+  long d = h[3L];
+  long e = h[4L];
+  long f = h[5L];
+  long g = h[6L];
+  long hh = h[7L];
+  index = 0L;
+  while (index < 64L) {
+    long bigS1 = shaRotr(e, 6L) ^ shaRotr(e, 11L) ^ shaRotr(e, 25L);
+    long choose = (e & f) ^ ((~e) & g);
+    long temp1 = (hh + bigS1 + choose + k[index] + w[index]) & 0xFFFFFFFFL;
+    long bigS0 = shaRotr(a, 2L) ^ shaRotr(a, 13L) ^ shaRotr(a, 22L);
+    long majority = (a & b) ^ (a & c) ^ (b & c);
+    long temp2 = (bigS0 + majority) & 0xFFFFFFFFL;
+    hh = g;
+    g = f;
+    f = e;
+    e = (d + temp1) & 0xFFFFFFFFL;
+    d = c;
+    c = b;
+    b = a;
+    a = (temp1 + temp2) & 0xFFFFFFFFL;
+    index = index + 1L;
+  }
+  h[0L] = (h[0L] + a) & 0xFFFFFFFFL;
+  h[1L] = (h[1L] + b) & 0xFFFFFFFFL;
+  h[2L] = (h[2L] + c) & 0xFFFFFFFFL;
+  h[3L] = (h[3L] + d) & 0xFFFFFFFFL;
+  h[4L] = (h[4L] + e) & 0xFFFFFFFFL;
+  h[5L] = (h[5L] + f) & 0xFFFFFFFFL;
+  h[6L] = (h[6L] + g) & 0xFFFFFFFFL;
+  h[7L] = (h[7L] + hh) & 0xFFFFFFFFL;
+}
+
+deRfun sha256(long address, long length, long outAddress): long {
+  if (length < 0L) {
+    return -22L;
+  }
+  shaInitK();
+  array[long] h = shaH();
+  h[0L] = 0x6a09e667L;
+  h[1L] = 0xbb67ae85L;
+  h[2L] = 0x3c6ef372L;
+  h[3L] = 0xa54ff53aL;
+  h[4L] = 0x510e527fL;
+  h[5L] = 0x9b05688cL;
+  h[6L] = 0x1f83d9abL;
+  h[7L] = 0x5be0cd19L;
+  array[long] block = shaBlockBytes();
+  long offset = 0L;
+  while (length - offset >= 64L) {
+    long index = 0L;
+    while (index < 64L) {
+      block[index] = memory::loadOctet(address + (offset + index) * 8L) & 0xFFL;
+      index = index + 1L;
+    }
+    shaBlockGlobal();
+    offset = offset + 64L;
+  }
+  long remaining = length - offset;
+  long index = 0L;
+  while (index < 64L) {
+    block[index] = 0L;
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < remaining) {
+    block[index] = memory::loadOctet(address + (offset + index) * 8L) & 0xFFL;
+    index = index + 1L;
+  }
+  block[remaining] = 0x80L;
+  if (remaining >= 56L) {
+    shaBlockGlobal();
+    index = 0L;
+    while (index < 64L) {
+      block[index] = 0L;
+      index = index + 1L;
+    }
+  }
+  long bits = length * 8L;
+  block[63L] = bits & 0xFFL;
+  block[62L] = (bits >> 8L) & 0xFFL;
+  block[61L] = (bits >> 16L) & 0xFFL;
+  block[60L] = (bits >> 24L) & 0xFFL;
+  block[59L] = (bits >> 32L) & 0xFFL;
+  block[58L] = (bits >> 40L) & 0xFFL;
+  block[57L] = (bits >> 48L) & 0xFFL;
+  block[56L] = (bits >> 56L) & 0xFFL;
+  shaBlockGlobal();
+  index = 0L;
+  while (index < 8L) {
+    long word = h[index];
+    memory::storeOctet((word >> 24L) & 0xFFL, outAddress + (index * 4L) * 8L);
+    memory::storeOctet((word >> 16L) & 0xFFL, outAddress + (index * 4L + 1L) * 8L);
+    memory::storeOctet((word >> 8L) & 0xFFL, outAddress + (index * 4L + 2L) * 8L);
+    memory::storeOctet(word & 0xFFL, outAddress + (index * 4L + 3L) * 8L);
+    index = index + 1L;
+  }
+  return 0L;
+}

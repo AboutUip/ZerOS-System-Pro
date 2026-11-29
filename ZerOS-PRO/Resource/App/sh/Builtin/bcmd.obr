@@ -4,6 +4,7 @@
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import memory;
+import obr.oct;
 import obr.proc;
 import obr.line;
 import bcore;
@@ -243,7 +244,7 @@ deRfun bcReadCwd(long home, long dest): long {
   if (count < 1L || count > 8192L) {
     return -1L;
   }
-  copySpan(obr::proc::bytes(home), dest, count);
+  obr::oct::copy(obr::proc::bytes(home), dest, count);
   return count;
 }
 
@@ -282,13 +283,6 @@ deRfun bcLogicalOk(long addr, long count): long {
 
 
 deRfun bcPwd(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long {
-  long physical = work + 42000L;
-  long other = work + 52000L;
-  long physicalLen = bcReadCwd(home, physical);
-  if (physicalLen < 1L) {
-    sayErr(home, "sh: pwd: cannot get current directory\n");
-    return 1L;
-  }
   long logical = 1L;
   long at = command + 1L;
   while (at < cmdArgc(cmd)) {
@@ -319,26 +313,26 @@ deRfun bcPwd(long home, long bs, long state, long work, long out, long env, long
     sayErr(home, "sh: pwd: too many arguments\n");
     return 1L;
   }
-  long out2 = physical;
-  long outLen = physicalLen;
+  long out2 = 0L;
+  long outLen = 0L;
+  /* -L 按逻辑路径处理 PWD；-P 按物理路径。 */
   if (logical == 1L) {
     long value = 0L;
     long valueLen = 0L;
     if (envByName(env, work, "PWD", &value, &valueLen) == 1L && bcLogicalOk(value, valueLen) == 1L) {
-      plantRaw(home, value, valueLen);
-      if (obr::proc::chdir(home) == 0L) {
-        long seen = bcReadCwd(home, other);
-        plantRaw(home, physical, physicalLen);
-        if (obr::proc::chdir(home) != 0L) {
-          sayErr(home, "sh: pwd: cannot restore current directory\n");
-          return 1L;
-        }
-        if (seen == physicalLen && bcSame(other, seen, physical, physicalLen) == 1L) {
-          out2 = value;
-          outLen = valueLen;
-        }
-      }
+      out2 = value;
+      outLen = valueLen;
     }
+  }
+  if (outLen < 1L) {
+    long physical = work + 42000L;
+    long physicalLen = bcReadCwd(home, physical);
+    if (physicalLen < 1L) {
+      sayErr(home, "sh: pwd: cannot get current directory\n");
+      return 1L;
+    }
+    out2 = physical;
+    outLen = physicalLen;
   }
   saySpan(home, work, out2, outLen);
   say(home, work, "\n");

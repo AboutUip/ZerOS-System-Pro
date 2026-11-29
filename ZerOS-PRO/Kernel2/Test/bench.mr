@@ -1,0 +1,6 @@
+/* P2a ABI microbench smoke：null/getpid/yield + fork/exit/wait 的重复调用。
+   完整 1M/10k 预算在 P2a.4 Gate harness 跑；boot 只跑小样本，避免拖慢启动。 */
+deRfun benchRun(): long;
+deRfun benchGate(): long;
+/* P2a Gate：null/getpid 1M + fork/exit/wait 10k；只由 Gate harness 调用。 */
+deRfun benchFull(): long;

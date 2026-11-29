@@ -49,6 +49,8 @@ export namespace ZerOS {
         WireLoopback: 0,
         /** 线：UDP 数据报。一帧放进一个数据报。 */
         WireUdp: 1,
+        /** 线：独立虚拟交换机。默认线；不打开宿主 UdpSocket。 */
+        WireVirtual: 2,
       } as const;
     }
   }

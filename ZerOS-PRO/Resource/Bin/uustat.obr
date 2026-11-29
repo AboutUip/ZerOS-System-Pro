@@ -15,6 +15,7 @@
    诊断英文 ASCII，描述符 2，前缀 uustat:。结束用服务 28。 */
 #DYN
 import memory;
+import obr.oct;
 import obr.proc;
 import arg;
 import binutil;
@@ -96,9 +97,9 @@ deRfun main(): int {
   }
   if (killLen > 0L) {
     long p = obr::proc::alloc(home, 8192L * 8L);
-    copySpan(dir, p, dirLen);
+    obr::oct::copy(dir, p, dirLen);
     putText(p, dirLen, "/job.");
-    copySpan(killAt, p + (dirLen + 5L) * 8L, killLen);
+    obr::oct::copy(killAt, p + (dirLen + 5L) * 8L, killLen);
     plant(home, p, dirLen + 5L + killLen);
     if (obr::proc::unlink(home) != 0L) {
       writeErr(home, "uustat: ");
@@ -111,9 +112,9 @@ deRfun main(): int {
   if (rerunLen > 0L) {
     /* 重排：state:Q。 */
     long p = obr::proc::alloc(home, 8192L * 8L);
-    copySpan(dir, p, dirLen);
+    obr::oct::copy(dir, p, dirLen);
     putText(p, dirLen, "/job.");
-    copySpan(rerunAt, p + (dirLen + 5L) * 8L, rerunLen);
+    obr::oct::copy(rerunAt, p + (dirLen + 5L) * 8L, rerunLen);
     long plen = dirLen + 5L + rerunLen;
     plant(home, p, plen);
     if (obr::proc::open(home, 0L) != 0L) {
@@ -149,9 +150,9 @@ deRfun main(): int {
       long nameAt = obr::proc::bytes(home);
       if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
         long p = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(dir, p, dirLen);
+        obr::oct::copy(dir, p, dirLen);
         memory::storeOctet(47L, p + dirLen * 8L);
-        copySpan(nameAt, p + (dirLen + 1L) * 8L, nlen);
+        obr::oct::copy(nameAt, p + (dirLen + 1L) * 8L, nlen);
         long plen = dirLen + 1L + nlen;
         plant(home, p, plen);
         if (obr::proc::open(home, 0L) == 0L) {
@@ -169,7 +170,7 @@ deRfun main(): int {
             if (got > 4096L) {
               got = 4096L;
             }
-            copySpan(obr::proc::bytes(home), text + total * 8L, got);
+            obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
             total = total + got;
             if (got < 4096L) {
               break;
@@ -199,9 +200,9 @@ deRfun main(): int {
           if (isQ == 1L && destLen > 0L) {
             /* data.<N> 拷到 dest。 */
             long dp = obr::proc::alloc(home, 8192L * 8L);
-            copySpan(dir, dp, dirLen);
+            obr::oct::copy(dir, dp, dirLen);
             putText(dp, dirLen, "/data.");
-            copySpan(nameAt + 32L, dp + (dirLen + 6L) * 8L, nlen - 4L);
+            obr::oct::copy(nameAt + 32L, dp + (dirLen + 6L) * 8L, nlen - 4L);
             plant(home, dp, dirLen + 6L + nlen - 4L);
             if (obr::proc::open(home, 0L) == 0L) {
               long sfd = obr::proc::slot(home, 192L);
@@ -260,9 +261,9 @@ deRfun main(): int {
       if (brief == 0L) {
         /* 读 state 与 dest。 */
         long p = obr::proc::alloc(home, 8192L * 8L);
-        copySpan(dir, p, dirLen);
+        obr::oct::copy(dir, p, dirLen);
         memory::storeOctet(47L, p + dirLen * 8L);
-        copySpan(nameAt, p + (dirLen + 1L) * 8L, nlen);
+        obr::oct::copy(nameAt, p + (dirLen + 1L) * 8L, nlen);
         plant(home, p, dirLen + 1L + nlen);
         if (obr::proc::open(home, 0L) == 0L) {
           long fd = obr::proc::slot(home, 192L);

@@ -191,6 +191,16 @@ deRfun sayErrMissing(long home, string lead, long addr, long count, string tail)
 }
 
 /* 提示符加当前行，再抹掉变短的尾巴，光标退回到插入点。一次交给流。 */
+/* 提示符里的用户名。登录程序把 USER 写进工作区；没有就退回 root。 */
+deRfun placeUser(long paint, long at, long work): long {
+  long userLen = memory::load64(userLenAt(work));
+  if (userLen > 0L && userLen < 64L) {
+    moveOctets(userAt(work), paint + at * 8L, userLen);
+    return at + userLen;
+  }
+  return placeText(paint, at, "root");
+}
+
 deRfun paintEdit(long home, long state, long work): void {
   long paint = screenAt(work);
   long at = 0L;
@@ -199,7 +209,8 @@ deRfun paintEdit(long home, long state, long work): void {
   if (obr::line::editBody(state) == 1L) {
     at = placeText(paint, at, "> ");
   } else {
-    at = placeText(paint, at, "root@zeros:");
+    at = placeUser(paint, at, work);
+    at = placeText(paint, at, "@zeros:");
     long cwdLen = memory::load64(cwdLenAt(work));
     moveOctets(cwdAt(work), paint + at * 8L, cwdLen);
     at = at + cwdLen;
@@ -271,7 +282,8 @@ deRfun paintMark(long home, long work): void {
 
 deRfun paintPrompt(long home, long work): void {
   long paint = screenAt(work);
-  long at = placeText(paint, 0L, "root@zeros:");
+  long at = placeUser(paint, 0L, work);
+  at = placeText(paint, at, "@zeros:");
   long cwdLen = memory::load64(cwdLenAt(work));
   moveOctets(cwdAt(work), paint + at * 8L, cwdLen);
   at = at + cwdLen;

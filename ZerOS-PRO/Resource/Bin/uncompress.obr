@@ -103,30 +103,62 @@ deRfun readFully(long home, long fd, long off, long count): long {
   return 0L;
 }
 
-deRfun getBit(long home, long fd, long* inOff, long* acc, long* accBits): long {
-  if (*accBits < 1L) {
-    if (obr::proc::read(home, fd, *inOff, 1L) != 0L) {
+/* 输入整段读进窗口字节区（bytes(home) 之后），再按位取；
+   一位一次 proc::read 会把每条字节拖成一次系统调用。 */
+deRfun loadInput(long home, long inFd, long inBuf): long {
+  long total = 0L;
+  while (total < 60000L) {
+    long want = 60000L - total;
+    if (obr::proc::read(home, inFd, 3L + total, want) != 0L) {
       return -1L;
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 1L) {
+      /* 0 个字节可能只是暂存区这一拍没交上来，不能立刻当 EOF。 */
+      long tries = 0L;
+      while (tries < 4L) {
+        if (obr::proc::read(home, inFd, 3L + total, want) != 0L) {
+          return -1L;
+        }
+        n = obr::proc::slot(home, 320L);
+        if (n > 0L) {
+          break;
+        }
+        tries = tries + 1L;
+      }
+      if (n < 1L) {
+        break;
+      }
+    }
+    if (n > want) {
+      n = want;
+    }
+    copySpan(obr::proc::bytes(home), inBuf + total * 8L, n);
+    total = total + n;
+  }
+  return total;
+}
+
+deRfun getBit(long inBuf, long inFill, long* inPos, long* acc, long* accBits): long {
+  if (*accBits < 1L) {
+    if (*inPos >= inFill) {
       return -1L;
     }
-    *inOff = *inOff + 1L;
-    *acc = u8(obr::proc::bytes(home));
+    *acc = memory::loadOctet(inBuf + *inPos * 8L) & 255L;
+    *inPos = *inPos + 1L;
     *accBits = 8L;
   }
-  long bit = (long)(*acc & 1L);
+  long bit = *acc & 1L;
   *acc = *acc >> 1L;
   *accBits = *accBits - 1L;
   return bit;
 }
 
-deRfun getCode(long home, long fd, long* inOff, long* acc, long* accBits, long width): long {
+deRfun getCode(long inBuf, long inFill, long* inPos, long* acc, long* accBits, long width): long {
   long code = 0L;
   long pos = 0L;
   while (pos < width) {
-    long bit = getBit(home, fd, inOff, acc, accBits);
+    long bit = getBit(inBuf, inFill, inPos, acc, accBits);
     if (bit < 0L) {
       return -1L;
     }
@@ -166,33 +198,68 @@ deRfun suffSet(long suff, long idx, long val): void {
   memory::store64(val, suff + idx * 64L);
 }
 
-deRfun emitChain(long home, long fd, long* outOff, long pref, long suff, long code): long {
+deRfun appendOut(long outBuf, long fill, long src, long count): void {
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet(src + index * 8L) & 255L, outBuf + (fill + index) * 8L);
+    index = index + 1L;
+  }
+}
+
+deRfun flushOut(long home, long fd, long outBuf, long fill, long off): long {
+  long pending = fill;
+  long at = off;
+  while (pending > 0L) {
+    long chunk = pending;
+    if (chunk > 4096L) {
+      chunk = 4096L;
+    }
+    /* proc::write 只从 byteAt(home) 取数，先把这一块搬到窗口暂存区。 */
+    copySpan(outBuf, obr::proc::bytes(home), chunk);
+    if (obr::proc::write(home, fd, at, chunk) != 0L) {
+      return 1L;
+    }
+    long wrote = obr::proc::slot(home, 320L);
+    if (wrote < 1L) {
+      return 1L;
+    }
+    if (wrote > chunk) {
+      wrote = chunk;
+    }
+    pending = pending - wrote;
+    at = at + wrote;
+    if (pending > 0L) {
+      copySpan(outBuf + wrote * 8L, outBuf, pending);
+    }
+  }
+  return 0L;
+}
+
+/* 把一条链按正序压进 bytes(home) 的栈区，返回长度；失败返回 -1。 */
+deRfun emitChain(long home, long pref, long suff, long code): long {
   long stackTop = 0L;
   long c = code;
   while (c > 255L) {
     memory::storeOctet(suffGet(suff, c), obr::proc::bytes(home) + stackTop * 8L);
     stackTop = stackTop + 1L;
     if (stackTop > 4096L) {
-      return 1L;
+      return -1L;
     }
     c = prefGet(pref, c);
   }
   memory::storeOctet(c, obr::proc::bytes(home) + stackTop * 8L);
   stackTop = stackTop + 1L;
-  while (stackTop > 0L) {
-    long chunk = stackTop;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (writeFd(home, fd, outOff, chunk) != 0L) {
-      return 1L;
-    }
-    stackTop = stackTop - chunk;
-    if (stackTop > 0L) {
-      copySpan(obr::proc::bytes(home) + chunk * 8L, obr::proc::bytes(home), stackTop);
-    }
+  long low = 0L;
+  long high = stackTop - 1L;
+  while (low < high) {
+    long first = memory::loadOctet(obr::proc::bytes(home) + low * 8L) & 255L;
+    long last = memory::loadOctet(obr::proc::bytes(home) + high * 8L) & 255L;
+    memory::storeOctet(last, obr::proc::bytes(home) + low * 8L);
+    memory::storeOctet(first, obr::proc::bytes(home) + high * 8L);
+    low = low + 1L;
+    high = high - 1L;
   }
-  return 0L;
+  return stackTop;
 }
 
 deRfun firstByte(long pref, long suff, long code): long {
@@ -229,27 +296,37 @@ deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
   long nbits = 9L;
   long limit = 512L;
   decReset(&nextCode, &nbits, &limit);
-  long inOff = 3L;
+  long inBuf = obr::proc::bytes(home) + 524288L;
+  long outBuf = inBuf + 524288L;
+  long inFill = loadInput(home, inFd, inBuf);
+  if (inFill < 0L) {
+    return 1L;
+  }
+  long inPos = 0L;
+  long outFill = 0L;
   long outOff = 0L;
   long acc = 0L;
   long accBits = 0L;
-  long code = getCode(home, inFd, &inOff, &acc, &accBits, nbits);
+  long code = getCode(inBuf, inFill, &inPos, &acc, &accBits, nbits);
   if (code < 0L) {
     return 1L;
   }
   while (code == 256L) {
     decReset(&nextCode, &nbits, &limit);
-    code = getCode(home, inFd, &inOff, &acc, &accBits, nbits);
+    code = getCode(inBuf, inFill, &inPos, &acc, &accBits, nbits);
     if (code < 0L) {
       return 1L;
     }
   }
-  if (emitChain(home, outFd, &outOff, pref, suff, code) != 0L) {
+  long firstLen = emitChain(home, pref, suff, code);
+  if (firstLen < 0L) {
     return 1L;
   }
+  appendOut(outBuf, outFill, obr::proc::bytes(home), firstLen);
+  outFill = outFill + firstLen;
   long oldcode = code;
   while (1L == 1L) {
-    code = getCode(home, inFd, &inOff, &acc, &accBits, nbits);
+    code = getCode(inBuf, inFill, &inPos, &acc, &accBits, nbits);
     if (code < 0L) {
       break;
     }
@@ -263,18 +340,23 @@ deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
     long first = 0L;
     if (code == nextCode) {
       first = firstByte(pref, suff, oldcode);
-      if (emitChain(home, outFd, &outOff, pref, suff, oldcode) != 0L) {
+      long oldLen = emitChain(home, pref, suff, oldcode);
+      if (oldLen < 0L) {
         return 1L;
       }
+      appendOut(outBuf, outFill, obr::proc::bytes(home), oldLen);
+      outFill = outFill + oldLen;
       memory::storeOctet(first, obr::proc::bytes(home));
-      if (writeFd(home, outFd, &outOff, 1L) != 0L) {
-        return 1L;
-      }
+      appendOut(outBuf, outFill, obr::proc::bytes(home), 1L);
+      outFill = outFill + 1L;
     } else {
       first = firstByte(pref, suff, code);
-      if (emitChain(home, outFd, &outOff, pref, suff, code) != 0L) {
+      long codeLen = emitChain(home, pref, suff, code);
+      if (codeLen < 0L) {
         return 1L;
       }
+      appendOut(outBuf, outFill, obr::proc::bytes(home), codeLen);
+      outFill = outFill + codeLen;
     }
     if (nextCode < 65536L) {
       prefSet(pref, nextCode, oldcode);
@@ -285,7 +367,17 @@ deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
         limit = limit * 2L;
       }
     }
+    if (outFill > 16384L) {
+      if (flushOut(home, outFd, outBuf, outFill, outOff) != 0L) {
+        return 1L;
+      }
+      outOff = outOff + outFill;
+      outFill = 0L;
+    }
     oldcode = code;
+  }
+  if (flushOut(home, outFd, outBuf, outFill, outOff) != 0L) {
+    return 1L;
   }
   if (verbose == 1L) {
     writeErr(home, "uncompress: done\n");

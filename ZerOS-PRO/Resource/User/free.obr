@@ -1,0 +1,23 @@
+/* P3 free：物理页总量/空闲（4 KiB 页）。 */
+import memory;
+import obr.sys;
+
+deRfun main(): int {
+  long home = obr::sys::home();
+  long info = home + 131072L;
+  if (obr::sys::memInfo(info) != 0L) {
+    obr::sys::puts(2L, home, "free: failed\n");
+    obr::sys::exit(1L);
+  }
+  long total = memory::load64(info);
+  long free = memory::load64(info + 8L * 8L);
+  obr::sys::puts(1L, home, "mem pages total=");
+  obr::sys::putnum(1L, home, total);
+  obr::sys::puts(1L, home, " free=");
+  obr::sys::putnum(1L, home, free);
+  obr::sys::puts(1L, home, " KiB free=");
+  obr::sys::putnum(1L, home, free * 4L);
+  obr::sys::putc(1L, home, 10L);
+  obr::sys::exit(0L);
+  return 0;
+}

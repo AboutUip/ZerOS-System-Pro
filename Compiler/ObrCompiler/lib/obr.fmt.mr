@@ -1,0 +1,27 @@
+/* 整数和字符串的格式化。全部是无状态纯函数，函数体和程序一起交给编译器，
+   不编 .zdll。字符串构造走 obr.text::from（码点数组收成 string），
+   八位组区的读写仍归 obr.oct。
+   新 API 走失败值：参数越界、格式串不合法时 throw fail.of(code)，调用方用
+   try / ? / @Fails 接。失败时返回值不写。
+   code：1 进制不在 2..36；2 宽度不在 0..256；3 填充不在 0..255；
+         4 简易格式串不合法（没有转换、多个转换、未知转换、太长）；
+         5 对齐不是 0（右）或 1（左）。 */
+namespace obr {
+namespace fmt {
+/* 把 value 写成 base 进制文本。base 2..36，大于 9 的数位用小写字母。
+   width 是最小宽度（<=256），不足时用 fill 补齐；fill 是填充码点（0..255，通常 32 或 48）；
+   align 0 右对齐、1 左对齐。负数的减号算在宽度里。最小的 64 位负数也能写（不取相反数）。 */
+@Fails deRfun text(long value, long base, long width, long fill, long align): string;
+/* 简易格式串：文字里恰好一个转换，其余原样抄。%[0|-][宽度]d/i/x/X/o/b，%% 是百分号本身。
+   宽度 0..256；'0' 是补零、'-' 是左对齐；不支持正号、精度和多个转换。
+   例："%08x"、"%-6d"、"n=%05d|"。 */
+@Fails deRfun format(string spec, long value): string;
+/* 把字符串补到 width 个码点。fill 是填充码点（0..255，通常 32 或 48），align 0 右、1 左。
+   已经够宽就原样返回，不截断。 */
+@Fails deRfun pad(string text, long width, long fill, long align): string;
+/* 便捷面：十六进制 / 十进制 / 二进制，digits 是最小位数（补零）。 */
+@Fails deRfun hex(long value, long digits): string;
+@Fails deRfun dec(long value): string;
+@Fails deRfun bin(long value, long digits): string;
+}
+}
