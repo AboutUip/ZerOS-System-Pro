@@ -5,6 +5,8 @@
  *       指针的按下、移动、松开不在这里丢掉：对这些事件 preventDefault
  *       会取消随后的兼容鼠标事件，页面就收不到点击。
  *       PublishPointer 自己听这三件。键盘同样不在这里丢掉。
+ *       beforeinput 里 inputType 为 insertText 的整段正文留给 PublishKeyboard，
+ *       收成和字符按下相同的环字。别的 beforeinput / input 仍然截住。
  */
 
 import { ZerOS as SevereRoot } from "../../Debug/Host/SevereConsole";
@@ -41,9 +43,25 @@ export namespace ZerOS {
       ];
 
       /**
+       * CDP Input.insertText 变成 beforeinput，inputType 是 insertText，没有 keydown。
+       * 这条不能截。PublishKeyboard 在封印之前已经听着，把它收成按下环字。
+       */
+      function keepsInsertText(event: Event): boolean {
+        if (event.type !== "beforeinput") {
+          return false;
+        }
+        const input = event as InputEvent;
+        return input.inputType === "insertText" && typeof input.data === "string" && input.data.length > 0;
+      }
+
+      /**
        * 截住输入。捕获阶段停止继续下传，目标上的监听不会再看到这次事件。
+       * insertText 的 beforeinput 直接放过。
        */
       function blockInput(event: Event): void {
+        if (keepsInsertText(event)) {
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         event.stopImmediatePropagation();

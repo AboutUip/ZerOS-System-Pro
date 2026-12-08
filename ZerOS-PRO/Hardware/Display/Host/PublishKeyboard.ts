@@ -3,6 +3,8 @@
  * @desc 因为浏览器的存在，迫不得已做出的让步。
  *       键盘事件只出现在持有文档的那条线程上，显示器是唯一持有文档的虚拟硬件。
  *       这里只把事件收成整数并交给主板，不解释按键，也不刷新别的设备。
+ *       CDP 的 Input.insertText 不会变成 keydown。封印之前听 beforeinput，
+ *       把 insertText 的整段正文收成和对应字符按下相同的环字。功能键仍走按下。
  */
 
 import { ZerOS as ConfigRoot } from "../../Keyboard/Config/KeyboardConfig";
@@ -124,6 +126,125 @@ export namespace ZerOS {
         ];
       }
 
+      /** 刚处理过的字符按下。紧随其后的同文 beforeinput 不再发第二遍。 */
+      let keydownText: string | null = null;
+
+      /**
+       * 这些正文没有单独的键位名，环字和一次 US 键盘按下相同：
+       * key 是字符本身，code 是键位名，需要 Shift 的把修饰位写上。
+       */
+      const SHIFTED: Readonly<Record<string, readonly [string, boolean]>> = {
+        "!": ["Digit1", true],
+        "@": ["Digit2", true],
+        "#": ["Digit3", true],
+        "$": ["Digit4", true],
+        "%": ["Digit5", true],
+        "^": ["Digit6", true],
+        "&": ["Digit7", true],
+        "*": ["Digit8", true],
+        "(": ["Digit9", true],
+        ")": ["Digit0", true],
+        "_": ["Minus", true],
+        "+": ["Equal", true],
+        "{": ["BracketLeft", true],
+        "}": ["BracketRight", true],
+        "|": ["Backslash", true],
+        ":": ["Semicolon", true],
+        '"': ["Quote", true],
+        "<": ["Comma", true],
+        ">": ["Period", true],
+        "?": ["Slash", true],
+        "~": ["Backquote", true],
+      };
+
+      const PLAIN: Readonly<Record<string, readonly [string, boolean]>> = {
+        " ": ["Space", false],
+        "-": ["Minus", false],
+        "=": ["Equal", false],
+        "[": ["BracketLeft", false],
+        "]": ["BracketRight", false],
+        "\\": ["Backslash", false],
+        ";": ["Semicolon", false],
+        "'": ["Quote", false],
+        ",": ["Comma", false],
+        ".": ["Period", false],
+        "/": ["Slash", false],
+        "`": ["Backquote", false],
+      };
+
+      function downEvent(key: string, code: string, shift: boolean): KeyboardEvent {
+        return new KeyboardEvent("keydown", {
+          key,
+          code,
+          shiftKey: shift,
+          location: 0,
+          repeat: false,
+          bubbles: true,
+          cancelable: true,
+        });
+      }
+
+      /** 一个字符对应的按下。环字走 packEvent，和真的 keydown 同一条打包。 */
+      function characterDown(character: string): KeyboardEvent | null {
+        if (character === "\n" || character === "\r") {
+          return downEvent("Enter", "Enter", false);
+        }
+        if (character === "\t") {
+          return downEvent("Tab", "Tab", false);
+        }
+        if (character === "\b" || character === "\u007f") {
+          return downEvent("Backspace", "Backspace", false);
+        }
+        if (character >= "a" && character <= "z") {
+          return downEvent(character, `Key${character.toUpperCase()}`, false);
+        }
+        if (character >= "A" && character <= "Z") {
+          return downEvent(character, `Key${character}`, true);
+        }
+        if (character >= "0" && character <= "9") {
+          return downEvent(character, `Digit${character}`, false);
+        }
+        const shifted = SHIFTED[character];
+        if (shifted !== undefined) {
+          return downEvent(character, shifted[0], shifted[1]);
+        }
+        const plain = PLAIN[character];
+        if (plain !== undefined) {
+          return downEvent(character, plain[0], plain[1]);
+        }
+        const unit = character.codePointAt(0) ?? 0;
+        if (Array.from(character).length !== 1 || unit < 32 || unit > 65535) {
+          return null;
+        }
+        return downEvent(character, "", false);
+      }
+
+      /**
+       * insertText 的整段正文。每个码点发一次按下，环字与该字符的 keydown 相同。
+       * 物理按键已经发过按下时，紧跟着的单字符 beforeinput 跳过，避免进环两次。
+       */
+      function publishInsertedText(event: InputEvent): void {
+        if (event.inputType !== "insertText" || typeof event.data !== "string" || event.data.length === 0) {
+          return;
+        }
+        const characters = Array.from(event.data);
+        const prior = keydownText;
+        keydownText = null;
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        if (prior !== null && characters.length === 1 && characters[0] === prior) {
+          return;
+        }
+        for (const character of characters) {
+          const down = characterDown(character);
+          if (down === null) {
+            continue;
+          }
+          publish(EventKindDown, down);
+        }
+      }
+
       /** 截住这次键盘事件并发布。页面上的其它监听不再看见它。 */
       function publish(kind: number, event: KeyboardEvent): void {
         event.preventDefault();
@@ -150,11 +271,20 @@ export namespace ZerOS {
       }
 
       /**
-       * 接上三种键盘监听。
-       * 必须在封印其它输入之后调用，这样按键不会被封印函数丢掉。
+       * 接上键盘监听。必须在封印之前调用。
+       * beforeinput 的 insertText 在封印生效前就接上；封印本身也不再丢掉这条。
+       * 按下、松开、连按不在封印名单里。功能键仍只走这三种监听。
        */
       export function publishKeyboard(): void {
+        window.addEventListener("beforeinput", (event: Event): void => {
+          publishInsertedText(event as InputEvent);
+        }, true);
         window.addEventListener("keydown", (event: KeyboardEvent): void => {
+          const chars = Array.from(event.key);
+          keydownText = chars.length === 1 ? event.key : null;
+          queueMicrotask((): void => {
+            keydownText = null;
+          });
           publish(EventKindDown, event);
         }, true);
         window.addEventListener("keyup", (event: KeyboardEvent): void => {

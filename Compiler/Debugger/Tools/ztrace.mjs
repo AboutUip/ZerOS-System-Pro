@@ -1071,6 +1071,7 @@ async function typeText(cdp, text, keyDelay, keyMode, signal) {
   const characters = Array.from(text);
   const keyed = characters.filter(needsOwnKey).length;
   /* 整段都能由一次 Input.insertText 送出：不要再拆成逐键去填 5 槽环。
+     页面在封印之前把这次 beforeinput 收成和字符 keydown 相同的环字。
      raw / browser 都走这一条；keyMode 只影响逐键时要不要补 keypress。 */
   if (keyed === 0) {
     await insertTextWhole(cdp, text, signal);
