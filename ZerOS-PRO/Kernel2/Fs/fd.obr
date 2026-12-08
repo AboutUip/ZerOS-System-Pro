@@ -333,8 +333,27 @@ deRfun ofdAlloc(long node, long flags, long pipeId): long {
   return -23L;
 }
 
+/* OFD 号只占 0..8191。FdSlot.ofd 加上 FdSlotCloexec 才表示这个 fd 带 CLOEXEC，
+   加出来的数不是另一个 OFD。fdDup / fdDup2 成功时写入裸号，因此不会带上这一位。 */
+const long FdSlotCloexec = 16384L;
+
+deRfun fdBareOfd(long packed): long {
+  if (packed >= FdSlotCloexec && packed < FdSlotCloexec + 8192L) {
+    return packed - FdSlotCloexec;
+  }
+  return packed;
+}
+
+deRfun fdCloexecPacked(long packed): long {
+  if (packed >= FdSlotCloexec && packed < FdSlotCloexec + 8192L) {
+    return 1L;
+  }
+  return 0L;
+}
+
 /* 增加一个 OFD 引用；管道写端同时增加 writers，供读端判断 EOF。 */
 deRfun ofdRef(long ofd): long {
+  ofd = fdBareOfd(ofd);
   if (ofd < 0L || ofd >= 8192L) {
     return -9L;
   }
@@ -352,6 +371,7 @@ deRfun ofdRef(long ofd): long {
 }
 
 deRfun ofdPut(long ofd): long {
+  ofd = fdBareOfd(ofd);
   if (ofd < 0L || ofd >= 8192L) {
     return -9L;
   }
@@ -394,7 +414,7 @@ deRfun fdOfd(long table, long fd): long {
   if (slots[fd].used == 0L) {
     return -1L;
   }
-  return slots[fd].ofd;
+  return fdBareOfd(slots[fd].ofd);
 }
 
 deRfun fdOpenNode(long table, long node, long flags): long {
@@ -530,6 +550,58 @@ deRfun fdDup2(long table, long fd, long target): long {
   slots[target].ofd = ofd;
   fdHighWater(1L, table, target + 1L);
   return target;
+}
+
+/* flags 只接受 0 或 FdCloexec，其它位返回与 fdDup/fdDup2 相同的 -9。
+   fd 与 target 相同也是 -9，不改槽。target 已占用时先 ofdPut 再装上，与 fdDup2 相同。 */
+deRfun fdDup3(long table, long fd, long target, long flags): long {
+  if (flags != 0L && flags != FdCloexec) {
+    return -9L;
+  }
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L || target < 0L || target >= 256L) {
+    return -9L;
+  }
+  if (fd == target) {
+    return -9L;
+  }
+  array[FdSlot] slots = fdSlotsOf(table);
+  if (slots[target].used == 1L) {
+    ofdPut(slots[target].ofd);
+  }
+  ofdRef(ofd);
+  slots[target].used = 1L;
+  if (flags == FdCloexec) {
+    slots[target].ofd = ofd + FdSlotCloexec;
+  } else {
+    slots[target].ofd = ofd;
+  }
+  fdHighWater(1L, table, target + 1L);
+  return target;
+}
+
+/* 执行时关闭：一次扫过高水位，只关掉带 CLOEXEC 的 fd。 */
+deRfun fdCloseExec(long table): long {
+  if (table < 0L || table >= 512L) {
+    return -9L;
+  }
+  array[FdTable] tables = fdTables();
+  if (tables[table].used == 0L || tables[table].slots == null) {
+    return -9L;
+  }
+  array[FdSlot] slots = tables[table].slots;
+  long limit = fdHighWater(0L, table, 0L);
+  long index = 0L;
+  while (index < limit) {
+    if (slots[index].used == 1L && fdCloexecPacked(slots[index].ofd) == 1L) {
+      long status = fdClose(table, index);
+      if (status != 0L) {
+        return status;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
 }
 
 deRfun fdSeek(long table, long fd, long offset, long whence): long {
