@@ -219,8 +219,93 @@ export namespace ZerOS {
         return downEvent(character, "", false);
       }
 
+      /** 固件键盘环 5 槽。写入次数在位地址 6528。监督核已读次数在字符格起点 +960。 */
+      const KeyRingSlots = 5;
+      const KeyRingCountBits = 6528;
+      const LayoutGridBits = 537919488 + 13312 + 64;
+      const SeenOffset = 960;
+      const SlotWaitMs = 20;
+      const SlotTimeoutMs = 8000;
+
+      function sleepMs(ms: number): Promise<void> {
+        return new Promise((resolve) => {
+          setTimeout(resolve, ms);
+        });
+      }
+
+      async function readLe64(bitAddress: number): Promise<bigint | null> {
+        const bytes = await page.ReadKernel(bitAddress, 8);
+        if (!(bytes instanceof Uint8Array) || bytes.length < 8) {
+          return null;
+        }
+        let value = 0n;
+        for (let index = 0; index < 8; index += 1) {
+          value |= BigInt(bytes[index] ?? 0) << BigInt(index * 8);
+        }
+        return value;
+      }
+
       /**
-       * insertText 的整段正文。每个码点发一次按下，环字与该字符的 keydown 相同。
+       * 环里还没被监督核取走的个数，加上这次已经投下、固件可能还没写入的字。
+       * 达到 5 就还有字会盖掉未取走的槽。读不到布局时返回 null，调用方继续等。
+       */
+      async function unreadKeys(startWritten: bigint, published: number): Promise<number | null> {
+        const gridBase = await readLe64(LayoutGridBits);
+        if (gridBase === null || gridBase <= 0n || gridBase > 0x200000000n) {
+          return null;
+        }
+        const seen = await readLe64(Number(gridBase + BigInt(SeenOffset)));
+        if (seen === null) {
+          return null;
+        }
+        const unread = Number(startWritten - seen) + published;
+        if (!Number.isFinite(unread)) {
+          return null;
+        }
+        return unread < 0 ? 0 : unread;
+      }
+
+      let feedChain: Promise<void> = Promise.resolve();
+
+      /**
+       * 一次只在固件环还有空位时投下一个字符按下。
+       * 空位 = 5 -（监督核还没取走的 + 本次已投出的）。
+       * 环字仍由 packEvent 按字符 keydown 打包。
+       */
+      function feedText(text: string): Promise<number> {
+        const run = feedChain.then(() => feedTextBody(text));
+        feedChain = run.then(() => undefined, () => undefined);
+        return run;
+      }
+
+      async function feedTextBody(text: string): Promise<number> {
+        const characters = Array.from(text);
+        const start = await readLe64(KeyRingCountBits);
+        const startWritten = start ?? 0n;
+        let published = 0;
+        for (const character of characters) {
+          const down = characterDown(character);
+          if (down === null) {
+            const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+            throw new Error(`没有按键映射：U+${code}`);
+          }
+          const deadline = Date.now() + SlotTimeoutMs;
+          let unread = await unreadKeys(startWritten, published);
+          while (unread === null || unread >= KeyRingSlots) {
+            if (Date.now() >= deadline) {
+              throw new Error("键盘环没有空位");
+            }
+            await sleepMs(SlotWaitMs);
+            unread = await unreadKeys(startWritten, published);
+          }
+          publish(EventKindDown, down);
+          published += 1;
+        }
+        return published;
+      }
+
+      /**
+       * insertText 的整段正文。不再一次投完。
        * 物理按键已经发过按下时，紧跟着的单字符 beforeinput 跳过，避免进环两次。
        */
       function publishInsertedText(event: InputEvent): void {
@@ -236,13 +321,9 @@ export namespace ZerOS {
         if (prior !== null && characters.length === 1 && characters[0] === prior) {
           return;
         }
-        for (const character of characters) {
-          const down = characterDown(character);
-          if (down === null) {
-            continue;
-          }
-          publish(EventKindDown, down);
-        }
+        void feedText(event.data).catch(() => {
+          /* 投递失败留在下一次读取；不能在输入事件里把页面打崩。 */
+        });
       }
 
       /** 截住这次键盘事件并发布。页面上的其它监听不再看见它。 */
@@ -276,6 +357,8 @@ export namespace ZerOS {
        * 按下、松开、连按不在封印名单里。功能键仍只走这三种监听。
        */
       export function publishKeyboard(): void {
+        const host = globalThis as typeof globalThis & { ZerOSFeedText?: (text: string) => Promise<number> };
+        host.ZerOSFeedText = (text: string): Promise<number> => feedText(text);
         window.addEventListener("beforeinput", (event: Event): void => {
           publishInsertedText(event as InputEvent);
         }, true);
