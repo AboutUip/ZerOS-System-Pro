@@ -1,5 +1,7 @@
 /* 流式输入输出的实现。编成 /lib/obr.io.zdll，不链进调用方。
-   输出走 obr.print；fd 读写走 obr.proc 的窗口字节区；行读用 lineOpen 的堆块缓存。 */
+   输出走 obr.print；fd 读写走 obr.proc 的窗口字节区；行读用 lineOpen 的堆块缓存。
+   每次碰设备都把描述符 0 和 1 换成非阻塞的 /dev/con（方式 6）。
+   没有字节或环满时内核回 14，这里收成 0 个八位组，不再睡下。 */
 import memory;
 import obr.io;
 import obr.oct;
@@ -12,9 +14,36 @@ deRfun lineSize(): long {
   return 512L + 4096L * 8L;
 }
 
+/* 标准流换成非阻塞控制台。打不开就保持原描述符。每次调用都做：
+   同核换程序时 static 不会清，不能靠旗标跳过下一次。 */
+deRfun consoleNonblock(long home): void {
+  if (obr::text::put(obr::proc::path(home), "/dev/con") != 0L) {
+    return;
+  }
+  if (obr::proc::open(home, 6L) != 0L) {
+    return;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  if (fd < 0L) {
+    return;
+  }
+  if (obr::proc::dup2(home, fd, 0L) != 0L) {
+    return;
+  }
+  if (obr::proc::dup2(home, fd, 1L) != 0L) {
+    return;
+  }
+  if (fd > 2L) {
+    obr::proc::close(home, fd);
+  }
+}
+
 /* 把窗口字节区里已有的 count 个八位组写到 fd。 */
 @Fails deRfun writeWindow(long home, long fd, long offset, long count): long {
   long status = obr::proc::write(home, fd, offset, count);
+  if (status == 14L) {
+    return 0L;
+  }
   if (status != 0L) {
     throw fail.of(100L + status);
   }
@@ -26,12 +55,14 @@ deRfun lineSize(): long {
 }
 
 @Fails export deRfun obr::io::print(long home, string text): void {
+  consoleNonblock(home);
   if (obr::print::text(home, text) != 0L) {
     throw fail.of(1);
   }
 }
 
 @Fails export deRfun obr::io::println(long home, string text): void {
+  consoleNonblock(home);
   if (obr::print::text(home, text) != 0L) {
     throw fail.of(1);
   }
@@ -41,6 +72,7 @@ deRfun lineSize(): long {
 }
 
 @Fails export deRfun obr::io::printBytes(long home, span[byte] buf): void {
+  consoleNonblock(home);
   if (buf.count < 0L) {
     throw fail.of(9);
   }
@@ -50,6 +82,7 @@ deRfun lineSize(): long {
 }
 
 @Fails export deRfun obr::io::flush(long home): void {
+  consoleNonblock(home);
   if (obr::print::flush(home) != 0L) {
     throw fail.of(1);
   }
@@ -59,7 +92,12 @@ deRfun lineSize(): long {
   if (buf.count < 0L || buf.count > 262144L) {
     throw fail.of(9);
   }
+  consoleNonblock(home);
   long status = obr::proc::read(home, fd, offset, buf.count);
+  /* 14 是非阻塞「暂无」：+320 为 0，不睡，也不算 101..107 那种失败。 */
+  if (status == 14L) {
+    return 0L;
+  }
   if (status != 0L) {
     throw fail.of(100L + status);
   }
@@ -77,6 +115,7 @@ deRfun lineSize(): long {
   if (buf.count < 0L || buf.count > 262144L) {
     throw fail.of(9);
   }
+  consoleNonblock(home);
   obr::oct::copy(buf, span[byte](obr::proc::bytes(home), buf.count));
   return writeWindow(home, fd, offset, buf.count);
 }
@@ -101,6 +140,7 @@ deRfun lineSize(): long {
 }
 
 @Fails export deRfun obr::io::writeText(long home, long fd, long offset, string text): long {
+  consoleNonblock(home);
   long need = obr::text::span(text);
   if (need < 0L || need > 262144L) {
     throw fail.of(9);
@@ -112,6 +152,7 @@ deRfun lineSize(): long {
 }
 
 @Fails export deRfun obr::io::lineOpen(long home, long fd): long {
+  consoleNonblock(home);
   long state = obr::proc::alloc(home, lineSize());
   if (state < home) {
     throw fail.of(2);

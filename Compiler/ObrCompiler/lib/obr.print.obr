@@ -96,6 +96,19 @@ deRfun drain(long home): long {
     copyOctets(buf + offset * 8L, obr::proc::bytes(home), chunk);
     long status = obr::proc::write(home, 1L, place, chunk);
     long wrote = obr::proc::slot(home, 320L);
+    /* 非阻塞描述符环满时回 14。留下还没写走的字节，调用结束，不再睡。 */
+    if (status == 14L) {
+      if (offset > 0L) {
+        copyOctets(buf + offset * 8L, buf, pending);
+        long sink = 0L;
+        long sinkUsed = 0L;
+        long sinkPlace = 0L;
+        long sinkEpoch = 0L;
+        hold(home, 1L, pending, &sink, &sinkUsed, &sinkPlace, &sinkEpoch);
+        hold(home, 2L, place, &sink, &sinkUsed, &sinkPlace, &sinkEpoch);
+      }
+      return 0L;
+    }
     if (status != 0L || wrote < 1L || wrote > chunk) {
       if (offset > 0L) {
         copyOctets(buf + offset * 8L, buf, pending);

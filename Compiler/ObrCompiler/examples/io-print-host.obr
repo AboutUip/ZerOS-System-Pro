@@ -29,6 +29,33 @@ deRfun obr::proc::frame(long home): long {
   return 0L;
 }
 
+/* obr.io 会把标准流换成非阻塞 /dev/con。这里不发系统调用。 */
+deRfun obr::proc::path(long home): long {
+  return 31457280L;
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  memory::store64(4L, 14680064L + 192L);
+  if (flags < 0L || home < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::dup2(long home, long from, long to): long {
+  if (home < 0L || from < 0L || to < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
 deRfun obr::proc::free(long home, long block, long size): long {
   return 0L;
 }

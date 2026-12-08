@@ -1,15 +1,19 @@
 /* M-I：obr.io 的 fd 面——read/write/writeAll/writeText 与 lineOpen/readLine/lineClose。
-   函数体在 /lib/obr.io.zdll，底层走 obr.proc 的按块 read/write（窗口字节区）。
-   本示例只编映像，核对接口；真正的读写要在客根里跑（宿主原生映像没有系统调用）。
-   编译：obrc io-fd.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
-              lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
-              -I ZerOS-PRO/Hardware/Motherboard */
+   没有交互终端、标准输入也没有字节时必须结束：无输入的 read 按非阻塞约定得到 0，
+   readLine 因此返回 1，不睡。退出码经服务 28 交回。编译（客程序再加 -pie -slot 0）：
+   obrc io-fd.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
+        lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+        -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
 import obr.io;
 import obr.proc;
 
 @Fails deRfun demo(long home): long {
-  var[span[byte]] buf = span[byte](1048576, 64L);
+  long raw = obr::proc::alloc(home, 512L);
+  if (raw < home) {
+    return 4L;
+  }
+  var[span[byte]] buf = span[byte](raw, 64L);
   long state = obr::io::lineOpen(home, 0L);
   long used = 0L;
   long status = obr::io::readLine(home, state, buf, used);
@@ -31,9 +35,12 @@ import obr.proc;
 
 deRfun main(): long {
   long home = obr::proc::home();
+  long code = 9L;
   try {
-    return demo(home);
+    code = demo(home);
   } catch (fail e) {
-    return 9;
+    code = 9L;
   }
+  obr::proc::exit(home, code);
+  return code;
 }

@@ -1,13 +1,17 @@
 /* 流式输入输出。函数体编成 /lib/obr.io.zdll：缓冲和设备状态不随程序编译，
    调用方只拿到失败值。输出建在 obr.print 的 4096 八位组缓冲上；
    fd 读写建在 obr.proc 的按块 read/write（窗口字节区 home + 131072，一次最多 262144）。
+   每次 print/read/write/flush/lineOpen 都把描述符 0 和 1 换成非阻塞的 /dev/con
+   （方式 6 = 读写 + 非阻塞位）。同核换程序时 static 不会清，所以不靠旗标跳过。
+   没有字节或环满时内核回 14「暂无」，库收成 0 个八位组，
+   不睡、也不把它折进 101..107。打不开控制台时保持原来的描述符。
    行读状态是 lineOpen 分配的堆块：+0 描述符、+64 文件偏移、+128 缓存起点、
    +192 缓存终点、+256 到末尾、+512 起 4096 个八位组的缓存，整块 33280 位。
    编 .zdll 时把 obr.print、obr.proc、obr.oct、obr.text 的实现一起交给编译器
    （examples/io-print.obr 的头注有命令）；本库自带一份 obr.print 的缓冲，
    同一程序不要同时用 obr.print.zdll 和 obr.io.zdll 写同一个流。
    新 API 走失败值：1 输出失败；2 分配失败；8 没有完整行；9 参数、编码或容量不对；
-   10 行超过调用方缓冲区；101..107 内核 read/write 状态（100 + 状态）。
+   10 行超过调用方缓冲区；101..107 内核 read/write 状态（100 + 状态，不含 14）。
    失败时出参不写。 */
 namespace obr {
 namespace io {
@@ -21,9 +25,10 @@ namespace io {
 @Fails deRfun flush(long home): void;
 
 /* 从描述符 fd 的 offset（八位组）读一块，buf 的 .count 是容量。
-   返回实际读到的个数；内核状态非 0 时 fail.of(100 + 状态)。 */
+   返回实际读到的个数。没有输入时按非阻塞约定得到 0，不睡。
+   内核状态不是 0 也不是 14 时 fail.of(100 + 状态)。 */
 @Fails deRfun read(long home, long fd, long offset, span[byte] buf): long;
-/* 写一块，返回实际写出的个数。 */
+/* 写一块，返回实际写出的个数。环满或对端暂不收时得到 0，不睡。 */
 @Fails deRfun write(long home, long fd, long offset, span[byte] buf): long;
 /* 反复写，直到写完或写不动；返回总个数。没有进展是 9。 */
 @Fails deRfun writeAll(long home, long fd, long offset, span[byte] buf): long;

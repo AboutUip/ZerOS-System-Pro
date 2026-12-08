@@ -291,7 +291,7 @@ obr::fmt::hex(值, 最小位数) / dec(值) / bin(值, 最小位数)
 
 `fmt` 的失败值是 `fail.of(code)`：1 进制不在 2..36、2 宽度不在 0..256、3 填充不在 0..255、4 格式串不合法（没有/多个/未知转换、超长）、5 对齐不是 0/1。失败时返回值不写；用 `try` / `?` / `@Fails` 接。`text` 的减号算在宽度里，右对齐补零写在减号之后；`pad` 的宽度按 Unicode 码点，不按 UTF-8 八位组。
 
-`import obr.io;` 是带缓冲/设备状态的流库，函数体在 `/lib/obr.io.zdll`，调用文件写 `#DYN`，不要把 `.obr` 并进程序。调用形态：
+`import obr.io;` 是带缓冲/设备状态的流库，函数体在 `/lib/obr.io.zdll`，调用文件写 `#DYN`，不要把 `.obr` 并进程序。每次 `print` / `read` / `write` / `flush` / `lineOpen` 都把描述符 0 和 1 换成非阻塞的 `/dev/con`（方式 6）。没有输入或环满时内核回 14，库收成 0 个八位组并返回，不睡；14 不折进失败码。打不开控制台时保持原描述符。调用形态：
 
 ```text
 obr::io::print(home, 字符串) / println(home, 字符串) / printBytes(home, span[byte]) / flush(home)
@@ -307,7 +307,7 @@ long index = obr::io::lineEnd(span[byte] buf, long used)              // 找不�
 span[byte] line = obr::io::lineFirst(span[byte] buf, long used, out long consumed)
 ```
 
-`readLine` 的 `line.count` 是容量，`used` 是去掉 `\n` 和紧邻 `\r` 后的长度；返回 0 = 读到一行，1 = 文件末尾且没有更多字节（`used` 是最后一段残行）。行比 `line` 能放的长是失败值 10，已消费的前缀不回退；零容量是 9。`lineEnd`/`lineFirst` 是纯切分函数，不碰设备，`lineFirst` 返回的 span 指向 `buf` 本身、`consumed` 包括换行。`obr.io` 的失败码：1 输出失败、2 行读状态分配失败、8 没有完整行、9 参数/编码/容量、10 行超过缓冲区、101..107 内核 read/write 状态（100 + 状态）。`@Fails` + `out` 的失败路径不写 `used`/`consumed`。
+`readLine` 的 `line.count` 是容量，`used` 是去掉 `\n` 和紧邻 `\r` 后的长度；返回 0 = 读到一行，1 = 没有更多字节（`used` 是最后一段残行）。无输入的非阻塞读是 0 个八位组，`readLine` 据此返回 1，不等待键盘。行比 `line` 能放的长是失败值 10，已消费的前缀不回退；零容量是 9。`lineEnd`/`lineFirst` 是纯切分函数，不碰设备，`lineFirst` 返回的 span 指向 `buf` 本身、`consumed` 包括换行。`obr.io` 的失败码：1 输出失败、2 行读状态分配失败、8 没有完整行、9 参数/编码/容量、10 行超过缓冲区、101..107 内核 read/write 状态（100 + 状态，不含 14）。`@Fails` + `out` 的失败路径不写 `used`/`consumed`。
 
 边界：`print` 系列建在 `obr.print` 的 4096 八位组缓冲上；`obr.io.zdll` 自带 `obr.print`/`obr.proc`/`obr.oct`/`obr.text` 的实现，同一程序不要同时用 `obr.print.zdll` 和 `obr.io.zdll` 写同一个流（两份缓冲）。`obr.oct` 的 `zero`/`eq` 是 mem* 的落点（见上面进口库一段）：span 版和旧 `(地址, 个数)` 形态都可调用，span `get/put` 的越界是失败值 1。
 
