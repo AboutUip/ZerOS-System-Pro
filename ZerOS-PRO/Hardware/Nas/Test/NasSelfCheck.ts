@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 核对开始、路径上界、执行答复和复位。
+ * 核对开始、路径上界、执行答复、复位，以及按字还原后的对齐部分和尾巴。
  * 不访问 Node 服务。引导时调用，服务没启动也不许失败。
  *
  * ---------------------------------------------------------------------------
@@ -49,6 +49,7 @@ export namespace ZerOS {
       const NasVerbOpen = VerbRoot.Hardware.Nas.NasVerbOpen;
       const NasVerbRead = VerbRoot.Hardware.Nas.NasVerbRead;
       const PathMax = ConfigRoot.Hardware.Nas.NasConfig.PathMax;
+      const WordOctets = ConfigRoot.Hardware.Nas.NasConfig.WordOctets;
       const createNasSession = RuntimeRoot.Hardware.Nas.createNasSession;
       const exchangePrepared = RuntimeRoot.Hardware.Nas.exchangePrepared;
       const planNasWord = RuntimeRoot.Hardware.Nas.planNasWord;
@@ -75,6 +76,22 @@ export namespace ZerOS {
 
       function drive(session: NasSession, payload: Uint8Array, fetched: NasReply | null = null): Uint8Array {
         return exchangePrepared(session, 0, payload, fetched);
+      }
+
+      /**
+       * 用改前的逐字节规则做出对照。
+       * 整字和尾巴都从这里取，不从运行时再抄一份。
+       */
+      function bytewiseSample(values: readonly number[]): { readonly encoded: string; readonly bytes: Uint8Array } {
+        let text = "";
+        for (const value of values) {
+          text += String.fromCharCode(value & 255);
+        }
+        const bytes = new Uint8Array(text.length);
+        for (let index = 0; index < text.length; index += 1) {
+          bytes[index] = text.charCodeAt(index);
+        }
+        return { encoded: btoa(text), bytes };
       }
 
       /**
@@ -187,6 +204,63 @@ export namespace ZerOS {
         }
         if ((drive(session, octets([NasOpcodePull]))[1] ?? 0) !== 0) {
           fail("拉完之后仍有剩余");
+        }
+        const sample = bytewiseSample([0x00, 0x7f, 0x80, 0xff, 0xe4, 0xb8, 0xad, 0x01, 0xc3, 0xa9, 0x02]);
+        if (sample.bytes.length <= WordOctets || sample.bytes.length % 2 !== 1) {
+          fail("对照样本没有同时盖住整字和奇数尾巴");
+        }
+        let wordHigh = false;
+        let tailHigh = false;
+        for (let index = 0; index < sample.bytes.length; index += 1) {
+          const unit = sample.bytes[index] ?? 0;
+          if (unit > 127 && index < WordOctets) {
+            wordHigh = true;
+          }
+          if (unit > 127 && index >= WordOctets) {
+            tailHigh = true;
+          }
+        }
+        if (!wordHigh || !tailHigh) {
+          fail("对照样本的整字或尾巴没有非 ASCII");
+        }
+        const wide = drive(
+          session,
+          octets([NasOpcodeExec, NasVerbRead, 0]),
+          answered(NasStatusOk, 0, 0, 0, "", sample.encoded, sample.bytes.length),
+        );
+        if ((wide[0] ?? 0) !== NasStatusOk || (wide[2] ?? 0) !== (sample.bytes.length & 255) || (wide[3] ?? 0) !== 0) {
+          fail("奇数长度没有按小端放回");
+        }
+        const gathered = new Uint8Array(sample.bytes.length);
+        let filled = 0;
+        let frames = 0;
+        while (filled < sample.bytes.length) {
+          const part = drive(session, octets([NasOpcodePull]));
+          const count = part[1] ?? 0;
+          frames += 1;
+          if ((part[0] ?? 0) !== NasStatusOk || count < 1 || count > 6 || filled + count > sample.bytes.length) {
+            fail("拉回帧长或状态变了");
+          }
+          for (let index = 0; index < count; index += 1) {
+            gathered[filled + index] = part[index + 2] ?? 0;
+          }
+          filled += count;
+        }
+        if (frames < 2) {
+          fail("奇数长度没有拆进原来的拉回帧");
+        }
+        if ((drive(session, octets([NasOpcodePull]))[1] ?? 0) !== 0) {
+          fail("尾字节之后仍有剩余");
+        }
+        for (let index = 0; index < WordOctets; index += 1) {
+          if ((gathered[index] ?? 0) !== (sample.bytes[index] ?? 0)) {
+            fail("对齐的机器字与逐字节不一致");
+          }
+        }
+        for (let index = WordOctets; index < sample.bytes.length; index += 1) {
+          if ((gathered[index] ?? 0) !== (sample.bytes[index] ?? 0)) {
+            fail("尾字节与逐字节不一致");
+          }
         }
         if ((drive(session, octets([NasOpcodeEnd]))[0] ?? 0) !== NasStatusOk) {
           fail("自检结束时会话没有解除");
