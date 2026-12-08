@@ -57,8 +57,8 @@ function usage() {
     "  --command <text>   要输入的命令，可重复；省略时只抓启动报告",
     "  --out <dir>        输出目录，默认 ./ztrace-out（相对当前目录）",
     "  --timeout <ms>     每条命令的硬超时，默认 120000",
-    "  --key-delay <ms>   每个字符的按键间隔，默认 500",
-    "  --key-mode <mode>  raw 只发 keydown/keyup；browser 额外发 keypress（默认 raw）",
+    "  --key-delay <ms>   逐键间隔。大于 0 才逐键，留给要按键间隔的测量；默认 0，整段一次 Input.insertText",
+    "  --key-mode <mode>  raw 只发 keydown/keyup；browser 额外发 keypress（默认 raw）。无间隔时两种都走 insertText",
     "  --max-ms <ms>      每条命令的窗口预算；超出时 capture 记 timing，退出码 2",
     "  --check-file <path> 命令跑完后检查 NAS 客根文件（可重复），记大小/SHA-256/预览",
     "  --eval <js>        在页面里求值并记下结果（可重复）；启动后和命令跑完各执行一次",
@@ -66,6 +66,7 @@ function usage() {
     "  --url <url>        预览地址，默认 http://localhost:5173/",
     "  --chrome <path>    浏览器可执行文件；省略时自动找 Chrome/Edge",
     "  --keep-going       命令超时或出错后继续下一条；默认中止",
+    "  --self-test        不启动浏览器，检查整段文字不会被切成超过键盘环的按键",
     "  --help             显示本说明",
     "",
     "前置：",
@@ -96,7 +97,7 @@ function parseArgs(argv) {
     commands: [],
     out: path.resolve(process.cwd(), "ztrace-out"),
     timeoutMs: 120000,
-    keyDelay: 500,
+    keyDelay: 0,
     keyMode: "raw",
     maxMs: 0,
     checkFiles: [],
@@ -1021,24 +1022,82 @@ async function dispatchKey(cdp, type, info, signal) {
   );
 }
 
-async function typeText(cdp, text, keyDelay, keyMode, signal) {
+/* 固件键盘环只有 5 个槽（Keys.obr 用 count % 5，槽从 6656 起）。
+   连着按下超过 5 个、监督核还没取走，槽被盖掉，命令尾就丢。 */
+const KEY_RING_SLOTS = 5;
+
+/* \n \r \t \b DEL 在壳上是 Enter / Tab / Backspace，不能放进 insertText 的正文。 */
+function needsOwnKey(character) {
+  return character === "\n" || character === "\r" || character === "\t" || character === "\b" || character === "\u007f";
+}
+
+async function typeMappedKey(cdp, character, keyMode, signal) {
+  const info = keyInfo(character);
+  if (info === null) {
+    const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+    throw new Error(`没有按键映射：U+${code}（${JSON.stringify(character)}）；当前只支持可打印 ASCII 与 \\n/\\t/\\b`);
+  }
+  await dispatchKey(cdp, "rawKeyDown", info, signal);
+  if (keyMode === "browser") {
+    await dispatchChar(cdp, character, signal);
+  }
+  await dispatchKey(cdp, "keyUp", info, signal);
+}
+
+async function typeTextByKeys(cdp, text, keyDelay, keyMode, signal) {
   /* 提示符事件到达时壳还没回到读行；先等一拍再敲第一个键，否则首个字符会丢。 */
   if (keyDelay > 0) {
     await sleep(keyDelay, signal);
   }
   for (const character of Array.from(text)) {
     throwIfAborted(signal);
-    const info = keyInfo(character);
-    if (info === null) {
-      const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
-      throw new Error(`没有按键映射：U+${code}（${JSON.stringify(character)}）；当前只支持可打印 ASCII 与 \\n/\\t/\\b`);
-    }
-    await dispatchKey(cdp, "rawKeyDown", info, signal);
-    if (keyMode === "browser") {
-      await dispatchChar(cdp, character, signal);
-    }
-    await dispatchKey(cdp, "keyUp", info, signal);
+    await typeMappedKey(cdp, character, keyMode, signal);
     if (keyDelay > 0) await sleep(keyDelay, signal);
+  }
+}
+
+async function insertTextWhole(cdp, text, signal) {
+  throwIfAborted(signal);
+  if (text.length === 0) return;
+  await cdp.send("Input.insertText", { text }, signal);
+}
+
+async function typeText(cdp, text, keyDelay, keyMode, signal) {
+  /* 大于 0 的间隔是调用方明确要的按键节拍（测量）。这时必须逐键，插入做不到一键一拍。 */
+  if (keyDelay > 0) {
+    await typeTextByKeys(cdp, text, keyDelay, keyMode, signal);
+    return;
+  }
+  const characters = Array.from(text);
+  const keyed = characters.filter(needsOwnKey).length;
+  /* 整段都能由一次 Input.insertText 送出：不要再拆成逐键去填 5 槽环。
+     raw / browser 都走这一条；keyMode 只影响逐键时要不要补 keypress。 */
+  if (keyed === 0) {
+    await insertTextWhole(cdp, text, signal);
+    return;
+  }
+  /* 功能键很少，整段按下放得进环：保持逐键。例如场景里的 q 加换行。 */
+  if (characters.length <= KEY_RING_SLOTS) {
+    await typeTextByKeys(cdp, text, 0, keyMode, signal);
+    return;
+  }
+  /* 正文长、中间夹着 Enter/Tab/Backspace。正文整段插入，功能键单独按。
+     按下序列只剩这些功能键，正文不会被切成超过环容量的按键。 */
+  let pending = "";
+  for (const character of characters) {
+    throwIfAborted(signal);
+    if (!needsOwnKey(character)) {
+      pending += character;
+      continue;
+    }
+    if (pending.length > 0) {
+      await insertTextWhole(cdp, pending, signal);
+      pending = "";
+    }
+    await typeMappedKey(cdp, character, keyMode, signal);
+  }
+  if (pending.length > 0) {
+    await insertTextWhole(cdp, pending, signal);
   }
 }
 
@@ -1651,8 +1710,8 @@ async function main() {
     log("debug surface ready; waiting for the initial prompt");
     const initialPrompt = await waitForInitialPrompt(cdp);
     log(`initial prompt at page ms=${String(initialPrompt.at)}; prompts=${String(initialPrompt.status.Prompts)}`);
-    /* 提示符事件到达时壳可能还在画首屏/读字体；固件键盘环只有 5 个槽，
-       立刻连打会覆盖尾部按键（长命令被静默截尾）。先让壳静下来再开始。 */
+    /* 提示符到达时壳可能还在画首屏，读行还没开始。
+       默认整段走一次 insertText，不再逐键去填 5 槽环；仍等壳回到读行再送。 */
     await sleep(2500);
 
     if (options.pointerAutoplay) {
@@ -1822,5 +1881,135 @@ async function main() {
   return exitCode;
 }
 
-const code = await main();
+function recordingCdp() {
+  const calls = [];
+  return {
+    calls,
+    async send(method, params) {
+      calls.push({ method, params: params ?? {} });
+    },
+  };
+}
+
+function ringPresses(calls) {
+  return calls.filter((call) => call.method === "Input.dispatchKeyEvent" && call.params.type === "rawKeyDown");
+}
+
+/* 不启动浏览器。证明：没有按键间隔时，长于环的整段不会被切成超过 5 个按下。 */
+async function runTypePlanSelfTest() {
+  let failed = 0;
+  const check = (name, ok, detail = "") => {
+    if (ok) {
+      process.stdout.write(`PASS  ${name}\n`);
+      return;
+    }
+    failed += 1;
+    process.stderr.write(`FAIL  ${name}${detail.length > 0 ? `  ${detail}` : ""}\n`);
+  };
+
+  const sentinel = `P2A_SENTINEL_${"tail-must-stay-".repeat(3)}`;
+  check(
+    "哨兵长于键盘环",
+    sentinel.length > KEY_RING_SLOTS,
+    `len=${String(sentinel.length)} slots=${String(KEY_RING_SLOTS)}`,
+  );
+
+  for (const keyMode of ["raw", "browser"]) {
+    const cdp = recordingCdp();
+    await typeText(cdp, sentinel, 0, keyMode);
+    const inserts = cdp.calls.filter((call) => call.method === "Input.insertText");
+    const presses = ringPresses(cdp.calls);
+    check(
+      `${keyMode} 无间隔：一次 insertText 送完整哨兵`,
+      inserts.length === 1 && inserts[0].params.text === sentinel,
+      `inserts=${String(inserts.length)} text=${JSON.stringify(inserts.map((call) => call.params.text))}`,
+    );
+    check(
+      `${keyMode} 无间隔：按下次数不超过环容量`,
+      presses.length <= KEY_RING_SLOTS && cdp.calls.every((call) => call.method !== "Input.dispatchKeyEvent"),
+      `presses=${String(presses.length)} calls=${cdp.calls.map((call) => call.method).join(",")}`,
+    );
+  }
+
+  {
+    const cdp = recordingCdp();
+    await typeText(cdp, "pwd", 0, "raw");
+    const inserts = cdp.calls.filter((call) => call.method === "Input.insertText");
+    check(
+      "短命令同样一次 insertText，不占环槽",
+      inserts.length === 1 && inserts[0].params.text === "pwd" && ringPresses(cdp.calls).length === 0,
+    );
+  }
+
+  {
+    const text = `${sentinel}\n`;
+    const cdp = recordingCdp();
+    await typeText(cdp, text, 0, "browser");
+    const inserts = cdp.calls.filter((call) => call.method === "Input.insertText");
+    const presses = ringPresses(cdp.calls);
+    check(
+      "长哨兵后的换行：正文整段插入，按下只有 Enter",
+      inserts.length === 1
+        && inserts[0].params.text === sentinel
+        && presses.length === 1
+        && presses[0].params.key === "Enter"
+        && presses.length <= KEY_RING_SLOTS,
+      `inserts=${JSON.stringify(inserts.map((call) => call.params.text))} presses=${String(presses.length)}`,
+    );
+  }
+
+  {
+    const head = "HEAD_SENTINEL_";
+    const tail = "TAIL_SENTINEL_STAYS";
+    const cdp = recordingCdp();
+    await typeText(cdp, `${head}\n${tail}`, 0, "raw");
+    const inserts = cdp.calls.filter((call) => call.method === "Input.insertText");
+    const presses = ringPresses(cdp.calls);
+    check(
+      "换行两侧的正文都不拆成按键",
+      inserts.length === 2
+        && inserts[0].params.text === head
+        && inserts[1].params.text === tail
+        && presses.length === 1
+        && presses[0].params.key === "Enter",
+      `inserts=${JSON.stringify(inserts.map((call) => call.params.text))} presses=${String(presses.length)}`,
+    );
+  }
+
+  {
+    const cdp = recordingCdp();
+    await typeText(cdp, "q\n", 0, "raw");
+    const inserts = cdp.calls.filter((call) => call.method === "Input.insertText");
+    const presses = ringPresses(cdp.calls);
+    check(
+      "放得进环的短控制序列仍逐键",
+      inserts.length === 0 && presses.length === 2 && presses.length <= KEY_RING_SLOTS,
+      `inserts=${String(inserts.length)} presses=${String(presses.length)}`,
+    );
+  }
+
+  {
+    const sample = "abcdefgh";
+    const cdp = recordingCdp();
+    await typeText(cdp, sample, 1, "raw");
+    const inserts = cdp.calls.filter((call) => call.method === "Input.insertText");
+    const presses = ringPresses(cdp.calls);
+    check(
+      "明确按键间隔时保留逐键，不改走 insertText",
+      sample.length > KEY_RING_SLOTS && inserts.length === 0 && presses.length === sample.length,
+      `inserts=${String(inserts.length)} presses=${String(presses.length)}`,
+    );
+  }
+
+  if (failed > 0) {
+    process.stderr.write(`type plan self-test: ${String(failed)} failed\n`);
+    return 1;
+  }
+  process.stdout.write("type plan self-test: ok\n");
+  return 0;
+}
+
+const code = process.argv.includes("--self-test")
+  ? await runTypePlanSelfTest()
+  : await main();
 process.exitCode = code;
