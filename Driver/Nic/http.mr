@@ -1,0 +1,36 @@
+/* HTTP/1.1 报文。只组请求、读状态行和响应头。
+   不连接、不重传、不解析正文、不碰网卡，也不依赖 TCP。
+   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   畸形、缺字段、超长行返回 -7，并且不读下标大于等于 count 的八位组。 */
+
+namespace http {
+/* encodeRequest 把请求写到窗口起点之后的这个位偏移。 */
+const long RequestAt = 327680L;
+/* 一行的八位组数，不含行尾的 CR LF。超过则拒绝。 */
+const long LineMax = 8000L;
+/* 一次请求的八位组上限，含请求行、头、空行和正文。 */
+const long MessageMax = 65536L;
+
+/* 把请求写到 home + RequestAt。home 是调用者窗口的界限起点。
+   依次是请求行、Host、Content-Length、Connection: close、空行、正文。
+   方法只接受 GET 和 POST，其它返回 -7。
+   目标或 Host 为空、含控制字符或空白、任一行超过 LineMax、
+   总长度超过 MessageMax、正文长度为负、或正文字段为空却要带正文，也返回 -7。
+   成功返回写下的八位组数。失败时目标缓冲一个八位组都不改。
+   bodyLen 为 0 时不读 body。 */
+deRfun encodeRequest(long home, string method, string target, string host, long body, long bodyLen): long;
+
+/* 从 home 起的 count 个响应八位组读出状态码，写到 *status。
+   这里的 home 是响应第一字节的位地址，不是窗口起点。
+   只接受 HTTP/1.1，状态码是 100 到 599 的三位十进制。
+   状态行之后必须有头块，并以空行结束；头不必含 Host。
+   成功返回 0。报文被截断、行超过 LineMax、或字段不合法时返回 -7，*status 不动。 */
+deRfun parseStatus(long home, long count, long* status): long;
+
+/* 在同一段响应里找头。名字按 ASCII 不区分大小写，值区分大小写。
+   成功返回 0：*outAddr 是值第一个八位组的位地址，*outLen 是值的八位组数。
+   值去掉前导和尾随的空格与制表符，中间空白保留。多个同名头只取第一个。
+   报文合法但没有这个头时返回 1，两个输出不动。
+   名字为空或不是字段名、报文畸形时返回 -7，两个输出不动。 */
+deRfun headerValue(long home, long count, string name, long* outAddr, long* outLen): long;
+}

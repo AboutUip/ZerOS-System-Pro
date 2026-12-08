@@ -1,0 +1,394 @@
+/* 固定字节夹具。只核对 HTTP/1.1 报文，不访问网卡。
+   main 返回 0 表示下面各项都对上。非 0 是第一项失败的编号：
+   1 GET 字节，2 POST 正文，3 非 GET/POST，4 空 Host，
+   5 状态 200，6 状态 404，7 状态 500，
+   8 头名字大小写与值的空白，9 响应里没有 Host，
+   10 超长头行，11 不读 count 之外，12 Content-Length 两位，
+   15 状态行正好 8000 个八位组，16 状态行 8001 个八位组，
+   17 畸形状态行或缺空行，18 目标里有回车。
+   缓冲放在数据下限之上、编译器栈之下，地址写死。 */
+import http;
+import memory;
+
+deRfun window(): long {
+  return 2097152L;
+}
+
+deRfun bodyAt(): long {
+  return 4194304L;
+}
+
+deRfun responseAt(): long {
+  return 8388608L;
+}
+
+deRfun requestAt(): long {
+  return window() + 327680L;
+}
+
+deRfun peek(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+deRfun pokeAt(long base, long index, long value): void {
+  memory::storeOctet(value & 255L, base + index * 8L);
+}
+
+deRfun plant(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    pokeAt(base, index, (long)text[index]);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun fill(long base, long start, long count, long value): void {
+  long index = 0L;
+  while (index < count) {
+    pokeAt(base, start + index, value);
+    index = index + 1L;
+  }
+}
+
+deRfun sameText(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (peek(base + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun sameRegion(long address, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (peek(address + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun stamp(): void {
+  pokeAt(requestAt(), 0L, 90L);
+}
+
+deRfun stamped(): long {
+  if (peek(requestAt()) == 90L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun checkGet(): long {
+  string want = "GET /index.html HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  long wrote = http::encodeRequest(window(), "GET", "/index.html", "example.com", 0L, 0L);
+  if (wrote != (long)length(want)) {
+    return 1L;
+  }
+  if (sameText(requestAt(), want) == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun checkPost(): long {
+  pokeAt(bodyAt(), 0L, 104L);
+  pokeAt(bodyAt(), 1L, 105L);
+  string want = "POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+  long wrote = http::encodeRequest(window(), "POST", "/submit", "example.com", bodyAt(), 2L);
+  if (wrote != (long)length(want)) {
+    return 2L;
+  }
+  if (sameText(requestAt(), want) == 0L) {
+    return 2L;
+  }
+  return 0L;
+}
+
+deRfun checkLength(): long {
+  fill(bodyAt(), 0L, 12L, 97L);
+  string head = "POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 12\r\nConnection: close\r\n\r\n";
+  long wrote = http::encodeRequest(window(), "POST", "/submit", "example.com", bodyAt(), 12L);
+  if (wrote != (long)length(head) + 12L) {
+    return 12L;
+  }
+  if (sameText(requestAt(), head) == 0L) {
+    return 12L;
+  }
+  long index = 0L;
+  while (index < 12L) {
+    if (peek(requestAt() + ((long)length(head) + index) * 8L) != 97L) {
+      return 12L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun checkMethod(): long {
+  stamp();
+  if (http::encodeRequest(window(), "PUT", "/", "example.com", 0L, 0L) != -7L || stamped() == 0L) {
+    return 3L;
+  }
+  stamp();
+  if (http::encodeRequest(window(), "get", "/", "example.com", 0L, 0L) != -7L || stamped() == 0L) {
+    return 3L;
+  }
+  stamp();
+  if (http::encodeRequest(window(), "HEAD", "/", "example.com", 0L, 0L) != -7L || stamped() == 0L) {
+    return 3L;
+  }
+  return 0L;
+}
+
+deRfun checkHost(): long {
+  stamp();
+  if (http::encodeRequest(window(), "GET", "/", "", 0L, 0L) != -7L || stamped() == 0L) {
+    return 4L;
+  }
+  stamp();
+  if (http::encodeRequest(window(), "GET", "/", " ", 0L, 0L) != -7L || stamped() == 0L) {
+    return 4L;
+  }
+  return 0L;
+}
+
+deRfun checkTarget(): long {
+  stamp();
+  if (http::encodeRequest(window(), "GET", "a\rb", "example.com", 0L, 0L) != -7L || stamped() == 0L) {
+    return 18L;
+  }
+  stamp();
+  if (http::encodeRequest(window(), "GET", "", "example.com", 0L, 0L) != -7L || stamped() == 0L) {
+    return 18L;
+  }
+  return 0L;
+}
+
+deRfun readStatus(string text, long* status): long {
+  long count = plant(responseAt(), text);
+  return http::parseStatus(responseAt(), count, status);
+}
+
+deRfun checkStatus(): long {
+  long status = -1L;
+  if (readStatus("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n", &status) != 0L || status != 200L) {
+    return 5L;
+  }
+  status = -1L;
+  if (readStatus("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n", &status) != 0L || status != 404L) {
+    return 6L;
+  }
+  status = -1L;
+  if (readStatus("HTTP/1.1 500 Internal Error\r\n\r\n", &status) != 0L || status != 500L) {
+    return 7L;
+  }
+  return 0L;
+}
+
+deRfun checkHeader(): long {
+  string text = "HTTP/1.1 204 No Content\r\nHost:\tExample.COM \r\nContent-Length: 0\r\n\r\n";
+  long count = plant(responseAt(), text);
+  long addr = 77L;
+  long len = 77L;
+  if (http::headerValue(responseAt(), count, "hOsT", &addr, &len) != 0L) {
+    return 8L;
+  }
+  if (len != 11L || sameRegion(addr, "Example.COM") == 0L) {
+    return 8L;
+  }
+  if (addr < responseAt() || addr >= responseAt() + count * 8L) {
+    return 8L;
+  }
+  addr = 77L;
+  len = 77L;
+  if (http::headerValue(responseAt(), count, "content-length", &addr, &len) != 0L) {
+    return 8L;
+  }
+  if (len != 1L || peek(addr) != 48L) {
+    return 8L;
+  }
+  return 0L;
+}
+
+deRfun checkMissingHost(): long {
+  string text = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  long count = plant(responseAt(), text);
+  long addr = 77L;
+  long len = 77L;
+  if (http::headerValue(responseAt(), count, "Host", &addr, &len) != 1L) {
+    return 9L;
+  }
+  if (addr != 77L || len != 77L) {
+    return 9L;
+  }
+  if (http::headerValue(responseAt(), count, "CONNECTION", &addr, &len) != 0L) {
+    return 9L;
+  }
+  if (len != 5L || sameRegion(addr, "close") == 0L) {
+    return 9L;
+  }
+  return 0L;
+}
+
+deRfun checkOverlong(): long {
+  long base = responseAt();
+  string lead = "HTTP/1.1 200 OK\r\nX: ";
+  long count = plant(base, lead);
+  fill(base, count, 8001L, 65L);
+  long at = count + 8001L;
+  pokeAt(base, at, 13L);
+  pokeAt(base, at + 1L, 10L);
+  pokeAt(base, at + 2L, 13L);
+  pokeAt(base, at + 3L, 10L);
+  long total = at + 4L;
+  long status = -1L;
+  if (http::parseStatus(base, total, &status) != -7L || status != -1L) {
+    return 10L;
+  }
+  long addr = 77L;
+  long len = 77L;
+  if (http::headerValue(base, total, "X", &addr, &len) != -7L) {
+    return 10L;
+  }
+  if (addr != 77L || len != 77L) {
+    return 10L;
+  }
+  return 0L;
+}
+
+deRfun checkBound(): long {
+  long base = responseAt();
+  string inside = "HTTP/1.1 20";
+  long count = plant(base, inside);
+  string rest = "0 OK\r\n\r\n";
+  long index = 0L;
+  while (index < (long)length(rest)) {
+    pokeAt(base, count + index, (long)rest[index]);
+    index = index + 1L;
+  }
+  long status = -1L;
+  if (http::parseStatus(base, count, &status) != -7L || status != -1L) {
+    return 11L;
+  }
+  return 0L;
+}
+
+deRfun checkLineLimit(): long {
+  long base = responseAt();
+  string prefix = "HTTP/1.1 200 ";
+  long count = plant(base, prefix);
+  fill(base, count, 7987L, 32L);
+  long at = count + 7987L;
+  pokeAt(base, at, 13L);
+  pokeAt(base, at + 1L, 10L);
+  pokeAt(base, at + 2L, 13L);
+  pokeAt(base, at + 3L, 10L);
+  long status = -1L;
+  if (http::parseStatus(base, at + 4L, &status) != 0L || status != 200L) {
+    return 15L;
+  }
+  fill(base, count, 7988L, 32L);
+  at = count + 7988L;
+  pokeAt(base, at, 13L);
+  pokeAt(base, at + 1L, 10L);
+  pokeAt(base, at + 2L, 13L);
+  pokeAt(base, at + 3L, 10L);
+  status = -1L;
+  if (http::parseStatus(base, at + 4L, &status) != -7L || status != -1L) {
+    return 16L;
+  }
+  return 0L;
+}
+
+deRfun rejectText(string text): long {
+  long status = -1L;
+  long count = plant(responseAt(), text);
+  if (http::parseStatus(responseAt(), count, &status) != -7L || status != -1L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun checkMalformed(): long {
+  if (rejectText("HTTP/1.1 200\r\n\r\n") == 0L) {
+    return 17L;
+  }
+  if (rejectText("HTTP/1.0 200 OK\r\n\r\n") == 0L) {
+    return 17L;
+  }
+  if (rejectText("HTTP/1.1 200 OK\r\nHost: a\r\n") == 0L) {
+    return 17L;
+  }
+  if (rejectText("HTTP/1.1 200 OK\r\nHost: a\r\n extra\r\n\r\n") == 0L) {
+    return 17L;
+  }
+  if (rejectText("HTTP/1.1 099 OK\r\n\r\n") == 0L) {
+    return 17L;
+  }
+  return 0L;
+}
+
+deRfun main(): long {
+  long code = checkMethod();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkHost();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkTarget();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkGet();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkPost();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkLength();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkStatus();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkHeader();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkMissingHost();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkOverlong();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkBound();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkLineLimit();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkMalformed();
+  if (code != 0L) {
+    return code;
+  }
+  return 0L;
+}
