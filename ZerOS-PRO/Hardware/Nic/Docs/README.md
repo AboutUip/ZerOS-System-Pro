@@ -48,7 +48,7 @@ cargo run --release --target x86_64-pc-windows-gnu -- --addr 127.0.0.1:8766 --wi
 - `loopback`：发出的帧回到接收队列，自检用；
 - `udp:HOST:PORT`：一帧放进一个 UDP 数据报，只作显式外部测试或 gateway。
 
-`virtual` 是默认线；`loopback`/`udp:` 只能显式选择，`virtual` 失败时不会回退到它们。驱动通过控制字 `CONFIG` 选回环、UDP 或 virtual；`net::load` 在 `wire=virtual` 时显式发 `nic::configure(2)`，宿主桥翻成 `OP_CONFIG "virtual"`，因此 `/app/nic` 的 loopback 自检不会污染同会话的后续命令。`wire=virtual:SEGMENT` 的后缀当前保留，单虚拟段实现中所有端口在同一段。
+`virtual` 是默认线；`loopback`/`udp:` 只能显式选择，`virtual` 失败时不会回退到它们。驱动通过控制字 `CONFIG` 选回环、UDP 或 virtual；`net::load` 在 `wire=virtual` 时显式发 `nic::configure(2)`，宿主桥翻成 `OP_CONFIG "virtual"`，因此 `/app/nic` 的 loopback 自检不会污染同会话的后续命令。裸 `virtual` 和 `virtual:default` 都留在进程启动段；`--wire virtual` 的启动段就是 `default`。`OP_CONFIG "virtual:NAME"` 只把该端口放进 `NAME`，帧不跨段。名字为空、超长或含空格与路径字符时返回状态 `7`，段和学习表都不改。客人驱动目前仍把配置文件里的后缀折叠成 `configure(2)`，所以这条路径还不会把后缀送进交换机。
 
 Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。驱动拥有完整网络栈，负责连接、重传、校验、调度和缓冲。
 

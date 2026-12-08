@@ -14,7 +14,7 @@ use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use switch::VirtualSwitch;
+use switch::{parse_startup_segment, VirtualSwitch};
 use wire::Wire;
 
 const DEFAULT_ADDR: &str = "127.0.0.1:8766";
@@ -62,7 +62,7 @@ fn parse_args() -> Options {
                 }
             }
             "--help" | "-h" => {
-                println!("zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|loopback|udp:HOST:PORT]");
+                println!("zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|virtual:SEGMENT|loopback|udp:HOST:PORT]");
                 std::process::exit(0);
             }
             _ => {
@@ -165,23 +165,14 @@ fn process_virtual(switch: &Arc<Mutex<VirtualSwitch>>, port: usize, message: &[u
             let Ok(text) = std::str::from_utf8(payload) else {
                 return status_reply(STATUS_BAD_ARG);
             };
-            let text = text.trim().to_ascii_lowercase();
-            println!("virtual port {port} config {text}");
-            if text == "loopback" || text == "lo" {
-                if let Ok(mut switch) = switch.lock() {
-                    switch.set_loopback(port, true);
-                    return status_reply(STATUS_OK);
-                }
-                return status_reply(STATUS_IO);
+            println!("virtual port {port} config {}", text.trim());
+            if let Ok(mut switch) = switch.lock() {
+                return match switch.configure_port(port, text) {
+                    Ok(()) => status_reply(STATUS_OK),
+                    Err(()) => status_reply(STATUS_BAD_ARG),
+                };
             }
-            if text == "virtual" {
-                if let Ok(mut switch) = switch.lock() {
-                    switch.set_loopback(port, false);
-                    return status_reply(STATUS_OK);
-                }
-                return status_reply(STATUS_IO);
-            }
-            status_reply(STATUS_BAD_ARG)
+            status_reply(STATUS_IO)
         }
         OP_PING => status_reply(STATUS_OK),
         _ => status_reply(STATUS_BAD_OP),
@@ -295,7 +286,14 @@ fn handle_client(mut stream: TcpStream, gate: Arc<Mutex<()>>, initial_wire: Stri
 
 fn main() {
     let options = parse_args();
-    let virtual_wire = options.wire == "virtual" || options.wire.starts_with("virtual:");
+    let startup_segment = match parse_startup_segment(&options.wire) {
+        Ok(segment) => segment,
+        Err(()) => {
+            eprintln!("wire: invalid virtual segment");
+            std::process::exit(2);
+        }
+    };
+    let virtual_wire = startup_segment.is_some();
     if !virtual_wire {
         let mut startup_wire = Wire::loopback();
         if let Err(error) = startup_wire.configure(&options.wire) {
@@ -312,7 +310,9 @@ fn main() {
     };
     println!("ZNC1 NIC ws://{0}{1}", options.addr, PATH);
     println!("wire {0}", options.wire);
-    let switch = Arc::new(Mutex::new(VirtualSwitch::new()));
+    let switch = Arc::new(Mutex::new(VirtualSwitch::with_segment(
+        startup_segment.unwrap_or_else(|| "default".to_string()),
+    )));
     let gate = Arc::new(Mutex::new(()));
     for incoming in listener.incoming() {
         let stream = match incoming {
@@ -331,5 +331,37 @@ fn main() {
                 let _ = handle_client(stream, gate, initial_wire);
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod virtual_config_tests {
+    use super::{process_virtual, VirtualSwitch};
+    use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn config_opcode_rejects_a_bad_segment_and_does_not_cross() {
+        let switch = Arc::new(Mutex::new(VirtualSwitch::new()));
+        let (left, right, other) = {
+            let mut guard = switch.lock().expect("switch lock");
+            (guard.register(), guard.register(), guard.register())
+        };
+        let joined = process_virtual(&switch, other, b"\x03virtual:lab");
+        assert_eq!(joined, vec![0]);
+        let rejected = process_virtual(&switch, right, b"\x03virtual:");
+        assert_eq!(rejected, vec![7]);
+
+        let mut outbound = vec![1];
+        outbound.extend_from_slice(&[0xff; 6]);
+        outbound.extend_from_slice(&[0x10; 6]);
+        outbound.extend_from_slice(&[0x08, 0x00]);
+        outbound.extend_from_slice(b"ping");
+        assert_eq!(process_virtual(&switch, left, &outbound), vec![0]);
+
+        let stayed = process_virtual(&switch, right, &[2]);
+        assert_eq!(stayed[0], 0, "bad segment config must leave the port on the startup segment");
+        assert_eq!(&stayed[1..], &outbound[1..]);
+        let isolated = process_virtual(&switch, other, &[2]);
+        assert_eq!(isolated, vec![1], "a frame must not be delivered across segments");
     }
 }
