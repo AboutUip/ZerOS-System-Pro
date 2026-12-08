@@ -1,7 +1,9 @@
 /* P2a trap 入口：在 Thread 内核栈上构造 256 B 软件 trap frame
    （64 B 硬件帧 + 192 B pt_regs，字段按 Sync-Contract §1 排列），
    填 syscall 号/参数后交给分发器。真实 TVBR 向量 0x10 的硬件入口在 P2b
-   替换本函数；P2a 冻结的是寄存器/返回约定与帧布局。 */
+   替换本函数；P2a 冻结的是寄存器/返回约定与帧布局。
+   P2c-FAULT：没有硬件 fixup。用户拷贝的不可解析 fault 查软件异常表，
+   命中返回 -EFAULT。每一层嵌套先把 24 字寄存器映像推进自己的槽，返回前写回。 */
 import trap;
 import syscall;
 
@@ -15,6 +17,190 @@ deRfun trapVectorAllowed(long vector): long {
     return 0L;
   }
   return trapVectors()[vector];
+}
+
+deRfun trapDepthSlot(long mode, long value): long {
+  static var[long] depth = 0L;
+  if (mode == 1L) {
+    depth = value;
+  }
+  return depth;
+}
+
+deRfun trapLive(): array[long] {
+  static array[long] regs = new array[long](24);
+  return regs;
+}
+
+deRfun trapNestStack(): array[long] {
+  static array[long] stack = new array[long](192);
+  return stack;
+}
+
+deRfun trapNestDepth(): long {
+  return trapDepthSlot(0L, 0L);
+}
+
+deRfun trapLiveReg(long index): long {
+  if (index < 0L || index >= 24L) {
+    return 0L;
+  }
+  return trapLive()[index];
+}
+
+deRfun trapLiveSet(long index, long value): long {
+  if (index < 0L || index >= 24L) {
+    return -22L;
+  }
+  trapLive()[index] = value;
+  return 0L;
+}
+
+/* 把当前 24 字映像抄进这一层，再把深度加一。满 8 层拒绝，不写过数组末尾。 */
+deRfun trapNestEnter(): long {
+  long depth = trapDepthSlot(0L, 0L);
+  if (depth < 0L || depth >= 8L) {
+    return -1L;
+  }
+  array[long] live = trapLive();
+  array[long] stack = trapNestStack();
+  long base = depth * 24L;
+  long index = 0L;
+  while (index < 24L) {
+    stack[base + index] = live[index];
+    index = index + 1L;
+  }
+  trapDepthSlot(1L, depth + 1L);
+  return 0L;
+}
+
+deRfun trapNestLeave(): long {
+  long depth = trapDepthSlot(0L, 0L);
+  if (depth <= 0L || depth > 8L) {
+    return -1L;
+  }
+  depth = depth - 1L;
+  trapDepthSlot(1L, depth);
+  array[long] live = trapLive();
+  array[long] stack = trapNestStack();
+  long base = depth * 24L;
+  long index = 0L;
+  while (index < 24L) {
+    live[index] = stack[base + index];
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun trapPublish(TrapFrame* frame): long {
+  trapLiveSet(0L, frame.regs.rax);
+  trapLiveSet(1L, frame.regs.rcx);
+  trapLiveSet(2L, frame.regs.rdx);
+  trapLiveSet(3L, frame.regs.rbx);
+  trapLiveSet(4L, frame.regs.rsp);
+  trapLiveSet(5L, frame.regs.rbp);
+  trapLiveSet(6L, frame.regs.rsi);
+  trapLiveSet(7L, frame.regs.rdi);
+  trapLiveSet(8L, frame.regs.r8);
+  trapLiveSet(9L, frame.regs.r9);
+  trapLiveSet(10L, frame.regs.r10);
+  trapLiveSet(11L, frame.regs.r11);
+  trapLiveSet(12L, frame.regs.r12);
+  trapLiveSet(13L, frame.regs.r13);
+  trapLiveSet(14L, frame.regs.r14);
+  trapLiveSet(15L, frame.regs.r15);
+  trapLiveSet(16L, frame.regs.syscallNo);
+  trapLiveSet(17L, frame.regs.origRax);
+  trapLiveSet(18L, frame.regs.errno);
+  trapLiveSet(19L, frame.regs.tls);
+  trapLiveSet(20L, frame.regs.trapDepth);
+  trapLiveSet(21L, frame.regs.reserved0);
+  trapLiveSet(22L, frame.regs.reserved1);
+  trapLiveSet(23L, frame.regs.reserved2);
+  return 0L;
+}
+
+deRfun trapExTable(): array[long] {
+  static array[long] table = new array[long](16);
+  return table;
+}
+
+deRfun trapExCount(long mode, long value): long {
+  static var[long] count = 0L;
+  if (mode == 1L) {
+    count = value;
+  }
+  return count;
+}
+
+deRfun trapExRegister(long which, long fixup): long {
+  if (which <= 0L) {
+    return -22L;
+  }
+  array[long] table = trapExTable();
+  long count = trapExCount(0L, 0L);
+  long index = 0L;
+  while (index < count) {
+    if (table[index * 2L] == which) {
+      table[index * 2L + 1L] = fixup;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if (count >= 8L) {
+    return -12L;
+  }
+  table[count * 2L] = which;
+  table[count * 2L + 1L] = fixup;
+  trapExCount(1L, count + 1L);
+  return 0L;
+}
+
+deRfun trapExLookup(long which): long {
+  array[long] table = trapExTable();
+  long count = trapExCount(0L, 0L);
+  long index = 0L;
+  while (index < count) {
+    if (table[index * 2L] == which) {
+      return table[index * 2L + 1L];
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun trapCopyFromId(): long {
+  return 1L;
+}
+
+deRfun trapCopyToId(): long {
+  return 2L;
+}
+
+deRfun trapExReady(): long {
+  if (trapExRegister(trapCopyFromId(), -14L) != 0L) {
+    return -1L;
+  }
+  if (trapExRegister(trapCopyToId(), -14L) != 0L) {
+    return -2L;
+  }
+  return 0L;
+}
+
+/* 异常表命中才把 fixup 交回去。进入时先压外层映像，返回前写回，内层改写不留在外层。 */
+deRfun trapCopyFault(long which, long address): long {
+  if (trapNestEnter() != 0L) {
+    return -14L;
+  }
+  trapLiveSet(16L, address);
+  trapLiveSet(17L, which);
+  long fixup = trapExLookup(which);
+  long result = -14L;
+  if (fixup < 0L) {
+    result = fixup;
+  }
+  trapNestLeave();
+  return result;
 }
 
 deRfun trapInit(): long {
@@ -57,6 +243,9 @@ deRfun trapInit(): long {
   vectors[0x03L] = 1L;
   vectors[0x10L] = 1L;
   vectors[0x11L] = 1L;
+  if (trapExReady() != 0L) {
+    return -11L;
+  }
   return 0L;
 }
 
@@ -96,5 +285,11 @@ deRfun trapEntry(long nr, long a0, long a1, long a2, long a3, long a4, long a5):
   frame.hw.aux = 0L;
   frame.hw.reserved = 0L;
 
-  return syscallFrame(&frame);
+  if (trapNestEnter() != 0L) {
+    return -1L;
+  }
+  trapPublish(&frame);
+  long result = syscallFrame(&frame);
+  trapNestLeave();
+  return result;
 }

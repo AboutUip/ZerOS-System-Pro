@@ -35,3 +35,14 @@ deRfun vmFreeRun(long start, long count): long;
 deRfun vmMap(long length): long;
 deRfun vmUnmap(long address, long length): long;
 deRfun vmBrk(long requested): long;
+/* 用户页不在位：1。已映射或本次能解析：0。不访问该页。 */
+deRfun handleMmFault(long address): long;
+deRfun handle_mm_fault(long address): long;
+/* 内核 to ← 用户 from。未映射用户页返回 -EFAULT（-14），不读该页。 */
+deRfun copyFromUser(long to, long from, long count): long;
+deRfun copy_from_user(long to, long from, long count): long;
+/* 用户 to ← 内核 from。未映射用户页返回 -EFAULT（-14），不写该页。 */
+deRfun copyToUser(long to, long from, long count): long;
+deRfun copy_to_user(long to, long from, long count): long;
+/* 负例：未映射地址得到 -14，嵌套帧寄存器还在，探针自己返回 0。 */
+deRfun vmFaultProbe(): long;
