@@ -1,7 +1,7 @@
 /* 没有对端时核对 tcp.obr 的校验和与握手字节。
    只调用 tcpPaintSegment、tcpExamine、tcpStep，不发帧、不调用 connect。
    期望校验和由独立的十六位反码求和再对上冻结常量；常量用公开的 IP 样例算法算出
-   （0x4500.. 的经典头得到 0xB1E6）。草稿帧在位地址 524288，低于 1048576，不进连接窗口。 */
+   （0x4500.. 的经典头得到 0xB1E6）。草稿帧在位地址 8388608：映像之后、编译器栈之前。 */
 import tcp;
 import memory;
 
@@ -75,7 +75,7 @@ deRfun ckFlip(long frame, long offset): void {
 }
 
 deRfun ckAddrs(): long {
-  return 524288L;
+  return 8388608L;
 }
 
 deRfun ckPaintSyn(long frame): long {
@@ -183,6 +183,11 @@ deRfun ckHandshake(long frame): long {
   long took = 0L;
   if (tcpStep(1L, 4L, 100L, 4097L, 0L, 4096L, 4097L, 0L, &outState, &outUna, &outNxt, &outRcv, &reply, &replySeq, &replyAck, &took) != -5L || outState != 0L) {
     return 60L;
+  }
+  /* 按序载荷：seq 等于 rcv_nxt，took 的 bit0 为 1，rcv_nxt 前进，回 ACK。 */
+  step = ckStepOk(2L, 16L, 101L, 4097L, 4L, 4097L, 4097L, 101L, 2L, 4097L, 105L, 16L, 4097L, 105L, 1L, 65L);
+  if (step != 0L) {
+    return step;
   }
   /* 乱序载荷不推进 rcv_nxt，只回当前 ACK。 */
   step = ckStepOk(2L, 16L, 50L, 4097L, 4L, 4097L, 4097L, 101L, 2L, 4097L, 101L, 16L, 4097L, 101L, 0L, 61L);
