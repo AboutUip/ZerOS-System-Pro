@@ -191,24 +191,6 @@ deRfun fdDropSlot(long table, long fd): void {
   }
 }
 
-/* 用户缓冲里的下一个八位组。满 8 个且不越出 count 时用一次 load64。 */
-deRfun fdUserOctet(long base, long index, long count, long* word, long* wordAt): long {
-  if (index >= *wordAt && index < *wordAt + 8L) {
-    return vfsOctetAt(*word, index - *wordAt);
-  }
-  long at = base + index * 8L;
-  if (index + 8L <= count && at % 64L == 0L) {
-    *word = memory::load64(at);
-    *wordAt = index;
-    return vfsOctetAt(*word, 0L);
-  }
-  long octet = memory::loadOctet(base + index * 8L);
-  if (octet < 0L) {
-    octet = octet + 256L;
-  }
-  return octet;
-}
-
 deRfun fdTableAlloc(): long {
   array[FdTable] tables = fdTables();
   long start = fdTableCursor(0L, 0L);
@@ -609,16 +591,15 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     return pttySlaveRead(tableOfd[ofd].ptyId, address, count);
   }
   if (tableOfd[ofd].pipeId != 0L) {
-    array[PipeSlot] pipes = pipeSlots();
-    long pipeIndex = tableOfd[ofd].pipeId - 1L;
     long index = 0L;
-    long bitBase = address * 8L;
     while (index < count) {
-      long have = pipes[pipeIndex].count;
-      if (have == 0L) {
+      long value = fdReadByte(table, fd);
+      if (value < 0L) {
         if (index > 0L) {
           return index;
         }
+        array[PipeSlot] pipes = pipeSlots();
+        long pipeIndex = tableOfd[ofd].pipeId - 1L;
         /* 没有写端 = EOF；还有写端就交回 -EAGAIN，让用户态 yield 后再读。
            不能在监督核里 yield：那会把整台机停住，父进程连 close 都跑不到。 */
         if (pipes[pipeIndex].writers == 0L) {
@@ -626,22 +607,7 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
         }
         return -11L;
       }
-      long head = pipes[pipeIndex].head;
-      long untilWrap = 64L - head;
-      if (have >= 8L && untilWrap >= 8L && count - index >= 8L) {
-        if (vfsStore8(bitBase + index * 8L, pipes[pipeIndex].data[head], pipes[pipeIndex].data[head + 1L],
-            pipes[pipeIndex].data[head + 2L], pipes[pipeIndex].data[head + 3L], pipes[pipeIndex].data[head + 4L],
-            pipes[pipeIndex].data[head + 5L], pipes[pipeIndex].data[head + 6L], pipes[pipeIndex].data[head + 7L]) == 1L) {
-          pipes[pipeIndex].head = (head + 8L) % 64L;
-          pipes[pipeIndex].count = have - 8L;
-          index = index + 8L;
-          continue;
-        }
-      }
-      long value = pipes[pipeIndex].data[head];
-      pipes[pipeIndex].head = (head + 1L) % 64L;
-      pipes[pipeIndex].count = have - 1L;
-      memory::storeOctet(value, bitBase + index * 8L);
+      memory::storeOctet(value, address * 8L + index * 8L);
       index = index + 1L;
     }
     return count;
@@ -679,16 +645,9 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     }
     if (node == 10L) {
       long index = 0L;
-      long bitBase = address * 8L;
       while (index < count) {
-        long bit = bitBase + index * 8L;
-        if (bit % 64L == 0L && index + 8L <= count) {
-          memory::store64(0L, bit);
-          index = index + 8L;
-        } else {
-          memory::storeOctet(0L, bit);
-          index = index + 1L;
-        }
+        memory::storeOctet(0L, address * 8L + index * 8L);
+        index = index + 1L;
       }
       return count;
     }
@@ -729,35 +688,9 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
     return pttySlaveWrite(tableOfd[ofd].ptyId, address, count);
   }
   if (tableOfd[ofd].pipeId != 0L) {
-    array[PipeSlot] pipes = pipeSlots();
-    long pipeIndex = tableOfd[ofd].pipeId - 1L;
     long index = 0L;
-    long bitBase = address * 8L;
-    long word = 0L;
-    long wordAt = -8L;
     while (index < count) {
-      long free = 64L - pipes[pipeIndex].count;
-      long tail = pipes[pipeIndex].tail;
-      long untilWrap = 64L - tail;
-      long bit = bitBase + index * 8L;
-      if (free >= 8L && untilWrap >= 8L && count - index >= 8L && bit % 64L == 0L) {
-        long packed = memory::load64(bit);
-        pipes[pipeIndex].data[tail] = vfsOctetAt(packed, 0L);
-        pipes[pipeIndex].data[tail + 1L] = vfsOctetAt(packed, 1L);
-        pipes[pipeIndex].data[tail + 2L] = vfsOctetAt(packed, 2L);
-        pipes[pipeIndex].data[tail + 3L] = vfsOctetAt(packed, 3L);
-        pipes[pipeIndex].data[tail + 4L] = vfsOctetAt(packed, 4L);
-        pipes[pipeIndex].data[tail + 5L] = vfsOctetAt(packed, 5L);
-        pipes[pipeIndex].data[tail + 6L] = vfsOctetAt(packed, 6L);
-        pipes[pipeIndex].data[tail + 7L] = vfsOctetAt(packed, 7L);
-        pipes[pipeIndex].tail = (tail + 8L) % 64L;
-        pipes[pipeIndex].count = pipes[pipeIndex].count + 8L;
-        wordAt = index;
-        word = packed;
-        index = index + 8L;
-        continue;
-      }
-      long value = fdUserOctet(bitBase, index, count, &word, &wordAt);
+      long value = memory::loadOctet(address * 8L + index * 8L);
       long status = fdWriteByte(table, fd, value);
       if (status != 0L) {
         if (index == 0L) {
@@ -779,12 +712,8 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
     }
     if (node == 11L) {
       long index = 0L;
-      long bitBase = address * 8L;
-      long word = 0L;
-      long wordAt = -8L;
       while (index < count) {
-        /* 用户缓冲按字读；ANSI 仍逐字节进环。环空时的 present 在监督核，这里不动。 */
-        long value = fdUserOctet(bitBase, index, count, &word, &wordAt);
+        long value = memory::loadOctet(address * 8L + index * 8L);
         if (consoleWrite(value) != 0L) {
           return -11L;
         }
@@ -1057,43 +986,6 @@ deRfun fdInit(): long {
   }
   if (fdTableFree(reusedTable) != 0L) {
     return -30L;
-  }
-  /* 管道满 8 字节走一次字搬运，含 255。/dev/zero 的 9 字节是 1 次 store64 加 1 个尾字节。 */
-  long bulkRead = 0L;
-  long bulkWrite = 0L;
-  if (fdPipe(table, &bulkRead, &bulkWrite) != 0L) {
-    return -31L;
-  }
-  long bulk = 0L;
-  while (bulk < 8L) {
-    memory::storeOctet(bulk == 7L ? 255L : bulk + 1L, 630006016L + bulk * 8L);
-    bulk = bulk + 1L;
-  }
-  if (fdWriteUser(table, bulkWrite, 630006016L / 8L, 8L) != 8L) {
-    return -32L;
-  }
-  if (fdReadUser(table, bulkRead, 630006144L / 8L, 8L) != 8L) {
-    return -33L;
-  }
-  if (memory::loadOctet(630006144L) != 1L || memory::loadOctet(630006200L) != 255L) {
-    return -34L;
-  }
-  if (fdClose(table, bulkRead) != 0L || fdClose(table, bulkWrite) != 0L) {
-    return -35L;
-  }
-  long zeroFd = fdOpenNode(table, 10L, 0L);
-  if (zeroFd < 0L) {
-    return -36L;
-  }
-  memory::storeOctet(9L, 630008000L);
-  if (fdReadUser(table, zeroFd, 630008000L / 8L, 9L) != 9L) {
-    return -37L;
-  }
-  if (memory::loadOctet(630008000L) != 0L || memory::loadOctet(630008064L) != 0L) {
-    return -38L;
-  }
-  if (fdClose(table, zeroFd) != 0L) {
-    return -39L;
   }
   return 0L;
 }

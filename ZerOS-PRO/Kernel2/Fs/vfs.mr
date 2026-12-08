@@ -42,8 +42,3 @@ deRfun vfsReadUser(long node, long offset, long address, long count): long;
 deRfun vfsWriteUser(long node, long offset, long address, long count): long;
 deRfun vfsTruncate(long node): long;
 deRfun vfsGetdents(long node, long index, long address, long maxBytes): long;
-/* 相邻八位组（隔 8 位）的小端打包。不用于 string 的 32 位标量布局。 */
-deRfun vfsPack8(long b0, long b1, long b2, long b3, long b4, long b5, long b6, long b7): long;
-deRfun vfsOctetAt(long word, long shift): long;
-/* 8 个值都在 0..255 时写一个 64 位字并返回 1；否则不写，返回 0。 */
-deRfun vfsStore8(long bitAddr, long b0, long b1, long b2, long b3, long b4, long b5, long b6, long b7): long;
