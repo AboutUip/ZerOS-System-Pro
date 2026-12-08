@@ -12,6 +12,10 @@ deRfun selfCheck(): long;
 /* 读取能力。frameMax 是帧上界，queueDepth 是参考队列深度，wireKind 是线的种类。 */
 deRfun info(long* frameMax, long* queueDepth, long* wireKind): long;
 /* 配置线。mode 0 是 loopback，1 是 udp，2 是 virtual。address 是 IPv4 的 32 位值，
-   port 是 16 位端口。loopback/virtual 时后两项忽略。0 是成功。 */
+   port 是 16 位端口。loopback/virtual 时后两项忽略。0 是成功。
+   裸 virtual 用 mode 2。段名不写进这 8 个八位组。 */
 deRfun configure(long mode, long address, long port): long;
+/* 把 "virtual:NAME" 原样送进已有的字符串配置。控制字仍是 8 个八位组，名字不在里面。
+   0 成功，7 文本不是这条通道。 */
+deRfun configureText(string text): long;
 }

@@ -61,7 +61,54 @@ deRfun niccore::selfCheck(long home): long {
   return 0L;
 }
 
+deRfun nicOctet(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* 字节区开头必须是 virtual:。不是这段文本就失败，不改走控制字。 */
+deRfun virtualText(long home, long count): long {
+  if (count < 8L || count > 96L) {
+    return 0L;
+  }
+  long base = home + 131072L;
+  if (nicOctet(base) != 118L) return 0L;
+  if (nicOctet(base + 8L) != 105L) return 0L;
+  if (nicOctet(base + 16L) != 114L) return 0L;
+  if (nicOctet(base + 24L) != 116L) return 0L;
+  if (nicOctet(base + 32L) != 117L) return 0L;
+  if (nicOctet(base + 40L) != 97L) return 0L;
+  if (nicOctet(base + 48L) != 108L) return 0L;
+  if (nicOctet(base + 56L) != 58L) return 0L;
+  long index = 8L;
+  while (index < count) {
+    long ch = nicOctet(base + index * 8L);
+    if (ch < 32L || ch > 126L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
 deRfun niccore::configure(long home): long {
+  /* 77 表示窗口字节区里有一条 virtual: 文本，用已有的 offer 原样送出。
+     控制字仍是 8 个八位组，段名不在 +128 里。标记不是 77 就走原来的 xchg。 */
+  if (memory::load64(home + 256L) == 77L) {
+    memory::store64(0L, home + 256L);
+    long count = memory::load64(home + 192L);
+    if (virtualText(home, count) == 0L) {
+      return 7L;
+    }
+    long offered = offer(1L, home + 131072L, count, home + 320L, 8L);
+    if (offered < 0L) {
+      return 0L - offered;
+    }
+    return 0L;
+  }
   long word = memory::load64(home + 128L);
   long reply = xchg(1L, 0L, word);
   return reply & 255L;

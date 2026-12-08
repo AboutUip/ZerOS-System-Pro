@@ -270,6 +270,83 @@ export namespace ZerOS {
         return bytes;
       }
 
+      const VirtualPrefix = "virtual:";
+      const VirtualTextMax = 96;
+
+      function segmentChar(code: number): boolean {
+        const digit = code >= 48 && code <= 57;
+        const upper = code >= 65 && code <= 90;
+        const lower = code >= 97 && code <= 122;
+        return digit || upper || lower || code === 45 || code === 95;
+      }
+
+      /**
+       * 控制字配置要送进 configureWire 的文本。
+       * 调用方已经核对过 8 个八位组。裸 virtual 只看线种类 2，后面 6 个八位组仍是 UDP 的地址和端口。
+       * 认不出的线种类返回 null。
+       */
+      export function controlConfigText(payload: Uint8Array): string | null {
+        const wire = payload[1] ?? 0;
+        if (wire === WireLoopback) {
+          return "loopback";
+        }
+        if (wire === WireVirtual) {
+          return "virtual";
+        }
+        if (wire !== WireUdp) {
+          return null;
+        }
+        const a = payload[2] ?? 0;
+        const b = payload[3] ?? 0;
+        const c = payload[4] ?? 0;
+        const d = payload[5] ?? 0;
+        const port = (payload[6] ?? 0) * 256 + (payload[7] ?? 0);
+        return `udp:${String(a)}.${String(b)}.${String(c)}.${String(d)}:${String(port)}`;
+      }
+
+      /**
+       * offer 上来的整段如果就是 virtual: 文本，原样返回。
+       * 含有非可打印字节，或不是这个前缀，就按普通以太网帧处理，返回 null。
+       */
+      export function offeredVirtualText(bytes: Uint8Array): string | null {
+        if (bytes.length < VirtualPrefix.length || bytes.length > VirtualTextMax) {
+          return null;
+        }
+        let text = "";
+        for (let index = 0; index < bytes.length; index += 1) {
+          const code = bytes[index] ?? 0;
+          if (code < 32 || code > 126) {
+            return null;
+          }
+          text += String.fromCharCode(code);
+        }
+        if (!text.startsWith(VirtualPrefix)) {
+          return null;
+        }
+        return text;
+      }
+
+      /**
+       * 段名规则与交换机相同：去掉首尾空白并转成小写后，是 1 到 32 个字母、数字、减号或下划线。
+       * 空名、超长、空格和路径字符返回 false。这里不改原文。
+       */
+      export function virtualSegmentAllowed(text: string): boolean {
+        const trimmed = text.trim().toLowerCase();
+        if (!trimmed.startsWith(VirtualPrefix)) {
+          return false;
+        }
+        const name = trimmed.slice(VirtualPrefix.length).trim();
+        if (name.length < 1 || name.length > 32) {
+          return false;
+        }
+        for (let index = 0; index < name.length; index += 1) {
+          if (!segmentChar(name.charCodeAt(index))) {
+            return false;
+          }
+        }
+        return true;
+      }
+
       /**
        * 一次控制字交换。返回正好 8 个八位组，失败也是 8 个。
        * 第一个八位组是操作：0 读能力，1 配置线。
@@ -285,27 +362,24 @@ export namespace ZerOS {
         if (op !== ControlConfig) {
           return statusWord(NicStatusBadArgument);
         }
-        const wire = payload[1] ?? 0;
-        if (wire === WireLoopback) {
-          return statusWord(await configureWire("loopback"));
-        }
-        if (wire === WireVirtual) {
-          return statusWord(await configureWire("virtual"));
-        }
-        if (wire !== WireUdp) {
+        const text = controlConfigText(payload);
+        if (text === null) {
           return statusWord(NicStatusBadArgument);
         }
-        const a = payload[2] ?? 0;
-        const b = payload[3] ?? 0;
-        const c = payload[4] ?? 0;
-        const d = payload[5] ?? 0;
-        const port = (payload[6] ?? 0) * 256 + (payload[7] ?? 0);
-        const host = `${String(a)}.${String(b)}.${String(c)}.${String(d)}`;
-        return statusWord(await configureWire(`udp:${host}:${String(port)}`));
+        return statusWord(await configureWire(text));
       }
 
       /** 发送一帧原始以太网报文。返回状态，不返回帧。 */
       export async function sendFrame(frame: Uint8Array): Promise<number> {
+        /* 已有的字符串配置是 configureWire。virtual:NAME 整段原样送进去，不新造操作码。
+           名字不合法就返回 7，不调用 configureWire，也不把这段当成以太网帧发出。 */
+        const wireText = offeredVirtualText(frame);
+        if (wireText !== null) {
+          if (!virtualSegmentAllowed(wireText)) {
+            return NicStatusBadArgument;
+          }
+          return configureWire(wireText);
+        }
         if (frame.length > FrameMax) {
           return NicStatusTooLong;
         }
@@ -342,7 +416,7 @@ export namespace ZerOS {
         }
       }
 
-      /** 配置网卡的线。载荷是 ASCII：loopback、virtual 或 udp:HOST:PORT。 */
+      /** 配置网卡的线。载荷是 ASCII：loopback、virtual、virtual:NAME 或 udp:HOST:PORT。 */
       export async function configureWire(text: string): Promise<number> {
         const encoded = new TextEncoder().encode(text);
         const message = new Uint8Array(1 + encoded.length);

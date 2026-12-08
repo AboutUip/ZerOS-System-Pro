@@ -60,6 +60,46 @@ export deRfun nic::configure(long mode, long address, long port): long {
   long low = port % 256L;
   long word = 1L + mode * 256L + a * base16 + b * base24 + c * base32 + d * base40 + high * base48 + low * base56;
   long home = nic::home();
+  /* +256 的 77 才走字符串。控制字这条路径把它清掉，段名不进这 8 个八位组。 */
+  memory::store64(0L, home + 256L);
   memory::store64(word, home + 128L);
+  return obr::os::svc(45L);
+}
+
+export deRfun nic::configureText(string text): long {
+  long count = (long)length(text);
+  if (count < 8L || count > 96L) {
+    return 7L;
+  }
+  string prefix = "virtual:";
+  long index = 0L;
+  while (index < count) {
+    long value = (long)text[index];
+    if (value < 32L || value > 126L) {
+      return 7L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 8L) {
+    if ((long)text[index] != (long)prefix[index]) {
+      return 7L;
+    }
+    index = index + 1L;
+  }
+  long home = nic::home();
+  memory::store64(0L, home + 128L);
+  memory::store64(count, home + 192L);
+  index = 0L;
+  while (index < count) {
+    long value = (long)text[index];
+    if (value < 0L) {
+      value = value + 256L;
+    }
+    memory::storeOctet(value, home + 131072L + index * 8L);
+    index = index + 1L;
+  }
+  /* 正文已经落在字节区。77 告诉核心这次原样送出，不要把控制字翻成裸 virtual。 */
+  memory::store64(77L, home + 256L);
   return obr::os::svc(45L);
 }
