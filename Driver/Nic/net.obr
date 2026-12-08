@@ -711,3 +711,169 @@ deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeo
   }
   return replies;
 }
+
+/* 用收到的 ARP request 组 reply。调用方已经核对过硬件类型、协议和目标地址。 */
+deRfun replyArp(long home, NetConfig cfg): long {
+  long rx = home + 163840L;
+  long tx = home + 131072L;
+  long senderMac = getMac(rx, 22L);
+  long senderIp = get32(rx, 28L);
+  putMac(tx, 0L, senderMac);
+  putMac(tx, 6L, cfg.mac);
+  put16(tx, 12L, 2054L);
+  put16(tx, 14L, 1L);
+  put16(tx, 16L, 2048L);
+  put8(tx, 18L, 6L);
+  put8(tx, 19L, 4L);
+  put16(tx, 20L, 2L);
+  putMac(tx, 22L, cfg.mac);
+  put32(tx, 28L, cfg.ip);
+  putMac(tx, 32L, senderMac);
+  put32(tx, 38L, senderIp);
+  return sendFrame(home, 42L);
+}
+
+/* 把 echo request 答成 echo reply。corrupt 为 1 时校验和低位取反，整帧仍然发出。 */
+deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
+  long rx = home + 163840L;
+  long total = get16(rx, 16L);
+  if (get8(rx, 14L) != 69L || total < 28L || get16(rx, 20L) != 0L) {
+    return 0L;
+  }
+  if (checksum(rx, 14L, 20L) != 0L || get32(rx, 30L) != cfg.ip || getMac(rx, 0L) != cfg.mac) {
+    return 0L;
+  }
+  if (get8(rx, 34L) != 8L || get8(rx, 35L) != 0L) {
+    return 0L;
+  }
+  long icmpLen = total - 20L;
+  if (icmpLen < 8L || checksum(rx, 34L, icmpLen) != 0L) {
+    return 0L;
+  }
+  long tx = home + 131072L;
+  putMac(tx, 0L, getMac(rx, 6L));
+  putMac(tx, 6L, cfg.mac);
+  put16(tx, 12L, 2048L);
+  put8(tx, 14L, 69L);
+  put8(tx, 15L, 0L);
+  put16(tx, 16L, total);
+  put16(tx, 18L, get16(rx, 18L));
+  put16(tx, 20L, 0L);
+  put8(tx, 22L, 64L);
+  put8(tx, 23L, 1L);
+  put16(tx, 24L, 0L);
+  put32(tx, 26L, cfg.ip);
+  put32(tx, 30L, get32(rx, 26L));
+  put16(tx, 24L, checksum(tx, 14L, 20L));
+  long index = 0L;
+  while (index < icmpLen) {
+    put8(tx, 34L + index, get8(rx, 34L + index));
+    index = index + 1L;
+  }
+  put8(tx, 34L, 0L);
+  put16(tx, 36L, 0L);
+  long sum = checksum(tx, 34L, icmpLen);
+  if (corrupt == 1L) {
+    sum = sum ^ 1L;
+  }
+  put16(tx, 36L, sum);
+  if (sendFrame(home, 14L + total) != 0L) {
+    return -5L;
+  }
+  return 2L;
+}
+
+/* 按请求里的源 MAC 回显 UDP，不再发 ARP。校验和保持 0，与 udpSend 相同。 */
+deRfun replyUdp(long home, NetConfig cfg, long udpPort): long {
+  long rx = home + 163840L;
+  if (getMac(rx, 0L) != cfg.mac || get8(rx, 14L) != 69L || get8(rx, 23L) != 17L) {
+    return 0L;
+  }
+  long total = get16(rx, 16L);
+  if (total < 28L || get16(rx, 20L) != 0L || checksum(rx, 14L, 20L) != 0L) {
+    return 0L;
+  }
+  if (get32(rx, 30L) != cfg.ip) {
+    return 0L;
+  }
+  long udpLen = get16(rx, 38L);
+  if (udpLen < 8L || udpLen > total - 20L || get16(rx, 36L) != udpPort) {
+    return 0L;
+  }
+  long payload = udpLen - 8L;
+  long tx = home + 131072L;
+  long srcMac = getMac(rx, 6L);
+  long srcIp = get32(rx, 26L);
+  long srcPort = get16(rx, 34L);
+  putMac(tx, 0L, srcMac);
+  putMac(tx, 6L, cfg.mac);
+  put16(tx, 12L, 2048L);
+  put8(tx, 14L, 69L);
+  put8(tx, 15L, 0L);
+  put16(tx, 16L, 20L + udpLen);
+  put16(tx, 18L, 0L);
+  put16(tx, 20L, 0L);
+  put8(tx, 22L, 64L);
+  put8(tx, 23L, 17L);
+  put16(tx, 24L, 0L);
+  put32(tx, 26L, cfg.ip);
+  put32(tx, 30L, srcIp);
+  put16(tx, 24L, checksum(tx, 14L, 20L));
+  put16(tx, 34L, udpPort);
+  put16(tx, 36L, srcPort);
+  put16(tx, 38L, udpLen);
+  put16(tx, 40L, 0L);
+  copyBytes(rx + 42L * 8L, tx + 42L * 8L, payload);
+  if (sendFrame(home, 34L + udpLen) != 0L) {
+    return -5L;
+  }
+  return 3L;
+}
+
+deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp): long {
+  if (home <= 0L || cfg.ok == 0L || udpPort < 0L || udpPort > 65535L) {
+    return -7L;
+  }
+  if (corruptIcmp != 0L && corruptIcmp != 1L) {
+    return -7L;
+  }
+  long got = nic::recv(home + 163840L, 2048L);
+  if (got == -1L || got == 0L) {
+    return 0L;
+  }
+  if (got < 0L) {
+    return got;
+  }
+  long rx = home + 163840L;
+  if (got < 14L) {
+    return 0L;
+  }
+  long eth = get16(rx, 12L);
+  if (eth == 2054L && got >= 42L) {
+    if (get16(rx, 14L) != 1L || get16(rx, 16L) != 2048L || get8(rx, 18L) != 6L || get8(rx, 19L) != 4L) {
+      return 0L;
+    }
+    if (get16(rx, 20L) != 1L || get32(rx, 38L) != cfg.ip) {
+      return 0L;
+    }
+    if (replyArp(home, cfg) != 0L) {
+      return -5L;
+    }
+    return 1L;
+  }
+  if (eth == 2048L && got >= 42L && get8(rx, 23L) == 1L) {
+    long total = get16(rx, 16L);
+    if (total > got) {
+      return 0L;
+    }
+    return replyIcmp(home, cfg, corruptIcmp);
+  }
+  if (eth == 2048L && got >= 42L && get8(rx, 23L) == 17L && udpPort > 0L) {
+    long total = get16(rx, 16L);
+    if (total > got) {
+      return 0L;
+    }
+    return replyUdp(home, cfg, udpPort);
+  }
+  return 0L;
+}

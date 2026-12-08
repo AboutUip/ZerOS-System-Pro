@@ -1,0 +1,178 @@
+/* 虚拟段上的对端。ARP、ICMP、UDP 走 net::answer，TCP 走 accept/reject/send/recv/close。
+   不实现第二套首部。结果字与客户一样放在 home 起的 64 位槽里。
+   0 阶段码
+   1 回答过的 ICMP 次数（含故意写坏的那一次）
+   2 回显过的 UDP 次数
+   3 reject 的结果
+   4 数据连接号
+   5 收到的数据长度
+   6 数据是否为 wire
+   7 回显 send 的结果
+   8 数据连接 close
+   9 HTTP 连接号
+   10 请求长度
+   11 请求是否以 GET 开头
+   12 响应 send 的结果
+   13 HTTP close */
+import net;
+import tcp;
+import memory;
+
+deRfun window(): long {
+  return 16777216L;
+}
+
+/* 结果放在窗口 +65536。+128 一带会被网卡系统调用反复盖掉。 */
+deRfun note(long index, long value): void {
+  memory::store64(value, window() + 65536L + index * 64L);
+}
+
+deRfun octetAt(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun plant(long address, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)text[index], address + index * 8L);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun same(long address, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (octetAt(address + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun peerCfg(): NetConfig {
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = 35184372088833L;
+  cfg.ip = 167772161L;
+  cfg.prefix = 24L;
+  cfg.gateway = 167772162L;
+  cfg.wire = net::WireVirtual;
+  cfg.wireText = "virtual:lab";
+  cfg.host = 0L;
+  cfg.port = 0L;
+  return cfg;
+}
+
+deRfun main(): int {
+  long home = window();
+  long index = 0L;
+  while (index < 16L) {
+    note(index, -1L);
+    index = index + 1L;
+  }
+  NetConfig cfg = peerCfg();
+  if (net::ready(home, cfg) != net::StatusOk) {
+    note(0L, 1L);
+    return 1;
+  }
+  long icmp = 0L;
+  long udp = 0L;
+  long spins = 0L;
+  while (icmp < 2L || udp < 1L) {
+    long corrupt = 0L;
+    if (icmp == 0L) {
+      corrupt = 1L;
+    }
+    long kind = net::answer(home, cfg, 7L, corrupt);
+    if (kind < 0L) {
+      note(0L, 2L);
+      return 2;
+    }
+    if (kind == 2L) {
+      icmp = icmp + 1L;
+    }
+    if (kind == 3L) {
+      udp = udp + 1L;
+    }
+    spins = spins + 1L;
+    if (spins > 100000L) {
+      note(1L, icmp);
+      note(2L, udp);
+      note(0L, 2L);
+      return 2;
+    }
+  }
+  note(1L, icmp);
+  note(2L, udp);
+  long rejected = tcp::reject(home, cfg, 9L, 1000L);
+  note(3L, rejected);
+  if (rejected != 0L) {
+    note(0L, 3L);
+    return 3;
+  }
+  long conn = tcp::accept(home, cfg, 7000L, 2000L);
+  note(4L, conn);
+  if (conn < 0L) {
+    note(0L, 4L);
+    return 4;
+  }
+  long got = tcp::recv(home, conn, 1000L);
+  note(5L, got);
+  long matched = same(home + 262144L, "wire");
+  note(6L, matched);
+  if (got != 4L || matched != 1L) {
+    note(0L, 5L);
+    return 5;
+  }
+  long payload = home + 8192L;
+  plant(payload, "wire");
+  long sent = tcp::send(home, conn, payload, 4L);
+  note(7L, sent);
+  if (sent != 0L) {
+    note(0L, 6L);
+    return 6;
+  }
+  long closed = tcp::close(home, conn);
+  note(8L, closed);
+  if (closed != 0L) {
+    note(0L, 8L);
+    return 8;
+  }
+  conn = tcp::accept(home, cfg, 80L, 2000L);
+  note(9L, conn);
+  if (conn < 0L) {
+    note(0L, 9L);
+    return 9;
+  }
+  got = tcp::recv(home, conn, 1000L);
+  note(10L, got);
+  matched = same(home + 262144L, "GET ");
+  note(11L, matched);
+  if (got < 4L || matched != 1L) {
+    note(0L, 10L);
+    return 10;
+  }
+  long replyLen = plant(payload, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+  sent = tcp::send(home, conn, payload, replyLen);
+  note(12L, sent);
+  if (sent != 0L) {
+    note(0L, 12L);
+    return 12;
+  }
+  closed = tcp::close(home, conn);
+  note(13L, closed);
+  if (closed != 0L) {
+    note(0L, 13L);
+    return 13;
+  }
+  note(0L, 0L);
+  return 0;
+}

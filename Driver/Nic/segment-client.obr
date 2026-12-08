@@ -1,0 +1,175 @@
+/* 虚拟段上的客户。和 segment-peer 通过交换机交换帧，不另写一套协议。
+   结果写在 home 起的连续 64 位字里，供宿主在停机后读出：
+   0 阶段码（0 表示下面各项都符合）
+   1 ARP 得到的 MAC
+   2 坏校验 ICMP 被当成成功的次数，必须是 0
+   3 校验和正确的 ICMP 应答次数，必须是 1
+   4 UDP 收回的八位组数
+   5 UDP 载荷是否与发出的相同
+   6 对 RST 的 connect 结果，必须是 -5
+   7 数据连接的连接号
+   8 数据 send 的结果
+   9 收回的数据长度
+   10 收回的字节是否与发出的相同
+   11 数据连接 close 的结果
+   12 HTTP 状态码
+   13 HTTP 连接 close 的结果
+   14 没有对端的地址上 ARP 的结果，必须是 4 */
+import net;
+import tcp;
+import httpreq;
+import memory;
+
+deRfun window(): long {
+  return 16777216L;
+}
+
+/* 结果放在窗口 +65536。+128 一带会被网卡系统调用反复盖掉。 */
+deRfun note(long index, long value): void {
+  memory::store64(value, window() + 65536L + index * 64L);
+}
+
+deRfun octetAt(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun plant(long address, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)text[index], address + index * 8L);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun same(long address, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (octetAt(address + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun main(): int {
+  long home = window();
+  long index = 0L;
+  while (index < 16L) {
+    note(index, -1L);
+    index = index + 1L;
+  }
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  cfg.wire = net::WireVirtual;
+  cfg.wireText = "virtual:lab";
+  if (cfg.ok == 0L || cfg.ip != 167772162L) {
+    note(0L, 1L);
+    return 1;
+  }
+  if (net::ready(home, cfg) != net::StatusOk) {
+    note(0L, 1L);
+    return 1;
+  }
+  long mac = 0L;
+  long resolved = net::arpResolve(home, cfg, 167772161L, 1000L, &mac);
+  note(1L, mac);
+  if (resolved != net::StatusOk || mac != 35184372088833L) {
+    note(0L, 2L);
+    return 2;
+  }
+  /* 对端第一次 echo reply 故意写坏校验和。这里必须得到 0，不能把它算成应答。 */
+  long bad = net::ping(home, cfg, 167772161L, 1L, 300L);
+  note(2L, bad);
+  if (bad != 0L) {
+    note(0L, 3L);
+    return 3;
+  }
+  long good = net::ping(home, cfg, 167772161L, 1L, 1000L);
+  note(3L, good);
+  if (good != 1L) {
+    note(0L, 4L);
+    return 4;
+  }
+  long payload = home + 8192L;
+  long udpLen = plant(payload, "netecho");
+  if (net::udpSend(home, cfg, 167772161L, 40000L, 7L, payload, udpLen) != net::StatusOk) {
+    note(0L, 5L);
+    return 5;
+  }
+  long got = net::udpRecv(home, cfg, 40000L, 1000L);
+  note(4L, got);
+  long matched = same(home + 200704L, "netecho");
+  note(5L, matched);
+  if (got != udpLen || matched != 1L) {
+    note(0L, 5L);
+    return 5;
+  }
+  long refused = tcp::connect(home, cfg, 167772161L, 9L, 1000L);
+  note(6L, refused);
+  if (refused != -5L) {
+    note(0L, 6L);
+    return 6;
+  }
+  /* 400 毫秒让第一次 SYN+ACK 丢失后还能重传，并在第二次握手里完成。 */
+  long conn = tcp::connect(home, cfg, 167772161L, 7000L, 400L);
+  note(7L, conn);
+  if (conn < 0L) {
+    note(0L, 7L);
+    return 7;
+  }
+  plant(payload, "wire");
+  long sent = tcp::send(home, conn, payload, 4L);
+  note(8L, sent);
+  if (sent != 0L) {
+    note(0L, 8L);
+    return 8;
+  }
+  long data = tcp::recv(home, conn, 1000L);
+  note(9L, data);
+  long dataSame = same(home + 262144L, "wire");
+  note(10L, dataSame);
+  if (data != 4L || dataSame != 1L) {
+    note(0L, 9L);
+    return 9;
+  }
+  long closed = tcp::close(home, conn);
+  note(11L, closed);
+  if (closed != 0L) {
+    note(0L, 11L);
+    return 11;
+  }
+  conn = tcp::connect(home, cfg, 167772161L, 80L, 1000L);
+  if (conn < 0L) {
+    note(7L, conn);
+    note(0L, 12L);
+    return 12;
+  }
+  long status = httpreq::get(home, conn, "/", "10.0.0.1");
+  note(12L, status);
+  if (status != 200L) {
+    note(0L, 12L);
+    return 12;
+  }
+  closed = tcp::close(home, conn);
+  note(13L, closed);
+  if (closed != 0L) {
+    note(0L, 13L);
+    return 13;
+  }
+  long unused = 0L;
+  long timed = net::arpResolve(home, cfg, 167772169L, 200L, &unused);
+  note(14L, timed);
+  if (timed != net::StatusTimeout) {
+    note(0L, 14L);
+    return 14;
+  }
+  note(0L, 0L);
+  return 0;
+}
