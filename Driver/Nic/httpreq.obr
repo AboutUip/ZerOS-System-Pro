@@ -1,0 +1,13 @@
+/* 只负责把已经组好的 GET 交给 tcp::send。
+   不调用 tcp::connect。encodeRequest 失败后不再发送，发送失败后也不再发第二次。 */
+import httpreq;
+import http;
+import tcp;
+
+deRfun httpreq::get(long home, long conn, string target, string host): long {
+  long wrote = http::encodeRequest(home, "GET", target, host, 0L, 0L);
+  if (wrote < 0L) {
+    return wrote;
+  }
+  return tcp::send(home, conn, home + http::RequestAt, wrote);
+}

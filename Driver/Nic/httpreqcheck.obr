@@ -1,0 +1,117 @@
+/* 没有连接时核对 GET 字节，以及 httpreq::get 交给 tcp::send 的那一段。
+   不调用 tcp::connect，也不把连接槽标成已建立。
+   必须和 tcp.obr 里的 tcp::send 一起编译，不能另写一个空的 tcp::send。
+   main 返回 0 表示下面各项都对上。非 0 是第一项失败的编号：
+   1 第一份 GET 的字节，2 这一段的地址或长度，3 这次发送的结果，
+   4 第二份 GET 的字节，5 第二段的地址或长度，6 第二次发送的结果，
+   7 空目标仍改了缓冲，8 空 Host 仍改了缓冲。
+   缓冲放在映像之后、编译器栈之前。发送结果应为 -7：
+   长度在 1 到 1460 之间、地址为正，真实的 tcp::send 只因没有连接而拒绝。 */
+import httpreq;
+import http;
+import memory;
+
+deRfun window(): long {
+  return 16777216L;
+}
+
+deRfun peek(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+deRfun pokeAt(long base, long index, long value): void {
+  memory::storeOctet(value & 255L, base + index * 8L);
+}
+
+deRfun fill(long base, long start, long count, long value): void {
+  long index = 0L;
+  while (index < count) {
+    pokeAt(base, start + index, value);
+    index = index + 1L;
+  }
+}
+
+deRfun sameText(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (peek(base + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 先让 encodeRequest 写出 GET，核对字节、起点和长度，再调用 get。
+   get 会把同一段再交给 tcp::send。失败时缓冲不应被多写一个八位组。 */
+deRfun checkOne(string target, string host, string want, long other, long byteCode, long spanCode, long sendCode): long {
+  long home = window();
+  long payload = home + http::RequestAt;
+  long expect = (long)length(want);
+  pokeAt(home, 0L, 90L);
+  fill(payload, 0L, expect + 1L, 165L);
+  long wrote = http::encodeRequest(home, "GET", target, host, 0L, 0L);
+  if (wrote != expect || sameText(payload, want) == 0L) {
+    return byteCode;
+  }
+  if (peek(home) != 90L || peek(payload + expect * 8L) != 165L) {
+    return spanCode;
+  }
+  if (payload != home + 327680L || payload <= 0L) {
+    return spanCode;
+  }
+  if (expect < 1L || expect > 1460L || expect == other) {
+    return spanCode;
+  }
+  long status = httpreq::get(home, 0L, target, host);
+  if (status != -7L) {
+    return sendCode;
+  }
+  if (sameText(payload, want) == 0L) {
+    return byteCode;
+  }
+  if (peek(home) != 90L || peek(payload + expect * 8L) != 165L) {
+    return spanCode;
+  }
+  return 0L;
+}
+
+deRfun checkPrimary(): long {
+  string want = "GET /index.html HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  return checkOne("/index.html", "example.com", want, -1L, 1L, 2L, 3L);
+}
+
+deRfun checkOther(): long {
+  string want = "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  string first = "GET /index.html HTTP/1.1\r\nHost: example.com\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+  return checkOne("/", "a", want, (long)length(first), 4L, 5L, 6L);
+}
+
+deRfun checkFail(): long {
+  long payload = window() + http::RequestAt;
+  fill(payload, 0L, 4L, 90L);
+  if (httpreq::get(window(), 0L, "", "example.com") != -7L || peek(payload) != 90L) {
+    return 7L;
+  }
+  if (httpreq::get(window(), 0L, "/", "") != -7L || peek(payload) != 90L) {
+    return 8L;
+  }
+  return 0L;
+}
+
+deRfun main(): int {
+  long code = checkPrimary();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkOther();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkFail();
+  if (code != 0L) {
+    return (int)code;
+  }
+  return 0;
+}
