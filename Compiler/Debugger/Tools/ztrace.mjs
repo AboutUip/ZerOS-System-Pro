@@ -57,8 +57,8 @@ function usage() {
     "  --command <text>   要输入的命令，可重复；省略时只抓启动报告",
     "  --out <dir>        输出目录，默认 ./ztrace-out（相对当前目录）",
     "  --timeout <ms>     每条命令的硬超时，默认 120000",
-    "  --key-delay <ms>   每个字符的按键间隔，默认 500",
-    "  --key-mode <mode>  raw 只发 keydown/keyup；browser 额外发 keypress（默认 raw）",
+    "  --key-delay <ms>   逐键间隔。大于 0 才按固定间隔逐键，留给测量；默认 0，由页面在键盘环有空位时投下一字",
+    "  --key-mode <mode>  raw 只发 keydown/keyup；browser 额外发 keypress（默认 raw）。只在逐键间隔大于 0 时生效",
     "  --max-ms <ms>      每条命令的窗口预算；超出时 capture 记 timing，退出码 2",
     "  --check-file <path> 命令跑完后检查 NAS 客根文件（可重复），记大小/SHA-256/预览",
     "  --eval <js>        在页面里求值并记下结果（可重复）；启动后和命令跑完各执行一次",
@@ -66,6 +66,7 @@ function usage() {
     "  --url <url>        预览地址，默认 http://localhost:5173/",
     "  --chrome <path>    浏览器可执行文件；省略时自动找 Chrome/Edge",
     "  --keep-going       命令超时或出错后继续下一条；默认中止",
+    "  --self-test        不启动浏览器，检查整段文字不会被切成超过键盘环的按键",
     "  --help             显示本说明",
     "",
     "前置：",
@@ -96,7 +97,7 @@ function parseArgs(argv) {
     commands: [],
     out: path.resolve(process.cwd(), "ztrace-out"),
     timeoutMs: 120000,
-    keyDelay: 500,
+    keyDelay: 0,
     keyMode: "raw",
     maxMs: 0,
     checkFiles: [],
@@ -1021,25 +1022,68 @@ async function dispatchKey(cdp, type, info, signal) {
   );
 }
 
-async function typeText(cdp, text, keyDelay, keyMode, signal) {
+/* 固件键盘环只有 5 个槽（Keys.obr 用 count % 5，槽从 6656 起）。
+   连着按下超过 5 个、监督核还没取走，槽被盖掉，命令尾就丢。 */
+const KEY_RING_SLOTS = 5;
+
+async function typeMappedKey(cdp, character, keyMode, signal) {
+  const info = keyInfo(character);
+  if (info === null) {
+    const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
+    throw new Error(`没有按键映射：U+${code}（${JSON.stringify(character)}）；当前只支持可打印 ASCII 与 \\n/\\t/\\b`);
+  }
+  await dispatchKey(cdp, "rawKeyDown", info, signal);
+  if (keyMode === "browser") {
+    await dispatchChar(cdp, character, signal);
+  }
+  await dispatchKey(cdp, "keyUp", info, signal);
+}
+
+async function typeTextByKeys(cdp, text, keyDelay, keyMode, signal) {
   /* 提示符事件到达时壳还没回到读行；先等一拍再敲第一个键，否则首个字符会丢。 */
   if (keyDelay > 0) {
     await sleep(keyDelay, signal);
   }
   for (const character of Array.from(text)) {
     throwIfAborted(signal);
-    const info = keyInfo(character);
-    if (info === null) {
-      const code = (character.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0");
-      throw new Error(`没有按键映射：U+${code}（${JSON.stringify(character)}）；当前只支持可打印 ASCII 与 \\n/\\t/\\b`);
-    }
-    await dispatchKey(cdp, "rawKeyDown", info, signal);
-    if (keyMode === "browser") {
-      await dispatchChar(cdp, character, signal);
-    }
-    await dispatchKey(cdp, "keyUp", info, signal);
+    await typeMappedKey(cdp, character, keyMode, signal);
     if (keyDelay > 0) await sleep(keyDelay, signal);
   }
+}
+
+async function feedPageText(cdp, text, signal) {
+  throwIfAborted(signal);
+  if (text.length === 0) return 0;
+  const expected = Array.from(text).length;
+  /* 页面按固件环空位逐字投下，不走一次 Input.insertText。 */
+  const fed = await cdp.evaluate(`globalThis.ZerOSFeedText(${JSON.stringify(text)})`, signal);
+  if (fed !== expected) {
+    throw new Error(`键盘环投递不完整：${String(fed)} / ${String(expected)}`);
+  }
+  return fed;
+}
+
+async function typeText(cdp, text, keyDelay, keyMode, signal) {
+  /* 大于 0 的间隔是调用方明确要的按键节拍（测量）。这时必须逐键，空位等待做不到一键一拍。 */
+  if (keyDelay > 0) {
+    await typeTextByKeys(cdp, text, keyDelay, keyMode, signal);
+    return;
+  }
+  /* 无间隔：整段交给页面。页面在 5 槽环有空位时才投下一字，避免一次灌满把命令尾盖掉。 */
+  await feedPageText(cdp, text, signal);
+}
+
+async function pressEnter(cdp, keyMode, signal, keyDelay = 0) {
+  if (!(keyDelay > 0)) {
+    await feedPageText(cdp, "\n", signal);
+    return;
+  }
+  const info = { key: "Enter", code: "Enter", keyCode: 13, shift: false };
+  await dispatchKey(cdp, "rawKeyDown", info, signal);
+  if (keyMode === "browser") {
+    await dispatchChar(cdp, "\r", signal);
+  }
+  await dispatchKey(cdp, "keyUp", info, signal);
 }
 
 async function dispatchChar(cdp, text, signal) {
@@ -1048,15 +1092,6 @@ async function dispatchChar(cdp, text, signal) {
     { type: "char", text, unmodifiedText: text, key: text },
     signal,
   );
-}
-
-async function pressEnter(cdp, keyMode, signal) {
-  const info = { key: "Enter", code: "Enter", keyCode: 13, shift: false };
-  await dispatchKey(cdp, "rawKeyDown", info, signal);
-  if (keyMode === "browser") {
-    await dispatchChar(cdp, "\r", signal);
-  }
-  await dispatchKey(cdp, "keyUp", info, signal);
 }
 
 /** 命令回车后，用 CDP 键盘事件执行可选场景；默认路径不调用。 */
@@ -1240,7 +1275,7 @@ async function captureCommand(cdp, command, options, index, total) {
     const baseline = await readStatus(cdp, signal);
     lastStatus = baseline;
     await typeText(cdp, command, options.keyDelay, options.keyMode, signal);
-    await pressEnter(cdp, options.keyMode, signal);
+    await pressEnter(cdp, options.keyMode, signal, options.keyDelay);
     if (options.scenario !== null) {
       await runScenario(cdp, options.scenario, options.keyMode, signal);
     }
@@ -1651,8 +1686,8 @@ async function main() {
     log("debug surface ready; waiting for the initial prompt");
     const initialPrompt = await waitForInitialPrompt(cdp);
     log(`initial prompt at page ms=${String(initialPrompt.at)}; prompts=${String(initialPrompt.status.Prompts)}`);
-    /* 提示符事件到达时壳可能还在画首屏/读字体；固件键盘环只有 5 个槽，
-       立刻连打会覆盖尾部按键（长命令被静默截尾）。先让壳静下来再开始。 */
+    /* 提示符到达时壳可能还在画首屏，读行还没开始。
+       默认由页面在键盘环有空位时逐字投下；仍等壳回到读行再送。 */
     await sleep(2500);
 
     if (options.pointerAutoplay) {
@@ -1822,5 +1857,106 @@ async function main() {
   return exitCode;
 }
 
-const code = await main();
+function recordingCdp() {
+  const calls = [];
+  return {
+    calls,
+    async send(method, params) {
+      calls.push({ method, params: params ?? {} });
+    },
+    async evaluate(expression) {
+      calls.push({ method: "Runtime.evaluate", params: { expression } });
+      const match = /^globalThis\.ZerOSFeedText\((.*)\)$/.exec(expression);
+      if (match === null) return undefined;
+      return Array.from(JSON.parse(match[1])).length;
+    },
+  };
+}
+
+function ringPresses(calls) {
+  return calls.filter((call) => call.method === "Input.dispatchKeyEvent" && call.params.type === "rawKeyDown");
+}
+
+function fedTexts(calls) {
+  const texts = [];
+  for (const call of calls) {
+    if (call.method !== "Runtime.evaluate") continue;
+    const match = /^globalThis\.ZerOSFeedText\((.*)\)$/.exec(call.params.expression ?? "");
+    if (match !== null) texts.push(JSON.parse(match[1]));
+  }
+  return texts;
+}
+
+/* 不启动浏览器。证明：没有按键间隔时，长于环的整段不会被切成超过 5 个按下。 */
+async function runTypePlanSelfTest() {
+  let failed = 0;
+  const check = (name, ok, detail = "") => {
+    if (ok) {
+      process.stdout.write(`PASS  ${name}\n`);
+      return;
+    }
+    failed += 1;
+    process.stderr.write(`FAIL  ${name}${detail.length > 0 ? `  ${detail}` : ""}\n`);
+  };
+
+  const sentinel = `P2A_SENTINEL_${"tail-must-stay-".repeat(3)}`;
+  check(
+    "哨兵长于键盘环",
+    sentinel.length > KEY_RING_SLOTS,
+    `len=${String(sentinel.length)} slots=${String(KEY_RING_SLOTS)}`,
+  );
+
+  for (const keyMode of ["raw", "browser"]) {
+    const cdp = recordingCdp();
+    await typeText(cdp, sentinel, 0, keyMode);
+    const fed = fedTexts(cdp.calls);
+    const presses = ringPresses(cdp.calls);
+    check(
+      `${keyMode} 无间隔：整段交给页面按空位投递`,
+      fed.length === 1 && fed[0] === sentinel,
+      `fed=${JSON.stringify(fed)}`,
+    );
+    check(
+      `${keyMode} 无间隔：CDP 按下次数不超过环容量`,
+      presses.length <= KEY_RING_SLOTS && cdp.calls.every((call) => call.method !== "Input.dispatchKeyEvent"),
+      `presses=${String(presses.length)}`,
+    );
+  }
+
+  {
+    const text = `${sentinel}\n${"TAIL_SENTINEL_STAYS"}`;
+    const cdp = recordingCdp();
+    await typeText(cdp, text, 0, "raw");
+    const fed = fedTexts(cdp.calls);
+    check(
+      "换行两侧的正文整段交给页面，不拆成超过环容量的按下",
+      fed.length === 1 && fed[0] === text && ringPresses(cdp.calls).length <= KEY_RING_SLOTS,
+      `fed=${JSON.stringify(fed)} presses=${String(ringPresses(cdp.calls).length)}`,
+    );
+  }
+
+  {
+    const sample = "abcdefgh";
+    const cdp = recordingCdp();
+    await typeText(cdp, sample, 1, "raw");
+    const fed = fedTexts(cdp.calls);
+    const presses = ringPresses(cdp.calls);
+    check(
+      "明确按键间隔时保留逐键",
+      sample.length > KEY_RING_SLOTS && fed.length === 0 && presses.length === sample.length,
+      `fed=${String(fed.length)} presses=${String(presses.length)}`,
+    );
+  }
+
+  if (failed > 0) {
+    process.stderr.write(`type plan self-test: ${String(failed)} failed\n`);
+    return 1;
+  }
+  process.stdout.write("type plan self-test: ok\n");
+  return 0;
+}
+
+const code = process.argv.includes("--self-test")
+  ? await runTypePlanSelfTest()
+  : await main();
 process.exitCode = code;

@@ -26,8 +26,12 @@ import { ZerOS as MetricRoot } from "./MetricPage";
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Motherboard {
-      /** 最多留下的整数个数。一次键盘事件是 6 个，这里能放下 16 次。 */
-      const InboxCapacity = 96;
+      /**
+       * 最多留下的整数个数。一次按下是 7 个字（6 个语义字加关联号）。
+       * insertText 会把整段正文连续投成字符按下。原先 96 个字只能留下大约 13 次，
+       * 更长的命令在固件写入 5 槽环之前就被丢掉。这里容得下 512 次按下。
+       */
+      const InboxCapacity = 3584;
 
       const words: bigint[] = [];
 

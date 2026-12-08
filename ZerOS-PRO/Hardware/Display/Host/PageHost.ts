@@ -87,8 +87,9 @@ export namespace ZerOS {
           }
         });
         MotherboardRoot.Hardware.Motherboard.Motherboard.PublishPanel(display.Width, display.Height, display.Hertz);
-        SealRoot.Hardware.Display.sealHostPage(canvas);
+        /* 键盘先接上，封印才不会先于 insertText 监听把 beforeinput 丢掉。 */
         PublishKeyboardRoot.Hardware.Display.publishKeyboard();
+        SealRoot.Hardware.Display.sealHostPage(canvas);
         PublishPointerRoot.Hardware.Display.publishPointer();
         const runDisplaySelfCheck = DisplaySelfCheckRoot.Hardware.Display.runDisplaySelfCheck;
         const acceptGpuFrame = AcceptGpuFrameRoot.Hardware.Display.acceptGpuFrame;
