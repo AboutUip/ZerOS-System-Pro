@@ -34,6 +34,9 @@ export namespace ZerOS {
       const image = RuntimeRoot.Hardware.Gpu.image;
       const character = RuntimeRoot.Hardware.Gpu.character;
       const present = RuntimeRoot.Hardware.Gpu.present;
+      const presentView = RuntimeRoot.Hardware.Gpu.presentView;
+      const requireRealPresent = RuntimeRoot.Hardware.Gpu.requireRealPresent;
+      const presentReplayCount = RuntimeRoot.Hardware.Gpu.presentReplayCount;
       const readByte = RuntimeRoot.Hardware.Gpu.readByte;
       const writeByte = RuntimeRoot.Hardware.Gpu.writeByte;
       const setGpuHertz = RuntimeRoot.Hardware.Gpu.setGpuHertz;
@@ -75,6 +78,33 @@ export namespace ZerOS {
         const plottedIndex = 2 * size.width + 1;
         if (copy[plottedIndex] !== 0x445566 || copy[0] !== 0x112233) {
           fail("Present 副本和帧存储不一致");
+        }
+        const replays = presentReplayCount();
+        const repeated = await present();
+        if (presentReplayCount() !== replays + 1) {
+          fail("empty Present redrew the frame");
+        }
+        if (repeated.length !== copy.length || repeated[plottedIndex] !== 0x445566 || repeated[0] !== 0x112233) {
+          fail("empty Present changed the frame");
+        }
+        requireRealPresent();
+        const forced = await present();
+        if (presentReplayCount() !== replays + 1) {
+          fail("a commanded Present reused the previous frame");
+        }
+        if (forced.length !== copy.length || forced[plottedIndex] !== 0x445566 || forced[0] !== 0x112233) {
+          fail("a commanded Present changed the frame");
+        }
+        const viewed = await presentView();
+        if (viewed instanceof ImageBitmap) {
+          viewed.close();
+          fail("empty PresentView changed the frame");
+        }
+        if (presentReplayCount() !== replays + 2) {
+          fail("empty PresentView redrew the frame");
+        }
+        if (viewed.length !== copy.length || viewed[plottedIndex] !== 0x445566 || viewed[0] !== 0x112233) {
+          fail("empty PresentView changed the frame");
         }
         await clear(0x101010);
         await image(0, 0, 2, 2, Uint32Array.of(0xff0000, 0x00ff00, 0x0000ff, 0xffffff));

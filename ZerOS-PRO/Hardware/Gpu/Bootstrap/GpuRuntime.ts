@@ -8,6 +8,8 @@
  * 只在显卡线程里使用。帧存储不进入系统内存，也不写面板。
  * Clear / Plot / Image / Character 失败时一个像素都不改。Present 交出像素副本。
  * 稳态画面走 PresentView：加速器画过就交位图，没画过才退回像素副本。
+ * 上一帧之后没有新像素、新损伤、分辨率变化，就直接交回那一份结果，不向 GPU 提交。
+ * 首帧、新绘制，或调用方声明这段有新的场景/加速命令时，仍走原来的提交。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -44,12 +46,25 @@ export namespace ZerOS {
       const blitAccel = AccelRoot.Hardware.Gpu.blit;
       const snapshotAccel = AccelRoot.Hardware.Gpu.snapshot;
       const handoffAccel = AccelRoot.Hardware.Gpu.handoffSnapshot;
+      const gpuNeedsSubmit = AccelRoot.Hardware.Gpu.gpuNeedsSubmit;
+      const noteGpuPublished = AccelRoot.Hardware.Gpu.noteGpuPublished;
       const runtimePrefix = "[ZerOS.Hardware.Gpu.GpuRuntime]";
 
       let frameWidth = 0;
       let frameHeight = 0;
       let frame: Uint32Array = new Uint32Array(0);
       let busy = false;
+      /** 像素或分辨率变一次就加一。和交出去的那一帧对上，才算没有新损伤。 */
+      let frameEpoch = 1;
+      let heldEpoch = 0;
+      let heldWidth = 0;
+      let heldHeight = 0;
+      let heldKind: "none" | "pixels" | "bitmap" = "none";
+      let heldPixels: Uint32Array | null = null;
+      let heldBitmap: ImageBitmap | null = null;
+      let presentReplays = 0;
+      /** 这一段有新的场景或加速命令。下一次 present 必须走原来的提交。 */
+      let forceRealPresent = false;
 
       function fail(message: string): never {
         throw new Error(`${runtimePrefix} ${message}`);
@@ -74,6 +89,8 @@ export namespace ZerOS {
         frameWidth = width;
         frameHeight = height;
         frame = MemoryRoot.Hardware.Gpu.declareMemory(memoryBytes, count);
+        dropHeld();
+        touchFrame();
         SceneRoot.Hardware.Gpu.resetScene(width, height);
         resizeAccel(width, height);
       }
@@ -97,6 +114,9 @@ export namespace ZerOS {
         begin();
         try {
           MemoryRoot.Hardware.Gpu.writeByte(address, value);
+          if (address < frameWidth * frameHeight * 4) {
+            touchFrame();
+          }
           await spend(1);
         } finally {
           end();
@@ -154,6 +174,8 @@ export namespace ZerOS {
         frameWidth = width;
         frameHeight = height;
         frame = new Uint32Array(count);
+        dropHeld();
+        touchFrame();
         SceneRoot.Hardware.Gpu.resetScene(width, height);
         resizeAccel(width, height);
       }
@@ -180,6 +202,7 @@ export namespace ZerOS {
             fail("Clear 的像素不是 0 到 16777215 的整数");
           }
           frame.fill(pixel);
+          touchFrame();
           await spend(frame.length);
         } finally {
           end();
@@ -198,24 +221,145 @@ export namespace ZerOS {
           }
           const index = y * frameWidth + x;
           frame[index] = pixel;
+          touchFrame();
           await spend(1);
         } finally {
           end();
         }
       }
 
+      function touchFrame(): void {
+        frameEpoch += 1;
+      }
+
+      function dropHeld(): void {
+        if (heldBitmap !== null) {
+          heldBitmap.close();
+          heldBitmap = null;
+        }
+        heldPixels = null;
+        heldKind = "none";
+      }
+
+      function consumeForce(): boolean {
+        const forced = forceRealPresent;
+        forceRealPresent = false;
+        return forced;
+      }
+
+      /** 调度看到新的场景或加速命令时调用。下一次交出画面必须走原来的提交。 */
+      export function requireRealPresent(): void {
+        forceRealPresent = true;
+      }
+
+      /** 空 present 直接交回上一帧的次数。自检用来确认没有重画。 */
+      export function presentReplayCount(): number {
+        return presentReplays;
+      }
+
+      function pictureStable(): boolean {
+        if (heldKind === "none" || frameEpoch !== heldEpoch) {
+          return false;
+        }
+        if (frameWidth !== heldWidth || frameHeight !== heldHeight) {
+          return false;
+        }
+        return !gpuNeedsSubmit();
+      }
+
+      function holdPixels(copy: Uint32Array, epoch: number, width: number, height: number): void {
+        if (heldBitmap !== null) {
+          heldBitmap.close();
+          heldBitmap = null;
+        }
+        heldPixels = copy;
+        heldKind = "pixels";
+        heldEpoch = epoch;
+        heldWidth = width;
+        heldHeight = height;
+        noteGpuPublished();
+      }
+
+      async function holdBitmap(
+        bitmap: ImageBitmap,
+        epoch: number,
+        width: number,
+        height: number,
+      ): Promise<void> {
+        let clone: ImageBitmap | null = null;
+        try {
+          clone = await createImageBitmap(bitmap);
+        } catch {
+          clone = null;
+        }
+        if (heldBitmap !== null) {
+          heldBitmap.close();
+          heldBitmap = null;
+        }
+        heldPixels = null;
+        if (clone === null) {
+          heldKind = "none";
+          return;
+        }
+        heldBitmap = clone;
+        heldKind = "bitmap";
+        heldEpoch = epoch;
+        heldWidth = width;
+        heldHeight = height;
+        noteGpuPublished();
+      }
+
+      /** 上一帧的像素副本。调用方可以转交这份新缓冲，留下的那份还在。 */
+      function replayPixels(): Uint32Array | null {
+        if (!pictureStable() || heldKind !== "pixels" || heldPixels === null) {
+          return null;
+        }
+        if (heldPixels.length !== frameWidth * frameHeight) {
+          return null;
+        }
+        presentReplays += 1;
+        return heldPixels.slice();
+      }
+
+      /** 上一帧的位图或像素。位图要另做一张才能再转交，不向颜色目标提交。 */
+      async function replayView(): Promise<ImageBitmap | Uint32Array | null> {
+        if (!pictureStable()) {
+          return null;
+        }
+        if (heldKind === "bitmap" && heldBitmap !== null) {
+          try {
+            const clone = await createImageBitmap(heldBitmap);
+            presentReplays += 1;
+            return clone;
+          } catch {
+            return null;
+          }
+        }
+        return replayPixels();
+      }
+
       /**
        * 交出当前帧的副本。
        * 加速器若刚画过，先把颜色目标写入帧，再复制。没画过则保留节点树合成的像素。
        * 帧存储仍留在显卡线程，随后的 Clear / Plot / Image / Character 改不到这份副本。
+       * 没有新像素时直接交回上一份，不再读颜色目标，也不向 GPU 提交。
        */
       export async function present(): Promise<Uint32Array> {
+        const forced = consumeForce();
         begin();
         try {
+          if (!forced) {
+            const replay = replayPixels();
+            if (replay !== null) {
+              await spend(1);
+              return replay;
+            }
+          }
           await blitAccel(frame, frameWidth, frameHeight);
           const copy = frame.slice();
+          holdPixels(copy, frameEpoch, frameWidth, frameHeight);
           await spend(frame.length);
-          return copy;
+          return copy.slice();
         } finally {
           end();
         }
@@ -230,17 +374,30 @@ export namespace ZerOS {
        * 频率常数不动。真的逐像素复制时仍按整帧记。
        */
       export async function presentView(): Promise<ImageBitmap | Uint32Array> {
+        const forced = consumeForce();
         begin();
         try {
+          if (!forced) {
+            const replay = await replayView();
+            if (replay !== null) {
+              await spend(1);
+              return replay;
+            }
+          }
           const bitmap = await snapshotAccel();
           if (bitmap !== null) {
+            const epoch = frameEpoch;
+            const width = frameWidth;
+            const height = frameHeight;
+            await holdBitmap(bitmap, epoch, width, height);
             await spend(1);
             return bitmap;
           }
           await blitAccel(frame, frameWidth, frameHeight);
           const copy = frame.slice();
+          holdPixels(copy, frameEpoch, frameWidth, frameHeight);
           await spend(frame.length);
-          return copy;
+          return copy.slice();
         } finally {
           end();
         }
@@ -271,18 +428,34 @@ export namespace ZerOS {
             }
           };
         });
+        const forced = consumeForce();
         const picture = (async (): Promise<ImageBitmap | Uint32Array> => {
           let open = false;
           try {
+            if (!forced && pictureStable()) {
+              /* 先放开绘图锁并接受这一帧，核心不必等上一张位图再被复制出来。 */
+              begin();
+              end();
+              acceptHandoff();
+              const held = await replayView();
+              if (held !== null) {
+                await spend(1);
+                return held;
+              }
+            }
             begin();
             open = true;
             const hand = handoffAccel();
             await hand.accepted;
+            const epoch = frameEpoch;
+            const width = frameWidth;
+            const height = frameHeight;
             end();
             open = false;
             acceptHandoff();
             const bitmap = await hand.picture;
             if (bitmap !== null) {
+              await holdBitmap(bitmap, epoch, width, height);
               await spend(1);
               return bitmap;
             }
@@ -290,10 +463,11 @@ export namespace ZerOS {
             open = true;
             await blitAccel(frame, frameWidth, frameHeight);
             const copy = frame.slice();
+            holdPixels(copy, frameEpoch, frameWidth, frameHeight);
             await spend(frame.length);
             end();
             open = false;
-            return copy;
+            return copy.slice();
           } catch (error: unknown) {
             if (open) {
               end();
@@ -343,6 +517,7 @@ export namespace ZerOS {
               frame[(y + row) * frameWidth + (x + column)] = pixel;
             }
           }
+          touchFrame();
           await spend(width * height);
         } finally {
           end();
@@ -441,6 +616,7 @@ export namespace ZerOS {
             fail("合成结果和帧的字数不一致");
           }
           frame.set(raster);
+          touchFrame();
           await spend(frame.length);
         } finally {
           end();
@@ -480,6 +656,7 @@ export namespace ZerOS {
               frame[(y + row) * frameWidth + (x + column)] = ink ? foreground : background;
             }
           }
+          touchFrame();
           await spend(GlyphWidth * GlyphHeight);
         } finally {
           end();

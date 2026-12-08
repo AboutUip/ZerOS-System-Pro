@@ -34,7 +34,10 @@ export namespace ZerOS {
     export namespace Gpu {
       const Op = OpRoot.Hardware.Gpu.AccelOp;
       const accel = AccelRoot.Hardware.Gpu.accel;
+      const gpuSubmitCount = AccelRoot.Hardware.Gpu.gpuSubmitCount;
       const present = RuntimeRoot.Hardware.Gpu.present;
+      const presentReplayCount = RuntimeRoot.Hardware.Gpu.presentReplayCount;
+      const requireRealPresent = RuntimeRoot.Hardware.Gpu.requireRealPresent;
       const frameSize = RuntimeRoot.Hardware.Gpu.frameSize;
       const stageFontBytes = BytesRoot.Hardware.Gpu.stageFontBytes;
       const fontParameter = SessionRoot.Hardware.Gpu.fontParameter;
@@ -154,6 +157,33 @@ export namespace ZerOS {
         }
         if (origin !== 0) {
           fail(`the clear color was ${origin.toString(16)}`);
+        }
+        const submits = gpuSubmitCount();
+        const replays = presentReplayCount();
+        const again = await present();
+        if (gpuSubmitCount() !== submits) {
+          fail("empty present submitted to the GPU");
+        }
+        if (presentReplayCount() !== replays + 1) {
+          fail("empty present redrew the frame");
+        }
+        const againInk = again[sampleY * size.width + sampleX];
+        const againOrigin = again[0];
+        if (again.length !== shown.length || againInk !== 0xff0000 || againOrigin !== 0) {
+          fail("empty present changed the frame");
+        }
+        requireRealPresent();
+        const forced = await present();
+        if (presentReplayCount() !== replays + 1) {
+          fail("a commanded Present reused the previous frame");
+        }
+        if (gpuSubmitCount() !== submits) {
+          fail("a clean commanded Present submitted to the GPU");
+        }
+        const forcedInk = forced[sampleY * size.width + sampleX];
+        const forcedOrigin = forced[0];
+        if (forced.length !== shown.length || forcedInk !== 0xff0000 || forcedOrigin !== 0) {
+          fail("a commanded Present changed the frame");
         }
       }
     }

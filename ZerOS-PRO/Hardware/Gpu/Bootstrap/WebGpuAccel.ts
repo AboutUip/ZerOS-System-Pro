@@ -233,6 +233,11 @@ struct Vout {
       let width = 1;
       let height = 1;
       let drawn = false;
+      /** 帧尺寸每变一次加一。和已经交出的那一次对上，才不算分辨率变化。 */
+      let sizeEpoch = 0;
+      let publishedSizeEpoch = 0;
+      /** queue.submit 的次数。空 present 不得让它增加。 */
+      let gpuSubmits = 0;
       let colorReady = false;
       let device: GPUDevice | null = null;
       let color: GPUTexture | null = null;
@@ -413,6 +418,12 @@ struct Vout {
         pipeline = null;
         colorReady = false;
         depthReady = false;
+        /* 旧的颜色目标已经丢掉。挂着的 drawn 不能让下一帧误以为还有没交的像素。 */
+        drawn = false;
+        if (screenPasses.length === 0 && screenUsed === 0 && !screenDepthPending) {
+          inkAny = false;
+        }
+        sizeEpoch += 1;
       }
 
       /** 同一张颜色纹理始终返回同一个视图。第一次用到才创建。 */
@@ -725,6 +736,7 @@ struct Vout {
         pass.draw(list.length / floatsPerVertex);
         pass.end();
         active.queue.submit([encoder.finish()]);
+        gpuSubmits += 1;
         colorReady = true;
         depthReady = true;
         drawn = true;
@@ -1312,6 +1324,7 @@ struct Vout {
           depthReady = true;
         }
         active.queue.submit([encoder.finish()]);
+        gpuSubmits += 1;
         if (painted) {
           drawn = true;
         }
@@ -1788,6 +1801,30 @@ struct Vout {
         return "configure" in context && "getCurrentTexture" in context;
       }
 
+      /**
+       * 还有没交出去的绘制、损伤或分辨率。
+       * 空 present 看到它就得走原来的提交，不能拿上一帧充数。
+       */
+      export function gpuNeedsSubmit(): boolean {
+        return sizeEpoch !== publishedSizeEpoch
+          || drawn
+          || inkAny
+          || screenPasses.length > 0
+          || screenUsed > 0
+          || screenDepthPending
+          || viewBands.length > 0;
+      }
+
+      /** 这一帧的像素已经交过。尺寸变化从此算进已呈现。 */
+      export function noteGpuPublished(): void {
+        publishedSizeEpoch = sizeEpoch;
+      }
+
+      /** 已经向 GPU 提交的次数。 */
+      export function gpuSubmitCount(): number {
+        return gpuSubmits;
+      }
+
       /** 最近一次位图相对整帧的左上角。整幅时是 0,0。 */
       export function viewOrigin(): { readonly x: number; readonly y: number } {
         return { x: postedX, y: postedY };
@@ -1892,6 +1929,7 @@ struct Vout {
         pass.draw(3);
         pass.end();
         active.queue.submit([encoder.finish()]);
+        gpuSubmits += 1;
         postedX = originX;
         postedY = originY;
         return canvas;
@@ -2048,6 +2086,7 @@ struct Vout {
             pass.draw(3);
             pass.end();
             active.queue.submit([encoder.finish()]);
+            gpuSubmits += 1;
             postedX = originX;
             postedY = originY;
             drawn = false;
@@ -2115,6 +2154,7 @@ struct Vout {
           { width: frameWidth, height: frameHeight },
         );
         device.queue.submit([encoder.finish()]);
+        gpuSubmits += 1;
         await readback.mapAsync(GPUMapMode.READ);
         const bytes = new Uint8Array(readback.getMappedRange());
         let pixel = 0;
@@ -2132,6 +2172,7 @@ struct Vout {
         }
         readback.unmap();
         drawn = false;
+        inkAny = false;
       }
     }
   }
