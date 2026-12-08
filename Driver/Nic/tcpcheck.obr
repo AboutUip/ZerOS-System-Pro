@@ -1,0 +1,237 @@
+/* 没有对端时核对 tcp.obr 的校验和与握手字节。
+   只调用 tcpPaintSegment、tcpExamine、tcpStep，不发帧、不调用 connect。
+   期望校验和由独立的十六位反码求和再对上冻结常量；常量用公开的 IP 样例算法算出
+   （0x4500.. 的经典头得到 0xB1E6）。草稿帧在位地址 8388608：映像之后、编译器栈之前。 */
+import tcp;
+import memory;
+
+deRfun ckU8(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun ckU16(long frame, long offset): long {
+  return ckU8(frame + offset * 8L) * 256L + ckU8(frame + (offset + 1L) * 8L);
+}
+
+deRfun ckU32(long frame, long offset): long {
+  return ckU16(frame, offset) * 65536L + ckU16(frame, offset + 2L);
+}
+
+deRfun ckMac(long frame, long offset): long {
+  long value = 0L;
+  long index = 0L;
+  while (index < 6L) {
+    value = value * 256L + ckU8(frame + (offset + index) * 8L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun ckFinish(long sum): long {
+  while (sum / 65536L > 0L) {
+    sum = sum % 65536L + sum / 65536L;
+  }
+  return 65535L - sum;
+}
+
+/* 把帧上除校验和字段以外的字加总，再与字段和冻结常量比较。 */
+deRfun ckSums(long frame, long tcpLen, long ipConst, long tcpConst): long {
+  long sum = 0L;
+  long offset = 14L;
+  while (offset < 34L) {
+    if (offset != 24L) {
+      sum = sum + ckU16(frame, offset);
+    }
+    offset = offset + 2L;
+  }
+  if (ckFinish(sum) != ckU16(frame, 24L) || ckU16(frame, 24L) != ipConst) {
+    return 20L;
+  }
+  sum = ckU16(frame, 26L) + ckU16(frame, 28L) + ckU16(frame, 30L) + ckU16(frame, 32L) + 6L + tcpLen;
+  offset = 34L;
+  long end = 34L + tcpLen;
+  while (offset + 1L < end) {
+    if (offset != 50L) {
+      sum = sum + ckU16(frame, offset);
+    }
+    offset = offset + 2L;
+  }
+  if (offset < end) {
+    sum = sum + ckU8(frame + offset * 8L) * 256L;
+  }
+  if (ckFinish(sum) != ckU16(frame, 50L) || ckU16(frame, 50L) != tcpConst) {
+    return 21L;
+  }
+  return 0L;
+}
+
+deRfun ckFlip(long frame, long offset): void {
+  long value = ckU8(frame + offset * 8L);
+  memory::storeOctet((value + 1L) % 256L, frame + offset * 8L);
+}
+
+deRfun ckAddrs(): long {
+  return 8388608L;
+}
+
+deRfun ckPaintSyn(long frame): long {
+  /* 20:00:00:00:00:01 -> 02:00:00:00:00:01，10.0.0.2 -> 10.0.0.1，49152 -> 80，seq 4096，SYN，id 1。 */
+  return tcpPaintSegment(frame, 35184372088833L, 2199023255553L, 167772162L, 167772161L, 49152L, 80L, 4096L, 0L, 2L, 1L, 0L, 0L);
+}
+
+deRfun ckSyn(long frame): long {
+  long got = ckPaintSyn(frame);
+  if (got != 54L) {
+    return 10L;
+  }
+  if (ckMac(frame, 0L) != 35184372088833L || ckMac(frame, 6L) != 2199023255553L) {
+    return 11L;
+  }
+  if (ckU16(frame, 12L) != 2048L || ckU8(frame + 14L * 8L) != 69L || ckU8(frame + 23L * 8L) != 6L) {
+    return 12L;
+  }
+  if (ckU16(frame, 16L) != 40L || ckU16(frame, 20L) != 16384L || ckU16(frame, 18L) != 1L) {
+    return 13L;
+  }
+  if (ckU16(frame, 34L) != 49152L || ckU16(frame, 36L) != 80L || ckU32(frame, 38L) != 4096L || ckU32(frame, 42L) != 0L) {
+    return 14L;
+  }
+  /* 数据偏移 5，SYN，固定窗口 4096。 */
+  if (ckU8(frame + 46L * 8L) != 80L || ckU8(frame + 47L * 8L) != 2L || ckU16(frame, 48L) != 4096L) {
+    return 15L;
+  }
+  long sums = ckSums(frame, 20L, 9933L, 48015L);
+  if (sums != 0L) {
+    return sums;
+  }
+  long flags = 0L;
+  long seq = 0L;
+  long ack = 0L;
+  long pay = 0L;
+  if (tcpExamine(frame, got, &flags, &seq, &ack, &pay) != 0L || flags != 2L || seq != 4096L || ack != 0L || pay != 0L) {
+    return 30L;
+  }
+  ckFlip(frame, 47L);
+  if (tcpExamine(frame, got, &flags, &seq, &ack, &pay) == 0L) {
+    return 31L;
+  }
+  ckFlip(frame, 47L);
+  ckFlip(frame, 22L);
+  if (tcpExamine(frame, got, &flags, &seq, &ack, &pay) == 0L) {
+    return 32L;
+  }
+  return 0L;
+}
+
+deRfun ckStepOk(long state, long flags, long seq, long ack, long pay, long una, long nxt, long rcv, long wantState, long wantUna, long wantRcv, long wantReply, long wantSeq, long wantAck, long wantTook, long code): long {
+  long outState = -1L;
+  long outUna = -1L;
+  long outNxt = -1L;
+  long outRcv = -1L;
+  long reply = -1L;
+  long replySeq = -1L;
+  long replyAck = -1L;
+  long took = -1L;
+  long status = tcpStep(state, flags, seq, ack, pay, una, nxt, rcv, &outState, &outUna, &outNxt, &outRcv, &reply, &replySeq, &replyAck, &took);
+  if (status != 0L) {
+    return code;
+  }
+  if (outState != wantState || outUna != wantUna || outNxt != nxt || outRcv != wantRcv) {
+    return code;
+  }
+  if (reply != wantReply || replySeq != wantSeq || replyAck != wantAck || took != wantTook) {
+    return code;
+  }
+  return 0L;
+}
+
+deRfun ckHandshake(long frame): long {
+  /* SYN_SENT 收到 SYN+ACK：seq 100，ack = 4096+1。 */
+  long step = ckStepOk(1L, 18L, 100L, 4097L, 0L, 4096L, 4097L, 0L, 2L, 4097L, 101L, 16L, 4097L, 101L, 0L, 40L);
+  if (step != 0L) {
+    return step;
+  }
+  long got = tcpPaintSegment(frame, 35184372088833L, 2199023255553L, 167772162L, 167772161L, 49152L, 80L, 4097L, 101L, 16L, 2L, 0L, 0L);
+  if (got != 54L || ckU8(frame + 47L * 8L) != 16L || ckU32(frame, 38L) != 4097L || ckU32(frame, 42L) != 101L) {
+    return 50L;
+  }
+  if (ckU16(frame, 48L) != 4096L) {
+    return 51L;
+  }
+  long sums = ckSums(frame, 20L, 9932L, 47899L);
+  if (sums != 0L) {
+    return sums;
+  }
+  long flags = 0L;
+  long seq = 0L;
+  long ack = 0L;
+  long pay = 0L;
+  if (tcpExamine(frame, got, &flags, &seq, &ack, &pay) != 0L || flags != 16L || seq != 4097L || ack != 101L) {
+    return 52L;
+  }
+  long outState = 9L;
+  long outUna = 0L;
+  long outNxt = 0L;
+  long outRcv = 0L;
+  long reply = 0L;
+  long replySeq = 0L;
+  long replyAck = 0L;
+  long took = 0L;
+  if (tcpStep(1L, 4L, 100L, 4097L, 0L, 4096L, 4097L, 0L, &outState, &outUna, &outNxt, &outRcv, &reply, &replySeq, &replyAck, &took) != -5L || outState != 0L) {
+    return 60L;
+  }
+  /* 按序载荷：seq 等于 rcv_nxt，took 的 bit0 为 1，rcv_nxt 前进，回 ACK。 */
+  step = ckStepOk(2L, 16L, 101L, 4097L, 4L, 4097L, 4097L, 101L, 2L, 4097L, 105L, 16L, 4097L, 105L, 1L, 65L);
+  if (step != 0L) {
+    return step;
+  }
+  /* 乱序载荷不推进 rcv_nxt，只回当前 ACK。 */
+  step = ckStepOk(2L, 16L, 50L, 4097L, 4L, 4097L, 4097L, 101L, 2L, 4097L, 101L, 16L, 4097L, 101L, 0L, 61L);
+  if (step != 0L) {
+    return step;
+  }
+  /* FIN_WAIT_1 先收到自己的 ACK，进入 FIN_WAIT_2。 */
+  step = ckStepOk(3L, 16L, 0L, 4098L, 0L, 4097L, 4098L, 101L, 4L, 4098L, 101L, 0L, 4098L, 101L, 0L, 62L);
+  if (step != 0L) {
+    return step;
+  }
+  /* 再收到对端 FIN，回 ACK 并结束。 */
+  step = ckStepOk(4L, 17L, 101L, 4098L, 0L, 4098L, 4098L, 101L, 0L, 4098L, 102L, 16L, 4098L, 102L, 2L, 63L);
+  if (step != 0L) {
+    return step;
+  }
+  /* 同一段里 SYN 的对端若把 FIN 和 ACK 放在一起，也直接结束。 */
+  step = ckStepOk(3L, 17L, 101L, 4098L, 0L, 4097L, 4098L, 101L, 0L, 4098L, 102L, 16L, 4098L, 102L, 2L, 64L);
+  if (step != 0L) {
+    return step;
+  }
+  got = tcpPaintSegment(frame, 35184372088833L, 2199023255553L, 167772162L, 167772161L, 49152L, 80L, 4097L, 101L, 17L, 3L, 0L, 0L);
+  if (got != 54L || ckU8(frame + 47L * 8L) != 17L || ckU16(frame, 48L) != 4096L) {
+    return 70L;
+  }
+  sums = ckSums(frame, 20L, 9931L, 47898L);
+  if (sums != 0L) {
+    return sums;
+  }
+  if (tcpExamine(frame, got, &flags, &seq, &ack, &pay) != 0L || flags != 17L) {
+    return 71L;
+  }
+  return 0L;
+}
+
+deRfun main(): int {
+  long frame = ckAddrs();
+  long status = ckSyn(frame);
+  if (status != 0L) {
+    return (int)status;
+  }
+  status = ckHandshake(frame);
+  if (status != 0L) {
+    return (int)status;
+  }
+  return 0;
+}
