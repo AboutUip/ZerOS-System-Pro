@@ -1,0 +1,38 @@
+/* 把 count 个八位组从 from 拷到 to。地址是 ZMP1 位地址，相邻八位组隔 8 位。
+   每块先读进最多 4096 八位组的弹跳缓冲，再写到目标。
+   count 为 0 返回 0；count 为负返回 -22；成功返回实际拷贝的八位组数。 */
+import iochunk;
+import memory;
+
+deRfun copyChunks(long to, long from, long count): long {
+  if (count < 0L) {
+    return -22L;
+  }
+  long done = 0L;
+  while (done < count) {
+    long room = count - done;
+    if (room > IoChunkOctets) {
+      room = IoChunkOctets;
+    }
+    long src = from + done * 8L;
+    long dst = to + done * 8L;
+    long bounce = IoBounceBits;
+    long left = room;
+    while (left > 0L) {
+      memory::storeOctet(memory::loadOctet(src), bounce);
+      src = src + 8L;
+      bounce = bounce + 8L;
+      left = left - 1L;
+    }
+    bounce = IoBounceBits;
+    left = room;
+    while (left > 0L) {
+      memory::storeOctet(memory::loadOctet(bounce), dst);
+      bounce = bounce + 8L;
+      dst = dst + 8L;
+      left = left - 1L;
+    }
+    done = done + room;
+  }
+  return done;
+}

@@ -1,0 +1,181 @@
+/* 独立夹具。main 返回 0 才算过。
+   1048576 个八位组要逐个对上。
+   4097 个八位组是两块，第二块只有 1 个八位组。
+   个数为 0 返回 0，负数返回 -22，并且不改目标和弹跳缓冲。
+   源和目标都是 ZMP1 位地址，不在栈上申请 1 MiB。 */
+import iochunk;
+import memory;
+
+/* 源、目标都躲开弹跳缓冲（80000000，长 32768 位）和 0 号槽的栈。 */
+const long IoSrcBits = 82000000L;
+const long IoDstBits = 92000000L;
+const long IoMib = 1048576L;
+const long IoSplit = 4097L;
+const long IoPoison = 165L;
+
+deRfun ioPattern(long index): long {
+  return (long)((index + index / 256L) & 255L);
+}
+
+deRfun ioOctet(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+/* (index + index/256) & 255。每 256 个八位组把高位加一，热循环里不做除法。 */
+deRfun ioFill(long base, long count): void {
+  long cursor = base;
+  long index = 0L;
+  long high = 0L;
+  while (index < count) {
+    long block = 0L;
+    while (block < 256L && index < count) {
+      memory::storeOctet((long)((block + high) & 255L), cursor);
+      cursor = cursor + 8L;
+      index = index + 1L;
+      block = block + 1L;
+    }
+    high = (high + 1L) & 255L;
+  }
+}
+
+deRfun ioPaint(long base, long count, long value): void {
+  long word = 0L;
+  long scale = 1L;
+  long part = 0L;
+  long piece = (long)(value & 255L);
+  while (part < 8L) {
+    word = word + piece * scale;
+    scale = scale * 256L;
+    part = part + 1L;
+  }
+  long cursor = base;
+  long index = 0L;
+  while (index + 8L <= count) {
+    memory::store64(word, cursor);
+    cursor = cursor + 64L;
+    index = index + 8L;
+  }
+  while (index < count) {
+    memory::storeOctet(piece, cursor);
+    cursor = cursor + 8L;
+    index = index + 1L;
+  }
+}
+
+/* 对不上时返回第一个坏下标加 1；全部对上返回 0。 */
+deRfun ioMismatch(long base, long count): long {
+  long cursor = base;
+  long index = 0L;
+  long high = 0L;
+  while (index < count) {
+    long block = 0L;
+    while (block < 256L && index < count) {
+      if (ioOctet(cursor) != (long)((block + high) & 255L)) {
+        return index + 1L;
+      }
+      cursor = cursor + 8L;
+      index = index + 1L;
+      block = block + 1L;
+    }
+    high = (high + 1L) & 255L;
+  }
+  return 0L;
+}
+
+deRfun checkZero(): long {
+  memory::storeOctet(91L, IoDstBits);
+  memory::storeOctet(92L, IoBounceBits);
+  if (copyChunks(IoDstBits, IoSrcBits, 0L) != 0L) {
+    return 1L;
+  }
+  if (ioOctet(IoDstBits) != 91L) {
+    return 2L;
+  }
+  if (ioOctet(IoBounceBits) != 92L) {
+    return 3L;
+  }
+  return 0L;
+}
+
+deRfun checkNegative(): long {
+  memory::storeOctet(93L, IoDstBits);
+  memory::storeOctet(94L, IoBounceBits);
+  if (copyChunks(IoDstBits, IoSrcBits, 0L - 1L) != -22L) {
+    return 4L;
+  }
+  if (copyChunks(IoDstBits, IoSrcBits, 0L - 4096L) != -22L) {
+    return 5L;
+  }
+  if (ioOctet(IoDstBits) != 93L) {
+    return 6L;
+  }
+  if (ioOctet(IoBounceBits) != 94L) {
+    return 7L;
+  }
+  return 0L;
+}
+
+/* 4097 = 4096 + 1。拷完后弹跳缓冲只留下第二块的那一个八位组在槽 0，
+   槽 1 到槽 4095 仍是第一块的内容。 */
+deRfun checkSplit(): long {
+  ioFill(IoSrcBits, IoSplit);
+  ioPaint(IoDstBits, IoSplit, IoPoison);
+  ioPaint(IoBounceBits, IoChunkOctets, IoPoison);
+  if (copyChunks(IoDstBits, IoSrcBits, IoSplit) != IoSplit) {
+    return 11L;
+  }
+  long bad = ioMismatch(IoDstBits, IoSplit);
+  if (bad != 0L) {
+    return 3000000L + bad;
+  }
+  if (ioOctet(IoBounceBits) != ioPattern(4096L)) {
+    return 13L;
+  }
+  if (ioOctet(IoBounceBits + 8L) != ioPattern(1L)) {
+    return 14L;
+  }
+  if (ioOctet(IoBounceBits + 4095L * 8L) != ioPattern(4095L)) {
+    return 15L;
+  }
+  return 0L;
+}
+
+deRfun checkMib(): long {
+  ioFill(IoSrcBits, IoMib);
+  ioPaint(IoDstBits, IoMib, IoPoison);
+  ioPaint(IoBounceBits, IoChunkOctets, IoPoison);
+  if (copyChunks(IoDstBits, IoSrcBits, IoMib) != IoMib) {
+    return 21L;
+  }
+  long bad = ioMismatch(IoDstBits, IoMib);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  long tail = IoMib - IoChunkOctets;
+  if (ioOctet(IoBounceBits) != ioPattern(tail)) {
+    return 22L;
+  }
+  if (ioOctet(IoBounceBits + 8L) != ioPattern(tail + 1L)) {
+    return 23L;
+  }
+  if (ioOctet(IoBounceBits + 4095L * 8L) != ioPattern(IoMib - 1L)) {
+    return 24L;
+  }
+  return 0L;
+}
+
+deRfun main(): long {
+  long status = checkZero();
+  if (status != 0L) {
+    return status;
+  }
+  status = checkNegative();
+  if (status != 0L) {
+    return status;
+  }
+  status = checkSplit();
+  if (status != 0L) {
+    return status;
+  }
+  return checkMib();
+}
