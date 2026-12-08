@@ -336,7 +336,7 @@ fn main() {
 
 #[cfg(test)]
 mod virtual_config_tests {
-    use super::{process_virtual, VirtualSwitch};
+    use super::{process, process_virtual, Wire, FRAME_MAX, VirtualSwitch};
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -363,5 +363,151 @@ mod virtual_config_tests {
         assert_eq!(&stayed[1..], &outbound[1..]);
         let isolated = process_virtual(&switch, other, &[2]);
         assert_eq!(isolated, vec![1], "a frame must not be delivered across segments");
+    }
+
+    fn send(switch: &Arc<Mutex<VirtualSwitch>>, port: usize, frame: &[u8]) -> Vec<u8> {
+        let mut message = Vec::with_capacity(1 + frame.len());
+        message.push(1);
+        message.extend_from_slice(frame);
+        process_virtual(switch, port, &message)
+    }
+
+    #[test]
+    fn virtual_frame_bounds_keep_short_frames_and_reject_overlong() {
+        let switch = Arc::new(Mutex::new(VirtualSwitch::new()));
+        let (left, right) = {
+            let mut guard = switch.lock().expect("switch lock");
+            (guard.register(), guard.register())
+        };
+
+        assert_eq!(send(&switch, left, &[]), vec![4], "an empty virtual frame is not queued");
+        assert_eq!(process_virtual(&switch, right, &[2]), vec![1]);
+
+        let five = [0x11, 0x22, 0x33, 0x44, 0x55];
+        assert_eq!(send(&switch, left, &five), vec![0]);
+        assert_eq!(process_virtual(&switch, right, &[2]), [vec![0], five.to_vec()].concat());
+
+        let mut arp = vec![0u8; 42];
+        arp[..6].copy_from_slice(&[0xff; 6]);
+        arp[6..12].copy_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x01]);
+        arp[12] = 0x08;
+        arp[13] = 0x06;
+        assert_eq!(send(&switch, left, &arp), vec![0]);
+        assert_eq!(process_virtual(&switch, right, &[2]), [vec![0], arp.clone()].concat());
+
+        let mut exact = vec![0xabu8; FRAME_MAX];
+        exact[..6].copy_from_slice(&[0xff; 6]);
+        exact[6..12].copy_from_slice(&[0x10; 6]);
+        assert_eq!(send(&switch, left, &exact), vec![0]);
+        let full = process_virtual(&switch, right, &[2]);
+        assert_eq!(full.len(), 1 + FRAME_MAX);
+        assert_eq!(full[0], 0);
+        assert_eq!(&full[1..], &exact[..]);
+
+        let mut too_long = vec![0u8; FRAME_MAX + 1];
+        too_long[..6].copy_from_slice(&[0xff; 6]);
+        assert_eq!(send(&switch, left, &too_long), vec![4]);
+        assert_eq!(
+            process_virtual(&switch, right, &[2]),
+            vec![1],
+            "an overlong send must not enqueue a partial frame"
+        );
+
+        {
+            let mut guard = switch.lock().expect("switch lock");
+            let mut queued = vec![0u8; FRAME_MAX + 8];
+            queued[..6].copy_from_slice(&[0xff; 6]);
+            queued[6..12].copy_from_slice(&[0x10; 6]);
+            guard.offer(left, &queued);
+        }
+        assert_eq!(
+            process_virtual(&switch, right, &[2]),
+            vec![4],
+            "an overlong queued frame is not delivered in part"
+        );
+        assert_eq!(process_virtual(&switch, right, &[2]), vec![1]);
+    }
+
+    #[test]
+    fn loopback_frame_bounds_reject_overlong_and_keep_the_frame() {
+        let mut wire = Wire::loopback();
+        let mut arp = vec![0u8; 42];
+        arp[..6].copy_from_slice(&[0xff; 6]);
+        arp[6..12].copy_from_slice(&[0x02, 0x00, 0x00, 0x00, 0x00, 0x02]);
+        arp[12] = 0x08;
+        arp[13] = 0x06;
+        assert_eq!(process(&mut wire, &[1]), vec![0], "loopback still accepts an empty frame");
+        assert_eq!(process(&mut wire, &[2]), vec![0]);
+        assert_eq!(process(&mut wire, &[2]), vec![1]);
+
+        let mut message = vec![1];
+        message.extend_from_slice(&arp);
+        assert_eq!(process(&mut wire, &message), vec![0]);
+        let reply = process(&mut wire, &[2]);
+        assert_eq!(reply[0], 0);
+        assert_eq!(&reply[1..], &arp[..]);
+
+        let mut over = vec![1];
+        over.resize(1 + FRAME_MAX + 1, 0xcd);
+        assert_eq!(process(&mut wire, &over), vec![4]);
+        assert_eq!(process(&mut wire, &[2]), vec![1]);
+    }
+
+    #[test]
+    fn configure_word_tail_is_not_a_segment_name() {
+        let switch = Arc::new(Mutex::new(VirtualSwitch::new()));
+        let (left, right, extra, other) = {
+            let mut guard = switch.lock().expect("switch lock");
+            (
+                guard.register(),
+                guard.register(),
+                guard.register(),
+                guard.register(),
+            )
+        };
+        assert_eq!(process_virtual(&switch, other, b"\x03virtual:lab"), vec![0]);
+
+        let mut learn = vec![1, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+        learn.extend_from_slice(&[0x22; 6]);
+        learn.extend_from_slice(&[0x08, 0x00]);
+        assert_eq!(process_virtual(&switch, right, &learn), vec![0]);
+        assert_eq!(process_virtual(&switch, left, &[2])[0], 0);
+        assert_eq!(process_virtual(&switch, extra, &[2])[0], 0);
+        assert_eq!(process_virtual(&switch, other, &[2]), vec![1]);
+
+        let word = [3, 1, 2, b'l', b'a', b'b', b'-', b'0', b'1'];
+        assert_eq!(process_virtual(&switch, right, &word), vec![7]);
+        assert_eq!(process_virtual(&switch, right, b"\x03lab-01"), vec![7]);
+        assert_eq!(process_virtual(&switch, right, b"\x03virtual:bad name"), vec![7]);
+        assert_eq!(process_virtual(&switch, right, b"\x03virtual:../x"), vec![7]);
+        assert_eq!(
+            process_virtual(&switch, right, &[3, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]),
+            vec![7]
+        );
+        {
+            let guard = switch.lock().expect("switch lock");
+            assert_eq!(guard.segment(right), Some("default"));
+            assert!(!guard.loopback(right));
+        }
+
+        let mut unicast = vec![1];
+        unicast.extend_from_slice(&[0x22; 6]);
+        unicast.extend_from_slice(&[0x10; 6]);
+        unicast.extend_from_slice(&[0x08, 0x00]);
+        unicast.extend_from_slice(b"stay");
+        assert_eq!(process_virtual(&switch, left, &unicast), vec![0]);
+        let at_right = process_virtual(&switch, right, &[2]);
+        assert_eq!(at_right[0], 0);
+        assert_eq!(&at_right[1..], &unicast[1..]);
+        assert_eq!(process_virtual(&switch, extra, &[2]), vec![1]);
+        assert_eq!(process_virtual(&switch, other, &[2]), vec![1]);
+
+        assert_eq!(process_virtual(&switch, right, b"\x03virtual:lab-01"), vec![0]);
+        assert_eq!(process_virtual(&switch, left, &unicast), vec![0]);
+        assert_eq!(process_virtual(&switch, right, &[2]), vec![1]);
+        assert_eq!(process_virtual(&switch, other, &[2]), vec![1]);
+        let flooded = process_virtual(&switch, extra, &[2]);
+        assert_eq!(flooded[0], 0);
+        assert_eq!(&flooded[1..], &unicast[1..]);
     }
 }
