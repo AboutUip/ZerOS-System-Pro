@@ -1,0 +1,159 @@
+/* 静态表填完之后的自检。填充在 Node.obr 的 vfsInitFill，失败码与原来的 vfsInit 后半相同。 */
+import vfs;
+import Share;
+import memory;
+
+deRfun vfsInit(): long {
+  vfsInitFill();
+  /* 静态节点止于 288。此后查找不再扫到 512；pts 按号命中，不进这条扫描。 */
+  vfsScanEnd(2L, 289L);
+  if (vfsLookup("/bin/echo") != 2L) {
+    return -1L;
+  }
+  if (vfsLookup("/etc/motd") != 6L) {
+    return -2L;
+  }
+  if (vfsLookup("/missing") != -2L) {
+    return -3L;
+  }
+  if (vfsKind(2L) != 2L || vfsSize(2L) != 5L) {
+    return -4L;
+  }
+  if (vfsLookup("/dev/null") != 9L || vfsKind(9L) != 3L) {
+    return -5L;
+  }
+  if (vfsLookup("/dev/console") != 11L) {
+    return -6L;
+  }
+  if (vfsLookup("/etc/rc") != 12L || vfsKind(12L) != 2L || vfsSize(12L) <= 0L) {
+    return -7L;
+  }
+  if (vfsLookup("/tmp/out") != 14L || vfsKind(14L) != 2L) {
+    return -8L;
+  }
+  memory::storeOctet(65L, 630000000L);
+  memory::storeOctet(66L, 630000008L);
+  memory::storeOctet(10L, 630000016L);
+  if (vfsWriteUser(14L, 0L, 630000000L / 8L, 3L) != 3L || vfsSize(14L) != 3L) {
+    return -9L;
+  }
+  if (vfsReadUser(14L, 0L, 630001000L / 8L, 3L) != 3L) {
+    return -10L;
+  }
+  if (memory::loadOctet(630001000L) != 65L || memory::loadOctet(630001016L) != 10L) {
+    return -11L;
+  }
+  if (vfsTruncate(14L) != 0L || vfsSize(14L) != 0L) {
+    return -12L;
+  }
+  if (vfsLookup("/dev/random") != 15L || vfsKind(15L) != 3L) {
+    return -13L;
+  }
+  if (vfsLookup("/dev/urandom") != 16L || vfsKind(16L) != 3L) {
+    return -14L;
+  }
+  if (vfsLookup("/dev/ptmx") != 17L || vfsKind(17L) != 4L) {
+    return -15L;
+  }
+  if (vfsLookup("/dev/pts/0") != 19L || vfsKind(19L) != 5L) {
+    return -16L;
+  }
+  if (vfsLookup("/dev/pts/9") != 28L || vfsLookup("/dev/pts/10") != 29L
+      || vfsLookup("/dev/pts/99") != 118L || vfsLookup("/dev/pts/100") != 119L) {
+    return -43L;
+  }
+  if (vfsLookup("/dev/pts/255") != 274L || vfsKind(274L) != 5L) {
+    return -17L;
+  }
+  if (vfsLookup("/dev/tty") != 275L || vfsKind(275L) != 6L) {
+    return -18L;
+  }
+  if (vfsLookup("/etc/shadow") != 276L || vfsLookup("/etc/group") != 277L) {
+    return -19L;
+  }
+  if (vfsLookup("/bin/su") != 279L || vfsFileCaps(279L) == 0L) {
+    return -20L;
+  }
+  if (vfsPermit(276L, 1000L, 1000L, 0L, 4L) != -1L) {
+    return -21L;
+  }
+  if (vfsPermit(276L, 1000L, 1000L, (1L << 35L), 4L) != 0L) {
+    return -22L;
+  }
+  if (vfsPermit(7L, 1000L, 1000L, 0L, 4L) != 0L) {
+    return -23L;
+  }
+  if (vfsPermit(7L, 1000L, 1000L, 0L, 2L) != -1L) {
+    return -24L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("..")) != 0L) {
+    return -25L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("./")) != 5L) {
+    return -26L;
+  }
+  if (vfsResolveUser(0L, vfsSelfPath("./")) != 0L) {
+    return -34L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("../")) != 0L) {
+    return -35L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath(".")) != 5L) {
+    return -36L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("./.")) != 5L) {
+    return -37L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("././")) != 5L) {
+    return -38L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("../etc")) != 5L) {
+    return -39L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("../etc/motd")) != 6L) {
+    return -40L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("/")) != 0L) {
+    return -41L;
+  }
+  if (vfsResolveUser(5L, vfsSelfPath("/etc/motd")) != 6L) {
+    return -42L;
+  }
+  memory::storeOctet(47L, 630050000L);
+  memory::storeOctet(116L, 630050008L);
+  memory::storeOctet(109L, 630050016L);
+  memory::storeOctet(112L, 630050024L);
+  memory::storeOctet(47L, 630050032L);
+  memory::storeOctet(115L, 630050040L);
+  memory::storeOctet(101L, 630050048L);
+  memory::storeOctet(108L, 630050056L);
+  memory::storeOctet(102L, 630050064L);
+  memory::storeOctet(116L, 630050072L);
+  memory::storeOctet(101L, 630050080L);
+  memory::storeOctet(115L, 630050088L);
+  memory::storeOctet(116L, 630050096L);
+  memory::storeOctet(0L, 630050104L);
+  long created = vfsCreateUser(13L, 630050000L / 8L, 438L, 0L, 0L, 0L);
+  if (created < 300L) {
+    return -27L;
+  }
+  if (vfsLookup("/tmp/selftest") != created) {
+    return -28L;
+  }
+  if (vfsUnlinkUser(13L, 630050000L / 8L, 0L, 0L) != 0L) {
+    return -29L;
+  }
+  if (vfsLookup("/tmp/selftest") != -2L) {
+    return -30L;
+  }
+  if (vfsLookup("/etc/issue") != 282L || vfsLookup("/bin/getty") != 283L) {
+    return -31L;
+  }
+  if (vfsLookup("/var/run/utmp") != 287L || vfsKind(287L) != 7L || vfsSize(287L) != 448L) {
+    return -32L;
+  }
+  if (vfsLookup("/var/log/wtmp") != 288L || vfsKind(288L) != 7L || vfsSize(288L) != 12288L) {
+    return -33L;
+  }
+  return 0L;
+}
