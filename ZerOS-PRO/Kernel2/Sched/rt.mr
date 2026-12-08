@@ -1,0 +1,17 @@
+/* P2b-RT：FIFO/RR 运行时间节流的声明。
+   本文件只给出周期、预算、策略号和 rtCheck。
+   不保存运行队列，不睡眠，不修改 sched、cpu、锁或等待队列。
+   usedMs 必须是 nowMs 所在 1000ms 周期里已经跑过的毫秒；
+   周期号变化时由调用方先把 usedMs 清零，再调用 rtCheck。 */
+
+const long RtPeriodMs = 1000L;
+const long RtRuntimeMs = 950L;
+const long RtPolicyNormal = 0L;
+const long RtPolicyFifo = 1L;
+const long RtPolicyRr = 2L;
+
+/* 返回 0 = 可以继续跑，睡眠出参为 0。
+   返回 1 = 预算用尽，必须让出，睡眠出参是要睡的毫秒。
+   返回 -22 = FIFO/RR 的 nowMs 或 usedMs 为负，或策略号为负。
+   普通策略不看 nowMs 和 usedMs，直接返回 0。 */
+deRfun rtCheck(long policy, long nowMs, long usedMs, out long sleepMs): long;

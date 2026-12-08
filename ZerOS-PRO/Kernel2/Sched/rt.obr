@@ -1,0 +1,30 @@
+/* P2b-RT：FIFO/RR 的运行时间节流。
+   每 1000ms 周期里实时线程最多跑 950ms，剩下的时间必须让出。
+   只根据调用方给的 nowMs、usedMs 做判断，自己不记账、不睡、不改调度队列。
+   不接 sched.obr，也不改 cpu、锁、等待队列、硬件、网卡和文件系统。 */
+import rt;
+
+/* (1) 普通策略直接放行。
+   (2) FIFO/RR 在本周期已用未到 950ms 时还可以继续。
+   (3) 已用达到 950ms 则必须让出，睡到本周期结束。
+      周期内偏移 = nowMs mod 1000
+      睡眠 = 1000 - 偏移
+      偏移正好是 950 时，睡眠就是保留的 50ms。 */
+deRfun rtCheck(long policy, long nowMs, long usedMs, out long sleepMs): long {
+  sleepMs = 0L;
+  if (policy < 0L) {
+    return -22L;
+  }
+  if (policy != RtPolicyFifo && policy != RtPolicyRr) {
+    return 0L;
+  }
+  if (nowMs < 0L || usedMs < 0L) {
+    return -22L;
+  }
+  if (usedMs < RtRuntimeMs) {
+    return 0L;
+  }
+  long offset = nowMs % RtPeriodMs;
+  sleepMs = RtPeriodMs - offset;
+  return 1L;
+}

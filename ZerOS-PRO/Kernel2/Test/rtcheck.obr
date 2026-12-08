@@ -1,0 +1,92 @@
+/* P2b-RT 固定时间夹具。只编译运行，不链进产品内核。
+   用给定的 nowMs、usedMs 核对三件事：
+   用了 949ms 仍可跑；用了 950ms 必须让出并睡满剩下的 50ms；
+   睡完进入下一周期、已用清零后恢复，而且新周期里再次用到 949ms 仍可跑。
+   FIFO 与 RR 同一公式。普通策略在已用 950ms 时也不让出。 */
+import rt;
+
+deRfun expect(long policy, long nowMs, long usedMs, long wantGate, long wantSleep, int code): int {
+  long sleep = -1L;
+  long gate = rtCheck(policy, nowMs, usedMs, sleep);
+  if (gate != wantGate || sleep != wantSleep) {
+    return code;
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  int status = 0;
+  long sleep = 0L;
+
+  /* 本周期：949ms 仍可跑。 */
+  status = expect(RtPolicyFifo, 949L, 949L, 0L, 0L, 1);
+  if (status != 0) {
+    return status;
+  }
+  /* 本周期：950ms 用尽，必须让出。偏移 950，睡眠 = 1000 - 950 = 50。 */
+  long gate = rtCheck(RtPolicyFifo, 950L, 950L, sleep);
+  if (gate != 1L || sleep != 50L) {
+    return 2;
+  }
+  /* 睡完落到下一周期起点。周期号变了，已用清零后再问。 */
+  long next = 950L + sleep;
+  long usedNext = 950L;
+  if (next / RtPeriodMs != 950L / RtPeriodMs) {
+    usedNext = 0L;
+  }
+  if (next != 1000L || usedNext != 0L) {
+    return 3;
+  }
+  status = expect(RtPolicyFifo, next, usedNext, 0L, 0L, 4);
+  if (status != 0) {
+    return status;
+  }
+  /* 新周期里预算重新可用：再用 949ms 仍可跑，再用到 950ms 再次让出 50ms。 */
+  status = expect(RtPolicyFifo, 1949L, 949L, 0L, 0L, 6);
+  if (status != 0) {
+    return status;
+  }
+  status = expect(RtPolicyFifo, 1950L, 950L, 1L, 50L, 7);
+  if (status != 0) {
+    return status;
+  }
+
+  status = expect(RtPolicyRr, 949L, 949L, 0L, 0L, 9);
+  if (status != 0) {
+    return status;
+  }
+  status = expect(RtPolicyRr, 950L, 950L, 1L, 50L, 10);
+  if (status != 0) {
+    return status;
+  }
+  if (1000L / RtPeriodMs == 950L / RtPeriodMs) {
+    return 11;
+  }
+  status = expect(RtPolicyRr, 1000L, 0L, 0L, 0L, 12);
+  if (status != 0) {
+    return status;
+  }
+  status = expect(RtPolicyRr, 1949L, 949L, 0L, 0L, 13);
+  if (status != 0) {
+    return status;
+  }
+  status = expect(RtPolicyRr, 1950L, 950L, 1L, 50L, 14);
+  if (status != 0) {
+    return status;
+  }
+
+  /* 普通线程不看预算。 */
+  status = expect(RtPolicyNormal, 950L, 950L, 0L, 0L, 15);
+  if (status != 0) {
+    return status;
+  }
+  status = expect(RtPolicyNormal, 1950L, 950L, 0L, 0L, 16);
+  if (status != 0) {
+    return status;
+  }
+  status = expect(RtPolicyNormal, 949L, 949L, 0L, 0L, 17);
+  if (status != 0) {
+    return status;
+  }
+  return 0;
+}
