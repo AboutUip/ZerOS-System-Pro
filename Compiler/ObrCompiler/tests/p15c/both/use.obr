@@ -1,0 +1,3 @@
+import dup.mod;
+
+deRfun main(): int { return 0; }

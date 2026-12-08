@@ -545,6 +545,7 @@ obrc lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr lib/obr.oct.obr lib/obr.t
 ## 还没有
 
 `system.mr`、`std::rout`、宏。集合没有垃圾回收，集合和映射也没有下标。语言没有 JSON 类型，也没有硬件随机数。
+动态 `.zdll`、包注册表、网络拉取、热重载、版本求解器都不在 P1.5-C 第一片。这一片没有把语言升级或 P2b 标成已经做完。
 没有闭包/lambda（函数指针是裸代码地址，上下文显式传结构体指针；绑定方法取址拒绝）。
 `.zdll` / `import` 的版本化继续后置（M-J 不做，沿 Plan 1 决定）；符号命名规则本身是稳定承诺（见「模块系统（M-J）」）。
 atomic.cas/fetchAdd 的信箱服务与 memory::fence 的 svc 下限已落地（服务 84/85/86），单条 atomic.load/store 的缓存动作与窥孔重启仍是运行时余量（清单见「volatile 与原子访问」）。
@@ -580,7 +581,7 @@ obrc main.obr math.obr -o program.zap
 1. 各输入 `.obr` 所在目录、每个 `-I` 目录、编译器旁的 `lib/`（及上一级 `lib/`）里的**平铺** `名字.mr`（现状）；
 2. 同目录集合里的**点映射子目录** `名字/的/路径.mr`：`import obr.math` 会在同一批目录里找 `obr.math.mr`，再找 `obr/math.mr`；`import pkg.greeting` 找 `pkg/greeting.mr`。
 
-平铺与包目录两种形态**同属一个模块名**；同名两份同时存在即报「模块名对应了两个头文件」（跨目录同理，现状不变）。运行时路径规则不变：模块名就是 `import` 的名字，`#DYN` 程序进入 `main` 前仍装 `/lib/模块名.zdll`（扁平 `lib/obr.*.mr` 与 `/lib/obr.*.zdll` 原样保留）。**`obr.` 前缀保留给官方库**：用户目录里找到的 `obr.*` 头文件一律编译拒绝（「obr. 前缀保留给官方库」），只认编译器旁 `lib/` 里的那一份。
+平铺与包目录两种形态**同属一个模块名**；同名两份同时存在即报「模块名对应了两个头文件」（跨目录同理）。`import lib.a` 在没有平铺文件时解析 `lib/a.mr`；`import obr.sys` 仍解析搜索路径上的平铺 `obr.sys.mr`，`import obr.math` 仍解析编译器旁 `lib/obr.math.mr`。运行时路径规则不变：模块名就是 `import` 的名字，`#DYN` 程序进入 `main` 前仍装 `/lib/模块名.zdll`（扁平 `lib/obr.*.mr` 与 `/lib/obr.*.zdll` 原样保留）。P1.5-C 第一片不把用户目录里的 `obr.*` 一律拒绝：`ZerOS-PRO/Resource/User/obr.sys.mr` 必须继续能被 `import obr.sys` 找到。包注册表还不在这一片。
 
 ### `.mr` 的 import 与转发声明
 
@@ -610,3 +611,23 @@ obrc main.obr math.obr -o program.zap
 ### `#LINK`（收窄白名单，原样保留）
 
 无 `#LINK` = 同一编译单元内全见；`#LINK` 继续作为**收窄白名单**：`/文件名.obr` 限制调用方文件能调的跨文件函数，`/` 通配全部；按调用方的文件名匹配，行尾回车不参与。内核 12–14 项互指白名单原样保留——内核分层正是这个机制的用例。`#LINK` 不改变模块查找、`.mr` import 或 `private` 的语义；两者正交。
+
+### 只读清单（P1.5-C 第一片）
+
+这一片只做模块解析和只读清单。动态 `.zdll`、包注册表、网络、热重载、版本求解器都不做，也不表示语言升级或 P2b 已经完成。
+
+头文件旁边可以有同名 `.manifest`：`lib/a.mr` 旁边是 `lib/a.manifest`。编译器只读，不写。没有清单时，实现 `.obr` 仍要出现在命令行上，旧的平铺 `import math` 加 `math.obr` 照旧能编过。
+
+```text
+# 路径相对本文件
+module lib.a
+impl a.obr
+```
+
+- `module` 只能有一行，且必须等于 import 名。重复报「清单里的模块重复」。
+- `impl` 是相对清单的 `.obr`，完整编译（不带 `-c`）时并进同一次链接。`-c` 不读清单。
+- `..` 报「清单路径不能包含 ..」；绝对路径报「清单路径不能是绝对路径」。
+- 模块名里的 `/`、`\`、空段和 `..` 报「模块名不合法」。
+- 同一目录的平铺 `dup.mod.mr` 和目录 `dup/mod.mr`，或两个 `-I` 各有一份 `lib/a.mr`，都报「模块名对应了两个头文件」。
+- `version`、`zdll`、`registry`、`url` 报「清单里有不认识的字段」。
+- 任何 Obr 程序都能用，不是内核专用形式。头文件再 `import`、且源文件没有直接 import 的模块，会插到导入者前面再装。已经出现在源文件 import 里的头保持原来的顺序。

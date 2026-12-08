@@ -1,0 +1,352 @@
+#include "Resolve.hpp"
+
+#include "../Diagnostic.hpp"
+#include "../Parser.hpp"
+
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace obr {
+namespace {
+
+std::string readText(const std::string& path) {
+  std::ifstream input(path, std::ios::binary);
+  if (!input) fail("打不开 " + path);
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  return buffer.str();
+}
+
+bool fileExists(const std::string& path) {
+  std::ifstream input(path, std::ios::binary);
+  return static_cast<bool>(input);
+}
+
+bool sameFile(const std::string& left, const std::string& right) {
+  if (left == right) return true;
+  std::error_code error;
+  return std::filesystem::equivalent(left, right, error);
+}
+
+std::string parentDirectory(const std::string& path) {
+  const std::size_t slash = path.find_last_of("/\\");
+  if (slash == std::string::npos) return ".";
+  if (slash == 0) return std::string(1, path[0]);
+  return path.substr(0, slash);
+}
+
+std::string fileNameOf(const std::string& path) {
+  const std::size_t slash = path.find_last_of("/\\");
+  return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+std::string joinPath(const std::string& directory, const std::string& relative) {
+  if (directory.empty() || directory == ".") return relative;
+  if (directory.back() == '/' || directory.back() == '\\') return directory + relative;
+  return directory + "/" + relative;
+}
+
+std::string trimLine(const std::string& text) {
+  std::size_t begin = 0;
+  while (begin < text.size() && (text[begin] == ' ' || text[begin] == '\t' || text[begin] == '\r')) begin += 1;
+  std::size_t end = text.size();
+  while (end > begin && (text[end - 1] == ' ' || text[end - 1] == '\t' || text[end - 1] == '\r')) end -= 1;
+  return text.substr(begin, end - begin);
+}
+
+bool identChar(char unit, bool first) {
+  if (unit == '_') return true;
+  if (unit >= 'A' && unit <= 'Z') return true;
+  if (unit >= 'a' && unit <= 'z') return true;
+  return !first && unit >= '0' && unit <= '9';
+}
+
+void validateModuleName(const std::string& name) {
+  if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos) {
+    fail("模块名不合法 " + name);
+  }
+  std::string segment;
+  const auto flush = [&]() {
+    if (segment.empty() || segment == "." || segment == "..") fail("模块名不合法 " + name);
+    if (!identChar(segment[0], true)) fail("模块名不合法 " + name);
+    for (std::size_t index = 1; index < segment.size(); index += 1) {
+      if (!identChar(segment[index], false)) fail("模块名不合法 " + name);
+    }
+    segment.clear();
+  };
+  for (char unit : name) {
+    if (unit == '.') flush();
+    else segment.push_back(unit);
+  }
+  flush();
+}
+
+std::vector<std::string> headerRelatives(const std::string& module) {
+  std::vector<std::string> relatives;
+  relatives.push_back(module + ".mr");
+  if (module.find('.') == std::string::npos) return relatives;
+  std::string nested;
+  nested.reserve(module.size() + 3);
+  for (char unit : module) nested.push_back(unit == '.' ? '/' : unit);
+  nested += ".mr";
+  relatives.push_back(std::move(nested));
+  return relatives;
+}
+
+void rejectImplPath(const std::string& path) {
+  if (path.empty()) fail("清单路径不合法");
+  if (path[0] == '/' || path[0] == '\\') fail("清单路径不能是绝对路径 " + path);
+  if (path.size() >= 3 && identChar(path[0], true) && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) {
+    fail("清单路径不能是绝对路径 " + path);
+  }
+  std::string segment;
+  const auto flush = [&]() {
+    if (segment == "..") fail("清单路径不能包含 .. " + path);
+    if (segment.empty()) fail("清单路径不合法 " + path);
+    segment.clear();
+  };
+  for (char unit : path) {
+    if (unit != '/' && unit != '\\') {
+      segment.push_back(unit);
+      continue;
+    }
+    if (segment == ".") {
+      segment.clear();
+      continue;
+    }
+    flush();
+  }
+  if (segment == ".") fail("清单路径不合法 " + path);
+  flush();
+  if (path.size() < 4 || path.compare(path.size() - 4, 4, ".obr") != 0) {
+    fail("清单里的实现必须是 .obr " + path);
+  }
+}
+
+std::string manifestPathFor(const std::string& headerPath) {
+  if (headerPath.size() >= 3 && headerPath.compare(headerPath.size() - 3, 3, ".mr") == 0) {
+    return headerPath.substr(0, headerPath.size() - 3) + ".manifest";
+  }
+  return headerPath + ".manifest";
+}
+
+HeaderFile headerFrom(const std::string& name, const std::string& path) {
+  const std::string text = readText(path);
+  SourceFile parsed = parseSource(text, true);
+  HeaderFile header;
+  header.name = name;
+  header.path = path;
+  header.text = text;
+  header.imports = std::move(parsed.imports);
+  header.decls = std::move(parsed.functions);
+  header.structs = std::move(parsed.structs);
+  header.unions = std::move(parsed.unions);
+  header.enums = std::move(parsed.enums);
+  header.consts = std::move(parsed.consts);
+  return header;
+}
+
+std::string stemOf(const std::string& path, const char* extension) {
+  std::string name = fileNameOf(path);
+  const std::string suffix = extension;
+  if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
+    name.resize(name.size() - suffix.size());
+  }
+  return name;
+}
+
+std::vector<std::string> builtinLibraries(const char* argv0) {
+  std::vector<std::string> directories;
+  if (argv0 == nullptr) return directories;
+  std::error_code error;
+  const std::filesystem::path executable = std::filesystem::absolute(argv0, error);
+  if (error) return directories;
+  const std::filesystem::path parent = executable.parent_path();
+  directories.push_back((parent / "lib").string());
+  directories.push_back((parent.parent_path() / "lib").string());
+  return directories;
+}
+
+}  // namespace
+
+std::vector<std::string> moduleSearchDirectories(const std::vector<std::string>& inputs,
+                                                 const std::vector<std::string>& includes,
+                                                 const char* argv0) {
+  std::vector<std::string> directories;
+  for (const std::string& input : inputs) directories.push_back(parentDirectory(input));
+  for (const std::string& include : includes) directories.push_back(include);
+  for (const std::string& builtin : builtinLibraries(argv0)) directories.push_back(builtin);
+  return directories;
+}
+
+std::string resolveModuleHeader(const std::string& module, const std::vector<std::string>& directories) {
+  validateModuleName(module);
+  const std::vector<std::string> relatives = headerRelatives(module);
+  std::string found;
+  for (const std::string& directory : directories) {
+    std::vector<std::string> hits;
+    for (const std::string& relative : relatives) {
+      const std::string candidate = joinPath(directory, relative);
+      if (!fileExists(candidate)) continue;
+      hits.push_back(candidate);
+    }
+    /* 同一目录里平铺文件和目录文件同时存在，即使指向同一内容也拒绝。 */
+    if (hits.size() > 1) fail("模块名对应了两个头文件 " + module);
+    if (hits.empty()) continue;
+    if (!found.empty() && !sameFile(found, hits[0])) fail("模块名对应了两个头文件 " + module);
+    if (found.empty()) found = hits[0];
+  }
+  if (found.empty()) fail("找不到 " + module + ".mr");
+  return found;
+}
+
+std::vector<std::string> readModuleManifest(const std::string& module, const std::string& headerPath) {
+  const std::string path = manifestPathFor(headerPath);
+  std::error_code error;
+  if (!std::filesystem::exists(path, error) || error) return {};
+  std::ifstream input(path, std::ios::binary);
+  if (!input) fail("清单打不开 " + path);
+  std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
+  bool sawModule = false;
+  std::vector<std::string> impls;
+  std::size_t cursor = 0;
+  while (cursor <= text.size()) {
+    const std::size_t end = text.find('\n', cursor);
+    const std::string raw = text.substr(cursor, (end == std::string::npos ? text.size() : end) - cursor);
+    cursor = end == std::string::npos ? text.size() + 1 : end + 1;
+    const std::string line = trimLine(raw);
+    if (line.empty() || line[0] == '#') continue;
+    const std::size_t gap = line.find_first_of(" \t");
+    const std::string key = gap == std::string::npos ? line : line.substr(0, gap);
+    const std::string rest = gap == std::string::npos ? std::string() : trimLine(line.substr(gap));
+    if (key == "module") {
+      if (sawModule) fail("清单里的模块重复 " + module);
+      sawModule = true;
+      validateModuleName(rest);
+      if (rest != module) fail("清单模块名不一致 " + rest);
+      continue;
+    }
+    if (key == "impl") {
+      rejectImplPath(rest);
+      const std::string full = joinPath(parentDirectory(path), rest);
+      if (!fileExists(full)) fail("清单里的实现不存在 " + rest);
+      for (const std::string& earlier : impls) {
+        if (sameFile(earlier, full)) fail("清单里的实现重复 " + rest);
+      }
+      impls.push_back(full);
+      continue;
+    }
+    /* version、zdll、registry、url 都不在这一片。不认识就拒绝，避免当成已经支持。 */
+    fail("清单里有不认识的字段 " + key);
+  }
+  if (!sawModule) fail("清单缺少模块名 " + path);
+  return impls;
+}
+
+void collectModuleOrder(const std::vector<SourceFile>& sources,
+                        const std::function<std::vector<std::string>(const std::string&)>& importsOf,
+                        std::vector<std::string>& order) {
+  std::map<std::string, std::vector<std::string>> imports;
+  std::set<std::string> known;
+  const auto importsOfCached = [&](const std::string& name) {
+    const auto found = imports.find(name);
+    if (found != imports.end()) return found->second;
+    const std::vector<std::string> list = importsOf(name);
+    imports.emplace(name, list);
+    return list;
+  };
+  for (const SourceFile& source : sources) {
+    for (const std::string& imported : source.imports) {
+      if (!known.insert(imported).second) continue;
+      importsOfCached(imported);
+      order.push_back(imported);
+    }
+  }
+  std::set<std::string> visiting;
+  const auto collectMissing = [&](const auto& self, const std::string& name, std::vector<std::string>& chain) -> void {
+    if (known.count(name) != 0 || visiting.count(name) != 0) return;
+    visiting.insert(name);
+    const std::vector<std::string> nested = importsOfCached(name);
+    for (const std::string& inner : nested) self(self, inner, chain);
+    visiting.erase(name);
+    if (known.insert(name).second) chain.push_back(name);
+  };
+  std::size_t index = 0;
+  while (index < order.size()) {
+    const std::vector<std::string> nested = importsOfCached(order[index]);
+    std::vector<std::string> chain;
+    for (const std::string& inner : nested) collectMissing(collectMissing, inner, chain);
+    if (!chain.empty()) {
+      order.insert(order.begin() + static_cast<std::ptrdiff_t>(index), chain.begin(), chain.end());
+      continue;
+    }
+    index += 1;
+  }
+}
+
+std::vector<HeaderFile> loadHeaderFiles(const std::vector<std::string>& directories,
+                                        const std::vector<SourceFile>& sources) {
+  std::map<std::string, HeaderFile> loaded;
+  const auto importsOf = [&](const std::string& name) {
+    const auto found = loaded.find(name);
+    if (found != loaded.end()) return found->second.imports;
+    HeaderFile header = headerFrom(name, resolveModuleHeader(name, directories));
+    const std::vector<std::string> imports = header.imports;
+    loaded.emplace(name, std::move(header));
+    return imports;
+  };
+  std::vector<std::string> order;
+  collectModuleOrder(sources, importsOf, order);
+  std::vector<HeaderFile> headers;
+  headers.reserve(order.size());
+  for (const std::string& name : order) headers.push_back(std::move(loaded.find(name)->second));
+  return headers;
+}
+
+void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers,
+                           const std::vector<std::string>& includes, const char* argv0,
+                           const std::function<SourceFile(const std::string& path)>& parseFile) {
+  std::vector<std::string> paths;
+  for (const SourceFile& source : sources) paths.push_back(source.path);
+  for (;;) {
+    const std::vector<std::string> directories = moduleSearchDirectories(paths, includes, argv0);
+    headers = loadHeaderFiles(directories, sources);
+    bool grew = false;
+    for (const HeaderFile& header : headers) {
+      for (const std::string& impl : readModuleManifest(header.name, header.path)) {
+        bool seen = false;
+        for (const SourceFile& source : sources) {
+          if (sameFile(source.path, impl)) seen = true;
+        }
+        if (seen) continue;
+        sources.push_back(parseFile(impl));
+        paths.push_back(sources.back().path);
+        grew = true;
+      }
+    }
+    if (!grew) return;
+  }
+}
+
+void assignModuleNames(std::vector<SourceFile>& sources, const std::vector<HeaderFile>& headers) {
+  for (SourceFile& source : sources) {
+    const std::string directory = parentDirectory(source.path);
+    const std::string stem = stemOf(source.path, ".obr");
+    std::string matched;
+    for (const HeaderFile& header : headers) {
+      if (!sameFile(parentDirectory(header.path), directory)) continue;
+      if (stemOf(header.path, ".mr") != stem) continue;
+      if (!matched.empty() && matched != header.name) fail("模块名对应了两个头文件 " + stem);
+      matched = header.name;
+    }
+    source.moduleName = matched.empty() ? stem : matched;
+  }
+}
+
+}  // namespace obr

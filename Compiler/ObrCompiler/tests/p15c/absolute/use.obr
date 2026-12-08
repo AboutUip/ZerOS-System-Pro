@@ -1,0 +1,3 @@
+import lib.a;
+
+deRfun main(): int { return 0; }

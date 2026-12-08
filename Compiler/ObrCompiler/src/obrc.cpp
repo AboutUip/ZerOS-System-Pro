@@ -1,6 +1,7 @@
 #include "Codegen.hpp"
 #include "Diagnostic.hpp"
 #include "codegen/Layout.hpp"
+#include "module/Resolve.hpp"
 #include "Parser.hpp"
 #include "Sema.hpp"
 #include "image/Write.hpp"
@@ -47,12 +48,6 @@ bool exists(const std::string& path) {
   return static_cast<bool>(input);
 }
 
-bool samePath(const std::string& left, const std::string& right) {
-  std::error_code error;
-  if (std::filesystem::equivalent(left, right, error)) return true;
-  return left == right;
-}
-
 std::vector<std::string> builtinLibraries(const char* argv0) {
   std::vector<std::string> directories;
   std::error_code error;
@@ -64,45 +59,21 @@ std::vector<std::string> builtinLibraries(const char* argv0) {
   return directories;
 }
 
-std::vector<obr::HeaderFile> loadHeaderFiles(const std::vector<std::string>& inputs,
-                                             const std::vector<std::string>& includes,
-                                             const char* argv0,
-                                             const std::vector<obr::SourceFile>& sources) {
-  std::vector<obr::HeaderFile> headers;
-  for (const obr::SourceFile& source : sources) {
-    for (const std::string& imported : source.imports) {
-      bool loaded = false;
-      for (const obr::HeaderFile& header : headers) {
-        if (header.name == imported) loaded = true;
-      }
-      if (loaded) continue;
-      std::string found;
-      std::vector<std::string> directories;
-      for (const std::string& input : inputs) directories.push_back(directoryOf(input));
-      for (const std::string& include : includes) directories.push_back(include);
-      for (const std::string& builtin : builtinLibraries(argv0)) directories.push_back(builtin);
-      for (const std::string& directory : directories) {
-        const std::string candidate = directory + "/" + imported + ".mr";
-        if (!exists(candidate)) continue;
-        if (!found.empty() && !samePath(found, candidate)) obr::fail("模块名对应了两个头文件 " + imported);
-        found = candidate;
-      }
-      if (found.empty()) obr::fail("找不到 " + imported + ".mr");
-      const std::string headerText = readFile(found);
-      obr::SourceFile header = obr::parseSource(headerText, true);
-      obr::HeaderFile file;
-      file.name = imported;
-      file.path = found;
-      file.text = headerText;
-      file.imports = header.imports;
-      file.decls = std::move(header.functions);
-      file.structs = std::move(header.structs);
-      file.enums = std::move(header.enums);
-      file.consts = std::move(header.consts);
-      headers.push_back(std::move(file));
-    }
+obr::SourceFile loadSource(const std::string& input, int languageVersion, bool separate) {
+  if (fileName(input).size() < 5 || input.substr(input.size() - 4) != ".obr") {
+    obr::fail("只接受 .obr 源文件 " + input);
   }
-  return headers;
+  const std::string sourceText = readFile(input);
+  obr::SourceFile source = obr::parseSource(sourceText, false);
+  source.path = input;
+  source.text = sourceText;
+  source.separate = separate;
+  if (!source.versionSet) {
+    source.version = languageVersion;
+  } else if (source.version > languageVersion) {
+    obr::fail(input + " 的 #VERSION " + std::to_string(source.version) + " 高于 -version " + std::to_string(languageVersion));
+  }
+  return source;
 }
 
 void usage() {
@@ -117,6 +88,7 @@ void usage() {
   std::cerr << "      -pie 编可重定位的可执行程序，必须 -slot 0。装入时再按目标核心挪数据地址。\n";
   std::cerr << "      -flat 编任务窗口布局的程序：栈/静态/堆在窗口内，由 spawnFlat 分配窗口。\n";
   std::cerr << "      -o 以 .zap 结尾时，二进制写在去掉这个后缀的路径上。\n";
+  std::cerr << "      完整编译读取头文件旁边的同名 .manifest（只读），把 impl 列出的 .obr 并进这一次链接。-c 不读这份清单。\n";
 }
 
 struct Options {
@@ -261,20 +233,7 @@ int main(int argc, char** argv) {
     std::vector<obr::SourceFile> sources;
     std::vector<obr::HeaderFile> headers;
     for (const std::string& input : inputs) {
-      if (fileName(input).size() < 5 || input.substr(input.size() - 4) != ".obr") {
-        obr::fail("只接受 .obr 源文件 " + input);
-      }
-      const std::string sourceText = readFile(input);
-      obr::SourceFile source = obr::parseSource(sourceText, false);
-      source.path = input;
-      source.text = sourceText;
-      source.separate = compileOnly;
-      if (!source.versionSet) {
-        source.version = languageVersion;
-      } else if (source.version > languageVersion) {
-        obr::fail(input + " 的 #VERSION " + std::to_string(source.version) + " 高于 -version " + std::to_string(languageVersion));
-      }
-      sources.push_back(std::move(source));
+      sources.push_back(loadSource(input, languageVersion, compileOnly));
     }
     /* 分离编译时，`mm.obr` 的公开面通常就在同目录 `mm.mr`；源文件不一定自己
        `import mm`。自动把同名头加入 import 集合，否则对象不知道哪些定义要导出。 */
@@ -309,7 +268,15 @@ int main(int argc, char** argv) {
         if (!already) sources[0].imports.push_back(name);
       }
     }
-    headers = loadHeaderFiles(inputs, includes, argv[0], sources);
+    if (compileOnly) {
+      /* -c 仍是一个主 .obr。清单里的实现留给不带 -c 的完整链接。 */
+      headers = obr::loadHeaderFiles(obr::moduleSearchDirectories(inputs, includes, argv[0]), sources);
+    } else {
+      obr::expandManifestSources(sources, headers, includes, argv[0], [&](const std::string& path) {
+        return loadSource(path, languageVersion, false);
+      });
+    }
+    obr::assignModuleNames(sources, headers);
     if (sourceOnly && !compileOnly) obr::fail("-S / --source-object 只能和 -c 一起使用");
     if (compileOnly) {
       if (inputs.size() != 1) obr::fail("-c 一次只接受一个主 .obr");

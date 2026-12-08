@@ -1,0 +1,6 @@
+/* P1.5-C：目录模块 lib.a 的头。实现由旁边的 a.manifest 指到 a.obr。 */
+namespace lib {
+namespace a {
+deRfun answer(): long;
+}
+}

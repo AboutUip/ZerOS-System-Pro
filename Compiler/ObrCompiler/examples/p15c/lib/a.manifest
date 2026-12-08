@@ -1,0 +1,3 @@
+# P1.5-C 只读清单。路径相对本文件，不写版本、不写 .zdll。
+module lib.a
+impl a.obr

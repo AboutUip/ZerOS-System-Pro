@@ -1,0 +1,6 @@
+/* 没有清单时，旁边的 .obr 不会自动链进来。这是旧的平铺/显式交源行为。 */
+import lib.a;
+
+deRfun main(): int {
+  return lib::a::answer() == 1L ? 0 : 1;
+}

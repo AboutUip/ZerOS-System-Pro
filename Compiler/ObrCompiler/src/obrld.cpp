@@ -8,6 +8,7 @@
 #include "image/Object.hpp"
 #include "image/ObjectLink.hpp"
 #include "image/Write.hpp"
+#include "module/Resolve.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -220,18 +221,20 @@ int main(int argc, char** argv) {
         }
       }
     }
-    /* 按完整编译的发现顺序重建头文件表：沿源文件 import 顺序加载，只带传递
-       需要的头。对象里为导出提示附带的 public-header 不参与链接，避免改变
-       与旧全量构建一致的内联和符号布局。 */
-    std::set<std::string> loadedHeaders;
-    for (const obr::SourceFile& source : sources) {
-      for (const std::string& imported : source.imports) {
-        if (!loadedHeaders.insert(imported).second) continue;
-        const auto found = storedHeaders.find(imported);
-        if (found == storedHeaders.end()) obr::fail("对象缺少头文件 " + imported);
-        headers.push_back(toHeader(found->second));
-      }
-    }
+    /* 与 obrc 同一套顺序：先按源文件 import 收录，缺的传递依赖再插到导入者前。
+       对象里仅为导出提示附带、且没有被已装载头引用的 public-header 仍不参与链接。 */
+    std::map<std::string, obr::HeaderFile> parsedHeaders;
+    const auto importsOf = [&](const std::string& name) {
+      const auto found = storedHeaders.find(name);
+      if (found == storedHeaders.end()) obr::fail("对象缺少头文件 " + name);
+      obr::HeaderFile header = toHeader(found->second);
+      const std::vector<std::string> imports = header.imports;
+      parsedHeaders.emplace(name, std::move(header));
+      return imports;
+    };
+    std::vector<std::string> order;
+    obr::collectModuleOrder(sources, importsOf, order);
+    for (const std::string& name : order) headers.push_back(std::move(parsedHeaders.find(name)->second));
 
     if (flat) {
       obr::applyFlat();

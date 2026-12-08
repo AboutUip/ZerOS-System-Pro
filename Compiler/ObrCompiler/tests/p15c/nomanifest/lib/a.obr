@@ -1,0 +1,5 @@
+import lib.a;
+
+deRfun lib::a::answer(): long {
+  return 1L;
+}
