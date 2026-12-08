@@ -1,0 +1,433 @@
+/* HTTP/1.1 报文实现。请求写在调用者窗口的 home + http::RequestAt。
+   响应从调用方给出的位地址读，只读 count 个八位组。
+   这一层不发送、不接收、不重传。 */
+import http;
+import memory;
+
+struct HttpHead {
+  long tail;
+  long status;
+  long found;
+  long addr;
+  long len;
+}
+
+deRfun byteAt(long base, long index): long {
+  return memory::loadOctet(base + index * 8L) & 255L;
+}
+
+deRfun poke(long base, long index, long value): void {
+  memory::storeOctet(value & 255L, base + index * 8L);
+}
+
+deRfun fold(long ch): long {
+  if (ch >= 65L && ch <= 90L) {
+    return ch + 32L;
+  }
+  return ch;
+}
+
+deRfun tchar(long ch): long {
+  if (ch >= 48L && ch <= 57L) {
+    return 1L;
+  }
+  if (ch >= 65L && ch <= 90L) {
+    return 1L;
+  }
+  if (ch >= 97L && ch <= 122L) {
+    return 1L;
+  }
+  if (ch == 33L || ch == 35L || ch == 36L || ch == 37L || ch == 38L || ch == 39L) {
+    return 1L;
+  }
+  if (ch == 42L || ch == 43L || ch == 45L || ch == 46L) {
+    return 1L;
+  }
+  if (ch == 94L || ch == 95L || ch == 96L || ch == 124L || ch == 126L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun visibleText(string text): long {
+  long count = (long)length(text);
+  if (count < 1L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)text[index];
+    if (ch < 33L || ch > 126L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun methodOk(string method): long {
+  long count = (long)length(method);
+  if (count == 3L) {
+    if ((long)method[0] == 71L && (long)method[1] == 69L && (long)method[2] == 84L) {
+      return 1L;
+    }
+  }
+  if (count == 4L) {
+    if ((long)method[0] == 80L && (long)method[1] == 79L && (long)method[2] == 83L && (long)method[3] == 84L) {
+      return 1L;
+    }
+  }
+  return 0L;
+}
+
+deRfun decWidth(long value): long {
+  long width = 1L;
+  long temp = value;
+  while (temp >= 10L) {
+    temp = temp / 10L;
+    width = width + 1L;
+  }
+  return width;
+}
+
+deRfun putText(long base, long offset, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    poke(base, offset + index, (long)text[index]);
+    index = index + 1L;
+  }
+  return offset + count;
+}
+
+deRfun putCrlf(long base, long offset): long {
+  poke(base, offset, 13L);
+  poke(base, offset + 1L, 10L);
+  return offset + 2L;
+}
+
+deRfun putDec(long base, long offset, long value): long {
+  long scale = 1L;
+  long temp = value;
+  while (temp >= 10L) {
+    temp = temp / 10L;
+    scale = scale * 10L;
+  }
+  long at = offset;
+  while (scale > 0L) {
+    long digit = value / scale % 10L;
+    poke(base, at, 48L + digit);
+    at = at + 1L;
+    scale = scale / 10L;
+  }
+  return at;
+}
+
+/* 在 [start, start + LineMax] 内找 CR LF。找到时 *lineEnd 是 CR 的下标，返回 1。
+   行长正好是 LineMax 时，CR 落在 start + LineMax。再长、截断、或裸 CR/LF 都返回 0。
+   下标大于等于 count 的八位组不读。 */
+deRfun findCrlf(long base, long count, long start, long* lineEnd): long {
+  long limit = start + http::LineMax;
+  long index = start;
+  while (index < limit) {
+    if (index >= count) {
+      return 0L;
+    }
+    long ch = byteAt(base, index);
+    if (ch == 10L) {
+      return 0L;
+    }
+    if (ch == 13L) {
+      if (index + 1L >= count) {
+        return 0L;
+      }
+      if (byteAt(base, index + 1L) != 10L) {
+        return 0L;
+      }
+      *lineEnd = index;
+      return 1L;
+    }
+    if (ch < 9L || (ch > 9L && ch < 32L) || ch > 126L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if (index >= count) {
+    return 0L;
+  }
+  if (byteAt(base, index) != 13L) {
+    return 0L;
+  }
+  if (index + 1L >= count) {
+    return 0L;
+  }
+  if (byteAt(base, index + 1L) != 10L) {
+    return 0L;
+  }
+  *lineEnd = index;
+  return 1L;
+}
+
+deRfun statusLine(long base, long start, long end, long* status): long {
+  if (end - start < 13L) {
+    return 0L;
+  }
+  string prefix = "HTTP/1.1 ";
+  long index = 0L;
+  while (index < 9L) {
+    if (byteAt(base, start + index) != (long)prefix[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  long code = 0L;
+  index = 9L;
+  while (index < 12L) {
+    long ch = byteAt(base, start + index);
+    if (ch < 48L || ch > 57L) {
+      return 0L;
+    }
+    code = code * 10L + ch - 48L;
+    index = index + 1L;
+  }
+  if (code < 100L || code > 599L) {
+    return 0L;
+  }
+  if (byteAt(base, start + 12L) != 32L) {
+    return 0L;
+  }
+  index = start + 13L;
+  while (index < end) {
+    long ch = byteAt(base, index);
+    if (ch != 9L && ch != 32L && (ch < 33L || ch > 126L)) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  *status = code;
+  return 1L;
+}
+
+deRfun nameEq(long base, long start, long end, string name): long {
+  long want = (long)length(name);
+  if (end - start != want) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < want) {
+    long got = fold(byteAt(base, start + index));
+    long expect = fold((long)name[index]);
+    if (got != expect) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun valueSpan(long base, long colon, long lineEnd, long* addr, long* len): void {
+  long start = colon + 1L;
+  long end = lineEnd;
+  while (start < end) {
+    long ch = byteAt(base, start);
+    if (ch != 32L && ch != 9L) {
+      break;
+    }
+    start = start + 1L;
+  }
+  while (end > start) {
+    long ch = byteAt(base, end - 1L);
+    if (ch != 32L && ch != 9L) {
+      break;
+    }
+    end = end - 1L;
+  }
+  *addr = base + start * 8L;
+  *len = end - start;
+}
+
+deRfun headerOk(long base, long start, long end, string name, HttpHead* hit): long {
+  if (start >= end) {
+    return 0L;
+  }
+  long first = byteAt(base, start);
+  if (first == 32L || first == 9L) {
+    return 0L;
+  }
+  long colon = start;
+  while (colon < end) {
+    long ch = byteAt(base, colon);
+    if (ch == 58L) {
+      break;
+    }
+    if (tchar(ch) == 0L) {
+      return 0L;
+    }
+    colon = colon + 1L;
+  }
+  if (colon >= end || colon == start) {
+    return 0L;
+  }
+  long index = colon + 1L;
+  while (index < end) {
+    long ch = byteAt(base, index);
+    if (ch != 9L && ch != 32L && (ch < 33L || ch > 126L)) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if (hit.found == 0L && nameEq(base, start, colon, name) == 1L) {
+    long addr = 0L;
+    long len = 0L;
+    valueSpan(base, colon, end, &addr, &len);
+    hit.found = 1L;
+    hit.addr = addr;
+    hit.len = len;
+  }
+  return 1L;
+}
+
+deRfun blankHead(): HttpHead {
+  HttpHead out;
+  out.tail = -7L;
+  return out;
+}
+
+deRfun readHead(long base, long count, string name): HttpHead {
+  HttpHead out = blankHead();
+  if (count < 1L) {
+    return out;
+  }
+  long lineEnd = 0L;
+  if (findCrlf(base, count, 0L, &lineEnd) == 0L) {
+    return out;
+  }
+  long code = 0L;
+  if (statusLine(base, 0L, lineEnd, &code) == 0L) {
+    return out;
+  }
+  long index = lineEnd + 2L;
+  while (index < count) {
+    if (index + 1L >= count) {
+      return blankHead();
+    }
+    long lead = byteAt(base, index);
+    if (lead == 13L) {
+      if (byteAt(base, index + 1L) != 10L) {
+        return blankHead();
+      }
+      out.tail = index + 2L;
+      out.status = code;
+      return out;
+    }
+    if (findCrlf(base, count, index, &lineEnd) == 0L) {
+      return blankHead();
+    }
+    if (headerOk(base, index, lineEnd, name, &out) == 0L) {
+      return blankHead();
+    }
+    index = lineEnd + 2L;
+  }
+  return blankHead();
+}
+
+deRfun nameToken(string name): long {
+  long count = (long)length(name);
+  if (count < 1L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (tchar((long)name[index]) == 0L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun http::encodeRequest(long home, string method, string target, string host, long body, long bodyLen): long {
+  if (home < 0L) {
+    return -7L;
+  }
+  if (methodOk(method) == 0L) {
+    return -7L;
+  }
+  if (visibleText(target) == 0L || visibleText(host) == 0L) {
+    return -7L;
+  }
+  if (bodyLen < 0L) {
+    return -7L;
+  }
+  if (bodyLen > 0L && body <= 0L) {
+    return -7L;
+  }
+  long requestLine = (long)length(method) + 1L + (long)length(target) + 1L + (long)length("HTTP/1.1");
+  long hostLine = (long)length("Host: ") + (long)length(host);
+  long lengthLine = (long)length("Content-Length: ") + decWidth(bodyLen);
+  long closeLine = (long)length("Connection: close");
+  if (requestLine > http::LineMax || hostLine > http::LineMax) {
+    return -7L;
+  }
+  if (lengthLine > http::LineMax || closeLine > http::LineMax) {
+    return -7L;
+  }
+  long total = requestLine + 2L + hostLine + 2L + lengthLine + 2L + closeLine + 2L + 2L + bodyLen;
+  if (total > http::MessageMax) {
+    return -7L;
+  }
+  long base = home + http::RequestAt;
+  long at = 0L;
+  at = putText(base, at, method);
+  poke(base, at, 32L);
+  at = at + 1L;
+  at = putText(base, at, target);
+  poke(base, at, 32L);
+  at = at + 1L;
+  at = putText(base, at, "HTTP/1.1");
+  at = putCrlf(base, at);
+  at = putText(base, at, "Host: ");
+  at = putText(base, at, host);
+  at = putCrlf(base, at);
+  at = putText(base, at, "Content-Length: ");
+  at = putDec(base, at, bodyLen);
+  at = putCrlf(base, at);
+  at = putText(base, at, "Connection: close");
+  at = putCrlf(base, at);
+  at = putCrlf(base, at);
+  long index = 0L;
+  while (index < bodyLen) {
+    poke(base, at, byteAt(body, index));
+    at = at + 1L;
+    index = index + 1L;
+  }
+  return at;
+}
+
+deRfun http::parseStatus(long home, long count, long* status): long {
+  if (home < 0L) {
+    return -7L;
+  }
+  HttpHead head = readHead(home, count, "");
+  if (head.tail < 0L) {
+    return -7L;
+  }
+  *status = head.status;
+  return 0L;
+}
+
+deRfun http::headerValue(long home, long count, string name, long* outAddr, long* outLen): long {
+  if (home < 0L || nameToken(name) == 0L) {
+    return -7L;
+  }
+  HttpHead head = readHead(home, count, name);
+  if (head.tail < 0L) {
+    return -7L;
+  }
+  if (head.found == 0L) {
+    return 1L;
+  }
+  *outAddr = head.addr;
+  *outLen = head.len;
+  return 0L;
+}
