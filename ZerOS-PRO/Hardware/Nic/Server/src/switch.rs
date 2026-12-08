@@ -286,12 +286,65 @@ mod tests {
   use super::*;
 
   fn frame(destination: [u8; 6], source: [u8; 6], payload: &[u8]) -> Vec<u8> {
+    ethernet(destination, source, 0x0800, payload)
+  }
+
+  fn ethernet(destination: [u8; 6], source: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(14 + payload.len());
     out.extend_from_slice(&destination);
     out.extend_from_slice(&source);
-    out.extend_from_slice(&0x0800u16.to_be_bytes());
+    out.extend_from_slice(&ethertype.to_be_bytes());
     out.extend_from_slice(payload);
     out
+  }
+
+  fn arp(op: u16, sha: [u8; 6], spa: [u8; 4], tha: [u8; 6], tpa: [u8; 4]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(28);
+    payload.extend_from_slice(&1u16.to_be_bytes());
+    payload.extend_from_slice(&0x0800u16.to_be_bytes());
+    payload.extend_from_slice(&[6, 4]);
+    payload.extend_from_slice(&op.to_be_bytes());
+    payload.extend_from_slice(&sha);
+    payload.extend_from_slice(&spa);
+    payload.extend_from_slice(&tha);
+    payload.extend_from_slice(&tpa);
+    payload
+  }
+
+  fn ipv4(protocol: u8, source: [u8; 4], destination: [u8; 4], body: &[u8]) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(20 + body.len());
+    packet.extend_from_slice(&[0x45, 0x00]);
+    packet.extend_from_slice(&((20 + body.len()) as u16).to_be_bytes());
+    packet.extend_from_slice(&[0x00, 0x01, 0x00, 0x00, 64, protocol, 0x00, 0x00]);
+    packet.extend_from_slice(&source);
+    packet.extend_from_slice(&destination);
+    packet.extend_from_slice(body);
+    packet
+  }
+
+  fn icmp_echo(kind: u8, destination: [u8; 6], source: [u8; 6]) -> Vec<u8> {
+    let body = [kind, 0x00, 0x00, 0x00, 0x07, 0xd1, 0x00, 0x01, b'N', b'I', b'C', b'1'];
+    ethernet(destination, source, 0x0800, &ipv4(1, [10, 0, 0, 2], [10, 0, 0, 1], &body))
+  }
+
+  fn udp_datagram(destination: [u8; 6], source: [u8; 6], payload: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(8 + payload.len());
+    body.extend_from_slice(&1024u16.to_be_bytes());
+    body.extend_from_slice(&7u16.to_be_bytes());
+    body.extend_from_slice(&((8 + payload.len()) as u16).to_be_bytes());
+    body.extend_from_slice(&0u16.to_be_bytes());
+    body.extend_from_slice(payload);
+    ethernet(destination, source, 0x0800, &ipv4(17, [10, 0, 0, 2], [10, 0, 0, 1], &body))
+  }
+
+  #[track_caller]
+  fn assert_silent(switch: &mut VirtualSwitch, ports: &[usize]) {
+    for port in ports {
+      assert!(
+        switch.carry(*port).is_none(),
+        "port {port} got a frame outside its segment"
+      );
+    }
   }
 
   #[test]
@@ -470,5 +523,282 @@ mod tests {
     assert!(parse_startup_segment("virtual:").is_err());
     assert!(parse_startup_segment("virtual:bad name").is_err());
     assert!(parse_startup_segment("virtual:../x").is_err());
+  }
+
+  #[test]
+  fn bare_virtual_does_not_mix_with_a_named_segment() {
+    let mut switch = VirtualSwitch::new();
+    let bare = switch.register();
+    let explicit = switch.register();
+    let witness = switch.register();
+    let named = switch.register();
+    let named_peer = switch.register();
+    assert!(switch.configure_port(bare, "virtual").is_ok());
+    assert!(switch.configure_port(explicit, "virtual:default").is_ok());
+    assert!(switch.configure_port(named, "virtual:lab").is_ok());
+    assert!(switch.configure_port(named_peer, "virtual:Lab").is_ok());
+    assert_eq!(switch.segment(bare), Some("default"));
+    assert_eq!(switch.segment(explicit), Some("default"));
+    assert_eq!(switch.segment(witness), Some("default"));
+    assert_eq!(switch.segment(named), Some("lab"));
+    assert_eq!(switch.segment(named_peer), Some("lab"));
+
+    // 首字节最低位是 0 才是单播。0x11、0x21 会被当成组地址而泛洪。
+    let bare_mac = [0x10; 6];
+    let explicit_mac = [0x12; 6];
+    let named_mac = [0x20; 6];
+    let peer_mac = [0x22; 6];
+
+    let from_bare = frame([0xff; 6], bare_mac, b"bare");
+    switch.offer(bare, &from_bare);
+    assert_eq!(switch.carry(explicit).as_deref(), Some(from_bare.as_slice()));
+    assert_eq!(switch.carry(witness).as_deref(), Some(from_bare.as_slice()));
+    assert_silent(&mut switch, &[bare, named, named_peer]);
+
+    let from_named = frame([0xff; 6], named_mac, b"lab");
+    switch.offer(named, &from_named);
+    assert_eq!(switch.carry(named_peer).as_deref(), Some(from_named.as_slice()));
+    assert_silent(&mut switch, &[bare, explicit, witness, named]);
+
+    // 两段可以出现相同的 MAC，学习表按段分开，不能互相覆盖。
+    let shared = frame([0xff; 6], bare_mac, b"same-mac");
+    switch.offer(named_peer, &shared);
+    assert_eq!(switch.carry(named).as_deref(), Some(shared.as_slice()));
+    assert_silent(&mut switch, &[bare, explicit, witness, named_peer]);
+
+    let to_bare = frame(bare_mac, explicit_mac, b"to-bare");
+    switch.offer(explicit, &to_bare);
+    assert_eq!(switch.carry(bare).as_deref(), Some(to_bare.as_slice()));
+    assert_silent(&mut switch, &[explicit, witness, named, named_peer]);
+
+    let to_shared = frame(bare_mac, named_mac, b"to-lab-mac");
+    switch.offer(named, &to_shared);
+    assert_eq!(switch.carry(named_peer).as_deref(), Some(to_shared.as_slice()));
+    assert_silent(&mut switch, &[bare, explicit, witness, named]);
+
+    let to_explicit = frame(explicit_mac, bare_mac, b"to-explicit");
+    switch.offer(bare, &to_explicit);
+    assert_eq!(switch.carry(explicit).as_deref(), Some(to_explicit.as_slice()));
+    assert_silent(&mut switch, &[bare, witness, named, named_peer]);
+
+    let unknown = frame([0x98; 6], peer_mac, b"unknown");
+    switch.offer(named_peer, &unknown);
+    assert_eq!(switch.carry(named).as_deref(), Some(unknown.as_slice()));
+    assert_silent(&mut switch, &[bare, explicit, witness, named_peer]);
+  }
+
+  #[test]
+  fn bad_segment_name_does_not_change_port_or_learning() {
+    let mut switch = VirtualSwitch::new();
+    let anchor = switch.register();
+    let moved = switch.register();
+    let peer = switch.register();
+    let extra = switch.register();
+    assert!(switch.configure_port(moved, "virtual:lab").is_ok());
+    assert!(switch.configure_port(peer, "virtual:lab").is_ok());
+    assert!(switch.configure_port(extra, "virtual:lab").is_ok());
+
+    let moved_mac = [0x20; 6];
+    let peer_mac = [0x30; 6];
+    switch.offer(moved, &frame([0xff; 6], moved_mac, b"learn-moved"));
+    assert!(switch.carry(peer).is_some());
+    assert!(switch.carry(extra).is_some());
+    assert_silent(&mut switch, &[anchor, moved]);
+    switch.offer(peer, &frame([0xff; 6], peer_mac, b"learn-peer"));
+    assert!(switch.carry(moved).is_some());
+    assert!(switch.carry(extra).is_some());
+    assert_silent(&mut switch, &[anchor, peer]);
+
+    assert!(valid_segment("a_b-1"));
+    assert!(valid_segment(&"a".repeat(32)));
+    assert!(!valid_segment(&"a".repeat(33)));
+    assert!(!valid_segment(""));
+    assert!(!valid_segment("bad name"));
+    assert!(!valid_segment("../x"));
+    assert!(!valid_segment("a/b"));
+    assert!(!valid_segment("a.b"));
+
+    let mut too_long = String::from("virtual:");
+    too_long.extend(std::iter::repeat('a').take(33));
+    let bad = [
+      "virtual:",
+      "virtual: ",
+      "virtual:   ",
+      "virtual:bad name",
+      "virtual:../x",
+      "virtual:a/b",
+      "virtual:a.b",
+      "virtual:a\\b",
+      "virtual:lab:extra",
+      "virtual:名字",
+      "VIRTUAL:../X",
+      "udp:127.0.0.1:9",
+      "not-a-wire",
+      "",
+      too_long.as_str(),
+    ];
+    for name in bad {
+      assert!(switch.configure_port(moved, name).is_err(), "{name}");
+      assert_eq!(switch.segment(moved), Some("lab"), "{name}");
+      assert!(!switch.loopback(moved), "{name}");
+    }
+
+    // 首尾空白会去掉；去掉之后仍是原段时，学习表保持原样。
+    assert!(switch.configure_port(moved, "virtual: lab").is_ok());
+    assert_eq!(switch.segment(moved), Some("lab"));
+
+    let still = frame(moved_mac, peer_mac, b"still-learned");
+    switch.offer(peer, &still);
+    assert_eq!(switch.carry(moved).as_deref(), Some(still.as_slice()));
+    assert_silent(&mut switch, &[anchor, peer, extra]);
+
+    let spare = switch.register();
+    let mut accepted = String::from("virtual:");
+    accepted.extend(std::iter::repeat('b').take(32));
+    assert!(switch.configure_port(spare, &accepted).is_ok());
+    assert_eq!(switch.segment(spare).map(str::len), Some(32));
+    assert_eq!(switch.segment(moved), Some("lab"));
+
+    assert!(switch.configure_port(anchor, "loopback").is_ok());
+    assert!(switch.configure_port(anchor, "virtual:bad name").is_err());
+    assert!(switch.loopback(anchor));
+    assert_eq!(switch.segment(anchor), Some("default"));
+    let echo = frame([0x20; 6], [0x10; 6], b"echo");
+    switch.offer(anchor, &echo);
+    assert_eq!(switch.carry(anchor).as_deref(), Some(echo.as_slice()));
+    assert_silent(&mut switch, &[moved, peer, extra, spare]);
+  }
+
+  #[test]
+  fn arp_icmp_and_udp_frames_stay_on_the_existing_path() {
+    // 交换机不解释 ARP、ICMP、UDP。这些帧只按以太网地址原样交换。
+    let mut switch = VirtualSwitch::new();
+    let client = switch.register();
+    let gateway = switch.register();
+    let extra = switch.register();
+    let other = switch.register();
+    let other_peer = switch.register();
+    assert!(switch.configure_port(other, "virtual:lab").is_ok());
+    assert!(switch.configure_port(other_peer, "virtual:lab").is_ok());
+
+    let client_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02];
+    let gateway_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+    let request = ethernet(
+      [0xff; 6],
+      client_mac,
+      0x0806,
+      &arp(1, client_mac, [10, 0, 0, 2], [0; 6], [10, 0, 0, 1]),
+    );
+    assert_eq!(request.len(), 42, "an ARP request is shorter than 64 octets and must still pass");
+    switch.offer(client, &request);
+    assert_eq!(switch.carry(gateway).as_deref(), Some(request.as_slice()));
+    assert_eq!(switch.carry(extra).as_deref(), Some(request.as_slice()));
+    assert_silent(&mut switch, &[client, other, other_peer]);
+
+    let reply = ethernet(
+      client_mac,
+      gateway_mac,
+      0x0806,
+      &arp(2, gateway_mac, [10, 0, 0, 1], client_mac, [10, 0, 0, 2]),
+    );
+    switch.offer(gateway, &reply);
+    assert_eq!(switch.carry(client).as_deref(), Some(reply.as_slice()));
+    assert_silent(&mut switch, &[gateway, extra, other, other_peer]);
+
+    let echo = icmp_echo(8, gateway_mac, client_mac);
+    assert_eq!(echo.len(), 46);
+    switch.offer(client, &echo);
+    assert_eq!(switch.carry(gateway).as_deref(), Some(echo.as_slice()));
+    assert_silent(&mut switch, &[client, extra, other, other_peer]);
+
+    let echo_reply = icmp_echo(0, client_mac, gateway_mac);
+    switch.offer(gateway, &echo_reply);
+    assert_eq!(switch.carry(client).as_deref(), Some(echo_reply.as_slice()));
+    assert_silent(&mut switch, &[gateway, extra, other, other_peer]);
+
+    let udp_out = udp_datagram(gateway_mac, client_mac, b"netecho");
+    assert_eq!(udp_out.len(), 49);
+    assert_eq!(&udp_out[40..42], &[0, 0], "the UDP checksum stays zero");
+    switch.offer(client, &udp_out);
+    assert_eq!(switch.carry(gateway).as_deref(), Some(udp_out.as_slice()));
+    assert_silent(&mut switch, &[client, extra, other, other_peer]);
+
+    let udp_back = udp_datagram(client_mac, gateway_mac, b"udp-echo");
+    switch.offer(gateway, &udp_back);
+    assert_eq!(switch.carry(client).as_deref(), Some(udp_back.as_slice()));
+    assert_silent(&mut switch, &[gateway, extra, other, other_peer]);
+
+    // 学过地址之后，广播仍然泛洪到本段其它端口，并且不进入别的段。
+    switch.offer(client, &request);
+    assert_eq!(switch.carry(gateway).as_deref(), Some(request.as_slice()));
+    assert_eq!(switch.carry(extra).as_deref(), Some(request.as_slice()));
+    assert_silent(&mut switch, &[client, other, other_peer]);
+
+    let garbage = ethernet([0xff; 6], client_mac, 0x0806, &[0x00, 0x09]);
+    switch.offer(client, &garbage);
+    assert_eq!(switch.carry(gateway).as_deref(), Some(garbage.as_slice()));
+    assert_eq!(switch.carry(extra).as_deref(), Some(garbage.as_slice()));
+    assert_silent(&mut switch, &[client, other, other_peer]);
+
+    let other_mac = [0x02, 0x00, 0x00, 0x00, 0x00, 0x30];
+    let isolated = ethernet(
+      [0xff; 6],
+      other_mac,
+      0x0806,
+      &arp(1, other_mac, [10, 0, 1, 2], [0; 6], [10, 0, 1, 1]),
+    );
+    switch.offer(other, &isolated);
+    assert_eq!(switch.carry(other_peer).as_deref(), Some(isolated.as_slice()));
+    assert_silent(&mut switch, &[client, gateway, extra, other]);
+  }
+
+  #[test]
+  fn short_frames_stay_in_segment_and_do_not_invent_a_mac() {
+    let mut switch = VirtualSwitch::new();
+    let left = switch.register();
+    let right = switch.register();
+    let witness = switch.register();
+    let other = switch.register();
+    assert!(switch.configure_port(other, "virtual:lab").is_ok());
+
+    switch.offer(left, &[]);
+    assert_silent(&mut switch, &[left, right, witness, other]);
+
+    let five = vec![0x11, 0x22, 0x33, 0x44, 0x55];
+    switch.offer(left, &five);
+    assert_eq!(switch.carry(right).as_deref(), Some(five.as_slice()));
+    assert_eq!(switch.carry(witness).as_deref(), Some(five.as_slice()));
+    assert_silent(&mut switch, &[left, other]);
+
+    // 源地址不满 6 个八位组时不能补零后写进学习表。
+    let mut eleven = vec![0x66; 6];
+    eleven.extend_from_slice(&[0x12, 0x12, 0x12, 0x12, 0x12]);
+    switch.offer(left, &eleven);
+    assert_eq!(switch.carry(right).as_deref(), Some(eleven.as_slice()));
+    assert_eq!(switch.carry(witness).as_deref(), Some(eleven.as_slice()));
+    assert_silent(&mut switch, &[left, other]);
+
+    let padded = [0x12, 0x12, 0x12, 0x12, 0x12, 0x00];
+    let probe = frame(padded, [0x22; 6], b"no-pad");
+    switch.offer(right, &probe);
+    assert_eq!(switch.carry(left).as_deref(), Some(probe.as_slice()));
+    assert_eq!(switch.carry(witness).as_deref(), Some(probe.as_slice()));
+    assert_silent(&mut switch, &[right, other]);
+
+    // 不满 14 个八位组、但两端地址都在的帧照样学习，不补齐、不丢弃。
+    let mut thirteen = Vec::new();
+    thirteen.extend_from_slice(&[0xff; 6]);
+    thirteen.extend_from_slice(&[0x10; 6]);
+    thirteen.push(0x08);
+    assert_eq!(thirteen.len(), 13);
+    switch.offer(left, &thirteen);
+    assert_eq!(switch.carry(right).as_deref(), Some(thirteen.as_slice()));
+    assert_eq!(switch.carry(witness).as_deref(), Some(thirteen.as_slice()));
+    assert_silent(&mut switch, &[left, other]);
+
+    let learned = frame([0x10; 6], [0x22; 6], b"from-thirteen");
+    switch.offer(right, &learned);
+    assert_eq!(switch.carry(left).as_deref(), Some(learned.as_slice()));
+    assert_silent(&mut switch, &[right, witness, other]);
   }
 }

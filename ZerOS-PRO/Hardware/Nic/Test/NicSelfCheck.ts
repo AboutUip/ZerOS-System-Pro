@@ -6,6 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 核对协议常量、能力字的编解码、短答复，以及 virtual:NAME 的字符串配置。
+ * configure(2) 的后 6 个八位组即使填满也不是段名。ARP、ICMP、UDP 帧仍走帧通道。
  * 不访问 Rust 服务。引导时调用，服务没启动也不许失败。
  *
  * ---------------------------------------------------------------------------
@@ -128,6 +129,75 @@ export namespace ZerOS {
         }
         if (offeredVirtualText(ascii(`virtual:${"a".repeat(89)}`)) !== null) {
           fail("超长文本仍走了字符串配置");
+        }
+        if (!virtualSegmentAllowed("virtual:lab-01")) {
+          fail("对照段名 lab-01 本身不合法");
+        }
+        const namedTail = controlWord(2, [108, 97, 98, 45, 48, 49]);
+        if (namedTail.length !== WordOctets || namedTail[0] !== 1 || namedTail[1] !== 2) {
+          fail("configure(2) 控制字布局不对");
+        }
+        if (namedTail[2] !== 108 || namedTail[3] !== 97 || namedTail[4] !== 98
+          || namedTail[5] !== 45 || namedTail[6] !== 48 || namedTail[7] !== 49) {
+          fail("configure(2) 的后 6 个八位组没有留在控制字里");
+        }
+        if (controlConfigText(namedTail) !== "virtual") {
+          fail("configure(2) 的后 6 个八位组被当成了段名");
+        }
+        const colonTail = controlWord(2, [58, 108, 97, 98, 120, 120]);
+        if (controlConfigText(colonTail) !== "virtual") {
+          fail("configure(2) 的后 6 个八位组被拼成了 virtual:NAME");
+        }
+        if (controlConfigText(controlWord(2, [255, 255, 255, 255, 255, 255])) !== "virtual") {
+          fail("configure(2) 填满的后 6 个八位组改变了线");
+        }
+        if (controlConfigText(controlWord(2, [10, 0, 0, 1, 0x1f, 0x90])) !== "virtual") {
+          fail("configure(2) 的地址和端口被当成了 UDP 或段名");
+        }
+        if (offeredVirtualText(namedTail) !== null || offeredVirtualText(colonTail) !== null) {
+          fail("configure(2) 控制字走进了字符串段名通道");
+        }
+        const arp = Uint8Array.of(
+          255, 255, 255, 255, 255, 255,
+          2, 0, 0, 0, 0, 2,
+          8, 6,
+          0, 1, 8, 0, 6, 4, 0, 1,
+          2, 0, 0, 0, 0, 2,
+          10, 0, 0, 2,
+          0, 0, 0, 0, 0, 0,
+          10, 0, 0, 1,
+        );
+        if (arp.length !== 42 || offeredVirtualText(arp) !== null) {
+          fail("ARP 帧被当成了段名配置");
+        }
+        const icmp = Uint8Array.of(
+          2, 0, 0, 0, 0, 1,
+          2, 0, 0, 0, 0, 2,
+          8, 0,
+          69, 0, 0, 32,
+          0, 1, 0, 0,
+          64, 1, 0, 0,
+          10, 0, 0, 2,
+          10, 0, 0, 1,
+          8, 0, 0, 0, 7, 209, 0, 1, 78, 73, 67, 49,
+        );
+        if (icmp.length !== 46 || offeredVirtualText(icmp) !== null) {
+          fail("ICMP 帧被当成了段名配置");
+        }
+        const udp = Uint8Array.of(
+          2, 0, 0, 0, 0, 1,
+          2, 0, 0, 0, 0, 2,
+          8, 0,
+          69, 0, 0, 35,
+          0, 0, 0, 0,
+          64, 17, 0, 0,
+          10, 0, 0, 2,
+          10, 0, 0, 1,
+          4, 0, 0, 7, 0, 15, 0, 0,
+          110, 101, 116, 101, 99, 104, 111,
+        );
+        if (udp.length !== 49 || offeredVirtualText(udp) !== null) {
+          fail("UDP 帧被当成了段名配置");
         }
       }
 

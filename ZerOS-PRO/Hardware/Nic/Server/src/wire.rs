@@ -135,4 +135,53 @@ mod tests {
         wire.configure("loopback").unwrap();
         assert_eq!(wire.kind(), 0);
     }
+
+    fn ethernet(destination: [u8; 6], source: [u8; 6], ethertype: u16, payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(14 + payload.len());
+        frame.extend_from_slice(&destination);
+        frame.extend_from_slice(&source);
+        frame.extend_from_slice(&ethertype.to_be_bytes());
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    #[test]
+    fn loopback_returns_arp_icmp_and_udp_frames() {
+        let client = [0x02, 0x00, 0x00, 0x00, 0x00, 0x02];
+        let gateway = [0x02, 0x00, 0x00, 0x00, 0x00, 0x01];
+        let mut arp_payload = vec![0x00, 0x01, 0x08, 0x00, 0x06, 0x04, 0x00, 0x01];
+        arp_payload.extend_from_slice(&client);
+        arp_payload.extend_from_slice(&[10, 0, 0, 2]);
+        arp_payload.extend_from_slice(&[0; 6]);
+        arp_payload.extend_from_slice(&[10, 0, 0, 1]);
+        let arp = ethernet([0xff; 6], client, 0x0806, &arp_payload);
+        let icmp = ethernet(
+            gateway,
+            client,
+            0x0800,
+            &[
+                0x45, 0x00, 0x00, 0x1c, 0x00, 0x01, 0x00, 0x00, 0x40, 0x01, 0x00, 0x00, 10, 0, 0, 2, 10, 0, 0, 1,
+                0x08, 0x00, 0x00, 0x00, 0x07, 0xd1, 0x00, 0x01,
+            ],
+        );
+        let udp = ethernet(
+            gateway,
+            client,
+            0x0800,
+            &[
+                0x45, 0x00, 0x00, 0x23, 0x00, 0x00, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00, 10, 0, 0, 2, 10, 0, 0, 1,
+                0x04, 0x00, 0x00, 0x07, 0x00, 0x0f, 0x00, 0x00, b'n', b'e', b't', b'e', b'c', b'h', b'o',
+            ],
+        );
+        assert_eq!(arp.len(), 42);
+        assert_eq!(icmp.len(), 42);
+        assert_eq!(udp.len(), 49);
+
+        let mut wire = Wire::loopback();
+        for frame in [&arp, &icmp, &udp] {
+            wire.send(frame).unwrap();
+            assert_eq!(wire.recv().unwrap().as_deref(), Some(frame.as_slice()));
+        }
+        assert!(wire.recv().unwrap().is_none());
+    }
 }
