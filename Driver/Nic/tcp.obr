@@ -18,6 +18,7 @@
    单段载荷不超过 1460（以太网 1500 减去 IPv4 20 和 TCP 20），也不超过 4096。
    丢段时同一段最多再发 2 次（一共 3 次）。connect 每次等待调用方的 timeoutMs。
    send 和 close 的签名没有超时参数，每次等待 TcpIoWait（1000）毫秒，到点失败。
+   accept 与 reject 是对端：前者完成被动三次握手，后者只回 RST。序号和校验和仍走上面的同一套。
 
    连接状态放在 home + 524288，每个连接 1024 位，最多 4 条。
    未取走的载荷放在 home + 327680。调用方收到的数据放在 home + 262144。
@@ -343,6 +344,14 @@ deRfun tcpStep(long state, long flags, long seq, long ack, long payloadLen, long
   if ((flags & TcpRst) != 0) {
     *outState = TcpClosed;
     return -5L;
+  }
+  /* 自己的 ACK 若在路上丢了，对端会重传 SYN+ACK。连接已经建立时只补一次当前 ACK，
+     不重置序号，也不把这条再当成一次握手。序号对不上的 SYN 仍按下面的规则忽略。 */
+  if (state == TcpEstablished && (flags & TcpSyn) != 0 && (flags & TcpAck) != 0 && payloadLen == 0L && ack == tcpMod32(sndNxt)) {
+    *replyFlags = TcpAck;
+    *replySeq = sndNxt;
+    *replyAck = rcvNxt;
+    return 0L;
   }
   if (state != TcpSynSent && (flags & TcpSyn) != 0) {
     return 1L;
@@ -751,5 +760,203 @@ deRfun tcp::close(long home, long conn): long {
   }
   tcpRst(home, conn);
   tcpClear(home, conn);
+  return -4L;
+}
+
+/* 被动端的初始序号。和主动打开的 4096 + 目的端口错开，两边的序号不会撞在同一个数上。 */
+deRfun passiveIss(): long {
+  return 8192L;
+}
+
+deRfun tcpArm(long home, long conn, NetConfig cfg, long port, long peerMac, long peerIp, long peerPort, long seq, long wnd): void {
+  long iss = passiveIss();
+  tcpClear(home, conn);
+  tcpPut(home, conn, 0L, 1L);
+  tcpPut(home, conn, 1L, TcpSynSent);
+  tcpPut(home, conn, 2L, port);
+  tcpPut(home, conn, 3L, peerIp);
+  tcpPut(home, conn, 4L, peerPort);
+  tcpPut(home, conn, 5L, peerMac);
+  tcpPut(home, conn, 6L, iss);
+  tcpPut(home, conn, 7L, tcpMod32(iss + 1L));
+  tcpPut(home, conn, 8L, tcpMod32(seq + 1L));
+  if (wnd < 1L) {
+    wnd = TcpFixedWindow;
+  }
+  tcpPut(home, conn, 9L, wnd);
+  tcpPut(home, conn, 10L, cfg.ip);
+  tcpPut(home, conn, 11L, cfg.mac);
+}
+
+/* 这一帧是不是发给这条正在握手的连接。校验和已经在 tcpReadSegment 里核对过。 */
+deRfun tcpAimed(long home, long conn, long rx, long dstIp, long srcIp, long dstPort, long srcPort): long {
+  if (tcpGetMac(rx, 0L) != tcpGet(home, conn, 11L) || tcpGetMac(rx, 6L) != tcpGet(home, conn, 5L)) {
+    return 0L;
+  }
+  if (dstIp != tcpGet(home, conn, 10L) || srcIp != tcpGet(home, conn, 3L)) {
+    return 0L;
+  }
+  if (dstPort != tcpGet(home, conn, 2L) || srcPort != tcpGet(home, conn, 4L)) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
+  if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || port < 1L || port > 65535L) {
+    return -7L;
+  }
+  long ready = net::ready(home, cfg);
+  if (ready != net::StatusOk) {
+    return 0L - ready;
+  }
+  long rx = home + 589824L;
+  long rounds = tcpRounds(timeoutMs) * TcpTries;
+  long waited = 0L;
+  while (waited < rounds) {
+    long got = nic::recv(rx, 4200L);
+    if (got == -1L || got == 0L) {
+      obr::os::dwell(10L);
+      waited = waited + 1L;
+      continue;
+    }
+    if (got < 0L) {
+      return got;
+    }
+    long srcIp = 0L;
+    long dstIp = 0L;
+    long srcPort = 0L;
+    long dstPort = 0L;
+    long seq = 0L;
+    long ack = 0L;
+    long flags = 0L;
+    long wnd = 0L;
+    long payOff = 0L;
+    long payLen = 0L;
+    if (tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen) != 0L) {
+      continue;
+    }
+    if (tcpGetMac(rx, 0L) != cfg.mac || dstIp != cfg.ip || dstPort != port) {
+      continue;
+    }
+    if ((flags & TcpSyn) == 0 || (flags & TcpAck) != 0 || (flags & TcpRst) != 0) {
+      continue;
+    }
+    long conn = tcpAlloc(home);
+    if (conn < 0L) {
+      return -7L;
+    }
+    long peerMac = tcpGetMac(rx, 6L);
+    long peerSeq = seq;
+    tcpArm(home, conn, cfg, port, peerMac, srcIp, srcPort, peerSeq, wnd);
+    long iss = passiveIss();
+    long tries = 0L;
+    while (tries < TcpTries) {
+      long sent = tcpEmit(home, conn, iss, tcpMod32(peerSeq + 1L), TcpSyn + TcpAck, 0L, 0L);
+      if (sent != 0L) {
+        tcpClear(home, conn);
+        return sent;
+      }
+      long inner = 0L;
+      long innerMax = tcpRounds(timeoutMs);
+      while (inner < innerMax) {
+        got = nic::recv(rx, 4200L);
+        if (got == -1L || got == 0L) {
+          obr::os::dwell(10L);
+          inner = inner + 1L;
+          continue;
+        }
+        if (got < 0L) {
+          tcpClear(home, conn);
+          return got;
+        }
+        if (tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen) != 0L) {
+          inner = inner + 1L;
+          continue;
+        }
+        if (tcpAimed(home, conn, rx, dstIp, srcIp, dstPort, srcPort) == 0L) {
+          inner = inner + 1L;
+          continue;
+        }
+        if ((flags & TcpRst) != 0) {
+          tcpClear(home, conn);
+          return -5L;
+        }
+        /* 对端没看见上一次 SYN+ACK，又把同一个 SYN 发来。跳出后按重试再发一次。 */
+        if ((flags & TcpSyn) != 0 && (flags & TcpAck) == 0 && seq == peerSeq) {
+          break;
+        }
+        if ((flags & TcpAck) != 0 && (flags & TcpSyn) == 0 && ack == tcpMod32(iss + 1L) && seq == tcpMod32(peerSeq + 1L)) {
+          tcpPut(home, conn, 1L, TcpEstablished);
+          tcpPut(home, conn, 6L, tcpMod32(ack));
+          tcpPut(home, conn, 7L, tcpMod32(iss + 1L));
+          tcpPut(home, conn, 8L, tcpMod32(peerSeq + 1L));
+          if (wnd > 0L) {
+            tcpPut(home, conn, 9L, wnd);
+          }
+          return conn;
+        }
+        inner = inner + 1L;
+      }
+      tries = tries + 1L;
+    }
+    tcpClear(home, conn);
+    return -4L;
+  }
+  return -4L;
+}
+
+deRfun tcp::reject(long home, NetConfig cfg, long port, long timeoutMs): long {
+  if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || port < 1L || port > 65535L) {
+    return -7L;
+  }
+  long ready = net::ready(home, cfg);
+  if (ready != net::StatusOk) {
+    return 0L - ready;
+  }
+  long rx = home + 589824L;
+  long rounds = tcpRounds(timeoutMs) * TcpTries;
+  long waited = 0L;
+  while (waited < rounds) {
+    long got = nic::recv(rx, 4200L);
+    if (got == -1L || got == 0L) {
+      obr::os::dwell(10L);
+      waited = waited + 1L;
+      continue;
+    }
+    if (got < 0L) {
+      return got;
+    }
+    long srcIp = 0L;
+    long dstIp = 0L;
+    long srcPort = 0L;
+    long dstPort = 0L;
+    long seq = 0L;
+    long ack = 0L;
+    long flags = 0L;
+    long wnd = 0L;
+    long payOff = 0L;
+    long payLen = 0L;
+    if (tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen) != 0L) {
+      continue;
+    }
+    if (tcpGetMac(rx, 0L) != cfg.mac || dstIp != cfg.ip || dstPort != port) {
+      continue;
+    }
+    if ((flags & TcpSyn) == 0 || (flags & TcpAck) != 0) {
+      continue;
+    }
+    long conn = tcpAlloc(home);
+    if (conn < 0L) {
+      return -7L;
+    }
+    tcpArm(home, conn, cfg, port, tcpGetMac(rx, 6L), srcIp, srcPort, seq, wnd);
+    long sent = tcpEmit(home, conn, 0L, tcpMod32(seq + 1L), TcpRst + TcpAck, 0L, 0L);
+    tcpClear(home, conn);
+    if (sent != 0L) {
+      return sent;
+    }
+    return 0L;
+  }
   return -4L;
 }

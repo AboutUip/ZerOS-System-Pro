@@ -1,5 +1,5 @@
-/* 只负责把已经组好的 GET 交给 tcp::send。
-   不调用 tcp::connect。encodeRequest 失败后不再发送，发送失败后也不再发第二次。 */
+/* 把 GET 交给 tcp::send。发送成功之后才 recv，并用 http::parseStatus 读状态码。
+   不调用 tcp::connect。encodeRequest 失败后不再发送，发送失败后也不再接收。 */
 import httpreq;
 import http;
 import tcp;
@@ -9,5 +9,22 @@ deRfun httpreq::get(long home, long conn, string target, string host): long {
   if (wrote < 0L) {
     return wrote;
   }
-  return tcp::send(home, conn, home + http::RequestAt, wrote);
+  long sent = tcp::send(home, conn, home + http::RequestAt, wrote);
+  if (sent != 0L) {
+    return sent;
+  }
+  /* 与 tcp::send 的等待相同，签名上没有单独的超时参数。响应落在 recv 的交付区。 */
+  long got = tcp::recv(home, conn, 1000L);
+  if (got < 0L) {
+    return got;
+  }
+  if (got == 0L) {
+    return -4L;
+  }
+  long status = 0L;
+  long parsed = http::parseStatus(home + 262144L, got, &status);
+  if (parsed != 0L) {
+    return parsed;
+  }
+  return status;
 }

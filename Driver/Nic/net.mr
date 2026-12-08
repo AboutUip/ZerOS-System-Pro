@@ -60,4 +60,12 @@ deRfun udpSend(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort,
    超时返回 -4；其它负状态与 nic 相同。只过滤目的 MAC/IP/端口；
    UDP checksum 为 0 或未校验。 */
 deRfun udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long;
+
+/* 作为同一虚拟段上的对端，处理当前队列里的一帧。
+   0 没有帧，或这帧不该由本机回答。1 已回 ARP reply。2 已回 ICMP echo reply。
+   3 已把目的端口为 udpPort 的 UDP 载荷原样回到源端口。
+   udpPort 为 0 时不回 UDP。corruptIcmp 只能是 0 或 1；为 1 时这一次 ICMP 回复的
+   校验和被翻掉低位，对方不能把它当成成功的 echo reply。
+   请求自己的 IPv4 或 ICMP 校验和已经不对时不回答。参数不合法返回 -7。 */
+deRfun answer(long home, NetConfig cfg, long udpPort, long corruptIcmp): long;
 }
