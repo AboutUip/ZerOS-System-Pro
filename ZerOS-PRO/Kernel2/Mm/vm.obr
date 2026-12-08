@@ -1,6 +1,10 @@
-/* P2a VM 骨架：先冻结 Mm/Vma 的位布局（ADR-003），页表/COW/fault 在 P2a.2 接入。
+/* P2a VM 骨架：先冻结 Mm/Vma 的位布局（ADR-003）。
+   P2c-FAULT：copyFromUser/copyToUser 碰到未映射用户页时，先 handleMmFault，
+   解不了就走 trap 异常表返回 -EFAULT，不读不写那一页。已映射页仍按字节搬运。
    sizeof/offsetof 的单位是位；每个标量字段占 64 位槽。 */
 import vm;
+import trap;
+import memory;
 
 deRfun vmPageCapacity(): long {
   return 131072L;
@@ -148,6 +152,212 @@ deRfun vmBrk(long requested): long {
   return current;
 }
 
+deRfun vmUserBase(): long {
+  return 0x10000000L;
+}
+
+deRfun vmUserLimit(): long {
+  return vmUserBase() + vmPageCapacity() * 4096L;
+}
+
+deRfun vmUserIndex(long address): long {
+  if (address < vmUserBase() || address >= vmUserLimit()) {
+    return -1L;
+  }
+  return (address - vmUserBase()) / 4096L;
+}
+
+/* 页不在用户窗口里，或位图仍是空闲：本次 fault 不能解析。已映射返回 0。 */
+deRfun handleMmFault(long address): long {
+  long index = vmUserIndex(address);
+  if (index < 0L) {
+    return 1L;
+  }
+  if (vmPages()[index] == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun vmSpanUnmapped(long address, long count): long {
+  long offset = 0L;
+  while (offset < count) {
+    if (handleMmFault(address + offset) != 0L) {
+      return 1L;
+    }
+    long pageOff = (address + offset) % 4096L;
+    long step = 4096L - pageOff;
+    if (step > count - offset) {
+      step = count - offset;
+    }
+    if (step <= 0L) {
+      return 1L;
+    }
+    offset = offset + step;
+  }
+  return 0L;
+}
+
+deRfun copyMove(long to, long from, long count): long {
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(memory::loadOctet((from + index) * 8L), (to + index) * 8L);
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* which 区分两条拷贝。user 是要检查的用户字节地址。未映射整段失败，不先搬已映射前缀。 */
+deRfun copyChecked(long to, long from, long count, long which, long user): long {
+  if (count == 0L) {
+    return 0L;
+  }
+  if (count < 0L || to < 0L || from < 0L || user < 0L) {
+    return -22L;
+  }
+  if (to + count < to || from + count < from || user + count < user) {
+    return -22L;
+  }
+  trapExReady();
+  if (vmSpanUnmapped(user, count) == 1L) {
+    return trapCopyFault(which, user);
+  }
+  return copyMove(to, from, count);
+}
+
+deRfun copyFromUser(long to, long from, long count): long {
+  return copyChecked(to, from, count, trapCopyFromId(), from);
+}
+
+deRfun copyToUser(long to, long from, long count): long {
+  return copyChecked(to, from, count, trapCopyToId(), to);
+}
+
+deRfun handle_mm_fault(long address): long {
+  return handleMmFault(address);
+}
+
+deRfun copy_from_user(long to, long from, long count): long {
+  return copyFromUser(to, from, count);
+}
+
+deRfun copy_to_user(long to, long from, long count): long {
+  return copyToUser(to, from, count);
+}
+
+deRfun vmFillLive(long base): long {
+  long index = 0L;
+  while (index < 24L) {
+    if (trapLiveSet(index, base + index) != 0L) {
+      return -1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun vmLiveIs(long base): long {
+  long index = 0L;
+  while (index < 24L) {
+    if (trapLiveReg(index) != base + index) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 负例：用户窗口里一个还没 vmMap 的地址必须得到 -14，外层寄存器按嵌套前的样子回来。 */
+deRfun vmFaultProbe(): long {
+  if (trapExReady() != 0L) {
+    return -30L;
+  }
+  long expectFrom = trapExLookup(trapCopyFromId());
+  long expectTo = trapExLookup(trapCopyToId());
+  if (expectFrom != -14L || expectTo != -14L) {
+    return -31L;
+  }
+  if (vmFillLive(0x4100L) != 0L) {
+    return -32L;
+  }
+  if (trapNestEnter() != 0L) {
+    return -33L;
+  }
+  if (vmFillLive(0x4200L) != 0L) {
+    trapNestLeave();
+    return -34L;
+  }
+  long unmapped = vmUserBase();
+  if (handleMmFault(unmapped) == 0L) {
+    unmapped = 0L;
+  }
+  long fromFault = copy_from_user(0L, unmapped, 8L);
+  long toFault = copy_to_user(unmapped, 0L, 8L);
+  long regsOk = vmLiveIs(0x4200L);
+  long depthOk = trapNestDepth() == 1L ? 1L : 0L;
+  if (trapNestLeave() != 0L) {
+    return -35L;
+  }
+  if (fromFault != expectFrom || toFault != expectTo) {
+    return -36L;
+  }
+  if (regsOk != 1L || depthOk != 1L || vmLiveIs(0x4100L) != 1L || trapNestDepth() != 0L) {
+    return -37L;
+  }
+  long alive = 1L;
+  if (copy_from_user(0L, 0L, 1L) != -14L || copy_to_user(0L, 0L, 1L) != -14L) {
+    return -38L;
+  }
+  if (unmapped == 0L) {
+    return alive == 1L ? 0L : -44L;
+  }
+  long mapped = vmMap(4096L);
+  if (mapped != unmapped) {
+    if (mapped >= 0L) {
+      vmUnmap(mapped, 4096L);
+    }
+    return -39L;
+  }
+  if (handleMmFault(mapped) != 0L) {
+    vmUnmap(mapped, 4096L);
+    return -40L;
+  }
+  if (copy_from_user(0L, mapped, 0L) != 0L || copy_to_user(mapped, 0L, 0L) != 0L) {
+    vmUnmap(mapped, 4096L);
+    return -41L;
+  }
+  long neighbor = mapped + 4096L;
+  if (handleMmFault(neighbor) == 0L) {
+    vmUnmap(mapped, 4096L);
+    return -45L;
+  }
+  long cross = copy_from_user(0L, mapped + 4095L, 2L);
+  long neighborFault = copy_to_user(neighbor, 0L, 4L);
+  if (vmUnmap(mapped, 4096L) != 0L) {
+    return -42L;
+  }
+  long after = copy_from_user(0L, mapped, 4L);
+  long afterTo = copy_to_user(mapped, 0L, 4L);
+  if (cross != -14L || neighborFault != -14L || after != -14L || afterTo != -14L) {
+    return -43L;
+  }
+  if (alive != 1L || trapNestDepth() != 0L) {
+    return -44L;
+  }
+  /* 已映射搬运走同一条字节拷贝。这里用内核里的两个字，不把用户窗口的高位地址写进内存端口。 */
+  long srcCell = 0L;
+  long dstCell = 0L;
+  memory::storeOctet(90L, (long)&srcCell);
+  memory::storeOctet(0L, (long)&dstCell);
+  if (copyMove((long)&dstCell / 8L, (long)&srcCell / 8L, 1L) != 0L) {
+    return -46L;
+  }
+  if (memory::loadOctet((long)&dstCell) != 90L) {
+    return -47L;
+  }
+  return 0L;
+}
+
 deRfun vmInit(): long {
   if (sizeof(Vma) != 7L * 64L) {
     return -1L;
@@ -251,6 +461,10 @@ deRfun vmInit(): long {
   }
   if (vmFreeRun(0L, 2L) != 0L) {
     return -27L;
+  }
+  long faultProbe = vmFaultProbe();
+  if (faultProbe != 0L) {
+    return faultProbe;
   }
   return 0L;
 }

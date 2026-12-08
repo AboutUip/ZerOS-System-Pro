@@ -65,3 +65,15 @@ deRfun trapEntry(long nr, long a0, long a1, long a2, long a3, long a4, long a5):
 deRfun trapInit(): long;
 /* ZCP2 TVBR 的 64 项内核侧登记表：未登记向量不得分发。 */
 deRfun trapVectorAllowed(long vector): long;
+/* copy_from_user / copy_to_user 在软件异常表里的槽。fixup 是 -EFAULT。 */
+deRfun trapCopyFromId(): long;
+deRfun trapCopyToId(): long;
+deRfun trapExReady(): long;
+deRfun trapExLookup(long which): long;
+/* 不可解析的用户 fault：查异常表，命中则返回 fixup（-14），并恢复外层寄存器。 */
+deRfun trapCopyFault(long which, long address): long;
+deRfun trapNestDepth(): long;
+deRfun trapNestEnter(): long;
+deRfun trapNestLeave(): long;
+deRfun trapLiveReg(long index): long;
+deRfun trapLiveSet(long index, long value): long;
