@@ -1,0 +1,77 @@
+/* 权限。chmod、chown 和 vfsPermit。
+   不持有节点表。保护位、属主和 mode 经节点侧入口读写，判断顺序与原来相同。 */
+import vfs;
+import Share;
+
+deRfun vfsChmod(long node, long mode, long uid, long caps): long {
+  if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) {
+    return -9L;
+  }
+  if (vfsProtect(node) != 0L && (caps / (1L << 35L)) % 2L != 1L) {
+    return -13L;
+  }
+  if (uid != 0L && uid != vfsOwnerUid(node) && (caps / (1L << 3L)) % 2L != 1L) {
+    return -1L;
+  }
+  vfsSetMode(node, mode & 4095L);
+  return 0L;
+}
+
+deRfun vfsChown(long node, long uid, long gid, long callerUid, long caps): long {
+  if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L || uid < 0L || gid < 0L) {
+    return -9L;
+  }
+  if (vfsProtect(node) != 0L && (caps / (1L << 35L)) % 2L != 1L) {
+    return -13L;
+  }
+  if (callerUid != 0L && (caps / 1L) % 2L != 1L) {
+    return -1L;
+  }
+  vfsSetOwners(node, uid, gid);
+  return 0L;
+}
+
+deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long {
+  if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) {
+    return -1L;
+  }
+  long protect = vfsProtect(node);
+  long protectedRead = (protect % 2L) == 1L && (want / 4L) % 2L == 1L ? 1L : 0L;
+  long protectedWrite = (protect / 2L) % 2L == 1L && (want / 2L) % 2L == 1L ? 1L : 0L;
+  if (protectedRead == 1L || protectedWrite == 1L) {
+    /* CAP_FS_ETC 是受保护树的唯一通行证；持有者不必再满足 DAC 0600。 */
+    if ((caps / (1L << 35L)) % 2L != 1L) {
+      return -1L;
+    }
+    return 0L;
+  }
+  if (want == 0L) {
+    return 0L;
+  }
+  if (uid == 0L && protect == 0L) {
+    if (want % 2L == 0L) {
+      return 0L;
+    }
+    long execute = vfsMode(node) % 8L;
+    if ((vfsMode(node) / 64L) % 2L == 1L || (vfsMode(node) / 8L) % 2L == 1L) {
+      execute = 1L;
+    }
+    return execute == 1L ? 0L : -1L;
+  }
+  long bits = vfsMode(node) % 8L;
+  if (vfsOwnerUid(node) == uid) {
+    bits = (vfsMode(node) / 64L) % 8L;
+  } else if (vfsOwnerGid(node) == gid) {
+    bits = (vfsMode(node) / 8L) % 8L;
+  }
+  if ((want / 4L) % 2L == 1L && (bits / 4L) % 2L != 1L) {
+    return -1L;
+  }
+  if ((want / 2L) % 2L == 1L && (bits / 2L) % 2L != 1L) {
+    return -1L;
+  }
+  if (want % 2L == 1L && bits % 2L != 1L) {
+    return -1L;
+  }
+  return 0L;
+}
