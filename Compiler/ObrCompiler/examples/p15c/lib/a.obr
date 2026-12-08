@@ -1,0 +1,6 @@
+/* P1.5-C：lib.a 的实现。调用方只 import 头文件，清单负责把本文件并进链接。 */
+import lib.a;
+
+deRfun lib::a::answer(): long {
+  return 42L;
+}

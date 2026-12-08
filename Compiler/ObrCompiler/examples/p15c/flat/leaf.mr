@@ -1,0 +1,4 @@
+/* P1.5-C：平铺模块。清单同样只读，任何程序都能用，不限内核。 */
+namespace leaf {
+deRfun value(): long;
+}

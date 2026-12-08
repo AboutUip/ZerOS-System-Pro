@@ -1,0 +1,5 @@
+namespace lib {
+namespace a {
+deRfun answer(): long;
+}
+}

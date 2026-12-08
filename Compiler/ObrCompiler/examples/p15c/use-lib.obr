@@ -1,0 +1,7 @@
+/* P1.5-C 正例：只把本文件交给编译器。import lib.a 解析 lib/a.mr，
+   清单再把 lib/a.obr 链进来。结果 0。 */
+import lib.a;
+
+deRfun main(): int {
+  return lib::a::answer() == 42L ? 0 : 1;
+}

@@ -1,0 +1,6 @@
+/* P1.5-C 正例：平铺 import leaf 仍解析 leaf.mr，清单把 leaf.obr 链进来。结果 0。 */
+import leaf;
+
+deRfun main(): int {
+  return leaf::value() == 7L ? 0 : 1;
+}

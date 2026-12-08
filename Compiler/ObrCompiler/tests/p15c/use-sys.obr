@@ -1,0 +1,6 @@
+/* P1.5-C：import obr.sys 仍解析搜索路径上的平铺 obr.sys.mr。不调用，只确认头能载入。 */
+import obr.sys;
+
+deRfun main(): int {
+  return 0;
+}

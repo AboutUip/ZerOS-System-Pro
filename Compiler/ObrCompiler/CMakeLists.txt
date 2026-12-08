@@ -16,6 +16,7 @@ set(OBR_CORE_SOURCES
   src/parse/ParserDecl.cpp
   src/parse/ParserStmt.cpp
   src/parse/ParserExpr.cpp
+  src/module/Resolve.cpp
   src/Sema.cpp
   src/sema/CheckerCore.cpp
   src/sema/CheckerConst.cpp
@@ -114,6 +115,15 @@ add_test(
     -DOBRAR=$<TARGET_FILE:obrar>
     -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zlo-object-smoke
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zlo-object-smoke.cmake"
+)
+add_test(
+  NAME p15c-module-smoke
+  COMMAND "${CMAKE_COMMAND}"
+    -DOBRC=$<TARGET_FILE:obrc>
+    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}
+    -DREPO=${CMAKE_CURRENT_SOURCE_DIR}/../..
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/p15c-module-smoke
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/p15c-module.cmake"
 )
 add_test(
   NAME loop-counter-smoke
