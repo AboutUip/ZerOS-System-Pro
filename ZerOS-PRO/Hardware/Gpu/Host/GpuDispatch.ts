@@ -23,6 +23,7 @@
 
 import { ZerOS as ActiveRoot } from "../ActiveProvider/Provider";
 import { ZerOS as AccelRoot } from "../Bootstrap/WebGpuAccel";
+import { ZerOS as RuntimeRoot } from "../Bootstrap/GpuRuntime";
 import { ZerOS as FontBytesRoot } from "../Font/FontBytes";
 import { ZerOS as ClockRoot } from "../Bootstrap/GpuClock";
 import { ZerOS as GpuSlotRoot } from "../../Motherboard/Slot/Gpu/GpuSlot";
@@ -34,6 +35,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Gpu {
       const provider = ActiveRoot.Hardware.Gpu.ActiveGpuProvider;
+      const requireRealPresent = RuntimeRoot.Hardware.Gpu.requireRealPresent;
       const viewOrigin = AccelRoot.Hardware.Gpu.viewOrigin;
       const takeViewBands = AccelRoot.Hardware.Gpu.takeViewBands;
       const stageFontBytes = FontBytesRoot.Hardware.Gpu.stageFontBytes;
@@ -248,6 +250,8 @@ export namespace ZerOS {
             }
           }
           /* 一次 present 交回这一段场景和 accel 的命令数，随后清零。 */
+          const sceneSince = sceneCommands;
+          const accelSince = accelCommands;
           traceInstant(TraceOp.GpuStage, TraceLayer.Host, -1, sceneCommands, accelCommands);
           emitGpuPhase(GpuPhase.Compose, sceneMicros);
           emitGpuPhase(GpuPhase.Accel, accelMicros);
@@ -255,6 +259,10 @@ export namespace ZerOS {
           accelCommands = 0;
           sceneMicros = 0;
           accelMicros = 0;
+          /* 场景或加速命令有新增时，不能把上一帧再交出去。没有新像素才由运行时跳过提交。 */
+          if (sceneSince !== 0 || accelSince !== 0) {
+            requireRealPresent();
+          }
           if (record["view"] === true && record["handoff"] === true && provider.HandoffView !== undefined) {
             const hand = provider.HandoffView();
             await hand.accepted;
