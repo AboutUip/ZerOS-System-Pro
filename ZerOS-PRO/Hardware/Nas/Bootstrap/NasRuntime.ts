@@ -205,7 +205,18 @@ export namespace ZerOS {
         try {
           const raw = atob(text);
           const bytes = new Uint8Array(raw.length);
-          for (let index = 0; index < raw.length; index += 1) {
+          /* 缓冲从 0 对齐。满一个字的连续八位组按小端机器字写入，不够一个字的尾巴仍逐字节。 */
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+          const whole = Math.trunc(raw.length / WordOctets) * WordOctets;
+          let index = 0;
+          for (; index < whole; index += WordOctets) {
+            let packed = 0n;
+            for (let place = 0; place < WordOctets; place += 1) {
+              packed |= BigInt(raw.charCodeAt(index + place) & 255) << BigInt(place * 8);
+            }
+            view.setBigUint64(index, packed, true);
+          }
+          for (; index < raw.length; index += 1) {
             bytes[index] = raw.charCodeAt(index);
           }
           return bytes;
