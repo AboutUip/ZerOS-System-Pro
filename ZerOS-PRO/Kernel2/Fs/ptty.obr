@@ -4,6 +4,7 @@
    队列按字节保存，数组元素是 64-bit 槽；容量 64 对。 */
 import ptty;
 import memory;
+import vfs;
 
 class PtySlot {
   long used;
@@ -49,6 +50,34 @@ deRfun pttyCapacity(): long {
   return 256L;
 }
 
+/* 曾经分配到的最高槽 + 1。空洞不把上界收回，扫描停在这里，不再每次扫满 256。 */
+deRfun pttyLimit(long mode, long value): long {
+  static var[long] limit = 0L;
+  if (mode == 1L) {
+    if (value > limit) {
+      limit = value;
+    }
+  }
+  return limit;
+}
+
+deRfun pttyUserOctet(long base, long index, long count, long* word, long* wordAt): long {
+  if (index >= *wordAt && index < *wordAt + 8L) {
+    return vfsOctetAt(*word, index - *wordAt);
+  }
+  long at = base + index * 8L;
+  if (index + 8L <= count && at % 64L == 0L) {
+    *word = memory::load64(at);
+    *wordAt = index;
+    return vfsOctetAt(*word, 0L);
+  }
+  long octet = memory::loadOctet(base + index * 8L);
+  if (octet < 0L) {
+    octet = octet + 256L;
+  }
+  return octet;
+}
+
 deRfun pttyReady(long id): long {
   array[PtySlot] slots = pttySlots();
   if (id < 0L || id >= 256L || slots[id].used == 0L) {
@@ -92,7 +121,8 @@ deRfun pttyOpenMaster(long uid, long pid): long {
   long uidCount = 0L;
   long pidCount = 0L;
   long scan = 0L;
-  while (scan < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (scan < limit) {
     if (slots[scan].used == 1L) {
       if (slots[scan].ownerUid == uid) {
         uidCount = uidCount + 1L;
@@ -107,7 +137,7 @@ deRfun pttyOpenMaster(long uid, long pid): long {
     return -28L;
   }
   long index = 0L;
-  while (index < 256L) {
+  while (index < limit) {
     if (slots[index].used == 0L) {
       slots[index].used = 1L;
       slots[index].locked = 1L;
@@ -131,11 +161,39 @@ deRfun pttyOpenMaster(long uid, long pid): long {
       slots[index].outTail = 0L;
       slots[index].outCount = 0L;
       slots[index].output = new array[long](2048);
+      pttyLimit(1L, index + 1L);
       return index;
     }
     index = index + 1L;
   }
-  return -28L;
+  if (limit >= 256L) {
+    return -28L;
+  }
+  index = limit;
+  slots[index].used = 1L;
+  slots[index].locked = 1L;
+  slots[index].masterRefs = 1L;
+  slots[index].slaveRefs = 0L;
+  slots[index].termios = 7L;
+  slots[index].fgPgid = 1L;
+  slots[index].ownerUid = uid;
+  slots[index].creatorPid = pid;
+  slots[index].rows = 24L;
+  slots[index].cols = 80L;
+  slots[index].hangup = 0L;
+  slots[index].pendingSignal = 0L;
+  slots[index].inHead = 0L;
+  slots[index].inTail = 0L;
+  slots[index].inCount = 0L;
+  slots[index].input = new array[long](1024);
+  slots[index].lineCount = 0L;
+  slots[index].line = new array[long](256);
+  slots[index].outHead = 0L;
+  slots[index].outTail = 0L;
+  slots[index].outCount = 0L;
+  slots[index].output = new array[long](2048);
+  pttyLimit(1L, index + 1L);
+  return index;
 }
 
 deRfun pttyOpenSlave(long id, long uid): long {
@@ -246,7 +304,8 @@ deRfun pttyMasterCount(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].masterRefs;
     }
@@ -259,7 +318,8 @@ deRfun pttySlaveCount(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].slaveRefs;
     }
@@ -272,7 +332,8 @@ deRfun pttyBytesIn(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].inCount;
     }
@@ -285,7 +346,8 @@ deRfun pttyBytesOut(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].outCount;
     }
@@ -306,11 +368,11 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
   long echo = (slots[id].termios / 2L) % 2L;
   long isig = (slots[id].termios / 4L) % 2L;
   long index = 0L;
+  long bitBase = address * 8L;
+  long word = 0L;
+  long wordAt = -8L;
   while (index < count) {
-    long octet = memory::loadOctet(address * 8L + index * 8L);
-    if (octet < 0L) {
-      octet = octet + 256L;
-    }
+    long octet = pttyUserOctet(bitBase, index, count, &word, &wordAt);
     if (canonical == 1L && isig == 1L && (octet == 3L || octet == 26L || octet == 28L)) {
       slots[id].lineCount = 0L;
       if (octet == 3L) {
@@ -405,11 +467,23 @@ deRfun pttyMasterRead(long id, long address, long count): long {
     return slots[id].hangup == 1L ? 0L : -11L;
   }
   long index = 0L;
+  long bitBase = address * 8L;
   while (index < count && slots[id].outCount > 0L) {
-    long octet = slots[id].output[slots[id].outHead];
-    slots[id].outHead = (slots[id].outHead + 1L) % 2048L;
+    long head = slots[id].outHead;
+    long untilWrap = 2048L - head;
+    if (slots[id].outCount >= 8L && untilWrap >= 8L && count - index >= 8L
+        && vfsStore8(bitBase + index * 8L, slots[id].output[head], slots[id].output[head + 1L],
+          slots[id].output[head + 2L], slots[id].output[head + 3L], slots[id].output[head + 4L],
+          slots[id].output[head + 5L], slots[id].output[head + 6L], slots[id].output[head + 7L]) == 1L) {
+      slots[id].outHead = (head + 8L) % 2048L;
+      slots[id].outCount = slots[id].outCount - 8L;
+      index = index + 8L;
+      continue;
+    }
+    long octet = slots[id].output[head];
+    slots[id].outHead = (head + 1L) % 2048L;
     slots[id].outCount = slots[id].outCount - 1L;
-    memory::storeOctet(octet, address * 8L + index * 8L);
+    memory::storeOctet(octet, bitBase + index * 8L);
     index = index + 1L;
   }
   return index;
@@ -427,11 +501,31 @@ deRfun pttySlaveRead(long id, long address, long count): long {
     return slots[id].hangup == 1L ? 0L : -11L;
   }
   long index = 0L;
+  long bitBase = address * 8L;
   while (index < count && slots[id].inCount > 0L) {
-    long octet = slots[id].input[slots[id].inHead];
-    slots[id].inHead = (slots[id].inHead + 1L) % 1024L;
+    long head = slots[id].inHead;
+    long untilWrap = 1024L - head;
+    if (slots[id].inCount >= 8L && untilWrap >= 8L && count - index >= 8L) {
+      long b0 = slots[id].input[head];
+      long b1 = slots[id].input[head + 1L];
+      long b2 = slots[id].input[head + 2L];
+      long b3 = slots[id].input[head + 3L];
+      long b4 = slots[id].input[head + 4L];
+      long b5 = slots[id].input[head + 5L];
+      long b6 = slots[id].input[head + 6L];
+      long b7 = slots[id].input[head + 7L];
+      if (b0 != 10L && b1 != 10L && b2 != 10L && b3 != 10L && b4 != 10L && b5 != 10L && b6 != 10L && b7 != 10L
+          && vfsStore8(bitBase + index * 8L, b0, b1, b2, b3, b4, b5, b6, b7) == 1L) {
+        slots[id].inHead = (head + 8L) % 1024L;
+        slots[id].inCount = slots[id].inCount - 8L;
+        index = index + 8L;
+        continue;
+      }
+    }
+    long octet = slots[id].input[head];
+    slots[id].inHead = (head + 1L) % 1024L;
     slots[id].inCount = slots[id].inCount - 1L;
-    memory::storeOctet(octet, address * 8L + index * 8L);
+    memory::storeOctet(octet, bitBase + index * 8L);
     index = index + 1L;
     if (octet == 10L) {
       break;
@@ -449,11 +543,11 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
     return -5L;
   }
   long index = 0L;
+  long bitBase = address * 8L;
+  long word = 0L;
+  long wordAt = -8L;
   while (index < count) {
-    long octet = memory::loadOctet(address * 8L + index * 8L);
-    if (octet < 0L) {
-      octet = octet + 256L;
-    }
+    long octet = pttyUserOctet(bitBase, index, count, &word, &wordAt);
     if (octet == 10L) {
       if (pttyPushOut(id, 13L) != 0L) {
         return index > 0L ? index : -11L;
