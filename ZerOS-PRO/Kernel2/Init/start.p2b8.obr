@@ -182,20 +182,27 @@ deRfun consoleColor(long style): long {
 }
 
 /* 把 P2a console 环里的字节收成屏幕字形。P2a 只做 ASCII 16 px 等宽；
-   完整 ANSI/滚屏在 P3。环由用户 write(1/2) 填充，监督核每轮抽一次。 */
+   完整 ANSI/滚屏在 P3。环由用户 write(1/2) 填充，监督核每轮抽一次。
+   这一轮没有新字节、也没有还没交出去的脏行、而且已经交过一次画面时，不再 present。 */
 deRfun consolePump(): void {
   static var[long] row = 0L;
   static var[long] col = 0L;
+  static var[long] shown = 0L;
+  static var[long] dirty = 0L;
+  long fresh = 0L;
   while (consoleCount() > 0L) {
     long packed = consoleRead();
+    /* 读失败不能直接 return。环随后变空时，这一轮已经收下的字节和脏行还要落到下面的 present。 */
     if (packed < 0L) {
-      return;
+      break;
     }
+    fresh = 1L;
     long value = packed % 256L;
     long style = (packed / 256L) % 256L;
     if (value == 10L) {
       row = row + 1L;
       col = 0L;
+      dirty = 1L;
     } else if (value == 13L) {
       col = 0L;
     } else if (value == 9L) {
@@ -203,6 +210,7 @@ deRfun consolePump(): void {
     } else if (value >= 32L && value <= 126L) {
       obr::ui::glyph(value, 32L + col * 8L, 296L + row * 16L, 16L, consoleColor(style), 255L);
       col = col + 1L;
+      dirty = 1L;
       if (col >= 96L) {
         row = row + 1L;
         col = 0L;
@@ -212,9 +220,14 @@ deRfun consolePump(): void {
       row = 0L;
       col = 0L;
       obr::ui::rect(24L, 288L, 760L, 400L, obr::ui::rgb(0L, 0L, 0L), 255L);
+      dirty = 1L;
     }
   }
-  obr::ui::present();
+  if (fresh != 0L || dirty != 0L || shown == 0L) {
+    obr::ui::present();
+    shown = 1L;
+    dirty = 0L;
+  }
 }
 
 /* ZCP2 向量分发：0x10 syscall、0x11 timer、0x03 page/protection fault。
