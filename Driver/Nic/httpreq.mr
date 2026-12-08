@@ -1,0 +1,12 @@
+/* 把 HTTP GET 的报文字节交给已有的 tcp::send。
+   不打开连接，不重传，不解析响应，也不碰网卡。
+   地址都是 ZMP1 位地址。函数体在 httpreq.obr。 */
+
+namespace httpreq {
+/* 用 http::encodeRequest 写出 GET，正文长度为 0。
+   写下的位置是 home + http::RequestAt，长度是 encodeRequest 返回的八位组数。
+   这两项原样交给 tcp::send(home, conn, payload, length)，只调用一次。
+   encodeRequest 失败时返回它的负数，不再调用 tcp::send。
+   否则返回这一次 tcp::send 的结果。没有已建立的连接时，发送会失败。 */
+deRfun get(long home, long conn, string target, string host): long;
+}
