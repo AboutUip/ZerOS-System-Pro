@@ -502,7 +502,7 @@ lineEnd(span[byte] buf, long used): long
 @Fails lineFirst(span[byte] buf, long used, out long consumed): span[byte]
 ```
 
-`print`/`println`/`printBytes`/`flush` 追加到 `obr.print` 的缓冲；`println` 在字符串后补一个换行。`read`/`write` 走 `obr.proc` 的窗口字节区（`home + 131072`，一次最多 262144 个八位组），`buf.count` 是容量，返回实际个数；`writeAll` 反复写到写完或没有进展，`writeText` 把字符串按 UTF-8 编进窗口字节区再写。`lineOpen` 用 `obr::proc::alloc` 分配一份行读状态，`lineClose` 释放；状态块 = +0 描述符、+64 文件偏移、+128 缓存起点、+192 缓存终点、+256 到末尾、+512 起 4096 个八位组的缓存，整块 33280 位。`readLine` 从缓存逐字节取到 `line`（容量 = `.count`），去掉行尾 `\n` 和紧邻的 `\r`；返回 0 是读到一行，1 是文件末尾且没有更多字节（`used` 是最后一段残行）；换行后的剩余字节留在状态块里给下一次。`lineEnd`/`lineFirst` 是纯切分函数，不碰设备；`lineFirst` 返回指向 `buf` 的 span，`consumed` 包括换行。
+`print`/`println`/`printBytes`/`flush` 追加到 `obr.print` 的缓冲；`println` 在字符串后补一个换行。这些函数以及 `read`/`write`/`writeText`/`lineOpen` 每次调用都把描述符 0 和 1 换成非阻塞的 `/dev/con`（方式 6 = 读写加非阻塞位）。没有交互终端时调用也会返回：内核状态 14「暂无」收成 0 个八位组，`obr.print` 的 drain 留下还没写走的缓冲并返回 0，不再睡在满环或空键盘上。打不开 `/dev/con` 时保持原来的描述符。`read`/`write` 走 `obr.proc` 的窗口字节区（`home + 131072`，一次最多 262144 个八位组），`buf.count` 是容量，返回实际个数；`writeAll` 反复写到写完或没有进展，`writeText` 把字符串按 UTF-8 编进窗口字节区再写。`lineOpen` 用 `obr::proc::alloc` 分配一份行读状态，`lineClose` 释放；状态块 = +0 描述符、+64 文件偏移、+128 缓存起点、+192 缓存终点、+256 到末尾、+512 起 4096 个八位组的缓存，整块 33280 位。`readLine` 从缓存逐字节取到 `line`（容量 = `.count`），去掉行尾 `\n` 和紧邻的 `\r`；返回 0 是读到一行，1 是没有更多字节（`used` 是最后一段残行，无输入的非阻塞读走这条）；换行后的剩余字节留在状态块里给下一次。`lineEnd`/`lineFirst` 是纯切分函数，不碰设备；`lineFirst` 返回指向 `buf` 的 span，`consumed` 包括换行。
 
 | code | 含义 |
 | --- | --- |
@@ -511,7 +511,7 @@ lineEnd(span[byte] buf, long used): long
 | 8 | 没有完整行（`lineFirst`） |
 | 9 | 参数、UTF-8 编码或容量不对 |
 | 10 | 行比调用方 `line` 能放的长（已消费的前缀不回退，行缓冲要按最长行给足） |
-| 101..107 | 内核 read/write 状态（`100 + 状态`） |
+| 101..107 | 内核 read/write 状态（`100 + 状态`，不含 14；14 是非阻塞「暂无」，收成 0 个八位组） |
 
 `obr.io` 的 `.zdll` 是自包含的：构建时把 `obr.print.obr`、`obr.proc.obr`、`obr.oct.obr`、`obr.text.obr` 的实现一起交给编译器，因此 `obr.io.zdll` 的导出表也带这些模块的符号。**同一程序不要同时用 `obr.print.zdll` 和 `obr.io.zdll` 写同一个流**——两者各带一份 4096 八位组缓冲。构建命令（`build-guest.mjs` 已按此接入）：
 
@@ -526,7 +526,7 @@ obrc lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr lib/obr.oct.obr lib/obr.t
 
 `zero(span[byte] buf): long` / `zero(long addr, long count): long` 是 memset(0)，返回清零的八位组数；`eq(span[byte] a, span[byte] b): long` / `eq(long a, long b, long count): long` 是 memcmp 的完整化（相同 1、不同 0、长度不齐 0）。旧 `(address, count)` 形态全部转调 span 版。span 的 `get/put` 在头文件和实现里都标 `@Fails`（下标越界 code 1），调用方用 `try` / `?` 接；单地址 `get(long addr)`/`put(long addr, long index, long value)` 保留原实现与负数语义。`memory::copy/fill/eq` 是同一批 span 包装层，`memory::eq` 转调 `obr::oct::eq`。
 
-**验证口径**：`examples/fmt-basic.obr`（宽度/填充/进制/负号补零/CJK 码点宽度/4 类失败值）、`fmt-spec.obr`（简易格式串与格式错误）、`oct-mem.obr`（span 与旧 `(address,count)` 的 copy/zero/eq、越界失败值）、`io-line.obr`/`io-readline.obr`（行切分与缓冲状态机）、`io-print-host.obr`（测试替身下的 print/println/printBytes/flush）、`io-print.obr`/`io-fd.obr`（真实设备面只编映像，不链 `.obr`）。上述可原生运行的例子退 0；`.zdll` 构建退 0。
+**验证口径**：`examples/fmt-basic.obr`（宽度/填充/进制/负号补零/CJK 码点宽度/4 类失败值）、`fmt-spec.obr`（简易格式串与格式错误）、`oct-mem.obr`（span 与旧 `(address,count)` 的 copy/zero/eq、越界失败值）、`io-line.obr`/`io-readline.obr`（行切分与缓冲状态机）、`io-print-host.obr`（测试替身下的 print/println/printBytes/flush）、`io-print.obr`/`io-fd.obr`（链上库后在客机跑；无输入的 read 得到 0，print/flush 在环满时也不睡）。上述可原生运行的例子退 0；`io-print` / `io-fd` 在非阻塞设备面上退 0；`.zdll` 构建退 0。
 
 ## 指令对照表
 

@@ -10,10 +10,10 @@ import memory;
 
 deRfun pipeShut(long index, long flags): void {
   Pipe* pipe = pipeAt(index);
-  if (flags == 0L && pipe.readers > 0L) {
+  if (flags % 4L == 0L && pipe.readers > 0L) {
     pipe.readers = pipe.readers - 1L;
   }
-  if (flags != 0L && pipe.writers > 0L) {
+  if (flags % 4L != 0L && pipe.writers > 0L) {
     pipe.writers = pipe.writers - 1L;
   }
   if (pipe.readers > 0L || pipe.writers > 0L) {
@@ -117,7 +117,7 @@ deRfun pipeWritersHere(long taskIndex, long slot): long {
       long ofdIndex = file.ofd;
       if (ofdIndex >= 0L && ofdIndex < ofdCount()) {
         OpenFile* ofd = ofdAt(ofdIndex);
-        if (ofd.used == 1L && ofd.ino < 0L && ofd.handle == slot && ofd.flags == 1L) {
+        if (ofd.used == 1L && ofd.ino < 0L && ofd.handle == slot && ofd.flags % 4L == 1L) {
           long seen = 0L;
           long back = 0L;
           while (back < fd) {
@@ -181,6 +181,9 @@ deRfun pipeCopy(OpenFile* file, long home, long writing, long caller): long {
     self = taskFind(caller);
   }
   if (writing == 0L && got == 0L && pipeAt(file.handle).writers > 0L) {
+    if (file.flags / 4L % 2L == 1L) {
+      return 14L;
+    }
     if (pipeAt(file.handle).readWait >= 0L) {
       return 11L;
     }
@@ -198,6 +201,9 @@ deRfun pipeCopy(OpenFile* file, long home, long writing, long caller): long {
     return -2L;
   }
   if (writing == 1L && got == 0L && count > 0L && pipeAt(file.handle).readers > 0L) {
+    if (file.flags / 4L % 2L == 1L) {
+      return 14L;
+    }
     if (pipeAt(file.handle).writeWait >= 0L) {
       return 11L;
     }

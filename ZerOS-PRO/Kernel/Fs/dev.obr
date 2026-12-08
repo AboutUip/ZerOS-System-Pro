@@ -138,6 +138,31 @@ deRfun devPullDown(long index): long {
   return value;
 }
 
+/* 描述符方式字的位 2。用户读写在环空或环满时用它决定睡下还是回 14。 */
+deRfun devNonblock(long caller, long home): long {
+  long taskIndex = taskFind(caller);
+  if (taskIndex < 0L) {
+    return 0L;
+  }
+  long slot = slotOf(taskIndex, memory::load64(home + 128L));
+  if (slot < 0L) {
+    return 0L;
+  }
+  File* file = fileAt(slot);
+  if (file.used == 0L) {
+    return 0L;
+  }
+  long ofdIndex = file.ofd;
+  if (ofdIndex < 0L || ofdIndex >= ofdCount()) {
+    return 0L;
+  }
+  OpenFile* ofd = ofdAt(ofdIndex);
+  if (ofd.used == 0L) {
+    return 0L;
+  }
+  return ofd.flags / 4L % 2L;
+}
+
 /* waitKind：1 用户读，2 用户写，3 驱动取，4 驱动送。into 与 ringMove 相同。 */
 deRfun devMove(long index, long home, long which, long into, long caller, long waitKind): long {
   if (index < 0L || index >= devCount()) {
@@ -170,6 +195,11 @@ deRfun devMove(long index, long home, long which, long into, long caller, long w
       return 5L;
     }
     return 0L;
+  }
+  /* 非阻塞不占等待槽，也不睡。已有等待者时阻塞读仍是 11，非阻塞仍是 14。 */
+  if (waitKind < 3L && devNonblock(caller, home) == 1L) {
+    memory::store64(0L, home + 320L);
+    return 14L;
   }
   long waiting = dev.userReadWait;
   if (waitKind == 2L) {

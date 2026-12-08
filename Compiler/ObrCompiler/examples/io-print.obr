@@ -1,26 +1,34 @@
 /* M-I：obr.io 的输出面——print/println/printBytes/flush。
-   函数体在 /lib/obr.io.zdll，调用方只写 #DYN 和 import；本示例按普通程序编出映像，
-   用来核对接口和 .zdll 的链接边界（运行要走客根里的描述符 1，不在宿主原生映像上跑）。
-   编译：obrc io-print.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
-              lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
-              -I ZerOS-PRO/Hardware/Motherboard */
+   没有交互终端时也要结束：库把描述符 1 换成非阻塞 /dev/con，环满时写回 0 个八位组，不睡。
+   退出码经服务 28 交回。编译（客程序再加 -pie -slot 0）：
+   obrc io-print.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
+        lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+        -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
 import obr.io;
 import obr.proc;
 
 deRfun main(): long {
   long home = obr::proc::home();
+  long code = 1L;
   try {
     obr::io::println(home, "io-print");
     obr::io::print(home, "hello ");
-    var[span[byte]] buf = span[byte](1048576, 2L);
-    buf[0] = (byte)111;
-    buf[1] = (byte)107;
-    obr::io::printBytes(home, buf);
-    obr::io::println(home, "");
-    obr::io::flush(home);
-    return 0;
+    long raw = obr::proc::alloc(home, 256L);
+    if (raw < home) {
+      code = 2L;
+    } else {
+      var[span[byte]] buf = span[byte](raw, 2L);
+      buf[0] = (byte)111;
+      buf[1] = (byte)107;
+      obr::io::printBytes(home, buf);
+      obr::io::println(home, "");
+      obr::io::flush(home);
+      code = 0L;
+    }
   } catch (fail e) {
-    return 1;
+    code = 1L;
   }
+  obr::proc::exit(home, code);
+  return code;
 }

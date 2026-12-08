@@ -1265,11 +1265,17 @@ deRfun evictCache(): long {
   return 0L;
 }
 
+/* 方式字低两位是读写方式，位 2 是非阻塞。权限和 NAS 只看低两位。 */
+deRfun openMode(long flags): long {
+  return flags % 4L;
+}
+
 deRfun wantOf(long flags): long {
-  if (flags == 0L) {
+  long mode = openMode(flags);
+  if (mode == 0L) {
     return 4L;
   }
-  if (flags == 2L) {
+  if (mode == 2L) {
     return 6L;
   }
   return 2L;
@@ -1375,12 +1381,13 @@ deRfun doOpen(long caller, long home): long {
     return status;
   }
   long flags = memory::load64(home + 128L);
-  if (flags < 0L || flags > 3L || count == 0L) {
+  if (flags < 0L || flags > 7L || count == 0L) {
     return 13L;
   }
+  long mode = openMode(flags);
   long dent = 0L;
   status = resolve(parent, home + 16384L, from, count, &dent);
-  if (status == 2L && flags != 0L) {
+  if (status == 2L && mode != 0L) {
     if (inodeAt(dentryAt(parent).ino).kind == 4L) {
       return 2L;
     }
@@ -1419,7 +1426,7 @@ deRfun doOpen(long caller, long home): long {
       return built;
     }
     long handle = 0L;
-    status = obr::nas::openAt(scratch(), flags, &handle);
+    status = obr::nas::openAt(scratch(), mode, &handle);
     if (status != 0L) {
       return status;
     }
@@ -1451,7 +1458,7 @@ deRfun doOpen(long caller, long home): long {
     return 4L;
   }
   if (node.kind == 3L) {
-    if (flags == 3L) {
+    if (mode == 3L) {
       return 13L;
     }
     if (may(taskIndex, dentryAt(dent).ino, wantOf(flags)) == 0L) {
@@ -1478,7 +1485,7 @@ deRfun doOpen(long caller, long home): long {
     return -1L;
   }
   if (node.kind == 5L) {
-    if (flags == 1L) {
+    if (mode == 1L) {
       node.size = 0L;
       stampWrite(node);
     }
@@ -1498,11 +1505,11 @@ deRfun doOpen(long caller, long home): long {
     return built;
   }
   long handle = 0L;
-  status = obr::nas::openAt(scratch(), flags, &handle);
+  status = obr::nas::openAt(scratch(), mode, &handle);
   if (status != 0L) {
     return status;
   }
-  if (flags == 1L) {
+  if (mode == 1L) {
     node.size = 0L;
     stampWrite(node);
   }
@@ -1690,19 +1697,19 @@ deRfun doRead(long caller, long home, long writing): long {
     return 5L;
   }
   if (ofd.ino < 0L) {
-    if (writing == 0L && ofd.flags != 0L) {
+    if (writing == 0L && openMode(ofd.flags) != 0L) {
       return -1L;
     }
-    if (writing == 1L && ofd.flags == 0L) {
+    if (writing == 1L && openMode(ofd.flags) == 0L) {
       return -1L;
     }
     return pipeCopy(ofd, home, writing, caller);
   }
   if (inodeAt(ofd.ino).kind == 3L) {
-    if (writing == 0L && ofd.flags != 0L && ofd.flags != 2L) {
+    if (writing == 0L && openMode(ofd.flags) != 0L && openMode(ofd.flags) != 2L) {
       return -1L;
     }
-    if (writing == 1L && ofd.flags == 0L) {
+    if (writing == 1L && openMode(ofd.flags) == 0L) {
       return -1L;
     }
     /* 监督核上的控制台。读不到字节就睡到键盘送来。写出的字节只进环，格子由显示程序来收。 */
@@ -1722,10 +1729,10 @@ deRfun doRead(long caller, long home, long writing): long {
     }
     return wrote;
   }
-  if (writing == 0L && ofd.flags != 0L && ofd.flags != 2L) {
+  if (writing == 0L && openMode(ofd.flags) != 0L && openMode(ofd.flags) != 2L) {
     return -1L;
   }
-  if (writing == 1L && ofd.flags == 0L) {
+  if (writing == 1L && openMode(ofd.flags) == 0L) {
     return -1L;
   }
   if (inodeAt(ofd.ino).kind == 5L) {
