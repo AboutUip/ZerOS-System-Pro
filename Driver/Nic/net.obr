@@ -104,6 +104,75 @@ deRfun spanText(long base, long start, long end, string text): long {
   return 1L;
 }
 
+deRfun isSpace(long ch): long {
+  if (ch == 32L || ch == 9L || ch == 10L || ch == 13L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun segmentChar(long ch): long {
+  if (ch >= 48L && ch <= 57L) return 1L;
+  if (ch >= 65L && ch <= 90L) return 1L;
+  if (ch >= 97L && ch <= 122L) return 1L;
+  if (ch == 45L || ch == 95L) return 1L;
+  return 0L;
+}
+
+/* 与交换机同一条段名规则：1..32 个字母、数字、减号或下划线。空名和路径字符失败。 */
+deRfun segmentOk(string text): long {
+  long count = (long)length(text);
+  if (count < 8L || count > 96L) {
+    return 0L;
+  }
+  string prefix = "virtual:";
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)text[index];
+    if (ch < 32L || ch > 126L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 8L) {
+    if ((long)text[index] != (long)prefix[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  long start = 8L;
+  long end = count;
+  while (start < end && isSpace((long)text[start]) == 1L) {
+    start = start + 1L;
+  }
+  while (end > start && isSpace((long)text[end - 1L]) == 1L) {
+    end = end - 1L;
+  }
+  long name = end - start;
+  if (name < 1L || name > 32L) {
+    return 0L;
+  }
+  index = start;
+  while (index < end) {
+    if (segmentChar((long)text[index]) == 0L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun takeText(long base, long start, long end): string {
+  string out = "";
+  long index = start;
+  while (index < end) {
+    out = out + (char)u8(base + index * 8L);
+    index = index + 1L;
+  }
+  return out;
+}
+
 deRfun startsText(long base, long start, long end, string text): long {
   long want = length(text);
   if (end - start < want) {
@@ -211,6 +280,7 @@ deRfun net::load(long home, string path): NetConfig {
   cfg.prefix = 24L;
   cfg.gateway = 167772161L; /* 10.0.0.1 */
   cfg.wire = net::WireVirtual;
+  cfg.wireText = "";
   cfg.host = 0L;
   cfg.port = 0L;
   if (home == 0L) {
@@ -282,10 +352,16 @@ deRfun net::load(long home, string path): NetConfig {
       } else if (spanText(base, keyStart, eq, "wire")) {
         if (spanText(base, valStart, valEnd, "loopback")) {
           cfg.wire = net::WireLoopback;
-        } else if (spanText(base, valStart, valEnd, "virtual") || startsText(base, valStart, valEnd, "virtual:")) {
+          cfg.wireText = "";
+        } else if (spanText(base, valStart, valEnd, "virtual")) {
           cfg.wire = net::WireVirtual;
+          cfg.wireText = "";
+        } else if (startsText(base, valStart, valEnd, "virtual:")) {
+          cfg.wire = net::WireVirtual;
+          cfg.wireText = takeText(base, valStart, valEnd);
         } else if (startsText(base, valStart, valEnd, "udp:")) {
           cfg.wire = net::WireUdp;
+          cfg.wireText = "";
           long colon = -1L;
           scan = valStart + 4L;
           while (scan < valEnd) {
@@ -334,7 +410,9 @@ deRfun nicKind(long kind): long {
 }
 
 deRfun applyWire(NetConfig cfg): long {
-  /* 显式切回配置的线：/app/nic 等自检程序可能刚把同一连接配成 loopback。 */
+  /* 显式切回配置的线：/app/nic 等自检程序可能刚把同一连接配成 loopback。
+     裸 virtual 仍是控制字 configure(2)。virtual:NAME 把原文送进已有的字符串配置。
+     名字不合法就返回 7，不退回裸 virtual，端口保持不动。 */
   if (cfg.wire == net::WireLoopback) {
     return nic::configure(0L, 0L, 0L);
   }
@@ -342,7 +420,13 @@ deRfun applyWire(NetConfig cfg): long {
     return nic::configure(1L, cfg.host, cfg.port);
   }
   if (cfg.wire == net::WireVirtual) {
-    return nic::configure(2L, 0L, 0L);
+    if ((long)length(cfg.wireText) == 0L) {
+      return nic::configure(2L, 0L, 0L);
+    }
+    if (segmentOk(cfg.wireText) == 0L) {
+      return net::StatusBad;
+    }
+    return nic::configureText(cfg.wireText);
   }
   return net::StatusBad;
 }

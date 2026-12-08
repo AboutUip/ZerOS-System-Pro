@@ -10,6 +10,7 @@ struct NetConfig {
   long wire;
   long host;
   long port;
+  string wireText;
 }
 
 namespace net {
@@ -30,7 +31,9 @@ deRfun localMac(NetConfig cfg): long;
 deRfun localIp(NetConfig cfg): long;
 deRfun prefix(NetConfig cfg): long;
 deRfun gateway(NetConfig cfg): long;
-/* 0 virtual、1 loopback、2 udp；初版默认 virtual。 */
+/* 0 virtual、1 loopback、2 udp；初版默认 virtual。
+   wireText 空串是裸 virtual，仍走控制字 configure(2)。
+   virtual:NAME 时 wireText 是配置原文，经已有的字符串配置送到 configureWire。 */
 deRfun wireKind(NetConfig cfg): long;
 
 /* 探测 NIC 是否按 cfg 选定的线就绪。0 成功；2 服务未就绪；5 线不匹配。

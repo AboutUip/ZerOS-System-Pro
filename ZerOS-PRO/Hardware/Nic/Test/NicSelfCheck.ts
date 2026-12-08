@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 核对协议常量、能力字的编解码和短答复规则。
+ * 核对协议常量、能力字的编解码、短答复，以及 virtual:NAME 的字符串配置。
  * 不访问 Rust 服务。引导时调用，服务没启动也不许失败。
  *
  * ---------------------------------------------------------------------------
@@ -34,6 +34,9 @@ export namespace ZerOS {
       const NicStatusNotReady = StatusRoot.Hardware.Nic.NicStatusNotReady;
       const decodeInfo = RuntimeRoot.Hardware.Nic.decodeInfo;
       const encodeInfo = RuntimeRoot.Hardware.Nic.encodeInfo;
+      const controlConfigText = RuntimeRoot.Hardware.Nic.controlConfigText;
+      const offeredVirtualText = RuntimeRoot.Hardware.Nic.offeredVirtualText;
+      const virtualSegmentAllowed = RuntimeRoot.Hardware.Nic.virtualSegmentAllowed;
       const checkPrefix = "[ZerOS.Hardware.Nic.NicSelfCheck]";
 
       function fail(message: string): never {
@@ -71,6 +74,79 @@ export namespace ZerOS {
         if (short.status !== NicStatusNotReady) {
           fail("短答复没有按未就绪处理");
         }
+        const bare = controlWord(2, []);
+        if (controlConfigText(bare) !== "virtual") {
+          fail("裸 virtual 没有收成 virtual");
+        }
+        const stuffed = controlWord(2, [118, 105, 114, 116, 117, 97]);
+        if (controlConfigText(stuffed) !== "virtual") {
+          fail("段名进了控制字剩余字节");
+        }
+        if (controlConfigText(controlWord(0, [9, 9, 9, 9, 9, 9])) !== "loopback") {
+          fail("回环控制字没有收成 loopback");
+        }
+        if (controlConfigText(controlWord(1, [10, 0, 0, 1, 0x1f, 0x90])) !== "udp:10.0.0.1:8080") {
+          fail("UDP 控制字没有收成地址");
+        }
+        if (controlConfigText(controlWord(9, [])) !== null) {
+          fail("不认识的线种类被收成了文本");
+        }
+        const named = offeredVirtualText(ascii("virtual:Lab"));
+        if (named !== "virtual:Lab") {
+          fail("virtual:NAME 没有原样留下");
+        }
+        if (!virtualSegmentAllowed("virtual:Lab") || !virtualSegmentAllowed("virtual:default") || !virtualSegmentAllowed("virtual:a_b-1")) {
+          fail("合法段名被拒绝");
+        }
+        const letters = "abcdefghijklmnopqrstuvwxyz012345";
+        if (!virtualSegmentAllowed(`virtual:${letters}`)) {
+          fail("32 个字符的段名被拒绝");
+        }
+        if (virtualSegmentAllowed(`virtual:${letters}x`)) {
+          fail("超长段名被接受");
+        }
+        if (virtualSegmentAllowed("virtual:") || virtualSegmentAllowed("virtual:bad name") || virtualSegmentAllowed("virtual:../x")) {
+          fail("非法段名会送进 configureWire");
+        }
+        const emptyName = offeredVirtualText(ascii("virtual:"));
+        if (emptyName !== "virtual:") {
+          fail("空段名掉进了帧通道");
+        }
+        const spaced = offeredVirtualText(ascii("virtual:bad name"));
+        if (spaced !== "virtual:bad name") {
+          fail("带空格的段名没有留在字符串通道上");
+        }
+        if (virtualSegmentAllowed(spaced)) {
+          fail("带空格的段名没有停在失败上");
+        }
+        if (offeredVirtualText(ascii("virtual")) !== null) {
+          fail("裸 virtual 被当成了带段名的文本");
+        }
+        const frame = Uint8Array.of(255, 255, 255, 255, 255, 255, 2, 0, 0, 0, 0, 1, 8, 0, 78, 73, 67, 49);
+        if (offeredVirtualText(frame) !== null) {
+          fail("以太网帧被当成了段名配置");
+        }
+        if (offeredVirtualText(ascii(`virtual:${"a".repeat(89)}`)) !== null) {
+          fail("超长文本仍走了字符串配置");
+        }
+      }
+
+      function controlWord(wire: number, rest: readonly number[]): Uint8Array {
+        const payload = new Uint8Array(WordOctets);
+        payload[0] = 1;
+        payload[1] = wire;
+        for (let index = 0; index < rest.length && index < 6; index += 1) {
+          payload[index + 2] = rest[index] ?? 0;
+        }
+        return payload;
+      }
+
+      function ascii(text: string): Uint8Array {
+        const bytes = new Uint8Array(text.length);
+        for (let index = 0; index < text.length; index += 1) {
+          bytes[index] = text.charCodeAt(index);
+        }
+        return bytes;
       }
     }
   }
