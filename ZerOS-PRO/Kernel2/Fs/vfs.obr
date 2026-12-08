@@ -23,6 +23,129 @@ deRfun vfsCapacity(): long {
   return 512L;
 }
 
+/* 查找上界，开区间。mode 0 读，1 只抬高，2 赋值。
+   静态表填完后收到 289；动态节点只把上界抬过自己。删除留空洞，不把上界降回去。 */
+deRfun vfsScanEnd(long mode, long value): long {
+  static var[long] end = 512L;
+  if (value < 0L) {
+    value = 0L;
+  }
+  if (value > 512L) {
+    value = 512L;
+  }
+  if (mode == 1L) {
+    if (value > end) {
+      end = value;
+    }
+  } else if (mode == 2L) {
+    end = value;
+  }
+  return end;
+}
+
+/* /dev/pts/N 没有前导零。对不上返回 -1，调用方再走普通扫描。 */
+deRfun vfsPtyDigits(long count, long c0, long c1, long c2): long {
+  if (count < 1L || count > 3L) {
+    return -1L;
+  }
+  if (c0 < 48L || c0 > 57L) {
+    return -1L;
+  }
+  if (count > 1L && c0 == 48L) {
+    return -1L;
+  }
+  long value = c0 - 48L;
+  if (count > 1L) {
+    if (c1 < 48L || c1 > 57L) {
+      return -1L;
+    }
+    value = value * 10L + (c1 - 48L);
+  }
+  if (count > 2L) {
+    if (c2 < 48L || c2 > 57L) {
+      return -1L;
+    }
+    value = value * 10L + (c2 - 48L);
+  }
+  if (value > 255L) {
+    return -1L;
+  }
+  return value;
+}
+
+deRfun vfsPtyIndex(string path): long {
+  long n = (long)length(path);
+  if (n < 10L || n > 12L) {
+    return -1L;
+  }
+  if ((long)path[0] != 47L || (long)path[1] != 100L || (long)path[2] != 101L || (long)path[3] != 118L
+      || (long)path[4] != 47L || (long)path[5] != 112L || (long)path[6] != 116L || (long)path[7] != 115L
+      || (long)path[8] != 47L) {
+    return -1L;
+  }
+  long c1 = 0L;
+  long c2 = 0L;
+  if (n > 10L) {
+    c1 = (long)path[10];
+  }
+  if (n > 11L) {
+    c2 = (long)path[11];
+  }
+  return vfsPtyDigits(n - 9L, (long)path[9], c1, c2);
+}
+
+deRfun vfsPtyIndexUser(long address): long {
+  long base = address * 8L;
+  if (memory::loadOctet(base) != 47L || memory::loadOctet(base + 8L) != 100L
+      || memory::loadOctet(base + 16L) != 101L || memory::loadOctet(base + 24L) != 118L
+      || memory::loadOctet(base + 32L) != 47L || memory::loadOctet(base + 40L) != 112L
+      || memory::loadOctet(base + 48L) != 116L || memory::loadOctet(base + 56L) != 115L
+      || memory::loadOctet(base + 64L) != 47L) {
+    return -1L;
+  }
+  long value = 0L;
+  long digits = 0L;
+  long cursor = 9L;
+  while (digits < 3L) {
+    long ch = memory::loadOctet(base + cursor * 8L);
+    if (ch < 0L) {
+      ch = ch + 256L;
+    }
+    if (ch < 48L || ch > 57L) {
+      break;
+    }
+    value = value * 10L + (ch - 48L);
+    digits = digits + 1L;
+    cursor = cursor + 1L;
+  }
+  if (digits > 1L && memory::loadOctet(base + 9L * 8L) == 48L) {
+    return -1L;
+  }
+  if (digits < 1L || value > 255L) {
+    return -1L;
+  }
+  long end = memory::loadOctet(base + cursor * 8L);
+  if (end < 0L) {
+    end = end + 256L;
+  }
+  if (end != 0L) {
+    return -1L;
+  }
+  return value;
+}
+
+deRfun vfsPtyNode(long pty): long {
+  if (pty < 0L || pty > 255L) {
+    return -1L;
+  }
+  long node = 19L + pty;
+  array[NodeEnt] table = vfsSlots();
+  if (node < vfsCapacity() && table[node].kind == 5L) {
+    return node;
+  }
+  return -2L;
+}
+
 deRfun vfsSlots(): array[NodeEnt] {
   static array[NodeEnt] table = new array[NodeEnt](512);
   static var[long] ready = 0L;
@@ -55,9 +178,15 @@ deRfun vfsPathEqual(string left, string right): long {
 
 deRfun vfsLookup(string path): long {
   array[NodeEnt] table = vfsSlots();
+  long pty = vfsPtyNode(vfsPtyIndex(path));
+  if (pty != -1L) {
+    return pty;
+  }
   long index = 0L;
-  while (index < vfsCapacity()) {
-    if (table[index].kind != 0L && vfsPathEqual(table[index].path, path) == 1L) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
+    /* pts 已在上面按号命中；这里再比会把每次打开都拖过 256 条 /dev/pts/N。 */
+    if (table[index].kind != 0L && table[index].kind != 5L && vfsPathEqual(table[index].path, path) == 1L) {
       return index;
     }
     index = index + 1L;
@@ -83,9 +212,14 @@ deRfun vfsPathEqualUser(string path, long address): long {
 
 deRfun vfsLookupUser(long address): long {
   array[NodeEnt] table = vfsSlots();
+  long pty = vfsPtyNode(vfsPtyIndexUser(address));
+  if (pty != -1L) {
+    return pty;
+  }
   long index = 0L;
-  while (index < vfsCapacity()) {
-    if (table[index].kind != 0L && vfsPathEqualUser(table[index].path, address) == 1L) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
+    if (table[index].kind != 0L && table[index].kind != 5L && vfsPathEqualUser(table[index].path, address) == 1L) {
       return index;
     }
     index = index + 1L;
@@ -118,7 +252,8 @@ deRfun vfsParentNode(long node): long {
   }
   long parentLength = cut - 1L;
   long index = 0L;
-  while (index < vfsCapacity()) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
     if (table[index].kind != 0L) {
       string candidate = table[index].path;
       if ((long)length(candidate) == parentLength) {
@@ -186,7 +321,8 @@ deRfun vfsResolveUser(long cwd, long address): long {
   string base = table[cwd].path;
   long baseLength = (long)length(base);
   long index = 0L;
-  while (index < vfsCapacity()) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
     if (table[index].kind != 0L) {
       string path = table[index].path;
       long pathLength = (long)length(path);
@@ -243,7 +379,8 @@ deRfun vfsUsedCount(): long {
   array[NodeEnt] table = vfsSlots();
   long count = 0L;
   long index = 0L;
-  while (index < vfsCapacity()) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
     if (table[index].kind != 0L) {
       count = count + 1L;
     }
@@ -345,7 +482,8 @@ deRfun vfsBinNode(long address): long {
   }
   array[NodeEnt] table = vfsSlots();
   long node = 0L;
-  while (node < vfsCapacity()) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (node < limit) {
     if (table[node].kind == 2L) {
       string path = table[node].path;
       if ((long)length(path) > 5L && (long)path[0] == 47L && (long)path[1] == 98L
@@ -542,7 +680,8 @@ deRfun vfsChildAt(long parentNode, long ordinal): long {
   string parent = table[parentNode].path;
   long seen = 0L;
   long index = 0L;
-  while (index < vfsCapacity()) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
     if (table[index].kind != 0L && index != parentNode && vfsDirectChild(parent, table[index].path) == 1L) {
       if (seen == ordinal) {
         return index;
@@ -608,7 +747,8 @@ deRfun vfsSize(long node): long {
 deRfun vfsPrefixNode(long address, long length): long {
   array[NodeEnt] table = vfsSlots();
   long node = 0L;
-  while (node < vfsCapacity()) {
+  long limit = vfsScanEnd(0L, 0L);
+  while (node < limit) {
     if (table[node].kind == 1L) {
       string path = table[node].path;
       if ((long)length(path) == length) {
@@ -747,6 +887,7 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
     table[node].poolOffset = offset;
     table[node].capacity = 4096L;
   }
+  vfsScanEnd(1L, node + 1L);
   return node;
 }
 
@@ -1094,6 +1235,8 @@ deRfun vfsInit(): long {
   table[288].data = "";
   table[288].mode = 420L;
 
+  /* 静态节点止于 288。此后查找不再扫到 512；pts 按号命中，不进这条扫描。 */
+  vfsScanEnd(2L, 289L);
   if (vfsLookup("/bin/echo") != 2L) {
     return -1L;
   }

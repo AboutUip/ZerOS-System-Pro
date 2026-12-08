@@ -49,6 +49,17 @@ deRfun pttyCapacity(): long {
   return 256L;
 }
 
+/* 曾经分配到的最高槽 + 1。空洞不把上界收回，扫描停在这里，不再每次扫满 256。 */
+deRfun pttyLimit(long mode, long value): long {
+  static var[long] limit = 0L;
+  if (mode == 1L) {
+    if (value > limit) {
+      limit = value;
+    }
+  }
+  return limit;
+}
+
 deRfun pttyReady(long id): long {
   array[PtySlot] slots = pttySlots();
   if (id < 0L || id >= 256L || slots[id].used == 0L) {
@@ -92,7 +103,8 @@ deRfun pttyOpenMaster(long uid, long pid): long {
   long uidCount = 0L;
   long pidCount = 0L;
   long scan = 0L;
-  while (scan < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (scan < limit) {
     if (slots[scan].used == 1L) {
       if (slots[scan].ownerUid == uid) {
         uidCount = uidCount + 1L;
@@ -107,7 +119,7 @@ deRfun pttyOpenMaster(long uid, long pid): long {
     return -28L;
   }
   long index = 0L;
-  while (index < 256L) {
+  while (index < limit) {
     if (slots[index].used == 0L) {
       slots[index].used = 1L;
       slots[index].locked = 1L;
@@ -131,11 +143,39 @@ deRfun pttyOpenMaster(long uid, long pid): long {
       slots[index].outTail = 0L;
       slots[index].outCount = 0L;
       slots[index].output = new array[long](2048);
+      pttyLimit(1L, index + 1L);
       return index;
     }
     index = index + 1L;
   }
-  return -28L;
+  if (limit >= 256L) {
+    return -28L;
+  }
+  index = limit;
+  slots[index].used = 1L;
+  slots[index].locked = 1L;
+  slots[index].masterRefs = 1L;
+  slots[index].slaveRefs = 0L;
+  slots[index].termios = 7L;
+  slots[index].fgPgid = 1L;
+  slots[index].ownerUid = uid;
+  slots[index].creatorPid = pid;
+  slots[index].rows = 24L;
+  slots[index].cols = 80L;
+  slots[index].hangup = 0L;
+  slots[index].pendingSignal = 0L;
+  slots[index].inHead = 0L;
+  slots[index].inTail = 0L;
+  slots[index].inCount = 0L;
+  slots[index].input = new array[long](1024);
+  slots[index].lineCount = 0L;
+  slots[index].line = new array[long](256);
+  slots[index].outHead = 0L;
+  slots[index].outTail = 0L;
+  slots[index].outCount = 0L;
+  slots[index].output = new array[long](2048);
+  pttyLimit(1L, index + 1L);
+  return index;
 }
 
 deRfun pttyOpenSlave(long id, long uid): long {
@@ -246,7 +286,8 @@ deRfun pttyMasterCount(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].masterRefs;
     }
@@ -259,7 +300,8 @@ deRfun pttySlaveCount(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].slaveRefs;
     }
@@ -272,7 +314,8 @@ deRfun pttyBytesIn(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].inCount;
     }
@@ -285,7 +328,8 @@ deRfun pttyBytesOut(): long {
   array[PtySlot] slots = pttySlots();
   long count = 0L;
   long index = 0L;
-  while (index < 256L) {
+  long limit = pttyLimit(0L, 0L);
+  while (index < limit) {
     if (slots[index].used == 1L) {
       count = count + slots[index].outCount;
     }
