@@ -82,18 +82,28 @@ deRfun panes(long left, long top, long alpha): void {
 
 /* 黑底。方标在上，实心拖影在下，整组居中。
    6144 是过渡拍，0 到 20：方标先淡入并上移，拖影晚几拍再淡入。
-   6080 是拖影头部，0 到 23。客核心不发显卡。 */
+   6080 是拖影头部，0 到 23。客核心不发显卡。
+   这两格和上次交上去的值一样时直接返回，不再 clear、不再重画、不再 present。
+   5952 不参与判断：还没写成 1 时，拍号变了仍然画；已经是 1 且这两格没变，同样不交空帧。
+   宽高仍读已发布的帧边，不写死分辨率。 */
 deRfun loading(): void {
+  volatile long* phase = (volatile long*)6080;
+  volatile long* intro = (volatile long*)6144;
+  static long painted = 0L;
+  static long keptHead = 0L;
+  static long keptRise = 0L;
+  long head = *phase;
+  long riseIn = *intro;
+  if (painted != 0L && head == keptHead && riseIn == keptRise) {
+    return;
+  }
   long wide = obr::ui::width();
   long high = obr::ui::height();
-  long* phase = (long*)6080;
-  long* intro = (long*)6144;
-  long head = *phase;
   if (head < 0L || head > 23L) {
     head = 0L;
     *phase = 0L;
   }
-  long rise = *intro;
+  long rise = riseIn;
   if (rise < 0L) {
     rise = 0L;
   }
@@ -103,8 +113,8 @@ deRfun loading(): void {
   long logoA = obr::ui::ease(0L, 255L, rise, 12L);
   long lift = obr::ui::ease(14L, 0L, rise, 12L);
   long spinA = 0L;
-  if (*intro > 8L) {
-    long gone = *intro - 8L;
+  if (riseIn > 8L) {
+    long gone = riseIn - 8L;
     if (gone > 12L) {
       gone = 12L;
     }
@@ -120,4 +130,7 @@ deRfun loading(): void {
   panes((wide - block) / 2L, top + lift, logoA);
   smear(wide / 2L, top + block + gap + radius + thick / 2L, head, spinA);
   obr::ui::present();
+  keptHead = head;
+  keptRise = riseIn;
+  painted = 1L;
 }
