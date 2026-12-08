@@ -28,6 +28,12 @@ deRfun fdIsPipe(long table, long fd): long;
 deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long;
 deRfun fdDup(long table, long fd): long;
 deRfun fdDup2(long table, long fd, long target): long;
+/* fdDup3 的 flags 只接受 0 或这一位。其它位、以及 fd 与 target 相同，都失败。
+   带这一位的 fd 由 fdCloseExec 一次扫掉，没有这一位的留下。 */
+const long FdCloexec = 1L;
+deRfun fdDup3(long table, long fd, long target, long flags): long;
+/* 执行时关闭：扫一遍 fd 表，关掉带 FdCloexec 的槽。 */
+deRfun fdCloseExec(long table): long;
 deRfun fdSeek(long table, long fd, long offset, long whence): long;
 deRfun fdPipe(long table, long* readFd, long* writeFd): long;
 deRfun fdWriteByte(long table, long fd, long value): long;

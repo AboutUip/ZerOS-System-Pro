@@ -1,0 +1,141 @@
+/* fdDup3 与执行时关闭。正例：flags 0、CLOEXEC 被一次扫掉、没有该位的仍打开、
+   占用槽先关再装。负例：fd 与 target 相同、非法 flags。main 成功时 r0 为 0。 */
+import fd;
+
+/* 读失败路径不会写这里；若误写入，也避开映像、栈和堆。单位是八位组地址。 */
+const long Scratch = 8625000L;
+
+deRfun main(): int {
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    return 1;
+  }
+  long readA = 0L;
+  long writeA = 0L;
+  if (fdPipe(table, &readA, &writeA) != 0L) {
+    return 2;
+  }
+
+  /* 正例：flags 0，新槽没有 CLOEXEC。 */
+  long plain = fdDup3(table, readA, 7L, 0L);
+  if (plain != 7L || fdUsed(table, plain) != 1L) {
+    return 3;
+  }
+  /* 正例：只置已写明的 CLOEXEC 位。 */
+  long marked = fdDup3(table, writeA, 8L, FdCloexec);
+  if (marked != 8L || fdUsed(table, marked) != 1L) {
+    return 4;
+  }
+  long markedLow = fdDup3(table, writeA, 1L, FdCloexec);
+  if (markedLow != 1L || fdUsed(table, markedLow) != 1L) {
+    return 5;
+  }
+
+  /* 负例：fd 与 target 相同。不改原槽，也不把 CLOEXEC 涂到没有该位的 fd 上。 */
+  if (fdDup3(table, plain, plain, 0L) != -9L || fdUsed(table, plain) != 1L) {
+    return 6;
+  }
+  if (fdDup3(table, plain, plain, FdCloexec) != -9L || fdUsed(table, plain) != 1L) {
+    return 7;
+  }
+  if (fdDup3(table, marked, marked, FdCloexec) != -9L || fdUsed(table, marked) != 1L) {
+    return 8;
+  }
+
+  /* 负例：其它位失败，空 target 不会被装上。 */
+  if (fdDup3(table, plain, 9L, 2L) != -9L || fdUsed(table, 9L) != 0L) {
+    return 9;
+  }
+  if (fdDup3(table, plain, 9L, 3L) != -9L || fdUsed(table, 9L) != 0L) {
+    return 10;
+  }
+  if (fdDup3(table, plain, 9L, -1L) != -9L || fdUsed(table, 9L) != 0L) {
+    return 11;
+  }
+
+  /* 负例：非法 flags 不能先关掉已经占用的 target。 */
+  long held = fdDup(table, plain);
+  if (held < 0L || fdUsed(table, held) != 1L) {
+    return 12;
+  }
+  if (fdDup3(table, plain, held, 2L) != -9L || fdUsed(table, held) != 1L) {
+    return 13;
+  }
+
+  /* fdDup2 的成功路径仍是 fd == target 时原样返回。 */
+  if (fdDup2(table, plain, plain) != plain) {
+    return 14;
+  }
+
+  /* fdDup2 盖住 CLOEXEC 槽后，该位不再留下。 */
+  long cover = fdDup3(table, writeA, 10L, FdCloexec);
+  if (cover != 10L) {
+    return 15;
+  }
+  if (fdDup2(table, plain, cover) != cover || fdUsed(table, cover) != 1L) {
+    return 16;
+  }
+
+  /* 占用规则：CLOEXEC 槽被 flags 0 的 dup3 换掉后，该位也不再留下。 */
+  long replaced = fdDup3(table, writeA, 11L, FdCloexec);
+  if (replaced != 11L) {
+    return 17;
+  }
+  if (fdDup3(table, plain, replaced, 0L) != replaced || fdUsed(table, replaced) != 1L) {
+    return 18;
+  }
+
+  /* 另一条管道的写端是唯一写者。dup3 先关掉它再装上读端，读应看到 EOF。 */
+  long readB = 0L;
+  long writeB = 0L;
+  if (fdPipe(table, &readB, &writeB) != 0L) {
+    return 19;
+  }
+  if (fdDup3(table, readB, writeB, 0L) != writeB) {
+    return 20;
+  }
+  if (fdReadUser(table, writeB, Scratch, 1L) != 0L) {
+    return 21;
+  }
+  if (fdUsed(table, readB) != 1L || fdUsed(table, writeB) != 1L) {
+    return 22;
+  }
+
+  /* 第一条管道仍有写端，空读是 -11，不是 EOF。 */
+  if (fdReadUser(table, plain, Scratch, 1L) != -11L) {
+    return 23;
+  }
+
+  if (fdCloseExec(table) != 0L) {
+    return 24;
+  }
+  /* CLOEXEC 被这一次扫描关掉。 */
+  if (fdUsed(table, marked) != 0L || fdUsed(table, markedLow) != 0L) {
+    return 25;
+  }
+  /* 没有该位的仍然打开，包括被 dup2/dup3 清掉标记的槽。 */
+  if (fdUsed(table, plain) != 1L || fdUsed(table, held) != 1L) {
+    return 26;
+  }
+  if (fdUsed(table, cover) != 1L || fdUsed(table, replaced) != 1L) {
+    return 27;
+  }
+  if (fdUsed(table, readA) != 1L || fdUsed(table, writeA) != 1L) {
+    return 28;
+  }
+  if (fdUsed(table, readB) != 1L || fdUsed(table, writeB) != 1L) {
+    return 29;
+  }
+  if (fdReadUser(table, plain, Scratch, 1L) != -11L) {
+    return 30;
+  }
+  /* 关掉最后一个没有 CLOEXEC 的写端后，读端才是 EOF。
+     扫描若没真正释放带标记的写端，这里仍会是 -11。 */
+  if (fdClose(table, writeA) != 0L) {
+    return 31;
+  }
+  if (fdReadUser(table, plain, Scratch, 1L) != 0L) {
+    return 32;
+  }
+  return 0;
+}
