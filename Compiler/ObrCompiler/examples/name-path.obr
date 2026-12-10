@@ -1,0 +1,121 @@
+/* 开发者按路径改名，并读出、改掉当前目录的正例。
+   改名之后旧路径没有，新路径能查看，大小仍是「你好」的 6 个八位组。
+   没有这个路径、目标已存在，都用 try 接住，状态和枚举名比较。
+   读出的当前目录一开始是 /。改到 /demo 之后再读，是 /demo。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。路径就是字符串。
+   沙盒里要和 name-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc examples/name-path.obr examples/name-host.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/name-path.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.dir;
+import obr.item;
+
+deRfun main(): int {
+  try {
+    string here = obr::dir::current();
+    if (here != "/") {
+      return 2;
+    }
+    obr::item::Item note = obr::item::look("/note");
+    if (note.kind != obr::item::Kind::File) {
+      return 3;
+    }
+    if (note.size != 6L) {
+      return 4;
+    }
+    obr::item::rename("/note", "/slip");
+    try {
+      obr::item::Item gone = obr::item::look("/note");
+      if (gone.size >= 0L) {
+        return 5;
+      }
+    } catch (fail removed) {
+      var[obr::item::Status] status = (obr::item::Status)removed.code;
+      if (status != obr::item::Status::Missing) {
+        return 6;
+      }
+    }
+    obr::item::Item slip = obr::item::look("/slip");
+    if (slip.kind != obr::item::Kind::File) {
+      return 7;
+    }
+    if (slip.size != 6L) {
+      return 8;
+    }
+    try {
+      obr::item::rename("/missing", "/other");
+      return 9;
+    } catch (fail missed) {
+      var[obr::item::Status] status = (obr::item::Status)missed.code;
+      if (status != obr::item::Status::Missing) {
+        return 10;
+      }
+    }
+    try {
+      obr::item::rename("/slip", "/keep");
+      return 11;
+    } catch (fail exists) {
+      var[obr::item::Status] status = (obr::item::Status)exists.code;
+      if (status != obr::item::Status::Exists) {
+        return 12;
+      }
+    }
+    obr::item::Item still = obr::item::look("/slip");
+    if (still.kind != obr::item::Kind::File || still.size != 6L) {
+      return 13;
+    }
+    obr::dir::change("/demo");
+    string next = obr::dir::current();
+    if (next != "/demo") {
+      return 14;
+    }
+    try {
+      obr::dir::change("/missing");
+      return 15;
+    } catch (fail missedDir) {
+      var[obr::dir::Status] status = (obr::dir::Status)missedDir.code;
+      if (status != obr::dir::Status::Missing) {
+        return 16;
+      }
+    }
+    string stayed = obr::dir::current();
+    if (stayed != "/demo") {
+      return 17;
+    }
+    try {
+      obr::dir::change("/keep");
+      return 18;
+    } catch (fail notDir) {
+      var[obr::dir::Status] status = (obr::dir::Status)notDir.code;
+      if (status != obr::dir::Status::NotDirectory) {
+        return 19;
+      }
+    }
+    string afterFile = obr::dir::current();
+    if (afterFile != "/demo") {
+      return 20;
+    }
+    /* 目录不改名。失败之后当前目录仍是 /demo。 */
+    try {
+      obr::item::rename("/demo", "/box");
+      return 21;
+    } catch (fail directory) {
+      var[obr::item::Status] status = (obr::item::Status)directory.code;
+      if (status != obr::item::Status::IsDirectory) {
+        return 22;
+      }
+    }
+    string afterDir = obr::dir::current();
+    if (afterDir != "/demo") {
+      return 23;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

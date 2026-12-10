@@ -1,0 +1,159 @@
+/* 开发者按路径运行一个程序，并等到它的退出状态。
+   调用方给路径字符串和 array[string]，不写 home，也不写八位组。
+   这一文件不列目录，不画画面，不改 obr.sys、obr.proc、obr.io、obr.path 的签名，
+   也不改 obr.out、obr.dir、obr.file、obr.item、obr.args、obr.env 的已有入口。
+   启动用已经有的系统调用 110，等待用已经有的系统调用 36。
+   子程序还在跑时，36 不返回；它退出并把状态写进窗口之后，这一次才返回。
+   不在这里睡满固定的几秒，也不另写一套装入器。
+   参数写进界限之后 512 KiB 的已发布参数块，再由 110 抄给子程序。
+   下标 0 原样留在块的第一条，不换成路径。
+   抄完立刻把调用者自己的那一块放回去。
+   这一片装到核心 4：现有装入认的是按一颗核心编译的 ZZAP 文本，
+   核心 4 是单条命令已经在用的那一颗。核心 4 被占时是 Busy。
+   不新增指令，也不改 8192 个参数八位组、213248 位的整块抄写。 */
+#VERSION 2
+import memory;
+import obr.run;
+import obr.sys;
+import obr.text;
+
+/* 整块和内核抄给子任务的一样：213248 位，按 64 位一个字是 3332 个字。 */
+const long BlockBits = 213248L;
+const long BlockWords = 3332L;
+/* 参数条数和八位组的已发布上限。不另收成更小的一截。 */
+const long ArgSlots = 128L;
+const long ArgOctets = 8192L;
+/* 长度表从 +256 起，八位组从 +16640 起。+128 是这条块里的八位组总数。 */
+const long FilledAt = 128L;
+const long LenAt = 256L;
+const long BytesAt = 16640L;
+/* 系统调用 36 把退出码乘 256 写在这里。 */
+const long StatusAt = 3072L;
+/* 单条命令已经装到的那一颗用户核心。 */
+const long RunCore = 4L;
+
+/* 把装入交回的负数收成枚举。正数按查看的状态用，负数先变成正的再对。
+   2 是没有这个路径。13 是装入看到的「不是普通文件」，收成 NotFile 的 4。
+   14 是路径不在调用者窗口里，收成 Argument，不叫 Again。
+   16 是核心 4 装不上。其余是 Io。 */
+deRfun runMap(long status): obr::run::Status {
+  long code = status;
+  if (code < 0L) {
+    code = 0L - code;
+  }
+  if (code == 1L) {
+    return obr::run::Status::Denied;
+  }
+  if (code == 2L) {
+    return obr::run::Status::Missing;
+  }
+  if (code == 3L) {
+    return obr::run::Status::NotDirectory;
+  }
+  if (code == 4L || code == 13L) {
+    return obr::run::Status::NotFile;
+  }
+  if (code == 6L) {
+    return obr::run::Status::Name;
+  }
+  if (code == 7L) {
+    return obr::run::Status::Full;
+  }
+  if (code == 14L) {
+    return obr::run::Status::Argument;
+  }
+  if (code == 16L) {
+    return obr::run::Status::Busy;
+  }
+  return obr::run::Status::Io;
+}
+
+/* 把参数块的 3332 个字抄到堆上，或从堆上抄回来。
+   步长是 64 位，和内核抄给子任务的那一截相同。
+   这一段短于调度周期，一次做完，中间不睡。 */
+deRfun runCopy(long toBase, array[long] words, long direction): void {
+  long index = 0L;
+  long cursor = 0L;
+  while (cursor < BlockBits) {
+    if (direction == 0L) {
+      words[index] = memory::load64(toBase + cursor);
+    } else {
+      memory::store64(words[index], toBase + cursor);
+    }
+    index = index + 1L;
+    cursor = cursor + 64L;
+  }
+}
+
+/* 把 args 写成参数块。条数、每条长度、八位组都按已经发布的位置。
+   环境那一截不动。写不成时返回 1，调用方把整块放回去。 */
+deRfun runPlant(long base, array[string] args, long count, long total): long {
+  memory::store64(count, base);
+  memory::store64(total, base + FilledAt);
+  long index = 0L;
+  long filled = 0L;
+  while (index < count) {
+    long span = obr::text::span(args[index]);
+    memory::store64(span, base + LenAt + index * 64L);
+    long wrote = obr::text::encode(base + BytesAt + filled * 8L, span, args[index]);
+    if (wrote != span) {
+      return 1L;
+    }
+    filled = filled + wrote;
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+@Fails deRfun obr::run::status(string path, array[string] args): long {
+  /* (1) 下标 0 必须在。条数和八位组先对已发布的上限，再去动参数块。
+     标量写不成 UTF-8 是 Argument，不是没有这个路径。 */
+  long count = length(args);
+  if (count < 1L || count > ArgSlots) {
+    throw fail.of(obr::run::Status::Argument);
+  }
+  long total = 0L;
+  long index = 0L;
+  while (index < count) {
+    long span = obr::text::span(args[index]);
+    if (span < 0L) {
+      throw fail.of(obr::run::Status::Argument);
+    }
+    if (span > ArgOctets || total > ArgOctets - span) {
+      throw fail.of(obr::run::Status::Full);
+    }
+    total = total + span;
+    index = index + 1L;
+  }
+  if (obr::text::span(path) < 0L) {
+    throw fail.of(obr::run::Status::Argument);
+  }
+  /* (2) 界限和参数块。512 KiB 拆成 65536*64。先把调用者自己的整块留下。 */
+  long home = obr::sys::home();
+  long base = home + 65536L * 64L;
+  array[long] saved = new array[long](BlockWords);
+  runCopy(base, saved, 0L);
+  if (runPlant(base, args, count, total) != 0L) {
+    runCopy(base, saved, 1L);
+    throw fail.of(obr::run::Status::Argument);
+  }
+  /* (3) 系统调用 110。路径由它写成计数字符串。标准输入输出不改。
+     核心是 4。抄进子程序的是此刻的参数块，下标 0 仍是调用方给的程序名。
+     返回前先把调用者的块放回去，失败也不留着被运行程序的参数。 */
+  long pid = obr::sys::spawn(home, path, -1L, -1L, RunCore);
+  runCopy(base, saved, 1L);
+  if (pid < 1L) {
+    throw fail.of(runMap(pid));
+  }
+  /* (4) 系统调用 36。子程序还在跑时这一次不返回。
+     它退出后，窗口里的字是退出码乘 256。这里交回 0 到 255 的那个码。 */
+  long waited = obr::sys::wait(home);
+  if (waited < 1L) {
+    throw fail.of(obr::run::Status::Io);
+  }
+  long word = memory::load64(home + StatusAt);
+  if (word < 0L) {
+    throw fail.of(obr::run::Status::Io);
+  }
+  return (word / 256L) % 256L;
+}

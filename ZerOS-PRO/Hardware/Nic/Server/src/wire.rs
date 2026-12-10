@@ -6,6 +6,37 @@ use std::collections::VecDeque;
 use std::io;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 
+use crate::radio;
+
+#[derive(Debug)]
+pub enum ConfigureError {
+    BadArg(String),
+    Io(String),
+}
+
+impl std::fmt::Display for ConfigureError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadArg(text) | Self::Io(text) => formatter.write_str(text),
+        }
+    }
+}
+
+fn lift(error: radio::RadioError) -> ConfigureError {
+    match error {
+        radio::RadioError::BadArg(text) => ConfigureError::BadArg(text),
+        radio::RadioError::Failed(text) => ConfigureError::Io(text),
+    }
+}
+
+fn io_from_radio(error: radio::RadioError) -> io::Error {
+    let (kind, text) = match error {
+        radio::RadioError::BadArg(text) => (io::ErrorKind::InvalidInput, text),
+        radio::RadioError::Failed(text) => (io::ErrorKind::Other, text),
+    };
+    io::Error::new(kind, text)
+}
+
 const QUEUE_MAX: usize = 256;
 const UDP_READ_MAX: usize = 64;
 const UDP_DATAGRAM_MAX: usize = 65535;
@@ -19,6 +50,7 @@ pub enum Wire {
         peer: SocketAddr,
         queue: VecDeque<Vec<u8>>,
     },
+    Radio(radio::Radio),
 }
 
 impl Wire {
@@ -28,7 +60,10 @@ impl Wire {
         }
     }
 
-    pub fn configure(&mut self, text: &str) -> Result<(), String> {
+    pub fn configure(&mut self, text: &str) -> Result<(), ConfigureError> {
+        if let Some(command) = radio::command(text) {
+            return self.configure_radio(command);
+        }
         let trimmed = text.trim();
         let lower = trimmed.to_ascii_lowercase();
         if lower == "loopback" || lower == "lo" {
@@ -43,24 +78,23 @@ impl Wire {
             lower.as_str()
         };
         if address_text.is_empty() {
-            return Err("udp peer is missing".to_string());
+            return Err(ConfigureError::BadArg("udp peer is missing".to_string()));
         }
         let mut chosen = None;
-        for address in address_text
-            .to_socket_addrs()
-            .map_err(|error| format!("udp peer is invalid: {error}"))?
-        {
+        for address in address_text.to_socket_addrs().map_err(|error| {
+            ConfigureError::BadArg(format!("udp peer is invalid: {error}"))
+        })? {
             chosen = Some(address);
             break;
         }
         let Some(peer) = chosen else {
-            return Err("udp peer has no address".to_string());
+            return Err(ConfigureError::BadArg("udp peer has no address".to_string()));
         };
         let local = if peer.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
-        let socket = UdpSocket::bind(local).map_err(|error| format!("udp bind failed: {error}"))?;
+        let socket = UdpSocket::bind(local).map_err(|error| ConfigureError::BadArg(format!("udp bind failed: {error}")))?;
         socket
             .set_nonblocking(true)
-            .map_err(|error| format!("udp nonblocking failed: {error}"))?;
+            .map_err(|error| ConfigureError::BadArg(format!("udp nonblocking failed: {error}")))?;
         *self = Self::Udp {
             socket,
             peer,
@@ -81,6 +115,40 @@ impl Wire {
             Self::Udp { socket, peer, .. } => {
                 socket.send_to(frame, *peer)?;
                 Ok(())
+            }
+            Self::Radio(radio) => radio.send(frame).map_err(io_from_radio),
+        }
+    }
+
+    fn configure_radio(&mut self, command: radio::Command) -> Result<(), ConfigureError> {
+        match command {
+            radio::Command::Select => {
+                let mut radio = radio::Radio::host();
+                radio.select().map_err(lift)?;
+                *self = Self::Radio(radio);
+                Ok(())
+            }
+            radio::Command::Scan => {
+                if !matches!(self, Self::Radio(_)) {
+                    let mut radio = radio::Radio::host();
+                    radio.select().map_err(lift)?;
+                    *self = Self::Radio(radio);
+                }
+                match self {
+                    Self::Radio(radio) => radio.scan().map_err(lift),
+                    _ => Err(ConfigureError::Io("radio was not selected".to_string())),
+                }
+            }
+            radio::Command::Link => {
+                if !matches!(self, Self::Radio(_)) {
+                    let mut radio = radio::Radio::host();
+                    radio.select().map_err(lift)?;
+                    *self = Self::Radio(radio);
+                }
+                match self {
+                    Self::Radio(radio) => radio.link().map_err(lift),
+                    _ => Err(ConfigureError::Io("radio was not selected".to_string())),
+                }
             }
         }
     }
@@ -104,6 +172,7 @@ impl Wire {
                 }
                 Ok(queue.pop_front())
             }
+            Self::Radio(radio) => radio.recv().map_err(io_from_radio),
         }
     }
 
@@ -111,6 +180,7 @@ impl Wire {
         match self {
             Self::Loopback { .. } => 0,
             Self::Udp { .. } => 1,
+            Self::Radio(_) => radio::KIND,
         }
     }
 }
@@ -183,5 +253,35 @@ mod tests {
             assert_eq!(wire.recv().unwrap().as_deref(), Some(frame.as_slice()));
         }
         assert!(wire.recv().unwrap().is_none());
+    }
+
+    #[test]
+    fn radio_configure_does_not_become_a_udp_address() {
+        use std::sync::atomic::Ordering;
+        use std::sync::Arc;
+
+        use crate::radio::{override_host, Bss, Script};
+
+        let script = Script::new();
+        let _guard = override_host(Arc::clone(&script));
+        let mut wire = Wire::loopback();
+        wire.configure("radio").unwrap();
+        assert_eq!(wire.kind(), 3);
+        *script.scan_result.lock().unwrap() = Ok(vec![Bss {
+            bssid: [0x10, 0x20, 0x30, 0x40, 0x50, 0x60],
+            channel: 6,
+            rssi_dbm: -40,
+            ssid: b"lab".to_vec(),
+        }]);
+        wire.configure("radio:scan").unwrap();
+        let frame = wire.recv().unwrap().unwrap();
+        assert_eq!(
+            frame,
+            vec![1, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 6, 0xd8, 3, b'l', b'a', b'b']
+        );
+        assert_eq!(script.selects.load(Ordering::Relaxed), 1);
+        assert_eq!(script.scans.load(Ordering::Relaxed), 1);
+        wire.configure("loopback").unwrap();
+        assert_eq!(wire.kind(), 0);
     }
 }

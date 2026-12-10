@@ -13,7 +13,18 @@
    10 请求长度
    11 请求是否以 GET 开头
    12 响应 send 的结果
-   13 HTTP close */
+   13 HTTP close
+   14 数据段再收一次的结果，必须是 -4
+   15 POST 是否整段对上
+   16 POST 响应 send 的结果
+   17 POST 收回的长度
+   18 第二条连接号
+   19 第二条收到的长度，必须是 4
+   20 第二条是否为 pong
+   21 第二条回显 send 的结果
+   22 第二条 close
+   23 只完成握手的连接号
+   24 静默连接没有再收数据，保持 -1 */
 import net;
 import tcp;
 import memory;
@@ -74,7 +85,7 @@ deRfun peerCfg(): NetConfig {
 deRfun main(): int {
   long home = window();
   long index = 0L;
-  while (index < 16L) {
+  while (index < 26L) {
     note(index, -1L);
     index = index + 1L;
   }
@@ -86,12 +97,16 @@ deRfun main(): int {
   long icmp = 0L;
   long udp = 0L;
   long spins = 0L;
-  while (icmp < 2L || udp < 1L) {
+  while (icmp < 2L || udp < 2L) {
     long corrupt = 0L;
     if (icmp == 0L) {
       corrupt = 1L;
     }
-    long kind = net::answer(home, cfg, 7L, corrupt);
+    long corruptUdp = 0L;
+    if (udp == 0L) {
+      corruptUdp = 1L;
+    }
+    long kind = net::answer(home, cfg, 7L, corrupt, corruptUdp);
     if (kind < 0L) {
       note(0L, 2L);
       return 2;
@@ -124,13 +139,21 @@ deRfun main(): int {
     note(0L, 4L);
     return 4;
   }
-  long got = tcp::recv(home, conn, 1000L);
+  /* 发送方第一次数据段会被丢掉，1000 毫秒后才重传。这里要留得比那一次等待更长。 */
+  long got = tcp::recv(home, conn, 4000L);
   note(5L, got);
   long matched = same(home + 262144L, "wire");
   note(6L, matched);
   if (got != 4L || matched != 1L) {
     note(0L, 5L);
     return 5;
+  }
+  /* 重传如果又被交付一次，这里会立刻拿到同样的 4 个八位组，而不是超时。 */
+  long again = tcp::recv(home, conn, 200L);
+  note(14L, again);
+  if (again != -4L) {
+    note(0L, 14L);
+    return 14;
   }
   long payload = home + 8192L;
   plant(payload, "wire");
@@ -145,6 +168,34 @@ deRfun main(): int {
   if (closed != 0L) {
     note(0L, 8L);
     return 8;
+  }
+  /* 第二条连接。必须是 pong 这 4 个八位组，不能再交回上一条的 wire。 */
+  conn = tcp::accept(home, cfg, 7001L, 2000L);
+  note(18L, conn);
+  if (conn < 0L) {
+    note(0L, 17L);
+    return 17;
+  }
+  got = tcp::recv(home, conn, 1000L);
+  note(19L, got);
+  matched = same(home + 262144L, "pong");
+  note(20L, matched);
+  if (got != 4L || matched != 1L || same(home + 262144L, "wire") == 1L) {
+    note(0L, 18L);
+    return 18;
+  }
+  plant(payload, "pong");
+  sent = tcp::send(home, conn, payload, 4L);
+  note(21L, sent);
+  if (sent != 0L) {
+    note(0L, 18L);
+    return 18;
+  }
+  closed = tcp::close(home, conn);
+  note(22L, closed);
+  if (closed != 0L) {
+    note(0L, 18L);
+    return 18;
   }
   conn = tcp::accept(home, cfg, 80L, 2000L);
   note(9L, conn);
@@ -167,12 +218,36 @@ deRfun main(): int {
     note(0L, 12L);
     return 12;
   }
+  got = tcp::recv(home, conn, 1000L);
+  string postText = "POST /submit HTTP/1.1\r\nHost: 10.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+  matched = same(home + 262144L, postText);
+  note(15L, matched);
+  note(17L, got);
+  if (got != (long)length(postText) || matched != 1L) {
+    note(10L, got);
+    note(0L, 15L);
+    return 15;
+  }
+  sent = tcp::send(home, conn, payload, replyLen);
+  note(16L, sent);
+  if (sent != 0L) {
+    note(0L, 16L);
+    return 16;
+  }
   closed = tcp::close(home, conn);
   note(13L, closed);
   if (closed != 0L) {
     note(0L, 13L);
     return 13;
   }
+  /* 握手完成后停住。不再 recv、不再 send，客户的 send 和 recv 都要超时。 */
+  conn = tcp::accept(home, cfg, 7002L, 4000L);
+  note(23L, conn);
+  if (conn < 0L) {
+    note(0L, 19L);
+    return 19;
+  }
+  note(24L, -1L);
   note(0L, 0L);
   return 0;
 }

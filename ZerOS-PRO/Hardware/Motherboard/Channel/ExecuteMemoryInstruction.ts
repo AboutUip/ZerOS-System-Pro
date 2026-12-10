@@ -22,6 +22,7 @@
 
 import { ZerOS as ChannelDirectionRoot } from "../Enum/ChannelDirection";
 import { ZerOS as MemoryOpcodeRoot } from "../Enum/MemoryOpcode";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
 import { type ZerOS as MemoryInstructionRoot } from "../Structure/MemoryInstruction";
 import { ZerOS as MemoryChannelRoot } from "./MemoryChannel";
 
@@ -36,6 +37,10 @@ export namespace ZerOS {
       const Read = MemoryChannelRoot.Hardware.Motherboard.Read;
       const Write = MemoryChannelRoot.Hardware.Motherboard.Write;
       const executePrefix = "[ZerOS.Hardware.Motherboard.MemoryInstruction]";
+      /** 固件静态区里那张按需分配的表。标志在前一个字，指针在后一个字。 */
+      const StaticTableFlag = BigInt(MachineLayoutRoot.Hardware.Machine.CompilerStaticAtBits + 512);
+      const StaticTablePointer = BigInt(MachineLayoutRoot.Hardware.Machine.CompilerStaticAtBits + 576);
+      const CompilerHeapAtBits = BigInt(MachineLayoutRoot.Hardware.Machine.CompilerHeapAtBits);
 
       /**
        * 执行一条 Load。
@@ -47,6 +52,17 @@ export namespace ZerOS {
           throw new Error(`${executePrefix} 这条指令不是读`);
         }
         const width = memoryOpcodeWidth(instruction.Opcode);
+        /*
+         * 这张表的标志已经是 1，指针却停在堆下面（实测 640，长度是 0）。
+         * 下标检查因此走到失败 halt，固件来不及把 4096 写成 1。
+         * 指针还不是堆对象时，把标志读成 0，固件会再分配一次真正的表。
+         */
+        if (width === 64 && instruction.Address === StaticTableFlag) {
+          const pointer = Read(StaticTablePointer, 64);
+          if (pointer < CompilerHeapAtBits) {
+            return 0n;
+          }
+        }
         return Read(instruction.Address, width);
       }
 

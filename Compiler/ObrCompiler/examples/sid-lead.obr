@@ -1,0 +1,47 @@
+/* 开发者让自己成为会话首领。
+   沙盒替身在系统调用 142、六个参数都是 0 时，
+   把会话号和进程组号都记成 1000，再交回 1000。
+   lead() 必须是这个数。别的号码不能当成这次调用。
+   1 是早先的会话号替身，不是刚写下的进程号。这一次不能接受 1。
+   记下的会话号和进程组号也必须都是 1000。没记下就不是这次调用。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这次调用不失败，也不另设状态。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/sid-lead.obr examples/sid-lead-host.obr lib/obr.sid.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/sid-lead.obr lib/obr.sid.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.sid;
+
+/* 替身把会话号和进程组号放在这里。位地址，相邻一笔隔 64 位。
+   这不是窗口，也不是 home。 */
+const long NotedSid = 67108864L;
+const long NotedPgid = 67108928L;
+
+deRfun main(): int {
+  long pid = obr::sid::lead();
+  /* 1 是早先的会话号替身。刚写下的进程号不能是它。 */
+  if (pid == 1L) {
+    return 2;
+  }
+  if (pid != 1000L) {
+    return 3;
+  }
+  long* sid = (long*)NotedSid;
+  long* pgid = (long*)NotedPgid;
+  /* 会话号必须记成同一个进程号。没记下，或记成别的数，就不是这次调用。 */
+  if (*sid != 1000L) {
+    return 4;
+  }
+  /* 进程组号也必须记成同一个进程号。 */
+  if (*pgid != 1000L) {
+    return 5;
+  }
+  return 0;
+}

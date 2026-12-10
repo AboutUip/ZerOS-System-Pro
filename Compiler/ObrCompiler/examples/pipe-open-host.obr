@@ -1,0 +1,66 @@
+/* 沙盒替身。只和 pipe-open.obr 一起编，不是库，也不进客根。
+   真实部署里管道由 obr.sys 的 invoke 发出系统调用 18。这里不发。
+   号码是 18、后五个参数都是 0 时才接受这次打开。字节地址必须是 bytes(home()) / 8。
+   第一次在字节偏移 0 写下 3，在字节偏移 8 写下 4，并交回 0。
+   第二次在字节偏移 0 写下 0，在字节偏移 8 写下 1，并交回 0。
+   第三次交回 -23，不改缓冲区。
+   第四次交回 -14，不改缓冲区。
+   第五次交回 -9，不改缓冲区。
+   别的号码不是这次打开。
+   原生映像从位地址 0 铺开。home 改到编译器栈下面的空档，窗口才不会写进代码。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 五次打开共用这一份计数。static 只在第一次赋 0。 */
+  static long seen = 0L;
+  if (nr != 18L) {
+    return -1L;
+  }
+  /* 后五个参数必须是 0。有一个不是 0 时，不接受这次调用，也不写缓冲区。 */
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  if (a0 != expect) {
+    return -1L;
+  }
+  seen = seen + 1L;
+  /* 和内核一样：读端在字节偏移 0，写端在字节偏移 8。相邻八位组隔 8 位，所以第二个字加 64 位。 */
+  long bit = a0 * 8L;
+  if (seen == 1L) {
+    memory::store64(3L, bit);
+    memory::store64(4L, bit + 8L * 8L);
+    return 0L;
+  }
+  if (seen == 2L) {
+    memory::store64(0L, bit);
+    memory::store64(1L, bit + 8L * 8L);
+    return 0L;
+  }
+  /* 第三次满员。这里不写缓冲区，open 不能靠旧的描述符成功返回。 */
+  if (seen == 3L) {
+    return -23L;
+  }
+  if (seen == 4L) {
+    return -14L;
+  }
+  if (seen == 5L) {
+    return -9L;
+  }
+  return -1L;
+}

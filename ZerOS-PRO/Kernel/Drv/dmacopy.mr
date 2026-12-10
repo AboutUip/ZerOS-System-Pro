@@ -1,0 +1,107 @@
+/* 只提交队列 0 的一条描述符，并在宿主退休一次之后看结果。
+   环和 16 字节缓冲的 IOVA 用 DmaSelfCheck 第一笔门铃的那两个数。
+   客程序把描述符和这 16 个字节写在同样的字节地址上。宿主按 mapBytes 把这两段映射到客程序写下的字节。
+   寄存器偏移沿用 DmaRegister 和 DmaSelfCheck 的 RegBlockOffset。门铃是队列 0 那一页的 offset 0。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。
+   不提交第二条，不开队列 1，不登记 IRQ，不写 IOMMU 页表，也不在这里调用设备退休。
+   门铃写完时完成计数仍应是 0。退休由宿主对这一台设备调用一次 service。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 这一笔的布局
+   3. 提交与取回 */
+
+/* Ok 与 DmaidResult::Ok 同是 0。Closed 与 DmaidResult::Closed 同是 -5。
+   NotIdle 与 DmaqResult::NotIdle 同是 1，dmaqIdle 不是 Ok 时原样交回。
+   Posted 是门铃已经写上、完成计数仍是 0。NotDone 是退休后的状态还不是完成。 */
+enum DmacopyResult: long {
+  Ok = 0,
+  Closed = -5,
+  NotIdle = 1,
+  Posted = 2,
+  NotDone = 3
+}
+
+/* DmaSelfCheck 第一笔：环 log2 为 2，缓冲 IOVA 是 0x200000，环 IOVA 是 0x100000。
+   长度是 16。这四个数同时是客程序存储的字节地址，宿主映射的就是这几段。 */
+enum DmacopyMap: long {
+  RingIova = 0x100000,
+  BufIova = 0x200000,
+  RingLog = 2,
+  CopyLength = 16
+}
+
+/* FLAGS 只用合同点过名的这四位。数值与 DescriptorBit.FlagBit 相同。 */
+enum DmacopyFlag: long {
+  ToDev = 0x1,
+  Fence = 0x8,
+  First = 0x10,
+  Last = 0x20
+}
+
+/* 发布时只置 OWN。设备退休后 STATUS 只剩 DONE。数值与 DescriptorBit.StatusBit 相同。 */
+enum DmacopyStatus: long {
+  Own = 0x1,
+  Done = 0x2
+}
+
+/* 第一笔自检的 cookie。小端放在描述符的 64 位令牌上。 */
+enum DmacopyCookie: long {
+  Token = 0x0807060504030201L
+}
+
+/* RegBlockOffset 是 0x1000。寄存器组占一页，门铃页紧跟其后，也是一页。 */
+enum DmacopyBlock: long {
+  RegBlock = 0x1000,
+  RegSpan = 0x1000,
+  Page = 0x1000
+}
+
+/* 相对本队列寄存器组的字节偏移，与 DmaRegister 相同。 */
+enum DmacopyReg: long {
+  RingBaseLo = 0x00,
+  RingBaseHi = 0x04,
+  RingSize = 0x08,
+  Completed = 0x14,
+  Enable = 0x1c
+}
+
+/* 队列 0。Stride 是 DmaQueueStride。门铃在页内 offset 0，不是 TAIL 那个 0x10。 */
+enum DmacopyQueue: long {
+  Index = 0,
+  Stride = 0x24,
+  Doorbell = 0
+}
+
+/* 相对槽 0 的字节偏移，与 DescriptorField 相同。32 字节一条，这里只写槽 0。 */
+enum DmacopyField: long {
+  IovaLo = 0x00,
+  IovaHi = 0x04,
+  Length = 0x08,
+  Flags = 0x0c,
+  Cookie = 0x10,
+  Reserved = 0x18
+}
+
+/* DMA_ENABLE 只写 bit0。bit1 合同没有定义，参考模型也不锁存。 */
+enum DmacopyEnable: long {
+  On = 1
+}
+
+/* 门铃写入的 TAIL。环上只有槽 0 这一条。 */
+enum DmacopyTail: long {
+  One = 1
+}
+
+/* FLAGS 与 STATUS 紧挨着，各 16 位。读回时用这一档把高半字分开，不用会截成 32 位的移位。 */
+enum DmacopyHalf: long {
+  Scale = 65536
+}
+
+/* 窗口对不上返回 Closed，队列不是空闲返回 dmaqIdle 的那个结果。两种都不写设备，也不写环。
+   否则只武装队列 0，写一条描述符，门铃 tail 为 1，返回 Posted。 */
+deRfun dmacopyPost(): long;
+
+/* 宿主已经 service 一次之后调用。完成计数是 1 且 STATUS 是 DONE 则返回 Ok，否则返回 NotDone。
+   不循环，也不再敲门铃。 */
+deRfun dmacopyTake(): long;

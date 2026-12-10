@@ -1,9 +1,0 @@
-/* P4 ZRNG1：ChaCha20 DRBG。宿主 query(1,20) 提供种子；启动/重播种做
-   重复字节健康检查；/dev/random 与 /dev/urandom 共用同一 DRBG。
-   地址是内核位地址（memory::storeOctet 约定）。 */
-deRfun rngInit(): long;
-deRfun rngBytes(long address, long count): long;
-deRfun rngReseed(): long;
-deRfun rngHealth(): long;
-deRfun rngReady(): long;
-deRfun rngGenerated(): long;

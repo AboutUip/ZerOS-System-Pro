@@ -1,0 +1,174 @@
+/* obr.proc 的沙盒替身。只给 cli-line.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈（约 8.5 MiB 八位组）和堆，落在 2 MiB 到 7 MiB 八位组。
+   写出的一行停在捕获区，供沙盒在停机后核对。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostLine = 41943040L;
+const long HostName = 50331648L;
+const long HostEncode = 20971520L;
+const long HostCapture = 54525952L;
+const long HostCaptured = 58720256L;
+/* 客机 stat 的种类。和库里认出目录的枚举同一组数：1 普通文件，2 目录。 */
+const long GuestFile = 1L;
+const long GuestDirectory = 2L;
+/* 服务 4 的 2 是没有这个路径。服务 34 的 2 是这一层列完。数值相同，两个名字分开。 */
+const long GuestMissing = 2L;
+const long GuestEnd = 2L;
+const long GuestArgument = 13L;
+const long GuestAgain = 14L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L) {
+    return 0L;
+  }
+  /* 一行的暂存和名字的暂存按位数分开，避免互相盖住。 */
+  /* 名字暂存正好 4096 位。更小的是一行的暂存。 */
+  if (size < 4096L) {
+    return HostLine;
+  }
+  return HostName;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+deRfun obr::proc::stat(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  string path = hostPath();
+  if (path == "/demo" || path == "/empty") {
+    memory::store64(GuestDirectory, HostSlot + 128L);
+    return 0L;
+  }
+  if (path == "/file") {
+    memory::store64(GuestFile, HostSlot + 128L);
+    return 0L;
+  }
+  if (path == "/missing") {
+    return GuestMissing;
+  }
+  return GuestArgument;
+}
+
+/* 把一个名字按服务 34 的记录摆进 at：9 个字，然后是名字八位组。返回下一条的位地址。 */
+deRfun hostPlant(long at, string name): long {
+  long count = obr::text::span(name);
+  memory::store64(count, at);
+  long word = 1L;
+  while (word < 9L) {
+    memory::store64(0L, at + word * 64L);
+    word = word + 1L;
+  }
+  if (obr::text::encode(HostEncode, count, name) != count) {
+    return at;
+  }
+  memory::move(at + 576L, HostEncode, count);
+  return at + 576L + count * 8L;
+}
+
+deRfun obr::proc::list(long home, long index): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  string path = hostPath();
+  if (path == "/empty") {
+    return GuestEnd;
+  }
+  if (path != "/demo") {
+    return GuestArgument;
+  }
+  /* 分两批交回，库要按条数把下标往后挪，不能停在第一批。 */
+  if (index == 0L) {
+    hostPlant(HostBytes, "one");
+    memory::store64(1L, HostSlot + 256L);
+    return 0L;
+  }
+  if (index == 1L) {
+    hostPlant(HostBytes, "说明");
+    memory::store64(1L, HostSlot + 256L);
+    return 0L;
+  }
+  return GuestEnd;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  long ok = 0L;
+  string line = obr::text::decode(HostBytes, count, &ok);
+  /* 第二行用来走失败枚举。不写入捕获区。 */
+  if (ok == 1L && line == "again\n") {
+    return GuestAgain;
+  }
+  long already = memory::load64(HostCaptured);
+  memory::move(HostCapture + already * 8L, HostBytes, count);
+  memory::store64(already + count, HostCaptured);
+  memory::store64(count, HostSlot + 320L);
+  return 0L;
+}
+
+/* 这一份替身不读、也不改当前目录。符号要在，是因为库里已经有这些调用。
+   cli-line 自己不走到这里。 */
+deRfun obr::proc::getcwd(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  return GuestArgument;
+}
+
+deRfun obr::proc::chdir(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  return GuestArgument;
+}

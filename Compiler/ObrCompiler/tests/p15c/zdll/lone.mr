@@ -1,0 +1,2 @@
+/* 正例：只有 zdll 行，旁边没有 a.zdll。 */
+const long Marker = 1L;

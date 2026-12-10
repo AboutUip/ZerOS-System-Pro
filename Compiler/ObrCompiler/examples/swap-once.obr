@@ -1,0 +1,143 @@
+/* 开发者把一段字符串里第一次出现的另一段换成新的标量。
+   once("hello", "ll", "LL") 是 "heLLo"。once("hello", "he", "") 是 "llo"。
+   once("aaa", "a", "b") 是 "baa"。后面的匹配留着。
+   空的要换段，或正文里没有这段，try 接住，状态和枚举名比较。对不上时不交回原文。
+   比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 swap-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/swap-once.obr examples/swap-host.obr lib/obr.swap.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/swap-once.obr lib/obr.swap.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.swap;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, string from, string to, obr::swap::Status want): int {
+  try {
+    obr::swap::once(text, from, to);
+    return 1;
+  } catch (fail caught) {
+    var[obr::swap::Status] status = (obr::swap::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::swap::once("hello", "ll", "LL") != "heLLo") {
+      return 3;
+    }
+    if (obr::swap::once("hello", "he", "") != "llo") {
+      return 4;
+    }
+    if (obr::swap::once("aaa", "a", "b") != "baa") {
+      return 5;
+    }
+    /* 后面还有一处，不再换。 */
+    if (obr::swap::once("hello hello", "hello", "hi") != "hi hello") {
+      return 6;
+    }
+    if (obr::swap::once("ababa", "ba", "X") != "aXba") {
+      return 7;
+    }
+    if (obr::swap::once("lll", "ll", "X") != "Xl") {
+      return 8;
+    }
+    if (obr::swap::once("hello", "o", "") != "hell") {
+      return 9;
+    }
+    if (obr::swap::once("hello", "hello", "x") != "x") {
+      return 10;
+    }
+    if (obr::swap::once("hello", "hello", "") != "") {
+      return 11;
+    }
+    if (obr::swap::once("hello", "ll", "ll") != "hello") {
+      return 12;
+    }
+    if (obr::swap::once("abc", "b", "XYZ") != "aXYZc") {
+      return 13;
+    }
+    if (obr::swap::once("aaa", "a", "aa") != "aaaa") {
+      return 14;
+    }
+    if (obr::swap::once("aaa", "aa", "b") != "ba") {
+      return 15;
+    }
+    /* 一个汉字是一个标量，不是三个 UTF-8 八位组。表情同样是一个标量。 */
+    if (obr::swap::once("你好", "你", "您") != "您好") {
+      return 16;
+    }
+    if (obr::swap::once("你好世界", "好世", "X") != "你X界") {
+      return 17;
+    }
+    if (obr::swap::once("a你b", "你", "") != "ab") {
+      return 18;
+    }
+    if (obr::swap::once("🙂a🙂", "🙂", "b") != "ba🙂") {
+      return 19;
+    }
+    /* é 是一个标量。只换它，两个 l 都还在。él 连着第一个 l，换成 e 后少一个 l。 */
+    if (obr::swap::once("héllo", "é", "e") != "hello") {
+      return 20;
+    }
+    if (obr::swap::once("héllo", "él", "e") != "helo") {
+      return 22;
+    }
+    if (obr::swap::once("你", "你", "好") != "好") {
+      return 21;
+    }
+    int saw = refused("hello", "", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = refused("", "", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 43 + saw;
+    }
+    saw = refused("a", "", "b", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 46 + saw;
+    }
+    saw = refused("hello", "hi", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 49 + saw;
+    }
+    saw = refused("hello", "hx", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 52 + saw;
+    }
+    saw = refused("hello", "hello!", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 55 + saw;
+    }
+    saw = refused("", "a", "b", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 58 + saw;
+    }
+    saw = refused("你", "你好", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 61 + saw;
+    }
+    saw = refused("héllo", "he", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 64 + saw;
+    }
+    saw = refused("🙂", "🙂a", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 67 + saw;
+    }
+    saw = refused("ll", "hello", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 70 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

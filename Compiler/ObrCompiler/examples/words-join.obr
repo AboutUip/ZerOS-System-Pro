@@ -1,0 +1,147 @@
+/* 开发者把若干段接成一个字符串。间隔只放在段与段之间，两头不加。
+   join(["echo", "hello"], " ") 是 "echo hello"。
+   只有一段时就是这一段。空数组是空字符串。空间隔把各段直接接上。
+   空段不丢掉：join(["a", "", "b"], ",") 是 "a,,b"。
+   引号、竖线和 & 留在段里，这里不解析。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不因长度失败，这一片没有 TooLong。
+   split、quote、squote、quotes 的签名和行为不变。
+   这一片不是整库升级，也不重写 shell。
+   沙盒里要和 join-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/words-join.obr examples/join-host.obr lib/obr.words.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/words-join.obr lib/obr.words.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.words;
+
+deRfun parts0(): array[string] {
+  return new array[string](0);
+}
+
+deRfun parts1(string text): array[string] {
+  array[string] parts = new array[string](1);
+  parts[0] = text;
+  return parts;
+}
+
+deRfun parts2(string left, string right): array[string] {
+  array[string] parts = new array[string](2);
+  parts[0] = left;
+  parts[1] = right;
+  return parts;
+}
+
+deRfun parts3(string a, string b, string c): array[string] {
+  array[string] parts = new array[string](3);
+  parts[0] = a;
+  parts[1] = b;
+  parts[2] = c;
+  return parts;
+}
+
+deRfun parts4(string a, string b, string c, string d): array[string] {
+  array[string] parts = new array[string](4);
+  parts[0] = a;
+  parts[1] = b;
+  parts[2] = c;
+  parts[3] = d;
+  return parts;
+}
+
+deRfun main(): int {
+  /* 正例：两段之间一个空格。两头没有空格。 */
+  if (obr::words::join(parts2("echo", "hello"), " ") != "echo hello") {
+    return 2;
+  }
+  /* 只有一段时就是这一段。间隔是空格也不加在两头。 */
+  if (obr::words::join(parts1("echo"), " ") != "echo") {
+    return 3;
+  }
+  /* 这一段自己带空格。join 不按空白切开。 */
+  if (obr::words::join(parts1("hello world"), " ") != "hello world") {
+    return 4;
+  }
+  /* 空数组是空字符串。间隔是什么都不留下。 */
+  if (obr::words::join(parts0(), " ") != "") {
+    return 5;
+  }
+  if (obr::words::join(parts0(), "") != "") {
+    return 6;
+  }
+  /* 空间隔把各段直接接上。空段夹在中间也不另做分隔。 */
+  if (obr::words::join(parts2("a", "b"), "") != "ab") {
+    return 7;
+  }
+  if (obr::words::join(parts3("a", "b", "c"), "") != "abc") {
+    return 8;
+  }
+  if (obr::words::join(parts3("a", "", "b"), "") != "ab") {
+    return 9;
+  }
+  if (obr::words::join(parts1("echo"), "") != "echo") {
+    return 10;
+  }
+  /* 空段不丢掉。逗号因此会挨在一起。两头的空段也留下间隔。 */
+  if (obr::words::join(parts3("a", "", "b"), ",") != "a,,b") {
+    return 11;
+  }
+  if (obr::words::join(parts2("", "b"), ",") != ",b") {
+    return 12;
+  }
+  if (obr::words::join(parts2("a", ""), ",") != "a,") {
+    return 13;
+  }
+  if (obr::words::join(parts2("", ""), ",") != ",") {
+    return 14;
+  }
+  if (obr::words::join(parts1(""), ",") != "") {
+    return 15;
+  }
+  if (obr::words::join(parts1(""), "") != "") {
+    return 16;
+  }
+  /* 引号、竖线和 & 留在段里。间隔里的这些标量也只是间隔，不是语法。 */
+  if (obr::words::join(parts4("echo", "a|b", "x&y", "\"hi\""), " ") != "echo a|b x&y \"hi\"") {
+    return 17;
+  }
+  if (obr::words::join(parts2("a", "b"), " | ") != "a | b") {
+    return 18;
+  }
+  if (obr::words::join(parts2("a", "b"), "&") != "a&b") {
+    return 19;
+  }
+  if (obr::words::join(parts3("say", "\"hi there\"", "a|b &"), " ") != "say \"hi there\" a|b &") {
+    return 20;
+  }
+  /* 三段用一个短横。开头和结尾都不是短横。 */
+  if (obr::words::join(parts3("a", "b", "c"), "-") != "a-b-c") {
+    return 21;
+  }
+  /* 中文按标量留在段里。间隔仍只放在中间。 */
+  if (obr::words::join(parts2("你好", "世界"), " ") != "你好 世界") {
+    return 22;
+  }
+  if (obr::words::join(parts4("echo", "hello", "there", "now"), " ") != "echo hello there now") {
+    return 23;
+  }
+  /* 下面四条只核对原有入口还是原来的结果。join 不改它们。 */
+  array[string] split = obr::words::split("echo hello");
+  if (length(split) != 2 || split[0] != "echo" || split[1] != "hello") {
+    return 24;
+  }
+  array[string] quoted = obr::words::quote("echo \"hello world\"");
+  if (length(quoted) != 2 || quoted[0] != "echo" || quoted[1] != "hello world") {
+    return 25;
+  }
+  array[string] single = obr::words::squote("echo 'hello world'");
+  if (length(single) != 2 || single[0] != "echo" || single[1] != "hello world") {
+    return 26;
+  }
+  array[string] both = obr::words::quotes("echo 'say \"hi there\"'");
+  if (length(both) != 2 || both[0] != "echo" || both[1] != "say \"hi there\"") {
+    return 27;
+  }
+  return 0;
+}

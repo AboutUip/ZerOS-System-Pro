@@ -1,0 +1,8 @@
+/* 反例：for-in 字符串的循环变量不是 char，编译失败。 */
+deRfun main(): int {
+  string word = "ab";
+  for (var[long] item in word) {
+    return 1;
+  }
+  return 0;
+}

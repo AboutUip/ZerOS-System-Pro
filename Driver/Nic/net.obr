@@ -89,6 +89,62 @@ deRfun checksum(long base, long offset, long count): long {
   return 65535L - sum;
 }
 
+deRfun fold16(long sum): long {
+  while (sum / 65536L > 0L) {
+    sum = sum % 65536L + sum / 65536L;
+  }
+  return sum;
+}
+
+/* UDP 伪首部加 UDP 报文。校验和字段当时是什么，就按什么加入。
+   正确报文折叠后是 65535。 */
+deRfun udpAccum(long frame, long srcIp, long dstIp, long udpLen): long {
+  long sum = (srcIp / 65536L) % 65536L;
+  sum = sum + (srcIp % 65536L);
+  sum = sum + (dstIp / 65536L) % 65536L;
+  sum = sum + (dstIp % 65536L);
+  sum = sum + 17L;
+  sum = sum + udpLen;
+  long index = 0L;
+  while (index + 1L < udpLen) {
+    sum = sum + get16(frame, 34L + index);
+    index = index + 2L;
+  }
+  if (index < udpLen) {
+    sum = sum + get8(frame, 34L + index) * 256L;
+  }
+  return fold16(sum);
+}
+
+/* 先把校验和字段清零再求和。和为 0 时写成 0xFFFF，所以发出的字段不会是 0。
+   corrupt 为 1 时再翻低位；若翻完变成 0，改成 2，避免看起来像没算校验和，
+   也不会把原来是 1 的正确校验和又写回去。 */
+deRfun udpPutChecksum(long frame, long srcIp, long dstIp, long udpLen, long corrupt): void {
+  put16(frame, 40L, 0L);
+  long sum = 65535L - udpAccum(frame, srcIp, dstIp, udpLen);
+  if (sum == 0L) {
+    sum = 65535L;
+  }
+  if (corrupt == 1L) {
+    sum = sum ^ 1L;
+    if (sum == 0L) {
+      sum = 2L;
+    }
+  }
+  put16(frame, 40L, sum);
+}
+
+/* 字段 0 是 IPv4 允许的“未计算”，不算错误。字段不是 0 时必须折叠为 65535。 */
+deRfun udpAccept(long frame, long srcIp, long dstIp, long udpLen): long {
+  if (get16(frame, 40L) == 0L) {
+    return 1L;
+  }
+  if (udpAccum(frame, srcIp, dstIp, udpLen) != 65535L) {
+    return 0L;
+  }
+  return 1L;
+}
+
 deRfun spanText(long base, long start, long end, string text): long {
   long want = length(text);
   if (end - start != want) {
@@ -288,8 +344,8 @@ deRfun net::load(long home, string path): NetConfig {
     return cfg;
   }
 
-  /* 每命令进程的邻居缓存：有效字、IPv4、MAC。进程退出后窗口随之消失。 */
-  memory::store64(0L, home + 196608L);
+  /* 每命令进程的邻居缓存：有效字、IPv4、MAC、来源。进程退出后窗口随之消失。 */
+  memory::store64(0L, home + net::NeighborCache);
 
   long pathAt = home + 16384L;
   memory::store64((long)length(path), pathAt);
@@ -402,10 +458,12 @@ deRfun net::gateway(NetConfig cfg): long { return cfg.gateway; }
 deRfun net::wireKind(NetConfig cfg): long { return cfg.wire; }
 
 deRfun nicKind(long kind): long {
-  /* nic 的能力字：0 loopback、1 udp、2 virtual；net 的配置枚举是 0 virtual、1 loopback、2 udp。 */
+  /* nic 的能力字：0 loopback、1 udp、2 virtual、3 radio。
+     net 的配置枚举是 0 virtual、1 loopback、2 udp、3 radio。 */
   if (kind == 0L) return net::WireLoopback;
   if (kind == 1L) return net::WireUdp;
   if (kind == 2L) return net::WireVirtual;
+  if (kind == 3L) return net::WireRadio;
   return -1L;
 }
 
@@ -427,6 +485,10 @@ deRfun applyWire(NetConfig cfg): long {
       return net::StatusBad;
     }
     return nic::configureText(cfg.wireText);
+  }
+  /* 已经关联的无线链路。radio:link 在链路开着时不会再扫描，也不会去连别的网络。 */
+  if (cfg.wire == net::WireRadio) {
+    return nic::configureText("radio:link");
   }
   return net::StatusBad;
 }
@@ -450,6 +512,16 @@ deRfun net::ready(long home, NetConfig cfg): long {
 }
 
 deRfun sendFrame(long home, long length): long {
+  /* 以太网最短 60 个八位组，不含 FCS。补在已写好的帧后面，不改地址和校验和覆盖范围。 */
+  if (length > 0L && length < 60L) {
+    long tx = home + 131072L;
+    long pad = length;
+    while (pad < 60L) {
+      put8(tx, pad, 0L);
+      pad = pad + 1L;
+    }
+    length = 60L;
+  }
   return nic::send(home + 131072L, length);
 }
 
@@ -468,6 +540,70 @@ deRfun waitFrame(long home, long timeoutMs): long {
   return 0L;
 }
 
+/* 一次解析内部的观察槽，相对邻居缓存。确认 ARP 或决定用数据帧之前，这些字不是邻居。 */
+const long ObservedIp = 256L;
+const long ObservedIpMac = 320L;
+const long ObservedFrame = 384L;
+const long ObservedFrameMac = 448L;
+
+deRfun clearObserved(long cache): void {
+  memory::store64(0L, cache + ObservedIp);
+  memory::store64(0L, cache + ObservedIpMac);
+  memory::store64(0L, cache + ObservedFrame);
+  memory::store64(0L, cache + ObservedFrameMac);
+}
+
+/* 目的 MAC 是本机的 IPv4 才记下源 MAC。源 IP 等于目标时单独留一份，不覆盖已经记下的那帧。
+   不代答，也不改写这帧的 MAC。0 和组播不能当下一跳。 */
+deRfun noteIpv4Neighbor(long cache, long rx, long got, NetConfig cfg, long targetIp): void {
+  if (got < 34L) {
+    return;
+  }
+  if (getMac(rx, 0L) != cfg.mac || get16(rx, 12L) != 2048L || get8(rx, 14L) != 69L) {
+    return;
+  }
+  long srcMac = getMac(rx, 6L);
+  if (srcMac <= 0L || srcMac >= 281474976710655L || srcMac == cfg.mac) {
+    return;
+  }
+  if ((srcMac / 1099511627776L) % 2L == 1L) {
+    return;
+  }
+  if (get32(rx, 26L) == targetIp) {
+    if (memory::load64(cache + ObservedIp) == 0L) {
+      memory::store64(1L, cache + ObservedIp);
+      memory::store64(srcMac, cache + ObservedIpMac);
+    }
+    return;
+  }
+  if (memory::load64(cache + ObservedFrame) == 0L) {
+    memory::store64(1L, cache + ObservedFrame);
+    memory::store64(srcMac, cache + ObservedFrameMac);
+  }
+}
+
+deRfun commitNeighbor(long cache, long targetIp, long mac, long kind): void {
+  memory::store64(1L, cache);
+  memory::store64(targetIp, cache + 64L);
+  memory::store64(mac, cache + 128L);
+  memory::store64(kind, cache + 192L);
+}
+
+/* 没有 ARP reply 时才调用。1 是源 IP 匹配，2 是其它发往本机的 IPv4，0 是没学到。 */
+deRfun learnedNeighbor(long cache, long targetIp, long* mac): long {
+  if (memory::load64(cache + ObservedIp) == 1L) {
+    *mac = memory::load64(cache + ObservedIpMac);
+    commitNeighbor(cache, targetIp, *mac, net::NeighborFromIp);
+    return net::NeighborFromIp;
+  }
+  if (memory::load64(cache + ObservedFrame) == 1L) {
+    *mac = memory::load64(cache + ObservedFrameMac);
+    commitNeighbor(cache, targetIp, *mac, net::NeighborFromFrame);
+    return net::NeighborFromFrame;
+  }
+  return 0L;
+}
+
 deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
   long tx = home + 131072L;
   putMac(tx, 0L, 281474976710655L);
@@ -482,50 +618,84 @@ deRfun arpAttempt(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
   put32(tx, 28L, cfg.ip);
   putMac(tx, 32L, 0L);
   put32(tx, 38L, targetIp);
-  if (sendFrame(home, 42L) != 0L) {
+  /* 以太网最短 60 个八位组，不含 FCS。42 字节的请求在这块网上发不出去。
+     多出来的是 0，不改目的、源 MAC、操作码和地址。 */
+  long pad = 42L;
+  while (pad < 60L) {
+    put8(tx, pad, 0L);
+    pad = pad + 1L;
+  }
+  if (sendFrame(home, 60L) != 0L) {
     return net::StatusUnsupported;
   }
-  long got = waitFrame(home, timeoutMs);
-  if (got == 0L) {
-    return net::StatusTimeout;
-  }
+  /* 超时按空等累计，不按看见的帧数累计。
+     链路上其它帧先读走：它不是这次的应答，也不该把 50 毫秒的名额吃掉。
+     只有空读才 dwell 10 毫秒并计一次。装不下的长帧同样继续等。 */
+  long rounds = timeoutMs / 10L;
+  if (rounds < 1L) rounds = 1L;
+  long quiet = 0L;
+  long looked = 0L;
+  long limit = rounds * 256L;
   long rx = home + 163840L;
-  if (got < 42L || get16(rx, 12L) != 2054L) {
-    return net::StatusUnsupported;
+  while (quiet < rounds && looked < limit) {
+    looked = looked + 1L;
+    /* 512 装不下普通以太网帧。装不下时是 -4，这一帧不是 ARP 应答，继续等。
+       已经收下的 IPv4 只用来记下一跳，不在这里回答。 */
+    long got = nic::recv(rx, 1600L);
+    if (got > 0L) {
+      noteIpv4Neighbor(home + net::NeighborCache, rx, got, cfg, targetIp);
+    }
+    if (arpReplyOk(rx, got, cfg, targetIp) == 1L) {
+      *mac = getMac(rx, 22L);
+      return net::StatusOk;
+    }
+    if (got < 0L && got != -1L && got != -4L) {
+      return net::StatusUnsupported;
+    }
+    if (got > 0L) {
+      continue;
+    }
+    obr::os::dwell(10L);
+    quiet = quiet + 1L;
   }
-  /* Ethernet 目的必须是本机；ARP 头必须是 Ethernet/IPv4、6/4 字节、reply。 */
+  return net::StatusTimeout;
+}
+
+/* 1 表示这帧是给本机的 ARP reply，而且问的就是 targetIp。其它帧返回 0，调用方继续等。 */
+deRfun arpReplyOk(long rx, long got, NetConfig cfg, long targetIp): long {
+  if (got < 42L || get16(rx, 12L) != 2054L) {
+    return 0L;
+  }
   if (getMac(rx, 0L) != cfg.mac || get16(rx, 14L) != 1L || get16(rx, 16L) != 2048L
       || get8(rx, 18L) != 6L || get8(rx, 19L) != 4L || get16(rx, 20L) != 2L) {
-    return net::StatusUnsupported;
+    return 0L;
   }
-  /* ARP 的 sender MAC 必须和 Ethernet 源一致，target MAC 必须是本机。 */
   if (getMac(rx, 6L) != getMac(rx, 22L) || getMac(rx, 32L) != cfg.mac) {
-    return net::StatusUnsupported;
+    return 0L;
   }
   if (get32(rx, 28L) != targetIp || get32(rx, 38L) != cfg.ip) {
-    return net::StatusUnsupported;
+    return 0L;
   }
-  *mac = getMac(rx, 22L);
-  return net::StatusOk;
+  return 1L;
 }
 
 deRfun net::arpRequest(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
+  clearObserved(home + net::NeighborCache);
   return arpAttempt(home, cfg, targetIp, timeoutMs, mac);
 }
 
 deRfun net::arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long {
-  long cache = home + 196608L;
+  long cache = home + net::NeighborCache;
   if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == targetIp) {
     *mac = memory::load64(cache + 128L);
     return net::StatusOk;
   }
+  clearObserved(cache);
   long attempt = 0L;
   while (attempt < 3L) {
     long status = arpAttempt(home, cfg, targetIp, timeoutMs, mac);
     if (status == net::StatusOk) {
-      memory::store64(1L, cache);
-      memory::store64(targetIp, cache + 64L);
-      memory::store64(*mac, cache + 128L);
+      commitNeighbor(cache, targetIp, *mac, net::NeighborArp);
       return net::StatusOk;
     }
     if (status == net::StatusBad) {
@@ -562,7 +732,14 @@ deRfun buildPing(long home, NetConfig cfg, long targetMac, long targetIp, long s
   put8(tx, 44L, 67L);
   put8(tx, 45L, 49L);
   put16(tx, 36L, checksum(tx, 34L, 12L));
-  return sendFrame(home, 46L);
+  /* 以太网最短 60 个八位组，不含 FCS。46 字节的 echo 在这块网上发不出去。
+     多出来的是 0，不改目的、源 MAC、IPv4 总长度和 ICMP。 */
+  long pad = 46L;
+  while (pad < 60L) {
+    put8(tx, pad, 0L);
+    pad = pad + 1L;
+  }
+  return sendFrame(home, 60L);
 }
 
 deRfun pingReply(long home, NetConfig cfg, long targetIp, long seq, long got): long {
@@ -579,12 +756,12 @@ deRfun pingReply(long home, NetConfig cfg, long targetIp, long seq, long got): l
   return 1L;
 }
 
+/* 载荷整段搬走。from 和 to 都是第一个八位组的位地址，相邻八位组隔 8 位。 */
 deRfun copyBytes(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    put8(to, index, u8(from + index * 8L));
-    index = index + 1L;
+  if (count < 1L) {
+    return;
   }
+  memory::move(to, from, count);
 }
 
 deRfun buildUdp(long home, NetConfig cfg, long targetMac, long dstIp, long srcPort, long dstPort, long payload, long length): long {
@@ -606,8 +783,9 @@ deRfun buildUdp(long home, NetConfig cfg, long targetMac, long dstIp, long srcPo
   put16(tx, 34L, srcPort);
   put16(tx, 36L, dstPort);
   put16(tx, 38L, 8L + length);
-  put16(tx, 40L, 0L); /* IPv4 UDP checksum 允许 0 */
+  put16(tx, 40L, 0L);
   copyBytes(payload, tx + 42L * 8L, length);
+  udpPutChecksum(tx, cfg.ip, dstIp, 8L + length, 0L);
   return sendFrame(home, 42L + length);
 }
 
@@ -638,7 +816,10 @@ deRfun udpPayload(long home, NetConfig cfg, long port, long got): long {
     return 0L;
   }
   long total = get16(rx, 16L);
-  if (total < 28L || total > got || get16(rx, 20L) != 0L) {
+  /* 偏移 20 是标志和片偏移。16384 只表示不许再分片（DF）。
+     网关的 DHCP 和 DNS 都带这一位。片偏移不是 0，或后面还有片，就不是完整的 UDP。 */
+  long frag = get16(rx, 20L);
+  if (total < 28L || total > got || (frag != 0L && frag != 16384L)) {
     return 0L;
   }
   if (checksum(rx, 14L, 20L) != 0L || get32(rx, 30L) != cfg.ip) {
@@ -648,6 +829,10 @@ deRfun udpPayload(long home, NetConfig cfg, long port, long got): long {
   if (udpLen < 8L || udpLen > total - 20L || get16(rx, 36L) != port) {
     return 0L;
   }
+  /* 非零校验和核对失败就当这帧不存在，调用方继续等，不能把长度交出去。 */
+  if (udpAccept(rx, get32(rx, 26L), cfg.ip, udpLen) == 0L) {
+    return 0L;
+  }
   return udpLen - 8L + 1L;
 }
 
@@ -655,10 +840,15 @@ deRfun net::udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long {
   if (cfg.ok == 0L || port < 0L || port > 65535L || timeoutMs < 0L) {
     return 0L - net::StatusBad;
   }
+  /* 超时只累计空读。应答或别的帧已经在缓冲里时不再 dwell，马上再收。
+     装不下的长帧同样继续等，不把它当成这次失败。 */
   long rounds = timeoutMs / 10L;
   if (rounds < 1L) rounds = 1L;
-  long waited = 0L;
-  while (waited < rounds) {
+  long quiet = 0L;
+  long looked = 0L;
+  long cap = rounds * 256L;
+  while (quiet < rounds && looked < cap) {
+    looked = looked + 1L;
     long got = nic::recv(home + 163840L, 2048L);
     if (got > 0L) {
       long matched = udpPayload(home, cfg, port, got);
@@ -669,11 +859,16 @@ deRfun net::udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long {
         copyBytes(home + 163840L + 42L * 8L, home + 200704L, payloadLength);
         return payloadLength;
       }
-    } else if (got < 0L && got != -1L) {
+      continue;
+    }
+    if (got < 0L && got != -1L && got != -4L) {
       return got;
     }
+    if (got == -4L) {
+      continue;
+    }
     obr::os::dwell(10L);
-    waited = waited + 1L;
+    quiet = quiet + 1L;
   }
   return 0L - net::StatusTimeout;
 }
@@ -682,7 +877,10 @@ deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeo
   long mac = 0L;
   long status = net::arpResolve(home, cfg, targetIp, timeoutMs, &mac);
   if (status != net::StatusOk) {
-    return 0L - status;
+    /* ARP 没应答。等待时已经见过发往本机的 IPv4，就用那一帧的源 MAC 当下一跳。 */
+    if (learnedNeighbor(home + net::NeighborCache, targetIp, &mac) == 0L) {
+      return 0L - status;
+    }
   }
   long replies = 0L;
   long seq = 0L;
@@ -693,19 +891,25 @@ deRfun net::ping(long home, NetConfig cfg, long targetIp, long count, long timeo
     }
     long rounds = timeoutMs / 10L;
     if (rounds < 1L) rounds = 1L;
-    long waited = 0L;
-    while (waited < rounds) {
-      long got = nic::recv(rx, 512L);
+    long quiet = 0L;
+    long looked = 0L;
+    long cap = rounds * 256L;
+    while (quiet < rounds && looked < cap) {
+      looked = looked + 1L;
+      long got = nic::recv(rx, 1600L);
       if (got >= 46L && getMac(rx, 0L) == cfg.mac && getMac(rx, 6L) == mac
           && pingReply(home, cfg, targetIp, seq, got) == 1L) {
         replies = replies + 1L;
         break;
       }
+      if (got > 0L || got == -4L) {
+        continue;
+      }
       if (got < 0L && got != -1L) {
         return 0L - net::StatusUnsupported;
       }
       obr::os::dwell(10L);
-      waited = waited + 1L;
+      quiet = quiet + 1L;
     }
     seq = seq + 1L;
   }
@@ -765,11 +969,7 @@ deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
   put32(tx, 26L, cfg.ip);
   put32(tx, 30L, get32(rx, 26L));
   put16(tx, 24L, checksum(tx, 14L, 20L));
-  long index = 0L;
-  while (index < icmpLen) {
-    put8(tx, 34L + index, get8(rx, 34L + index));
-    index = index + 1L;
-  }
+  copyBytes(rx + 34L * 8L, tx + 34L * 8L, icmpLen);
   put8(tx, 34L, 0L);
   put16(tx, 36L, 0L);
   long sum = checksum(tx, 34L, icmpLen);
@@ -783,8 +983,9 @@ deRfun replyIcmp(long home, NetConfig cfg, long corrupt): long {
   return 2L;
 }
 
-/* 按请求里的源 MAC 回显 UDP，不再发 ARP。校验和保持 0，与 udpSend 相同。 */
-deRfun replyUdp(long home, NetConfig cfg, long udpPort): long {
+/* 按请求里的源 MAC 回显 UDP，不再发 ARP。回复的校验和按同一套计算。
+   corrupt 为 1 时把这个校验和翻坏，调用方仍算已回答，但对方不能当投递成功。 */
+deRfun replyUdp(long home, NetConfig cfg, long udpPort, long corrupt): long {
   long rx = home + 163840L;
   if (getMac(rx, 0L) != cfg.mac || get8(rx, 14L) != 69L || get8(rx, 23L) != 17L) {
     return 0L;
@@ -798,6 +999,9 @@ deRfun replyUdp(long home, NetConfig cfg, long udpPort): long {
   }
   long udpLen = get16(rx, 38L);
   if (udpLen < 8L || udpLen > total - 20L || get16(rx, 36L) != udpPort) {
+    return 0L;
+  }
+  if (udpAccept(rx, get32(rx, 26L), cfg.ip, udpLen) == 0L) {
     return 0L;
   }
   long payload = udpLen - 8L;
@@ -824,17 +1028,21 @@ deRfun replyUdp(long home, NetConfig cfg, long udpPort): long {
   put16(tx, 38L, udpLen);
   put16(tx, 40L, 0L);
   copyBytes(rx + 42L * 8L, tx + 42L * 8L, payload);
+  udpPutChecksum(tx, cfg.ip, srcIp, udpLen, corrupt);
   if (sendFrame(home, 34L + udpLen) != 0L) {
     return -5L;
   }
   return 3L;
 }
 
-deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp): long {
+deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp): long {
   if (home <= 0L || cfg.ok == 0L || udpPort < 0L || udpPort > 65535L) {
     return -7L;
   }
   if (corruptIcmp != 0L && corruptIcmp != 1L) {
+    return -7L;
+  }
+  if (corruptUdp != 0L && corruptUdp != 1L) {
     return -7L;
   }
   long got = nic::recv(home + 163840L, 2048L);
@@ -873,7 +1081,7 @@ deRfun net::answer(long home, NetConfig cfg, long udpPort, long corruptIcmp): lo
     if (total > got) {
       return 0L;
     }
-    return replyUdp(home, cfg, udpPort);
+    return replyUdp(home, cfg, udpPort, corruptUdp);
   }
   return 0L;
 }

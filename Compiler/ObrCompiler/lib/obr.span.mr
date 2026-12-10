@@ -1,0 +1,12 @@
+/* 开发者读出一页有多少个八位组。
+   不替换 obr.sys、obr.proc、obr.nodes、obr.pages、obr.clock、obr.tty：它们的签名保持原样。
+   调用方不传 home，不 import obr.sys、obr.os 或 memory。
+   返回的是 long，就是这一页的八位组数，不是状态码。
+   这一片不是整库升级。 */
+namespace obr {
+namespace span {
+/* 一页的八位组数。走已经有的系统调用 95，第一个参数是 30。
+   这时返回值就是这个数。不是失败状态。 */
+deRfun octets(): long;
+}
+}

@@ -181,6 +181,17 @@ export namespace ZerOS {
       /** 三个寄存器：目标核心、任务 tag、回复值。把带 tag 的回复放进队列。 */
       export const ProgramBinaryPassTask = 87;
 
+      /**
+       * 三个寄存器：结果、数组位地址、下标。
+       * 成功写入元素位地址。空指针停机。越界把 r0 写成 -1 并停机。
+       */
+      export const ProgramBinaryAidx = 92;
+      /**
+       * 与 aidx 相同的三个寄存器。
+       * 越界不停机：r1 写成 1，结果不写。成功时 r1 写成 0。
+       */
+      export const ProgramBinaryAidxSignal = 93;
+
       /** 立即数标记。0 用有符号 64 位读回，1 用无符号 64 位读回。 */
       export const ProgramBinaryImmediateSigned = 0;
       export const ProgramBinaryImmediateWide = 1;

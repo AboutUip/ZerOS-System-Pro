@@ -1,0 +1,162 @@
+/* obr.proc 的沙盒替身。只给 item-mode.obr 用，不是库，也不进客根。
+   真实部署里 statAt 在 obr.proc.obr，会发系统调用 67。这里不发。
+   窗口地址避开编译器栈和堆，落在 2 MiB 到 8 MiB 八位组。
+   路径仍写在计数字符串上。stat 缓冲是另一段，mode 把它从 bytes 传进来。
+   只有 /tmp/a 时，按 statFill 的摆法把模式字 store32 到缓冲的字节偏移 16：
+   普通文件的类型位 32768 或上权限 420。库再按 4095 留下低 12 位，得到 420。
+   没有这个路径回复 Missing。这个回复是客机已有的状态，替身不另造一套。 */
+#VERSION 2
+import memory;
+import obr.item;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+/* 模式字落在这段的第 16 个八位组。和路径、栈、堆都隔开。 */
+const long HostStat = 20971520L;
+const long HostMeta = 58720256L;
+/* +0 调用次数。+64 是否为 /tmp/a 写过模式字。 */
+const long MetaCalls = 0L;
+const long MetaOk = 64L;
+/* statFill 在种类不是目录、也不是设备时用的类型位。 */
+const long HostFileType = 32768L;
+const long HostPerm = 420L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostStat;
+  }
+  return HostStat;
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+deRfun obr::proc::statAt(long home, long buffer): long {
+  if (home < 0L || buffer < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  long calls = memory::load64(HostMeta + MetaCalls);
+  memory::store64(calls + 1L, HostMeta + MetaCalls);
+  string path = hostPath();
+  if (path == "/tmp/a") {
+    /* 字节偏移 16 就是 16*8 位。类型位留在低 12 位之外，库那边用 4095 摘掉。 */
+    memory::store32(HostFileType | HostPerm, buffer + 16L * 8L);
+    memory::store64(1L, HostMeta + MetaOk);
+    return 0L;
+  }
+  return (long)obr::item::Status::Missing;
+}
+
+/* 这一份替身只填系统调用 67 的模式字。下面这些符号要在，是因为同一份 item 里已经有这些调用。
+   item-mode 自己不走到这里。服务 4 的 stat 不写模式字，这里也不写。 */
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L || offset < 0L) {
+    return 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L) {
+    return 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::stat(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::mkdir(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::unlink(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  if (home < 0L || flags < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::chmod(long home, long mode): long {
+  if (home < 0L || mode < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::chown(long home, long uid, long gid): long {
+  if (home < 0L || uid < 0L || gid < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::access(long home, long how): long {
+  if (home < 0L || how < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}

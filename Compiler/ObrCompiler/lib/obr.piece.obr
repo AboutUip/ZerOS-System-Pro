@@ -1,0 +1,174 @@
+/* 把路径字符串接起来，或拆出上一级和最后一段。
+   调用方只给字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory，也不改 obr.path 的签名。
+   「.」和「..」按字面删掉，和 obr.path::norm 一样，不看文件系统。
+   空段跳过。拼完没有剩下的路径，或根没有上一级、没有名字，是空输入。
+   交回的字符串按 UTF-8 八位组计数，超过路径上限就失败。这个上限只写一次。
+   一段路径很短，一次调用里做完，不按字节让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.piece;
+
+/* 与 obr.path::norm 注释里的八位组上限是同一个数，只在这一处写下。
+   结果按 UTF-8 八位组来数。不再另定一个更小或更大的上限。 */
+private const long OctetLimit = 512L;
+
+/* 这一段字符串的 UTF-8 八位组数。标量小于 128 是一个八位组，
+   小于 2048 是两个，小于 65536 是三个，其余是四个。
+   路径上限数的是八位组，不是标量个数。 */
+private deRfun pieceOctets(string text): long {
+  long count = 0L;
+  for (char unit in text) {
+    long code = (long)unit;
+    if (code < 128L) {
+      count = count + 1L;
+    } else {
+      if (code < 2048L) {
+        count = count + 2L;
+      } else {
+        if (code < 65536L) {
+          count = count + 3L;
+        } else {
+          count = count + 4L;
+        }
+      }
+    }
+  }
+  return count;
+}
+
+/* 把一段里的分量压进栈。连续斜杠算一个分隔，开头和结尾的斜杠不产生空分量。
+   「.」直接丢掉。「..」有上一段就弹掉，没有就停在原地，不把「..」留在结果里。
+   这和 obr.path::norm 在根上碰到「..」时不改输出是同一件事，只是这里不读目录。 */
+private deRfun pieceTake(list[string] stack, string part): void {
+  int count = length(part);
+  int index = 0;
+  while (index < count) {
+    while (index < count && part[index] == '/') {
+      index = index + 1;
+    }
+    if (index >= count) {
+      break;
+    }
+    int start = index;
+    while (index < count && part[index] != '/') {
+      index = index + 1;
+    }
+    string seg = part.sub(start, index - start);
+    if (seg == ".") {
+      continue;
+    }
+    if (seg == "..") {
+      if (length(stack) > 0) {
+        stack.pop();
+      }
+      continue;
+    }
+    stack.push(seg);
+  }
+}
+
+/* 按栈里剩下的分量写出一条路径。绝对路径每段前面加一个斜杠，空栈是「/」。
+   相对路径从第一段开始，段与段之间一个斜杠。空栈没有可交回的路径。
+   每接上一段都数一次八位组，超过上限就停，不把超长的字符串交出去。 */
+private @Fails deRfun pieceText(list[string] stack, int absolute): string {
+  int count = length(stack);
+  if (count == 0) {
+    if (absolute == 1) {
+      return "/";
+    }
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  string out = "";
+  int index = 0;
+  if (absolute == 0) {
+    out = stack[0];
+    if (pieceOctets(out) > OctetLimit) {
+      throw fail.of(obr::piece::Status::TooLong);
+    }
+    index = 1;
+  }
+  while (index < count) {
+    string next = out + "/" + stack[index];
+    if (pieceOctets(next) > OctetLimit) {
+      throw fail.of(obr::piece::Status::TooLong);
+    }
+    out = next;
+    index = index + 1;
+  }
+  return out;
+}
+
+@Fails deRfun obr::piece::join(array[string] parts): string {
+  /* (1) 空字符串整段跳过。第一个还在的段若以斜杠开头，整条保持绝对路径。
+     后面的段即使以斜杠开头，也只是分隔，不把结果改到另一条根上。
+     一个非空段都没有，就没有可接的路径。 */
+  list[string] stack = new list[string]();
+  int absolute = 0;
+  int seen = 0;
+  for (string part in parts) {
+    if (length(part) == 0) {
+      continue;
+    }
+    if (seen == 0) {
+      if (part[0] == '/') {
+        absolute = 1;
+      }
+      seen = 1;
+    }
+    pieceTake(stack, part);
+  }
+  if (seen == 0) {
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  /* (2) 「.」和「..」已经在压栈时删掉。相对路径删到什么都不剩，是空输入。
+     绝对路径删到根，结果是「/」，这是一条形成了的路径。 */
+  return pieceText(stack, absolute)?;
+}
+
+@Fails deRfun obr::piece::parent(string path): string {
+  /* 先按同一套字面规则收成分量，再去掉最后一段。
+     根上没有可以再往上的一段。单个相对分量去掉之后也不剩路径。
+     绝对路径只剩根时，上一级就是「/」。 */
+  if (length(path) == 0) {
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  list[string] stack = new list[string]();
+  int absolute = 0;
+  if (path[0] == '/') {
+    absolute = 1;
+  }
+  pieceTake(stack, path);
+  int count = length(stack);
+  if (count == 0) {
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  if (count == 1) {
+    if (absolute == 1) {
+      return "/";
+    }
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  stack.pop();
+  return pieceText(stack, absolute)?;
+}
+
+@Fails deRfun obr::piece::name(string path): string {
+  /* 最后一段是名字。根、空串，以及只由「.」和「..」组成的路径，都没有这一段。
+     名字本身的八位组数超过上限时失败，不把超长的一段交回去。 */
+  if (length(path) == 0) {
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  list[string] stack = new list[string]();
+  pieceTake(stack, path);
+  int count = length(stack);
+  if (count == 0) {
+    throw fail.of(obr::piece::Status::Empty);
+  }
+  string leaf = stack[count - 1];
+  if (pieceOctets(leaf) > OctetLimit) {
+    throw fail.of(obr::piece::Status::TooLong);
+  }
+  return leaf;
+}

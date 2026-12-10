@@ -1,0 +1,70 @@
+/* 按调用方给出的分隔，把一段正文切成若干段。
+   调用方只给两份字符串，不写 home，也不写八位组。
+   这一文件不按空白切开。空白切开、引号和 join 仍在 obr.words，这里不调用它们。
+   不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory，也不改别的库的签名。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同，不按 UTF-8 八位组比。
+   分隔本身不留在各段里。对不上时整段是唯一的一段。
+   末尾的分隔留下一个空段。分隔是空串，是这一片自己的 Missing。
+   一段分隔很短，一次调用里做完，不按标量让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.cut;
+
+/* 从 text 的 at 起，是不是正好是 sep 的全部标量。
+   调用方已经保证 at 加上 sep 的个数不会越过 text。
+   这里只比标量，不相等就停，不分配新字符串。 */
+private deRfun cutSame(string text, int at, string sep, int sepCount): boolean {
+  int index = 0;
+  while (index < sepCount) {
+    if (text[at + index] != sep[index]) {
+      return false;
+    }
+    index = index + 1;
+  }
+  return true;
+}
+
+@Fails deRfun obr::cut::parts(string text, string sep): array[string] {
+  /* (1) 空分隔没有可以切的位置。先在这里停。
+     不去 sub，也不按下标读 sep。空串切出来会和 "" 相等，那是成功，这一片要的是 Missing。 */
+  int textCount = length(text);
+  int sepCount = length(sep);
+  if (sepCount == 0) {
+    throw fail.of(obr::cut::Status::Missing);
+  }
+  /* (2) 数组的长度在 new 时就要定下来，所以先数段。
+     成功时至少有一段：分隔一次都没出现，这一段就是整段正文。
+     每对上一次就多一段。对上之后整段跳过，下一次从分隔后面接着找，不重叠。
+     末尾正好对上时，多出来的那一段是空的，个数里已经算上。 */
+  int count = 1;
+  int at = 0;
+  while (at + sepCount <= textCount) {
+    if (cutSame(text, at, sep, sepCount)) {
+      count = count + 1;
+      at = at + sepCount;
+    } else {
+      at = at + 1;
+    }
+  }
+  /* (3) 再走一遍，下标从 0 起。对上分隔时，用 sub 取出分隔前面的这一段。
+     分隔自己不放进数组。两段分隔挨着时，取出的个数是 0，得到空串，不是空引用。
+     循环结束后，最后一段从上次分隔的后面一直到正文末尾。
+     起点和个数都落在这一段的标量范围里，sub 不会越界。 */
+  array[string] found = new array[string](count);
+  int part = 0;
+  int start = 0;
+  at = 0;
+  while (at + sepCount <= textCount) {
+    if (cutSame(text, at, sep, sepCount)) {
+      found[part] = text.sub(start, at - start);
+      part = part + 1;
+      at = at + sepCount;
+      start = at;
+    } else {
+      at = at + 1;
+    }
+  }
+  found[part] = text.sub(start, textCount - start);
+  return found;
+}

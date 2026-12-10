@@ -1,0 +1,73 @@
+/* 在已经关联的链路上读类型 4，用那 6 个八位组当源 MAC，发出一次 ICMP echo。
+   不做这些事：不扫描，不连接扫描列表里的其它网络，不把密码写进来，
+   也不在没有应答时假装成功。
+   还没有 IPv4 时先走 dhcp::request。网关来自 DHCPACK 的选项 3。
+   结果放在 home + 65536 起的七个字：
+   0 类型 4 的 MAC，1 ping 的目标，2 ping 或失败状态，3 阶段，4 本机 IPv4。
+   5 下一跳 MAC，6 下一跳来源（0 ARP reply，1 源 IP 就是目标，2 其它发往本机的 IPv4，-1 没有）。
+   来源 2 是从数据帧学到的下一跳，不是 ARP 应答。
+   阶段 1 没读到 MAC，2 DHCP 失败，3 已经调用 ping。
+   rax 在阶段 3 是 ping 的返回：1 是收到一条 echo reply，0 是没收到，负数是发送或学习失败。
+   没走到 ping 时 rax 就是当时的失败状态。 */
+
+import wifi;
+import dhcp;
+import net;
+import memory;
+import obr.proc;
+
+const long ResultAt = 65536L;
+const long FrameAt = 262144L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + ResultAt + slot * 64L);
+}
+
+deRfun main(): long {
+  long home = obr::proc::home();
+  long mac = 0L;
+  keep(home, 0L, 0L);
+  keep(home, 1L, 0L);
+  keep(home, 2L, 0L);
+  keep(home, 3L, 1L);
+  keep(home, 4L, 0L);
+  keep(home, 5L, 0L);
+  keep(home, 6L, -1L);
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, 0L, mac);
+  keep(home, 2L, status);
+  if (status != 0L) {
+    return status;
+  }
+  /* 客人这边还没有 IPv4。地址只从 dhcp::request 来，不从配置文件来。 */
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  status = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  if (status != 0L) {
+    keep(home, 2L, status);
+    keep(home, 3L, 2L);
+    return status;
+  }
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = 0L;
+  cfg.gateway = gateway;
+  cfg.wire = 0L;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  keep(home, 1L, gateway);
+  keep(home, 4L, ip);
+  long replies = net::ping(home, cfg, gateway, 1L, 1500L);
+  keep(home, 2L, replies);
+  keep(home, 3L, 3L);
+  long cache = home + net::NeighborCache;
+  if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == gateway) {
+    keep(home, 5L, memory::load64(cache + 128L));
+    keep(home, 6L, memory::load64(cache + 192L));
+  }
+  return replies;
+}

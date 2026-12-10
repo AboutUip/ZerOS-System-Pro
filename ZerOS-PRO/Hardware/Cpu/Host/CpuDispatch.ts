@@ -36,6 +36,9 @@ import { ZerOS as StateRoot } from "../Structure/NativeState";
 import { ZerOS as RegisterRoot } from "../Enum/NativeRegister";
 import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
 import { ZerOS as ConfigRoot } from "../Config/CpuConfig";
+import { ZerOS as IrqStackWitnessRoot } from "../Native/IrqStackWitness";
+import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
+import { ZerOS as WakeLatencyRoot } from "../Native/WakeLatency";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -61,6 +64,8 @@ export namespace ZerOS {
       const releaseGateWait = RuntimeRoot.Hardware.Cpu.releaseGateWait;
       const seatImage = RuntimeRoot.Hardware.Cpu.seatImage;
       const seatNativeImage = RuntimeRoot.Hardware.Cpu.seatNativeImage;
+      const schedule = RuntimeRoot.Hardware.Cpu.schedule;
+      const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
       const debugRunDecision = DebugRunRoot.Hardware.Debug.debugRunDecision;
       const attachTracePage = TracePageRoot.Hardware.Diagnostics.attachTracePage;
       const detachTracePage = TracePageRoot.Hardware.Diagnostics.detachTracePage;
@@ -68,11 +73,15 @@ export namespace ZerOS {
       const DebugResultMessage = MailboxRoot.Hardware.Motherboard.MailMessage.DebugResult;
       const IrqTestMessage = MailboxRoot.Hardware.Motherboard.MailMessage.IrqTest;
       const IrqTestResultMessage = MailboxRoot.Hardware.Motherboard.MailMessage.IrqTestResult;
+      const EntropyLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.EntropyLine;
+      const ClockLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.ClockLine;
       const runCpuIrqTest = CpuIrqRoot.Hardware.Cpu.runCpuIrqTest;
+      const noteDeviceLevel = CpuIrqRoot.Hardware.Cpu.noteDeviceLevel;
       const scheduleIrq = RuntimeRoot.Hardware.Cpu.scheduleIrq;
       const nativeReadSpan = RuntimeRoot.Hardware.Cpu.nativeReadSpan;
       const debugWriteSpan = RuntimeRoot.Hardware.Cpu.debugWriteSpan;
       const publishDirty = RuntimeRoot.Hardware.Cpu.publishDirty;
+      const publishDirtyBounded = RuntimeRoot.Hardware.Cpu.publishDirtyBounded;
       const nativeTestSetTvbrEntry = RuntimeRoot.Hardware.Cpu.nativeTestSetTvbrEntry;
       const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
       const nativeRelease = RuntimeRoot.Hardware.Cpu.nativeRelease;
@@ -91,6 +100,8 @@ export namespace ZerOS {
       const noteNativeWindow = RuntimeRoot.Hardware.Cpu.noteNativeWindow;
       const clearNativeWindow = RuntimeRoot.Hardware.Cpu.clearNativeWindow;
       const runNativeOnCore = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
+      const guestTimerArmed = NativeCoreRoot.Hardware.Cpu.guestTimerArmed;
+      const guestTimerProbeTrace = NativeCoreRoot.Hardware.Cpu.guestTimerProbeTrace;
       const freshNativeState = StateRoot.Hardware.Cpu.freshNativeState;
       const cpuIrqSnapshot = CpuIrqRoot.Hardware.Cpu.cpuIrqSnapshot;
       const NativeRdi = RegisterRoot.Hardware.Cpu.NativeRdi;
@@ -151,6 +162,11 @@ export namespace ZerOS {
         const trace = record["trace"];
         if (trace instanceof SharedArrayBuffer) {
           attachTracePage(trace);
+        }
+        /* 与主板 kernelRead 共用同一块 LockSharedPage。没交上来就继续用线程本地页。 */
+        const lock = record["lock"];
+        if (lock instanceof SharedArrayBuffer) {
+          RuntimeRoot.Hardware.Cpu.bindSharedLock(lock);
         }
         /* 用户核 halt 时没有系统调用把它送进保持位；监督核可能睡在
            nativeWaitLatch。它只等按键和显示拍。显示拍的 writeMetric 在共享页上，
@@ -375,6 +391,29 @@ export namespace ZerOS {
       }
 
       function onRun(record: Record<string, unknown>): void {
+        /* Logo 已是 ZNB1。解释序列解不开它，不启动的话引导停在内存阶段。 */
+        const binary = record["binary"];
+        if (binary instanceof Uint8Array && binary.length >= 4
+          && binary[0] === 0x5a && binary[1] === 0x4e && binary[2] === 0x42 && binary[3] === 0x31) {
+          try {
+            seatNativeImage(0, binary);
+            schedule(0);
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : `${seatPrefix} native image did not start`;
+            postFault(message);
+            return;
+          }
+          void startedRun(0).then(
+            (): void => {
+              globalThis.postMessage({ kind: "ok" });
+            },
+            (error: unknown): void => {
+              const message = error instanceof Error ? error.message : `${seatPrefix} native image failed`;
+              postFault(message);
+            },
+          );
+          return;
+        }
         let steps: InstructionRoot.Hardware.Cpu.CpuInstruction[];
         try {
           const parsed = stepsOf(record);
@@ -469,7 +508,21 @@ export namespace ZerOS {
         }
         if (kind === IrqTestMessage) {
           onIrqTest(record);
+          return;
         }
+        /* 主板送来的设备电平。trng0 和时钟比较器都只送进已有控制器，不等客程序把中断取走。 */
+        if (kind === EntropyLineMessage || kind === ClockLineMessage) {
+          onDeviceLine(record);
+        }
+      }
+
+      function onDeviceLine(record: Record<string, unknown>): void {
+        const line = record["line"];
+        const high = record["high"];
+        if (typeof line !== "number" || !Number.isInteger(line) || typeof high !== "boolean") {
+          return;
+        }
+        noteDeviceLevel(line, high);
       }
 
       /**
@@ -626,15 +679,113 @@ export namespace ZerOS {
         op: string,
         record: Record<string, unknown>,
       ): Promise<CpuIrqTestResult | null> {
+        if (op === "irqStack") {
+          return { ok: true, code: "OK", irqStack: IrqStackWitnessRoot.Hardware.Cpu.irqStackWitness() };
+        }
+        if (op === "preemptLatency") {
+          return { ok: true, code: "OK", preempt: PreemptLatencyRoot.Hardware.Cpu.preemptLatency() };
+        }
+        if (op === "wakeLatency") {
+          return { ok: true, code: "OK", wake: WakeLatencyRoot.Hardware.Cpu.wakeLatency() };
+        }
+        if (op === "absorbPreempt") {
+          const count = readCommandNumber(record["count"]);
+          /* 同一条探针原先最多收 1024 次。一万次只放宽请求上限，不改抢占判定。 */
+          if (count === null || count < 256 || count > 10000) {
+            return { ok: false, code: "INVALID_COMMAND" };
+          }
+          /* 只调用测量探针。没有抢占时的 1 毫秒和 10 万条上限没有改短。 */
+          const report = await RuntimeRoot.Hardware.Cpu.collectAbsorbPreempt(count);
+          return {
+            ok: report.ok,
+            code: report.ok ? "OK" : "ABSORB_PREEMPT",
+            preempt: report,
+          };
+        }
+        if (op === "partialTimer") {
+          /* 只跑半份影子这条注入。不把结果写成门禁通过。 */
+          const report = await RuntimeRoot.Hardware.Cpu.collectPartialTimer();
+          return {
+            ok: report.observed,
+            code: report.observed ? "PARTIAL_OBSERVED" : "PARTIAL_STOPPED",
+            message: report.note,
+            irqStack: report.irqStack,
+            elapsedMs: report.elapsedMs,
+            coreState: report.coreState,
+            preempt: report,
+          };
+        }
+        if (op === "wakeProbe") {
+          const count = readCommandNumber(record["count"]);
+          if (count === null || count < 256 || count > 1024) {
+            return { ok: false, code: "INVALID_COMMAND" };
+          }
+          /* 只调用测量探针。核心先停在让出上才记一次唤醒。 */
+          const report = await RuntimeRoot.Hardware.Cpu.collectWakeLatency(count);
+          return {
+            ok: report.ok,
+            code: report.ok ? "OK" : "WAKE_PROBE",
+            wake: report,
+          };
+        }
+        if (op === "preemptRounds") {
+          const cpu = readCommandNumber(record["cpu"]);
+          const count = readCommandNumber(record["count"]);
+          if (cpu === null || count === null || count < 1 || count > 10000) {
+            return { ok: false, code: "INVALID_COMMAND" };
+          }
+          /* 每一次都走正在取指的 preempt。恢复失败就停，不把没发生的次数算进去。 */
+          let resumed = 0;
+          for (let index = 0; index < count; index += 1) {
+            const ran = await RuntimeRoot.Hardware.Cpu.cycleRunningPreempt(cpu);
+            if (!ran) {
+              break;
+            }
+            resumed += 1;
+          }
+          return {
+            ok: true,
+            code: "OK",
+            rounds: resumed,
+            preempt: PreemptLatencyRoot.Hardware.Cpu.preemptLatency(),
+          };
+        }
+        if (op === "publishCores") {
+          /* 八颗核一起交回私有缓存。进度字还在核心缓冲里时，宿主直接读仍是旧值。 */
+          const flags = ["0", "0", "0", "0", "0", "0", "0", "0"];
+          const jobs: Promise<void>[] = [];
+          for (let cpu = 0; cpu < 8; cpu += 1) {
+            const ordinal = cpu;
+            jobs.push(publishDirtyBounded(ordinal, 2000).then((ok): void => {
+              flags[ordinal] = ok ? "1" : "0";
+            }));
+          }
+          await Promise.all(jobs);
+          return { ok: true, code: "OK", message: flags.join("") };
+        }
         if (op === "coreState") {
           const cpu = readCommandNumber(record["cpu"]);
           if (cpu === null) {
             return { ok: false, code: "INVALID_CPU" };
           }
           const state = debugCoreState(cpu);
-          return state === null
-            ? { ok: false, code: "CORE_NOT_MOUNTED" }
-            : { ok: true, code: "OK", coreState: state };
+          if (state === null) {
+            return { ok: false, code: "CORE_NOT_MOUNTED" };
+          }
+          /* 定时器标志和 maybeTimer 的返回记录都在取指循环里。这里只读，不武装。 */
+          const trace = guestTimerProbeTrace(cpu);
+          return {
+            ok: true,
+            code: "OK",
+            coreState: {
+              ...state,
+              timerArmed: guestTimerArmed(cpu),
+              timerCalls: trace.calls,
+              timerLast: trace.last,
+              timerTransitions: trace.transitions,
+              timerCounts: trace.counts,
+            },
+          };
         }
         if (op === "smpStop") {
           const bytes = new Uint8Array(8);

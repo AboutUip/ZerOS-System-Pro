@@ -1,0 +1,4 @@
+# 路径相对本文件。zdll 只检查路径，不打开旁边的文件。
+module lib.a
+impl a.obr
+zdll a.zdll

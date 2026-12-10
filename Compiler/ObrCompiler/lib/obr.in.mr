@@ -1,0 +1,22 @@
+/* 开发者读控制台的下一行。
+   不替换 obr.io、obr.con、obr.file：它们已有的 home 或路径签名保持原样。
+   这里不收路径，调用方不传 home，也不自己写换行字节。
+   失败是 @Fails，状态用 Status 的枚举名。这一片不是整库升级。 */
+namespace obr {
+namespace in {
+/* 读下一行时调用方能看见的状态。End 跟服务 91 的结束状态是同一个数。
+   调用方写 End，不把 8 拼成负数。Busy 是已经有人在等。
+   Argument 是正文不是合法的 UTF-8，或个数不合理。
+   Again 是客机的 14，不是 -14。认不出的内核状态仍是 Io。 */
+enum Status : long {
+  Io = 5,
+  End = 8,
+  Busy = 11,
+  Argument = 13,
+  Again = 14
+}
+/* 等到控制台的下一行，返回字符串。行尾的换行已经去掉。
+   没有更多输入是 End。这不是 obr::file::line，也不读路径。 */
+@Fails deRfun line(): string;
+}
+}

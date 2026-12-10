@@ -1,0 +1,131 @@
+/* 开发者按下标取出 main 收到的一项。
+   下标 0 是程序名。下标 1 是程序名后面的第一项。
+   下标为负、空数组、或下标越过末尾，是 args 的 Missing。
+   这一份枚举没有 Argument，负数也用 Missing。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 args-at-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/args-at.obr examples/args-at-host.obr lib/obr.args.obr lib/obr.num.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/args-at.obr lib/obr.args.obr lib/obr.num.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.args;
+
+deRfun parts1(string text): array[string] {
+  array[string] args = new array[string](1);
+  args[0] = text;
+  return args;
+}
+
+deRfun parts2(string left, string right): array[string] {
+  array[string] args = new array[string](2);
+  args[0] = left;
+  args[1] = right;
+  return args;
+}
+
+deRfun parts3(string a, string b, string c): array[string] {
+  array[string] args = new array[string](3);
+  args[0] = a;
+  args[1] = b;
+  args[2] = c;
+  return args;
+}
+
+/* 这一条应该走 args 的 Missing。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(array[string] args, long index): int {
+  try {
+    obr::args::at(args, index);
+    return 1;
+  } catch (fail caught) {
+    var[obr::args::Status] status = (obr::args::Status)caught.code;
+    if (status != obr::args::Status::Missing) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    array[string] args = parts3("prog", "-n", "12");
+    /* 下标 0 是程序名。下标 1 是它后面的第一项，不是旗标查找。 */
+    if (obr::args::at(args, 0L) != "prog") {
+      return 3;
+    }
+    if (obr::args::at(args, 1L) != "-n") {
+      return 4;
+    }
+    if (obr::args::at(args, 2L) != "12") {
+      return 5;
+    }
+    /* has、value、number 仍按原来的旗标认这一项。 */
+    if (!obr::args::has(args, "-n")) {
+      return 6;
+    }
+    if (obr::args::value(args, "-n") != "12") {
+      return 7;
+    }
+    if (obr::args::number(args, "-n") != 12L) {
+      return 8;
+    }
+    /* 下标 0 写成 -n。at 交回程序名。has 仍不把程序名当成旗标。 */
+    array[string] named = parts2("-n", "hello");
+    if (obr::args::at(named, 0L) != "-n") {
+      return 9;
+    }
+    if (obr::args::at(named, 1L) != "hello") {
+      return 10;
+    }
+    if (obr::args::has(named, "-n")) {
+      return 11;
+    }
+    if (obr::args::at(parts2("prog", "你好"), 1L) != "你好") {
+      return 12;
+    }
+    /* 空字符串是一项，不是没有这一项。 */
+    if (obr::args::at(parts2("prog", ""), 1L) != "") {
+      return 13;
+    }
+    array[string] only = parts1("prog");
+    if (obr::args::at(only, 0L) != "prog") {
+      return 14;
+    }
+    int saw = refused(only, 1L);
+    if (saw != 0) {
+      return 20 + saw;
+    }
+    array[string] empty = new array[string](0);
+    saw = refused(empty, 0L);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    saw = refused(empty, 1L);
+    if (saw != 0) {
+      return 33 + saw;
+    }
+    saw = refused(args, -1L);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    long min = 0L - 9223372036854775807L - 1L;
+    saw = refused(args, min);
+    if (saw != 0) {
+      return 43 + saw;
+    }
+    /* 长度是 3，下标 3 刚好越过末尾。很大的正下标同样越过。 */
+    saw = refused(args, 3L);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    saw = refused(args, 9223372036854775807L);
+    if (saw != 0) {
+      return 53 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

@@ -1,0 +1,106 @@
+/* 沙盒替身。只和 id-assume.obr 一起编，不是库，也不进客根。
+   真实部署里改用户号由 obr.sys 的 invoke 发出系统调用 105。这里不发。
+   起始：用户号 0，有效用户号 0，组号 0，有效组号 0，能力第 7 位置上。
+   号码 105 才是这次改号。第 0 个参数就是新用户号，原样收下，包括 0 和负数。
+   用户号小于 0：交回 -22，什么都不改。
+   用户号 8：交回 -3，什么都不改。-3 在这里只表示槽对不上，不是说 8 这个用户不存在。
+   有效用户号已经等于新用户号，并且有效组号等于当前真实组号：交回 0，不看能力第 7 位。
+   否则必须有能力第 7 位。没有就交回 -1，什么都不改，也不把根能力装回去。
+   成功时用户号和有效用户号都变成新用户号，组号和有效组号都变成当前真实组号。
+   新用户号是 0 时，许可和有效能力换成根集合。这一替身不展开根集合里有哪些位。
+   其它用户号清掉许可、有效和可继承能力。
+   号码 53 交回记下的用户号，号码 54 交回记下的有效用户号。53 和 54 不是改号。
+   别的号码不是这次调用，不改记下的号，也不改能力。
+   uid 和 euid 仍走原来的 getuid、geteuid。这两份在这里转去 53 和 54，好让库把记下的号读回来。
+   同一份 obr.id 还点着 getpid 和 getgid。例子不调用这两份。替身只给它们留一个能编过的返回。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才写成起始凭证。后面每一次看见同一份。 */
+  static long recordedUid = 0L;
+  static long recordedEuid = 0L;
+  static long recordedGid = 0L;
+  static long recordedEgid = 0L;
+  /* 1 表示能力第 7 位还在。0 表示这一位已经清掉。不是一份能力位清单。 */
+  static long cap7 = 1L;
+  /* 1 表示这一组能力还在，0 表示已经清掉。根集合不在这里逐位展开。 */
+  static long permitted = 1L;
+  static long effective = 1L;
+  static long inheritable = 0L;
+  /* 53 把记下的用户号交回去。不改凭证，也不是改号。 */
+  if (nr == 53L) {
+    return recordedUid;
+  }
+  /* 54 把记下的有效用户号交回去。不改凭证，也不是改号。 */
+  if (nr == 54L) {
+    return recordedEuid;
+  }
+  /* 不是 105 就不是这次改号。不改记下的号，也不改能力。 */
+  if (nr != 105L) {
+    return -1L;
+  }
+  /* 库把后五个参数写成 0。有一个不是 0，就不是这一次改号。 */
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 第 0 个参数就是新用户号。小于 0 交回 -22，四个号和能力都保持原样。 */
+  if (a0 < 0L) {
+    return -22L;
+  }
+  /* 8 交回 -3，只充当槽对不上。不写入。8 不是被这条规则判成不存在的用户。 */
+  if (a0 == 8L) {
+    return -3L;
+  }
+  /* 有效用户号已经是这个号，而且有效组号等于真实组号：成功，不看第 7 位。
+     否则要有能力第 7 位。许可、有效或可继承还留着，也算这一位还在。
+     没有就交回 -1。不改号，也不把许可和有效能力换回根集合。
+     能力没清掉时这一次会成功，例子就不能返回 0。 */
+  long allow = 0L;
+  if (recordedEuid == a0 && recordedEgid == recordedGid) {
+    allow = 1L;
+  } else {
+    if (cap7 != 0L || permitted != 0L || effective != 0L || inheritable != 0L) {
+      allow = 1L;
+    }
+  }
+  if (allow == 0L) {
+    return -1L;
+  }
+  recordedUid = a0;
+  recordedEuid = a0;
+  recordedEgid = recordedGid;
+  if (a0 == 0L) {
+    /* 许可和有效能力换成根集合。不列出根集合的各位。第 7 位按起始的用户号 0 那样置上。 */
+    permitted = 1L;
+    effective = 1L;
+    cap7 = 1L;
+  } else {
+    permitted = 0L;
+    effective = 0L;
+    inheritable = 0L;
+    cap7 = 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::getuid(): long {
+  /* 库里的 uid() 仍调用这一份。转到系统调用 53，读回记下的用户号。 */
+  return obr::sys::invoke(53L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::geteuid(): long {
+  /* 库里的 euid() 仍调用这一份。转到系统调用 54，读回记下的有效用户号。 */
+  return obr::sys::invoke(54L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getpid(): long {
+  /* 例子不调用 pid。留下能编过的返回，不改记下的用户号。 */
+  return 1L;
+}
+
+deRfun obr::sys::getgid(): long {
+  /* 例子不调用 gid。留下能编过的返回，不改记下的用户号。 */
+  return 0L;
+}

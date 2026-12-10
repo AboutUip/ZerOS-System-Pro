@@ -25,12 +25,26 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       const pageBytes = 32768;
-      const lockShared = new SharedArrayBuffer(pageBytes);
-      const lockWords = new BigInt64Array(lockShared);
+      /* 默认缓冲只给同线程测试。真机由主板创建一块，bind 之后 CPU 与 kernelRead 共用。 */
+      let lockShared = new SharedArrayBuffer(pageBytes);
+      let lockWords = new BigInt64Array(lockShared);
 
       /** 32 KiB LockSharedPage 的底层 SAB。CPU 线程内的 NativeCore 直接使用它。 */
       export function smpLockBuffer(): SharedArrayBuffer {
         return lockShared;
+      }
+
+      /**
+       * 换上主板交来的那一块 SAB。
+       * 长度必须是 32 KiB。成功后本模块的原子读写都落到这块上。
+       */
+      export function bindSmpLockBuffer(buffer: SharedArrayBuffer): boolean {
+        if (buffer.byteLength !== pageBytes) {
+          return false;
+        }
+        lockShared = buffer;
+        lockWords = new BigInt64Array(lockShared);
+        return true;
       }
 
       /* -------------------------------------------------------------------- */

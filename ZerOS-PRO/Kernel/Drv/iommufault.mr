@@ -1,0 +1,59 @@
+/* 使能并读到 Ready 之后，只观察宿主已经记下的那一笔故障。
+   先把调用方给的位址交给 iommureadyStatus。那个口返回 Closed、Rejected 或 NotReady 时，原样交回这个结果，不去读 FAULT_STATUS，也不读 FAULT_ADDR。
+   只有那个口返回 Ready，宿主才能在客程序返回之后、客程序读故障之前，对这一台设备做一次翻译。
+   客程序自己不发起翻译，不建页表，不绑定域，不写故障中断使能，也不登记中断线。
+   宿主记下故障之后，这里才各读一次 FAULT_STATUS 和 FAULT_ADDR。
+   FAULT_STATUS 是 IommuRegister.FaultStatus，偏移 0x008。FAULT_ADDR 是 IommuRegister.FaultAddr，偏移 0x00C。
+   Valid 是 FaultStatusBit.Valid，即 0x1。OutOfRange 是 FaultStatusBit.OutOfRange，即 0x2。
+   这两位都在，并且 FAULT_ADDR 等于自检空指针保护区里第一次失败的那个 IOVA，才是 Fault。
+   其余读回是 NotFault。NotFault 不是成功。
+   窗口位址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
+   ziommu.obr 是软件域表，不驱动这一台设备。这一刀只观察这一笔故障，驱动阶段还没有做完。
+
+   1. 结果
+   2. 故障寄存器与原因位
+   3. 这一笔 IOVA
+   4. 就绪口与故障口 */
+
+import iommuready;
+
+/* Ready 与 IommureadyResult::Ready 同是 0。它只表示使能口已经读到 Ready 位，这一刀还不读故障寄存器。
+   Closed、Rejected、NotReady 与使能口的三个结果同号。交回它们时不读 FAULT_STATUS，也不读 FAULT_ADDR。
+   Fault 是 FAULT_STATUS 里 Valid 与 OutOfRange 都为 1，并且 FAULT_ADDR 等于这一笔 IOVA。
+   NotFault 是这两项对不上。它不是成功，也不把驱动阶段记成做完。 */
+enum IommufaultResult: long {
+  Ready = 0,
+  Closed = -5,
+  Rejected = 1,
+  NotReady = 2,
+  Fault = 3,
+  NotFault = 4
+}
+
+/* 字节偏移相对窗口起点。这一刀只读这两个只读字，各一次。 */
+enum IommufaultReg: long {
+  FaultStatus = 0x008,
+  FaultAddr = 0x00C
+}
+
+/* 数值与 FaultStatusBit 的 Valid、OutOfRange 相同。只拿它们核对读到的 32 位字，不拿它们写寄存器。 */
+enum IommufaultBit: long {
+  Valid = 0x1,
+  OutOfRange = 0x2
+}
+
+/* 自检 null-guard 里第一次失败的翻译地址。它落在已经公布的 GuardBytes 下面。
+   不把同一次自检里后来的 0xFFFF 再写一份，也不把 GuardBytes 本身当成第二笔地址。 */
+enum IommufaultIova: long {
+  GuardMiss = 0
+}
+
+/* baseBit 交给 iommureadyStatus。使能口返回 Closed、Rejected 或 NotReady 时原样交回，并且不读故障寄存器。
+   使能口返回 Ready 时也只交回 Ready。status 留下使能口写下的 STATUS；没读到时是 0。
+   故障寄存器要等宿主记下那一笔之后，再由 iommufaultTake 来读。 */
+deRfun iommufaultReady(long baseBit, long* status): long;
+
+/* 各读一次 FAULT_STATUS 和 FAULT_ADDR。
+   Valid 与 OutOfRange 同时置位，且地址等于 IommufaultIova::GuardMiss，返回 Fault。
+   否则返回 NotFault。不再读第二次，也不写设备。 */
+deRfun iommufaultTake(long* faultStatus, long* faultAddr): long;

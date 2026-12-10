@@ -1,0 +1,41 @@
+/* 按路径运行 run-child，等到的状态应当是 7。
+   没有 /no/such/run-seven 时 try 接住 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。下标 0 是被运行程序的程序名 seven，不是路径。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler），调用方这一份：
+   obrc examples/run-status.obr lib/obr.run.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+   被运行的那一份要按核心 4 另编，再包成 ZZAP，放到路径指向的文件。
+   调用方自己要在核心 4 以外，核心 4 才能装入。 */
+#VERSION 2
+import obr.run;
+
+deRfun main(): int {
+  array[string] args = new array[string](2);
+  args[0] = "seven";
+  args[1] = "go";
+  try {
+    long status = obr::run::status("/boot/p2a/bin/4/seven", args);
+    if (status != 7L) {
+      return 2;
+    }
+  } catch (fail failed) {
+    return 3;
+  }
+  try {
+    long again = obr::run::status("/no/such/run-seven", args);
+    if (again >= 0L) {
+      return 4;
+    }
+  } catch (fail missed) {
+    var[obr::run::Status] code = (obr::run::Status)missed.code;
+    if (code != obr::run::Status::Missing) {
+      return 5;
+    }
+  }
+  return 0;
+}

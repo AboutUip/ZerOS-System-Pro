@@ -1,0 +1,41 @@
+/* 字体面的函数体。三条都收成已有的 gpu.accel，不新增中央处理器指令，也不解码 UTF-8。
+   整数参数已经在 r1 起，先 itof；用不到的 double 参数是 0。face 把 r6 拷回 r0。 */
+import obr.font;
+
+deRfun obr::font::face(long address, long octets, long ppem): long {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 40
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+deRfun obr::font::select(long face, long x, long y): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 41
+    gpu.accel r6, r0, r1, r2, r3, r4
+  }
+}
+
+deRfun obr::font::draw(long address, long count): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    place r3, 0
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 42
+    gpu.accel r6, r0, r1, r2, r3, r4
+  }
+}

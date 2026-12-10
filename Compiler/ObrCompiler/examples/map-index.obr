@@ -1,0 +1,20 @@
+/* 映射下标：写入、读回、覆盖已有键。覆盖不增加个数，新键才增加。结果 41。 */
+deRfun main(): int {
+  map[string, long] cfg = new map[string, long]();
+  cfg["hz"] = 30L;
+  long hz = cfg["hz"];
+  if (hz != 30L) return 1;
+  if (length(cfg) != 1) return 2;
+  cfg["hz"] = 60L;
+  if (cfg["hz"] != 60L) return 3;
+  if (length(cfg) != 1) return 4;
+  cfg["w"] = 1L;
+  if (length(cfg) != 2) return 5;
+  map[long, long] table = new map[long, long]();
+  table[19L] = 20L;
+  if (table[19L] != 20L) return 6;
+  table[19L] = 21L;
+  if (table[19L] != 21L) return 7;
+  if (length(table) != 1) return 8;
+  return 41;
+}

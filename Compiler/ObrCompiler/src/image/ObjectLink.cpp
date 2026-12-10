@@ -204,6 +204,10 @@ void emitEntry(std::ostringstream& text, std::vector<DebugSite>& sites, bool sha
     if (!views[index].labelAt.contains("__const_init")) continue;
     emitText("link r6, " + finalName(index, "__const_init"));
   }
+  if (mainObject < views.size() && views[mainObject].labelAt.contains("__main_args")) {
+    emitText("call " + finalName(mainObject, "__main_args"));
+    emitText("or r1, r0, r0");
+  }
   emitText("call " + finalName(mainObject, mainLabel));
   emitText("halt");
 }

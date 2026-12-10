@@ -34,6 +34,8 @@ export namespace ZerOS {
       const NativeRdi = RegisterRoot.Hardware.Cpu.NativeRdi;
       const NativeR11 = RegisterRoot.Hardware.Cpu.NativeR11;
       const nativeEscapeArity = EscapeRoot.Hardware.Cpu.nativeEscapeArity;
+      const NativeEscapeMove = EscapeRoot.Hardware.Cpu.NativeEscapeMove;
+      const NativeEscapeAidx = EscapeRoot.Hardware.Cpu.NativeEscapeAidx;
       const compatUserBit = CompatRoot.Hardware.Cpu.compatUserBit;
       const compatUserOfBit = CompatRoot.Hardware.Cpu.compatUserOfBit;
       const compatFlags = CompatRoot.Hardware.Cpu.compatFlags;
@@ -238,8 +240,20 @@ export namespace ZerOS {
         return value;
       }
 
-      function readImm(port: NativeOctetPort, bit: bigint, count: number): bigint | null {
-        if (port.loadWide !== undefined && (count === 4 || count === 8)) {
+      /** 指令流上的一个八位组。代码副本里有就用副本，客内存里的同号地址不从这里读。 */
+      function readStreamOctet(port: NativeOctetPort, bit: number): number | null {
+        const coded = port.codeByte?.(bit);
+        if (coded !== undefined) {
+          if (!Number.isInteger(coded) || coded < 0 || coded > 255) {
+            return null;
+          }
+          return coded;
+        }
+        return readOctetNumber(port, bit);
+      }
+
+      function readImm(port: NativeOctetPort, bit: bigint, count: number, stream = false): bigint | null {
+        if (!stream && port.loadWide !== undefined && (count === 4 || count === 8)) {
           const wide = port.loadWide(bit, count);
           if (wide !== null && wide.hit) {
             if (!wide.ok) {
@@ -249,13 +263,13 @@ export namespace ZerOS {
             return wide.value & mask;
           }
         }
-        if (port.loadNumber !== undefined && count >= 1 && count <= 8) {
+        if ((stream || port.loadNumber !== undefined) && count >= 1 && count <= 8) {
           const cursor = Number(bit);
           if (Number.isSafeInteger(cursor) && cursor >= 0 && (cursor & 7) === 0) {
             wordBytes.fill(0);
             let at = cursor;
             for (let index = 0; index < count; index += 1) {
-              const octet = readOctetNumber(port, at);
+              const octet = stream ? readStreamOctet(port, at) : readOctetNumber(port, at);
               if (octet === null) {
                 return null;
               }
@@ -267,7 +281,8 @@ export namespace ZerOS {
         }
         let value = 0n;
         for (let index = 0; index < count; index += 1) {
-          const octet = readOctet(port, bit + BigInt(index) * 8n);
+          const at = bit + BigInt(index) * 8n;
+          const octet = stream ? readStreamOctet(port, Number(at)) : readOctet(port, at);
           if (octet === null) {
             return null;
           }
@@ -413,6 +428,14 @@ export namespace ZerOS {
           const port = readerPort;
           if (port === null) {
             return null;
+          }
+          const coded = port.codeByte?.(this.cursor);
+          if (coded !== undefined) {
+            if (!Number.isInteger(coded) || coded < 0 || coded > 255) {
+              return null;
+            }
+            this.cursor += 8;
+            return coded;
           }
           const value = readerNumeric && port.loadNumber !== undefined
             ? readOctetNumber(port, this.cursor)
@@ -661,6 +684,143 @@ export namespace ZerOS {
           return null;
         }
         return state.reg[index] ?? 0n;
+      }
+
+      /**
+       * 一条 move 把给出的八位组一次搬完。上限 268435456，1 MiB 不用再拆。
+       * 个数为 0 写成 0；负数或超上限写成 -22，这两种都不碰存储。
+       * 地址没按 8 位对齐，或区间越出这条口的位元线，则整条失败，结果寄存器保持原值。
+       * 口上有 moveOctets 时由宿主一次搬完；没有时才逐个八位组，方向躲开重叠。
+       */
+      function applyMove(
+        state: NativeState,
+        port: NativeOctetPort,
+        dest: number,
+        toReg: number,
+        fromReg: number,
+        countReg: number,
+      ): boolean {
+        const to = regAt(state, toReg);
+        const from = regAt(state, fromReg);
+        const countRaw = regAt(state, countReg);
+        if (to === null || from === null || countRaw === null || !Number.isInteger(dest) || dest < 0 || dest > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        if (count < 0n || count > 268435456n) {
+          state.reg[dest] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n) {
+          state.reg[dest] = 0n;
+          return true;
+        }
+        if (to < 0n || from < 0n || to % 8n !== 0n || from % 8n !== 0n) {
+          lastReject = "move align";
+          return false;
+        }
+        const span = count * 8n;
+        if (to + span > port.limitBit || from + span > port.limitBit) {
+          lastReject = "move range";
+          return false;
+        }
+        const toNum = Number(to);
+        const fromNum = Number(from);
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(toNum) || !Number.isSafeInteger(fromNum) || !Number.isSafeInteger(countNum)) {
+          lastReject = "move width";
+          return false;
+        }
+        if (port.moveOctets !== undefined) {
+          if (!port.moveOctets(fromNum, toNum, countNum)) {
+            lastReject = "move port";
+            return false;
+          }
+          state.reg[dest] = count;
+          return true;
+        }
+        const backward = toNum > fromNum && toNum < fromNum + countNum * 8;
+        const step = backward ? -1 : 1;
+        const start = backward ? countNum - 1 : 0;
+        const stop = backward ? -1 : countNum;
+        for (let index = start; index !== stop; index += step) {
+          const fromBit = fromNum + index * 8;
+          const toBit = toNum + index * 8;
+          const value = port.loadNumber !== undefined
+            ? readOctetNumber(port, fromBit)
+            : readOctet(port, BigInt(fromBit));
+          if (value === null) {
+            lastReject = "move octet";
+            return false;
+          }
+          if (port.storeNumber !== undefined) {
+            port.storeNumber(toBit, value);
+          } else {
+            port.store(BigInt(toBit), value);
+          }
+        }
+        state.reg[dest] = count;
+        return true;
+      }
+
+      /**
+       * 数组元素位地址，和 obrcidx 的成功公式相同：对象加 64，再加下标乘 64。
+       * 空指针停机，不改任何寄存器。下标为负或大于等于长度时不写元素地址。
+       * 结果字节第 7 位为 0：rax 写成 -1 并停机。为 1：不改 rax，rdi（ZAP 的 r1）写成 1，继续。
+       * 成功且第 7 位为 1 时，rdi 写成 0，编译器据此知道这次成功。地址没对齐或读不到长度则整条失败。
+       */
+      function applyAidx(
+        state: NativeState,
+        port: NativeOctetPort,
+        rawDest: number,
+        arrayReg: number,
+        indexReg: number,
+      ): "cont" | "halt" | "fault" {
+        if ((rawDest & 0x70) !== 0 || arrayReg > 15 || indexReg > 15) {
+          lastReject = "aidx reg";
+          return "fault";
+        }
+        const signal = (rawDest & 0x80) !== 0;
+        const dest = rawDest & 0x0f;
+        if (signal && dest === NativeRdi) {
+          lastReject = "aidx status";
+          return "fault";
+        }
+        const arrayRaw = regAt(state, arrayReg);
+        const indexRaw = regAt(state, indexReg);
+        if (arrayRaw === null || indexRaw === null) {
+          lastReject = "aidx reg";
+          return "fault";
+        }
+        const arrayBits = wrap(arrayRaw);
+        const indexSigned = signed(wrap(indexRaw));
+        if (signed(arrayBits) === 0n) {
+          return "halt";
+        }
+        if (signed(arrayBits) < 0n || arrayBits % 8n !== 0n) {
+          lastReject = "aidx align";
+          return "fault";
+        }
+        const lengthRaw = readImm(port, arrayBits, 8);
+        if (lengthRaw === null) {
+          lastReject = "aidx length";
+          return "fault";
+        }
+        const length = signed(lengthRaw);
+        if (indexSigned < 0n || indexSigned >= length) {
+          if (signal) {
+            state.reg[NativeRdi] = 1n;
+            return "cont";
+          }
+          state.reg[NativeRax] = wrap(-1n);
+          return "halt";
+        }
+        const address = wrap(arrayBits + 64n + indexSigned * 64n);
+        state.reg[dest] = address;
+        if (signal) {
+          state.reg[NativeRdi] = 0n;
+        }
+        return "cont";
       }
 
       function writeCount(port: NativeOctetPort, bit: bigint, value: bigint, count: number): boolean {
@@ -1326,6 +1486,37 @@ export namespace ZerOS {
             if (esc === null) {
               return "fault";
             }
+            /* move 只碰八位组口，这一拍里做完再取下一条，不交给核心转义。 */
+            if (esc === NativeEscapeMove) {
+              const regs: number[] = [];
+              for (let index = 0; index < 4; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applyMove(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            /* aidx 在这一拍里算完元素位地址。越界要么停机，要么只改 rdi，不交给核心转义。 */
+            if (esc === NativeEscapeAidx) {
+              const rawDest = source.take();
+              const arrayReg = source.take();
+              const indexReg = source.take();
+              if (rawDest === null || arrayReg === null || indexReg === null) {
+                return "fault";
+              }
+              const outcome = applyAidx(state, port, rawDest, arrayReg, indexReg);
+              if (outcome === "fault") {
+                return "fault";
+              }
+              state.rip = source.at;
+              return outcome;
+            }
             const arity = nativeEscapeArity(esc);
             if (arity === null) {
               return "fault";
@@ -1461,7 +1652,7 @@ export namespace ZerOS {
           const dest = (opcode & 7) + (rexB ? 8 : 0);
           /* 没有 W 时立即数只有 4 个八位组，写入后高 32 位是 0。有 W 时仍是 8 个。两种都不改标志。 */
           const count = rexW ? 8 : 4;
-          const imm = readImm(port, source.at, count);
+          const imm = readImm(port, source.at, count, true);
           if (imm === null) {
             return "fault";
           }
@@ -1580,7 +1771,7 @@ export namespace ZerOS {
           if (modrm === null || (modrm >> 6) !== 3) {
             return "fault";
           }
-          const raw = readImm(port, source.at, 4);
+          const raw = readImm(port, source.at, 4, true);
           if (raw === null) {
             return "fault";
           }
@@ -1809,7 +2000,7 @@ export namespace ZerOS {
               return "fault";
             }
           }
-          const raw = readImm(port, source.at, 4);
+          const raw = readImm(port, source.at, 4, true);
           if (raw === null) {
             return "fault";
           }
@@ -1845,7 +2036,7 @@ export namespace ZerOS {
           || opcode === 0x31 || opcode === 0x33 || opcode === 0x39 || opcode === 0x3b
           || opcode === 0x89 || opcode === 0x8b || opcode === 0x8d;
         if (opcode === 0x05 || opcode === 0x0d || opcode === 0x25 || opcode === 0x2d || opcode === 0x35 || opcode === 0x3d) {
-          const raw = readImm(port, source.at, 4);
+          const raw = readImm(port, source.at, 4, true);
           if (raw === null) {
             return "fault";
           }

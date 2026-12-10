@@ -13,6 +13,8 @@ Toolchain/Dist/
 # sibling, -shared writes a .zdll.
 Compiler/**/build/
 Compiler/**/*.exe
+# MinGW runtime copied beside a local g++ obrc. Not source.
+*.dll
 Compiler/**/*.o
 Compiler/**/*.obj
 Compiler/**/*.zap

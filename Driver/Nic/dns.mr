@@ -1,0 +1,47 @@
+/* 用已经打开的 UDP 查一个名字的 IPv4。
+   函数体在 dns.obr。地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   不做这些事：不打开网卡，不配置线，不发 DHCP，不解析 A 以外的记录，
+   也不自己组以太网帧。查询经 net::udpSend 发出，应答经 net::udpRecv 取回。 */
+
+import net;
+
+namespace dns {
+/* 域名服务端口。查询发往这个端口，本机源端口不是它。 */
+const long Port = 53L;
+/* 本驱动发出的 UDP 源端口。没有硬件随机数，两次查询共用这一个。 */
+const long ClientPort = 53000L;
+/* 查询里的 16 位事务号。应答必须原样带回，否则那一包不是这次问的。 */
+const long QueryId = 4660L;
+/* 8.8.8.8。网关没有交回 A 记录时再问这一处。 */
+const long Public = 8L * 16777216L + 8L * 65536L + 8L * 256L + 8L;
+/* 一条 UDP 载荷最多这么多个八位组。超出的名字直接拒绝，不截断。 */
+const long PayloadMax = 512L;
+/* resolve 把查询写在调用者窗口的这个位偏移。躲开发送帧、接收帧和 UDP 回拷。 */
+const long QueryAt = 212992L;
+
+/* 把 name 编成一条 A 查询，写到 buffer。id 是事务号，必须落在 0 到 65535。
+   标志只置 RD，问题一个，类型 A，类 IN。不写压缩指针。
+   成功返回写下的八位组数。名字为空、标签不合法、id 不合法、
+   buffer 没有按 8 位对齐，或结果超过 PayloadMax 时返回 -7。
+   失败时 buffer 一个八位组都不改。 */
+deRfun encode(long buffer, string name, long id): long;
+
+/* 从一段 UDP 载荷里读应答。payload 是第一个八位组的位地址，length 是八位组数。
+   事务号必须等于 id。QR 必须是应答。问题名和 name 相同，不区分大小写。
+   只接受答案区里类型 A、类 IN、数据长度正好 4 的记录，写出第一份 IPv4。
+   成功返回 0。报文结构合法但没有这样的记录时返回 1，*ip 保持原样。
+   截断、压缩成环、事务号不对、不是应答、问题不是这一条，
+   或 A 记录长度不是 4 时返回 -7，*ip 保持原样。
+   不读下标大于等于 length 的八位组。length 超过 2048 也返回 -7。 */
+deRfun read(long payload, long length, long id, string name, long* ip): long;
+
+/* 先问 cfg.gateway 的 53 端口，再在没有 A 记录时问 Public。
+   名字用 encode 检查。不合法就返回 -7，一次也不发送。
+   8.8.8.8 往往不在本网段。udpSend 按目的地址做 ARP。
+   若这一次已经从网关学到 MAC，就把它记成 Public 的下一跳再调用 udpSend：
+   以太网目的是网关，IPv4 目的仍是 8.8.8.8。没有这份 MAC 时仍直接 ARP 8.8.8.8。
+   成功返回 1（网关回答）或 2（Public 回答），并写出 IPv4。
+   两处都没有合格的 A 记录时返回 -4。失败时 *ip 保持调用前的值。
+   只调用 net::udpSend 和 net::udpRecv。timeoutMs 是每一处收取的上限。 */
+deRfun resolve(long home, NetConfig cfg, string name, long timeoutMs, long* ip): long;
+}

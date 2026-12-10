@@ -1,0 +1,77 @@
+/* 开发者把一个信号交给一个进程。
+   沙盒替身在系统调用 62、后四个参数都是 0 时：
+   进程号 1000、信号 1 记下这个信号，置上信号 1 的待处理位，再交回 0。
+   进程号 999、信号 1 交回 -3。进程号 1000、信号 63 交回 -22。
+   第二个参数是 0 时，替身不交回 0、-3 或 -22。
+   post(1000, 1) 必须成功，调用方不检查返回的 0。
+   post(999, 1) 必须是 Missing，号码 50。
+   post(1000, 63) 必须是 Argument，号码 51。
+   post(1000, 0) 必须是 Argument，号码 51，并且替身没有被调用。
+   信号 0 若进了替身，替身交回的不是 -22，这里就会得到 Denied，而不是 Argument。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改已有签名。probe 仍是信号 0 的问题。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/signal-post.obr examples/signal-post-host.obr lib/obr.signal.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-post.obr lib/obr.signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.signal;
+
+deRfun main(): int {
+  try {
+    try {
+      /* 1000 收到信号 1。成功时没有值要检查。失败说明没有把 0 当成已经置位。 */
+      obr::signal::post(1000L, 1L);
+    } catch (fail bad) {
+      return 1;
+    }
+    try {
+      /* 999 必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::signal::post(999L, 1L);
+      return 2;
+    } catch (fail bad) {
+      if (bad.code != 50L) {
+        return 3;
+      }
+      var[obr::signal::Status] status = (obr::signal::Status)bad.code;
+      if (status != obr::signal::Status::Missing) {
+        return 4;
+      }
+    }
+    try {
+      /* 63 不在 0 到 62。必须送进调用，再收成 Argument。 */
+      obr::signal::post(1000L, 63L);
+      return 5;
+    } catch (fail bad) {
+      if (bad.code != 51L) {
+        return 6;
+      }
+      var[obr::signal::Status] status = (obr::signal::Status)bad.code;
+      if (status != obr::signal::Status::Argument) {
+        return 7;
+      }
+    }
+    try {
+      /* 信号 0 必须在调用前失败。成功或 Denied 都说明送进了替身，或没有收成 Argument。 */
+      obr::signal::post(1000L, 0L);
+      return 8;
+    } catch (fail bad) {
+      if (bad.code != 51L) {
+        return 9;
+      }
+      var[obr::signal::Status] status = (obr::signal::Status)bad.code;
+      if (status != obr::signal::Status::Argument) {
+        return 10;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

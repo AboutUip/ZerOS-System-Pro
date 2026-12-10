@@ -1,0 +1,80 @@
+/* 开发者把一段文字追加到文件末尾的正例。
+   文件里已有 hello。追加 ! 之后读回来是 hello!。
+   空追加不把原来的正文换掉。没有的路径可以建立。
+   路径是目录、父目录没有，try 接住，状态和枚举名比较。
+   同一份里，write 仍把 /new 整段换掉，再追加才接在后面。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。路径和正文都是字符串。
+   沙盒里要和 append-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc examples/file-append.obr examples/append-host.obr lib/obr.file.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/file-append.obr lib/obr.file.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.file;
+
+deRfun main(): int {
+  try {
+    obr::file::append("/note", "!");
+    string back = obr::file::read("/note");
+    if (back != "hello!") {
+      return 2;
+    }
+    /* 空文字不截断。若这里整段换掉，读回来的就不是 hello!。 */
+    obr::file::append("/note", "");
+    back = obr::file::read("/note");
+    if (back != "hello!") {
+      return 3;
+    }
+    obr::file::append("/new", "hi");
+    if (obr::file::read("/new") != "hi") {
+      return 4;
+    }
+    /* write 仍是整段换掉。后面的追加接在换过的正文后面。 */
+    obr::file::write("/new", "ab");
+    if (obr::file::read("/new") != "ab") {
+      return 5;
+    }
+    obr::file::append("/new", "c");
+    if (obr::file::read("/new") != "abc") {
+      return 6;
+    }
+    try {
+      obr::file::append("/demo", "x");
+      return 7;
+    } catch (fail notFile) {
+      var[obr::file::Status] status = (obr::file::Status)notFile.code;
+      if (status != obr::file::Status::NotFile) {
+        return 8;
+      }
+    }
+    try {
+      obr::file::append("/gone/out", "x");
+      return 9;
+    } catch (fail parent) {
+      var[obr::file::Status] status = (obr::file::Status)parent.code;
+      if (status != obr::file::Status::NotDirectory) {
+        return 10;
+      }
+    }
+    try {
+      string leaked = obr::file::read("/gone/out");
+      if (length(leaked) >= 0) {
+        return 11;
+      }
+    } catch (fail stillGone) {
+      var[obr::file::Status] status = (obr::file::Status)stillGone.code;
+      if (status != obr::file::Status::Missing) {
+        return 12;
+      }
+    }
+    if (obr::file::read("/note") != "hello!") {
+      return 13;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

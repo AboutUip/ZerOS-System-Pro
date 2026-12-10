@@ -1,0 +1,65 @@
+/* 沙盒替身。只和 group-join.obr 一起编，不是库，也不进客根。
+   真实部署里进程组由 obr.sys 的 invoke 发出系统调用 140。这里不发。
+   号码是 140，第一个参数是 0，后四个参数都是 0 时：
+   第二个参数 7 把进程组号记成 7，会话号保持 1，再交回 0。
+   会话号要已经是 1。这一次不改它。
+   第二个参数 8 交回 -1，不改进程组，也不改会话号。
+   第二个参数 999 交回 -3，不改进程组。
+   第二个参数 -1 交回 -22，不改进程组。
+   第二个参数是 0 时不接受。不交回 0、-3 或 -22，也不改进程组。
+   这样 join 若把组号 0 送进来，调用方得到的不是 Argument。
+   号码不是 140，或第一个参数不是 0，或后四个参数有一个不是 0 时，同样不接受，不改进程组。
+   每一次进入都记一次。第二个参数是 0 再单独记一次。例子用这两笔记下替身有没有被叫到。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+/* 和例子读写的是同一处。位地址，相邻一笔隔 64 位。名字和例子里的常量分开，编译单元不能重复。 */
+const long RecordPgid = 67108864L;
+const long RecordSid = 67108928L;
+const long RecordCalls = 67108992L;
+const long RecordZero = 67109056L;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long* pgid = (long*)RecordPgid;
+  long* sid = (long*)RecordSid;
+  long* calls = (long*)RecordCalls;
+  long* zero = (long*)RecordZero;
+  /* 一进替身就记一次。组号 0 若被送来，后面的次数对不上，例子不会当成 Argument。 */
+  *calls = *calls + 1L;
+  /* 第二个参数是 0 就不是加入别的组。不交回成功、缺席或参数三种结果，也不改进程组。 */
+  if (a1 == 0L) {
+    *zero = *zero + 1L;
+    return -1L;
+  }
+  if (nr != 140L || a0 != 0L) {
+    return -1L;
+  }
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 同一会话里的组 7。记下进程组号。会话号保持调用前的 1，不写成别的数。 */
+  if (a1 == 7L) {
+    if (*sid != 1L) {
+      return -1L;
+    }
+    *pgid = 7L;
+    if (*pgid != 7L || *sid != 1L) {
+      return -1L;
+    }
+    return 0L;
+  }
+  /* 组 8 和当前进程不是同一会话。-1 不让 join 成功，也不改进程组。 */
+  if (a1 == 8L) {
+    return -1L;
+  }
+  /* 999 没有这个进程。-3 不让 join 成功，也不改进程组。 */
+  if (a1 == 999L) {
+    return -3L;
+  }
+  /* 负数 -1 是不合法的组号。-22 交给库收成 Argument。不改进程组。 */
+  if (a1 == -1L) {
+    return -22L;
+  }
+  return -1L;
+}

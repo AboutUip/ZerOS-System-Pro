@@ -1,0 +1,56 @@
+/* 把已经打开的类型 4 链路上的域名解析接成一次 HTTP GET。
+   函数体在 fetch.obr。地址都是 ZMP1 位地址。
+   不做这些事：不扫描无线网络，不连接别的网络，不写密码，
+   不调用 dhcp::nameServer，也不把某一份 IPv4 写死在源码里。
+   目的地址只来自 dns::resolve 写出的那一个字。
+
+   结果写在调用者窗口的 ResultAt 起，每个字 64 位：
+   0 类型 4 的 MAC。
+   1 解析到的 IPv4；没解析到是 0。
+   2 状态。走到 GET 之后是状态码或 httpreq::get 的负数；
+     更早失败时是当时那一步的返回值。
+   3 阶段。1 类型 4，2 DHCP，3 DNS，4 连接，5 已经调用 GET。
+   4 本机 IPv4。5 网关。6 DHCP 掩码。
+   7 响应体八位组数。还没有是 -1；头后面一个八位组都没有是 0。
+   8 这次 recv 收下的响应八位组数。还没有是 -1。
+   9 由掩码从高位连续 1 算出的前缀长度。 */
+
+namespace fetch {
+const long ResultAt = 65536L;
+const long WordMac = 0L;
+const long WordAddress = 1L;
+const long WordStatus = 2L;
+const long WordStage = 3L;
+const long WordIp = 4L;
+const long WordGateway = 5L;
+const long WordMask = 6L;
+const long WordBody = 7L;
+const long WordGot = 8L;
+const long WordPrefix = 9L;
+const long WordCount = 10L;
+
+const long StageStation = 1L;
+const long StageDhcp = 2L;
+const long StageDns = 3L;
+const long StageConnect = 4L;
+const long StageGet = 5L;
+
+/* 查询的名字同时当作 Host。路径是站点根。端口是 HTTP。 */
+const string HostName = "example.com";
+const string Path = "/";
+const long Port = 80L;
+
+/* 每一跳的等待。DNS 的这个数是 dns::resolve 里每一处服务器的上限。 */
+const long DhcpWait = 8000L;
+const long DnsWait = 8000L;
+const long ConnectWait = 8000L;
+const long BodyWait = 4000L;
+
+/* 先 wifi::station 读类型 4，再 dhcp::request。
+   然后 dns::resolve 查 HostName。返回值是 1 或 2 时，用它写出的 IPv4
+   做 tcp::connect 的目的地址，端口是 Port。
+   连上之后 httpreq::get，目标是 Path，Host 仍是 HostName。
+   成功返回状态码。任何一步失败返回当时的负数，后面的步骤不做。
+   home 不合法返回 -7，并且不碰网卡。 */
+deRfun run(long home): long;
+}

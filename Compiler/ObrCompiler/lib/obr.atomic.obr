@@ -1,0 +1,12 @@
+/* load 与 store。只做 volatile 字的读写，客程序写成 `return *p` 和 `*p = value` 就是这一份。
+   不做 fence、cas、fetchAdd：那三份在 -pie 里是 svc，在裸映像里是 dwell 0 或停机，
+   一份函数体发不出两种。内存序是编译期标注，这里不读，不发栅栏，也不写进访存指令。 */
+import obr.atomic;
+
+deRfun obr::atomic::load(volatile long* p, long order): long {
+  return *p;
+}
+
+deRfun obr::atomic::store(volatile long* p, long value, long order): void {
+  *p = value;
+}

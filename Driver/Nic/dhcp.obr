@@ -1,0 +1,509 @@
+/* 在已经打开的以太网上做 DHCPv4 四步交换。
+   只做这一件事：组 DHCPDISCOVER / DHCPREQUEST，从收到的以太网帧里读 OFFER / ACK。
+   不做这些事：不配置网卡，不解析 HTTP，不发 ARP 或 ICMP，不读配置文件里的地址，
+   也不把地址写进扫描帧。request 只从 ACK 的 yiaddr、选项 1、选项 3 写出本机地址、掩码和网关。
+   nameServer 再从同一帧的选项 6 写出第一个 IPv4。没有这一项时四个出参保持原样。
+   这些数只在 nic 交来的帧里，本文件不向路由器索取租约。
+
+   帧是 Ethernet II + 固定 20 八位组的 IPv4 + UDP。客户端口 68，服务器口 67。
+   BOOTP 固定部分 236 八位组，魔数 99 130 83 99，后面是选项。整段 DHCP 补到 300，
+   于是以太网帧是 342 个八位组。校验和是 16 位反码，算法与 net 的 UDP 相同。
+   发送放在 home + 131072，接收放在 home + 163840。调用方要先把线打开。 */
+
+import dhcp;
+import nic;
+import memory;
+import obr.os;
+
+const long DhcpBytes = 342L;
+const long DhcpMagic = 1669485411L;
+const long DhcpBroadcastMac = 281474976710655L;
+const long DhcpBroadcastIp = 4294967295L;
+const long DhcpOffer = 2L;
+const long DhcpAck = 5L;
+const long DhcpDiscover = 1L;
+const long DhcpRequestKind = 3L;
+
+deRfun dhcpU8(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun dhcpPut8(long base, long offset, long value): void {
+  long octet = value % 256L;
+  if (octet < 0L) {
+    octet = octet + 256L;
+  }
+  memory::storeOctet(octet, base + offset * 8L);
+}
+
+deRfun dhcpPut16(long base, long offset, long value): void {
+  dhcpPut8(base, offset, value / 256L);
+  dhcpPut8(base, offset + 1L, value);
+}
+
+deRfun dhcpPut32(long base, long offset, long value): void {
+  dhcpPut8(base, offset, value / 16777216L);
+  dhcpPut8(base, offset + 1L, value / 65536L);
+  dhcpPut8(base, offset + 2L, value / 256L);
+  dhcpPut8(base, offset + 3L, value);
+}
+
+deRfun dhcpGet16(long base, long offset): long {
+  return dhcpU8(base + offset * 8L) * 256L + dhcpU8(base + (offset + 1L) * 8L);
+}
+
+deRfun dhcpGet32(long base, long offset): long {
+  return dhcpU8(base + offset * 8L) * 16777216L
+    + dhcpU8(base + (offset + 1L) * 8L) * 65536L
+    + dhcpU8(base + (offset + 2L) * 8L) * 256L
+    + dhcpU8(base + (offset + 3L) * 8L);
+}
+
+deRfun dhcpPutMac(long base, long offset, long mac): void {
+  dhcpPut8(base, offset, mac / 1099511627776L);
+  dhcpPut8(base, offset + 1L, mac / 4294967296L);
+  dhcpPut8(base, offset + 2L, mac / 16777216L);
+  dhcpPut8(base, offset + 3L, mac / 65536L);
+  dhcpPut8(base, offset + 4L, mac / 256L);
+  dhcpPut8(base, offset + 5L, mac);
+}
+
+deRfun dhcpGetMac(long base, long offset): long {
+  long value = 0L;
+  long index = 0L;
+  while (index < 6L) {
+    value = value * 256L + dhcpU8(base + (offset + index) * 8L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun dhcpFold(long sum): long {
+  while (sum / 65536L > 0L) {
+    sum = sum % 65536L + sum / 65536L;
+  }
+  return sum;
+}
+
+/* 把头里的校验和字段也加进去。合法的 IPv4 头得到 0。 */
+deRfun dhcpChecksum(long base, long offset, long count): long {
+  long sum = 0L;
+  long index = 0L;
+  while (index + 1L < count) {
+    sum = sum + dhcpGet16(base, offset + index);
+    index = index + 2L;
+  }
+  if (index < count) {
+    sum = sum + dhcpU8(base + (offset + index) * 8L) * 256L;
+  }
+  return 65535L - dhcpFold(sum);
+}
+
+/* 伪首部加上 UDP。校验和字段当时是什么就加什么。合法报文折叠后是 65535。 */
+deRfun dhcpUdpFold(long frame, long srcIp, long dstIp, long udpLen): long {
+  long sum = (srcIp / 65536L) % 65536L;
+  sum = sum + (srcIp % 65536L);
+  sum = sum + (dstIp / 65536L) % 65536L;
+  sum = sum + (dstIp % 65536L);
+  sum = sum + 17L;
+  sum = sum + udpLen;
+  long index = 0L;
+  while (index + 1L < udpLen) {
+    sum = sum + dhcpGet16(frame, 34L + index);
+    index = index + 2L;
+  }
+  if (index < udpLen) {
+    sum = sum + dhcpU8(frame + (34L + index) * 8L) * 256L;
+  }
+  return dhcpFold(sum);
+}
+
+deRfun dhcpMacOk(long mac): long {
+  if (mac <= 0L || mac >= DhcpBroadcastMac) {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 整帧先铺 0。store64 一次写 8 个八位组，尾巴不足 8 的再逐个补。
+   不逐个八位组清 342 长的发现帧和请求帧。 */
+deRfun dhcpZero(long frame, long count): void {
+  long index = 0L;
+  while (index + 8L <= count) {
+    memory::store64(0L, frame + index * 8L);
+    index = index + 8L;
+  }
+  while (index < count) {
+    memory::storeOctet(0L, frame + index * 8L);
+    index = index + 1L;
+  }
+}
+
+/* 选项从 282 走到 UDP 末尾。缺结束标记、长度越界、或四项不齐，都是 -7。
+   只在全部通过之后才写出四个地址。 */
+deRfun dhcpOptions(long frame, long end, long kind, long* ip, long* mask, long* gateway, long* server): long {
+  long cursor = 282L;
+  long ended = 0L;
+  long haveType = 0L;
+  long haveMask = 0L;
+  long haveGateway = 0L;
+  long haveServer = 0L;
+  long msgType = 0L;
+  long maskValue = 0L;
+  long gatewayValue = 0L;
+  long serverValue = 0L;
+  while (cursor < end) {
+    long code = dhcpU8(frame + cursor * 8L);
+    if (code == 255L) {
+      ended = 1L;
+      cursor = end;
+    } else if (code == 0L) {
+      cursor = cursor + 1L;
+    } else {
+      if (cursor + 1L >= end) {
+        return -7L;
+      }
+      long optLen = dhcpU8(frame + (cursor + 1L) * 8L);
+      if (cursor + 2L + optLen > end) {
+        return -7L;
+      }
+      if (code == 52L) {
+        return -7L;
+      } else if (code == 53L) {
+        if (haveType == 1L || optLen != 1L) {
+          return -7L;
+        }
+        msgType = dhcpU8(frame + (cursor + 2L) * 8L);
+        haveType = 1L;
+      } else if (code == 1L) {
+        if (haveMask == 1L || optLen != 4L) {
+          return -7L;
+        }
+        maskValue = dhcpGet32(frame, cursor + 2L);
+        haveMask = 1L;
+      } else if (code == 3L) {
+        if (haveGateway == 1L || optLen < 4L || optLen % 4L != 0L) {
+          return -7L;
+        }
+        gatewayValue = dhcpGet32(frame, cursor + 2L);
+        haveGateway = 1L;
+      } else if (code == 54L) {
+        if (haveServer == 1L || optLen != 4L) {
+          return -7L;
+        }
+        serverValue = dhcpGet32(frame, cursor + 2L);
+        haveServer = 1L;
+      }
+      cursor = cursor + 2L + optLen;
+    }
+  }
+  if (ended == 0L || haveType == 0L || msgType != kind) {
+    return -7L;
+  }
+  if (haveMask == 0L || maskValue == 0L) {
+    return -7L;
+  }
+  if (haveGateway == 0L || gatewayValue == 0L || gatewayValue == DhcpBroadcastIp) {
+    return -7L;
+  }
+  if (haveServer == 0L || serverValue == 0L || serverValue == DhcpBroadcastIp) {
+    return -7L;
+  }
+  *ip = dhcpGet32(frame, 58L);
+  *mask = maskValue;
+  *gateway = gatewayValue;
+  *server = serverValue;
+  return 0L;
+}
+
+deRfun dhcp::read(long frame, long length, long kind, long xid, long mac, long* ip, long* mask, long* gateway, long* server): long {
+  /* (1) 长度和种类先挡住，避免把短缓冲读出界。 */
+  if (frame < 0L || frame % 8L != 0L || length < 282L || length > 2048L) {
+    return -7L;
+  }
+  if (kind != DhcpOffer && kind != DhcpAck) {
+    return -7L;
+  }
+  if (xid < 0L || dhcpMacOk(mac) == 0L) {
+    return -7L;
+  }
+  /* (2) 以太网必须是发给本机或广播的 IPv4。 */
+  if (dhcpGet16(frame, 12L) != 2048L) {
+    return -7L;
+  }
+  long dstMac = dhcpGetMac(frame, 0L);
+  if (dstMac != mac && dstMac != DhcpBroadcastMac) {
+    return -7L;
+  }
+  /* (3) 固定 20 八位组的 IPv4，UDP，不接受分片。头校验和把字段自身算进去必须得 0。 */
+  if (dhcpU8(frame + 14L * 8L) != 69L || dhcpU8(frame + 23L * 8L) != 17L) {
+    return -7L;
+  }
+  long frag = dhcpGet16(frame, 20L);
+  if (frag != 0L && frag != 16384L) {
+    return -7L;
+  }
+  long ipTotal = dhcpGet16(frame, 16L);
+  if (ipTotal < 268L || length < 14L + ipTotal) {
+    return -7L;
+  }
+  if (dhcpChecksum(frame, 14L, 20L) != 0L) {
+    return -7L;
+  }
+  long udpLen = dhcpGet16(frame, 38L);
+  if (udpLen < 248L || udpLen != ipTotal - 20L) {
+    return -7L;
+  }
+  if (dhcpGet16(frame, 34L) != 67L || dhcpGet16(frame, 36L) != 68L) {
+    return -7L;
+  }
+  /* IPv4 允许 UDP 校验和为 0。不是 0 就必须折叠成 65535。 */
+  long srcIp = dhcpGet32(frame, 26L);
+  long dstIp = dhcpGet32(frame, 30L);
+  if (dhcpGet16(frame, 40L) != 0L && dhcpUdpFold(frame, srcIp, dstIp, udpLen) != 65535L) {
+    return -7L;
+  }
+  /* (4) BOOTP 应答、以太网地址、事务号和魔数。yiaddr 才是分给本机的地址。 */
+  if (dhcpU8(frame + 42L * 8L) != 2L || dhcpU8(frame + 43L * 8L) != 1L || dhcpU8(frame + 44L * 8L) != 6L) {
+    return -7L;
+  }
+  if (dhcpGet32(frame, 46L) != xid || dhcpGetMac(frame, 70L) != mac) {
+    return -7L;
+  }
+  if (dhcpGet32(frame, 278L) != DhcpMagic) {
+    return -7L;
+  }
+  long yiaddr = dhcpGet32(frame, 58L);
+  if (yiaddr == 0L || yiaddr == DhcpBroadcastIp) {
+    return -7L;
+  }
+  if (dstIp != DhcpBroadcastIp && dstIp != 0L && dstIp != yiaddr) {
+    return -7L;
+  }
+  return dhcpOptions(frame, 34L + udpLen, kind, ip, mask, gateway, server);
+}
+
+/* kind 1 是发现，3 是请求。请求必须带上一次 offer 的地址和服务器标识。 */
+deRfun dhcpPaint(long frame, long mac, long kind, long requested, long server): long {
+  if (frame < 0L || frame % 8L != 0L || dhcpMacOk(mac) == 0L) {
+    return -7L;
+  }
+  if (kind != DhcpDiscover && kind != DhcpRequestKind) {
+    return -7L;
+  }
+  if (kind == DhcpRequestKind) {
+    if (requested <= 0L || requested >= DhcpBroadcastIp || server <= 0L || server >= DhcpBroadcastIp) {
+      return -7L;
+    }
+  }
+  dhcpZero(frame, DhcpBytes);
+  dhcpPutMac(frame, 0L, DhcpBroadcastMac);
+  dhcpPutMac(frame, 6L, mac);
+  dhcpPut16(frame, 12L, 2048L);
+  dhcpPut8(frame, 14L, 69L);
+  dhcpPut16(frame, 16L, 328L);
+  dhcpPut8(frame, 22L, 64L);
+  dhcpPut8(frame, 23L, 17L);
+  dhcpPut32(frame, 30L, DhcpBroadcastIp);
+  dhcpPut16(frame, 34L, 68L);
+  dhcpPut16(frame, 36L, 67L);
+  dhcpPut16(frame, 38L, 308L);
+  dhcpPut8(frame, 42L, 1L);
+  dhcpPut8(frame, 43L, 1L);
+  dhcpPut8(frame, 44L, 6L);
+  dhcpPut32(frame, 46L, dhcp::Transaction);
+  dhcpPut16(frame, 52L, 32768L);
+  dhcpPutMac(frame, 70L, mac);
+  dhcpPut32(frame, 278L, DhcpMagic);
+  dhcpPut8(frame, 282L, 53L);
+  dhcpPut8(frame, 283L, 1L);
+  if (kind == DhcpDiscover) {
+    dhcpPut8(frame, 284L, 1L);
+    dhcpPut8(frame, 285L, 55L);
+    dhcpPut8(frame, 286L, 3L);
+    dhcpPut8(frame, 287L, 1L);
+    dhcpPut8(frame, 288L, 3L);
+    dhcpPut8(frame, 289L, 6L);
+    dhcpPut8(frame, 290L, 255L);
+  } else {
+    dhcpPut8(frame, 284L, 3L);
+    dhcpPut8(frame, 285L, 50L);
+    dhcpPut8(frame, 286L, 4L);
+    dhcpPut32(frame, 287L, requested);
+    dhcpPut8(frame, 291L, 54L);
+    dhcpPut8(frame, 292L, 4L);
+    dhcpPut32(frame, 293L, server);
+    dhcpPut8(frame, 297L, 55L);
+    dhcpPut8(frame, 298L, 3L);
+    dhcpPut8(frame, 299L, 1L);
+    dhcpPut8(frame, 300L, 3L);
+    dhcpPut8(frame, 301L, 6L);
+    dhcpPut8(frame, 302L, 255L);
+  }
+  dhcpPut16(frame, 24L, dhcpChecksum(frame, 14L, 20L));
+  long udp = 65535L - dhcpUdpFold(frame, 0L, DhcpBroadcastIp, 308L);
+  if (udp == 0L) {
+    udp = 65535L;
+  }
+  dhcpPut16(frame, 40L, udp);
+  return DhcpBytes;
+}
+
+/* 不合格的帧丢掉，而且不占用超时。空读才等 10 毫秒。
+   装不下的长帧是 -4，继续等，不当成这次失败。
+   预算用尽返回 -4，不写出参。 */
+deRfun dhcpWait(long home, long timeoutMs, long kind, long mac, long* ip, long* mask, long* gateway, long* server): long {
+  long limit = timeoutMs / 10L;
+  if (limit < 1L) {
+    limit = 1L;
+  }
+  long quiet = 0L;
+  long looked = 0L;
+  long cap = limit * 256L;
+  long rx = home + 163840L;
+  while (quiet < limit && looked < cap) {
+    looked = looked + 1L;
+    long got = nic::recv(rx, 1600L);
+    if (got > 0L) {
+      long status = dhcp::read(rx, got, kind, dhcp::Transaction, mac, ip, mask, gateway, server);
+      if (status == 0L) {
+        return 0L;
+      }
+      continue;
+    }
+    if (got < 0L && got != -1L && got != -4L) {
+      return got;
+    }
+    if (got == -4L) {
+      continue;
+    }
+    obr::os::dwell(10L);
+    quiet = quiet + 1L;
+  }
+  return -4L;
+}
+
+deRfun dhcp::request(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway): long {
+  if (home < 0L || home % 8L != 0L || timeoutMs < 0L || dhcpMacOk(mac) == 0L) {
+    return -7L;
+  }
+  /* (1) 发现。源地址还是 0.0.0.0，目的是广播。 */
+  long tx = home + 131072L;
+  long length = dhcpPaint(tx, mac, DhcpDiscover, 0L, 0L);
+  if (length < 0L) {
+    return length;
+  }
+  long sent = nic::send(tx, length);
+  if (sent != 0L) {
+    if (sent < 0L) {
+      return sent;
+    }
+    return -7L;
+  }
+  /* (2) 只接受事务号相同的 OFFER。服务器标识留给下一步的选项 54。 */
+  long offerIp = 0L;
+  long offerMask = 0L;
+  long offerGateway = 0L;
+  long server = 0L;
+  long status = dhcpWait(home, timeoutMs, DhcpOffer, mac, &offerIp, &offerMask, &offerGateway, &server);
+  if (status != 0L) {
+    return status;
+  }
+  if (offerMask == 0L || offerGateway == 0L || server == 0L) {
+    return -7L;
+  }
+  /* (3) 请求刚才那一份地址。还没有配置网卡，所以仍然广播。 */
+  length = dhcpPaint(tx, mac, DhcpRequestKind, offerIp, server);
+  if (length < 0L) {
+    return length;
+  }
+  sent = nic::send(tx, length);
+  if (sent != 0L) {
+    if (sent < 0L) {
+      return sent;
+    }
+    return -7L;
+  }
+  /* (4) ACK 里的三项才写给调用方。等不到就保持原值并返回 -4。 */
+  long ackIp = 0L;
+  long ackMask = 0L;
+  long ackGateway = 0L;
+  long ackServer = 0L;
+  status = dhcpWait(home, timeoutMs, DhcpAck, mac, &ackIp, &ackMask, &ackGateway, &ackServer);
+  if (status != 0L) {
+    return status;
+  }
+  *ip = ackIp;
+  *mask = ackMask;
+  *gateway = ackGateway;
+  return 0L;
+}
+
+/* 确认帧已经由 read 接受。这里只补选项 6，不重新判断以太网和校验和。
+   长度不是 4 的正倍数，或走到末尾仍没有结束标记，返回 -7，不写 dns。
+   第一次出现的选项 6 取前四个八位组；后面再出现的同码选项不再覆盖。 */
+deRfun dhcpDns(long frame, long end, long* dns): long {
+  long cursor = 282L;
+  long ended = 0L;
+  long have = 0L;
+  long value = 0L;
+  while (cursor < end) {
+    long code = dhcpU8(frame + cursor * 8L);
+    if (code == 255L) {
+      ended = 1L;
+      cursor = end;
+    } else if (code == 0L) {
+      cursor = cursor + 1L;
+    } else {
+      if (cursor + 1L >= end) {
+        return -7L;
+      }
+      long optLen = dhcpU8(frame + (cursor + 1L) * 8L);
+      if (cursor + 2L + optLen > end) {
+        return -7L;
+      }
+      if (code == 6L) {
+        if (optLen < 4L || optLen % 4L != 0L) {
+          return -7L;
+        }
+        if (have == 0L) {
+          value = dhcpGet32(frame, cursor + 2L);
+          have = 1L;
+        }
+      }
+      cursor = cursor + 2L + optLen;
+    }
+  }
+  if (ended == 0L || have == 0L) {
+    return -7L;
+  }
+  *dns = value;
+  return 0L;
+}
+
+deRfun dhcp::nameServer(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway, long* dns): long {
+  /* (1) 发现、提供、请求、确认与 request 相同。失败时调用方的四个出参还没写。 */
+  long heldIp = 0L;
+  long heldMask = 0L;
+  long heldGateway = 0L;
+  long status = dhcp::request(home, mac, timeoutMs, &heldIp, &heldMask, &heldGateway);
+  if (status != 0L) {
+    return status;
+  }
+  /* (2) 接收缓冲里仍是刚才收下的确认。没有选项 6 就不把三项抄给调用方。 */
+  long found = 0L;
+  long frame = home + 163840L;
+  status = dhcpDns(frame, 34L + dhcpGet16(frame, 38L), &found);
+  if (status != 0L) {
+    return status;
+  }
+  *ip = heldIp;
+  *mask = heldMask;
+  *gateway = heldGateway;
+  *dns = found;
+  return 0L;
+}

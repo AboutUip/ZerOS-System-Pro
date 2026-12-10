@@ -1,10 +1,12 @@
 /* 两个原生映像在 Rust 虚拟交换机的同一段上交换帧。
    客户和对端都是已有的 net/tcp/http/httpreq，不另写一套首部。
-   第一次 SYN+ACK 在交进交换机之前丢掉一次，用来看见重传。
-   运行：node --import tsx ZerOS-PRO/Hardware/Nic/Test/segment-exchange.mjs */
+   第一次 SYN+ACK 丢掉一次。连接建立后的第一段按序数据也丢掉一次，发送方重传。
+   close 之后再打开第二条连接，往返 4 个八位组 pong，不能混进第一条的 wire。
+   另一条连接只完成握手，对端不再回答，send 和 recv 都必须是 -4。
+   运行：npx --yes tsx ZerOS-PRO/Hardware/Nic/Test/segment-exchange.mjs */
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,7 +21,22 @@ const freshNativeState = StateRoot.Hardware.Cpu.freshNativeState;
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
 const obrc = path.join(repo, "Compiler/ObrCompiler/obrc");
-const nicBin = path.join(repo, "ZerOS-PRO/Hardware/Nic/Server/target/release/zeros-nic");
+
+function findNic() {
+  const root = path.join(repo, "ZerOS-PRO/Hardware/Nic/Server/target");
+  const candidates = process.platform === "win32"
+    ? [
+        path.join(root, "x86_64-pc-windows-gnu/release/zeros-nic.exe"),
+        path.join(root, "release/zeros-nic.exe"),
+        path.join(root, "release/zeros-nic"),
+      ]
+    : [path.join(root, "release/zeros-nic")];
+  const found = candidates.find((item) => existsSync(item));
+  if (found === undefined) {
+    fail("没有 zeros-nic，先运行 node ZerOS-PRO/Hardware/Nic/Server/build.mjs");
+  }
+  return found;
+}
 const includes = [
   path.join(repo, "Driver/Nic"),
   path.join(repo, "ZerOS-PRO/Hardware/Memory"),
@@ -178,6 +195,155 @@ function sumWords(bytes, offset, length) {
   return sum;
 }
 
+function udpLength(frame) {
+  if (frame.length < 42 || frame[12] !== 0x08 || frame[13] !== 0x00 || frame[23] !== 17) {
+    return -1;
+  }
+  const udpLen = ((frame[38] << 8) | frame[39]) >>> 0;
+  if (udpLen < 8 || frame.length < 34 + udpLen) {
+    return -1;
+  }
+  return udpLen;
+}
+
+function udpFold(frame, skipChecksum) {
+  const udpLen = udpLength(frame);
+  if (udpLen < 0) {
+    return -1;
+  }
+  let sum = 0;
+  const add = (hi, lo) => {
+    sum += ((hi & 255) << 8) | (lo & 255);
+  };
+  add(frame[26], frame[27]);
+  add(frame[28], frame[29]);
+  add(frame[30], frame[31]);
+  add(frame[32], frame[33]);
+  add(0, 17);
+  add(frame[38], frame[39]);
+  for (let index = 0; index < udpLen; index += 2) {
+    if (skipChecksum && index === 6) {
+      continue;
+    }
+    const hi = frame[34 + index] ?? 0;
+    const lo = index + 1 < udpLen ? (frame[35 + index] ?? 0) : 0;
+    add(hi, lo);
+  }
+  while (sum > 0xffff) {
+    sum = (sum & 0xffff) + (sum >>> 16);
+  }
+  return sum;
+}
+
+function udpStore(frame) {
+  const folded = udpFold(frame, true);
+  if (folded < 0) {
+    return 0;
+  }
+  const value = 0xffff - folded;
+  return value === 0 ? 0xffff : value;
+}
+
+function udpOk(frame) {
+  const field = ((frame[40] << 8) | frame[41]) >>> 0;
+  if (field === 0) {
+    return false;
+  }
+  return udpFold(frame, false) === 0xffff;
+}
+
+function checkUdpSum() {
+  const frame = new Uint8Array(49);
+  frame[12] = 0x08;
+  frame[13] = 0x00;
+  frame[14] = 0x45;
+  frame[23] = 17;
+  frame[26] = 10;
+  frame[29] = 2;
+  frame[30] = 10;
+  frame[33] = 1;
+  frame[34] = 0x9c;
+  frame[35] = 0x40;
+  frame[36] = 0;
+  frame[37] = 7;
+  frame[38] = 0;
+  frame[39] = 15;
+  frame.set(Buffer.from("netecho"), 42);
+  const stored = udpStore(frame);
+  if (stored !== 0x9a52) {
+    fail(`UDP 校验和自检得到 ${stored.toString(16)}`);
+  }
+  frame[40] = stored >> 8;
+  frame[41] = stored & 255;
+  if (!udpOk(frame)) {
+    fail("写回后的 UDP 校验和没有通过");
+  }
+  frame[41] ^= 1;
+  if (udpOk(frame)) {
+    fail("翻转后的 UDP 校验和仍被当成通过");
+  }
+}
+
+function tcpInfo(frame) {
+  if (frame.length < 54 || frame[12] !== 0x08 || frame[13] !== 0x00 || frame[23] !== 6) {
+    return null;
+  }
+  const total = ((frame[16] << 8) | frame[17]) >>> 0;
+  const header = ((frame[46] ?? 0) >> 4) * 4;
+  if (header < 20 || total < 20 + header || frame.length < 14 + total) {
+    return null;
+  }
+  const payload = total - 20 - header;
+  return {
+    flags: frame[47] ?? 0,
+    seq: ((frame[38] << 24) | (frame[39] << 16) | (frame[40] << 8) | frame[41]) >>> 0,
+    payload,
+    bytes: frame.subarray(34 + header, 34 + header + payload),
+  };
+}
+
+function isTcpPayload(frame) {
+  const info = tcpInfo(frame);
+  if (info === null || info.payload < 1) {
+    return false;
+  }
+  return (info.flags & 0x02) === 0 && (info.flags & 0x04) === 0;
+}
+
+function sameBytes(left, right) {
+  if (left.length !== right.length) {
+    return false;
+  }
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function tcpPorts(frame) {
+  return {
+    src: ((frame[34] << 8) | frame[35]) >>> 0,
+    dst: ((frame[36] << 8) | frame[37]) >>> 0,
+  };
+}
+
+function payloadText(frame) {
+  const info = tcpInfo(frame);
+  if (info === null || info.payload < 1) {
+    return "";
+  }
+  return Buffer.from(info.bytes).toString("utf8");
+}
+
+function tcpWindow(frame) {
+  if (frame.length < 50 || frame[23] !== 6) {
+    return -1;
+  }
+  return ((frame[48] << 8) | frame[49]) >>> 0;
+}
+
 function tcpFlags(value) {
   const names = [];
   if ((value & 1) !== 0) names.push("FIN");
@@ -219,9 +385,13 @@ function describe(frame) {
     return `ICMP echo ${kind} 校验和${sum === 0xffff ? "通过" : "失败"}`;
   }
   if (frame.length >= 42 && frame[12] === 0x08 && frame[13] === 0x00 && frame[23] === 17) {
-    const udpLen = ((frame[38] << 8) | frame[39]) - 8;
-    const payload = Buffer.from(frame.subarray(42, 42 + Math.max(0, udpLen))).toString("utf8");
-    return `UDP ${((frame[34] << 8) | frame[35])} -> ${((frame[36] << 8) | frame[37])} 「${payload}」`;
+    const udpLen = udpLength(frame);
+    const payload = udpLen < 8
+      ? ""
+      : Buffer.from(frame.subarray(42, 34 + udpLen)).toString("utf8");
+    const field = ((frame[40] << 8) | frame[41]) >>> 0;
+    const mark = field === 0 ? "未计算" : udpOk(frame) ? "通过" : "错误";
+    return `UDP ${((frame[34] << 8) | frame[35])} -> ${((frame[36] << 8) | frame[37])} 校验和${mark} 「${payload}」`;
   }
   if (frame.length >= 54 && frame[12] === 0x08 && frame[13] === 0x00 && frame[23] === 6) {
     const seq = (frame[38] << 24) | (frame[39] << 16) | (frame[40] << 8) | frame[41];
@@ -372,6 +542,11 @@ async function handleSvc(side, service) {
       side.dropped = frame;
       return 0n;
     }
+    if (side.dropData && isTcpPayload(frame)) {
+      side.dropData = false;
+      side.droppedData = frame;
+      return 0n;
+    }
     const reply = await nic(side, 1, frame);
     const status = reply[0] ?? 5;
     if (status === 0) {
@@ -505,6 +680,7 @@ function findText(frames, text) {
 }
 
 async function main() {
+  checkUdpSum();
   const tcpcheck = await compile("tcpcheck", [path.join(repo, "Driver/Nic/tcpcheck.obr"), tcp, net, niclib, proc]);
   const httpcheck = await compile("httpcheck", [path.join(repo, "Driver/Nic/httpcheck.obr"), http]);
   const httpreqcheck = await compile("httpreqcheck", [
@@ -542,7 +718,7 @@ async function main() {
   ]);
 
   const serverLog = [];
-  const server = spawn(nicBin, ["--addr", "127.0.0.1:18766", "--wire", "virtual"], {
+  const server = spawn(findNic(), ["--addr", "127.0.0.1:18766", "--wire", "virtual"], {
     cwd: repo,
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -576,6 +752,10 @@ async function main() {
     client.dropSynAck = false;
     peer.dropSynAck = true;
     peer.dropped = null;
+    client.dropData = true;
+    peer.dropData = false;
+    client.droppedData = null;
+    peer.droppedData = null;
     let rounds = 0;
     while (!client.halted || !peer.halted) {
       if (!client.halted) {
@@ -606,8 +786,21 @@ async function main() {
     lines.push(
       `TCP 连接 ${guestWord(client.memory, 7)} send ${guestWord(client.memory, 8)} recv ${guestWord(client.memory, 9)} 字节相同 ${guestWord(client.memory, 10)} close ${guestWord(client.memory, 11)}`,
     );
-    lines.push(`HTTP 状态码 ${guestWord(client.memory, 12)} close ${guestWord(client.memory, 13)}`);
+    lines.push(
+      `第二条连接 ${guestWord(client.memory, 18)} send ${guestWord(client.memory, 19)} recv ${guestWord(client.memory, 20)} 是 pong ${guestWord(client.memory, 21)} close ${guestWord(client.memory, 22)} 对端长度 ${guestWord(peer.memory, 19)} 匹配 ${guestWord(peer.memory, 20)}`,
+    );
+    lines.push(
+      `握手后沉默 连接 ${guestWord(client.memory, 23)} send ${guestWord(client.memory, 24)} recv ${guestWord(client.memory, 25)} 对端连接 ${guestWord(peer.memory, 23)}`,
+    );
+    lines.push(`HTTP GET 状态码 ${guestWord(client.memory, 12)} POST 状态码 ${guestWord(client.memory, 17)} close ${guestWord(client.memory, 13)}`);
     lines.push(`10.0.0.9 的 ARP 结果 ${guestWord(client.memory, 14)}`);
+    lines.push(`没人回答的 connect ${guestWord(client.memory, 15)}`);
+    lines.push(`校验和错误的 UDP 接收 ${guestWord(client.memory, 16)}`);
+    lines.push(`对端第二次收取 ${guestWord(peer.memory, 14)} POST 对上 ${guestWord(peer.memory, 15)} 长度 ${guestWord(peer.memory, 17)}`);
+    const droppedInfo = client.droppedData === null ? null : tcpInfo(client.droppedData);
+    lines.push(
+      `丢掉的数据段 ${droppedInfo === null ? "没有" : `seq ${droppedInfo.seq} 载荷 ${droppedInfo.payload}`}`,
+    );
     lines.push(`客户 SYN ${client.syn} 次，对端 SYN+ACK ${peer.synAck} 次，丢掉的 SYN+ACK ${peer.dropped === null ? 0 : 1} 次`);
     lines.push(`客户 rax ${client.rax} 阶段 ${clientCode}；对端 rax ${peer.rax} 阶段 ${peerCode}`);
     lines.push("交进交换机的帧：");
@@ -616,6 +809,9 @@ async function main() {
     }
     if (peer.dropped !== null) {
       lines.push(`  对端发出后被丢掉 ${describe(peer.dropped)}`);
+    }
+    if (client.droppedData !== null) {
+      lines.push(`  客户发出后被丢掉 ${describe(client.droppedData)}`);
     }
     for (const frame of peer.sent) {
       lines.push(`  对端发出 ${describe(frame)}`);
@@ -635,8 +831,13 @@ async function main() {
     expect(guestWord(client.memory, 10) === 1n && guestWord(client.memory, 11) === 0n, "TCP 字节或 FIN 没有完成");
     expect(guestWord(client.memory, 12) === 200n && guestWord(client.memory, 13) === 0n, "HTTP 状态码没有解析到");
     expect(guestWord(client.memory, 14) === 4n, "超时没有失败");
-    expect(guestWord(peer.memory, 1) === 2n && guestWord(peer.memory, 2) === 1n, "对端没有答完 ARP/ICMP/UDP");
+    expect(guestWord(peer.memory, 1) === 2n && guestWord(peer.memory, 2) === 2n, "对端没有答完 ARP/ICMP/UDP");
     expect(guestWord(peer.memory, 6) === 1n && guestWord(peer.memory, 11) === 1n, "对端没有对上数据或 GET");
+    expect(guestWord(peer.memory, 14) === -4n, "重传的数据段被交付了第二次");
+    expect(guestWord(peer.memory, 15) === 1n, "POST 正文没有对上");
+    expect(guestWord(client.memory, 15) === -4n, "对端不回答时 connect 没有返回 -4");
+    expect(guestWord(client.memory, 16) === -4n, "校验和错误的 UDP 被当成了投递成功");
+    expect(guestWord(client.memory, 17) === 200n, "POST 没有解析到状态码");
     expect(client.configs.includes("virtual:lab") && peer.configs.includes("virtual:lab"), "两端不在 virtual:lab");
     expect(client.syn >= 2 && peer.synAck >= 2 && peer.dropped !== null, "没有观察到 SYN 重传");
     const delivered = [...client.sent, ...peer.sent];
@@ -644,10 +845,72 @@ async function main() {
     const goodIcmp = delivered.filter((frame) => describe(frame).includes("ICMP echo 应答 校验和通过"));
     expect(badIcmp.length === 1 && goodIcmp.length === 1, "线上的 ICMP 应答数量不对");
     expect(findText(delivered, "netecho"), "线上没有 UDP 载荷");
+    expect(findText(delivered, "GET / HTTP/1.1"), "线上没有 GET");
+    expect(findText(delivered, "POST /submit HTTP/1.1"), "线上没有 POST");
+    expect(findText(delivered, "\r\n\r\nhi"), "线上没有 POST 正文");
     expect(findText(delivered, "HTTP/1.1 200 OK"), "线上没有 HTTP 响应");
+    const clientUdp = client.sent.filter((frame) => udpLength(frame) >= 8);
+    const peerUdp = peer.sent.filter((frame) => udpLength(frame) >= 8);
+    const badUdp = peerUdp.filter((frame) => ((frame[40] << 8) | frame[41]) !== 0 && !udpOk(frame));
+    const goodUdp = peerUdp.filter((frame) => udpOk(frame));
+    expect(clientUdp.length >= 2 && clientUdp.every((frame) => udpOk(frame)), "客户 UDP 校验和不是非零且正确");
+    expect(badUdp.length === 1 && goodUdp.length === 1, "线上的 UDP 校验和数量不对");
+    expect(
+      droppedInfo !== null && droppedInfo.payload === 4 && Buffer.from(droppedInfo.bytes).toString("utf8") === "wire",
+      "丢掉的不是已建立连接上的那一段数据",
+    );
+    const resent = client.sent
+      .map((frame) => tcpInfo(frame))
+      .filter((info) => info !== null && info.payload > 0 && info.seq === droppedInfo.seq && sameBytes(info.bytes, droppedInfo.bytes));
+    expect(resent.length >= 1, "发送方没有重传被丢掉的数据段");
+    const silentSyn = client.sent.filter((frame) => isSynOnly(frame) && (((frame[36] << 8) | frame[37]) >>> 0) === 81);
+    const silentAck = peer.sent.filter((frame) => isSynAck(frame) && (((frame[34] << 8) | frame[35]) >>> 0) === 81);
+    expect(silentSyn.length >= 3 && silentAck.length === 0, "静默端口没有按超时失败");
     expect(delivered.some((frame) => frame.length >= 54 && frame[23] === 6 && ((frame[47] ?? 0) & 1) !== 0), "线上没有 FIN");
     expect(delivered.some((frame) => frame.length >= 54 && frame[23] === 6 && ((frame[47] ?? 0) & 4) !== 0), "线上没有 RST");
-    console.log("五项和失败路径都在这条虚拟段上发生过。");
+    expect(guestWord(client.memory, 18) >= 0n && guestWord(client.memory, 19) === 0n, "第二条 send 没有成功");
+    expect(guestWord(client.memory, 20) === 4n && guestWord(client.memory, 21) === 1n && guestWord(client.memory, 22) === 0n, "第二条往返没有交回 4 字节 pong");
+    expect(guestWord(peer.memory, 18) >= 0n && guestWord(peer.memory, 19) === 4n && guestWord(peer.memory, 20) === 1n, "对端把第一条的数据当成了第二条");
+    expect(guestWord(peer.memory, 21) === 0n && guestWord(peer.memory, 22) === 0n, "第二条回显或关闭没有完成");
+    const pongOut = client.sent.filter((frame) => tcpPorts(frame).dst === 7001 && payloadText(frame) === "pong");
+    const pongBack = peer.sent.filter((frame) => tcpPorts(frame).src === 7001 && payloadText(frame) === "pong");
+    const mixed = delivered.filter((frame) => {
+      const ports = tcpPorts(frame);
+      return (ports.src === 7001 || ports.dst === 7001) && payloadText(frame) === "wire";
+    });
+    expect(pongOut.length >= 1 && pongBack.length >= 1, "第二条连接没有完成 4 字节往返");
+    expect(mixed.length === 0, "第一条连接的数据混进了第二条");
+    expect(guestWord(client.memory, 23) >= 0n && guestWord(peer.memory, 23) >= 0n, "静默连接没有握手成功");
+    expect(guestWord(peer.memory, 24) === -1n, "静默连接上的数据被对端收下了");
+    expect(guestWord(client.memory, 24) === -4n, `对端不回答时 send 返回 ${guestWord(client.memory, 24)}，不是 -4`);
+    expect(guestWord(client.memory, 25) === -4n, `对端不回答时 recv 返回 ${guestWord(client.memory, 25)}，不是 -4`);
+    const muteData = client.sent.filter((frame) => tcpPorts(frame).dst === 7002 && payloadText(frame) === "mute");
+    expect(muteData.length >= 1, "静默连接没有把数据段交给网卡");
+    const muteInfo = tcpInfo(muteData[0]);
+    const muteAnswered = peer.sent.filter((frame) => {
+      if (frame.length < 54 || frame[23] !== 6 || tcpPorts(frame).src !== 7002) {
+        return false;
+      }
+      const flags = frame[47] ?? 0;
+      if ((flags & 0x02) !== 0 || muteInfo === null) {
+        return false;
+      }
+      const ack = ((frame[42] << 24) | (frame[43] << 16) | (frame[44] << 8) | frame[45]) >>> 0;
+      return ack === ((muteInfo.seq + 4) >>> 0);
+    });
+    expect(muteAnswered.length === 0, "对端回答了静默数据，send 却返回了成功");
+    const advertised = [...client.sent, ...peer.sent];
+    if (peer.dropped !== null) {
+      advertised.push(peer.dropped);
+    }
+    if (client.droppedData !== null) {
+      advertised.push(client.droppedData);
+    }
+    expect(
+      advertised.filter((frame) => frame.length >= 54 && frame[23] === 6).every((frame) => tcpWindow(frame) === 4096),
+      "固定窗口不是 4096",
+    );
+    console.log("五项、失败路径、握手后沉默和第二条连接都在这条虚拟段上发生过。");
   } finally {
     server.kill("SIGTERM");
   }

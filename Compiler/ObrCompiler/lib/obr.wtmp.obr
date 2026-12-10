@@ -1,0 +1,181 @@
+/* 开发者读出已经追加的登录记录条数，并按记录下标读出一条的进程号、用户号、终端节点号、状态字、登录时刻或序号。
+   调用方写 count()、pid(index)、user(index)、tty(index)、state(index)、at(index) 或 seq(index)，不写 home，也不写系统调用号。
+   count 不读某一条记录，不调用 153，不改登录记录，不分配缓冲区。
+   pid 只取系统调用 153 写在字节偏移 0 的进程号。
+   user 只取系统调用 153 写在字节偏移 8 的用户号。0 也是真实用户号。
+   tty 只取系统调用 153 写在字节偏移 16 的终端节点号。这个字是文件节点号，不是路径。
+   state 只取系统调用 153 写在字节偏移 24 的状态字。内核写下的数原样交回。0 也是真实的字。
+   at 只取系统调用 153 写在字节偏移 32 的登录时刻。单位是毫秒。0 也是真实时刻。
+   seq 只取系统调用 153 写在字节偏移 40 的序号。追加计数可以是 256 或更大。0 也是真实序号。不对 256 取余。
+   环上有 256 个槽，条数本身可以超过 256。pid、user、tty、state、at 和 seq 不计算槽号。
+   不改 obr.sys、obr.proc、obr.clock、obr.session、obr.tty 和 obr.os 的签名。
+   系统调用 152 留在 count。系统调用 153 留在 pid、user、tty、state、at 和 seq。
+   home 留在库里，调用方看不见。
+   count 的返回值就是这个 long，不另设状态。0 也是真实条数。
+   pid、user、tty、state、at 和 seq 的下标小于 0，或到达、越过条数，是 Missing。其余负数收成 Denied。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.wtmp;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::wtmp::count(): long {
+  /* 系统调用 152、六个参数都是 0 的返回值就是已经追加的登录记录条数。 */
+  return obr::sys::invoke(152L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::wtmp::pid(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 153。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 153 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(153L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片的 Missing，号码 46。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::wtmp::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::wtmp::Status::Denied);
+  }
+  /* (5) 字节偏移 0 的那个 64 位字是 pid。位地址是字节地址乘 8。
+     用户号在字节 8，终端节点在 16，状态在 24，毫秒在 32，序号在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L);
+}
+
+@Fails deRfun obr::wtmp::user(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 153。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 153 留在这一模块。和 pid 同一条调用。
+     a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(153L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 46。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::wtmp::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::wtmp::Status::Denied);
+  }
+  /* (5) 字节偏移 8 的那个 64 位字是用户号。位地址是字节地址乘 8，再加 64。
+     0 也是真实用户号，不是失败。
+     进程号在字节 0，终端节点在 16，状态在 24，毫秒在 32，序号在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 64L);
+}
+
+@Fails deRfun obr::wtmp::tty(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 153。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 153 留在这一模块。和 user 同一条调用。
+     a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(153L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 46。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::wtmp::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::wtmp::Status::Denied);
+  }
+  /* (5) 字节偏移 16 的那个 64 位字是终端节点号。位地址是字节地址乘 8，再加 128。
+     这个字是文件节点号，不是路径。不把它换成路径。
+     进程号在字节 0，用户号在字节 8，状态在 24，毫秒在 32，序号在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 128L);
+}
+
+@Fails deRfun obr::wtmp::state(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 153。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 153 留在这一模块。和 tty 同一条调用。
+     a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(153L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 46。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::wtmp::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::wtmp::Status::Denied);
+  }
+  /* (5) 字节偏移 24 的那个 64 位字原样交回。位地址是字节地址乘 8，再加 192。
+     0 也是真实的字，照样返回。
+     进程号在字节 0，用户号在字节 8，终端节点在 16，毫秒在 32，序号在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 192L);
+}
+
+@Fails deRfun obr::wtmp::at(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 153。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 153 留在这一模块。和 state 同一条调用。
+     a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(153L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 46。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::wtmp::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::wtmp::Status::Denied);
+  }
+  /* (5) 字节偏移 32 的那个 64 位字是登录时刻。位地址是字节地址乘 8，再加 256。
+     单位和 obr::clock::now 一样，是毫秒。0 也是真实时刻，照样返回，不抛出。
+     进程号在字节 0，用户号在字节 8，终端节点在 16，状态在 24，序号在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 256L);
+}
+
+@Fails deRfun obr::wtmp::seq(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 153。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 153 留在这一模块。和 at 同一条调用。
+     a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(153L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 46。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::wtmp::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::wtmp::Status::Denied);
+  }
+  /* (5) 字节偏移 40 的那个 64 位字是序号。位地址是字节地址乘 8，再加 320。
+     追加时先把当前计数写入，再把计数加一。这个数可以是 256 或更大。
+     不对 256 取余，也不把它收成环上的槽号。
+     0 也是真实序号，照样返回，不抛出。
+     进程号在字节 0，用户号在字节 8，终端节点在 16，状态在 24，毫秒在 32。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 320L);
+}

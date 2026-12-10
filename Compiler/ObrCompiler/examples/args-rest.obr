@@ -1,0 +1,216 @@
+/* 开发者从某个起点交出 main 收到的后面每一项。
+   下标 0 是程序名。rest(args, 0) 含程序名。rest(args, 1) 是程序名后面的全部，顺序不变。
+   起点等于长度是长度为 0 的数组，这是成功。
+   起点大于长度，或起点为负，是 args 的 Missing。不另给一个码，也不用 NoValue。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 args-rest-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/args-rest.obr examples/args-rest-host.obr lib/obr.args.obr lib/obr.num.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/args-rest.obr lib/obr.args.obr lib/obr.num.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.args;
+
+deRfun parts1(string text): array[string] {
+  array[string] args = new array[string](1);
+  args[0] = text;
+  return args;
+}
+
+deRfun parts2(string left, string right): array[string] {
+  array[string] args = new array[string](2);
+  args[0] = left;
+  args[1] = right;
+  return args;
+}
+
+deRfun parts3(string a, string b, string c): array[string] {
+  array[string] args = new array[string](3);
+  args[0] = a;
+  args[1] = b;
+  args[2] = c;
+  return args;
+}
+
+deRfun parts4(string a, string b, string c, string d): array[string] {
+  array[string] args = new array[string](4);
+  args[0] = a;
+  args[1] = b;
+  args[2] = c;
+  args[3] = d;
+  return args;
+}
+
+/* 这一条应该走 args 的 Missing。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(array[string] args, long start): int {
+  try {
+    obr::args::rest(args, start);
+    return 1;
+  } catch (fail caught) {
+    var[obr::args::Status] status = (obr::args::Status)caught.code;
+    if (status != obr::args::Status::Missing) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    array[string] args = parts3("prog", "-n", "12");
+    /* 起点 0 是整段，含程序名。顺序和原来一样。 */
+    array[string] whole = obr::args::rest(args, 0L);
+    if (length(whole) != 3) {
+      return 3;
+    }
+    if (whole[0] != "prog") {
+      return 4;
+    }
+    if (whole[1] != "-n") {
+      return 5;
+    }
+    if (whole[2] != "12") {
+      return 6;
+    }
+    /* 原来的数组还在。has、value、number、at 仍认原来的位置。 */
+    if (obr::args::at(args, 0L) != "prog") {
+      return 7;
+    }
+    if (!obr::args::has(args, "-n")) {
+      return 8;
+    }
+    if (obr::args::value(args, "-n") != "12") {
+      return 9;
+    }
+    if (obr::args::number(args, "-n") != 12L) {
+      return 10;
+    }
+    /* 从 0 抄出的那一份，旗标仍在下标 1。 */
+    if (!obr::args::has(whole, "-n")) {
+      return 11;
+    }
+    if (obr::args::value(whole, "-n") != "12") {
+      return 12;
+    }
+    if (obr::args::number(whole, "-n") != 12L) {
+      return 13;
+    }
+    if (obr::args::at(whole, 2L) != "12") {
+      return 14;
+    }
+    /* 起点 1 是程序名后面的全部，顺序不变。 */
+    array[string] tail = obr::args::rest(args, 1L);
+    if (length(tail) != 2) {
+      return 15;
+    }
+    if (tail[0] != "-n") {
+      return 16;
+    }
+    if (tail[1] != "12") {
+      return 17;
+    }
+    /* has 仍不把下标 0 当成旗标。尾巴的第一项落在下标 0。 */
+    if (obr::args::has(tail, "-n")) {
+      return 18;
+    }
+    if (obr::args::at(tail, 1L) != "12") {
+      return 19;
+    }
+    array[string] last = obr::args::rest(args, 2L);
+    if (length(last) != 1) {
+      return 20;
+    }
+    if (last[0] != "12") {
+      return 21;
+    }
+    /* 长度是 3。起点 3 等于长度，得到长度为 0 的数组，不是失败。 */
+    array[string] none = obr::args::rest(args, 3L);
+    if (length(none) != 0) {
+      return 22;
+    }
+    array[string] line = parts4("prog", "a", "b", "c");
+    array[string] after = obr::args::rest(line, 1L);
+    if (length(after) != 3) {
+      return 23;
+    }
+    if (after[0] != "a") {
+      return 24;
+    }
+    if (after[1] != "b") {
+      return 25;
+    }
+    if (after[2] != "c") {
+      return 26;
+    }
+    array[string] mid = obr::args::rest(line, 2L);
+    if (length(mid) != 2) {
+      return 27;
+    }
+    if (mid[0] != "b") {
+      return 28;
+    }
+    if (mid[1] != "c") {
+      return 29;
+    }
+    if (obr::args::rest(parts2("prog", "你好"), 1L)[0] != "你好") {
+      return 30;
+    }
+    /* 空字符串是一项，不是没有这一项。 */
+    if (obr::args::rest(parts2("prog", ""), 1L)[0] != "") {
+      return 31;
+    }
+    array[string] only = parts1("prog");
+    array[string] named = obr::args::rest(only, 0L);
+    if (length(named) != 1) {
+      return 32;
+    }
+    if (named[0] != "prog") {
+      return 33;
+    }
+    /* 只有程序名时，起点 1 等于长度，仍是成功的空数组。 */
+    array[string] noArg = obr::args::rest(only, 1L);
+    if (length(noArg) != 0) {
+      return 34;
+    }
+    array[string] empty = new array[string](0);
+    array[string] blank = obr::args::rest(empty, 0L);
+    if (length(blank) != 0) {
+      return 35;
+    }
+    int saw = refused(only, 2L);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = refused(empty, 1L);
+    if (saw != 0) {
+      return 43 + saw;
+    }
+    saw = refused(args, -1L);
+    if (saw != 0) {
+      return 46 + saw;
+    }
+    long min = 0L - 9223372036854775807L - 1L;
+    saw = refused(args, min);
+    if (saw != 0) {
+      return 49 + saw;
+    }
+    /* 长度是 3，起点 4 大于长度。很大的正起点同样越过。 */
+    saw = refused(args, 4L);
+    if (saw != 0) {
+      return 52 + saw;
+    }
+    saw = refused(args, 9223372036854775807L);
+    if (saw != 0) {
+      return 55 + saw;
+    }
+    saw = refused(empty, -1L);
+    if (saw != 0) {
+      return 58 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

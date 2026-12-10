@@ -442,7 +442,7 @@
       "consumerPhase": "P4",
       "consumers": [
         {
-          "path": "ZerOS-PRO/Kernel2/Sys/syscall.mr",
+          "path": "ZerOS-PRO/Kernel/Sys/syscall.mr",
           "symbol": "syscallDispatch"
         },
         {

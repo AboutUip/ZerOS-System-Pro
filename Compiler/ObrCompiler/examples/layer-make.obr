@@ -1,0 +1,113 @@
+/* 开发者沿一条路径把缺的目录逐层建出来。
+   「/tmp/a/b」必须先问「/tmp」，再问「/tmp/a」，最后才问「/tmp/a/b」。
+   空路径是 item 已有的 Missing，而且不会去问 make。
+   这些目录再建一次，每一层已经是目录，仍然成功，并且仍按同样的顺序询问。
+   「/tmp/a/note」是文件。失败状态是替身交给 make 的 Exists，不另造号码。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   记下的路径从替身写下的位地址读回。那不是窗口，也不是 home。
+   沙盒里要和 layer-host.obr 一起编，由那份替身扮演 item::make。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/layer-make.obr examples/layer-host.obr lib/obr.layer.obr
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/layer-make.obr lib/obr.layer.obr lib/obr.item.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.item;
+import obr.layer;
+
+/* 替身把条数和每一条路径放在这里。位地址，和 layer-host.obr 的 HostCount、HostBase、HostStride 相同。 */
+const long SeenCount = 16777216L;
+const long SeenBase = 16777280L;
+const long SeenStride = 8192L;
+
+deRfun seenCount(): long {
+  long* count = (long*)SeenCount;
+  return *count;
+}
+
+/* 第 index 条路径和 want 的标量相同则返回 1。下标 0 是第一条。 */
+deRfun seenSame(long index, string want): int {
+  long slot = SeenBase + index * SeenStride;
+  long* countWord = (long*)slot;
+  long count = *countWord;
+  int expect = length(want);
+  if (count != (long)expect) {
+    return 0;
+  }
+  int at = 0;
+  while (at < expect) {
+    long* unit = (long*)(slot + 64L + at * 64L);
+    if (*unit != (long)want[at]) {
+      return 0;
+    }
+    at = at + 1;
+  }
+  return 1;
+}
+
+deRfun main(): int {
+  try {
+    try {
+      obr::layer::make("");
+      return 2;
+    } catch (fail empty) {
+      var[obr::item::Status] status = (obr::item::Status)empty.code;
+      if (status != obr::item::Status::Missing) {
+        return 3;
+      }
+    }
+    if (seenCount() != 0L) {
+      return 4;
+    }
+    try {
+      obr::layer::make("/tmp/a/b");
+    } catch (fail failed) {
+      return 5;
+    }
+    if (seenCount() != 3L) {
+      return 6;
+    }
+    if (seenSame(0L, "/tmp") != 1) {
+      return 7;
+    }
+    if (seenSame(1L, "/tmp/a") != 1) {
+      return 8;
+    }
+    if (seenSame(2L, "/tmp/a/b") != 1) {
+      return 9;
+    }
+    /* 每一层已经是目录。再走一遍必须成功，顺序仍是父目录在前。 */
+    try {
+      obr::layer::make("/tmp/a/b");
+    } catch (fail again) {
+      return 10;
+    }
+    if (seenCount() != 6L) {
+      return 11;
+    }
+    if (seenSame(3L, "/tmp") != 1 || seenSame(4L, "/tmp/a") != 1 || seenSame(5L, "/tmp/a/b") != 1) {
+      return 12;
+    }
+    /* 最后一层是文件。状态必须是 make 交回的 Exists。父目录仍然先被问到。 */
+    try {
+      obr::layer::make("/tmp/a/note");
+      return 13;
+    } catch (fail blocked) {
+      var[obr::item::Status] status = (obr::item::Status)blocked.code;
+      if (status != obr::item::Status::Exists) {
+        return 14;
+      }
+    }
+    if (seenCount() != 9L) {
+      return 15;
+    }
+    if (seenSame(6L, "/tmp") != 1 || seenSame(7L, "/tmp/a") != 1 || seenSame(8L, "/tmp/a/note") != 1) {
+      return 16;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

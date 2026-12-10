@@ -1,0 +1,93 @@
+/* 在已经关联的无线网上被动应答。
+   先读类型 4 的 MAC，再用 dhcp::request 取 IPv4，然后只做两件事：
+   收到给本机的 ARP request 就回 ARP reply，收到给本机的 ICMP echo request 就回 echo reply。
+   不做这些事：不扫描，不连接其它网络，不写密码，不主动 ping，不处理 TCP 和 UDP。
+   回复帧短于 60 个八位组时，由 net 在末尾补 0 到 60。不改地址。
+   校验和仍只覆盖原来的首部和载荷，不把补上的 0 算进去。
+   结果在 home + 65536 的六个字，含义见 listen.mr。
+   rax 走到等待之后是 0；MAC 或 DHCP 失败时是当时的状态。 */
+
+import listen;
+import wifi;
+import dhcp;
+import net;
+import memory;
+import obr.proc;
+
+const long ResultAt = 65536L;
+const long FrameAt = 262144L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + ResultAt + slot * 64L);
+}
+
+deRfun listen::run(long home, long spins): long {
+  if (home <= 0L || spins < 1L) {
+    return -7L;
+  }
+  long slot = 0L;
+  while (slot < 6L) {
+    keep(home, slot, 0L);
+    slot = slot + 1L;
+  }
+  keep(home, 2L, 1L);
+  long mac = 0L;
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, 0L, mac);
+  keep(home, 1L, status);
+  if (status != 0L) {
+    return status;
+  }
+  /* 地址只从 DHCP 来。网关和掩码这一路不用来选目标。 */
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  status = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  if (status != 0L) {
+    keep(home, 1L, status);
+    keep(home, 2L, 2L);
+    return status;
+  }
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = 0L;
+  cfg.gateway = gateway;
+  cfg.wire = net::WireRadio;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  keep(home, 3L, ip);
+  keep(home, 1L, 0L);
+  keep(home, 2L, 3L);
+  long arp = 0L;
+  long icmp = 0L;
+  long spin = 0L;
+  while (spin < spins) {
+    /* udp 端口 0：不回 UDP。两个 corrupt 都是 0：校验和按原样计算。 */
+    long kind = net::answer(home, cfg, 0L, 0L, 0L);
+    if (kind == 1L) {
+      arp = arp + 1L;
+      keep(home, 4L, arp);
+    }
+    if (kind == 2L) {
+      icmp = icmp + 1L;
+      keep(home, 5L, icmp);
+    }
+    if (kind < 0L && kind != -4L) {
+      keep(home, 1L, kind);
+      return kind;
+    }
+    if (arp > 0L && icmp > 0L) {
+      keep(home, 2L, 4L);
+      return 0L;
+    }
+    spin = spin + 1L;
+  }
+  return 0L;
+}
+
+deRfun main(): long {
+  return listen::run(obr::proc::home(), 8000L);
+}

@@ -1,0 +1,11 @@
+/* 沙盒替身。只和 place-full.obr 一起编，不是库，也不进客根。
+   当前目录固定是 /tmp，所以 full("b") 是 /tmp/b。
+   不发系统调用，不准备窗口。
+   不 import obr.sys、obr.os 或 memory。
+   真实的 obr.dir 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用。 */
+#VERSION 2
+import obr.dir;
+
+@Fails deRfun obr::dir::current(): string {
+  return "/tmp";
+}

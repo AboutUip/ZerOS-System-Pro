@@ -1,0 +1,79 @@
+/* 开发者读出当前活着的进程。
+   count 交回个数。pid 只交回其中一份的进程号。parent 只交回其中一份的父进程号。
+   user 只交回其中一份的用户号。state 只交回其中一份内核存下的状态字。
+   core 只交回其中一份的核心号。
+   code 只交回其中一份的退出码。
+   不替换 obr.sys、obr.proc、obr.io、obr.path、obr.id、obr.clock、obr.mask：它们的签名保持原样。
+   调用方不传 home，不 import obr.sys、obr.os 或 memory。
+   count 的返回是 long，就是个数，不是状态码。这一条不调用 ProcRead，也不读进程表。
+   pid 走系统调用 155，只取写回的进程号。下标对不上是 Missing。其余负数收成 Denied。
+   parent 走同一条 155，只取字节偏移 8 的父进程号。失败仍用 Missing 和 Denied，不另加号码。
+   user 走同一条 155，只取字节偏移 16 的用户号。失败仍用 Missing 和 Denied，不另加号码。
+   state 走同一条 155，只取字节偏移 24 的状态字。0、1、2 不另起名字。失败仍用 Missing 和 Denied，不另加号码。
+   core 走同一条 155，只取字节偏移 32 的核心号。失败仍用 Missing 和 Denied，不另加号码。
+   code 走同一条 155，只取字节偏移 40 的退出码。0 是该进程成功退出，原样交回，不当成这次调用失败。
+   失败仍用 Missing 和 Denied，不另加号码。
+   这一片不是整库升级。 */
+namespace obr {
+namespace live {
+/* 活着的进程个数。走已经有的系统调用 154，六个参数都是 0。
+   这时内核不写缓冲区，返回值就是个数。不是失败状态。 */
+deRfun count(): long;
+/* pid、parent、user、state、core 和 code 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Missing 是 42：下标是负数，或越过最后一份活着的进程。
+   Denied 是 -1。内核交回的其余负数都收成这一个，不把原来的号码交出去。
+   42 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   也不用 13、15、21、22、23、26、27、31、32、33、34、35、36、37、38、39、40、41。
+   不另加状态。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 42
+}
+/* 活着的进程里第 index 份的进程号。index 从 0 起，只数 pid 不是 0 的槽。
+   走系统调用 155。字节地址是 bytes(home()) / 8，home 留在库里。
+   成功时只交回字节偏移 0 的那个 64 位字，不交回父进程号、用户号、状态、核心或退出码。
+   调用交回 -22 是 Missing。其余负数收成 Denied。
+   负数下标原样送进去，不在调用前拒绝。
+   调用方用 try 接。 */
+@Fails deRfun pid(long index): long;
+/* 活着的进程里第 index 份的父进程号。index 从 0 起，只数 pid 不是 0 的槽。
+   调用和 pid 相同：系统调用 155，字节地址是 bytes(home()) / 8，home 留在库里。
+   成功时只交回字节偏移 8 的那个 64 位字，不交回进程号、用户号、状态、核心或退出码。
+   调用交回 -22 是 Missing。其余负数收成 Denied。不另加状态。
+   负数下标原样送进去，不在调用前拒绝。
+   调用方用 try 接。 */
+@Fails deRfun parent(long index): long;
+/* 活着的进程里第 index 份的用户号。index 从 0 起，只数 pid 不是 0 的槽。
+   调用和 parent 相同：系统调用 155，字节地址是 bytes(home()) / 8，home 留在库里。
+   成功时只交回字节偏移 16 的那个 64 位字，不交回进程号、父进程号、状态、核心或退出码。
+   调用交回 -22 是 Missing。其余负数收成 Denied。不另加状态。
+   负数下标原样送进去，不在调用前拒绝。
+   调用方用 try 接。 */
+@Fails deRfun user(long index): long;
+/* 活着的进程里第 index 份的状态字。index 从 0 起，只数 pid 不是 0 的槽。
+   调用和 user 相同：系统调用 155，字节地址是 bytes(home()) / 8，home 留在库里。
+   成功时只交回字节偏移 24 的那个 64 位字。这是内核存下的原值。
+   不交回进程号、父进程号、用户号、核心或退出码。0、1、2 不另起名字。
+   调用交回 -22 是 Missing。其余负数收成 Denied。不另加状态。
+   负数下标原样送进去，不在调用前拒绝。
+   调用方用 try 接。 */
+@Fails deRfun state(long index): long;
+/* 活着的进程里第 index 份的核心号。index 从 0 起，只数 pid 不是 0 的槽。
+   调用和 state 相同：系统调用 155，字节地址是 bytes(home()) / 8，home 留在库里。
+   成功时只交回字节偏移 32 的那个 64 位字，不交回进程号、父进程号、用户号、状态或退出码。
+   调用交回 -22 是 Missing。其余负数收成 Denied。不另加状态。
+   负数下标原样送进去，不在调用前拒绝。
+   调用方用 try 接。 */
+@Fails deRfun core(long index): long;
+/* 活着的进程里第 index 份的退出码。index 从 0 起，只数 pid 不是 0 的槽。
+   调用和 core 相同：系统调用 155，字节地址是 bytes(home()) / 8，home 留在库里。
+   成功时只交回字节偏移 40 的那个 64 位字。这是该进程的退出码，不是这次调用的失败状态。
+   退出码 0 表示该进程成功结束，原样交回 0，不抛失败。
+   不交回进程号、父进程号、用户号、状态或核心。
+   调用交回 -22 是 Missing。其余负数收成 Denied。不另加状态。
+   负数下标原样送进去，不在调用前拒绝。
+   调用方用 try 接。 */
+@Fails deRfun code(long index): long;
+}
+}

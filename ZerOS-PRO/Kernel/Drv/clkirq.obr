@@ -1,0 +1,39 @@
+/* 向量 50 的记账在时钟驱动自己的函数里。
+   线 18 进来时读一次已经提交的期限和 STATUS，把这一次到点记下来。
+   不写命令，不改期限，不改偏移，不空等。比较器仍按原来的单调纳秒判断。
+   中断入口和返回路径都在分发文件。这一份只导出 clkIrqAccount。
+   这一份还没有放进冻结的内核链接。驱动阶段还没有做完，不在这里收口。 */
+import clk;
+import clkirq;
+import memory;
+
+/* 分发文件在向量 50 调用这一次。函数里仍只认线 18，避免别的 meta 被记下来。
+   读寄存器直接写在这里：中断入口不能再调用会改写线程栈的函数。 */
+export deRfun clkIrqAccount(long meta): void {
+  long line = (meta >> (long)ClkIrq::LineShift) & (long)ClkIrq::LineMask;
+  if (line == (long)ClkIrq::Line) {
+    long at = (long)ClkIrqMark::Base;
+    long seen = memory::load64(at + (long)ClkIrqMark::Mark * 64L);
+    /* 电平线在返回后仍可能为高。只记第一次，避免同一次到点被写成许多次。 */
+    if (seen == 0L) {
+      long step = (long)ClkMmio::Octet;
+      long base = (long)ClkMmio::BarBase;
+      long bit = base + (long)ClkReg::Status * step;
+      volatile int* cell = (volatile int*)bit;
+      /* 读 STATUS 只是观察设备已经算好的到点。不写命令，判断规则不动。 */
+      long status = (long)(*cell) & (long)ClkHalf::Mask;
+      bit = base + (long)ClkReg::DeadlineLo * step;
+      cell = (volatile int*)bit;
+      long lo = (long)(*cell) & (long)ClkHalf::Mask;
+      bit = base + (long)ClkReg::DeadlineHi * step;
+      cell = (volatile int*)bit;
+      long hi = (long)(*cell) & (long)ClkHalf::Mask;
+      long deadline = hi * (long)ClkHalf::Scale + lo;
+      memory::store64(1L, at + (long)ClkIrqMark::Mark * 64L);
+      memory::store64(line, at + (long)ClkIrqMark::Line * 64L);
+      memory::store64(status, at + (long)ClkIrqMark::Status * 64L);
+      memory::store64(deadline, at + (long)ClkIrqMark::Deadline * 64L);
+      memory::store64(1L, at + (long)ClkIrqMark::Count * 64L);
+    }
+  }
+}

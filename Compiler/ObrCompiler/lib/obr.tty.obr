@@ -1,0 +1,60 @@
+/* 开发者读出自己的控制终端路径。
+   调用方写 path()，不写 home，也不写系统调用号。
+   这一文件不打开文件，不改目录，不画画面，不读进程号。
+   不改 obr.sys、obr.proc、obr.text 的签名，也不往 obr.text 加函数。
+   系统调用 159 留在这里。home 留在库里，调用方看不见。
+   没有控制终端是 Missing。路径放不下是 TooLong。其余负数收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.tty;
+import obr.proc;
+import obr.sys;
+import obr.text;
+
+@Fails deRfun obr::tty::path(): string {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 159。
+     字节地址是读写字节区的起点除以 8，和内核 a0 的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 159 留在这一模块。a0 是 256 个八位组的缓冲区，其余五个参数是 0。 */
+  long status = obr::sys::invoke(159L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) -6 是没有控制终端。收成这一片的 Missing，不把 -6 交回去。 */
+  if (status == -6L) {
+    throw fail.of(obr::tty::Status::Missing);
+  }
+  /* (4) -36 是路径放不进 255 个八位组再加结尾的 0。收成 TooLong，不把 -36 交回去。 */
+  if (status == -36L) {
+    throw fail.of(obr::tty::Status::TooLong);
+  }
+  /* (5) 其余负数收成 Denied。不是 0 的正数也不是路径，同样收成这一个，不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::tty::Status::Denied);
+  }
+  /* (6) 成功时内核从字节地址乘 8 的位地址起写下原始八位组，并在路径后面放一个 0。
+     缓冲区一共 256 个八位组。用已有的 next 找到这个 0，0 本身不放进字符串。 */
+  long bit = byteAddress * 8L;
+  long used = 0L;
+  while (used < 256L) {
+    long scalar = 0L;
+    long next = obr::text::next(bit, 256L, used, &scalar);
+    if (next < 0L) {
+      throw fail.of(obr::tty::Status::Denied);
+    }
+    if (scalar == 0L) {
+      break;
+    }
+    used = next;
+  }
+  /* 256 个八位组里没有结尾的 0。成功的内核不会这样写。收成 Denied，不另加状态。 */
+  if (used >= 256L) {
+    throw fail.of(obr::tty::Status::Denied);
+  }
+  /* (7) 0 前面的八位组按已有的 decode 收成字符串。不另写字符串函数。
+     "/dev/tty0" 的每个八位组就是对应的标量。解不开也收成 Denied。 */
+  long ok = 0L;
+  string text = obr::text::decode(bit, used, &ok);
+  if (ok != 1L) {
+    throw fail.of(obr::tty::Status::Denied);
+  }
+  return text;
+}

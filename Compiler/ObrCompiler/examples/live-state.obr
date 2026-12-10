@@ -1,0 +1,58 @@
+/* 开发者按活着的进程下标读出状态字。
+   沙盒替身在系统调用 155 上：下标 0 写状态字 1 并交回 0，下标 1 写状态字 2 并交回 0。
+   下标 1 若得到 1，就不是这份状态字。1 是下标 0 的状态字，例子不接受把它当成 state(1)。
+   下标 -1 和下标 2 交回 -22，state 必须失败，而且是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 count，不改 pid，不改 parent，不改 user，也不改已有签名。只取字节偏移 24 的那个字。
+   0、1、2 不另起名字。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/live-state.obr examples/live-state-host.obr lib/obr.live.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/live-state.obr lib/obr.live.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.live;
+
+deRfun main(): int {
+  try {
+    long first = obr::live::state(0L);
+    if (first != 1L) {
+      return 2;
+    }
+    long second = obr::live::state(1L);
+    /* 状态字 1 只属于下标 0。下标 1 得到 1，就是读错字、沿用上一份，或把下标 0 的状态交了回去。 */
+    if (second == 1L) {
+      return 8;
+    }
+    if (second != 2L) {
+      return 3;
+    }
+    try {
+      /* 负数下标必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::live::state(-1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::live::Status] status = (obr::live::Status)bad.code;
+      if (status != obr::live::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 越过最后一份活着的进程。成功返回说明没有收成 Missing。 */
+      obr::live::state(2L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::live::Status] status = (obr::live::Status)bad.code;
+      if (status != obr::live::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

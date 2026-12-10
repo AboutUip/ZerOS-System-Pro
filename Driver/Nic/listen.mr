@@ -1,0 +1,14 @@
+/* 在已经关联的无线网上被动应答。函数体在 listen.obr。
+   只回答发给本机的 ARP request 和 ICMP echo request。
+   不扫描，不连接其它网络，不写密码，不主动 ping，不处理 TCP 和 UDP。 */
+
+namespace listen {
+/* 结果写在 home + 65536 起的六个字，调用前先清成 0，阶段先写成 1。
+   0 类型 4 的 MAC。1 状态：走到等待是 0，之前失败是当时的状态。
+   2 阶段：1 没读到 MAC，2 DHCP 失败，3 正在等，4 两种应答都至少发出过一次。
+   3 本机 IPv4。4 已经发出的 ARP reply 次数。5 已经发出的 ICMP echo reply 次数。
+   spins 是等待轮数，至少为 1。每一轮收一帧：空帧、装不下的帧和不是给本机的帧都继续等。
+   两种应答都发出过就提前返回 0。轮数用完还没到齐也返回 0，次数留在结果字里。
+   home 或 spins 不合法返回 -7。短于 60 个八位组的回复由 net 补 0，不在这里另写一份。 */
+deRfun run(long home, long spins): long;
+}

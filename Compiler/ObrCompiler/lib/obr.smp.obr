@@ -1,0 +1,27 @@
+/* LockSharedPage 上四条 SMP 原语的函数体。只发出编译器现在内建的那一条 ZAP，不新增中央处理器指令。
+   有结果时 r0 是结果，页内偏移从 r1 起；smp.store 没有结果，偏移在 r0、值在 r1。 */
+import obr.smp;
+
+deRfun obr::smp::ldAcquire(long offset): long {
+  __zap__ {
+    smp.load r0, r1
+  }
+}
+
+deRfun obr::smp::stRelease(long offset, long value): void {
+  __zap__ {
+    smp.store r0, r1
+  }
+}
+
+deRfun obr::smp::cas(long offset, long expected, long desired): long {
+  __zap__ {
+    smp.cas r0, r1, r2, r3
+  }
+}
+
+deRfun obr::smp::fetchAdd(long offset, long delta): long {
+  __zap__ {
+    smp.add r0, r1, r2
+  }
+}

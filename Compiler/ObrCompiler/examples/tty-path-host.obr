@@ -1,0 +1,54 @@
+/* 沙盒替身。只和 tty-path.obr 一起编，不是库，也不进客根。
+   真实部署里路径由 obr.sys 的 invoke 发出系统调用 159。这里不发。
+   号码是 159 时：第一次在字节地址上写下 "/dev/tty0" 的八位组和结尾 0，并交回 0。
+   第二次交回 -6，不改缓冲区，不让 path 成功。
+   字节地址必须是 bytes(home()) / 8。
+   原生映像从位地址 0 铺开，会盖住 131072。home 改到编译器栈下面的空档，窗口才不会写进代码。
+   别的号码不是这次读取。
+   真实 obr.sys、obr.proc 和 obr.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次写路径，第二次只交回 -6。static 只在第一次赋 0，两次调用看见同一份。 */
+  static long seen = 0L;
+  if (nr != 159L) {
+    return -1L;
+  }
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  if (a0 != expect) {
+    return -1L;
+  }
+  /* 第二次及以后都是没有控制终端。这里不写缓冲区，path 不能靠旧内容成功返回。 */
+  if (seen != 0L) {
+    return -6L;
+  }
+  seen = 1L;
+  /* 和内核一样：每个标量一个八位组，写在字节地址乘 8 的位地址上，最后放 0。 */
+  string name = "/dev/tty0";
+  long bit = a0 * 8L;
+  long count = (long)length(name);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)name[index], bit + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, bit + count * 8L);
+  return 0L;
+}

@@ -1,0 +1,344 @@
+/* obr.proc 的沙盒替身。只给 file-append.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈（约 8.5 MiB 八位组）和堆，落在 2 MiB 到 8 MiB 八位组。
+   /note 一开始就是 hello。追加不截断这五个八位组。/new 可以建立、整段换掉、再追加。
+   /demo 和 / 是目录。/gone、/gone/out 永远没有。父目录没有时，查看回 Missing，
+   由库自己收成 NotDirectory。替身不另造一套状态号。
+   打开标志 0 只读，1 只写并截断，3 追加。/note 若被标志 1 截断，之后读它就失败，
+   用来确认追加没有整段换掉。/new 仍允许截断，write 走那里。
+   一次打开里，短于这一窗的写出只能有一次。放得进一窗却拆开写，会被拒绝。
+   写出必须接在当前末尾，不能改已经在的八位组。
+   每个文件室和库的一窗一样大。不把 131072、262144、268435456 改小。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostScratch = 41943040L;
+const long HostNote = 50331648L;
+const long HostNew = 54525952L;
+const long HostMeta = 58720256L;
+/* 和库的一窗相同。这次的正文只有几个八位组，室并不因此改小。 */
+const long HostRoom = 262144L;
+const long HostScratchBits = 2097152L;
+/* 元数据。内存一开始是 0。+0 正文是否已经种下。
+   接着每两字是「在不在、八位组数」。/note 被截断过记在后面。 */
+const long MetaReady = 0L;
+const long MetaNoteExists = 64L;
+const long MetaNoteSize = 128L;
+const long MetaNewExists = 192L;
+const long MetaNewSize = 256L;
+const long MetaLive = 320L;
+const long MetaWhich = 384L;
+const long MetaFault = 448L;
+const long MetaWrites = 512L;
+const long MetaLast = 576L;
+const long MetaNoteCut = 640L;
+const long WhichNote = 1L;
+const long WhichDemo = 2L;
+const long WhichNew = 3L;
+const long WhichRoot = 4L;
+const long WhichGone = 5L;
+const long WhichGoneOut = 6L;
+const long GuestFile = 1L;
+const long GuestDirectory = 2L;
+const long GuestMissing = 2L;
+const long GuestNotFile = 4L;
+const long GuestFull = 7L;
+const long GuestArgument = 13L;
+const long GuestFd = 3L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L || size > HostScratchBits) {
+    return 0L;
+  }
+  return HostScratch;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+/* 1 /note，2 /demo，3 /new，4 /，5 /gone，6 /gone/out，0 别的路径。 */
+deRfun hostWhich(): long {
+  string path = hostPath();
+  if (path == "/note") {
+    return WhichNote;
+  }
+  if (path == "/demo") {
+    return WhichDemo;
+  }
+  if (path == "/new") {
+    return WhichNew;
+  }
+  if (path == "/") {
+    return WhichRoot;
+  }
+  if (path == "/gone") {
+    return WhichGone;
+  }
+  if (path == "/gone/out") {
+    return WhichGoneOut;
+  }
+  return 0L;
+}
+
+deRfun hostFault(): long {
+  return memory::load64(HostMeta + MetaFault);
+}
+
+deRfun hostMarkFault(): void {
+  memory::store64(1L, HostMeta + MetaFault);
+}
+
+deRfun hostFile(long which): long {
+  if (which == WhichNote || which == WhichNew) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hostExistsAt(long which): long {
+  if (which == WhichNote) {
+    return HostMeta + MetaNoteExists;
+  }
+  if (which == WhichNew) {
+    return HostMeta + MetaNewExists;
+  }
+  return 0L;
+}
+
+deRfun hostSizeAt(long which): long {
+  if (which == WhichNote) {
+    return HostMeta + MetaNoteSize;
+  }
+  if (which == WhichNew) {
+    return HostMeta + MetaNewSize;
+  }
+  return 0L;
+}
+
+deRfun hostRoom(long which): long {
+  if (which == WhichNote) {
+    return HostNote;
+  }
+  if (which == WhichNew) {
+    return HostNew;
+  }
+  return 0L;
+}
+
+/* hello 五个八位组。换行不在这里。只种一次，后面的追加和截断不再重写这一段。 */
+deRfun hostReady(): void {
+  if (memory::load64(HostMeta + MetaReady) == 1L) {
+    return;
+  }
+  if (obr::text::encode(HostNote, 5L, "hello") != 5L) {
+    hostMarkFault();
+    return;
+  }
+  memory::store64(1L, HostMeta + MetaNoteExists);
+  memory::store64(5L, HostMeta + MetaNoteSize);
+  memory::store64(1L, HostMeta + MetaReady);
+}
+
+deRfun obr::proc::stat(long home): long {
+  hostReady();
+  if (home < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == WhichDemo || which == WhichRoot) {
+    memory::store64(GuestDirectory, HostSlot + 128L);
+    memory::store64(0L, HostSlot + 192L);
+    return 0L;
+  }
+  if (hostFile(which) == 1L && memory::load64(hostExistsAt(which)) == 1L) {
+    memory::store64(GuestFile, HostSlot + 128L);
+    memory::store64(memory::load64(hostSizeAt(which)), HostSlot + 192L);
+    return 0L;
+  }
+  return GuestMissing;
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  hostReady();
+  if (home < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) == 1L) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == WhichDemo || which == WhichRoot) {
+    return GuestNotFile;
+  }
+  if (hostFile(which) != 1L) {
+    return GuestMissing;
+  }
+  if (flags == 1L) {
+    memory::store64(1L, hostExistsAt(which));
+    memory::store64(0L, hostSizeAt(which));
+    if (which == WhichNote) {
+      memory::store64(1L, HostMeta + MetaNoteCut);
+    }
+  } else if (flags == 3L) {
+    if (memory::load64(hostExistsAt(which)) != 1L) {
+      memory::store64(1L, hostExistsAt(which));
+      memory::store64(0L, hostSizeAt(which));
+    }
+  } else if (flags == 0L) {
+    if (memory::load64(hostExistsAt(which)) != 1L) {
+      return GuestMissing;
+    }
+  } else {
+    return GuestArgument;
+  }
+  memory::store64(0L, HostMeta + MetaWrites);
+  memory::store64(0L, HostMeta + MetaLast);
+  memory::store64(1L, HostMeta + MetaLive);
+  memory::store64(which, HostMeta + MetaWhich);
+  memory::store64(GuestFd, HostSlot + 192L);
+  return 0L;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) != 1L) {
+    return GuestArgument;
+  }
+  if (offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  long which = memory::load64(HostMeta + MetaWhich);
+  if (which == WhichNote && memory::load64(HostMeta + MetaNoteCut) == 1L) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  long room = hostRoom(which);
+  if (room == 0L) {
+    return GuestArgument;
+  }
+  long size = memory::load64(hostSizeAt(which));
+  long got = 0L;
+  if (offset < size) {
+    got = size - offset;
+    if (got > count) {
+      got = count;
+    }
+    if (got > HostRoom) {
+      return GuestFull;
+    }
+    long moved = memory::move(HostBytes, room + offset * 8L, got);
+    if (moved != got) {
+      return GuestArgument;
+    }
+  }
+  memory::store64(got, HostSlot + 320L);
+  return 0L;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) != 1L) {
+    return GuestArgument;
+  }
+  if (offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  long which = memory::load64(HostMeta + MetaWhich);
+  long room = hostRoom(which);
+  long sizeAt = hostSizeAt(which);
+  if (room == 0L || sizeAt == 0L) {
+    return GuestArgument;
+  }
+  long size = memory::load64(sizeAt);
+  /* 新八位组只能接在当前末尾。从更前面写，就是在改原来的正文。 */
+  if (offset != size) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  if (count > HostRoom - offset) {
+    return GuestFull;
+  }
+  /* 这一窗里放得下的一段只许搬一次。上一次没写满这一窗又再写，就是拆开了。 */
+  long writes = memory::load64(HostMeta + MetaWrites);
+  if (writes >= 1L) {
+    if (memory::load64(HostMeta + MetaLast) < HostRoom) {
+      hostMarkFault();
+      return GuestArgument;
+    }
+  }
+  if (count > 0L) {
+    long moved = memory::move(room + offset * 8L, HostBytes, count);
+    if (moved != count) {
+      return GuestArgument;
+    }
+  }
+  memory::store64(writes + 1L, HostMeta + MetaWrites);
+  memory::store64(count, HostMeta + MetaLast);
+  memory::store64(offset + count, sizeAt);
+  memory::store64(count, HostSlot + 320L);
+  return 0L;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) != 1L) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  memory::store64(0L, HostMeta + MetaLive);
+  memory::store64(0L, HostMeta + MetaWhich);
+  return 0L;
+}

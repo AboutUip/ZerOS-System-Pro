@@ -1,0 +1,132 @@
+/* 开发者从 main 收到的参数里认旗标。
+   沙盒种下的参数是程序名、-n、hello。
+   能认出 -n，取到 hello。没有 -v 时 try 接住 Missing。
+   下标 0 是程序名，即使写成 -n 也不当成旗标。
+   旗标在末尾、后面没有值，try 接住 NoValue。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。旗标和值都是字符串。
+   这一片不是整库升级。
+   编译：
+   obrc examples/args-flag.obr lib/obr.args.obr
+   沙盒要把参数块放在界限（query 回 0）之后 512 KiB，
+   和 main(array[string]) 的序言同一布局。 */
+#VERSION 2
+import obr.args;
+
+deRfun main(array[string] args): int {
+  try {
+    /* 正例：程序名、-n、hello。认出 -n，值是 hello，不是旗标自己。 */
+    if (!obr::args::has(args, "-n")) {
+      return 2;
+    }
+    string name = obr::args::value(args, "-n");
+    if (name != "hello") {
+      return 3;
+    }
+    /* 程序名在下标 0，问它在不在应当是否。 */
+    if (obr::args::has(args, "prog")) {
+      return 4;
+    }
+    if (obr::args::has(args, "-v")) {
+      return 5;
+    }
+    try {
+      string missing = obr::args::value(args, "-v");
+      if (length(missing) >= 0) {
+        return 6;
+      }
+    } catch (fail missed) {
+      var[obr::args::Status] status = (obr::args::Status)missed.code;
+      if (status != obr::args::Status::Missing) {
+        return 7;
+      }
+    }
+    /* 下标 0 写成 -n，后面还有 hello。不能把程序名当成旗标，也就取不到 hello。 */
+    array[string] named = new array[string](2);
+    named[0] = "-n";
+    named[1] = "hello";
+    if (obr::args::has(named, "-n")) {
+      return 8;
+    }
+    try {
+      string ignored = obr::args::value(named, "-n");
+      if (length(ignored) >= 0) {
+        return 9;
+      }
+    } catch (fail onlyName) {
+      var[obr::args::Status] status = (obr::args::Status)onlyName.code;
+      if (status != obr::args::Status::Missing) {
+        return 10;
+      }
+    }
+    /* 旗标在末尾。在不在是真，取值是 NoValue。 */
+    array[string] tail = new array[string](2);
+    tail[0] = "prog";
+    tail[1] = "-n";
+    if (!obr::args::has(tail, "-n")) {
+      return 11;
+    }
+    try {
+      string none = obr::args::value(tail, "-n");
+      if (length(none) >= 0) {
+        return 12;
+      }
+    } catch (fail bare) {
+      var[obr::args::Status] status = (obr::args::Status)bare.code;
+      if (status != obr::args::Status::NoValue) {
+        return 13;
+      }
+    }
+    /* 下一项看起来也像旗标，它仍是值。再问这一项，它自己在末尾。 */
+    array[string] followed = new array[string](3);
+    followed[0] = "prog";
+    followed[1] = "-n";
+    followed[2] = "-v";
+    string looked = obr::args::value(followed, "-n");
+    if (looked != "-v") {
+      return 14;
+    }
+    if (!obr::args::has(followed, "-v")) {
+      return 15;
+    }
+    try {
+      string again = obr::args::value(followed, "-v");
+      if (length(again) >= 0) {
+        return 16;
+      }
+    } catch (fail trailing) {
+      var[obr::args::Status] status = (obr::args::Status)trailing.code;
+      if (status != obr::args::Status::NoValue) {
+        return 17;
+      }
+    }
+    /* 同一旗标出现两次，取第一处后面的值。 */
+    array[string] first = new array[string](5);
+    first[0] = "prog";
+    first[1] = "-n";
+    first[2] = "hello";
+    first[3] = "-n";
+    first[4] = "world";
+    if (obr::args::value(first, "-n") != "hello") {
+      return 18;
+    }
+    /* 空字符串是值，不是没有值。中文按标量取回，不经八位组。 */
+    array[string] text = new array[string](3);
+    text[0] = "prog";
+    text[1] = "-n";
+    text[2] = "你好";
+    if (obr::args::value(text, "-n") != "你好") {
+      return 19;
+    }
+    array[string] blank = new array[string](3);
+    blank[0] = "prog";
+    blank[1] = "-n";
+    blank[2] = "";
+    if (obr::args::value(blank, "-n") != "") {
+      return 20;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

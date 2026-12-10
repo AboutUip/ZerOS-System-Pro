@@ -356,6 +356,17 @@ void encodeLine(std::vector<uint8_t>& out, const std::string& line) {
     append32(out, targetOf(parts[2]));
     return;
   }
+  if (head == "aidx") {
+    const bool plain = parts.size() == 4 || (parts.size() == 5 && parts[4] == "0");
+    const bool signal = parts.size() == 5 && parts[4] == "1";
+    if (!plain && !signal) fail("无法编码 " + line);
+    if (signal && parts[1] == "r1") fail("aidx 报告成功时结果寄存器不能是 r1");
+    append16(out, signal ? 93 : 92);
+    for (int index = 0; index < 3; index += 1) {
+      appendByte(out, static_cast<uint8_t>(registerOf(parts[static_cast<std::size_t>(index + 1)])));
+    }
+    return;
+  }
   const NamedCode* named = findNamed(head);
   if (named == nullptr || static_cast<int>(parts.size()) != named->registers + 1) fail("无法编码 " + line);
   append16(out, named->code);
@@ -473,6 +484,15 @@ Expanded expand(const std::string& zapText, const std::vector<DebugSite>* sites,
     if (line == "iret") {
       add("jmp r6", site);
       continue;
+    }
+    /* 链接映像没有无变址 lea。展开成 place + add，位移仍是原来的整数。 */
+    if (zapForm && line.rfind("lea ", 0) == 0) {
+      const std::vector<std::string> leaParts = tokensOf(line);
+      if (leaParts.size() == 4) {
+        add("place " + leaParts[1] + ", " + leaParts[3], site);
+        add("add " + leaParts[1] + ", " + leaParts[2] + ", " + leaParts[1], site);
+        continue;
+      }
     }
     add(line, site);
   }

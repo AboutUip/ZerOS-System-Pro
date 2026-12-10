@@ -101,6 +101,66 @@ deRfun obr::proc::chmod(long home, long mode): long {
   return obr::os::svc(14L);
 }
 
+/* 系统调用 69。号写在帧里，运输仍是已有的 svc(16)，不是客机服务 69。
+   模式字就是内核 Access 的 a1：W_OK 为 2，读位为 4。这里不改写 how。
+   路径是 +16384 的计数字符串，补一个 0 之后按字节地址交给 a0。
+   内核没有这个路径时回 -2，收成客机已有的 2，不另造号码。 */
+deRfun obr::proc::access(long home, long how): long {
+  long path = obr::proc::path(home);
+  long count = memory::load64(path);
+  if (count < 0L || count > 8192L) {
+    return 6L;
+  }
+  memory::storeOctet(0L, path + 64L + count * 8L);
+  long bytes = (path + 64L) / 8L;
+  long offset = 0L;
+  while (offset <= 1472L) {
+    memory::store64(0L, home + offset);
+    offset = offset + 64L;
+  }
+  memory::store64(69L, home);
+  memory::store64(how, home + 384L);
+  memory::store64(bytes, home + 448L);
+  memory::store64(69L, home + 1024L);
+  memory::store64(69L, home + 1088L);
+  long reply = obr::os::svc(16L);
+  if (reply == -2L) {
+    return 2L;
+  }
+  return reply;
+}
+
+/* 系统调用 67。号写在帧里，运输仍是已有的 svc(16)，不是客机服务 4，也不是客机服务 67。
+   客机服务 67 是诊断，和 SyscallNo::Stat 不是同一张表。
+   路径是 +16384 的计数字符串，补一个 0 之后按字节地址交给 a0。
+   buffer 是位地址，按字节地址交给 a1。内核 store32 把模式字写在字节偏移 16。
+   内核没有这个路径时回 -2，收成客机已有的 2，不另造号码。 */
+deRfun obr::proc::statAt(long home, long buffer): long {
+  long path = obr::proc::path(home);
+  long count = memory::load64(path);
+  if (count < 0L || count > 8192L) {
+    return 6L;
+  }
+  memory::storeOctet(0L, path + 64L + count * 8L);
+  long bytes = (path + 64L) / 8L;
+  long slot = buffer / 8L;
+  long offset = 0L;
+  while (offset <= 1472L) {
+    memory::store64(0L, home + offset);
+    offset = offset + 64L;
+  }
+  memory::store64(67L, home);
+  memory::store64(slot, home + 384L);
+  memory::store64(bytes, home + 448L);
+  memory::store64(67L, home + 1024L);
+  memory::store64(67L, home + 1088L);
+  long reply = obr::os::svc(16L);
+  if (reply == -2L) {
+    return 2L;
+  }
+  return reply;
+}
+
 deRfun obr::proc::chown(long home, long uid, long gid): long {
   memory::store64(uid, home + 128L);
   memory::store64(gid, home + 192L);
@@ -293,4 +353,12 @@ deRfun obr::proc::devio(long home, long dir): long {
 deRfun obr::proc::font(long home, long index): long {
   memory::store64(index, home);
   return obr::os::svc(26L);
+}
+
+/* 服务 91。窗口由监督核按调用者填写，这里不预写槽。 */
+deRfun obr::proc::conline(long home): long {
+  if (home <= 0L) {
+    return 13L;
+  }
+  return obr::os::svc(91L);
 }

@@ -1,0 +1,20 @@
+/* 把一条路径收成绝对路径。
+   不替换 obr.piece、obr.dir、obr.path：它们已有的入口签名保持原样。
+   也不把 Empty、TooLong 或目录失败再抄一份数字到这里。
+   入参是字符串，调用方不传 home。
+   不打开文件，不读目录，不改工作目录。
+   绝对路径不接当前目录。「.」和「..」交给 obr::piece::join 按字面删掉。
+   相对路径先读 obr::dir::current，再接到前面，然后做同一套整理。
+   当前目录失败、拼出来超长、或整理之后仍是空，都用原来的状态交回。
+   这一片不是整库升级。 */
+namespace obr {
+namespace place {
+/* path 以斜杠开头时，不读当前目录。full("/usr/../bin") 是 "/bin"。
+   相对路径接在当前目录前面。当前目录是 "/tmp" 时，full("a/../b") 是 "/tmp/b"。
+   空串和「.」整理之后没有剩下的段，当前目录非空时结果就是当前目录本身。
+   当前目录没有把结果留下时，状态仍是 obr::piece::Status::Empty。
+   UTF-8 超过已有的路径上限时，状态仍是 obr::piece::Status::TooLong。
+   当前目录失败时，状态仍是 obr::dir 已经有的那一个。调用方用 try 接。 */
+@Fails deRfun full(string path): string;
+}
+}

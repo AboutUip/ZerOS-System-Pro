@@ -1,0 +1,48 @@
+/* 开发者列出已经发布的环境名字。
+   已发布的块里按存放顺序是 PATH、HOME。值不在这份结果里。
+   PATH 的值是 /bin:/os，HOME 的值是 /home。get 仍从同一截读出这两个值。
+   没有 NOSUCH 时 try 接住 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。名字是字符串。
+   空的已发布环境由沙盒宿主把条数写成 0 再核对，长度是 0，不是失败。
+   这一片不是整库升级。
+   沙盒宿主 examples/env-names-host.obr 把 PATH 和 HOME 种进 get 已经在读的那一截。
+   编译并跑宿主（在 Compiler/ObrCompiler）：
+   obrc examples/env-names-host.obr lib/obr.env.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/env-names.obr lib/obr.env.obr lib/obr.text.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.env;
+
+deRfun main(): int {
+  array[string] found = obr::env::names();
+  if (length(found) != 2) {
+    return 2;
+  }
+  if (found[0] != "PATH") {
+    return 3;
+  }
+  if (found[1] != "HOME") {
+    return 4;
+  }
+  if (obr::env::get("PATH") != "/bin:/os") {
+    return 5;
+  }
+  if (obr::env::get("HOME") != "/home") {
+    return 6;
+  }
+  try {
+    string missing = obr::env::get("NOSUCH");
+    if (length(missing) >= 0) {
+      return 7;
+    }
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 8;
+    }
+  }
+  return 0;
+}

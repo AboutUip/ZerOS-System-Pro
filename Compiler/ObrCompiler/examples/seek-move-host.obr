@@ -1,0 +1,147 @@
+/* 沙盒替身。只和 seek-move.obr 一起编，不是库，也不进客根。
+   真实部署里这次挪动由 obr.sys 的 invoke 发出系统调用 13。这里不发。
+   号码是 13、后三个参数都是 0 时才接受这次挪动。
+   描述符 1 从位置 0 开始，文件大小是 100。描述符 2 是管道。描述符 3 没有打开。
+   第二个参数是字节地址。偏移从该字节地址乘 8 的位地址读出，不把第二个参数本身当成偏移。
+   第三个参数是 0 时，新位置就是读出的偏移。
+   第三个参数是 1 时，新位置是当前位置加上读出的偏移。
+   第三个参数是 2 时，新位置是文件大小加上读出的偏移。
+   第三个参数是别的数时交回 -22，不改已经记下的位置。
+   算出来的位置低于 0 时交回 -22，不改已经记下的位置。
+   描述符 2 交回 -29，不改已经记下的位置。描述符 3 交回 -9，不改已经记下的位置。
+   成功时记下新位置并交回这个位置。0 是位置 0。
+   拒绝的那一次如果改了已经记下的位置，就交回一个让例子失败的号码。
+   别的系统调用号不是这次挪动。
+   原生映像从位地址 0 铺开。home 改到编译器栈下面的空档，窗口才不会写进代码。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+/* 位置表放在编译器堆结束之后。映像、窗口和栈都碰不到这一段。 */
+const long SeekMoveBase = 150000000L;
+/* 描述符 1 的文件大小。七例里的第三例用它加上读出的偏移。 */
+const long SeekMoveSize = 100L;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun seekPos(): long {
+  return memory::load64(SeekMoveBase + 128L);
+}
+
+deRfun seekPut(long position): void {
+  memory::store64(position, SeekMoveBase + 128L);
+}
+
+deRfun seekReady(): void {
+  /* 第一次进来先种下描述符 1 的位置 0。文件大小是常量，不占格子。 */
+  if (memory::load64(SeekMoveBase) != 1L) {
+    memory::store64(0L, SeekMoveBase + 64L);
+    memory::store64(0L, SeekMoveBase + 128L);
+    memory::store64(1L, SeekMoveBase);
+  }
+}
+
+deRfun seekMiss(long step): long {
+  /* 前三例必须成功。对不上时交回 -1，库会抛，例子就不能返回 0。
+     后面四例必须失败。对不上时交回 0，例子会把成功当成没对上。 */
+  if (step <= 3L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+deRfun seekFile(long offset, long whence): long {
+  /* 只处理描述符 1。先算出新位置，低于 0 或 whence 对不上时不写格子。 */
+  long next = 0L;
+  if (whence == 0L) {
+    next = offset;
+  } else if (whence == 1L) {
+    next = seekPos() + offset;
+  } else if (whence == 2L) {
+    next = SeekMoveSize + offset;
+  } else {
+    return -22L;
+  }
+  if (next < 0L) {
+    return -22L;
+  }
+  seekPut(next);
+  return next;
+}
+
+deRfun seekHit(long step, long fd, long offset, long whence, long answer): long {
+  long position = seekPos();
+  if (step == 1L && fd == 1L && offset == 0L && whence == 0L && answer == 0L && position == 0L) {
+    return 1L;
+  }
+  if (step == 2L && fd == 1L && offset == 4L && whence == 1L && answer == 4L && position == 4L) {
+    return 1L;
+  }
+  if (step == 3L && fd == 1L && offset == -4L && whence == 2L && answer == 96L && position == 96L) {
+    return 1L;
+  }
+  if (step == 4L && fd == 1L && offset == -1L && whence == 0L && answer == -22L && position == 96L) {
+    return 1L;
+  }
+  if (step == 5L && fd == 1L && offset == 5L && whence == 3L && answer == -22L && position == 96L) {
+    return 1L;
+  }
+  if (step == 6L && fd == 2L && offset == 5L && whence == 0L && answer == -29L && position == 96L) {
+    return 1L;
+  }
+  if (step == 7L && fd == 3L && offset == 5L && whence == 0L && answer == -9L && position == 96L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  seekReady();
+  long step = memory::load64(SeekMoveBase + 64L) + 1L;
+  memory::store64(step, SeekMoveBase + 64L);
+  /* 别的号码不是这次挪动。不改已经种下的位置。 */
+  if (nr != 13L) {
+    return seekMiss(step);
+  }
+  /* 后三个参数必须是 0。有一个不是 0 时，不接受这次调用，也不改格子。 */
+  if (a3 != 0L || a4 != 0L || a5 != 0L) {
+    return seekMiss(step);
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  /* 第二个参数必须是字节地址。它本身不是偏移。对不上就不读，也不改格子。 */
+  if (a1 != expect) {
+    return seekMiss(step);
+  }
+  /* 库刚刚用 store64 写在字节地址乘 8。这里按同一密度读回偏移。 */
+  long offset = memory::load64(a1 * 8L);
+  long before = seekPos();
+  long answer = 0L;
+  if (a0 == 3L) {
+    answer = -9L;
+  } else if (a0 == 2L) {
+    answer = -29L;
+  } else if (a0 == 1L) {
+    answer = seekFile(offset, a2);
+  } else {
+    return seekMiss(step);
+  }
+  /* 拒绝以后位置必须和读之前一样。改过就让例子失败。 */
+  if (answer < 0L && seekPos() != before) {
+    return seekMiss(step);
+  }
+  if (seekHit(step, a0, offset, a2, answer) == 0L) {
+    return seekMiss(step);
+  }
+  return answer;
+}

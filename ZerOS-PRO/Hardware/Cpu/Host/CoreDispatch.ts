@@ -138,11 +138,42 @@ export namespace ZerOS {
       /** 0 armed、1 start release、2 end release。 */
       let fastControl: Int32Array | null = null;
       /**
+       * 每核一个字，和 CPU 线程共享。
+       * 0 是没有抢占。1 表示这一拍已经在本线程里跑，宿主要求在下一次 128 条边界停下。
+       * 宿主对象上的布尔到不了这条线程，不能拿它代替这里的 Atomics.load。
+       */
+      let preemptWords: Int32Array | null = null;
+      /**
        * �?program 对齐的紧凑指令�?       * 本地热路径只读这四条数组。对象步骤留给吸收和出核心，因为那些字段多、又不是每条都走�?       */
       let packedOp: Uint8Array = new Uint8Array(0);
       let packedReg: Uint8Array = new Uint8Array(0);
       let packedImm: readonly (bigint | null)[] = [];
       let packedTarget: readonly (number | null)[] = [];
+      /**
+       * 与 program 对齐的热路径访存。
+       * 种类、数据寄存器、间接地址寄存器在程序进来时收一次。
+       * 立即数地址的字下标要等窗口定下来再填，因为界和帧指针会随 bound 变。
+       */
+      let memKind = new Uint8Array(0);
+      let memReg = new Uint8Array(0);
+      let memPtr = new Uint8Array(0);
+      let memAddr = new Float64Array(0);
+      let memKey = new Int32Array(0);
+      /**
+       * 客窗口里按 64 位对齐的字。键是八位组地址（位地址 / 8），值是寄存器里的有符号字。
+       * 突发里只碰这张表。交回宿主、或一条访存走不了热路径时，再按原规则写回 keptOctets。
+       */
+      const wordHot = new Map<number, bigint>();
+      const wordDirty = new Set<number>();
+      let hotReady = false;
+      let hotOrigin = 0;
+      let hotEnd = 0;
+      let hotExcludeEnd = 0;
+      let hotFrame = -1;
+      let hotScratch = 0;
+      let hotScratchEnd = 0;
+      const ordinalWord = [0n, 1n, 2n, 3n, 4n, 5n, 6n, 7n];
+      let selfWord = 0n;
       /** 浮点位型来回转换共用这一小块，避免本地突发里每条都分配缓冲�?*/
       const floatRaw = new ArrayBuffer(8);
       const floatView = new DataView(floatRaw);
@@ -162,8 +193,40 @@ export namespace ZerOS {
       /**
        * 帧指针所在的那个字�? 号核心是 70729728�?       * 其它核心在挂载时加上 核心�?× 槽距，与 obrc -slot 一致�?       * 每次调用都对这个字做 store.64，返回时�?load.64�?       * 字只给这一颗核心用。读和写都留�?frameWord 里，否则设置画面一帧要为这一个字进出内存六百多次�?       */
       let FrameAddress = BigInt(Machine.CompilerFrameAtBits);
+      /** 挂载时按槽定下的编译器帧。bound 之前程序用的就是这个地址，rebase 不能把它挪走。 */
+      let mountedFrame = BigInt(Machine.CompilerFrameAtBits);
+
+      /**
+       * 这一字是不是本核心的帧指针。
+       * 客窗口已经划定后，只认 rebase 之后的地址。
+       * 还没有 bound 时，程序用的是挂载地址。rebase 会把 FrameAddress 改到用户布局，
+       * 0 号固件的 70729728 就对不上 frameWord，只能去主板读。
+       * 装入程序占着内存信箱时这次读回不来。这个字只给本核心，留在 frameWord 里。
+       */
+      function isFrameWord(address: bigint): boolean {
+        if (address === FrameAddress) {
+          return true;
+        }
+        return boundLength < 0n && address === mountedFrame;
+      }
       const Load64 = 9;
       const Store64 = 10;
+      /** 紧凑访存种类。0 表示这条不是热路径上的 64 位字或 core。 */
+      const MemLoadImm = 1;
+      const MemStoreImm = 2;
+      const MemLoadReg = 3;
+      const MemStoreReg = 4;
+      const MemCore = 5;
+      const FastSkip = 0;
+      const FastHit = 1;
+      const FastMiss = 2;
+      /** 有符号 64 位的上下界。超出时仍走原来的逐字节路径，失败句子不变。 */
+      const hotMin = -9223372036854775808n;
+      const hotMax = 9223372036854775807n;
+      const hotSign = 9223372036854775808n;
+      const hotMod = 18446744073709551616n;
+      const maxSafeBig = 9007199254740991n;
+      const flatWindowBits = BigInt(Machine.WindowBits);
       /**
        * 界面库的临时槽。编译器把它们放在帧指针下面，只有这一颗核心自己读写�?       * 每个字形都要来回读十几次。若每次都去内存，一页设置画面要等很久，按键就被堵住�?       * 这些 64 位字留在核心里。范围之外的访存仍走内存�?       */
       let ScratchBase = BigInt(Machine.CompilerUiAtBits);
@@ -618,7 +681,7 @@ export namespace ZerOS {
           }
           address = readRegister(pointer);
         }
-        if (address < 0n || address % 8n !== 0n || address === FrameAddress) {
+        if (address < 0n || address % 8n !== 0n || isFrameWord(address)) {
           return { kind: "leave" };
         }
         const bitWidth = BigInt(width * 8);
@@ -722,6 +785,11 @@ export namespace ZerOS {
       /**
        * 读这一核心写过的对齐字节。八个位里只要有一个没写过，就返回 false，整次改走内存�?       * 帧指针和界面临时槽另有记录，这里不碰�?       */
       function absorbLinear(step: Record<string, unknown>): boolean {
+        /* 慢路径要看见这一拍已经写进字表的字节，并且不能再命中旧字。 */
+        if (wordHot.size > 0) {
+          flushHot();
+          dropHot();
+        }
         const plan = classifyLinear(step);
         if (plan.kind === "leave") {
           return false;
@@ -794,6 +862,14 @@ export namespace ZerOS {
           const key = plan.base + BigInt(index);
           const octet = keptOctets.has(key) ? keptOctets.get(key) : recallRead(key);
           loaded = (loaded << 8n) | BigInt(octet ?? 0);
+        }
+        const sharedBit = plan.base * 8n;
+        if (sharedBit === 4096n || sharedBit === 5952n || sharedBit === 7360n || sharedBit === 7424n) {
+          const seen = (globalThis as { __absLow?: number }).__absLow ?? 0;
+          if (seen < 20 && cpu !== null) {
+            (globalThis as { __absLow?: number }).__absLow = seen + 1;
+            cpu.postMessage({ kind: "boot-mark", name: "abs-" + sharedBit.toString() + "=" + loaded.toString() });
+          }
         }
         /* 窗口任务�?kSp 读到 0：用窗口里的 kStack 顶（起点 + 0x2000）补回�?           入口 stub �?store 可能在上下文恢复时被清掉，内存仍�?0�?*/
         const flatCell = boundLength === BigInt(Machine.WindowBits) ? boundOrigin + 4096n : null;
@@ -1046,7 +1122,8 @@ export namespace ZerOS {
         if (op !== "load" && !writing) {
           return { kind: "leave" };
         }
-        if (step["Address"] !== FrameAddress) {
+        const at = step["Address"];
+        if (typeof at !== "bigint" || !isFrameWord(at)) {
           return { kind: "leave" };
         }
         const opcode = step["Opcode"];
@@ -1057,7 +1134,7 @@ export namespace ZerOS {
         } else if (opcode !== Load64 || frameWord === null) {
           return { kind: "leave" };
         }
-        if (outsideBound(FrameAddress, 64n)) {
+        if (outsideBound(at, 64n)) {
           return { kind: "leave" };
         }
         const register = registerIndex(step["Register"]);
@@ -1099,7 +1176,8 @@ export namespace ZerOS {
       /**
        * 后面这条会不会被核心吸收�?       * take 要先做完才能碰下一条。drop 会改缓存，也不能提前送进同一条主板消息�?       * leave 才是可以和前面的出核心访问排在一起的�?       * 监督核不�?bound 限制。帧字已经在手里时，即使划界把它划在外面，单条路径仍用帧字�?       */
       function predictAbsorb(step: Record<string, unknown>, checkBound: boolean): "take" | "drop" | "leave" {
-        if (!checkBound && step["Op"] === "load" && step["Opcode"] === Load64 && step["Address"] === FrameAddress && frameWord !== null) {
+        const predicted = step["Address"];
+        if (!checkBound && step["Op"] === "load" && step["Opcode"] === Load64 && typeof predicted === "bigint" && isFrameWord(predicted) && frameWord !== null) {
           return "take";
         }
         if (framePlan(step).kind !== "leave" || scratchPlan(step).kind !== "leave") {
@@ -1120,7 +1198,8 @@ export namespace ZerOS {
 
       /** 监督核的帧读取。bound 划在外面时吸收路径会放过，单�?Load 仍用帧字�?*/
       function takeSupervisorFrame(step: Record<string, unknown>): boolean {
-        if (step["Op"] !== "load" || step["Opcode"] !== Load64 || step["Address"] !== FrameAddress || frameWord === null) {
+        const supervisorAt = step["Address"];
+        if (step["Op"] !== "load" || step["Opcode"] !== Load64 || typeof supervisorAt !== "bigint" || !isFrameWord(supervisorAt) || frameWord === null) {
           return false;
         }
         const register = registerIndex(step["Register"]);
@@ -1655,6 +1734,283 @@ export namespace ZerOS {
        * 快路调用，不再把这颗核停到 CPU 线程的 latch。状态由 CPU 线程发布到
        * 共享页；没发布或不是这几号调用时返回 false，走原 gate。
        */
+      /**
+       * 这条 64 位访问能不能留在字表里。
+       * 只要窗口、对齐、调用窗排除、帧字或临时槽有一项对不上，就返回 -1，调用方改走原来的吸收。
+       * 低地址的固件字一律不收，键盘环和停笔标志必须当时进共享内存。
+       */
+      function hotKeyNum(addr: number): number {
+        if (!hotReady || !Number.isSafeInteger(addr)) {
+          return -1;
+        }
+        if (addr < hotOrigin || addr + 64 > hotEnd) {
+          return -1;
+        }
+        if ((addr & 63) !== 0) {
+          return -1;
+        }
+        if (hotExcludeEnd !== 0 && addr < hotExcludeEnd) {
+          return -1;
+        }
+        if (addr === hotFrame) {
+          return -1;
+        }
+        if (addr < hotScratchEnd && addr + 64 > hotScratch) {
+          return -1;
+        }
+        if (addr < 16384) {
+          return -1;
+        }
+        return addr >> 3;
+      }
+
+      /** 按当前窗口重填立即数地址的字下标。窗口没开时全部记成 -1。 */
+      function armMemKeys(): void {
+        const count = memKind.length;
+        if (memKey.length !== count) {
+          memKey = new Int32Array(count);
+        }
+        if (!hotReady) {
+          memKey.fill(-1);
+          return;
+        }
+        for (let index = 0; index < count; index += 1) {
+          const kind = memKind[index] ?? 0;
+          if (kind === MemLoadImm || kind === MemStoreImm) {
+            memKey[index] = hotKeyNum(memAddr[index] ?? 0);
+          } else {
+            memKey[index] = -1;
+          }
+        }
+      }
+
+      /**
+       * 窗口没变就什么都不做，热字表留着。
+       * 界、帧或临时槽变了，先把脏字交回 keptOctets，再按新窗口重算立即数下标。
+       * 512KiB 的 flat 窗口仍走原来的栈顶补写，这里不打开热路径。
+       */
+      function refreshHotWindow(): void {
+        let ready = false;
+        let origin = 0;
+        let end = 0;
+        let exclude = 0;
+        let frame = -1;
+        let scratch = 0;
+        let scratchEnd = 0;
+        if (guestCore && boundLength > 0n && boundOrigin >= 0n && boundLength !== flatWindowBits
+          && boundOrigin <= maxSafeBig && FrameAddress >= 0n && FrameAddress <= maxSafeBig
+          && ScratchBase >= 0n && ScratchLimit >= ScratchBase && ScratchLimit <= maxSafeBig) {
+          const endBit = boundOrigin + boundLength;
+          if (endBit <= maxSafeBig) {
+            ready = true;
+            origin = Number(boundOrigin);
+            end = Number(endBit);
+            exclude = boundOrigin > 2147483648n ? Number(boundOrigin + 65536n) : 0;
+            frame = Number(FrameAddress);
+            scratch = Number(ScratchBase);
+            scratchEnd = Number(ScratchLimit);
+          }
+        }
+        if (ready === hotReady && origin === hotOrigin && end === hotEnd && exclude === hotExcludeEnd
+          && frame === hotFrame && scratch === hotScratch && scratchEnd === hotScratchEnd) {
+          return;
+        }
+        flushHot();
+        dropHot();
+        hotReady = ready;
+        hotOrigin = origin;
+        hotEnd = end;
+        hotExcludeEnd = exclude;
+        hotFrame = frame;
+        hotScratch = scratch;
+        hotScratchEnd = scratchEnd;
+        armMemKeys();
+      }
+
+      /** 从 keptOctets 或读缓存拼出一个有符号字。八个八位组缺任何一个就返回 null，不把半个字放进表。 */
+      function fillHot(key: number): bigint | null {
+        const base = BigInt(key);
+        let loaded = 0n;
+        for (let index = 7; index >= 0; index -= 1) {
+          const octetKey = base + BigInt(index);
+          const stored = keptOctets.get(octetKey);
+          const octet = stored !== undefined ? stored : recallRead(octetKey);
+          if (octet === undefined) {
+            return null;
+          }
+          loaded = (loaded << 8n) | BigInt(octet);
+        }
+        if (loaded >= hotSign) {
+          loaded -= hotMod;
+        }
+        wordHot.set(key, loaded);
+        return loaded;
+      }
+
+      /**
+       * 把这一拍写过的字交回逐字节表。
+       * 脏位规则与 absorbLinear 相同：落在编译器段外或栈指针那个字上的，要等系统调用前交上主板。
+       */
+      function flushHot(): void {
+        if (wordDirty.size === 0) {
+          return;
+        }
+        for (const key of wordDirty) {
+          const value = wordHot.get(key);
+          if (value === undefined) {
+            continue;
+          }
+          const bit = BigInt(key) << 3n;
+          const outside = regionEnd(bit) === null;
+          const spStore = bit >= KeptSp && bit + 64n <= KeptSpEnd;
+          let rest = value < 0n ? value + hotMod : value;
+          const base = BigInt(key);
+          for (let index = 0; index < 8; index += 1) {
+            const octetKey = base + BigInt(index);
+            keptOctets.set(octetKey, Number(rest & 0xffn));
+            if (outside || spStore) {
+              dirtyOctets.add(octetKey);
+            } else {
+              dirtyOctets.delete(octetKey);
+            }
+            readCache.delete(octetKey);
+            readBlockIndex.delete(readBlockKey(octetKey));
+            rest >>= 8n;
+          }
+          if (spStore && bit === KeptSp) {
+            const saved = readKeptSp();
+            if (saved !== null) {
+              lastSpBytes = saved.slice();
+            }
+          }
+        }
+        wordDirty.clear();
+      }
+
+      /** 丢掉字表。下一次读从 keptOctets 或主板重新拼。 */
+      function dropHot(): void {
+        wordHot.clear();
+        wordDirty.clear();
+      }
+
+      /** 读窗口起点上的那个字。热路径命中就不再逐字节查表。 */
+      function peekHot(bit: bigint): bigint | null {
+        if (!hotReady || bit < 0n || bit > maxSafeBig) {
+          return null;
+        }
+        const key = hotKeyNum(Number(bit));
+        if (key < 0) {
+          return null;
+        }
+        const cached = wordHot.get(key);
+        if (cached !== undefined) {
+          return cached;
+        }
+        return fillHot(key);
+      }
+
+      /**
+       * 做一条已经收进字表的 64 位访问。
+       * 命中返回 FastHit。地址不该走热路径返回 FastSkip。字还不在核心里返回 FastMiss，调用方再按原路径读。
+       */
+      function applyFastMem(kind: number, cursor: number): number {
+        let key = -1;
+        if (kind === MemLoadImm || kind === MemStoreImm) {
+          key = memKey[cursor] ?? -1;
+          if (key < 0) {
+            return FastSkip;
+          }
+        } else if (!hotReady) {
+          return FastSkip;
+        } else {
+          const bits = registers[memPtr[cursor] ?? 0] ?? 0n;
+          if (bits < 0n || bits > maxSafeBig) {
+            return FastSkip;
+          }
+          key = hotKeyNum(Number(bits));
+          if (key < 0) {
+            return FastSkip;
+          }
+        }
+        const reg = memReg[cursor] ?? 0;
+        if (kind === MemStoreImm || kind === MemStoreReg) {
+          const value = registers[reg] ?? 0n;
+          if (value < hotMin || value > hotMax) {
+            return FastSkip;
+          }
+          wordHot.set(key, value);
+          wordDirty.add(key);
+          return FastHit;
+        }
+        const cached = wordHot.get(key);
+        if (cached !== undefined) {
+          registers[reg] = cached;
+          return FastHit;
+        }
+        const filled = fillHot(key);
+        if (filled === null) {
+          return FastMiss;
+        }
+        registers[reg] = filled;
+        return FastHit;
+      }
+
+      /**
+       * 把 load.64 / store.64 / ldi.64 / sti.64 / core 收成并行数组。
+       * 执行时不再读指令对象。帧字和认不出的操作码留空，仍走原来的吸收。
+       */
+      function indexFastMem(steps: readonly Record<string, unknown>[]): void {
+        const count = steps.length;
+        memKind = new Uint8Array(count);
+        memReg = new Uint8Array(count);
+        memPtr = new Uint8Array(count);
+        memAddr = new Float64Array(count);
+        memKey = new Int32Array(count);
+        memKey.fill(-1);
+        for (let index = 0; index < count; index += 1) {
+          const step = steps[index];
+          if (step === undefined) {
+            continue;
+          }
+          const op = step["Op"];
+          const reg = step["Register"];
+          if (typeof reg !== "number" || !Number.isInteger(reg) || reg < 0 || reg > 7) {
+            continue;
+          }
+          if (op === "core") {
+            memKind[index] = MemCore;
+            memReg[index] = reg;
+            continue;
+          }
+          const opcode = step["Opcode"];
+          const address = step["Address"];
+          if (op === "load" && opcode === Load64 && typeof address === "bigint" && address >= 0n && address <= maxSafeBig) {
+            memKind[index] = MemLoadImm;
+            memReg[index] = reg;
+            memAddr[index] = Number(address);
+            continue;
+          }
+          if (op === "store" && opcode === Store64 && typeof address === "bigint" && address >= 0n && address <= maxSafeBig) {
+            memKind[index] = MemStoreImm;
+            memReg[index] = reg;
+            memAddr[index] = Number(address);
+            continue;
+          }
+          if (op === "ldi" && opcode === Load64 && typeof address === "number" && address >= 0 && address <= 7) {
+            memKind[index] = MemLoadReg;
+            memReg[index] = reg;
+            memPtr[index] = address;
+            continue;
+          }
+          if (op === "sti" && opcode === Store64 && typeof address === "number" && address >= 0 && address <= 7) {
+            memKind[index] = MemStoreReg;
+            memReg[index] = reg;
+            memPtr[index] = address;
+          }
+        }
+        armMemKeys();
+      }
+
       function absorbFastSvc(step: Record<string, unknown>): boolean {
         const shared = fastShared;
         if (shared === null) {
@@ -1667,17 +2023,23 @@ export namespace ZerOS {
           return false;
         }
         const start = boundOrigin / 8n;
-        let nr = 0n;
-        for (let index = 0; index < 8; index += 1) {
-          const key = start + BigInt(index);
-          const octet = keptOctets.get(key) ?? recallRead(key);
-          if (octet === undefined) {
-            return false;
+        /* 热字表里已经有 syscall 号时直接取。没有才把脏字交回，再按原来的八个八位组拼。 */
+        let nr = peekHot(boundOrigin);
+        if (nr === null) {
+          flushHot();
+          nr = 0n;
+          for (let index = 0; index < 8; index += 1) {
+            const key = start + BigInt(index);
+            const octet = keptOctets.get(key) ?? recallRead(key);
+            if (octet === undefined) {
+              return false;
+            }
+            nr |= BigInt(octet) << BigInt(index * 8);
           }
-          nr |= BigInt(octet) << BigInt(index * 8);
         }
         let value = 0n;
         if (nr === 0x7dn) {
+          flushHot();
           const modeAt = start + 56n;
           let mode = 0n;
           for (let index = 0; index < 8; index += 1) {
@@ -1719,6 +2081,7 @@ export namespace ZerOS {
           return false;
         }
         if (nr === 0x7en) {
+          flushHot();
           const startAt = start + 448n / 8n;
           let sample = 0n;
           for (let index = 0; index < 8; index += 1) {
@@ -1769,9 +2132,53 @@ export namespace ZerOS {
         }
         quiet = true;
         quietFault = "";
+        refreshHotWindow();
+        /* 频率不低于 1000 的客核，core() 只是把自己的编号写入寄存器。
+           低于 1000 的空转仍把这条交回宿主，好让原来的停车逻辑生效。 */
+        let absorbCore = false;
+        if (guestCore) {
+          const pace = readMetric(1, 6, selfOrdinal);
+          absorbCore = pace.kind === "value" && pace.value >= 1000n;
+        }
         let cursor = start;
         let executed = 0;
-        while (cursor < steps.length && executed < burstLimit) {
+        /*
+         * 计时器把这一拍收成 1024 条。客核上这 1024 条只有零点几毫秒，
+         * 短于宿主已经在用的 1 毫秒让出。7 个核每次都要回到同一条 CPU 线程排队，
+         * 人还在跑的时候线程却在等下一条消息。
+         * 这里把这种短上限延到满 1 毫秒，或最多 10 万条。不能吸收的指令仍马上停下。
+         * 比 1024 更大或更小的上限保持原样：引导的 2048 和单步都不拉长，也不改短。
+         * 直循环一次最多再做 128 条就回到这个循环。抢占字在每个这样的边界读一次。
+         * 字仍是 0 时不提前停，1 毫秒和 10 万条仍由下面的钟点检查负责。
+         * 钟点只在条数是 128 的倍数时读。129 条的循环不会每次都撞上这个倍数，所以抢占不跟那次读钟绑在一起。
+         */
+        const stretchSlice = guestCore && burstLimit >= 512 && burstLimit <= 1024;
+        const insnCap = stretchSlice ? 100000 : burstLimit;
+        const burstStarted = stretchSlice ? performance.now() : 0;
+        let preemptScanAt = 128;
+        while (cursor < steps.length && executed < insnCap) {
+          if (stretchSlice && executed >= preemptScanAt) {
+            const words = preemptWords;
+            if (
+              words !== null
+              && selfOrdinal >= 0
+              && selfOrdinal < words.length
+              && Atomics.load(words, selfOrdinal) !== 0
+            ) {
+              /* 这一拍已经看见。清掉，避免下一拍在没有新请求时也被 128 条截断。 */
+              Atomics.store(words, selfOrdinal, 0);
+              break;
+            }
+            preemptScanAt = executed + 128;
+          }
+          if (
+            stretchSlice
+            && executed >= 128
+            && (executed & 127) === 0
+            && performance.now() - burstStarted >= 1
+          ) {
+            break;
+          }
           /*
            * 本地运算不读对象。操作码是小整数�?           * 连续两条以上、下标都合法、又是同一种不改控制流的整数运算时，整段走直循环�?           * 否则仍逐条 applyPacked，失败句子不变�?           */
           const code = cursor < packedOp.length ? (packedOp[cursor] ?? LocalNone) : LocalNone;
@@ -1779,7 +2186,8 @@ export namespace ZerOS {
             const width = straightWidth(code);
             if (width !== 0) {
               /* 上界取本拍剩余条数、程序长度、紧凑指令数的最小值。packedOp.length 是指令数，不是槽数组的长度�?*/
-              const roomEnd = cursor + (burstLimit - executed);
+              const roomBudget = stretchSlice ? Math.min(insnCap, executed + 128) : burstLimit;
+              const roomEnd = cursor + (roomBudget - executed);
               const endLimit = Math.min(roomEnd, steps.length, packedOp.length);
               /* 下一条已经不是同一种，最多只有一条，不值得划段�?*/
               if (cursor + 1 < endLimit && (packedOp[cursor + 1] ?? LocalNone) === code) {
@@ -1807,6 +2215,21 @@ export namespace ZerOS {
             cursor = next;
             executed += 1;
             continue;
+          }
+          const mem = cursor < memKind.length ? (memKind[cursor] ?? 0) : 0;
+          if (mem !== 0) {
+            if (mem === MemCore) {
+              if (absorbCore) {
+                registers[memReg[cursor] ?? 0] = selfWord;
+                cursor += 1;
+                executed += 1;
+                continue;
+              }
+            } else if (applyFastMem(mem, cursor) === FastHit) {
+              cursor += 1;
+              executed += 1;
+              continue;
+            }
           }
           const step = steps[cursor];
           if (step === undefined) {
@@ -1892,6 +2315,8 @@ export namespace ZerOS {
         const stopped = cursor < steps.length ? steps[cursor]?.["Op"] : undefined;
         const hold = quietFault === "" && typeof stopped === "string" && isMemoryOp(stopped);
         const stop = typeof stopped === "string" ? stopped : "";
+        flushHot();
+        dropHot();
         return { cursor, executed, flush: !hold, stop };
       }
 
@@ -2238,7 +2663,9 @@ export namespace ZerOS {
           const key = bit / 8n;
           /* 键盘环由固件写、监督核经这一次按段读走�?             本核心里若留着上一拍的次数，会盖住主板上已经发布的新次数，键就一直停在环里�?*/
           const inKeyRing = bit >= SharedKeyRing && bit < SharedKeyRingEnd;
-          if (!inKeyRing && keptOctets.has(key)) {
+          /* 模式字和结束标志必须读主板。本核心若留着固件早先写下的 0，会盖住后来发布的 1。 */
+          const inSharedWord = touchesSharedFirmware(bit, 8n);
+          if (!inKeyRing && !inSharedWord && keptOctets.has(key)) {
             bytes[spanAt] = keptOctets.get(key) ?? 0;
             spanAt += 1;
             continue;
@@ -2426,7 +2853,7 @@ export namespace ZerOS {
             readBlockIndex.delete(readBlockKey(key));
           }
         }
-        const frame = address === FrameAddress && opcode === (writing ? Store64 : Load64);
+        const frame = isFrameWord(address) && opcode === (writing ? Store64 : Load64);
         const meta = blankMeta(writing ? "store" : "load", register);
         return {
           kind: "item",
@@ -2609,6 +3036,13 @@ export namespace ZerOS {
       }
 
       function buildExchange(step: Record<string, unknown>): AccessBuild {
+        if (selfOrdinal === 0) {
+          const seen = (globalThis as { __xBuild?: number }).__xBuild ?? 0;
+          if (seen < 4 && cpu !== null) {
+            (globalThis as { __xBuild?: number }).__xBuild = seen + 1;
+            cpu.postMessage({ kind: "boot-mark", name: "x-build-" + String(seen) });
+          }
+        }
         if (guestCore) {
           return { kind: "fault", message: "", hostFault: "guest" };
         }
@@ -2950,7 +3384,7 @@ export namespace ZerOS {
           }
           address = readRegister(pointer);
         }
-        if (address < 0n || address % 8n !== 0n || address === FrameAddress) {
+        if (address < 0n || address % 8n !== 0n || isFrameWord(address)) {
           return null;
         }
         const spanBits = BigInt(width * 8);
@@ -3138,6 +3572,13 @@ export namespace ZerOS {
               job.cursor = job.nextCursor;
               pumpAccess();
             };
+            if (selfOrdinal === 0 && cpu !== null) {
+              const seen = (globalThis as { __xEmpty?: number }).__xEmpty ?? 0;
+              if (seen < 4) {
+                (globalThis as { __xEmpty?: number }).__xEmpty = seen + 1;
+                cpu.postMessage({ kind: "boot-mark", name: "x-empty-" + String(seen) });
+              }
+            }
             emptyPollChannel.port2.postMessage(null);
             return;
           }
@@ -4325,12 +4766,29 @@ export namespace ZerOS {
           fail("load command is incomplete");
           return;
         }
-        if (opcode === Load64 && address === FrameAddress && frameWord !== null) {
-          registers[register] = frameWord;
-          reply(true, false, frameWord, "");
-          return;
+        if (opcode === Load64 && isFrameWord(address)) {
+          let value = frameWord;
+          if (value === null) {
+            const base = address / 8n;
+            let word = 0n;
+            let present = true;
+            for (let index = 0; index < 8; index += 1) {
+              const octet = keptOctets.get(base + BigInt(index));
+              if (octet === undefined) {
+                present = false;
+                break;
+              }
+              word |= BigInt(octet) << BigInt(index * 8);
+            }
+            value = present ? BigInt.asIntN(64, word) : null;
+          }
+          if (value !== null) {
+            registers[register] = value;
+            reply(true, false, value, "");
+            return;
+          }
         }
-        pendingFrame = opcode === Load64 && address === FrameAddress;
+        pendingFrame = opcode === Load64 && isFrameWord(address);
         pendingRegister = register;
         waiting = true;
         port.postMessage({ kind: "exec", opcode, address, data: 0n });
@@ -4346,8 +4804,18 @@ export namespace ZerOS {
           return;
         }
         const data = readRegister(register);
-        if (opcode === Store64 && address === FrameAddress) {
+        if (opcode === Store64 && isFrameWord(address)) {
           frameWord = data;
+        }
+        /* 共享固件字当时就进主板。缓存里若还留着旧的 0，按段读会把新值盖掉。 */
+        if (opcode === Store64 && touchesSharedFirmware(address, 64n)) {
+          const base = address / 8n;
+          for (let index = 0; index < 8; index += 1) {
+            const key = base + BigInt(index);
+            keptOctets.delete(key);
+            dirtyOctets.delete(key);
+            readCache.delete(key);
+          }
         }
         /* 格子起点只在监督核上公布。对不上的值整段不缓存�?*/
         if (opcode === Store64 && address === 537932864n) {
@@ -4594,6 +5062,10 @@ export namespace ZerOS {
           if (control instanceof SharedArrayBuffer && control.byteLength >= 24) {
             fastControl = new Int32Array(control);
           }
+          const preempt = record["preempt"];
+          if (preempt instanceof SharedArrayBuffer && preempt.byteLength >= 4) {
+            preemptWords = new Int32Array(preempt);
+          }
           return;
         }
         if (kind === "burst") {
@@ -4629,6 +5101,7 @@ export namespace ZerOS {
             packedReg = packed.reg;
             packedImm = packed.imm;
             packedTarget = packed.target;
+            indexFastMem(stored);
             heldQueue = [];
           }
           if (!running) {
@@ -4852,6 +5325,20 @@ export namespace ZerOS {
             frameHeld: snap.frameHeld,
             frame: snap.frame,
           });
+          return;
+        }
+        if (kind === "forget-shared") {
+          const sharedAddress = record["address"];
+          if (typeof sharedAddress === "bigint" && sharedAddress >= 0n && sharedAddress % 8n === 0n) {
+            forgetReadRange(sharedAddress, sharedAddress + 64n);
+            const base = sharedAddress / 8n;
+            for (let index = 0; index < 8; index += 1) {
+              const key = base + BigInt(index);
+              keptOctets.delete(key);
+              dirtyOctets.delete(key);
+              readCache.delete(key);
+            }
+          }
           return;
         }
         if (kind === "cache-clear") {
@@ -5204,6 +5691,7 @@ export namespace ZerOS {
         slotOrdinal = ordinal;
         const delta = BigInt(ordinal) * BigInt(RelocateSlotBits);
         FrameAddress += delta;
+        mountedFrame = FrameAddress;
         ScratchBase += delta;
         ScratchLimit += delta;
         KeptStack += delta;
@@ -5232,7 +5720,7 @@ export namespace ZerOS {
       /**
        * 任务的主段不再固定在 kArena(core)+kSlot 时，编译器缓存要跟着 bound 起点走�?       * 编译器数据地址 = 0 号核地址 + (boundOrigin - DataFloor)�?       * flat 窗口仍由 512KiB �?flatCell 特判，不走这条�?       */
       function rebaseCompilerBound(origin: bigint, length: bigint): void {
-        /* flat 窗口仍由 512KiB �?flatCell 特判，不走这条�?*/
+        /* flat 窗口仍由 512KiB 的 flatCell 特判，不走这条。 */
         if (length === BigInt(Machine.WindowBits)) {
           return;
         }
@@ -5449,6 +5937,7 @@ export namespace ZerOS {
         const ordinal = record["ordinal"];
         if (typeof ordinal === "number" && Number.isInteger(ordinal) && ordinal >= 0 && ordinal <= 255) {
           selfOrdinal = ordinal;
+          selfWord = ordinalWord[ordinal] ?? BigInt(ordinal);
           adoptSlot(ordinal);
         }
         const metrics = record["metrics"];

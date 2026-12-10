@@ -1,0 +1,220 @@
+/* P2b-LOCK shared-page product lockdep (staged).
+   Layout in the 32 KiB LockSharedPage reserve:
+     64 entries x 4 words at word 3400 (cls, owner, held, flags)
+     23 class counts at word 3656
+     class mask at word 3679
+     inversions at word 3680
+     23x23 edge bits at words 3681..3689
+   All state uses obr::smp::* so the product lockdep is shared across
+   native contexts. Obj/lock.obr exposes this through the lockdep* API. */
+import slockdep;
+import memory;
+import obr.smp;
+
+const long SLD_BASE_WORD = 3400L;
+const long SLD_ENTRY_WORDS = 4L;
+const long SLD_ENTRIES = 64L;
+const long SLD_COUNT_WORD = 3656L;
+const long SLD_MASK_WORD = 3679L;
+const long SLD_INVERSION_WORD = 3680L;
+const long SLD_EDGE_WORD = 3681L;
+const long SLD_CLASSES = 23L;
+
+deRfun sldLoad(long word): long {
+  return obr::smp::ldAcquire(word * 8L);
+}
+
+deRfun sldStore(long word, long value): void {
+  obr::smp::stRelease(word * 8L, value);
+}
+
+deRfun sldEntry(long id, long field): long {
+  return SLD_BASE_WORD + id * SLD_ENTRY_WORDS + field;
+}
+
+deRfun sldReset(): void {
+  long word = SLD_BASE_WORD;
+  while (word < SLD_BASE_WORD + SLD_ENTRIES * SLD_ENTRY_WORDS) {
+    sldStore(word, 0L);
+    word = word + 1L;
+  }
+  long cls = 0L;
+  while (cls < SLD_CLASSES) {
+    sldStore(SLD_COUNT_WORD + cls, 0L);
+    cls = cls + 1L;
+  }
+  sldStore(SLD_MASK_WORD, 0L);
+  sldStore(SLD_INVERSION_WORD, 0L);
+  word = SLD_EDGE_WORD;
+  while (word < SLD_EDGE_WORD + 9L) {
+    sldStore(word, 0L);
+    word = word + 1L;
+  }
+}
+
+deRfun sldHeld(long id): long {
+  if (id < 0L || id >= SLD_ENTRIES) return 0L;
+  return sldLoad(sldEntry(id, 2L));
+}
+
+deRfun sldCount(): long {
+  long count = 0L;
+  long id = 0L;
+  while (id < SLD_ENTRIES) {
+    if (sldLoad(sldEntry(id, 2L)) == 1L) count = count + 1L;
+    id = id + 1L;
+  }
+  return count;
+}
+
+deRfun sldInversions(): long {
+  return sldLoad(SLD_INVERSION_WORD);
+}
+
+deRfun sldAddInversion(): void {
+  obr::smp::fetchAdd(SLD_INVERSION_WORD * 8L, 1L);
+}
+
+deRfun sldOwnerHigher(long owner, long cls): long {
+  long id = 0L;
+  while (id < SLD_ENTRIES) {
+    if (sldLoad(sldEntry(id, 2L)) == 1L
+        && sldLoad(sldEntry(id, 1L)) == owner
+        && sldLoad(sldEntry(id, 0L)) > cls) {
+      return 1L;
+    }
+    id = id + 1L;
+  }
+  return 0L;
+}
+
+/* 0 = acquired; -35 = held/recursive/ordering violation; -22 = args. */
+deRfun sldAcquire(long id, long cls, long owner): long {
+  if (id < 0L || id >= SLD_ENTRIES || owner < 1L || cls < 0L || cls >= SLD_CLASSES) {
+    return -22L;
+  }
+  long heldWord = sldEntry(id, 2L);
+  if (obr::smp::cas(heldWord * 8L, 0L, 1L) != 0L) {
+    return -35L;
+  }
+  /* Per-owner held state: only this owner's inner classes can make the
+     acquisition an inversion. A global class mask falsely couples contexts. */
+  if (sldOwnerHigher(owner, cls) == 1L) {
+    sldAddInversion();
+    obr::smp::stRelease(heldWord * 8L, 0L);
+    return -35L;
+  }
+  long oldCount = obr::smp::fetchAdd((SLD_COUNT_WORD + cls) * 8L, 1L);
+  if (oldCount == 0L) {
+    long bit = (long)(1L << cls);
+    for (;;) {
+      long current = sldLoad(SLD_MASK_WORD);
+      long next = current | bit;
+      if (obr::smp::cas(SLD_MASK_WORD * 8L, current, next) == 0L) break;
+    }
+  }
+  sldStore(sldEntry(id, 0L), cls);
+  sldStore(sldEntry(id, 1L), owner);
+  return 0L;
+}
+
+deRfun sldRelease(long id, long owner): long {
+  if (id < 0L || id >= SLD_ENTRIES || owner < 1L) return -22L;
+  long heldWord = sldEntry(id, 2L);
+  if (sldLoad(heldWord) != 1L || sldLoad(sldEntry(id, 1L)) != owner) {
+    return -22L;
+  }
+  long cls = sldLoad(sldEntry(id, 0L));
+  if (obr::smp::cas(heldWord * 8L, 1L, 0L) != 0L) {
+    return -22L;
+  }
+  if (cls >= 0L && cls < SLD_CLASSES) {
+    long oldCount = obr::smp::fetchAdd((SLD_COUNT_WORD + cls) * 8L, 0L - 1L);
+    if (oldCount <= 1L) {
+      long bit = (long)(1L << cls);
+      for (;;) {
+        long current = sldLoad(SLD_MASK_WORD);
+        long next = (long)(current & (0L - 1L - bit));
+        if (obr::smp::cas(SLD_MASK_WORD * 8L, current, next) == 0L) break;
+      }
+    }
+  }
+  sldStore(sldEntry(id, 0L), 0L);
+  sldStore(sldEntry(id, 1L), 0L);
+  return 0L;
+}
+
+deRfun sldEdgeWord(long a, long b): long {
+  long index = a * SLD_CLASSES + b;
+  return SLD_EDGE_WORD + index / 8L;
+}
+
+deRfun sldEdgeBit(long a, long b): long {
+  long index = a * SLD_CLASSES + b;
+  return (long)(1L << (index % 8L));
+}
+
+deRfun sldEdgeHas(long a, long b): long {
+  if (a < 0L || a >= SLD_CLASSES || b < 0L || b >= SLD_CLASSES) return 0L;
+  long word = sldEdgeWord(a, b);
+  long masked = sldLoad(word) & sldEdgeBit(a, b);
+  if (masked != 0L) return 1L;
+  return 0L;
+}
+
+deRfun sldEdgeSet(long a, long b): long {
+  if (a < 0L || a >= SLD_CLASSES || b < 0L || b >= SLD_CLASSES) return -22L;
+  long word = sldEdgeWord(a, b);
+  long bit = sldEdgeBit(a, b);
+  for (;;) {
+    long current = sldLoad(word);
+    if ((current & bit) != 0) return 0L;
+    if (obr::smp::cas(word * 8L, current, current | bit) == 0L) return 0L;
+  }
+}
+
+deRfun sldEdgeClear(long a, long b): long {
+  if (a < 0L || a >= SLD_CLASSES || b < 0L || b >= SLD_CLASSES) return -22L;
+  long word = sldEdgeWord(a, b);
+  long bit = sldEdgeBit(a, b);
+  for (;;) {
+    long current = sldLoad(word);
+    if ((current & bit) == 0) return 0L;
+    long next = (long)(current & (0L - 1L - bit));
+    if (obr::smp::cas(word * 8L, current, next) == 0L) return 0L;
+  }
+}
+
+deRfun sldCycle3(long a, long b, long c): long {
+  if (sldEdgeHas(a, b) == 1L && sldEdgeHas(b, c) == 1L && sldEdgeHas(c, a) == 1L) return 1L;
+  return 0L;
+}
+
+deRfun sldSelfTest(): long {
+  sldReset();
+  if (sldAcquire(1L, 5L, 1L) != 0L) return -1L;
+  if (sldAcquire(2L, 11L, 1L) != 0L) return -2L;
+  if (sldRelease(2L, 1L) != 0L || sldRelease(1L, 1L) != 0L) return -3L;
+  if (sldAcquire(2L, 11L, 1L) != 0L) return -4L;
+  if (sldAcquire(1L, 5L, 1L) != -35L) return -5L;
+  if (sldInversions() != 1L || sldHeld(1L) != 0L) return -6L;
+  sldRelease(2L, 1L);
+  if (sldAcquire(3L, 21L, 1L) != 0L) return -7L;
+  if (sldAcquire(3L, 21L, 1L) != -35L) return -8L;
+  sldRelease(3L, 1L);
+  if (sldCount() != 0L) return -9L;
+  if (sldAcquire(4L, 21L, 1L) != 0L || sldAcquire(5L, 21L, 1L) != 0L) return -10L;
+  if (sldHeld(4L) != 1L || sldHeld(5L) != 1L || sldCount() != 2L) return -11L;
+  sldRelease(4L, 1L);
+  sldRelease(5L, 1L);
+  if (sldHeld(4L) != 0L || sldHeld(5L) != 0L) return -12L;
+
+  if (sldEdgeSet(1L, 2L) != 0L || sldEdgeSet(2L, 3L) != 0L || sldEdgeSet(3L, 1L) != 0L) return -20L;
+  if (sldCycle3(1L, 2L, 3L) != 1L) return -21L;
+  if (sldEdgeClear(3L, 1L) != 0L || sldEdgeSet(3L, 4L) != 0L) return -22L;
+  if (sldCycle3(1L, 2L, 3L) != 0L) return -23L;
+  sldEdgeClear(1L, 2L);
+  sldEdgeClear(2L, 3L);
+  sldEdgeClear(3L, 4L);
+  return 0L;
+}

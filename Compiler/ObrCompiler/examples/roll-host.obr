@@ -1,0 +1,22 @@
+/* 沙盒替身。只和 roll-paths.obr 一起编，不是库，也不进客根。
+   真实的 names 在 obr.dir.obr，会发系统调用。这里不发。
+   「/tmp」按顺序交回「a」然后「b」。
+   「/empty」是空目录，交回空列表，这次成功。
+   其它路径用 dir 已有的 Missing，不另造号码。
+   不实现 current 和 change：这一片的例子不调用它们。
+   不递归。例子若再问「/tmp/a」，这里会当成没有这个路径。 */
+#VERSION 2
+import obr.dir;
+
+@Fails deRfun obr::dir::names(string path): list[string] {
+  if (path == "/tmp") {
+    list[string] names = new list[string]();
+    names.push("a");
+    names.push("b");
+    return names;
+  }
+  if (path == "/empty") {
+    return new list[string]();
+  }
+  throw fail.of(obr::dir::Status::Missing);
+}

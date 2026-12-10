@@ -1,0 +1,147 @@
+/* 开发者输出。调用方写 write(字符串)、println(字符串)、decimal(整数) 或 hex(整数)，不写 home。
+   write 不追加换行。空字符串不编码、不搬、也不写，直接成功。
+   println 仍是把这段文字加上换行再写出，调用方也不写换行字节。
+   decimal 先把整数收成十进制，再交给 println，换行仍是那一处的 "\n"。
+   hex 先把非负整数收成小写十六进制，再交给 println，换行仍是那一处的 "\n"。
+   小于 0 时 hex::text 的 Negative 原样出去，不收进本文件的 Status。
+   这一文件不画画面，不读目录，不改 obr.io / obr.print 的缓冲。
+   一段先编码进暂存，再由 memory::move 一次搬进窗口字节区，然后一次 write。
+   超过窗口一次能写的 262144 个八位组时，按这个已有上限切段，不把段再拆成逐字节。
+   这一片不是整库升级。 */
+#VERSION 2
+import memory;
+import obr.out;
+import obr.num;
+import obr.hex;
+import obr.proc;
+import obr.text;
+
+/* 标准输出的描述符。这是用户看得见的 fd，不是窗口槽。 */
+const long StandardOut = 1L;
+/* 服务 8 一次最多写这么多个八位组。不把这个上限改小。 */
+const long WindowOctets = 262144L;
+/* move 一条指令能搬的上限。再长的一行这一片拒绝，不另造循环。 */
+const long MoveOctets = 268435456L;
+/* write 实际个数所在的窗口槽。 */
+const long WroteSlot = 320L;
+
+/* 内核状态里，这一片认得的才留原值，其余收成 Io。不把 1 当成 Output。 */
+deRfun outMap(long status): obr::out::Status {
+  if (status == (long)obr::out::Status::Again) {
+    return obr::out::Status::Again;
+  }
+  if (status == (long)obr::out::Status::Argument) {
+    return obr::out::Status::Argument;
+  }
+  return obr::out::Status::Io;
+}
+
+@Fails deRfun obr::out::println(string text): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行。 */
+  long home = obr::proc::home();
+  /* 换行是字符串里的换行，不在这里写八位组 10。 */
+  string line = text + "\n";
+  long count = obr::text::span(line);
+  if (count < 1L || count > MoveOctets) {
+    throw fail.of(obr::out::Status::Argument);
+  }
+  /* (2) 整行先落到暂存。位数按八位组数乘 8，不把缓冲改小。 */
+  long bits = count * 8L;
+  long scratch = obr::proc::alloc(home, bits);
+  if (scratch == 0L || scratch < home) {
+    throw fail.of(obr::out::Status::Full);
+  }
+  defer obr::proc::free(home, scratch, bits);
+  if (obr::text::encode(scratch, count, line) != count) {
+    throw fail.of(obr::out::Status::Argument);
+  }
+  /* (3) 每一段都是一次 move 加一次 write。段长是窗口既有上限。 */
+  long sent = 0L;
+  while (sent < count) {
+    long chunk = count - sent;
+    if (chunk > WindowOctets) {
+      chunk = WindowOctets;
+    }
+    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
+    if (moved != chunk) {
+      throw fail.of(obr::out::Status::Output);
+    }
+    long status = obr::proc::write(home, StandardOut, sent, chunk);
+    if (status == (long)obr::out::Status::Again) {
+      throw fail.of(obr::out::Status::Again);
+    }
+    if (status != 0L) {
+      throw fail.of(outMap(status));
+    }
+    long wrote = obr::proc::slot(home, WroteSlot);
+    if (wrote < 1L || wrote > chunk) {
+      throw fail.of(obr::out::Status::Output);
+    }
+    sent = sent + wrote;
+  }
+}
+
+@Fails deRfun obr::out::write(string text): void {
+  /* 不追加换行。个数是 0 时什么都不做，也不取 home。 */
+  long count = obr::text::span(text);
+  if (count < 0L || count > MoveOctets) {
+    throw fail.of(obr::out::Status::Argument);
+  }
+  if (count == 0L) {
+    return;
+  }
+  /* (1) home 只在库里取。调用方的源文件不写这一行。 */
+  long home = obr::proc::home();
+  /* (2) 整段先落到暂存。位数按八位组数乘 8，不把缓冲改小。 */
+  long bits = count * 8L;
+  long scratch = obr::proc::alloc(home, bits);
+  if (scratch == 0L || scratch < home) {
+    throw fail.of(obr::out::Status::Full);
+  }
+  defer obr::proc::free(home, scratch, bits);
+  if (obr::text::encode(scratch, count, text) != count) {
+    throw fail.of(obr::out::Status::Argument);
+  }
+  /* (3) 每一段都是一次 move 加一次 write。段长是窗口既有上限。
+     偏移从这段自己的开头算，不把上一次 write 的位置接着用。 */
+  long sent = 0L;
+  while (sent < count) {
+    long chunk = count - sent;
+    if (chunk > WindowOctets) {
+      chunk = WindowOctets;
+    }
+    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
+    if (moved != chunk) {
+      throw fail.of(obr::out::Status::Output);
+    }
+    long status = obr::proc::write(home, StandardOut, sent, chunk);
+    if (status == (long)obr::out::Status::Again) {
+      throw fail.of(obr::out::Status::Again);
+    }
+    if (status != 0L) {
+      throw fail.of(outMap(status));
+    }
+    long wrote = obr::proc::slot(home, WroteSlot);
+    if (wrote < 1L || wrote > chunk) {
+      throw fail.of(obr::out::Status::Output);
+    }
+    sent = sent + wrote;
+  }
+}
+
+@Fails deRfun obr::out::decimal(long value): void {
+  /* 先收成十进制。0 是 "0"，负数带减号，正数不带加号。
+     text 对任何一个 long 都成功，这里不另造数字失败。
+     换行仍是 println 里的 "\n"，调用方不写八位组 10。
+     写不出去时，失败原样出去，状态仍是已有的 Status。 */
+  obr::out::println(obr::num::text(value))?;
+}
+
+@Fails deRfun obr::out::hex(long value): void {
+  /* 先收成小写十六进制。0 是 "0"，不带 0x，也不带前导零。
+     小于 0 时 text 交出 obr::hex::Status::Negative。
+     这一层不把那个状态收进 obr::out::Status，也不另造状态号。
+     换行仍是 println 里的 "\n"，调用方不写八位组 10。
+     写不出去时，失败原样出去，状态仍是已有的 Status。 */
+  obr::out::println(obr::hex::text(value))?;
+}

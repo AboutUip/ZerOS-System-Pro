@@ -1,9 +1,11 @@
-# P1.5-C 第一片：目录模块、平铺模块、只读清单，以及拒绝例。
+# P1.5-C：目录模块、平铺模块、只读清单、本地 zdll 路径，以及拒绝例。
 file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 
+# ZDLL 是「模块名 相对路径」。完整编译应在标准输出恰好写一行 `zdll ${ZDLL}`。
+# NO_ZDLL：没有这一行的旧清单，以及 -c，都不该写出 zdll 行。
 function(expect_ok name)
-  cmake_parse_arguments(ARG "" "" "COMMAND" ${ARGN})
+  cmake_parse_arguments(ARG "NO_ZDLL" "ZDLL" "COMMAND" ${ARGN})
   execute_process(
     COMMAND ${ARG_COMMAND}
     RESULT_VARIABLE result
@@ -12,6 +14,34 @@ function(expect_ok name)
   )
   if(NOT result EQUAL 0)
     message(FATAL_ERROR "${name} 应该编过\n命令: ${ARG_COMMAND}\nstdout:\n${output}\nstderr:\n${error}")
+  endif()
+  if(NOT "${ARG_ZDLL}" STREQUAL "")
+    set(line "zdll ${ARG_ZDLL}")
+    string(FIND "${output}" "${line}" at)
+    if(at EQUAL -1)
+      message(FATAL_ERROR "${name} 没有读回 ${line}\nstdout:\n${output}\nstderr:\n${error}")
+    endif()
+    string(LENGTH "${line}" width)
+    string(LENGTH "${output}" total)
+    math(EXPR next "${at} + ${width}")
+    if(next LESS total)
+      string(SUBSTRING "${output}" ${next} 1 tail)
+      if(NOT tail STREQUAL "\n" AND NOT tail STREQUAL "\r")
+        message(FATAL_ERROR "${name} 读回的不是整行 ${line}\nstdout:\n${output}")
+      endif()
+    endif()
+    string(REPLACE "${line}" "" stripped "${output}")
+    string(LENGTH "${stripped}" left)
+    math(EXPR removed "${total} - ${left}")
+    if(NOT removed EQUAL width)
+      message(FATAL_ERROR "${name} 应恰好读回一次 ${line}\nstdout:\n${output}")
+    endif()
+    message(STATUS "P1.5-C 读回 ${line}")
+  endif()
+  if(ARG_NO_ZDLL)
+    if(output MATCHES "(^|\n)zdll ")
+      message(FATAL_ERROR "${name} 不该留下 zdll 路径\nstdout:\n${output}")
+    endif()
   endif()
   message(STATUS "P1.5-C 编过 ${name}")
 endfunction()
@@ -39,9 +69,11 @@ set(fix "${SOURCE}/tests/p15c")
 set(sys "${REPO}/ZerOS-PRO/Resource/User")
 
 expect_ok("lib.a 清单链接"
+  NO_ZDLL
   COMMAND "${OBRC}" "${ex}/p15c/use-lib.obr" -zap -o "${WORK}/use-lib")
 
 expect_ok("平铺 leaf 清单链接"
+  NO_ZDLL
   COMMAND "${OBRC}" "${ex}/p15c/flat/use-flat.obr" -o "${WORK}/use-flat")
 expect_ok("import obr.sys 仍解析 obr.sys.mr"
   COMMAND "${OBRC}" "${fix}/use-sys.obr" -I "${sys}" -o "${WORK}/use-sys")
@@ -82,5 +114,46 @@ expect_fail("清单里的模块重复"
 expect_fail("两个目录各有一份模块"
   "模块名对应了两个头文件"
   COMMAND "${OBRC}" "${fix}/twodir/use.obr" -I "${fix}/twodir/left" -I "${fix}/twodir/right" -o "${WORK}/twodir")
+
+expect_ok("zdll 相对路径，impl 仍链接"
+  ZDLL "lib.a a.zdll"
+  COMMAND "${OBRC}" "${ex}/p15c/zdll/use.obr" -o "${WORK}/zdll-local")
+file(READ "${WORK}/zdll-local" zdll_hex HEX)
+string(TOLOWER "${zdll_hex}" zdll_hex)
+string(FIND "${zdll_hex}" "6e6f742d72656164" zdll_embedded)
+if(NOT zdll_embedded EQUAL -1)
+  message(FATAL_ERROR "a.zdll 的内容被写进了程序")
+endif()
+expect_ok("zdll 路径可以没有这个文件"
+  ZDLL "lone a.zdll"
+  COMMAND "${OBRC}" "${fix}/zdll/use-lone.obr" -o "${WORK}/zdll-lone")
+expect_ok("-c 不读清单"
+  NO_ZDLL
+  COMMAND "${OBRC}" -c "${fix}/zdll/use-dotdot.obr" -o "${WORK}/zdll-c.zlo")
+
+expect_fail("zdll 含 .."
+  "清单路径不能包含 .."
+  COMMAND "${OBRC}" "${fix}/zdll/use-dotdot.obr" -o "${WORK}/zdll-dotdot")
+expect_fail("zdll 绝对路径"
+  "清单路径不能是绝对路径"
+  COMMAND "${OBRC}" "${fix}/zdll/use-absolute.obr" -o "${WORK}/zdll-absolute")
+expect_fail("zdll 盘符路径"
+  "清单路径不能是绝对路径"
+  COMMAND "${OBRC}" "${fix}/zdll/use-drive.obr" -o "${WORK}/zdll-drive")
+expect_fail("zdll 空路径"
+  "清单路径不合法"
+  COMMAND "${OBRC}" "${fix}/zdll/use-empty.obr" -o "${WORK}/zdll-empty")
+expect_fail("zdll 写两次"
+  "清单里的 zdll 重复"
+  COMMAND "${OBRC}" "${fix}/zdll/use-twice.obr" -o "${WORK}/zdll-twice")
+expect_fail("registry 仍拒绝"
+  "清单里有不认识的字段 registry"
+  COMMAND "${OBRC}" "${fix}/zdll/use-registry.obr" -o "${WORK}/zdll-registry")
+expect_fail("url 仍拒绝"
+  "清单里有不认识的字段 url"
+  COMMAND "${OBRC}" "${fix}/zdll/use-url.obr" -o "${WORK}/zdll-url")
+expect_fail("version 仍拒绝"
+  "清单里有不认识的字段 version"
+  COMMAND "${OBRC}" "${fix}/zdll/use-version.obr" -o "${WORK}/zdll-version")
 
 message(STATUS "p15c-module-smoke ok")

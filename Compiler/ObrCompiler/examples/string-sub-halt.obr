@@ -1,0 +1,8 @@
+/* 没人接住的 sub 越界停机，rax 为 -1。编译通过。 */
+#VERSION 2
+
+deRfun main(): int {
+  string word = "ab";
+  string part = word.sub(0, 3);
+  return 0;
+}

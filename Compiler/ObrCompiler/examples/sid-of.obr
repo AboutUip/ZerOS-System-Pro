@@ -1,0 +1,70 @@
+/* 开发者读出给定进程的进程会话号。
+   沙盒替身在系统调用 143、其余五个参数都是 0 时：
+   第一个参数 1000 交回 1，第一个参数 7 交回 4，
+   第一个参数 999 和 -1 交回 -3。
+   of(1000) 必须是 1。of(7) 必须是 4。
+   1000 是进程号，也是进程组替身交回的数，不能当成这两次的会话号。
+   1 是进程 1000 的会话号，不能当成 of(7) 的会话号。
+   999 和 -1 必须是 Missing，不能成功。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 own，也不改已有签名。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/sid-of.obr examples/sid-of-host.obr lib/obr.sid.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/sid-of.obr lib/obr.sid.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.sid;
+
+deRfun main(): int {
+  try {
+    long wide = obr::sid::of(1000L);
+    /* 1000 是进程号，也是进程组替身。这一次的会话号不能是它。 */
+    if (wide == 1000L) {
+      return 2;
+    }
+    if (wide != 1L) {
+      return 3;
+    }
+    long small = obr::sid::of(7L);
+    /* 1000 只属于进程号或进程组替身。进程 7 得到 1000，就不是这一会话号。 */
+    if (small == 1000L) {
+      return 4;
+    }
+    /* 1 是进程 1000 的会话号。进程 7 得到 1，就不是这一会话号。 */
+    if (small == 1L) {
+      return 5;
+    }
+    if (small != 4L) {
+      return 6;
+    }
+    try {
+      /* 999 必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::sid::of(999L);
+      return 7;
+    } catch (fail bad) {
+      var[obr::sid::Status] status = (obr::sid::Status)bad.code;
+      if (status != obr::sid::Status::Missing) {
+        return 8;
+      }
+    }
+    try {
+      /* 负数进程号必须送进调用。成功返回说明调用前就拒绝了，或没有收成 Missing。 */
+      obr::sid::of(-1L);
+      return 9;
+    } catch (fail bad) {
+      var[obr::sid::Status] status = (obr::sid::Status)bad.code;
+      if (status != obr::sid::Status::Missing) {
+        return 10;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

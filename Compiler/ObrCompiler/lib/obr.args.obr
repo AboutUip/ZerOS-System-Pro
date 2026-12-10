@@ -1,0 +1,105 @@
+/* 开发者认旗标。调用方交出 main 收到的 array[string]，不写 home，也不写八位组。
+   这一文件不读目录，不画画面，不碰窗口。
+   不改 obr.out、obr.dir、obr.file、obr.item、obr.sys、obr.proc、obr.io、obr.path 的签名。
+   has、value、number、at 的签名保持原样。number 仍把下一项收成 long。
+   at 按下标取出一项。下标 0 是程序名。
+   rest 从起点交出后面的每一项，顺序不变。起点等于长度是空数组。
+   这一份枚举没有新的码。起点为负、或起点大于长度，都用已有的 Missing。
+   不用 NoValue。起点刚好等于长度不是失败。
+   比较用字符串已有的标量相等。下标用已有的数组下标。
+   数字交给 obr::num::parse。空、非数字、溢出沿用那一份状态，不抄进本枚举。
+   不新增指令，也不改任何搬运上限。这一片不是整库升级。 */
+#VERSION 2
+import obr.args;
+import obr.num;
+
+/* 从下标 1 起找第一处和 flag 整段相同的项。没有则是 -1。
+   下标 0 是程序名，即使内容和旗标一样也不看。
+   每一项都比，不把前一个旗标的值藏起来。值只在取值时读下一项。 */
+private deRfun argsAt(array[string] args, string flag): int {
+  int count = length(args);
+  int index = 1;
+  while (index < count) {
+    if (args[index] == flag) {
+      return index;
+    }
+    index = index + 1;
+  }
+  return -1;
+}
+
+deRfun obr::args::has(array[string] args, string flag): boolean {
+  /* 找到下标就是在。旗标排在最后、后面没有值，也算在；取值才会失败。 */
+  if (argsAt(args, flag) >= 0) {
+    return true;
+  }
+  return false;
+}
+
+@Fails deRfun obr::args::value(array[string] args, string flag): string {
+  /* (1) 和「在不在」同一条查找。没有这一项就是 Missing，不把程序名算进去。 */
+  int at = argsAt(args, flag);
+  if (at < 0) {
+    throw fail.of(obr::args::Status::Missing);
+  }
+  /* (2) 值是紧接着的下一项。旗标自己那一格不算。刚好在末尾就没有值。 */
+  int next = at + 1;
+  if (next >= length(args)) {
+    throw fail.of(obr::args::Status::NoValue);
+  }
+  return args[next];
+}
+
+@Fails deRfun obr::args::number(array[string] args, string flag): long {
+  /* (1) 和取值同一条查找。没有这一项就是 Missing，不把程序名算进去。 */
+  int at = argsAt(args, flag);
+  if (at < 0) {
+    throw fail.of(obr::args::Status::Missing);
+  }
+  /* (2) 值是紧接着的下一项，不是粘在旗标上的数字。刚好在末尾就没有值。 */
+  int next = at + 1;
+  if (next >= length(args)) {
+    throw fail.of(obr::args::Status::NoValue);
+  }
+  /* (3) 下一项整段交给 obr::num::parse。空、非数字、溢出沿用那一份状态。 */
+  return obr::num::parse(args[next])?;
+}
+
+@Fails deRfun obr::args::at(array[string] args, long index): string {
+  /* (1) 长度和 has 一样，先读数组。空引用在这里停住，不另造状态。 */
+  long count = (long)length(args);
+  /* (2) 这一份枚举没有 Argument。下标为负和「没有这一项」用同一个 Missing。 */
+  if (index < 0L) {
+    throw fail.of(obr::args::Status::Missing);
+  }
+  /* (3) 空数组的长度是 0，任何非负下标都越过末尾。越过末尾也是 Missing。 */
+  if (index >= count) {
+    throw fail.of(obr::args::Status::Missing);
+  }
+  /* (4) 下标已经落在 0 到长度减 1。0 是程序名，1 是它后面的第一项。 */
+  int slot = (int)index;
+  return args[slot];
+}
+
+@Fails deRfun obr::args::rest(array[string] args, long start): array[string] {
+  /* (1) 长度和 at 一样，先读数组。空引用在这里停住，不另造状态。 */
+  long count = (long)length(args);
+  /* (2) 这一份枚举没有新的码。起点为负和没有这一项用同一个 Missing。 */
+  if (start < 0L) {
+    throw fail.of(obr::args::Status::Missing);
+  }
+  /* (3) 起点大于长度才是 Missing。刚好等于长度是空尾巴，不走失败。 */
+  if (start > count) {
+    throw fail.of(obr::args::Status::Missing);
+  }
+  /* (4) 从起点抄到末尾，顺序不变。0 含程序名。等于长度时个数是 0，数组只有头。 */
+  int tail = (int)(count - start);
+  array[string] out = new array[string](tail);
+  int index = 0;
+  while (index < tail) {
+    int from = (int)start + index;
+    out[index] = args[from];
+    index = index + 1;
+  }
+  return out;
+}

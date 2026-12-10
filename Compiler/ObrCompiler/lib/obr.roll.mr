@@ -1,0 +1,16 @@
+/* 把一个目录这一层的名字收成完整路径。
+   不替换 obr.dir、obr.piece：names、current、change、join、parent、name 的签名保持原样。
+   也不改 obr.sys、obr.os。
+   调用方只给目录字符串，不传 home。
+   不递归进子目录。空目录是长度为 0 的数组，不是失败。
+   names 失败时，状态就是它交回来的那一个，不另造号码。
+   这一片不是整库升级。 */
+namespace obr {
+namespace roll {
+/* 列出 dir 这一层每个名字的完整路径，顺序跟 names 交回的名字一致。
+   「/tmp」里先是「a」再是「b」时，结果先是「/tmp/a」再是「/tmp/b」。
+   空目录得到长度为 0 的数组，这次成功。
+   names 失败时，调用方接到的就是那个已有状态。调用方用 try 接。 */
+@Fails deRfun paths(string dir): array[string];
+}
+}

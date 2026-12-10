@@ -1,0 +1,100 @@
+/* 沙盒替身。只和 fd-open.obr 一起编，不是库，也不进客根。
+   真实部署里打开由 obr.sys 的 invoke 发出系统调用 6。这里不发。
+   号码是 6，第二个参数是 0，并且后四个参数都是 0 时，才接受这次打开。
+   别的号码不是这次调用。第二个参数不是 0，也不是。
+   home 用 67108864，字节区落在映像外面，也落在编译器栈前面。
+   每次取字节区时先把开头八个八位组写成 255。库必须自己写下路径和结尾的 0。
+   没写结尾的 0 时，读到的仍是 255，这一次不是该路径。
+   open("a") 读到 97 然后 0，交回 5。交回 0 则例子失败。
+   open("b") 读到 98 然后 0，交回 0。交回 5 则例子失败。0 不抛。
+   open("") 只读到 0，交回 -2。
+   open("no") 读到 110、111、0，交回 -2。
+   open("full") 读到 102、117、108、108、0，交回 -23。
+   open("bad") 读到 98、97、100、0，交回 -14。
+   路径对不上，或调用形状不对，就交回一个让这一例失败的数。
+   前两例等的是描述符，失败时分别交回 0 和 5。
+   后四例等的是抛出，失败时交回 0，库不抛。
+   真实 obr.sys、obr.proc 和 obr.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.proc;
+import obr.sys;
+import memory;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。
+     先铺 255，空路径只写下 0 才能被看出来。已有的 0 不算库写下的。 */
+  long bits = home + 131072L;
+  long index = 0L;
+  while (index < 8L) {
+    memory::storeOctet(255L, bits + index * 8L);
+    index = index + 1L;
+  }
+  return bits;
+}
+
+deRfun fdOpenUnit(long byteAddress, long index): long {
+  /* 字节地址乘 8 是位地址。相邻八位组隔 8 位。大于 127 的补码加 256。 */
+  long value = memory::loadOctet(byteAddress * 8L + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun fdOpenMiss(long step): long {
+  /* 不是这一次调用。前两例等描述符，分别交回 0 和 5，例子对不上。
+     后四例等抛出，交回 0，库把它当成描述符，不抛。 */
+  if (step == 0L) {
+    return 0L;
+  }
+  if (step == 1L) {
+    return 5L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才从第 0 例开始。六次调用按例子的顺序走。 */
+  static long step = 0L;
+  /* 不是 6，或第二个参数不是 0，或后四个参数不是 0。不读路径。 */
+  if (nr != 6L || a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return fdOpenMiss(step);
+  }
+  if (step == 0L && fdOpenUnit(a0, 0L) == 97L && fdOpenUnit(a0, 1L) == 0L) {
+    /* a：97 然后 0。新描述符是 5。0 会让这一例失败。 */
+    step = 1L;
+    return 5L;
+  }
+  if (step == 1L && fdOpenUnit(a0, 0L) == 98L && fdOpenUnit(a0, 1L) == 0L) {
+    /* b：98 然后 0。新描述符是 0。5 会让这一例失败。0 不抛。 */
+    step = 2L;
+    return 0L;
+  }
+  if (step == 2L && fdOpenUnit(a0, 0L) == 0L) {
+    /* 空路径只有结尾的 0。交回 -2。 */
+    step = 3L;
+    return -2L;
+  }
+  if (step == 3L && fdOpenUnit(a0, 0L) == 110L && fdOpenUnit(a0, 1L) == 111L && fdOpenUnit(a0, 2L) == 0L) {
+    /* no。交回 -2。 */
+    step = 4L;
+    return -2L;
+  }
+  if (step == 4L && fdOpenUnit(a0, 0L) == 102L && fdOpenUnit(a0, 1L) == 117L && fdOpenUnit(a0, 2L) == 108L && fdOpenUnit(a0, 3L) == 108L && fdOpenUnit(a0, 4L) == 0L) {
+    /* full。交回 -23。 */
+    step = 5L;
+    return -23L;
+  }
+  if (step == 5L && fdOpenUnit(a0, 0L) == 98L && fdOpenUnit(a0, 1L) == 97L && fdOpenUnit(a0, 2L) == 100L && fdOpenUnit(a0, 3L) == 0L) {
+    /* bad。交回 -14。 */
+    step = 6L;
+    return -14L;
+  }
+  return fdOpenMiss(step);
+}

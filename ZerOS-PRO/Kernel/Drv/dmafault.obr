@@ -1,0 +1,137 @@
+/* 向队列 0 提交一条缓冲区没有映射的描述符，并在宿主退休一次后看失败位。
+   不在这里调用设备退休，不空等完成计数，不写第二条，不开队列 1，不登记 IRQ，也不写 IOMMU 页表。
+   不把那 16 个字节再搬到别处。参考模型退休时只回写状态和长度。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaq;
+import dmafault;
+
+/* 队列寄存器、门铃和复位控制都是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。 */
+private deRfun dmafaultBit(long byteOffset): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun dmafaultWord(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)dmafaultBit(byteOffset);
+  *cell = (int)value;
+}
+
+private deRfun dmafaultWordAt(long byteOffset): long {
+  volatile int* cell = (volatile int*)dmafaultBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 环不在 BAR 里。字节地址乘 8 才是线性位地址，和 MMIO 用的是同一档八位组距。 */
+private deRfun dmafaultMem(long byteAddress): long {
+  return byteAddress * (long)DmaidMmio::Octet;
+}
+
+private deRfun dmafaultMem32(long byteAddress, long value): void {
+  volatile int* cell = (volatile int*)dmafaultMem(byteAddress);
+  *cell = (int)value;
+}
+
+private deRfun dmafaultMem32At(long byteAddress): long {
+  volatile int* cell = (volatile int*)dmafaultMem(byteAddress);
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+private deRfun dmafaultMem64(long byteAddress, long value): void {
+  volatile long* cell = (volatile long*)dmafaultMem(byteAddress);
+  *cell = value;
+}
+
+private deRfun dmafaultMem64At(long byteAddress): long {
+  volatile long* cell = (volatile long*)dmafaultMem(byteAddress);
+  return *cell;
+}
+
+/* 队列 0 的字节偏移。队列号是 0，乘上步长后仍落在寄存器组的起点。 */
+private deRfun dmafaultRegByte(long register): long {
+  long block = (long)DmafaultBlock::RegBlock;
+  long index = (long)DmafaultQueue::Index;
+  long stride = (long)DmafaultQueue::Stride;
+  return block + index * stride + register;
+}
+
+/* 门铃页在寄存器组那一页后面。页内只写 offset 0，数值是新的 tail。 */
+private deRfun dmafaultDoorByte(): long {
+  long block = (long)DmafaultBlock::RegBlock;
+  long span = (long)DmafaultBlock::RegSpan;
+  long index = (long)DmafaultQueue::Index;
+  long page = (long)DmafaultBlock::Page;
+  long tail = (long)DmafaultQueue::Doorbell;
+  return block + span + index * page + tail;
+}
+
+/* 槽 0。FLAGS 只有 TO_DEV。OWN 在紧挨着的高 16 位。缓冲区 IOVA 没有映射。RESERVED 必须是 0。 */
+private deRfun dmafaultDescriptor(long ring): void {
+  long flags = (long)DmafaultFlag::ToDev;
+  long own = (long)DmafaultStatus::Own;
+  long scale = (long)DmafaultHalf::Scale;
+  dmafaultMem32(ring + (long)DmafaultField::IovaLo, (long)DmafaultMap::UnmappedIova);
+  dmafaultMem32(ring + (long)DmafaultField::IovaHi, 0L);
+  dmafaultMem32(ring + (long)DmafaultField::Length, (long)DmafaultMap::FaultLength);
+  dmafaultMem32(ring + (long)DmafaultField::Flags, flags + own * scale);
+  dmafaultMem64(ring + (long)DmafaultField::Cookie, (long)DmafaultCookie::Token);
+  dmafaultMem64(ring + (long)DmafaultField::Reserved, 0L);
+}
+
+/* (1) 窗口对不上就关闭，复位控制位也不写。
+   (2) 按自检写 RESET_CTRL.bit0，队列 0 先回到空闲。
+   (3) 复位后仍不空闲就交回那个结果，环也不写。
+   (4) 武装队列 0：环低址、环高址 0、log2 长度 2、使能。
+   (5) 只写槽 0。缓冲区 IOVA 未映射，长度 16，FLAGS 只有 TO_DEV，再把门铃写成 tail 1。
+   (6) 完成计数仍是 0 才算 Posted。门铃本身不退休，这里也不循环。 */
+deRfun dmafaultPost(): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmafaultResult::Closed;
+  }
+  dmafaultWord((long)DmafaultBar::ResetCtrl, (long)DmafaultReset::Trigger);
+  long enable = 0L;
+  long head = 0L;
+  long tail = 0L;
+  long completed = 0L;
+  long idle = dmaqIdle(&enable, &head, &tail, &completed);
+  if (idle != (long)DmaqResult::Ok) {
+    return idle;
+  }
+  dmafaultWord(dmafaultRegByte((long)DmafaultReg::RingBaseLo), (long)DmafaultMap::RingIova);
+  dmafaultWord(dmafaultRegByte((long)DmafaultReg::RingBaseHi), 0L);
+  dmafaultWord(dmafaultRegByte((long)DmafaultReg::RingSize), (long)DmafaultMap::RingLog);
+  dmafaultWord(dmafaultRegByte((long)DmafaultReg::Enable), (long)DmafaultEnable::On);
+  dmafaultDescriptor((long)DmafaultMap::RingIova);
+  dmafaultWord(dmafaultDoorByte(), (long)DmafaultTail::One);
+  long seen = dmafaultWordAt(dmafaultRegByte((long)DmafaultReg::Completed));
+  if (seen != 0L) {
+    return (long)DmafaultResult::NotFault;
+  }
+  return (long)DmafaultResult::Posted;
+}
+
+/* 只读一次 STATUS、长度、令牌和队列错误。对上是 Fault，对不上是 NotFault。
+   不再敲门铃，也不循环。这一条对不上时不返回成功。 */
+deRfun dmafaultTake(): long {
+  long ring = (long)DmafaultMap::RingIova;
+  long pair = dmafaultMem32At(ring + (long)DmafaultField::Flags);
+  long status = pair / (long)DmafaultHalf::Scale;
+  long flags = pair & (long)DmafaultHalf::Low;
+  long length = dmafaultMem32At(ring + (long)DmafaultField::Length);
+  long cookie = dmafaultMem64At(ring + (long)DmafaultField::Cookie);
+  long error = dmafaultWordAt(dmafaultRegByte((long)DmafaultReg::ErrorCode));
+  /* 位运算的结果是 int。先收成 long，再和 long 比较，避免两侧类型对不上。 */
+  long want = (long)((long)DmafaultStatus::Done | (long)DmafaultStatus::Error);
+  long toDev = (long)DmafaultFlag::ToDev;
+  long range = (long)DmafaultError::OutOfRange;
+  long masked = (long)(error & range);
+  if (status == want && flags == toDev && length == 0L && cookie == (long)DmafaultCookie::Token && masked == range) {
+    return (long)DmafaultResult::Fault;
+  }
+  return (long)DmafaultResult::NotFault;
+}

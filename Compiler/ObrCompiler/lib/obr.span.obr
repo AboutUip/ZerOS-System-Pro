@@ -1,0 +1,16 @@
+/* 开发者读出一页有多少个八位组。
+   调用方写 octets()，不写 home，也不写系统调用号。
+   这一文件不映射页面，不分配内存，不等待，不读时钟，不读用户号。
+   不改 obr.sys、obr.proc、obr.nodes、obr.pages、obr.clock 和 obr.tty 的签名。
+   系统调用 95 留在这里。第一个参数是 30，其余五个参数是 0。
+   home 由 obr::sys::invoke 自己取，调用方看不见。
+   返回值就是这一页的八位组数，这里不另设状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.span;
+import obr.sys;
+
+deRfun obr::span::octets(): long {
+  /* 系统调用 95、第一个参数 30、其余五个参数 0 的返回值就是一页的八位组数。 */
+  return obr::sys::invoke(95L, 30L, 0L, 0L, 0L, 0L, 0L);
+}

@@ -1,0 +1,2 @@
+/* P2b-LOCK product shared-lockdep stress interface (test-only). */
+deRfun sldStressRun(long cycles): long;

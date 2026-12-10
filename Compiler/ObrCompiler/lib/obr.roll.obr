@@ -1,0 +1,33 @@
+/* 把一个目录这一层的名字收成完整路径。
+   调用方只给目录字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不改当前目录，不递归进子目录。
+   不 import obr.sys、obr.os 或 memory。
+   名字来自已经有的 obr::dir::names，路径来自已经有的 obr::piece::join。
+   names 失败时把那个状态原样传出去，不另造号码。
+   join 若因空路径或超长失败，状态也是 piece 已经有的，这里不换号。
+   空目录是长度为 0 的数组，这次成功。
+   名字有多少就接多少，一次调用里做完，不按名字让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.dir;
+import obr.piece;
+import obr.roll;
+
+@Fails deRfun obr::roll::paths(string dir): array[string] {
+  /* (1) 只问这一层。names 失败就停，状态还是它交回来的那一个。
+     空目录是空列表，不是失败。这里不进子目录，也不再问第二层。 */
+  list[string] names = obr::dir::names(dir)?;
+  int count = length(names);
+  array[string] out = new array[string](count);
+  /* (2) 按 names 交回的顺序，把目录和这一条名字交给 join。
+     下标 0 是第一条。斜杠由 join 写，这里不再拼字节。 */
+  int index = 0;
+  while (index < count) {
+    array[string] parts = new array[string](2);
+    parts[0] = dir;
+    parts[1] = names[index];
+    out[index] = obr::piece::join(parts)?;
+    index = index + 1;
+  }
+  return out;
+}

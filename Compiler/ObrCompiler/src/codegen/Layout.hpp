@@ -29,6 +29,13 @@ constexpr int kDtorFrameCell = 157;
 constexpr int kDtorSweepCell = 158;
 constexpr int kDeferLinkCell = 159;
 constexpr int kDtorSpCell = 171;
+/* 字符串内容比较的暂存。172 起，不和析构链、集合例程的单元重叠。
+   比较整段标量一次做完，不在循环里让出。 */
+constexpr int kStrEqLinkCell = 172;
+constexpr int kStrEqLeftCell = 173;
+constexpr int kStrEqRightCell = 174;
+constexpr int kStrEqLenCell = 175;
+constexpr int kStrEqIndexCell = 176;
 /* 一次调用会把每个参数都停在临时槽里。九个参数时第八个槽正好压住栈顶，
    随后第一次压栈会盖掉最后一个参数，被调用方读到 0。槽要比最长的参数表多。 */
 constexpr int kTemps = 32;

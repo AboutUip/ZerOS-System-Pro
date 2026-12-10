@@ -1,0 +1,108 @@
+/* 沙盒宿主。只用来核对 obr::env::names，不是库，也不进客根。
+   不替换 obr.proc，不另做一块环境，也不在库里编一个 PATH。
+   种入的位置和 get 已经在读的那一截相同：界限是 query(1, 8, core())，
+   块起点再加 65536*64。条数在 +64，长度从 +8448 起，八位组从 +82176 起。
+   先按存放顺序写下 PATH=/bin:/os 和 HOME=/home，再让 names 交回这两个名字。
+   然后把条数写成 0。空的已发布环境必须得到长度 0，get 仍是 Missing，不另造 PATH。
+   真实 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import board;
+import memory;
+import obr.env;
+import obr.os;
+
+/* 和库里读的那一截是同一组位偏移，不是第二份布局。 */
+const long HostCountAt = 64L;
+const long HostLenAt = 8448L;
+const long HostBytesAt = 82176L;
+
+private deRfun hostPut(long at, string text): long {
+  int count = length(text);
+  int index = 0;
+  while (index < count) {
+    long step = (long)index;
+    memory::storeOctet((long)text[index], at + step * 8L);
+    index = index + 1;
+  }
+  return (long)count;
+}
+
+private deRfun hostBase(): long {
+  long home = query(1L, 8L, obr::os::core());
+  return home + 65536L * 64L;
+}
+
+/* 按存放顺序写下两条。条数最后写，读的人看见条数时字节已经在。 */
+private deRfun hostPublish(): void {
+  long base = hostBase();
+  long bytes = base + HostBytesAt;
+  long pathLen = hostPut(bytes, "PATH=/bin:/os");
+  long homeLen = hostPut(bytes + pathLen * 8L, "HOME=/home");
+  memory::store64(pathLen, base + HostLenAt);
+  memory::store64(homeLen, base + HostLenAt + 64L);
+  memory::store64(2L, base + HostCountAt);
+}
+
+/* 条数写成 0。长度和八位组留着，用来确认空环境不再把它们当成名字。 */
+private deRfun hostClear(): void {
+  memory::store64(0L, hostBase() + HostCountAt);
+}
+
+deRfun main(): int {
+  hostPublish();
+  array[string] found = obr::env::names();
+  if (length(found) != 2) {
+    return 2;
+  }
+  if (found[0] != "PATH") {
+    return 3;
+  }
+  if (found[1] != "HOME") {
+    return 4;
+  }
+  if (obr::env::get("PATH") != "/bin:/os") {
+    return 5;
+  }
+  if (obr::env::get("HOME") != "/home") {
+    return 6;
+  }
+  try {
+    string missing = obr::env::get("NOSUCH");
+    if (length(missing) >= 0) {
+      return 7;
+    }
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 8;
+    }
+  }
+  hostClear();
+  array[string] none = obr::env::names();
+  if (length(none) != 0) {
+    return 9;
+  }
+  try {
+    string still = obr::env::get("PATH");
+    if (length(still) >= 0) {
+      return 10;
+    }
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 11;
+    }
+  }
+  try {
+    string missing = obr::env::get("NOSUCH");
+    if (length(missing) >= 0) {
+      return 12;
+    }
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 13;
+    }
+  }
+  return 0;
+}

@@ -1,0 +1,59 @@
+/* 开发者按名字读环境变量。
+   沙盒种下的块里有 PATH、PATHNAME、EMPTY、LANG。
+   PATH 读出种下的那一串。没有 NOSUCH 时 try 接住 Missing。
+   PATHNAME 不是 PATH。EMPTY 的值是空字符串，不是没有这个名字。
+   LANG 的值按标量取回。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。名字和值都是字符串。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler）：
+   obrc examples/env-get.obr lib/obr.env.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   沙盒要把环境种在界限（query 回 0）之后 512 KiB 的已发布布局里：
+   条数在 +64，长度从 +8448 起，八位组从 +82176 起。 */
+#VERSION 2
+import obr.env;
+
+deRfun main(): int {
+  try {
+    /* 正例：块里有 PATH。读出的是种下的字符串，不是库里编的一个默认值。 */
+    string path = obr::env::get("PATH");
+    if (path != "/bin:/os:/kernel") {
+      return 2;
+    }
+    /* 更长的名字即使以 PATH 开头，也不是这一条。 */
+    if (obr::env::get("PATHNAME") != "nope") {
+      return 3;
+    }
+    /* 等号后面没有字节，是空字符串。这是读到的值，不是 Missing。 */
+    if (obr::env::get("EMPTY") != "") {
+      return 4;
+    }
+    if (obr::env::get("LANG") != "你好") {
+      return 5;
+    }
+    try {
+      string missing = obr::env::get("NOSUCH");
+      if (length(missing) >= 0) {
+        return 6;
+      }
+    } catch (fail missed) {
+      var[obr::env::Status] status = (obr::env::Status)missed.code;
+      if (status != obr::env::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail bad) {
+    /* 块是空的：PATH 不在，是 Missing。条数或值读不动：是 Argument。
+       两条都不是成功，也不把读不到的名字换成别的字符串。 */
+    var[obr::env::Status] status = (obr::env::Status)bad.code;
+    if (status == obr::env::Status::Missing) {
+      return 91;
+    }
+    if (status == obr::env::Status::Argument) {
+      return 92;
+    }
+    return 90;
+  }
+}

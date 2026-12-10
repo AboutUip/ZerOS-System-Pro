@@ -8,6 +8,7 @@
  * 在主板线程里创建内存 Worker，并把一次上电或一次通道访问做成同步调用。
  * 等待用 Atomics.wait。这个调用只能发生在主板线程上，页面线程不能用。
  * 不导入内存实现。内存源码由内存 Worker 自己加载。
+ * 地址落在 trng0 的 BAR 上时改交熵座位，落在时钟窗上时改交时钟座位，落在 DMA 窗上时改交 DMA 座位，落在 IOMMU 窗上时改交 IOMMU 座位，不把设备寄存器送进内存颗粒。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -26,6 +27,10 @@ import { ZerOS as MailboxRoot } from "./Mailbox";
 import { ZerOS as QueryRoot } from "./HardwareQuery";
 import { ZerOS as QueuedWorkerRoot } from "./QueuedWorker";
 import { ZerOS as SpanBudgetRoot } from "./SpanBudget";
+import { ZerOS as EntropySeatRoot } from "../Seat/EntropySeat";
+import { ZerOS as ClockSeatRoot } from "../Seat/ClockSeat";
+import { ZerOS as DmaSeatRoot } from "../Seat/DmaSeat";
+import { ZerOS as IommuSeatRoot } from "../Seat/IommuSeat";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -39,6 +44,18 @@ export namespace ZerOS {
       const SpanLaneBytes = MailboxRoot.Hardware.Motherboard.SpanLaneBytes;
       const spanTake = SpanBudgetRoot.Hardware.Motherboard.spanTake;
       const spanFilled = SpanBudgetRoot.Hardware.Motherboard.spanFilled;
+      const routeEntropyAccess = EntropySeatRoot.Hardware.Motherboard.routeEntropyAccess;
+      const routeEntropySpanRead = EntropySeatRoot.Hardware.Motherboard.routeEntropySpanRead;
+      const routeEntropySpanWrite = EntropySeatRoot.Hardware.Motherboard.routeEntropySpanWrite;
+      const routeClockAccess = ClockSeatRoot.Hardware.Motherboard.routeClockAccess;
+      const routeClockSpanRead = ClockSeatRoot.Hardware.Motherboard.routeClockSpanRead;
+      const routeClockSpanWrite = ClockSeatRoot.Hardware.Motherboard.routeClockSpanWrite;
+      const routeDmaAccess = DmaSeatRoot.Hardware.Motherboard.routeDmaAccess;
+      const routeDmaSpanRead = DmaSeatRoot.Hardware.Motherboard.routeDmaSpanRead;
+      const routeDmaSpanWrite = DmaSeatRoot.Hardware.Motherboard.routeDmaSpanWrite;
+      const routeIommuAccess = IommuSeatRoot.Hardware.Motherboard.routeIommuAccess;
+      const routeIommuSpanRead = IommuSeatRoot.Hardware.Motherboard.routeIommuSpanRead;
+      const routeIommuSpanWrite = IommuSeatRoot.Hardware.Motherboard.routeIommuSpanWrite;
       const mailboxControl = MailboxRoot.Hardware.Motherboard.mailboxControl;
       const mailboxWords = MailboxRoot.Hardware.Motherboard.mailboxWords;
       const writeMailboxText = MailboxRoot.Hardware.Motherboard.writeMailboxText;
@@ -184,6 +201,35 @@ export namespace ZerOS {
 
         /** 通道读。地址和字宽先写入信箱，结果在返回值里。 */
         public read(address: bigint, width: number): bigint {
+          const routed = routeEntropyAccess(address, width, false, 0n);
+          if (routed.hit) {
+            if (!routed.ok) {
+              throw new Error(routed.message);
+            }
+            return routed.value;
+          }
+          const clock = routeClockAccess(address, width, false, 0n);
+          if (clock.hit) {
+            if (!clock.ok) {
+              throw new Error(clock.message);
+            }
+            return clock.value;
+          }
+          /* 寄存器读若落到颗粒上，页里和返回值都会是 0。命中时留在设备上。 */
+          const dma = routeDmaAccess(address, width, false, 0n);
+          if (dma.hit) {
+            if (!dma.ok) {
+              throw new Error(dma.message);
+            }
+            return dma.value;
+          }
+          const iommu = routeIommuAccess(address, width, false, 0n);
+          if (iommu.hit) {
+            if (!iommu.ok) {
+              throw new Error(iommu.message);
+            }
+            return iommu.value;
+          }
           this.transact(MailOp.Read, (): void => {
             this.storeWord(0, address);
             Atomics.store(this.control, MailSlot.Width, width);
@@ -194,6 +240,34 @@ export namespace ZerOS {
 
         /** 通道写。数据进信箱，内存线程在改存储体之前做自己的拒绝。 */
         public write(address: bigint, width: number, data: bigint): void {
+          const routed = routeEntropyAccess(address, width, true, data);
+          if (routed.hit) {
+            if (!routed.ok) {
+              throw new Error(routed.message);
+            }
+            return;
+          }
+          const clock = routeClockAccess(address, width, true, data);
+          if (clock.hit) {
+            if (!clock.ok) {
+              throw new Error(clock.message);
+            }
+            return;
+          }
+          const dma = routeDmaAccess(address, width, true, data);
+          if (dma.hit) {
+            if (!dma.ok) {
+              throw new Error(dma.message);
+            }
+            return;
+          }
+          const iommu = routeIommuAccess(address, width, true, data);
+          if (iommu.hit) {
+            if (!iommu.ok) {
+              throw new Error(iommu.message);
+            }
+            return;
+          }
           this.transact(MailOp.Write, (): void => {
             this.storeWord(0, address);
             this.storeWord(1, data);
@@ -207,6 +281,18 @@ export namespace ZerOS {
          * 每一段只送这一次用到的长度。送满当前上限并且后面还有时，立刻把上限加一倍再送下一段。
          */
         public writeSpan(address: bigint, bytes: Uint8Array): void {
+          if (routeEntropySpanWrite(address, bytes)) {
+            return;
+          }
+          if (routeClockSpanWrite(address, bytes)) {
+            return;
+          }
+          if (routeDmaSpanWrite(address, bytes)) {
+            return;
+          }
+          if (routeIommuSpanWrite(address, bytes)) {
+            return;
+          }
           let offset = 0;
           while (offset < bytes.length) {
             const run = spanTake(bytes.length - offset);
@@ -233,6 +319,22 @@ export namespace ZerOS {
          * 调用方要的长度可以大于当前上限。这里按上限分段，段满了立刻加倍，一次调用里把要的字节读完。
          */
         public readSpan(address: bigint, length: number): Uint8Array {
+          const entropy = routeEntropySpanRead(address, length);
+          if (entropy !== null) {
+            return entropy;
+          }
+          const clock = routeClockSpanRead(address, length);
+          if (clock !== null) {
+            return clock;
+          }
+          const dma = routeDmaSpanRead(address, length);
+          if (dma !== null) {
+            return dma;
+          }
+          const iommu = routeIommuSpanRead(address, length);
+          if (iommu !== null) {
+            return iommu;
+          }
           const out = new Uint8Array(length);
           let offset = 0;
           while (offset < length) {

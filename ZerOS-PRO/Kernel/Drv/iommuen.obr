@@ -1,0 +1,47 @@
+/* 认出窗口之后只写 CTRL 的使能位，再读回来核对。
+   身份不是 Ok 就返回 Closed，不写任何寄存器。
+   不建页表，不绑定域，不发起失效，不写故障中断使能，也不登记 IRQ。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuen;
+
+/* CTRL 是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。对不上的基址不会走到这里。 */
+private deRfun iommuenBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun iommuenStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuenBit(byteOffset);
+  *cell = (int)value;
+}
+
+private deRfun iommuenLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuenBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 身份不是 Ok 就关闭。不写 CTRL，调用方看到的字是 0。
+   (2) 只把公布的 Enable 写进 CTRL。故障中断使能位保持 0。
+   (3) 再读一次 CTRL。使能位为 1 且故障中断使能位为 0 才是 Ok，其余读回是 Rejected。 */
+deRfun iommuenEnable(long baseBit, long* ctrl): long {
+  long count = 0L;
+  long ident = iommuidIdentify(baseBit, &count);
+  if (ident != (long)IommuidResult::Ok) {
+    *ctrl = 0L;
+    return (long)IommuenResult::Closed;
+  }
+  iommuenStore((long)IommuenReg::Ctrl, (long)IommuenCtrl::Enable);
+  long word = iommuenLoad((long)IommuenReg::Ctrl);
+  *ctrl = word;
+  /* 位运算的结果是 int。先收回 long，再和公布的位比较，避免两侧类型不一致。 */
+  long enabled = (long)(word & (long)IommuenCtrl::Enable);
+  long irqBit = (long)(word & (long)IommuenCtrl::FaultIrqEnable);
+  if (enabled == (long)IommuenCtrl::Enable && irqBit == 0L) {
+    return (long)IommuenResult::Ok;
+  }
+  return (long)IommuenResult::Rejected;
+}

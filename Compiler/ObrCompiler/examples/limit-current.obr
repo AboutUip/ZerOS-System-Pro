@@ -1,0 +1,92 @@
+/* 开发者读出一个资源限制的当前值。
+   沙盒替身在系统调用 89、后四个参数都是 0 时：
+   资源 3 在字节偏移 0 写下 100，在字节偏移 8 写下 8388608，并交回 0。current(3) 必须是 100。
+   资源 0 在字节偏移 0 写下 0，在字节偏移 8 写下 50，并交回 0。current(0) 必须是 0，并且不抛。
+   资源 -1 和资源 16 交回 -22。current 必须是 Argument，号码 55。
+   资源 1 交回 -9。current 必须是 Denied，号码 -1，不能把 -9 交出去。
+   读到 8388608 说明拿了最大限制。读到 100 或 50 说明资源 0 没有交回当前值 0。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不设置限制。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/limit-current.obr examples/limit-current-host.obr lib/obr.limit.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/limit-current.obr lib/obr.limit.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.limit;
+
+deRfun main(): int {
+  try {
+    try {
+      /* 资源 3。100 是当前值。8388608 是旁边的最大限制，拿它当当前值就不接受。 */
+      long got = obr::limit::current(3L);
+      if (got == 8388608L) {
+        return 2;
+      }
+      if (got != 100L) {
+        return 3;
+      }
+    } catch (fail bad) {
+      return 1;
+    }
+    try {
+      /* 资源 0。当前值 0 是真的，必须成功交回。100 是上一例的残留，50 是这一例的最大限制。 */
+      long got = obr::limit::current(0L);
+      if (got == 100L || got == 50L) {
+        return 5;
+      }
+      if (got != 0L) {
+        return 6;
+      }
+    } catch (fail bad) {
+      return 4;
+    }
+    try {
+      /* 负数资源号必须送进调用，再收成 Argument。成功说明没有失败。 */
+      obr::limit::current(-1L);
+      return 7;
+    } catch (fail bad) {
+      if (bad.code != 55L) {
+        return 8;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Argument) {
+        return 9;
+      }
+    }
+    try {
+      /* 资源 16 同样收成 Argument。成功说明没有失败。 */
+      obr::limit::current(16L);
+      return 10;
+    } catch (fail bad) {
+      if (bad.code != 55L) {
+        return 11;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Argument) {
+        return 12;
+      }
+    }
+    try {
+      /* 资源 1 的 -9 必须收成 Denied。成功说明没有失败。原号码交出去也不接受。 */
+      obr::limit::current(1L);
+      return 13;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 14;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Denied) {
+        return 15;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

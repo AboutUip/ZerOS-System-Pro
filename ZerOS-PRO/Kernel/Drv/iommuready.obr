@@ -1,0 +1,45 @@
+/* 使能成功之后只读一次 STATUS，核对 Ready 位。
+   使能口不是 Ok 就返回它的结果，不读 STATUS，也不再写 CTRL。
+   不建页表，不绑定域，不发起失效，不写故障中断使能，也不登记中断线。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuen;
+import iommuready;
+
+/* STATUS 是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。使能口没返回 Ok 时不会走到这里。 */
+private deRfun iommureadyBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun iommureadyLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommureadyBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 使能口返回 Closed 就关闭。不读 STATUS，调用方看到的字是 0。
+   (2) 使能口返回 Rejected，或其它非 Ok，就交回这个结果。不读 STATUS，也不把它当成 Ready。
+   (3) 只有 Ok 才读一次 STATUS。Ready 位是 1 才是 Ready，这一位是 0 就是 NotReady。 */
+deRfun iommureadyStatus(long baseBit, long* status): long {
+  long ctrl = 0L;
+  long enabled = iommuenEnable(baseBit, &ctrl);
+  if (enabled == (long)IommuenResult::Closed) {
+    *status = 0L;
+    return (long)IommureadyResult::Closed;
+  }
+  if (enabled != (long)IommuenResult::Ok) {
+    *status = 0L;
+    return (long)IommureadyResult::Rejected;
+  }
+  long word = iommureadyLoad((long)IommureadyReg::Status);
+  *status = word;
+  /* 位运算的结果是 int。先收回 long，再和公布的 Ready 位比较。 */
+  long ready = (long)(word & (long)IommureadyBit::Ready);
+  if (ready == (long)IommureadyBit::Ready) {
+    return (long)IommureadyResult::Ready;
+  }
+  return (long)IommureadyResult::NotReady;
+}

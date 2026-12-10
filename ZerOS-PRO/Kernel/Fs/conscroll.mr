@@ -1,0 +1,17 @@
+/* 终端回滚的函数头。行环和视图在 conscroll.obr，格子和绘制仍在 console.obr。
+   这里不放布局数字：容量和字偏移只在实现里写一次。 */
+deRfun conScrollBind(long base): void;
+deRfun conScrollHome(): long;
+deRfun conScrollRows(long rows): void;
+/* 把一整行抄进行环。cellAt 起 160 个 32 位格子，attrAt 起 160 个 64 位属性。 */
+deRfun conScrollSave(long len, long cellAt, long attrAt): void;
+/* 刚抄走一行之后调用。视图停在更早的行上时，把窗口留在原来的内容上。 */
+deRfun conScrollNote(): void;
+/* 滚轮字的低 16 位是垂直补码，向下为正。视图变了回 1。 */
+deRfun conScrollWheel(long raw): long;
+deRfun conScrollBack(): long;
+deRfun conScrollCount(): long;
+deRfun conScrollClear(): void;
+deRfun conScrollFollow(): void;
+/* 屏幕第 row 行的来源。回 0 时 *live 是活动网格的行号；回 1 时格子和属性在回滚里。 */
+deRfun conScrollSource(long row, out long live, out long cellAt, out long len, out long attrAt): long;

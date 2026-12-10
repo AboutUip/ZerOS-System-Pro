@@ -1,0 +1,6 @@
+/* 目录模块 lib.a。旁边的清单可以写 impl，也可以写一行本地 zdll 路径。 */
+namespace lib {
+namespace a {
+deRfun answer(): long;
+}
+}

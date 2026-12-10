@@ -1,0 +1,276 @@
+/* obr.proc 的沙盒替身。只给 path-item.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈（约 8.5 MiB 八位组）和堆，落在 2 MiB 到 7 MiB 八位组。
+   /note 一开始就在，正文按「你好」的 6 个 UTF-8 八位组计大小。
+   /demo 一开始是空目录。mkdir /demo/box 之后，列这一层能看见 box。
+   /full 里有一个名字，删除回复 12。/keep 是目录，删除回复 4。
+   这三个回复是客机已有的状态，替身不另造一套。 */
+#VERSION 2
+import memory;
+import obr.item;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostName = 50331648L;
+const long HostEncode = 20971520L;
+const long HostMeta = 58720256L;
+/* 元数据：+0 替身是否已备好，+64 /note 还在不在，+128 /demo/box 在不在。 */
+const long MetaReady = 0L;
+const long MetaNote = 64L;
+const long MetaBox = 128L;
+/* 「你好」的 UTF-8 八位组数。标量个数是 2，这里不拿那个数当大小。 */
+const long NoteOctets = 6L;
+const long NoteAccess = 111L;
+const long NoteModify = 222L;
+const long NoteChange = 333L;
+const long DemoAccess = 444L;
+const long DemoModify = 555L;
+const long DemoChange = 666L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L || size > 4096L) {
+    return 0L;
+  }
+  return HostName;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 第一次查看之前把 /note 备好。内存一开始是 0，不备的话文件会像不存在。 */
+deRfun hostReady(): void {
+  if (memory::load64(HostMeta + MetaReady) == 1L) {
+    return;
+  }
+  memory::store64(1L, HostMeta + MetaReady);
+  memory::store64(1L, HostMeta + MetaNote);
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+deRfun hostNote(): long {
+  hostReady();
+  return memory::load64(HostMeta + MetaNote);
+}
+
+deRfun hostBox(): long {
+  hostReady();
+  return memory::load64(HostMeta + MetaBox);
+}
+
+/* 成功的 stat 把种类、大小和三个时间写进槽。调用方要在下一次服务之前抄走。 */
+deRfun hostFill(long kind, long size, long access, long modify, long change): void {
+  memory::store64(kind, HostSlot + 128L);
+  memory::store64(size, HostSlot + 192L);
+  memory::store64(access, HostSlot + 448L);
+  memory::store64(modify, HostSlot + 576L);
+  memory::store64(change, HostSlot + 640L);
+}
+
+deRfun obr::proc::stat(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  string path = hostPath();
+  if (path == "/note") {
+    if (hostNote() != 1L) {
+      return (long)obr::item::Status::Missing;
+    }
+    hostFill((long)obr::item::Kind::File, NoteOctets, NoteAccess, NoteModify, NoteChange);
+    return 0L;
+  }
+  if (path == "/demo") {
+    hostFill((long)obr::item::Kind::Directory, 0L, DemoAccess, DemoModify, DemoChange);
+    return 0L;
+  }
+  if (path == "/demo/box") {
+    if (hostBox() != 1L) {
+      return (long)obr::item::Status::Missing;
+    }
+    hostFill((long)obr::item::Kind::Directory, 0L, 0L, 0L, 0L);
+    return 0L;
+  }
+  if (path == "/full" || path == "/keep") {
+    hostFill((long)obr::item::Kind::Directory, 0L, 0L, 0L, 0L);
+    return 0L;
+  }
+  if (path == "/missing") {
+    return (long)obr::item::Status::Missing;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::mkdir(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  string path = hostPath();
+  if (path != "/demo/box") {
+    return (long)obr::item::Status::Missing;
+  }
+  if (hostBox() == 1L) {
+    return (long)obr::item::Status::Exists;
+  }
+  memory::store64(1L, HostMeta + MetaBox);
+  return 0L;
+}
+
+deRfun obr::proc::unlink(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  string path = hostPath();
+  if (path == "/note") {
+    if (hostNote() != 1L) {
+      return (long)obr::item::Status::Missing;
+    }
+    memory::store64(0L, HostMeta + MetaNote);
+    return 0L;
+  }
+  if (path == "/demo/box") {
+    if (hostBox() != 1L) {
+      return (long)obr::item::Status::Missing;
+    }
+    memory::store64(0L, HostMeta + MetaBox);
+    return 0L;
+  }
+  if (path == "/full") {
+    return (long)obr::item::Status::NotEmpty;
+  }
+  if (path == "/keep") {
+    return (long)obr::item::Status::IsDirectory;
+  }
+  if (path == "/missing") {
+    return (long)obr::item::Status::Missing;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+/* 把一个名字按服务 34 的记录摆进 at：9 个字，然后是名字八位组。返回下一条的位地址。 */
+deRfun hostPlant(long at, string name): long {
+  long count = obr::text::span(name);
+  memory::store64(count, at);
+  long word = 1L;
+  while (word < 9L) {
+    memory::store64(0L, at + word * 64L);
+    word = word + 1L;
+  }
+  if (obr::text::encode(HostEncode, count, name) != count) {
+    return at;
+  }
+  memory::move(at + 576L, HostEncode, count);
+  return at + 576L + count * 8L;
+}
+
+deRfun obr::proc::list(long home, long index): long {
+  if (home < 0L || index < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  string path = hostPath();
+  if (path == "/demo") {
+    if (hostBox() != 1L || index != 0L) {
+      return 2L;
+    }
+    hostPlant(HostBytes, "box");
+    memory::store64(1L, HostSlot + 256L);
+    return 0L;
+  }
+  if (path == "/full") {
+    if (index != 0L) {
+      return 2L;
+    }
+    hostPlant(HostBytes, "kid");
+    memory::store64(1L, HostSlot + 256L);
+    return 0L;
+  }
+  if (path == "/keep" || path == "/demo/box") {
+    return 2L;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+/* 这一份替身不改名，也不改当前目录。符号要在，是因为库里已经有这些调用。
+   path-item 自己不走到这里。 */
+deRfun obr::proc::open(long home, long flags): long {
+  if (home < 0L || flags < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::getcwd(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::chdir(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}

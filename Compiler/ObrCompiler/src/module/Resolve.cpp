@@ -5,6 +5,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <iostream>
 #include <map>
 #include <set>
 #include <sstream>
@@ -99,7 +100,15 @@ std::vector<std::string> headerRelatives(const std::string& module) {
   return relatives;
 }
 
-void rejectImplPath(const std::string& path) {
+/**
+ * 清单路径都相对清单文件所在目录。这里只看字符串，不访问磁盘。
+ * 空串、空段和单独的 `.` 是「清单路径不合法」。
+ * 某一段等于 `..` 是「清单路径不能包含 ..」。
+ * 以 `/`、`\` 开头，或盘符后紧跟斜线，是「清单路径不能是绝对路径」。
+ * `impl` 还要再要求 `.obr` 并检查文件在不在。
+ * `zdll` 也停在这一步：不打开、不要求存在、不链入。通过后原样留下那一串相对路径。
+ */
+void rejectManifestRelative(const std::string& path) {
   if (path.empty()) fail("清单路径不合法");
   if (path[0] == '/' || path[0] == '\\') fail("清单路径不能是绝对路径 " + path);
   if (path.size() >= 3 && identChar(path[0], true) && path[1] == ':' && (path[2] == '/' || path[2] == '\\')) {
@@ -124,9 +133,26 @@ void rejectImplPath(const std::string& path) {
   }
   if (segment == ".") fail("清单路径不合法 " + path);
   flush();
+}
+
+void rejectImplPath(const std::string& path) {
+  rejectManifestRelative(path);
   if (path.size() < 4 || path.compare(path.size() - 4, 4, ".obr") != 0) {
     fail("清单里的实现必须是 .obr " + path);
   }
+}
+
+/* 这些库的函数体在头文件旁边的同名 .obr。完整链接时自动并进，调用方不必再写上命令行。
+   atomic 仍是内建，不在这里。 */
+bool linkSiblingObr(const std::string& module) {
+  return module == "obr.math" || module == "obr.os" || module == "obr.smp" || module == "obr.font" || module == "obr.ui";
+}
+
+std::string siblingObrPath(const std::string& headerPath) {
+  if (headerPath.size() < 3 || headerPath.compare(headerPath.size() - 3, 3, ".mr") != 0) return {};
+  const std::string path = headerPath.substr(0, headerPath.size() - 3) + ".obr";
+  if (!fileExists(path)) return {};
+  return path;
 }
 
 std::string manifestPathFor(const std::string& headerPath) {
@@ -159,6 +185,28 @@ std::string stemOf(const std::string& path, const char* extension) {
     name.resize(name.size() - suffix.size());
   }
   return name;
+}
+
+/** 最近一次 `expandManifestSources` 正常返回后留下的 `模块名 → 相对路径`。失败或尚未展开时为空。 */
+std::vector<std::pair<std::string, std::string>> retainedZdllPaths;
+
+/**
+ * 按这次装载到的头文件顺序发布路径。
+ * 标准输出一行 `zdll 模块名 相对路径`，路径就是清单里的那一串，方便完整编译后读回。
+ * 不写进程序二进制，也不打开那个文件。
+ */
+void publishRetainedZdll(const std::vector<HeaderFile>& headers,
+                         const std::map<std::string, std::string>& found) {
+  retainedZdllPaths.clear();
+  for (const HeaderFile& header : headers) {
+    const auto item = found.find(header.name);
+    if (item == found.end() || item->second.empty()) continue;
+    retainedZdllPaths.emplace_back(header.name, item->second);
+  }
+  for (const auto& item : retainedZdllPaths) {
+    std::cout << "zdll " << item.first << ' ' << item.second << '\n';
+  }
+  std::cout.flush();
 }
 
 std::vector<std::string> builtinLibraries(const char* argv0) {
@@ -206,7 +254,7 @@ std::string resolveModuleHeader(const std::string& module, const std::vector<std
   return found;
 }
 
-std::vector<std::string> readModuleManifest(const std::string& module, const std::string& headerPath) {
+ModuleManifest readModuleManifest(const std::string& module, const std::string& headerPath) {
   const std::string path = manifestPathFor(headerPath);
   std::error_code error;
   if (!std::filesystem::exists(path, error) || error) return {};
@@ -214,7 +262,8 @@ std::vector<std::string> readModuleManifest(const std::string& module, const std
   if (!input) fail("清单打不开 " + path);
   std::string text((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
   bool sawModule = false;
-  std::vector<std::string> impls;
+  bool sawZdll = false;
+  ModuleManifest manifest;
   std::size_t cursor = 0;
   while (cursor <= text.size()) {
     const std::size_t end = text.find('\n', cursor);
@@ -236,17 +285,35 @@ std::vector<std::string> readModuleManifest(const std::string& module, const std
       rejectImplPath(rest);
       const std::string full = joinPath(parentDirectory(path), rest);
       if (!fileExists(full)) fail("清单里的实现不存在 " + rest);
-      for (const std::string& earlier : impls) {
+      for (const std::string& earlier : manifest.impls) {
         if (sameFile(earlier, full)) fail("清单里的实现重复 " + rest);
       }
-      impls.push_back(full);
+      manifest.impls.push_back(full);
       continue;
     }
-    /* version、zdll、registry、url 都不在这一片。不认识就拒绝，避免当成已经支持。 */
+    if (key == "zdll") {
+      /* 本地动态库路径。任何 Obr 程序的清单都能写，不限于内核。
+         至多一行。只核相对路径：空、`..`、绝对路径、写两次。
+         通过后原样留下 `rest`。不打开文件，不要求文件存在，不链进这次编译，
+         不下载，不求解版本，不热重载。 */
+      if (sawZdll) fail("清单里的 zdll 重复 " + rest);
+      rejectManifestRelative(rest);
+      sawZdll = true;
+      manifest.zdll = rest;
+      continue;
+    }
+    /* version、registry、url 仍不认识。不把它们当成已经支持。 */
     fail("清单里有不认识的字段 " + key);
   }
   if (!sawModule) fail("清单缺少模块名 " + path);
-  return impls;
+  return manifest;
+}
+
+std::string moduleZdllPath(const std::string& module) {
+  for (const auto& item : retainedZdllPaths) {
+    if (item.first == module) return item.second;
+  }
+  return {};
 }
 
 void collectModuleOrder(const std::vector<SourceFile>& sources,
@@ -312,6 +379,9 @@ std::vector<HeaderFile> loadHeaderFiles(const std::vector<std::string>& director
 void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderFile>& headers,
                            const std::vector<std::string>& includes, const char* argv0,
                            const std::function<SourceFile(const std::string& path)>& parseFile) {
+  /* 这次还没成功结束。失败路径不能继续报告上一次编译留下的路径。 */
+  retainedZdllPaths.clear();
+  std::map<std::string, std::string> foundZdll;
   std::vector<std::string> paths;
   for (const SourceFile& source : sources) paths.push_back(source.path);
   for (;;) {
@@ -319,7 +389,9 @@ void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderF
     headers = loadHeaderFiles(directories, sources);
     bool grew = false;
     for (const HeaderFile& header : headers) {
-      for (const std::string& impl : readModuleManifest(header.name, header.path)) {
+      const ModuleManifest manifest = readModuleManifest(header.name, header.path);
+      if (!manifest.zdll.empty()) foundZdll[header.name] = manifest.zdll;
+      for (const std::string& impl : manifest.impls) {
         bool seen = false;
         for (const SourceFile& source : sources) {
           if (sameFile(source.path, impl)) seen = true;
@@ -329,8 +401,22 @@ void expandManifestSources(std::vector<SourceFile>& sources, std::vector<HeaderF
         paths.push_back(sources.back().path);
         grew = true;
       }
+      if (!linkSiblingObr(header.name)) continue;
+      const std::string sibling = siblingObrPath(header.path);
+      if (sibling.empty()) continue;
+      bool seen = false;
+      for (const SourceFile& source : sources) {
+        if (sameFile(source.path, sibling)) seen = true;
+      }
+      if (seen) continue;
+      sources.push_back(parseFile(sibling));
+      paths.push_back(sources.back().path);
+      grew = true;
     }
-    if (!grew) return;
+    if (!grew) {
+      publishRetainedZdll(headers, foundZdll);
+      return;
+    }
   }
 }
 

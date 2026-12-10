@@ -1,0 +1,2 @@
+/* 拒绝例：zdll 绝对路径。 */
+const long Marker = 1L;

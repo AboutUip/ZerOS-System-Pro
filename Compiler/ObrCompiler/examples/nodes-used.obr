@@ -1,0 +1,44 @@
+/* 开发者读出文件节点表里已经占用的槽。
+   沙盒替身在系统调用 157 上：第一次在字节偏移 0 写下 512、偏移 8 写下 20，并交回 0。
+   used() 必须是 20。读到 512 说明拿了槽位数，不接受。
+   第二次交回 -14，used() 必须失败，而且是 Denied，不能成功返回。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 limit，不改已有签名。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/nodes-used.obr examples/nodes-used-host.obr lib/obr.nodes.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/nodes-used.obr lib/obr.nodes.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.nodes;
+
+deRfun main(): int {
+  try {
+    long used = obr::nodes::used();
+    /* 512 是偏移 0 的槽位数。拿它当已用个数就是读错了字。 */
+    if (used == 512L) {
+      return 2;
+    }
+    if (used != 20L) {
+      return 3;
+    }
+    try {
+      /* 第二次必须失败。成功返回说明没有收成 Denied。 */
+      obr::nodes::used();
+      return 4;
+    } catch (fail bad) {
+      var[obr::nodes::Status] status = (obr::nodes::Status)bad.code;
+      if (status != obr::nodes::Status::Denied) {
+        return 5;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

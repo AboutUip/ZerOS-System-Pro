@@ -1,0 +1,206 @@
+/* 客程序读控制台下一行。
+   做：行已经在输入环里就当次交回；还没有就挂起，等换行或输入结束再回复。
+   交回的正文不含换行，紧挨在换行前的回车也不含。
+   不做：不绘制，不滚屏，不解析路径，不改 syscall 9 那条旧 Read，不在这里空转或睡固定的几秒。
+   代码组织：
+   1. 服务号和暂存
+   2. 从环里抄出一行
+   3. 挂起与唤醒
+   4. 引导自检 */
+import conline;
+import console;
+import memory;
+import board;
+import obr.os;
+
+/* 服务 91。和旧的服务 16 不是同一个门。 */
+const long ConlineNo = 91L;
+/* 没有更多输入。库里的 End 用同一个数，try 接住的是枚举名。 */
+const long ConlineEnd = 8L;
+/* 已经有一个调用者在等。马上返回，不把前一个等掉。 */
+const long ConlineBusy = 11L;
+/* 窗口不存在，或这一行没能按约定抄完。 */
+const long ConlineBad = 13L;
+/* 监督核不回复。数值只在核内比较，不交给客程序。 */
+const long ConlinePark = -1002L;
+/* 行暂存。避开控制台自检、壳行缓冲、键快照和 VFS 用过的位址。 */
+const long ConlineScratch = 636500000L;
+const long ConlineDest = 636510000L;
+const long ConlineRoom = 256L;
+const long ConlineBytes = 131072L;
+const long ConlineCount = 320L;
+const long ConlineLimit = 262144L;
+
+deRfun conlineServiceNo(): long {
+  return ConlineNo;
+}
+
+deRfun conlineHeld(): long {
+  return ConlinePark;
+}
+
+/* mode 0 只读。mode 1 把等待者换成 caller，-1 表示没有人在等。 */
+deRfun conlineWaiter(long mode, long caller): long {
+  static var[long] parked = -1L;
+  if (mode == 1L) {
+    parked = caller;
+  }
+  return parked;
+}
+
+/* loadOctet 是补码。大于 127 的先加 256，再和字符比。 */
+deRfun conlineOctet(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun conlineDrain(): void {
+  while (consoleCount() > 0L) {
+    consoleRead();
+  }
+}
+
+/* 环里有整行就把换行留下的正文抄到 address，个数写进 *count，返回 0。
+   没有整行且输入已结束，返回 End，不写正文。
+   还要等，返回挂起值，不取走已经进环的半行。 */
+deRfun conlineCopy(long address, long capacity, long* count): long {
+  *count = 0L;
+  if (capacity < 0L) {
+    return ConlineBad;
+  }
+  /* (1) 先看整行在不在。半行留在环里，这一次不取。 */
+  if (consoleHasLine() == 0L) {
+    if (consoleEnded() == 1L) {
+      return ConlineEnd;
+    }
+    return ConlinePark;
+  }
+  /* (2) 环最多 256 个八位组，读上限用这个，不把用户容量当成环的大小。 */
+  long got = consoleReadLine(ConlineScratch, ConlineRoom);
+  if (got < 1L) {
+    return ConlineBad;
+  }
+  long body = got;
+  if (conlineOctet(ConlineScratch + (body - 1L) * 8L) != (long)'\n') {
+    return ConlineBad;
+  }
+  body = body - 1L;
+  if (body > 0L && conlineOctet(ConlineScratch + (body - 1L) * 8L) == (long)'\r') {
+    body = body - 1L;
+  }
+  if (body > capacity) {
+    return ConlineBad;
+  }
+  /* (3) 只搬正文。换行留在暂存里，不进入调用者的字节区。 */
+  if (body > 0L) {
+    long moved = memory::move(address, ConlineScratch, body);
+    if (moved != body) {
+      return ConlineBad;
+    }
+  }
+  *count = body;
+  return 0L;
+}
+
+deRfun conlineFinish(long caller): long {
+  long home = query(1L, 8L, caller);
+  if (home <= 0L) {
+    return ConlineBad;
+  }
+  long count = 0L;
+  long status = conlineCopy(home + ConlineBytes, ConlineLimit, &count);
+  if (status == 0L) {
+    memory::store64(count, home + ConlineCount);
+  }
+  return status;
+}
+
+deRfun conlineService(long caller): long {
+  /* 已经有人在等就立刻回忙，不等、不替换。 */
+  if (conlineWaiter(0L, 0L) >= 0L) {
+    return ConlineBusy;
+  }
+  long status = conlineFinish(caller);
+  if (status == ConlinePark) {
+    conlineWaiter(1L, caller);
+  }
+  return status;
+}
+
+deRfun conlinePump(): void {
+  long caller = conlineWaiter(0L, 0L);
+  if (caller < 0L) {
+    return;
+  }
+  /* 这一拍既没有整行，也没有结束，就继续挂着。不睡，也不空转重试。 */
+  if (consoleHasLine() == 0L && consoleEnded() == 0L) {
+    return;
+  }
+  conlineWaiter(1L, -1L);
+  long status = conlineFinish(caller);
+  if (status == ConlinePark) {
+    conlineWaiter(1L, caller);
+    return;
+  }
+  obr::os::pass(caller, status);
+  obr::os::schedule(caller);
+}
+
+/* 喂入 hello 和换行，读回的五个八位组必须是 hello。
+   再喂一个空行，然后标记没有更多输入。回显从输出环里清掉。 */
+deRfun conlineCheck(): long {
+  long oldMode = consoleTermios(1L, 3L);
+  defer consoleTermios(1L, oldMode);
+  defer conlineDrain();
+  consoleClearEnd();
+  while (consoleInputCount() > 0L) {
+    consoleReadLine(ConlineScratch, ConlineRoom);
+  }
+  if (consoleInput((long)'h') != 0L || consoleInput((long)'e') != 0L
+      || consoleInput((long)'l') != 0L || consoleInput((long)'l') != 0L
+      || consoleInput((long)'o') != 0L || consoleInput((long)'\n') != 0L) {
+    return -1L;
+  }
+  if (consoleHasLine() != 1L) {
+    return -2L;
+  }
+  memory::storeOctet(255L, ConlineDest + 40L);
+  long count = 0L;
+  long status = conlineCopy(ConlineDest, 64L, &count);
+  if (status != 0L) {
+    return -3L;
+  }
+  if (count != 5L) {
+    return -4L;
+  }
+  if (conlineOctet(ConlineDest) != (long)'h' || conlineOctet(ConlineDest + 8L) != (long)'e'
+      || conlineOctet(ConlineDest + 16L) != (long)'l' || conlineOctet(ConlineDest + 24L) != (long)'l'
+      || conlineOctet(ConlineDest + 32L) != (long)'o') {
+    return -5L;
+  }
+  if (conlineOctet(ConlineDest + 40L) != 255L) {
+    return -6L;
+  }
+  if (consoleInputCount() != 0L || consoleHasLine() != 0L) {
+    return -7L;
+  }
+  if (consoleInput((long)'\n') != 0L) {
+    return -8L;
+  }
+  count = 0L;
+  status = conlineCopy(ConlineDest, 64L, &count);
+  if (status != 0L || count != 0L) {
+    return -9L;
+  }
+  consoleMarkEnd();
+  count = 0L;
+  status = conlineCopy(ConlineDest, 64L, &count);
+  consoleClearEnd();
+  if (status != ConlineEnd || consoleEnded() != 0L) {
+    return -10L;
+  }
+  return 0L;
+}

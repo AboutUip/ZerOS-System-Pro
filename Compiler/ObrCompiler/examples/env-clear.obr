@@ -1,0 +1,99 @@
+/* 开发者删掉一条已经发布的环境变量。
+   已发布的块里按存放顺序是 PATH、HOME、USER。
+   clear("HOME") 之后，get("HOME") 是 Missing。
+   names 是 PATH、USER。PATH 仍是 /bin:/os，USER 仍是 me。
+   没有 NOSUCH 时 try 接住 Missing。空名字是 Argument。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。名字是字符串。
+   这一片不是整库升级。
+   沙盒宿主 examples/env-clear-host.obr 把 PATH、HOME、USER 种进 get 已经在读的那一截。
+   编译并跑宿主（在 Compiler/ObrCompiler）：
+   obrc examples/env-clear-host.obr lib/obr.env.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/env-clear.obr lib/obr.env.obr lib/obr.text.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.env;
+
+deRfun main(): int {
+  array[string] before = obr::env::names();
+  if (length(before) != 3) {
+    return 2;
+  }
+  if (before[0] != "PATH") {
+    return 3;
+  }
+  if (before[1] != "HOME") {
+    return 4;
+  }
+  if (before[2] != "USER") {
+    return 5;
+  }
+  if (obr::env::get("PATH") != "/bin:/os") {
+    return 6;
+  }
+  if (obr::env::get("HOME") != "/home") {
+    return 7;
+  }
+  if (obr::env::get("USER") != "me") {
+    return 8;
+  }
+  obr::env::clear("HOME");
+  try {
+    string home = obr::env::get("HOME");
+    if (length(home) >= 0) {
+      return 9;
+    }
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 10;
+    }
+  }
+  array[string] after = obr::env::names();
+  if (length(after) != 2) {
+    return 11;
+  }
+  if (after[0] != "PATH") {
+    return 12;
+  }
+  if (after[1] != "USER") {
+    return 13;
+  }
+  if (obr::env::get("PATH") != "/bin:/os") {
+    return 14;
+  }
+  if (obr::env::get("USER") != "me") {
+    return 15;
+  }
+  try {
+    obr::env::clear("NOSUCH");
+    return 16;
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 17;
+    }
+  }
+  array[string] kept = obr::env::names();
+  if (length(kept) != 2 || kept[0] != "PATH" || kept[1] != "USER") {
+    return 18;
+  }
+  try {
+    obr::env::clear("");
+    return 19;
+  } catch (fail bad) {
+    var[obr::env::Status] status = (obr::env::Status)bad.code;
+    if (status != obr::env::Status::Argument) {
+      return 20;
+    }
+  }
+  if (obr::env::get("PATH") != "/bin:/os") {
+    return 21;
+  }
+  if (obr::env::get("USER") != "me") {
+    return 22;
+  }
+  return 0;
+}

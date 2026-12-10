@@ -1,0 +1,10 @@
+/* 客程序读控制台的下一行。
+   只负责这一次等待和交回。不画格子，不滚屏，不打开路径，也不改旧的 Read。 */
+deRfun conlineServiceNo(): long;
+/* 行还没齐时服务先挂起。监督核看见这个值就不回复。 */
+deRfun conlineHeld(): long;
+deRfun conlineService(long caller): long;
+/* 输入环里已经有整行，或输入已经结束时，把挂起的那一次交回去。 */
+deRfun conlinePump(): void;
+/* 引导自检：喂入 hello 和换行，核对正文里没有换行。 */
+deRfun conlineCheck(): long;

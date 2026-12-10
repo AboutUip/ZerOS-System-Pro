@@ -1,0 +1,367 @@
+/* 开发者把一行命令拆成词，也可以把若干段接成一个字符串。
+   调用方写 split(一行)、quote(一行)、squote(一行)、quotes(一行) 或 join(各段, 间隔)，不写 home，也不写八位组。
+   这一文件不读控制台，不认旗标，不读用户号，不碰窗口。
+   不改 obr.in、obr.args、obr.id 和已有开发者入口的签名。split、quote、squote、quotes 的签名和行为也不改。
+   空白用标量相等判断。词用 sub 切成新字符串，遍历用 for-in。
+   quote 只多认成对的双引号。squote 只多认成对的单引号。
+   quotes 同一行里两种引号都认。正在用的那一种配上对之前，另一种引号是内容。
+   join 把间隔放在段与段之间，两头不加。空段不丢掉。引号、竖线和 & 留在段里，这里不解析。
+   接字符串不因长度失败，这一片不设 TooLong。
+   竖线、& 和反斜杠仍留在词里。quote 不解释单引号，squote 不解释双引号。
+   不新增指令，不按字节让出。一行很短，一次调用里做完。
+   这一片不是整库升级，也不重写 shell。 */
+#VERSION 2
+import obr.words;
+
+/* 一行里当作分隔的四个标量。
+   空格是键盘上的空格。制表、换行、回车也是空白，连续出现只隔开一次。
+   引号、竖线和 & 不在这里。split 因此把它们留在词里。
+   quote 和 squote 在各自认的引号外面仍用这一套；那种引号里面这四个标量不再切开。 */
+private deRfun wordBlank(char unit): boolean {
+  if (unit == ' ') {
+    return true;
+  }
+  if (unit == '\t') {
+    return true;
+  }
+  if (unit == '\n') {
+    return true;
+  }
+  if (unit == '\r') {
+    return true;
+  }
+  return false;
+}
+
+deRfun obr::words::split(string line): array[string] {
+  /* (1) 数组的长度在 new 时就要定下来，所以先数词。
+     只有从空白走进一个非空白标量时才加一。连续空白不会多出一个空词。
+     开头就是空白时，还没进入词，不加。空串不进循环，数是 0。 */
+  int count = 0;
+  int inWord = 0;
+  for (char unit in line) {
+    if (wordBlank(unit)) {
+      inWord = 0;
+    } else {
+      if (inWord == 0) {
+        count = count + 1;
+        inWord = 1;
+      }
+    }
+  }
+  /* (2) 0 只有头。空行和纯空白都从这里返回，不再切。 */
+  array[string] words = new array[string](count);
+  if (count == 0) {
+    return words;
+  }
+  /* (3) 再走一遍，下标从 0 起。进入词时记下起点，离开词时用 sub 取出这一段。
+     末尾没有空白时，循环结束后把最后一个词补上。
+     起点和个数都落在这一行的标量范围里，sub 不会越界。 */
+  int at = 0;
+  int word = 0;
+  int start = 0;
+  inWord = 0;
+  for (char unit in line) {
+    if (wordBlank(unit)) {
+      if (inWord == 1) {
+        words[word] = line.sub(start, at - start);
+        word = word + 1;
+        inWord = 0;
+      }
+    } else {
+      if (inWord == 0) {
+        start = at;
+        inWord = 1;
+      }
+    }
+    at = at + 1;
+  }
+  if (inWord == 1) {
+    words[word] = line.sub(start, at - start);
+  }
+  return words;
+}
+
+/* 只认键盘上的双引号 U+0022。全角引号、单引号和反斜杠都不是它。 */
+private deRfun wordQuote(char unit): boolean {
+  if (unit == '"') {
+    return true;
+  }
+  return false;
+}
+
+/* 把已经开始的一段接到当前词上。seg 小于 0 表示这一段还没有标量，原词不动。
+   引号自己不在这一段里，所以结果里没有引号。一段是连续标量时仍是一次 sub。 */
+private deRfun quoteJoin(string built, string line, int seg, int at): string {
+  if (seg < 0) {
+    return built;
+  }
+  return built + line.sub(seg, at - seg);
+}
+
+@Fails deRfun obr::words::quote(string line): array[string] {
+  /* (1) 一边走一边把词放进列表。数组的长度要等走完才知道：
+     引号嵌在词中间时，一个词不是原字符串里的一整段，不能先按空白去数。
+     列表只在这一次调用里用，交出去的仍是 array[string]，和下标 0 起的 split 一样。 */
+  list[string] found = new list[string]();
+  int at = 0;
+  int inWord = 0;
+  int inQuote = 0;
+  int seg = -1;
+  string built = "";
+  for (char unit in line) {
+    if (inQuote == 1) {
+      /* 引号里面：空白也是词的内容。再见到双引号就结束这一对，引号本身丢掉。
+         词先不结束，后面如果紧挨着别的标量，还是同一个词。 */
+      if (wordQuote(unit)) {
+        built = quoteJoin(built, line, seg, at);
+        seg = -1;
+        inQuote = 0;
+      } else if (seg < 0) {
+        seg = at;
+      }
+    } else if (wordBlank(unit)) {
+      /* 引号外面：空白是分隔。连续空白只结束一次。还没进入词时，两头的空白丢掉。 */
+      if (inWord == 1) {
+        built = quoteJoin(built, line, seg, at);
+        found.push(built);
+        built = "";
+        seg = -1;
+        inWord = 0;
+      }
+    } else if (wordQuote(unit)) {
+      /* 引号外面的双引号打开一对。它不是分隔，所以不另起一个词，除非前面正是空白。
+         先把引号前的那一段接上，引号自己不接。 */
+      if (inWord == 0) {
+        inWord = 1;
+        built = "";
+        seg = -1;
+      }
+      built = quoteJoin(built, line, seg, at);
+      seg = -1;
+      inQuote = 1;
+    } else if (inWord == 0) {
+      inWord = 1;
+      built = "";
+      seg = at;
+    } else if (seg < 0) {
+      seg = at;
+    }
+    at = at + 1;
+  }
+  /* (2) 走到末尾还停在引号里，就是没有配上对。先失败，不把已经看到的半行交出去。 */
+  if (inQuote == 1) {
+    throw fail.of(obr::words::Status::Unclosed);
+  }
+  if (inWord == 1) {
+    built = quoteJoin(built, line, seg, at);
+    found.push(built);
+  }
+  /* (3) 按列表的个数分配数组，再按原顺序抄过去。0 只有头。
+     空行、只有引号外空白，长度都是 0。一对空引号已经在上面推进去了，它是一个空词。 */
+  int count = length(found);
+  array[string] words = new array[string](count);
+  int index = 0;
+  while (index < count) {
+    words[index] = found[index];
+    index = index + 1;
+  }
+  return words;
+}
+
+/* 只认键盘上的单引号 U+0027。双引号、全角引号和反斜杠都不是它。 */
+private deRfun wordSquote(char unit): boolean {
+  if (unit == '\'') {
+    return true;
+  }
+  return false;
+}
+
+@Fails deRfun obr::words::squote(string line): array[string] {
+  /* (1) 一边走一边把词放进列表。数组的长度要等走完才知道：
+     单引号嵌在词中间时，一个词不是原字符串里的一整段，不能先按空白去数。
+     列表只在这一次调用里用，交出去的仍是 array[string]，和下标 0 起的 split、quote 一样。
+     这里只认单引号。双引号、竖线和 & 走下面的普通标量，不另做语法。 */
+  list[string] found = new list[string]();
+  int at = 0;
+  int inWord = 0;
+  int inQuote = 0;
+  int seg = -1;
+  string built = "";
+  for (char unit in line) {
+    if (inQuote == 1) {
+      /* 单引号里面：空白也是词的内容。再见到单引号就结束这一对，引号本身丢掉。
+         词先不结束，后面如果紧挨着别的标量，还是同一个词。双引号在这里也是内容。 */
+      if (wordSquote(unit)) {
+        built = quoteJoin(built, line, seg, at);
+        seg = -1;
+        inQuote = 0;
+      } else if (seg < 0) {
+        seg = at;
+      }
+    } else if (wordBlank(unit)) {
+      /* 引号外面：空白是分隔。连续空白只结束一次。还没进入词时，两头的空白丢掉。 */
+      if (inWord == 1) {
+        built = quoteJoin(built, line, seg, at);
+        found.push(built);
+        built = "";
+        seg = -1;
+        inWord = 0;
+      }
+    } else if (wordSquote(unit)) {
+      /* 引号外面的单引号打开一对。它不是分隔，所以不另起一个词，除非前面正是空白。
+         先把引号前的那一段接上，引号自己不接。 */
+      if (inWord == 0) {
+        inWord = 1;
+        built = "";
+        seg = -1;
+      }
+      built = quoteJoin(built, line, seg, at);
+      seg = -1;
+      inQuote = 1;
+    } else if (inWord == 0) {
+      inWord = 1;
+      built = "";
+      seg = at;
+    } else if (seg < 0) {
+      seg = at;
+    }
+    at = at + 1;
+  }
+  /* (2) 走到末尾还停在单引号里，就是没有配上对。先失败，不把已经看到的半行交出去。
+     状态名和 quote 相同，都是 Unclosed。调用方按自己调用的入口知道是哪一种引号。 */
+  if (inQuote == 1) {
+    throw fail.of(obr::words::Status::Unclosed);
+  }
+  if (inWord == 1) {
+    built = quoteJoin(built, line, seg, at);
+    found.push(built);
+  }
+  /* (3) 按列表的个数分配数组，再按原顺序抄过去。0 只有头。
+     空行、只有引号外空白，长度都是 0。一对空单引号已经在上面推进去了，它是一个空词。 */
+  int count = length(found);
+  array[string] words = new array[string](count);
+  int index = 0;
+  while (index < count) {
+    words[index] = found[index];
+    index = index + 1;
+  }
+  return words;
+}
+
+@Fails deRfun obr::words::quotes(string line): array[string] {
+  /* (1) 一边走一边把词放进列表。数组的长度要等走完才知道：
+     引号嵌在词中间时，一个词不是原字符串里的一整段，不能先按空白去数。
+     列表只在这一次调用里用，交出去的仍是 array[string]，和下标 0 起的 split 一样。
+     mark 记下现在用的是哪一种引号：0 在引号外，1 在双引号里，2 在单引号里。
+     同一时刻只会有一种。配上对之前，另一种引号只是内容，不会提前结束这一对。 */
+  list[string] found = new list[string]();
+  int at = 0;
+  int inWord = 0;
+  int mark = 0;
+  int seg = -1;
+  string built = "";
+  for (char unit in line) {
+    if (mark == 1) {
+      /* 双引号里面：空白、单引号、竖线和 & 都是词的内容。再见到双引号才结束这一对，引号本身丢掉。
+         词先不结束，后面如果紧挨着别的标量，还是同一个词。 */
+      if (wordQuote(unit)) {
+        built = quoteJoin(built, line, seg, at);
+        seg = -1;
+        mark = 0;
+      } else if (seg < 0) {
+        seg = at;
+      }
+    } else if (mark == 2) {
+      /* 单引号里面：空白、双引号、竖线和 & 都是词的内容。再见到单引号才结束这一对，引号本身丢掉。
+         这里的双引号不会另开一对，所以 echo 'say "hi there"' 的第二个词是 say "hi there"。 */
+      if (wordSquote(unit)) {
+        built = quoteJoin(built, line, seg, at);
+        seg = -1;
+        mark = 0;
+      } else if (seg < 0) {
+        seg = at;
+      }
+    } else if (wordBlank(unit)) {
+      /* 引号外面：空白是分隔。连续空白只结束一次。还没进入词时，两头的空白丢掉。 */
+      if (inWord == 1) {
+        built = quoteJoin(built, line, seg, at);
+        found.push(built);
+        built = "";
+        seg = -1;
+        inWord = 0;
+      }
+    } else if (wordQuote(unit)) {
+      /* 引号外面的双引号打开一对。它不是分隔，所以不另起一个词，除非前面正是空白。
+         先把引号前的那一段接上，引号自己不接。 */
+      if (inWord == 0) {
+        inWord = 1;
+        built = "";
+        seg = -1;
+      }
+      built = quoteJoin(built, line, seg, at);
+      seg = -1;
+      mark = 1;
+    } else if (wordSquote(unit)) {
+      /* 引号外面的单引号同样打开一对。规则和双引号一样，只是配上对的标量换成单引号。 */
+      if (inWord == 0) {
+        inWord = 1;
+        built = "";
+        seg = -1;
+      }
+      built = quoteJoin(built, line, seg, at);
+      seg = -1;
+      mark = 2;
+    } else if (inWord == 0) {
+      inWord = 1;
+      built = "";
+      seg = at;
+    } else if (seg < 0) {
+      seg = at;
+    }
+    at = at + 1;
+  }
+  /* (2) 走到末尾还停在某一种引号里，就是没有配上对。先失败，不把已经看到的半行交出去。
+     状态名和 quote、squote 相同，都是 Unclosed。调用方不用区分是哪一种引号没配上。 */
+  if (mark != 0) {
+    throw fail.of(obr::words::Status::Unclosed);
+  }
+  if (inWord == 1) {
+    built = quoteJoin(built, line, seg, at);
+    found.push(built);
+  }
+  /* (3) 按列表的个数分配数组，再按原顺序抄过去。0 只有头。
+     空行、只有引号外空白，长度都是 0。一对空引号已经在上面推进去了，它是一个空词。 */
+  int count = length(found);
+  array[string] words = new array[string](count);
+  int index = 0;
+  while (index < count) {
+    words[index] = found[index];
+    index = index + 1;
+  }
+  return words;
+}
+
+/* 把各段用间隔接起来。间隔只出现在段与段之间。
+   空段不跳过：两段之间仍会留下这个间隔，所以空段夹在中间会看到两个间隔挨着。
+   这里不看引号、竖线和 &，也不按空白切开。那些标量如果在段里，就原样留在结果里。
+   不因长度失败，也不另设状态。 */
+deRfun obr::words::join(array[string] parts, string gap): string {
+  /* (1) 先准备空结果。数组长度为 0 时循环不进，直接交回空字符串。
+     间隔不会单独留下。0 的数组只有头，不能去读下标 0。 */
+  string built = "";
+  int started = 0;
+  for (string part in parts) {
+    if (started == 0) {
+      /* (2) 第一段原样拿来，前面不加间隔。只有这一段时，循环结束后也不加。
+         这一段是空字符串也留下，不在这里丢掉。 */
+      built = part;
+      started = 1;
+    } else {
+      /* (3) 从第二段起，先接间隔再接这一段。间隔是空字符串时，两段直接挨上。
+         段里的引号、竖线和 & 不扫描。一段很短，一次调用里做完，不按字节让出。 */
+      built = built + gap + part;
+    }
+  }
+  return built;
+}

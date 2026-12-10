@@ -76,4 +76,4 @@ Rust 不解析以太网帧，也不实现 IP、TCP、UDP、ARP、DNS 或 HTTP。
 - `ping IP`：ARP 解析后发 4 个 ICMP echo，在线打印 `4/4 packets received`，无 reply 退出 4；
 - `/app/netecho`：向网关 `:7` 发 `netecho`，等 peer 的 `udp-echo` 回显，打印 `netecho ok 7`；无回显退出 4。
 
-默认 `wire=virtual`；`arp`/`ping`/`netecho` 在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动或线不匹配时显式失败，不静默回退。UDP 是单数据报、无 socket 表、无分片，UDP checksum 写 0。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。
+默认 `wire=virtual`；`arp`/`ping`/`netecho` 在收发前用 `net::ready` 核对 `nic` 能力字，服务未启动或线不匹配时显式失败，不静默回退。UDP 是单数据报、无 socket 表、无分片。`udpSend` 写出非零校验和；收到的非零校验和核对失败时，`udpRecv` 不当作投递。固定帧和虚拟端口冒烟在本地工作区 `<local-dev-root>/Debug/nic/`（`ZEROS_DEV_ROOT`，不交付）。

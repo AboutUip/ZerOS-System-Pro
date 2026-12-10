@@ -1,0 +1,69 @@
+/* 沙盒替身。只和 audit-kind.obr 一起编，不是库，也不进客根。
+   真实部署里种类由 obr.sys 的 invoke 发出系统调用 120。这里不发。
+   种下的审计记录条数是 4。下标从 0 到 3。这一份不计算环上的槽。
+   号码是 120 时：下标 0 在字节偏移 16 写下 1 并交回 0，下标 3 写下 5 并交回 0。
+   下标 0 的序号、进程号、arg0、arg1 和结果写成不是 1 的数。kind 若读错偏移，kind(0) 就对不上 1。
+   下标 3 的序号、进程号、arg0、arg1 和结果写成 1。kind(3) 若得到 1，例子不接受。
+   下标 -1 和下标 4 交回 -22，不写这六个字，不让 kind 成功。
+   字节地址必须是 bytes(home()) / 8。home 在这份沙盒里是 0。
+   别的号码不是这次读取。121 也不在这里交回条数。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒把界限起点定在 0，字节区落在原生缓冲里。真实 home 不在这份映像里取。 */
+  return 0L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  if (nr != 120L) {
+    return -1L;
+  }
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  if (a1 != expect) {
+    return -1L;
+  }
+  /* 种下的条数是 4。小于 0，或到达、越过 4，都是 -22。-1 和 4 在这里。
+     不写六个字，kind 不能成功。 */
+  if (a0 < 0L || a0 >= 4L) {
+    return -22L;
+  }
+  /* 例子只读下标 0 和下标 3。下标 1 和 2 仍在这 4 条里。
+     种类只写在字节偏移 16。1 只属于下标 0，5 只属于下标 3。 */
+  long bit = a1 * 8L;
+  if (a0 == 0L) {
+    *(long*)bit = 2L;
+    *(long*)(bit + 64L) = 3L;
+    *(long*)(bit + 128L) = 1L;
+    *(long*)(bit + 192L) = 4L;
+    *(long*)(bit + 256L) = 6L;
+    *(long*)(bit + 320L) = 7L;
+    return 0L;
+  }
+  if (a0 == 3L) {
+    *(long*)bit = 1L;
+    *(long*)(bit + 64L) = 1L;
+    *(long*)(bit + 128L) = 5L;
+    *(long*)(bit + 192L) = 1L;
+    *(long*)(bit + 256L) = 1L;
+    *(long*)(bit + 320L) = 1L;
+    return 0L;
+  }
+  *(long*)bit = 11L;
+  *(long*)(bit + 64L) = 13L;
+  *(long*)(bit + 128L) = 17L;
+  *(long*)(bit + 192L) = 19L;
+  *(long*)(bit + 256L) = 23L;
+  *(long*)(bit + 320L) = 29L;
+  return 0L;
+}

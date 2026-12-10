@@ -20,61 +20,47 @@ export function paths(repoRoot) {
 }
 
 export function kernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const kernel = path.join(p.product, "Kernel");
-  return {
-    id: "kernel",
-    sources: [
-      path.join(kernel, "Init", "start.obr"),
-      path.join(kernel, "Proc", "task.obr"),
-      path.join(kernel, "Proc", "pool.obr"),
-      path.join(kernel, "Proc", "sig.obr"),
-      path.join(kernel, "Mm", "mm.obr"),
-      path.join(kernel, "Mm", "window.obr"),
-      path.join(kernel, "Sched", "sched.obr"),
-      path.join(kernel, "Fs", "vfs.obr"),
-      path.join(kernel, "Fs", "pipe.obr"),
-      path.join(kernel, "Fs", "dev.obr"),
-      path.join(kernel, "Fs", "console.obr"),
-      path.join(kernel, "Fs", "frame.obr"),
-      path.join(kernel, "Fs", "comm.obr"),
-      path.join(kernel, "Exec", "exec.obr"),
-      path.join(kernel, "Exec", "flat.obr"),
-      path.join(kernel, "Exec", "drv.obr"),
-      path.join(kernel, "Exec", "boot.obr"),
-      path.join(kernel, "Exec", "spawn.obr"),
-      path.join(p.product, "System", "Loader", "loader.obr"),
-      path.join(kernel, "Font", "font.obr"),
-      path.join(kernel, "Text", "utf8.obr"),
-      path.join(kernel, "Test", "suite.obr"),
-      path.join(p.lib, "obr.nas.obr"),
-      path.join(p.nic, "niccore.obr"),
-    ],
-    includes: [
-      path.join(kernel, "Init"),
-      path.join(kernel, "Proc"),
-      path.join(kernel, "Mm"),
-      path.join(kernel, "Sched"),
-      path.join(kernel, "Drv"),
-      path.join(kernel, "Fs"),
-      path.join(kernel, "Exec"),
-      path.join(kernel, "Font"),
-      path.join(kernel, "Text"),
-      path.join(kernel, "Test"),
-      path.join(p.product, "System", "Loader"),
-      p.memory,
-      p.board,
-      p.nic,
-      p.lib,
-    ],
-    linkFlags: ["-slot", "2"],
-    output: path.join(p.root, "kernel", "start"),
-  };
+  /* 旧内核已封存在 ZerOS-PRO/Kernel-20261209.zip。默认目标改走现在的 Kernel，
+     产物仍是 start.p2a，不写冻结的 kernel/start。 */
+  const target = p2aKernelTarget(repoRoot);
+  target.id = "kernel";
+  /* 已经写好的五份 DMA 窗口口，紧挨着软件槽表 zdma.obr。
+     已经写好的六份 IOMMU 窗口口，紧挨着软件域表 ziommu.obr。
+     驱动阶段还没有做完。 */
+  const kernel = path.join(paths(repoRoot).product, "Kernel");
+  const dmaAnchor = path.join(kernel, "Drv", "zdma.obr");
+  const dmaExtra = [
+    "dmaid.obr",
+    "dmaq.obr",
+    "dmacopy.obr",
+    "dmafault.obr",
+    "dmadir.obr",
+  ].map((name) => path.join(kernel, "Drv", name));
+  const dmaAt = target.sources.indexOf(dmaAnchor);
+  if (dmaAt < 0) throw new Error("kernelTarget 缺少 zdma.obr");
+  const haveDma = new Set(target.sources);
+  const addDma = dmaExtra.filter((file) => !haveDma.has(file));
+  target.sources.splice(dmaAt + 1, 0, ...addDma);
+  const anchor = path.join(kernel, "Drv", "ziommu.obr");
+  const extra = [
+    "iommuid.obr",
+    "iommuen.obr",
+    "iommuready.obr",
+    "iommufault.obr",
+    "iommumap.obr",
+    "iommuperm.obr",
+  ].map((name) => path.join(kernel, "Drv", name));
+  const at = target.sources.indexOf(anchor);
+  if (at < 0) throw new Error("kernelTarget 缺少 ziommu.obr");
+  const have = new Set(target.sources);
+  const add = extra.filter((file) => !have.has(file));
+  target.sources.splice(at + 1, 0, ...add);
+  return target;
 }
 
 export function p2aKernelTarget(repoRoot) {
   const p = paths(repoRoot);
-  const kernel = path.join(p.product, "Kernel2");
+  const kernel = path.join(p.product, "Kernel");
   return {
     id: "kernel2",
     sources: [
@@ -87,10 +73,23 @@ export function p2aKernelTarget(repoRoot) {
       path.join(kernel, "Sys", "audit.obr"),
       path.join(kernel, "Mm", "vm.obr"),
       path.join(kernel, "Obj", "lock.obr"),
+      path.join(kernel, "Obj", "slockdep.obr"),
       path.join(kernel, "Proc", "proc.obr"),
       path.join(kernel, "Sched", "sched.obr"),
+      path.join(kernel, "Sched", "swaitq.obr"),
+      path.join(kernel, "Sched", "rt.obr"),
       path.join(kernel, "Sched", "cpu.obr"),
+      /* 下一次内核链接带上中断分发。
+         irqdispatch.obr 导出 zirqTrapEntry。
+         向量 50 调用 clkirq.obr 的 clkIrqAccount。
+         向量 52 调用 rng.obr 的 rngIrqReseed。
+         zirq.obr 仍是控制器表，入口在分发文件里。
+         驱动阶段还没有收口。 */
       path.join(kernel, "Drv", "rng.obr"),
+      path.join(kernel, "Drv", "clk.obr"),
+      path.join(kernel, "Drv", "clkdeadline.obr"),
+      path.join(kernel, "Drv", "clkirq.obr"),
+      path.join(kernel, "Drv", "irqdispatch.obr"),
       path.join(kernel, "Drv", "zirq.obr"),
       path.join(kernel, "Drv", "zbar.obr"),
       path.join(kernel, "Drv", "zdma.obr"),
@@ -104,7 +103,9 @@ export function p2aKernelTarget(repoRoot) {
       path.join(kernel, "Fs", "vfs", "Init.obr"),
       path.join(kernel, "Fs", "ptty.obr"),
       path.join(kernel, "Fs", "fd.obr"),
+      path.join(kernel, "Fs", "conscroll.obr"),
       path.join(kernel, "Fs", "console.obr"),
+      path.join(kernel, "Fs", "conline.obr"),
       path.join(kernel, "Shell", "shell.obr"),
       path.join(kernel, "Exec", "loader.obr"),
       path.join(kernel, "Test", "bench.obr"),
@@ -137,9 +138,9 @@ export function p2aKernelTarget(repoRoot) {
 export function p2b1KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2aKernelTarget(repoRoot);
-  const start = path.join(p.product, "Kernel2", "Init", "start.obr");
-  const spike = path.join(p.product, "Kernel2", "Init", "start.p2b1.obr");
-  const bench = path.join(p.product, "Kernel2", "Test", "bench.obr");
+  const start = path.join(p.product, "Kernel", "Init", "start.obr");
+  const spike = path.join(p.product, "Kernel", "Init", "start.p2b1.obr");
+  const bench = path.join(p.product, "Kernel", "Test", "bench.obr");
   return {
     ...base,
     id: "kernel2-p2b1",
@@ -151,8 +152,8 @@ export function p2b1KernelTarget(repoRoot) {
 export function p2b2KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b1KernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b1.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b2.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b1.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b2.obr");
   return {
     ...base,
     id: "kernel2-p2b2",
@@ -164,8 +165,8 @@ export function p2b2KernelTarget(repoRoot) {
 export function p2b2bKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2KernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b2b.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b2b.obr");
   return {
     ...base,
     id: "kernel2-p2b2b",
@@ -177,8 +178,8 @@ export function p2b2bKernelTarget(repoRoot) {
 export function p2b2cKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2bKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2b.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b2c.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2b.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b2c.obr");
   return {
     ...base,
     id: "kernel2-p2b2c",
@@ -190,8 +191,8 @@ export function p2b2cKernelTarget(repoRoot) {
 export function p2b2dKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2bKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2b.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2b.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
   return {
     ...base,
     id: "kernel2-p2b2d",
@@ -203,8 +204,8 @@ export function p2b2dKernelTarget(repoRoot) {
 export function p2b8Ap1KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.ap1.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.ap1.obr");
   return {
     ...base,
     id: "kernel2-p2b8-ap1",
@@ -217,10 +218,10 @@ export function p2b8Ap1KernelTarget(repoRoot) {
 export function p2b8KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.obr");
-  const userOld = path.join(p.product, "Kernel2", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel2", "Sys", "user.p2b8.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.obr");
+  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
+  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
   return {
     ...base,
     id: "kernel2-p2b8",
@@ -233,10 +234,10 @@ export function p2b8KernelTarget(repoRoot) {
 export function p2b8ShellKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.shell.obr");
-  const userOld = path.join(p.product, "Kernel2", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel2", "Sys", "user.p2b8.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.shell.obr");
+  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
+  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
   return {
     ...base,
     id: "kernel2-p2b8-shell",
@@ -249,10 +250,10 @@ export function p2b8ShellKernelTarget(repoRoot) {
 export function p2b8Shell4KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.shell4.obr");
-  const userOld = path.join(p.product, "Kernel2", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel2", "Sys", "user.p2b8.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.shell4.obr");
+  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
+  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
   return {
     ...base,
     id: "kernel2-p2b8-shell4",
@@ -267,7 +268,7 @@ export function p2b8Shell4KernelTarget(repoRoot) {
 export function p2b8AffKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const kernel = path.join(p.product, "Kernel2");
+  const kernel = path.join(p.product, "Kernel");
   return {
     ...base,
     id: "kernel2-p2b8-aff",
@@ -282,8 +283,11 @@ export function p2b8AffKernelTarget(repoRoot) {
       path.join(kernel, "Sys", "audit.obr"),
       path.join(kernel, "Mm", "vm.obr"),
       path.join(kernel, "Obj", "lock.obr"),
+      path.join(kernel, "Obj", "slockdep.obr"),
       path.join(kernel, "Proc", "proc.obr"),
       path.join(kernel, "Sched", "sched.obr"),
+      path.join(kernel, "Sched", "swaitq.obr"),
+      path.join(kernel, "Sched", "rt.obr"),
       path.join(kernel, "Sched", "cpu.obr"),
       path.join(kernel, "Drv", "rng.obr"),
       path.join(kernel, "Fs", "vfs.obr"),
@@ -293,6 +297,7 @@ export function p2b8AffKernelTarget(repoRoot) {
       path.join(kernel, "Fs", "vfs", "Init.obr"),
       path.join(kernel, "Fs", "ptty.obr"),
       path.join(kernel, "Fs", "fd.obr"),
+      path.join(kernel, "Fs", "conscroll.obr"),
       path.join(kernel, "Fs", "console.obr"),
       path.join(kernel, "Exec", "loader.obr"),
       path.join(kernel, "Test", "affinity.obr"),
@@ -308,7 +313,7 @@ export function p2b8AffKernelTarget(repoRoot) {
 export function p2b8AffProdKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b8Shell4KernelTarget(repoRoot);
-  const kernel = path.join(p.product, "Kernel2");
+  const kernel = path.join(p.product, "Kernel");
   const shellStart = path.join(kernel, "Init", "start.p2b8.shell4.obr");
   const next = path.join(kernel, "Init", "start.p2b8.affprod.obr");
   const drop = new Set([
@@ -331,10 +336,10 @@ export function p2b8AffProdKernelTarget(repoRoot) {
 export function p2b8Irq4KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.irq4.obr");
-  const userOld = path.join(p.product, "Kernel2", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel2", "Sys", "user.p2b8.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.irq4.obr");
+  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
+  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
   return {
     ...base,
     id: "kernel2-p2b8-irq4",
@@ -347,10 +352,10 @@ export function p2b8Irq4KernelTarget(repoRoot) {
 export function p2b8SoloKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.solo.obr");
-  const userOld = path.join(p.product, "Kernel2", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel2", "Sys", "user.p2b8.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.solo.obr");
+  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
+  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
   return {
     ...base,
     id: "kernel2-p2b8-solo",
@@ -363,8 +368,8 @@ export function p2b8SoloKernelTarget(repoRoot) {
 export function p2b8IrqKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.irq.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.irq.obr");
   return {
     ...base,
     id: "kernel2-p2b8-irq",
@@ -377,8 +382,8 @@ export function p2b8IrqKernelTarget(repoRoot) {
 export function p2b8IpiKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.ipi.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.ipi.obr");
   return {
     ...base,
     id: "kernel2-p2b8-ipi",
@@ -391,8 +396,8 @@ export function p2b8IpiKernelTarget(repoRoot) {
 export function p2b8SmpKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.smp.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.smp.obr");
   return {
     ...base,
     id: "kernel2-p2b8-smp",
@@ -405,8 +410,8 @@ export function p2b8SmpKernelTarget(repoRoot) {
 export function p2b8Core0KernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.core0.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.core0.obr");
   return {
     ...base,
     id: "kernel2-p2b8-core0",
@@ -430,8 +435,8 @@ export function p2b2dSlot0KernelTarget(repoRoot) {
 export function p2b8ScaffoldKernelTarget(repoRoot) {
   const p = paths(repoRoot);
   const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel2", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel2", "Init", "start.p2b8.scaffold.obr");
+  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
+  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.scaffold.obr");
   return {
     ...base,
     id: "kernel2-p2b8-scaffold",

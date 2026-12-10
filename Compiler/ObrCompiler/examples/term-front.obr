@@ -1,0 +1,93 @@
+/* 开发者读一个文件描述符的前台进程组。
+   沙盒替身只接受系统调用 145，并且后五个参数都是 0。
+   描述符 0 交回 7。front(0) 必须是 7。0 或 1 都不能接受。
+   描述符 1 交回 0。front(1) 必须是 0，不能抛出。7 不能接受。
+   描述符 2 交回 -25。front(2) 必须是 NotTerminal，号码 53。
+   描述符 3 交回 -22。front(3) 必须是 Argument，号码 54。
+   描述符 4 交回 -9。front(4) 必须是 Denied，号码 -1。
+   描述符原样送进调用，包括 0。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/term-front.obr examples/term-front-host.obr lib/obr.term.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 signal-hand 相同（只检查能编过，不启动机器）：
+   obrc examples/term-front.obr lib/obr.term.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.term;
+
+deRfun main(): int {
+  try {
+    /* 描述符 0。前台组必须是 7。0 或 1 说明没有把调用交回的组号原样返回。 */
+    long console = obr::term::front(0L);
+    if (console == 0L || console == 1L) {
+      return 1;
+    }
+    if (console != 7L) {
+      return 2;
+    }
+    /* 描述符 1。组号 0 是真实结果，必须返回 0，不能抛出。7 是描述符 0 的组号。 */
+    long zero = obr::term::front(1L);
+    if (zero == 7L) {
+      return 3;
+    }
+    if (zero != 0L) {
+      return 4;
+    }
+    try {
+      /* 描述符 2。内核交回的 -25 必须收成 NotTerminal。成功说明没有失败。 */
+      long missed = obr::term::front(2L);
+      if (missed == 0L || missed == 7L) {
+        return 5;
+      }
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != 53L) {
+        return 7;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::NotTerminal) {
+        return 8;
+      }
+    }
+    try {
+      /* 描述符 3。内核交回的 -22 必须收成 Argument。成功说明没有失败。 */
+      long rejected = obr::term::front(3L);
+      if (rejected == 0L || rejected == 7L) {
+        return 9;
+      }
+      return 10;
+    } catch (fail bad) {
+      if (bad.code != 54L) {
+        return 11;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::Argument) {
+        return 12;
+      }
+    }
+    try {
+      /* 描述符 4。内核交回的 -9 必须收成 Denied。原来的 -9 不能交出去。 */
+      long denied = obr::term::front(4L);
+      if (denied == -9L || denied == -1L) {
+        return 13;
+      }
+      return 14;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 15;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::Denied) {
+        return 16;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

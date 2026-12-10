@@ -1,0 +1,116 @@
+/* 沙盒替身。只和 fd-owner.obr 一起编，不是库，也不进客根。
+   真实部署里改属主由 obr.sys 的 invoke 发出系统调用 73。这里不发。
+   号码是 73，并且后三个参数都是 0 时，才接受这次改属主。
+   别的号码不是这次调用。后三个参数里有一个不是 0，也不是。
+   起始时描述符 1 开着，记下的用户是 0，组是 0。调用者有效用户是 0，能力位 0 是置上的。节点不受保护。
+   描述符 2 没有文件节点。描述符 3 受保护，能力位 35 是清的。
+   owner(1, 7, 8) 记下用户 7、组 8，交回 0。
+   owner(1, 0, 0) 只有先前记下的是 7 和 8 才交回 0，然后记下用户 0、组 0。0 是真的。
+   owner(2, 7, 8) 交回 -9，不改记下的用户和组。描述符 1 仍是 0 和 0。
+   owner(1, -1, 8) 看见送进来的 -1，交回 -9，不改记下的用户和组。这里不先拒绝负数。
+   owner(1, 7, -1) 看见送进来的 -1，交回 -9，不改记下的用户和组。
+   这一次交回之后，调用者有效用户改成 7，能力位 0 改成清的。
+   owner(1, 4, 5) 交回 -1，不改记下的用户和组。
+   owner(3, 4, 5) 交回 -13，不改记下的用户和组。保护检查在有效用户检查前面。
+   拒绝的调用不改记下的用户和组。若改了，这一次改成交回 0，库不抛，例子失败。
+   例子等成功的交回 -1，库会抛。例子等失败的交回 0，库不抛。
+   不打开管道，不读正文，也不写正文。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。
+     owner 不读这块。这里留下，是因为同一份库里别的函数仍声明要它。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。owner 不读这块。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才写成起始状态。后面每一次看见同一份。 */
+  static long step = 0L;
+  static long storedUser = 0L;
+  static long storedGroup = 0L;
+  static long caller = 0L;
+  static long cap0 = 1L;
+  static long cap35 = 0L;
+  static long guarded = 1L;
+  /* 1 表示有一次拒绝的调用改过记下的用户或组。正确的调用不会走到。 */
+  static long tainted = 0L;
+  long wasUser = storedUser;
+  long wasGroup = storedGroup;
+  long result = 0L;
+  /* 早先有一次拒绝的调用改过记下的用户或组。
+     前两次例子等的是成功，交回 -1。后面例子等的是失败，交回 0。不再改记下的数。 */
+  if (tainted != 0L) {
+    if (step < 2L) {
+      return -1L;
+    }
+    return 0L;
+  }
+  /* 不是 73，或后三个参数不是 0。不改记下的用户和组。
+     前两次例子等的是成功，交回 -1，库会抛。
+     后面例子等的是失败，交回 0，库不抛。 */
+  if (nr != 73L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    result = -1L;
+    if (step >= 2L) {
+      result = 0L;
+    }
+  } else if (step == 0L && a0 == 1L && a1 == 7L && a2 == 8L) {
+    /* 描述符 1 开着，有效用户是 0，能力位 0 是置上的。记下 7 和 8，交回 0。 */
+    storedUser = 7L;
+    storedGroup = 8L;
+    step = 1L;
+    result = 0L;
+  } else if (step == 1L && a0 == 1L && a1 == 0L && a2 == 0L && storedUser == 7L && storedGroup == 8L) {
+    /* 0 是真的用户和组。先前必须已经记下 7 和 8，否则例子等的成功看不到。 */
+    storedUser = 0L;
+    storedGroup = 0L;
+    step = 2L;
+    result = 0L;
+  } else if (step == 2L && a0 == 2L && a1 == 7L && a2 == 8L && storedUser == 0L && storedGroup == 0L) {
+    /* 描述符 2 没有文件节点。交回 -9，不写记下的用户和组。 */
+    step = 3L;
+    result = -9L;
+  } else if (step == 3L && a0 == 1L && a1 == -1L && a2 == 8L && storedUser == 0L && storedGroup == 0L) {
+    /* 负数用户已经送进来。交回 -9，不写。调用前不拒绝。 */
+    step = 4L;
+    result = -9L;
+  } else if (step == 4L && a0 == 1L && a1 == 7L && a2 == -1L && storedUser == 0L && storedGroup == 0L) {
+    /* 负数组已经送进来。交回 -9，不写。交回之后，有效用户改成 7，能力位 0 清掉。 */
+    caller = 7L;
+    cap0 = 0L;
+    step = 5L;
+    result = -9L;
+  } else if (step == 5L && a0 == 1L && a1 == 4L && a2 == 5L && storedUser == 0L && storedGroup == 0L && caller == 7L && cap0 == 0L) {
+    /* 有效用户不是 0，能力位 0 是清的。交回 -1，不写。不用能力位 3。 */
+    step = 6L;
+    result = -1L;
+  } else if (step == 6L && a0 == 3L && a1 == 4L && a2 == 5L && storedUser == 0L && storedGroup == 0L && guarded != 0L && cap35 == 0L) {
+    /* 描述符 3 受保护，能力位 35 是清的。这一支在有效用户检查前面，交回 -13，不写。 */
+    step = 7L;
+    result = -13L;
+  } else if (step < 2L) {
+    result = -1L;
+  } else {
+    result = 0L;
+  }
+  /* 拒绝的调用改过记下的用户或组。交回 0，库不抛，例子失败。 */
+  if (result != 0L && (storedUser != wasUser || storedGroup != wasGroup)) {
+    tainted = 1L;
+    return 0L;
+  }
+  if (tainted != 0L) {
+    if (step < 2L) {
+      return -1L;
+    }
+    return 0L;
+  }
+  return result;
+}

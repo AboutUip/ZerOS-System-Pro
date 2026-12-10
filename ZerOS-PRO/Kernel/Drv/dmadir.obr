@@ -1,0 +1,138 @@
+/* 向队列 0 提交一条方向不对的描述符，并在宿主退休一次后看权限位。
+   缓冲已按 toDev 映射，描述符却只要 FROM_DEV。
+   不在这里调用设备退休，不空等完成计数，不写第二条，不开队列 1，不登记 IRQ，也不写 IOMMU 页表。
+   不把缓冲里的字节再搬到别处。参考模型退休时只回写状态和长度。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaq;
+import dmadir;
+
+/* 队列寄存器、门铃和复位控制都是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。 */
+private deRfun dmadirBit(long byteOffset): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun dmadirWord(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)dmadirBit(byteOffset);
+  *cell = (int)value;
+}
+
+private deRfun dmadirWordAt(long byteOffset): long {
+  volatile int* cell = (volatile int*)dmadirBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 环不在 BAR 里。字节地址乘 8 才是线性位地址，和 MMIO 用的是同一档八位组距。 */
+private deRfun dmadirMem(long byteAddress): long {
+  return byteAddress * (long)DmaidMmio::Octet;
+}
+
+private deRfun dmadirMem32(long byteAddress, long value): void {
+  volatile int* cell = (volatile int*)dmadirMem(byteAddress);
+  *cell = (int)value;
+}
+
+private deRfun dmadirMem32At(long byteAddress): long {
+  volatile int* cell = (volatile int*)dmadirMem(byteAddress);
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+private deRfun dmadirMem64(long byteAddress, long value): void {
+  volatile long* cell = (volatile long*)dmadirMem(byteAddress);
+  *cell = value;
+}
+
+private deRfun dmadirMem64At(long byteAddress): long {
+  volatile long* cell = (volatile long*)dmadirMem(byteAddress);
+  return *cell;
+}
+
+/* 队列 0 的字节偏移。队列号是 0，乘上步长后仍落在寄存器组的起点。 */
+private deRfun dmadirRegByte(long register): long {
+  long block = (long)DmadirBlock::RegBlock;
+  long index = (long)DmadirQueue::Index;
+  long stride = (long)DmadirQueue::Stride;
+  return block + index * stride + register;
+}
+
+/* 门铃页在寄存器组那一页后面。页内只写 offset 0，数值是新的 tail。 */
+private deRfun dmadirDoorByte(): long {
+  long block = (long)DmadirBlock::RegBlock;
+  long span = (long)DmadirBlock::RegSpan;
+  long index = (long)DmadirQueue::Index;
+  long page = (long)DmadirBlock::Page;
+  long tail = (long)DmadirQueue::Doorbell;
+  return block + span + index * page + tail;
+}
+
+/* 槽 0。FLAGS 只有 FROM_DEV。OWN 在紧挨着的高 16 位。IOVA 指向单向缓冲。RESERVED 必须是 0。 */
+private deRfun dmadirDescriptor(long ring): void {
+  long flags = (long)DmadirFlag::FromDev;
+  long own = (long)DmadirStatus::Own;
+  long scale = (long)DmadirHalf::Scale;
+  dmadirMem32(ring + (long)DmadirField::IovaLo, (long)DmadirMap::BufIova);
+  dmadirMem32(ring + (long)DmadirField::IovaHi, 0L);
+  dmadirMem32(ring + (long)DmadirField::Length, (long)DmadirMap::DirLength);
+  dmadirMem32(ring + (long)DmadirField::Flags, flags + own * scale);
+  dmadirMem64(ring + (long)DmadirField::Cookie, (long)DmadirCookie::Token);
+  dmadirMem64(ring + (long)DmadirField::Reserved, 0L);
+}
+
+/* (1) 窗口对不上就关闭，复位控制位也不写。
+   (2) 按自检写 RESET_CTRL.bit0，队列 0 先回到空闲。
+   (3) 复位后仍不空闲就交回那个结果，环也不写。
+   (4) 武装队列 0：环低址、环高址 0、log2 长度 2、使能。
+   (5) 只写槽 0。缓冲 IOVA 是单向映射，长度 4，FLAGS 只有 FROM_DEV，再把门铃写成 tail 1。
+   (6) 完成计数仍是 0 才算 Posted。门铃本身不退休，这里也不循环。 */
+deRfun dmadirPost(): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmadirResult::Closed;
+  }
+  dmadirWord((long)DmadirBar::ResetCtrl, (long)DmadirReset::Trigger);
+  long enable = 0L;
+  long head = 0L;
+  long tail = 0L;
+  long completed = 0L;
+  long idle = dmaqIdle(&enable, &head, &tail, &completed);
+  if (idle != (long)DmaqResult::Ok) {
+    return idle;
+  }
+  dmadirWord(dmadirRegByte((long)DmadirReg::RingBaseLo), (long)DmadirMap::RingIova);
+  dmadirWord(dmadirRegByte((long)DmadirReg::RingBaseHi), 0L);
+  dmadirWord(dmadirRegByte((long)DmadirReg::RingSize), (long)DmadirMap::RingLog);
+  dmadirWord(dmadirRegByte((long)DmadirReg::Enable), (long)DmadirEnable::On);
+  dmadirDescriptor((long)DmadirMap::RingIova);
+  dmadirWord(dmadirDoorByte(), (long)DmadirTail::One);
+  long seen = dmadirWordAt(dmadirRegByte((long)DmadirReg::Completed));
+  if (seen != 0L) {
+    return (long)DmadirResult::NotDirection;
+  }
+  return (long)DmadirResult::Posted;
+}
+
+/* 只读一次 STATUS、长度、令牌和队列错误。对上是 Direction，对不上是 NotDirection。
+   不再敲门铃，也不循环。这一条对不上时不返回成功。 */
+deRfun dmadirTake(): long {
+  long ring = (long)DmadirMap::RingIova;
+  long pair = dmadirMem32At(ring + (long)DmadirField::Flags);
+  long status = pair / (long)DmadirHalf::Scale;
+  long flags = pair & (long)DmadirHalf::Low;
+  long length = dmadirMem32At(ring + (long)DmadirField::Length);
+  long cookie = dmadirMem64At(ring + (long)DmadirField::Cookie);
+  long error = dmadirWordAt(dmadirRegByte((long)DmadirReg::ErrorCode));
+  /* 位运算的结果是 int。先收成 long，再和 long 比较，避免两侧类型对不上。 */
+  long want = (long)((long)DmadirStatus::Done | (long)DmadirStatus::Error);
+  long fromDev = (long)DmadirFlag::FromDev;
+  long permission = (long)DmadirError::Permission;
+  long masked = (long)(error & permission);
+  if (status == want && flags == fromDev && length == 0L && cookie == (long)DmadirCookie::Token && masked == permission) {
+    return (long)DmadirResult::Direction;
+  }
+  return (long)DmadirResult::NotDirection;
+}

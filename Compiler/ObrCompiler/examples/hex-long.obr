@@ -1,0 +1,218 @@
+/* 开发者把十六进制字符串收成 long，再把 long 写回十六进制。
+   parse("ff") 和 parse("0xFF") 是 255。parse("0") 和 parse("0x0") 是 0。
+   text(255) 是 "ff"，不带前缀，也不带前导零。text(0) 是 "0"。字母是小写。
+   空输入、不是十六进制数位、放不进非负的有符号 64 位，try 接住，状态和枚举名比较。
+   text 收到负数也接住，不写出补码。不认空白、下划线和小数点。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   十进制仍在 obr.num。沙盒里要和 hex-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/hex-long.obr examples/hex-host.obr lib/obr.hex.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/hex-long.obr lib/obr.hex.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.hex;
+
+/* 这一条 parse 应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, obr::hex::Status want): int {
+  try {
+    obr::hex::parse(text);
+    return 1;
+  } catch (fail caught) {
+    var[obr::hex::Status] status = (obr::hex::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+/* 这一条 text 应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refusedText(long value, obr::hex::Status want): int {
+  try {
+    obr::hex::text(value);
+    return 1;
+  } catch (fail caught) {
+    var[obr::hex::Status] status = (obr::hex::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::hex::parse("ff") != 255L) {
+      return 3;
+    }
+    if (obr::hex::parse("0xFF") != 255L) {
+      return 4;
+    }
+    if (obr::hex::parse("0Xff") != 255L) {
+      return 5;
+    }
+    if (obr::hex::parse("FF") != 255L) {
+      return 6;
+    }
+    if (obr::hex::parse("0") != 0L) {
+      return 7;
+    }
+    if (obr::hex::parse("0x0") != 0L) {
+      return 8;
+    }
+    if (obr::hex::parse("0X0") != 0L || obr::hex::parse("00") != 0L) {
+      return 9;
+    }
+    if (obr::hex::parse("0x00") != 0L) {
+      return 10;
+    }
+    if (obr::hex::text(0L) != "0") {
+      return 11;
+    }
+    if (obr::hex::text(255L) != "ff") {
+      return 12;
+    }
+    string ff = obr::hex::text(255L);
+    if (ff[0L] != 'f' || ff[1L] != 'f') {
+      return 13;
+    }
+    if ((long)length(ff) != 2L) {
+      return 14;
+    }
+    if (obr::hex::parse("10") != 16L) {
+      return 15;
+    }
+    if (obr::hex::text(16L) != "10") {
+      return 16;
+    }
+    if (obr::hex::text(10L) != "a") {
+      return 17;
+    }
+    if (obr::hex::parse("a") != 10L || obr::hex::parse("A") != 10L) {
+      return 18;
+    }
+    if (obr::hex::parse("0a") != 10L || obr::hex::text(obr::hex::parse("0a")) != "a") {
+      return 19;
+    }
+    if (obr::hex::parse("00ff") != 255L || obr::hex::parse("0x00FF") != 255L) {
+      return 20;
+    }
+    if (obr::hex::text(1L) != "1") {
+      return 21;
+    }
+    if (obr::hex::text(4095L) != "fff") {
+      return 22;
+    }
+    if (obr::hex::parse("0XaB") != 171L) {
+      return 23;
+    }
+    long roof = 9223372036854775807L;
+    if (obr::hex::parse("7fffffffffffffff") != roof) {
+      return 24;
+    }
+    if (obr::hex::parse("0x7fffffffffffffff") != roof) {
+      return 25;
+    }
+    if (obr::hex::parse("7FFFFFFFFFFFFFFF") != roof) {
+      return 26;
+    }
+    if (obr::hex::text(roof) != "7fffffffffffffff") {
+      return 27;
+    }
+    if (obr::hex::parse(obr::hex::text(roof)) != roof) {
+      return 28;
+    }
+    long wide = obr::hex::parse("800000000000000");
+    if (obr::hex::text(wide) != "800000000000000") {
+      return 29;
+    }
+    if (obr::hex::parse(obr::hex::text(wide)) != wide) {
+      return 30;
+    }
+    int saw = refused("", obr::hex::Status::Empty);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = refused("0x", obr::hex::Status::Empty);
+    if (saw != 0) {
+      return 42 + saw;
+    }
+    saw = refused("0X", obr::hex::Status::Empty);
+    if (saw != 0) {
+      return 44 + saw;
+    }
+    saw = refused("-1", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    saw = refused("+1", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 52 + saw;
+    }
+    saw = refused(" ", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 54 + saw;
+    }
+    saw = refused("\tff", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 56 + saw;
+    }
+    saw = refused("ff\n", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 58 + saw;
+    }
+    saw = refused("1_0", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 60 + saw;
+    }
+    saw = refused("1.2", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 62 + saw;
+    }
+    saw = refused("0x ", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 64 + saw;
+    }
+    saw = refused("0xg", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 66 + saw;
+    }
+    saw = refused("0x-1", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 68 + saw;
+    }
+    saw = refused("g", obr::hex::Status::NotDigit);
+    if (saw != 0) {
+      return 70 + saw;
+    }
+    saw = refused("8000000000000000", obr::hex::Status::Overflow);
+    if (saw != 0) {
+      return 80 + saw;
+    }
+    saw = refused("0x8000000000000000", obr::hex::Status::Overflow);
+    if (saw != 0) {
+      return 82 + saw;
+    }
+    saw = refused("0X8000000000000000", obr::hex::Status::Overflow);
+    if (saw != 0) {
+      return 84 + saw;
+    }
+    saw = refused("ffffffffffffffff", obr::hex::Status::Overflow);
+    if (saw != 0) {
+      return 86 + saw;
+    }
+    saw = refusedText(0L - 1L, obr::hex::Status::Negative);
+    if (saw != 0) {
+      return 90 + saw;
+    }
+    long below = 0L - roof - 1L;
+    saw = refusedText(below, obr::hex::Status::Negative);
+    if (saw != 0) {
+      return 92 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 99;
+  }
+}

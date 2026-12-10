@@ -6,10 +6,10 @@
 
 namespace obr {
 
-/* M-E：obr::atomic / memory::fence 的发射面（编译期签名与校验见 Checker::checkAtomicCall）。
-   - atomic.load / atomic.store 发 volatile 访存面（vld.64 / vst.64）：单字 64 位对齐
-     store 原子是语义下限；acquire 的丢读缓存、release 的发布动作随固件缓存模型落地
-     （仍余量，见 README「运行时余量清单」）；
+/* M-E：cas / fetchAdd / memory::fence 的发射面（编译期签名与校验见 Checker::checkAtomicCall）。
+   load / store 的正文在 lib/obr.atomic.obr（`return *p`、`*p = value`），客程序能写出同一份。
+   调用处在这里展开成同一条 vld.64 / vst.64，不求值内存序，序不进指令。
+   一份函数体发不出两种目标，所以下面三份仍按有没有 -pie 在编译期选择：
    - atomic.cas / atomic.fetchAdd 走监督核信箱：先经服务 65 取调用者窗口起点（flat 任务
      的 callerHome 与 query 的 bound 起点可能不同，必须用内核承认的那一个），把地址/期望/
      新值写 +128/+192/+256，再发服务 84/85；内核单线程分发天然串行，旧值回写 +320，
@@ -17,9 +17,11 @@ namespace obr {
    - memory::fence()：guest 映像（-pie）发轻量 svc 86（ping，回复 0；svc 边界由宿主执行
      publishDirty + forget-reads，即 release+acquire 全屏障）。裸映像/内核自身（无 -pie）
      没有监督核可发 svc，走宿主已有的逃逸边界 flush 路径：`dwell 0` 不等待、只把本拍
-     交出去，宿主在逃逸边界发布脏字节并丢掉共享缓存——不加 CPU 指令、不改 ZCP1。 */
+     交出去，宿主在逃逸边界发布脏字节并丢掉共享缓存——不加 CPU 指令、不改 ZCP1。
+     syscall.obr 编进裸映像，这条必须留在 dwell 0，不能改成 svc。 */
 void Generator::emitAtomic(const Expr& expr, const Function& target) {
   const std::string& name = target.name;
+  /* 与 obr.atomic.obr 的函数体相同：volatile 解引用。不求值内存序，序不进指令。 */
   if (name == "obr::atomic::load") {
     gen(expr.kids[0]);
     copy(5, 0);
@@ -50,6 +52,9 @@ void Generator::emitAtomic(const Expr& expr, const Function& target) {
     emit("place r0, 0");
     emit("dwell r0");
     return;
+  }
+  if (name != "obr::atomic::cas" && name != "obr::atomic::fetchAdd") {
+    fail("没有这种原子函数 " + name);
   }
   /* 裸映像/内核自身没有监督核信箱：cas/fetchAdd 仍是不可恢复停机（同 imported 的
      「调用先跳 halt」约定）。内核单线程不需要它们；guest 才走下面的信箱。 */

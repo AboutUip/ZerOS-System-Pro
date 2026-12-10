@@ -2,7 +2,7 @@
 name = "zeros-nic"
 version = "0.1.0"
 edition = "2021"
-description = "ZerOS ZNC1 reference NIC: a dumb raw Ethernet frame pipe"
+description = "ZerOS ZNC1 reference NIC: raw Ethernet frames plus host radio scan and link"
 
 [[bin]]
 name = "zeros-nic"

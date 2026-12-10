@@ -1,0 +1,15 @@
+/* 沙盒替身。只和 span-octets.obr 一起编，不是库，也不进客根。
+   真实部署里一页的八位组数由 obr.sys 的 invoke 发出系统调用 95，第一个参数是 30，其余五个参数是 0。这里不发。
+   号码是 95、第一个参数是 30、其余五个参数都是 0 时交回 4096。
+   别的号码不是这一页的八位组数。第一个参数不是 30 也不是。
+   其余五个参数里有一个不是 0 时，同样不把那个返回当成这一页的八位组数。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  if (nr == 95L && a0 == 30L && a1 == 0L && a2 == 0L && a3 == 0L && a4 == 0L && a5 == 0L) {
+    return 4096L;
+  }
+  return -1L;
+}

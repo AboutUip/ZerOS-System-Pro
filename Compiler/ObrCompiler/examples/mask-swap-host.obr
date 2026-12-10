@@ -1,0 +1,19 @@
+/* 沙盒替身。只和 mask-swap.obr 一起编，不是库，也不进客根。
+   真实部署里文件创建掩码由 obr.sys 的 invoke 发出系统调用 85。这里不发。
+   替身从 18 起。号码是 85、后五个参数都是 0 时，存下 mode 的低 9 位，交回上一份掩码。
+   512 因此存成 0。负数 mode 若漏进这里，同样只留低 9 位，例子就能看出调用发生过。
+   号码或其余参数不对时交回负数，不改已经存下的掩码。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 进程一开始的文件创建掩码。只在第一次进入这里时写成 18。 */
+  static var[long] held = 18L;
+  if (nr != 85L || a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long previous = held;
+  held = a0 & 511L;
+  return previous;
+}

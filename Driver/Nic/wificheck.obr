@@ -1,0 +1,202 @@
+/* 无线夹具。自己喂两条类型 1 信标和一条类型 3，不接真的无线网。
+   本文件里的 nic 只按 wifi.mr 交原始帧，不是内核网卡。
+   不解析 IP，不发 HTTP，也不把网络名字写进驱动。
+   scan 必须看到这两个 SSID。对上名字的 join 必须返回 0。
+   对不上的名字没有类型 3，必须返回超时。
+   非 0 是第一项失败：1 条数，2 第一条，3 第二条，4 选网，5 超时。 */
+
+import wifi;
+import nic;
+import memory;
+
+const string LeftName = "lab";
+const string RightName = "bench";
+const long LeftBssid = 17L;
+const long RightBssid = 34L;
+
+private deRfun checkUnit(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+private deRfun checkPut(long address, long value): void {
+  memory::storeOctet(value & 255L, address);
+}
+
+private deRfun checkKind(long address): long {
+  return checkUnit(address) + checkUnit(address + 8L) * 256L;
+}
+
+private deRfun checkPutKind(long address, long kind): void {
+  checkPut(address, kind);
+  checkPut(address + 8L, 0L);
+}
+
+/* 类型 1 和类型 3 的 BSSID 都从第 2 个八位组开始。前五个字节固定，最后一个区分两条信标。 */
+private deRfun checkPutBssid(long address, long last): void {
+  checkPut(address + 16L, 2L);
+  checkPut(address + 24L, 0L);
+  checkPut(address + 32L, 0L);
+  checkPut(address + 40L, 0L);
+  checkPut(address + 48L, 0L);
+  checkPut(address + 56L, last);
+}
+
+private deRfun checkPutBeacon(long address, long last, long channel, long rssi, string name): void {
+  checkPutKind(address, wifi::KindBeacon);
+  checkPutBssid(address, last);
+  checkPut(address + 64L, channel);
+  checkPut(address + 72L, rssi);
+  long count = (long)length(name);
+  checkPut(address + (wifi::BeaconOctets - 1L) * 8L, count);
+  long index = 0L;
+  while (index < count) {
+    checkPut(address + (wifi::BeaconOctets + index) * 8L, (long)name[index]);
+    index = index + 1L;
+  }
+}
+
+/* 0 阶段，1 下一条信标，2 是否已武装类型 3，3 要交回的 BSSID 末字节。 */
+private deRfun checkKept(long slot, long write, long value): long {
+  static long phase = 0L;
+  static long cursor = 0L;
+  static long armed = 0L;
+  static long bssid = 0L;
+  if (slot == 0L) {
+    if (write != 0L) {
+      phase = value;
+    }
+    return phase;
+  }
+  if (slot == 1L) {
+    if (write != 0L) {
+      cursor = value;
+    }
+    return cursor;
+  }
+  if (slot == 2L) {
+    if (write != 0L) {
+      armed = value;
+    }
+    return armed;
+  }
+  if (write != 0L) {
+    bssid = value;
+  }
+  return bssid;
+}
+
+private deRfun sameText(string left, string right): long {
+  long count = (long)length(left);
+  if (count != (long)length(right)) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if ((long)left[index] != (long)right[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+private deRfun checkMatch(long address, long count, string name): long {
+  if (count != (long)length(name)) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (checkUnit(address + index * 8L) != (long)name[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun nic::configureText(string text): long {
+  if (sameText(text, wifi::ScanText) == 0L) {
+    return 7L;
+  }
+  checkKept(0L, 1L, 1L);
+  checkKept(1L, 1L, 0L);
+  checkKept(2L, 1L, 0L);
+  return 0L;
+}
+
+deRfun nic::send(long address, long length): long {
+  if (length < wifi::JoinOctets || checkKind(address) != wifi::KindJoin) {
+    return 0L;
+  }
+  long nameLen = checkUnit(address + (wifi::JoinOctets - 1L) * 8L);
+  if (nameLen < 1L || length != wifi::JoinOctets + nameLen) {
+    return 0L;
+  }
+  long nameAt = address + wifi::JoinOctets * 8L;
+  if (checkMatch(nameAt, nameLen, LeftName) != 0L) {
+    checkKept(3L, 1L, LeftBssid);
+    checkKept(2L, 1L, 1L);
+    return 0L;
+  }
+  if (checkMatch(nameAt, nameLen, RightName) != 0L) {
+    checkKept(3L, 1L, RightBssid);
+    checkKept(2L, 1L, 1L);
+    return 0L;
+  }
+  return 0L;
+}
+
+deRfun nic::recv(long address, long capacity): long {
+  if (checkKept(2L, 0L, 0L) != 0L) {
+    if (capacity < wifi::ReadyOctets) {
+      return -7L;
+    }
+    checkPutKind(address, wifi::KindReady);
+    checkPutBssid(address, checkKept(3L, 0L, 0L));
+    checkKept(2L, 1L, 0L);
+    return wifi::ReadyOctets;
+  }
+  if (checkKept(0L, 0L, 0L) != 1L) {
+    return -1L;
+  }
+  long at = checkKept(1L, 0L, 0L);
+  if (at == 0L) {
+    long need = wifi::BeaconOctets + (long)length(LeftName);
+    if (capacity < need) {
+      return -7L;
+    }
+    checkPutBeacon(address, LeftBssid, 1L, 40L, LeftName);
+    checkKept(1L, 1L, 1L);
+    return need;
+  }
+  if (at == 1L) {
+    long need = wifi::BeaconOctets + (long)length(RightName);
+    if (capacity < need) {
+      return -7L;
+    }
+    checkPutBeacon(address, RightBssid, 6L, 30L, RightName);
+    checkKept(1L, 1L, 2L);
+    return need;
+  }
+  return -1L;
+}
+
+deRfun main(): int {
+  list[string] found = wifi::scan();
+  if ((long)length(found) != 2L) {
+    return 1;
+  }
+  if (sameText(found[0], LeftName) == 0L) {
+    return 2;
+  }
+  if (sameText(found[1], RightName) == 0L) {
+    return 3;
+  }
+  if (wifi::join(found[0]) != 0L) {
+    return 4;
+  }
+  if (wifi::join("none") != wifi::StatusTimeout) {
+    return 5;
+  }
+  return 0;
+}

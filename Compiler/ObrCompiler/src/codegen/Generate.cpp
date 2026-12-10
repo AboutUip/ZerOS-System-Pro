@@ -40,6 +40,9 @@ std::string paramSymbol(const Function& function) {
 }
 
 Generated Generator::run(Unit& unit) {
+    keepAll_ = unit.compileOnly;
+    live_.clear();
+    inlineOk_.clear();
     unit.exports.clear();
     unit.imports.clear();
     int mainIndex = -1;
@@ -80,6 +83,13 @@ Generated Generator::run(Unit& unit) {
       }
       if (function.name == "main") mainIndex = static_cast<int>(index);
     }
+    mainArgs_ = false;
+    if (mainIndex >= 0) {
+      const Function& entry = unit.functions[static_cast<std::size_t>(mainIndex)];
+      const bool one = entry.params.size() == 1 && entry.params[0].mode == ParamMode::None;
+      mainArgs_ = one && entry.params[0].type == TypeKind::Array && entry.params[0].pointee == TypeKind::String
+        && entry.params[0].typeName == "string";
+    }
     for (std::size_t left = 0; left < unit.functions.size(); left += 1) {
       for (std::size_t right = left + 1; right < unit.functions.size(); right += 1) {
         if (unit.functions[left].label == unit.functions[right].label) fail("标号重复 " + unit.functions[left].label);
@@ -104,6 +114,23 @@ Generated Generator::run(Unit& unit) {
     structs_ = &unit.structs;
     unions_ = &unit.unions;
     layoutConstStrings();
+    prepareInline();
+    if (!keepAll_) {
+      std::vector<LinkName> reachableImports;
+      reachableImports.reserve(unit.imports.size());
+      for (const LinkName& item : unit.imports) {
+        bool keep = false;
+        for (int index = 0; index < static_cast<int>(unit.functions.size()); index += 1) {
+          const Function& function = unit.functions[static_cast<std::size_t>(index)];
+          if (!function.imported || function.label != item.label) continue;
+          if (separateMode && !function.used) break;
+          keep = kept(index);
+          break;
+        }
+        if (keep) reachableImports.push_back(item);
+      }
+      unit.imports = std::move(reachableImports);
+    }
     auto finish = [&]() {
       Generated result{out_.str(), std::move(sites_), kConstBase, stringHeapEnd_ - kHeap};
       /* 窥孔编出来的内核停在 Starting，自检画面被固件盖住。先关掉，等内核能到提示符再开。 */
@@ -112,6 +139,7 @@ Generated Generator::run(Unit& unit) {
     auto emitStubs = [&]() {
       for (const Function& function : unit.functions) {
         if (!function.imported || (separateMode && !function.used)) continue;
+        if (!kept(functionIndex(function))) continue;
         DebugSite next;
         next.file = function.origin;
         next.function = function.name;
@@ -125,8 +153,9 @@ Generated Generator::run(Unit& unit) {
        没有记录的程序零代码（无析构零开销）。 */
     {
       std::vector<const Stmt*> stack;
-      for (const Function& function : unit.functions) {
-        for (const Stmt& stmt : function.body) stack.push_back(&stmt);
+      for (int index = 0; index < static_cast<int>(unit.functions.size()); index += 1) {
+        if (!kept(index)) continue;
+        for (const Stmt& stmt : unit.functions[static_cast<std::size_t>(index)].body) stack.push_back(&stmt);
       }
       while (!stack.empty()) {
         const Stmt* stmt = stack.back();
@@ -147,10 +176,13 @@ Generated Generator::run(Unit& unit) {
         emitCopyRoutine();
         emitConcatRoutine();
       }
+      if (needStringEq_) emitStringEqRoutine();
       if (needFrom_) emitFromRoutine();
       if (needCollect_) emitCollectRoutines();
+      if (needFailHalt_) emitFailHaltRoutine();
       if (hasDtorRecords_) emitDtorSweepRoutines();
       if (needPanic_) emitPanicRoutine();
+      if (mainArgs_) emitMainArgs();
       emitUiRoutines();
     };
     if (unit.shared) {
@@ -182,7 +214,7 @@ Generated Generator::run(Unit& unit) {
     site_.file = entry.origin;
     site_.function = entry.name;
     site_.line = entry.line;
-    if (entry.body.size() == 1 && entry.body[0].kind == Stmt::Kind::Zap) {
+    if (!mainArgs_ && entry.body.size() == 1 && entry.body[0].kind == Stmt::Kind::Zap) {
       {
         const SiteGuard guard(*this, DebugSite{});
         emitConstStringInit();
@@ -225,6 +257,10 @@ Generated Generator::run(Unit& unit) {
       }
       emit("store.64 r0, " + std::to_string(kUi + kDtorSweepCell * 64));
       emitConstStringInit();
+      if (mainArgs_) {
+        emit("call __main_args");
+        emit("or r1, r0, r0");
+      }
       emit("call " + unit.functions[static_cast<std::size_t>(mainIndex)].label);
       emit("halt");
     }

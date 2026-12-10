@@ -1,6 +1,0 @@
-/* P2c 起这里只做转发。
-   公开头仍是 Fs/vfs.mr。
-   节点在 vfs/Node.obr，路径在 vfs/Path.obr，权限在 vfs/Perm.obr，自检在 vfs/Init.obr。
-   跨文件的内部入口在 vfs/Share.mr。本文件不再放函数体。 */
-import vfs;
-

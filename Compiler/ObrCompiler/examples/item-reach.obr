@@ -1,0 +1,49 @@
+/* 开发者问一条路径能不能按给出的方式用。
+   /tmp/a 配读模式 4 必须成功。替身记下这条路径和这个 4。
+   读模式是 4：内核 Access 一案写明 W_OK = 2，
+   vfsPermit 用 (want / 4) % 2 表示同一模式字里的读位。
+   4 不带写位，这一案在路径存在时回 0。
+   没有这个路径用已有的 Missing。how 为负用已有的 Argument，而且不进替身。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 reach-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/item-reach.obr examples/reach-host.obr lib/obr.item.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核，不启动机器）：
+   obrc examples/item-reach.obr lib/obr.item.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.item;
+
+deRfun main(): int {
+  try {
+    /* 负数先走。漏进替身的话，后面那次成功会被替身拒绝。 */
+    try {
+      obr::item::reach("/tmp/a", -1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::item::Status] status = (obr::item::Status)bad.code;
+      if (status != obr::item::Status::Argument) {
+        return 5;
+      }
+    }
+    try {
+      obr::item::reach("/tmp/a", 4L);
+    } catch (fail failed) {
+      return 8;
+    }
+    try {
+      obr::item::reach("/missing", 4L);
+      return 2;
+    } catch (fail missed) {
+      var[obr::item::Status] status = (obr::item::Status)missed.code;
+      if (status != obr::item::Status::Missing) {
+        return 3;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

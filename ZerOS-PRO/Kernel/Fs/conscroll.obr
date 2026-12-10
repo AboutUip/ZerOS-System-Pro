@@ -1,0 +1,273 @@
+/* 终端回滚。屏幕是一段有界行环的窗口。
+   只记已经滚出活动网格顶部的行，并记住视图离最新内容有多远。
+   不绘制，不读键盘，不取鼠标；鼠标由 console.obr 在 conFeed 里取走再把滚轮字交来。
+   行环放在调用方给的窗口地址上，不在映像里放一张全 0 的大表。
+
+   活动网格仍是最新的那一屏，存在原来的格子里。
+   回滚只保留从顶部滚出去的行。视图 back 是窗口相对活动网格顶向上移了几行：
+   0 表示正看着最新一屏；变大就看更早的行。到 0 或到最老的一行就停。
+
+   区域从 base 起：
+   +0 起 6 个字留给指针轮询落地（console 把 home 设成 base-131072），这里不存放状态。
+   +384 已初始化，+448 行数，+512 最老一行的槽，+576 视图，+640 屏幕行数。
+   +1024 起是行环。每行 15424 位：长度字、160 个 32 位格子、160 个 64 位属性。
+   容量 128 行。128×15424+1024 = 1975296 位，接在属性阵 +917504 之后，
+   仍在编译器栈（窗口 +67125248）下面，中间留着几百万位。 */
+import conscroll;
+import memory;
+
+const long ConScrollCap = 128L;
+const long ConScrollHead = 1024L;
+const long ConScrollStride = 15424L;
+const long ConScrollCells = 64L;
+const long ConScrollAttrs = 5184L;
+const long ConScrollCellBytes = 640L;
+const long ConScrollAttrBytes = 1280L;
+const long ConScrollInited = 384L;
+const long ConScrollCount = 448L;
+const long ConScrollOrigin = 512L;
+const long ConScrollView = 576L;
+const long ConScrollRowsAt = 640L;
+
+/* 行环起点只放这一份。op 1 写入，其余读取。 */
+deRfun conScrollAt(long op, long value): long {
+  static long base = 0L;
+  if (op == 1L) {
+    base = value;
+  }
+  return base;
+}
+
+deRfun conScrollHome(): long {
+  return conScrollAt(0L, 0L);
+}
+
+deRfun conScrollField(long offset): long {
+  return memory::load64(conScrollAt(0L, 0L) + offset);
+}
+
+deRfun conScrollPut(long offset, long value): void {
+  memory::store64(value, conScrollAt(0L, 0L) + offset);
+}
+
+/* (1) 记住窗口里的行环起点。
+   (2) 同一块并且已经写过字头就不动，避免每次换行把历史清掉。
+   (3) 第一次只写字头，不把 128 行扫成 0。没记入的槽不会被读。 */
+deRfun conScrollBind(long base): void {
+  if (base == 0L) {
+    return;
+  }
+  long previous = conScrollAt(0L, 0L);
+  conScrollAt(1L, base);
+  if (previous == base && memory::load64(base + ConScrollInited) == 1L) {
+    return;
+  }
+  memory::store64(1L, base + ConScrollInited);
+  memory::store64(0L, base + ConScrollCount);
+  memory::store64(0L, base + ConScrollOrigin);
+  memory::store64(0L, base + ConScrollView);
+  memory::store64(0L, base + ConScrollRowsAt);
+}
+
+deRfun conScrollRows(long rows): void {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return;
+  }
+  if (rows < 1L) {
+    rows = 0L;
+  }
+  if (rows > 48L) {
+    rows = 48L;
+  }
+  conScrollPut(ConScrollRowsAt, rows);
+}
+
+deRfun conScrollBack(): long {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return 0L;
+  }
+  return conScrollField(ConScrollView);
+}
+
+deRfun conScrollCount(): long {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return 0L;
+  }
+  return conScrollField(ConScrollCount);
+}
+
+deRfun conScrollClear(): void {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return;
+  }
+  conScrollPut(ConScrollCount, 0L);
+  conScrollPut(ConScrollOrigin, 0L);
+  conScrollPut(ConScrollView, 0L);
+}
+
+deRfun conScrollFollow(): void {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return;
+  }
+  conScrollPut(ConScrollView, 0L);
+}
+
+deRfun conScrollSlot(long index): long {
+  long origin = conScrollField(ConScrollOrigin);
+  long slot = origin + index;
+  if (slot >= ConScrollCap) {
+    slot = slot - ConScrollCap;
+  }
+  return conScrollAt(0L, 0L) + ConScrollHead + slot * ConScrollStride;
+}
+
+/* (1) 满了就盖掉最老的一行，槽号跟着向前转。
+   (2) 没满就接在最新一行后面，行数加一。
+   (3) 整行按八位组一次搬走。长度另记，绘制只画出这一行真正有的格子。 */
+deRfun conScrollSave(long len, long cellAt, long attrAt): void {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return;
+  }
+  if (len < 0L) {
+    len = 0L;
+  }
+  if (len > 160L) {
+    len = 160L;
+  }
+  long count = conScrollField(ConScrollCount);
+  long origin = conScrollField(ConScrollOrigin);
+  long slot = 0L;
+  if (count >= ConScrollCap) {
+    slot = origin;
+    origin = origin + 1L;
+    if (origin >= ConScrollCap) {
+      origin = 0L;
+    }
+    conScrollPut(ConScrollOrigin, origin);
+  } else {
+    slot = origin + count;
+    if (slot >= ConScrollCap) {
+      slot = slot - ConScrollCap;
+    }
+    count = count + 1L;
+    conScrollPut(ConScrollCount, count);
+  }
+  long at = conScrollAt(0L, 0L) + ConScrollHead + slot * ConScrollStride;
+  memory::store64(len, at);
+  memory::move(at + ConScrollCells, cellAt, ConScrollCellBytes);
+  memory::move(at + ConScrollAttrs, attrAt, ConScrollAttrBytes);
+}
+
+/* 视图已经离开最新一行时，新行记在环的末尾，窗口仍指着原来的那些行。
+   正跟着最新一行时什么都不改，调用方照旧把画面滚下去。 */
+deRfun conScrollNote(): void {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return;
+  }
+  long back = conScrollField(ConScrollView);
+  if (back < 1L) {
+    return;
+  }
+  back = back + 1L;
+  long count = conScrollField(ConScrollCount);
+  if (back > count) {
+    back = count;
+  }
+  conScrollPut(ConScrollView, back);
+}
+
+/* 和固件 wheelDy 同一套：低 16 位是垂直补码，向下为正。 */
+deRfun conScrollDy(long raw): long {
+  long dy = raw % 65536L;
+  if (dy < 0L) {
+    dy = 0L;
+  }
+  if (dy >= 32768L) {
+    return dy - 65536L;
+  }
+  return dy;
+}
+
+/* (1) 0 不翻。
+   (2) 非 0 至少翻 1 行，格数就是垂直分量的绝对值。
+   (3) 一次最多一屏。到最老或最新就停。视图变了回 1。 */
+deRfun conScrollWheel(long raw): long {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return 0L;
+  }
+  long rows = conScrollField(ConScrollRowsAt);
+  if (rows < 1L) {
+    return 0L;
+  }
+  long dy = conScrollDy(raw);
+  if (dy == 0L) {
+    return 0L;
+  }
+  long step = dy;
+  if (step < 0L) {
+    step = 0L - step;
+  }
+  if (step < 1L) {
+    step = 1L;
+  }
+  if (step > rows) {
+    step = rows;
+  }
+  long back = conScrollField(ConScrollView);
+  long count = conScrollField(ConScrollCount);
+  long next = back;
+  if (dy < 0L) {
+    next = back + step;
+    if (next > count) {
+      next = count;
+    }
+  } else {
+    next = back - step;
+    if (next < 0L) {
+      next = 0L;
+    }
+  }
+  if (next == back) {
+    return 0L;
+  }
+  conScrollPut(ConScrollView, next);
+  return 1L;
+}
+
+/* 屏幕第 row 行。回 0：活动网格第 live 行。回 1：回滚里的那一行。 */
+deRfun conScrollSource(long row, out long live, out long cellAt, out long len, out long attrAt): long {
+  live = 0L;
+  cellAt = 0L;
+  len = 0L;
+  attrAt = 0L;
+  if (conScrollAt(0L, 0L) == 0L) {
+    live = row;
+    return 0L;
+  }
+  if (row < 0L) {
+    row = 0L;
+  }
+  long back = conScrollField(ConScrollView);
+  long count = conScrollField(ConScrollCount);
+  if (row >= back || count < 1L) {
+    long shown = row - back;
+    if (shown < 0L) {
+      shown = 0L;
+    }
+    live = shown;
+    return 0L;
+  }
+  long index = count - back + row;
+  if (index < 0L) {
+    index = 0L;
+  }
+  if (index >= count) {
+    index = count - 1L;
+  }
+  long at = conScrollSlot(index);
+  live = -1L;
+  cellAt = at + ConScrollCells;
+  len = memory::load64(at);
+  attrAt = at + ConScrollAttrs;
+  return 1L;
+}

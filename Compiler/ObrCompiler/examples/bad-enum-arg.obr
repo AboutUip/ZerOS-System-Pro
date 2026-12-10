@@ -1,0 +1,11 @@
+/* 裸整数不能传给枚举形参。编译应当失败。 */
+enum Axis: long { X, Y = 3 }
+
+deRfun take(Axis value): int {
+  if (value == Axis::Y) return 1;
+  return 0;
+}
+
+deRfun main(): int {
+  return take(3L);
+}

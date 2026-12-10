@@ -1,8 +1,14 @@
-/* 在已经建立的 TCP 上发 HTTP/1.1 GET，并读回状态码。
+/* 在已经建立的 TCP 上发 HTTP/1.1 请求，并读回状态码。
    不打开连接，也不另外重传：重传仍由 tcp::send 和 tcp::recv 做。
    地址都是 ZMP1 位地址。函数体在 httpreq.obr。 */
 
 namespace httpreq {
+/* exchange 把这次 tcp::recv 的八位组数写在 home + ReceivedAt，
+   头块结束之后的八位组数写在后一个字。
+   还没收到、或头不完整时，对应的字是 -1。
+   这个字不参与 get 和 post 的返回值。落在 TCP 状态和接收帧之间的空档。 */
+const long ReceivedAt = 532480L;
+
 /* 用 http::encodeRequest 写出 GET，正文长度为 0。
    写下的位置是 home + http::RequestAt，长度是 encodeRequest 返回的八位组数。
    这两项原样交给 tcp::send，只调用一次。
@@ -12,4 +18,9 @@ namespace httpreq {
    解析成功返回状态码（100 到 599）。对端先 FIN、超时、或响应不是合法状态行时返回负数。
    没有已建立的连接时，发送会失败，缓冲区保持 encodeRequest 写下的那一段。 */
 deRfun get(long home, long conn, string target, string host): long;
+
+/* 同一条已经建立的 TCP 上发 POST。body 是短正文，先抄到 home + 8192。
+   超过 4096 个八位组返回 -7，请求缓冲不动。
+   其余与 get 相同：编码、发送一次、接收一次、解析状态码。 */
+deRfun post(long home, long conn, string target, string host, string body): long;
 }

@@ -177,6 +177,7 @@ void Generator::emitDtorSweepRoutines() {
   emit("store.64 r5, " + dtorCell(kDtorRootCell));
   for (const Function& fn : *functions_) {
     if (!fn.destruct) continue;
+    if (!kept(functionIndex(fn))) continue;
     const std::string next = fresh("k");
     emit("place r5, " + fn.label);
     emit("eq r5, r2, r5");

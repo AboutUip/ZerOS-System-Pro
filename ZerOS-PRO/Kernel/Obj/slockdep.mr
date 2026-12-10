@@ -1,0 +1,12 @@
+/* P2b-LOCK shared-page product lockdep interface (staged; not wired yet). */
+deRfun sldReset(): void;
+deRfun sldAcquire(long id, long cls, long owner): long;
+deRfun sldRelease(long id, long owner): long;
+deRfun sldHeld(long id): long;
+deRfun sldCount(): long;
+deRfun sldInversions(): long;
+deRfun sldEdgeSet(long a, long b): long;
+deRfun sldEdgeClear(long a, long b): long;
+deRfun sldEdgeHas(long a, long b): long;
+deRfun sldCycle3(long a, long b, long c): long;
+deRfun sldSelfTest(): long;

@@ -1,0 +1,110 @@
+/* 开发者同时写下当前值和最大限制。
+   沙盒替身只接受系统调用 90，并且后四个参数都是 0。
+   调用前已经种下：资源 3 是当前值 1、最大限制 1000；资源 0 是当前值 1、最大限制 40；资源 6 是当前值 0、最大限制 0。
+   place(3, 100, 200) 交回 0，资源 3 记下当前值 100、最大限制 200。
+   place(6, 0, 0) 交回 0，资源 6 记下当前值 0、最大限制 0，并且不抛。
+   place(3, 300, 200) 交回 -22，收成 Argument，号码 55。资源 3 仍是 100 和 200。
+   place(3, -1, 200) 交回 -22，收成 Argument，号码 55。资源 3 仍是 100 和 200。
+   place(0, 10, 50) 交回 -1，因为 50 高于已经种下的最大限制 40。收成 Denied，号码 -1。资源 0 仍是 1 和 40。
+   place(16, 1, 1) 交回 -22，收成 Argument，号码 55。不记下资源 16。
+   place(-1, 1, 1) 交回 -22，收成 Argument，号码 55。不记下资源 -1。
+   拒绝的那一次如果改了已经记下的一对字，替身会让这里失败。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/limit-place.obr examples/limit-place-host.obr lib/obr.limit.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/limit-place.obr lib/obr.limit.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.limit;
+
+deRfun main(): int {
+  try {
+    try {
+      /* 资源 3。100 和 200 都落在已经种下的最大限制 1000 里面，必须成功。 */
+      obr::limit::place(3L, 100L, 200L);
+    } catch (fail bad) {
+      return 1;
+    }
+    try {
+      /* 资源 6。当前值和最大限制都是 0，必须成功，不能抛。 */
+      obr::limit::place(6L, 0L, 0L);
+    } catch (fail bad) {
+      return 2;
+    }
+    try {
+      /* 当前值 300 大于最大限制 200。必须是 Argument。成功说明没有失败。 */
+      obr::limit::place(3L, 300L, 200L);
+      return 3;
+    } catch (fail bad) {
+      if (bad.code != 55L) {
+        return 4;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Argument) {
+        return 5;
+      }
+    }
+    try {
+      /* 当前值是负数。必须是 Argument。资源 3 仍是上一对成功的 100 和 200。 */
+      obr::limit::place(3L, -1L, 200L);
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != 55L) {
+        return 7;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Argument) {
+        return 8;
+      }
+    }
+    try {
+      /* 新的最大限制 50 高于资源 0 已经种下的 40。必须是 Denied，不能把 -1 以外的号码交出去。 */
+      obr::limit::place(0L, 10L, 50L);
+      return 9;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 10;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Denied) {
+        return 11;
+      }
+    }
+    try {
+      /* 资源 16 越出 0 到 15。必须是 Argument。不记下这一号。 */
+      obr::limit::place(16L, 1L, 1L);
+      return 12;
+    } catch (fail bad) {
+      if (bad.code != 55L) {
+        return 13;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Argument) {
+        return 14;
+      }
+    }
+    try {
+      /* 资源号是负数。必须是 Argument。不记下这一号。 */
+      obr::limit::place(-1L, 1L, 1L);
+      return 15;
+    } catch (fail bad) {
+      if (bad.code != 55L) {
+        return 16;
+      }
+      var[obr::limit::Status] status = (obr::limit::Status)bad.code;
+      if (status != obr::limit::Status::Argument) {
+        return 17;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

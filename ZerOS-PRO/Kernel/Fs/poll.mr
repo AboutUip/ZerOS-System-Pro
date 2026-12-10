@@ -1,0 +1,16 @@
+/* P2c-FD：管道读端的 poll。
+   只看调用者已经打开的那一个管道读端。
+   对端写端还在、环里又没有字节时，返回 0，可读位保持 0。
+   最后一个写端关闭后，即使一个字节都没有，也把这一端标成可读。
+   不做 select，不看设备，不看普通文件，不睡眠，不进系统调用分发。 */
+
+/* 唯一认识的事件位。其它位，包括 0，都是不认识的标志。 */
+const long PollIn = 1L;
+
+/* table 是这份进程的 fd 表，fd 是已经打开的管道读端。
+   events 只能是 PollIn。
+   返回 0：这次不可读，revents 写成 0。
+   返回 1：可读，revents 写成 PollIn。
+   返回 -22：fd 为负，或 events 不是 PollIn，或这个 fd 不是管道。
+   失败和不可读都不把可读位留下。 */
+deRfun poll(long table, long fd, long events, out long revents): long;

@@ -1,0 +1,128 @@
+/* 向队列 0 提交一条 16 字节的描述符，并在宿主退休一次后读回。
+   不在这里调用设备退休，不空等完成计数，不写第二条，不开队列 1，不登记 IRQ，也不写 IOMMU 页表。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaq;
+import dmacopy;
+
+/* 队列寄存器和门铃都是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。 */
+private deRfun dmacopyBit(long byteOffset): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun dmacopyWord(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)dmacopyBit(byteOffset);
+  *cell = (int)value;
+}
+
+private deRfun dmacopyWordAt(long byteOffset): long {
+  volatile int* cell = (volatile int*)dmacopyBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 环和缓冲不在 BAR 里。字节地址乘 8 才是线性位地址，和 MMIO 用的是同一档八位组距。 */
+private deRfun dmacopyMem(long byteAddress): long {
+  return byteAddress * (long)DmaidMmio::Octet;
+}
+
+private deRfun dmacopyMem32(long byteAddress, long value): void {
+  volatile int* cell = (volatile int*)dmacopyMem(byteAddress);
+  *cell = (int)value;
+}
+
+private deRfun dmacopyMem32At(long byteAddress): long {
+  volatile int* cell = (volatile int*)dmacopyMem(byteAddress);
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+private deRfun dmacopyMem64(long byteAddress, long value): void {
+  volatile long* cell = (volatile long*)dmacopyMem(byteAddress);
+  *cell = value;
+}
+
+/* 队列 0 的字节偏移。队列号是 0，乘上步长后仍落在寄存器组的起点。 */
+private deRfun dmacopyRegByte(long register): long {
+  long block = (long)DmacopyBlock::RegBlock;
+  long index = (long)DmacopyQueue::Index;
+  long stride = (long)DmacopyQueue::Stride;
+  return block + index * stride + register;
+}
+
+/* 门铃页在寄存器组那一页后面。页内只写 offset 0，数值是新的 tail。 */
+private deRfun dmacopyDoorByte(): long {
+  long block = (long)DmacopyBlock::RegBlock;
+  long span = (long)DmacopyBlock::RegSpan;
+  long index = (long)DmacopyQueue::Index;
+  long page = (long)DmacopyBlock::Page;
+  long tail = (long)DmacopyQueue::Doorbell;
+  return block + span + index * page + tail;
+}
+
+/* 16 个字节是 1 到 16。四个 32 位字按小端排开，设备映射到的就是这几个字。 */
+private deRfun dmacopyFill(long buf): void {
+  dmacopyMem32(buf, 0x04030201L);
+  dmacopyMem32(buf + 4L, 0x08070605L);
+  dmacopyMem32(buf + 8L, 0x0C0B0A09L);
+  dmacopyMem32(buf + 12L, 0x100F0E0DL);
+}
+
+/* 槽 0。FLAGS 在低 16 位，OWN 在紧挨着的高 16 位。RESERVED 必须是 0。 */
+private deRfun dmacopyDescriptor(long ring): void {
+  long flags = (long)DmacopyFlag::ToDev | (long)DmacopyFlag::Fence | (long)DmacopyFlag::First | (long)DmacopyFlag::Last;
+  long own = (long)DmacopyStatus::Own;
+  long scale = (long)DmacopyHalf::Scale;
+  dmacopyMem32(ring + (long)DmacopyField::IovaLo, (long)DmacopyMap::BufIova);
+  dmacopyMem32(ring + (long)DmacopyField::IovaHi, 0L);
+  dmacopyMem32(ring + (long)DmacopyField::Length, (long)DmacopyMap::CopyLength);
+  dmacopyMem32(ring + (long)DmacopyField::Flags, flags + own * scale);
+  dmacopyMem64(ring + (long)DmacopyField::Cookie, (long)DmacopyCookie::Token);
+  dmacopyMem64(ring + (long)DmacopyField::Reserved, 0L);
+}
+
+/* (1) 窗口对不上就关闭，一个寄存器都不写。
+   (2) 队列不是空闲就交回那个结果，环也不写。
+   (3) 按自检的顺序武装队列 0：环低址、环高址 0、log2 长度、使能。
+   (4) 写 16 字节缓冲和槽 0 这一条描述符，再把门铃写成 tail 1。
+   (5) 完成计数仍是 0 才算 Posted。门铃本身不退休。 */
+deRfun dmacopyPost(): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmacopyResult::Closed;
+  }
+  long enable = 0L;
+  long head = 0L;
+  long tail = 0L;
+  long completed = 0L;
+  long idle = dmaqIdle(&enable, &head, &tail, &completed);
+  if (idle != (long)DmaqResult::Ok) {
+    return idle;
+  }
+  dmacopyWord(dmacopyRegByte((long)DmacopyReg::RingBaseLo), (long)DmacopyMap::RingIova);
+  dmacopyWord(dmacopyRegByte((long)DmacopyReg::RingBaseHi), 0L);
+  dmacopyWord(dmacopyRegByte((long)DmacopyReg::RingSize), (long)DmacopyMap::RingLog);
+  dmacopyWord(dmacopyRegByte((long)DmacopyReg::Enable), (long)DmacopyEnable::On);
+  dmacopyFill((long)DmacopyMap::BufIova);
+  dmacopyDescriptor((long)DmacopyMap::RingIova);
+  dmacopyWord(dmacopyDoorByte(), (long)DmacopyTail::One);
+  long seen = dmacopyWordAt(dmacopyRegByte((long)DmacopyReg::Completed));
+  if (seen != 0L) {
+    return (long)DmacopyResult::NotDone;
+  }
+  return (long)DmacopyResult::Posted;
+}
+
+/* 只读一次完成计数和 STATUS。对上是 Ok，对不上是 NotDone。不再敲门铃，也不循环。 */
+deRfun dmacopyTake(): long {
+  long completed = dmacopyWordAt(dmacopyRegByte((long)DmacopyReg::Completed));
+  long pair = dmacopyMem32At((long)DmacopyMap::RingIova + (long)DmacopyField::Flags);
+  long status = pair / (long)DmacopyHalf::Scale;
+  if (completed == 1L && status == (long)DmacopyStatus::Done) {
+    return (long)DmacopyResult::Ok;
+  }
+  return (long)DmacopyResult::NotDone;
+}

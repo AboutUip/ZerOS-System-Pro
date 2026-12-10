@@ -46,7 +46,9 @@ import { ZerOS as DirectionRoot } from "../../Motherboard/Enum/ChannelDirection"
 import { type ZerOS as CommandResultRoot } from "../Structure/CpuCommandResult";
 import { ZerOS as InstructionValueRoot, type ZerOS as InstructionRoot } from "../Structure/CpuInstruction";
 import { ZerOS as NativeHeaderRoot } from "../Native/NativeHeader";
+import { ZerOS as IrqStackWitnessRoot } from "../Native/IrqStackWitness";
 import { ZerOS as SmpLockRoot } from "../Native/SmpLockPage";
+import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
 import { ZerOS as ZapTrapRoot } from "./ZapTrap";
 import { ZerOS as CpuIrqRoot } from "./CpuIrq";
 import { ZerOS as P2b8Root } from "../../Machine/ApBoot.p2b8.generated";
@@ -94,6 +96,8 @@ export namespace ZerOS {
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       const TraceHostEvent = TraceOpRoot.Hardware.Diagnostics.TraceHostEvent;
+      /* 只收正在取指时停到指令边界的墙钟。已经停着的核心不从这里记。 */
+      const notePreemptSample = PreemptLatencyRoot.Hardware.Cpu.notePreemptSample;
 
       const CoreCountMin = ConfigRoot.Hardware.Cpu.Config.CoreCountMin;
       const CoreCountMax = ConfigRoot.Hardware.Cpu.Config.CoreCountMax;
@@ -114,6 +118,7 @@ export namespace ZerOS {
       const decodeProgramImage = BinaryRoot.Hardware.Cpu.decodeProgramImage;
       const nativeCodeBytes = NativeHeaderRoot.Hardware.Cpu.nativeCodeBytes;
       const nativeSymbols = NativeHeaderRoot.Hardware.Cpu.nativeSymbols;
+      const irqStackWitness = IrqStackWitnessRoot.Hardware.Cpu.irqStackWitness;
       const parseZapTrapHandler = ZapTrapRoot.Hardware.Cpu.parseZapTrapHandler;
       const zapTrapPageBits = ZapTrapRoot.Hardware.Cpu.zapTrapPageBits;
       const peekCpuIrq = CpuIrqRoot.Hardware.Cpu.peekCpuIrq;
@@ -428,6 +433,14 @@ export namespace ZerOS {
         blockToken: object | null;
         /** 已经停在边界后叫醒正在等的监督核。空表示没人在等。 */
         preemptResolve: (() => void) | null;
+        /**
+         * 装入正在换掉这颗核心上还在跑的映像。
+         * 为真时，正在飞的宿主命令以 InstallCut 失败，取指循环退出且不再画。
+         * 只在换映像的这一拍为真。退出后清掉，随后的清寄存器才能做完。
+         */
+        installCut: boolean;
+        /** 旧取指已经退出。空表示这次装入没有在等。 */
+        cutResolve: (() => void) | null;
       }
 
       /** 与公共时钟的宿主节拍相同。短于它的等待不挂起。 */
@@ -536,6 +549,36 @@ export namespace ZerOS {
           128 字之后是 8 核 × 5 样本 × 2 字（count/time）的共享 sample 环。 */
       const fastSvcShared = new SharedArrayBuffer(256 * 8);
       const fastSvcView = new BigInt64Array(fastSvcShared);
+      /**
+       * 每核一个 32 位字，挂载时交给核心线程。
+       * 0 没有抢占。1 表示能吸收的突发已经在核心线程里，要在下一个 128 条边界停下。
+       * 核心线程用 Atomics 读它，看见 1 就清回 0。宿主上的 preemptRequested 它看不见。
+       */
+      const absorbPreemptShared = new SharedArrayBuffer(CoreCountMax * 4);
+      const absorbPreemptView = new Int32Array(absorbPreemptShared);
+
+      function absorbPreemptIndex(ordinal: number): boolean {
+        return Number.isInteger(ordinal) && ordinal >= 0 && ordinal < absorbPreemptView.length;
+      }
+
+      /** 突发已经交给核心线程之后，把这颗核的共享字置成 1。 */
+      function publishAbsorbPreempt(ordinal: number): void {
+        if (!absorbPreemptIndex(ordinal)) {
+          return;
+        }
+        Atomics.store(absorbPreemptView, ordinal, 1);
+      }
+
+      /**
+       * 新的一拍开始时，字和宿主标志一致。
+       * 没有抢占就写 0，避免上一拍留下的 1 把这一拍在 128 条处截断。
+       */
+      function syncAbsorbPreempt(ordinal: number, requested: boolean): void {
+        if (!absorbPreemptIndex(ordinal)) {
+          return;
+        }
+        Atomics.store(absorbPreemptView, ordinal, requested ? 1 : 0);
+      }
       const FastSvcRingWords = 128;
       /* 0 armed、1 start release、2 end release、3 expected、4 start arrived、5 end arrived。 */
       const fastSvcControl = new SharedArrayBuffer(32);
@@ -918,6 +961,33 @@ export namespace ZerOS {
       /** 正在跑一段指令的核心。固件和客程序共用，避免两段同时写同一组寄存器。 */
       const sequenceBusy = new Set<number>();
       /**
+       * 这一轮测量正在等哪颗核停在指令边界。
+       * 装入、换人和自然退出也走抢占等待，那些不在集合里，就不记进耗时。
+       */
+      const preemptMeasuring = new Set<number>();
+      /** 测量中的核心已经停在取指边界。自然走完或被卸下不会写进来。 */
+      const preemptBoundary = new Set<number>();
+      /**
+       * 吸收突发的测量探针。只在 collectAbsorbPreempt 把开关打开时写入。
+       * 不参与要不要停。时间从把突发交给核心线程算起，条数在这一拍回来时记下。
+       */
+      let absorbProbeArmed = false;
+      const absorbBurstAt = new Map<number, number>();
+      const absorbBurstLimit = new Map<number, number>();
+      const absorbBurstExecuted = new Map<number, number>();
+      const absorbBurstGuest = new Map<number, boolean>();
+      /**
+       * 唤醒延迟探针。只在 collectWakeLatency 确认核心停在让出上、
+       * 并且刚刚调用 schedule 之后才放上来。
+       * 第一拍突发回报「正在跑且至少执行了一条」时写下墙钟。没放上来就不写。
+       */
+      let wakeProbeWatch: {
+        ordinal: number;
+        requestedAt: number;
+        enteredAt: number | null;
+        executed: number;
+      } | null = null;
+      /**
        * 监督核写在核心 2 窗口偏移 49152 的八个八位组。
        * 0 还没发布，1 是后台，2 是前台。卸下核心时清回 0。
        */
@@ -933,6 +1003,8 @@ export namespace ZerOS {
       const dwelling = new Set<number>();
       /* 回复到达时目标序列还没退出：记下来，序列收尾时补一次调度，不能把唤醒丢掉。 */
       const pendingStart = new Set<number>();
+      /* 原生系统调用的回复已经进了保持位，但这颗核还停在取指里。序列退出后再补一次调度。 */
+      const pendingNativeResume = new Set<number>();
       /**
        * 30 Hz 的 core() 空转已经让出这一拍。
        * 程序还装着，核心也不拆。只是不再跟真正的指令抢这一条宿主线程。
@@ -1205,6 +1277,16 @@ export namespace ZerOS {
         publishCpuQuery();
       }
 
+      /**
+       * 换上主板交来的 LockSharedPage。
+       * 交上来的 SharedArrayBuffer 与主板 kernelRead 是同一块，CPU 的原子读写和调试读落在这一页。
+       * 长度不是 32 KiB 时不换，线程本地页保持原样。调用方没交上来时不会进到这里。
+       */
+      export function bindSharedLock(buffer: SharedArrayBuffer): void {
+        /* 长度检查在锁页模块里。失败只表示继续用线程本地页，不把坐座打成整机失败。 */
+        SmpLockRoot.Hardware.Cpu.bindSmpLockBuffer(buffer);
+      }
+
       /** 面板已经走完的拍。0 表示面板还没发布。读的是共享指标页，不走宿主往返。 */
       export function displayBeatValue(): bigint {
         const beat = MetricPageRoot.Hardware.Motherboard.readMetric(4, 3, 0);
@@ -1276,6 +1358,8 @@ export namespace ZerOS {
           nativeArmed: false,
           preemptRequested: false,
           preemptResolve: null,
+          installCut: false,
+          cutResolve: null,
           blockToken: null,
         };
         port.onmessage = (event: MessageEvent): void => {
@@ -1283,7 +1367,12 @@ export namespace ZerOS {
         };
         cores.set(ordinal, core);
         /* 快路共享页只交一次；worker 没有它时仍然走原 gate。 */
-        port.postMessage({ kind: "fast-init", buffer: fastSvcShared, control: fastSvcControl });
+        port.postMessage({
+          kind: "fast-init",
+          buffer: fastSvcShared,
+          control: fastSvcControl,
+          preempt: absorbPreemptShared,
+        });
         /* 卸下时标记已写成 0。不立刻写回的话，别的核心会把这颗新挂上的核心读成没有挂载。 */
         publishCpuQuery();
       }
@@ -1298,12 +1387,17 @@ export namespace ZerOS {
         core.access = null;
         core.accessReject = null;
         const wake = core.preemptResolve;
+        const cutWake = core.cutResolve;
         core.preemptResolve = null;
         core.preemptRequested = false;
+        core.cutResolve = null;
+        core.installCut = false;
         core.blockToken = null;
         fastSvcForgetCore(ordinal);
         cores.delete(ordinal);
         sequenceBusy.delete(ordinal);
+        preemptMeasuring.delete(ordinal);
+        preemptBoundary.delete(ordinal);
         activeProgram.delete(ordinal);
         timerEntryPc.delete(ordinal);
         ipiEntryPc.delete(ordinal);
@@ -1315,6 +1409,9 @@ export namespace ZerOS {
         if (wake !== null) {
           wake();
         }
+        if (cutWake !== null) {
+          cutWake();
+        }
         if (reject !== null) {
           reject(new Error(`${runtimePrefix} core was forcibly unmounted`));
         }
@@ -1325,6 +1422,13 @@ export namespace ZerOS {
           return;
         }
         const record = data as Record<string, unknown>;
+        if (record["kind"] === "boot-mark") {
+          const name = record["name"];
+          if (typeof name === "string") {
+            globalThis.postMessage({ kind: "boot-mark", name });
+          }
+          return;
+        }
         if (record["kind"] === "image") {
           const resolve = core.image;
           core.image = null;
@@ -1674,11 +1778,38 @@ export namespace ZerOS {
         return core?.state === CoreStateHalted && !sequenceBusy.has(ordinal);
       }
 
-      /** Host-only M2d diagnostic; not part of the guest ABI. */
+      /** 位地址写成 0x 十六进制。空指针保持空，不写成 0。 */
+      function debugHex(value: bigint | null): string | null {
+        if (value === null) {
+          return null;
+        }
+        return `0x${value.toString(16)}`;
+      }
+
+      /**
+       * 取指停点用的宿主诊断。不改寄存器，也不参与客程序 ABI。
+       * rip 和 nativeBase 都是位地址。两者相减再除以 8，就是 nativeCode 里的字节下标。
+       * 这里抄 8 个字节，给外面的调试表对上源行。
+       */
       export function debugCoreState(ordinal: number): Record<string, unknown> | null {
         const core = cores.get(ordinal);
         if (core === undefined) {
           return null;
+        }
+        const native = core.native;
+        const rip = native?.rip ?? null;
+        const base = core.nativeBase;
+        let bytes = "";
+        if (rip !== null && base !== null && core.nativeCode !== null && rip >= base) {
+          const offset = Number((rip - base) / 8n);
+          if (Number.isSafeInteger(offset) && offset >= 0 && offset < core.nativeCode.length) {
+            const end = Math.min(core.nativeCode.length, offset + 8);
+            const parts: string[] = [];
+            for (let index = offset; index < end; index += 1) {
+              parts.push((core.nativeCode[index] ?? 0).toString(16).padStart(2, "0"));
+            }
+            bytes = parts.join(" ");
+          }
         }
         return {
           state: core.state,
@@ -1686,10 +1817,21 @@ export namespace ZerOS {
           sequenceBusy: sequenceBusy.has(ordinal),
           installed: core.installed !== null,
           nativeCode: core.nativeCode !== null,
-          native: core.native !== null,
+          native: native !== null,
           nativeReply: core.nativeReply !== null,
           svcDest: core.svcDest,
           resumeCursor: core.resumeCursor,
+          guest: core.guest,
+          executed: core.Executed,
+          rip: debugHex(rip),
+          nativeBase: debugHex(base),
+          nativeWindow: debugHex(core.nativeWindow),
+          dwelling: dwelling.has(ordinal),
+          installCut: core.installCut,
+          reg0: native === null ? null : debugHex(native.reg[0] ?? 0n),
+          reg1: native === null ? null : debugHex(native.reg[1] ?? 0n),
+          reg4: native === null ? null : debugHex(native.reg[4] ?? 0n),
+          bytes,
         };
       }
 
@@ -1812,6 +1954,10 @@ export namespace ZerOS {
           + (sequenceBusy.has(ordinal) ? 8 : 0) + (core.nativeReply !== null ? 16 : 0));
         if ((nativeSvc || nativeYield) && core.nativeCode !== null) {
           if (sequenceBusy.has(ordinal)) {
+            /* 取指还停在回复写回之前。这次调度先记下，序列退出时再续跑，避免回复丢在窗口里。 */
+            if (nativeSvc && core.latch !== null) {
+              pendingNativeResume.add(ordinal);
+            }
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2018, 0);
             return;
           }
@@ -2247,6 +2393,54 @@ export namespace ZerOS {
           /* 栈指针那次落盘可能还没收尾。让一拍再交，不能把这次调用者的窗口当成已同步。 */
           await Promise.resolve();
         }
+      }
+
+      /**
+       * 读进度字之前，把这颗核心私有缓存里的脏字节交回主板。
+       * 核心没挂上，或上一次交回还没结束，就直接返回，不把测量拖进失败。
+       * 超过 timeoutMs 仍没回答也返回：晚到的回答看见完成函数已经摘掉，不再改这次的结果。
+       */
+      export function publishDirtyBounded(ordinal: number, timeoutMs: number): Promise<boolean> {
+        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal > 7) {
+          return Promise.resolve(false);
+        }
+        if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10000) {
+          return Promise.resolve(false);
+        }
+        const core = cores.get(ordinal);
+        if (core === undefined || core.dirtyDone !== null) {
+          return Promise.resolve(false);
+        }
+        return new Promise((resolve): void => {
+          let settled = false;
+          const timer = setTimeout((): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            core.dirtyDone = null;
+            resolve(false);
+          }, timeoutMs);
+          core.dirtyDone = (done: boolean): void => {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve(done);
+          };
+          try {
+            core.port.postMessage({ kind: "publish-dirty" });
+          } catch {
+            if (settled) {
+              return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            core.dirtyDone = null;
+            resolve(false);
+          }
+        });
       }
 
       /** 读执行中核心的一个寄存器。不计入命令条数，也不占一拍。 */
@@ -3117,7 +3311,9 @@ export namespace ZerOS {
       /**
        * 这颗核心按墙钟等完，其它核心照常跑。
        * 有客程序、未取走的调用或固件收键时，只让出 JS 回合，不把 waitSpan 压在唯一的 CPU 线程上。
-       * 谁都不跑时才睡剩余的毫秒，并且和 waitSched 赛跑。客程序若在睡眠中变得可运行，立刻改成让出。
+       * 装入核等固件时先把停在让出上的固件拉起来，然后同样按墙钟睡剩余的毫秒。
+       * 这次睡眠不挂在消息通道上，通道丢了一次叫醒也不能把期限拖过墙钟。
+       * 谁都不跑时也睡剩余的毫秒，并且和 waitSched 赛跑。客程序若在睡眠中变得可运行，立刻改成让出。
        */
       async function dwellUntil(ordinal: number, milliseconds: number): Promise<void> {
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 72, milliseconds);
@@ -3126,6 +3322,9 @@ export namespace ZerOS {
         notifySched();
         try {
           while (performance.now() < deadline) {
+            /* 客程序还在算、监督核手里有调用、或固件欠着一次收键时，只让出这一拍。
+               这一支仍走消息通道，不改成定时器。计时窗里的 getpid 靠连续让出把线程交回去，
+               整段睡掉会把每秒次数打下去。 */
             if (
               guestActuallyExecuting(ordinal)
               || supervisorNeedsCpu()
@@ -3133,6 +3332,14 @@ export namespace ZerOS {
             ) {
               await yieldHostTurn();
               continue;
+            }
+            /* 装入核在等固件把 4096 写成 1。固件若停在让出上，先把它拉起来。
+               拉起之后按墙钟等剩余毫秒，不再把这次等待挂在消息通道上。
+               通道那一次让出若没有回来，循环就停在 await 上，期限到了也不会再看一眼。
+               固件这时已经进了加载圈，4096 也已经是 1，装入程序却走不到后面的读和 install。
+               墙钟和固件自己的 dwell 用的是同一种定时器，加载圈能换帧，这一拍也就能回来。 */
+            if (ordinal !== 0 && sequenceBusy.has(0) && !dwelling.has(0)) {
+              pokeFirmwareYield();
             }
             const left = deadline - performance.now();
             if (left < HostTickMs) {
@@ -3198,7 +3405,7 @@ export namespace ZerOS {
        */
       function preempt(target: number, why: number): Promise<void> {
         const core = requireOrdinal(target);
-        /* 926 只记是谁要求停。1 卸原生 2 划界 3 兼容进入 4 抄走 5 放回 6 装原生 7 装解释序列 8 卸指令 9 借核 10 接库。 */
+        /* 926 只记是谁要求停。1 卸原生 2 划界 3 兼容进入 4 抄走 5 放回 6 装原生 7 装解释序列 8 卸指令 9 借核 10 接库 11 测量轮次。 */
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, target, 926, why);
         core.blockToken = null;
         if (!sequenceBusy.has(target)) {
@@ -3209,11 +3416,1303 @@ export namespace ZerOS {
           return Promise.resolve();
         }
         /* 空转可能正停在 waitSched 上。先置位再叫醒，微任务里才看得见抢占。 */
+        /* 6 装原生映像，7 装解释序列。调用方和目标共用这一条 CPU 线程。
+           目标若停在自己的宿主等待上，或者正在读盘期间那条不 dwell 的固件紧循环里，
+           等它自己走到抢占检查，这次等待不会返回。装入改为切断正在跑的取指。 */
+        if (why === 6 || why === 7) {
+          return stopRunningForInstall(core);
+        }
         core.preemptRequested = true;
+        /* 突发还在核心线程里时，宿主布尔要等这一拍回来才被看见。共享字它现在就能读。 */
+        if (core.burst !== null) {
+          publishAbsorbPreempt(target);
+        }
         notifySched();
         return new Promise((resolve): void => {
           core.preemptResolve = resolve;
         });
+      }
+
+      /**
+       * 装入把还在跑的目标核换掉。
+       * 合作式抢占要等目标自己执行到检查点。监督核这次调用占着同一条线程，
+       * 目标停在交换、写出或让出上时，那个检查点不会再到。
+       * 这里把正在飞的宿主命令失败掉，并叫醒让出和闩，取指循环因此退出。
+       * 退出之后才 resolve。调用方接着清寄存器、放上新映像。
+       * 旧循环若在退出之后继续画，画面会盖住新内核，所以飞着的绘制队列一并丢掉。
+       */
+      function stopRunningForInstall(core: MountedCore): Promise<void> {
+        core.installCut = true;
+        core.preemptRequested = true;
+        paintQueue.delete(mountedOrdinal(core));
+        const stopped = new Promise<void>((resolve): void => {
+          core.cutResolve = resolve;
+        });
+        rejectInstallFlight(core);
+        pokeYield();
+        const ordinal = mountedOrdinal(core);
+        if (ordinal === 0) {
+          pokeFirmwareYield();
+        }
+        releaseGateWait();
+        notifySched();
+        return stopped.then((): void => {
+          /* 旧取指已经离开 sequenceBusy。停机原因若留成让出，schedule 会把旧固件再拉起来。 */
+          core.stopKind = 0;
+          core.nativeArmed = false;
+          core.resumeCursor = null;
+          core.preemptRequested = false;
+          paintQueue.delete(ordinal);
+          if (core.state !== CoreStateHalted) {
+            halt(ordinal);
+          }
+        });
+      }
+
+      /** 挂载表里这颗核心的编号。切断绘制队列时用。找不到就当 0，只影响队列键。 */
+      function mountedOrdinal(core: MountedCore): number {
+        for (const [ordinal, mounted] of cores) {
+          if (mounted === core) {
+            return ordinal;
+          }
+        }
+        return 0;
+      }
+
+      /**
+       * 把目标核上还没回来的宿主等待失败掉。
+       * 成功回调若先跑，取指会接着画。失败用 InstallCut，循环把它当成换映像，不当成整机失败。
+       */
+      function rejectInstallFlight(core: MountedCore): void {
+        const cut = new InstallCut();
+        const pendingReject = core.pendingReject;
+        core.pending = null;
+        core.pendingReject = null;
+        if (pendingReject !== null) {
+          pendingReject(cut);
+        }
+        const spanReject = core.spanReject;
+        core.span = null;
+        core.spanReject = null;
+        if (spanReject !== null) {
+          spanReject(cut);
+        }
+        const depositReject = core.depositReject;
+        core.deposited = null;
+        core.depositReject = null;
+        if (depositReject !== null) {
+          depositReject(cut);
+        }
+        const fillReject = core.fillReject;
+        core.fill = null;
+        core.fillReject = null;
+        if (fillReject !== null) {
+          fillReject(cut);
+        }
+        const accessReject = core.accessReject;
+        core.access = null;
+        core.accessReject = null;
+        if (accessReject !== null) {
+          accessReject(cut);
+        }
+        /* 解释器的这一拍在核心线程里同步跑。不把这次等待失败掉，CPU 线程会一直等它返回。 */
+        const burstReject = core.burstReject;
+        core.burst = null;
+        core.burstReject = null;
+        if (burstReject !== null) {
+          burstReject(cut);
+        }
+        const image = core.image;
+        core.image = null;
+        if (image !== null) {
+          const zeros: bigint[] = [];
+          for (let index = 0; index < RegisterCount; index += 1) {
+            zeros.push(0n);
+          }
+          image(zeros);
+        }
+      }
+
+      /** 旧取指退出时交还装入。没有人在等就只把切断标志清掉。 */
+      function settleInstallCut(ordinal: number): void {
+        const core = cores.get(ordinal);
+        if (core === undefined) {
+          return;
+        }
+        const resolve = core.cutResolve;
+        core.cutResolve = null;
+        core.installCut = false;
+        if (resolve !== null) {
+          resolve();
+        }
+      }
+
+      /**
+       * 测量轮次才把这次停边界记下来。
+       * 取指循环和解释器的 consume 都会走到这里。自然停机只叫醒等待者，不经过这里。
+       */
+      function noteFetchPreempt(ordinal: number): void {
+        if (preemptMeasuring.has(ordinal)) {
+          preemptBoundary.add(ordinal);
+        }
+      }
+
+      /**
+       * 把刚停在指令边界的核心拉回去继续取指。
+       * 解释序列从停下的下一条继续。原生快路径只把核心停住，停止原因仍是 0，
+       * schedule 只认让出，所以先标成让出再从留下的位地址续跑。
+       * 没有可续的程序，或调度没有拉起序列，返回 false。
+       */
+      function resumeAfterFetchPreempt(ordinal: number): boolean {
+        const core = cores.get(ordinal);
+        if (core === undefined || sequenceBusy.has(ordinal)) {
+          return false;
+        }
+        const zap = core.installed !== null;
+        const native = core.installed === null
+          && core.native !== null
+          && core.nativeCode !== null
+          && core.nativeBase !== null
+          && core.nativeReply === null;
+        if (!zap && !native) {
+          return false;
+        }
+        /* 已经是让出的不要改。快路径留下的 0 改成让出，schedule 才会续跑原生帧。 */
+        if (native && core.stopKind !== StopReasonYielded) {
+          core.stopKind = StopReasonYielded;
+        }
+        const previous = core.started;
+        try {
+          schedule(ordinal);
+        } catch {
+          /* 取指模块还没接上，或核心状态不允许再调度。这一轮不算发生过。 */
+          return false;
+        }
+        return sequenceBusy.has(ordinal) || core.started !== previous;
+      }
+
+      /**
+       * 对正在取指的那颗核做一次抢占，再把它恢复成继续取指。
+       * 没在取指就返回 false：已经停着、停在系统调用或空转里的都不算一次抢占。
+       * 停下来的如果不是指令边界，或者恢复没有把序列拉起来，也返回 false。
+       * 这两种都不把墙钟交给抢占耗时，调用方也就不会把没发生的次数算进去。
+       */
+      export async function cycleRunningPreempt(ordinal: number): Promise<boolean> {
+        /* (1) 与 preempt 同一判据：sequenceBusy 才是正在取指。先发抢占会把没在跑的核停掉。 */
+        if (!Number.isInteger(ordinal) || !sequenceBusy.has(ordinal)) {
+          return false;
+        }
+        const started = performance.now();
+        preemptBoundary.delete(ordinal);
+        preemptMeasuring.add(ordinal);
+        try {
+          /* (2) 11 只出现在追踪里，表示这一轮是测量，不是装入或换人。 */
+          await preempt(ordinal, 11);
+        } catch {
+          /* 编号越界，或等待期间核心被卸下。没有发生的抢占不记。 */
+          preemptMeasuring.delete(ordinal);
+          preemptBoundary.delete(ordinal);
+          return false;
+        }
+        preemptMeasuring.delete(ordinal);
+        const stopped = preemptBoundary.delete(ordinal);
+        if (!stopped) {
+          return false;
+        }
+        /* (3) 耗时只量到指令边界。恢复失败就丢掉，不把这一次算进样本。 */
+        const elapsed = performance.now() - started;
+        if (!resumeAfterFetchPreempt(ordinal)) {
+          return false;
+        }
+        notePreemptSample(elapsed);
+        return true;
+      }
+
+      /**
+       * 量「客核正在被吸收的突发里」从置上共享抢占字到离开运行态的墙钟。
+       * 字只在这一拍已经交给核心线程之后置 1。没有抢占时，1 毫秒和 10 万条上限都不改短。
+       * stopIfPreempted 仍看宿主上的 preemptRequested。核心线程看的是共享字，不是这个布尔。
+       * 没停在指令边界、或这一拍不是 512 到 1024 条的客核突发，都不算进样本。
+       */
+      export async function collectAbsorbPreempt(sampleCount: number): Promise<{
+        readonly ok: boolean;
+        readonly gateClaim: false;
+        readonly numericBarMet: boolean;
+        readonly criteria: { readonly p99Ms: 1; readonly maxMs: 5; readonly minSamples: 256 };
+        readonly requested: number;
+        readonly n: number;
+        readonly attempts: number;
+        readonly p50Ms: number | null;
+        readonly p99Ms: number | null;
+        readonly maxMs: number | null;
+        readonly minMs: number | null;
+        readonly spanP50Ms: number | null;
+        readonly spanP99Ms: number | null;
+        readonly spanMaxMs: number | null;
+        readonly executedP50: number | null;
+        readonly hitInstructionCap: number;
+        readonly hitTimeCheck: number;
+        readonly skipped: { readonly notInBurst: number; readonly outsideStretch: number; readonly notStopped: number };
+        readonly workload: {
+          readonly guestOrdinal: number;
+          readonly burstCap: number;
+          readonly loop: string;
+          readonly stretch: string;
+        };
+        readonly probe: readonly string[];
+        readonly attribution: string;
+        readonly loopError: string;
+        readonly samples: readonly {
+          readonly elapsedMs: number;
+          readonly stopped: true;
+          readonly leftRunning: true;
+          readonly resumed: boolean;
+          readonly burstAgeMs: number;
+          readonly burstLimit: number;
+          readonly burstExecuted: number;
+          readonly guest: true;
+        }[];
+      }> {
+        const criteria = { p99Ms: 1 as const, maxMs: 5 as const, minSamples: 256 as const };
+        const emptySkip = { notInBurst: 0, outsideStretch: 0, notStopped: 0 };
+        const probeNote = [
+          "CpuRuntime.collectAbsorbPreempt 只在突发已经交给核心线程时用 Atomics 把共享抢占字置 1。",
+          "核心线程每 128 条读这个字。字是 0 时仍跑满 1 毫秒或 10 万条。宿主布尔不能代替这次读取。",
+          "不能吸收的指令仍马上停。引导的 2048 条上限没有拉长，也没有拉短。",
+        ] as const;
+        const workload = {
+          guestOrdinal: 1,
+          burstCap: 1024,
+          loop: "128 条 add 加 jmp 回到这 128 条",
+          stretch: "计时器把客核这一拍收成 1024 条；没有抢占时仍跑满 1 毫秒或最多 10 万条。共享字为 1 时在 128 条边界停下",
+        };
+        const failReport = (message: string, loopError = ""): {
+          ok: false;
+          gateClaim: false;
+          numericBarMet: false;
+          criteria: typeof criteria;
+          requested: number;
+          n: 0;
+          attempts: 0;
+          p50Ms: null;
+          p99Ms: null;
+          maxMs: null;
+          minMs: null;
+          spanP50Ms: null;
+          spanP99Ms: null;
+          spanMaxMs: null;
+          executedP50: null;
+          hitInstructionCap: 0;
+          hitTimeCheck: 0;
+          skipped: typeof emptySkip;
+          workload: typeof workload;
+          probe: typeof probeNote;
+          attribution: string;
+          loopError: string;
+          samples: readonly [];
+        } => ({
+          ok: false,
+          gateClaim: false,
+          numericBarMet: false,
+          criteria,
+          requested: sampleCount,
+          n: 0,
+          attempts: 0,
+          p50Ms: null,
+          p99Ms: null,
+          maxMs: null,
+          minMs: null,
+          spanP50Ms: null,
+          spanP99Ms: null,
+          spanMaxMs: null,
+          executedP50: null,
+          hitInstructionCap: 0,
+          hitTimeCheck: 0,
+          skipped: emptySkip,
+          workload,
+          probe: probeNote,
+          attribution: message,
+          loopError,
+          samples: [],
+        });
+        /* 1024 次装不下这一轮要的一万次。上限放到一万，判定本身仍在下面的循环里。 */
+        if (!Number.isInteger(sampleCount) || sampleCount < 256 || sampleCount > 10000) {
+          return failReport("sample count must be 256 to 10000");
+        }
+        if (declaredCoreCount < 2) {
+          return failReport("need two mounted cores");
+        }
+        const guestOrdinal = 1;
+        if (sequenceBusy.has(0) || sequenceBusy.has(guestOrdinal)) {
+          return failReport("core 0 or core 1 is already fetching");
+        }
+        const guest = requireOrdinal(guestOrdinal);
+        if (guest.state !== CoreStateHalted) {
+          return failReport("core 1 was not halted before the probe");
+        }
+        const lines = (text: readonly string[]): CpuInstruction[] => {
+          const steps: CpuInstruction[] = [];
+          for (const line of text) {
+            const step = parseCpuInstruction(line);
+            if (step === null) {
+              fail(`probe line is empty: ${line}`);
+            }
+            steps.push(step);
+          }
+          return steps;
+        };
+        /* 0 号先成为监督核，再把 1 号划成客核。划界本身不改抢占检查点。 */
+        try {
+          await runSequence(0, lines([
+            "gate",
+            "place r1, 1",
+            "place r2, 0",
+            "place r3, 64",
+            "bound r1, r2, r3",
+            "halt",
+          ]));
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : "supervisor setup failed";
+          return failReport(message);
+        }
+        if (requireOrdinal(guestOrdinal).guest !== true) {
+          return failReport("core 1 was not marked guest");
+        }
+        const loopLines = [
+          "place r2, 1",
+          "place r3, 1",
+          "place r0, 3",
+        ];
+        for (let index = 0; index < 128; index += 1) {
+          loopLines.push("add r4, r2, r3");
+        }
+        loopLines.push("jmp r0");
+        const loopSteps = lines(loopLines);
+        guest.installed = loopSteps;
+        guest.resumeCursor = null;
+        guest.stopKind = 0;
+        guest.sliceQuota = 0;
+        guest.sliceLeft = 0;
+        /* 只借计时器把突发上限收成 1024。不登记陷入范围，到点也不会改指令流。 */
+        const zap = zapCoreState(guestOrdinal);
+        zap.range = null;
+        zap.ipiPending = null;
+        zap.timerIntervalMs = 10;
+        zap.timerNextMs = performance.now() + 600000;
+        zap.timerArmed = true;
+        let loopError = "";
+        const watchLoop = (): void => {
+          const started = cores.get(guestOrdinal)?.started ?? null;
+          if (started === null) {
+            return;
+          }
+          void started.then(
+            (): void => undefined,
+            (error: unknown): void => {
+              if (loopError.length === 0) {
+                loopError = error instanceof Error ? error.message : "guest loop failed";
+              }
+            },
+          );
+        };
+        absorbProbeArmed = true;
+        const loopRun = runSequence(guestOrdinal, loopSteps);
+        requireOrdinal(guestOrdinal).started = loopRun;
+        watchLoop();
+        void loopRun.then(
+          (): void => undefined,
+          (error: unknown): void => {
+            if (loopError.length === 0) {
+              loopError = error instanceof Error ? error.message : "guest loop failed";
+            }
+          },
+        );
+        type Sample = {
+          readonly elapsedMs: number;
+          readonly stopped: true;
+          readonly leftRunning: true;
+          readonly resumed: boolean;
+          readonly burstAgeMs: number;
+          readonly burstLimit: number;
+          readonly burstExecuted: number;
+          readonly guest: true;
+        };
+        const samples: Sample[] = [];
+        let attempts = 0;
+        let notInBurst = 0;
+        let outsideStretch = 0;
+        let notStopped = 0;
+        /* 1024 次及以下仍是 30 秒。更多次数按每次 30 毫秒加墙钟，避免一万次在采满前被截断。这只是采集预算，不改抢占判定，也不改 1 毫秒和 10 万条上限。 */
+        const deadline = performance.now() + (sampleCount <= 1024 ? 30000 : sampleCount * 30);
+        try {
+          while (samples.length < sampleCount && performance.now() < deadline) {
+            attempts += 1;
+            if (loopError.length > 0 && !sequenceBusy.has(guestOrdinal)) {
+              break;
+            }
+            const core = requireOrdinal(guestOrdinal);
+            if (!sequenceBusy.has(guestOrdinal) && core.installed !== null && core.state === CoreStateHalted && core.stopKind === StopReasonYielded) {
+              if (resumeAfterFetchPreempt(guestOrdinal)) {
+                watchLoop();
+              }
+            }
+            const seeBy = performance.now() + 20;
+            while ((core.burst === null || !sequenceBusy.has(guestOrdinal)) && performance.now() < seeBy) {
+              await yieldHostTurn();
+            }
+            /* 落在这一拍的前 0.8 毫秒里。突发若先结束，这一次不算样本。 */
+            const hold = performance.now() + Math.random() * 0.8;
+            while (performance.now() < hold && core.burst !== null && sequenceBusy.has(guestOrdinal)) {
+              await yieldHostTurn();
+            }
+            if (core.burst === null || !sequenceBusy.has(guestOrdinal)) {
+              notInBurst += 1;
+              await yieldHostTurn();
+              continue;
+            }
+            const limit = absorbBurstLimit.get(guestOrdinal) ?? -1;
+            const markedGuest = absorbBurstGuest.get(guestOrdinal) === true;
+            if (!markedGuest || limit < 512 || limit > 1024) {
+              outsideStretch += 1;
+              await yieldHostTurn();
+              continue;
+            }
+            const posted = absorbBurstAt.get(guestOrdinal) ?? performance.now();
+            const age = performance.now() - posted;
+            const started = performance.now();
+            preemptBoundary.delete(guestOrdinal);
+            preemptMeasuring.add(guestOrdinal);
+            /* 上面已经确认 core.burst 还在。这时突发已经交给核心线程，才把共享字置 1。 */
+            publishAbsorbPreempt(guestOrdinal);
+            let resolved = true;
+            try {
+              await preempt(guestOrdinal, 11);
+            } catch {
+              resolved = false;
+            }
+            preemptMeasuring.delete(guestOrdinal);
+            const stopped = preemptBoundary.delete(guestOrdinal);
+            const elapsed = performance.now() - started;
+            const leftRunning = core.state === CoreStateHalted;
+            if (!resolved || !stopped || !leftRunning) {
+              notStopped += 1;
+              /* 这次没有形成指令边界上的停止。不把耗时写成 0。 */
+              if (!sequenceBusy.has(guestOrdinal) && core.installed !== null && core.state === CoreStateHalted) {
+                if (resumeAfterFetchPreempt(guestOrdinal)) {
+                  watchLoop();
+                }
+              }
+              await yieldHostTurn();
+              continue;
+            }
+            const executed = absorbBurstExecuted.get(guestOrdinal) ?? -1;
+            const resumed = resumeAfterFetchPreempt(guestOrdinal);
+            if (resumed) {
+              watchLoop();
+            }
+            samples.push({
+              elapsedMs: elapsed,
+              stopped: true,
+              leftRunning: true,
+              resumed,
+              burstAgeMs: age,
+              burstLimit: limit,
+              burstExecuted: executed,
+              guest: true,
+            });
+            if (!resumed) {
+              break;
+            }
+          }
+        } finally {
+          absorbProbeArmed = false;
+          const core = cores.get(guestOrdinal);
+          if (core !== undefined && sequenceBusy.has(guestOrdinal)) {
+            try {
+              await preempt(guestOrdinal, 11);
+            } catch {
+              /* 收尾抢占失败时下面仍清掉装入，避免这颗核停在测量循环里。 */
+            }
+          }
+          const armed = zapCores.get(guestOrdinal);
+          if (armed !== undefined) {
+            armed.timerArmed = false;
+            armed.ipiPending = null;
+          }
+          if (core !== undefined) {
+            core.installed = null;
+            core.sliceQuota = 0;
+            core.sliceLeft = 0;
+          }
+          syncAbsorbPreempt(guestOrdinal, false);
+        }
+        const rankOf = (sorted: readonly number[], fraction: number): number | null => {
+          if (sorted.length < 1) {
+            return null;
+          }
+          const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1));
+          return sorted[index] ?? null;
+        };
+        const elapsedSorted = samples.map((sample) => sample.elapsedMs).sort((left, right) => left - right);
+        const spanSorted = samples.map((sample) => sample.burstAgeMs + sample.elapsedMs).sort((left, right) => left - right);
+        const executedSorted = samples.map((sample) => sample.burstExecuted).sort((left, right) => left - right);
+        const p50Ms = rankOf(elapsedSorted, 0.5);
+        const p99Ms = rankOf(elapsedSorted, 0.99);
+        const maxMs = elapsedSorted.length > 0 ? (elapsedSorted[elapsedSorted.length - 1] ?? null) : null;
+        const minMs = elapsedSorted.length > 0 ? (elapsedSorted[0] ?? null) : null;
+        const spanP50Ms = rankOf(spanSorted, 0.5);
+        const spanP99Ms = rankOf(spanSorted, 0.99);
+        const spanMaxMs = spanSorted.length > 0 ? (spanSorted[spanSorted.length - 1] ?? null) : null;
+        const executedP50 = rankOf(executedSorted, 0.5);
+        const numericBarMet = samples.length >= 256
+          && p99Ms !== null && p99Ms <= 1
+          && maxMs !== null && maxMs <= 5;
+        const capHits = samples.filter((sample) => sample.burstExecuted >= 100000).length;
+        const earlyStops = samples.length - capHits;
+        const msText = (value: number): string => value.toFixed(3);
+        let attribution: string;
+        if (samples.length < 256) {
+          attribution = loopError.length > 0
+            ? `真实停下的样本只有 ${String(samples.length)}，循环先失败了。`
+            : `真实停下的样本只有 ${String(samples.length)}，没有把没发生的请求算成 0。`;
+        } else {
+          attribution = `collectAbsorbPreempt 在突发已经交给核心线程之后用 Atomics 把共享字置 1。核心线程每 128 条读一次，读到 1 就停。字是 0 时仍跑满 1 毫秒或 10 万条。${String(capHits)} 次先到了 10 万条，${String(earlyStops)} 次在 10 万条之前返回。`;
+          if (p50Ms !== null && p99Ms !== null && maxMs !== null) {
+            attribution += ` p50 是 ${msText(p50Ms)} 毫秒，p99 是 ${msText(p99Ms)} 毫秒，最大值是 ${msText(maxMs)} 毫秒。`;
+          }
+          if (p99Ms !== null && p99Ms > 1) {
+            attribution += " p99 大于 1 毫秒。";
+          }
+          if (maxMs !== null && maxMs > 5) {
+            attribution += " 最大值大于 5 毫秒。";
+          }
+          if (p99Ms !== null && p99Ms <= 1 && maxMs !== null && maxMs <= 5) {
+            attribution += " 这组数字落在 p99 ≤ 1 毫秒且最大值 ≤ 5 毫秒里。";
+          }
+          attribution += " 不是门禁通过。";
+        }
+        return {
+          ok: samples.length >= 256,
+          gateClaim: false,
+          numericBarMet,
+          criteria,
+          requested: sampleCount,
+          n: samples.length,
+          attempts,
+          p50Ms,
+          p99Ms,
+          maxMs,
+          minMs,
+          spanP50Ms,
+          spanP99Ms,
+          spanMaxMs,
+          executedP50,
+          hitInstructionCap: samples.filter((sample) => sample.burstExecuted >= 100000).length,
+          hitTimeCheck: samples.filter((sample) => sample.burstExecuted < 100000).length,
+          skipped: { notInBurst, outsideStretch, notStopped },
+          workload,
+          probe: probeNote,
+          attribution,
+          loopError,
+          samples,
+        };
+      }
+
+      interface GuestTimerProbeHooks {
+        reset(ordinal: number): void;
+        arm(ordinal: number, entryPc: bigint, stackTop: bigint): string;
+        disarm(ordinal: number): void;
+        stackTop(ordinal: number): bigint | null;
+        trace(ordinal: number): {
+          readonly calls: number;
+          readonly last: string;
+          readonly transitions: readonly string[];
+          readonly counts: Readonly<Record<string, number>>;
+        };
+      }
+
+      /** NativeCore 加载时接上。探针只通过它武装定时器，不直接改影子标志。 */
+      let guestTimerProbeHooks: GuestTimerProbeHooks | null = null;
+
+      export function bindGuestTimerProbe(hooks: GuestTimerProbeHooks): void {
+        guestTimerProbeHooks = hooks;
+      }
+
+      /**
+       * 一颗已经在取指的客核上走完半份影子。
+       * 先让循环跑起来，再武装定时器，给出合法栈顶和入口。
+       * maybeTimer 第一次到期只抄一半，下一次拒绝并记下 RSP，再下一次进入并返回。
+       * 计数只来自这条注入。这里不调用 noteIrqReject，也不用 dwell 把窗口撑到 10 毫秒。
+       * 观察到这条路径也不是 P2b-STACK 通过。
+       */
+      export async function collectPartialTimer(): Promise<{
+        readonly observed: boolean;
+        readonly gateClaim: false;
+        readonly note: string;
+        readonly stoppedAt: string;
+        readonly guestOrdinal: number;
+        readonly guest: boolean;
+        readonly fetchingBeforeArm: boolean;
+        readonly maybeTimerCallsBeforeArm: number;
+        readonly entryPc: string;
+        readonly stackTop: string;
+        readonly arm: string;
+        readonly ipiPending: boolean;
+        readonly loopError: string;
+        readonly elapsedMs: number;
+        readonly directNoteIrqReject: false;
+        readonly usedDwell: false;
+        readonly timer: {
+          readonly calls: number;
+          readonly last: string;
+          readonly transitions: readonly string[];
+          readonly counts: Readonly<Record<string, number>>;
+        };
+        readonly irqStack: ReturnType<typeof irqStackWitness>;
+        readonly rejectPartial: number;
+        readonly enters: number;
+        readonly returns: number;
+        readonly canaryMiss: number;
+        readonly canaryBefore: number;
+        readonly partialRejectRsp: string;
+        readonly partialEnterRsp: string;
+        readonly partialRspSame: boolean;
+        readonly threadSp: string;
+        readonly threadSpAfter: string;
+        readonly sampleCanarySame: boolean;
+        readonly coreState: Record<string, unknown> | null;
+      }> {
+        const guestOrdinal = 1;
+        const emptyTrace = {
+          calls: 0,
+          last: "",
+          transitions: [] as string[],
+          counts: {} as Record<string, number>,
+        };
+        const timerReturnText = (site: string): string => {
+          if (site === "disarmed") return "maybeTimer 在定时器未武装时返回";
+          if (site === "refuse-partial") return "maybeTimer 在 refuseUnfinishedPtRegs 拒绝半份影子后返回";
+          if (site === "within-1ms") return "maybeTimer 在 1 毫秒观察窗内返回";
+          if (site === "reply-pending") return "maybeTimer 在系统调用回复未写回时返回";
+          if (site === "frame-open") return "maybeTimer 在帧还开着时返回";
+          if (site === "not-due") return "maybeTimer 在 timerNextNs 未到时返回";
+          if (site === "no-capture") return "maybeTimer 在 captureShadow 为空时返回";
+          if (site === "bad-entry-or-stack") return "maybeTimer 在入口或栈顶不合法时返回";
+          if (site === "shadow-half") return "maybeTimer 在 beginPtRegsShadow 之后返回";
+          if (site === "capture-failed") return "maybeTimer 在 captureShadow 失败时返回";
+          if (site === "entered") return "maybeTimer 已进入处理函数，trap 返回没有记上";
+          if (site.length === 0) return "maybeTimer 还没有被调用";
+          return `maybeTimer 停在 ${site}`;
+        };
+        const hex = (value: bigint): string => `0x${value.toString(16)}`;
+        const blankWitness = irqStackWitness();
+        let stoppedAt = "";
+        let guestMarked = false;
+        let fetchingBeforeArm = false;
+        let callsBeforeArm = 0;
+        let entryPc = "";
+        let stackTopText = "";
+        let armStatus = "";
+        let ipiPending = false;
+        let loopError = "";
+        let cleanupError = "";
+        let canaryBefore = blankWitness.canaryMiss[guestOrdinal] ?? 0;
+        let witness = blankWitness;
+        let trace = emptyTrace;
+        let coreState: Record<string, unknown> | null = null;
+        const startedAt = performance.now();
+        const hooks = guestTimerProbeHooks;
+        let armed = false;
+        const cleanup = async (): Promise<void> => {
+          if (hooks !== null) {
+            hooks.disarm(guestOrdinal);
+          }
+          if (sequenceBusy.has(guestOrdinal)) {
+            await Promise.race([
+              preempt(guestOrdinal, 11),
+              new Promise<void>((resolve): void => {
+                setTimeout(resolve, 1500);
+              }),
+            ]);
+          }
+          const core = cores.get(guestOrdinal);
+          if (core !== undefined && core.state === CoreStateHalted && !sequenceBusy.has(guestOrdinal)) {
+            clearInstalled(guestOrdinal);
+            restoreMounted(guestOrdinal);
+          }
+          clearGate();
+        };
+        try {
+          if (hooks === null) {
+            stoppedAt = "maybeTimer 的武装入口还没有接上";
+          } else if (declaredCoreCount < 2) {
+            stoppedAt = "没有两颗已挂载的核心";
+          } else if ((blankWitness.rejectPartial[guestOrdinal] ?? 0) !== 0
+            || (blankWitness.enters[guestOrdinal] ?? 0) !== 0
+            || (blankWitness.returns[guestOrdinal] ?? 0) !== 0) {
+            stoppedAt = "这颗核上已经有拒绝或进入，这次不把旧次数当成注入";
+          } else if (sequenceBusy.has(0) || sequenceBusy.has(guestOrdinal)) {
+            stoppedAt = "核心 0 或 1 已经在取指";
+          } else if (requireOrdinal(guestOrdinal).state !== CoreStateHalted) {
+            stoppedAt = "核心 1 在探针前不是停止";
+          } else {
+            const gateSteps: CpuInstruction[] = [];
+            for (const line of ["gate", "halt"]) {
+              const step = parseCpuInstruction(line);
+              if (step === null) {
+                throw new Error(`probe line is empty: ${line}`);
+              }
+              gateSteps.push(step);
+            }
+            await runSequence(0, gateSteps);
+            for (let line = 0; line < 32; line += 1) {
+              CpuIrqRoot.Hardware.Cpu.lowerCpuIrqLine(line);
+            }
+            ipiPending = nativeIpiPeek(guestOrdinal) !== null;
+            const code = new Uint8Array([0xeb, 0xfe, 0x0f, 0x3f, 0x22, 0x00, 0xf4]);
+            const symbol = "timerTrapEntry";
+            const image = new Uint8Array(12 + code.length + 4 + 1 + symbol.length + 4);
+            image[0] = 0x5a;
+            image[1] = 0x4e;
+            image[2] = 0x42;
+            image[3] = 0x31;
+            image[4] = 1;
+            image[8] = code.length;
+            image.set(code, 12);
+            let cursor = 12 + code.length;
+            image[cursor] = 1;
+            cursor += 4;
+            image[cursor] = symbol.length;
+            cursor += 1;
+            for (let index = 0; index < symbol.length; index += 1) {
+              image[cursor + index] = symbol.charCodeAt(index);
+            }
+            cursor += symbol.length;
+            image[cursor] = 2;
+            await nativeInstallTestImage(0, BigInt(guestOrdinal), image);
+            guestMarked = requireOrdinal(guestOrdinal).guest === true;
+            hooks.reset(guestOrdinal);
+            let runError = "";
+            const watch = (): void => {
+              const started = cores.get(guestOrdinal)?.started ?? null;
+              if (started === null) {
+                return;
+              }
+              void started.then(
+                (): void => undefined,
+                (error: unknown): void => {
+                  if (runError.length === 0) {
+                    runError = error instanceof Error ? error.message : "guest loop failed";
+                  }
+                },
+              );
+            };
+            schedule(guestOrdinal);
+            watch();
+            for (let spin = 0; spin < 8 && hooks.trace(guestOrdinal).calls < 1; spin += 1) {
+              await yieldHostTurn();
+            }
+            const before = hooks.trace(guestOrdinal);
+            callsBeforeArm = before.calls;
+            fetchingBeforeArm = sequenceBusy.has(guestOrdinal) && callsBeforeArm >= 1;
+            loopError = runError;
+            if (!fetchingBeforeArm) {
+              stoppedAt = loopError.length > 0
+                ? `客核没有进入取指循环。${loopError}`
+                : "客核没有进入取指循环，maybeTimer 还没有被调用";
+            } else {
+              const top = hooks.stackTop(guestOrdinal);
+              const entry = nativeTimerEntry(guestOrdinal);
+              if (top === null || entry === 0n) {
+                stoppedAt = top === null ? "没有合法的 timer 栈顶" : "timer 入口是 0";
+                entryPc = hex(entry);
+              } else {
+                entryPc = hex(entry);
+                stackTopText = hex(top);
+                armStatus = hooks.arm(guestOrdinal, entry, top);
+                armed = armStatus === "armed";
+                if (!armed) {
+                  stoppedAt = `武装定时器失败：${armStatus}`;
+                }
+              }
+            }
+            if (armed) {
+              const deadline = performance.now() + 2000;
+              let sawReturn = false;
+              while (performance.now() < deadline) {
+                await yieldHostTurn();
+                loopError = runError;
+                const live = irqStackWitness();
+                const returned = (live.returns[guestOrdinal] ?? 0) >= 1;
+                const rejected = (live.rejectPartial[guestOrdinal] ?? 0) >= 1;
+                if (returned && rejected) {
+                  sawReturn = true;
+                  break;
+                }
+                if (!sequenceBusy.has(guestOrdinal)) {
+                  break;
+                }
+              }
+              loopError = runError;
+              if (!sawReturn && stoppedAt.length === 0) {
+                const last = hooks.trace(guestOrdinal).last;
+                stoppedAt = loopError.length > 0
+                  ? `${timerReturnText(last)}。${loopError}`
+                  : timerReturnText(last);
+              }
+            }
+            coreState = debugCoreState(guestOrdinal);
+          }
+        } catch (error: unknown) {
+          if (stoppedAt.length === 0) {
+            stoppedAt = error instanceof Error ? error.message : "probe failed";
+          }
+          loopError = stoppedAt;
+        } finally {
+          try {
+            witness = irqStackWitness();
+            if (hooks !== null) {
+              trace = hooks.trace(guestOrdinal);
+            }
+            await cleanup();
+          } catch (error: unknown) {
+            cleanupError = error instanceof Error ? error.message : "probe cleanup failed";
+          }
+        }
+        const rejectPartial = witness.rejectPartial[guestOrdinal] ?? 0;
+        const enters = witness.enters[guestOrdinal] ?? 0;
+        const returns = witness.returns[guestOrdinal] ?? 0;
+        const canaryMiss = witness.canaryMiss[guestOrdinal] ?? 0;
+        const partialRejectRsp = witness.partialRejectRsp[guestOrdinal] ?? "";
+        const partialEnterRsp = witness.partialEnterRsp[guestOrdinal] ?? "";
+        const partialRspSame = witness.partialRspSame[guestOrdinal] === true;
+        let threadSp = "";
+        let threadSpAfter = "";
+        let sampleCanarySame = false;
+        for (const sample of witness.samples) {
+          if (sample.cpu === guestOrdinal) {
+            threadSp = sample.threadSp;
+            threadSpAfter = sample.threadSpAfter;
+            sampleCanarySame = sample.canarySame;
+          }
+        }
+        const stackSame = threadSp.length > 0 && threadSp === threadSpAfter && sampleCanarySame;
+        const observed = fetchingBeforeArm
+          && guestMarked
+          && armStatus === "armed"
+          && (trace.counts["shadow-half"] ?? 0) >= 1
+          && (trace.counts["refuse-partial"] ?? 0) >= 1
+          && (trace.counts["entered"] ?? 0) >= 1
+          && rejectPartial >= 1
+          && enters >= 1
+          && returns >= 1
+          && canaryMiss === canaryBefore
+          && partialRspSame
+          && partialRejectRsp.length > 0
+          && stackSame
+          && loopError.length === 0;
+        if (observed) {
+          stoppedAt = "";
+        } else if (stoppedAt.length === 0) {
+          const extra = loopError.length > 0 ? loopError : cleanupError;
+          stoppedAt = extra.length > 0
+            ? `${timerReturnText(trace.last)}。${extra}`
+            : timerReturnText(trace.last);
+        }
+        const note = observed
+          ? "不是 P2b-STACK 通过。客核已经在取指，定时器由运行时武装。maybeTimer 先留下半份影子，下一次拒绝并记下 RSP，再下一次进入并返回。返回后的线程栈与进入前相同，canaryMiss 没有增加。"
+          : `不是 P2b-STACK 通过。${stoppedAt}`;
+        return {
+          observed,
+          gateClaim: false,
+          note,
+          stoppedAt,
+          guestOrdinal,
+          guest: guestMarked,
+          fetchingBeforeArm,
+          maybeTimerCallsBeforeArm: callsBeforeArm,
+          entryPc,
+          stackTop: stackTopText,
+          arm: armStatus,
+          ipiPending,
+          loopError,
+          elapsedMs: performance.now() - startedAt,
+          directNoteIrqReject: false,
+          usedDwell: false,
+          timer: trace,
+          irqStack: witness,
+          rejectPartial,
+          enters,
+          returns,
+          canaryMiss,
+          canaryBefore,
+          partialRejectRsp,
+          partialEnterRsp,
+          partialRspSame,
+          threadSp,
+          threadSpAfter,
+          sampleCanarySame,
+          coreState,
+        };
+      }
+
+      /**
+       * 量「客核先停在让出上，再被 schedule 拉起来，直到核心线程真的执行了下一条」的墙钟。
+       * 请求之前必须是停止、没在取指、停止原因是让出。已经在跑的不调度，也不记成样本。
+       * 突发回报的执行条数不到 1，或墙钟没盖上，记进 notWoken，不写 0。
+       * 不改没有抢占时的 1 毫秒上限，也不改每 128 条读共享抢占字。
+       */
+      export async function collectWakeLatency(sampleCount: number): Promise<{
+        readonly ok: boolean;
+        readonly gateClaim: false;
+        readonly numericBarMet: boolean;
+        readonly criteria: { readonly p99Ms: 2; readonly minSamples: 256 };
+        readonly requested: number;
+        readonly n: number;
+        readonly attempts: number;
+        readonly p50: number | null;
+        readonly p99: number | null;
+        readonly max: number | null;
+        readonly notWoken: number;
+        readonly alreadyRunning: number;
+        readonly notWaiting: number;
+        readonly unit: "ms";
+        readonly workload: {
+          readonly guestOrdinal: number;
+          readonly resumeAt: number;
+          readonly loop: string;
+        };
+        readonly attribution: string;
+        readonly loopError: string;
+        readonly samples: readonly {
+          readonly elapsedMs: number;
+          readonly wasWaiting: true;
+          readonly enteredRunning: true;
+          readonly executed: number;
+          readonly guest: true;
+        }[];
+      }> {
+        const criteria = { p99Ms: 2 as const, minSamples: 256 as const };
+        const yieldIndex = 3;
+        const resumeAt = yieldIndex + 1;
+        const workload = {
+          guestOrdinal: 1,
+          resumeAt,
+          loop: "让出，醒来后做一条 add，再 jmp 回到让出",
+        };
+        const failReport = (message: string, loopError = ""): {
+          ok: false;
+          gateClaim: false;
+          numericBarMet: false;
+          criteria: typeof criteria;
+          requested: number;
+          n: 0;
+          attempts: 0;
+          p50: null;
+          p99: null;
+          max: null;
+          notWoken: 0;
+          alreadyRunning: 0;
+          notWaiting: 0;
+          unit: "ms";
+          workload: typeof workload;
+          attribution: string;
+          loopError: string;
+          samples: readonly [];
+        } => ({
+          ok: false,
+          gateClaim: false,
+          numericBarMet: false,
+          criteria,
+          requested: sampleCount,
+          n: 0,
+          attempts: 0,
+          p50: null,
+          p99: null,
+          max: null,
+          notWoken: 0,
+          alreadyRunning: 0,
+          notWaiting: 0,
+          unit: "ms",
+          workload,
+          attribution: message,
+          loopError,
+          samples: [],
+        });
+        if (!Number.isInteger(sampleCount) || sampleCount < 256 || sampleCount > 1024) {
+          return failReport("sample count must be 256 to 1024");
+        }
+        if (declaredCoreCount < 2) {
+          return failReport("need two mounted cores");
+        }
+        const guestOrdinal = 1;
+        if (sequenceBusy.has(0) || sequenceBusy.has(guestOrdinal)) {
+          return failReport("core 0 or core 1 is already fetching");
+        }
+        const guest = requireOrdinal(guestOrdinal);
+        if (guest.state !== CoreStateHalted) {
+          return failReport("core 1 was not halted before the probe");
+        }
+        const lines = (text: readonly string[]): CpuInstruction[] => {
+          const steps: CpuInstruction[] = [];
+          for (const line of text) {
+            const step = parseCpuInstruction(line);
+            if (step === null) {
+              fail(`probe line is empty: ${line}`);
+            }
+            steps.push(step);
+          }
+          return steps;
+        };
+        const readyToWake = (): boolean => {
+          const core = cores.get(guestOrdinal);
+          if (core === undefined) {
+            return false;
+          }
+          /* 四条一起看：停着、没在取指、原因是让出、下一条是让出后面的 add。缺一条就不是这次要的等待。 */
+          return core.state === CoreStateHalted
+            && !sequenceBusy.has(guestOrdinal)
+            && core.stopKind === StopReasonYielded
+            && core.resumeCursor === resumeAt
+            && core.installed !== null
+            && core.guest === true;
+        };
+        try {
+          await runSequence(0, lines([
+            "gate",
+            "place r1, 1",
+            "place r2, 0",
+            "place r3, 64",
+            "bound r1, r2, r3",
+            "halt",
+          ]));
+        } catch (error: unknown) {
+          clearGate();
+          const message = error instanceof Error ? error.message : "supervisor setup failed";
+          return failReport(message);
+        }
+        if (requireOrdinal(guestOrdinal).guest !== true) {
+          clearGate();
+          return failReport("core 1 was not marked guest");
+        }
+        const loopLines = [
+          "place r2, 1",
+          "place r3, 1",
+          `place r0, ${String(yieldIndex)}`,
+          "yield",
+          "add r4, r2, r3",
+          "jmp r0",
+        ];
+        const loopSteps = lines(loopLines);
+        guest.installed = loopSteps;
+        guest.resumeCursor = null;
+        guest.stopKind = 0;
+        guest.sliceQuota = 0;
+        guest.sliceLeft = 0;
+        let loopError = "";
+        const loopRun = runSequence(guestOrdinal, loopSteps);
+        requireOrdinal(guestOrdinal).started = loopRun;
+        void loopRun.then(
+          (): void => undefined,
+          (error: unknown): void => {
+            if (loopError.length === 0) {
+              loopError = error instanceof Error ? error.message : "guest yield failed";
+            }
+          },
+        );
+        const setupLimit = performance.now() + 5000;
+        while (sequenceBusy.has(guestOrdinal) && performance.now() < setupLimit) {
+          await yieldHostTurn();
+        }
+        const setupFailure = readyToWake()
+          ? ""
+          : (loopError.length > 0 ? loopError : "guest did not park on yield");
+        type Sample = {
+          readonly elapsedMs: number;
+          readonly wasWaiting: true;
+          readonly enteredRunning: true;
+          readonly executed: number;
+          readonly guest: true;
+        };
+        const samples: Sample[] = [];
+        let attempts = 0;
+        let notWoken = 0;
+        let alreadyRunning = 0;
+        let notWaiting = 0;
+        const deadline = performance.now() + 30000;
+        try {
+          while (setupFailure.length === 0 && samples.length < sampleCount && performance.now() < deadline) {
+            attempts += 1;
+            if (loopError.length > 0 && !sequenceBusy.has(guestOrdinal) && !readyToWake()) {
+              break;
+            }
+            const core = requireOrdinal(guestOrdinal);
+            if (sequenceBusy.has(guestOrdinal) || core.state === CoreStateRunning) {
+              /* 还在跑。这一次不是唤醒，不记样本，也不写成 0。 */
+              alreadyRunning += 1;
+              await yieldHostTurn();
+              continue;
+            }
+            if (!readyToWake()) {
+              notWaiting += 1;
+              await yieldHostTurn();
+              continue;
+            }
+            const watch = {
+              ordinal: guestOrdinal,
+              requestedAt: performance.now(),
+              enteredAt: null as number | null,
+              executed: 0,
+            };
+            wakeProbeWatch = watch;
+            let started: Promise<void> | null = null;
+            try {
+              /* 到这里核心仍停在让出上。schedule 才是这次唤醒请求。 */
+              schedule(guestOrdinal);
+              started = requireOrdinal(guestOrdinal).started;
+            } catch (error: unknown) {
+              if (wakeProbeWatch === watch) {
+                wakeProbeWatch = null;
+              }
+              if (loopError.length === 0) {
+                loopError = error instanceof Error ? error.message : "wake request failed";
+              }
+              notWoken += 1;
+              await yieldHostTurn();
+              continue;
+            }
+            if (started !== null) {
+              void started.then(
+                (): void => undefined,
+                (error: unknown): void => {
+                  if (loopError.length === 0) {
+                    loopError = error instanceof Error ? error.message : "guest wake failed";
+                  }
+                },
+              );
+            }
+            const limitAt = performance.now() + 100;
+            while (performance.now() < limitAt) {
+              const entered = watch.enteredAt !== null;
+              const busy = sequenceBusy.has(guestOrdinal);
+              if (entered && !busy) {
+                break;
+              }
+              if (!entered && !busy) {
+                break;
+              }
+              await yieldHostTurn();
+            }
+            const enteredAt = watch.enteredAt;
+            const executed = watch.executed;
+            if (wakeProbeWatch === watch) {
+              wakeProbeWatch = null;
+            }
+            /* 没盖上墙钟，或核心线程没执行指令：这次没醒成运行。不把耗时写成 0。 */
+            if (enteredAt === null || executed < 1 || !Number.isFinite(enteredAt)) {
+              notWoken += 1;
+              if (sequenceBusy.has(guestOrdinal)) {
+                try {
+                  await preempt(guestOrdinal, 11);
+                } catch {
+                  /* 收不回来就结束，剩下的次数不补 0。 */
+                  break;
+                }
+              }
+              await yieldHostTurn();
+              continue;
+            }
+            const elapsed = enteredAt - watch.requestedAt;
+            if (!Number.isFinite(elapsed) || elapsed < 0) {
+              notWoken += 1;
+              continue;
+            }
+            samples.push({
+              elapsedMs: elapsed,
+              wasWaiting: true,
+              enteredRunning: true,
+              executed,
+              guest: true,
+            });
+          }
+        } finally {
+          wakeProbeWatch = null;
+          clearGate();
+          const core = cores.get(guestOrdinal);
+          if (core !== undefined && sequenceBusy.has(guestOrdinal)) {
+            try {
+              await preempt(guestOrdinal, 11);
+            } catch {
+              /* 收尾抢占失败时下面仍清掉装入，避免这颗核停在测量循环里。 */
+            }
+          }
+          if (core !== undefined && core.state === CoreStateHalted && !sequenceBusy.has(guestOrdinal)) {
+            try {
+              clearInstalled(guestOrdinal);
+            } catch {
+              core.installed = null;
+              core.sliceQuota = 0;
+              core.sliceLeft = 0;
+            }
+          } else if (core !== undefined) {
+            core.installed = null;
+            core.sliceQuota = 0;
+            core.sliceLeft = 0;
+          }
+        }
+        const rankOf = (sorted: readonly number[], fraction: number): number | null => {
+          if (sorted.length < 1) {
+            return null;
+          }
+          const index = Math.min(sorted.length - 1, Math.max(0, Math.ceil(fraction * sorted.length) - 1));
+          return sorted[index] ?? null;
+        };
+        const elapsedSorted = samples.map((sample) => sample.elapsedMs).sort((left, right) => left - right);
+        const p50 = rankOf(elapsedSorted, 0.5);
+        const p99 = rankOf(elapsedSorted, 0.99);
+        const max = elapsedSorted.length > 0 ? (elapsedSorted[elapsedSorted.length - 1] ?? null) : null;
+        const numericBarMet = samples.length >= 256 && p99 !== null && p99 <= 2;
+        const msText = (value: number): string => value.toFixed(3);
+        let attribution: string;
+        if (setupFailure.length > 0 && samples.length < 256) {
+          attribution = `${setupFailure}。真实跑起来的样本只有 ${String(samples.length)}。没醒来的 ${String(notWoken)} 次没有写成 0。`;
+        } else if (samples.length < 256) {
+          attribution = loopError.length > 0
+            ? `真实跑起来的样本只有 ${String(samples.length)}，循环先失败了。没醒来的 ${String(notWoken)} 次没有写成 0。`
+            : `真实跑起来的样本只有 ${String(samples.length)}。没醒来的 ${String(notWoken)} 次没有写成 0。`;
+        } else {
+          attribution = "客核先停在 yield 上，停止且没在取指。唤醒请求是 schedule。墙钟停在核心线程回报这一拍至少执行了一条、并且当时状态是正在跑的时刻。";
+          if (p50 !== null && p99 !== null && max !== null) {
+            attribution += ` p50 是 ${msText(p50)} 毫秒，p99 是 ${msText(p99)} 毫秒，最大值是 ${msText(max)} 毫秒。`;
+          }
+          if (p99 !== null && p99 > 2) {
+            attribution += " p99 大于 2 毫秒。";
+          }
+          if (p99 !== null && p99 <= 2) {
+            attribution += " 这组数字落在 p99 ≤ 2 毫秒里。";
+          }
+          attribution += " 不是门禁通过。";
+        }
+        return {
+          ok: samples.length >= 256,
+          gateClaim: false,
+          numericBarMet,
+          criteria,
+          requested: sampleCount,
+          n: samples.length,
+          attempts,
+          p50,
+          p99,
+          max,
+          notWoken,
+          alreadyRunning,
+          notWaiting,
+          unit: "ms",
+          workload,
+          attribution,
+          loopError,
+          samples,
+        };
       }
 
       /**
@@ -3225,7 +4724,9 @@ export namespace ZerOS {
         if (!core.preemptRequested) {
           return false;
         }
+        noteFetchPreempt(ordinal);
         core.preemptRequested = false;
+        syncAbsorbPreempt(ordinal, false);
         noteStop(ordinal, StopReasonYielded, cursor, instructionOp(ordinal, cursor), "");
         park(ordinal, cursor, 1);
         sequenceBusy.delete(ordinal);
@@ -3246,6 +4747,10 @@ export namespace ZerOS {
         message: Record<string, unknown>,
       ): Promise<CpuCommandResult> {
         const core = requireOrdinal(ordinal);
+        /* 装入已经切断这颗核。不要再把命令送进工作者，否则旧固件的绘制会在换映像之后落地。 */
+        if (core.installCut) {
+          return Promise.reject(new InstallCut());
+        }
         if (core.state !== CoreStateRunning) {
           fail("core is not running");
         }
@@ -3557,11 +5062,37 @@ export namespace ZerOS {
         }
         core.faultIndex = null;
         return new Promise((resolve, reject): void => {
+          /* 探针只记这一拍的墙钟和上限。开关关上时不写表，停不停仍由原来的突发决定。 */
+          if (absorbProbeArmed) {
+            absorbBurstAt.set(ordinal, performance.now());
+            absorbBurstLimit.set(ordinal, limit);
+            absorbBurstGuest.set(ordinal, core.guest);
+          }
           core.burst = (next, executed): void => {
+            if (absorbProbeArmed) {
+              absorbBurstExecuted.set(ordinal, executed);
+            }
+            /* 唤醒探针只盖第一次「停着的核被 schedule 拉起来之后，核心线程真的执行了指令」。
+               已经在跑的核不会走到这里的新一次突发。执行条数是 0 时不盖，避免把没跑起来写成有样本。 */
+            const wakeWatch = wakeProbeWatch;
+            if (
+              wakeWatch !== null
+              && wakeWatch.ordinal === ordinal
+              && wakeWatch.enteredAt === null
+              && executed > 0
+              && core.state === CoreStateRunning
+              && sequenceBusy.has(ordinal)
+            ) {
+              wakeWatch.enteredAt = performance.now();
+              wakeWatch.executed = executed;
+            }
             resolve({ cursor: next, executed });
           };
           core.burstReject = reject;
           publishCpuQuery();
+          /* 先按这一拍开始时的宿主标志写共享字，再把突发交出去。
+             已经在跑的那一拍不会走到这里。置 1 发生在交出去之后。 */
+          syncAbsorbPreempt(ordinal, core.preemptRequested);
           core.port.postMessage({
             kind: "burst",
             cursor,
@@ -3656,7 +5187,18 @@ export namespace ZerOS {
         const bits = accessBits(opcode);
         if (!zirq1MmioRange(address, bits)) {
           withinBound(ordinal, address, bits);
-          return beginCommand(ordinal, { kind: "store", opcode, address, register });
+          const stored = await beginCommand(ordinal, { kind: "store", opcode, address, register });
+          /* 别的核心写下的共享固件字。核心 0 若还留着早先的 0，紧循环会一直看不见。 */
+          if (ordinal !== 0 && (address === 5952n || address === 4096n)) {
+            const firmware = cores.get(0);
+            if (firmware !== undefined) {
+              firmware.port.postMessage({ kind: "forget-shared", address });
+            }
+            if (address === 5952n) {
+              pokeFirmwareYield();
+            }
+          }
+          return stored;
         }
         const data = await peekRegister(ordinal, register);
         const access = zirq1MmioWrite(address, bits, data, requireOrdinal(ordinal).guest);
@@ -4206,6 +5748,23 @@ export namespace ZerOS {
         sequenceBusy.delete(ordinal);
         idleParked.delete(ordinal);
         dwelling.delete(ordinal);
+        /* 窗口里监督核已经把回复放进保持位。等这次取指完全退出后再续跑，避免重入。 */
+        if (pendingNativeResume.has(ordinal)) {
+          queueMicrotask((): void => {
+            if (!pendingNativeResume.delete(ordinal)) {
+              return;
+            }
+            const pending = cores.get(ordinal);
+            if (pending === undefined || pending.nativeReply === null || pending.latch === null || pending.nativeCode === null) {
+              return;
+            }
+            if (sequenceBusy.has(ordinal)) {
+              pendingNativeResume.add(ordinal);
+              return;
+            }
+            schedule(ordinal);
+          });
+        }
         /* 停在指令边界的序列把抢占等待者一并交还（M2-(d)）：同 runSequence 的收尾，
            否则从停机/让出退出的原生序列把 preempt 挂死，capture/restore 不再返回。 */
         const preemptWake = cores.get(ordinal)?.preemptResolve ?? null;
@@ -4246,6 +5805,30 @@ export namespace ZerOS {
           return null;
         }
         return { code: core.nativeCode, base: core.nativeBase, state: core.native };
+      }
+
+      /** 装入切断了还在跑的取指。不是程序失败，循环退出后由装入换上新映像。 */
+      class InstallCut extends Error {
+        readonly installCut = true;
+
+        constructor() {
+          super("install cut");
+          this.name = "InstallCut";
+        }
+      }
+
+      function isInstallCut(error: unknown): boolean {
+        return error instanceof InstallCut;
+      }
+
+      /** 取指循环用来识别换映像。为真时不要再执行下一条，也不要再画。 */
+      export function nativeInstallCut(ordinal: number): boolean {
+        return cores.get(ordinal)?.installCut === true;
+      }
+
+      /** 旧取指的 finally 调用。把装入从切断等待里放出来。 */
+      export function nativeSettleInstallCut(ordinal: number): void {
+        settleInstallCut(ordinal);
       }
 
       function installFail(text: string): never {
@@ -4329,6 +5912,9 @@ export namespace ZerOS {
           return Promise.resolve();
         }
         const core = requireOrdinal(ordinal);
+        if (core.installCut) {
+          return Promise.reject(new InstallCut());
+        }
         if (core.span !== null || core.deposited !== null || core.pending !== null) {
           installFail("memory access failed");
         }
@@ -4346,6 +5932,9 @@ export namespace ZerOS {
        */
       function writeSpans(ordinal: number, addresses: readonly bigint[], parts: readonly Uint8Array[]): Promise<void> {
         const core = requireOrdinal(ordinal);
+        if (core.installCut) {
+          return Promise.reject(new InstallCut());
+        }
         if (core.span !== null || core.deposited !== null || core.pending !== null) {
           installFail("memory access failed");
         }
@@ -4364,6 +5953,9 @@ export namespace ZerOS {
           return Promise.resolve(lockSpan);
         }
         const core = requireOrdinal(ordinal);
+        if (core.installCut) {
+          return Promise.reject(new InstallCut());
+        }
         if (core.span !== null || core.deposited !== null || core.pending !== null) {
           installFail("memory access failed");
         }
@@ -4855,6 +6447,7 @@ export namespace ZerOS {
         if (reg === null || core.latch === null || core.stopKind !== StopReasonWaiting) {
           fail("native syscall has no reply");
         }
+        pendingNativeResume.delete(ordinal);
         core.blockToken = null;
         const value = take(ordinal);
         openSvc.delete(ordinal);
@@ -4868,6 +6461,12 @@ export namespace ZerOS {
       /** 这颗核心是否还等着把系统调用回复写进原生寄存器。 */
       export function nativeReplyPending(ordinal: number): boolean {
         return requireOrdinal(ordinal).nativeReply !== null;
+      }
+
+      /** 回复已经在保持位里，并且还没写进原生寄存器。 */
+      export function nativeReplyReady(ordinal: number): boolean {
+        const core = requireOrdinal(ordinal);
+        return core.nativeReply !== null && core.latch !== null && core.stopKind === StopReasonWaiting;
       }
 
       /** 原生停机。停止原因回到 0，帧本身留着，调用方还要读寄存器。 */
@@ -5573,6 +7172,26 @@ export namespace ZerOS {
           schedule(cpu);
           const deadline = performance.now() + 5000;
           while (core.state !== CoreStateHalted && performance.now() < deadline) {
+            /* 启动还停在这里，监督核的取调用循环还没开始。
+               客核若已经武装定时器并停在系统调用上，就把回复放回去，它才能接着进入并返回。
+               服务 16 留给启动结束后的分发，这里不取。 */
+            const gate = gateOrdinal;
+            const supervisor = gate === null ? undefined : cores.get(gate);
+            if (gate !== null && supervisor !== undefined && supervisor.latch !== null) {
+              const packed = supervisor.latch;
+              const service = packed & 0xffffffffn;
+              const caller = Number(packed >> 32n);
+              const guest = cores.get(caller);
+              if (service !== 16n && guest !== undefined && guest.nativeReply !== null && guest.latch === null) {
+                try {
+                  take(gate);
+                  pass(gate, caller, -38n);
+                  schedule(caller);
+                } catch {
+                  /* 这一轮回复没送走。下一次循环再看保持位，不把启动直接判失败。 */
+                }
+              }
+            }
             await new Promise<void>((resolve): void => {
               setTimeout(resolve, 1);
             });
@@ -5958,6 +7577,8 @@ export namespace ZerOS {
       }
 
       export function nativeAcknowledgePreempt(ordinal: number): void {
+        /* 只有取指循环看见抢占才进来。自然停机走 leaveNativeImage，不记成一次测量。 */
+        noteFetchPreempt(ordinal);
         const core = cores.get(ordinal);
         if (core === undefined) {
           return;
@@ -6413,6 +8034,20 @@ export namespace ZerOS {
       }
 
       /**
+       * 新映像和旧固件共用这一核心的静态区。
+       * 只清这一段，不碰堆指针：堆上的旧对象不再被引用，新的分配从当前堆顶继续。
+       */
+      async function zeroInstalledStatics(caller: number, target: number): Promise<void> {
+        const strideBits = Machine.CompilerStaticStrideBits;
+        if (strideBits < 8 || strideBits % 8 !== 0) {
+          return;
+        }
+        const origin = BigInt(Machine.CompilerStaticAtBits) + BigInt(target) * BigInt(RelocateSlotBits);
+        const bytes = new Uint8Array(strideBits / 8);
+        await writeSpan(caller, origin, bytes);
+      }
+
+      /**
        * ZNB1 的代码从文件头之后开始。
        * 取指用装入时抄下的字节，入口位地址是文件起点加 96。
        * 头不对时还没抢占，目标核心保持原样。
@@ -6438,6 +8073,11 @@ export namespace ZerOS {
         }
         await wipeRegisters(target);
         await clearPrivate(target, "install");
+        /* 上一份程序的静态就绪标志还留在同一段地址。
+           原生映像不走 ExecuteLoad 对这面标志的改写，标志仍是 1 时会跳过初始化，
+           接着把长度是 0 的旧指针当下标表，检查失败就 halt。
+           换上新映像之前把这一核心的静态区清成 0，新的就绪标志才会重新分配。 */
+        await zeroInstalledStatics(caller, target);
         targetCore.installed = null;
         clearZapRange(target);
         clearNativeHold(targetCore);
@@ -6976,6 +8616,12 @@ export namespace ZerOS {
           }
         }
         while (cursor < steps.length) {
+          const nextHost = globalThis as { __afterSched?: boolean };
+          if (ordinal === 0 && nextHost.__afterSched === true) {
+            nextHost.__afterSched = false;
+            const next = steps[cursor];
+            globalThis.postMessage({ kind: "boot-mark", name: "next-" + (next === undefined ? "end" : next.Op) });
+          }
           if (leaveForFaultFrame(ordinal)) {
             return;
           }
@@ -7085,7 +8731,7 @@ export namespace ZerOS {
           /* 续跑时不重复送整段程序。游标回到 0 的循环也沿用工作者里的那一份。
              后台若每次都把整段再克隆一遍，会把壳的系统调用拖长。 */
           /* 终端还没铺上时，别的核心一次跑满本拍会占住这条线程。
-             固件的 Starting 和加载圈就停在上一帧。收成 2048 条，跑完再让出一次宏任务。
+             固件的 Starting 和加载圈就停在上一帧。收成 2048 条，只有这一拍真的跑满才让出。
              频率、paceBudget 和驱动的时间片数都不改。 */
           let bootShare = false;
           if (!terminalLive && ordinal !== 0 && room > 2048) {
@@ -7112,6 +8758,16 @@ export namespace ZerOS {
           }
           requireOrdinal(ordinal).Executed += span.executed;
           cursor = span.cursor;
+          const watch = globalThis as { __watchBurst?: boolean };
+          if (ordinal === 0 && watch.__watchBurst === true) {
+            watch.__watchBurst = false;
+            const stopped = steps[cursor];
+            (globalThis as { __watchLoad?: boolean }).__watchLoad = true;
+            globalThis.postMessage({
+              kind: "boot-mark",
+              name: "burst-" + (stopped === undefined ? "end" : stopped.Op) + "-" + String(span.executed),
+            });
+          }
           if (releaseKeyAttention && ordinal === 0) {
             MetricPageRoot.Hardware.Motherboard.clearKeyAttention();
             releaseKeyAttention = false;
@@ -7125,8 +8781,10 @@ export namespace ZerOS {
             pokeYield();
           }
           await chargePace(requireOrdinal(ordinal), span.executed);
-          /* 引导时别的核心让出一回合，固件的 Starting 才排得进。不是按 Hz 睡觉。 */
-          if (bootShare) {
+          /* 短突发已经把线程交回来了。循环顶端的 1 毫秒检查仍会把固件排进来。
+             终端还没呈现时，如果每个只跑了一两百条的 getpid 都再让一次，
+             7 个核每次往返都多等一轮消息。只有真的跑满 2048 条才让出。 */
+          if (bootShare && span.executed >= 2048) {
             await yieldHostTurn();
           }
           if (zap !== undefined && zap.trapActive && cursor >= zap.trapEnd) {
@@ -7156,6 +8814,13 @@ export namespace ZerOS {
           const accessCount = gatherAccess(ordinal, steps, cursor, accessAllowance(ordinal, room, span.executed));
           if (accessCount > 0) {
             const accessStart = cursor;
+            const watchLoad = globalThis as { __watchLoad?: boolean };
+            if (ordinal === 0 && watchLoad.__watchLoad === true) {
+              watchLoad.__watchLoad = false;
+              const head = steps[cursor];
+              const addr = head !== undefined && "Address" in head ? String(head.Address) : "";
+              globalThis.postMessage({ kind: "boot-mark", name: "acc-" + (head === undefined ? "end" : head.Op) + "-" + addr });
+            }
             const outcome = await runAccess(ordinal, accessStart, accessCount);
             const done = outcome.cursor - accessStart;
             if (!Number.isInteger(outcome.cursor) || done < 0 || done > accessCount) {
@@ -7280,6 +8945,9 @@ export namespace ZerOS {
             }
             continue;
           } else if (step.Op === "schedule") {
+            if (ordinal === 0) {
+              globalThis.postMessage({ kind: "boot-mark", name: "sched-enter" });
+            }
             await waitPace(requireOrdinal(ordinal));
             const target = coreOrdinal(await peekRegister(ordinal, step.Core));
             if (target === null || !supervisor(ordinal)) {
@@ -7316,6 +8984,11 @@ export namespace ZerOS {
               pendingStart.add(target);
             }
             requireOrdinal(ordinal).Executed += 1;
+            if (ordinal === 0) {
+              (globalThis as { __afterSched?: boolean }).__afterSched = true;
+              (globalThis as { __watchBurst?: boolean }).__watchBurst = true;
+              globalThis.postMessage({ kind: "boot-mark", name: "sched-leave" });
+            }
           } else if (step.Op === "release") {
             await waitPace(requireOrdinal(ordinal));
             const target = coreOrdinal(await peekRegister(ordinal, step.Core));
@@ -7521,19 +9194,98 @@ export namespace ZerOS {
             });
           } else if (step.Op === "ldi") {
             const address = await peekRegister(ordinal, step.Address);
+            const host = globalThis as { __ldi0?: number };
+            if (ordinal === 0) {
+              const seen = (host.__ldi0 ?? 0) + 1;
+              host.__ldi0 = seen;
+              if (seen === 1 || seen === 50 || seen === 200 || seen === 1000 || address === 5952n || address === 4096n) {
+                globalThis.postMessage({ kind: "boot-mark", name: "ldi" + String(seen) + "-" + address.toString() });
+              }
+            } else if (address === 4096n || address === 5952n) {
+              globalThis.postMessage({ kind: "boot-mark", name: "ldi-" + address.toString() + "-c" + String(ordinal) });
+            }
             await load(ordinal, step.Opcode, address, step.Register);
           } else if (step.Op === "sti") {
             const address = await peekRegister(ordinal, step.Address);
             await store(ordinal, step.Opcode, address, step.Register);
+          } else if (step.Op === "aidx") {
+            /* 和原生 0F 3F 3F 同一条语义。文本映像没有那三个寄存器字节，用 Signal 区分停机和失败报告。 */
+            const array = await peekRegister(ordinal, step.Array);
+            const index = await peekRegister(ordinal, step.Index);
+            const oldDest = await peekRegister(ordinal, step.Destination);
+            const stopHere = (): void => {
+              const stopping = requireOrdinal(ordinal);
+              stopping.resumeCursor = null;
+              stopping.stopKind = 0;
+              stopping.svcDest = null;
+              noteStop(ordinal, StopReasonHalted, cursor, "halt", "");
+              halt(ordinal);
+              publishCpuQuery();
+              wakeGate(ordinal);
+              releaseGateWait();
+            };
+            if (array === 0n) {
+              stopHere();
+              return;
+            }
+            if (array < 0n || array % 8n !== 0n) {
+              fail("aidx address is not aligned");
+            }
+            if (step.Signal && step.Destination === 1) {
+              fail("aidx status register overlaps the result");
+            }
+            const loaded = await load(ordinal, 9, array, step.Destination);
+            const width = 1n << 64n;
+            const sign = 1n << 63n;
+            const asSigned = (value: bigint): bigint => {
+              const bits = value & (width - 1n);
+              return bits >= sign ? bits - width : bits;
+            };
+            const length = asSigned(loaded.Value);
+            const indexSigned = asSigned(index);
+            if (indexSigned < 0n || indexSigned >= length) {
+              if (step.Signal) {
+                if (step.Destination !== 1) {
+                  await place(ordinal, step.Destination, oldDest);
+                }
+                await place(ordinal, 1, 1n);
+              } else {
+                if (step.Destination !== 0) {
+                  await place(ordinal, step.Destination, oldDest);
+                }
+                await place(ordinal, 0, -1n);
+                stopHere();
+                return;
+              }
+            } else {
+              const address = (array + 64n + indexSigned * 64n) & (width - 1n);
+              await place(ordinal, step.Destination, address);
+              if (step.Signal) {
+                await place(ordinal, 1, 0n);
+              }
+            }
           } else if (step.Op === "inbox") {
             await beginCommand(ordinal, { kind: "inbox", found: step.Found, value: step.Value });
           } else if (step.Op === "xchg") {
+            const host = globalThis as { __xchg0?: number };
+            let xchgMark = false;
+            if (ordinal === 0) {
+              const seen = host.__xchg0 ?? 0;
+              if (seen < 6) {
+                host.__xchg0 = seen + 1;
+                xchgMark = true;
+                globalThis.postMessage({ kind: "boot-mark", name: "xchg-begin-" + String(seen) });
+              }
+            }
             const exchanged = await beginCommand(ordinal, {
               kind: "xchg",
               port: step.Port,
               direction: step.Direction,
               data: step.Data,
             });
+            if (xchgMark) {
+              globalThis.postMessage({ kind: "boot-mark", name: "xchg-end-" + exchanged.Value.toString() });
+            }
             if (ordinal === 0 && exchanged.Value >= 0n) {
               releaseKeyAttention = true;
             } else if (ordinal === 0 && terminalLive && exchanged.Value < 0n) {
@@ -7653,6 +9405,19 @@ export namespace ZerOS {
               });
             }
           } else if (step.Op === "load") {
+            const watchLoad = globalThis as { __watchLoad?: boolean };
+            if (watchLoad.__watchLoad === true) {
+              watchLoad.__watchLoad = false;
+              globalThis.postMessage({ kind: "boot-mark", name: "hung-" + step.Address.toString() });
+            }
+            if (step.Address === 4096n || step.Address === 5952n) {
+              const host = globalThis as { __ldLow?: number };
+              const seen = host.__ldLow ?? 0;
+              if (seen < 12) {
+                host.__ldLow = seen + 1;
+                globalThis.postMessage({ kind: "boot-mark", name: "ld-" + step.Address.toString() + "-c" + String(ordinal) });
+              }
+            }
             await load(ordinal, step.Opcode, step.Address, step.Register);
           } else if (step.Op === "store") {
             await store(ordinal, step.Opcode, step.Address, step.Register);
@@ -7777,7 +9542,13 @@ export namespace ZerOS {
           } else if (step.Op === "gpu.compose") {
             await gpu(ordinal, { kind: "gpu", gpuOp: "compose" });
           } else if (step.Op === "gpu.present") {
+            if (ordinal === 0) {
+              globalThis.postMessage({ kind: "boot-mark", name: "present-enter" });
+            }
             await gpu(ordinal, { kind: "gpu", gpuOp: "present" });
+            if (ordinal === 0) {
+              globalThis.postMessage({ kind: "boot-mark", name: "present-leave" });
+            }
           }
           cursor += 1;
           if (consume(ordinal, cursor, 1)) {
@@ -7795,6 +9566,14 @@ export namespace ZerOS {
         /* 同 halt 操作码：程序末的停机也要把睡着的监督核拉回扫表（M2-(d)）。 */
         releaseGateWait();
         } catch (error: unknown) {
+          /* 装入切断了这段序列。停在这里，不当成指令失败，也不要再画。 */
+          if (isInstallCut(error)) {
+            const cutCore = cores.get(ordinal);
+            if (cutCore !== undefined && cutCore.state !== CoreStateHalted) {
+              halt(ordinal);
+            }
+            return;
+          }
           /* 失败的那条命令可能还占着核心。先记下失败的那一条，再把回调放开。
              用户核在这里停成查询上的正常结束；异常仍抛出，由 schedule 决定不报给主板。
              编号必须在清掉正在执行的序列之前取，否则操作名对不上失败的那一条。 */
@@ -7890,6 +9669,7 @@ export namespace ZerOS {
           if (ordinal >= 3) {
             releaseGateWait();
           }
+          settleInstallCut(ordinal);
           if (pendingFrame !== null && settleFrame !== null) {
             const core = requireOrdinal(0);
             core.resumeCursor = null;

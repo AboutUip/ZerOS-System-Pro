@@ -1,0 +1,25 @@
+/* 开发者读出自己的进程组号。
+   沙盒替身在系统调用 141、第一个参数是 0、其余五个也是 0 时交回 1000。
+   own() 必须是这个数。别的号码，或第一个参数不是 0，不能当成这一组。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   活着的进程这次调用不失败，也不另设状态。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/group-own.obr examples/group-own-host.obr lib/obr.group.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/group-own.obr lib/obr.group.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.group;
+
+deRfun main(): int {
+  long group = obr::group::own();
+  if (group != 1000L) {
+    return 2;
+  }
+  return 0;
+}

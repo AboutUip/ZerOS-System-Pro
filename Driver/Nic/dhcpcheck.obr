@@ -1,0 +1,612 @@
+/* 没有路由器时核对 DHCP。
+   自己喂一帧合法的 DHCPOFFER 和一帧 DHCPACK，再让 dhcp::request 走已经打开的发送路径。
+   发送和接收由本文件的 nic::send / nic::recv 交给这两帧，不访问硬件，不解析 HTTP，不发 ping。
+   成功时三个地址必须是 10.0.0.50、255.255.255.0、10.0.0.1。帧不合法必须失败，出参保持不动。
+   另外再喂两帧确认：一帧选项 6 里放了 10.0.0.3 和 10.0.0.4，一帧没有选项 6。
+   这两个地址是夹具写进帧里的，不是从路由器租来的。
+   nameServer 成功时必须交出第一个 10.0.0.3。没有选项 6 时必须失败，四个出参保持不动。
+   main 返回 0 表示下面各项都通过。非 0 是第一项失败的编号：
+   1 发现帧的校验和，2 确认帧的校验和，3 读 offer，4 读 ack，5 校验和为 0 的 UDP，
+   6 魔数，7 事务号，8 空的 yiaddr，9 没有掩码，10 IPv4 校验和，11 截断，
+   12 以太网类型，13 端口，14 报文种类，15 UDP 校验和，16 没有结束选项，
+   17 客户硬件地址，18 硬件长度，19 分片，20 不是应答，
+   30 请求没有成功，31 三个地址不对，32 没有按发现、请求的顺序发送，
+   33 坏 offer 没有超时，34 坏 offer 写出了地址，35 坏 offer 仍发出了请求，
+   36 带选项 6 的夹具帧没有封好，37 选项 6 的确认没有成功，38 四个地址不对，
+   39 没有选项 6 时没有返回 -7，40 没有选项 6 时出参被改写，
+   41 坏 offer 给 nameServer 没有超时，42 超时写出了地址，43 超时仍发出了请求，
+   44 带选项 6 的确认读不回原来的四项，45 选项 6 这一路没有按发现、请求的顺序发送。
+   100 以上是发送路径拒绝的原因加 100。
+   缓冲放在映像之后、编译器栈之前。 */
+
+import dhcp;
+import nic;
+import memory;
+
+const long ClientMac = 2199023255553L;
+const long WantIp = 167772210L;
+const long WantMask = 4294967040L;
+const long WantGateway = 167772161L;
+const long WantServer = 167772162L;
+/* 夹具写进选项 6 的两个地址：10.0.0.3 在前，10.0.0.4 在后。成功时只交出前一个。 */
+const long WantDns = 167772163L;
+const long WantDnsOther = 167772164L;
+const long FrameBytes = 342L;
+const long OfferIpSum = 28580L;
+const long OfferUdpSum = 20878L;
+const long AckUdpSum = 20110L;
+const long ClientIpSum = 31142L;
+const long DiscoverUdpSum = 32209L;
+const long RequestUdpSum = 16213L;
+
+deRfun offerAt(): long {
+  return 8388608L;
+}
+
+deRfun ackAt(): long {
+  return 10485760L;
+}
+
+deRfun scratchAt(): long {
+  return 14680064L;
+}
+
+deRfun tapeAt(): long {
+  return 12582912L;
+}
+
+deRfun homeAt(): long {
+  return 16777216L;
+}
+
+deRfun dnsAt(): long {
+  return 15728640L;
+}
+
+deRfun ckU8(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun ckPoke(long frame, long offset, long value): void {
+  long octet = value % 256L;
+  if (octet < 0L) {
+    octet = octet + 256L;
+  }
+  memory::storeOctet(octet, frame + offset * 8L);
+}
+
+deRfun ckPut16(long frame, long offset, long value): void {
+  ckPoke(frame, offset, value / 256L);
+  ckPoke(frame, offset + 1L, value);
+}
+
+deRfun ckPut32(long frame, long offset, long value): void {
+  ckPoke(frame, offset, value / 16777216L);
+  ckPoke(frame, offset + 1L, value / 65536L);
+  ckPoke(frame, offset + 2L, value / 256L);
+  ckPoke(frame, offset + 3L, value);
+}
+
+deRfun ckPutMac(long frame, long offset, long mac): void {
+  ckPoke(frame, offset, mac / 1099511627776L);
+  ckPoke(frame, offset + 1L, mac / 4294967296L);
+  ckPoke(frame, offset + 2L, mac / 16777216L);
+  ckPoke(frame, offset + 3L, mac / 65536L);
+  ckPoke(frame, offset + 4L, mac / 256L);
+  ckPoke(frame, offset + 5L, mac);
+}
+
+deRfun ckGet16(long frame, long offset): long {
+  return ckU8(frame + offset * 8L) * 256L + ckU8(frame + (offset + 1L) * 8L);
+}
+
+deRfun ckGet32(long frame, long offset): long {
+  return ckGet16(frame, offset) * 65536L + ckGet16(frame, offset + 2L);
+}
+
+deRfun ckMac(long frame, long offset): long {
+  long value = 0L;
+  long index = 0L;
+  while (index < 6L) {
+    value = value * 256L + ckU8(frame + (offset + index) * 8L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun ckFold(long sum): long {
+  while (sum / 65536L > 0L) {
+    sum = sum % 65536L + sum / 65536L;
+  }
+  return sum;
+}
+
+deRfun ckIpStore(long frame): long {
+  long sum = 0L;
+  long offset = 0L;
+  while (offset < 20L) {
+    if (offset != 10L) {
+      sum = sum + ckGet16(frame, 14L + offset);
+    }
+    offset = offset + 2L;
+  }
+  return 65535L - ckFold(sum);
+}
+
+deRfun ckIpOk(long frame): long {
+  long sum = 0L;
+  long offset = 0L;
+  while (offset < 20L) {
+    sum = sum + ckGet16(frame, 14L + offset);
+    offset = offset + 2L;
+  }
+  if (ckFold(sum) == 65535L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun ckUdpStore(long frame): long {
+  long udpLen = ckGet16(frame, 38L);
+  long sum = ckGet16(frame, 26L) + ckGet16(frame, 28L) + ckGet16(frame, 30L) + ckGet16(frame, 32L);
+  sum = sum + 17L + udpLen;
+  long index = 0L;
+  while (index < udpLen) {
+    if (index != 6L) {
+      long hi = ckU8(frame + (34L + index) * 8L);
+      long lo = 0L;
+      if (index + 1L < udpLen) {
+        lo = ckU8(frame + (35L + index) * 8L);
+      }
+      sum = sum + hi * 256L + lo;
+    }
+    index = index + 2L;
+  }
+  long value = 65535L - ckFold(sum);
+  if (value == 0L) {
+    value = 65535L;
+  }
+  return value;
+}
+
+deRfun ckUdpOk(long frame): long {
+  long udpLen = ckGet16(frame, 38L);
+  long sum = ckGet16(frame, 26L) + ckGet16(frame, 28L) + ckGet16(frame, 30L) + ckGet16(frame, 32L);
+  sum = sum + 17L + udpLen;
+  long index = 0L;
+  while (index + 1L < udpLen) {
+    sum = sum + ckGet16(frame, 34L + index);
+    index = index + 2L;
+  }
+  if (index < udpLen) {
+    sum = sum + ckU8(frame + (34L + index) * 8L) * 256L;
+  }
+  if (ckFold(sum) == 65535L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun ckZero(long frame, long count): void {
+  long index = 0L;
+  while (index < count) {
+    ckPoke(frame, index, 0L);
+    index = index + 1L;
+  }
+}
+
+deRfun ckCopy(long from, long to, long count): void {
+  long index = 0L;
+  while (index < count) {
+    ckPoke(to, index, ckU8(from + index * 8L));
+    index = index + 1L;
+  }
+}
+
+/* 服务器应答。kind 2 是 offer，5 是 ack。掩码和网关放在选项里，不放在 siaddr。 */
+deRfun ckBuild(long frame, long kind): long {
+  ckZero(frame, FrameBytes);
+  ckPutMac(frame, 0L, 281474976710655L);
+  ckPutMac(frame, 6L, 35184372088833L);
+  ckPut16(frame, 12L, 2048L);
+  ckPoke(frame, 14L, 69L);
+  ckPut16(frame, 16L, 328L);
+  ckPoke(frame, 22L, 64L);
+  ckPoke(frame, 23L, 17L);
+  ckPut32(frame, 26L, WantServer);
+  ckPut32(frame, 30L, 4294967295L);
+  ckPut16(frame, 34L, 67L);
+  ckPut16(frame, 36L, 68L);
+  ckPut16(frame, 38L, 308L);
+  ckPoke(frame, 42L, 2L);
+  ckPoke(frame, 43L, 1L);
+  ckPoke(frame, 44L, 6L);
+  ckPut32(frame, 46L, dhcp::Transaction);
+  ckPut16(frame, 52L, 32768L);
+  ckPut32(frame, 58L, WantIp);
+  ckPut32(frame, 62L, WantServer);
+  ckPutMac(frame, 70L, ClientMac);
+  ckPut32(frame, 278L, 1669485411L);
+  ckPoke(frame, 282L, 53L);
+  ckPoke(frame, 283L, 1L);
+  ckPoke(frame, 284L, kind);
+  ckPoke(frame, 285L, 1L);
+  ckPoke(frame, 286L, 4L);
+  ckPut32(frame, 287L, WantMask);
+  ckPoke(frame, 291L, 3L);
+  ckPoke(frame, 292L, 4L);
+  ckPut32(frame, 293L, WantGateway);
+  ckPoke(frame, 297L, 54L);
+  ckPoke(frame, 298L, 4L);
+  ckPut32(frame, 299L, WantServer);
+  ckPoke(frame, 303L, 255L);
+  long ipSum = ckIpStore(frame);
+  long udpSum = ckUdpStore(frame);
+  long wantUdp = OfferUdpSum;
+  if (kind == 5L) {
+    wantUdp = AckUdpSum;
+  }
+  if (ipSum != OfferIpSum || udpSum != wantUdp) {
+    return 1L;
+  }
+  ckPut16(frame, 24L, ipSum);
+  ckPut16(frame, 40L, udpSum);
+  if (ckIpOk(frame) == 0L || ckUdpOk(frame) == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun ckExpect(long frame, long kind, long code): long {
+  long ip = -1L;
+  long mask = -1L;
+  long gateway = -1L;
+  long server = -1L;
+  long status = dhcp::read(frame, FrameBytes, kind, dhcp::Transaction, ClientMac, &ip, &mask, &gateway, &server);
+  if (status != 0L || ip != WantIp || mask != WantMask || gateway != WantGateway || server != WantServer) {
+    return code;
+  }
+  return 0L;
+}
+
+deRfun ckReject(long frame, long length, long kind, long code): long {
+  long ip = -1L;
+  long mask = -1L;
+  long gateway = -1L;
+  long server = -1L;
+  long status = dhcp::read(frame, length, kind, dhcp::Transaction, ClientMac, &ip, &mask, &gateway, &server);
+  if (status == 0L) {
+    return code;
+  }
+  if (ip != -1L || mask != -1L || gateway != -1L || server != -1L) {
+    return 80L;
+  }
+  return 0L;
+}
+
+deRfun ckNote(long why): long {
+  memory::store64(why, tapeAt() + 576L);
+  return -7L;
+}
+
+deRfun nic::send(long address, long length): long {
+  if (length != FrameBytes) {
+    return ckNote(11L);
+  }
+  if (ckGet16(address, 12L) != 2048L || ckU8(address + 23L * 8L) != 17L) {
+    return ckNote(1L);
+  }
+  if (ckGet16(address, 34L) != 68L || ckGet16(address, 36L) != 67L) {
+    return ckNote(3L);
+  }
+  if (ckU8(address + 42L * 8L) != 1L || ckGet32(address, 46L) != dhcp::Transaction) {
+    return ckNote(5L);
+  }
+  if (ckGet32(address, 278L) != 1669485411L || ckMac(address, 0L) != 281474976710655L) {
+    return ckNote(6L);
+  }
+  if (ckMac(address, 6L) != ClientMac) {
+    return ckNote(10L);
+  }
+  long step = memory::load64(tapeAt() + 64L);
+  long msg = ckU8(address + 284L * 8L);
+  if (step == 0L) {
+    if (msg != 1L || ckGet16(address, 24L) != ClientIpSum || ckGet16(address, 40L) != DiscoverUdpSum) {
+      return ckNote(12L);
+    }
+    memory::store64(1L, tapeAt() + 448L);
+  } else if (step == 1L) {
+    if (msg != 3L || ckGet32(address, 287L) != WantIp || ckGet32(address, 293L) != WantServer) {
+      return ckNote(8L);
+    }
+    if (ckGet16(address, 24L) != ClientIpSum || ckGet16(address, 40L) != RequestUdpSum) {
+      return ckNote(13L);
+    }
+    memory::store64(1L, tapeAt() + 512L);
+  } else {
+    return ckNote(14L);
+  }
+  memory::store64(step + 1L, tapeAt() + 64L);
+  memory::store64(0L, tapeAt() + 576L);
+  return 0L;
+}
+
+deRfun nic::recv(long address, long capacity): long {
+  long step = memory::load64(tapeAt());
+  memory::store64(step + 1L, tapeAt());
+  long failMode = memory::load64(tapeAt() + 384L);
+  long from = 0L;
+  long count = 0L;
+  if (step == 0L) {
+    from = memory::load64(tapeAt() + 128L);
+    count = memory::load64(tapeAt() + 192L);
+  } else if (step == 1L && failMode == 0L) {
+    from = memory::load64(tapeAt() + 256L);
+    count = memory::load64(tapeAt() + 320L);
+  } else {
+    return -1L;
+  }
+  if (count < 1L || count > capacity) {
+    return -7L;
+  }
+  ckCopy(from, address, count);
+  return count;
+}
+
+deRfun ckReset(long failMode): void {
+  memory::store64(0L, tapeAt());
+  memory::store64(0L, tapeAt() + 64L);
+  memory::store64(offerAt(), tapeAt() + 128L);
+  memory::store64(FrameBytes, tapeAt() + 192L);
+  memory::store64(ackAt(), tapeAt() + 256L);
+  memory::store64(FrameBytes, tapeAt() + 320L);
+  memory::store64(failMode, tapeAt() + 384L);
+  memory::store64(0L, tapeAt() + 448L);
+  memory::store64(0L, tapeAt() + 512L);
+  memory::store64(0L, tapeAt() + 576L);
+}
+
+/* 改完语义字节后重算两份校验和，失败原因才落在被改的那一处。 */
+deRfun ckSeal(long frame): void {
+  ckPut16(frame, 24L, 0L);
+  ckPut16(frame, 40L, 0L);
+  ckPut16(frame, 24L, ckIpStore(frame));
+  ckPut16(frame, 40L, ckUdpStore(frame));
+}
+
+deRfun ckIllegal(long frame): long {
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 278L, ckU8(frame + 278L * 8L) + 1L);
+  ckSeal(frame);
+  long status = ckReject(frame, FrameBytes, 2L, 6L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 46L, 9L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 7L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPut32(frame, 58L, 0L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 8L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 285L, 99L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 9L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 24L, ckU8(frame + 24L * 8L) + 1L);
+  status = ckReject(frame, FrameBytes, 2L, 10L);
+  if (status != 0L) {
+    return status;
+  }
+  status = ckReject(offerAt(), 300L, 2L, 11L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 13L, 6L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 12L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 37L, 9L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 13L);
+  if (status != 0L) {
+    return status;
+  }
+  status = ckReject(offerAt(), FrameBytes, 5L, 14L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 41L, ckU8(frame + 41L * 8L) + 1L);
+  status = ckReject(frame, FrameBytes, 2L, 15L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 303L, 0L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 16L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 70L, 9L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 17L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 44L, 5L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 18L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 20L, 32L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 19L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 42L, 1L);
+  ckSeal(frame);
+  status = ckReject(frame, FrameBytes, 2L, 20L);
+  if (status != 0L) {
+    return status;
+  }
+  ckCopy(offerAt(), frame, FrameBytes);
+  ckPoke(frame, 40L, 0L);
+  ckPoke(frame, 41L, 0L);
+  status = ckExpect(frame, 2L, 5L);
+  return status;
+}
+
+/* 在已封好的确认后面插入选项 6，再重算校验和。
+   303 起是码 6、长度 8、10.0.0.3、10.0.0.4，然后才是结束标记。
+   这不是路由器发来的租约，只是把这两个数放进夹具帧。 */
+deRfun ckDnsAck(long frame): long {
+  ckCopy(ackAt(), frame, FrameBytes);
+  ckPoke(frame, 303L, 6L);
+  ckPoke(frame, 304L, 8L);
+  ckPut32(frame, 305L, WantDns);
+  ckPut32(frame, 309L, WantDnsOther);
+  ckPoke(frame, 313L, 255L);
+  ckSeal(frame);
+  if (ckIpOk(frame) == 0L || ckUdpOk(frame) == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(): int {
+  if (ckBuild(offerAt(), 2L) != 0L) {
+    return 1;
+  }
+  if (ckBuild(ackAt(), 5L) != 0L) {
+    return 2;
+  }
+  long status = ckExpect(offerAt(), 2L, 3L);
+  if (status != 0L) {
+    return (int)status;
+  }
+  status = ckExpect(ackAt(), 5L, 4L);
+  if (status != 0L) {
+    return (int)status;
+  }
+  status = ckIllegal(scratchAt());
+  if (status != 0L) {
+    return (int)status;
+  }
+  ckReset(0L);
+  long ip = -1L;
+  long mask = -1L;
+  long gateway = -1L;
+  status = dhcp::request(homeAt(), ClientMac, 0L, &ip, &mask, &gateway);
+  if (status != 0L) {
+    long why = memory::load64(tapeAt() + 576L);
+    if (why != 0L) {
+      return (int)(100L + why);
+    }
+    return 30;
+  }
+  if (ip != WantIp || mask != WantMask || gateway != WantGateway) {
+    return 31;
+  }
+  if (memory::load64(tapeAt() + 448L) != 1L || memory::load64(tapeAt() + 512L) != 1L) {
+    return 32;
+  }
+  ckPoke(offerAt(), 278L, 0L);
+  ckReset(1L);
+  ip = 9L;
+  mask = 9L;
+  gateway = 9L;
+  status = dhcp::request(homeAt(), ClientMac, 0L, &ip, &mask, &gateway);
+  if (status != -4L) {
+    return 33;
+  }
+  if (ip != 9L || mask != 9L || gateway != 9L) {
+    return 34;
+  }
+  if (memory::load64(tapeAt() + 512L) != 0L) {
+    return 35;
+  }
+  /* 坏 offer 把魔数改掉了。选项 6 的两帧要一份完好的提供，再加上各自的确认。 */
+  if (ckBuild(offerAt(), 2L) != 0L || ckDnsAck(dnsAt()) != 0L) {
+    return 36;
+  }
+  status = ckExpect(dnsAt(), 5L, 44L);
+  if (status != 0L) {
+    return (int)status;
+  }
+  ckReset(0L);
+  memory::store64(dnsAt(), tapeAt() + 256L);
+  ip = -1L;
+  mask = -1L;
+  gateway = -1L;
+  long dns = -1L;
+  status = dhcp::nameServer(homeAt(), ClientMac, 0L, &ip, &mask, &gateway, &dns);
+  if (status != 0L) {
+    long why = memory::load64(tapeAt() + 576L);
+    if (why != 0L) {
+      return (int)(100L + why);
+    }
+    return 37;
+  }
+  if (ip != WantIp || mask != WantMask || gateway != WantGateway || dns != WantDns) {
+    return 38;
+  }
+  if (memory::load64(tapeAt() + 448L) != 1L || memory::load64(tapeAt() + 512L) != 1L) {
+    return 45;
+  }
+  ckReset(0L);
+  ip = 9L;
+  mask = 9L;
+  gateway = 9L;
+  dns = 9L;
+  status = dhcp::nameServer(homeAt(), ClientMac, 0L, &ip, &mask, &gateway, &dns);
+  if (status != -7L) {
+    return 39;
+  }
+  if (ip != 9L || mask != 9L || gateway != 9L || dns != 9L) {
+    return 40;
+  }
+  ckPoke(offerAt(), 278L, 0L);
+  ckReset(1L);
+  ip = 8L;
+  mask = 8L;
+  gateway = 8L;
+  dns = 8L;
+  status = dhcp::nameServer(homeAt(), ClientMac, 0L, &ip, &mask, &gateway, &dns);
+  if (status != -4L) {
+    return 41;
+  }
+  if (ip != 8L || mask != 8L || gateway != 8L || dns != 8L) {
+    return 42;
+  }
+  if (memory::load64(tapeAt() + 512L) != 0L) {
+    return 43;
+  }
+  return 0;
+}

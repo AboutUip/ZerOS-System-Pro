@@ -1,0 +1,109 @@
+/* 在已经关联的链路上做一次被动 TCP。
+   先读类型 4 的 MAC，再用 dhcp::request 取本机地址，然后 tcp::accept 听本机地址上的高位端口。
+   握手完成后收 4 个八位组，原样送回去，再 close。
+   不做这些事：不扫描，不连接别的网络，不写密码，不自己组以太网帧，也不改 tcp 以外的协议。
+   结果放在 home + 65536 起的十个字：
+   0 类型 4 的 MAC，1 本机 IPv4，2 accept 的连接号或失败值（还没调用是 -1），3 阶段，
+   4 DHCP 掩码，5 网关，6 监听端口，7 recv 的八位组数（没有是 -1），
+   8 回显 send 的状态（没有是 -1），9 close 的状态（没有是 -1）。
+   阶段 1 没读到 MAC，2 DHCP 失败，3 正在 accept，4 accept 已返回，5 已经尝试回显，6 已经 close。
+   rax 在 accept 成功时是连接号，失败时是当时的负数。 */
+import wifi;
+import dhcp;
+import net;
+import tcp;
+import memory;
+import obr.proc;
+
+const long ResultAt = 65536L;
+const long FrameAt = 262144L;
+const long ListenPort = 41952L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + ResultAt + slot * 64L);
+}
+
+/* 从高位往下数连续的 1。遇到 0 就停，所以只接受前缀式掩码。 */
+private deRfun prefixBits(long mask): long {
+  if (mask <= 0L) {
+    return 0L;
+  }
+  long bits = 0L;
+  long probe = 2147483648L;
+  while (bits < 32L) {
+    long high = mask / probe;
+    if (high % 2L == 0L) {
+      return bits;
+    }
+    bits = bits + 1L;
+    if (probe <= 1L) {
+      return bits;
+    }
+    probe = probe / 2L;
+  }
+  return bits;
+}
+
+deRfun main(): long {
+  long home = obr::proc::home();
+  long index = 0L;
+  while (index < 10L) {
+    keep(home, index, 0L);
+    index = index + 1L;
+  }
+  keep(home, 2L, -1L);
+  keep(home, 3L, 1L);
+  keep(home, 6L, ListenPort);
+  keep(home, 7L, -1L);
+  keep(home, 8L, -1L);
+  keep(home, 9L, -1L);
+  long mac = 0L;
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, 0L, mac);
+  if (status != 0L) {
+    keep(home, 2L, status);
+    return status;
+  }
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  status = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  if (status != 0L) {
+    keep(home, 2L, status);
+    keep(home, 3L, 2L);
+    return status;
+  }
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = prefixBits(mask);
+  cfg.gateway = gateway;
+  cfg.wire = net::WireRadio;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  keep(home, 1L, ip);
+  keep(home, 4L, mask);
+  keep(home, 5L, gateway);
+  keep(home, 2L, -1L);
+  /* 先把地址和端口写好，再进入 accept。测试在第一次接收时交 SYN。 */
+  keep(home, 3L, 3L);
+  long conn = tcp::accept(home, cfg, ListenPort, 8000L);
+  keep(home, 2L, conn);
+  keep(home, 3L, 4L);
+  if (conn < 0L) {
+    return conn;
+  }
+  long got = tcp::recv(home, conn, 4000L);
+  keep(home, 7L, got);
+  if (got == 4L) {
+    long sent = tcp::send(home, conn, home + FrameAt, 4L);
+    keep(home, 8L, sent);
+  }
+  keep(home, 3L, 5L);
+  long closed = tcp::close(home, conn);
+  keep(home, 9L, closed);
+  keep(home, 3L, 6L);
+  return conn;
+}

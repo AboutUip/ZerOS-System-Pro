@@ -46,9 +46,17 @@ struct Slot {
   Expr constant;
 };
 
+/* 映射下标是 get/put，槽会在扩容时搬走，没有可以交给 out/ref 的元素地址。 */
+inline bool mapSubscript(const Expr& expr) {
+  return expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket
+    && !expr.kids.empty() && expr.kids[0].type == TypeKind::Map;
+}
+
 /* M-C：可赋值左值 = 变量/字段/下标/*指针（out/ref 实参与赋值目标同一形状，复用
-   emitAddress 管道）。字面量、表达式结果都不是左值。 */
+   emitAddress 管道）。字面量、表达式结果都不是左值。映射下标可以赋值，
+   但没有稳定元素地址，不能当 out/ref 实参。 */
 inline bool assignableLValue(const Expr& expr) {
+  if (mapSubscript(expr)) return false;
   return expr.kind == Expr::Kind::Name || expr.kind == Expr::Kind::Member
     || (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket)
     || (expr.kind == Expr::Kind::Unary && expr.op == Tok::Star);
@@ -125,6 +133,9 @@ class Checker {
 
   double constantDouble(const Expr& expr);
 
+  /* 字面量或已经进单元串表的 const string。其它形态返回 false。 */
+  bool stringConstantText(const Expr& expr, std::string& text) const;
+
   long long wrapBits(long long value, int bits, bool signedType);
 
   long long constantAsInteger(const Expr& expr);
@@ -182,6 +193,9 @@ class Checker {
   void rejectBaseDtorCalls(const std::vector<Stmt>& body, const Function& self);
 
   void checkFunction(Function& function);
+
+  /** 入口 main：零参，或恰好一个按值的 array[string]。 */
+  void checkMain();
 
   void collectLabels(const std::vector<Stmt>& body);
 
@@ -466,6 +480,10 @@ class Checker {
 
   void rejectForeignEnum(const std::string& destName, TypeKind dest, const std::string& srcName, TypeKind src) const;
 
+  /* 调用已经没有匹配时，枚举形参遇到裸整数或别的枚举就给出枚举诊断。
+     skip 是形参比实参多出的前缀（构造的 this 是 1，普通调用是 0）。 */
+  void rejectEnumArgs(const std::string& name, const std::vector<Expr>& args, std::size_t skip) const;
+
   bool takeEnum(Expr& expr);
 
   void checkStmt(Stmt& stmt);
@@ -497,6 +515,7 @@ class Checker {
   /* M-B：span 的构造（span[T](地址, 个数)，-10）与成员调用（s.sub(起, 个数)，-11）。 */
   void checkExprSpanCtor(Expr& expr);
   void checkExprSpanCall(Expr& expr);
+  void checkExprStringCall(Expr& expr);
   void checkExprInterfaceCall(Expr& expr);
   void checkExprCall(Expr& expr);
   void checkExprName(Expr& expr);

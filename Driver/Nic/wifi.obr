@@ -1,0 +1,154 @@
+/* 无线扫描、选网，以及读取类型 4 的本机以太网地址。
+   不实现网卡，不解析 IP，不发 HTTP，也不写死任何一个网络的名字或密码。
+   信道和 RSSI 留在帧里，这一层不解释。
+   类型 4 只从接收队列读，不送上网。
+   扫描和选网的帧缓冲放在用户映像上限之后、编译器堆之前。
+   station 的缓冲由调用方给出。 */
+
+import wifi;
+import nic;
+import memory;
+import obr.text;
+
+const long WifiFrameAt = 8388608L;
+const long WifiFrameRoom = 512L;
+const long WifiScanStop = 64L;
+const long WifiJoinSpins = 256L;
+
+/* loadOctet 是补码。SSID 是八位组，先与 255 相与再当成标量。 */
+private deRfun wifiUnit(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+private deRfun wifiPut(long address, long value): void {
+  memory::storeOctet(value & 255L, address);
+}
+
+/* u16 小端：低八位在前。类型 1、2、3、4 的高八位都是 0。 */
+private deRfun wifiKind(long address): long {
+  return wifiUnit(address) + wifiUnit(address + 8L) * 256L;
+}
+
+private deRfun wifiPutKind(long address, long kind): void {
+  wifiPut(address, kind);
+  wifiPut(address + 8L, 0L);
+}
+
+/* 把隔 8 位的八位组收成字符串。count 已经核对过，不超过码点数组的长度。 */
+private deRfun wifiTake(long address, long count, array[long] codes): string {
+  long index = 0L;
+  while (index < count) {
+    codes[index] = wifiUnit(address + index * 8L);
+    index = index + 1L;
+  }
+  return obr::text::from(codes, count);
+}
+
+deRfun wifi::scan(): list[string] {
+  list[string] found = new list[string]();
+  if (nic::configureText(wifi::ScanText) != 0L) {
+    return found;
+  }
+  /* 一个长度字节最多 255 个标量。数组留在循环外，每条 SSID 另收成自己的字符串。 */
+  array[long] codes = new array[long](255);
+  long frame = WifiFrameAt;
+  long seen = 0L;
+  while (seen < WifiScanStop) {
+    long got = nic::recv(frame, WifiFrameRoom);
+    if (got < 0L) {
+      return found;
+    }
+    seen = seen + 1L;
+    if (got < wifi::BeaconOctets || wifiKind(frame) != wifi::KindBeacon) {
+      continue;
+    }
+    long nameLen = wifiUnit(frame + (wifi::BeaconOctets - 1L) * 8L);
+    if (nameLen == 0L || nameLen > wifi::SsidMax) {
+      continue;
+    }
+    if (wifi::BeaconOctets + nameLen > got) {
+      continue;
+    }
+    found.push(wifiTake(frame + wifi::BeaconOctets * 8L, nameLen, codes));
+  }
+  return found;
+}
+
+deRfun wifi::join(string name): long {
+  long count = (long)length(name);
+  if (count < 1L || count > wifi::SsidMax) {
+    return wifi::StatusBad;
+  }
+  long frame = WifiFrameAt;
+  long index = 0L;
+  while (index < count) {
+    long scalar = (long)name[index];
+    if (scalar < 0L || scalar > 255L) {
+      return wifi::StatusBad;
+    }
+    index = index + 1L;
+  }
+  wifiPutKind(frame, wifi::KindJoin);
+  wifiPut(frame + (wifi::JoinOctets - 1L) * 8L, count);
+  index = 0L;
+  while (index < count) {
+    wifiPut(frame + (wifi::JoinOctets + index) * 8L, (long)name[index]);
+    index = index + 1L;
+  }
+  long sent = nic::send(frame, wifi::JoinOctets + count);
+  if (sent != 0L) {
+    return sent;
+  }
+  /* 网卡空读是 -1。没有宿主时钟，空读次数用完仍没有类型 3 就是超时。 */
+  long spins = 0L;
+  while (spins < WifiJoinSpins) {
+    long got = nic::recv(frame, WifiFrameRoom);
+    if (got >= wifi::ReadyOctets && wifiKind(frame) == wifi::KindReady) {
+      return 0L;
+    }
+    if (got < 0L && got != -1L) {
+      return got;
+    }
+    spins = spins + 1L;
+  }
+  return wifi::StatusTimeout;
+}
+
+/* 类型 4 的 6 个八位组收成和 dhcp、net 一样的整数：第一个八位组在高位。 */
+private deRfun wifiMac(long address): long {
+  long value = 0L;
+  long index = 0L;
+  while (index < 6L) {
+    value = value * 256L + wifiUnit(address + index * 8L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun wifi::station(long frame, long* mac): long {
+  if (frame < 0L || frame % 8L != 0L) {
+    return wifi::StatusBad;
+  }
+  long configured = nic::configureText(wifi::LinkText);
+  if (configured != 0L) {
+    return configured;
+  }
+  long spins = 0L;
+  while (spins < WifiJoinSpins) {
+    long got = nic::recv(frame, WifiFrameRoom);
+    if (got == wifi::StationOctets && wifiKind(frame) == wifi::KindStation) {
+      long address = wifiMac(frame + 16L);
+      /* 0 和广播地址都不能当这块网卡自己的源地址。 */
+      if (address <= 0L || address >= 281474976710655L) {
+        return wifi::StatusBad;
+      }
+      *mac = address;
+      return 0L;
+    }
+    if (got < 0L && got != -1L) {
+      return got;
+    }
+    spins = spins + 1L;
+  }
+  return wifi::StatusTimeout;
+}

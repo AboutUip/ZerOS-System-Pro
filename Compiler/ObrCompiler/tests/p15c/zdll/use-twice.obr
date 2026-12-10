@@ -1,0 +1,3 @@
+import twice;
+
+deRfun main(): int { return 0; }

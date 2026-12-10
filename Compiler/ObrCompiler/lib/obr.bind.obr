@@ -1,0 +1,63 @@
+/* 开发者读写调用者主线程的 CPU 亲和掩码。
+   调用方写 own() 或 seat(掩码)，不写 home，也不写系统调用号，也不写线程或进程。
+   own 读掩码。seat 把调用方给出的掩码设上去。
+   不打开文件，不画画面。
+   不改 obr.sys、obr.proc 的签名。不改 own 的签名和函数体。
+   own 的系统调用 162 留在这里。seat 的系统调用 161 留在这里。
+   选择子固定为 0，调用方看不见。own 的 home 也留在库里。
+   seat 的第二个参数就是掩码，不是缓冲区地址。seat 不调用 home，也不调用 bytes。
+   成功只有调用交回 0。own 再交回字节偏移 0 的原始 long。掩码 0 原样交回，不抛。
+   调用交回 -3 时是 Missing，号码 56。seat 交回 -22 时是 Argument，号码 57。
+   其余负数和任何正数收成 Denied，不把原号码交回去。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.bind;
+import obr.proc;
+import obr.sys;
+import memory;
+
+@Fails deRfun obr::bind::own(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 162，也不写选择子。
+     字节地址是读写字节区的起点除以 8。内核的第 1 个参数要的就是这个字节地址。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 162 留在这一模块。第 0 个参数是线程选择子，这一片固定为 0，表示当前进程的主线程。
+     第 1 个参数是 8 个八位组缓冲区的字节地址。后四个参数是 0。 */
+  long status = obr::sys::invoke(162L, 0L, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -3 只收成 Missing。没有主线程时内核不写缓冲区，这里也不读。
+     其余负数，包括缓冲区不能用的 -14 和内核的 -1，都收成 Denied，不把原号码交回去。
+     正数不是掩码，同样收成这一个。成功只有 0。 */
+  if (status == -3L) {
+    throw fail.of(obr::bind::Status::Missing);
+  }
+  if (status != 0L) {
+    throw fail.of(obr::bind::Status::Denied);
+  }
+  /* (4) 内核把掩码写在字节地址乘 8 的位地址，也就是字节偏移 0。这一个 long 就是掩码。
+     读到的 0 是掩码为 0，原样交回，不抛。失败路径不读这个字，避免把上一次的掩码交出去。 */
+  return memory::load64(byteAddress * 8L);
+}
+
+@Fails deRfun obr::bind::seat(long mask): void {
+  /* (1) 161 留在这一模块。第 0 个参数是线程选择子，这一片固定为 0。
+     第 1 个参数就是调用方给出的掩码，原样送进去，包括 0 和负数。
+     这里不先比较、不先拒绝，也不取 home，也不取字节区。
+     后四个参数是 0。这一函数不调用 162。 */
+  long status = obr::sys::invoke(161L, 0L, mask, 0L, 0L, 0L, 0L);
+  /* (2) 成功只有交回 0。没有值可交。正数不是成功。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 只收成 Argument，号码 57。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::bind::Status::Argument);
+  }
+  /* (4) -3 只收成 Missing，号码 56。没有主线程时内核不保存掩码。
+     -3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::bind::Status::Missing);
+  }
+  /* (5) 其余负数，以及任何正数，都收成 Denied，号码 -1。
+     原来的号码不交出去。 */
+  throw fail.of(obr::bind::Status::Denied);
+}

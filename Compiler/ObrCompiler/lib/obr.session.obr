@@ -1,0 +1,193 @@
+/* 开发者读出当前活动会话的个数，并按表下标读出一份会话的进程号、用户号、终端节点号、会话号、状态字、开始毫秒和结束毫秒。
+   调用方写 count()、pid(index)、user(index)、tty(index)、sid(index)、state(index)、start(index) 或 end(index)，不写 home，也不写系统调用号。
+   count 不读某一个槽，不调用 151，不改会话表，不分配缓冲区。
+   pid 只取系统调用 151 写在字节偏移 0 的进程号。
+   user 用同一条 151，只取字节偏移 8 的用户号。
+   tty 用同一条 151，只取字节偏移 16 的终端节点号。这个数是文件节点号，不是路径。
+   sid 用同一条 151，只取字节偏移 24 的会话号。
+   state 用同一条 151，只取字节偏移 32 的状态字。不给 1 和 2 起名字。0 也是这个字。
+   start 用同一条 151，只取字节偏移 40 的开始毫秒。0 也是真实时间。
+   end 用同一条 151，只取字节偏移 48 的结束毫秒。0 也是真实时间。
+   不改 obr.sys、obr.proc、obr.clock、obr.live、obr.span、obr.nodes、obr.tty 和 obr.os 的签名。
+   系统调用 150 留在 count。系统调用 151 留在 pid、user、tty、sid、state、start 和 end。
+   home 留在库里，调用方看不见。
+   下标小于 0 或大于 7 是 Missing。其余负数收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.session;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::session::count(): long {
+  /* 系统调用 150、六个参数都是 0 的返回值就是活动会话个数。 */
+  return obr::sys::invoke(150L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::session::pid(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片的 Missing，号码 45。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 0 的那个 64 位字是 pid。位地址是字节地址乘 8。
+     用户号在字节 8，终端节点在 16，会话号在 24，状态在 32，开始毫秒在 40，结束毫秒在 48。
+     这六个字不读。状态字不是 1 时，内核仍把进程号写在字节 0，原样交回。 */
+  return *(long*)(byteAddress * 8L);
+}
+
+@Fails deRfun obr::session::user(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 pid 同一条调用。151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片已有的 Missing，号码 45。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 8 的那个 64 位字是用户号。位地址是字节地址乘 8 再加 64。
+     进程号在字节 0，终端节点在 16，会话号在 24，状态在 32，开始毫秒在 40，结束毫秒在 48。
+     这六个字不读。用户号 0 是真实用户号，原样交回。状态字不是 1 时，内核仍把用户号写在字节 8。 */
+  return *(long*)(byteAddress * 8L + 64L);
+}
+
+@Fails deRfun obr::session::tty(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 user 同一条调用。151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片已有的 Missing，号码 45。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 16 的那个 64 位字是终端节点号。位地址是字节地址乘 8 再加 128。
+     进程号在字节 0，用户号在 8，会话号在 24，状态在 32，开始毫秒在 40，结束毫秒在 48。
+     这六个字不读。节点号原样交回，不拼成路径。状态字不是 1 时，内核仍把节点号写在字节 16。 */
+  return *(long*)(byteAddress * 8L + 128L);
+}
+
+@Fails deRfun obr::session::sid(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 tty 同一条调用。151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片已有的 Missing，号码 45。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 24 的那个 64 位字是会话号。位地址是字节地址乘 8 再加 192。
+     进程号在字节 0，用户号在 8，终端节点在 16，状态在 32，开始毫秒在 40，结束毫秒在 48。
+     这六个字不读。会话号原样交回。状态字不是 1 时，内核仍把会话号写在字节 24。 */
+  return *(long*)(byteAddress * 8L + 192L);
+}
+
+@Fails deRfun obr::session::state(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 sid 同一条调用。151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片已有的 Missing，号码 45。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 32 的那个 64 位字是状态。位地址是字节地址乘 8 再加 256。
+     进程号在字节 0，用户号在 8，终端节点在 16，会话号在 24，开始毫秒在 40，结束毫秒在 48。
+     这六个字不读。状态字原样交回。0 也交回，不因为是 0 就失败。
+     不给 1 和 2 起名字。这个字不是 1 时仍然交回。 */
+  return *(long*)(byteAddress * 8L + 256L);
+}
+
+@Fails deRfun obr::session::start(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 state 同一条调用。151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片已有的 Missing，号码 45。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 40 的那个 64 位字是开始毫秒。位地址是字节地址乘 8 再加 320。
+     进程号在字节 0，用户号在 8，终端节点在 16，会话号在 24，状态在 32，结束毫秒在 48。
+     这六个字不读。开始毫秒原样交回。0 也交回，不因为是 0 就失败。 */
+  return *(long*)(byteAddress * 8L + 320L);
+}
+
+@Fails deRfun obr::session::end(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 151。
+     大于 7 也不在这里拒绝。0 到 7 以外由内核交回 -22。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 start 同一条调用。151 留在这一模块。a0 是会话表的原始下标，不是活动会话里的序号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(151L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0 或大于 7。收成这一片已有的 Missing，号码 45。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::session::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::session::Status::Denied);
+  }
+  /* (5) 字节偏移 48 的那个 64 位字是结束毫秒。位地址是字节地址乘 8 再加 384。
+     进程号在字节 0，用户号在 8，终端节点在 16，会话号在 24，状态在 32，开始毫秒在 40。
+     这六个字不读。结束毫秒原样交回。0 也交回，不因为是 0 就失败。 */
+  return *(long*)(byteAddress * 8L + 384L);
+}

@@ -1,0 +1,6 @@
+# 路径相对本文件。number 要 obr.num 的函数体，和本模块一起编。
+# 不另建 args 模块。has、value、number、at 的签名不变。
+# rest 从起点交出后面的每一项。这一片不是整库升级。
+module obr.args
+impl obr.args.obr
+impl obr.num.obr

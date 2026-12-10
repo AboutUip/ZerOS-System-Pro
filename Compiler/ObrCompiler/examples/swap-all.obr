@@ -1,0 +1,80 @@
+/* 开发者把一段字符串里每一处不重叠的另一段换成新的标量。
+   all("aaa", "a", "b") 是 "bbb"。all("hello", "l", "L") 是 "heLLo"。
+   all("aaa", "aa", "b") 是 "ba"。后一处从上一处结束之后再找，不从匹配里面再找。
+   空的要换段，或正文里没有这段，try 接住，状态和枚举名比较。对不上时不交回原文。
+   比较按 Unicode 标量，和字符串 == 相同。一个汉字是一个标量。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 swap-all-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   once 的签名和行为不变。这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/swap-all.obr examples/swap-all-host.obr lib/obr.swap.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/swap-all.obr lib/obr.swap.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.swap;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, string from, string to, obr::swap::Status want): int {
+  try {
+    obr::swap::all(text, from, to);
+    return 1;
+  } catch (fail caught) {
+    var[obr::swap::Status] status = (obr::swap::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::swap::all("aaa", "a", "b") != "bbb") {
+      return 3;
+    }
+    if (obr::swap::all("hello", "l", "L") != "heLLo") {
+      return 4;
+    }
+    if (obr::swap::all("aaa", "aa", "b") != "ba") {
+      return 5;
+    }
+    /* 两处互不重叠，都要换。once 只会换成 "hi hello"。 */
+    if (obr::swap::all("hello hello", "hello", "hi") != "hi hi") {
+      return 6;
+    }
+    /* 换进去的内容里再出现 from，这次不再找。 */
+    if (obr::swap::all("ab", "a", "ba") != "bab") {
+      return 7;
+    }
+    if (obr::swap::all("aaa", "a", "") != "") {
+      return 8;
+    }
+    if (obr::swap::all("aaaa", "aa", "b") != "bb") {
+      return 9;
+    }
+    /* 一个汉字是一个标量，不是三个 UTF-8 八位组。 */
+    if (obr::swap::all("你好你好", "你", "您") != "您好您好") {
+      return 10;
+    }
+    int saw = refused("hello", "", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = refused("hello", "hi", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 43 + saw;
+    }
+    saw = refused("hello", "hello!", "x", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 46 + saw;
+    }
+    saw = refused("", "a", "b", obr::swap::Status::Missing);
+    if (saw != 0) {
+      return 49 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

@@ -13,7 +13,7 @@
 | `src/type/` | 类型模型（TypeKind、类型工具） |
 | `src/intrinsic/` | 内建函数与操作码表 |
 | `src/codegen/Generator.hpp` + `Generate/Emit/Fold/Peephole/Runtime/Collect/Inline/Math/Font.cpp` | 代码生成：`Generator` 类声明在 `Generator.hpp`；Generate=程序入口与 main、Emit=印行与帧基址、Fold=常量指针收绝对地址、Peephole=窥孔优化、Runtime=字符串运行时、Collect=集合堆运行时与例程发射、Inline=单次/小函数展开、Math=`obr.math` 收成、Font=`obr.font` 收成 |
-| `src/codegen/Lower{Util,Dtor,Fail,Flow,Struct,Span,Call,Expr,Stmt,Atomic,Fn}.cpp` | 语句/表达式降级的任务域拆分：Util=寻址、Dtor=析构记录链与清扫、Fail=失败通道、Flow=defer 合成记录与清扫桩 / assert / panic 停机（M-H）、Struct=结构体值语义与 M-G packed/union 的字节精确拷贝、Span=`span[T]` 切片（构造/子切片直写、下标越界失败值、八位组密度元素读写，M-B）、Call=派发调用、Expr=表达式（`gen`/`genCall` 等按任务域再拆成 genNew/genCast/genUnary/genUpdate/genAssign 等）、Stmt=语句（`emitStmt` 按语句域再拆成 emitStmtDecl/Switch/ForIn/While/For/Return/Try）、Atomic=atomic/fence 发射（M-E：cas/fetchAdd 信箱 84/85、fence 86）、Fn=函数指针取址/间接调用/空判定（M-F） |
+| `src/codegen/Lower{Util,Dtor,Fail,Flow,Struct,Span,String,Call,Expr,Stmt,Atomic,Fn}.cpp` | 语句/表达式降级的任务域拆分：Util=寻址、Dtor=析构记录链与清扫、Fail=失败通道、Flow=defer 合成记录与清扫桩 / assert / panic 停机（M-H）、Struct=结构体值语义与 M-G packed/union 的字节精确拷贝、Span=`span[T]` 切片（构造/子切片直写、下标越界失败值、八位组密度元素读写，M-B）、String=字符串标量遍历与 `sub`（越界与下标同一条路，载荷用 `move`）、Call=派发调用、Expr=表达式（`gen`/`genCall` 等按任务域再拆成 genNew/genCast/genUnary/genUpdate/genAssign 等）、Stmt=语句（`emitStmt` 按语句域再拆成 emitStmtDecl/Switch/ForIn/While/For/Return/Try）、Atomic=atomic/fence 发射（M-E：cas/fetchAdd 信箱 84/85、fence 86）、Fn=函数指针取址/间接调用/空判定（M-F） |
 | `src/codegen/Ui.cpp` + `UiLayout.hpp` + `Ui{Util,Layout,Value,Draw,State}.cpp` + `UiRoutine{Draw,State}.cpp` | UI 任务域（163/39/103/286/205/137/82/518/266 行）：Ui.cpp=调度（`emitUi` 按函数名分派、`emitUiRoutines` 按需求标志分派，只分派不收成）、UiLayout.hpp=例程单元槽位、UiUtil=共享辅助（uiKeep/uiDrop/uiPlant/uiAccel/uiChannel 等）、UiLayout=布局域调用点（pad/span/alignStart/alignCenter/alignEnd/align/advance/textWidth/title/below/hit）、UiValue=数值/颜色域（lerp/ease/rgb/meter）、UiDraw=绘制控件域（shape/bar/glyph/text/clear/clip/unclip/shift/present）、UiState=状态/输入域（save/translate/restore/frame/key/enter/query/shadow/noshadow）、UiRoutineDraw/State=运行时例程族发射（uichan/uiink/uibox/uimeter/uibar/uiglyph/uitext/uipass；uiclip/uiclear/uikey/uienter/uisave/uitranslate/uirestore/uiframe/uifault） |
 | `tools/` | 拆分与度量脚本：`method-meter.mjs`（方法行数盘点，>200 行方法即退出码 1，可作门禁；带防重跑护栏 + 首次运行写本地 `pristine/` 原始输入备份（`pristine/` 是本地备份，不交付））、`golden-check.mjs`（`examples/` 编译产物逐字节门禁，与本地 `tools/golden/examples-sha256.json` 比对；基线用 `--write` 生成，不交付）、`panic-exit-probe.mjs`（panic 的两种退出口径探针：裸映像 halt + `rax = -1`、guest `-pie` 写 fd 2 后服务 28 退出码 255）、`split-ui.mjs`/`split-methods.mjs`（巨型方法拆分的一次性结构重构脚本，方法体逐字搬移，已拆过的单元自动跳过） |
 | `src/image/` | 映像写出（ZAP 文本、原生映像、调试信息） |
@@ -127,8 +127,8 @@ obrld --object a.zlo b.zlo -pie -slot 0 -o app
 | `codegen/Layout.hpp` | 栈、帧、静态区和堆的位地址 |
 | `codegen/Emit.cpp` | 印出一行，并记住帧基址还在不在 `r4` |
 | `codegen/Fold.cpp` | 常量指针收成绝对地址 |
-| `codegen/Inline.cpp` | 只调用一次的函数在那一处展开；没有循环、连同嵌进去的小函数不超过 8 条语句、调用不超过 96 处的也在每一处展开 |
-| `codegen/Lower{Util,Dtor,Fail,Flow,Struct,Span,Call,Expr,Stmt}.cpp` | 表达式和语句落到寄存器（按任务域拆分；Span=`span[T]` 切片降级；Flow=defer/assert/panic） |
+| `codegen/Inline.cpp` | 只调用一次的函数在那一处展开；多次调用只在副本总量更小才展开，否则留一份带标签的函数体 |
+| `codegen/Lower{Util,Dtor,Fail,Flow,Struct,Span,String,Call,Expr,Stmt}.cpp` | 表达式和语句落到寄存器（按任务域拆分；Span=`span[T]` 切片降级；Flow=defer/assert/panic） |
 | `codegen/Runtime.cpp` | 字符串复制和拼接 |
 | `codegen/Collect.cpp` | 数组、列表、集合和映射的堆运行时 |
 | `codegen/Generate.cpp` | 程序入口和 `main` |
@@ -153,33 +153,39 @@ obrld --object a.zlo b.zlo -pie -slot 0 -o app
 - 同一个编译单元禁止混用 ABI 1 和 ABI 2；旧二进制继续按 ABI 1 运行，重编到 ABI 2 时字段偏移整体后移 64 位，不能把两边的原始对象内存直接互换。
 - `#VERSION` 只控制本次编译单元；没有单独的语言版本、二进制版本、ABI 版本字段时，以这份记录为准。
 
-`deRfun`、`import`、`.mr` 函数头、`namespace` 与 `::`、多个 `.obr` 一次链接。某个 `.obr` 写了 `import` 时，和已导入头文件签名相同的 `deRfun` 是该声明的实现；对不上头文件的函数仍属于本文件。没有 `import` 的文件仍可单独编译，函数只在该文件内可见。`.mr` 里还可以写 `struct`（可带 `@Packed`）、`union`、`enum` 和 `const`，导入后与源文件里的类型/常量放在一起，名字不能重复。头文件常量先于源文件常量求值，所以源文件常量可以引用头文件常量；头文件常量不能引用源文件常量。M-J 起 `.mr` 可以 `import` 其它头（声明按传递闭包复用，依赖头的常量先求值），顶层可以写 `public` / `private`（缺省 public）。
+`deRfun`、`import`、`.mr` 函数头、`namespace` 与 `::`、多个 `.obr` 一次链接。某个 `.obr` 写了 `import` 时，和已导入头文件签名相同的 `deRfun` 是该声明的实现；对不上头文件的函数仍属于本文件。没有 `import` 的文件仍可单独编译，函数只在该文件内可见。`.mr` 里还可以写 `struct`（可带 `@Packed`）、`union`、`enum` 和 `const`，导入后与源文件里的类型/常量放在一起，名字不能重复。头文件常量先于源文件常量求值，所以源文件常量可以引用头文件常量；头文件常量不能引用源文件常量。M-J 起 `.mr` 可以 `import` 其它头（声明按传递闭包复用，依赖头的常量先求值），顶层可以写 `public` / `private`（缺省 public）。完整编译读取头文件旁边的只读 `.manifest`：`impl` 列出的 `.obr` 并进同一次链接；`zdll` 至多一行相对路径，检查通过后留在这次编译里，标准输出一行 `zdll 模块名 相对路径` 可以读回。仍然不打开、不要求存在、不链进。`-c` 不读清单。细则在「只读清单」。
 
-不递归、不含 `__zap__` 的函数，只被调用一次时在那一处展开，不另输出函数体。没有循环、没有 `goto` 和标号、没有 `static`、调用不超过 96 处，连同嵌进去的小函数合计不超过 8 条语句的，每次调用都展开。更长或带循环、又被调用多次的，只输出一份，调用处用 `call`。`main` 和 `export` 的函数始终输出。
+不递归、不含 `__zap__` 的函数，只被调用一次时在那一处展开，不另输出函数体。没有循环、没有 `goto` 和标号、没有 `static` 的函数，多次调用时比较展开副本的总量和「一份函数体 + 各处 `call`」：副本更小才在每一处展开，否则只留一份带标签的函数体。不再使用「调用不超过 96 处、展开后不超过 8 条语句」。更长、带循环，或展开会让映像变大的，只输出一份，调用处用 `call`。`main`、`export` 和被取地址的函数始终输出。最终映像不写从 `main`、导出符号和被取地址的函数到不了的函数；分发、函数指针和接口/覆盖表的目标仍保留。`obrc -c` 不按整程序可达性删对象里的函数。
 
-`byte` / `short` / `int` / `long` / `float` / `double` / `boolean` / `char` / `string` / `void`、一层 `类型*` 指针、`fn(参数): 返回` 函数指针（可失败形 `@Fails fn(...)`，见「函数指针 fn(...)」）、`@Packed struct` 与 `union 名字 { 成员; }`、`array[元素]` / `list[元素]` / `set[元素]` / `map[键, 值]`、`&` 取变量地址（`&函数名` 取函数地址）、`*` 读写真值、`(long*)4096` 以及 `(结构体*)地址`、`(枚举*)地址` 这种把整数当成位地址的转换（来源必须是整数），`(类名*)引用` 这种类引用强转（来源必须是类引用：派生→基类免检，基类→派生按对象头 class ID 运行时检查，检查失败停机且 `rax` 是 -1，无关两类拒绝，版本 1 的类没有对象头不能做，`null` 通过；声明里的 `类名*` 仍拒绝）、`(int)` / `(long)` / `(short)` / `(byte)` / `(float)` / `(double)` / `(char)` / `(boolean)` 标量显式转换、`if` / `else`、`while`、`switch` / `case` / `default` / `fallthrough`、`break` / `continue`、`goto 标号` 与单独成句的 `标号:`（同一函数内，可向前或向后跳）、`defer 表达式;`、`assert 表达式 [, "消息"];`、`panic("消息");`（见「defer / assert / panic」）、`?:`、赋值和复合赋值、`++` / `--`、算术、关系、相等、位运算、移位、`**`、逻辑短路、字符串拼接和引用相等、`length(字符串)` 与 `length(集合)`、`字符串[下标]`（一个码点，结果是 `char`；`length` 计标量，堆上从 +64 位起每 32 位一个小端标量，源文件按 UTF-8 解开）、数组和列表的下标、`static` 变量、`const` 标量常量、`var[类型]`、超过 6 个的参数（从第 7 个起放在栈上）、浮点 `%`（`fmod`）、递归、`0x` 整数字面量（放不进 `int` 或带 `L` 时是 `long`）。
+`byte` / `short` / `int` / `long` / `float` / `double` / `boolean` / `char` / `string` / `void`、一层 `类型*` 指针、`fn(参数): 返回` 函数指针（可失败形 `@Fails fn(...)`，见「函数指针 fn(...)」）、`@Packed struct` 与 `union 名字 { 成员; }`、`array[元素]` / `list[元素]` / `set[元素]` / `map[键, 值]`、`&` 取变量地址（`&函数名` 取函数地址）、`*` 读写真值、`(long*)4096` 以及 `(结构体*)地址`、`(枚举*)地址` 这种把整数当成位地址的转换（来源必须是整数），`(类名*)引用` 这种类引用强转（来源必须是类引用：派生→基类免检，基类→派生按对象头 class ID 运行时检查，检查失败停机且 `rax` 是 -1，无关两类拒绝，版本 1 的类没有对象头不能做，`null` 通过；声明里的 `类名*` 仍拒绝）、`(int)` / `(long)` / `(short)` / `(byte)` / `(float)` / `(double)` / `(char)` / `(boolean)` 标量显式转换、`(枚举名)表达式` 显式转成该枚举、`if` / `else`、`while`、`switch` / `case` / `default` / `fallthrough`、`break` / `continue`、`goto 标号` 与单独成句的 `标号:`（同一函数内，可向前或向后跳）、`defer 表达式;`、`assert 表达式 [, "消息"];`、`panic("消息");`（见「defer / assert / panic」）、`?:`、赋值和复合赋值、`++` / `--`、算术、关系、相等、位运算、移位、`**`、逻辑短路、字符串拼接、字符串按标量内容相等、`length(字符串)` 与 `length(集合)`、`字符串[下标]`（一个码点，结果是 `char`；`length` 计标量，堆上从 +64 位起每 32 位一个小端标量，源文件按 UTF-8 解开）、`字符串.sub(起始, 个数)`（新字符串，个数为 0 是空串对象；越界和下标同一条路：版本 2 接住时失败值 code 1，没接住停机且 `rax` 为 -1，版本 1 停机；用已有的 `move` 一次搬走）、数组、列表和映射的下标（`m[k]` 和 `get` 一样，`m[k] = v` 和 `put` 一样；集合没有下标）、`static` 变量、`const` 标量常量、`var[类型]`、超过 6 个的参数（从第 7 个起放在栈上）、浮点 `%`（`fmod`）、递归、`0x` 整数字面量（放不进 `int` 或带 `L` 时是 `long`）。
 
 `const 类型 名字 = 初值;` 当前支持 `byte`、`short`、`int`、`long`、`float`、`double`、`boolean`、`char`。初值可为字面量、枚举、已定义常量、一元 `+` / `-` / `~` / `!`、二元算术/比较/逻辑/位运算/移位、三元表达式和标量显式转换；常量在 Sema 阶段替换，不分配运行时槽，不能取地址或赋值。整数常量按声明类型检查范围，溢出报错；需要截断时写显式转换。文件级常量在当前编译单元内可见，`.mr` 常量随 `import` 进入编译单元。`const string` 只接受字符串字面量或已定义字符串常量；内容进入单元级只读字符串表，启动时写到堆起点前，并把堆指针移到表后。`const 结构体` / `const 类` 使用聚合字面量 `Pair { a = 1, b = 2 }` / `Point { x = 1, y = 2 }`，字段名必须齐全且类型一致；结构体目前只支持标量/字符串字段。类常量静态分配对象，按类布局写字段，`#VERSION 2` 类会写对象头 class ID，可用于接口派发；聚合字面量不调用构造函数。动态库暂不支持 `const string`、`const 结构体` 和 `const 类`。常量字符串可以用 `+` 拼接字符串字面量、已定义字符串常量和 `char`。\n\n标量显式转换按目标位宽截断：`int` 保留低 32 位并按有符号解释，`short` 保留低 16 位，`byte` 保留低 8 位，`char` 保留低 21 位并拒绝超出 `U+10FFFF` 的值，`boolean` 按非零为真。浮点转整数向零截断，NaN、Inf 或超出 64 位范围运行时停机。当前后端把 `float` 和 `double` 都存成二进制 64，两者之间的显式转换不改变位型。
 
 `sizeof(T)`、`offsetof(T, 字段名)`、`alignof(T)` 是编译期内建调用，不新增关键字、不新增 CPU 指令：解析期特判（类型实参复用 `parseType()`，`offsetof` 第二参是字段名标识符），Sema 期折成 `long` 的 `LitInt`，普通表达式与常量上下文（`const` 初值、`case` 标签、枚举值、聚合字面量）同一结果，零运行时。单位是位（bit），与 `field.offset`、`home + 128` 这类手算布局同一尺。三个名字保留（同 `__dtor_` 先例）：用户函数、常量同名在 Sema 拒绝；参数是类型不是表达式，普通调用形态本就无法解析，不做可遮蔽设计。语义：sizeof = 存储跨度（槽粒度）——标量/指针/引用 64 位一槽，struct = 字段数×64，class =（对象头 + 字段数）×64（`new` 的分配跨度；`#VERSION 2` 含 1 字对象头、`#VERSION 1` 无头），字符串/集合是引用宽 64，`sizeof(void)` 等非法形态拒绝；offsetof = 字段位偏移（class 含对象头，仅直接字段名）；alignof = 八位组区自然宽度——byte 8/short 16/int 32/char 32/boolean 8/long/float/double/指针/引用 64，struct/class = 各字段最大值。sizeof 是槽跨度（`byte` 的 sizeof=64），alignof 是值自然宽度（`byte` 的 alignof=8），两把尺分别对应槽密度与八位组区。折叠管道：布局（`layoutStructs`/`layoutClasses`）先算，文件级 `const` 折叠挪到布局之后（布局不读常量，无循环依赖；常量引用常量仍按声明序，头文件常量先于源文件常量），枚举值折值再排在常量之前（含跨枚举 DFS）；泛型模板内 `sizeof(T)` 经单态化文本替换通道（`typeArgsText`）随实例化替成实参形态（`T*` 保留星号成指针宽），实例化后按实例布局求值。
 
-`array`、`list`、`set`、`map` 不是关键字。`new array[long](长度)` 在堆上分配，长度是负数时运行时停机。`new list[string]()`、`new set[long]()`、`new map[string, long]()` 不要参数。它们都是一个 64 位引用，可以作参数、返回值和字段，`==` 比的是引用，`null` 可以赋给它们。结构体元素按值存取（装箱副本）；集合的键不能是结构体（`set[Pair]`、`map[Pair, ...]` 编译失败），集合后面再写 `*` 会拒绝。列表用 `push` / `pop`，集合用 `has` / `add` / `remove`，映射用 `has` / `put` / `get` / `remove`。已有的键再 `add` 不变，`put` 只换值。没有这个键时 `get` 停机，`remove` 则什么都不做。没有垃圾回收。
+`array`、`list`、`set`、`map` 不是关键字。`new array[long](长度)` 在堆上分配，长度是负数时运行时停机。`new list[string]()`、`new set[long]()`、`new map[string, long]()` 不要参数。它们都是一个 64 位引用，可以作参数、返回值和字段，`==` 比的是引用，`null` 可以赋给它们。结构体元素按值存取（装箱副本）；集合的键不能是结构体（`set[Pair]`、`map[Pair, ...]` 编译失败），集合后面再写 `*` 会拒绝。列表用 `push` / `pop`，集合用 `has` / `add` / `remove`，映射用 `has` / `put` / `get` / `remove`。已有的键再 `add` 不变，`put` 只换值。没有这个键时 `get` 停机，`remove` 则什么都不做。映射还可以写 `m[k]` 和 `m[k] = v`，分别和 `get`、`put` 一样：读出当前值，没有这个键就停机（版本 2 是失败值 code 3，未接住时终止且 `rax` 是 -3）；写入时已有的键换值，个数不增加，没有的键就放进去。集合没有下标，写出来编译失败。正例是 `examples/map-index.obr`（写入、读回、覆盖已有键）和 `examples/map-index-miss.obr`（缺键停机）；`examples/bad-set-index.obr` 仍然编译失败。没有垃圾回收。两侧都是 `string` 时，`==` 和 `!=` 按 Unicode 标量内容比较：同一引用相等，两份空字符串相等，标量不同为假。未写初值的 `string` 和赋成 `undefined` 的 `string` 是空引用 0；空引用与空引用相等，空引用与任何字符串对象不相等，包括 `""`。`null` 字面量不能赋给 `string`，也不能和 `string` 比较。类引用、接口引用、函数指针、整数、枚举和集合的 `==` 不变。比较用已有指令，同一引用先走引用相等，其余整段标量一次比完。
 
-`span[T]` 是两字切片值类型（元素位地址 + 元素个数），零分配、无对象头、不进任务结构（M-B）。类型表示走集合同一形状的五元组：`TypeKind::Span` + `typeName` = 元素描述（`span[byte]` → typeName `byte`），泛型替换（`span[T]` → 实例化）走 `substText` 同一文本通道。解析：`parseType` 的 `span[` 分支（`ParserType.cpp`，与单元素集合同形）+ `parsePrimary` 的构造特判（`span[T](地址, 个数)` 收成 Call 负标记 -10；只认裸「span[」形态，`obr::ui::span`/`obr::text::span` 等调用不受牵连，`looksLikeDecl`/`scanTypeAt` 消歧同集合先例）。语义：元素步长 = M-A 的 `alignof`（值宽度：byte 8/short 16/int·char 32/long·float·double·指针 64 位），元素按八位组密度用 `ldi/sti.octet/16/32/64/f64` 存取（`byte` 读出 `and 255` 压回 0..255，与 `obr::oct` 同口径）；`s.sub(起, 个数)` 收成 -11；`.data`/`.count` 读两字（只读）；下标/子切片越界造 Plan 2 失败值（code 1 = 下标越界，与容器同一失败面）进 `emitFailCheck` 归宿链（try → @Fails → 未接住终止 `rax = -code`），不 halt、不另设停机。值语义完全复用结构体通道：传参展平两字、返回走 `retSlot` 隐藏目的槽（`Function.retSlot`，与结构体返回同一机制）、赋值/初值两字拷贝（`emitStructValueTo` 直写目的块），`sizeof(span[T])` = 128。降级集中在 `codegen/LowerSpan.cpp`（构造/子切片直写、下标元素地址带越界检查、元素读写）。槽密度区不用 span：array/list/set/map 元素槽是一字（含装箱引用），已有下标语义，集合元素/类字段不收 span；接口方法不按值收 span（同结构体），`out`/`ref` 形参收 span 走一个地址字（见下节，M-C 已启用）。span 保留给切片类型（类/结构体/枚举/接口同名拒绝，函数名不受限）。
+`span[T]` 是两字切片值类型（元素位地址 + 元素个数），零分配、无对象头、不进任务结构（M-B）。类型表示走集合同一形状的五元组：`TypeKind::Span` + `typeName` = 元素描述（`span[byte]` → typeName `byte`），泛型替换（`span[T]` → 实例化）走 `substText` 同一文本通道。解析：`parseType` 的 `span[` 分支（`ParserType.cpp`，与单元素集合同形）+ `parsePrimary` 的构造特判（`span[T](地址, 个数)` 收成 Call 负标记 -10；只认裸「span[」形态，`obr::ui::span`/`obr::text::span` 等调用不受牵连，`looksLikeDecl`/`scanTypeAt` 消歧同集合先例）。语义：元素步长 = M-A 的 `alignof`（值宽度：byte 8/short 16/int·char 32/long·float·double·指针 64 位），元素按八位组密度用 `ldi/sti.octet/16/32/64/f64` 存取（`byte` 读出 `and 255` 压回 0..255，与 `obr::oct` 同口径）；`s.sub(起, 个数)` 收成 -11；`.data`/`.count` 读两字（只读）；下标/子切片越界造 Plan 2 失败值（code 1 = 下标越界，与容器同一失败面）进 `emitFailCheck` 归宿链（try → @Fails → 未接住终止 `rax = -code`），不 halt、不另设停机。值语义完全复用结构体通道：传参展平两字、返回走 `retSlot` 隐藏目的槽（`Function.retSlot`，与结构体返回同一机制）、赋值/初值两字拷贝（`emitStructValueTo` 直写目的块），`sizeof(span[T])` = 128。降级集中在 `codegen/LowerSpan.cpp`（构造/子切片直写、下标元素地址带越界检查、元素读写）。槽密度区不用 span：array/list/set/map 元素槽是一字（含装箱引用），数组、列表和映射用下标，集合没有下标，集合元素/类字段不收 span；接口方法不按值收 span（同结构体），`out`/`ref` 形参收 span 走一个地址字（见下节，M-C 已启用）。span 保留给切片类型（类/结构体/枚举/接口同名拒绝，函数名不受限）。
 
 **迁移余量（M-B 库侧收口后待办）**：`Compiler/ObrCompiler/lib/` 已完成 `obr.oct` 的 `copy/get/put/eq` span 形态（copy/eq 旧签名转调新实现、逐字节一致；get/put 单地址形态保留原实现，其 span 形态标 `@Fails`）、`memory::copy/fill/eq` 包装层 span 形态（声明面随 `obr.oct.mr` 发布——`memory.mr` 本体在 `ZerOS-PRO/Hardware/Memory`，是纯指令声明头，声明面并入它属 ZerOS-PRO 侧余量）、`obr.nas` 的 `read/write/readdir/readdirAt/readdirCached` 缓冲 span 形态（旧签名全部转调新实现）。按清表六批，Resource 侧第 1 批（83 文件 487 处 `copySpan`）与第 5-6 批（设备环/字体标量区、内核 vfs `bytes(home)` 搬运）本轮未动，属并行任务持锁面；`obr.os` 的 `bound/mmap/munmap/install/admit/attach` (address,length) span 形态需新名（指令名不能同名重载），随 Resource/内核批一起评估。
 
-`__zap__ {` 与 `}` 之间的每一行原样成为 ZAP。`export deRfun` 的标号把函数名里的 `::` 写成 `_`，`__zap__` 里可以 `call` 这个标号。普通 Obr 调用仍按函数解析，不增加新的 CPU 指令。`main` 的函数体如果只有一条 `__zap__`，这段指令原样放在开头，其余函数仍会输出，没有 `call main` 和栈帧。
+`__zap__ {` 与 `}` 之间的每一行原样成为 ZAP。`export deRfun` 的标号把函数名里的 `::` 写成 `_`，`__zap__` 里可以 `call` 这个标号。普通 Obr 调用仍按函数解析。`lea r目的, r基址, 位移` 是没有变址的寻址，目的等于基址加上这个位移，位移要放得进有符号 32 位；它和五操作数的 `lea` 是同一条处理器指令。`aidx r结果, r数组, r下标` 是数组元素位地址，客程序可以写。成功时结果是数组加 64 再加下标乘 64。空指针停机。越界不写元素地址：不带第四个立即数时 `rax` 为 -1 并停机；写成 `aidx r结果, r数组, r下标, 1` 时 `r1` 为 1 并继续，成功时 `r1` 为 0，结果不能是 `r1`。普通数组下标发出这条指令，不再 `call obrcidx`。有 `try` 或 `@Fails` 接住时用带 `1` 的形式，失败再走原来的失败对象。列表下标仍是 `obrlidx`。`main` 没有参数、函数体又只有一条 `__zap__` 时，这段指令原样放在开头，没有 `call main` 和栈帧。带 `array[string]` 的 `main` 不走这条捷径。这段 `__zap__` 里 `call` 到的标号、导出符号和被取地址的函数仍会输出。
 
-头文件里名字与参数和下面这张表一致的声明，调用时收成一条已有指令，不建栈帧，也不能再写函数体：`gpu::box`、`gpu::text`、`gpu::align`、`gpu::paint`、`gpu::glyph`、`gpu::character`、`gpu::drop`、`gpu::compose`、`gpu::present`、`gpu::accel`、`port::state`、`port::char`、`query`、`xchg`、`bulk`、`carry`、`offer`、`halt`、`obr::os::schedule`、`obr::os::slice`、`obr::os::pass`、`obr::os::take`、`obr::os::svc`、`obr::os::bound`、`obr::os::gate`、`obr::os::release`、`obr::os::yield`、`obr::os::dwell`、`obr::os::mmap`、`obr::os::munmap`、`obr::os::core`、`obr::os::install`、`obr::os::admit`、`obr::os::hertz`、`obr::os::capture`、`obr::os::restore`、`obr::os::attach`，以及 `memory::loadOctet`、`memory::load16`、`memory::load32`、`memory::load64`、`memory::loadFloat32`、`memory::loadFloat64`、`memory::storeOctet`、`memory::store16`、`memory::store32`、`memory::store64`、`memory::storeFloat32`、`memory::storeFloat64`、`memory::hertz`、`memory::metric`。除 `memory::loadFloat64` 返回 `double`、`memory::storeFloat64` 的第一个参数是 `double`、`gpu::accel` 的后四个参数是 `double` 以外，参数都是 `long`。读出的数在 `r0`，地址在 `r1`。写入时值在 `r0`、地址在 `r1`，对应 `sti` 的值、地址顺序。`memory::loadFloat32` 读回的是二进制 32 的位型，仍放在 `long` 里。`inbox(long* word): long` 发出 `inbox`，把读到的字写进指针，返回是否读到。`obr::os::dwell(long milliseconds): void` 发出 `dwell r0`。寄存器里的毫秒必须是 `0` 至 `1000`，等待时核心保持执行中。`obr::os::mmap(long port, long handle, long length): long` 发出 `mmap r0, r1, r2, r3`，返回的起始位地址在 `r0`。`obr::os::munmap(long address, long length): void` 发出 `munmap r0, r1`。客核心执行这两条失败。六个输入的 `gpu::box` 把新编号放进 `r6` 再拷回 `r0`，因为 `r0` 到 `r5` 已被输入占满。`gpu::accel(long op, double a, double b, double c, double d): long` 同样把结果放进 `r6` 再拷回 `r0`，发出 `gpu.accel r6, r0, r1, r2, r3, r4`。`gpu::character(long x, long y, long code, long foreground, long background): void` 发出 `gpu.character r0, r1, r2, r3, r4`，直接改帧上的 8×8 字形。整数字面量配到 `double` 参数时先 `itof`，不再把整数本身当成位型。`char` 可以加宽成 `int` 或 `long`，用来把字符交给 `gpu::glyph`。寄存器之间的拷贝用一条 `or rD, rS, rS`。帧基址还在 `r4` 里时不再从固定地址重读。立即数和不会冲掉 `r1`–`r3` 的参数直接放进指令用的寄存器。常量指针直接用 `load` / `store` 的绝对地址，不再先放进栈槽再间接读写。只被调用一次、不递归、不含 `__zap__` 的函数在那一处展开，不再另外输出一份函数体。没有循环、没有 `goto` 和标号、没有 `static`、调用不超过 96 处，连同嵌进去的小函数合计不超过 8 条语句的，每次调用都展开。更长或带循环、又被调用多次的，只输出一份，调用处用 `call`。`main` 和 `export` 的函数始终输出。
+头文件里名字与参数和下面这张表一致的声明，调用时收成一条已有指令，不建栈帧，也不能再写函数体：`gpu::box`、`gpu::text`、`gpu::align`、`gpu::paint`、`gpu::glyph`、`gpu::character`、`gpu::drop`、`gpu::compose`、`gpu::present`、`gpu::accel`、`port::state`、`port::char`、`query`、`xchg`、`bulk`、`carry`、`offer`、`halt`、`obr::os::schedule`、`obr::os::slice`、`obr::os::pass`、`obr::os::take`、`obr::os::svc`、`obr::os::bound`、`obr::os::gate`、`obr::os::release`、`obr::os::yield`、`obr::os::dwell`、`obr::os::mmap`、`obr::os::munmap`、`obr::os::core`、`obr::os::install`、`obr::os::admit`、`obr::os::hertz`、`obr::os::capture`、`obr::os::restore`、`obr::os::attach`，以及 `memory::loadOctet`、`memory::load16`、`memory::load32`、`memory::load64`、`memory::loadFloat32`、`memory::loadFloat64`、`memory::storeOctet`、`memory::store16`、`memory::store32`、`memory::store64`、`memory::storeFloat32`、`memory::storeFloat64`、`memory::hertz`、`memory::metric`、`memory::move`。除 `memory::loadFloat64` 返回 `double`、`memory::storeFloat64` 的第一个参数是 `double`、`gpu::accel` 的后四个参数是 `double` 以外，参数都是 `long`。读出的数在 `r0`，地址在 `r1`。写入时值在 `r0`、地址在 `r1`，对应 `sti` 的值、地址顺序。`memory::move(long to, long from, long count): long` 收成 `move r0, r1, r2, r3`，把 `from` 起的 `count` 个八位组一次搬到 `to`。`count` 为 0 时返回 0；为负或大于 268435456 时返回 -22，且不写存储。正数一条指令搬完并返回这个个数，搬完停在下一条。客程序调用这个声明就能写出这条指令。`memory::loadFloat32` 读回的是二进制 32 的位型，仍放在 `long` 里。`inbox(long* word): long` 发出 `inbox`，把读到的字写进指针，返回是否读到。`obr::os::dwell(long milliseconds): void` 发出 `dwell r0`。寄存器里的毫秒必须是 `0` 至 `1000`，等待时核心保持执行中。`obr::os::mmap(long port, long handle, long length): long` 发出 `mmap r0, r1, r2, r3`，返回的起始位地址在 `r0`。`obr::os::munmap(long address, long length): void` 发出 `munmap r0, r1`。客核心执行这两条失败。六个输入的 `gpu::box` 把新编号放进 `r6` 再拷回 `r0`，因为 `r0` 到 `r5` 已被输入占满。`gpu::accel(long op, double a, double b, double c, double d): long` 同样把结果放进 `r6` 再拷回 `r0`，发出 `gpu.accel r6, r0, r1, r2, r3, r4`。`gpu::character(long x, long y, long code, long foreground, long background): void` 发出 `gpu.character r0, r1, r2, r3, r4`，直接改帧上的 8×8 字形。整数字面量配到 `double` 参数时先 `itof`，不再把整数本身当成位型。`char` 可以加宽成 `int` 或 `long`，用来把字符交给 `gpu::glyph`。寄存器之间的拷贝用一条 `or rD, rS, rS`。帧基址还在 `r4` 里时不再从固定地址重读。立即数和不会冲掉 `r1`–`r3` 的参数直接放进指令用的寄存器。常量指针直接用 `load` / `store` 的绝对地址，不再先放进栈槽再间接读写。只被调用一次、不递归、不含 `__zap__` 的函数在那一处展开，不再另外输出一份函数体。没有循环、没有 `goto` 和标号、没有 `static`、调用不超过 96 处，连同嵌进去的小函数合计不超过 8 条语句的，每次调用都展开。更长或带循环、又被调用多次的，只输出一份，调用处用 `call`。`main` 和 `export` 的函数始终输出。
 
 `struct 名字 { 字段; }` 是值。每个标量字段占 64 位，嵌套结构体就地排开，局部变量是连续栈槽，未写的字段为 0。`变量.字段` 按偏移读写。整份赋值和初值按值拷贝（右边可以是变量、字段、下标或调用结果），拷贝后互不影响。参数展平成字传入（超过 6 个字的部分走软件栈），返回走隐藏目的槽（返回一份拷贝，接口方法不能返回结构体）；集合元素存装箱副本，取回再拷一份（键不能是结构体）。三元表达式不能选结构体值，结构体之间不支持 `==`。结构体没有方法、不能继承、不能 `new`、不能 `static`，也不能把自身嵌进自身。`结构体*` 是指针，字段写成 `指针.字段`。类字段不能内嵌结构体。`@Packed` 把布局改成字节密度（字段按值自然宽度连续摆放、无填充），`union` 是成员全在偏移 0 的裸重解释值——两套布局的规则、可用成员与两种密度的分工见下面「packed 结构体与 union」。
 
-`enum 名字 { 甲, 乙 = 4 }` 的底层类型默认是 `int`。`enum 名字: long { 甲 }` 的底层类型是 `long`。没写的值从 0 递增。`= 值` 是常量表达式（字面量、`名字::值`、本枚举里更早的裸名值、`sizeof` / `offsetof` / `alignof` 与它们的常量运算），解析期存初始化式、Sema 按声明序折值；跨枚举引用先折被引用的枚举（DFS），成环报「枚举值循环引用」。`int` 枚举不能直接写 `L` 后缀的 long 字面量，也不能超出 `int`。枚举值表达式不引用文件级 `const`（枚举先于常量求值）。`名字::值` 是这个整数常量，编译期变成立即数。同一枚举可以互相赋值；枚举和相同或更宽的整数可以互相赋值；不同枚举不能互相赋值。
+`enum 名字 { 甲, 乙 = 4 }` 的底层类型默认是 `int`。`enum 名字: long { 甲 }` 的底层类型是 `long`。没写的值从 0 递增。`= 值` 是常量表达式（字面量、`名字::值`、本枚举里更早的裸名值、`sizeof` / `offsetof` / `alignof` 与它们的常量运算），解析期存初始化式、Sema 按声明序折值；跨枚举引用先折被引用的枚举（DFS），成环报「枚举值循环引用」。`int` 枚举不能直接写 `L` 后缀的 long 字面量，也不能超出 `int`。枚举值表达式不引用文件级 `const`（枚举先于常量求值）。`名字::值` 是这个整数常量，编译期变成立即数。同一枚举可以互相赋值；枚举可以赋给相同或更宽的整数；不同枚举不能互相赋值。目标类型是枚举时不接受隐式整数：赋值、初值、实参、返回、`switch` 的 case 和集合元素都要写 `名字::值`，或显式转换 `(枚举名)表达式`。`(枚举名)表达式` 按底层整数转换，结果带着枚举名；同宽度的 `long` 枚举转换不增加指令。`+` `-` `*` `&` 以及紧跟着的 `(` 仍是括号。`fail.of` 的状态是整数，整数和枚举值都可以传。
 
-`for (初始; 条件; 步进) 语句` 和 `while` 一样，`continue` 先做步进。`for (var[类型] 名字 in array/list)` 或 `for (已有变量 in array/list)` 先求值集合一次，再按下标遍历；空集合直接跳过，`continue` 进入下一次下标，`break` 跳出循环。array 长度固定，元素写入对后续迭代可见；list 在循环开始时记下长度，循环中 push 不扩展本次遍历，pop 等缩短后按当前长度提前结束，不越界。类或接口实现 `Iterable`（`hasNext(): boolean`、`next(): 元素类型`）时，`for-in` 改用 `hasNext`/`next`，每轮重新调用，body 内修改迭代器状态会影响后续迭代；`Iterable` 需要 `#VERSION 2`，没有泛型时 `next` 通常返回 `long`。循环变量类型必须和元素类型一致；null 集合是运行时错误。`switch` 的选择子必须是整数或枚举；`case` 常量必须整数/枚举且不能重复，最多一个 `default`。空 case 共享下一段 case/default 体；非空 case 执行完默认跳出，不隐式 fallthrough，需要时写 `fallthrough;`。`break` 跳出最近循环或 switch，`continue` 只作用于循环。原生映像里，4 个以上 case 且范围不超过 256、密度不低于一半的整数 switch 生成 `switch.table` 跳转表；空洞、越界和没有 `default` 的情况都落到默认目标。链接程序、`-pie` 和 ZPB1 回退仍生成比较链。`class` 里可以写字段和 `deRfun`。`class 派生 : 基类` 把基类字段放在偏移 0，派生字段排在后面，所以一份派生对象也能按基类的字段位置来读。方法按变量声明的类型往基类找；没有 `@Overwrite` 的槽保持静态直呼，没有虚函数表开销。`@Overwrite` 写在派生类方法前声明覆盖基类同签名方法：基类链上必须有同签名方法（参数类型序列、返回类型完全一致，含指针指向），否则报「覆盖签名不一致」或「没有可覆盖的方法」；需要 `#VERSION 2`，只能写在类方法前。槽里有一个覆盖后，解析到这个槽的调用（含方法内裸调用、具体类型调用）都按对象头 class ID 走方法表派发（原生映像 `itable.call`，链接程序和 `-pie` 回退 class ID 比较链），进最深的覆盖实现；同槽同签名的未标注方法按最近实现进表（C++ 虚函数语义）。`@Destruct` 标注析构方法（零参、`: void`、每类至多一个，不能同时 `@Overwrite`、不能写在构造上、需要 `#VERSION 2`）：带析构的所有权变量（`new` 直接初始化，绑定构造出来的那只对象，变量重赋值不转移所有权）在作用域退出和 `return` 时按 LIFO 析构，`break`/`continue` 跳出前也析构；**循环体是每轮的作用域**（体里的所有权变量每轮构造、每轮析构）；参数、别名、集合元素不析构。基类析构自动链（派生先、基类后，含提前 `return`；自己调基类析构报「析构不能自己调用基类析构」）；按对象头 class ID 动态派发，基类引用装派生对象时跑派生析构。带析构变量的函数里不能写 `goto`。没有析构的类型零代码。任务被放弃（`await` 后不再继续）时由映像里的 `__dtor_sweep` 清扫入口析构（清扫后正常任务退出；运行时放弃任务时把恢复 PC 换到该入口，不占任务结构）。清扫入口的标号由映像入口单元写在 kUi+158 单元；运行时放弃清扫时（reap 变体，放回 普通槽+256 的槽号）从该槽的私有字节取这个标号换恢复 PC，不从活窗口按地址读——同核共享换回后窗口那一格会被另一任务的私有整份替换盖住。没有析构记录的映像没有入口：变体保持停机、摘掉程序，下一次扫表按「清扫已停」收尾。`fail` 是内置失败值对象（`code`/`cause`/`note`，`fail.of(状态[, 备注])` 构造，同名局部变量可遮蔽）；`@Fails` 标注可失败函数（不能标析构；接口方法、构造可标——接口实现失败性须一致，基类构造可失败时派生构造也要标，需要 `#VERSION 2`）；`throw`/`try { } catch (fail e) { }`/`f()?` 降级为普通早退和 goto。失败归宿：最近的 try 跳 catch（原样绑定）；否则沿返回通道上抛（跨帧包装原因：code 沿用、cause 指向子失败，throw 的失败值原样出本帧）；否则未接住即终止（rax = -code）。`?` 必须有归宿，后面紧跟 `; ) ] , } :` 才是传播（表达式中间要括号）；可失败构造的 `new` 也是可失败操作。构造失败时销毁已建成的基类链（自类不析构）；构造里 try 接住则建造照常完成。容器错误是同一种失败：越界 code=1、空弹出 code=2、缺键 code=3（版本 2）；除零、地址错误仍停机。失败路径析构照跑。类/接口引用的 `==` 是引用相等、可与 null 比较。`public`/`private` 可写在类/结构体成员前（缺省 public，存量行为不变）；`private` 真实检查访问——只有声明类自己的方法能碰，`@Friend(类名[, 类名...])` 写在类声明前（授权整类）或成员前（授权该成员）授权别的类，未授权访问报「访问私有成员 类::成员」（含派生类碰基类 private、自由函数、private 构造的外部 new）；friend 不继承，列出的必须是类。泛型（单态化）：`class Name[T]`、`deRfun name[T](...)`（顶层函数与类方法均可），`Name[int]`/`new Name[int]()`/`name[int](...)`/`对象.f[int](...)` 显式实例化，`class Sub : Base[int]` 可作基类；泛型接口 `interface I[T]`（`implements I[int]`，泛型类可 `implements I[T]`）；约束 `T : 基类或接口`（不满足报「泛型实参不满足约束」）；每个实参组合一份实例，实例即普通类/函数/接口。接口方法不能自带类型参数。派生类引用可以直接当基类引用用（赋值、返回、实参、集合元素四处都隐式加宽）；拿基类引用取回派生对象必须写 `(派生类*)引用`，运行时按对象头 class ID 检查，检查失败停机、`rax` 是 -1。`class C : A, B` 会拒绝，因为两个基类不能同时从偏移 0 开始。`new 类名(参数)` 在堆上分配并把全部字段清零。类里同名的 `deRfun` 是构造，清零后按参数调用；没有构造时只能写 `new 类名()`。构造链按明确规则跑：派生构造的第一条语句写 `基类(参数)` 显式链式调用直接基类构造（写在别的位置报「基类构造必须是派生构造的第一条语句」，调祖父构造报「构造链只能调用直接基类的构造」）；漏写时自动调用基类无参构造，沿链逐级先基类后自己；基类有构造但没有无参构造时报「派生构造没有调用基类构造，基类也没有无参构造」。类没有自己的构造时 `new` 只分配清零，不跑构造链。构造不能被 `@Overwrite` 覆盖。字段按 64 位排列。`对象.字段` 读写字段，`对象.方法()` 把对象当作第一个参数。类方法里写字段名，就是在写这份对象。`@Callfun(文件.obr)` 只允许列出的源文件调用；`@Callfun(!*)` 禁止用户代码调用；不写则谁都能调。`async deRfun` 里才能写 `await 调用()`。调用完成后发出已有的 `yield`，这颗核心停在下一条，停止原因是 1，寄存器、栈和 `r0` 里的返回值都留着。监督核再按时间片把它调度回来。这些都落成已有 ZAP，没有新的 CPU 指令。
+`for (初始; 条件; 步进) 语句` 和 `while` 一样，`continue` 先做步进。`for (var[类型] 名字 in array/list/string)`、`for (类型 名字 in array/list/string)` 或 `for (已有变量 in array/list/string)` 先求值集合一次。`array`/`list` 按下标遍历，空集合直接跳过；`string` 按 Unicode 标量从 0 走到 length-1，循环变量必须是 `char`，空串不进循环体，按进入时的长度走完。`continue` 进入下一次下标，`break` 跳出循环。array 长度固定，元素写入对后续迭代可见；list 在循环开始时记下长度，循环中 push 不扩展本次遍历，pop 等缩短后按当前长度提前结束，不越界。类或接口实现 `Iterable`（`hasNext(): boolean`、`next(): 元素类型`）时，`for-in` 改用 `hasNext`/`next`，每轮重新调用，body 内修改迭代器状态会影响后续迭代；`Iterable` 需要 `#VERSION 2`，没有泛型时 `next` 通常返回 `long`。循环变量类型必须和元素类型一致；null 集合是运行时错误。字符串空引用的 for-in、下标和 `sub` 也停机。正例是 `examples/string-span.obr`；变量不是 char 见 `examples/bad-string-for.obr`；没接住的越界见 `examples/string-sub-halt.obr`。`switch` 的选择子是整数、枚举或 `string`。整数或枚举的 `case` 必须是整数/枚举且不能重复；`string` 的 `case` 必须是字符串字面量或 `const string`，按标量内容命中，内容重复编译失败。最多一个 `default`。选择子是枚举时，case 要写成同一个枚举的 `名字::值` 或 `(枚举名)表达式`。字符串 `switch` 用内容比较链，不生成跳转表。正例是 `examples/string-eq.obr`；`examples/bad-switch-string.obr` 编译失败。空 case 共享下一段 case/default 体；非空 case 执行完默认跳出，不隐式 fallthrough，需要时写 `fallthrough;`。`break` 跳出最近循环或 switch，`continue` 只作用于循环。原生映像里，4 个以上 case 且范围不超过 256、密度不低于一半的整数 switch 生成 `switch.table` 跳转表；空洞、越界和没有 `default` 的情况都落到默认目标。链接程序、`-pie` 和 ZPB1 回退仍生成比较链。`class` 里可以写字段和 `deRfun`。`class 派生 : 基类` 把基类字段放在偏移 0，派生字段排在后面，所以一份派生对象也能按基类的字段位置来读。方法按变量声明的类型往基类找；没有 `@Overwrite` 的槽保持静态直呼，没有虚函数表开销。`@Overwrite` 写在派生类方法前声明覆盖基类同签名方法：基类链上必须有同签名方法（参数类型序列、返回类型完全一致，含指针指向），否则报「覆盖签名不一致」或「没有可覆盖的方法」；需要 `#VERSION 2`，只能写在类方法前。槽里有一个覆盖后，解析到这个槽的调用（含方法内裸调用、具体类型调用）都按对象头 class ID 走方法表派发（原生映像 `itable.call`，链接程序和 `-pie` 回退 class ID 比较链），进最深的覆盖实现；同槽同签名的未标注方法按最近实现进表（C++ 虚函数语义）。`@Destruct` 标注析构方法（零参、`: void`、每类至多一个，不能同时 `@Overwrite`、不能写在构造上、需要 `#VERSION 2`）：带析构的所有权变量（`new` 直接初始化，绑定构造出来的那只对象，变量重赋值不转移所有权）在作用域退出和 `return` 时按 LIFO 析构，`break`/`continue` 跳出前也析构；**循环体是每轮的作用域**（体里的所有权变量每轮构造、每轮析构）；参数、别名、集合元素不析构。基类析构自动链（派生先、基类后，含提前 `return`；自己调基类析构报「析构不能自己调用基类析构」）；按对象头 class ID 动态派发，基类引用装派生对象时跑派生析构。带析构变量的函数里不能写 `goto`。没有析构的类型零代码。任务被放弃（`await` 后不再继续）时由映像里的 `__dtor_sweep` 清扫入口析构（清扫后正常任务退出；运行时放弃任务时把恢复 PC 换到该入口，不占任务结构）。清扫入口的标号由映像入口单元写在 kUi+158 单元；运行时放弃清扫时（reap 变体，放回 普通槽+256 的槽号）从该槽的私有字节取这个标号换恢复 PC，不从活窗口按地址读——同核共享换回后窗口那一格会被另一任务的私有整份替换盖住。没有析构记录的映像没有入口：变体保持停机、摘掉程序，下一次扫表按「清扫已停」收尾。`fail` 是内置失败值对象（`code`/`cause`/`note`，`fail.of(状态[, 备注])` 构造，同名局部变量可遮蔽）；`@Fails` 标注可失败函数（不能标析构；接口方法、构造可标——接口实现失败性须一致，基类构造可失败时派生构造也要标，需要 `#VERSION 2`）；`throw`/`try { } catch (fail e) { }`/`f()?` 降级为普通早退和 goto。失败归宿：最近的 try 跳 catch（原样绑定）；否则沿返回通道上抛（跨帧包装原因：code 沿用、cause 指向子失败，throw 的失败值原样出本帧）；否则未接住即终止（rax = -code）。`?` 必须有归宿，后面紧跟 `; ) ] , } :` 才是传播（表达式中间要括号）；可失败构造的 `new` 也是可失败操作。构造失败时销毁已建成的基类链（自类不析构）；构造里 try 接住则建造照常完成。容器错误是同一种失败：越界 code=1、空弹出 code=2、缺键 code=3（版本 2，`get` 与 `m[k]` 相同）；除零、地址错误仍停机。失败路径析构照跑。类/接口引用的 `==` 是引用相等、可与 null 比较。`public`/`private` 可写在类/结构体成员前（缺省 public，存量行为不变）；`private` 真实检查访问——只有声明类自己的方法能碰，`@Friend(类名[, 类名...])` 写在类声明前（授权整类）或成员前（授权该成员）授权别的类，未授权访问报「访问私有成员 类::成员」（含派生类碰基类 private、自由函数、private 构造的外部 new）；friend 不继承，列出的必须是类。泛型（单态化）：`class Name[T]`、`deRfun name[T](...)`（顶层函数与类方法均可），`Name[int]`/`new Name[int]()`/`name[int](...)`/`对象.f[int](...)` 显式实例化，`class Sub : Base[int]` 可作基类；泛型接口 `interface I[T]`（`implements I[int]`，泛型类可 `implements I[T]`）；约束 `T : 基类或接口`（不满足报「泛型实参不满足约束」）；每个实参组合一份实例，实例即普通类/函数/接口。接口方法不能自带类型参数。派生类引用可以直接当基类引用用（赋值、返回、实参、集合元素四处都隐式加宽）；拿基类引用取回派生对象必须写 `(派生类*)引用`，运行时按对象头 class ID 检查，检查失败停机、`rax` 是 -1。`class C : A, B` 会拒绝，因为两个基类不能同时从偏移 0 开始。`new 类名(参数)` 在堆上分配并把全部字段清零。类里同名的 `deRfun` 是构造，清零后按参数调用；没有构造时只能写 `new 类名()`。构造链按明确规则跑：派生构造的第一条语句写 `基类(参数)` 显式链式调用直接基类构造（写在别的位置报「基类构造必须是派生构造的第一条语句」，调祖父构造报「构造链只能调用直接基类的构造」）；漏写时自动调用基类无参构造，沿链逐级先基类后自己；基类有构造但没有无参构造时报「派生构造没有调用基类构造，基类也没有无参构造」。类没有自己的构造时 `new` 只分配清零，不跑构造链。构造不能被 `@Overwrite` 覆盖。字段按 64 位排列。`对象.字段` 读写字段，`对象.方法()` 把对象当作第一个参数。类方法里写字段名，就是在写这份对象。`@Callfun(文件.obr)` 只允许列出的源文件调用；`@Callfun(!*)` 禁止用户代码调用；不写则谁都能调。`async deRfun` 里才能写 `await 调用()`。调用完成后发出已有的 `yield`，这颗核心停在下一条，停止原因是 1，寄存器、栈和 `r0` 里的返回值都留着。监督核再按时间片把它调度回来。这些都落成已有 ZAP，没有新的 CPU 指令。
 
 `#VERSION` 可以不写；不写时用 `obrc -version`，缺省 `2`。显式的 `1` 或 `2` 不能高于 `-version`。同一个编译单元不能混用 1 和 2。`#LINK` 用 `/` 或 `/文件名.obr` 限制跨文件调用，按调用方的文件名匹配，行尾的回车不参与匹配。未写初值的局部变量置 0。`undefined` 可以赋给基础类型，布尔上下文为假；`null` 在布尔上下文为假。`static` 变量只在第一次执行到声明时赋初值，之后保持原值。指针只有一层，值是 ZMP1 线性位地址。`int**` 会在编译期拒绝。
+
+## 程序入口参数
+
+`deRfun main(): int` 仍是入口，能编、能跑。也可以写成 `deRfun main(array[string] args): int`。形参要么没有，要么恰好一个按值的 `array[string]`。多于一个、不是 `array[string]`、或带 `out` / `ref`，编译失败「main 要么没有参数，要么只有一个 array[string]」。同一个程序里名叫 `main` 的函数只能有一份。
+
+有这个参数时，进入 `main` 之前的序言读任务窗口里已经放好的参数块，收成 `array[string]` 再调用。程序自己不写 home，也不 `import obr.sys`。界限用 `query(1, 8, core())`，和 `obr::sys::home` 一样。块的起点是界限加上 `65536 * 64`（512 KiB），和 `obr::proc::args` 一样，不另做布局。字 0 是个数，含程序名。每条长度在 `+256` 起、一条一个字。UTF-8 八位组从 `+16640` 起，相邻隔 8 位；下一条的起点是前面各条长度之和，和 `obr::sys::argLen` / `argPtr` 一样。`args[0]` 是程序名，后面是参数。块里的个数含程序名，所以没有额外参数时长度是 1。个数不在 0 到 128、某条长度为负、八位组总数超过 8192，或八位组不是合法 UTF-8 时停机。解开后是堆上的标量串：字 0 是标量个数，从 +64 位起每个标量 32 位。无参 `main` 不读这块，启动序列和以前相同。正例是 `examples/main-args.obr` 与 `examples/main-plain.obr`；`examples/bad-main-int.obr` 等形参不对的源文件编译失败。
 
 ## 出参 out / ref（M-C）
 
@@ -276,10 +282,19 @@ obrld --object a.zlo b.zlo -pie -slot 0 -o app
 | 84 | atomicCas | +128 地址、+192 期望、+256 新值 | 回复 0 成功/13 地址非法；+320 旧值 |
 | 85 | atomicFetchAdd | +128 地址、+192 增量 | 回复 0 成功/13 地址非法；+320 旧值 |
 | 86 | fence | — | 回复 0（svc 边界即 publishDirty + forget-reads） |
+| 91 | conline | — | +320 个数（正文 +131072，不含换行）。0 成功，8 没有更多输入，11 已有等待者；行未齐则不返回 |
 
-`obr.proc` 提供 73–77 的包装：`gridInfo`、`gridRead`、`gridWrite`、`gridCursor`、`gridScroll`。`ZerOS-PRO/Resource/Bin/lib/screen` 在这层上提供属性字、格子缓冲、字符串/十进制写入和清屏/光标辅助，`vi` 与 `top` 共用。
+`obr.proc` 提供 73–77 的包装：`gridInfo`、`gridRead`、`gridWrite`、`gridCursor`、`gridScroll`。`ZerOS-PRO/Resource/Bin/lib/screen` 在这层上提供属性字、格子缓冲、字符串/十进制写入和清屏/光标辅助，`vi` 与 `top` 共用。`obr::proc::conline` 是服务 91。
 
-窗口里不属 +128..+320 的既有约定：+0 / +64 归分配释放装入卸下（服务 2/3/12/13），+384 / +448 / +576 / +640 归 stat 与 task 的属组与时间戳，+512 只给服务 26 回写字体路径，+12288 附近是调用帧，+16384 请求路径（计数字符串），+131072 读写与目录项八位组区（相邻隔 8 位）。+384 及以后归新服务顺序分配，编译器不管理、文档管理；N-3 的服务 74/75 用 +384 回实际读写格数，41–86 的槽用途已在上表登记，新增服务仍必须登记。
+窗口里不属 +128..+320 的既有约定：+0 / +64 归分配释放装入卸下（服务 2/3/12/13），+384 / +448 / +576 / +640 归 stat 与 task 的属组与时间戳，+512 只给服务 26 回写字体路径，+12288 附近是调用帧，+16384 请求路径（计数字符串），+131072 读写与目录项八位组区（相邻隔 8 位）。+384 及以后归新服务顺序分配，编译器不管理、文档管理；N-3 的服务 74/75 用 +384 回实际读写格数，41–86 与 91 的槽用途已在上表登记，新增服务仍必须登记。
+
+`import obr.in;` 读 `lib/obr.in.mr`，函数体在 `lib/obr.in.obr`，和程序一起交给编译器，不进内核。`obr::in::line()` 不收路径，调用方不传 home，也不写换行字节。它经服务 91 读控制台下一行：行已经在队列里就马上返回，否则等到这一行交出来。成功得到的字符串不含换行。没有更多输入是 `Status::End`，`try` 能接住。这一片不是整库升级。
+
+`import obr.id;` 读 `lib/obr.id.mr`，函数体在 `lib/obr.id.obr`，和程序一起交给编译器，不进内核。`obr::id::uid()`、`euid()`、`gid()` 不收参数。调用方不传 home，也不 `import obr.sys`、`obr.os` 或 `memory`。它们经已经有的系统调用 53、54、55 读出调用者的用户号、有效用户号和组号，返回值是 `long`，和进程凭证是同一组数。home 只留在库实现里。这一片不是整库升级，也不改用户号。
+
+`import obr.words;` 读 `lib/obr.words.mr`，函数体在 `lib/obr.words.obr`，和程序一起交给编译器，不进内核。`obr::words::split(string)` 按空白把一行拆成 `array[string]`。空格、制表、换行和回车是分隔，连续的算一个，开头和结尾丢掉。下标 0 是第一个词，后面是后续参数。空行，或只有这些空白，得到长度为 0 的数组。引号、管道和后台符号没有特殊语法，原样留在词里。调用方不传 home，也不 `import obr.sys`、`obr.os` 或 `memory`。空白用标量相等判断，词用 `sub` 取出，遍历用 `for-in`。不新增指令。正例是 `examples/words-split.obr`：`hello world` 是 `hello` 和 `world`，空行长度是 0。`obr::words::quote(string)` 也返回 `array[string]`，并且是 `@Fails`。双引号成对时，引号里面的空格、制表、换行和回车留在同一个词里，引号本身不留在结果里。引号外面仍按空白切开，连续空白算一个分隔，两头空白丢掉。引号外面没有空白时，引号两边的文本是同一个词。一对空引号是一个空词。引号没有配上对是 `Status::Unclosed`，`try` 能接住。竖线、`&`、单引号和反斜杠这一片仍不做语法，原样留在词里。正例是 `examples/words-quote.obr`：`echo "hello world"` 是 `echo` 和 `hello world`。没有配上的引号被 `try` 接住。`split` 的签名和行为不变。`obr::words::squote(string)` 也返回 `array[string]`，并且是 `@Fails`。单引号成对时，引号里面的空格、制表、换行和回车留在同一个词里，引号本身不留在结果里。只认键盘上的单引号。引号外面仍按空白切开，连续空白算一个分隔，两头空白丢掉。引号外面没有空白时，引号两边的文本是同一个词。一对空引号是一个空词。单引号没有配上对也是 `Status::Unclosed`，`try` 能接住。双引号、竖线、`&` 和反斜杠这一片仍不做语法，原样留在词里。正例是 `examples/words-squote.obr`：`echo 'hello world'` 是 `echo` 和 `hello world`。没有配上的单引号被 `try` 接住。`quote` 的签名和行为不变。`obr::words::quotes(string)` 也返回 `array[string]`，并且是 `@Fails`。同一行里，成对的单引号和成对的双引号都把里面的空白留在同一个词里，引号本身不留在结果里。正在用的那一种配上对之前，另一种引号是内容，留在词里。引号外面仍按空白切开，连续空白算一个分隔，两头空白丢掉。引号外面没有空白时，引号两边的文本是同一个词。一对空引号是一个空词。任何一种引号没有配上对都是 `Status::Unclosed`，`try` 能接住。竖线、`&` 和反斜杠这一片仍不做语法，原样留在词里。正例是 `examples/words-quotes.obr`：`echo 'say "hi there"'` 是 `echo` 和 `say "hi there"`，`echo "say 'hi there'"` 是 `echo` 和 `say 'hi there'`。没有配上的单引号或双引号被 `try` 接住。`split`、`quote`、`squote` 的签名和行为不变。这一片不是整库升级，也不重写 shell。
+
+`import obr.file;` 读 `lib/obr.file.mr`，函数体在 `lib/obr.file.obr`，和程序一起交给编译器，不进内核。`obr::file::append(string path, string text)` 把一段字符串接到文件末尾。原来的正文还在。没有这个路径时建一个文件。路径是目录是 `Status::NotFile`，父目录没有是 `Status::NotDirectory`，`try` 能接住。调用方不传 home，也不 `import obr.sys`、`obr.os` 或 `memory`。库里用已有的成块读写；放得进一窗的新文字只搬一次。不新增指令。`read`、`write`、`copy`、`line` 的签名不变，`write` 仍是整段换掉。正例是 `examples/file-append.obr`：文件里已有 `hello`，追加 `!` 之后读回 `hello!`。这一片不是整库升级。
 
 ## 函数指针 fn(...)（M-F）
 
@@ -430,10 +445,13 @@ Ast 六处类型记录（Expr/Stmt/Param/Field/ConstDecl/Function.ret）各带�
 
 **atomic/fence 编译期管道**：`lib/obr.atomic.mr` 声明 `obr::atomic::load/store/cas/fetchAdd` 与
 `memory::fence()`，外加 `obr::atomic::MemoryOrder` 枚举（Acquire/Release/SeqCst，没有 relaxed）。
-签名面由 `intrinsic/Intrinsic.cpp` 的 `libraryFunction` 认证（地址参数必须是 `volatile long*`，
-cas/fetchAdd 返回旧值）；`sema/CheckerAtomic.cpp` 做编译期校验（常量位址 64 位对齐、内存序必须写
-MemoryOrder 常量）；发射在 `codegen/LowerAtomic.cpp`：atomic.load/store 发 `vld.64`/`vst.64`，
-内存序是编译期标注参数（不进运行时、不占指令）。
+`load` / `store` 的函数体在 `lib/obr.atomic.obr`（同目录清单在完整编译时并进链接），客程序能写出同一份：
+`return *p` 与 `*p = value`。调用处按这份函数体展开成 `vld.64` / `vst.64`，不求值内存序，
+序不进指令。三种序发出的访存相同，不另发栅栏。
+`cas` / `fetchAdd` / `memory::fence` 仍是内建：一份函数体发不出 `-pie` 的 svc 和裸映像的 `dwell 0` 或停机。
+签名面由 `intrinsic/Intrinsic.cpp` 的 `libraryFunction` 认证 `cas` / `fetchAdd` / `fence`
+（地址参数必须是 `volatile long*`，cas/fetchAdd 返回旧值）；`sema/CheckerAtomic.cpp` 做编译期校验
+（常量位址 64 位对齐、内存序必须写 MemoryOrder 常量）。内存序是编译期标注，不进运行时、不进入访存指令。
 
 **atomic/fence 运行时**（本轮落地）：`atomic.cas/fetchAdd` 走监督核信箱服务 84/85——编译器先发
 服务 65 取调用者窗口起点（flat 任务的窗口是 `task.mm.origin`，与 `query(1,8,core)` 的 bound 起点
@@ -442,7 +460,7 @@ MemoryOrder 常量）；发射在 `codegen/LowerAtomic.cpp`：atomic.load/store 
 八核窗口；不访问内存，`+320` 写 0）。`memory::fence()`：guest 映像（`-pie`）发一次轻量 svc 86（ping，
 回复 0），svc 边界由宿主执行 `publishDirty` + `forget-reads`（release+acquire 全屏障）；裸映像/
 内核自身（无 `-pie`）没有监督核可发 svc，走宿主已有的逃逸边界 flush 路径（`dwell 0`，不等待），
-不加 CPU 指令、不改 ZCP1。裸映像/动态库（没有 `-pie` 标记）的 `cas/fetchAdd` 仍编成不可恢复
+不加 CPU 指令、不改 ZCP1。内核 `syscall.obr` 编的是裸映像，它调用的 `memory::fence()` 是 `dwell 0`，不能改成 svc。裸映像/动态库（没有 `-pie` 标记）的 `cas/fetchAdd` 仍编成不可恢复
 停机（没有监督核信箱可发；内核单线程不需要它们）。插件同步见 `Compiler/ObrExtension/`
 （tmLanguage/semanticTokens/hoverDocs/compilerLint）与 `Toolchain/lint-skill-consistency.mjs` 规则表。
 
@@ -544,11 +562,11 @@ obrc lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr lib/obr.oct.obr lib/obr.t
 
 ## 还没有
 
-`system.mr`、`std::rout`、宏。集合没有垃圾回收，集合和映射也没有下标。语言没有 JSON 类型，也没有硬件随机数。
-动态 `.zdll`、包注册表、网络拉取、热重载、版本求解器都不在 P1.5-C 第一片。这一片没有把语言升级或 P2b 标成已经做完。
+`system.mr`、`std::rout`、宏。集合没有垃圾回收。集合没有下标。语言没有 JSON 类型，也没有硬件随机数。
+动态库装载、包注册表、网络拉取、热重载、版本求解器都还没有。清单里的 `zdll` 在完整编译后留下相对路径，仍然不打开、不链进、不下载、不求解版本。
 没有闭包/lambda（函数指针是裸代码地址，上下文显式传结构体指针；绑定方法取址拒绝）。
 `.zdll` / `import` 的版本化继续后置（M-J 不做，沿 Plan 1 决定）；符号命名规则本身是稳定承诺（见「模块系统（M-J）」）。
-atomic.cas/fetchAdd 的信箱服务与 memory::fence 的 svc 下限已落地（服务 84/85/86），单条 atomic.load/store 的缓存动作与窥孔重启仍是运行时余量（清单见「volatile 与原子访问」）。
+atomic.load/store 是客程序能写的 volatile 解引用（`vld.64` / `vst.64`）。cas/fetchAdd 与 memory::fence 按有没有 `-pie` 在编译期选择（服务 84/85/86，裸映像分别是停机和 `dwell 0`）。单条 atomic.load/store 的缓存动作与窥孔重启仍是运行时余量（清单见「volatile 与原子访问」）。
 
 一次编译多个源文件：
 
@@ -560,7 +578,7 @@ obrc main.obr math.obr -o program.zap
 
 `import obr.nas;` 读 `lib/obr.nas.mr`，函数体在 `lib/obr.nas.obr`。使用时要把这个 `.obr` 和程序一起交给编译器，并让 `board.mr`、`memory.mr` 处在搜索路径里。查看、打开、关闭、列目录、创建、删除和改名各用 `offer` 一次做完。列目录记住这一窗，并记下每一项的字节偏移，接着要下一项时不再访问扩展口，也不从应答开头重扫。同一窗里要下一个下标时，`readdirCached` 只核对下标是否落在这一窗，不再把路径逐字节比一遍；这一窗没有该下标时返回 1，调用方再走 `readdirAt`。这一窗里刚取出的修改时间由 `readdirStamp` 读出，上一次查看的修改时间由 `statStamp` 读出，都是 Unix 纪元毫秒。按句柄读取仍用 `carry`，读回的字节直接写到位元线。写入和探活仍用 `xchg`。路径是 `string`，或已经放在位元线上的计数字符串（`statAt`、`openAt`、`readdirAt`、`mkdirAt`、`unlinkAt`、`renameAt`）。`rename` 的两条路径分别放进槽 0 和槽 1。读写缓冲区是线性位地址，相邻八位组相隔 8 位。一次读取从 262144 个八位组起，搬满则加倍，最多 268435456。比这更短的对象一次读完。写入仍走阶段缓冲。一次执行至多 65535，因为应答长度是 16 位；更长的请求由库拆开重复，合计最多 268435456。后面一截失败时，已经写下的前缀留在结果里，这次返回 0。官方库使用扩展口 2，这是标定，不是协议。
 
-`import obr.ui;` 只读 `lib/obr.ui.mr`。`pad`、`span`、`alignStart`、`alignCenter`、`alignEnd`、`align`、`advance`、`textWidth`、`lerp`、`ease`、`rgb` 在调用处收成整数运算。`meter` 用跨度、当前值和最大值算出填充像素，最大值小于 1 或跨度小于 0 时失败。`bar` 先画轨道，再从左边盖上这段填充，宽度和 `meter` 是同一段计算。`Align` 是 `long` 枚举，`Start`、`Center`、`End` 分别是 0、1、2。`rect`、`round`、`ellipse`、`bar`、`glyph`、`text`、`clear`、`clip`、`unclip` 收成 `gpu.accel`，`present` 收成 `gpu.present`。`shift(源 y, 目的 y, 高, 宽)` 收成加速操作 43，把颜色目标里一条横带从源 y 抄到目的 y。四个参数都是整数，调用前转成精确浮点。宽为 0 时用整帧宽。高为 0 时成功且不改像素。负数或越出颜色目标时失败且不改像素。源和目的重叠时按调用前的像素抄写。空出来的像素保持原样。`width` 和 `height` 收成 `query`，座位 3 的字段 0 和 1，读已经发布的帧宽和帧高，不提交绘制。`save`、`translate`、`restore` 维护绘制原点，栈深 32，空栈恢复会失败。`frame` 是帧计数。`key` 读新的按下或重复，`enter` 判断键位名是不是 Enter。屏幕坐标左上为原点，y 向下，绘制会加上当前原点。字号小于 2 时字形步进是 1，否则是字号除以 2 再加 1。多出的 1 像素是字与字之间的空隙，墨仍只占字号的一半。字距使步进小于 1 时失败。`shadow` 给之后的 `text` 和 `glyph` 加 1 到 8 层偏移阴影，越远越淡。`noshadow` 关掉它。`title(字号)` 是标题栏高度，字号小于 1 时失败，否则是字号加 8。`below(顶, 字号)` 是下沿。`hit` 判断点是否在矩形内，宽或高小于 1 时是 0。这三份是整数运算，客程序可以调用。没有对应的 `.obr` 函数体，也不新增中央处理器指令。
+`import obr.ui;` 读 `lib/obr.ui.mr`，函数体在 `lib/obr.ui.obr`，导入时自动并进这次链接。`pad`、`span`、`alignStart`、`alignCenter`、`alignEnd`、`align`、`advance`、`textWidth`、`lerp`、`ease`、`rgb` 是普通整数运算。`meter` 用跨度、当前值和最大值算出填充像素，最大值小于 1 或跨度小于 0 时失败。`bar` 先画轨道，再从左边盖上这段填充，宽度和 `meter` 是同一段计算。`Align` 是 `long` 枚举，`Start`、`Center`、`End` 分别是 0、1、2。`rect`、`round`、`ellipse`、`bar`、`glyph`、`text`、`clear`、`clip`、`unclip` 收成 `gpu.accel`，`present` 收成 `gpu.present`。`shift(源 y, 目的 y, 高, 宽)` 收成加速操作 43，把颜色目标里一条横带从源 y 抄到目的 y。四个参数都是整数，调用前转成精确浮点。宽为 0 时用整帧宽。高为 0 时成功且不改像素。负数或越出颜色目标时失败且不改像素。源和目的重叠时按调用前的像素抄写。空出来的像素保持原样。`width` 和 `height` 收成 `query`，座位 3 的字段 0 和 1，读已经发布的帧宽和帧高，不提交绘制。`save`、`translate`、`restore` 维护绘制原点，栈深 32，空栈恢复会失败。`frame` 是帧计数。`key` 读新的按下或重复，`enter` 判断键位名是不是 Enter。屏幕坐标左上为原点，y 向下，绘制会加上当前原点。字号小于 2 时字形步进是 1，否则是字号除以 2 再加 1。多出的 1 像素是字与字之间的空隙，墨仍只占字号的一半。字距使步进小于 1 时失败。`shadow` 给之后的 `text` 和 `glyph` 加 1 到 8 层偏移阴影，越远越淡。`noshadow` 关掉它。`title(字号)` 是标题栏高度，字号小于 1 时失败，否则是字号加 8。`below(顶, 字号)` 是下沿。`hit` 判断点是否在矩形内，宽或高小于 1 时是 0。这三份是整数运算，客程序可以调用。`clear`、`unclip`、`present` 的函数体整段是 `__zap__`，调用处先放参数再贴上。其余公开函数是普通 Obr 函数体。不新增中央处理器指令。
 
 `import obr.font;` 只读 `lib/obr.font.mr`。`face`、`select`、`draw` 收成已有的 `gpu.accel`，操作码分别是 40、41、42。整数先 `itof`。`face` 的结果在 `r0`。不解码 UTF-8，也不走固件的 8×8 点阵。没有对应的 `.obr` 函数体。
 
@@ -581,7 +599,7 @@ obrc main.obr math.obr -o program.zap
 1. 各输入 `.obr` 所在目录、每个 `-I` 目录、编译器旁的 `lib/`（及上一级 `lib/`）里的**平铺** `名字.mr`（现状）；
 2. 同目录集合里的**点映射子目录** `名字/的/路径.mr`：`import obr.math` 会在同一批目录里找 `obr.math.mr`，再找 `obr/math.mr`；`import pkg.greeting` 找 `pkg/greeting.mr`。
 
-平铺与包目录两种形态**同属一个模块名**；同名两份同时存在即报「模块名对应了两个头文件」（跨目录同理）。`import lib.a` 在没有平铺文件时解析 `lib/a.mr`；`import obr.sys` 仍解析搜索路径上的平铺 `obr.sys.mr`，`import obr.math` 仍解析编译器旁 `lib/obr.math.mr`。运行时路径规则不变：模块名就是 `import` 的名字，`#DYN` 程序进入 `main` 前仍装 `/lib/模块名.zdll`（扁平 `lib/obr.*.mr` 与 `/lib/obr.*.zdll` 原样保留）。P1.5-C 第一片不把用户目录里的 `obr.*` 一律拒绝：`ZerOS-PRO/Resource/User/obr.sys.mr` 必须继续能被 `import obr.sys` 找到。包注册表还不在这一片。
+平铺与包目录两种形态**同属一个模块名**；同名两份同时存在即报「模块名对应了两个头文件」（跨目录同理）。`import lib.a` 在没有平铺文件时解析 `lib/a.mr`；`import obr.sys` 仍解析搜索路径上的平铺 `obr.sys.mr`，`import obr.math` 仍解析编译器旁 `lib/obr.math.mr`。运行时路径规则不变：模块名就是 `import` 的名字，`#DYN` 程序进入 `main` 前仍装 `/lib/模块名.zdll`（扁平 `lib/obr.*.mr` 与 `/lib/obr.*.zdll` 原样保留）。清单里的 `zdll` 行在完整编译后留下相对路径，不改这条装载规则。P1.5-C 第一片不把用户目录里的 `obr.*` 一律拒绝：`ZerOS-PRO/Resource/User/obr.sys.mr` 必须继续能被 `import obr.sys` 找到。包注册表还不在这一片。
 
 ### `.mr` 的 import 与转发声明
 
@@ -612,11 +630,13 @@ obrc main.obr math.obr -o program.zap
 
 无 `#LINK` = 同一编译单元内全见；`#LINK` 继续作为**收窄白名单**：`/文件名.obr` 限制调用方文件能调的跨文件函数，`/` 通配全部；按调用方的文件名匹配，行尾回车不参与。内核 12–14 项互指白名单原样保留——内核分层正是这个机制的用例。`#LINK` 不改变模块查找、`.mr` import 或 `private` 的语义；两者正交。
 
-### 只读清单（P1.5-C 第一片）
+### 只读清单
 
-这一片只做模块解析和只读清单。动态 `.zdll`、包注册表、网络、热重载、版本求解器都不做，也不表示语言升级或 P2b 已经完成。
+模块解析和只读清单已经合入。完整编译时，清单还可以有一行本地动态库的相对路径。检查通过后，这条相对路径留在这次编译里，标准输出可以读回。动态库装载、包注册表、网络拉取、热重载、版本求解都还没有。
 
-头文件旁边可以有同名 `.manifest`：`lib/a.mr` 旁边是 `lib/a.manifest`。编译器只读，不写。没有清单时，实现 `.obr` 仍要出现在命令行上，旧的平铺 `import math` 加 `math.obr` 照旧能编过。
+头文件旁边可以有同名 `.manifest`：`lib/a.mr` 旁边是 `lib/a.manifest`。编译器只读，不写。没有清单时，实现 `.obr` 仍要出现在命令行上，旧的平铺 `import math` 加 `math.obr` 照旧能编过。没有 `zdll` 行的旧清单，链接行为和以前一样。任何 Obr 程序都能用，不是内核专用形式。
+
+没有 `zdll` 行时：
 
 ```text
 # 路径相对本文件
@@ -624,10 +644,34 @@ module lib.a
 impl a.obr
 ```
 
+有本地动态库路径时，在同一份清单里加一行。路径相对这份清单，正例是旁边的文件名：
+
+```text
+# 路径相对本文件
+module lib.a
+impl a.obr
+zdll a.zdll
+```
+
+拒绝例：
+
+```text
+zdll ../a.zdll
+zdll /tmp/a.zdll
+zdll C:/a.zdll
+zdll
+zdll a.zdll
+zdll b.zdll
+registry local
+url http://example.invalid/a.zdll
+version 1
+```
+
 - `module` 只能有一行，且必须等于 import 名。重复报「清单里的模块重复」。
-- `impl` 是相对清单的 `.obr`，完整编译（不带 `-c`）时并进同一次链接。`-c` 不读清单。
-- `..` 报「清单路径不能包含 ..」；绝对路径报「清单路径不能是绝对路径」。
+- `impl` 是相对清单的 `.obr`，完整编译（不带 `-c`）时并进同一次链接。文件必须存在。`-c` 不读清单。
+- 路径里某一段是 `..` 报「清单路径不能包含 ..」。以 `/`、`\` 开头，或盘符后紧跟 `/`、`\`，报「清单路径不能是绝对路径」。空路径、空段、只有 `.` 报「清单路径不合法」。
+- `zdll` 至多一行。再写一行报「清单里的 zdll 重复」，两个路径不一样也算写两次。完整编译检查通过后留下这条相对路径，就是清单里写的那一串，不拼目录、不改写。标准输出一行 `zdll 模块名 相对路径`。正例 `zdll a.zdll` 读回 `a.zdll`。没有这一行就不写、也不改链接。`-c` 不读清单，所以也不留下路径、不写这一行。留下之后仍然不打开文件，不要求文件已经存在，不检查后缀，不链进程序，不下载，不求解版本，不热重载。路径也不写进程序二进制。
 - 模块名里的 `/`、`\`、空段和 `..` 报「模块名不合法」。
 - 同一目录的平铺 `dup.mod.mr` 和目录 `dup/mod.mr`，或两个 `-I` 各有一份 `lib/a.mr`，都报「模块名对应了两个头文件」。
-- `version`、`zdll`、`registry`、`url` 报「清单里有不认识的字段」。
-- 任何 Obr 程序都能用，不是内核专用形式。头文件再 `import`、且源文件没有直接 import 的模块，会插到导入者前面再装。已经出现在源文件 import 里的头保持原来的顺序。
+- `version`、`registry`、`url` 仍报「清单里有不认识的字段」。
+- 头文件再 `import`、且源文件没有直接 import 的模块，会插到导入者前面再装。已经出现在源文件 import 里的头保持原来的顺序。运行时 `#DYN` 仍装 `/lib/模块名.zdll`，清单里的 `zdll` 不改这条规则。

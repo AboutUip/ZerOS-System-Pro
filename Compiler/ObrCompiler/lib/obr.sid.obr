@@ -1,0 +1,53 @@
+/* 开发者读出进程会话号，或让调用者成为自己的会话首领。
+   调用方写 own()、of(pid) 或 lead()，不写 home，也不写系统调用号。
+   own 只问调用者自己。of 只问给定进程的进程会话号。
+   lead 只让调用者成为自己的会话首领。
+   这一文件不读登录会话表，不改那张表，不派生，不打开路径，不画画面。
+   own 和 of 不改会话，也不改进程组。
+   lead 把调用者的进程号写进会话号和进程组号。
+   不改 obr.sys、obr.proc、obr.group、obr.session、obr.id 的签名。
+   系统调用 143 和 142 留在这一模块。
+   own 的第一个参数固定是 0，其余五个也是 0。
+   of 把进程号放在第一个参数，其余五个是 0。
+   lead 的六个参数都是 0。调用者不送进程号。
+   调用方看不见 home，这一层也不取 home。
+   own 在活着的进程上不失败，不另设状态。
+   of 在内核交回 -3 时失败，状态是 Missing。其余负数收成 Denied。
+   lead 不失败，不另设状态。返回的 long 就是调用者的进程号。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.sid;
+import obr.sys;
+
+deRfun obr::sid::own(): long {
+  /* 系统调用 143 的返回值就是调用者的进程会话号。
+     第一个参数是 0，内核换成当前进程号。这里不送非 0 的进程号。
+     其余五个参数是 0。号码留在库里。不是状态码。 */
+  return obr::sys::invoke(143L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::sid::of(long pid): long {
+  /* (1) 进程号原样送进去。负数在这里不比较、不拒绝。
+     低于 1、高于 512、槽对不上，都交给系统调用 143。 */
+  long sid = obr::sys::invoke(143L, pid, 0L, 0L, 0L, 0L, 0L);
+  /* (2) -3 是进程号低于 1、高于 512，或这个槽不是这个进程。
+     收成这一片的 Missing，号码 49。-3 本身不交回调用方。 */
+  if (sid == -3L) {
+    throw fail.of(obr::sid::Status::Missing);
+  }
+  /* (3) 其余负数收成 Denied，号码 -1。不另加状态。
+     0 和正数不走这里。 */
+  if (sid < 0L) {
+    throw fail.of(obr::sid::Status::Denied);
+  }
+  /* (4) 非负的返回值就是这个进程的进程会话号。
+     0 也是真实会话号，照样返回，不抛出。 */
+  return sid;
+}
+
+deRfun obr::sid::lead(): long {
+  /* 系统调用 142 的返回值就是调用者的进程号。
+     六个参数都是 0。内核用当前进程，不从调用方取进程号。
+     这个进程号现在既是会话号，也是进程组号。号码留在库里。不是状态码。 */
+  return obr::sys::invoke(142L, 0L, 0L, 0L, 0L, 0L, 0L);
+}

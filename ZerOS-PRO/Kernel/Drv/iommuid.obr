@@ -1,0 +1,37 @@
+/* 只读 ZIOMMU1 窗口的 32 位 DOMAIN_COUNT，判断是不是已经公布的 16。
+   不写寄存器，不建页表，不绑定域，不发起失效，也不登记 IRQ。
+   MachineSpec 的占位页不是这扇 BAR。基址对不上就关闭，不去读那一页，也不空等。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+
+/* DOMAIN_COUNT 是 MMIO。同一地址要逐次读，不能被合并成一次。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝，身份就变成总线错误。 */
+deRfun iommuidLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* 字节偏移换成位距后再加到公布的窗口位址上。偏移仍相对这一窗，不另选一个基址。 */
+deRfun iommuidAt(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return iommuidLoad(base + byteOffset * step);
+}
+
+/* 窗口对不上就关闭，并且不发这次读。对上了只读一次 DOMAIN_COUNT。
+   读到的数不是 16 也关闭。调用方要看见读到的字，所以对上之后对不上也原样留下。 */
+deRfun iommuidIdentify(long baseBit, long* seen): long {
+  long wantBase = (long)IommuidMmio::BarBase;
+  if (baseBit != wantBase) {
+    *seen = 0L;
+    return (long)IommuidResult::Closed;
+  }
+  long count = iommuidAt((long)IommuidReg::DomainCount);
+  long want = (long)IommuidCount::Published;
+  *seen = count;
+  if (count != want) {
+    return (long)IommuidResult::Closed;
+  }
+  return (long)IommuidResult::Ok;
+}

@@ -1,0 +1,58 @@
+/* 开发者按会话表的原始下标读出状态字。
+   沙盒替身在系统调用 151 上：下标 0 写状态字 1 并交回 0，下标 7 写状态字 2 并交回 0。
+   下标 7 若得到 1，就不是这一槽的状态字。1 只属于下标 0。
+   下标 -1 和下标 8 交回 -22，state 必须失败，而且是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 count，不改 pid，不改 user，不改 tty，不改 sid，也不改已有签名。只取字节偏移 32 的那个字。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/session-state.obr examples/session-state-host.obr lib/obr.session.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/session-state.obr lib/obr.session.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.session;
+
+deRfun main(): int {
+  try {
+    long first = obr::session::state(0L);
+    if (first != 1L) {
+      return 2;
+    }
+    long seventh = obr::session::state(7L);
+    /* 状态字 1 只属于下标 0。下标 7 得到 1，就是读错字、沿用上一槽，或把别的字交了回去。 */
+    if (seventh == 1L) {
+      return 8;
+    }
+    if (seventh != 2L) {
+      return 3;
+    }
+    try {
+      /* 负数下标必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::session::state(-1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::session::Status] status = (obr::session::Status)bad.code;
+      if (status != obr::session::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 大于 7 的表下标。成功返回说明没有收成 Missing。 */
+      obr::session::state(8L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::session::Status] status = (obr::session::Status)bad.code;
+      if (status != obr::session::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

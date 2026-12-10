@@ -1,0 +1,101 @@
+/* 回滚夹具。不启动内核，也不读扩展口。
+   用和整屏换行相同的顺序写超过一屏的行：滚出顶部的那一行交给 conscroll，
+   再喂一个向上的滚轮字，核对屏幕顶行变成更早的那一行，然后向下滚回底部。
+   顶行的格子来自 conScrollSource，和 conPaintRow 画第 0 行时读的是同一处。 */
+import conscroll;
+import memory;
+
+const long Rows = 4L;
+const long Ring = 4194304L;
+const long Scratch = 8388608L;
+const long Live = 10485760L;
+const long Witness = 9000000L;
+
+deRfun liveGet(long row): long {
+  return memory::load64(Live + row * 64L);
+}
+
+deRfun liveSet(long row, long ch): void {
+  memory::store64(ch, Live + row * 64L);
+}
+
+/* 光标已经在底行时，先写下这个字，再把顶行收进回滚，屏幕上的行整体上移。 */
+deRfun pushLine(long ch, long row): long {
+  liveSet(row, ch);
+  if (row != Rows - 1L) {
+    return row + 1L;
+  }
+  memory::store32(liveGet(0L), Scratch);
+  conScrollSave(1L, Scratch, Scratch + 5120L);
+  conScrollNote();
+  liveSet(0L, liveGet(1L));
+  liveSet(1L, liveGet(2L));
+  liveSet(2L, liveGet(3L));
+  liveSet(3L, 0L);
+  return row;
+}
+
+/* 屏幕第 0 行的第一个格子。回滚里的行和活动网格走同一条来源。 */
+deRfun topChar(): long {
+  long live = 0L;
+  long cell = 0L;
+  long len = 0L;
+  long attr = 0L;
+  long kind = conScrollSource(0L, live, cell, len, attr);
+  if (kind == 1L) {
+    return memory::load32(cell);
+  }
+  return liveGet(live);
+}
+
+deRfun fail(long code, long saw): long {
+  memory::store64(saw, Witness);
+  return code;
+}
+
+deRfun main(): long {
+  conScrollBind(Ring);
+  conScrollRows(Rows);
+  /* (1) A 到 F 六行，屏幕只有 4 行。滚出去的是 A B C，顶行应是 D。 */
+  long row = 0L;
+  long n = 0L;
+  while (n < 6L) {
+    row = pushLine(65L + n, row);
+    n = n + 1L;
+  }
+  if (conScrollCount() != 3L) {
+    return fail(1L, conScrollCount());
+  }
+  if (topChar() != 68L) {
+    return fail(6L, topChar());
+  }
+  /* (2) 向上的滚轮字：低 16 位是 -1 的补码。顶行应从 D 变成更早的 C。 */
+  if (conScrollWheel(65535L) != 1L) {
+    return fail(7L, conScrollBack());
+  }
+  if (conScrollBack() != 1L) {
+    return fail(3L, conScrollBack());
+  }
+  if (topChar() != 67L) {
+    return fail(2L, topChar());
+  }
+  /* (3) 视图停在 C 上时再写一行 G。新行只记进去，顶行仍是 C。 */
+  row = pushLine(71L, row);
+  if (conScrollBack() != 2L) {
+    return fail(9L, conScrollBack());
+  }
+  if (topChar() != 67L) {
+    return fail(8L, topChar());
+  }
+  /* (4) 向下滚一屏，停在最新内容上。这时顶行是 E。 */
+  if (conScrollWheel(4L) != 1L) {
+    return fail(5L, conScrollBack());
+  }
+  if (conScrollBack() != 0L) {
+    return fail(5L, conScrollBack());
+  }
+  if (topChar() != 69L) {
+    return fail(4L, topChar());
+  }
+  return 0L;
+}

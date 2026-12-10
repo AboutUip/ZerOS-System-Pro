@@ -1,0 +1,66 @@
+/* 沙盒替身。只和 session-tty.obr 一起编，不是库，也不进客根。
+   真实部署里终端节点号由 obr.sys 的 invoke 发出系统调用 151。这里不发。
+   号码是 151 时：下标 0 在字节偏移 16 写下节点号 16 并交回 0，下标 7 写下 17 并交回 0。
+   下标 0 的其余六个字写成不是 16 的数。tty 若读错偏移，tty(0) 就对不上 16。
+   下标 7 的其余六个字写成不是 16、也不是 17 的数。tty(7) 若得到 16，例子不接受。
+   两槽的状态字都写成 2。状态不是 1 时，这一份节点号仍然交回。
+   下标 -1 和下标 8 交回 -22，不写这七个字，不让 tty 成功。
+   字节地址必须是 bytes(home()) / 8。
+   原生映像从位地址 0 铺开，会盖住 131072。home 改到编译器栈下面的空档，窗口才不会写进代码。
+   别的号码不是这次读取。
+   节点号只写在缓冲里，不收成路径字符串。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  if (nr != 151L) {
+    return -1L;
+  }
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  if (a1 != expect) {
+    return -1L;
+  }
+  /* 小于 0 或大于 7 都是 -22。-1 和 8 在这里。不写七个字，tty 不能成功。 */
+  if (a0 < 0L || a0 > 7L) {
+    return -22L;
+  }
+  /* 这份替身只种下标 0 和下标 7。例子不读其余槽。 */
+  if (a0 != 0L && a0 != 7L) {
+    return -22L;
+  }
+  long bit = a1 * 8L;
+  if (a0 == 0L) {
+    *(long*)bit = 1000L;
+    *(long*)(bit + 64L) = 0L;
+    *(long*)(bit + 128L) = 16L;
+    *(long*)(bit + 192L) = 24L;
+    *(long*)(bit + 256L) = 2L;
+    *(long*)(bit + 320L) = 40L;
+    *(long*)(bit + 384L) = 48L;
+    return 0L;
+  }
+  *(long*)bit = 7L;
+  *(long*)(bit + 64L) = 1000L;
+  *(long*)(bit + 128L) = 17L;
+  *(long*)(bit + 192L) = 25L;
+  *(long*)(bit + 256L) = 2L;
+  *(long*)(bit + 320L) = 41L;
+  *(long*)(bit + 384L) = 49L;
+  return 0L;
+}

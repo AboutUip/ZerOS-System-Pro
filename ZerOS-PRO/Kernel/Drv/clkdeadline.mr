@@ -1,0 +1,25 @@
+/* 设置比较器的绝对纳秒期限，读回已经提交的期限，并读到点状态。
+   比较仍按单调纳秒。取消后，时间越过旧期限也不再报告。
+   不投递向量，不空等，不改时钟偏移。驱动阶段还没有做完。
+   寄存器字节偏移在 clk.mr，这里不再写一套。 */
+enum ClkCommand: long {
+  Set = 1,
+  Cancel = 2
+}
+
+/* STATUS 里客机能看见的位。Quiet 是一位都没有，不是另一条命令。 */
+enum ClkStatus: long {
+  Quiet = 0,
+  Armed = 1,
+  Stopped = 2,
+  Pending = 4
+}
+
+/* 两个半字写完再 Set。读回的是已经提交的绝对期限，不是还停在暂存里的半字。 */
+deRfun clkDeadlineSet(long absolute): long;
+/* 低半字和高半字拼成上一次 Set 留下的绝对纳秒。 */
+deRfun clkDeadline(long* absolute): long;
+/* 读这一次，设备才用当前单调纳秒核对期限。Pending 表示到点。 */
+deRfun clkStatus(long* bits): long;
+/* 解除武装并清掉已经粘住的到点。旧期限的数字还在。 */
+deRfun clkCancel(): long;

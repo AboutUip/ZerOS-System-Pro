@@ -344,7 +344,7 @@ namespace parse {
       return expr;
     }
     if (eat(Tok::LParen)) {
-      if (looksLikePointerCast() || looksLikeScalarCast()) {
+      if (looksLikePointerCast() || looksLikeScalarCast() || looksLikeNamedCast()) {
         const ParsedType parsed = parseType();
         expect(Tok::RParen, "转换缺少 )");
         Expr expr;

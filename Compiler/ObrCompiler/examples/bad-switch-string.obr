@@ -1,0 +1,12 @@
+/* 重复的字符串 case 编译失败。 */
+deRfun main(): int {
+  string cmd = "ls";
+  switch (cmd) {
+    case "ls":
+      return 1;
+    case "ls":
+      return 2;
+    default:
+      return 0;
+  }
+}

@@ -1,0 +1,58 @@
+/* 开发者按活着的进程下标读出父进程号。
+   沙盒替身在系统调用 155 上：下标 0 写父进程号 1 并交回 0，下标 1 写父进程号 1000 并交回 0。
+   下标 1 的进程号写成 1。parent(1) 若读到 1，就不是父进程号。
+   下标 -1 和下标 2 交回 -22，parent 必须失败，而且是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 count，不改 pid，也不改已有签名。只取字节偏移 8 的那个字。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/live-parent.obr examples/live-parent-host.obr lib/obr.live.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/live-parent.obr lib/obr.live.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.live;
+
+deRfun main(): int {
+  try {
+    long first = obr::live::parent(0L);
+    if (first != 1L) {
+      return 2;
+    }
+    long second = obr::live::parent(1L);
+    /* 下标 0 的父进程号是 1，下标 1 的进程号也写成 1。读错字或沿用上一份都不能过。 */
+    if (second == 1L) {
+      return 8;
+    }
+    if (second != 1000L) {
+      return 3;
+    }
+    try {
+      /* 负数下标必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::live::parent(-1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::live::Status] status = (obr::live::Status)bad.code;
+      if (status != obr::live::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 越过最后一份活着的进程。成功返回说明没有收成 Missing。 */
+      obr::live::parent(2L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::live::Status] status = (obr::live::Status)bad.code;
+      if (status != obr::live::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

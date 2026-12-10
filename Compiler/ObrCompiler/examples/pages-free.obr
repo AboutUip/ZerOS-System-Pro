@@ -1,0 +1,44 @@
+/* 开发者读出自己的空闲物理页数。
+   沙盒替身在系统调用 156 上：第一次在字节偏移 0 写下 64、偏移 8 写下 40，并交回 0。
+   free() 必须是 40。读到 64 说明拿了总页数，不接受。
+   第二次交回 -14，free() 必须失败，而且是 Denied，不能成功返回。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 total，不改已有签名。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/pages-free.obr examples/pages-free-host.obr lib/obr.pages.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/pages-free.obr lib/obr.pages.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.pages;
+
+deRfun main(): int {
+  try {
+    long free = obr::pages::free();
+    /* 64 是偏移 0 的总页数。拿它当空闲页就是读错了字。 */
+    if (free == 64L) {
+      return 2;
+    }
+    if (free != 40L) {
+      return 3;
+    }
+    try {
+      /* 第二次必须失败。成功返回说明没有收成 Denied。 */
+      obr::pages::free();
+      return 4;
+    } catch (fail bad) {
+      var[obr::pages::Status] status = (obr::pages::Status)bad.code;
+      if (status != obr::pages::Status::Denied) {
+        return 5;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

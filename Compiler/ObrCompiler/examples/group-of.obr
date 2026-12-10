@@ -1,0 +1,82 @@
+/* 开发者读出给定进程的进程组号。
+   沙盒替身在系统调用 141、其余五个参数都是 0 时：
+   第一个参数 1000 交回 1000，第一个参数 7 交回 3，
+   第一个参数 1 交回 0，第一个参数 8 交回 -1，
+   第一个参数 999 和 -1 交回 -3。
+   of(1000) 必须是 1000。of(7) 必须是 3。1000 不能当成 of(7) 的组号。
+   of(1) 必须是 0。0 是真实组号，不能抛出。
+   999 和 -1 必须是 Missing，不能成功。
+   8 的调用交回 -1，必须收成 Denied，不能成功，也不能是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 own，也不改已有签名。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/group-of.obr examples/group-of-host.obr lib/obr.group.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/group-of.obr lib/obr.group.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.group;
+
+deRfun main(): int {
+  try {
+    long wide = obr::group::of(1000L);
+    if (wide != 1000L) {
+      return 2;
+    }
+    long small = obr::group::of(7L);
+    /* 1000 只属于进程 1000。进程 7 得到 1000，就不是这一组。 */
+    if (small == 1000L) {
+      return 8;
+    }
+    if (small != 3L) {
+      return 3;
+    }
+    try {
+      /* 0 是真实组号。抛出说明把 0 当成了失败。 */
+      long zero = obr::group::of(1L);
+      if (zero != 0L) {
+        return 10;
+      }
+    } catch (fail zeroBad) {
+      return 11;
+    }
+    try {
+      /* 999 必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::group::of(999L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 负数进程号必须送进调用。成功返回说明调用前就拒绝了，或没有收成 Missing。 */
+      obr::group::of(-1L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Missing) {
+        return 7;
+      }
+    }
+    try {
+      /* 调用交回 -1。成功返回说明没有收成 Denied。 */
+      obr::group::of(8L);
+      return 12;
+    } catch (fail bad) {
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Denied) {
+        return 13;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

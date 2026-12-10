@@ -1,0 +1,63 @@
+/* 开发者等待若干毫秒，不必 import obr.os。
+   ms(10) 让替身记下 10。ms(0) 成功，并再记下一次 0。
+   ms(-1) 是 obr::wait::Status::Missing，条数不再增加。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   记下的毫秒从替身写下的位地址读回。那不是窗口，也不是 home。
+   沙盒里要和 wait-host.obr 一起编。替身看见 dwell 就记下毫秒并马上返回，不睡觉。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/wait-ms.obr examples/wait-host.obr lib/obr.wait.obr
+   和真实 obr.os、obr.proc 一起编（只检查能编过，不启动机器，不调用真实 dwell）：
+   obrc examples/wait-ms.obr lib/obr.wait.obr lib/obr.os.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.wait;
+
+/* 替身把条数和每一笔放在这里。位地址，相邻一笔隔 64 位。 */
+const long AskedCount = 125829120L;
+const long AskedLog = 125829184L;
+
+/* 读回第 index 次等待要的毫秒。下标 0 是第一笔。 */
+deRfun asked(long index): long {
+  long* slot = (long*)(AskedLog + index * 64L);
+  return *slot;
+}
+
+deRfun main(): int {
+  try {
+    obr::wait::ms(10L);
+  } catch (fail unexpected) {
+    return 2;
+  }
+  long* count = (long*)AskedCount;
+  if (*count != 1L) {
+    return 3;
+  }
+  if (asked(0L) != 10L) {
+    return 4;
+  }
+  try {
+    obr::wait::ms(0L);
+  } catch (fail unexpected) {
+    return 5;
+  }
+  if (*count != 2L) {
+    return 6;
+  }
+  if (asked(1L) != 0L) {
+    return 7;
+  }
+  try {
+    obr::wait::ms(-1L);
+    return 8;
+  } catch (fail caught) {
+    var[obr::wait::Status] status = (obr::wait::Status)caught.code;
+    if (status != obr::wait::Status::Missing) {
+      return 9;
+    }
+  }
+  if (*count != 2L) {
+    return 10;
+  }
+  return 0;
+}

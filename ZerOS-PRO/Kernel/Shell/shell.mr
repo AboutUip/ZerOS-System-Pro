@@ -1,0 +1,6 @@
+/* 引导壳的最小交互面。不是用户态 /os/sh。
+   shellInit 只做一次自检，失败码保持原意。
+   shellTurn 给监督循环每轮调用一次：没有提示符就写 "$ "，
+   凑满一整行才处理这一行，然后返回。不做管道、重定向和后台作业。 */
+deRfun shellInit(): long;
+deRfun shellTurn(): long;

@@ -1,0 +1,28 @@
+/* 开发者列目录，并读出、改掉当前目录。
+   不替换 obr.proc：list、readdir、stat、getcwd、chdir 的 home 签名保持原样。
+   路径是 string，不是位地址。返回的是名字或一条路径，不是窗口里的记录。
+   失败是 @Fails，状态用 Status 的枚举名。不在这里做 stat 的完整结构，
+   也不递归进子目录。这一片不是整库升级。 */
+namespace obr {
+namespace dir {
+/* 列这一层时调用方能看见的状态。数值跟客机 stat/list 已有的状态对齐。
+   Missing 是服务 4 的 2（没有这个路径）。服务 34 的 2 是列完，库内部消化，
+   不会装进这个枚举交出去。Again 是 14，不是 -14。认不出的状态是 Io。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 2,
+  NotDirectory = 3,
+  Io = 5,
+  Name = 6,
+  Full = 7,
+  Argument = 13,
+  Again = 14
+}
+/* 列出 path 这一层的名字，顺序跟内核交回的记录一致。空目录是空列表，不是失败。 */
+@Fails deRfun names(string path): list[string];
+/* 读出当前目录的绝对路径。路径里没有 . 和 ..。 */
+@Fails deRfun current(): string;
+/* 把当前目录改成 path。没有这个路径、路径不是目录，都失败。失败时当前目录不动。 */
+@Fails deRfun change(string path): void;
+}
+}

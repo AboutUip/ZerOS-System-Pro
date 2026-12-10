@@ -1,0 +1,141 @@
+/* 开发者加入同一会话里的另一个进程组。
+   调用前进程组号是 4，会话号是 1。
+   沙盒替身在系统调用 140、第一个参数是 0、后四个参数是 0 时：
+   组号 7 把进程组记成 7，会话号保持 1，交回 0。
+   组号 8 交回 -1，不改进程组。
+   组号 999 交回 -3，不改进程组。
+   组号 -1 交回 -22，不改进程组。
+   第二个参数是 0 时，替身交回 -1，不交回 0、-3 或 -22，也不改进程组。
+   join(7) 必须成功。记下的进程组号必须是 7。会话号必须仍是 1。
+   join(8) 必须是 Denied。进程组必须仍是 7。
+   join(999) 必须是 Missing，号码 48。进程组必须仍是 7。
+   join(-1) 必须是 Argument，号码 52。负数要送进调用。进程组必须仍是 7。
+   join(0) 必须是 Argument，号码 52，并且替身没有被调用。
+   组号 0 若进了替身，替身交回的不是 -22，这里就会得到 Denied，而不是 Argument。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 self，不改 own，不改 of，也不改已有签名。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/group-join.obr examples/group-join-host.obr lib/obr.group.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/group-join.obr lib/obr.group.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.group;
+
+/* 替身把进程组号、会话号和调用次数放在这里。位地址，相邻一笔隔 64 位。
+   这不是窗口，也不是 home。名字和替身里的常量分开，编译单元不能重复。 */
+const long NotedPgid = 67108864L;
+const long NotedSid = 67108928L;
+const long NotedCalls = 67108992L;
+const long NotedZero = 67109056L;
+
+deRfun main(): int {
+  long* group = (long*)NotedPgid;
+  long* session = (long*)NotedSid;
+  long* calls = (long*)NotedCalls;
+  long* zero = (long*)NotedZero;
+  /* 4 是改之前的进程组号。1 是会话号。这次加入不该改会话号。 */
+  *group = 4L;
+  *session = 1L;
+  *calls = 0L;
+  *zero = 0L;
+  try {
+    try {
+      obr::group::join(7L);
+    } catch (fail bad) {
+      return 2;
+    }
+    if (*group != 7L) {
+      return 3;
+    }
+    if (*session != 1L) {
+      return 4;
+    }
+    if (*calls != 1L || *zero != 0L) {
+      return 5;
+    }
+    try {
+      /* 8 和当前进程不是同一会话。成功返回说明没有收成 Denied。 */
+      obr::group::join(8L);
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 7;
+      }
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Denied) {
+        return 8;
+      }
+    }
+    /* 会话不同不能把进程组改成 8，会话号也不能变。 */
+    if (*group != 7L) {
+      return 9;
+    }
+    if (*session != 1L) {
+      return 10;
+    }
+    if (*calls != 2L) {
+      return 11;
+    }
+    try {
+      /* 999 必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::group::join(999L);
+      return 12;
+    } catch (fail bad) {
+      if (bad.code != 48L) {
+        return 13;
+      }
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Missing) {
+        return 14;
+      }
+    }
+    if (*group != 7L || *calls != 3L) {
+      return 15;
+    }
+    try {
+      /* 负数必须送进调用，再收成 Argument。成功返回说明调用前就拒绝了。 */
+      obr::group::join(-1L);
+      return 16;
+    } catch (fail bad) {
+      if (bad.code != 52L) {
+        return 17;
+      }
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Argument) {
+        return 18;
+      }
+    }
+    if (*group != 7L || *session != 1L || *calls != 4L || *zero != 0L) {
+      return 19;
+    }
+    long callsBefore = *calls;
+    try {
+      /* 组号 0 必须在调用前失败。成功或 Denied 都说明送进了替身，或没有收成 Argument。 */
+      obr::group::join(0L);
+      return 20;
+    } catch (fail bad) {
+      if (bad.code != 52L) {
+        return 21;
+      }
+      var[obr::group::Status] status = (obr::group::Status)bad.code;
+      if (status != obr::group::Status::Argument) {
+        return 22;
+      }
+    }
+    if (*calls != callsBefore || *zero != 0L) {
+      return 23;
+    }
+    if (*group != 7L || *session != 1L) {
+      return 24;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

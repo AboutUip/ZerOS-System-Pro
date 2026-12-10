@@ -1,0 +1,114 @@
+/* 读出一个文件描述符背后的 32 位方式字。
+   沙盒替身只接受系统调用 23，并且后四个参数都是 0。
+   mode(1) 在字节偏移 16 写下 420，在字节偏移 20 写下 1，在字节偏移 40 写下 100，交回 0。
+   例子必须看到 420。看到 100 说明拿了文件长度，看到 1 说明拿了下一个 32 位字，这一例不接受。
+   mode(0) 在字节偏移 16 写下 0，在字节偏移 20 写下 1，在字节偏移 40 写下 420，交回 0。
+   例子必须看到 0，并且不抛。看到 420 说明拿了文件长度，看到 1 说明拿了下一个 32 位字，这一例不接受。
+   mode(2) 交回 -9，不写缓冲区。必须是 Denied，号码 -1。
+   mode(-1) 交回 -9。必须是 Denied，号码 -1。
+   mode(3) 交回 -14。必须是 Denied，号码 -1。原来的 -14 不能交出去。
+   描述符原样送进调用，包括 0 和负数。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不收成 Full，也不收成 Argument。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-mode.obr examples/fd-mode-host.obr lib/obr.fd.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-mode.obr lib/obr.fd.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 描述符 1。420 是字节偏移 16 的 32 位方式字。
+       100 是字节偏移 40 的文件长度。1 是字节偏移 20 的下一个字。
+       拿后两个当方式字就不接受。 */
+    long got = obr::fd::mode(1L);
+    if (got == 100L) {
+      return 2;
+    }
+    if (got == 1L) {
+      return 3;
+    }
+    if (got != 420L) {
+      return 4;
+    }
+  } catch (fail bad) {
+    return 1;
+  }
+  try {
+    /* 描述符 0。方式字 0 是真的，必须成功交回，不能抛。
+       420 是这一例写在字节偏移 40 的文件长度。1 是字节偏移 20 的下一个字。
+       拿后两个当方式字就不接受。 */
+    long got = obr::fd::mode(0L);
+    if (got == 420L) {
+      return 6;
+    }
+    if (got == 1L) {
+      return 7;
+    }
+    if (got != 0L) {
+      return 8;
+    }
+  } catch (fail bad) {
+    return 5;
+  }
+  try {
+    /* 描述符 2 没有文件节点。交回 -9，必须收成 Denied。
+       原来的 -9 不能交出去。不收成 Full，也不收成 Argument。 */
+    obr::fd::mode(2L);
+    return 9;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 10;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 11;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 12;
+    }
+  }
+  try {
+    /* 描述符 -1 原样送进去。交回 -9，必须收成 Denied。
+       原来的 -9 不能交出去。 */
+    obr::fd::mode(-1L);
+    return 13;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 14;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 15;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 16;
+    }
+  }
+  try {
+    /* 缓冲区不可访问。交回 -14，必须收成 Denied。
+       原来的 -14 不能交出去。不收成 Full，也不收成 Argument。 */
+    obr::fd::mode(3L);
+    return 17;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 18;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 19;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 20;
+    }
+  }
+  return 0;
+}

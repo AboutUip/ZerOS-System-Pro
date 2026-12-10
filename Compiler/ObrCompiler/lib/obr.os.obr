@@ -1,0 +1,276 @@
+/* obr.os 的函数体。每条只发出编译器现在内建的那一条 ZAP，不新增中央处理器指令。
+   参数寄存器与调用处相同：opcodeArg0 为 0 时从 r0 起；为 1 时 r0 是结果，参数从 r1 起。
+   take 先把指针从 r0 抄到 r2，取出后再写回。客程序的系统调用仍在 obr.proc。 */
+import obr.os;
+
+deRfun obr::os::schedule(long core): void {
+  __zap__ {
+    schedule r0
+  }
+}
+
+deRfun obr::os::slice(long count): void {
+  __zap__ {
+    slice r0
+  }
+}
+
+deRfun obr::os::pass(long core, long value): void {
+  __zap__ {
+    pass r0, r1
+  }
+}
+
+deRfun obr::os::setTag(long core, long index): void {
+  __zap__ {
+    tag r0, r1
+  }
+}
+
+deRfun obr::os::passTask(long core, long tag, long value): void {
+  __zap__ {
+    pass.task r0, r1, r2
+  }
+}
+
+deRfun obr::os::take(long* value): long {
+  __zap__ {
+    or r2, r0, r0
+    take r0, r1
+    sti.64 r1, r2
+  }
+}
+
+deRfun obr::os::svc(long service): long {
+  __zap__ {
+    svc r0, r1
+  }
+}
+
+deRfun obr::os::bound(long core, long origin, long length): void {
+  __zap__ {
+    bound r0, r1, r2
+  }
+}
+
+deRfun obr::os::gate(): void {
+  __zap__ {
+    gate
+  }
+}
+
+deRfun obr::os::release(long core): void {
+  __zap__ {
+    release r0
+  }
+}
+
+deRfun obr::os::yield(): void {
+  __zap__ {
+    yield
+  }
+}
+
+deRfun obr::os::trapReturn(long frame): void {
+  __zap__ {
+    trap.return r0
+  }
+}
+
+deRfun obr::os::trapArm(long stackTopBits): long {
+  __zap__ {
+    trap.arm r0, r1
+  }
+}
+
+deRfun obr::os::trapDisarm(): void {
+  __zap__ {
+    trap.disarm
+  }
+}
+
+deRfun obr::os::apBoot(long recordBits): long {
+  __zap__ {
+    ap.boot r0, r1
+  }
+}
+
+deRfun obr::os::apBootCore(long core, long recordBits): long {
+  __zap__ {
+    ap.boot.core r0, r1, r2
+  }
+}
+
+deRfun obr::os::apBootDirect(long core): long {
+  __zap__ {
+    ap.boot.direct r0, r1
+  }
+}
+
+deRfun obr::os::tvbrRead(): long {
+  __zap__ {
+    tvbr.get r0
+  }
+}
+
+deRfun obr::os::tvbrWrite(long baseBits): long {
+  __zap__ {
+    tvbr.set r0, r1
+  }
+}
+
+deRfun obr::os::irqMask(long line): long {
+  __zap__ {
+    irq.mask r0, r1
+  }
+}
+
+deRfun obr::os::irqUnmask(long line): long {
+  __zap__ {
+    irq.unmask r0, r1
+  }
+}
+
+deRfun obr::os::irqEoi(long line): long {
+  __zap__ {
+    irq.eoi r0, r1
+  }
+}
+
+deRfun obr::os::irqNesting(): long {
+  __zap__ {
+    irq.nesting r0
+  }
+}
+
+deRfun obr::os::irqWaitGeneration(long cpu, long line): long {
+  __zap__ {
+    irq.wait.gen r0, r1, r2
+  }
+}
+
+deRfun obr::os::irqWaitActive(long cpu, long line): long {
+  __zap__ {
+    irq.wait.active r0, r1, r2
+  }
+}
+
+deRfun obr::os::irqWaitArm(long cpu, long line, long taskId, long token, long generation): long {
+  __zap__ {
+    irq.wait.arm r0, r1, r2, r3, r4, r5
+  }
+}
+
+deRfun obr::os::irqWaitCancel(long waiterId): long {
+  __zap__ {
+    irq.wait.cancel r0, r1
+  }
+}
+
+deRfun obr::os::irqWaitComplete(long cpu, long line): long {
+  __zap__ {
+    irq.wait.complete r0, r1, r2
+  }
+}
+
+deRfun obr::os::irqWaitTake(long cpu, long line): long {
+  __zap__ {
+    irq.wait.take r0, r1, r2
+  }
+}
+
+deRfun obr::os::zapTrapLoad(long core, long vector, long address, long length): long {
+  __zap__ {
+    zap.trap.load r0, r1, r2, r3, r4
+  }
+}
+
+deRfun obr::os::zapTrapArm(long core, long intervalMs): long {
+  __zap__ {
+    zap.trap.arm r0, r1, r2
+  }
+}
+
+deRfun obr::os::zapTrapDisarm(long core): long {
+  __zap__ {
+    zap.trap.disarm r0, r1
+  }
+}
+
+deRfun obr::os::ipiSend(long core, long vector, long payload): long {
+  __zap__ {
+    ipi.send r0, r1, r2, r3
+  }
+}
+
+deRfun obr::os::onlineMask(): long {
+  __zap__ {
+    online.mask r0
+  }
+}
+
+deRfun obr::os::zapTrapStats(long core): long {
+  __zap__ {
+    zap.trap.stats r0, r1
+  }
+}
+
+deRfun obr::os::dwell(long milliseconds): void {
+  __zap__ {
+    dwell r0
+  }
+}
+
+deRfun obr::os::mmap(long port, long handle, long length): long {
+  __zap__ {
+    mmap r0, r1, r2, r3
+  }
+}
+
+deRfun obr::os::munmap(long address, long length): void {
+  __zap__ {
+    munmap r0, r1
+  }
+}
+
+deRfun obr::os::core(): long {
+  __zap__ {
+    core r0
+  }
+}
+
+deRfun obr::os::install(long core, long address, long length): void {
+  __zap__ {
+    install r0, r1, r2
+  }
+}
+
+deRfun obr::os::admit(long core, long address, long length): void {
+  __zap__ {
+    admit r0, r1, r2
+  }
+}
+
+deRfun obr::os::hertz(long core, long hz): void {
+  __zap__ {
+    hertz r0, r1
+  }
+}
+
+deRfun obr::os::capture(long core, long slot): void {
+  __zap__ {
+    capture r0, r1
+  }
+}
+
+deRfun obr::os::restore(long core, long slot): void {
+  __zap__ {
+    restore r0, r1
+  }
+}
+
+deRfun obr::os::attach(long core, long address, long length): long {
+  __zap__ {
+    attach r0, r1, r2, r3
+  }
+}

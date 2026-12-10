@@ -1,0 +1,50 @@
+/* 开发者读控制台下一行。调用方写 line()，不写 home，也不写换行字节。
+   这一文件不画画面，不打开路径，不改 obr.file / obr.io / obr.con 的已有入口。
+   正文由服务 91 放进窗口，这里只按个数解开。换行不在这一个个数里面。 */
+#VERSION 2
+import obr.in;
+import obr.proc;
+import obr.text;
+
+const long CountSlot = 320L;
+/* 服务一次最多交回这么多个八位组。再大就是窗口被写坏了。 */
+const long WindowOctets = 262144L;
+
+deRfun inMap(long status): obr::in::Status {
+  if (status == (long)obr::in::Status::End) {
+    return obr::in::Status::End;
+  }
+  if (status == (long)obr::in::Status::Busy) {
+    return obr::in::Status::Busy;
+  }
+  if (status == (long)obr::in::Status::Argument) {
+    return obr::in::Status::Argument;
+  }
+  if (status == (long)obr::in::Status::Again) {
+    return obr::in::Status::Again;
+  }
+  return obr::in::Status::Io;
+}
+
+@Fails deRfun obr::in::line(): string {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写服务号。 */
+  long home = obr::proc::home();
+  long status = obr::proc::conline(home);
+  if (status != 0L) {
+    throw fail.of(inMap(status));
+  }
+  /* (2) 个数是去掉换行之后的正文。0 是空行，不是结束。 */
+  long count = obr::proc::slot(home, CountSlot);
+  if (count < 0L || count > WindowOctets) {
+    throw fail.of(obr::in::Status::Argument);
+  }
+  if (count == 0L) {
+    return "";
+  }
+  long ok = 0L;
+  string text = obr::text::decode(obr::proc::bytes(home), count, &ok);
+  if (ok != 1L) {
+    throw fail.of(obr::in::Status::Argument);
+  }
+  return text;
+}

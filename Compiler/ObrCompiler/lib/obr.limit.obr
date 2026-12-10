@@ -1,0 +1,90 @@
+/* 开发者读出一个资源限制，或同时写下当前值和最大限制。
+   调用方写 current(资源号)、maximum(资源号) 或 place(资源号, 当前值, 最大限制)。
+   不写 home，也不写系统调用号。
+   current 只读当前值。maximum 只读最大限制。place 写下这一对字。
+   这一片增加的是写下这一对字。
+   不改页表，不打开文件，不画画面。
+   不改 obr.sys、obr.proc 的签名。不改 current 和 maximum 的签名和函数体。
+   系统调用 89 仍只留在 current 和 maximum。系统调用 90 留在 place。
+   home 留在库里，调用方看不见。
+   资源号、当前值和最大限制原样送进去，调用前不拒绝。
+   current 成功时只交回字节偏移 0 的 64 位当前值。
+   maximum 成功时只交回字节偏移 8 的 64 位最大限制。最大限制是 0 也原样交回，不抛。
+   place 成功只有内核交回的 0。
+   -22 收成 Argument。其余负数收成 Denied，不把原来的号码交出去。
+   正数也不是读出的那个字，收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.limit;
+import obr.proc;
+import obr.sys;
+import memory;
+
+@Fails deRfun obr::limit::current(long resource): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 89。
+     字节地址是读写字节区的起点除以 8，和内核第二个参数的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 89 留在这一模块。资源号是第一个参数，原样送进去，零和负数也不先拒绝。
+     字节地址是第二个参数。后四个参数是 0。这里不写最大限制。 */
+  long status = obr::sys::invoke(89L, resource, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。-22 收成 Argument。其余负数收成 Denied，不把原号码交回去。
+     不是 0 的正数也不是当前值，同样收成 Denied。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::limit::Status::Argument);
+  }
+  if (status != 0L) {
+    throw fail.of(obr::limit::Status::Denied);
+  }
+  /* (4) 内核把当前值写在字节地址乘 8 的位地址，也就是字节偏移 0。
+     最大限制在往后 8 个八位组。这里不读那一个字。
+     读到的 0 是当前值为 0，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L);
+}
+
+@Fails deRfun obr::limit::maximum(long resource): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 89。
+     字节地址是读写字节区的起点除以 8，和 current 用的是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 89 留在这一模块。资源号是第一个参数，原样送进去，零和负数也不先拒绝。
+     字节地址是第二个参数。后四个参数是 0。这里不设置限制。 */
+  long status = obr::sys::invoke(89L, resource, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。-22 收成已有的 Argument。其余负数收成已有的 Denied，不把原号码交回去。
+     不是 0 的正数也不是最大限制，同样收成 Denied。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::limit::Status::Argument);
+  }
+  if (status != 0L) {
+    throw fail.of(obr::limit::Status::Denied);
+  }
+  /* (4) 内核把当前值写在字节偏移 0。最大限制在往后 8 个八位组。
+     相邻八位组隔 8 位，所以这个字的位地址是字节地址乘 8 再加 64。
+     这里不读偏移 0 的当前值。读到的 0 是最大限制为 0，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L + 64L);
+}
+
+@Fails deRfun obr::limit::place(long resource, long current, long maximum): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 90。
+     字节地址是读写字节区的起点除以 8，和内核第二个参数的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 两个字先写进库缓冲区，再调用。当前值在字节偏移 0，最大限制在字节偏移 8。
+     偏移 0 的位地址是字节地址乘 8。偏移 8 的位地址是字节地址乘 8 再加 64。
+     相邻八位组隔 8 位，和 current、maximum 里的 load64 同一密度。
+     当前值和最大限制原样写入，0 和负数也写进去。调用前不拒绝。 */
+  memory::store64(current, byteAddress * 8L);
+  memory::store64(maximum, byteAddress * 8L + 64L);
+  /* (3) 90 留在这一模块。资源号是第一个参数，原样送进去，零和负数也不先拒绝。
+     字节地址是第二个参数。后四个参数是 0。这里不调用 89。 */
+  long status = obr::sys::invoke(90L, resource, byteAddress, 0L, 0L, 0L, 0L);
+  /* (4) 成功只有 0。-22 收成已有的 Argument。其余负数收成已有的 Denied，不把原号码交回去。
+     不是 0 的正数也不是成功，同样收成 Denied。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::limit::Status::Argument);
+  }
+  if (status != 0L) {
+    throw fail.of(obr::limit::Status::Denied);
+  }
+  return;
+}

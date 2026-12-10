@@ -1,0 +1,53 @@
+/* 在已经关联的无线网上读一次类型 4，再调用 dhcp::nameServer。
+   只做这一件事：本机地址、掩码、网关和选项 6 的第一个 IPv4 都从这次调用交回。
+   不做这些事：不扫描，不连接别的网络，不写密码，不调用 dns，
+   也不在没有选项 6 时另选一台域名服务器。
+   发现、提供、请求和确认都在 nameServer 里面。这里不自己组 DHCP，也不改写 MAC。
+
+   结果放在 home + 65536 起的六个字：
+   0 类型 4 的 MAC，1 本机 IPv4，2 掩码，3 网关，4 选项 6 的第一个 IPv4，5 阶段。
+   阶段 1 还没读到 MAC，2 已经调用 nameServer。
+   四个地址只在 nameServer 返回 0 时写下。返回 -7 时它不肯写出参，这四个字保持 0。
+   rax 是 nameServer 的返回；没走到那一步时是类型 4 的失败状态。 */
+
+import wifi;
+import dhcp;
+import memory;
+import obr.proc;
+
+const long ResultAt = 65536L;
+const long FrameAt = 262144L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + ResultAt + slot * 64L);
+}
+
+deRfun main(): long {
+  long home = obr::proc::home();
+  long slot = 0L;
+  while (slot < 6L) {
+    keep(home, slot, 0L);
+    slot = slot + 1L;
+  }
+  keep(home, 5L, 1L);
+  long mac = 0L;
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, 0L, mac);
+  if (status != 0L) {
+    return status;
+  }
+  /* 线已经由类型 4 打开。地址只从 nameServer 来，不从配置文件来。 */
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  long dns = 0L;
+  status = dhcp::nameServer(home, mac, 8000L, &ip, &mask, &gateway, &dns);
+  keep(home, 5L, 2L);
+  if (status == 0L) {
+    keep(home, 1L, ip);
+    keep(home, 2L, mask);
+    keep(home, 3L, gateway);
+    keep(home, 4L, dns);
+  }
+  return status;
+}

@@ -1,0 +1,37 @@
+/* 把若干段路径接成一条，或从一条路径拆出上一级和最后一段。
+   不替换 obr.path、obr.file、obr.dir、obr.item、obr.base：
+   它们已有的入口签名保持原样。
+   也不改 obr.sys、obr.os、obr.num。
+   入参是字符串，不是窗口里的八位组，调用方不传 home。
+   不打开文件，不读目录，不改工作目录。
+   点目录和上一级按字面删掉，与 obr.path::norm 同一套删除，不访问文件系统。
+   结果的 UTF-8 超过 obr.path::norm 已经写明的八位组上限时失败。
+   上限的数字只在实现里写一次，这里不另定一个。
+   这一片不是整库升级。 */
+namespace obr {
+namespace piece {
+/* join、parent、name 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Empty 是 26：空输入，或删完点段之后没有剩下的路径。
+   根没有上一级，根也没有最后一段，都是 Empty。
+   TooLong 是 27：要交回去的那条字符串，UTF-8 八位组数超过路径上限。
+   26、27 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把状态拼成负数。 */
+enum Status : long {
+  Empty = 26,
+  TooLong = 27
+}
+/* 把 parts 按顺序接成一条路径。空段跳过，不写出双斜杠。
+   第一个非空段以斜杠开头时，结果保持绝对路径。
+   「.」丢掉，「..」删掉上一段。相对路径删完什么都不剩，是 Empty。
+   绝对路径删到根上，结果是「/」。交回的字符串超过八位组上限是 TooLong。
+   调用方用 try 接。 */
+@Fails deRfun join(array[string] parts): string;
+/* 去掉最后一段，留下上一级。
+   「/usr/bin」是「/usr」，「/usr」是「/」。
+   「/」没有上一级。单个相对分量删掉之后也不剩路径。这两种都是 Empty。 */
+@Fails deRfun parent(string path): string;
+/* 取出最后一段。「/usr/bin」是「bin」。
+   「/」没有最后一段，是 Empty。这一段本身超过八位组上限是 TooLong。 */
+@Fails deRfun name(string path): string;
+}
+}

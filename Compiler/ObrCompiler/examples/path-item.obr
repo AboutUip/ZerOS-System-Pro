@@ -1,0 +1,112 @@
+/* 开发者按路径查看、建目录、删除的正例。
+   查看一个文件要得到文件种类和八位组数。建立目录之后，列这一层能看见它。
+   删除文件之后，再查看是没有这个路径。
+   没有这个路径、目标是目录、目录非空，都用 try 接住，状态和枚举名比较。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。路径就是字符串。
+   沙盒里要和 path-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc examples/path-item.obr examples/path-host.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/path-item.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.dir;
+import obr.item;
+
+deRfun main(): int {
+  try {
+    /* /note 的正文是「你好」。UTF-8 是 6 个八位组，不是 2 个标量。 */
+    obr::item::Item note = obr::item::look("/note");
+    if (note.kind != obr::item::Kind::File) {
+      return 2;
+    }
+    if (note.size != 6L) {
+      return 3;
+    }
+    if (note.access != 111L || note.modify != 222L || note.change != 333L) {
+      return 4;
+    }
+    obr::item::Item demo = obr::item::look("/demo");
+    if (demo.kind != obr::item::Kind::Directory) {
+      return 5;
+    }
+    if (demo.size != 0L) {
+      return 6;
+    }
+    list[string] before = obr::dir::names("/demo");
+    if (length(before) != 0) {
+      return 7;
+    }
+    obr::item::make("/demo/box");
+    list[string] names = obr::dir::names("/demo");
+    if (length(names) != 1) {
+      return 8;
+    }
+    if (names[0] != "box") {
+      return 9;
+    }
+    obr::item::remove("/note");
+    try {
+      obr::item::Item gone = obr::item::look("/note");
+      if (gone.size >= 0L) {
+        return 10;
+      }
+    } catch (fail removed) {
+      var[obr::item::Status] status = (obr::item::Status)removed.code;
+      if (status != obr::item::Status::Missing) {
+        return 11;
+      }
+    }
+    try {
+      obr::item::Item missing = obr::item::look("/missing");
+      if (missing.size >= 0L) {
+        return 12;
+      }
+    } catch (fail missed) {
+      var[obr::item::Status] status = (obr::item::Status)missed.code;
+      if (status != obr::item::Status::Missing) {
+        return 13;
+      }
+    }
+    /* 刚建立的目录是空的，可以删。删完再查看，也是没有这个路径。 */
+    obr::item::remove("/demo/box");
+    try {
+      obr::item::Item box = obr::item::look("/demo/box");
+      if (box.size >= 0L) {
+        return 14;
+      }
+    } catch (fail boxGone) {
+      var[obr::item::Status] status = (obr::item::Status)boxGone.code;
+      if (status != obr::item::Status::Missing) {
+        return 15;
+      }
+    }
+    list[string] after = obr::dir::names("/demo");
+    if (length(after) != 0) {
+      return 16;
+    }
+    try {
+      obr::item::remove("/full");
+      return 17;
+    } catch (fail filled) {
+      var[obr::item::Status] status = (obr::item::Status)filled.code;
+      if (status != obr::item::Status::NotEmpty) {
+        return 18;
+      }
+    }
+    try {
+      obr::item::remove("/keep");
+      return 19;
+    } catch (fail kept) {
+      var[obr::item::Status] status = (obr::item::Status)kept.code;
+      if (status != obr::item::Status::IsDirectory) {
+        return 20;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

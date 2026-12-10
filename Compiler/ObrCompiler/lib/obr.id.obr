@@ -1,0 +1,104 @@
+/* 开发者读出自己的 uid、euid、gid、egid、pid、ppid 和 tid。
+   assume 把调用者的用户号改成给出的号。调用方写 assume(用户号)，不写 home，也不写系统调用号，也不写组号。
+   enter 把调用者的组号改成给出的号。调用方写 enter(组号)，不写 home，也不写系统调用号，也不写用户号。
+   不派生子任务，不打开路径，不画画面。
+   不改 obr.sys 和已有开发者入口的签名。
+   uid、euid、gid、egid、pid、ppid、tid 的签名和函数体不变。
+   uid、euid、gid 走已经有的系统调用 53、54、55。pid 走已经有的系统调用 3。
+   ppid 走已经有的系统调用 4，调用方式和 pid 相同，号码留在库里。
+   tid 走已经有的系统调用 5，和 pid 一样经 invoke，号码留在库里。
+   egid 走已经有的系统调用 56，和 gid 一样经 invoke，号码留在库里。
+   assume 走系统调用 105，号码留在库里。用户号原样送进去。这里不先拒绝。
+   enter 走系统调用 106，号码留在库里。组号原样送进去。这里不先拒绝。调用方不传用户号，这里也不送用户号。
+   home 由那一层在库里取，调用方看不见。
+   活着的进程读进程号和父进程号不会失败，这里不另设状态。
+   活着的线程读线程号也不会失败，这里不另设状态。
+   活着的进程读有效组号也不会失败，这里不另设状态。
+   assume 成功只有调用交回 0。交回 -22 是 Argument，号码 58。交回 -3 是 Missing，号码 59。
+   enter 成功也只有调用交回 0，并用同一套三个号码。交回 -22 是 Argument，交回 -3 是 Missing。
+   其余负数和任何正数收成 Denied，号码 -1。任何正数都不是成功。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.id;
+import obr.sys;
+
+deRfun obr::id::uid(): long {
+  /* 系统调用 53 的返回值就是用户号。home 留在 obr::sys::getuid 里。 */
+  return obr::sys::getuid();
+}
+
+deRfun obr::id::euid(): long {
+  /* 系统调用 54 的返回值就是有效用户号。和 uid 是两次调用，不是同一个槽。 */
+  return obr::sys::geteuid();
+}
+
+deRfun obr::id::gid(): long {
+  /* 系统调用 55 的返回值就是组号。 */
+  return obr::sys::getgid();
+}
+
+deRfun obr::id::egid(): long {
+  /* 系统调用 56 的返回值就是有效组号。和 getgid 一样走 invoke，号码留在库里。 */
+  return obr::sys::invoke(56L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::id::pid(): long {
+  /* 系统调用 3 的返回值就是进程号。home 留在 obr::sys::getpid 里。 */
+  return obr::sys::getpid();
+}
+
+deRfun obr::id::ppid(): long {
+  /* 系统调用 4 的返回值就是父进程号。和 getpid 一样走 invoke，号码留在库里。 */
+  return obr::sys::invoke(4L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::id::tid(): long {
+  /* 系统调用 5 的返回值就是线程号。和 getpid 一样走 invoke，号码留在库里。 */
+  return obr::sys::invoke(5L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::id::assume(long uid): void {
+  /* (1) 105 留在这一模块。第 0 个参数就是调用方给出的用户号，原样送进去，包括 0 和负数。
+     这里不先比较、不先拒绝。调用方不传组号，这里也不送组号，后五个参数都是 0。
+     内核若要组号，用的是调用者当前的真实组号，不是这一次参数。 */
+  long status = obr::sys::invoke(105L, uid, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 成功只有交回 0。没有值可交。正数不是成功。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 只收成 Argument，号码 58。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::id::Status::Argument);
+  }
+  /* (4) -3 只收成 Missing，号码 59。对不上槽时内核不改用户号。
+     -3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::id::Status::Missing);
+  }
+  /* (5) 内核 -1，以及除 -22 和 -3 以外的每一个负数，还有任何正数，都收成 Denied，号码 -1。
+     原来的号码不交出去。 */
+  throw fail.of(obr::id::Status::Denied);
+}
+
+@Fails deRfun obr::id::enter(long gid): void {
+  /* (1) 106 留在这一模块。第 0 个参数就是调用方给出的组号，原样送进去，包括 0 和负数。
+     这里不先比较、不先拒绝。调用方不传用户号，这里也不送用户号，后五个参数都是 0。
+     内核若要用户号，用的是调用者当前的真实用户号，不是这一次参数。 */
+  long status = obr::sys::invoke(106L, gid, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 成功只有交回 0。没有值可交。正数不是成功。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 只收成 Argument，号码 58。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::id::Status::Argument);
+  }
+  /* (4) -3 只收成 Missing，号码 59。对不上槽时内核不改组号。
+     -3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::id::Status::Missing);
+  }
+  /* (5) 内核 -1，以及除 -22 和 -3 以外的每一个负数，还有任何正数，都收成 Denied，号码 -1。
+     原来的号码不交出去。 */
+  throw fail.of(obr::id::Status::Denied);
+}

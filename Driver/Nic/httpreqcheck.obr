@@ -4,7 +4,8 @@
    main 返回 0 表示下面各项都对上。非 0 是第一项失败的编号：
    1 第一份 GET 的字节，2 这一段的地址或长度，3 这次发送的结果，
    4 第二份 GET 的字节，5 第二段的地址或长度，6 第二次发送的结果，
-   7 空目标仍改了缓冲，8 空 Host 仍改了缓冲。
+   7 空目标仍改了缓冲，8 空 Host 仍改了缓冲，
+   9 POST 没有连接时的发送结果，10 POST 字节，11 POST 写过了请求末尾。
    缓冲放在映像之后、编译器栈之前。发送结果应为 -7：
    长度在 1 到 1460 之间、地址为正，真实的 tcp::send 只因没有连接而拒绝。 */
 import httpreq;
@@ -88,6 +89,26 @@ deRfun checkOther(): long {
   return checkOne("/", "a", want, (long)length(first), 4L, 5L, 6L);
 }
 
+deRfun checkPost(): long {
+  string want = "POST /submit HTTP/1.1\r\nHost: 10.0.0.1\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+  long home = window();
+  long payload = home + http::RequestAt;
+  long expect = (long)length(want);
+  pokeAt(home, 0L, 90L);
+  fill(payload, 0L, expect + 1L, 165L);
+  long status = httpreq::post(home, 0L, "/submit", "10.0.0.1", "hi");
+  if (status != -7L) {
+    return 9L;
+  }
+  if (sameText(payload, want) == 0L) {
+    return 10L;
+  }
+  if (peek(home) != 90L || peek(payload + expect * 8L) != 165L) {
+    return 11L;
+  }
+  return 0L;
+}
+
 deRfun checkFail(): long {
   long payload = window() + http::RequestAt;
   fill(payload, 0L, 4L, 90L);
@@ -110,6 +131,10 @@ deRfun main(): int {
     return (int)code;
   }
   code = checkFail();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkPost();
   if (code != 0L) {
     return (int)code;
   }

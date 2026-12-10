@@ -1,0 +1,34 @@
+/* 正文以某段后缀结尾时，交回后缀前面的标量。
+   调用方只给两份字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory，也不改别的库的签名。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同，不按 UTF-8 八位组比。
+   对不上，或后缀比正文长，是这一片自己的 Missing。
+   整段对上时交回空串，这是成功。后缀是空串时，交回正文本身。
+   一段后缀很短，一次调用里做完，不按标量让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.tail;
+
+@Fails deRfun obr::tail::rest(string text, string suffix): string {
+  /* (1) 后缀比正文长，正文不可能以它结尾。
+     先在这里停。不去 sub，也不按下标读。
+     越界会变成失败码 1，这一片要的是 Missing。 */
+  long textCount = (long)length(text);
+  long suffixCount = (long)length(suffix);
+  if (suffixCount > textCount) {
+    throw fail.of(obr::tail::Status::Missing);
+  }
+  /* (2) 只取正文末尾同样多个标量，用字符串 != 比较。
+     字符串 == / != 按 Unicode 标量比：同一内容相等，标量不同就是没对上。
+     空后缀切出来是空串，和 "" 相等，这是成功，不是 Missing。
+     起点是正文长度减去后缀长度。前面已经挡住更长的后缀，这里不会是负的。 */
+  long start = textCount - suffixCount;
+  if (text.sub(start, suffixCount) != suffix) {
+    throw fail.of(obr::tail::Status::Missing);
+  }
+  /* (3) 对上了就把后缀前面的标量交回去。个数是 0 时得到空串，这是成功。
+     后缀是空串时，交回的就是正文本身的标量。
+     载荷用已有的 sub，一次搬走，不拆成让出的小块。 */
+  return text.sub(0L, start);
+}

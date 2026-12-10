@@ -1,0 +1,28 @@
+/* 正文以某段后缀结尾时，交回后缀前面的标量。
+   不替换 obr.text、obr.piece、obr.path、obr.words、obr.lead：它们已有的入口签名保持原样。
+   也不改 obr.sys、obr.os、obr.args、obr.num、obr.hex。
+   入参是两份字符串，不是窗口里的八位组，调用方不传 home。
+   不打开文件，不读目录，不改工作目录。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同。
+   对不上，或后缀比正文长，是这一片自己的 Missing。
+   这一片不是整库升级。 */
+namespace obr {
+namespace tail {
+/* rest 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Missing 是 36：正文不以这段后缀结尾。后缀比正文长，也是 Missing。
+   后缀和正文一样长并且标量相同，交回空串，这是成功，不是 Missing。
+   后缀是空串时，正文整段都留在结果里，也是成功。
+   36 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   也不用 obr.lead 的 35。
+   也不抄 obr.args 的 2、15，obr.num 的 21、22、23，obr.hex 的 31、32、33、34。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把状态拼成负数。 */
+enum Status : long {
+  Missing = 36
+}
+/* 正文以 suffix 结尾时，交回前面的标量。
+   rest("hello", "lo") 是 "hel"。rest("hello", "hello") 是空串。
+   rest("hello", "") 是 "hello"。rest("", "") 是空串。这四条都成功。
+   标量对不上，或 suffix 更长，是 Missing。调用方用 try 接。 */
+@Fails deRfun rest(string text, string suffix): string;
+}
+}

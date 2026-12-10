@@ -101,7 +101,22 @@ namespace sema {
       self_ = static_cast<int>(index);
       checkFunction(unit.functions[index]);
     }
+    checkMain();
     unit.staticCount = staticNext_;
+  }
+
+  void Checker::checkMain() {
+    int found = 0;
+    for (const Function& function : *functions_) {
+      if (function.name != "main") continue;
+      found += 1;
+      if (found > 1) fail("main 只能有一份");
+      if (function.params.empty()) continue;
+      const Param& param = function.params[0];
+      const bool args = function.params.size() == 1 && param.mode == ParamMode::None
+        && param.type == TypeKind::Array && param.pointee == TypeKind::String && param.typeName == "string";
+      if (!args) fail("main 要么没有参数，要么只有一个 array[string]");
+    }
   }
 
   Slot* Checker::find(const std::string& name) {
@@ -172,6 +187,7 @@ namespace sema {
       if (!constScalar(decl.type)) fail("const 只支持标量或 string " + decl.name);
       Expr value = constantValue(decl.expr);
       if (!fits(value, decl.type, decl.typeName, decl.alt, decl.altName)) {
+        rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);
         fail("常量 " + decl.name + " 的初值类型不匹配");
       }
       rejectForeignEnum(decl.typeName, decl.type, value.typeName, value.type);

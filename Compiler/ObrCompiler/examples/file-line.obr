@@ -1,0 +1,74 @@
+/* 开发者从路径读出下一行的正例。
+   文件里是 hello 加换行，读出的字符串是 hello。
+   再读一次没有更多行，try 接住 End。空文件同样是 End。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写换行字节。路径和读出的正文都是字符串。
+   沙盒里要和 line-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc examples/file-line.obr examples/line-host.obr lib/obr.file.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/file-line.obr lib/obr.file.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.file;
+
+deRfun main(): int {
+  try {
+    long at = 0L;
+    string line = obr::file::line("/note", at);
+    if (line != "hello") {
+      return 2;
+    }
+    try {
+      string more = obr::file::line("/note", at);
+      if (length(more) >= 0) {
+        return 3;
+      }
+    } catch (fail ended) {
+      var[obr::file::Status] status = (obr::file::Status)ended.code;
+      if (status != obr::file::Status::End) {
+        return 4;
+      }
+    }
+    long start = 0L;
+    try {
+      string empty = obr::file::line("/empty", start);
+      if (length(empty) >= 0) {
+        return 5;
+      }
+    } catch (fail none) {
+      var[obr::file::Status] status = (obr::file::Status)none.code;
+      if (status != obr::file::Status::End) {
+        return 6;
+      }
+    }
+    long missAt = 0L;
+    try {
+      string missing = obr::file::line("/missing", missAt);
+      if (length(missing) >= 0) {
+        return 7;
+      }
+    } catch (fail missed) {
+      var[obr::file::Status] status = (obr::file::Status)missed.code;
+      if (status != obr::file::Status::Missing) {
+        return 8;
+      }
+    }
+    long dirAt = 0L;
+    try {
+      string dir = obr::file::line("/demo", dirAt);
+      if (length(dir) >= 0) {
+        return 9;
+      }
+    } catch (fail notFile) {
+      var[obr::file::Status] status = (obr::file::Status)notFile.code;
+      if (status != obr::file::Status::NotFile) {
+        return 10;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

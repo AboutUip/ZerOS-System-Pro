@@ -1,0 +1,92 @@
+/* 开发者改一条已经发布的环境变量。
+   已发布的块里按存放顺序是 PATH、HOME。
+   set("HOME", "/tmp") 之后，get("HOME") 是 /tmp。
+   names 仍是 PATH、HOME，顺序不变。PATH 的值仍是 /bin:/os。
+   空名字是 Argument。没有 NOSUCH 时 try 接住 Missing。
+   新名字 USER 接在末尾。HOME 仍是 /tmp。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。名字和值都是字符串。
+   这一片不是整库升级。
+   沙盒宿主 examples/env-set-host.obr 把 PATH 和 HOME 种进 get 已经在读的那一截。
+   编译并跑宿主（在 Compiler/ObrCompiler）：
+   obrc examples/env-set-host.obr lib/obr.env.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/env-set.obr lib/obr.env.obr lib/obr.text.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.env;
+
+deRfun main(): int {
+  array[string] before = obr::env::names();
+  if (length(before) != 2) {
+    return 2;
+  }
+  if (before[0] != "PATH") {
+    return 3;
+  }
+  if (before[1] != "HOME") {
+    return 4;
+  }
+  obr::env::set("HOME", "/tmp");
+  if (obr::env::get("HOME") != "/tmp") {
+    return 5;
+  }
+  array[string] after = obr::env::names();
+  if (length(after) != 2) {
+    return 6;
+  }
+  if (after[0] != "PATH") {
+    return 7;
+  }
+  if (after[1] != "HOME") {
+    return 8;
+  }
+  if (obr::env::get("PATH") != "/bin:/os") {
+    return 9;
+  }
+  try {
+    obr::env::set("", "x");
+    return 10;
+  } catch (fail bad) {
+    var[obr::env::Status] status = (obr::env::Status)bad.code;
+    if (status != obr::env::Status::Argument) {
+      return 11;
+    }
+  }
+  if (obr::env::get("HOME") != "/tmp") {
+    return 12;
+  }
+  try {
+    string missing = obr::env::get("NOSUCH");
+    if (length(missing) >= 0) {
+      return 13;
+    }
+  } catch (fail missed) {
+    var[obr::env::Status] status = (obr::env::Status)missed.code;
+    if (status != obr::env::Status::Missing) {
+      return 14;
+    }
+  }
+  obr::env::set("USER", "me");
+  array[string] more = obr::env::names();
+  if (length(more) != 3) {
+    return 15;
+  }
+  if (more[0] != "PATH") {
+    return 16;
+  }
+  if (more[1] != "HOME") {
+    return 17;
+  }
+  if (more[2] != "USER") {
+    return 18;
+  }
+  if (obr::env::get("USER") != "me") {
+    return 19;
+  }
+  if (obr::env::get("HOME") != "/tmp") {
+    return 20;
+  }
+  return 0;
+}

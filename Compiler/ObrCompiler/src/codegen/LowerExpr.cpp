@@ -67,12 +67,19 @@ void Generator::gen(const Expr& expr) {
         emitAddress(expr);
         return;
       }
-      emitAddress(expr);
-      copy(5, 0);
       /* M-G：packed 结构体 / union 的成员按字节密度读（宽度 = 成员值宽）。 */
-      if (expr.packedAccess) emitPackedLoad(expr.type, expr.fieldWidth);
-      else emit("ldi.64 r0, r5");
-      frameHeld_ = false;
+      if (expr.packedAccess) {
+        emitAddress(expr);
+        copy(5, 0);
+        emitPackedLoad(expr.type, expr.fieldWidth);
+        return;
+      }
+      /* 非零位移直接 lea 进 r5。偏移 0 时基址已经在 r0，仍要拷到 r5 再读。 */
+      if (expr.prefix) emitAddress(expr.kids[0]);
+      else gen(expr.kids[0]);
+      if (expr.integer != 0) emitLea(5, 0, expr.integer);
+      else copy(5, 0);
+      emit("ldi.64 r0, r5");
       return;
     }
     if (expr.kind == Expr::Kind::Cast) {
@@ -134,14 +141,37 @@ void Generator::gen(const Expr& expr) {
       emit(end + ":");
       return;
     }
-    if (expr.op != Tok::LBracket && calm(expr.kids[0]) && calm(expr.kids[1])) {
-      gen(expr.kids[0]);
-      copy(1, 0);
-      gen(expr.kids[1]);
-      copy(2, 0);
+    /* 右边是整数立即数时直接 place 进 r2。两边都安静时也直接进 r1/r2，不再经 r0 拷一次。 */
+    if (expr.op != Tok::LBracket && expr.kids.size() >= 2 && expr.kids[1].kind == Expr::Kind::LitInt
+      && expr.kids[0].type != TypeKind::Float && expr.kids[0].type != TypeKind::Double
+      && expr.kids[1].type != TypeKind::Float && expr.kids[1].type != TypeKind::Double
+      && expr.type != TypeKind::Float && expr.type != TypeKind::Double
+      && expr.type != TypeKind::String && expr.kids[0].type != TypeKind::String) {
+      if (!tryEmitInto(expr.kids[0], 1)) {
+        gen(expr.kids[0]);
+        copy(1, 0);
+      }
+      emit("place r2, " + std::to_string(expr.kids[1].integer));
       arith(expr.op, expr.kids[0].type, expr.kids[1].type, expr.type);
       return;
     }
+    if (expr.op != Tok::LBracket && expr.kids.size() >= 2 && calm(expr.kids[0]) && calm(expr.kids[1])) {
+      if (!tryEmitInto(expr.kids[0], 1)) {
+        gen(expr.kids[0]);
+        copy(1, 0);
+      }
+      if (!tryEmitInto(expr.kids[1], 2)) {
+        gen(expr.kids[1]);
+        copy(2, 0);
+      }
+      arith(expr.op, expr.kids[0].type, expr.kids[1].type, expr.type);
+      return;
+    }
+    if (expr.op == Tok::LBracket && expr.kids[0].type == TypeKind::Map) {
+      emitMapSubscript(expr.kids[0], expr.kids[1], nullptr);
+      return;
+    }
+    if (expr.op == Tok::LBracket && expr.kids[0].type == TypeKind::Set) fail("集合没有下标");
     if (expr.op == Tok::LBracket && collection(expr.kids[0].type)) {
       emitElementAddress(expr.kids[0], expr.kids[1]);
       emit("ldi.64 r0, r0");
@@ -155,23 +185,12 @@ void Generator::gen(const Expr& expr) {
       frameHeld_ = false;
       return;
     }
-    gen(expr.kids[0]);
+    /* 字符串下标：一个标量。越界和 sub 同一条路。 */
     if (expr.op == Tok::LBracket) {
-      const int base = words_ + temp_;
-      hold();
-      storeSlot(base, TypeKind::Long);
-      gen(expr.kids[1]);
-      emit("place r1, 32");
-      emit("mul r0, r0, r1");
-      emit("place r1, 64");
-      emit("add r0, r0, r1");
-      copy(1, 0);
-      loadSlot(base, TypeKind::Long);
-      release();
-      emit("add r5, r0, r1");
-      emit("ldi.32 r0, r5");
+      emitStringCharAt(expr.kids[0], expr.kids[1]);
       return;
     }
+    gen(expr.kids[0]);
     const int saved = words_ + temp_;
     hold();
     storeSlot(saved, expr.kids[0].type == TypeKind::Float || expr.kids[0].type == TypeKind::Double ? expr.kids[0].type : TypeKind::Long);
@@ -286,6 +305,10 @@ void Generator::genCall(const Expr& expr) {
       }
       /* M-B：span 构造/子切片裸值位置（赋值/传参/返回都走 emitStructValueTo 的直写）：
          这里落临时块，值 = 块地址（与结构体值同一约定）。 */
+      if (expr.integer == -12) {
+        emitStringSub(expr);
+        return;
+      }
       if (expr.integer == -10 || expr.integer == -11) {
         const int block = words_ + temp_;
         hold();
@@ -662,6 +685,18 @@ void Generator::genUpdate(const Expr& expr) {
     }
 
 void Generator::genAssign(const Expr& expr) {
+      if (expr.kids[0].kind == Expr::Kind::Binary && expr.kids[0].op == Tok::LBracket
+        && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Set) {
+        fail("集合没有下标");
+      }
+      /* 映射下标赋值就是 put：已有的键换值，没有的键放进去。要放在结构体整值赋值之前，
+         否则会把映射当成数组去算元素地址。 */
+      if (expr.kids[0].kind == Expr::Kind::Binary && expr.kids[0].op == Tok::LBracket
+        && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Map) {
+        if (expr.op != Tok::Assign) fail("map 下标赋值只支持 =");
+        emitMapSubscript(expr.kids[0].kids[0], expr.kids[0].kids[1], &expr.kids[1]);
+        return;
+      }
       if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) {
         const int words = valueWordsOf(expr.kids[0]);
         (void)words;
@@ -879,6 +914,15 @@ void Generator::arith(Tok op, TypeKind left, TypeKind right, TypeKind result) {
     }
     const bool floating = result == TypeKind::Float || result == TypeKind::Double || left == TypeKind::Float || left == TypeKind::Double || right == TypeKind::Float || right == TypeKind::Double;
     if (op == Tok::Eq || op == Tok::Ne) {
+      if (left == TypeKind::String) {
+        /* 两侧都是 string：同一引用快路径，其余按标量内容。类引用和整数仍走下面的 eq。 */
+        emitStringEq();
+        if (op == Tok::Ne) {
+          emit("place r1, 0");
+          emit("eq r0, r0, r1");
+        }
+        return;
+      }
       if (left == TypeKind::Float || left == TypeKind::Double) emit("feq r0, r1, r2");
       else emit("eq r0, r1, r2");
       if (op == Tok::Ne) {
@@ -945,5 +989,162 @@ void Generator::arith(Tok op, TypeKind left, TypeKind right, TypeKind result) {
       fail("还不能生成这个运算符");
     }
   }
+
+bool Generator::wordLeaf(const Expr& expr) const {
+  if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar
+      || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) {
+    return expr.type != TypeKind::Float && expr.type != TypeKind::Double && expr.type != TypeKind::String;
+  }
+  if (expr.kind != Expr::Kind::Name) return false;
+  if (outModeOf(static_cast<int>(expr.integer)) != ParamMode::None) return false;
+  if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) return false;
+  return true;
+}
+
+bool Generator::regLeaf(const Expr& expr) const {
+  if (expr.type == TypeKind::Float || expr.type == TypeKind::Double || expr.type == TypeKind::String) return false;
+  if (wordLeaf(expr)) return true;
+  if (expr.kind == Expr::Kind::Unary && expr.op == Tok::Plus && !expr.kids.empty()) return regLeaf(expr.kids[0]);
+  if (expr.kind != Expr::Kind::Binary || expr.kids.size() < 2) return false;
+  switch (expr.op) {
+    case Tok::Plus:
+    case Tok::Minus:
+    case Tok::Star:
+    case Tok::BitAnd:
+    case Tok::BitOr:
+    case Tok::BitXor:
+    case Tok::Eq:
+    case Tok::Ne:
+    case Tok::Lt:
+    case Tok::Le:
+    case Tok::Gt:
+    case Tok::Ge:
+      return regLeaf(expr.kids[0]) && regLeaf(expr.kids[1]);
+    default:
+      return false;
+  }
+}
+
+bool Generator::tryEmitInto(const Expr& expr, int dest) {
+  if (!wordLeaf(expr)) return false;
+  const std::string reg = "r" + std::to_string(dest);
+  if (expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) {
+    emit("place " + reg + ", 0");
+    return true;
+  }
+  if (expr.kind != Expr::Kind::Name) {
+    emit("place " + reg + ", " + std::to_string(expr.integer));
+    return true;
+  }
+  const auto known = knownAddr_.find(locate(static_cast<int>(expr.integer)));
+  if (known != knownAddr_.end()) {
+    emit("place " + reg + ", " + std::to_string(known->second));
+    return true;
+  }
+  address(static_cast<int>(expr.integer));
+  emitLoad(expr.type, false, dest);
+  return true;
+}
+
+bool Generator::emitRelJump(const Expr& expr, const std::string& label, bool whenTrue) {
+  if (expr.kind != Expr::Kind::Binary || expr.kids.size() < 2) return false;
+  Tok op = expr.op;
+  if (op != Tok::Eq && op != Tok::Ne && op != Tok::Lt && op != Tok::Le && op != Tok::Gt && op != Tok::Ge) return false;
+  const Expr& left = expr.kids[0];
+  const Expr& right = expr.kids[1];
+  if (left.type == TypeKind::Float || left.type == TypeKind::Double || right.type == TypeKind::Float || right.type == TypeKind::Double) return false;
+  if (left.type == TypeKind::String || right.type == TypeKind::String || expr.type == TypeKind::String) return false;
+  /* 比较结果直接当跳转条件。不等于就看相等的反面，不再把 0/1 反过来再测一次。 */
+  bool leftInR0 = false;
+  if (wordLeaf(left) && wordLeaf(right)) {
+    tryEmitInto(left, 1);
+    tryEmitInto(right, 2);
+  } else if (wordLeaf(right)) {
+    gen(left);
+    tryEmitInto(right, 2);
+    leftInR0 = true;
+  } else if (wordLeaf(left) && regLeaf(right)) {
+    tryEmitInto(left, 3);
+    gen(right);
+    copy(2, 0);
+    copy(1, 3);
+  } else {
+    gen(left);
+    const int saved = words_ + temp_;
+    hold();
+    storeSlot(saved, TypeKind::Long);
+    gen(right);
+    copy(2, 0);
+    loadSlot(saved, TypeKind::Long);
+    copy(1, 0);
+    release();
+  }
+  if (op == Tok::Ne) {
+    op = Tok::Eq;
+    whenTrue = !whenTrue;
+  }
+  const char* mnemonic = "eq";
+  if (op == Tok::Lt) mnemonic = "lt";
+  else if (op == Tok::Le) mnemonic = "le";
+  else if (op == Tok::Gt) mnemonic = "gt";
+  else if (op == Tok::Ge) mnemonic = "ge";
+  if (leftInR0) emit(std::string(mnemonic) + " r0, r0, r2");
+  else emit(std::string(mnemonic) + " r0, r1, r2");
+  emit(std::string(whenTrue ? "jnz r0, " : "jz r0, ") + label);
+  return true;
+}
+
+bool Generator::branchOn(const Expr& expr, const std::string& label, bool whenTrue) {
+  if (expr.kind == Expr::Kind::Binary && expr.kids.size() >= 2 && (expr.op == Tok::And || expr.op == Tok::Or)) {
+    const Expr& left = expr.kids[0];
+    const Expr& right = expr.kids[1];
+    if (expr.op == Tok::And) {
+      if (!whenTrue) {
+        if (!branchOn(left, label, false)) return false;
+        if (!branchOn(right, label, false)) {
+          gen(right);
+          truth(right.type);
+          emit("jz r0, " + label);
+        }
+        return true;
+      }
+      const std::string skip = fresh("e");
+      if (!branchOn(left, skip, false)) return false;
+      if (!branchOn(right, label, true)) {
+        gen(right);
+        truth(right.type);
+        emit("jnz r0, " + label);
+      }
+      emit(skip + ":");
+      return true;
+    }
+    if (!whenTrue) {
+      const std::string skip = fresh("e");
+      if (!branchOn(left, skip, true)) return false;
+      if (!branchOn(right, label, false)) {
+        gen(right);
+        truth(right.type);
+        emit("jz r0, " + label);
+      }
+      emit(skip + ":");
+      return true;
+    }
+    if (!branchOn(left, label, true)) return false;
+    if (!branchOn(right, label, true)) {
+      gen(right);
+      truth(right.type);
+      emit("jnz r0, " + label);
+    }
+    return true;
+  }
+  return emitRelJump(expr, label, whenTrue);
+}
+
+void Generator::emitCondJump(const Expr& expr, const std::string& label) {
+  if (branchOn(expr, label, false)) return;
+  gen(expr);
+  truth(expr.type);
+  emit("jz r0, " + label);
+}
 
 }  // namespace obr

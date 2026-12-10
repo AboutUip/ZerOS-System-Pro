@@ -1,0 +1,66 @@
+/* obr.proc 的沙盒替身。只给 out-hex.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈和堆，捕获区落在栈下面。
+   每次 write 把窗口字节区接到捕获区末尾。
+   停机后捕获区应是 "ff" 再加一个换行，八位组是 66 66 0a。
+   hex(-1) 在写出之前就失败，不往捕获区放字节。 */
+#VERSION 2
+import memory;
+import obr.proc;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostLine = 41943040L;
+const long HostCapture = 54525952L;
+const long HostCaptured = 58720256L;
+const long GuestArgument = 13L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L) {
+    return 0L;
+  }
+  /* 这一次的正文只有几个八位组，暂存仍用单独一块，不和捕获区叠。 */
+  return HostLine;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  if (count == 0L) {
+    memory::store64(0L, HostSlot + 320L);
+    return 0L;
+  }
+  long already = memory::load64(HostCaptured);
+  memory::move(HostCapture + already * 8L, HostBytes, count);
+  memory::store64(already + count, HostCaptured);
+  memory::store64(count, HostSlot + 320L);
+  return 0L;
+}

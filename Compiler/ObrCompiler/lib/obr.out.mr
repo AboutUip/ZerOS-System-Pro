@@ -1,0 +1,37 @@
+/* 开发者输出。提供「写出一段、不换行」、「写一行并换行」、一行十进制，以及一行十六进制。
+   println 仍是把这段文字加上换行再写出。decimal 把整数收成十进制，再走这同一个换行。
+   hex 把非负整数收成小写十六进制，再走这同一个换行。不另建输出模块。
+   不替换 obr.io：obr::io::println(home, 字符串) 的签名保持原样。
+   这里不出现 home、窗口位址、描述符槽，也不把内核状态交给调用方去拼。
+   写失败仍是已有的 Status，不另加状态号。负数交给 obr.hex 自己的 Negative。
+   这一片不是整库升级。 */
+namespace obr {
+namespace out {
+/* 写出去时调用方能看见的状态。数值跟客机已有的状态对齐，调用处写枚举名。
+   Output 是这一层没把这段交出去。Full 是腾不出暂存。Argument 是字符串不合法。
+   Again 是客机的 14（暂无），不是让调用方写 -14。
+   其余内核状态收成 Io，不再加 100。 */
+enum Status : long {
+  Output = 1,
+  Io = 5,
+  Full = 7,
+  Argument = 13,
+  Again = 14
+}
+/* 把 text 写出去，末尾不另起一行。空字符串什么都不写，也成功。
+   提示符这样写，下一次 println 才接在同一行。 */
+@Fails deRfun write(string text): void;
+/* 把 text 写成一行，末尾另起一行。text 本身不要带换行。 */
+@Fails deRfun println(string text): void;
+/* 把 value 写成一行十进制，末尾另起一行。0 是 "0"，负数带减号，正数不带加号。
+   换行和 println 是同一处。long 都能写成文本，不另造数字失败。
+   写不出去时仍是上面的 Status。 */
+@Fails deRfun decimal(long value): void;
+/* 把 value 写成一行小写十六进制，末尾另起一行。不带 0x，也不带前导零。
+   255 是 "ff"，0 是 "0"。换行和 println 是同一处。
+   小于 0 时把 obr::hex::Status::Negative 原样交出去。
+   那个数不写进上面的 Status，这里也不另造状态号。
+   写不出去时仍是上面的 Status。 */
+@Fails deRfun hex(long value): void;
+}
+}

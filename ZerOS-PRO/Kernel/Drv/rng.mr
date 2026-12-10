@@ -1,0 +1,106 @@
+/* P4 ZRNG1：ChaCha20 DRBG 留在驱动里。种子从 trng0 的 DATA 读原始熵。
+   启动和重播种做重复字节检查。/dev/random 与 /dev/urandom 共用这一只 DRBG。
+   向量 52 的入口只调用已有的重播种，不在这里做控制台、管道或设备环。
+   见证区只给这次自检看种子，不是设备寄存器，也不表示驱动阶段已经做完。
+   线性位地址按 memory::load32 的约定，相邻八位组隔 8 位。 */
+enum RngResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* BAR0 字节地址 3762331648 乘 8。座位若改基址，这个位地址必须一起改。 */
+enum RngMmio: long {
+  BarBase = 30098653184L,
+  Octet = 8
+}
+
+enum RngMagic: long {
+  Zbar = 0x5241425A,
+  Zrng = 0x5A524E47
+}
+
+/* 字节偏移相对 BAR0。ZRNG1 寄存器在 0x1000 的 REG_BLOCK 里。 */
+enum RngReg: long {
+  ZbarMagic = 0,
+  ZbarAbi = 4,
+  Magic = 4096,
+  Version = 4100,
+  Caps = 4104,
+  Control = 4108,
+  Status = 4112,
+  FifoLevel = 4124,
+  Data = 4128
+}
+
+enum RngVersion: long {
+  Major = 1,
+  Shift = 16
+}
+
+/* CAPS 的低 6 位必须在。FIFO 深度字段从 bit8 起，值是字数减 1。 */
+enum RngCaps: long {
+  Required = 63,
+  FifoShift = 8,
+  FifoMask = 255
+}
+
+/* 硬件 FIFO 深度。驱动拒绝更小的数，也不按字节把一次读拆开。 */
+enum RngFifo: long {
+  Words = 64
+}
+
+/* 256 位 key 加 64 位 nonce，共 10 个 32 位原始字。 */
+enum RngSeed: long {
+  KeyWords = 8,
+  Words = 10
+}
+
+enum RngControl: long {
+  Off = 0,
+  Enable = 1,
+  SoftReset = 4
+}
+
+enum RngStatus: long {
+  Ready = 1,
+  HealthFail = 4,
+  Error = 32
+}
+
+/* 线 20 的向量是 0x20+20。meta 沿用现有编码：线号在 bit2 起的 6 位。 */
+enum RngIrq: long {
+  Line = 20,
+  Vector = 52,
+  LineShift = 2,
+  LineMask = 63
+}
+
+/* 重播种之后写下的记录。字距 64 位。0 号字是标记，不是设备 FIFO。 */
+enum RngWitness: long {
+  Base = 630030000,
+  Mark = 0,
+  Result = 1,
+  Count = 2,
+  Ready = 3,
+  Health = 4,
+  Seed = 5
+}
+
+/* 向量 52 专用的工作区。不和启动重播种的堆数组、630020000 草稿共用。 */
+enum RngIrqBuf: long {
+  Block = 630050000,
+  Key = 630051000,
+  Nonce = 630051512,
+  Counter = 630051640,
+  Input = 630052000,
+  Work = 630054000
+}
+
+deRfun rngInit(): long;
+deRfun rngBytes(long address, long count): long;
+deRfun rngReseed(): long;
+/* 向量 52 已经写好的重播种。步骤不在分发文件里重写。 */
+deRfun rngIrqReseed(): long;
+deRfun rngHealth(): long;
+deRfun rngReady(): long;
+deRfun rngGenerated(): long;

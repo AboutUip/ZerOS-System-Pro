@@ -1,0 +1,183 @@
+/* 开发者读出已经追加的审计记录条数，并按记录下标读出这一条的序号、进程号、种类、第一个参数、第二个参数或结果。
+   调用方写 count()、seq(index)、pid(index)、kind(index)、arg0(index)、arg1(index) 或 result(index)，不写 home，也不写系统调用号。
+   count 不读某一条记录，不调用 120，不改审计记录，不分配缓冲区。
+   seq 只取系统调用 120 写在字节偏移 0 的序号。追加计数可以是 256 或更大。
+   0 也是真实序号。不对 256 取余。
+   pid 用同一条 120，只取字节偏移 8 的进程号。
+   kind 用同一条 120，只取字节偏移 16 的种类。内核把给到的数原样写下。
+   这一片不为这些数另起名字。0 也是真实种类。
+   arg0 用同一条 120，只取字节偏移 24 的第一个参数字。内核把给到的数原样写下。
+   0 也是真实参数字。
+   arg1 用同一条 120，只取字节偏移 32 的第二个参数字。内核把给到的数原样写下。
+   0 也是真实参数字。
+   result 用同一条 120，只取字节偏移 40 的结果字。这是被审计的那次调用记下的结果。
+   记下的 0 表示那次调用成功，照样返回 0，不抛出。
+   环上有 256 个槽，条数本身可以超过 256。seq、pid、kind、arg0、arg1 和 result 不计算槽号。
+   不改 obr.sys、obr.proc、obr.session、obr.wtmp 和 obr.os 的签名。
+   系统调用 121 留在 count。系统调用 120 留在 seq、pid、kind、arg0、arg1 和 result。
+   home 留在库里，调用方看不见。
+   count 的返回值就是这个 long，不另设状态。0 也是真实条数。
+   seq、pid、kind、arg0、arg1 和 result 的下标小于 0，或到达、越过条数，是 Missing。其余负数收成 Denied。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.audit;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::audit::count(): long {
+  /* 系统调用 121、六个参数都是 0 的返回值就是已经追加的审计记录条数。 */
+  return obr::sys::invoke(121L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::audit::seq(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 120。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 120 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(120L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片的 Missing，号码 47。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::audit::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::audit::Status::Denied);
+  }
+  /* (5) 字节偏移 0 的那个 64 位字是序号。位地址就是字节地址乘 8。
+     追加时先把当前计数写入，再把计数加一。这个数可以是 256 或更大。
+     不对 256 取余，也不把它收成环上的槽号。
+     0 也是真实序号，照样返回，不抛出。
+     进程号在字节 8，种类在 16，arg0 在 24，arg1 在 32，结果在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L);
+}
+
+@Fails deRfun obr::audit::pid(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 120。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 seq 同一条调用。120 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(120L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 47。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::audit::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::audit::Status::Denied);
+  }
+  /* (5) 字节偏移 8 的那个 64 位字是进程号。位地址是字节地址乘 8，再加 64。
+     序号在字节 0，种类在 16，arg0 在 24，arg1 在 32，结果在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 64L);
+}
+
+@Fails deRfun obr::audit::kind(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 120。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 pid 同一条调用。120 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(120L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 47。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::audit::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::audit::Status::Denied);
+  }
+  /* (5) 字节偏移 16 的那个 64 位字是种类。位地址是字节地址乘 8，再加 128。
+     内核把给到的数原样写下。这一片不为这些数另起名字。
+     0 也是真实种类，照样返回，不抛出。
+     序号在字节 0，进程号在 8，arg0 在 24，arg1 在 32，结果在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 128L);
+}
+
+@Fails deRfun obr::audit::arg0(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 120。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 kind 同一条调用。120 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(120L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 47。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::audit::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::audit::Status::Denied);
+  }
+  /* (5) 字节偏移 24 的那个 64 位字是第一个参数。位地址是字节地址乘 8，再加 192。
+     内核把给到的数原样写下。0 也是真实参数字，照样返回，不抛出。
+     序号在字节 0，进程号在 8，种类在 16，arg1 在 32，结果在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 192L);
+}
+
+@Fails deRfun obr::audit::arg1(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 120。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 arg0 同一条调用。120 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(120L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 47。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::audit::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::audit::Status::Denied);
+  }
+  /* (5) 字节偏移 32 的那个 64 位字是第二个参数。位地址是字节地址乘 8，再加 256。
+     内核把给到的数原样写下。0 也是真实参数字，照样返回，不抛出。
+     序号在字节 0，进程号在 8，种类在 16，arg0 在 24，结果在 40。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 256L);
+}
+
+@Fails deRfun obr::audit::result(long index): long {
+  /* (1) 下标原样送进去。负数在这里不比较、不拒绝，交给系统调用 120。
+     到达或越过条数也不在这里拒绝。不调用 count。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 arg1 同一条调用。120 留在这一模块。a0 是记录下标，从 0 到条数减 1，不是环上的槽号。
+     a1 是字节地址。其余四个参数是 0。 */
+  long status = obr::sys::invoke(120L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是下标小于 0，或到达、越过条数。收成这一片已有的 Missing，号码 47。
+     -22 本身不交回调用方。不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::audit::Status::Missing);
+  }
+  /* (4) 其余负数收成已有的 Denied。缓冲区不能用的 -14 也走这里。
+     不是 0 的正数同样收成 Denied。成功只有 0。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::audit::Status::Denied);
+  }
+  /* (5) 字节偏移 40 的那个 64 位字是被审计调用记下的结果。位地址是字节地址乘 8，再加 320。
+     内核在读记录成功时把这个字写在这里，调用本身交回 0。
+     记下的 0 表示那次调用成功，照样返回 0，不抛出。
+     序号在字节 0，进程号在 8，种类在 16，arg0 在 24，arg1 在 32。
+     这五个字不读。 */
+  return *(long*)(byteAddress * 8L + 320L);
+}

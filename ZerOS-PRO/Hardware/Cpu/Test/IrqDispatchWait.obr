@@ -1,0 +1,28 @@
+/* 只等同一份链接里的两个标记：时钟记账和熵重播种。
+   向量 50 和向量 52 的处理在分发文件和两份驱动里，不在这里。
+   不写时钟命令，不读 DATA，也不空等设备。 */
+import clkirq;
+import rng;
+import memory;
+import obr.os;
+
+deRfun main(): int {
+  long guard = 0L;
+  long clockAt = (long)ClkIrqMark::Base + (long)ClkIrqMark::Mark * 64L;
+  long seedAt = (long)RngWitness::Base + (long)RngWitness::Mark * 64L;
+  while (memory::load64(clockAt) == 0L || memory::load64(seedAt) == 0L) {
+    guard = guard + 1L;
+    if (guard > 4096L) {
+      if (memory::load64(clockAt) == 0L) {
+        memory::store64(2L, clockAt);
+      }
+      if (memory::load64(seedAt) == 0L) {
+        memory::store64(2L, seedAt);
+      }
+      obr::os::yield();
+      return 1;
+    }
+  }
+  obr::os::yield();
+  return 0;
+}

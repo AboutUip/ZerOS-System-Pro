@@ -1,0 +1,8 @@
+/* 本地 zdll 路径。只把本文件交给编译器。
+   import lib.a 解析 lib/a.mr，清单把 lib/a.obr 链进来。
+   zdll a.zdll 只检查相对路径，不打开旁边的 a.zdll。结果 0。 */
+import lib.a;
+
+deRfun main(): int {
+  return lib::a::answer() == 42L ? 0 : 1;
+}

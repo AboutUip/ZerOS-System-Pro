@@ -1,0 +1,48 @@
+/* 一页已经由宿主装好并翻译成功之后，只看这一次翻译有没有被记成故障。
+   先把调用方给的位址交给 iommufaultReady。那个口返回 Closed、Rejected 或 NotReady 时，原样交回这个结果，不去读 FAULT_STATUS。
+   那个口返回 Ready 时也只交回 Ready。这一次还不读故障寄存器。
+   宿主要在客程序交回 Ready 之后、客程序读故障之前，对已经坐上的那一台、域 0，安装自检里的那一页，再对这一页做一次读翻译。
+   那一页的 IOVA 是已经公布的 GuardBytes，物理页是自检里的 RamA，方向是 MapPerm.Both。客程序不安装页表，也不自己做翻译。
+   宿主这一次翻译成功之后，这里才读一次 FAULT_STATUS。偏移是 IommuRegister.FaultStatus，即 0x008。
+   Valid 是 FaultStatusBit.Valid，即 0x1。这一位是 0，才是 Mapped。这一位是 1，是 Faulted。Faulted 不是成功。
+   不读 FAULT_ADDR，不写故障中断使能，也不登记中断线。
+   窗口位址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
+   ziommu.obr 是软件域表，不驱动这一台设备。这一刀只看这一页翻译之后 Valid 还在不在，驱动阶段还没有做完。
+
+   1. 结果
+   2. 故障寄存器与 Valid 位
+   3. 就绪口与映射口 */
+
+import iommufault;
+
+/* Ready 与 IommufaultResult::Ready 同是 0。它只表示上一口已经交回 Ready，这一刀还不读 FAULT_STATUS。
+   Closed、Rejected、NotReady 与上一口的三个结果同号。交回它们时不读 FAULT_STATUS。
+   Mapped 是读到的 FAULT_STATUS 里 Valid 为 0。它只表示这一页没有被记成故障。
+   Faulted 是 Valid 为 1。它不是成功，也不把驱动阶段记成做完。 */
+enum IommumapResult: long {
+  Ready = 0,
+  Closed = -5,
+  Rejected = 1,
+  NotReady = 2,
+  Mapped = 3,
+  Faulted = 4
+}
+
+/* 字节偏移相对窗口起点。这一刀只读这一个只读字，一次。 */
+enum IommumapReg: long {
+  FaultStatus = 0x008
+}
+
+/* 数值与 FaultStatusBit.Valid 相同。只拿它核对读到的 32 位字，不拿它写寄存器。 */
+enum IommumapBit: long {
+  Valid = 0x1
+}
+
+/* baseBit 交给 iommufaultReady。上一口返回 Closed、Rejected 或 NotReady 时原样交回，并且不读 FAULT_STATUS。
+   上一口返回 Ready 时也只交回 Ready。status 留下上一口写下的 STATUS；没读到时是 0。
+   FAULT_STATUS 要等宿主把那一页翻译成功之后，再由 iommumapTake 来读。 */
+deRfun iommumapReady(long baseBit, long* status): long;
+
+/* 读一次 FAULT_STATUS。Valid 为 0 返回 Mapped，Valid 为 1 返回 Faulted。
+   不再读第二次，也不写设备。 */
+deRfun iommumapTake(long* faultStatus): long;

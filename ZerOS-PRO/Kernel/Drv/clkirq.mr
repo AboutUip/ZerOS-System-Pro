@@ -1,0 +1,23 @@
+/* 向量 50（线 18）进来时，时钟驱动自己记下这一次到点。
+   线号编码沿用现有 ZIRQ：线号在 bit2 起的 6 位。协议向量仍在时钟寄存器里，不抄到这里。
+   比较器的命令和状态位在 clkdeadline，寄存器偏移在 clk，这里不再写一套。
+   不空等，不改比较规则。驱动阶段还没有做完。 */
+enum ClkIrq: long {
+  Line = 18,
+  Vector = 50,
+  LineShift = 2,
+  LineMask = 63
+}
+
+/* 入口写下的记录。字距 64 位。0 号字是标记，不是时钟寄存器。 */
+enum ClkIrqMark: long {
+  Base = 630120000,
+  Mark = 0,
+  Line = 1,
+  Status = 2,
+  Deadline = 3,
+  Count = 4
+}
+
+/* 向量 50 的那次记账。分发文件调用它。这一份不导出中断入口。 */
+deRfun clkIrqAccount(long meta): void;

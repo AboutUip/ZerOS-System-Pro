@@ -1,0 +1,39 @@
+/* 开发者读出自己的控制终端路径。
+   沙盒替身在系统调用 159 上：第一次把 "/dev/tty0" 的八位组和结尾 0 写进缓冲区并交回 0。
+   第二次交回 -6，path() 必须失败，而且是 Missing，不能成功返回。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改已有签名。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/tty-path.obr examples/tty-path-host.obr lib/obr.tty.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc、obr.text 一起编，只检查能编过，不启动机器：
+   obrc examples/tty-path.obr lib/obr.tty.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.tty;
+
+deRfun main(): int {
+  try {
+    string path = obr::tty::path();
+    if (path != "/dev/tty0") {
+      return 2;
+    }
+    try {
+      /* 第二次必须是没有控制终端。成功返回说明没有收成 Missing。 */
+      obr::tty::path();
+      return 3;
+    } catch (fail bad) {
+      var[obr::tty::Status] status = (obr::tty::Status)bad.code;
+      if (status != obr::tty::Status::Missing) {
+        return 4;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

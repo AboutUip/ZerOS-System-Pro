@@ -1,0 +1,12 @@
+/* 选择子是枚举时，case 不能写裸整数。编译应当失败。 */
+enum Axis: long { X, Y = 3 }
+
+deRfun main(): int {
+  var[Axis] axis = Axis::Y;
+  switch (axis) {
+    case 3L:
+      return 0;
+    default:
+      return 1;
+  }
+}

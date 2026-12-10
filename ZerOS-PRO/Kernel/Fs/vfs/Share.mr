@@ -1,0 +1,18 @@
+/* 节点、路径、权限、自检之间的内部入口。
+   调用方写 import Share。这些名字不在 vfs 公开头里。 */
+deRfun vfsScanEnd(long mode, long value): long;
+deRfun vfsProtect(long node): long;
+deRfun vfsOwnerUid(long node): long;
+deRfun vfsOwnerGid(long node): long;
+deRfun vfsSetMode(long node, long mode): long;
+deRfun vfsSetOwners(long node, long uid, long gid): long;
+deRfun vfsParentNode(long node): long;
+deRfun vfsChildAt(long parentNode, long ordinal): long;
+deRfun vfsChildLinked(long parentNode, long ordinal): long;
+deRfun vfsCopyName(long node, long dest): long;
+deRfun vfsNameCount(long node): long;
+deRfun vfsPrefixNode(long address, long length): long;
+deRfun vfsMakePath(long parentNode, long nameAt, long nameLen): string;
+deRfun vfsPtyPath(long index): string;
+deRfun vfsSelfPath(string text): long;
+deRfun vfsInitFill(): long;

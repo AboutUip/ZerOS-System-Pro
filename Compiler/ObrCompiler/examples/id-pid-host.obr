@@ -1,0 +1,24 @@
+/* 沙盒替身。只和 id-pid.obr 一起编，不是库，也不进客根。
+   真实部署里进程号由 obr.sys 的 getpid 发出系统调用。这里不发。
+   替身交回种下的进程号 1000。系统调用号留在库里，例子看不见。
+   同一份 obr.id 还点着 getuid、geteuid、getgid。例子不调用这三份。
+   替身只给它们留一个能编过的返回，不改库里的那三份。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::getpid(): long {
+  return 1000L;
+}
+
+deRfun obr::sys::getuid(): long {
+  return 0L;
+}
+
+deRfun obr::sys::geteuid(): long {
+  return 0L;
+}
+
+deRfun obr::sys::getgid(): long {
+  return 0L;
+}

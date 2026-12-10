@@ -8,19 +8,24 @@ import net;
 namespace tcp {
 /* 主动打开。成功返回连接号 0..3；失败返回负数：
    -2 网卡未就绪，-4 超时，-5 对方 RST 或发送失败，-7 参数不合法或没有空位。
-   三次握手完成后才返回。窗口固定，见 tcp.obr 里的 TcpFixedWindow。 */
+   三次握手完成后才返回。窗口固定，见 tcp.obr 里的 TcpFixedWindow。
+   cfg.prefix 在 1 到 32 且目的地址不在该网段时，ARP 的是网关，以太网目的用网关 MAC，
+   IPv4 目的仍是 dstIp。prefix 为 0 时仍直接 ARP 目的地址。
+   发出的以太网帧短于 60 个八位组时在末尾补 0。tcpPaintSegment 返回的仍是补零前的长度。 */
 deRfun connect(long home, NetConfig cfg, long dstIp, long dstPort, long timeoutMs): long;
 
 /* 按序发送一段载荷。0 成功；-4 超时；-5 RST、窗口为 0 或发送失败；-7 参数或状态不对。
-   一次最多 1460 个八位组，发完并得到覆盖该段的 ACK 才返回。 */
+   一次最多 1460 个八位组，发完并得到覆盖该段的 ACK 才返回。
+   握手已经完成但对方不再回答时同样是 -4，网卡收下数据段也不算发送成功。 */
 deRfun send(long home, long conn, long payload, long length): long;
 
 /* 按序接收一段载荷。成功返回八位组数，数据在 home + 262144。
-   对端已 FIN 且没有待交数据时返回 0。超时 -4。RST 为 -5。参数或状态不对为 -7。 */
+   对端已 FIN 且没有待交数据时返回 0。超时 -4。RST 为 -5。参数或状态不对为 -7。
+   握手完成后对端沉默、到点仍没有新的按序数据，也是 -4。 */
 deRfun recv(long home, long conn, long timeoutMs): long;
 
 /* 主动 FIN 关闭。0 成功；-4 超时；-5 RST 或发送失败；-7 参数或状态不对。
-   发出最终 ACK 后立即释放连接号，不等待 2MSL。 */
+   发出最终 ACK 后立即释放连接号，不等待 2MSL。释放后的号可以再 connect。 */
 deRfun close(long home, long conn): long;
 
 /* 被动打开。等到发往 port 的 SYN，回 SYN+ACK，再等到第三次握手的 ACK。

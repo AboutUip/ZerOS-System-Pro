@@ -1,0 +1,51 @@
+/* 同枚举赋值、枚举赋给整数、显式转换可以通过。结果 0。 */
+enum Axis: long { X, Y = 3, Z = -1 }
+enum Code { None, One = 1 }
+
+deRfun take(Axis value): Axis {
+  var[Axis] copy = value;
+  return copy;
+}
+
+deRfun main(): int {
+  var[Axis] axis = Axis::Y;
+  var[Axis] copy = axis;
+  copy = Axis::X;
+  if (copy != Axis::X) return 1;
+
+  long wide = axis;
+  if (wide != 3L) return 2;
+  int narrow = Code::One;
+  if (narrow != 1) return 3;
+
+  var[long] held = 3L;
+  var[Axis] casted = (Axis)held;
+  if (casted != Axis::Y) return 4;
+  var[Axis] fromLit = (Axis)3L;
+  if (fromLit != Axis::Y) return 5;
+
+  var[Axis] passed = take(Axis::Z);
+  if (passed != Axis::Z) return 6;
+
+  var[Axis] picked = wide == 3L ? Axis::Y : Axis::X;
+  if (picked != Axis::Y) return 7;
+
+  var[int] which = 0;
+  switch (passed) {
+    case Axis::X:
+      return 8;
+    case Axis::Y:
+      return 9;
+    case Axis::Z:
+      which = 1;
+    default:
+      which = which + 0;
+  }
+  if (which != 1) return 10;
+
+  var[Code] code = (Code)1;
+  if (code != Code::One) return 11;
+  long fromCode = code;
+  if (fromCode != 1L) return 12;
+  return 0;
+}

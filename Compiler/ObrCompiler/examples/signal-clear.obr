@@ -1,0 +1,81 @@
+/* 开发者清掉自己的一个待处理位。
+   沙盒替身一开始的待处理掩码是 2，这是信号 1 的那一位。
+   系统调用 139、信号 1、后五个参数都是 0 时，替身交回 0，并把掩码改成 0。
+   信号 63 和信号 0 交回 -22，掩码保持不变。
+   clear(63) 和 clear(0) 必须是 Argument，号码 51。这两次之后掩码仍是 2。
+   clear(1) 必须成功。成功之后 pending() 是 0。
+   信号号原样送进调用，包括 0。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 pending、probe、post 的签名。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/signal-clear.obr examples/signal-clear-host.obr lib/obr.signal.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-clear.obr lib/obr.signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.signal;
+
+deRfun main(): int {
+  try {
+    /* 替身从掩码 2 起步。0 或别的数都不是这一次种下的信号 1。 */
+    long mask = obr::signal::pending();
+    if (mask != 2L) {
+      return 1;
+    }
+    try {
+      /* 63 高于 62。必须送进调用，再收成 Argument。成功说明没有失败。 */
+      obr::signal::clear(63L);
+      return 2;
+    } catch (fail bad) {
+      if (bad.code != 51L) {
+        return 3;
+      }
+      var[obr::signal::Status] status = (obr::signal::Status)bad.code;
+      if (status != obr::signal::Status::Argument) {
+        return 4;
+      }
+    }
+    /* 63 不能改掩码。清掉了就会离开 2。 */
+    mask = obr::signal::pending();
+    if (mask != 2L) {
+      return 5;
+    }
+    try {
+      /* 0 低于 1。必须送进调用，再收成 Argument。成功返回说明替身交回了 0，或库没有失败。 */
+      obr::signal::clear(0L);
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != 51L) {
+        return 7;
+      }
+      var[obr::signal::Status] status = (obr::signal::Status)bad.code;
+      if (status != obr::signal::Status::Argument) {
+        return 8;
+      }
+    }
+    /* 0 也不能改掩码。 */
+    mask = obr::signal::pending();
+    if (mask != 2L) {
+      return 9;
+    }
+    try {
+      /* 信号 1 清掉这一位。成功时没有值要检查。失败说明没有把 0 当成已经清掉。 */
+      obr::signal::clear(1L);
+    } catch (fail bad) {
+      return 10;
+    }
+    /* 清掉之后掩码是 0。还停在 2，或变成别的数，都不算清掉。 */
+    mask = obr::signal::pending();
+    if (mask != 0L) {
+      return 11;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

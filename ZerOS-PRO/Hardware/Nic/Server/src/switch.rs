@@ -187,6 +187,13 @@ impl VirtualSwitch {
     self.ports.get_mut(&id).and_then(|port| port.queue.pop_front())
   }
 
+  /* 端口改走射频时清掉交换机队列，避免旧帧被当成以太网帧交出去。 */
+  pub fn drain(&mut self, id: usize) {
+    if let Some(port) = self.ports.get_mut(&id) {
+      port.queue.clear();
+    }
+  }
+
   pub fn queue_len(&self, id: usize) -> usize {
     self.ports.get(&id).map_or(0, |port| port.queue.len())
   }

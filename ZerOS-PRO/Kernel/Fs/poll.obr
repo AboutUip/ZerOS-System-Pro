@@ -1,0 +1,47 @@
+/* P2c-FD：管道读端在对端关闭时变成可读。
+   只做这一件事：空管道在写端还在时不可读；最后一个写端关掉后，没有字节也可读。
+   不实现 select，不轮询设备，不改 fd 表，不消费管道里的字节。 */
+import poll;
+import fd;
+import memory;
+
+/* fdReadUser 的地址按八位组计，真正写入的位地址是它再乘 8。
+   落在映像和栈之间的空档。空管道的失败路径不会写这里。 */
+const long PollProbe = 8000000L;
+
+/* (1) 先把可读标记清掉，失败和不可读都不能留下上一次的 PollIn。
+   (2) 负数 fd、以及不是 PollIn 的标志，直接 -22，不去碰管道。
+   (3) 不是管道的描述符同样 -22。设备和其他文件不在这里判断。
+   (4) 向读端要 1 个八位组，只为分辨「还空着」和「已经结束」。
+       环里没有字节时这一次不会搬走数据：
+       写端还在，内核回 -11，本函数回 0，标记保持 0。
+       写端已经没有了，内核回 0，这就是对端关闭，标记 PollIn 并回 1。
+   (5) 环里已经有字节时，这一次会取出 1 个八位组。立刻从同一描述符写回环尾，
+       poll 仍然不消费。取走 1 个之后环一定有空位，写回不会睡。 */
+deRfun poll(long table, long fd, long events, out long revents): long {
+  revents = 0L;
+  if (fd < 0L || events != PollIn) {
+    return -22L;
+  }
+  if (fdIsPipe(table, fd) != 1L) {
+    return -22L;
+  }
+  long status = fdReadUser(table, fd, PollProbe, 1L);
+  if (status == -11L) {
+    return 0L;
+  }
+  if (status == 0L) {
+    revents = PollIn;
+    return 1L;
+  }
+  if (status != 1L) {
+    return -22L;
+  }
+  /* 位与的结果是 int，先收成 long 再写回管道。 */
+  long value = (long)(memory::loadOctet(PollProbe * 8L) & 255);
+  if (fdWriteByte(table, fd, value) != 0L) {
+    return -22L;
+  }
+  revents = PollIn;
+  return 1L;
+}

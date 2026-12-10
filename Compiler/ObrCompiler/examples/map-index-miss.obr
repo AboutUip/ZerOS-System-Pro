@@ -1,0 +1,7 @@
+/* 映射下标缺键，和 get 一样。缺省版本 2：未接住时终止，rax 是 -3。 */
+deRfun main(): int {
+  map[string, long] cfg = new map[string, long]();
+  long missing = cfg["no"];
+  if (missing == 0L) return 1;
+  return 0;
+}

@@ -1,0 +1,73 @@
+/* 开发者按路径看一项、建一个目录、删一个文件或空目录、把一个路径改成另一个路径、
+   改一个已经存在的路径的权限位、改它的属主和属组，问这条路径能不能按给出的方式用，
+   或读出这条路径已经有的权限位。
+   不替换 obr.file、obr.dir、obr.out、obr.io、obr.path：那些签名保持原样。
+   obr.proc 里已经有的签名也不改。这里不列名字，也不改当前目录。
+   路径是 string。查看返回的是一项值，不是窗口里的字。
+   失败是 @Fails，状态用 Status 的枚举名。这一片不是整库升级。 */
+namespace obr {
+namespace item {
+/* 服务 4 写在 +128 的种类，收成调用方能比较的枚举。
+   1 和 5 都是文件，2、4、6 都是目录，3 是设备。
+   后三个只在库里折叠，不另做一套种类。 */
+enum Kind : long {
+  File = 1,
+  Directory = 2,
+  Device = 3
+}
+/* 查看、建立、删除、改权限、改属主、询问能否使用时调用方能看见的状态。
+   数值跟客机已有的状态对齐。
+   Missing 是没有这个路径。IsDirectory 是 4，目标是目录。
+   NotEmpty 是 12，目录里还有别的名字。Again 是 14，不是 -14。
+   Argument 是 13。权限位、uid、gid 或询问方式为负时用它，不另造号码。
+   认不出的状态是 Io。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 2,
+  NotDirectory = 3,
+  IsDirectory = 4,
+  Io = 5,
+  Name = 6,
+  Full = 7,
+  Exists = 11,
+  NotEmpty = 12,
+  Argument = 13,
+  Again = 14
+}
+/* 查看一个路径得到的那一项。size 是服务交回的八位组数。
+   access、modify、change 是服务 4 已经写在 +448、+576、+640 的三个时间，
+   都是从 Unix 纪元起的毫秒。这里不另造时钟。 */
+struct Item {
+  obr::item::Kind kind;
+  long size;
+  long access;
+  long modify;
+  long change;
+}
+/* 查看 path。文件和目录都能看。没有这个路径时失败。 */
+@Fails deRfun look(string path): obr::item::Item;
+/* 建立 path 这一个目录。不顺手建立上面的每一层。 */
+@Fails deRfun make(string path): void;
+/* 删除 path。文件或空目录可以删。没有这个路径、目标是目录、目录非空，都失败。 */
+@Fails deRfun remove(string path): void;
+/* 把 from 改成 to。两端都是路径字符串。没有 from、to 已经存在，都失败。
+   目录不改名。失败时 from 还在原来的地方。 */
+@Fails deRfun rename(string from, string to): void;
+/* 改 path 的权限位。path 必须已经存在。调用方给路径和 mode，不给 home。
+   mode 为负是 Argument。没有这个路径是 Missing。种类不对用已有的状态，不另造号码。 */
+@Fails deRfun permit(string path, long mode): void;
+/* 改 path 的属主和属组。path 必须已经存在。调用方给路径、uid 和 gid，不给 home。
+   uid 或 gid 为负是 Argument，而且是在调用之前。没有这个路径是 Missing。
+   不另造号码。 */
+@Fails deRfun owner(string path, long uid, long gid): void;
+/* 问 path 能不能按 how 使用。how 就是内核 Access 已经接受的模式字，不另做一套。
+   调用方给路径和 how，不给 home。how 为负是 Argument，而且是在调用之前。
+   没有这个路径是 Missing。成功表示内核会允许。不另造号码。 */
+@Fails deRfun reach(string path, long how): void;
+/* 读 path 已经有的权限位。调用方只给路径，不给 home。
+   读的是系统调用 67 写在 stat 缓冲字节偏移 16 的模式字，不是服务 4 的窗口。
+   交回的是低 12 位，和 permit 收下的权限位同一组。
+   没有这个路径是 Missing。不另造号码。 */
+@Fails deRfun mode(string path): long;
+}
+}

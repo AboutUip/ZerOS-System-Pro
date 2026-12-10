@@ -82,7 +82,7 @@ net::udpSend(home, cfg, dstIp, srcPort, dstPort, payload, length): long
 net::udpRecv(home, cfg, port, timeoutMs): long
 ```
 
-`udpSend` 先做 ARP 解析，再写 Ethernet + IPv4（protocol 17）+ UDP；payload 上限 1472，UDP checksum 写 0（IPv4 允许）。`udpRecv` 只接受目的 MAC/IP、目的端口匹配的帧，不做源过滤，payload 复制到 `home + 200704`，返回长度；超时返回 `-4`。
+`udpSend` 先做 ARP 解析，再写 Ethernet + IPv4（protocol 17）+ UDP；payload 上限 1472。UDP 校验和按 RFC 768 计算，结果为 0 时写成 `0xFFFF`，字段不会是 0。`udpRecv` 只接受目的 MAC/IP、目的端口匹配的帧，不做源过滤；校验和字段为 0 时仍视为未计算，字段不是 0 且核对失败的数据报丢掉，不当作投递。payload 复制到 `home + 200704`，返回长度；超时返回 `-4`。
 
 `/app/netecho` 向网关的 7 端口发 `netecho`，peer 的 `udp-echo` 模式原样回显：
 

@@ -1,0 +1,160 @@
+/* 开发者把十进制字符串收成 long，再把 long 写回十进制。
+   parse("-12") 是 -12。text(0) 是 "0"。负数的文本带减号。
+   空输入、不是十进制数字、放不进有符号 64 位，try 接住，状态和枚举名比较。
+   不认十六进制、下划线、空白和小数点。开头的一个正号或负号可以有。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 num-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/num-decimal.obr examples/num-host.obr lib/obr.num.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/num-decimal.obr lib/obr.num.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.num;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, obr::num::Status want): int {
+  try {
+    obr::num::parse(text);
+    return 1;
+  } catch (fail caught) {
+    var[obr::num::Status] status = (obr::num::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::num::parse("-12") != -12L) {
+      return 3;
+    }
+    if (obr::num::parse("12") != 12L) {
+      return 4;
+    }
+    if (obr::num::parse("+12") != 12L) {
+      return 5;
+    }
+    if (obr::num::text(0L) != "0") {
+      return 6;
+    }
+    if (obr::num::parse("0") != 0L) {
+      return 7;
+    }
+    if (obr::num::parse("+0") != 0L || obr::num::parse("-0") != 0L) {
+      return 8;
+    }
+    if (obr::num::parse("0012") != 12L) {
+      return 9;
+    }
+    string minus = obr::num::text(0L - 12L);
+    if (minus != "-12") {
+      return 10;
+    }
+    if (minus[0L] != '-') {
+      return 11;
+    }
+    if (obr::num::text(12L) != "12") {
+      return 12;
+    }
+    long min = 0L - 9223372036854775807L - 1L;
+    long max = 9223372036854775807L;
+    if (obr::num::text(min) != "-9223372036854775808") {
+      return 13;
+    }
+    if (obr::num::text(max) != "9223372036854775807") {
+      return 14;
+    }
+    if (obr::num::parse("-9223372036854775808") != min) {
+      return 15;
+    }
+    if (obr::num::parse("9223372036854775807") != max) {
+      return 16;
+    }
+    if (obr::num::parse("+9223372036854775807") != max) {
+      return 17;
+    }
+    if (obr::num::parse(obr::num::text(min)) != min) {
+      return 18;
+    }
+    if (obr::num::parse(obr::num::text(max)) != max) {
+      return 19;
+    }
+    if (obr::num::text(0L - 1L) != "-1") {
+      return 20;
+    }
+    int saw = refused("", obr::num::Status::Empty);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    saw = refused("+", obr::num::Status::Empty);
+    if (saw != 0) {
+      return 32 + saw;
+    }
+    saw = refused("-", obr::num::Status::Empty);
+    if (saw != 0) {
+      return 34 + saw;
+    }
+    saw = refused(" ", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = refused("\t12", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 42 + saw;
+    }
+    saw = refused("12\n", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 44 + saw;
+    }
+    saw = refused("12a", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 46 + saw;
+    }
+    saw = refused("0x10", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 48 + saw;
+    }
+    saw = refused("1_000", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    saw = refused("1.2", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 52 + saw;
+    }
+    saw = refused("++1", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 54 + saw;
+    }
+    saw = refused("+-12", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 56 + saw;
+    }
+    saw = refused("12-3", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 58 + saw;
+    }
+    saw = refused("9223372036854775808", obr::num::Status::Overflow);
+    if (saw != 0) {
+      return 60 + saw;
+    }
+    saw = refused("-9223372036854775809", obr::num::Status::Overflow);
+    if (saw != 0) {
+      return 62 + saw;
+    }
+    saw = refused("+9223372036854775808", obr::num::Status::Overflow);
+    if (saw != 0) {
+      return 64 + saw;
+    }
+    saw = refused("9999999999999999999", obr::num::Status::Overflow);
+    if (saw != 0) {
+      return 66 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

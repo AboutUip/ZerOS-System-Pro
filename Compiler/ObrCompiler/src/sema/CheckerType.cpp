@@ -342,6 +342,10 @@ namespace sema {
       if (expr.type == TypeKind::Ptr) return classImplements(expr.typeName, typeName);
       return false;
     }
+    /* 目标是枚举时只收同一个枚举。裸整数、别的枚举和运算结果都不能隐式充当。
+       显式转换 `(枚举名)表达式` 在检查转换时写回枚举名，这里就能通过。
+       枚举赋给整数仍走下面的加宽：目标类型名不是枚举。 */
+    if (findEnum(typeName) != nullptr && expr.typeName != typeName) return false;
     return expr.type == kind || canWiden(expr.type, kind);
   }
 
@@ -378,6 +382,9 @@ namespace sema {
     for (const Function& function : *functions_) {
       if (function.name != name || function.params.size() != args.size()) continue;
       for (std::size_t index = 0; index < args.size(); index += 1) {
+        if (function.params[index].mode != ParamMode::None && mapSubscript(args[index])) {
+          fail("map 下标不能当 out/ref 实参");
+        }
         if (function.params[index].mode != ParamMode::None && !assignableLValue(args[index])) {
           fail("out/ref 形参的实参必须是可赋值左值");
         }
@@ -531,9 +538,24 @@ namespace sema {
   }
 
   void Checker::rejectForeignEnum(const std::string& destName, TypeKind dest, const std::string& srcName, TypeKind src) const {
-    if (destName.empty() || srcName.empty() || destName == srcName) return;
-    if (!integral(dest) || !integral(src)) return;
-    if (findEnum(destName) != nullptr && findEnum(srcName) != nullptr) fail("枚举类型不同");
+    if (destName.empty() || findEnum(destName) == nullptr || !integral(dest)) return;
+    if (srcName == destName) return;
+    if (!srcName.empty() && findEnum(srcName) != nullptr && integral(src)) fail("枚举类型不同");
+    const bool number = integral(src) || src == TypeKind::Char || src == TypeKind::Boolean
+      || src == TypeKind::Float || src == TypeKind::Double || src == TypeKind::Undefined;
+    if (number) fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
+  }
+
+  void Checker::rejectEnumArgs(const std::string& name, const std::vector<Expr>& args, std::size_t skip) const {
+    const std::string shortName = shortFunctionName(name);
+    for (const Function& function : *functions_) {
+      if (function.name != name && shortFunctionName(function.name) != shortName) continue;
+      if (function.params.size() != args.size() + skip) continue;
+      for (std::size_t index = 0; index < args.size(); index += 1) {
+        const Param& want = function.params[index + skip];
+        rejectForeignEnum(want.typeName, want.type, args[index].typeName, args[index].type);
+      }
+    }
   }
 
   bool Checker::takeEnum(Expr& expr) {

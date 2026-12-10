@@ -1,0 +1,100 @@
+/* 开发者读出进程组号，让调用者把自己的进程组收成自己的进程号，
+   或让调用者加入同一会话里的另一个进程组。
+   调用方写 own()、of(pid)、self() 或 join(pgid)，不写 home，也不写系统调用号。
+   own 只问调用者自己。of 只问给定进程的进程组。
+   self 只做这一件事：调用者把自己的进程组收成自己的进程号。
+   join 只做这一件事：调用者加入同一会话里的另一个进程组。
+   这一文件不派生，不打开路径，不画画面。own 和 of 不改进程组。
+   self 不改会话号。join 成功时只改进程组，不改会话号。
+   不改 obr.sys、obr.proc、obr.id、obr.audit、obr.live、obr.sid 的签名。
+   系统调用 141 和 140 留在这一模块。
+   own 的第一个参数固定是 0，其余五个也是 0。
+   of 把进程号放在第一个参数，其余五个是 0。
+   self 的六个参数都是 0。不送非 0 的进程号，也不送非 0 的组号。
+   join 的第一个参数固定是 0，第二个参数是组号，其余四个是 0。
+   组号 0 不送进去。负数组号原样送进去。
+   调用方看不见 home，这一层也不取 home。
+   own 在活着的进程上不失败，不另设状态。
+   of 在内核交回 -3 时失败，状态是 Missing。其余负数收成 Denied。
+   self 只有返回 0 时成功。进程号交回来不是成功。其余都收成 Denied。不另加状态。
+   join 只有返回 0 时成功。-3 收成 Missing，-1 收成 Denied，-22 收成 Argument。
+   其余负数也收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.group;
+import obr.sys;
+
+deRfun obr::group::own(): long {
+  /* 系统调用 141 的返回值就是调用者的进程组号。
+     第一个参数是 0，内核换成当前进程号。这里不送非 0 的进程号。
+     其余五个参数是 0。号码留在库里。不是状态码。 */
+  return obr::sys::invoke(141L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::group::of(long pid): long {
+  /* (1) 进程号原样送进去。负数在这里不比较、不拒绝。
+     低于 1、高于 512、槽对不上，都交给系统调用 141。 */
+  long group = obr::sys::invoke(141L, pid, 0L, 0L, 0L, 0L, 0L);
+  /* (2) -3 是进程号低于 1、高于 512，或这个槽不是这个进程。
+     收成这一片的 Missing，号码 48。-3 本身不交回调用方。 */
+  if (group == -3L) {
+    throw fail.of(obr::group::Status::Missing);
+  }
+  /* (3) 其余负数收成 Denied，号码 -1。不另加状态。
+     0 和正数不走这里。 */
+  if (group < 0L) {
+    throw fail.of(obr::group::Status::Denied);
+  }
+  /* (4) 非负的返回值就是这个进程的进程组号。
+     0 也是真实组号，照样返回，不抛出。 */
+  return group;
+}
+
+@Fails deRfun obr::group::self(): void {
+  /* (1) 系统调用 140。六个参数都是 0。号码留在库里。
+     第一个参数是 0，内核换成当前进程号。这里不送非 0 的进程号。
+     第二个参数是 0，内核把这个进程的进程组号收成它自己的进程号，返回 0。
+     这里不送非 0 的组号。其余四个参数也是 0。
+     这一次不改会话号。调用方不写 home。 */
+  long status = obr::sys::invoke(140L, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 只有 0 是成功。直接返回，不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) 进程号交回来，包括 1000，也不是成功。
+     其余返回同样收成已有的 Denied，号码 -1。不另加状态。 */
+  throw fail.of(obr::group::Status::Denied);
+}
+
+@Fails deRfun obr::group::join(long pgid): void {
+  /* (1) 组号 0 是 self 把进程组收成自己的进程号，不是加入别的组。
+     调用前失败，状态是 Argument，号码 52。不发系统调用 140。 */
+  if (pgid == 0L) {
+    throw fail.of(obr::group::Status::Argument);
+  }
+  /* (2) 系统调用 140。第一个参数是 0，内核换成当前进程。
+     第二个参数是调用者给出的组号。负数在这里不比较、不拒绝，原样送进去。
+     其余四个参数是 0。号码留在库里。调用方不写 home。
+     这一次成功时不改会话号。 */
+  long status = obr::sys::invoke(140L, 0L, pgid, 0L, 0L, 0L, 0L);
+  /* (3) 只有 0 是成功。直接返回，不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (4) -3 是目标进程不存在。收成已有的 Missing，号码 48。
+     -3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::group::Status::Missing);
+  }
+  /* (5) -1 是会话不同。收成已有的 Denied，号码 -1。 */
+  if (status == -1L) {
+    throw fail.of(obr::group::Status::Denied);
+  }
+  /* (6) -22 是组号为负。收成 Argument，号码 52。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::group::Status::Argument);
+  }
+  /* (7) 其余负数也收成已有的 Denied，号码 -1。不另加状态。
+     不是 0 的其它返回同样不是成功。 */
+  throw fail.of(obr::group::Status::Denied);
+}

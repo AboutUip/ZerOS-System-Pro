@@ -1,0 +1,170 @@
+/* 独立夹具。main 返回 0 才算过。
+   1 048 576 个八位组由一条 move 搬完，长度不改小。
+   个数为 0 返回 0，负数返回 -22，并且不改目标。
+   源和目标都是 ZMP1 位地址，不在栈上申请 1 MiB。
+   图案是同一个 64 位字铺满。客机只抽查几处，不再逐块扫整兆。 */
+import iochunk;
+import memory;
+
+const long IoSrcBits = 82000000L;
+const long IoDstBits = 92000000L;
+const long IoMib = 1048576L;
+const long IoWord = 506097522914230528L;
+const long IoPoison = 1229782938247303441L;
+
+deRfun ioOctet(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+/* 先写一个字，再按 8、16、32… 加倍。每一跳都是字面量上的一条 move。 */
+deRfun ioFillSrc(long word): void {
+  memory::store64(word, 82000000L);
+  memory::move(82000064L, 82000000L, 8L);
+  memory::move(82000128L, 82000000L, 16L);
+  memory::move(82000256L, 82000000L, 32L);
+  memory::move(82000512L, 82000000L, 64L);
+  memory::move(82001024L, 82000000L, 128L);
+  memory::move(82002048L, 82000000L, 256L);
+  memory::move(82004096L, 82000000L, 512L);
+  memory::move(82008192L, 82000000L, 1024L);
+  memory::move(82016384L, 82000000L, 2048L);
+  memory::move(82032768L, 82000000L, 4096L);
+  memory::move(82065536L, 82000000L, 8192L);
+  memory::move(82131072L, 82000000L, 16384L);
+  memory::move(82262144L, 82000000L, 32768L);
+  memory::move(82524288L, 82000000L, 65536L);
+  memory::move(83048576L, 82000000L, 131072L);
+  memory::move(84097152L, 82000000L, 262144L);
+  memory::move(86194304L, 82000000L, 524288L);
+}
+
+deRfun ioFillDst(long word): void {
+  memory::store64(word, 92000000L);
+  memory::move(92000064L, 92000000L, 8L);
+  memory::move(92000128L, 92000000L, 16L);
+  memory::move(92000256L, 92000000L, 32L);
+  memory::move(92000512L, 92000000L, 64L);
+  memory::move(92001024L, 92000000L, 128L);
+  memory::move(92002048L, 92000000L, 256L);
+  memory::move(92004096L, 92000000L, 512L);
+  memory::move(92008192L, 92000000L, 1024L);
+  memory::move(92016384L, 92000000L, 2048L);
+  memory::move(92032768L, 92000000L, 4096L);
+  memory::move(92065536L, 92000000L, 8192L);
+  memory::move(92131072L, 92000000L, 16384L);
+  memory::move(92262144L, 92000000L, 32768L);
+  memory::move(92524288L, 92000000L, 65536L);
+  memory::move(93048576L, 92000000L, 131072L);
+  memory::move(94097152L, 92000000L, 262144L);
+  memory::move(96194304L, 92000000L, 524288L);
+}
+
+/* 对不上时返回下标加 1。只抽几处，整段字节由宿主再对一次。 */
+deRfun ioSpot(long base, long index, long word): long {
+  if (memory::load64(base + index * 8L) != word) {
+    return index + 1L;
+  }
+  return 0L;
+}
+
+deRfun checkZero(): long {
+  memory::storeOctet(91L, IoDstBits);
+  if (copyChunks(IoDstBits, IoSrcBits, 0L) != 0L) {
+    return 1L;
+  }
+  if (ioOctet(IoDstBits) != 91L) {
+    return 2L;
+  }
+  return 0L;
+}
+
+deRfun checkNegative(): long {
+  memory::storeOctet(93L, IoDstBits);
+  if (copyChunks(IoDstBits, IoSrcBits, 0L - 1L) != -22L) {
+    return 4L;
+  }
+  if (copyChunks(IoDstBits, IoSrcBits, 0L - 4096L) != -22L) {
+    return 5L;
+  }
+  if (ioOctet(IoDstBits) != 93L) {
+    return 6L;
+  }
+  return 0L;
+}
+
+/* 9 不是 8 的倍数，用来看一条指令的尾巴。 */
+deRfun checkNine(): long {
+  long index = 0L;
+  while (index < 9L) {
+    memory::storeOctet(index + 1L, IoSrcBits + index * 8L);
+    memory::storeOctet(200L, IoDstBits + index * 8L);
+    index = index + 1L;
+  }
+  if (copyChunks(IoDstBits, IoSrcBits, 9L) != 9L) {
+    return 31L;
+  }
+  index = 0L;
+  while (index < 9L) {
+    if (ioOctet(IoDstBits + index * 8L) != index + 1L) {
+      return 32L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun checkMib(): long {
+  ioFillSrc(IoWord);
+  ioFillDst(IoPoison);
+  memory::storeOctet(77L, IoDstBits + IoMib * 8L);
+  if (copyChunks(IoDstBits, IoSrcBits, IoMib) != IoMib) {
+    return 21L;
+  }
+  long bad = ioSpot(IoDstBits, 0L, IoWord);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  bad = ioSpot(IoDstBits, 2048L, IoWord);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  bad = ioSpot(IoDstBits, 4096L, IoWord);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  bad = ioSpot(IoDstBits, IoMib / 2L, IoWord);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  bad = ioSpot(IoDstBits, IoMib - 4096L, IoWord);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  bad = ioSpot(IoDstBits, IoMib - 8L, IoWord);
+  if (bad != 0L) {
+    return 4000000L + bad;
+  }
+  if (ioOctet(IoDstBits + IoMib * 8L) != 77L) {
+    return 25L;
+  }
+  if (memory::load64(IoSrcBits + (IoMib - 8L) * 8L) != IoWord) {
+    return 26L;
+  }
+  return 0L;
+}
+
+deRfun main(): long {
+  long status = checkZero();
+  if (status != 0L) {
+    return status;
+  }
+  status = checkNegative();
+  if (status != 0L) {
+    return status;
+  }
+  status = checkNine();
+  if (status != 0L) {
+    return status;
+  }
+  return checkMib();
+}

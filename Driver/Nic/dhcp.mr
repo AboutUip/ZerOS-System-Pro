@@ -1,0 +1,34 @@
+/* 在已经打开的以太网上取得本机 IPv4。
+   函数体在 dhcp.obr。地址都是 ZMP1 位地址。
+   不打开网卡，不配置线，不读配置文件里的地址。
+   不解析 HTTP，不发 ARP 或 ICMP。 */
+
+namespace dhcp {
+/* 本驱动发出的事务号。没有硬件随机数，同一块网卡用这一个固定值。
+   应答里的 xid 必须等于它，否则那一帧不是给我们的。 */
+const long Transaction = 16909060L;
+
+/* 发 DHCPDISCOVER，再发 DHCPREQUEST。
+   发送缓冲是 home + 131072，接收缓冲是 home + 163840，
+   与已经打开的以太网发送路径同一对位置。本函数只调用 nic::send 和 nic::recv。
+   成功时写出 DHCPACK 里的本机 IPv4、子网掩码和网关，返回 0。
+   这三项只来自 yiaddr、选项 1 和选项 3，不来自扫描帧，也不来自配置文件。
+   不读选项 6，也不写域名服务器。
+   每一阶段先收一次；timeoutMs 大于等于 10 时，两次收取之间等 10 毫秒。
+   到点还没有合格的 offer 或 ack，返回 -4。网卡的其它负数原样返回。
+   参数不合法返回 -7。失败时三个出参保持调用前的值。 */
+deRfun request(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway): long;
+
+/* 与 request 同一套发现、提供、请求、确认。
+   成功时再写出确认帧选项 6 的第一个 IPv4：选项里可以连续放多个地址，只取前四个八位组。
+   后面若再出现一次选项 6，仍然保留第一次的地址。
+   没有选项 6，或这一项的长度不是 4 的正倍数，返回 -7，ip、mask、gateway、dns 四个出参都保持调用前的值。
+   坏帧、超时和网卡错误与 request 相同：不合格的帧丢掉，到点返回 -4，其它负数原样返回，出参不写。
+   这四个数只来自 nic::recv 交来的那一帧，不是向路由器租到的地址。 */
+deRfun nameServer(long home, long mac, long timeoutMs, long* ip, long* mask, long* gateway, long* dns): long;
+
+/* 从一帧以太网里读 DHCPOFFER（kind 为 2）或 DHCPACK（kind 为 5）。
+   结构、目的、校验和、事务号或选项不合法时返回 -7，四个出参都不写。
+   成功返回 0，并写出 yiaddr、掩码、网关和服务器标识。 */
+deRfun read(long frame, long length, long kind, long xid, long mac, long* ip, long* mask, long* gateway, long* server): long;
+}

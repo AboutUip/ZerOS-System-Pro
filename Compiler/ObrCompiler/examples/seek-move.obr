@@ -1,0 +1,118 @@
+/* 开发者挪动一个描述符的读写位置。
+   沙盒替身只接受系统调用 13，并且后三个参数都是 0。
+   描述符 1 从位置 0 开始，文件大小是 100。描述符 2 是管道。描述符 3 没有打开。
+   move(1, 0, 0) 交回 0，位置记下 0，并且不抛。
+   move(1, 4, 1) 交回 4，位置记下 4。交回 0 就是没对上。
+   move(1, -4, 2) 交回 96，位置记下 96。交回 4 就是没对上。
+   move(1, -1, 0) 替身交回 -22，不改位置。收成 Argument，号码 62。位置仍是 96。
+   move(1, 5, 3) 替身交回 -22，不改位置。收成 Argument，号码 62。位置仍是 96。
+   move(2, 5, 0) 替身交回 -29。收成 Stream，号码 63。
+   move(3, 5, 0) 替身交回 -9。收成 Denied，号码 -1。
+   拒绝的那一次如果改了已经记下的位置，替身会让这里失败。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/seek-move.obr examples/seek-move-host.obr lib/obr.seek.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/seek-move.obr lib/obr.seek.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.seek;
+
+deRfun main(): int {
+  try {
+    try {
+      /* 描述符 1，偏移 0。新位置是 0。必须看见 0，不能抛。 */
+      long got = obr::seek::move(1L, 0L, 0L);
+      if (got != 0L) {
+        return 1;
+      }
+    } catch (fail bad) {
+      return 2;
+    }
+    try {
+      /* 在当前位置上加 4。必须看见 4。看见 0 就是没加上。 */
+      long got = obr::seek::move(1L, 4L, 1L);
+      if (got == 0L) {
+        return 3;
+      }
+      if (got != 4L) {
+        return 4;
+      }
+    } catch (fail bad) {
+      return 5;
+    }
+    try {
+      /* 文件大小 100 加上 -4。必须看见 96。看见 4 就是仍停在上一处。 */
+      long got = obr::seek::move(1L, -4L, 2L);
+      if (got == 4L) {
+        return 6;
+      }
+      if (got != 96L) {
+        return 7;
+      }
+    } catch (fail bad) {
+      return 8;
+    }
+    try {
+      /* 算出来的位置低于 0。必须是 Argument。成功说明没有失败。 */
+      obr::seek::move(1L, -1L, 0L);
+      return 9;
+    } catch (fail bad) {
+      if (bad.code != 62L) {
+        return 10;
+      }
+      var[obr::seek::Status] status = (obr::seek::Status)bad.code;
+      if (status != obr::seek::Status::Argument) {
+        return 11;
+      }
+    }
+    try {
+      /* 第三个参数是 3。必须是 Argument。位置仍是 96。 */
+      obr::seek::move(1L, 5L, 3L);
+      return 12;
+    } catch (fail bad) {
+      if (bad.code != 62L) {
+        return 13;
+      }
+      var[obr::seek::Status] status = (obr::seek::Status)bad.code;
+      if (status != obr::seek::Status::Argument) {
+        return 14;
+      }
+    }
+    try {
+      /* 描述符 2 是管道。必须是 Stream，不能把内核号码原样交出去。 */
+      obr::seek::move(2L, 5L, 0L);
+      return 15;
+    } catch (fail bad) {
+      if (bad.code != 63L) {
+        return 16;
+      }
+      var[obr::seek::Status] status = (obr::seek::Status)bad.code;
+      if (status != obr::seek::Status::Stream) {
+        return 17;
+      }
+    }
+    try {
+      /* 描述符 3 没有打开。必须是 Denied，号码 -1。 */
+      obr::seek::move(3L, 5L, 0L);
+      return 18;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 19;
+      }
+      var[obr::seek::Status] status = (obr::seek::Status)bad.code;
+      if (status != obr::seek::Status::Denied) {
+        return 20;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

@@ -1,0 +1,42 @@
+/* 开发者打开一条管道，交回读端和写端两个描述符。
+   调用方写 open()，不写 home，也不写系统调用号。
+   这一片只打开。不从管道读，不往管道写，不收路径，也不收长度。
+   不改页表，不打开文件，不画画面。
+   不改 obr.sys、obr.proc 的签名。
+   系统调用 18 留在这里。home 留在库里，调用方看不见。
+   成功只有调用交回 0。字节偏移 0 是读端，字节偏移 8 是写端。
+   两个都是原来的 long，0 也原样放进数组，不抛。
+   满员收成 Full。其余负数和任何正数收成 Denied，不把原来的号码交出去。
+   不另加状态。不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.pipe;
+import obr.proc;
+import obr.sys;
+import memory;
+
+@Fails deRfun obr::pipe::open(): array[long] {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 18。
+     字节地址是读写字节区的起点除以 8，和内核 a0 的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 18 留在这一模块。a0 是 16 个八位组的缓冲区，后五个参数是 0。
+     这里不往管道写字节，也不从管道读字节。 */
+  long status = obr::sys::invoke(18L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。满员收成 Full，不把内核原来的号码交回去。
+     其余负数，包括缓冲区不能用和描述符表不可用，以及任何正数，都不是描述符，收成 Denied。
+     不给这些号码另起名字，也不另加状态。
+     失败时不读缓冲区，避免把上一次留下的描述符当成这一次的结果。 */
+  if (status == -23L) {
+    throw fail.of(obr::pipe::Status::Full);
+  }
+  if (status != 0L) {
+    throw fail.of(obr::pipe::Status::Denied);
+  }
+  /* (4) 内核用 store64 把读端写在字节地址乘 8 的位地址，也就是字节偏移 0。
+     写端在往后 8 个八位组，位地址再加 64。下标 0 是读端，下标 1 是写端。
+     读到的 0 是描述符 0，原样放进数组，不抛。 */
+  array[long] ends = new array[long](2);
+  ends[0] = memory::load64(byteAddress * 8L);
+  ends[1] = memory::load64(byteAddress * 8L + 64L);
+  return ends;
+}

@@ -129,8 +129,7 @@ void Generator::emitAddress(const Expr& expr) {
   if (expr.kind == Expr::Kind::Member) {
     if (expr.prefix) emitAddress(expr.kids[0]);
     else gen(expr.kids[0]);
-    emit("place r5, " + std::to_string(expr.integer));
-    emit("add r0, r0, r5");
+    if (expr.integer != 0) emitLea(0, 0, expr.integer);
     return;
   }
   if (expr.kind == Expr::Kind::Name) {
@@ -175,8 +174,7 @@ void Generator::emitSlotAddress(int slot) {
     return;
   }
   if (!frameHeld_) frameBase();
-  emit("place r5, " + std::to_string(at * 64));
-  emit("add r0, r4, r5");
+  emitLea(0, 4, static_cast<long long>(at) * 64);
   frameHeld_ = true;
 }
 
@@ -193,6 +191,8 @@ void Generator::emitArgAddress(const Expr& expr) {
   if (root->kind == Expr::Kind::Unary && root->op == Tok::Star) root = &root->kids[0];
   if (root->kind == Expr::Kind::Name) knownAddr_.erase(locate(static_cast<int>(root->integer)));
   if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket) {
+    if (expr.kids[0].type == TypeKind::Map) fail("map 下标不能当 out/ref 实参");
+    if (expr.kids[0].type == TypeKind::Set) fail("集合没有下标");
     if (expr.kids[0].type == TypeKind::Span) emitSpanIndexAddress(expr.kids[0], expr.kids[1]);
     else emitElementAddress(expr.kids[0], expr.kids[1]);
     return;

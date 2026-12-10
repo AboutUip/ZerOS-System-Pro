@@ -1,0 +1,21 @@
+/* 只等时钟驱动把这一次到点的标记写进见证区。
+   向量 50 的记账在 Kernel/Drv/clkirq.obr。入口在分发文件，不在这里。
+   不写时钟命令，不改期限，也不空等设备。 */
+import clkirq;
+import memory;
+import obr.os;
+
+deRfun main(): int {
+  long guard = 0L;
+  long at = (long)ClkIrqMark::Base + (long)ClkIrqMark::Mark * 64L;
+  while (memory::load64(at) == 0L) {
+    guard = guard + 1L;
+    if (guard > 4096L) {
+      memory::store64(2L, at);
+      obr::os::yield();
+      return 1;
+    }
+  }
+  obr::os::yield();
+  return 0;
+}

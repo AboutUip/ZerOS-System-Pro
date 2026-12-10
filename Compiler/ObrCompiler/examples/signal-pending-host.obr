@@ -1,0 +1,20 @@
+/* 沙盒替身。只和 signal-pending.obr 一起编，不是库，也不进客根。
+   真实部署里待处理信号位由 obr.sys 的 invoke 发出系统调用 138。这里不发。
+   替身在号码是 138、六个参数都是 0 时交回 2。
+   2 是信号 1 的待处理位。这一次不交回 0，因为种下的掩码有信号 1。
+   别的号码交回 -1。六个参数里有一个不是 0 时也交回 -1。
+   这几种都不是这一掩码，例子不能接受。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 只有 138，且六个参数都是 0。别的号码不交回 2，也不交回 0。 */
+  if (nr != 138L) {
+    return -1L;
+  }
+  if (a0 != 0L || a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  return 2L;
+}

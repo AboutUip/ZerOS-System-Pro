@@ -1,0 +1,129 @@
+/* 把字符串的八位组写进一个描述符。
+   沙盒替身只接受这次写入，并且后三个参数是 0。别的号码不是这次调用。
+   write(1, "hi") 送出个数 2，八位组 104 然后 105，交回 2。这一例必须看见 2。看见 1 或 0 则这一例失败。
+   write(1, "") 送出个数 0，交回 0。这一例必须看见 0，并且不抛。看见 2 则这一例失败。
+   write(2, "a") 交回 -9。必须是 Denied，号码 -1。
+   write(1, "ab") 交回 -11。必须是 Again，号码 67。
+   write(3, "a") 交回 -13。必须是 Guarded，号码 65。
+   write(4, "a") 交回 -22。必须是 Argument，号码 64。
+   原来的 -9、-11、-13、-22 不能交出去。不收成 Full，也不收成 Missing。
+   空字符串返回 0，不是失败。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-write.obr examples/fd-write-host.obr lib/obr.fd.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc、obr.text 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-write.obr lib/obr.fd.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 两个八位组是 104、105。收下的个数必须是 2。1 或 0 都不是这一例。成功不抛。 */
+    long accepted = obr::fd::write(1L, "hi");
+    if (accepted == 1L || accepted == 0L) {
+      return 1;
+    }
+    if (accepted != 2L) {
+      return 2;
+    }
+  } catch (fail bad) {
+    return 3;
+  }
+  try {
+    /* 空字符串要 0 个八位组。交回 0，必须看见 0，不能抛。2 不是这一例。 */
+    long accepted = obr::fd::write(1L, "");
+    if (accepted == 2L) {
+      return 4;
+    }
+    if (accepted != 0L) {
+      return 5;
+    }
+  } catch (fail bad) {
+    return 6;
+  }
+  try {
+    /* 描述符没有打开。交回 -9，必须收成 Denied。原来的 -9 不能交出去。 */
+    obr::fd::write(2L, "a");
+    return 7;
+  } catch (fail bad) {
+    if (bad.code == -9L || bad.code == -14L || bad.code == -6L || bad.code == -11L || bad.code == -13L || bad.code == -22L) {
+      return 8;
+    }
+    if (bad.code != -1L) {
+      return 9;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 10;
+    }
+    if (status == obr::fd::Status::Again || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 11;
+    }
+  }
+  try {
+    /* 控制台放不进，或管道已经满。交回 -11，必须收成 Again，号码 67。原来的 -11 不能交出去。 */
+    obr::fd::write(1L, "ab");
+    return 12;
+  } catch (fail bad) {
+    if (bad.code == -11L) {
+      return 13;
+    }
+    if (bad.code != 67L) {
+      return 14;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Again) {
+      return 15;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 16;
+    }
+  }
+  try {
+    /* 记录节点。交回 -13，必须收成 Guarded，号码 65。原来的 -13 不能交出去。 */
+    obr::fd::write(3L, "a");
+    return 17;
+  } catch (fail bad) {
+    if (bad.code == -13L) {
+      return 18;
+    }
+    if (bad.code != 65L) {
+      return 19;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Guarded) {
+      return 20;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Again || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Missing) {
+      return 21;
+    }
+  }
+  try {
+    /* 交回 -22，必须收成 Argument，号码 64。原来的 -22 不能交出去。
+       不收成 Full，也不收成 Missing。 */
+    obr::fd::write(4L, "a");
+    return 22;
+  } catch (fail bad) {
+    if (bad.code == -22L) {
+      return 23;
+    }
+    if (bad.code != 64L) {
+      return 24;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Argument) {
+      return 25;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Again || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 26;
+    }
+  }
+  return 0;
+}

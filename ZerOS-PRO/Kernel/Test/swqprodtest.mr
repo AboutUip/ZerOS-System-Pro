@@ -1,0 +1,2 @@
+/* P2b-LOCK product waitqueue stress interface (test-only). */
+deRfun swqProdRun(long cycles): long;

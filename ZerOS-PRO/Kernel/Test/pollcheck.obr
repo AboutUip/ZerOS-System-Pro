@@ -1,0 +1,205 @@
+/* 管道读端 poll 夹具。main 返回 0 时 rax 为 0。
+   写端还在且没有字节：返回 0，不标记可读。
+   最后一个写端关闭后，没有字节也标记可读。
+   负数 fd、不认识的标志返回 -22。
+   不测 select，不测设备。 */
+import poll;
+import fd;
+import memory;
+
+/* 显式读出的那一个八位组。和 poll 自己的探测地址分开。 */
+const long PollReadAt = 8000010L;
+
+deRfun main(): int {
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    return 1;
+  }
+  long mark = 7L;
+  if (poll(table, -1L, PollIn, mark) != -22L || mark != 0L) {
+    return 2;
+  }
+  mark = 7L;
+  if (poll(table, -5L, PollIn, mark) != -22L || mark != 0L) {
+    return 3;
+  }
+
+  long readFd = 0L;
+  long writeFd = 0L;
+  if (fdPipe(table, &readFd, &writeFd) != 0L) {
+    return 4;
+  }
+
+  /* 标志只能是 PollIn。0、其它位、负数都不认识，也不许顺手标成可读。 */
+  mark = 7L;
+  if (poll(table, readFd, 0L, mark) != -22L || mark != 0L) {
+    return 5;
+  }
+  mark = 7L;
+  if (poll(table, readFd, 2L, mark) != -22L || mark != 0L) {
+    return 6;
+  }
+  mark = 7L;
+  if (poll(table, readFd, 3L, mark) != -22L || mark != 0L) {
+    return 7;
+  }
+  mark = 7L;
+  if (poll(table, readFd, -1L, mark) != -22L || mark != 0L) {
+    return 8;
+  }
+
+  /* 对端还开着，环是空的。 */
+  mark = 7L;
+  if (poll(table, readFd, PollIn, mark) != 0L || mark != 0L) {
+    return 9;
+  }
+  if (fdReadUser(table, readFd, PollReadAt, 1L) != -11L) {
+    return 10;
+  }
+
+  /* 有一个字节时可读，而且这个字节还在，poll 没有把它吃掉。 */
+  if (fdWriteByte(table, writeFd, 65L) != 0L) {
+    return 11;
+  }
+  mark = 0L;
+  if (poll(table, readFd, PollIn, mark) != 1L || mark != PollIn) {
+    return 12;
+  }
+  if (fdReadUser(table, readFd, PollReadAt, 1L) != 1L) {
+    return 13;
+  }
+  if (memory::loadOctet(PollReadAt * 8L) != 65L) {
+    return 14;
+  }
+
+  /* 字节取走之后，写端仍在，又回到不可读。 */
+  mark = 7L;
+  if (poll(table, readFd, PollIn, mark) != 0L || mark != 0L) {
+    return 15;
+  }
+
+  /* 还留着一个写端时，关掉其中一个不够。 */
+  long extra = fdDup(table, writeFd);
+  if (extra < 0L) {
+    return 16;
+  }
+  if (fdClose(table, writeFd) != 0L) {
+    return 17;
+  }
+  mark = 7L;
+  if (poll(table, readFd, PollIn, mark) != 0L || mark != 0L) {
+    return 18;
+  }
+  if (fdReadUser(table, readFd, PollReadAt, 1L) != -11L) {
+    return 19;
+  }
+
+  /* 最后一个写端关闭。环里没有字节，读端仍然可读，随后的读是 EOF。 */
+  if (fdClose(table, extra) != 0L) {
+    return 20;
+  }
+  mark = 0L;
+  if (poll(table, readFd, PollIn, mark) != 1L || mark != PollIn) {
+    return 21;
+  }
+  if (fdReadUser(table, readFd, PollReadAt, 1L) != 0L) {
+    return 22;
+  }
+  mark = 0L;
+  if (poll(table, readFd, PollIn, mark) != 1L || mark != PollIn) {
+    return 23;
+  }
+
+  /* 另一条管道的写端还在，不能因为上一条已经结束就把它也标成可读。 */
+  long readB = 0L;
+  long writeB = 0L;
+  if (fdPipe(table, &readB, &writeB) != 0L) {
+    return 24;
+  }
+  mark = 7L;
+  if (poll(table, readB, PollIn, mark) != 0L || mark != 0L) {
+    return 25;
+  }
+  mark = 0L;
+  if (poll(table, readFd, PollIn, mark) != 1L || mark != PollIn) {
+    return 26;
+  }
+  if (fdClose(table, writeB) != 0L) {
+    return 27;
+  }
+  mark = 0L;
+  if (poll(table, readB, PollIn, mark) != 1L || mark != PollIn) {
+    return 28;
+  }
+  if (fdReadUser(table, readB, PollReadAt, 1L) != 0L) {
+    return 29;
+  }
+  return 0;
+}
+
+/* fd.obr 里读普通文件、设备和 pty 的路径会点到这些名字。
+   本夹具只打开管道，不会走到这里。留下函数体，夹具才能和 fd.obr 编成同一个 ZNB1。
+   这些函数不是 poll，也不提供设备行为。 */
+deRfun linkMiss(long a, long b, long c, long d): long {
+  if (a == 0L && b == 0L && c == 0L && d == 0L) {
+    return -1L;
+  }
+  return -1L;
+}
+deRfun pttyRelease(long id, long role): long {
+  return linkMiss(id, role, 0L, 0L);
+}
+deRfun pttyMasterRead(long id, long address, long count): long {
+  return linkMiss(id, address, count, 0L);
+}
+deRfun pttySlaveRead(long id, long address, long count): long {
+  return linkMiss(id, address, count, 0L);
+}
+deRfun pttyMasterWrite(long id, long address, long count): long {
+  return linkMiss(id, address, count, 0L);
+}
+deRfun pttySlaveWrite(long id, long address, long count): long {
+  return linkMiss(id, address, count, 0L);
+}
+deRfun vfsSize(long node): long {
+  return linkMiss(node, 0L, 0L, 0L);
+}
+deRfun vfsKind(long node): long {
+  return linkMiss(node, 0L, 0L, 0L);
+}
+deRfun vfsReadUser(long node, long offset, long address, long count): long {
+  return linkMiss(node, offset, address, count);
+}
+deRfun vfsWriteUser(long node, long offset, long address, long count): long {
+  return linkMiss(node, offset, address, count);
+}
+deRfun vfsGetdents(long node, long index, long address, long maxBytes): long {
+  return linkMiss(node, index, address, maxBytes);
+}
+deRfun vfsLookup(string path): long {
+  return linkMiss((long)length(path), 0L, 0L, 0L);
+}
+deRfun sessionRead(long index, long address): long {
+  return linkMiss(index, address, 0L, 0L);
+}
+deRfun wtmpCount(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+deRfun wtmpRead(long index, long address): long {
+  return linkMiss(index, address, 0L, 0L);
+}
+deRfun consoleInputCount(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+deRfun consolePoll(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+deRfun consoleReadLine(long address, long count): long {
+  return linkMiss(address, count, 0L, 0L);
+}
+deRfun consoleWrite(long value): long {
+  return linkMiss(value, 0L, 0L, 0L);
+}
+deRfun rngBytes(long address, long count): long {
+  return linkMiss(address, count, 0L, 0L);
+}

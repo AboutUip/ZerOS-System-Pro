@@ -1,0 +1,8 @@
+/* 空引用调用 sub 是运行时停机。若错误地返回，会得到 4。 */
+#VERSION 2
+
+deRfun main(): int {
+  string word;
+  string part = word.sub(0, 0);
+  return 4;
+}

@@ -86,6 +86,14 @@ void Generator::emitFailWrap() {
    都没有 = 未接住的失败 → 终止（halt，rax = -code）。 */
 
 void Generator::emitFailCheck(bool noObjectChain) {
+  /* 没人接的失败都进同一块：r1 非 0 就停机。成功直接落下，帧基址留在 r4。 */
+  if (failTargets_.empty() && !currentFails_) {
+    needFailHalt_ = true;
+    emit("place r6, 0");
+    emit("eq r6, r1, r6");
+    emit("jz r6, obrfailhalt");
+    return;
+  }
   const std::string failed = fresh("k");
   const std::string ok = fresh("e");
   emit("place r6, 0");
@@ -101,6 +109,18 @@ void Generator::emitFailCheck(bool noObjectChain) {
   emitFailureSite(slot, noObjectChain, true);
   release();
   emit(ok + ":");
+}
+
+void Generator::emitFailHaltRoutine() {
+  /* 与 emitFailureSite 未接住的那条相同：rax = -code，然后停机。 */
+  emit("obrfailhalt:");
+  emit("or r0, r1, r1");
+  emit("place r6, 64");
+  emit("add r0, r0, r6");
+  emit("ldi.64 r0, r0");
+  emit("place r6, 0");
+  emit("sub r0, r6, r0");
+  emit("halt");
 }
 
 void Generator::emitFailureSite(int failSlot, bool noObjectChain, bool wrap) {

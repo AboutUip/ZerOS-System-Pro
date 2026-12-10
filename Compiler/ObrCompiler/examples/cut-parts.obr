@@ -1,0 +1,177 @@
+/* 开发者按自己给的分隔把一段字符串切开。
+   parts("a,b,c", ",") 是 a、b、c。分隔不留在段里。
+   分隔一次都没有出现时，只有一段，就是整段正文。
+   parts("a,", ",") 是 a，然后一个空串。
+   空分隔 try 接住，状态和枚举名比较。
+   比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 cut-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/cut-parts.obr examples/cut-host.obr lib/obr.cut.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/cut-parts.obr lib/obr.cut.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.cut;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, string sep, obr::cut::Status want): int {
+  try {
+    obr::cut::parts(text, sep);
+    return 1;
+  } catch (fail caught) {
+    var[obr::cut::Status] status = (obr::cut::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+/* 三段都对上返回 0。长度不对返回 1，某一段不对返回 2、3、4。 */
+deRfun three(array[string] got, string first, string second, string third): int {
+  if (length(got) != 3) {
+    return 1;
+  }
+  if (got[0] != first) {
+    return 2;
+  }
+  if (got[1] != second) {
+    return 3;
+  }
+  if (got[2] != third) {
+    return 4;
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    int saw = three(obr::cut::parts("a,b,c", ","), "a", "b", "c");
+    if (saw != 0) {
+      return 3 + saw;
+    }
+    /* 分隔没有出现：整段原样交回，不切成空数组。 */
+    array[string] whole = obr::cut::parts("hello", ",");
+    if (length(whole) != 1) {
+      return 8;
+    }
+    if (whole[0] != "hello") {
+      return 9;
+    }
+    array[string] tail = obr::cut::parts("a,", ",");
+    if (length(tail) != 2) {
+      return 10;
+    }
+    if (tail[0] != "a") {
+      return 11;
+    }
+    if (tail[1] != "") {
+      return 12;
+    }
+    /* 开头的分隔留下空段。连续两个分隔中间也是空段。 */
+    array[string] lead = obr::cut::parts(",a", ",");
+    if (length(lead) != 2) {
+      return 13;
+    }
+    if (lead[0] != "") {
+      return 14;
+    }
+    if (lead[1] != "a") {
+      return 15;
+    }
+    saw = three(obr::cut::parts("a,,b", ","), "a", "", "b");
+    if (saw != 0) {
+      return 16 + saw;
+    }
+    /* 分隔可以长过一个标量。只按给出的这一段切，不按其中的一个标量切。 */
+    saw = three(obr::cut::parts("a::b::c", "::"), "a", "b", "c");
+    if (saw != 0) {
+      return 21 + saw;
+    }
+    whole = obr::cut::parts("a:b", "::");
+    if (length(whole) != 1) {
+      return 26;
+    }
+    if (whole[0] != "a:b") {
+      return 27;
+    }
+    /* 逗号不是特殊符号。分隔是 b 时，逗号留在段里。 */
+    array[string] letter = obr::cut::parts("a,b,c", "b");
+    if (length(letter) != 2) {
+      return 28;
+    }
+    if (letter[0] != "a,") {
+      return 29;
+    }
+    if (letter[1] != ",c") {
+      return 30;
+    }
+    /* 空正文里没有逗号，交回一个空段。分隔比正文长，同样是整段。 */
+    whole = obr::cut::parts("", ",");
+    if (length(whole) != 1) {
+      return 31;
+    }
+    if (whole[0] != "") {
+      return 32;
+    }
+    whole = obr::cut::parts("ab", "abcd");
+    if (length(whole) != 1) {
+      return 33;
+    }
+    if (whole[0] != "ab") {
+      return 34;
+    }
+    /* 一个汉字是一个标量。表情同样是一个标量。分隔不留在段里。 */
+    array[string] han = obr::cut::parts("你,好", ",");
+    if (length(han) != 2) {
+      return 35;
+    }
+    if (han[0] != "你") {
+      return 36;
+    }
+    if (han[1] != "好") {
+      return 37;
+    }
+    saw = three(obr::cut::parts("a你b你c", "你"), "a", "b", "c");
+    if (saw != 0) {
+      return 38 + saw;
+    }
+    array[string] face = obr::cut::parts("a🙂b", "🙂");
+    if (length(face) != 2) {
+      return 43;
+    }
+    if (face[0] != "a") {
+      return 44;
+    }
+    if (face[1] != "b") {
+      return 45;
+    }
+    /* 分隔正好是正文末尾的那个标量，最后一段是空串。 */
+    tail = obr::cut::parts("你好", "好");
+    if (length(tail) != 2) {
+      return 46;
+    }
+    if (tail[0] != "你") {
+      return 47;
+    }
+    if (tail[1] != "") {
+      return 48;
+    }
+    saw = refused("a,b", "", obr::cut::Status::Missing);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    saw = refused("", "", obr::cut::Status::Missing);
+    if (saw != 0) {
+      return 53 + saw;
+    }
+    saw = refused("hello", "", obr::cut::Status::Missing);
+    if (saw != 0) {
+      return 56 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

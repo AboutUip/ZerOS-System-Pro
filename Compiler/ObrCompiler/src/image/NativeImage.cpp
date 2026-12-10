@@ -54,6 +54,7 @@ const EscapeForm kEscape[] = {
     {"attach", 0x10, 4},
     {"mmap", 0x19, 4},
     {"fill", 0x1D, 4},
+    {"move", 0x3E, 4},
     {"port.byte", 0x18, 4},
     {"gpu.character", 0x12, 5},
     {"gpu.accel", 0x13, 6},
@@ -248,7 +249,7 @@ const WideForm* absoluteAsIndirect(const std::string& name) {
   return nullptr;
 }
 
-enum class Kind { Bias, Restore, Halt, Return, Place, Jump, Call, Absolute, Indirect, Wide, Escape, Scale, SwitchTable, ItableCall, FnAddr, FnCall };
+enum class Kind { Bias, Restore, IrqMove, Halt, Return, Place, Jump, Call, Absolute, Indirect, Wide, Escape, Scale, LeaBase, SwitchTable, ItableCall, FnAddr, FnCall };
 
 struct Plan {
   Kind kind = Kind::Halt;
@@ -262,7 +263,9 @@ struct Plan {
 bool supported(const std::vector<std::string>& parts) {
   if (parts.empty()) return false;
   const std::string& head = parts[0];
-  if (head == "rsp.bias" || head == "rsp.restore" || head == "halt" || head == "place") return parts.size() == (head == "place" ? 3 : 1);
+  if (head == "rsp.bias" || head == "rsp.restore" || head == "irq.hold" || head == "irq.frame" || head == "halt" || head == "place") {
+    return parts.size() == (head == "place" ? 3 : 1);
+  }
   if (head == "jmp") return parts.size() == 2;
   if (head == "jz" || head == "jnz" || head == "link" || head == "call") return parts.size() == 3;
   if (head == "switch.table") return parts.size() >= 4;
@@ -270,7 +273,12 @@ bool supported(const std::vector<std::string>& parts) {
   /* M-F：函数指针取址（fnaddr rD, 步号）与间接调用（fncall rN[, 返回标号]）。 */
   if (head == "fnaddr") return parts.size() == 3;
   if (head == "fncall") return parts.size() == 2 || parts.size() == 3;
-  if (head == "lea" || head == "load.scale" || head == "store.scale") return parts.size() == 6;
+  if (head == "aidx") {
+    if (parts.size() == 4) return true;
+    return parts.size() == 5 && (parts[4] == "0" || parts[4] == "1");
+  }
+  if (head == "lea") return parts.size() == 4 || parts.size() == 6;
+  if (head == "load.scale" || head == "store.scale") return parts.size() == 6;
   if (absoluteMemory(head)) return parts.size() == 3 && absoluteAsIndirect(head) != nullptr;
   const WideForm* indirect = findIndirect(head);
   if (indirect != nullptr) return parts.size() == 3;
@@ -287,6 +295,15 @@ Plan planOf(const std::vector<std::string>& parts) {
     if (parts.size() != 1) fail("无法编码 " + head);
     plan.kind = head == "rsp.bias" ? Kind::Bias : Kind::Restore;
     plan.size = 4;
+    return plan;
+  }
+  /* irq.hold：mov rbx, rdi。irq.frame：mov rcx, rbx。都不是 Obr 语法。
+     rbx 不在 r0–r7 里，处理函数改普通寄存器时帧基址还在。 */
+  if (head == "irq.hold" || head == "irq.frame") {
+    if (parts.size() != 1) fail("无法编码 " + head);
+    plan.kind = Kind::IrqMove;
+    plan.opcode = head == "irq.hold" ? 0 : 1;
+    plan.size = 3;
     return plan;
   }
   if (head == "halt") {
@@ -337,17 +354,36 @@ Plan planOf(const std::vector<std::string>& parts) {
     plan.size = plan.opcode >= 8 ? 3 : 2;
     return plan;
   }
+  if (head == "aidx") {
+    if (parts.size() != 4 && !(parts.size() == 5 && (parts[4] == "0" || parts[4] == "1"))) fail("无法编码 aidx");
+    plan.kind = Kind::Escape;
+    plan.opcode = 0x3F;
+    plan.registers = 3;
+    plan.size = 6;
+    plan.count = parts.size() == 5 && parts[4] == "1" ? 1 : 0;
+    return plan;
+  }
   if (head == "jz" || head == "jnz") {
     if (parts.size() != 3) fail("无法编码 " + head);
     plan.kind = Kind::Jump;
     plan.opcode = head == "jz" ? 0x84 : 0x85;
-    plan.size = 12;
+    /* test 3 字节 + jcc 6 字节。是否为 0 只看低 64 位，与原来的 ZF 相同。 */
+    plan.size = 9;
     return plan;
   }
   if (head == "link" || head == "call") {
     if (parts.size() != 3) fail("无法编码 " + head);
     plan.kind = Kind::Call;
     plan.size = 5;
+    return plan;
+  }
+  if (head == "lea" && parts.size() == 4) {
+    const int64_t disp = static_cast<int64_t>(bitsOf(parts[3]));
+    if (disp < static_cast<int64_t>(INT32_MIN) || disp > static_cast<int64_t>(INT32_MAX)) fail("lea 位移放不进 32 位");
+    const std::vector<uint8_t> bytes = nativeLeaBase(zapReg(parts[1]), zapReg(parts[2]), static_cast<int>(disp));
+    if (bytes.empty()) fail("无法编码 lea");
+    plan.kind = Kind::LeaBase;
+    plan.size = static_cast<int>(bytes.size());
     return plan;
   }
   if (head == "lea" || head == "load.scale" || head == "store.scale") {
@@ -428,11 +464,56 @@ bool emitFnPseudo(std::vector<uint8_t>& out, const std::vector<std::string>& par
   return false;
 }
 
+void writeLeaBase(std::vector<uint8_t>& out, const std::vector<std::string>& parts, const Plan& plan) {
+  const int64_t disp = static_cast<int64_t>(bitsOf(parts[3]));
+  const std::vector<uint8_t> bytes = nativeLeaBase(zapReg(parts[1]), zapReg(parts[2]), static_cast<int>(disp));
+  if (bytes.size() != static_cast<std::size_t>(plan.size)) fail("无法编码 lea");
+  out.insert(out.end(), bytes.begin(), bytes.end());
+}
+
+/* jz/jnz：test 该寄存器自身，再按 ZF 跳。不再先把 r11 清零再与它比较。 */
+void emitTestJump(std::vector<uint8_t>& out, const std::vector<std::string>& parts, const Plan& plan, int64_t at, const std::vector<int>& starts) {
+  const uint32_t index = jumpIndex(parts[2]);
+  if (index >= starts.size()) fail("跳转目标越出映像");
+  const int reg = zapReg(parts[1]);
+  appendByte(out, static_cast<uint8_t>(0x48 | (reg >= 8 ? 0x05 : 0)));
+  appendByte(out, 0x85);
+  appendByte(out, static_cast<uint8_t>(0xC0 | ((reg & 7) << 3) | (reg & 7)));
+  appendByte(out, 0x0F);
+  appendByte(out, static_cast<uint8_t>(plan.opcode));
+  appendRel(out, at + plan.size, starts[index]);
+}
+
+void emitAidx(std::vector<uint8_t>& out, const std::vector<std::string>& parts, const Plan& plan) {
+  if (parts[0] != "aidx") fail("无法编码 aidx");
+  int dest = zapReg(parts[1]);
+  /* 第 7 位是给编译器的失败报告：越界不停止，r1 写成 0 或 1。结果不能占用 r1。 */
+  if (plan.count != 0) {
+    if (dest == 7) fail("aidx 报告成功时结果寄存器不能是 r1");
+    dest |= 0x80;
+  }
+  appendByte(out, 0x0F);
+  appendByte(out, 0x3F);
+  appendByte(out, 0x3F);
+  appendByte(out, static_cast<uint8_t>(dest));
+  appendByte(out, static_cast<uint8_t>(zapReg(parts[2])));
+  appendByte(out, static_cast<uint8_t>(zapReg(parts[3])));
+}
+
 void emitOne(std::vector<uint8_t>& out, const std::vector<std::string>& parts, const Plan& plan, int64_t at, const std::vector<int>& starts) {
+  if (parts[0] == "aidx") { emitAidx(out, parts, plan); return; }
+  if (plan.kind == Kind::LeaBase) { writeLeaBase(out, parts, plan); return; }
   if (emitFnPseudo(out, parts, plan, starts)) return;
   if (plan.kind == Kind::Bias) {
     const uint8_t bytes[] = {0x48, 0x83, 0xEC, 0x08};
     out.insert(out.end(), bytes, bytes + 4);
+    return;
+  }
+  if (plan.kind == Kind::IrqMove) {
+    const uint8_t hold[] = {0x48, 0x89, 0xFB};
+    const uint8_t frame[] = {0x48, 0x89, 0xD9};
+    const uint8_t* bytes = plan.opcode == 0 ? hold : frame;
+    out.insert(out.end(), bytes, bytes + 3);
     return;
   }
   if (plan.kind == Kind::Restore) {
@@ -553,18 +634,7 @@ void emitOne(std::vector<uint8_t>& out, const std::vector<std::string>& parts, c
     return;
   }
   if (plan.kind == Kind::Jump) {
-    const uint32_t index = jumpIndex(parts[2]);
-    if (index >= starts.size()) fail("跳转目标越出映像");
-    appendByte(out, 0x4D);
-    appendByte(out, 0x31);
-    appendByte(out, 0xDB);
-    const int reg = zapReg(parts[1]);
-    appendByte(out, reg >= 8 ? 0x4D : 0x4C);
-    appendByte(out, 0x39);
-    appendByte(out, static_cast<uint8_t>(0xD8 | (reg & 7)));
-    appendByte(out, 0x0F);
-    appendByte(out, static_cast<uint8_t>(plan.opcode));
-    appendRel(out, at + plan.size, starts[index]);
+    emitTestJump(out, parts, plan, at, starts);
     return;
   }
   if (plan.kind == Kind::Call) {

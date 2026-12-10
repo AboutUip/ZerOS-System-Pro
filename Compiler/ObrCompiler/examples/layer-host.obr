@@ -1,0 +1,107 @@
+/* obr.item 的沙盒替身。只和 layer-make.obr 一起编，不是库，也不进客根。
+   真实的 make 在 obr.item.obr，会发系统调用。这里不发。
+   每接到一次 make，就把那条路径按顺序记下。位地址和例子读的是同一处。
+   记下的格子在编译器栈和堆下面。
+   「/tmp/a/note」当成已经存在的文件：make 回复 item 已有的 Exists。
+   先前成功建出来的路径再被要求建立时，同样回复 Exists，look 说它是目录。
+   没见过的其它路径，这一次把它建成目录。 */
+#VERSION 2
+import memory;
+import obr.item;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。
+   条数在 HostCount。每一条从 HostBase 起，相隔 HostStride。
+   槽的 +0 是标量个数，从 +64 起每个标量一个字。
+   HostMade 的第 i 个字是 1 时，表示第 i 次调用把这一层建成了目录。 */
+const long HostCount = 16777216L;
+const long HostBase = 16777280L;
+const long HostStride = 8192L;
+const long HostMade = 20971520L;
+const long HostRoom = 16L;
+const long HostScalars = 96L;
+
+deRfun hostRemember(long index, string path): void {
+  long slot = HostBase + index * HostStride;
+  int count = length(path);
+  memory::store64(count, slot);
+  int at = 0;
+  while (at < count) {
+    memory::store64(path[at], slot + 64L + at * 64L);
+    at = at + 1;
+  }
+}
+
+deRfun hostSame(long index, string path): int {
+  long slot = HostBase + index * HostStride;
+  long count = memory::load64(slot);
+  int expect = length(path);
+  if (count != (long)expect) {
+    return 0;
+  }
+  int at = 0;
+  while (at < expect) {
+    long unit = memory::load64(slot + 64L + at * 64L);
+    if (unit != (long)path[at]) {
+      return 0;
+    }
+    at = at + 1;
+  }
+  return 1;
+}
+
+/* 这次调用之前，有没有一次已经把同一条路径建成目录。 */
+deRfun hostCreated(string path): int {
+  long count = memory::load64(HostCount);
+  long index = 0L;
+  while (index < count) {
+    if (memory::load64(HostMade + index * 64L) == 1L) {
+      if (hostSame(index, path) == 1) {
+        return 1;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0;
+}
+
+@Fails deRfun obr::item::make(string path): void {
+  long count = memory::load64(HostCount);
+  if (count < 0L || count >= HostRoom) {
+    throw fail.of(obr::item::Status::Full);
+  }
+  if ((long)length(path) > HostScalars) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  hostRemember(count, path);
+  /* 文件已经在。先记下这次询问，再把 item 已有的 Exists 交回去。 */
+  if (path == "/tmp/a/note") {
+    memory::store64(0L, HostMade + count * 64L);
+    memory::store64(count + 1L, HostCount);
+    throw fail.of(obr::item::Status::Exists);
+  }
+  /* 这一层先前已经建成目录。询问仍然记下来，状态仍是 Exists。 */
+  if (hostCreated(path) == 1) {
+    memory::store64(0L, HostMade + count * 64L);
+    memory::store64(count + 1L, HostCount);
+    throw fail.of(obr::item::Status::Exists);
+  }
+  memory::store64(1L, HostMade + count * 64L);
+  memory::store64(count + 1L, HostCount);
+}
+
+@Fails deRfun obr::item::look(string path): obr::item::Item {
+  obr::item::Item found;
+  found.size = 0L;
+  found.access = 0L;
+  found.modify = 0L;
+  found.change = 0L;
+  if (path == "/tmp/a/note") {
+    found.kind = obr::item::Kind::File;
+    return found;
+  }
+  if (hostCreated(path) == 1) {
+    found.kind = obr::item::Kind::Directory;
+    return found;
+  }
+  throw fail.of(obr::item::Status::Missing);
+}

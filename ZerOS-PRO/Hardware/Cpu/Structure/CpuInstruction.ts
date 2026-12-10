@@ -136,6 +136,7 @@ export namespace ZerOS {
         | { readonly Op: "capture"; readonly Core: number; readonly Slot: number }
         | { readonly Op: "restore"; readonly Core: number; readonly Slot: number }
         | { readonly Op: "core"; readonly Register: number }
+        | { readonly Op: "aidx"; readonly Destination: number; readonly Array: number; readonly Index: number; readonly Signal: boolean }
         | { readonly Op: "halt" };
 
       const loadMnemonic: Readonly<Record<string, number>> = {
@@ -527,6 +528,20 @@ export namespace ZerOS {
             throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
           }
           return { Op: "place", Register: register, Data: data };
+        }
+        if (head === "aidx" && (parts.length === 4 || parts.length === 5)) {
+          const destination = registerOf(parts[1] ?? "");
+          const array = registerOf(parts[2] ?? "");
+          const index = registerOf(parts[3] ?? "");
+          const flag = parts[4] ?? "0";
+          if (destination === null || array === null || index === null || (parts.length === 5 && flag !== "0" && flag !== "1")) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          const signal = flag === "1";
+          if (signal && destination === 1) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "aidx", Destination: destination, Array: array, Index: index, Signal: signal };
         }
         if (head === "add" && parts.length === 4) {
           const destination = registerOf(parts[1] ?? "");
@@ -936,6 +951,10 @@ export namespace ZerOS {
         }
         if (instruction.Op === "place") {
           return `place r${String(instruction.Register)}, ${String(instruction.Data)}`;
+        }
+        if (instruction.Op === "aidx") {
+          const flag = instruction.Signal ? ", 1" : "";
+          return `aidx r${String(instruction.Destination)}, r${String(instruction.Array)}, r${String(instruction.Index)}${flag}`;
         }
         if (instruction.Op === "add") {
           return `add r${String(instruction.Destination)}, r${String(instruction.Left)}, r${String(instruction.Right)}`;

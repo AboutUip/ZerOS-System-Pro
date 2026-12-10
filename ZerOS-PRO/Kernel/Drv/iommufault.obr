@@ -1,0 +1,62 @@
+/* 先问使能口。Closed、Rejected、NotReady 原样交回，不去读故障寄存器。
+   Ready 也只交回 Ready。宿主在这之后记下的那一笔，由另一次调用读 FAULT_STATUS 和 FAULT_ADDR。
+   不从这里发起翻译，不建页表，不绑定域，不写故障中断使能，也不登记中断线。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuready;
+import iommufault;
+
+/* 故障寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。使能口没返回 Ready 时不会走到这里。 */
+private deRfun iommufaultBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun iommufaultLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommufaultBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 使能口返回 Closed、Rejected 或 NotReady，就交回那个结果。不读 FAULT_STATUS，也不读 FAULT_ADDR。
+   (2) 使能口返回 Ready，也只交回 Ready。STATUS 字留给调用方，故障字留给下一次调用。
+   (3) 使能口给出别的数时原样交回，仍然不读故障寄存器。 */
+deRfun iommufaultReady(long baseBit, long* status): long {
+  long word = 0L;
+  long ready = iommureadyStatus(baseBit, &word);
+  *status = word;
+  if (ready == (long)IommureadyResult::Closed) {
+    return (long)IommufaultResult::Closed;
+  }
+  if (ready == (long)IommureadyResult::Rejected) {
+    return (long)IommufaultResult::Rejected;
+  }
+  if (ready == (long)IommureadyResult::NotReady) {
+    return (long)IommufaultResult::NotReady;
+  }
+  if (ready == (long)IommureadyResult::Ready) {
+    return (long)IommufaultResult::Ready;
+  }
+  return ready;
+}
+
+/* (1) FAULT_STATUS 只读一次。
+   (2) FAULT_ADDR 只读一次。
+   (3) Valid 和 OutOfRange 两位都在，并且地址等于公布的那一笔 IOVA，才是 Fault。
+   (4) 少一位、多出来的地址、或两个字对不上，都是 NotFault，不是成功。 */
+deRfun iommufaultTake(long* faultStatus, long* faultAddr): long {
+  long word = iommufaultLoad((long)IommufaultReg::FaultStatus);
+  long addr = iommufaultLoad((long)IommufaultReg::FaultAddr);
+  *faultStatus = word;
+  *faultAddr = addr;
+  long valid = (long)IommufaultBit::Valid;
+  long range = (long)IommufaultBit::OutOfRange;
+  long both = (long)(valid | range);
+  long masked = (long)(word & both);
+  if (masked == both && addr == (long)IommufaultIova::GuardMiss) {
+    return (long)IommufaultResult::Fault;
+  }
+  return (long)IommufaultResult::NotFault;
+}

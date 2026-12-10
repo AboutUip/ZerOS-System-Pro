@@ -52,6 +52,12 @@ export namespace ZerOS {
         store(bit: bigint, value: number): void;
         /** 位地址已经落在安全整数里时走这里，取指不必为每个八位组再造一个大整数。 */
         loadNumber?(bit: number): number;
+        /**
+         * 指令流里的一个八位组。
+         * 代码副本不在客程序的内存里，只给取指和指令里的立即数用。
+         * 没有这一位、或位地址不在副本里时返回 undefined，调用方再按数据去读。
+         */
+        codeByte?(bit: number): number | undefined;
         storeNumber?(bit: number, value: number): void;
         /**
          * MMIO 宽访问钩子。返回 null 表示这不是设备地址，走普通存储；
@@ -59,6 +65,12 @@ export namespace ZerOS {
          */
         loadWide?(bit: bigint, count: number): { readonly hit: boolean; readonly ok: boolean; readonly value: bigint } | null;
         storeWide?(bit: bigint, count: number, value: bigint): { readonly hit: boolean; readonly ok: boolean } | null;
+        /**
+         * 一次搬走 count 个八位组。位地址按 8 对齐，相邻八位组相隔 8 位。
+         * 失败时不得留下写了一半的区间。源和目的重叠时按调用前的字节搬。
+         * 没有这个方法时，执行循环改成逐个八位组搬。
+         */
+        moveOctets?(fromBit: number, toBit: number, count: number): boolean;
       }
 
       export type NativeStop =

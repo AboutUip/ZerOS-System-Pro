@@ -1,0 +1,121 @@
+/* 在已经关联的链路上做一次 HTTP POST。
+   先读类型 4 的 MAC，再用 dhcp::request 取地址，然后 tcp::connect 到公网 IPv4 的 80 端口，
+   用 httpreq::post 发 POST / ，Host 是 example.com，正文是 hi。
+   状态码和响应体长度都由这一侧记下。不改 httpreq::post 的签名。
+   短帧补到 60 个八位组由 tcp::connect 和 tcp::send 里已有的 tcpEmit 完成，这里不另补。
+   不做这些事：不扫描，不连接别的网络，不把密码写进来，也不在没有响应时编一个状态码。
+   目的 IPv4 是 2026-12-09 查到的 example.com 其中一个 A 记录：104.20.23.154。
+   结果放在 home + 65536 起的十个字：
+   0 类型 4 的 MAC，1 目的 IPv4，2 状态码或失败值，3 阶段，4 本机 IPv4，
+   5 网关，6 DHCP 掩码，7 响应体八位组数（没有是 -1，头后面一个八位组都没有是 0），
+   8 这次 recv 的八位组数，9 由掩码算出的前缀长度。
+   阶段 1 没读到 MAC，2 DHCP 失败，3 连接失败，4 已经调用 POST。
+   rax 与第 2 个字相同。 */
+import wifi;
+import dhcp;
+import net;
+import tcp;
+import httpreq;
+import memory;
+import obr.proc;
+
+const long ResultAt = 65536L;
+const long FrameAt = 262144L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + ResultAt + slot * 64L);
+}
+
+/* 从高位往下数连续的 1。遇到 0 就停，所以只接受前缀式掩码。 */
+private deRfun prefixBits(long mask): long {
+  if (mask <= 0L) {
+    return 0L;
+  }
+  long bits = 0L;
+  long probe = 2147483648L;
+  while (bits < 32L) {
+    long high = mask / probe;
+    if (high % 2L == 0L) {
+      return bits;
+    }
+    bits = bits + 1L;
+    if (probe <= 1L) {
+      return bits;
+    }
+    probe = probe / 2L;
+  }
+  return bits;
+}
+
+deRfun main(): long {
+  long home = obr::proc::home();
+  long index = 0L;
+  while (index < 10L) {
+    keep(home, index, 0L);
+    index = index + 1L;
+  }
+  keep(home, 3L, 1L);
+  keep(home, 7L, -1L);
+  keep(home, 8L, -1L);
+  long mac = 0L;
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, 0L, mac);
+  keep(home, 2L, status);
+  if (status != 0L) {
+    return status;
+  }
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  status = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  if (status != 0L) {
+    keep(home, 2L, status);
+    keep(home, 3L, 2L);
+    return status;
+  }
+  long prefix = prefixBits(mask);
+  /* 104.20.23.154，example.com 的一个 A 记录。Host 仍写域名。 */
+  long target = 104L * 16777216L + 20L * 65536L + 23L * 256L + 154L;
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = prefix;
+  cfg.gateway = gateway;
+  cfg.wire = net::WireRadio;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  keep(home, 1L, target);
+  keep(home, 4L, ip);
+  keep(home, 5L, gateway);
+  keep(home, 6L, mask);
+  keep(home, 9L, prefix);
+  long conn = tcp::connect(home, cfg, target, 80L, 3000L);
+  if (conn < 0L) {
+    keep(home, 2L, conn);
+    keep(home, 3L, 3L);
+    return conn;
+  }
+  /* 正文 hi 由 httpreq::post 抄进请求。这里只传字符串，不改它的参数。 */
+  status = httpreq::post(home, conn, "/", "example.com", "hi");
+  long got = memory::load64(home + httpreq::ReceivedAt);
+  long body = memory::load64(home + httpreq::ReceivedAt + 64L);
+  /* 头已经收全但这一段还没有正文时，再收一段。这段全部算响应体。 */
+  if (status >= 100L && status <= 599L && body == 0L) {
+    long more = tcp::recv(home, conn, 4000L);
+    if (more > 0L) {
+      body = more;
+      if (got > 0L) {
+        got = got + more;
+      } else {
+        got = more;
+      }
+    }
+  }
+  keep(home, 2L, status);
+  keep(home, 3L, 4L);
+  keep(home, 7L, body);
+  keep(home, 8L, got);
+  return status;
+}

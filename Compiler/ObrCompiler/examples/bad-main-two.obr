@@ -1,0 +1,4 @@
+/* 两个形参。应当编译失败。 */
+deRfun main(array[string] args, array[string] more): int {
+  return length(args) + length(more);
+}

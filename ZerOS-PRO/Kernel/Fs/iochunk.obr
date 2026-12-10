@@ -1,0 +1,10 @@
+/* 把 count 个八位组从 from 搬到 to。
+   这一次就是一条 memory::move，不再在客机里按八位组或按 4096 循环。
+   count 为 0 返回 0；count 为负或超过指令上限返回 -22。
+   成功返回实际搬走的八位组数。 */
+import iochunk;
+import memory;
+
+deRfun copyChunks(long to, long from, long count): long {
+  return memory::move(to, from, count);
+}

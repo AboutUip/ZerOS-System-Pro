@@ -1,0 +1,125 @@
+/* 沙盒替身。只和 id-enter.obr 一起编，不是库，也不进客根。
+   真实部署里改组号由 obr.sys 的 invoke 发出系统调用 106。这里不发。
+   起始：用户号 7，有效用户号 7，组号 0，有效组号 0，能力第 7 位置上。
+   真实用户号是 7，这一次不改它。成功时用户号和有效用户号都写成这个 7。
+   号码 106 才是这次改组号。第 0 个参数就是新组号，原样收下，包括 0 和负数。
+   组号小于 0：交回 -22，什么都不改。
+   组号 9：交回 -3，什么都不改。-3 在这里只表示槽对不上，不是说 9 这个组不存在。
+   有效用户号已经等于真实用户号，并且有效组号等于新组号：交回 0，不看能力第 7 位。
+   否则必须有能力第 7 位。没有就交回 -1，什么都不改。组号 8 走的是这一条，不另写一条拒绝。
+   成功时组号和有效组号都变成新组号，用户号和有效用户号都变成真实用户号 7。
+   真实用户号不是 0，所以清掉许可、有效和可继承能力，包括第 7 位。
+   真实用户号若是 0，许可和有效能力换成根集合。这一替身不展开根集合里有哪些位。
+   号码 53、54、55、56 交回记下的用户号、有效用户号、组号、有效组号。这四条不是改组号。
+   号码 3、4、5 交回记下的进程号、父进程号、线程号，好让原来的读取还能编过。这也不是改组号。
+   别的号码不是这次调用，不改记下的号，也不改能力。
+   uid、euid、gid 仍走原来的 getuid、geteuid、getgid。这三份在这里转去 53、54、55，好让库把记下的号读回来。
+   egid 在库里直接调用号码 56，由上面的 invoke 交回记下的有效组号。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才写成起始凭证。后面每一次看见同一份。真实用户号保持 7。 */
+  static long realUid = 7L;
+  static long recordedUid = 7L;
+  static long recordedEuid = 7L;
+  static long recordedGid = 0L;
+  static long recordedEgid = 0L;
+  /* 进程号、父进程号、线程号只回答原来的读取。改组号不碰它们。 */
+  static long recordedPid = 1L;
+  static long recordedPpid = 0L;
+  static long recordedTid = 1L;
+  /* 1 表示能力第 7 位还在。0 表示这一位已经清掉。不是一份能力位清单。 */
+  static long cap7 = 1L;
+  /* 1 表示这一组能力还在，0 表示已经清掉。根集合不在这里逐位展开。 */
+  static long permitted = 1L;
+  static long effective = 1L;
+  static long inheritable = 0L;
+  /* 53 把记下的用户号交回去。不改凭证，也不是改组号。 */
+  if (nr == 53L) {
+    return recordedUid;
+  }
+  /* 54 把记下的有效用户号交回去。不改凭证，也不是改组号。 */
+  if (nr == 54L) {
+    return recordedEuid;
+  }
+  /* 55 把记下的组号交回去。不改凭证，也不是改组号。 */
+  if (nr == 55L) {
+    return recordedGid;
+  }
+  /* 56 把记下的有效组号交回去。库里的 egid 直接走这一条。不是改组号。 */
+  if (nr == 56L) {
+    return recordedEgid;
+  }
+  /* 3、4、5 只让原来的进程号、父进程号、线程号还能编过。不是改组号。 */
+  if (nr == 3L) {
+    return recordedPid;
+  }
+  if (nr == 4L) {
+    return recordedPpid;
+  }
+  if (nr == 5L) {
+    return recordedTid;
+  }
+  /* 不是 106 就不是这次改组号。不改记下的号，也不改能力。 */
+  if (nr != 106L) {
+    return -1L;
+  }
+  /* 库把后五个参数写成 0。有一个不是 0，就不是这一次改组号。 */
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 第 0 个参数就是新组号。小于 0 交回 -22，四个号和能力都保持原样。 */
+  if (a0 < 0L) {
+    return -22L;
+  }
+  /* 9 交回 -3，只充当槽对不上。不写入。9 不是被这条规则判成不存在的组。 */
+  if (a0 == 9L) {
+    return -3L;
+  }
+  /* 有效用户号已经等于真实用户号，而且有效组号就是要写成的组号：成功，不看第 7 位。
+     否则要有能力第 7 位。没有就交回 -1。不改号。
+     组号 8 没有单独的拒绝。第 7 位还在时这一次会成功，例子就不能返回 0。 */
+  if (!(recordedEuid == realUid && recordedEgid == a0)) {
+    if (cap7 == 0L) {
+      return -1L;
+    }
+  }
+  recordedGid = a0;
+  recordedEgid = a0;
+  recordedUid = realUid;
+  recordedEuid = realUid;
+  if (realUid == 0L) {
+    /* 许可和有效能力换成根集合。不列出根集合的各位。 */
+    permitted = 1L;
+    effective = 1L;
+    cap7 = 1L;
+  } else {
+    permitted = 0L;
+    effective = 0L;
+    inheritable = 0L;
+    cap7 = 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::getuid(): long {
+  /* 库里的 uid() 仍调用这一份。转到系统调用 53，读回记下的用户号。 */
+  return obr::sys::invoke(53L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::geteuid(): long {
+  /* 库里的 euid() 仍调用这一份。转到系统调用 54，读回记下的有效用户号。 */
+  return obr::sys::invoke(54L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getgid(): long {
+  /* 库里的 gid() 仍调用这一份。转到系统调用 55，读回记下的组号。 */
+  return obr::sys::invoke(55L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getpid(): long {
+  /* 例子不调用 pid。转到系统调用 3，留下能编过的返回，不改记下的组号。 */
+  return obr::sys::invoke(3L, 0L, 0L, 0L, 0L, 0L, 0L);
+}

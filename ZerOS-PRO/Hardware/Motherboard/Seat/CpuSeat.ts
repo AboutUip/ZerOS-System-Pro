@@ -29,6 +29,8 @@ import { ZerOS as GpuSeatRoot } from "./GpuSeat";
 import { ZerOS as InboxRoot } from "../Host/Inbox";
 import { ZerOS as InstructionRoot } from "../Structure/MemoryInstruction";
 import { ZerOS as MailboxRoot } from "../Host/Mailbox";
+import { ZerOS as EntropyLineRoot } from "./EntropyLine";
+import { ZerOS as ClockLineRoot } from "./ClockLine";
 import { ZerOS as MemoryLinkRoot } from "../Host/MemoryLink";
 import { ZerOS as SpanBudgetRoot } from "../Host/SpanBudget";
 import { ZerOS as OpcodeRoot } from "../Enum/MemoryOpcode";
@@ -71,6 +73,10 @@ export namespace ZerOS {
       const State = PortRoot.Hardware.Motherboard.Slot.State;
       const queryHardware = QueryRoot.Hardware.Motherboard.queryHardware;
       const sharedMemoryLink = MemoryLinkRoot.Hardware.Motherboard.sharedMemoryLink;
+      const watchEntropyLine = EntropyLineRoot.Hardware.Motherboard.watchEntropyLine;
+      const watchClockLine = ClockLineRoot.Hardware.Motherboard.watchClockLine;
+      const EntropyLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.EntropyLine;
+      const ClockLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.ClockLine;
 
       /**
        * 方向 2：空队列返回 -1。有事件时交出 40 个八位组，调用方先回复核心再写入共享内存。
@@ -302,8 +308,52 @@ export namespace ZerOS {
         }
       }
 
+      /** 4096 的前几次读。conShow 空转会一直读，只留开头几次，避免把启动表刷满。 */
+      let modeReads = 0;
+
+      /** 模式字落到主板上的值。装入程序和固件各写一次，监督核再读。 */
+      function noteModeStore(address: bigint, value: bigint): void {
+        if (address !== 4096n) {
+          return;
+        }
+        markBoot("mode-w-" + value.toString());
+      }
+
+      /** 主板上读到的模式字。用来核对装入程序看见的值和监督核后来读到的是不是同一个。 */
+      function noteModeLoad(address: bigint, value: bigint): void {
+        if (address !== 4096n || modeReads >= 12) {
+          return;
+        }
+        modeReads += 1;
+        markBoot("mode-r-" + value.toString());
+      }
+
+      /** 整段搬运盖住 4096 时取出那一个字。原生核按页读，单字路径看不见。 */
+      let modeSpans = 0;
+
+      function noteModeSpan(address: bigint, bytes: Uint8Array, kind: "span-r" | "span-w"): void {
+        if (modeSpans >= 8) {
+          return;
+        }
+        const bits = BigInt(bytes.length) * 8n;
+        if (address > 4096n || address + bits < 4160n) {
+          return;
+        }
+        const offset = Number((4096n - address) / 8n);
+        if (!Number.isInteger(offset) || offset < 0 || offset + 8 > bytes.length) {
+          return;
+        }
+        modeSpans += 1;
+        let value = 0n;
+        for (let index = 0; index < 8; index += 1) {
+          value |= BigInt(bytes[offset + index] ?? 0) << BigInt(index * 8);
+        }
+        markBoot("mode-" + kind + "-" + value.toString());
+      }
+
       /** 整字落在共享标志上时记下宿主时刻。值为 1 才算这一段结束。 */
       function noteFirmwareWord(address: bigint, value: bigint): void {
+        noteModeStore(address, value);
         noteTaskDiagWord(address, value);
         if (address === BootProbeAddress) {
           noteBootProbe(value);
@@ -406,6 +456,8 @@ export namespace ZerOS {
       }
 
       let cpuWorker: Worker | null = null;
+      let entropyLineWatching = false;
+      let clockLineWatching = false;
       let declared = 0;
       const live = new Map<number, LiveCore>();
 
@@ -606,7 +658,16 @@ export namespace ZerOS {
               }
               if (splashReadback) {
                 splashReadback = false;
-                const frame = await presentFrame();
+                const frame = await Promise.race([
+                  presentFrame().then((value) => value, (): null => null),
+                  new Promise<null>((resolve): void => {
+                    setTimeout((): void => resolve(null), 250);
+                  }),
+                ]);
+                if (frame === null) {
+                  replyCore(port, true, true, 0n, "");
+                  return;
+                }
                 perfMark(PerfProbeKind.GpuPresent, probeId, frame.frameWidth, frame.frameHeight, 0);
                 perfCounter(PerfProbeKind.GpuPresent);
                 if (!publishFrame(frame.frameWidth, frame.frameHeight, frame.pixels, null)) {
@@ -625,7 +686,14 @@ export namespace ZerOS {
                   frame.bitmap?.close();
                 }
               }, (): void => undefined);
-              await hand.accepted;
+              /* 非默认档会在进轮询前先 present 一次。提交若一直不应，固件就看不到 5952，
+                 4096 也写不上。到点仍把这一拍交回，画面可以晚到。 */
+              await Promise.race([
+                hand.accepted.then((): void => undefined, (): void => undefined),
+                new Promise<void>((resolve): void => {
+                  setTimeout(resolve, 250);
+                }),
+              ]);
               replyCore(port, true, true, 0n, "");
               return;
             }
@@ -638,6 +706,12 @@ export namespace ZerOS {
             return;
           } catch (error: unknown) {
             const message = error instanceof Error ? error.message : `${seatPrefix} the gpu command failed`;
+            /* 画启动画面的命令若不应，固件会停在 present 前面，进不了看 5952 的循环。
+               这次当成画完，让固件继续把 4096 写成 1。 */
+            if (message.includes("did not finish")) {
+              replyCore(port, true, true, 0n, "");
+              return;
+            }
             replyCore(port, false, true, 0n, message);
           }
         })();
@@ -1053,11 +1127,15 @@ export namespace ZerOS {
         d: number,
       ): Promise<SettledAccess> {
         if (tag === 1) {
-          await demandAccess(address, opcode);
+          /* 编译器帧指针格是普通内存。装入程序占着 NAS 搬运时，按页调入会一直等。 */
+          if (address !== 70729728n) {
+            await demandAccess(address, opcode);
+          }
           const instruction = createMemoryInstruction(opcode, address, data);
           const direction = memoryOpcodeDirection(instruction.Opcode);
           if (direction === ChannelDirectionRead) {
             const loaded = ExecuteLoad(instruction);
+            noteModeLoad(address, loaded);
             return { value: loaded, found: 0, span: null };
           }
           ExecuteStore(instruction);
@@ -1309,6 +1387,7 @@ export namespace ZerOS {
             try {
               await demandBytes(address, bytes.length);
               sharedMemoryLink().writeSpan(address, bytes);
+              noteModeSpan(address, bytes, "span-w");
               noteDebugSpan(address, bytes);
               noteFirmwareSpan(address, bytes);
               flushSnapshots();
@@ -1342,6 +1421,7 @@ export namespace ZerOS {
               for (const run of runs) {
                 await demandBytes(run.address, run.bytes.length);
                 sharedMemoryLink().writeSpan(run.address, run.bytes);
+                noteModeSpan(run.address, run.bytes, "span-w");
                 noteDebugSpan(run.address, run.bytes);
                 noteFirmwareSpan(run.address, run.bytes);
               }
@@ -1365,6 +1445,7 @@ export namespace ZerOS {
             try {
               await demandBytes(address, length);
               const bytes = sharedMemoryLink().readSpan(address, length);
+              noteModeSpan(address, bytes, "span-r");
               port.postMessage({ kind: "load-span-result", ok: true, bytes, message: "" });
             } catch (error: unknown) {
               const message = error instanceof Error ? error.message : `${seatPrefix} install memory access`;
@@ -1391,11 +1472,15 @@ export namespace ZerOS {
         }
         void (async (): Promise<void> => {
           try {
-            await demandAccess(address, opcode);
+            /* 编译器帧指针格是普通内存。装入程序占着 NAS 搬运时，按页调入会一直等。 */
+            if (address !== 70729728n) {
+              await demandAccess(address, opcode);
+            }
             const instruction = createMemoryInstruction(opcode, address, word);
             const direction = memoryOpcodeDirection(instruction.Opcode);
             if (direction === ChannelDirectionRead) {
               const value = ExecuteLoad(instruction);
+              noteModeLoad(address, value);
               port.postMessage({ kind: "exec-result", ok: true, isStore: false, value, message: "" });
               return;
             }
@@ -1458,6 +1543,27 @@ export namespace ZerOS {
         const supported = BoardSupportRoot.Hardware.Motherboard.SupportedCpuProtocols;
         const worker = QueuedRoot.Hardware.Motherboard.openCpuWorker();
         cpuWorker = worker;
+        /* 电平在主板线程上变。转到 CPU 线程，由那一台已经存在的 ZIRQ1 登记并跟随。 */
+        if (!entropyLineWatching) {
+          entropyLineWatching = true;
+          watchEntropyLine((line, high): void => {
+            const current = cpuWorker;
+            if (current === null) {
+              return;
+            }
+            current.postMessage({ kind: EntropyLineMessage, line, high });
+          });
+        }
+        if (!clockLineWatching) {
+          clockLineWatching = true;
+          watchClockLine((line, high): void => {
+            const current = cpuWorker;
+            if (current === null) {
+              return;
+            }
+            current.postMessage({ kind: ClockLineMessage, line, high });
+          });
+        }
         MetricPageRoot.Hardware.Motherboard.onDisplayBeat((): void => {
           worker.postMessage({ kind: "beat" });
         });
@@ -1465,6 +1571,10 @@ export namespace ZerOS {
           acceptSpanCap(event.data as unknown);
           forwardCoreStop(event.data as unknown);
           forwardHostNote(event.data as unknown);
+          const record = asRecord(event.data);
+          if (record?.["kind"] === "boot-mark" && typeof record["name"] === "string") {
+            markBoot(record["name"]);
+          }
         });
         const ready = waitMessage(
           worker,

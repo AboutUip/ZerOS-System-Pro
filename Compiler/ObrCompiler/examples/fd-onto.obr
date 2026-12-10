@@ -1,0 +1,95 @@
+/* 把一个文件描述符装到调用方指定的号码。
+   沙盒替身只接受系统调用 15，并且后四个参数都是 0。
+   onto(1, 5) 交回 5。例子必须看到 5。1 不能接受。
+   onto(0, 0) 交回 0。例子必须看到 0，不能抛出。5 不能接受。
+   onto(2, 7) 交回 -9。必须是 Denied，号码 -1。
+   onto(1, -1) 交回 -9。必须是 Denied，号码 -1。
+   onto(1, 256) 交回 -9。必须是 Denied，号码 -1。
+   两个参数原样送进调用，包括 0 和负数。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-onto.obr examples/fd-onto-host.obr lib/obr.fd.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-onto.obr lib/obr.fd.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 源 1，目标 5。必须交回 5。1 说明交回了源号码，没有交回目标。 */
+    long placed = obr::fd::onto(1L, 5L);
+    if (placed == 1L) {
+      return 1;
+    }
+    if (placed != 5L) {
+      return 2;
+    }
+    /* 源 0，目标 0。0 是真实描述符，必须返回 0，不能抛出。5 是上一例的目标。 */
+    long zero = obr::fd::onto(0L, 0L);
+    if (zero == 5L) {
+      return 3;
+    }
+    if (zero != 0L) {
+      return 4;
+    }
+    try {
+      /* 源 2，目标 7。内核交回的 -9 必须收成 Denied。成功说明没有失败。 */
+      long closed = obr::fd::onto(2L, 7L);
+      if (closed == 5L || closed == 0L || closed == 7L || closed == -9L || closed == -1L || closed == 61L) {
+        return 5;
+      }
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 7;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 8;
+      }
+    }
+    try {
+      /* 源 1，目标 -1。必须送进调用。内核交回的 -9 必须收成 Denied。
+         成功说明调用前就拒绝了，或者没有失败。 */
+      long negative = obr::fd::onto(1L, -1L);
+      if (negative == 5L || negative == 0L || negative == -1L || negative == -9L || negative == 61L) {
+        return 9;
+      }
+      return 10;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 11;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 12;
+      }
+    }
+    try {
+      /* 源 1，目标 256。内核交回的 -9 必须收成 Denied。不收成 Full。
+         原来的 -9 不能交出去。 */
+      long high = obr::fd::onto(1L, 256L);
+      if (high == 5L || high == 0L || high == 256L || high == -9L || high == -1L || high == 61L) {
+        return 13;
+      }
+      return 14;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 15;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 16;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

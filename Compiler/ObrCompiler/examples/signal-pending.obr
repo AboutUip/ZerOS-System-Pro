@@ -1,0 +1,32 @@
+/* 开发者读出自己的待处理信号位。
+   沙盒替身在系统调用 138、六个参数都是 0 时交回 2。
+   这是信号 1 的待处理位，掩码值是 2。pending() 必须是这个数。
+   别的号码，或六个参数里有一个不是 0，不能当成这一掩码。
+   交回 0 表示什么都没有待处理。这次种下的掩码有信号 1，例子不接受 0。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一次调用不失败，也不另设状态。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/signal-pending.obr examples/signal-pending-host.obr lib/obr.signal.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-pending.obr lib/obr.signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.signal;
+
+deRfun main(): int {
+  long mask = obr::signal::pending();
+  /* 0 是没有待处理信号。这次种下的掩码有信号 1，不能接受。 */
+  if (mask == 0L) {
+    return 1;
+  }
+  /* 只有 2 才是这一次种下的掩码。其它数，包括别的系统调用交回的数，都不接受。 */
+  if (mask != 2L) {
+    return 2;
+  }
+  return 0;
+}

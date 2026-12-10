@@ -1,0 +1,141 @@
+/* 开发者读出当前活着的进程。
+   调用方写 count()、pid(index)、parent(index)、user(index)、state(index)、core(index) 或 code(index)，不写 home，也不写系统调用号。
+   count 不读进程表，不调用 ProcRead。
+   pid 只取系统调用 155 写在字节偏移 0 的进程号，不交回其余五个字。
+   parent 用同一条 155，只取字节偏移 8 的父进程号，不交回其余五个字。
+   user 用同一条 155，只取字节偏移 16 的用户号，不交回其余五个字。
+   state 用同一条 155，只取字节偏移 24 的状态字，不交回其余五个字。0、1、2 不另起名字。
+   core 用同一条 155，只取字节偏移 32 的核心号，不交回其余五个字。
+   code 用同一条 155，只取字节偏移 40 的退出码，不交回其余五个字。
+   退出码 0 是该进程成功结束，原样交回，不当成这次调用失败。
+   不改 obr.sys、obr.proc、obr.io、obr.path、obr.id、obr.clock、obr.mask 的签名。
+   系统调用 154 和 155 留在这里。
+   home 留在库里，调用方看不见。
+   下标为负或越过末尾是 Missing。其余负数收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.live;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::live::count(): long {
+  /* 系统调用 154、六个参数都是 0 的返回值就是活着的进程个数。 */
+  return obr::sys::invoke(154L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::live::pid(long index): long {
+  /* (1) 下标原样送进去。负数不在这里拒绝，交给系统调用 155。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 155 留在这一模块。a0 是活着的进程下标，a1 是字节地址，其余四个是 0。 */
+  long status = obr::sys::invoke(155L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是没有这份下标。收成这一片的 Missing，不把 -22 交回去。 */
+  if (status == -22L) {
+    throw fail.of(obr::live::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。不是 0 的正数也不是进程号，同样收成这一个，不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::live::Status::Denied);
+  }
+  /* (5) 字节偏移 0 的那个 64 位字是 pid。
+     父进程号在字节 8，用户号在 16，状态在 24，核心在 32，退出码在 40。这里都不读。 */
+  return *(long*)(byteAddress * 8L);
+}
+
+@Fails deRfun obr::live::parent(long index): long {
+  /* (1) 下标原样送进去。负数不在这里拒绝，交给系统调用 155。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 pid 同一条调用。155 留在这一模块。a0 是活着的进程下标，a1 是字节地址，其余四个是 0。 */
+  long status = obr::sys::invoke(155L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是没有这份下标。收成这一片已有的 Missing，不把 -22 交回去，也不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::live::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。不是 0 的正数也不是父进程号，同样收成这一个，不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::live::Status::Denied);
+  }
+  /* (5) 字节偏移 8 的那个 64 位字是父进程号。位地址是字节地址乘 8 再加 64。
+     进程号在字节 0，用户号在 16，状态在 24，核心在 32，退出码在 40。这里都不读。 */
+  return *(long*)(byteAddress * 8L + 64L);
+}
+
+@Fails deRfun obr::live::user(long index): long {
+  /* (1) 下标原样送进去。负数不在这里拒绝，交给系统调用 155。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 parent 同一条调用。155 留在这一模块。a0 是活着的进程下标，a1 是字节地址，其余四个是 0。 */
+  long status = obr::sys::invoke(155L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是没有这份下标。收成这一片已有的 Missing，不把 -22 交回去，也不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::live::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。不是 0 的正数也不是用户号，同样收成这一个，不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::live::Status::Denied);
+  }
+  /* (5) 字节偏移 16 的那个 64 位字是用户号。位地址是字节地址乘 8 再加 128。
+     进程号在字节 0，父进程号在字节 8，状态在 24，核心在 32，退出码在 40。这里都不读。 */
+  return *(long*)(byteAddress * 8L + 128L);
+}
+
+@Fails deRfun obr::live::state(long index): long {
+  /* (1) 下标原样送进去。负数不在这里拒绝，交给系统调用 155。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 user 同一条调用。155 留在这一模块。a0 是活着的进程下标，a1 是字节地址，其余四个是 0。 */
+  long status = obr::sys::invoke(155L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是没有这份下标。收成这一片已有的 Missing，不把 -22 交回去，也不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::live::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。不是 0 的正数也不是状态字，同样收成这一个，不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::live::Status::Denied);
+  }
+  /* (5) 字节偏移 24 的那个 64 位字是内核存下的状态。位地址是字节地址乘 8 再加 192。
+     进程号在字节 0，父进程号在字节 8，用户号在字节 16，核心在 32，退出码在 40。这里都不读。
+     0、1、2 保持原值，不另起名字。 */
+  return *(long*)(byteAddress * 8L + 192L);
+}
+
+@Fails deRfun obr::live::core(long index): long {
+  /* (1) 下标原样送进去。负数不在这里拒绝，交给系统调用 155。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 state 同一条调用。155 留在这一模块。a0 是活着的进程下标，a1 是字节地址，其余四个是 0。 */
+  long status = obr::sys::invoke(155L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是没有这份下标。收成这一片已有的 Missing，不把 -22 交回去，也不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::live::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。不是 0 的正数也不是核心号，同样收成这一个，不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::live::Status::Denied);
+  }
+  /* (5) 字节偏移 32 的那个 64 位字是核心号。位地址是字节地址乘 8 再加 256。
+     进程号在字节 0，父进程号在字节 8，用户号在字节 16，状态在字节 24，退出码在 40。这里都不读。 */
+  return *(long*)(byteAddress * 8L + 256L);
+}
+
+@Fails deRfun obr::live::code(long index): long {
+  /* (1) 下标原样送进去。负数不在这里拒绝，交给系统调用 155。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 core 同一条调用。155 留在这一模块。a0 是活着的进程下标，a1 是字节地址，其余四个是 0。 */
+  long status = obr::sys::invoke(155L, index, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) -22 是没有这份下标。收成这一片已有的 Missing，不把 -22 交回去，也不另加状态。 */
+  if (status == -22L) {
+    throw fail.of(obr::live::Status::Missing);
+  }
+  /* (4) 其余负数收成 Denied。不是 0 的正数也不是退出码，同样收成这一个，不另加状态。
+     这里看的是调用状态，不是字节偏移 40 的那个字。退出码 0 不会走进来。 */
+  if (status != 0L) {
+    throw fail.of(obr::live::Status::Denied);
+  }
+  /* (5) 字节偏移 40 的那个 64 位字是该进程的退出码。位地址是字节地址乘 8 再加 320。
+     进程号在字节 0，父进程号在字节 8，用户号在字节 16，状态在字节 24，核心在字节 32。这里都不读。
+     字本身是 0 时原样交回 0：那是该进程成功结束，不是这次调用失败。 */
+  return *(long*)(byteAddress * 8L + 320L);
+}

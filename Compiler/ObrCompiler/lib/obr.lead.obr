@@ -1,0 +1,32 @@
+/* 正文以某段前缀开头时，交回前缀后面的标量。
+   调用方只给两份字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory，也不改别的库的签名。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同，不按 UTF-8 八位组比。
+   对不上，或前缀比正文长，是这一片自己的 Missing。
+   整段对上时交回空串，这是成功。前缀是空串时，交回正文本身。
+   一段前缀很短，一次调用里做完，不按标量让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.lead;
+
+@Fails deRfun obr::lead::rest(string text, string prefix): string {
+  /* (1) 前缀比正文长，正文不可能以它开头。
+     先在这里停。不去 sub，也不按下标读。
+     越界会变成失败码 1，这一片要的是 Missing。 */
+  long textCount = (long)length(text);
+  long prefixCount = (long)length(prefix);
+  if (prefixCount > textCount) {
+    throw fail.of(obr::lead::Status::Missing);
+  }
+  /* (2) 只取正文开头同样多个标量，用字符串 != 比较。
+     字符串 == / != 按 Unicode 标量比：同一内容相等，标量不同就是没对上。
+     空前缀切出来是空串，和 "" 相等，这是成功，不是 Missing。 */
+  if (text.sub(0L, prefixCount) != prefix) {
+    throw fail.of(obr::lead::Status::Missing);
+  }
+  /* (3) 对上了就把前缀后面的标量交回去。个数是 0 时得到空串，这是成功。
+     前缀是空串时，交回的就是正文本身的标量。
+     载荷用已有的 sub，一次搬走，不拆成让出的小块。 */
+  return text.sub(prefixCount, textCount - prefixCount);
+}

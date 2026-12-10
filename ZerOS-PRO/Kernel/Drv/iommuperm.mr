@@ -1,0 +1,65 @@
+/* 只观察自检里那一页因权限被拒绝的一次翻译。
+   先把调用方给的位址交给 iommumapReady。那个口返回 Closed、Rejected 或 NotReady 时，原样交回这个结果，不去读 FAULT_STATUS，也不读 FAULT_ADDR。
+   那个口返回 Ready 时也只交回 Ready。这一次还不读故障寄存器。
+   宿主要在客程序交回 Ready 之后、客程序读故障之前，对已经坐上的那一台、域 0，只安装自检权限用例里被拒绝的那一页。
+   那一页的 IOVA 是 SecondIova，也就是 GuardBytes 再加两页。物理页是 RamB。方向是 MapPerm.FromDevice。
+   然后只对这一页做一次 BusAccess.Read 翻译。结果必须是 FaultReason.Permission，不是物理地址，也不是越界。
+   同一段自检里的 FirstIova 和 ThirdIova 不在这里再装一页。客程序不安装页表，也不自己做翻译。
+   宿主记下故障之后，这里才各读一次 FAULT_STATUS 和 FAULT_ADDR。
+   FAULT_STATUS 是 IommuRegister.FaultStatus，偏移 0x008。FAULT_ADDR 是 IommuRegister.FaultAddr，偏移 0x00C。
+   Valid 是 FaultStatusBit.Valid，即 0x1。Permission 是 FaultStatusBit.Permission，即 0x4。OutOfRange 是 FaultStatusBit.OutOfRange，即 0x2。
+   Valid 与 Permission 都在，OutOfRange 是 0，并且 FAULT_ADDR 等于这一页的 IOVA，才是 Denied。
+   其余读回是 NotDenied。NotDenied 不是成功。
+   不写故障中断使能，也不登记中断线。
+   窗口位址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
+   ziommu.obr 是软件域表，不驱动这一台设备。这一刀只观察这一笔权限故障，驱动阶段还没有做完。
+
+   1. 结果
+   2. 故障寄存器与原因位
+   3. 这一页 IOVA
+   4. 就绪口与拒绝口 */
+
+import iommumap;
+
+/* Ready 与 IommumapResult::Ready 同是 0。它只表示上一口已经交回 Ready，这一刀还不读故障寄存器。
+   Closed、Rejected、NotReady 与上一口的三个结果同号。交回它们时不读 FAULT_STATUS，也不读 FAULT_ADDR。
+   Denied 是 FAULT_STATUS 里 Valid 与 Permission 都为 1，OutOfRange 为 0，并且 FAULT_ADDR 等于这一页 IOVA。
+   NotDenied 是这几项对不上。它不是成功，也不把驱动阶段记成做完。 */
+enum IommupermResult: long {
+  Ready = 0,
+  Closed = -5,
+  Rejected = 1,
+  NotReady = 2,
+  Denied = 3,
+  NotDenied = 4
+}
+
+/* 字节偏移相对窗口起点。这一刀只读这两个只读字，各一次。 */
+enum IommupermReg: long {
+  FaultStatus = 0x008,
+  FaultAddr = 0x00C
+}
+
+/* 数值与 FaultStatusBit 的 Valid、OutOfRange、Permission 相同。只拿它们核对读到的 32 位字，不拿它们写寄存器。 */
+enum IommupermBit: long {
+  Valid = 0x1,
+  OutOfRange = 0x2,
+  Permission = 0x4
+}
+
+/* 自检 checkPermissions 里被读访问拒绝的那一页。
+   SecondIova 是 GuardBytes 再加两页，数值是 73728。
+   不把同一段自检里的 FirstIova 或 ThirdIova 再写一份。 */
+enum IommupermIova: long {
+  Second = 73728
+}
+
+/* baseBit 交给 iommumapReady。上一口返回 Closed、Rejected 或 NotReady 时原样交回，并且不读故障寄存器。
+   上一口返回 Ready 时也只交回 Ready。status 留下上一口写下的 STATUS；没读到时是 0。
+   故障寄存器要等宿主记下那一笔权限故障之后，再由 iommupermTake 来读。 */
+deRfun iommupermReady(long baseBit, long* status): long;
+
+/* 各读一次 FAULT_STATUS 和 FAULT_ADDR。
+   Valid 与 Permission 同时置位，OutOfRange 没有置位，且地址等于 IommupermIova::Second，返回 Denied。
+   否则返回 NotDenied。不再读第二次，也不写设备。 */
+deRfun iommupermTake(long* faultStatus, long* faultAddr): long;

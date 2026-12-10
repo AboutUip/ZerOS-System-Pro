@@ -1,0 +1,181 @@
+/* 写下绝对纳秒期限并读回同一个数。
+   期限已经在当前单调时间前面时，状态带 Pending。还在后面时不带。
+   取消之后，时间已经越过旧期限，也不再报这个到点。
+   再把实时钟偏移拉过尚未到期的期限，状态仍不到点：比较器用的是单调纳秒。
+   不投递向量，不空等。驱动阶段还没有做完。 */
+import clk;
+import clkdeadline;
+import memory;
+
+/* 位地址。和自检读回的字是同一处，不放在设备窗口里。相邻隔 64 位。 */
+enum ClkMark: long {
+  MonoFirst = 630096000L,
+  PastDeadline = 630096064L,
+  PastStatus = 630096128L,
+  DueDeadline = 630096192L,
+  ClearedStatus = 630096256L,
+  KeptDeadline = 630096320L,
+  MonoSample = 630096384L,
+  FutureDeadline = 630096448L,
+  FutureRead = 630096512L,
+  FutureStatus = 630096576L,
+  OffsetStatus = 630096640L,
+  MonoAfter = 630096704L
+}
+
+/* 六十秒的纳秒。比这一小段客程序里时钟自己往前走的量大，所以到期前状态不该到点。
+   一小时的偏移比这六十秒更大，实时钟会先越过期限，单调钟还没有。 */
+enum ClkAhead: long {
+  Gap = 60000000000L,
+  Offset = 3600000000000L,
+  Low = 817405952L,
+  High = 838L
+}
+
+enum ClkDeadlineProbe {
+  Pass = 0,
+  Closed = 1,
+  NotAhead = 2,
+  PastMismatch = 3,
+  PastQuiet = 4,
+  DueMoved = 5,
+  CancelHeld = 6,
+  KeptMoved = 7,
+  FutureMismatch = 8,
+  FutureEarly = 9,
+  OffsetSplit = 10,
+  OffsetEarly = 11,
+  Overran = 12
+}
+
+/* 两个半字若拼不回 Offset，后面的比较就没有意义。先在这里挡住。 */
+deRfun halvesMatch(): int {
+  long built = (long)ClkAhead::High * (long)ClkHalf::Scale + (long)ClkAhead::Low;
+  if (built != (long)ClkAhead::Offset) {
+    return 0;
+  }
+  return 1;
+}
+
+/* 一次写下 32 位。偏移的两个半字各写一次，不按字节空等。 */
+deRfun putHalf(long byteOffset, long value): void {
+  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)value;
+}
+
+deRfun main(): int {
+  if (halvesMatch() != 1) {
+    return ClkDeadlineProbe::OffsetSplit;
+  }
+  long first = 0L;
+  if (clkMonotonic(&first) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(first, (long)ClkMark::MonoFirst);
+  /* 0 必须落在这次单调读数前面，后面的到点才是「期限已经过去」。 */
+  if (first <= 0L) {
+    return ClkDeadlineProbe::NotAhead;
+  }
+  if (clkDeadlineSet(0L) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  long past = 1L;
+  if (clkDeadline(&past) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(past, (long)ClkMark::PastDeadline);
+  if (past != 0L) {
+    return ClkDeadlineProbe::PastMismatch;
+  }
+  long dueBits = (long)ClkStatus::Armed | (long)ClkStatus::Pending;
+  long pastStatus = (long)ClkStatus::Quiet;
+  if (clkStatus(&pastStatus) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(pastStatus, (long)ClkMark::PastStatus);
+  if (pastStatus != dueBits) {
+    return ClkDeadlineProbe::PastQuiet;
+  }
+  /* 到点只粘住状态。tickless 不能把绝对期限改成下一拍。 */
+  long dueDeadline = 1L;
+  if (clkDeadline(&dueDeadline) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(dueDeadline, (long)ClkMark::DueDeadline);
+  if (dueDeadline != 0L) {
+    return ClkDeadlineProbe::DueMoved;
+  }
+  if (clkCancel() != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  long cleared = dueBits;
+  if (clkStatus(&cleared) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(cleared, (long)ClkMark::ClearedStatus);
+  /* 时间仍在 0 的后面。取消之后这一位必须是空的。 */
+  if (cleared != (long)ClkStatus::Quiet) {
+    return ClkDeadlineProbe::CancelHeld;
+  }
+  long kept = 1L;
+  if (clkDeadline(&kept) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(kept, (long)ClkMark::KeptDeadline);
+  if (kept != 0L) {
+    return ClkDeadlineProbe::KeptMoved;
+  }
+  long later = 0L;
+  if (clkMonotonic(&later) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(later, (long)ClkMark::MonoSample);
+  if (later <= 0L) {
+    return ClkDeadlineProbe::NotAhead;
+  }
+  long future = later + (long)ClkAhead::Gap;
+  if (future <= later) {
+    return ClkDeadlineProbe::NotAhead;
+  }
+  memory::store64(future, (long)ClkMark::FutureDeadline);
+  if (clkDeadlineSet(future) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  long futureRead = 0L;
+  if (clkDeadline(&futureRead) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(futureRead, (long)ClkMark::FutureRead);
+  if (futureRead != future) {
+    return ClkDeadlineProbe::FutureMismatch;
+  }
+  long futureStatus = dueBits;
+  if (clkStatus(&futureStatus) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(futureStatus, (long)ClkMark::FutureStatus);
+  if (futureStatus != (long)ClkStatus::Armed) {
+    return ClkDeadlineProbe::FutureEarly;
+  }
+  /* 偏移马上生效，而且不改已经 Set 的期限。实时钟因此越过期限，单调钟还没有。 */
+  putHalf((long)ClkReg::OffsetLo, (long)ClkAhead::Low);
+  putHalf((long)ClkReg::OffsetHi, (long)ClkAhead::High);
+  long offsetStatus = dueBits;
+  if (clkStatus(&offsetStatus) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(offsetStatus, (long)ClkMark::OffsetStatus);
+  long after = 0L;
+  if (clkMonotonic(&after) != (long)ClkResult::Ok) {
+    return ClkDeadlineProbe::Closed;
+  }
+  memory::store64(after, (long)ClkMark::MonoAfter);
+  if (after >= future) {
+    return ClkDeadlineProbe::Overran;
+  }
+  if (offsetStatus != (long)ClkStatus::Armed) {
+    return ClkDeadlineProbe::OffsetEarly;
+  }
+  return ClkDeadlineProbe::Pass;
+}

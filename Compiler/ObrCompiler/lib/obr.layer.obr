@@ -1,0 +1,76 @@
+/* 沿一条路径把缺的目录逐层建出来。
+   调用方只给路径字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改当前目录。
+   不 import obr.sys、obr.os 或 memory。
+   每一层都调用已经有的 obr::item::make，这里不重写建立目录。
+   父路径不在、名字太长、以及其它失败，都把 item 交回的状态原样传出去。
+   空路径不交给 make：make 只在权限、属主或询问方式为负时用 Argument，
+   空字符串走不到那个分支，所以这里用已有的 Missing。
+   一段路径很短，一次调用里做完，不按字节让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.item;
+import obr.layer;
+
+/* 建立这一层。make 成功就返回。
+   make 失败时再看这一层是不是目录：是目录则这一层成功，调用方继续下一层。
+   是文件、设备，或 look 也失败，就把 make 的状态交回去，不换成别的号码。 */
+@Fails deRfun layerStep(string path): void {
+  try {
+    obr::item::make(path);
+  } catch (fail denied) {
+    long code = denied.code;
+    long directory = 0L;
+    try {
+      obr::item::Item found = obr::item::look(path);
+      if (found.kind == obr::item::Kind::Directory) {
+        directory = 1L;
+      }
+    } catch (fail looked) {
+      directory = 0L;
+    }
+    if (directory == 0L) {
+      throw fail.of((obr::item::Status)code);
+    }
+  }
+}
+
+@Fails deRfun obr::layer::make(string path): void {
+  /* (1) 空字符串。make 不会把它收成 Argument，这里用 Missing，并且不去调用 make。 */
+  int count = length(path);
+  if (count == 0) {
+    throw fail.of(obr::item::Status::Missing);
+  }
+  /* (2) 从左到右切出每一段。开头的斜杠表示绝对路径，后面拼出来的前缀都带着它。
+     连续斜杠跳过，不建立空的一层。路径只有斜杠时没有要建立的段。 */
+  int index = 0;
+  int absolute = 0;
+  if (path[0] == '/') {
+    absolute = 1;
+  }
+  string built = "";
+  while (index < count) {
+    while (index < count && path[index] == '/') {
+      index = index + 1;
+    }
+    if (index >= count) {
+      break;
+    }
+    int start = index;
+    while (index < count && path[index] != '/') {
+      index = index + 1;
+    }
+    string seg = path.sub(start, index - start);
+    if (length(built) == 0) {
+      if (absolute == 1) {
+        built = "/" + seg;
+      } else {
+        built = seg;
+      }
+    } else {
+      built = built + "/" + seg;
+    }
+    /* (3) 父目录在前，最后一段在后。这一层失败就停，不再建立更里面的名字。 */
+    layerStep(built);
+  }
+}

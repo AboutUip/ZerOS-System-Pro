@@ -1,7 +1,10 @@
 #include "Generator.hpp"
 
+#include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <unordered_map>
 
 namespace obr {
 
@@ -22,54 +25,21 @@ void walkShape(const Stmt& stmt, InlineShape& shape) {
   for (const Stmt& inner : stmt.other) walkShape(inner, shape);
 }
 
-struct ExpandEnv {
-  const std::vector<std::vector<int>>* calls = nullptr;
-  const std::vector<InlineShape>* shapes = nullptr;
-  const std::vector<int>* sites = nullptr;
-  const std::vector<int>* zap = nullptr;
-  const std::vector<int>* cyclic = nullptr;
-  std::vector<int>* expanded = nullptr;
-};
+int capCost(long long value) {
+  if (value < 0) return 0;
+  if (value > 1000000) return 1000000;
+  return static_cast<int>(value);
+}
 
-int expandAt(ExpandEnv& env, int index) {
-  int& slot = (*env.expanded)[static_cast<std::size_t>(index)];
-  if (slot != -1) return slot;
-  slot = 1000000;
-  const InlineShape& shape = (*env.shapes)[static_cast<std::size_t>(index)];
-  if (!shape.open || (*env.zap)[static_cast<std::size_t>(index)] != 0 || (*env.cyclic)[static_cast<std::size_t>(index)] != 0) return slot;
-  int total = shape.count;
-  const int limit = static_cast<int>(env.expanded->size());
-  for (const int callee : (*env.calls)[static_cast<std::size_t>(index)]) {
-    if (callee < 0 || callee >= limit) continue;
-    const bool calleeZap = (*env.zap)[static_cast<std::size_t>(callee)] != 0;
-    const bool calleeCyclic = (*env.cyclic)[static_cast<std::size_t>(callee)] != 0;
-    const int calleeSites = (*env.sites)[static_cast<std::size_t>(callee)];
-    const InlineShape& inner = (*env.shapes)[static_cast<std::size_t>(callee)];
-    const bool once = calleeSites == 1 && !calleeZap && !calleeCyclic;
-    if (!inner.open || calleeZap || calleeCyclic) {
-      if (once) {
-        total = 1000000;
-        break;
-      }
-      continue;
-    }
-    if (calleeSites > 96) continue;
-    const int sub = expandAt(env, callee);
-    if (sub > 8) {
-      if (once) {
-        total = 1000000;
-        break;
-      }
-      continue;
-    }
-    total += sub;
-    if (total > 8) {
-      total = 1000000;
-      break;
-    }
-  }
-  slot = total;
-  return slot;
+/* 调用序列和帧头尾按偏低的行数估算。再要求展开总量不到「一份函数体 + 调用」的一半，
+   估算偏小也不会把会胀大映像的函数复制多份。 */
+bool copiesGrow(int sites, int body) {
+  constexpr int frameOnce = 12;
+  constexpr int callOnce = 8;
+  if (sites < 2) return true;
+  const long long inl = static_cast<long long>(sites) * body * 2;
+  const long long outlined = static_cast<long long>(frameOnce) + body + static_cast<long long>(sites) * callOnce;
+  return inl >= outlined;
 }
 
 }  // namespace
@@ -161,9 +131,154 @@ void Generator::prepareInline() {
     std::vector<int> color(static_cast<std::size_t>(count), 0);
     std::vector<int> stack;
     std::vector<int> cyclic(static_cast<std::size_t>(count), 0);
-    std::vector<int> sites(static_cast<std::size_t>(count), 0);
     for (int index = 0; index < count; index += 1) {
       if (color[static_cast<std::size_t>(index)] == 0) markCycle(index, color, stack, calls, cyclic);
+    }
+    /* 直接调用之外，构造、析构、接口/覆盖表、for-in 和 __zap__ 里的标号也要留下。
+       表项钉住：派发按标签找函数体，不能因为静态调用少就被展开掉。 */
+    std::vector<std::vector<int>> refs = calls;
+    std::vector<char> pinned(static_cast<std::size_t>(count), 0);
+    std::unordered_map<std::string, int> labelOf;
+    std::unordered_map<const Function*, int> indexOf;
+    labelOf.reserve(static_cast<std::size_t>(count) * 2);
+    indexOf.reserve(static_cast<std::size_t>(count) * 2);
+    for (int index = 0; index < count; index += 1) {
+      const Function& function = (*functions_)[static_cast<std::size_t>(index)];
+      indexOf.emplace(&function, index);
+      if (!function.label.empty()) labelOf.emplace(function.label, index);
+    }
+    auto pushPinned = [&](std::vector<int>& into, int target) {
+      if (target < 0 || target >= count) return;
+      into.push_back(target);
+      pinned[static_cast<std::size_t>(target)] = 1;
+    };
+    auto addDispatch = [&](const std::string& interfaceName, int methodIndex, std::vector<int>& into) {
+      const InterfaceDecl* iface = findInterface(interfaceName);
+      if (iface == nullptr || methodIndex < 0 || methodIndex >= static_cast<int>(iface->methods.size())) return;
+      const Function& method = iface->methods[static_cast<std::size_t>(methodIndex)];
+      if (classes_ == nullptr) return;
+      for (const ClassDecl& decl : *classes_) {
+        const int found = findMethodIndex(decl.name, method);
+        if (found >= 0) pushPinned(into, found);
+      }
+    };
+    auto addVirtual = [&](int functionIndex, const std::string& receiverClass, std::vector<int>& into) {
+      if (functionIndex < 0 || functionIndex >= count || classes_ == nullptr) return;
+      pushPinned(into, functionIndex);
+      Function sig = (*functions_)[static_cast<std::size_t>(functionIndex)];
+      if (!sig.params.empty()) sig.params.erase(sig.params.begin());
+      for (const ClassDecl& decl : *classes_) {
+        if (decl.id < 1) continue;
+        if (decl.name != receiverClass && !classDerivesFrom(decl.name, receiverClass)) continue;
+        const int found = findMethodIndex(decl.name, sig);
+        if (found >= 0) pushPinned(into, found);
+      }
+    };
+    auto addDtors = [&](const std::string& typeName, bool isInterface, std::vector<int>& into) {
+      if (typeName.empty() || classes_ == nullptr) return;
+      for (const ClassDecl& decl : *classes_) {
+        if (decl.id < 1) continue;
+        const bool match = isInterface ? classImplements(decl.name, typeName) : (decl.name == typeName || classDerivesFrom(decl.name, typeName));
+        if (!match) continue;
+        const Function* dtor = findDtor(decl.name);
+        if (dtor == nullptr) continue;
+        const auto found = indexOf.find(dtor);
+        if (found != indexOf.end()) into.push_back(found->second);
+      }
+    };
+    auto scanZap = [&](const std::string& text, std::vector<int>& into) {
+      std::string token;
+      auto flush = [&]() {
+        if (token.empty()) return;
+        const auto found = labelOf.find(token);
+        if (found != labelOf.end()) pushPinned(into, found->second);
+        token.clear();
+      };
+      for (const unsigned char byte : text) {
+        if (std::isalnum(byte) || byte == '_') token.push_back(static_cast<char>(byte));
+        else flush();
+      }
+      flush();
+    };
+    std::function<void(const Expr&, std::vector<int>&)> walkExpr;
+    std::function<void(const Stmt&, std::vector<int>&)> walkStmt;
+    walkExpr = [&](const Expr& expr, std::vector<int>& into) {
+      if (expr.kind == Expr::Kind::VirtualCall && expr.integer >= 0) {
+        const std::string receiver = expr.kids.empty() ? std::string() : expr.kids[0].typeName;
+        addVirtual(static_cast<int>(expr.integer), receiver, into);
+      }
+      if (expr.kind == Expr::Kind::Dispatch) addDispatch(expr.text, static_cast<int>(expr.integer), into);
+      if (expr.kind == Expr::Kind::New && expr.integer >= 0 && expr.integer < count) into.push_back(static_cast<int>(expr.integer));
+      if (expr.kind == Expr::Kind::FnAddr && expr.integer >= 0) pushPinned(into, static_cast<int>(expr.integer));
+      for (const Expr& kid : expr.kids) walkExpr(kid, into);
+    };
+    walkStmt = [&](const Stmt& stmt, std::vector<int>& into) {
+      if (stmt.kind == Stmt::Kind::Zap) scanZap(stmt.name, into);
+      if (stmt.kind == Stmt::Kind::Decl && stmt.recordSlot >= 0) {
+        if (!stmt.expr.text.empty()) {
+          const Function* dtor = findDtor(stmt.expr.text);
+          if (dtor != nullptr) {
+            const auto found = indexOf.find(dtor);
+            if (found != indexOf.end()) into.push_back(found->second);
+          }
+        }
+        addDtors(stmt.typeName, stmt.type == TypeKind::Interface, into);
+      }
+      if (stmt.kind == Stmt::Kind::ForIn && stmt.expr.type != TypeKind::Array && stmt.expr.type != TypeKind::List && stmt.expr.type != TypeKind::String) {
+        const InterfaceDecl* iterable = findInterface("Iterable");
+        if (iterable != nullptr) {
+          for (int method = 0; method < static_cast<int>(iterable->methods.size()); method += 1) {
+            const std::string name = shortFunctionName(iterable->methods[static_cast<std::size_t>(method)].name);
+            if (name == "hasNext" || name == "next") addDispatch("Iterable", method, into);
+          }
+        }
+      }
+      walkExpr(stmt.expr, into);
+      for (const Stmt& inner : stmt.body) walkStmt(inner, into);
+      for (const Stmt& inner : stmt.other) walkStmt(inner, into);
+    };
+    for (int index = 0; index < count; index += 1) {
+      const Function& current = (*functions_)[static_cast<std::size_t>(index)];
+      for (const Stmt& stmt : current.body) walkStmt(stmt, refs[static_cast<std::size_t>(index)]);
+      if (current.fails && !current.owner.empty() && shortFunctionName(current.name) == current.owner && classes_ != nullptr) {
+        std::string base;
+        for (const ClassDecl& decl : *classes_) {
+          if (decl.name == current.owner) {
+            base = decl.base;
+            break;
+          }
+        }
+        const Function* dtor = findDtor(base);
+        if (dtor != nullptr) {
+          const auto found = indexOf.find(dtor);
+          if (found != indexOf.end()) refs[static_cast<std::size_t>(index)].push_back(found->second);
+        }
+      }
+    }
+    for (int index = 0; index < count; index += 1) {
+      if (pinned[static_cast<std::size_t>(index)] != 0) zap[static_cast<std::size_t>(index)] = 1;
+    }
+    live_.assign(static_cast<std::size_t>(count), 0);
+    if (keepAll_) {
+      live_.assign(static_cast<std::size_t>(count), 1);
+    } else {
+      std::vector<int> work;
+      auto root = [&](int index) {
+        if (index < 0 || index >= count || live_[static_cast<std::size_t>(index)] != 0) return;
+        live_[static_cast<std::size_t>(index)] = 1;
+        work.push_back(index);
+      };
+      for (int index = 0; index < count; index += 1) {
+        const Function& function = (*functions_)[static_cast<std::size_t>(index)];
+        if (function.name == "main" || function.exported || function.addressed) root(index);
+      }
+      for (std::size_t cursor = 0; cursor < work.size(); cursor += 1) {
+        for (const int callee : refs[static_cast<std::size_t>(work[cursor])]) root(callee);
+      }
+    }
+    std::vector<int> sites(static_cast<std::size_t>(count), 0);
+    for (int index = 0; index < count; index += 1) {
+      if (live_[static_cast<std::size_t>(index)] == 0) continue;
       for (const int callee : calls[static_cast<std::size_t>(index)]) {
         if (callee >= 0 && callee < count) sites[static_cast<std::size_t>(callee)] += 1;
       }
@@ -173,31 +288,100 @@ void Generator::prepareInline() {
       if ((*functions_)[static_cast<std::size_t>(index)].asyncFun) shapes[static_cast<std::size_t>(index)].open = false;
       for (const Stmt& stmt : (*functions_)[static_cast<std::size_t>(index)].body) walkShape(stmt, shapes[static_cast<std::size_t>(index)]);
     }
-    std::vector<int> expanded(static_cast<std::size_t>(count), -1);
-    ExpandEnv env;
-    env.calls = &calls;
-    env.shapes = &shapes;
-    env.sites = &sites;
-    env.zap = &zap;
-    env.cyclic = &cyclic;
-    env.expanded = &expanded;
     for (int index = 0; index < count; index += 1) {
       const bool quiet = zap[static_cast<std::size_t>(index)] == 0 && cyclic[static_cast<std::size_t>(index)] == 0;
       const int called = sites[static_cast<std::size_t>(index)];
-      /* 只被调用一次的，整段嵌进那一处。短小、没有循环和 static 的，调用再多也展开，只要不超过 96 处、展开后不超过 8 条语句�?*/
-      if (quiet && called == 1) {
-        inlineOk_[static_cast<std::size_t>(index)] = 1;
-      } else if (quiet && shapes[static_cast<std::size_t>(index)].open && called >= 2 && called <= 96 && expandAt(env, index) <= 8) {
-        inlineOk_[static_cast<std::size_t>(index)] = 1;
-      }
+      /* 只被调用一次就整段嵌进那一处，不会多一份。多次调用改由下面的副本总量判断。 */
+      if (quiet && called == 1) inlineOk_[static_cast<std::size_t>(index)] = 1;
     }
+    auto multi = [&](int index) {
+      return zap[static_cast<std::size_t>(index)] == 0 && cyclic[static_cast<std::size_t>(index)] == 0 && shapes[static_cast<std::size_t>(index)].open && sites[static_cast<std::size_t>(index)] >= 2;
+    };
+    auto forced = [&](int index) {
+      const Function& function = (*functions_)[static_cast<std::size_t>(index)];
+      return function.exported || function.name == "main" || function.separateExport || function.addressed;
+    };
+    std::vector<int> bodySize(static_cast<std::size_t>(count), -1);
+    std::vector<int> memo(static_cast<std::size_t>(count), -1);
+    std::vector<char> visiting(static_cast<std::size_t>(count), 0);
+    std::vector<char> state(static_cast<std::size_t>(count), 0);
+    std::function<int(const Expr&)> costExpr;
+    std::function<int(const Stmt&)> costStmt;
+    std::function<int(int)> costFn;
+    std::function<void(int)> decide;
+    costExpr = [&](const Expr& expr) -> int {
+      if (expr.kind == Expr::Kind::Call && expr.integer >= 0 && expr.integer < count) {
+        const int callee = static_cast<int>(expr.integer);
+        int args = 0;
+        for (const Expr& kid : expr.kids) args = capCost(static_cast<long long>(args) + costExpr(kid));
+        if (multi(callee)) {
+          decide(callee);
+          if (inlineOk_[static_cast<std::size_t>(callee)] == 1 && bodySize[static_cast<std::size_t>(callee)] >= 0) {
+            return capCost(static_cast<long long>(args) + 6 + bodySize[static_cast<std::size_t>(callee)]);
+          }
+          return capCost(static_cast<long long>(args) + 16);
+        }
+        if (inlineOk_[static_cast<std::size_t>(callee)] == 1) return capCost(static_cast<long long>(args) + 6 + costFn(callee));
+        return capCost(static_cast<long long>(args) + 16);
+      }
+      int cost = 2;
+      if (expr.kind == Expr::Kind::LitInt || expr.kind == Expr::Kind::LitBool || expr.kind == Expr::Kind::LitChar || expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) cost = 1;
+      else if (expr.kind == Expr::Kind::Name) cost = 5;
+      else if (expr.kind == Expr::Kind::Binary && (expr.op == Tok::And || expr.op == Tok::Or)) cost = 8;
+      else if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket) cost = 18;
+      else if (expr.kind == Expr::Kind::Binary) cost = 4;
+      else if (expr.kind == Expr::Kind::Assign || expr.kind == Expr::Kind::Update) cost = 10;
+      else if (expr.kind == Expr::Kind::Member) cost = 10;
+      else if (expr.kind == Expr::Kind::VirtualCall || expr.kind == Expr::Kind::Dispatch || expr.kind == Expr::Kind::New) cost = 24;
+      else if (expr.kind == Expr::Kind::Cast) cost = 6;
+      for (const Expr& kid : expr.kids) cost = capCost(static_cast<long long>(cost) + costExpr(kid));
+      return cost;
+    };
+    costStmt = [&](const Stmt& stmt) -> int {
+      int cost = capCost(static_cast<long long>(3) + costExpr(stmt.expr));
+      if (stmt.kind == Stmt::Kind::If || stmt.kind == Stmt::Kind::While || stmt.kind == Stmt::Kind::For || stmt.kind == Stmt::Kind::ForIn || stmt.kind == Stmt::Kind::Switch) {
+        cost = capCost(static_cast<long long>(cost) + 6);
+      }
+      for (const Stmt& inner : stmt.body) cost = capCost(static_cast<long long>(cost) + costStmt(inner));
+      for (const Stmt& inner : stmt.other) cost = capCost(static_cast<long long>(cost) + costStmt(inner));
+      return cost;
+    };
+    costFn = [&](int index) -> int {
+      if (memo[static_cast<std::size_t>(index)] >= 0) return memo[static_cast<std::size_t>(index)];
+      if (visiting[static_cast<std::size_t>(index)] != 0) return 1000000;
+      visiting[static_cast<std::size_t>(index)] = 1;
+      int total = 4;
+      for (const Stmt& stmt : (*functions_)[static_cast<std::size_t>(index)].body) {
+        total = capCost(static_cast<long long>(total) + costStmt(stmt));
+      }
+      visiting[static_cast<std::size_t>(index)] = 0;
+      memo[static_cast<std::size_t>(index)] = total;
+      return total;
+    };
+    decide = [&](int index) {
+      if (!multi(index) || state[static_cast<std::size_t>(index)] != 0) return;
+      state[static_cast<std::size_t>(index)] = 1;
+      const int body = costFn(index);
+      bodySize[static_cast<std::size_t>(index)] = body;
+      const bool ok = forced(index) ? body * 2 < 8 : !copiesGrow(sites[static_cast<std::size_t>(index)], body);
+      if (ok) inlineOk_[static_cast<std::size_t>(index)] = 1;
+      state[static_cast<std::size_t>(index)] = 2;
+    };
+    for (int index = 0; index < count; index += 1) decide(index);
+  }
+
+bool Generator::kept(int index) const {
+    if (keepAll_) return true;
+    if (index < 0 || index >= static_cast<int>(live_.size())) return true;
+    return live_[static_cast<std::size_t>(index)] != 0;
   }
 
 bool Generator::standalone(const Function& function) {
     if (!function.opcode.empty() || function.imported) return false;
     prepareInline();
-    if (function.name == "main" || function.exported || function.separateExport || function.addressed) return true;
     const int index = functionIndex(function);
+    if (index >= 0 && !kept(index)) return false;
+    if (function.name == "main" || function.exported || function.separateExport || function.addressed) return true;
     if (index < 0) return true;
     return !inlineable(index);
   }

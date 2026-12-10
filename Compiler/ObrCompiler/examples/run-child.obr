@@ -1,0 +1,20 @@
+/* 被运行的小程序。下标 0 是程序名 seven，下标 1 是 go。
+   对上之后用已经有的退出服务交出 7。
+   裸的 return 在这颗核上是停机，等待收不到这个码，所以状态走退出服务。
+   这一份按核心 4 编译，和 obr.run 装入的那一颗相同。
+   不负责启动别的程序。 */
+#VERSION 2
+import obr.sys;
+
+deRfun main(array[string] args): int {
+  if (length(args) != 2) {
+    obr::sys::exit(1L);
+    return 1;
+  }
+  if (args[0] != "seven" || args[1] != "go") {
+    obr::sys::exit(2L);
+    return 2;
+  }
+  obr::sys::exit(7L);
+  return 7;
+}

@@ -1,0 +1,192 @@
+/* 开发者把一条路径收成绝对路径。
+   以斜杠开头的不接当前目录。full("/usr/../bin") 是 "/bin"。
+   相对路径接在当前目录前面。沙盒里的当前目录是 "/tmp"。
+   full("b") 是 "/tmp/b"。full("a/../b") 是 "/tmp/b"。
+   full("") 和 full(".") 是 "/tmp"。不另交一条空结果。
+   超长是 obr::piece::Status::TooLong。空结果仍是 obr::piece::Status::Empty。
+   这两个数字不在 place 里再定义一份。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 place-host.obr 一起编。替身只提供当前目录 "/tmp"。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/place-full.obr examples/place-host.obr lib/obr.place.obr lib/obr.piece.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/place-full.obr lib/obr.place.obr lib/obr.piece.obr lib/obr.dir.obr
+        lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.place;
+import obr.piece;
+
+/* 把 unit 反复和自己拼接 times 次。0 次就是 unit 本身。用来做出整段相同的路径。 */
+deRfun doubled(string unit, int times): string {
+  string out = unit;
+  int index = 0;
+  while (index < times) {
+    out = out + out;
+    index = index + 1;
+  }
+  return out;
+}
+
+/* 成功且内容相符返回 0，内容不对返回 1。full 自己的失败交给外层。 */
+@Fails deRfun matches(string path, string want): int {
+  string got = obr::place::full(path)?;
+  if (got != want) {
+    return 1;
+  }
+  return 0;
+}
+
+/* 这一条应该失败。成功返回 1，状态不是 piece 的那个枚举返回 2，接住且相符返回 0。 */
+deRfun refused(string path, obr::piece::Status want): int {
+  try {
+    obr::place::full(path);
+    return 1;
+  } catch (fail caught) {
+    var[obr::piece::Status] status = (obr::piece::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    int saw = matches("b", "/tmp/b")?;
+    if (saw != 0) {
+      return 3;
+    }
+    saw = matches("a/../b", "/tmp/b")?;
+    if (saw != 0) {
+      return 4;
+    }
+    saw = matches("/usr/../bin", "/bin")?;
+    if (saw != 0) {
+      return 5;
+    }
+    saw = matches("", "/tmp")?;
+    if (saw != 0) {
+      return 6;
+    }
+    saw = matches(".", "/tmp")?;
+    if (saw != 0) {
+      return 7;
+    }
+    saw = matches("..", "/")?;
+    if (saw != 0) {
+      return 8;
+    }
+    saw = matches("/", "/")?;
+    if (saw != 0) {
+      return 9;
+    }
+    saw = matches("/tmp/b", "/tmp/b")?;
+    if (saw != 0) {
+      return 10;
+    }
+    saw = matches("./b", "/tmp/b")?;
+    if (saw != 0) {
+      return 11;
+    }
+    saw = matches("a/./b", "/tmp/a/b")?;
+    if (saw != 0) {
+      return 12;
+    }
+    saw = matches("a/..", "/tmp")?;
+    if (saw != 0) {
+      return 13;
+    }
+    saw = matches("/.", "/")?;
+    if (saw != 0) {
+      return 14;
+    }
+    saw = matches("/..", "/")?;
+    if (saw != 0) {
+      return 15;
+    }
+    saw = matches("../x", "/x")?;
+    if (saw != 0) {
+      return 16;
+    }
+    saw = matches(".git", "/tmp/.git")?;
+    if (saw != 0) {
+      return 17;
+    }
+    saw = matches("a//b/", "/tmp/a/b")?;
+    if (saw != 0) {
+      return 18;
+    }
+    saw = matches("/usr/./bin", "/usr/bin")?;
+    if (saw != 0) {
+      return 19;
+    }
+    saw = matches("tmp", "/tmp/tmp")?;
+    if (saw != 0) {
+      return 20;
+    }
+    /* 512 个八位组刚好放下。513 个就超过 piece 已经在用的那个上限。
+       相对路径还要算上 "/tmp/" 这五个八位组。 */
+    string ascii = doubled("a", 9);
+    if (length(ascii) != 512) {
+      return 30;
+    }
+    string absOk = "/" + ascii.sub(0, 511);
+    if (length(absOk) != 512) {
+      return 31;
+    }
+    saw = matches(absOk, absOk)?;
+    if (saw != 0) {
+      return 32;
+    }
+    string absOver = "/" + ascii;
+    if (length(absOver) != 513) {
+      return 33;
+    }
+    string relOk = ascii.sub(0, 507);
+    if (length(relOk) != 507) {
+      return 34;
+    }
+    saw = matches(relOk, "/tmp/" + relOk)?;
+    if (saw != 0) {
+      return 35;
+    }
+    string relOver = ascii.sub(0, 508);
+    if (length(relOver) != 508) {
+      return 36;
+    }
+    /* 一个汉字是三个八位组。169 个是 507，加上 "/tmp/" 是 512。
+       170 个是 510，加上前缀是 515，按标量个数仍远小于 512。 */
+    string han = doubled("中", 7) + doubled("中", 5) + doubled("中", 3) + "中";
+    if (length(han) != 169) {
+      return 37;
+    }
+    saw = matches(han, "/tmp/" + han)?;
+    if (saw != 0) {
+      return 38;
+    }
+    string hanOver = han + "中";
+    if (length(hanOver) != 170) {
+      return 39;
+    }
+    saw = refused(absOver, obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 80 + saw;
+    }
+    saw = refused(relOver, obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 82 + saw;
+    }
+    saw = refused(ascii, obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 84 + saw;
+    }
+    saw = refused(hanOver, obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 86 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200 + (int)unexpected.code;
+  }
+}

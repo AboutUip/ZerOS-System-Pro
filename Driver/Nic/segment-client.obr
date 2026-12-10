@@ -12,9 +12,20 @@
    9 收回的数据长度
    10 收回的字节是否与发出的相同
    11 数据连接 close 的结果
-   12 HTTP 状态码
+   12 GET 的状态码
    13 HTTP 连接 close 的结果
-   14 没有对端的地址上 ARP 的结果，必须是 4 */
+   14 没有对端的地址上 ARP 的结果，必须是 4
+   15 没人回答的 connect，必须是 -4
+   16 校验和错误的 UDP 接收结果，必须是 -4
+   17 同一条 TCP 上 POST 的状态码，必须是 200
+   18 第二条连接号
+   19 第二条 send，必须是 0
+   20 第二条收回的长度，必须是 4
+   21 第二条字节是 pong
+   22 第二条 close，必须是 0
+   23 只完成握手的连接号
+   24 对端不再回答时的 send，必须是 -4
+   25 对端不再回答时的 recv，必须是 -4 */
 import net;
 import tcp;
 import httpreq;
@@ -62,7 +73,7 @@ deRfun same(long address, string text): long {
 deRfun main(): int {
   long home = window();
   long index = 0L;
-  while (index < 16L) {
+  while (index < 26L) {
     note(index, -1L);
     index = index + 1L;
   }
@@ -99,6 +110,17 @@ deRfun main(): int {
   }
   long payload = home + 8192L;
   long udpLen = plant(payload, "netecho");
+  if (net::udpSend(home, cfg, 167772161L, 40000L, 7L, payload, udpLen) != net::StatusOk) {
+    note(0L, 5L);
+    return 5;
+  }
+  /* 对端第一次回显把校验和翻坏。这里必须超时，不能把那一帧当成收回了 netecho。 */
+  long badUdp = net::udpRecv(home, cfg, 40000L, 400L);
+  note(16L, badUdp);
+  if (badUdp != -4L) {
+    note(0L, 15L);
+    return 15;
+  }
   if (net::udpSend(home, cfg, 167772161L, 40000L, 7L, payload, udpLen) != net::StatusOk) {
     note(0L, 5L);
     return 5;
@@ -145,6 +167,35 @@ deRfun main(): int {
     note(0L, 11L);
     return 11;
   }
+  /* 第一条已经 close。同一连接号再打开 7001，往返 4 个八位组。
+     交付区里如果还是 wire，就是上一条的数据混进来了。 */
+  conn = tcp::connect(home, cfg, 167772161L, 7001L, 1000L);
+  note(18L, conn);
+  if (conn < 0L) {
+    note(0L, 18L);
+    return 18;
+  }
+  plant(payload, "pong");
+  sent = tcp::send(home, conn, payload, 4L);
+  note(19L, sent);
+  if (sent != 0L) {
+    note(0L, 19L);
+    return 19;
+  }
+  data = tcp::recv(home, conn, 1000L);
+  note(20L, data);
+  dataSame = same(home + 262144L, "pong");
+  note(21L, dataSame);
+  if (data != 4L || dataSame != 1L || same(home + 262144L, "wire") == 1L) {
+    note(0L, 20L);
+    return 20;
+  }
+  closed = tcp::close(home, conn);
+  note(22L, closed);
+  if (closed != 0L) {
+    note(0L, 21L);
+    return 21;
+  }
   conn = tcp::connect(home, cfg, 167772161L, 80L, 1000L);
   if (conn < 0L) {
     note(7L, conn);
@@ -157,11 +208,39 @@ deRfun main(): int {
     note(0L, 12L);
     return 12;
   }
+  /* 还是这一条连接。POST 带两个八位组的正文，再解析一次状态码。 */
+  long posted = httpreq::post(home, conn, "/submit", "10.0.0.1", "hi");
+  note(17L, posted);
+  if (posted != 200L) {
+    note(0L, 16L);
+    return 16;
+  }
   closed = tcp::close(home, conn);
   note(13L, closed);
   if (closed != 0L) {
     note(0L, 13L);
     return 13;
+  }
+  /* 7002 只完成握手。对端此后不再 recv、不再 send。
+     send 必须是 -4，不能因为网卡收下了数据段就返回 0。recv 同样没有新数据。 */
+  conn = tcp::connect(home, cfg, 167772161L, 7002L, 1000L);
+  note(23L, conn);
+  if (conn < 0L) {
+    note(0L, 22L);
+    return 22;
+  }
+  plant(payload, "mute");
+  long muteSend = tcp::send(home, conn, payload, 4L);
+  note(24L, muteSend);
+  if (muteSend != -4L) {
+    note(0L, 23L);
+    return 23;
+  }
+  long muteRecv = tcp::recv(home, conn, 200L);
+  note(25L, muteRecv);
+  if (muteRecv != -4L) {
+    note(0L, 24L);
+    return 24;
   }
   long unused = 0L;
   long timed = net::arpResolve(home, cfg, 167772169L, 200L, &unused);
@@ -169,6 +248,13 @@ deRfun main(): int {
   if (timed != net::StatusTimeout) {
     note(0L, 14L);
     return 14;
+  }
+  /* 10.0.0.1 的 ARP 已经缓存。81 端口没有人听，三次 SYN 都没有 SYN+ACK。 */
+  long quiet = tcp::connect(home, cfg, 167772161L, 81L, 200L);
+  note(15L, quiet);
+  if (quiet != -4L) {
+    note(0L, 17L);
+    return 17;
   }
   note(0L, 0L);
   return 0;

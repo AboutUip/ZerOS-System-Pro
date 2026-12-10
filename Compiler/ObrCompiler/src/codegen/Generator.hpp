@@ -69,6 +69,8 @@ class Generator {
   std::string fallthrough_;
   bool needString_ = false;
   bool needFrom_ = false;
+  /** 两侧 string 的 == / !=，以及字符串 switch。 */
+  bool needStringEq_ = false;
   bool needCollect_ = false;
   /** 原生映像支持 switch.table；链接程序和 ZPB1 回退仍用比较链。 */
   bool jumpTables_ = false;
@@ -76,6 +78,8 @@ class Generator {
   bool itables_ = false;
   /** M3 失败值：版本 2 起集合例程出错返回 fail 对象（r1），调用点发检查；版本 1 保持停机。 */
   bool failChecks_ = false;
+  /** 未接住的失败检查要跳到 obrfailhalt。尾巴里才把这个停机垫发出去。 */
+  bool needFailHalt_ = false;
   bool uiInk_ = false;
   bool uiBox_ = false;
   bool uiGlyph_ = false;
@@ -92,6 +96,8 @@ class Generator {
   bool uiMeter_ = false;
   bool uiShadow_ = false;
   bool frameHeld_ = false;
+  /* timer/ipi/zirq 入口：帧在 IRQ 栈上，禁止写线程的 kSp/kFrame。 */
+  bool irqFrame_ = false;
   int userWords_ = 0;
   int bias_ = 0;
   std::string inlineReturn_;
@@ -99,6 +105,11 @@ class Generator {
   std::map<int, long long> knownAddr_;
   std::vector<int> inlineOk_;
   std::vector<int> extraMemo_;
+  /** `obrc -c` 的对象要留下给别的单元链接的函数，不做整程序可达性裁剪。 */
+  bool keepAll_ = false;
+  /** 最终映像里从 main、导出和取地址到达的函数。1 = 要留下。 */
+  std::vector<int> live_;
+  bool kept(int index) const;
   const std::vector<Function>* functions_ = nullptr;
   /* M-C：正在发射的函数（out/ref 形参槽的间接读写按它判定；内联展开期是被调方）。 */
   const Function* currentFn_ = nullptr;
@@ -122,6 +133,16 @@ class Generator {
   void expandPlace(int reg, int base, int stride);
   void copy(int dest, int src);
   bool calm(const Expr& expr) const;
+  /* 立即数或单个字槽。结构体、out/ref 不算：它们的值不是一条 ldi。 */
+  bool wordLeaf(const Expr& expr) const;
+  /* 求值只用 r0–r2 和帧，不调用、不写用户内存。数组下标可以先算它。 */
+  bool regLeaf(const Expr& expr) const;
+  /* 叶子直接写进 dest。不是这种叶子时不发射。 */
+  bool tryEmitInto(const Expr& expr, int dest);
+  /* 条件成立（whenTrue）或不成立时跳到 label。处理不了时一条都不发射。 */
+  bool branchOn(const Expr& expr, const std::string& label, bool whenTrue);
+  bool emitRelJump(const Expr& expr, const std::string& label, bool whenTrue);
+  void emitCondJump(const Expr& expr, const std::string& label);
   std::string fresh(const std::string& prefix);
   int frameBits() const;
   void frameBase();
@@ -131,6 +152,8 @@ class Generator {
   const char* loadAbs(TypeKind type) const;
   const char* storeAbs(TypeKind type) const;
   void address(int slot);
+  /** r目的 = r基址 + 位位移。放得进有符号 32 位时用 lea，否则 place 再 add。 */
+  void emitLea(int dest, int base, long long bits);
   void emitAddress(const Expr& expr);
   /* M-C：变量槽的左值地址（帧/静态区）→ r0；out/ref 形参槽另走地址字（见 outModeOf）。 */
   void emitSlotAddress(int slot);
@@ -157,7 +180,7 @@ class Generator {
     return expr.type == TypeKind::Span ? 2 : 1;
   }
   void emitStore(TypeKind type, bool volatileAccess = false);
-  void emitLoad(TypeKind type, bool volatileAccess = false);
+  void emitLoad(TypeKind type, bool volatileAccess = false, int dest = 0);
   /* M-E：obr::atomic::* / memory::fence 的发射（LowerAtomic.cpp）：load/store 发 volatile
      访存面；cas/fetchAdd 走监督核信箱服务 84/85；fence 在 guest 发 svc 86、裸映像走
      逃逸边界 flush。 */
@@ -183,11 +206,17 @@ class Generator {
   void emitCopyRoutine();
   void emitFrom(const Expr& expr);
   void emitFromRoutine();
+  /* r1、r2 是两份 string。同一引用时 r0 为 1，不再调用比较例程。 */
+  void emitStringEq();
+  void emitStringEqRoutine();
   void markCollect();
   void restoreFrame();
   void emitCollectCall(const std::string& label);
   void emitCollectNew(const Expr& expr);
   void emitCollectMethod(const Expr& expr);
+  /* 映射下标：读走 obrget（缺键与 get 相同），写走 obrmput（与 put 相同）。
+     value 为空是读；非空是写入，调用结束后 r0 仍是写入的那个字。 */
+  void emitMapSubscript(const Expr& map, const Expr& key, const Expr* value);
   void emitElementAddress(const Expr& box, const Expr& index);
   void emitCollectRoutines();
   /* 集合运行时例程的发射任务域（Collect.cpp）：每个例程族一个发射方法，collectJump 是无条件跳。 */
@@ -238,6 +267,8 @@ class Generator {
   void emitFailAlloc();
   void emitFailWrap();
   void emitFailCheck(bool noObjectChain = false);
+  /** 未接住的失败：r1 是 fail 对象，停机且 rax = -code。 */
+  void emitFailHaltRoutine();
   void emitFailureSite(int failSlot, bool noObjectChain, bool wrap);
   void emitStructCopyFrom(int count, int dstAddrSlot);
   /* M-G：packed 结构体 / union 的字节精确拷贝（只搬 ceil(bits/8) 个八位组，
@@ -266,6 +297,16 @@ class Generator {
   void emitSpanLoad(TypeKind type);
   void emitSpanStore(TypeKind type);
   static int spanStride(TypeKind elem);
+  /* 字符串标量遍历和 sub（LowerString.cpp）。
+     下标与 sub 越界同一条路：版本 2 被 try 或 @Fails 接住时是失败值 code 1，
+     没接住停机且 rax 为 -1；版本 1 越界停机。空引用停机。
+     sub 用已有的 move 一次搬走这段标量对应的八位组。 */
+  void emitStringNullHalt();
+  void emitStringOob(const std::string& mkfail, const std::string& checked);
+  void emitStringCharAt(const Expr& object, const Expr& index);
+  void emitStringFresh(int countSlot);
+  void emitStringSub(const Expr& expr);
+  void emitStringForIn(const Stmt& stmt, TypeKind ret);
   /** M2 触发点 (d)：影子析构记录链（任务栈私有区的固定槽链根）。 */
   void emitRecordPush(int recordSlot, const std::string& dtorLabel);
   void emitRecordUnlink(int recordSlot);
@@ -274,6 +315,8 @@ class Generator {
   /** M-H：defer 的放弃清扫桩（每个 defer 语句一个），清扫例程按标签比较链调用。 */
   std::vector<DeferThunk> deferThunks_;
   bool needPanic_ = false;
+  /** main(array[string])：入口先按任务窗口里的参数块收成数组。无参 main 保持假。 */
+  bool mainArgs_ = false;
   /** panic 收尾走不走 guest 口径（写 fd 2 + 服务 28 退出码 255）：
       `-pie` 是 build-guest 给每个用户程序（含 /bin）的标记；内核（-slot 2 裸映像）与
       纯 CPU 仿真都不是 guest：只 halt，rax = -1（内核自己就是服务分发，不能发 svc）。 */
@@ -382,6 +425,19 @@ class Generator {
   void emitUiRoutineFrame();
   void emitUiRoutineFault();
   void emitFunction(Function& function);
+  /** 入口序言：把任务窗口里的参数块收成 array[string]，结果在 r0。 */
+  void emitMainArgs();
+  void argsPrologue(int frame);
+  void argsEpilogue(int frame);
+  void argsLoad(int frame, int offset);
+  void argsStore(int frame, int offset);
+  void emitArgsHeap();
+  void emitArgsText();
+  void emitArgsNeedByte();
+  void emitArgsCont();
+  /** 首个后续字节已在 r6。lead 等于给定值时，低于下限或高于上限就停机。 */
+  void emitArgsLeadCont(int lead, int limit, bool low);
+  void emitArgsScalar();
   bool endsWithReturn(const std::vector<Stmt>& body);
   void emitReturn();
   void emitIntegerCall(const std::string& label, const std::vector<int>& slots, const std::vector<TypeKind>& kinds);

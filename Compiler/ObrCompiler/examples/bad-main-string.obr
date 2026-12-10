@@ -1,0 +1,4 @@
+/* 形参是 string，不是 array[string]。应当编译失败。 */
+deRfun main(string args): int {
+  return length(args);
+}

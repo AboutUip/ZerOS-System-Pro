@@ -1,0 +1,181 @@
+/* 开发者从参数里把旗标后面那一项收成 long。
+   "-n" 后面的 "12" 是 12。"-n" 后面的 "-3" 是 -3。
+   下标 0 是程序名，不当成旗标。数字不粘在旗标上，"-n12" 不是 12。
+   没有旗标是 args 的 Missing。旗标在末尾是 args 的 NoValue。
+   空输入、不是数字、放不进 long，是 num 的 Empty、NotDigit、Overflow。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 args-number-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/args-number.obr examples/args-number-host.obr lib/obr.args.obr lib/obr.num.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/args-number.obr lib/obr.args.obr lib/obr.num.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.args;
+import obr.num;
+
+deRfun parts1(string text): array[string] {
+  array[string] args = new array[string](1);
+  args[0] = text;
+  return args;
+}
+
+deRfun parts2(string left, string right): array[string] {
+  array[string] args = new array[string](2);
+  args[0] = left;
+  args[1] = right;
+  return args;
+}
+
+deRfun parts3(string a, string b, string c): array[string] {
+  array[string] args = new array[string](3);
+  args[0] = a;
+  args[1] = b;
+  args[2] = c;
+  return args;
+}
+
+deRfun parts5(string a, string b, string c, string d, string e): array[string] {
+  array[string] args = new array[string](5);
+  args[0] = a;
+  args[1] = b;
+  args[2] = c;
+  args[3] = d;
+  args[4] = e;
+  return args;
+}
+
+/* 这一条应该走 args 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refusedArgs(array[string] args, string flag, obr::args::Status want): int {
+  try {
+    obr::args::number(args, flag);
+    return 1;
+  } catch (fail caught) {
+    var[obr::args::Status] status = (obr::args::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+/* 这一条应该走 num 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refusedNum(array[string] args, string flag, obr::num::Status want): int {
+  try {
+    obr::args::number(args, flag);
+    return 1;
+  } catch (fail caught) {
+    var[obr::num::Status] status = (obr::num::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    array[string] dozen = parts3("prog", "-n", "12");
+    if (obr::args::number(dozen, "-n") != 12L) {
+      return 3;
+    }
+    /* has 和 value 仍按原来的字符串认这一项。 */
+    if (!obr::args::has(dozen, "-n")) {
+      return 4;
+    }
+    if (obr::args::value(dozen, "-n") != "12") {
+      return 5;
+    }
+    if (obr::args::number(parts3("prog", "-n", "-3"), "-n") != -3L) {
+      return 6;
+    }
+    if (obr::args::number(parts3("prog", "-n", "+12"), "-n") != 12L) {
+      return 7;
+    }
+    if (obr::args::number(parts3("prog", "-n", "0012"), "-n") != 12L) {
+      return 8;
+    }
+    long min = 0L - 9223372036854775807L - 1L;
+    long max = 9223372036854775807L;
+    if (obr::args::number(parts3("prog", "-n", "-9223372036854775808"), "-n") != min) {
+      return 9;
+    }
+    if (obr::args::number(parts3("prog", "-n", "9223372036854775807"), "-n") != max) {
+      return 10;
+    }
+    if (obr::args::number(parts3("prog", "-n", "+9223372036854775807"), "-n") != max) {
+      return 11;
+    }
+    /* 旗标排在后面。值仍是下一项。 */
+    if (obr::args::number(parts5("prog", "-v", "yes", "-n", "-3"), "-n") != -3L) {
+      return 12;
+    }
+    /* 同一旗标出现两次，取第一处后面的数。 */
+    if (obr::args::number(parts5("prog", "-n", "4", "-n", "9"), "-n") != 4L) {
+      return 13;
+    }
+    int saw = refusedArgs(parts3("prog", "-v", "12"), "-n", obr::args::Status::Missing);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    saw = refusedArgs(parts1("prog"), "-n", obr::args::Status::Missing);
+    if (saw != 0) {
+      return 33 + saw;
+    }
+    /* 下标 0 写成 -n，后面是 12。程序名不当成旗标，也就收不成 12。 */
+    saw = refusedArgs(parts3("-n", "12", "extra"), "-n", obr::args::Status::Missing);
+    if (saw != 0) {
+      return 36 + saw;
+    }
+    /* -n12 是一整项。问 -n 时它不是那个旗标。 */
+    saw = refusedArgs(parts2("prog", "-n12"), "-n", obr::args::Status::Missing);
+    if (saw != 0) {
+      return 39 + saw;
+    }
+    saw = refusedArgs(parts2("prog", "-n"), "-n", obr::args::Status::NoValue);
+    if (saw != 0) {
+      return 42 + saw;
+    }
+    /* 把 -n12 当成旗标时，后面没有下一项，结果不是数字 12。 */
+    saw = refusedArgs(parts2("prog", "-n12"), "-n12", obr::args::Status::NoValue);
+    if (saw != 0) {
+      return 45 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", ""), "-n", obr::num::Status::Empty);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "+"), "-n", obr::num::Status::Empty);
+    if (saw != 0) {
+      return 53 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "-"), "-n", obr::num::Status::Empty);
+    if (saw != 0) {
+      return 56 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "12a"), "-n", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 60 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "0x10"), "-n", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 63 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "-n"), "-n", obr::num::Status::NotDigit);
+    if (saw != 0) {
+      return 66 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "9223372036854775808"), "-n", obr::num::Status::Overflow);
+    if (saw != 0) {
+      return 70 + saw;
+    }
+    saw = refusedNum(parts3("prog", "-n", "-9223372036854775809"), "-n", obr::num::Status::Overflow);
+    if (saw != 0) {
+      return 73 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

@@ -1,0 +1,263 @@
+/* obr.proc 的沙盒替身。只给 file-line.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈（约 8.5 MiB 八位组）和堆，落在 2 MiB 到 7 MiB 八位组。
+   /note 一开始就是 hello 加换行。/empty 是空文件。/missing 永远没有。/demo 是目录。
+   放得进 262144 的一行，这次打开里只许读一次。按一个八位组来读会被拒绝。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostScratch = 41943040L;
+const long HostFile = 50331648L;
+const long HostMeta = 58720256L;
+/* 替身的文件室和库的一窗一样大，不另设更小的上限。 */
+const long HostRoom = 262144L;
+const long HostScratchBits = 2097152L;
+/* 元数据：+0 文件在不在，+64 八位组数，+128 描述符还开着，+192 替身自己出错。
+   +256 这一次打开已经读了几次。+320 正文是否已经种下。+384 这次打开能读的长度。 */
+const long MetaExists = 0L;
+const long MetaSize = 64L;
+const long MetaLive = 128L;
+const long MetaFault = 192L;
+const long MetaReads = 256L;
+const long MetaReady = 320L;
+const long MetaSpan = 384L;
+const long GuestFile = 1L;
+const long GuestDirectory = 2L;
+const long GuestMissing = 2L;
+const long GuestNotFile = 4L;
+const long GuestFull = 7L;
+const long GuestArgument = 13L;
+const long GuestFd = 3L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L || size > HostScratchBits) {
+    return 0L;
+  }
+  return HostScratch;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+/* 1 是 /note，2 是 /demo，3 是 /missing，4 是 /empty，0 是别的路径。 */
+deRfun hostWhich(): long {
+  string path = hostPath();
+  if (path == "/note") {
+    return 1L;
+  }
+  if (path == "/demo") {
+    return 2L;
+  }
+  if (path == "/missing") {
+    return 3L;
+  }
+  if (path == "/empty") {
+    return 4L;
+  }
+  return 0L;
+}
+
+deRfun hostFault(): long {
+  return memory::load64(HostMeta + MetaFault);
+}
+
+deRfun hostMarkFault(): void {
+  memory::store64(1L, HostMeta + MetaFault);
+}
+
+/* hello 加换行。换行写在字符串里，调用方不用交这个字节。 */
+deRfun hostReady(): void {
+  if (memory::load64(HostMeta + MetaReady) == 1L) {
+    return;
+  }
+  if (obr::text::encode(HostFile, 6L, "hello\n") != 6L) {
+    hostMarkFault();
+    return;
+  }
+  memory::store64(6L, HostMeta + MetaSize);
+  memory::store64(1L, HostMeta + MetaExists);
+  memory::store64(1L, HostMeta + MetaReady);
+}
+
+deRfun obr::proc::stat(long home): long {
+  hostReady();
+  if (home < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == 2L) {
+    memory::store64(GuestDirectory, HostSlot + 128L);
+    memory::store64(0L, HostSlot + 192L);
+    return 0L;
+  }
+  if (which == 4L) {
+    memory::store64(GuestFile, HostSlot + 128L);
+    memory::store64(0L, HostSlot + 192L);
+    return 0L;
+  }
+  if (which == 1L && memory::load64(HostMeta + MetaExists) == 1L) {
+    memory::store64(GuestFile, HostSlot + 128L);
+    memory::store64(memory::load64(HostMeta + MetaSize), HostSlot + 192L);
+    return 0L;
+  }
+  return GuestMissing;
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  hostReady();
+  if (home < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) == 1L) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == 2L) {
+    return GuestNotFile;
+  }
+  if (which == 4L) {
+    if (flags != 0L) {
+      return GuestArgument;
+    }
+    memory::store64(0L, HostMeta + MetaSpan);
+  } else if (which == 1L) {
+    if (flags == 1L) {
+      memory::store64(1L, HostMeta + MetaExists);
+      memory::store64(0L, HostMeta + MetaSize);
+      memory::store64(0L, HostMeta + MetaSpan);
+    } else if (flags == 0L) {
+      if (memory::load64(HostMeta + MetaExists) != 1L) {
+        return GuestMissing;
+      }
+      memory::store64(memory::load64(HostMeta + MetaSize), HostMeta + MetaSpan);
+    } else {
+      return GuestArgument;
+    }
+  } else {
+    return GuestMissing;
+  }
+  memory::store64(0L, HostMeta + MetaReads);
+  memory::store64(1L, HostMeta + MetaLive);
+  memory::store64(GuestFd, HostSlot + 192L);
+  return 0L;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) != 1L) {
+    return GuestArgument;
+  }
+  if (offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  /* 一行若放得进这一窗，库应该一次读完。再读一次，或按一个八位组来读，都是逐字节。 */
+  long reads = memory::load64(HostMeta + MetaReads) + 1L;
+  memory::store64(reads, HostMeta + MetaReads);
+  long span = memory::load64(HostMeta + MetaSpan);
+  if (span <= HostRoom && (reads > 1L || (count == 1L && span > 1L))) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  long got = 0L;
+  if (offset < span) {
+    got = span - offset;
+    if (got > count) {
+      got = count;
+    }
+    if (got > HostRoom) {
+      return GuestFull;
+    }
+    long moved = memory::move(HostBytes, HostFile + offset * 8L, got);
+    if (moved != got) {
+      return GuestArgument;
+    }
+  }
+  memory::store64(got, HostSlot + 320L);
+  return 0L;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || hostFault() != 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) != 1L) {
+    return GuestArgument;
+  }
+  if (offset < 0L || count < 0L || offset > HostRoom || count > HostRoom - offset) {
+    return GuestFull;
+  }
+  if (count > 0L) {
+    long moved = memory::move(HostFile + offset * 8L, HostBytes, count);
+    if (moved != count) {
+      return GuestArgument;
+    }
+  }
+  long end = offset + count;
+  if (end > memory::load64(HostMeta + MetaSize)) {
+    memory::store64(end, HostMeta + MetaSize);
+  }
+  memory::store64(end, HostMeta + MetaSpan);
+  memory::store64(count, HostSlot + 320L);
+  return 0L;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaLive) != 1L) {
+    hostMarkFault();
+    return GuestArgument;
+  }
+  memory::store64(0L, HostMeta + MetaLive);
+  return 0L;
+}

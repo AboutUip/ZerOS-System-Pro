@@ -1,0 +1,109 @@
+/* 偏移为 0 时，实时钟应和同一次单调读数一致，或只多出这一小段里时钟自己往前走的量。
+   写下有符号偏移之后，只有实时钟加上这份偏移。单调钟仍按原来的时间源往前走。
+   不写比较器，不投递向量，也不空等。驱动阶段还没有做完。 */
+import clk;
+import memory;
+
+/* 位地址。和自检读回的四个字是同一处，不放在设备窗口里。 */
+enum ClkWitness: long {
+  MonoZero = 630080000L,
+  RealZero = 630080064L,
+  MonoShift = 630080128L,
+  RealShift = 630080192L
+}
+
+/* 一小时的纳秒。比这一小段客程序里时钟自己往前走的量大，宿主才能把偏移和走时分开。
+   Low、High 按驱动的半字刻度拆开：高半字乘刻度再加低半字必须回到 Offset。 */
+enum ClkShift: long {
+  Offset = 3600000000000L,
+  Low = 817405952L,
+  High = 838L
+}
+
+enum ClkProbe {
+  Pass = 0,
+  Closed = 1,
+  ZeroBehind = 2,
+  MonoBehind = 3,
+  RealMissed = 4,
+  ShiftSplit = 5
+}
+
+/* 高位为 1 时有符号比较会把更大的数看成负数。
+   移位只留下低 32 位，看不出第 63 位，所以按符号分成四段。 */
+deRfun laterOk(long later, long earlier): int {
+  if (later < 0L) {
+    if (earlier < 0L) {
+      if (later >= earlier) {
+        return 1;
+      }
+      return 0;
+    }
+    return 1;
+  }
+  if (earlier < 0L) {
+    return 0;
+  }
+  if (later >= earlier) {
+    return 1;
+  }
+  return 0;
+}
+
+/* 两个半字若拼不回 Offset，后面的比较就没有意义。先在这里挡住。 */
+deRfun halvesMatch(): int {
+  long built = (long)ClkShift::High * (long)ClkHalf::Scale + (long)ClkShift::Low;
+  if (built != (long)ClkShift::Offset) {
+    return 0;
+  }
+  return 1;
+}
+
+/* 一次写下 32 位。偏移的两个半字各写一次，不按字节空等。 */
+deRfun putHalf(long byteOffset, long value): void {
+  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)value;
+}
+
+deRfun main(): int {
+  if (halvesMatch() != 1) {
+    return ClkProbe::ShiftSplit;
+  }
+  long mono = 0L;
+  long real = 0L;
+  /* 先单调、后实时。偏移仍是上电的 0，实时钟不应落到这次单调读数后面。 */
+  if (clkMonotonic(&mono) != (long)ClkResult::Ok) {
+    return ClkProbe::Closed;
+  }
+  if (clkRealtime(&real) != (long)ClkResult::Ok) {
+    return ClkProbe::Closed;
+  }
+  memory::store64(mono, (long)ClkWitness::MonoZero);
+  memory::store64(real, (long)ClkWitness::RealZero);
+  if (laterOk(real, mono) != 1) {
+    return ClkProbe::ZeroBehind;
+  }
+  /* 低半字先写，高半字后写。设备每写一半就生效，这里两次写完才再读。 */
+  putHalf((long)ClkReg::OffsetLo, (long)ClkShift::Low);
+  putHalf((long)ClkReg::OffsetHi, (long)ClkShift::High);
+  long monoShift = 0L;
+  long realShift = 0L;
+  if (clkMonotonic(&monoShift) != (long)ClkResult::Ok) {
+    return ClkProbe::Closed;
+  }
+  if (clkRealtime(&realShift) != (long)ClkResult::Ok) {
+    return ClkProbe::Closed;
+  }
+  memory::store64(monoShift, (long)ClkWitness::MonoShift);
+  memory::store64(realShift, (long)ClkWitness::RealShift);
+  if (laterOk(monoShift, mono) != 1) {
+    return ClkProbe::MonoBehind;
+  }
+  /* 实时钟至少是这次单调读数加上偏移。多出来的只可能是两次读之间时钟自己走的量。 */
+  long floor = monoShift + (long)ClkShift::Offset;
+  if (laterOk(realShift, floor) != 1) {
+    return ClkProbe::RealMissed;
+  }
+  return ClkProbe::Pass;
+}

@@ -1,0 +1,103 @@
+/* 沙盒替身。只和 fd-write.obr 一起编，不是库，也不进客根。
+   真实部署里写入由 obr.sys 的 invoke 发出系统调用 10。这里不发。
+   号码是 10，并且后三个参数都是 0 时，才接受这次写入。别的号码不是这次调用。
+   home 用 67108864，字节区落在映像外面，也落在编译器栈前面。
+   八位组在字节地址乘 8 的位地址上，相邻隔 8 位。库先写下，这里再读。
+   write(1, "hi") 个数是 2，八位组 104 然后 105，交回 2。例子必须看见 2。
+   write(1, "") 个数是 0，交回 0。例子必须看见 0，并且不抛。
+   write(2, "a") 交回 -9。
+   write(1, "ab") 交回 -11。
+   write(3, "a") 交回 -13。
+   write(4, "a") 交回 -22。
+   描述符、个数、八位组或调用形状对不上，就交回一个让这一例失败的数。
+   第一例等的是 2。失败时交回 0。
+   第二例等的是 0。失败时交回 2。
+   第三例等的是抛出 Denied。失败时交回 0，库不抛。
+   后三例等的是 Again、Guarded、Argument。对不上时交回 -9，库收成 Denied。
+   真实 obr.sys、obr.proc 和 obr.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。
+     这里不先铺别的数。库 encode 写下的八位组要留到这次调用再读。 */
+  return home + 131072L;
+}
+
+deRfun fdWriteUnit(long byteAddress, long index): long {
+  /* 字节地址乘 8 是位地址。相邻八位组隔 8 位。大于 127 的补码加 256。 */
+  long value = memory::loadOctet(byteAddress * 8L + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun fdWriteMiss(long step): long {
+  /* 不是这一次调用。
+     第 0 例等 2。交回 0，例子失败。
+     第 1 例等 0。交回 2，例子失败。
+     第 2 例等 Denied。交回 0，库不抛。
+     第 3 例等 Again。交回 -9，库收成 Denied，号码不是 67。
+     第 4 例等 Guarded。交回 -9，库收成 Denied，号码不是 65。
+     第 5 例等 Argument。交回 -9，库收成 Denied，号码不是 64。 */
+  if (step == 0L) {
+    return 0L;
+  }
+  if (step == 1L) {
+    return 2L;
+  }
+  if (step == 3L || step == 4L || step == 5L) {
+    return -9L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才从第 0 例开始。六次调用按例子的顺序走。 */
+  static long step = 0L;
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  /* 不是 10，字节地址不对，或后三个参数不是 0。不把这次当成写入。 */
+  if (nr != 10L || a1 != expect || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return fdWriteMiss(step);
+  }
+  if (step == 0L && a0 == 1L && a2 == 2L && fdWriteUnit(a1, 0L) == 104L && fdWriteUnit(a1, 1L) == 105L) {
+    /* hi：104 然后 105。个数 2。交回 2。交回 1 或 0 会让这一例失败。 */
+    step = 1L;
+    return 2L;
+  }
+  if (step == 1L && a0 == 1L && a2 == 0L) {
+    /* 空字符串。个数是 0。交回 0。交回 2 会让这一例失败。 */
+    step = 2L;
+    return 0L;
+  }
+  if (step == 2L && a0 == 2L && a2 == 1L && fdWriteUnit(a1, 0L) == 97L) {
+    /* a。描述符没有打开。交回 -9。 */
+    step = 3L;
+    return -9L;
+  }
+  if (step == 3L && a0 == 1L && a2 == 2L && fdWriteUnit(a1, 0L) == 97L && fdWriteUnit(a1, 1L) == 98L) {
+    /* ab：97 然后 98。交回 -11。 */
+    step = 4L;
+    return -11L;
+  }
+  if (step == 4L && a0 == 3L && a2 == 1L && fdWriteUnit(a1, 0L) == 97L) {
+    /* a。记录节点。交回 -13。 */
+    step = 5L;
+    return -13L;
+  }
+  if (step == 5L && a0 == 4L && a2 == 1L && fdWriteUnit(a1, 0L) == 97L) {
+    /* a。交回 -22。 */
+    step = 6L;
+    return -22L;
+  }
+  return fdWriteMiss(step);
+}

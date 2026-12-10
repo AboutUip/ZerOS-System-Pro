@@ -1,0 +1,40 @@
+/* 沙盒替身。只和 signal-ignore.obr 一起编，不是库，也不进客根。
+   真实部署里忽略由 obr.sys 的 invoke 发出系统调用 137。这里不发。
+   号码是 137、第二个参数是 1、后四个参数都是 0 时才接受这次忽略：
+   信号 1 交回 0，并记下信号 1 已忽略。
+   信号 0 和信号 63 交回 -22，不记成已忽略。
+   第二个参数不是 1 时，不接受这次调用，也不记下忽略。
+   别的号码，或后四个参数里有一个不是 0，交回 -1，也不记下忽略。
+   这样 ignore 若没把 137、信号号和动作 1 送进来，例子就看不到成功，也看不到 Argument。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 0 表示还没有记下忽略。1 表示信号 1 已忽略。别的信号不写这里。 */
+  static long ignored = 0L;
+  if (nr != 137L) {
+    return -1L;
+  }
+  /* 后四个参数必须是 0。有一个不是 0 时，不接受这次调用，也不记下忽略。 */
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 动作不是 1 就不是这次忽略。0 和 2 都走这里。不记下忽略。 */
+  if (a1 != 1L) {
+    return -1L;
+  }
+  /* 信号 1。先记下已忽略，再交回 0。没记下就不交回 0。 */
+  if (a0 == 1L) {
+    ignored = 1L;
+    if (ignored != 1L) {
+      return -1L;
+    }
+    return 0L;
+  }
+  /* 0 低于 1，63 高于 62。-22 交给库收成 Argument。这里不写 ignored。 */
+  if (a0 == 0L || a0 == 63L) {
+    return -22L;
+  }
+  return -1L;
+}

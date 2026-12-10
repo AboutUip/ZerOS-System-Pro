@@ -1,0 +1,34 @@
+/* 开发者按路径运行一个程序，并等到它的退出状态。
+   不替换 obr.sys、obr.proc、obr.io、obr.path：它们的旧签名保持原样。
+   也不改 obr.out、obr.dir、obr.file、obr.item、obr.args、obr.env 的已有入口。
+   路径是 string。参数是 array[string]，下标 0 是被运行程序的程序名。
+   调用方不传 home，也不 import obr.sys、obr.os 或 memory。
+   失败是 @Fails，状态用 Status 的枚举名。没有这个路径是 Missing。
+   退出状态是返回值，不是失败：程序交出 7，这里就返回 7。
+   这一片不是整库升级。 */
+namespace obr {
+namespace run {
+/* 启动失败时调用方能看见的状态。数值跟装入和查看已经用过的状态对齐。
+   Missing 是 2，没有这个路径。NotFile 是目标不是普通文件，数值跟前面
+   文件那一片的 4 一样；内核交回的 -13 由库收成这个名字。
+   Busy 是 16：核心 4 上已经有任务，或这颗核心现在不能装入。
+   Argument 是参数块放不进已经发布的那一截，或路径不在调用者窗口里。
+   Again 是 14，这一片不用它表示 -14。认不出的状态是 Io。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 2,
+  NotDirectory = 3,
+  NotFile = 4,
+  Io = 5,
+  Name = 6,
+  Full = 7,
+  Argument = 13,
+  Busy = 16
+}
+/* 运行 path，把 args 交给它，等到它退出，返回退出状态。
+   args 的下标 0 原样成为被运行程序的程序名，库不另写一个名字。
+   没有这个路径是 Missing。参数放不进已经发布的 128 条、8192 个八位组，是 Argument 或 Full。
+   这两处都是失败，调用方用 try 接。退出状态本身不失败。 */
+@Fails deRfun status(string path, array[string] args): long;
+}
+}

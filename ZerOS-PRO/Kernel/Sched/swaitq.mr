@@ -1,0 +1,11 @@
+/* P2b-LOCK shared-page product waitqueue interface (staged; not wired yet). */
+deRfun swqReset(): void;
+deRfun swqSeq(long queue): long;
+deRfun swqWait(long queue, long tid, long expected): long;
+deRfun swqSetDeadline(long queue, long tid, long deadline): long;
+deRfun swqWake(long queue, long count): long;
+deRfun swqTimer(long queue, long now): long;
+deRfun swqWoken(long queue, long tid): long;
+deRfun swqRemove(long queue, long tid): long;
+deRfun swqWaiting(long queue): long;
+deRfun swqSelfTest(): long;

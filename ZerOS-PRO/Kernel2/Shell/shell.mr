@@ -1,3 +1,0 @@
-/* P2a bootstrap shell：不是 P3 的 POSIX shell；只用来在单核 walking skeleton 上
-   验证 VFS/fd/pipe/console 的真实内核路径。P3 用用户态 /os/sh 替换。 */
-deRfun shellInit(): long;

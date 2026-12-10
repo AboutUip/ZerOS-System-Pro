@@ -1,0 +1,50 @@
+/* 开发者按路径读写文本，把一段文字追加到末尾，把一个文件复制到另一个路径，
+   或从路径读出下一行。
+   不替换 obr.io、obr.proc、obr.path：它们的 home 签名保持原样。
+   也不改 obr.sys、obr.env、obr.args、obr.item、obr.run 的已有入口。
+   路径是 string，不是位地址。读、写和追加的正文是 string，不是窗口里的八位组。
+   复制的两端都是路径字符串，调用方不交八位组。
+   读一行也不交 home，不让调用方自己找换行。
+   失败是 @Fails，状态用 Status 的枚举名。不在这里做 stat 的完整结构，
+   也不列出目录。这一片不是整库升级。 */
+namespace obr {
+namespace file {
+/* 读写文本和读一行时调用方能看见的状态。数值跟客机打开和 stat 已有的状态对齐。
+   Missing 是没有这个路径。NotFile 是打开结果 4（已经是目录，或不是普通文件）。
+   NotDirectory 是路径里某一截不是目录。Again 是 14，不是 -14。
+   End 是空文件，或这个起点后面已经没有下一行。它不是内核状态，
+   调用方写 End，不把 14 拼成负数。认不出的内核状态仍是 Io。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 2,
+  NotDirectory = 3,
+  NotFile = 4,
+  Io = 5,
+  Name = 6,
+  Full = 7,
+  End = 8,
+  Argument = 13,
+  Again = 14
+}
+/* 读出 path 的全部正文，按 UTF-8 收成一份字符串。空文件是空字符串，不是失败。 */
+@Fails deRfun read(string path): string;
+/* 把 text 按 UTF-8 写进 path，整段换掉原来的正文。没有这个路径时建一个文件。
+   路径已经是目录时失败，不把目录当成文本。 */
+@Fails deRfun write(string path, string text): void;
+/* 把 text 按 UTF-8 接到 path 的末尾。原来的正文留着，不是整段换掉。
+   没有这个路径时建一个文件。路径已经是目录时是 NotFile。
+   父目录没有，或父路径不是目录，是 NotDirectory。
+   write 仍是整段换掉，签名不变。 */
+@Fails deRfun append(string path, string text): void;
+/* 把 from 的正文复制到 to。两端都是路径字符串。
+   to 已经是普通文件时整段换掉。to 没有时建一个文件。from 留在原地。
+   from 没有是 Missing。from 是目录是 NotFile。
+   to 的父目录没有，或父路径不是目录，是 NotDirectory。 */
+@Fails deRfun copy(string from, string to): void;
+/* 从 path 的 at 这个八位组起读出下一行，返回字符串。行尾的换行去掉。
+   紧挨在换行前的回车也去掉。调用方第一次把 at 放成 0，不传 home，
+   也不自己写换行字节。成功后 at 改到下一行的起点。
+   空文件，或 at 已经到了末尾，是 End。这不是 obr::io::readLine。 */
+@Fails deRfun line(string path, ref long at): string;
+}
+}

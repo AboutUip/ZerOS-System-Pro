@@ -1,0 +1,51 @@
+/* 开发者读出自己的物理页。
+   调用方写 total() 或 free()，不写 home，也不写系统调用号。
+   total 只读总页数。free 只读空闲页。这一片增加的是空闲页这一项。
+   不改页表，不打开文件，不画画面。
+   不改 obr.sys、obr.proc 的签名。不改 total()。
+   系统调用 156 留在这里。home 留在库里，调用方看不见。
+   total 成功时只交回字节偏移 0 的 64 位总页数。
+   free 成功时只交回字节偏移 8 的 64 位空闲页。空闲页 0 是真实页数，原样交回，不抛。
+   调用交回的负数收成已有的 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.pages;
+import obr.proc;
+import obr.sys;
+import memory;
+
+@Fails deRfun obr::pages::total(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 156。
+     字节地址是读写字节区的起点除以 8，和内核 a0 的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 156 留在这一模块。a0 是 16 个八位组的缓冲区，其余五个参数是 0。 */
+  long status = obr::sys::invoke(156L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。负数，包括缓冲区不能用的 -14，都收成 Denied，不把原号码交回去。
+     不是 0 的正数也不是页数，同样收成这一个。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::pages::Status::Denied);
+  }
+  /* (4) 内核用 store64 把总页数写在字节地址乘 8 的位地址，也就是字节偏移 0。
+     空闲页在往后 8 个八位组，位地址再加 64。这里不读那一个字。
+     读到的 0 是总页数为 0，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L);
+}
+
+@Fails deRfun obr::pages::free(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 156。
+     字节地址和 total 相同：读写字节区的起点除以 8，和内核 a0 的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 total 同一条调用。156 留在这一模块。a0 是 16 个八位组的缓冲区，其余五个参数是 0。 */
+  long status = obr::sys::invoke(156L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。负数，包括缓冲区不能用的 -14，都收成已有的 Denied，不把原号码交回去。
+     不是 0 的正数也不是空闲页数，同样收成这一个。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::pages::Status::Denied);
+  }
+  /* (4) 内核用 store64 把总页数写在字节偏移 0。空闲页在往后 8 个八位组。
+     相邻八位组隔 8 位，所以这个字的位地址是字节地址乘 8 再加 64。
+     这里不读偏移 0 的总页数。读到的 0 是空闲页数为 0，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L + 64L);
+}

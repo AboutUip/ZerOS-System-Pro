@@ -198,6 +198,79 @@ void Generator::boxChar() {
     release();
   }
 
+void Generator::emitStringEq() {
+    needStringEq_ = true;
+    const std::string done = fresh("e");
+    /* 同一引用直接相等，含两个空引用。内容不同的对象才进入标量比较。 */
+    emit("eq r0, r1, r2");
+    emit("jnz r0, " + done);
+    emit("call sseq");
+    emit("load.64 r4, " + std::to_string(kSp));
+    emit("place r5, " + std::to_string(frameBits()));
+    emit("sub r4, r4, r5");
+    emit("store.64 r4, " + std::to_string(kFrame));
+    frameHeld_ = true;
+    emit(done + ":");
+  }
+
+/* r1、r2 是两份 string，且调用点已经排除了同一引用。
+   空引用与任何字符串对象不相等。其余按 Unicode 标量逐个比较，整段一次做完。 */
+void Generator::emitStringEqRoutine() {
+    auto cell = [](int index) { return std::to_string(kUi + index * 64); };
+    emit("sseq:");
+    emit("store.64 r7, " + cell(kStrEqLinkCell));
+    emit("eq r0, r1, r2");
+    emit("jnz r0, sseq_yes");
+    emit("place r3, 0");
+    emit("eq r0, r1, r3");
+    emit("jnz r0, sseq_no");
+    emit("eq r0, r2, r3");
+    emit("jnz r0, sseq_no");
+    emit("ldi.64 r3, r1");
+    emit("ldi.64 r4, r2");
+    emit("eq r0, r3, r4");
+    emit("jz r0, sseq_no");
+    emit("store.64 r1, " + cell(kStrEqLeftCell));
+    emit("store.64 r2, " + cell(kStrEqRightCell));
+    emit("store.64 r3, " + cell(kStrEqLenCell));
+    emit("place r0, 0");
+    emit("sseq_loop:");
+    emit("load.64 r3, " + cell(kStrEqLenCell));
+    emit("lt r4, r0, r3");
+    emit("jz r4, sseq_yes");
+    emit("store.64 r0, " + cell(kStrEqIndexCell));
+    emit("place r4, 32");
+    emit("mul r4, r0, r4");
+    emit("place r5, 64");
+    emit("add r4, r4, r5");
+    emit("load.64 r1, " + cell(kStrEqLeftCell));
+    emit("add r4, r1, r4");
+    emit("ldi.32 r1, r4");
+    emit("load.64 r0, " + cell(kStrEqIndexCell));
+    emit("place r4, 32");
+    emit("mul r4, r0, r4");
+    emit("place r5, 64");
+    emit("add r4, r4, r5");
+    emit("load.64 r2, " + cell(kStrEqRightCell));
+    emit("add r4, r2, r4");
+    emit("ldi.32 r2, r4");
+    emit("eq r0, r1, r2");
+    emit("jz r0, sseq_no");
+    emit("load.64 r0, " + cell(kStrEqIndexCell));
+    emit("place r4, 1");
+    emit("add r0, r0, r4");
+    emit("place r4, 1");
+    emit("jnz r4, sseq_loop");
+    emit("sseq_yes:");
+    emit("place r0, 1");
+    emit("load.64 r7, " + cell(kStrEqLinkCell));
+    emit("ret");
+    emit("sseq_no:");
+    emit("place r0, 0");
+    emit("load.64 r7, " + cell(kStrEqLinkCell));
+    emit("ret");
+  }
+
 void Generator::concat() {
     needString_ = true;
     emit("call sconcat");

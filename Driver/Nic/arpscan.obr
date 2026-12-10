@@ -1,0 +1,184 @@
+/* 按已经关联的链路做一次子网 ARP 扫描。
+   只做这一件事：类型 4、dhcp::request，然后用 net::arpResolve 问主机。
+   不做这些事：不扫描无线网络，不连接别的网络，不写密码，
+   不解析 HTTP，不改写发出去的 MAC，也不在没有应答时编一个地址。
+
+   每个主机地址只调用一次 net::arpResolve，超时是 arpscan::ProbeMs。
+   这是单问网关时已经收到应答的 4000 毫秒。空等才累计，其它帧先读走。
+   这一层不再重试。net::arpResolve 内部最多再发 3 次，那是 net.obr 里的既有行为。
+   掩码是 24 时，主机地址是 254 个；本机再跳过，所以实际询问 253 个。
+   这 253 个是整段主机地址去掉本机，不是为了快而抽一小段。
+   前缀比 24 更短时，只取本机所在的 256 个地址，仍跳过本机、网络地址和广播地址。
+   有应答的 IPv4 和 MAC 按询问顺序写在结果区。布局在 arpscan.mr。 */
+
+import arpscan;
+import wifi;
+import dhcp;
+import net;
+import memory;
+import obr.proc;
+
+const long FrameAt = 262144L;
+const long MaskAll = 4294967295L;
+const long Bit31 = 2147483648L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + arpscan::ResultAt + slot * 64L);
+}
+
+/* 从最高位往下数连续的 1。一遇到 0 就停。
+   不用移位：移位会先收成 32 位，高位掩码会丢。 */
+private deRfun prefixBits(long mask): long {
+  if (mask <= 0L) {
+    return 0L;
+  }
+  long bits = 0L;
+  long probe = Bit31;
+  while (bits < 32L) {
+    long high = mask / probe;
+    if (high % 2L == 0L) {
+      return bits;
+    }
+    bits = bits + 1L;
+    if (probe <= 1L) {
+      return bits;
+    }
+    probe = probe / 2L;
+  }
+  return bits;
+}
+
+private deRfun powerOfTwo(long exponent): long {
+  long unit = 1L;
+  long index = 0L;
+  while (index < exponent) {
+    unit = unit * 2L;
+    index = index + 1L;
+  }
+  return unit;
+}
+
+/* 前缀长度对应的掩码。0 是全 0，32 是 32 位全 1。中间有 0 的掩码对不上这个值。 */
+private deRfun prefixMask(long bits): long {
+  if (bits <= 0L) {
+    return 0L;
+  }
+  if (bits >= 32L) {
+    return MaskAll;
+  }
+  long unit = powerOfTwo(32L - bits);
+  return MaskAll - (unit - 1L);
+}
+
+/* 地址按 span 向下对齐。span 是 2 的幂，所以商再乘回去就是这一段的起点。 */
+private deRfun alignDown(long address, long span): long {
+  return (address / span) * span;
+}
+
+private deRfun keepHit(long home, long index, long ip, long mac): void {
+  long slot = arpscan::HeaderWords + index * 2L;
+  keep(home, slot, ip);
+  keep(home, slot + 1L, mac);
+}
+
+deRfun arpscan::run(long home): long {
+  long index = 0L;
+  while (index < arpscan::HeaderWords) {
+    keep(home, index, 0L);
+    index = index + 1L;
+  }
+  keep(home, arpscan::WordStage, arpscan::StageStation);
+  /* (1) 类型 4。radio:link 只打开已经关联的链路，这里不发类型 2。 */
+  long mac = 0L;
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, arpscan::WordMac, mac);
+  keep(home, arpscan::WordStatus, status);
+  if (status != 0L) {
+    return status;
+  }
+  /* (2) 本机地址只从 DHCPACK 来，不从配置文件来。
+     忙的时候第一次可能等不到 ACK，再要一次。两次都没有就不扫描。 */
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  status = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  if (status != 0L) {
+    ip = 0L;
+    mask = 0L;
+    gateway = 0L;
+    status = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  }
+  if (status != 0L) {
+    keep(home, arpscan::WordStatus, status);
+    keep(home, arpscan::WordStage, arpscan::StageDhcp);
+    return status;
+  }
+  keep(home, arpscan::WordIp, ip);
+  keep(home, arpscan::WordMask, mask);
+  keep(home, arpscan::WordGateway, gateway);
+  /* (3) 掩码必须是前缀。有空洞就停，避免扫错一段。 */
+  if (ip < 0L || ip > MaskAll || mask < 0L || mask > MaskAll) {
+    keep(home, arpscan::WordStatus, -7L);
+    keep(home, arpscan::WordStage, arpscan::StageDone);
+    return -7L;
+  }
+  long prefix = prefixBits(mask);
+  if (prefixMask(prefix) != mask) {
+    keep(home, arpscan::WordPrefix, -1L);
+    keep(home, arpscan::WordStatus, -7L);
+    keep(home, arpscan::WordStage, arpscan::StageDone);
+    return -7L;
+  }
+  keep(home, arpscan::WordPrefix, prefix);
+  long netSpan = powerOfTwo(32L - prefix);
+  long network = alignDown(ip, netSpan);
+  long broadcast = network + netSpan - 1L;
+  /* 比 /24 更宽时，窗口改成本机所在的 256 个地址。/24 和更窄仍用掩码自己的跨度。 */
+  long windowSpan = netSpan;
+  if (prefix < arpscan::WidePrefix) {
+    windowSpan = arpscan::WideSpan;
+  }
+  long window = alignDown(ip, windowSpan);
+  keep(home, arpscan::WordWindow, window);
+  keep(home, arpscan::WordWindowSpan, windowSpan);
+  keep(home, arpscan::WordNetwork, network);
+  keep(home, arpscan::WordBroadcast, broadcast);
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = prefix;
+  cfg.gateway = gateway;
+  cfg.wire = net::WireRadio;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  keep(home, arpscan::WordStage, arpscan::StageScanning);
+  /* (4) 从窗口低地址问到高地址。网络地址、广播地址和本机都不发。
+     每个地址仍是一次 arpResolve，超时 ProbeMs。其它帧不再占用这段时间。 */
+  long scanned = 0L;
+  long replies = 0L;
+  long addr = window;
+  long end = window + windowSpan;
+  while (addr < end) {
+    if (addr != network && addr != broadcast && addr != ip) {
+      long hit = 0L;
+      status = net::arpResolve(home, cfg, addr, arpscan::ProbeMs, &hit);
+      scanned = scanned + 1L;
+      keep(home, arpscan::WordScanned, scanned);
+      if (status == net::StatusOk && replies < arpscan::HitMax) {
+        keepHit(home, replies, addr, hit);
+        replies = replies + 1L;
+        keep(home, arpscan::WordReplies, replies);
+      }
+    }
+    addr = addr + 1L;
+  }
+  keep(home, arpscan::WordStatus, 0L);
+  keep(home, arpscan::WordStage, arpscan::StageDone);
+  return replies;
+}
+
+deRfun main(): long {
+  return arpscan::run(obr::proc::home());
+}

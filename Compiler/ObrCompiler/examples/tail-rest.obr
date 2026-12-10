@@ -1,0 +1,131 @@
+/* 开发者看一段字符串是不是以某个后缀结尾，并取走前面的标量。
+   rest("hello", "lo") 是 "hel"。rest("hello", "hello") 是空串，这是成功。
+   rest("hello", "") 是 "hello"。rest("", "") 是空串。
+   对不上，或后缀更长，try 接住，状态和枚举名比较。
+   比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 tail-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/tail-rest.obr examples/tail-host.obr lib/obr.tail.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/tail-rest.obr lib/obr.tail.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.tail;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, string suffix, obr::tail::Status want): int {
+  try {
+    obr::tail::rest(text, suffix);
+    return 1;
+  } catch (fail caught) {
+    var[obr::tail::Status] status = (obr::tail::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::tail::rest("hello", "lo") != "hel") {
+      return 3;
+    }
+    if (obr::tail::rest("hello", "hello") != "") {
+      return 4;
+    }
+    if (obr::tail::rest("hello", "") != "hello") {
+      return 5;
+    }
+    if (obr::tail::rest("", "") != "") {
+      return 6;
+    }
+    if (obr::tail::rest("hello", "o") != "hell") {
+      return 7;
+    }
+    if (obr::tail::rest("hello", "llo") != "he") {
+      return 8;
+    }
+    /* 一个汉字是一个标量，不是三个 UTF-8 八位组。表情同样是一个标量。 */
+    if (obr::tail::rest("你好", "好") != "你") {
+      return 9;
+    }
+    if (obr::tail::rest("你a", "a") != "你") {
+      return 10;
+    }
+    if (obr::tail::rest("a你b", "你b") != "a") {
+      return 11;
+    }
+    if (obr::tail::rest("🙂a", "a") != "🙂") {
+      return 12;
+    }
+    if (obr::tail::rest("héllo", "llo") != "hé") {
+      return 13;
+    }
+    if (obr::tail::rest("你", "你") != "") {
+      return 14;
+    }
+    if (obr::tail::rest("你好", "") != "你好") {
+      return 15;
+    }
+    if ((long)length(obr::tail::rest("hello", "hello")) != 0L) {
+      return 16;
+    }
+    /* 后缀出现在开头时，仍只看末尾。lohello 以 lo 结尾，前面是 lohel。 */
+    if (obr::tail::rest("lohello", "lo") != "lohel") {
+      return 17;
+    }
+    if (obr::tail::rest("ababa", "aba") != "ab") {
+      return 18;
+    }
+    int saw = refused("hello", "hi", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 20 + saw;
+    }
+    saw = refused("hello", "hx", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 22 + saw;
+    }
+    saw = refused("hello", "hello!", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 24 + saw;
+    }
+    saw = refused("hello", "abcde", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 26 + saw;
+    }
+    saw = refused("", "a", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 28 + saw;
+    }
+    saw = refused("你", "你好", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    /* abc 以 ab 开头，不以 ab 结尾。 */
+    saw = refused("abc", "ab", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 32 + saw;
+    }
+    saw = refused("🙂", "🙂a", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 34 + saw;
+    }
+    saw = refused("héllo", "ello", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 36 + saw;
+    }
+    saw = refused("hello", "he", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 38 + saw;
+    }
+    saw = refused("hello", "ell", obr::tail::Status::Missing);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

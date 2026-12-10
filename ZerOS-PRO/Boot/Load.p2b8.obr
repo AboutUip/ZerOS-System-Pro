@@ -1,7 +1,8 @@
-/* 核心 3。用 obrc -slot 3 编译。固件倒计时结束时�?schedule 这一核�?
-   �?/kernel/start 留在这里。成功时不写 5952：核�?2 还要装上其余映像�?
-   失败时写�?1，固件才清屏，避免一直停�?Starting�?*/
+/* 核心 3。用 obrc -slot 3 编译。固件调度这一核之后，把 /kernel/start 装上核心 0。
+   换核之前先把 5952 写成 1，等还在跑的固件把 4096 写成 1，再 install(0) 和 schedule(0)。
+   不用失败码 2 冒充成功。读盘失败仍把 5952 写成 1，避免固件一直停在 Starting。 */
 import board;
+import memory;
 import obr.nas;
 import obr.os;
 import obr.atomic;
@@ -83,20 +84,31 @@ deRfun main(): int {
     }
   }
   obr::nas::close(handle);
-  /* Let the BIOS reach a preemptible UI/dwell boundary before replacing core0. */
-  obr::os::dwell(50L);
+  /* 核心 0 还在跑固件。先把 5952 写成 1，等固件自己把 4096 写成 1，再换映像。
+     失败码 2 不能冒充这次成功：固件把任何非 0 都当成结束，但内核 conShow 只认 4096。
+     4096 必须由还在跑的固件写下。装入程序不代写。
+     映像换上之后 install 会切断旧取指并丢掉绘制队列，旧固件不再继续画。 */
+  *done = 1L;
+  memory::fence();
+  /* 先让出一拍。紧循环里的固件要在这一拍看见 5952，并自己把 4096 写成 1。
+     用 memory::load64 直接读这个位址，不走可能停在旧值上的指针槽。
+     只接受恰好为 1。其它非 0 不是这次握手。 */
+  obr::os::dwell(16L);
+  long spins = 0L;
+  long mode = memory::load64(4096L);
+  while (mode != 1L && spins < 800L) {
+    obr::os::dwell(16L);
+    mode = memory::load64(4096L);
+    spins = spins + 1L;
+  }
+  if (mode != 1L) {
+    *loadStatus = 16L;
+    memory::fence();
+    halt();
+    return 0;
+  }
   obr::os::install(0L, stage, size);
   obr::os::schedule(0L);
-  long waited = 0L;
-  while (waited < 5000L && *done == 0L) {
-    obr::os::dwell(1L);
-    waited = waited + 1L;
-  }
-  if (*done == 0L) {
-    *loadStatus = 2L;
-    *done = 2L;
-    memory::fence();
-  }
   halt();
   return 0;
 }

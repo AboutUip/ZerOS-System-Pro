@@ -1,0 +1,79 @@
+/* 开发者设置自己主线程的 CPU 亲和掩码。
+   沙盒替身在系统调用 161、选择子 0、后四个参数为 0 上按掩码交回：
+   seat(2) 交回 0，替身把记下的掩码写成 2，这里不得抛。
+   seat(0)、seat(1)、seat(256)、seat(-1) 交回 -22，必须是 Argument，号码 57。
+   seat(8) 交回 -3，必须是 Missing，号码 56。这是替身用来表示没有主线程，不是说 8 不合法。
+   seat(6) 交回 -9，必须是 Denied，号码 -1。-9 是替身自己选的，不是说 6 会被拒绝。
+   上面六次失败都不许改掉记下的掩码。掩码不再是 2 时，替身改成交回 0，这一次就不会抛，main 就不能返回 0。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   只 import obr.bind。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/bind-seat.obr examples/bind-seat-host.obr lib/obr.bind.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/bind-seat.obr lib/obr.bind.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.bind;
+
+/* 这一次必须失败，而且号码和枚举都要对上。
+   没有失败返回 1。号码不对返回 2。枚举对不上返回 3。对上返回 0。 */
+deRfun failed(long mask, long code, obr::bind::Status expect): int {
+  try {
+    obr::bind::seat(mask);
+    return 1;
+  } catch (fail bad) {
+    if (bad.code != code) {
+      return 2;
+    }
+    var[obr::bind::Status] status = (obr::bind::Status)bad.code;
+    if (status != expect) {
+      return 3;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    /* 第一次必须成功，而且不抛。抛到外层就是 90。 */
+    obr::bind::seat(2L);
+    /* 0 不合法，由调用交回 -22，收成 Argument。成功返回说明没把 -22 收成失败。 */
+    int saw = failed(0L, 57L, obr::bind::Status::Argument);
+    if (saw != 0) {
+      return 10 + saw;
+    }
+    /* 1 同样交回 -22。 */
+    saw = failed(1L, 57L, obr::bind::Status::Argument);
+    if (saw != 0) {
+      return 20 + saw;
+    }
+    /* 256 同样交回 -22。 */
+    saw = failed(256L, 57L, obr::bind::Status::Argument);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    /* -1 原样送进去，同样交回 -22。这里不先拒绝。 */
+    saw = failed(-1L, 57L, obr::bind::Status::Argument);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    /* 8 交回 -3，收成 Missing。替身不把这次写成新的掩码。 */
+    saw = failed(8L, 56L, obr::bind::Status::Missing);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    /* 6 交回 -9，收成 Denied。-9 不能原样交出去。 */
+    saw = failed(6L, -1L, obr::bind::Status::Denied);
+    if (saw != 0) {
+      return 60 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

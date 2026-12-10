@@ -1,0 +1,126 @@
+/* 从描述符读出八位组，收成字符串。
+   沙盒替身只接受系统调用 9，并且后三个参数是 0。别的号码不是这次调用。
+   read(1, 2) 写下 104 然后 105，交回 2。这一例必须看见 "hi"。看见 "h" 或 "" 则这一例失败。
+   read(1, 0) 交回 0，不必写下八位组。这一例必须看见 ""，并且不抛。
+   read(2, 1) 交回 -9。必须是 Denied，号码 -1。
+   read(1, -1) 交回 -9。必须是 Denied，号码 -1。负数个数原样送进去。
+   read(1, 4) 交回 -11。必须是 Again，号码 67。
+   read(3, 1) 交回 -22。必须是 Argument，号码 64。
+   原来的 -9、-11、-22 不能交出去。不收成 Full，也不收成 Guarded，也不收成 Missing。
+   个数 0 是空字符串，不是失败。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-read.obr examples/fd-read-host.obr lib/obr.fd.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc、obr.text 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-read.obr lib/obr.fd.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 两个八位组是 104、105。按内容必须是 hi。h 或空字符串都不是这一例。成功不抛。 */
+    string text = obr::fd::read(1L, 2L);
+    if (text == "h" || text == "") {
+      return 1;
+    }
+    if (text != "hi") {
+      return 2;
+    }
+  } catch (fail bad) {
+    return 3;
+  }
+  try {
+    /* 个数是 0。交回 0，必须是空字符串，不能抛。 */
+    string text = obr::fd::read(1L, 0L);
+    if (text != "") {
+      return 4;
+    }
+  } catch (fail bad) {
+    return 5;
+  }
+  try {
+    /* 描述符没有打开。交回 -9，必须收成 Denied。原来的 -9 不能交出去。 */
+    obr::fd::read(2L, 1L);
+    return 6;
+  } catch (fail bad) {
+    if (bad.code == -9L || bad.code == -14L || bad.code == -11L || bad.code == -22L) {
+      return 7;
+    }
+    if (bad.code != -1L) {
+      return 8;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 9;
+    }
+    if (status == obr::fd::Status::Again || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 10;
+    }
+  }
+  try {
+    /* 个数是 -1，原样送进去。交回 -9，必须收成 Denied。原来的 -9 不能交出去。 */
+    obr::fd::read(1L, -1L);
+    return 11;
+  } catch (fail bad) {
+    if (bad.code == -9L || bad.code == -14L || bad.code == -11L || bad.code == -22L) {
+      return 12;
+    }
+    if (bad.code != -1L) {
+      return 13;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 14;
+    }
+    if (status == obr::fd::Status::Again || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 15;
+    }
+  }
+  try {
+    /* 管道还有写端，这一次没有八位组。交回 -11，必须收成 Again，号码 67。原来的 -11 不能交出去。 */
+    obr::fd::read(1L, 4L);
+    return 16;
+  } catch (fail bad) {
+    if (bad.code == -11L) {
+      return 17;
+    }
+    if (bad.code != 67L) {
+      return 18;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Again) {
+      return 19;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 20;
+    }
+  }
+  try {
+    /* 交回 -22，必须收成 Argument，号码 64。原来的 -22 不能交出去。
+       不收成 Full，也不收成 Guarded，也不收成 Missing。 */
+    obr::fd::read(3L, 1L);
+    return 21;
+  } catch (fail bad) {
+    if (bad.code == -22L) {
+      return 22;
+    }
+    if (bad.code != 64L) {
+      return 23;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Argument) {
+      return 24;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Again || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing) {
+      return 25;
+    }
+  }
+  return 0;
+}

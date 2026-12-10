@@ -1,0 +1,89 @@
+/* 关掉一个文件描述符。
+   沙盒替身从描述符 0、1、2 都开着开始，只接受系统调用 8，并且后五个参数都是 0。
+   shut(0) 交回 0，记下描述符 0 已关。例子必须不抛。
+   再 shut(0) 交回 -9。必须是 Denied，号码 -1。描述符 0 保持关掉。
+   shut(1) 交回 0，记下描述符 1 已关。例子必须不抛。
+   shut(-1) 交回 -9。必须是 Denied，号码 -1。
+   shut(2) 交回 -1。必须是 Denied，号码 -1。描述符 2 保持开着。
+   这里的 -1 是替身选的另一个负数，不是内核里描述符 2 不能关。
+   描述符原样送进调用，包括 0 和负数。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-shut.obr examples/fd-shut-host.obr lib/obr.fd.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-shut.obr lib/obr.fd.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 描述符 0 还开着。交回 0 才是关掉。必须不抛。 */
+    obr::fd::shut(0L);
+  } catch (fail closed) {
+    return 1;
+  }
+  try {
+    /* 描述符 0 已经关掉。再关交回 -9，必须收成 Denied。
+       原来的 -9 不能交出去。不收成 Full，也不收成 Argument。 */
+    obr::fd::shut(0L);
+    return 2;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 3;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 4;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 5;
+    }
+  }
+  try {
+    /* 描述符 1 还开着。交回 0 才是关掉。必须不抛。 */
+    obr::fd::shut(1L);
+  } catch (fail closed) {
+    return 6;
+  }
+  try {
+    /* 描述符 -1 本来就没开。交回 -9，必须收成 Denied。
+       原来的 -9 不能交出去。 */
+    obr::fd::shut(-1L);
+    return 7;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 8;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 9;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 10;
+    }
+  }
+  try {
+    /* 描述符 2 仍开着。替身交回 -1，必须收成 Denied。
+       这个 -1 不是内核里描述符 2 不能关。原来的 -1 不能当成描述符交回去。 */
+    obr::fd::shut(2L);
+    return 11;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 12;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 13;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 14;
+    }
+  }
+  return 0;
+}

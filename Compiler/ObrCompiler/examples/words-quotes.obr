@@ -1,0 +1,221 @@
+/* 开发者把一行命令拆开。同一行里，成对的单引号和成对的双引号都把空白留在同一个词里。
+   echo 'say "hi there"' 是两项：echo、say "hi there"。外层单引号不留下，里面的双引号留下。
+   echo "say 'hi there'" 是两项：echo、say 'hi there'。外层双引号不留下，里面的单引号留下。
+   引号外面仍按空白切开。任何一种引号没有配上对时，try 接住 Unclosed。
+   竖线和 & 不是语法，原样留在词里。反斜杠也不吃掉后面的引号。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级，也不重写 shell。
+   编译（在 Compiler/ObrCompiler）：
+   obrc examples/words-quotes.obr lib/obr.words.obr */
+#VERSION 2
+import obr.words;
+
+deRfun main(): int {
+  /* 正例：单引号包住带空格的双引号。外层引号去掉，里面的双引号和空格留在第二个词。 */
+  array[string] single = obr::words::quotes("echo 'say \"hi there\"'");
+  if (length(single) != 2) {
+    return 2;
+  }
+  if (single[0] != "echo" || single[1] != "say \"hi there\"") {
+    return 3;
+  }
+  /* 正例：双引号包住带空格的单引号。外层引号去掉，里面的单引号和空格留在第二个词。 */
+  array[string] doubled = obr::words::quotes("echo \"say 'hi there'\"");
+  if (length(doubled) != 2) {
+    return 4;
+  }
+  if (doubled[0] != "echo" || doubled[1] != "say 'hi there'") {
+    return 5;
+  }
+  /* 同一行里两种引号各包一个词。空格在引号外，所以仍是两项，不是一项。 */
+  array[string] both = obr::words::quotes("echo \"hello world\" 'foo bar'");
+  if (length(both) != 3) {
+    return 6;
+  }
+  if (both[0] != "echo" || both[1] != "hello world" || both[2] != "foo bar") {
+    return 7;
+  }
+  /* 只有双引号、或只有单引号时，空白也留在同一个词里。 */
+  array[string] justDouble = obr::words::quotes("echo \"hello world\"");
+  if (length(justDouble) != 2 || justDouble[0] != "echo" || justDouble[1] != "hello world") {
+    return 8;
+  }
+  array[string] justSingle = obr::words::quotes("echo 'hello world'");
+  if (length(justSingle) != 2 || justSingle[0] != "echo" || justSingle[1] != "hello world") {
+    return 9;
+  }
+  /* 空行，以及只有引号外空白的一行，长度是 0。 */
+  array[string] empty = obr::words::quotes("");
+  if (length(empty) != 0) {
+    return 10;
+  }
+  array[string] spaces = obr::words::quotes("   ");
+  if (length(spaces) != 0) {
+    return 11;
+  }
+  array[string] blanks = obr::words::quotes(" \t\r\n");
+  if (length(blanks) != 0) {
+    return 12;
+  }
+  /* 连续空白算一个分隔。两头空白丢掉。两种引号里的词不受影响。 */
+  array[string] padded = obr::words::quotes("  echo   'say \"hi there\"'   \"say 'hi there'\"  ");
+  if (length(padded) != 3) {
+    return 13;
+  }
+  if (padded[0] != "echo" || padded[1] != "say \"hi there\"" || padded[2] != "say 'hi there'") {
+    return 14;
+  }
+  array[string] tabbed = obr::words::quotes("echo\t'hello world'");
+  if (length(tabbed) != 2 || tabbed[0] != "echo" || tabbed[1] != "hello world") {
+    return 15;
+  }
+  /* 引号里面的空格、制表、回车、换行都留在这一个词里。 */
+  array[string] insideSingle = obr::words::quotes("  'a \t\r\nb'  ");
+  if (length(insideSingle) != 1 || insideSingle[0] != "a \t\r\nb") {
+    return 16;
+  }
+  array[string] insideDouble = obr::words::quotes("  \"a \t\r\nb\"  ");
+  if (length(insideDouble) != 1 || insideDouble[0] != "a \t\r\nb") {
+    return 17;
+  }
+  /* 一对空引号自己是一个空词。两种引号都这样。 */
+  array[string] bareDouble = obr::words::quotes("echo \"\"");
+  if (length(bareDouble) != 2 || bareDouble[0] != "echo" || bareDouble[1] != "") {
+    return 18;
+  }
+  array[string] bareSingle = obr::words::quotes("echo ''");
+  if (length(bareSingle) != 2 || bareSingle[0] != "echo" || bareSingle[1] != "") {
+    return 19;
+  }
+  /* 引号外面没有空白时，两种引号的文本拼成同一个词。一对空引号夹在中间也不切开。 */
+  array[string] glued = obr::words::quotes("say\"hi\"' there'");
+  if (length(glued) != 1 || glued[0] != "sayhi there") {
+    return 20;
+  }
+  array[string] joined = obr::words::quotes("a\"\"''b");
+  if (length(joined) != 1 || joined[0] != "ab") {
+    return 21;
+  }
+  /* 竖线和 & 仍不是语法。引号外粘在旁边的标量上，两种引号里连空格一起留下。 */
+  array[string] piped = obr::words::quotes("echo a|b");
+  if (length(piped) != 2 || piped[0] != "echo" || piped[1] != "a|b") {
+    return 22;
+  }
+  array[string] back = obr::words::quotes("sleep 1 &");
+  if (length(back) != 3 || back[0] != "sleep" || back[1] != "1" || back[2] != "&") {
+    return 23;
+  }
+  array[string] markedSingle = obr::words::quotes("echo 'a|b &'");
+  if (length(markedSingle) != 2 || markedSingle[0] != "echo" || markedSingle[1] != "a|b &") {
+    return 24;
+  }
+  array[string] markedDouble = obr::words::quotes("echo \"a|b &\"");
+  if (length(markedDouble) != 2 || markedDouble[0] != "echo" || markedDouble[1] != "a|b &") {
+    return 25;
+  }
+  /* 反斜杠不把后面的引号吃掉。引号里的另一种引号仍是内容。 */
+  array[string] slash = obr::words::quotes("echo \"a\\b\" 'c\\d'");
+  if (length(slash) != 3 || slash[0] != "echo" || slash[1] != "a\\b" || slash[2] != "c\\d") {
+    return 26;
+  }
+  array[string] keptQuote = obr::words::quotes("echo \"'\" '\"'");
+  if (length(keptQuote) != 3 || keptQuote[0] != "echo" || keptQuote[1] != "'" || keptQuote[2] != "\"") {
+    return 27;
+  }
+  /* 中文按标量切开。引号里的空格不把两个词拆开。 */
+  array[string] han = obr::words::quotes("'你好 世界' \"再见 那里\"");
+  if (length(han) != 2 || han[0] != "你好 世界" || han[1] != "再见 那里") {
+    return 28;
+  }
+  /* 没有配上的双引号整行失败。已经配上的单引号也不能把后面多出来的双引号留下来。 */
+  try {
+    array[string] openDouble = obr::words::quotes("echo \"hello");
+    if (length(openDouble) >= 0) {
+      return 29;
+    }
+  } catch (fail missedDouble) {
+    var[obr::words::Status] status = (obr::words::Status)missedDouble.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 30;
+    }
+  }
+  try {
+    array[string] closeDouble = obr::words::quotes("hello\"");
+    if (length(closeDouble) >= 0) {
+      return 31;
+    }
+  } catch (fail trailingDouble) {
+    var[obr::words::Status] status = (obr::words::Status)trailingDouble.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 32;
+    }
+  }
+  try {
+    array[string] onlyDouble = obr::words::quotes("\"");
+    if (length(onlyDouble) >= 0) {
+      return 33;
+    }
+  } catch (fail loneDouble) {
+    var[obr::words::Status] status = (obr::words::Status)loneDouble.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 34;
+    }
+  }
+  /* 没有配上的单引号也是同一个枚举名。里面的双引号不会把这一对提前结束。 */
+  try {
+    array[string] openSingle = obr::words::quotes("echo 'say \"hi");
+    if (length(openSingle) >= 0) {
+      return 35;
+    }
+  } catch (fail missedSingle) {
+    var[obr::words::Status] status = (obr::words::Status)missedSingle.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 36;
+    }
+  }
+  try {
+    array[string] closeSingle = obr::words::quotes("hello'");
+    if (length(closeSingle) >= 0) {
+      return 37;
+    }
+  } catch (fail trailingSingle) {
+    var[obr::words::Status] status = (obr::words::Status)trailingSingle.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 38;
+    }
+  }
+  try {
+    array[string] onlySingle = obr::words::quotes("'");
+    if (length(onlySingle) >= 0) {
+      return 39;
+    }
+  } catch (fail loneSingle) {
+    var[obr::words::Status] status = (obr::words::Status)loneSingle.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 40;
+    }
+  }
+  try {
+    array[string] extra = obr::words::quotes("echo 'ok' \"");
+    if (length(extra) >= 0) {
+      return 41;
+    }
+  } catch (fail again) {
+    var[obr::words::Status] status = (obr::words::Status)again.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 42;
+    }
+  }
+  try {
+    array[string] other = obr::words::quotes("echo \"ok\" '");
+    if (length(other) >= 0) {
+      return 43;
+    }
+  } catch (fail swapped) {
+    var[obr::words::Status] status = (obr::words::Status)swapped.code;
+    if (status != obr::words::Status::Unclosed) {
+      return 44;
+    }
+  }
+  return 0;
+}

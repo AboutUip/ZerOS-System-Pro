@@ -1,0 +1,128 @@
+/* 从描述符读出下一条目录项的名字。
+   沙盒替身只接受这次读取，房间是 256，并且后三个参数是 0。别的号码不是这次调用。
+   next(1) 第一次在字节偏移 19 写下 97、偏移 20 写下 0，交回 32。这一例必须看见 "a"。看见空字符串则这一例失败。
+   next(1) 第二次交回 0，不写名字。这一例必须看见 ""，并且不抛。看见 "a" 则这一例失败。
+   next(2) 交回 -9。必须是 Denied，号码 -1。
+   next(3) 交回 -20。必须是 NotDirectory，号码 68。
+   next(4) 交回 -22。必须是 Argument，号码 64。
+   next(-1) 交回 -9。必须是 Denied，号码 -1。
+   原来的 -9、-20、-22 不能交出去。交回 0 是空字符串，不是失败。
+   字符串按内容比较。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-next.obr examples/fd-next-host.obr lib/obr.fd.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc、obr.text 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-next.obr lib/obr.fd.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 名字是一个八位组 97。必须看见 a。空字符串不是这一例。成功不抛。 */
+    string name = obr::fd::next(1L);
+    if (name == "") {
+      return 1;
+    }
+    if (name != "a") {
+      return 2;
+    }
+  } catch (fail bad) {
+    return 3;
+  }
+  try {
+    /* 没有下一条名字。交回 0，必须看见空字符串，不能抛。a 不是这一例。 */
+    string name = obr::fd::next(1L);
+    if (name == "a") {
+      return 4;
+    }
+    if (name != "") {
+      return 5;
+    }
+  } catch (fail bad) {
+    return 6;
+  }
+  try {
+    /* 描述符没有打开。交回 -9，必须收成 Denied。原来的 -9 不能交出去。 */
+    obr::fd::next(2L);
+    return 7;
+  } catch (fail bad) {
+    if (bad.code == -9L || bad.code == -20L || bad.code == -22L) {
+      return 8;
+    }
+    if (bad.code != -1L) {
+      return 9;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 10;
+    }
+    if (status == obr::fd::Status::NotDirectory || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing || status == obr::fd::Status::Again) {
+      return 11;
+    }
+  }
+  try {
+    /* 不是目录。交回 -20，必须收成 NotDirectory，号码 68。原来的 -20 不能交出去。 */
+    obr::fd::next(3L);
+    return 12;
+  } catch (fail bad) {
+    if (bad.code == -20L) {
+      return 13;
+    }
+    if (bad.code != 68L) {
+      return 14;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::NotDirectory) {
+      return 15;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing || status == obr::fd::Status::Again) {
+      return 16;
+    }
+  }
+  try {
+    /* 记录放不进房间。交回 -22，必须收成 Argument，号码 64。原来的 -22 不能交出去。 */
+    obr::fd::next(4L);
+    return 17;
+  } catch (fail bad) {
+    if (bad.code == -22L) {
+      return 18;
+    }
+    if (bad.code != 64L) {
+      return 19;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Argument) {
+      return 20;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::NotDirectory || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing || status == obr::fd::Status::Again) {
+      return 21;
+    }
+  }
+  try {
+    /* 负数描述符没有打开。交回 -9，必须收成 Denied。原来的 -9 不能交出去。 */
+    obr::fd::next(-1L);
+    return 22;
+  } catch (fail bad) {
+    if (bad.code == -9L || bad.code == -20L || bad.code == -22L) {
+      return 23;
+    }
+    if (bad.code != -1L) {
+      return 24;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 25;
+    }
+    if (status == obr::fd::Status::NotDirectory || status == obr::fd::Status::Argument || status == obr::fd::Status::Full || status == obr::fd::Status::Guarded || status == obr::fd::Status::Missing || status == obr::fd::Status::Again) {
+      return 26;
+    }
+  }
+  return 0;
+}

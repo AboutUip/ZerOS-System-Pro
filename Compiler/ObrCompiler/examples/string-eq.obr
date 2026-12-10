@@ -1,0 +1,46 @@
+/* 两侧都是 string 时，== / != 按 Unicode 标量比较。
+   两份不同对象、标量相同为真；内容不同为假。
+   switch (string) 用字面量或 const string 作 case，按内容命中。
+   这不是语言升级完成。 */
+const string Ls = "ls";
+const string Pwd = "pwd";
+
+deRfun dispatch(string cmd): int {
+  switch (cmd) {
+    case Ls:
+      return 1;
+    case Pwd:
+      return 2;
+    case "中":
+      return 3;
+    default:
+      return 4;
+  }
+}
+
+deRfun main(): int {
+  string left = "ls";
+  string right = "ls";
+  if (left != right) return 1;
+  if (left == "pwd") return 2;
+  string made = "l" + "s";
+  if (made != Ls) return 3;
+  if (left != left) return 4;
+  string emptyA = "";
+  string emptyB = "";
+  if (emptyA != emptyB) return 5;
+  string gap = undefined;
+  string gapB = undefined;
+  if (gap != gapB) return 6;
+  if (gap == emptyA) return 7;
+  if ("ab" == "cd") return 8;
+  if ("abc" == "ab") return 9;
+  if (dispatch("ls") != 1) return 10;
+  if (dispatch(Ls) != 1) return 11;
+  string heapPwd = "p" + "wd";
+  if (dispatch(heapPwd) != 2) return 12;
+  if (dispatch(Pwd) != 2) return 13;
+  if (dispatch("中") != 3) return 14;
+  if (dispatch("no") != 4) return 15;
+  return 0;
+}

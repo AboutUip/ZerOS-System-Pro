@@ -1,0 +1,33 @@
+/* 把十六进制字符串收成非负的有符号 long，或把非负 long 写成十六进制。
+   不替换 obr.num、obr.base、obr.file、obr.text、obr.fmt、obr.io、obr.proc、obr.path：
+   它们已有的入口签名保持原样。十进制仍在 obr.num。
+   也不改 obr.sys、obr.os。
+   入参是字符串或 long，不是窗口里的八位组，调用方不传 home。
+   可选前缀只有 0x 或 0X。数位是 0-9 和 a-f、A-F。
+   不认空白、下划线和小数点。正号和负号也不是数位。
+   这一片不是整库升级。 */
+namespace obr {
+namespace hex {
+/* parse 或 text 失败时调用方能看见的状态。这是这一片自己的枚举。
+   Empty 是 31：空串，或只有 0x / 0X、后面没有数位。
+   NotDigit 是 32：出现了不是十六进制数位的标量。减号、加号和空白都算这里。
+   Overflow 是 33：数值放不进非负的有符号 64 位 long。不绕回。
+   Negative 是 34：text 收到小于 0 的值。不写出补码十六进制。
+   31、32、33、34 不是 obr.num 的 21、22、23，
+   也不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把状态拼成负数。 */
+enum Status : long {
+  Empty = 31,
+  NotDigit = 32,
+  Overflow = 33,
+  Negative = 34
+}
+/* 把 text 按十六进制读成 long。开头可以是 0x 或 0X，也可以没有前缀。
+   空输入是 Empty。不是十六进制数位是 NotDigit。
+   大于 7fffffffffffffff 是 Overflow。调用方用 try 接。 */
+@Fails deRfun parse(string text): long;
+/* 把 value 写成小写十六进制，不带 0x，也不带前导零。0 是 "0"。
+   value 小于 0 是 Negative，不写出一串 f。调用方用 try 接。 */
+@Fails deRfun text(long value): string;
+}
+}

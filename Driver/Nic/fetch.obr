@@ -1,0 +1,151 @@
+/* 把 DNS 解析到的 IPv4 交给 HTTP GET。
+   顺序固定：类型 4、dhcp::request、dns::resolve 查 example.com、
+   tcp::connect 到解析出的地址的 80 端口、httpreq::get，路径 /，Host 仍是 example.com。
+   不做这些事：不扫描，不连接别的网络，不写密码，不调用 dhcp::nameServer，
+   也不在源码里写下某一份公网地址。目的 IPv4 只来自 dns::resolve 的出参。
+   结果字的布局在 fetch.mr。rax 与第 2 个字相同。 */
+
+import fetch;
+import wifi;
+import dhcp;
+import dns;
+import net;
+import tcp;
+import httpreq;
+import memory;
+import obr.proc;
+
+/* wifi::station 的接收缓冲。类型 4 只有 8 个八位组，用完后 TCP 才会复用同一段。 */
+const long FrameAt = 262144L;
+const long Bit31 = 2147483648L;
+
+private deRfun keep(long home, long slot, long value): void {
+  memory::store64(value, home + fetch::ResultAt + slot * 64L);
+}
+
+/* 从最高位往下数连续的 1。一遇到 0 就停。
+   不用移位：移位会先收成 32 位，高位掩码会丢。 */
+private deRfun prefixBits(long mask): long {
+  if (mask <= 0L) {
+    return 0L;
+  }
+  long bits = 0L;
+  long probe = Bit31;
+  while (bits < 32L) {
+    long high = mask / probe;
+    if (high % 2L == 0L) {
+      return bits;
+    }
+    bits = bits + 1L;
+    if (probe <= 1L) {
+      return bits;
+    }
+    probe = probe / 2L;
+  }
+  return bits;
+}
+
+deRfun fetch::run(long home): long {
+  if (home <= 0L) {
+    return -7L;
+  }
+  long index = 0L;
+  while (index < fetch::WordCount) {
+    keep(home, index, 0L);
+    index = index + 1L;
+  }
+  keep(home, fetch::WordStage, fetch::StageStation);
+  keep(home, fetch::WordBody, -1L);
+  keep(home, fetch::WordGot, -1L);
+
+  /* (1) 类型 4。配置文本是 radio:link，不带网络名字。 */
+  long mac = 0L;
+  long status = wifi::station(home + FrameAt, &mac);
+  keep(home, fetch::WordMac, mac);
+  keep(home, fetch::WordStatus, status);
+  if (status != 0L) {
+    return status;
+  }
+
+  /* (2) 本机地址。忙的时候第一次可能等不到确认，再要一次。两次都没有就停。 */
+  keep(home, fetch::WordStage, fetch::StageDhcp);
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  status = dhcp::request(home, mac, fetch::DhcpWait, &ip, &mask, &gateway);
+  if (status != 0L) {
+    ip = 0L;
+    mask = 0L;
+    gateway = 0L;
+    status = dhcp::request(home, mac, fetch::DhcpWait, &ip, &mask, &gateway);
+  }
+  if (status != 0L) {
+    keep(home, fetch::WordStatus, status);
+    return status;
+  }
+  long prefix = prefixBits(mask);
+  keep(home, fetch::WordIp, ip);
+  keep(home, fetch::WordGateway, gateway);
+  keep(home, fetch::WordMask, mask);
+  keep(home, fetch::WordPrefix, prefix);
+
+  /* 线已经由类型 4 打开。这里只记下种类，供 DNS 和 TCP 使用。 */
+  NetConfig cfg;
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = prefix;
+  cfg.gateway = gateway;
+  cfg.wire = net::WireRadio;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+
+  /* (3) 名字先问网关，没有 A 记录再问 8.8.8.8。这两处都在 dns::resolve 里。 */
+  keep(home, fetch::WordStage, fetch::StageDns);
+  long found = 0L;
+  status = dns::resolve(home, cfg, fetch::HostName, fetch::DnsWait, &found);
+  if (status != 1L && status != 2L) {
+    keep(home, fetch::WordStatus, status);
+    return status;
+  }
+  if (found <= 0L) {
+    keep(home, fetch::WordStatus, -4L);
+    return -4L;
+  }
+  keep(home, fetch::WordAddress, found);
+
+  /* (4) 目的地址用上面那个字。Host 还没写进报文，这里只建立 TCP。 */
+  keep(home, fetch::WordStage, fetch::StageConnect);
+  long conn = tcp::connect(home, cfg, found, fetch::Port, fetch::ConnectWait);
+  if (conn < 0L) {
+    keep(home, fetch::WordStatus, conn);
+    return conn;
+  }
+
+  /* (5) GET / ，Host 仍是域名。状态码由 httpreq::get 解析。 */
+  keep(home, fetch::WordStage, fetch::StageGet);
+  status = httpreq::get(home, conn, fetch::Path, fetch::HostName);
+  long got = memory::load64(home + httpreq::ReceivedAt);
+  long body = memory::load64(home + httpreq::ReceivedAt + 64L);
+  /* 头已经收全但这一段还没有正文时，再收一段。这段全部算响应体。 */
+  if (status >= 100L && status <= 599L && body == 0L) {
+    long more = tcp::recv(home, conn, fetch::BodyWait);
+    if (more > 0L) {
+      body = more;
+      if (got > 0L) {
+        got = got + more;
+      } else {
+        got = more;
+      }
+    }
+  }
+  keep(home, fetch::WordStatus, status);
+  keep(home, fetch::WordBody, body);
+  keep(home, fetch::WordGot, got);
+  return status;
+}
+
+deRfun main(): long {
+  return fetch::run(obr::proc::home());
+}

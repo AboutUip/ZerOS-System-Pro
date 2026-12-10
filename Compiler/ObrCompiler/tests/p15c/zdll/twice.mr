@@ -1,0 +1,2 @@
+/* 拒绝例：zdll 写两次。 */
+const long Marker = 1L;

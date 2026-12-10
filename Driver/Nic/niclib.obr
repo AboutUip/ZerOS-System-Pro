@@ -66,12 +66,41 @@ export deRfun nic::configure(long mode, long address, long port): long {
   return obr::os::svc(45L);
 }
 
+private deRfun nicSame(string text, string other): long {
+  long count = (long)length(text);
+  if (count != (long)length(other)) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if ((long)text[index] != (long)other[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 这三句必须和主机射频命令整段相等。多一个八位组就不是命令。 */
+private deRfun nicRadioText(string text): long {
+  if (nicSame(text, "radio") != 0L) {
+    return 1L;
+  }
+  if (nicSame(text, "radio:scan") != 0L) {
+    return 1L;
+  }
+  if (nicSame(text, "radio:link") != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
 export deRfun nic::configureText(string text): long {
   long count = (long)length(text);
-  if (count < 8L || count > 96L) {
+  long radio = nicRadioText(text);
+  if (radio == 0L && (count < 8L || count > 96L)) {
     return 7L;
   }
-  string prefix = "virtual:";
   long index = 0L;
   while (index < count) {
     long value = (long)text[index];
@@ -80,12 +109,15 @@ export deRfun nic::configureText(string text): long {
     }
     index = index + 1L;
   }
-  index = 0L;
-  while (index < 8L) {
-    if ((long)text[index] != (long)prefix[index]) {
-      return 7L;
+  if (radio == 0L) {
+    string prefix = "virtual:";
+    index = 0L;
+    while (index < 8L) {
+      if ((long)text[index] != (long)prefix[index]) {
+        return 7L;
+      }
+      index = index + 1L;
     }
-    index = index + 1L;
   }
   long home = nic::home();
   memory::store64(0L, home + 128L);

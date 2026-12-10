@@ -1,15 +1,45 @@
-/* 调度。入口扫任务，并在空转前按节拍抢占。执行和文件可以唤醒或睡下。 */
-deRfun schedWake(long core): void;
-deRfun schedResume(long core): void;
-/* 切换前按任务窗口设置该核的 bound。窗口任务用 mm.origin/length，旧任务用核窗口。 */
-deRfun taskBind(long core, long index): void;
-/* 任务要睡下等回复时，把上下文抄进槽；核上有就绪任务就换上去，不长期占核。 */
-deRfun schedBlock(long core, long index): void;
-/* 同核嵌套派生：优先回父任务，父任务还停在 spawn 里等子任务的消息。 */
-deRfun schedBlockParent(long core, long index): void;
-/* 被换下核的等待者醒来：核空闲就恢复，核在跑别的就保持就绪等节拍。 */
-deRfun wakeReady(long core, long index): void;
-deRfun schedSweep(): void;
-deRfun schedTick(): void;
-deRfun schedSleep(long core): void;
-deRfun schedStop(long core): void;
+/* P2a 单核调度 skeleton：每 CPU rq、timer tick、sleep/wake。 */
+struct Rq {
+  long curr;
+  long head;
+  long count;
+  long clock;
+}
+
+deRfun schedInit(): long;
+deRfun schedTick(): long;
+deRfun schedClock(): long;
+deRfun schedSleep(long ticks): long;
+deRfun schedSleepOn(long tid, long ticks): long;
+deRfun schedSleeping(long tid): long;
+deRfun schedTimerTick(): long;
+deRfun schedPreemptDisable(long tid): long;
+deRfun schedPreemptEnable(long tid): long;
+deRfun schedNeedResched(long tid): long;
+deRfun schedPreemptCount(long tid): long;
+deRfun schedPick(long cpu): long;
+/* 缺省策略 0 时，选出的线程与 schedPick 相同。
+   FIFO/RR 的 usedMs 到 950 后先入队，成功才把 current 清成 0。入队失败不改 current。
+   调度钟跨过这次 1000ms 周期边界之前，后面的每一次调用都不把这枚线程设成 current。
+   跨过之后 usedMs 清零，它才可以再被装上。 */
+deRfun schedSchedule(long cpu): long;
+/* 自检记下的 current。0 是 950 之后、跨过 1000 之前那次调度；1 是跨过 1000 之后。还没记到是 -1。 */
+deRfun schedHoldSeen(long which): long;
+/* 只接受 0 普通、1 FIFO、2 RR。其它策略号返回 -22。缺省仍是 0。 */
+deRfun schedSetPolicy(long tid, long policy): long;
+/* P2b waitqueue：seq 快照 + 入队后条件重检，覆盖丢唤醒。 */
+deRfun waitqReset(): void;
+deRfun waitqSeq(long queue): long;
+deRfun waitqWait(long queue, long tid, long expected): long;
+deRfun waitqSleep(long queue, long tid, long ticks, long expected): long;
+deRfun waitqWake(long queue, long count): long;
+deRfun waitqTimer(long queue, long now): long;
+deRfun waitqWoken(long queue, long tid): long;
+deRfun waitqRemove(long queue, long tid): long;
+deRfun waitqWaiting(long queue): long;
+deRfun waitqLock(long owner): long;
+deRfun waitqUnlock(long owner): long;
+deRfun schedLock(long owner): long;
+deRfun schedUnlock(long owner): long;
+deRfun irqControllerLock(long owner): long;
+deRfun irqControllerUnlock(long owner): long;

@@ -1,0 +1,21 @@
+/* 只等驱动把重播种标记写进见证区。
+   向量 52 的重播种在 Kernel/Drv/rng.obr。入口在分发文件，不在这里。
+   不读 DATA，不抽 FIFO。 */
+import memory;
+import obr.os;
+
+const long Witness = 630030000L;
+
+deRfun main(): int {
+  long guard = 0L;
+  while (memory::load64(Witness) == 0L) {
+    guard = guard + 1L;
+    if (guard > 4096L) {
+      memory::store64(2L, Witness);
+      obr::os::yield();
+      return 1;
+    }
+  }
+  obr::os::yield();
+  return 0;
+}

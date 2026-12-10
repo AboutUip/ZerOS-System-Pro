@@ -1,0 +1,30 @@
+/* 把十进制字符串收成有符号 long，或把 long 写成十进制字符串。
+   不替换 obr.file、obr.text、obr.fmt、obr.io、obr.proc、obr.path：
+   它们已有的入口签名保持原样。
+   也不改 obr.sys、obr.os、obr.base。
+   入参是字符串或 long，不是窗口里的八位组，调用方不传 home。
+   只认十进制。开头的一个正号或负号算正常数字。
+   不认十六进制、下划线、空白和小数点。
+   这一片不是整库升级。 */
+namespace obr {
+namespace num {
+/* parse 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Empty 是 21：空串，或只有一个正负号、后面没有数字。
+   NotDigit 是 22：出现了不是十进制数字的标量。正负号只允许在开头有一个。
+   Overflow 是 23：绝对值放不进有符号 64 位 long。
+   21、22、23 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把状态拼成负数。 */
+enum Status : long {
+  Empty = 21,
+  NotDigit = 22,
+  Overflow = 23
+}
+/* 把 text 按十进制读成 long。开头可以有一个 '+' 或 '-'。
+   空输入是 Empty。不是十进制数字是 NotDigit。放不进有符号 64 位是 Overflow。
+   调用方用 try 接。text 不失败。 */
+@Fails deRfun parse(string text): long;
+/* 把 value 写成十进制。0 是 "0"。负数带减号，正数不带加号。
+   每个 long 都写得出来，所以这一条不失败。 */
+deRfun text(long value): string;
+}
+}

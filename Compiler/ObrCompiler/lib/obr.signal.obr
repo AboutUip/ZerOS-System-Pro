@@ -1,0 +1,257 @@
+/* 开发者问一个进程在不在，或把一个信号交给一个进程，或读出调用者自己的待处理信号位，或清掉调用者自己的一个待处理位，或换上调用者自己的阻塞掩码并交回上一字，或忽略调用者自己的一个信号，或把调用者自己的一个信号放回默认，或把调用者自己的一个信号标成用户态处理。
+   调用方写 probe(pid)、post(pid, sig)、pending()、clear(sig)、mask(bits)、ignore(sig)、usual(sig) 或 hand(sig)，不写 home，也不写系统调用号。
+   probe 用信号 0 问进程在不在，不置待处理位。这一函数保持原样。
+   post 只做一件事：把 1 到 62 里的一个信号交给一个进程。
+   pending 只做一件事：读出调用者自己的待处理信号位。
+   信号 0 不从 post 送出。不改进程，不读会话，不读进程组。
+   不改 obr.sys、obr.proc、obr.sid、obr.live、obr.group 的签名。
+   系统调用 62 留给 probe 和 post。系统调用 138 留给 pending。系统调用 139 留给 clear。号码都留在这一模块。
+   probe 和 post 的进程号放在第一个参数，原样送入，包括负数。调用前不比较、不拒绝。
+   调用方看不见 home，这一层也不取 home。
+   probe 和 post 在内核交回 0 时直接返回，不把这个 0 交给调用方。
+   内核交回 -3 时失败，状态是 Missing。交回 -22 时失败，状态是 Argument。
+   其余负数收成 Denied。不另加状态。probe、post 和 clear 都用这三档。
+   pending 把系统调用 138 的返回值原样交回。六个参数都是 0。
+   这一字是待处理位掩码，不是状态码。0 表示没有待处理信号，照样返回，不抛出。
+   pending 不失败，不另设状态。
+   clear 只做一件事：清掉调用者自己的一个待处理位。信号号放在第一个参数，原样送入，包括 0 和负数。
+   调用前不比较、不拒绝。后五个参数是 0。
+   内核交回 0 时直接返回。这一位已经清掉；原来就是清的，内核仍交回 0。
+   信号低于 1 或高于 62 时内核交回 -22，收成 Argument。交回 -3 收成 Missing。
+   其余负数收成 Denied。不另加状态。
+   mask 只做一件事：换上调用者自己的阻塞掩码，并交回换上之前的那一字。
+   系统调用 114 留给 mask。第一个参数是 0，第二个参数是新掩码。
+   新掩码原样送入，包括 0 和负数。调用前不比较、不拒绝。后四个参数是 0。
+   整字换上，不是在旧掩码上加一位。第二个参数之后的那个 0 表示不把旧掩码另写进缓冲区。
+   内核交回非负数时，这个 long 就是上一字。0 是空掩码，照样返回，不抛出。
+   交回 -22 收成 Argument。交回 -3 收成 Missing。其余负数收成 Denied。不另加状态。
+   pending、clear、probe、post 的函数体和签名保持原样。
+   ignore 只做一件事：忽略调用者自己的一个信号。系统调用 137 的动作 1 留给 ignore。
+   第一个参数是信号号，原样送入，包括 0 和负数。调用前不比较、不拒绝。
+   第二个参数是 1。后四个参数是 0。137 和 1 留在这一模块。
+   这一次只忽略这一个信号。不使用动作 0，也不使用动作 2。
+   内核交回 0 时直接返回。交回 -22 收成 Argument。交回 -3 收成 Missing。
+   其余负数收成 Denied。不另加状态。
+   mask、clear、pending、probe、post 的函数体和签名保持原样。
+   usual 只做一件事：把调用者自己的一个信号放回默认。系统调用 137 的动作 0 留给 usual。
+   第一个参数是信号号，原样送入，包括 0 和负数。调用前不比较、不拒绝。
+   第二个参数是 0。后四个参数是 0。137 和 0 留在这一模块。
+   这一次只把这一个信号放回默认。动作 1 和动作 2 不从这里送出。
+   内核交回 0 时直接返回。交回 -22 收成 Argument。交回 -3 收成 Missing。
+   其余负数收成 Denied。不另加状态。
+   ignore、mask、clear、pending、probe、post 的函数体和签名保持原样。
+   hand 只做一件事：把调用者自己的一个信号标成用户态处理。系统调用 137 的动作 2 留给 hand。
+   第一个参数是信号号，原样送入，包括 0 和负数。调用前不比较、不拒绝。
+   第二个参数是 2。后四个参数是 0。137 和 2 留在这一模块。
+   调用方不传函数。没有函数指针参数。动作 0 和动作 1 不从这里送出。
+   内核交回 0 时直接返回。已处理位置上；忽略位若原来有，已经清掉。
+   交回 -22 收成 Argument。交回 -3 收成 Missing。其余负数收成 Denied。不另加状态。
+   usual、ignore、mask、clear、pending、probe、post 的函数体和签名保持原样。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.signal;
+import obr.sys;
+
+@Fails deRfun obr::signal::probe(long pid): void {
+  /* (1) 进程号原样送进去。负数在这里不比较、不拒绝。
+     低于 1、高于 512、槽对不上，都交给系统调用 62。
+     信号号只有 0。后四个参数也是 0。62 和 0 留在这一模块。 */
+  long status = obr::sys::invoke(62L, pid, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 0 表示信号是 0，并且这一格就是这个进程。
+     内核不置待处理位。直接返回。不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -3 是这一格不是这个进程。收成这一片的 Missing，号码 50。
+     -3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (4) -22 是进程号低于 1、高于 512，或信号不在 0 到 62。
+     这一模块只送信号 0，所以这里是进程号。收成 Argument，号码 51。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。不另加状态。
+     不是负数的其它值没有失败可交，直接返回，不交给调用方检查。 */
+  if (status < 0L) {
+    throw fail.of(obr::signal::Status::Denied);
+  }
+  return;
+}
+
+@Fails deRfun obr::signal::post(long pid, long sig): void {
+  /* (1) 信号 0 是 probe 的问题。这里在调用前失败，状态是 Argument，号码 51。
+     不把 0 送进系统调用 62。进程号在这一支也不比较、不拒绝。 */
+  if (sig == 0L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (2) 进程号原样送进去。负数在这里不比较、不拒绝。
+     低于 1、高于 512、槽对不上、信号不在 0 到 62，都交给系统调用 62。
+     第二个参数是调用方给出的信号号。后四个参数是 0。62 留在这一模块。 */
+  long status = obr::sys::invoke(62L, pid, sig, 0L, 0L, 0L, 0L);
+  /* (3) 0 表示这一格就是这个进程，并且信号在 1 到 62。
+     内核已经置上这个信号的待处理位。直接返回。不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (4) -3 是这一格不是这个进程。收成这一片的 Missing，号码 50。
+     -3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (5) -22 是进程号低于 1、高于 512，或信号不在 0 到 62。
+     收成 Argument，号码 51。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (6) 其余负数收成 Denied，号码 -1。不另加状态。
+     不是负数的其它值没有失败可交，直接返回，不交给调用方检查。 */
+  if (status < 0L) {
+    throw fail.of(obr::signal::Status::Denied);
+  }
+  return;
+}
+
+deRfun obr::signal::pending(): long {
+  /* 系统调用 138 的返回值就是调用者的待处理信号位。
+     六个参数都是 0。内核读当前进程的 procSignalPending，把这一字交回来。
+     位 1 置上表示信号 1 待处理，掩码值是 2。
+     0 表示没有待处理信号，是真实结果，照样返回，不抛出。
+     号码留在库里。不是状态码。调用方不写 home。这里不失败，不另设状态。 */
+  return obr::sys::invoke(138L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+@Fails deRfun obr::signal::clear(long sig): void {
+  /* (1) 信号号原样送进去。0 和负数在这里不比较、不拒绝。
+     低于 1、高于 62，都交给系统调用 139。
+     后五个参数是 0。139 留在这一模块。调用方不写 home。 */
+  long status = obr::sys::invoke(139L, sig, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 0 表示这一位已经清掉。原来就是清的，内核也交回 0。
+     直接返回。不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 是信号低于 1 或高于 62。收成已有的 Argument，号码 51。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (4) -3 收成已有的 Missing，号码 50。-3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。不另加状态。
+     不是负数的其它值没有失败可交，直接返回，不交给调用方检查。 */
+  if (status < 0L) {
+    throw fail.of(obr::signal::Status::Denied);
+  }
+  return;
+}
+
+@Fails deRfun obr::signal::mask(long bits): long {
+  /* (1) 新掩码原样送进第二个参数。0 和负数在这里不比较、不拒绝。
+     整字换上，不是在旧掩码上加一位。
+     第一个参数是 0。后四个参数是 0，所以不把旧掩码另写进缓冲区。
+     114 留在这一模块。调用方不写 home。 */
+  long previous = obr::sys::invoke(114L, 0L, bits, 0L, 0L, 0L, 0L);
+  /* (2) 非负数是换上之前的那一字。0 是空掩码，是真实结果，照样返回，不抛出。 */
+  if (previous >= 0L) {
+    return previous;
+  }
+  /* (3) -22 是掩码为负。收成已有的 Argument，号码 51。-22 本身不交回调用方。 */
+  if (previous == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (4) -3 收成已有的 Missing，号码 50。-3 本身不交回调用方。 */
+  if (previous == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。不另加状态。 */
+  throw fail.of(obr::signal::Status::Denied);
+}
+
+@Fails deRfun obr::signal::ignore(long sig): void {
+  /* (1) 信号号原样送进第一个参数。0 和负数在这里不比较、不拒绝。
+     低于 1、高于 62，都交给系统调用 137。
+     第二个参数是 1，只表示忽略。后四个参数是 0。
+     137 和 1 留在这一模块。调用方不写 home。 */
+  long status = obr::sys::invoke(137L, sig, 1L, 0L, 0L, 0L, 0L);
+  /* (2) 0 表示这一信号的忽略位已经置上。直接返回。
+     不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 是信号低于 1 或高于 62。收成已有的 Argument，号码 51。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (4) -3 收成已有的 Missing，号码 50。-3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。不另加状态。
+     不是负数的其它值没有失败可交，直接返回，不交给调用方检查。 */
+  if (status < 0L) {
+    throw fail.of(obr::signal::Status::Denied);
+  }
+  return;
+}
+
+@Fails deRfun obr::signal::usual(long sig): void {
+  /* (1) 信号号原样送进第一个参数。0 和负数在这里不比较、不拒绝。
+     低于 1、高于 62，都交给系统调用 137。
+     第二个参数是 0，只表示放回默认。后四个参数是 0。
+     137 和 0 留在这一模块。调用方不写 home。 */
+  long status = obr::sys::invoke(137L, sig, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 0 表示这一信号已经回到默认。忽略位和已处理位都清掉。
+     直接返回。不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 是信号低于 1 或高于 62。收成已有的 Argument，号码 51。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (4) -3 收成已有的 Missing，号码 50。-3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。不另加状态。
+     不是负数的其它值没有失败可交，直接返回，不交给调用方检查。 */
+  if (status < 0L) {
+    throw fail.of(obr::signal::Status::Denied);
+  }
+  return;
+}
+
+@Fails deRfun obr::signal::hand(long sig): void {
+  /* (1) 信号号原样送进第一个参数。0 和负数在这里不比较、不拒绝。
+     低于 1、高于 62，都交给系统调用 137。
+     第二个参数是 2，只表示交给用户态处理。后四个参数是 0。
+     137 和 2 留在这一模块。调用方不写 home，也不传函数。 */
+  long status = obr::sys::invoke(137L, sig, 2L, 0L, 0L, 0L, 0L);
+  /* (2) 0 表示这一信号已经标成用户态处理。已处理位置上。
+     忽略位若原来有，已经清掉。直接返回。不把这个 0 交给调用方去检查。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 是信号低于 1 或高于 62。收成已有的 Argument，号码 51。
+     -22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::signal::Status::Argument);
+  }
+  /* (4) -3 收成已有的 Missing，号码 50。-3 本身不交回调用方。 */
+  if (status == -3L) {
+    throw fail.of(obr::signal::Status::Missing);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。不另加状态。
+     不是负数的其它值没有失败可交，直接返回，不交给调用方检查。 */
+  if (status < 0L) {
+    throw fail.of(obr::signal::Status::Denied);
+  }
+  return;
+}

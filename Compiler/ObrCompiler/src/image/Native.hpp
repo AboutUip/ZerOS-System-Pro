@@ -31,6 +31,12 @@ std::vector<std::uint8_t> nativeScaled(int opcode, int reg, int base, int index,
  */
 std::vector<std::uint8_t> nativeLea(int dest, int base, int index, int scale, int disp);
 
+/**
+ * lea 目的, [基址 + 位移]。没有变址。位移是有符号 32 位。
+ * 基址低 3 位是 4 时编不出（需要 SIB）。编不出时返回空。
+ */
+std::vector<std::uint8_t> nativeLeaBase(int dest, int base, int disp);
+
 /** 核对上面几个编码器是否写出登记表里的样例字节。失败返回 false。 */
 bool nativeEncodeSelfCheck();
 

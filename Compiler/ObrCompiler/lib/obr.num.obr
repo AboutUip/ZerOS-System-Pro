@@ -1,0 +1,99 @@
+/* 把十进制字符串收成有符号 long，或把 long 写成十进制字符串。
+   调用方只给字符串或整数，不写 home，也不写八位组。
+   这一文件不读文件，不画画面，不调用系统，不碰窗口。
+   不 import obr.sys、obr.os 或 memory，也不改别的库的签名。
+   只认十进制数字。开头可以有一个正号或负号。
+   十六进制、下划线、空白和小数点都不是数字。
+   空串，或只有正负号，是空输入。放不进有符号 64 位就失败，不绕回。
+   0 写成 "0"。负数带减号。正数不写加号。
+   一位数最多二十来个，一次调用里做完，不按字节让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.num;
+
+/* 有符号 64 位的最小值。9223372036854775808 本身写不进 long，
+   所以从最大值再减一。解析时往负数累加，才能装下这一个值。 */
+private deRfun numMin(): long {
+  return 0L - 9223372036854775807L - 1L;
+}
+
+@Fails deRfun obr::num::parse(string text): long {
+  /* (1) 先看开头。空串还不读标量。一个正号或一个负号只算符号，
+     后面必须还有数字。只有符号，和空串一样是空输入。 */
+  long count = (long)length(text);
+  long index = 0L;
+  long neg = 0L;
+  if (count > 0L) {
+    char head = text[0L];
+    if (head == '+') {
+      index = 1L;
+    } else {
+      if (head == '-') {
+        neg = 1L;
+        index = 1L;
+      }
+    }
+  }
+  if (index >= count) {
+    throw fail.of(obr::num::Status::Empty);
+  }
+  /* (2) 往负数上累加。最小值的商是向零取的，余数跟着被除数，是 -8。
+     所以贴着这条边界时，最后一位最多是 8。再大就放不进 long，这里就停，
+     不先乘出绕回去的数。前导零不改变数值，仍按这一位一位收。 */
+  long floor = numMin();
+  long limit = floor / 10L;
+  long tail = 0L - (floor % 10L);
+  long acc = 0L;
+  while (index < count) {
+    long code = text[index];
+    if (code < (long)'0' || code > (long)'9') {
+      throw fail.of(obr::num::Status::NotDigit);
+    }
+    long digit = code - (long)'0';
+    if (acc < limit) {
+      throw fail.of(obr::num::Status::Overflow);
+    }
+    if (acc == limit && digit > tail) {
+      throw fail.of(obr::num::Status::Overflow);
+    }
+    acc = (acc * 10L) - digit;
+    index = index + 1L;
+  }
+  /* (3) 没有负号时把累加值取反。最小值取反会超出正数上限，单独拒绝。
+     有负号时累加值本身就是结果，最小值从这里原样返回。 */
+  if (neg == 0L) {
+    if (acc == floor) {
+      throw fail.of(obr::num::Status::Overflow);
+    }
+    acc = 0L - acc;
+  }
+  return acc;
+}
+
+deRfun obr::num::text(long value): string {
+  /* 0 不进循环，避免写出空串。最小值不能先变成正数，直接给出那一串。 */
+  if (value == 0L) {
+    return "0";
+  }
+  if (value == numMin()) {
+    return "-9223372036854775808";
+  }
+  long neg = 0L;
+  if (value < 0L) {
+    value = 0L - value;
+    neg = 1L;
+  }
+  string digits = "0123456789";
+  string out = "";
+  while (value > 0L) {
+    long digit = value % 10L;
+    value = value / 10L;
+    /* 取出一个数位的字符串，再接到更高位前面。拼接的两边都是字符串。 */
+    string piece = digits.sub(digit, 1L);
+    out = piece + out;
+  }
+  if (neg == 1L) {
+    return "-" + out;
+  }
+  return out;
+}

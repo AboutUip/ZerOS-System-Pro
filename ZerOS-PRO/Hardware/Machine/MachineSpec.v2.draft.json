@@ -142,6 +142,11 @@
     "barIndex": 0,
     "fifoWords": 64
   },
+  "clock": {
+    "source": "host-monotonic-ns",
+    "hz": 1000000000,
+    "seed": 0
+  },
   "mmioAperture": {
     "baseBytes": 3762323456,
     "sizeBytes": 515866624,

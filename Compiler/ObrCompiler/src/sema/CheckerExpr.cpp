@@ -22,14 +22,14 @@ namespace sema {
       /* M-B：span 的 sub 子切片（-11）越界走 Plan 2 失败值；下标（Binary [）同。
          M-F：间接调用（-30）在调用点判空，空指针产生失败值（code 4）——总是可失败。 */
       if (expr.integer == -30) return true;
-      if (expr.integer < 0) return expr.integer == -21 || expr.integer == -26 || expr.integer == -11;
+      if (expr.integer < 0) return expr.integer == -21 || expr.integer == -26 || expr.integer == -11 || expr.integer == -12;
       return (*functions_)[static_cast<std::size_t>(expr.integer)].fails;
     }
     if (expr.kind == Expr::Kind::New && expr.integer >= 0) {
       return (*functions_)[static_cast<std::size_t>(expr.integer)].fails;
     }
     if (expr.kind == Expr::Kind::Binary && expr.op == Tok::LBracket) {
-      return collection(expr.kids[0].type) || expr.kids[0].type == TypeKind::Span;
+      return collection(expr.kids[0].type) || expr.kids[0].type == TypeKind::Span || expr.kids[0].type == TypeKind::String;
     }
     return false;
   }
@@ -92,6 +92,7 @@ namespace sema {
       checkExpr(expr.kids[0]);
       if (expr.kids[0].kind != Expr::Kind::Name) fail("++ 和 -- 只能用于变量");
       if (!numeric(expr.kids[0].type)) fail("++ 和 -- 只能用于数值");
+      if (findEnum(expr.kids[0].typeName) != nullptr) fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
       expr.type = expr.kids[0].type;
       return;
     }
@@ -111,6 +112,14 @@ namespace sema {
       if (expr.kids[1].type == TypeKind::Span || expr.kids[2].type == TypeKind::Span) fail("三元表达式不能选 span 值");
       if (expr.kids[1].type != expr.kids[2].type) fail("三元表达式的两个分支类型必须相同");
       expr.type = expr.kids[1].type;
+      /* 两个分支都带着同一个类型名时，结果仍是这个类型。枚举因此还是枚举，不会变成裸整数。 */
+      if (!expr.kids[1].typeName.empty() && expr.kids[1].typeName == expr.kids[2].typeName) {
+        expr.typeName = expr.kids[1].typeName;
+        expr.pointee = expr.kids[1].pointee;
+        expr.alt = expr.kids[1].alt;
+        expr.altName = expr.kids[1].altName;
+        expr.volatilePointee = expr.kids[1].volatilePointee;
+      }
       return;
     }
     checkExprBinary(expr);
@@ -150,7 +159,10 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (object.type == TypeKind::List && method == "push" && expr.kids.size() == 2) {
           Expr want;
           element(want);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) fail("push 的元素类型不一致");
+          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+            rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
+            fail("push 的元素类型不一致");
+          }
           expr.integer = -20;
           expr.type = TypeKind::Void;
           return;
@@ -168,7 +180,10 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (keyed && method == "has" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) fail("has 的键类型不一致");
+          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+            rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
+            fail("has 的键类型不一致");
+          }
           expr.integer = -22;
           expr.type = TypeKind::Boolean;
           return;
@@ -176,7 +191,10 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (object.type == TypeKind::Set && method == "add" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) fail("add 的元素类型不一致");
+          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+            rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
+            fail("add 的元素类型不一致");
+          }
           expr.integer = -23;
           expr.type = TypeKind::Void;
           return;
@@ -187,6 +205,8 @@ void Checker::checkExprCollectionCall(Expr& expr) {
           fillDesc(key, object.typeName);
           fillDesc(value, object.altName);
           if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName) || !fits(expr.kids[2], value.type, value.typeName, value.alt, value.altName)) {
+            rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
+            rejectForeignEnum(value.typeName, value.type, expr.kids[2].typeName, expr.kids[2].type);
             fail("put 的键或值类型不一致");
           }
           expr.integer = -24;
@@ -196,7 +216,10 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (keyed && method == "remove" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) fail("remove 的键类型不一致");
+          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+            rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
+            fail("remove 的键类型不一致");
+          }
           expr.integer = -25;
           expr.type = TypeKind::Void;
           return;
@@ -204,7 +227,10 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (object.type == TypeKind::Map && method == "get" && expr.kids.size() == 2) {
           Expr key;
           fillDesc(key, object.typeName);
-          if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName)) fail("get 的键类型不一致");
+          if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName)) {
+            rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
+            fail("get 的键类型不一致");
+          }
           expr.integer = -26;
           element(expr);
           return;
@@ -225,6 +251,22 @@ void Checker::checkExprCollectionCall(Expr& expr) {
     }
     if (!integral(count.type) && count.type != TypeKind::Char) fail("span 构造的个数必须是整数");
     expr.type = TypeKind::Span;
+  }
+
+  /* 字符串只有 .sub(起始, 个数)（-12）。越界和下标同一条路：版本 2 接住时是失败值 code 1，没接住停机。 */
+  void Checker::checkExprStringCall(Expr& expr) {
+    if (expr.text != "sub" || expr.kids.size() != 3) fail("string 只有 sub");
+    for (std::size_t index = 1; index < expr.kids.size(); index += 1) {
+      const Expr& argument = expr.kids[index];
+      if (!integral(argument.type) && argument.type != TypeKind::Char) fail("string sub 的参数必须是整数");
+    }
+    expr.integer = -12;
+    expr.type = TypeKind::String;
+    expr.pointee = TypeKind::None;
+    expr.typeName.clear();
+    expr.alt = TypeKind::None;
+    expr.altName.clear();
+    expr.text = "sub";
   }
 
   /* M-B：span 成员调用只有 s.sub(起, 个数) 子切片（-11）。起/个数非负且起+个数 ≤ .count，
@@ -276,9 +318,14 @@ void Checker::checkExprInterfaceCall(Expr& expr) {
           for (const Function& candidate : iface->methods) {
             if (shortFunctionName(candidate.name) != expr.text || candidate.params.size() + 1 != expr.kids.size()) continue;
             for (std::size_t param = 0; param < candidate.params.size(); param += 1) {
+              if (candidate.params[param].mode != ParamMode::None && mapSubscript(expr.kids[param + 1])) {
+                fail("map 下标不能当 out/ref 实参");
+              }
               if (candidate.params[param].mode != ParamMode::None && !assignableLValue(expr.kids[param + 1])) {
                 fail("out/ref 形参的实参必须是可赋值左值");
               }
+              rejectForeignEnum(candidate.params[param].typeName, candidate.params[param].type,
+                expr.kids[param + 1].typeName, expr.kids[param + 1].type);
             }
           }
           fail(widenedCount > 1 ? "接口方法有多个匹配 " + expr.text : "接口 " + iface->name + " 没有匹配的方法 " + expr.text);
@@ -326,6 +373,11 @@ void Checker::checkExprCall(Expr& expr) {
       /* M-B：span 的成员调用只有 s.sub(起, 个数)（-11，越界走失败值）。 */
       if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::Span) {
         checkExprSpanCall(expr);
+        return;
+      }
+      /* 字符串只有 .sub(起始, 个数)（-12）。越界和下标同一条路。 */
+      if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::String) {
+        checkExprStringCall(expr);
         return;
       }
       if (expr.integer == -4 && !expr.kids.empty() && expr.kids[0].type == TypeKind::Interface) {
@@ -376,17 +428,19 @@ void Checker::checkExprCall(Expr& expr) {
       /* M-F：没有同名函数时，名字/成员可能是 fn 值——`fptr(...)`、`obj.cb(...)` 收成间接调用。
          方法回退可能往 kids 头插了 this 并改写过名字，先还原再按值解析。 */
       if (chosen < 0) {
+        const std::string triedName = expr.text;
         expr.text = plainName;
         while (expr.kids.size() > plainArgs) expr.kids.erase(expr.kids.begin());
         if (tryFnValueCall(expr, memberName)) return;
-      }
-      if (chosen < 0) {
         /* M-C：先给 out/ref 实参形状的专门诊断（bad-out-literal 口径）。
            M-D：再给 volatile 指针隐式互转的专门诊断。
-           M-F：再给 fn 失败性收窄的专门诊断。 */
+           M-F：再给 fn 失败性收窄的专门诊断。
+           枚举形参不接受裸整数，在「没有函数」之前说明。 */
         rejectOutArgShapes(expr.text, expr.kids);
         rejectVolatileArgShapes(expr.text, expr.kids);
         rejectFnArgShapes(expr.text, expr.kids);
+        rejectEnumArgs(triedName, expr.kids, 0);
+        if (triedName != plainName) rejectEnumArgs(plainName, expr.kids, 0);
         fail(widenedCount > 1 ? "调用 " + expr.text + " 有多个可加宽的函数" : "没有函数 " + expr.text);
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(chosen)];
@@ -523,6 +577,7 @@ void Checker::checkExprNew(Expr& expr) {
         }
         /* M-C：先给 out/ref 实参形状的专门诊断。 */
         rejectOutArgShapes(expr.text + "::" + expr.text, expr.kids);
+        rejectEnumArgs(ctorName, expr.kids, 1);
         fail("没有匹配的构造 " + expr.text);
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(chosen)];
@@ -648,6 +703,10 @@ void Checker::checkExprCast(Expr& expr) {
         return;
       }
       resolveType(expr.type, expr.pointee, expr.typeName);
+      /* `(枚举名)表达式` 解析期 kind 还是 None，resolveType 收成底层整数并留下枚举名。
+         结果必须带着这个名字，否则显式转换又变成裸整数，赋不回枚举。 */
+      const bool enumValueCast = expr.type != TypeKind::Ptr && findEnum(expr.typeName) != nullptr;
+      const std::string enumName = enumValueCast ? expr.typeName : std::string();
       const TypeKind source = expr.kids[0].type;
       const TypeKind target = expr.type;
       if (target == TypeKind::Ptr) {
@@ -679,6 +738,17 @@ void Checker::checkExprCast(Expr& expr) {
       expr.alt = TypeKind::None;
       expr.typeName.clear();
       expr.altName.clear();
+      if (!enumName.empty()) expr.typeName = enumName;
+      /* 字面量转枚举在这里折掉。枚举仍是编译期常数，常量转换不留下截断指令。 */
+      if (!enumName.empty()) {
+        const Expr& child = expr.kids[0];
+        if (child.kind == Expr::Kind::LitInt || child.kind == Expr::Kind::LitChar
+          || child.kind == Expr::Kind::LitBool || child.kind == Expr::Kind::LitFloat) {
+          Expr folded = castConstant(child, target);
+          folded.typeName = enumName;
+          expr = std::move(folded);
+        }
+      }
       return;
     }
 
@@ -736,11 +806,13 @@ void Checker::checkExprAssign(Expr& expr) {
       if (expr.kids[0].kind == Expr::Kind::Member && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Span) {
         fail("span 的 .data 和 .count 只读");
       }
-      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span) {
-        fail("只有 array、list 和 span 能按下标赋值");
+      if (index && expr.kids[0].kids[0].type != TypeKind::Array && expr.kids[0].kids[0].type != TypeKind::List && expr.kids[0].kids[0].type != TypeKind::Span && expr.kids[0].kids[0].type != TypeKind::Map) {
+        fail("只有 array、list、span 和 map 能按下标赋值");
       }
       /* M-B：span 下标写元素只支持 `=`（s[i] = v）；复合赋值不落到元素地址。 */
       if (index && expr.kids[0].kids[0].type == TypeKind::Span && expr.op != Tok::Assign) fail("span 下标赋值只支持 =");
+      /* 映射下标写入就是 put，只有 `=`。复合赋值要先读旧值，缺键时和 get 一样停机，这里不开放。 */
+      if (index && expr.kids[0].kids[0].type == TypeKind::Map && expr.op != Tok::Assign) fail("map 下标赋值只支持 =");
       if (expr.op == Tok::Assign) {
         const TypeKind dest = expr.kids[0].type;
         /* M-B：span 整值赋值 = 两字拷贝，同结构体的值语义（同元素类型才拷）。 */
@@ -779,11 +851,14 @@ void Checker::checkExprAssign(Expr& expr) {
           /* M-F：失败性收窄拒绝（可失败 fn 不能赋给不可失败 fn）。 */
           fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         } else if (!fits(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].alt, expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee, expr.kids[0].volatilePointee) && !(dest == TypeKind::Ptr && integral(expr.kids[1].type))) {
+          rejectForeignEnum(expr.kids[0].typeName, dest, expr.kids[1].typeName, expr.kids[1].type);
           fail("赋值类型不一致");
         }
         rejectForeignEnum(expr.kids[0].typeName, dest, expr.kids[1].typeName, expr.kids[1].type);
         if (dest == TypeKind::Ptr && expr.kids[1].type == TypeKind::Ptr) expr.pointee = expr.kids[1].pointee;
         expr.typeName = expr.kids[0].typeName;
+      } else if (findEnum(expr.kids[0].typeName) != nullptr) {
+        fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
       } else if (!numeric(expr.kids[0].type) || (expr.kids[0].type == TypeKind::Byte && expr.kids[1].type != TypeKind::Byte)) {
         fail("复合赋值的类型不合法");
       }
@@ -804,12 +879,26 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         fillDesc(expr, expr.kids[0].typeName);
         return;
       }
+      /* 集合没有下标。映射下标的键和 get 一样，不必是整数。 */
+      if (left == TypeKind::Set) fail("集合没有下标");
+      if (left == TypeKind::Map) {
+        if (expr.kids[0].pointee == TypeKind::Struct) fail("集合的键不能是结构体");
+        if (expr.kids[0].pointee == TypeKind::Union) fail("集合的键不能是 union");
+        Expr key;
+        fillDesc(key, expr.kids[0].typeName);
+        if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName)) {
+          rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
+          fail("下标的键类型不一致");
+        }
+        fillDesc(expr, expr.kids[0].altName);
+        return;
+      }
       /* M-B：span 下标取元素（步长 = 元素值宽度 = M-A alignof），越界走失败值。 */
       if (left == TypeKind::Span && (integral(right) || right == TypeKind::Char)) {
         fillDesc(expr, expr.kids[0].typeName);
         return;
       }
-      fail("下标只能用于字符串、array、list，下标必须是整数");
+      fail("下标只能用于字符串、array、list 和 map");
     }
     if (expr.op == Tok::And || expr.op == Tok::Or) {
       if (left == TypeKind::Void || right == TypeKind::Void) fail("逻辑运算不能是 void");

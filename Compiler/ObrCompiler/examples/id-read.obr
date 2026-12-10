@@ -1,0 +1,30 @@
+/* 开发者读出自己的用户号、有效用户号和组号。
+   这一次运行的进程凭证是 uid 1000、euid 1000、gid 100。
+   三个 long 必须和这组号相同。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改用户号。
+   这一片不是整库升级。
+   编译（在 Compiler/ObrCompiler）：
+   obrc examples/id-read.obr lib/obr.id.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.id;
+
+deRfun main(): int {
+  long uid = obr::id::uid();
+  long euid = obr::id::euid();
+  long gid = obr::id::gid();
+  if (uid != 1000L) {
+    return 2;
+  }
+  if (euid != 1000L) {
+    return 3;
+  }
+  if (gid != 100L) {
+    return 4;
+  }
+  return 0;
+}

@@ -1,9 +1,23 @@
 /* ZNC1 参考网卡。
-   一条 WebSocket 连接，串行 request/reply。只搬原始以太网帧，
-   不解析以太网、IP、TCP、UDP、ARP、DNS，也不管理连接和重传。
-   网络栈属于 Obr 驱动。 */
+   一条 WebSocket 连接，串行 request/reply。
+   回环、UDP 和虚拟交换机只搬原始以太网帧。
+   radio 在链路打开前只认本地扫描/连接帧，链路打开后只搬原始以太网帧。
+   不解析 ARP、ICMP、DHCP、TCP、HTTP。 */
 
 mod base64;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod bpf;
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod nl80211;
+mod radio;
+#[cfg(target_os = "linux")]
+mod radio_linux;
+#[cfg(target_os = "macos")]
+mod radio_macos;
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+mod radio_other;
+#[cfg(windows)]
+mod radio_windows;
 mod sha1;
 mod switch;
 mod wire;
@@ -62,7 +76,7 @@ fn parse_args() -> Options {
                 }
             }
             "--help" | "-h" => {
-                println!("zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|virtual:SEGMENT|loopback|udp:HOST:PORT]");
+                println!("zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|virtual:SEGMENT|loopback|udp:HOST:PORT|radio]");
                 std::process::exit(0);
             }
             _ => {
@@ -102,7 +116,7 @@ fn process(wire: &mut Wire, message: &[u8]) -> Vec<u8> {
             }
             match wire.send(payload) {
                 Ok(()) => status_reply(STATUS_OK),
-                Err(_) => status_reply(STATUS_IO),
+                Err(error) => send_status(error),
             }
         }
         OP_RECV => match wire.recv() {
@@ -113,7 +127,10 @@ fn process(wire: &mut Wire, message: &[u8]) -> Vec<u8> {
             }
             Ok(Some(_)) => status_reply(STATUS_TOO_LONG),
             Ok(None) => status_reply(STATUS_EMPTY),
-            Err(_) => status_reply(STATUS_IO),
+            Err(error) => {
+                radio::log_failure(&error.to_string());
+                status_reply(STATUS_IO)
+            }
         },
         OP_CONFIG => {
             let Ok(text) = std::str::from_utf8(payload) else {
@@ -121,7 +138,7 @@ fn process(wire: &mut Wire, message: &[u8]) -> Vec<u8> {
             };
             match wire.configure(text) {
                 Ok(()) => status_reply(STATUS_OK),
-                Err(_) => status_reply(STATUS_BAD_ARG),
+                Err(error) => config_status(error),
             }
         }
         OP_PING => status_reply(STATUS_OK),
@@ -129,15 +146,59 @@ fn process(wire: &mut Wire, message: &[u8]) -> Vec<u8> {
     }
 }
 
+fn send_status(error: std::io::Error) -> Vec<u8> {
+    if error.kind() == std::io::ErrorKind::InvalidInput {
+        return status_reply(STATUS_BAD_ARG);
+    }
+    radio::log_failure(&error.to_string());
+    status_reply(STATUS_IO)
+}
+
+fn config_status(error: wire::ConfigureError) -> Vec<u8> {
+    match error {
+        wire::ConfigureError::BadArg(_) => status_reply(STATUS_BAD_ARG),
+        wire::ConfigureError::Io(text) => {
+            radio::log_failure(&text);
+            status_reply(STATUS_IO)
+        }
+    }
+}
+
+#[cfg(test)]
 fn process_virtual(switch: &Arc<Mutex<VirtualSwitch>>, port: usize, message: &[u8]) -> Vec<u8> {
+    let mut radio = None;
+    dispatch(switch, port, &mut radio, message)
+}
+
+fn dispatch(
+    switch: &Arc<Mutex<VirtualSwitch>>,
+    port: usize,
+    radio_port: &mut Option<radio::Radio>,
+    message: &[u8],
+) -> Vec<u8> {
     let Some((&op, payload)) = message.split_first() else {
         return status_reply(STATUS_BAD_ARG);
     };
     match op {
-        OP_INFO => info_reply_values(WIRE_VIRTUAL),
+        OP_INFO => {
+            if radio_port.is_some() {
+                info_reply_values(radio::KIND)
+            } else {
+                info_reply_values(WIRE_VIRTUAL)
+            }
+        }
         OP_SEND => {
             if payload.is_empty() || payload.len() > FRAME_MAX {
                 return status_reply(STATUS_TOO_LONG);
+            }
+            if let Some(radio) = radio_port.as_mut() {
+                return match radio.send(payload) {
+                    Ok(()) => status_reply(STATUS_OK),
+                    Err(error) => {
+                        radio::log_failure(error.text());
+                        status_reply(error.status())
+                    }
+                };
             }
             println!("virtual port {port} send {}", payload.len());
             if let Ok(mut switch) = switch.lock() {
@@ -147,6 +208,21 @@ fn process_virtual(switch: &Arc<Mutex<VirtualSwitch>>, port: usize, message: &[u
             status_reply(STATUS_IO)
         }
         OP_RECV => {
+            if let Some(radio) = radio_port.as_mut() {
+                return match radio.recv() {
+                    Ok(Some(frame)) if frame.len() <= FRAME_MAX => {
+                        let mut reply = vec![STATUS_OK];
+                        reply.extend_from_slice(&frame);
+                        reply
+                    }
+                    Ok(Some(_)) => status_reply(STATUS_TOO_LONG),
+                    Ok(None) => status_reply(STATUS_EMPTY),
+                    Err(error) => {
+                        radio::log_failure(error.text());
+                        status_reply(error.status())
+                    }
+                };
+            }
             if let Ok(mut switch) = switch.lock() {
                 return match switch.carry(port) {
                     Some(frame) if frame.len() <= FRAME_MAX => {
@@ -165,10 +241,38 @@ fn process_virtual(switch: &Arc<Mutex<VirtualSwitch>>, port: usize, message: &[u
             let Ok(text) = std::str::from_utf8(payload) else {
                 return status_reply(STATUS_BAD_ARG);
             };
+            if let Some(command) = radio::command(text) {
+                let was_radio = radio_port.is_some();
+                return match radio::apply(radio_port, command) {
+                    Ok(()) => {
+                        if !was_radio {
+                            if let Ok(mut switch) = switch.lock() {
+                                switch.drain(port);
+                            }
+                        }
+                        status_reply(STATUS_OK)
+                    }
+                    Err(error) => {
+                        if !was_radio && radio_port.is_some() {
+                            if let Ok(mut switch) = switch.lock() {
+                                switch.drain(port);
+                            }
+                        }
+                        radio::log_failure(error.text());
+                        status_reply(error.status())
+                    }
+                };
+            }
             println!("virtual port {port} config {}", text.trim());
             if let Ok(mut switch) = switch.lock() {
                 return match switch.configure_port(port, text) {
-                    Ok(()) => status_reply(STATUS_OK),
+                    Ok(()) => {
+                        if radio_port.is_some() {
+                            *radio_port = None;
+                            switch.drain(port);
+                        }
+                        status_reply(STATUS_OK)
+                    }
                     Err(()) => status_reply(STATUS_BAD_ARG),
                 };
             }
@@ -200,6 +304,7 @@ fn handle_client_virtual(
         Err(_) => return Ok(()),
     };
     println!("virtual port {port} open");
+    let mut radio_port = None;
     let result = loop {
         let frame = match ws::read_frame(&mut stream) {
             Ok(Some(frame)) => frame,
@@ -208,7 +313,7 @@ fn handle_client_virtual(
         };
         match frame {
             ws::Frame::Binary(message) | ws::Frame::Text(message) => {
-                let reply = process_virtual(&switch, port, &message);
+                let reply = dispatch(&switch, port, &mut radio_port, &message);
                 if ws::write_binary(&mut stream, &reply).is_err() {
                     break Ok(());
                 }
@@ -509,5 +614,62 @@ mod virtual_config_tests {
         let flooded = process_virtual(&switch, extra, &[2]);
         assert_eq!(flooded[0], 0);
         assert_eq!(&flooded[1..], &unicast[1..]);
+    }
+
+    #[test]
+    fn radio_commands_stay_off_the_switch_until_the_link_frame() {
+        use std::sync::Arc;
+
+        use crate::radio::{override_host, Bss, Script};
+
+        let script = Script::new();
+        *script.scan_result.lock().expect("scan") = Ok(vec![Bss {
+            bssid: [0x10, 0x20, 0x30, 0x40, 0x50, 0x60],
+            channel: 6,
+            rssi_dbm: -40,
+            ssid: b"lab".to_vec(),
+        }]);
+        *script.data_result.lock().expect("data") = Err("raw ethernet is unavailable: test".to_string());
+        let _guard = override_host(Arc::clone(&script));
+        let switch = Arc::new(Mutex::new(VirtualSwitch::new()));
+        let (left, right) = {
+            let mut guard = switch.lock().expect("switch lock");
+            (guard.register(), guard.register())
+        };
+        let mut radio = None;
+
+        let command = [2, 0, 3, b'l', b'a', b'b'];
+        let mut bare = vec![1];
+        bare.extend_from_slice(&command);
+        assert_eq!(super::dispatch(&switch, left, &mut None, &bare), vec![0]);
+        let forwarded = super::dispatch(&switch, right, &mut None, &[2]);
+        assert_eq!(&forwarded[1..], &command);
+
+        assert_eq!(super::dispatch(&switch, left, &mut radio, b"\x03radio"), vec![0]);
+        assert_eq!(super::dispatch(&switch, left, &mut radio, &[0])[7], 3);
+        assert_eq!(super::dispatch(&switch, left, &mut radio, b"\x03radio:scan"), vec![0]);
+        let scan = super::dispatch(&switch, left, &mut radio, &[2]);
+        assert_eq!(
+            &scan[1..],
+            &[1, 0, 0x10, 0x20, 0x30, 0x40, 0x50, 0x60, 6, 0xd8, 3, b'l', b'a', b'b']
+        );
+        assert_eq!(super::dispatch(&switch, right, &mut None, &[2]), vec![1]);
+
+        assert_eq!(super::dispatch(&switch, left, &mut radio, &bare), vec![0]);
+        assert!(script.ethernet_tx.lock().expect("tx").is_empty());
+        let link = super::dispatch(&switch, left, &mut radio, &[2]);
+        assert_eq!(link, vec![0, 3, 0, 2, 0, 0, 0, 0, 0x21]);
+        assert_eq!(super::dispatch(&switch, right, &mut None, &[2]), vec![1]);
+
+        let mut ethernet = vec![1];
+        ethernet.extend_from_slice(&[0xff; 14]);
+        assert_eq!(super::dispatch(&switch, left, &mut radio, &ethernet), vec![5]);
+        assert!(script.ethernet_tx.lock().expect("tx").is_empty());
+        assert_eq!(super::dispatch(&switch, left, &mut radio, &[2]), vec![5]);
+
+        assert_eq!(super::dispatch(&switch, left, &mut radio, b"\x03virtual"), vec![0]);
+        assert!(radio.is_none());
+        assert_eq!(super::dispatch(&switch, left, &mut radio, &ethernet), vec![0]);
+        assert_eq!(super::dispatch(&switch, right, &mut None, &[2])[0], 0);
     }
 }

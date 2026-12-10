@@ -1,0 +1,3 @@
+import lone;
+
+deRfun main(): int { return 0; }

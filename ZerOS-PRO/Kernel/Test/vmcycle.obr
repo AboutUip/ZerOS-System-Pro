@@ -1,0 +1,91 @@
+/* P2c-MEM 夹具：连续映射再卸下，看页占用水位会不会抬上去。
+   做的事：开始前读一次已占用字节，接着 100 次 vmMap(8192) / vmUnmap，再读一次。
+   不做的事：不模拟缺页，不走系统调用，不分配真实用户页，也不把这一次运行写成门禁。
+   水位是 (总页数 - 空闲页数) * 4096。页位图在第一次查询时才建出来，两次查询都在它之后，
+   所以差只反映仍标成占用的页。卸下失败、水位变高，或落差超过一页，都返回非 0。 */
+import vm;
+import trap;
+
+const long VmPageBytes = 4096L;
+const long VmMapBytes = 8192L;
+const long VmCycles = 100L;
+
+/* 已占用页换算成字节。空闲页用现成的 vmFreePages，不再另记一份计数。 */
+deRfun vmOccupiedBytes(): long {
+  return (vmTotalPages() - vmFreePages()) * VmPageBytes;
+}
+
+deRfun main(): int {
+  long before = vmOccupiedBytes();
+  long round = 0L;
+  while (round < VmCycles) {
+    long mapped = vmMap(VmMapBytes);
+    if (mapped < 0L) {
+      return 1;
+    }
+    if (vmUnmap(mapped, VmMapBytes) != 0L) {
+      return 2;
+    }
+    round = round + 1L;
+  }
+  long after = vmOccupiedBytes();
+  /* 水位变高就是上升，哪怕只高一字节也不算回到起点。 */
+  if (after > before) {
+    return 3;
+  }
+  /* 下降也要落在一页以内。差是 before - after，此时 after 不会更大。 */
+  if (before - after > VmPageBytes) {
+    return 4;
+  }
+  return 0;
+}
+
+/* vm.obr 的缺页和拷贝路径会点到这些名字。
+   本夹具只做映射和卸下，不会走到这里。留下函数体，夹具才能和 vm.obr 编成同一个 ZNB1。
+   这些函数不是水位查询，也不提供缺页行为。 */
+deRfun linkMiss(long a, long b, long c, long d): long {
+  if (a == 0L && b == 0L && c == 0L && d == 0L) {
+    return -1L;
+  }
+  return -1L;
+}
+
+deRfun trapCopyFromId(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+
+deRfun trapCopyToId(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+
+deRfun trapExReady(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+
+deRfun trapExLookup(long which): long {
+  return linkMiss(which, 0L, 0L, 0L);
+}
+
+deRfun trapCopyFault(long which, long address): long {
+  return linkMiss(which, address, 0L, 0L);
+}
+
+deRfun trapNestDepth(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+
+deRfun trapNestEnter(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+
+deRfun trapNestLeave(): long {
+  return linkMiss(0L, 0L, 0L, 0L);
+}
+
+deRfun trapLiveReg(long index): long {
+  return linkMiss(index, 0L, 0L, 0L);
+}
+
+deRfun trapLiveSet(long index, long value): long {
+  return linkMiss(index, value, 0L, 0L);
+}

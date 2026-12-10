@@ -354,6 +354,8 @@ void Generator::emitIntegerArgsDone(int extra) {
 }
 
 void Generator::emitIntegerCall(const std::string& label, const std::vector<int>& slots, const std::vector<TypeKind>& kinds) {
+  /* 普通调用会把 kSp/kFrame 写回线程栈。IRQ 入口期间这就是把线程栈改掉。 */
+  if (irqFrame_) fail("IRQ 入口不能调用会改写线程栈的函数");
   const int extra = emitIntegerArgs(slots, kinds);
   emit("call " + label);
   emitIntegerArgsDone(extra);

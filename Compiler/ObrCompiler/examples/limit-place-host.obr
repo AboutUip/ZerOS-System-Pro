@@ -1,0 +1,180 @@
+/* 沙盒替身。只和 limit-place.obr 一起编，不是库，也不进客根。
+   真实部署里这一对字由 obr.sys 的 invoke 发出系统调用 90。这里不发。
+   号码是 90、后四个参数都是 0 时才接受这次设置。
+   调用前种下：资源 3 是当前值 1、最大限制 1000；资源 0 是当前值 1、最大限制 40；资源 6 是当前值 0、最大限制 0。
+   然后读库刚刚写进缓冲区的两个字。资源号低于 0 或到了 16 时交回 -22，不改已经记下的一对。
+   当前值小于 0、最大限制小于 0，或当前值大于最大限制时，同样交回 -22，不改已经记下的一对。
+   新的最大限制高于这一号已经记下的最大限制时交回 -1，不改已经记下的一对。
+   其余记下两个字并交回 0。
+   拒绝的那一次如果改了已经记下的一对，就交回一个让例子失败的号码。
+   别的系统调用号不是这次设置。
+   原生映像从位地址 0 铺开。home 改到编译器栈下面的空档，窗口才不会写进代码。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+/* 资源表放在编译器堆结束之后。映像、窗口和栈都碰不到这一段。 */
+const long LimitPlaceBase = 150000000L;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun limitPair(long resource): long {
+  /* 每个资源两个字。当前值在前，最大限制隔 64 位。资源号只用来选格子。 */
+  return LimitPlaceBase + 256L + resource * 128L;
+}
+
+deRfun limitCur(long resource): long {
+  return memory::load64(limitPair(resource));
+}
+
+deRfun limitMax(long resource): long {
+  return memory::load64(limitPair(resource) + 64L);
+}
+
+deRfun limitPut(long resource, long cur, long maximum): void {
+  memory::store64(cur, limitPair(resource));
+  memory::store64(maximum, limitPair(resource) + 64L);
+}
+
+deRfun limitSame(long c0, long m0, long c3, long m3, long c6, long m6): long {
+  if (limitCur(0L) != c0 || limitMax(0L) != m0) {
+    return 0L;
+  }
+  if (limitCur(3L) != c3 || limitMax(3L) != m3) {
+    return 0L;
+  }
+  if (limitCur(6L) != c6 || limitMax(6L) != m6) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun limitMiss(long step): long {
+  /* 前两例必须成功。对不上时交回 -1，库会抛，例子就不能返回 0。
+     后面五例必须失败。对不上时交回 0，例子会把成功当成没对上。 */
+  if (step <= 2L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次进来先种下三对。这一步在读缓冲区和改格子之前。 */
+  if (memory::load64(LimitPlaceBase) != 1L) {
+    limitPut(0L, 1L, 40L);
+    limitPut(3L, 1L, 1000L);
+    limitPut(6L, 0L, 0L);
+    memory::store64(0L, LimitPlaceBase + 64L);
+    memory::store64(0L, LimitPlaceBase + 128L);
+    memory::store64(0L, LimitPlaceBase + 192L);
+    memory::store64(1L, LimitPlaceBase);
+  }
+  /* 别的号码不是这次设置。不改已经种下的一对。 */
+  if (nr != 90L) {
+    return -1L;
+  }
+  /* 后四个参数必须是 0。有一个不是 0 时，不接受这次调用，也不改格子。 */
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long snap0 = limitCur(0L);
+  long snapMax0 = limitMax(0L);
+  long snap3 = limitCur(3L);
+  long snapMax3 = limitMax(3L);
+  long snap6 = limitCur(6L);
+  long snapMax6 = limitMax(6L);
+  long step = memory::load64(LimitPlaceBase + 64L) + 1L;
+  memory::store64(step, LimitPlaceBase + 64L);
+  long answer = -1L;
+  long saw = 0L;
+  long seenCur = 0L;
+  long seenMax = 0L;
+  /* 低于 0 或到了 16。-22，不读两个字，也不改已经记下的一对。资源 16 和 -1 没有格子。 */
+  if (a0 < 0L || a0 >= 16L) {
+    answer = -22L;
+  } else {
+    long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+    if (a1 != expect) {
+      answer = -1L;
+    } else {
+      /* 库刚刚用 store64 写在字节地址乘 8，和字节地址乘 8 再加 64。这里按同一密度读回。 */
+      long bit = a1 * 8L;
+      seenCur = memory::load64(bit);
+      seenMax = memory::load64(bit + 64L);
+      saw = 1L;
+      long storedMax = 0L;
+      long known = 0L;
+      if (a0 == 0L) {
+        storedMax = limitMax(0L);
+        known = 1L;
+      } else if (a0 == 3L) {
+        storedMax = limitMax(3L);
+        known = 1L;
+      } else if (a0 == 6L) {
+        storedMax = limitMax(6L);
+        known = 1L;
+      }
+      if (known == 0L) {
+        answer = -1L;
+      } else if (seenCur < 0L || seenMax < 0L || seenCur > seenMax) {
+        answer = -22L;
+      } else if (seenMax > storedMax) {
+        answer = -1L;
+      } else {
+        limitPut(a0, seenCur, seenMax);
+        answer = 0L;
+      }
+    }
+  }
+  /* 拒绝以后格子必须和读之前一样。改过就让例子失败。 */
+  if (answer != 0L) {
+    if (limitSame(snap0, snapMax0, snap3, snapMax3, snap6, snapMax6) == 0L) {
+      return 0L;
+    }
+  }
+  /* 资源 16 和资源 -1 的标记必须仍是 0。写过标记就等于记下了这两个号。 */
+  if (memory::load64(LimitPlaceBase + 128L) != 0L || memory::load64(LimitPlaceBase + 192L) != 0L) {
+    return limitMiss(step);
+  }
+  /* 七次调用走完，记下的三对都是：资源 0 为 1 和 40，资源 3 为 100 和 200，资源 6 为 0 和 0。 */
+  if (limitSame(1L, 40L, 100L, 200L, 0L, 0L) == 0L) {
+    return limitMiss(step);
+  }
+  long match = 0L;
+  if (step == 1L && saw == 1L && a0 == 3L && seenCur == 100L && seenMax == 200L && answer == 0L) {
+    match = 1L;
+  }
+  if (step == 2L && saw == 1L && a0 == 6L && seenCur == 0L && seenMax == 0L && answer == 0L) {
+    match = 1L;
+  }
+  if (step == 3L && saw == 1L && a0 == 3L && seenCur == 300L && seenMax == 200L && answer == -22L) {
+    match = 1L;
+  }
+  if (step == 4L && saw == 1L && a0 == 3L && seenCur == -1L && seenMax == 200L && answer == -22L) {
+    match = 1L;
+  }
+  if (step == 5L && saw == 1L && a0 == 0L && seenCur == 10L && seenMax == 50L && answer == -1L) {
+    match = 1L;
+  }
+  if (step == 6L && saw == 0L && a0 == 16L && answer == -22L) {
+    match = 1L;
+  }
+  if (step == 7L && saw == 0L && a0 == -1L && answer == -22L) {
+    match = 1L;
+  }
+  if (match == 0L) {
+    return limitMiss(step);
+  }
+  return answer;
+}

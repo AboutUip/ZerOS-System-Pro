@@ -1,0 +1,60 @@
+/* 开发者按审计记录下标读出第二个参数。
+   沙盒替身把种下的条数当作 4。系统调用 120：下标 0 在字节偏移 32 写 33 并交回 0，
+   下标 3 在字节偏移 32 写 44 并交回 0。
+   下标 3 若得到 33，就不是这一条的第二个参数。33 只属于下标 0。
+   下标 -1 和下标 4 交回 -22，arg1 必须失败，而且是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 count，不改 seq，不改 pid，不改 kind，不改 arg0，也不改已有签名。只取字节偏移 32 的那个字。
+   这一片不为 33 或 44 另起名字。不计算槽号。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/audit-arg1.obr examples/audit-arg1-host.obr lib/obr.audit.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/audit-arg1.obr lib/obr.audit.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.audit;
+
+deRfun main(): int {
+  try {
+    long first = obr::audit::arg1(0L);
+    if (first != 33L) {
+      return 2;
+    }
+    long fourth = obr::audit::arg1(3L);
+    /* 33 只属于下标 0。下标 3 得到 33，就是读错了字，或沿用了上一条。 */
+    if (fourth == 33L) {
+      return 8;
+    }
+    if (fourth != 44L) {
+      return 3;
+    }
+    try {
+      /* 负数下标必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::audit::arg1(-1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::audit::Status] status = (obr::audit::Status)bad.code;
+      if (status != obr::audit::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 到达种下的条数 4。成功返回说明没有收成 Missing。 */
+      obr::audit::arg1(4L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::audit::Status] status = (obr::audit::Status)bad.code;
+      if (status != obr::audit::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

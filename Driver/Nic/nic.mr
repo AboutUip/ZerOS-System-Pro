@@ -15,7 +15,8 @@ deRfun info(long* frameMax, long* queueDepth, long* wireKind): long;
    port 是 16 位端口。loopback/virtual 时后两项忽略。0 是成功。
    裸 virtual 用 mode 2。段名不写进这 8 个八位组。 */
 deRfun configure(long mode, long address, long port): long;
-/* 把 "virtual:NAME" 原样送进已有的字符串配置。控制字仍是 8 个八位组，名字不在里面。
+/* 把一段文本原样送进已有的字符串配置。控制字仍是 8 个八位组，正文不在里面。
+   virtual:NAME 选择虚拟段。radio、radio:scan、radio:link 是主机射频命令，三者必须整段相等。
    0 成功，7 文本不是这条通道。 */
 deRfun configureText(string text): long;
 }

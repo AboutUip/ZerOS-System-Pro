@@ -1,0 +1,586 @@
+/* 界面库的函数体。布局、对齐、字宽、插值、颜色、命中是普通整数运算。
+   显卡、剪裁、query、端口用 __zap__，助记符与现在的编译器发射一致。
+   普通函数会建帧，r4、r5 不再是参数，非 void 的收尾还会把 r0 写成 0。
+   所以叶子只读 r1、r2、r3、r6；要带回的结果先写进调用方的静态字。 */
+import obr.ui;
+
+/* 和编译器里的 uiFault 一样，除以 0 停机。 */
+private deRfun uiFail(long value): long {
+  long zero = 0L;
+  return value / zero;
+}
+
+/* 原点、阴影、帧和按键共用这一份。下标：
+   0、1 原点，2 栈深，3 起每层两个字、共 32 层，
+   67 到 71 是阴影的 dx、dy、层数、颜色、透明度，
+   72 帧计数，73 到 76 是按键的是否扫过、端口、是否见过、完成次数。 */
+private deRfun uiStateWord(long index, long write, long value): long {
+  static array[long] cells = new array[long](96);
+  if (write != 0L) {
+    cells[index] = value;
+    return value;
+  }
+  return cells[index];
+}
+
+private deRfun uiOx(): long {
+  return uiStateWord(0L, 0L, 0L);
+}
+
+private deRfun uiOy(): long {
+  return uiStateWord(1L, 0L, 0L);
+}
+
+/* 0xRRGGBB 拆成四个 0 到 1 的浮点，再 gpu.accel 操作 6。255.0 的位型是 4643176031446892544。 */
+private deRfun uiInk(long color, long alpha): void {
+  __zap__ {
+    or r6, r1, r1
+    or r3, r2, r2
+    place r5, 65536
+    div r0, r6, r5
+    itof r5, r0
+    place r0, 4643176031446892544
+    fdiv r0, r5, r0
+    or r1, r0, r0
+    place r5, 256
+    div r0, r6, r5
+    place r5, 256
+    mod r0, r0, r5
+    itof r5, r0
+    place r0, 4643176031446892544
+    fdiv r0, r5, r0
+    or r2, r0, r0
+    place r5, 256
+    mod r0, r6, r5
+    itof r5, r0
+    place r0, 4643176031446892544
+    fdiv r0, r5, r0
+    or r4, r0, r0
+    itof r0, r3
+    place r5, 4643176031446892544
+    fdiv r0, r0, r5
+    or r3, r4, r4
+    or r4, r0, r0
+    place r0, 6
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+/* 高在第六个参数，进 r6。r4、r5 留给建帧。四个整数先 itof，再按操作码画。 */
+private deRfun uiFill(long x, long y, long width, long skip, long skip2, long height): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    itof r6, r6
+    or r4, r6, r6
+    place r0, 33
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+private deRfun uiEllipse(long x, long y, long width, long skip, long skip2, long height): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    itof r6, r6
+    or r4, r6, r6
+    place r0, 37
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+private deRfun uiRoundRect(long x, long y, long width, long skip, long skip2, long height): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    itof r6, r6
+    or r4, r6, r6
+    place r0, 36
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+private deRfun uiScissor(long x, long y, long width, long skip, long skip2, long height): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    itof r6, r6
+    or r4, r6, r6
+    place r0, 2
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+/* 操作 34 的顺序是码点、x、y、字号。字号同样放在 r6。 */
+private deRfun uiGlyphDraw(long code, long x, long y, long skip, long skip2, long size): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    itof r6, r6
+    or r4, r6, r6
+    place r0, 34
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+/* 操作 43。源 y、目的 y、高在 r1 到 r3，宽在 r6。 */
+private deRfun uiBand(long srcY, long dstY, long height, long skip, long skip2, long width): void {
+  __zap__ {
+    itof r1, r1
+    itof r2, r2
+    itof r3, r3
+    itof r6, r6
+    or r4, r6, r6
+    place r0, 43
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+private deRfun uiCorner(long radius): void {
+  __zap__ {
+    itof r1, r1
+    place r2, 0
+    itof r2, r2
+    place r3, 0
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 35
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+/* 结果先写进调用方的静态字。r1、r2、r3 在建帧之后还在。 */
+/* 座位 3。字段在 r1，静态字地址在 r2，query 的结果写回去。 */
+private deRfun uiQuery(long field, long* slot): void {
+  __zap__ {
+    or r6, r2, r2
+    or r2, r1, r1
+    place r1, 3
+    place r3, 0
+    query r0, r1, r2, r3
+    sti.64 r0, r6
+  }
+}
+
+private deRfun uiWriteState(long port, long* slot): void {
+  __zap__ {
+    port.state r0, r1
+    sti.64 r0, r2
+  }
+}
+
+private deRfun uiWriteChar(long port, long index, long* slot): void {
+  __zap__ {
+    port.char r0, r1, r2
+    sti.64 r0, r3
+  }
+}
+
+private deRfun uiWriteWord(long port, long word, long* slot): void {
+  __zap__ {
+    or r6, r3, r3
+    or r3, r2, r2
+    place r2, 1
+    xchg r1, r2, r3
+    or r0, r3, r3
+    sti.64 r0, r6
+  }
+}
+
+private deRfun uiPortState(long port): long {
+  static long slot = 0L;
+  uiWriteState(port, &slot);
+  return slot;
+}
+
+private deRfun uiPortChar(long port, long index): long {
+  static long slot = 0L;
+  uiWriteChar(port, index, &slot);
+  return slot;
+}
+
+private deRfun uiKeyWord(long port, long word): long {
+  static long slot = 0L;
+  uiWriteWord(port, word, &slot);
+  return slot;
+}
+
+private deRfun uiChannel(long channel): long {
+  if (channel < 0L) return 0L;
+  if (channel > 255L) return 255L;
+  return channel;
+}
+
+/* Enter 的小端标量，字节是 E n t e r。 */
+private deRfun uiEnterName(): long {
+  return 491328400965L;
+}
+
+private deRfun uiTextRun(long x, long y, long size, long step, string value): void {
+  long count = (long)length(value);
+  long index = 0L;
+  long cursor = x;
+  while (index < count) {
+    uiGlyphDraw((long)value[index], cursor, y, 0L, 0L, size);
+    cursor = cursor + step;
+    index = index + 1L;
+  }
+}
+
+deRfun obr::ui::pad(long edge, long amount): long {
+  return edge + amount;
+}
+
+deRfun obr::ui::span(long start, long step, long index): long {
+  return start + index * step;
+}
+
+deRfun obr::ui::alignStart(long origin, long space, long item): long {
+  return origin;
+}
+
+deRfun obr::ui::alignCenter(long origin, long space, long item): long {
+  return origin + (space - item) / 2L;
+}
+
+deRfun obr::ui::alignEnd(long origin, long space, long item): long {
+  return origin + (space - item);
+}
+
+deRfun obr::ui::align(long origin, long space, long item, long mode): long {
+  if (mode < 0L || mode > 2L) return uiFail(mode);
+  if (mode == 0L) return origin;
+  long gap = space - item;
+  if (mode == 1L) gap = gap / 2L;
+  return origin + gap;
+}
+
+deRfun obr::ui::advance(long size): long {
+  if (size < 1L) return uiFail(size);
+  if (size < 2L) return 1L;
+  return size / 2L + 1L;
+}
+
+deRfun obr::ui::textWidth(long size, string text): long {
+  return (long)length(text) * obr::ui::advance(size);
+}
+
+deRfun obr::ui::textWidth(long size, long tracking, string text): long {
+  long step = obr::ui::advance(size);
+  if (step + tracking < 1L) return uiFail(step);
+  long count = (long)length(text);
+  if (count == 0L) return 0L;
+  return count * step + (count - 1L) * tracking;
+}
+
+deRfun obr::ui::lerp(long from, long to, long numer, long denom): long {
+  if (denom == 0L) return uiFail(denom);
+  if (numer <= 0L) return from;
+  if (numer >= denom) return to;
+  return from + ((to - from) * numer) / denom;
+}
+
+deRfun obr::ui::ease(long from, long to, long numer, long denom): long {
+  if (denom == 0L) return uiFail(denom);
+  if (numer <= 0L) return from;
+  if (numer >= denom) return to;
+  long square = numer * numer;
+  long curve = 3L * denom - 2L * numer;
+  long span = to - from;
+  long cube = (denom * denom) * denom;
+  return from + ((curve * square) * span) / cube;
+}
+
+deRfun obr::ui::meter(long span, long value, long maximum): long {
+  if (span < 0L || maximum < 1L) return uiFail(span);
+  if (value <= 0L) return 0L;
+  if (value >= maximum) return span;
+  return (span * value) / maximum;
+}
+
+deRfun obr::ui::rgb(long red, long green, long blue): long {
+  long redByte = uiChannel(red);
+  long greenByte = uiChannel(green);
+  long blueByte = uiChannel(blue);
+  return redByte * 65536L + greenByte * 256L + blueByte;
+}
+
+deRfun obr::ui::title(long size): long {
+  if (size < 1L) return uiFail(size);
+  return size + 8L;
+}
+
+deRfun obr::ui::below(long top, long size): long {
+  return top + obr::ui::title(size);
+}
+
+deRfun obr::ui::hit(long x, long y, long left, long top, long width, long height): long {
+  if (width < 1L || height < 1L) return 0L;
+  if (x < left || y < top) return 0L;
+  if (x >= left + width || y >= top + height) return 0L;
+  return 1L;
+}
+
+/* 颜色在 r1，透明度在 r2。先操作 3 设清屏色，再操作 5、掩码 1 清颜色。 */
+deRfun obr::ui::clear(long color, long alpha): void {
+  __zap__ {
+    or r6, r1, r1
+    or r3, r2, r2
+    place r5, 65536
+    div r0, r6, r5
+    itof r5, r0
+    place r0, 4643176031446892544
+    fdiv r0, r5, r0
+    or r1, r0, r0
+    place r5, 256
+    div r0, r6, r5
+    place r5, 256
+    mod r0, r0, r5
+    itof r5, r0
+    place r0, 4643176031446892544
+    fdiv r0, r5, r0
+    or r2, r0, r0
+    place r5, 256
+    mod r0, r6, r5
+    itof r5, r0
+    place r0, 4643176031446892544
+    fdiv r0, r5, r0
+    or r4, r0, r0
+    itof r0, r3
+    place r5, 4643176031446892544
+    fdiv r0, r0, r5
+    or r3, r4, r4
+    or r4, r0, r0
+    place r0, 3
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+    place r1, 1
+    itof r1, r1
+    place r2, 0
+    itof r2, r2
+    place r3, 0
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 5
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+deRfun obr::ui::shift(long srcY, long dstY, long height, long width): void {
+  uiBand(srcY, dstY, height, 0L, 0L, width);
+}
+
+deRfun obr::ui::rect(long x, long y, long width, long height, long color, long alpha): void {
+  uiInk(color, alpha);
+  uiFill(x + uiOx(), y + uiOy(), width, 0L, 0L, height);
+}
+
+deRfun obr::ui::round(long x, long y, long width, long height, long radius, long color, long alpha): void {
+  uiInk(color, alpha);
+  uiCorner(radius);
+  uiRoundRect(x + uiOx(), y + uiOy(), width, 0L, 0L, height);
+}
+
+deRfun obr::ui::ellipse(long x, long y, long width, long height, long color, long alpha): void {
+  uiInk(color, alpha);
+  uiEllipse(x + uiOx(), y + uiOy(), width, 0L, 0L, height);
+}
+
+deRfun obr::ui::bar(long x, long y, long width, long height, long radius, long value, long maximum, long track, long fill, long alpha): void {
+  if (width < 0L || height < 0L || radius < 0L || maximum < 1L) {
+    uiFail(width);
+    return;
+  }
+  long filled = obr::ui::meter(width, value, maximum);
+  obr::ui::round(x, y, width, height, radius, track, alpha);
+  if (filled != 0L) {
+    obr::ui::round(x, y, filled, height, radius, fill, alpha);
+  }
+}
+
+deRfun obr::ui::glyph(long code, long x, long y, long size, long color, long alpha): void {
+  long px = x + uiOx();
+  long py = y + uiOy();
+  long count = uiStateWord(69L, 0L, 0L);
+  long layer = count;
+  while (layer > 0L) {
+    long fade = uiStateWord(71L, 0L, 0L) * (count - layer + 1L) / count;
+    uiInk(uiStateWord(70L, 0L, 0L), fade);
+    uiGlyphDraw(code, px + layer * uiStateWord(67L, 0L, 0L), py + layer * uiStateWord(68L, 0L, 0L), 0L, 0L, size);
+    layer = layer - 1L;
+  }
+  uiInk(color, alpha);
+  uiGlyphDraw(code, px, py, 0L, 0L, size);
+}
+
+deRfun obr::ui::text(long x, long y, long size, string value, long color, long alpha): void {
+  obr::ui::text(x, y, size, 0L, value, color, alpha);
+}
+
+deRfun obr::ui::text(long x, long y, long size, long tracking, string value, long color, long alpha): void {
+  long step = obr::ui::advance(size) + tracking;
+  if (step < 1L) {
+    uiFail(step);
+    return;
+  }
+  long originX = x + uiOx();
+  long originY = y + uiOy();
+  long count = uiStateWord(69L, 0L, 0L);
+  long layer = count;
+  while (layer > 0L) {
+    long fade = uiStateWord(71L, 0L, 0L) * (count - layer + 1L) / count;
+    uiInk(uiStateWord(70L, 0L, 0L), fade);
+    uiTextRun(originX + layer * uiStateWord(67L, 0L, 0L), originY + layer * uiStateWord(68L, 0L, 0L), size, step, value);
+    layer = layer - 1L;
+  }
+  uiInk(color, alpha);
+  uiTextRun(originX, originY, size, step, value);
+}
+
+deRfun obr::ui::shadow(long dx, long dy, long count, long color, long alpha): void {
+  if (count < 1L || count > 8L) {
+    uiFail(count);
+    return;
+  }
+  uiStateWord(67L, 1L, dx);
+  uiStateWord(68L, 1L, dy);
+  uiStateWord(69L, 1L, count);
+  uiStateWord(70L, 1L, color);
+  uiStateWord(71L, 1L, alpha);
+}
+
+deRfun obr::ui::noshadow(): void {
+  uiStateWord(69L, 1L, 0L);
+}
+
+deRfun obr::ui::clip(long x, long y, long width, long height): void {
+  __zap__ {
+    place r1, 4
+    itof r1, r1
+    place r2, 0
+    itof r2, r2
+    place r3, 0
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 23
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+  uiScissor(x + uiOx(), y + uiOy(), width, 0L, 0L, height);
+}
+
+deRfun obr::ui::unclip(): void {
+  __zap__ {
+    place r1, 4
+    itof r1, r1
+    place r2, 0
+    itof r2, r2
+    place r3, 0
+    itof r3, r3
+    place r4, 0
+    itof r4, r4
+    place r0, 24
+    gpu.accel r6, r0, r1, r2, r3, r4
+    or r0, r6, r6
+  }
+}
+
+deRfun obr::ui::save(): void {
+  long depth = uiStateWord(2L, 0L, 0L);
+  if (depth >= 32L) {
+    uiFail(depth);
+    return;
+  }
+  uiStateWord(3L + depth * 2L, 1L, uiOx());
+  uiStateWord(4L + depth * 2L, 1L, uiOy());
+  uiStateWord(2L, 1L, depth + 1L);
+}
+
+deRfun obr::ui::translate(long x, long y): void {
+  uiStateWord(0L, 1L, uiOx() + x);
+  uiStateWord(1L, 1L, uiOy() + y);
+}
+
+deRfun obr::ui::restore(): void {
+  long depth = uiStateWord(2L, 0L, 0L);
+  if (depth == 0L) {
+    uiFail(depth);
+    return;
+  }
+  depth = depth - 1L;
+  uiStateWord(2L, 1L, depth);
+  uiStateWord(0L, 1L, uiStateWord(3L + depth * 2L, 0L, 0L));
+  uiStateWord(1L, 1L, uiStateWord(4L + depth * 2L, 0L, 0L));
+}
+
+deRfun obr::ui::present(): void {
+  __zap__ {
+    gpu.present
+  }
+}
+
+deRfun obr::ui::width(): long {
+  static long edge = 0L;
+  uiQuery(0L, &edge);
+  return edge;
+}
+
+deRfun obr::ui::height(): long {
+  static long edge = 0L;
+  uiQuery(1L, &edge);
+  return edge;
+}
+
+deRfun obr::ui::frame(): long {
+  long tick = uiStateWord(72L, 0L, 0L) + 1L;
+  return uiStateWord(72L, 1L, tick);
+}
+
+deRfun obr::ui::key(): long {
+  if (uiStateWord(73L, 0L, 0L) == 0L) {
+    uiStateWord(73L, 1L, 1L);
+    uiStateWord(74L, 1L, -1L);
+    long index = 0L;
+    while (index < 4L) {
+      if (uiPortState(index) == 2L && uiPortChar(index, 0L) == 90L && uiPortChar(index, 1L) == 75L && uiPortChar(index, 2L) == 80L && uiPortChar(index, 3L) == 49L) {
+        uiStateWord(74L, 1L, index);
+        index = 4L;
+      }
+      if (index < 4L) index = index + 1L;
+    }
+  }
+  long port = uiStateWord(74L, 0L, 0L);
+  if (port < 0L) return 0L;
+  long done = uiKeyWord(port, 0L);
+  if (uiStateWord(75L, 0L, 0L) == 0L) {
+    uiStateWord(75L, 1L, 1L);
+    uiStateWord(76L, 1L, done);
+    return 0L;
+  }
+  if (done == uiStateWord(76L, 0L, 0L)) return 0L;
+  uiStateWord(76L, 1L, done);
+  if (uiKeyWord(port, 1L) == 1L) return 0L;
+  return uiKeyWord(port, 3L);
+}
+
+deRfun obr::ui::enter(): long {
+  if (obr::ui::key() == uiEnterName()) return 1L;
+  return 0L;
+}

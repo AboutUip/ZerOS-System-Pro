@@ -1,0 +1,8 @@
+/* 没人接住的字符串下标越界停机，rax 为 -1。编译通过。 */
+#VERSION 2
+
+deRfun main(): int {
+  string word = "ab";
+  char c = word[2];
+  return (int)c;
+}

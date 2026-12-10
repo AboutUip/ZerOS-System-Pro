@@ -1,0 +1,31 @@
+/* P2a console 输出环：256 字节环形缓冲；write(1/2) 先入环，呈现/驱动在 P2a.4 接入。
+   槽位是 64-bit 值，低 8 位是字节；不把环当 ABI，用户只经 syscall 写入。 */
+struct ConsoleRing {
+  long head;
+  long tail;
+  long count;
+  long capacity;
+}
+
+deRfun consoleInit(): long;
+deRfun consoleWrite(long value): long;
+deRfun consoleRead(): long;
+deRfun consoleCount(): long;
+/* P3 canonical TTY：输入行缓冲、行读取、键盘轮询。 */
+deRfun consoleInput(long value): long;
+deRfun consoleInputCount(): long;
+deRfun consoleReadLine(long address, long count): long;
+/* 输入环里已经有换行则为 1。不取走字节。 */
+deRfun consoleHasLine(): long;
+/* 没有更多输入。不把结束字节放进环。 */
+deRfun consoleEnded(): long;
+deRfun consoleMarkEnd(): long;
+deRfun consoleClearEnd(): long;
+deRfun consolePoll(): long;
+/* 监督核每轮喂入：先取滚轮，再把输出环收成格子。不新增系统调用。 */
+deRfun consoleFeed(): void;
+/* P3 termios 最小面：bit0 canonical、bit1 echo、bit2 isig（读出/设置）。 */
+deRfun consoleTermios(long mode, long value): long;
+/* P3 作业控制：控制终端的当前前台进程组。 */
+deRfun consoleSetFg(long pgid): long;
+deRfun consoleGetFg(): long;

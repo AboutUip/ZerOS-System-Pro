@@ -1,0 +1,100 @@
+/* 沙盒替身。只和 fd-read.obr 一起编，不是库，也不进客根。
+   真实部署里读出由 obr.sys 的 invoke 发出系统调用 9。这里不发。
+   号码是 9，并且后三个参数都是 0 时，才接受这次读出。别的号码不是这次调用。
+   home 用 67108864，字节区落在映像外面，也落在编译器栈前面。
+   每次取字节区时先把开头八个八位组写成 255。替身再按这一次的结果写下八位组。
+   八位组写在字节地址乘 8 的位地址上，相邻隔 8 位。
+   read(1, 2) 写下 104 然后 105，交回 2。例子必须看见 "hi"。
+   read(1, 0) 交回 0，不写。例子必须看见 ""，并且不抛。
+   read(2, 1) 交回 -9。
+   read(1, -1) 交回 -9。负数个数必须已经送进来。
+   read(1, 4) 交回 -11。
+   read(3, 1) 交回 -22。
+   描述符、个数或调用形状对不上，就交回一个让这一例失败的数。
+   前两例等的是字符串。失败时分别交回 0 和 -9。
+   后四例等的是抛出。失败时交回 0，库不抛；Again 和 Argument 对不上时交回 -9，库收成 Denied。
+   真实 obr.sys、obr.proc 和 obr.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。
+     先铺 255。库若多解开一个八位组，就会撞上这个 255，不是 hi。 */
+  long bits = home + 131072L;
+  long index = 0L;
+  while (index < 8L) {
+    memory::storeOctet(255L, bits + index * 8L);
+    index = index + 1L;
+  }
+  return bits;
+}
+
+deRfun fdReadMiss(long step): long {
+  /* 不是这一次调用。
+     第 0 例等 hi。交回 0，库交回空字符串。
+     第 1 例等空字符串。交回 -9，库抛 Denied。
+     第 2、3 例等 Denied。交回 0，库不抛。
+     第 4 例等 Again。交回 -9，库收成 Denied，号码不是 67。
+     第 5 例等 Argument。交回 -9，库收成 Denied，号码不是 64。 */
+  if (step == 0L) {
+    return 0L;
+  }
+  if (step == 1L) {
+    return -9L;
+  }
+  if (step == 4L || step == 5L) {
+    return -9L;
+  }
+  return 0L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才从第 0 例开始。六次调用按例子的顺序走。 */
+  static long step = 0L;
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  /* 不是 9，字节地址不对，或后三个参数不是 0。不写八位组。 */
+  if (nr != 9L || a1 != expect || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return fdReadMiss(step);
+  }
+  if (step == 0L && a0 == 1L && a2 == 2L) {
+    /* 104 然后 105。交回 2。只写这两个，后面仍是 255。 */
+    memory::storeOctet(104L, a1 * 8L);
+    memory::storeOctet(105L, a1 * 8L + 8L);
+    step = 1L;
+    return 2L;
+  }
+  if (step == 1L && a0 == 1L && a2 == 0L) {
+    /* 个数是 0。不写。交回 0。 */
+    step = 2L;
+    return 0L;
+  }
+  if (step == 2L && a0 == 2L && a2 == 1L) {
+    /* 描述符没有打开。交回 -9。 */
+    step = 3L;
+    return -9L;
+  }
+  if (step == 3L && a0 == 1L && a2 == -1L) {
+    /* 负数个数原样到了这里。交回 -9。 */
+    step = 4L;
+    return -9L;
+  }
+  if (step == 4L && a0 == 1L && a2 == 4L) {
+    /* 还有写端，没有八位组。交回 -11。 */
+    step = 5L;
+    return -11L;
+  }
+  if (step == 5L && a0 == 3L && a2 == 1L) {
+    /* 交回 -22。 */
+    step = 6L;
+    return -22L;
+  }
+  return fdReadMiss(step);
+}

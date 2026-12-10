@@ -1,0 +1,10 @@
+/* 空引用 for-in 是运行时停机。若错误地跳过循环，会返回 4。 */
+#VERSION 2
+
+deRfun main(): int {
+  string word;
+  for (char c in word) {
+    return 1;
+  }
+  return 4;
+}

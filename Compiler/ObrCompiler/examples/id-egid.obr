@@ -1,0 +1,28 @@
+/* 开发者读出自己的有效组号。
+   沙盒替身交回种下的有效组号 200。egid() 必须是这个数。
+   100 是组号那条系统调用可以交回的数。这一次不能把它当成有效组号。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 uid、euid、gid、pid、ppid。活着的进程这次调用不失败，也不另设状态。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/id-egid.obr examples/id-egid-host.obr lib/obr.id.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/id-egid.obr lib/obr.id.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.id;
+
+deRfun main(): int {
+  long group = obr::id::egid();
+  if (group == 100L) {
+    return 2;
+  }
+  if (group != 200L) {
+    return 3;
+  }
+  return 0;
+}

@@ -1,0 +1,90 @@
+/* 开发者把一行命令拆成 array[string]。
+   hello world 是两项：hello、world。空行长度是 0。
+   连续空白只隔开一次。开头和结尾的空白丢掉。
+   引号、竖线和 & 不是语法，原样留在词里。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级，也不重写 shell。
+   编译（在 Compiler/ObrCompiler）：
+   obrc examples/words-split.obr lib/obr.words.obr */
+#VERSION 2
+import obr.words;
+
+deRfun main(): int {
+  /* 正例：两个词。下标 0 是第一个词，下标 1 是后面的参数。 */
+  array[string] hello = obr::words::split("hello world");
+  if (length(hello) != 2) {
+    return 2;
+  }
+  if (hello[0] != "hello") {
+    return 3;
+  }
+  if (hello[1] != "world") {
+    return 4;
+  }
+  /* 空行，以及只有空白的一行，长度都是 0。不能去读下标 0。 */
+  array[string] empty = obr::words::split("");
+  if (length(empty) != 0) {
+    return 5;
+  }
+  array[string] spaces = obr::words::split("   ");
+  if (length(spaces) != 0) {
+    return 6;
+  }
+  array[string] blanks = obr::words::split(" \t\r\n");
+  if (length(blanks) != 0) {
+    return 7;
+  }
+  /* 连续空白算一个分隔。两头的空白丢掉，中间不产生空词。 */
+  array[string] padded = obr::words::split("  hello   world  ");
+  if (length(padded) != 2) {
+    return 8;
+  }
+  if (padded[0] != "hello" || padded[1] != "world") {
+    return 9;
+  }
+  array[string] tabbed = obr::words::split("hello\tworld");
+  if (length(tabbed) != 2 || tabbed[0] != "hello" || tabbed[1] != "world") {
+    return 10;
+  }
+  /* 只有一个词时，下标 0 就是它，后面没有参数。 */
+  array[string] alone = obr::words::split("hello");
+  if (length(alone) != 1 || alone[0] != "hello") {
+    return 11;
+  }
+  /* 竖线、后台符号和引号不另做语法。它们粘在旁边的非空白标量上。 */
+  array[string] piped = obr::words::split("echo a|b");
+  if (length(piped) != 2 || piped[0] != "echo" || piped[1] != "a|b") {
+    return 12;
+  }
+  array[string] back = obr::words::split("sleep 1 &");
+  if (length(back) != 3) {
+    return 13;
+  }
+  if (back[0] != "sleep" || back[1] != "1" || back[2] != "&") {
+    return 14;
+  }
+  array[string] quoted = obr::words::split("say \"hi there\"");
+  if (length(quoted) != 3) {
+    return 15;
+  }
+  if (quoted[0] != "say" || quoted[1] != "\"hi" || quoted[2] != "there\"") {
+    return 16;
+  }
+  /* 中文按标量切开，不按 UTF-8 八位组。三个词时下标 0 仍是第一个。 */
+  array[string] han = obr::words::split("你好 世界");
+  if (length(han) != 2 || han[0] != "你好" || han[1] != "世界") {
+    return 17;
+  }
+  array[string] three = obr::words::split("echo hello world");
+  if (length(three) != 3) {
+    return 18;
+  }
+  if (three[0] != "echo" || three[1] != "hello" || three[2] != "world") {
+    return 19;
+  }
+  array[string] wrapped = obr::words::split("\nhello\n");
+  if (length(wrapped) != 1 || wrapped[0] != "hello") {
+    return 20;
+  }
+  return 0;
+}

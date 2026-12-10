@@ -1,0 +1,58 @@
+/* 读单调计数和 CLOCK_REALTIME。单位是纳秒，窗口背后仍是 HostClock，这里不另造一只钟。
+   只认 MAGIC / VERSION，再按低半字、高半字各读一次，拼成纳秒。
+   不写比较器，不改偏移，不投递向量。驱动阶段还没有做完。 */
+import clk;
+
+/* 计数是 MMIO。同一地址要逐次读，不能被合并成一次。int 是 32 位，long 会读成 64 位而被设备拒绝。 */
+deRfun clkLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+deRfun clkAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return clkLoad(base + byteOffset * step);
+}
+
+/* 窗口对不上就关闭。不空等设备出现。 */
+deRfun clkIdentify(): long {
+  long magic = clkAt((long)ClkReg::Magic);
+  long version = clkAt((long)ClkReg::Version);
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  long want = (long)ClkMagic::Zclk;
+  long majorWant = (long)ClkVersion::Major;
+  if (magic != want || major != majorWant) {
+    return (long)ClkResult::Closed;
+  }
+  return (long)ClkResult::Ok;
+}
+
+/* 低半字先读，设备把整条 64 位锁存下来。高半字用这份锁存，避免两个半字之间时间往前走。 */
+deRfun clkMonotonic(long* count): long {
+  long closed = (long)ClkResult::Closed;
+  if (clkIdentify() != (long)ClkResult::Ok) {
+    *count = 0L;
+    return closed;
+  }
+  long lo = clkAt((long)ClkReg::CountLo);
+  long hi = clkAt((long)ClkReg::CountHi);
+  *count = hi * (long)ClkHalf::Scale + lo;
+  return (long)ClkResult::Ok;
+}
+
+/* 低半字采样的是当前单调纳秒加上有符号偏移，并锁存整条 64 位。
+   高半字只用这份锁存，所以两个半字仍是同一次纳秒，中间不必按字节空等。
+   上电偏移是 0 时，这和紧挨着的单调读数只差时钟自己往前走的量。 */
+deRfun clkRealtime(long* count): long {
+  long closed = (long)ClkResult::Closed;
+  if (clkIdentify() != (long)ClkResult::Ok) {
+    *count = 0L;
+    return closed;
+  }
+  long lo = clkAt((long)ClkReg::RealtimeLo);
+  long hi = clkAt((long)ClkReg::RealtimeHi);
+  *count = hi * (long)ClkHalf::Scale + lo;
+  return (long)ClkResult::Ok;
+}

@@ -292,6 +292,12 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       function.module = source.moduleName;
       function.links = source.links;
       bindOpcode(function);
+      /* 界面库里整段只有 __zap__ 的，调用处按 r1 起摆参数再贴上，不建帧。 */
+      if (function.opcode.empty() && function.module == "obr.ui" && function.body.size() == 1
+          && function.body[0].kind == Stmt::Kind::Zap) {
+        function.opcode = "library";
+        function.opcodeArg0 = 1;
+      }
       /* 返回类型不参与重载。参数类型或个数不同才是另一份函数。 */
       const std::string key = paramSignature(function);
       if (!seen.insert({key, 1}).second) fail("函数重复 " + function.name);
@@ -335,7 +341,24 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
         if (sameSignature(function, decl)) defined = true;
       }
       if (defined) {
-        if (opcode || library) fail(library ? "库函数不能再写函数体 " + decl.name : "指令不能再写函数体 " + decl.name);
+        /* 同目录 .obr 已经有同签名函数体：不再收成内建库或指令桩。
+           math 和 ui 的普通函数体直接参与编译。os/smp 在 bindOpcode 里改成贴 __zap__。
+           font 以及 ui 里整段 __zap__ 的，参数从 r1 起再贴上。
+           atomic 以及其余内建库仍不能再写函数体。 */
+        const bool replaced = decl.name.rfind("obr::math::", 0) == 0 || decl.name.rfind("obr::os::", 0) == 0
+          || decl.name.rfind("obr::smp::", 0) == 0 || decl.name.rfind("obr::font::", 0) == 0
+          || decl.name.rfind("obr::ui::", 0) == 0;
+        if ((opcode || library) && !replaced) {
+          fail(library ? "库函数不能再写函数体 " + decl.name : "指令不能再写函数体 " + decl.name);
+        }
+        if (replaced && decl.name.rfind("obr::font::", 0) == 0) {
+          for (Function& function : unit.functions) {
+            if (!sameSignature(function, decl)) continue;
+            if (function.body.size() != 1 || function.body[0].kind != Stmt::Kind::Zap) continue;
+            function.opcode = "library";
+            function.opcodeArg0 = 1;
+          }
+        }
         continue;
       }
       /* M-J：private 头函数不导出（只在本模块实现里按函数头匹配使用）。

@@ -1,0 +1,352 @@
+/* 开发者把路径段接起来，再拆出上一级和最后一段。
+   join(["a", "b"]) 是 "a/b"。段尾的斜杠不会变成双斜杠。
+   join(["/usr", "bin"]) 是 "/usr/bin"。join(["/usr", "..", "bin"]) 是 "/bin"。
+   parent("/usr/bin") 是 "/usr"。parent("/") 没有上一级。
+   name("/usr/bin") 是 "bin"。name("/") 没有名字。
+   空段跳过。什么都不剩，是空输入。结果超过路径八位组上限，try 接住。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 piece-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/piece-join.obr examples/piece-host.obr lib/obr.piece.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/piece-join.obr lib/obr.piece.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.piece;
+
+/* 把 unit 反复和自己拼接 times 次。0 次就是 unit 本身。用来做出整段相同的路径。 */
+deRfun doubled(string unit, int times): string {
+  string out = unit;
+  int index = 0;
+  while (index < times) {
+    out = out + out;
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun parts1(string text): array[string] {
+  array[string] parts = new array[string](1);
+  parts[0] = text;
+  return parts;
+}
+
+deRfun parts2(string left, string right): array[string] {
+  array[string] parts = new array[string](2);
+  parts[0] = left;
+  parts[1] = right;
+  return parts;
+}
+
+deRfun parts3(string a, string b, string c): array[string] {
+  array[string] parts = new array[string](3);
+  parts[0] = a;
+  parts[1] = b;
+  parts[2] = c;
+  return parts;
+}
+
+deRfun parts4(string a, string b, string c, string d): array[string] {
+  array[string] parts = new array[string](4);
+  parts[0] = a;
+  parts[1] = b;
+  parts[2] = c;
+  parts[3] = d;
+  return parts;
+}
+
+deRfun parts5(string a, string b, string c, string d, string e): array[string] {
+  array[string] parts = new array[string](5);
+  parts[0] = a;
+  parts[1] = b;
+  parts[2] = c;
+  parts[3] = d;
+  parts[4] = e;
+  return parts;
+}
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refusedJoin(array[string] parts, obr::piece::Status want): int {
+  try {
+    obr::piece::join(parts);
+    return 1;
+  } catch (fail caught) {
+    var[obr::piece::Status] status = (obr::piece::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun refusedParent(string path, obr::piece::Status want): int {
+  try {
+    obr::piece::parent(path);
+    return 1;
+  } catch (fail caught) {
+    var[obr::piece::Status] status = (obr::piece::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun refusedName(string path, obr::piece::Status want): int {
+  try {
+    obr::piece::name(path);
+    return 1;
+  } catch (fail caught) {
+    var[obr::piece::Status] status = (obr::piece::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::piece::join(parts2("a", "b")) != "a/b") {
+      return 3;
+    }
+    if (obr::piece::join(parts2("a/", "b")) != "a/b") {
+      return 4;
+    }
+    if (obr::piece::join(parts2("a/", "/b/")) != "a/b") {
+      return 5;
+    }
+    if (obr::piece::join(parts2("/usr", "bin")) != "/usr/bin") {
+      return 6;
+    }
+    if (obr::piece::join(parts2("/usr/", "bin/")) != "/usr/bin") {
+      return 7;
+    }
+    if (obr::piece::join(parts3("/usr", "..", "bin")) != "/bin") {
+      return 8;
+    }
+    if (obr::piece::join(parts3("/usr", ".", "bin")) != "/usr/bin") {
+      return 9;
+    }
+    if (obr::piece::join(parts5("a", "", "b", "", "c")) != "a/b/c") {
+      return 10;
+    }
+    if (obr::piece::join(parts1("a//b")) != "a/b") {
+      return 11;
+    }
+    if (obr::piece::join(parts2("/usr", "..")) != "/") {
+      return 12;
+    }
+    if (obr::piece::join(parts3("/usr", "..", "..")) != "/") {
+      return 13;
+    }
+    if (obr::piece::join(parts4("/a", "..", "..", "bin")) != "/bin") {
+      return 14;
+    }
+    if (obr::piece::join(parts1("/../bin")) != "/bin") {
+      return 15;
+    }
+    if (obr::piece::join(parts3("a", "..", "b")) != "b") {
+      return 17;
+    }
+    if (obr::piece::join(parts2("..", "bin")) != "bin") {
+      return 18;
+    }
+    if (obr::piece::join(parts2("/usr", ".git")) != "/usr/.git") {
+      return 19;
+    }
+    if (obr::piece::join(parts2("a", "...")) != "a/...") {
+      return 20;
+    }
+    if (obr::piece::join(parts2("a.b", "c")) != "a.b/c") {
+      return 21;
+    }
+    if (obr::piece::join(parts2("a", "/usr")) != "a/usr") {
+      return 22;
+    }
+    if (obr::piece::join(parts2("a", "/")) != "a") {
+      return 23;
+    }
+    if (obr::piece::join(parts1("/")) != "/") {
+      return 24;
+    }
+    if (obr::piece::parent("/usr/bin") != "/usr") {
+      return 25;
+    }
+    if (obr::piece::parent("/usr") != "/") {
+      return 26;
+    }
+    if (obr::piece::parent("/usr/") != "/") {
+      return 27;
+    }
+    if (obr::piece::name("/usr/bin") != "bin") {
+      return 28;
+    }
+    if (obr::piece::name("bin") != "bin") {
+      return 29;
+    }
+    if (obr::piece::name("/usr/bin/") != "bin") {
+      return 31;
+    }
+    if (obr::piece::parent("usr/bin") != "usr") {
+      return 33;
+    }
+    if (obr::piece::parent("a/b/c") != "a/b") {
+      return 35;
+    }
+    if (obr::piece::name("a/b/c") != "c") {
+      return 37;
+    }
+    if (obr::piece::name("/usr/../bin") != "bin") {
+      return 39;
+    }
+    if (obr::piece::parent("/usr/../bin") != "/") {
+      return 41;
+    }
+    if (obr::piece::parent("/usr/bin/..") != "/") {
+      return 43;
+    }
+    if (obr::piece::name("a/./b") != "b") {
+      return 45;
+    }
+    /* 512 个八位组刚好放下。513 个就超过 obr.path::norm 写明的那个上限。 */
+    string ascii = doubled("a", 9);
+    if (length(ascii) != 512) {
+      return 47;
+    }
+    if (obr::piece::join(parts1(ascii)) != ascii) {
+      return 49;
+    }
+    if (obr::piece::name(ascii) != ascii) {
+      return 51;
+    }
+    string over = ascii + "a";
+    if (length(over) != 513) {
+      return 53;
+    }
+    string block = doubled("a", 8);
+    if (length(block) != 256) {
+      return 55;
+    }
+    string head = block.sub(0, 255);
+    if (length(head) != 255) {
+      return 57;
+    }
+    if (obr::piece::join(parts2(head, block)) != head + "/" + block) {
+      return 59;
+    }
+    string rooted = "/" + ascii;
+    if (obr::piece::parent(rooted) != "/") {
+      return 61;
+    }
+    if (obr::piece::name(rooted) != ascii) {
+      return 63;
+    }
+    if (obr::piece::parent("/" + over) != "/") {
+      return 65;
+    }
+    /* 一个汉字是三个八位组。170 个是 510，再加一个斜杠和一个 a 是 512。
+       171 个汉字是 513 个八位组，按标量个数仍远小于 512。 */
+    string han = doubled("中", 7) + doubled("中", 5) + doubled("中", 3) + doubled("中", 1);
+    if (length(han) != 170) {
+      return 67;
+    }
+    if (obr::piece::join(parts1(han)) != han) {
+      return 69;
+    }
+    if (obr::piece::join(parts2(han, "a")) != han + "/a") {
+      return 71;
+    }
+    int saw = refusedJoin(new array[string](0), obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 80 + saw;
+    }
+    saw = refusedJoin(parts1(""), obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 82 + saw;
+    }
+    saw = refusedJoin(parts2("", ""), obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 84 + saw;
+    }
+    saw = refusedJoin(parts1("."), obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 86 + saw;
+    }
+    saw = refusedJoin(parts2("a", ".."), obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 88 + saw;
+    }
+    saw = refusedJoin(parts1(".."), obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 90 + saw;
+    }
+    saw = refusedParent("/", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 92 + saw;
+    }
+    saw = refusedName("/", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 94 + saw;
+    }
+    saw = refusedParent("", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 96 + saw;
+    }
+    saw = refusedName("", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 98 + saw;
+    }
+    saw = refusedParent("bin", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 100 + saw;
+    }
+    saw = refusedParent(".", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 102 + saw;
+    }
+    saw = refusedName(".", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 104 + saw;
+    }
+    saw = refusedName("/usr/..", obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 106 + saw;
+    }
+    saw = refusedJoin(parts1(over), obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 110 + saw;
+    }
+    saw = refusedName(over, obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 112 + saw;
+    }
+    saw = refusedJoin(parts2(block, block), obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 114 + saw;
+    }
+    saw = refusedName("/" + over, obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 116 + saw;
+    }
+    string hanOver = han + "中";
+    if (length(hanOver) != 171) {
+      return 73;
+    }
+    saw = refusedJoin(parts1(hanOver), obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 118 + saw;
+    }
+    saw = refusedJoin(parts2(han, "ab"), obr::piece::Status::TooLong);
+    if (saw != 0) {
+      return 120 + saw;
+    }
+    saw = refusedParent(over, obr::piece::Status::Empty);
+    if (saw != 0) {
+      return 122 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

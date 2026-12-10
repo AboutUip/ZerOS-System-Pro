@@ -1,0 +1,8 @@
+/* 裸整数不能赋给枚举。编译应当失败。 */
+enum Axis: long { X, Y = 3 }
+
+deRfun main(): int {
+  var[Axis] axis = Axis::X;
+  axis = 3L;
+  return 0;
+}

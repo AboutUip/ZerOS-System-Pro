@@ -1,0 +1,54 @@
+/* 只读队列 0 复位后的四个环寄存器，判断这一队列是否仍空闲。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这四只一个都不读。
+   对得上时按 DmaSelfCheck 的公式读 32 位 DMA_ENABLE、HEAD、TAIL、COMPLETED。
+   不写寄存器，不排描述符，不敲门铃，不打开使能，不退休描述符，不动 IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaq;
+
+/* 队列寄存器是 MMIO。同一地址要逐次读，不能被合并成一次。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，比较前先留下低 32 位。 */
+private deRfun dmaqLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 队列 0 的字节偏移：RegBlockOffset + 队列号 * DmaQueueStride + 寄存器。
+   队列号是 0，所以落在寄存器组的起点，不另选一个基址。 */
+private deRfun dmaqByte(long register): long {
+  long block = (long)DmaqBlock::RegBlock;
+  long index = (long)DmaqQueue::Index;
+  long stride = (long)DmaqQueue::Stride;
+  return block + index * stride + register;
+}
+
+private deRfun dmaqAt(long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmaqLoad(base + dmaqByte(register) * step);
+}
+
+/* (1) 身份不是 Ok 就关闭，不去读队列。
+   (2) 按使能、头、尾、完成计数的顺序各读一次。
+   (3) 四个字交给调用方。有一个不是 0 就是 NotIdle，否则是 Ok。 */
+deRfun dmaqIdle(long* enable, long* head, long* tail, long* completed): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmaqResult::Closed;
+  }
+  long enableWord = dmaqAt((long)DmaqReg::Enable);
+  long headWord = dmaqAt((long)DmaqReg::Head);
+  long tailWord = dmaqAt((long)DmaqReg::Tail);
+  long completedWord = dmaqAt((long)DmaqReg::Completed);
+  *enable = enableWord;
+  *head = headWord;
+  *tail = tailWord;
+  *completed = completedWord;
+  if (enableWord != 0L || headWord != 0L || tailWord != 0L || completedWord != 0L) {
+    return (long)DmaqResult::NotIdle;
+  }
+  return (long)DmaqResult::Ok;
+}

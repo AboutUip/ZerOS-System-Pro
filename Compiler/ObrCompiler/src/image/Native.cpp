@@ -88,6 +88,22 @@ std::vector<std::uint8_t> nativeLea(int dest, int base, int index, int scale, in
   return nativeScaled(0x8D, dest, base, index, scale, disp);
 }
 
+std::vector<std::uint8_t> nativeLeaBase(int dest, int base, int disp) {
+  if (dest > 15 || base > 15 || (base & 7) == 4) return {};
+  /* mod=00 且 rm=5 是相对指令指针，不是 [rbp]/[r13]。位移 0 改走 8 位位移。 */
+  int mod = 0;
+  if (disp != 0 || (base & 7) == 5) {
+    mod = (disp >= -128 && disp <= 127) ? 1 : 2;
+  }
+  std::vector<std::uint8_t> out;
+  appendRex(out, true, dest >= 8, false, base >= 8);
+  out.push_back(0x8D);
+  out.push_back(static_cast<std::uint8_t>((mod << 6) | ((dest & 7) << 3) | (base & 7)));
+  if (mod == 1) out.push_back(static_cast<std::uint8_t>(disp & 0xFF));
+  if (mod == 2) append32(out, static_cast<std::uint32_t>(disp));
+  return out;
+}
+
 std::vector<std::uint8_t> nativeCore(int reg) {
   return nativeEscape(0x01, {reg});
 }
@@ -108,6 +124,10 @@ bool nativeEncodeSelfCheck() {
   if (!same(nativeMovStore(1, 0), {0x48, 0x89, 0x01})) return false;
   if (!same(nativeMovLoad(0, 1), {0x48, 0x8B, 0x01})) return false;
   if (!same(nativeLea(0, 1, 2, 4, 16), {0x48, 0x8D, 0x44, 0x91, 0x10})) return false;
+  if (!same(nativeLeaBase(8, 1, 64), {0x4C, 0x8D, 0x41, 0x40})) return false;
+  if (!same(nativeLeaBase(0, 1, 0), {0x48, 0x8D, 0x01})) return false;
+  if (!same(nativeLeaBase(0, 0, 4096), {0x48, 0x8D, 0x80, 0x00, 0x10, 0x00, 0x00})) return false;
+  if (!nativeLeaBase(0, 4, 0).empty()) return false;
   if (!same(nativeScaled(0x89, 0, 1, 2, 8, 0), {0x48, 0x89, 0x44, 0xD1, 0x00})) return false;
   if (!same(nativeScaled(0x8B, 0, 1, 2, 4, 256), {0x48, 0x8B, 0x84, 0x91, 0x00, 0x01, 0x00, 0x00})) return false;
   if (!same(nativeScaled(0x8B, 0, 1, 2, 4, -129), {0x48, 0x8B, 0x84, 0x91, 0x7F, 0xFF, 0xFF, 0xFF})) return false;
@@ -131,6 +151,8 @@ bool nativeEncodeSelfCheck() {
   if (!same(nativeEscape(59, {0, 1}), {0x0F, 0x3F, 0x3B, 0x00, 0x01})) return false;
   if (!same(nativeEscape(60, {0, 1, 2, 3}), {0x0F, 0x3F, 0x3C, 0x00, 0x01, 0x02, 0x03})) return false;
   if (!same(nativeEscape(61, {0, 1, 2}), {0x0F, 0x3F, 0x3D, 0x00, 0x01, 0x02})) return false;
+  if (!same(nativeEscape(0x3E, {0, 1, 2, 3}), {0x0F, 0x3F, 0x3E, 0x00, 0x01, 0x02, 0x03})) return false;
+  if (!same(nativeEscape(0x3F, {0, 7, 6}), {0x0F, 0x3F, 0x3F, 0x00, 0x07, 0x06})) return false;
   return true;
 }
 

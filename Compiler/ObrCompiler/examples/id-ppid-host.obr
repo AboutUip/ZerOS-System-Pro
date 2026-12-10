@@ -1,0 +1,33 @@
+/* 沙盒替身。只和 id-ppid.obr 一起编，不是库，也不进客根。
+   真实部署里父进程号由 obr.sys 的 invoke 发出系统调用 4。这里不发。
+   替身在号码是 4、六个参数都是 0 时交回种下的父进程号 1。
+   其它号码交回 1000。那是上一片种下的进程号，例子不能接受。
+   同一份 obr.id 还点着 getpid、getuid、geteuid、getgid。例子不调用这四份。
+   getpid 仍交回 1000，这样父进程号和进程号不是同一个返回。
+   替身只给它们留一个能编过的返回，不改库里的那四份。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  if (nr == 4L && a0 == 0L && a1 == 0L && a2 == 0L && a3 == 0L && a4 == 0L && a5 == 0L) {
+    return 1L;
+  }
+  return 1000L;
+}
+
+deRfun obr::sys::getpid(): long {
+  return 1000L;
+}
+
+deRfun obr::sys::getuid(): long {
+  return 0L;
+}
+
+deRfun obr::sys::geteuid(): long {
+  return 0L;
+}
+
+deRfun obr::sys::getgid(): long {
+  return 0L;
+}

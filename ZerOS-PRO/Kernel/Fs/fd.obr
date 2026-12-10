@@ -1,0 +1,1081 @@
+/* P2a per-process fd 表 + 全局 OFD 表。fd 表按进程分配；dup/fork 共享 OFD ref。
+   设备/pipe 语义按 ADR-007；数据环在 PipeSlot，设备走 console ring。 */
+import fd;
+import vfs;
+import console;
+import ptty;
+import rng;
+import session;
+import memory;
+import board;
+import obr.os;
+
+class FdSlot {
+  long used;
+  long ofd;
+}
+
+class FdTable {
+  long used;
+  array[FdSlot] slots;
+}
+
+class OfdSlot {
+  long refs;
+  long node;
+  long offset;
+  long flags;
+  long pipeId;
+  /* pty 绑定：-1 表示普通 OFD；role 1 master、2 slave。 */
+  long ptyId;
+  long ptyRole;
+}
+
+class PipeSlot {
+  long count;
+  long head;
+  long tail;
+  /* 仍打开的写端 OFD 引用数；0 表示读端应看到 EOF。 */
+  long writers;
+  array[long] data;
+}
+
+/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
+deRfun fdTables(): array[FdTable] {
+  static array[FdTable] table = new array[FdTable](512);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 512L) {
+      table[index] = new FdTable();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun ofdSlots(): array[OfdSlot] {
+  static array[OfdSlot] table = new array[OfdSlot](8192);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 8192L) {
+      table[index] = new OfdSlot();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun pipeSlots(): array[PipeSlot] {
+  static array[PipeSlot] table = new array[PipeSlot](64);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 64L) {
+      table[index] = new PipeSlot();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return table;
+}
+
+deRfun fdSlotsOf(long table): array[FdSlot] {
+  return fdTables()[table].slots;
+}
+
+/* fd 表分配游标：顺序 fork/exit 时不再从 0 扫 512 槽。 */
+deRfun fdTableCursor(long mode, long value): long {
+  static var[long] cursor = 0L;
+  if (mode == 1L) {
+    cursor = value;
+  }
+  return cursor;
+}
+
+/* 每张 fd 表已用到的最高槽 + 1；fork/free/close-from 只扫到这里，不再扫满 256。
+   mode 0=read，1=raise，2=clear，3=赋值。 */
+deRfun fdHighWater(long mode, long table, long value): long {
+  static array[long] marks = new array[long](512);
+  if (table < 0L || table >= 512L) {
+    return 0L;
+  }
+  if (value < 0L) {
+    value = 0L;
+  }
+  if (value > 256L) {
+    value = 256L;
+  }
+  if (mode == 1L) {
+    if (value > marks[table]) {
+      marks[table] = value;
+    }
+  } else if (mode == 2L) {
+    marks[table] = 0L;
+  } else if (mode == 3L) {
+    marks[table] = value;
+  }
+  return marks[table];
+}
+
+/* 下一轮 open/dup 从这里开始找空 fd。mode 0 读，1 直接改写（关闭时可以降下来）。 */
+deRfun fdNextFree(long mode, long table, long value): long {
+  static array[long] hints = new array[long](512);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < 512L) {
+      hints[index] = 3L;
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  if (table < 0L || table >= 512L) {
+    return 3L;
+  }
+  if (mode == 1L) {
+    if (value < 3L) {
+      value = 3L;
+    }
+    if (value > 256L) {
+      value = 256L;
+    }
+    hints[table] = value;
+  }
+  return hints[table];
+}
+
+deRfun fdTakeSlot(long table, long ofd): long {
+  array[FdSlot] slots = fdSlotsOf(table);
+  long start = fdNextFree(0L, table, 0L);
+  if (start < 3L || start > 256L) {
+    start = 3L;
+  }
+  long index = start;
+  while (index < 256L) {
+    if (slots[index].used == 0L) {
+      slots[index].used = 1L;
+      slots[index].ofd = ofd;
+      fdHighWater(1L, table, index + 1L);
+      fdNextFree(1L, table, index + 1L);
+      return index;
+    }
+    index = index + 1L;
+  }
+  index = 3L;
+  while (index < start) {
+    if (slots[index].used == 0L) {
+      slots[index].used = 1L;
+      slots[index].ofd = ofd;
+      fdHighWater(1L, table, index + 1L);
+      fdNextFree(1L, table, index + 1L);
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -23L;
+}
+
+deRfun fdDropSlot(long table, long fd): void {
+  if (table < 0L || table >= 512L || fd < 0L || fd >= 256L) {
+    return;
+  }
+  array[FdSlot] slots = fdSlotsOf(table);
+  slots[fd].used = 0L;
+  slots[fd].ofd = 0L;
+  if (fd >= 3L && fd < fdNextFree(0L, table, 0L)) {
+    fdNextFree(1L, table, fd);
+  }
+}
+
+deRfun fdTableAlloc(): long {
+  array[FdTable] tables = fdTables();
+  long start = fdTableCursor(0L, 0L);
+  if (start >= 512L) {
+    start = 0L;
+  }
+  long index = start;
+  while (index < 512L && tables[index].used != 0L) {
+    index = index + 1L;
+  }
+  if (index >= 512L) {
+    index = 0L;
+    while (index < start && tables[index].used != 0L) {
+      index = index + 1L;
+    }
+  }
+  if (tables[index].used != 0L) {
+    return -23L;
+  }
+  tables[index].used = 1L;
+  /* 复用前提：fdTableFree 已按旧 high-water 清槽；fdFork 会拒绝 mark != 0 的 child。 */
+  fdHighWater(2L, index, 0L);
+  fdNextFree(1L, index, 3L);
+  /* 表槽按需建造；fdTableFree 已把用过的 slot 清零，重新分配不需要再扫 256 槽。 */
+  if (tables[index].slots == null) {
+    tables[index].slots = new array[FdSlot](256);
+    long make = 0L;
+    while (make < 256L) {
+      tables[index].slots[make] = new FdSlot();
+      make = make + 1L;
+    }
+  }
+  fdTableCursor(1L, index + 1L);
+  return index;
+}
+
+deRfun fdTableFree(long table): long {
+  if (table < 0L || table >= 512L) {
+    return -9L;
+  }
+  array[FdTable] tables = fdTables();
+  if (tables[table].used == 0L) {
+    return -9L;
+  }
+  /* 0/1/2 也可能是 dup2 进来的 pipe/设备，必须一并 ofdPut，
+     否则写端 writers 不会归零，读端看不到 EOF。 */
+  long slot = 0L;
+  long limit = fdHighWater(0L, table, 0L);
+  while (slot < limit) {
+    if (tables[table].slots[slot].used == 1L) {
+      ofdPut(tables[table].slots[slot].ofd);
+      tables[table].slots[slot].used = 0L;
+      tables[table].slots[slot].ofd = 0L;
+    }
+    slot = slot + 1L;
+  }
+  fdHighWater(2L, table, 0L);
+  fdNextFree(1L, table, 3L);
+  tables[table].used = 0L;
+  if (table < fdTableCursor(0L, 0L)) {
+    fdTableCursor(1L, table);
+  }
+  return 0L;
+}
+
+deRfun fdFork(long parent, long child): long {
+  if (parent < 0L || parent >= 512L || child < 0L || child >= 512L) {
+    return -9L;
+  }
+  array[FdTable] tables = fdTables();
+  if (tables[parent].used == 0L || tables[child].used == 0L) {
+    return -9L;
+  }
+  /* child 必须是刚分配的表；高水位非 0 说明释放路径漏清，直接失败而不是带旧槽。 */
+  if (fdHighWater(0L, child, 0L) != 0L) {
+    return -9L;
+  }
+  long slot = 0L;
+  long limit = fdHighWater(0L, parent, 0L);
+  while (slot < limit) {
+    tables[child].slots[slot].used = tables[parent].slots[slot].used;
+    tables[child].slots[slot].ofd = tables[parent].slots[slot].ofd;
+    if (tables[child].slots[slot].used == 1L) {
+      ofdRef(tables[child].slots[slot].ofd);
+    }
+    slot = slot + 1L;
+  }
+  fdHighWater(1L, child, limit);
+  return 0L;
+}
+
+/* 下一个空 OFD。关闭把游标降到刚空出来的槽，下次 open 不用再从 0 扫过仍占用的前缀。 */
+deRfun ofdCursor(long mode, long value): long {
+  static var[long] cursor = 0L;
+  if (mode == 1L) {
+    if (value < 0L) {
+      value = 0L;
+    }
+    if (value > 8192L) {
+      value = 8192L;
+    }
+    cursor = value;
+  }
+  return cursor;
+}
+
+deRfun ofdClaim(long index, long node, long flags, long pipeId): long {
+  array[OfdSlot] table = ofdSlots();
+  table[index].refs = 1L;
+  table[index].node = node;
+  table[index].offset = 0L;
+  table[index].flags = flags;
+  table[index].pipeId = pipeId;
+  table[index].ptyId = -1L;
+  table[index].ptyRole = 0L;
+  ofdCursor(1L, index + 1L);
+  return index;
+}
+
+deRfun ofdAlloc(long node, long flags, long pipeId): long {
+  array[OfdSlot] table = ofdSlots();
+  long start = ofdCursor(0L, 0L);
+  if (start < 0L || start >= 8192L) {
+    start = 0L;
+  }
+  long index = start;
+  while (index < 8192L) {
+    if (table[index].refs == 0L) {
+      return ofdClaim(index, node, flags, pipeId);
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < start) {
+    if (table[index].refs == 0L) {
+      return ofdClaim(index, node, flags, pipeId);
+    }
+    index = index + 1L;
+  }
+  return -23L;
+}
+
+/* OFD 号只占 0..8191。FdSlot.ofd 加上 FdSlotCloexec 才表示这个 fd 带 CLOEXEC，
+   加出来的数不是另一个 OFD。fdDup / fdDup2 成功时写入裸号，因此不会带上这一位。 */
+const long FdSlotCloexec = 16384L;
+
+deRfun fdBareOfd(long packed): long {
+  if (packed >= FdSlotCloexec && packed < FdSlotCloexec + 8192L) {
+    return packed - FdSlotCloexec;
+  }
+  return packed;
+}
+
+deRfun fdCloexecPacked(long packed): long {
+  if (packed >= FdSlotCloexec && packed < FdSlotCloexec + 8192L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 增加一个 OFD 引用；管道写端同时增加 writers，供读端判断 EOF。 */
+deRfun ofdRef(long ofd): long {
+  ofd = fdBareOfd(ofd);
+  if (ofd < 0L || ofd >= 8192L) {
+    return -9L;
+  }
+  array[OfdSlot] table = ofdSlots();
+  if (table[ofd].refs == 0L) {
+    return -9L;
+  }
+  table[ofd].refs = table[ofd].refs + 1L;
+  if (table[ofd].pipeId != 0L && table[ofd].flags % 2L == 1L) {
+    array[PipeSlot] pipes = pipeSlots();
+    long index = table[ofd].pipeId - 1L;
+    pipes[index].writers = pipes[index].writers + 1L;
+  }
+  return 0L;
+}
+
+deRfun ofdPut(long ofd): long {
+  ofd = fdBareOfd(ofd);
+  if (ofd < 0L || ofd >= 8192L) {
+    return -9L;
+  }
+  array[OfdSlot] table = ofdSlots();
+  if (table[ofd].refs == 0L) {
+    return -9L;
+  }
+  table[ofd].refs = table[ofd].refs - 1L;
+  /* 管道写端：每个引用都算一个写者，ofdRef 加一次、这里就必须减一次。
+     只在 refs 归零时减会让 writers 在引用增加过之后永远回不到 0，读端看不到 EOF。 */
+  if (table[ofd].pipeId != 0L && table[ofd].flags % 2L == 1L) {
+    array[PipeSlot] pipes = pipeSlots();
+    long index = table[ofd].pipeId - 1L;
+    if (pipes[index].writers > 0L) {
+      pipes[index].writers = pipes[index].writers - 1L;
+    }
+  }
+  if (table[ofd].refs == 0L) {
+    if (table[ofd].ptyId >= 0L) {
+      pttyRelease(table[ofd].ptyId, table[ofd].ptyRole);
+    }
+    table[ofd].node = 0L;
+    table[ofd].offset = 0L;
+    table[ofd].flags = 0L;
+    table[ofd].pipeId = 0L;
+    table[ofd].ptyId = -1L;
+    table[ofd].ptyRole = 0L;
+    if (ofd < ofdCursor(0L, 0L)) {
+      ofdCursor(1L, ofd);
+    }
+  }
+  return 0L;
+}
+
+deRfun fdOfd(long table, long fd): long {
+  if (table < 0L || table >= 512L || fd < 0L || fd >= 256L) {
+    return -1L;
+  }
+  array[FdSlot] slots = fdSlotsOf(table);
+  if (slots[fd].used == 0L) {
+    return -1L;
+  }
+  return fdBareOfd(slots[fd].ofd);
+}
+
+deRfun fdOpenNode(long table, long node, long flags): long {
+  if (node < 0L || table < 0L || table >= 512L) {
+    return -9L;
+  }
+  long ofd = ofdAlloc(node, flags, 0L);
+  if (ofd < 0L) {
+    return ofd;
+  }
+  long index = fdTakeSlot(table, ofd);
+  if (index < 0L) {
+    ofdPut(ofd);
+    return index;
+  }
+  return index;
+}
+
+/* pty 打开：OFD 记 pty 槽与角色，close 时按引用释放。 */
+deRfun fdOpenPty(long table, long node, long flags, long ptyId, long role): long {
+  if (node < 0L || table < 0L || table >= 512L || ptyId < 0L || (role != 1L && role != 2L)) {
+    return -9L;
+  }
+  long ofd = ofdAlloc(node, flags, 0L);
+  if (ofd < 0L) {
+    return ofd;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  tableOfd[ofd].ptyId = ptyId;
+  tableOfd[ofd].ptyRole = role;
+  long index = fdTakeSlot(table, ofd);
+  if (index < 0L) {
+    ofdPut(ofd);
+    return index;
+  }
+  return index;
+}
+
+deRfun fdPty(long table, long fd, long role): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -1L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].ptyId < 0L || tableOfd[ofd].ptyRole != role) {
+    return -1L;
+  }
+  return tableOfd[ofd].ptyId;
+}
+
+deRfun fdClose(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -9L;
+  }
+  ofdPut(ofd);
+  fdDropSlot(table, fd);
+  return 0L;
+}
+
+deRfun fdCloseFrom(long table, long first): long {
+  if (table < 0L || table >= 512L || first < 0L || first >= 256L) {
+    return -9L;
+  }
+  array[FdSlot] slots = fdSlotsOf(table);
+  long limit = fdHighWater(0L, table, 0L);
+  long index = first;
+  while (index < limit) {
+    if (slots[index].used == 1L) {
+      ofdPut(slots[index].ofd);
+      slots[index].used = 0L;
+      slots[index].ofd = 0L;
+    }
+    index = index + 1L;
+  }
+  if (first < limit) {
+    fdHighWater(3L, table, first);
+    fdNextFree(1L, table, first < 3L ? 3L : first);
+  }
+  return 0L;
+}
+
+deRfun fdDup(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -9L;
+  }
+  ofdRef(ofd);
+  long index = fdTakeSlot(table, ofd);
+  if (index < 0L) {
+    ofdPut(ofd);
+    return index;
+  }
+  return index;
+}
+
+/* 把 fromTable 的 fd 接到 toTable 的 target，共享同一个 OFD。
+   spawn/pipe 的 stdio 重定向用它，不复制 OFD 状态。 */
+deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long {
+  long ofd = fdOfd(fromTable, fd);
+  if (ofd < 0L || toTable < 0L || toTable >= 512L || target < 0L || target >= 256L) {
+    return -9L;
+  }
+  array[FdTable] tables = fdTables();
+  if (tables[toTable].used == 0L) {
+    return -9L;
+  }
+  array[FdSlot] slots = fdSlotsOf(toTable);
+  if (slots[target].used == 1L) {
+    ofdPut(slots[target].ofd);
+  }
+  ofdRef(ofd);
+  slots[target].used = 1L;
+  slots[target].ofd = ofd;
+  fdHighWater(1L, toTable, target + 1L);
+  return target;
+}
+
+deRfun fdDup2(long table, long fd, long target): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L || target < 0L || target >= 256L) {
+    return -9L;
+  }
+  if (fd == target) {
+    return target;
+  }
+  array[FdSlot] slots = fdSlotsOf(table);
+  if (slots[target].used == 1L) {
+    ofdPut(slots[target].ofd);
+  }
+  ofdRef(ofd);
+  slots[target].used = 1L;
+  slots[target].ofd = ofd;
+  fdHighWater(1L, table, target + 1L);
+  return target;
+}
+
+/* flags 只接受 0 或 FdCloexec，其它位返回与 fdDup/fdDup2 相同的 -9。
+   fd 与 target 相同也是 -9，不改槽。target 已占用时先 ofdPut 再装上，与 fdDup2 相同。 */
+deRfun fdDup3(long table, long fd, long target, long flags): long {
+  if (flags != 0L && flags != FdCloexec) {
+    return -9L;
+  }
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L || target < 0L || target >= 256L) {
+    return -9L;
+  }
+  if (fd == target) {
+    return -9L;
+  }
+  array[FdSlot] slots = fdSlotsOf(table);
+  if (slots[target].used == 1L) {
+    ofdPut(slots[target].ofd);
+  }
+  ofdRef(ofd);
+  slots[target].used = 1L;
+  if (flags == FdCloexec) {
+    slots[target].ofd = ofd + FdSlotCloexec;
+  } else {
+    slots[target].ofd = ofd;
+  }
+  fdHighWater(1L, table, target + 1L);
+  return target;
+}
+
+/* 执行时关闭：一次扫过高水位，只关掉带 CLOEXEC 的 fd。 */
+deRfun fdCloseExec(long table): long {
+  if (table < 0L || table >= 512L) {
+    return -9L;
+  }
+  array[FdTable] tables = fdTables();
+  if (tables[table].used == 0L || tables[table].slots == null) {
+    return -9L;
+  }
+  array[FdSlot] slots = tables[table].slots;
+  long limit = fdHighWater(0L, table, 0L);
+  long index = 0L;
+  while (index < limit) {
+    if (slots[index].used == 1L && fdCloexecPacked(slots[index].ofd) == 1L) {
+      long status = fdClose(table, index);
+      if (status != 0L) {
+        return status;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun fdSeek(long table, long fd, long offset, long whence): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId != 0L || tableOfd[ofd].ptyId >= 0L) {
+    return -29L;
+  }
+  long next = offset;
+  if (whence == 1L) {
+    next = tableOfd[ofd].offset + offset;
+  } else if (whence == 2L) {
+    next = vfsSize(tableOfd[ofd].node) + offset;
+  } else if (whence != 0L) {
+    return -22L;
+  }
+  if (next < 0L) {
+    return -22L;
+  }
+  tableOfd[ofd].offset = next;
+  return next;
+}
+
+deRfun fdRead(long table, long fd, long count): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L || count < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId != 0L || tableOfd[ofd].ptyId >= 0L) {
+    return -11L;
+  }
+  long size = vfsSize(tableOfd[ofd].node);
+  long remaining = size - tableOfd[ofd].offset;
+  if (remaining < 0L) {
+    remaining = 0L;
+  }
+  long got = count;
+  if (got > remaining) {
+    got = remaining;
+  }
+  tableOfd[ofd].offset = tableOfd[ofd].offset + got;
+  return got;
+}
+
+deRfun fdReadUser(long table, long fd, long address, long count): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L || count < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].ptyId >= 0L) {
+    if (tableOfd[ofd].ptyRole == 1L) {
+      return pttyMasterRead(tableOfd[ofd].ptyId, address, count);
+    }
+    return pttySlaveRead(tableOfd[ofd].ptyId, address, count);
+  }
+  if (tableOfd[ofd].pipeId != 0L) {
+    long index = 0L;
+    while (index < count) {
+      long value = fdReadByte(table, fd);
+      if (value < 0L) {
+        if (index > 0L) {
+          return index;
+        }
+        array[PipeSlot] pipes = pipeSlots();
+        long pipeIndex = tableOfd[ofd].pipeId - 1L;
+        /* 没有写端 = EOF；还有写端就交回 -EAGAIN，让用户态 yield 后再读。
+           不能在监督核里 yield：那会把整台机停住，父进程连 close 都跑不到。 */
+        if (pipes[pipeIndex].writers == 0L) {
+          return 0L;
+        }
+        return -11L;
+      }
+      memory::storeOctet(value, address * 8L + index * 8L);
+      index = index + 1L;
+    }
+    return count;
+  }
+  long node = tableOfd[ofd].node;
+  long kind = vfsKind(node);
+  if (kind == 7L) {
+    long recordSize = node == 287L ? 56L : 48L;
+    long offset = tableOfd[ofd].offset;
+    if (offset % recordSize != 0L) {
+      return -22L;
+    }
+    long index = offset / recordSize;
+    if (node == 287L) {
+      if (index >= 8L) {
+        return 0L;
+      }
+      if (sessionRead(index, address) != 0L) {
+        return -5L;
+      }
+    } else {
+      if (index >= wtmpCount()) {
+        return 0L;
+      }
+      if (wtmpRead(index, address) != 0L) {
+        return -5L;
+      }
+    }
+    tableOfd[ofd].offset = offset + recordSize;
+    return recordSize;
+  }
+  if (kind == 3L) {
+    if (node == 9L) {
+      return 0L;
+    }
+    if (node == 10L) {
+      /* 65536 个 0 用加倍的 move 铺好，读的时候再按块搬走。 */
+      static var[long] ready = 0L;
+      long base = 635000000L;
+      if (ready == 0L) {
+        memory::store64(0L, base);
+        long filled = 8L;
+        while (filled < 65536L) {
+          memory::move(base + filled * 8L, base, filled);
+          filled = filled * 2L;
+        }
+        ready = 1L;
+      }
+      long left = count;
+      long at = address * 8L;
+      while (left > 0L) {
+        long piece = left;
+        if (piece > 65536L) {
+          piece = 65536L;
+        }
+        memory::move(at, base, piece);
+        at = at + piece * 8L;
+        left = left - piece;
+      }
+      return count;
+    }
+    if (node == 11L) {
+      /* P3 canonical TTY：没有整行时返回 -11，让 shell 让出并重试；
+         监督核循环会 pump 输出和 poll 键盘。 */
+      if (consoleInputCount() == 0L) {
+        consolePoll();
+        return -11L;
+      }
+      return consoleReadLine(address * 8L, count);
+    }
+    if (node == 15L || node == 16L) {
+      /* P4/ZRNG1：ChaCha20 DRBG；random/urandom 共用，健康失败 fail-closed。 */
+      long status = rngBytes(address * 8L, count);
+      return status == 0L ? count : status;
+    }
+    return -6L;
+  }
+  long got = vfsReadUser(node, tableOfd[ofd].offset, address, count);
+  if (got < 0L) {
+    return got;
+  }
+  tableOfd[ofd].offset = tableOfd[ofd].offset + got;
+  return got;
+}
+
+deRfun fdWriteUser(long table, long fd, long address, long count): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L || count < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].ptyId >= 0L) {
+    if (tableOfd[ofd].ptyRole == 1L) {
+      return pttyMasterWrite(tableOfd[ofd].ptyId, address, count);
+    }
+    return pttySlaveWrite(tableOfd[ofd].ptyId, address, count);
+  }
+  if (tableOfd[ofd].pipeId != 0L) {
+    long index = 0L;
+    while (index < count) {
+      long value = memory::loadOctet(address * 8L + index * 8L);
+      long status = fdWriteByte(table, fd, value);
+      if (status != 0L) {
+        if (index == 0L) {
+          return status;
+        }
+        return index;
+      }
+      index = index + 1L;
+    }
+    return count;
+  }
+  long node = tableOfd[ofd].node;
+  if (vfsKind(node) == 7L) {
+    return -13L;
+  }
+  if (vfsKind(node) == 3L) {
+    if (node == 9L || node == 10L) {
+      return count;
+    }
+    if (node == 11L) {
+      long index = 0L;
+      while (index < count) {
+        long value = memory::loadOctet(address * 8L + index * 8L);
+        if (consoleWrite(value) != 0L) {
+          return -11L;
+        }
+        index = index + 1L;
+      }
+      return count;
+    }
+    return -6L;
+  }
+  long offset = tableOfd[ofd].offset;
+  if (tableOfd[ofd].flags == 3L) {
+    offset = vfsSize(node);
+  }
+  long wrote = vfsWriteUser(node, offset, address, count);
+  if (wrote < 0L) {
+    return wrote;
+  }
+  tableOfd[ofd].offset = offset + wrote;
+  return wrote;
+}
+
+deRfun fdGetdents(long table, long fd, long address, long count): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId != 0L || tableOfd[ofd].ptyId >= 0L) {
+    return -20L;
+  }
+  long node = tableOfd[ofd].node;
+  if (vfsKind(node) != 1L) {
+    return -20L;
+  }
+  long got = vfsGetdents(node, tableOfd[ofd].offset, address, count);
+  if (got < 0L) {
+    return got;
+  }
+  if (got == 0L) {
+    return 0L;
+  }
+  tableOfd[ofd].offset = tableOfd[ofd].offset + 1L;
+  return got;
+}
+
+deRfun fdUsed(long table, long fd): long {
+  return fdOfd(table, fd) >= 0L ? 1L : 0L;
+}
+
+deRfun fdIsPipe(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return 0L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  return tableOfd[ofd].pipeId != 0L ? 1L : 0L;
+}
+
+deRfun fdNode(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -1L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId != 0L) {
+    return -1L;
+  }
+  return tableOfd[ofd].node;
+}
+
+deRfun fdPipe(long table, long* readFd, long* writeFd): long {
+  static var[long] nextPipe = 1L;
+  if (table < 0L || table >= 512L) {
+    return -9L;
+  }
+  if (nextPipe > 64L) {
+    return -23L;
+  }
+  array[PipeSlot] pipes = pipeSlots();
+  long pipeIndex = nextPipe - 1L;
+  pipes[pipeIndex].count = 0L;
+  pipes[pipeIndex].head = 0L;
+  pipes[pipeIndex].tail = 0L;
+  pipes[pipeIndex].writers = 1L;
+  pipes[pipeIndex].data = new array[long](64);
+  long readOfd = ofdAlloc(-1L, 0L, nextPipe);
+  if (readOfd < 0L) {
+    return readOfd;
+  }
+  long writeOfd = ofdAlloc(-1L, 1L, nextPipe);
+  if (writeOfd < 0L) {
+    ofdPut(readOfd);
+    return writeOfd;
+  }
+  long readIndex = fdTakeSlot(table, readOfd);
+  if (readIndex < 0L) {
+    ofdPut(readOfd);
+    ofdPut(writeOfd);
+    return readIndex;
+  }
+  long writeIndex = fdTakeSlot(table, writeOfd);
+  if (writeIndex < 0L) {
+    fdDropSlot(table, readIndex);
+    ofdPut(readOfd);
+    ofdPut(writeOfd);
+    return writeIndex;
+  }
+  nextPipe = nextPipe + 1L;
+  *readFd = readIndex;
+  *writeFd = writeIndex;
+  return 0L;
+}
+
+deRfun fdWriteByte(long table, long fd, long value): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId == 0L) {
+    return -9L;
+  }
+  array[PipeSlot] pipes = pipeSlots();
+  long pipeIndex = tableOfd[ofd].pipeId - 1L;
+  long spins = 0L;
+  while (pipes[pipeIndex].count >= 64L) {
+    obr::os::yield();
+    spins = spins + 1L;
+    if (spins > 1000000L) {
+      return -11L;
+    }
+  }
+  pipes[pipeIndex].data[pipes[pipeIndex].tail] = value;
+  pipes[pipeIndex].tail = (pipes[pipeIndex].tail + 1L) % 64L;
+  pipes[pipeIndex].count = pipes[pipeIndex].count + 1L;
+  return 0L;
+}
+
+deRfun fdReadByte(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -9L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId == 0L) {
+    return -9L;
+  }
+  array[PipeSlot] pipes = pipeSlots();
+  long pipeIndex = tableOfd[ofd].pipeId - 1L;
+  if (pipes[pipeIndex].count == 0L) {
+    return -11L;
+  }
+  long value = pipes[pipeIndex].data[pipes[pipeIndex].head];
+  pipes[pipeIndex].head = (pipes[pipeIndex].head + 1L) % 64L;
+  pipes[pipeIndex].count = pipes[pipeIndex].count - 1L;
+  return value;
+}
+
+deRfun fdInit(): long {
+  /* new OfdSlot() 已把 refs/node/offset/flags/pipeId/pty 清零；这里只触发 eager 构造。 */
+  ofdSlots();
+  long table = fdTableAlloc();
+  if (table != 0L) {
+    return -1L;
+  }
+  long node = vfsLookup("/etc/motd");
+  if (node < 0L) {
+    return -2L;
+  }
+  long opened = fdOpenNode(table, node, 0L);
+  if (opened != 3L) {
+    return -3L;
+  }
+  if (fdRead(table, opened, 3L) != 3L || fdRead(table, opened, 3L) != 3L || fdRead(table, opened, 3L) != 0L) {
+    return -4L;
+  }
+  if (fdClose(table, opened) != 0L) {
+    return -5L;
+  }
+  long readFd = 0L;
+  long writeFd = 0L;
+  if (fdPipe(table, &readFd, &writeFd) != 0L) {
+    return -6L;
+  }
+  if (fdWriteByte(table, writeFd, 65L) != 0L || fdReadByte(table, readFd) != 65L) {
+    return -7L;
+  }
+  if (fdClose(table, readFd) != 0L || fdClose(table, writeFd) != 0L) {
+    return -8L;
+  }
+  long first = fdOpenNode(table, node, 0L);
+  if (first != 3L) {
+    return -9L;
+  }
+  long second = fdDup(table, first);
+  if (second != 4L) {
+    return -10L;
+  }
+  if (fdClose(table, first) != 0L || fdRead(table, second, 6L) != 6L || fdClose(table, second) != 0L) {
+    return -11L;
+  }
+  long randomNode = vfsLookup("/dev/random");
+  if (randomNode < 0L) {
+    return -12L;
+  }
+  long randomFd = fdOpenNode(table, randomNode, 0L);
+  if (randomFd < 0L) {
+    return -13L;
+  }
+  if (fdReadUser(table, randomFd, 630003000L / 8L, 8L) != 8L) {
+    return -14L;
+  }
+  if (memory::load64(630003000L) == 0L) {
+    return -15L;
+  }
+  if (fdClose(table, randomFd) != 0L) {
+    return -16L;
+  }
+  if (vfsLookup("/dev/urandom") != 16L) {
+    return -17L;
+  }
+  long urandomFd = fdOpenNode(table, 16L, 0L);
+  if (urandomFd < 0L) {
+    return -18L;
+  }
+  if (fdReadUser(table, urandomFd, 630004000L / 8L, 64L) != 64L) {
+    return -19L;
+  }
+  long randFirst = memory::load64(630004000L);
+  long randSecond = memory::load64(630004064L);
+  if (randFirst == 0L && randSecond == 0L) {
+    return -20L;
+  }
+  if (randFirst == randSecond) {
+    return -21L;
+  }
+  if (fdClose(table, urandomFd) != 0L) {
+    return -22L;
+  }
+  /* 多表隔离：第二张 fd 表必须有独立的 256 槽数组，且每槽都已 new 出对象。
+     释放后再次分配必须复用同一块 slots 数组，不能每次 alloc 再烧 2 KiB。 */
+  long secondTable = fdTableAlloc();
+  if (secondTable != 1L) {
+    return -23L;
+  }
+  array[FdSlot] firstSlots = fdSlotsOf(0L);
+  array[FdSlot] secondSlots = fdSlotsOf(secondTable);
+  if (firstSlots == null || secondSlots == null) {
+    return -24L;
+  }
+  if (firstSlots == secondSlots) {
+    return -25L;
+  }
+  long verify = 0L;
+  while (verify < 256L) {
+    if (firstSlots[verify] == null || secondSlots[verify] == null) {
+      return -26L;
+    }
+    verify = verify + 1L;
+  }
+  if (fdTableFree(secondTable) != 0L) {
+    return -27L;
+  }
+  long reusedTable = fdTableAlloc();
+  if (reusedTable != secondTable) {
+    return -28L;
+  }
+  if (fdSlotsOf(reusedTable) != secondSlots) {
+    return -29L;
+  }
+  if (fdTableFree(reusedTable) != 0L) {
+    return -30L;
+  }
+  return 0L;
+}

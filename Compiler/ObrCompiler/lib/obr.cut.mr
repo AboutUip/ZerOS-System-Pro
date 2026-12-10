@@ -1,0 +1,30 @@
+/* 按调用方给出的分隔，把一段正文切成 array[string]。
+   不替换 obr.words：空白切开、引号和 join 仍在那里，签名和行为不动。
+   也不改 obr.text、obr.piece、obr.path、obr.lead、obr.tail、obr.find。
+   也不改 obr.sys、obr.os、obr.args、obr.num、obr.hex。
+   入参是两份字符串，不是窗口里的八位组，调用方不传 home。
+   不打开文件，不读目录，不改工作目录。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同。
+   分隔本身不留在各段里。对不上时整段是唯一的一段。
+   末尾的分隔留下一个空段。分隔是空串，是这一片自己的 Missing。
+   这一片不是整库升级。 */
+namespace obr {
+namespace cut {
+/* parts 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Missing 是 38：分隔是空串。没有别的失败。
+   分隔没有出现，是成功，交回正文这一整段，不是 Missing。
+   末尾的分隔留下空段，也是成功。
+   38 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   也不用 obr.lead 的 35，obr.tail 的 36，obr.find 的 37。
+   也不抄 obr.words 的 17，obr.args 的 2、15，obr.num 的 21、22、23，obr.hex 的 31、32、33、34。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把状态拼成负数。 */
+enum Status : long {
+  Missing = 38
+}
+/* 按 sep 切开。parts("a,b,c", ",") 是 a、b、c 三段，逗号不留在段里。
+   sep 一次都没有出现时，只有一段，就是整段正文。
+   末尾有 sep 时，最后再留一个空串。开头和连续的 sep 同样留出空段。
+   sep 是空串是 Missing。调用方用 try 接。 */
+@Fails deRfun parts(string text, string sep): array[string];
+}
+}

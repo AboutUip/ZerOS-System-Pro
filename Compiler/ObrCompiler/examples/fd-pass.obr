@@ -1,0 +1,127 @@
+/* 把一个文件描述符装到调用方指定的号码，并带上一个标记。
+   沙盒替身只接受系统调用 16，并且后三个参数都是 0。
+   pass(1, 5, 0) 交回 5。例子必须看到 5。1 不能接受。
+   pass(0, 0, 1) 交回 0。例子必须看到 0，不能抛出。标记 1 不改变这个结果。
+   pass(1, 5, 2) 交回 -22。必须是 Argument，号码 64。
+   pass(1, 5, -1) 交回 -22。必须是 Argument，号码 64。
+   pass(2, 7, 0) 交回 -9。必须是 Denied，号码 -1。
+   pass(1, 256, 0) 交回 -9。必须是 Denied，号码 -1。
+   三个参数原样送进调用，包括 0 和负数。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-pass.obr examples/fd-pass-host.obr lib/obr.fd.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-pass.obr lib/obr.fd.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 源 1，目标 5，标记 0。必须交回 5。1 说明交回了源号码，没有交回目标。 */
+    long placed = obr::fd::pass(1L, 5L, 0L);
+    if (placed == 1L) {
+      return 1;
+    }
+    if (placed != 5L) {
+      return 2;
+    }
+    /* 源 0，目标 0，标记 1。0 是真实描述符，必须返回 0，不能抛出。
+       标记 1 不改变这个结果。5 是上一例的目标。 */
+    long zero = obr::fd::pass(0L, 0L, 1L);
+    if (zero == 5L) {
+      return 3;
+    }
+    if (zero != 0L) {
+      return 4;
+    }
+    try {
+      /* 源 1，目标 5，标记 2。内核交回的 -22 必须收成 Argument。
+         成功说明没有失败。不收成 Full，也不收成 Denied。 */
+      long badMark = obr::fd::pass(1L, 5L, 2L);
+      if (badMark == 5L || badMark == 0L || badMark == 1L || badMark == -22L || badMark == 64L || badMark == -1L || badMark == 61L) {
+        return 5;
+      }
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != 64L) {
+        return 7;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Argument) {
+        return 8;
+      }
+      if (status == obr::fd::Status::Denied || status == obr::fd::Status::Full) {
+        return 9;
+      }
+    }
+    try {
+      /* 源 1，目标 5，标记 -1。必须送进调用。内核交回的 -22 必须收成 Argument。
+         成功说明调用前就拒绝了，或者没有失败。 */
+      long negative = obr::fd::pass(1L, 5L, -1L);
+      if (negative == 5L || negative == 0L || negative == 1L || negative == -22L || negative == 64L || negative == -1L || negative == 61L) {
+        return 10;
+      }
+      return 11;
+    } catch (fail bad) {
+      if (bad.code != 64L) {
+        return 12;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Argument) {
+        return 13;
+      }
+      if (status == obr::fd::Status::Denied || status == obr::fd::Status::Full) {
+        return 14;
+      }
+    }
+    try {
+      /* 源 2，目标 7，标记 0。内核交回的 -9 必须收成 Denied。
+         原来的 -9 不能交出去。不收成 Full，也不收成 Argument。 */
+      long closed = obr::fd::pass(2L, 7L, 0L);
+      if (closed == 5L || closed == 0L || closed == 7L || closed == -9L || closed == -1L || closed == 61L || closed == 64L) {
+        return 15;
+      }
+      return 16;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 17;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 18;
+      }
+      if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+        return 19;
+      }
+    }
+    try {
+      /* 源 1，目标 256，标记 0。内核交回的 -9 必须收成 Denied。
+         原来的 -9 不能交出去。不收成 Full。 */
+      long high = obr::fd::pass(1L, 256L, 0L);
+      if (high == 5L || high == 0L || high == 256L || high == -9L || high == -1L || high == 61L || high == 64L) {
+        return 20;
+      }
+      return 21;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 22;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 23;
+      }
+      if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+        return 24;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

@@ -1,2131 +1,750 @@
-/* 终端格子、滚屏、绘制和键盘队列。
-   不管命令名，不管目录项怎么挂上 /dev/con。公布时只去调设备登记。
-   一大段输出只先改格子。滚屏不在每个换行上画，Ctrl+C 才能在这段里停掉前台。
-   停掉之后丢掉环里还没收成格子的字节，并清掉没拼完的 UTF-8。 */
-#LINK /vfs.obr, /start.obr, /font.obr, /task.obr, /comm.obr, /sig.obr, /drv.obr
-import fs;
-import proc;
-import trap;
+/* P2a 控制台输出环：256 格，每格是字节加颜色。style 在 8..15 位。
+   控制序列不占环。回滚的行环和视图在 conscroll.obr，这里不记那 128 行。
+   喂入时最多取 8 个指针事件：种类 3 才滚，移动和按键也要消费，免得堵在队头。
+   活动格子放在监督核窗口里，不在映像里放一张全 0 的大表。
+   视图停在历史里时，新字节只记进格子，不把画面拉回底部。 */
+import console;
 import memory;
 import obr.ui;
-import drv;
-import obr.font;
+import conscroll;
+import board;
 
-/* 终端格子紧挨内存文件正文。头 1024 位，行长到 4096，输入队列到 8192，格子到 253952。
-   写入只把字节放进设备环。显示程序调用 conFeed 时才收成格子并记下脏行，再另一次请求呈现。
-   行长字的低 8 位是这一行有几个格子，其余是这行正文落在哪一条物理行。滚屏只转动这些字。
+class ConsoleSlot {
+  long head;
+  long tail;
+  long count;
+  long state;
+  long ansi;
+  long fg;
+  array[long] data;
+  long inHead;
+  long inTail;
+  long inCount;
+  array[long] input;
+  long lineCount;
+  array[long] line;
+  long termios;
+  long fgPgid;
+  long viewRow;
+  long viewCol;
+  long viewShown;
+  long viewDirty;
+  long viewReady;
+  /* 1 表示输入已经结束。字节不进环，旧的 Read 也不看这个标志。 */
+  long inEnded;
+}
 
-   253952 起是 ANSI/CSI 解析状态，1856 位，正好落在格子尾与命令名表 +262144 之间的空档。
-   命令名表仍从 +262144 起，到 +425984 止（512 份 × 320 位），comm.obr 不用改。
-   属性阵排在命令名表之后：+425984 起，每格 64 位，48×160 格共 491520 位，到 +917504。
-   属性阵不能紧贴格子：253952..262144 只有 8192 位，而 48×160 个 64 位属性要 491520 位；
-   命令名表又占着 262144..425984，不在本文件的修改范围，所以属性阵让到它后面。
-   每格属性 = fg24 | bg24<<24 | flags8<<48 | width8<<56，和格子一样按物理行存；
-   行长表转动时属性跟着物理行走，滚屏/清行只清被重新使用的那一条物理行。
-   flags 位 0 粗体、位 1 下划线、位 2 反显；width 缺省 1，留给 N-3/N-1 的双宽占位。 */
-deRfun gridBase(): long {
-  long cached = memory::load64(layoutWord(1L));
-  if (cached != 0L) {
-    return cached;
+/* new array 只给引用槽，元素是 null；首次进入时构造唯一的 ConsoleSlot。 */
+deRfun consoleSlot(): array[ConsoleSlot] {
+  static array[ConsoleSlot] ring = new array[ConsoleSlot](1);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    ring[0] = new ConsoleSlot();
+    ready = 1L;
   }
-  long base = vfsEnd() + inodeCount() * 64L + memSlots() * memCap() * 8L;
-  memory::store64(base, layoutWord(1L));
-  return base;
+  return ring;
 }
 
-deRfun termFace(): long {
-  return 1048576L + 2L * 268435456L + 20480L + 576L;
-}
-
-deRfun conOctet(long addr): long {
-  return memory::loadOctet(addr) & 255L;
-}
-
-/* 格子尾的空档放解析状态，属性阵放在命令名表之后。两个起点都只在这里算一次。 */
-deRfun conStateBase(): long {
-  return gridBase() + 253952L;
-}
-
-deRfun conAttrBase(): long {
-  return gridBase() + 425984L;
-}
-
-/* 属性字：低 24 位前景、接着 24 位背景、再 8 位标志、最高 8 位宽度。
-   全部用乘除拼，不用移位：Obr 的移位只保留 32 位。 */
-deRfun conAttrMake(long fg, long bg, long flags, long width): long {
-  if (fg < 0L) {
-    fg = 0L;
+/* SGR：0 复位，1 粗体，30..37 前景，39 默认，90..97 亮前景。 */
+deRfun consoleApply(long code): void {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (code == 0L) {
+    ring[0].fg = 0L;
+  } else if (code == 1L) {
+    ring[0].fg = 9L;
+  } else if (code >= 30L && code <= 37L) {
+    ring[0].fg = code - 29L;
+  } else if (code == 39L) {
+    ring[0].fg = 0L;
+  } else if (code >= 90L && code <= 97L) {
+    ring[0].fg = code - 81L;
   }
-  if (fg > 16777215L) {
-    fg = 16777215L;
-  }
-  if (bg < 0L) {
-    bg = 0L;
-  }
-  if (bg > 16777215L) {
-    bg = 16777215L;
-  }
-  if (flags < 0L) {
-    flags = 0L;
-  }
-  if (flags > 255L) {
-    flags = 255L;
-  }
-  if (width < 0L) {
-    width = 0L;
-  }
-  if (width > 255L) {
-    width = 255L;
-  }
-  return fg + bg * 16777216L + flags * 281474976710656L + width * 72057594037927936L;
 }
 
-deRfun conAttrFg(long attr): long {
-  return attr % 16777216L;
-}
-
-deRfun conAttrBg(long attr): long {
-  return (attr / 16777216L) % 16777216L;
-}
-
-deRfun conAttrFlags(long attr): long {
-  return (attr / 281474976710656L) % 256L;
-}
-
-deRfun conAttrWidth(long attr): long {
-  return attr / 72057594037927936L;
-}
-
-deRfun conAttrWithFg(long attr, long fg): long {
-  return attr / 16777216L * 16777216L + fg;
-}
-
-deRfun conAttrWithBg(long attr, long bg): long {
-  return conAttrMake(conAttrFg(attr), bg, conAttrFlags(attr), conAttrWidth(attr));
-}
-
-deRfun conAttrWithFlags(long attr, long flags): long {
-  return conAttrMake(conAttrFg(attr), conAttrBg(attr), flags, conAttrWidth(attr));
-}
-
-deRfun conAttrWithWidth(long attr, long width): long {
-  return conAttrMake(conAttrFg(attr), conAttrBg(attr), conAttrFlags(attr), width);
-}
-
-/* 标志位 0 粗体、1 下划线、2 反显。用除余取位，不把 &、| 写进比较式
-   （Obr 在比较式的括号里会把 & 当取地址）。 */
-deRfun conFlag(long flags, long bit): long {
-  if (bit == 0L) {
-    return flags % 2L;
+deRfun consoleEnqueue(long byte): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (ring[0].count >= 256L) {
+    return -11L;
   }
-  if (bit == 1L) {
-    return flags % 4L / 2L;
-  }
-  if (bit == 2L) {
-    return flags % 8L / 4L;
-  }
+  ring[0].data[ring[0].tail] = byte + ring[0].fg * 256L;
+  ring[0].tail = (ring[0].tail + 1L) % 256L;
+  ring[0].count = ring[0].count + 1L;
   return 0L;
 }
 
-deRfun conFlagMask(long bit): long {
-  long mask = 1L;
-  while (bit > 0L) {
-    mask = mask * 2L;
-    bit = bit - 1L;
-  }
-  return mask;
-}
-
-deRfun conFlagsSet(long flags, long bit): long {
-  long mask = conFlagMask(bit);
-  long low = flags % mask;
-  long high = flags / (mask * 2L) * (mask * 2L);
-  return low + mask + high;
-}
-
-deRfun conFlagsClear(long flags, long bit): long {
-  long mask = conFlagMask(bit);
-  long low = flags % mask;
-  long high = flags / (mask * 2L) * (mask * 2L);
-  return low + high;
-}
-
-deRfun conRgb(long red, long green, long blue): long {
-  if (red < 0L) {
-    red = 0L;
-  }
-  if (red > 255L) {
-    red = 255L;
-  }
-  if (green < 0L) {
-    green = 0L;
-  }
-  if (green > 255L) {
-    green = 255L;
-  }
-  if (blue < 0L) {
-    blue = 0L;
-  }
-  if (blue > 255L) {
-    blue = 255L;
-  }
-  return red * 65536L + green * 256L + blue;
-}
-
-/* 缺省纸/墨：30/30/30 与 230/230/230。只在 conInit 里构造一次，之后从解析区读。 */
-deRfun conDefaultAttrBuild(): long {
-  return conAttrMake(conRgb(230L, 230L, 230L), conRgb(30L, 30L, 30L), 0L, 1L);
-}
-
-deRfun conDefaultAttr(): long {
-  return memory::load64(conStateBase() + 1664L);
-}
-
-deRfun conCurrentAttr(): long {
-  return memory::load64(conStateBase() + 1600L);
-}
-
-deRfun conSetCurrentAttr(long attr): void {
-  memory::store64(attr, conStateBase() + 1600L);
-}
-
-deRfun conCellAttr(long row, long col): long {
-  long physical = memory::load64(conRowAt(row)) / 256L;
-  return memory::load64(conAttrBase() + (physical * 160L + col) * 64L);
-}
-
-deRfun conSetCellAttr(long row, long col, long attr): void {
-  long physical = memory::load64(conRowAt(row)) / 256L;
-  memory::store64(attr, conAttrBase() + (physical * 160L + col) * 64L);
-}
-
-deRfun conAttrClearPhysical(long physical): void {
-  long attr = conDefaultAttr();
-  long col = 0L;
-  while (col < 160L) {
-    memory::store64(attr, conAttrBase() + (physical * 160L + col) * 64L);
-    col = col + 1L;
-  }
-}
-
-deRfun conAttrFillAll(long attr): void {
-  long index = 0L;
-  while (index < 7680L) {
-    memory::store64(attr, conAttrBase() + index * 64L);
-    index = index + 1L;
-  }
-}
-
-deRfun conClearCell(long row, long col): void {
-  memory::store32(32L, conCell(row, col));
-  conSetCellAttr(row, col, conDefaultAttr());
-}
-
-deRfun conAbortUtf8(): void {
-  long base = gridBase();
-  memory::store64(0L, base + 704L);
-  memory::store64(0L, base + 768L);
-  memory::store64(0L, base + 896L);
-}
-
-/* 控制字节沿用旧行为。返回 1 表示已经处理，调用方不用再当可打印字节。 */
-deRfun conControlByte(long value): long {
-  if (value == 10L) {
-    conNewline();
-    return 1L;
-  }
-  if (value == 13L) {
-    conReturn();
-    return 1L;
-  }
-  if (value == 8L || value == 127L) {
-    conBack();
-    return 1L;
-  }
-  if (value == 12L) {
-    conClearGrid();
-    return 1L;
-  }
-  if (value == 9L) {
-    conTab();
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun conInit(): void {
-  long base = gridBase();
-  if (memory::load64(base) == 1L) {
-    return;
-  }
-  long index = 0L;
-  while (index < 16L) {
-    memory::store64(0L, base + index * 64L);
-    index = index + 1L;
-  }
-  index = 0L;
-  while (index < 48L) {
-    memory::store64(index * 256L, base + 1024L + index * 64L);
-    index = index + 1L;
-  }
-  long state = conStateBase();
-  long attr = conDefaultAttrBuild();
-  memory::store64(0L, state);
-  memory::store64(0L, state + 64L);
-  memory::store64(-1L, state + 128L);
-  memory::store64(0L, state + 1152L);
-  memory::store64(0L, state + 1216L);
-  memory::store64(0L, state + 1280L);
-  memory::store64(0L, state + 1344L);
-  memory::store64(0L, state + 1408L);
-  memory::store64(0L, state + 1472L);
-  memory::store64(attr, state + 1536L);
-  memory::store64(attr, state + 1600L);
-  memory::store64(attr, state + 1664L);
-  memory::store64(0L, state + 1728L);
-  memory::store64(-1L, state + 1792L);
-  conAttrFillAll(attr);
-  memory::store64(1L, base);
-  memory::store64(-1L, base + 384L);
-}
-
-deRfun conCols(): long {
-  return memory::load64(gridBase() + 64L);
-}
-
-deRfun conRows(): long {
-  return memory::load64(gridBase() + 128L);
-}
-
-deRfun conMeasure(): void {
-  long wide = obr::ui::width();
-  long high = obr::ui::height();
-  long cols = 80L;
-  long rows = 24L;
-  if (wide >= 32L && high >= 32L) {
-    cols = (wide - 16L) / 8L;
-    rows = (high - 16L) / 18L;
-  }
-  if (cols < 1L) {
-    cols = 1L;
-  }
-  if (rows < 1L) {
-    rows = 1L;
-  }
-  if (cols > 160L) {
-    cols = 160L;
-  }
-  if (rows > 48L) {
-    rows = 48L;
-  }
-  memory::store64(cols, gridBase() + 64L);
-  memory::store64(rows, gridBase() + 128L);
-}
-
-/* 脏行收在一个字里。低 6 位是个数，后面每 6 位一个行号。
-   个数 63 表示整屏。移位只保留 32 位，第 32 行以后的标记会缠回低位，
-   于是按一个键就把每一行都画一遍，回读将近整帧。这里只用乘除。 */
-deRfun conMark(long row): void {
-  if (row < 0L || row >= 48L) {
-    return;
-  }
-  long packed = memory::load64(gridBase() + 320L);
-  long count = packed % 64L;
-  if (count == 63L) {
-    return;
-  }
-  long seen = packed / 64L;
-  long index = 0L;
-  while (index < count) {
-    if (seen % 64L == row) {
-      return;
-    }
-    seen = seen / 64L;
-    index = index + 1L;
-  }
-  if (count >= 8L) {
-    memory::store64(63L, gridBase() + 320L);
-    return;
-  }
-  long scale = 64L;
-  index = 0L;
-  while (index < count) {
-    scale = scale * 64L;
-    index = index + 1L;
-  }
-  memory::store64(packed + 1L + row * scale, gridBase() + 320L);
-}
-
-deRfun conMarkAll(): void {
-  memory::store64(63L, gridBase() + 320L);
-}
-
-/* 还有没画上的行。回复写入时用来叫醒显示，不必再等下一拍。 */
-deRfun rowsDirty(): long {
-  if (memory::load64(gridBase() + 320L) % 64L != 0L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-deRfun conRowAt(long row): long {
-  return gridBase() + 1024L + row * 64L;
-}
-
-deRfun conRowLen(long row): long {
-  return memory::load64(conRowAt(row)) % 256L;
-}
-
-deRfun conSetRow(long row, long len): void {
-  long packed = memory::load64(conRowAt(row));
-  memory::store64(packed / 256L * 256L + len, conRowAt(row));
-}
-
-deRfun conCell(long row, long col): long {
-  long physical = memory::load64(conRowAt(row)) / 256L;
-  return gridBase() + 8192L + (physical * 160L + col) * 32L;
-}
-
-deRfun conCursor(long row, long col): void {
-  memory::store64(row, gridBase() + 192L);
-  memory::store64(col, gridBase() + 256L);
-}
-
-/* 一次写入里的换行次数。大于 1 时滚屏只搬格子，画面留到这次写入结束再画。
-   每一行都先画再搬的话，几十行会把一次 write 拖成十几秒。 */
-deRfun conBulk(long op, long value): long {
-  static long flag = 0L;
-  if (op == 1L) {
-    flag = value;
-  }
-  return flag;
-}
-
-/* 先把边界那一行画进已经提交的画面，再整段上移/下移。新露出的行留给这次写入结束时的绘制。 */
-deRfun conCommitRow(long row): void {
-  long face = memory::load64(termFace());
-  if (face < 1L) {
-    return;
-  }
-  long cols = conCols();
-  long wide = cols * 8L + 16L;
-  if (cols < 1L) {
-    wide = obr::ui::width();
-  }
-  conPaintRow(row, wide, face);
-}
-
-deRfun conShiftRange(long top, long bottom, long up): void {
-  long wide = conCols() * 8L + 16L;
-  if (conCols() < 1L) {
-    wide = obr::ui::width();
-  }
-  long yTop = 8L + top * 18L;
-  long yBottom = 8L + bottom * 18L;
-  if (up == 1L) {
-    obr::ui::shift(yTop + 18L, yTop, (bottom - top) * 18L, wide);
-  } else {
-    obr::ui::shift(yBottom - 18L, yBottom, (bottom - top) * 18L, wide);
-  }
-}
-
-deRfun conScrollTop(): long {
-  long top = memory::load64(conStateBase() + 1728L);
-  if (top < 0L) {
-    top = 0L;
-  }
-  if (top >= conRows()) {
-    top = conRows() - 1L;
-  }
-  if (top < 0L) {
-    top = 0L;
-  }
-  return top;
-}
-
-/* -1 表示整屏；量过列行数之后按当前行数收底。 */
-deRfun conScrollBottom(): long {
-  long bottom = memory::load64(conStateBase() + 1792L);
-  long rows = conRows();
-  if (bottom < 0L || bottom >= rows) {
-    return rows - 1L;
-  }
-  return bottom;
-}
-
-deRfun conMarkRange(long top, long bottom): void {
-  long rows = conRows();
-  if (top < 0L) {
-    top = 0L;
-  }
-  if (bottom >= rows) {
-    bottom = rows - 1L;
-  }
-  while (top <= bottom) {
-    conMark(top);
-    top = top + 1L;
-  }
-}
-
-/* up=1 上滚：top+1..bottom 搬到 top..bottom-1，bottom 换成原来的 top 物理行并清空。
-   up=0 下滚：top..bottom-1 搬到 top+1..bottom，top 换成原来的 bottom 物理行并清空。
-   行长字一起搬，属性阵跟着物理行，因此只需要清被重新使用的那一条。 */
-deRfun conScrollRange(long top, long bottom, long up): void {
-  long rows = conRows();
-  if (rows < 1L) {
-    return;
-  }
-  if (top < 0L) {
-    top = 0L;
-  }
-  if (bottom >= rows) {
-    bottom = rows - 1L;
-  }
-  if (top > bottom) {
-    return;
-  }
-  if (top == bottom) {
-    long physical = memory::load64(conRowAt(top)) / 256L;
-    conSetRow(top, 0L);
-    conAttrClearPhysical(physical);
-    conMark(top);
-    return;
-  }
-  if (up == 1L) {
-    conCommitRow(bottom);
-  } else {
-    conCommitRow(top);
-  }
-  conShiftRange(top, bottom, up);
-  if (up == 1L) {
-    long first = memory::load64(conRowAt(top));
-    long physical = first / 256L;
-    long row = top;
-    while (row < bottom) {
-      memory::store64(memory::load64(conRowAt(row + 1L)), conRowAt(row));
-      row = row + 1L;
-    }
-    memory::store64(first / 256L * 256L, conRowAt(bottom));
-    conSetRow(bottom, 0L);
-    conAttrClearPhysical(physical);
-    conMark(bottom);
-  } else {
-    long last = memory::load64(conRowAt(bottom));
-    long physical = last / 256L;
-    long row = bottom;
-    while (row > top) {
-      memory::store64(memory::load64(conRowAt(row - 1L)), conRowAt(row));
-      row = row - 1L;
-    }
-    memory::store64(last / 256L * 256L, conRowAt(top));
-    conSetRow(top, 0L);
-    conAttrClearPhysical(physical);
-    conMark(top);
-  }
-}
-
-deRfun conScroll(): void {
-  long rows = conRows();
-  if (rows < 1L) {
-    return;
-  }
-  if (rows > 1L) {
-    conScrollRange(0L, rows - 1L, 1L);
-  } else {
-    long physical = memory::load64(conRowAt(0L)) / 256L;
-    conSetRow(0L, 0L);
-    conAttrClearPhysical(physical);
-    /* 像素已经整体上移一行，只画新露出的最后一行。
-       不能再 conMarkAll：bulk feed 里每滚一行都重画整屏，长列表会退化到十几秒。 */
-    conMark(0L);
-  }
-  conCursor(rows - 1L, 0L);
-}
-
-deRfun conPlace(long scalar): void {
-  long row = memory::load64(gridBase() + 192L);
-  long col = memory::load64(gridBase() + 256L);
-  long cols = conCols();
-  long rows = conRows();
-  if (cols < 1L || rows < 1L) {
-    return;
-  }
-  if (row < 0L) {
-    row = 0L;
-  }
-  if (row >= rows) {
-    conScroll();
-    return;
-  }
-  if (col < 0L) {
-    col = 0L;
-  }
-  long top = conScrollTop();
-  long bottom = conScrollBottom();
-  if (col >= cols) {
-    long oldRow = row;
-    col = 0L;
-    row = oldRow + 1L;
-    if (oldRow >= top && oldRow <= bottom && row > bottom) {
-      conScrollRange(top, bottom, 1L);
-      row = bottom;
-    } else if (row >= rows) {
-      conScroll();
-      row = rows - 1L;
-    }
-  }
-  long at = conCell(row, col);
-  memory::store32(scalar, at);
-  conSetCellAttr(row, col, conCurrentAttr());
-  if (col + 1L > conRowLen(row)) {
-    conSetRow(row, col + 1L);
-  }
-  conMark(row);
-  col = col + 1L;
-  if (col >= cols) {
-    long oldRow = row;
-    col = 0L;
-    row = oldRow + 1L;
-    if (oldRow >= top && oldRow <= bottom && row > bottom) {
-      conScrollRange(top, bottom, 1L);
-      row = bottom;
-    } else if (row >= rows) {
-      conScroll();
-      return;
-    }
-  }
-  conCursor(row, col);
-}
-
-deRfun conNewline(): void {
-  long row = memory::load64(gridBase() + 192L);
-  long top = conScrollTop();
-  long bottom = conScrollBottom();
-  conMark(row);
-  /* 光标停在滚动区底边时只滚这一段；区外照旧往下走，走到整屏底再整屏滚。 */
-  if (row >= top && row <= bottom && row == bottom) {
-    conScrollRange(top, bottom, 1L);
-    conCursor(bottom, 0L);
-    conMark(bottom);
-    return;
-  }
-  row = row + 1L;
-  if (row >= conRows()) {
-    conScroll();
-    return;
-  }
-  conCursor(row, 0L);
-  conMark(row);
-}
-
-deRfun conReturn(): void {
-  long row = memory::load64(gridBase() + 192L);
-  conCursor(row, 0L);
-  conMark(row);
-}
-
-deRfun conBack(): void {
-  long row = memory::load64(gridBase() + 192L);
-  long col = memory::load64(gridBase() + 256L);
-  if (col > 0L) {
-    conCursor(row, col - 1L);
-    conMark(row);
-  }
-}
-
-deRfun conClearGrid(): void {
-  long row = 0L;
-  while (row < 48L) {
-    conSetRow(row, 0L);
-    row = row + 1L;
-  }
-  conAttrFillAll(conDefaultAttr());
-  conCursor(0L, 0L);
-  memory::store64(0L, gridBase() + 832L);
-  conMarkAll();
-}
-
-deRfun conTab(): void {
-  long col = memory::load64(gridBase() + 256L);
-  long stop = 8L;
-  if (col % 8L != 0L) {
-    stop = 8L - col % 8L;
-  }
-  while (stop > 0L) {
-    conPlace(32L);
-    stop = stop - 1L;
-  }
-}
-
-deRfun conScalar(long value): void {
-  if (value < 32L || value > 1114111L || (value >= 55296L && value <= 57343L)) {
-    return;
-  }
-  conPlace(value);
-}
-
-/* ── ANSI/CSI 状态机 ────────────────────────────────────────────────────────
-   状态 0 地面，1 ESC，2 CSI，3 字符串序列（OSC/DCS 等，吃到 BEL 或 ST），
-   4 字符串里刚见到 ESC（等 '\'），5 单字节转义（如 ESC ( B 的字符集字节）。
-   CSI 的参数、私有前缀、中间字节和错误位都落在 253952 起的解析区，
-   所以序列可以跨 conFeed、跨 write 边界。
-   参数最多 16 个；超出的序列置错误位，仍一路吃到终止字节再整个丢掉。
-   超出支持面的 ESC 序列也要整个吃掉，不能让它的尾巴落到格子上。 */
-
-deRfun conParserReset(): void {
-  long state = conStateBase();
-  memory::store64(0L, state);
-  memory::store64(0L, state + 64L);
-  memory::store64(-1L, state + 128L);
-  memory::store64(0L, state + 1152L);
-  memory::store64(0L, state + 1216L);
-  memory::store64(0L, state + 1280L);
-  memory::store64(0L, state + 1344L);
-}
-
-deRfun conStartEsc(): void {
-  conAbortUtf8();
-  conParserReset();
-  memory::store64(1L, conStateBase());
-}
-
-deRfun conParam(long index): long {
-  if (index < 0L || index >= 16L) {
+deRfun consoleInit(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  ring[0].head = 0L;
+  ring[0].tail = 0L;
+  ring[0].count = 0L;
+  ring[0].state = 0L;
+  ring[0].ansi = 0L;
+  ring[0].fg = 0L;
+  ring[0].data = new array[long](256);
+  ring[0].inHead = 0L;
+  ring[0].inTail = 0L;
+  ring[0].inCount = 0L;
+  ring[0].input = new array[long](256);
+  ring[0].lineCount = 0L;
+  ring[0].line = new array[long](256);
+  ring[0].termios = 3L;
+  ring[0].fgPgid = 1L;
+  ring[0].viewRow = 0L;
+  ring[0].viewCol = 0L;
+  ring[0].viewShown = 0L;
+  ring[0].viewDirty = 0L;
+  ring[0].viewReady = 0L;
+  ring[0].inEnded = 0L;
+  if (consoleCount() != 0L) {
     return -1L;
   }
-  return memory::load64(conStateBase() + 128L + index * 64L);
-}
-
-deRfun conParamSet(long index, long value): void {
-  if (index < 0L || index >= 16L) {
-    return;
+  if (consoleWrite(65L) != 0L) {
+    return -2L;
   }
-  memory::store64(value, conStateBase() + 128L + index * 64L);
-}
-
-/* 已经写进去的参数个数（至少 1；缺省参数是 -1）。 */
-deRfun conParamCount(): long {
-  return memory::load64(conStateBase() + 64L) + 1L;
-}
-
-deRfun conParamAmount(long index): long {
-  long value = conParam(index);
-  if (value < 1L) {
-    return 1L;
+  long value = consoleRead();
+  if (consoleCount() != 0L || value % 256L != 65L) {
+    return -3L;
   }
-  return value;
-}
-
-/* 光标定位类：缺省或 0 用 fallback。 */
-deRfun conParamIndex(long index, long fallback): long {
-  long value = conParam(index);
-  if (value < 0L || value == 0L) {
-    return fallback;
+  /* ESC[31m X：X 必须带红色 style 2，且控制序列不入环。 */
+  if (consoleWrite(27L) != 0L || consoleWrite(91L) != 0L || consoleWrite(51L) != 0L
+      || consoleWrite(49L) != 0L || consoleWrite(109L) != 0L) {
+    return -4L;
   }
-  return value;
-}
-
-/* VT100 的 16 色。90–97 / 100–107 用后 8 个。 */
-deRfun conAnsiColor(long index): long {
-  index = index % 16L;
-  if (index < 0L) {
-    index = index + 16L;
+  if (consoleWrite(88L) != 0L) {
+    return -5L;
   }
-  if (index == 0L) {
-    return conRgb(0L, 0L, 0L);
+  long styled = consoleRead();
+  if (styled % 256L != 88L || (styled / 256L) % 256L != 2L) {
+    return -6L;
   }
-  if (index == 1L) {
-    return conRgb(170L, 0L, 0L);
+  if (consoleWrite(27L) != 0L || consoleWrite(91L) != 0L || consoleWrite(48L) != 0L
+      || consoleWrite(109L) != 0L) {
+    return -7L;
   }
-  if (index == 2L) {
-    return conRgb(0L, 170L, 0L);
+  if (consoleCount() != 0L || ring[0].fg != 0L) {
+    return -8L;
   }
-  if (index == 3L) {
-    return conRgb(170L, 85L, 0L);
+  /* canonical TTY：ab\n 必须按行交回。 */
+  if (consoleInput(97L) != 0L || consoleInput(98L) != 0L || consoleInput(10L) != 0L) {
+    return -9L;
   }
-  if (index == 4L) {
-    return conRgb(0L, 0L, 170L);
+  if (consoleInputCount() != 3L) {
+    return -10L;
   }
-  if (index == 5L) {
-    return conRgb(170L, 0L, 170L);
+  long got = consoleReadLine(630000000L, 8L);
+  if (got != 3L || memory::loadOctet(630000000L) != 97L || memory::loadOctet(630000008L) != 98L || memory::loadOctet(630000016L) != 10L) {
+    return -11L;
   }
-  if (index == 6L) {
-    return conRgb(0L, 170L, 170L);
+  while (consoleCount() > 0L) {
+    consoleRead();
   }
-  if (index == 7L) {
-    return conRgb(170L, 170L, 170L);
+  if (consoleTermios(1L, 0L) != 3L) {
+    return -12L;
   }
-  if (index == 8L) {
-    return conRgb(85L, 85L, 85L);
+  if (consoleInput(120L) != 0L || consoleInputCount() != 1L) {
+    return -13L;
   }
-  if (index == 9L) {
-    return conRgb(255L, 85L, 85L);
+  if (consoleReadLine(630000000L, 8L) != 1L || memory::loadOctet(630000000L) != 120L) {
+    return -14L;
   }
-  if (index == 10L) {
-    return conRgb(85L, 255L, 85L);
+  if (consoleTermios(1L, 3L) != 0L) {
+    return -15L;
   }
-  if (index == 11L) {
-    return conRgb(255L, 255L, 85L);
+  /* 单对象存在性：槽对象和三个工作数组都必须已构造。 */
+  if (consoleSlot()[0] == null) {
+    return -16L;
   }
-  if (index == 12L) {
-    return conRgb(85L, 85L, 255L);
-  }
-  if (index == 13L) {
-    return conRgb(255L, 85L, 255L);
-  }
-  if (index == 14L) {
-    return conRgb(85L, 255L, 255L);
-  }
-  return conRgb(255L, 255L, 255L);
-}
-
-deRfun conCubeLevel(long value): long {
-  if (value < 1L) {
-    return 0L;
-  }
-  return 55L + value * 40L;
-}
-
-/* xterm 256 色：0–15 基本色，16–231 是 6×6×6 立方，232–255 是灰阶。 */
-deRfun conAnsi256(long index): long {
-  if (index < 0L) {
-    index = 0L;
-  }
-  index = index % 256L;
-  if (index < 16L) {
-    return conAnsiColor(index);
-  }
-  if (index < 232L) {
-    long value = index - 16L;
-    long red = value / 36L;
-    long green = (value / 6L) % 6L;
-    long blue = value % 6L;
-    return conRgb(conCubeLevel(red), conCubeLevel(green), conCubeLevel(blue));
-  }
-  long gray = 8L + (index - 232L) * 10L;
-  return conRgb(gray, gray, gray);
-}
-
-/* SGR。0 复位；1/4/7 置粗体/下划线/反显；22/24/27 清对应位；
-   30–37/90–97 前景，40–47/100–107 背景，38;5/48;5 与 38;2/48;2 扩展色。 */
-deRfun conSgr(): void {
-  long total = conParamCount();
-  long attr = conCurrentAttr();
-  long index = 0L;
-  while (index < total) {
-    long code = conParam(index);
-    if (code < 0L) {
-      code = 0L;
-    }
-    if (code == 0L) {
-      attr = conDefaultAttr();
-    } else if (code == 1L) {
-      attr = conAttrWithFlags(attr, conFlagsSet(conAttrFlags(attr), 0L));
-    } else if (code == 4L) {
-      attr = conAttrWithFlags(attr, conFlagsSet(conAttrFlags(attr), 1L));
-    } else if (code == 7L) {
-      attr = conAttrWithFlags(attr, conFlagsSet(conAttrFlags(attr), 2L));
-    } else if (code == 22L) {
-      attr = conAttrWithFlags(attr, conFlagsClear(conAttrFlags(attr), 0L));
-    } else if (code == 24L) {
-      attr = conAttrWithFlags(attr, conFlagsClear(conAttrFlags(attr), 1L));
-    } else if (code == 27L) {
-      attr = conAttrWithFlags(attr, conFlagsClear(conAttrFlags(attr), 2L));
-    } else if (code >= 30L && code <= 37L) {
-      attr = conAttrWithFg(attr, conAnsiColor(code - 30L));
-    } else if (code >= 90L && code <= 97L) {
-      attr = conAttrWithFg(attr, conAnsiColor(code - 90L + 8L));
-    } else if (code >= 40L && code <= 47L) {
-      attr = conAttrWithBg(attr, conAnsiColor(code - 40L));
-    } else if (code >= 100L && code <= 107L) {
-      attr = conAttrWithBg(attr, conAnsiColor(code - 100L + 8L));
-    } else if (code == 38L || code == 48L) {
-      long mode = conParam(index + 1L);
-      if (mode == 5L) {
-        long entry = conParam(index + 2L);
-        if (entry >= 0L) {
-          if (code == 38L) {
-            attr = conAttrWithFg(attr, conAnsi256(entry));
-          } else {
-            attr = conAttrWithBg(attr, conAnsi256(entry));
-          }
-        }
-        index = index + 2L;
-      } else if (mode == 2L) {
-        long red = conParam(index + 2L);
-        long green = conParam(index + 3L);
-        long blue = conParam(index + 4L);
-        if (red >= 0L && green >= 0L && blue >= 0L) {
-          if (code == 38L) {
-            attr = conAttrWithFg(attr, conRgb(red, green, blue));
-          } else {
-            attr = conAttrWithBg(attr, conRgb(red, green, blue));
-          }
-        }
-        index = index + 4L;
-      }
-    }
-    index = index + 1L;
-  }
-  conSetCurrentAttr(attr);
-}
-
-/* 把光标夹进屏幕并标脏旧行/新行，旧光标竖条才会被重画掉。 */
-deRfun conJump(long row, long col): void {
-  long rows = conRows();
-  long cols = conCols();
-  if (rows < 1L || cols < 1L) {
-    return;
-  }
-  if (row < 0L) {
-    row = 0L;
-  }
-  if (row >= rows) {
-    row = rows - 1L;
-  }
-  if (col < 0L) {
-    col = 0L;
-  }
-  if (col >= cols) {
-    col = cols - 1L;
-  }
-  long oldRow = memory::load64(gridBase() + 192L);
-  conCursor(row, col);
-  conMark(oldRow);
-  conMark(row);
-}
-
-deRfun conCursorCommand(long final): void {
-  long rows = conRows();
-  long cols = conCols();
-  if (rows < 1L || cols < 1L) {
-    return;
-  }
-  long row = memory::load64(gridBase() + 192L);
-  long col = memory::load64(gridBase() + 256L);
-  if (final == 72L || final == 102L) {
-    row = conParamIndex(0L, 1L) - 1L;
-    col = conParamIndex(1L, 1L) - 1L;
-  } else if (final == 65L) {
-    row = row - conParamAmount(0L);
-  } else if (final == 66L) {
-    row = row + conParamAmount(0L);
-  } else if (final == 67L) {
-    col = col + conParamAmount(0L);
-  } else if (final == 68L) {
-    col = col - conParamAmount(0L);
-  } else if (final == 71L) {
-    col = conParamIndex(0L, 1L) - 1L;
-  } else if (final == 100L) {
-    row = conParamIndex(0L, 1L) - 1L;
-  }
-  conJump(row, col);
-}
-
-/* 擦除一律落缺省属性：空白格不继承 SGR，读格子的服务也好断言。 */
-deRfun conEraseCells(long row, long from, long to): void {
-  long cols = conCols();
-  if (from < 0L) {
-    from = 0L;
-  }
-  if (to >= cols) {
-    to = cols - 1L;
-  }
-  long col = from;
-  while (col <= to) {
-    conClearCell(row, col);
-    col = col + 1L;
-  }
-}
-
-deRfun conEraseRow(long row): void {
-  conEraseCells(row, 0L, conCols() - 1L);
-  conSetRow(row, 0L);
-  conMark(row);
-}
-
-deRfun conEraseDown(): void {
-  long row = memory::load64(gridBase() + 192L);
-  long col = memory::load64(gridBase() + 256L);
-  long len = conRowLen(row);
-  conEraseCells(row, col, conCols() - 1L);
-  if (col < len) {
-    conSetRow(row, col);
-  }
-  conMark(row);
-  row = row + 1L;
-  while (row < conRows()) {
-    conEraseRow(row);
-    row = row + 1L;
-  }
-}
-
-deRfun conEraseUp(): void {
-  long row = memory::load64(gridBase() + 192L);
-  long col = memory::load64(gridBase() + 256L);
-  long len = conRowLen(row);
-  conEraseCells(row, 0L, col);
-  if (col + 1L >= len) {
-    conSetRow(row, 0L);
-  }
-  conMark(row);
-  long above = 0L;
-  while (above < row) {
-    conEraseRow(above);
-    above = above + 1L;
-  }
-}
-
-deRfun conEraseAll(): void {
-  long row = 0L;
-  while (row < conRows()) {
-    conEraseRow(row);
-    row = row + 1L;
-  }
-  conMarkAll();
-}
-
-deRfun conEraseDisplay(long mode): void {
-  if (mode == 0L) {
-    conEraseDown();
-  } else if (mode == 1L) {
-    conEraseUp();
-  } else if (mode == 2L || mode == 3L) {
-    /* 2 整屏；3 是清回滚，本实现没有回滚，同 2。 */
-    conEraseAll();
-  }
-}
-
-deRfun conEraseLine(long mode): void {
-  long row = memory::load64(gridBase() + 192L);
-  long col = memory::load64(gridBase() + 256L);
-  long len = conRowLen(row);
-  if (mode == 0L) {
-    conEraseCells(row, col, conCols() - 1L);
-    if (col < len) {
-      conSetRow(row, col);
-    }
-  } else if (mode == 1L) {
-    conEraseCells(row, 0L, col);
-    if (col + 1L >= len) {
-      conSetRow(row, 0L);
-    }
-  } else if (mode == 2L) {
-    conEraseCells(row, 0L, conCols() - 1L);
-    conSetRow(row, 0L);
-  } else {
-    return;
-  }
-  conMark(row);
-}
-
-deRfun conScrollCommand(long up): void {
-  long top = conScrollTop();
-  long bottom = conScrollBottom();
-  long count = conParamAmount(0L);
-  long span = bottom - top;
-  if (span < 1L) {
-    conScrollRange(top, bottom, up);
-    return;
-  }
-  if (count > span) {
-    count = span;
-  }
-  long step = 0L;
-  while (step < count) {
-    conScrollRange(top, bottom, up);
-    step = step + 1L;
-  }
-  if (count > 0L) {
-    conMarkRange(top, bottom);
-  }
-}
-
-/* DECSTBM：两个参数都缺省时恢复整屏。非法区间（上 >= 下）整条忽略。 */
-deRfun conSetScrollRegion(): void {
-  long rows = conRows();
-  if (rows < 1L) {
-    return;
-  }
-  long top = 0L;
-  long bottom = -1L;
-  long first = conParam(0L);
-  long second = conParam(1L);
-  long total = conParamCount();
-  if (first < 0L && (total < 2L || second < 0L)) {
-    top = 0L;
-    bottom = -1L;
-  } else {
-    long high = first;
-    if (high < 1L) {
-      high = 1L;
-    }
-    long low = second;
-    if (low < 1L) {
-      low = rows;
-    }
-    if (low > rows) {
-      low = rows;
-    }
-    if (high >= low) {
-      return;
-    }
-    top = high - 1L;
-    bottom = low - 1L;
-  }
-  memory::store64(top, conStateBase() + 1728L);
-  memory::store64(bottom, conStateBase() + 1792L);
-  conJump(0L, 0L);
-}
-
-deRfun conSaveCursor(): void {
-  long state = conStateBase();
-  memory::store64(memory::load64(gridBase() + 192L), state + 1408L);
-  memory::store64(memory::load64(gridBase() + 256L), state + 1472L);
-  memory::store64(conCurrentAttr(), state + 1536L);
-}
-
-deRfun conRestoreCursor(): void {
-  long state = conStateBase();
-  conSetCurrentAttr(memory::load64(state + 1536L));
-  conJump(memory::load64(state + 1408L), memory::load64(state + 1472L));
-}
-
-deRfun conCsiDispatch(long final): void {
-  if (final == 72L || final == 102L || final == 65L || final == 66L || final == 67L || final == 68L || final == 71L || final == 100L) {
-    conCursorCommand(final);
-  } else if (final == 74L) {
-    conEraseDisplay(conParamIndex(0L, 0L));
-  } else if (final == 75L) {
-    conEraseLine(conParamIndex(0L, 0L));
-  } else if (final == 83L) {
-    conScrollCommand(1L);
-  } else if (final == 84L) {
-    conScrollCommand(0L);
-  } else if (final == 114L) {
-    conSetScrollRegion();
-  } else if (final == 109L) {
-    conSgr();
-  }
-}
-
-/* 返回 1 表示这个字节不是 CSI 的一部分，调用方要按地面字节重放一次。 */
-deRfun conCsiByte(long value): long {
-  long state = conStateBase();
-  if (value == 27L) {
-    conStartEsc();
-    return 0L;
-  }
-  if (value < 32L) {
-    if (value == 24L || value == 26L) {
-      conParserReset();
-      return 0L;
-    }
-    conControlByte(value);
-    return 0L;
-  }
-  if (value == 127L) {
-    return 0L;
-  }
-  if (value >= 128L) {
-    conParserReset();
-    return 1L;
-  }
-  long count = memory::load64(state + 64L);
-  long digit = memory::load64(state + 1152L);
-  long intermediate = memory::load64(state + 1344L);
-  if (value >= 48L && value <= 57L) {
-    if (intermediate == 1L) {
-      memory::store64(1L, state + 1280L);
-      return 0L;
-    }
-    long current = conParam(count);
-    if (current < 0L) {
-      current = 0L;
-    }
-    current = current * 10L + (value - 48L);
-    if (current > 1000000L) {
-      current = 1000000L;
-    }
-    conParamSet(count, current);
-    memory::store64(1L, state + 1152L);
-    return 0L;
-  }
-  if (value == 59L) {
-    if (intermediate == 1L) {
-      memory::store64(1L, state + 1280L);
-      return 0L;
-    }
-    count = count + 1L;
-    if (count >= 16L) {
-      count = 15L;
-      memory::store64(1L, state + 1280L);
-    }
-    memory::store64(count, state + 64L);
-    conParamSet(count, -1L);
-    memory::store64(0L, state + 1152L);
-    return 0L;
-  }
-  if (value == 58L) {
-    /* 38:2:... 这类子参数形式不在支持面内，整条丢弃。 */
-    memory::store64(1L, state + 1280L);
-    return 0L;
-  }
-  if (value >= 60L && value <= 63L) {
-    if (count == 0L && digit == 0L && intermediate == 0L) {
-      memory::store64(1L, state + 1216L);
-    }
-    memory::store64(1L, state + 1280L);
-    return 0L;
-  }
-  if (value >= 32L && value <= 47L) {
-    memory::store64(1L, state + 1344L);
-    memory::store64(1L, state + 1280L);
-    return 0L;
-  }
-  if (value >= 64L && value <= 126L) {
-    long bad = memory::load64(state + 1280L);
-    long priv = memory::load64(state + 1216L);
-    if (bad == 0L && priv == 0L && intermediate == 0L) {
-      conCsiDispatch(value);
-    }
-    conParserReset();
-    return 0L;
+  if (ring[0].data == null || ring[0].input == null || ring[0].line == null) {
+    return -17L;
   }
   return 0L;
 }
 
-/* OSC/DCS/SOS/PM/APC 一类字符串序列：吃到 BEL 或 ST（ESC \），中间一律忽略。 */
-deRfun conStringByte(long value): void {
-  if (value == 7L) {
-    conParserReset();
-    return;
-  }
-  if (value == 27L) {
-    memory::store64(4L, conStateBase());
-  }
-}
-
-deRfun conStringEscByte(long value): void {
-  if (value == 92L) {
-    conParserReset();
-    return;
-  }
-  if (value == 27L) {
-    return;
-  }
-  memory::store64(3L, conStateBase());
-}
-
-/* ESC ( B、ESC # 8 这类只多一个字节的序列：吃掉这个字节就回地面。 */
-deRfun conSingleByte(long value): void {
-  if (value == 27L) {
-    conStartEsc();
-    return;
-  }
-  conParserReset();
-}
-
-deRfun conEscByte(long value): void {
-  if (value == 27L) {
-    return;
-  }
-  if (value < 32L) {
-    if (value == 24L || value == 26L) {
-      conParserReset();
-      return;
+deRfun consoleWrite(long value): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long byte = value % 256L;
+  if (ring[0].state == 0L) {
+    if (byte == 27L) {
+      ring[0].state = 1L;
+      return 0L;
     }
-    conControlByte(value);
-    return;
+    return consoleEnqueue(byte);
   }
-  if (value == 91L) {
-    conParserReset();
-    memory::store64(2L, conStateBase());
-    return;
-  }
-  if (value == 55L) {
-    conSaveCursor();
-    conParserReset();
-    return;
-  }
-  if (value == 56L) {
-    conRestoreCursor();
-    conParserReset();
-    return;
-  }
-  /* ] P X ^ _ 引导字符串序列。 */
-  if (value == 93L || value == 80L || value == 88L || value == 94L || value == 95L) {
-    conParserReset();
-    memory::store64(3L, conStateBase());
-    return;
-  }
-  /* ( ) * + - . / # % 后面还有一个字节，先吃掉。 */
-  if (value == 40L || value == 41L || value == 42L || value == 43L || value == 45L || value == 46L || value == 47L || value == 35L || value == 37L) {
-    conParserReset();
-    memory::store64(5L, conStateBase());
-    return;
-  }
-  conParserReset();
-}
-
-deRfun conByte(long value): void {
-  value = value & 255L;
-  long again = 1L;
-  while (again == 1L) {
-    again = 0L;
-    long state = memory::load64(conStateBase());
-    if (state == 2L) {
-      if (conCsiByte(value) == 1L) {
-        again = 1L;
-      } else {
-        return;
-      }
-    } else if (state == 1L) {
-      conEscByte(value);
-      return;
-    } else if (state == 3L) {
-      conStringByte(value);
-      return;
-    } else if (state == 4L) {
-      conStringEscByte(value);
-      return;
-    } else if (state == 5L) {
-      conSingleByte(value);
-      return;
+  if (ring[0].state == 1L) {
+    if (byte == 91L) {
+      ring[0].state = 2L;
+      ring[0].ansi = 0L;
     } else {
-      long base = gridBase();
-      long need = memory::load64(base + 704L);
-      if (need > 0L) {
-        if (value >= 128L && value <= 191L) {
-          long acc = memory::load64(base + 768L);
-          acc = (acc << 6L) | (value & 63L);
-          need = need - 1L;
-          memory::store64(acc, base + 768L);
-          memory::store64(need, base + 704L);
-          if (need == 0L) {
-            long minimum = memory::load64(base + 896L);
-            if (acc >= minimum) {
-              conScalar(acc);
-            }
-          }
-          return;
-        }
-        memory::store64(0L, base + 704L);
-      }
-      if (value == 27L) {
-        conStartEsc();
-        return;
-      }
-      if (conControlByte(value) == 1L) {
-        return;
-      }
-      if (value < 32L) {
-        return;
-      }
-      if (value < 128L) {
-        conPlace(value);
-        return;
-      }
-      if (value >= 194L && value <= 223L) {
-        memory::store64(value & 31L, base + 768L);
-        memory::store64(1L, base + 704L);
-        memory::store64(128L, base + 896L);
-      } else if (value >= 224L && value <= 239L) {
-        memory::store64(value & 15L, base + 768L);
-        memory::store64(2L, base + 704L);
-        memory::store64(2048L, base + 896L);
-      } else if (value >= 240L && value <= 244L) {
-        memory::store64(value & 7L, base + 768L);
-        memory::store64(3L, base + 704L);
-        memory::store64(65536L, base + 896L);
-      }
-      return;
+      ring[0].state = 0L;
     }
+    return 0L;
   }
-}
-
-deRfun qPush(long value): long {
-  /* 真实键盘字节同时进镜像环，供 .zo 输入驱动读取；不影响外壳自己的队列。 */
-  drvInputPush(value);
-  long base = gridBase();
-  long count = memory::load64(base + 640L);
-  if (count >= 512L) {
-    return 1L;
+  if (byte >= 48L && byte <= 57L) {
+    ring[0].ansi = ring[0].ansi * 10L + (byte - 48L);
+    return 0L;
   }
-  long head = memory::load64(base + 576L);
-  long at = head + count;
-  if (at >= 512L) {
-    at = at - 512L;
+  if (byte == 59L) {
+    consoleApply(ring[0].ansi);
+    ring[0].ansi = 0L;
+    return 0L;
   }
-  memory::storeOctet(value, base + 4096L + at * 8L);
-  memory::store64(count + 1L, base + 640L);
+  if (byte == 109L) {
+    consoleApply(ring[0].ansi);
+    ring[0].ansi = 0L;
+    ring[0].state = 0L;
+    return 0L;
+  }
+  /* 其它 CSI 终结符：P3 暂不处理，吞掉整段，不把它当可打印字节。 */
+  ring[0].ansi = 0L;
+  ring[0].state = 0L;
   return 0L;
 }
 
-deRfun qPull(): long {
-  long base = gridBase();
-  long count = memory::load64(base + 640L);
-  if (count < 1L) {
-    return -1L;
+deRfun consoleRead(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (ring[0].count == 0L) {
+    return -11L;
   }
-  long head = memory::load64(base + 576L);
-  long value = conOctet(base + 4096L + head * 8L);
-  head = head + 1L;
-  if (head >= 512L) {
-    head = 0L;
-  }
-  memory::store64(head, base + 576L);
-  memory::store64(count - 1L, base + 640L);
+  long value = ring[0].data[ring[0].head];
+  ring[0].head = (ring[0].head + 1L) % 256L;
+  ring[0].count = ring[0].count - 1L;
   return value;
 }
 
-deRfun conCopyOut(long home, long count): long {
-  long got = 0L;
-  while (got < count) {
-    long value = qPull();
-    if (value < 0L) {
-      return got;
-    }
-    memory::storeOctet(value, byteAt(home) + got * 8L);
-    got = got + 1L;
-  }
-  return got;
+deRfun consoleCount(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  return ring[0].count;
 }
 
-/* 打断正在跑的程序。键盘等待若就是这颗核，清掉，免得稍后 reply 到已经卸下的核。
-   光标不在 0 列就换一行。下一行由父进程醒来之后再写，这里只拨光标。 */
-deRfun conInterrupt(long core): void {
-  long base = gridBase();
-  long held = memory::load64(base + 384L);
-  if (held >= 0L && taskAt(held).core == core) {
-    memory::store64(-1L, base + 384L);
-  }
-  /* 前台被打断时半条 CSI 和半个 UTF-8 都不能留给下一行输出。 */
-  conAbortUtf8();
-  conParserReset();
-  if (memory::load64(base + 256L) != 0L) {
-    conByte(10L);
-  }
-}
-
-deRfun conForget(long taskIndex): void {
-  long base = gridBase();
-  if (memory::load64(base + 384L) == taskIndex) {
-    memory::store64(-1L, base + 384L);
-  }
-}
-
-deRfun conWake(): void {
-  long base = gridBase();
-  long waiter = memory::load64(base + 384L);
-  /* 等键盘的任务收掉时，taskRelease 已经把等待者清掉。这里不再扫任务表。 */
-  if (waiter < 0L || memory::load64(base + 640L) < 1L) {
-    return;
-  }
-  long home = memory::load64(base + 448L);
-  long need = memory::load64(base + 512L);
-  long got = conCopyOut(home, need);
-  if (got < 1L) {
-    return;
-  }
-  memory::store64(got, home + 320L);
-  memory::store64(-1L, base + 384L);
-  reply(taskAt(waiter).core, 0L);
-}
-
-/* N-4 层①：服务 7 把描述符留在 +128，按它取的 flags 判断这次读是否非阻塞。
-   取不到任务、描述符格或打开对象时按阻塞处理，遮蔽不到旧行为。 */
-deRfun conPullNonblock(long caller, long home): long {
-  long taskIndex = taskFind(caller);
-  if (taskIndex < 0L) {
+/* 键盘字节进输入环；canonical 模式按行，raw 模式立即交付。
+   echo 位只影响回显，不影响行缓冲。 */
+deRfun consoleInput(long value): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long byte = value % 256L;
+  long canonical = ring[0].termios % 2L;
+  long echo = (ring[0].termios / 2L) % 2L;
+  if (canonical == 0L) {
+    if (ring[0].inCount >= 256L) {
+      return -11L;
+    }
+    ring[0].input[ring[0].inTail] = byte;
+    ring[0].inTail = (ring[0].inTail + 1L) % 256L;
+    ring[0].inCount = ring[0].inCount + 1L;
+    if (echo == 1L && ((byte >= 32L && byte <= 126L) || byte == 10L)) {
+      consoleEnqueue(byte);
+    }
     return 0L;
   }
-  long slot = slotOf(taskIndex, memory::load64(home + 128L));
-  if (slot < 0L) {
-    return 0L;
-  }
-  File* file = fileAt(slot);
-  if (file.used == 0L) {
-    return 0L;
-  }
-  long ofdIndex = file.ofd;
-  if (ofdIndex < 0L || ofdIndex >= ofdCount()) {
-    return 0L;
-  }
-  OpenFile* ofd = ofdAt(ofdIndex);
-  if (ofd.used == 0L) {
-    return 0L;
-  }
-  return ofd.flags / 4L % 2L;
-}
-
-deRfun conPull(long caller, long home): long {
-  conInit();
-  long count = memory::load64(home + 256L);
-  if (count <= 0L) {
-    memory::store64(0L, home + 320L);
-    return 0L;
-  }
-  long nonblock = conPullNonblock(caller, home);
-  if (memory::load64(gridBase() + 384L) >= 0L) {
-    if (nonblock == 1L) {
-      memory::store64(0L, home + 320L);
-      return 14L;
-    }
-    return 11L;
-  }
-  long got = conCopyOut(home, count);
-  if (got > 0L) {
-    memory::store64(got, home + 320L);
-    return 0L;
-  }
-  if (nonblock == 1L) {
-    memory::store64(0L, home + 320L);
-    return 14L;
-  }
-  long base = gridBase();
-  long self = taskCurrent(caller);
-  if (self < 0L) {
-    self = taskFind(caller);
-  }
-  /* 等待者按任务记，不按核记：同核父子任务会在同一个核上轮流跑，
-     按核清等待会把还在读键盘的外壳一起清掉。 */
-  memory::store64(self, base + 384L);
-  memory::store64(home, base + 448L);
-  memory::store64(count, base + 512L);
-  return -2L;
-}
-
-deRfun conPaintRow(long row, long wide, long face): void {
-  long y = 8L + row * 18L;
-  long fallback = conDefaultAttr();
-  long defaultPaper = conAttrBg(fallback);
-  long cols = conCols();
-  if (cols > 160L) {
-    cols = 160L;
-  }
-  long len = conRowLen(row);
-  if (len > cols) {
-    len = cols;
-  }
-  obr::ui::rect(0L, y, wide, 18L, defaultPaper, 255L);
-  if (len < 1L) {
-    return;
-  }
-  /* 全是缺省属性时走旧快路径：一次矩形加一次字形图章。 */
-  long plain = 1L;
-  long col = 0L;
-  while (col < len) {
-    if (conCellAttr(row, col) != fallback) {
-      plain = 0L;
-      col = len;
-    } else {
-      col = col + 1L;
-    }
-  }
-  if (plain == 1L) {
-    /* 纸色矩形会把当前墨色留成纸色。字形图章沿用它，不先换成浅色就和纸融在一起。
-       左缘点一颗再盖回去，只为换色。笔位是基线，格顶再往下 14 像素。 */
-    obr::ui::rect(0L, y, 1L, 1L, conAttrFg(fallback), 255L);
-    obr::font::select(face, 8L, y + 14L);
-    obr::font::draw(conCell(row, 0L), len);
-    obr::ui::rect(0L, y, 1L, 1L, defaultPaper, 255L);
-    return;
-  }
-  col = 0L;
-  while (col < len) {
-    long attr = conCellAttr(row, col);
-    long end = col + 1L;
-    while (end < len && conCellAttr(row, end) == attr) {
-      end = end + 1L;
-    }
-    long fg = conAttrFg(attr);
-    long bg = conAttrBg(attr);
-    long flags = conAttrFlags(attr);
-    if (conFlag(flags, 2L) == 1L) {
-      long swap = fg;
-      fg = bg;
-      bg = swap;
-    }
-    long x = 8L + col * 8L;
-    long runWide = (end - col) * 8L;
-    if (bg != defaultPaper) {
-      obr::ui::rect(x, y, runWide, 18L, bg, 255L);
-    }
-    /* 图章沿用它前面那条矩形的颜色，先点一颗前景色再画。 */
-    obr::ui::rect(x, y, 1L, 1L, fg, 255L);
-    obr::font::select(face, x, y + 14L);
-    obr::font::draw(conCell(row, col), end - col);
-    if (conFlag(flags, 1L) == 1L) {
-      obr::ui::rect(x, y + 16L, runWide, 1L, fg, 255L);
-    }
-    if (conFlag(flags, 0L) == 1L) {
-      obr::ui::rect(x + 1L, y, 1L, 1L, fg, 255L);
-      obr::font::select(face, x + 1L, y + 14L);
-      obr::font::draw(conCell(row, col), end - col);
-    }
-    col = end;
-  }
-}
-
-deRfun conPaint(): void {
-  conInit();
-  long face = memory::load64(termFace());
-  if (face < 1L) {
-    return;
-  }
-  /* 列数已经量过就用它还原像素宽度，避免每个键都再问一次显卡。 */
-  long colsNow = conCols();
-  long wide = colsNow * 8L + 16L;
-  if (colsNow < 1L) {
-    wide = obr::ui::width();
-  }
-  long paper = conAttrBg(conDefaultAttr());
-  long ink = conAttrFg(conDefaultAttr());
-  long base = gridBase();
-  if (memory::load64(base + 832L) == 0L) {
-    if (conCols() < 1L) {
-      conMeasure();
-    }
-    long rows = conRows();
-    long cols = conCols();
-    long row = memory::load64(base + 192L);
-    long col = memory::load64(base + 256L);
-    if (row < 0L || row >= rows) {
-      row = 0L;
-    }
-    if (col < 0L || col > cols) {
-      col = 0L;
-    }
-    conCursor(row, col);
-    obr::ui::clear(paper, 255L);
-    memory::store64(1L, base + 832L);
-    conMarkAll();
-  }
-  long rows = conRows();
-  long packed = memory::load64(base + 320L);
-  long count = packed % 64L;
-  memory::store64(0L, base + 320L);
-  /* 没有脏行就停。空闲的呈现不再为光标单独交一帧。 */
-  if (count == 0L) {
-    return;
-  }
-  if (count == 63L) {
-    long row = 0L;
-    while (row < rows) {
-      /* 一整屏都要画时，行与行之间收一次 Ctrl+C。一行字形可能要很久，不能等画完。 */
-      if (row > 0L && conCaught() == 1L) {
-        row = rows;
-      } else {
-        conPaintRow(row, wide, face);
-        row = row + 1L;
-      }
-    }
-  } else {
-    long seen = packed / 64L;
+  if (byte == 10L) {
     long index = 0L;
-    while (index < count) {
-      long row = seen % 64L;
-      seen = seen / 64L;
-      if (row >= 0L && row < rows) {
-        if (index > 0L && conCaught() == 1L) {
-          index = count;
-        } else {
-          conPaintRow(row, wide, face);
-          index = index + 1L;
-        }
-      } else {
-        index = index + 1L;
+    while (index < ring[0].lineCount) {
+      if (ring[0].inCount >= 256L) {
+        return -11L;
+      }
+      ring[0].input[ring[0].inTail] = ring[0].line[index];
+      ring[0].inTail = (ring[0].inTail + 1L) % 256L;
+      ring[0].inCount = ring[0].inCount + 1L;
+      index = index + 1L;
+    }
+    if (ring[0].inCount < 256L) {
+      ring[0].input[ring[0].inTail] = 10L;
+      ring[0].inTail = (ring[0].inTail + 1L) % 256L;
+      ring[0].inCount = ring[0].inCount + 1L;
+    }
+    ring[0].lineCount = 0L;
+    if (echo == 1L) {
+      consoleEnqueue(10L);
+    }
+    return 0L;
+  }
+  if (byte == 8L || byte == 127L) {
+    if (ring[0].lineCount > 0L) {
+      ring[0].lineCount = ring[0].lineCount - 1L;
+      if (echo == 1L) {
+        consoleEnqueue(8L);
+        consoleEnqueue(32L);
+        consoleEnqueue(8L);
       }
     }
+    return 0L;
   }
-  long col = memory::load64(base + 256L);
-  long crow = memory::load64(base + 192L);
-  if (crow >= 0L && crow < rows && col >= 0L && col <= conCols()) {
-    obr::ui::rect(8L + col * 8L, 8L + crow * 18L, 2L, 16L, ink, 255L);
+  if (byte >= 32L && byte <= 126L) {
+    if (ring[0].lineCount >= 256L) {
+      return -11L;
+    }
+    ring[0].line[ring[0].lineCount] = byte;
+    ring[0].lineCount = ring[0].lineCount + 1L;
+    if (echo == 1L) {
+      consoleEnqueue(byte);
+    }
   }
-  conPresentWant(1L, 1L);
+  return 0L;
 }
 
-deRfun conPresentWant(long op, long value): long {
-  static long dirty = 0L;
-  if (op == 1L) {
-    dirty = value;
+deRfun consoleTermios(long mode, long value): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long old = ring[0].termios;
+  if (mode == 1L) {
+    ring[0].termios = value % 8L;
   }
-  return dirty;
+  return old;
 }
 
-deRfun conPresent(): void {
-  /* 提交之前先看键盘。Ctrl+C 已经成立就不要再把这一帧交出去。 */
-  if (conCaught() == 1L) {
-    return;
-  }
-  /* 先把写入记下的脏行画进队列，这一次提交才带得上刚写的字。 */
-  conPaint();
-  if (conPresentWant(0L, 0L) == 0L) {
-    return;
-  }
-  conPresentWant(1L, 0L);
-  obr::ui::present();
+deRfun consoleInputCount(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  return ring[0].inCount;
 }
 
-/* 监督核上的那台字符设备。别的设备不走格子。 */
-deRfun conDevice(): long {
+/* 从环头走到现有字节，看见换行就停。不改头尾，所以还不能读的半行留在环里。 */
+deRfun consoleHasLine(): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  long left = ring[0].inCount;
+  long index = ring[0].inHead;
+  while (left > 0L) {
+    if (ring[0].input[index] == (long)'\n') {
+      return 1L;
+    }
+    index = (index + 1L) % 256L;
+    left = left - 1L;
+  }
+  return 0L;
+}
+
+deRfun consoleEnded(): long {
+  return consoleSlot()[0].inEnded;
+}
+
+deRfun consoleMarkEnd(): long {
+  consoleSlot()[0].inEnded = 1L;
+  return 0L;
+}
+
+deRfun consoleClearEnd(): long {
+  consoleSlot()[0].inEnded = 0L;
+  return 0L;
+}
+
+/* 从输入环取最多 count 个字节，遇换行停止；返回实际个数。address 是位地址。 */
+deRfun consoleReadLine(long address, long count): long {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (count <= 0L || ring[0].inCount == 0L) {
+    return 0L;
+  }
   long index = 0L;
-  while (index < devCount()) {
-    Dev* dev = devAt(index);
-    if (dev.used == 1L && dev.core == 2L) {
-      return index;
+  while (index < count && ring[0].inCount > 0L) {
+    long value = ring[0].input[ring[0].inHead];
+    ring[0].inHead = (ring[0].inHead + 1L) % 256L;
+    ring[0].inCount = ring[0].inCount - 1L;
+    memory::storeOctet(value, address + index * 8L);
+    index = index + 1L;
+    if (value == 10L) {
+      break;
+    }
+  }
+  return index;
+}
+
+/* 键盘快照的五个字。方向 2 把种类、键值、修饰、键位名、关联号写在这里。
+   位址避开引导日志、行缓冲和描述符的暂存。 */
+const long ConsoleKeySnap = 632200000L;
+
+/* 找到 ZKP1 口。找不到就下次再扫，不把失败记死。 */
+deRfun consoleKeyPort(): long {
+  static var[long] found = -1L;
+  if (found >= 0L) {
+    return found;
+  }
+  long index = 0L;
+  while (index < 4L) {
+    if (port::state(index) == 2L
+        && port::char(index, 0L) == 90L
+        && port::char(index, 1L) == 75L
+        && port::char(index, 2L) == 80L
+        && port::char(index, 3L) == 49L) {
+      found = index;
+      return found;
     }
     index = index + 1L;
   }
   return -1L;
 }
 
-/* 控制台环里还有没收成格子的字节。写入不再改脏行，只看这个才不会把输出留在环里。 */
-deRfun conPending(): long {
-  long index = conDevice();
-  if (index < 0L) {
-    return 0L;
-  }
-  if (devAt(index).downCount > 0L) {
-    return 1L;
-  }
-  return 0L;
+/* 小端键位名。Enter 和 Back 的键值是 0，只能靠名字认。 */
+deRfun consoleNameEnter(): long {
+  return 69L + 110L * 256L + 116L * 65536L + 101L * 16777216L + 114L * 4294967296L;
 }
 
-/* 前台被 Ctrl+C 停掉。环里剩下的字节不再收成格子，半个 UTF-8 也不留给下一行。
-   堵在写上的那一端已经随进程收掉，这里只清等待，不再回复。 */
-deRfun conSilence(): void {
-  long index = conDevice();
-  if (index >= 0L) {
-    Dev* dev = devAt(index);
-    dev.downHead = 0L;
-    dev.downCount = 0L;
-    dev.userWriteWait = -1L;
-  }
-  long base = gridBase();
-  memory::store64(0L, base + 704L);
-  memory::store64(0L, base + 768L);
-  memory::store64(0L, base + 896L);
-  /* 半条 CSI 也丢掉，否则下一次输出会被当成上一条序列的尾巴。 */
-  conParserReset();
+deRfun consoleNameBack(): long {
+  return 66L + 97L * 256L + 99L * 65536L + 107L * 16777216L;
 }
 
-
-/* 1 表示这一下已经停掉前台。0 是还没有 Ctrl+C。倒环和叫醒都在 conPump 里。 */
-deRfun conCaught(): long {
-  return conPump();
-}
-
-
-/* 把已经写进环里的字节收成格子。一次最多一条环。呈现由调用方另一次请求。
-   每个字节之前都看键盘。二进制的一个字可能要很久，不能攒 32 个再问。 */
-deRfun conFeed(): long {
-  /* 没有可取的字节就直接回 0：显示程序每帧都会调这里，空转时不该再进设备环。 */
-  long index = conDevice();
-  if (index < 0L) {
+/* 轮询宿主键盘，喂给行缓冲。P3 的 termios 映射在后续阶段细化。
+   obr::ui::key 交回的是键位名整字，字母和回车都对不上字节。
+   方向 2 把入站队列收成一次事件。快照要等核心继续跑才写入，这一拍读不到。
+   事件收完后用方向 1 读种类、键值和键位名。只收按下。 */
+deRfun consolePoll(): long {
+  long port = consoleKeyPort();
+  if (port < 0L) {
     return 0L;
   }
-  Dev* probe = devAt(index);
-  if (probe.used == 0L || probe.downCount < 1L) {
+  long next = xchg(port, 2L, ConsoleKeySnap);
+  if (next < 0L) {
     return 0L;
   }
-  conInit();
-  if (conCols() < 1L) {
-    conMeasure();
-  }
-  conBulk(1L, 1L);
-  long count = 0L;
-  long guard = 0L;
-  long stopped = 0L;
-  while (guard < ringRoom() && stopped == 0L) {
-    if (conCaught() == 1L) {
-      stopped = 1L;
-    } else {
-      long value = devPullDown(index);
-      if (value < 0L) {
-        guard = ringRoom();
-      } else {
-        conByte(value);
-        count = count + 1L;
-        guard = guard + 1L;
-      }
-    }
-  }
-  if (stopped == 0L) {
-    devWake(index);
-  }
-  conBulk(1L, 0L);
-  return count;
-}
-
-/* ── N-3 cell-grid 服务族 73–77 ────────────────────────────────────────────
-   73 gridInfo、74 gridRead、75 gridWrite、76 gridCursor、77 gridScroll。
-   窗口槽约定登记在 Kernel/Docs/README.md：起点/数量在 +128..+256，地址在 +320，
-   实际格数在 +384。格子仍是呈现真源，/dev/con 字符流只是投影入口，两者混用
-   以格子为准。这里批量搬格子，不逐格走服务。
-   边界一律夹取：起点行/列夹进屏幕，格数夹进从起点到屏幕末尾的剩余格数
-   （按行优先跨行连续计），源/目的地址夹进调用者窗口——越界不崩，也不读、
-   不写调用者窗口之外。每格两个字：标量（32 位格子）在前，属性（64 位旁挂阵）
-   在后。多写者互踩由应用层负责，前台治理留 N-4。 */
-
-deRfun conGridClamp(long value, long low, long high): long {
-  if (high < low) {
-    return low;
-  }
-  if (value < low) {
-    return low;
-  }
-  if (value > high) {
-    return high;
-  }
-  return value;
-}
-
-/* 格子服务入口都先走这里：补齐格子/属性阵，列行没量过就量一次。 */
-deRfun conGridPrepare(): void {
-  conInit();
-  if (conCols() < 1L) {
-    conMeasure();
-  }
-}
-
-/* 调用者窗口的位数。home 与任务窗口起点一致时用任务的 mm.length，
-   对不上或没有任务时退回一个核槽：仍然挡住跨核访问。 */
-deRfun conGridWindow(long caller, long home): long {
-  long index = taskCurrent(caller);
-  if (index < 0L) {
-    index = taskFind(caller);
-  }
-  if (index >= 0L) {
-    Task* task = taskAt(index);
-    if (task.mm.origin == home && task.mm.length > 0L) {
-      return task.mm.length;
-    }
-  }
-  return kSlot();
-}
-
-/* 从 address 起还能放几个 64 位字。address 在窗口外就是 0。 */
-deRfun conGridRoom(long home, long window, long address): long {
-  if (address < home) {
+  long kind = xchg(port, 1L, 1L);
+  long unit = xchg(port, 1L, 2L);
+  long name = xchg(port, 1L, 3L);
+  if (kind != 0L) {
     return 0L;
   }
-  long offset = address - home;
-  if (offset >= window) {
-    return 0L;
+  /* EOT：输入到此为止。这个字节不进环，旧的按行读也不把它当成正文。 */
+  if (unit == 4L) {
+    return consoleMarkEnd();
   }
-  return (window - offset) / 64L;
-}
-
-/* 属性字只保留 fg24/bg24/flags8/width8 四个字段，其余位不落进属性阵。 */
-deRfun conGridAttr(long raw): long {
-  return conAttrMake(conAttrFg(raw), conAttrBg(raw), conAttrFlags(raw), conAttrWidth(raw));
-}
-
-/* 起点 + 格数。读和写共用这套夹取，两个服务的 +384 口径才一致。 */
-deRfun conGridRun(long count, long linear, long total, long words): long {
-  long available = total - linear;
-  if (count < 0L) {
-    count = 0L;
+  if (unit == 10L || unit == 13L || name == consoleNameEnter()) {
+    return consoleInput(10L);
   }
-  if (count > available) {
-    count = available;
-  }
-  long room = words / 2L;
-  if (count > room) {
-    count = room;
-  }
-  if (count < 0L) {
-    count = 0L;
-  }
-  return count;
-}
-
-deRfun conGridInfo(long home): void {
-  conGridPrepare();
-  memory::store64(conCols(), home + 128L);
-  memory::store64(conRows(), home + 192L);
-  memory::store64(memory::load64(gridBase() + 192L), home + 256L);
-  memory::store64(memory::load64(gridBase() + 256L), home + 320L);
-}
-
-deRfun conGridRead(long caller, long home): void {
-  conGridPrepare();
-  long rows = conRows();
-  long cols = conCols();
-  long row = conGridClamp(memory::load64(home + 128L), 0L, rows - 1L);
-  long col = conGridClamp(memory::load64(home + 192L), 0L, cols - 1L);
-  long linear = row * cols + col;
-  long dest = memory::load64(home + 320L);
-  long window = conGridWindow(caller, home);
-  long got = conGridRun(memory::load64(home + 256L), linear, rows * cols, conGridRoom(home, window, dest));
-  long index = 0L;
-  while (index < got) {
-    long at = linear + index;
-    long cellRow = at / cols;
-    long cellCol = at % cols;
-    memory::store64(memory::load32(conCell(cellRow, cellCol)), dest + index * 128L);
-    memory::store64(conCellAttr(cellRow, cellCol), dest + index * 128L + 64L);
-    index = index + 1L;
-  }
-  memory::store64(got, home + 384L);
-}
-
-deRfun conGridWrite(long caller, long home): void {
-  conGridPrepare();
-  long rows = conRows();
-  long cols = conCols();
-  long row = conGridClamp(memory::load64(home + 128L), 0L, rows - 1L);
-  long col = conGridClamp(memory::load64(home + 192L), 0L, cols - 1L);
-  long linear = row * cols + col;
-  long src = memory::load64(home + 320L);
-  long window = conGridWindow(caller, home);
-  long put = conGridRun(memory::load64(home + 256L), linear, rows * cols, conGridRoom(home, window, src));
-  long index = 0L;
-  long marked = -1L;
-  while (index < put) {
-    long at = linear + index;
-    long cellRow = at / cols;
-    long cellCol = at % cols;
-    /* 起点列超过当前行宽时，中间还没显示过的格子先清成空格：
-       否则行宽一涨，久未使用的旧内容会跟着露出来。 */
-    if (cellCol > conRowLen(cellRow)) {
-      long gap = conRowLen(cellRow);
-      while (gap < cellCol) {
-        conClearCell(cellRow, gap);
-        gap = gap + 1L;
-      }
-    }
-    memory::store32(memory::load64(src + index * 128L), conCell(cellRow, cellCol));
-    conSetCellAttr(cellRow, cellCol, conGridAttr(memory::load64(src + index * 128L + 64L)));
-    if (cellCol + 1L > conRowLen(cellRow)) {
-      conSetRow(cellRow, cellCol + 1L);
-    }
-    if (cellRow != marked) {
-      conMark(cellRow);
-      marked = cellRow;
-    }
-    index = index + 1L;
-  }
-  memory::store64(put, home + 384L);
-}
-
-deRfun conGridCursor(long home): void {
-  conGridPrepare();
-  long op = memory::load64(home + 128L);
-  if (op == 1L) {
-    conJump(memory::load64(home + 192L), memory::load64(home + 256L));
-    return;
-  }
-  if (op == 0L) {
-    memory::store64(memory::load64(gridBase() + 192L), home + 192L);
-    memory::store64(memory::load64(gridBase() + 256L), home + 256L);
-  }
-}
-
-/* op 2 是 ED2 整屏擦除，不动光标；滚动同样只动整屏。 */
-deRfun conGridScroll(long home): void {
-  conGridPrepare();
-  long op = memory::load64(home + 128L);
-  if (op == 2L) {
-    conEraseAll();
-    return;
-  }
-  if (op != 0L && op != 1L) {
-    return;
-  }
-  long rows = conRows();
-  long count = memory::load64(home + 192L);
-  if (count < 1L) {
-    count = 1L;
-  }
-  if (count > rows) {
-    count = rows;
-  }
-  long up = 1L;
-  if (op == 1L) {
-    up = 0L;
-  }
-  long step = 0L;
-  while (step < count) {
-    conScrollRange(0L, rows - 1L, up);
-    step = step + 1L;
-  }
-  conMarkRange(0L, rows - 1L);
-}
-
-deRfun pushSeq(long first, long second, long third, long fourth, long count): void {
-  if (count >= 1L && qPush(first) != 0L) {
-    return;
-  }
-  if (count >= 2L && qPush(second) != 0L) {
-    return;
-  }
-  if (count >= 3L && qPush(third) != 0L) {
-    return;
-  }
-  if (count >= 4L) {
-    qPush(fourth);
-  }
-}
-
-/* 1 表示 Ctrl+C 已经停掉前台。0 是这一键进了队列，或者根本不是输入。 */
-deRfun conKey(long at): long {
-  /* 语义而非巧合：6656 起是固件写的键盘环槽，读取侧按 volatile 逐字取。 */
-  volatile long* cell = (volatile long*)at;
-  long packed = *cell;
-  volatile long* nameCell = (volatile long*)(at + 64L);
-  long name = *nameCell;
-  long unit = packed % 65536L;
-  long mods = packed / 65536L;
-  if (name == 0x7265746e45L) {
-    qPush(10L);
-    return 0L;
-  }
-  if (name == 0x6b636142L) {
-    qPush(127L);
-    return 0L;
-  }
-  if (name == 0x7466654cL) {
-    pushSeq(27L, 91L, 68L, 0L, 3L);
-    return 0L;
-  }
-  if (name == 0x7468676952L) {
-    pushSeq(27L, 91L, 67L, 0L, 3L);
-    return 0L;
-  }
-  /* 显示器把 ArrowUp 原样交来，七个字符。Down 是 ArrowDown 收成的短名。 */
-  if (name == 0x7055776f727241L) {
-    pushSeq(27L, 91L, 65L, 0L, 3L);
-    return 0L;
-  }
-  if (name == 0x6e776f44L) {
-    pushSeq(27L, 91L, 66L, 0L, 3L);
-    return 0L;
-  }
-  if (name == 0x656d6f48L) {
-    pushSeq(27L, 91L, 72L, 0L, 3L);
-    return 0L;
-  }
-  if (name == 0x646e45L) {
-    pushSeq(27L, 91L, 70L, 0L, 3L);
-    return 0L;
-  }
-  if (name == 0x6574656c6544L) {
-    pushSeq(27L, 91L, 51L, 126L, 4L);
-    return 0L;
-  }
-  /* Tab 交成制表符。读这一行的程序自己决定要不要补。 */
-  if (name == 0x626154L) {
-    qPush(9L);
-    return 0L;
-  }
-  long ctrl = (mods / 2L) % 2L;
-  /* 小写减 96、大写减 64。只有这一下会变成字节 3 的 Ctrl+C 才问进程层。
-     有人正在等子进程就不入队；没有则仍是字节 3，行编辑照旧。别的控制字节不走这条。 */
-  if (ctrl == 1L && unit >= 97L && unit <= 122L) {
-    long value = unit - 96L;
-    if (value == 3L && procBreak() != 0L) {
-      return 1L;
-    }
-    qPush(value);
-    return 0L;
-  }
-  if (ctrl == 1L && unit >= 65L && unit <= 90L) {
-    long value = unit - 64L;
-    if (value == 3L && procBreak() != 0L) {
-      return 1L;
-    }
-    qPush(value);
-    return 0L;
-  }
-  if (ctrl == 1L) {
-    return 0L;
+  if (unit == 8L || unit == 127L || name == consoleNameBack()) {
+    return consoleInput(127L);
   }
   if (unit >= 32L && unit <= 126L) {
-    qPush(unit);
+    return consoleInput(unit);
   }
   return 0L;
 }
 
-/* 1 表示这五个槽里有一次 Ctrl+C 停掉了前台。 */
-deRfun conPump(): long {
-  conInit();
-  /* 语义而非巧合：6528 是固件写入、监督核读取的键盘环次数。volatile 读保证每次
-     轮询都真的去共享内存取，不会被上一圈的寄存器记忆省掉。 */
-  volatile long* counter = (volatile long*)6528;
-  long written = *counter;
-  long base = gridBase();
-  long seen = memory::load64(base + 960L);
-  if (written < seen) {
-    seen = 0L;
+deRfun consoleSetFg(long pgid): long {
+  if (pgid < 1L || pgid > 512L) {
+    return -22L;
   }
-  if (written > seen + 5L) {
-    seen = written - 5L;
+  consoleSlot()[0].fgPgid = pgid;
+  return 0L;
+}
+
+deRfun consoleGetFg(): long {
+  return consoleSlot()[0].fgPgid;
+}
+
+/* 监督核窗口里的活动格子。数字和 MachineLayout 的 GridBase / 属性阵一致。
+   回滚环接在属性阵终点，128 行由 conscroll 按调用时写入，映像里没有这块零。 */
+const long ConGrid = 596297792L;
+const long ConAttr = ConGrid + 425984L;
+const long ConScrollBase = ConGrid + 917504L;
+const long ConRows = 24L;
+const long ConCols = 96L;
+
+deRfun consoleLenAt(long row): long {
+  return ConGrid + 1024L + row * 64L;
+}
+
+deRfun consoleRowLen(long row): long {
+  return memory::load64(consoleLenAt(row));
+}
+
+deRfun consoleCells(long row): long {
+  return ConGrid + 8192L + row * 5120L;
+}
+
+deRfun consoleCellAt(long row, long col): long {
+  return consoleCells(row) + col * 32L;
+}
+
+deRfun consoleAttrs(long row): long {
+  return ConAttr + row * 10240L;
+}
+
+/* 1..8 是 30..37，9..16 是 90..97 和粗体。和原来监督核上的颜色同一套。 */
+deRfun consoleInk(long style): long {
+  if (style == 1L) {
+    return obr::ui::rgb(80L, 80L, 80L);
   }
-  long broke = 0L;
-  while (seen < written) {
-    if (conKey(6656L + (seen % 5L) * 128L) == 1L) {
-      broke = 1L;
+  if (style == 2L) {
+    return obr::ui::rgb(255L, 80L, 80L);
+  }
+  if (style == 3L) {
+    return obr::ui::rgb(80L, 255L, 80L);
+  }
+  if (style == 4L) {
+    return obr::ui::rgb(255L, 220L, 80L);
+  }
+  if (style == 5L) {
+    return obr::ui::rgb(80L, 160L, 255L);
+  }
+  if (style == 6L) {
+    return obr::ui::rgb(255L, 80L, 255L);
+  }
+  if (style == 7L) {
+    return obr::ui::rgb(80L, 255L, 255L);
+  }
+  if (style == 8L) {
+    return obr::ui::rgb(255L, 255L, 255L);
+  }
+  if (style == 9L) {
+    return obr::ui::rgb(255L, 255L, 255L);
+  }
+  if (style == 10L) {
+    return obr::ui::rgb(160L, 160L, 160L);
+  }
+  if (style == 11L) {
+    return obr::ui::rgb(255L, 140L, 140L);
+  }
+  if (style == 12L) {
+    return obr::ui::rgb(140L, 255L, 140L);
+  }
+  if (style == 13L) {
+    return obr::ui::rgb(255L, 240L, 140L);
+  }
+  if (style == 14L) {
+    return obr::ui::rgb(140L, 200L, 255L);
+  }
+  if (style == 15L) {
+    return obr::ui::rgb(255L, 140L, 255L);
+  }
+  if (style == 16L) {
+    return obr::ui::rgb(255L, 255L, 255L);
+  }
+  return obr::ui::rgb(200L, 220L, 200L);
+}
+
+/* 第一次喂入才绑行环并清行长。已经写过字头就不再把历史抹掉。 */
+deRfun consoleEnsure(): void {
+  array[ConsoleSlot] ring = consoleSlot();
+  if (ring[0].viewReady != 0L) {
+    return;
+  }
+  conScrollBind(ConScrollBase);
+  conScrollClear();
+  conScrollRows(ConRows);
+  long row = 0L;
+  while (row < ConRows) {
+    memory::store64(0L, consoleLenAt(row));
+    row = row + 1L;
+  }
+  ring[0].viewReady = 1L;
+}
+
+/* 跟着最新一屏时，把已经画上的字上移一行。横带夹在当前帧里，越出就缩短。 */
+deRfun consoleShiftPixels(): void {
+  long high = obr::ui::height();
+  long src = 312L;
+  long dst = 296L;
+  long band = 368L;
+  if (src >= high || dst >= high) {
+    return;
+  }
+  if (src + band > high) {
+    band = high - src;
+  }
+  if (dst + band > high) {
+    band = high - dst;
+  }
+  if (band > 0L) {
+    obr::ui::shift(src, dst, band, 0L);
+  }
+  long clearFrom = dst + band;
+  long clearTo = 680L;
+  if (clearTo > high) {
+    clearTo = high;
+  }
+  if (clearFrom < clearTo) {
+    obr::ui::rect(24L, clearFrom, 760L, clearTo - clearFrom, obr::ui::rgb(0L, 0L, 0L), 255L);
+  }
+}
+
+/* 顶行进入回滚，下面的行接上来。视图已经停在历史里时不搬像素。 */
+deRfun consoleScrollUp(): void {
+  long len = consoleRowLen(0L);
+  if (len < 0L) {
+    len = 0L;
+  }
+  if (len > 160L) {
+    len = 160L;
+  }
+  conScrollSave(len, consoleCells(0L), consoleAttrs(0L));
+  conScrollNote();
+  long row = 0L;
+  while (row < ConRows - 1L) {
+    memory::move(consoleCells(row), consoleCells(row + 1L), 640L);
+    memory::move(consoleAttrs(row), consoleAttrs(row + 1L), 1280L);
+    memory::store64(consoleRowLen(row + 1L), consoleLenAt(row));
+    row = row + 1L;
+  }
+  memory::store64(0L, consoleLenAt(ConRows - 1L));
+  if (conScrollBack() == 0L) {
+    consoleShiftPixels();
+  }
+}
+
+deRfun consolePaintSource(long row): void {
+  long live = 0L;
+  long cell = 0L;
+  long len = 0L;
+  long attr = 0L;
+  long kind = conScrollSource(row, live, cell, len, attr);
+  if (kind == 0L) {
+    if (live < 0L) {
+      live = 0L;
     }
-    seen = seen + 1L;
+    if (live >= ConRows) {
+      live = ConRows - 1L;
+    }
+    cell = consoleCells(live);
+    len = consoleRowLen(live);
   }
-  memory::store64(seen, base + 960L);
-  /* 先倒掉任何命令还没画的输出，再叫醒外壳。顺序反了，提示符会写进满环然后睡死，画面停在输出上。 */
-  if (broke == 1L) {
-    conSilence();
-    breakDeliver();
+  if (len > ConCols) {
+    len = ConCols;
   }
-  conWake();
-  return broke;
+  if (len < 1L) {
+    return;
+  }
+  long y = 296L + row * 16L;
+  long col = 0L;
+  while (col < len) {
+    long packed = memory::load32(cell + col * 32L);
+    long ch = packed % 256L;
+    if (ch < 0L) {
+      ch = ch + 256L;
+    }
+    if (ch >= 32L && ch <= 126L) {
+      long style = packed / 256L;
+      if (style < 0L) {
+        style = 0L;
+      }
+      obr::ui::glyph(ch, 32L + col * 8L, y, 16L, consoleInk(style % 256L), 255L);
+    }
+    col = col + 1L;
+  }
 }
 
-/* 4096 是固件模式。0 仍是启动点，加载画面是 1，设置是 2。
-   设置开着时不能干等加载画面，否则空转和驱动都排不上去，CPU 页会一直是 STOP。
-   离开启动点就继续。这里不能 yield：引导还没进主循环，让出之后没有人再把监督核叫醒。
-   这一步不再往控制台写字。 */
-deRfun conShow(): void {
-  __zap__ {
-    conWait:
-    place r1, 4096
-    ldi.64 r0, r1
-    place r2, 0
-    eq r0, r0, r2
-    jnz r0, conWait
+/* 滚轮改了视图之后，按来源把这一屏重新画出来。帧外的行不画。 */
+deRfun consoleRepaint(): void {
+  long high = obr::ui::height();
+  long row = 0L;
+  while (row < ConRows) {
+    long y = 296L + row * 16L;
+    if (y < high) {
+      long tall = 16L;
+      if (y + tall > high) {
+        tall = high - y;
+      }
+      if (tall > 0L) {
+        obr::ui::rect(24L, y, 760L, tall, obr::ui::rgb(0L, 0L, 0L), 255L);
+        consolePaintSource(row);
+      }
+    }
+    row = row + 1L;
+  }
+  consoleSlot()[0].viewDirty = 1L;
+}
+
+deRfun consoleAdvance(): void {
+  array[ConsoleSlot] ring = consoleSlot();
+  ring[0].viewRow = ring[0].viewRow + 1L;
+  ring[0].viewCol = 0L;
+  ring[0].viewDirty = 1L;
+  if (ring[0].viewRow >= ConRows) {
+    consoleScrollUp();
+    ring[0].viewRow = ConRows - 1L;
+    ring[0].viewCol = 0L;
   }
 }
 
-/* /dev/con 挂在监督核上。名字先放在驱动名暂存 537954304，drvLoad 之后会盖掉。
-   旧的两个光标字清掉，终端格子改在内存文件正文之后。
-   四个参数都在寄存器里：核心、pid、名字、长度。长度是 3，不能再塞进栈针。
-   这段不展开进 main，免得占满入口映像。 */
-deRfun conPublish(): void {
-  __zap__ {
-    place r0, 99
-    store.octet r0, 537954304
-    place r0, 111
-    store.octet r0, 537954312
-    place r0, 110
-    store.octet r0, 537954320
-    place r0, 0
-    store.64 r0, 537931968
-    store.64 r0, 537932032
-    store.64 r0, 537932096
-    store.64 r0, 537932160
-    store.64 r0, 537932224
-    store.64 r0, 537932288
-    store.64 r0, 537932352
-    store.64 r0, 537932416
-    store.64 r0, 537932480
-    store.64 r0, 537932544
-    store.64 r0, 537932608
-    store.64 r0, 537932672
-    place r1, 2
-    place r2, 1
-    place r3, 537954304
-    place r4, 3
-    call devPublish
+/* 一个已经过 ANSI 的字节。视图在最新一屏时才落字形。 */
+deRfun consolePlace(long packed): void {
+  array[ConsoleSlot] ring = consoleSlot();
+  long value = packed % 256L;
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  long style = (packed / 256L) % 256L;
+  if (style < 0L) {
+    style = 0L;
+  }
+  if (value == 10L) {
+    consoleAdvance();
+    return;
+  }
+  if (value == 13L) {
+    ring[0].viewCol = 0L;
+    return;
+  }
+  if (value == 9L) {
+    ring[0].viewCol = (ring[0].viewCol / 4L + 1L) * 4L;
+    return;
+  }
+  if (value < 32L || value > 126L) {
+    return;
+  }
+  if (ring[0].viewCol >= ConCols) {
+    consoleAdvance();
+  }
+  long row = ring[0].viewRow;
+  long col = ring[0].viewCol;
+  if (row < 0L) {
+    row = 0L;
+  }
+  if (row >= ConRows) {
+    row = ConRows - 1L;
+  }
+  if (col < 0L) {
+    col = 0L;
+  }
+  memory::store32(value + style * 256L, consoleCellAt(row, col));
+  if (col + 1L > consoleRowLen(row)) {
+    memory::store64(col + 1L, consoleLenAt(row));
+  }
+  if (conScrollBack() == 0L) {
+    obr::ui::glyph(value, 32L + col * 8L, 296L + row * 16L, 16L, consoleInk(style), 255L);
+  }
+  ring[0].viewCol = col + 1L;
+  ring[0].viewDirty = 1L;
+  if (ring[0].viewCol >= ConCols) {
+    consoleAdvance();
+  }
+}
+
+deRfun consoleTakePointer(): long {
+  conScrollRows(ConRows);
+  long guard = 0L;
+  long changed = 0L;
+  while (guard < 8L) {
+    long depth = xchg(3L, 1L, 8L);
+    if (depth <= 0L) {
+      break;
+    }
+    long kind = xchg(3L, 1L, 1L);
+    long wheel = xchg(3L, 1L, 6L);
+    xchg(3L, 1L, 9L);
+    if (kind == 3L) {
+      if (conScrollWheel(wheel) == 1L) {
+        changed = 1L;
+      }
+    }
+    guard = guard + 1L;
+  }
+  if (changed == 1L) {
+    consoleRepaint();
+  }
+  return changed;
+}
+
+/* 没有新字节也先看滚轮。人停在回滚里翻页时，输出环常常是空的。 */
+deRfun consoleFeed(): void {
+  consoleEnsure();
+  long changed = consoleTakePointer();
+  array[ConsoleSlot] ring = consoleSlot();
+  long fresh = 0L;
+  while (consoleCount() > 0L) {
+    long packed = consoleRead();
+    if (packed < 0L) {
+      break;
+    }
+    fresh = 1L;
+    consolePlace(packed);
+  }
+  if (fresh != 0L || ring[0].viewDirty != 0L || ring[0].viewShown == 0L || changed != 0L) {
+    obr::ui::present();
+    ring[0].viewShown = 1L;
+    ring[0].viewDirty = 0L;
   }
 }

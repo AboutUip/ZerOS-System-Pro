@@ -1,0 +1,52 @@
+/* 开发者读出文件节点表。
+   调用方写 limit() 或 used()，不写 home，也不写系统调用号。
+   limit 只读槽位数。used 只读已经占用的槽。这两个数都是节点槽，不是字节数。
+   这一片增加的是已占用槽这一项。不改 limit()。
+   不改节点表，不打开文件，不画画面。
+   不改 obr.sys、obr.proc 的签名。
+   系统调用 157 留在这里。home 留在库里，调用方看不见。
+   limit 成功时只交回字节偏移 0 的 64 位槽位数。
+   used 成功时只交回字节偏移 8 的 64 位已用个数。已用个数 0 是真实个数，原样交回，不抛。
+   调用交回的负数收成已有的 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.nodes;
+import obr.proc;
+import obr.sys;
+import memory;
+
+@Fails deRfun obr::nodes::limit(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 157。
+     字节地址是读写字节区的起点除以 8，和内核 a0 的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 157 留在这一模块。a0 是 16 个八位组的缓冲区，其余五个参数是 0。 */
+  long status = obr::sys::invoke(157L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。负数，包括缓冲区不能用的 -14，都收成 Denied，不把原号码交回去。
+     不是 0 的正数也不是槽位数，同样收成这一个。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::nodes::Status::Denied);
+  }
+  /* (4) 内核用 store64 把槽位数写在字节地址乘 8 的位地址，也就是字节偏移 0。
+     已用个数在往后 8 个八位组，位地址再加 64。这里不读那一个字。
+     读到的 0 是槽位数为 0，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L);
+}
+
+@Fails deRfun obr::nodes::used(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 157。
+     字节地址和 limit 相同：读写字节区的起点除以 8，和内核 a0 的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 和 limit 同一条调用。157 留在这一模块。a0 是 16 个八位组的缓冲区，其余五个参数是 0。 */
+  long status = obr::sys::invoke(157L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有 0。负数，包括缓冲区不能用的 -14，都收成已有的 Denied，不把原号码交回去。
+     不是 0 的正数也不是已用个数，同样收成这一个。不另加状态。 */
+  if (status != 0L) {
+    throw fail.of(obr::nodes::Status::Denied);
+  }
+  /* (4) 内核用 store64 把槽位数写在字节偏移 0。已用个数在往后 8 个八位组。
+     相邻八位组隔 8 位，所以这个字的位地址是字节地址乘 8 再加 64。
+     这里不读偏移 0 的槽位数。读到的 0 是已用个数为 0，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L + 64L);
+}

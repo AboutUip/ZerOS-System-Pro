@@ -1,0 +1,132 @@
+/* 只看队列 0 上一条方向不对的描述符怎样失败。
+   环和缓冲的 IOVA 用 DmaSelfCheck 方向用例那一节：环 0x300000，缓冲 0x400000，log2 为 2。
+   宿主映射整段环。缓冲按同一节的单向映射：toDev 为真，fromDev 为假。
+   描述符 FLAGS 只有 FROM_DEV，长度是合法的 4，IOVA 指向这块缓冲，令牌是具名常量。
+   客程序把描述符写在环的字节地址上，不把缓冲里的字节再搬到别处。
+   寄存器偏移沿用 DmaRegister 和 DmaSelfCheck 的 RegBlockOffset。门铃是队列 0 那一页的 offset 0。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。
+   提交前按自检写 RESET_CTRL，让队列 0 先回到空闲。
+   不提交第二条，不开队列 1，不登记 IRQ，不写 IOMMU 页表，也不搬运缓冲。
+   不在这里调用设备退休，也不空等完成计数。退休由宿主对这一台设备调用一次 service。
+   这一条失败时不返回成功。zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 这一笔的布局
+   3. 提交与取回 */
+
+/* Closed 与 DmaidResult::Closed 同是 -5。窗口对不上时一个寄存器都不写。
+   NotIdle 与 DmaqResult::NotIdle 同是 1。复位之后队列仍不空闲就原样交回，不提交。
+   Posted 是门铃已经写上、完成计数仍是 0。
+   Direction 是宿主退休一次之后：STATUS 为 DONE|ERROR，长度回写成 0，队列错误含 PERMISSION。
+   NotDirection 是还没退休，或退休后的观察对不上。这一条没有名为 Ok 的结果。 */
+enum DmadirResult: long {
+  Closed = -5,
+  NotIdle = 1,
+  Posted = 2,
+  Direction = 3,
+  NotDirection = 4
+}
+
+/* 环 IOVA 0x300000、缓冲 IOVA 0x400000 与自检方向用例相同，log2 为 2。
+   长度 4 落在 1 到 1 MiB。缓冲由宿主按 toDev 真、fromDev 假映射。 */
+enum DmadirMap: long {
+  RingIova = 0x300000,
+  BufIova = 0x400000,
+  RingLog = 2,
+  DirLength = 4
+}
+
+/* FLAGS 只用合同点过名的 FROM_DEV。数值与 DescriptorBit.FlagBit.FromDev 相同。
+   不带 TO_DEV。映射只允许设备读，不允许设备写。 */
+enum DmadirFlag: long {
+  FromDev = 0x2
+}
+
+/* 发布时只置 OWN。失败退休后 STATUS 是 DONE 与 ERROR 同时置位。
+   数值与 DescriptorBit.StatusBit 相同。不另起一位。 */
+enum DmadirStatus: long {
+  Own = 0x1,
+  Done = 0x2,
+  Error = 0x4
+}
+
+/* 队列 ERROR_CODE 的权限位。数值与 DmaErrorBit.Permission 相同，是 0x2。
+   方向不符、没有方向、未使能或已停住时提交，都共用这一位。这一笔走方向不符。 */
+enum DmadirError: long {
+  Permission = 0x2
+}
+
+/* 自检方向用例的 cookie。小端放在描述符的 64 位令牌上。 */
+enum DmadirCookie: long {
+  Token = 16
+}
+
+/* RESET_CTRL 在公共头，不在队列寄存器组里。写 Trigger 的方式和自检相同。 */
+enum DmadirBar: long {
+  ResetCtrl = 0x024
+}
+
+/* RESET_CTRL.bit0。写 1 触发整机复位，读回不锁存。 */
+enum DmadirReset: long {
+  Trigger = 0x1
+}
+
+/* RegBlockOffset 是 0x1000。寄存器组占一页，门铃页紧跟其后，也是一页。 */
+enum DmadirBlock: long {
+  RegBlock = 0x1000,
+  RegSpan = 0x1000,
+  Page = 0x1000
+}
+
+/* 相对本队列寄存器组的字节偏移，与 DmaRegister 相同。 */
+enum DmadirReg: long {
+  RingBaseLo = 0x00,
+  RingBaseHi = 0x04,
+  RingSize = 0x08,
+  Completed = 0x14,
+  Enable = 0x1c,
+  ErrorCode = 0x20
+}
+
+/* 队列 0。Stride 是 DmaQueueStride。门铃在页内 offset 0，不是 TAIL 那个 0x10。 */
+enum DmadirQueue: long {
+  Index = 0,
+  Stride = 0x24,
+  Doorbell = 0
+}
+
+/* 相对槽 0 的字节偏移，与 DescriptorField 相同。32 字节一条，这里只写槽 0。 */
+enum DmadirField: long {
+  IovaLo = 0x00,
+  IovaHi = 0x04,
+  Length = 0x08,
+  Flags = 0x0c,
+  Cookie = 0x10,
+  Reserved = 0x18
+}
+
+/* DMA_ENABLE 只写 bit0。bit1 合同没有定义，参考模型也不锁存。 */
+enum DmadirEnable: long {
+  On = 1
+}
+
+/* 门铃写入的 TAIL。环上只有槽 0 这一条。 */
+enum DmadirTail: long {
+  One = 1
+}
+
+/* FLAGS 与 STATUS 紧挨着，各 16 位。低掩码分开 FLAGS，除数分开 STATUS。不用会截成 32 位的移位。 */
+enum DmadirHalf: long {
+  Low = 65535,
+  Scale = 65536
+}
+
+/* 窗口对不上返回 Closed，一个寄存器都不写。
+   对得上就先写复位，再看队列 0 是否空闲。不空闲则返回那个结果，不武装、不提交。
+   空闲则只武装队列 0，写入一条 FROM_DEV 描述符，门铃 tail 为 1，返回 Posted。 */
+deRfun dmadirPost(): long;
+
+/* 宿主已经 service 一次之后调用。
+   STATUS 是 DONE|ERROR、长度是 0、队列错误含 PERMISSION 则返回 Direction。
+   否则返回 NotDirection。不返回成功。不循环，也不再敲门铃。 */
+deRfun dmadirTake(): long;

@@ -88,7 +88,7 @@ void usage() {
   std::cerr << "      -pie 编可重定位的可执行程序，必须 -slot 0。装入时再按目标核心挪数据地址。\n";
   std::cerr << "      -flat 编任务窗口布局的程序：栈/静态/堆在窗口内，由 spawnFlat 分配窗口。\n";
   std::cerr << "      -o 以 .zap 结尾时，二进制写在去掉这个后缀的路径上。\n";
-  std::cerr << "      完整编译读取头文件旁边的同名 .manifest（只读），把 impl 列出的 .obr 并进这一次链接。-c 不读这份清单。\n";
+  std::cerr << "      完整编译读取头文件旁边的同名 .manifest（只读），把 impl 列出的 .obr 并进这一次链接。zdll 至多一行相对路径，只检查路径，不装载。-c 不读这份清单。\n";
 }
 
 struct Options {

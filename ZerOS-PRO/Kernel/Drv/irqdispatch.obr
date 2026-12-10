@@ -1,0 +1,22 @@
+/* 外部向量 0x20 到 0x3F 的入口只在这一份。
+   向量 50 调用时钟驱动已经写好的记账。向量 52 调用熵驱动已经写好的重播种。
+   其它向量不进这两份驱动，按原来的 trapReturn 离开。
+   不写时钟命令，不改期限，不改重播种的步骤，也不读设备寄存器。
+   每个驱动函数在这里只调用一次：再多一处，编译器就不会把它嵌进这个入口，
+   普通调用会改写线程栈而被拒绝。
+   还不进冻结的 /kernel/start。驱动阶段还没有做完，不在这里收口。 */
+import clkirq;
+import rng;
+import obr.os;
+
+/* 线号在 bit2 起的 6 位，和两份驱动头文件里的编码相同。控制器向量是 0x20 加线号。 */
+export deRfun zirqTrapEntry(long frame, long meta): void {
+  long line = (meta >> (long)ClkIrq::LineShift) & (long)ClkIrq::LineMask;
+  long vector = line + 32L;
+  if (vector == (long)ClkIrq::Vector) {
+    clkIrqAccount(meta);
+  } else if (vector == (long)RngIrq::Vector) {
+    rngIrqReseed();
+  }
+  obr::os::trapReturn(frame);
+}

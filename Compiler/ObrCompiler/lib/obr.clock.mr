@@ -1,0 +1,18 @@
+/* 开发者读出调度时钟。
+   now 是毫秒。scale 是多少个 now() 单位合成一秒。
+   不替换 obr.sys、obr.proc、obr.io、obr.path、obr.id、obr.mask：它们的签名保持原样。
+   也不改 obr.os 的 dwell，不改 obr.span、obr.nodes、obr.pages。
+   调用方不传 home，不 import obr.sys、obr.os 或 memory。
+   返回的是 long，不是状态码。
+   now 不走 ClockGettime，也不分配 timespec。
+   这一片不是整库升级。 */
+namespace obr {
+namespace clock {
+/* 调度时钟的毫秒。走已经有的系统调用 94，第一个参数是 0。
+   这时内核不写缓冲区，返回值就是毫秒。不是失败状态。 */
+deRfun now(): long;
+/* 多少个 now() 单位合成一秒。走已经有的系统调用 95，第一个参数是 2，其余五个参数是 0。
+   返回值就是这个数。不是失败状态。不给第一个参数另起名字。 */
+deRfun scale(): long;
+}
+}

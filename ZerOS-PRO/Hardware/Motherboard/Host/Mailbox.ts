@@ -151,6 +151,16 @@ export namespace ZerOS {
         KernelBytes: "kernel-bytes",
         /** M2a host-only 测试：ZIRQ1/IRQ 注入命令。只由调试入口使用，不是协议字段。 */
         IrqTest: "irq-test",
+        /**
+         * 主板把 trng0 的电平交给 CPU 线程上已有的 ZIRQ1。
+         * 不是客程序 ABI，也不另开一台控制器。
+         */
+        EntropyLine: "entropy-line",
+        /**
+         * 主板把时钟比较器的电平交给 CPU 线程上已有的那一台 ZIRQ1。
+         * 不是客程序 ABI。协议向量仍留在时钟寄存器里，这里不另开一台控制器。
+         */
+        ClockLine: "clock-line",
         /** M2a host-only 测试：IrqTest 的答复。 */
         IrqTestResult: "irq-test-result",
       } as const;

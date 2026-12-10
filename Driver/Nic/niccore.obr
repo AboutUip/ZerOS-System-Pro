@@ -69,6 +69,36 @@ deRfun nicOctet(long address): long {
   return value;
 }
 
+/* 字节区必须整段等于 radio、radio:scan 或 radio:link。多一个八位组就不是命令。 */
+deRfun radioText(long home, long count): long {
+  long base = home + 131072L;
+  if (count == 5L) {
+    if (nicOctet(base) != 114L) return 0L;
+    if (nicOctet(base + 8L) != 97L) return 0L;
+    if (nicOctet(base + 16L) != 100L) return 0L;
+    if (nicOctet(base + 24L) != 105L) return 0L;
+    if (nicOctet(base + 32L) != 111L) return 0L;
+    return 1L;
+  }
+  if (count != 10L) {
+    return 0L;
+  }
+  if (nicOctet(base) != 114L) return 0L;
+  if (nicOctet(base + 8L) != 97L) return 0L;
+  if (nicOctet(base + 16L) != 100L) return 0L;
+  if (nicOctet(base + 24L) != 105L) return 0L;
+  if (nicOctet(base + 32L) != 111L) return 0L;
+  if (nicOctet(base + 40L) != 58L) return 0L;
+  /* radio:scan 与 radio:link 只有最后四个八位组不同。 */
+  if (nicOctet(base + 48L) == 115L && nicOctet(base + 56L) == 99L && nicOctet(base + 64L) == 97L && nicOctet(base + 72L) == 110L) {
+    return 1L;
+  }
+  if (nicOctet(base + 48L) == 108L && nicOctet(base + 56L) == 105L && nicOctet(base + 64L) == 110L && nicOctet(base + 72L) == 107L) {
+    return 1L;
+  }
+  return 0L;
+}
+
 /* 字节区开头必须是 virtual:。不是这段文本就失败，不改走控制字。 */
 deRfun virtualText(long home, long count): long {
   if (count < 8L || count > 96L) {
@@ -100,7 +130,7 @@ deRfun niccore::configure(long home): long {
   if (memory::load64(home + 256L) == 77L) {
     memory::store64(0L, home + 256L);
     long count = memory::load64(home + 192L);
-    if (virtualText(home, count) == 0L) {
+    if (virtualText(home, count) == 0L && radioText(home, count) == 0L) {
       return 7L;
     }
     long offered = offer(1L, home + 131072L, count, home + 320L, 8L);

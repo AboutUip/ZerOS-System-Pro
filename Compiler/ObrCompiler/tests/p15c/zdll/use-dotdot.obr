@@ -1,0 +1,3 @@
+import dotdot;
+
+deRfun main(): int { return 0; }

@@ -17,6 +17,7 @@ namespace net {
 const long WireVirtual = 0L;
 const long WireLoopback = 1L;
 const long WireUdp = 2L;
+const long WireRadio = 3L;
 const long StatusOk = 0L;
 const long StatusTimeout = 4L;
 const long StatusUnsupported = 5L;
@@ -31,9 +32,10 @@ deRfun localMac(NetConfig cfg): long;
 deRfun localIp(NetConfig cfg): long;
 deRfun prefix(NetConfig cfg): long;
 deRfun gateway(NetConfig cfg): long;
-/* 0 virtual、1 loopback、2 udp；初版默认 virtual。
+/* 0 virtual、1 loopback、2 udp、3 radio。初版默认 virtual。
    wireText 空串是裸 virtual，仍走控制字 configure(2)。
-   virtual:NAME 时 wireText 是配置原文，经已有的字符串配置送到 configureWire。 */
+   virtual:NAME 时 wireText 是配置原文，经已有的字符串配置送到 configureWire。
+   radio 只再次打开已经关联的链路，不扫描，也不去连接别的网络。 */
 deRfun wireKind(NetConfig cfg): long;
 
 /* 探测 NIC 是否按 cfg 选定的线就绪。0 成功；2 服务未就绪；5 线不匹配。
@@ -48,24 +50,38 @@ deRfun arpRequest(long home, NetConfig cfg, long targetIp, long timeoutMs, long*
 /* 当前没有持久邻居缓存，等价于 arpRequest。 */
 deRfun arpResolve(long home, NetConfig cfg, long targetIp, long timeoutMs, long* mac): long;
 
-/* ARP 解析后发 ICMP echo。返回收到的 reply 数（0..count）；ARP 失败返回负状态。 */
+/* 先做 ARP。没有 reply 时，用这次等待里已经收到的、目的 MAC 是本机的 IPv4 学习下一跳：
+   源 IP 等于目标的那一帧优先；否则用其中一帧的源 MAC。
+   后者是从数据帧学到的下一跳，不是 ARP 应答。学到之后才发 ICMP echo。
+   返回收到的 reply 数（0..count）。两种下一跳都没有时返回负状态。
+   发出的以太网帧短于 60 个八位组时在末尾补 0 到 60，不改地址，校验和仍只覆盖原来的首部和载荷。
+   收到的帧短于 60 时仍按协议长度接受。
+   邻居缓存在 home + NeighborCache：+0 有效，+64 IPv4，+128 MAC，+192 来源。
+   来源 0 是 ARP reply，1 是源 IP 匹配，2 是其它发往本机的 IPv4。 */
+const long NeighborCache = 196608L;
+const long NeighborArp = 0L;
+const long NeighborFromIp = 1L;
+const long NeighborFromFrame = 2L;
 deRfun ping(long home, NetConfig cfg, long targetIp, long count, long timeoutMs): long;
 
 /* 发一个 UDP 数据报。payload 是位地址，length 是八位组数（<=1472）。
-   返回 0 成功；4 ARP 超时；5 不支持/过长；7 参数不合法。UDP checksum 写 0。 */
+   返回 0 成功；4 ARP 超时；5 不支持/过长；7 参数不合法。
+   UDP 校验和按 RFC 768 计算，结果为 0 时写成 0xFFFF，字段不会是 0。 */
 deRfun udpSend(long home, NetConfig cfg, long dstIp, long srcPort, long dstPort, long payload, long length): long;
 
 /* 收一个目的端口为 port 的 UDP 数据报。payload 复制到 home + 200704，返回长度；
    源 IPv4 写到 home + 200832，源端口写到 home + 200896。
-   超时返回 -4；其它负状态与 nic 相同。只过滤目的 MAC/IP/端口；
-   UDP checksum 为 0 或未校验。 */
+   超时返回 -4；其它负状态与 nic 相同。只过滤目的 MAC/IP/端口。
+   标志里只置 DF 的 IPv4 仍收下。片偏移不是 0，或还有后续片，就丢掉。
+   校验和字段为 0 时仍视为未计算。字段不是 0 时必须核对通过，
+   核对失败的数据报直接丢掉，不当作投递成功。 */
 deRfun udpRecv(long home, NetConfig cfg, long port, long timeoutMs): long;
 
 /* 作为同一虚拟段上的对端，处理当前队列里的一帧。
    0 没有帧，或这帧不该由本机回答。1 已回 ARP reply。2 已回 ICMP echo reply。
    3 已把目的端口为 udpPort 的 UDP 载荷原样回到源端口。
-   udpPort 为 0 时不回 UDP。corruptIcmp 只能是 0 或 1；为 1 时这一次 ICMP 回复的
-   校验和被翻掉低位，对方不能把它当成成功的 echo reply。
-   请求自己的 IPv4 或 ICMP 校验和已经不对时不回答。参数不合法返回 -7。 */
-deRfun answer(long home, NetConfig cfg, long udpPort, long corruptIcmp): long;
+   udpPort 为 0 时不回 UDP。corruptIcmp、corruptUdp 只能是 0 或 1。
+   为 1 时这一次回复的校验和被翻掉低位，对方不能把它当成成功。
+   请求自己的 IPv4、ICMP 或 UDP 校验和已经不对时不回答。参数不合法返回 -7。 */
+deRfun answer(long home, NetConfig cfg, long udpPort, long corruptIcmp, long corruptUdp): long;
 }

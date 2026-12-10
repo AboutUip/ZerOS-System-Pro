@@ -1,0 +1,80 @@
+/* 开发者打开一条管道，拿回读端和写端。
+   沙盒替身在系统调用 18 上按调用次数交回：
+   第一次在字节偏移 0 写下 3、偏移 8 写下 4，并交回 0。长度必须是 2，下标 0 是 3，下标 1 是 4。
+   下标 0 若是 4，就是把两端读反了。
+   第二次在字节偏移 0 写下 0、偏移 8 写下 1，并交回 0。下标 0 必须是 0 且不抛，下标 1 必须是 1。
+   任一端是 3 都不接受。
+   第三次交回满员，open() 必须是 Full。
+   第四次和第五次交回别的负数，open() 必须是 Denied，不能成功返回。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/pipe-open.obr examples/pipe-open-host.obr lib/obr.pipe.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/pipe-open.obr lib/obr.pipe.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.pipe;
+
+deRfun main(): int {
+  try {
+    array[long] first = obr::pipe::open();
+    if (length(first) != 2) {
+      return 2;
+    }
+    /* 4 在下标 0 说明读端和写端对调了。 */
+    if (first[0] == 4L) {
+      return 3;
+    }
+    if (first[0] != 3L || first[1] != 4L) {
+      return 4;
+    }
+    array[long] second = obr::pipe::open();
+    if (length(second) != 2) {
+      return 5;
+    }
+    /* 3 出现在任一下标，说明还拿着第一次的描述符。 */
+    if (second[0] == 3L || second[1] == 3L) {
+      return 6;
+    }
+    if (second[0] != 0L || second[1] != 1L) {
+      return 7;
+    }
+    try {
+      /* 第三次必须失败。成功返回说明没有收成 Full。 */
+      obr::pipe::open();
+      return 8;
+    } catch (fail full) {
+      var[obr::pipe::Status] status = (obr::pipe::Status)full.code;
+      if (status != obr::pipe::Status::Full) {
+        return 9;
+      }
+    }
+    try {
+      obr::pipe::open();
+      return 10;
+    } catch (fail denied) {
+      var[obr::pipe::Status] status = (obr::pipe::Status)denied.code;
+      if (status != obr::pipe::Status::Denied) {
+        return 11;
+      }
+    }
+    try {
+      obr::pipe::open();
+      return 12;
+    } catch (fail denied) {
+      var[obr::pipe::Status] status = (obr::pipe::Status)denied.code;
+      if (status != obr::pipe::Status::Denied) {
+        return 13;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

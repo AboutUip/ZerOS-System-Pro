@@ -1,7 +1,9 @@
 /* M-E：原子访问与内存栅栏的签名面。地址参数是 `volatile long*`（64 位对齐字），
-   内存序是编译期标注参数（编译期常量，不进运行时、不占指令）。cas/fetchAdd 返回旧值。
+   内存序是编译期标注参数（编译期常量，不进访存指令、不另发栅栏）。cas/fetchAdd 返回旧值。
    运行时：
-   - atomic.load/store 发 volatile 访存面（vld./vst.）；单字 64 位对齐 store 原子是语义下限；
+   - atomic.load/store 的函数体在旁边的 obr.atomic.obr，是客程序也能写的 volatile 解引用
+     （`return *p`、`*p = value`），按普通 volatile 访存发 vld.64 / vst.64。函数体不读内存序。
+     fence、cas、fetchAdd 不在那份函数体里：一份函数体发不出 -pie 的 svc 和裸映像的 dwell/停机。
    - atomic.cas/fetchAdd 经监督核信箱服务 84/85 串行化（内核单线程分发天然原子）：
      编译器先经服务 65 取调用者窗口起点，地址/期望/新值放 +128/+192/+256，旧值回写 +320，
      回复 0 成功、13 地址非法（负数、非 64 位对齐或越出八核窗口）。参数窗口登记见
@@ -9,6 +11,7 @@
    - memory::fence() 在 guest 映像（-pie）编译成一次轻量 svc 86（回复 0）；svc 边界由宿主
      执行 publishDirty + forget-reads，即 release+acquire 全屏障。裸映像/内核自身没有监督核，
      走上位已有的逃逸边界 flush 路径（dwell 0），不加 CPU 指令、不改 ZCP1。
+     内核 syscall.obr 编的是裸映像，这条必须留在 dwell 0，不能改成 svc。
    裸映像/动态库没有监督核信箱，cas/fetchAdd 仍编成不可恢复停机；内核单线程不需要它们。 */
 namespace obr {
 namespace atomic {
@@ -20,9 +23,9 @@ enum MemoryOrder : long {
   Release = 2,
   SeqCst = 3
 }
-/* 读共享字（volatile 读，逐条发射）。 */
+/* 读共享字。函数体是 volatile 解引用，客程序能写出同一份。内存序不读。 */
 deRfun load(volatile long* p, long order): long;
-/* 写共享字（volatile 写，逐条发射）。单字 64 位对齐 store 原子是语义下限。 */
+/* 写共享字。函数体是 volatile 解引用。单字 64 位对齐 store 原子是语义下限。内存序不读。 */
 deRfun store(volatile long* p, long value, long order): void;
 /* 比较并交换，返回旧值（旧值等于期望才换成新值）。经监督核信箱服务 84 串行化。 */
 deRfun cas(volatile long* p, long expect, long value, long order): long;

@@ -1,0 +1,58 @@
+/* 开发者按活着的进程下标读出用户号。
+   沙盒替身在系统调用 155 上：下标 0 写用户号 0 并交回 0，下标 1 写用户号 1000 并交回 0。
+   下标 1 若得到 0，就不是这份用户号。0 是下标 0 的用户号，例子不接受把它当成 user(1)。
+   下标 -1 和下标 2 交回 -22，user 必须失败，而且是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 count，不改 pid，不改 parent，也不改已有签名。只取字节偏移 16 的那个字。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/live-user.obr examples/live-user-host.obr lib/obr.live.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/live-user.obr lib/obr.live.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.live;
+
+deRfun main(): int {
+  try {
+    long first = obr::live::user(0L);
+    if (first != 0L) {
+      return 2;
+    }
+    long second = obr::live::user(1L);
+    /* 用户号 0 只属于下标 0。下标 1 得到 0，就是读错字、沿用上一份，或把状态 0 交了回去。 */
+    if (second == 0L) {
+      return 8;
+    }
+    if (second != 1000L) {
+      return 3;
+    }
+    try {
+      /* 负数下标必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::live::user(-1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::live::Status] status = (obr::live::Status)bad.code;
+      if (status != obr::live::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 越过最后一份活着的进程。成功返回说明没有收成 Missing。 */
+      obr::live::user(2L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::live::Status] status = (obr::live::Status)bad.code;
+      if (status != obr::live::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

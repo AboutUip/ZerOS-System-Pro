@@ -7,6 +7,7 @@
  * ---------------------------------------------------------------------------
  * 页面只送来上电。这里调用主板运行时，失败时把原句送回页面。
  * 运行时、内存座和通道仍是独立文件。本文件不导入内存实现，也不导入显示器。
+ * 锁页调试读走 CPU 与主板共用的 LockSharedPage，不把原子页写进普通内存。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -38,6 +39,7 @@ import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
 import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
+import { ZerOS as SmpLockRoot } from "../../Cpu/Native/SmpLockPage";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -479,7 +481,9 @@ export namespace ZerOS {
           if (typeof address === "number" && typeof length === "number"
             && Number.isInteger(address) && Number.isInteger(length) && length > 0 && length <= 16384) {
             try {
-              const bytes = sharedMemoryLink().readSpan(BigInt(address), length);
+              /* 锁页只活在 SAB 上。普通 readSpan 读到的是另一份内存，magic 会一直是 0。 */
+              const lockBytes = SmpLockRoot.Hardware.Cpu.smpLockReadSpan(BigInt(address), length);
+              const bytes = lockBytes ?? sharedMemoryLink().readSpan(BigInt(address), length);
               globalThis.postMessage({ kind: MailMessage.KernelBytes, bytes });
             } catch {
               globalThis.postMessage({ kind: MailMessage.KernelBytes, bytes: new Uint8Array(0) });

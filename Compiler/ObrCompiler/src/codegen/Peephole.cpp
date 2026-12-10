@@ -452,7 +452,7 @@ Live liveOf(const std::string& line) {
     live.kind = LiveKind::None;
     return live;
   }
-  if (line == "rsp.bias" || line == "rsp.restore" || line == "halt" || line == "yield" || line == "dwell") {
+  if (line == "rsp.bias" || line == "rsp.restore" || line == "irq.hold" || line == "irq.frame" || line == "halt" || line == "yield" || line == "dwell") {
     live.kind = LiveKind::Keep;
     return live;
   }
@@ -469,6 +469,16 @@ Live liveOf(const std::string& line) {
      takeLoad 重复 load 合并、holds 常量删读、rememberStore store→load 转发对
      volatile 访问全屏蔽；常量指针折叠在 Fold::knownAddr_ 关（volatile 不进 remember）。 */
   if (head.rfind("vld.", 0) == 0 || head.rfind("vst.", 0) == 0) return live;
+  if (head == "aidx") {
+    live.kind = LiveKind::Keep;
+    if (view.nregs >= 1) {
+      live.hasDef = true;
+      live.def = view.regs[0];
+    }
+    if (view.nregs >= 2) addUse(live, view.regs[1]);
+    if (view.nregs >= 3) addUse(live, view.regs[2]);
+    return live;
+  }
   if (head == "call") return live;
   if (head == "jz" || head == "jnz" || head == "jmp") {
     live.kind = LiveKind::Keep;
@@ -542,6 +552,13 @@ Live liveOf(const std::string& line) {
       live.hasDef = true;
       live.def = view.regs[0];
     }
+    for (int index = 1; index < view.nregs; index += 1) addUse(live, view.regs[index]);
+    return live;
+  }
+  if (head == "lea" && view.nregs >= 1) {
+    live.kind = LiveKind::Pure;
+    live.hasDef = true;
+    live.def = view.regs[0];
     for (int index = 1; index < view.nregs; index += 1) addUse(live, view.regs[index]);
     return live;
   }
@@ -633,6 +650,23 @@ bool takeLoad(Machine& machine, const std::string& addr, int width, int dest, co
   }
   machine.regs[dest] = next;
   out.push_back(line);
+  return true;
+}
+
+bool takeLea(Machine& machine, const View& view, const Line& line, std::vector<Line>& output) {
+  if (view.head != "lea" || view.nregs != 2 || !view.immOk) return false;
+  const int dest = view.regs[0];
+  const Reg base = machine.regs[view.regs[1]];
+  Reg next;
+  if (base.hasAddr) {
+    const std::string moved = addOff(base.addr, view.imm);
+    if (!moved.empty()) {
+      next.hasAddr = true;
+      next.addr = moved;
+    }
+  }
+  machine.regs[dest] = next;
+  output.push_back(line);
   return true;
 }
 
@@ -830,6 +864,7 @@ void forward(const std::vector<Line>& input, std::vector<Line>& output) {
       output.push_back(line);
       continue;
     }
+    if (takeLea(machine, view, line, output)) continue;
     output.push_back(line);
     machine.clearAll();
   }

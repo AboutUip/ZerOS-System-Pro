@@ -1,0 +1,61 @@
+/* 开发者换掉自己的文件创建掩码。
+   沙盒替身从 18 起。swap(63) 必须交回 18，随后 swap(18) 必须交回 63。
+   swap(512) 必须把存下的掩码收成 0，下一次交换交回 0。
+   swap(-1) 是 Argument，而且替身收不到这次调用。掩码保持调用前的 18。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改已有入口的签名。512 不在库里拒绝。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/mask-swap.obr examples/mask-swap-host.obr lib/obr.mask.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/mask-swap.obr lib/obr.mask.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.mask;
+
+deRfun main(): int {
+  try {
+    /* 进程默认掩码是 18。第一次换上 63，交回的是换之前的 18。 */
+    long first = obr::mask::swap(63L);
+    if (first != 18L) {
+      return 2;
+    }
+    /* 这一次交回 63，说明上一笔存下的就是 63，不是 18，也不是别的数。 */
+    long second = obr::mask::swap(18L);
+    if (second != 63L) {
+      return 3;
+    }
+    /* 512 原样送进去。交回的仍是换之前的 18。低 9 位由替身留下，存成 0。 */
+    long third = obr::mask::swap(512L);
+    if (third != 18L) {
+      return 4;
+    }
+    /* 再换一次，交回的是 512 存下的那个掩码。必须是 0。这一笔把掩码放回 18。 */
+    long cleared = obr::mask::swap(18L);
+    if (cleared != 0L) {
+      return 5;
+    }
+    try {
+      /* 负数在库里就失败。成功返回说明调用被放了出去。 */
+      obr::mask::swap(-1L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::mask::Status] status = (obr::mask::Status)bad.code;
+      if (status != obr::mask::Status::Argument) {
+        return 7;
+      }
+    }
+    /* 失败前掩码是 18。替身若收到 -1，会按低 9 位存成 511，这一次就交不回 18。 */
+    long after = obr::mask::swap(18L);
+    if (after != 18L) {
+      return 8;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

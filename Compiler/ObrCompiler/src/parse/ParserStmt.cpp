@@ -290,6 +290,16 @@ namespace parse {
           stmt.typeName = parsed.typeName;
           stmt.altName = parsed.altName;
           expect(Tok::RBracket, "for-in 的 var 声明缺少 ]");
+        } else if (!(check(Tok::Ident) && inWordAt(at_ + 1))) {
+          /* for (char 名字 in 字符串)：类型写在名字前面，和 var[char] 一样是声明。 */
+          stmt.declares = true;
+          const ParsedType parsed = parseType();
+          stmt.type = parsed.kind;
+          stmt.pointee = parsed.pointee;
+          stmt.volatilePointee = parsed.volatilePointee;
+          stmt.alt = parsed.alt;
+          stmt.typeName = parsed.typeName;
+          stmt.altName = parsed.altName;
         }
         if (!check(Tok::Ident)) fail("for-in 缺少循环变量");
         stmt.name = take().text;

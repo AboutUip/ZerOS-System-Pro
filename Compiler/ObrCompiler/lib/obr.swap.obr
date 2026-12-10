@@ -1,0 +1,90 @@
+/* 把正文里要换的标量换成另一段。
+   once 只换第一处。all 换每一处不重叠的匹配，后一处从上一处结束之后再找。
+   调用方只给三份字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory，也不改别的库的签名。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同，不按 UTF-8 八位组比。
+   空的要换段，对不上，或它比正文长，是这一片自己的 Missing。不另起状态码。
+   once 对上之后，后面还有一处也留在结果里。
+   all 对上之后继续往后换，不在刚换进去的那段里再找。
+   对不上时不把原文交回去。
+   一段要换的内容很短，一次调用里做完，不按标量让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.swap;
+
+@Fails deRfun obr::swap::once(string text, string from, string to): string {
+  /* (1) 空的要换段没有可以换的位置。先在这里停。
+     不去 sub，也不按下标读。空串切出来会和 "" 相等，那是成功，这一片要的是 Missing。 */
+  long textCount = (long)length(text);
+  long fromCount = (long)length(from);
+  if (fromCount == 0L) {
+    throw fail.of(obr::swap::Status::Missing);
+  }
+  /* (2) 要换的那段比正文长，正文里放不下。
+     先在这里停。越界会变成失败码 1，这一片要的是 Missing。 */
+  if (fromCount > textCount) {
+    throw fail.of(obr::swap::Status::Missing);
+  }
+  /* (3) 从下标 0 起，每次取同样多个标量，用字符串 == 比较。
+     字符串 == 按 Unicode 标量比：同一内容相等，标量不同就是没对上。
+     对上就只换这一处，不再往后换。后面还有同一段，留在尾巴里。
+     头、尾巴和换成的那段各自用已有的 sub 或拼接一次搬走。
+     换成的那段可以是空串。头或尾巴的个数是 0 时，sub 给出空串，不是空引用。
+     对不上时不把原文交回去，仍是 Missing。 */
+  long last = textCount - fromCount;
+  for (long start = 0L; start <= last; start = start + 1L) {
+    if (text.sub(start, fromCount) == from) {
+      string head = text.sub(0L, start);
+      string tail = text.sub(start + fromCount, textCount - start - fromCount);
+      return head + to + tail;
+    }
+  }
+  throw fail.of(obr::swap::Status::Missing);
+}
+
+/* 每一处不重叠的匹配都换成 to。后一处从上一处结束的下一个标量再找。
+   不回到刚写进结果的 to 里重扫，所以 to 里再出现 from 也不会接着换。
+   比较仍用字符串 ==，按 Unicode 标量。头、每一段空隙、换成的内容和尾巴
+   用已有的 sub 或拼接一次搬走。换成的那段可以是空串。
+   空的 from、对不上、或 from 比正文长，仍是 Missing，不交回原文。
+   once 的函数体不动。这一次调用里做完，不按标量让出。 */
+@Fails deRfun obr::swap::all(string text, string from, string to): string {
+  /* (1) 空的要换段没有可以换的位置。和 once 同一处先停。
+     不去 sub，也不按下标读。空串切出来会和 "" 相等，那是成功，这一片要的是 Missing。 */
+  long textCount = (long)length(text);
+  long fromCount = (long)length(from);
+  if (fromCount == 0L) {
+    throw fail.of(obr::swap::Status::Missing);
+  }
+  /* (2) 要换的那段比正文长，正文里放不下。越界会变成失败码 1，这一片要的是 Missing。 */
+  if (fromCount > textCount) {
+    throw fail.of(obr::swap::Status::Missing);
+  }
+  /* (3) 从下标 0 起，每次取同样多个标量。对上就把这一段前面的空隙和 to 接上，
+     下一次从这段结束之后开始，不从这段内部，也不从刚接上的 to 里再找。
+     一次都没对上就停，不把原文交回去。对上过再把最后的尾巴接上。
+     空隙或尾巴的个数是 0 时，sub 给出空串，不是空引用。 */
+  long cursor = 0L;
+  long mark = 0L;
+  long hit = 0L;
+  string built = "";
+  long last = textCount - fromCount;
+  while (cursor <= last) {
+    if (text.sub(cursor, fromCount) == from) {
+      hit = 1L;
+      built = built + text.sub(mark, cursor - mark) + to;
+      cursor = cursor + fromCount;
+      mark = cursor;
+    } else {
+      cursor = cursor + 1L;
+    }
+  }
+  if (hit == 0L) {
+    throw fail.of(obr::swap::Status::Missing);
+  }
+  if (mark < textCount) {
+    built = built + text.sub(mark, textCount - mark);
+  }
+  return built;
+}

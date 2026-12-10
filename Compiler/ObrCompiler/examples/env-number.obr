@@ -1,0 +1,105 @@
+/* 开发者把已经发布的环境变量收成 long。
+   已发布的块里有 PORT=80、OFFSET=-3、MODE=80x、BLANK=、BIG=9223372036854775808。
+   number("PORT") 是 80。number("OFFSET") 是 -3，开头的减号由 parse 接受。
+   没有 NOSUCH 时 try 接住 obr::env::Status::Missing。
+   MODE 不是十进制，是 obr::num::Status::NotDigit。
+   BLANK 的值是空串，是 obr::num::Status::Empty。
+   BIG 放不进有符号 64 位，是 obr::num::Status::Overflow。
+   这三个状态不在 obr::env 里。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。名字是字符串，结果是 long。
+   这一片不是整库升级。
+   沙盒宿主 examples/env-number-host.obr 把这几条种进 get 已经在读的那一截。
+   编译并跑宿主（在 Compiler/ObrCompiler）：
+   obrc examples/env-number-host.obr lib/obr.env.obr lib/obr.num.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/env-number.obr lib/obr.env.obr lib/obr.num.obr lib/obr.text.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.env;
+import obr.num;
+
+/* 这一条应该走 env 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refusedEnv(string name, obr::env::Status want): int {
+  try {
+    obr::env::number(name);
+    return 1;
+  } catch (fail caught) {
+    var[obr::env::Status] status = (obr::env::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+/* 这一条应该走 num 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refusedNum(string name, obr::num::Status want): int {
+  try {
+    obr::env::number(name);
+    return 1;
+  } catch (fail caught) {
+    var[obr::num::Status] status = (obr::num::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    /* 正例：块里有 PORT=80。收成的是这个十进制，不是库里编的默认端口。 */
+    if (obr::env::number("PORT") != 80L) {
+      return 2;
+    }
+    /* 开头的减号留给 parse。-3 仍是 -3。 */
+    if (obr::env::number("OFFSET") != -3L) {
+      return 3;
+    }
+    int missing = refusedEnv("NOSUCH", obr::env::Status::Missing);
+    if (missing != 0) {
+      return 10 + missing;
+    }
+    int bad = refusedNum("MODE", obr::num::Status::NotDigit);
+    if (bad != 0) {
+      return 20 + bad;
+    }
+    int empty = refusedNum("BLANK", obr::num::Status::Empty);
+    if (empty != 0) {
+      return 30 + empty;
+    }
+    int overflow = refusedNum("BIG", obr::num::Status::Overflow);
+    if (overflow != 0) {
+      return 40 + overflow;
+    }
+    /* 读过之后，原来的字符串还在同一截里。 */
+    if (obr::env::get("PORT") != "80") {
+      return 4;
+    }
+    if (obr::env::get("OFFSET") != "-3") {
+      return 5;
+    }
+    return 0;
+  } catch (fail bad) {
+    var[obr::env::Status] envStatus = (obr::env::Status)bad.code;
+    if (envStatus == obr::env::Status::Missing) {
+      return 91;
+    }
+    if (envStatus == obr::env::Status::Argument) {
+      return 92;
+    }
+    var[obr::num::Status] numStatus = (obr::num::Status)bad.code;
+    if (numStatus == obr::num::Status::Empty) {
+      return 93;
+    }
+    if (numStatus == obr::num::Status::NotDigit) {
+      return 94;
+    }
+    if (numStatus == obr::num::Status::Overflow) {
+      return 95;
+    }
+    return 90;
+  }
+}

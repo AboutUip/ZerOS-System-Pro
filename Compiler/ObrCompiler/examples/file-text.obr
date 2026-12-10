@@ -1,0 +1,68 @@
+/* 开发者按路径读写文本的正例。写一段文字再读回来，内容要相同。
+   没有这个路径时 try 接住 Missing。目录不是文本，try 接住 NotFile。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。路径和正文都是字符串。
+   沙盒里要和 file-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc examples/file-text.obr examples/file-host.obr lib/obr.file.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/file-text.obr lib/obr.file.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.file;
+
+deRfun main(): int {
+  try {
+    obr::file::write("/note", "你好");
+    string back = obr::file::read("/note");
+    if (back != "你好") {
+      return 2;
+    }
+    /* 第二次更短。若只是追加，读回来的就不是这一段。 */
+    obr::file::write("/note", "ZerOS");
+    back = obr::file::read("/note");
+    if (back != "ZerOS") {
+      return 3;
+    }
+    obr::file::write("/note", "");
+    back = obr::file::read("/note");
+    if (back != "") {
+      return 4;
+    }
+    try {
+      string missing = obr::file::read("/missing");
+      if (length(missing) >= 0) {
+        return 5;
+      }
+    } catch (fail missed) {
+      var[obr::file::Status] status = (obr::file::Status)missed.code;
+      if (status != obr::file::Status::Missing) {
+        return 6;
+      }
+    }
+    try {
+      string dir = obr::file::read("/demo");
+      if (length(dir) >= 0) {
+        return 7;
+      }
+    } catch (fail notFile) {
+      var[obr::file::Status] status = (obr::file::Status)notFile.code;
+      if (status != obr::file::Status::NotFile) {
+        return 8;
+      }
+    }
+    try {
+      obr::file::write("/demo", "x");
+      return 9;
+    } catch (fail blocked) {
+      var[obr::file::Status] status = (obr::file::Status)blocked.code;
+      if (status != obr::file::Status::NotFile) {
+        return 10;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

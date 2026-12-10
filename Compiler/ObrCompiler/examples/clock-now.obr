@@ -1,0 +1,25 @@
+/* 开发者读出调度时钟的毫秒。
+   沙盒替身在系统调用 94、第一个参数是 0 时交回 1500。now() 必须是这个数。
+   别的号码，或第一个参数不是 0，都不是这只时钟。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改已有签名，也不改 dwell。这次调用不失败，也不另设状态。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/clock-now.obr examples/clock-now-host.obr lib/obr.clock.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/clock-now.obr lib/obr.clock.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.clock;
+
+deRfun main(): int {
+  long ms = obr::clock::now();
+  if (ms != 1500L) {
+    return 2;
+  }
+  return 0;
+}

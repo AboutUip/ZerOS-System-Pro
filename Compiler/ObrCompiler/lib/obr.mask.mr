@@ -1,0 +1,20 @@
+/* 开发者换掉自己的文件创建掩码。
+   不替换 obr.sys、obr.proc、obr.io、obr.path、obr.id、obr.item：它们的签名保持原样。
+   调用方只给 mode，不传 home，不 import obr.sys、obr.os 或 memory。
+   系统调用号留在这一模块里。负数 mode 是 Argument，而且是在调用之前。
+   调用交回的负数不是掩码，收成 Denied。不另加状态。
+   这一片不是整库升级。 */
+namespace obr {
+namespace mask {
+/* 换掩码时调用方能看见的状态。Argument 是 41，不占用已经用过的那些号码。
+   Denied 是 -1。内核交回的任何负数都收成这一个，不把原来的号码交出去。 */
+enum Status : long {
+  Denied = -1,
+  Argument = 41
+}
+/* 换成 mode，返回换之前的掩码。mode 为负是 Argument，这次还不调用。
+   内核只留下低 9 位，所以 512 会存成 0。这里不拒绝 512，原样送进去。
+   调用交回负数时是 Denied，那个负数不是掩码。调用方用 try 接。 */
+@Fails deRfun swap(long mode): long;
+}
+}

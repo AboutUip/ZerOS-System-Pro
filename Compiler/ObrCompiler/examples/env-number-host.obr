@@ -1,0 +1,167 @@
+/* 沙盒宿主。只用来核对 obr::env::number，不是库，也不进客根。
+   不替换 obr.proc，不另做一块环境，也不在库里编一个 PORT。
+   种入的位置和 get 已经在读的那一截相同：界限是 query(1, 8, core())，
+   块起点再加 65536*64。条数在 +64，长度从 +8448 起，八位组从 +82176 起。
+   按存放顺序写下 PORT=80、OFFSET=-3、MODE=80x、BLANK=、BIG=9223372036854775808。
+   number("PORT") 是 80。减号开头的 OFFSET 是 -3。
+   没有发布的名字是 obr::env::Status::Missing。
+   不是十进制、空值、放不进 long，分别是 obr::num 的 NotDigit、Empty、Overflow。
+   真实 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import board;
+import memory;
+import obr.env;
+import obr.num;
+import obr.os;
+
+/* 和库里读的那一截是同一组位偏移，不是第二份布局。 */
+const long HostCountAt = 64L;
+const long HostLenAt = 8448L;
+const long HostBytesAt = 82176L;
+
+private deRfun hostPut(long at, string text): long {
+  int count = length(text);
+  int index = 0;
+  while (index < count) {
+    long step = (long)index;
+    memory::storeOctet((long)text[index], at + step * 8L);
+    index = index + 1;
+  }
+  return (long)count;
+}
+
+private deRfun hostBase(): long {
+  long home = query(1L, 8L, obr::os::core());
+  return home + 65536L * 64L;
+}
+
+/* 按存放顺序写下五条。条数最后写，读的人看见条数时字节已经在。 */
+private deRfun hostPublish(): void {
+  long base = hostBase();
+  long bytes = base + HostBytesAt;
+  long cursor = 0L;
+  long portLen = hostPut(bytes, "PORT=80");
+  cursor = portLen;
+  long offsetLen = hostPut(bytes + cursor * 8L, "OFFSET=-3");
+  cursor = cursor + offsetLen;
+  long modeLen = hostPut(bytes + cursor * 8L, "MODE=80x");
+  cursor = cursor + modeLen;
+  long blankLen = hostPut(bytes + cursor * 8L, "BLANK=");
+  cursor = cursor + blankLen;
+  long bigLen = hostPut(bytes + cursor * 8L, "BIG=9223372036854775808");
+  memory::store64(portLen, base + HostLenAt);
+  memory::store64(offsetLen, base + HostLenAt + 64L);
+  memory::store64(modeLen, base + HostLenAt + 128L);
+  memory::store64(blankLen, base + HostLenAt + 192L);
+  memory::store64(bigLen, base + HostLenAt + 256L);
+  memory::store64(5L, base + HostCountAt);
+}
+
+/* 这一条应该走 env 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+private deRfun hostRefusedEnv(string name, obr::env::Status want): int {
+  try {
+    obr::env::number(name);
+    return 1;
+  } catch (fail caught) {
+    var[obr::env::Status] status = (obr::env::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+/* 这一条应该走 num 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+private deRfun hostRefusedNum(string name, obr::num::Status want): int {
+  try {
+    obr::env::number(name);
+    return 1;
+  } catch (fail caught) {
+    var[obr::num::Status] status = (obr::num::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  hostPublish();
+  array[string] found = obr::env::names();
+  if (length(found) != 5) {
+    return 2;
+  }
+  if (found[0] != "PORT" || found[1] != "OFFSET" || found[2] != "MODE") {
+    return 3;
+  }
+  if (found[3] != "BLANK" || found[4] != "BIG") {
+    return 4;
+  }
+  if (obr::env::get("PORT") != "80") {
+    return 5;
+  }
+  if (obr::env::get("OFFSET") != "-3") {
+    return 6;
+  }
+  if (obr::env::get("MODE") != "80x") {
+    return 7;
+  }
+  if (obr::env::get("BLANK") != "") {
+    return 8;
+  }
+  if (obr::env::get("BIG") != "9223372036854775808") {
+    return 9;
+  }
+  try {
+    if (obr::env::number("PORT") != 80L) {
+      return 10;
+    }
+    if (obr::env::number("OFFSET") != -3L) {
+      return 11;
+    }
+    int missing = hostRefusedEnv("NOSUCH", obr::env::Status::Missing);
+    if (missing != 0) {
+      return 20 + missing;
+    }
+    int bad = hostRefusedNum("MODE", obr::num::Status::NotDigit);
+    if (bad != 0) {
+      return 30 + bad;
+    }
+    int empty = hostRefusedNum("BLANK", obr::num::Status::Empty);
+    if (empty != 0) {
+      return 40 + empty;
+    }
+    int overflow = hostRefusedNum("BIG", obr::num::Status::Overflow);
+    if (overflow != 0) {
+      return 50 + overflow;
+    }
+    /* 解析不改这一截。名字顺序和 PORT 的字符串还在。 */
+    if (obr::env::get("PORT") != "80" || obr::env::get("OFFSET") != "-3") {
+      return 12;
+    }
+    array[string] after = obr::env::names();
+    if (length(after) != 5 || after[0] != "PORT" || after[4] != "BIG") {
+      return 13;
+    }
+    return 0;
+  } catch (fail bad) {
+    var[obr::env::Status] envStatus = (obr::env::Status)bad.code;
+    if (envStatus == obr::env::Status::Missing) {
+      return 91;
+    }
+    if (envStatus == obr::env::Status::Argument) {
+      return 92;
+    }
+    var[obr::num::Status] numStatus = (obr::num::Status)bad.code;
+    if (numStatus == obr::num::Status::Empty) {
+      return 93;
+    }
+    if (numStatus == obr::num::Status::NotDigit) {
+      return 94;
+    }
+    if (numStatus == obr::num::Status::Overflow) {
+      return 95;
+    }
+    return 90;
+  }
+}

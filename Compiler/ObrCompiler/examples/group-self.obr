@@ -1,0 +1,51 @@
+/* 开发者把自己的进程组收成自己的进程号。
+   调用前进程组号是 7，会话号是 1。
+   沙盒替身在系统调用 140、六个参数都是 0 时，把进程组号记成 1000，会话号保持 1，交回 0。
+   self() 必须成功。记下的进程组号必须是 1000。会话号必须仍是 1。
+   1000 是记下的进程组号，不是成功状态。替身不交回 1000。
+   库若把进程号 1000 当成成功，这次替身交回的是 0，调用会失败。
+   别的号码，或第一个、第二个参数不是 0，替身不接受。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 own，不改 of，也不改已有签名。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/group-self.obr examples/group-self-host.obr lib/obr.group.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/group-self.obr lib/obr.group.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.group;
+
+/* 替身把进程组号和会话号放在这里。位地址，相邻一笔隔 64 位。
+   这不是窗口，也不是 home。名字和替身里的常量分开，编译单元不能重复。 */
+const long NotedPgid = 67108864L;
+const long NotedSid = 67108928L;
+
+deRfun main(): int {
+  long* group = (long*)NotedPgid;
+  long* session = (long*)NotedSid;
+  /* 7 是改之前的进程组号。1 是会话号。这次调用不该改会话号。 */
+  *group = 7L;
+  *session = 1L;
+  try {
+    obr::group::self();
+  } catch (fail bad) {
+    /* 失败不是成功。进程号 1000 也不能从这条路当成成功。 */
+    if (bad.code == 1000L) {
+      return 5;
+    }
+    return 2;
+  }
+  /* 记下的是进程组号 1000。这个数不是 self 的返回值。 */
+  if (*group != 1000L) {
+    return 3;
+  }
+  if (*session != 1L) {
+    return 4;
+  }
+  return 0;
+}

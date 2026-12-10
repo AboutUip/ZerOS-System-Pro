@@ -51,6 +51,14 @@ deRfun mkdir(long home): long;
 deRfun unlink(long home): long;
 /* 服务 14。路径在 +16384。mode 只留低 9 位。 */
 deRfun chmod(long home, long mode): long;
+/* 系统调用 69，SyscallNo::Access。路径已在 +16384。how 原样作为 a1。
+   不另做一套模式字。没有这个路径时内核回 -2，这里收成 2。成功是 0。 */
+deRfun access(long home, long how): long;
+/* 系统调用 67，SyscallNo::Stat。不是服务 4，也不读服务 4 的 +256。
+   路径已在 +16384。buffer 是 stat 缓冲的位地址，内核按 128 个八位组来检查。
+   模式字由内核 store32 写在该缓冲的字节偏移 16。
+   没有这个路径时内核回 -2，这里收成 2。成功是 0。 */
+deRfun statAt(long home, long buffer): long;
 /* 服务 15。路径在 +16384。 */
 deRfun chown(long home, long uid, long gid): long;
 /* 服务 16。路径在 +16384。 */
@@ -102,6 +110,9 @@ deRfun frameWait(long home): long;
 deRfun present(long home): long;
 /* 服务 40。把已经写进控制台设备环的字节收成格子。不呈现。 */
 deRfun feed(long home): long;
+/* 服务 91。读控制台下一行。成功时正文在 +131072，个数在 +320，不含换行。
+   没有更多输入是 8。已经有人在等是 11。行还没齐时这次调用不返回。 */
+deRfun conline(long home): long;
 /* 服务 73。列数在 +128，行数在 +192，光标行在 +256，光标列在 +320。 */
 deRfun gridInfo(long home): long;
 /* 服务 74。起点行 +128、列 +192、格数 +256、目的地址 +320；每格两字（标量、属性），实际格数回 +384。 */

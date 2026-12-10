@@ -1,0 +1,38 @@
+/* 把一条路径字符串收成绝对路径。
+   调用方只给字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory。
+   不改 obr::dir::current、obr::dir::change、obr::piece::join、parent、name。
+   「.」和「..」不在这里再写一套删除。绝对路径和接上当前目录之后的整条都交给 join。
+   超长、空结果、当前目录失败都沿原来的状态交回，这里不另定数字。
+   一段路径很短，一次调用里做完，不按字节让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.place;
+import obr.piece;
+import obr.dir;
+
+@Fails deRfun obr::place::full(string path): string {
+  /* (1) 第一个标量是斜杠时，这已经是绝对路径。
+     不读当前目录，也不把当前目录接在前面。
+     full("/usr/../bin") 交给 join 之后是 "/bin"。
+     根上的「..」仍停在根，结果是 "/"，这是一条形成了的路径。 */
+  if (length(path) > 0) {
+    if (path[0] == '/') {
+      array[string] only = new array[string](1);
+      only[0] = path;
+      return obr::piece::join(only)?;
+    }
+  }
+  /* (2) 相对路径，含空串和「.」。先读当前目录，失败原样交回，不另造一个没有目录的状态。
+     再把它接在前面，用 join 做同一套字面整理。
+     空串、「.」以及删完没有剩下的相对段，当前目录非空时结果就是这条目录。
+     full("") 和 full(".") 在当前目录是 "/tmp" 时都是 "/tmp"，不另交一条空结果。
+     join 仍判成空、且当前目录没有把它留下时，状态仍是 piece 的 Empty。
+     交回的 UTF-8 超过已有上限时，状态仍是 piece 的 TooLong。 */
+  string here = obr::dir::current()?;
+  array[string] both = new array[string](2);
+  both[0] = here;
+  both[1] = path;
+  return obr::piece::join(both)?;
+}

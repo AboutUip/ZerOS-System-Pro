@@ -1,0 +1,41 @@
+/* 只公布 ZDMA1 这一窗的身份：32 位 MAGIC 是不是 ZBAR。
+   窗口字节基址是 DmaWindow.BarBaseBytes 3762421760，位址是它乘 8。
+   MAGIC 的字节偏移是 BarRegister.Magic，即 0。不另排一套地址。
+   不写寄存器，不排描述符环，不敲门铃，不打开 DMA_ENABLE，不动 HEAD、TAIL、IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+   线性位地址按 volatile int* 的约定，相邻八位组隔 8 位。座位若改基址，这个位地址必须一起改。
+
+   1. 结果
+   2. 窗口
+   3. 寄存器与魔数
+   4. 身份读口 */
+
+/* 对得上是 Ok，对不上是 Closed。Closed 与时钟、熵的关闭是同一个数，不把 -1 散在函数里。 */
+enum DmaidResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* 字节基址 3762421760 乘 8。Octet 是相邻八位组的位距。 */
+enum DmaidMmio: long {
+  BarBase = 30099374080L,
+  Octet = 8
+}
+
+/* 字节偏移相对窗口起点。这一刀只读 MAGIC。 */
+enum DmaidReg: long {
+  Magic = 0
+}
+
+/* ZBAR1 MAGIC。小端 32 位读出的字是 ASCII “ZBAR”。 */
+enum DmaidMagic: long {
+  Zbar = 0x5241425A
+}
+
+/* int 按有符号扩成 long。设备的字是 32 位，比较前收掉高位。 */
+enum DmaidWord: long {
+  Mask = 4294967295L
+}
+
+/* seen 留下这次读到的 32 位字，对不上也留下。返回 DmaidResult。不写设备。 */
+deRfun dmaidIdentify(long* seen): long;

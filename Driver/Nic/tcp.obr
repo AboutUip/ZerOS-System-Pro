@@ -10,8 +10,12 @@
      5 CLOSE_WAIT   已收对端 FIN，应用还可以再发
      6 LAST_ACK     CLOSE_WAIT 之后发出了 FIN，等最后的 ACK
      7 CLOSING      双方 FIN 交叉，等自己的 FIN 被确认
-   收到 RST 一律回到 0 并失败，不等待。等待圈数是 timeoutMs/10，到点返回 -4，不会空转。
-   不做 2MSL：最终 ACK 发出后连接号立刻可再用。
+   收到 RST 一律回到 0 并失败，不等待。空读才按 timeoutMs/10 次、每次 10 毫秒累计。
+   帧已经在手里就马上再收，不把这一帧算进超时。到点返回 -4。
+   不做 2MSL：最终 ACK 发出后连接号立刻可再用。复用前清掉该槽的载荷，
+   下一次 connect 不会把上一条连接的字节交出去。
+   握手完成之后如果对端不再送段，send 和 recv 到点都返回 -4。
+   send 只有 ACK 覆盖了这一段才返回 0；超时把发送序号退回未确认处，不把已经交给网卡的那一次当成成功。
 
    固定窗口 TcpFixedWindow = 4096 八位组。每个发出段的窗口字段都写这个值。
    没有拥塞窗口、慢启动、快速重传或指数退避。对方通告窗口只用来拒绝一次放不下的发送。
@@ -108,12 +112,12 @@ deRfun tcpGetMac(long base, long offset): long {
   return value;
 }
 
+/* from、to 都是位地址，一次搬走 count 个八位组。个数为 0 时不访问存储。 */
 deRfun tcpCopy(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    tcpPut8(to, index, tcpGet8(from, index));
-    index = index + 1L;
+  if (count < 1L) {
+    return;
   }
+  memory::move(to, from, count);
 }
 
 deRfun tcpMod32(long value): long {
@@ -183,7 +187,19 @@ deRfun tcpHold(long home, long conn): long {
   return home + 327680L + conn * 32768L;
 }
 
+/* 槽距等于固定窗口，单段又不会超过这个窗口。close 之后同一连接号会再分配，
+   这里把上一份载荷清成 0，避免下一次 recv 交回旧字节。 */
+deRfun tcpWipeHold(long home, long conn): void {
+  long base = tcpHold(home, conn);
+  long index = 0L;
+  while (index < TcpFixedWindow) {
+    memory::store64(0L, base + index * 8L);
+    index = index + 8L;
+  }
+}
+
 deRfun tcpClear(long home, long conn): void {
+  tcpWipeHold(home, conn);
   long index = 0L;
   while (index < 16L) {
     tcpPut(home, conn, index, 0L);
@@ -451,6 +467,16 @@ deRfun tcpEmit(long home, long conn, long seq, long ack, long flags, long payloa
   if (n < 0L) {
     return n;
   }
+  /* 以太网最短 60 个八位组，不含 FCS。没有载荷的段是 54，在这块网上发不出去。
+     多出来的是 0。IPv4 总长度、地址和校验和覆盖的范围都不改。 */
+  if (n < 60L) {
+    long pad = n;
+    while (pad < 60L) {
+      tcpPut8(frame, pad, 0L);
+      pad = pad + 1L;
+    }
+    n = 60L;
+  }
   long sent = nic::send(frame, n);
   if (sent == 0L) {
     return 0L;
@@ -461,11 +487,16 @@ deRfun tcpEmit(long home, long conn, long seq, long ack, long flags, long payloa
   return -5L;
 }
 
+/* 1 是队列空，调用方才 dwell。2 是帧已经在手里，但还不是这条连接要的，马上再收。
+   0 是这一段已经写进状态。装不下的长帧按 2 丢掉，不当成连接失败。 */
 deRfun tcpPull(long home, long conn): long {
   long rx = home + 589824L;
   long got = nic::recv(rx, 4200L);
   if (got == -1L || got == 0L) {
     return 1L;
+  }
+  if (got == -4L) {
+    return 2L;
   }
   if (got < 0L) {
     return got;
@@ -481,16 +512,16 @@ deRfun tcpPull(long home, long conn): long {
   long payOff = 0L;
   long payLen = 0L;
   if (tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen) != 0L) {
-    return 1L;
+    return 2L;
   }
   if (tcpGetMac(rx, 0L) != tcpGet(home, conn, 11L) || tcpGetMac(rx, 6L) != tcpGet(home, conn, 5L)) {
-    return 1L;
+    return 2L;
   }
   if (dstIp != tcpGet(home, conn, 10L) || srcIp != tcpGet(home, conn, 3L)) {
-    return 1L;
+    return 2L;
   }
   if (dstPort != tcpGet(home, conn, 2L) || srcPort != tcpGet(home, conn, 4L)) {
-    return 1L;
+    return 2L;
   }
   tcpPut(home, conn, 9L, wnd);
   long useLen = payLen;
@@ -509,7 +540,7 @@ deRfun tcpPull(long home, long conn): long {
   long took = 0L;
   long step = tcpStep(tcpGet(home, conn, 1L), useFlags, seq, ack, useLen, tcpGet(home, conn, 6L), tcpGet(home, conn, 7L), tcpGet(home, conn, 8L), &outState, &outUna, &outNxt, &outRcv, &reply, &replySeq, &replyAck, &took);
   if (step == 1L) {
-    return 1L;
+    return 2L;
   }
   tcpPut(home, conn, 1L, outState);
   tcpPut(home, conn, 6L, outUna);
@@ -566,6 +597,24 @@ deRfun tcpAlloc(long home): long {
   return -1L;
 }
 
+/* prefix 为 0 或超出 1..32 时当作同一网段，仍直接问目的地址。 */
+deRfun tcpSameNet(long left, long right, long prefix): long {
+  if (prefix <= 0L || prefix > 32L) {
+    return 1L;
+  }
+  long shift = 32L - prefix;
+  long unit = 1L;
+  long index = 0L;
+  while (index < shift) {
+    unit = unit * 2L;
+    index = index + 1L;
+  }
+  if (left / unit == right / unit) {
+    return 1L;
+  }
+  return 0L;
+}
+
 deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long timeoutMs): long {
   if (home <= 0L || cfg.ok == 0L || timeoutMs < 0L || dstPort < 1L || dstPort > 65535L) {
     return -7L;
@@ -577,8 +626,15 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
   if (ready != net::StatusOk) {
     return 0L - ready;
   }
+  long hop = dstIp;
+  if (tcpSameNet(cfg.ip, dstIp, cfg.prefix) == 0L) {
+    if (cfg.gateway <= 0L || cfg.gateway >= 4294967295L) {
+      return -7L;
+    }
+    hop = cfg.gateway;
+  }
   long mac = 0L;
-  long resolved = net::arpResolve(home, cfg, dstIp, timeoutMs, &mac);
+  long resolved = net::arpResolve(home, cfg, hop, timeoutMs, &mac);
   if (resolved != net::StatusOk) {
     return 0L - resolved;
   }
@@ -607,8 +663,11 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
       return sent;
     }
     long rounds = tcpRounds(timeoutMs);
-    long waited = 0L;
-    while (waited < rounds) {
+    long quiet = 0L;
+    long looked = 0L;
+    long cap = rounds * 256L;
+    while (quiet < rounds && looked < cap) {
+      looked = looked + 1L;
       long pull = tcpPull(home, conn);
       if (pull == -5L) {
         return -5L;
@@ -620,8 +679,11 @@ deRfun tcp::connect(long home, NetConfig cfg, long dstIp, long dstPort, long tim
       if (tcpGet(home, conn, 1L) == TcpEstablished) {
         return conn;
       }
+      if (pull != 1L) {
+        continue;
+      }
       obr::os::dwell(10L);
-      waited = waited + 1L;
+      quiet = quiet + 1L;
     }
     tries = tries + 1L;
   }
@@ -652,8 +714,11 @@ deRfun tcp::send(long home, long conn, long payload, long length): long {
       return sent;
     }
     long rounds = tcpRounds(TcpIoWait);
-    long waited = 0L;
-    while (waited < rounds) {
+    long quiet = 0L;
+    long looked = 0L;
+    long cap = rounds * 256L;
+    while (quiet < rounds && looked < cap) {
+      looked = looked + 1L;
       long pull = tcpPull(home, conn);
       if (pull == -5L) {
         return -5L;
@@ -664,11 +729,15 @@ deRfun tcp::send(long home, long conn, long payload, long length): long {
       if (tcpGet(home, conn, 6L) == target) {
         return 0L;
       }
+      if (pull != 1L) {
+        continue;
+      }
       obr::os::dwell(10L);
-      waited = waited + 1L;
+      quiet = quiet + 1L;
     }
     tries = tries + 1L;
   }
+  /* 三次都没有覆盖本段的 ACK。序号退回未确认处，返回 -4，不能当成已经发出。 */
   tcpPut(home, conn, 7L, tcpGet(home, conn, 6L));
   return -4L;
 }
@@ -686,8 +755,11 @@ deRfun tcp::recv(long home, long conn, long timeoutMs): long {
     return -7L;
   }
   long rounds = tcpRounds(timeoutMs);
-  long waited = 0L;
-  while (waited < rounds) {
+  long quiet = 0L;
+  long looked = 0L;
+  long cap = rounds * 256L;
+  while (quiet < rounds && looked < cap) {
+    looked = looked + 1L;
     long pull = tcpPull(home, conn);
     if (pull == -5L) {
       return -5L;
@@ -699,9 +771,13 @@ deRfun tcp::recv(long home, long conn, long timeoutMs): long {
     if (ready >= 0L) {
       return ready;
     }
+    if (pull != 1L) {
+      continue;
+    }
     obr::os::dwell(10L);
-    waited = waited + 1L;
+    quiet = quiet + 1L;
   }
+  /* 到点仍没有按序数据。对方在握手之后沉默时也是 -4，不把空等当成收到了字节。 */
   return -4L;
 }
 
@@ -739,8 +815,11 @@ deRfun tcp::close(long home, long conn): long {
       }
     }
     long rounds = tcpRounds(TcpIoWait);
-    long waited = 0L;
-    while (waited < rounds) {
+    long quiet = 0L;
+    long looked = 0L;
+    long cap = rounds * 256L;
+    while (quiet < rounds && looked < cap) {
+      looked = looked + 1L;
       long pull = tcpPull(home, conn);
       if (pull == -5L) {
         return -5L;
@@ -753,8 +832,11 @@ deRfun tcp::close(long home, long conn): long {
         tcpClear(home, conn);
         return 0L;
       }
+      if (pull != 1L) {
+        continue;
+      }
       obr::os::dwell(10L);
-      waited = waited + 1L;
+      quiet = quiet + 1L;
     }
     tries = tries + 1L;
   }
@@ -812,16 +894,22 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
   }
   long rx = home + 589824L;
   long rounds = tcpRounds(timeoutMs) * TcpTries;
-  long waited = 0L;
-  while (waited < rounds) {
+  long quiet = 0L;
+  long looked = 0L;
+  long cap = rounds * 256L;
+  while (quiet < rounds && looked < cap) {
+    looked = looked + 1L;
     long got = nic::recv(rx, 4200L);
     if (got == -1L || got == 0L) {
       obr::os::dwell(10L);
-      waited = waited + 1L;
+      quiet = quiet + 1L;
       continue;
     }
-    if (got < 0L) {
+    if (got < 0L && got != -4L) {
       return got;
+    }
+    if (got == -4L) {
+      continue;
     }
     long srcIp = 0L;
     long dstIp = 0L;
@@ -859,23 +947,27 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
       }
       long inner = 0L;
       long innerMax = tcpRounds(timeoutMs);
-      while (inner < innerMax) {
+      long seen = 0L;
+      long seenCap = innerMax * 256L;
+      while (inner < innerMax && seen < seenCap) {
+        seen = seen + 1L;
         got = nic::recv(rx, 4200L);
         if (got == -1L || got == 0L) {
           obr::os::dwell(10L);
           inner = inner + 1L;
           continue;
         }
-        if (got < 0L) {
+        if (got < 0L && got != -4L) {
           tcpClear(home, conn);
           return got;
         }
+        if (got == -4L) {
+          continue;
+        }
         if (tcpReadSegment(rx, got, &srcIp, &dstIp, &srcPort, &dstPort, &seq, &ack, &flags, &wnd, &payOff, &payLen) != 0L) {
-          inner = inner + 1L;
           continue;
         }
         if (tcpAimed(home, conn, rx, dstIp, srcIp, dstPort, srcPort) == 0L) {
-          inner = inner + 1L;
           continue;
         }
         if ((flags & TcpRst) != 0) {
@@ -896,7 +988,6 @@ deRfun tcp::accept(long home, NetConfig cfg, long port, long timeoutMs): long {
           }
           return conn;
         }
-        inner = inner + 1L;
       }
       tries = tries + 1L;
     }
@@ -916,16 +1007,22 @@ deRfun tcp::reject(long home, NetConfig cfg, long port, long timeoutMs): long {
   }
   long rx = home + 589824L;
   long rounds = tcpRounds(timeoutMs) * TcpTries;
-  long waited = 0L;
-  while (waited < rounds) {
+  long quiet = 0L;
+  long looked = 0L;
+  long cap = rounds * 256L;
+  while (quiet < rounds && looked < cap) {
+    looked = looked + 1L;
     long got = nic::recv(rx, 4200L);
     if (got == -1L || got == 0L) {
       obr::os::dwell(10L);
-      waited = waited + 1L;
+      quiet = quiet + 1L;
       continue;
     }
-    if (got < 0L) {
+    if (got < 0L && got != -4L) {
       return got;
+    }
+    if (got == -4L) {
+      continue;
     }
     long srcIp = 0L;
     long dstIp = 0L;

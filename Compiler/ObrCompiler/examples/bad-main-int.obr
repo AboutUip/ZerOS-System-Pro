@@ -1,0 +1,4 @@
+/* 形参不是 array[string]。应当编译失败。 */
+deRfun main(int args): int {
+  return args;
+}

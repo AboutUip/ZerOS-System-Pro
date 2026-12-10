@@ -164,6 +164,7 @@ export namespace ZerOS {
         worker: Worker,
         accept: (record: Record<string, unknown>) => boolean,
         timeoutMessage: string,
+        timeoutMs = 30000,
       ): Promise<Record<string, unknown>> {
         hookGpu(worker);
         return new Promise((resolve, reject): void => {
@@ -179,7 +180,7 @@ export namespace ZerOS {
               gpuWaiters.splice(index, 1);
             }
             reject(new Error(timeoutMessage));
-          }, 30000);
+          }, timeoutMs);
           gpuWaiters.push(waiter);
         });
       }
@@ -434,10 +435,13 @@ export namespace ZerOS {
         } else {
           throw new Error(`${seatPrefix} the gpu command was not recognized`);
         }
+        const quick = gpuOp === "character" || gpuOp === "glyph" || gpuOp === "clear" || gpuOp === "plot"
+          || gpuOp === "box" || gpuOp === "text" || gpuOp === "paint";
         const reply = await waitMessage(
           worker,
           (message): boolean => message["kind"] === "ok",
           `${seatPrefix} the gpu command did not finish`,
+          quick ? 400 : 30000,
         );
         const id = reply["id"];
         notePace(reply);

@@ -1,0 +1,41 @@
+/* 入口参数。args[0] 是程序名。
+   没有额外参数时长度是 1，返回 1。
+   程序名再加一个「中」时长度是 2，返回 2。
+   再给 one、two 两个参数时长度是 3，返回 3。 */
+deRfun same(string left, string right): int {
+  int count = length(left);
+  if (count != length(right)) {
+    return 0;
+  }
+  int index = 0;
+  while (index < count) {
+    if (left[index] != right[index]) {
+      return 0;
+    }
+    index = index + 1;
+  }
+  return 1;
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  if (count == 1) {
+    if (same(args[0], "prog") == 1) {
+      return 1;
+    }
+    return 11;
+  }
+  if (count == 2) {
+    if (same(args[0], "prog") == 1 && same(args[1], "中") == 1) {
+      return 2;
+    }
+    return 12;
+  }
+  if (count == 3) {
+    if (same(args[0], "prog") == 1 && same(args[1], "one") == 1 && same(args[2], "two") == 1) {
+      return 3;
+    }
+    return 13;
+  }
+  return 10;
+}

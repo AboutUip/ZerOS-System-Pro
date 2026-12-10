@@ -1,0 +1,71 @@
+/* 开发者入口的正例。像一条命令那样写一行，并按路径字符串列出这一层。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写换行字节，也不写斜杠字节。路径就是字符串。
+   失败用 try 接，状态和枚举名比较。
+   沙盒里要和 cli-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc cli-line.obr cli-host.obr lib/obr.out.obr lib/obr.dir.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc cli-line.obr lib/obr.out.obr lib/obr.dir.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.dir;
+import obr.out;
+
+deRfun main(): int {
+  try {
+    obr::out::println("hello");
+    list[string] names = obr::dir::names("/demo");
+    if (length(names) != 2) {
+      return 2;
+    }
+    if (names[0] != "one") {
+      return 3;
+    }
+    if (names[1] != "说明") {
+      return 4;
+    }
+    list[string] empty = obr::dir::names("/empty");
+    if (length(empty) != 0) {
+      return 5;
+    }
+    try {
+      list[string] missing = obr::dir::names("/missing");
+      if (length(missing) >= 0) {
+        return 6;
+      }
+    } catch (fail missed) {
+      var[obr::dir::Status] status = (obr::dir::Status)missed.code;
+      if (status != obr::dir::Status::Missing) {
+        return 7;
+      }
+    }
+    try {
+      list[string] file = obr::dir::names("/file");
+      if (length(file) >= 0) {
+        return 8;
+      }
+    } catch (fail notDir) {
+      var[obr::dir::Status] status = (obr::dir::Status)notDir.code;
+      if (status != obr::dir::Status::NotDirectory) {
+        return 9;
+      }
+    }
+    try {
+      obr::out::println("again");
+      return 10;
+    } catch (fail blocked) {
+      var[obr::out::Status] status = (obr::out::Status)blocked.code;
+      if (status != obr::out::Status::Again) {
+        return 11;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    if (unexpected.code == (long)obr::out::Status::Output) {
+      return 12;
+    }
+    return 90;
+  }
+}

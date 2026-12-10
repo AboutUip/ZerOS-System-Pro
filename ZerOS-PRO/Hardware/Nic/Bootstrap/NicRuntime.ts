@@ -305,6 +305,28 @@ export namespace ZerOS {
       }
 
       /**
+       * offer 上来的整段如果正好是主机射频命令，原样返回。
+       * 只认 radio、radio:scan、radio:link。长一字节或短一字节都不是命令。
+       */
+      export function offeredRadioText(bytes: Uint8Array): string | null {
+        if (bytes.length !== 5 && bytes.length !== 10) {
+          return null;
+        }
+        let text = "";
+        for (let index = 0; index < bytes.length; index += 1) {
+          const code = bytes[index] ?? 0;
+          if (code < 32 || code > 126) {
+            return null;
+          }
+          text += String.fromCharCode(code);
+        }
+        if (text === "radio" || text === "radio:scan" || text === "radio:link") {
+          return text;
+        }
+        return null;
+      }
+
+      /**
        * offer 上来的整段如果就是 virtual: 文本，原样返回。
        * 含有非可打印字节，或不是这个前缀，就按普通以太网帧处理，返回 null。
        */
@@ -371,8 +393,12 @@ export namespace ZerOS {
 
       /** 发送一帧原始以太网报文。返回状态，不返回帧。 */
       export async function sendFrame(frame: Uint8Array): Promise<number> {
-        /* 已有的字符串配置是 configureWire。virtual:NAME 整段原样送进去，不新造操作码。
-           名字不合法就返回 7，不调用 configureWire，也不把这段当成以太网帧发出。 */
+        /* 射频命令和 virtual:NAME 都走已有的 configureWire，不新造操作码。
+           这两段都不是以太网帧，不能交给发送路径。 */
+        const radioText = offeredRadioText(frame);
+        if (radioText !== null) {
+          return configureWire(radioText);
+        }
         const wireText = offeredVirtualText(frame);
         if (wireText !== null) {
           if (!virtualSegmentAllowed(wireText)) {

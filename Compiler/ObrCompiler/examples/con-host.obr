@@ -1,0 +1,48 @@
+/* obr.proc 的沙盒替身。只给 con-line.obr 用，不是库，也不进客根。
+   真实部署里 conline 会发服务 91。这里不发。
+   第一次调用当作队列里已经有 hello 加换行，交回的正文是 hello，没有换行。
+   第二次调用是没有更多输入，状态 8，库把它收成 End。
+   窗口地址避开编译器栈和堆，落在 2 MiB 到 7 MiB 八位组。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.text;
+
+const long HostHome = 1048576L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostReady = 41943040L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+/* 第一次把 hello 写进字节区并回复 0。之后回复 8。不把换行写进正文。 */
+deRfun obr::proc::conline(long home): long {
+  if (home <= 0L) {
+    return 13L;
+  }
+  if (memory::load64(HostReady) == 1L) {
+    return 8L;
+  }
+  if (obr::text::encode(HostBytes, 5L, "hello") != 5L) {
+    return 13L;
+  }
+  memory::store64(5L, HostSlot + 320L);
+  memory::store64(1L, HostReady);
+  return 0L;
+}

@@ -1,0 +1,47 @@
+/* 开发者把一个目录这一层的名字收成完整路径。
+   「/tmp」里先是「a」再是「b」，结果必须先是「/tmp/a」再是「/tmp/b」。
+   「/empty」没有名字，数组长度是 0，这次成功。
+   「/missing」让 names 失败。状态必须是 dir 已有的 Missing，不另造号码。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 roll-host.obr 一起编，由那份替身扮演 dir::names。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/roll-paths.obr examples/roll-host.obr lib/obr.roll.obr lib/obr.piece.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/roll-paths.obr lib/obr.roll.obr lib/obr.dir.obr lib/obr.piece.obr
+        lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.dir;
+import obr.roll;
+
+deRfun main(): int {
+  try {
+    array[string] paths = obr::roll::paths("/tmp");
+    if (length(paths) != 2) {
+      return 1;
+    }
+    if (paths[0] != "/tmp/a") {
+      return 2;
+    }
+    if (paths[1] != "/tmp/b") {
+      return 3;
+    }
+    array[string] none = obr::roll::paths("/empty");
+    if (length(none) != 0) {
+      return 4;
+    }
+    try {
+      obr::roll::paths("/missing");
+      return 5;
+    } catch (fail missed) {
+      var[obr::dir::Status] status = (obr::dir::Status)missed.code;
+      if (status != obr::dir::Status::Missing) {
+        return 6;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

@@ -1,0 +1,115 @@
+/* 开发者看一段字符串是不是以某个前缀开头，并取走后面的标量。
+   rest("hello", "he") 是 "llo"。rest("hello", "hello") 是空串，这是成功。
+   rest("hello", "") 是 "hello"。rest("", "") 是空串。
+   对不上，或前缀更长，try 接住，状态和枚举名比较。
+   比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 lead-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/lead-rest.obr examples/lead-host.obr lib/obr.lead.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/lead-rest.obr lib/obr.lead.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.lead;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, string prefix, obr::lead::Status want): int {
+  try {
+    obr::lead::rest(text, prefix);
+    return 1;
+  } catch (fail caught) {
+    var[obr::lead::Status] status = (obr::lead::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::lead::rest("hello", "he") != "llo") {
+      return 3;
+    }
+    if (obr::lead::rest("hello", "hello") != "") {
+      return 4;
+    }
+    if (obr::lead::rest("hello", "") != "hello") {
+      return 5;
+    }
+    if (obr::lead::rest("", "") != "") {
+      return 6;
+    }
+    if (obr::lead::rest("hello", "h") != "ello") {
+      return 7;
+    }
+    if (obr::lead::rest("hello", "hell") != "o") {
+      return 8;
+    }
+    /* 一个汉字是一个标量，不是三个 UTF-8 八位组。表情同样是一个标量。 */
+    if (obr::lead::rest("你好", "你") != "好") {
+      return 9;
+    }
+    if (obr::lead::rest("你a", "你") != "a") {
+      return 10;
+    }
+    if (obr::lead::rest("a你b", "a") != "你b") {
+      return 11;
+    }
+    if (obr::lead::rest("🙂a", "🙂") != "a") {
+      return 12;
+    }
+    if (obr::lead::rest("héllo", "hé") != "llo") {
+      return 13;
+    }
+    if (obr::lead::rest("你", "你") != "") {
+      return 14;
+    }
+    if (obr::lead::rest("你好", "") != "你好") {
+      return 15;
+    }
+    if ((long)length(obr::lead::rest("hello", "hello")) != 0L) {
+      return 16;
+    }
+    int saw = refused("hello", "hi", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 20 + saw;
+    }
+    saw = refused("hello", "hx", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 22 + saw;
+    }
+    saw = refused("hello", "hello!", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 24 + saw;
+    }
+    saw = refused("hello", "abcde", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 26 + saw;
+    }
+    saw = refused("", "a", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 28 + saw;
+    }
+    saw = refused("你", "你好", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    saw = refused("abc", "bc", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 32 + saw;
+    }
+    saw = refused("🙂", "🙂a", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 34 + saw;
+    }
+    saw = refused("héllo", "he", obr::lead::Status::Missing);
+    if (saw != 0) {
+      return 36 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

@@ -74,15 +74,50 @@ void Generator::emitCollectNew(const Expr& expr) {
 }
 
 void Generator::emitElementAddress(const Expr& box, const Expr& index) {
-  gen(box);
-  const int saved = words_ + temp_;
-  hold();
-  storeSlot(saved, TypeKind::Long);
-  gen(index);
-  copy(1, 0);
-  loadSlot(saved, TypeKind::Long);
-  release();
-  emitCollectCall(box.type == TypeKind::Array ? "obrcidx" : "obrlidx");
+  /* 数组和纯下标都不写内存、也不调用。先把下标放进 r1，再把数组放进 r0，省掉落槽再读回。
+     任一边有调用或赋值时仍先算数组，求值顺序不变。 */
+  if (wordLeaf(box) && regLeaf(index)) {
+    if (!tryEmitInto(index, 1)) {
+      gen(index);
+      copy(1, 0);
+    }
+    if (!tryEmitInto(box, 0)) gen(box);
+  } else {
+    gen(box);
+    const int saved = words_ + temp_;
+    hold();
+    storeSlot(saved, TypeKind::Long);
+    gen(index);
+    copy(1, 0);
+    loadSlot(saved, TypeKind::Long);
+    release();
+  }
+  if (box.type == TypeKind::Array) {
+    /* 普通数组下标只发 aidx。没人接失败时越界在指令里停机，rax 为 -1，成功的下一条就是元素地址。
+       有 try 或 @Fails 时第 7 位让 r1 写成 0 或 1，失败再走原来的失败对象，不调用 obrcidx。 */
+    const bool caught = failChecks_ && (!failTargets_.empty() || currentFails_);
+    if (!caught) {
+      emit("aidx r0, r0, r1");
+      frameHeld_ = true;
+      return;
+    }
+    emit("aidx r0, r0, r1, 1");
+    const std::string ok = fresh("e");
+    emit("jz r1, " + ok);
+    emit("place r0, 1");
+    markCollect();
+    emit("call obrfailmk");
+    restoreFrame();
+    emitFailCheck();
+    emit(ok + ":");
+    frameHeld_ = true;
+    return;
+  }
+  markCollect();
+  emit("call obrlidx");
+  /* 列表例程成功时不改 r4。失败要是没人接，检查会立刻跳走，用不到帧。 */
+  if (failTargets_.empty() && !currentFails_) frameHeld_ = true;
+  else restoreFrame();
   if (failChecks_) emitFailCheck();
 }
 
@@ -180,6 +215,46 @@ void Generator::emitCollectMethod(const Expr& expr) {
     emitCollectCall("obrget");
     if (failChecks_) emitFailCheck();
   } else emitCollectCall("obrsadd");
+}
+
+/* 映射下标与 get/put 同一套运行时：读是 obrget，写是 obrmput。
+   写入先把值（结构体先装箱）落到临时槽，求值顺序与 put 一样是值、键、映射；
+   调用返回后把这个字装回 r0，赋值表达式的结果就是写入的值。 */
+
+void Generator::emitMapSubscript(const Expr& map, const Expr& key, const Expr* value) {
+  if (value == nullptr) {
+    Expr call;
+    call.kind = Expr::Kind::Call;
+    call.integer = -26;
+    call.kids.push_back(map);
+    call.kids.push_back(key);
+    emitCollectMethod(call);
+    return;
+  }
+  if (map.alt == TypeKind::Struct) emitStructBoxValue(*value);
+  else gen(*value);
+  const int valueSlot = words_ + temp_;
+  hold();
+  storeSlot(valueSlot, TypeKind::Long);
+  gen(key);
+  const int keySlot = words_ + temp_;
+  hold();
+  storeSlot(keySlot, TypeKind::Long);
+  gen(map);
+  const int objSlot = words_ + temp_;
+  hold();
+  storeSlot(objSlot, TypeKind::Long);
+  loadSlot(keySlot, TypeKind::Long);
+  copy(1, 0);
+  loadSlot(valueSlot, TypeKind::Long);
+  copy(2, 0);
+  loadSlot(objSlot, TypeKind::Long);
+  release();
+  release();
+  release();
+  emit("place r3, " + std::to_string(collectMode(map.pointee)));
+  emitCollectCall("obrmput");
+  loadSlot(valueSlot, TypeKind::Long);
 }
 
 void Generator::emitCollectRoutines() {
@@ -761,6 +836,7 @@ void Generator::emitCollectAllocRoutines() {  emit("obranew:");
   emit("load.64 r7, " + cell(kLink));
   emit("ret");
 
+  /* 成功返回不写 r4，也不写调用方的帧指针槽。调用点因此把帧留在 r4。 */
   auto bounds = [&](const std::string& name, bool buffered) {
     emit(name + ":");
     emit("store.64 r7, " + cell(kLink));
@@ -793,7 +869,6 @@ void Generator::emitCollectAllocRoutines() {  emit("obranew:");
     if (failChecks_) emit("place r1, 0");
     emit("ret");
   };
-  bounds("obrcidx", false);
   bounds("obrlidx", true);
 
 }

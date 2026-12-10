@@ -1,0 +1,176 @@
+/* 引导壳的最小交互面。
+   做：shellInit 的一次性自检；shellTurn 每轮最多处理一行。
+   不做：管道、重定向、后台作业，也不替换用户态 /os/sh。
+   行缓冲在 631000000 一带的暂存位地址，只给这一份壳用，不是 ABI。 */
+import shell;
+import vfs;
+import fd;
+import console;
+import memory;
+
+/* 一行最多 256 个八位组，和 console 的行缓冲一样长。相邻八位组隔 8 位。 */
+const long ShellLineAt = 631000000L;
+const long ShellLineCap = 256L;
+/* 三个字紧跟在行缓冲后面：已收八位组数、提示符是否已经写过、初始化记号。 */
+const long ShellFilledAt = 631002048L;
+const long ShellShownAt = 631002112L;
+const long ShellReadyAt = 631002176L;
+const long ShellReadyMark = 631001L;
+
+deRfun shellWriteString(string text): long {
+  long index = 0L;
+  while (index < (long)length(text)) {
+    if (consoleWrite((long)text[index]) != 0L) {
+      return -1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun shellInit(): long {
+  if (shellWriteString("echo hello\n") != 0L) {
+    return -1L;
+  }
+  if (consoleCount() < 11L) {
+    return -2L;
+  }
+  long node = vfsLookup("/etc/motd");
+  if (node < 0L) {
+    return -3L;
+  }
+  long fd = fdOpenNode(0L, node, 0L);
+  if (fd < 0L) {
+    return -4L;
+  }
+  if (fdRead(0L, fd, 6L) != 6L) {
+    return -5L;
+  }
+  if (fdClose(0L, fd) != 0L) {
+    return -6L;
+  }
+  if (shellWriteString(vfsData(node)) != 0L) {
+    return -7L;
+  }
+  long readFd = 0L;
+  long writeFd = 0L;
+  if (fdPipe(0L, &readFd, &writeFd) != 0L) {
+    return -8L;
+  }
+  if (fdWriteByte(0L, writeFd, 65L) != 0L) {
+    return -9L;
+  }
+  if (fdReadByte(0L, readFd) != 65L) {
+    return -10L;
+  }
+  if (fdClose(0L, readFd) != 0L || fdClose(0L, writeFd) != 0L) {
+    return -11L;
+  }
+  return 0L;
+}
+
+/* 暂存可能不是 0。第一次进入时清掉行长和提示符记号，避免把脏数据当成一行。 */
+deRfun shellEnsure(): void {
+  if (memory::load64(ShellReadyAt) == ShellReadyMark) {
+    return;
+  }
+  memory::store64(0L, ShellFilledAt);
+  memory::store64(0L, ShellShownAt);
+  memory::store64(ShellReadyMark, ShellReadyAt);
+}
+
+deRfun shellByte(long index): long {
+  return memory::loadOctet(ShellLineAt + index * 8L);
+}
+
+/* 只认行首的 echo。后面若是一个空格，正文从空格之后开始，这样 echo hi 写出 hi。 */
+deRfun shellEchoBody(long length): long {
+  if (length < 4L) {
+    return -1L;
+  }
+  if (shellByte(0L) != 101L || shellByte(1L) != 99L || shellByte(2L) != 104L || shellByte(3L) != 111L) {
+    return -1L;
+  }
+  if (length > 4L && shellByte(4L) == 32L) {
+    return 5L;
+  }
+  return 4L;
+}
+
+deRfun shellWriteOctets(long start, long count): long {
+  long index = 0L;
+  while (index < count) {
+    if (consoleWrite(shellByte(start + index)) != 0L) {
+      return -1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* length 不含换行。0 是空行，调用方只负责再写提示符。 */
+deRfun shellRunLine(long length): long {
+  if (length == 0L) {
+    return 0L;
+  }
+  long body = shellEchoBody(length);
+  if (body >= 0L) {
+    if (shellWriteOctets(body, length - body) != 0L) {
+      return -1L;
+    }
+    return shellWriteString("\n");
+  }
+  return shellWriteString("?\n");
+}
+
+deRfun shellPrompt(): long {
+  if (shellWriteString("$ ") != 0L) {
+    memory::store64(0L, ShellShownAt);
+    return -1L;
+  }
+  memory::store64(1L, ShellShownAt);
+  return 0L;
+}
+
+/* 一次调用最多消化一行。没有换行就留下已经读到的前缀，立刻返回。 */
+deRfun shellTurn(): long {
+  shellEnsure();
+  if (memory::load64(ShellShownAt) == 0L) {
+    if (shellPrompt() != 0L) {
+      return -1L;
+    }
+  }
+  long filled = memory::load64(ShellFilledAt);
+  if (filled < ShellLineCap) {
+    long got = consoleReadLine(ShellLineAt + filled * 8L, ShellLineCap - filled);
+    if (got > 0L) {
+      filled = filled + got;
+      memory::store64(filled, ShellFilledAt);
+    }
+  }
+  long mark = 0L;
+  long found = 0L;
+  while (mark < filled) {
+    if (shellByte(mark) == 10L) {
+      found = 1L;
+      break;
+    }
+    mark = mark + 1L;
+  }
+  if (found == 0L) {
+    return 0L;
+  }
+  if (shellRunLine(mark) != 0L) {
+    return -1L;
+  }
+  /* 换行之后的字节留给下一次调用，这一轮不再解释。 */
+  long next = mark + 1L;
+  long keep = 0L;
+  while (next < filled) {
+    memory::storeOctet(shellByte(next), ShellLineAt + keep * 8L);
+    keep = keep + 1L;
+    next = next + 1L;
+  }
+  memory::store64(keep, ShellFilledAt);
+  return shellPrompt();
+}

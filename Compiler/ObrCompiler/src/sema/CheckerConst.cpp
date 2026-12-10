@@ -65,6 +65,21 @@ namespace sema {
     fail("常量这里需要数值");
   }
 
+  bool Checker::stringConstantText(const Expr& expr, std::string& text) const {
+    if (expr.kind == Expr::Kind::LitString) {
+      text = expr.text;
+      return true;
+    }
+    if (expr.kind == Expr::Kind::LitStringStatic) {
+      if (unitStrings_ == nullptr || expr.integer < 0 || expr.integer >= static_cast<long long>(unitStrings_->size())) {
+        fail("字符串常量编号越界");
+      }
+      text = (*unitStrings_)[static_cast<std::size_t>(expr.integer)];
+      return true;
+    }
+    return false;
+  }
+
   long long Checker::wrapBits(long long value, int bits, bool signedType) {
     const unsigned long long mask = (1ULL << bits) - 1;
     const unsigned long long raw = static_cast<unsigned long long>(value) & mask;
@@ -112,6 +127,16 @@ namespace sema {
     if (op == Tok::Eq || op == Tok::Ne || op == Tok::Lt || op == Tok::Le || op == Tok::Gt || op == Tok::Ge) {
       if (left.type != right.type) fail("常量比较两侧类型必须相同");
       bool result = false;
+      if (left.type == TypeKind::String) {
+        if (op != Tok::Eq && op != Tok::Ne) fail("常量字符串只支持 == 和 !=");
+        std::string leftText;
+        std::string rightText;
+        if (!stringConstantText(left, leftText) || !stringConstantText(right, rightText)) {
+          fail("常量字符串比较只支持字面量或 const string");
+        }
+        result = op == Tok::Eq ? leftText == rightText : leftText != rightText;
+        return makeBoolConstant(result);
+      }
       if (left.type == TypeKind::Float || left.type == TypeKind::Double) {
         const double l = constantDouble(left);
         const double r = constantDouble(right);
@@ -453,6 +478,7 @@ namespace sema {
         if (classDecl != nullptr && field.type == TypeKind::Struct) fail("类字段不能内嵌结构体");
         Expr value = constantValue(expr.kids[item]);
         if (!fits(value, field.type, field.typeName, field.alt, field.altName)) {
+          rejectForeignEnum(field.typeName, field.type, value.typeName, value.type);
           fail(kindName + "字面量字段类型不匹配 " + field.name);
         }
         values[target] = adaptConstant(std::move(value), field.type, field.typeName);
@@ -517,7 +543,18 @@ namespace sema {
       return constantTrue(condition) ? constantValue(expr.kids[1]) : constantValue(expr.kids[2]);
     }
     if (expr.kind == Expr::Kind::Cast && expr.kids.size() == 1) {
-      return castConstant(constantValue(expr.kids[0]), expr.type);
+      TypeKind target = expr.type;
+      std::string enumName;
+      /* `(枚举名)常量` 在常量折叠时 kind 可能还是 None。收成底层整数，并留下枚举名。 */
+      if (target != TypeKind::Ptr) {
+        if (const EnumDecl* decl = findEnum(expr.typeName)) {
+          target = decl->underlying;
+          enumName = decl->name;
+        }
+      }
+      Expr folded = castConstant(constantValue(expr.kids[0]), target);
+      if (!enumName.empty()) folded.typeName = enumName;
+      return folded;
     }
     fail("常量初始化式只接受字面量、枚举、已定义常量、转换和常量运算");
   }

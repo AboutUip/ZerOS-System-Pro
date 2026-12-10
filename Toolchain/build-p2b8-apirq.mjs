@@ -98,9 +98,15 @@ deRfun main(): int {
     return 0;
   }
   long work = 0L;
-  while (work < 20000000L) {
+${core === 3 ? `  long syscallPoked = 0L;
+` : ""}  while (work < 20000000L) {
     work = work + 1L;
-    if (memory::load64(KcpuBaseBits + TimerCountBits) >= TickTarget) {
+${core === 3 ? `    /* 定时器已经武装并且至少进入过一次。这里做一次系统调用，让回复写回寄存器之前撞上到期的定时器。不用 dwell 把窗口撑到 10 毫秒。 */
+    if (syscallPoked == 0L && memory::load64(KcpuBaseBits + TimerCountBits) >= 1L) {
+      syscallPoked = 1L;
+      obr::os::svc(1L);
+    }
+` : ""}    if (memory::load64(KcpuBaseBits + TimerCountBits) >= TickTarget) {
       break;
     }
   }

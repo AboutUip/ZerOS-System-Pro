@@ -1,0 +1,51 @@
+/* 开发者改一个已有路径的权限位。
+   /tmp/a 配 mode 420（八进制 644）必须成功。替身记下这条路径和这个 mode。
+   没有这个路径用已有的 Missing。mode 为负用已有的 Argument。
+   /tmp 在替身里是目录，回复已有的 IsDirectory，不另造号码。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 permit-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/item-permit.obr examples/permit-host.obr lib/obr.item.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核，不启动机器）：
+   obrc examples/item-permit.obr lib/obr.item.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.item;
+
+deRfun main(): int {
+  try {
+    obr::item::permit("/tmp/a", 420L);
+    try {
+      obr::item::permit("/missing", 420L);
+      return 2;
+    } catch (fail missed) {
+      var[obr::item::Status] status = (obr::item::Status)missed.code;
+      if (status != obr::item::Status::Missing) {
+        return 3;
+      }
+    }
+    try {
+      obr::item::permit("/tmp/a", -1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::item::Status] status = (obr::item::Status)bad.code;
+      if (status != obr::item::Status::Argument) {
+        return 5;
+      }
+    }
+    try {
+      obr::item::permit("/tmp", 420L);
+      return 6;
+    } catch (fail kind) {
+      var[obr::item::Status] status = (obr::item::Status)kind.code;
+      if (status != obr::item::Status::IsDirectory) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

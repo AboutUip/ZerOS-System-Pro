@@ -6,6 +6,12 @@
 
 namespace obr {
 
+/* 这三个名字是宿主按符号跳进的 IRQ 入口。帧必须留在 IRQ 栈，不能建在线程栈上。 */
+bool irqStackEntry(const std::string& name) {
+  const std::string shortName = shortFunctionName(name);
+  return shortName == "timerTrapEntry" || shortName == "ipiTrapEntry" || shortName == "zirqTrapEntry";
+}
+
 void Generator::emitFunction(Function& function) {
     DebugSite next;
     next.file = function.origin;
@@ -22,27 +28,37 @@ void Generator::emitFunction(Function& function) {
     words_ = function.words + extraWords(functionIndex(function));
     temp_ = 0;
     frameHeld_ = false;
+    irqFrame_ = irqStackEntry(function.name);
     jumpPrefix_ = function.label + "z";
     emit(function.label + ":");
-    /* 第 4、第 5 个参数在 r4、r5。建帧会改这两个寄存器，先各放 64 位。没有这两个参数也照放，返回时统一退回。 */
-    emit("load.64 r0, " + std::to_string(kSp));
-    emit("sti.64 r4, r0");
-    emit("place r4, 64");
-    emit("add r0, r0, r4");
-    emit("sti.64 r5, r0");
-    emit("add r0, r0, r4");
-    emit("store.64 r0, " + std::to_string(kSp));
-    /* 硬件 call 之后 rsp 低 4 位是 8。先减 8，返回前加回来。这行不是 Obr 语法。 */
-    emit("rsp.bias");
-    emit("load.64 r4, " + std::to_string(kSp));
-    emit("place r5, " + std::to_string(frameBits()));
-    emit("add r4, r4, r5");
-    emit("store.64 r4, " + std::to_string(kSp));
-    emit("place r5, " + std::to_string(frameBits()));
-    emit("sub r4, r4, r5");
-    emit("store.64 r4, " + std::to_string(kFrame));
-    emit("sti.64 r7, r4");
-    frameHeld_ = true;
+    if (irqFrame_) {
+      /* 宿主已把 IRQ 帧位地址放在 r1，硬件 RSP 也指着这帧。
+         借 rbx 留下这个地址：Obr 的 r0–r7 随后会当普通寄存器用。
+         不读不写线程的 kSp/kFrame，局部槽从这帧往高地址长，仍在 IRQ 栈顶之下。 */
+      emit("irq.hold");
+      emit("irq.frame");
+      frameHeld_ = true;
+    } else {
+      /* 第 4、第 5 个参数在 r4、r5。建帧会改这两个寄存器，先各放 64 位。没有这两个参数也照放，返回时统一退回。 */
+      emit("load.64 r0, " + std::to_string(kSp));
+      emit("sti.64 r4, r0");
+      emit("place r4, 64");
+      emit("add r0, r0, r4");
+      emit("sti.64 r5, r0");
+      emit("add r0, r0, r4");
+      emit("store.64 r0, " + std::to_string(kSp));
+      /* 硬件 call 之后 rsp 低 4 位是 8。先减 8，返回前加回来。这行不是 Obr 语法。 */
+      emit("rsp.bias");
+      emit("load.64 r4, " + std::to_string(kSp));
+      emit("place r5, " + std::to_string(frameBits()));
+      emit("add r4, r4, r5");
+      emit("store.64 r4, " + std::to_string(kSp));
+      emit("place r5, " + std::to_string(frameBits()));
+      emit("sub r4, r4, r5");
+      emit("store.64 r4, " + std::to_string(kFrame));
+      emit("sti.64 r7, r4");
+      frameHeld_ = true;
+    }
     /* M-H：本函数全部 defer 的 armed 标志在入口清零（帧槽不保证为 0）。 */
     armDeferFlags(function.body);
     /* 参数按字展平（结构体参数 = N 个字，逐字走 r1..r6/软件栈）；
@@ -120,6 +136,7 @@ void Generator::emitFunction(Function& function) {
       emitReturn();
     }
     dtorFrames_.pop_back();
+    irqFrame_ = false;
   }
 
 bool Generator::endsWithReturn(const std::vector<Stmt>& body) {
@@ -135,6 +152,11 @@ void Generator::emitReturn() {
     if (!inlineReturn_.empty()) {
       emit("place r1, 1");
       emit("jnz r1, " + inlineReturn_);
+      return;
+    }
+    /* trapReturn 不会落到这里。即便落到，也不能把线程栈指针字写回去。 */
+    if (irqFrame_) {
+      emit("ret");
       return;
     }
     frameBase();
@@ -194,11 +216,9 @@ void Generator::emitStmt(const Stmt& stmt, TypeKind ret) {
       return;
     }
     if (stmt.kind == Stmt::Kind::If) {
-      gen(stmt.expr);
-      truth(stmt.expr.type);
       const std::string other = fresh("e");
       const std::string end = fresh("e");
-      emit("jz r0, " + other);
+      emitCondJump(stmt.expr, other);
       dtorFrames_.emplace_back();
       for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
       emitFrameEndDtors(dtorFrames_.back());
@@ -373,10 +393,13 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
         labels.push_back(fresh("c"));
         if (stmt.body[index].kind == Stmt::Kind::Default) defaultLabel = labels.back();
       }
+      const bool textual = stmt.expr.type == TypeKind::String;
       std::vector<std::pair<long long, std::string>> cases;
-      for (std::size_t index = 0; index < stmt.body.size(); index += 1) {
-        const Stmt& arm = stmt.body[index];
-        if (arm.kind == Stmt::Kind::Case) cases.push_back({arm.expr.integer, labels[index]});
+      if (!textual) {
+        for (std::size_t index = 0; index < stmt.body.size(); index += 1) {
+          const Stmt& arm = stmt.body[index];
+          if (arm.kind == Stmt::Kind::Case) cases.push_back({arm.expr.integer, labels[index]});
+        }
       }
       bool table = false;
       long long minValue = 0;
@@ -393,7 +416,29 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
           table = range >= 1 && range <= 256 && range <= static_cast<long long>(cases.size()) * 2;
         }
       }
-      if (table) {
+      if (textual) {
+        /* 字符串 case 是常量表里的标量串。选择子和 case 引用不同也按内容命中。 */
+        gen(stmt.expr);
+        const int selector = words_ + temp_;
+        hold();
+        storeSlot(selector, TypeKind::String);
+        for (std::size_t index = 0; index < stmt.body.size(); index += 1) {
+          const Stmt& arm = stmt.body[index];
+          if (arm.kind != Stmt::Kind::Case) continue;
+          if (arm.expr.kind != Expr::Kind::LitStringStatic
+              || arm.expr.integer < 0
+              || arm.expr.integer >= static_cast<long long>(stringAddresses_.size())) {
+            fail("字符串 case 没有进常量表");
+          }
+          loadSlot(selector, TypeKind::String);
+          copy(1, 0);
+          emit("place r2, " + std::to_string(stringAddresses_[static_cast<std::size_t>(arm.expr.integer)]));
+          emitStringEq();
+          emit("jnz r0, " + labels[index]);
+        }
+        emit("place r1, 1");
+        emit("jnz r1, " + defaultLabel);
+      } else if (table) {
         gen(stmt.expr);
         std::string line = "switch.table r0, " + std::to_string(minValue) + ", " + defaultLabel;
         for (long long value = minValue; value <= maxValue; value += 1) {
@@ -452,6 +497,10 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
 void Generator::emitStmtForIn(const Stmt& stmt, TypeKind ret) {
       /* for-in 循环变量是集合元素/迭代器值的别名（不是 new 直接初始化），按所有权规则不析构；
          每轮的析构发生在循环体内部的块作用域（所有权变量）。 */
+      if (stmt.expr.type == TypeKind::String) {
+        emitStringForIn(stmt, ret);
+        return;
+      }
       dtorFrames_.push_back(DtorFrame{{}, true, false});
       if (stmt.expr.type != TypeKind::Array && stmt.expr.type != TypeKind::List) {
         const InterfaceDecl* iterable = findInterface("Iterable");
@@ -545,7 +594,13 @@ void Generator::emitStmtForIn(const Stmt& stmt, TypeKind ret) {
       loadSlot(index, TypeKind::Long);
       copy(1, 0);
       loadSlot(object, TypeKind::Long);
-      emitCollectCall(stmt.expr.type == TypeKind::Array ? "obrcidx" : "obrlidx");
+      if (stmt.expr.type == TypeKind::Array) {
+        /* 循环已经把下标比过长度。数组元素地址用 aidx，不再 call obrcidx。空指针仍由这条指令停机。 */
+        emit("aidx r0, r0, r1");
+        frameHeld_ = true;
+      } else {
+        emitCollectCall("obrlidx");
+      }
       emit("ldi.64 r0, r0");
       if (stmt.type == TypeKind::Struct) {
         /* 集合元素是装箱引用：r0 = 堆上副本地址（源）；先存源，再算循环变量地址（目的），回载后按值拷。 */
@@ -595,9 +650,7 @@ void Generator::emitStmtWhile(const Stmt& stmt, TypeKind ret) {
       breakTargets_.push_back(end);
       dtorFrames_.push_back(DtorFrame{{}, true, false});
       emit(head + ":");
-      gen(stmt.expr);
-      truth(stmt.expr.type);
-      emit("jz r0, " + end);
+      emitCondJump(stmt.expr, end);
       /* 体是每轮的作用域：体里的所有权变量每轮压记录、每轮弹除（M2 记录链的压/弹平衡）。 */
       dtorFrames_.push_back(DtorFrame{});
       for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
@@ -622,9 +675,7 @@ void Generator::emitStmtFor(const Stmt& stmt, TypeKind ret) {
       loops_.push_back({end, step});
       breakTargets_.push_back(end);
       emit(head + ":");
-      gen(stmt.expr);
-      truth(stmt.expr.type);
-      emit("jz r0, " + end);
+      emitCondJump(stmt.expr, end);
       /* 体是每轮的作用域（M2 记录链的压/弹平衡在每轮内完成）。 */
       dtorFrames_.push_back(DtorFrame{});
       for (const Stmt& inner : stmt.body) emitStmt(inner, ret);

@@ -1,0 +1,368 @@
+/* 开发者按路径看一项、建一个目录、删一个文件或空目录、把一个普通文件改名、
+   改一个已经存在的路径的权限位、改它的属主和属组，问这条路径能不能按给出的方式用，
+   或读出这条路径已经有的权限位。
+   调用方给路径字符串，不写 home，也不写八位组。改权限时再给 mode。
+   改属主时再给 uid 和 gid。询问时再给 how，就是内核 Access 已经接受的模式字。
+   读权限位时只给路径。这一文件不列名字，不画画面，也不改当前目录。
+   不改 obr.file、obr.dir、obr.out、obr.io、obr.path 的签名，也不改 obr.proc 里已经有的那些。
+   查看、建立、删除只抄服务 4 已经写好的字。服务 4 的窗口里没有模式字，这里不往 Item 上加字段。
+   改名把正文经已有的读写窗搬走，再删掉旧路径。
+   改权限走已经有的 chmod，改属主走已经有的 chown。
+   询问走已经有的 Access，系统调用号留在 obr::proc::access。
+   读权限位走系统调用 67，号留在 obr::proc::statAt。缓冲是已有的字节窗，不另划。
+   系统调用号和 home 都不交给调用方。
+   一窗仍是 262144 个八位组，move 仍是 268435456。目录那一窗的 131072 不在这里改。
+   这一片不是整库升级。 */
+#VERSION 2
+import memory;
+import obr.item;
+import obr.proc;
+import obr.text;
+
+/* stat 的种类在 +128，大小在 +192。三个时间跟 obr.proc 的窗口一致。
+   名字带 Item，避免和同一次链接里 obr.dir 的同名常量撞上。 */
+const long ItemKindSlot = 128L;
+const long ItemSizeSlot = 192L;
+const long ItemAccessSlot = 448L;
+const long ItemModifySlot = 576L;
+const long ItemChangeSlot = 640L;
+/* 打开成功后描述符写在 +192，和大小同一槽，所以大小要先抄走。实际个数在 +320。 */
+const long ItemFdSlot = 192L;
+const long ItemGotSlot = 320L;
+/* 服务 5 的标志。0 只读。1 只写并截断，没有这个路径时由客机建出来。 */
+const long ItemReadOnly = 0L;
+const long ItemWriteNew = 1L;
+/* 服务 7 和 8 一次最多这么多个八位组。和 obr.file 的窗相同，不改小。 */
+const long ItemWindowOctets = 262144L;
+/* move 一条指令能搬的上限。再长的正文这一片拒绝，不另造更小的窗。 */
+const long ItemMoveOctets = 268435456L;
+
+/* 客机 stat 写在 +128 的原始种类。4 在这里是目录的另一种记法，
+   不是失败状态 IsDirectory。这个枚举不进公开头。 */
+private enum Raw : long {
+  File = 1,
+  Directory = 2,
+  Device = 3,
+  DirectorySecond = 4,
+  FileSecond = 5,
+  DirectoryThird = 6
+}
+
+/* 内核状态里，这一片认得的留原值。其余收成 Io，不再加 100。 */
+deRfun itemMap(long status): obr::item::Status {
+  if (status == (long)obr::item::Status::Denied) {
+    return obr::item::Status::Denied;
+  }
+  if (status == (long)obr::item::Status::Missing) {
+    return obr::item::Status::Missing;
+  }
+  if (status == (long)obr::item::Status::NotDirectory) {
+    return obr::item::Status::NotDirectory;
+  }
+  if (status == (long)obr::item::Status::IsDirectory) {
+    return obr::item::Status::IsDirectory;
+  }
+  if (status == (long)obr::item::Status::Name) {
+    return obr::item::Status::Name;
+  }
+  if (status == (long)obr::item::Status::Full) {
+    return obr::item::Status::Full;
+  }
+  if (status == (long)obr::item::Status::Exists) {
+    return obr::item::Status::Exists;
+  }
+  if (status == (long)obr::item::Status::NotEmpty) {
+    return obr::item::Status::NotEmpty;
+  }
+  if (status == (long)obr::item::Status::Argument) {
+    return obr::item::Status::Argument;
+  }
+  if (status == (long)obr::item::Status::Again) {
+    return obr::item::Status::Again;
+  }
+  return obr::item::Status::Io;
+}
+
+/* 1 和 5 折成文件，2、4、6 折成目录，3 是设备。认不出时返回 0，调用方再失败。 */
+deRfun itemKnown(long raw): long {
+  if (raw == (long)Raw::File || raw == (long)Raw::FileSecond) {
+    return 1L;
+  }
+  if (raw == (long)Raw::Directory || raw == (long)Raw::DirectorySecond || raw == (long)Raw::DirectoryThird) {
+    return 1L;
+  }
+  if (raw == (long)Raw::Device) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun itemKind(long raw): obr::item::Kind {
+  if (raw == (long)Raw::Directory || raw == (long)Raw::DirectorySecond || raw == (long)Raw::DirectoryThird) {
+    return obr::item::Kind::Directory;
+  }
+  if (raw == (long)Raw::Device) {
+    return obr::item::Kind::Device;
+  }
+  return obr::item::Kind::File;
+}
+
+@Fails deRfun obr::item::look(string path): obr::item::Item {
+  /* (1) home 和请求路径都留在库里。调用方只给字符串。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::stat(home);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+  /* (2) 下一次系统调用会重用这些槽。五个字在返回前抄进这一项。 */
+  long raw = obr::proc::slot(home, ItemKindSlot);
+  long size = obr::proc::slot(home, ItemSizeSlot);
+  long access = obr::proc::slot(home, ItemAccessSlot);
+  long modify = obr::proc::slot(home, ItemModifySlot);
+  long change = obr::proc::slot(home, ItemChangeSlot);
+  if (itemKnown(raw) == 0L || size < 0L) {
+    throw fail.of(obr::item::Status::Io);
+  }
+  obr::item::Item found;
+  found.kind = itemKind(raw);
+  found.size = size;
+  found.access = access;
+  found.modify = modify;
+  found.change = change;
+  return found;
+}
+
+@Fails deRfun obr::item::make(string path): void {
+  /* 只建立调用方给出的这一层。父路径不在时，客机自己回复没有这个路径。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::mkdir(home);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+}
+
+@Fails deRfun obr::item::remove(string path): void {
+  /* 删不删得掉由客机回复。4 是目标是目录，12 是目录非空，2 是没有这个路径。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::unlink(home);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+}
+
+/* 失败离开函数时补上关闭。成功路径已经关过，并把 fd 写成 -1，这里就不再关。 */
+deRfun itemShut(long home, long fd): void {
+  if (fd >= 0L) {
+    obr::proc::close(home, fd);
+  }
+}
+
+@Fails deRfun obr::item::rename(string from, string to): void {
+  /* (1) home 和两条路径都留在库里。先看源。没有这个路径就失败，还不碰目标。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), from) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::stat(home);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+  long raw = obr::proc::slot(home, ItemKindSlot);
+  long size = obr::proc::slot(home, ItemSizeSlot);
+  if (itemKnown(raw) == 0L || size < 0L) {
+    throw fail.of(obr::item::Status::Io);
+  }
+  if (itemKind(raw) == obr::item::Kind::Directory) {
+    throw fail.of(obr::item::Status::IsDirectory);
+  }
+  if (itemKind(raw) != obr::item::Kind::File) {
+    throw fail.of(obr::item::Status::Io);
+  }
+  if (size > ItemMoveOctets) {
+    throw fail.of(obr::item::Status::Full);
+  }
+  /* (2) 目标已经在就失败。不能先截断，再告诉调用方目标已存在。 */
+  if (obr::text::put(obr::proc::path(home), to) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  status = obr::proc::stat(home);
+  if (status == 0L) {
+    throw fail.of(obr::item::Status::Exists);
+  }
+  if (status != (long)obr::item::Status::Missing) {
+    throw fail.of(itemMap(status));
+  }
+  long fd = -1L;
+  defer itemShut(home, fd);
+  long scratch = 0L;
+  long bits = 0L;
+  long shut = 0L;
+  if (size > 0L) {
+    /* (3) 整段正文的暂存按八位组数乘 8。段长仍是已有的一窗，不改成逐字节。 */
+    bits = size * 8L;
+    scratch = obr::proc::alloc(home, bits);
+    if (scratch == 0L || scratch < home) {
+      throw fail.of(obr::item::Status::Full);
+    }
+    defer obr::proc::free(home, scratch, bits);
+    if (obr::text::put(obr::proc::path(home), from) != 0L) {
+      throw fail.of(obr::item::Status::Name);
+    }
+    status = obr::proc::open(home, ItemReadOnly);
+    if (status != 0L) {
+      throw fail.of(itemMap(status));
+    }
+    fd = obr::proc::slot(home, ItemFdSlot);
+    if (fd < 0L) {
+      throw fail.of(obr::item::Status::Io);
+    }
+    long filled = 0L;
+    while (filled < size) {
+      long chunk = size - filled;
+      if (chunk > ItemWindowOctets) {
+        chunk = ItemWindowOctets;
+      }
+      status = obr::proc::read(home, fd, filled, chunk);
+      if (status != 0L) {
+        throw fail.of(itemMap(status));
+      }
+      long got = obr::proc::slot(home, ItemGotSlot);
+      if (got < 1L || got > chunk) {
+        throw fail.of(obr::item::Status::Io);
+      }
+      long moved = memory::move(scratch + filled * 8L, obr::proc::bytes(home), got);
+      if (moved != got) {
+        throw fail.of(obr::item::Status::Io);
+      }
+      filled = filled + got;
+    }
+    shut = obr::proc::close(home, fd);
+    fd = -1L;
+    if (shut != 0L) {
+      throw fail.of(itemMap(shut));
+    }
+  }
+  /* (4) 正文已经离开源的窗口。建出目标，再删掉旧路径。删不掉时目标留着。 */
+  if (obr::text::put(obr::proc::path(home), to) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  status = obr::proc::open(home, ItemWriteNew);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+  fd = obr::proc::slot(home, ItemFdSlot);
+  if (fd < 0L) {
+    throw fail.of(obr::item::Status::Io);
+  }
+  long sent = 0L;
+  while (sent < size) {
+    long chunk = size - sent;
+    if (chunk > ItemWindowOctets) {
+      chunk = ItemWindowOctets;
+    }
+    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
+    if (moved != chunk) {
+      throw fail.of(obr::item::Status::Io);
+    }
+    status = obr::proc::write(home, fd, sent, chunk);
+    if (status != 0L) {
+      throw fail.of(itemMap(status));
+    }
+    long wrote = obr::proc::slot(home, ItemGotSlot);
+    if (wrote < 1L || wrote > chunk) {
+      throw fail.of(obr::item::Status::Io);
+    }
+    sent = sent + wrote;
+  }
+  shut = obr::proc::close(home, fd);
+  fd = -1L;
+  if (shut != 0L) {
+    throw fail.of(itemMap(shut));
+  }
+  if (obr::text::put(obr::proc::path(home), from) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  status = obr::proc::unlink(home);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+}
+
+@Fails deRfun obr::item::permit(string path, long mode): void {
+  /* 负数不是权限位。Argument 已经在，不另造号码。这次还不写路径。 */
+  if (mode < 0L) {
+    throw fail.of(obr::item::Status::Argument);
+  }
+  /* home 和请求路径留在库里。系统调用号在 obr::proc::chmod，调用方看不见。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::chmod(home, mode);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+}
+
+@Fails deRfun obr::item::owner(string path, long uid, long gid): void {
+  /* 负数不是用户号或组号。0 仍是合法编号。Argument 已经在，不另造号码。
+     这次还不取 home，也不写路径，所以替身收不到这次调用。 */
+  if (uid < 0L || gid < 0L) {
+    throw fail.of(obr::item::Status::Argument);
+  }
+  /* home 和请求路径留在库里。系统调用号在 obr::proc::chown，调用方看不见。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::chown(home, uid, gid);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+}
+
+@Fails deRfun obr::item::reach(string path, long how): void {
+  /* 负数不是 Access 的模式字。Argument 已经在，不另造号码。
+     这次还不取 home，也不写路径，所以替身收不到这次调用。 */
+  if (how < 0L) {
+    throw fail.of(obr::item::Status::Argument);
+  }
+  /* home 和请求路径留在库里。系统调用号在 obr::proc::access，调用方看不见。
+     how 原样送进去，不改成另一套模式。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  long status = obr::proc::access(home, how);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+}
+
+@Fails deRfun obr::item::mode(string path): long {
+  /* home 和请求路径留在库里。调用方看不见系统调用号，也不传 home。
+     服务 4 的窗口没有模式字，所以不走 obr::proc::stat，也不读 +256。
+     号在 obr::proc::statAt，是系统调用 67。模式字由那边 store32 写在缓冲的字节偏移 16。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::item::Status::Name);
+  }
+  /* 字节窗开头 128 个八位组刚好放下这一份 stat。下一次读写会盖掉它，所以返回前读走。 */
+  long buffer = obr::proc::bytes(home);
+  long status = obr::proc::statAt(home, buffer);
+  if (status != 0L) {
+    throw fail.of(itemMap(status));
+  }
+  /* 类型位在低 12 位之上。只留下和 permit 同一组的权限位。4095 就是这 12 位，不再另做掩码。 */
+  long word = memory::load32(buffer + 16L * 8L);
+  return word & 4095L;
+}

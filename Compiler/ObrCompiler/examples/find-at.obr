@@ -1,0 +1,140 @@
+/* 开发者在一段字符串里找另一段从哪一个标量开始。
+   at("hello", "ll") 是 2。at("hello", "he") 是 0。at("hello", "hello") 是 0。
+   交回第一处。后面还有同一段时，仍是第一处。
+   空的要找段，对不上，或它更长，try 接住，状态和枚举名比较。
+   比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不打开文件。沙盒里要和 find-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/find-at.obr examples/find-host.obr lib/obr.find.obr
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/find-at.obr lib/obr.find.obr lib/obr.proc.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.find;
+
+/* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
+deRfun refused(string text, string needle, obr::find::Status want): int {
+  try {
+    obr::find::at(text, needle);
+    return 1;
+  } catch (fail caught) {
+    var[obr::find::Status] status = (obr::find::Status)caught.code;
+    if (status != want) {
+      return 2;
+    }
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    if (obr::find::at("hello", "ll") != 2L) {
+      return 3;
+    }
+    if (obr::find::at("hello", "he") != 0L) {
+      return 4;
+    }
+    if (obr::find::at("hello", "hello") != 0L) {
+      return 5;
+    }
+    /* 两处 l，只交回第一处。 */
+    if (obr::find::at("hello", "l") != 2L) {
+      return 6;
+    }
+    if (obr::find::at("hello", "lo") != 3L) {
+      return 7;
+    }
+    if (obr::find::at("hello", "o") != 4L) {
+      return 8;
+    }
+    /* 重叠时仍是第一处，不是后一处。 */
+    if (obr::find::at("lll", "ll") != 0L) {
+      return 9;
+    }
+    if (obr::find::at("abcabc", "bc") != 1L) {
+      return 10;
+    }
+    if (obr::find::at("ababa", "ba") != 1L) {
+      return 11;
+    }
+    if (obr::find::at("xhello", "hello") != 1L) {
+      return 12;
+    }
+    /* 一个汉字是一个标量，不是三个 UTF-8 八位组。表情同样是一个标量。 */
+    if (obr::find::at("你好", "你") != 0L) {
+      return 13;
+    }
+    if (obr::find::at("你好", "好") != 1L) {
+      return 14;
+    }
+    if (obr::find::at("a你b", "你") != 1L) {
+      return 15;
+    }
+    if (obr::find::at("🙂a", "🙂") != 0L) {
+      return 16;
+    }
+    if (obr::find::at("🙂a", "a") != 1L) {
+      return 17;
+    }
+    if (obr::find::at("héllo", "él") != 1L) {
+      return 18;
+    }
+    if (obr::find::at("héllo", "ll") != 2L) {
+      return 19;
+    }
+    if (obr::find::at("你好世界", "世界") != 2L) {
+      return 20;
+    }
+    if (obr::find::at("你", "你") != 0L) {
+      return 21;
+    }
+    int saw = refused("hello", "", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = refused("", "", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 43 + saw;
+    }
+    saw = refused("hello", "hi", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 46 + saw;
+    }
+    saw = refused("hello", "hx", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 49 + saw;
+    }
+    saw = refused("hello", "hello!", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 52 + saw;
+    }
+    saw = refused("", "a", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 55 + saw;
+    }
+    saw = refused("你", "你好", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 58 + saw;
+    }
+    saw = refused("abc", "cba", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 61 + saw;
+    }
+    saw = refused("🙂", "🙂a", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 64 + saw;
+    }
+    saw = refused("héllo", "he", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 67 + saw;
+    }
+    saw = refused("ll", "hello", obr::find::Status::Missing);
+    if (saw != 0) {
+      return 70 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 200;
+  }
+}

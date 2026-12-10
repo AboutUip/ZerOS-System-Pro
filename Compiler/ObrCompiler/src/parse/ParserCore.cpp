@@ -309,6 +309,25 @@ namespace parse {
       || next == Tok::PlusPlus || next == Tok::MinusMinus || next == Tok::New || next == Tok::Await;
   }
 
+  bool Parser::looksLikeNamedCast() const {
+    int index = at_;
+    const int size = static_cast<int>(tokens_.size());
+    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+    if (scalarCastName(tokens_[static_cast<std::size_t>(index)].text)) return false;
+    index += 1;
+    while (index + 1 < size && tokens_[static_cast<std::size_t>(index)].kind == Tok::Scope
+      && tokens_[static_cast<std::size_t>(index + 1)].kind == Tok::Ident) {
+      index += 2;
+    }
+    if (index + 1 >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RParen) return false;
+    const Tok next = tokens_[static_cast<std::size_t>(index + 1)].kind;
+    /* 这几个记号也是二元运算符或调用，留给 `(x)+1`、`(f)(x)`。 */
+    return next == Tok::Ident || next == Tok::Int || next == Tok::Float || next == Tok::StringLit
+      || next == Tok::CharLit || next == Tok::True || next == Tok::False || next == Tok::Null
+      || next == Tok::Undefined || next == Tok::Not || next == Tok::BitNot
+      || next == Tok::PlusPlus || next == Tok::MinusMinus || next == Tok::New || next == Tok::Await;
+  }
+
   std::string Parser::typeIdent() {
     if (!check(Tok::Ident)) fail("缺少类型");
     std::string name = take().text;
@@ -342,19 +361,24 @@ namespace parse {
     const int size = static_cast<int>(tokens_.size());
     int index = at_;
     if (index >= size) return false;
-    if (tokens_[static_cast<std::size_t>(index)].kind == Tok::Ident) {
-      return inWordAt(index + 1);
+    /* 已有变量：名字紧接着 in。类型声明 `for (char 名字 in …)` 的名字不在第一个记号。 */
+    if (tokens_[static_cast<std::size_t>(index)].kind == Tok::Ident && inWordAt(index + 1)) return true;
+    if (tokens_[static_cast<std::size_t>(index)].kind == Tok::Var) {
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LBracket) return false;
+      index += 1;
+      if (!scanTypeAt(index)) return false;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
+      index += 1;
+      if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
+      index += 1;
+      return inWordAt(index);
     }
-    if (tokens_[static_cast<std::size_t>(index)].kind != Tok::Var) return false;
-    index += 1;
-    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::LBracket) return false;
-    index += 1;
-    if (!scanTypeAt(index)) return false;
-    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::RBracket) return false;
-    index += 1;
-    if (index >= size || tokens_[static_cast<std::size_t>(index)].kind != Tok::Ident) return false;
-    index += 1;
-    return inWordAt(index);
+    /* for (类型 名字 in 集合)。类型扫完后必须还剩一个名字和 in，避免把 `for (i = 0; …)` 看成声明。 */
+    int cursor = index;
+    if (!scanTypeAt(cursor)) return false;
+    if (cursor >= size || tokens_[static_cast<std::size_t>(cursor)].kind != Tok::Ident) return false;
+    return inWordAt(cursor + 1);
   }
 
 }  // namespace parse

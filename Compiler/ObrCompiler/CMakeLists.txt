@@ -42,11 +42,13 @@ set(OBR_CORE_SOURCES
   src/codegen/LowerFlow.cpp
   src/codegen/LowerStruct.cpp
   src/codegen/LowerSpan.cpp
+  src/codegen/LowerString.cpp
   src/codegen/LowerCall.cpp
   src/codegen/LowerExpr.cpp
   src/codegen/LowerStmt.cpp
   src/codegen/LowerAtomic.cpp
   src/codegen/LowerFn.cpp
+  src/codegen/Args.cpp
   src/codegen/Math.cpp
   src/codegen/Ui.cpp
   src/codegen/UiUtil.cpp

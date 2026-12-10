@@ -1,0 +1,49 @@
+/* 沙盒替身。只和 nodes-limit.obr 一起编，不是库，也不进客根。
+   真实部署里槽位数由 obr.sys 的 invoke 发出系统调用 157。这里不发。
+   号码是 157 时：第一次在字节偏移 0 写下 512，在字节偏移 8 写下 20，并交回 0。
+   第二次交回 -14，不改缓冲区，不让 limit 成功。
+   字节地址必须是 bytes(home()) / 8。
+   原生映像从位地址 0 铺开，会盖住 131072。home 改到编译器栈下面的空档，窗口才不会写进代码。
+   别的号码不是这次读取。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次写两个字，第二次只交回 -14。static 只在第一次赋 0，两次调用看见同一份。 */
+  static long seen = 0L;
+  if (nr != 157L) {
+    return -1L;
+  }
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  if (a0 != expect) {
+    return -1L;
+  }
+  /* 第二次及以后都是缓冲区不能用。这里不写缓冲区，limit 不能靠旧内容成功返回。 */
+  if (seen != 0L) {
+    return -14L;
+  }
+  seen = 1L;
+  /* 和内核一样：槽位数在字节偏移 0，已用个数在字节偏移 8。相邻八位组隔 8 位，所以第二个字加 64 位。
+     512 是槽的个数。20 是已用个数，limit 不能把它交回去。 */
+  long bit = a0 * 8L;
+  memory::store64(512L, bit);
+  memory::store64(20L, bit + 8L * 8L);
+  return 0L;
+}

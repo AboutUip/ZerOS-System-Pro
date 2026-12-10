@@ -1,0 +1,105 @@
+/* 设置比较器的绝对纳秒期限，读回已经提交的期限，并读 STATUS。
+   期限按单调纳秒比较。实时钟偏移不在这里写，模式也不改。
+   不读向量寄存器，不向 CPU 投递，不空等。驱动阶段还没有做完。 */
+import clk;
+import clkdeadline;
+
+/* 窗口是 MMIO。int 一次 32 位；long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，拼回纳秒之前先留下低 32 位。 */
+private deRfun deadlineLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+private deRfun deadlineAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return deadlineLoad(base + byteOffset * step);
+}
+
+/* 一次写下 32 位。低半字和高半字各写一次，中间不空等。 */
+private deRfun deadlinePut(long byteOffset, long value): void {
+  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)value;
+}
+
+/* 窗口对不上就关闭。不空等设备出现。 */
+private deRfun deadlineOpen(): long {
+  long magic = deadlineAt((long)ClkReg::Magic);
+  long version = deadlineAt((long)ClkReg::Version);
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  long want = (long)ClkMagic::Zclk;
+  long majorWant = (long)ClkVersion::Major;
+  if (magic != want || major != majorWant) {
+    return (long)ClkResult::Closed;
+  }
+  return (long)ClkResult::Ok;
+}
+
+/* 移位只收低 32 位，拿不走高半字，所以这里用除法。
+   除法向零截断。负数的余数是负的，再减一才是向下取整，高半字的位型才完整。
+   正数的余数不是负的，不会走到减一。结果交给 32 位写时只留下低 32 位。 */
+private deRfun deadlineHigh(long absolute): long {
+  long scale = (long)ClkHalf::Scale;
+  long quotient = absolute / scale;
+  if (absolute % scale < 0L) {
+    quotient = quotient - 1L;
+  }
+  return quotient;
+}
+
+private deRfun deadlineJoin(long lo, long hi): long {
+  return hi * (long)ClkHalf::Scale + lo;
+}
+
+/* 两个半字先进入暂存。Set 才收成绝对期限并武装，同时清掉旧的到点。
+   读期限看到的是上一次 Set 的值，所以提交之后再读，才和这次写入相同。
+   这里不读 STATUS。到点留到单独的一次读，读完就返回，不循环等。 */
+deRfun clkDeadlineSet(long absolute): long {
+  if (deadlineOpen() != (long)ClkResult::Ok) {
+    return (long)ClkResult::Closed;
+  }
+  long lo = absolute & (long)ClkHalf::Mask;
+  long hi = deadlineHigh(absolute);
+  deadlinePut((long)ClkReg::DeadlineLo, lo);
+  deadlinePut((long)ClkReg::DeadlineHi, hi);
+  deadlinePut((long)ClkReg::Command, (long)ClkCommand::Set);
+  return (long)ClkResult::Ok;
+}
+
+/* 低半字、高半字都是已经提交的期限，不是还没 Set 的暂存。 */
+deRfun clkDeadline(long* absolute): long {
+  long closed = (long)ClkResult::Closed;
+  if (deadlineOpen() != (long)ClkResult::Ok) {
+    *absolute = 0L;
+    return closed;
+  }
+  long lo = deadlineAt((long)ClkReg::DeadlineLo);
+  long hi = deadlineAt((long)ClkReg::DeadlineHi);
+  *absolute = deadlineJoin(lo, hi);
+  return (long)ClkResult::Ok;
+}
+
+/* 读 STATUS 时设备才用当前单调纳秒核对绝对期限。
+   实时钟多出来的偏移不会让这一位提前置上。这一次读就结束，也不向 CPU 投递。 */
+deRfun clkStatus(long* bits): long {
+  long closed = (long)ClkResult::Closed;
+  if (deadlineOpen() != (long)ClkResult::Ok) {
+    *bits = (long)ClkStatus::Quiet;
+    return closed;
+  }
+  *bits = deadlineAt((long)ClkReg::Status);
+  return (long)ClkResult::Ok;
+}
+
+/* 解除武装并清掉已经粘住的到点。
+   旧期限的数字还留着，但再读 STATUS 时，时间已经越过它也不再置上。 */
+deRfun clkCancel(): long {
+  if (deadlineOpen() != (long)ClkResult::Ok) {
+    return (long)ClkResult::Closed;
+  }
+  deadlinePut((long)ClkReg::Command, (long)ClkCommand::Cancel);
+  return (long)ClkResult::Ok;
+}

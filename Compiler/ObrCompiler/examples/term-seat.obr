@@ -1,0 +1,92 @@
+/* 开发者设置一个文件描述符的前台进程组。
+   沙盒替身只接受系统调用 144，并且后四个参数都是 0。
+   描述符 0 的前台组一开始是 7。
+   seat(0, 7) 替身交回 0，并把描述符 0 的前台组记成 7。这里不能抛出。
+   seat(0, 0) 替身交回 -22。必须是 Argument，号码 54。前台组仍是 7。
+   seat(0, 513) 替身交回 -22。必须是 Argument，号码 54。前台组仍是 7。
+   seat(2, 7) 替身交回 -25。必须是 NotTerminal，号码 53。前台组仍是 7。
+   seat(4, 7) 替身交回 -9。必须是 Denied，号码 -1。前台组仍是 7。
+   描述符和进程组原样送进调用，包括 0。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/term-seat.obr examples/term-seat-host.obr lib/obr.term.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 term-front 相同（只检查能编过，不启动机器）：
+   obrc examples/term-seat.obr lib/obr.term.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.term;
+
+deRfun main(): int {
+  try {
+    try {
+      /* 描述符 0，组 7。替身交回 0，并记下前台组是 7。这里不能抛出。 */
+      obr::term::seat(0L, 7L);
+    } catch (fail bad) {
+      return 1;
+    }
+    try {
+      /* 组 0 低于 1。必须送进调用。替身交回 -22，收成 Argument。前台组仍是 7。
+         成功说明没有失败。 */
+      obr::term::seat(0L, 0L);
+      return 2;
+    } catch (fail bad) {
+      if (bad.code != 54L) {
+        return 3;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::Argument) {
+        return 4;
+      }
+    }
+    try {
+      /* 组 513 高于 512。必须送进调用。替身交回 -22，收成 Argument。前台组仍是 7。
+         成功说明没有失败。 */
+      obr::term::seat(0L, 513L);
+      return 5;
+    } catch (fail bad) {
+      if (bad.code != 54L) {
+        return 6;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::Argument) {
+        return 7;
+      }
+    }
+    try {
+      /* 描述符 2。替身交回 -25，收成 NotTerminal。前台组仍是 7。
+         成功说明没有失败。 */
+      obr::term::seat(2L, 7L);
+      return 8;
+    } catch (fail bad) {
+      if (bad.code != 53L) {
+        return 9;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::NotTerminal) {
+        return 10;
+      }
+    }
+    try {
+      /* 描述符 4。替身交回 -9，收成 Denied。原来的 -9 不能交出去。前台组仍是 7。
+         成功说明没有失败。 */
+      obr::term::seat(4L, 7L);
+      return 11;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 12;
+      }
+      var[obr::term::Status] status = (obr::term::Status)bad.code;
+      if (status != obr::term::Status::Denied) {
+        return 13;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

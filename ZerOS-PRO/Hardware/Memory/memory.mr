@@ -14,4 +14,8 @@ deRfun storeFloat32(long value, long address): void;
 deRfun storeFloat64(double value, long address): void;
 deRfun hertz(long hertz): void;
 deRfun metric(long kind): long;
+/* 一条指令把 count 个八位组从 from 搬到 to。地址是位地址，相邻八位组隔 8 位。
+   count 为 0 返回 0。count 为负或大于 268435456 返回 -22，并且不写存储。
+   其余一次搬完，返回个数。搬完就到下一条，可以回到调度。 */
+deRfun move(long to, long from, long count): long;
 }

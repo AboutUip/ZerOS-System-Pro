@@ -1,0 +1,40 @@
+/* 开发者输出的十进制一行。decimal(80) 写出 "80"，再加 println 用的那个换行。
+   decimal(0) 是 "0" 加换行。decimal(-12) 是 "-12" 加换行。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写换行字节。失败用 try 接，状态和枚举名比较。
+   沙盒里要和 decimal-host.obr 一起编，由那份替身扮演内核窗口。
+   停机后核对捕获区：decimal(80) 是 38 30 0a，也就是 "80" 加一个换行。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/out-decimal.obr examples/decimal-host.obr lib/obr.out.obr lib/obr.num.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/out-decimal.obr lib/obr.out.obr lib/obr.num.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.out;
+
+deRfun main(): int {
+  try {
+    obr::out::decimal(80L);
+    return 0;
+  } catch (fail unexpected) {
+    var[obr::out::Status] status = (obr::out::Status)unexpected.code;
+    if (status == obr::out::Status::Output) {
+      return 2;
+    }
+    if (status == obr::out::Status::Argument) {
+      return 3;
+    }
+    if (status == obr::out::Status::Full) {
+      return 4;
+    }
+    if (status == obr::out::Status::Again) {
+      return 5;
+    }
+    if (status == obr::out::Status::Io) {
+      return 6;
+    }
+    return 90;
+  }
+}

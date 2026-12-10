@@ -1,0 +1,100 @@
+/* 开发者按两个路径字符串复制文件的正例。
+   源是「你好」。复制到还没有的路径，读回来仍是「你好」，源还在。
+   目标里已有更长的一段时，整段换成「你好」，不是接在后面。
+   源没有、源是目录、目标的父目录没有，try 接住，状态和枚举名比较。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不手写八位组。路径和正文都是字符串。
+   沙盒里要和 copy-host.obr 一起编，由那份替身扮演内核窗口。
+   编译（沙盒）：
+   obrc examples/file-copy.obr examples/copy-host.obr lib/obr.file.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/file-copy.obr lib/obr.file.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.file;
+
+deRfun main(): int {
+  try {
+    obr::file::write("/src", "你好");
+    obr::file::copy("/src", "/dst");
+    string back = obr::file::read("/dst");
+    if (back != "你好") {
+      return 2;
+    }
+    string still = obr::file::read("/src");
+    if (still != "你好") {
+      return 3;
+    }
+    /* 旧正文比「你好」多一个八位组。没有整段换掉时，读回来的就不是这一段。 */
+    obr::file::write("/old", "ZerOS!!");
+    obr::file::copy("/src", "/old");
+    back = obr::file::read("/old");
+    if (back != "你好") {
+      return 4;
+    }
+    still = obr::file::read("/src");
+    if (still != "你好") {
+      return 5;
+    }
+    try {
+      obr::file::copy("/missing", "/dst");
+      return 6;
+    } catch (fail missed) {
+      var[obr::file::Status] status = (obr::file::Status)missed.code;
+      if (status != obr::file::Status::Missing) {
+        return 7;
+      }
+    }
+    try {
+      obr::file::copy("/demo", "/dst");
+      return 8;
+    } catch (fail dir) {
+      var[obr::file::Status] status = (obr::file::Status)dir.code;
+      if (status != obr::file::Status::NotFile) {
+        return 9;
+      }
+    }
+    try {
+      obr::file::copy("/src", "/gone/out");
+      return 10;
+    } catch (fail parent) {
+      var[obr::file::Status] status = (obr::file::Status)parent.code;
+      if (status != obr::file::Status::NotDirectory) {
+        return 11;
+      }
+    }
+    try {
+      string leaked = obr::file::read("/gone/out");
+      if (length(leaked) >= 0) {
+        return 12;
+      }
+    } catch (fail stillGone) {
+      var[obr::file::Status] status = (obr::file::Status)stillGone.code;
+      if (status != obr::file::Status::Missing) {
+        return 13;
+      }
+    }
+    try {
+      obr::file::copy("/src", "/demo");
+      return 14;
+    } catch (fail onto) {
+      var[obr::file::Status] status = (obr::file::Status)onto.code;
+      if (status != obr::file::Status::NotFile) {
+        return 15;
+      }
+    }
+    if (obr::file::read("/dst") != "你好") {
+      return 16;
+    }
+    if (obr::file::read("/src") != "你好") {
+      return 17;
+    }
+    if (obr::file::read("/old") != "你好") {
+      return 18;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

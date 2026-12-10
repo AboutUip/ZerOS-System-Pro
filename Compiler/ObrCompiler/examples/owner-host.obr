@@ -1,0 +1,167 @@
+/* obr.proc 的沙盒替身。只给 item-owner.obr 用，不是库，也不进客根。
+   真实部署里 chown 在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈和堆，落在 2 MiB 到 8 MiB 八位组。
+   记下调用方交来的路径、uid 和 gid。只有 /tmp/a 且 uid 为 1000、gid 为 100 时成功。
+   没有这个路径回复 Missing。这个回复是客机已有的状态，替身不另造一套。
+   负数 uid 或 gid 若漏进这里，记一笔再回复 Argument，并且之后不再让成功那一组通过。
+   用来确认库在调用前就拒绝了。 */
+#VERSION 2
+import memory;
+import obr.item;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+/* 成功那一次的路径八位组抄到这里，后面的失败调用不再盖掉。 */
+const long HostKeep = 62914560L;
+const long HostMeta = 58720256L;
+/* +0 调用次数。+64 是否接过 /tmp/a 1000 100。+128 uid。+192 gid。
+   +256 路径八位组数。+320 有没有看见负数 uid 或 gid。 */
+const long MetaCalls = 0L;
+const long MetaOk = 64L;
+const long MetaUid = 128L;
+const long MetaGid = 192L;
+const long MetaCount = 256L;
+const long MetaNeg = 320L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+deRfun hostKeep(long uid, long gid): void {
+  long count = obr::text::len(HostPath);
+  memory::store64(1L, HostMeta + MetaOk);
+  memory::store64(uid, HostMeta + MetaUid);
+  memory::store64(gid, HostMeta + MetaGid);
+  memory::store64(count, HostMeta + MetaCount);
+  if (count > 0L && count <= 64L) {
+    memory::move(HostKeep, HostPath + 64L, count);
+  }
+}
+
+deRfun obr::proc::chown(long home, long uid, long gid): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  long calls = memory::load64(HostMeta + MetaCalls);
+  memory::store64(calls + 1L, HostMeta + MetaCalls);
+  if (uid < 0L || gid < 0L) {
+    memory::store64(1L, HostMeta + MetaNeg);
+    return (long)obr::item::Status::Argument;
+  }
+  /* 前面若已经漏进过负数，成功那一组也不再通过。 */
+  if (memory::load64(HostMeta + MetaNeg) != 0L) {
+    return (long)obr::item::Status::Io;
+  }
+  string path = hostPath();
+  if (path == "/tmp/a" && uid == 1000L && gid == 100L) {
+    hostKeep(uid, gid);
+    return 0L;
+  }
+  return (long)obr::item::Status::Missing;
+}
+
+/* 这一份替身只改属主。下面这些符号要在，是因为同一份 item 里已经有这些调用。
+   item-owner 自己不走到这里。 */
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L || offset < 0L) {
+    return 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L) {
+    return 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun obr::proc::stat(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::mkdir(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::unlink(long home): long {
+  if (home < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  if (home < 0L || flags < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}
+
+deRfun obr::proc::chmod(long home, long mode): long {
+  if (home < 0L || mode < 0L) {
+    return (long)obr::item::Status::Argument;
+  }
+  return (long)obr::item::Status::Argument;
+}

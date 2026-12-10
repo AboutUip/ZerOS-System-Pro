@@ -1,0 +1,26 @@
+/* 开发者换掉自己的文件创建掩码。
+   调用方写 swap(mode)，不写 home，也不写系统调用号。
+   这一文件不打开路径，不改权限位，不读用户号，不画画面。
+   不改 obr.sys、obr.proc、obr.io、obr.path、obr.id、obr.item 的签名。
+   系统调用 85 留在这里。home 由 obr::sys::invoke 自己取，调用方看不见。
+   负数 mode 在调用前就是 Argument。512 原样送进去，不在库里裁成 0。
+   调用交回的负数不是换之前的掩码，收成 Denied 再交回去。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.mask;
+import obr.sys;
+
+@Fails deRfun obr::mask::swap(long mode): long {
+  /* (1) 负数不是一份掩码。Argument 是 41。这次还不调用，替身收不到。 */
+  if (mode < 0L) {
+    throw fail.of(obr::mask::Status::Argument);
+  }
+  /* (2) 系统调用 85 的第一个参数是要换上的 mode，其余五个是 0。
+     返回的 long 是换之前的掩码。512 原样送进去，低 9 位由内核留下。 */
+  long previous = obr::sys::invoke(85L, mode, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 负数不是掩码。不论内核交回哪一个负数，都收成 Denied，再交回调用方。 */
+  if (previous < 0L) {
+    throw fail.of(obr::mask::Status::Denied);
+  }
+  return previous;
+}

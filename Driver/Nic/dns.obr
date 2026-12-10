@@ -1,0 +1,352 @@
+/* DNS 查询的实现。只做三件事：把名字编成 A 查询、从 UDP 载荷读 A 记录、
+   经 net::udpSend / net::udpRecv 先问网关再问 8.8.8.8。
+   不做这些事：不打开网卡，不发 DHCP，不解析 CNAME 的目标，
+   也不自己计算以太网或 UDP 的校验和。那些仍由 net 完成。
+   多字节字段是大端。读八位组前先看长度，下标大于等于 length 的位置不碰。
+
+   代码组织：
+   1. 导入
+   2. 应答载荷落点
+   3. 八位组读写
+   4. 名字的长度和走查
+   5. 编码
+   6. 解析
+   7. 向一个地址问一次
+   8. 先网关，再公共解析器 */
+
+import dns;
+import net;
+import memory;
+
+/* udpRecv 把载荷抄到调用者窗口的这个位偏移。这里只读抄好的载荷，不重扫以太网头。 */
+const long DnsReplyAt = 200704L;
+
+/* loadOctet 是补码。线上的八位组先与 255 相与。 */
+private deRfun dnsU8(long base, long offset): long {
+  return memory::loadOctet(base + offset * 8L) & 255L;
+}
+
+private deRfun dnsPut(long base, long offset, long value): void {
+  memory::storeOctet(value & 255L, base + offset * 8L);
+}
+
+private deRfun dnsGet16(long base, long offset): long {
+  return dnsU8(base, offset) * 256L + dnsU8(base, offset + 1L);
+}
+
+private deRfun dnsPut16(long base, long offset, long value): void {
+  dnsPut(base, offset, value / 256L);
+  dnsPut(base, offset + 1L, value % 256L);
+}
+
+/* 比较时把 A–Z 收成 a–z。其它八位组原样留下，所以数字和连字符仍要相等。 */
+private deRfun dnsFold(long ch): long {
+  if (ch >= 65L && ch <= 90L) {
+    return ch + 32L;
+  }
+  return ch;
+}
+
+/* 事先量出名字在线上的八位组数，含每个标签的长度字节和最后的根。
+   这一遍不写 buffer。空标签、首尾连字符、非 LDH、标签超过 63、整名超过 255，都返回 -7。
+   成功时 *octets 是这个数。失败时不写 *octets。 */
+private deRfun dnsMeasure(string name, long* octets): long {
+  long count = (long)length(name);
+  if (count < 1L || count > 253L) {
+    return -7L;
+  }
+  long index = 0L;
+  long label = 0L;
+  long wire = 1L;
+  long hyphen = 0L;
+  while (index < count) {
+    long ch = (long)name[index];
+    if (ch == 46L) {
+      if (label < 1L || hyphen == 1L) {
+        return -7L;
+      }
+      wire = wire + 1L + label;
+      label = 0L;
+      hyphen = 0L;
+    } else if (ch == 45L) {
+      if (label == 0L) {
+        return -7L;
+      }
+      hyphen = 1L;
+      label = label + 1L;
+    } else if ((ch >= 48L && ch <= 57L) || (ch >= 65L && ch <= 90L) || (ch >= 97L && ch <= 122L)) {
+      hyphen = 0L;
+      label = label + 1L;
+    } else {
+      return -7L;
+    }
+    if (label > 63L) {
+      return -7L;
+    }
+    index = index + 1L;
+  }
+  if (label < 1L || hyphen == 1L) {
+    return -7L;
+  }
+  wire = wire + 1L + label;
+  if (wire > 255L) {
+    return -7L;
+  }
+  *octets = wire;
+  return 0L;
+}
+
+/* 从 offset 走一个域名。压缩指针的高两位是 11，低 14 位是从报文起点算的偏移。
+   指针只能指向更早的位置，这样自指和互相指向都会停住。跳转超过 16 次也拒绝。
+   *next 是这个名字在报文里占完之后的偏移：跟过指针时停在第一处指针的后面，
+   调用方接着读类型，而不是接着读被指到的那个标签。
+   check 为 1 时，展开后必须和 expect 相同，点号分开标签，大小写不敏感。
+   成功返回 0。失败返回 -7，并且不写 *next。 */
+private deRfun dnsWalk(long base, long length, long offset, long* next, string expect, long check): long {
+  long pos = offset;
+  long resume = -1L;
+  long jumps = 0L;
+  long expectIndex = 0L;
+  long expectLen = 0L;
+  long needDot = 0L;
+  if (check == 1L) {
+    expectLen = (long)length(expect);
+  }
+  while (jumps <= 16L) {
+    if (pos < 0L || pos >= length) {
+      return -7L;
+    }
+    long tag = dnsU8(base, pos);
+    if (tag == 0L) {
+      if (check == 1L && expectIndex != expectLen) {
+        return -7L;
+      }
+      long after = pos + 1L;
+      if (resume >= 0L) {
+        after = resume;
+      }
+      *next = after;
+      return 0L;
+    }
+    if (tag >= 192L) {
+      if (pos + 1L >= length) {
+        return -7L;
+      }
+      long point = (tag - 192L) * 256L + dnsU8(base, pos + 1L);
+      if (point >= pos) {
+        return -7L;
+      }
+      if (resume < 0L) {
+        resume = pos + 2L;
+      }
+      pos = point;
+      jumps = jumps + 1L;
+      if (jumps > 16L) {
+        return -7L;
+      }
+    } else if (tag >= 64L) {
+      return -7L;
+    } else {
+      if (pos + 1L + tag > length) {
+        return -7L;
+      }
+      if (check == 1L) {
+        if (needDot == 1L) {
+          if (expectIndex >= expectLen || (long)expect[expectIndex] != 46L) {
+            return -7L;
+          }
+          expectIndex = expectIndex + 1L;
+        }
+        long step = 0L;
+        while (step < tag) {
+          if (expectIndex >= expectLen) {
+            return -7L;
+          }
+          long got = dnsFold(dnsU8(base, pos + 1L + step));
+          long want = dnsFold((long)expect[expectIndex]);
+          if (got != want) {
+            return -7L;
+          }
+          expectIndex = expectIndex + 1L;
+          step = step + 1L;
+        }
+        needDot = 1L;
+      }
+      pos = pos + 1L + tag;
+    }
+  }
+  return -7L;
+}
+
+deRfun dns::encode(long buffer, string name, long id): long {
+  if (buffer < 0L || buffer % 8L != 0L || id < 0L || id > 65535L) {
+    return -7L;
+  }
+  /* 先量名字。这一步失败就返回，下面的写入还没发生。 */
+  long wire = 0L;
+  if (dnsMeasure(name, &wire) != 0L) {
+    return -7L;
+  }
+  long total = 16L + wire;
+  if (total > dns::PayloadMax) {
+    return -7L;
+  }
+  /* 12 个八位组的头：事务号、RD、一个问题，其余计数是 0。 */
+  dnsPut16(buffer, 0L, id);
+  dnsPut16(buffer, 2L, 256L);
+  dnsPut16(buffer, 4L, 1L);
+  dnsPut16(buffer, 6L, 0L);
+  dnsPut16(buffer, 8L, 0L);
+  dnsPut16(buffer, 10L, 0L);
+  long cursor = 12L;
+  long count = (long)length(name);
+  long index = 0L;
+  while (index < count) {
+    long start = index;
+    while (index < count && (long)name[index] != 46L) {
+      index = index + 1L;
+    }
+    long label = index - start;
+    dnsPut(buffer, cursor, label);
+    long step = 0L;
+    while (step < label) {
+      dnsPut(buffer, cursor + 1L + step, (long)name[start + step]);
+      step = step + 1L;
+    }
+    cursor = cursor + 1L + label;
+    if (index < count) {
+      index = index + 1L;
+    }
+  }
+  dnsPut(buffer, cursor, 0L);
+  cursor = cursor + 1L;
+  /* 类型 A 是 1，类 IN 是 1。 */
+  dnsPut16(buffer, cursor, 1L);
+  dnsPut16(buffer, cursor + 2L, 1L);
+  return cursor + 4L;
+}
+
+deRfun dns::read(long payload, long length, long id, string name, long* ip): long {
+  if (payload < 0L || payload % 8L != 0L || length < 12L || length > 2048L || id < 0L || id > 65535L) {
+    return -7L;
+  }
+  if (dnsGet16(payload, 0L) != id) {
+    return -7L;
+  }
+  /* 标志的最高位是 QR。不到 32768 就是查询，不是给我们的应答。 */
+  long flags = dnsGet16(payload, 2L);
+  if (flags < 32768L) {
+    return -7L;
+  }
+  long opcode = flags / 2048L;
+  if (opcode % 16L != 0L) {
+    return -7L;
+  }
+  /* 低 4 位不是 0：服务器拒绝或失败。结构上不再往下读，也没有 A 记录。 */
+  if (flags % 16L != 0L) {
+    return 1L;
+  }
+  if (dnsGet16(payload, 4L) != 1L) {
+    return -7L;
+  }
+  long answers = dnsGet16(payload, 6L);
+  long next = 0L;
+  if (dnsWalk(payload, length, 12L, &next, name, 1L) != 0L) {
+    return -7L;
+  }
+  if (next + 4L > length) {
+    return -7L;
+  }
+  if (dnsGet16(payload, next) != 1L || dnsGet16(payload, next + 2L) != 1L) {
+    return -7L;
+  }
+  long cursor = next + 4L;
+  long index = 0L;
+  while (index < answers) {
+    long after = 0L;
+    if (dnsWalk(payload, length, cursor, &after, name, 0L) != 0L) {
+      return -7L;
+    }
+    /* 类型、类、TTL、数据长度一共 10 个八位组。不够就是截断。 */
+    if (after + 10L > length) {
+      return -7L;
+    }
+    long kind = dnsGet16(payload, after);
+    long klass = dnsGet16(payload, after + 2L);
+    long rdlen = dnsGet16(payload, after + 8L);
+    long data = after + 10L;
+    if (data + rdlen > length) {
+      return -7L;
+    }
+    if (kind == 1L && klass == 1L) {
+      if (rdlen != 4L) {
+        return -7L;
+      }
+      long host = dnsU8(payload, data) * 16777216L;
+      host = host + dnsU8(payload, data + 1L) * 65536L;
+      host = host + dnsU8(payload, data + 2L) * 256L;
+      host = host + dnsU8(payload, data + 3L);
+      *ip = host;
+      return 0L;
+    }
+    cursor = data + rdlen;
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 向 dst 发一条查询并读第一份合格的 A 记录。
+   地址不是单播、发送失败、超时或应答里没有 A，都返回 -4，不写 *ip。
+   编码失败仍返回 -7。成功返回 1，*ip 是那份 IPv4。 */
+private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long timeoutMs, long* ip): long {
+  if (dst <= 0L || dst >= 4294967295L) {
+    return -4L;
+  }
+  long buffer = home + dns::QueryAt;
+  long size = dns::encode(buffer, name, dns::QueryId);
+  if (size < 0L) {
+    return size;
+  }
+  long sent = net::udpSend(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size);
+  if (sent != net::StatusOk) {
+    return -4L;
+  }
+  long got = net::udpRecv(home, cfg, dns::ClientPort, timeoutMs);
+  if (got < 0L) {
+    return -4L;
+  }
+  if (dns::read(home + DnsReplyAt, got, dns::QueryId, name, ip) == 0L) {
+    return 1L;
+  }
+  return -4L;
+}
+
+deRfun dns::resolve(long home, NetConfig cfg, string name, long timeoutMs, long* ip): long {
+  if (home < 0L || home % 8L != 0L || cfg.ok == 0L || timeoutMs < 0L) {
+    return -7L;
+  }
+  /* 名字不合法就停在这里。网关和 8.8.8.8 都不会收到这一问。 */
+  if (dns::encode(home + dns::QueryAt, name, dns::QueryId) < 0L) {
+    return -7L;
+  }
+  if (dnsAsk(home, cfg, cfg.gateway, name, timeoutMs, ip) > 0L) {
+    return 1L;
+  }
+  /* 网关没给 A 记录。若 ARP 已经记下网关的 MAC，就用它当 8.8.8.8 的下一跳。
+     这只改邻居缓存里的目的，udpSend 仍用本机 MAC 当以太网源。 */
+  long cache = home + net::NeighborCache;
+  long hop = 0L;
+  if (memory::load64(cache) == 1L && memory::load64(cache + 64L) == cfg.gateway) {
+    hop = memory::load64(cache + 128L);
+  }
+  if (hop > 0L) {
+    memory::store64(1L, cache);
+    memory::store64(dns::Public, cache + 64L);
+    memory::store64(hop, cache + 128L);
+    memory::store64(net::NeighborFromFrame, cache + 192L);
+  }
+  if (dnsAsk(home, cfg, dns::Public, name, timeoutMs, ip) > 0L) {
+    return 2L;
+  }
+  return -4L;
+}

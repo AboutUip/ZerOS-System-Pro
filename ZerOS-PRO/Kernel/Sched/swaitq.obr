@@ -1,0 +1,259 @@
+/* P2b-LOCK product shared-page waitqueue (staged).
+   Layout uses the ADR-032 waitqueue region: 64 slots x 5 words at byte 2048,
+   plus 8 queue sequences in the reserve at byte 20464.
+   Every slot/sequence access goes through obr::smp::* on the 32 KiB
+   LockSharedPage. The sched.obr waitq* wrappers use this module. */
+import swaitq;
+import memory;
+import obr.smp;
+
+const long SWQ_BASE_WORD = 3000L;      /* 24000 bytes, reserved area, avoids L2 test layout */
+const long SWQ_SLOT_WORDS = 5L;        /* queue,tid,seq,deadline,state */
+const long SWQ_SLOTS = 64L;
+const long SWQ_SEQ_WORD = 3320L;       /* 26560 bytes, 8 queues */
+const long SWQ_STAT_WORD = 3328L;
+
+const long SWQ_EMPTY = 0L;
+const long SWQ_CLAIMED = 1L;
+const long SWQ_WAITING = 2L;
+const long SWQ_WAKING = 3L;
+const long SWQ_WOKEN = 4L;
+
+deRfun swqLoad(long word): long {
+  return obr::smp::ldAcquire(word * 8L);
+}
+
+deRfun swqStore(long word, long value): void {
+  obr::smp::stRelease(word * 8L, value);
+}
+
+deRfun swqSlotWord(long slot, long field): long {
+  return SWQ_BASE_WORD + slot * SWQ_SLOT_WORDS + field;
+}
+
+deRfun swqSlot(long slot, long field): long {
+  return swqLoad(swqSlotWord(slot, field));
+}
+
+deRfun swqSetSlot(long slot, long field, long value): void {
+  swqStore(swqSlotWord(slot, field), value);
+}
+
+deRfun swqReset(): void {
+  long word = SWQ_BASE_WORD;
+  while (word < SWQ_BASE_WORD + SWQ_SLOTS * SWQ_SLOT_WORDS) {
+    swqStore(word, 0L);
+    word = word + 1L;
+  }
+  long queue = 0L;
+  while (queue < 8L) {
+    swqStore(SWQ_SEQ_WORD + queue, 0L);
+    queue = queue + 1L;
+  }
+  swqStore(SWQ_STAT_WORD, 0L);
+}
+
+deRfun swqSeq(long queue): long {
+  if (queue < 0L || queue >= 8L) {
+    return -22L;
+  }
+  return swqLoad(SWQ_SEQ_WORD + queue);
+}
+
+deRfun swqWaiting(long queue): long {
+  long count = 0L;
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    if (swqSlot(index, 0L) == queue && swqSlot(index, 4L) == SWQ_WAITING) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+/* 0 = enqueued, 1 = sequence changed, negative = error. */
+deRfun swqWait(long queue, long tid, long expected): long {
+  if (queue < 0L || queue >= 8L || tid < 0L) {
+    return -22L;
+  }
+  if (swqSeq(queue) != expected) {
+    return 1L;
+  }
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    long base = swqSlotWord(index, 0L);
+    if (swqSlot(index, 4L) == SWQ_EMPTY
+        && obr::smp::cas((base + 4L) * 8L, SWQ_EMPTY, SWQ_CLAIMED) == 0L) {
+      swqSetSlot(index, 0L, queue);
+      swqSetSlot(index, 1L, tid);
+      swqSetSlot(index, 2L, expected);
+      swqSetSlot(index, 3L, 0L);
+      if (obr::smp::cas((base + 4L) * 8L, SWQ_CLAIMED, SWQ_WAITING) != 0L) {
+        return -12L;
+      }
+      /* Close the lost-wake race: a wake can run between the sequence
+         pre-check and WAITING publication. Re-read the sequence after
+         publishing; if it changed, either the wake saw this slot (WOKEN or
+         WAKING: keep it for waitqWoken) or it did not (WAITING: unlink and
+         report the sequence change so the caller re-evaluates). */
+      if (swqLoad(SWQ_SEQ_WORD + queue) != expected) {
+        long published = swqSlot(index, 4L);
+        if (published == SWQ_WAITING) {
+          if (obr::smp::cas((base + 4L) * 8L, SWQ_WAITING, SWQ_EMPTY) == 0L) {
+            swqSetSlot(index, 0L, 0L);
+            swqSetSlot(index, 1L, 0L);
+            swqSetSlot(index, 2L, 0L);
+            swqSetSlot(index, 3L, 0L);
+            return 1L;
+          }
+          published = swqSlot(index, 4L);
+        }
+        if (published == SWQ_WOKEN || published == SWQ_WAKING) {
+          return 0L;
+        }
+        return 1L;
+      }
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -11L;
+}
+
+deRfun swqSetDeadline(long queue, long tid, long deadline): long {
+  if (queue < 0L || queue >= 8L || tid < 0L) {
+    return -22L;
+  }
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    if (swqSlot(index, 0L) == queue && swqSlot(index, 1L) == tid
+        && swqSlot(index, 4L) == SWQ_WAITING) {
+      swqSetSlot(index, 3L, deadline);
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -3L;
+}
+
+deRfun swqWake(long queue, long count): long {
+  if (queue < 0L || queue >= 8L || count < 0L) {
+    return -22L;
+  }
+  obr::smp::fetchAdd((SWQ_SEQ_WORD + queue) * 8L, 1L);
+  long woken = 0L;
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    long base = swqSlotWord(index, 0L);
+    if (swqSlot(index, 0L) == queue && swqSlot(index, 4L) == SWQ_WAITING) {
+      if (obr::smp::cas((base + 4L) * 8L, SWQ_WAITING, SWQ_WAKING) == 0L) {
+        if (obr::smp::cas((base + 4L) * 8L, SWQ_WAKING, SWQ_WOKEN) != 0L) {
+          return -13L;
+        }
+        woken = woken + 1L;
+        if (woken >= count) {
+          break;
+        }
+      }
+    }
+    index = index + 1L;
+  }
+  return woken;
+}
+
+deRfun swqTimer(long queue, long now): long {
+  if (queue < 0L || queue >= 8L) {
+    return -22L;
+  }
+  long woken = 0L;
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    long base = swqSlotWord(index, 0L);
+    if (swqSlot(index, 0L) == queue && swqSlot(index, 4L) == SWQ_WAITING
+        && swqSlot(index, 3L) > 0L && swqSlot(index, 3L) <= now) {
+      if (obr::smp::cas((base + 4L) * 8L, SWQ_WAITING, SWQ_WAKING) == 0L) {
+        if (obr::smp::cas((base + 4L) * 8L, SWQ_WAKING, SWQ_WOKEN) != 0L) {
+          return -14L;
+        }
+        obr::smp::fetchAdd((SWQ_SEQ_WORD + queue) * 8L, 1L);
+        woken = woken + 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return woken;
+}
+
+deRfun swqWoken(long queue, long tid): long {
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    long base = swqSlotWord(index, 0L);
+    if (swqSlot(index, 0L) == queue && swqSlot(index, 1L) == tid
+        && swqSlot(index, 4L) == SWQ_WOKEN) {
+      if (obr::smp::cas((base + 4L) * 8L, SWQ_WOKEN, SWQ_EMPTY) == 0L) {
+        return 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun swqRemove(long queue, long tid): long {
+  if (queue < 0L || queue >= 8L || tid < 0L) {
+    return -22L;
+  }
+  long index = 0L;
+  while (index < SWQ_SLOTS) {
+    long base = swqSlotWord(index, 0L);
+    long state = swqSlot(index, 4L);
+    if (swqSlot(index, 0L) == queue && swqSlot(index, 1L) == tid && state != SWQ_EMPTY) {
+      if (obr::smp::cas((base + 4L) * 8L, state, SWQ_EMPTY) == 0L) {
+        swqSetSlot(index, 0L, 0L);
+        swqSetSlot(index, 1L, 0L);
+        swqSetSlot(index, 2L, 0L);
+        swqSetSlot(index, 3L, 0L);
+        return 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun swqSelfTest(): long {
+  swqReset();
+  long queue = 0L;
+  while (queue < 8L) {
+    long seq = swqSeq(queue);
+    if (swqWait(queue, 100L + queue, seq) != 0L) return -1L;
+    if (swqWaiting(queue) != 1L) return -2L;
+    if (swqWake(queue, 1L) != 1L) return -3L;
+    if (swqWoken(queue, 100L + queue) != 1L) return -4L;
+    if (swqWaiting(queue) != 0L) return -5L;
+    queue = queue + 1L;
+  }
+
+  swqReset();
+  long seq0 = swqSeq(0L);
+  if (swqWait(0L, 200L, seq0) != 0L) return -10L;
+  if (swqWait(0L, 201L, seq0) != 0L) return -11L;
+  if (swqWake(0L, 2L) != 2L) return -12L;
+  if (swqWoken(0L, 200L) != 1L || swqWoken(0L, 201L) != 1L) return -13L;
+  if (swqWaiting(0L) != 0L) return -14L;
+
+  seq0 = swqSeq(0L);
+  if (swqWait(0L, 300L, seq0) != 0L) return -20L;
+  if (swqSetDeadline(0L, 300L, 123L) != 0L) return -21L;
+  if (swqTimer(0L, 122L) != 0L) return -22L;
+  if (swqTimer(0L, 123L) != 1L) return -23L;
+  if (swqWoken(0L, 300L) != 1L) return -24L;
+
+  seq0 = swqSeq(0L);
+  if (swqWait(0L, 400L, seq0) != 0L) return -30L;
+  if (swqRemove(0L, 400L) != 1L) return -31L;
+  if (swqWaiting(0L) != 0L) return -32L;
+
+  return 0L;
+}

@@ -8,7 +8,7 @@
  * 持有唯一的 ZIRQ1 控制器实例，以及每核的 CPU-local IRQ_ACTIVE/IRQ_NEST/
  * IRQ_MASK。NativeCore 在指令边界调用 peek/pick；trap return 调用 complete。
  * 本模块不实现 device MMIO，也不提供第二条 EOI 路径；EOI 只经过 ZIRQ1 模型的
- * eoiLine。
+ * eoiLine。设备电平只走这一台控制器的 registerLine / raiseLine / lowerLine。
  *
  * M2a 的测试入口是 runCpuIrqTest：只由调试宿主消息调用，不编译进客程序，
  * 不注册 guest opcode。它是 host-only test API，不是协议字段。
@@ -37,6 +37,7 @@ import {
   type IrqWaiter,
   type IrqWaitSnapshot,
 } from "../../Irq/Model/IrqWait.ts";
+import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -620,6 +621,44 @@ export namespace ZerOS {
         return { ok: result.ok, code: result.code };
       }
 
+      /**
+       * 把一条设备电平送进这一台 ZIRQ1。
+       * 还没登记时按电平线登记；已经登记的不改触发方式、优先级和屏蔽。
+       * 只在电平边沿调用 raise 或 lower。一直为高时不再次 raise，避免把风暴计数打上去。
+       * lower 只拉低原始电平。pending 锁存仍按这台控制器原来的电平语义留下，这里不 EOI。
+       */
+      export function noteDeviceLevel(line: number, high: boolean): { ok: boolean; code: string } {
+        const before = controller.lineState(line);
+        if (before === null) {
+          return { ok: false, code: "INVALID_LINE" };
+        }
+        /* (1) 用现有登记口。重复登记会失败，所以只在尚未登记时登记。 */
+        if (!before.registered) {
+          const registered = controller.registerLine(line, { trigger: "level", enabled: true });
+          if (!registered.ok) {
+            return { ok: false, code: registered.code };
+          }
+        }
+        const current = controller.lineState(line);
+        if (current === null || !current.registered) {
+          return { ok: false, code: "NOT_REGISTERED" };
+        }
+        /* (2) 已经是目标电平就停下。解码和挑选都不在这里做。 */
+        if (high) {
+          if (current.asserted) {
+            return { ok: true, code: "OK" };
+          }
+          const raised = controller.raiseLine(line);
+          return { ok: raised.ok, code: raised.code };
+        }
+        if (!current.asserted) {
+          return { ok: true, code: "OK" };
+        }
+        /* (3) 拉低后原始电平不再为高。不另写一条清除 pending 的路径。 */
+        const lowered = controller.lowerLine(line);
+        return { ok: lowered.ok, code: lowered.code };
+      }
+
       function resetCpuIrq(): void {
         controller.reset();
         for (let cpu = 0; cpu < CpuCount; cpu += 1) {
@@ -703,6 +742,7 @@ export namespace ZerOS {
         readonly guestHex?: string;
         readonly zapPageBase?: bigint;
         readonly coreState?: unknown;
+        readonly irqStack?: unknown;
         readonly zapState?: unknown;
         readonly status?: number;
         readonly message?: string;
@@ -713,7 +753,15 @@ export namespace ZerOS {
         readonly waiters?: number;
         readonly rounds?: number;
         readonly elapsedMs?: number;
-        readonly latency?: { readonly min: number; readonly median: number; readonly max: number };
+        readonly latency?: {
+          readonly n?: number;
+          readonly min: number;
+          readonly median: number;
+          readonly max: number;
+          readonly p99?: number;
+        };
+        readonly preempt?: unknown;
+        readonly wake?: unknown;
         readonly perLine?: readonly { readonly cpu: number; readonly line: number; readonly woken: number; readonly code: string; readonly elapsedMs: number }[];
         readonly irqWait?: IrqWaitSnapshot;
         readonly compatOps?: readonly CpuIrqCompatOp[];
@@ -1036,6 +1084,8 @@ export namespace ZerOS {
             let woken = 0;
             let missed = 0;
             const latencies: number[] = [];
+            /* 这一轮 10k 的抢占只从这里开始计，引导阶段的停核不算进负载。 */
+            PreemptLatencyRoot.Hardware.Cpu.resetPreemptSamples();
             for (let index = 0; index < count; index += 1) {
               const armDeadline = Date.now() + 120000;
               while (irqWaitActive(cpu, line) === 0 && Date.now() < armDeadline) {
@@ -1060,11 +1110,16 @@ export namespace ZerOS {
             }
             latencies.sort((left, right) => left - right);
             const middle = Math.floor(latencies.length / 2);
+            const p99Index = latencies.length === 0
+              ? 0
+              : Math.min(latencies.length - 1, Math.max(0, Math.ceil(0.99 * latencies.length) - 1));
             const latency = latencies.length === 0 ? null : {
+              n: latencies.length,
               min: latencies[0]!,
               median: latencies.length % 2 === 0
                 ? (latencies[middle - 1]! + latencies[middle]!) / 2
                 : latencies[middle]!,
+              p99: latencies[p99Index]!,
               max: latencies[latencies.length - 1]!,
             };
             return {

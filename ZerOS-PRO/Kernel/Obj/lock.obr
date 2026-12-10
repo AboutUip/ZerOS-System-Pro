@@ -1,0 +1,46 @@
+/* lockdep 模型：64 个登记锁位，按 class 外→内检查嵌套。
+   违反顺序返回 -35 且不获取；递归/已占用返回 -35/-16。 */
+import lock;
+import slockdep;
+
+/* P2b-LOCK: product lockdep state lives in the 32 KiB LockSharedPage via
+   slockdep.obr. The public lockdep API and LockClass enum are unchanged. */
+deRfun lockdepInit(): long {
+  return sldSelfTest();
+}
+
+deRfun lockdepAcquire(long id, long cls, long owner): long {
+  return sldAcquire(id, cls, owner);
+}
+
+deRfun lockdepRelease(long id, long owner): long {
+  return sldRelease(id, owner);
+}
+
+deRfun lockdepHeld(long id): long {
+  return sldHeld(id);
+}
+
+deRfun lockdepCount(): long {
+  return sldCount();
+}
+
+deRfun lockdepInversions(): long {
+  return sldInversions();
+}
+
+deRfun lockdepEdgeSet(long a, long b): long {
+  return sldEdgeSet(a, b);
+}
+
+deRfun lockdepEdgeClear(long a, long b): long {
+  return sldEdgeClear(a, b);
+}
+
+deRfun lockdepEdgeHas(long a, long b): long {
+  return sldEdgeHas(a, b);
+}
+
+deRfun lockdepCycle3(long a, long b, long c): long {
+  return sldCycle3(a, b, c);
+}

@@ -1,0 +1,67 @@
+/* int 与 long 的 abs、min、max、clamp。
+   abs 对负数取反。min 取较小值，max 取较大值。
+   clamp 小于 low 得到 low，大于 high 得到 high，两边都没超出得到原值。
+   low 大于 high 时，小于 low 得到 low，否则得到 high。 */
+import obr.math;
+
+deRfun obr::math::abs(int value): int {
+  if (value < 0) {
+    return -value;
+  }
+  return value;
+}
+
+deRfun obr::math::abs(long value): long {
+  if (value < 0L) {
+    return -value;
+  }
+  return value;
+}
+
+deRfun obr::math::min(int left, int right): int {
+  if (left < right) {
+    return left;
+  }
+  return right;
+}
+
+deRfun obr::math::min(long left, long right): long {
+  if (left < right) {
+    return left;
+  }
+  return right;
+}
+
+deRfun obr::math::max(int left, int right): int {
+  if (left > right) {
+    return left;
+  }
+  return right;
+}
+
+deRfun obr::math::max(long left, long right): long {
+  if (left > right) {
+    return left;
+  }
+  return right;
+}
+
+deRfun obr::math::clamp(int value, int low, int high): int {
+  if (value < low) {
+    return low;
+  }
+  if (value > high) {
+    return high;
+  }
+  return value;
+}
+
+deRfun obr::math::clamp(long value, long low, long high): long {
+  if (value < low) {
+    return low;
+  }
+  if (value > high) {
+    return high;
+  }
+  return value;
+}

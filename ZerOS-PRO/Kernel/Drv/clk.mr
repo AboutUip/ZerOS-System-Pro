@@ -1,0 +1,53 @@
+/* 时钟窗的布局，以及单调纳秒和 CLOCK_REALTIME 的读口。单位是纳秒，时间源仍是 HostClock。
+   实时钟是单调纳秒加上有符号偏移，上电偏移是 0。
+   比较器的命令、状态和期限偏移也列在这里，设置和读回在 clkdeadline，不另抄一套地址。
+   向量不在这张表里。驱动阶段还没有做完。
+   线性位地址按 volatile int* 的约定，相邻八位组隔 8 位。
+   BarBase 是 ClockWindow.BarBaseBytes 乘 8。座位若改基址，这个位地址必须一起改。 */
+enum ClkResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+enum ClkMmio: long {
+  BarBase = 30098849792L,
+  Octet = 8
+}
+
+/* 字节偏移相对窗口起点。顺序跟定时器寄存器块一致，这里不另排一套。
+   核数、向量、选核和模式不在表里：这一刀不改它们，也不投递向量。
+   实时钟在前，有符号偏移在后。 */
+enum ClkReg: long {
+  Magic = 0,
+  Version = 4,
+  Command = 24,
+  Status = 28,
+  CountLo = 32,
+  CountHi = 36,
+  DeadlineLo = 40,
+  DeadlineHi = 44,
+  RealtimeLo = 48,
+  RealtimeHi = 52,
+  OffsetLo = 56,
+  OffsetHi = 60
+}
+
+enum ClkMagic: long {
+  Zclk = 0x4b4c435a
+}
+
+enum ClkVersion: long {
+  Major = 1,
+  Shift = 16,
+  Mask = 65535
+}
+
+/* 低半字采样会锁存整条 64 位。高半字用乘上这一档拼回去，不用会截成 32 位的移位。 */
+enum ClkHalf: long {
+  Scale = 4294967296L,
+  Mask = 4294967295L
+}
+
+deRfun clkMonotonic(long* count): long;
+/* 低半字先读并锁存整条纳秒，高半字用这份锁存。结果是拼好的 64 位。 */
+deRfun clkRealtime(long* count): long;

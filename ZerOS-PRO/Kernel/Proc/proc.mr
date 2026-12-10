@@ -1,130 +1,148 @@
-/* 进程层。任务表在 task.obr，客核堆池在 pool.obr，信号和等待在 sig.obr。 */
-
-/* 一颗核心上的任务。空、正在跑、时间片用尽、等着、已经停机、等父任务收尸。 */
-enum TaskState: long { Empty, Running, Ready, Sleeping, Stopped, Zombie }
-
-/* 凭证。euid 为 0 的是根。cap 的最低位是管理权，能装入和卸下。 */
+/* P2a Process/Thread skeleton：字段按 ADR-004/005、Sync-Contract §1/§7。
+   P2a.2 先冻结对象字段；Mm 仍以句柄表示，页表/分配器在 P2a.2 后接入。 */
 struct Cred {
   long uid;
   long gid;
   long euid;
   long egid;
+  long capsPermitted;
+  long capsEffective;
+  long capsInheritable;
+  long capsBounding;
+  long refs;
 }
 
-/* 这块核心的地址空间。heap 是可分配区的起点，brk 是下一次递增的位置。 */
-struct Mm {
-  long origin;
-  long length;
-  long brk;
-  long freeHead;
-  long heap;
+struct Files {
+  long refs;
+  long maxFds;
+  long fdTable;
 }
 
-/* 19 个 64 位字。taskStride 必须等于 19×64。改字段时两处一起改。cwd 是当前目录。sig 从第 1 号信号起，每位一个信号。code 是退出码。waitFor 为 0 表示没在等，-1 表示等任意子任务，正数是指定的 pid。held 为 0 表示还没进槽。大于 0 时，槽号是 held 减 1，槽号不必等于任务表下标。 */
-struct Task {
+struct Sighand {
+  long refs;
+  long handlerTable;
+}
+
+struct Signal {
+  long refs;
+  long pending;
+  long groupExit;
+  long groupExitCode;
+  long live;
+}
+
+struct Rlimits {
+  long refs;
+  long nprocSoft;
+  long nprocHard;
+  long asSoft;
+  long asHard;
+}
+
+struct Process {
   long pid;
   long ppid;
+  long pgid;
+  long sid;
   long state;
-  long core;
+  long exitCode;
+  long exitSignal;
+  long mm;
+  Files files;
   Cred cred;
-  Mm mm;
-  long cap;
-  long cwd;
-  long sig;
-  long code;
-  long waitFor;
-  long held;
+  Sighand sighand;
+  Signal signal;
+  Rlimits rlimits;
+  long didExec;
 }
 
-deRfun taskLimit(): long;
-deRfun slotLimit(): long;
-deRfun slotPick(long index): long;
-deRfun slotHold(long index): long;
-deRfun poolGrow(long core, long extra): long;
-deRfun poolGive(long core, long origin, long span): void;
-deRfun heapOf(long core): long;
-/* 全局任务池。从映射区之后到兼容尾区之前。 */
-deRfun taskPoolTake(long need): long;
-deRfun taskPoolGive(long origin, long span): void;
-deRfun legacyRegionBits(): long;
-deRfun largeRegionBits(): long;
-deRfun taskRelease(long index): void;
-deRfun taskDropZombie(long core): long;
-deRfun taskScanEnd(): long;
-deRfun kFloor(): long;
-deRfun kSpan(): long;
-deRfun kSlot(): long;
-deRfun kArena(long core): long;
-deRfun kSupervisor(): long;
-/* 兼容尾区起点，由 MachineSpec 派生。 */
-deRfun kCompatTail(): long;
-/* 编译器 Layout.hpp 的 kSp 在 0 号核上的位地址，由 MachineSpec 派生。 */
-deRfun kCompilerSp(): long;
-deRfun taskStride(): long;
-deRfun tableBase(): long;
-deRfun taskAt(long index): Task*;
-deRfun taskFind(long core): long;
-/* 系统调用归属的任务。清扫变体在核上跑时，taskFind 会先看见同核的父任务；
-   这里按清扫标记返回正在被清扫的那一格，fd 表和窗口才不会记到父任务身上。 */
-deRfun taskCaller(long core): long;
-deRfun taskCount(long core): long;
-deRfun taskReady(long core, long except): long;
-/* 同一档从 except 的下一格绕圈。best 是这一核上就绪任务的最高档。 */
-deRfun taskReadyRank(long core, long except, long rank): long;
-deRfun taskBestRank(long core, long except): long;
-deRfun taskPrefer(long core, long except): long;
-deRfun rankGet(long index): long;
-deRfun rankSet(long index, long rank): void;
-/* 改状态之前调用。只在可运行和不可运行之间进出时，调整空转用的计数。 */
-deRfun taskAccount(long index, long next): void;
-deRfun rankPublish(long core): void;
-/* 按当前有没有前台任务，把消息上限写成 16MB 或 256MB。相同的值不重写。 */
-deRfun spanPublish(): void;
-deRfun taskClear(): void;
-deRfun reserveOne(): void;
-deRfun taskDrop(long core): void;
-deRfun nextPid(): long;
-deRfun taskSpawn(long core, long pid, long uid, long gid, long cap, long state): long;
-/* 这颗核当前占着核的任务。直接读运行槽，不在共享核上扫表猜。 */
-deRfun taskCurrent(long core): long;
-/* 统一区域派生：cap 的高位决定 window/global，mm.origin/length 是主段。 */
-deRfun taskSpawnRegion(long core, long pid, long uid, long gid, long cap, long state, long origin, long length, long heap): long;
-/* 窗口任务不向核心堆池领 heap。origin 是任务窗口，heap 是窗口内堆起点。 */
-deRfun taskSpawnWindow(long core, long pid, long uid, long gid, long cap, long state, long origin, long length, long heap): long;
-deRfun handFdsWindow(long fromTask, long toTask): void;deRfun taskAllows(long core, long service): long;
-deRfun taskByPid(long pid): long;
-deRfun sigRaise(long caller, long pid, long sig): long;
-deRfun sigTake(long caller): long;
-deRfun sigPendingKill(long core): long;
-deRfun sigKillIndex(long core): long;
-deRfun procExit(long core, long code): void;
-/* 按任务下标收：同核共享时受害任务可能在槽里，不挂在核上（schedSweep 的待杀扫描用）。 */
-deRfun procExitAt(long index, long code): void;
-/* M2 触发点 (d)（2026-11-06）：reap(task)——放弃任务前把上下文装回一次，从 __dtor_sweep 清扫。
-   清扫中的僵尸按未退出处理（sweepHolds），清扫完成由 procSwept 交回；清扫中的核不换人（sweepBusy）。 */
-deRfun procRelease(long index): long;
-deRfun reapIndex(long index): void;
-deRfun procSwept(long core): void;
-deRfun sweepBusy(long core): long;
-deRfun sweepHolds(long index): long;
-/* 宿主观测：把一个任务事件写成 4416 的单个 64 位诊断字。地址记在 Bios.obr。不改任务结构。 */
-deRfun diagTask(long kind, long a, long b, long c): void;
-deRfun procWait(long caller, long home): long;
-/* 有人正等子进程时停掉那个子进程并返回 1，否则返回 0。退出码 130。
-   停掉之后先不叫醒外壳。控制台倒掉环里的输出，再调用 breakDeliver。 */
-deRfun procBreak(): long;
-deRfun breakDeliver(): void;
-deRfun procCollect(): void;
-/* 没有正在跑、也没有在槽里等着上的任务时返回 1。调度可以先不向宿主询问。 */
-deRfun schedIdle(): long;
-/* 有就绪任务时返回 1。没有时监督核不必每圈扫表。 */
-deRfun schedWork(): long;
-/* 任务计数。1/5/2/7 调整正在跑、就绪、前台、僵尸；3/6/0/8 读取；4 清零。 */
-deRfun runLedger(long mode, long delta): long;
-/* 服务 32。把调用者的 uid、gid、euid、egid 写到 +128、+192、+256、+320。 */
-deRfun doIdent(long caller, long home): long;
-/* 服务 33。从 +128 的下标起找下一个仍占着的任务。没有则回复 2。
-   找到时回复 0，+192 是这份下标，+320 是下一份要试的下标。
-   字节区 12 个字：pid、ppid、状态、核心、uid、gid、euid、egid、地址空间起点、长度、档、名字长度。
-   名字八位组从第 12 个字之后开始，最多 32 个。状态 1 正在跑，2 就绪，3 在等，4 停住，5 僵尸。 */
-deRfun doTask(long caller, long home): long;
+struct Thread {
+  long tid;
+  long pidVisible;
+  long state;
+  Process* process;
+  long ksp;
+  long currentPtRegs;
+  long trapFrame;
+  long tls;
+  long clearChildTid;
+  long preemptCount;
+  long needResched;
+}
+
+deRfun procInit(): long;
+deRfun procCurrentPid(): long;
+deRfun procSetCurrent(long pid): long;
+deRfun procFdTable(long pid): long;
+deRfun procBindCore(long pid, long core): long;
+deRfun procCore(long pid): long;
+deRfun procByCore(long core): long;
+deRfun procSpawn(long ppid, long core, long fdTable): long;
+deRfun procSetWait(long pid, long statusAt): long;
+deRfun procWaiting(long pid): long;
+deRfun procExitNotify(long pid, long code, long* parentPid): long;
+deRfun procFreeCore(long core): long;
+deRfun procPpid(long pid): long;
+/* 进程表只读视图：index 是第 N 个存活/僵尸槽。 */
+deRfun procCount(): long;
+deRfun procRead(long index, long address): long;
+deRfun procUid(long pid): long;
+deRfun procEuid(long pid): long;
+deRfun procGid(long pid): long;
+deRfun procEgid(long pid): long;
+deRfun procUmask(long pid, long mode, long set): long;
+deRfun procSetUid(long pid, long uid, long gid): long;
+/* 任意 uid/gid 变更；仅 auth login_commit 的 token 路径使用。 */
+deRfun procSetUidForced(long pid, long uid, long gid): long;
+deRfun procRootCaps(): long;
+deRfun procCapsPermitted(long pid): long;
+deRfun procCapsEffective(long pid): long;
+deRfun procCapsBounding(long pid): long;
+deRfun procSetCaps(long pid, long permitted, long effective): long;
+deRfun procCap(long pid, long bit): long;
+deRfun procSignal(long pid, long sig): long;
+/* 向整个进程组投递；用于 pty line discipline 的 SIGINT/SIGTSTP/SIGQUIT。 */
+deRfun procSignalGroup(long pgid, long sig): long;
+deRfun procTakeSignal(long pid): long;
+deRfun procSignalPending(long pid): long;
+deRfun procSetSignalMask(long pid, long mask): long;
+deRfun procSignalMask(long pid): long;
+deRfun procSignalIgnore(long pid, long sig, long action): long;
+deRfun procSignalIgnored(long pid, long sig): long;
+deRfun procSignalHandled(long pid, long sig): long;
+deRfun procTakeUnhandledSignal(long pid): long;
+deRfun procClearSignal(long pid, long sig): long;
+deRfun procPgid(long pid): long;
+deRfun procSetPgid(long pid, long pgid): long;
+deRfun procSid(long pid): long;
+deRfun procSetSid(long pid): long;
+deRfun procCwd(long pid): long;
+deRfun procSetCwd(long pid, long node): long;
+/* 用户指针检查：address/count 是字节地址；必须落在该进程的 bound 窗口内。 */
+deRfun procUserAccessOk(long pid, long address, long count): long;
+deRfun procUserCStringOk(long pid, long address, long max): long;
+/* 控制终端：节点索引；-1 表示没有 ctty。/dev/tty 与 TIOCSCTTY 使用。 */
+deRfun procCtty(long pid): long;
+deRfun procSetCtty(long pid, long node): long;
+deRfun threadCapacity(): long;
+deRfun threadCreate(long pid): long;
+deRfun threadExit(long tid): long;
+deRfun threadCount(long pid): long;
+deRfun threadTotal(): long;
+/* P2b-AFF：用户核 1..7；core0 是管理核，不是用户放置目标。 */
+deRfun procUserCoresOnline(): long;
+deRfun threadPrimary(long pid): long;
+deRfun threadAffinity(long tid): long;
+deRfun threadCore(long tid): long;
+deRfun threadState(long tid): long;
+deRfun threadQueued(long tid): long;
+deRfun threadSelector(long pid, long value): long;
+deRfun threadMaskValid(long mask): long;
+deRfun threadChooseCore(long mask): long;
+deRfun threadSetAffinity(long tid, long mask): long;
+deRfun threadMigrate(long tid, long core): long;
+deRfun threadSetState(long tid, long state): long;
+deRfun procFork(long parent): long;
+deRfun procExit(long pid, long code): long;
+deRfun procWait(long parent): long;
+deRfun procWaitStatus(): long;

@@ -1,0 +1,63 @@
+/* 沙盒替身。只和 session-pid.obr 一起编，不是库，也不进客根。
+   真实部署里进程号由 obr.sys 的 invoke 发出系统调用 151。这里不发。
+   号码是 151 时：下标 0 在字节偏移 0 写下进程号 1000 并交回 0，下标 7 写下 3 并交回 0。
+   下标 0 的其余六个字写成不是 1000 的数。pid 若读错偏移，pid(0) 就对不上 1000。
+   下标 7 的用户号写成 1000。pid(7) 若得到 1000，例子不接受。
+   两槽的状态字都写成 0。状态不是 1 时，这一份进程号仍然交回。
+   下标 -1 和下标 8 交回 -22，不写这七个字，不让 pid 成功。
+   字节地址必须是 bytes(home()) / 8。home 在这份沙盒里是 0。
+   别的号码不是这次读取。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒把界限起点定在 0，字节区落在原生缓冲里。真实 home 不在这份映像里取。 */
+  return 0L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  if (nr != 151L) {
+    return -1L;
+  }
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  if (a1 != expect) {
+    return -1L;
+  }
+  /* 小于 0 或大于 7 都是 -22。-1 和 8 在这里。不写七个字，pid 不能成功。 */
+  if (a0 < 0L || a0 > 7L) {
+    return -22L;
+  }
+  /* 这份替身只种下标 0 和下标 7。例子不读其余槽。 */
+  if (a0 != 0L && a0 != 7L) {
+    return -22L;
+  }
+  long bit = a1 * 8L;
+  if (a0 == 0L) {
+    *(long*)bit = 1000L;
+    *(long*)(bit + 64L) = 3L;
+    *(long*)(bit + 128L) = 16L;
+    *(long*)(bit + 192L) = 24L;
+    *(long*)(bit + 256L) = 0L;
+    *(long*)(bit + 320L) = 40L;
+    *(long*)(bit + 384L) = 48L;
+    return 0L;
+  }
+  *(long*)bit = 3L;
+  *(long*)(bit + 64L) = 1000L;
+  *(long*)(bit + 128L) = 17L;
+  *(long*)(bit + 192L) = 25L;
+  *(long*)(bit + 256L) = 0L;
+  *(long*)(bit + 320L) = 41L;
+  *(long*)(bit + 384L) = 49L;
+  return 0L;
+}

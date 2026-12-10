@@ -1,0 +1,36 @@
+/* 在一段正文里找另一段从哪一个标量开始。
+   调用方只给两份字符串，不写 home，也不写八位组。
+   这一文件不打开文件，不读目录，不改工作目录。
+   不 import obr.sys、obr.os 或 memory，也不改别的库的签名。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同，不按 UTF-8 八位组比。
+   空的要找段，对不上，或它比正文长，是这一片自己的 Missing。
+   交回的是第一处。后面还有一处也不再交。
+   一段要找的内容很短，一次调用里做完，不按标量让出。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.find;
+
+@Fails deRfun obr::find::at(string text, string needle): long {
+  /* (1) 空的要找段没有起点。先在这里停。
+     不去 sub，也不按下标读。空串切出来会和 "" 相等，那是成功，这一片要的是 Missing。 */
+  long textCount = (long)length(text);
+  long needleCount = (long)length(needle);
+  if (needleCount == 0L) {
+    throw fail.of(obr::find::Status::Missing);
+  }
+  /* (2) 要找的那段比正文长，正文里放不下。
+     先在这里停。越界会变成失败码 1，这一片要的是 Missing。 */
+  if (needleCount > textCount) {
+    throw fail.of(obr::find::Status::Missing);
+  }
+  /* (3) 从下标 0 起，每次取同样多个标量，用字符串 == 比较。
+     字符串 == 按 Unicode 标量比：同一内容相等，标量不同就是没对上。
+     对上就交回这一处，不再往后找。载荷用已有的 sub，一次搬走。 */
+  long last = textCount - needleCount;
+  for (long start = 0L; start <= last; start = start + 1L) {
+    if (text.sub(start, needleCount) == needle) {
+      return start;
+    }
+  }
+  throw fail.of(obr::find::Status::Missing);
+}

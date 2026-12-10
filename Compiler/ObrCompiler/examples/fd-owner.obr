@@ -1,0 +1,136 @@
+/* 改一个文件描述符背后的文件的用户和组。
+   沙盒替身只接受系统调用 73，并且后三个参数都是 0。别的号码不是这次调用。
+   起始时描述符 1 开着，记下的用户是 0，组是 0。调用者有效用户是 0，能力位 0 是置上的，节点不受保护。
+   描述符 2 没有文件节点。描述符 3 受保护，能力位 35 是清的。
+   owner(1, 7, 8) 交回 0，记下用户 7、组 8。这一例不抛。
+   owner(1, 0, 0) 交回 0，记下用户 0、组 0。0 是真的。这一例不抛。
+   owner(2, 7, 8) 交回 -9，什么都不记。必须是 Denied，号码 -1。描述符 1 仍是用户 0、组 0。
+   owner(1, -1, 8) 交回 -9，什么都不记。负数用户原样送进调用。必须是 Denied，号码 -1。描述符 1 仍是 0 和 0。
+   owner(1, 7, -1) 交回 -9，什么都不记。负数组原样送进调用。必须是 Denied，号码 -1。描述符 1 仍是 0 和 0。
+   这之后调用者有效用户是 7，能力位 0 是清的。
+   owner(1, 4, 5) 交回 -1，什么都不记。必须是 Denied，号码 -1。描述符 1 仍是 0 和 0。
+   owner(3, 4, 5) 交回 -13，什么都不记。必须是 Guarded，号码 65。描述符 1 仍是 0 和 0。
+   原来的 -9、-1、-13 不能交出去。不收成 Full，也不收成 Argument。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-owner.obr examples/fd-owner-host.obr lib/obr.fd.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-owner.obr lib/obr.fd.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 描述符 1，用户 7，组 8。成功不抛。内核记下 7 和 8。 */
+    obr::fd::owner(1L, 7L, 8L);
+  } catch (fail bad) {
+    return 1;
+  }
+  try {
+    /* 用户 0、组 0 是真的，必须成功交回，不能抛。 */
+    obr::fd::owner(1L, 0L, 0L);
+  } catch (fail bad) {
+    return 2;
+  }
+  try {
+    /* 描述符 2 没有文件节点。交回 -9，必须收成 Denied。原来的 -9 不能交出去。 */
+    obr::fd::owner(2L, 7L, 8L);
+    return 3;
+  } catch (fail bad) {
+    if (bad.code == -9L) {
+      return 4;
+    }
+    if (bad.code != -1L) {
+      return 5;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 6;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument || status == obr::fd::Status::Guarded) {
+      return 7;
+    }
+  }
+  try {
+    /* -1 原样送进去。调用前不拒绝。内核交回 -9，必须收成 Denied。什么都不记。 */
+    obr::fd::owner(1L, -1L, 8L);
+    return 8;
+  } catch (fail bad) {
+    if (bad.code == -9L) {
+      return 9;
+    }
+    if (bad.code != -1L) {
+      return 10;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 11;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument || status == obr::fd::Status::Guarded) {
+      return 12;
+    }
+  }
+  try {
+    /* 组 -1 原样送进去。调用前不拒绝。内核交回 -9，必须收成 Denied。什么都不记。 */
+    obr::fd::owner(1L, 7L, -1L);
+    return 13;
+  } catch (fail bad) {
+    if (bad.code == -9L) {
+      return 14;
+    }
+    if (bad.code != -1L) {
+      return 15;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 16;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument || status == obr::fd::Status::Guarded) {
+      return 17;
+    }
+  }
+  try {
+    /* 调用者有效用户已经是 7，能力位 0 是清的。交回 -1，必须收成 Denied。什么都不记。 */
+    obr::fd::owner(1L, 4L, 5L);
+    return 18;
+  } catch (fail bad) {
+    if (bad.code != -1L) {
+      return 19;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Denied) {
+      return 20;
+    }
+    if (status == obr::fd::Status::Full || status == obr::fd::Status::Argument || status == obr::fd::Status::Guarded) {
+      return 21;
+    }
+  }
+  try {
+    /* 描述符 3 受保护，能力位 35 是清的。交回 -13，必须收成 Guarded，号码 65。
+       原来的 -13 不能交出去。不收成 Denied，也不收成 Full，也不收成 Argument。 */
+    obr::fd::owner(3L, 4L, 5L);
+    return 22;
+  } catch (fail bad) {
+    if (bad.code == -13L) {
+      return 23;
+    }
+    if (bad.code != 65L) {
+      return 24;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Guarded) {
+      return 25;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Full || status == obr::fd::Status::Argument) {
+      return 26;
+    }
+  }
+  return 0;
+}

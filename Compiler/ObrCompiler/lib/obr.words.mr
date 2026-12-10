@@ -1,0 +1,53 @@
+/* 开发者把一行命令拆成 array[string]，也可以把若干段接成一个字符串。
+   不替换 obr.in、obr.args、obr.id：它们已有的入口签名保持原样。
+   也不改 obr.sys、obr.proc、obr.os、obr.io、obr.path。
+   入参是一行字符串，或已经拆好的各段，不是窗口里的八位组，调用方不传 home。
+   下标 0 是第一个词，后面是后续参数。
+   split 不做引号、管道和后台符号。
+   quote 只认成对的双引号。竖线、&、单引号和反斜杠仍留在词里。
+   squote 只认成对的单引号。双引号、竖线、& 和反斜杠仍留在词里。
+   quotes 同一行里两种引号都认。正在用的那一种配上对之前，另一种引号是内容。
+   没配上的仍是 Unclosed。竖线和 & 仍留在词里。
+   join 把间隔放在段与段之间，两头不加。空段不丢掉。这里不解析引号、竖线和 &。
+   接字符串不因长度失败，这一片不设 TooLong。
+   split、quote、squote、quotes 的签名和行为不变。
+   这一片不是整库升级，也不重写 shell。 */
+namespace obr {
+namespace words {
+/* quote、squote 和 quotes 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Unclosed 是 17：这一对引号没有配上。quote 用它表示双引号，squote 用它表示单引号。
+   quotes 用它表示任何一种没有配上的引号，不另起一个名字。
+   17 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把 17 拼成负数。 */
+enum Status : long {
+  Unclosed = 17
+}
+/* 按空白切开。空格、制表、换行、回车是分隔，连续的算一个。
+   开头和结尾的空白丢掉。空行，或只有这些空白，长度是 0。
+   引号、竖线和 & 原样留在词里。失败不会发生：没有词也是一份空数组。 */
+deRfun split(string line): array[string];
+/* 按空白切开，并让成对双引号里的空白留在同一个词里。
+   引号本身不留在结果里。引号外面没有空白时，两边的文本是同一个词。
+   一对空引号是一个空词。引号没有配上对是 Unclosed，调用方用 try 接。
+   竖线、&、单引号和反斜杠原样留在词里。 */
+@Fails deRfun quote(string line): array[string];
+/* 按空白切开，并让成对单引号里的空白留在同一个词里。
+   引号本身不留在结果里。引号外面没有空白时，两边的文本是同一个词。
+   一对空引号是一个空词。单引号没有配上对是 Unclosed，调用方用 try 接。
+   双引号、竖线、& 和反斜杠原样留在词里。quote 的签名和行为不变。 */
+@Fails deRfun squote(string line): array[string];
+/* 同一行里，成对的单引号和成对的双引号都让里面的空白留在同一个词里。
+   引号本身不留在结果里。正在用的那一种配上对之前，另一种引号是内容，留在词里。
+   引号外面仍按空白切开。引号外面没有空白时，两边的文本是同一个词。
+   一对空引号是一个空词。任何一种引号没有配上对都是 Unclosed，调用方用 try 接。
+   竖线、& 和反斜杠原样留在词里。split、quote、squote 的签名和行为不变。 */
+@Fails deRfun quotes(string line): array[string];
+/* 把 parts 按顺序接成一个字符串，段与段之间放上 gap，两头不加。
+   只有一段时就是这一段，不加间隔。空数组是空字符串。gap 是空字符串时，各段直接接上。
+   空段不丢掉：join 收到 "a"、""、"b" 且间隔是逗号时，结果是 a,,b。
+   引号、竖线和 & 留在段里，这里不解析，也不按空白切开。
+   这一条不失败。长度再长也不另设状态，不设 TooLong。
+   split、quote、squote、quotes 的签名和行为不变。 */
+deRfun join(array[string] parts, string gap): string;
+}
+}

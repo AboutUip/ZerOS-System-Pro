@@ -220,6 +220,20 @@ export namespace ZerOS {
       export const NativeEscapeSmpAdd = 61;
 
       /**
+       * 成块搬运。四个寄存器：结果、目的位地址、源位地址、八位组个数。
+       * 个数为 0 时结果是 0。个数为负或大于 268435456 时结果是 -22，不写存储。
+       * 否则一条指令搬完这个个数。客核心可以执行。搬完停在下一条。
+       */
+      export const NativeEscapeMove = 62;
+
+      /**
+       * 数组元素位地址。三个寄存器字节：结果、数组、下标。
+       * 结果字节的第 7 位为 0 时，越界把 rax 写成 -1 并停止；为 1 时不停止，把 rdi（ZAP 的 r1）写成 0 或 1。
+       * 客核心可以执行。空指针停止且不改寄存器。成功才把元素位地址写入结果。
+       */
+      export const NativeEscapeAidx = 63;
+
+      /**
        * 这条转义后面固定有几个寄存器编号。
        * 没有计数字节。未登记的编号返回空，调用方必须失败且不改指令指针。
        */
@@ -297,6 +311,7 @@ export namespace ZerOS {
           || opcode === NativeEscapeFill
           || opcode === NativeEscapeIpiSend
           || opcode === NativeEscapeSmpCas
+          || opcode === NativeEscapeMove
         ) {
           return 4;
         }

@@ -1,0 +1,4 @@
+/* 无参入口。不读参数块，返回 7。 */
+deRfun main(): int {
+  return 7;
+}

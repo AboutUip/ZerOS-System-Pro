@@ -143,6 +143,7 @@ void Checker::checkExprFnCall(Expr& expr, bool prepared) {
     Expr want;
     fillDesc(want, desc);
     if (mode != ParamMode::None) {
+      if (mapSubscript(argument)) fail("map 下标不能当 out/ref 实参");
       if (!assignableLValue(argument)) fail("out/ref 形参的实参必须是可赋值左值");
       if (argument.type != want.type || argument.typeName != want.typeName) {
         fail("out/ref 形参的实参类型要一致：" + typeText(argument.type, argument.typeName, argument.alt, argument.altName)
@@ -151,6 +152,7 @@ void Checker::checkExprFnCall(Expr& expr, bool prepared) {
       continue;
     }
     if (!fits(argument, want.type, want.typeName, want.alt, want.altName, ParamMode::None, want.pointee, want.volatilePointee)) {
+      rejectForeignEnum(want.typeName, want.type, argument.typeName, argument.type);
       fail("函数指针调用的实参类型不一致：" + typeText(argument.type, argument.typeName, argument.alt, argument.altName)
         + " 对 " + desc);
     }

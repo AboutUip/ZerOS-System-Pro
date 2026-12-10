@@ -24,7 +24,21 @@ std::string Generator::fresh(const std::string& prefix) { return prefix + std::t
 int Generator::frameBits() const { return (words_ + kTemps) * 64; }
 
 void Generator::frameBase() {
+    /* IRQ 入口的帧基址在 rbx（irq.hold 从 r1 抄入）。不能再读线程的 kFrame。 */
+    if (irqFrame_) {
+      emit("irq.frame");
+      return;
+    }
     emit("load.64 r4, " + std::to_string(kFrame));
+  }
+
+void Generator::emitLea(int dest, int base, long long bits) {
+    if (bits < -2147483648LL || bits > 2147483647LL) {
+      emit("place r5, " + std::to_string(bits));
+      emit("add r" + std::to_string(dest) + ", r" + std::to_string(base) + ", r5");
+      return;
+    }
+    emit("lea r" + std::to_string(dest) + ", r" + std::to_string(base) + ", " + std::to_string(bits));
   }
 
 void Generator::address(int slot) {
@@ -36,8 +50,7 @@ void Generator::address(int slot) {
       return;
     }
     if (!frameHeld_) frameBase();
-    emit("place r5, " + std::to_string(slot * 64));
-    emit("add r5, r4, r5");
+    emitLea(5, 4, static_cast<long long>(slot) * 64);
     frameHeld_ = true;
   }
 
@@ -53,13 +66,14 @@ void Generator::emitStore(TypeKind type, bool volatileAccess) {
     else emit(std::string(head) + "64 r0, r5");
   }
 
-void Generator::emitLoad(TypeKind type, bool volatileAccess) {
+void Generator::emitLoad(TypeKind type, bool volatileAccess, int dest) {
     const char* head = volatileAccess ? "vld." : "ldi.";
-    if (type == TypeKind::Float || type == TypeKind::Double) emit(std::string(head) + "f64 r0, r5");
-    else if (type == TypeKind::Short) emit(std::string(head) + "16 r0, r5");
-    else if (type == TypeKind::Int || type == TypeKind::Char) emit(std::string(head) + "32 r0, r5");
-    else if (type == TypeKind::Long || type == TypeKind::Ptr || type == TypeKind::Interface || type == TypeKind::String) emit(std::string(head) + "64 r0, r5");
-    else emit(std::string(head) + "64 r0, r5");
+    const std::string reg = "r" + std::to_string(dest) + ", r5";
+    if (type == TypeKind::Float || type == TypeKind::Double) emit(std::string(head) + "f64 " + reg);
+    else if (type == TypeKind::Short) emit(std::string(head) + "16 " + reg);
+    else if (type == TypeKind::Int || type == TypeKind::Char) emit(std::string(head) + "32 " + reg);
+    else if (type == TypeKind::Long || type == TypeKind::Ptr || type == TypeKind::Interface || type == TypeKind::String) emit(std::string(head) + "64 " + reg);
+    else emit(std::string(head) + "64 " + reg);
   }
 
 void Generator::emitZap(const std::string& body, int startLine) {

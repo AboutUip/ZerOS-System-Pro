@@ -1,0 +1,31 @@
+/* 只读 ZDMA1 窗口的 32 位 MAGIC，判断是不是 ZBAR。
+   不写寄存器，不排描述符环，不敲门铃，不打开 DMA_ENABLE，不动 HEAD、TAIL、IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+
+/* MAGIC 是 MMIO。同一地址要逐次读，不能被合并成一次。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝，身份就变成总线错误。 */
+deRfun dmaidLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 字节偏移换成位距后再加到窗口位址上。偏移 0 仍然是窗口起点，不另选一个基址。 */
+deRfun dmaidAt(long byteOffset): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmaidLoad(base + byteOffset * step);
+}
+
+/* 窗口对不上就关闭。只读一次，不空等设备出现，也不写任何寄存器。
+   调用方要看见读到的字，所以对不上也原样留下，不改成 0。 */
+deRfun dmaidIdentify(long* seen): long {
+  long magic = dmaidAt((long)DmaidReg::Magic);
+  long want = (long)DmaidMagic::Zbar;
+  *seen = magic;
+  if (magic != want) {
+    return (long)DmaidResult::Closed;
+  }
+  return (long)DmaidResult::Ok;
+}

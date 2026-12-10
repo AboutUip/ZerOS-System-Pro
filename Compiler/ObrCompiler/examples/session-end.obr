@@ -1,0 +1,62 @@
+/* 开发者按会话表的原始下标读出结束毫秒。
+   沙盒替身在系统调用 151 上：下标 0 在字节偏移 48 写 3200 并交回 0，下标 7 写 4800 并交回 0。
+   下标 7 的其余六个字都写成 3200。结束毫秒 3200 只属于下标 0。
+   下标 7 若得到 3200，就不是这一槽的结束毫秒。
+   下标 -1 和下标 8 交回 -22，end 必须失败，而且是 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 count，不改 pid，不改 user，不改 tty，不改 sid，不改 state，不改 start，也不改已有签名。只取字节偏移 48 的那个字。
+   0 若写在这一偏移，也是要交回的时间，例子这一次核对的是 3200 和 4800。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/session-end.obr examples/session-end-host.obr lib/obr.session.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -o 沙盒映像
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/session-end.obr lib/obr.session.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o 链接映像 */
+#VERSION 2
+import obr.session;
+
+deRfun main(): int {
+  try {
+    long first = obr::session::end(0L);
+    if (first != 3200L) {
+      return 2;
+    }
+    long seventh = obr::session::end(7L);
+    /* 结束毫秒 3200 只属于下标 0。下标 7 得到 3200，就是读错字、沿用上一槽，或把开始毫秒交了回去。 */
+    if (seventh == 3200L) {
+      return 8;
+    }
+    if (seventh != 4800L) {
+      return 3;
+    }
+    try {
+      /* 负数下标必须送进调用。成功返回说明没有收成 Missing。 */
+      obr::session::end(-1L);
+      return 4;
+    } catch (fail bad) {
+      var[obr::session::Status] status = (obr::session::Status)bad.code;
+      if (status != obr::session::Status::Missing) {
+        return 5;
+      }
+    }
+    try {
+      /* 大于 7 的表下标。成功返回说明没有收成 Missing。 */
+      obr::session::end(8L);
+      return 6;
+    } catch (fail bad) {
+      var[obr::session::Status] status = (obr::session::Status)bad.code;
+      if (status != obr::session::Status::Missing) {
+        return 7;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

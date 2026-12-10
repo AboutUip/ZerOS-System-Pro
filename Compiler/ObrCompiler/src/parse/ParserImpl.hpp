@@ -82,7 +82,8 @@ class Parser {
 
   Expr parseLayoutBuiltin();
 
-  /* (名字*) 才是指针转换。(名字) 仍是括号表达式，避免把乘法看成转换。 */
+  /* (名字*) 才是指针转换。(名字) 仍是括号表达式，避免把乘法看成转换。
+     枚举名是例外：(枚举名) 紧跟变量或字面量时是显式转换，见 looksLikeNamedCast。 */
   bool looksLikePointerCast() const;
 
   bool scalarCastName(const std::string& name) const;
@@ -90,6 +91,10 @@ class Parser {
   /* (标量类型) 后面必须真的跟着一个表达式，才把它当转换。
      这样写法奇怪的 (int) 单独出现时仍会报表达式错误，而不是静默吃掉。 */
   bool looksLikeScalarCast() const;
+
+  /* (枚举名)变量、字面量。`+` `-` `*` `&` 和紧跟的 `(` 仍留给括号表达式，
+     避免把 `(x)+1`、`(f)(x)` 看成转换。名字是不是枚举留给 Sema。 */
+  bool looksLikeNamedCast() const;
 
   std::string typeIdent();
 

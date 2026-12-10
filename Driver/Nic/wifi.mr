@@ -1,0 +1,50 @@
+/* 无线扫描和选网的公开面。函数体在 wifi.obr。
+   硬件只交原始帧。选哪一个网络由这一层决定。
+   不解析 IP，不发 HTTP，也不保存任何一个网络的名字或密码。
+
+   帧上相邻八位组隔 8 位，多字节整数是小端。
+   类型 1 信标：u16 的 1，6 字节 BSSID，1 字节信道，1 字节 RSSI，1 字节 SSID 长度，随后 SSID。
+   类型 2 选网：u16 的 2，1 字节 SSID 长度，随后 SSID。
+   类型 3 选上：u16 的 3，6 字节 BSSID。
+   类型 4 本机地址：u16 的 4，6 字节以太网 MAC。这帧不是以太网数据。
+   SSID 长度为 0 的信标不交回。join 收到类型 3 才返回 0，等不到返回 StatusTimeout。 */
+
+namespace wifi {
+/* 开始扫描时原样交给 nic::configureText 的文本。 */
+const string ScanText = "radio:scan";
+/* 打开已经关联的链路。不带 SSID，所以不会去连扫描列表里的另一个网络。 */
+const string LinkText = "radio:link";
+const long KindBeacon = 1L;
+const long KindJoin = 2L;
+const long KindReady = 3L;
+const long KindStation = 4L;
+/* 类型 1 在 SSID 之前的八位组数：2 + 6 + 1 + 1 + 1。 */
+const long BeaconOctets = 11L;
+/* 类型 2 在 SSID 之前的八位组数：2 + 1。 */
+const long JoinOctets = 3L;
+/* 类型 3 的八位组数：2 + 6。类型 4 同样是 2 + 6。 */
+const long ReadyOctets = 8L;
+const long StationOctets = 8L;
+/* SSID 长度是一个八位组，所以最长 255。0 不是合法的选网名字。 */
+const long SsidMax = 255L;
+const long StatusTimeout = -4L;
+const long StatusBad = -7L;
+
+/* 配成 ScanText，收集随后的类型 1，按到达顺序交回 SSID 文本。
+   长度为 0 的 SSID、放不下的长度字节、以及不是类型 1 的帧都跳过。
+   配置失败，或接收返回负数时，把已经收下的名字交回；一个都没有就是空列表。 */
+deRfun scan(): list[string];
+
+/* 用 nic 发出类型 2，再等类型 3。收到才返回 0。
+   名字为空、长于 SsidMax，或某个标量不是一个八位组时返回 StatusBad，并且不发送。
+   空读耗尽仍没有类型 3 时返回 StatusTimeout。发送失败时把 nic 的负数状态原样交回。 */
+deRfun join(string name): long;
+
+/* 配成 LinkText，跳过类型 3，读到类型 4 才把 6 个八位组收成 MAC。
+   不发送类型 2，也不把类型 4 当成以太网发出去。
+   frame 是接收缓冲的位地址，容量至少 StationOctets。
+   成功返回 0 并写出 mac。配置失败时原样返回 nic 的状态。
+   空读耗尽仍没有类型 4 时返回 StatusTimeout。接收到其它负数时原样返回。
+   MAC 是 0 或广播地址时返回 StatusBad，并且不写 mac。 */
+deRfun station(long frame, long* mac): long;
+}

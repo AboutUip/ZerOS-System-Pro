@@ -1,0 +1,50 @@
+/* 子网 ARP 扫描的公开面。函数体在 arpscan.obr。
+   只声明这一件事：拿到本机地址之后，按掩码询问主机。
+   不打开射频，不解析 DHCP 选项，不改 net::arpResolve 的重试。
+
+   结果写在调用者窗口的 ResultAt 起，每个字 64 位：
+   0 MAC，1 阶段，2 状态，3 本机 IPv4，4 掩码，5 网关，6 前缀长度，
+   7 实际询问个数，8 有应答个数，9 窗口起点，10 窗口里的地址个数，
+   11 网络地址，12 广播地址。
+   从 HeaderWords 起，每个应答占两个字：IPv4，然后 MAC。
+   阶段 1 还在读类型 4 或类型 4 失败，2 DHCP 失败，3 正在询问，4 询问已经做完。 */
+
+namespace arpscan {
+/* 相对 obr::proc::home 的位偏移。发送缓冲在 +131072，所以结果停在它前面。 */
+const long ResultAt = 65536L;
+const long WordMac = 0L;
+const long WordStage = 1L;
+const long WordStatus = 2L;
+const long WordIp = 3L;
+const long WordMask = 4L;
+const long WordGateway = 5L;
+const long WordPrefix = 6L;
+const long WordScanned = 7L;
+const long WordReplies = 8L;
+const long WordWindow = 9L;
+const long WordWindowSpan = 10L;
+const long WordNetwork = 11L;
+const long WordBroadcast = 12L;
+const long HeaderWords = 13L;
+/* 每个地址交给 net::arpResolve 的超时。
+   单问网关时 4000 毫秒能收到 10.218.0.24 的应答。50 毫秒在忙链路上会被其它帧占掉。
+   扫描层不再加一轮。 */
+const long ProbeMs = 4000L;
+/* 比这条前缀更宽时，窗口收成 256 个地址，不再铺开整个网段。 */
+const long WidePrefix = 24L;
+const long WideSpan = 256L;
+/* 窗口最多 256，本机至少跳过一个，应答不会超过这一截。 */
+const long HitMax = 256L;
+const long StageStation = 1L;
+const long StageDhcp = 2L;
+const long StageScanning = 3L;
+const long StageDone = 4L;
+
+/* 先 wifi::station 读类型 4，再 dhcp::request 取本机 IPv4、掩码和网关，
+   然后对窗口里的主机各调用一次 net::arpResolve。
+   跳过本机、这一段掩码的网络地址和广播地址。
+   前缀短于 WidePrefix 时，只扫本机所在的 WideSpan 个地址。
+   询问做完返回有应答的台数，一台都没有就是 0。
+   还没开始询问就失败时，返回当时的负数状态，三个地址保持 0。 */
+deRfun run(long home): long;
+}

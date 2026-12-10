@@ -1,0 +1,70 @@
+/* 开发者读出自己主线程的 CPU 亲和掩码。
+   沙盒替身在系统调用 162、选择子 0 上按次数交回：
+   第一次在字节偏移 0 写下 2 并交回 0，own() 必须是 2。得到 0 不接受。
+   第二次在字节偏移 0 写下 0 并交回 0，own() 必须是 0，而且不抛。得到 2 不接受。
+   第三次交回 -3 且不写，own() 必须是 Missing，号码 56。
+   第四次交回 -14，own() 必须是 Denied，号码 -1。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不设置掩码。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/bind-own.obr examples/bind-own-host.obr lib/obr.bind.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/bind-own.obr lib/obr.bind.obr lib/obr.proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.bind;
+
+deRfun main(): int {
+  try {
+    long mask = obr::bind::own();
+    /* 0 是调用成功但没把缓冲区里的 2 读出来。 */
+    if (mask == 0L) {
+      return 1;
+    }
+    if (mask != 2L) {
+      return 2;
+    }
+    /* 第二次必须交回 0，并且不抛。抛到外层就是 90。2 说明还拿着上一次的掩码。 */
+    long again = obr::bind::own();
+    if (again == 2L) {
+      return 3;
+    }
+    if (again != 0L) {
+      return 4;
+    }
+    try {
+      /* 第三次必须失败，而且是 Missing。成功返回说明把 -3 当成了掩码。 */
+      obr::bind::own();
+      return 5;
+    } catch (fail missing) {
+      if (missing.code != 56L) {
+        return 6;
+      }
+      var[obr::bind::Status] status = (obr::bind::Status)missing.code;
+      if (status != obr::bind::Status::Missing) {
+        return 7;
+      }
+    }
+    try {
+      /* 第四次必须失败，而且是 Denied。-14 不能原样交出去。 */
+      obr::bind::own();
+      return 8;
+    } catch (fail denied) {
+      if (denied.code != -1L) {
+        return 9;
+      }
+      var[obr::bind::Status] status = (obr::bind::Status)denied.code;
+      if (status != obr::bind::Status::Denied) {
+        return 10;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

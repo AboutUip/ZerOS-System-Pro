@@ -1,0 +1,393 @@
+/* obr.proc 的沙盒替身。只给 name-path.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+   窗口地址避开编译器栈（约 8.5 MiB 八位组）和堆，落在 2 MiB 到 8 MiB 八位组。
+   /note 一开始就在，正文是「你好」的 6 个 UTF-8 八位组。
+   /slip 一开始没有。改名把它建出来，再把 /note 删掉。
+   /keep 一开始就在，所以不能再改成这个名字。
+   /demo 是目录。当前目录一开始是 /。改到 /demo 之后，读出来就是 /demo。
+   这些回复是客机已有的状态，替身不另造一套。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.text;
+
+/* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
+const long HostHome = 1048576L;
+const long HostPath = 16777216L;
+const long HostBytes = 25165824L;
+const long HostSlot = 33554432L;
+const long HostScratch = 41943040L;
+const long HostNote = 50331648L;
+const long HostSlip = 54525952L;
+const long HostKeep = 58720256L;
+const long HostMeta = 62914560L;
+/* 一个文件室按 4096 个八位组留。库的一窗仍是 262144，这里不拿这个室去改库。 */
+const long HostRoom = 4096L;
+const long HostScratchBits = 2097152L;
+/* 元数据。内存一开始是 0，第一次服务之前把 /note 和 /keep 备好。 */
+const long MetaReady = 0L;
+const long MetaNote = 64L;
+const long MetaNoteSize = 128L;
+const long MetaSlip = 192L;
+const long MetaSlipSize = 256L;
+const long MetaKeep = 320L;
+const long MetaKeepSize = 384L;
+const long MetaOpen = 448L;
+const long MetaCwd = 512L;
+/* 打开着的是哪一份。0 没有，1 /note，2 /slip，3 /keep。 */
+const long OpenNone = 0L;
+const long OpenNote = 1L;
+const long OpenSlip = 2L;
+const long OpenKeep = 3L;
+/* 当前目录。0 是 /，1 是 /demo。 */
+const long CwdRoot = 0L;
+const long CwdDemo = 1L;
+const long GuestFile = 1L;
+const long GuestDirectory = 2L;
+const long GuestMissing = 2L;
+const long GuestNotDirectory = 3L;
+const long GuestIsDirectory = 4L;
+const long GuestFull = 7L;
+const long GuestArgument = 13L;
+const long GuestFd = 3L;
+
+deRfun obr::proc::home(): long {
+  return HostHome;
+}
+
+deRfun obr::proc::path(long home): long {
+  if (home < 0L) {
+    return HostPath;
+  }
+  return HostPath;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  if (home < 0L) {
+    return HostBytes;
+  }
+  return HostBytes;
+}
+
+deRfun obr::proc::slot(long home, long offset): long {
+  if (home < 0L) {
+    return memory::load64(HostSlot + offset);
+  }
+  return memory::load64(HostSlot + offset);
+}
+
+deRfun obr::proc::alloc(long home, long size): long {
+  if (home < 0L || size < 1L || size > HostScratchBits) {
+    return 0L;
+  }
+  return HostScratch;
+}
+
+deRfun obr::proc::free(long home, long block, long size): long {
+  if (home < 0L || block < 0L || size < 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hostReady(): void {
+  if (memory::load64(HostMeta + MetaReady) == 1L) {
+    return;
+  }
+  memory::store64(1L, HostMeta + MetaReady);
+  memory::store64(1L, HostMeta + MetaNote);
+  memory::store64(1L, HostMeta + MetaKeep);
+  /* 「你好」按 UTF-8 落下。标量个数是 2，大小按 6 个八位组记。 */
+  if (obr::text::encode(HostNote, HostRoom, "你好") != 6L) {
+    memory::store64(0L, HostMeta + MetaNote);
+    return;
+  }
+  memory::store64(6L, HostMeta + MetaNoteSize);
+  memory::storeOctet(107L, HostKeep);
+  memory::store64(1L, HostMeta + MetaKeepSize);
+}
+
+deRfun hostPath(): string {
+  long count = obr::text::len(HostPath);
+  long ok = 0L;
+  string path = obr::text::decode(HostPath + 64L, count, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return path;
+}
+
+/* 1 /note，2 /slip，3 /keep，4 /demo，5 /，6 /missing，0 别的路径。 */
+deRfun hostWhich(): long {
+  string path = hostPath();
+  if (path == "/note") {
+    return 1L;
+  }
+  if (path == "/slip") {
+    return 2L;
+  }
+  if (path == "/keep") {
+    return 3L;
+  }
+  if (path == "/demo") {
+    return 4L;
+  }
+  if (path == "/") {
+    return 5L;
+  }
+  if (path == "/missing") {
+    return 6L;
+  }
+  return 0L;
+}
+
+deRfun hostExists(long which): long {
+  hostReady();
+  if (which == 1L) {
+    return memory::load64(HostMeta + MetaNote);
+  }
+  if (which == 2L) {
+    return memory::load64(HostMeta + MetaSlip);
+  }
+  if (which == 3L) {
+    return memory::load64(HostMeta + MetaKeep);
+  }
+  return 0L;
+}
+
+deRfun hostSize(long which): long {
+  if (which == 1L) {
+    return memory::load64(HostMeta + MetaNoteSize);
+  }
+  if (which == 2L) {
+    return memory::load64(HostMeta + MetaSlipSize);
+  }
+  if (which == 3L) {
+    return memory::load64(HostMeta + MetaKeepSize);
+  }
+  return 0L;
+}
+
+deRfun hostSetExists(long which, long on): void {
+  if (which == 1L) {
+    memory::store64(on, HostMeta + MetaNote);
+  } else if (which == 2L) {
+    memory::store64(on, HostMeta + MetaSlip);
+  } else if (which == 3L) {
+    memory::store64(on, HostMeta + MetaKeep);
+  }
+}
+
+deRfun hostSetSize(long which, long size): void {
+  if (which == 1L) {
+    memory::store64(size, HostMeta + MetaNoteSize);
+  } else if (which == 2L) {
+    memory::store64(size, HostMeta + MetaSlipSize);
+  } else if (which == 3L) {
+    memory::store64(size, HostMeta + MetaKeepSize);
+  }
+}
+
+deRfun hostAddr(long which): long {
+  if (which == 2L) {
+    return HostSlip;
+  }
+  if (which == 3L) {
+    return HostKeep;
+  }
+  return HostNote;
+}
+
+deRfun hostFill(long kind, long size): void {
+  memory::store64(kind, HostSlot + 128L);
+  memory::store64(size, HostSlot + 192L);
+  memory::store64(0L, HostSlot + 448L);
+  memory::store64(0L, HostSlot + 576L);
+  memory::store64(0L, HostSlot + 640L);
+}
+
+deRfun obr::proc::stat(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == 4L || which == 5L) {
+    hostFill(GuestDirectory, 0L);
+    return 0L;
+  }
+  if (which == 1L || which == 2L || which == 3L) {
+    if (hostExists(which) != 1L) {
+      return GuestMissing;
+    }
+    hostFill(GuestFile, hostSize(which));
+    return 0L;
+  }
+  return GuestMissing;
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaOpen) != OpenNone) {
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == 4L || which == 5L) {
+    return GuestIsDirectory;
+  }
+  if (which != 1L && which != 2L && which != 3L) {
+    return GuestMissing;
+  }
+  if (flags == 1L) {
+    hostSetExists(which, 1L);
+    hostSetSize(which, 0L);
+  } else if (flags == 0L) {
+    if (hostExists(which) != 1L) {
+      return GuestMissing;
+    }
+  } else {
+    return GuestArgument;
+  }
+  memory::store64(which, HostMeta + MetaOpen);
+  memory::store64(GuestFd, HostSlot + 192L);
+  return 0L;
+}
+
+deRfun obr::proc::read(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  long which = memory::load64(HostMeta + MetaOpen);
+  if (which == OpenNone) {
+    return GuestArgument;
+  }
+  long size = hostSize(which);
+  long got = 0L;
+  if (offset < size) {
+    got = size - offset;
+    if (got > count) {
+      got = count;
+    }
+    if (got > HostRoom) {
+      return GuestFull;
+    }
+    long moved = memory::move(HostBytes, hostAddr(which) + offset * 8L, got);
+    if (moved != got) {
+      return GuestArgument;
+    }
+  }
+  memory::store64(got, HostSlot + 320L);
+  return 0L;
+}
+
+deRfun obr::proc::write(long home, long fd, long offset, long count): long {
+  if (home < 0L || fd < 0L || offset < 0L || count < 0L) {
+    return GuestArgument;
+  }
+  long which = memory::load64(HostMeta + MetaOpen);
+  if (which == OpenNone) {
+    return GuestArgument;
+  }
+  if (offset > HostRoom || count > HostRoom - offset) {
+    return GuestFull;
+  }
+  if (count > 0L) {
+    long moved = memory::move(hostAddr(which) + offset * 8L, HostBytes, count);
+    if (moved != count) {
+      return GuestArgument;
+    }
+  }
+  long end = offset + count;
+  if (end > hostSize(which)) {
+    hostSetSize(which, end);
+  }
+  memory::store64(count, HostSlot + 320L);
+  return 0L;
+}
+
+deRfun obr::proc::close(long home, long fd): long {
+  if (home < 0L || fd < 0L) {
+    return GuestArgument;
+  }
+  if (memory::load64(HostMeta + MetaOpen) == OpenNone) {
+    return GuestArgument;
+  }
+  memory::store64(OpenNone, HostMeta + MetaOpen);
+  return 0L;
+}
+
+deRfun obr::proc::unlink(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == 4L || which == 5L) {
+    return GuestIsDirectory;
+  }
+  if (which != 1L && which != 2L && which != 3L) {
+    return GuestMissing;
+  }
+  if (hostExists(which) != 1L) {
+    return GuestMissing;
+  }
+  hostSetExists(which, 0L);
+  hostSetSize(which, 0L);
+  return 0L;
+}
+
+deRfun obr::proc::mkdir(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  return GuestArgument;
+}
+
+deRfun obr::proc::list(long home, long index): long {
+  if (home < 0L || index < 0L) {
+    return GuestArgument;
+  }
+  return GuestMissing;
+}
+
+deRfun hostPlantCwd(string path): long {
+  long count = obr::text::encode(HostBytes, 64L, path);
+  if (count < 1L) {
+    return -1L;
+  }
+  memory::store64(count, HostSlot + 256L);
+  return 0L;
+}
+
+deRfun obr::proc::getcwd(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  hostReady();
+  if (memory::load64(HostMeta + MetaCwd) == CwdDemo) {
+    return hostPlantCwd("/demo");
+  }
+  return hostPlantCwd("/");
+}
+
+deRfun obr::proc::chdir(long home): long {
+  if (home < 0L) {
+    return GuestArgument;
+  }
+  long which = hostWhich();
+  if (which == 5L) {
+    memory::store64(CwdRoot, HostMeta + MetaCwd);
+    return 0L;
+  }
+  if (which == 4L) {
+    memory::store64(CwdDemo, HostMeta + MetaCwd);
+    return 0L;
+  }
+  if (which == 1L || which == 2L || which == 3L) {
+    if (hostExists(which) != 1L) {
+      return GuestMissing;
+    }
+    return GuestNotDirectory;
+  }
+  return GuestMissing;
+}

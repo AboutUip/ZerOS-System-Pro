@@ -1,0 +1,11 @@
+/* 沙盒宿主。只和 wait-ms.obr 一起编，不是库，也不进客根。
+   import obr.os 会带上旁边的 obr.os.obr，dwell 的函数体只能有那一份。
+   这里不再写一份 dwell，也不发出第二条等待。
+   执行这份原生映像时，替身看见 dwell 就把毫秒记下，马上回到下一条。
+   不按宿主时钟睡觉。记下的位置和例子读的位地址相同。
+   真实 obr.os 与 obr.proc 的那一次编译只证明能编过，不启动，也不执行 dwell。 */
+#VERSION 2
+
+deRfun hostMark(): long {
+  return 1L;
+}

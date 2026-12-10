@@ -1,0 +1,6 @@
+/* 一次成块搬运。to、from 是 ZMP1 位地址，相邻八位组隔 8 位。
+   个数由调用方给出。1 048 576 个八位组走一条 move，搬完再取下一条。
+   不在栈上放这段字节，也不再按 4096 拆开。
+   这份不进内核链接表。 */
+
+deRfun copyChunks(long to, long from, long count): long;

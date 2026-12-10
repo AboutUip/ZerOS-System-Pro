@@ -1,0 +1,19 @@
+/* 调用方按毫秒等待，不必自己 import obr.os，也不传 home。
+   这一文件只做这一件事：负数报这一片的 Missing，其余交给已经有的 dwell。
+   不改 dwell 的签名，不新增指令。
+   调用的就是已经有的 obr::os::dwell。沙盒执行时替身记下毫秒后马上返回，不按宿主时钟睡觉。
+   和真实 obr.os、obr.proc 一起编的那一份只证明能链接，不启动，也不执行 dwell。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.wait;
+import obr.os;
+
+@Fails deRfun obr::wait::ms(long milliseconds): void {
+  /* (1) 负数不能交给 dwell。那条指令只接受 0 到 1000，负数会在指令上失败。
+     先在这里停。状态是这一片自己的 Missing，不是 1、2、3、4，也不是 35 到 39。 */
+  if (milliseconds < 0L) {
+    throw fail.of(obr::wait::Status::Missing);
+  }
+  /* (2) 0 也要调用一次，参数就是 0。正数原样传下去，库里不改写、不拆开。 */
+  obr::os::dwell(milliseconds);
+}

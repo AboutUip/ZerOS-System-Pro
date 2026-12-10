@@ -1,0 +1,94 @@
+/* 开发者复制一个文件描述符。
+   沙盒替身只接受系统调用 14，并且后五个参数都是 0。
+   描述符 1 交回 5。copy(1) 必须是 5。1 不能接受。
+   描述符 0 交回 0。copy(0) 必须是 0，不能抛出。5 不能接受。
+   描述符 2 交回 -9。copy(2) 必须是 Denied，号码 -1。
+   描述符 -1 交回 -9。copy(-1) 必须是 Denied，号码 -1。
+   描述符 3 交回 -23。copy(3) 必须是 Full，号码 61。
+   描述符原样送进调用，包括 0 和负数。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-copy.obr examples/fd-copy-host.obr lib/obr.fd.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 signal-hand 相同（只检查能编过，不启动机器）：
+   obrc examples/fd-copy.obr lib/obr.fd.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fd;
+
+deRfun main(): int {
+  try {
+    /* 描述符 1。新描述符必须是 5。1 说明没有把调用交回的描述符原样返回。 */
+    long copied = obr::fd::copy(1L);
+    if (copied == 1L) {
+      return 1;
+    }
+    if (copied != 5L) {
+      return 2;
+    }
+    /* 描述符 0。0 是真实描述符，必须返回 0，不能抛出。5 是描述符 1 的新描述符。 */
+    long zero = obr::fd::copy(0L);
+    if (zero == 5L) {
+      return 3;
+    }
+    if (zero != 0L) {
+      return 4;
+    }
+    try {
+      /* 描述符 2。内核交回的 -9 必须收成 Denied。成功说明没有失败。 */
+      long closed = obr::fd::copy(2L);
+      if (closed == 5L || closed == 0L || closed == -9L || closed == -1L) {
+        return 5;
+      }
+      return 6;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 7;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 8;
+      }
+    }
+    try {
+      /* 描述符 -1。必须送进调用。内核交回的 -9 必须收成 Denied。
+         成功说明调用前就拒绝了，或者没有失败。 */
+      long negative = obr::fd::copy(-1L);
+      if (negative == 5L || negative == 0L || negative == -9L || negative == -1L) {
+        return 9;
+      }
+      return 10;
+    } catch (fail bad) {
+      if (bad.code != -1L) {
+        return 11;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Denied) {
+        return 12;
+      }
+    }
+    try {
+      /* 描述符 3。内核交回的 -23 必须收成 Full。原来的 -23 不能交出去。 */
+      long full = obr::fd::copy(3L);
+      if (full == 5L || full == 0L || full == 61L || full == -23L) {
+        return 13;
+      }
+      return 14;
+    } catch (fail bad) {
+      if (bad.code != 61L) {
+        return 15;
+      }
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status != obr::fd::Status::Full) {
+        return 16;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

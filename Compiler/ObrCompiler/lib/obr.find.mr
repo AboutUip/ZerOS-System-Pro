@@ -1,0 +1,28 @@
+/* 在一段正文里找另一段从哪一个标量开始。
+   不替换 obr.text、obr.piece、obr.path、obr.words、obr.lead、obr.tail：它们已有的入口签名保持原样。
+   也不改 obr.sys、obr.os、obr.args、obr.num、obr.hex。
+   入参是两份字符串，不是窗口里的八位组，调用方不传 home。
+   不打开文件，不读目录，不改工作目录。
+   比较按 Unicode 标量，和字符串 == 已经在用的那一套相同。
+   空的要找段，对不上，或它比正文长，是这一片自己的 Missing。
+   交回的是第一处。后面还有一处也不再交。
+   这一片不是整库升级。 */
+namespace obr {
+namespace find {
+/* at 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Missing 是 37：要找的那段没有出现。空的那段，或它比正文长，也是 Missing。
+   第一处的下标是成功，从 0 起，按 Unicode 标量计。后面还有一处也不返回。
+   37 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4。
+   也不用 obr.lead 的 35，obr.tail 的 36。
+   也不抄 obr.args 的 2、15，obr.num 的 21、22、23，obr.hex 的 31、32、33、34。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较，不把状态拼成负数。 */
+enum Status : long {
+  Missing = 37
+}
+/* 正文里 needle 第一次出现的标量下标。
+   at("hello", "ll") 是 2。at("hello", "he") 是 0。at("hello", "hello") 是 0。
+   后面还有同一段时，仍只交回第一处。
+   needle 是空串，标量对不上，或 needle 更长，是 Missing。调用方用 try 接。 */
+@Fails deRfun at(string text, string needle): long;
+}
+}

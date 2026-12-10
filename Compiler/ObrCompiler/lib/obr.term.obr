@@ -1,0 +1,63 @@
+/* 一个文件描述符上的前台进程组。
+   调用方写 front(fd) 或 seat(fd, pgid)，不写 home，也不写系统调用号。
+   front 读出这个组。seat 把这个组设成调用方给出的进程组。
+   不读会话，不发信号，不画控制台。
+   不改 obr.sys、obr.proc、obr.signal、obr.tty、obr.group、obr.sid 的签名。
+   系统调用 145 留给 front。系统调用 144 留给 seat。两个号码都留在这一模块。
+   描述符原样送入，包括 0 和负数。seat 的进程组也原样送入，包括 0 和负数。
+   调用前不比较、不拒绝。front 的后五个参数是 0。seat 的后四个参数是 0。
+   front：内核交回非负数时，这个 long 就是前台进程组号。0 是真实组号，照样返回，不抛出。
+   控制台前台组从 1 起。front 不写死 1，交回几就返回几。
+   seat：只有交回 0 才成功。交回的进程组号不是成功，其余非负数收成 Denied。
+   交回 -25 收成 NotTerminal。交回 -22 收成 Argument。
+   其余负数收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.term;
+import obr.sys;
+
+@Fails deRfun obr::term::front(long fd): long {
+  /* (1) 描述符原样送进第一个参数。0 和负数在这里不比较、不拒绝。
+     后五个参数是 0。145 留在这一模块。调用方不写 home。 */
+  long group = obr::sys::invoke(145L, fd, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 非负数是前台进程组号。0 是真实组号，照样返回，不抛出。
+     不把 1 写死。调用交回几就返回几。 */
+  if (group >= 0L) {
+    return group;
+  }
+  /* (3) -25 收成 NotTerminal，号码 53。不给 -25 另起名字。-25 本身不交回调用方。 */
+  if (group == -25L) {
+    throw fail.of(obr::term::Status::NotTerminal);
+  }
+  /* (4) -22 收成 Argument，号码 54。-22 本身不交回调用方。 */
+  if (group == -22L) {
+    throw fail.of(obr::term::Status::Argument);
+  }
+  /* (5) 其余负数收成 Denied，号码 -1。原来的号码不交出去。不另加状态。 */
+  throw fail.of(obr::term::Status::Denied);
+}
+
+@Fails deRfun obr::term::seat(long fd, long pgid): void {
+  /* (1) 描述符和进程组原样送进前两个参数。0 和负数在这里不比较、不拒绝。
+     后四个参数是 0。144 留在这一模块。调用方不写 home。 */
+  long result = obr::sys::invoke(144L, fd, pgid, 0L, 0L, 0L, 0L);
+  /* (2) 只有交回 0 才成功。成功时没有值。 */
+  if (result == 0L) {
+    return;
+  }
+  /* (3) 其余非负数收成 Denied，号码 -1。交回的进程组号不是成功。
+     原来的号码不交出去。 */
+  if (result > 0L) {
+    throw fail.of(obr::term::Status::Denied);
+  }
+  /* (4) -25 收成 NotTerminal，号码 53。不给 -25 另起名字。-25 本身不交回调用方。 */
+  if (result == -25L) {
+    throw fail.of(obr::term::Status::NotTerminal);
+  }
+  /* (5) -22 收成 Argument，号码 54。-22 本身不交回调用方。 */
+  if (result == -22L) {
+    throw fail.of(obr::term::Status::Argument);
+  }
+  /* (6) 其余负数收成 Denied，号码 -1。原来的号码不交出去。不另加状态。 */
+  throw fail.of(obr::term::Status::Denied);
+}

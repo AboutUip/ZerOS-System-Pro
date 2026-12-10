@@ -1,0 +1,117 @@
+/* 沙盒替身。只和 fd-permit.obr 一起编，不是库，也不进客根。
+   真实部署里改权限位由 obr.sys 的 invoke 发出系统调用 71。这里不发。
+   号码是 71，并且后四个参数都是 0 时，才接受这次改权限位。
+   号码是 23，并且后四个参数都是 0 时，才接受 mode 要的这次读。
+   别的号码不是这次调用。后四个参数里有一个不是 0，也不是。
+   起始时描述符 1 开着，记下的权限位是 0，调用者 uid 是 0，节点不受保护。属主是 0。
+   描述符 2 没有文件节点。描述符 3 受保护，能力位 35 是清的。能力位 3 起始是清的。
+   permit(1, 511) 记下 511，交回 0。
+   permit(1, 4096) 记下 4096 与 4095 相与，也就是 0，交回 0。
+   permit(1, -1) 记下 -1 与 4095 相与，也就是 4095，交回 0。这里不先拒绝负数。
+   permit(2, 511) 交回 -9，不改记下的权限位。交回之后，调用者 uid 改成 7。
+   这之后调用者不是 0，也不是属主，能力位 3 仍是清的。permit(1, 63) 交回 -1，不改记下的权限位。
+   permit(3, 7) 交回 -13，不改记下的权限位。
+   系统调用 23 在描述符 1 上成功时，把记下的权限位用 32 位写到字节偏移 16。
+   字节偏移 20 写下 1，字节偏移 40 在记下的权限位是 0 时写下 511，其余写下 0。
+   拒绝的调用不改记下的权限位。若改了，记下，下一次 mode 交回和记下的数对不上的值。
+   例子等成功的交回 -1，库会抛。例子等失败的交回 0，库不抛。
+   不打开管道，不读正文，也不写正文。
+   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.proc;
+import obr.sys;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。 */
+  return home + 131072L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才写成起始状态。后面每一次看见同一份。 */
+  static long bits = 0L;
+  static long caller = 0L;
+  static long owner = 0L;
+  static long cap3 = 0L;
+  static long cap35 = 0L;
+  static long guarded = 1L;
+  /* 1 表示有一次拒绝的调用改过记下的权限位。正确的调用不会走到。 */
+  static long tainted = 0L;
+  long was = bits;
+  long expect = obr::proc::bytes(obr::proc::home()) / 8L;
+  /* 不是 71 也不是 23，或后四个参数不是 0。不改记下的权限位。 */
+  if ((nr != 71L && nr != 23L) || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    if (bits != was) {
+      tainted = 1L;
+    }
+    /* mode 读描述符 1。例子等的是成功。交回 -1，库会抛。 */
+    if (a0 == 1L && a1 == expect) {
+      return -1L;
+    }
+    /* uid 还是 0 时，描述符 1 的改权限位例子等的是成功。交回 -1，库会抛。 */
+    if (a0 == 1L && caller == 0L) {
+      return -1L;
+    }
+    /* 描述符 2、3，以及 uid 已经是 7 时的描述符 1，例子等的是失败。交回 0，库不抛。 */
+    if (a0 == 1L || a0 == 2L || a0 == 3L) {
+      return 0L;
+    }
+    return -1L;
+  }
+  /* 前面有拒绝的调用改过记下的权限位。这一次按例子等的相反交回。 */
+  if (tainted != 0L) {
+    if (nr == 23L && a0 == 1L) {
+      long lie = 511L;
+      if (bits == 511L) {
+        lie = 0L;
+      }
+      memory::store32(lie, a1 * 8L + 128L);
+      return 0L;
+    }
+    if (a0 == 1L && caller == 0L) {
+      return -1L;
+    }
+    return 0L;
+  }
+  /* mode 要的读。成功时字节偏移 16 的 32 位就是记下的权限位。不改这份记录。 */
+  if (nr == 23L) {
+    if (a0 != 1L) {
+      return -9L;
+    }
+    long bit = a1 * 8L;
+    memory::store32(bits, bit + 128L);
+    memory::store32(1L, bit + 160L);
+    long decoy = 0L;
+    if (bits == 0L) {
+      decoy = 511L;
+    }
+    memory::store64(decoy, bit + 320L);
+    return 0L;
+  }
+  /* 描述符 2 没有文件节点。交回 -9，不写记下的权限位。
+     这一次交回之后，调用者变成 uid 7。 */
+  if (a0 == 2L) {
+    caller = 7L;
+    return -9L;
+  }
+  /* 描述符 3 受保护，能力位 35 是清的。交回 -13，不写记下的权限位。 */
+  if (a0 == 3L && guarded != 0L && cap35 == 0L) {
+    return -13L;
+  }
+  /* 描述符 1。uid 不是 0、不是属主、能力位 3 是清的，交回 -1，不写。
+     否则记下方式与 4095 相与，交回 0。0 也是真的。负数在这里才相与。 */
+  if (a0 == 1L) {
+    if (caller != 0L && caller != owner && cap3 == 0L) {
+      return -1L;
+    }
+    bits = a1 & 4095L;
+    return 0L;
+  }
+  return -9L;
+}

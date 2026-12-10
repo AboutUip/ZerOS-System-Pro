@@ -1,0 +1,105 @@
+/* 开发者改自己的用户号。
+   沙盒替身从用户号 0、有效用户号 0、组号 0、有效组号 0 开始，能力第 7 位置上。
+   assume(7) 交回 0。记下的用户号和有效用户号都写成 7，并清掉许可、有效、可继承能力。
+   随后 uid() 和 euid() 都必须是 7。读回 0 就不是这次改号。能力还在，后面的 assume(0) 就不会被拒绝。
+   assume(7) 再来一次仍交回 0：有效用户号已经是 7，有效组号等于真实组号，这次不看能力第 7 位。uid() 仍是 7。
+   assume(0) 交回 -1，必须是 Denied，号码 -1。uid() 仍是 7。这次不把根能力装回去。
+   assume(-1) 交回 -22，必须是 Argument，号码 58。uid() 仍是 7。
+   assume(8) 交回 -3，必须是 Missing，号码 59。uid() 仍是 7。
+   -3 在这里只充当槽对不上。8 本身不是内核里缺失的用户。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   只 import obr.id。这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/id-assume.obr examples/id-assume-host.obr lib/obr.id.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/id-assume.obr lib/obr.id.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.id;
+
+/* 这一次必须失败，而且号码和枚举都要对上。
+   没有失败返回 1。号码不对返回 2。枚举对不上返回 3。对上返回 0。 */
+deRfun failed(long user, long code, obr::id::Status expect): int {
+  try {
+    obr::id::assume(user);
+    return 1;
+  } catch (fail bad) {
+    if (bad.code != code) {
+      return 2;
+    }
+    var[obr::id::Status] status = (obr::id::Status)bad.code;
+    if (status != expect) {
+      return 3;
+    }
+  }
+  return 0;
+}
+
+/* 用户号或有效用户号不再是 7，就不是「什么都没改」。 */
+deRfun still7(): int {
+  if (obr::id::uid() != 7L) {
+    return 4;
+  }
+  if (obr::id::euid() != 7L) {
+    return 5;
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  try {
+    /* 第一次必须成功，而且不抛。抛到这里就是 11。 */
+    obr::id::assume(7L);
+    long user = obr::id::uid();
+    long effective = obr::id::euid();
+    /* 读回 0 说明还停在起始用户号。 */
+    if (user == 0L || effective == 0L) {
+      return 12;
+    }
+    if (user != 7L || effective != 7L) {
+      return 13;
+    }
+    /* 第二次必须成功。有效用户号已经是 7，不需要能力第 7 位。抛了就是 21。 */
+    obr::id::assume(7L);
+    int saw = still7();
+    if (saw != 0) {
+      return 20 + saw;
+    }
+    /* 0 交回 -1，收成 Denied。能力第 7 位若还在，这次会成功，main 就不能返回 0。 */
+    saw = failed(0L, -1L, obr::id::Status::Denied);
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    saw = still7();
+    if (saw != 0) {
+      return 30 + saw;
+    }
+    /* -1 原样送进去，交回 -22，收成 Argument。这里不先拒绝。 */
+    saw = failed(-1L, 58L, obr::id::Status::Argument);
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    saw = still7();
+    if (saw != 0) {
+      return 40 + saw;
+    }
+    /* 8 交回 -3，收成 Missing。替身用它表示槽对不上，不写成新的用户号。 */
+    saw = failed(8L, 59L, obr::id::Status::Missing);
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    saw = still7();
+    if (saw != 0) {
+      return 50 + saw;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

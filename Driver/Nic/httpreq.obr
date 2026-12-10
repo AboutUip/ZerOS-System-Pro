@@ -1,11 +1,62 @@
-/* 把 GET 交给 tcp::send。发送成功之后才 recv，并用 http::parseStatus 读状态码。
-   不调用 tcp::connect。encodeRequest 失败后不再发送，发送失败后也不再接收。 */
+/* 把 GET 或 POST 交给 tcp::send。发送成功之后才 recv，并用 http::parseStatus 读状态码。
+   不调用 tcp::connect，也不另外重传。encodeRequest 失败后不再发送，发送失败后也不再接收。
+   POST 的正文先放在 home + 8192，再由 encodeRequest 抄进请求缓冲。这段只够 4096 个八位组，
+   再长会盖住 home + 65536 的结果字。
+   这次收到的八位组数和头后面的八位组数写在 home + httpreq::ReceivedAt，不改返回值。 */
 import httpreq;
 import http;
 import tcp;
+import memory;
 
-deRfun httpreq::get(long home, long conn, string target, string host): long {
-  long wrote = http::encodeRequest(home, "GET", target, host, 0L, 0L);
+deRfun copyBody(long home, string body): long {
+  long count = (long)length(body);
+  if (count > 4096L) {
+    return -7L;
+  }
+  long scratch = home + 8192L;
+  long index = 0L;
+  while (index < count) {
+    long value = (long)body[index];
+    if (value < 0L) {
+      value = value + 256L;
+    }
+    memory::storeOctet(value, scratch + index * 8L);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun noteDelivery(long home, long got, long body): void {
+  memory::store64(got, home + httpreq::ReceivedAt);
+  memory::store64(body, home + httpreq::ReceivedAt + 64L);
+}
+
+deRfun responseOctet(long base, long index): long {
+  long value = memory::loadOctet(base + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* 头块以空行结束。返回空行之后还剩的八位组数。找不到空行时是 -1。 */
+deRfun bodyOctets(long base, long count): long {
+  if (count < 4L) {
+    return -1L;
+  }
+  long index = 0L;
+  while (index + 3L < count) {
+    if (responseOctet(base, index) == 13L && responseOctet(base, index + 1L) == 10L
+        && responseOctet(base, index + 2L) == 13L && responseOctet(base, index + 3L) == 10L) {
+      return count - (index + 4L);
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun exchange(long home, long conn, long wrote): long {
+  noteDelivery(home, -1L, -1L);
   if (wrote < 0L) {
     return wrote;
   }
@@ -13,18 +64,38 @@ deRfun httpreq::get(long home, long conn, string target, string host): long {
   if (sent != 0L) {
     return sent;
   }
-  /* 与 tcp::send 的等待相同，签名上没有单独的超时参数。响应落在 recv 的交付区。 */
-  long got = tcp::recv(home, conn, 1000L);
+  /* 公网往返可能超过 1 秒。虚拟段上对端一有数据就返回，不会多等。 */
+  long got = tcp::recv(home, conn, 4000L);
   if (got < 0L) {
+    noteDelivery(home, got, -1L);
     return got;
   }
   if (got == 0L) {
+    noteDelivery(home, 0L, -1L);
     return -4L;
   }
   long status = 0L;
   long parsed = http::parseStatus(home + 262144L, got, &status);
   if (parsed != 0L) {
+    noteDelivery(home, got, -1L);
     return parsed;
   }
+  noteDelivery(home, got, bodyOctets(home + 262144L, got));
   return status;
+}
+
+deRfun httpreq::get(long home, long conn, string target, string host): long {
+  return exchange(home, conn, http::encodeRequest(home, "GET", target, host, 0L, 0L));
+}
+
+deRfun httpreq::post(long home, long conn, string target, string host, string body): long {
+  long count = copyBody(home, body);
+  if (count < 0L) {
+    return count;
+  }
+  long scratch = 0L;
+  if (count > 0L) {
+    scratch = home + 8192L;
+  }
+  return exchange(home, conn, http::encodeRequest(home, "POST", target, host, scratch, count));
 }

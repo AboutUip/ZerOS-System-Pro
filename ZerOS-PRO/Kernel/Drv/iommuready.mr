@@ -1,0 +1,39 @@
+/* 使能已经成功之后，只读一次 ZIOMMU1 的 32 位 STATUS，看 Ready 位在不在。
+   先把调用方给的位址交给 iommuenEnable。那个位址不是公布的窗口时，使能口返回 Closed，这里原样交回 Closed，不去读 STATUS。
+   使能口返回 Rejected 时，原样交回 Rejected。那一次读回不对，不能当成已经就绪。
+   只有使能口返回 Ok，才读 IommuRegister.Status，偏移 0x004。Ready 位是 StatusBit.Ready，即 0x1。
+   这一位为 1 是 Ready。这一位为 0 是 NotReady。NotReady 不是成功。
+   这里不再写 CTRL，不写故障中断使能，不建页表，不绑定域，不发起失效，也不登记中断线。
+   窗口位址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
+   ziommu.obr 是软件域表，不驱动这一台设备。这一刀只核对使能之后的 Ready 位，驱动阶段还没有做完。
+
+   1. 结果
+   2. STATUS 与 Ready 位
+   3. 就绪读口 */
+
+import iommuen;
+
+/* Ready 是 0，客程序 rax 才是 0。它的名字是 Ready，成功只表示 Ready 位已经置上。
+   Closed 与 IommuenResult::Closed 同是 -5。使能口关闭时原样交回，不去读 STATUS。
+   Rejected 与 IommuenResult::Rejected 同是 1。使能读回不对时原样交回，不当成就绪。
+   NotReady 是已经使能成功，但 STATUS 的 Ready 位是 0。它不是 Ready。 */
+enum IommureadyResult: long {
+  Ready = 0,
+  Closed = -5,
+  Rejected = 1,
+  NotReady = 2
+}
+
+/* 字节偏移相对窗口起点。这一刀只读 STATUS。 */
+enum IommureadyReg: long {
+  Status = 0x004
+}
+
+/* 数值与 StatusBit.Ready 相同。只拿它核对读到的 32 位字，不拿它写寄存器。 */
+enum IommureadyBit: long {
+  Ready = 0x1
+}
+
+/* baseBit 交给 iommuenEnable。使能口返回 Closed 或 Rejected 时不读 STATUS，status 写成 0。
+   使能口返回 Ok 时，status 留下这一次读到的 32 位 STATUS。返回 IommureadyResult。 */
+deRfun iommureadyStatus(long baseBit, long* status): long;

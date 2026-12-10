@@ -1,0 +1,21 @@
+/* 沿一条路径把缺的目录逐层建出来。
+   不替换 obr.item：make、look、remove、rename、permit、owner、reach 的签名保持原样。
+   也不改 obr.piece、obr.path、obr.dir、obr.file。
+   item::make 只建立最后一层，父路径不在时由它自己失败。
+   这里按从左到右的每一层去调用那一个函数，不另写一套建立目录。
+   调用方只给一条路径字符串，不传 home。
+   不 import obr.sys、obr.os 或 memory。
+   某一层已经是目录，这一层算成功，继续下一层。
+   某一层已经是文件，失败状态就是 item::make 交回来的那一个，不另造号码。
+   空路径：make 自己不会把它收成 Argument，所以用 item 已有的 Missing。
+   这一片不是整库升级。 */
+namespace obr {
+namespace layer {
+/* 把 path 上缺的每一层目录建出来。
+   「/tmp/a/b」先是「/tmp」，再是「/tmp/a」，最后才是「/tmp/a/b」。
+   连续斜杠算一个分隔，不给空的一层去建立。
+   已经是目录的一层继续走。已经是文件的一层，状态与 item::make 相同。
+   空字符串是 item::Status::Missing。调用方用 try 接。 */
+@Fails deRfun make(string path): void;
+}
+}

@@ -1,0 +1,35 @@
+/* 开发者读一条已有路径的权限位。
+   /tmp/a 的模式字在替身里是 32768 或上 420。库按 4095 留下低 12 位，结果必须是 420。
+   420 就是八进制 644。没有这个路径用已有的 Missing。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   沙盒里要和 mode-host.obr 一起编，由那份替身扮演系统调用 67，把模式字填进缓冲。
+   编译（在 Compiler/ObrCompiler，沙盒）：
+   obrc examples/item-mode.obr examples/mode-host.obr lib/obr.item.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核，不启动机器）：
+   obrc examples/item-mode.obr lib/obr.item.obr lib/obr.proc.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.item;
+
+deRfun main(): int {
+  try {
+    long bits = obr::item::mode("/tmp/a");
+    if (bits != 420L) {
+      return 1;
+    }
+    try {
+      obr::item::mode("/missing");
+      return 2;
+    } catch (fail missed) {
+      var[obr::item::Status] status = (obr::item::Status)missed.code;
+      if (status != obr::item::Status::Missing) {
+        return 3;
+      }
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

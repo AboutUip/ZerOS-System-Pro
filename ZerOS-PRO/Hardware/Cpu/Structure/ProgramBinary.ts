@@ -117,6 +117,8 @@ export namespace ZerOS {
       const ProgramBinaryOffer = CodeRoot.Hardware.Cpu.ProgramBinaryOffer;
   const ProgramBinaryTag = CodeRoot.Hardware.Cpu.ProgramBinaryTag;
   const ProgramBinaryPassTask = CodeRoot.Hardware.Cpu.ProgramBinaryPassTask;
+      const ProgramBinaryAidx = CodeRoot.Hardware.Cpu.ProgramBinaryAidx;
+      const ProgramBinaryAidxSignal = CodeRoot.Hardware.Cpu.ProgramBinaryAidxSignal;
       const ProgramBinaryCapture = CodeRoot.Hardware.Cpu.ProgramBinaryCapture;
       const ProgramBinaryRestore = CodeRoot.Hardware.Cpu.ProgramBinaryRestore;
       const ProgramBinaryAttach = CodeRoot.Hardware.Cpu.ProgramBinaryAttach;
@@ -404,6 +406,10 @@ export namespace ZerOS {
           case "gpu.paint":
             writeCode(writer, ProgramBinaryGpuPaint);
             writeRegisters(writer, [step.Node, step.Foreground, step.Background]);
+            return;
+          case "aidx":
+            writeCode(writer, step.Signal ? ProgramBinaryAidxSignal : ProgramBinaryAidx);
+            writeRegisters(writer, [step.Destination, step.Array, step.Index]);
             return;
           case "add":
             writeCode(writer, ProgramBinaryAdd);
@@ -1077,6 +1083,15 @@ export namespace ZerOS {
             Opcode: readOpcode(reader),
             Register: readRegister(reader),
             Address: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryAidx || code === ProgramBinaryAidxSignal) {
+          return {
+            Op: "aidx",
+            Destination: readRegister(reader),
+            Array: readRegister(reader),
+            Index: readRegister(reader),
+            Signal: code === ProgramBinaryAidxSignal,
           };
         }
         fail("指令编号无法识别");

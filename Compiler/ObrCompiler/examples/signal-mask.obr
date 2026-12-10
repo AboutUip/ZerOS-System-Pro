@@ -1,0 +1,66 @@
+/* 开发者换上自己的阻塞掩码，并拿到换上之前的那一字。
+   沙盒替身一开始的阻塞掩码是 0。0 是空掩码，是真实结果。
+   系统调用 114、第二个参数是 2 时，替身交回 0，并把掩码改成 2。
+   下一次第二个参数是 4 时，替身交回 2，并把掩码改成 4。
+   第二个参数是 -1 时，替身交回 -22，已存的掩码保持 4。
+   mask(2) 必须是 0。第一次就交回 4 不能接受。
+   mask(4) 必须是 2。mask(-1) 必须是 Argument，号码 51。
+   随后再 mask(4) 必须仍是 4。负掩码没有改掉已经存下的 4。
+   新掩码原样送进调用，包括负数。调用前不拒绝。
+   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不改 pending、clear、probe、post 的签名。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/signal-mask.obr examples/signal-mask-host.obr lib/obr.signal.obr
+        -I ../../ZerOS-PRO/Resource/User
+   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-mask.obr lib/obr.signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.signal;
+
+deRfun main(): int {
+  try {
+    /* 替身从空掩码 0 起步。第一次换上 2，上一字必须是 0。
+       4 是后来才存下的字。第一次就拿到 4，说明没有从 0 起步。 */
+    long first = obr::signal::mask(2L);
+    if (first == 4L) {
+      return 1;
+    }
+    if (first != 0L) {
+      return 2;
+    }
+    /* 现在存的是 2。换上 4 必须交回 2。交回 4 说明拿的是新字，不是上一字。 */
+    long second = obr::signal::mask(4L);
+    if (second != 2L) {
+      return 3;
+    }
+    try {
+      /* -1 是负掩码。必须送进调用，再收成 Argument。成功说明没有失败。 */
+      long rejected = obr::signal::mask(-1L);
+      if (rejected == 4L) {
+        return 4;
+      }
+      return 5;
+    } catch (fail bad) {
+      if (bad.code != 51L) {
+        return 6;
+      }
+      var[obr::signal::Status] status = (obr::signal::Status)bad.code;
+      if (status != obr::signal::Status::Argument) {
+        return 7;
+      }
+    }
+    /* -1 不能改已存的 4。再换上 4，上一字仍是 4。 */
+    long third = obr::signal::mask(4L);
+    if (third != 4L) {
+      return 8;
+    }
+    return 0;
+  } catch (fail unexpected) {
+    return 90;
+  }
+}

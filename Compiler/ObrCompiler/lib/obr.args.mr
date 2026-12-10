@@ -1,0 +1,53 @@
+/* 开发者从 main 收到的参数里认旗标，并取出它后面的那一个值。
+   也可以按下标取出某一项，或从某个起点交出后面的每一项。
+   不替换 obr.sys、obr.proc、obr.io、obr.path：它们的签名保持原样。
+   也不改 obr.out、obr.dir、obr.file、obr.item。
+   参数是 array[string]，不是窗口里的八位组。旗标是字符串。
+   value 取出的值是字符串。number 把下一项收成 long。
+   at 按下标取出那一项。下标 0 是程序名。
+   rest 从起点交出后面的每一项，顺序不变。起点 0 含程序名。
+   起点等于长度是长度为 0 的数组，这是成功。
+   失败是 @Fails，状态用 Status 的枚举名。数字解析失败用 obr.num 的枚举名。
+   不拆短旗标，不认等号后面的值。
+   这一片不是整库升级。 */
+namespace obr {
+namespace args {
+/* 取值失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Missing 是 2，和前面几片「没有」的那个数一样。它和空列表 pop 的失败码
+   数字相同，所以调用方要先转成这个枚举，再拿枚举名比较。
+   NoValue 是 15：旗标已经在，但排在末尾，后面没有那一个值。
+   15 不用下标越界、空 pop、缺键、空函数指针的 1、2、3、4，
+   也不用前面几片已经用过的内核状态。
+   这一份没有 Argument。下标为负也用 Missing，不另给一个码。 */
+enum Status : long {
+  Missing = 2,
+  NoValue = 15
+}
+/* 从下标 1 起找和 flag 整段相同的一项。下标 0 是程序名，不当成旗标。
+   在就是真。排在末尾、后面没有值，也算在。 */
+deRfun has(array[string] args, string flag): boolean;
+/* 取出 flag 后面的那一项。旗标自己那一格不算值。
+   没有这个旗标是 Missing。旗标在末尾、后面没有值是 NoValue。
+   这两处都是失败，调用方用 try 接。 */
+@Fails deRfun value(array[string] args, string flag): string;
+/* 把 flag 后面那一项按十进制收成 long。查找和 value 相同，从下标 1 起。
+   下标 0 是程序名。值是下一项，不是粘在旗标上的数字。
+   没有这个旗标是 Missing。旗标在末尾、后面没有值是 NoValue。
+   下一项交给 obr::num::parse。空输入、不是数字、放不进 long，
+   是 obr::num 的 Empty、NotDigit、Overflow，不抄进这一份枚举。
+   调用方用 try 接。 */
+@Fails deRfun number(array[string] args, string flag): long;
+/* 按下标取出一项。下标 0 是程序名，下标 1 是程序名后面的第一项。
+   下标为负、空数组、或下标越过末尾，都是 Missing。
+   这一份枚举没有 Argument，负数不另给一个码。
+   调用方用 try 接。不改 has、value、number。 */
+@Fails deRfun at(array[string] args, long index): string;
+/* 从 start 起交出后面的每一项，顺序和原来一样。
+   下标 0 是程序名。start 为 0 时含程序名，后面每一项都在。
+   start 为 1 时是程序名后面的全部，顺序不变。
+   start 等于长度得到长度为 0 的数组，这是成功，不是失败。
+   start 大于长度，或 start 为负，是 Missing。不另给一个码，也不用 NoValue。
+   调用方用 try 接。不改 has、value、number、at。 */
+@Fails deRfun rest(array[string] args, long start): array[string];
+}
+}

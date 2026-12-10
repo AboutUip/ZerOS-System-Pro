@@ -1,0 +1,232 @@
+/* P2b-LOCK product waitqueue stress (test-only).
+   Exercises the sched.obr waitq* wrappers, which now use swaitq on the
+   32 KiB LockSharedPage. 8 kernel-thread contexts, 8 queues, all BLOCKED
+   and woken each cycle. This is a scheduler model, not AP execution. */
+import swqprodtest;
+import sched;
+import proc;
+import cpu;
+import memory;
+import obr.atomic;
+import obr.smp;
+import obr.os;
+
+const long SwqBaseWord = 3000L;
+const long SwqSlotWords = 5L;
+const long SwqStateEmpty = 0L;
+const long SwqStateClaimed = 1L;
+const long SwqStateWaiting = 2L;
+const long SwqStateWaking = 3L;
+const long SwqStateWoken = 4L;
+
+deRfun swqOne(long queue, long tid): long {
+  long expected = waitqSeq(queue);
+  if (waitqWait(queue, tid, expected) != 0L) return -10L;
+  if (waitqWaiting(queue) != 1L) return -11L;
+  if (waitqWake(queue, 1L) != 1L) return -12L;
+  if (waitqWoken(queue, tid) != 1L) return -13L;
+  if (waitqWaiting(queue) != 0L) return -14L;
+  return 0L;
+}
+
+/* Plant a crash state directly in a product swaitq slot (test-only). */
+deRfun swqCrashSlot(long slot, long queue, long tid, long state): void {
+  long base = SwqBaseWord + slot * SwqSlotWords;
+  obr::smp::stRelease((base + 0L) * 8L, queue);
+  obr::smp::stRelease((base + 1L) * 8L, tid);
+  obr::smp::stRelease((base + 2L) * 8L, waitqSeq(queue));
+  obr::smp::stRelease((base + 3L) * 8L, 0L);
+  obr::smp::stRelease((base + 4L) * 8L, state);
+}
+
+deRfun swqProdRun(long cycles): long {
+  long pid = procCurrentPid();
+  if (pid < 1L) return -1L;
+  long mask = cpuApplyOnlineMask(254L);
+  if (mask != 0L) return -2L;
+  long t1 = threadCreate(pid);
+  long t2 = threadCreate(pid);
+  long t3 = threadCreate(pid);
+  long t4 = threadCreate(pid);
+  long t5 = threadCreate(pid);
+  long t6 = threadCreate(pid);
+  long t7 = threadCreate(pid);
+  long t8 = threadCreate(pid);
+  if (t1 < 1L || t2 < 1L || t3 < 1L || t4 < 1L
+      || t5 < 1L || t6 < 1L || t7 < 1L || t8 < 1L) {
+    return -3L;
+  }
+  long c1 = threadCore(t1);
+  long c2 = threadCore(t2);
+  long c3 = threadCore(t3);
+  long c4 = threadCore(t4);
+  long c5 = threadCore(t5);
+  long c6 = threadCore(t6);
+  long c7 = threadCore(t7);
+  long c8 = threadCore(t8);
+  if (c1 < 0L || c1 >= 8L || c2 < 0L || c2 >= 8L
+      || c3 < 0L || c3 >= 8L || c4 < 0L || c4 >= 8L
+      || c5 < 0L || c5 >= 8L || c6 < 0L || c6 >= 8L
+      || c7 < 0L || c7 >= 8L || c8 < 0L || c8 >= 8L) {
+    return -4L;
+  }
+
+  waitqReset();
+  long errors = 0L;
+
+  /* Atomic/IRQ context model: smp atomics are allowed; wait/sleep must fail. */
+  obr::smp::stRelease(32000L, 0L);
+  if (obr::smp::fetchAdd(32000L, 1L) != 0L) errors = errors + 1L;
+  if (obr::smp::fetchAdd(32000L, 1L) != 1L) errors = errors + 1L;
+  if (schedPreemptDisable(t1) != 1L) errors = errors + 1L;
+  if (waitqSleep(0L, t1, 1L, waitqSeq(0L)) != -22L) errors = errors + 1L;
+  if (waitqWait(0L, t1, waitqSeq(0L)) != -22L) errors = errors + 1L;
+  if (schedPreemptEnable(t1) < 0L) errors = errors + 1L;
+  if (schedPreemptCount(t1) != 0L) errors = errors + 1L;
+  if (waitqWait(0L, t1, waitqSeq(0L)) != 0L) errors = errors + 1L;
+  if (waitqWake(0L, 1L) != 1L) errors = errors + 1L;
+  if (waitqWoken(0L, t1) != 1L) errors = errors + 1L;
+
+  /* Hardware IRQ-context negative through the product CPU top-half path:
+     entering top half raises irqNest, so sleeping wait must fail with -22
+     while smp atomics stay legal. Nested entry must also be covered. */
+  long irqCore = cpuCurrent();
+  if (irqCore < 0L || irqCore >= 8L) errors = errors + 1L;
+  if (cpuTopHalfEnter(irqCore, 5L) != 0L) errors = errors + 1L;
+  if (cpuIrqNest(irqCore) != 1L) errors = errors + 1L;
+  if (cpuBottomHalfPending(irqCore, 5L) != 1L) errors = errors + 1L;
+  obr::smp::stRelease(32008L, 0L);
+  if (obr::smp::fetchAdd(32008L, 1L) != 0L) errors = errors + 1L;
+  if (waitqSleep(0L, t1, 1L, waitqSeq(0L)) != -22L) errors = errors + 1L;
+  if (waitqWait(0L, t1, waitqSeq(0L)) != -22L) errors = errors + 1L;
+  if (waitqWaiting(0L) != 0L) errors = errors + 1L;
+  if (cpuTopHalfEnter(irqCore, 6L) != 0L) errors = errors + 1L;
+  if (cpuIrqNest(irqCore) != 2L) errors = errors + 1L;
+  if (waitqWait(0L, t2, waitqSeq(0L)) != -22L) errors = errors + 1L;
+  if (cpuTopHalfLeave(irqCore, 6L) != 0L) errors = errors + 1L;
+  if (cpuBottomHalfClear(irqCore, 6L) != 0L) errors = errors + 1L;
+  if (cpuIrqNest(irqCore) != 1L) errors = errors + 1L;
+  if (waitqWait(0L, t1, waitqSeq(0L)) != -22L) errors = errors + 1L;
+  if (cpuTopHalfLeave(irqCore, 5L) != 0L) errors = errors + 1L;
+  if (cpuBottomHalfClear(irqCore, 5L) != 0L) errors = errors + 1L;
+  if (cpuIrqNest(irqCore) != 0L) errors = errors + 1L;
+  if (waitqWait(0L, t1, waitqSeq(0L)) != 0L) errors = errors + 1L;
+  if (waitqWake(0L, 1L) != 1L) errors = errors + 1L;
+  if (waitqWoken(0L, t1) != 1L) errors = errors + 1L;
+  if (errors == 0L) memory::store64(1L, 1114112L + 202L * 64L);
+
+  /* Lost-wake/crash injection on the product swaitq slots. queue 7 / slot
+     63 is used only here; crash states are planted directly into the shared
+     page, then recovered through the product wrappers. */
+  waitqReset();
+  if (waitqWake(7L, 1L) != 0L) errors = errors + 1L; /* wake before arm */
+  if (waitqSeq(7L) != 1L) errors = errors + 1L;
+  if (waitqWait(7L, t1, 0L) != 1L) errors = errors + 1L;
+  if (waitqWaiting(7L) != 0L) errors = errors + 1L;
+  if (waitqWait(7L, t1, waitqSeq(7L)) != 0L) errors = errors + 1L;
+  if (waitqWake(7L, 2L) != 1L) errors = errors + 1L;
+  if (waitqWoken(7L, t1) != 1L) errors = errors + 1L;
+  if (waitqWake(7L, 2L) != 0L) errors = errors + 1L; /* spurious */
+
+  long crashBase = SwqBaseWord + 63L * SwqSlotWords;
+  /* crash after claim, before publish */
+  swqCrashSlot(63L, 7L, 701L, SwqStateClaimed);
+  if (waitqWake(7L, 1L) != 0L) errors = errors + 1L;
+  if (waitqRemove(7L, 701L) != 1L) errors = errors + 1L;
+  if (obr::smp::ldAcquire((crashBase + 4L) * 8L) != SwqStateEmpty) errors = errors + 1L;
+  /* crash while published/WAITING */
+  swqCrashSlot(63L, 7L, 702L, SwqStateWaiting);
+  if (waitqWake(7L, 1L) != 1L) errors = errors + 1L;
+  if (waitqRemove(7L, 702L) != 1L) errors = errors + 1L;
+  if (obr::smp::ldAcquire((crashBase + 4L) * 8L) != SwqStateEmpty) errors = errors + 1L;
+  /* crash after wake, before consume */
+  swqCrashSlot(63L, 7L, 703L, SwqStateWoken);
+  if (waitqWake(7L, 1L) != 0L) errors = errors + 1L;
+  if (waitqRemove(7L, 703L) != 1L) errors = errors + 1L;
+  /* crash while waking */
+  swqCrashSlot(63L, 7L, 704L, SwqStateWaking);
+  if (waitqWake(7L, 1L) != 0L) errors = errors + 1L;
+  if (waitqRemove(7L, 704L) != 1L) errors = errors + 1L;
+  if (waitqRemove(7L, 705L) != 0L) errors = errors + 1L;
+  if (waitqWaiting(7L) != 0L) errors = errors + 1L;
+  if (errors == 0L) memory::store64(1L, 1114112L + 203L * 64L);
+
+  /* multi-wake */
+  long seq0 = waitqSeq(0L);
+  if (waitqWait(0L, t1, seq0) != 0L) errors = errors + 1L;
+  if (waitqWait(0L, t2, seq0) != 0L) errors = errors + 1L;
+  if (waitqWake(0L, 2L) != 2L) errors = errors + 1L;
+  if (waitqWoken(0L, t1) != 1L || waitqWoken(0L, t2) != 1L) errors = errors + 1L;
+
+  /* deadline wake */
+  seq0 = waitqSeq(0L);
+  if (waitqSleep(0L, t1, 1L, seq0) != 0L) errors = errors + 1L;
+  if (waitqTimer(0L, 1000000L) != 1L) errors = errors + 1L;
+  if (waitqWoken(0L, t1) != 1L) errors = errors + 1L;
+
+  long i = 0L;
+  while (i < cycles) {
+    if (threadSetState(t1, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t2, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t3, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t4, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t5, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t6, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t7, 2L) != 0L) errors = errors + 1L;
+    if (threadSetState(t8, 2L) != 0L) errors = errors + 1L;
+    if (threadQueued(t1) != 0L || threadQueued(t2) != 0L
+        || threadQueued(t3) != 0L || threadQueued(t4) != 0L
+        || threadQueued(t5) != 0L || threadQueued(t6) != 0L
+        || threadQueued(t7) != 0L || threadQueued(t8) != 0L) {
+      errors = errors + 1L;
+    }
+
+    if (swqOne(0L, t1) != 0L) errors = errors + 1L;
+    if (swqOne(1L, t2) != 0L) errors = errors + 1L;
+    if (swqOne(2L, t3) != 0L) errors = errors + 1L;
+    if (swqOne(3L, t4) != 0L) errors = errors + 1L;
+    if (swqOne(4L, t5) != 0L) errors = errors + 1L;
+    if (swqOne(5L, t6) != 0L) errors = errors + 1L;
+    if (swqOne(6L, t7) != 0L) errors = errors + 1L;
+    if (swqOne(7L, t8) != 0L) errors = errors + 1L;
+
+    if (threadSetState(t1, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t2, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t3, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t4, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t5, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t6, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t7, 1L) != 0L) errors = errors + 1L;
+    if (threadSetState(t8, 1L) != 0L) errors = errors + 1L;
+    if (threadQueued(t1) != 1L || threadQueued(t2) != 1L
+        || threadQueued(t3) != 1L || threadQueued(t4) != 1L
+        || threadQueued(t5) != 1L || threadQueued(t6) != 1L
+        || threadQueued(t7) != 1L || threadQueued(t8) != 1L) {
+      errors = errors + 1L;
+    }
+    if (cpuDequeue(c1) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c2) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c3) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c4) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c5) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c6) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c7) < 1L) errors = errors + 1L;
+    if (cpuDequeue(c8) < 1L) errors = errors + 1L;
+
+    memory::store64(i + 1L, 1114112L + 201L * 64L);
+    memory::store64(errors, 1114112L + 204L * 64L);
+    memory::fence();
+    obr::os::dwell(300L);
+    i = i + 1L;
+  }
+
+  long q = 0L;
+  while (q < 8L) {
+    if (waitqWaiting(q) != 0L) errors = errors + 1L;
+    q = q + 1L;
+  }
+  if (errors != 0L) {
+    return 0L - 30L - errors;
+  }
+  return 0L;
+}

@@ -30,6 +30,7 @@ namespace sema {
       if (!constScalar(stmt.type)) fail("Plan 1 首批 const 只支持标量 " + stmt.name);
       Expr value = constantValue(stmt.expr);
       if (!fits(value, stmt.type, stmt.typeName, stmt.alt, stmt.altName)) {
+        rejectForeignEnum(stmt.typeName, stmt.type, value.typeName, value.type);
         fail("常量 " + stmt.name + " 的初值类型不匹配");
       }
       rejectForeignEnum(stmt.typeName, stmt.type, value.typeName, value.type);
@@ -153,6 +154,7 @@ namespace sema {
         fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
       }
       if (!fits(stmt.expr, ret_, retName_, retAlt_, retAltName_, ParamMode::None, retPointee_, retVolatilePointee_)) {
+        rejectForeignEnum(retName_, ret_, stmt.expr.typeName, stmt.expr.type);
         fail(std::string("返回类型是 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + "，函数要求 " + typeText(ret_, retName_, retAlt_, retAltName_));
       }
       rejectForeignEnum(retName_, ret_, stmt.expr.typeName, stmt.expr.type);
@@ -164,16 +166,18 @@ namespace sema {
 void Checker::checkStmtForIn(Stmt& stmt) {
       checkExpr(stmt.expr);
       Expr element;
-      if (stmt.expr.type == TypeKind::Array || stmt.expr.type == TypeKind::List) {
+      if (stmt.expr.type == TypeKind::String) {
+        element.type = TypeKind::Char;
+      } else if (stmt.expr.type == TypeKind::Array || stmt.expr.type == TypeKind::List) {
         if (stmt.expr.typeName.empty()) fail("for-in 的集合缺少元素类型");
         fillDesc(element, stmt.expr.typeName);
       } else {
         const InterfaceDecl* iterable = findInterface("Iterable");
-        if (iterable == nullptr) fail("for-in 目前只支持 array/list 或实现了 Iterable 的类");
+        if (iterable == nullptr) fail("for-in 目前只支持 array、list、string，或实现了 Iterable 的类");
         if (stmt.expr.type == TypeKind::Ptr) {
           if (!classImplements(stmt.expr.typeName, "Iterable")) fail("for-in 的类没有实现 Iterable");
         } else if (stmt.expr.type != TypeKind::Interface || stmt.expr.typeName != "Iterable") {
-          fail("for-in 目前只支持 array/list 或实现了 Iterable 的类");
+          fail("for-in 目前只支持 array、list、string，或实现了 Iterable 的类");
         }
         const Function* hasNext = nullptr;
         const Function* next = nullptr;
@@ -211,6 +215,7 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         && element.volatilePointee == stmt.volatilePointee
         && ((stmt.type != TypeKind::Ptr && stmt.type != TypeKind::Interface) || element.typeName == stmt.typeName);
       if (!same) fail("for-in 变量类型和集合元素类型不一致");
+      rejectForeignEnum(stmt.typeName, stmt.type, element.typeName, element.type);
       push();
       if (stmt.declares) {
         const int forInWords = valueWords(stmt.type, stmt.typeName);
@@ -269,6 +274,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
           fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         }
         if (!fits(stmt.expr, stmt.type, stmt.typeName, stmt.alt, stmt.altName, ParamMode::None, stmt.pointee, stmt.volatilePointee)) {
+          rejectForeignEnum(stmt.typeName, stmt.type, stmt.expr.typeName, stmt.expr.type);
           fail(std::string("不能把 ") + typeText(stmt.expr.type, stmt.expr.typeName, stmt.expr.alt, stmt.expr.altName) + " 赋给 " + typeText(stmt.type, stmt.typeName, stmt.alt, stmt.altName));
         }
         rejectForeignEnum(stmt.typeName, stmt.type, stmt.expr.typeName, stmt.expr.type);
@@ -412,8 +418,10 @@ void Checker::checkStmtPanic(Stmt& stmt) {
 void Checker::checkStmtSwitch(Stmt& stmt) {
       checkExpr(stmt.expr);
       const TypeKind selector = stmt.expr.type;
+      const bool textual = selector == TypeKind::String;
       push();
       std::set<long long> seen;
+      std::set<std::string> seenText;
       bool hasDefault = false;
       for (Stmt& arm : stmt.body) {
         if (arm.kind == Stmt::Kind::Default) {
@@ -426,9 +434,32 @@ void Checker::checkStmtSwitch(Stmt& stmt) {
         }
         if (arm.kind != Stmt::Kind::Case) fail("switch 里只能写 case 或 default");
         Expr value = constantValue(arm.expr);
+        if (textual) {
+          /* 字符串 switch 只收字面量或 const string，按标量内容判重。 */
+          std::string text;
+          if (!stringConstantText(value, text)) fail("case 值必须是字符串字面量或 const string");
+          if (!seenText.insert(text).second) fail("case 值重复");
+          if (value.kind != Expr::Kind::LitStringStatic) {
+            if (shared_) fail("const string 在动态库里还没接");
+            if (unitStrings_ == nullptr) fail("字符串常量表还没有准备");
+            unitStrings_->push_back(text);
+            value.kind = Expr::Kind::LitStringStatic;
+            value.integer = static_cast<long long>(unitStrings_->size()) - 1;
+            value.type = TypeKind::String;
+            value.text.clear();
+          }
+          arm.expr = value;
+          arm.type = TypeKind::String;
+          switchDepth_ += 1;
+          for (Stmt& inner : arm.body) checkStmt(inner);
+          switchDepth_ -= 1;
+          continue;
+        }
         if (value.kind != Expr::Kind::LitInt && value.kind != Expr::Kind::LitChar) {
           fail("case 值必须是整数常量");
         }
+        /* 选择子是枚举时，case 必须是同一个枚举或显式转换，不接受裸整数。 */
+        rejectForeignEnum(stmt.expr.typeName, selector, value.typeName, value.type);
         const long long number = value.integer;
         if (selector == TypeKind::Byte && (number < 0 || number > 255)) fail("case 值超出 byte 范围");
         if (selector == TypeKind::Short && (number < std::numeric_limits<short>::min() || number > std::numeric_limits<short>::max())) fail("case 值超出 short 范围");

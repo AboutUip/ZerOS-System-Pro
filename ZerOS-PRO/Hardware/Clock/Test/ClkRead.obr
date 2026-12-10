@@ -1,0 +1,48 @@
+/* 客程序连续读两次单调纳秒。后一次不小于前一次。这里不等待。
+   比较器、实时钟和向量不在这一刀。 */
+import clk;
+import memory;
+
+/* 位地址。和自检读回的两个字是同一处，不放在设备窗口里。 */
+enum ClkWitness: long {
+  First = 630070000L,
+  Second = 630070064L
+}
+
+/* 高位为 1 时有符号比较会把更大的数看成负数。
+   异或只留下低 32 位，看不出第 63 位，所以按符号分成四段。 */
+deRfun laterOk(long later, long earlier): int {
+  if (later < 0L) {
+    if (earlier < 0L) {
+      if (later >= earlier) {
+        return 1;
+      }
+      return 0;
+    }
+    return 1;
+  }
+  if (earlier < 0L) {
+    return 0;
+  }
+  if (later >= earlier) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun main(): int {
+  long first = 0L;
+  long second = 0L;
+  if (clkMonotonic(&first) != 0L) {
+    return 1;
+  }
+  if (clkMonotonic(&second) != 0L) {
+    return 1;
+  }
+  memory::store64(first, (long)ClkWitness::First);
+  memory::store64(second, (long)ClkWitness::Second);
+  if (laterOk(second, first) != 1) {
+    return 1;
+  }
+  return 0;
+}
