@@ -1,0 +1,61 @@
+/* 开发者按路径读出 lstat 交回的状态时间。
+   调用方写 of(path)，不写 home，也不写系统调用号。
+   这一文件只读系统调用 68 写回的 stat 区里、字节偏移 80 的那一个 64 位字。
+   不打开文件，不改目录，不画画面。
+   不改 obr.sys、obr.proc、obr.text 的签名。
+   不改 obr.lmtime、obr.lstamp、obr.lstat、obr.ctime、obr.lnsec、
+   obr.lmark、obr.ltrail、obr.lend、obr.lseal。
+   系统调用 68 留在这里。这一函数不调用 67。
+   home 留在库里，调用方看不见。
+   成功时原样交回那个 64 位字，不和 4294967295 相掩。
+   读到的 0 也是这个字，不抛。不把 0 写死成返回值。
+   内核 -2 收成 Missing，号码 175。175 只对应这一个内核号码。
+   不复用 174、136、173。其余负数和任何正数收成 Denied。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.lctime;
+import obr.proc;
+import obr.sys;
+import obr.text;
+import memory;
+
+@Fails deRfun obr::lctime::of(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 68。
+     bytes(home) 是 home + 131072。字节地址是这个位地址除以 8。
+     路径区从这里起，一共 256 个八位组。stat 区紧挨在后面，一共 128 个八位组。
+     所以 stat 的字节地址是路径字节地址再加 256。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long pathByte = bits / 8L;
+  long statByte = pathByte + 256L;
+  /* (2) 路径写成隔 8 位的 UTF-8。256 个八位组里要留一个 0，所以房间是 255。
+     写不下或标量不合法时不调用，收成 Denied。
+     写下的个数之后把剩下的八位组补成 0，结尾的 0 也在这里。空路径的个数是 0，
+     补完之后第一个八位组就是 0。空路径不在这里改成别的字符串。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::lctime::Status::Denied);
+  }
+  long index = count;
+  while (index < 256L) {
+    memory::storeOctet(0L, bits + index * 8L);
+    index = index + 1L;
+  }
+  /* (3) 68 留在这一模块。路径字节地址是第一个参数，stat 字节地址是第二个参数。
+     后四个参数是 0。这里不调用 67。 */
+  long status = obr::sys::invoke(68L, pathByte, statByte, 0L, 0L, 0L, 0L);
+  /* (4) 成功只有 0。-2 收成 Missing，号码 175。175 只对应内核 -2。
+     其余负数收成 Denied，不把原来的号码交回去。
+     任何正数也不是那个时间字，同样收成 Denied。不另加状态。 */
+  if (status == -2L) {
+    throw fail.of(obr::lctime::Status::Missing);
+  }
+  if (status != 0L) {
+    throw fail.of(obr::lctime::Status::Denied);
+  }
+  /* (5) 交回 0 时才读。位地址是 stat 字节地址乘 8 再加 640。
+     640 是 80 乘 8，对应 stat 区里字节偏移 80 的那一个 64 位字。
+     不读字节偏移 72，也不读字节偏移 88。
+     读到的 0、3、5 都原样交回，不抛。0 也是这个字。
+     不把 0 写死成返回值，也不和 4294967295 相掩。 */
+  return memory::load64(statByte * 8L + 640L);
+}
