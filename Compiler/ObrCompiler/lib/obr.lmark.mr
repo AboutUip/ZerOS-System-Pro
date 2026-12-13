@@ -1,0 +1,32 @@
+/* 开发者按路径读出 lstat 写回的标记。
+   不替换 obr.sys、obr.proc、obr.text：它们的 home、服务和字符串签名保持原样。
+   调用方写 of(path)，不传 home，不 import obr.sys、obr.os、obr.proc 或 memory。
+   系统调用号 68 留在这一模块里。这一函数不调用 67。
+   路径区是 256 个八位组。stat 区是紧跟着的 128 个八位组。
+   成功时只读 stat 区里字节偏移 96 的那一个 64 位字。
+   不读偏移 88，也不读偏移 104。读到的字原样交回，包括 0、3 和 5。
+   不与 4294967295 相掩，也不把 0 写成固定结果。
+   没有这个路径是 Missing。其余负数和任何正数是 Denied。
+   这一片不是整库升级。 */
+namespace obr {
+namespace lmark {
+/* of 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Denied 是 -1。除 -2 以外的负数，以及任何正数，都收成这一个。
+   Missing 是 177：内核交回 -2，路径上没有这个节点。
+   177 不复用 176、138、175。不另加状态。
+   成功时 of 交回的是偏移 96 的那个字，不是这个枚举。
+   调用方拿返回的 long 和枚举名比较。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 177
+}
+/* 读出 path 在系统调用 68 写回的 stat 区里、字节偏移 96 的 64 位字。
+   不收 home，也不收缓冲区。调用方写 of(path)。
+   字节地址是 bytes(home()) / 8。bytes(home) 是 home + 131072。home 留在库里。
+   路径区 256 个八位组，encode 后补 0。stat 区 128 个八位组。
+   invoke 的号码是 68，参数是路径字节地址、stat 字节地址，后四个是 0。
+   交回 0 时用 load64 读位地址 statByte * 8 + 768。768 是 96 乘 8。
+   读到的 0、3、5 也返回。内核交回 -2 是 Missing。其余负数和任何正数是 Denied。 */
+deRfun of(string path): long;
+}
+}

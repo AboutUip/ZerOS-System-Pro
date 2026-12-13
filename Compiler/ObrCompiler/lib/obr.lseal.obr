@@ -1,0 +1,65 @@
+/* 读出一条路径经系统调用 68 写回的 stat 区里、字节偏移 120 的那一个 64 位字。
+   这是这 128 个八位组里的最后一个字。命名空间是 obr::lseal。
+   调用方写 of(path)。不写 home，也不写系统调用号。
+   不 import obr.sys、obr.os、obr.proc 或 memory 的是调用方。号码 68 留在这里。
+   不调用系统调用 67，也不调用 obr::seal::of。不另写一个读偏移 128 的函数。
+   路径区 256 个八位组，encode 之后补 0。stat 区 128 个八位组。
+   bytes(home) 是 home + 131072。invoke 的参数是 68、路径字节地址、stat 字节地址，后四个是 0。
+   交回 0 时 load64，位地址是 statByte * 8 + 960。960 是 120 乘 8。
+   不读偏移 112。偏移 128 已经出了这 128 个八位组，这里不读。
+   读到的字不和 4294967295 相与。读到的 0、3、5 原样返回，不把 0 写死。
+   内核 -2 收成 Missing，号码 180。其余负数和任何正数收成 Denied，号码 -1。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.lseal;
+import obr.proc;
+import obr.sys;
+import obr.text;
+import memory;
+
+/* 读调用方给出的路径背后、stat 区字节偏移 120 的那个 64 位字。
+   调用方写 of(path)，不写 home，也不写系统调用号。
+   系统调用 68 留在这一函数。这一函数不调用 67，也不调用 obr::seal::of。 */
+@Fails deRfun obr::lseal::of(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 68。
+     读写字节的起点是 home + 131072。路径区从这里开始，占 256 个八位组。
+     字节地址是位地址除以 8。stat 区紧跟在路径区后面，再占 128 个八位组。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long pathByte = bits / 8L;
+  long statByte = pathByte + 256L;
+  /* (2) encode 把路径的八位组写在位地址上，相邻隔 8 位。
+     256 个八位组里要留出结尾的 0，所以房间是 255。
+     空路径的个数是 0，仍然继续把这一区补成 0，再去调用。
+     写不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 256L - 1L, path);
+  if (count < 0L) {
+    throw fail.of(obr::lseal::Status::Denied);
+  }
+  /* (3) 从刚写下的个数起，把路径区剩下的八位组补成 0。
+     第一个 0 是 C 字符串的结尾，后面的 0 把这一区填满。 */
+  long index = count;
+  while (index < 256L) {
+    memory::storeOctet(0L, bits + index * 8L);
+    index = index + 1L;
+  }
+  /* (4) 68 留在这一模块。第一个参数是路径的字节地址，第二个参数是 stat 的字节地址。
+     后四个参数是 0。不调用 67。调用方不写 home。 */
+  long status = obr::sys::invoke(68L, pathByte, statByte, 0L, 0L, 0L, 0L);
+  /* (5) 成功只有交回 0。这时才读。失败时不读 stat 区。
+     要交回的字是字节偏移 120 的 64 位，也就是这 128 个八位组的最后一个字。
+     相邻八位组隔 8 位，所以位地址是 stat 字节地址乘 8 再加 960。960 是 120 乘 8。
+     用 load64，一次只取这一个字。不读字节偏移 112，也不读字节偏移 128。
+     偏移 128 已经出了这 128 个八位组。
+     不和 4294967295 相与。读到的 0、3、5 原样交回，不把 0 写死，也不抛。 */
+  if (status == 0L) {
+    return memory::load64(statByte * 8L + 960L);
+  }
+  /* (6) 内核交回 -2：路径没有这个节点。收成 Missing，号码 180。
+     180 是新的。不复用 179、141、178。-2 本身不交回调用方。 */
+  if (status == -2L) {
+    throw fail.of(obr::lseal::Status::Missing);
+  }
+  /* (7) 其余每个负数，以及每个正数，都收成 Denied，号码 -1。
+     原来的号码不交出去。不另加状态。 */
+  throw fail.of(obr::lseal::Status::Denied);
+}

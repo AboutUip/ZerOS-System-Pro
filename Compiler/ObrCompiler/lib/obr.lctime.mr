@@ -1,0 +1,37 @@
+/* 开发者按路径读出 lstat 交回的状态时间。
+   只读系统调用 68 写回的 stat 区里、字节偏移 80 的那一个 64 位字。
+   不替换 obr.sys、obr.proc、obr.text：它们的 home、服务和调用签名保持原样。
+   也不改 obr.lmtime、obr.lstamp、obr.lstat、obr.ctime、obr.lnsec、
+   obr.lmark、obr.ltrail、obr.lend、obr.lseal。
+   调用方写 of(path)，不传 home，不 import obr.sys、obr.os、obr.proc 或 memory。
+   系统调用号 68 留在这一模块。这一函数不调用 67。
+   路径区是 256 个八位组，stat 区紧挨在后面，是 128 个八位组。
+   字节地址是 bytes(home) / 8。bytes(home) 是 home + 131072，home 留在库里。
+   成功时原样交回那个 64 位字，不和 4294967295 相掩。
+   读到的 0 也是这个字，不抛。
+   内核交回 -2 时是 Missing。175 只对应这一个内核号码。
+   不复用 174、136、173。其余负数和任何正数都是 Denied。
+   这一片不是整库升级。 */
+namespace obr {
+namespace lctime {
+/* of 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核状态。
+   Denied 是 -1。除 -2 以外的负数，以及任何正数，都收成这一个。
+   Missing 是 175。只有内核交回的 -2 收成它。
+   175 不是 174、136 或 173。调用方把 fail.code 转成这个枚举，再用枚举名比较。 */
+enum Status : long {
+  Denied = -1,
+  Missing = 175
+}
+/* 读出 path 的状态时间。不收 home，也不收缓冲区。
+   走系统调用 68。第一个参数是路径的字节地址，第二个参数是 stat 区的字节地址。
+   后四个参数是 0。不调用 67。
+   路径按 UTF-8 写在 256 个八位组里，相邻隔 8 位，后面补 0。
+   stat 区紧挨在这 256 个八位组后面。
+   成功只有内核交回 0。这时读字节偏移 80 的 64 位字，位地址是 stat 字节地址乘 8 再加 640。
+   640 是 80 乘 8。不读字节偏移 72，也不读字节偏移 88。
+   读到的 0、3、5 都原样交回，不抛，也不和 4294967295 相掩。
+   不把 0 写死成返回值。-2 是 Missing。其余负数和任何正数是 Denied。
+   调用方用 try 接。 */
+@Fails deRfun of(string path): long;
+}
+}

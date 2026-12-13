@@ -1,0 +1,64 @@
+/* 按路径读出 lstat 写回的那一个 64 位字。
+   调用方写 of(path)，不写 home，也不写系统调用号。
+   不打开文件，不改目录，不读正文。
+   不改 obr.sys、obr.proc、obr.text 的签名。
+   系统调用 68 留在这里。home 留在库里，调用方看不见。
+   不调用 67，也不调用 obr::end::of。命名空间是 obr::lend，不是 obr::end。
+   路径区 256 个八位组，encode 后补 0。stat 区 128 个八位组。
+   bytes(home) = home + 131072。
+   交回 0 时只取字节偏移 112。位地址是 statByte * 8 + 896。896 是 112 乘 8。
+   不读偏移 104，也不读偏移 120。
+   这个 64 位字原样交回，不和 4294967295 相掩。读到的 0、3、5 也返回，不把 0 写死。
+   内核交回 -2 收成 Missing，号码 179。不复用 178、140、177。
+   其余负数和任何正数收成 Denied，号码 -1。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.lend;
+import obr.proc;
+import obr.sys;
+import obr.text;
+import memory;
+
+@Fails deRfun obr::lend::of(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 68。
+     bytes(home) = home + 131072，是路径区的位地址。
+     路径区 256 个八位组。stat 区紧跟在后面，128 个八位组。
+     两个字节地址都是位地址除以 8。这里不因为空路径返回。 */
+  long home = obr::proc::home();
+  long pathBits = home + 131072L;
+  long pathByte = pathBits / 8L;
+  long statBits = pathBits + 256L * 8L;
+  long statByte = statBits / 8L;
+  /* (2) encode 把路径写成隔 8 位的 UTF-8。房间留 255，最后一个八位组给结尾的 0。
+     空路径的个数是 0，仍继续把整段路径区补成 0，再去调用。
+     写不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(pathBits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::lend::Status::Denied);
+  }
+  /* (3) encode 之后把路径区剩下的八位组补 0。结尾的 0 也在这里。
+     256 个八位组都盖过，不留原来的值。 */
+  long index = count;
+  while (index < 256L) {
+    memory::storeOctet(0L, pathBits + index * 8L);
+    index = index + 1L;
+  }
+  /* (4) 68 留在这一模块。第一个参数是路径区的字节地址，第二个是 stat 区的字节地址。
+     后四个参数是 0。不调用 67，也不调用 obr::end::of。调用方不写 home。 */
+  long status = obr::sys::invoke(68L, pathByte, statByte, 0L, 0L, 0L, 0L);
+  /* (5) 成功只有交回 0。然后只读字节偏移 112 的那一个 64 位字。
+     位地址是 statByte * 8 + 896。896 是 112 乘 8。用 load64。
+     不读偏移 104，也不读偏移 120。不和 4294967295 相掩。
+     读到的 0、3、5 原样交回，不把 0 写死，也不抛出。 */
+  if (status == 0L) {
+    return memory::load64(statByte * 8L + 896L);
+  }
+  /* (6) 内核交回 -2：路径没有这个节点。收成 Missing，号码 179。
+     179 是新的。不复用 178、140、177。-2 本身不交回调用方。 */
+  if (status == -2L) {
+    throw fail.of(obr::lend::Status::Missing);
+  }
+  /* (7) 其余负数和任何正数都收成 Denied，号码 -1。
+     原来的号码不交出去。不另加状态。失败时不读 stat 区。 */
+  throw fail.of(obr::lend::Status::Denied);
+}

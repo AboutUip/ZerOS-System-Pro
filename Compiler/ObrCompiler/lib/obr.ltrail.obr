@@ -1,0 +1,70 @@
+/* 开发者按路径读出 lstat 交回的 stat 区里、字节偏移 104 的那一个 64 位字。
+   调用方写 of(path)，不写 home，也不写系统调用号。
+   这一文件不打开文件，不改目录，不读正文，也不读字节偏移 96 和 112。
+   不改 obr.sys、obr.proc、obr.text 的签名，也不往这些模块加函数。
+   系统调用 68 留在这里。这一函数不调用 67。
+   home 留在库里，调用方看不见。
+   路径区 256 个八位组，encode 之后补 0。stat 区 128 个八位组。
+   交回 0 时只 load64 字节偏移 104。这个 64 位字原样交回，不和 4294967295 相与。
+   读到的 0、3、5 也交回，不把 0 写死。
+   内核交回 -2 是 Missing，号码 178。其余负数和任何正数收成 Denied。不另加状态。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import memory;
+import obr.ltrail;
+import obr.proc;
+import obr.sys;
+import obr.text;
+
+/* 路径区能放下的正文八位组。结尾的 0 还要占一个，所以 encode 的房间是 255。
+   整个路径区仍是 256 个八位组。 */
+const long PathRoom = 255L;
+const long PathOctets = 256L;
+/* 字节偏移 104 的位位移。104 乘 8 是 832。不改成 96 乘 8，也不改成 112 乘 8。
+   stat 区紧跟路径区，内核按 128 个八位组检查。地址只靠路径区的 256 往前推。 */
+const long TrailBit = 832L;
+
+@Fails deRfun obr::ltrail::of(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 68。
+     bytes(home) 是 home + 131072。路径字节地址是这个起点除以 8。
+     stat 字节地址比路径字节地址多 256，中间正好是路径区。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long pathByte = bits / 8L;
+  long statByte = pathByte + PathOctets;
+  /* (2) encode 把路径写成隔 8 位的八位组，返回写下的个数。
+     空路径的个数是 0，仍继续把 256 个八位组补成 0，再去调用。
+     写不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, PathRoom, path);
+  if (count < 0L) {
+    throw fail.of(obr::ltrail::Status::Denied);
+  }
+  /* (3) encode 只写下正文。从个数起到第 256 个八位组，逐个补 0。
+     第一个 0 是结尾，后面的 0 把路径区补满。stat 区不在这里写。 */
+  long index = count;
+  while (index < PathOctets) {
+    memory::storeOctet(0L, bits + index * 8L);
+    index = index + 1L;
+  }
+  /* (4) 68 留在这一模块。第一个参数是路径字节地址，第二个是 stat 字节地址。
+     后四个参数是 0。这一调用不走 67。调用方不写 home。
+     stat 区有 128 个八位组，由内核写回。这里不先读它。 */
+  long status = obr::sys::invoke(68L, pathByte, statByte, 0L, 0L, 0L, 0L);
+  /* (5) 交回 -2：路径没有这个节点。收成 Missing，号码 178。
+     178 不用 177、139、176。-2 本身不交回调用方。失败时不读 stat 区。 */
+  if (status == -2L) {
+    throw fail.of(obr::ltrail::Status::Missing);
+  }
+  /* (6) 成功只有交回 0。其余负数和任何正数都收成 Denied，号码 -1。
+     原来的号码不交出去。不另加状态。失败时不读 stat 区。
+     读到的字是 0 时不走这一支。 */
+  if (status != 0L) {
+    throw fail.of(obr::ltrail::Status::Denied);
+  }
+  /* (7) 要交回的字在 stat 区字节偏移 104。相邻八位组隔 8 位，
+     所以位地址是 stat 字节地址乘 8 再加 832。832 是 104 乘 8。
+     用 load64，一次只取这一个 64 位字。
+     字节偏移 96 不读，字节偏移 112 也不读。
+     不和 4294967295 相与，高位留着。
+     读到的 0、3、5 原样交回，不把 0 写成别的数，也不在这里写死 0。 */
+  return memory::load64(statByte * 8L + TrailBit);
+}
