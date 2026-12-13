@@ -92,3 +92,6 @@ ZerOS-PRO/Resource/TimeZone/zoneinfo/__init__.py
 ZerOS-PRO/Resource/TimeZone/zoneinfo/**/__init__.py
 
 node_modules/
+
+# Launcher logs written beside a release tree.
+/logs/

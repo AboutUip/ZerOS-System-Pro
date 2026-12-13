@@ -63,6 +63,8 @@ Linux / WSL 把第一行换成 `./Compiler/ObrCompiler/build.sh`。`npm run gues
 
 NAS 不随页面启动。另开一个终端，在仓库根执行 `node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`。页面只开 [http://localhost:5173/](http://localhost:5173/)。Vite 锁死这个端口；端口被占用时先结束占用进程，再启动，不要改到别的端口。
 
+Windows 发行包是 `ZerOS-1.0.0-windows.zip`。网卡只在 Windows 上测试过，包里用虚拟交换机，不连外部网络。解压后双击 `Start-ZerOS.bat` 或 `Start-ZerOS.ps1`，都会拉起页面、NAS、网卡和壳桥，并写出进入系统的地址 `http://localhost:5173/`。包里有编译器、客根、网卡、调试工具和工具链，不含 Debian ISO。
+
 开发服会调用本机的宿主编译器。需要 C++20。Windows 上是 `Compiler/ObrCompiler/obrc.exe`，其它系统是 `Compiler/ObrCompiler/obrc`。编译器构建入口是 `Compiler/ObrCompiler`；ISO 安装盘在 `Compiler/Installer`，两者互不依赖。`obrc` 按既有约定直接写到 `Compiler/ObrCompiler/`，不写进 `build/` 子目录。先编出这个文件，再启动预览。
 
 Windows（CMake 3.25+、Ninja、MinGW-w64 `c++.exe`）：

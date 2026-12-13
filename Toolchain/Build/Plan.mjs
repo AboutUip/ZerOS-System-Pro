@@ -164,6 +164,30 @@ export function kernelSources(repoRoot) {
   };
 }
 
+function walkFiles(dir, out) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.resolve(dir, entry.name);
+    if (entry.isDirectory()) walkFiles(full, out);
+    else if (entry.isFile()) out.push(full);
+  }
+}
+
+function includeDirs(dir) {
+  const dirs = [];
+  function visit(current) {
+    dirs.push(current);
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.isDirectory()) visit(path.resolve(current, entry.name));
+    }
+  }
+  visit(dir);
+  return dirs;
+}
+
+function hasMain(file) {
+  return fs.readFileSync(file, "utf8").includes("deRfun main");
+}
+
 export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   const p = paths(repoRoot);
   const kernel = path.join(p.product, "Kernel");
