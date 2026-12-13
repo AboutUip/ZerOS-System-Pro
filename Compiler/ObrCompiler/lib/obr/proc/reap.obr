@@ -1,0 +1,53 @@
+/* once() 收一个已经退出的子进程，交回它的进程号。调用方写 once()，不写 home，也不写系统调用号。
+   once() 调用 obr::sys::invoke(36, 0, 0, 0, 0, 0, 0)。第二个参数保持 0，内核不把退出码乘 256 写到那个字节地址。
+   once() 交回的 long 是子进程号。不读退出码，也不把退出码交回去。非负数原样交回，包括 0。0 不抛。
+   code() 收一个已经退出的子进程，交回内核写下的状态字。调用方写 code()，不写 home，也不写系统调用号。
+   code() 调用 obr::sys::invoke(36, 0, byteAddress, 0, 0, 0, 0)。byteAddress 是 bytes(home()) / 8。
+   home 留在库里。36 留在这里。第二个参数不是 0，内核才会写下那个字。
+   非负数表示那个字已经写下。交回字节偏移 0 的 64 位字，不交回进程号，也不把这个字除以 256。
+   0 是真实状态字，不抛。
+   内核没有状态为 2 的子进程时交回 -10，收成已有的 None，号码 72。
+   其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。不另加状态号码。不新增指令。
+   不 import obr.sys.os，不改 obr.sys 的签名。这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.reap;
+import obr.sys;
+import obr.proc.proc;
+import memory;
+
+@Fails deRfun obr::reap::once(): long {
+  /* (1) 36 留在这一模块。六个参数都是 0。第二个参数是退出状态的字节地址，这里保持 0，所以内核不写它。
+     调用方不传 home，这里也不取 home。 */
+  long child = obr::sys::invoke(36L, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 负数才是失败。-10 是现在没有已经退出的子进程，收成 None，号码 72。
+     其余负数收成 Denied，号码 -1。原来的号码不交出去。 */
+  if (child < 0L) {
+    if (child == -10L) {
+      throw fail.of(obr::reap::Status::None);
+    }
+    throw fail.of(obr::reap::Status::Denied);
+  }
+  /* (3) 非负数是子进程号。0 也在这里交回，不抛。退出码不在这个 long 里。 */
+  return child;
+}
+
+@Fails deRfun obr::reap::code(): long {
+  /* (1) home 只在库里取。调用方不写这一行，也不写 36。
+     字节地址是读写字节区的起点除以 8，和内核第二个参数的字节地址是同一个数。 */
+  long bits = obr::proc::bytes(obr::proc::home());
+  long byteAddress = bits / 8L;
+  /* (2) 36 留在这一模块。第一个参数是 0，第二个是字节地址，后四个是 0。
+     第二个参数不是 0，内核才会把退出码乘 256 写到这个地址。第二个参数为 0 的是 once()。 */
+  long child = obr::sys::invoke(36L, 0L, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 负数才是失败。-10 是现在没有已经退出的子进程，收成已有的 None，号码 72。
+     其余负数收成 Denied，号码 -1。原来的号码不交出去。失败时不读缓冲区。 */
+  if (child < 0L) {
+    if (child == -10L) {
+      throw fail.of(obr::reap::Status::None);
+    }
+    throw fail.of(obr::reap::Status::Denied);
+  }
+  /* (4) 非负数表示那个字已经写下。交回字节偏移 0 的 64 位字，不交回这个进程号。
+     内核写下的是退出码乘 256。这里不再除以 256。0 是真实状态字，原样交回，不抛。 */
+  return memory::load64(byteAddress * 8L);
+}

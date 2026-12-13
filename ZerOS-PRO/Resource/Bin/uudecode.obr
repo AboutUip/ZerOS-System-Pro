@@ -1,17 +1,32 @@
-/* POSIX.1-2017 uudecode（utilities/uudecode.html）的本系统选定。
-   形式是 uudecode [-o outfile] [file]。
-   能解历史性 uuencode 与 begin-base64（-m）两种编码。
-   没有 file 时读标准输入。缺 -o 时用 begin 行里的名字作为输出路径。
-   成功退出 0。诊断英文，描述符 2。 */
+/* POSIX uudecode。形式是 uudecode [-o outfile] [-p] [-h] [--] [file]。
+   能解历史性 uuencode 和 begin-base64。没有 file 时读标准输入。
+   缺 -o 且没有 -p 时，用 begin 行里的名字作为输出路径。
+   -p 把正文写到标准输出，不建文件。
+   begin 行里的八进制权限，在写出普通文件之后用 obr.fs.item::permit 写上。
+   一项一个参数。-o 的值是下一项，不认 -ofile，不认 --name=value。
+   下标 0 是程序名。单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 uudecode: invalid option，然后 obr::exit::once(1)。
+   标准输出的用法和 -p 的正文走 obr.sys.print。用法用 text，正文用 out。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   权限数字用 obr.text.base 按八进制读。
+   库做不到：路径里的 ~ 用户。obr.env.env 的清单同样被 ../text/num.obr 拒绝，
+   而且没有家目录约定。obr.proc.home 是界限起点，不是家目录。不展开 ~。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.base;
+import obr.text.text;
+import obr.fs.item;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
+}
+
+deRfun poke(long addr, long value): void {
+  obr::oct::put(addr, 0L, value);
 }
 
 deRfun writeErr(long home, string text): void {
@@ -19,7 +34,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home), index, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -27,9 +42,18 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: uudecode [-o outfile] [-p] [-h] [--] [file]\n");
+  obr::print::text(home, "  -o outfile  write to outfile instead of the begin name\n");
+  obr::print::text(home, "  -p          write to standard output\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
 }
 
 deRfun uuDec(long unit): long {
@@ -58,7 +82,7 @@ deRfun b64Val(long unit): long {
   return -1L;
 }
 
-deRfun writeFile(long home, long fd, long addr, long count, long* offset): void {
+deRfun writeFile(long home, long fd, long addr, long count, long* offset): int {
   long cursor = 0L;
   while (cursor < count) {
     long chunk = count - cursor;
@@ -67,87 +91,120 @@ deRfun writeFile(long home, long fd, long addr, long count, long* offset): void 
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (cursor + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      poke(obr::proc::bytes(home) + index * 8L, u8(addr + (cursor + index) * 8L));
       index = index + 1L;
     }
-    obr::proc::write(home, fd, *offset, chunk);
+    if (obr::proc::write(home, fd, *offset, chunk) != 0L) {
+      writeErr(home, "uudecode: write error\n");
+      return 1;
+    }
     *offset = *offset + chunk;
     cursor = cursor + chunk;
   }
-}
-
-deRfun nameEq(long addr, long count, string name): long {
-  int raw = length(name);
-  long need = raw;
-  if (count != need) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < need) {
-    long bit = (long)name[index];
-    if (u8(addr + index * 8L) != bit) {
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
   return 0;
 }
 
-deRfun main(): int {
+deRfun writeStdout(long home, long addr, long count): int {
+  if (count < 1L) {
+    return 0;
+  }
+  if (obr::print::out(home, addr, count) != 0L) {
+    writeErr(home, "uudecode: write error\n");
+    return 1;
+  }
+  return 0;
+}
+
+deRfun emitData(long home, long toStdout, long fd, long addr, long count, long* offset): int {
+  if (toStdout == 1L) {
+    return writeStdout(home, addr, count);
+  }
+  return writeFile(home, fd, addr, count, offset);
+}
+
+deRfun takeMode(long line, long len, long start, long* mode, long* nameAt): void {
+  long cursor = start;
+  while (cursor < len && u8(line + cursor * 8L) == 32L) {
+    cursor = cursor + 1L;
+  }
+  long modeAt = cursor;
+  while (cursor < len && u8(line + cursor * 8L) >= 48L && u8(line + cursor * 8L) <= 55L) {
+    cursor = cursor + 1L;
+  }
+  *mode = 438L;
+  if (cursor > modeAt) {
+    long tmp = 0L;
+    long ok = 0L;
+    string text = obr::text::decode(line + modeAt * 8L, cursor - modeAt, &ok);
+    if (ok == 1L && obr::base::read(text, 8L, &tmp) == 0L && tmp >= 0L) {
+      *mode = tmp % 4096L;
+    }
+  }
+  while (cursor < len && u8(line + cursor * 8L) == 32L) {
+    cursor = cursor + 1L;
+  }
+  *nameAt = cursor;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long outAt = 0L;
-  long outLen = 0L;
-  long haveOut = 0L;
-  long index = 1L;
-  long count = argc(home);
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 111L) {
-      index = index + 1L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  string outPath = "";
+  int haveOut = 0;
+  int toStdout = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-p") {
+      toStdout = 1;
+      index = index + 1;
+    } else if (item == "-o") {
+      index = index + 1;
       if (index >= count) {
         writeErr(home, "uudecode: missing operand\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
-      outAt = argPtr(home, index);
-      outLen = argLen(home, index);
-      haveOut = 1L;
-      index = index + 1L;
+      outPath = args[index];
+      haveOut = 1;
+      index = index + 1;
+    } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "uudecode: invalid option\n");
+      return stop(home, 1L);
     } else {
-      break;
+      ended = 1;
     }
   }
   long fdIn = 0L;
   if (index < count) {
-    if (index + 1L < count) {
+    if (index + 1 < count) {
       writeErr(home, "uudecode: too many operands\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
-    long pathAt = argPtr(home, index);
-    long pathLen = argLen(home, index);
-    if (pathLen > 8192L) {
+    string path = args[index];
+    if (obr::text::put(obr::proc::path(home), path) != 0L) {
       writeErr(home, "uudecode: file name too long\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
-    plant(home, pathAt, pathLen);
     if (obr::proc::open(home, 0L) != 0L) {
       writeErr(home, "uudecode: cannot open input\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     fdIn = obr::proc::slot(home, 192L);
   }
   long line = obr::proc::alloc(home, 8192L * 8L);
   long data = obr::proc::alloc(home, 8192L * 8L);
-  if (line == 0L || data == 0L) {
+  long nameBuf = obr::proc::alloc(home, 8192L * 8L);
+  if (line == 0L || data == 0L || nameBuf == 0L) {
     writeErr(home, "uudecode: out of memory\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  long mode = 0L;
+  long modeBits = 438L;
   long outFd = -1L;
   long fileOff = 0L;
   long lineLen = 0L;
@@ -155,15 +212,17 @@ deRfun main(): int {
   long inOff = 0L;
   long b64Acc = 0L;
   long b64Bits = 0L;
+  long state = 0L;
+  string permitPath = "";
   while (reading == 1L) {
     if (obr::proc::read(home, fdIn, inOff, 4096L) != 0L) {
       writeErr(home, "uudecode: read error\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 0L) {
       writeErr(home, "uudecode: read error\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     if (n == 0L) {
       reading = 0L;
@@ -173,143 +232,156 @@ deRfun main(): int {
       while (cursor < n) {
         long unit = u8(base + cursor * 8L);
         if (unit == 10L) {
-          if (lineLen > 0L) {
-            if (mode == 0L) {
-              long base64 = 0L;
-              long start = 0L;
-              if (lineLen >= 12L && nameEq(line, 12L, "begin-base64") == 1L) {
-                base64 = 1L;
-                start = 12L;
-              } else if (lineLen >= 5L && nameEq(line, 5L, "begin") == 1L) {
-                start = 5L;
-              }
-              if (start > 0L) {
-                while (start < lineLen && u8(line + start * 8L) == 32L) {
-                  start = start + 1L;
-                }
-                while (start < lineLen && u8(line + start * 8L) >= 48L && u8(line + start * 8L) <= 57L) {
-                  start = start + 1L;
-                }
-                while (start < lineLen && u8(line + start * 8L) == 32L) {
-                  start = start + 1L;
-                }
-                long nameStart = start;
-                long pathAt = line + nameStart * 8L;
-                long pathLen = lineLen - nameStart;
-                if (haveOut == 1L) {
-                  pathAt = outAt;
-                  pathLen = outLen;
-                }
+          if (lineLen > 0L && state == 0L) {
+            long base64 = 0L;
+            long start = 0L;
+            if (lineLen >= 12L && obr::oct::eq(line, 12L, "begin-base64") == 1L) {
+              base64 = 1L;
+              start = 12L;
+            } else if (lineLen >= 5L && obr::oct::eq(line, 5L, "begin") == 1L) {
+              start = 5L;
+            }
+            if (start > 0L) {
+              long nameAt = 0L;
+              takeMode(line, lineLen, start, &modeBits, &nameAt);
+              long pathLen = lineLen - nameAt;
+              if (toStdout == 0 && haveOut == 0) {
                 if (pathLen < 1L || pathLen > 8192L) {
                   writeErr(home, "uudecode: bad begin line\n");
-                  return finish(home, 1L);
+                  return stop(home, 1L);
                 }
-                plant(home, pathAt, pathLen);
+                obr::oct::copy(line + nameAt * 8L, nameBuf, pathLen);
+                long ok = 0L;
+                permitPath = obr::text::decode(nameBuf, pathLen, &ok);
+                if (ok != 1L) {
+                  writeErr(home, "uudecode: bad begin line\n");
+                  return stop(home, 1L);
+                }
+                if (obr::text::put(obr::proc::path(home), permitPath) != 0L) {
+                  writeErr(home, "uudecode: cannot open output\n");
+                  return stop(home, 1L);
+                }
+              } else if (toStdout == 0) {
+                permitPath = outPath;
+                if (obr::text::put(obr::proc::path(home), permitPath) != 0L) {
+                  writeErr(home, "uudecode: cannot open output\n");
+                  return stop(home, 1L);
+                }
+              }
+              if (toStdout == 0) {
                 if (obr::proc::open(home, 1L) != 0L) {
                   writeErr(home, "uudecode: cannot open output\n");
-                  return finish(home, 1L);
+                  return stop(home, 1L);
                 }
                 outFd = obr::proc::slot(home, 192L);
-                b64Acc = 0L;
-                b64Bits = 0L;
-                if (base64 == 1L) {
-                  mode = 2L;
-                } else {
-                  mode = 1L;
-                }
-              }
-            } else if (mode == 1L) {
-              if (lineLen == 3L && nameEq(line, 3L, "end") == 1L) {
-                mode = 3L;
-              } else if (lineLen > 0L) {
-                long expect = uuDec(u8(line));
-                long pos = 1L;
-                long outCount = 0L;
-                while (pos + 3L <= lineLen && outCount + 3L <= expect) {
-                  long c0 = uuDec(u8(line + pos * 8L));
-                  long c1 = uuDec(u8(line + (pos + 1L) * 8L));
-                  long c2 = uuDec(u8(line + (pos + 2L) * 8L));
-                  long c3 = uuDec(u8(line + (pos + 3L) * 8L));
-                  long b0 = c0 * 4L + c1 / 16L;
-                  long b1 = (c1 % 16L) * 16L + c2 / 4L;
-                  long b2 = (c2 % 4L) * 64L + c3;
-                  memory::storeOctet(b0, data + outCount * 8L);
-                  memory::storeOctet(b1, data + (outCount + 1L) * 8L);
-                  memory::storeOctet(b2, data + (outCount + 2L) * 8L);
-                  outCount = outCount + 3L;
-                  pos = pos + 4L;
-                }
-                if (outCount > expect) {
-                  outCount = expect;
-                }
-                writeFile(home, outFd, data, outCount, &fileOff);
-              }
-            } else if (mode == 2L) {
-              if (lineLen == 4L && nameEq(line, 4L, "====") == 1L) {
-                long outCount = 0L;
-                if (b64Bits == 2L) {
-                  long b0 = b64Acc / 4L;
-                  memory::storeOctet(b0, data);
-                  outCount = 1L;
-                } else if (b64Bits == 3L) {
-                  long b0 = b64Acc / 16L;
-                  long b1 = b64Acc % 16L;
-                  memory::storeOctet(b0, data);
-                  memory::storeOctet(b1 * 16L, data + 8L);
-                  outCount = 2L;
-                }
-                if (outCount > 0L) {
-                  writeFile(home, outFd, data, outCount, &fileOff);
-                }
-                b64Acc = 0L;
-                b64Bits = 0L;
-                mode = 3L;
               } else {
-                long pos = 0L;
-                long outCount = 0L;
-                while (pos < lineLen) {
-                  long v = b64Val(u8(line + pos * 8L));
-                  if (v == -2L) {
-                    pos = lineLen;
-                  } else if (v >= 0L) {
-                    b64Acc = b64Acc * 64L + v;
-                    b64Bits = b64Bits + 1L;
-                    if (b64Bits == 4L) {
-                      long b0 = b64Acc / 65536L;
-                      long b1 = (b64Acc / 256L) % 256L;
-                      long b2 = b64Acc % 256L;
-                      memory::storeOctet(b0, data + outCount * 8L);
-                      memory::storeOctet(b1, data + (outCount + 1L) * 8L);
-                      memory::storeOctet(b2, data + (outCount + 2L) * 8L);
-                      outCount = outCount + 3L;
-                      b64Acc = 0L;
-                      b64Bits = 0L;
-                    }
-                  }
-                  pos = pos + 1L;
+                outFd = 1L;
+              }
+              b64Acc = 0L;
+              b64Bits = 0L;
+              if (base64 == 1L) {
+                state = 2L;
+              } else {
+                state = 1L;
+              }
+            }
+          } else if (lineLen > 0L && state == 1L) {
+            if (lineLen == 3L && obr::oct::eq(line, 3L, "end") == 1L) {
+              state = 3L;
+            } else {
+              long expect = uuDec(u8(line));
+              long pos = 1L;
+              long outCount = 0L;
+              while (pos + 3L <= lineLen && outCount + 3L <= expect) {
+                long c0 = uuDec(u8(line + pos * 8L));
+                long c1 = uuDec(u8(line + (pos + 1L) * 8L));
+                long c2 = uuDec(u8(line + (pos + 2L) * 8L));
+                long c3 = uuDec(u8(line + (pos + 3L) * 8L));
+                poke(data + outCount * 8L, c0 * 4L + c1 / 16L);
+                poke(data + (outCount + 1L) * 8L, (c1 % 16L) * 16L + c2 / 4L);
+                poke(data + (outCount + 2L) * 8L, (c2 % 4L) * 64L + c3);
+                outCount = outCount + 3L;
+                pos = pos + 4L;
+              }
+              if (outCount > expect) {
+                outCount = expect;
+              }
+              if (emitData(home, toStdout, outFd, data, outCount, &fileOff) != 0) {
+                return stop(home, 1L);
+              }
+            }
+          } else if (lineLen > 0L && state == 2L) {
+            if (lineLen == 4L && obr::oct::eq(line, 4L, "====") == 1L) {
+              long outCount = 0L;
+              if (b64Bits == 2L) {
+                poke(data, b64Acc / 4L);
+                outCount = 1L;
+              } else if (b64Bits == 3L) {
+                poke(data, b64Acc / 16L);
+                poke(data + 8L, (b64Acc % 16L) * 16L);
+                outCount = 2L;
+              }
+              if (outCount > 0L) {
+                if (emitData(home, toStdout, outFd, data, outCount, &fileOff) != 0) {
+                  return stop(home, 1L);
                 }
-                if (outCount > 0L) {
-                  writeFile(home, outFd, data, outCount, &fileOff);
+              }
+              b64Acc = 0L;
+              b64Bits = 0L;
+              state = 3L;
+            } else {
+              long pos = 0L;
+              long outCount = 0L;
+              while (pos < lineLen) {
+                long v = b64Val(u8(line + pos * 8L));
+                if (v == -2L) {
+                  pos = lineLen;
+                } else if (v >= 0L) {
+                  b64Acc = b64Acc * 64L + v;
+                  b64Bits = b64Bits + 1L;
+                  if (b64Bits == 4L) {
+                    poke(data + outCount * 8L, b64Acc / 65536L);
+                    poke(data + (outCount + 1L) * 8L, (b64Acc / 256L) % 256L);
+                    poke(data + (outCount + 2L) * 8L, b64Acc % 256L);
+                    outCount = outCount + 3L;
+                    b64Acc = 0L;
+                    b64Bits = 0L;
+                  }
+                }
+                pos = pos + 1L;
+              }
+              if (outCount > 0L) {
+                if (emitData(home, toStdout, outFd, data, outCount, &fileOff) != 0) {
+                  return stop(home, 1L);
                 }
               }
             }
           }
           lineLen = 0L;
         } else if (lineLen < 8192L) {
-          memory::storeOctet(unit, line + lineLen * 8L);
+          poke(line + lineLen * 8L, unit);
           lineLen = lineLen + 1L;
         } else {
           writeErr(home, "uudecode: line too long\n");
-          return finish(home, 1L);
+          return stop(home, 1L);
         }
         cursor = cursor + 1L;
       }
       inOff = inOff + n;
     }
   }
-  if (mode == 0L || outFd < 0L) {
+  if (state == 0L || (toStdout == 0 && outFd < 0L)) {
     writeErr(home, "uudecode: no begin line\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  if (toStdout == 0 && permitPath != "") {
+    try {
+      obr::item::permit(permitPath, modeBits)?;
+    } catch (fail err) {
+      long ignored = err.code;
+      if (ignored == ignored) {
+      }
+    }
+  }
+  return stop(home, 0L);
 }

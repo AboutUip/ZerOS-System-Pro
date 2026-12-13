@@ -1,0 +1,115 @@
+/* 命令行编辑，冒号与正反搜索各用自己的历史。进入命令行时暂存可视范围。 */
+import editor;
+
+deRfun promptMode(Vim* v, int key): void {
+  v.previewX = v.win.x;
+  v.previewY = v.win.y;
+  v.previewTop = v.win.top;
+  v.previousPattern = v.pattern;
+  v.prompt = key;
+  v.cmd = "";
+  v.historyAt = key == 58 ? length(v.history) : length(v.searches);
+  if (v.mode >= Visual && v.mode <= Block) {
+    Region r = selection(v);
+    v.oldVisual = v.mode;
+    v.doc.marks[60] = r.y + 1;
+    v.doc.marks[62] = r.endY + 1;
+    v.doc.columns[60] = r.x;
+    v.doc.columns[62] = high(0, r.endX - 1);
+    if (key == 58) { v.cmd = "'<,'>"; }
+  } else if (key == 58 && v.count > 0) { v.cmd = ".,.+" + number(v.count - 1); }
+  v.mode = Prompt;
+  v.caret = length(v.cmd);
+  v.prefix = 0;
+}
+deRfun resetPreview(Vim* v): void {
+  v.win.top = v.previewTop;
+  locate(v, v.previewY, v.previewX);
+  v.pattern = v.previousPattern;
+  tell(v, "");
+}
+deRfun previewSearch(Vim* v): void {
+  if (!v.opt.incsearch || v.prompt == 58 || v.mode != Prompt) { return; }
+  resetPreview(v);
+  if (v.cmd != "") { search(v, v.cmd, v.prompt == 47 ? 1 : -1, high(1, v.count)); }
+}
+deRfun completeCommand(Vim* v): void {
+  static list[string] words = splitText("write wq quit quitall edit enew buffer bnext bprevious bdelete buffers split vsplit tabnew tabclose tabnext tabprevious close only set syntax substitute source saveas sort normal nohlsearch number relativenumber tabstop= shiftwidth= ignorecase smartcase autoindent expandtab cursorline hlsearch wrapscan scrolloff= readonly paste hidden list", 32);
+  int a = v.caret;
+  while (a > 0 && !white(code(v.cmd, a - 1))) { a--; }
+  string prefix = part(v.cmd, a, v.caret);
+  for (string s in words) {
+    if (part(s, 0, length(prefix)) == prefix && s != prefix) {
+      v.cmd = part(v.cmd, 0, a) + s + tail(v.cmd, v.caret);
+      v.caret = a + length(s);
+      return;
+    }
+  }
+}
+deRfun commandKey(Vim* v, int key): void {
+  list[string] history = v.prompt == 58 ? v.history : v.searches;
+  int i = v.caret;
+  if (key == 27 || key == 3 || ((key == 8 || key == 127) && v.cmd == "")) {
+    resetPreview(v);
+    v.mode = Normal;
+    resetKeys(v);
+    return;
+  }
+  if (key == 13 || key == 10) {
+    resetPreview(v);
+    string s = v.cmd;
+    if (s != "" && (length(history) == 0 || history[length(history) - 1] != s)) { history.push(s); }
+    int kind = v.prompt;
+    int count = high(1, v.count);
+    int op = v.op;
+    int y = v.win.y;
+    int x = v.win.x;
+    v.mode = Normal;
+    resetKeys(v);
+    if (kind == 58) {
+      storeReg(v, 58, s, Visual);
+      execute(v, s);
+    } else {
+      v.direction = kind == 47 ? 1 : -1;
+      v.opt.highlight = true;
+      if (search(v, s == "" ? v.pattern : s, v.direction, count) && op != 0) {
+        Region r = rows(y, v.win.y);
+        r.kind = Visual;
+        boolean forward = y < v.win.y || (y == v.win.y && x <= v.win.x);
+        r.x = forward ? x : v.win.x;
+        r.endX = forward ? v.win.x : x;
+        operate(v, r, op);
+      }
+    }
+    return;
+  }
+  if (key == Up || key == Down || key == 16 || key == 14) {
+    v.historyAt = clamp(v.historyAt + (key == Up || key == 16 ? -1 : 1), 0, length(history));
+    v.cmd = v.historyAt == length(history) ? "" : history[v.historyAt];
+    v.caret = length(v.cmd);
+    return;
+  }
+  if (key == Left || key == Right) { v.caret = clamp(i + (key == Left ? -1 : 1), 0, length(v.cmd)); return; }
+  if (key == Home || key == 2) { v.caret = 0; return; }
+  if (key == End || key == 5) { v.caret = length(v.cmd); return; }
+  if (key == 9 && v.prompt == 58) { completeCommand(v); return; }
+  if (key == DeleteKey) { v.cmd = part(v.cmd, 0, i) + tail(v.cmd, i + 1); return; }
+  if (key == 8 || key == 127 || key == 21 || key == 23) {
+    int a = high(0, i - 1);
+    if (key == 21) { a = 0; }
+    if (key == 23) {
+      while (a > 0 && white(code(v.cmd, a))) { a--; }
+      while (a > 0 && !white(code(v.cmd, a - 1))) { a--; }
+    }
+    v.cmd = part(v.cmd, 0, a) + tail(v.cmd, i);
+    v.caret = a;
+    return;
+  }
+  if (key == 18) { v.prefix = key; return; }
+  if (key >= 32) {
+    string text = v.prefix == 18 ? readReg(v, key) : "" + (char)key;
+    v.prefix = 0;
+    v.cmd = part(v.cmd, 0, i) + text + tail(v.cmd, i);
+    v.caret += length(text);
+  }
+}

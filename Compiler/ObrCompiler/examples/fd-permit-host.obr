@@ -16,10 +16,10 @@
    拒绝的调用不改记下的权限位。若改了，记下，下一次 mode 交回和记下的数对不上的值。
    例子等成功的交回 -1，库会抛。例子等失败的交回 0，库不抛。
    不打开管道，不读正文，也不写正文。
-   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.sys 和 obr.proc.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
 import memory;
-import obr.proc;
+import obr.proc.proc;
 import obr.sys;
 
 deRfun obr::proc::home(): long {

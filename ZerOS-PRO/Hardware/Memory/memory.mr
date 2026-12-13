@@ -18,4 +18,29 @@ deRfun metric(long kind): long;
    count 为 0 返回 0。count 为负或大于 268435456 返回 -22，并且不写存储。
    其余一次搬完，返回个数。搬完就到下一条，可以回到调度。 */
 deRfun move(long to, long from, long count): long;
+/* 把 src 起的 count 个八位组展开成格子。每个八位组写成 cells 上的 32 位，
+   同一个 attr 写成 attrs 上的 64 位。格子步长 32 位，属性步长 64 位，源步长 8 位。
+   count 为 0 返回 0。为负或大于 268435456 返回 -22，并且不写存储。客程序可以写。 */
+deRfun spread(long cells, long attrs, long src, long attr, long count): long;
+/* 把 value 的低 8 位写到 to 起的 count 个八位组。相邻八位组隔 8 位。
+   count 为 0 返回 0。为负或大于 268435456 返回 -22，并且不写存储。客程序可以写。 */
+deRfun repeat(long to, long value, long count): long;
+/* 从 address 起数连续落在 low 到 high 之间的八位组，最多 count 个。两端都含在内。
+   low 或 high 不在 0 到 255，或 count 为负、大于 268435456，返回 -22，不改存储。
+   low 大于 high 时返回 0。客程序可以写。 */
+deRfun span(long address, long count, long low, long high): long;
+/* 从 address 起按 mode 扫 count 个八位组。地址是位地址，相邻八位组隔 8 位。
+   mode 0：数字节 10（行）。返回行数。
+   mode 1：按空白（9、10、11、12、13、32）数词。state 最低位是上一个八位组是否在词里。
+           返回 (词数 << 1) | 新状态。
+   mode 2：最长行。state 是进入这一块之前的当前行长度。换行不算长度。
+           返回 (块内最长 << 32) | 新当前行长度。
+   mode 3：按 UTF-8 数标量，非法序列每个八位组算一个字符。state 是跨块状态：
+           need（0..3）在 0..1 位，got（0..3）在 2..3 位，lo-128 在 4..9 位，hi-128 在 10..15 位。
+           返回 (新状态 << 32) | 本块字符数。收尾时调用方把 got 补进字符数。
+   mode 4：数不可打印八位组（不是 9、10、13、32..126）。返回个数。
+   mode 5：数等于 state 低 8 位的八位组。返回个数。
+   count 为 0 返回 0。count 为负、大于 268435456，或 mode 不在 0..5，返回 -22，不读存储。
+   地址没按 8 位对齐时停机。客程序可以写。 */
+deRfun scan(long address, long count, long mode, long state): long;
 }

@@ -10,9 +10,9 @@
    别的号码，包括 162，不是这次设置。不改记下的掩码。
    own 仍在同一模块里，会调用 home、bytes 和 162。这一份替身给 home 和 bytes 留下能编过的空函数。
    例子不调用 own。seat 不调用 home，也不调用 bytes。
-   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.sys 和 obr.proc.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
-import obr.proc;
+import obr.proc.proc;
 import obr.sys;
 
 deRfun obr::proc::home(): long {

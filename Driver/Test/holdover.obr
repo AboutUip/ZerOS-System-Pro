@@ -3,7 +3,7 @@
    旧实例在退出前导出产生。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long home = obr::os::svc(65L);

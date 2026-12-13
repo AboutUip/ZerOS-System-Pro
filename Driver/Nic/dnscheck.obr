@@ -34,7 +34,7 @@ import wifi;
 import dhcp;
 import net;
 import memory;
-import obr.proc;
+import obr.proc.proc;
 
 /* 4 MiB 的位地址。代码在文件头后面，栈在 8 MiB 之后，中间这段夹具专用。 */
 const long DnsPacketAt = 33554432L;

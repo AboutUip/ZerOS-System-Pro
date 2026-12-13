@@ -2,6 +2,8 @@
    CAP_AUTH + 签名 manifest。token 绑定 target/uid/pid/tty/purpose/nonce/expiry，
    一次性消费；commit 后设置新 session、ctty 与 0/1/2。 */
 import auth;
+import account;
+import console;
 import proc;
 import fd;
 import ptty;
@@ -32,18 +34,9 @@ deRfun authSlots(): array[AuthEnt] {
   return table;
 }
 
-/* v1 的内核账户快照；后续从受保护 /etc/passwd 解析替换。 */
+/* 账户以 /etc/passwd 为准，不再在这里留一份写死的 uid 表。 */
 deRfun authKnownUser(long uid, long gid): long {
-  if (uid == 0L && gid == 0L) {
-    return 1L;
-  }
-  if (uid == 1000L && gid == 1000L) {
-    return 1L;
-  }
-  if (uid == 1001L && gid == 1001L) {
-    return 1L;
-  }
-  return 0L;
+  return accountKnown(uid, gid);
 }
 
 deRfun authInit(): long {
@@ -156,7 +149,7 @@ deRfun authCommit(long pid, long token, long flagsAt): long {
   if (vfsKind(sessionNode) != 5L) {
     return -25L;
   }
-  if (sessionCount() >= 8L || sessionUidCount(table[index].targetUid) >= 4L) {
+  if (sessionCount() >= ConsoleCapacity || sessionUidCount(table[index].targetUid) >= 4L) {
     return -23L;
   }
   if (procSetSid(pid) != 0L) {

@@ -57,6 +57,7 @@ export namespace ZerOS {
       const align = RuntimeRoot.Hardware.Gpu.align;
       const paint = RuntimeRoot.Hardware.Gpu.paint;
       const glyph = RuntimeRoot.Hardware.Gpu.glyph;
+      const scale = RuntimeRoot.Hardware.Gpu.scale;
       const drop = RuntimeRoot.Hardware.Gpu.drop;
       const compose = RuntimeRoot.Hardware.Gpu.compose;
       const present = RuntimeRoot.Hardware.Gpu.present;
@@ -118,6 +119,9 @@ export namespace ZerOS {
         },
         Glyph(node: number, code: number): Promise<void> {
           return glyph(node, code);
+        },
+        Scale(node: number, factor: number): Promise<void> {
+          return scale(node, factor);
         },
         Drop(node: number): Promise<void> {
           return drop(node);

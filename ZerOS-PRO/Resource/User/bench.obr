@@ -1,4 +1,4 @@
-/* P2c Gate harness：跑 1 MiB 管道往返。 */
+/* Gate harness：跑 1 MiB 管道往返。 */
 import obr.sys;
 
 deRfun main(): int {

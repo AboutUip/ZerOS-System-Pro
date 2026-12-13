@@ -1,0 +1,43 @@
+/* 只读第六只能力项的第二个 32 位字，把原始字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这一只不读，调用方的指针也不写。
+   对得上时按字节偏移 116 读一次 32 位。这个偏移不是 112，也不是 120，更不是 8192。
+   读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。
+   公布的原词是 8192。8192 是这一项记下的门铃页起点，不是读失败。
+   函数留下设备读到的整词。存成 0、7、4096 或 251723784 就和这台设备不符。
+   这一只只读。客程序不写。宿主写下 7 之后，这一字不会留在设备里，后来再读仍是 8192。
+   不写寄存器，不提交，不打开使能，不敲门铃，不读门铃页，不动 IOMMU，也不登记 IRQ。
+   门铃页在字节 8192，这一刀不访问那个地址。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmacap5off;
+
+/* 这一只是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   掩码用在这次已经读出的值上，不再次访问寄存器。 */
+private deRfun dmacap5offLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 字节偏移乘上相邻八位组的位距，再加到公布的窗口位址上。
+   位址只用 DmaidMmio::BarBase。不另选一个基址。 */
+private deRfun dmacap5offAt(long byteOffset): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmacap5offLoad(base + byteOffset * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。身份写进自己的局部字，不写调用方的指针。偏移 116 不读。
+   (2) 只读偏移 116 这一只 32 位字。不读偏移 112，也不读偏移 120，也不读偏移 8192。
+   (3) 原样交给调用方，返回 Ok。不写设备。 */
+deRfun dmacap5offRead(long* word): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmacap5offResult::Closed;
+  }
+  long value = dmacap5offAt((long)Dmacap5offReg::EntryOff);
+  *word = value;
+  return (long)Dmacap5offResult::Ok;
+}

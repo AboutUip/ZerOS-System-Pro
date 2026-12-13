@@ -1,0 +1,101 @@
+/* 开发者读或移动进程断点。
+   第一次 at(0) 必须交回 536870912，而且不抛。交回 536875008 则这一次失败。
+   第二次 at(536870912) 必须失败，收成 Argument，号码 74。替身交回 -22，断点不动。
+   第三次 at(536875008) 必须交回 536875008，而且不抛。交回 536870912 则这一次失败。
+   第四次 at(-1) 必须失败，收成 Argument，号码 74。替身交回 -22，断点仍是 536875008。
+   第五次 at(536879104) 必须失败，收成 NoRoom，号码 73。替身交回 -12，断点仍是 536875008。
+   这五次之后再 at(0)，必须仍是 536875008。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.brk。五次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/brk-at.obr examples/brk-at-host.obr lib/obr/proc/brk.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o brk-at
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/brk-at.obr lib/obr/proc/brk.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o brk-at-link */
+#VERSION 2
+import obr.proc.brk;
+
+deRfun main(): int {
+  /* 第一次必须是起始断点 536870912。536875008 不是这一次的结果。抛了也不是。 */
+  try {
+    long brk = obr::brk::at(0L);
+    if (brk == 536875008L) {
+      return 1;
+    }
+    if (brk != 536870912L) {
+      return 2;
+    }
+  } catch (fail unexpected) {
+    return 3;
+  }
+  /* 第二次与当前断点相同。必须是 Argument，号码 74。成功返回说明把 -22 交了出去。 */
+  try {
+    obr::brk::at(536870912L);
+    return 4;
+  } catch (fail argument) {
+    if (argument.code != 74L) {
+      return 5;
+    }
+    var[obr::brk::Status] status = (obr::brk::Status)argument.code;
+    if (status != obr::brk::Status::Argument) {
+      return 6;
+    }
+  }
+  /* 第三次必须移到 536875008。536870912 不是这一次的结果。 */
+  try {
+    long brk = obr::brk::at(536875008L);
+    if (brk == 536870912L) {
+      return 7;
+    }
+    if (brk != 536875008L) {
+      return 8;
+    }
+  } catch (fail unexpected) {
+    return 9;
+  }
+  /* 第四次请求是负数。必须仍是 Argument，号码 74。断点停在 536875008。 */
+  try {
+    obr::brk::at(-1L);
+    return 10;
+  } catch (fail argument) {
+    if (argument.code != 74L) {
+      return 11;
+    }
+    var[obr::brk::Status] status = (obr::brk::Status)argument.code;
+    if (status != obr::brk::Status::Argument) {
+      return 12;
+    }
+  }
+  /* 第五次要的页没有。必须是 NoRoom，号码 73。成功返回说明没有把 -12 收成失败。 */
+  try {
+    obr::brk::at(536879104L);
+    return 13;
+  } catch (fail room) {
+    if (room.code != 73L) {
+      return 14;
+    }
+    var[obr::brk::Status] status = (obr::brk::Status)room.code;
+    if (status != obr::brk::Status::NoRoom) {
+      return 15;
+    }
+  }
+  /* 失败之后断点仍是 536875008。这一次只读，不移动。 */
+  try {
+    long brk = obr::brk::at(0L);
+    if (brk != 536875008L) {
+      return 16;
+    }
+  } catch (fail unexpected) {
+    return 17;
+  }
+  return 0;
+}

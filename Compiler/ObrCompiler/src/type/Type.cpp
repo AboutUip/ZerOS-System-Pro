@@ -52,6 +52,11 @@ bool canWiden(TypeKind from, TypeKind to) {
   return numeric(from) && numeric(to) && rank(from) > 0 && rank(to) >= rank(from);
 }
 
+bool integerNarrowing(TypeKind from, TypeKind to) {
+  if (from == TypeKind::Byte || to == TypeKind::Byte) return false;
+  return integral(from) && integral(to) && rank(from) > rank(to);
+}
+
 const char* nameOf(TypeKind type) {
   if (type == TypeKind::Byte) return "byte";
   if (type == TypeKind::Short) return "short";

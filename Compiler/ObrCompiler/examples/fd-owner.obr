@@ -11,20 +11,20 @@
    owner(1, 4, 5) 交回 -1，什么都不记。必须是 Denied，号码 -1。描述符 1 仍是 0 和 0。
    owner(3, 4, 5) 交回 -13，什么都不记。必须是 Guarded，号码 65。描述符 1 仍是 0 和 0。
    原来的 -9、-1、-13 不能交出去。不收成 Full，也不收成 Argument。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/fd-owner.obr examples/fd-owner-host.obr lib/obr.fd.obr
+   obrc examples/fd-owner.obr examples/fd-owner-host.obr lib/obr/fs/fd.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/fd-owner.obr lib/obr.fd.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-owner.obr lib/obr/fs/fd.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.fd;
+import obr.fs.fd;
 
 deRfun main(): int {
   try {

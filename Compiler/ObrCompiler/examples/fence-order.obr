@@ -3,7 +3,7 @@
    运行时动作（编译为一次轻量 svc ping）本轮是余量（README 余量清单）——调用收在
    FENCE_READY 门后编译：fence 可调、编译期全屏障语义生效，落地后改 1 即生效。 */
 #VERSION 2
-import obr.atomic;
+import obr.sys.atomic;
 
 const long FENCE_READY = 0L;
 

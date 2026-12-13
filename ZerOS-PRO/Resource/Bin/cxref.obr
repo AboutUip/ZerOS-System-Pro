@@ -1,482 +1,516 @@
-/* POSIX.1-2017 cxref（utilities/cxref.html，XSI）。形式：
-   cxref [-cs] [-o file] [-w num] [-D name[=def]]... [-I dir]... [-U name]... [--] file...
-   选项全量：-c 合并全部文件的交叉引用；-s 静默（不打文件名）；-o file 输出到文件；
-   -w num 输出宽度（缺省 80，小于 51 按 51）；-D name[=def]、-I dir、-U name 与 c99
-   同义且顺序有意义——本工具是文本级交叉引用（见下）：-D 把 name 记为宏符号（=def
-   仅登记不展开）、-I dir 仅登记（不做 include 展开）、-U name 撤销先前 -D 登记。
-   平台口径：没有 C 预处理器与类型信息，扫描是词法级：跳过 // 与 /* *\/ 注释、字符与
-   字符串常量，收集标识符（#define 行的名一并进符号表，规范要求）与行号；函数名=
-   顶层标识符后紧跟 ( 且此前未见 ;（启发式）；每符号首次出现即声明引用，行号前置 *。
-   输出格式规范未定：每行 `名  函数 行号[ *]...`，超 -w 宽度时续行缩进 4 格；
-   按名字排序（当前 locale 即字节序）。
-   无文件写 cxref: missing operand，退出 1；打不开写 cxref: 文件: No such file or
-   directory，退出 1，继续处理其余文件，最终退出 1。容量：符号 256 个、每符号
-   引用 48 处、函数上下文 16 个，超出静默截断（如实注明）。
-   诊断英文 ASCII，描述符 2，前缀 cxref:。结束用服务 28。 */
+/* POSIX cxref（XSI）。形式是
+   cxref [-cs] [-o file] [-w num] [-D name] [-I dir] [-U name] [--] file...
+   一项一个参数。不把 -cs 粘成一项，不认 --name=value。值是下一项。下标 0 是程序名。
+   单独一项 -- 之后都是文件。-h 和 --help 把用法写到标准输出，然后退出 0。
+   -D 的值可以写成 name=def，只登记 name。-I 和 -U 的值也是下一项。
+   还不能做，库也做不到，这里不假装：
+   宏展开。obr.text 没有预处理器。=def 只登记，不替换正文。
+   #include。obr.fs.dir 能列一层目录，obr.fs.file 能读一个文件，
+   但没有包含保护和宏，-I 收下目录之后不打开。
+   类型和完整 C 语法。函数名仍是顶层标识符紧跟 ( 且此前见过分号的启发式。
+   非法 UTF-8 读不了。符号 256 个、每符号引用 48 处、函数上下文 16 个，超出丢掉。
+   不带 -c 时每个文件名先写到标准输出，符号表仍在全部文件扫完后输出一次。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.text.num;
+import obr.fs.file;
 
-deRfun isAlpha(long o): long {
-  if (o >= 65L && o <= 90L) {
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun sayErr(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun usage(): string {
+  return "usage: cxref [-h] [-c] [-s] [-o file] [-w num] [-D name] [-I dir] [-U name] [--] file...\n-h, --help  write this help to stdout and exit\n-c          do not print a file name before each file\n-s          do not print a file name before each file\n-o file     write the cross-reference to file\n-w num      output width, default 80, minimum 51\n-D name     record a macro; name=def records name only\n-I dir      accept a directory and do not search it\n-U name     drop a macro recorded by -D\n";
+}
+
+deRfun isAlpha(char o): long {
+  long code = (long)o;
+  if (code >= 65L && code <= 90L) {
     return 1L;
   }
-  if (o >= 97L && o <= 122L) {
+  if (code >= 97L && code <= 122L) {
     return 1L;
   }
-  if (o == 95L) {
+  if (code == 95L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun isAlnum(long o): long {
-  if (o >= 48L && o <= 57L) {
+deRfun isAlnum(char o): long {
+  long code = (long)o;
+  if (code >= 48L && code <= 57L) {
     return 1L;
   }
   return isAlpha(o);
 }
 
-/* 符号条目 4096 单位：名长 0、宏 64、函数号+1 128、引用数 192、名 256（64 八位组）、
-   引用 1024（48 字：行号 + 声明标志*1048576）。函数表在 tbl+1048576：
-   每条名长 64 位 + 名 256 八位组（2048 单位），共 16 条。 */
-deRfun symAt(long tbl, long i): long {
-  return tbl + i * 4096L;
-}
-
-deRfun funLenAt(long tbl, long i): long {
-  /* 1048576 拆成 1024*1024：位置无关装入会把 ≥1048576 的立即数当数据地址重定位。 */
-  return tbl + 1024L * 1024L + i * 2048L;
-}
-
-deRfun funNameAt(long tbl, long i): long {
-  return tbl + 1024L * 1024L + i * 2048L + 64L;
-}
-
-deRfun swapSym(long tbl, long i): long {
-  long a = symAt(tbl, i);
-  long b = symAt(tbl, i + 1L);
-  long c = 0L;
-  while (c < 4096L) {
-    long tmp = memory::load64(a + c);
-    memory::store64(memory::load64(b + c), a + c);
-    memory::store64(tmp, b + c);
-    c = c + 64L;
+deRfun nameAfter(string left, string right): long {
+  int n = length(left);
+  if (length(right) < n) {
+    n = length(right);
   }
-  return 0L;
-}
-
-deRfun symCmp(long tbl, long i, long j): long {
-  long a = symAt(tbl, i);
-  long b = symAt(tbl, j);
-  long la = memory::load64(a);
-  long lb = memory::load64(b);
-  long n = la;
-  if (lb < n) {
-    n = lb;
-  }
-  long c = 0L;
-  while (c < n) {
-    long ca = byteAt(a + 256L + c * 8L);
-    long cb = byteAt(b + 256L + c * 8L);
-    if (ca != cb) {
-      if (ca > cb) {
-        return 1L;
-      }
+  int index = 0;
+  while (index < n) {
+    long a = (long)left[index];
+    long b = (long)right[index];
+    if (a > b) {
+      return 1L;
+    }
+    if (a < b) {
       return 0L;
     }
-    c = c + 1L;
+    index = index + 1;
   }
-  if (la > lb) {
+  if (length(left) > length(right)) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  /* 1200000 拆成 1200*1000（同上，大立即数不能直写）。 */
-  long tbl = obr::proc::alloc(home, 1200L * 1000L);
-  long text = obr::proc::alloc(home, 524288L);
-  if (tbl == 0L || text == 0L) {
-    writeErr(home, "cxref: out of memory\n");
-    return finish(home, 1L);
+deRfun findSym(array[string] names, array[long] macros, long count, string name, long macroOnly): long {
+  int index = 0;
+  int n = (int)count;
+  while (index < n) {
+    if (obr::text::same(names[index], name) == 1L) {
+      if (macroOnly == 0L || macros[index] == 1L) {
+        return (long)index;
+      }
+    }
+    index = index + 1;
   }
-  memory::store64(0L, tbl + 1040384L);
-  memory::store64(0L, tbl + 1040448L);
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
+  return -1L;
+}
+
+deRfun swapRefs(array[long] lines, array[long] decls, int a, int b): void {
+  int r = 0;
+  while (r < 48) {
+    int ia = a * 48 + r;
+    int ib = b * 48 + r;
+    long line = lines[ia];
+    lines[ia] = lines[ib];
+    lines[ib] = line;
+    long decl = decls[ia];
+    decls[ia] = decls[ib];
+    decls[ib] = decl;
+    r = r + 1;
+  }
+}
+
+deRfun swapSym(array[string] names, array[long] macros, array[long] funcs, array[long] refs, array[long] lines, array[long] decls, int a): void {
+  int b = a + 1;
+  string name = names[a];
+  names[a] = names[b];
+  names[b] = name;
+  long macro = macros[a];
+  macros[a] = macros[b];
+  macros[b] = macro;
+  long func = funcs[a];
+  funcs[a] = funcs[b];
+  funcs[b] = func;
+  long ref = refs[a];
+  refs[a] = refs[b];
+  refs[b] = ref;
+  swapRefs(lines, decls, a, b);
+}
+
+deRfun dropMacro(array[string] names, array[long] macros, array[long] funcs, array[long] refs, array[long] lines, array[long] decls, long* count, string name): void {
+  long found = findSym(names, macros, *count, name, 1L);
+  if (found < 0L) {
+    return;
+  }
+  int slot = (int)found;
+  int last = (int)*count - 1;
+  while (slot < last) {
+    swapSym(names, macros, funcs, refs, lines, decls, slot);
+    slot = slot + 1;
+  }
+  *count = *count - 1L;
+}
+
+deRfun addMacro(array[string] names, array[long] macros, array[long] funcs, array[long] refs, long* count, string raw): void {
+  int eq = 0;
+  int n = length(raw);
+  while (eq < n && raw[eq] != '=') {
+    eq = eq + 1;
+  }
+  if (eq < 1 || eq > 64) {
+    return;
+  }
+  if (*count >= 256L) {
+    return;
+  }
+  int slot = (int)*count;
+  names[slot] = raw.sub(0, eq);
+  macros[slot] = 1L;
+  funcs[slot] = 0L;
+  refs[slot] = 0L;
+  *count = *count + 1L;
+}
+
+deRfun noteRef(array[long] funcs, array[long] refs, array[long] lines, array[long] decls, long slot, long line, long func, long isFunc): void {
+  int at = (int)slot;
+  if (funcs[at] == 0L) {
+    funcs[at] = func;
+  }
+  long have = refs[at];
+  if (have >= 48L) {
+    return;
+  }
+  int cell = at * 48 + (int)have;
+  lines[cell] = line;
+  if (have == 0L) {
+    decls[cell] = 1L;
+  } else {
+    decls[cell] = 0L;
+  }
+  refs[at] = have + 1L;
+}
+
+deRfun ensureSym(array[string] names, array[long] macros, array[long] funcs, array[long] refs, long* count, string name): long {
+  long found = findSym(names, macros, *count, name, 0L);
+  if (found >= 0L) {
+    return found;
+  }
+  if (*count >= 256L) {
+    return -1L;
+  }
+  if (length(name) < 1 || length(name) > 64) {
+    return -1L;
+  }
+  int slot = (int)*count;
+  names[slot] = name;
+  macros[slot] = 0L;
+  funcs[slot] = 0L;
+  refs[slot] = 0L;
+  *count = *count + 1L;
+  return (long)slot;
+}
+
+deRfun addFun(array[string] funs, long* funCount, string name): long {
+  if (*funCount >= 16L) {
+    return 0L;
+  }
+  if (length(name) < 1 || length(name) > 64) {
+    return 0L;
+  }
+  int slot = (int)*funCount;
+  funs[slot] = name;
+  *funCount = *funCount + 1L;
+  return (long)slot + 1L;
+}
+
+deRfun scanFile(string text, array[string] names, array[long] macros, array[long] funcs, array[long] refs, array[long] lines, array[long] decls, array[string] funs, long* count, long* funCount): void {
+  int n = length(text);
+  int pos = 0;
+  long line = 1L;
+  long paren = 0L;
+  long sawSemi = 1L;
+  long curFunc = 0L;
+  while (pos < n) {
+    char o = text[pos];
+    if (o == '\n') {
+      line = line + 1L;
+      pos = pos + 1;
+      continue;
+    }
+    if (o == '/' && pos + 1 < n && text[pos + 1] == '/') {
+      while (pos < n && text[pos] != '\n') {
+        pos = pos + 1;
+      }
+      continue;
+    }
+    if (o == '/' && pos + 1 < n && text[pos + 1] == '*') {
+      pos = pos + 2;
+      while (pos + 1 < n && (text[pos] != '*' || text[pos + 1] != '/')) {
+        if (text[pos] == '\n') {
+          line = line + 1L;
+        }
+        pos = pos + 1;
+      }
+      if (pos + 1 < n) {
+        pos = pos + 2;
+      } else {
+        pos = n;
+      }
+      continue;
+    }
+    if (o == '"' || o == '\'') {
+      char quote = o;
+      pos = pos + 1;
+      while (pos < n && text[pos] != quote) {
+        if (text[pos] == '\\') {
+          pos = pos + 1;
+        }
+        if (pos < n && text[pos] == '\n') {
+          line = line + 1L;
+        }
+        if (pos < n) {
+          pos = pos + 1;
+        }
+      }
+      if (pos < n) {
+        pos = pos + 1;
+      }
+      continue;
+    }
+    if (isAlpha(o) == 1L) {
+      int start = pos;
+      while (pos < n && isAlnum(text[pos]) == 1L) {
+        pos = pos + 1;
+      }
+      string word = text.sub(start, pos - start);
+      if (obr::text::same(word, "define") == 1L) {
+        int p2 = pos;
+        while (p2 < n && (text[p2] == ' ' || text[p2] == '\t')) {
+          p2 = p2 + 1;
+        }
+        int dstart = p2;
+        while (p2 < n && isAlnum(text[p2]) == 1L) {
+          p2 = p2 + 1;
+        }
+        if (p2 > dstart) {
+          word = text.sub(dstart, p2 - dstart);
+          pos = p2;
+        }
+      }
+      int p3 = pos;
+      while (p3 < n && (text[p3] == ' ' || text[p3] == '\t')) {
+        p3 = p3 + 1;
+      }
+      long isFunc = 0L;
+      if (p3 < n && text[p3] == '(' && paren == 0L && sawSemi == 1L) {
+        isFunc = 1L;
+      }
+      long slot = ensureSym(names, macros, funcs, refs, count, word);
+      if (slot >= 0L) {
+        long func = curFunc;
+        if (isFunc == 1L) {
+          func = addFun(funs, funCount, word);
+          if (func > 0L) {
+            curFunc = func;
+          }
+        }
+        noteRef(funcs, refs, lines, decls, slot, line, func, isFunc);
+      }
+      continue;
+    }
+    if (o == '(') {
+      paren = paren + 1L;
+    } else if (o == ')') {
+      if (paren > 0L) {
+        paren = paren - 1L;
+      }
+    } else if (o == ';') {
+      sawSemi = 1L;
+    } else if (o == '{') {
+      sawSemi = 0L;
+    }
+    pos = pos + 1;
+  }
+}
+
+deRfun sortSyms(array[string] names, array[long] macros, array[long] funcs, array[long] refs, array[long] lines, array[long] decls, long count): void {
+  int n = (int)count;
+  int a = 1;
+  while (a < n) {
+    int b = a;
+    while (b > 0 && nameAfter(names[b - 1], names[b]) == 1L) {
+      swapSym(names, macros, funcs, refs, lines, decls, b - 1);
+      b = b - 1;
+    }
+    a = a + 1;
+  }
+}
+
+deRfun report(array[string] names, array[long] funcs, array[long] refs, array[long] lines, array[long] decls, array[string] funs, long funCount, long count, long width): string {
+  string out = "";
+  int s = 0;
+  int n = (int)count;
+  while (s < n) {
+    string row = names[s] + "  ";
+    long func = funcs[s];
+    if (func > 0L && func <= funCount && length(funs[(int)func - 1]) > 0) {
+      row = row + funs[(int)func - 1];
+    } else {
+      row = row + "-";
+    }
+    long col = 40L;
+    int r = 0;
+    int nref = (int)refs[s];
+    while (r < nref) {
+      int cell = s * 48 + r;
+      string bit = " ";
+      if (decls[cell] == 1L) {
+        bit = bit + "*";
+      }
+      bit = bit + obr::num::text(lines[cell]);
+      if (col + 10L > width) {
+        row = row + "\n    ";
+        col = 4L;
+      }
+      row = row + bit;
+      col = col + 8L;
+      r = r + 1;
+    }
+    out = out + row + "\n";
+    s = s + 1;
+  }
+  return out;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
   long combined = 0L;
   long silent = 0L;
   long width = 80L;
-  long outAt = 0L;
-  long outLen = 0L;
-  long operands = 0L;
-  long failed = 0L;
-  long firstFile = 1L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-      index = index + 1L;
-      continue;
+  string outPath = "";
+  long sawOut = 0L;
+  int index = 1;
+  int count = length(args);
+  int ended = 0;
+  array[string] names = new array[string](256);
+  array[long] macros = new array[long](256);
+  array[long] funcs = new array[long](256);
+  array[long] refs = new array[long](256);
+  array[long] lines = new array[long](12288);
+  array[long] decls = new array[long](12288);
+  array[string] funs = new array[string](16);
+  long symCount = 0L;
+  long funCount = 0L;
+  while (index < count && ended == 0) {
+    string item = "";
+    try {
+      item = obr::args::at(args, (long)index)?;
+    } catch (fail e) {
+      sayErr(home, "cxref: invalid option\n");
+      return stop(home, 1L);
     }
-    if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 99L && len == 2L) {
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      obr::print::text(home, usage());
+      return stop(home, 0L);
+    } else if (length(item) >= 2 && item[0] == '-') {
+      if (obr::text::same(item, "-c") == 1L) {
         combined = 1L;
-      } else if (o == 115L && len == 2L) {
+        index = index + 1;
+      } else if (obr::text::same(item, "-s") == 1L) {
         silent = 1L;
-      } else if (o == 111L && len == 2L) {
-        index = index + 1L;
+        index = index + 1;
+      } else if (obr::text::same(item, "-o") == 1L || obr::text::same(item, "-w") == 1L || obr::text::same(item, "-D") == 1L || obr::text::same(item, "-I") == 1L || obr::text::same(item, "-U") == 1L) {
+        string flag = item;
+        index = index + 1;
         if (index >= count) {
-          writeErr(home, "cxref: option requires an argument\n");
-          return finish(home, 1L);
+          sayErr(home, "cxref: option requires an argument\n");
+          return stop(home, 1L);
         }
-        outAt = argPtr(home, index);
-        outLen = argLen(home, index);
-        index = index + 1L;
-        continue;
-      } else if (o == 119L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "cxref: option requires an argument\n");
-          return finish(home, 1L);
+        string value = "";
+        try {
+          value = obr::args::at(args, (long)index)?;
+        } catch (fail e) {
+          sayErr(home, "cxref: option requires an argument\n");
+          return stop(home, 1L);
         }
-        long v = 0L;
-        if (spanNum(argPtr(home, index), argLen(home, index), &v) != 0L || v < 1L) {
-          writeErr(home, "cxref: invalid width\n");
-          return finish(home, 1L);
-        }
-        width = v;
-        if (width < 51L) {
-          width = 51L;
-        }
-        index = index + 1L;
-        continue;
-      } else if (o == 68L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "cxref: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        /* -D name[=def]：把 name 记为宏符号（=def 仅登记不展开）。 */
-        long dat = argPtr(home, index);
-        long dlen = argLen(home, index);
-        long nlen = 0L;
-        while (nlen < dlen && byteAt(dat + nlen * 8L) != 61L) {
-          nlen = nlen + 1L;
-        }
-        if (nlen > 0L && nlen <= 64L) {
-          long scount = memory::load64(tbl + 1040384L);
-          if (scount < 256L) {
-            long e = symAt(tbl, scount);
-            memory::store64(nlen, e);
-            memory::store64(1L, e + 64L);
-            memory::store64(0L, e + 128L);
-            memory::store64(0L, e + 192L);
-            obr::oct::copy(dat, e + 256L, nlen);
-            memory::store64(scount + 1L, tbl + 1040384L);
+        index = index + 1;
+        if (obr::text::same(flag, "-o") == 1L) {
+          outPath = value;
+          sawOut = 1L;
+        } else if (obr::text::same(flag, "-w") == 1L) {
+          long wide = 0L;
+          int bad = 0;
+          try {
+            wide = obr::num::parse(value)?;
+          } catch (fail e) {
+            bad = 1;
           }
-        }
-        index = index + 1L;
-        continue;
-      } else if ((o == 73L || o == 85L) && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "cxref: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        if (o == 85L) {
-          /* -U name：撤销先前 -D 登记（删除该符号）。 */
-          long dat = argPtr(home, index);
-          long dlen = argLen(home, index);
-          long scount = memory::load64(tbl + 1040384L);
-          long s = 0L;
-          while (s < scount) {
-            long e = symAt(tbl, s);
-            if (memory::load64(e + 64L) == 1L && memory::load64(e) == dlen) {
-              long same = 1L;
-              long c = 0L;
-              while (c < dlen) {
-                if (byteAt(e + 256L + c * 8L) != byteAt(dat + c * 8L)) {
-                  same = 0L;
-                }
-                c = c + 1L;
-              }
-              if (same == 1L) {
-                long t2 = s;
-                while (t2 + 1L < scount) {
-                  swapSym(tbl, t2);
-                  t2 = t2 + 1L;
-                }
-                memory::store64(scount - 1L, tbl + 1040384L);
-                s = scount;
-              }
-            }
-            s = s + 1L;
+          if (bad == 1 || wide < 1L) {
+            sayErr(home, "cxref: invalid width\n");
+            return stop(home, 1L);
           }
+          if (wide < 51L) {
+            wide = 51L;
+          }
+          width = wide;
+        } else if (obr::text::same(flag, "-D") == 1L) {
+          addMacro(names, macros, funcs, refs, &symCount, value);
+        } else if (obr::text::same(flag, "-U") == 1L) {
+          dropMacro(names, macros, funcs, refs, lines, decls, &symCount, value);
         }
-        index = index + 1L;
-        continue;
       } else {
-        writeErr(home, "cxref: invalid option\n");
-        return finish(home, 1L);
+        sayErr(home, "cxref: invalid option\n");
+        return stop(home, 1L);
       }
-      index = index + 1L;
-      continue;
-    }
-    operands = operands + 1L;
-    index = index + 1L;
-    plant(home, at, len);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "cxref: ");
-      writeSpan(home, 2L, 0L, at, len);
-      writeErr(home, ": No such file or directory\n");
-      failed = 1L;
-      index = index + 1L;
-      continue;
-    }
-    long fd = obr::proc::slot(home, 192L);
-    long total = 0L;
-    while (total < 65536L) {
-      if (obr::proc::read(home, fd, total, 4096L) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > 4096L) {
-        got = 4096L;
-      }
-      obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
-      total = total + got;
-      if (got < 4096L) {
-        break;
-      }
-    }
-    obr::proc::close(home, fd);
-    if (combined == 0L && silent == 0L) {
-      if (firstFile == 0L) {
-        writeStr(home, 1L, "\n");
-      }
-      writeSpan(home, 1L, 0L, at, len);
-      writeStr(home, 1L, "\n");
-      firstFile = 0L;
-    }
-    long line = 1L;
-    long pos = 0L;
-    long paren = 0L;
-    long sawSemi = 1L;
-    long curFunc = 0L;
-    while (pos < total) {
-      long o = byteAt(text + pos * 8L);
-      if (o == 10L) {
-        line = line + 1L;
-        pos = pos + 1L;
-        continue;
-      }
-      if (o == 47L && pos + 1L < total && byteAt(text + (pos + 1L) * 8L) == 47L) {
-        while (pos < total && byteAt(text + pos * 8L) != 10L) {
-          pos = pos + 1L;
-        }
-        continue;
-      }
-      if (o == 47L && pos + 1L < total && byteAt(text + (pos + 1L) * 8L) == 42L) {
-        pos = pos + 2L;
-        while (pos + 1L < total && !(byteAt(text + pos * 8L) == 42L && byteAt(text + (pos + 1L) * 8L) == 47L)) {
-          if (byteAt(text + pos * 8L) == 10L) {
-            line = line + 1L;
-          }
-          pos = pos + 1L;
-        }
-        pos = pos + 2L;
-        continue;
-      }
-      if (o == 34L || o == 39L) {
-        long quote = o;
-        pos = pos + 1L;
-        while (pos < total && byteAt(text + pos * 8L) != quote) {
-          if (byteAt(text + pos * 8L) == 92L) {
-            pos = pos + 1L;
-          }
-          if (pos < total && byteAt(text + pos * 8L) == 10L) {
-            line = line + 1L;
-          }
-          pos = pos + 1L;
-        }
-        pos = pos + 1L;
-        continue;
-      }
-      if (isAlpha(o) == 1L) {
-        long start = pos;
-        while (pos < total && isAlnum(byteAt(text + pos * 8L)) == 1L) {
-          pos = pos + 1L;
-        }
-        long nlen = pos - start;
-        if (nlen == 6L && spanSame(text + start * 8L, 6L, "define") == 1L) {
-          long p2 = pos;
-          while (p2 < total && (byteAt(text + p2 * 8L) == 32L || byteAt(text + p2 * 8L) == 9L)) {
-            p2 = p2 + 1L;
-          }
-          long dstart = p2;
-          while (p2 < total && isAlnum(byteAt(text + p2 * 8L)) == 1L) {
-            p2 = p2 + 1L;
-          }
-          if (p2 > dstart) {
-            start = dstart;
-            nlen = p2 - dstart;
-            pos = p2;
-          }
-        }
-        long p3 = pos;
-        while (p3 < total && (byteAt(text + p3 * 8L) == 32L || byteAt(text + p3 * 8L) == 9L)) {
-          p3 = p3 + 1L;
-        }
-        long isFunc = 0L;
-        if (p3 < total && byteAt(text + p3 * 8L) == 40L && paren == 0L && sawSemi == 1L) {
-          isFunc = 1L;
-        }
-        long found = -1L;
-        long scount = memory::load64(tbl + 1040384L);
-        long s = 0L;
-        while (s < scount && found < 0L) {
-          long e = symAt(tbl, s);
-          if (memory::load64(e) == nlen) {
-            long same = 1L;
-            long c = 0L;
-            while (c < nlen) {
-              if (byteAt(e + 256L + c * 8L) != byteAt(text + (start + c) * 8L)) {
-                same = 0L;
-              }
-              c = c + 1L;
-            }
-            if (same == 1L) {
-              found = s;
-            }
-          }
-          s = s + 1L;
-        }
-        if (found < 0L && scount < 256L) {
-          found = scount;
-          long e = symAt(tbl, found);
-          memory::store64(nlen, e);
-          memory::store64(0L, e + 64L);
-          memory::store64(0L, e + 128L);
-          memory::store64(0L, e + 192L);
-          obr::oct::copy(text + start * 8L, e + 256L, nlen);
-          memory::store64(scount + 1L, tbl + 1040384L);
-        }
-        if (found >= 0L) {
-          long e = symAt(tbl, found);
-          long refs = memory::load64(e + 192L);
-          long func = curFunc;
-          if (isFunc == 1L) {
-            func = memory::load64(tbl + 1040448L) + 1L;
-            if (memory::load64(tbl + 1040448L) < 16L) {
-              long fi = memory::load64(tbl + 1040448L);
-              memory::store64(nlen, funLenAt(tbl, fi));
-              obr::oct::copy(text + start * 8L, funNameAt(tbl, fi), nlen);
-              memory::store64(fi + 1L, tbl + 1040448L);
-            } else {
-              func = 0L;
-            }
-            curFunc = func;
-          }
-          if (refs < 48L) {
-            long decl = 0L;
-            if (refs == 0L) {
-              decl = 1L;
-            }
-            memory::store64(line + decl * 1024L * 1024L, e + 1024L + refs * 64L);
-            if (memory::load64(e + 128L) == 0L) {
-              memory::store64(func, e + 128L);
-            }
-            memory::store64(refs + 1L, e + 192L);
-          }
-        }
-        continue;
-      }
-      if (o == 40L) {
-        paren = paren + 1L;
-      } else if (o == 41L) {
-        if (paren > 0L) {
-          paren = paren - 1L;
-        }
-      } else if (o == 59L) {
-        sawSemi = 1L;
-      } else if (o == 123L) {
-        sawSemi = 0L;
-      }
-      pos = pos + 1L;
-    }
-  }
-  if (operands == 0L) {
-    writeErr(home, "cxref: missing operand\n");
-    return finish(home, 1L);
-  }
-  long outFd = 1L;
-  if (outLen > 0L) {
-    plant(home, outAt, outLen);
-    if (obr::proc::open(home, 1L) != 0L) {
-      writeErr(home, "cxref: cannot open output\n");
-      return finish(home, 1L);
-    }
-    outFd = obr::proc::slot(home, 192L);
-  }
-  long scount = memory::load64(tbl + 1040384L);
-  /* 按名排序（冒泡，升序）。 */
-  long a = 1L;
-  while (a < scount) {
-    long b = a;
-    while (b > 0L && symCmp(tbl, b - 1L, b) == 1L) {
-      swapSym(tbl, b - 1L);
-      b = b - 1L;
-    }
-    a = a + 1L;
-  }
-  long s = 0L;
-  while (s < scount) {
-    long e = symAt(tbl, s);
-    writeSpan(home, outFd, 0L, e + 256L, memory::load64(e));
-    writeStr(home, outFd, "  ");
-    long func = memory::load64(e + 128L);
-    if (func > 0L && func <= 16L && memory::load64(funLenAt(tbl, func - 1L)) > 0L) {
-      writeSpan(home, outFd, 0L, funNameAt(tbl, func - 1L), memory::load64(funLenAt(tbl, func - 1L)));
     } else {
-      writeStr(home, outFd, "-");
+      ended = 1;
     }
-    long refs = memory::load64(e + 192L);
-    long col = 40L;
-    long r = 0L;
-    long declUnit = 1024L * 1024L;
-    while (r < refs) {
-      long word = memory::load64(e + 1024L + r * 64L);
-      long decl = word / declUnit;
-      long ln = word % declUnit;
-      if (col + 10L > width) {
-        writeStr(home, outFd, "\n    ");
-        col = 4L;
-      }
-      writeStr(home, outFd, " ");
-      if (decl == 1L) {
-        writeStr(home, outFd, "*");
-      }
-      writeNum(home, outFd, ln);
-      col = col + 8L;
-      r = r + 1L;
+  }
+  array[string] ops;
+  try {
+    ops = obr::args::rest(args, (long)index)?;
+  } catch (fail e) {
+    sayErr(home, "cxref: missing operand\n");
+    return stop(home, 1L);
+  }
+  if (length(ops) < 1) {
+    sayErr(home, "cxref: missing operand\n");
+    return stop(home, 1L);
+  }
+  long failed = 0L;
+  int first = 1;
+  int file = 0;
+  while (file < length(ops)) {
+    string path = ops[file];
+    string body = "";
+    int opened = 0;
+    try {
+      body = obr::file::read(path)?;
+      opened = 1;
+    } catch (fail e) {
+      sayErr(home, "cxref: " + path + ": No such file or directory\n");
+      failed = 1L;
     }
-    writeStr(home, outFd, "\n");
-    s = s + 1L;
+    if (opened == 1) {
+      if (combined == 0L && silent == 0L) {
+        if (first == 0) {
+          obr::print::text(home, "\n");
+        }
+        obr::print::text(home, path + "\n");
+        first = 0;
+      }
+      scanFile(body, names, macros, funcs, refs, lines, decls, funs, &symCount, &funCount);
+    }
+    file = file + 1;
   }
-  if (outFd != 1L) {
-    obr::proc::close(home, outFd);
+  sortSyms(names, macros, funcs, refs, lines, decls, symCount);
+  string table = report(names, funcs, refs, lines, decls, funs, funCount, symCount, width);
+  if (sawOut == 1L) {
+    try {
+      obr::file::write(outPath, table)?;
+    } catch (fail e) {
+      sayErr(home, "cxref: cannot open output\n");
+      return stop(home, 1L);
+    }
+  } else {
+    obr::print::text(home, table);
   }
-  return finish(home, failed);
+  if (failed == 1L) {
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
 }

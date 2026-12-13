@@ -1,0 +1,4 @@
+/* 壳提示符的字节布局。第一行是身份和目录，行编辑只需重画第二行。 */
+const long PromptColumns = 4L;
+deRfun promptHeader(long home, long work, long paint, long at): long;
+deRfun promptInput(long work, long paint, long at): long;

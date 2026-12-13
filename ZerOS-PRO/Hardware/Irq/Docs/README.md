@@ -3,17 +3,17 @@
 Status: **M1 host model + M1.5 structural split + M2a host/TVBR slice + M2b
 guest IRQ operations/nesting slice + M2c U-mode/depth-8/core3 native re-seat
 slice + M2d normal-boot ZAP external-vector slice (7/1 and 4/1 pass; 1/1 edge
-pass, level flaky) + M2e wait/wake experiment (blocked, ABI removed). P2b-IRQ
+pass, level flaky) + M2e wait/wake experiment (blocked, ABI removed). IRQ gate
 NOT PASSED.**
 The M1.5 work is a pure structural split; behavior and the public facade are unchanged.
-M2a/M2b/M2c/M2d add real handler execution on p2b8 only; they are not the full
-P2b-IRQ gate.
+M2a/M2b/M2c/M2d add real handler execution on eight-core only; they are not the full
+IRQ gate.
 
 The files in `Model/` are the pure host-side ZIRQ1 32-line controller model.
 They remain independent of the browser, NAS, `SharedArrayBuffer`, and CPU
 runtime; M1/M1.5 prove controller semantics only. The M2a bridge lives in
 `Hardware/Cpu/Bootstrap/CpuIrq.ts` and consumes this model to drive the
-debug-gated CPU/TVBR slice on p2b8. It is still host-side and test-gated, not a
+debug-gated CPU/TVBR slice on eight-core. It is still host-side and test-gated, not a
 kernel/device ABI.
 
 ## Structure
@@ -151,7 +151,7 @@ The CPU/TVBR work should call exactly these methods:
 
 ## M2a host/TVBR integration
 
-M2a adds a real, debug-gated host vertical slice; it is not full P2b-IRQ.
+M2a adds a real, debug-gated host vertical slice; it is not full IRQ gate.
 
 - `Hardware/Cpu/Bootstrap/CpuIrq.ts` owns the singleton ZIRQ1 controller plus
   per-CPU `IRQ_ACTIVE`/`IRQ_NEST`/`IRQ_MASK`, and exposes `peekCpuIrq` /
@@ -165,8 +165,8 @@ M2a adds a real, debug-gated host vertical slice; it is not full P2b-IRQ.
   unmask in the trap-return epilogue; level IRQs stay active and masked with no
   top-half EOI until the driver/test calls `eoiLine`.
 - AP images export `zirqTrapEntry`; the host publishes it into TVBR entries
-  `0x20..0x3F`. The tested p2b8 kernel image is unchanged (`start.p2b8.irq`,
-  `0E821DBC…`, 2,087,670 B); only the p2b8 AP images and host runtime changed.
+  `0x20..0x3F`. The tested eight-core kernel image is unchanged (`the trial kernel`,
+  `0E821DBC…`, 2,087,670 B); only the eight-core AP images and host runtime changed.
 - The host test entry is `ZerOSDebug.irqTest(...)`, backed by the host-only
   `IrqTest`/`IrqTestResult` mailbox messages. It is not a guest opcode and does
   not enter the kernel ABI. It supports `register`, `raise`, `lower`,
@@ -206,7 +206,7 @@ M2b closes the guest-visible EOI gap and the single-frame gap:
 - Remaining: M2b observed 6/7 AP user cores; core 3 was still BSP/interpreter in
   the normal boot path. M2c below adds a native-AP re-seat for the core3 path.
   No ZIRQ1 MMIO/MSI path; full Gate stress/lockdep/matrices are not done.
-  `P2b-IRQ` remains NOT PASSED.
+  `IRQ gate` remains NOT PASSED.
 
 ## M2c U-mode, depth-8 nesting, and core3 native re-seat
 
@@ -226,27 +226,27 @@ M2c closes the three narrow gaps left by M2b without claiming the full Gate:
   without losing the outer level line; after all top halves return, only the
   outer level line remains active/masked. Timer/IPI frames are still refused
   while an external frame is active; nested timer/IPI is not implemented.
-- **Core3 native re-seat is a test topology, not the normal shell.** The p2b8
-  boot still replaces core3 with `/os/sh.p2b2d` after the AP ack. A host-only
-  debug op unloads that ZAP shell, installs the real `apirq.p2b8.3` ZNB1 through
+- **Core3 native re-seat is a test topology, not the normal shell.** The eight-core
+  boot still replaces core3 with `/os/sh` after the AP ack. A host-only
+  debug op unloads that ZAP shell, installs the real `the trial handler` ZNB1 through
   the normal native install path, and boots it with `nativeApBootDirect`
   (status 1, 100 timer ticks, TVBR `0x8018000`). All seven user cores then receive
   one validated external IRQ with guest EOI; core3's frame is `0x4007F800`,
   nest 1. The normal shell remains a non-native path.
 - **Still missing:** no ZIRQ1 MMIO/MSI. `ZIRQ1.md` defines kernel-only MMIO, but
-  p2b8 has no MMIO aperture/address map, `Zirq1Types` is a read-only host view,
+  eight-core has no MMIO aperture/address map, `Zirq1Types` is a read-only host view,
   and CPU load/store has no device decode. No 10k IRQ sleeper/wake test either:
   `Zirq1` has no wait queue and scheduler sleep/wake is timer/IPI-driven. Both
   would need new registered integration points, not a synthetic counter.
 - M2c acceptance: **8/8**; M2a 12/12 and M2b 8/8 after the rebuilt AP images.
-  `P2b-IRQ` remains **NOT PASSED**.
+  `IRQ gate` remains **NOT PASSED**.
 
 ## M2d normal-boot ZAP external-vector path
 
 M2d keeps core3's normal ZAP shell and gives it a real external-vector trap path:
 
 - `zapTrapLoad` now accepts vectors `0x20..0x3F`. Boot reads one
-  `zapirqext.p2b2d` straight-line body and registers it for all external
+  `the trial trap body` straight-line body and registers it for all external
   vectors. `runSequence` validates the pending ZIRQ1 vector, writes a 256 B frame
   at vIRQ page+2048 bits (line, vector, meta, nest), sets `r6` to the page and
   `r7` to the frame, and runs the handler. This also works while the shell is
@@ -264,11 +264,11 @@ M2d keeps core3's normal ZAP shell and gives it a real external-vector trap path
   twice consecutively. 1/1 core1 edge also passes (`0x200F8800` frame), but its
   level top-half test is flaky when the core1 ZAP shell does not return to a
   schedulable state; one clean 1/1 pass exists, so it is recorded as flaky, not
-  stable. The 4/1 IRQ variant is `start.p2b8.irq4` (`F6B1D805…` / 2,084,364 B);
-  it boots `apirq.p2b8.1/2/3/4` and `/os/sh.p2b2d`. The separate
-  `start.p2b8.shell4` remains the pre-M2d 4/1 smpbench/task kernel and keeps its
+  stable. The 4/1 IRQ variant is `the four-core trial kernel` (`F6B1D805…` / 2,084,364 B);
+  it boots `the trial handlers` and `/os/sh`. The separate
+  `the four-core trial shell kernel` remains the pre-M2d 4/1 smpbench/task kernel and keeps its
   verified performance artifact `17309EA5…` / 2,085,486 B. The old 4/1 smpbench
-  result is still valid P2b-FUNC-PERF evidence, but it is not M2d IRQ evidence.
+  result is still valid function and performance evidence, but it is not M2d IRQ evidence.
 - **10k sleeper/wake remains blocked.** ZIRQ1 has no wait queue or wake API;
   `CpuIrq` has no blocked-task wake; the kernel `schedSleep`/`waitq*` tables are
   not connected to external trap completion. The parked shell's syscall wait is
@@ -277,7 +277,7 @@ M2d keeps core3's normal ZAP shell and gives it a real external-vector trap path
   refusal: native IPI stays pending, a due timer is counted in `timerLost`;
   ZAP timer/IPI waits until `trapActive` clears. No silent drop.
 - No ZIRQ1 MMIO/MSI; full Gate stress/lockdep/1M sleep-wake still absent.
-  `P2b-IRQ` remains **NOT PASSED**.
+  `IRQ gate` remains **NOT PASSED**.
 
 ## M2e IRQ wait/wake experiment (blocked)
 
@@ -296,7 +296,7 @@ M2e tried a CPU-runtime `(cpu,line,token)` waiter plus a guest K-only
   and the host `waitBurst` test entry were removed.
 
 ZIRQ1 still has no wait queue. The 10k IRQ wake and 1M sleep/wake requirements
-remain open, and `P2b-IRQ` remains **NOT PASSED**.
+remain open, and `IRQ gate` remains **NOT PASSED**.
 
 ## Tests
 
@@ -331,7 +331,7 @@ pending line, and a host-only core3 native-AP re-seat with 7/7 fanout; **8/8**.
 M2d adds a normal-boot ZAP external-vector path and a 7/1, 4/1, 1/1 matrix with
 one real external IRQ + EOI per user core; **3/3 topologies**. The 10k
 sleeper/wake test is blocked on scheduler wait/wake integration. This is still
-not the P2b-IRQ gate (`P2b-IRQ NOT PASSED`).
+not the IRQ gate gate (`IRQ gate NOT PASSED`).
 
 ## M2 MMIO/MSI implementation (2026-11-24)
 
@@ -344,20 +344,20 @@ The kernel-only ZIRQ1 MMIO aperture is now implemented in `CpuIrq.ts` and reache
 - `EOI` write value is `line | (cpu << 8)`; it is the only EOI path and still calls `eoiCpuIrq`.
 - MSI: program `MSI_DATA[line]` with the vector (0x20+line) and write the same value to doorbell offset `4*line`; the write raises the configured line through the controller. A doorbell line that is not configured or whose data does not match is a soft error (counted, no bus fault).
 - Test evidence: 10,000 bulk IRQs (5,000 MMIO + 5,000 MSI), 10,003 wakes, errors 0, maxSpins 227, wall 26,558 ms, AP1 delivered=completed=eoi=10,004, nest=0. User-mode store fault verified. Image 1,985,777 B / 64816B9B...; evidence `dev/Debug/zirq1/irqwait-mmio-10k.json`.
-- 200k wait/wake regression PASS: 782 rounds / 200,192 wakes / errors 0 / wall 134,416 ms. P2b-IRQ and P2b-LOCK remain NOT PASSED.
+- 200k wait/wake regression PASS: 782 rounds / 200,192 wakes / errors 0 / wall 134,416 ms. IRQ gate and lock gate remain NOT PASSED.
 
 Correction (2026-11-24): the test-only register doorbell is at 0x380 and MSI_COUNT at 0x384. 0x2C0..0x307 remains MSI_DATA[14..31]; the tested MSI path uses the 4 KiB doorbell page, not this register.
 
-1M wait/wake regression after the MMIO changes: PASS, 3,907 rounds / 1,000,192 wakes / errors 0 / max tries 3 / wall 671,281 ms / latency 4/10/169 ms. Evidence `irqwait-1m-mmio-regression-r2.json`. P2b-IRQ and P2b-LOCK remain NOT PASSED.
+1M wait/wake regression after the MMIO changes: PASS, 3,907 rounds / 1,000,192 wakes / errors 0 / max tries 3 / wall 671,281 ms / latency 4/10/169 ms. Evidence `irqwait-1m-mmio-regression-r2.json`. IRQ gate and lock gate remain NOT PASSED.
 
-## P2b-IRQ Gate PASS (2026-11-24)
+## IRQ gate Gate PASS (2026-11-24)
 
-**P2b-IRQ is PASS** for the minimal normal-boot IRQ gate scope: product bootloader and `apirq.p2b8.1..7` handlers, 7/1 / 4/1 / 1/1 AP startup, real kernel MMIO/MSI raises and EOI. Product shell/userspace is not linked.
+**IRQ gate is PASS** for the minimal normal-boot IRQ gate scope: product bootloader and `the trial handlers` handlers, 7/1 / 4/1 / 1/1 AP startup, real kernel MMIO/MSI raises and EOI. Product shell/userspace is not linked.
 
-- Product `start.p2b8.irq` is 2,090,750 B (6,402 B headroom); the 9,479 B gate payload would project to 2,100,229 B, over 2 MiB by 3,077 B. Per the allowed fallback, minimal 1,995,256 B gate images were used; no limit increase and no DCE claim.
+- Product `the trial kernel` is 2,090,750 B (6,402 B headroom); the 9,479 B gate payload would project to 2,100,229 B, over 2 MiB by 3,077 B. Per the allowed fallback, minimal 1,995,256 B gate images were used; no limit increase and no DCE claim.
 - 7/1: 7/7 matrix (4 MMIO + 3 MSI), 10,000 bulk (5,000 MMIO + 5,000 MSI), 10,011 wakes, errors 0, maxSpins 182, wall 26,347 ms; line30/31 5000/5000/5000; core1 10,005 delivered=completed=eoi; host wait 10,011.
 - 4/1: 4/4 matrix, 8 wakes, errors 0, wall 259 ms. 1/1: 1/1 matrix, 5 wakes, errors 0, wall 258 ms.
 - Level-held, edge no-repend, masked storm (missed 63, stormEvents 1), double EOI (1), spurious EOI (controller 2, kernel delta 1), and user-mode PRIVILEGED all pass.
 - 1M regression: 3,907 rounds / 1,000,192 wakes / errors 0 / wall 671,281 ms. 200k regression: 782 rounds / 200,192 wakes / errors 0 / wall 134,416 ms.
-- Evidence: `p2b-irq-gate-7.json`, `p2b-irq-gate-4.json`, `p2b-irq-gate-1.json`, `p2b-irq-gate-summary.json`, `irqwait-mmio-10k.json`.
-- **P2b-LOCK remains NOT PASSED** (10-minute shared-page model is not full product lock.obr/waitq). P2b-FUNC/PERF not claimed.
+- Evidence: `irq-gate-7.json`, `irq-gate-4.json`, `irq-gate-1.json`, `irq-gate-summary.json`, `irqwait-mmio-10k.json`.
+- **lock gate remains NOT PASSED** (10-minute shared-page model is not full product lock.obr/waitq). function and performance not claimed.

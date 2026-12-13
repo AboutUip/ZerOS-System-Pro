@@ -73,6 +73,7 @@ export namespace ZerOS {
       const NasVerbReaddir = VerbRoot.Hardware.Nas.NasVerbReaddir;
       const NasVerbUtime = VerbRoot.Hardware.Nas.NasVerbUtime;
       const NasVerbMeta = VerbRoot.Hardware.Nas.NasVerbMeta;
+      const NasVerbSpace = VerbRoot.Hardware.Nas.NasVerbSpace;
       const runtimePrefix = "[ZerOS.Hardware.Nas.NasRuntime]";
 
       type NasRequest = MessageRoot.Hardware.Nas.NasRequest;
@@ -193,7 +194,7 @@ export namespace ZerOS {
         }
       }
 
-      function encodeBase64(octets: readonly number[]): string {
+      function encodeBase64(octets: readonly number[] | Uint8Array): string {
         let text = "";
         for (const value of octets) {
           text += String.fromCharCode(value & 255);
@@ -283,6 +284,7 @@ export namespace ZerOS {
           && verb !== NasVerbReaddir
           && verb !== NasVerbUtime
           && verb !== NasVerbMeta
+          && verb !== NasVerbSpace
         ) {
           return NasStatusBadArgument;
         }
@@ -363,6 +365,9 @@ export namespace ZerOS {
             offset: s64(session.stage, 0),
             length: s64(session.stage, 8),
           };
+        }
+        if (verb === NasVerbSpace) {
+          return { ...emptyRequest(), op: "space" };
         }
         /* 列目录：头 8 字节里带起始下标和应答预算，按预算一次回一批。 */
         const readStart = u32(payload[2] ?? 0, payload[3] ?? 0, payload[4] ?? 0, payload[5] ?? 0);
@@ -750,15 +755,19 @@ export namespace ZerOS {
 
       /**
        * 把面板宽高写到客路径 `/boot/display`。
-       * 四个八位组，小端：宽的低 8 位、宽的高 8 位、高的低 8 位、高的高 8 位。
+       * 前四个八位组，小端：宽的低 8 位、宽的高 8 位、高的低 8 位、高的高 8 位。
+       * 第五个八位组是模式：0 固定档，1 auto。写入总是带上它，避免上次的 1 留在文件末尾。
+       * 只有四个八位组的旧文件没有这个字节，固件仍把它当成固定档。
        * 这次询问不进入客机会话，装入程序正在读盘时也不会把会话冲掉。
        * 服务没起来、或这一笔失败时直接返回，不抛出。
        */
-      export async function saveDisplaySize(width: number, height: number): Promise<void> {
+      export async function saveDisplaySize(width: number, height: number, followWindow = false): Promise<void> {
         if (!Number.isInteger(width) || width < 1 || width > 16384 || !Number.isInteger(height) || height < 1 || height > 16384) {
           return;
         }
-        const octets = [width & 255, (width >> 8) & 255, height & 255, (height >> 8) & 255];
+        /* 0 固定档，1 auto。前四个八位组在 auto 时是这次客户区，不是预设档。 */
+        const mode = followWindow ? 1 : 0;
+        const octets = [width & 255, (width >> 8) & 255, height & 255, (height >> 8) & 255, mode];
         let handle = 0;
         try {
           const made = await postNas({ ...emptyRequest(), op: "mkdir", path: "/boot" });
@@ -1026,6 +1035,13 @@ export namespace ZerOS {
         if (verb === NasVerbClose || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbUtime || verb === NasVerbMeta) {
           return new Uint8Array(0);
         }
+        if (verb === NasVerbSpace) {
+          const bytes = new Uint8Array(16);
+          if (!writeSigned(bytes, 0, reply.size) || !writeSigned(bytes, 8, reply.length)) {
+            return null;
+          }
+          return bytes;
+        }
         if (verb === NasVerbReaddir) {
           const bytes = decodeBase64(reply.data);
           if (bytes === null) {
@@ -1048,7 +1064,7 @@ export namespace ZerOS {
         if (!Number.isInteger(replyMax) || replyMax < 0 || replyMax > 268435456) {
           return { status: NasStatusBadArgument, bytes: empty };
         }
-        if (request.length < 8 || request.length > 8 + 2 + PathMax + 2 + PathMax) {
+        if (request.length < 8 || request.length > TransferCeil) {
           return { status: NasStatusBadArgument, bytes: empty };
         }
         if (live.locked) {
@@ -1058,6 +1074,34 @@ export namespace ZerOS {
         const mode = request[1] ?? 0;
         const start = u32(request[2] ?? 0, request[3] ?? 0, request[4] ?? 0, request[5] ?? 0);
         const span = u16(request[6] ?? 0, request[7] ?? 0);
+        if (verb === NasVerbWrite) {
+          const data = request.subarray(8);
+          if (span < 1 || span > 0xffff || data.length > TransferCeil) {
+            return { status: data.length > TransferCeil ? NasStatusTooLong : NasStatusBadHandle, bytes: empty };
+          }
+          try {
+            const fetched = await postNas({
+              ...emptyRequest(),
+              op: "write",
+              handle: span,
+              offset: start,
+              length: data.length,
+              data: encodeBase64(data),
+            });
+            if (fetched.status !== NasStatusOk || !Number.isInteger(fetched.length) || fetched.length < 0) {
+              return { status: fetched.status === NasStatusOk ? NasStatusIo : fetched.status, bytes: empty };
+            }
+            const bytes = new Uint8Array(8);
+            let rest = fetched.length;
+            for (let index = 0; index < 8; index += 1) {
+              bytes[index] = rest & 255;
+              rest = Math.floor(rest / 256);
+            }
+            return { status: NasStatusOk, bytes };
+          } catch {
+            return { status: NasStatusNotReady, bytes: empty };
+          }
+        }
         let path0 = "";
         let path1 = "";
         const withPath = verb === NasVerbStat || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbReaddir || verb === NasVerbUtime || verb === NasVerbMeta;
@@ -1097,6 +1141,10 @@ export namespace ZerOS {
           } else if (first.next !== request.length) {
             return { status: NasStatusBadArgument, bytes: empty };
           }
+        } else if (verb === NasVerbSpace) {
+          if (request.length !== 8) {
+            return { status: NasStatusBadArgument, bytes: empty };
+          }
         } else if (verb !== NasVerbClose || request.length !== 8) {
           return { status: NasStatusBadArgument, bytes: empty };
         }
@@ -1106,7 +1154,9 @@ export namespace ZerOS {
         if (verb === NasVerbClose && (start < 1 || start > 0xffff)) {
           return { status: NasStatusBadHandle, bytes: empty };
         }
-        if (verb === NasVerbReaddir && (span < 1 || span > 65535)) {
+        /* 窗口长度 0 表示预算就是这次 offer 的应答上限，不再卡在 16 位。 */
+        const readLimit = span === 0 ? replyMax : span;
+        if (verb === NasVerbReaddir && (readLimit < 1 || readLimit > TransferCeil)) {
           return { status: NasStatusTooLong, bytes: empty };
         }
         const asked: NasRequest = {
@@ -1119,7 +1169,8 @@ export namespace ZerOS {
                     : verb === NasVerbRename ? "rename"
                       : verb === NasVerbUtime ? "utime"
                         : verb === NasVerbMeta ? "meta"
-                          : "readdir",
+                          : verb === NasVerbSpace ? "space"
+                            : "readdir",
           path: path0,
           from: path0,
           to: path1,
@@ -1128,7 +1179,7 @@ export namespace ZerOS {
           offset: verb === NasVerbUtime ? atime : verb === NasVerbMeta ? metaUid : start,
           length: verb === NasVerbUtime ? mtime : verb === NasVerbMeta ? metaGid : 0,
           index: start,
-          limit: verb === NasVerbReaddir ? span : 0,
+          limit: verb === NasVerbReaddir ? readLimit : 0,
         };
         wipe(live);
         live.locked = true;
@@ -1225,8 +1276,8 @@ export namespace ZerOS {
        * 游标只前进实际取走的个数。状态规则与 Pull 相同，这不是新的操作码。
        */
       export function drainPull(max: number): { readonly status: number; readonly bytes: Uint8Array } {
-        if (!Number.isInteger(max) || max < 0 || max > 4096) {
-          fail("一次拉回的长度超出 4096");
+        if (!Number.isInteger(max) || max < 0 || max > TransferCeil) {
+          fail("一次拉回的长度超出搬运上界");
         }
         if (!live.locked) {
           return { status: NasStatusNoSession, bytes: new Uint8Array(0) };

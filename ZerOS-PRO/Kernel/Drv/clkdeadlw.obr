@@ -1,0 +1,32 @@
+/* 只写期限低半字的暂存。字节偏移是 ClkReg::DeadlineLo，也就是 40。
+   调用方给出的 baseBit 必须等于 clk 公布的窗口位址。
+   对不上就返回 Closed：这一字不写，设备不被访问。
+   对上时只写这一次 32 位，写下 value 的低 32 位，返回 0。
+   字节偏移用 clk 里的 DeadlineLo，这里不另抄一份。
+   不读这一字。不改 clkdeadlo 的读函数。不调用 clkdeadline。
+   不写高半字，不写命令，不提交期限。
+   不给这一字里的位起名字。不写别的寄存器。
+   位址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 写口 */
+import clk;
+import clkdeadlw;
+
+/* (1) 位址不是公布的窗口就关闭。
+       比较在写之前完成，所以刚过窗口时设备不会被访问。
+   (2) 只写这一只 32 位。int 一次 32 位；用 long 去写会变成 64 位，设备直接拒绝。
+       value 先与 ClkHalf::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+       掩码用在这次要写的值上，不再次访问寄存器。写完不读这一格。
+   (3) 返回 Ok。不看写完之后这一格还剩什么。调用方要看已经提交的字，另走已经有的读口。 */
+deRfun clkdeadlwWrite(long baseBit, long value): long {
+  long want = (long)ClkMmio::BarBase;
+  if (baseBit != want) {
+    return (long)ClkResult::Closed;
+  }
+  long step = (long)ClkMmio::Octet;
+  long bit = baseBit + (long)ClkReg::DeadlineLo * step;
+  long word = value & (long)ClkHalf::Mask;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)word;
+  return (long)ClkResult::Ok;
+}

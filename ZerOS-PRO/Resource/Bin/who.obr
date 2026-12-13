@@ -1,93 +1,86 @@
-/* POSIX.1-2017 who（utilities/who.html）。形式是 who [-abdHlmpqrstTu] [file] [am i] 等。
-   本系统没有 utmp/wtmp；选定只有一条固定记录，不是登录数据库。
-   无选项或 -m 时写一行：root、console，以及 clock 给出的日期 YYYY-MM-DD HH:MM。
+/* POSIX.1-2017 who 的选定子集。
+   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   参数按 obr.env.args：一项一个参数，不把短旗标粘成 -abdH，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词也结束旗标。
+   接受 -H -m -q -s -T -u，以及 -h 和 --help。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 who: invalid option，然后 obr::exit::once(1)。
+   无选项或 -m 时写一行：root、console，以及时钟给出的日期 YYYY-MM-DD HH:MM。
    -T 在 root 后写空格和 +。-u 在行尾写空格和一个点。
-   -s 只写 name、line、time，压掉 -T 和 -u 的附加字段。
+   -s 只写 name、line、time，压掉 -T 和 -u。
    -q 只写用户名和人数：root，下一行 # users=1；按 POSIX 忽略其它选项。
    -H 先写表头：NAME [S] LINE TIME [IDLE]。
-   am i 或 am I 是两个独立参数，等价于 -m；file 操作数没有 utmp 可读，
-   写 who: file operand not supported，退出 1。
-   不认识的选项写 who: invalid option 和换行，退出 1。
-   成功退出 0。诊断英文 ASCII，描述符 2，前缀 who:。结束用 obr::proc::exit。 */
+   am i 或 am I 是两个独立操作数，等价于 -m。
+   单独一个文件操作数写 who: file operand not supported。其它操作数写 who: invalid operand。
+   还缺、库做不到，所以不假装：-a -b -d -l -p -r -t。
+   obr.proc.session 能读用户号、终端节点号、状态字和开始毫秒，节点号不是路径，
+   状态字没有登录、启动、运行级这些名字。obr.fs、obr.text、obr.env、obr.stat
+   对不上 utmp。所以仍是这一条固定记录，不把会话表印成登录名单。
+   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import time;
-import arg;
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
+import obr.time.clock;
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int count = total - at;
+    if (count > 512) {
+      count = 512;
+    }
+    string chunk = text.sub(at, count);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + count;
   }
 }
 
-deRfun sameText(long addr, long count, string text): long {
-  int raw = length(text);
-  long expect = raw;
-  if (count != expect) {
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: who [-H] [-m] [-q] [-s] [-T] [-u] [-h] [--help] [--] [am i]\n");
+  return stop(0L);
+}
+
+deRfun isFlag(string word): long {
+  int n = length(word);
+  if (n < 2) {
     return 0L;
   }
-  long index = 0L;
-  while (index < count) {
-    long ch = text[index];
-    if (u8(addr + index * 8L) != ch) {
-      return 0L;
-    }
-    index = index + 1L;
+  if (word[0] != '-') {
+    return 0L;
   }
   return 1L;
 }
 
-deRfun argSame(long home, long index, string text): long {
-  return sameText(argPtr(home, index), argLen(home, index), text);
-}
-
-deRfun putByte(long home, long* filled, long bit): void {
-  memory::storeOctet(bit, obr::proc::bytes(home) + *filled * 8L);
-  *filled = *filled + 1L;
-}
-
-deRfun putText(long home, long* filled, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    putByte(home, filled, text[index]);
-    index = index + 1L;
+deRfun two(long value): string {
+  string raw = obr::num::text(value);
+  if (length(raw) < 2) {
+    return "0" + raw;
   }
+  return raw;
 }
 
-deRfun putTwo(long home, long* filled, long value): void {
-  long high = value / 10L;
-  long low = value % 10L;
-  putByte(home, filled, 48L + high);
-  putByte(home, filled, 48L + low);
-}
-
-deRfun putFour(long home, long* filled, long value): void {
-  long d0 = value / 1000L;
-  long rest = value - d0 * 1000L;
-  long d1 = rest / 100L;
-  rest = rest - d1 * 100L;
-  long d2 = rest / 10L;
-  long d3 = rest - d2 * 10L;
-  putByte(home, filled, 48L + d0);
-  putByte(home, filled, 48L + d1);
-  putByte(home, filled, 48L + d2);
-  putByte(home, filled, 48L + d3);
+deRfun four(long value): string {
+  string raw = obr::num::text(value);
+  while (length(raw) < 4) {
+    raw = "0" + raw;
+  }
+  return raw;
 }
 
 deRfun floorDiv(long n, long d): long {
@@ -122,151 +115,123 @@ deRfun civilFromDays(long z, long* y, long* m, long* d): void {
   *d = day;
 }
 
-deRfun breakMillis(long ms, long* year, long* month, long* day, long* hour, long* minute, long* second): void {
+deRfun breakMillis(long ms, long* year, long* month, long* day, long* hour, long* minute): void {
   long days = floorDiv(ms, 86400000L);
   long tod = ms - days * 86400000L;
   long seconds = tod / 1000L;
   *hour = seconds / 3600L;
   *minute = (seconds % 3600L) / 60L;
-  *second = seconds % 60L;
   civilFromDays(days, year, month, day);
 }
 
-deRfun flushOut(long home, long filled): void {
-  long offset = 0L;
-  while (offset < filled) {
-    long chunk = filled - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (offset > 0L) {
-      long index = 0L;
-      while (index < chunk) {
-        memory::storeOctet(
-          u8(obr::proc::bytes(home) + (offset + index) * 8L),
-          obr::proc::bytes(home) + index * 8L);
-        index = index + 1L;
-      }
-    }
-    obr::proc::write(home, 1L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
+  int count = length(args);
+  int index = 1;
+  long options = 1L;
   long flagM = 0L;
   long flagT = 0L;
   long flagU = 0L;
   long flagS = 0L;
   long flagQ = 0L;
   long flagH = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      ended = 1L;
-      index = index + 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 109L) {
-          flagM = 1L;
-        } else if (bit == 84L) {
-          flagT = 1L;
-        } else if (bit == 117L) {
-          flagU = 1L;
-        } else if (bit == 115L) {
-          flagS = 1L;
-        } else if (bit == 113L) {
-          flagQ = 1L;
-        } else if (bit == 72L) {
-          flagH = 1L;
-        } else {
-          writeErr(home, "who: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
-      }
-      index = index + 1L;
+  while (index < count && options == 1L) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      options = 0L;
+    } else if (word == "-h" || word == "--help") {
+      return usage();
+    } else if (word == "-m") {
+      flagM = 1L;
+      index = index + 1;
+    } else if (word == "-T") {
+      flagT = 1L;
+      index = index + 1;
+    } else if (word == "-u") {
+      flagU = 1L;
+      index = index + 1;
+    } else if (word == "-s") {
+      flagS = 1L;
+      index = index + 1;
+    } else if (word == "-q") {
+      flagQ = 1L;
+      index = index + 1;
+    } else if (word == "-H") {
+      flagH = 1L;
+      index = index + 1;
+    } else if (isFlag(word) == 1L) {
+      writeErr(home, "who: invalid option\n");
+      return stop(1L);
     } else {
-      ended = 1L;
+      options = 0L;
     }
   }
   if (index < count) {
-    long operands = count - index;
-    if (operands == 2L && argSame(home, index, "am") == 1L && (argSame(home, index + 1L, "i") == 1L || argSame(home, index + 1L, "I") == 1L)) {
+    int operands = count - index;
+    if (operands == 2 && args[index] == "am" && (args[index + 1] == "i" || args[index + 1] == "I")) {
       flagM = 1L;
-      index = index + 2L;
-    } else if (operands == 1L) {
+      index = index + 2;
+    } else if (operands == 1) {
       writeErr(home, "who: file operand not supported\n");
-      return finish(home, 1L);
+      return stop(1L);
     } else {
       writeErr(home, "who: invalid operand\n");
-      return finish(home, 1L);
+      return stop(1L);
     }
   }
+  if (index < count) {
+    writeErr(home, "who: invalid operand\n");
+    return stop(1L);
+  }
   if (flagQ == 1L) {
-    long quick = 0L;
-    putText(home, &quick, "root\n# users=1\n");
-    flushOut(home, quick);
-    return finish(home, 0L);
+    obr::print::text(home, "root\n# users=1\n");
+    return stop(0L);
   }
   if (flagS == 1L) {
     flagT = 0L;
     flagU = 0L;
   }
-  if (time::clock(home) != 0L) {
-    writeErr(home, "who: cannot read clock\n");
-    return finish(home, 1L);
-  }
-  long ms = obr::proc::slot(home, 128L);
+  long ms = obr::clock::now();
   long year = 0L;
   long month = 0L;
   long day = 0L;
   long hour = 0L;
   long minute = 0L;
-  long second = 0L;
-  breakMillis(ms, &year, &month, &day, &hour, &minute, &second);
-  long filled = 0L;
+  breakMillis(ms, &year, &month, &day, &hour, &minute);
+  string line = "";
   if (flagH == 1L) {
-    putText(home, &filled, "NAME");
+    line = "NAME";
     if (flagT == 1L) {
-      putText(home, &filled, " S");
+      line = line + " S";
     }
-    putText(home, &filled, " LINE TIME");
+    line = line + " LINE TIME";
     if (flagU == 1L) {
-      putText(home, &filled, " IDLE");
+      line = line + " IDLE";
     }
-    putByte(home, &filled, 10L);
+    line = line + "\n";
   }
-  putText(home, &filled, "root");
+  line = line + "root";
   if (flagT == 1L) {
-    putText(home, &filled, " +");
+    line = line + " +";
   }
-  putText(home, &filled, " console ");
-  putFour(home, &filled, year);
-  putByte(home, &filled, 45L);
-  putTwo(home, &filled, month);
-  putByte(home, &filled, 45L);
-  putTwo(home, &filled, day);
-  putByte(home, &filled, 32L);
-  putTwo(home, &filled, hour);
-  putByte(home, &filled, 58L);
-  putTwo(home, &filled, minute);
+  line = line + " console ";
+  line = line + four(year);
+  line = line + "-";
+  line = line + two(month);
+  line = line + "-";
+  line = line + two(day);
+  line = line + " ";
+  line = line + two(hour);
+  line = line + ":";
+  line = line + two(minute);
   if (flagU == 1L) {
-    putText(home, &filled, " .");
+    line = line + " .";
   }
-  putByte(home, &filled, 10L);
-  flushOut(home, filled);
-  return finish(home, 0L);
+  line = line + "\n";
+  if (obr::print::text(home, line) != 0L) {
+    writeErr(home, "who: write error\n");
+    return stop(1L);
+  }
+  return stop(0L);
 }

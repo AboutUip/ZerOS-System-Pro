@@ -6,8 +6,8 @@
    行表 1024 起：32 行 × 2048 位：键长 0、键 64(16 八位组)、值长 192、值 256(224 八位组)。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import arg;
 import binutil;
 

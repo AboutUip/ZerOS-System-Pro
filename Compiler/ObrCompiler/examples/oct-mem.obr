@@ -1,9 +1,9 @@
-/* M-I：memcpy/memset/memcmp 并入 obr.oct——copy/zero/eq 的完整化。
+/* M-I：memcpy/memset/memcmp 并入 obr.sys.oct——copy/zero/eq 的完整化。
    span 版与旧 (address, count) 转调都跑一遍，失败值（下标越界）被 try 接住。
    全部通过时 main 返回 0。
-   编译：obrc oct-mem.obr lib/obr.oct.obr -I ZerOS-PRO/Hardware/Memory */
+   编译：obrc oct-mem.obr lib/obr/sys/oct.obr -I ZerOS-PRO/Hardware/Memory */
 #VERSION 2
-import obr.oct;
+import obr.sys.oct;
 
 deRfun main(): long {
   long a0 = 1048576L;

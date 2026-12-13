@@ -1,0 +1,230 @@
+/* 从 /etc/passwd、/etc/shadow、/etc/sudoers 读账户。
+   做：按 uid/gid 认人，按口令散列决定能不能换成目标用户，按 sudoers 决定能不能提权。
+   不做：不放宽 setuid，不把明文口令写进源码，不自己打开 NAS。
+   代码组织：
+   1. 行与字段
+   2. passwd / shadow / sudoers
+   3. 散列
+   4. 查询和换号 */
+import account;
+import vfs;
+import proc;
+import memory;
+
+deRfun accountSkip(string text, long at, long end): long {
+  if (at >= end) {
+    return 1L;
+  }
+  long lead = (long)text[at];
+  if (lead == 35L || lead == 10L || lead == 13L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun accountLineEnd(string text, long at): long {
+  long count = (long)length(text);
+  long end = at;
+  while (end < count && (long)text[end] != 10L) {
+    end = end + 1L;
+  }
+  return end;
+}
+
+deRfun accountTrim(string text, long at, long end): long {
+  while (end > at && (long)text[end - 1L] == 13L) {
+    end = end - 1L;
+  }
+  return end;
+}
+
+/* 第 which 个冒号字段。which 从 0 起。找不到就空串。 */
+deRfun accountField(string text, long at, long end, long which): string {
+  long field = 0L;
+  long start = at;
+  long cursor = at;
+  while (cursor <= end) {
+    long stop = 0L;
+    if (cursor == end || (long)text[cursor] == 58L) {
+      stop = 1L;
+    }
+    if (stop == 1L) {
+      if (field == which) {
+        if (cursor <= start) {
+          return "";
+        }
+        return text.sub(start, cursor - start);
+      }
+      field = field + 1L;
+      start = cursor + 1L;
+    }
+    cursor = cursor + 1L;
+  }
+  return "";
+}
+
+deRfun accountNumber(string text): long {
+  long count = (long)length(text);
+  if (count < 1L) {
+    return -1L;
+  }
+  long value = 0L;
+  long index = 0L;
+  while (index < count) {
+    long digit = (long)text[index] - 48L;
+    if (digit < 0L || digit > 9L) {
+      return -1L;
+    }
+    value = value * 10L + digit;
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun accountPasswd(): string {
+  long node = vfsLookup("/etc/passwd");
+  if (node < 0L) {
+    return "";
+  }
+  return vfsData(node);
+}
+
+deRfun accountShadow(): string {
+  long node = vfsLookup("/etc/shadow");
+  if (node < 0L) {
+    return "";
+  }
+  return vfsData(node);
+}
+
+deRfun accountSudoers(): string {
+  long node = vfsLookup("/etc/sudoers");
+  if (node < 0L) {
+    return "";
+  }
+  return vfsData(node);
+}
+
+/* 在 passwd 里找 uid。gid 小于 0 时不看组号。 */
+deRfun accountName(long uid, long gid): string {
+  string text = accountPasswd();
+  long count = (long)length(text);
+  long at = 0L;
+  while (at < count) {
+    long end = accountTrim(text, at, accountLineEnd(text, at));
+    if (accountSkip(text, at, end) == 0L) {
+      string name = accountField(text, at, end, 0L);
+      long foundUid = accountNumber(accountField(text, at, end, 1L));
+      long foundGid = accountNumber(accountField(text, at, end, 2L));
+      if ((long)length(name) > 0L && foundUid == uid && (gid < 0L || foundGid == gid)) {
+        return name;
+      }
+    }
+    at = accountLineEnd(text, at) + 1L;
+  }
+  return "";
+}
+
+deRfun accountKnown(long uid, long gid): long {
+  if ((long)length(accountName(uid, gid)) < 1L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun accountHashOf(string name): string {
+  string text = accountShadow();
+  long count = (long)length(text);
+  long at = 0L;
+  while (at < count) {
+    long end = accountTrim(text, at, accountLineEnd(text, at));
+    if (accountSkip(text, at, end) == 0L && accountField(text, at, end, 0L) == name) {
+      return accountField(text, at, end, 1L);
+    }
+    at = accountLineEnd(text, at) + 1L;
+  }
+  return "";
+}
+
+/* 32 位 FNV-1a，8 个小写十六进制。和 login 的口令摘要同一条算法。 */
+deRfun accountHash(long passAt, long passLen): string {
+  long value = 2166136261L;
+  long index = 0L;
+  while (index < passLen) {
+    long scalar = memory::loadOctet(passAt + index * 8L);
+    if (scalar < 0L) {
+      scalar = scalar + 256L;
+    }
+    value = value ^ (scalar & 255L);
+    value = (value * 16777619L) % 4294967296L;
+    index = index + 1L;
+  }
+  string digits = "0123456789abcdef";
+  string out = "";
+  long div = 268435456L;
+  while (div > 0L) {
+    long nib = (value / div) % 16L;
+    out = out + digits[(int)nib];
+    div = div / 16L;
+  }
+  return out;
+}
+
+/* 行首是用户名，后面一个空格。注释行和更长的前缀不算。 */
+deRfun accountSudo(long uid): long {
+  if (uid == 0L) {
+    return 1L;
+  }
+  string name = accountName(uid, -1L);
+  if ((long)length(name) < 1L) {
+    return 0L;
+  }
+  string text = accountSudoers();
+  long count = (long)length(text);
+  long at = 0L;
+  long nameLen = (long)length(name);
+  while (at < count) {
+    long end = accountTrim(text, at, accountLineEnd(text, at));
+    if (accountSkip(text, at, end) == 0L && end - at > nameLen) {
+      long same = 1L;
+      long step = 0L;
+      while (step < nameLen) {
+        if ((long)text[at + step] != (long)name[step]) {
+          same = 0L;
+        }
+        step = step + 1L;
+      }
+      if (same == 1L && (long)text[at + nameLen] == 32L) {
+        return 1L;
+      }
+    }
+    at = accountLineEnd(text, at) + 1L;
+  }
+  return 0L;
+}
+
+/* euid 0 可以换成已登记的用户，不看口令。
+   其它调用者必须对上目标用户的 shadow 散列，否则用户号保持原样。 */
+deRfun accountSwitch(long pid, long uid, long gid, long passAt, long passLen): long {
+  if (pid < 1L || uid < 0L || gid < 0L || passLen < 0L || passLen > 128L) {
+    return -22L;
+  }
+  string name = accountName(uid, gid);
+  if ((long)length(name) < 1L) {
+    return -1L;
+  }
+  if (procEuid(pid) == 0L) {
+    return procSetUidForced(pid, uid, gid);
+  }
+  if (passLen < 1L) {
+    return -1L;
+  }
+  string want = accountHashOf(name);
+  if ((long)length(want) < 1L) {
+    return -1L;
+  }
+  if (accountHash(passAt, passLen) != want) {
+    return -1L;
+  }
+  return procSetUidForced(pid, uid, gid);
+}

@@ -13,7 +13,7 @@ import net;
 import tcp;
 import httpreq;
 import memory;
-import obr.proc;
+import obr.proc.proc;
 
 /* wifi::station 的接收缓冲。类型 4 只有 8 个八位组，用完后 TCP 才会复用同一段。 */
 const long FrameAt = 262144L;

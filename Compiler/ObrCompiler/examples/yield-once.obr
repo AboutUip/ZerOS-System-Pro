@@ -1,0 +1,43 @@
+/* 开发者让出处理器一次。
+   第一次 once() 必须成功，而且不抛。替身这次交回 0。
+   第二次 once() 必须失败，收成 Denied，号码 -1。替身这次交回 -1。
+   这个 -1 不是内核事实。内核这条路径交回 0。它只用来确认库不把非 0 当成成功。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.yield。两次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/yield-once.obr examples/yield-once-host.obr lib/obr/proc/yield.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/yield-once.obr lib/obr/proc/yield.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.proc.yield;
+
+deRfun main(): int {
+  /* 第一次必须成功，而且不抛。抛了就不是交回 0。 */
+  try {
+    obr::yield::once();
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次必须失败。没有失败就不是非 0。号码必须是 -1，枚举必须是 Denied。 */
+  try {
+    obr::yield::once();
+    return 2;
+  } catch (fail denied) {
+    if (denied.code != -1L) {
+      return 3;
+    }
+    var[obr::yield::Status] status = (obr::yield::Status)denied.code;
+    if (status != obr::yield::Status::Denied) {
+      return 4;
+    }
+  }
+  return 0;
+}

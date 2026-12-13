@@ -1,0 +1,4 @@
+/* 用户进程的客机服务。服务号是 obr.proc.proc 交给 svc 的那个数。
+   不处理服务 16 的用户帧，也不处理行纪律和时钟。 */
+deRfun guestSvc(long caller, long service): long;
+deRfun guestReset(long pid): void;

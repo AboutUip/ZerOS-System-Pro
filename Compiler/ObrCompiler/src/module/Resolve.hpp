@@ -55,9 +55,13 @@ void collectModuleOrder(const std::vector<SourceFile>& sources,
                         const std::function<std::vector<std::string>(const std::string&)>& importsOf,
                         std::vector<std::string>& order);
 
-/** 按 collectModuleOrder 的顺序从磁盘装载头文件。 */
+/**
+ * 按 collectModuleOrder 的顺序从磁盘装载头文件。
+ * 装载前把源文件里的 `import obr.a.*;` 展开成 `obr/a/` 这一层的直接子模块。
+ * 头文件里的星号在读入时同样展开。点名 import 和星号带到同一个模块时只留下一次。
+ */
 std::vector<HeaderFile> loadHeaderFiles(const std::vector<std::string>& directories,
-                                        const std::vector<SourceFile>& sources);
+                                        std::vector<SourceFile>& sources);
 
 /**
  * 完整编译（不带 `-c`）时，按已装载头文件的只读清单把实现 `.obr` 并进同一编译单元。

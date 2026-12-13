@@ -1,0 +1,583 @@
+/* 只读这一次资源用量。不改谁、不睡眠、不读时钟。
+   调用方写 take(who)、used(who)、next(who)、last(who)、third(who)、fourth(who)、fifth(who)、sixth(who)、seventh(who)、eighth(who)、ninth(who)、tenth(who)、eleventh(who)、twelfth(who)、thirteenth(who)、fourteenth(who)、fifteenth(who)、sixteenth(who) 或 seventeenth(who)，不写 home，也不写系统调用号。
+   take 调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)，不读那 18 个字。
+   used 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。
+   next 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 next 调用 used。
+   last 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 last 调用 next 或 used。
+   third 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 third 调用 last、next 或 used。
+   fourth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 fourth 调用 third、last、next 或 used。
+   fifth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 fifth 调用 fourth、third、last、next 或 used。
+   sixth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 sixth 调用 fifth、fourth、third、last、next、used 或 take。
+   seventh 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 seventh 调用 sixth 或其他已有函数。
+   eighth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 eighth 调用 seventh 或其他已有函数。
+   ninth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 ninth 调用 eighth 或其他已有函数。
+   tenth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 tenth 调用 ninth 或其他已有函数。
+   eleventh 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 eleventh 调用 tenth 或其他已有函数。
+   twelfth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 twelfth 调用 eleventh 或其他已有函数。
+   thirteenth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 thirteenth 调用 twelfth 或其他已有函数。
+   fourteenth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 fourteenth 调用 thirteenth 或其他已有函数。
+   fifteenth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 fifteenth 调用 fourteenth 或其他已有函数。
+   sixteenth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 sixteenth 调用 fifteenth 或其他已有函数。
+   seventeenth 也调用 obr::sys::invoke(88, who, byteAddress, 0, 0, 0, 0)。不从 seventeenth 调用 sixteenth 或其他已有函数。
+   88 留在各自的函数里。不 import obr.sys.os，不改 obr.sys 的签名。
+   take 不读缓冲区。used 用 memory::load64 只读第一个 64 位字。
+   next 用 memory::load64 只读第二个 64 位字，位地址再加 64。
+   last 用 memory::load64 只读第十八个 64 位字，位地址再加 1088。1088 是 17 乘 64。
+   third 用 memory::load64 只读第三个 64 位字，位地址再加 128。128 是 2 乘 64。
+   fourth 用 memory::load64 只读第四个 64 位字，位地址再加 192。192 是 3 乘 64。
+   fifth 用 memory::load64 只读第五个 64 位字，位地址再加 256。256 是 4 乘 64。
+   sixth 用 memory::load64 只读第六个 64 位字，位地址再加 320。320 是 5 乘 64。不调用 bytes。
+   seventh 用 memory::load64 只读第七个 64 位字，位地址再加 384。384 是 6 乘 64。不调用 bytes。
+   eighth 用 memory::load64 只读第八个 64 位字，位地址再加 448。448 是 7 乘 64。不调用 bytes。
+   ninth 用 memory::load64 只读第九个 64 位字，位地址再加 512。512 是 8 乘 64。不调用 bytes。
+   tenth 用 memory::load64 只读第十个 64 位字，位地址再加 576。576 是 9 乘 64。不调用 bytes。
+   eleventh 用 memory::load64 只读第十一个 64 位字，位地址再加 640。640 是 10 乘 64。不调用 bytes。
+   twelfth 用 memory::load64 只读第十二个 64 位字，位地址再加 704。704 是 11 乘 64。不调用 bytes。
+   thirteenth 用 memory::load64 只读第十三个 64 位字，位地址再加 768。768 是 12 乘 64。不调用 bytes。
+   fourteenth 用 memory::load64 只读第十四个 64 位字，位地址再加 832。832 是 13 乘 64。不调用 bytes。
+   fifteenth 用 memory::load64 只读第十五个 64 位字，位地址再加 896。896 是 14 乘 64。不调用 bytes。
+   sixteenth 用 memory::load64 只读第十六个 64 位字，位地址再加 960。960 是 15 乘 64。不调用 bytes。
+   seventeenth 用 memory::load64 只读第十七个 64 位字，位地址再加 1024。1024 是 16 乘 64。不调用 bytes。
+   home 留在库里，调用方看不见。
+   缓冲区起点是 home 加上 131072。字节地址是这个位地址除以 8。
+   从该位地址起连续 18 个 64 位字，相邻两个字相差 64 位。
+   18 乘 64 是 1152 位，也就是 144 个八位组。这块窗口容得下。
+   who 原样送进去。0、正数和负数调用前都不拒绝。
+   内核不看 who。成功只有交回 0。
+   take 成功不抛出，字留在库的缓冲区里。
+   used 在交回 0 时把第一个字原样返回，包括 0。不读第二个字。
+   next 在交回 0 时把第二个字原样返回，包括 0。不读第一个字。位地址再加 64。
+   last 在交回 0 时把第十八个字原样返回，包括 0。不读第十七个字。位地址再加 1088。
+   third 在交回 0 时把第三个字原样返回，包括 0。不读前两个字。位地址再加 128。
+   fourth 在交回 0 时把第四个字原样返回，包括 0。不读前三个字。位地址再加 192。
+   fifth 在交回 0 时把第五个字原样返回，包括 0。不读前四个字。位地址再加 256。
+   sixth 在交回 0 时把第六个字原样返回，包括 0。不读第五个字。位地址再加 320。
+   seventh 在交回 0 时把第七个字原样返回，包括 0。不读第六个字。位地址再加 384。
+   eighth 在交回 0 时把第八个字原样返回，包括 0 和 3。不读第七个字。位地址再加 448。
+   ninth 在交回 0 时把第九个字原样返回，包括 0 和 3。不读第八个字。位地址再加 512。
+   tenth 在交回 0 时把第十个字原样返回，包括 0 和 3。不读第九个字。位地址再加 576。
+   eleventh 在交回 0 时把第十一个字原样返回，包括 0 和 3。不读第十个字。位地址再加 640。
+   twelfth 在交回 0 时把第十二个字原样返回，包括 0 和 3。不读第十一个字。位地址再加 704。
+   thirteenth 在交回 0 时把第十三个字原样返回，包括 0 和 3。不读第十二个字。位地址再加 768。
+   fourteenth 在交回 0 时把第十四个字原样返回，包括 0 和 3。不读第十三个字。位地址再加 832。
+   fifteenth 在交回 0 时把第十五个字原样返回，包括 0 和 3。不读第十四个字。位地址再加 896。
+   sixteenth 在交回 0 时把第十六个字原样返回，包括 0 和 3。不读第十五个字。位地址再加 960。
+   seventeenth 在交回 0 时把第十七个字原样返回，包括 0 和 3。不读第十六个字，也不读第十八个字。位地址再加 1024。
+   这个 0 是真实的计数，不是失败。
+   交回 0 以外的每一个数，包括 -38、7 和 -1，都收成 Denied，号码 -1。
+   这里的 7 是系统调用的返回，不是读到的计数。
+   原来的号码不交出去。不新编号。不新增指令。
+   这里并不真的统计用量。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.time.usage;
+import obr.sys;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::usage::take(long who): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     位地址是 home + 131072。18 个 64 位字从这里排开，相邻相差 64 位，容得下。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。0 是真的计数，不是缺少记录。没有值可交，不抛出。
+     不读那 18 个字。字留在上面这块缓冲区里。调用方不看。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     负数和非 0 正数都走这里。原来的号码不交出去。不另加 114 或别的号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::used(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 take 一样。位地址是 home 加上 131072。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第一个 64 位字，原样返回，包括 0。
+     0 是真实的计数，不是失败。不抛出。不读第二个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第一个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::next(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 used 一样。位地址是 home 加上 131072。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 used。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第二个 64 位字，原样返回，包括 0。
+     第二个字的位地址是缓冲区起点再加 64。0 是真实的计数，不是失败。不抛出。
+     不读第一个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 64L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第二个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::last(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 next 一样。位地址是 home 加上 131072。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 next，也不调用 used。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十八个 64 位字，原样返回，包括 0。
+     第十八个字的下标是 17。位地址是缓冲区起点再加 1088，1088 是 17 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十七个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 1088L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十八个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::third(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 last 一样。位地址是 home 加上 131072。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 last，也不调用 next 或 used。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第三个 64 位字，原样返回，包括 0。
+     第三个字的下标是 2。位地址是缓冲区起点再加 128，128 是 2 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读前两个字，所以那两个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 128L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第三个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::fourth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 third 一样。位地址是 home 加上 131072。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 third，也不调用 last、next 或 used。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第四个 64 位字，原样返回，包括 0。
+     第四个字的下标是 3。位地址是缓冲区起点再加 192，192 是 3 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读前三个字，所以那三个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 192L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第四个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::fifth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 fourth 一样。位地址是 home 加上 131072。
+     字节地址是 bytes(home) 除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 fourth，也不调用 third、last、next 或 used。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第五个 64 位字，原样返回，包括 0。
+     第五个字的下标是 4。位地址是缓冲区起点再加 256，256 是 4 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读前四个字，所以那四个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 256L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第五个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::sixth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 fifth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 fifth，也不调用 fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第六个 64 位字，原样返回，包括 0。
+     第六个字的下标是 5。位地址是缓冲区起点再加 320，320 是 5 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第五个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 320L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第六个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::seventh(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 sixth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 sixth，也不调用 fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第七个 64 位字，原样返回，包括 0。
+     第七个字的下标是 6。位地址是缓冲区起点再加 384，384 是 6 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第六个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 384L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第七个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::eighth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 seventh 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 seventh，也不调用 sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第八个 64 位字，原样返回，包括 0 和 3。
+     第八个字的下标是 7。位地址是缓冲区起点再加 448，448 是 7 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第七个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 448L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第八个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::ninth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 eighth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 eighth，也不调用 seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第九个 64 位字，原样返回，包括 0 和 3。
+     第九个字的下标是 8。位地址是缓冲区起点再加 512，512 是 8 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第八个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 512L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第九个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::tenth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 ninth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 ninth，也不调用 eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十个 64 位字，原样返回，包括 0 和 3。
+     第十个字的下标是 9。位地址是缓冲区起点再加 576，576 是 9 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第九个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 576L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::eleventh(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 tenth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 tenth，也不调用 ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十一个 64 位字，原样返回，包括 0 和 3。
+     第十一个字的下标是 10。位地址是缓冲区起点再加 640，640 是 10 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 640L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十一个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::twelfth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 eleventh 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 eleventh，也不调用 tenth、ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十二个 64 位字，原样返回，包括 0 和 3。
+     第十二个字的下标是 11。位地址是缓冲区起点再加 704，704 是 11 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十一个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 704L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十二个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::thirteenth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 twelfth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 twelfth，也不调用 eleventh、tenth、ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十三个 64 位字，原样返回，包括 0 和 3。
+     第十三个字的下标是 12。位地址是缓冲区起点再加 768，768 是 12 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十二个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 768L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十三个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::fourteenth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 thirteenth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 thirteenth，也不调用 twelfth、eleventh、tenth、ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十四个 64 位字，原样返回，包括 0 和 3。
+     第十四个字的下标是 13。位地址是缓冲区起点再加 832，832 是 13 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十三个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 832L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十四个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::fifteenth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 fourteenth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 fourteenth，也不调用 thirteenth、twelfth、eleventh、tenth、ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十五个 64 位字，原样返回，包括 0 和 3。
+     第十五个字的下标是 14。位地址是缓冲区起点再加 896，896 是 14 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十四个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 896L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十五个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::sixteenth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 fifteenth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 fifteenth，也不调用 fourteenth、thirteenth、twelfth、eleventh、tenth、ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十六个 64 位字，原样返回，包括 0 和 3。
+     第十六个字的下标是 15。位地址是缓冲区起点再加 960，960 是 15 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十五个字，所以那个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 960L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十六个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}
+
+@Fails deRfun obr::usage::seventeenth(long who): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 88。
+     缓冲区和 sixteenth 一样。位地址是 home 加上 131072。这里直接加，不调用 bytes。
+     字节地址是这个位地址除以 8，和内核 a1 的字节地址是同一个数。
+     who 还没送进去。这里不比较、不拒绝。0、正数和负数都继续往下走。
+     不从这里调用 sixteenth，也不调用 fifteenth、fourteenth、thirteenth、twelfth、eleventh、tenth、ninth、eighth、seventh、sixth、fifth、fourth、third、last、next、used 或 take。 */
+  long home = obr::sys::home();
+  long bits = home + 131072L;
+  long byteAddress = bits / 8L;
+  /* (2) 88 留在这一函数。a0 是 who，原样送进去。a1 是缓冲区的字节地址。
+     后四个参数是 0。不改 who，不睡眠，不读时钟。调用前不拒绝。
+     这里并不真的统计用量。 */
+  long status = obr::sys::invoke(88L, who, byteAddress, 0L, 0L, 0L, 0L);
+  /* (3) 成功只有交回 0。这时只读第十七个 64 位字，原样返回，包括 0 和 3。
+     第十七个字的下标是 16。位地址是缓冲区起点再加 1024，1024 是 16 乘 64。
+     0 是真实的计数，不是失败。不抛出。
+     不读第十六个字，也不读第十八个字，所以那两个字保持调用前的样子。
+     交回的 0 只表示调用完成，返回值是读到的那个字。 */
+  if (status == 0L) {
+    return memory::load64(bits + 1024L);
+  }
+  /* (4) 0 以外的每一个交回都收成 Denied，号码 -1。
+     -38、7 和 -1 都走这里。这里的 7 是系统调用的返回，不是读到的计数。
+     失败时不读缓冲区，也不读第十七个字。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::usage::Status::Denied);
+}

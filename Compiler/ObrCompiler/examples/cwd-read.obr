@@ -1,0 +1,70 @@
+/* 开发者读出当前目录。
+   沙盒替身在系统调用 82 上，按这个顺序交回四次：
+   第一次写下 "/" 和结尾 0，并交回缓冲区地址。read() 必须得到 "/"。
+   第二次只写下结尾 0，并交回缓冲区地址。read() 必须得到空字符串。
+   第三次交回 -34，不写缓冲区。read() 必须是 TooSmall，号码 78。
+   第四次交回 -14，不写缓冲区。read() 必须是 Denied，号码 -1。
+   空路径和 -14 是替身的选择。真实上电时的当前目录是 "/"。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.env.cwd。四次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/cwd-read.obr examples/cwd-read-host.obr lib/obr/env/cwd.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o cwd-read
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/cwd-read.obr lib/obr/env/cwd.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o cwd-read-link */
+#VERSION 2
+import obr.env.cwd;
+
+deRfun main(): int {
+  /* 第一次必须是 "/"。空字符串，或抛出，都不是这一次。比较按字符串内容。 */
+  string path = "";
+  try {
+    path = obr::cwd::read();
+  } catch (fail unexpected) {
+    return 1;
+  }
+  if (path != "/") {
+    return 2;
+  }
+  /* 第二次必须是空字符串。再得到 "/" 就说明没有停在开头的 0 上。
+     这一次的空路径是替身选的，不是内核规定第二次一定为空。 */
+  string empty = "/";
+  try {
+    empty = obr::cwd::read();
+  } catch (fail unexpected) {
+    return 3;
+  }
+  if (empty != "") {
+    return 4;
+  }
+  /* 第三次必须是 TooSmall，号码 78。成功返回说明没有收成 -34。 */
+  try {
+    obr::cwd::read();
+    return 5;
+  } catch (fail small) {
+    var[obr::cwd::Status] smallStatus = (obr::cwd::Status)small.code;
+    if (smallStatus != obr::cwd::Status::TooSmall) {
+      return 6;
+    }
+  }
+  /* 第四次必须是 Denied，号码 -1。这一次的 -14 是替身选的，不是内核规定第四次一定失败。 */
+  try {
+    obr::cwd::read();
+    return 7;
+  } catch (fail denied) {
+    var[obr::cwd::Status] deniedStatus = (obr::cwd::Status)denied.code;
+    if (deniedStatus != obr::cwd::Status::Denied) {
+      return 8;
+    }
+  }
+  return 0;
+}

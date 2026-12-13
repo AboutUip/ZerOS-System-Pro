@@ -1,0 +1,51 @@
+/* 对上公布的窗口之后，向 FAULT_IRQ 写一次确认，再读回这一字。
+   基址对不上就返回 Closed，这一次不产生任何设备访问。
+   确认值是 0x10000。写一次之后不再写。读回的字决定 Idle、Held 或 Moved。
+   不打开故障线控制位，不向中断控制器登记这条线，不解除冻结，也不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuack;
+
+/* 寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。对不上的基址不会走到这里。 */
+private deRfun iommuackAt(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 确认脉冲只写这一次。0x10000 放得进 32 位，设备才接受。 */
+private deRfun iommuackStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuackAt(byteOffset);
+  *cell = (int)value;
+}
+
+/* 读回按有符号扩成 long 之后，用公布的 32 位掩码收掉高位。
+   同一地址不能被合并成上一次的写。 */
+private deRfun iommuackLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuackAt(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的 BAR 时关闭，不读也不写。占位页走这里。
+   (2) 把 0x10000 写入 FAULT_IRQ 一次。不把线号写进这一字，也不写第二次。
+   (3) 再读 FAULT_IRQ 一次。整字 31 是 Idle，整字 287 是 Held。
+       287 是线号 31 或上挂起位 0x100。冻结源还在时挂起位保持。
+       这两个整字之外是 Moved。Idle 和 Held 都不叫 Ok。 */
+deRfun iommuackSend(long baseBit): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommuackResult::Closed;
+  }
+  iommuackStore((long)IommuackReg::FaultIrq, (long)IommuackBit::Ack);
+  long word = iommuackLoad((long)IommuackReg::FaultIrq);
+  long quiet = (long)IommuackLine::Published;
+  long held = (long)(quiet | (long)IommuackBit::Pending);
+  if (word == quiet) {
+    return (long)IommuackResult::Idle;
+  }
+  if (word == held) {
+    return (long)IommuackResult::Held;
+  }
+  return (long)IommuackResult::Moved;
+}

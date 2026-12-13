@@ -1,0 +1,14 @@
+/* PIE 可用的系统调用门。函数指针不能跨映像，信号处理器留给非 PIE 用户库。 */
+namespace obr {
+namespace sys {
+deRfun home(): long;
+deRfun invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+deRfun getpid(): long;
+deRfun getuid(): long;
+deRfun geteuid(): long;
+deRfun getgid(): long;
+deRfun getegid(): long;
+deRfun spawn(long home, string path, long stdIn, long stdOut, long core): long;
+deRfun wait(long home): long;
+}
+}

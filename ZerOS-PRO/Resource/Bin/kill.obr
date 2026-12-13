@@ -1,107 +1,99 @@
-/* POSIX.1-2017 kill（utilities/kill.html）。
-   沿用服务 18（obr::proc::kill）。打到 1 号时由服务停机，这里不再提前拒绝。
-   没有作业控制，% 作业号不是 pid。没有进程组：pid 为 0 或负数不发送。
-   缺省信号是 TERM（15）。-s 的名字、 -名字 和 -数字 都认，后写的信号为准。
-   名字不分大小写，可以带 SIG 前缀。数字只接受下面有名字的号，外加 0。
-   编号沿用本内核已经在用的传统号：2 是 INT，9 是 KILL。
+/* POSIX kill 的这一子集。沿用 obr::proc::kill。打到 1 号时由服务停机，这里不再提前拒绝。
+   一项一个参数。不把短旗标粘成 -abc，不认 --name=value。值是下一项。
+   下标 0 是程序名。单独一项 -- 之后都是 pid。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   接受的旗标：-s、--signal、-l、--list、-L，以及一个参数里的 -信号名 或 -信号号。
+   --signal 和 -s 的信号是下一项。-l 和 --list 无操作数时列出名字；有一个操作数时按退出状态查名字。
+   -L 把号逐位写成十进制，再配上名字，一行一个。
+   缺省信号是 TERM（15）。后写的信号为准。名字不分大小写，可以带 SIG 前缀。
    1 HUP  2 INT  3 QUIT  4 ILL  5 TRAP  6 ABRT  7 BUS  8 FPE
    9 KILL  10 USR1  11 SEGV  12 USR2  13 PIPE  14 ALRM  15 TERM
    17 CHLD  18 CONT  19 STOP  20 TSTP  21 TTIN  22 TTOU  23 URG
    24 XCPU  25 XFSZ  26 VTALRM  27 PROF  28 WINCH  29 POLL  31 SYS
-   16 和 30 没有 POSIX 名字，-16 这种拒绝。
-   服务 18 只把信号位记上。调度只把 9 当成杀死；其余要任务自己 sigtake。
-   STOP 和 CONT 不会冻结或放行任务，这一层没有那种状态。
-   -l 无操作数时，上面这些名字用空格隔开，最后换行，不列 0。
-   -l 0 写 0。-l 15 写 TERM。大于 128 且小于 256 时减去 128，再对名字
-   （壳里信号退出是 128 加信号号，2 号中断就是 130）。
-   诊断在标准错误，前缀 kill:。成功时标准输出只给 -l。退出用服务 28。 */
+   16 和 30 没有名字。数字只接受上面这些号，外加 0。
+   下面这些库做不到，这里不做，也不假装做成：
+   pid 为 0 或负数的进程组。obr.proc.signal 的 post 只交给一个 pid，
+   obr.proc.group 只读写调用者自己的组，没有按组投递。
+   -q 附带的整数值。post 没有这个值。
+   % 作业号。没有作业控制。
+   STOP 和 CONT 不会冻结或放行任务。服务只把信号位记上。调度只把 9 当成杀死。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeFd(long home, long fd, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, fd, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun writeOut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 1L, 0L, count);
-  }
-}
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.sys.oct;
 
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+  int index = 0;
+  long dest = obr::proc::bytes(home);
+  while (index < raw) {
+    long at = index;
+    obr::oct::put(dest, at, text[index]);
+    index = index + 1;
   }
-  if (count > 0L) {
+  if (raw > 0) {
+    long count = raw;
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-deRfun failSpan(long home, long addr, long count, string tail): void {
-  writeErr(home, "kill: ");
-  if (count > 0L) {
-    writeFd(home, 2L, addr, count);
-  }
-  writeErr(home, tail);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
-/* 小写比较。信号名在规范里不分大小写。 */
-deRfun sameFold(long addr, long len, string text): long {
-  int raw = length(text);
-  long count = raw;
-  if (len != count) {
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: kill [-s signal] pid...\n");
+  obr::print::text(home, "       kill --signal signal pid...\n");
+  obr::print::text(home, "       kill -l [status]\n");
+  obr::print::text(home, "       kill --list [status]\n");
+  obr::print::text(home, "       kill -L\n");
+  obr::print::text(home, "       kill -SIGNAL pid...\n");
+  obr::print::text(home, "       kill -h\n");
+  obr::print::text(home, "       kill --help\n");
+  obr::print::text(home, "-s, --signal  signal name or number; the value is the next argument\n");
+  obr::print::text(home, "-l, --list  list names, or the name for one exit status\n");
+  obr::print::text(home, "-L  list signal numbers and names\n");
+  obr::print::text(home, "-SIGNAL  one argument such as -TERM, -SIGTERM, or -15\n");
+  obr::print::text(home, "-h, --help  write this help to standard output and exit\n");
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    if (missed.code == 2L) {
+      return "";
+    }
+    return "";
+  }
+}
+
+deRfun fold(long ch): long {
+  if (ch >= 65L && ch <= 90L) {
+    return ch + 32L;
+  }
+  return ch;
+}
+
+deRfun sameFold(string have, string want): long {
+  int left = length(have);
+  int right = length(want);
+  if (left != right) {
     return 0L;
   }
-  long index = 0L;
-  while (index < count) {
-    long have = u8(addr + index * 8L);
-    long want = text[index];
-    if (have >= 65L && have <= 90L) {
-      have = have + 32L;
-    }
-    if (want >= 65L && want <= 90L) {
-      want = want + 32L;
-    }
-    if (have != want) {
+  int index = 0;
+  while (index < left) {
+    long a = have[index];
+    long b = want[index];
+    if (fold(a) != fold(b)) {
       return 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   return 1L;
 }
@@ -122,14 +114,33 @@ deRfun known(long sig): long {
   return 0L;
 }
 
-deRfun readDec(long addr, long len, long* value): long {
-  if (len < 1L) {
+deRfun named(string text, int start, string want): long {
+  int raw = length(text);
+  int need = length(want);
+  if (start < 0 || raw - start != need) {
+    return 0L;
+  }
+  int index = 0;
+  while (index < need) {
+    long have = text[start + index];
+    long wish = want[index];
+    if (fold(have) != fold(wish)) {
+      return 0L;
+    }
+    index = index + 1;
+  }
+  return 1L;
+}
+
+deRfun readDecFrom(string text, int start, long* value): long {
+  int raw = length(text);
+  if (start < 0 || start >= raw) {
     return 0L;
   }
   long total = 0L;
-  long index = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
+  int index = start;
+  while (index < raw) {
+    long bit = text[index];
     if (bit < 48L || bit > 57L) {
       return 0L;
     }
@@ -141,195 +152,129 @@ deRfun readDec(long addr, long len, long* value): long {
       return 0L;
     }
     total = total * 10L + digit;
-    index = index + 1L;
+    index = index + 1;
   }
   *value = total;
   return 1L;
 }
 
-/* 纯数字是信号号。否则按名字，可选的 SIG 前缀先拿掉。 */
-deRfun parseSignal(long addr, long len): long {
-  if (len < 1L) {
+deRfun readDec(string text, long* value): long {
+  int raw = length(text);
+  if (raw < 1) {
+    return 0L;
+  }
+  long total = 0L;
+  int index = 0;
+  while (index < raw) {
+    long bit = text[index];
+    if (bit < 48L || bit > 57L) {
+      return 0L;
+    }
+    long digit = bit - 48L;
+    if (total > 922337203685477580L) {
+      return 0L;
+    }
+    if (total == 922337203685477580L && digit > 7L) {
+      return 0L;
+    }
+    total = total * 10L + digit;
+    index = index + 1;
+  }
+  *value = total;
+  return 1L;
+}
+
+deRfun parseSignal(string text, int start): long {
+  int raw = length(text);
+  if (start < 0 || start >= raw) {
     return -1L;
   }
   long digits = 1L;
-  long index = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
+  int index = start;
+  while (index < raw) {
+    long bit = text[index];
     if (bit < 48L || bit > 57L) {
       digits = 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (digits == 1L) {
     long value = 0L;
-    if (readDec(addr, len, &value) == 0L || known(value) == 0L) {
+    if (readDecFrom(text, start, &value) == 0L || known(value) == 0L) {
       return -1L;
     }
     return value;
   }
-  long at = addr;
-  long count = len;
-  if (len > 3L && sameFold(addr, 3L, "sig") == 1L) {
-    at = addr + 24L;
-    count = len - 3L;
+  int nameAt = start;
+  if (raw - start > 3 && named(text, start, "sig") == 1L) {
+    nameAt = start + 3;
   }
-  if (sameFold(at, count, "hup") == 1L) {
-    return 1L;
-  }
-  if (sameFold(at, count, "int") == 1L) {
-    return 2L;
-  }
-  if (sameFold(at, count, "quit") == 1L) {
-    return 3L;
-  }
-  if (sameFold(at, count, "ill") == 1L) {
-    return 4L;
-  }
-  if (sameFold(at, count, "trap") == 1L) {
-    return 5L;
-  }
-  if (sameFold(at, count, "abrt") == 1L) {
-    return 6L;
-  }
-  if (sameFold(at, count, "bus") == 1L) {
-    return 7L;
-  }
-  if (sameFold(at, count, "fpe") == 1L) {
-    return 8L;
-  }
-  if (sameFold(at, count, "kill") == 1L) {
-    return 9L;
-  }
-  if (sameFold(at, count, "usr1") == 1L) {
-    return 10L;
-  }
-  if (sameFold(at, count, "segv") == 1L) {
-    return 11L;
-  }
-  if (sameFold(at, count, "usr2") == 1L) {
-    return 12L;
-  }
-  if (sameFold(at, count, "pipe") == 1L) {
-    return 13L;
-  }
-  if (sameFold(at, count, "alrm") == 1L) {
-    return 14L;
-  }
-  if (sameFold(at, count, "term") == 1L) {
-    return 15L;
-  }
-  if (sameFold(at, count, "chld") == 1L) {
-    return 17L;
-  }
-  if (sameFold(at, count, "cont") == 1L) {
-    return 18L;
-  }
-  if (sameFold(at, count, "stop") == 1L) {
-    return 19L;
-  }
-  if (sameFold(at, count, "tstp") == 1L) {
-    return 20L;
-  }
-  if (sameFold(at, count, "ttin") == 1L) {
-    return 21L;
-  }
-  if (sameFold(at, count, "ttou") == 1L) {
-    return 22L;
-  }
-  if (sameFold(at, count, "urg") == 1L) {
-    return 23L;
-  }
-  if (sameFold(at, count, "xcpu") == 1L) {
-    return 24L;
-  }
-  if (sameFold(at, count, "xfsz") == 1L) {
-    return 25L;
-  }
-  if (sameFold(at, count, "vtalrm") == 1L) {
-    return 26L;
-  }
-  if (sameFold(at, count, "prof") == 1L) {
-    return 27L;
-  }
-  if (sameFold(at, count, "winch") == 1L) {
-    return 28L;
-  }
-  if (sameFold(at, count, "poll") == 1L) {
-    return 29L;
-  }
-  if (sameFold(at, count, "sys") == 1L) {
-    return 31L;
-  }
+  if (named(text, nameAt, "hup") == 1L) { return 1L; }
+  if (named(text, nameAt, "int") == 1L) { return 2L; }
+  if (named(text, nameAt, "quit") == 1L) { return 3L; }
+  if (named(text, nameAt, "ill") == 1L) { return 4L; }
+  if (named(text, nameAt, "trap") == 1L) { return 5L; }
+  if (named(text, nameAt, "abrt") == 1L) { return 6L; }
+  if (named(text, nameAt, "bus") == 1L) { return 7L; }
+  if (named(text, nameAt, "fpe") == 1L) { return 8L; }
+  if (named(text, nameAt, "kill") == 1L) { return 9L; }
+  if (named(text, nameAt, "usr1") == 1L) { return 10L; }
+  if (named(text, nameAt, "segv") == 1L) { return 11L; }
+  if (named(text, nameAt, "usr2") == 1L) { return 12L; }
+  if (named(text, nameAt, "pipe") == 1L) { return 13L; }
+  if (named(text, nameAt, "alrm") == 1L) { return 14L; }
+  if (named(text, nameAt, "term") == 1L) { return 15L; }
+  if (named(text, nameAt, "chld") == 1L) { return 17L; }
+  if (named(text, nameAt, "cont") == 1L) { return 18L; }
+  if (named(text, nameAt, "stop") == 1L) { return 19L; }
+  if (named(text, nameAt, "tstp") == 1L) { return 20L; }
+  if (named(text, nameAt, "ttin") == 1L) { return 21L; }
+  if (named(text, nameAt, "ttou") == 1L) { return 22L; }
+  if (named(text, nameAt, "urg") == 1L) { return 23L; }
+  if (named(text, nameAt, "xcpu") == 1L) { return 24L; }
+  if (named(text, nameAt, "xfsz") == 1L) { return 25L; }
+  if (named(text, nameAt, "vtalrm") == 1L) { return 26L; }
+  if (named(text, nameAt, "prof") == 1L) { return 27L; }
+  if (named(text, nameAt, "winch") == 1L) { return 28L; }
+  if (named(text, nameAt, "poll") == 1L) { return 29L; }
+  if (named(text, nameAt, "sys") == 1L) { return 31L; }
   return -1L;
 }
 
-/* 和文件头的名字表是同一组。0 单独写成 0，全表不列它。 */
-deRfun writeName(long home, long sig): void {
-  if (sig == 0L) {
-    writeOut(home, "0");
-  } else if (sig == 1L) {
-    writeOut(home, "HUP");
-  } else if (sig == 2L) {
-    writeOut(home, "INT");
-  } else if (sig == 3L) {
-    writeOut(home, "QUIT");
-  } else if (sig == 4L) {
-    writeOut(home, "ILL");
-  } else if (sig == 5L) {
-    writeOut(home, "TRAP");
-  } else if (sig == 6L) {
-    writeOut(home, "ABRT");
-  } else if (sig == 7L) {
-    writeOut(home, "BUS");
-  } else if (sig == 8L) {
-    writeOut(home, "FPE");
-  } else if (sig == 9L) {
-    writeOut(home, "KILL");
-  } else if (sig == 10L) {
-    writeOut(home, "USR1");
-  } else if (sig == 11L) {
-    writeOut(home, "SEGV");
-  } else if (sig == 12L) {
-    writeOut(home, "USR2");
-  } else if (sig == 13L) {
-    writeOut(home, "PIPE");
-  } else if (sig == 14L) {
-    writeOut(home, "ALRM");
-  } else if (sig == 15L) {
-    writeOut(home, "TERM");
-  } else if (sig == 17L) {
-    writeOut(home, "CHLD");
-  } else if (sig == 18L) {
-    writeOut(home, "CONT");
-  } else if (sig == 19L) {
-    writeOut(home, "STOP");
-  } else if (sig == 20L) {
-    writeOut(home, "TSTP");
-  } else if (sig == 21L) {
-    writeOut(home, "TTIN");
-  } else if (sig == 22L) {
-    writeOut(home, "TTOU");
-  } else if (sig == 23L) {
-    writeOut(home, "URG");
-  } else if (sig == 24L) {
-    writeOut(home, "XCPU");
-  } else if (sig == 25L) {
-    writeOut(home, "XFSZ");
-  } else if (sig == 26L) {
-    writeOut(home, "VTALRM");
-  } else if (sig == 27L) {
-    writeOut(home, "PROF");
-  } else if (sig == 28L) {
-    writeOut(home, "WINCH");
-  } else if (sig == 29L) {
-    writeOut(home, "POLL");
-  } else if (sig == 31L) {
-    writeOut(home, "SYS");
-  }
+deRfun sigName(long sig): string {
+  if (sig == 0L) { return "0"; }
+  if (sig == 1L) { return "HUP"; }
+  if (sig == 2L) { return "INT"; }
+  if (sig == 3L) { return "QUIT"; }
+  if (sig == 4L) { return "ILL"; }
+  if (sig == 5L) { return "TRAP"; }
+  if (sig == 6L) { return "ABRT"; }
+  if (sig == 7L) { return "BUS"; }
+  if (sig == 8L) { return "FPE"; }
+  if (sig == 9L) { return "KILL"; }
+  if (sig == 10L) { return "USR1"; }
+  if (sig == 11L) { return "SEGV"; }
+  if (sig == 12L) { return "USR2"; }
+  if (sig == 13L) { return "PIPE"; }
+  if (sig == 14L) { return "ALRM"; }
+  if (sig == 15L) { return "TERM"; }
+  if (sig == 17L) { return "CHLD"; }
+  if (sig == 18L) { return "CONT"; }
+  if (sig == 19L) { return "STOP"; }
+  if (sig == 20L) { return "TSTP"; }
+  if (sig == 21L) { return "TTIN"; }
+  if (sig == 22L) { return "TTOU"; }
+  if (sig == 23L) { return "URG"; }
+  if (sig == 24L) { return "XCPU"; }
+  if (sig == 25L) { return "XFSZ"; }
+  if (sig == 26L) { return "VTALRM"; }
+  if (sig == 27L) { return "PROF"; }
+  if (sig == 28L) { return "WINCH"; }
+  if (sig == 29L) { return "POLL"; }
+  if (sig == 31L) { return "SYS"; }
+  return "";
 }
 
-/* 退出状态：本身是信号号，或 128 加信号号。0 只走前一种。 */
 deRfun statusSignal(long status): long {
   if (known(status) == 1L) {
     return status;
@@ -343,23 +288,25 @@ deRfun statusSignal(long status): long {
   return -1L;
 }
 
-deRfun parsePid(long addr, long len, long* value): long {
-  if (len < 1L) {
+deRfun parsePid(string text, long* value): long {
+  int raw = length(text);
+  if (raw < 1) {
     return 0L;
   }
-  long at = addr;
-  long count = len;
   long neg = 0L;
-  if (u8(addr) == 45L) {
-    if (len < 2L) {
+  long lead = text[0];
+  if (lead == 45L) {
+    if (raw < 2) {
       return 0L;
     }
     neg = 1L;
-    at = addr + 8L;
-    count = len - 1L;
   }
   long number = 0L;
-  if (readDec(at, count, &number) == 0L) {
+  int origin = 0;
+  if (neg == 1L) {
+    origin = 1;
+  }
+  if (readDecFrom(text, origin, &number) == 0L) {
     return 0L;
   }
   if (neg == 1L) {
@@ -374,111 +321,177 @@ deRfun parsePid(long addr, long len, long* value): long {
   return 1L;
 }
 
-deRfun main(): int {
+deRfun failText(long home, string text, string tail): void {
+  writeErr(home, "kill: " + text + tail);
+}
+
+deRfun printDigit(long home, long digit): void {
+  if (digit == 0L) { obr::print::text(home, "0"); }
+  else if (digit == 1L) { obr::print::text(home, "1"); }
+  else if (digit == 2L) { obr::print::text(home, "2"); }
+  else if (digit == 3L) { obr::print::text(home, "3"); }
+  else if (digit == 4L) { obr::print::text(home, "4"); }
+  else if (digit == 5L) { obr::print::text(home, "5"); }
+  else if (digit == 6L) { obr::print::text(home, "6"); }
+  else if (digit == 7L) { obr::print::text(home, "7"); }
+  else if (digit == 8L) { obr::print::text(home, "8"); }
+  else { obr::print::text(home, "9"); }
+}
+
+deRfun printDec(long home, long value): void {
+  if (value >= 10L) {
+    printDigit(home, value / 10L);
+  }
+  long ones = value % 10L;
+  if (ones < 0L) {
+    ones = 0L - ones;
+  }
+  printDigit(home, ones);
+}
+
+deRfun listTable(long home): void {
+  long sig = 1L;
+  while (sig <= 31L) {
+    string name = sigName(sig);
+    if (name != "") {
+      printDec(home, sig);
+      obr::print::text(home, " ");
+      obr::print::text(home, name);
+      obr::print::text(home, "\n");
+    }
+    sig = sig + 1L;
+  }
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
+  int raw = length(args);
+  long count = raw;
   long index = 1L;
   long ended = 0L;
   long list = 0L;
+  long table = 0L;
   long sig = 15L;
   long sigSet = 0L;
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
+    string item = argAt(args, index);
+    int n = length(item);
+    long lead = 0L;
+    if (n > 0) {
+      lead = item[0];
+    }
+    if (item == "--") {
       index = index + 1L;
       ended = 1L;
-    } else if (len == 2L && u8(at) == 45L && u8(at + 8L) == 108L) {
+    } else if (item == "-h" || item == "--help") {
+      usage(home);
+      return stop(home, 0L);
+    } else if (item == "-l" || item == "--list") {
       list = 1L;
       index = index + 1L;
-    } else if (len == 2L && u8(at) == 45L && u8(at + 8L) == 115L) {
+    } else if (item == "-L") {
+      table = 1L;
+      index = index + 1L;
+    } else if (item == "-s" || item == "--signal") {
       index = index + 1L;
       if (index >= count) {
         writeErr(home, "kill: invalid signal\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
-      long picked = parseSignal(argPtr(home, index), argLen(home, index));
+      long picked = parseSignal(argAt(args, index), 0);
       if (picked < 0L) {
         writeErr(home, "kill: invalid signal\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
       sig = picked;
       sigSet = 1L;
       index = index + 1L;
-    } else if (len > 1L && u8(at) == 45L) {
-      long picked = parseSignal(at + 8L, len - 1L);
+    } else if (lead == 45L && n > 1) {
+      long picked = parseSignal(item, 1);
       if (picked < 0L) {
+        long second = item[1];
+        if (second == 45L) {
+          writeErr(home, "kill: invalid option\n");
+          return stop(home, 1L);
+        }
         writeErr(home, "kill: invalid signal\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
       sig = picked;
       sigSet = 1L;
       index = index + 1L;
-    } else if (len > 0L && u8(at) == 45L) {
-      writeErr(home, "kill: invalid option\n");
-      return finish(home, 1L);
     } else {
       ended = 1L;
     }
   }
   if (list == 1L && sigSet == 1L) {
     writeErr(home, "kill: invalid option\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
+  }
+  if (table == 1L && (list == 1L || sigSet == 1L)) {
+    writeErr(home, "kill: invalid option\n");
+    return stop(home, 1L);
+  }
+  if (table == 1L) {
+    if (count - index > 0L) {
+      writeErr(home, "kill: too many arguments\n");
+      return stop(home, 1L);
+    }
+    listTable(home);
+    return stop(home, 0L);
   }
   if (list == 1L) {
     if (count - index > 1L) {
       writeErr(home, "kill: too many arguments\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     if (index == count) {
-      writeOut(home, "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH POLL SYS\n");
-      return finish(home, 0L);
+      obr::print::text(home, "HUP INT QUIT ILL TRAP ABRT BUS FPE KILL USR1 SEGV USR2 PIPE ALRM TERM CHLD CONT STOP TSTP TTIN TTOU URG XCPU XFSZ VTALRM PROF WINCH POLL SYS\n");
+      return stop(home, 0L);
     }
+    string statusText = argAt(args, index);
     long status = 0L;
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (readDec(at, len, &status) == 0L) {
-      failSpan(home, at, len, ": invalid signal\n");
-      return finish(home, 1L);
+    if (readDec(statusText, &status) == 0L) {
+      failText(home, statusText, ": invalid signal\n");
+      return stop(home, 1L);
     }
     long mapped = statusSignal(status);
     if (mapped < 0L) {
-      failSpan(home, at, len, ": invalid signal\n");
-      return finish(home, 1L);
+      failText(home, statusText, ": invalid signal\n");
+      return stop(home, 1L);
     }
-    writeName(home, mapped);
-    writeOut(home, "\n");
-    return finish(home, 0L);
+    obr::print::text(home, sigName(mapped));
+    obr::print::text(home, "\n");
+    return stop(home, 0L);
   }
   if (index >= count) {
     writeErr(home, "kill: missing operand\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
   long failed = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
+    string item = argAt(args, index);
     long pid = 0L;
-    if (parsePid(at, len, &pid) == 0L) {
-      failSpan(home, at, len, ": invalid pid\n");
+    if (parsePid(item, &pid) == 0L) {
+      failText(home, item, ": invalid pid\n");
       failed = 1L;
     } else if (pid <= 0L) {
-      failSpan(home, at, len, ": process group not supported\n");
+      failText(home, item, ": process group not supported\n");
       failed = 1L;
     } else {
       long status = obr::proc::kill(home, pid, sig);
       if (status == 2L) {
-        failSpan(home, at, len, ": no such process\n");
+        failText(home, item, ": no such process\n");
         failed = 1L;
       } else if (status != 0L) {
-        failSpan(home, at, len, ": not permitted\n");
+        failText(home, item, ": not permitted\n");
         failed = 1L;
       }
     }
     index = index + 1L;
   }
   if (failed == 1L) {
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

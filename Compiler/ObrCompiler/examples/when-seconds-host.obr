@@ -1,0 +1,56 @@
+/* 沙盒替身。只和 when-seconds.obr 一起编，不是库，也不进客根。
+   真实部署里读秒由 obr.sys 的 invoke 发出系统调用 91。这里不发。
+   需要时换掉 home()。home 用 67108864，字节窗口落在映像外面。
+   库自己保存 bytes：起点是 home + 131072。这里用同一个式子核对地址。
+   只接受号码 91。第一个参数是 0，后四个参数是 0。第二个参数必须是 bytes(home()) / 8。
+   这才是 seconds() 的那一次调用。别的号码不是这一次。
+   第一次这样的调用在字节偏移 0 写下 5，在字节偏移 8 写下 250000000，交回 0。
+   例子必须看见 5。看见 250000000 则这一次失败。
+   第二次这样的调用在字节偏移 0 写下 0，在字节偏移 8 写下 500000000，交回 0。
+   例子必须看见 0，而且不抛。看见 500000000 则这一次失败。
+   第三次这样的调用交回 -14，不写。库必须收成 Denied，号码 -1。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.sys;
+
+deRfun obr::sys::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 只数已经接受的 91。别的号码不增加它，也不写缓冲区。 */
+  static long accepted = 0L;
+  /* 不是 91 就不是这次读秒。 */
+  if (nr != 91L) {
+    return -1L;
+  }
+  /* 第一个参数是 0，后四个参数是 0。第二个参数是 16 个八位组的字节地址。 */
+  long expect = (obr::sys::home() + 131072L) / 8L;
+  if (a0 != 0L || a1 != expect || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  accepted = accepted + 1L;
+  /* 和内核一样：两个字用 store64 写在字节地址乘 8 的位地址。
+     秒在字节偏移 0。纳秒在字节偏移 8，位地址再加 64。库只该读秒。 */
+  long bit = a1 * 8L;
+  /* 第一次接受的调用写下 5 和 250000000，交回 0。库必须交回 5。 */
+  if (accepted == 1L) {
+    memory::store64(5L, bit);
+    memory::store64(250000000L, bit + 64L);
+    return 0L;
+  }
+  /* 第二次接受的调用写下 0 和 500000000，交回 0。0 是秒字，库不抛，也不交回 500000000。 */
+  if (accepted == 2L) {
+    memory::store64(0L, bit);
+    memory::store64(500000000L, bit + 64L);
+    return 0L;
+  }
+  /* 第三次接受的调用交回 -14，不写。库收成 Denied。 */
+  if (accepted == 3L) {
+    return -14L;
+  }
+  return -1L;
+}

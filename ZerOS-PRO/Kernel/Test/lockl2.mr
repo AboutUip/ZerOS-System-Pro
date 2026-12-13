@@ -1,4 +1,4 @@
-/* P2b-LOCK L2 test-only interface. Not linked into product kernels. */
+/* L2 test-only interface. Not linked into product kernels. */
 deRfun l2Run(long cycles): long;
 
 /* Shared-page helpers used by the L2 crash/lost-wake test-only module. */

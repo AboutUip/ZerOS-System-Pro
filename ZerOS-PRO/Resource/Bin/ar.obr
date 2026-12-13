@@ -1,86 +1,74 @@
-/* POSIX.1-2017 ar（utilities/ar.html）的本系统选定。
-   形式 ar -key archive [member...]。key 首字母 d、m、p、q、r、t、x 之一，可含 v。
-   System V 档案 !<arch>\\n 与 60 八位组成员头。短名 / 结尾空格填充，奇长补换行。
-   -t 列名；-p 正文到 1；-x 抽出；-r 替换或追加；-q 追加；-d 删；-m 移到末尾；-v 多一行到 2。
-   缺 key 或档案 ar: missing operand，1。打不开 ar: 路径: No such file or directory。成功 0，失败 1。 */
+/* System V ar 的选定子集。档案以 !<arch> 换行开头，成员头 60 个八位组。
+   用法：ar [-h] [--help] (-d|-m|-p|-q|-r|-t|-x) [-v] [-c] [-o] [--] archive [member...]
+   操作旗标一次只能有一个，并且各自是单独一项，不把 -tv 粘成一项。
+   -t 列出全部成员名。-p 把正文写到标准输出。-x 抽出。
+   -q 与 -r 追加；档案不存在时新建。-d 删掉点名的成员。
+   -v 往标准错误多写一行大小。-c 收下，但不另写创建提示。
+   -o 抽出后按成员头里的秒数改访问时间和修改时间。
+   -m 仍不移动，写 ar: move not implemented。
+   缺操作或档案写 ar: missing operand。打不开写 ar: 路径: No such file or directory。
+   魔数不对写 ar: invalid archive。
+   还做不到，不要当成已经完成：
+   -a、-b、-i 按位置插入。-s 符号表。-T 薄档案。-u 按新旧跳过：
+   obr.stat.mtime 读到的修改时间字是 0，不是测到的时刻。
+   抽出不改权限位。成员名最长按头里 16 个八位组。
+   粘在一起的短旗标和等号赋值都不认。
+   诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。
+   成员正文走 obr.sys.print 的 out，因为那一段不一定是字符串。名字和用法走 text。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import time;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.text.num;
+import obr.time.clock;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun cmdErr(string text): void {
+  long home = obr::proc::home();
+  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
   }
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
+deRfun cmdDie(string text): int {
+  cmdErr(text);
+  obr::exit::once(1L);
+  return 1;
 }
 
-deRfun writeOut(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 1L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun cmdHelp(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: ar [-h] [--help] (-d|-m|-p|-q|-r|-t|-x) [-v] [-c] [-o] [--] archive [member...]\n");
+  obr::print::flush(home);
+  obr::exit::once(0L);
   return 0;
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "ar: ");
-  if (count > 0L) {
-    writeErrSpan(home, addr, count);
+deRfun cmdAt(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    return "";
   }
-  writeErr(home, ": No such file or directory\n");
 }
 
-deRfun readAt(long home, long fd, long off, long count): long {
+deRfun poke(long addr, long value): void {
+  obr::oct::put(addr, 0L, value);
+}
+
+deRfun plant(string path): void {
+  obr::text::put(obr::proc::path(obr::proc::home()), path);
+}
+
+deRfun miss(string path): void {
+  cmdErr("ar: " + path + ": No such file or directory\n");
+}
+
+deRfun readAt(long fd, long off, long count): long {
+  long home = obr::proc::home();
   if (obr::proc::read(home, fd, off, count) != 0L) {
     return 1L;
   }
@@ -92,99 +80,86 @@ deRfun readAt(long home, long fd, long off, long count): long {
 
 deRfun parseField(long at, long len): long {
   long value = 0L;
-  long i = 0L;
-  while (i < len) {
-    long ch = u8(at + i * 8L);
+  long index = 0L;
+  while (index < len) {
+    long ch = obr::oct::get(at + index * 8L);
     if (ch == 32L) {
-      i = i + 1L;
+      index = index + 1L;
       continue;
     }
     if (ch < 48L || ch > 57L) {
       break;
     }
     value = value * 10L + (ch - 48L);
-    i = i + 1L;
+    index = index + 1L;
   }
   return value;
 }
 
 deRfun hdrNameLen(long at): long {
-  long i = 0L;
-  while (i < 16L) {
-    long ch = u8(at + i * 8L);
+  long index = 0L;
+  while (index < 16L) {
+    long ch = obr::oct::get(at + index * 8L);
     if (ch == 32L || ch == 47L) {
-      return i;
+      return index;
     }
-    i = i + 1L;
+    index = index + 1L;
   }
   return 16L;
 }
 
-deRfun nameMatch(long at, long want, long wantLen): long {
+deRfun hdrName(long at): string {
   long nlen = hdrNameLen(at);
-  if (nlen != wantLen) {
-    return 0L;
+  long ok = 0L;
+  string name = obr::text::decode(at, nlen, &ok);
+  if (ok != 1L) {
+    return "";
   }
-  long i = 0L;
-  while (i < wantLen) {
-    if (u8(at + i * 8L) != u8(want + i * 8L)) {
-      return 0L;
-    }
-    i = i + 1L;
-  }
-  return 1L;
+  return name;
 }
 
-deRfun wantMember(long home, long wantAt, long wantLen, long mAt, long mLen, long all): long {
-  if (all == 1L) {
-    return 1L;
-  }
-  if (wantLen < 1L) {
-    return 1L;
-  }
-  return nameMatch(mAt, wantAt, wantLen);
-}
-
-deRfun checkMagic(long home): long {
-  if (readAt(home, obr::proc::slot(home, 192L), 0L, 8L) != 0L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home)) != 33L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 8L) != 60L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 16L) != 97L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 24L) != 114L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 32L) != 99L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 40L) != 104L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 48L) != 62L) {
-    return 1L;
-  }
-  if (u8(obr::proc::bytes(home) + 56L) != 10L) {
+deRfun nameEq(long at, string want): long {
+  if (obr::text::same(hdrName(at), want) == 1L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun writeMagic(long home, long fd, long* off): long {
-  memory::storeOctet(33L, obr::proc::bytes(home));
-  memory::storeOctet(60L, obr::proc::bytes(home) + 8L);
-  memory::storeOctet(97L, obr::proc::bytes(home) + 16L);
-  memory::storeOctet(114L, obr::proc::bytes(home) + 24L);
-  memory::storeOctet(99L, obr::proc::bytes(home) + 32L);
-  memory::storeOctet(104L, obr::proc::bytes(home) + 40L);
-  memory::storeOctet(62L, obr::proc::bytes(home) + 48L);
-  memory::storeOctet(10L, obr::proc::bytes(home) + 56L);
+deRfun takeHdr(long fd, long pos, long hdr): long {
+  if (readAt(fd, pos, 60L) != 0L) {
+    return 1L;
+  }
+  obr::oct::copy(obr::proc::bytes(obr::proc::home()), hdr, 60L);
+  return 0L;
+}
+
+deRfun checkMagic(long fd): long {
+  if (readAt(fd, 0L, 8L) != 0L) {
+    return 1L;
+  }
+  long base = obr::proc::bytes(obr::proc::home());
+  if (obr::oct::get(base) != 33L) return 1L;
+  if (obr::oct::get(base + 8L) != 60L) return 1L;
+  if (obr::oct::get(base + 16L) != 97L) return 1L;
+  if (obr::oct::get(base + 24L) != 114L) return 1L;
+  if (obr::oct::get(base + 32L) != 99L) return 1L;
+  if (obr::oct::get(base + 40L) != 104L) return 1L;
+  if (obr::oct::get(base + 48L) != 62L) return 1L;
+  if (obr::oct::get(base + 56L) != 10L) return 1L;
+  return 0L;
+}
+
+deRfun writeMagic(long fd, long* off): long {
+  long home = obr::proc::home();
+  long base = obr::proc::bytes(home);
+  poke(base, 33L);
+  poke(base + 8L, 60L);
+  poke(base + 16L, 97L);
+  poke(base + 24L, 114L);
+  poke(base + 32L, 99L);
+  poke(base + 40L, 104L);
+  poke(base + 48L, 62L);
+  poke(base + 56L, 10L);
   if (obr::proc::write(home, fd, *off, 8L) != 0L) {
     return 1L;
   }
@@ -192,7 +167,8 @@ deRfun writeMagic(long home, long fd, long* off): long {
   return 0L;
 }
 
-deRfun copyFrom(long home, long outFd, long* outOff, long inFd, long inOff, long size): long {
+deRfun copyRange(long outFd, long* outOff, long inFd, long inOff, long size): long {
+  long home = obr::proc::home();
   long done = 0L;
   while (done < size) {
     long chunk = size - done;
@@ -214,7 +190,6 @@ deRfun copyFrom(long home, long outFd, long* outOff, long inFd, long inOff, long
   return 0L;
 }
 
-/* 定宽数字直接写入八位组。不用字符串拼接，避免十进制转换把客核拖住。 */
 deRfun putNum(long at, long width, long value, long radix, long pad): void {
   if (value < 0L) {
     value = 0L;
@@ -234,65 +209,55 @@ deRfun putNum(long at, long width, long value, long radix, long pad): void {
     digits = width;
   }
   long pos = 0L;
-  long padCount = width - digits;
-  while (pos < padCount) {
-    memory::storeOctet(pad, at + pos * 8L);
+  while (pos < width - digits) {
+    poke(at + pos * 8L, pad);
     pos = pos + 1L;
   }
   long cursor = width - 1L;
   long left = digits;
   while (left > 0L) {
-    long digit = value % radix;
-    memory::storeOctet(48L + digit, at + cursor * 8L);
+    poke(at + cursor * 8L, 48L + value % radix);
     value = value / radix;
     cursor = cursor - 1L;
     left = left - 1L;
   }
 }
 
-deRfun errNum(long home, long value): void {
-  long buf = obr::proc::alloc(home, 24L * 8L);
-  if (buf == 0L) {
-    return;
+deRfun emitHeader(long fd, long* off, string name, long size, long mode): long {
+  long home = obr::proc::home();
+  long base = obr::proc::bytes(home);
+  long index = 0L;
+  while (index < 60L) {
+    poke(base + index * 8L, 32L);
+    index = index + 1L;
   }
-  putNum(buf, 20L, value, 10L, 32L);
-  long start = 0L;
-  while (start < 19L && u8(buf + start * 8L) == 32L) {
-    start = start + 1L;
+  long wrote = obr::text::encode(base, 16L, name);
+  if (wrote < 0L) {
+    wrote = 0L;
   }
-  writeErrSpan(home, buf + start * 8L, 20L - start);
-}
-
-deRfun emitHeader(long home, long fd, long* off, long nameAt, long nameLen, long size, long mode): long {
-  long i = 0L;
-  while (i < 60L) {
-    memory::storeOctet(32L, obr::proc::bytes(home) + i * 8L);
-    i = i + 1L;
+  if (wrote > 15L) {
+    wrote = 15L;
   }
-  i = 0L;
-  while (i < nameLen && i < 16L) {
-    memory::storeOctet(u8(nameAt + i * 8L), obr::proc::bytes(home) + i * 8L);
-    i = i + 1L;
+  poke(base + wrote * 8L, 47L);
+  long scale = obr::clock::scale();
+  if (scale < 1L) {
+    scale = 1000L;
   }
-  if (nameLen < 16L) {
-    memory::storeOctet(47L, obr::proc::bytes(home) + nameLen * 8L);
+  long now = obr::clock::now();
+  if (now < 0L) {
+    now = 0L;
   }
-  time::clock(home);
-  long now = obr::proc::slot(home, 128L) / 1000L;
-  putNum(obr::proc::bytes(home) + 16L * 8L, 12L, now, 10L, 32L);
-  long pos = 28L;
-  memory::storeOctet(48L, obr::proc::bytes(home) + pos * 8L);
-  memory::storeOctet(48L, obr::proc::bytes(home) + (pos + 1L) * 8L);
-  memory::storeOctet(48L, obr::proc::bytes(home) + (pos + 2L) * 8L);
-  memory::storeOctet(48L, obr::proc::bytes(home) + (pos + 3L) * 8L);
-  memory::storeOctet(48L, obr::proc::bytes(home) + (pos + 4L) * 8L);
-  memory::storeOctet(48L, obr::proc::bytes(home) + (pos + 5L) * 8L);
-  pos = 34L;
-  memory::storeOctet(48L, obr::proc::bytes(home) + pos * 8L);
-  putNum(obr::proc::bytes(home) + 40L * 8L, 8L, mode, 8L, 48L);
-  putNum(obr::proc::bytes(home) + 48L * 8L, 10L, size, 10L, 32L);
-  memory::storeOctet(96L, obr::proc::bytes(home) + 58L * 8L);
-  memory::storeOctet(10L, obr::proc::bytes(home) + 59L * 8L);
+  putNum(base + 16L * 8L, 12L, now / scale, 10L, 32L);
+  index = 28L;
+  while (index < 34L) {
+    poke(base + index * 8L, 48L);
+    index = index + 1L;
+  }
+  poke(base + 34L * 8L, 48L);
+  putNum(base + 40L * 8L, 8L, mode, 8L, 48L);
+  putNum(base + 48L * 8L, 10L, size, 10L, 32L);
+  poke(base + 58L * 8L, 96L);
+  poke(base + 59L * 8L, 10L);
   if (obr::proc::write(home, fd, *off, 60L) != 0L) {
     return 1L;
   }
@@ -300,40 +265,35 @@ deRfun emitHeader(long home, long fd, long* off, long nameAt, long nameLen, long
   return 0L;
 }
 
-deRfun doList(long home, long fd, long verbose): long {
+deRfun doList(long fd, long hdr, long verbose): void {
   long pos = 8L;
+  long home = obr::proc::home();
   while (1L == 1L) {
-    if (readAt(home, fd, pos, 60L) != 0L) {
-      return 0L;
+    if (takeHdr(fd, pos, hdr) != 0L) {
+      return;
     }
-    long size = parseField(obr::proc::bytes(home) + 48L * 8L, 10L);
-    long nlen = hdrNameLen(obr::proc::bytes(home));
-    writeOut(home, obr::proc::bytes(home), nlen);
-    memory::storeOctet(10L, obr::proc::bytes(home));
-    writeOut(home, obr::proc::bytes(home), 1L);
+    long size = parseField(hdr + 48L * 8L, 10L);
+    string name = hdrName(hdr);
+    obr::print::text(home, name + "\n");
     if (verbose == 1L) {
-      writeErr(home, "ar: ");
-      writeErrSpan(home, obr::proc::bytes(home), nlen);
-      writeErr(home, " size=");
-      errNum(home, size);
-      writeErr(home, "\n");
+      cmdErr("ar: " + name + " size=" + obr::num::text(size) + "\n");
     }
     pos = pos + 60L + size;
-    if ((long)(size & 1L) != 0L) {
+    if (size % 2L != 0L) {
       pos = pos + 1L;
     }
   }
-  return 0L;
 }
 
-deRfun doPrint(long home, long fd, long wantAt, long wantLen, long all): long {
+deRfun doPrint(long fd, long hdr, long scratch, string want, long all): long {
   long pos = 8L;
+  long home = obr::proc::home();
   while (1L == 1L) {
-    if (readAt(home, fd, pos, 60L) != 0L) {
+    if (takeHdr(fd, pos, hdr) != 0L) {
       return 0L;
     }
-    long size = parseField(obr::proc::bytes(home) + 48L * 8L, 10L);
-    if (wantMember(home, wantAt, wantLen, obr::proc::bytes(home), 16L, all) == 1L) {
+    long size = parseField(hdr + 48L * 8L, 10L);
+    if (all == 1L || nameEq(hdr, want) == 1L) {
       long done = 0L;
       while (done < size) {
         long chunk = size - done;
@@ -346,104 +306,130 @@ deRfun doPrint(long home, long fd, long wantAt, long wantLen, long all): long {
         if (obr::proc::slot(home, 320L) != chunk) {
           return 1L;
         }
-        writeOut(home, obr::proc::bytes(home), chunk);
+        obr::oct::copy(obr::proc::bytes(home), scratch, chunk);
+        if (obr::print::out(home, scratch, chunk) != 0L) {
+          return 1L;
+        }
         done = done + chunk;
       }
     }
     pos = pos + 60L + size;
-    if ((long)(size & 1L) != 0L) {
+    if (size % 2L != 0L) {
       pos = pos + 1L;
     }
   }
   return 0L;
 }
 
-deRfun extractOne(long home, long hdrAt, long size, long dataOff, long arFd): long {
-  long nlen = hdrNameLen(hdrAt);
-  plant(home, hdrAt, nlen);
+deRfun extractOne(long hdr, long size, long dataOff, long arFd, long keepTime): long {
+  string name = hdrName(hdr);
+  if (length(name) == 0) {
+    cmdErr("ar: invalid archive\n");
+    return 1L;
+  }
+  long home = obr::proc::home();
+  plant(name);
   if (obr::proc::open(home, 1L) != 0L) {
-    miss(home, hdrAt, nlen);
+    miss(name);
     return 1L;
   }
   long outFd = obr::proc::slot(home, 192L);
   long outOff = 0L;
-  if (copyFrom(home, outFd, &outOff, arFd, dataOff, size) != 0L) {
+  if (copyRange(outFd, &outOff, arFd, dataOff, size) != 0L) {
     obr::proc::close(home, outFd);
     return 1L;
   }
   obr::proc::close(home, outFd);
+  if (keepTime == 1L) {
+    long secs = parseField(hdr + 16L * 8L, 12L);
+    plant(name);
+    obr::proc::utime(home, 1L, 1L, secs * 1000L, secs * 1000L);
+  }
   return 0L;
 }
 
-deRfun doExtract(long home, long fd, long wantAt, long wantLen, long all): long {
+deRfun doExtract(long fd, long hdr, array[string] args, int memStart, int count, long all, long keepTime): long {
   long pos = 8L;
   long fail = 0L;
   while (1L == 1L) {
-    if (readAt(home, fd, pos, 60L) != 0L) {
+    if (takeHdr(fd, pos, hdr) != 0L) {
       return fail;
     }
-    long size = parseField(obr::proc::bytes(home) + 48L * 8L, 10L);
-    if (wantMember(home, wantAt, wantLen, obr::proc::bytes(home), 16L, all) == 1L) {
-      if (extractOne(home, obr::proc::bytes(home), size, pos + 60L, fd) != 0L) {
+    long size = parseField(hdr + 48L * 8L, 10L);
+    long hit = all;
+    if (all == 0L) {
+      int cursor = memStart;
+      while (cursor < count) {
+        if (nameEq(hdr, cmdAt(args, cursor)) == 1L) {
+          hit = 1L;
+        }
+        cursor = cursor + 1;
+      }
+    }
+    if (hit == 1L) {
+      if (extractOne(hdr, size, pos + 60L, fd, keepTime) != 0L) {
         fail = 1L;
       }
     }
     pos = pos + 60L + size;
-    if ((long)(size & 1L) != 0L) {
+    if (size % 2L != 0L) {
       pos = pos + 1L;
     }
   }
   return fail;
 }
 
-deRfun appendMember(long home, long arFd, long* arOff, long memAt, long memLen): long {
-  plant(home, memAt, memLen);
+deRfun appendMember(long arFd, long* arOff, string name): long {
+  long home = obr::proc::home();
+  plant(name);
   if (obr::proc::stat(home) != 0L) {
-    miss(home, memAt, memLen);
+    miss(name);
     return 1L;
   }
   long size = obr::proc::slot(home, 192L);
   long mode = obr::proc::slot(home, 256L);
-  plant(home, memAt, memLen);
+  plant(name);
   if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, memAt, memLen);
+    miss(name);
     return 1L;
   }
   long inFd = obr::proc::slot(home, 192L);
-  if (emitHeader(home, arFd, arOff, memAt, memLen, size, mode) != 0L) {
+  if (emitHeader(arFd, arOff, name, size, mode) != 0L) {
     obr::proc::close(home, inFd);
     return 1L;
   }
-  if (copyFrom(home, arFd, arOff, inFd, 0L, size) != 0L) {
+  if (copyRange(arFd, arOff, inFd, 0L, size) != 0L) {
     obr::proc::close(home, inFd);
     return 1L;
   }
-  if ((long)(size & 1L) != 0L) {
+  if (size % 2L != 0L) {
+    poke(obr::proc::bytes(home), 10L);
     if (obr::proc::write(home, arFd, *arOff, 1L) != 0L) {
       obr::proc::close(home, inFd);
       return 1L;
     }
-    memory::storeOctet(10L, obr::proc::bytes(home));
-    obr::proc::write(home, arFd, *arOff, 1L);
     *arOff = *arOff + 1L;
   }
   obr::proc::close(home, inFd);
   return 0L;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
-  if (count < 3L) {
-    writeErr(home, "ar: missing operand\n");
-    return finish(home, 1L);
+deRfun appendAll(long fd, long off, array[string] args, int memStart, int count): long {
+  long fail = 0L;
+  int cursor = memStart;
+  while (cursor < count) {
+    if (appendMember(fd, &off, cmdAt(args, cursor)) != 0L) {
+      fail = 1L;
+    }
+    cursor = cursor + 1L;
   }
-  long keyAt = argPtr(home, 1L);
-  long keyLen = argLen(home, 1L);
-  if (keyLen < 2L || u8(keyAt) != 45L) {
-    writeErr(home, "ar: missing operand\n");
-    return finish(home, 1L);
-  }
+  return fail;
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
   long opD = 0L;
   long opM = 0L;
   long opP = 0L;
@@ -452,168 +438,169 @@ deRfun main(): int {
   long opT = 0L;
   long opX = 0L;
   long opV = 0L;
-  long cursor = 1L;
-  while (cursor < keyLen) {
-    long ch = u8(keyAt + cursor * 8L);
-    if (ch == 100L) {
-      opD = 1L;
-    } else if (ch == 109L) {
-      opM = 1L;
-    } else if (ch == 112L) {
-      opP = 1L;
-    } else if (ch == 113L) {
-      opQ = 1L;
-    } else if (ch == 114L) {
-      opR = 1L;
-    } else if (ch == 116L) {
-      opT = 1L;
-    } else if (ch == 120L) {
-      opX = 1L;
-    } else if (ch == 118L) {
-      opV = 1L;
-    } else {
-      writeErr(home, "ar: invalid option\n");
-      return finish(home, 1L);
+  long opO = 0L;
+  long ops = 0L;
+  while (index < count && ended == 0) {
+    string item = cmdAt(args, index);
+    if (obr::text::same(item, "--") == 1L) {
+      ended = 1;
+      index = index + 1;
+      break;
     }
-    cursor = cursor + 1L;
+    if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      return cmdHelp();
+    }
+    if (obr::text::same(item, "-d") == 1L) {
+      opD = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-m") == 1L) {
+      opM = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-p") == 1L) {
+      opP = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-q") == 1L) {
+      opQ = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-r") == 1L) {
+      opR = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-t") == 1L) {
+      opT = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-x") == 1L) {
+      opX = 1L;
+      ops = ops + 1L;
+    } else if (obr::text::same(item, "-v") == 1L) {
+      opV = 1L;
+    } else if (obr::text::same(item, "-c") == 1L) {
+      /* 收下。这条子集本来就不写 creating 那一行。 */
+    } else if (obr::text::same(item, "-o") == 1L) {
+      opO = 1L;
+    } else if (length(item) >= 2 && item[0] == '-') {
+      return cmdDie("ar: invalid option\n");
+    } else {
+      break;
+    }
+    index = index + 1;
   }
-  if (opD + opM + opP + opQ + opR + opT + opX != 1L) {
-    writeErr(home, "ar: missing operand\n");
-    return finish(home, 1L);
+  if (ops != 1L || index >= count) {
+    return cmdDie("ar: missing operand\n");
   }
-  long arcAt = argPtr(home, 2L);
-  long arcLen = argLen(home, 2L);
-  plant(home, arcAt, arcLen);
+  string archive = cmdAt(args, index);
+  int memStart = index + 1;
+  long home = obr::proc::home();
+  long hdr = obr::proc::alloc(home, 60L * 8L);
+  long scratch = obr::proc::alloc(home, 4096L * 8L);
+  if (hdr == 0L || scratch == 0L) {
+    return cmdDie("ar: out of memory\n");
+  }
+  plant(archive);
   if (obr::proc::open(home, 0L) != 0L) {
     if (opQ == 1L || opR == 1L) {
-      plant(home, arcAt, arcLen);
+      plant(archive);
       if (obr::proc::open(home, 1L) != 0L) {
-        miss(home, arcAt, arcLen);
-        return finish(home, 1L);
+        miss(archive);
+        obr::exit::once(1L);
+        return 1;
       }
       long fd = obr::proc::slot(home, 192L);
       long off = 0L;
-      if (writeMagic(home, fd, &off) != 0L) {
-        obr::proc::close(home, fd);
-        return finish(home, 1L);
-      }
-      long mi = 3L;
       long fail = 0L;
-      while (mi < count) {
-        long mAt = argPtr(home, mi);
-        long mLen = argLen(home, mi);
-        if (appendMember(home, fd, &off, mAt, mLen) != 0L) {
-          fail = 1L;
-        }
-        mi = mi + 1L;
+      if (writeMagic(fd, &off) != 0L) {
+        fail = 1L;
+      } else {
+        fail = appendAll(fd, off, args, memStart, count);
       }
       obr::proc::close(home, fd);
-      return finish(home, fail);
+      obr::print::flush(home);
+      obr::exit::once(fail);
+      return (int)fail;
     }
-    miss(home, arcAt, arcLen);
-    return finish(home, 1L);
+    miss(archive);
+    obr::exit::once(1L);
+    return 1;
   }
   long fd = obr::proc::slot(home, 192L);
-  if (checkMagic(home) != 0L) {
+  if (checkMagic(fd) != 0L) {
     obr::proc::close(home, fd);
-    writeErr(home, "ar: invalid archive\n");
-    return finish(home, 1L);
+    return cmdDie("ar: invalid archive\n");
   }
-  long memStart = 3L;
   long all = 0L;
   if (memStart >= count) {
     all = 1L;
   }
   long fail = 0L;
   if (opT == 1L) {
-    doList(home, fd, opV);
+    doList(fd, hdr, opV);
   } else if (opP == 1L) {
     if (all == 1L) {
-      if (doPrint(home, fd, 0L, 0L, 1L) != 0L) {
+      if (doPrint(fd, hdr, scratch, "", 1L) != 0L) {
         fail = 1L;
       }
     } else {
-      long mi = memStart;
-      while (mi < count) {
-        long mAt = argPtr(home, mi);
-        long mLen = argLen(home, mi);
-        if (doPrint(home, fd, mAt, mLen, 0L) != 0L) {
+      int cursor = memStart;
+      while (cursor < count) {
+        if (doPrint(fd, hdr, scratch, cmdAt(args, cursor), 0L) != 0L) {
           fail = 1L;
         }
-        mi = mi + 1L;
+        cursor = cursor + 1;
       }
     }
   } else if (opX == 1L) {
-    if (all == 1L) {
-      fail = doExtract(home, fd, 0L, 0L, 1L);
-    } else {
-      long mi = memStart;
-      while (mi < count) {
-        long mAt = argPtr(home, mi);
-        long mLen = argLen(home, mi);
-        if (doExtract(home, fd, mAt, mLen, 0L) != 0L) {
-          fail = 1L;
-        }
-        mi = mi + 1L;
-      }
-    }
+    fail = doExtract(fd, hdr, args, memStart, count, all, opO);
   } else if (opQ == 1L || opR == 1L) {
     obr::proc::close(home, fd);
-    plant(home, arcAt, arcLen);
+    plant(archive);
     if (obr::proc::open(home, 2L) != 0L) {
-      miss(home, arcAt, arcLen);
-      return finish(home, 1L);
+      miss(archive);
+      obr::exit::once(1L);
+      return 1;
     }
     fd = obr::proc::slot(home, 192L);
     long off = 8L;
+    plant(archive);
     if (obr::proc::stat(home) == 0L) {
       off = obr::proc::slot(home, 192L);
     }
-    long mi = memStart;
-    while (mi < count) {
-      long mAt = argPtr(home, mi);
-      long mLen = argLen(home, mi);
-      if (appendMember(home, fd, &off, mAt, mLen) != 0L) {
-        fail = 1L;
-      }
-      mi = mi + 1L;
-    }
+    fail = appendAll(fd, off, args, memStart, count);
   } else if (opD == 1L) {
     obr::proc::close(home, fd);
-    plant(home, arcAt, arcLen);
+    fd = 0L;
+    plant(archive);
     if (obr::proc::open(home, 0L) != 0L) {
-      miss(home, arcAt, arcLen);
-      return finish(home, 1L);
+      miss(archive);
+      obr::exit::once(1L);
+      return 1;
     }
     long rfd = obr::proc::slot(home, 192L);
-    plant(home, arcAt, arcLen);
+    plant(archive);
     if (obr::proc::open(home, 1L) != 0L) {
       obr::proc::close(home, rfd);
-      miss(home, arcAt, arcLen);
-      return finish(home, 1L);
+      miss(archive);
+      obr::exit::once(1L);
+      return 1;
     }
     long wfd = obr::proc::slot(home, 192L);
     long woff = 0L;
-    if (writeMagic(home, wfd, &woff) != 0L) {
+    if (writeMagic(wfd, &woff) != 0L) {
       obr::proc::close(home, rfd);
       obr::proc::close(home, wfd);
-      return finish(home, 1L);
+      return cmdDie("ar: invalid archive\n");
     }
     long pos = 8L;
     while (1L == 1L) {
-      if (readAt(home, rfd, pos, 60L) != 0L) {
+      if (takeHdr(rfd, pos, hdr) != 0L) {
         break;
       }
-      long size = parseField(obr::proc::bytes(home) + 48L * 8L, 10L);
+      long size = parseField(hdr + 48L * 8L, 10L);
       long drop = 0L;
-      long mi = memStart;
-      while (mi < count) {
-        long mAt = argPtr(home, mi);
-        long mLen = argLen(home, mi);
-        if (nameMatch(obr::proc::bytes(home), mAt, mLen) == 1L) {
+      int cursor = memStart;
+      while (cursor < count) {
+        if (nameEq(hdr, cmdAt(args, cursor)) == 1L) {
           drop = 1L;
         }
-        mi = mi + 1L;
+        cursor = cursor + 1;
       }
       if (drop == 0L) {
         if (obr::proc::read(home, rfd, pos, 60L) != 0L) {
@@ -623,27 +610,35 @@ deRfun main(): int {
             fail = 1L;
           }
           woff = woff + 60L;
-          if (copyFrom(home, wfd, &woff, rfd, pos + 60L, size) != 0L) {
+          if (copyRange(wfd, &woff, rfd, pos + 60L, size) != 0L) {
             fail = 1L;
           }
-          if ((long)(size & 1L) != 0L) {
+          if (size % 2L != 0L) {
             if (obr::proc::read(home, rfd, pos + 60L + size, 1L) == 0L) {
+              if (obr::proc::write(home, wfd, woff, 1L) != 0L) {
+                fail = 1L;
+              }
               woff = woff + 1L;
             }
           }
         }
       }
       pos = pos + 60L + size;
-      if ((long)(size & 1L) != 0L) {
+      if (size % 2L != 0L) {
         pos = pos + 1L;
       }
     }
     obr::proc::close(home, rfd);
     obr::proc::close(home, wfd);
+    fd = 0L;
   } else if (opM == 1L) {
-    writeErr(home, "ar: move not implemented\n");
+    cmdErr("ar: move not implemented\n");
     fail = 1L;
   }
-  obr::proc::close(home, fd);
-  return finish(home, fail);
+  if (fd != 0L) {
+    obr::proc::close(home, fd);
+  }
+  obr::print::flush(home);
+  obr::exit::once(fail);
+  return (int)fail;
 }

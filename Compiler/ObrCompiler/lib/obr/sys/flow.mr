@@ -1,0 +1,34 @@
+/* 不带 home 的流。调用方不传界限起点。
+   函数体在库里取 home，再交给 obr.sys.io 的同名函数。
+   这一层不持有 4096 八位组缓冲，也不再实现读写。
+   失败值原样交出去，不另造状态号。
+   lineEnd 和 lineFirst 不在这里：那两个本来就不要 home。
+   源码库。不要和 obr.sys.print 写同一个流。 */
+namespace obr {
+namespace flow {
+/* 追加字符串。失败值与 obr::io::print 相同。 */
+@Fails deRfun print(string text): void;
+/* 追加字符串再加一个换行。失败值与 obr::io::println 相同。 */
+@Fails deRfun println(string text): void;
+/* 追加一段八位组。失败值与 obr::io::printBytes 相同。 */
+@Fails deRfun printBytes(span[byte] buf): void;
+/* 把缓冲里剩下的字节写到描述符 1。失败值与 obr::io::flush 相同。 */
+@Fails deRfun flush(): void;
+
+/* 从描述符 fd 的 offset 读一块。返回实际读到的个数。失败值与 obr::io::read 相同。 */
+@Fails deRfun read(long fd, long offset, span[byte] buf): long;
+/* 写一块，返回实际写出的个数。失败值与 obr::io::write 相同。 */
+@Fails deRfun write(long fd, long offset, span[byte] buf): long;
+/* 反复写，直到写完或写不动。失败值与 obr::io::writeAll 相同。 */
+@Fails deRfun writeAll(long fd, long offset, span[byte] buf): long;
+/* 把 string 写到 fd。失败值与 obr::io::writeText 相同。 */
+@Fails deRfun writeText(long fd, long offset, string text): long;
+
+/* 分配一份行读状态。失败值与 obr::io::lineOpen 相同。 */
+@Fails deRfun lineOpen(long fd): long;
+/* 释放 lineOpen 的状态块。 */
+deRfun lineClose(long state): void;
+/* 读一行。失败值与 obr::io::readLine 相同。 */
+@Fails deRfun readLine(long state, span[byte] line, out long used): long;
+}
+}

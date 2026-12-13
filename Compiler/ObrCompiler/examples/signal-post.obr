@@ -8,20 +8,20 @@
    post(1000, 63) 必须是 Argument，号码 51。
    post(1000, 0) 必须是 Argument，号码 51，并且替身没有被调用。
    信号 0 若进了替身，替身交回的不是 -22，这里就会得到 Denied，而不是 Argument。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改已有签名。probe 仍是信号 0 的问题。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/signal-post.obr examples/signal-post-host.obr lib/obr.signal.obr
+   obrc examples/signal-post.obr examples/signal-post-host.obr lib/obr/proc/signal.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/signal-post.obr lib/obr.signal.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-post.obr lib/obr/proc/signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.signal;
+import obr.proc.signal;
 
 deRfun main(): int {
   try {

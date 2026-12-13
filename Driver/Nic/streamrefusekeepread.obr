@@ -1,0 +1,84 @@
+/* 只有 main。监听端先接受一条连接，再拒绝另一个端口，再从还开着的槽 0 读取，最后关闭。
+   做的事：stream::accept(19216, 4000)、stream::refuse(19224, 500)、stream::read(0, 500)、stream::shut(0)。
+   不做的事：不调用 stream::write。
+   不直接调用 tcp::accept、tcp::reject、tcp::connect、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口，也不传载荷地址。结果字在位地址 100663296，不是网卡窗口。
+   四个结果字依次是接受、拒绝、读取、关闭。四次都做完，不因为某一次不是预期就跳过后面的调用。
+   位地址 100663936 写成 1，表示这一拍已经走到 stream::accept。交回的 0 是槽号。这条先不关。
+   位地址 100664000 写成 1，表示这一拍已经走到 stream::refuse。交回的 0 是已经发出 RST 并清掉临时槽。
+   位地址 100664064 写成 1，表示这一拍已经走到 stream::read(0)。
+   读到的八位组留在这一核界限起点加 262144。这里只把前 4 个抄进结果区，不另搬窗口。
+   相邻八位组隔 8 位。四个抄出的字依次放在结果区后面。
+   位地址 100664128 写成 1，表示这一拍已经走到 stream::shut(0)。
+   19216 和 19224 都在 1 到 65535。4000 和 500 都不小于 0。read 和 shut 的连接号写死是 0。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long EnteredAccept = 100663936L;
+const long EnteredRefuse = 100664000L;
+const long EnteredRead = 100664064L;
+const long EnteredShut = 100664128L;
+const long AcceptPort = 19216L;
+const long RefusePort = 19224L;
+const long AcceptWait = 4000L;
+const long RefuseWait = 500L;
+const long ReadWait = 500L;
+const long PayloadAt = 262144L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  *(long*)(Scratch + 448L) = -1L;
+  *(long*)(Scratch + 512L) = -1L;
+  *(long*)EnteredAccept = 0L;
+  *(long*)EnteredRefuse = 0L;
+  *(long*)EnteredRead = 0L;
+  *(long*)EnteredShut = 0L;
+  *(long*)EnteredAccept = 1L;
+  long conn = stream::accept(AcceptPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  *(long*)EnteredRefuse = 1L;
+  long denied = stream::refuse(RefusePort, RefuseWait);
+  *(long*)(Scratch + 128L) = denied;
+  *(long*)EnteredRead = 1L;
+  long got = stream::read(0L, ReadWait);
+  *(long*)(Scratch + 192L) = got;
+  long home = query(1L, 8L, obr::os::core());
+  long base = home + PayloadAt;
+  long b0 = memory::loadOctet(base);
+  long b1 = memory::loadOctet(base + 8L);
+  long b2 = memory::loadOctet(base + 16L);
+  long b3 = memory::loadOctet(base + 24L);
+  *(long*)(Scratch + 320L) = b0;
+  *(long*)(Scratch + 384L) = b1;
+  *(long*)(Scratch + 448L) = b2;
+  *(long*)(Scratch + 512L) = b3;
+  *(long*)EnteredShut = 1L;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 256L) = shut;
+  if (conn != 0L) {
+    return 1;
+  }
+  if (denied != 0L) {
+    return 2;
+  }
+  if (got != 4L) {
+    return 3;
+  }
+  if (b0 != 112L || b1 != 105L || b2 != 110L || b3 != 103L) {
+    return 4;
+  }
+  if (shut != 0L) {
+    return 5;
+  }
+  return 0;
+}

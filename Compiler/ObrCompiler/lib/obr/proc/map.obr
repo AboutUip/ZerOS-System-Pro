@@ -1,0 +1,35 @@
+/* 按长度预留一段用户地址。调用方写 span(length)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(27, 0, length, 0, 0, 0, 0)，再按交回的 long 处理。
+   27 留在这里。length 是第二个参数，因为内核读 a1，不看 a0。
+   length 原样送进去，包括 0 和负数。调用前不拒绝。
+   不 import obr.sys.os，不 import memory，不改 obr.sys 的签名。
+   交回的 long 是这段地址的字节地址，不是状态码。
+   非负数原样交回，包括 0。
+   内核交回 -12 时收成 NoRoom，号码 75。
+   内核交回 -22 时收成 Argument，号码 76。
+   其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。不另加状态号码。
+   不卸下地址。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.map;
+import obr.sys;
+
+@Fails deRfun obr::map::span(long length): long {
+  /* (1) 27 留在这一模块。第一个参数是 0，第二个参数是 length，后四个是 0。
+     0 和负数也原样送进去。调用方不传 home，这里也不取 home。调用前不拒绝。 */
+  long address = obr::sys::invoke(27L, 0L, length, 0L, 0L, 0L, 0L);
+  /* (2) 负数才是失败。-12 是页没有留出来，收成 NoRoom，号码 75。
+     -22 是长度不被接受，收成 Argument，号码 76。
+     其余负数收成 Denied，号码 -1。原来的号码不交出去。 */
+  if (address < 0L) {
+    if (address == -12L) {
+      throw fail.of(obr::map::Status::NoRoom);
+    }
+    if (address == -22L) {
+      throw fail.of(obr::map::Status::Argument);
+    }
+    throw fail.of(obr::map::Status::Denied);
+  }
+  /* (3) 非负数是字节地址。0 也在这里交回。 */
+  return address;
+}

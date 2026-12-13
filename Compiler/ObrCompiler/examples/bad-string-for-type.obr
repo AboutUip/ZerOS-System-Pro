@@ -1,4 +1,4 @@
-/* 反例：for (long 名字 in 字符串) 的变量不是 char，编译失败。 */
+/* 反例：for (long 名字 in 字符串) 的变量不是 char，编译应当失败。 */
 deRfun main(): int {
   string word = "ab";
   for (long item in word) {

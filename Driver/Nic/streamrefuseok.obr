@@ -1,0 +1,52 @@
+/* 只有 main。监听端只调用 stream::refuse、stream::accept 和 stream::shut。
+   不调用 stream::read、stream::write。
+   不直接调用 tcp::accept、tcp::reject、tcp::connect、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   三个结果字依次是 stream::refuse(19160, 500)、stream::accept(19168, 4000)、stream::shut(0)。
+   接受的第二个参数是超时。签名必须带上，这一次用 4000，好让对端在监听端已经进入 accept 之后完成握手。
+   位地址 100663936 写成 1，表示这一拍已经走到 stream::refuse。
+   然后 stream::refuse(19160, 500)。还有空槽。
+   tcp::reject 看见 SYN 之后分配到槽，发出 RST+ACK，再 tcpClear。
+   成功交回 0。这个 0 是已经发出 RST 并清掉临时槽，不是失败。
+   位地址 100664000 写成 1，表示这一拍已经走到 stream::accept。
+   然后 stream::accept(19168, 4000)。临时槽已经清掉，扫描仍从 0 开始，交回的 0 是槽号。
+   然后 stream::shut(0)。
+   三次都做完，三个结果字都留下。不因为某一次不是 0 就跳过后面的调用。
+   19160 和 19168 都在 1 到 65535，500 和 4000 都不小于 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long EnteredRefuse = 100663936L;
+const long EnteredAccept = 100664000L;
+const long RefusePort = 19160L;
+const long AcceptPort = 19168L;
+const long RefuseWait = 500L;
+const long AcceptWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)EnteredRefuse = 0L;
+  *(long*)EnteredAccept = 0L;
+  *(long*)EnteredRefuse = 1L;
+  long denied = stream::refuse(RefusePort, RefuseWait);
+  *(long*)(Scratch + 64L) = denied;
+  *(long*)EnteredAccept = 1L;
+  long conn = stream::accept(AcceptPort, AcceptWait);
+  *(long*)(Scratch + 128L) = conn;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 192L) = shut;
+  if (denied != 0L) {
+    return 1;
+  }
+  if (conn != 0L) {
+    return 2;
+  }
+  if (shut != 0L) {
+    return 3;
+  }
+  return 0;
+}

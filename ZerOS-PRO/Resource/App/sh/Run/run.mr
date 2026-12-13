@@ -1,4 +1,6 @@
-/* run 给壳里其它文件用的函数 */
+/* run 给壳里其它文件用的函数。调用方写 import Run.run。
+   不写 import run：和 obr.proc.run 的 run.mr 撞名。
+   带后台标记的列表派生外部命令后立刻返回。jobs、fg、bg 在 bjob。 */
 deRfun argHome(long home): long;
 deRfun hdSlot(long out, long index): long;
 deRfun hdCount(long out): long;

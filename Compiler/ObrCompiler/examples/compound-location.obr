@@ -1,0 +1,54 @@
+/* 复合赋值回归。返回 0 表示所有目标只求值一次，且保留原值参与计算。 */
+struct Counter { int used; }
+struct Nested { Counter count; }
+@Packed struct Pair { byte guard; short value; byte tail; }
+class Box { long total; }
+
+deRfun pick(Counter* counter, ref int calls): Counter* {
+  calls += 1;
+  return counter;
+}
+deRfun grow(list[int] data): int {
+  for (int i = 0; i < 64; i++) { data.push(i); }
+  return 7;
+}
+deRfun main(): int {
+  Counter counter;
+  int calls = 0;
+  counter.used = 5;
+  int assigned = (pick(&counter, calls).used += 4);
+  if (calls != 1 || assigned != 9 || counter.used != 9) { return 1; }
+  counter.used -= 2;
+  counter.used *= 6;
+  counter.used /= 3;
+  counter.used %= 5;
+  if (counter.used != 4) { return 2; }
+  Nested n;
+  n.count.used = 6;
+  n.count.used += counter.used;
+  if (n.count.used != 10) { return 3; }
+  Box b = new Box();
+  b.total = 11L;
+  b.total += 2L;
+  if (b.total != 13L) { return 4; }
+  Pair p;
+  p.guard = (byte)77;
+  p.tail = (byte)88;
+  p.value = (short)20;
+  p.value -= 3;
+  if (p.guard != (byte)77 || p.tail != (byte)88 || p.value != (short)17) { return 5; }
+  array[int] a = new array[int](2);
+  int i = 0;
+  a[0] = 9;
+  a[i++] *= 2;
+  if (i != 1 || a[0] != 18) { return 6; }
+  list[int] data = new list[int]();
+  data.push(3);
+  data[0] += grow(data);
+  if (data[0] != 10 || length(data) != 65) { return 7; }
+  int local = 12;
+  int* ptr = &local;
+  *ptr -= 4;
+  if (local != 8) { return 8; }
+  return 0;
+}

@@ -1,8 +1,8 @@
 /* 墙上时钟用户 API。硬件读写和权限判定由内核服务完成。 */
 import time;
 import memory;
-import obr.os;
-import obr.proc;
+import obr.sys.os;
+import obr.proc.proc;
 
 deRfun floorDiv(long value, long divisor): long {
   long quotient = value / divisor;

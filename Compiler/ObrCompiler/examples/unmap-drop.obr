@@ -1,0 +1,95 @@
+/* 开发者释放一段已经预留的用户地址。
+   第一次 drop(268435456, 4096) 必须成功，而且不抛。这一次清掉页 0。
+   第二次再 drop(268435456, 4096) 必须失败，收成 Argument，号码 77。页 1 仍保留。
+   第三次 drop(805306368, 4096) 必须失败，收成 Argument，号码 77。页 1 仍保留。
+   第四次 drop(268439552, 0) 必须失败，收成 Argument，号码 77。页 1 仍保留。
+   第五次 drop(7, 7) 必须失败，收成 Denied，号码 -1。页 1 仍保留。
+   地址 7、长度 7 由沙盒替身交回 -14。这是替身的选择，不是内核规则。
+   第六次 drop(268439552, 4096) 必须成功，而且不抛。这一次清掉页 1。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.unmap。六次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/unmap-drop.obr examples/unmap-drop-host.obr lib/obr/proc/unmap.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o unmap-drop
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/unmap-drop.obr lib/obr/proc/unmap.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o unmap-drop-link */
+#VERSION 2
+import obr.proc.unmap;
+
+deRfun main(): int {
+  /* 第一次卸下页 0。必须成功，而且不抛。抛了就不是交回 0。 */
+  try {
+    obr::unmap::drop(268435456L, 4096L);
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次同一段已经不在保留里。必须是 Argument，号码 77。页 1 还在。 */
+  try {
+    obr::unmap::drop(268435456L, 4096L);
+    return 2;
+  } catch (fail argument) {
+    if (argument.code != 77L) {
+      return 3;
+    }
+    var[obr::unmap::Status] status = (obr::unmap::Status)argument.code;
+    if (status != obr::unmap::Status::Argument) {
+      return 4;
+    }
+  }
+  /* 第三次第一页下标是 131072，落在表外。必须仍是 Argument，号码 77。 */
+  try {
+    obr::unmap::drop(805306368L, 4096L);
+    return 5;
+  } catch (fail argument) {
+    if (argument.code != 77L) {
+      return 6;
+    }
+    var[obr::unmap::Status] status = (obr::unmap::Status)argument.code;
+    if (status != obr::unmap::Status::Argument) {
+      return 7;
+    }
+  }
+  /* 第四次长度是 0。必须仍是 Argument，号码 77。页 1 还在。 */
+  try {
+    obr::unmap::drop(268439552L, 0L);
+    return 8;
+  } catch (fail argument) {
+    if (argument.code != 77L) {
+      return 9;
+    }
+    var[obr::unmap::Status] status = (obr::unmap::Status)argument.code;
+    if (status != obr::unmap::Status::Argument) {
+      return 10;
+    }
+  }
+  /* 第五次是替身交回的 -14。必须收成 Denied，号码 -1。原来的 -14 不能交出去。
+     这一次不是内核规则。页 1 还在。 */
+  try {
+    obr::unmap::drop(7L, 7L);
+    return 11;
+  } catch (fail denied) {
+    if (denied.code != -1L) {
+      return 12;
+    }
+    var[obr::unmap::Status] status = (obr::unmap::Status)denied.code;
+    if (status != obr::unmap::Status::Denied) {
+      return 13;
+    }
+  }
+  /* 第六次卸下页 1。必须成功。前面几次失败都没有把它放掉。 */
+  try {
+    obr::unmap::drop(268439552L, 4096L);
+  } catch (fail unexpected) {
+    return 14;
+  }
+  return 0;
+}

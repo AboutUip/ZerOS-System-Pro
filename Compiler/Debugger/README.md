@@ -1,6 +1,6 @@
 # ZTrace Debugger
 
-本目录是 ZerOS 调试器的独立工程目录，和 `ObrCompiler`、`Installer`、`ObrExtension` 并列。
+本目录是 ZerOS 调试器的独立工程目录，和 `ObrCompiler`、`Installer`、[ObrLanguageTools](../ObrLanguageTools/README.md) 并列。
 
 ## 名称
 

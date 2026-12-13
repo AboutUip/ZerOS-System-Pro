@@ -1,0 +1,52 @@
+/* 读时钟 COMMAND 的原词。
+   先认 MAGIC 和版本主号。窗口对不上就返回 Closed，不读 COMMAND，也不写调用方的指针。
+   对得上时用 volatile int* 读一次 32 位，再与 4294967295 相与，把原词交给调用方。
+   0 也要写回去：它表示没有残留的命令脉冲，不是“没有读到”。
+   不写 COMMAND，不武装期限，不读 STATUS（字节偏移 28），不投递向量。
+   位地址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。 */
+import clk;
+import clkcmd;
+
+/* COMMAND 是 MMIO。int 一次 32 位；long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号。4294967295 是 ClkHalf::Mask，留下低 32 位，这一次访问不再读第二遍。 */
+private deRfun cmdLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+/* 字节偏移乘八位组步长，加到公布的窗口位地址上。不另写一个基址。 */
+private deRfun cmdAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return cmdLoad(base + byteOffset * step);
+}
+
+/* 窗口只在 MAGIC 是 Zclk、版本主号是 1 时成立。
+   两个字都先读完，再决定开不开。对不上就关闭，不空等设备出现。 */
+private deRfun cmdOpen(): long {
+  long magic = cmdAt((long)ClkReg::Magic);
+  long version = cmdAt((long)ClkReg::Version);
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  long want = (long)ClkMagic::Zclk;
+  long majorWant = (long)ClkVersion::Major;
+  if (magic != want || major != majorWant) {
+    return (long)ClkResult::Closed;
+  }
+  return (long)ClkResult::Ok;
+}
+
+/* (1) 先认窗口。对不上就返回 Closed。这一步不读 COMMAND，也不写 command。
+   (2) 窗口对得上才读 COMMAND 一次。字节偏移是 ClkReg::Command（24），不是 STATUS（28）。
+       volatile int* 读出 32 位，再与 4294967295 相与。
+   (3) 把原词写进调用方的指针。0 也写。宿主可以写过 Set（1），设备用 0 回答那次写，
+       所以这里读回的仍是 0。客程序自己不写这只寄存器，也不武装期限。
+   (4) 返回 0。 */
+deRfun clkcmdRead(long* command): long {
+  if (cmdOpen() != (long)ClkResult::Ok) {
+    return (long)ClkResult::Closed;
+  }
+  long word = cmdAt((long)ClkReg::Command);
+  *command = word;
+  return (long)ClkResult::Ok;
+}

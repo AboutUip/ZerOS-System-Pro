@@ -1,0 +1,71 @@
+/* 合并引导记录；不调度、不读键盘。关闭时只推送一次，避免每行往返 NAS。 */
+import bootlog;
+import memory;
+import obr.sys.nas;
+deRfun bootLogBase(): long { return 620000000L; }
+deRfun bootLogSize(long add): long {
+  static long used = 0L;
+  if (add < 0L) { used = 0L; } else { used = used + add; }
+  return used;
+}
+deRfun bootLogWrite(long count): long {
+  if (count < 1L || count > 1024L || bootLogSize(0L) + count > 8192L) { return -28L; }
+  bootLogSize(count);
+  return 0L;
+}
+deRfun bootLogClose(): long {
+  long handle = 0L;
+  long status = obr::nas::open("/temp/boot.log", 3L, &handle);
+  if (status != 0L) { return status; }
+  long wrote = 0L;
+  long size = bootLogSize(0L);
+  status = obr::nas::write(handle, 0L, bootLogBase(), size, &wrote);
+  long closed = obr::nas::close(handle);
+  bootLogSize(-1L);
+  if (status != 0L || wrote != size) { return -5L; }
+  return closed;
+}
+deRfun bootLog(string message): long {
+  long count = (long)length(message);
+  long used = bootLogSize(0L);
+  if (count >= 1024L || used + count + 1L > 8192L) { return -28L; }
+  long base = bootLogBase() + used * 8L;
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)message[index], base + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(10L, base + count * 8L);
+  return bootLogWrite(count + 1L);
+}
+
+deRfun bootLogNum(string tag, long value): long {
+  long count = (long)length(tag);
+  long used = bootLogSize(0L);
+  if (count > 1000L || used + count + 22L > 8192L) { return -28L; }
+  long base = bootLogBase() + used * 8L;
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)tag[index], base + index * 8L);
+    index = index + 1L;
+  }
+  long number = value;
+  if (number < 0L) {
+    memory::storeOctet(45L, base + count * 8L);
+    count = count + 1L;
+    number = 0L - number;
+  }
+  long scale = 1L;
+  while (number / scale >= 10L) {
+    scale = scale * 10L;
+  }
+  while (scale > 0L) {
+    long digit = (number / scale) % 10L;
+    memory::storeOctet(48L + digit, base + count * 8L);
+    count = count + 1L;
+    scale = scale / 10L;
+  }
+  memory::storeOctet(10L, base + count * 8L);
+  return bootLogWrite(count + 1L);
+}
+

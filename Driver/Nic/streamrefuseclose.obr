@@ -1,0 +1,48 @@
+/* 只有 main。同一条监听端在同一个端口上先拒绝，再接受并关闭，然后再接受并关闭。
+   10.0.0.2 先 stream::refuse(18600, 500)。交回 0 之后才 stream::accept(18600, 500)，
+   然后 stream::shut。第一次关闭交回 0 之后，再用同一个 18600 接受一次并关闭。
+   五次调用都用 18600。不调用 stream::read，也不调用 stream::write。
+   不在这里回答 ARP，也不解析 TCP。
+   两次连接号 0 都是刚释放的槽，不是失败。五个返回值都是 0 时 main 才返回 0。
+   结果留在位地址 100663296 之后的五个字，不是网卡窗口。
+   调用之前先写成 -1，避免没跑完时把空白当成 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long Port = 18600L;
+const long Wait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  long denied = stream::refuse(Port, Wait);
+  *(long*)(Scratch + 64L) = denied;
+  if (denied != 0L) {
+    return 1;
+  }
+  long first = stream::accept(Port, Wait);
+  *(long*)(Scratch + 128L) = first;
+  if (first != 0L) {
+    return 2;
+  }
+  long firstShut = stream::shut(first);
+  *(long*)(Scratch + 192L) = firstShut;
+  if (firstShut != 0L) {
+    return 3;
+  }
+  long second = stream::accept(Port, Wait);
+  *(long*)(Scratch + 256L) = second;
+  if (second != 0L) {
+    return 4;
+  }
+  long secondShut = stream::shut(second);
+  *(long*)(Scratch + 320L) = secondShut;
+  if (secondShut != 0L) {
+    return 5;
+  }
+  return 0;
+}

@@ -1,0 +1,217 @@
+---
+name: obr-library
+description: >-
+  说明 ZerOS 当前 Obr 标准库支持什么：模块在 Compiler/ObrCompiler/lib/obr 的十个组目录里，
+  模块名是 obr.<组>.<模块>，import 不写 .mr。
+  写或审查 import obr、#DYN、星号导入或 lib/obr 下的模块时先读本技能。
+  语法在 obr-language。一份模块选源码链接还是动态库，按 Documents/Rules/lib-module-link.mdc。
+---
+
+# Obr 标准库
+
+本技能只说明当前库支持什么。语法、类、失败值和指令表面在 `Documents/Skills/ObrLanguage/SKILL.md`。下面的名单与 `Documents/Rules/lib-module-link.mdc` 的定稿一致，并与 `Compiler/ObrCompiler/lib/obr/` 的十个组目录一致。每个模块用一两句说明它提供什么。
+
+## 模块怎么放
+
+官方库在 `Compiler/ObrCompiler/lib/obr/` 的第二层。根上只有组目录，没有模块文件。组是 `audit`、`draw`、`env`、`fs`、`proc`、`stat`、`sys`、`term`、`text`、`time`。
+
+模块名是 `obr.<组>.<模块>`。用户写的 `import` 不带 `.mr`。磁盘上头文件仍是 `lib/obr/<组>/<模块>.mr`，函数体仍是旁边的同名 `.obr`。清单跟着头文件，例如 `lib/obr/env/args.manifest`。
+
+`import obr.sys` 解析搜索路径上的平铺 `obr.sys.mr`。`ZerOS-PRO/Resource/User/obr.sys.mr` 继续能被这个名字找到。`sys` 组里的模块写成 `obr.sys.<模块>`。
+
+## 怎么 import
+
+`import obr.text.num;` 按模块名找 `lib/obr/text/num.mr`。`import obr.<组>.*;` 只装该组目录里的直接子模块，按模块名排序。只取搜索路径里 `obr/<组>/` 中的 `*.mr`，模块名是 `obr.<组>` 加上文件主名。子目录里的更深头文件留在原处。这一层没有 `*.mr` 时报「星号导入没有子模块」。
+
+星号只写在模块名末尾。`import obr.*.b;` 报「星号不能出现在模块名中间」。`import *;` 报「不能写成 import *;」。同一个子模块被点名和星号各带一次时只算一次。星号导入不改变这一模块的链接方式。
+
+源码库的函数体仍并进链接。动态库仍要调用方写 `#DYN`，函数体不链进程序。
+
+正例是 `Compiler/ObrCompiler/examples/lib-form/use-stat.obr` 的 `import obr.stat.*;`。它只展开 `lib/obr/stat/` 里的直接头文件。例子旁边 `obr/stat/nest/` 里的头不进入这次 import。
+
+## 动态库
+
+已公布的动态库是 `obr.sys.print`、`obr.sys.oct`、`obr.fs.path`、`obr.text.line`、`obr.sys.io`。调用方写 `#DYN`。运行时路径是 `/lib/模块名.zdll`，模块名就是 `import` 的名字。函数体不链进程序。换掉这个 `.zdll` 之后，已经编好的程序下次启动用新实现。
+
+`ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 把这五份编成 `/lib/obr.sys.print.zdll`、`/lib/obr.sys.oct.zdll`、`/lib/obr.fs.path.zdll`、`/lib/obr.text.line.zdll`、`/lib/obr.sys.io.zdll`。部分程序在源码出现 `import obr.sys.print` 时仍会把 `lib/obr/sys/print.obr` 链进去。要装 `/lib/obr.sys.print.zdll` 的源文件仍然写 `#DYN`。
+
+## 调用处展开
+
+`obr.draw.font` 由编译器在调用处展开。不编 `/lib/模块名.zdll`，调用方不写 `#DYN`。头文件是 `lib/obr/draw/font.mr`。
+
+## 源码库
+
+其余有函数体的模块是源码库。`.mr` 声明，`.obr` 函数体，完整编译和程序链在一起。清单若有，只写 `impl`，不写 `zdll`。模块改了就要重编依赖它的程序。
+
+当前带清单的是：`obr.env.args` 并进 `args.obr` 和 `../text/num.obr`；`obr.env.env` 并进 `env.obr`、`../text/num.obr` 和 `../text/text.obr`；`obr.sys.atomic` 并进 `atomic.obr`；`obr.sys.os`、`obr.sys.smp`、`obr.sys.math`、`obr.draw.ui`、`obr.draw.font` 各并进旁边的同名 `.obr`。没有清单的源码库，把实现 `.obr` 和程序一起交给编译器。`obr.sys.flow` 并进 `flow.obr` 和 `../proc/proc.obr`。
+
+## audit
+
+- `obr.audit.audit`：`count` 读出已经追加的审计条数。`seq`、`pid`、`kind`、`arg0`、`arg1`、`result` 按记录下标读出这一条的对应字段。
+- `obr.audit.auth`：`mint` 签发一张票据，`commit` 提交一张已经签发的票据。系统调用 98 和 99 留在这一模块。
+- `obr.audit.conf`：`ask` 按键读这一次配置，成功时把交回的数原样返回。它只读配置。
+- `obr.audit.wtmp`：`count` 读出已经追加的登录记录条数。`pid`、`user`、`tty`、`state`、`at`、`seq` 按记录下标读出这一条。
+
+## draw
+
+- `obr.draw.font`：`face`、`select`、`draw` 由编译器在调用处收成已有的 `gpu.accel`，操作码是 40、41、42。调用方自己把标量按小端放进连续的 4 个八位组。调用方不写 `#DYN`。
+- `obr.draw.ui`：布局、样式、文字、原点和按键。`pad`、`span`、`align`、`meter` 是整数运算。`rect`、`text`、`bar` 等绘制收成 `gpu.accel`，`width`、`height` 读已经发布的帧边。
+- `obr.draw.widget`：`bar` 画一条高 28 的选择器。`row` 画下拉列表的一行。它们不保存当前项，点中与否由调用方用 `obr::ui::hit` 判断。
+
+## env
+
+- `obr.env.args`：从 `main` 的 `array[string]` 里认旗标、取值、按下标取一项，或从某个起点交出后面的每一项。`has`、`value`、`number`、`at`、`rest` 是这五条入口。
+- `obr.env.chdir`：`to` 把当前目录改成给出的路径，走系统调用 83。
+- `obr.env.cwd`：`read` 读出当前目录，交回路径字符串，走系统调用 82。
+- `obr.env.env`：`get`、`set`、`clear` 按名字读写或删掉一条环境变量。`names` 列出已经发布的名字，`number` 把值收成整数。
+
+## fs
+
+- `obr.fs.access`：`check` 按路径和方式查看能不能用。失败收成这一模块自己的状态枚举。
+- `obr.fs.at`：`open` 按目录描述符和路径打开一条已经存在的路径，交回描述符。它只打开。
+- `obr.fs.dir`：`names` 列出这一层的名字，`current`、`change` 读写当前目录。`make`、`remove` 建立或删掉一层目录。
+- `obr.fs.fd`：围绕文件描述符做复制、关闭、改权限和属主、打开或建立、追加写、读写字符串、读下一条目录名，并读出已打开文件的长度、方式、节点和块数等字。
+- `obr.fs.file`：`read`、`write` 按路径读写整段文本。`append` 接到末尾，`copy` 复制到另一个路径，`line` 从路径读出下一行。
+- `obr.fs.item`：`look`、`make`、`remove`、`rename` 按路径查看、建目录、删除或改名。`permit`、`owner`、`reach`、`mode` 改权限、改属主、询问能不能用，或读出已有权限位。
+- `obr.fs.keep`：`open` 打开路径并保留已有内容。它保持原有正文，走打开而不是创建那条系统调用 6。
+- `obr.fs.layer`：`make` 沿一条路径把缺的目录逐层建出来，每一层调用 `obr.fs.item` 的 `make`。
+- `obr.fs.mk`：`file` 创建或截断一个普通文件，交回描述符。
+- `obr.fs.mode`：`place` 改一条路径的权限位，走系统调用 70。
+- `obr.fs.name`：`move` 重命名一个普通文件。`drop` 删掉一个普通文件。
+- `obr.fs.own`：`place` 改一条路径的属主和属组。
+- `obr.fs.path`：`norm` 把当前目录和相对路径收成绝对路径。成功返回 0，超过 512 个八位组返回 7，不访问文件系统。运行时路径是 `/lib/obr.fs.path.zdll`。调用方写 `#DYN`，函数体不链进程序。
+- `obr.fs.piece`：`join` 把若干段路径接成一条。`parent`、`name` 拆出上一级和最后一段。点目录和上一级按字面删掉。
+- `obr.fs.place`：`full` 把一条路径收成绝对路径。绝对路径保持原样。相对路径先读 `obr.fs.dir` 的当前目录，再把当前目录接在相对路径前面。
+- `obr.fs.roll`：`paths` 把一个目录这一层的名字收成完整路径，停在这一层。
+- `obr.fs.rw`：`open` 按读写打开一条已经存在的路径，并保留已有内容。
+- `obr.fs.seek`：`move` 把一个已打开描述符的读写位置挪到新的地方。
+
+## proc
+
+- `obr.proc.bind`：`own`、`seat` 读写当前进程主线程的 CPU 亲和掩码。`of`、`give` 对调用方给出的那一个线程做同样的读和写。
+- `obr.proc.blank`：`once` 做一次空的系统调用，走系统调用 0。成功时把交回的 0 原样返回。
+- `obr.proc.brk`：`at` 读或移动进程断点，走系统调用 30。请求地址原样送入。
+- `obr.proc.doze`：`span`、`left`、`nanos` 按秒和纳秒暂停一次，走系统调用 93。`left` 把剩余时间交回调用方。
+- `obr.proc.exec`：`start` 按路径启动一段程序，走系统调用 35。
+- `obr.proc.exit`：`once` 按退出码走服务 28，和 `obr.proc.proc` 的 exit 同一扇门。监督核叫醒正在 wait 的父任务并卸下调用者，调用不返回。
+- `obr.proc.fork`：`once` 派生一次，交回子进程号，走系统调用 33。
+- `obr.proc.group`：`own`、`of` 读进程组号。`self` 让调用者把自己的进程组收成自己的进程号。`join` 让调用者加入同一会话里的另一个进程组。
+- `obr.proc.id`：`uid`、`euid`、`gid`、`egid`、`pid`、`ppid`、`tid` 读调用者自己的号。`assume`、`enter` 改用户号或组号。
+- `obr.proc.limit`：`current`、`maximum` 读出一个资源限制的当前值和上限。`place` 把这一对字写回去。
+- `obr.proc.live`：`count` 读出当前活着的进程个数。`pid`、`parent`、`user`、`state`、`core`、`code` 按份读出对应字段。
+- `obr.proc.map`：`span` 按长度预留一段用户地址，走系统调用 27。
+- `obr.proc.mask`：`swap` 换掉自己的文件创建掩码，并交回上一字。
+- `obr.proc.nodes`：`limit` 读出文件节点表的槽位数。`used` 读出已经占用的槽。
+- `obr.proc.pages`：`total` 读出自己的物理页总数。`free` 读出空闲页数。
+- `obr.proc.pipe`：`open` 打开一条管道，交回读端和写端两个描述符，走系统调用 18。
+- `obr.proc.proc`：客程序的系统调用。`home` 是本核心的界限起点。打开、读写、等待、派生、管道和任务窗口都从这里进内核。
+- `obr.proc.prot`：`place` 改一段地址的保护，走系统调用 29。
+- `obr.proc.quit`：`all` 走系统调用 2，请求退出整组。
+- `obr.proc.reap`：`once` 收一个已经退出的子进程，交回它的进程号。`code` 读出退出状态。
+- `obr.proc.rest`：`span` 按秒和纳秒暂停，走系统调用 92。
+- `obr.proc.run`：`status` 按路径运行一个程序，并等到它的退出状态。参数下标 0 是被运行程序的程序名。
+- `obr.proc.session`：`count` 读出状态为活动的会话个数。`pid`、`user`、`tty`、`sid`、`state`、`start`、`end` 按表下标读出这一槽。
+- `obr.proc.sid`：`own`、`of` 读进程会话号。`lead` 让调用者成为自己的会话首领。
+- `obr.proc.signal`：`probe` 问一个进程在不在。`post` 把一个信号交给一个进程。`pending`、`clear`、`mask`、`ignore`、`usual`、`hand` 处理调用者自己的待处理位、阻塞掩码和处置。
+- `obr.proc.span`：`octets` 读出一页有多少个八位组，走系统调用 95、键 30。
+- `obr.proc.spawn`：`start` 按路径拉起子进程，交回子进程号，走系统调用 110。
+- `obr.proc.unmap`：`drop` 释放一段已经预留的用户地址，走系统调用 28。
+- `obr.proc.wait`：`ms` 按毫秒等待。负数在调用前失败。0 和正数交给已有的等待。
+- `obr.proc.yield`：`once` 让出处理器一次，走系统调用 97。成功时交回 0。
+
+## stat
+
+这一组读 stat（系统调用 67）或 lstat（系统调用 68）缓冲里的一个字。`l` 开头的模块走 lstat，其余走 stat。
+
+- `obr.stat.acct`：`of` 读 stat 缓冲里字节偏移 24 的 32 位字。
+- `obr.stat.blocks`：`of` 读 stat 缓冲里字节偏移 56 的 64 位块数。
+- `obr.stat.ctime`：`of` 读 stat 缓冲里字节偏移 80 的 64 位字。
+- `obr.stat.end`：`of` 读 stat 缓冲里字节偏移 112 的 64 位字。
+- `obr.stat.gap`：`of` 读 stat 缓冲里字节偏移 52 的 32 位字。
+- `obr.stat.lacct`：`of` 读 lstat 缓冲里字节偏移 24 的 32 位字。
+- `obr.stat.lblocks`：`of` 读 lstat 缓冲里字节偏移 56 的 64 位块数。
+- `obr.stat.lctime`：`of` 读 lstat 缓冲里字节偏移 80 的 64 位字。
+- `obr.stat.ldev`：`of` 读 lstat 缓冲里字节偏移 0 的 64 位字。
+- `obr.stat.lend`：`of` 读 lstat 缓冲里字节偏移 112 的 64 位字。
+- `obr.stat.lgap`：`of` 读 lstat 缓冲里字节偏移 52 的 32 位字。
+- `obr.stat.llen`：`of` 读 lstat 缓冲里字节偏移 40 的 64 位长度。
+- `obr.stat.lmark`：`of` 读 lstat 缓冲里字节偏移 96 的 64 位字。
+- `obr.stat.lmtime`：`of` 读 lstat 缓冲里字节偏移 72 的 64 位字。
+- `obr.stat.lnlink`：`of` 读 lstat 缓冲里字节偏移 20 的 32 位字。
+- `obr.stat.lnode`：`of` 读 lstat 缓冲里字节偏移 8 的 64 位字。这个字是节点号加 1。
+- `obr.stat.lnsec`：`of` 读 lstat 缓冲里字节偏移 88 的 64 位字。
+- `obr.stat.lrdev`：`of` 读 lstat 缓冲里字节偏移 32 的 64 位字。
+- `obr.stat.lseal`：`of` 读 lstat 缓冲里字节偏移 120 的 64 位字。
+- `obr.stat.lstamp`：`of` 读 lstat 缓冲里字节偏移 64 的 64 位字。
+- `obr.stat.lstat`：`of` 读 lstat 缓冲里字节偏移 16 的种类字。
+- `obr.stat.lstgid`：`of` 读 lstat 缓冲里字节偏移 28 的 32 位字。
+- `obr.stat.ltrail`：`of` 读 lstat 缓冲里字节偏移 104 的 64 位字。
+- `obr.stat.lunit`：`of` 读 lstat 缓冲里字节偏移 48 的 32 位字。
+- `obr.stat.mark`：`of` 读 stat 缓冲里字节偏移 96 的 64 位字。
+- `obr.stat.mtime`：`of` 读 stat 缓冲里字节偏移 72 的 64 位字。
+- `obr.stat.nlink`：`of` 读 stat 缓冲里字节偏移 20 的 32 位链接字。
+- `obr.stat.node`：`of` 读 stat 缓冲里字节偏移 8 的节点字。这个字是节点号加 1。
+- `obr.stat.nsec`：`of` 读 stat 缓冲里字节偏移 88 的 64 位字。
+- `obr.stat.rdev`：`of` 读 stat 缓冲里字节偏移 32 的 64 位字。
+- `obr.stat.seal`：`of` 读 stat 缓冲里字节偏移 120 的 64 位字。
+- `obr.stat.stamp`：`of` 读 stat 缓冲里字节偏移 64 的 64 位字。
+- `obr.stat.stat`：`length` 读 stat 缓冲里字节偏移 40 的 64 位文件长度。
+- `obr.stat.stdev`：`of` 读 stat 缓冲里字节偏移 0 的 64 位字。
+- `obr.stat.stgid`：`of` 读 stat 缓冲里字节偏移 28 的 32 位字。
+- `obr.stat.trail`：`of` 读 stat 缓冲里字节偏移 104 的 64 位字。
+- `obr.stat.type`：`of` 读 stat 缓冲里字节偏移 16 的种类字。
+- `obr.stat.unit`：`of` 读 stat 缓冲里字节偏移 48 的 32 位字。
+
+## sys
+
+- `obr.sys.atomic`：`load`、`store` 的函数体在旁边的 `.obr`，是客程序也能写的 volatile 解引用。`cas`、`fetchAdd`、`fence` 按有没有 `-pie` 在编译期选择。内存序是 `Acquire`、`Release`、`SeqCst`。
+- `obr.sys.entropy`：`take` 向熵源要一段八位组并收成字符串。`taken`、`flagged`、`marked` 把系统调用交回的个数原样返回。`block` 到 `fifth` 在交回够长时读出缓冲里对应的一个 64 位字。
+- `obr.sys.flow`：`print`、`println`、`printBytes`、`flush`、`read`、`write`、`writeAll`、`writeText`、`lineOpen`、`lineClose`、`readLine` 与 `obr.sys.io` 对应，调用方不传 home。函数体在库里取 home，再交给 `obr.sys.io`。源码库。不要和 `obr.sys.print` 写同一个流。
+- `obr.sys.io`：带缓冲和设备会话的流。`print`、`read`、`write`、`flush`、`lineOpen` 每次都把描述符 0 和 1 换成非阻塞的 `/dev/con`。运行时路径是 `/lib/obr.sys.io.zdll`。调用方写 `#DYN`，函数体不链进程序。同一程序用 `obr.sys.print` 和 `obr.sys.io` 写同一个流时，两份各有自己的 4096 八位组缓冲。
+- `obr.sys.irq`：等一条中断线、按毫秒暂停、交出一颗核、取走等待、标记开关、拉高或放下、敲门铃，以及按偏移读写一个寄存器字。
+- `obr.sys.math`：`abs`、`min`、`max`、`clamp` 各有 `int` 和 `long` 重载。函数体在旁边的 `math.obr`，是源码库，和程序一起编译。同签名函数体已经在时，编译器不再把这八个函数收成内建库展开。调用方不写 `#DYN`。
+- `obr.sys.nas`：查看、打开、关闭、列目录、创建、删除和改名各用一次 `offer`。按句柄读取用 `carry`。官方库使用扩展口 2。客程序走 `obr.proc.proc`。
+- `obr.sys.oct`：隔 8 位存放的八位组。`get`、`put`、`copy`、`zero`、`eq` 以及小端、大端的 16/32/64 位读写都在这里。运行时路径是 `/lib/obr.sys.oct.zdll`。调用方写 `#DYN`，函数体不链进程序。
+- `obr.sys.os`：内核用的处理器指令。`schedule`、`yield`、`dwell`、`mmap`、`svc` 等调用处各变成一条同名 ZAP。客程序的系统调用在 `obr.proc.proc`。
+- `obr.sys.print`：标准输出流。`out`、`byte`、`text`、`fill` 追加到库内最多 4096 个八位组的缓冲，`flush` 把剩下的字节写到描述符 1。运行时路径是 `/lib/obr.sys.print.zdll`。调用方写 `#DYN`，函数体不链进程序。
+- `obr.sys.rand`：32 位线性同余。`seed` 设种子，`next` 取 0 到 4294967295，`below` 取 0 到 `bound - 1`。同一颗核心一份状态。种子 0 当成 1。
+- `obr.sys.smp`：共享页上的 64 位原语。`ldAcquire`、`stRelease`、`cas`、`fetchAdd` 的地址是页内按 8 对齐的字节偏移。客程序执行即失败。
+
+## term
+
+- `obr.term.console`：`open` 以只写打开 `/dev/con`。`write` 把字符串写成八位组，一次最多 64 个。
+- `obr.term.ctl`：`get`、`put` 读写控制台模式字。`claim`、`release` 占用或放开这一路控制台。系统调用 111 留在这一模块。
+- `obr.term.drain`：`swap`、`flush` 改伪终端从端的模式字，请求号分别是 21507 和 21508。调用方自己打开设备。
+- `obr.term.fg`：`front` 读伪终端从端的前台组号。`place` 把调用方给的组号写进去，请求号 21520。
+- `obr.term.in`：`line` 读控制台的下一行，经服务 91。行已经在队列里就马上返回。没有更多输入是 `Status::End`。
+- `obr.term.out`：`write` 写出一段。`println` 写一行并换行。`decimal`、`hex` 各写一行十进制或小写十六进制。
+- `obr.term.pty`：`number` 读伪终端主端的 pts 号。`latch` 写锁。调用方自己打开设备。
+- `obr.term.term`：`front` 读出一个文件描述符上的前台进程组。`seat` 把这个组设成调用方给出的进程组。
+- `obr.term.tty`：`path` 读出自己的控制终端路径，走系统调用 159。
+- `obr.term.win`：`rows`、`cols` 读伪终端从端的行数和列数。`place` 写入这一对尺寸。`third`、`fourth` 读窗口缓冲里的后两个字。
+
+## text
+
+- `obr.text.base`：`text`、`read` 做 2 到 16 进制。`hex` 写两位十六进制。`b64`、`unb64` 做 Base64，解开时把八位组推进调用方的列表。
+- `obr.text.cut`：`parts` 按调用方给出的分隔把一段正文切成 `array[string]`。分隔是空串时失败。
+- `obr.text.find`：`at` 在一段正文里找另一段从哪一个标量开始。找到则返回从 0 起的下标。
+- `obr.text.fmt`：无状态的整数和字符串格式化。`dec`、`hex`、`bin`、`pad`、`text`、`format` 和程序一起编译，不编 `.zdll`。
+- `obr.text.hash`：`mix` 是 djb2。从 5381 起按 `hash * 33 + 码点` 对 4294967296 取余。
+- `obr.text.hex`：`parse` 把十六进制字符串收成非负 `long`。`text` 把非负 `long` 写成十六进制。十进制在 `obr.text.num`。
+- `obr.text.json`：`parse` 解析一份 JSON 文本，成功返回 1，树留到下一次 `parse`。语言没有 JSON 类型。接受对象、数组、字符串、整数、`true`、`false`、`null`。
+- `obr.text.lead`：`rest` 在正文以前缀开头时，交回前缀后面的标量。
+- `obr.text.line`：一行编辑。状态由调用方提供。`editFeed` 送入一个八位组并返回继续、提交、Ctrl-D、Ctrl-C、Ctrl-L 或制表符。运行时路径是 `/lib/obr.text.line.zdll`。调用方写 `#DYN`，函数体不链进程序。
+- `obr.text.num`：`parse` 把十进制字符串收成有符号 `long`。`text` 把 `long` 写成十进制字符串。
+- `obr.text.swap`：`once` 把正文里第一处要换的标量换成另一段。`all` 换每一处不重叠的匹配。
+- `obr.text.tail`：`rest` 在正文以后缀结尾时，交回后缀前面的标量。
+- `obr.text.text`：计数字符串与 `string` 的 UTF-8 互转。`same` 按码点比较，`span` 是 UTF-8 八位组数，`encode`、`decode`、`from`、`put` 在标量和八位组之间搬。整段计数字符串最长 8192。
+- `obr.text.words`：`split` 按空白把一行拆成 `array[string]`。`quote`、`squote`、`quotes` 认成对的引号。`join` 把若干段接成一个字符串。
+
+## time
+
+- `obr.time.beat`：`ticks`、`system`、`children`、`childsystem` 各读 times 缓冲里的一个 64 位字。它只读这一次的计数。
+- `obr.time.clock`：`now` 读调度时钟的毫秒。`scale` 读多少个 `now` 单位合成一秒。
+- `obr.time.tick`：`seconds`、`nanos` 只读时钟缓冲里的秒和纳秒，走系统调用 91。
+- `obr.time.times`：`read` 一次读出 times 缓冲里的四个字，走系统调用 94。
+- `obr.time.usage`：`take` 以及随后的各个字入口，按 `who` 读这一次资源用量。
+- `obr.time.when`：`seconds`、`fraction` 读时钟的整秒和剩余纳秒，走系统调用 91。

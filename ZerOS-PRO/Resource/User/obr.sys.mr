@@ -1,4 +1,4 @@
-/* P2a 用户态库：ABI v2 门。用户帧在 bound 起点：
+/* 用户态库：ABI v2 门。用户帧在 bound 起点：
    +0 号、+64..+384 六个参数、+448 返回；svc(16) 是唯一的自愿入口。 */
 namespace obr {
 namespace sys {
@@ -56,7 +56,7 @@ deRfun wtmpRead(long index, long address): long;
 deRfun benchGate(): long;
 deRfun benchFull(): long;
 deRfun signal(long sig, long action): long;
-deRfun sigaction(long sig, fn(long): void handler, long action): long;
+deRfun sigaction(long sig, long handler, long action): long;
 deRfun getpid(): long;
 deRfun sleep(long seconds, long nanoseconds): long;
 deRfun clockGettime(long address): long;

@@ -7,8 +7,9 @@
  * ---------------------------------------------------------------------------
  * 核对 32 字节描述符、环的 2..4096、LENGTH 的 1..1 MiB、同队列不越序、
  * HEAD/TAIL/COMPLETED，以及门铃只写 TAIL。
+ * 第一声门铃的 16 字节 TO_DEV 还要核对退休时读到的那一份。只数描述符、没看见字节，不算通过。
  * 未映射的 IOVA 按越界报错。映射表是设备自己的测试映射，不引用 IOMMU。
- * 不坐上主板，不写驱动，不占用预览端口。
+ * 不坐上主板，不写驱动，不占用预览端口，也不新增寄存器。
  * 失败句子是英文 ASCII。
  *
  * ---------------------------------------------------------------------------
@@ -34,6 +35,7 @@ import { ZerOS as FieldRoot } from "../Enum/DescriptorField";
 import { ZerOS as DescBitRoot } from "../Enum/DescriptorBit";
 import { ZerOS as DmaBitRoot } from "../Enum/DmaBit";
 import { ZerOS as DeviceHost } from "../Host/DmaDevice";
+import { ZerOS as QueueHost } from "../Host/DmaQueue";
 import type { ZerOS as DeviceType } from "../Structure/DmaDevice";
 import type { ZerOS as MmioType } from "../Structure/MmioResult";
 
@@ -86,6 +88,8 @@ export namespace ZerOS {
       const DmaStatusBit = DmaBitRoot.Hardware.Dma.DmaStatusBit;
       const DmaErrorBit = DmaBitRoot.Hardware.Dma.DmaErrorBit;
       const createDmaDevice = DeviceHost.Hardware.Dma.createDmaDevice;
+      const lastToDevPayload = QueueHost.Hardware.Dma.lastToDevPayload;
+      const toDevReadSerial = QueueHost.Hardware.Dma.toDevReadSerial;
       const checkPrefix = "[ZerOS.Hardware.Dma.DmaSelfCheck]";
 
       type DmaDevice = DeviceType.Hardware.Dma.DmaDevice;
@@ -155,6 +159,20 @@ export namespace ZerOS {
       function expectSame(actual: bigint, expected: bigint, label: string): void {
         if (actual !== expected) {
           fail(`${label} cookie mismatch`);
+        }
+      }
+
+      /** 退休抄下来的字节必须逐个相同。长度不对也失败，空读数不能冒充成功。 */
+      function expectBytes(actual: Uint8Array, expected: readonly number[], label: string): void {
+        if (actual.length !== expected.length) {
+          fail(`${label} length got ${String(actual.length)} expected ${String(expected.length)}`);
+        }
+        for (let index = 0; index < expected.length; index += 1) {
+          const seen = actual[index];
+          const want = expected[index];
+          if (seen === undefined || want === undefined || seen !== want) {
+            fail(`${label} byte ${String(index)} got ${String(seen)} expected ${String(want)}`);
+          }
         }
       }
 
@@ -423,20 +441,39 @@ export namespace ZerOS {
         expectEqual(readAt(device, reg(0, DmaRegister.ErrorCode)) & DmaErrorBit.Permission, DmaErrorBit.Permission, "reprogram");
         clearQueueError(device, 0);
         const cookie = 0x0807060504030201n;
+        /* 发布前写入已知的 16 字节。源缓冲自己持有它们，核对源缓冲证明不了退休读过。 */
+        const PayloadBytes = 16;
+        const payload = [
+          0x5a, 0x44, 0x4d, 0x41, 0x20, 0x54, 0x4f, 0x44,
+          0x45, 0x56, 0x20, 0x42, 0x59, 0x54, 0x45, 0x53,
+        ];
+        if (payload.length !== PayloadBytes) {
+          fail("payload pattern is not 16 bytes");
+        }
+        for (let index = 0; index < payload.length; index += 1) {
+          const value = payload[index];
+          if (value === undefined) {
+            fail("payload pattern is short");
+          }
+          buffer[index] = value;
+        }
         post(ring, 0, {
           iovaLo: bufIova,
           iovaHi: 0,
-          length: 16,
+          length: PayloadBytes,
           flags: FlagBit.ToDev | FlagBit.Fence | FlagBit.First | FlagBit.Last,
           cookie,
           reserved: 0n,
         });
+        const readsBefore = toDevReadSerial();
         writeAt(device, doorbell(0), 1);
         expectEqual(readAt(device, reg(0, DmaRegister.Tail)), 1, "doorbell tail");
         expectEqual(statusAt(ring, 0) & StatusBit.Own, StatusBit.Own, "still owned");
         expectEqual(readAt(device, reg(0, DmaRegister.Completed)), 0, "doorbell did not complete");
         expectEqual(readAt(device, reg(0, DmaRegister.DmaStatus)), DmaStatusBit.Busy, "busy");
         expectEqual(device.service(0, 1), 1, "first retire");
+        expectEqual(toDevReadSerial(), readsBefore + 1, "to-dev read");
+        expectBytes(lastToDevPayload(), payload, "to-dev payload");
         expectEqual(statusAt(ring, 0), StatusBit.Done, "done");
         expectEqual(byteAt(ring, DescriptorField.Flags), FlagBit.ToDev | FlagBit.Fence | FlagBit.First | FlagBit.Last, "flags");
         expectEqual(byteAt(ring, DescriptorField.Status), StatusBit.Done, "status byte");
@@ -472,6 +509,7 @@ export namespace ZerOS {
       }
 
       function checkFaults(device: DmaDevice): void {
+        const readsAtFaults = toDevReadSerial();
         const count = 4;
         const ringIova = 0x00300000;
         const bufIova = 0x00400000;
@@ -603,6 +641,7 @@ export namespace ZerOS {
         writeAt(device, reg(0, DmaRegister.Tail), 1);
         device.service(0, 1);
         expectEqual(readAt(device, reg(0, DmaRegister.ErrorCode)) & DmaErrorBit.OutOfRange, DmaErrorBit.OutOfRange, "guard iova");
+        expectEqual(toDevReadSerial(), readsAtFaults, "fault path did not read");
       }
 
       function checkCapacity(device: DmaDevice): void {
@@ -649,7 +688,9 @@ export namespace ZerOS {
           reserved: 0n,
         });
         writeAt(device, doorbell(0), 0);
+        const readsBeforeFromDev = toDevReadSerial();
         expectEqual(device.service(0, 1), 1, "wrap");
+        expectEqual(toDevReadSerial(), readsBeforeFromDev, "from-dev did not read");
         expectProgress(device, 0, 2, RingCountMin);
         expectEqual(statusAt(ring, 1), StatusBit.Done, "wrapped slot");
       }

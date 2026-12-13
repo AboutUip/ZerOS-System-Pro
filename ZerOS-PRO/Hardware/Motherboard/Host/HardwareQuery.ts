@@ -88,6 +88,7 @@ export namespace ZerOS {
           memoryExecuted = executed;
         }
         publishMemory();
+        publishDevices();
       }
 
       /** 一次访问或改频率之后，信箱文本里的两行。 */
@@ -102,6 +103,39 @@ export namespace ZerOS {
           memoryExecuted = executed;
         }
         publishMemory();
+      }
+
+      /** 把一段标识写进指标页。超过 48 个字符的部分不发布，读到 0 就停。 */
+      function publishText(seat: number, field: number, origin: number, text: string): void {
+        const limit = 48;
+        for (let offset = 0; offset < limit; offset += 1) {
+          const code = offset < text.length ? text.charCodeAt(offset) : 0;
+          writeMetric(seat, field, origin + offset, BigInt(code & 255));
+        }
+      }
+
+      /** 内存、显卡和已经坐上的扩展口。空口不写标识。 */
+      export function publishDevices(): void {
+        publishText(2, 2, 0, memoryId);
+        publishText(2, 3, 0, memoryVendor);
+        publishText(2, 4, 0, memoryProtocol);
+        const gpu = gpuInfo();
+        publishText(3, 2, 0, gpu.id);
+        publishText(3, 3, 0, gpu.vendor);
+        publishText(3, 4, 0, gpu.protocol);
+        for (let port = 0; port < PortCount; port += 1) {
+          writeMetric(5, 0, port, BigInt(State(port)));
+          if (State(port) === 0) {
+            continue;
+          }
+          const seated = PortRoot.Hardware.Motherboard.Slot.Get(port);
+          if (seated === null) {
+            continue;
+          }
+          publishText(5, 1, port * 64, seated.DeviceProtocol);
+          publishText(5, 2, port * 64, seated.ProviderId);
+          publishText(5, 3, port * 64, seated.ProviderVendor);
+        }
       }
 
       /** 把内存这四项写进指标页。查询直接读页，不再为了 Hz 和条数停下。 */
@@ -123,6 +157,9 @@ export namespace ZerOS {
         writeMetric(4, 0, 0, BigInt(panelWidth));
         writeMetric(4, 1, 0, BigInt(panelHeight));
         writeMetric(4, 2, 0, BigInt(panelHertz));
+        /* 与画布同一时刻发布。显卡帧往往已经换过，客机要等画布跟上再按新边重画。 */
+        writeMetric(3, 0, 0, BigInt(panelWidth));
+        writeMetric(3, 1, 0, BigInt(panelHeight));
       }
 
       /**
@@ -144,6 +181,7 @@ export namespace ZerOS {
         for (let index = 0; index < PortCount; index += 1) {
           writeMetric(5, 0, index, BigInt(State(index)));
         }
+        publishDevices();
         return buffer;
       }
 

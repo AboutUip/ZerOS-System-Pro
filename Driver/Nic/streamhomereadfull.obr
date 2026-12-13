@@ -1,0 +1,36 @@
+/* 只有 main。监听端只调用 stream::accept、stream::read、stream::shut。
+   不直接调用 tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口。
+   结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是连接号。第二个是 stream::read。第三个是 stream::shut。
+   连接已经建立之后读取。不核对这 1460 个八位组的内容。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long ListenPort = 18512L;
+const long AcceptWait = 4000L;
+const long ReadWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  long conn = stream::accept(ListenPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  long got = stream::read(0L, ReadWait);
+  *(long*)(Scratch + 128L) = got;
+  long shut = stream::shut(conn);
+  *(long*)(Scratch + 192L) = shut;
+  if (got != 1460L) {
+    return 2;
+  }
+  if (shut != 0L) {
+    return 3;
+  }
+  return 0;
+}

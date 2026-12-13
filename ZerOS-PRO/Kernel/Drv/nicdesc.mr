@@ -1,0 +1,13 @@
+/* 描述符自检。8 个发送槽、8 个接收槽，只数 cookie 和 pending。
+   不碰扩展口，也不接收客程序的服务 41 到 45。模块名用 nicdesc，
+   避免和用户态网卡头 nic.mr 在同一次链接里撞名。 */
+deRfun nicInit(): long;
+deRfun nicTx(long cookie, long length): long;
+deRfun nicRx(long cookie, long length): long;
+deRfun nicCompleteTx(long cookie, long bytes): long;
+deRfun nicCompleteRx(long cookie, long bytes): long;
+deRfun nicTxCount(): long;
+deRfun nicRxCount(): long;
+deRfun nicTxPending(): long;
+deRfun nicRxPending(): long;
+deRfun nicErrors(): long;

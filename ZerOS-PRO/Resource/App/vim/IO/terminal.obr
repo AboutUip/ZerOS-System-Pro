@@ -1,0 +1,142 @@
+/* 终端后端。格子可用时只交脏行；旧控制台只解释 SGR、换行与换页，
+   所以用换页重绘和软件光标，不向它发送不支持的绝对定位序列。 */
+import editor;
+import terminal;
+import memory;
+import obr.proc.proc;
+
+deRfun resizeScreen(Vim* v, int rows, int cols): boolean {
+  if (cols < 12 || rows < 4 || cols > 1024 || rows > 512 || cols * rows > 65536) { return false; }
+  if (rows * cols > v.rows * v.cols) {
+    long p = storage((long)rows * cols * 256L);
+    if (p <= 0L) { return false; }
+    v.screen = p;
+    v.shadow = p + (long)rows * cols * 128L;
+  }
+  v.rows = rows;
+  v.cols = cols;
+  memory::repeat(v.shadow, 255L, (long)rows * cols * 16L);
+  return true;
+}
+deRfun initScreen(Vim* v): void {
+  if (obr::proc::gridInfo(v.home) == 0L) {
+    v.grid = resizeScreen(v, (int)obr::proc::slot(v.home, 192L), (int)obr::proc::slot(v.home, 128L));
+  }
+  if (!v.grid && !resizeScreen(v, 16, 64)) { problem(v, "E342: No screen memory"); }
+}
+deRfun cell(Vim* v, int row, int col, int cp, int style): void {
+  if (row < 0 || row >= v.rows || col < 0 || col >= v.cols) { return; }
+  long at = v.screen + (row * v.cols + col) * 128L;
+  memory::store64(cp, at);
+  memory::store64(style, at + 64L);
+}
+deRfun byteOut(Vim* v, int c): void {
+  memory::storeOctet(c, obr::proc::bytes(v.home) + v.output * 8L);
+  v.output += 1;
+}
+deRfun scalarOut(Vim* v, int cp): void {
+  if (cp < 128) { byteOut(v, cp); return; }
+  if (cp < 2048) { byteOut(v, 192 + cp / 64); }
+  else {
+    if (cp < 65536) { byteOut(v, 224 + cp / 4096); }
+    else {
+      byteOut(v, 240 + cp / 262144);
+      byteOut(v, 128 + cp / 4096 % 64);
+    }
+    byteOut(v, 128 + cp / 64 % 64);
+  }
+  byteOut(v, 128 + cp % 64);
+}
+deRfun colorOut(Vim* v, int style): void {
+  byteOut(v, 27);
+  byteOut(v, 91);
+  if (style == 0) { byteOut(v, 48); }
+  else {
+    byteOut(v, 51);
+    byteOut(v, 48 + (style >= 8 ? 6 : style - 1));
+  }
+  byteOut(v, 109);
+}
+deRfun sendOutput(Vim* v): boolean {
+  long left = v.output;
+  v.output = 0;
+  long buf = obr::proc::bytes(v.home);
+  while (left > 0L) {
+    if (obr::proc::write(v.home, 1L, 0L, left) != 0L) { return false; }
+    long n = obr::proc::slot(v.home, 320L);
+    if (n <= 0L || n > left) { return false; }
+    left -= n;
+    if (left > 0L) { memory::move(buf, buf + n * 8L, left); }
+  }
+  return true;
+}
+deRfun writeStream(Vim* v): void {
+  v.output = 0;
+  byteOut(v, 12);
+  int active = 0;
+  for (int row = 0; row < v.rows; row++) {
+    if (row > 0) { byteOut(v, 10); }
+    long base = v.screen + row * v.cols * 128L;
+    int end = v.cols - 1;
+    while (end >= 0 && memory::load64(base + end * 128L) == 32L && !(row == v.cursorY && end == v.cursorX)) { end--; }
+    for (int col = 0; col <= end; col++) {
+      long at = base + col * 128L;
+      int c = (int)memory::load64(at);
+      if (c == 0) { continue; }
+      int style = (int)memory::load64(at + 64L);
+      if (row == v.cursorY && col == v.cursorX) {
+        style = 2;
+        if (c == 32) { c = 9608; }
+      }
+      if (style != active) { colorOut(v, style); active = style; }
+      scalarOut(v, c);
+    }
+    if (v.output > 240000 && !sendOutput(v)) { return; }
+  }
+  colorOut(v, 0);
+  sendOutput(v);
+}
+deRfun gridAttr(int style, int width): long {
+  // 颜色逐通道组合，避免 PIE 把大整数立即数识别成需要重定位的位地址。
+  long fg = 230L;
+  long bg = 28L;
+  if (style == 1) { fg = 125L; }
+  if (style == 2) { fg = 255L; bg = 64L; }
+  if (style == 3) { fg = 115L; }
+  if (style == 4) { fg = 214L; }
+  if (style == 5) { fg = 82L; }
+  if (style == 6) { fg = 180L; }
+  if (style == 7) { fg = 105L; }
+  if (style == 8) { fg = 24L; bg = 213L; }
+  if (style == 9) { bg = 74L; }
+  if (style == 10) { bg = 41L; }
+  long rgb = 65536L * 256L;
+  return fg + bg * rgb + width * rgb * rgb * 256L;
+}
+deRfun presentScreen(Vim* v): void {
+  if (!v.grid) { writeStream(v); return; }
+  for (int y = 0; y < v.rows; y++) {
+    long base = v.screen + y * v.cols * 128L;
+    long previous = v.shadow + y * v.cols * 128L;
+    boolean dirtyRow = false;
+    for (int x = 0; x < v.cols; x++) {
+      long offset = x * 128L;
+      int cp = (int)memory::load64(base + offset);
+      int style = (int)memory::load64(base + offset + 64L);
+      long attr = gridAttr(style, cp == 0 ? 0 : cellWidth(cp, x, 8));
+      memory::store64(attr, base + offset + 64L);
+      if (memory::load64(previous + offset) != (long)cp || memory::load64(previous + offset + 64L) != attr) { dirtyRow = true; }
+    }
+    if (dirtyRow) {
+      if (obr::proc::gridWrite(v.home, y, 0L, v.cols, base) != 0L) { v.grid = false; return; }
+      memory::move(previous, base, v.cols * 16L);
+    }
+  }
+  obr::proc::gridCursor(v.home, 1L, v.cursorY, v.cursorX);
+}
+deRfun leaveScreen(Vim* v): void {
+  if (v.grid) {
+    obr::proc::gridScroll(v.home, 2L, 0L);
+    obr::proc::gridCursor(v.home, 1L, 0L, 0L);
+  } else { emitText(v.home, 1L, "" + (char)12); }
+}

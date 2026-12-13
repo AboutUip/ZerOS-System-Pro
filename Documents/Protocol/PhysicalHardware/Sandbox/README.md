@@ -1,11 +1,7 @@
-# ZerOS Sandbox Protocol（ZSP1）· 文档索引
+# Sandbox
 
-**全名**：ZerOS Sandbox Protocol  
-**短名**：`ZSP`  
-**标识**：`ZSP1`
+Registry > Index > 正文摘要。共用 [Wire](../Expansion/Wire.md)。
 
-本目录存放在扩展口上执行一段 ZAP 的设备契约。权威冲突时以正文为准。口的加载见 [ZXP1](../Expansion/ZXP1.md)，一次交换的方向与长度见 [ZXD1](../Expansion/ZXD1.md)。
-
-| 文档 | 类型 | 说明 |
-|------|------|------|
-| [ZSP1.md](./ZSP1.md) | 协议正文 | 收下程序文本，执行一次，用状态表示通过或失败 |
+|标识|全名|必读登记与索引|
+|---|---|---|
+|[ZSP2](./ZSP2.md)|ZerOS Sandbox Protocol|[配置与编码](./ZSP2.schema.json) · [SPOperation 登记](./SPOperationRegistry.md) · [索引](./SPOperationIndex.md)|

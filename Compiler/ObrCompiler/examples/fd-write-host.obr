@@ -14,10 +14,10 @@
    第二例等的是 0。失败时交回 2。
    第三例等的是抛出 Denied。失败时交回 0，库不抛。
    后三例等的是 Again、Guarded、Argument。对不上时交回 -9，库收成 Denied。
-   真实 obr.sys、obr.proc 和 obr.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.sys、obr.proc.proc 和 obr.text.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
 import memory;
-import obr.proc;
+import obr.proc.proc;
 import obr.sys;
 
 deRfun obr::proc::home(): long {

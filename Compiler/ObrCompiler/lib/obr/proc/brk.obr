@@ -1,0 +1,33 @@
+/* 读或移动进程断点。调用方写 at(requested)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(30, requested, 0, 0, 0, 0, 0)，再按交回的 long 处理。
+   30 留在这里。requested 原样送进去，包括 0 和负数。调用前不拒绝。
+   不 import obr.sys.os，不 import memory，不改 obr.sys 的签名。
+   交回的 long 是断点地址，不是状态码。
+   非负数原样交回，包括 0。0 不抛。
+   内核交回 -12 时收成 NoRoom，号码 73。
+   内核交回 -22 时收成 Argument，号码 74。
+   其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。不另加状态号码。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.brk;
+import obr.sys;
+
+@Fails deRfun obr::brk::at(long requested): long {
+  /* (1) 30 留在这一模块。requested 原样送进去，0 和负数也送。
+     后五个参数是 0。调用方不传 home，这里也不取 home。调用前不拒绝。 */
+  long brk = obr::sys::invoke(30L, requested, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 负数才是失败。-12 是页没有分到，收成 NoRoom，号码 73。
+     -22 是参数不被接受，收成 Argument，号码 74。
+     其余负数收成 Denied，号码 -1。原来的号码不交出去。 */
+  if (brk < 0L) {
+    if (brk == -12L) {
+      throw fail.of(obr::brk::Status::NoRoom);
+    }
+    if (brk == -22L) {
+      throw fail.of(obr::brk::Status::Argument);
+    }
+    throw fail.of(obr::brk::Status::Denied);
+  }
+  /* (3) 非负数是断点地址。0 也在这里交回，不抛。 */
+  return brk;
+}

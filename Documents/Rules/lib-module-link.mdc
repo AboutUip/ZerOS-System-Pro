@@ -1,0 +1,177 @@
+---
+description: 判定 Compiler/ObrCompiler/lib 的模块是源码链接还是 /lib 下的 .zdll
+alwaysApply: true
+---
+
+# 库模块：源码链接还是动态库
+
+`Compiler/ObrCompiler/lib` 里一个模块只选一种链接方式。动态库二进制格式在 `Documents/Protocol/Software/DynamicLibrary.md`。这份规则只判定用哪一种。
+
+换掉 `/lib/模块名.zdll` 之后，已经编好的程序下次启动用新实现，不必重编。源码库的函数体在编译时链进每个程序，模块改了就要重编依赖它的程序。
+
+## 判定
+
+按这个顺序，先碰到的一条为准：
+
+1. 没有 Obr 函数体、由编译器在调用处展开的模块，不编库文件。已有的是 `obr.draw.font`。
+2. 进程里会留下一份状态，多份拷贝会各持一份。状态包括缓冲、打开的流、设备会话。这种模块编成 `/lib/模块名.zdll`。调用方写 `#DYN`，函数体不链进程序。已有的是 `obr.sys.io`。
+3. 已经编好的程序会依赖它，而且实现还会改，明确要求只换库文件、不重编这些程序。这种模块也编成 `.zdll`。已有的是 `obr.sys.oct`、`obr.fs.path`、`obr.text.line`。新模块只有在这个要求写明之后才走这一条。
+4. 其余模块是源码库。`.mr` 声明，`.obr` 函数体，完整编译和程序链在一起。无状态纯函数、一次调用就结束的薄包装、按一个状态字切开的读函数，都走这一条。已有的是 `obr.text.fmt`，以及 `obr.fs.file`、`obr.text.num`、`obr.proc.id` 和各条 stat、lstat 读函数。
+
+`ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 已经把 `obr.sys.print`、`obr.sys.oct`、`obr.fs.path`、`obr.text.line`、`obr.sys.io` 编成 `/lib` 下的同名 `.zdll`。`obr.text.fmt` 仍是源码库。`obr.sys.print` 在部分程序里还会把 `.obr` 链进去。这份规则不改这个构建。
+
+## 禁止
+
+- 新模块不得既把函数体链进程序，又再发一份同名 `.zdll`。
+- 同一程序不得同时用 `obr.sys.print.zdll` 和 `obr.sys.io.zdll` 写同一个流。两份各有自己的 4096 八位组缓冲。
+- 不得为了目录整齐，把源码库一律编成 `.zdll`。
+- 不得把内核算法放进 `.zdll`。
+- 已经公布的链接方式保持原样。要改某一份，单独记一笔，不在加函数时顺手改。
+
+## 清单
+
+源码库用头文件旁边的 `.manifest`，`impl` 列出要并进链接的 `.obr`，不写 `zdll` 行。动态库的函数体不并进程序。清单里的 `zdll` 至多一行相对路径，编译器留下这个路径，不打开、不链进。运行时装入的路径是 `/lib/模块名.zdll`，模块名就是 `import` 的名字。
+
+## 定稿
+
+`Compiler/ObrCompiler/lib` 里每个模块一行。已经公布的链接方式保持原样：`obr.sys.print`、`obr.sys.oct`、`obr.fs.path`、`obr.text.line`、`obr.sys.io` 是 `/lib/模块名.zdll`；`obr.draw.font` 由编译器在调用处展开；其余有函数体的模块是源码库。头文件在 `lib/obr/<组>/<模块>.mr`，模块名是 `obr.<组>.<模块>`。运行时动态库是 `/lib/obr.<组>.<模块>.zdll`。星号导入不改这一行的链接方式。源码库仍按清单把 `.obr` 并进链接。动态库仍由调用方写 `#DYN`，函数体不链进程序。
+
+- `obr.fs.access` 源码库
+- `obr.stat.acct` 源码库
+- `obr.env.args` 源码库
+- `obr.fs.at` 源码库
+- `obr.sys.atomic` 源码库
+- `obr.audit.audit` 源码库
+- `obr.audit.auth` 源码库
+- `obr.text.base` 源码库
+- `obr.time.beat` 源码库
+- `obr.proc.bind` 源码库
+- `obr.proc.blank` 源码库
+- `obr.stat.blocks` 源码库
+- `obr.proc.brk` 源码库
+- `obr.env.chdir` 源码库
+- `obr.time.clock` 源码库
+- `obr.term.console` 源码库
+- `obr.audit.conf` 源码库
+- `obr.stat.ctime` 源码库
+- `obr.term.ctl` 源码库
+- `obr.text.cut` 源码库
+- `obr.env.cwd` 源码库
+- `obr.fs.dir` 源码库
+- `obr.proc.doze` 源码库
+- `obr.term.drain` 源码库
+- `obr.stat.end` 源码库
+- `obr.sys.entropy` 源码库
+- `obr.env.env` 源码库
+- `obr.proc.exec` 源码库
+- `obr.proc.exit` 源码库
+- `obr.fs.fd` 源码库
+- `obr.term.fg` 源码库
+- `obr.fs.file` 源码库
+- `obr.text.find` 源码库
+- `obr.sys.flow` 源码库
+- `obr.text.fmt` 源码库
+- `obr.draw.font` 调用处展开
+- `obr.proc.fork` 源码库
+- `obr.stat.gap` 源码库
+- `obr.proc.group` 源码库
+- `obr.text.hash` 源码库
+- `obr.text.hex` 源码库
+- `obr.proc.id` 源码库
+- `obr.term.in` 源码库
+- `obr.sys.io` `/lib/obr.sys.io.zdll`
+- `obr.sys.irq` 源码库
+- `obr.fs.item` 源码库
+- `obr.text.json` 源码库
+- `obr.fs.keep` 源码库
+- `obr.stat.lacct` 源码库
+- `obr.fs.layer` 源码库
+- `obr.stat.lblocks` 源码库
+- `obr.stat.lctime` 源码库
+- `obr.stat.ldev` 源码库
+- `obr.text.lead` 源码库
+- `obr.stat.lend` 源码库
+- `obr.stat.lgap` 源码库
+- `obr.proc.limit` 源码库
+- `obr.text.line` `/lib/obr.text.line.zdll`
+- `obr.proc.live` 源码库
+- `obr.stat.llen` 源码库
+- `obr.stat.lmark` 源码库
+- `obr.stat.lmtime` 源码库
+- `obr.stat.lnlink` 源码库
+- `obr.stat.lnode` 源码库
+- `obr.stat.lnsec` 源码库
+- `obr.stat.lrdev` 源码库
+- `obr.stat.lseal` 源码库
+- `obr.stat.lstamp` 源码库
+- `obr.stat.lstat` 源码库
+- `obr.stat.lstgid` 源码库
+- `obr.stat.ltrail` 源码库
+- `obr.stat.lunit` 源码库
+- `obr.proc.map` 源码库
+- `obr.stat.mark` 源码库
+- `obr.proc.mask` 源码库
+- `obr.sys.math` 源码库
+- `obr.fs.mk` 源码库
+- `obr.fs.mode` 源码库
+- `obr.stat.mtime` 源码库
+- `obr.fs.name` 源码库
+- `obr.sys.nas` 源码库
+- `obr.stat.nlink` 源码库
+- `obr.stat.node` 源码库
+- `obr.proc.nodes` 源码库
+- `obr.stat.nsec` 源码库
+- `obr.text.num` 源码库
+- `obr.sys.oct` `/lib/obr.sys.oct.zdll`
+- `obr.sys.os` 源码库
+- `obr.term.out` 源码库
+- `obr.fs.own` 源码库
+- `obr.proc.pages` 源码库
+- `obr.fs.path` `/lib/obr.fs.path.zdll`
+- `obr.fs.piece` 源码库
+- `obr.proc.pipe` 源码库
+- `obr.fs.place` 源码库
+- `obr.sys.print` `/lib/obr.sys.print.zdll`
+- `obr.proc.proc` 源码库
+- `obr.proc.prot` 源码库
+- `obr.term.pty` 源码库
+- `obr.proc.quit` 源码库
+- `obr.sys.rand` 源码库
+- `obr.stat.rdev` 源码库
+- `obr.proc.reap` 源码库
+- `obr.proc.rest` 源码库
+- `obr.fs.roll` 源码库
+- `obr.proc.run` 源码库
+- `obr.fs.rw` 源码库
+- `obr.stat.seal` 源码库
+- `obr.fs.seek` 源码库
+- `obr.proc.session` 源码库
+- `obr.proc.sid` 源码库
+- `obr.proc.signal` 源码库
+- `obr.sys.smp` 源码库
+- `obr.proc.span` 源码库
+- `obr.proc.spawn` 源码库
+- `obr.stat.stamp` 源码库
+- `obr.stat.stat` 源码库
+- `obr.stat.stdev` 源码库
+- `obr.stat.stgid` 源码库
+- `obr.text.swap` 源码库
+- `obr.text.tail` 源码库
+- `obr.term.term` 源码库
+- `obr.text.text` 源码库
+- `obr.time.tick` 源码库
+- `obr.time.times` 源码库
+- `obr.stat.trail` 源码库
+- `obr.term.tty` 源码库
+- `obr.stat.type` 源码库
+- `obr.draw.ui` 源码库
+- `obr.stat.unit` 源码库
+- `obr.proc.unmap` 源码库
+- `obr.time.usage` 源码库
+- `obr.proc.wait` 源码库
+- `obr.time.when` 源码库
+- `obr.draw.widget` 源码库
+- `obr.term.win` 源码库
+- `obr.text.words` 源码库
+- `obr.audit.wtmp` 源码库
+- `obr.proc.yield` 源码库

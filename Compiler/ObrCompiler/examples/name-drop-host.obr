@@ -1,0 +1,110 @@
+/* 沙盒替身。只和 name-drop.obr 一起编，不是库，也不进客根。
+   真实部署里删除由 obr.sys 的 invoke 发出系统调用 77。这里不发。
+   只接受号码 77，后五个参数都是 0。这才是 drop() 的那一次调用。
+   第 0 个参数必须是路径的字节地址。
+   home 固定在 67108864，字节窗口落在映像外面。
+   库自己保存 bytes：起点是 home + 131072。这里用同一个式子核对地址。
+   路径区是 256 个八位组。
+   一开始有一个普通文件 "/tmp/note"，节点号 300。另有一个非空目录 "/tmp/full"。
+   "/tmp/full" 只在这个替身里，删不掉。"/bin/echo" 是节点 2。
+   256 个八位组里没有结尾的 0，交回 -14，不删除。
+   空路径对上根，节点号是 0，交回 -1，不删除。
+   对上 "/bin/echo" 时节点号低于 300，交回 -1，不删除。
+   对上 "/tmp/full" 时目录里还有子项，交回 -39，不删除。
+   对上还在的 "/tmp/note" 时把它记成已经不在，并交回 0。
+   路径对不上，或这个普通文件已经不在，交回 -2。
+   别的号码不是这次调用。
+   真实 obr.sys 和 obr.text.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.sys;
+
+deRfun obr::sys::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+/* 字节地址上的 C 字符串和 expect 的标量逐个相同，并且后面就是 0。相同是 1。 */
+private deRfun matches(long bit, string expect): long {
+  long count = (long)length(expect);
+  long index = 0L;
+  while (index < count) {
+    long octet = memory::loadOctet(bit + index * 8L);
+    if (octet < 0L) {
+      octet = octet + 256L;
+    }
+    if (octet != (long)expect[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  long end = memory::loadOctet(bit + count * 8L);
+  if (end < 0L) {
+    end = end + 256L;
+  }
+  if (end != 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 256 个八位组里找到结尾 0 时，返回它前面的八位组数。找不到是 -1。 */
+private deRfun cstrOctets(long bit): long {
+  long index = 0L;
+  while (index < 256L) {
+    long octet = memory::loadOctet(bit + index * 8L);
+    if (octet < 0L) {
+      octet = octet + 256L;
+    }
+    if (octet == 0L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 普通文件 "/tmp/note" 还在时是 1。第一次成功删除之后是 0。
+     这份状态只在这一函数里。"/tmp/full" 不记在这里，那条目录不会被删掉。 */
+  static long note = 1L;
+  /* 不是 77 就不是这次删除。不改文件，也不改目录。 */
+  if (nr != 77L) {
+    return -1L;
+  }
+  /* 后五个参数是 0。有一项对不上就不是这一次。 */
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 路径字节地址是 bytes(home) / 8。写到别处，这次读不到路径。 */
+  long byteAddress = (obr::sys::home() + 131072L) / 8L;
+  if (a0 != byteAddress) {
+    return -1L;
+  }
+  /* 256 个八位组里要有结尾的 0。没有就不删除。 */
+  long bit = a0 * 8L;
+  long count = cstrOctets(bit);
+  if (count < 0L) {
+    return -14L;
+  }
+  /* 空的相对路径对上根，节点号是 0，低于 300。 */
+  if (count == 0L) {
+    return -1L;
+  }
+  /* "/bin/echo" 是节点 2，低于 300。 */
+  if (matches(bit, "/bin/echo") == 1L) {
+    return -1L;
+  }
+  /* 非空目录。交回 -39，目录留在原处。这是替身，不是机器上的真实目录。 */
+  if (matches(bit, "/tmp/full") == 1L) {
+    return -39L;
+  }
+  /* 还在的普通文件，节点号 300。成功之后记成已经不在。 */
+  if (note == 1L && matches(bit, "/tmp/note") == 1L) {
+    note = 0L;
+    return 0L;
+  }
+  /* 没有这个路径，包括刚才删掉的 "/tmp/note"。 */
+  return -2L;
+}

@@ -1,15 +1,15 @@
 /* 沙盒宿主。只用来核对 obr::env::names，不是库，也不进客根。
-   不替换 obr.proc，不另做一块环境，也不在库里编一个 PATH。
+   不替换 obr.proc.proc，不另做一块环境，也不在库里编一个 PATH。
    种入的位置和 get 已经在读的那一截相同：界限是 query(1, 8, core())，
    块起点再加 65536*64。条数在 +64，长度从 +8448 起，八位组从 +82176 起。
    先按存放顺序写下 PATH=/bin:/os 和 HOME=/home，再让 names 交回这两个名字。
    然后把条数写成 0。空的已发布环境必须得到长度 0，get 仍是 Missing，不另造 PATH。
-   真实 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.proc.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
 import board;
 import memory;
-import obr.env;
-import obr.os;
+import obr.env.env;
+import obr.sys.os;
 
 /* 和库里读的那一截是同一组位偏移，不是第二份布局。 */
 const long HostCountAt = 64L;

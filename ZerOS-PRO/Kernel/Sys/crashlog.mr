@@ -1,0 +1,2 @@
+/* 一次崩溃说明，追加到 /var/log/crash.log。字段与宿主 FaultRecord 同名。 */
+deRfun crashLogAppend(long code, long source, long core, long index, string op, string site, string text, array[string] stack): long;

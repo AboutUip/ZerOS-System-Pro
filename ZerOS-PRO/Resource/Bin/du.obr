@@ -1,65 +1,95 @@
-/* POSIX du 的一个定死子集。形式是 du [-aks] [文件...]。
-   选项只在操作数前面。-- 结束选项；第一个不是选项的参数也结束选项，
-   后面的 -a 是路径。单独一个 - 不是选项，也不读标准输入，就去 stat 这个名字。
-   不提供 -h 和 --help，也不提供别的字母。不认识的选项写 du: invalid option，
-   立刻退出 1，还没开始走。
+/* POSIX du 的一个定死子集。旗标只在操作数前面，一项一个。
+   -- 结束旗标。第一个不是旗标的参数也结束旗标，后面的 -a 是路径。
+   单独一个 - 不是旗标，也不读标准输入，就去 stat 这个名字。
+   不把短旗标粘成 -abc，不认 --name=value。
+   接受 -a -b -c -k -s -B SIZE -d N -h --help。
+   -a 每个文件和目录都打印。-s 只打印每个操作数的合计。后写的 a 或 s 换掉先写的。
+   -k 块大小 1024。-b 块大小 1。-B 的下一项是块大小，必须是 1 到 9 位正十进制。
+   后写的 -b、-k、-B 换掉先写的块大小。缺省 512。
+   -c 在全部操作数之后多打一行总计，路径文字是 total。没有 -c 就不加这一行。
+   -d N 只多限制打印：深度大于 N+1 的行不写。操作数是深度 1。
+   块数仍然把整棵走完的树加进去。不写 -d 时打印规则和原来一样。
+   走树的栈仍是 32 帧，-d 不把这个上限抬高。
 
-   没有操作数就从 . 开始。不为多个操作数再加一行总计。
-   块大小缺省 512。出现过 -k 就用 1024，没有改回 512 的选项。
-   块数按 stat 的大小换算：(大小 + 块 - 1) / 块。大小小于等于 0 是 0 块。
-   实现用除法和余数，不先把大小和块加在一起，靠近有符号上限时不会加溢出；
-   正数上和那个式子相同。没有磁盘容量接口，不读已分配块。没有符号链接。
-
+   没有操作数就从 . 开始。块数按 stat 的大小换算：(大小 + 块 - 1) / 块。
+   大小小于等于 0 是 0 块。实现用除法和余数。
    目录自己先按它的 stat 大小计块，再把每个子项的块数加进去。
-   子目录贡献的是它的合计，不是再把它的大小加第二次。
-   只有种类 2、4、6 才往下走：2 是目录，4 是设备目录，6 是内存目录。
-   1 和 5 是文件，3 是字符设备。别的种类也只计自己的大小，不读内容。
+   只有种类 2、4、6 才往下走。打印在这一层走完之后。
+   缺省只打印操作数本身，以及它的直接子目录。
 
-   打印在这一层走完之后，所以目录行在它的内容之后。
-   缺省只打印操作数本身，以及它的直接子目录。直接子目录的块数含下面整棵树。
-   文件和再深的目录不打印，块数已经加进上面两行。
-   -a 取消这道限制，走过的每个文件和每个目录都打印。
-   -s 只打印每个操作数的合计，子项仍然要走，只是不写出来。
-   -a 和 -s 同时出现时，后写的整段换成另一种，不叠在一起。
-   同一簇从左到右看，-ask 是 -s，-sak 是 -a。
-
-   每行是十进制块数、一个制表符、路径、换行。不补前导零，0 就写 0。
-   子路径的接法和 find 一样：父路径末尾已经是 / 就直接接名字，否则中间加一个 /。
-   不排序，也不把 ./ 换成别的写法。
-
-   遍历用自己的堆栈，最多 32 帧，不用递归。操作数算第 1 层。
+   每行是十进制块数、一个制表符、路径、换行。
+   子路径：父路径末尾已经是 / 就直接接名字，否则中间加一个 /。
    第 32 层还统计，它的子项不再进入，写 du: too deep，最后退出 1。
-   路径超过 8192 个八位组写 du: path too long，这一项不加进父目录，别的继续。
-   stat 失败写 du: 路径: No such file or directory，不打印这一项，继续后面的，最终 1。
+   路径超过 8192 个八位组写 du: path too long。
+   stat 失败写 du: 路径: No such file or directory。
    readdir 返回 2，或成功但名字长度是 0，都是列完。跳过 . 和 ..。
-   别的非 0，或长度不在 1 到 512，写 du: 路径: cannot read，这一层到此为止。
-   标准输出的偏移从 0 累加，一次最多 4096。写失败写 du: write error，马上退出 1。
-   诊断写描述符 2，偏移每次从 0。alloc 的单位是位。 */
+
+   还不能做，库做不到：
+   -x 不跨文件系统。obr.stat.stdev 记下的字对每条路径都是 0，分不出设备。
+   -H -L -P。种类只有文件、目录和字符设备，没有符号链接。
+   人读的单位。-h 是帮助。行仍然是十进制块数，obr.text 没有 KiB 这种后缀。
+   已分配块。块数按表观大小向上取整，不读 obr.stat.blocks。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
+
+deRfun take(array[string] args, int index): string {
+  return args[index];
+}
+
+deRfun isOption(string word): boolean {
+  int n = length(word);
+  if (n < 2) {
+    return false;
+  }
+  if (word[0] != '-') {
+    return false;
+  }
+  return true;
+}
+
+deRfun poke(long addr, long value): void {
+  *(long*)addr = value;
+}
+
+deRfun peek(long addr): long {
+  return *(long*)addr;
+}
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+deRfun digits(string text): long {
+  int n = length(text);
+  if (n < 1 || n > 9) {
+    return -1L;
   }
+  long value = 0L;
+  int index = 0;
+  while (index < n) {
+    long digit = (long)text[index];
+    if (digit < (long)'0' || digit > (long)'9') {
+      return -1L;
+    }
+    value = value * 10L + digit - (long)'0';
+    index = index + 1;
+  }
+  return value;
+}
+
+deRfun writeErr(string text): void {
+  long home = obr::proc::home();
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-/* 路径可能有 8192 个八位组，诊断按 4096 切开。每一刀的偏移仍是 0。 */
 deRfun writeErrSpan(long home, long addr, long count): void {
   if (count < 0L) {
     return;
@@ -70,53 +100,36 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (done + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
+    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
     done = done + chunk;
   }
 }
 
 deRfun note(long home, string prefix, long addr, long count, string suffix): void {
-  writeErr(home, prefix);
+  writeErr(prefix);
   writeErrSpan(home, addr, count);
-  writeErr(home, suffix);
+  writeErr(suffix);
 }
 
-/* 描述符 1 的位置由调用方累加。数据已经在字节区开头。写不满就按实际个数重抄。 */
-deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      writeErr(home, "du: write error\n");
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long code): int {
+  obr::print::text(obr::proc::home(), "usage: du [-a] [-b] [-c] [-k] [-s] [-B SIZE] [-d N] [-h] [--help] [--] [file...]\n");
+  return stop(code);
+}
+
+deRfun putNum(long home, long value): long {
+  if (value < 0L) {
+    if (obr::print::byte(home, 45L) != 0L) {
       return 1L;
     }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "du: write error\n");
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+    value = 0L - value;
   }
-  return 0L;
-}
-
-/* 十进制，不补前导零。0 写成一个 0。调用方只传入非负的块数。 */
-deRfun emitNum(long home, long* place, long value): long {
   long div = 1L;
   long temp = value;
   while (temp >= 10L) {
@@ -124,82 +137,45 @@ deRfun emitNum(long home, long* place, long value): long {
     div = div * 10L;
   }
   long rest = value;
-  long count = 0L;
-  long at = obr::proc::bytes(home);
   while (div > 0L) {
-    long digit = rest / div;
-    memory::storeOctet(48L + digit, at + count * 8L);
+    if (obr::print::byte(home, 48L + rest / div % 10L) != 0L) {
+      return 1L;
+    }
     rest = rest % div;
     div = div / 10L;
-    count = count + 1L;
-  }
-  return writeReady(home, place, count);
-}
-
-deRfun emitText(long home, long* place, string text): long {
-  int raw = length(text);
-  long count = raw;
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(text[offset + index], obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    if (writeReady(home, place, chunk) != 0L) {
-      return 1L;
-    }
-    offset = offset + chunk;
   }
   return 0L;
 }
 
-deRfun emitSpan(long home, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, place, chunk) != 0L) {
+deRfun showLine(long home, long total, long path, long pathLen): long {
+  if (putNum(home, total) != 0L) {
+    writeErr("du: write error\n");
+    return 1L;
+  }
+  if (obr::print::text(home, "\t") != 0L) {
+    writeErr("du: write error\n");
+    return 1L;
+  }
+  long ok = 0L;
+  string text = obr::text::decode(path, pathLen, &ok);
+  if (ok == 1L) {
+    if (obr::print::text(home, text) != 0L) {
+      writeErr("du: write error\n");
       return 1L;
     }
-    offset = offset + chunk;
+  }
+  if (obr::print::text(home, "\n") != 0L) {
+    writeErr("du: write error\n");
+    return 1L;
   }
   return 0L;
 }
 
-/* 块数、制表符、路径、换行。路径按八位组原样写。 */
-deRfun showLine(long home, long* place, long total, long path, long pathLen): long {
-  if (emitNum(home, place, total) != 0L) {
-    return 1L;
-  }
-  if (emitText(home, place, "\t") != 0L) {
-    return 1L;
-  }
-  if (emitSpan(home, place, path, pathLen) != 0L) {
-    return 1L;
-  }
-  return emitText(home, place, "\n");
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-/* 长度字在 path()，八位组从 +64 起、隔 8 位。下一次 stat 或 readdir 会盖住。 */
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  poke(obr::proc::path(home), count);
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
-/* 目录项里的 . 和 .. 不能再进去。操作数即使是 . 也不在这里丢。 */
 deRfun isDot(long addr, long count): long {
   if (count == 1L && u8(addr) == 46L) {
     return 1L;
@@ -210,7 +186,6 @@ deRfun isDot(long addr, long count): long {
   return 0L;
 }
 
-/* 种类 2 是目录，4 是设备目录，6 是内存目录。 */
 deRfun isDir(long kind): long {
   if (kind == 2L || kind == 4L || kind == 6L) {
     return 1L;
@@ -218,7 +193,6 @@ deRfun isDir(long kind): long {
   return 0L;
 }
 
-/* 父路径正好以 / 结尾就不再加。拼出来超过 8192 个八位组则失败。 */
 deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
   if (nameLen < 1L) {
     return -1L;
@@ -233,13 +207,12 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   }
   obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
-    memory::storeOctet(47L, dest + parentLen * 8L);
+    obr::oct::put(dest + parentLen * 8L, 0L, 47L);
   }
   obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
 }
 
-/* 正数向上取整。除数由调用方保证不是 0。 */
 deRfun blocksOf(long size, long block): long {
   if (size <= 0L || block <= 0L) {
     return 0L;
@@ -272,47 +245,55 @@ deRfun wanted(long detail, long depth, long dir): long {
   return 0L;
 }
 
-/* 一帧 16 个字。0 长度，1 阶段，2 目录下标，3 种类，4 自己的块数，
-   5 子项块数，6 深度，7 是不是目录，8 合计。阶段 0 刚到达，1 正在列孩子。 */
-deRfun boot(long frame, long len, long depth): void {
-  memory::store64(len, frame);
-  memory::store64(0L, frame + 64L);
-  memory::store64(0L, frame + 128L);
-  memory::store64(0L, frame + 320L);
-  memory::store64(depth, frame + 384L);
-  memory::store64(0L, frame + 448L);
+/* depthCap 小于 0 表示没有 -d。有 -d N 时 depthCap 是 N+1，更深的行不打印。 */
+deRfun showWanted(long detail, long depth, long dir, long depthCap): long {
+  if (wanted(detail, depth, dir) == 0L) {
+    return 0L;
+  }
+  if (depthCap >= 0L && depth > depthCap) {
+    return 0L;
+  }
+  return 1L;
 }
 
-/* 合计写回这一帧，按需要打印，再加到父帧。返回新的栈顶。写失败不再返回到走树。 */
-deRfun settle(long home, long paths, long frames, long sp, long detail, long* outAt): long {
+deRfun boot(long frame, long len, long depth): void {
+  poke(frame, len);
+  poke(frame + 64L, 0L);
+  poke(frame + 128L, 0L);
+  poke(frame + 320L, 0L);
+  poke(frame + 384L, depth);
+  poke(frame + 448L, 0L);
+}
+
+deRfun settle(long home, long paths, long frames, long sp, long detail, long depthCap, long* grand, long* failed): long {
   long frame = frames + sp * 1024L;
   long path = paths + sp * 65536L;
-  long pathLen = memory::load64(frame);
-  long own = memory::load64(frame + 256L);
-  long kids = memory::load64(frame + 320L);
-  long depth = memory::load64(frame + 384L);
-  long dir = memory::load64(frame + 448L);
+  long pathLen = peek(frame);
+  long own = peek(frame + 256L);
+  long kids = peek(frame + 320L);
+  long depth = peek(frame + 384L);
+  long dir = peek(frame + 448L);
   long total = own + kids;
-  memory::store64(total, frame + 512L);
-  if (wanted(detail, depth, dir) == 1L) {
-    if (showLine(home, outAt, total, path, pathLen) != 0L) {
-      finish(home, 1L);
-      return sp - 1L;
+  poke(frame + 512L, total);
+  if (showWanted(detail, depth, dir, depthCap) == 1L) {
+    if (showLine(home, total, path, pathLen) != 0L) {
+      *failed = 1L;
+      return -2L;
     }
   }
   if (sp > 0L) {
     long parent = frames + (sp - 1L) * 1024L;
-    long sum = memory::load64(parent + 320L);
-    memory::store64(sum + total, parent + 320L);
+    long sum = peek(parent + 320L);
+    poke(parent + 320L, sum + total);
+  } else {
+    *grand = *grand + total;
   }
   return sp - 1L;
 }
 
-/* 一个起点。路径槽每帧 65536 位，即 8192 个八位组。帧距 1024 位。
-   栈顶从 0 起，最深下标 31，是第 32 层。再深的名字不压栈。 */
-deRfun visit(long home, long paths, long frames, long names, long addr, long len, long detail, long block, long* outAt, long* failed): void {
+deRfun visit(long home, long paths, long frames, long names, long addr, long len, long detail, long block, long depthCap, long* grand, long* failed): void {
   if (len < 0L || len > 8192L) {
-    writeErr(home, "du: path too long\n");
+    writeErr("du: path too long\n");
     *failed = 1L;
     return;
   }
@@ -322,9 +303,9 @@ deRfun visit(long home, long paths, long frames, long names, long addr, long len
   while (sp >= 0L) {
     long frame = frames + sp * 1024L;
     long path = paths + sp * 65536L;
-    long pathLen = memory::load64(frame);
-    long phase = memory::load64(frame + 64L);
-    long depth = memory::load64(frame + 384L);
+    long pathLen = peek(frame);
+    long phase = peek(frame + 64L);
+    long depth = peek(frame + 384L);
     if (phase == 0L) {
       plant(home, path, pathLen);
       if (obr::proc::stat(home) != 0L) {
@@ -335,49 +316,73 @@ deRfun visit(long home, long paths, long frames, long names, long addr, long len
         long kind = obr::proc::slot(home, 128L);
         long size = obr::proc::slot(home, 192L);
         long dir = isDir(kind);
-        memory::store64(kind, frame + 192L);
-        memory::store64(blocksOf(size, block), frame + 256L);
-        memory::store64(dir, frame + 448L);
+        poke(frame + 192L, kind);
+        poke(frame + 256L, blocksOf(size, block));
+        poke(frame + 448L, dir);
         if (dir == 1L) {
-          memory::store64(1L, frame + 64L);
-          memory::store64(0L, frame + 128L);
-          memory::store64(0L, frame + 320L);
+          poke(frame + 64L, 1L);
+          poke(frame + 128L, 0L);
+          poke(frame + 320L, 0L);
         } else {
-          sp = settle(home, paths, frames, sp, detail, outAt);
+          long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
+          if (next < -1L) {
+            return;
+          }
+          sp = next;
         }
       }
     } else if (phase == 1L) {
       plant(home, path, pathLen);
-      long dent = memory::load64(frame + 128L);
+      long dent = peek(frame + 128L);
       long listed = obr::proc::readdir(home, dent, 512L);
       if (listed == 2L) {
-        sp = settle(home, paths, frames, sp, detail, outAt);
+        long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
+        if (next < -1L) {
+          return;
+        }
+        sp = next;
       } else if (listed != 0L) {
         note(home, "du: ", path, pathLen, ": cannot read\n");
         *failed = 1L;
-        sp = settle(home, paths, frames, sp, detail, outAt);
+        long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
+        if (next < -1L) {
+          return;
+        }
+        sp = next;
       } else {
         long nameLen = obr::proc::slot(home, 256L);
         if (nameLen == 0L) {
-          sp = settle(home, paths, frames, sp, detail, outAt);
+          long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
+          if (next < -1L) {
+            return;
+          }
+          sp = next;
         } else if (nameLen < 0L || nameLen > 512L) {
           note(home, "du: ", path, pathLen, ": cannot read\n");
           *failed = 1L;
-          sp = settle(home, paths, frames, sp, detail, outAt);
+          long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
+          if (next < -1L) {
+            return;
+          }
+          sp = next;
         } else {
           obr::oct::copy(obr::proc::bytes(home), names, nameLen);
-          memory::store64(dent + 1L, frame + 128L);
+          poke(frame + 128L, dent + 1L);
           if (isDot(names, nameLen) == 0L) {
             if (depth >= 32L) {
-              writeErr(home, "du: too deep\n");
+              writeErr("du: too deep\n");
               *failed = 1L;
-              sp = settle(home, paths, frames, sp, detail, outAt);
+              long next = settle(home, paths, frames, sp, detail, depthCap, grand, failed);
+              if (next < -1L) {
+                return;
+              }
+              sp = next;
             } else {
               long child = sp + 1L;
               long childPath = paths + child * 65536L;
               long childLen = joinPath(path, pathLen, names, nameLen, childPath);
               if (childLen < 0L) {
-                writeErr(home, "du: path too long\n");
+                writeErr("du: path too long\n");
                 *failed = 1L;
               } else {
                 boot(frames + child * 1024L, childLen, depth + 1L);
@@ -393,63 +398,112 @@ deRfun visit(long home, long paths, long frames, long names, long addr, long len
   }
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
+deRfun showTotal(long home, long total): long {
+  if (putNum(home, total) != 0L) {
+    writeErr("du: write error\n");
+    return 1L;
+  }
+  if (obr::print::text(home, "\ttotal\n") != 0L) {
+    writeErr("du: write error\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun plantArg(string text, long dest): long {
+  return obr::text::encode(dest, 8192L, text);
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  boolean options = true;
   long detail = 0L;
   long block = 512L;
-  long index = 1L;
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      /* 97 是 a，107 是 k，115 是 s。后写的 a 或 s 盖住先写的。 */
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 97L) {
-          detail = 1L;
-        } else if (bit == 107L) {
-          block = 1024L;
-        } else if (bit == 115L) {
-          detail = 2L;
-        } else {
-          writeErr(home, "du: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
+  long depthCap = -1L;
+  long doTotal = 0L;
+  while (index < count && options) {
+    string word = take(args, index);
+    if (word == "--") {
+      index = index + 1;
+      options = false;
+    } else if (word == "-h" || word == "--help") {
+      return usage(0L);
+    } else if (word == "-a") {
+      detail = 1L;
+      index = index + 1;
+    } else if (word == "-s") {
+      detail = 2L;
+      index = index + 1;
+    } else if (word == "-k") {
+      block = 1024L;
+      index = index + 1;
+    } else if (word == "-b") {
+      block = 1L;
+      index = index + 1;
+    } else if (word == "-c") {
+      doTotal = 1L;
+      index = index + 1;
+    } else if (word == "-B" || word == "-d") {
+      if (index + 1 >= count) {
+        writeErr("du: invalid option\n");
+        return stop(1L);
       }
-      index = index + 1L;
+      long value = digits(take(args, index + 1));
+      if (word == "-B") {
+        if (value < 1L) {
+          writeErr("du: invalid option\n");
+          return stop(1L);
+        }
+        block = value;
+      } else {
+        if (value < 0L) {
+          writeErr("du: invalid option\n");
+          return stop(1L);
+        }
+        depthCap = value + 1L;
+      }
+      index = index + 2;
+    } else if (isOption(word)) {
+      writeErr("du: invalid option\n");
+      return stop(1L);
     } else {
-      ended = 1L;
+      options = false;
     }
   }
-  /* 32 条路径，每条 8192 个八位组。帧 32 个。名字缓冲 512 个八位组。
-     alloc 的长度是位。 */
+  long home = obr::proc::home();
   long paths = obr::proc::alloc(home, 32L * 65536L);
   long frames = obr::proc::alloc(home, 32L * 1024L);
   long names = obr::proc::alloc(home, 512L * 8L);
-  if (paths == 0L || frames == 0L || names == 0L) {
-    writeErr(home, "du: out of memory\n");
-    return finish(home, 1L);
+  long scratch = obr::proc::alloc(home, 8192L * 8L);
+  if (paths == 0L || frames == 0L || names == 0L || scratch == 0L) {
+    writeErr("du: out of memory\n");
+    return stop(1L);
   }
-  long outAt = 0L;
+  long grand = 0L;
   long failed = 0L;
   if (index >= count) {
-    memory::storeOctet(46L, names);
-    visit(home, paths, frames, names, names, 1L, detail, block, &outAt, &failed);
+    obr::oct::put(names, 0L, 46L);
+    visit(home, paths, frames, names, names, 1L, detail, block, depthCap, &grand, &failed);
   } else {
     while (index < count) {
-      visit(home, paths, frames, names, argPtr(home, index), argLen(home, index), detail, block, &outAt, &failed);
-      index = index + 1L;
+      long len = plantArg(take(args, index), scratch);
+      if (len < 0L) {
+        writeErr("du: path too long\n");
+        failed = 1L;
+      } else {
+        visit(home, paths, frames, names, scratch, len, detail, block, depthCap, &grand, &failed);
+      }
+      index = index + 1;
+    }
+  }
+  if (doTotal == 1L) {
+    if (showTotal(home, grand) != 0L) {
+      return stop(1L);
     }
   }
   if (failed != 0L) {
-    return finish(home, 1L);
+    return stop(1L);
   }
-  return finish(home, 0L);
+  return stop(0L);
 }

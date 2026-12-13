@@ -1,6 +1,6 @@
 # 网卡驱动
 
-网卡硬件在 `ZerOS-PRO/Hardware/Nic/`，设备协议是 [ZNC1](../../Documents/Protocol/PhysicalHardware/Nic/ZNC1.md)。
+网卡硬件在 `ZerOS-PRO/Hardware/Nic/`，设备协议是 [ZNC2（重写目标，非当前实现声明）](../../Documents/Protocol/PhysicalHardware/Nic/ZNC2.md)。
 
 扩展口只能由监督核访问，所以核心驱动不能做成 `/kernel/drv` 里的客核心任务。这里分成两份产物：
 
@@ -29,7 +29,7 @@
 
 ## 初版网络协议栈
 
-`net.mr` / `net.obr` 做 Ethernet II、ARP、IPv4（固定 20 字节头）、ICMP echo 和单数据报 UDP，不新增内核服务、不改 41–45 的 ABI。命令和 `/app/netecho` 静态链接 `net.obr + niclib.obr + obr.print.obr`，不依赖新的 `.zdll`。
+`net.mr` / `net.obr` 做 Ethernet II、ARP、IPv4（固定 20 字节头）、ICMP echo 和单数据报 UDP，不新增内核服务、不改 41–45 的 ABI。命令和 `/app/netecho` 静态链接 `net.obr + niclib.obr + obr.sys.print.obr`，不依赖新的 `.zdll`。
 
 配置在 `/etc/network.conf`，由 `provision.mjs` 仅在文件不存在时写入：
 
@@ -131,7 +131,7 @@ node "$ZEROS_DEV_ROOT/Debug/nic/frame-check.mjs"
 
 `node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs` 会把 `niccore.obr` 链接进 `/kernel/start`，并把 `niclib.obr` 编成 `/lib/nic.zdll`。用户程序写 `import nic;`，并写 `#DYN`，由操作系统在进入 `main` 之前装入 `/lib/nic.zdll`。
 
-`ip`/`arp`/`ping` 和 `/app/netecho` 由默认全量构建和 `Toolchain/Build/Plan.mjs` 自动追加 `net.obr`、`niclib.obr` 和 `obr.print.obr`，不需要手工改命令源。默认构建只保留 `/lib/nic.zdll` 和 `/drivers/nic-v1.zo`，不再生成 `nicflat.zdll` 或 `nic-v2.zo`。
+`ip`/`arp`/`ping` 和 `/app/netecho` 由默认全量构建和 `Toolchain/Build/Plan.mjs` 自动追加 `net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不需要手工改命令源。默认构建只保留 `/lib/nic.zdll` 和 `/drivers/nic-v1.zo`，不再生成 `nicflat.zdll` 或 `nic-v2.zo`。
 
 Rust 侧：
 

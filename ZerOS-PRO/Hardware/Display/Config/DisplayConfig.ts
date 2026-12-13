@@ -4,6 +4,8 @@
  *       固定常量与 ZDP1 一致。默认 640×480、60 Hz 只属于这一份官方实现，
  *       并与显示器驱动 panel::defaultWidth、panel::defaultHeight 相同。
  *       运行时的 /boot/display 不是源码，缺文件时才按这一档生成。
+ *       四个八位组是小端宽、小端高。后面可以再有一个模式字节：0 固定档，1 跟随窗口。
+ *       没有这个字节的旧文件仍是固定档。auto 不是另一档默认宽高。
  */
 
 export namespace ZerOS {

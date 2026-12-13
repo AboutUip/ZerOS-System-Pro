@@ -174,7 +174,7 @@ for (const [name, actual, expected] of invariants) {
   if (actual !== expected) fail(`${name}: ${String(actual)} != ${String(expected)}`);
 }
 
-/* P2b-1 BringupSpec：非 MachineSpec /2，独立 schema + TrapCtl 字段。 */
+/* BringupSpec：非 MachineSpec /2，独立 schema + TrapCtl 字段。 */
 const bringupPath = path.join(repoRoot, "ZerOS-PRO/Hardware/Machine/BringupSpec.json");
 if (!fs.existsSync(bringupPath)) {
   fail("缺少 BringupSpec.json");

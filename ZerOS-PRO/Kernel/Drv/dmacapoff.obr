@@ -1,0 +1,41 @@
+/* 只读 ZBAR1 CAP_LIST_OFF，把原始 32 位字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，CAP_LIST_OFF 不读，调用方的指针也不写。
+   对得上时按字节偏移 28 读一次 32 位。这个偏移不是 BAR_COUNT 的 24，也不是 CAP_LIST_LEN 的 32。
+   读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。
+   公布的原词是 52。52 是能力项区起点，也就是 0x034。函数留下设备读到的整词。存成 0 就和这台设备不符。
+   这一只只读。头上除了 RESET_CTRL 和 ERROR，写进去的字会被设备丢掉，所以宿主写下的 7 不会变成后来读到的字。
+   不写寄存器，不复位，不提交，不打开使能，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmacapoff;
+
+/* CAP_LIST_OFF 是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   掩码用在这次已经读出的值上，不再次访问寄存器。 */
+private deRfun dmacapoffLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 字节偏移乘上相邻八位组的位距，再加到公布的窗口位址上。
+   位址只用 DmaidMmio::BarBase。不另选一个基址。 */
+private deRfun dmacapoffAt(long byteOffset): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmacapoffLoad(base + byteOffset * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。身份写进自己的局部字，不写调用方的指针。CAP_LIST_OFF 不读。
+   (2) 只读偏移 28 这一只 32 位字。
+   (3) 原样交给调用方，返回 Ok。不写设备。 */
+deRfun dmacapoffRead(long* at): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmacapoffResult::Closed;
+  }
+  long word = dmacapoffAt((long)DmacapoffReg::CapListOff);
+  *at = word;
+  return (long)DmacapoffResult::Ok;
+}

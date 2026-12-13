@@ -1,0 +1,114 @@
+/* 只处理派生时的装入、标准流继承和提交。退出、信号和等待不在这里处理。 */
+import user;
+import machine;
+import proc;
+import fd;
+import cpu;
+import loader;
+import memory;
+import vfs;
+import terminals;
+import guestsvc;
+import park;
+import board;
+import obr.sys.os;
+
+/* 把父任务的标准参数块抄到子任务。布局见 Resource/Bin/arg.obr：
+   0 个数、+64 环境数、+256 长度表、+16640 参数字节；整段 213248 位。 */
+deRfun userCopyArgs(long fromHome, long toHome): void {
+  memory::move(toHome + MachineWindowArgBlockBits, fromHome + MachineWindowArgBlockBits, 213248L / 8L);
+}
+
+deRfun userInstallStdio(long table, long consoleNode): void {
+  long source = fdOpenNode(table, consoleNode, 1L);
+  if (source < 0L) {
+    return;
+  }
+  fdDup2(table, source, 0L);
+  fdDup2(table, source, 1L);
+  fdDup2(table, source, 2L);
+  fdClose(table, source);
+}
+
+/* hold 为 1 时先不 schedule。调用方改完凭证、交完控制台后再让子任务跑。 */
+deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, long hold): long {
+  long parent = procByCore(caller);
+  if (parent < 1L) {
+    return -3L;
+  }
+  /* 路径是计数串而非 C 串。先判长度字和完整正文，再向 NAS 发请求。 */
+  if (pathAt % 8L != 0L || procUserAccessOk(parent, pathAt / 8L, 8L) == 0L) {
+    return -14L;
+  }
+  long length = memory::load64(pathAt);
+  if (length < 1L || length > 512L || procUserAccessOk(parent, pathAt / 8L, 9L + length) == 0L) {
+    return -22L;
+  }
+  memory::storeOctet(0L, pathAt + 64L + length * 8L);
+  long node = vfsLookupUser(pathAt / 8L + 8L);
+  if (node >= 0L && vfsPermit(node, procEuid(parent), procEgid(parent), procCapsEffective(parent), 1L) != 0L) {
+    return -13L;
+  }
+  if (core < 0L) {
+    core = 4L;
+    while (core < 8L && procByCore(core) != 0L) {
+      core = core + 1L;
+    }
+  }
+  if (core < 4L || core >= 8L || procByCore(core) != 0L) {
+    return -16L;
+  }
+  /* 2/1：host/guest online 模型没把核心列为用户 CPU 时，不落任务。 */
+  if (cpuOnline(core) != 1L) {
+    return -16L;
+  }
+  long size = 0L;
+  long status = loaderInstall(core, pathAt, &size);
+  if (status != 0L) {
+    /* spawn 失败必须是负 errno；NAS/loader 有正数错误码，调用方按 pid 用时会把它们当成功。 */
+    return status > 0L ? 0L - status : status;
+  }
+  /* ZZAP 文本 install 会把 bound 清成 0；照 start 对 core 3 的做法重划，
+     否则 childHome、argv 指针和写缓冲都会落在窗口外（Write 返回 EFAULT）。 */
+  obr::os::bound(core, loaderArena(core), loaderSlot());
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    obr::os::release(core);
+    return table;
+  }
+  long parentTable = procFdTable(parent);
+  if (stdIn < 0L || stdOut < 0L) { userInstallStdio(table, 11L); }
+  if ((stdIn >= 0L && fdTransfer(parentTable, stdIn, table, 0L) < 0L)
+      || (stdOut >= 0L && fdTransfer(parentTable, stdOut, table, 1L) < 0L)
+      || fdTransfer(parentTable, 2L, table, 2L) < 0L) {
+    fdTableFree(table);
+    obr::os::release(core);
+    return -9L;
+  }
+  long childHome = query(1L, 8L, core);
+  userCopyArgs(userHome(caller), childHome);
+  long child = procSpawn(parent, core, table);
+  if (child < 0L) {
+    fdTableFree(table);
+    obr::os::release(core);
+    return child;
+  }
+  /* 只取实际匹配节点的文件能力，不能按最后一个路径分量借用另一文件的能力。 */
+  long binNode = node;
+  if (binNode >= 0L) {
+    long fileCaps = vfsFileCaps(binNode);
+    if (fileCaps != 0L) {
+      long bounding = procCapsBounding(child);
+      long granted = fileCaps & bounding;
+      procSetCaps(child, granted, granted);
+    }
+  }
+  terminalInherit(child, parent);
+  guestReset(child);
+  parkForget(core);
+  if (hold == 0L) {
+    obr::os::schedule(core);
+  }
+  return child;
+}
+

@@ -1,12 +1,13 @@
 /* 静态表填完之后的自检。填充在 Node.obr 的 vfsInitFill，失败码与原来的 vfsInit 后半相同。 */
 import vfs;
+import console;
 import Share;
 import memory;
 
 deRfun vfsInit(): long {
   vfsInitFill();
-  /* 静态节点止于 288。此后查找不再扫到 512；pts 按号命中，不进这条扫描。 */
-  vfsScanEnd(2L, 289L);
+  /* 静态节点止于 293。此后查找不再扫到 512；pts 按号命中，不进这条扫描。 */
+  vfsScanEnd(2L, 294L);
   if (vfsLookup("/bin/echo") != 2L) {
     return -1L;
   }
@@ -149,7 +150,7 @@ deRfun vfsInit(): long {
   if (vfsLookup("/etc/issue") != 282L || vfsLookup("/bin/getty") != 283L) {
     return -31L;
   }
-  if (vfsLookup("/var/run/utmp") != 287L || vfsKind(287L) != 7L || vfsSize(287L) != 448L) {
+  if (vfsLookup("/var/run/utmp") != 287L || vfsKind(287L) != 7L || vfsSize(287L) != ConsoleCapacity * 56L) {
     return -32L;
   }
   if (vfsLookup("/var/log/wtmp") != 288L || vfsKind(288L) != 7L || vfsSize(288L) != 12288L) {

@@ -1,4 +1,4 @@
-/* P2a per-process fd table + 全局 OFD 表。fd 表按进程分配；OFD refcount 由 dup/fork 共享。 */
+/* per-process fd table + 全局 OFD 表。fd 表按进程分配；OFD refcount 由 dup/fork 共享。 */
 struct FdEntry {
   long used;
   long node;
@@ -12,6 +12,12 @@ deRfun fdTableAlloc(): long;
 deRfun fdTableFree(long table): long;
 deRfun fdFork(long parent, long child): long;
 deRfun fdOpenNode(long table, long node, long flags): long;
+deRfun ofdAlloc(long node, long flags, long pipeId): long;
+deRfun ofdPut(long ofd): long;
+deRfun fdTakeSlot(long table, long ofd): long;
+deRfun fdNas(long ofd): long;
+deRfun fdNasSet(long ofd, long handle): void;
+deRfun fdNasOf(long table, long fd): long;
 /* pty master/slave：role 1 = master、2 = slave；ptyId 是 ptty 槽。 */
 deRfun fdOpenPty(long table, long node, long flags, long ptyId, long role): long;
 deRfun fdPty(long table, long fd, long role): long;

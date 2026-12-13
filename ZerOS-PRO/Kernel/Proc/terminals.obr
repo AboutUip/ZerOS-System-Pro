@@ -1,0 +1,203 @@
+/* 虚拟终端会话。仅在壳主动调用 110 的停核边界换入另一进程；
+   保留每个进程的内存、寄存器、描述符和凭证，不抄行缓冲或屏幕像素。 */
+import terminals;
+import console;
+import proc;
+import fd;
+import session;
+import user;
+import loader;
+import guestsvc;
+import handoff;
+import memory;
+import obr.sys.os;
+import obr.text.text;
+
+/* MachineLayout.TaskPoolOriginBits..TaskPoolLimitBits，按 4 KiB 页向下对齐。
+   每块必须覆盖编译器堆末端；分配失败时不碰正在运行的壳。 */
+import machine;
+const long TerminalCpu = 3L;
+
+deRfun terminalSpan(): long {
+  return (MachineTaskPoolLimitBits - MachineTaskPoolOriginBits) / ConsoleCapacity / 32768L * 32768L;
+}
+deRfun terminalBase(long slot): long {
+  if (slot == 0L) { return loaderArena(TerminalCpu); }
+  return MachineTaskPoolOriginBits + (slot - 1L) * terminalSpan();
+}
+deRfun terminalPids(): array[long] {
+  static array[long] owners = new array[long](ConsoleCapacity);
+  return owners;
+}
+deRfun terminalRoutes(): array[long] {
+  static array[long] routes = new array[long](513);
+  return routes;
+}
+deRfun terminalOf(long pid): long {
+  if (pid <= 0L || pid > 512L) { return 0L; }
+  return terminalRoutes()[pid];
+}
+deRfun terminalInherit(long pid, long parent): void {
+  terminalRoutes()[pid] = terminalOf(parent);
+}
+deRfun terminalIsShell(long pid): boolean {
+  return pid > 0L && terminalPids()[terminalOf(pid)] == pid;
+}
+
+/* 交给子任务之前，记住原来的壳。子任务退出时还回去，不再另起一个 root 壳。 */
+deRfun terminalSaved(): array[long] {
+  static array[long] saved = new array[long](ConsoleCapacity);
+  return saved;
+}
+
+/* 调用者是当前壳，或当前壳的子进程。child 必须是调用者刚派生的。 */
+deRfun terminalHandoff(long caller, long child): long {
+  if (caller < 1L || child < 1L || procPpid(child) != caller || procState(child) != 1L) {
+    return -1L;
+  }
+  long slot = terminalOf(caller);
+  long shell = terminalPids()[slot];
+  if (shell != caller && shell != procPpid(caller)) {
+    return -1L;
+  }
+  if (terminalSaved()[slot] == 0L) {
+    terminalSaved()[slot] = shell;
+  }
+  terminalPids()[slot] = child;
+  terminalRoutes()[child] = slot;
+  procSetCtty(child, 11L);
+  procSetPgid(child, child);
+  consoleRoute(slot);
+  consoleSetFg(child);
+  return 0L;
+}
+
+deRfun terminalCreate(long slot, long parent): long {
+  if (terminalSpan() < MachineUserSpanBits) { return -12L; }
+  long size = 0L;
+  long status = loaderReadString("/os/sh", &size);
+  if (status != 0L) { return status < 0L ? status : -8L; }
+  if (parent == 0L) { memory::store64(32L, FirmwareStage); }
+  long table = fdTableAlloc();
+  if (table < 0L) { return table; }
+  long source = fdOpenNode(table, 11L, 2L);
+  if (source < 0L || fdDup2(table, source, 0L) < 0L || fdDup2(table, source, 1L) < 0L
+      || fdDup2(table, source, 2L) < 0L) {
+    fdTableFree(table);
+    return -9L;
+  }
+  fdClose(table, source);
+  long base = terminalBase(slot);
+  status = loaderPrepareAt(TerminalCpu, size, base, terminalSpan());
+  if (status != 0L) {
+    fdTableFree(table);
+    return status < 0L ? status : -8L;
+  }
+  long args = base + MachineWindowArgBlockBits;
+  memory::store64(1L, args);
+  memory::store64(0L, args + 64L);
+  memory::store64(6L, args + 256L);
+  obr::text::encode(args + 16640L, 6L, "/os/sh");
+  long pid = procSpawn(parent, TerminalCpu, table);
+  if (pid < 1L) {
+    fdTableFree(table);
+    return pid;
+  }
+  if (parent == 0L) { procSetCaps(pid, procRootCaps(), procRootCaps()); }
+  guestReset(pid);
+  procSetCtty(pid, 11L);
+  procSetPgid(pid, pid);
+  long registered = sessionTerminal(pid, procUid(pid), 11L, pid);
+  if (registered < 0L) {
+    procExit(pid, 1L);
+    procWaitFor(parent, pid);
+    return registered;
+  }
+  terminalPids()[slot] = pid;
+  terminalRoutes()[pid] = slot;
+  consoleRoute(slot);
+  consoleReset();
+  consoleSetFg(pid);
+  consoleSetOwner(pid);
+  consoleEnsure();
+  return pid;
+}
+
+deRfun terminalBoot(): long {
+  return terminalCreate(0L, 0L);
+}
+
+deRfun terminalRestore(long slot): void {
+  long pid = terminalPids()[slot];
+  obr::os::bound(TerminalCpu, terminalBase(slot), terminalSpan());
+  obr::os::restore(TerminalCpu, slot);
+  procBindCore(pid, TerminalCpu);
+  obr::os::pass(TerminalCpu, pid);
+}
+
+deRfun terminalShow(long slot): void {
+  consoleVisible(slot);
+  consoleRoute(slot);
+  consoleEnsure();
+  consoleRepaint();
+  consoleFeed();
+  obr::os::schedule(TerminalCpu);
+}
+
+/* 只允许当前壳以自己的身份换到 /os/sh。路径由调用方传入并按计数串逐字核对。 */
+deRfun terminalSwitch(long caller, long path): long {
+  long from = consoleVisible(-1L);
+  long pid = terminalPids()[from];
+  if (caller != TerminalCpu || pid != procByCore(caller) || path != userHome(caller) + 16384L) {
+    return -1L;
+  }
+  string image = "/os/sh";
+  if (memory::load64(path) != (long)length(image)) { return -22L; }
+  long i = 0L;
+  while (i < (long)length(image)) {
+    if (memory::loadOctet(path + 64L + i * 8L) != (long)image[i]) { return -22L; }
+    i = i + 1L;
+  }
+  long to = (from + 1L) % ConsoleCapacity;
+  obr::os::capture(caller, from);
+  procBindCore(pid, -1L);
+  if (terminalPids()[to] == 0L) {
+    long child = terminalCreate(to, pid);
+    if (child < 1L) {
+      obr::os::bound(caller, terminalBase(from), terminalSpan());
+      obr::os::restore(caller, from);
+      procBindCore(pid, caller);
+      return child;
+    }
+  } else {
+    terminalRestore(to);
+  }
+  terminalShow(to);
+  return userBlocked();
+}
+
+deRfun terminalExit(long pid): void {
+  if (!terminalIsShell(pid)) { return; }
+  long slot = terminalOf(pid);
+  long prev = terminalSaved()[slot];
+  terminalPids()[slot] = 0L;
+  /* 登录交过来的壳退出后，把控制台还给原来的壳。原来的壳还在等 login。 */
+  if (prev > 0L && prev != pid && procState(prev) == 1L) {
+    terminalSaved()[slot] = 0L;
+    terminalPids()[slot] = prev;
+    consoleRoute(slot);
+    consoleSetFg(prev);
+    consoleSetOwner(prev);
+    return;
+  }
+  /* 该壳的派生者在换台系统调用中，并不会另外 wait。不能让退出的壳永久占用 PID。 */
+  procWaitFor(procPpid(pid), pid);
+  long next = (slot + 1L) % ConsoleCapacity;
+  while (next != slot && terminalPids()[next] == 0L) { next = (next + 1L) % ConsoleCapacity; }
+  if (next == slot) {
+    if (terminalCreate(slot, 0L) < 1L) { return; }
+  } else {
+    terminalRestore(next);
+  }
+  terminalShow(next);
+}

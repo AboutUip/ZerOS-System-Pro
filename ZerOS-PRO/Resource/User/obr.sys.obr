@@ -1,16 +1,16 @@
-/* P2a 用户态库实现。所有指针在 ABI 边界都是字节地址：
+/* 用户态库实现。所有指针在 ABI 边界都是字节地址：
    编译器/程序内部用位地址，除以 8 后交给内核。 */
 import memory;
 import board;
-import obr.os;
-import obr.text;
+import obr.sys.os;
+import obr.text.text;
 
 deRfun obr::sys::home(): long {
   return query(1L, 8L, obr::os::core());
 }
 
 /* 用户帧 = ADR-002 的 256 B TrapFrame：16 GPR + 5 metadata + reserved + hw。
-   rax 是 syscall 号/返回，参数在 rdi/rsi/rdx/r10/r8/r9；svc(16) 是 P2a 过渡运输。 */
+   rax 是 syscall 号/返回，参数在 rdi/rsi/rdx/r10/r8/r9；svc(16) 是 过渡运输。 */
 deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   long h = obr::sys::home();
   memory::store64(nr, h);

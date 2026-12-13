@@ -1,0 +1,124 @@
+/* 沙盒替身。只和 fd-extend.obr 一起编，不是库，也不进客根。
+   真实部署里打开由 obr.sys 的 invoke 发出系统调用 6。这里不发。
+   号码是 6，第二个参数不是 0 也不是 1，并且后四个参数都是 0 时，才接受这次打开。
+   别的号码不是这次调用。第二个参数是 0 的是 open，第二个参数是 1 的是 make，也不是。
+   home 用 67108864，字节区落在映像外面，也落在编译器栈前面。
+   每次取字节区时先把开头八个八位组写成 255。库必须自己写下路径和结尾的 0。
+   没写结尾的 0 时，读到的仍是 255，这一次不是该路径。
+   extend("new") 读到 110、101、119、0，交回 5。交回 0 则例子失败。
+   extend("a") 读到 97、0，交回 0。交回 5 则例子失败。0 不抛。
+   extend("") 只读到 0，交回 -22。
+   extend("missing") 读到 109、105、115、115、105、110、103、0，交回 -2。
+   extend("long") 读到 108、111、110、103、0，交回 -36。词本身不在这里拒绝。
+   extend("full") 读到 102、117、108、108、0，交回 -28。
+   extend("deny") 读到 100、101、110、121、0，交回 -13。
+   七次都按路径对上之后，位地址 67240448 的八位组是 7。
+   路径对不上，或调用形状不对，就交回一个让这一例失败的数。
+   前两例等的是描述符，失败时分别交回 0 和 5。
+   后五例等的是抛出，失败时交回 0，库不抛。
+   真实 obr.sys、obr.proc.proc 和 obr.text.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.proc.proc;
+import obr.sys;
+import memory;
+
+deRfun obr::proc::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::proc::bytes(long home): long {
+  /* 和库头一样：读写字节的起点是 home + 131072。
+     先铺 255，空路径只写下 0 才能被看出来。已有的 0 不算库写下的。 */
+  long bits = home + 131072L;
+  long index = 0L;
+  while (index < 8L) {
+    memory::storeOctet(255L, bits + index * 8L);
+    index = index + 1L;
+  }
+  return bits;
+}
+
+deRfun fdExtendUnit(long byteAddress, long index): long {
+  /* 字节地址乘 8 是位地址。相邻八位组隔 8 位。大于 127 的补码加 256。 */
+  long value = memory::loadOctet(byteAddress * 8L + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun fdExtendMiss(long step): long {
+  /* 不是这一次调用。前两例等描述符，分别交回 0 和 5，例子对不上。
+     后五例等抛出，交回 0，库把它当成描述符，不抛。 */
+  if (step == 0L) {
+    return 0L;
+  }
+  if (step == 1L) {
+    return 5L;
+  }
+  return 0L;
+}
+
+deRfun fdExtendSaw(long step): void {
+  /* 七次路径都对上之后，这里是 7。库若没把 long 送进来，这里到不了 7。
+     位地址在字节区开头之后，仍在编译器栈前面。 */
+  memory::storeOctet(step, 67240448L);
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 第一次执行到这里才从第 0 例开始。七次调用按例子的顺序走。 */
+  static long step = 0L;
+  /* 不是 6，或第二个参数是 0 或 1，或后四个参数不是 0。不读路径。
+     第二个参数是 0 的是 open，第二个参数是 1 的是 make，都不是这次打开。 */
+  if (nr != 6L || a1 == 0L || a1 == 1L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return fdExtendMiss(step);
+  }
+  if (a1 != 3L) {
+    return fdExtendMiss(step);
+  }
+  if (step == 0L && fdExtendUnit(a0, 0L) == 110L && fdExtendUnit(a0, 1L) == 101L && fdExtendUnit(a0, 2L) == 119L && fdExtendUnit(a0, 3L) == 0L) {
+    /* new：110、101、119 然后 0。描述符是 5。0 会让这一例失败。 */
+    step = 1L;
+    fdExtendSaw(step);
+    return 5L;
+  }
+  if (step == 1L && fdExtendUnit(a0, 0L) == 97L && fdExtendUnit(a0, 1L) == 0L) {
+    /* a：97 然后 0。描述符是 0。5 会让这一例失败。0 不抛。 */
+    step = 2L;
+    fdExtendSaw(step);
+    return 0L;
+  }
+  if (step == 2L && fdExtendUnit(a0, 0L) == 0L) {
+    /* 空路径只有结尾的 0。交回 -22。 */
+    step = 3L;
+    fdExtendSaw(step);
+    return -22L;
+  }
+  if (step == 3L && fdExtendUnit(a0, 0L) == 109L && fdExtendUnit(a0, 1L) == 105L && fdExtendUnit(a0, 2L) == 115L && fdExtendUnit(a0, 3L) == 115L && fdExtendUnit(a0, 4L) == 105L && fdExtendUnit(a0, 5L) == 110L && fdExtendUnit(a0, 6L) == 103L && fdExtendUnit(a0, 7L) == 0L) {
+    /* missing。交回 -2。 */
+    step = 4L;
+    fdExtendSaw(step);
+    return -2L;
+  }
+  if (step == 4L && fdExtendUnit(a0, 0L) == 108L && fdExtendUnit(a0, 1L) == 111L && fdExtendUnit(a0, 2L) == 110L && fdExtendUnit(a0, 3L) == 103L && fdExtendUnit(a0, 4L) == 0L) {
+    /* long。交回 -36。这四个八位组必须已经写下。 */
+    step = 5L;
+    fdExtendSaw(step);
+    return -36L;
+  }
+  if (step == 5L && fdExtendUnit(a0, 0L) == 102L && fdExtendUnit(a0, 1L) == 117L && fdExtendUnit(a0, 2L) == 108L && fdExtendUnit(a0, 3L) == 108L && fdExtendUnit(a0, 4L) == 0L) {
+    /* full。交回 -28。 */
+    step = 6L;
+    fdExtendSaw(step);
+    return -28L;
+  }
+  if (step == 6L && fdExtendUnit(a0, 0L) == 100L && fdExtendUnit(a0, 1L) == 101L && fdExtendUnit(a0, 2L) == 110L && fdExtendUnit(a0, 3L) == 121L && fdExtendUnit(a0, 4L) == 0L) {
+    /* deny。交回 -13。 */
+    step = 7L;
+    fdExtendSaw(step);
+    return -13L;
+  }
+  return fdExtendMiss(step);
+}

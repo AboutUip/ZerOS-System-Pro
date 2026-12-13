@@ -1,0 +1,162 @@
+/* 窗口、标签和缓冲区的生命周期。关闭窗口不等于删除文档；
+   未写的隐藏文档仍参与最后一次退出检查。 */
+import editor;
+import memory;
+
+deRfun label(Document* d): string { return d.path == "" ? "[No Name]" : d.path; }
+deRfun bufferId(Vim* v, Document* d): int {
+  for (int i = 0; i < length(v.docs); i++) { if (v.docs[i] == d) { return i + 1; } }
+  return 0;
+}
+deRfun focus(Vim* v, View* w): void {
+  v.win = w;
+  v.doc = w.doc;
+  normalize(v);
+}
+deRfun useDoc(Vim* v, Document* d): void {
+  if (d == null || d.closed || d == v.doc) { return; }
+  v.doc.lastX = v.win.x;
+  v.doc.lastY = v.win.y;
+  v.alternate = v.doc;
+  v.win.doc = d;
+  v.doc = d;
+  v.win.top = 0;
+  v.win.left = 0;
+  locate(v, d.lastY, d.lastX);
+}
+deRfun visibleCount(Vim* v, Document* d): int {
+  int n = 0;
+  for (View* w in v.views) { if (w.doc == d) { n++; } }
+  return n;
+}
+deRfun canLeave(Vim* v, boolean force): boolean {
+  if (!force && !v.opt.hidden && dirty(v.doc) && visibleCount(v, v.doc) == 1) {
+    problem(v, "E37: No write since last change (add ! to override)");
+    return false;
+  }
+  return true;
+}
+deRfun openDoc(Vim* v, string path, boolean force): boolean {
+  if (!canLeave(v, force)) { return false; }
+  string name = path == "" ? v.doc.path : absolute(v, path);
+  if (name != "" && name == v.doc.path) {
+    Document* fresh = readDoc(v, name, true);
+    if (fresh == null) { return false; }
+    fresh.readonly = v.doc.readonly;
+    int id = bufferId(v, v.doc);
+    v.docs[id - 1] = fresh;
+    v.doc.closed = true;
+    for (View* w in v.views) {
+      if (w.doc == v.doc) { w.doc = fresh; w.y = 0; w.x = 0; w.top = 0; }
+    }
+    focus(v, v.win);
+    return true;
+  }
+  for (Document* d in v.docs) {
+    if (!d.closed && name != "" && name == d.path) { useDoc(v, d); return true; }
+  }
+  Document* next = readDoc(v, name, true);
+  if (next == null) { return false; }
+  v.docs.push(next);
+  useDoc(v, next);
+  return true;
+}
+deRfun newView(Vim* v, boolean vertical, boolean tab): boolean {
+  long p = storage(sizeof(View));
+  if (p <= 0L) { problem(v, "E342: Out of memory"); return false; }
+  memory::repeat(p, 0L, sizeof(View) / 8L);
+  View* w = (View*)p;
+  if (v.win != null) {
+    w.y = v.win.y;
+    w.x = v.win.x;
+    w.goal = v.win.goal;
+    w.top = v.win.top;
+    w.tab = v.win.tab;
+  }
+  if (tab || v.tabs == 0) { v.tabs += 1; w.tab = v.tabs; }
+  w.doc = v.doc;
+  w.vertical = vertical;
+  v.views.push(w);
+  focus(v, w);
+  return true;
+}
+deRfun closeView(Vim* v, boolean force, boolean all): void {
+  if (all || length(v.views) == 1) {
+    for (Document* d in v.docs) {
+      if (!force && !d.closed && dirty(d)) { problem(v, "E37: No write since last change: " + label(d)); return; }
+    }
+    v.quit = true;
+    return;
+  }
+  if (!canLeave(v, force)) { return; }
+  int tab = v.win.tab;
+  int at = 0;
+  while (v.views[at] != v.win) { at++; }
+  for (int i = at; i + 1 < length(v.views); i++) { v.views[i] = v.views[i + 1]; }
+  v.views.pop();
+  for (View* w in v.views) { if (w.tab == tab) { focus(v, w); return; } }
+  for (View* w in v.views) { if (w.tab > tab) { w.tab -= 1; } }
+  v.tabs -= 1;
+  focus(v, v.views[low(at, length(v.views) - 1)]);
+}
+deRfun cycleView(Vim* v, int direction, boolean tabs): void {
+  int tab = v.win.tab;
+  if (tabs) { tab = (tab - 1 + direction + v.tabs) % v.tabs + 1; }
+  int i = 0;
+  int n = length(v.views);
+  while (v.views[i] != v.win) { i++; }
+  for (int k = 0; k < n; k++) {
+    i = (i + direction + n) % n;
+    View* candidate = v.views[i];
+    if (candidate.tab == tab) { focus(v, candidate); return; }
+  }
+}
+deRfun switchDoc(Vim* v, int n, boolean relative, boolean force): void {
+  if (!canLeave(v, force)) { return; }
+  int total = length(v.docs);
+  if (relative) {
+    int i = bufferId(v, v.doc) - 1;
+    for (int k = 0; k < total; k++) {
+      i = (i + n + total) % total;
+      Document* candidate = v.docs[i];
+      if (!candidate.closed) { useDoc(v, candidate); return; }
+    }
+  } else if (n > 0 && n <= total) {
+    Document* candidate = v.docs[n - 1];
+    if (!candidate.closed) { useDoc(v, candidate); return; }
+  }
+  problem(v, "E86: Buffer does not exist");
+}
+deRfun deleteDoc(Vim* v, boolean force): void {
+  if (!force && dirty(v.doc)) { problem(v, "E89: No write since last change"); return; }
+  Document* next = null;
+  for (Document* d in v.docs) { if (!d.closed && d != v.doc) { next = d; break; } }
+  if (next == null) {
+    next = readDoc(v, "", true);
+    if (next == null) { return; }
+    v.docs.push(next);
+  }
+  v.doc.closed = true;
+  for (View* w in v.views) {
+    if (w.doc == v.doc) { w.doc = next; w.x = 0; w.y = 0; w.top = 0; }
+  }
+  focus(v, v.win);
+}
+deRfun remember(Vim* v): void {
+  Hit h;
+  h.doc = v.doc;
+  h.y = v.win.y;
+  h.x = v.win.x;
+  v.doc.marks[39] = h.y + 1;
+  v.doc.columns[39] = h.x;
+  while (length(v.jumps) > v.jump) { v.jumps.pop(); }
+  v.jumps.push(h);
+  v.jump = length(v.jumps);
+}
+deRfun jumpBack(Vim* v, int direction): void {
+  int target = v.jump + direction;
+  if (target < 0 || target >= length(v.jumps)) { return; }
+  if (v.jump == length(v.jumps)) { remember(v); }
+  Hit h = v.jumps[target];
+  if (!h.doc.closed) { v.jump = target; useDoc(v, h.doc); locate(v, h.y, h.x); }
+}

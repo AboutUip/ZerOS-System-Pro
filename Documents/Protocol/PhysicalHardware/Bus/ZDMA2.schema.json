@@ -1,0 +1,57 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZDMA2",
+  "version": 2,
+  "fullName": "ZerOS DMA Protocol",
+  "document": "PhysicalHardware/Bus/ZDMA2.md",
+  "documentSha256": "8d9d1347c2ba1dc597dc543891ab15bc2756b37e20f8e1f096289921f201aba1",
+  "fieldTableSha256": "f1830eceaed3882ee7c8c54e240982340600b964ee7d460caf2837915130a737",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "channels",
+          "unit": "通道",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "descriptors",
+          "unit": "项",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "batchBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "DMAOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "copy",
+          "contract": "domain epoch spans:bytes -> copied ; 每项 source,target,length 三个字，地址为域内 IOVA"
+        },
+        {
+          "code": 2,
+          "name": "fill",
+          "contract": "domain epoch target length byte -> filled ; byte 为 0..255"
+        },
+        {
+          "code": 3,
+          "name": "drain",
+          "contract": "channel -> - ; 此通道此前任务均已向内存发布"
+        }
+      ]
+    }
+  ]
+}

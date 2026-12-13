@@ -1,0 +1,53 @@
+/* 对上公布的窗口之后，向 CTRL 写一次 4，再读 CTRL 和 INVALIDATE_COMPLETE。
+   基址对不上就返回 Closed，这一次不产生任何设备访问。
+   写的是复位值 4。不把使能位写进 CTRL，也不写第二次。
+   读回的两字决定 Pulsed、Blocked 或 Left。CTRL 读回 4 是 Left。
+   不调用 releaseTables，不登记 IRQ，也不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommurst;
+
+/* 寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。对不上的基址不会走到这里。
+   位址只用 IommuidMmio::BarBase，不把调用方传来的数当成第二扇窗口。 */
+private deRfun iommurstAt(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 复位脉冲只写这一次。4 放得进 32 位，设备才接受。 */
+private deRfun iommurstStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommurstAt(byteOffset);
+  *cell = (int)value;
+}
+
+/* 读回按有符号扩成 long 之后，用公布的 32 位掩码收掉高位。
+   同一地址不能被合并成上一次的写。复位位读不回来，必须真的再读一次。 */
+private deRfun iommurstLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommurstAt(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的 BAR 时关闭，不读也不写。占位页走这里。
+   (2) 把 4 写入 CTRL 一次。不写第二次，也不把别的位一并写进去。
+   (3) 再读 CTRL 一次。复位位不锁存；使能位没写时，做完的复位读回 0。
+   (4) 再读 INVALIDATE_COMPLETE 一次。整字 1 且 CTRL 为 0 是 Pulsed。
+       整字 0 且 CTRL 为 0 是 Blocked：失效还停着，这次写没有复位。
+       其余整字，包括 CTRL 读回 4，都是 Left。Pulsed 不叫 Ok。 */
+deRfun iommurstSend(long baseBit): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommurstResult::Closed;
+  }
+  iommurstStore((long)IommurstReg::Ctrl, (long)IommurstBit::Reset);
+  long ctrl = iommurstLoad((long)IommurstReg::Ctrl);
+  long done = iommurstLoad((long)IommurstReg::InvalidateComplete);
+  if (ctrl == 0L && done == (long)IommurstBit::Done) {
+    return (long)IommurstResult::Pulsed;
+  }
+  if (ctrl == 0L && done == 0L) {
+    return (long)IommurstResult::Blocked;
+  }
+  return (long)IommurstResult::Left;
+}

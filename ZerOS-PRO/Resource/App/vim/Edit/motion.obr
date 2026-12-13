@@ -1,0 +1,290 @@
+/* 光标动作。返回 0 表示失败，1 是开尾，2 是含尾，3 是整行。
+   普通、可视和等待操作符三种状态走同一套定位逻辑。 */
+import editor;
+
+deRfun category(int c, boolean big): int {
+  if (c < 0 || white(c)) { return 0; }
+  return big || word(c) ? 1 : 2;
+}
+deRfun wordMove(Vim* v, int key, int count): void {
+  int y = v.win.y;
+  int x = v.win.x;
+  boolean big = key < 97;
+  int k = lower(key);
+  for (int step = 0; step < count; step++) {
+    string s = v.doc.lines[y];
+    if (k == 98) {
+      if (x == 0 && y == 0) { break; }
+      x--;
+      while (true) {
+        while (x >= 0 && white(code(s, x))) { x--; }
+        if (x >= 0 || y == 0) { break; }
+        y--;
+        s = v.doc.lines[y];
+        x = length(s) - 1;
+        if (x < 0) { break; }
+      }
+      x = high(x, 0);
+      int cls = category(code(s, x), big);
+      while (x > 0 && category(code(s, x - 1), big) == cls) { x--; }
+    } else {
+      if (k == 101) { x++; }
+      else {
+        int cls = category(code(s, x), big);
+        while (x < length(s) && category(code(s, x), big) == cls) { x++; }
+      }
+      while (true) {
+        while (white(code(s, x))) { x++; }
+        if (x < length(s) || y == last(v)) { break; }
+        if (v.op != 0 && k == 119 && step + 1 == count && length(s) > 0) { break; }
+        y++;
+        s = v.doc.lines[y];
+        x = 0;
+        if (length(s) == 0 && k == 119) { break; }
+      }
+      if (k == 101) {
+        int cls = category(code(s, x), big);
+        while (x + 1 < length(s) && category(code(s, x + 1), big) == cls) { x++; }
+        x = low(x, high(length(s) - 1, 0));
+      }
+    }
+  }
+  locate(v, y, x);
+  if (v.op != 0 && x == length(line(v))) { v.win.x = x; }
+}
+deRfun findOnLine(Vim* v, int key, int c, int count): boolean {
+  string s = line(v);
+  int dir = key == 102 || key == 116 ? 1 : -1;
+  int x = v.win.x;
+  while (count > 0) {
+    x += dir;
+    while (x >= 0 && x < length(s) && code(s, x) != c) { x += dir; }
+    if (x < 0 || x >= length(s)) { return false; }
+    count--;
+  }
+  if (lower(key) == 116) { x -= dir; }
+  locate(v, v.win.y, x);
+  return true;
+}
+deRfun mate(Vim* v): boolean {
+  const string pairs = "()[]{}";
+  int y = v.win.y;
+  int x = v.win.x;
+  while (x < length(line(v)) && !has(pairs, code(line(v), x))) { x++; }
+  if (x == length(line(v))) { return false; }
+  int start = code(line(v), x);
+  int i = indexOf(pairs, start, 0);
+  int dir = i % 2 == 0 ? 1 : -1;
+  int end = pairs[i + dir];
+  int level = 0;
+  while (y >= 0 && y <= last(v)) {
+    string s = v.doc.lines[y];
+    while (x >= 0 && x < length(s)) {
+      if ((int)s[x] == start) { level++; }
+      if ((int)s[x] == end) {
+        level--;
+        if (level == 0) { locate(v, y, x); return true; }
+      }
+      x += dir;
+    }
+    y += dir;
+    if (y >= 0 && y <= last(v)) { x = dir > 0 ? 0 : length(v.doc.lines[y]) - 1; }
+  }
+  return false;
+}
+deRfun motion(Vim* v, int key, int count, boolean explicit): int {
+  int x = v.win.x;
+  int y = v.win.y;
+  int h = high(1, v.win.height - 1);
+  int kind = 1;
+  switch (key) {
+    case 104: case Left: case 8: case 127: x -= count;
+    case 108: case Right: case 32: x += count;
+    case 48: case Home: x = 0;
+    case 94: x = first(line(v));
+    case 124: x = columnIndex(line(v), count - 1, v.opt.tabstop);
+    case 36: case End:
+      y = low(last(v), y + count - 1);
+      x = length(v.doc.lines[y]) - 1;
+      kind = 2;
+    case 103: case 71: case 72: case 77: case 76:
+      remember(v);
+      if (key == 103 || key == 71) { y = explicit ? count - 1 : (key == 103 ? 0 : last(v)); }
+      if (key == 72) { y = v.win.top + count - 1; }
+      if (key == 77) { y = v.win.top + h / 2; }
+      if (key == 76) { y = low(last(v), v.win.top + h - 1) - count + 1; }
+      y = clamp(y, 0, last(v));
+      x = first(v.doc.lines[y]);
+      kind = 3;
+    case 106: case 107: case Up: case Down: case 14: case 16:
+    case 4: case 21: case 6: case 2: case PageDown: case PageUp:
+    case 43: case 45: case 10: case 13: case 95:
+      int direction = key == 107 || key == Up || key == 16 || key == 21 || key == 2 || key == PageUp || key == 45 ? -1 : 1;
+      if ((key == 4 || key == 21) && !explicit) { count = high(1, h / 2); }
+      if (key == 6 || key == 2 || key == PageDown || key == PageUp) { count *= high(1, h - 2); }
+      if (key == 95) { count--; }
+      int target = y;
+      while (count > 0) {
+        if (direction > 0 && v.doc.folds.has(target)) { target = v.doc.folds[target]; }
+        target += direction;
+        if (target < 0 || target > last(v)) { break; }
+        count--;
+      }
+      target = clamp(target, 0, last(v));
+      if (target == y && key != 95) { return 0; }
+      int goal = v.win.goal;
+      if (key == 43 || key == 45 || key == 10 || key == 13 || key == 95) {
+        locate(v, target, first(v.doc.lines[target]));
+      } else {
+        locate(v, target, columnIndex(v.doc.lines[target], goal, v.opt.tabstop));
+        v.win.goal = goal;
+      }
+      return 3;
+    case 119: case 87: case 98: case 66: case 101: case 69:
+      // cw 在词内等价于 ce，不把词后的空白也改掉。
+      if (v.op == 99 && lower(key) == 119 && !white(code(line(v), x))) {
+        int cls = category(code(line(v), x), key == 87);
+        if (count == 1 && category(code(line(v), x + 1), key == 87) != cls) { return 2; }
+        key = key == 119 ? 101 : 69;
+      }
+      wordMove(v, key, count);
+      return lower(key) == 101 ? 2 : 1;
+    case 123: case 125:
+      int dir = key == 125 ? 1 : -1;
+      while (count > 0 && y + dir >= 0 && y + dir <= last(v)) {
+        y += dir;
+        while (y + dir >= 0 && y + dir <= last(v) && length(v.doc.lines[y]) == 0) { y += dir; }
+        while (y + dir >= 0 && y + dir <= last(v) && length(v.doc.lines[y]) != 0) { y += dir; }
+        count--;
+      }
+      x = 0;
+    case 37:
+      if (!explicit) { return mate(v) ? 2 : 0; }
+      if (count > 100) { return 0; }
+      y = ((last(v) + 1) * count + 99) / 100 - 1;
+      x = first(v.doc.lines[y]);
+      kind = 3;
+    case 59: case 44:
+      if (v.findKey == 0) { return 0; }
+      int find = key == 59 ? v.findKey : (v.findKey < 97 ? lower(v.findKey) : upper(v.findKey));
+      if (!findOnLine(v, find, v.findChar, count)) { return 0; }
+      return find >= 97 ? 2 : 1;
+    case 110: case 78:
+      return search(v, v.pattern, key == 110 ? v.direction : -v.direction, count) ? 1 : 0;
+    case 42: case 35:
+      Region r = objectRange(v, 119, false, 1);
+      if (r.kind == 0) { return 0; }
+      return search(v, "\\<" + part(line(v), r.x, r.endX) + "\\>", key == 42 ? 1 : -1, count) ? 1 : 0;
+    default: return 0;
+  }
+  locate(v, y, x);
+  if (key == 36 || key == End) { v.win.goal = 999999; }
+  if (v.op != 0 && (key == 108 || key == Right || key == 32)) { v.win.x = low(x, length(line(v))); }
+  return kind;
+}
+
+deRfun rows(int a, int b): Region {
+  Region r;
+  r.kind = VisualLine;
+  r.y = low(a, b);
+  r.endY = high(a, b);
+  return r;
+}
+deRfun selection(Vim* v): Region {
+  Region r = rows(v.anchorY, v.win.y);
+  r.kind = v.mode;
+  boolean forward = v.anchorY < v.win.y || (v.anchorY == v.win.y && v.anchorX <= v.win.x);
+  r.x = forward ? v.anchorX : v.win.x;
+  r.endX = (forward ? v.win.x : v.anchorX) + 1;
+  if (v.mode == Block) {
+    r.x = low(v.anchorX, v.win.x);
+    r.endX = high(v.anchorX, v.win.x) + 1;
+  }
+  return r;
+}
+deRfun objectRange(Vim* v, int c, boolean around, int count): Region {
+  Region r;
+  int y = v.win.y;
+  string s = line(v);
+  int a = v.win.x;
+  int b = a;
+  r.y = y;
+  r.endY = y;
+  if (c == 112) {
+    while (r.y > 0 && length(v.doc.lines[r.y - 1]) > 0) { r.y -= 1; }
+    while (r.endY < last(v) && length(v.doc.lines[r.endY + 1]) > 0) { r.endY += 1; }
+    if (around) { while (r.endY < last(v) && length(v.doc.lines[r.endY + 1]) == 0) { r.endY += 1; } }
+    r.kind = VisualLine;
+    return r;
+  }
+  if (lower(c) == 119) {
+    if (a >= length(s)) { return r; }
+    boolean big = c == 87;
+    int cls = category(code(s, a), big);
+    while (a > 0 && category(code(s, a - 1), big) == cls) { a--; }
+    while (count > 0 && b < length(s)) {
+      cls = category(code(s, b), big);
+      while (b < length(s) && category(code(s, b), big) == cls) { b++; }
+      count--;
+      if (count > 0) { while (white(code(s, b))) { b++; } }
+    }
+    if (around) {
+      if (white(code(s, b))) { while (white(code(s, b))) { b++; } }
+      else { while (a > 0 && white(code(s, a - 1))) { a--; } }
+    }
+  } else if (has("\"'`", c)) {
+    a = 0;
+    while (a < length(s)) {
+      a = indexOf(s, c, a);
+      if (a < 0) { return r; }
+      b = a + 1;
+      while (b < length(s) && code(s, b) != c) { b += code(s, b) == 92 ? 2 : 1; }
+      if (b >= length(s)) { return r; }
+      if (b >= v.win.x) { break; }
+      a = b + 1;
+    }
+    if (a >= length(s)) { return r; }
+    if (around) { b++; while (white(code(s, b))) { b++; } } else { a++; }
+  } else {
+    const string pairs = "()[]{}<>";
+    if (c == 98) { c = 40; }
+    if (c == 66) { c = 123; }
+    int pair = indexOf(pairs, c, 0);
+    if (pair < 0) { return r; }
+    int opening = pairs[pair / 2 * 2];
+    int closing = pairs[pair / 2 * 2 + 1];
+    int depth = 0;
+    while (r.y >= 0) {
+      if (a < 0) {
+        r.y -= 1;
+        if (r.y >= 0) { a = length(v.doc.lines[r.y]) - 1; }
+        continue;
+      }
+      int t = code(v.doc.lines[r.y], a);
+      if (t == closing && !(r.y == y && a == v.win.x)) { depth++; }
+      if (t == opening) {
+        if (depth == 0) { count--; if (count == 0) { break; } }
+        else { depth--; }
+      }
+      a--;
+    }
+    if (r.y < 0) { return r; }
+    r.endY = r.y;
+    b = a + 1;
+    depth = 0;
+    while (r.endY <= last(v)) {
+      string current = v.doc.lines[r.endY];
+      if (b >= length(current)) { b = 0; r.endY += 1; continue; }
+      int t = current[b];
+      if (t == opening) { depth++; }
+      if (t == closing) { if (depth == 0) { break; } depth--; }
+      b++;
+    }
+    if (r.endY > last(v)) { return r; }
+    if (around) { b++; } else { a++; }
+  }
+  r.kind = Visual;
+  r.x = a;
+  r.endX = b;
+  return r;
+}

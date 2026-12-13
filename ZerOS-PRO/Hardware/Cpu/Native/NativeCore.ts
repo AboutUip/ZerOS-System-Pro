@@ -40,6 +40,7 @@
  */
 /* -------------------------------------------------------------------------- */
 
+import { ZerOS as CheckedEntryRoot } from "../Structure/CheckedEntry";
 import { ZerOS as ConfigRoot } from "../Config/CpuConfig";
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as EscapeRoot } from "../Enum/NativeEscape";
@@ -67,6 +68,7 @@ import type { ZerOS as StateRoot } from "../Structure/NativeState";
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
+      const checkedEntry = CheckedEntryRoot.Hardware.Cpu.checkedEntry;
       const RelocateDataFloor = ConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
       const RelocateSlotBits = ConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const MapEndBits = ConfigRoot.Hardware.Cpu.Config.MapEndBits;
@@ -342,7 +344,7 @@ export namespace ZerOS {
       const timerProbeCalls = new Array<number>(8).fill(0);
       const timerProbeLast = new Array<string>(8).fill("");
       const timerProbeTransitions: string[][] = [];
-      const timerProbeCounts: Array<Record<string, number>> = [];
+      const timerProbeCounts: Record<string, number>[] = [];
       for (let index = 0; index < 8; index += 1) {
         timerProbeTransitions.push([]);
         timerProbeCounts.push({});
@@ -378,7 +380,7 @@ export namespace ZerOS {
       for (let index = 0; index < 8; index += 1) {
         externalTraps.push([]);
       }
-      /** P2b-8 快路写共享 sample 环后，要求这颗核丢掉对应的原生页缓存。 */
+      /** 快路写共享 sample 环后，要求这颗核丢掉对应的原生页缓存。 */
       const nativeForgetHooks = new Map<number, (address: bigint, bytes: bigint) => void>();
       const NativeEscapeInbox = EscapeRoot.Hardware.Cpu.NativeEscapeInbox;
       const NativeEscapeFill = EscapeRoot.Hardware.Cpu.NativeEscapeFill;
@@ -457,10 +459,10 @@ export namespace ZerOS {
 
       /** 取出转义操作数。编号越界或寄存器帧里没有这一格时是空。 */
       /**
-       * P2b-1：每 1 ms 检查 TrapCtl；safe=1 且到期时在指令边界构造 256 B 帧，
+       * 每 1 ms 检查 TrapCtl；safe=1 且到期时在指令边界构造 256 B 帧，
        * 跳到 timerEntryPc。只用于 BSP（core 2）。返回 true 表示已注入。
        */
-      /** P2b-1：CPU-local shadow。只接受 TrapCtl IRQ 栈顶的 2048-bit 对齐位地址。 */
+      /** CPU-local shadow。只接受 TrapCtl IRQ 栈顶的 2048-bit 对齐位地址。 */
       function validTimerStackTop(ordinal: number, top: bigint): boolean {
         if (top < 0n || top >= (1n << 35n) || top % 2048n !== 0n) {
           return false;
@@ -528,7 +530,7 @@ export namespace ZerOS {
           noteTimerProbe(ordinal, site);
           return delivered;
         };
-        if (!timerArmed[ordinal]!) {
+        if (!checkedEntry(timerArmed[ordinal])) {
           return stop("disarmed", false);
         }
         /* 上一次把影子停在半路。这一次拒绝，RSP 保持进入函数时的值。 */
@@ -538,37 +540,37 @@ export namespace ZerOS {
         const deliverNow = deliverAfterPartial[ordinal] === true;
         const now = nowNs();
         /* 拒绝之后的进入不再等下一次 1 毫秒观察，也不把抄写空转到 10 毫秒。 */
-        if (!deliverNow && now - timerLastCheckNs[ordinal]! < 1000000n) {
+        if (!deliverNow && now - checkedEntry(timerLastCheckNs[ordinal]) < 1000000n) {
           return stop("within-1ms", false);
         }
         timerLastCheckNs[ordinal] = now;
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 7);
-        if (timerPathLogs[ordinal]! < 6) {
+        if (checkedEntry(timerPathLogs[ordinal]) < 6) {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, captureShadow === null ? 1 : 3);
-          timerPathLogs[ordinal]! += 1;
+          timerPathLogs[ordinal] = checkedEntry(timerPathLogs[ordinal]) + 1;
         }
-        const pending = pendingTraps[ordinal]!;
+        const pending = checkedEntry(pendingTraps[ordinal]);
         /* 系统调用的回复还没写回寄存器。不切栈，避免处理函数写到线程栈上。 */
         if (nativeReplyPending(ordinal)) {
-          if (!deliverNow && now >= timerNextNs[ordinal]!) {
+          if (!deliverNow && now >= checkedEntry(timerNextNs[ordinal])) {
             /* 回复还在等写回。记下当时的线程 RSP，不改 reg[4]，也不切到 IRQ 栈。 */
             noteIrqReject(ordinal, "syscall", state.reg[4] ?? 0n);
-            timerLost[ordinal]! += 1;
-            timerNextNs[ordinal]! += 10000000n;
+            timerLost[ordinal] = checkedEntry(timerLost[ordinal]) + 1;
+            timerNextNs[ordinal] = checkedEntry(timerNextNs[ordinal]) + 10000000n;
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 13);
           }
           return stop("reply-pending", false);
         }
-        if (timerInTrap[ordinal]! || pending.valid || externalTraps[ordinal]!.length > 0) {
-          if (!deliverNow && now >= timerNextNs[ordinal]!) {
+        if (checkedEntry(timerInTrap[ordinal]) || pending.valid || checkedEntry(externalTraps[ordinal]).length > 0) {
+          if (!deliverNow && now >= checkedEntry(timerNextNs[ordinal])) {
             noteIrqReject(ordinal, "frame-open");
-            timerLost[ordinal]! += 1;
-            timerNextNs[ordinal]! += 10000000n;
+            timerLost[ordinal] = checkedEntry(timerLost[ordinal]) + 1;
+            timerNextNs[ordinal] = checkedEntry(timerNextNs[ordinal]) + 10000000n;
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 10);
           }
           return stop("frame-open", false);
         }
-        if (!deliverNow && now < timerNextNs[ordinal]!) {
+        if (!deliverNow && now < checkedEntry(timerNextNs[ordinal])) {
           return stop("not-due", false);
         }
         if (captureShadow === null) {
@@ -576,12 +578,12 @@ export namespace ZerOS {
           return stop("no-capture", false);
         }
         const entry = nativeTimerEntry(ordinal);
-        const top = timerStackTopBits[ordinal]!;
+        const top = checkedEntry(timerStackTopBits[ordinal]);
         if (entry === 0n || entry >= (1n << 35n) || !validTimerStackTop(ordinal, top)) {
           if (deliverNow) {
             deliverAfterPartial[ordinal] = false;
           }
-          timerLost[ordinal]! += 1;
+          timerLost[ordinal] = checkedEntry(timerLost[ordinal]) + 1;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 10);
           return stop("bad-entry-or-stack", false);
         }
@@ -595,12 +597,12 @@ export namespace ZerOS {
           deliverAfterPartial[ordinal] = false;
         }
         if (!(await captureShadow())) {
-          timerLost[ordinal]! += 1;
+          timerLost[ordinal] = checkedEntry(timerLost[ordinal]) + 1;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 98, 12);
           return stop("capture-failed", false);
         }
-        const late = now > timerNextNs[ordinal]! ? now - timerNextNs[ordinal]! : 0n;
-        if (late > timerLateMaxNs[ordinal]!) {
+        const late = now > checkedEntry(timerNextNs[ordinal]) ? now - checkedEntry(timerNextNs[ordinal]) : 0n;
+        if (late > checkedEntry(timerLateMaxNs[ordinal])) {
           timerLateMaxNs[ordinal] = late;
         }
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 20);
@@ -608,8 +610,8 @@ export namespace ZerOS {
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number(top & 0xffffffffn));
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number((top - IrqShadowFrameBits) & 0xffffffffn));
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, Number((state.reg[4] ?? 0n) & 0xffffffffn));
-        if (timerDebugCounts[ordinal]! < 3) {
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 999, timerDebugCounts[ordinal]!);
+        if (checkedEntry(timerDebugCounts[ordinal]) < 3) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 999, checkedEntry(timerDebugCounts[ordinal]));
           for (let index = 0; index < 16; index += 1) {
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1000 + index, Number((state.reg[index] ?? 0n) & 0xffffffffn));
           }
@@ -637,8 +639,8 @@ export namespace ZerOS {
         state.rip = entry;
         timerInTrap[ordinal] = true;
         canarySame[ordinal] = true;
-        noteIrqEnter(ordinal, threadSp, state.reg[4] ?? 0n, top);
-        timerNextNs[ordinal]! += 10000000n;
+        noteIrqEnter(ordinal, threadSp, state.reg[4], top);
+        timerNextNs[ordinal] = checkedEntry(timerNextNs[ordinal]) + 10000000n;
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 6);
         return stop("entered", true);
       }
@@ -664,6 +666,8 @@ export namespace ZerOS {
         if (timerArmed[ordinal] !== true || !nativeReplyPending(ordinal)) {
           return;
         }
+        // 等待中可能解除武装，每轮都要重新读数组，不能沿用入口处的类型收窄。
+        const armed = (): boolean => timerArmed[ordinal] === true;
         const before = irqStackWitness().rejectSyscall[ordinal] ?? 0;
         const started = nowNs();
         const deadline = timerNextNs[ordinal] ?? started;
@@ -673,7 +677,7 @@ export namespace ZerOS {
           return;
         }
         const wallCap = performance.now() + 25;
-        while (performance.now() < wallCap && nativeReplyPending(ordinal) && timerArmed[ordinal] === true) {
+        while (performance.now() < wallCap && nativeReplyPending(ordinal) && armed()) {
           const now = nowNs();
           if (now < deadline) {
             /* 按 1 毫秒让出，直到这次期限。不是客程序 dwell，也不把等待加成固定的 10 毫秒。 */
@@ -694,13 +698,13 @@ export namespace ZerOS {
         }
       }
 
-      /** P2b-8：native IPI 在指令边界按 TVBR 0x12 注入，走和 timer 同样的 IRQ 栈帧。 */
+      /** native IPI 在指令边界按 TVBR 0x12 注入，走和 timer 同样的 IRQ 栈帧。 */
       async function maybeIpi(
         ordinal: number,
         state: NativeState,
         captureShadow: (() => Promise<boolean>) | null,
       ): Promise<boolean> {
-        if (timerInTrap[ordinal]! || pendingTraps[ordinal]!.valid || externalTraps[ordinal]!.length > 0) {
+        if (checkedEntry(timerInTrap[ordinal]) || checkedEntry(pendingTraps[ordinal]).valid || checkedEntry(externalTraps[ordinal]).length > 0) {
           return false;
         }
         const ipi = nativeIpiPeek(ordinal);
@@ -749,7 +753,7 @@ export namespace ZerOS {
           nativeIpiLost(ordinal);
           return false;
         }
-        const pending = pendingTraps[ordinal]!;
+        const pending = checkedEntry(pendingTraps[ordinal]);
         pending.gpr = state.reg.slice();
         pending.cause = ipi.vector;
         pending.pc = state.rip;
@@ -770,7 +774,7 @@ export namespace ZerOS {
         state.rip = pc;
         timerInTrap[ordinal] = true;
         canarySame[ordinal] = true;
-        noteIrqEnter(ordinal, threadSp, state.reg[4] ?? 0n, top);
+        noteIrqEnter(ordinal, threadSp, state.reg[4], top);
         nativeIpiConsume(ordinal);
         nativeIpiDelivered(ordinal);
         return true;
@@ -786,10 +790,10 @@ export namespace ZerOS {
         state: NativeState,
         captureShadow: (() => Promise<boolean>) | null,
       ): Promise<boolean> {
-        if (timerInTrap[ordinal]! || pendingTraps[ordinal]!.valid) {
+        if (checkedEntry(timerInTrap[ordinal]) || checkedEntry(pendingTraps[ordinal]).valid) {
           return false;
         }
-        const depth = externalTraps[ordinal]!.length;
+        const depth = checkedEntry(externalTraps[ordinal]).length;
         if (depth >= 8 || captureShadow === null) {
           return false;
         }
@@ -843,8 +847,8 @@ export namespace ZerOS {
           return false;
         }
         const delivery = pickCpuIrq(ordinal);
-        if (delivery === null || delivery.vector !== peek.vector) {
-          pendingTraps[ordinal]!.restore = null;
+        if (delivery?.vector !== peek.vector) {
+          checkedEntry(pendingTraps[ordinal]).restore = null;
           return false;
         }
         let packFlags = 0x20n;
@@ -853,9 +857,9 @@ export namespace ZerOS {
         if (state.sf) packFlags |= 4n;
         if (state.of) packFlags |= 8n;
         if (state.pf) packFlags |= 16n;
-        const restore = pendingTraps[ordinal]!.restore;
-        pendingTraps[ordinal]!.restore = null;
-        externalTraps[ordinal]!.push({
+        const restore = checkedEntry(pendingTraps[ordinal]).restore;
+        checkedEntry(pendingTraps[ordinal]).restore = null;
+        checkedEntry(externalTraps[ordinal]).push({
           gpr: state.reg.slice(),
           pc: state.rip,
           sp: state.reg[4] ?? 0n,
@@ -871,18 +875,18 @@ export namespace ZerOS {
         state.reg[4] = frameBits / 8n;
         state.rip = pc;
         canarySame[ordinal] = true;
-        noteIrqEnter(ordinal, threadSp, state.reg[4] ?? 0n, top);
+        noteIrqEnter(ordinal, threadSp, state.reg[4], top);
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, delivery.line);
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, delivery.vector);
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, Number(frameBits & 0xffffffffn));
-        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, externalTraps[ordinal]!.length);
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2020, checkedEntry(externalTraps[ordinal]).length);
         return true;
       }
 
       async function trapReturnFromShadow(ordinal: number, state: NativeState): Promise<"cont" | "fault"> {
-        const external = externalTraps[ordinal]!;
+        const external = checkedEntry(externalTraps[ordinal]);
         if (external.length > 0) {
-          const frame = external.pop()!;
+          const frame = checkedEntry(external.pop());
           for (let index = 0; index < 16; index += 1) {
             if (index === 4) {
               continue;
@@ -903,7 +907,7 @@ export namespace ZerOS {
           if (frame.restore !== null) {
             await frame.restore();
           }
-          noteIrqReturn(ordinal, state.reg[4] ?? 0n, canarySame[ordinal] ?? false);
+          noteIrqReturn(ordinal, state.reg[4], canarySame[ordinal] ?? false);
           const done = completeCpuIrq(ordinal, frame.line);
           if (done !== null) {
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2022, done.line);
@@ -913,8 +917,8 @@ export namespace ZerOS {
           return "cont";
         }
 
-        const pending = pendingTraps[ordinal]!;
-        if (!timerInTrap[ordinal]! || !pending.valid) {
+        const pending = checkedEntry(pendingTraps[ordinal]);
+        if (!checkedEntry(timerInTrap[ordinal]) || !pending.valid) {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 5);
           return "fault";
         }
@@ -941,16 +945,16 @@ export namespace ZerOS {
         if (restore !== null) {
           await restore();
         }
-        noteIrqReturn(ordinal, state.reg[4] ?? 0n, canarySame[ordinal] ?? false);
-        if (timerDebugCounts[ordinal]! < 3) {
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1999, timerDebugCounts[ordinal]!);
+        noteIrqReturn(ordinal, state.reg[4], canarySame[ordinal] ?? false);
+        if (checkedEntry(timerDebugCounts[ordinal]) < 3) {
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 1999, checkedEntry(timerDebugCounts[ordinal]));
           for (let index = 0; index < 16; index += 1) {
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2000 + index, Number((state.reg[index] ?? 0n) & 0xffffffffn));
           }
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2016, Number(state.rip & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2017, Number((state.reg[4] ?? 0n) & 0xffffffffn));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2017, Number(state.reg[4] & 0xffffffffn));
         }
-        timerDebugCounts[ordinal]! += 1;
+        timerDebugCounts[ordinal] = checkedEntry(timerDebugCounts[ordinal]) + 1;
         pending.valid = false;
         timerInTrap[ordinal] = false;
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 99, 4);
@@ -1406,7 +1410,7 @@ export namespace ZerOS {
           if (dest === undefined || top === null) {
             return "fault";
           }
-          if (timerInTrap[ordinal]! || pendingTraps[ordinal]!.valid || externalTraps[ordinal]!.length > 0) {
+          if (checkedEntry(timerInTrap[ordinal]) || checkedEntry(pendingTraps[ordinal]).valid || checkedEntry(externalTraps[ordinal]).length > 0) {
             state.reg[dest] = -16n;
             state.rip = escape.next;
             return "cont";
@@ -1769,7 +1773,7 @@ export namespace ZerOS {
           while (steps < 64) {
             steps += 1;
             /*
-             * P2b-1：runPrepared 的 port 只覆盖当前栈附近的 528 字节窗口，
+             * runPrepared 的 port 只覆盖当前栈附近的 528 字节窗口，
              * 够不到 timerTrapEntry 所在代码页，也没有 CompilerSp/CompilerFrame
              * 的同步 shadow。timer 注入只发生在 runNativeImage；这里的到期
              * timer 由下一次 runNativeImage 检查点接手（见 maybeTimer 的
@@ -2229,13 +2233,22 @@ export namespace ZerOS {
           /* 只把这一页已经改过的字节送出去。整份脏缓冲一起送的话，每次缺页都会把还没写完的记录切成几十字节。 */
           const dirtyPage = (bit / 8n) & ~pageMask;
           await flush(false, dirtyPage);
-          /* 整页都在窗口里才一次读回。窗口边只读错过的那一个八位组，不把窗外的字节带进缓冲。 */
+          /* 整页都在窗口里才一次读回。窗口边按还能放下的最长一段读，不能退成每个八位组一次往返。 */
           let page = (bit / 8n) & ~pageMask;
           let count = Number(pageOctets);
           const last = page + pageOctets - 1n;
           if (!nativeBitAllowed(ordinal, page * 8n, 8) || !nativeBitAllowed(ordinal, last * 8n, 8)) {
+            const octet = Number(bit / 8n);
+            const room = Number(pageOctets) - (octet - Number(page));
+            let take = room < 4096 ? room : 4096;
+            while (take > 1 && !nativeBitAllowed(ordinal, bit, take * 8)) {
+              take = Math.floor(take / 2);
+            }
+            if (take < 1) {
+              take = 1;
+            }
             page = bit / 8n;
-            count = 1;
+            count = take;
           }
           /* 整页若盖住 trng0，主板会把这一段都当成设备段，窗外的字节读成 0，STATUS 和 DATA 也不弹出。
              只读窗两边的普通内存。窗里的 32 位访问另走设备，不在这里装页。
@@ -2304,7 +2317,8 @@ export namespace ZerOS {
           const sharedN = Number(sharedOctet);
           hot = null;
           for (const key of sparse.keys()) {
-            if (key < sharedN) {
+            /* 键盘环有独立的发布通知和 forgetKeyRing；普通切片不必重新读 104 字节。 */
+            if (key < sharedN && !keyRingOctet(key)) {
               sparse.delete(key);
             }
           }
@@ -2395,6 +2409,72 @@ export namespace ZerOS {
         const sliceMs = 1;
         let serving = false;
         const sliceCheck = 8;
+        /* 空转 take 没取到调用时的帧。Ctrl+C 落在一次还没返回的调用里时，回到这里。 */
+        let anchor: {
+          readonly reg: bigint[];
+          readonly rip: bigint;
+          readonly cf: boolean;
+          readonly zf: boolean;
+          readonly sf: boolean;
+          readonly of: boolean;
+          readonly pf: boolean;
+        } | null = null;
+        /* 6592 是前台中断字。稀疏字节优先于页缓存，监督核下一条 load 就能看见 1。 */
+        const plantBreakWord = (): void => {
+          const octet = 6592 / 8;
+          for (let index = 0; index < 8; index += 1) {
+            sparse.set(octet + index, index === 0 ? 1 : 0);
+          }
+          const base = octet & ~pageMaskN;
+          const page = pages.get(base);
+          if (page !== undefined) {
+            const off = octet - base;
+            page[off] = 1;
+            for (let index = 1; index < 8; index += 1) {
+              page[off + index] = 0;
+            }
+          }
+          if (hot !== null && octet >= hotBase && octet + 8 <= hotBase + pageOctetsN) {
+            const local = octet - hotBase;
+            hot[local] = 1;
+            for (let index = 1; index < 8; index += 1) {
+              hot[local + index] = 0;
+            }
+          }
+        };
+        const restoreAnchor = (): void => {
+          const saved = anchor;
+          if (saved === null) {
+            return;
+          }
+          for (let index = 0; index < saved.reg.length; index += 1) {
+            state.reg[index] = saved.reg[index] ?? 0n;
+          }
+          state.rip = saved.rip;
+          state.cf = saved.cf;
+          state.zf = saved.zf;
+          state.sf = saved.sf;
+          state.of = saved.of;
+          state.pf = saved.pf;
+        };
+        /* 拉回空转之后还要再跑几拍。客程序若还占着核，下一拍就会睡进闩里，内核来不及读 6592。 */
+        let forceRun = 0;
+        const consumeBreak = (): boolean => {
+          if (!RuntimeRoot.Hardware.Cpu.supervisorCore(ordinal)) {
+            return false;
+          }
+          if (!RuntimeRoot.Hardware.Cpu.supervisorBreakArmed()) {
+            return false;
+          }
+          /* 还没有空转锚点时先留着。清掉之后这次调用就没有机会再被拉回去。 */
+          if (serving && anchor === null) {
+            return false;
+          }
+          plantBreakWord();
+          /* 旗标留到内核把 6592 写成 0。在这里清掉的话，拍尾丢掉缓存之后，load 又读回 0。 */
+          forceRun = 12;
+          return true;
+        };
         /*
          * 平时用消息通道让出，监督核的空转不会每拍都吃掉 4 毫秒。
          * 消息通道会插到定时器前面。终端铺上之后仍只用通道，避免按键路径上堆定时器。
@@ -2521,34 +2601,31 @@ export namespace ZerOS {
               return;
             }
             const mark = MetricRoot.Hardware.Motherboard.keyAttentionWords();
-            const canWait = mark !== null && typeof Atomics.waitAsync === "function";
-            /* 引导和按键后的短窗自己发消息，读环才跟得上。
-            窗过了就只等入站通知和显示拍。定时器会被浏览器拉长，这里不用。 */
-            /* 引导和按键后的短窗自己发消息。延后的回复（壳在 wait、同核 spawn 还没交回）
-               不在这里转圈：子任务放进保持位时会 poke，这一拍从等待里回来。 */
-            if (!canWait || !nativeTerminalLive() || performance.now() < hotUntil) {
+            /* 走通道时不再同时登记 waitAsync。否则第一键会唤醒整个引导阶段
+               留下的所有等待者，已经被叫醒的旧切片还会重复通知固件。 */
+            if (mark === null || typeof Atomics.waitAsync !== "function"
+              || !nativeTerminalLive() || performance.now() < hotUntil) {
               yieldChannel.port2.postMessage(null);
-            }
-            if (mark === null || typeof Atomics.waitAsync !== "function") {
               return;
             }
             /* 等这一格发生变化。键入队会加一，不论当前是 0 还是上次没减干净的数。
                已经变了就只叫醒固件。计数不归零时立刻结束会转成空转。 */
             const current = Atomics.load(mark, 0);
-            const waited = Atomics.waitAsync(mark, 0, current);
+            // 显示拍和 svc 也会提前叫醒。超时只回收等待者，不增加输入等待。
+            const waited = Atomics.waitAsync(mark, 0, current, 32);
             if (waited.async) {
-              void waited.value.then((): void => {
-                queueMicrotask((): void => {
+              void waited.value.then((reason): void => {
+                if (settled) { return; }
+                if (reason === "ok") {
                   noteHot();
                   RuntimeRoot.Hardware.Cpu.pokeFirmwareYield();
-                  finish();
-                });
+                }
+                finish();
               });
             } else {
               noteHot();
-              queueMicrotask((): void => {
-                RuntimeRoot.Hardware.Cpu.pokeFirmwareYield();
-              });
+              RuntimeRoot.Hardware.Cpu.pokeFirmwareYield();
+              finish();
             }
           });
         };
@@ -2564,101 +2641,145 @@ export namespace ZerOS {
             .join(" ");
         };
         let lastAccess = "none";
-        /* 4096 和 5952 先丢掉缓存再向内存要。丢掉之后这一条指令会缺页，
-           填回来的字节必须留到重试，否则每次重试都再丢一次，读和写都停在这里。 */
+        /* 固件模式、加载完成和停笔请求/确认都是跨核发布的整字。
+           对这几个字只读一次八字节快照，不为读一个标志反复搬整页。 */
+        const bootWord = (bit: number): boolean => bit === 4096 || bit === 5952 || bit === 6272 || bit === 6336;
         const sharedReload = new Set<number>();
         const loadNumber = (bit: number): number => {
-          lastAccess = "load " + String(bit);
+          /* 命中路径不拼字符串。每个八位组都拼一次，列目录和铺屏会被这件分配拖到几秒。 */
           if (bit < 0 || (bit & 7) !== 0) {
-            lastAccess += " reject-align";
+            lastAccess = `load ${String(bit)} reject-align`;
             return -1;
+          }
+          /* 6592 是前台中断字。拍尾会丢掉这一页，宿主写进共享内存的 1 也可能还在路上。
+             旗标还在时，低八位直接当 1，其余七个八位组当 0。内核把这一字写成 0 才清旗标。 */
+          if (bit >= 6592 && bit < 6656 && RuntimeRoot.Hardware.Cpu.supervisorBreakArmed()) {
+            return bit === 6592 ? 1 : 0;
           }
           if (!state.compat && bit >= smpLockBaseBit && bit < smpLockLimitBit) {
             const lockByte = smpLockReadByte(BigInt(bit));
             if (lockByte !== null) {
-              lastAccess += " lock";
+              lastAccess = `load ${String(bit)} lock`;
               return lockByte;
             }
           }
           /* 代码副本的编号从 96 起，和 4096、5952 这些共享字撞在同一段数上。
              这里只服务数据。取指走 codeByte，不能把固件写下的模式字读成指令字节。 */
           if (!boundFree && !nativeBitAllowed(ordinal, BigInt(bit), 8)) {
-            lastAccess += " data reject-bound";
+            lastAccess = `load ${String(bit)} data reject-bound`;
             return -1;
           }
           /* 32 位读走 loadWide。落到这里的是更窄的访问，不能缺页把整页 0 装进来。 */
-          if (trngGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          const octet = bit >> 3;
+          if (trngGate.containsOctet(octet)) {
+            lastAccess = `load ${String(bit)} mmio`;
             return -1;
           }
-          if (clkGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          if (clkGate.containsOctet(octet)) {
+            lastAccess = `load ${String(bit)} mmio`;
             return -1;
           }
-          if (dmaGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          if (dmaGate.containsOctet(octet)) {
+            lastAccess = `load ${String(bit)} mmio`;
             return -1;
           }
-          if (iommuGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          if (iommuGate.containsOctet(octet)) {
+            lastAccess = `load ${String(bit)} mmio`;
             return -1;
           }
-          /* 4096 和 5952 由另一颗核心发布。页缓存会把早先的 0 留住。
-             第一次丢掉这一字，缺页填回之后的重试要看得见。下一次再读再丢。 */
-          if (bit === 4096 || bit === 5952) {
+          /* 写入方自己的脏字不能先丢弃。读方缺页由下面的单字读回路径完成。 */
+          if (bootWord(bit) && !dirty.has(octet)) {
             if (sharedReload.has(bit)) {
               sharedReload.delete(bit);
             } else {
-              forgetRange(BigInt(bit), 8n);
-              sharedReload.add(bit);
+              lastAccess = `load ${String(bit)} data miss`;
+              throw nativeMiss(BigInt(bit));
             }
           }
-          const found = recallNum(bit / 8);
+          const found = recallNum(octet);
           if (found !== undefined) {
-            lastAccess += " data";
             return found;
           }
-          lastAccess += " data miss";
+          lastAccess = `load ${String(bit)} data miss`;
           throw nativeMiss(BigInt(bit));
         };
         const storeNumber = (bit: number, value: number): void => {
-          lastAccess = "store " + String(bit) + "=" + String(value);
           if (bit < 0 || (bit & 7) !== 0) {
-            lastAccess += " reject-align";
+            lastAccess = `store ${String(bit)}=${String(value)} reject-align`;
             return;
+          }
+          /* 内核确认已经处理这次中断。写成 0 才放下旗标，避免拍尾把刚种下的 1 清掉之后再读到 0。 */
+          if (bit >= 6592 && bit < 6656 && value === 0) {
+            RuntimeRoot.Hardware.Cpu.clearSupervisorBreakArm();
           }
           if (!state.compat && bit >= smpLockBaseBit && bit < smpLockLimitBit) {
             if (smpLockWriteByte(BigInt(bit), value)) {
-              lastAccess += " lock";
+              lastAccess = `store ${String(bit)}=${String(value)} lock`;
               return;
             }
           }
           if (!boundFree && !nativeBitAllowed(ordinal, BigInt(bit), 8)) {
-            lastAccess += " reject-bound";
+            lastAccess = `store ${String(bit)}=${String(value)} reject-bound`;
             return;
           }
-          if (trngGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          const octet = bit >> 3;
+          if (trngGate.containsOctet(octet)) {
+            lastAccess = `store ${String(bit)}=${String(value)} mmio`;
             return;
           }
-          if (clkGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          if (clkGate.containsOctet(octet)) {
+            lastAccess = `store ${String(bit)}=${String(value)} mmio`;
             return;
           }
-          if (dmaGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          if (dmaGate.containsOctet(octet)) {
+            lastAccess = `store ${String(bit)}=${String(value)} mmio`;
             return;
           }
-          if (iommuGate.containsOctet(bit / 8)) {
-            lastAccess += " mmio";
+          if (iommuGate.containsOctet(octet)) {
+            lastAccess = `store ${String(bit)}=${String(value)} mmio`;
             return;
           }
           /* 数据写不改代码副本。5952 落在副本的编号里，写进副本会改掉还没执行的指令。 */
-          keep(bit / 8, value);
+          if (ordinal === 0 && bit === 4096) {
+            RuntimeRoot.Hardware.Cpu.setFirmwareSetupHold(value === 2);
+          }
+          keep(octet, value);
+        };
+        /* 已装入的本核栈、帧、堆按整字读写。不在这里处理共享邮箱、页尾、
+           SMP 锁、映射设备或受限访问；缺页与字节路径一样先回到调度器取页。
+           页被 forgetRange 撤销后，旧视图只以弱引用关联，不能命中新页。 */
+        const wordViews = new WeakMap<Uint8Array, DataView>();
+        const localWord = (bit: bigint, count: number): DataView | null => {
+          if (!boundFree || state.compat || (count !== 8 && count !== 4)) {
+            return null;
+          }
+          const address = Number(bit);
+          const octet = address / 8;
+          if ((address & 7) !== 0 || octet < ownKeepStart + 65536 || octet + count > ownKeepStop
+            || (address < smpLockLimitBit && address + count * 8 > smpLockBaseBit)
+            || (octet & pageMaskN) + count > pageOctetsN) {
+            return null;
+          }
+          const page = pages.get(octet & ~pageMaskN);
+          if (page === undefined) {
+            return null;
+          }
+          let view = wordViews.get(page);
+          if (view === undefined) {
+            view = new DataView(page.buffer, page.byteOffset, page.byteLength);
+            wordViews.set(page, view);
+          }
+          return view;
         };
         const port: NativeOctetPort = {
           limitBit: 1n << 48n,
           loadWide(bit: bigint, count: number) {
+            const view = localWord(bit, count);
+            if (view !== null) {
+              const offset = (Number(bit) / 8) & pageMaskN;
+              const value = count === 8 ? view.getBigUint64(offset, true) : BigInt(view.getUint32(offset, true));
+              return { hit: true, ok: true, value };
+            }
             const access = CpuIrqRoot.Hardware.Cpu.zirq1MmioRead(bit, count * 8, state.compat);
             if (access.hit) {
               return { hit: true, ok: access.ok, value: access.value };
@@ -2679,6 +2800,20 @@ export namespace ZerOS {
             return iommuGate.loadWide(bit, count);
           },
           storeWide(bit: bigint, count: number, value: bigint) {
+            const view = localWord(bit, count);
+            if (view !== null) {
+              const octet = Number(bit) / 8;
+              const offset = octet & pageMaskN;
+              if (count === 8) {
+                view.setBigUint64(offset, value, true);
+              } else {
+                view.setUint32(offset, Number(BigInt.asUintN(32, value)), true);
+              }
+              for (let index = octet; index < octet + count; index += 1) {
+                ownDirty.add(index);
+              }
+              return { hit: true, ok: true };
+            }
             const access = CpuIrqRoot.Hardware.Cpu.zirq1MmioWrite(bit, count * 8, value, state.compat);
             if (access.hit) {
               return { hit: true, ok: access.ok };
@@ -2712,9 +2847,187 @@ export namespace ZerOS {
           store(bit: bigint, value: number): void {
             storeNumber(Number(bit), value);
           },
+          /* 整段搬运。逐个八位组写进还没装入的页会各建一条稀疏脏项，
+             一行 160 格乘几百行就把监督核停住。缺页仍抛给外层去装页，装好再整段重做。 */
+          moveOctets(fromBit: number, toBit: number, count: number): boolean {
+            if (!Number.isSafeInteger(fromBit) || !Number.isSafeInteger(toBit) || !Number.isSafeInteger(count) || count < 1) {
+              return false;
+            }
+            const fromOctet = fromBit / 8;
+            const toOctet = toBit / 8;
+            const lastFrom = fromOctet + count - 1;
+            const lastTo = toOctet + count - 1;
+            const gated = (octet: number): boolean => {
+              return trngGate.containsOctet(octet)
+                || clkGate.containsOctet(octet)
+                || dmaGate.containsOctet(octet)
+                || iommuGate.containsOctet(octet);
+            };
+            if (gated(fromOctet) || gated(lastFrom) || gated(toOctet) || gated(lastTo)) {
+              for (let index = 0; index < count; index += 1) {
+                const value = loadNumber(fromBit + index * 8);
+                if (value < 0) {
+                  return false;
+                }
+                storeNumber(toBit + index * 8, value);
+              }
+              return true;
+            }
+            const scratch = new Uint8Array(count);
+            for (let index = 0; index < count; index += 1) {
+              const value = recallNum(fromOctet + index);
+              if (value === undefined) {
+                throw nativeMiss(BigInt(fromBit + index * 8));
+              }
+              scratch[index] = value;
+            }
+            for (let index = 0; index < count; index += 1) {
+              const octet = toOctet + index;
+              const base = octet & ~pageMaskN;
+              const page = base === hotBase && hot !== null ? hot : pages.get(base);
+              if (page === undefined) {
+                throw nativeMiss(BigInt(toBit + index * 8));
+              }
+              hot = page;
+              hotBase = base;
+              page[octet - base] = scratch[index] ?? 0;
+              sparse.delete(octet);
+              if (octet >= ownKeepStart && octet < ownKeepStop) {
+                ownDirty.add(octet);
+              } else {
+                dirty.add(octet);
+              }
+            }
+            return true;
+          },
+          /* 格子和属性写进已经装入的页。缺一页就抛给外层装页，不逐字节走邮箱。 */
+          spreadCells(srcBit: number, cellBit: number, attrBit: number, paint: bigint, count: number): boolean {
+            if (!Number.isSafeInteger(srcBit) || !Number.isSafeInteger(cellBit) || !Number.isSafeInteger(attrBit) || !Number.isSafeInteger(count) || count < 1) {
+              return false;
+            }
+            const srcOctet = srcBit / 8;
+            const cellOctet = cellBit / 8;
+            const attrOctet = attrBit / 8;
+            if (srcBit % 8 !== 0 || cellBit % 32 !== 0 || attrBit % 64 !== 0) {
+              return false;
+            }
+            const bytes = new Uint8Array(count);
+            for (let index = 0; index < count; index += 1) {
+              const value = recallNum(srcOctet + index);
+              if (value === undefined) {
+                throw nativeMiss(BigInt(srcBit + index * 8));
+              }
+              bytes[index] = value;
+            }
+            const paintBytes = new Uint8Array(8);
+            let rest = paint;
+            for (let byte = 0; byte < 8; byte += 1) {
+              paintBytes[byte] = Number(rest & 255n);
+              rest >>= 8n;
+            }
+            const poke = (octet: number, value: number): void => {
+              const base = octet & ~pageMaskN;
+              const page = base === hotBase && hot !== null ? hot : pages.get(base);
+              if (page === undefined) {
+                throw nativeMiss(BigInt(octet * 8));
+              }
+              hot = page;
+              hotBase = base;
+              page[octet - base] = value;
+              sparse.delete(octet);
+              /* 字形从这一页直接抄。逐字节登记脏项会让后面每一笔绘制都重送整屏。 */
+            };
+            for (let index = 0; index < count; index += 1) {
+              const glyph = bytes[index] ?? 0;
+              const cellAt = cellOctet + index * 4;
+              poke(cellAt, glyph);
+              poke(cellAt + 1, 0);
+              poke(cellAt + 2, 0);
+              poke(cellAt + 3, 0);
+              const attrAt = attrOctet + index * 8;
+              for (let byte = 0; byte < 8; byte += 1) {
+                poke(attrAt + byte, paintBytes[byte] ?? 0);
+              }
+            }
+            return true;
+          },
+          repeatOctets(toBit: number, value: number, count: number): boolean {
+            if (!Number.isSafeInteger(toBit) || !Number.isSafeInteger(count) || count < 1 || (toBit & 7) !== 0) {
+              return false;
+            }
+            const toOctet = toBit >> 3;
+            const last = toOctet + count - 1;
+            const gated = (octet: number): boolean => {
+              return trngGate.containsOctet(octet)
+                || clkGate.containsOctet(octet)
+                || dmaGate.containsOctet(octet)
+                || iommuGate.containsOctet(octet);
+            };
+            const unit = value & 255;
+            if (gated(toOctet) || gated(last)) {
+              for (let index = 0; index < count; index += 1) {
+                storeNumber(toBit + index * 8, unit);
+              }
+              return true;
+            }
+            for (let index = 0; index < count; index += 1) {
+              const octet = toOctet + index;
+              const base = octet & ~pageMaskN;
+              const page = base === hotBase && hot !== null ? hot : pages.get(base);
+              if (page === undefined) {
+                throw nativeMiss(BigInt(toBit + index * 8));
+              }
+              hot = page;
+              hotBase = base;
+              page[octet - base] = unit;
+              sparse.delete(octet);
+              if (octet >= ownKeepStart && octet < ownKeepStop) {
+                ownDirty.add(octet);
+              } else {
+                dirty.add(octet);
+              }
+            }
+            return true;
+          },
+          spanOctets(fromBit: number, count: number, low: number, high: number): number {
+            if (!Number.isSafeInteger(fromBit) || !Number.isSafeInteger(count) || count < 1 || (fromBit & 7) !== 0) {
+              return 0;
+            }
+            const fromOctet = fromBit >> 3;
+            const last = fromOctet + count - 1;
+            const gated = (octet: number): boolean => {
+              return trngGate.containsOctet(octet)
+                || clkGate.containsOctet(octet)
+                || dmaGate.containsOctet(octet)
+                || iommuGate.containsOctet(octet);
+            };
+            if (gated(fromOctet) || gated(last)) {
+              let matched = 0;
+              for (let index = 0; index < count; index += 1) {
+                const value = loadNumber(fromBit + index * 8);
+                if (value < 0 || value < low || value > high) {
+                  break;
+                }
+                matched += 1;
+              }
+              return matched;
+            }
+            let matched = 0;
+            for (let index = 0; index < count; index += 1) {
+              const value = recallNum(fromOctet + index);
+              if (value === undefined) {
+                throw nativeMiss(BigInt(fromBit + index * 8));
+              }
+              if (value < low || value > high) {
+                break;
+              }
+              matched += 1;
+            }
+            return matched;
+          },
         };
         /*
-         * P2b-1：trap 处理函数用普通编译器调用约定，会改写编译器 ABI 的两格
+         * trap 处理函数用普通编译器调用约定，会改写编译器 ABI 的两格
          * （栈指针字、当前帧字）。trapReturn 跳回被打断的指令，处理函数的
          * epilogue 不会运行，所以这两格要随 shadow 一起保存和还原。
          * 栈指针字的对照放在这两格写回之后。写回前的改写不是返回时线程看见的值。
@@ -2761,11 +3074,11 @@ export namespace ZerOS {
           const spCell = await readTrapCell(trapCellBits[0] ?? 0n);
           const frameCell = await readTrapCell(trapCellBits[1] ?? 0n);
           if (spCell === null || frameCell === null) {
-            pendingTraps[ordinal]!.restore = null;
+            checkedEntry(pendingTraps[ordinal]).restore = null;
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 96, 2);
             return false;
           }
-          pendingTraps[ordinal]!.restore = async (): Promise<void> => {
+          checkedEntry(pendingTraps[ordinal]).restore = async (): Promise<void> => {
             /* (1) 先把进入前抄下的栈指针字和帧字写回去。
                (2) 再读栈指针字。写回后仍和进入前不同，noteIrqReturn 才加 canaryMiss。
                拒绝注入和 RSP 切换不在这条回调里。 */
@@ -2853,6 +3166,10 @@ export namespace ZerOS {
             if (serving) {
               return false;
             }
+            if (forceRun > 0) {
+              forceRun -= 1;
+              return false;
+            }
             if (!nativeTerminalLive() || !nativeGuestBusy(ordinal) || nativeGatePending()) {
               return false;
             }
@@ -2876,6 +3193,11 @@ export namespace ZerOS {
           for (;;) {
             if (cutFetch()) {
               return;
+            }
+            /* 设置页打开时，装入核和监督核把线程让给固件。否则每一帧要排在读盘和分发后面。 */
+            if (ordinal !== 0 && RuntimeRoot.Hardware.Cpu.firmwareSetupHeld()) {
+              await yieldTurn(false);
+              continue;
             }
             /* 30 Hz 的 core() 空转。有真实指令或未取走的调用时不进入下面的取指。 */
             if (await pauseIdleSpin(ordinal)) {
@@ -2901,6 +3223,11 @@ export namespace ZerOS {
             }
             let ran = 0;
             let sliceAt = performance.now();
+            /* 刚从闩上回来时，这一拍的第一条指令之前就把中断字交给内核。 */
+            if (consumeBreak() && serving && anchor !== null) {
+              restoreAnchor();
+              serving = false;
+            }
             /* 这一拍已经把下一条调用放进保持位时，先取走再让出。
                写出的回复会顺手叫醒显示。若在降频处把线程交出去，呈现要等下一拍，字形就晚十几毫秒。
                每拍只多取一次，后面的调用仍把线程还给固件。 */
@@ -3016,6 +3343,19 @@ export namespace ZerOS {
                   sliceAt = performance.now();
                   continue;
                 }
+                const missed = Number(error.bit);
+                if (bootWord(missed)) {
+                  const bytes = await nativeReadSpan(ordinal, error.bit, 8);
+                  if (bytes.length !== 8) {
+                    throw new Error("short boot mailbox read");
+                  }
+                  sparse.set(missed / 8, bytes[0] ?? 0);
+                  for (let i = 1; i < bytes.length; ++i) {
+                    sparse.set(missed / 8 + i, bytes[i] ?? 0);
+                  }
+                  sharedReload.add(missed);
+                  continue;
+                }
                 if (await fill(error.bit)) {
                   ringAdvanced = true;
                 }
@@ -3031,7 +3371,9 @@ export namespace ZerOS {
                   sliceAt = performance.now();
                   continue;
                 }
-                if (performance.now() - sliceAt >= sliceMs && !serving) {
+                /* 让出切片会撤销共享页，所以必须先重试引发缺页的那条指令。
+                   否则一次往返超过切片就陷入「填页、丢页、再填页」。 */
+                if (error.bit / 8n >= sharedOctet && performance.now() - sliceAt >= sliceMs && !serving) {
                   break;
                 }
                 continue;
@@ -3042,6 +3384,23 @@ export namespace ZerOS {
                    跳转也走这里，不把 core() 空转计数清掉。while (core()) 中间的 jmp 仍算空转。
                    正在分发时不切开。刚敲下的命令还算「有键」，切开就会把 spawn 停在清表上，
                    监督核接着睡到下一次按键，这条命令永远等不到回复。 */
+                if (
+                  ran % sliceCheck === 0
+                  && !RuntimeRoot.Hardware.Cpu.supervisorCore(ordinal)
+                  && RuntimeRoot.Hardware.Cpu.supervisorBreakArmed()
+                ) {
+                  /* 客核停在自己的循环里时，把这一拍让出去，监督核才能读到中断字。 */
+                  break;
+                }
+                if (ran % sliceCheck === 0 && serving && performance.now() - sliceAt >= sliceMs) {
+                  /* 纯指令循环不让出的话，Ctrl+C 的消息进不了这颗线程。 */
+                  await yieldTurn(false);
+                  sliceAt = performance.now();
+                  if (consumeBreak() && anchor !== null) {
+                    restoreAnchor();
+                    serving = false;
+                  }
+                }
                 if (ran % sliceCheck === 0 && performance.now() - sliceAt >= sliceMs && !serving) {
                   break;
                 }
@@ -3201,6 +3560,20 @@ export namespace ZerOS {
                      切片仍是 1 毫秒。不再放到 32 毫秒，否则固件的 poll 要等分发跑完。 */
                   serving = true;
                   tookCall = true;
+                } else {
+                  anchor = {
+                    reg: state.reg.slice(),
+                    rip: state.rip,
+                    cf: state.cf,
+                    zf: state.zf,
+                    sf: state.sf,
+                    of: state.of,
+                    pf: state.pf,
+                  };
+                  if (ringAdvanced) {
+                    /* 新的监督循环读完键盘后必经 take，不再以调频作为唯一收尾信号。 */
+                    sawEpilogue = true;
+                  }
                 }
               }
               /* 只有给自己降频或升频，才表示主循环这一圈已经走完。
@@ -3212,7 +3585,8 @@ export namespace ZerOS {
               const selfHertz = hertzTarget === BigInt(ordinal);
               /* 给自己升频是主循环这一圈的收尾，分发函数已经返回。
                  同核 spawn 可以不回复就返回，那一拍仍要结束，子任务才跑得起来。 */
-              if (selfHertz) {
+              if (selfHertz || outcome.opcode === NativeEscapePass
+                  || (outcome.opcode === NativeEscapeTake && !tookCall)) {
                 serving = false;
               }
               if (applied === "fault") {
@@ -3278,9 +3652,25 @@ export namespace ZerOS {
               /* 这次调用还没走到降频或 core。中间让出会把写出和呈现切成十几毫秒。
                  收尾那次给自己升频已经把 serving 清掉。同核 spawn 没回复也一样，
                  否则子任务的下一次调用进不了这一条线程。
-                 按下还没进环才切开。松开键的交换还在飞时不要切，呈现会被切成十几毫秒。 */
+                 按下还没进环才切开。松开键的交换还在飞时不要切，呈现会被切成十几毫秒。
+                 正在分发时仍每 1 毫秒让出一个宏任务，Ctrl+C 才能写进环。
+                 这一拍不按「有任意键」睡到下一次按下，spawn 才不会停在清表上。 */
               if (!serving && performance.now() - sliceAt >= sliceMs && keyArrived()) {
                 break;
+              }
+              /* 不离开这一拍的数据窗。只让出一个宏任务，让 Ctrl+C 写进环，然后接着做这次调用。 */
+              if (consumeBreak() && serving && anchor !== null) {
+                restoreAnchor();
+                serving = false;
+              }
+              if (serving && performance.now() - sliceAt >= sliceMs) {
+                await yieldTurn(false);
+                sliceAt = performance.now();
+                if (consumeBreak() && anchor !== null) {
+                  restoreAnchor();
+                  serving = false;
+                }
+                continue;
               }
               if (serving) {
                 continue;
@@ -3321,6 +3711,15 @@ export namespace ZerOS {
               continue;
             }
             await yieldTurn(false);
+            /* 空转自己会读键环，把旗标清掉，避免下一次调用刚开始就被拉回。
+               这次调用还在做、而且 Ctrl+C 已经进环：回到最近一次空转 take，让监督循环去终止前台。 */
+            /* 只有监督核能清这面旗。客核每拍都清的话，中断在监督核看见之前就没了。 */
+            if (RuntimeRoot.Hardware.Cpu.supervisorCore(ordinal)) {
+              if (consumeBreak() && serving && anchor !== null) {
+                restoreAnchor();
+                serving = false;
+              }
+            }
           }
         } catch (error: unknown) {
           /* 装入切断。停机后退出，不要把这次当成原生故障再抛给调度。 */
@@ -3417,7 +3816,7 @@ export namespace ZerOS {
         if (!validTimerStackTop(ordinal, stackTop)) {
           return "bad-stack";
         }
-        if (timerInTrap[ordinal] === true || pendingTraps[ordinal]!.valid || externalTraps[ordinal]!.length > 0) {
+        if (timerInTrap[ordinal] === true || checkedEntry(pendingTraps[ordinal]).valid || checkedEntry(externalTraps[ordinal]).length > 0) {
           return "frame-open";
         }
         nativeSetTimerEntry(ordinal, entryPc);

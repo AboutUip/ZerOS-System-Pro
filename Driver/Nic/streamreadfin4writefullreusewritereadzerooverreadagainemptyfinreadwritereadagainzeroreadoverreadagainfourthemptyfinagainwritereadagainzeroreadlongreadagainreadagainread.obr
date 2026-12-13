@@ -1,0 +1,613 @@
+/* 只有 main。监听端调用四次 stream::accept、三十一次 stream::read、十次 stream::write、四次 stream::shut。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   不改 stream、tcp、net 的函数体。停留只写在这一份测试主程序里。
+   调用方不传窗口，也不传载荷地址，也不传 home。结果字在位地址 100663296，不是网卡窗口。
+   前十八个结果与 overread 那一刀相同，按调用顺序是 stream::accept(20328)、第一次 stream::read、
+   停留之后的第二次 stream::read、stream::write(0, 1460)、第一次 stream::shut、
+   stream::accept(20336)、重新拿到槽 0 之后的 stream::read、
+   紧接着不停留的 stream::read、再停留之后的 stream::read、
+   紧接着不停留的再一次 stream::read、stream::write(0, 4)、
+   紧接着不停留的写入之后第一次 stream::read、
+   紧接着不停留的写入之后第二次 stream::read、stream::write(0, 0)、
+   紧接着不停留的零长度被拒之后的 stream::read、stream::write(0, 1461)、
+   紧接着不停留的 1461 被拒之后的 stream::read、第二次 stream::shut。
+   零长度写的结果字在下标 26，位地址 100663296 加 1728。
+   零长度被拒之后那次读取的结果字在下标 27，位地址 100663296 加 1792。
+   stream::write(0, 1461) 的结果字在下标 28，位地址 100663296 加 1856。
+   1461 被拒之后那次读取的结果字在下标 29，位地址 100663296 加 1920。第二次 shut 仍在下标 13。
+   第二次 shut 交回并写下之后，再 stream::accept(20344, 4000)。
+   这一次交回的 0 是第三次槽号，结果字在下标 30，位地址 100663296 加 1984。
+   交回之后只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这里的第一个 0 是槽号。交回的 4 是 150、151、152、153 的长度，不是 120、121、122、123，也不是 130、131、132、133。
+   这次读取的结果字在下标 31，位地址 100663296 加 2048。四个八位组抄进下标 33 到 36。
+   紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 -4 是没有更多字节，第三个对端还没结束，不是槽号。
+   状态应仍是 Established，结束标记是 0。这次读取之前没有停留。
+   结果字在下标 37，位地址 100663296 加 2432。
+   这个 -4 写下之后，第三个对端才 tcp::close。然后只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这一次交回的 0 是对端已经结束，不是槽号，也不是 -4。结束标记应是 1，状态应是 CloseWait。
+   这次读取之前有约 200 毫秒停留。结果字在下标 38，位地址 100663296 加 2496。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。结果字在下标 39，位地址 100663296 加 2560。这一字不挪。
+   这个 0 写下之后，紧接着不停留，把窗口里的四个八位组改成 160、161、162、163，再 stream::write(0, 4)。
+   这是第三条连接上的第一次应用数据写，不是再写一次 130、131、132、133，也不是 140、141、142、143。
+   4 是这四个八位组的长度。交回的 0 是对端确认这四个八位组。交回时结束标记应仍是 1，状态应仍是 CloseWait。
+   这次写之前没有停留。结果字在下标 40，位地址 100663296 加 2624。这一字不挪。
+   四个八位组抄进下标 49 到 52，位地址 100663296 加 3200。下标 45 留给这次 stream::write(0, 1461)。下标 41 留给紧接着的读取。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 160、161、162、163。
+   结果字在下标 41，位地址 100663296 加 2688。这一字不挪。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 160、161、162、163。
+   结果字在下标 42，位地址 100663296 加 2752。这一字不挪。
+   这个 0 写下之后，紧接着不停留，stream::write(0, 0)。
+   长度为 0，小于 1，应在发出任何新的应用数据帧之前交回 -7。
+   交回时结束标记应仍是 1，状态应仍是 CloseWait。这次写之前没有停留。
+   不把 160、161、162、163 再写一次。结果字在下标 43，位地址 100663296 加 2816。这一字不挪。
+   这个 -7 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 160、161、162、163。没有新的应用数据帧。
+   结果字在下标 44，位地址 100663296 加 2880。这一字不挪下标 43，也不占下标 32，也不占下标 45。
+   这个 0 写下之后，紧接着不停留，stream::write(0, 1461)。
+   1461 比单段上限 1460 多一个八位组。这是第三条连接上的一次 1461。第二段连接上已经有的那一次 1461 留着。
+   不在第三条连接上再加一次 1461。这一下应在发出任何新的应用数据帧之前交回 -7。
+   交回时结束标记应仍是 1，状态应仍是 CloseWait。这次写之前没有停留。
+   结果字在下标 45，位地址 100663296 加 2944。这一字不挪下标 44，也不占下标 32。
+   这个 -7 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 160、161、162、163。没有新的应用数据帧。
+   结果字在下标 46，位地址 100663296 加 3008。这一字不挪下标 45，也不占下标 32。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 160、161、162、163。没有新的应用数据帧。
+   结果字在下标 47，位地址 100663296 加 3072。这一字不挪下标 46，也不占下标 32。
+   然后才 stream::shut(0)。第三次关闭的结果字在下标 32，位地址 100663296 加 2112。这一字不挪。
+   不写 140、141、142、143。不把 130、131、132、133 再写一次。不重试曾经交回 -5 的那一次写。
+   先 stream::accept(20328, 4000)。交回 0 之后，只在这个主程序里停留约 200 毫秒，
+   再 stream::read(0, 0)。这里的第一个 0 是槽号。交回的 4 是四字节的长度。
+   然后再只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这一次交回的 0 是对端已经结束，不是槽号，也不是 -4。
+   然后 stream::write(0, 1460)。1460 是单段上限。不写第二段 1460。
+   这一段载荷在这一核的界限起点加 262144，内容不由这里填写。
+   写回从这一处取出 1460 个八位组。第一段读到的四个八位组先抄进结果区。
+   交回的 0 是对端确认这一段。然后 stream::shut(0)。
+   第一次关闭交回之后，再 stream::accept(20336, 4000)。
+   这一次交回的 0 是关闭之后重新拿到的槽号，不是失败。
+   交回之后再只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这一次交回的 4 是新的四个八位组，先抄进另一组结果字。
+   紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 -4 是没有更多字节，对端还没结束，不是槽号。
+   然后只在这个主程序里再停留约 200 毫秒，再 stream::read(0, 0)。
+   这一次交回的 0 是对端已经结束，不是槽号，也不是 -4。
+   紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。
+   然后把窗口里的四个八位组改成 130、131、132、133，再 stream::write(0, 4)。
+   4 是这四个八位组的长度，不是第二段 1460。交回的 0 是对端确认这四个八位组。
+   紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。
+   紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。这次读取之前没有停留。
+   然后 stream::write(0, 0)。这一下应在发出任何新的应用数据帧之前交回 -7。
+   紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。这次读取之前没有停留。
+   然后 stream::write(0, 1461)。1461 比单段上限 1460 多一个八位组。
+   这一下应在发帧之前交回 -7，不发出新的应用数据。不写第二段 1460。
+   紧接着不停留，再 stream::read(0, 0)。这次读取之前没有停留。
+   这一次交回的 0 仍是结束标记还在。标记应仍是 1，状态应仍是 CloseWait。
+   然后 stream::shut(0)。这次关闭交回 0 之后才进入第三次接受。
+   第三次接受之后的顺序仍是读 4、紧接着读到 -4、停留后再读到 0、紧接着再读到 0、写出 160、161、162、163、两次读取、stream::write(0, 0)、-7 之后的那次读取。
+   那次读取交回 0 之后，紧接着不停留，再 stream::write(0, 1461)，紧接着不停留再 stream::read(0, 0)，紧接着不停留再 stream::read(0, 0)，然后才第三次 stream::shut(0)。
+   前三十二次都做完才进入第四次。三十二个返回值都留下，位置不挪。
+   前三十二次里，倒数第四个 -7 是第三条连接上这次 stream::write(0, 1461)。倒数第三个 0 是这次第一次读取。倒数第二个 0 是这次第二次读取。第三十二个 0 是第三次 stream::shut(0)。
+   第三次 shut 交回并写下之后，再 stream::accept(20352, 4000)。交回的 0 是第四次槽号。
+   结果字在下标 53，位地址 100663296 加 3456。这一字在已有擦写位置后面，不碰下标 0 到 52。
+   交回之后只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这里的第一个 0 是槽号。交回的 4 是 170、171、172、173 的长度，不是 160、161、162、163，也不是 150、151、152、153。
+   这次读取的结果字在下标 54，位地址 100663296 加 3520。四个八位组抄进下标 55 到 58。
+   这次 read 交回时状态应是 Established，结束标记应是 0。
+   这次 read 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 -4 是没有更多字节，第四个对端还没结束，不是槽号。
+   结束标记应是 0，状态应是 Established。这次读取之前没有停留。
+   窗口前四个八位组应仍是 170、171、172、173。
+   结果字在下标 60，位地址 100663296 加 3904。这一字在已有擦写位置后面，不碰下标 0 到 59。
+   这个 -4 写下之后，第四个对端才 tcp::close。不在这次读取之前关闭。
+   然后只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这一次交回的 0 是对端已经结束，不是槽号，也不是 -4。结束标记应是 1，状态应是 CloseWait。
+   这次读取之前有约 200 毫秒停留。窗口前四个八位组应仍是 170、171、172、173。
+   结果字在下标 61，位地址 100663296 加 3968。这一字在已有擦写位置后面，不碰下标 0 到 60。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 170、171、172、173。
+   结果字在下标 62，位地址 100663296 加 4032。这一字在已有擦写位置后面，不碰下标 0 到 61。
+   这个 0 写下之后，紧接着不停留，把窗口里的四个八位组改成 180、181、182、183，再 stream::write(0, 4)。
+   不把 170、171、172、173 再写一次。不写 140、141、142、143。不写第二段 1460。这一下仍是 4，不是 1461。
+   4 是这四个八位组的长度。交回的 0 是这次写。交回时结束标记应仍是 1，状态应仍是 CloseWait。
+   这次写之前没有停留。窗口前四个八位组应是 180、181、182、183。
+   结果字在下标 63，位地址 100663296 加 4096。这一字在已有擦写位置后面，不碰下标 0 到 62，也不挪下标 59。
+   四个八位组抄进下标 64 到 67，位地址 100663296 加 4160。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。
+   结果字在下标 68，位地址 100663296 加 4416。这一字在已有擦写位置后面，不碰下标 0 到 67，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。
+   结果字在下标 69，位地址 100663296 加 4480。这一字在已有擦写位置后面，不碰下标 0 到 68，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，stream::write(0, 0)。长度是 0，小于 1，应在发出任何新的应用数据帧之前交回 -7。
+   交回时结束标记应仍是 1，状态应仍是 CloseWait。这次写之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   不把 180、181、182、183 再写一次。不写 140、141、142、143。不写第二段 1460。
+   结果字在下标 70，位地址 100663296 加 4544。这一字在已有擦写位置后面，不碰下标 0 到 69，也不挪下标 59。
+   这个 -7 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   结果字在下标 71，位地址 100663296 加 4608。这一字在已有擦写位置后面，不碰下标 0 到 70，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，stream::write(0, 1461)。
+   1461 比单段上限 1460 多一个八位组，应在发出任何新的应用数据帧之前交回 -7。
+   交回时结束标记应仍是 1，状态应仍是 CloseWait。这次写之前没有停留。
+   窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   不把 180、181、182、183 再写一次。不写 140、141、142、143。不写第二段 1460。
+   结果字在下标 72，位地址 100663296 加 4672。这一字在已有擦写位置后面，不碰下标 0 到 71，也不挪下标 59。
+   这个 -7 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   结果字在下标 73，位地址 100663296 加 4736。这一字在已有擦写位置后面，不碰下标 0 到 72，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   结果字在下标 74，位地址 100663296 加 4800。这一字在已有擦写位置后面，不碰下标 0 到 73，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   结果字在下标 75，位地址 100663296 加 4864。这一字在已有擦写位置后面，不碰下标 0 到 74，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   结果字在下标 76，位地址 100663296 加 4928。这一字在已有擦写位置后面，不碰下标 0 到 75，也不挪下标 59。
+   这个 0 写下之后，紧接着不停留，再 stream::read(0, 0)。
+   这一次交回的 0 仍是结束标记还在，不是槽号，也不是 -4。结束标记应仍是 1，状态应仍是 CloseWait。
+   这次读取之前没有停留。窗口前四个八位组应仍是 180、181、182、183。没有新的应用数据帧。
+   结果字在下标 77，位地址 100663296 加 4992。这一字在已有擦写位置后面，不碰下标 0 到 76，也不挪下标 59。
+   然后才 stream::shut(0)。第四次关闭的结果字仍在下标 59，位地址 100663296 加 3840。这一字不挪。
+   四十九个返回值都留下。第三十三个 0 是第四次槽号。4 是 170、171、172、173。第三十五个 -4 是没有更多字节。第三十六个 0 是对端已经结束。第三十七个 0 是结束标记还在。第三十八个 0 是写出 180、181、182、183。第三十九个 0 是写出之后的第一次读取。第四十个 0 是这次第二次读取。第四十一个 -7 是这次零长度写。第四十二个 0 是这次读取。第四十三个 -7 是这次 stream::write(0, 1461)。第四十四个 0 是这次第一次读取。第四十五个 0 是这次第二次读取。第四十六个 0 是这次第三次读取。第四十七个 0 是这次第四次读取。第四十八个 0 是这次第五次读取。第四十九个 0 是第四次 stream::shut(0)。
+   不写 140、141、142、143，不写第二段 1460，也不把 180、181、182、183 再写一次。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long FirstPort = 20328L;
+const long SecondPort = 20336L;
+const long ThirdPort = 20344L;
+const long FourthPort = 20352L;
+const long AcceptWait = 4000L;
+const long StayAfterAccept = 200L;
+const long StayAfterRead = 200L;
+const long StayAfterReuse = 200L;
+const long StayAfterEmpty = 200L;
+const long StayAfterThird = 200L;
+const long StayAfterThirdFin = 200L;
+const long StayAfterFourth = 200L;
+const long StayAfterFourthFin = 200L;
+const long Payload = 1460L;
+const long ShortPayload = 4L;
+const long Over = 1461L;
+const long PayloadAt = 262144L;
+
+deRfun keptOctet(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun main(): int {
+  long slot = 0L;
+  while (slot < 78L) {
+    *(long*)(Scratch + 64L + slot * 64L) = -1L;
+    slot = slot + 1L;
+  }
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  obr::os::dwell(StayAfterAccept);
+  long got = stream::read(0L, 0L);
+  *(long*)(Scratch + 128L) = got;
+  obr::os::dwell(StayAfterRead);
+  long again = stream::read(0L, 0L);
+  *(long*)(Scratch + 192L) = again;
+  long home = query(1L, 8L, obr::os::core());
+  long base = 0L;
+  long b0 = -1L;
+  long b1 = -1L;
+  long b2 = -1L;
+  long b3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    b0 = keptOctet(base);
+    b1 = keptOctet(base + 8L);
+    b2 = keptOctet(base + 16L);
+    b3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 960L) = b0;
+    *(long*)(Scratch + 1024L) = b1;
+    *(long*)(Scratch + 1088L) = b2;
+    *(long*)(Scratch + 1152L) = b3;
+  }
+  long wrote = stream::write(0L, Payload);
+  *(long*)(Scratch + 256L) = wrote;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 320L) = shut;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 384L) = second;
+  obr::os::dwell(StayAfterReuse);
+  long fresh = stream::read(0L, 0L);
+  *(long*)(Scratch + 448L) = fresh;
+  long n0 = -1L;
+  long n1 = -1L;
+  long n2 = -1L;
+  long n3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    n0 = keptOctet(base);
+    n1 = keptOctet(base + 8L);
+    n2 = keptOctet(base + 16L);
+    n3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 1216L) = n0;
+    *(long*)(Scratch + 1280L) = n1;
+    *(long*)(Scratch + 1344L) = n2;
+    *(long*)(Scratch + 1408L) = n3;
+  }
+  long drained = stream::read(0L, 0L);
+  *(long*)(Scratch + 512L) = drained;
+  obr::os::dwell(StayAfterEmpty);
+  long ended = stream::read(0L, 0L);
+  *(long*)(Scratch + 576L) = ended;
+  long still = stream::read(0L, 0L);
+  *(long*)(Scratch + 640L) = still;
+  long w0 = -1L;
+  long w1 = -1L;
+  long w2 = -1L;
+  long w3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    memory::storeOctet(130L, base);
+    memory::storeOctet(131L, base + 8L);
+    memory::storeOctet(132L, base + 16L);
+    memory::storeOctet(133L, base + 24L);
+    w0 = keptOctet(base);
+    w1 = keptOctet(base + 8L);
+    w2 = keptOctet(base + 16L);
+    w3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 1472L) = w0;
+    *(long*)(Scratch + 1536L) = w1;
+    *(long*)(Scratch + 1600L) = w2;
+    *(long*)(Scratch + 1664L) = w3;
+  }
+  long wroteShort = stream::write(0L, ShortPayload);
+  *(long*)(Scratch + 704L) = wroteShort;
+  long after = stream::read(0L, 0L);
+  *(long*)(Scratch + 768L) = after;
+  long afterAgain = stream::read(0L, 0L);
+  *(long*)(Scratch + 832L) = afterAgain;
+  long wroteZero = stream::write(0L, 0L);
+  *(long*)(Scratch + 1728L) = wroteZero;
+  long afterZero = stream::read(0L, 0L);
+  *(long*)(Scratch + 1792L) = afterZero;
+  long wroteOver = stream::write(0L, Over);
+  *(long*)(Scratch + 1856L) = wroteOver;
+  long afterOver = stream::read(0L, 0L);
+  *(long*)(Scratch + 1920L) = afterOver;
+  long shutAgain = stream::shut(0L);
+  *(long*)(Scratch + 896L) = shutAgain;
+  long third = stream::accept(ThirdPort, AcceptWait);
+  *(long*)(Scratch + 1984L) = third;
+  obr::os::dwell(StayAfterThird);
+  long thirdGot = stream::read(0L, 0L);
+  *(long*)(Scratch + 2048L) = thirdGot;
+  long t0 = -1L;
+  long t1 = -1L;
+  long t2 = -1L;
+  long t3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    t0 = keptOctet(base);
+    t1 = keptOctet(base + 8L);
+    t2 = keptOctet(base + 16L);
+    t3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 2176L) = t0;
+    *(long*)(Scratch + 2240L) = t1;
+    *(long*)(Scratch + 2304L) = t2;
+    *(long*)(Scratch + 2368L) = t3;
+  }
+  long thirdEmpty = stream::read(0L, 0L);
+  *(long*)(Scratch + 2432L) = thirdEmpty;
+  obr::os::dwell(StayAfterThirdFin);
+  long thirdEnded = stream::read(0L, 0L);
+  *(long*)(Scratch + 2496L) = thirdEnded;
+  long thirdStill = stream::read(0L, 0L);
+  *(long*)(Scratch + 2560L) = thirdStill;
+  long late0 = -1L;
+  long late1 = -1L;
+  long late2 = -1L;
+  long late3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    memory::storeOctet(160L, base);
+    memory::storeOctet(161L, base + 8L);
+    memory::storeOctet(162L, base + 16L);
+    memory::storeOctet(163L, base + 24L);
+    late0 = keptOctet(base);
+    late1 = keptOctet(base + 8L);
+    late2 = keptOctet(base + 16L);
+    late3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 3200L) = late0;
+    *(long*)(Scratch + 3264L) = late1;
+    *(long*)(Scratch + 3328L) = late2;
+    *(long*)(Scratch + 3392L) = late3;
+  }
+  long wroteLate = stream::write(0L, ShortPayload);
+  *(long*)(Scratch + 2624L) = wroteLate;
+  long afterLate = stream::read(0L, 0L);
+  *(long*)(Scratch + 2688L) = afterLate;
+  long afterLateAgain = stream::read(0L, 0L);
+  *(long*)(Scratch + 2752L) = afterLateAgain;
+  long wroteLateZero = stream::write(0L, 0L);
+  *(long*)(Scratch + 2816L) = wroteLateZero;
+  long afterLateZero = stream::read(0L, 0L);
+  *(long*)(Scratch + 2880L) = afterLateZero;
+  long wroteLateOver = stream::write(0L, 1461L);
+  *(long*)(Scratch + 2944L) = wroteLateOver;
+  long afterLateOver = stream::read(0L, 0L);
+  *(long*)(Scratch + 3008L) = afterLateOver;
+  long afterLateOverAgain = stream::read(0L, 0L);
+  *(long*)(Scratch + 3072L) = afterLateOverAgain;
+  long shutThird = stream::shut(0L);
+  *(long*)(Scratch + 2112L) = shutThird;
+  long fourth = stream::accept(FourthPort, AcceptWait);
+  *(long*)(Scratch + 3456L) = fourth;
+  obr::os::dwell(StayAfterFourth);
+  long fourthGot = stream::read(0L, 0L);
+  *(long*)(Scratch + 3520L) = fourthGot;
+  long f0 = -1L;
+  long f1 = -1L;
+  long f2 = -1L;
+  long f3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    f0 = keptOctet(base);
+    f1 = keptOctet(base + 8L);
+    f2 = keptOctet(base + 16L);
+    f3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 3584L) = f0;
+    *(long*)(Scratch + 3648L) = f1;
+    *(long*)(Scratch + 3712L) = f2;
+    *(long*)(Scratch + 3776L) = f3;
+  }
+  long fourthEmpty = stream::read(0L, 0L);
+  *(long*)(Scratch + 3904L) = fourthEmpty;
+  obr::os::dwell(StayAfterFourthFin);
+  long fourthEnded = stream::read(0L, 0L);
+  *(long*)(Scratch + 3968L) = fourthEnded;
+  long fourthStill = stream::read(0L, 0L);
+  *(long*)(Scratch + 4032L) = fourthStill;
+  long h0 = -1L;
+  long h1 = -1L;
+  long h2 = -1L;
+  long h3 = -1L;
+  if (home > 0L) {
+    base = home + PayloadAt;
+    memory::storeOctet(180L, base);
+    memory::storeOctet(181L, base + 8L);
+    memory::storeOctet(182L, base + 16L);
+    memory::storeOctet(183L, base + 24L);
+    h0 = keptOctet(base);
+    h1 = keptOctet(base + 8L);
+    h2 = keptOctet(base + 16L);
+    h3 = keptOctet(base + 24L);
+    *(long*)(Scratch + 4160L) = h0;
+    *(long*)(Scratch + 4224L) = h1;
+    *(long*)(Scratch + 4288L) = h2;
+    *(long*)(Scratch + 4352L) = h3;
+  }
+  long wroteFourth = stream::write(0L, 4L);
+  *(long*)(Scratch + 4096L) = wroteFourth;
+  long afterFourth = stream::read(0L, 0L);
+  *(long*)(Scratch + 4416L) = afterFourth;
+  long afterFourthAgain = stream::read(0L, 0L);
+  *(long*)(Scratch + 4480L) = afterFourthAgain;
+  long wroteFourthZero = stream::write(0L, 0L);
+  *(long*)(Scratch + 4544L) = wroteFourthZero;
+  long afterFourthZero = stream::read(0L, 0L);
+  *(long*)(Scratch + 4608L) = afterFourthZero;
+  long wroteFourthLong = stream::write(0L, 1461L);
+  *(long*)(Scratch + 4672L) = wroteFourthLong;
+  long afterFourthLong = stream::read(0L, 0L);
+  *(long*)(Scratch + 4736L) = afterFourthLong;
+  long afterFourthLongAgain = stream::read(0L, 0L);
+  *(long*)(Scratch + 4800L) = afterFourthLongAgain;
+  long afterFourthLongAgainRead = stream::read(0L, 0L);
+  *(long*)(Scratch + 4864L) = afterFourthLongAgainRead;
+  long afterFourthLongAgainReadAgain = stream::read(0L, 0L);
+  *(long*)(Scratch + 4928L) = afterFourthLongAgainReadAgain;
+  long afterFourthLongAgainReadAgainRead = stream::read(0L, 0L);
+  *(long*)(Scratch + 4992L) = afterFourthLongAgainReadAgainRead;
+  long shutFourth = stream::shut(0L);
+  *(long*)(Scratch + 3840L) = shutFourth;
+  if (home <= 0L) {
+    return 5;
+  }
+  if (first != 0L) {
+    return 1;
+  }
+  if (got != 4L) {
+    return 2;
+  }
+  if (again != 0L) {
+    return 3;
+  }
+  if (wrote != 0L) {
+    return 4;
+  }
+  if (shut != 0L) {
+    return 6;
+  }
+  if (b0 != 112L || b1 != 105L || b2 != 110L || b3 != 103L) {
+    return 7;
+  }
+  if (second != 0L) {
+    return 8;
+  }
+  if (fresh != 4L) {
+    return 10;
+  }
+  if (n0 != 120L || n1 != 121L || n2 != 122L || n3 != 123L) {
+    return 11;
+  }
+  if (drained != -4L) {
+    return 12;
+  }
+  if (ended != 0L) {
+    return 13;
+  }
+  if (still != 0L) {
+    return 14;
+  }
+  if (wroteShort != 0L) {
+    return 15;
+  }
+  if (w0 != 130L || w1 != 131L || w2 != 132L || w3 != 133L) {
+    return 16;
+  }
+  if (after != 0L) {
+    return 17;
+  }
+  if (afterAgain != 0L) {
+    return 18;
+  }
+  if (wroteZero != -7L) {
+    return 19;
+  }
+  if (afterZero != 0L) {
+    return 20;
+  }
+  if (wroteOver != -7L) {
+    return 21;
+  }
+  if (afterOver != 0L) {
+    return 22;
+  }
+  if (shutAgain != 0L) {
+    return 9;
+  }
+  if (third != 0L) {
+    return 23;
+  }
+  if (thirdGot != 4L) {
+    return 24;
+  }
+  if (t0 != 150L || t1 != 151L || t2 != 152L || t3 != 153L) {
+    return 25;
+  }
+  if (thirdEmpty != -4L) {
+    return 27;
+  }
+  if (thirdEnded != 0L) {
+    return 28;
+  }
+  if (thirdStill != 0L) {
+    return 29;
+  }
+  if (wroteLate != 0L) {
+    return 30;
+  }
+  if (late0 != 160L || late1 != 161L || late2 != 162L || late3 != 163L) {
+    return 31;
+  }
+  if (afterLate != 0L) {
+    return 32;
+  }
+  if (afterLateAgain != 0L) {
+    return 33;
+  }
+  if (wroteLateZero != -7L) {
+    return 34;
+  }
+  if (afterLateZero != 0L) {
+    return 35;
+  }
+  if (wroteLateOver != -7L) {
+    return 36;
+  }
+  if (afterLateOver != 0L) {
+    return 37;
+  }
+  if (afterLateOverAgain != 0L) {
+    return 38;
+  }
+  if (shutThird != 0L) {
+    return 26;
+  }
+  if (fourth != 0L) {
+    return 39;
+  }
+  if (fourthGot != 4L) {
+    return 40;
+  }
+  if (f0 != 170L || f1 != 171L || f2 != 172L || f3 != 173L) {
+    return 41;
+  }
+  if (fourthEmpty != -4L) {
+    return 43;
+  }
+  if (fourthEnded != 0L) {
+    return 44;
+  }
+  if (fourthStill != 0L) {
+    return 45;
+  }
+  if (wroteFourth != 0L) {
+    return 46;
+  }
+  if (h0 != 180L || h1 != 181L || h2 != 182L || h3 != 183L) {
+    return 47;
+  }
+  if (afterFourth != 0L) {
+    return 48;
+  }
+  if (afterFourthAgain != 0L) {
+    return 49;
+  }
+  if (wroteFourthZero != -7L) {
+    return 50;
+  }
+  if (afterFourthZero != 0L) {
+    return 51;
+  }
+  if (wroteFourthLong != -7L) {
+    return 52;
+  }
+  if (afterFourthLong != 0L) {
+    return 53;
+  }
+  if (afterFourthLongAgain != 0L) {
+    return 54;
+  }
+  if (afterFourthLongAgainRead != 0L) {
+    return 55;
+  }
+  if (afterFourthLongAgainReadAgain != 0L) {
+    return 56;
+  }
+  if (afterFourthLongAgainReadAgainRead != 0L) {
+    return 57;
+  }
+  if (shutFourth != 0L) {
+    return 42;
+  }
+  return 0;
+}

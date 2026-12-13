@@ -1,0 +1,55 @@
+/* 沙盒替身。只和 brk-at.obr 一起编，不是库，也不进客根。
+   真实部署里断点由 obr.sys 的 invoke 发出系统调用 30。这里不发。
+   只接受号码 30，并且后五个参数都是 0。这才是 at() 的那一次调用。
+   断点从 536870912 起。替身手里只有一页。页的大小是 4096。
+   requested 是 0 时交回当前断点，不移动。
+   requested 小于 0 时交回 -22，不移动。
+   requested 低于当前断点时，把断点设成这个地址并交回它。不把页还回去。
+   requested 等于当前断点时，页数是 0。分配拒绝这一次，交回 -22，断点不动。
+   requested 高于当前断点时，按页数分配。页够就移过去并交回新断点。
+   页不够交回 -12，断点不动。第一次向上的一页能给到 536875008。
+   再要一页时没有了，所以 536879104 交回 -12，断点仍是 536875008。
+   别的号码不是这一次断点，不改断点，交回 -1。
+   后五个参数里有一个不是 0，也不是这一次断点，不改断点，交回 -1。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 断点从 536870912 起。空闲只有一页，用完不再还。 */
+  static long current = 536870912L;
+  static long room = 1L;
+  /* 不是 30 就不是这次断点。 */
+  if (nr != 30L) {
+    return -1L;
+  }
+  /* 库把后五个参数都写成 0。有一个不是 0，就不是这一次。 */
+  if (a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 0 只查询。断点和空闲页都不动。 */
+  if (a0 == 0L) {
+    return current;
+  }
+  /* 负数不是地址。交回 -22，断点不动。 */
+  if (a0 < 0L) {
+    return -22L;
+  }
+  /* 低于当前断点时收进去。已经分过的页不退回。 */
+  if (a0 < current) {
+    current = a0;
+    return current;
+  }
+  /* 高出的距离收成页数。等于当前断点时页数是 0，分配拒绝，交回 -22。 */
+  long pages = (a0 - current + 4095L) / 4096L;
+  if (pages <= 0L) {
+    return -22L;
+  }
+  /* 页不够时交回 -12。断点和剩余页都不动。 */
+  if (pages > room) {
+    return -12L;
+  }
+  room = room - pages;
+  current = a0;
+  return current;
+}

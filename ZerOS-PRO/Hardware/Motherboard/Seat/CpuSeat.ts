@@ -221,6 +221,9 @@ export namespace ZerOS {
       /** 固件键盘环：6528 是写入次数，6656 起五个槽，每槽两个字加一个关联号。 */
       const KeyRingCount = 6528n;
       const KeyRingBase = 6656n;
+      /** 和 Bios 的 6592、内核 FirmwareBreak 是同一个字。主板只置共享旗标，监督核自己把 1 写进这个字。 */
+      const foregroundBreakShared = new SharedArrayBuffer(4);
+      const foregroundBreakView = new Int32Array(foregroundBreakShared);
       const KeyRingStride = 128n;
       const KeyRingSlots = 5n;
       let lastKeyCount = -1n;
@@ -250,6 +253,12 @@ export namespace ZerOS {
             const at = KeyRingBase + slot * KeyRingStride;
             /* poll 在次数增加前把本次 ZKP1 关联号写到 5120；这里读同一个号。 */
             const packed = readSharedWord(at);
+            const unit = packed & 65535n;
+            const ctrl = (packed & 131072n) !== 0n;
+            /* ZKP1 的 Ctrl 加字母。C 的低五位是 3，和行规程里的中断字节相同。 */
+            if (ctrl && (unit === 67n || unit === 99n)) {
+              notifyCpuBreak();
+            }
             const correlation = (packed / 4294967296n) & 0xffffn;
             if (correlation === 0n) {
               continue;
@@ -661,7 +670,7 @@ export namespace ZerOS {
                 const frame = await Promise.race([
                   presentFrame().then((value) => value, (): null => null),
                   new Promise<null>((resolve): void => {
-                    setTimeout((): void => resolve(null), 250);
+                    setTimeout((): void => { resolve(null); }, 250);
                   }),
                 ]);
                 if (frame === null) {
@@ -851,7 +860,7 @@ export namespace ZerOS {
             if (typeof index !== "number" || typeof handle !== "number" || typeof offset !== "number" || typeof address !== "bigint" || typeof count !== "number") {
               throw new Error(`${seatPrefix} fill command is incomplete`);
             }
-            void Carry(index, handle, offset, count).then((carried) => {
+            void Carry(index, handle, offset, count).then(async (carried) => {
               if (carried === null) {
                 port.postMessage({ kind: "port-result", ok: false, value: 0n, message: `${seatPrefix} this port cannot fill` });
                 return;
@@ -861,8 +870,22 @@ export namespace ZerOS {
                 return;
               }
               try {
-                sharedMemoryLink().writeSpan(address, carried.bytes);
-                port.postMessage({ kind: "port-result", ok: true, value: BigInt(carried.bytes.length), message: "" });
+                /* 整段一次写完时，主板线程停在内存事务里，F12 和设置页的绘制都要等这次装入结束。
+                   每 32KiB 让出一次消息循环，键盘和固件交换才能插进来。 */
+                const piece = 32768;
+                const bytes = carried.bytes;
+                let cursor = 0;
+                while (cursor < bytes.length) {
+                  const next = Math.min(bytes.length, cursor + piece);
+                  sharedMemoryLink().writeSpan(address + BigInt(cursor) * 8n, bytes.subarray(cursor, next));
+                  cursor = next;
+                  if (cursor < bytes.length) {
+                    await new Promise<void>((resolve): void => {
+                      setTimeout(resolve, 0);
+                    });
+                  }
+                }
+                port.postMessage({ kind: "port-result", ok: true, value: BigInt(bytes.length), message: "" });
               } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : `${seatPrefix} a handle read failed`;
                 port.postMessage({ kind: "port-result", ok: false, value: 0n, message });
@@ -1588,6 +1611,7 @@ export namespace ZerOS {
           clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
           metrics: QueryRoot.Hardware.Motherboard.openQueryPage(),
           trace: traceBuffer(),
+          break: foregroundBreakShared,
         });
         const seated = await waitMessage(
           worker,
@@ -1613,12 +1637,12 @@ export namespace ZerOS {
       /**
        * 内存坐稳并且引导 logo 已经送上面板之后，补做寄存器和访存核对。
        */
-      export async function probeCpu(): Promise<void> {
+      export async function probeCpu(diagnostics = true): Promise<void> {
         const worker = cpuWorker;
         if (worker === null) {
           throw new Error(`${seatPrefix} CPU is not seated`);
         }
-        worker.postMessage({ kind: "probe" });
+        worker.postMessage({ kind: "probe", diagnostics });
         await waitMessage(
           worker,
           (record): boolean => record["kind"] === "ok",
@@ -1856,6 +1880,51 @@ export namespace ZerOS {
         if (cpu !== null) {
           cpu.postMessage({ kind: "unload", ordinal });
         }
+      }
+
+      /** F12 在终端接画面之前进入设置。直接把模式写成 2，不等固件下一次交换才看见这个键。 */
+      export function noteFirmwareSetup(): void {
+        try {
+          const link = sharedMemoryLink();
+          const handed = link.readSpan(6336n, 8);
+          if ((handed[0] ?? 0) !== 0) {
+            return;
+          }
+          const mode = new Uint8Array(8);
+          mode[0] = 2;
+          link.writeSpan(4096n, mode);
+        } catch {
+          return;
+        }
+        const cpu = cpuWorker;
+        if (cpu !== null) {
+          cpu.postMessage({ kind: "setup", hold: true });
+        }
+        notifyCpuAttention();
+      }
+
+      /** 浏览器已经收到 Ctrl+C。先置共享旗标，再叫醒 CPU。取指循环不必等这条消息才看得见。 */
+      export function noteForegroundBreak(): void {
+        Atomics.store(foregroundBreakView, 0, 1);
+        /* 先叫醒 CPU。写共享字要等内存线程，写在后面会把这次中断一直挡在收件箱里。 */
+        notifyCpuBreak();
+        /* 监督核用普通 load 读 6592。旗标被清掉之后，这一份 1 仍要能从共享内存读回来。 */
+        const bytes = new Uint8Array(8);
+        bytes[0] = 1;
+        try {
+          sharedMemoryLink().writeSpan(6592n, bytes);
+        } catch {
+          /* 共享页还没接上时，旗标仍能把正在做的调用拉回空转。 */
+        }
+      }
+
+      /** Ctrl+C 已在环里。监督核正在做调用时，CPU 线程用这个决定要不要回到空转。 */
+      export function notifyCpuBreak(): void {
+        const cpu = cpuWorker;
+        if (cpu === null) {
+          return;
+        }
+        cpu.postMessage({ kind: "break" });
       }
 
       /** 键盘环次数增加。松开键不走这里。 */

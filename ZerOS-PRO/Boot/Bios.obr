@@ -1,5 +1,5 @@
 /* 固件主程序。启动画面还在时 F12 进入设置：顶栏两个类别，左侧子类，右侧内容。Tab 在三块之间移动焦点。结束标志写成 1 之后不再进入。
-   加载画面在 Splash.obr，显示器档位在 Panel.obr，键盘环的写入在 Keys.obr。格子地址仍只记在这里。
+   加载画面在 Splash.obr，显示器档位在 Panel.obr，显示器选择栏在 SetupPanel.obr，键盘环的写入在 Keys.obr。格子地址仍只记在这里。
    子页是 13312 起的行表，字符串在 8192。进入设置时写一次，之后只读地址。
    下面这些格子都低于 1048576。内核数据从 537919488 起，窗口记在 Hardware/Cpu/Config/KernelWindow.ts。
    4096 模式：0 画 Starting，此间 F12 仍可进入设置。1 操作系统加载，四块方标。2 设置画面。5952 写成 1 之后 F12 不再进入设置，并从 Starting 换成方标。
@@ -20,14 +20,18 @@
    6528 是键盘环的写入次数。6656 起五个槽，每槽两个字、共 128 位，到 7296 为止。
    发布栅栏不再写 6592（硬件不认识这一格）：槽里两个字写完后 memory::fence() 把已写的
    交上主板，再增加 6528；读的一侧看见新次数时槽已经完整。
-   7296 这一个字是引导探针，不属于键盘环。装入程序、固件和监督核按阶段把编号写进去。4416 仍是整字；6592 保留为整字空档，不压到这一个探针，也不写到 7360。
+   6592 是前台中断字。浏览器收到 Ctrl+C 时主板写成 1，不等固件把键放进环。
+   监督核读到 1 就通知前台作业，然后写回 0。不是发布栅栏，也不压到 7296 或 7360。
+   7296 这一个字是引导探针，不属于键盘环。装入程序、固件和监督核按阶段把编号写进去。4416 仍是整字。
    固件的 store.64 和监督核送出的邮箱段，主板都用宿主时钟记下时刻。不是协议字段。
    停笔之后、且不在设置里时，按下（含重复）先写入这个环，再交给原来的按键处理。
    这一段必须进共享内存，监督核才读得到。7360 起仍是显示器尺寸，不要写进去。
-   7360 显示器尺寸档，0 到 4。7424 比例，0 原始、1 为 4:3、2 为 16:9、3 为 16:10。
+   7360 显示器尺寸档，0 到 4 是五档预设，5 是 auto。auto 跟着窗口客户区，不是另一档固定宽高。7424 比例，0 原始、1 为 4:3、2 为 16:9、3 为 16:10。auto 时比例不参与宽高。
    7488 打开的选择器：0 没有，1 尺寸，2 比例。7552 已经看过的鼠标完成次数。
    7616 右侧焦点落在哪一个选择器：0 尺寸，1 比例。7680、7744 是最近一次鼠标坐标。7808 为 1 表示已经有过鼠标事件。
-   7872 起四个八位组是读 /boot/display 的暂存：宽的低 8 位、宽的高 8 位、高的低 8 位、高的高 8 位，相邻隔 8 位。不是 64 位格子。
+   7872 起是读 /boot/display 的暂存，相邻八位组隔 8 位，不是 64 位格子。
+   7872、7880 是小端宽，7888、7896 是小端高。7904 是模式字节，只在文件正好五个八位组时有效：0 固定档，1 auto。
+   7912 只用来发现第六个八位组。读到它就整份不采用。7936 仍是拖动滚动条，不要把模式字节写到那里。
    7936 为 1 表示正在拖右侧滚动条。8000 是按下时的纵坐标，8064 是按下时的滚动量。
    8128 是调试开关，0 关，1 开。整字必须出核心，主板看见 store.64 之后告诉页面。页面把同一位写入 /boot/debug。这格停在字符串表前面。
    4096 和 5952 都走共享内存。核心 0 画出加载画面后把 4096 写成 1，核心 2 要读得到。8128 也出核心。
@@ -54,14 +58,15 @@
 import firmware;
 import gl;
 import board;
-import obr.os;
-import obr.ui;
-import obr.nas;
+import obr.sys.os;
+import obr.draw.ui;
+import obr.sys.nas;
 import memory;
 import pointer;
-import obr.widget;
+import obr.draw.widget;
 import panel;
-import obr.atomic;
+import SetupPanel;
+import obr.sys.atomic;
 
 /* 从高位往低位把一个非负整数画成字形，返回写完后的横坐标。 */
 deRfun putnum(long x, long y, long value, long color): long {
@@ -856,37 +861,6 @@ deRfun paint(): void {
   obr::ui::present();
 }
 
-/* 从收件箱取出一次按键。0 没有事件，1 是按下（按住后的重复也算），2 是松开或其它。
-   方向 2 的载荷是 4544。宿主在同一次交换里写上五个字。队列空时返回 -1。 */
-deRfun poll(): int {
-  long* port = (long*)4480;
-  /* 语义而非巧合：4352 是固件/宿主观测共享的键盘完成次数，必须逐次落到共享内存；
-     volatile 保证轮询里的读和写不会被合并或删掉。 */
-  volatile long* count = (volatile long*)4352;
-  long* name = (long*)4864;
-  long* mods = (long*)4928;
-  if (*port == 4L) {
-    return 0;
-  }
-  long next = xchg(*port, 2L, 4544L);
-  if (next < 0L) {
-    return 0;
-  }
-  *count = next;
-  long packed = *(long*)4544;
-  long kind = packed % 256L;
-  *(long*)5056 = packed / 256L;
-  *(long*)4992 = *(long*)4608;
-  *mods = *(long*)4672;
-  *name = *(long*)4736;
-  *(long*)5120 = *(long*)4800;
-  if (kind != 0L) {
-    return 2;
-  }
-  return 1;
-}
-
-
 /* 启动画面期间 F12 进入设置。结束标志写成 1 之后忽略。Tab 轮换焦点。方向键在当前块里移动。Esc 先退出详情，再离开设置。 */
 deRfun onkey(): void {
   long* mode = (long*)4096;
@@ -899,9 +873,10 @@ deRfun onkey(): void {
   long* depth = (long*)5376;
   long* selection = (long*)5568;
   if (*name == 0x323146L) {
-    /* 语义而非巧合：5952 是结束标志，固件/内核/固件装入程序共享。 */
-    volatile long* done = (volatile long*)5952;
-    if (*done != 0L) {
+    /* 6336 是终端已经接过画面。在这之前 Starting 和方标都还在，F12 仍进入设置。
+       5952 只表示映像装完，提示语还在画面上，不能据此把 F12 丢掉。 */
+    volatile long* handed = (volatile long*)6336;
+    if (*handed != 0L) {
       return;
     }
     if (*mode != 2L) {
@@ -912,6 +887,12 @@ deRfun onkey(): void {
       *scroll = 0L;
       *depth = 0L;
       *selection = 0L;
+      /* 浏览器光标是藏起来的。还没有鼠标事件时也要在画面中央留一支，否则第一帧看起来像鼠标丢了。 */
+      if (*(long*)7808 == 0L) {
+        *(long*)7680 = obr::ui::width() / 2L;
+        *(long*)7744 = obr::ui::height() / 2L;
+        *(long*)7808 = 1L;
+      }
       if (at(5760L) == 0L) {
         fill();
       }
@@ -1062,144 +1043,12 @@ deRfun flipDebug(): void {
   *debug = 0L;
 }
 
-/* 固件类别里的显示器页。详情层不算。 */
-deRfun onDisplay(): int {
-  if (*(long*)5248 != 0L) {
-    return 0;
-  }
-  if (*(long*)4160 != 4L) {
-    return 0;
-  }
-  if (*(long*)5376 != 0L) {
-    return 0;
-  }
-  return 1;
-}
-
 deRfun boxLeft(): long {
   return 152L;
 }
 
 deRfun boxWide(): long {
   return 220L;
-}
-
-deRfun sizeTop(long high): long {
-  return high - 118L;
-}
-
-deRfun aspectTop(long high): long {
-  return high - 70L;
-}
-
-/* 列表在选择条上方，第 0 项最靠上。 */
-deRfun listTop(long boxTop, long count, long index): long {
-  return boxTop - (count - index) * 26L;
-}
-
-deRfun drawSize(long index, long x, long y, long on): void {
-  long ink = obr::ui::rgb(232L, 236L, 242L);
-  long accent = obr::ui::rgb(88L, 168L, 255L);
-  long wide = boxWide();
-  if (index == 1L) {
-    obr::widget::row(x, y, wide, on, "800 x 600", ink, accent);
-    return;
-  }
-  if (index == 2L) {
-    obr::widget::row(x, y, wide, on, "1024 x 768", ink, accent);
-    return;
-  }
-  if (index == 3L) {
-    obr::widget::row(x, y, wide, on, "1280 x 720", ink, accent);
-    return;
-  }
-  if (index == 4L) {
-    obr::widget::row(x, y, wide, on, "1920 x 1080", ink, accent);
-    return;
-  }
-  obr::widget::row(x, y, wide, on, "640 x 480", ink, accent);
-}
-
-deRfun drawAspect(long index, long x, long y, long on): void {
-  long ink = obr::ui::rgb(232L, 236L, 242L);
-  long accent = obr::ui::rgb(88L, 168L, 255L);
-  long wide = boxWide();
-  if (index == 1L) {
-    obr::widget::row(x, y, wide, on, "4:3", ink, accent);
-    return;
-  }
-  if (index == 2L) {
-    obr::widget::row(x, y, wide, on, "16:9", ink, accent);
-    return;
-  }
-  if (index == 3L) {
-    obr::widget::row(x, y, wide, on, "16:10", ink, accent);
-    return;
-  }
-  obr::widget::row(x, y, wide, on, "Native", ink, accent);
-}
-
-deRfun drawSizeBar(long openFlag): void {
-  long index = *(long*)7360;
-  long x = boxLeft();
-  long y = sizeTop(obr::ui::height());
-  long ink = obr::ui::rgb(232L, 236L, 242L);
-  long dim = obr::ui::rgb(132L, 144L, 162L);
-  long accent = obr::ui::rgb(88L, 168L, 255L);
-  long wide = boxWide();
-  if (index == 1L) {
-    obr::widget::bar(x, y, wide, openFlag, "800 x 600", ink, dim, accent);
-    return;
-  }
-  if (index == 2L) {
-    obr::widget::bar(x, y, wide, openFlag, "1024 x 768", ink, dim, accent);
-    return;
-  }
-  if (index == 3L) {
-    obr::widget::bar(x, y, wide, openFlag, "1280 x 720", ink, dim, accent);
-    return;
-  }
-  if (index == 4L) {
-    obr::widget::bar(x, y, wide, openFlag, "1920 x 1080", ink, dim, accent);
-    return;
-  }
-  obr::widget::bar(x, y, wide, openFlag, "640 x 480", ink, dim, accent);
-}
-
-deRfun drawAspectBar(long openFlag): void {
-  long index = *(long*)7424;
-  long x = boxLeft();
-  long y = aspectTop(obr::ui::height());
-  long ink = obr::ui::rgb(232L, 236L, 242L);
-  long dim = obr::ui::rgb(132L, 144L, 162L);
-  long accent = obr::ui::rgb(88L, 168L, 255L);
-  long wide = boxWide();
-  if (index == 1L) {
-    obr::widget::bar(x, y, wide, openFlag, "4:3", ink, dim, accent);
-    return;
-  }
-  if (index == 2L) {
-    obr::widget::bar(x, y, wide, openFlag, "16:9", ink, dim, accent);
-    return;
-  }
-  if (index == 3L) {
-    obr::widget::bar(x, y, wide, openFlag, "16:10", ink, dim, accent);
-    return;
-  }
-  obr::widget::bar(x, y, wide, openFlag, "Native", ink, dim, accent);
-}
-
-/* 点中列表的第几项。没有点中是 -1。 */
-deRfun hitList(long x, long y, long boxTop, long count): long {
-  long row = 0L;
-  while (row < count) {
-    long top = listTop(boxTop, count, row);
-    if (obr::ui::hit(x, y, boxLeft(), top, boxWide(), 26L) == 1L) {
-      return row;
-    }
-    row = row + 1L;
-  }
-  return 0L - 1L;
 }
 
 /* 顶栏前两半是类别。右侧那几个字是焦点提示，点它不换类别。点中返回 1。 */
@@ -1243,58 +1092,6 @@ deRfun clickSide(long x, long y): int {
     top = top + 34L;
     row = row + 1L;
   }
-  return 0;
-}
-
-deRfun clickPanel(long x, long y): int {
-  if (onDisplay() == 0) {
-    return 0;
-  }
-  long open = *(long*)7488;
-  long high = obr::ui::height();
-  long left = boxLeft();
-  long wide = boxWide();
-  if (open == 1L) {
-    long hit = hitList(x, y, sizeTop(high), 5L);
-    if (hit >= 0L) {
-      set(5184L, 2L);
-      set(7360L, hit);
-      set(7488L, 0L);
-      commitPanel();
-      return 1;
-    }
-  }
-  if (open == 2L) {
-    long hit = hitList(x, y, aspectTop(high), 4L);
-    if (hit >= 0L) {
-      set(5184L, 2L);
-      set(7424L, hit);
-      set(7488L, 0L);
-      commitPanel();
-      return 1;
-    }
-  }
-  if (obr::ui::hit(x, y, left, sizeTop(high), wide, 28L) == 1L) {
-    set(5184L, 2L);
-    set(7616L, 0L);
-    if (open == 1L) {
-      set(7488L, 0L);
-    } else {
-      set(7488L, 1L);
-    }
-    return 1;
-  }
-  if (obr::ui::hit(x, y, left, aspectTop(high), wide, 28L) == 1L) {
-    set(5184L, 2L);
-    set(7616L, 1L);
-    if (open == 2L) {
-      set(7488L, 0L);
-    } else {
-      set(7488L, 2L);
-    }
-    return 1;
-  }
-  set(7488L, 0L);
   return 0;
 }
 
@@ -1513,34 +1310,6 @@ deRfun clickBios(long x, long y): void {
   }
 }
 
-/* 指针是否落在已经打开的尺寸或比例列表上，含那条选择器本身。 */
-deRfun overSelector(long x, long y): int {
-  if (onDisplay() == 0) {
-    return 0;
-  }
-  long open = *(long*)7488;
-  long high = obr::ui::height();
-  long left = boxLeft();
-  long wide = boxWide();
-  if (open == 1L) {
-    if (obr::ui::hit(x, y, left, sizeTop(high), wide, 28L) == 1L) {
-      return 1;
-    }
-    if (hitList(x, y, sizeTop(high), 5L) >= 0L) {
-      return 1;
-    }
-  }
-  if (open == 2L) {
-    if (obr::ui::hit(x, y, left, aspectTop(high), wide, 28L) == 1L) {
-      return 1;
-    }
-    if (hitList(x, y, aspectTop(high), 4L) >= 0L) {
-      return 1;
-    }
-  }
-  return 0;
-}
-
 /* 滚轮字的低 16 位是垂直分量，向下为正。 */
 deRfun wheelDy(long raw): long {
   long dy = raw % 65536L;
@@ -1568,100 +1337,6 @@ deRfun wheelBios(long x, long y, long raw): void {
     return;
   }
   nudge(0L - 1L);
-}
-
-deRfun wheelPanel(long x, long y, long raw): void {
-  if (onDisplay() == 0) {
-    return;
-  }
-  long dy = wheelDy(raw);
-  if (dy == 0L) {
-    return;
-  }
-  long step = 1L;
-  if (dy < 0L) {
-    step = 0L - 1L;
-  }
-  long open = *(long*)7488;
-  if (open == 1L) {
-    long next = *(long*)7360 + step;
-    if (next < 0L) {
-      next = 0L;
-    }
-    if (next > 4L) {
-      next = 4L;
-    }
-    set(7360L, next);
-    commitPanel();
-    return;
-  }
-  if (open == 2L) {
-    long next = *(long*)7424 + step;
-    if (next < 0L) {
-      next = 0L;
-    }
-    if (next > 3L) {
-      next = 3L;
-    }
-    set(7424L, next);
-    commitPanel();
-  }
-}
-
-/* 显示器页底部两个选择器。打开的列表盖在选择条上面。 */
-deRfun panelFace(): void {
-  if (onDisplay() == 0) {
-    set(7488L, 0L);
-    return;
-  }
-  long high = obr::ui::height();
-  long dim = obr::ui::rgb(132L, 144L, 162L);
-  long left = boxLeft();
-  long open = *(long*)7488;
-  obr::ui::text(left, sizeTop(high) - 18L, 16L, "SIZE", dim, 255L);
-  long sizeOpen = 0L;
-  if (open == 1L) {
-    sizeOpen = 1L;
-  }
-  drawSizeBar(sizeOpen);
-  obr::ui::text(left, aspectTop(high) - 18L, 16L, "RATIO", dim, 255L);
-  long aspectOpen = 0L;
-  if (open == 2L) {
-    aspectOpen = 1L;
-  }
-  drawAspectBar(aspectOpen);
-  if (open == 0L) {
-    long accent = obr::ui::rgb(88L, 168L, 255L);
-    long mark = sizeTop(high) + 26L;
-    if (*(long*)7616 != 0L) {
-      mark = aspectTop(high) + 26L;
-    }
-    obr::ui::rect(left, mark, boxWide(), 2L, accent, 255L);
-  }
-  if (open == 1L) {
-    long row = 0L;
-    long pick = *(long*)7360;
-    while (row < 5L) {
-      long on = 0L;
-      if (row == pick) {
-        on = 1L;
-      }
-      drawSize(row, left, listTop(sizeTop(high), 5L, row), on);
-      row = row + 1L;
-    }
-  }
-  if (open == 2L) {
-    long row = 0L;
-    long pick = *(long*)7424;
-    while (row < 4L) {
-      long on = 0L;
-      if (row == pick) {
-        on = 1L;
-      }
-      drawAspect(row, left, listTop(aspectTop(high), 4L, row), on);
-      row = row + 1L;
-    }
-  }
 }
 
 /* 调试页上的一档。OFF 是关，ON 是开。焦点在右侧时底边留一条强调色。 */
@@ -1728,65 +1403,6 @@ deRfun cursorAt(): void {
     row = row + 1L;
   }
   obr::ui::rect(x, y + 11L, 2L, 4L, ink, 255L);
-}
-
-/* 焦点在右侧时才调用。7616 是当前选择器：0 尺寸，1 比例。回车打开或关上它。方向键在列表里换项并立刻应用；列表没开时只在两个选择器之间移动。 */
-deRfun panelKey(): int {
-  long name = *(long*)4864;
-  long open = *(long*)7488;
-  long field = *(long*)7616;
-  if (name == 0x7265746e45L) {
-    long which = 1L;
-    if (field != 0L) {
-      which = 2L;
-    }
-    if (open == which) {
-      set(7488L, 0L);
-    } else {
-      set(7488L, which);
-    }
-    return 1;
-  }
-  long dir = 0L;
-  if (backward(name) == 1) {
-    dir = 0L - 1L;
-  }
-  if (forward(name) == 1) {
-    dir = 1L;
-  }
-  if (dir == 0L) {
-    return 0;
-  }
-  if (open == 0L) {
-    if (dir < 0L) {
-      set(7616L, 0L);
-    } else {
-      set(7616L, 1L);
-    }
-    return 1;
-  }
-  if (open == 1L) {
-    long next = *(long*)7360 + dir;
-    if (next < 0L) {
-      next = 4L;
-    }
-    if (next > 4L) {
-      next = 0L;
-    }
-    set(7360L, next);
-    commitPanel();
-    return 1;
-  }
-  long next = *(long*)7424 + dir;
-  if (next < 0L) {
-    next = 3L;
-  }
-  if (next > 3L) {
-    next = 0L;
-  }
-  set(7424L, next);
-  commitPanel();
-  return 1;
 }
 
 /* 把还没看过的鼠标事件按顺序取完。左键点栏、滚动条、选择器和扩展口。
@@ -1919,6 +1535,27 @@ deRfun main(): int {
   if (*(long*)7360 != 0L || *(long*)7424 != 0L) {
     redraw = 1L;
   }
+  /* 先把 Starting 画上，再留大约一秒半给 F12。
+     核心 3 开始装内核后会占住宿主，这轮 poll 就看不到 F12，设置进不去。 */
+  starting(0L);
+  long biosWait = 0L;
+  while (biosWait < 90L || *mode == 2L) {
+    int event = poll();
+    if (event == 1) {
+      onkey();
+    }
+    if (*mode == 2L) {
+      takePointer();
+      paint();
+      obr::os::dwell(16L);
+    } else {
+      if (biosWait >= 90L) {
+        break;
+      }
+      obr::os::dwell(16L);
+      biosWait = biosWait + 1L;
+    }
+  }
   obr::os::schedule(3L);
   *armed = 1L;
   if (redraw != 0L) {
@@ -1931,7 +1568,6 @@ deRfun main(): int {
       takePointer();
     }
     if (event == 1) {
-      keyOffer();
       onkey();
     }
     if (*mode == 2L) {
@@ -1948,7 +1584,9 @@ deRfun main(): int {
         *phase = 0L;
         *intro = 0L;
         *(long*)7296 = 52L;
-        loading();
+        /* 监督核可能在上一次 poll 期间完成了全部装入。此时已请求停笔，
+           不要再排一整帧透明方标，直接进入下一轮确认。 */
+        if (*stop == 0L) { loading(); }
       } else if (redraw != 0L) {
         /* 不在这里 dwell。内核正在读盘，墙钟等待会和这次读盘卡在同一条宿主线程上。
            只有换帧清成全 0 时才每 200 圈重画一颗红点。默认档不再调用 starting()。 */
@@ -1971,8 +1609,8 @@ deRfun main(): int {
       if (*stop != 0L) {
         *ack = 1L;
         memory::fence();
-        /* 终端已经在画。这里再睡 40 毫秒会占住宿主线程，壳要等这一拍结束才看得到按键。
-           收件箱仍由前台等待时的让出上限交给固件，不再额外睡。 */
+        keyboardLoop(*port);
+        return 0;
       } else {
         long* intro = (long*)6144;
         if (*intro < 20L) {

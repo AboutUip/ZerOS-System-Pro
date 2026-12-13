@@ -1,8 +1,10 @@
-/* parse 给壳里其它文件用的函数。 */
+/* parse 给壳里其它文件用的函数。
+   单独一个 & 给刚结束的那条列表打上后台标记，listBack 读出 1。&& 仍是并且。 */
 deRfun listCount(long out): long;
 deRfun listJoiner(long out, long index): long;
 deRfun listCmdCount(long out, long index): long;
 deRfun listCmd(long out, long index): long;
+deRfun listBack(long out, long index): long;
 deRfun cmdOf(long out, long index): long;
 deRfun cmdArgc(long cmd): long;
 deRfun cmdRedir(long cmd): long;

@@ -57,39 +57,13 @@ export namespace ZerOS {
       const pushInbox = InboxRoot.Hardware.Motherboard.pushInbox;
       const notePanel = QueryRoot.Hardware.Motherboard.notePanel;
       const exchangePort = PortRoot.Hardware.Motherboard.Slot.Exchange;
+      const portGet = PortRoot.Hardware.Motherboard.Slot.Get;
       const PointerPort = PointerConfigRoot.Hardware.Pointer.PointerConfig.OfficialPort;
+      const PointerProtocol = PointerConfigRoot.Hardware.Pointer.PointerConfig.Protocol;
       const sharedMemoryLink = MemoryLinkRoot.Hardware.Motherboard.sharedMemoryLink;
-      /* 指针共享页环：12288 起 count/x/y/flag/kind/button/wheel，每个 64 位字。
-         和 8192 的字符串指针、13312 的字页不重叠。 */
-      const PointerRing = 12288n;
-      let pointerRingSeq = 0n;
-
-      function pointerRingWord(link: ReturnType<typeof sharedMemoryLink>, address: bigint, word: bigint): void {
-        const bytes = new Uint8Array(8);
-        let rest = word;
-        for (let octet = 0; octet < 8; octet += 1) {
-          bytes[octet] = Number(rest & 0xffn);
-          rest >>= 8n;
-        }
-        link.writeSpan(address, bytes);
-      }
-
-      /** 把一次鼠标事件写进共享页环；固件/内核只读，不再经过扩展口消费。 */
-      function writePointerRing(words: readonly bigint[]): void {
-        try {
-          const link = sharedMemoryLink();
-          pointerRingSeq += 1n;
-          pointerRingWord(link, PointerRing, pointerRingSeq);
-          pointerRingWord(link, PointerRing + 64n, words[2] ?? 0n);
-          pointerRingWord(link, PointerRing + 128n, words[3] ?? 0n);
-          pointerRingWord(link, PointerRing + 192n, 1n);
-          pointerRingWord(link, PointerRing + 256n, words[0] ?? 0n);
-          pointerRingWord(link, PointerRing + 320n, words[1] ?? 0n);
-          pointerRingWord(link, PointerRing + 384n, words[5] ?? 0n);
-        } catch {
-          /* 内存还没上电时只丢这一条环记录；扩展口那条路仍会尝试。 */
-        }
-      }
+      /* 12288 是固件设置页的页目录，不是鼠标环。往这里 writeSpan 会改掉页起点，
+         设置页随后按坏地址去读，主板又停在内存信箱里，光标要等这一次超时才动。
+         固件的 pointer:: 读的是官方鼠标口，事件只进那个口。 */
       const errorPicture = ErrorPictureRoot.Hardware.Motherboard.errorPicture;
       const gpuInfo = GpuSeatRoot.Hardware.Motherboard.gpuInfo;
       const faultChannel = FaultDeliveryRoot.Hardware.Motherboard.faultChannel;
@@ -357,9 +331,14 @@ export namespace ZerOS {
           }
           words.push(word);
         }
+        const seated = portGet(PointerPort);
+        if (seated?.DeviceProtocol !== PointerProtocol) {
+          return;
+        }
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Pointer, words.length);
-        /* 共享页环：驱动只读服务 63，不再逐事件 xchg。 */
-        writePointerRing(words);
+        /* 滚轮不进键盘队列。不叫醒监督核的话，要等下一次按键才会把画面滚出来。
+           事件进官方鼠标口。不写 12288：那是固件页目录。 */
+        CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention();
         try {
           for (const word of words) {
             const payload = new Uint8Array(8);
@@ -532,6 +511,18 @@ export namespace ZerOS {
               perfMark(PerfProbeKind.HostKey, Number(words[6] ?? 0n), Number(words[4] ?? 0n), words.length, 0);
               perfCounter(PerfProbeKind.HostKey);
             }
+            const kind = words[0] ?? 0n;
+            const modifiers = words[3] ?? 0n;
+            const unit = words[4] ?? 0n;
+            const ctrl = (modifiers & 2n) !== 0n;
+            const down = kind === 0n || kind === 2n;
+            if (words.length >= 5 && down && ctrl && (unit === 67n || unit === 99n)) {
+              CpuSeatRoot.Hardware.Motherboard.noteForegroundBreak();
+            }
+            /* F12 的键位名是小端 F、1、2。终端还没接画面时，主板先把设置模式写上。 */
+            if (words.length >= 6 && down && (words[5] ?? 0n) === 0x323146n) {
+              CpuSeatRoot.Hardware.Motherboard.noteFirmwareSetup();
+            }
             CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention();
           } else {
             traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Inbox, pushed === "overflow" ? TraceRejectReason.Overflow : TraceRejectReason.Invalid);
@@ -549,6 +540,22 @@ export namespace ZerOS {
           if (typeof width === "number" && typeof height === "number" && typeof hertz === "number") {
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Panel, width);
             notePanel(width, height, hertz);
+          }
+          return;
+        }
+        if (readKind(record) === MailMessage.HostResize) {
+          const width = record["width"];
+          const height = record["height"];
+          const ticket = record["ticket"];
+          if (
+            typeof width === "number"
+            && typeof height === "number"
+            && typeof ticket === "number"
+            && Number.isInteger(width)
+            && Number.isInteger(height)
+            && Number.isInteger(ticket)
+          ) {
+            GpuSeatRoot.Hardware.Motherboard.postHostResize(width, height, ticket);
           }
           return;
         }

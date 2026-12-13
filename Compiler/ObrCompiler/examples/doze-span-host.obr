@@ -1,0 +1,127 @@
+/* 沙盒替身。只和 doze-span.obr 一起编，不是库，也不进客根。
+   真实部署里暂停由 obr.sys 的 invoke 发出系统调用 93。这里不发。
+   只接受号码 93，前两个参数是 0，后两个参数是 0。这才是 span() 的那一次调用。
+   第三个参数是请求的字节地址，第四个参数是剩余时间的字节地址。
+   第四个参数是 0 时交回 -14，不写剩余时间。库必须把剩余时间的地址传进来。
+   home 固定在 67108864。bytes 的起点是 home + 131072，字节窗口落在映像外面。
+   请求是 bytes(home()) / 8。剩余时间是请求之后 16 个八位组，两块不相交。
+   库自己保存这个式子。这里用同一个式子核对地址，并读请求里的两个字。
+   六次调用按例子的顺序。看见的两个字对不上这一次，就不是成功的调用。
+   span(0, 0)：看见 0 和 0，把剩余时间写成 0 和 0，交回 0。
+   span(0, 1)：看见 0 和 1，把剩余时间写成 0 和 0，交回 0。不空等。
+   span(-1, 0)、span(0, -1)、span(0, 1000000000)：交回 -22，不写剩余时间。
+   调用前剩余时间若已经不是 0 和 0，说明库先写了它，这一次不交回 -22。
+   span(1, 0)：交回 -11，并把剩余时间写成 0 和 0。这是替身选了满的睡眠表。
+   不是内核规定 1 秒一定被拒绝。交回 -11 时仍写剩余时间，这一点和内核一致。
+   别的号码不是这次暂停。这里不空等，也不调用 obr::os::dwell。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.sys;
+
+deRfun obr::sys::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun clearRemainder(long byteAddress): void {
+  /* 剩余时间的两个字。字节偏移 0 和 8，位地址是字节地址乘 8，再加 0 和 64。 */
+  memory::store64(0L, byteAddress * 8L);
+  memory::store64(0L, byteAddress * 8L + 64L);
+}
+
+deRfun remainderUntouched(long byteAddress): long {
+  /* 调用前库不写剩余时间。前一次成功留下的是 0 和 0。出现别的数就是先写过。 */
+  if (memory::load64(byteAddress * 8L) != 0L) {
+    return 0L;
+  }
+  if (memory::load64(byteAddress * 8L + 64L) != 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 只数已经接受的 93。别的号码不增加它。 */
+  static long step = 0L;
+  /* 不是 93 就不是这次暂停。 */
+  if (nr != 93L) {
+    return -1L;
+  }
+  /* 前两个参数和后两个参数都是 0。有一个不是 0，就不是这一次。 */
+  if (a0 != 0L || a1 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 第四个参数是剩余时间。它是 0 时交回 -14，并且不写。库必须传这块地址。 */
+  if (a3 == 0L) {
+    return -14L;
+  }
+  step = step + 1L;
+  long requestByte = (obr::sys::home() + 131072L) / 8L;
+  long remainderByte = requestByte + 16L;
+  long seconds = 0L;
+  long nanoseconds = 0L;
+  long addressed = 0L;
+  if (a2 == requestByte && a3 == remainderByte) {
+    addressed = 1L;
+    seconds = memory::load64(a2 * 8L);
+    nanoseconds = memory::load64(a2 * 8L + 64L);
+  }
+  /* 第一次：0 秒 0 纳秒。写成 0 和 0，交回 0。 */
+  if (step == 1L) {
+    if (addressed == 0L || seconds != 0L || nanoseconds != 0L) {
+      return -1L;
+    }
+    clearRemainder(a3);
+    return 0L;
+  }
+  /* 第二次：0 秒 1 纳秒。写成 0 和 0，交回 0。不空等。 */
+  if (step == 2L) {
+    if (addressed == 0L || seconds != 0L || nanoseconds != 1L) {
+      return -1L;
+    }
+    clearRemainder(a3);
+    return 0L;
+  }
+  /* 第三次：秒是 -1。交回 -22，不写剩余时间。 */
+  if (step == 3L) {
+    if (addressed == 0L || seconds != -1L || nanoseconds != 0L) {
+      return 0L;
+    }
+    if (remainderUntouched(a3) == 0L) {
+      return 0L;
+    }
+    return -22L;
+  }
+  /* 第四次：纳秒是 -1。交回 -22，不写剩余时间。 */
+  if (step == 4L) {
+    if (addressed == 0L || seconds != 0L || nanoseconds != -1L) {
+      return 0L;
+    }
+    if (remainderUntouched(a3) == 0L) {
+      return 0L;
+    }
+    return -22L;
+  }
+  /* 第五次：纳秒是 1000000000。交回 -22，不写剩余时间。 */
+  if (step == 5L) {
+    if (addressed == 0L || seconds != 0L || nanoseconds != 1000000000L) {
+      return 0L;
+    }
+    if (remainderUntouched(a3) == 0L) {
+      return 0L;
+    }
+    return -22L;
+  }
+  /* 第六次：1 秒 0 纳秒。替身这一次把睡眠表当成已经满的，交回 -11，并写下 0 和 0。
+     不是内核看到 1 秒就拒绝。 */
+  if (step == 6L) {
+    if (addressed == 0L || seconds != 1L || nanoseconds != 0L) {
+      return 0L;
+    }
+    clearRemainder(a3);
+    return -11L;
+  }
+  return -1L;
+}

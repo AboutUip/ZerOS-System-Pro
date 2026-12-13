@@ -1,0 +1,59 @@
+/* 只有 main。同一条监听端在同一个端口上先拒绝，再接受，再读，再写回，
+   再读一次，然后关闭。
+   10.0.0.2 先 stream::refuse(18592, 500)。交回 0 之后才 stream::accept(18592, 500)，
+   然后 stream::read(0, 500)，再 stream::write(0, 4)，再 stream::read(0, 500)，
+   再 stream::shut(0)。
+   拒绝和接受都用 18592。
+   连接号 0 是刚释放的槽，不是失败。第一次 read 交回的数是八位组数，期望 4。
+   这 4 个八位组留在调用方这一核的界限起点加 262144。write 从这一块发送，这里不另抄。
+   第二次 read 的 0 是对端已经结束且没有剩余字节，不是失败。
+   不在这里回答 ARP，也不解析 TCP。
+   refuse、accept、第一次 read、write、第二次 read、shut 分别是 0、0、4、0、0、0 时 main 才返回 0。
+   结果留在位地址 100663296 之后的六个字，不是网卡窗口。
+   调用之前先写成 -1，避免没跑完时把空白当成 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long Port = 18592L;
+const long Wait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  long denied = stream::refuse(Port, Wait);
+  *(long*)(Scratch + 64L) = denied;
+  if (denied != 0L) {
+    return 1;
+  }
+  long conn = stream::accept(Port, Wait);
+  *(long*)(Scratch + 128L) = conn;
+  if (conn != 0L) {
+    return 2;
+  }
+  long got = stream::read(0L, Wait);
+  *(long*)(Scratch + 192L) = got;
+  if (got != 4L) {
+    return 3;
+  }
+  long wrote = stream::write(0L, 4L);
+  *(long*)(Scratch + 256L) = wrote;
+  if (wrote != 0L) {
+    return 4;
+  }
+  long again = stream::read(0L, Wait);
+  *(long*)(Scratch + 320L) = again;
+  if (again != 0L) {
+    return 5;
+  }
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 384L) = shut;
+  if (shut != 0L) {
+    return 6;
+  }
+  return 0;
+}

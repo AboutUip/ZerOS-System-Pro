@@ -55,6 +55,12 @@ const EscapeForm kEscape[] = {
     {"mmap", 0x19, 4},
     {"fill", 0x1D, 4},
     {"move", 0x3E, 4},
+    {"spread", 0x43, 6},
+    {"repeat", 0x44, 4},
+    {"span", 0x45, 5},
+    {"prod", 0x40, 5},
+    {"mac", 0x41, 5},
+    {"wxor", 0x42, 4},
     {"port.byte", 0x18, 4},
     {"gpu.character", 0x12, 5},
     {"gpu.accel", 0x13, 6},
@@ -770,7 +776,8 @@ void writeNativeProgram(const std::string& path, const std::vector<std::string>&
   append32(bytes, static_cast<uint32_t>(code.size()));
   bytes.insert(bytes.end(), code.begin(), code.end());
   if (!symbols.empty()) {
-    if (symbols.size() > 256) fail("符号太多");
+    /* 交互壳的导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
+    if (symbols.size() > 65536) fail("符号太多");
     append32(bytes, static_cast<uint32_t>(symbols.size()));
     for (const NativeSymbol& item : symbols) {
       if (item.index >= starts.size()) fail("没有导出 " + item.name);

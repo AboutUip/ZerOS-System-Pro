@@ -1,32 +1,119 @@
-/* POSIX.1-2017 umask（utilities/umask.html）。
-   形式是 umask、umask -S、umask mask（八进制或符号）。
-   本系统内核创建模式固定：普通文件 0644、目录 0755（设备 0666），没有掩码接口。
-   选定（与 mesg 的 y/n 同口径）：
-   无操作数向描述符 1 写 022 和换行（0644 = 0666&~022、0755 = 0777&~022），退出 0。
-   -S 向描述符 1 写 u=rwx,g=rx,o=rx 和换行，退出 0。
-   mask 与 022 等效时退出 0，不改内核状态；其它掩码写
-   umask: creation mask is fixed at 022 on this platform，退出 1。
-   mask 支持 1 到 4 位八进制（可带前导 0），也支持 u=rwx,g=rx,o=rx 这类符号串。
-   不合法的 mask 写 umask: invalid mask，退出 1；多余操作数写
-   umask: too many operands，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 umask:。结束用服务 28。 */
+/* umask [-p] [-S] [mask]。下标 0 是程序名。一项一个参数，短旗标不粘成 -pS，不认 --name=value。
+   -h、--help 把用法写到标准输出，然后 obr::exit::once(0)。
+   --print 与 -p 相同，--symbolic 与 -S 相同。单独一项 -- 之后是掩码操作数。
+   无操作数：用 obr.proc.mask 的 swap 读出本进程掩码，再换回去，写到标准输出。
+   平台初值是 022。-S 把保留权限写成 u=rwx,g=rx,o=rx 这种符号串。
+   -p 在前面加 umask 和一个空格，便于再当输入。-p 与 -S 同时给出时两种都用。
+   操作数与当前掩码相同则退出 0，不改掩码，也不写标准输出。
+   不相同写 umask: creation mask is fixed at 022 on this platform，退出 1。
+   不合法写 umask: invalid mask，多余操作数写 umask: too many operands。
+   符号串仍从空权限集起算，+ 和 - 不先抄当前掩码。类字母重复是相加，不是按位或。
+   还没有：obr.proc.mask 只换本进程。本命令退出后父进程的掩码不变，库没有改父进程掩码的入口。
+   所以不把不同的操作数送进 swap，避免假装已经改了调用者。
+   符号串不认 s、t、X。八进制只收 1 到 4 位 0-7，不认 --mask=022。
+   标准输出是 obr.sys.print 的 text。诊断在描述符 2，经 obr.fs.fd 的 write。 */
 #DYN
-import obr.proc;
-import arg;
-import binutil;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.proc.mask;
+import obr.fs.fd;
+import obr.text.base;
 
-/* 符号串：逗号分隔的类段，类是 u g o a 的组合，动作 = + -，权限 r w x。
-   返回解析出的「保留」权限位（0 到 511）；不合法返回 -1。 */
-deRfun parseSymbolic(long addr, long count): long {
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == 0L) {
+      return;
+    }
+  }
+}
+
+deRfun finish(long home, long code): int {
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("umask: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun help(long home): int {
+  obr::print::text(home, "usage: umask [-p] [-S] [--print] [--symbolic] [mask]\n");
+  return finish(home, 0L);
+}
+
+/* 读出本进程掩码并放回去。失败返回 1，*mask 不动。 */
+deRfun liveMask(long* mask): int {
+  try {
+    long previous = obr::mask::swap(0L);
+    try {
+      obr::mask::swap(previous);
+    } catch (fail restore) {
+      long code = restore.code;
+      if (code != code) {
+        return 0;
+      }
+      return 1;
+    }
+    *mask = previous & 511L;
+    return 0;
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code != code) {
+      return 0;
+    }
+    return 1;
+  }
+}
+
+deRfun oct3(long value): string {
+  string digits = "01234567";
+  long n = value & 511L;
+  long a = n / 64L;
+  long b = (n / 8L) % 8L;
+  long c = n % 8L;
+  return "" + digits[(int)a] + digits[(int)b] + digits[(int)c];
+}
+
+deRfun rwx(long bits): string {
+  string text = "";
+  if ((bits & 4L) != 0) {
+    text = text + "r";
+  }
+  if ((bits & 2L) != 0) {
+    text = text + "w";
+  }
+  if ((bits & 1L) != 0) {
+    text = text + "x";
+  }
+  return text;
+}
+
+deRfun symbolic(long mask): string {
+  long allowed = 511L - (mask & 511L);
+  long u = allowed / 64L;
+  long g = (allowed / 8L) % 8L;
+  long o = allowed % 8L;
+  return "u=" + rwx(u) + ",g=" + rwx(g) + ",o=" + rwx(o);
+}
+
+/* 符号串：逗号分隔。类是 u g o a 的相加，动作 = + -，权限 r w x。
+   返回保留权限 0 到 511；不合法返回 -1。起点是 0，不是当前掩码。 */
+deRfun parseSymbolic(string text): long {
+  int count = length(text);
+  int index = 0;
   long allowed = 0L;
-  long index = 0L;
-  if (count < 1L) {
+  if (count < 1) {
     return -1L;
   }
   while (index < count) {
     long classes = 0L;
     while (index < count) {
-      long octet = byteAt(addr + index * 8L);
+      long octet = (long)text[index];
       if (octet == 117L) {
         classes = classes + 1L;
       } else if (octet == 103L) {
@@ -38,23 +125,23 @@ deRfun parseSymbolic(long addr, long count): long {
       } else {
         break;
       }
-      index = index + 1L;
+      index = index + 1;
     }
     if (index >= count) {
       return -1L;
     }
-    long octet = byteAt(addr + index * 8L);
+    long octet = (long)text[index];
     if (octet != 61L && octet != 43L && octet != 45L) {
       return -1L;
     }
     long action = octet;
-    index = index + 1L;
+    index = index + 1;
     if (classes == 0L) {
       classes = 7L;
     }
     long perms = 0L;
     while (index < count) {
-      long bit = byteAt(addr + index * 8L);
+      long bit = (long)text[index];
       if (bit == 114L) {
         perms = perms + 4L;
       } else if (bit == 119L) {
@@ -64,22 +151,22 @@ deRfun parseSymbolic(long addr, long count): long {
       } else {
         break;
       }
-      index = index + 1L;
+      index = index + 1;
     }
     if (classes < 1L || classes > 7L) {
       return -1L;
     }
     long shift = 0L;
     long base = 0L;
-    if ((long)(classes & 1L) != 0L) {
+    if ((classes & 1L) != 0) {
       base = base + perms * 64L;
       shift = shift + 448L;
     }
-    if ((long)(classes & 2L) != 0L) {
+    if ((classes & 2L) != 0) {
       base = base + perms * 8L;
       shift = shift + 56L;
     }
-    if ((long)(classes & 4L) != 0L) {
+    if ((classes & 4L) != 0) {
       base = base + perms;
       shift = shift + 7L;
     }
@@ -91,10 +178,10 @@ deRfun parseSymbolic(long addr, long count): long {
       allowed = allowed & (511L - base);
     }
     if (index < count) {
-      if (byteAt(addr + index * 8L) != 44L) {
+      if ((long)text[index] != 44L) {
         return -1L;
       }
-      index = index + 1L;
+      index = index + 1;
       if (index >= count) {
         return -1L;
       }
@@ -103,56 +190,106 @@ deRfun parseSymbolic(long addr, long count): long {
   return allowed;
 }
 
-deRfun main(): int {
+deRfun octalMask(string text, long* mask): int {
+  int count = length(text);
+  int index = 0;
+  if (count < 1 || count > 4) {
+    return 0;
+  }
+  while (index < count) {
+    long octet = (long)text[index];
+    if (octet < 48L || octet > 55L) {
+      return 0;
+    }
+    index = index + 1;
+  }
+  long value = 0L;
+  if (obr::base::read(text, 8L, &value) != 0L) {
+    return 0;
+  }
+  if (value < 0L || value > 511L) {
+    return 0;
+  }
+  *mask = value;
+  return 1;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  if (count == 1L) {
-    writeStr(home, 1L, "022\n");
-    return finish(home, 0L);
-  }
-  if (count == 2L) {
-    long at = argPtr(home, 1L);
-    long len = argLen(home, 1L);
-    if (spanSame(at, len, "-S") == 1L) {
-      writeStr(home, 1L, "u=rwx,g=rx,o=rx\n");
-      return finish(home, 0L);
-    }
-    long mask = -1L;
-    if (len >= 1L && len <= 4L && spanSame(at, len, "-S") == 0L) {
-      long value = 0L;
-      long cursor = 0L;
-      long octal = 1L;
-      while (cursor < len) {
-        long octet = byteAt(at + cursor * 8L);
-        if (octet < 48L || octet > 55L) {
-          octal = 0L;
-        }
-        cursor = cursor + 1L;
-      }
-      if (octal == 1L) {
-        cursor = 0L;
-        while (cursor < len) {
-          value = value * 8L + byteAt(at + cursor * 8L) - 48L;
-          cursor = cursor + 1L;
-        }
-        mask = value;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int asSymbolic = 0;
+  int asPrint = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    int n = length(item);
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (n >= 2 && (long)item[0] == 45L) {
+      if (item == "-h" || item == "--help") {
+        return help(home);
+      } else if (item == "-S" || item == "--symbolic") {
+        asSymbolic = 1;
+        index = index + 1;
+      } else if (item == "-p" || item == "--print") {
+        asPrint = 1;
+        index = index + 1;
       } else {
-        long allowed = parseSymbolic(at, len);
-        if (allowed >= 0L) {
-          mask = 511L - allowed;
-        }
+        err("umask: invalid option\n");
+        return finish(home, 1L);
       }
+    } else {
+      ended = 1;
     }
-    if (mask < 0L) {
-      writeErr(home, "umask: invalid mask\n");
+  }
+  array[string] ops;
+  try {
+    ops = obr::args::rest(args, (long)index);
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == (long)obr::args::Status::Missing || code != 0L) {
+      err("umask: too many operands\n");
       return finish(home, 1L);
     }
-    if (mask != 18L) {
-      writeErr(home, "umask: creation mask is fixed at 022 on this platform\n");
+  }
+  int left = length(ops);
+  if (left > 1) {
+    err("umask: too many operands\n");
+    return finish(home, 1L);
+  }
+  long current = 18L;
+  if (liveMask(&current) != 0) {
+    current = 18L;
+  }
+  if (left == 1) {
+    string text = ops[0];
+    long mask = 0L;
+    int ok = octalMask(text, &mask);
+    if (ok == 0) {
+      long allowed = parseSymbolic(text);
+      if (allowed < 0L) {
+        err("umask: invalid mask\n");
+        return finish(home, 1L);
+      }
+      mask = 511L - allowed;
+    }
+    if (mask != current) {
+      err("umask: creation mask is fixed at 022 on this platform\n");
       return finish(home, 1L);
     }
     return finish(home, 0L);
   }
-  writeErr(home, "umask: too many operands\n");
-  return finish(home, 1L);
+  string line = "";
+  if (asPrint == 1) {
+    line = "umask ";
+  }
+  if (asSymbolic == 1) {
+    line = line + symbolic(current);
+  } else {
+    line = line + oct3(current);
+  }
+  obr::print::text(home, line + "\n");
+  return finish(home, 0L);
 }

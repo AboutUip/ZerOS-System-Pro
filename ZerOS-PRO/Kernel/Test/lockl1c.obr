@@ -1,16 +1,16 @@
-/* P2b-LOCK L1-C test-only kernel threads.
+/* L1-C test-only kernel threads.
    Creates two secondary kernel threads for pid 1, forces a logical online
    mask (no AP boot), and exercises 100 BLOCKED<->RUNNABLE transitions with
    threadSetState plus the L1 waitqueue. Two extra L1 slots are record-only.
-   This is a kernel scheduler model, not an AP context and not P2b-LOCK PASS. */
+   This is a kernel scheduler model, not an AP context and not PASS. */
 import lockl1c;
 import lockl1;
-import obr.atomic;
+import obr.sys.atomic;
 import proc;
 import cpu;
 import sched;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun l1cRun(long cycles): long {
   long pid = procCurrentPid();

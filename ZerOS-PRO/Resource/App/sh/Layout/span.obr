@@ -2,10 +2,9 @@
    不读键盘，不解析命令，也不派生。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
-import obr.oct;
-import obr.proc;
-import span;
+import obr.sys.oct;
+import obr.proc.proc;
+import Layout.span;
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
@@ -69,7 +68,7 @@ deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
+    obr::oct::put(addr + (at + index) * 8L, 0L, text[index]);
     index = index + 1;
   }
   long next = at + raw;
@@ -78,7 +77,7 @@ deRfun putText(long addr, long at, string text): long {
 
 
 deRfun plantRaw(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  obr::oct::le64(obr::proc::path(home), count);
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 

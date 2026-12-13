@@ -1,15 +1,16 @@
 /* 变量类特殊内建：export readonly set shift unset。
    本壳的变量就是环境块：环境块同时是派生给子任务的环境，壳变量统一导出。
-   readonly 记在 bstate 的 readonly 表里，赋值路径都先过 bvAssign。 */
+   readonly 记在 bstate 的 readonly 表里，赋值路径都先过 bvAssign。
+   su 只换本壳的用户号。root 换成别人不需要口令；别人换回 root 必须口令正确。
+   口令错就不调用换号，当前用户号保持原样。sudo 是单独的命令，不在这里提权。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import bcore;
 import bstate;
 import env;
-import span;
+import Layout.span;
 import parse;
 import draw;
 import work;
@@ -99,7 +100,7 @@ deRfun bvExport(long home, long bs, long state, long work, long out, long env, l
     }
     index = index + 1L;
   }
-  if (memory::load64(work + 56192L) == 0L) {
+  if (obr::oct::le64(work + 56192L) == 0L) {
     envSaveFile(home, env);
   }
   return code;
@@ -178,7 +179,7 @@ deRfun bvUnset(long home, long bs, long state, long work, long out, long env, lo
     envRemove(env, word, len);
     index = index + 1L;
   }
-  if (memory::load64(work + 56192L) == 0L) {
+  if (obr::oct::le64(work + 56192L) == 0L) {
     envSaveFile(home, env);
   }
   return code;
@@ -295,9 +296,9 @@ deRfun bvSet(long home, long bs, long state, long work, long out, long env, long
 }
 
 
-/* su：在当前壳里换成另一个用户。只允许 euid 0 使用；不派生新任务。
-   读 /etc/passwd 取得 uid/gid/home，然后改壳自己的 uid/gid、HOME、USER、PWD 和当前目录。
-   没有保存旧 euid，换到普通用户后不能再用 su 回到 root；退出后重新登录。 */
+/* su：在当前壳里换成另一个用户，不派生新任务。
+   读 /etc/passwd 取得 uid/gid/home。euid 0 直接换。其它用户要把口令交给内核核对，
+   核对失败时内核不改用户号，这里也不改 HOME、USER 和当前目录。 */
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
@@ -306,7 +307,7 @@ deRfun suPut(long dest, string text): long {
   long count = length(text);
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], dest + index * 8L);
+    obr::oct::put(dest + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   return count;
@@ -315,19 +316,19 @@ deRfun suPut(long dest, string text): long {
 deRfun suCopy(long from, long to, long count): void {
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
+    obr::oct::put(to + index * 8L, 0L, u8(from + index * 8L));
     index = index + 1L;
   }
 }
 
 deRfun suSetPath(long home, long src, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  obr::oct::le64(obr::proc::path(home), count);
   suCopy(src, obr::proc::path(home) + 64L, count);
 }
 
 deRfun suReadFile(long home, string path, long dest, long capacity): long {
   long count = suPut(obr::proc::path(home) + 64L, path);
-  memory::store64(count, obr::proc::path(home));
+  obr::oct::le64(obr::proc::path(home), count);
   if (obr::proc::open(home, 0L) != 0L) {
     return 0L;
   }
@@ -416,18 +417,51 @@ deRfun suParseUser(long buf, long size, long name, long nameLen,
   return 0L;
 }
 
+/* 口令不回显。读到换行或读端结束就停。成功是 1，长度写到 outLen。 */
+deRfun suSecret(long home, long dest, long cap, long* outLen): long {
+  *outLen = 0L;
+  long count = 0L;
+  while (count < cap) {
+    long readStatus = obr::proc::read(home, 0L, 0L, 1L);
+    if (readStatus != 0L) {
+      return 0L;
+    }
+    if (obr::proc::slot(home, 320L) < 1L) {
+      return count > 0L ? 1L : 0L;
+    }
+    long ch = u8(obr::proc::bytes(home));
+    if (ch == 10L || ch == 13L) {
+      break;
+    }
+    if (ch == 8L || ch == 127L) {
+      if (count > 0L) {
+        count = count - 1L;
+      }
+      continue;
+    }
+    if (ch < 32L) {
+      continue;
+    }
+    obr::oct::put(dest + count * 8L, 0L, ch);
+    count = count + 1L;
+  }
+  *outLen = count;
+  sayErr(home, "\n");
+  return 1L;
+}
+
 deRfun bsu(long home, long bs, long state, long work, long out, long env, long envTmp,
   long body, long cmd, long command, long status, long* leaving): long {
   long name = work + 53000L;
   long targetHome = work + 53120L;
-  long argc = memory::load64(cmd);
+  long argc = obr::oct::le64(cmd);
   if (argc > command + 2L) {
     sayErr(home, "su: too many arguments\n");
     return 1L;
   }
   long nameLen = suPut(name, "root");
   if (argc > command + 1L) {
-    nameLen = memory::load64(cmd + 192L + (command + 1L) * 64L);
+    nameLen = obr::oct::le64(cmd + 192L + (command + 1L) * 64L);
     if (nameLen < 1L || nameLen > 64L) {
       sayErr(home, "su: invalid user\n");
       return 1L;
@@ -438,10 +472,9 @@ deRfun bsu(long home, long bs, long state, long work, long out, long env, long e
     sayErr(home, "su: cannot read user id\n");
     return 1L;
   }
-  if (obr::proc::slot(home, 256L) != 0L) {
-    sayErr(home, "su: permission denied\n");
-    return 1L;
-  }
+  long selfUid = obr::proc::slot(home, 128L);
+  long selfGid = obr::proc::slot(home, 192L);
+  long selfEuid = obr::proc::slot(home, 256L);
   long passSize = suReadFile(home, "/etc/passwd", envTmp, 8192L);
   long uid = 0L;
   long gid = 0L;
@@ -454,11 +487,20 @@ deRfun bsu(long home, long bs, long state, long work, long out, long env, long e
     homeLen = suPut(targetHome, "/home/root");
   }
   suSetPath(home, targetHome, homeLen);
-  /* 默认用户主目录已由 provisioning 建好并校准权限；su 不在这里改元数据。 */
-  /* root 目标不需要换凭据；guest 目标要换。 */
-  if (uid != 0L) {
-    if (obr::proc::setuid(home, uid, gid) != 0L) {
-      sayErr(home, "su: cannot change user\n");
+  /* 已经是这个用户就不再换号。root 换成别人不提示口令。其它情况口令必须对上。 */
+  if (selfUid != uid || selfGid != gid) {
+    /* 56000 起是提示符上的用户名，口令不能写到那里。 */
+    long secret = work + 57000L;
+    long secretLen = 0L;
+    if (selfEuid != 0L) {
+      sayErr(home, "Password: ");
+      if (suSecret(home, secret, 128L, &secretLen) != 1L || secretLen < 1L) {
+        sayErr(home, "su: authentication failure\n");
+        return 1L;
+      }
+    }
+    if (obr::proc::switchUser(home, uid, gid, secret, secretLen) != 0L) {
+      sayErr(home, "su: authentication failure\n");
       return 1L;
     }
   }
@@ -483,9 +525,9 @@ deRfun bsu(long home, long bs, long state, long work, long out, long env, long e
     return 1L;
   }
   suCopy(targetHome, cwdAt(work), homeLen);
-  memory::store64(homeLen, cwdLenAt(work));
+  obr::oct::le64(cwdLenAt(work), homeLen);
   suCopy(name, userAt(work), nameLen);
-  memory::store64(nameLen, userLenAt(work));
+  obr::oct::le64(userLenAt(work), nameLen);
   return 0L;
 }
 

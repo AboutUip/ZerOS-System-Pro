@@ -1,0 +1,104 @@
+/* 开发者按长度预留一段用户地址。
+   第一次 span(0) 必须失败，收成 Argument，号码 76。下标仍是 0。
+   第二次 span(1) 必须交回 268435456，而且不抛。交回 0 则这一次失败。下标变成 1。
+   第三次 span(4096) 必须交回 268439552，而且不抛。交回 268435456 则这一次失败。下标变成 2。
+   第四次 span(536870913) 必须失败，收成 Argument，号码 76。下标仍是 2。
+   第五次 span(8192) 必须失败，收成 NoRoom，号码 75。下标仍是 2。
+   第六次 span(1) 必须交回 268443648。这证明前两次失败没有占掉页。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.map。六次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/map-span.obr examples/map-span-host.obr lib/obr/proc/map.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o map-span
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/map-span.obr lib/obr/proc/map.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o map-span-link */
+#VERSION 2
+import obr.proc.map;
+
+deRfun main(): int {
+  /* 第一次长度是 0。必须是 Argument，号码 76。成功返回说明把 -22 交了出去。 */
+  try {
+    obr::map::span(0L);
+    return 1;
+  } catch (fail argument) {
+    if (argument.code != 76L) {
+      return 2;
+    }
+    var[obr::map::Status] status = (obr::map::Status)argument.code;
+    if (status != obr::map::Status::Argument) {
+      return 3;
+    }
+  }
+  /* 第二次留出一页。必须是 268435456。0 不是这一次的结果。抛了也不是。 */
+  try {
+    long address = obr::map::span(1L);
+    if (address == 0L) {
+      return 4;
+    }
+    if (address != 268435456L) {
+      return 5;
+    }
+  } catch (fail unexpected) {
+    return 6;
+  }
+  /* 第三次再留一页。必须是 268439552。268435456 不是这一次的结果。 */
+  try {
+    long address = obr::map::span(4096L);
+    if (address == 268435456L) {
+      return 7;
+    }
+    if (address != 268439552L) {
+      return 8;
+    }
+  } catch (fail unexpected) {
+    return 9;
+  }
+  /* 第四次超过 131072 页。必须仍是 Argument，号码 76。下标停在 2。 */
+  try {
+    obr::map::span(536870913L);
+    return 10;
+  } catch (fail argument) {
+    if (argument.code != 76L) {
+      return 11;
+    }
+    var[obr::map::Status] status = (obr::map::Status)argument.code;
+    if (status != obr::map::Status::Argument) {
+      return 12;
+    }
+  }
+  /* 第五次页没有留出来。必须是 NoRoom，号码 75。成功返回说明没有把 -12 收成失败。 */
+  try {
+    obr::map::span(8192L);
+    return 13;
+  } catch (fail room) {
+    if (room.code != 75L) {
+      return 14;
+    }
+    var[obr::map::Status] status = (obr::map::Status)room.code;
+    if (status != obr::map::Status::NoRoom) {
+      return 15;
+    }
+  }
+  /* 第六次再留一页。必须是 268443648。前两次失败没有占掉页。 */
+  try {
+    long address = obr::map::span(1L);
+    if (address == 0L) {
+      return 16;
+    }
+    if (address != 268443648L) {
+      return 17;
+    }
+  } catch (fail unexpected) {
+    return 18;
+  }
+  return 0;
+}

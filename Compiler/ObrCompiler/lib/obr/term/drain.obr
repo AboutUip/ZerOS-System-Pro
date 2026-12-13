@@ -1,0 +1,114 @@
+/* 伪终端从端的模式字。swap 交给请求 21507。flush 交给请求 21508。都不打开设备。
+   调用方写 swap(fd, mode) 或 flush(fd, mode)，不写 home，也不写请求号。
+   swap 调用 obr::sys::invoke(111, fd, 21507, byteAddress, 0, 0, 0)。
+   21507 就是 0x5403。请求号留在 swap 里。swap 的函数体保持原样。
+   flush 调用 obr::sys::invoke(111, fd, 21508, byteAddress, 0, 0, 0)。
+   21508 就是 0x5404。请求号留在 flush 里。flush 不调用 21507。
+   不调用 21523，也不调用 21524。
+   缓冲区在 home + 131072。先把 mode 写进这一个 64 位字。字节地址是这个位地址除以 8。
+   描述符和 mode 原样送进去，包括 0 和负数。调用前不比较、不拒绝。
+   库不把 mode 收成除以 8 的余数。8 仍写成 8。
+   从端就绪时，内核交回换之前的旧模式。旧模式是非负数，包括 0。0、1 和 7 都是旧模式。
+   交回的非负数原样返回，不抛。不读缓冲区：缓冲区里现在是这次写进去的 mode，不是旧模式。
+   请求 21508 由内核先换模式，再清空两边。交回的仍是换之前的旧模式。库不自己清空，也不打开设备。
+   交回 -9 收成 Missing，号码 156。
+   交回 -25 收成 NotTerminal，号码 157。157 只对应 -25，不对应 -22。
+   交回 -22 收成 Argument，号码 158。158 只对应 -22。
+   其余负数收成 Denied，号码 -1。沿用这些已有号码，不新编号。
+   不新增指令。不打开设备。 */
+#VERSION 2
+import memory;
+import obr.term.drain;
+import obr.sys;
+
+/* 读写字节区在界限后面的这一段。和客机窗口里放一个 64 位字的位置是同一个位移。 */
+private const long TermDrainByteWindow = 131072L;
+/* 系统调用 111 是 Ioctl。号码留在这一模块，调用方不传。 */
+private const long TermDrainSyscall = 111L;
+/* 0x5403，也就是 21507。从端就绪时，内核把这个字收成除以 8 的余数记下来，并交回旧模式。
+   库写进缓冲区的仍是调用方给的 mode，不先取余。 */
+private const long TermDrainRequest = 21507L;
+
+@Fails deRfun obr::drain::swap(long fd, long mode): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 111 和 21507。
+     缓冲区的位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a2 要的字节地址是同一个数。fd 和 mode 还没送进去。这里不比较、不拒绝。 */
+  long home = obr::sys::home();
+  long bits = home + TermDrainByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 先把 mode 写进这一个 64 位字。内核从 a2 指向的字节再乘 8，读的就是这里。
+     写进去的是调用方给的 mode。除以 8 的余数由内核记下，库不在这里取余。
+     8 仍写成 8，不先收成 0。0 也原样写进去。这一步不打开设备。 */
+  memory::store64(mode, bits);
+  /* (3) 111 和 21507 留在这个函数里。21507 就是 0x5403。
+     a0 是 fd，原样送进去，包括 0 和负数。a1 是 21507。a2 是字节地址。
+     后三个参数是 0。不传 home。不把请求号交给调用方。
+     不调用 21523，不调用 21524，也不调用 0x5404。 */
+  long handed = obr::sys::invoke(TermDrainSyscall, fd, TermDrainRequest, byteAddress, 0L, 0L, 0L);
+  /* (4) 非负就是旧模式。原样交回，不抛。0 也是旧模式，不抛。7 也是旧模式，不抛。
+     不读缓冲区：缓冲区里现在是这次写进去的 mode，不是交回的旧模式。 */
+  if (handed >= 0L) {
+    return handed;
+  }
+  /* (5) 内核交回 -9：描述符对不上节点。收成 Missing，号码 156。
+     156 是新的，不复用 153、154、155。-9 本身不交回调用方。 */
+  if (handed == -9L) {
+    throw fail.of(obr::drain::Status::Missing);
+  }
+  /* (6) 内核交回 -25：不是从端。收成 NotTerminal，号码 157。
+     157 只对应 -25，不对应 -22。-25 本身不交回调用方。这一轮的例子不走到这里。 */
+  if (handed == -25L) {
+    throw fail.of(obr::drain::Status::NotTerminal);
+  }
+  /* (7) 内核交回 -22：从端还没就绪。收成 Argument，号码 158。
+     158 只对应 -22。-22 本身不交回调用方。 */
+  if (handed == -22L) {
+    throw fail.of(obr::drain::Status::Argument);
+  }
+  /* (8) 其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。
+     不使用 153、154、155。不另加状态。 */
+  throw fail.of(obr::drain::Status::Denied);
+}
+
+/* 把 fd 的模式字换成 mode，交给请求 21508，交回换之前的旧模式。
+   21508 就是 0x5404。内核先换模式，再清空两边。这一函数不自己清空，也不打开设备。
+   调用方不传 home，也不传请求号。不从这里调用 21507。 */
+@Fails deRfun obr::drain::flush(long fd, long mode): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 111 和 21508。
+     缓冲和 swap 相同：位地址是 home 加上 131072。字节地址是这个位地址除以 8。
+     fd 和 mode 还没送进去。这里不比较、不拒绝，也不把 mode 收成除以 8 的余数。 */
+  long home = obr::sys::home();
+  long bits = home + TermDrainByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 先把 mode 写进这一个 64 位字。内核从 a2 指向的字节再乘 8，读的就是这里。
+     写进去的是调用方给的 mode。8 仍写成 8，不先收成 0。0 也原样写进去。
+     这一步不打开设备。 */
+  memory::store64(mode, bits);
+  /* (3) 111 和 21508 留在这个函数里。21508 就是 0x5404。
+     a0 是 fd，原样送进去。a1 是 21508。a2 是字节地址。后三个参数是 0。
+     不传 home。不把请求号交给调用方。不调用 21507。 */
+  long handed = obr::sys::invoke(111L, fd, 21508L, byteAddress, 0L, 0L, 0L);
+  /* (4) 非负就是旧模式。原样交回，不抛。0 也是旧模式，不抛。1 也是旧模式，不抛。
+     不读缓冲区：缓冲区里现在是这次写进去的 mode，不是交回的旧模式。 */
+  if (handed >= 0L) {
+    return handed;
+  }
+  /* (5) 内核交回 -9：描述符对不上节点。收成 Missing，号码 156。
+     156 是这一模块已有的号码。-9 本身不交回调用方。 */
+  if (handed == -9L) {
+    throw fail.of(obr::drain::Status::Missing);
+  }
+  /* (6) 内核交回 -25：不是从端。收成 NotTerminal，号码 157。
+     157 只对应 -25，不对应 -22。-25 本身不交回调用方。 */
+  if (handed == -25L) {
+    throw fail.of(obr::drain::Status::NotTerminal);
+  }
+  /* (7) 内核交回 -22：从端还没就绪。收成 Argument，号码 158。
+     158 只对应 -22。-22 本身不交回调用方。 */
+  if (handed == -22L) {
+    throw fail.of(obr::drain::Status::Argument);
+  }
+  /* (8) 其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。
+     不新编号。 */
+  throw fail.of(obr::drain::Status::Denied);
+}

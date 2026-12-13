@@ -1,0 +1,49 @@
+/* 只读已发布的参数块，供使用 arg.mr 的公共命令库调用。arg.obr 本身是独立命令。 */
+import arg;
+import memory;
+import obr.proc.proc;
+
+deRfun argc(long home): long { return memory::load64(obr::proc::args(home)); }
+deRfun envc(long home): long { return memory::load64(obr::proc::args(home) + 64L); }
+deRfun argLen(long home, long index): long {
+  if (index < 0L || index >= argc(home) || index >= 128L) { return 0L; }
+  return memory::load64(obr::proc::args(home) + 256L + index * 64L);
+}
+deRfun envLen(long home, long index): long {
+  if (index < 0L || index >= envc(home) || index >= 128L) { return 0L; }
+  return memory::load64(obr::proc::args(home) + 8448L + index * 64L);
+}
+deRfun argPtr(long home, long index): long {
+  long at = obr::proc::args(home) + 16640L;
+  for (long n = 0L; n < index && n < 128L; n = n + 1L) { at = at + argLen(home, n) * 8L; }
+  return at;
+}
+deRfun envPtr(long home, long index): long {
+  long at = obr::proc::args(home) + 82176L;
+  for (long n = 0L; n < index && n < 128L; n = n + 1L) { at = at + envLen(home, n) * 8L; }
+  return at;
+}
+deRfun envLookup(long home, long name, long nameLen, long* value, long* valueLen): long {
+  long at = envPtr(home, 0L);
+  long left = 16384L;
+  long count = envc(home);
+  if (nameLen < 1L || count > 128L) { return 0L; }
+  for (long n = 0L; n < count; n = n + 1L) {
+    long size = envLen(home, n);
+    if (size < 0L || size > left) { return 0L; }
+    if (size > nameLen && memory::loadOctet(at + nameLen * 8L) == 61L) {
+      long i = 0L;
+      while (i < nameLen && memory::loadOctet(at + i * 8L) == memory::loadOctet(name + i * 8L)) {
+        i = i + 1L;
+      }
+      if (i == nameLen) {
+        *value = at + (nameLen + 1L) * 8L;
+        *valueLen = size - nameLen - 1L;
+        return 1L;
+      }
+    }
+    at = at + size * 8L;
+    left = left - size;
+  }
+  return 0L;
+}

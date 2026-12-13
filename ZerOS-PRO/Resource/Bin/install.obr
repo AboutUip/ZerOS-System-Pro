@@ -1,92 +1,101 @@
-/* POSIX install 的一个定死子集。两种形式：
-   install [-m 模式] 源 目标
-   install -d [-m 模式] 目录...
-   选项只在操作数前面。-- 结束选项。第一个不是选项的参数也结束选项。
-   -m 和 -d 可以叠在同一个选项里。-m 若同一簇后面还有字节，那些字节就是模式，
-   所以要同时写 -d，把 d 放在 m 前面，例如 -dm755，或分成 -d -m 755。
-   多次 -m 以后写的为准。-d 重复只是再记一次。
-   不提供 -s、-o、-g，也不提供 -h 和 --help。不认识的选项写 install: invalid option。
-   不接受符号模式。-m 只接受 1 到 4 位八进制，可以有前导 0，只留下低 9 位。
-   写错或没给模式参数，写 install: invalid mode。
-   缺省文件和目录都是八进制 755。没有操作数，或没有 -d 时少了一边，
-   写 install: missing operand。没有 -d 时多于两个操作数，写 install: too many arguments。
-   不支持把多个源装进一个目录。这些用法错误都退出 1。
-
-   没有 -d 时只复制一个普通文件。种类 1 和 5 可以复制。目录、字符设备和其他种类
-   写 install: 源: cannot install。没有符号链接。
-   目标已是目录时，写进该目录，文件名用源的最后一段。末尾的斜杠先剥掉，
-   父路径末尾已经是 / 就不再加。拼出来超过 8192 个八位组则失败。
-   目标不存在、且不以 / 结尾，就新建这个文件。以 / 结尾却不存在，当成要目录，失败。
-   目标已是普通文件就截断后重写。目标是别的种类则失败。
-   没有 -d 时不创建中间目录，父目录必须已经在。
-   源和算出来的目标，去掉末尾斜杠后八位组一样时直接失败，免得先把源截成空文件。
-   打开用标志 1，只写并截断，不存在就新建。然后按 4096 个八位组搬运，再 chmod。
-   内核新建文件不是 755，所以复制成功后一定 chmod。缺省就是 755。
+/* install：复制一个普通文件，或建目录。
+   接受的旗标：-d -m -o -g -p -v -D -t -T -h --help。
+   一项一个旗标，不把 -dm 粘成一项，不认 --mode=755。
+   -m、-o、-g、-t 的值是下一项。-m 只收 1 到 4 位八进制，可有前导 0，留下低 9 位。
+   下标 0 是程序名。单独一项 -- 之后都是路径。单独一项 - 是路径。
+   多次 -m、-o、-g、-t 以后写的为准。
+   没有 -d、-t 时是 install 源 目标。-d 是 install -d 目录...
+   -t 的下一项是目录，后面的每一项都装进这个目录。
+   -T 把目标当成普通文件，已经是目录就失败。
+   -D 在复制前把目标父目录里缺的层建出来，那些层不改权限。
+   -o 和 -g 只收非负十进制号。装完再改属主或属组；只写一边时另一边保持现状。
+   -p 把源的访问时间和修改时间抄到目标。-d 没有源，忽略 -p。
+   -v 把做了什么写到标准输出。
+   缺省权限八进制 755。复制成功后一定 chmod。
+   种类 1 和 5 可以复制。目录、字符设备和其他种类写 install: 路径: cannot install。
+   没有符号链接。源和目标去掉末尾斜杠后相同就失败。
    写到一半失败时，目标上已经留下的字节不删。
-
-   -d 只建目录，不复制文件。中间缺的层从左到右建出来。
-   那些层用内核新建目录的权限，不改已经存在的父目录。
-   命令写出来的那一层，不论新建还是本来就在，都 chmod 成 -m，缺省 755。
-   路径只有斜杠时，不去建根，只对它 chmod。某一层不是目录，或建不出来，失败。
-   某一项目录失败就写诊断并退出 1，后面的目录不再建。
-
-   失败的路径用当时正在处理的那条：源打不开用源，目标或建目录失败用那条路径。
-   诊断都是 install: 路径: cannot install，退出 1。没有改时间或属主的调用，
-   不保留时间戳，也不 chown。成功时标准输出什么都不写。
-   诊断写描述符 2。描述符 0 不关。alloc 的单位是位。结束用服务 28。 */
+   -d 与 -t、-d 与 -T、-t 与 -T 写 install: mutually exclusive options。
+   还缺，库做不到，这里不假装：
+   -s 剥符号（没有剥符号的程序）、符号权限如 u+rwx（obr.text 不解析这种模式）、
+   -b 备份和 -S 后缀（obr.proc 没有改名）、-C 按内容比较后再决定复制、
+   安全上下文。-o 和 -g 不能写登录名，没有用户名数据库。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.text.num;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun argCount(array[string] args): long {
+  return (long)length(args);
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun nth(array[string] args, long index, long* ok): string {
+  try {
+    string text = obr::args::at(args, index)?;
+    *ok = 1L;
+    return text;
+  } catch (fail caught) {
+    long code = caught.code;
+    if (code == code) {
+      *ok = 0L;
+    }
+    return "";
   }
 }
 
-deRfun writeSpan(long home, long addr, long count): void {
-  if (count < 0L) {
-    return;
+deRfun dashed(string token): long {
+  if (length(token) < 2) {
+    return 0L;
   }
+  if (token[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun sayErr(long home, string text): void {
+  long total = (long)length(text);
   long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+  while (offset < total) {
+    long chunk = total - offset;
+    if (chunk > 512L) {
+      chunk = 512L;
     }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
+    string part = text.sub((int)offset, (int)chunk);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return;
     }
-    obr::proc::write(home, 2L, 0L, chunk);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
     offset = offset + chunk;
   }
 }
 
-deRfun cannot(long home, long addr, long count): void {
-  writeErr(home, "install: ");
-  writeSpan(home, addr, count);
-  writeErr(home, ": cannot install\n");
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: install [-D] [-T] [-p] [-v] [-m mode] [-o uid] [-g gid] [-t dir] [-h] [--help] source dest\n");
+  obr::print::text(home, "usage: install -d [-v] [-m mode] [-o uid] [-g gid] [-h] [--help] directory...\n");
+  obr::print::flush(home);
+}
+
+deRfun cannot(long home, string path): void {
+  sayErr(home, "install: " + path + ": cannot install\n");
+}
+
+deRfun plant(long home, string path): long {
+  return obr::text::put(obr::proc::path(home), path);
 }
 
 deRfun shut(long home, long fd): void {
@@ -95,7 +104,6 @@ deRfun shut(long home, long fd): void {
   }
 }
 
-/* 种类 2、4、6 是目录。4 是设备目录，6 是内存目录。 */
 deRfun directory(long kind): long {
   if (kind == 2L || kind == 4L || kind == 6L) {
     return 1L;
@@ -103,7 +111,6 @@ deRfun directory(long kind): long {
   return 0L;
 }
 
-/* 种类 1 是文件，5 是内存文件。只有这两种能复制。 */
 deRfun regular(long kind): long {
   if (kind == 1L || kind == 5L) {
     return 1L;
@@ -111,98 +118,124 @@ deRfun regular(long kind): long {
   return 0L;
 }
 
-deRfun endsSlash(long addr, long count): long {
-  if (count > 0L && u8(addr + (count - 1L) * 8L) == 47L) {
+deRfun endsSlash(string path): long {
+  int count = length(path);
+  if (count > 0 && path[count - 1] == '/') {
     return 1L;
   }
   return 0L;
 }
 
-/* 末尾连续的斜杠不参加比较，至少留下一个字节。`file/` 和 `file` 算同一条。 */
-deRfun pathEnd(long addr, long count): long {
-  long end = count;
-  while (end > 1L && u8(addr + (end - 1L) * 8L) == 47L) {
-    end = end - 1L;
+deRfun stripped(string path): string {
+  int end = length(path);
+  while (end > 1 && path[end - 1] == '/') {
+    end = end - 1;
   }
-  return end;
+  if (end == length(path)) {
+    return path;
+  }
+  return path.sub(0, end);
 }
 
-deRfun samePath(long left, long leftLen, long right, long rightLen): long {
-  long leftEnd = pathEnd(left, leftLen);
-  long rightEnd = pathEnd(right, rightLen);
-  if (leftEnd != rightEnd) {
-    return 0L;
+deRfun samePath(string left, string right): long {
+  if (stripped(left) == stripped(right)) {
+    return 1L;
   }
-  long index = 0L;
-  while (index < leftEnd) {
-    if (u8(left + index * 8L) != u8(right + index * 8L)) {
-      return 0L;
+  return 0L;
+}
+
+deRfun leafName(string path): string {
+  string body = stripped(path);
+  int end = length(body);
+  int start = end;
+  while (start > 0 && body[start - 1] != '/') {
+    start = start - 1;
+  }
+  if (start >= end) {
+    return "";
+  }
+  return body.sub(start, end - start);
+}
+
+deRfun parentOf(string path): string {
+  string body = stripped(path);
+  int count = length(body);
+  int start = count;
+  while (start > 0 && body[start - 1] != '/') {
+    start = start - 1;
+  }
+  if (start <= 0) {
+    return "";
+  }
+  int end = start - 1;
+  if (end == 0 && count > 0 && body[0] == '/') {
+    return "/";
+  }
+  if (end <= 0) {
+    return "";
+  }
+  return body.sub(0, end);
+}
+
+deRfun joinPath(string parent, string name): string {
+  if (length(name) < 1) {
+    return "";
+  }
+  string joined = name;
+  if (length(parent) > 0) {
+    if (parent[length(parent) - 1] == '/') {
+      joined = parent + name;
+    } else {
+      joined = parent + "/" + name;
     }
-    index = index + 1L;
   }
-  return 1L;
+  long bytes = obr::text::span(joined);
+  if (bytes < 0L || bytes > 8192L) {
+    return "";
+  }
+  return joined;
 }
 
-/* 最后一段。末尾的斜杠先剥掉。整段都是斜杠时留下一个。 */
-deRfun leaf(long addr, long len, long* outLen): long {
-  long end = len;
-  while (end > 1L && u8(addr + (end - 1L) * 8L) == 47L) {
-    end = end - 1L;
-  }
-  if (end < 1L) {
-    *outLen = 0L;
-    return addr;
-  }
-  long start = end;
-  while (start > 0L && u8(addr + (start - 1L) * 8L) != 47L) {
-    start = start - 1L;
-  }
-  *outLen = end - start;
-  return addr + start * 8L;
-}
-
-deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
-  if (nameLen < 1L) {
-    return -1L;
-  }
-  long slash = 1L;
-  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) == 47L) {
-    slash = 0L;
-  }
-  long total = parentLen + slash + nameLen;
-  if (total > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(parent, dest, parentLen);
-  if (slash == 1L) {
-    memory::storeOctet(47L, dest + parentLen * 8L);
-  }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
-  return total;
-}
-
-/* 成功返回 1，并把低 9 位写进 mode。超过 4 位、空串和非八进制返回 0。 */
-deRfun octalMode(long addr, long count, long* mode): long {
-  if (count < 1L || count > 4L) {
+deRfun octalMode(string text, long* mode): long {
+  int count = length(text);
+  if (count < 1 || count > 4) {
     return 0L;
   }
   long value = 0L;
-  long index = 0L;
+  int index = 0;
   while (index < count) {
-    long digit = u8(addr + index * 8L);
+    long digit = (long)text[index];
     if (digit < 48L || digit > 55L) {
       return 0L;
     }
     value = value * 8L + digit - 48L;
-    index = index + 1L;
+    index = index + 1;
   }
   *mode = value % 512L;
   return 1L;
 }
 
-/* 让这一截前缀成为目录。已是目录则成功。不是目录，或建不出来，返回非 0。不 chmod。 */
-deRfun ensure(long home, long addr, long prefix): long {
-  plant(home, addr, prefix);
+deRfun parseId(string text, long* out): long {
+  try {
+    long value = obr::num::parse(text)?;
+    if (value < 0L) {
+      return 0L;
+    }
+    *out = value;
+    return 1L;
+  } catch (fail caught) {
+    long code = caught.code;
+    if (code == code) {
+      return 0L;
+    }
+    return 0L;
+  }
+}
+
+deRfun ensure(long home, string prefix): long {
+  if (plant(home, prefix) != 0L) {
+    return 7L;
+  }
   long status = obr::proc::stat(home);
   if (status == 0L) {
     long kind = obr::proc::slot(home, 128L);
@@ -214,7 +247,9 @@ deRfun ensure(long home, long addr, long prefix): long {
   if (status != 2L) {
     return status;
   }
-  plant(home, addr, prefix);
+  if (plant(home, prefix) != 0L) {
+    return 7L;
+  }
   status = obr::proc::mkdir(home);
   if (status == 0L) {
     return 0L;
@@ -222,7 +257,9 @@ deRfun ensure(long home, long addr, long prefix): long {
   if (status != 11L) {
     return status;
   }
-  plant(home, addr, prefix);
+  if (plant(home, prefix) != 0L) {
+    return 7L;
+  }
   status = obr::proc::stat(home);
   if (status != 0L) {
     return status;
@@ -234,52 +271,98 @@ deRfun ensure(long home, long addr, long prefix): long {
   return 0L;
 }
 
-/* 中间层只建，不改权限。最后对调用方给出的整条路径 chmod，已存在的目录也改。 */
-deRfun makeDir(long home, long addr, long count, long mode): long {
-  if (count < 1L || count > 8192L) {
-    long shown = count;
-    if (shown < 0L) {
-      shown = 0L;
-    }
-    cannot(home, addr, shown);
-    return 1L;
+deRfun ensureParents(long home, string path): long {
+  int count = length(path);
+  if (count < 1) {
+    return 0L;
   }
-  long index = 0L;
+  int index = 0;
   while (index < count) {
-    while (index < count && u8(addr + index * 8L) == 47L) {
-      index = index + 1L;
+    while (index < count && path[index] == '/') {
+      index = index + 1;
     }
     if (index >= count) {
       break;
     }
-    while (index < count && u8(addr + index * 8L) != 47L) {
-      index = index + 1L;
+    while (index < count && path[index] != '/') {
+      index = index + 1;
     }
-    long status = ensure(home, addr, index);
-    if (status != 0L) {
-      cannot(home, addr, count);
+    string prefix = path.sub(0, index);
+    if (ensure(home, prefix) != 0L) {
       return 1L;
     }
   }
-  plant(home, addr, count);
+  return 0L;
+}
+
+deRfun applyOwner(long home, string path, long flagO, long owner, long flagG, long group): long {
+  if (flagO == 0L && flagG == 0L) {
+    return 0L;
+  }
+  if (plant(home, path) != 0L) {
+    return 1L;
+  }
   if (obr::proc::stat(home) != 0L) {
-    cannot(home, addr, count);
     return 1L;
   }
-  long kind = obr::proc::slot(home, 128L);
-  if (directory(kind) == 0L) {
-    cannot(home, addr, count);
+  long uid = obr::proc::slot(home, 320L);
+  long gid = obr::proc::slot(home, 384L);
+  if (flagO == 1L) {
+    uid = owner;
+  }
+  if (flagG == 1L) {
+    gid = group;
+  }
+  if (plant(home, path) != 0L) {
     return 1L;
   }
-  plant(home, addr, count);
-  if (obr::proc::chmod(home, mode) != 0L) {
-    cannot(home, addr, count);
+  if (obr::proc::chown(home, uid, gid) != 0L) {
     return 1L;
   }
   return 0L;
 }
 
-/* 读到 0 个八位组是源结束。一次最多 4096。返回 0 成功，1 失败。诊断由调用方写。 */
+deRfun makeDir(long home, string path, long mode, long flagO, long owner, long flagG, long group, long flagV): long {
+  long count = obr::text::span(path);
+  if (count < 1L || count > 8192L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (ensureParents(home, path) != 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (plant(home, path) != 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (obr::proc::stat(home) != 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  long kind = obr::proc::slot(home, 128L);
+  if (directory(kind) == 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (plant(home, path) != 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (obr::proc::chmod(home, mode) != 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (applyOwner(home, path, flagO, owner, flagG, group) != 0L) {
+    cannot(home, path);
+    return 1L;
+  }
+  if (flagV == 1L) {
+    obr::print::text(home, "install: creating directory " + path + "\n");
+  }
+  return 0L;
+}
+
 deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
   long offset = 0L;
   long going = 1L;
@@ -325,83 +408,95 @@ deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
   return 0L;
 }
 
-/* 先确认源是普通文件，再决定目标路径，然后才打开。描述符马上从 +192 取走。 */
-deRfun place(long home, long src, long srcLen, long dst, long dstLen, long target, long chunk, long mode): long {
-  if (srcLen < 1L || srcLen > 8192L) {
-    long shown = srcLen;
-    if (shown < 0L) {
-      shown = 0L;
-    }
-    cannot(home, src, shown);
+deRfun place(long home, string src, string dst, long chunk, long mode, long flagD, long flagP, long flagV, long flagO, long owner, long flagG, long group, long noDir): long {
+  long srcSpan = obr::text::span(src);
+  long dstSpan = obr::text::span(dst);
+  if (srcSpan < 1L || srcSpan > 8192L) {
+    cannot(home, src);
     return 1L;
   }
-  if (dstLen < 1L || dstLen > 8192L) {
-    long shown = dstLen;
-    if (shown < 0L) {
-      shown = 0L;
-    }
-    cannot(home, dst, shown);
+  if (dstSpan < 1L || dstSpan > 8192L) {
+    cannot(home, dst);
     return 1L;
   }
-  plant(home, src, srcLen);
+  if (plant(home, src) != 0L) {
+    cannot(home, src);
+    return 1L;
+  }
   if (obr::proc::stat(home) != 0L) {
-    cannot(home, src, srcLen);
+    cannot(home, src);
     return 1L;
   }
   long kind = obr::proc::slot(home, 128L);
   if (regular(kind) == 0L) {
-    cannot(home, src, srcLen);
+    cannot(home, src);
     return 1L;
   }
-  plant(home, dst, dstLen);
+  long access = obr::proc::slot(home, 448L);
+  long modify = obr::proc::slot(home, 576L);
+  if (plant(home, dst) != 0L) {
+    cannot(home, dst);
+    return 1L;
+  }
   long status = obr::proc::stat(home);
-  long targetLen = 0L;
+  string target = "";
   if (status == 0L) {
     kind = obr::proc::slot(home, 128L);
     if (directory(kind) == 1L) {
-      long leafLen = 0L;
-      long leafAt = leaf(src, srcLen, &leafLen);
-      if (leafLen < 1L) {
-        cannot(home, dst, dstLen);
+      if (noDir == 1L) {
+        cannot(home, dst);
         return 1L;
       }
-      targetLen = joinPath(dst, dstLen, leafAt, leafLen, target);
-      if (targetLen < 0L) {
-        cannot(home, dst, dstLen);
+      string leaf = leafName(src);
+      target = joinPath(dst, leaf);
+      if (length(target) < 1) {
+        cannot(home, dst);
         return 1L;
       }
     } else if (regular(kind) == 1L) {
-      obr::oct::copy(dst, target, dstLen);
-      targetLen = dstLen;
+      target = dst;
     } else {
-      cannot(home, dst, dstLen);
+      cannot(home, dst);
       return 1L;
     }
   } else if (status == 2L) {
-    if (endsSlash(dst, dstLen) == 1L) {
-      cannot(home, dst, dstLen);
+    if (endsSlash(dst) == 1L) {
+      cannot(home, dst);
       return 1L;
     }
-    obr::oct::copy(dst, target, dstLen);
-    targetLen = dstLen;
+    target = dst;
   } else {
-    cannot(home, dst, dstLen);
+    cannot(home, dst);
     return 1L;
   }
-  if (samePath(src, srcLen, target, targetLen) == 1L) {
-    cannot(home, target, targetLen);
+  if (samePath(src, target) == 1L) {
+    cannot(home, target);
     return 1L;
   }
-  plant(home, src, srcLen);
+  if (flagD == 1L) {
+    string parent = parentOf(target);
+    if (length(parent) > 0 && ensureParents(home, parent) != 0L) {
+      cannot(home, target);
+      return 1L;
+    }
+  }
+  if (plant(home, src) != 0L) {
+    cannot(home, src);
+    return 1L;
+  }
   if (obr::proc::open(home, 0L) != 0L) {
-    cannot(home, src, srcLen);
+    cannot(home, src);
     return 1L;
   }
   long srcFd = obr::proc::slot(home, 192L);
-  plant(home, target, targetLen);
+  if (plant(home, target) != 0L) {
+    shut(home, srcFd);
+    cannot(home, target);
+    return 1L;
+  }
   if (obr::proc::open(home, 1L) != 0L) {
     shut(home, srcFd);
-    cannot(home, target, targetLen);
+    cannot(home, target);
     return 1L;
   }
   long dstFd = obr::proc::slot(home, 192L);
@@ -409,112 +504,215 @@ deRfun place(long home, long src, long srcLen, long dst, long dstLen, long targe
   shut(home, srcFd);
   shut(home, dstFd);
   if (copied != 0L) {
-    cannot(home, target, targetLen);
+    cannot(home, target);
     return 1L;
   }
-  plant(home, target, targetLen);
-  if (obr::proc::chmod(home, mode) != 0L) {
-    cannot(home, target, targetLen);
+  if (plant(home, target) != 0L) {
+    cannot(home, target);
     return 1L;
+  }
+  if (obr::proc::chmod(home, mode) != 0L) {
+    cannot(home, target);
+    return 1L;
+  }
+  if (applyOwner(home, target, flagO, owner, flagG, group) != 0L) {
+    cannot(home, target);
+    return 1L;
+  }
+  if (flagP == 1L) {
+    if (plant(home, target) != 0L) {
+      cannot(home, target);
+      return 1L;
+    }
+    if (obr::proc::utime(home, 1L, 1L, access, modify) != 0L) {
+      cannot(home, target);
+      return 1L;
+    }
+  }
+  if (flagV == 1L) {
+    obr::print::text(home, "install: " + src + " -> " + target + "\n");
   }
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  /* 493 是八进制 755。没写 -m 时文件和目录都用它。 */
   long mode = 493L;
   long makeDirs = 0L;
+  long flagO = 0L;
+  long flagG = 0L;
+  long flagP = 0L;
+  long flagV = 0L;
+  long flagD = 0L;
+  long flagT = 0L;
+  long flagTarget = 0L;
+  long owner = 0L;
+  long group = 0L;
+  string targetDir = "";
   long index = 1L;
   long ended = 0L;
-  long count = argc(home);
+  long count = argCount(args);
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
-      ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
+    long ok = 0L;
+    string token = nth(args, index, &ok);
+    if (ok == 0L) {
+      sayErr(home, "install: invalid option\n");
+      return stop(home, 1L);
+    }
+    if (token == "--") {
       index = index + 1L;
       ended = 1L;
-    } else if (len == 1L) {
-      ended = 1L;
-    } else {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        /* 100 是 d，109 是 m。 */
-        if (bit == 100L) {
-          makeDirs = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 109L) {
-          long modeAt = 0L;
-          long modeLen = 0L;
-          if (cursor + 1L < len) {
-            modeAt = at + (cursor + 1L) * 8L;
-            modeLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "install: invalid mode\n");
-              return finish(home, 1L);
-            }
-            modeAt = argPtr(home, index);
-            modeLen = argLen(home, index);
-            cursor = len;
-          }
-          if (octalMode(modeAt, modeLen, &mode) == 0L) {
-            writeErr(home, "install: invalid mode\n");
-            return finish(home, 1L);
-          }
+    } else if (token == "-h" || token == "--help") {
+      usage(home);
+      return stop(home, 0L);
+    } else if (token == "-d") {
+      makeDirs = 1L;
+      index = index + 1L;
+    } else if (token == "-p") {
+      flagP = 1L;
+      index = index + 1L;
+    } else if (token == "-v") {
+      flagV = 1L;
+      index = index + 1L;
+    } else if (token == "-D") {
+      flagD = 1L;
+      index = index + 1L;
+    } else if (token == "-T") {
+      flagT = 1L;
+      index = index + 1L;
+    } else if (token == "-m" || token == "-o" || token == "-g" || token == "-t") {
+      string which = token;
+      index = index + 1L;
+      if (index >= count) {
+        if (which == "-m") {
+          sayErr(home, "install: invalid mode\n");
+        } else if (which == "-o") {
+          sayErr(home, "install: invalid owner\n");
+        } else if (which == "-g") {
+          sayErr(home, "install: invalid group\n");
         } else {
-          writeErr(home, "install: invalid option\n");
-          return finish(home, 1L);
+          sayErr(home, "install: missing operand\n");
         }
+        return stop(home, 1L);
+      }
+      string value = nth(args, index, &ok);
+      if (ok == 0L) {
+        sayErr(home, "install: invalid option\n");
+        return stop(home, 1L);
+      }
+      if (which == "-m") {
+        if (octalMode(value, &mode) == 0L) {
+          sayErr(home, "install: invalid mode\n");
+          return stop(home, 1L);
+        }
+      } else if (which == "-o") {
+        if (parseId(value, &owner) == 0L) {
+          sayErr(home, "install: invalid owner\n");
+          return stop(home, 1L);
+        }
+        flagO = 1L;
+      } else if (which == "-g") {
+        if (parseId(value, &group) == 0L) {
+          sayErr(home, "install: invalid group\n");
+          return stop(home, 1L);
+        }
+        flagG = 1L;
+      } else {
+        targetDir = value;
+        flagTarget = 1L;
       }
       index = index + 1L;
+    } else if (dashed(token) == 1L) {
+      sayErr(home, "install: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      ended = 1L;
     }
+  }
+  if (makeDirs == 1L && (flagT == 1L || flagTarget == 1L)) {
+    sayErr(home, "install: mutually exclusive options\n");
+    return stop(home, 1L);
+  }
+  if (flagT == 1L && flagTarget == 1L) {
+    sayErr(home, "install: mutually exclusive options\n");
+    return stop(home, 1L);
   }
   long files = count - index;
   if (makeDirs == 1L) {
     if (files < 1L) {
-      writeErr(home, "install: missing operand\n");
-      return finish(home, 1L);
+      sayErr(home, "install: missing operand\n");
+      return stop(home, 1L);
     }
     while (index < count) {
-      if (makeDir(home, argPtr(home, index), argLen(home, index), mode) != 0L) {
-        return finish(home, 1L);
+      long ok = 0L;
+      string path = nth(args, index, &ok);
+      if (ok == 0L) {
+        sayErr(home, "install: missing operand\n");
+        return stop(home, 1L);
+      }
+      if (makeDir(home, path, mode, flagO, owner, flagG, group, flagV) != 0L) {
+        return stop(home, 1L);
       }
       index = index + 1L;
     }
-    return finish(home, 0L);
+    return stop(home, 0L);
+  }
+  long chunk = obr::proc::alloc(home, 4096L * 8L);
+  if (chunk == 0L) {
+    sayErr(home, "install: out of memory\n");
+    return stop(home, 1L);
+  }
+  if (flagTarget == 1L) {
+    if (files < 1L) {
+      sayErr(home, "install: missing operand\n");
+      return stop(home, 1L);
+    }
+    if (plant(home, targetDir) != 0L) {
+      cannot(home, targetDir);
+      return stop(home, 1L);
+    }
+    long status = obr::proc::stat(home);
+    if (status == 2L && flagD == 1L) {
+      if (makeDir(home, targetDir, mode, 0L, 0L, 0L, 0L, 0L) != 0L) {
+        return stop(home, 1L);
+      }
+    } else if (status != 0L) {
+      cannot(home, targetDir);
+      return stop(home, 1L);
+    } else {
+      long kind = obr::proc::slot(home, 128L);
+      if (directory(kind) == 0L) {
+        cannot(home, targetDir);
+        return stop(home, 1L);
+      }
+    }
+    while (index < count) {
+      long ok = 0L;
+      string src = nth(args, index, &ok);
+      if (ok == 0L) {
+        sayErr(home, "install: missing operand\n");
+        return stop(home, 1L);
+      }
+      if (place(home, src, targetDir, chunk, mode, flagD, flagP, flagV, flagO, owner, flagG, group, 0L) != 0L) {
+        return stop(home, 1L);
+      }
+      index = index + 1L;
+    }
+    return stop(home, 0L);
   }
   if (files < 2L) {
-    writeErr(home, "install: missing operand\n");
-    return finish(home, 1L);
+    sayErr(home, "install: missing operand\n");
+    return stop(home, 1L);
   }
   if (files > 2L) {
-    writeErr(home, "install: too many arguments\n");
-    return finish(home, 1L);
+    sayErr(home, "install: too many arguments\n");
+    return stop(home, 1L);
   }
-  /* 目标路径最多 8192 个八位组。搬运缓冲 4096 个八位组。长度按位分配。 */
-  long target = obr::proc::alloc(home, 8192L * 8L);
-  long chunk = obr::proc::alloc(home, 4096L * 8L);
-  if (target == 0L || chunk == 0L) {
-    writeErr(home, "install: out of memory\n");
-    return finish(home, 1L);
+  long ok = 0L;
+  string src = nth(args, index, &ok);
+  string dst = nth(args, index + 1L, &ok);
+  if (place(home, src, dst, chunk, mode, flagD, flagP, flagV, flagO, owner, flagG, group, flagT) != 0L) {
+    return stop(home, 1L);
   }
-  long srcAt = argPtr(home, index);
-  long srcLen = argLen(home, index);
-  long dstAt = argPtr(home, index + 1L);
-  long dstLen = argLen(home, index + 1L);
-  if (place(home, srcAt, srcLen, dstAt, dstLen, target, chunk, mode) != 0L) {
-    return finish(home, 1L);
-  }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

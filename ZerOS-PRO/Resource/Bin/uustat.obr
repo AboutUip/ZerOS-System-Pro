@@ -1,302 +1,651 @@
-/* POSIX.1-2017 uustat（utilities/uustat.html）。选定子集：
-   uustat [-a] [-e] [-j] [-k job] [-m] [-p] [-q] [-r job] [-s] [-S system]
-           [-u user] [-x debug] [-X] [--] [job...]
-   列出 /var/spool/uucp/ 作业。缺省：每行 `job <N> state <S> dest <D>`；
-   -a 全部（同缺省）、-e 简表（job+state）、-j 显示作业号（同缺省）、
-   -m 机器状态（本平台无网络：输出 `system: local` 行，注明）、-p 显示
-   进度（登记）、-q 每系统一个计数行（子集：`local <count>`）、
-   -s 状态（同缺省）。-k job 删除作业（= uustat -k，真删）；
-   -r job 重排（= state:Q）；-u user 按 owner 过滤；-S system 登记忽略；
-   -x debug 登记。
-   平台扩展 -X：手动 runner——把 state:Q 作业落地（把 data.<N> 拷到 dest
-   路径并置 state:D，删除作业与副本），与 qsub -X 同口径（无守护进程，
-   手动触发，如实注明）。
-   job 操作数子集：纯数字作业号。不存在写 uustat: job: nonexistent job，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 uustat:。结束用服务 28。 */
+/* POSIX uustat 的选定子集。
+   uustat [-a] [-e] [-j] [-k job] [-m] [-p] [-q] [-r job] [-s]
+          [-S system] [-u user] [-x debug] [-X] [-h] [--] [job...]
+   列出或改 /var/spool/uucp 里 uucp 写下的作业。
+   一项一个参数。-k、-r、-S、-u、-x 的值是下一项。不认粘在一起的短旗标，不认等号赋值。
+   下标 0 是程序名。单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 uustat: invalid option，然后 obr::exit::once(1)。
+   缺省每行 job N state S dest D。-e 只写 job N。-q 在列表后再写 local 计数。
+   -m 写 system: local。-k 用 obr.fs.item::remove 删掉作业和 data 副本。
+   -r 把 state 改回 Q。-X 把 state Q 的作业落到 dest。
+   dirs 为 1 时只 mkdir 父目录这一层。obr.fs.layer::make 编不过，见 uucp。
+   copy 为 1 时从 data.N 拷，否则从 source 拷。八位组拷贝不走 obr.fs.file::copy。
+   作业操作数是 job. 后面的那一段。没有这个文件写 uustat: 作业: nonexistent job。
+   标准输出用 obr.sys.print 的 text。计数用 obr.text.num。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   库做不到：-u 的用户名。没有用户目录，obr.proc.id 只有号，而且 id 的实现要调用
+   obr::sys，这台 obrc 链不上。-u 收下但不删行。-S 的系统名没有网络可对。
+   -p 没有传输进度。-x 没有守护可调。-a、-j、-s 和缺省是同一份列表。
+   obr.fs.dir::names 要 obr::sys::home，当前 obrc 报「没有函数 obr::sys::home」，
+   列名字仍走 obr.proc.proc 的 readdir。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.fs.item;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  long dirLen = putText(dir, 0L, "/var/spool/uucp");
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long brief = 0L;
-  long machine = 0L;
-  long quietQ = 0L;
-  long runner = 0L;
-  long killAt = 0L;
-  long killLen = 0L;
-  long rerunAt = 0L;
-  long rerunLen = 0L;
-  long userAt = 0L;
-  long userLen = 0L;
-  long failed = 0L;
+deRfun writeErr(long home, string text): void {
+  int raw = length(text);
+  long count = raw;
+  long index = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 101L) {
-        brief = 1L;
-      } else if (o == 109L) {
-        machine = 1L;
-      } else if (o == 113L) {
-        quietQ = 1L;
-      } else if (o == 88L) {
-        runner = 1L;
-      } else if (o == 107L || o == 114L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "uustat: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        if (o == 107L) {
-          killAt = argPtr(home, index);
-          killLen = argLen(home, index);
-        } else {
-          rerunAt = argPtr(home, index);
-          rerunLen = argLen(home, index);
-        }
-      } else if (o == 117L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "uustat: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        userAt = argPtr(home, index);
-        userLen = argLen(home, index);
-      } else if (o == 83L || o == 120L || o == 97L || o == 106L || o == 112L || o == 115L) {
-        /* 登记接受。 */
-      } else {
-        writeErr(home, "uustat: invalid option\n");
-        return finish(home, 1L);
-      }
-    }
+    obr::oct::put(obr::proc::bytes(home), index, text[index]);
     index = index + 1L;
   }
-  putText(dir + 4096L, 0L, "/var");
-  plant(home, dir + 4096L, 4L);
-  obr::proc::mkdir(home);
-  putText(dir + 4096L, 0L, "/var/spool");
-  plant(home, dir + 4096L, 10L);
-  obr::proc::mkdir(home);
-  plant(home, dir, dirLen);
-  obr::proc::mkdir(home);
-  if (machine == 1L) {
-    writeStr(home, 1L, "system: local\n");
-    return finish(home, 0L);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
   }
-  if (killLen > 0L) {
-    long p = obr::proc::alloc(home, 8192L * 8L);
-    obr::oct::copy(dir, p, dirLen);
-    putText(p, dirLen, "/job.");
-    obr::oct::copy(killAt, p + (dirLen + 5L) * 8L, killLen);
-    plant(home, p, dirLen + 5L + killLen);
-    if (obr::proc::unlink(home) != 0L) {
-      writeErr(home, "uustat: ");
-      writeSpan(home, 2L, 0L, killAt, killLen);
-      writeErr(home, ": nonexistent job\n");
-      return finish(home, 1L);
-    }
-    return finish(home, 0L);
+}
+
+deRfun writeErrPath(long home, string path): void {
+  long n = obr::text::span(path);
+  if (n < 0L || n > 4096L) {
+    writeErr(home, "???");
+    return;
   }
-  if (rerunLen > 0L) {
-    /* 重排：state:Q。 */
-    long p = obr::proc::alloc(home, 8192L * 8L);
-    obr::oct::copy(dir, p, dirLen);
-    putText(p, dirLen, "/job.");
-    obr::oct::copy(rerunAt, p + (dirLen + 5L) * 8L, rerunLen);
-    long plen = dirLen + 5L + rerunLen;
-    plant(home, p, plen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "uustat: ");
-      writeSpan(home, 2L, 0L, rerunAt, rerunLen);
-      writeErr(home, ": nonexistent job\n");
-      return finish(home, 1L);
+  if (obr::text::encode(obr::proc::bytes(home), n, path) != n) {
+    writeErr(home, "???");
+    return;
+  }
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: uustat [-a] [-e] [-j] [-k job] [-m] [-p] [-q] [-r job] [-s] [-S system] [-u user] [-x debug] [-X] [-h] [--] [job...]\n");
+  obr::print::text(home, "  -a          list every job\n");
+  obr::print::text(home, "  -e          short job and state list\n");
+  obr::print::text(home, "  -j          print job ids\n");
+  obr::print::text(home, "  -k job      remove a job\n");
+  obr::print::text(home, "  -m          print the local system\n");
+  obr::print::text(home, "  -p          accepted, no transfer progress\n");
+  obr::print::text(home, "  -q          print a local count\n");
+  obr::print::text(home, "  -r job      requeue a job\n");
+  obr::print::text(home, "  -s          list job state\n");
+  obr::print::text(home, "  -S system   accepted, no remote system\n");
+  obr::print::text(home, "  -u user     accepted, jobs have no user name\n");
+  obr::print::text(home, "  -x debug    accepted, no daemon\n");
+  obr::print::text(home, "  -X          deliver queued jobs\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
+}
+
+deRfun digits(long value): string {
+  if (value <= 0L) {
+    return "0";
+  }
+  array[long] rev = new array[long](20);
+  int n = 0;
+  long rest = value;
+  while (rest > 0L && n < 20) {
+    rev[n] = 48L + (rest % 10L);
+    n = n + 1;
+    rest = rest / 10L;
+  }
+  array[long] units = new array[long](n);
+  int index = 0;
+  while (index < n) {
+    units[index] = rev[(n - 1) - index];
+    index = index + 1;
+  }
+  return obr::text::from(units, (long)n);
+}
+
+deRfun join2(string left, string right): string {
+  int a = length(left);
+  int b = length(right);
+  int n = a + b;
+  if (n < 1) {
+    return "";
+  }
+  array[long] units = new array[long](n);
+  int i = 0;
+  while (i < a) {
+    units[i] = left[i];
+    i = i + 1;
+  }
+  int j = 0;
+  while (j < b) {
+    units[a + j] = right[j];
+    j = j + 1;
+  }
+  return obr::text::from(units, (long)n);
+}
+
+deRfun restOf(string text, int start): string {
+  int n = length(text);
+  int count = n - start;
+  if (count < 1) {
+    return "";
+  }
+  array[long] units = new array[long](count);
+  int index = 0;
+  while (index < count) {
+    units[index] = text[start + index];
+    index = index + 1;
+  }
+  return obr::text::from(units, (long)count);
+}
+
+deRfun slice(string text, int start, int count): string {
+  if (count < 1) {
+    return "";
+  }
+  array[long] units = new array[long](count);
+  int index = 0;
+  while (index < count) {
+    units[index] = text[start + index];
+    index = index + 1;
+  }
+  return obr::text::from(units, (long)count);
+}
+
+deRfun startsAt(string text, int at, string prefix): int {
+  int n = length(text);
+  int k = length(prefix);
+  if (at + k > n) {
+    return 0;
+  }
+  int index = 0;
+  while (index < k) {
+    if (text[at + index] != prefix[index]) {
+      return 0;
     }
-    long fd = obr::proc::slot(home, 192L);
+    index = index + 1;
+  }
+  return 1;
+}
+
+deRfun starts(string text, string prefix): int {
+  int n = length(text);
+  int k = length(prefix);
+  if (n < k) {
+    return 0;
+  }
+  int index = 0;
+  while (index < k) {
+    if (text[index] != prefix[index]) {
+      return 0;
+    }
+    index = index + 1;
+  }
+  return 1;
+}
+
+deRfun field(string body, string key): string {
+  int n = length(body);
+  int k = length(key);
+  int index = 0;
+  while (index + k <= n) {
+    int atLine = 0;
+    if (index == 0) {
+      atLine = 1;
+    } else if (body[index - 1] == '\n') {
+      atLine = 1;
+    }
+    if (atLine == 1 && startsAt(body, index, key) == 1) {
+      int cursor = index + k;
+      int start = cursor;
+      while (cursor < n && body[cursor] != '\n') {
+        cursor = cursor + 1;
+      }
+      return slice(body, start, cursor - start);
+    }
+    index = index + 1;
+  }
+  return "";
+}
+
+deRfun makeOne(long home, string path): void {
+  if (obr::text::put(obr::proc::path(home), path) == 0L) {
+    obr::proc::mkdir(home);
+  }
+}
+
+deRfun writeTextFile(long home, string path, string body): int {
+  long n = obr::text::span(body);
+  if (n < 0L || n > 8192L) {
+    return 1;
+  }
+  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  if (buf == 0L) {
+    return 1;
+  }
+  if (n > 0L && obr::text::encode(buf, n, body) != n) {
+    return 1;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1;
+  }
+  if (obr::proc::open(home, 1L) != 0L) {
+    return 1;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long off = 0L;
+  int bad = 0;
+  while (off < n && bad == 0) {
+    long chunk = n - off;
+    if (chunk > 4096L) {
+      chunk = 4096L;
+    }
+    obr::oct::copy(buf + off * 8L, obr::proc::bytes(home), chunk);
+    if (obr::proc::write(home, fd, off, chunk) != 0L) {
+      bad = 1;
+    }
+    off = off + chunk;
+  }
+  obr::proc::close(home, fd);
+  return bad;
+}
+
+deRfun appendTextFile(long home, string path, string body): int {
+  long n = obr::text::span(body);
+  if (n < 0L || n > 4096L) {
+    return 1;
+  }
+  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  if (buf == 0L) {
+    return 1;
+  }
+  if (n > 0L && obr::text::encode(buf, n, body) != n) {
+    return 1;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1;
+  }
+  if (obr::proc::open(home, 3L) != 0L) {
+    return 1;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  if (n > 0L) {
+    obr::oct::copy(buf, obr::proc::bytes(home), n);
+  }
+  int bad = 0;
+  if (n > 0L && obr::proc::write(home, fd, 0L, n) != 0L) {
+    bad = 1;
+  }
+  obr::proc::close(home, fd);
+  return bad;
+}
+
+deRfun readTextFile(long home, string path, string* out): int {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1;
+  }
+  if (obr::proc::open(home, 0L) != 0L) {
+    return 1;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long buf = obr::proc::alloc(home, 8192L * 8L);
+  if (buf == 0L) {
     obr::proc::close(home, fd);
-    /* 就地改 state 首行（state: Q）。 */
-    plant(home, p, plen);
-    if (obr::proc::open(home, 2L) == 0L) {
-      fd = obr::proc::slot(home, 192L);
-      obr::proc::read(home, fd, 0L, 8L);
-      memory::storeOctet(81L, obr::proc::bytes(home) + 48L);
-      obr::proc::write(home, fd, 7L, 1L);
-      obr::proc::close(home, fd);
-    }
-    return finish(home, 0L);
+    return 1;
   }
-  if (runner == 1L) {
-    /* 手动 runner：state:Q 作业落地。 */
-    long d = 0L;
-    while (d < 512L) {
-      if (obr::proc::readdir(home, d, 512L) != 0L) {
+  long total = 0L;
+  int bad = 0;
+  while (total < 8192L && bad == 0) {
+    if (obr::proc::read(home, fd, total, 4096L) != 0L) {
+      bad = 1;
+    } else {
+      long got = obr::proc::slot(home, 320L);
+      if (got <= 0L) {
+        break;
+      }
+      if (got > 4096L) {
+        got = 4096L;
+      }
+      obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
+      total = total + got;
+      if (got < 4096L) {
+        break;
+      }
+    }
+  }
+  obr::proc::close(home, fd);
+  if (bad != 0) {
+    return 1;
+  }
+  long ok = 0L;
+  *out = obr::text::decode(buf, total, &ok);
+  if (ok != 1L) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun ensureSpool(long home): int {
+  makeOne(home, "/var");
+  makeOne(home, "/var/spool");
+  makeOne(home, "/var/spool/uucp");
+  return 0;
+}
+
+deRfun rawCopy(long home, string from, string to): int {
+  if (obr::text::put(obr::proc::path(home), from) != 0L) {
+    return 1;
+  }
+  if (obr::proc::open(home, 0L) != 0L) {
+    return 1;
+  }
+  long inFd = obr::proc::slot(home, 192L);
+  if (obr::text::put(obr::proc::path(home), to) != 0L) {
+    obr::proc::close(home, inFd);
+    return 1;
+  }
+  if (obr::proc::open(home, 1L) != 0L) {
+    obr::proc::close(home, inFd);
+    return 1;
+  }
+  long outFd = obr::proc::slot(home, 192L);
+  long off = 0L;
+  int bad = 0;
+  while (bad == 0) {
+    if (obr::proc::read(home, inFd, off, 4096L) != 0L) {
+      bad = 1;
+    } else {
+      long got = obr::proc::slot(home, 320L);
+      if (got <= 0L) {
+        break;
+      }
+      if (got > 4096L) {
+        got = 4096L;
+      }
+      if (obr::proc::write(home, outFd, off, got) != 0L) {
+        bad = 1;
+      } else {
+        off = off + got;
+        if (got < 4096L) {
+          break;
+        }
+      }
+    }
+  }
+  obr::proc::close(home, inFd);
+  obr::proc::close(home, outFd);
+  return bad;
+}
+
+deRfun parentPath(string path): string {
+  int n = length(path);
+  int index = n - 1;
+  while (index > 0) {
+    if (path[index] == '/') {
+      return slice(path, 0, index);
+    }
+    index = index - 1;
+  }
+  return "";
+}
+
+deRfun readJob(string id, string* body): int {
+  long home = obr::proc::home();
+  if (readTextFile(home, join2("/var/spool/uucp/job.", id), body) != 0) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun dropJob(string id): void {
+  try {
+    obr::item::remove(join2("/var/spool/uucp/job.", id))?;
+  } catch (fail err) {
+    long ignored = err.code;
+    if (ignored < 0L) {
+      ignored = 0L;
+    }
+  }
+  try {
+    obr::item::remove(join2("/var/spool/uucp/data.", id))?;
+  } catch (fail err) {
+    long ignored = err.code;
+    if (ignored < 0L) {
+      ignored = 0L;
+    }
+  }
+}
+
+deRfun showJob(long home, string id, string body, int brief): int {
+  string line = join2("job ", id);
+  if (brief == 0) {
+    string state = field(body, "state: ");
+    string dest = field(body, "dest: ");
+    line = join2(line, " state ");
+    line = join2(line, state);
+    line = join2(line, " dest ");
+    line = join2(line, dest);
+  }
+  line = join2(line, "\n");
+  if (obr::print::text(home, line) != 0L) {
+    writeErr(home, "uustat: write error\n");
+    return 1;
+  }
+  return 0;
+}
+
+deRfun deliver(long home, string id, string body): int {
+  if (field(body, "state: ") != "Q") {
+    return 0;
+  }
+  string dest = field(body, "dest: ");
+  if (dest == "") {
+    return 1;
+  }
+  if (field(body, "dirs: ") == "1") {
+    string parent = parentPath(dest);
+    if (parent != "") {
+      makeOne(home, parent);
+    }
+  }
+  string from = field(body, "source: ");
+  if (field(body, "copy: ") == "1") {
+    from = join2("/var/spool/uucp/data.", id);
+  }
+  if (rawCopy(home, from, dest) != 0) {
+    return 1;
+  }
+  string status = field(body, "status: ");
+  if (status != "") {
+    if (appendTextFile(home, status, join2(join2("delivered ", id), "\n")) != 0) {
+      return 1;
+    }
+  }
+  dropJob(id);
+  return 0;
+}
+
+deRfun jobWanted(array[string] ids, int n, string id): int {
+  if (n < 1) {
+    return 1;
+  }
+  int index = 0;
+  while (index < n) {
+    if (ids[index] == id) {
+      return 1;
+    }
+    index = index + 1;
+  }
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int brief = 0;
+  int machine = 0;
+  int quietQ = 0;
+  int runner = 0;
+  string killId = "";
+  string rerunId = "";
+  array[string] ids = new array[string](64);
+  int nids = 0;
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && item == "-e") {
+      brief = 1;
+    } else if (ended == 0 && item == "-m") {
+      machine = 1;
+    } else if (ended == 0 && item == "-q") {
+      quietQ = 1;
+    } else if (ended == 0 && item == "-X") {
+      runner = 1;
+    } else if (ended == 0 && (item == "-a" || item == "-j" || item == "-p" || item == "-s")) {
+      /* 和缺省列表同一份。-p 没有进度可写。 */
+    } else if (ended == 0 && (item == "-k" || item == "-r" || item == "-S" || item == "-u" || item == "-x")) {
+      index = index + 1;
+      if (index >= count) {
+        writeErr(home, "uustat: option requires an argument\n");
+        return stop(home, 1L);
+      }
+      if (item == "-k") {
+        killId = args[index];
+      } else if (item == "-r") {
+        rerunId = args[index];
+      }
+    } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "uustat: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      if (nids >= 64) {
+        writeErr(home, "uustat: too many operands\n");
+        return stop(home, 1L);
+      }
+      ids[nids] = item;
+      nids = nids + 1;
+    }
+    index = index + 1;
+  }
+  if (ensureSpool(home) != 0) {
+    return stop(home, 1L);
+  }
+  if (machine == 1) {
+    obr::print::text(home, "system: local\n");
+    return stop(home, 0L);
+  }
+  if (killId != "") {
+    string body = "";
+    if (readJob(killId, &body) != 0) {
+      writeErr(home, "uustat: ");
+      writeErrPath(home, killId);
+      writeErr(home, ": nonexistent job\n");
+      return stop(home, 1L);
+    }
+    dropJob(killId);
+    return stop(home, 0L);
+  }
+  if (rerunId != "") {
+    string body = "";
+    if (readJob(rerunId, &body) != 0) {
+      writeErr(home, "uustat: ");
+      writeErrPath(home, rerunId);
+      writeErr(home, ": nonexistent job\n");
+      return stop(home, 1L);
+    }
+    if (length(body) >= 8 && starts(body, "state: ") == 1) {
+      body = join2(join2(slice(body, 0, 7), "Q"), restOf(body, 8));
+      if (writeTextFile(home, join2("/var/spool/uucp/job.", rerunId), body) != 0) {
+        writeErr(home, "uustat: cannot requeue\n");
+        return stop(home, 1L);
+      }
+    }
+    return stop(home, 0L);
+  }
+  if (runner == 1) {
+    if (obr::text::put(obr::proc::path(home), "/var/spool/uucp") != 0L) {
+      writeErr(home, "uustat: cannot open spool\n");
+      return stop(home, 1L);
+    }
+    long slot = 0L;
+    while (slot < 512L) {
+      if (obr::proc::readdir(home, slot, 512L) != 0L) {
         break;
       }
       long nlen = obr::proc::slot(home, 256L);
       if (nlen < 1L) {
         break;
       }
-      long nameAt = obr::proc::bytes(home);
-      if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
-        long p = obr::proc::alloc(home, 8192L * 8L);
-        obr::oct::copy(dir, p, dirLen);
-        memory::storeOctet(47L, p + dirLen * 8L);
-        obr::oct::copy(nameAt, p + (dirLen + 1L) * 8L, nlen);
-        long plen = dirLen + 1L + nlen;
-        plant(home, p, plen);
-        if (obr::proc::open(home, 0L) == 0L) {
-          long fd = obr::proc::slot(home, 192L);
-          long text = obr::proc::alloc(home, 65536L);
-          long total = 0L;
-          while (total < 8192L) {
-            if (obr::proc::read(home, fd, total, 4096L) != 0L) {
-              break;
-            }
-            long got = obr::proc::slot(home, 320L);
-            if (got <= 0L) {
-              break;
-            }
-            if (got > 4096L) {
-              got = 4096L;
-            }
-            obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
-            total = total + got;
-            if (got < 4096L) {
-              break;
-            }
-          }
-          obr::proc::close(home, fd);
-          /* 找 state:Q 与 dest: 值。 */
-          long isQ = 0L;
-          long destAt = 0L;
-          long destLen = 0L;
-          long i = 0L;
-          while (i + 6L < total) {
-            if (byteAt(text + i * 8L) == 115L && byteAt(text + (i + 1L) * 8L) == 116L && byteAt(text + (i + 2L) * 8L) == 97L && byteAt(text + (i + 3L) * 8L) == 116L && byteAt(text + (i + 4L) * 8L) == 101L) {
-              if (byteAt(text + (i + 7L) * 8L) == 81L) {
-                isQ = 1L;
-              }
-            }
-            if (byteAt(text + i * 8L) == 100L && byteAt(text + (i + 1L) * 8L) == 101L && byteAt(text + (i + 2L) * 8L) == 115L && byteAt(text + (i + 3L) * 8L) == 116L) {
-              destAt = i + 6L;
-              destLen = 0L;
-              while (destAt + destLen < total && byteAt(text + (destAt + destLen) * 8L) != 10L) {
-                destLen = destLen + 1L;
-              }
-            }
-            i = i + 1L;
-          }
-          if (isQ == 1L && destLen > 0L) {
-            /* data.<N> 拷到 dest。 */
-            long dp = obr::proc::alloc(home, 8192L * 8L);
-            obr::oct::copy(dir, dp, dirLen);
-            putText(dp, dirLen, "/data.");
-            obr::oct::copy(nameAt + 32L, dp + (dirLen + 6L) * 8L, nlen - 4L);
-            plant(home, dp, dirLen + 6L + nlen - 4L);
-            if (obr::proc::open(home, 0L) == 0L) {
-              long sfd = obr::proc::slot(home, 192L);
-              plant(home, text + destAt * 8L, destLen);
-              if (obr::proc::open(home, 1L) == 0L) {
-                long dfd = obr::proc::slot(home, 192L);
-                long off = 0L;
-                while (1L == 1L) {
-                  if (obr::proc::read(home, sfd, off, 4096L) != 0L) {
-                    break;
-                  }
-                  long got = obr::proc::slot(home, 320L);
-                  if (got <= 0L) {
-                    break;
-                  }
-                  if (got > 4096L) {
-                    got = 4096L;
-                  }
-                  obr::proc::write(home, dfd, off, got);
-                  off = off + got;
-                  if (got < 4096L) {
-                    break;
-                  }
-                }
-                obr::proc::close(home, dfd);
-              }
-              obr::proc::close(home, sfd);
-            }
-            plant(home, p, plen);
-            obr::proc::unlink(home);
-            plant(home, dp, dirLen + 6L + nlen - 4L);
-            obr::proc::unlink(home);
+      long ok = 0L;
+      string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
+      if (ok == 1L && starts(name, "job.") == 1) {
+        string id = restOf(name, 4);
+        if (jobWanted(ids, nids, id) == 1) {
+          string body = "";
+          if (readJob(id, &body) == 0) {
+            deliver(home, id, body);
           }
         }
       }
-      d = d + 1L;
+      slot = slot + 1L;
     }
-    return finish(home, 0L);
+    return stop(home, 0L);
   }
-  /* 列表。 */
+  if (nids > 0) {
+    int shown = 0;
+    int cursor = 0;
+    while (cursor < nids) {
+      string body = "";
+      if (readJob(ids[cursor], &body) != 0) {
+        writeErr(home, "uustat: ");
+        writeErrPath(home, ids[cursor]);
+        writeErr(home, ": nonexistent job\n");
+        return stop(home, 1L);
+      }
+      if (showJob(home, ids[cursor], body, brief) != 0) {
+        return stop(home, 1L);
+      }
+      shown = shown + 1;
+      cursor = cursor + 1;
+    }
+    if (quietQ == 1) {
+      obr::print::text(home, join2(join2("local ", digits((long)shown)), "\n"));
+    }
+    return stop(home, 0L);
+  }
+  if (obr::text::put(obr::proc::path(home), "/var/spool/uucp") != 0L) {
+    writeErr(home, "uustat: cannot open spool\n");
+    return stop(home, 1L);
+  }
   long jobs = 0L;
-  long d = 0L;
-  while (d < 512L) {
-    if (obr::proc::readdir(home, d, 512L) != 0L) {
+  long slot = 0L;
+  while (slot < 512L) {
+    if (obr::proc::readdir(home, slot, 512L) != 0L) {
       break;
     }
     long nlen = obr::proc::slot(home, 256L);
     if (nlen < 1L) {
       break;
     }
-    long nameAt = obr::proc::bytes(home);
-    if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
-      jobs = jobs + 1L;
-      writeStr(home, 1L, "job ");
-      writeSpan(home, 1L, 0L, nameAt + 32L, nlen - 4L);
-      if (brief == 0L) {
-        /* 读 state 与 dest。 */
-        long p = obr::proc::alloc(home, 8192L * 8L);
-        obr::oct::copy(dir, p, dirLen);
-        memory::storeOctet(47L, p + dirLen * 8L);
-        obr::oct::copy(nameAt, p + (dirLen + 1L) * 8L, nlen);
-        plant(home, p, dirLen + 1L + nlen);
-        if (obr::proc::open(home, 0L) == 0L) {
-          long fd = obr::proc::slot(home, 192L);
-          long text = obr::proc::bytes(home);
-          obr::proc::read(home, fd, 0L, 256L);
-          obr::proc::close(home, fd);
-          writeStr(home, 1L, " state ");
-          writeSpan(home, 1L, 0L, text + 56L, 1L);
-          /* dest: 行（跳过前两行找）。 */
-          long i = 0L;
-          while (i < 240L) {
-            if (byteAt(text + i * 8L) == 100L && byteAt(text + (i + 1L) * 8L) == 101L && byteAt(text + (i + 2L) * 8L) == 115L && byteAt(text + (i + 3L) * 8L) == 116L) {
-              writeStr(home, 1L, " dest ");
-              long j = i + 6L;
-              while (j < 250L && byteAt(text + j * 8L) != 10L) {
-                memory::storeOctet(byteAt(text + j * 8L), obr::proc::bytes(home) + 2048L);
-                obr::proc::write(home, 1L, 0L, 1L);
-                j = j + 1L;
-              }
-              i = 240L;
-            }
-            i = i + 1L;
-          }
+    long ok = 0L;
+    string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
+    if (ok == 1L && starts(name, "job.") == 1) {
+      string id = restOf(name, 4);
+      string body = "";
+      if (readJob(id, &body) == 0) {
+        if (showJob(home, id, body, brief) != 0) {
+          return stop(home, 1L);
         }
+        jobs = jobs + 1L;
       }
-      writeStr(home, 1L, "\n");
     }
-    d = d + 1L;
+    slot = slot + 1L;
   }
-  if (quietQ == 1L) {
-    writeStr(home, 1L, "local ");
-    writeNum(home, 1L, jobs);
-    writeStr(home, 1L, "\n");
+  if (quietQ == 1) {
+    obr::print::text(home, join2(join2("local ", digits(jobs)), "\n"));
   }
-  return finish(home, failed);
+  return stop(home, 0L);
 }

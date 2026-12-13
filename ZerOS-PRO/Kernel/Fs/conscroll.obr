@@ -57,9 +57,8 @@ deRfun conScrollBind(long base): void {
   if (base == 0L) {
     return;
   }
-  long previous = conScrollAt(0L, 0L);
   conScrollAt(1L, base);
-  if (previous == base && memory::load64(base + ConScrollInited) == 1L) {
+  if (memory::load64(base + ConScrollInited) == 1L) {
     return;
   }
   memory::store64(1L, base + ConScrollInited);
@@ -154,8 +153,12 @@ deRfun conScrollSave(long len, long cellAt, long attrAt): void {
   }
   long at = conScrollAt(0L, 0L) + ConScrollHead + slot * ConScrollStride;
   memory::store64(len, at);
-  memory::move(at + ConScrollCells, cellAt, ConScrollCellBytes);
-  memory::move(at + ConScrollAttrs, attrAt, ConScrollAttrBytes);
+  /* 只搬走这一行真正有的格子。整行 160 格逐字节写进还没装入的回滚页时，
+     一次 ls /bin 会攒下几十万个脏字节，监督核停在这次写出里。 */
+  if (len > 0L) {
+    memory::move(at + ConScrollCells, cellAt, len * 4L);
+    memory::move(at + ConScrollAttrs, attrAt, len * 8L);
+  }
 }
 
 /* 视图已经离开最新一行时，新行记在环的末尾，窗口仍指着原来的那些行。

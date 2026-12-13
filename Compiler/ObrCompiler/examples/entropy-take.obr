@@ -1,0 +1,76 @@
+/* 开发者向熵源要一段八位组。
+   沙盒替身在系统调用 112 上，按这个顺序交回四次：
+   take(0) 替身交回 0，不写缓冲区。必须得到空字符串。得到 "ABCD" 就不是这一次。
+   take(4) 替身写下八位组 65、66、67、68，并交回 4。必须得到 "ABCD"。
+   交回个数 4，或交回空字符串，都不是这一次。这四个八位组是替身的花样，不是设备熵的样本。
+   take(-1) 替身交回 -14，不写缓冲区。必须是 Denied，号码 -1。这与内核的访问检查一致。
+   take(8) 替身交回 -5，不写缓冲区。必须是 Closed，号码 82。
+   替身为这一次选择了关闭的熵源。个数 8 并不表示内核会关闭熵源。
+   真实的关闭源对正的个数也会交回 -5。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.sys.entropy。四次调用按这个顺序。比较按字符串内容。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/entropy-take.obr examples/entropy-take-host.obr lib/obr/sys/entropy.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o entropy-take
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/entropy-take.obr lib/obr/sys/entropy.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o entropy-take-link */
+#VERSION 2
+import obr.sys.entropy;
+
+deRfun main(): int {
+  /* 第一次必须是空字符串。替身交回 0，不写缓冲区。得到 "ABCD" 说明把别的花样交了回来。
+     比较按字符串内容。抛出也不是这一次。 */
+  string empty = "ABCD";
+  try {
+    empty = obr::entropy::take(0L);
+  } catch (fail unexpected) {
+    return 1;
+  }
+  if (empty != "") {
+    return 2;
+  }
+  /* 第二次必须是 "ABCD"。这四个八位组是替身写下的 65、66、67、68，不是设备熵的样本。
+     空字符串，或抛出，都不是这一次。这里交回的是字符串，不是个数 4。 */
+  string text = "";
+  try {
+    text = obr::entropy::take(4L);
+  } catch (fail unexpected) {
+    return 3;
+  }
+  if (text != "ABCD") {
+    return 4;
+  }
+  /* 第三次必须是 Denied，号码 -1。替身交回 -14，不写缓冲区。
+     这与内核在个数为负时先拒绝访问、什么都不写是一致的。成功返回说明没有收成 -14。 */
+  try {
+    obr::entropy::take(-1L);
+    return 5;
+  } catch (fail denied) {
+    var[obr::entropy::Status] deniedStatus = (obr::entropy::Status)denied.code;
+    if (deniedStatus != obr::entropy::Status::Denied) {
+      return 6;
+    }
+  }
+  /* 第四次必须是 Closed，号码 82。替身交回 -5，不写缓冲区。
+     这一次的关闭是替身选的，不是内核规定个数 8 会关闭熵源。
+     成功返回，或收成 Denied，都不是这一次。 */
+  try {
+    obr::entropy::take(8L);
+    return 7;
+  } catch (fail closed) {
+    var[obr::entropy::Status] closedStatus = (obr::entropy::Status)closed.code;
+    if (closedStatus != obr::entropy::Status::Closed) {
+      return 8;
+    }
+  }
+  return 0;
+}

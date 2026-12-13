@@ -1,0 +1,199 @@
+/* PIE 能链进来的 home 和 invoke。不含信号函数指针。
+   完整的信号投递仍在 obr.sys.obr，那份带 fn，不能进动态库或 PIE。 */
+import memory;
+import board;
+import obr.sys.os;
+import obr.text.text;
+
+deRfun obr::sys::home(): long {
+  return query(1L, 8L, obr::os::core());
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long h = obr::sys::home();
+  memory::store64(nr, h);
+  memory::store64(0L, h + 64L);
+  memory::store64(a2, h + 128L);
+  memory::store64(0L, h + 192L);
+  memory::store64(0L, h + 256L);
+  memory::store64(0L, h + 320L);
+  memory::store64(a1, h + 384L);
+  memory::store64(a0, h + 448L);
+  memory::store64(a4, h + 512L);
+  memory::store64(a5, h + 576L);
+  memory::store64(a3, h + 640L);
+  memory::store64(0L, h + 704L);
+  memory::store64(0L, h + 768L);
+  memory::store64(0L, h + 832L);
+  memory::store64(0L, h + 896L);
+  memory::store64(0L, h + 960L);
+  memory::store64(nr, h + 1024L);
+  memory::store64(nr, h + 1088L);
+  memory::store64(0L, h + 1152L);
+  memory::store64(0L, h + 1216L);
+  memory::store64(0L, h + 1280L);
+  memory::store64(0L, h + 1344L);
+  memory::store64(0L, h + 1408L);
+  memory::store64(0L, h + 1472L);
+  return obr::os::svc(0x10L);
+}
+
+deRfun obr::sys::spawn(long home, string path, long stdIn, long stdOut, long core): long {
+  long status = obr::text::put(home + 16384L, path);
+  if (status != 0L) {
+    return 0L - status;
+  }
+  return obr::sys::invoke(110L, home + 16384L, 0L, stdIn, stdOut, core, 0L);
+}
+
+deRfun obr::sys::spawnAt(long home, long pathAt, long stdIn, long stdOut, long core): long {
+  return obr::sys::invoke(110L, pathAt, 0L, stdIn, stdOut, core, 0L);
+}
+
+deRfun obr::sys::getuid(): long {
+  return obr::sys::invoke(53L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::geteuid(): long {
+  return obr::sys::invoke(54L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getgid(): long {
+  return obr::sys::invoke(55L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getegid(): long {
+  return obr::sys::invoke(56L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::write(long fd, long address, long count): long {
+  return obr::sys::invoke(10L, fd, address / 8L, count, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::read(long fd, long address, long count): long {
+  return obr::sys::invoke(9L, fd, address / 8L, count, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::openAt(long cstr, long flags): long {
+  return obr::sys::invoke(6L, cstr / 8L, flags, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::stat(long cstr, long address): long {
+  return obr::sys::invoke(67L, cstr / 8L, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::chmod(long cstr, long mode): long {
+  return obr::sys::invoke(70L, cstr / 8L, mode, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::fchmod(long fd, long mode): long {
+  return obr::sys::invoke(71L, fd, mode, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::chown(long cstr, long uid, long gid): long {
+  return obr::sys::invoke(72L, cstr / 8L, uid, gid, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::fchown(long fd, long uid, long gid): long {
+  return obr::sys::invoke(73L, fd, uid, gid, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::mkdir(long cstr, long mode): long {
+  return obr::sys::invoke(74L, cstr / 8L, mode, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::rmdir(long cstr): long {
+  return obr::sys::invoke(76L, cstr / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::unlink(long cstr): long {
+  return obr::sys::invoke(77L, cstr / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::rename(long oldCstr, long newCstr): long {
+  return obr::sys::invoke(78L, oldCstr / 8L, newCstr / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::close(long fd): long {
+  return obr::sys::invoke(8L, fd, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getdents(long fd, long address, long count): long {
+  return obr::sys::invoke(100L, fd, address / 8L, count, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::pipe(long home): long {
+  return obr::sys::invoke(18L, (home + 2048L) / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::pipeRead(long home): long {
+  return memory::load64(home + 2048L);
+}
+
+deRfun obr::sys::pipeWrite(long home): long {
+  return memory::load64(home + 2112L);
+}
+
+deRfun obr::sys::wait(long home): long {
+  return obr::sys::invoke(36L, -1L, (home + 3072L) / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::waitNoHang(long home): long {
+  return obr::sys::invoke(36L, -1L, (home + 3072L) / 8L, 1L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::dup2(long fd, long target): long {
+  return obr::sys::invoke(15L, fd, target, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::exit(long code): long {
+  return obr::sys::invoke(1L, code, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::tcgetattr(long fd, long address): long {
+  return obr::sys::invoke(111L, fd, 0x5401L, address / 8L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::tcsetattr(long fd, long address): long {
+  return obr::sys::invoke(111L, fd, 0x5402L, address / 8L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::ioctl(long fd, long request, long address): long {
+  return obr::sys::invoke(111L, fd, request, address / 8L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::kill(long pid, long sig): long {
+  return obr::sys::invoke(62L, pid, sig, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sigprocmask(long mask): long {
+  return obr::sys::invoke(114L, 0L, mask, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::sigaction(long sig, long handler, long action): long {
+  return obr::sys::invoke(137L, sig, action, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getpid(): long {
+  return obr::sys::invoke(3L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getcwd(long address): long {
+  return obr::sys::invoke(82L, address / 8L, 4096L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::chdir(long address): long {
+  return obr::sys::invoke(83L, address / 8L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::yield(): long {
+  return obr::sys::invoke(97L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setuid(long uid): long {
+  return obr::sys::invoke(105L, uid, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setgid(long gid): long {
+  return obr::sys::invoke(106L, gid, 0L, 0L, 0L, 0L, 0L);
+}

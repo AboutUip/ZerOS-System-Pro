@@ -1,9 +1,13 @@
 /* 行编辑、拆词和路径的自检。编成原生映像后由宿主核对三格：用例数、失败数、第一处失败。
-   不进引导，也不打开终端。这份自检自己的函数只给自己调用。 */
+   不进引导，也不打开终端。这份自检自己的函数只给自己调用。
+   入口是 deRfun main(array[string] args): int。这不是交互壳，不解析 -h，也不跑脚本。
+   结束用 obr.proc.exit 的 once(0)。 */
 #LINK /edit-check.obr
-import memory;
-import obr.line;
-import obr.path;
+#DYN
+import obr.proc.exit;
+import obr.sys.oct;
+import obr.text.line;
+import obr.fs.path;
 import parse;
 import builtin;
 import expand;
@@ -35,12 +39,12 @@ deRfun firstBit(): long {
 }
 
 deRfun expect(boolean ok, long id): void {
-  memory::store64(memory::load64(casesBit()) + 1L, casesBit());
+  obr::oct::le64(casesBit(), obr::oct::le64(casesBit()) + 1L);
   if (!ok) {
-    if (memory::load64(firstBit()) == 0L) {
-      memory::store64(id, firstBit());
+    if (obr::oct::le64(firstBit()) == 0L) {
+      obr::oct::le64(firstBit(), id);
     }
-    memory::store64(memory::load64(failsBit()) + 1L, failsBit());
+    obr::oct::le64(failsBit(), obr::oct::le64(failsBit()) + 1L);
   }
 }
 
@@ -48,16 +52,16 @@ deRfun expect(boolean ok, long id): void {
 /* 编成原生映像后由宿主核对三格：用例数、失败数、第一处失败。
    中途写这三格会盖住指令，全部用例跑完再抄。 */
 deRfun report(): void {
-  memory::store64(memory::load64(casesBit()), 2097152L);
-  memory::store64(memory::load64(failsBit()), 2097216L);
-  memory::store64(memory::load64(firstBit()), 2097280L);
+  obr::oct::le64(2097152L, obr::oct::le64(casesBit()));
+  obr::oct::le64(2097216L, obr::oct::le64(failsBit()));
+  obr::oct::le64(2097280L, obr::oct::le64(firstBit()));
 }
 
 deRfun plant(long addr, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    memory::storeOctet(text[index], addr + index * 8L);
+    obr::oct::put(addr + index * 8L, 0L, text[index]);
     index = index + 1;
   }
   long count = raw;
@@ -190,8 +194,8 @@ deRfun editCases(): void {
   expect(obr::line::editHistCount(state) == 32L, 37L);
   long got = 0L;
   long dest = blobAt();
-  expect(obr::line::editHist(state, 0L, dest, &got) == 0L && got == 1L && memory::loadOctet(dest) == 66L, 38L);
-  expect(obr::line::editHist(state, 31L, dest, &got) == 0L && memory::loadOctet(dest) == 71L, 39L);
+  expect(obr::line::editHist(state, 0L, dest, &got) == 0L && got == 1L && obr::oct::get(dest) == 66L, 38L);
+  expect(obr::line::editHist(state, 31L, dest, &got) == 0L && obr::oct::get(dest) == 71L, 39L);
   expect(obr::line::editHist(state, 32L, dest, &got) == 1L, 40L);
   obr::line::editInit(state);
   expect(obr::line::editFeed(state, 27L) == 0L && obr::line::editFeed(state, 65L) == 0L && obr::line::editLen(state) == 0L, 41L);
@@ -229,11 +233,11 @@ deRfun hdSlot(long out, long index): long {
 }
 
 deRfun hdCount(long out): long {
-  return memory::load64(out + 102400L);
+  return obr::oct::le64(out + 102400L);
 }
 
 deRfun hdDelimLen(long out, long index): long {
-  return memory::load64(hdSlot(out, index) + 128L);
+  return obr::oct::le64(hdSlot(out, index) + 128L);
 }
 
 deRfun hdDelimAt(long out, long index): long {
@@ -353,7 +357,7 @@ deRfun parseCases(): void {
 deRfun setFlags(long addr, long count, long literal): void {
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(literal, addr + index * 8L);
+    obr::oct::put(addr + index * 8L, 0L, literal);
     index = index + 1L;
   }
 }
@@ -424,11 +428,17 @@ deRfun pathCases(): void {
   expect(pathIs("/a/b", "c/../d", "/a/b/d") == 1L, 138L);
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
+  int seen = length(args);
+  if (seen < 0) {
+    obr::exit::once(2L);
+    return 2;
+  }
   editCases();
   parseCases();
   globCases();
   pathCases();
   report();
+  obr::exit::once(0L);
   return 0;
 }

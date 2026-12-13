@@ -1,0 +1,18 @@
+/* 向 COMMAND 写一次 Stop，再把 STATUS 的原词交给调用方。
+   Stop 是 3。设备收下后不把 3 留在 COMMAND，停止在 STATUS 里是 0x2。
+   窗口对不上时返回 clk 已经用的 Closed（-5），不写命令，也不写调用方的指针。
+   窗口对得上时返回 0。读到的字原样留下。
+   位址、魔数、版本和字节偏移都在 clk，这里不另写基址，也不另排寄存器。
+   不投递中断。这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 命令字
+   2. 写口 */
+
+/* COMMAND 的 Stop。只写这一次。设备不把这个数留在命令寄存器里。 */
+enum ClkStop: long {
+  Stop = 3
+}
+
+/* 窗口对上时，status 写下这次读到的 STATUS 原词。窗口关掉时不写。
+   返回值是 long：对上是 0，对不上是 -5。这两个数在 clk 的 ClkResult 里。 */
+deRfun clkstopMark(long* status): long;

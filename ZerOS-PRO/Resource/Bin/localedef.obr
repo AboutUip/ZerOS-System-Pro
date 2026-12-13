@@ -1,191 +1,242 @@
-/* POSIX.1-2017 localedef（utilities/localedef.html）选定子集。
-   形式：localedef [-c] [-f charmap] [-i sourcefile] [-u code_set_name] locale
-   平台口径：没有 locale 数据库与 libc，编译产物是登记文件 /usr/lib/locale/<locale>
-   （内容记录 charmap/code_set 与源文件文本，供 locale 工具族查询）。
-   选项全量：-c 只检查不写产物（真校验源文件可读与 locale 名形状）；
-   -f charmap 字符映射文件（须可读；本平台不做映射表编译，登记文件名，注明）；
-   -i sourcefile 源定义（须可读；正文原样收进登记文件，注明）；
-   -u code_set_name 代码集名（登记）。
-   locale 名须是字母数字下划线与斜杠的组合（<=64），否则写 localedef: invalid
-   locale name，退出 1。缺 locale 写 localedef: missing operand，退出 1；
-   输入打不开写 localedef: 文件: No such file or directory，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 localedef:。结束用服务 28。 */
+/* POSIX localedef 的选定子集。
+   形式：localedef [-c] [-f charmap] [-i sourcefile] [-u codeset] [--prefix dir] locale
+   一项一个参数，下标 0 是程序名。值是下一项，不认 --name=value，短旗标不粘在一起。
+   单独一项 -- 之后都是操作数。-h 与 --help 把用法写到标准输出，再 obr::exit::once(0)。
+   不认识的旗标写 localedef: invalid option。缺值写 localedef: option requires an argument。
+   -c 只检查：名字形状，以及 charmap、源文件能按 UTF-8 读出来。不写登记文件。
+   不带 -c 时登记到 /usr/lib/locale/<locale>。--prefix 把这截放到 prefix/usr/lib/locale 下。
+   登记正文是 codeset 行、charmap 路径行，以及源文件原文。不做字符映射编译。
+   名字须是 1 到 64 个字母、数字、下划线、斜杠或连字符，否则 localedef: invalid locale name。
+   缺 locale 写 localedef: missing operand。多了一个写 localedef: too many operands。
+   输入读失败写 localedef: 路径: 原因。写失败写 localedef: cannot write locale。
+   库做不到、因此不接受：locale 档案的加入、列出和删除，字节序，警告类别，以及真正的
+   charmap 编译。obr.fs.file 只收 UTF-8 文本，二进制 charmap 会读失败。没有 libc 数据库。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
+import obr.env.args;
+import obr.fs.file;
+import obr.fs.layer;
+import obr.fs.piece;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun okName(long at, long len): long {
-  if (len < 1L || len > 64L) {
+deRfun pull(array[string] args, long index, ref long ok): string {
+  try {
+    string item = obr::args::at(args, index);
+    ok = 1L;
+    return item;
+  } catch (fail missed) {
+    ok = 0L;
+    return "";
+  }
+}
+
+deRfun dash(string item): long {
+  if (length(item) < 2) {
     return 0L;
   }
-  long i = 0L;
-  while (i < len) {
-    long c = byteAt(at + i * 8L);
+  if (item[0] == '-') {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun sayOut(string text): void {
+  obr::print::text(obr::proc::home(), text);
+}
+
+deRfun sayErr(string text): void {
+  long count = obr::text::span(text);
+  if (count < 1L) {
+    return;
+  }
+  long home = obr::proc::home();
+  if (obr::text::encode(obr::proc::bytes(home), count, text) != count) {
+    return;
+  }
+  obr::proc::write(home, 2L, 0L, count);
+}
+
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun help(): int {
+  sayOut("usage: localedef [-c] [-f charmap] [-i sourcefile] [-u codeset] [--prefix dir] locale\n");
+  sayOut("  -c  check the name and the inputs, and do not write\n");
+  sayOut("  -f charmap  UTF-8 charmap file; the path is recorded\n");
+  sayOut("  -i sourcefile  UTF-8 source file; the text is stored\n");
+  sayOut("  -u codeset  code set name recorded in the registry\n");
+  sayOut("  --prefix dir  write under dir/usr/lib/locale\n");
+  sayOut("  -h, --help  write this help to standard output and exit\n");
+  return stop(0);
+}
+
+deRfun okName(string name): long {
+  int count = length(name);
+  if (count < 1 || count > 64) {
+    return 0L;
+  }
+  int index = 0;
+  while (index < count) {
+    long unit = name[index];
     long good = 0L;
-    if (c >= 48L && c <= 57L) {
+    if (unit >= 48L && unit <= 57L) {
       good = 1L;
     }
-    if (c >= 65L && c <= 90L) {
+    if (unit >= 65L && unit <= 90L) {
       good = 1L;
     }
-    if (c >= 97L && c <= 122L) {
+    if (unit >= 97L && unit <= 122L) {
       good = 1L;
     }
-    if (c == 95L || c == 47L || c == 45L) {
+    if (unit == 95L || unit == 47L || unit == 45L) {
       good = 1L;
     }
     if (good == 0L) {
       return 0L;
     }
-    i = i + 1L;
+    index = index + 1;
   }
   return 1L;
 }
 
-deRfun mustRead(long home, long at, long len): long {
-  plant(home, at, len);
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "localedef: ");
-    writeSpan(home, 2L, 0L, at, len);
-    writeErr(home, ": No such file or directory\n");
-    return 1L;
+deRfun readWhy(fail err): string {
+  var[obr::file::Status] status = (obr::file::Status)err.code;
+  if (status == obr::file::Status::NotFile) {
+    return "Not a regular file";
   }
-  long fd = obr::proc::slot(home, 192L);
-  obr::proc::close(home, fd);
-  return 0L;
+  if (status == obr::file::Status::Denied) {
+    return "Permission denied";
+  }
+  if (status == obr::file::Status::Argument) {
+    return "invalid text";
+  }
+  return "No such file or directory";
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
+deRfun mustRead(string path, ref string body): long {
+  try {
+    body = obr::file::read(path);
+    return 0L;
+  } catch (fail err) {
+    sayErr("localedef: " + path + ": " + readWhy(err) + "\n");
+    return 1L;
+  }
+}
+
+@Fails deRfun registry(string prefix, string locale): string {
+  array[string] parts = new array[string](3);
+  parts[0] = prefix;
+  parts[1] = "/usr/lib/locale";
+  parts[2] = locale;
+  return obr::piece::join(parts)?;
+}
+
+deRfun main(array[string] args): int {
   long index = 1L;
   long ended = 0L;
+  long alive = 1L;
   long checkOnly = 0L;
-  long charAt = 0L;
-  long charLen = 0L;
-  long srcAt = 0L;
-  long srcLen = 0L;
-  long setName = obr::proc::alloc(home, 4096L);
-  long setNameLen = 0L;
-  long locAt = 0L;
-  long locLen = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+  long hasCharmap = 0L;
+  long hasSource = 0L;
+  string charmap = "";
+  string source = "";
+  string codeset = "";
+  string prefix = "";
+  string locale = "";
+  long hasLocale = 0L;
+  while (alive == 1L) {
+    long ok = 0L;
+    string item = pull(args, index, ok);
+    if (ok == 0L) {
+      alive = 0L;
+    } else if (ended == 0L && item == "--") {
+      index = index + 1L;
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L && locLen == 0L) {
-      long o = byteAt(at + 8L);
-      if (o == 99L && len == 2L) {
-        checkOnly = 1L;
-      } else if (o == 102L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "localedef: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        charAt = argPtr(home, index);
-        charLen = argLen(home, index);
-      } else if (o == 105L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "localedef: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        srcAt = argPtr(home, index);
-        srcLen = argLen(home, index);
-      } else if (o == 117L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "localedef: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        setNameLen = argLen(home, index);
-        obr::oct::copy(argPtr(home, index), setName, setNameLen);
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      return help();
+    } else if (ended == 0L && item == "-c") {
+      checkOnly = 1L;
+      index = index + 1L;
+    } else if (ended == 0L && (item == "-f" || item == "-i" || item == "-u" || item == "--prefix")) {
+      index = index + 1L;
+      long got = 0L;
+      string value = pull(args, index, got);
+      if (got == 0L) {
+        sayErr("localedef: option requires an argument\n");
+        return stop(1);
+      }
+      if (item == "-f") {
+        charmap = value;
+        hasCharmap = 1L;
+      } else if (item == "-i") {
+        source = value;
+        hasSource = 1L;
+      } else if (item == "-u") {
+        codeset = value;
       } else {
-        writeErr(home, "localedef: invalid option\n");
-        return finish(home, 1L);
+        prefix = value;
       }
+      index = index + 1L;
+    } else if (ended == 0L && dash(item) == 1L && hasLocale == 0L) {
+      sayErr("localedef: invalid option\n");
+      return stop(1);
     } else {
-      if (locLen > 0L) {
-        writeErr(home, "localedef: too many operands\n");
-        return finish(home, 1L);
+      if (hasLocale == 1L) {
+        sayErr("localedef: too many operands\n");
+        return stop(1);
       }
-      locAt = at;
-      locLen = len;
+      locale = item;
+      hasLocale = 1L;
+      index = index + 1L;
     }
-    index = index + 1L;
   }
-  if (locLen == 0L) {
-    writeErr(home, "localedef: missing operand\n");
-    return finish(home, 1L);
+  if (hasLocale == 0L) {
+    sayErr("localedef: missing operand\n");
+    return stop(1);
   }
-  if (okName(locAt, locLen) == 0L) {
-    writeErr(home, "localedef: invalid locale name\n");
-    return finish(home, 1L);
+  if (okName(locale) == 0L) {
+    sayErr("localedef: invalid locale name\n");
+    return stop(1);
   }
-  if (charLen > 0L && mustRead(home, charAt, charLen) != 0L) {
-    return finish(home, 1L);
+  string charmapText = "";
+  if (hasCharmap == 1L && mustRead(charmap, charmapText) != 0L) {
+    return stop(1);
   }
-  if (srcLen > 0L && mustRead(home, srcAt, srcLen) != 0L) {
-    return finish(home, 1L);
+  string sourceText = "";
+  if (hasSource == 1L && mustRead(source, sourceText) != 0L) {
+    return stop(1);
   }
   if (checkOnly == 1L) {
-    return finish(home, 0L);
+    return stop(0);
   }
-  /* 写登记文件 /usr/lib/locale/<locale>。 */
-  long dir = obr::proc::alloc(home, 4096L);
-  long dirLen = putText(dir, 0L, "/usr/lib");
-  plant(home, dir, dirLen);
-  obr::proc::mkdir(home);
-  putText(dir, 0L, "/usr/lib/locale");
-  plant(home, dir, 15L);
-  obr::proc::mkdir(home);
-  long path = obr::proc::alloc(home, 8192L * 8L);
-  putText(path, 0L, "/usr/lib/locale/");
-  obr::oct::copy(locAt, path + 16L * 8L, locLen);
-  plant(home, path, 16L + locLen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "localedef: cannot write locale\n");
-    return finish(home, 1L);
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long at = putText(obr::proc::bytes(home), 0L, "codeset: ");
-  if (setNameLen > 0L) {
-    obr::oct::copy(setName, obr::proc::bytes(home) + at * 8L, setNameLen);
-    at = at + setNameLen;
-  }
-  memory::storeOctet(10L, obr::proc::bytes(home) + at * 8L);
-  at = at + 1L;
-  obr::proc::write(home, fd, 0L, at);
-  if (srcLen > 0L) {
-    plant(home, srcAt, srcLen);
-    if (obr::proc::open(home, 0L) == 0L) {
-      long sfd = obr::proc::slot(home, 192L);
-      long off = at;
-      while (1L == 1L) {
-        if (obr::proc::read(home, sfd, off, 4096L) != 0L) {
-          break;
-        }
-        long got = obr::proc::slot(home, 320L);
-        if (got <= 0L) {
-          break;
-        }
-        if (got > 4096L) {
-          got = 4096L;
-        }
-        obr::proc::write(home, fd, off, got);
-        off = off + got;
-        if (got < 4096L) {
-          break;
-        }
-      }
-      obr::proc::close(home, sfd);
+  string path = "";
+  try {
+    path = registry(prefix, locale);
+  } catch (fail bad) {
+    if (bad.code == bad.code) {
+      sayErr("localedef: cannot write locale\n");
+      return stop(1);
     }
   }
-  obr::proc::close(home, fd);
-  return finish(home, 0L);
+  try {
+    string parent = obr::piece::parent(path);
+    obr::layer::make(parent);
+    string body = "codeset: " + codeset + "\ncharmap: " + charmap + "\n" + sourceText;
+    obr::file::write(path, body);
+  } catch (fail bad) {
+    if (bad.code == bad.code) {
+      sayErr("localedef: cannot write locale\n");
+      return stop(1);
+    }
+  }
+  return stop(0);
 }

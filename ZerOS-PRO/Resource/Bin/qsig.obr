@@ -1,92 +1,233 @@
-/* POSIX.1-2017 qsig（utilities/qsig.html，批量作业族）。选定子集：
-   qsig [-s signal] [--] job_identifier...
-   给作业发信号：登记 sig 字段（缺省 TERM；signal 可为无 SIG 前缀的名字
-   或数字——本平台无运行中作业队列语义，信号登记为头字段由 runner 读取，
-   如实注明「登记不投递」）。
-   job_identifier 子集：纯数字作业号（可带 .queue 后缀，忽略后缀）。
-   不存在写 qsig: job: nonexistent job，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 qsig:。结束用服务 28。 */
+/* qsig：给作业记下一个信号。没有正在跑的作业进程，信号不投递。
+   接受的旗标：-s、-h、--help。
+   一项一个参数。-s 的信号是下一项，不认 -sTERM，也不认 --s=TERM。
+   单独一项 -- 之后都是作业号。作业号可带 .queue，文件名只用点号前面的一段。
+   没写 -s 时 sig 写成 TERM。写了就把下一项原样记进 sig，名字和数字都不翻译。
+   obr.proc.signal 的 post 要进程号。作业文件没有进程号，所以不调用 post。
+   库做不到、因此不做：把信号交给运行中的作业、按 SIG 前缀换成信号号再投递。
+   没有这个作业写 qsig: <号>: nonexistent job。写不回写 qsig: cannot write job。
+   没有作业号写 qsig: missing operand。标准输出只用于用法。诊断走描述符 2。
+   退出只走 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import nqslib;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.fs.file;
+import obr.fs.layer;
 
-deRfun main(): int {
+const string Spool = "/var/spool/nqs";
+
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (wrote > 0L) {
+    obr::proc::write(home, 2L, 0L, wrote);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: qsig [-s signal] [-h] [--help] [--] job_identifier...\n");
+  obr::print::flush(home);
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return "";
+    }
+  }
+  return "";
+}
+
+deRfun ensureSpool(): void {
+  try {
+    obr::layer::make(Spool);
+  } catch (fail missed) {
+    long code = missed.code;
+    code = code;
+  }
+}
+
+deRfun clip(string text, int cap): string {
+  if (length(text) > cap) {
+    return text.sub(0, cap);
+  }
+  return text;
+}
+
+deRfun putField(list[string] keys, map[string, string] fields, string key, string value): void {
+  key = clip(key, 16);
+  value = clip(value, 224);
+  if (fields.has(key)) {
+    fields.put(key, value);
+    return;
+  }
+  if (length(keys) >= 32) {
+    return;
+  }
+  keys.push(key);
+  fields.put(key, value);
+}
+
+deRfun jobStem(string name): string {
+  int count = length(name);
+  int index = 0;
+  while (index < count) {
+    if (name[index] == '.') {
+      return name.sub(0, index);
+    }
+    index = index + 1;
+  }
+  return name;
+}
+
+deRfun jobPath(string id): string {
+  return Spool + "/job." + id;
+}
+
+deRfun loadJob(string path, list[string] keys, map[string, string] fields, out long ok): string {
+  ok = 0L;
+  string text = "";
+  try {
+    text = obr::file::read(path);
+  } catch (fail missed) {
+    return "";
+  }
+  int count = length(text);
+  int pos = 0;
+  long header = 1L;
+  string body = "";
+  while (pos < count && header == 1L) {
+    int start = pos;
+    while (pos < count && text[pos] != '\n') {
+      pos = pos + 1;
+    }
+    int len = pos - start;
+    if (pos < count) {
+      pos = pos + 1;
+    }
+    if (len == 0) {
+      header = 0L;
+      if (pos < count) {
+        body = text.sub(pos, count - pos);
+      }
+    } else {
+      string line = text.sub(start, len);
+      int colon = -1;
+      int cursor = 0;
+      while (cursor < len) {
+        if (line[cursor] == ':') {
+          colon = cursor;
+          cursor = len;
+        } else {
+          cursor = cursor + 1;
+        }
+      }
+      if (colon > 0) {
+        string key = line.sub(0, colon);
+        int vs = colon + 1;
+        while (vs < len && line[vs] == ' ') {
+          vs = vs + 1;
+        }
+        string val = line.sub(vs, len - vs);
+        putField(keys, fields, key, val);
+      }
+    }
+  }
+  ok = 1L;
+  return body;
+}
+
+deRfun saveJob(string path, list[string] keys, map[string, string] fields, string body): long {
+  string out = "";
+  int index = 0;
+  int count = length(keys);
+  while (index < count) {
+    string key = keys[index];
+    out = out + key + ": " + fields.get(key) + "\n";
+    index = index + 1;
+  }
+  out = out + "\n" + body;
+  try {
+    obr::file::write(path, out);
+  } catch (fail missed) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun signalOne(long home, string id, string sig): long {
+  ensureSpool();
+  string stem = jobStem(id);
+  string path = jobPath(stem);
+  list[string] keys = new list[string]();
+  map[string, string] fields = new map[string, string]();
+  long ok = 0L;
+  string body = loadJob(path, keys, fields, ok);
+  if (ok == 0L) {
+    err(home, "qsig: " + stem + ": nonexistent job\n");
+    return 1L;
+  }
+  putField(keys, fields, "sig", sig);
+  if (saveJob(path, keys, fields, body) == 0L) {
+    err(home, "qsig: cannot write job\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  long dirLen = putText(dir, 0L, "/var/spool/nqs");
-  nqsEnsure(home, dir, dirLen);
-  long count = argc(home);
-  long index = 1L;
+  int index = 1;
+  int count = length(args);
   long ended = 0L;
-  long sigAt = 0L;
-  long sigLen = 0L;
   long failed = 0L;
   long operands = 0L;
+  string sig = "TERM";
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    string item = argAt(args, (long)index);
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && spanSame(at, 2L, "-s") == 1L) {
-      if (len > 2L) {
-        sigAt = at + 16L;
-        sigLen = len - 2L;
-      } else {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "qsig: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        sigAt = argPtr(home, index);
-        sigLen = argLen(home, index);
+    } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
+      if (item == "-h" || item == "--help") {
+        usage(home);
+        return stop(home, 0L);
       }
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      writeErr(home, "qsig: invalid option\n");
-      return finish(home, 1L);
+      if (item == "-s") {
+        int follow = index + 1;
+        if (follow >= count) {
+          err(home, "qsig: option requires an argument\n");
+          return stop(home, 1L);
+        }
+        sig = argAt(args, (long)follow);
+        index = index + 1;
+      } else {
+        err(home, "qsig: invalid option\n");
+        return stop(home, 1L);
+      }
     } else {
       operands = operands + 1L;
-      long idLen = 0L;
-      while (idLen < len && byteAt(at + idLen * 8L) != 46L) {
-        idLen = idLen + 1L;
-      }
-      long path = obr::proc::alloc(home, 8192L * 8L);
-      obr::oct::copy(dir, path, dirLen);
-      putText(path, dirLen, "/job.");
-      obr::oct::copy(at, path + (dirLen + 5L) * 8L, idLen);
-      long plen = dirLen + 5L + idLen;
-      if (nqsLoad(home, st, buf, path, plen) != 0L) {
-        writeErr(home, "qsig: ");
-        writeSpan(home, 2L, 0L, at, idLen);
-        writeErr(home, ": nonexistent job\n");
-        failed = 1L;
-        index = index + 1L;
-        continue;
-      }
-      long vAt = obr::proc::bytes(home);
-      long vLen = 0L;
-      if (sigLen > 0L) {
-        obr::oct::copy(sigAt, vAt, sigLen);
-        vLen = sigLen;
-      } else {
-        vLen = putText(vAt, 0L, "TERM");
-      }
-      nqsSet(st, "sig", vAt, vLen);
-      if (nqsSave(home, st, buf, path, plen) != 0L) {
-        writeErr(home, "qsig: cannot write job\n");
+      if (signalOne(home, item, sig) != 0L) {
         failed = 1L;
       }
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (operands == 0L) {
-    writeErr(home, "qsig: missing operand\n");
-    return finish(home, 1L);
+    err(home, "qsig: missing operand\n");
+    return stop(home, 1L);
   }
-  return finish(home, failed);
+  return stop(home, failed);
 }

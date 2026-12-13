@@ -128,7 +128,7 @@ function compile(output) {
     path.join(repo, "Driver/Nic/dhcp.obr"),
     path.join(repo, "Driver/Nic/net.obr"),
     path.join(repo, "Driver/Nic/niclib.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr.proc.obr"),
+    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),
   ];
   const args = [...sources, ...includes.flatMap((dir) => ["-I", dir]), "-o", output];
   const result = spawn(obrc, args, { cwd: repo, encoding: "utf8" });
@@ -636,7 +636,8 @@ async function slice(side, limit) {
 }
 
 function wpcapPath() {
-  const root = process.env.SystemRoot || "C:\\Windows";
+  const root = process.env.SystemRoot || process.env.WINDIR;
+  if (!root) return "";
   const primary = path.join(root, "System32", "Npcap", "wpcap.dll");
   const secondary = path.join(root, "System32", "wpcap.dll");
   if (existsSync(primary)) {

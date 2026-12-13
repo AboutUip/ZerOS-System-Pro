@@ -1,0 +1,74 @@
+/* 只有 main。监听端先接受一条连接，再拒绝另一个端口，再接受下一条，最后关掉这两条。
+   做的事：stream::accept(19192, 4000)、stream::refuse(19200, 500)、stream::accept(19208, 4000)、
+   stream::shut(0)、stream::shut(1)。
+   不做的事：不调用 stream::read、stream::write。
+   不直接调用 tcp::accept、tcp::reject、tcp::connect、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口，也不传载荷地址。结果字在位地址 100663296，不是网卡窗口。
+   五个结果字依次是第一次接受、拒绝、第二次接受、关闭槽 0、关闭槽 1。
+   五次都做完，不因为某一次不是预期就跳过后面的调用。
+   位地址 100663936 写成 1，表示这一拍已经走到第一次 stream::accept。交回的 0 是槽号。这条先不关。
+   位地址 100664000 写成 1，表示这一拍已经走到 stream::refuse。交回的 0 是已经发出 RST 并清掉临时槽。
+   位地址 100664064 写成 1，表示这一拍已经走到第二次 stream::accept。
+   槽 0 还占着，拒绝用过的临时槽已经清掉，交回的 1 是下一只空槽。
+   位地址 100664128 写成 1，表示这一拍已经走到 stream::shut(0)。
+   位地址 100664192 写成 1，表示这一拍已经走到 stream::shut(1)。
+   19192、19200、19208 都在 1 到 65535。4000 和 500 都不小于 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long EnteredAcceptFirst = 100663936L;
+const long EnteredRefuse = 100664000L;
+const long EnteredAcceptSecond = 100664064L;
+const long EnteredShutFirst = 100664128L;
+const long EnteredShutSecond = 100664192L;
+const long FirstPort = 19192L;
+const long RefusePort = 19200L;
+const long SecondPort = 19208L;
+const long AcceptWait = 4000L;
+const long RefuseWait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)EnteredAcceptFirst = 0L;
+  *(long*)EnteredRefuse = 0L;
+  *(long*)EnteredAcceptSecond = 0L;
+  *(long*)EnteredShutFirst = 0L;
+  *(long*)EnteredShutSecond = 0L;
+  *(long*)EnteredAcceptFirst = 1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  *(long*)EnteredRefuse = 1L;
+  long denied = stream::refuse(RefusePort, RefuseWait);
+  *(long*)(Scratch + 128L) = denied;
+  *(long*)EnteredAcceptSecond = 1L;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 192L) = second;
+  *(long*)EnteredShutFirst = 1L;
+  long shutFirst = stream::shut(0L);
+  *(long*)(Scratch + 256L) = shutFirst;
+  *(long*)EnteredShutSecond = 1L;
+  long shutSecond = stream::shut(1L);
+  *(long*)(Scratch + 320L) = shutSecond;
+  if (first != 0L) {
+    return 1;
+  }
+  if (denied != 0L) {
+    return 2;
+  }
+  if (second != 1L) {
+    return 3;
+  }
+  if (shutFirst != 0L) {
+    return 4;
+  }
+  if (shutSecond != 0L) {
+    return 5;
+  }
+  return 0;
+}

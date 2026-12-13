@@ -13,7 +13,7 @@
 import dhcp;
 import nic;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 const long DhcpBytes = 342L;
 const long DhcpMagic = 1669485411L;

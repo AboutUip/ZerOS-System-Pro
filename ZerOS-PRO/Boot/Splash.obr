@@ -1,7 +1,7 @@
 /* 加载画面。四块方标和一段拖影。
    不管 Starting 的字，不管设置页。6080 和 6144 的含义记在 Bios.obr。 */
 import firmware;
-import obr.ui;
+import obr.draw.ui;
 
 /* 圆周上 24 个整点，半径 14。相邻两点靠得比笔触窄，叠起来是一段实心弧，不是散点。 */
 deRfun orbit(long slot, long* dx, long* dy): void {

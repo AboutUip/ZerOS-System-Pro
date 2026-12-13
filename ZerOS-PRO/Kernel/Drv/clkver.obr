@@ -1,0 +1,47 @@
+/* 只读时钟 VERSION 的原始 32 位字。
+   先读 MAGIC。不是 Zclk 就返回 Closed：VERSION 不读，调用方的指针不写。
+   MAGIC 对上之后，按 ClkReg::Version 的字节偏移读一次 32 位，再与 4294967295 相与。
+   原词必须是公布的 65537。这是整词，不是只取出的主号 1。
+   对不上就返回 Closed，指针保持调用前的值。对上则把整词写进指针并返回 0。
+   不写寄存器。VERSION 只读。不读 COMMAND、STATUS、计数、期限、实时钟和偏移。
+   位地址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。 */
+import clk;
+import clkver;
+
+/* MAGIC 和 VERSION 都是 MMIO。每一次读都要真实发出，不能被合并。
+   int 是 32 位。用 long 去读会变成 64 位，设备直接拒绝。
+   读出的 int 按符号扩成 long。4294967295 是 ClkHalf::Mask，留下低 32 位。
+   掩码用在这次已经读出的值上，不再次访问寄存器。 */
+private deRfun clkverLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+/* 字节偏移乘上相邻八位组的位距，再加到公布的窗口位址上。
+   偏移 0 仍是窗口起点。不另写一个基址。 */
+private deRfun clkverAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return clkverLoad(base + byteOffset * step);
+}
+
+/* (1) MAGIC 不是 ZCLK 就关闭。VERSION 不读，调用方的指针不写。
+       设备不在公布的窗口上时，这一步读到的不是 Zclk，后面的寄存器都不碰。
+   (2) VERSION 只读一次。字节偏移是 ClkReg::Version（4）。
+       volatile int* 读出 32 位，再与 4294967295 相与。
+       公布的原词是 65537，也就是 0x00010001。高半是主号 1，函数留下的是整词。
+       原词对不上就关闭。这里仍然不写指针，避免把 0 或主号 1 当成版本。
+   (3) 两项都对上，才把这一次读到的整词写进指针，返回 Ok。不写寄存器。 */
+deRfun clkverRead(long* version): long {
+  long magic = clkverAt((long)ClkReg::Magic);
+  if (magic != (long)ClkMagic::Zclk) {
+    return (long)ClkResult::Closed;
+  }
+  long word = clkverAt((long)ClkReg::Version);
+  if (word != 65537L) {
+    return (long)ClkResult::Closed;
+  }
+  *version = word;
+  return (long)ClkResult::Ok;
+}

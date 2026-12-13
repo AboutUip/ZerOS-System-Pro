@@ -1,0 +1,196 @@
+/* 固定字节夹具。只核对 SSE 解析，不调用 sse::collect，也不访问网络。
+   样本里有一条注释、一个只有 id 的空事件、两个单行 data、一个带 event 和 id 的多行 data，
+   以及末尾没有空行的半行。main 返回 0 表示下面各项都对上。
+   非 0 是第一项失败的编号：
+   1 事件条数，2 data 长度，3 data 字节，4 事件名，5 id，
+   6 写过了 data 末尾，7 第二次解析没有清掉上一次，8 负的个数，
+   9 末尾单独的 CR 没有当成空行，10 切开的两块没有接成同一条 data。
+   缓冲放在映像之后。真实流的入口是 sse::collect，这里不调用它。 */
+import sse;
+import memory;
+
+deRfun window(): long {
+  return 16777216L;
+}
+
+deRfun sampleAt(): long {
+  return window() + 1441792L;
+}
+
+deRfun peek(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+deRfun pokeAt(long base, long index, long value): void {
+  memory::storeOctet(value & 255L, base + index * 8L);
+}
+
+deRfun plant(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    pokeAt(base, index, (long)text[index]);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun fill(long base, long start, long count, long value): void {
+  long index = 0L;
+  while (index < count) {
+    pokeAt(base, start + index, value);
+    index = index + 1L;
+  }
+}
+
+deRfun sameBytes(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (peek(base + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun sameBlock(long base, long lenAt, string text): long {
+  long count = (long)length(text);
+  if (memory::load64(lenAt) != count) {
+    return 0L;
+  }
+  return sameBytes(base, text);
+}
+
+/* 注释夹在 event 和 id 中间，多行 data 用 CR LF 隔开。末尾的 leftover 没有空行。 */
+deRfun checkSample(): long {
+  string raw = "id: 1\r\n\r\ndata: first\r\n\r\ndata: third\r\n\r\nevent: tick\r\n: keep-me-out\r\nid: 42\r\ndata: hello\r\ndata: world\r\n\r\ndata: leftover";
+  string want = "firstthirdhello\nworld";
+  long home = window();
+  long count = plant(sampleAt(), raw);
+  long data = home + sse::EventAt;
+  fill(data, 0L, 32L, 165L);
+  long got = sse::parse(home, sampleAt(), count);
+  if (got != 3L) {
+    return 1L;
+  }
+  if (memory::load64(home + sse::EventLenAt) != (long)length(want)) {
+    return 2L;
+  }
+  if (sameBytes(data, want) == 0L) {
+    return 3L;
+  }
+  if (sameBlock(home + sse::BlockNameAt, home + sse::BlockNameLenAt, "tick") == 0L) {
+    return 4L;
+  }
+  if (sameBlock(home + sse::BlockIdAt, home + sse::BlockIdLenAt, "42") == 0L) {
+    return 5L;
+  }
+  /* 最后一行 data 会多写一个待去掉的 LF，再往后的守卫不能被盖住。 */
+  if (peek(data + ((long)length(want) + 1L) * 8L) != 165L) {
+    return 6L;
+  }
+  return 0L;
+}
+
+/* 再解析一段更短的流。条数、长度和第一个八位组都必须换成这一段的，不能留下 first。 */
+deRfun checkReset(): long {
+  string raw = "data: z\r\n\r\n";
+  long home = window();
+  long count = plant(sampleAt(), raw);
+  long got = sse::parse(home, sampleAt(), count);
+  if (got != 1L) {
+    return 7L;
+  }
+  if (memory::load64(home + sse::EventLenAt) != 1L) {
+    return 7L;
+  }
+  if (peek(home + sse::EventAt) != 122L) {
+    return 7L;
+  }
+  if (memory::load64(home + sse::BlockNameLenAt) != 0L) {
+    return 7L;
+  }
+  if (memory::load64(home + sse::BlockIdLenAt) != 0L) {
+    return 7L;
+  }
+  return 0L;
+}
+
+/* 空行的 CR 落在整段末尾，后面没有 LF。这一行仍然结束事件。 */
+deRfun checkTail(): long {
+  string raw = "data: q\r\n\r";
+  long home = window();
+  long count = plant(sampleAt(), raw);
+  long got = sse::parse(home, sampleAt(), count);
+  if (got != 1L) {
+    return 9L;
+  }
+  if (memory::load64(home + sse::EventLenAt) != 1L || peek(home + sse::EventAt) != 113L) {
+    return 9L;
+  }
+  return 0L;
+}
+
+deRfun checkNegative(): long {
+  if (sse::parse(window(), sampleAt(), -1L) != -7L) {
+    return 8L;
+  }
+  return 0L;
+}
+
+/* 第一块停在 data 值的中间，第二块从剩下的字节继续。半行整段接上。 */
+deRfun checkSplit(): long {
+  string head = "id: 1\r\n\r\ndata: first\r\n\r\ndata: third\r\n\r\nevent: tick\r\n: keep-me-out\r\nid: 42\r\ndata: hel";
+  string tail = "lo\r\ndata: world\r\n\r\n";
+  string want = "firstthirdhello\nworld";
+  long home = window();
+  long headCount = plant(sampleAt(), head);
+  long first = sse::parse(home, sampleAt(), headCount);
+  if (first != 2L) {
+    return 10L;
+  }
+  long tailCount = plant(sampleAt(), tail);
+  long second = sse::feed(home, sampleAt(), tailCount);
+  if (first + second != 3L) {
+    return 10L;
+  }
+  if (memory::load64(home + sse::EventLenAt) != (long)length(want)) {
+    return 10L;
+  }
+  if (sameBytes(home + sse::EventAt, want) == 0L) {
+    return 10L;
+  }
+  if (sameBlock(home + sse::BlockNameAt, home + sse::BlockNameLenAt, "tick") == 0L) {
+    return 10L;
+  }
+  if (sameBlock(home + sse::BlockIdAt, home + sse::BlockIdLenAt, "42") == 0L) {
+    return 10L;
+  }
+  return 0L;
+}
+
+deRfun main(): int {
+  long code = checkSample();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkReset();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkNegative();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkTail();
+  if (code != 0L) {
+    return (int)code;
+  }
+  code = checkSplit();
+  if (code != 0L) {
+    return (int)code;
+  }
+  return 0;
+}

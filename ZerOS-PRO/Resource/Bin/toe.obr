@@ -1,94 +1,223 @@
-/* POSIX XCU 索引（Issue 7）外的传统 toe（任务批 3 要求实现，注明非 XCU 表内）。
-   形式：toe [-a] [-v] [--] [file...]
-   列出 terminfo 库里的条目：/usr/share/terminfo 下每文件一名，加内建 zeros。
-   选项 -a（列全部）与 -v（长格式）按 tabs 口径接受：输出恒为
-   `名字 制表 长名` 每行一条（长名取名字行末段，缺省用名字本身）。
-   file... 传统上是库目录列表：本实现接受并把它们当附加库目录扫描。
-   打不开的目录跳过；目录都扫不到时只列内建 zeros，退出 0。
-   诊断英文 ASCII，描述符 2，前缀 toe:。结束用服务 28。 */
+/* toe：列出 terminfo 目录里的名字。不在 POSIX 表内。
+   形式：toe [-a] [-u] [-U] [-v] [-R dir] [-h] [--help] [--] [file...]
+   下标 0 是程序名。一项一个参数，不把短旗标粘成一串，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是目录操作数。单独一个 - 是目录名。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 toe: invalid option，退出 1。
+   操作数仍是要扫的目录。一个都没有、又没有 -u/-U/-R 时，扫 /usr/share/terminfo。
+   -a 再加这三处：/usr/share/terminfo、$HOME/.terminfo、$TERMINFO。
+   -u 加 $HOME/.terminfo。-U 加 $TERMINFO。-R 的下一项是另一个目录。
+   打不开的目录跳过。每一层只列名字，不进入子目录。
+   行是「名字 制表 长名」。长名是文本条目第一行最后一个竖线后面的那段。
+   读不到正文时制表后面留空。一条都没有时写 zeros 和 ZerOS console grid，退出 0。
+   -v 接受，但不另加使用次数。
+   库做不到、因此没做：
+   -V 没有 terminfo 版本可打印。
+   ncurses 的 -h 是目录标题，这里的 -h 是帮助。
+   -v 后面粘着的数字级别，以及条目使用次数，库里没有这份计数。
+   二进制 terminfo 不是文本，obr.fs.file 读不出来，只留下名字。
+   哈希子目录能列，但原有操作数只扫给出的那一层，不往下走。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.proc;
-import arg;
-import binutil;
-import terminfo;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.env.env;
+import obr.fs.dir;
+import obr.fs.file;
+import obr.fs.piece;
 
-deRfun listDir(long home, long buf, long out, long dirAt, long dirLen): long {
-  plant(home, dirAt, dirLen);
-  long index = 0L;
+deRfun err(long home, string text): void {
+  int count = length(text);
+  int index = 0;
+  long base = obr::proc::bytes(home);
+  while (index < count) {
+    obr::oct::put(base, (long)index, (long)text[index]);
+    index = index + 1;
+  }
+  if (count > 0) {
+    obr::proc::write(home, 2L, 0L, (long)count);
+  }
+}
+
+deRfun halt(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(): string {
+  return "usage: toe [-a] [-u] [-U] [-v] [-R dir] [-h] [--help] [--] [file...]\n";
+}
+
+/* 把目录和名字接成一条。接不上就跳过这一项。 */
+deRfun under(string dir, string name): string {
+  array[string] parts = new array[string](2);
+  parts[0] = dir;
+  parts[1] = name;
+  try {
+    return obr::piece::join(parts)?;
+  } catch (fail bad) {
+    return "";
+  }
+}
+
+/* 第一行最后一个竖线之后是长名。没有竖线时整行就是长名。空行没有长名。 */
+deRfun longOf(string body): string {
+  int count = length(body);
+  int end = 0;
+  while (end < count && body[end] != '\n') {
+    end = end + 1;
+  }
+  if (end < 1) {
+    return "";
+  }
+  string line = body.sub(0, end);
+  int bars = -1;
+  int index = 0;
+  int lineCount = length(line);
+  while (index < lineCount) {
+    if (line[index] == '|') {
+      bars = index;
+    }
+    index = index + 1;
+  }
+  if (bars < 0) {
+    return line;
+  }
+  return line.sub(bars + 1, lineCount - bars - 1);
+}
+
+/* 只列这一层。子目录的名字也占一行，不走进去。 */
+deRfun listDir(long home, string dir): long {
+  list[string] names;
+  try {
+    names = obr::dir::names(dir)?;
+  } catch (fail missed) {
+    return 0L;
+  }
   long found = 0L;
-  while (1L == 1L) {
-    if (obr::proc::readdir(home, index, 512L) != 0L) {
-      break;
+  for (string name in names) {
+    if (name == "." || name == "..") {
+      continue;
     }
-    long nlen = obr::proc::slot(home, 256L);
-    if (nlen < 1L) {
-      break;
-    }
-    long nameAt = obr::proc::bytes(home);
-    /* 跳过 . 与 .. 。 */
-    if (!(nlen == 1L && byteAt(nameAt) == 46L) && !(nlen == 2L && byteAt(nameAt) == 46L && byteAt(nameAt + 8L) == 46L)) {
-      long size = entry(home, buf, 8192L, nameAt, nlen);
-      writeSpan(home, 1L, 0L, nameAt, nlen);
-      writeStr(home, 1L, "\t");
-      if (size > 0L) {
-        long at = 0L;
-        long len = 0L;
-        if (longName(buf, size, &at, &len) == 1L) {
-          writeSpan(home, 1L, 0L, buf + at * 8L, len);
-        }
+    string desc = "";
+    long have = 0L;
+    string path = under(dir, name);
+    if (length(path) > 0) {
+      try {
+        string body = obr::file::read(path)?;
+        desc = longOf(body);
+        have = 1L;
+      } catch (fail unread) {
       }
-      writeStr(home, 1L, "\n");
-      found = found + 1L;
     }
-    index = index + 1L;
-    if (index > 512L) {
-      break;
+    obr::print::text(home, name);
+    obr::print::text(home, "\t");
+    if (have == 1L) {
+      obr::print::text(home, desc);
     }
+    obr::print::text(home, "\n");
+    found = found + 1L;
   }
   return found;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long buf = obr::proc::alloc(home, 65536L);
-  long out = obr::proc::alloc(home, 65536L);
-  if (buf == 0L || out == 0L) {
-    writeErr(home, "toe: out of memory\n");
-    return finish(home, 1L);
+deRfun pushDir(list[string] dirs, string path): void {
+  if (length(path) < 1) {
+    return;
   }
-  long count = argc(home);
-  long index = 1L;
+  dirs.push(path);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
-  long dirs = 0L;
-  long total = 0L;
+  long all = 0L;
+  long userDb = 0L;
+  long termDb = 0L;
+  long verbose = 0L;
+  list[string] dirs = new list[string]();
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    string item = "";
+    try {
+      item = obr::args::at(args, (long)index)?;
+    } catch (fail missed) {
+      err(home, "toe: invalid option\n");
+      return halt(home, 1L);
+    }
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 97L || o == 118L) {
-        /* -a -v：接受，输出形式恒定。 */
+    } else if (ended == 0L && length(item) >= 2 && item[0] == '-') {
+      if (item == "-h" || item == "--help") {
+        obr::print::text(home, usage());
+        return halt(home, 0L);
+      }
+      if (item == "-a") {
+        all = 1L;
+      } else if (item == "-u") {
+        userDb = 1L;
+      } else if (item == "-U") {
+        termDb = 1L;
+      } else if (item == "-v") {
+        verbose = 1L;
+      } else if (item == "-R") {
+        index = index + 1;
+        if (index >= count) {
+          err(home, "toe: option requires an argument\n");
+          return halt(home, 1L);
+        }
+        string dir = "";
+        try {
+          dir = obr::args::at(args, (long)index)?;
+        } catch (fail missed) {
+          err(home, "toe: option requires an argument\n");
+          return halt(home, 1L);
+        }
+        pushDir(dirs, dir);
       } else {
-        writeErr(home, "toe: invalid option\n");
-        return finish(home, 1L);
+        err(home, "toe: invalid option\n");
+        return halt(home, 1L);
       }
     } else {
-      total = total + listDir(home, buf, out, at, len);
-      dirs = dirs + 1L;
+      pushDir(dirs, item);
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (dirs == 0L) {
-    long def = obr::proc::alloc(home, 4096L);
-    long defLen = putText(def, 0L, "/usr/share/terminfo");
-    total = total + listDir(home, buf, out, def, defLen);
+  /* -v 没有使用次数可加，接受它是为了和原来的旗标集合一样。 */
+  if (verbose == 1L) {
+    verbose = 1L;
   }
-  /* 内建 zeros 放最前做不到（已输出）；恒在库缺省时输出。 */
+  long explicit = 0L;
+  if (length(dirs) > 0) {
+    explicit = 1L;
+  }
+  if (all == 1L || userDb == 1L) {
+    try {
+      string homeDir = obr::env::get("HOME")?;
+      pushDir(dirs, under(homeDir, ".terminfo"));
+    } catch (fail missed) {
+    }
+  }
+  if (all == 1L || termDb == 1L) {
+    try {
+      pushDir(dirs, obr::env::get("TERMINFO")?);
+    } catch (fail missed) {
+    }
+  }
+  if (all == 1L || (explicit == 0L && userDb == 0L && termDb == 0L)) {
+    pushDir(dirs, "/usr/share/terminfo");
+  }
+  long total = 0L;
+  for (string dir in dirs) {
+    total = total + listDir(home, dir);
+  }
   if (total == 0L) {
-    writeStr(home, 1L, "zeros\tZerOS console grid\n");
+    obr::print::text(home, "zeros\tZerOS console grid\n");
   }
-  return finish(home, 0L);
+  return halt(home, 0L);
 }

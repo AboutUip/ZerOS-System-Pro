@@ -61,6 +61,8 @@ deRfun ellipse(long x, long y, long width, long height): void;
 deRfun frame(long edge): long;
 /* 换成这个宽高，单位是像素。成功返回 0，帧变成全 0。边长不在 1 到 16384，或像素个数超过 16777216 时失败，旧帧不动。 */
 deRfun resize(long width, long height): long;
+/* 进入 auto。加速命令仍是 resize 那一条，宽高为 0、第三参数为 1，表示先不要换帧。成功返回 0。 */
+deRfun follow(): long;
 deRfun raster(long x, long y, long width, long height): long;
 deRfun align(long node, long horizontal, long vertical): void;
 deRfun bitmap(long node, long code): void;

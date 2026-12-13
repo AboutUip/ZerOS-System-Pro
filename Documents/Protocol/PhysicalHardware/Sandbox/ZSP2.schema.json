@@ -1,0 +1,62 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZSP2",
+  "version": 2,
+  "fullName": "ZerOS Sandbox Protocol",
+  "document": "PhysicalHardware/Sandbox/ZSP2.md",
+  "documentSha256": "5b73dd0f7aed8b7b0908b2e2e7ecdabff342c13c03b92d106bcac86037c7df85",
+  "fieldTableSha256": "a150980e9a39e10c2bc73e3b37212b31af20df91d6fe7d5b49a11093bd269af2",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "imageBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "jobs",
+          "unit": "任务",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "memoryBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "SPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "create",
+          "contract": "budget image:bytes -> job ; 独立空间，budget 为正内存字节"
+        },
+        {
+          "code": 2,
+          "name": "run",
+          "contract": "job input:bytes -> exit output:bytes ; 一次执行，输入作为标准输入，输出为标准输出"
+        },
+        {
+          "code": 3,
+          "name": "status",
+          "contract": "job -> running runNs resident ; 运行位、已用时间和驻留 B"
+        },
+        {
+          "code": 4,
+          "name": "destroy",
+          "contract": "job -> - ; 取消、停止访问并回收"
+        }
+      ]
+    }
+  ]
+}

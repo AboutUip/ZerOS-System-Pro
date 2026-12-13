@@ -728,6 +728,21 @@ export function analyzeCommand(capture, options = {}) {
       services.slice(0, 5).map((row) => `${row.name}: ${row.totalMs.toFixed(1)}ms x${row.count}`),
     );
   }
+  const topService = services[0];
+  if (topService !== undefined && programMs > 0 && topService.totalMs / programMs >= 0.4) {
+    const share = (topService.totalMs / programMs) * 100;
+    const listNote = topService.name === "list"
+      ? "目录应答已经在监督核窗口里，这段时间是客机逐项再读，不是又一次几 KB 传输。"
+      : "这段时间在内核服务里，不在客程序自己的循环里。";
+    addFinding(
+      findings,
+      "service-dominates",
+      "candidate",
+      "E2",
+      `${topService.name} 占程序窗口 ${share.toFixed(1)}%（${topService.totalMs.toFixed(1)}ms，${topService.count} 次）。${listNote}`,
+      [`service=${topService.name}`, `ms=${topService.totalMs.toFixed(1)}`, `count=${topService.count}`],
+    );
+  }
   if (queueShare >= 10) {
     addFinding(
       findings,

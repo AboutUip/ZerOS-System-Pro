@@ -1,0 +1,15 @@
+/* 终端中日韩文字和全角标点的列宽。仅提供纯度量，不打开字体，不读键盘或操作显卡。
+   更纱 Mono SC 的 U+2500 框线是半角，不能把所有非 ASCII 字符都按两列处理。 */
+import monocell;
+
+deRfun monoColumns(long scalar): long {
+  if ((scalar >= 0x1100L && scalar <= 0x115fL)
+      || (scalar >= 0x2e80L && scalar <= 0xa4cfL)
+      || (scalar >= 0xac00L && scalar <= 0xd7a3L)
+      || (scalar >= 0xf900L && scalar <= 0xfaffL)
+      || (scalar >= 0xfe10L && scalar <= 0xfe6fL)
+      || (scalar >= 0xff01L && scalar <= 0xff60L)
+      || (scalar >= 0xffe0L && scalar <= 0xffe6L)
+      || (scalar >= 0x20000L && scalar <= 0x3fffdL)) { return 2L; }
+  return 1L;
+}

@@ -59,6 +59,8 @@ export namespace ZerOS {
         Background: number;
         Glyphs: number[];
         Children: number[];
+        /** 文本字形的放大倍数。1 是 8 像素。盒子不用。 */
+        Scale: number;
       }
 
       interface Clip {
@@ -113,6 +115,7 @@ export namespace ZerOS {
           Background: 0,
           Glyphs: [],
           Children: [],
+          Scale: 1,
         });
       }
 
@@ -165,6 +168,7 @@ export namespace ZerOS {
           Background: fill,
           Glyphs: [],
           Children: [],
+          Scale: 1,
         });
         owner.Children.push(id);
         return id;
@@ -201,9 +205,22 @@ export namespace ZerOS {
           Background: 0,
           Glyphs: [],
           Children: [],
+          Scale: 1,
         });
         owner.Children.push(id);
         return id;
+      }
+
+      /** 停机画面把 8 像素字形放大。1 到 3 之外不改。盒子忽略。 */
+      export function scaleNode(nodeId: number, scale: number): void {
+        const node = nodes.get(nodeId);
+        if (node === undefined || node.Kind !== NodeKindText) {
+          fail("放大只用于文本");
+        }
+        if (!Number.isInteger(scale) || scale < 1 || scale > 3) {
+          fail("字形放大不在 1 到 3");
+        }
+        node.Scale = scale;
       }
 
       /** 只改文本的对齐。盒子没有对齐。失败时不改这个节点。 */
@@ -329,9 +346,12 @@ export namespace ZerOS {
       }
 
       function paintText(buffer: Uint32Array, width: number, node: SceneNode, absX: number, absY: number, clip: Clip): void {
+        const scale = node.Scale >= 1 && node.Scale <= 3 ? node.Scale : 1;
+        const cellW = GlyphWidth * scale;
+        const cellH = GlyphHeight * scale;
         const lines: number[][] = [];
         let line: number[] = [];
-        const capacity = Math.trunc(node.Width / GlyphWidth);
+        const capacity = Math.trunc(node.Width / cellW);
         for (const code of node.Glyphs) {
           if (capacity < 1) {
             break;
@@ -345,21 +365,21 @@ export namespace ZerOS {
         if (line.length > 0) {
           lines.push(line);
         }
-        const blockHeight = lines.length * GlyphHeight;
+        const blockHeight = lines.length * cellH;
         const originY = placeAlign(absY, node.Height, blockHeight, node.AlignY);
         for (let row = 0; row < lines.length; row += 1) {
           const glyphs = lines[row];
           if (glyphs === undefined) {
             continue;
           }
-          const originX = placeAlign(absX, node.Width, glyphs.length * GlyphWidth, node.AlignX);
-          const glyphY = originY + row * GlyphHeight;
+          const originX = placeAlign(absX, node.Width, glyphs.length * cellW, node.AlignX);
+          const glyphY = originY + row * cellH;
           for (let index = 0; index < glyphs.length; index += 1) {
             const code = glyphs[index];
             if (code === undefined) {
               continue;
             }
-            const glyphX = originX + index * GlyphWidth;
+            const glyphX = originX + index * cellW;
             for (let glyphRowIndex = 0; glyphRowIndex < GlyphHeight; glyphRowIndex += 1) {
               const bits = glyphRow(code, glyphRowIndex);
               if (bits === null) {
@@ -367,14 +387,12 @@ export namespace ZerOS {
               }
               for (let column = 0; column < GlyphWidth; column += 1) {
                 const ink = (bits & (1 << (7 - column))) !== 0;
-                stamp(
-                  buffer,
-                  width,
-                  clip,
-                  glyphX + column,
-                  glyphY + glyphRowIndex,
-                  ink ? node.Foreground : node.Background,
-                );
+                const pixel = ink ? node.Foreground : node.Background;
+                for (let dy = 0; dy < scale; dy += 1) {
+                  for (let dx = 0; dx < scale; dx += 1) {
+                    stamp(buffer, width, clip, glyphX + column * scale + dx, glyphY + glyphRowIndex * scale + dy, pixel);
+                  }
+                }
               }
             }
           }

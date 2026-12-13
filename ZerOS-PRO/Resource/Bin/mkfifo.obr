@@ -1,66 +1,125 @@
-/* POSIX.1-2017 mkfifo（utilities/mkfifo.html）。
-   形式是 mkfifo [-m mode] name...。-- 结束选项，-m 后跟八进制或符号 mode。
-   缺 name 写 mkfifo: missing operand，退出 1；无选项或多于一个 -m 写
-   mkfifo: invalid option，退出 1。mode 不合法写 mkfifo: invalid mode。
-   本系统 VFS 没有 FIFO 结点（只有普通文件、目录和设备），命名管道无法创建。
-   完整处理完操作数后写 mkfifo: FIFO nodes are not supported on this platform
-   到描述符 2，退出 1。不假装成功，也不创建任何文件。
-   诊断英文 ASCII，前缀 mkfifo:。结束用服务 28。 */
-#DYN
-import obr.proc;
-import arg;
-import binutil;
+/* mkfifo。形式是 mkfifo [-h|--help] [-m mode] name...
+   下标 0 是程序名。一项一个参数，不把短旗标粘成 -abc，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词也结束旗标。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 mkfifo: invalid option，然后 obr::exit::once(1)。
+   -m 的 mode 仍按 1 到 4 位八进制，或 u/g/o/a、=+-、rwx 的符号模式检查。
+   重复 -m 写 mkfifo: too many -m options。缺值写 option requires an argument。
+   模式不合法写 mkfifo: invalid mode。没有名字写 mkfifo: missing operand。
+   名字检查通过之后仍写 FIFO nodes are not supported，退出 1，不创建任何文件。
 
-/* 符号 mode：逗号分隔的类段，类是 u g o a 组合，动作 = + -，权限 r w x。
-   返回解析出的保留权限位（0 到 511）；不合法返回 -1。 */
-deRfun parseSymbolic(long addr, long count): long {
+   库做不到、这里不假装做完的：
+   obr.fs.mk 只创建普通文件。obr.fs.mode 和 obr.fs.item.permit 只改已经存在的路径。
+   obr.proc.mask 只换创建掩码。三者都造不出 FIFO 结点，所以 -m 只检查、不落盘。
+   没有 --mode=mode 这种等号形式。 */
+#VERSION 2
+#DYN
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
+
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  if (code != 0L) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun err(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun take(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missing) {
+    return "";
+  }
+}
+
+deRfun isOpt(string item): long {
+  int count = length(item);
+  if (count < 2) {
+    return 0L;
+  }
+  if (item[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 1 到 4 位八进制。符号模式另走。 */
+deRfun octalMode(string text): long {
+  int count = length(text);
+  int index = 0;
+  if (count < 1 || count > 4) {
+    return 0L;
+  }
+  while (index < count) {
+    char digit = text[index];
+    if (digit < '0' || digit > '7') {
+      return 0L;
+    }
+    index = index + 1;
+  }
+  return 1L;
+}
+
+/* 逗号分隔。类是 u g o a，动作是 = + -，权限是 r w x。合法返回 0 到 511，否则 -1。 */
+deRfun parseSymbolic(string text): long {
+  int count = length(text);
   long allowed = 0L;
-  long index = 0L;
-  if (count < 1L) {
+  int index = 0;
+  if (count < 1) {
     return -1L;
   }
   while (index < count) {
     long classes = 0L;
     while (index < count) {
-      long octet = byteAt(addr + index * 8L);
-      if (octet == 117L) {
+      char octet = text[index];
+      if (octet == 'u') {
         classes = classes + 1L;
-      } else if (octet == 103L) {
+      } else if (octet == 'g') {
         classes = classes + 2L;
-      } else if (octet == 111L) {
+      } else if (octet == 'o') {
         classes = classes + 4L;
-      } else if (octet == 97L) {
+      } else if (octet == 'a') {
         classes = classes + 7L;
       } else {
         break;
       }
-      index = index + 1L;
+      index = index + 1;
     }
     if (index >= count) {
       return -1L;
     }
-    long octet = byteAt(addr + index * 8L);
-    if (octet != 61L && octet != 43L && octet != 45L) {
+    char action = text[index];
+    if (action != '=' && action != '+' && action != '-') {
       return -1L;
     }
-    long action = octet;
-    index = index + 1L;
+    index = index + 1;
     if (classes == 0L) {
       classes = 7L;
     }
     long perms = 0L;
     while (index < count) {
-      long bit = byteAt(addr + index * 8L);
-      if (bit == 114L) {
+      char bit = text[index];
+      if (bit == 'r') {
         perms = perms + 4L;
-      } else if (bit == 119L) {
+      } else if (bit == 'w') {
         perms = perms + 2L;
-      } else if (bit == 120L) {
+      } else if (bit == 'x') {
         perms = perms + 1L;
       } else {
         break;
       }
-      index = index + 1L;
+      index = index + 1;
     }
     long shift = 0L;
     long base = 0L;
@@ -76,18 +135,18 @@ deRfun parseSymbolic(long addr, long count): long {
       base = base + perms;
       shift = shift + 7L;
     }
-    if (action == 61L) {
+    if (action == '=') {
       allowed = (allowed & (511L - shift)) + base;
-    } else if (action == 43L) {
+    } else if (action == '+') {
       allowed = allowed + (base & (511L - allowed));
     } else {
       allowed = allowed & (511L - base);
     }
     if (index < count) {
-      if (byteAt(addr + index * 8L) != 44L) {
+      if (text[index] != ',') {
         return -1L;
       }
-      index = index + 1L;
+      index = index + 1;
       if (index >= count) {
         return -1L;
       }
@@ -96,63 +155,65 @@ deRfun parseSymbolic(long addr, long count): long {
   return allowed;
 }
 
-deRfun main(): int {
+deRfun modeOk(string text): long {
+  if (octalMode(text) == 1L) {
+    return 1L;
+  }
+  if (parseSymbolic(text) >= 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long operands = 0L;
-  long sawMode = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (len == 2L && spanSame(at, len, "-m") == 1L) {
-      if (sawMode == 1L) {
-        writeErr(home, "mkfifo: too many -m options\n");
-        return finish(home, 1L);
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int sawMode = 0;
+  while (index < count && ended == 0) {
+    string item = take(args, (long)index);
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      obr::print::text(home, "usage: mkfifo [-h] [--help] [-m mode] name...\n");
+      obr::print::flush(home);
+      return stop(0L);
+    } else if (obr::text::same(item, "-m") == 1L) {
+      if (sawMode == 1) {
+        err(home, "mkfifo: too many -m options\n");
+        return stop(1L);
       }
-      sawMode = 1L;
-      index = index + 1L;
+      sawMode = 1;
+      index = index + 1;
       if (index >= count) {
-        writeErr(home, "mkfifo: option requires an argument\n");
-        return finish(home, 1L);
+        err(home, "mkfifo: option requires an argument\n");
+        return stop(1L);
       }
-      long modeAt = argPtr(home, index);
-      long modeLen = argLen(home, index);
-      long modeOk = 0L;
-      if (modeLen >= 1L && modeLen <= 4L) {
-        long cursor = 0L;
-        modeOk = 1L;
-        while (cursor < modeLen) {
-          long octet = byteAt(modeAt + cursor * 8L);
-          if (octet < 48L || octet > 55L) {
-            modeOk = 0L;
-          }
-          cursor = cursor + 1L;
-        }
+      string mode = take(args, (long)index);
+      if (modeOk(mode) == 0L) {
+        err(home, "mkfifo: invalid mode\n");
+        return stop(1L);
       }
-      if (modeOk == 0L && (modeLen < 1L || parseSymbolic(modeAt, modeLen) < 0L)) {
-        writeErr(home, "mkfifo: invalid mode\n");
-        return finish(home, 1L);
-      }
-    } else if (len >= 2L && byteAt(at) == 45L) {
-      writeErr(home, "mkfifo: invalid option\n");
-      return finish(home, 1L);
+      index = index + 1;
+    } else if (isOpt(item) == 1L) {
+      err(home, "mkfifo: invalid option\n");
+      return stop(1L);
     } else {
-      ended = 1L;
+      ended = 1;
     }
-    index = index + 1L;
   }
-  while (index < count) {
-    operands = operands + 1L;
-    index = index + 1L;
+  array[string] names = new array[string](0);
+  try {
+    names = obr::args::rest(args, (long)index);
+  } catch (fail missing) {
+    return stop(1L);
   }
-  if (operands < 1L) {
-    writeErr(home, "mkfifo: missing operand\n");
-    return finish(home, 1L);
+  if (length(names) < 1) {
+    err(home, "mkfifo: missing operand\n");
+    return stop(1L);
   }
-  writeErr(home, "mkfifo: FIFO nodes are not supported on this platform\n");
-  return finish(home, 1L);
+  err(home, "mkfifo: FIFO nodes are not supported on this platform\n");
+  return stop(1L);
 }

@@ -1,108 +1,126 @@
-/* POSIX.1-2017 date（utilities/date.html）。
-   TZ 接受 IANA 区域名；未设置时按 UTC。-u 强制 UTC。
-   形式是 date [-u] [+format]，以及 date [-u] mmddHHMM[[cc]yy]。
-   没有 +format 时，输出等同 date "+%a %b %e %H:%M:%S %Z %Y" 再加一个换行。
-   +format 只接受该页列出的转换，以及 E、O 修饰。
-   没有区域设置，E 和 O 退回没有修饰的转换。名字用固定的英文。
-   不接受标志、宽度、精度，也不接受 %F、%s 这些该页没有的写法。
-   设置操作数用 mmddHHMM[[cc]yy]，走 time 驱动；仅 root 可以修改系统时间。
-   诊断在标准错误，前缀 date:。结束用服务 28。 */
+/* POSIX date。形式是 date [-u] [-r file] [+format]，以及 date [-u] mmddHHMM[[cc]yy]。
+   一项一个参数。不把短旗标粘成一项，不认 --name=value。值是下一项。下标 0 是程序名。
+   单独一项 -- 之后是操作数。-h 和 --help 把用法写到标准输出，然后退出 0。
+   这次补上的旗标：-r file。修改时间用 obr.fs.item 的 look，取纪元毫秒。
+   还不能做，库也做不到，这里不假装：
+   时区换算。obr.env.env 能读 TZ 的名字，obr.time 没有时区表。数字始终按 UTC。
+   -u 或者没有 TZ 时 %Z 是 UTC。读到 TZ 时 %Z 写出这个名字，%z 仍是 +0000。
+   设置系统时间。设置操作数仍按 mmddHHMM[[cc]yy] 检查。
+   obr.time.clock 只读调度毫秒，不能写入。墙上时间用 obr.proc.proc 的 clock。
+   euid 不是 0 写 date: permission denied。euid 是 0 写 date: cannot set clock。
+   GNU 的 -d、-s、-I、-R 不做。没有任意日期文法和 RFC 3339。
+   +format 只接受 POSIX date 那一页的转换，以及 E、O 修饰。E 和 O 退回没有修饰的转换。
+   不接受标志、宽度、精度，也不接受 %F、%s。名字用固定英文。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import time;
-import arg;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.proc.id;
+import obr.env.args;
+import obr.env.env;
+import obr.text.text;
+import obr.text.num;
+import obr.fs.item;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+struct Clock {
+  long year;
+  long month;
+  long day;
+  long hour;
+  long minute;
+  long second;
+  long wday;
+  long yday;
+  long days;
+  long offset;
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun sayErr(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun usage(): string {
+  return "usage: date [-h] [-u] [-r file] [+format]\n       date [-h] [-u] mmddHHMM[[cc]yy]\n-h, --help  write this help to stdout and exit\n-u          label the zone UTC\n-r file     use the file modification time\n";
 }
 
-deRfun hasByte(string text, long bit): long {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    long want = text[index];
-    if (want == bit) {
+deRfun hasChar(string text, char bit): long {
+  int n = length(text);
+  int index = 0;
+  while (index < n) {
+    if (text[index] == bit) {
       return 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   return 0L;
 }
 
-/* 从第一个 % 起。E 只能接 c C x X y Y，O 只能接规范列出的那 13 个。 */
-deRfun formatOk(long addr, long len): long {
-  long index = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
-    if (bit != 37L) {
-      index = index + 1L;
+deRfun formatOk(string text): long {
+  int n = length(text);
+  int index = 0;
+  while (index < n) {
+    if (text[index] != '%') {
+      index = index + 1;
     } else {
-      index = index + 1L;
-      if (index >= len) {
+      index = index + 1;
+      if (index >= n) {
         return 0L;
       }
-      bit = u8(addr + index * 8L);
-      if (bit == 37L) {
-        index = index + 1L;
-      } else if (bit == 69L) {
-        index = index + 1L;
-        if (index >= len || hasByte("cCxXyY", u8(addr + index * 8L)) == 0L) {
+      char bit = text[index];
+      if (bit == '%') {
+        index = index + 1;
+      } else if (bit == 'E') {
+        index = index + 1;
+        if (index >= n || hasChar("cCxXyY", text[index]) == 0L) {
           return 0L;
         }
-        index = index + 1L;
-      } else if (bit == 79L) {
-        index = index + 1L;
-        if (index >= len || hasByte("deHImMSuUVwWy", u8(addr + index * 8L)) == 0L) {
+        index = index + 1;
+      } else if (bit == 'O') {
+        index = index + 1;
+        if (index >= n || hasChar("deHImMSuUVwWy", text[index]) == 0L) {
           return 0L;
         }
-        index = index + 1L;
-      } else if (hasByte("aAbBcCdDehHIjmMnprStTuUVwWxXyYZz", bit) == 0L) {
+        index = index + 1;
+      } else if (hasChar("aAbBcCdDehHIjmMnprStTuUVwWxXyYZz", bit) == 0L) {
         return 0L;
       } else {
-        index = index + 1L;
+        index = index + 1;
       }
     }
   }
   return 1L;
 }
 
-deRfun two(long addr, long index): long {
-  long high = u8(addr + index * 8L) - 48L;
-  long low = u8(addr + (index + 1L) * 8L) - 48L;
-  return high * 10L + low;
-}
-
-deRfun allDigits(long addr, long len): long {
-  long index = 0L;
-  while (index < len) {
-    long bit = u8(addr + index * 8L);
+deRfun allDigits(string text): long {
+  int n = length(text);
+  int index = 0;
+  if (n < 1) {
+    return 0L;
+  }
+  while (index < n) {
+    long bit = (long)text[index];
     if (bit < 48L || bit > 57L) {
       return 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   return 1L;
+}
+
+deRfun twoAt(string text, int index): long {
+  long high = (long)text[index] - 48L;
+  long low = (long)text[index + 1] - 48L;
+  return high * 10L + low;
 }
 
 deRfun monthDays(long month, long year, long known): long {
@@ -127,27 +145,28 @@ deRfun monthDays(long month, long year, long known): long {
   return 31L;
 }
 
-deRfun dateOk(long addr, long len): long {
-  if (len != 8L && len != 10L && len != 12L) {
+deRfun dateOk(string text): long {
+  int n = length(text);
+  if (n != 8 && n != 10 && n != 12) {
     return 0L;
   }
-  if (allDigits(addr, len) == 0L) {
+  if (allDigits(text) == 0L) {
     return 0L;
   }
-  long month = two(addr, 0L);
-  long day = two(addr, 2L);
-  long hour = two(addr, 4L);
-  long minute = two(addr, 6L);
+  long month = twoAt(text, 0);
+  long day = twoAt(text, 2);
+  long hour = twoAt(text, 4);
+  long minute = twoAt(text, 6);
   if (month < 1L || month > 12L || hour > 23L || minute > 59L) {
     return 0L;
   }
   long year = 0L;
   long known = 0L;
-  if (len == 12L) {
-    year = two(addr, 8L) * 100L + two(addr, 10L);
+  if (n == 12) {
+    year = twoAt(text, 8) * 100L + twoAt(text, 10);
     known = 1L;
-  } else if (len == 10L) {
-    long yy = two(addr, 8L);
+  } else if (n == 10) {
+    long yy = twoAt(text, 8);
     if (yy >= 69L) {
       year = 1900L + yy;
     } else {
@@ -155,8 +174,7 @@ deRfun dateOk(long addr, long len): long {
     }
     known = 1L;
   }
-  long limit = monthDays(month, year, known);
-  if (day < 1L || day > limit) {
+  if (day < 1L || day > monthDays(month, year, known)) {
     return 0L;
   }
   return 1L;
@@ -238,7 +256,6 @@ deRfun monthLen(long year, long month): long {
   return 31L;
 }
 
-/* 0 表示 1 月 1 日。 */
 deRfun dayOfYear(long year, long month, long day): long {
   long n = day - 1L;
   long cursor = 1L;
@@ -263,8 +280,7 @@ deRfun breakMillis(long ms, long* year, long* month, long* day, long* hour, long
   civilFromDays(days, year, month, day);
 }
 
-/* 九个字：年、月、日、时、分、秒、星期（0 是星期日）、年内第几天（从 0）、纪元日。 */
-deRfun fillClock(long ms, long rec): void {
+deRfun fillClock(Clock* c, long ms): void {
   long year = 0L;
   long month = 0L;
   long day = 0L;
@@ -277,64 +293,19 @@ deRfun fillClock(long ms, long rec): void {
   if (wday < 0L) {
     wday = wday + 7L;
   }
-  memory::store64(year, rec);
-  memory::store64(month, rec + 64L);
-  memory::store64(day, rec + 128L);
-  memory::store64(hour, rec + 192L);
-  memory::store64(minute, rec + 256L);
-  memory::store64(second, rec + 320L);
-  memory::store64(wday, rec + 384L);
-  memory::store64(dayOfYear(year, month, day), rec + 448L);
-  memory::store64(days, rec + 512L);
-  memory::store64(0L, rec + 576L);
-  memory::store64(0L, rec + 640L);
-  memory::storeOctet(85L, rec + 704L);
-  memory::storeOctet(84L, rec + 712L);
-  memory::storeOctet(67L, rec + 720L);
-  memory::storeOctet(0L, rec + 728L);
+  c.year = year;
+  c.month = month;
+  c.day = day;
+  c.hour = hour;
+  c.minute = minute;
+  c.second = second;
+  c.wday = wday;
+  c.yday = dayOfYear(year, month, day);
+  c.days = days;
+  c.offset = 0L;
 }
 
-deRfun outByte(long home, long bit, long* place): long {
-  memory::storeOctet(bit, obr::proc::bytes(home));
-  if (obr::proc::write(home, 1L, *place, 1L) != 0L) {
-    return 1L;
-  }
-  long wrote = obr::proc::slot(home, 320L);
-  if (wrote < 1L) {
-    return 1L;
-  }
-  *place = *place + wrote;
-  return 0L;
-}
-
-deRfun outText(long home, string text, long* place): long {
-  int raw = length(text);
-  long count = raw;
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(text[done + index], obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L || wrote > chunk) {
-      return 1L;
-    }
-    *place = *place + wrote;
-    done = done + wrote;
-  }
-  return 0L;
-}
-
-deRfun outNum(long home, long value, long width, long* place): long {
+deRfun num(long value, long width): string {
   if (value < 0L) {
     value = 0L;
   }
@@ -352,613 +323,495 @@ deRfun outNum(long home, long value, long width, long* place): long {
       use = use * 10L;
     }
   }
+  string out = "";
   long rest = value;
   while (use > 0L) {
     long digit = rest / use;
-    if (outByte(home, 48L + digit, place) != 0L) {
-      return 1L;
-    }
+    out = out + (char)(48L + digit);
     rest = rest % use;
     use = use / 10L;
   }
-  return 0L;
+  return out;
 }
 
-deRfun outWeek(long home, long wday, long full, long* place): long {
+deRfun dayPad(long day): string {
+  if (day < 10L) {
+    return " " + (char)(48L + day);
+  }
+  return num(day, 2L);
+}
+
+deRfun week(long wday, long full): string {
   if (full == 1L) {
     if (wday == 0L) {
-      return outText(home, "Sunday", place);
+      return "Sunday";
     }
     if (wday == 1L) {
-      return outText(home, "Monday", place);
+      return "Monday";
     }
     if (wday == 2L) {
-      return outText(home, "Tuesday", place);
+      return "Tuesday";
     }
     if (wday == 3L) {
-      return outText(home, "Wednesday", place);
+      return "Wednesday";
     }
     if (wday == 4L) {
-      return outText(home, "Thursday", place);
+      return "Thursday";
     }
     if (wday == 5L) {
-      return outText(home, "Friday", place);
+      return "Friday";
     }
-    return outText(home, "Saturday", place);
+    return "Saturday";
   }
   if (wday == 0L) {
-    return outText(home, "Sun", place);
+    return "Sun";
   }
   if (wday == 1L) {
-    return outText(home, "Mon", place);
+    return "Mon";
   }
   if (wday == 2L) {
-    return outText(home, "Tue", place);
+    return "Tue";
   }
   if (wday == 3L) {
-    return outText(home, "Wed", place);
+    return "Wed";
   }
   if (wday == 4L) {
-    return outText(home, "Thu", place);
+    return "Thu";
   }
   if (wday == 5L) {
-    return outText(home, "Fri", place);
+    return "Fri";
   }
-  return outText(home, "Sat", place);
+  return "Sat";
 }
 
-deRfun outMon(long home, long month, long full, long* place): long {
+deRfun mon(long month, long full): string {
   if (full == 1L) {
     if (month == 1L) {
-      return outText(home, "January", place);
+      return "January";
     }
     if (month == 2L) {
-      return outText(home, "February", place);
+      return "February";
     }
     if (month == 3L) {
-      return outText(home, "March", place);
+      return "March";
     }
     if (month == 4L) {
-      return outText(home, "April", place);
+      return "April";
     }
     if (month == 5L) {
-      return outText(home, "May", place);
+      return "May";
     }
     if (month == 6L) {
-      return outText(home, "June", place);
+      return "June";
     }
     if (month == 7L) {
-      return outText(home, "July", place);
+      return "July";
     }
     if (month == 8L) {
-      return outText(home, "August", place);
+      return "August";
     }
     if (month == 9L) {
-      return outText(home, "September", place);
+      return "September";
     }
     if (month == 10L) {
-      return outText(home, "October", place);
+      return "October";
     }
     if (month == 11L) {
-      return outText(home, "November", place);
+      return "November";
     }
-    return outText(home, "December", place);
+    return "December";
   }
   if (month == 1L) {
-    return outText(home, "Jan", place);
+    return "Jan";
   }
   if (month == 2L) {
-    return outText(home, "Feb", place);
+    return "Feb";
   }
   if (month == 3L) {
-    return outText(home, "Mar", place);
+    return "Mar";
   }
   if (month == 4L) {
-    return outText(home, "Apr", place);
+    return "Apr";
   }
   if (month == 5L) {
-    return outText(home, "May", place);
+    return "May";
   }
   if (month == 6L) {
-    return outText(home, "Jun", place);
+    return "Jun";
   }
   if (month == 7L) {
-    return outText(home, "Jul", place);
+    return "Jul";
   }
   if (month == 8L) {
-    return outText(home, "Aug", place);
+    return "Aug";
   }
   if (month == 9L) {
-    return outText(home, "Sep", place);
+    return "Sep";
   }
   if (month == 10L) {
-    return outText(home, "Oct", place);
+    return "Oct";
   }
   if (month == 11L) {
-    return outText(home, "Nov", place);
+    return "Nov";
   }
-  return outText(home, "Dec", place);
+  return "Dec";
 }
 
-deRfun outClock(long home, long rec, long* place): long {
-  if (outNum(home, memory::load64(rec + 192L), 2L, place) != 0L) {
-    return 1L;
-  }
-  if (outByte(home, 58L, place) != 0L) {
-    return 1L;
-  }
-  if (outNum(home, memory::load64(rec + 256L), 2L, place) != 0L) {
-    return 1L;
-  }
-  if (outByte(home, 58L, place) != 0L) {
-    return 1L;
-  }
-  return outNum(home, memory::load64(rec + 320L), 2L, place);
+deRfun clockText(Clock* c): string {
+  return num(c.hour, 2L) + ":" + num(c.minute, 2L) + ":" + num(c.second, 2L);
 }
 
-deRfun outDayPad(long home, long day, long* place): long {
-  if (day < 10L) {
-    if (outByte(home, 32L, place) != 0L) {
-      return 1L;
-    }
-    return outByte(home, 48L + day, place);
+deRfun ampm(long hour): string {
+  if (hour < 12L) {
+    return "AM";
   }
-  return outNum(home, day, 2L, place);
+  return "PM";
 }
 
-deRfun outZone(long home, long rec, long* place): long {
-  long index = 0L;
-  while (index < 64L) {
-    long bit = u8(rec + 704L + index * 8L);
-    if (bit == 0L) {
-      return 0L;
-    }
-    if (outByte(home, bit, place) != 0L) {
-      return 1L;
-    }
-    index = index + 1L;
+deRfun hour12(long hour): long {
+  long show = hour % 12L;
+  if (show == 0L) {
+    show = 12L;
   }
-  return 1L;
+  return show;
 }
 
-deRfun emitConv(long home, long rec, long code, long* place): long {
-  long year = memory::load64(rec);
-  long month = memory::load64(rec + 64L);
-  long day = memory::load64(rec + 128L);
-  long hour = memory::load64(rec + 192L);
-  long wday = memory::load64(rec + 384L);
-  long yday = memory::load64(rec + 448L);
-  long days = memory::load64(rec + 512L);
+deRfun zoneOff(long offset): string {
+  string sign = "+";
+  long value = offset;
+  if (value < 0L) {
+    sign = "-";
+    value = 0L - value;
+  }
+  return sign + num(value / 3600L, 2L) + num((value % 3600L) / 60L, 2L);
+}
+
+deRfun emit(Clock* c, string zone, long code): string {
   if (code == 97L) {
-    return outWeek(home, wday, 0L, place);
+    return week(c.wday, 0L);
   }
   if (code == 65L) {
-    return outWeek(home, wday, 1L, place);
+    return week(c.wday, 1L);
   }
   if (code == 98L || code == 104L) {
-    return outMon(home, month, 0L, place);
+    return mon(c.month, 0L);
   }
   if (code == 66L) {
-    return outMon(home, month, 1L, place);
+    return mon(c.month, 1L);
   }
   if (code == 99L) {
-    if (outWeek(home, wday, 0L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 32L, place) != 0L) {
-      return 1L;
-    }
-    if (outMon(home, month, 0L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 32L, place) != 0L) {
-      return 1L;
-    }
-    if (outDayPad(home, day, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 32L, place) != 0L) {
-      return 1L;
-    }
-    if (outClock(home, rec, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 32L, place) != 0L) {
-      return 1L;
-    }
-    return outNum(home, year, 1L, place);
+    return week(c.wday, 0L) + " " + mon(c.month, 0L) + " " + dayPad(c.day) + " " + clockText(c) + " " + num(c.year, 1L);
   }
   if (code == 67L) {
-    long century = year / 100L;
+    long century = c.year / 100L;
     if (century < 0L) {
       century = 0L;
     }
-    return outNum(home, century, 2L, place);
+    return num(century, 2L);
   }
   if (code == 100L) {
-    return outNum(home, day, 2L, place);
+    return num(c.day, 2L);
   }
   if (code == 68L || code == 120L) {
-    if (outNum(home, month, 2L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 47L, place) != 0L) {
-      return 1L;
-    }
-    if (outNum(home, day, 2L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 47L, place) != 0L) {
-      return 1L;
-    }
-    long yy = year % 100L;
+    long yy = c.year % 100L;
     if (yy < 0L) {
       yy = 0L;
     }
-    return outNum(home, yy, 2L, place);
+    return num(c.month, 2L) + "/" + num(c.day, 2L) + "/" + num(yy, 2L);
   }
   if (code == 101L) {
-    return outDayPad(home, day, place);
+    return dayPad(c.day);
   }
   if (code == 72L) {
-    return outNum(home, hour, 2L, place);
+    return num(c.hour, 2L);
   }
   if (code == 73L) {
-    long show = hour % 12L;
-    if (show == 0L) {
-      show = 12L;
-    }
-    return outNum(home, show, 2L, place);
+    return num(hour12(c.hour), 2L);
   }
   if (code == 106L) {
-    return outNum(home, yday + 1L, 3L, place);
+    return num(c.yday + 1L, 3L);
   }
   if (code == 109L) {
-    return outNum(home, month, 2L, place);
+    return num(c.month, 2L);
   }
   if (code == 77L) {
-    return outNum(home, memory::load64(rec + 256L), 2L, place);
+    return num(c.minute, 2L);
   }
   if (code == 112L) {
-    if (hour < 12L) {
-      return outText(home, "AM", place);
-    }
-    return outText(home, "PM", place);
+    return ampm(c.hour);
   }
   if (code == 114L) {
-    long show = hour % 12L;
-    if (show == 0L) {
-      show = 12L;
-    }
-    if (outNum(home, show, 2L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 58L, place) != 0L) {
-      return 1L;
-    }
-    if (outNum(home, memory::load64(rec + 256L), 2L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 58L, place) != 0L) {
-      return 1L;
-    }
-    if (outNum(home, memory::load64(rec + 320L), 2L, place) != 0L) {
-      return 1L;
-    }
-    if (outByte(home, 32L, place) != 0L) {
-      return 1L;
-    }
-    if (hour < 12L) {
-      return outText(home, "AM", place);
-    }
-    return outText(home, "PM", place);
+    return num(hour12(c.hour), 2L) + ":" + num(c.minute, 2L) + ":" + num(c.second, 2L) + " " + ampm(c.hour);
   }
   if (code == 83L) {
-    return outNum(home, memory::load64(rec + 320L), 2L, place);
+    return num(c.second, 2L);
   }
   if (code == 84L || code == 88L) {
-    return outClock(home, rec, place);
+    return clockText(c);
   }
   if (code == 117L) {
-    long iso = wday;
+    long iso = c.wday;
     if (iso == 0L) {
       iso = 7L;
     }
-    return outNum(home, iso, 1L, place);
+    return num(iso, 1L);
   }
   if (code == 85L) {
-    return outNum(home, (yday + 7L - wday) / 7L, 2L, place);
+    return num((c.yday + 7L - c.wday) / 7L, 2L);
   }
   if (code == 86L) {
-    long iso = wday;
+    long iso = c.wday;
     if (iso == 0L) {
       iso = 7L;
     }
-    long thursday = days + 4L - iso;
+    long thursday = c.days + 4L - iso;
     long ty = 0L;
     long tm = 0L;
     long td = 0L;
     civilFromDays(thursday, &ty, &tm, &td);
-    long week = dayOfYear(ty, tm, td) / 7L + 1L;
-    return outNum(home, week, 2L, place);
+    return num(dayOfYear(ty, tm, td) / 7L + 1L, 2L);
   }
   if (code == 119L) {
-    return outNum(home, wday, 1L, place);
+    return num(c.wday, 1L);
   }
   if (code == 87L) {
-    long monday = (wday + 6L) % 7L;
-    return outNum(home, (yday + 7L - monday) / 7L, 2L, place);
+    long monday = (c.wday + 6L) % 7L;
+    return num((c.yday + 7L - monday) / 7L, 2L);
   }
   if (code == 121L) {
-    long yy = year % 100L;
+    long yy = c.year % 100L;
     if (yy < 0L) {
       yy = 0L;
     }
-    return outNum(home, yy, 2L, place);
+    return num(yy, 2L);
   }
   if (code == 89L) {
-    return outNum(home, year, 1L, place);
+    return num(c.year, 1L);
   }
   if (code == 90L) {
-    return outZone(home, rec, place);
+    return zone;
   }
   if (code == 122L) {
-    long offset = memory::load64(rec + 576L);
-    if (offset < 0L) {
-      if (outByte(home, 45L, place) != 0L) {
-        return 1L;
-      }
-      offset = -offset;
-    } else if (outByte(home, 43L, place) != 0L) {
-      return 1L;
-    }
-    if (outNum(home, offset / 3600L, 2L, place) != 0L) {
-      return 1L;
-    }
-    return outNum(home, (offset % 3600L) / 60L, 2L, place);
+    return zoneOff(c.offset);
   }
-  return 1L;
+  return "";
 }
 
-deRfun formatBit(long fromText, long addr, long index, string text): long {
-  if (fromText == 1L) {
-    return text[index];
-  }
-  return u8(addr + index * 8L);
-}
-
-deRfun findZone(long home, long* zone, long* zoneLen): void {
-  *zone = 0L;
-  *zoneLen = 0L;
-  long index = 0L;
-  long count = envc(home);
-  while (index < count) {
-    long at = envPtr(home, index);
-    long len = envLen(home, index);
-    if (len >= 3L && u8(at) == 84L && u8(at + 8L) == 90L && u8(at + 16L) == 61L) {
-      *zone = at + 24L;
-      *zoneLen = len - 3L;
-      if (*zoneLen > 0L && u8(*zone) == 58L) {
-        *zone = *zone + 8L;
-        *zoneLen = *zoneLen - 1L;
-      }
-      return;
-    }
-    index = index + 1L;
-  }
-}
-
-deRfun paint(long home, long rec, long fromText, long addr, long len, string text, long* place): long {
-  long index = 0L;
-  while (index < len) {
-    long bit = formatBit(fromText, addr, index, text);
-    if (bit != 37L) {
-      if (outByte(home, bit, place) != 0L) {
-        return 1L;
-      }
-      index = index + 1L;
+deRfun paint(Clock* c, string zone, string format): string {
+  string out = "";
+  int n = length(format);
+  int index = 0;
+  while (index < n) {
+    char bit = format[index];
+    if (bit != '%') {
+      out = out + bit;
+      index = index + 1;
     } else {
-      index = index + 1L;
-      if (index >= len) {
-        return 1L;
+      index = index + 1;
+      if (index >= n) {
+        return out;
       }
-      bit = formatBit(fromText, addr, index, text);
-      if (bit == 37L) {
-        if (outByte(home, 37L, place) != 0L) {
-          return 1L;
-        }
-      } else if (bit == 110L) {
-        if (outByte(home, 10L, place) != 0L) {
-          return 1L;
-        }
-      } else if (bit == 116L) {
-        if (outByte(home, 9L, place) != 0L) {
-          return 1L;
-        }
+      bit = format[index];
+      if (bit == '%') {
+        out = out + '%';
+      } else if (bit == 'n') {
+        out = out + '\n';
+      } else if (bit == 't') {
+        out = out + '\t';
       } else {
-        if (bit == 69L || bit == 79L) {
-          index = index + 1L;
-          if (index >= len) {
-            return 1L;
+        if (bit == 'E' || bit == 'O') {
+          index = index + 1;
+          if (index >= n) {
+            return out;
           }
-          bit = formatBit(fromText, addr, index, text);
+          bit = format[index];
         }
-        if (emitConv(home, rec, bit, place) != 0L) {
-          return 1L;
-        }
+        out = out + emit(c, zone, (long)bit);
       }
-      index = index + 1L;
+      index = index + 1;
     }
   }
+  return out;
+}
+
+deRfun readMs(long home, long* ms): long {
+  if (obr::proc::clock(home) != 0L) {
+    return 1L;
+  }
+  *ms = obr::proc::slot(home, 128L);
   return 0L;
 }
 
-deRfun showNow(long home, long fromText, long addr, long len, string text, long zone, long zoneLen): int {
-  if (time::clock(home) != 0L) {
-    writeErr(home, "date: cannot read clock\n");
-    return finish(home, 1L);
+deRfun zoneName(long utc): string {
+  if (utc == 1L) {
+    return "UTC";
   }
-  long ms = obr::proc::slot(home, 128L);
-  long rec = obr::proc::alloc(home, 1216L);
-  if (rec == 0L) {
-    writeErr(home, "date: out of memory\n");
-    return finish(home, 1L);
+  string tz = "";
+  try {
+    tz = obr::env::get("TZ")?;
+  } catch (fail e) {
+    return "UTC";
   }
-  if (zoneLen > 0L) {
-    if (time::zoneFields(ms, zone, zoneLen, (long*)rec, rec + 704L, 64L) != 0L) {
-      writeErr(home, "date: cannot read time zone\n");
-      return finish(home, 1L);
-    }
-  } else {
-    fillClock(ms, rec);
+  if (length(tz) < 1) {
+    return "UTC";
   }
-  long use = len;
-  if (fromText == 1L) {
-    int raw = length(text);
-    use = raw;
+  if (tz[0] == ':') {
+    tz = tz.sub(1, length(tz) - 1);
   }
-  long place = 0L;
-  if (paint(home, rec, fromText, addr, use, text, &place) != 0L) {
-    writeErr(home, "date: write error\n");
-    return finish(home, 1L);
+  if (length(tz) < 1) {
+    return "UTC";
   }
-  if (outByte(home, 10L, &place) != 0L) {
-    writeErr(home, "date: write error\n");
-    return finish(home, 1L);
-  }
-  return finish(home, 0L);
+  return tz;
 }
 
-deRfun main(): int {
+deRfun showNow(long home, string format, string zone, long ms): int {
+  Clock c;
+  fillClock(&c, ms);
+  string text = paint(&c, zone, format) + "\n";
+  if (obr::print::text(home, text) != 0L) {
+    sayErr(home, "date: write error\n");
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
   long utc = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len > 0L && u8(at) == 45L) {
-      if (len == 1L) {
-        writeErr(home, "date: invalid option\n");
-        return finish(home, 1L);
-      }
-      long cursor = 1L;
-      while (cursor < len) {
-        if (u8(at + cursor * 8L) != 117L) {
-          writeErr(home, "date: invalid option\n");
-          return finish(home, 1L);
-        }
+  long sawFile = 0L;
+  string file = "";
+  int index = 1;
+  int count = length(args);
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = "";
+    try {
+      item = obr::args::at(args, (long)index)?;
+    } catch (fail e) {
+      sayErr(home, "date: invalid option\n");
+      return stop(home, 1L);
+    }
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      obr::print::text(home, usage());
+      return stop(home, 0L);
+    } else if (length(item) >= 2 && item[0] == '-') {
+      if (obr::text::same(item, "-u") == 1L) {
         utc = 1L;
-        cursor = cursor + 1L;
+        index = index + 1;
+      } else if (obr::text::same(item, "-r") == 1L) {
+        index = index + 1;
+        if (index >= count) {
+          sayErr(home, "date: option requires an argument\n");
+          return stop(home, 1L);
+        }
+        try {
+          file = obr::args::at(args, (long)index)?;
+        } catch (fail e) {
+          sayErr(home, "date: option requires an argument\n");
+          return stop(home, 1L);
+        }
+        sawFile = 1L;
+        index = index + 1;
+      } else {
+        sayErr(home, "date: invalid option\n");
+        return stop(home, 1L);
       }
-      index = index + 1L;
     } else {
-      ended = 1L;
+      ended = 1;
     }
   }
-  long zone = 0L;
-  long zoneLen = 0L;
-  if (utc == 0L) {
-    findZone(home, &zone, &zoneLen);
+  array[string] ops;
+  try {
+    ops = obr::args::rest(args, (long)index)?;
+  } catch (fail e) {
+    sayErr(home, "date: too many arguments\n");
+    return stop(home, 1L);
   }
-  if (count - index > 1L) {
-    writeErr(home, "date: too many arguments\n");
-    return finish(home, 1L);
+  if (length(ops) > 1) {
+    sayErr(home, "date: too many arguments\n");
+    return stop(home, 1L);
   }
-  if (index == count) {
-    return showNow(home, 1L, 0L, 23L, "%a %b %e %H:%M:%S %Z %Y", zone, zoneLen);
-  }
-  long at = argPtr(home, index);
-  long len = argLen(home, index);
-  if (len > 0L && u8(at) == 43L) {
-    if (formatOk(at + 8L, len - 1L) == 0L) {
-      writeErr(home, "date: invalid format\n");
-      return finish(home, 1L);
+  string zone = zoneName(utc);
+  if (length(ops) == 0) {
+    long ms = 0L;
+    if (sawFile == 1L) {
+      try {
+        obr::item::Item info = obr::item::look(file)?;
+        ms = info.modify;
+      } catch (fail e) {
+        sayErr(home, "date: " + file + ": No such file or directory\n");
+        return stop(home, 1L);
+      }
+    } else if (readMs(home, &ms) != 0L) {
+      sayErr(home, "date: cannot read clock\n");
+      return stop(home, 1L);
     }
-    return showNow(home, 0L, at + 8L, len - 1L, "", zone, zoneLen);
+    return showNow(home, "%a %b %e %H:%M:%S %Z %Y", zone, ms);
   }
-  if (dateOk(at, len) == 0L) {
-    writeErr(home, "date: invalid date\n");
-    return finish(home, 1L);
+  string operand = ops[0];
+  if (length(operand) > 0 && operand[0] == '+') {
+    string format = operand.sub(1, length(operand) - 1);
+    if (formatOk(format) == 0L) {
+      sayErr(home, "date: invalid format\n");
+      return stop(home, 1L);
+    }
+    long ms = 0L;
+    if (sawFile == 1L) {
+      try {
+        obr::item::Item info = obr::item::look(file)?;
+        ms = info.modify;
+      } catch (fail e) {
+        sayErr(home, "date: " + file + ": No such file or directory\n");
+        return stop(home, 1L);
+      }
+    } else if (readMs(home, &ms) != 0L) {
+      sayErr(home, "date: cannot read clock\n");
+      return stop(home, 1L);
+    }
+    return showNow(home, format, zone, ms);
   }
-  long current = 0L;
-  if (time::clock(home) != 0L) {
-    writeErr(home, "date: cannot read clock\n");
-    return finish(home, 1L);
+  if (sawFile == 1L) {
+    sayErr(home, "date: too many arguments\n");
+    return stop(home, 1L);
   }
-  current = obr::proc::slot(home, 128L);
-  long record = obr::proc::alloc(home, 1216L);
-  if (record == 0L) {
-    writeErr(home, "date: out of memory\n");
-    return finish(home, 1L);
+  if (dateOk(operand) == 0L) {
+    sayErr(home, "date: invalid date\n");
+    return stop(home, 1L);
   }
-  if (zoneLen > 0L) {
-    if (time::zoneFields(current, zone, zoneLen, (long*)record, record + 704L, 64L) != 0L) {
-      writeErr(home, "date: cannot read time zone\n");
-      return finish(home, 1L);
+  long month = twoAt(operand, 0);
+  long day = twoAt(operand, 2);
+  int n = length(operand);
+  long year = 0L;
+  if (n == 8) {
+    long ms = 0L;
+    if (readMs(home, &ms) != 0L) {
+      sayErr(home, "date: cannot read clock\n");
+      return stop(home, 1L);
+    }
+    Clock now;
+    fillClock(&now, ms);
+    year = now.year;
+  } else if (n == 10) {
+    long yy = twoAt(operand, 8);
+    if (yy >= 69L) {
+      year = 1900L + yy;
+    } else {
+      year = 2000L + yy;
     }
   } else {
-    fillClock(current, record);
-  }
-  long year = memory::load64(record);
-  long month = two(at, 0L);
-  long day = two(at, 2L);
-  long hour = two(at, 4L);
-  long minute = two(at, 6L);
-  if (len == 10L) {
-    long shortYear = two(at, 8L);
-    if (shortYear >= 69L) {
-      year = 1900L + shortYear;
-    } else {
-      year = 2000L + shortYear;
-    }
-  } else if (len == 12L) {
-    year = two(at, 8L) * 100L + two(at, 10L);
+    year = twoAt(operand, 8) * 100L + twoAt(operand, 10);
   }
   if (day > monthDays(month, year, 1L)) {
-    writeErr(home, "date: invalid date\n");
-    return finish(home, 1L);
+    sayErr(home, "date: invalid date\n");
+    return stop(home, 1L);
   }
-  long localTarget = time::daysFromCivil(year, month, day) * 86400000L
-    + hour * 3600000L + minute * 60000L;
-  long target = localTarget;
-  if (zoneLen > 0L) {
-    if (time::zoneFields(localTarget, zone, zoneLen, (long*)record, record + 704L, 64L) != 0L) {
-      writeErr(home, "date: cannot read time zone\n");
-      return finish(home, 1L);
-    }
-    long offset = memory::load64(record + 576L);
-    target = localTarget - offset * 1000L;
-    if (time::zoneFields(target, zone, zoneLen, (long*)record, record + 704L, 64L) != 0L) {
-      writeErr(home, "date: cannot read time zone\n");
-      return finish(home, 1L);
-    }
-    if (memory::load64(record) != year || memory::load64(record + 64L) != month
-      || memory::load64(record + 128L) != day || memory::load64(record + 192L) != hour
-      || memory::load64(record + 256L) != minute) {
-      offset = memory::load64(record + 576L);
-      target = localTarget - offset * 1000L;
-      if (time::zoneFields(target, zone, zoneLen, (long*)record, record + 704L, 64L) != 0L
-        || memory::load64(record) != year || memory::load64(record + 64L) != month
-        || memory::load64(record + 128L) != day || memory::load64(record + 192L) != hour
-        || memory::load64(record + 256L) != minute) {
-        writeErr(home, "date: invalid local time\n");
-        return finish(home, 1L);
-      }
-    }
+  if (obr::id::euid() != 0L) {
+    sayErr(home, "date: permission denied\n");
+    return stop(home, 1L);
   }
-  long status = time::setAt(home, target);
-  if (status != 0L) {
-    if (status == -1L) {
-      writeErr(home, "date: permission denied\n");
-    } else {
-      writeErr(home, "date: cannot set clock\n");
-    }
-    return finish(home, 1L);
-  }
-  return finish(home, 0L);
+  sayErr(home, "date: cannot set clock\n");
+  return stop(home, 1L);
 }

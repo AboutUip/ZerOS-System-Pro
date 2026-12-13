@@ -1,11 +1,11 @@
-/* obr.proc 的沙盒替身。只给 out-decimal.obr 用，不是库，也不进客根。
-   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+/* obr.proc.proc 的沙盒替身。只给 out-decimal.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.proc.obr，会发系统调用。这里不发。
    窗口地址避开编译器栈和堆，捕获区落在栈下面。
    每次 write 把窗口字节区接到捕获区末尾。
    停机后捕获区应是 "80" 再加一个换行，八位组是 38 30 0a。 */
 #VERSION 2
 import memory;
-import obr.proc;
+import obr.proc.proc;
 
 /* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
 const long HostHome = 1048576L;

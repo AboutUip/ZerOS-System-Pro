@@ -1,0 +1,34 @@
+/* 只跑监听端。交换机开着、没有对端时核对 stream::refuse(1, 0) 和 stream::refuse(65535, 0)。
+   这一份只有 main。端口 1 和 65535 都在 1 到 65535，超时 0 不小于 0，两次都合法。
+   合法的拒绝先查询这一核的界限起点，再等 SYN。没有人发来 SYN 时交回 -4。
+   两次都是 -4 时 main 才返回 0。
+   不调用 tcp::connect，不调用 accept、read、write、shut。
+   不启动对端，不解析 TCP，不新增系统调用。调用方不传窗口。
+   两次返回值写在位地址 100663360 和 100663424，不是网卡窗口。 */
+
+import stream;
+
+/* 100663296 加 64 是 100663360，加 128 是 100663424。映像本身远小于这一段，写返回值不会盖住程序。 */
+const long Scratch = 100663296L;
+const long FirstPort = 1L;
+const long SecondPort = 65535L;
+const long ListenWait = 0L;
+
+deRfun main(): int {
+  /* 先写成 -99。某一次 refuse 还没返回就停机时，宿主读到的不是 0，也不会被当成没有 SYN。 */
+  *(long*)(Scratch + 64L) = -99L;
+  *(long*)(Scratch + 128L) = -99L;
+  /* 端口 1 合法，超时 0 合法。这一次会查询窗口，再等 SYN。 */
+  long first = stream::refuse(FirstPort, ListenWait);
+  *(long*)(Scratch + 64L) = first;
+  /* 端口 65535 合法，超时 0 合法。这一次同样先查询窗口，再等 SYN。 */
+  long second = stream::refuse(SecondPort, ListenWait);
+  *(long*)(Scratch + 128L) = second;
+  if (first != -4L) {
+    return 1;
+  }
+  if (second != -4L) {
+    return 2;
+  }
+  return 0;
+}

@@ -1,0 +1,36 @@
+/* 只清队列 1 的错误字。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4164 不写。
+   对得上时只对字节偏移 4164 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4164 是 0x1044。这一只是写 1 清。这里不读它，也不给任何一位起名字。
+   不读 4164。不写 4168。不写 4148。不写 12288。不写 4128。
+   不打开使能，不装环，不敲门铃，不读门铃页。
+   不读队尾。返回值不看清完之后设备还剩什么。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaerrclr1;
+
+/* 错误字是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   bits 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。 */
+private deRfun dmaerrclr1Put(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long word = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)word;
+}
+
+/* (1) 身份不是 Ok 就关闭。4164 不写，也不再碰设备。
+   (2) 只对字节偏移 4164 写一次 32 位。写下的是 bits 的低 32 位。
+       不读 4164，不写 4168，不写 4148，不写 12288，也不写 4128。
+   (3) 返回 Ok。不读队尾，也不读门铃。 */
+deRfun dmaerrclr1Write(long bits): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmaerrclr1Result::Closed;
+  }
+  dmaerrclr1Put((long)Dmaerrclr1Byte::Error, bits);
+  return (long)Dmaerrclr1Result::Ok;
+}

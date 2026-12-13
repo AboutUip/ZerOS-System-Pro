@@ -1,0 +1,171 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZXD2",
+  "version": 2,
+  "fullName": "ZerOS Expansion Data Exchange Protocol",
+  "document": "PhysicalHardware/Expansion/ZXD2.md",
+  "documentSha256": "a86b33134bf8186746a52d6fff49459e9a95b338419b9a06aa99fc3a1ffd7073",
+  "fieldTableSha256": "85d65a99985dd941a5f05f2c1d9447089f25e6bbb52b1960892836cc3ae26c63",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "transferBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "segments",
+          "unit": "段",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "queues",
+          "unit": "队列",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "depth",
+          "unit": "项",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "flightBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "XDOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "cancel",
+          "contract": "targetQueue targetTag -> - ; 只请求取消；目标仍独立完成"
+        },
+        {
+          "code": 2,
+          "name": "barrier",
+          "contract": "through -> - ; object 指定的数据队列直至序号 through 的全部前项已终结"
+        },
+        {
+          "code": 3,
+          "name": "poll",
+          "contract": "queue -> ready ; 当前完成项数，非消耗式"
+        },
+        {
+          "code": 4,
+          "name": "wait",
+          "contract": "queue min -> ready ; min 为 1..depth，达到或截止即唤醒"
+        }
+      ]
+    },
+    {
+      "name": "Status",
+      "rows": [
+        {
+          "code": 0,
+          "name": "OK",
+          "contract": "成功"
+        },
+        {
+          "code": 1,
+          "name": "INVALID",
+          "contract": "参数或组合不合法"
+        },
+        {
+          "code": 2,
+          "name": "UNSUPPORTED",
+          "contract": "未登记或未提供的能力"
+        },
+        {
+          "code": 3,
+          "name": "DENIED",
+          "contract": "权限不足"
+        },
+        {
+          "code": 4,
+          "name": "FAULT",
+          "contract": "地址或映射错误"
+        },
+        {
+          "code": 5,
+          "name": "OVERFLOW",
+          "contract": "数值不可表示或事件失步"
+        },
+        {
+          "code": 6,
+          "name": "RESOURCE",
+          "contract": "空间、预算或分配失败"
+        },
+        {
+          "code": 7,
+          "name": "AGAIN",
+          "contract": "无信用或暂时没有进展，可待通知"
+        },
+        {
+          "code": 8,
+          "name": "BUSY",
+          "contract": "对象正使用或已经越过撤销点"
+        },
+        {
+          "code": 9,
+          "name": "STALE",
+          "contract": "代、游标或句柄失效"
+        },
+        {
+          "code": 10,
+          "name": "NOTFOUND",
+          "contract": "对象不存在"
+        },
+        {
+          "code": 11,
+          "name": "SMALL",
+          "contract": "输出过小，detail 为最小所需 B"
+        },
+        {
+          "code": 12,
+          "name": "CANCELLED",
+          "contract": "取消已生效"
+        },
+        {
+          "code": 13,
+          "name": "TIMEOUT",
+          "contract": "未提交即到期"
+        },
+        {
+          "code": 14,
+          "name": "IO",
+          "contract": "已确认无提交的介质错误"
+        },
+        {
+          "code": 15,
+          "name": "LOST",
+          "contract": "设备或连接丢失，可能提交，禁止盲重放"
+        },
+        {
+          "code": 16,
+          "name": "CLOSED",
+          "contract": "对端已关闭"
+        },
+        {
+          "code": 17,
+          "name": "EXISTS",
+          "contract": "排他创建的目标已存在"
+        }
+      ]
+    }
+  ]
+}

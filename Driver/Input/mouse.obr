@@ -4,7 +4,7 @@
    home 每次发布前用服务 65 重取，home 为 0 时跳过本轮。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun homeNow(): long {
   return obr::os::svc(65L);

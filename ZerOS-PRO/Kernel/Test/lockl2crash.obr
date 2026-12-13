@@ -1,4 +1,4 @@
-/* P2b-LOCK L2 crash/lost-wake injection (test-only, self-contained).
+/* L2 crash/lost-wake injection (test-only, self-contained).
    Simulates six crash points in the 32 KiB shared-page waitqueue/WakeJournal
    protocol and verifies recovery does not lose a promised wake:
      1 CLAIMED before WAITING
@@ -9,7 +9,7 @@
      6 WOKEN + journal DONE
    Uses only obr::smp::* on the LockSharedPage. Not linked into product kernels. */
 import memory;
-import obr.smp;
+import obr.sys.smp;
 
 const long L2BaseBits = 16777216L;
 const long L2Slots = 64L;

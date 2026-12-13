@@ -1,0 +1,37 @@
+/* 只写队列 0 的 COMPLETED。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4116 不写。
+   对得上时只对字节偏移 4116 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4116 是 0x1014。这是完成计数，不是队尾，也不是门铃。队尾在 4112。门铃在 8192。
+   设备收下这次写。完成计数仍是原来的 0，错误字也仍是 0。
+   7 不会留下。0 是完成计数。返回值仍是 Ok。
+   不读 4116。不写 4112。不写 4120。不写 8192。
+   不打开使能，不装环，不敲门铃。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmacompletedw;
+
+/* 完成计数是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   bits 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。完成计数会不会留下，由设备决定，这里不再读回来改返回值。 */
+private deRfun dmacompletedwPut(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long word = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)word;
+}
+
+/* (1) 身份不是 Ok 就关闭。4116 不写，也不再碰设备。
+   (2) 只对字节偏移 4116 写一次 32 位。写下的是 bits 的低 32 位。
+       不读 4116，不写 4112，不写 4120，也不写 8192。
+   (3) 返回 Ok。7 不会留在完成计数里，也不拿来当这次的返回值。 */
+deRfun dmacompletedwWrite(long bits): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmacompletedwResult::Closed;
+  }
+  dmacompletedwPut((long)DmacompletedwByte::Completed, bits);
+  return (long)DmacompletedwResult::Ok;
+}

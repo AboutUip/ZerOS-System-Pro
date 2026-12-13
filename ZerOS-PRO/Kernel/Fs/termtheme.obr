@@ -1,0 +1,204 @@
+/* 终端视觉层：按已发布的面板尺寸排格，设置 ANSI 前景色，绘制字形、光标和终端栏。
+   不读取键盘、用户目录或文件。重绘和普通输出共享相同的行距、基线与列宽。 */
+import termtheme;
+import termface;
+import console;
+import machine;
+import memory;
+import obr.draw.font;
+import obr.draw.ui;
+import Gpu.gpu;
+
+const long BarPaper = 0x1b2434L;
+const long BarLine = 0x2d3b52L;
+const long BarDim = 0xa4b5ceL;
+const long BarKey = 0x293b56L;
+const string BarName = "ZerOS";
+const string BarTty = "tty";
+const string BarHotkey = "F12";
+const string BarLabel = "切换终端";
+const string BarFallback = "Next TTY";
+
+/* 面板尺寸会在启动后才变成真宽高。第一次若按 0 记下来，列数就永远停在 2，目录被折成几个字。 */
+deRfun termRowsKept(long rows): long {
+  static long kept = 24L;
+  if (rows > 0L) { kept = rows; }
+  return kept;
+}
+
+deRfun termColsKept(long cols): long {
+  static long kept = 80L;
+  if (cols > 0L) { kept = cols; }
+  return kept;
+}
+
+deRfun termSync(): void {
+  static long seenW = -1L;
+  static long seenH = -1L;
+  long w = obr::ui::width();
+  long h = obr::ui::height();
+  if (w == seenW && h == seenH) { return; }
+  seenW = w;
+  seenH = h;
+  long cell = termCellWidth();
+  if (cell < 1L) { cell = 1L; }
+  long oldRows = termRowsKept(0L);
+  long cols = (w - TermEdge * 2L) / cell;
+  if (cols < 2L) { cols = 2L; }
+  if (cols > MachineConsoleCols) { cols = MachineConsoleCols; }
+  long rowH = termRowHeight();
+  if (rowH < 1L) { rowH = 1L; }
+  long rows = (h - TermBar - TermTop - 8L) / rowH;
+  if (rows < 1L) { rows = 1L; }
+  if (rows > MachineConsoleRows) { rows = MachineConsoleRows; }
+  /* 先按旧行数挪格子，再发布新行数。反过来的话，重画会用新的模去读旧环。 */
+  if (rows != oldRows) { consoleAdapt(oldRows, rows); }
+  termColsKept(cols);
+  termRowsKept(rows);
+}
+
+deRfun termRows(): long {
+  termSync();
+  return termRowsKept(0L);
+}
+
+deRfun termCols(): long {
+  termSync();
+  return termColsKept(0L);
+}
+
+/* 标准和亮色两组使用相同的色相。前景复位始终回到浅灰蓝正文。 */
+deRfun termInk(long style): long {
+  switch (style) {
+    case 1L: return 0x71839eL;
+    case 2L: return 0xff637dL;
+    case 3L: return 0x68dba2L;
+    case 4L: return 0xf2c879L;
+    case 5L: return TermAccent;
+    case 6L: return 0xbe99ffL;
+    case 7L: return 0x60d8e2L;
+    case 8L: return TermText;
+    case 9L: return 0x92a3bcL;
+    case 10L: return 0xff8194L;
+    case 11L: return 0x8befbcL;
+    case 12L: return 0xffdf98L;
+    case 13L: return 0x81c5ffL;
+    case 14L: return 0xd6b8ffL;
+    case 15L: return TermCursor;
+    case 16L: return 0xf5f9ffL;
+  }
+  return TermText;
+}
+
+/* FontDraw 使用显卡当前画笔。矩形也会改变画笔，所以每段文字独立设置颜色。 */
+deRfun termTint(long rgb): void {
+  double red = (double)(rgb / 65536L) / 255.0;
+  double green = (double)((rgb / 256L) % 256L) / 255.0;
+  double blue = (double)(rgb % 256L) / 255.0;
+  gpu::accel(6L, red, green, blue, 1.0);
+}
+
+deRfun termRun(long cell, long count, long col, long row, long style): void {
+  if (count <= 0L) { return; }
+  long step = termCellWidth();
+  long x = TermEdge + col * step;
+  long y = TermTop + row * termRowHeight();
+  long ink = termInk(style);
+  if (termFace() > 0L) {
+    termTint(ink);
+    /* 每个标量按格子定位。一次 font::draw 整段时，空格和部分字形的步进是 0，
+       后面的名字会叠在第一个字上，ls 的多列就只剩一团。 */
+    long index = 0L;
+    while (index < count) {
+      long scalar = memory::load32(cell + index * 32L);
+      if (scalar != 0L && scalar != 32L) {
+        obr::font::select(termFace(), x + index * step, y + termBaseline());
+        obr::font::draw(cell + index * 32L, 1L);
+      }
+      index = index + 1L;
+    }
+    return;
+  }
+  /* 点阵不具备中文。没有字体文件时仅用可确认的 ASCII 和线框的等价字符。 */
+  for (long i = 0L; i < count; i = i + 1L) {
+    long ch = memory::load32(cell + i * 32L);
+    if (ch == 9472L) { ch = 45L; }
+    if (ch == 9484L || ch == 9492L) { ch = 43L; }
+    if (ch < 32L || ch > 126L) { ch = 63L; }
+    obr::ui::glyph(ch, x + i * step, y + 2L, termFontSize(), ink, 255L);
+  }
+}
+
+/* 空格上显示实心块；编辑串中用下划线，保证插入点下的字形完整可见。 */
+deRfun termCaret(long col, long row, boolean inside, boolean visible): void {
+  long height = termRowHeight();
+  long top = TermTop + row * height;
+  long ink = visible ? TermCursor : TermPaper;
+  if (inside) {
+    obr::ui::rect(TermEdge + col * termCellWidth(), top + height - 2L, termCellWidth(), 2L, ink, 255L);
+  } else {
+    obr::ui::rect(TermEdge + col * termCellWidth(), top + 2L, termCellWidth() - 1L, height - 5L, ink, 255L);
+  }
+}
+
+/* FontDraw 在提交时复制标量。状态栏的短标签复用机器布局保留的字体暂存，
+   不把语言的字符串对象当成裸地址，也不在换台时不断申请新串。 */
+deRfun barText(string text, long x, long y, long ink): void {
+  long count = (long)length(text);
+  if (termFace() > 0L) {
+    for (long i = 0L; i < count; i = i + 1L) {
+      memory::store32((long)text[i], MachineFontBaseBits + i * 32L);
+    }
+    termTint(ink);
+    obr::font::select(termFace(), x, y);
+    obr::font::draw(MachineFontBaseBits, count);
+  } else {
+    obr::ui::text(x, y - termBaseline(), termFontSize(), text, ink, 255L);
+  }
+}
+
+deRfun termSurface(long active): void {
+  long width = obr::ui::width();
+  long y = obr::ui::height() - TermBar;
+  long middle = y + TermBar / 2L;
+  long baseline = middle + termFontSize() * 7L / 20L;
+  long step = termCellWidth();
+  obr::ui::clear(TermPaper, 255L);
+  obr::ui::rect(0L, y, width, TermBar, BarPaper, 255L);
+  obr::ui::rect(0L, y, width, 1L, BarLine, 255L);
+  /* 用系统的四方块标记连接加载画面和终端。右侧短线逐一对应可切换的控制台。 */
+  for (long i = 0L; i < 4L; i = i + 1L) {
+    long color = i == 1L ? TermCursor : TermAccent;
+    obr::ui::rect(TermEdge + i % 2L * 9L, middle - 8L + i / 2L * 9L, 7L, 7L, color, 255L);
+  }
+  long left = TermEdge + 28L;
+  barText(BarName, left, baseline, TermText);
+  left = left + 5L * step + 16L;
+  obr::ui::rect(left, middle - 9L, 1L, 18L, BarLine, 255L);
+  left = left + 16L;
+  barText(BarTty, left, baseline, TermAccent);
+  if (active >= 0L && active < ConsoleCapacity) {
+    long digit = 49L + active;
+    if (termFace() > 0L) {
+      memory::store32(digit, MachineFontBaseBits);
+      obr::font::draw(MachineFontBaseBits, 1L);
+    } else {
+      obr::ui::glyph(digit, left + 3L * step, baseline - termBaseline(), termFontSize(), TermAccent, 255L);
+    }
+  }
+  left = left + 4L * step + 16L;
+  long right = width - TermEdge - 8L * step;
+  long key = right - 3L * step - 24L;
+  if (left + ConsoleCapacity * 14L + 16L < key) {
+    for (long i = 0L; i < ConsoleCapacity; i = i + 1L) {
+      long color = i == active ? TermAccent : 0x485978L;
+      obr::ui::rect(left + i * 14L, middle - 2L, 9L, 4L, color, 255L);
+    }
+  }
+  if (key > left) {
+    obr::ui::round(key, middle - 13L, 3L * step + 16L, 26L, 4L, BarKey, 255L);
+    barText(BarHotkey, key + 8L, baseline, 0xa6d4ffL);
+    if (termFace() > 0L) { barText(BarLabel, right, baseline, BarDim); }
+    else { barText(BarFallback, right, baseline, BarDim); }
+  }
+}

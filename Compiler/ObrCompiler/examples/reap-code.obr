@@ -1,0 +1,84 @@
+/* 开发者收一个已经退出的子进程，拿回内核写下的状态字。
+   第一次 code() 必须交回 512，而且不抛。交回 7 或 2 则这一次失败。512 是 2 * 256，不再除。
+   第二次 code() 必须交回 0，而且不抛。交回 4 或 512 则这一次失败。0 是状态字，不是失败。
+   第三次 code() 必须失败，收成 None，号码 72。
+   第四次 code() 必须失败，收成 Denied，号码 -1。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.reap。四次调用按这个顺序。都对上时 main 才返回 0。
+   进程号没有被交回去。状态字没有被除以 256。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/reap-code.obr examples/reap-code-host.obr lib/obr/proc/reap.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o reap-code
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/reap-code.obr lib/obr/proc/reap.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o reap-code-link */
+#VERSION 2
+import obr.proc.reap;
+
+deRfun main(): int {
+  /* 第一次必须是状态字 512。7 是进程号，2 是把 512 除以 256。抛了也不是。 */
+  try {
+    long word = obr::reap::code();
+    if (word == 7L) {
+      return 1;
+    }
+    if (word == 2L) {
+      return 2;
+    }
+    if (word != 512L) {
+      return 3;
+    }
+  } catch (fail unexpected) {
+    return 4;
+  }
+  /* 第二次必须是 0，而且不抛。4 是进程号，512 是上一次的字。0 是状态字，不是失败。 */
+  try {
+    long word = obr::reap::code();
+    if (word == 4L) {
+      return 5;
+    }
+    if (word == 512L) {
+      return 6;
+    }
+    if (word != 0L) {
+      return 7;
+    }
+  } catch (fail unexpected) {
+    return 8;
+  }
+  /* 第三次必须是 None，号码 72。成功返回说明没有把 -10 收成失败。 */
+  try {
+    obr::reap::code();
+    return 9;
+  } catch (fail none) {
+    if (none.code != 72L) {
+      return 10;
+    }
+    var[obr::reap::Status] status = (obr::reap::Status)none.code;
+    if (status != obr::reap::Status::None) {
+      return 11;
+    }
+  }
+  /* 第四次必须是 Denied，号码 -1。原来的负数不交出去。 */
+  try {
+    obr::reap::code();
+    return 12;
+  } catch (fail denied) {
+    if (denied.code != -1L) {
+      return 13;
+    }
+    var[obr::reap::Status] status = (obr::reap::Status)denied.code;
+    if (status != obr::reap::Status::Denied) {
+      return 14;
+    }
+  }
+  return 0;
+}

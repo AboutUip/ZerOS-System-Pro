@@ -1,10 +1,11 @@
-/* P2a syscall 分发：帧入口 + 直接调用入口共用同一张编号表。
+/* syscall 分发：帧入口 + 直接调用入口共用同一张编号表。
    编号以 ADR-007 §2.2 canonical 表为准；未实现的编号返回 -ENOSYS（-38）。
-   P2a 先实现 Null/GetPid/Write/Exit/Yield；fd/VM/Process 在 P2a.2/P2a.3 接入。 */
+   先实现 Null/GetPid/Write/Exit/Yield；fd、虚存和进程随后接入。 */
 import syscall;
 import trap;
 import proc;
 import vm;
+import charge;
 import fd;
 import vfs;
 import console;
@@ -16,10 +17,12 @@ import memory;
 import sched;
 import audit;
 import bench;
-import obr.os;
-import obr.atomic;
+import obr.sys.os;
+import obr.sys.atomic;
+import obr.sys.nas;
+import shellbridge;
 
-/* P2b-IRQ wait bridge: supervisor hold word written by the host when an
+/* wait bridge: supervisor hold word written by the host when an
    external IRQ completion returns a waiter. The kernel remains the owner of
    waitq/schedSleep; the host only publishes the completion token. */
 const long IrqWaitReadyBits = 1077504L;
@@ -132,7 +135,7 @@ deRfun irqWaitOn(long cpu, long line, long timeout): long {
   }
 }
 
-/* P2b-IRQ product driver bridge. The MMIO/MSI decode lives in the host
+/* product driver bridge. The MMIO/MSI decode lives in the host
    CPU device path; this kernel entry only exposes the K-only primitives a
    NAS-loaded root test app needs. It is not the gate self-test. */
 const long IrqGateRegBits = 0xFFFF0000L;
@@ -580,6 +583,21 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   if (nr == SyscallNo::Chdir) {
     long pid = procCurrentPid();
     long node = vfsResolveUser(procCwd(pid), a0);
+    /* 静态表没有这一层时，客根上的目录仍要能进入。先按调用方留下的计数字符串问 NAS。 */
+    if (node < 0L) {
+      long bits = a0 * 8L;
+      long len = memory::load64(bits - 64L);
+      if (len >= 1L && len <= 512L && memory::loadOctet(bits) == 47L && memory::loadOctet(bits + len * 8L) == 0L) {
+        long kind = 0L;
+        long size = 0L;
+        if (obr::nas::statAt(bits - 64L, &kind, &size) == 0L) {
+          if (kind == 1L) { return -20L; }
+          if (kind == 2L) {
+            node = vfsMkdirUser(procCwd(pid), a0, 493L, procEuid(pid), procEgid(pid), procCapsEffective(pid));
+          }
+        }
+      }
+    }
     if (node < 0L) {
       return -2L;
     }
@@ -593,7 +611,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     if (node < 0L) {
       return -2L;
     }
-    /* W_OK = 2；P2a 只读 VFS，任何带 W_OK 的 access 都拒绝。 */
+    /* W_OK = 2；只读 VFS，任何带 W_OK 的 access 都拒绝。 */
     if ((a1 / 2L) % 2L == 1L) {
       return -13L;
     }
@@ -996,8 +1014,14 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     if (procUserAccessOk(procCurrentPid(), a0, 16L) == 0L) {
       return -14L;
     }
-    memory::store64(vmTotalPages(), a0 * 8L);
-    memory::store64(vmFreePages(), a0 * 8L + 8L * 8L);
+    /* 空闲页去掉壳和命令已经占用的窗口。分配器计数本身不含这些窗口。 */
+    long totalPages = vmTotalPages();
+    long freePages = totalPages - chargePages();
+    if (freePages < 0L) {
+      freePages = 0L;
+    }
+    memory::store64(totalPages, a0 * 8L);
+    memory::store64(freePages, a0 * 8L + 8L * 8L);
     return 0L;
   }
   if (nr == SyscallNo::VfsInfo) {
@@ -1040,8 +1064,18 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     }
     return irqWait(a0, a1);
   }
+  if (nr == SyscallNo::ShellExec) {
+    long pid = procCurrentPid();
+    if (a1 < 1L || a3 < 12L) {
+      return -22L;
+    }
+    if (procUserAccessOk(pid, a0, a1) == 0L || procUserAccessOk(pid, a2, a3) == 0L) {
+      return -14L;
+    }
+    return shellExec(a0 * 8L, a1, a2 * 8L, a3);
+  }
   if (nr == SyscallNo::Yield) {
-    /* P2a 单核骨架没有本地可运行队列；ZCP1 的 yield 会停住物理核，
+    /* 单核骨架没有本地可运行队列；ZCP1 的 yield 会停住物理核，
        而停住的监督核没有人再 schedule。sched_yield 在没有同级任务时直接返回 0。 */
     return 0L;
   }

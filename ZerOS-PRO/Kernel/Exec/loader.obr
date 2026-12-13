@@ -1,27 +1,39 @@
-/* P2a ZZAP loader。布局常量来自旧内核的 MachineLayout 生成块；
-   读 NAS 用 obr.nas，校验 ZZAP 头后 install 到目标核心。 */
+/* ZZAP loader。布局常量来自 MachineLayout 生成块；
+   读 NAS 用 obr.sys.nas，校验 ZZAP 头后 install 到目标核心。 */
 import loader;
+import machine;
+import dynbind;
 import memory;
-import obr.nas;
-import obr.os;
+import obr.sys.nas;
+import obr.sys.os;
 
 deRfun loaderImageAt(): long {
-  return 675823616L;
+  return MachineWindowLimitBits;
 }
 
 deRfun loaderArena(long core): long {
-  return 1048576L + core * 268435456L;
+  return MachineDataFloorBits + core * MachineSlotBits;
 }
 
 deRfun loaderSlot(): long {
-  return 268435456L;
+  return MachineSlotBits;
 }
 
 /* 校验 zeros.zap/1 头。长度/魔数/版本/头长/可执行位/payload 长度任一不符即拒绝；
-   SHA-256 在 P2c 的完整校验器接入，这里先冻结头与长度语义。 */
+   SHA-256 在 的完整校验器接入，这里先冻结头与长度语义。 */
 deRfun loaderCheckZap(long size): long {
   long base = loaderImageAt();
-  if (size < 64L || size > 33554432L) {
+  if (size < 16L || size > 33554432L) {
+    return -8L;
+  }
+  /* ZPB1 版本 3 是链接映像。头不是 64 字节的 ZZAP，交给宿主 install 解码。 */
+  if (memory::loadOctet(base) == 90L && memory::loadOctet(base + 8L) == 80L && memory::loadOctet(base + 16L) == 66L && memory::loadOctet(base + 24L) == 49L) {
+    if (memory::load16(base + 32L) != 3L) {
+      return -8L;
+    }
+    return 0L;
+  }
+  if (size < 64L) {
     return -8L;
   }
   if (memory::loadOctet(base) != 90L || memory::loadOctet(base + 8L) != 90L) {
@@ -47,7 +59,7 @@ deRfun loaderCheckZap(long size): long {
   return 0L;
 }
 
-/* 分块读满 bytes：每块 64 KiB 落到 loaderImageAt()+offset*8。
+/* 分块读满 bytes：整段请求，短读后余量 落到 loaderImageAt()+offset*8。
    NAS 超时（status 1）时让出一拍再补读，至多 3 次；其它状态不重试。
    短读继续下一块，读满后由调用方 close。 */
 deRfun loaderFill(long handle, long bytes, long* size): long {
@@ -55,9 +67,6 @@ deRfun loaderFill(long handle, long bytes, long* size): long {
   long offset = 0L;
   while (offset < bytes) {
     long piece = bytes - offset;
-    if (piece > 65536L) {
-      piece = 65536L;
-    }
     long got = 0L;
     long status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
     long tries = 0L;
@@ -131,13 +140,20 @@ deRfun loaderReadString(string path, long* size): long {
 }
 
 deRfun loaderPrepare(long core, long size): long {
+  return loaderPrepareAt(core, size, loaderArena(core), loaderSlot());
+}
+
+/* 任务内存是安装时重定位的依据，换入同一核心的其它任务不能复用这段内存。 */
+deRfun loaderPrepareAt(long core, long size, long origin, long span): long {
   long status = loaderCheckZap(size);
   if (status != 0L) {
     return status;
   }
-  obr::os::bound(core, loaderArena(core), loaderSlot());
+  obr::os::bound(core, origin, span);
   obr::os::install(core, loaderImageAt(), size);
-  return 0L;
+  obr::os::bound(core, origin, span);
+  /* ZPB1 的导入还指着 halt 桩。进入 main 之前按模块名接上 /lib。ZZAP 在这里直接返回 0。 */
+  return dynbindAfter(core, size);
 }
 
 /* 用户 execve/spawn 的装载入口：路径是用户窗口里的计数字符串。 */
@@ -149,7 +165,7 @@ deRfun loaderInstall(long core, long pathAt, long* size): long {
   return loaderPrepare(core, *size);
 }
 
-/* 引导 /os/sh.p2a：失败时返回非 0，start 保持 fallback。 */
+/* 引导 /os/sh：失败时返回非 0，start 保持 fallback。 */
 deRfun loaderBoot(string path, long core, long* size): long {
   long status = loaderReadString(path, size);
   if (status != 0L) {

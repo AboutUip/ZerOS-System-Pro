@@ -2,15 +2,15 @@
    parse("-12") 是 -12。text(0) 是 "0"。负数的文本带减号。
    空输入、不是十进制数字、放不进有符号 64 位，try 接住，状态和枚举名比较。
    不认十六进制、下划线、空白和小数点。开头的一个正号或负号可以有。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    沙盒里要和 num-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/num-decimal.obr examples/num-host.obr lib/obr.num.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/num-decimal.obr lib/obr.num.obr lib/obr.proc.obr
+   obrc examples/num-decimal.obr examples/num-host.obr lib/obr/text/num.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/num-decimal.obr lib/obr/text/num.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.num;
+import obr.text.num;
 
 /* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
 deRfun refused(string text, obr::num::Status want): int {

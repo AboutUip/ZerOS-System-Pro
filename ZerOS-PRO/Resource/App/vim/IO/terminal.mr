@@ -1,0 +1,5 @@
+/* 终端后端边界。上层只画标量和逻辑色号，不依赖具体设备。 */
+import editor;
+deRfun cell(Vim* v, int row, int col, int cp, int style): void;
+deRfun presentScreen(Vim* v): void;
+deRfun resizeScreen(Vim* v, int rows, int cols): boolean;

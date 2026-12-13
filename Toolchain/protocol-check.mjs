@@ -107,11 +107,6 @@ function u16(bytes, at) {
   return bytes[at] | (bytes[at + 1] << 8);
 }
 
-function u32(bytes, at) {
-  if (at + 4 > bytes.length) return null;
-  return (bytes[at] | (bytes[at + 1] << 8) | (bytes[at + 2] << 16) | (bytes[at + 3] << 24)) >>> 0;
-}
-
 function ascii(bytes) {
   return String.fromCharCode(...bytes);
 }
@@ -128,61 +123,32 @@ if (!Array.isArray(formats.formats) || formats.formats.length === 0) {
   process.exit(1);
 }
 
-const allowedStatus = new Set(["current", "current-extension-only", "planned", "reserved"]);
+const allowedStatus = new Set(["current"]);
 const ids = new Set();
 const magicKinds = new Set();
 const labels = new Map();
 
-function classify(format, bytes, extension) {
-  if (bytes.length < 8) return null;
-  const magic = ascii(bytes.slice(0, 4));
-  if (magic !== format.magic) return null;
-  if (magic === "ZPB1") {
-    const version = u16(bytes, 4);
-    if (version === null || !format.versions.includes(version)) return null;
-    if (version === 1) {
-      return format.kind === "executable"
-        ? `ZerOS ZAP program image (ZPB1), version 1, executable`
-        : null;
-    }
-    if (version !== 3) return null;
-    const payload = u32(bytes, 12);
-    if (payload === null) return null;
-    const kindAt = 16 + payload;
-    const kind = u16(bytes, kindAt);
-    if (kind === null) return null;
-    if (kind === 2 && format.kind === "shared") {
-      return "ZerOS ZAP dynamic library (ZPB1), version 3, shared";
-    }
-    if (kind === 1 && format.kind === "executable") {
-      return "ZerOS ZAP program image (ZPB1), version 3, executable";
-    }
-    if (kind === 1 && format.kind === "flat" && extension === ".zo") {
-      return "ZerOS task-window driver (ZPB1), version 3, flat";
-    }
-    return null;
-  }
-  if (magic === "ZZAP") {
-    const version = u16(bytes, 4);
-    if (version !== 1 || format.kind !== "executable") return null;
-    return "ZerOS ZAP interpreted image (ZZAP), version 1, executable";
-  }
-  if (magic === "ZNB1") {
-    const version = u16(bytes, 4);
-    if (version !== 1 || format.kind !== "native") return null;
-    return "ZerOS native program image (ZNB1)";
-  }
-  if (magic === "ZLO1") {
-    const version = u32(bytes, 4);
-    if (version !== 1 || format.kind !== "object") return null;
-    return "ZerOS linkable object (ZLO1), version 1";
-  }
-  if (magic === "ZLA1") {
-    const version = u32(bytes, 4);
-    if (version !== 1 || format.kind !== "archive") return null;
-    return "ZerOS static archive (ZLA1), version 1";
-  }
-  return null;
+// 分类夹具只含头；不将识别成功当成装入验证。长度不得先转 Number。
+const kinds = ["executable", "shared", "driver", "object", "archive"];
+function classify(format, bytes) {
+  if (bytes.length < 64 || ascii(bytes.subarray(0, 4)) !== "ZBIN" || u16(bytes, 4) !== 1) return null;
+  const code = u16(bytes, 6);
+  const kind = kinds[code - 1];
+  if (!kind || code !== format.kindCode || kind !== format.kind || format.magic !== "ZBIN"
+      || format.versions.length !== 1 || format.versions[0] !== 1) return null;
+  const size = bytes.readBigUInt64LE(8);
+  const entry = bytes.readBigUInt64LE(16);
+  const count = bytes.readBigUInt64LE(32);
+  const stack = bytes.readBigUInt64LE(40);
+  if (bytes.readBigUInt64LE(24) !== 64n || !count || 64n + count * 48n >= size
+      || bytes.readBigUInt64LE(48) || bytes.readBigUInt64LE(56)) return null;
+  if (kind === "executable" || kind === "driver") {
+    if (!stack || stack % 16n || entry % 16n || entry + 16n > size - 64n - count * 48n) return null;
+  } else if (entry || stack) return null;
+  return `ZerOS ZAP Binary (ZBIN), version 1, ${kind}`;
+}
+for (const kind of kinds) {
+  if (!formats.formats.some((format) => format.kind === kind)) fail(`ZBIN 缺少 ${kind}`);
 }
 
 for (const format of formats.formats) {
@@ -233,8 +199,7 @@ for (const format of formats.formats) {
     continue;
   }
   const bytes = Buffer.from(fixture, "hex");
-  const extension = format.extensions[0] ?? "";
-  const actual = classify(format, bytes, extension);
+  const actual = classify(format, bytes);
   const expected = format.fixtureLabel;
   if (actual === null) {
     fail(`${format.id}: fixture 不能按规范分类`);
@@ -337,8 +302,8 @@ if (protocolList.length === 0) {
 if (!Array.isArray(protocolRegistry.tombstones)) {
   fail("protocols.json tombstones 必须是数组");
 }
-const allowedConsumerPhases = ["P1", "P2", "P2a", "P2b", "P2c", "P3", "P4"];
-const phaseRank = { P1: 1, P2: 2, P2a: 2, P2b: 2, P2c: 2, P3: 3, P4: 4 };
+const allowedConsumerPhases = ["P1", "P2", "P3", "P4"];
+const phaseRank = { P1: 1, P2: 2, P3: 3, P4: 4 };
 if (!allowedConsumerPhases.includes(protocolRegistry.phase)) {
   fail(`protocols.json phase 必须是 ${allowedConsumerPhases.join("/")}，实际 ${String(protocolRegistry.phase)}`);
 }
@@ -381,10 +346,49 @@ for (const protocol of protocolList) {
         } else if (protocol.documentSha256 !== undefined && schemaJson.documentSha256 !== protocol.documentSha256) {
           fail(`${protocol.id}: schema JSON 与 registry 的 documentSha256 不一致`);
         }
+        const body = path.join(protocolRoot, protocol.document);
+        if (fs.existsSync(body) && crypto.createHash("sha256").update(fs.readFileSync(body)).digest("hex") !== protocol.documentSha256) {
+          fail(`${protocol.id}: 正文 sha256 不匹配`);
+        }
         if (typeof schemaJson.fieldTableSha256 !== "string" || !/^[0-9a-f]{64}$/.test(schemaJson.fieldTableSha256)) {
           fail(`${protocol.id}: schema JSON 缺 fieldTableSha256`);
         }
-        if (!Array.isArray(schemaJson.tables)) fail(`${protocol.id}: schema JSON 的 tables 必须是数组`);
+        const tables = schemaJson.tables;
+        if (!Array.isArray(tables) || tables.length < 2 || tables[0]?.name !== "Config") {
+          fail(`${protocol.id}: schema 缺少配置或操作表`);
+        } else {
+          if (crypto.createHash("sha256").update(JSON.stringify(tables)).digest("hex") !== schemaJson.fieldTableSha256) {
+            fail(`${protocol.id}: fieldTableSha256 不匹配`);
+          }
+          for (const table of tables) {
+            const rows = table.rows;
+            if (!Array.isArray(rows) || !rows.length || new Set(rows.map((row) => row.name)).size !== rows.length) {
+              fail(`${protocol.id}: ${table.name} 缺行或重名`);
+              continue;
+            }
+            if (table.name === "Config") {
+              if (fs.existsSync(body)) {
+                const expected = rows.map((r) => `|\`${r.name}\`|${r.type}|${r.min}|${r.max}|${r.unit}|`).join("\n");
+                if (!fs.readFileSync(body, "utf8").includes(expected)) fail(`${protocol.id}: 配置字段与正文不同步`);
+              }
+              continue;
+            }
+            if (new Set(rows.map((row) => row.code)).size !== rows.length) fail(`${protocol.id}: ${table.name} 重号`);
+            const base = path.join(path.dirname(schemaFile), table.name);
+            for (const suffix of ["Registry", "Index"]) {
+              const file = `${base}${suffix}.md`;
+              const text = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+              const entries = suffix === "Registry" ? text.match(/^\|<a id=/gm) : text.match(/^- \[/gm);
+              if (entries?.length !== rows.length) fail(`${protocol.id}: ${table.name}${suffix} 行数不符`);
+              for (const row of rows) {
+                const expected = suffix === "Registry"
+                  ? `|<a id="n${row.code}"></a>${row.code}|\`${row.name}\`|${row.contract}|`
+                  : `[${row.name} · ${row.code}](./${table.name}Registry.md#n${row.code})`;
+                if (!text.includes(expected)) fail(`${protocol.id}: ${table.name}${suffix} 未同步 ${row.name}`);
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -457,7 +461,9 @@ const protocolIndexTexts = new Map([
   ["Documents/Protocol/README.md", fs.readFileSync(path.join(protocolRoot, "README.md"), "utf8")],
   ["PhysicalHardware/README.md", fs.readFileSync(path.join(protocolRoot, "PhysicalHardware/README.md"), "utf8")],
 ]);
-const protocolRegistryDoc = fs.readFileSync(path.join(protocolRoot, "Registry.md"), "utf8");
+const protocolRegistryDoc = process.argv.includes("--write-registry")
+  ? renderRegistryDoc()
+  : fs.readFileSync(path.join(protocolRoot, "Registry.md"), "utf8");
 const protocolReadmeText = protocolIndexTexts.get("Documents/Protocol/README.md");
 for (const name of ["protocols.json", "Registry.md", "Software/formats.json"]) {
   if (!protocolReadmeText.includes(name)) fail(`Documents/Protocol/README.md 没有链接 ${name}`);

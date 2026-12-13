@@ -1,4 +1,4 @@
-/* P2a 用户态 echo：按顺序写出 argv[1..]，中间一个空格，最后换行。 */
+/* 用户态 echo：按顺序写出 argv[1..]，中间一个空格，最后换行。 */
 import obr.sys;
 
 deRfun main(): int {

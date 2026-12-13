@@ -174,6 +174,7 @@ export namespace ZerOS {
         readonly Pending: number;
         readonly Dropped: number;
         readonly Prompts: number;
+        readonly Status: number;
       }
 
       export interface TraceMem {
@@ -198,7 +199,7 @@ export namespace ZerOS {
       export function traceStatus(): TraceStatus {
         const header = words;
         if (header === null) {
-          return { Records: 0, Pending: 0, Dropped: 0, Prompts: 0 };
+          return { Records: 0, Pending: 0, Dropped: 0, Prompts: 0, Status: 0 };
         }
         const head = Atomics.load(header, Config.HeadSlot);
         return {
@@ -206,6 +207,7 @@ export namespace ZerOS {
           Pending: Atomics.load(header, Config.PendingSlot),
           Dropped: Atomics.load(header, Config.DroppedSlot),
           Prompts: Atomics.load(header, Config.PromptSlot),
+          Status: Atomics.load(header, Config.StatusSlot),
         };
       }
 
@@ -242,6 +244,7 @@ export namespace ZerOS {
           Atomics.sub(header, Config.PendingSlot, 1);
         }
         if (op === PromptOp) {
+          Atomics.store(header, Config.StatusSlot, a0);
           Atomics.add(header, Config.PromptSlot, 1);
         }
         const head = Atomics.add(header, Config.HeadSlot, 1);
@@ -434,6 +437,7 @@ export namespace ZerOS {
         Atomics.store(header, Config.DroppedSlot, 0);
         Atomics.store(header, Config.PendingSlot, 0);
         Atomics.store(header, Config.PromptSlot, 0);
+        Atomics.store(header, Config.StatusSlot, 0);
         Atomics.store(header, Config.SpanSlot, 0);
         Atomics.store(header, Config.MemCountSlot, 0);
         Atomics.store(header, Config.MemTotalSlot, 0);

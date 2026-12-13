@@ -1,72 +1,224 @@
-/* POSIX.1-2017 qmove（utilities/qmove.html，批量作业族）。选定子集：
-   qmove destination job_identifier...
-   把作业移到目的队列：queue 字段置 destination（本平台队列为逻辑标签，
-   无路由守护进程——如实注明）。
-   job_identifier 子集：纯数字作业号（可带 .queue 后缀，忽略后缀）。
-   缺 destination 写 qmove: missing operand，退出 1；
-   不存在写 qmove: job: nonexistent job，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 qmove:。结束用服务 28。 */
+/* qmove：把作业的 queue 字段改成目的地。目的地是标签，没有队列路由，也不搬到另一台主机。
+   接受的旗标：-h、--help。POSIX 这一条没有别的旗标。
+   一项一个参数。不认 --name=value，短旗标不粘连。
+   单独一项 -- 之后都是操作数。第一个操作数是目的地，后面每个都是作业号。
+   减号开头的目的地要写在 -- 后面，否则会当成不认识的旗标。
+   作业号可带 .queue 后缀，文件名只用点号前面的一段。目的地本身不去掉点号。
+   库能做的就是改 queue 这一字段。obr.fs、obr.text、obr.proc、obr.env、obr.stat
+   都没有批处理路由，所以不另造旗标。
+   库做不到、因此不做：服务器之间搬作业、目的队列不存在时拒绝、路由守护进程。
+   缺目的地或缺作业号写 qmove: missing operand。
+   没有这个作业写 qmove: <号>: nonexistent job。写不回写 qmove: cannot write job。
+   标准输出只用于用法。诊断走描述符 2。退出只走 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import nqslib;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.fs.fd;
+import obr.fs.file;
+import obr.fs.layer;
 
-deRfun main(): int {
+const string Spool = "/var/spool/nqs";
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail missed) {
+    long code = missed.code;
+    code = code;
+  }
+}
+
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: qmove [-h] [--help] [--] destination job_identifier...\n");
+  obr::print::flush(home);
+}
+
+deRfun ensureSpool(): void {
+  try {
+    obr::layer::make(Spool);
+  } catch (fail missed) {
+    long code = missed.code;
+    code = code;
+  }
+}
+
+deRfun clip(string text, int cap): string {
+  if (length(text) > cap) {
+    return text.sub(0, cap);
+  }
+  return text;
+}
+
+deRfun putField(list[string] keys, map[string, string] fields, string key, string value): void {
+  key = clip(key, 16);
+  value = clip(value, 224);
+  if (fields.has(key)) {
+    fields.put(key, value);
+    return;
+  }
+  if (length(keys) >= 32) {
+    return;
+  }
+  keys.push(key);
+  fields.put(key, value);
+}
+
+deRfun jobStem(string name): string {
+  int count = length(name);
+  int index = 0;
+  while (index < count) {
+    if (name[index] == '.') {
+      return name.sub(0, index);
+    }
+    index = index + 1;
+  }
+  return name;
+}
+
+deRfun jobPath(string id): string {
+  return Spool + "/job." + id;
+}
+
+deRfun loadJob(string path, list[string] keys, map[string, string] fields, out long ok): string {
+  ok = 0L;
+  string text = "";
+  try {
+    text = obr::file::read(path);
+  } catch (fail missed) {
+    return "";
+  }
+  int count = length(text);
+  int pos = 0;
+  long header = 1L;
+  string body = "";
+  while (pos < count && header == 1L) {
+    int start = pos;
+    while (pos < count && text[pos] != '\n') {
+      pos = pos + 1;
+    }
+    int len = pos - start;
+    if (pos < count) {
+      pos = pos + 1;
+    }
+    if (len == 0) {
+      header = 0L;
+      if (pos < count) {
+        body = text.sub(pos, count - pos);
+      }
+    } else {
+      string line = text.sub(start, len);
+      int colon = -1;
+      int cursor = 0;
+      while (cursor < len) {
+        if (line[cursor] == ':') {
+          colon = cursor;
+          cursor = len;
+        } else {
+          cursor = cursor + 1;
+        }
+      }
+      if (colon > 0) {
+        string key = line.sub(0, colon);
+        int vs = colon + 1;
+        while (vs < len && line[vs] == ' ') {
+          vs = vs + 1;
+        }
+        string val = line.sub(vs, len - vs);
+        putField(keys, fields, key, val);
+      }
+    }
+  }
+  ok = 1L;
+  return body;
+}
+
+deRfun saveJob(string path, list[string] keys, map[string, string] fields, string body): long {
+  string out = "";
+  int index = 0;
+  int count = length(keys);
+  while (index < count) {
+    string key = keys[index];
+    out = out + key + ": " + fields.get(key) + "\n";
+    index = index + 1;
+  }
+  out = out + "\n" + body;
+  try {
+    obr::file::write(path, out);
+  } catch (fail missed) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun moveOne(string id, string dest): long {
+  ensureSpool();
+  string stem = jobStem(id);
+  string path = jobPath(stem);
+  list[string] keys = new list[string]();
+  map[string, string] fields = new map[string, string]();
+  long ok = 0L;
+  string body = loadJob(path, keys, fields, ok);
+  if (ok == 0L) {
+    err("qmove: " + stem + ": nonexistent job\n");
+    return 1L;
+  }
+  putField(keys, fields, "queue", dest);
+  if (saveJob(path, keys, fields, body) == 0L) {
+    err("qmove: cannot write job\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  long dirLen = putText(dir, 0L, "/var/spool/nqs");
-  nqsEnsure(home, dir, dirLen);
-  long count = argc(home);
-  long index = 1L;
-  long destAt = 0L;
-  long destLen = 0L;
+  int index = 1;
+  int count = length(args);
+  long ended = 0L;
   long failed = 0L;
   long operands = 0L;
+  long haveDest = 0L;
+  string dest = "";
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && spanSame(at, len, "--") == 1L) {
-      index = index + 1L;
-      continue;
+    /* 下标 0 是程序名。由 obr.env.args 取出这一项。 */
+    string item = "";
+    try {
+      item = obr::args::at(args, index);
+    } catch (fail missed) {
+      err("qmove: invalid option\n");
+      return stop(1L);
     }
-    if (destAt == 0L) {
-      destAt = at;
-      destLen = len;
+    if (ended == 0L && item == "--") {
+      ended = 1L;
+    } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
+      if (item == "-h" || item == "--help") {
+        usage(home);
+        return stop(0L);
+      }
+      err("qmove: invalid option\n");
+      return stop(1L);
+    } else if (haveDest == 0L) {
+      dest = item;
+      haveDest = 1L;
     } else {
       operands = operands + 1L;
-      long idLen = 0L;
-      while (idLen < len && byteAt(at + idLen * 8L) != 46L) {
-        idLen = idLen + 1L;
-      }
-      long path = obr::proc::alloc(home, 8192L * 8L);
-      obr::oct::copy(dir, path, dirLen);
-      putText(path, dirLen, "/job.");
-      obr::oct::copy(at, path + (dirLen + 5L) * 8L, idLen);
-      long plen = dirLen + 5L + idLen;
-      if (nqsLoad(home, st, buf, path, plen) != 0L) {
-        writeErr(home, "qmove: ");
-        writeSpan(home, 2L, 0L, at, idLen);
-        writeErr(home, ": nonexistent job\n");
-        failed = 1L;
-        index = index + 1L;
-        continue;
-      }
-      nqsSet(st, "queue", destAt, destLen);
-      if (nqsSave(home, st, buf, path, plen) != 0L) {
-        writeErr(home, "qmove: cannot write job\n");
+      if (moveOne(item, dest) != 0L) {
         failed = 1L;
       }
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (destAt == 0L || operands == 0L) {
-    writeErr(home, "qmove: missing operand\n");
-    return finish(home, 1L);
+  if (haveDest == 0L || operands == 0L) {
+    err("qmove: missing operand\n");
+    return stop(1L);
   }
-  return finish(home, failed);
+  return stop(failed);
 }

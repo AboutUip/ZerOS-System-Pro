@@ -7,6 +7,7 @@
 | [ProtocolDocumentAuthoring](./ProtocolDocumentAuthoring/) | `.cursor/skills/protocol-document-authoring/` | `protocol-document-authoring` | 编写 / 修订 / 审查对外协议文档 |
 | [CodingStandards](./CodingStandards/) | `.cursor/skills/coding-standards/` | `coding-standards` | ZerOS-PRO 规范编码 |
 | [ObrLanguage](./ObrLanguage/) | `.cursor/skills/obr-language/` | `obr-language` | Obr 语法 |
+| [ObrLibrary](./ObrLibrary/) | `.cursor/skills/obr-library/` | `obr-library` | Obr 标准库 |
 
 规则目录按 profile 接到 `.cursor/rules/`、`.qoder/rules/` 等；VS Code 使用 `.instructions.md`，默认只同步技能、不直接链接 `.mdc` 规则：
 
@@ -33,6 +34,6 @@ npm run skills:sync -- --ide custom --skills-dir .myide/skills --rules-dir .myid
 ## 使用说明
 
 - 每个技能子目录必须包含 `SKILL.md`（YAML：`name`、`description`）。
-- 协议文档用 `protocol-document-authoring`。`ZerOS-PRO/**` 编码用 `coding-standards`。改 Obr 表面时用 `obr-language`。
+- 协议文档用 `protocol-document-authoring`。`ZerOS-PRO/**` 编码用 `coding-standards`。改 Obr 表面时用 `obr-language`。查标准库模块时用 `obr-library`。
 - 新增技能：在本目录建 PascalCase 子文件夹和 `SKILL.md`，更新本 README，再把对应的 kebab-case 链接加进 `Toolchain/check-consistency.mjs` 的 `cursorLinks`。
 - 新增规则：把 `.mdc` 放进 `Documents/Rules/`。`.cursor/rules` 是整个目录的链接，不用再单独接。

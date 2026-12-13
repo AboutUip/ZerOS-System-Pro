@@ -5,10 +5,12 @@
  */
 
 import { ZerOS as DisplayRoot } from "../Bootstrap/Display";
+import { ZerOS as FollowRoot } from "./FollowWindow";
 import { ZerOS as SealRoot } from "./DomSeal";
 import { ZerOS as DisplaySelfCheckRoot } from "../Test/DisplaySelfCheck";
 import { ZerOS as AcceptGpuFrameRoot } from "./AcceptGpuFrame";
 import { ZerOS as PublishKeyboardRoot } from "./PublishKeyboard";
+import { ZerOS as ShellSessionRoot } from "../../Shell/Host/ShellSession";
 import { ZerOS as PublishPointerRoot } from "./PublishPointer";
 import { ZerOS as MotherboardRoot } from "../../Motherboard/Bootstrap/Motherboard";
 import { ZerOS as NasRuntimeRoot } from "../../Nas/Bootstrap/NasRuntime";
@@ -76,19 +78,27 @@ export namespace ZerOS {
         }
         DisplayRoot.Hardware.Display.Display.Attach(canvas);
         const display = DisplayRoot.Hardware.Display.Display;
-        /* 固件切到四块方标时由页面接手动画；首提示符出来后再交还。 */
+        /* 5952 表示装入完成，6336 才是最后一帧固件画面已经交付。
+           在终端第一笔之前归还画布，不能等到壳报告 prompt 才归还：
+           黑色终端和加载帧角上的颜色相同，依赖颜色会丢掉第一幅终端帧。 */
+        let handedOff = false;
         BootTraceRoot.Hardware.Debug.onBootMark((name): void => {
-          if (name === "boot-loading") {
+          if (handedOff) {
+            return;
+          }
+          if (name === "boot-loading" || name === "flag-done") {
             display.BeginLoading();
             return;
           }
-          if (name === "prompt") {
+          if (name === "flag-ack" || name === "pen-ack" || name === "prompt") {
+            handedOff = true;
             display.EndLoading();
           }
         });
         MotherboardRoot.Hardware.Motherboard.Motherboard.PublishPanel(display.Width, display.Height, display.Hertz);
         /* 键盘先接上，封印才不会先于 insertText 监听把 beforeinput 丢掉。 */
         PublishKeyboardRoot.Hardware.Display.publishKeyboard();
+        ShellSessionRoot.Hardware.Shell.startShellSession();
         SealRoot.Hardware.Display.sealHostPage(canvas);
         PublishPointerRoot.Hardware.Display.publishPointer();
         const runDisplaySelfCheck = DisplaySelfCheckRoot.Hardware.Display.runDisplaySelfCheck;
@@ -96,22 +106,41 @@ export namespace ZerOS {
         const acceptGpuBitmap = AcceptGpuFrameRoot.Hardware.Display.acceptGpuBitmap;
         const page = MotherboardRoot.Hardware.Motherboard.Motherboard;
         const saveDisplaySize = NasRuntimeRoot.Hardware.Nas.saveDisplaySize;
-        page.WhenPanel((width, height): void => {
-          try {
+        const installWindowFollow = FollowRoot.Hardware.Display.installWindowFollow;
+        /* auto 跟窗口；固定档仍走原来的换帧。监听在 install 里，这里只把结果交给显示器。 */
+        const windowFollow = installWindowFollow(canvas, {
+          current: (): { readonly width: number; readonly height: number } => ({
+            width: display.Width,
+            height: display.Height,
+          }),
+          submit: (width, height, ticket): void => {
+            page.ResizeFrame(width, height, ticket);
+          },
+          persist: (width, height, followWindow): void => {
+            void saveDisplaySize(width, height, followWindow);
+          },
+          apply: (width, height, followWindow): void => {
             display.SetResolution(width, height);
             page.PublishPanel(width, height, display.Hertz);
+            void saveDisplaySize(width, height, followWindow);
+          },
+        });
+        page.WhenPanel((width, height, follow, ticket): void => {
+          try {
+            windowFollow.onPanelSize(width, height, follow, ticket);
           } catch {
             return;
           }
-          /* 面板已经换成这一档，再把宽高落进 NAS 的 /boot/display。 */
-          void saveDisplaySize(width, height);
+        });
+        page.WhenPanelArm((): void => {
+          windowFollow.onPanelArm();
         });
         page.WhenFrame((frameWidth, frameHeight, pixels, bitmap, originX, originY, scroll): void => {
           try {
+            if (scroll !== undefined && scroll.length >= 4) {
+              display.ShiftBands(scroll);
+            }
             if (bitmap !== null) {
-              if (scroll !== undefined && scroll.length >= 4) {
-                display.ShiftBands(scroll);
-              }
               acceptGpuBitmap(frameWidth, frameHeight, bitmap, originX ?? 0, originY ?? 0);
               return;
             }

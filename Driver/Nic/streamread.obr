@@ -1,0 +1,21 @@
+/* 只导入 stream。核对四次读取都返回 -7。
+   调用方不传窗口。开始时四个槽都没有打开，所以不会收到帧。
+   四项都对上才返回 0。对端正常结束时的 0 个八位组不在这四次调用里。 */
+
+import stream;
+
+deRfun main(): int {
+  if (stream::read(-1L, 0L) != -7L) {
+    return 1;
+  }
+  if (stream::read(4L, 0L) != -7L) {
+    return 2;
+  }
+  if (stream::read(0L, -1L) != -7L) {
+    return 3;
+  }
+  if (stream::read(0L, 0L) != -7L) {
+    return 4;
+  }
+  return 0;
+}

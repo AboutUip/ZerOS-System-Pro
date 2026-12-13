@@ -1,5 +1,5 @@
-/* P2a 只读 VFS：initramfs 静态表 + 路径查找；NAS 接入在 P2a.2/P2c。
-   节点索引是稳定句柄；真正的 inode/dentry 对象在 P2a.2 后接入。 */
+/* 只读 VFS：initramfs 静态表 + 路径查找；NAS 路径随后接上。
+   节点索引是稳定句柄；真正的 inode/dentry 对象随后接入。 */
 struct VfsNode {
   long kind;
   long size;

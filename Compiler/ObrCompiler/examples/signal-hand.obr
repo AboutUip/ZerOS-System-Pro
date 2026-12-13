@@ -5,20 +5,20 @@
    第二个参数不是 2 时，不接受这次调用。
    hand(1) 必须成功。hand(0) 和 hand(63) 必须是 Argument，号码 51。
    信号号原样送进调用，包括 0。调用前不拒绝。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 usual、ignore、mask、clear、pending、probe、post 的签名。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/signal-hand.obr examples/signal-hand-host.obr lib/obr.signal.obr
+   obrc examples/signal-hand.obr examples/signal-hand-host.obr lib/obr/proc/signal.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/signal-hand.obr lib/obr.signal.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-hand.obr lib/obr/proc/signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.signal;
+import obr.proc.signal;
 
 deRfun main(): int {
   try {

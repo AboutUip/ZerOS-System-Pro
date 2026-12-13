@@ -1,0 +1,37 @@
+/* repeat 把同一个八位组写若干次。span 数连续落在闭区间里的八位组。结果 0。 */
+import memory;
+
+deRfun main(): int {
+  if (memory::repeat(8192L, 90L, 0L) != 0L) {
+    return 1;
+  }
+  if (memory::repeat(8192L, 90L, -1L) != -22L) {
+    return 2;
+  }
+  if (memory::span(4096L, 4L, 200L, 32L) != 0L) {
+    return 3;
+  }
+  if (memory::span(4096L, 4L, -1L, 126L) != -22L) {
+    return 4;
+  }
+  memory::storeOctet(65L, 4096L);
+  memory::storeOctet(66L, 4104L);
+  memory::storeOctet(10L, 4112L);
+  memory::storeOctet(67L, 4120L);
+  if (memory::span(4096L, 8L, 32L, 126L) != 2L) {
+    return 5;
+  }
+  if (memory::repeat(8192L, 90L, 3L) != 3L) {
+    return 6;
+  }
+  if (memory::loadOctet(8192L) != 90L) {
+    return 7;
+  }
+  if (memory::loadOctet(8200L) != 90L) {
+    return 8;
+  }
+  if (memory::loadOctet(8208L) != 90L) {
+    return 9;
+  }
+  return 0;
+}

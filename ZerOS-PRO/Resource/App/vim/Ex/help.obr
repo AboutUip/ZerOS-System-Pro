@@ -1,0 +1,57 @@
+/* 内置帮助是只读缓冲区；与文件复用滚动、查找、复制和关闭行为。 */
+import editor;
+
+deRfun helpPage(Vim* v, string topic): void {
+  static Document* page;
+  if (page == null || page.closed) {
+    page = readDoc(v, "", true);
+    if (page == null) { return; }
+    page.readonly = true;
+    list[string] lines = page.lines;
+    lines[0] = "ZerOS Vim     :help {topic}     /search     :q close";
+    lines.push("");
+    lines.push("MOTION   [count] before a command or after an operator");
+    lines.push("h j k l   0 ^ $ g_ |   w W b B e E   { }   %   gg G");
+    lines.push("H M L     Ctrl-D/U/F/B    zz zt zb    f F t T ; ,");
+    lines.push("ma mark   'a line   `a position   Ctrl-O/I jump list");
+    lines.push("");
+    lines.push("EDIT     i a I A o O R   Esc   r x X s S D C J gJ ~");
+    lines.push("d c y > < = gu gU g~   + motion / doubled operator");
+    lines.push("iw aw iW aW ip ap   i( a[ i{ a<   it also takes quotes");
+    lines.push("v V Ctrl-V  visual / line / block   o swap   gv reselect");
+    lines.push("Ctrl-N/P complete   Ctrl-R register   Ctrl-W erase word");
+    lines.push("Ctrl-T/D indent     Ctrl-A/X increment / decrement");
+    lines.push("u undo   Ctrl-R redo   g- g+ chronological undo tree");
+    lines.push("");
+    lines.push("REGISTERS   \"ayiw   \"ap   \"A append   \"_ discard");
+    lines.push("p P put   :reg   :marks   qa ... q   @a @@   . repeat");
+    lines.push("");
+    lines.push("SEARCH   /forward   ?backward   n N   * #   :noh");
+    lines.push("PATTERN  ^ $ . * [a-z] \\+ \\? \\{m,n} \\< \\> \\d \\s \\w");
+    lines.push(":%s/old/new/gc  y n a q l   & whole match   \\1 capture");
+    lines.push(":g/pat/d   :v/pat/d   :3,8sort   :%normal I#<Esc>");
+    lines.push("");
+    lines.push("FILES   :e path   :e!   :r path   :w   :wq   :x   :q!");
+    lines.push(":wa   :wqa   :qa!   :saveas path    :preserve  :recover");
+    lines.push(":ls   :b 2   :bn :bp :bd   :new   :enew   :set hidden");
+    lines.push(":sp :vs   Ctrl-W w/h/j/k/l   :only   :tabnew   gt gT");
+    lines.push(":diffthis :diffoff :diffget :diffput   zf zo zR");
+    lines.push(":tag name   Ctrl-]   Ctrl-T   :vimgrep /pat/ ##   :cn :cp");
+    lines.push("");
+    lines.push("OPTIONS  :set nu rnu ai et ts=4 sw=4 so=2 ic scs is hls");
+    lines.push(":set nonu   :set cul!   :set ff=dos   :syntax on/off");
+    lines.push(":source file   :nnoremap Q :q<CR>   :iunmap <Tab>");
+    v.docs.push(page);
+  }
+  if (v.doc != page) {
+    if (!newView(v, false, false)) { return; }
+    useDoc(v, page);
+  }
+  locate(v, 0, 0);
+  if (topic != "") {
+    boolean saved = v.opt.ignorecase;
+    v.opt.ignorecase = true;
+    search(v, "\\V" + topic, 1, 1);
+    v.opt.ignorecase = saved;
+  }
+}

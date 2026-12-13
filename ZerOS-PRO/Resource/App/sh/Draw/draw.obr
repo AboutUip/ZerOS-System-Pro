@@ -1,18 +1,21 @@
 /* 壳的画面和标准输出。
-   只负责把一行画出来。不解析命令，不派生进程。
+   只负责把调用方这一份工作区画出来。不解析命令，不派生进程，不读键盘，不切换窗口。
+   每个终端由自己的壳维护画面缓冲，提示符构造在 prompt.obr。
    画面缓冲在工作区的 screenAt 里，不用 static：#DYN 程序和 .zdll 共用静态区，
    同槽位会互相覆盖（见 work.obr 的布局注释）。
    标准输出直接写描述符 1：内核的 write 按给出的位移写（pwrite），
    fd 1 是普通文件时位移要接在文件已有内容之后，流位移记在工作区（outOffAt）。
-   不走 obr.print：壳的输出横跨终端和重定向文件，库里那条流位移从进程启动累计，
-   拿它当文件位移会在文件里写出一截 0 洞；壳也不再挂 obr.print.zdll。
+   不走 obr.sys.print：壳的输出横跨终端和重定向文件，库里那条流位移从进程启动累计，
+   拿它当文件位移会在文件里写出一截 0 洞；壳也不再挂 obr.sys.print.zdll。
    键入、退格和提示符画完就交出，避免停在写上等下一行。
-   列数和原先壳里的算法相同：128 到 191 的续字节不加列，其余每个八位组加一列。 */
+   ANSI 序列只占字节，不占光标列。 */
 #DYN
 import memory;
-import obr.proc;
-import obr.line;
-import obr.oct;
+import obr.proc.proc;
+import obr.text.line;
+import obr.sys.oct;
+import obr.text.text;
+import prompt;
 import draw;
 import work;
 
@@ -29,23 +32,21 @@ deRfun columnCount(long addr, long count): long {
   long total = 0L;
   while (index < count) {
     long value = octetAt(addr + index * 8L);
-    if (value < 128L || value >= 192L) {
+    long next = index + 1L;
+    if (value >= 128L) {
+      next = obr::text::next(addr, count, index, &value);
+      if (next < 0L) { next = index + 1L; }
+    }
+    total = total + 1L;
+    if ((value >= 0x1100L && value <= 0x115fL) || (value >= 0x2e80L && value <= 0xa4cfL)
+        || (value >= 0xac00L && value <= 0xd7a3L) || (value >= 0xf900L && value <= 0xfaffL)
+        || (value >= 0xfe10L && value <= 0xfe6fL) || (value >= 0xff01L && value <= 0xff60L)
+        || (value >= 0xffe0L && value <= 0xffe6L) || (value >= 0x20000L && value <= 0x3fffdL)) {
       total = total + 1L;
     }
-    index = index + 1L;
+    index = next;
   }
   return total;
-}
-
-deRfun placeText(long addr, long at, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
-    index = index + 1;
-  }
-  long next = at + raw;
-  return next;
 }
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。 */
@@ -60,7 +61,7 @@ deRfun moveOctets(long from, long to, long count): void {
    内核交回的个数续写。写失败就丢下没写走的部分：管道没有读者时字节就该丢，
    不能像缓冲流那样留到下一次输出再冒出来。 */
 deRfun outSend(long home, long work, long count): void {
-  long place = memory::load64(outOffAt(work));
+  long place = obr::oct::le64(outOffAt(work));
   long offset = 0L;
   while (offset < count) {
     long left = count - offset;
@@ -73,7 +74,7 @@ deRfun outSend(long home, long work, long count): void {
     }
     offset = offset + wrote;
   }
-  memory::store64(place + count, outOffAt(work));
+  obr::oct::le64(outOffAt(work), place + count);
 }
 
 
@@ -82,7 +83,7 @@ deRfun outText(long home, long work, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   outSend(home, work, count);
@@ -90,11 +91,7 @@ deRfun outText(long home, long work, string text): void {
 
 
 deRfun outSpan(long home, long work, long addr, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(octetAt(addr + index * 8L), obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+  memory::move(obr::proc::bytes(home), addr, count);
   outSend(home, work, count);
 }
 
@@ -120,15 +117,15 @@ deRfun saySpan(long home, long work, long addr, long count): void {
 deRfun sayByte(long home, long work, long value): void {
   __zap__ {
   }
-  memory::storeOctet(value, obr::proc::bytes(home));
+  obr::oct::put(obr::proc::bytes(home), 0L, value);
   outSend(home, work, 1L);
 }
 
 deRfun sayBack(long home, long work): void {
   long paint = screenAt(work);
-  memory::storeOctet(8L, paint);
-  memory::storeOctet(32L, paint + 8L);
-  memory::storeOctet(8L, paint + 16L);
+  obr::oct::put(paint, 0L, 8L);
+  obr::oct::put(paint + 8L, 0L, 32L);
+  obr::oct::put(paint + 16L, 0L, 8L);
   saySpan(home, work, paint, 3L);
 }
 
@@ -138,7 +135,7 @@ deRfun sayMissing(long home, long work, string lead, long addr, long count, stri
   say(home, work, tail);
 }
 
-/* 标准错误：诊断直接写描述符 2，不经 obr.print 的缓冲。 */
+/* 标准错误：诊断直接写描述符 2，不经 obr.sys.print 的缓冲。 */
 deRfun errPut(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
@@ -148,7 +145,7 @@ deRfun errPut(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(octetAt(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, octetAt(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -167,7 +164,7 @@ deRfun sayErr(long home, string text): void {
   }
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   obr::proc::write(home, 2L, 0L, count);
@@ -180,7 +177,7 @@ deRfun sayErrSpan(long home, long addr, long count): void {
 }
 
 deRfun sayErrByte(long home, long value): void {
-  memory::storeOctet(value, obr::proc::bytes(home));
+  obr::oct::put(obr::proc::bytes(home), 0L, value);
   obr::proc::write(home, 2L, 0L, 1L);
 }
 
@@ -190,59 +187,47 @@ deRfun sayErrMissing(long home, string lead, long addr, long count, string tail)
   sayErr(home, tail);
 }
 
-/* 提示符加当前行，再抹掉变短的尾巴，光标退回到插入点。一次交给流。 */
-/* 提示符里的用户名。登录程序把 USER 写进工作区；没有就退回 root。 */
-deRfun placeUser(long paint, long at, long work): long {
-  long userLen = memory::load64(userLenAt(work));
-  if (userLen > 0L && userLen < 64L) {
-    moveOctets(userAt(work), paint + at * 8L, userLen);
-    return at + userLen;
-  }
-  return placeText(paint, at, "root");
-}
-
+/* 编辑只重画第二行，清屏则恢复完整提示符。长度按可见列而非带颜色的字节数计算。 */
 deRfun paintEdit(long home, long state, long work): void {
   long paint = screenAt(work);
-  long at = 0L;
-  memory::storeOctet(13L, paint);
-  at = 1L;
+  long prev = obr::oct::le64(prevAt(work));
+  obr::oct::put(paint, 0L, 13L);
+  long at = 1L;
+  long promptCols = PromptColumns;
   if (obr::line::editBody(state) == 1L) {
-    at = placeText(paint, at, "> ");
+    obr::oct::put(paint, 1L, 62L);
+    obr::oct::put(paint, 2L, 32L);
+    at = 3L;
+    promptCols = 2L;
   } else {
-    at = placeUser(paint, at, work);
-    at = placeText(paint, at, "@zeros:");
-    long cwdLen = memory::load64(cwdLenAt(work));
-    moveOctets(cwdAt(work), paint + at * 8L, cwdLen);
-    at = at + cwdLen;
-    at = placeText(paint, at, "# ");
+    if (prev == 0L) { at = promptHeader(home, work, paint, at); }
+    at = promptInput(work, paint, at);
   }
-  long promptCols = columnCount(paint + 8L, at - 1L);
   long lineLen = obr::line::editLen(state);
   moveOctets(obr::line::lineBytes(state), paint + at * 8L, lineLen);
   long lineCols = columnCount(obr::line::lineBytes(state), lineLen);
   long cursorCols = columnCount(obr::line::lineBytes(state), obr::line::editCursor(state));
   at = at + lineLen;
   long shown = promptCols + lineCols;
-  long prev = memory::load64(prevAt(work));
   long pad = 0L;
   if (prev > shown) {
     pad = prev - shown;
   }
   long spaces = 0L;
   while (spaces < pad && at < 2000L) {
-    memory::storeOctet(32L, paint + at * 8L);
+    obr::oct::put(paint + at * 8L, 0L, 32L);
     at = at + 1L;
     spaces = spaces + 1L;
   }
   long backs = pad + (lineCols - cursorCols);
   long step = 0L;
   while (step < backs && at < 2000L) {
-    memory::storeOctet(8L, paint + at * 8L);
+    obr::oct::put(paint + at * 8L, 0L, 8L);
     at = at + 1L;
     step = step + 1L;
   }
   saySpan(home, work, paint, at);
-  memory::store64(shown, prevAt(work));
+  obr::oct::le64(prevAt(work), shown);
 }
 
 /* 普通按键只追加或删掉行尾一个字节。整行重画会把提示符再送一遍。
@@ -260,14 +245,14 @@ deRfun paintStep(long home, long state, long work, long beforeLen, long beforeCu
     if (added >= 128L && added < 192L) {
       cols = 0L;
     }
-    memory::store64(memory::load64(prevAt(work)) + cols, prevAt(work));
+    obr::oct::le64(prevAt(work), obr::oct::le64(prevAt(work)) + cols);
     return;
   }
   if (afterCur == afterLen && beforeCur == beforeLen && beforeLen > 0L && afterLen == beforeLen - 1L) {
     sayBack(home, work);
-    long shown = memory::load64(prevAt(work));
+    long shown = obr::oct::le64(prevAt(work));
     if (shown > 0L) {
-      memory::store64(shown - 1L, prevAt(work));
+      obr::oct::le64(prevAt(work), shown - 1L);
     }
     return;
   }
@@ -277,19 +262,15 @@ deRfun paintStep(long home, long state, long work, long beforeLen, long beforeCu
 /* 收 here-document 时不画正常提示符，只写 > 和一个空格。 */
 deRfun paintMark(long home, long work): void {
   say(home, work, "> ");
-  memory::store64(2L, prevAt(work));
+  obr::oct::le64(prevAt(work), 2L);
 }
 
-deRfun paintPrompt(long home, long work): void {
+deRfun paintPrompt(long home, long work, long code): void {
   long paint = screenAt(work);
-  long at = placeUser(paint, 0L, work);
-  at = placeText(paint, at, "@zeros:");
-  long cwdLen = memory::load64(cwdLenAt(work));
-  moveOctets(cwdAt(work), paint + at * 8L, cwdLen);
-  at = at + cwdLen;
-  at = placeText(paint, at, "# ");
+  long at = promptHeader(home, work, paint, 0L);
+  at = promptInput(work, paint, at);
   saySpan(home, work, paint, at);
-  memory::store64(columnCount(paint, at), prevAt(work));
-  /* 提示符画完，发一次 no-op 服务 35。宿主在 svc 边界记 prompt 事件。 */
-  obr::proc::prompt(home);
+  obr::oct::le64(prevAt(work), PromptColumns);
+  /* 提示符画完再发服务 35。退出码在服务号高 16 位，宿主这时已经能看见。 */
+  obr::proc::prompt(home, code);
 }

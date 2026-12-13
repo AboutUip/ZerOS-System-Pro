@@ -1,2 +1,11 @@
-/* 作业类内建给 run 分发用的入口。参数面同 bflow.mr。 */
+/* 作业类内建给 run 分发用的入口。参数面同 bflow.mr。
+   后台命令记在本壳的作业表里。jobs 列出它们。
+   fg 把指定作业拿回前台并等待。bg 看到还在跑的作业就说明已经在后台。 */
 deRfun bjWait(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long;
+deRfun bjJobs(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long;
+deRfun bjFg(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long;
+deRfun bjBg(long home, long bs, long state, long work, long out, long env, long envTmp, long body, long cmd, long command, long status, long* leaving): long;
+/* 把刚派生的外部命令记成一条后台作业。0 已记下，1 表满，2 没有内存。 */
+deRfun bjNote(long home, long work, long out, long first, long count, long pid0, long pid1, long pid2, long npids): long;
+/* 解析池。尾部 65536 位是作业表，由这里分配，run 的四槽解析区接在前面。 */
+deRfun bjPool(long home, long work): long;

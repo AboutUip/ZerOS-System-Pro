@@ -1,117 +1,209 @@
-/* POSIX.1-2017 sccs（utilities/sccs.html，SCCS 族前端）。选定子集：
-   sccs [-r] [-p path] [--] command [args...]
-   把 command 映射到 SCCS 工具并派生 /bin/<command>（admin/branch/check/clean/
-   cdc/comb/delta/edit/enter/get/info/istat/ldiff/log/prs/rmdel/sact/sccsdiff/
-   tell/unget/uncheck/val/valact/what）——本平台只提供 admin/get/delta/prs/
-   rmdel/sact/unget/val 八个；其余写 sccs: unknown command，退出 127。
-   路径口径：把 args 里不含 / 的操作数改写为 <path>/s.<name>（缺省 path=SCCS）；
-   -r 等价 -p .（当前目录找 s. 文件）。
-   command 缺失写 sccs: missing operand，退出 1。派生失败退出 127。
-   诊断英文 ASCII，描述符 2，前缀 sccs:。结束用服务 28。 */
+/* POSIX sccs。sccs [-r] [-d path] [-p path] [--] command [argument...]
+   本机命令只有 admin、get、delta、prs、rmdel、sact、unget、val。
+   其余写 sccs: unknown command，退出 127。派生失败退出 127。
+   -r 把 s 文件前缀收成 . 。-p 的前缀是下一项。-d 的目录是下一项，命令路径按字面接上。
+   不含 / 的操作数改写成 <前缀>/s.<名字>。以 - 开头且至少两个标量的参数原样透传。
+   不拆短旗标，不认 --name=value。单独一项 -- 之后命令和参数都是操作数。
+   库做不到、因此不用：obr.fs.piece 的 join 会丢掉 . ，-d . 必须仍是 ./command。
+   obr.proc.run 固定装到核心 4，和原来按 spawn 选核不同，派生仍走原来的参数窗。
+   其余 SCCS 子命令本机没有程序，不假装能跑。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 import binutil;
-import sccslib;
 
-deRfun knownCmd(long at, long len): long {
-  if (spanSame(at, len, "admin") == 1L) return 1L;
-  if (spanSame(at, len, "get") == 1L) return 1L;
-  if (spanSame(at, len, "delta") == 1L) return 1L;
-  if (spanSame(at, len, "prs") == 1L) return 1L;
-  if (spanSame(at, len, "rmdel") == 1L) return 1L;
-  if (spanSame(at, len, "sact") == 1L) return 1L;
-  if (spanSame(at, len, "unget") == 1L) return 1L;
-  if (spanSame(at, len, "val") == 1L) return 1L;
+deRfun take(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, (long)index);
+  } catch (fail missed) {
+    if (missed.code == (long)obr::args::Status::Missing) {
+      return "";
+    }
+    return "";
+  }
+}
+
+deRfun sayErr(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: sccs [-r] [-d path] [-p path] [--] command [argument...]\n");
+  obr::print::text(home, "-h, --help  print this help\n");
+  obr::print::text(home, "-d path     directory that holds the command\n");
+  obr::print::text(home, "-p path     prefix for s-files\n");
+  obr::print::text(home, "-r          use the current directory as the s-file prefix\n");
+  return stop(home, 0L);
+}
+
+deRfun known(string name): long {
+  if (name == "admin" || name == "get" || name == "delta" || name == "prs") {
+    return 1L;
+  }
+  if (name == "rmdel" || name == "sact" || name == "unget" || name == "val") {
+    return 1L;
+  }
   return 0L;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long pathBuf = obr::proc::alloc(home, 4096L * 8L);
-  long pathLen = putText(pathBuf, 0L, "SCCS");
+deRfun hasSlash(string text): long {
+  int count = length(text);
+  int index = 0;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "-r") == 1L) {
-      pathLen = putText(pathBuf, 0L, ".");
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "-p") == 1L) {
-      index = index + 1L;
-      if (index >= count) {
-        writeErr(home, "sccs: option requires an argument\n");
-        return finish(home, 1L);
-      }
-      pathLen = argLen(home, index);
-      obr::oct::copy(argPtr(home, index), pathBuf, pathLen);
-    } else {
-      break;
+    if (text[index] == '/') {
+      return 1L;
     }
-    index = index + 1L;
+    index = index + 1;
+  }
+  return 0L;
+}
+
+deRfun joinCmd(string prefix, string command): string {
+  int count = length(prefix);
+  if (count > 0 && prefix[count - 1] == '/') {
+    return prefix + command;
+  }
+  return prefix + "/" + command;
+}
+
+deRfun pushText(long home, string text): long {
+  long room = obr::text::span(text);
+  if (room < 0L || room > 8192L) {
+    return 1L;
+  }
+  long bits = 8L;
+  if (room > 0L) {
+    bits = room * 8L;
+  }
+  long buf = obr::proc::alloc(home, bits);
+  if (buf == 0L) {
+    return 1L;
+  }
+  long wrote = 0L;
+  if (room > 0L) {
+    wrote = obr::text::encode(buf, room, text);
+    if (wrote < 0L) {
+      return 1L;
+    }
+  }
+  return argsPush(home, buf, wrote);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  long ended = 0L;
+  string filePrefix = "SCCS";
+  string cmdPrefix = "/bin";
+  while (index < count && ended == 0L) {
+    string item = take(args, index);
+    if (item == "--") {
+      index = index + 1;
+      ended = 1L;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-r") {
+      filePrefix = ".";
+      index = index + 1;
+    } else if (item == "-p" || item == "-d") {
+      string flag = item;
+      index = index + 1;
+      if (index >= count) {
+        sayErr(home, "sccs: option requires an argument\n");
+        return stop(home, 1L);
+      }
+      string value = take(args, index);
+      if (flag == "-p") {
+        filePrefix = value;
+      } else {
+        cmdPrefix = value;
+      }
+      index = index + 1;
+    } else if (length(item) >= 2 && item[0] == '-') {
+      sayErr(home, "sccs: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      ended = 1L;
+    }
   }
   if (index >= count) {
-    writeErr(home, "sccs: missing operand\n");
-    return finish(home, 1L);
+    sayErr(home, "sccs: missing operand\n");
+    return stop(home, 1L);
   }
-  long cmdAt = argPtr(home, index);
-  long cmdLen = argLen(home, index);
-  if (knownCmd(cmdAt, cmdLen) == 0L) {
-    writeErr(home, "sccs: unknown command\n");
-    return finish(home, 127L);
+  string command = take(args, index);
+  if (known(command) == 0L) {
+    sayErr(home, "sccs: unknown command\n");
+    return stop(home, 127L);
   }
-  index = index + 1L;
-  /* 派生 /bin/<command>，改写操作数路径。 */
+  index = index + 1;
   long saved = obr::proc::alloc(home, 213248L);
-  long scratch = obr::proc::alloc(home, 65728L);
-  if (saved == 0L || scratch == 0L || saveWindow(home, saved) != 0L) {
-    writeErr(home, "sccs: out of memory\n");
-    return finish(home, 1L);
+  if (saved == 0L || saveWindow(home, saved) != 0L) {
+    sayErr(home, "sccs: out of memory\n");
+    return stop(home, 1L);
   }
-  /* /bin/<command> 先落 scratch：cmdAt 指向活窗口，argsBegin/argsPush 会冲掉它。 */
-  putText(scratch, 0L, "/bin/");
-  obr::oct::copy(cmdAt, scratch + 5L * 8L, cmdLen);
-  if (argsBegin(home, saved) != 0L || argsPush(home, scratch + 5L * 8L, cmdLen) != 0L) {
-    writeErr(home, "sccs: out of memory\n");
-    return finish(home, 1L);
+  if (argsBegin(home, saved) != 0L || pushText(home, command) != 0L) {
+    sayErr(home, "sccs: out of memory\n");
+    return stop(home, 1L);
   }
   long ok = 0L;
-  /* 操作数从 saved 副本读：argsBegin/argsPush 已在改写本任务窗口，
-     从活窗口读会拿到被清掉的长度（曾把 /home/perf/s.cc 截成 13 个八位组）。 */
-  long total = savedCount(saved);
-  while (index < total && ok == 0L) {
-    long at = savedArgPtr(saved, index);
-    long len = savedArgLen(saved, index);
-    if (len >= 2L && byteAt(at) == 45L) {
-      /* 选项透传。 */
-      ok = argsPush(home, at, len);
-    } else if (hasSlash(at, len) == 1L) {
-      ok = argsPush(home, at, len);
+  while (index < count && ok == 0L) {
+    string item = take(args, index);
+    if (length(item) >= 2 && item[0] == '-') {
+      ok = pushText(home, item);
+    } else if (hasSlash(item) == 1L) {
+      ok = pushText(home, item);
     } else {
-      /* <path>/s.<name> */
-      long g = obr::proc::alloc(home, 8192L * 8L);
-      obr::oct::copy(pathBuf, g, pathLen);
-      memory::storeOctet(47L, g + pathLen * 8L);
-      memory::storeOctet(115L, g + (pathLen + 1L) * 8L);
-      memory::storeOctet(46L, g + (pathLen + 2L) * 8L);
-      obr::oct::copy(at, g + (pathLen + 3L) * 8L, len);
-      ok = argsPush(home, g, pathLen + 3L + len);
+      ok = pushText(home, filePrefix + "/s." + item);
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (ok != 0L || argsDone(home) != 0L) {
-    writeErr(home, "sccs: out of memory\n");
-    return finish(home, 1L);
+    sayErr(home, "sccs: out of memory\n");
+    return stop(home, 1L);
   }
-  plant(home, scratch, 5L + cmdLen);
+  string program = joinCmd(cmdPrefix, command);
+  long pathAt = 0L;
+  long pathLen = 0L;
+  long room = obr::text::span(program);
+  if (room < 0L || room > 8192L) {
+    sayErr(home, "sccs: out of memory\n");
+    return stop(home, 1L);
+  }
+  long bits = 8L;
+  if (room > 0L) {
+    bits = room * 8L;
+  }
+  pathAt = obr::proc::alloc(home, bits);
+  if (pathAt == 0L) {
+    sayErr(home, "sccs: out of memory\n");
+    return stop(home, 1L);
+  }
+  pathLen = 0L;
+  if (room > 0L) {
+    pathLen = obr::text::encode(pathAt, room, program);
+    if (pathLen < 0L) {
+      sayErr(home, "sccs: out of memory\n");
+      return stop(home, 1L);
+    }
+  }
+  plant(home, pathAt, pathLen);
   if (obr::proc::spawn(home, 0L) != 0L) {
-    writeErr(home, "sccs: cannot execute\n");
-    return finish(home, 127L);
+    sayErr(home, "sccs: cannot execute\n");
+    return stop(home, 127L);
   }
   long pid = obr::proc::slot(home, 192L);
   obr::proc::wait(home, pid);
@@ -122,5 +214,5 @@ deRfun main(): int {
   if (code > 255L) {
     code = code % 256L;
   }
-  return finish(home, code);
+  return stop(home, code);
 }

@@ -1,0 +1,85 @@
+/* 只有 main。监听端只调用 stream::accept 和 stream::shut。
+   不调用 stream::read、stream::write、stream::refuse。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   九个结果字依次是 stream::accept(18888)、stream::accept(18896)、stream::accept(18904)、
+   stream::accept(18912)、stream::accept(18920)、stream::shut(0)、stream::shut(1)、
+   stream::shut(2)、stream::shut(3)。
+   先接受 18888。交回之后这条还不关。
+   再接受 18896。0 还占着时，下一只空槽是 1。这条也不关。
+   再接受 18904。0 和 1 都还占着时，下一只空槽是 2。这条也不关。
+   再接受 18912。0、1 和 2 都还占着时，下一只空槽是 3。
+   3 是第四只空槽。这四条都还不关。
+   再接受 18920。TcpSlots 是 4，四只槽都占着，tcpAlloc 失败，交回 -7。
+   这个 -7 是没有空槽。端口 18920 在 1 到 65535 里。
+   然后才 stream::shut(0)、stream::shut(1)、stream::shut(2)、stream::shut(3)。
+   九次都做完，九个结果字都留下。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long FirstPort = 18888L;
+const long SecondPort = 18896L;
+const long ThirdPort = 18904L;
+const long FourthPort = 18912L;
+const long FifthPort = 18920L;
+const long AcceptWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  *(long*)(Scratch + 448L) = -1L;
+  *(long*)(Scratch + 512L) = -1L;
+  *(long*)(Scratch + 576L) = -1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 128L) = second;
+  long third = stream::accept(ThirdPort, AcceptWait);
+  *(long*)(Scratch + 192L) = third;
+  long fourth = stream::accept(FourthPort, AcceptWait);
+  *(long*)(Scratch + 256L) = fourth;
+  long fifth = stream::accept(FifthPort, AcceptWait);
+  *(long*)(Scratch + 320L) = fifth;
+  long shutZero = stream::shut(0L);
+  *(long*)(Scratch + 384L) = shutZero;
+  long shutOne = stream::shut(1L);
+  *(long*)(Scratch + 448L) = shutOne;
+  long shutTwo = stream::shut(2L);
+  *(long*)(Scratch + 512L) = shutTwo;
+  long shutThree = stream::shut(3L);
+  *(long*)(Scratch + 576L) = shutThree;
+  if (first != 0L) {
+    return 1;
+  }
+  if (second != 1L) {
+    return 2;
+  }
+  if (third != 2L) {
+    return 3;
+  }
+  if (fourth != 3L) {
+    return 4;
+  }
+  if (fifth != -7L) {
+    return 5;
+  }
+  if (shutZero != 0L) {
+    return 6;
+  }
+  if (shutOne != 0L) {
+    return 7;
+  }
+  if (shutTwo != 0L) {
+    return 8;
+  }
+  if (shutThree != 0L) {
+    return 9;
+  }
+  return 0;
+}

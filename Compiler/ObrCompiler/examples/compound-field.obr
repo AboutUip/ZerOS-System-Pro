@@ -1,0 +1,10 @@
+/* 沙盒小例：偏移非零的结构体字段连续累加，期望 r0 = 42。 */
+struct Frame { long base; int used; }
+deRfun append(Frame* frame): void { frame.used += 1; }
+deRfun main(): int {
+  Frame frame;
+  frame.used = 40;
+  append(&frame);
+  append(&frame);
+  return frame.used;
+}

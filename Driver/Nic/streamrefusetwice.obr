@@ -1,0 +1,29 @@
+/* 只有 main。同一条监听端在同一个端口上连续两次 stream::refuse。
+   10.0.0.2 先 stream::refuse(18624, 500)。交回 0 之后再 stream::refuse(18624, 500)。
+   两次都交回 0 时 main 才返回 0。
+   这一拍不调用 stream::accept、stream::read、stream::write、stream::shut。
+   不在这里回答 ARP，也不解析 TCP。
+   结果留在位地址 100663296 之后的两个字，不是网卡窗口。
+   调用之前先写成 -1，避免没跑完时把空白当成 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long Port = 18624L;
+const long Wait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  long first = stream::refuse(Port, Wait);
+  *(long*)(Scratch + 64L) = first;
+  if (first != 0L) {
+    return 1;
+  }
+  long second = stream::refuse(Port, Wait);
+  *(long*)(Scratch + 128L) = second;
+  if (second != 0L) {
+    return 2;
+  }
+  return 0;
+}

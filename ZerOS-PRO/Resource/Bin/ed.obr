@@ -1,21 +1,27 @@
-/* POSIX.1-2017 ed（utilities/ed.html）。
-   从描述符 0 读命令。可选一个文件操作数：启动时读入该文件到缓冲。
-   没有文件操作数时从空缓冲开始。
+/* POSIX.1-2017 ed。从描述符 0 读命令。可选一个文件操作数：启动时读入该文件。
+   没有文件就从空缓冲开始。再多一个文件操作数写 ed: too many operands，退出 1。
+   一项一个参数。-p 的提示是下一项，不认 --prompt=text，也不把短旗标粘在一起。
+   -- 之后都是操作数。-h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 ed: invalid option，退出 1。
+   -p string 补上：已经有下一条命令时，处理之前把这段写到标准输出。空串不写。
+   标准输入没有下一字节时不写提示、也不再读。否则提示会粘在壳的提示符上，壳回不来。
+   做不到：-s。r 和 w 不写字节数，e 和 E 没有实现，没有可抑制的计数。
+   做不到：!。obr.proc.run 只按路径和参数数组启动，没有外壳命令行。
+   不做 e E g G H h l P V v z。碰到它们写 ed: ? unsupported。
    实现 a c d i p n w q Q s m t r j =。
-   地址：行号、.、$、逗号范围；缺省首地址为 1 或 .，缺省次地址为 $ 或 .，按命令语义。
-   s 用 / 定界，支持一次替换和尾部的 g（整行全部替换）。
-   BRE 支持普通字符、. * ^ $ [ ] [^ ] \\( \\)；替换里 \\1 到 \\9 和 &。
-   w 写文件；q 在已修改且未 w 时第一次只向描述符 2 写 ?，第二次 q 才退出 0；
-   Q 直接退出 0。错误向描述符 2 写 ed: ? 加短说明；仅当命令流以错误结束时退出 1。
-   不做 e E g G H h l P V v z 和 ! 子 shell。碰到它们写 ed: ? unsupported 并置错误结束。
-   行最长 8192 八位组。缓冲最多 65536 行。 */
+   地址：行号、.、$、逗号范围。s 用 / 定界，支持尾部的 g。
+   q 在已修改且未 w 时第一次只向描述符 2 写 ?，第二次 q 才退出 0。Q 直接退出 0。
+   仅当命令流以错误结束时退出 1。行最长 8192 八位组。缓冲最多 4096 行。
+   标准输出走 obr.sys.print。退出走 obr.proc.exit 的 once。
+   参数规则与 obr.env.args 相同。当前 obrc 对它的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
-import obr.text;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.atomic;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
 struct Ed {
   long home;
@@ -36,23 +42,48 @@ deRfun u8(long addr): long {
 }
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  int cursor = 0;
-  while (index < count) {
-    memory::storeOctet(text[cursor], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-    cursor = cursor + 1;
+  long room = obr::text::span(text);
+  if (room < 1L) {
+    return;
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  if (room > 4096L) {
+    room = 4096L;
+  }
+  long n = obr::text::encode(obr::proc::bytes(home), room, text);
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
   }
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun tail(array[string] args, int start): array[string] {
+  int count = length(args);
+  if (start < 0) {
+    start = 0;
+  }
+  if (start > count) {
+    start = count;
+  }
+  int n = count - start;
+  array[string] out = new array[string](n);
+  int index = 0;
+  while (index < n) {
+    out[index] = args[start + index];
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: ed [-p string] [--] [file]\n");
+  obr::print::text(home, "-p string  prompt written before each command\n");
+  obr::print::text(home, "-h, --help  show this help\n");
+  obr::print::text(home, "--  end of options\n");
+  obr::print::flush(home);
 }
 
 deRfun lineMax(): long {
@@ -60,7 +91,7 @@ deRfun lineMax(): long {
 }
 
 deRfun lineCap(): long {
-  return 65536L;
+  return 4096L;
 }
 
 deRfun edErr(Ed* ed, string msg): void {
@@ -71,8 +102,10 @@ deRfun edErr(Ed* ed, string msg): void {
 }
 
 deRfun plantPath(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  obr::atomic::store((volatile long*)obr::proc::path(home), count, obr::atomic::MemoryOrder::SeqCst);
+  if (count > 0L) {
+    obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  }
 }
 
 deRfun lineLen(Ed* ed, long index): long {
@@ -164,7 +197,7 @@ deRfun readFdLine(long home, long fd, long* buf, long* len, long* eof, long* fil
     if (bit == 10L) {
       break;
     }
-    memory::storeOctet(bit, *buf + filled * 8L);
+    obr::oct::put(*buf, filled, bit);
     filled = filled + 1L;
   }
   *len = filled;
@@ -242,6 +275,28 @@ deRfun writeOut(long home, long fd, long addr, long count): long {
   return 1L;
 }
 
+deRfun printDec(long home, long value): void {
+  if (value < 0L) {
+    value = 0L;
+  }
+  array[long] digits = new array[long](20);
+  int n = 0;
+  if (value == 0L) {
+    digits[0] = 48L;
+    n = 1;
+  } else {
+    while (value > 0L && n < 20) {
+      digits[n] = 48L + (value % 10L);
+      n = n + 1;
+      value = value / 10L;
+    }
+  }
+  while (n > 0) {
+    n = n - 1;
+    obr::print::byte(home, digits[n]);
+  }
+}
+
 deRfun printLine(Ed* ed, long index, long number): void {
   if (index < 0L || index >= ed.count) {
     return;
@@ -249,37 +304,14 @@ deRfun printLine(Ed* ed, long index, long number): void {
   long recLen = lineLen(ed, index);
   long recData = lineData(ed, index);
   if (number == 1L) {
-    long buf = obr::proc::bytes(ed.home);
-    long pos = 0L;
-    long val = index + 1L;
-    if (val == 0L) {
-      memory::storeOctet(48L, buf);
-      pos = 1L;
-    } else {
-      long digits = 0L;
-      long tmp = val;
-      while (tmp > 0L) {
-        digits = digits + 1L;
-        tmp = tmp / 10L;
-      }
-      tmp = val;
-      long at = digits;
-      while (at > 0L) {
-        at = at - 1L;
-        long d = tmp % 10L;
-        memory::storeOctet(48L + d, buf + at * 8L);
-        tmp = tmp / 10L;
-      }
-      pos = digits;
-    }
-    memory::storeOctet(9L, buf + pos * 8L);
-    pos = pos + 1L;
-    obr::proc::write(ed.home, 1L, 0L, pos);
+    printDec(ed.home, index + 1L);
+    obr::print::text(ed.home, "\t");
   }
-  writeOut(ed.home, 1L, recData, recLen);
-  long nl = 10L;
-  memory::storeOctet(nl, obr::proc::bytes(ed.home));
-  obr::proc::write(ed.home, 1L, 0L, 1L);
+  if (recLen > 0L) {
+    obr::print::out(ed.home, recData, recLen);
+  }
+  obr::print::byte(ed.home, 10L);
+  obr::print::flush(ed.home);
 }
 
 deRfun parseNum(long cmd, long len, long* pos, long* out): long {
@@ -519,7 +551,7 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
     long me = 0L;
     if (breMatch(recData, recLen, pos, pat, plen, &ms, &me) != 1L) {
       if (pos < recLen) {
-        memory::storeOctet(u8(recData + pos * 8L), buf + out * 8L);
+        obr::oct::put(buf, out, u8(recData + pos * 8L));
         out = out + 1L;
         pos = pos + 1L;
       } else {
@@ -532,7 +564,7 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
         if (rb == 38L) {
           long k = ms;
           while (k < me) {
-            memory::storeOctet(u8(recData + k * 8L), buf + out * 8L);
+            obr::oct::put(buf, out, u8(recData + k * 8L));
             out = out + 1L;
             k = k + 1L;
           }
@@ -542,18 +574,18 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
           if (dig >= 49L && dig <= 57L) {
             long k = ms;
             while (k < me) {
-              memory::storeOctet(u8(recData + k * 8L), buf + out * 8L);
+              obr::oct::put(buf, out, u8(recData + k * 8L));
               out = out + 1L;
               k = k + 1L;
             }
             ri = ri + 2L;
           } else {
-            memory::storeOctet(rb, buf + out * 8L);
+            obr::oct::put(buf, out, rb);
             out = out + 1L;
             ri = ri + 1L;
           }
         } else {
-          memory::storeOctet(rb, buf + out * 8L);
+          obr::oct::put(buf, out, rb);
           out = out + 1L;
           ri = ri + 1L;
         }
@@ -566,7 +598,7 @@ deRfun applySub(Ed* ed, long index, long pat, long plen, long rep, long rlen, lo
       pos = me;
       if (global == 0L) {
         while (pos < recLen) {
-          memory::storeOctet(u8(recData + pos * 8L), buf + out * 8L);
+          obr::oct::put(buf, out, u8(recData + pos * 8L));
           out = out + 1L;
           pos = pos + 1L;
         }
@@ -671,23 +703,9 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
   if (letter == 61L) {
     ed.cur = a1;
     printLine(ed, a1, 0L);
-    long buf = obr::proc::bytes(ed.home);
-    long val = a1 + 1L;
-    long digits = 0L;
-    long tmp = val;
-    while (tmp > 0L) {
-      digits = digits + 1L;
-      tmp = tmp / 10L;
-    }
-    tmp = val;
-    long at = digits;
-    while (at > 0L) {
-      at = at - 1L;
-      memory::storeOctet(48L + (tmp % 10L), buf + at * 8L);
-      tmp = tmp / 10L;
-    }
-    memory::storeOctet(10L, buf + digits * 8L);
-    obr::proc::write(ed.home, 1L, 0L, digits + 1L);
+    printDec(ed.home, a1 + 1L);
+    obr::print::text(ed.home, "\n");
+    obr::print::flush(ed.home);
     return 1L;
   }
   if (letter == 112L || letter == 110L) {
@@ -876,7 +894,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
     long blens = obr::proc::alloc(ed.home, cnt * 64L);
     long index = 0L;
     while (index < cnt) {
-      memory::store64(lineLen(ed, a1 + index), blens + index * 64L);
+      obr::atomic::store((volatile long*)(blens + index * 64L), lineLen(ed, a1 + index), obr::atomic::MemoryOrder::SeqCst);
       obr::oct::copy(lineData(ed, a1 + index), blocks + index * lineMax() * 8L, lineLen(ed, a1 + index));
       index = index + 1L;
     }
@@ -887,7 +905,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
     }
     index = 0L;
     while (index < cnt) {
-      long ln = memory::load64(blens + index * 64L);
+      long ln = obr::atomic::load((volatile long*)(blens + index * 64L), obr::atomic::MemoryOrder::SeqCst);
       long block = obr::proc::alloc(ed.home, ln * 8L);
       obr::oct::copy(blocks + index * lineMax() * 8L, block, ln);
       if (letter == 116L) {
@@ -932,7 +950,7 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
       obr::oct::copy(lineData(ed, index), buf + out * 8L, lineLen(ed, index));
       out = out + lineLen(ed, index);
       if (index < a2) {
-        memory::storeOctet(10L, buf + out * 8L);
+        obr::oct::put(buf, out, 10L);
         out = out + 1L;
       }
       index = index + 1L;
@@ -957,12 +975,44 @@ deRfun runCmd(Ed* ed, long cmd, long len): long {
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  string prompt = "";
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      usage(home);
+      return stop(0L);
+    } else if (item == "-p") {
+      index = index + 1;
+      if (index >= count) {
+        writeErr(home, "ed: option requires an argument\n");
+        return stop(1L);
+      }
+      prompt = args[index];
+      index = index + 1;
+    } else if (length(item) >= 1 && item[0] == '-') {
+      writeErr(home, "ed: invalid option\n");
+      return stop(1L);
+    } else {
+      ended = 1;
+    }
+  }
+  array[string] files = tail(args, index);
+  if (length(files) > 1) {
+    writeErr(home, "ed: too many operands\n");
+    return stop(1L);
+  }
   Ed ed;
   ed.home = home;
-  ed.lens = new array[long](65536);
-  ed.datas = new array[long](65536);
+  ed.lens = new array[long](4096);
+  ed.datas = new array[long](4096);
   ed.count = 0L;
   ed.cur = 0L;
   ed.dirty = 0L;
@@ -971,16 +1021,19 @@ deRfun main(): int {
   ed.hadErr = 0L;
   ed.fnameLen = 0L;
   ed.fname = 0L;
-  long index = 1L;
-  long argcVal = argc(home);
-  if (index < argcVal) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len >= 1L && u8(at) != 45L) {
-      if (loadFile(&ed, at, len) != 1L) {
-        edErr(&ed, "cannot open");
-      }
-      index = index + 1L;
+  if (length(files) == 1) {
+    long fileLen = 0L;
+    long raw = obr::proc::alloc(home, 8192L * 8L);
+    long n = -1L;
+    if (raw != 0L) {
+      n = obr::text::encode(raw, 8192L, files[0]);
+      fileLen = n;
+    }
+    if (raw == 0L || n < 0L || loadFile(&ed, raw, fileLen) != 1L) {
+      edErr(&ed, "cannot open");
+    }
+    if (raw != 0L) {
+      obr::proc::free(home, raw, 8192L * 8L);
     }
   }
   long cmdBuf = obr::proc::alloc(home, 4096L * 8L);
@@ -989,6 +1042,7 @@ deRfun main(): int {
   long cmdOff = 0L;
   while (eof == 0L) {
     cmdLen = 0L;
+    long prompted = 0L;
     while (cmdLen < 4096L) {
       if (obr::proc::read(home, 0L, cmdOff, 1L) != 0L) {
         eof = 1L;
@@ -1001,10 +1055,16 @@ deRfun main(): int {
       }
       cmdOff = cmdOff + n;
       long bit = u8(obr::proc::bytes(home));
+      /* 确认有命令之后才写 -p。先写会在没有输入时把提示粘到下一行壳提示符上。 */
+      if (prompted == 0L && length(prompt) > 0) {
+        obr::print::text(home, prompt);
+        obr::print::flush(home);
+        prompted = 1L;
+      }
       if (bit == 10L) {
         break;
       }
-      memory::storeOctet(bit, cmdBuf + cmdLen * 8L);
+      obr::oct::put(cmdBuf, cmdLen, bit);
       cmdLen = cmdLen + 1L;
     }
     if (cmdLen < 1L && eof == 1L) {
@@ -1013,16 +1073,14 @@ deRfun main(): int {
     long status = runCmd(&ed, cmdBuf, cmdLen);
     if (status == 2L) {
       if (ed.hadErr != 0L) {
-        return finish(home, 1L);
+        return stop(1L);
       }
-      return finish(home, 0L);
-    }
-    if (status == 0L) {
-      /* 继续 */
+      return stop(0L);
     }
   }
+  obr::print::flush(home);
   if (ed.hadErr != 0L) {
-    return finish(home, 1L);
+    return stop(1L);
   }
-  return finish(home, 0L);
+  return stop(0L);
 }

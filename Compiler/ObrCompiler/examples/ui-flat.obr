@@ -1,5 +1,5 @@
 /* 白圆角矩形放在 640×480 的正中，里面是带字距的 ENTER。返回 1。 */
-import obr.ui;
+import obr.draw.ui;
 
 deRfun main(): long {
   obr::ui::clear(0L, 255L);

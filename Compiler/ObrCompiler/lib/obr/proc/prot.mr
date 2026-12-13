@@ -1,0 +1,34 @@
+/* 开发者改一段地址的保护。这一片走系统调用 29，也就是内核表里的 Mprotect。
+   调用方写 place(address, length, mode)，不传 home，不 import obr.sys、obr.sys.os、obr.proc.proc 或 memory。
+   系统调用号 29 留在这一模块。实现调用 obr::sys::invoke(29, address, length, mode, 0, 0, 0)。
+   address、length、mode 原样送进去。调用前不检查这三个数。
+   内核分发器没有 Mprotect 的分支。Munmap 后面是 Brk。对不上已知号的调用在末尾返回 -38。
+   所以现在的真实路径交回 -38。这一片把 -38 收成 Unsupported，号码 143。
+   143 是新的，不复用 142。-38 不交回调用方。
+   交回 0 是成功，原样返回，不抛出。
+   其余每一个数，包括其他负数和任何正数，收成 Denied，号码 -1。
+   7 不是成功。不另加别的状态号。不把原来的号码交出去。
+   这一片不是整库升级。 */
+namespace obr {
+namespace prot {
+/* place 失败时调用方能看见的状态。这是这一片自己的枚举，不是内核交回的原号码。
+   Denied 是 -1。除 0 和 -38 以外的每一个交回，包括其他负数和任何正数，都收成这一个。
+   Unsupported 是 143，只对应内核交回的 -38。143 是这一片新的号码，不复用 142。
+   0 不是这个枚举里的状态。0 是成功返回，由 place 原样交回，不经过这里。
+   7 可以是内核交回的数，但不是成功，会收成 Denied。不把 7 留在这个枚举里。
+   不把 1 到 142 用来表示这两个状态。不把原来的号码交出去。不另加别的号码。
+   调用方把 fail.code 转成这个枚举，再用枚举名比较。 */
+enum Status : long {
+  Denied = -1,
+  Unsupported = 143
+}
+/* 改 address 起、长度为 length 的一段保护，方式是 mode。不收 home，也不收系统调用号。
+   走系统调用 29。address、length、mode 依次是前三个参数，后三个是 0。号码留在库里。
+   三个数原样送进去。调用前不检查。
+   内核分发器没有这条分支，未知号返回 -38。真实路径因此交回 -38。
+   交回 0 是成功，原样返回，不抛出。调用方不用 try 也能过去。
+   交回 -38 是 Unsupported，号码 143。-38 本身不交回调用方。
+   其余每一个数，包括其他负数和任何正数，是 Denied。7 走这一支。调用方用 try 接。 */
+@Fails deRfun place(long address, long length, long mode): long;
+}
+}

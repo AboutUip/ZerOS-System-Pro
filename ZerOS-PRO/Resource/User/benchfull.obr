@@ -1,4 +1,4 @@
-/* P2a Gate harness：null/getpid 1M + fork/exit/wait 10k。 */
+/* Gate harness：null/getpid 1M + fork/exit/wait 10k。 */
 import obr.sys;
 
 deRfun main(): int {

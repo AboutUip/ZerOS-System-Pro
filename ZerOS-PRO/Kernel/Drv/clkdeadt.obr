@@ -1,0 +1,218 @@
+/* 同一段里先写期限两个半字，再把偏移 24 写成 1，读偏移 28，看到 1 也不停，接着把偏移 24 写成 2，再读偏移 28。
+   读到 0 之后不停。然后把偏移 24 写成 3，再读偏移 28，再读两个半字。
+   低半字字节偏移是 ClkReg::DeadlineLo，也就是 40，写成 7。
+   高半字字节偏移是 ClkReg::DeadlineHi，也就是 44，写成 7。
+   这两次写完之前不读。
+   然后把 ClkReg::Command，也就是偏移 24，写成 1。
+   写成 1 之后先读 ClkReg::Status，也就是偏移 28。读到的原字写进 status。
+   这一字是 1 的时候不返回，也不把 1 当成这次调用的结果。
+   接着把偏移 24 写成 2。再读偏移 28，写进 follow。
+   这一字是 0 的时候也不返回。接着把偏移 24 写成 3。再读偏移 28，写进 after。
+   再读偏移 40 和 44。读到的原字写进调用方的另外两个指针。
+   调用方给出的 baseBit 必须等于 clk 公布的窗口位址。
+   对不上就返回 Closed：这五个字都不写，五个指针也不写，设备不被访问。
+   不写选核，不写模式字。不写别的偏移。
+   不给写成 1、写成 2、写成 3 的那三个字起名字。
+   不给模式起名字，也不给偏移 28 这一字里的位起名字。
+   不改已有的读函数。clkdeadtWrite 不调用 clkdeadq、clkdeadline、clkdeadp、clkdeads、clkdeadk、clkdeadlw、clkdeadhw、clkdeadc、clkstat。
+   main 只在核对时调用已经写好的读口。
+   位址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。
+
+   main 只跑这一次核对。读到 1 不作为 main 的返回值。读到 0 也不作为 main 的返回值。
+   写成 3 之后那个字是 2、两个半字仍是 7、选核和模式字仍是 0、刚过窗口返回 Closed 时，main 返回 0。
+   写成 3 之后那个字不是 2 时，main 返回读到的实际数字。这里不改设备，也不改已有函数。
+   核对用的是已经写好的读口，这里不改它们。
+
+   1. 写口
+   2. 偏移 24 写成 1、2、3 之后的三次读
+   3. 普通内存里的回读槽
+   4. 入口 */
+import clk;
+import clkdeadt;
+import clksel;
+import clkmode;
+import clkstat;
+import clkdeadlo;
+import clkdeadhi;
+import memory;
+
+/* 一次写下 32 位。int 一次 32 位；用 long 去写会变成 64 位，设备直接拒绝。
+   value 先与 ClkHalf::Mask 相与，留下低 32 位。掩码用在这次要写的值上，不再次访问寄存器。
+   写完不读这一格。 */
+private deRfun clkdeadtPut(long bit, long value): void {
+  long word = value & (long)ClkHalf::Mask;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)word;
+}
+
+/* 一次读出 32 位。读出的 int 按符号扩成 long。ClkHalf::Mask 留下低 32 位。
+   掩码用在这次已经读出的值上，不再次访问寄存器。 */
+private deRfun clkdeadtGet(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+/* (1) 位址不是公布的窗口就关闭。
+       比较在写之前完成，所以刚过窗口时设备不会被访问，五个指针保持调用前的值。
+   (2) 先写偏移 40 的 7，再写偏移 44 的 7。这两次中间不读。
+   (3) 然后写偏移 24 的 1。到这次写完之前仍然不读。
+   (4) 紧接着读偏移 28。这一字原样留下，包括 1 和 0。不解释这一字里的位。
+       读到 1 也不返回。返回值留到最后，而且是 ClkResult，不是这一字。
+   (5) 接着把偏移 24 写成 2。不写选核，不写模式字。再读偏移 28。读到 0 也不返回。
+   (6) 接着把偏移 24 写成 3。再读偏移 28。这一字原样留下，不解释里面的位。
+   (7) 再读偏移 40，再读偏移 44。
+   (8) 五个原字写进调用方的指针，返回 Ok。
+       0 也写回去：它是读到的字，不是没有读到。 */
+deRfun clkdeadtWrite(long baseBit, long* status, long* follow, long* after, long* lo, long* hi): long {
+  long want = (long)ClkMmio::BarBase;
+  if (baseBit != want) {
+    return (long)ClkResult::Closed;
+  }
+  long step = (long)ClkMmio::Octet;
+  long loBit = baseBit + (long)ClkReg::DeadlineLo * step;
+  long hiBit = baseBit + (long)ClkReg::DeadlineHi * step;
+  long cmdBit = baseBit + (long)ClkReg::Command * step;
+  long statusBit = baseBit + (long)ClkReg::Status * step;
+  clkdeadtPut(loBit, 7L);
+  clkdeadtPut(hiBit, 7L);
+  clkdeadtPut(cmdBit, 1L);
+  *status = clkdeadtGet(statusBit);
+  clkdeadtPut(cmdBit, 2L);
+  *follow = clkdeadtGet(statusBit);
+  clkdeadtPut(cmdBit, 3L);
+  *after = clkdeadtGet(statusBit);
+  *lo = clkdeadtGet(loBit);
+  *hi = clkdeadtGet(hiBit);
+  return (long)ClkResult::Ok;
+}
+
+/* 宿主从这些位址读回 main 看到的原字。
+   相邻隔 64 位。都在时钟窗外面，不占寄存器。 */
+enum ClkDeadtKeep: long {
+  Call = 630130000L,
+  Status = 630130064L,
+  Follow = 630130128L,
+  After = 630130192L,
+  Lo = 630130256L,
+  Hi = 630130320L,
+  Sel = 630130384L,
+  SelCall = 630130448L,
+  Mode = 630130512L,
+  ModeCall = 630130576L,
+  PastCall = 630130640L,
+  PastStatus = 630130704L,
+  PastFollow = 630130768L,
+  PastAfter = 630130832L,
+  PastLo = 630130896L,
+  PastHi = 630130960L,
+  Stat = 630131024L,
+  StatCall = 630131088L,
+  LoAgain = 630131152L,
+  LoCall = 630131216L,
+  HiAgain = 630131280L,
+  HiCall = 630131344L,
+  PastBase = 630131408L
+}
+
+/* (1) 在公布的窗口上走 clkdeadtWrite。写成 1 之后的那一个字留在 status。
+   (2) 这个字是 1 时不返回。main 的返回值不因此变成 1。
+   (3) 写成 2 之后的那一个字留在 follow。不是 0 时，main 才返回这个实际数字。
+   (4) 写成 3 之后的那一个字留在 after。不是 2 时，main 返回这个实际数字。
+   (5) 两个半字应仍是 7。选核和模式字应仍是 0。这两次只读，不写。
+   (6) 刚过窗口是公布基址再加 64 个八位组。每个八位组 8 位，所以位址加 512。
+       这次应返回 Closed，五个指针保持调用前的 9，设备不被访问，也不写。
+   (7) 再读一次偏移 28，再读两个半字。用的是已经写好的读口。
+       写成 3 之后这一字还在，所以这次读到的仍应是 2。
+   (8) 上面都对上时返回 0。 */
+deRfun main(): int {
+  long base = (long)ClkMmio::BarBase;
+  long status = 9L;
+  long follow = 9L;
+  long after = 9L;
+  long lo = 9L;
+  long hi = 9L;
+  long call = clkdeadtWrite(base, &status, &follow, &after, &lo, &hi);
+  memory::store64(call, (long)ClkDeadtKeep::Call);
+  memory::store64(status, (long)ClkDeadtKeep::Status);
+  memory::store64(follow, (long)ClkDeadtKeep::Follow);
+  memory::store64(after, (long)ClkDeadtKeep::After);
+  memory::store64(lo, (long)ClkDeadtKeep::Lo);
+  memory::store64(hi, (long)ClkDeadtKeep::Hi);
+  long sel = 9L;
+  long selCall = clkselRead(base, &sel);
+  memory::store64(sel, (long)ClkDeadtKeep::Sel);
+  memory::store64(selCall, (long)ClkDeadtKeep::SelCall);
+  long modeWord = 9L;
+  long modeCall = clkmodeRead(base, &modeWord);
+  memory::store64(modeWord, (long)ClkDeadtKeep::Mode);
+  memory::store64(modeCall, (long)ClkDeadtKeep::ModeCall);
+  long pastStatus = 9L;
+  long pastFollow = 9L;
+  long pastAfter = 9L;
+  long pastLo = 9L;
+  long pastHi = 9L;
+  long pastBase = base + 512L;
+  memory::store64(pastBase, (long)ClkDeadtKeep::PastBase);
+  long pastCall = clkdeadtWrite(pastBase, &pastStatus, &pastFollow, &pastAfter, &pastLo, &pastHi);
+  memory::store64(pastCall, (long)ClkDeadtKeep::PastCall);
+  memory::store64(pastStatus, (long)ClkDeadtKeep::PastStatus);
+  memory::store64(pastFollow, (long)ClkDeadtKeep::PastFollow);
+  memory::store64(pastAfter, (long)ClkDeadtKeep::PastAfter);
+  memory::store64(pastLo, (long)ClkDeadtKeep::PastLo);
+  memory::store64(pastHi, (long)ClkDeadtKeep::PastHi);
+  long stat = 9L;
+  long statCall = clkstatRead(&stat);
+  memory::store64(stat, (long)ClkDeadtKeep::Stat);
+  memory::store64(statCall, (long)ClkDeadtKeep::StatCall);
+  long loAgain = 9L;
+  long loCall = clkdeadloRead(base, &loAgain);
+  memory::store64(loAgain, (long)ClkDeadtKeep::LoAgain);
+  memory::store64(loCall, (long)ClkDeadtKeep::LoCall);
+  long hiAgain = 9L;
+  long hiCall = clkdeadhiRead(base, &hiAgain);
+  memory::store64(hiAgain, (long)ClkDeadtKeep::HiAgain);
+  memory::store64(hiCall, (long)ClkDeadtKeep::HiCall);
+  if (call != 0L) {
+    return (int)call;
+  }
+  /* 读到 1 不从这里返回。只有不是 1，才把实际数字交出去。 */
+  if (status != 1L) {
+    return (int)status;
+  }
+  if (follow != 0L) {
+    return (int)follow;
+  }
+  /* 写成 3 之后不是 2，就把读到的实际数字交出去。不改设备。 */
+  if (after != 2L) {
+    return (int)after;
+  }
+  if (lo != 7L || hi != 7L) {
+    return 3;
+  }
+  if (selCall != 0L || sel != 0L) {
+    return 4;
+  }
+  if (modeCall != 0L || modeWord != 0L) {
+    return 5;
+  }
+  if (pastStatus != 9L || pastFollow != 9L || pastAfter != 9L || pastLo != 9L || pastHi != 9L) {
+    return 6;
+  }
+  if (pastCall != (long)ClkResult::Closed) {
+    if (pastCall != 0L) {
+      return (int)pastCall;
+    }
+    return 6;
+  }
+  if (statCall != 0L || loCall != 0L || hiCall != 0L) {
+    return 7;
+  }
+  if (stat != 2L) {
+    return (int)stat;
+  }
+  if (loAgain != 7L || hiAgain != 7L) {
+    return 8;
+  }
+  return 0;
+}

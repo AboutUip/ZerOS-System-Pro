@@ -1,105 +1,174 @@
-/* POSIX.1-2017 renice（utilities/renice.html）。
-   两种形式都完整解析：
-   renice -n increment [-p pid...] [-g pgrp...] [-u user...]
-   renice priority [pid...]（XSI 旧形式）
-   increment 与 priority 是 -20 到 20 的十进制整数；pid、pgrp、user 是正十进制。
-   -p -g -u 后面跟一个或多个值，直到下一个选项为止。
-   参数缺失或不合法写 renice: invalid argument，退出 1。
-   本内核没有调度优先级接口（服务 2 到 40 里没有改优先级的调用），无法调整。
-   完整处理完参数后写
-   renice: scheduling priority cannot be changed on this platform，退出 1。
-   不假装成功。诊断英文 ASCII，前缀 renice:。结束用服务 28。 */
+/* renice。解析两种形式，但不改调度优先级。
+   用法：renice [-n increment] [-p pid...] [-g pgrp...] [-u user...]
+         renice priority pid...
+   一项一个参数。不把短旗标粘成一串，不认 --name=value。值是下一项。下标 0 是程序名。
+   -h 与 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写到标准错误：renice: invalid option，然后退出 1。
+   increment 与 priority 是 -20 到 20。-p、-g、-u 后面的值直到下一个旗标，必须是非负整数。
+   旧形式的 pid 必须是正整数，而且至少有一个。-- 之后若还有项，是 too many operands。
+   参数不合法写 renice: invalid argument。
+   库做不到、这里不假装：
+   obr.proc 没有改调度优先级的调用。obr.proc.limit 是资源上限，不是 nice。
+   参数都合法之后仍写 renice: scheduling priority cannot be changed on this platform，退出 1。
+   没有能补上的旗标。 */
+#VERSION 2
 #DYN
-import obr.proc;
-import arg;
-import binutil;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.env.args;
+import obr.text.num;
+import obr.text.text;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  if (index >= count) {
-    writeErr(home, "renice: invalid argument\n");
-    return finish(home, 1L);
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int n = total - at;
+    if (n > 512) {
+      n = 512;
+    }
+    string piece = text.sub(at, n);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + n;
   }
-  long first = argPtr(home, 1L);
-  long firstLen = argLen(home, 1L);
-  long priority = 0L;
-  if (spanSame(first, firstLen, "-n") == 1L) {
-    index = 2L;
-    if (index >= count) {
-      writeErr(home, "renice: invalid argument\n");
-      return finish(home, 1L);
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: renice [-n increment] [-p pid...] [-g pgrp...] [-u user...] [-h] [--help]\n");
+  obr::print::text(home, "usage: renice priority pid...\n");
+  return stop(home, 0L);
+}
+
+deRfun badOpt(long home): int {
+  err(home, "renice: invalid option\n");
+  return stop(home, 1L);
+}
+
+deRfun badArg(long home): int {
+  err(home, "renice: invalid argument\n");
+  return stop(home, 1L);
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return "";
     }
-    long ok = spanNum(argPtr(home, index), argLen(home, index), &priority);
-    if (ok != 0L || priority < -20L || priority > 20L) {
-      writeErr(home, "renice: invalid argument\n");
-      return finish(home, 1L);
+  }
+  return "";
+}
+
+deRfun parseNum(string text, long* slot): long {
+  try {
+    *slot = obr::num::parse(text);
+    return 0L;
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == code) {
+      return 1L;
     }
-    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  if (count < 2) {
+    return badArg(home);
+  }
+  string first = argAt(args, 1L);
+  if (first == "-h" || first == "--help") {
+    return usage(home);
+  }
+  if (first == "-n") {
+    if (count < 3) {
+      return badArg(home);
+    }
+    long priority = 0L;
+    if (parseNum(argAt(args, 2L), &priority) != 0L || priority < -20L || priority > 20L) {
+      return badArg(home);
+    }
+    int index = 3;
     long targets = 0L;
-    long endOptions = 0L;
-    while (index < count && endOptions == 0L) {
-      long at = argPtr(home, index);
-      long len = argLen(home, index);
-      if (len == 2L && spanSame(at, len, "--") == 1L) {
-        endOptions = 1L;
-        index = index + 1L;
-      } else if (len == 2L && (spanSame(at, len, "-p") == 1L || spanSame(at, len, "-g") == 1L || spanSame(at, len, "-u") == 1L)) {
-        index = index + 1L;
+    long ended = 0L;
+    while (index < count && ended == 0L) {
+      string item = argAt(args, (long)index);
+      if (item == "--") {
+        ended = 1L;
+        index = index + 1;
+      } else if (item == "-h" || item == "--help") {
+        return usage(home);
+      } else if (item == "-p" || item == "-g" || item == "-u") {
+        index = index + 1;
         long seen = 0L;
         while (index < count) {
-          long valueAt = argPtr(home, index);
-          long valueLen = argLen(home, index);
-          if (valueLen >= 2L && byteAt(valueAt) == 45L) {
+          string value = argAt(args, (long)index);
+          if (length(value) >= 2 && value[0] == '-') {
             break;
           }
-          long value = 0L;
-          if (spanNum(valueAt, valueLen, &value) != 0L || value < 0L) {
-            writeErr(home, "renice: invalid argument\n");
-            return finish(home, 1L);
+          long number = 0L;
+          if (parseNum(value, &number) != 0L || number < 0L) {
+            return badArg(home);
           }
           seen = seen + 1L;
           targets = targets + 1L;
-          index = index + 1L;
+          index = index + 1;
         }
         if (seen == 0L) {
-          writeErr(home, "renice: invalid argument\n");
-          return finish(home, 1L);
+          return badArg(home);
         }
       } else {
-        writeErr(home, "renice: invalid option\n");
-        return finish(home, 1L);
+        return badOpt(home);
       }
     }
     if (targets == 0L) {
-      writeErr(home, "renice: invalid argument\n");
-      return finish(home, 1L);
+      return badArg(home);
     }
-    while (index < count) {
-      writeErr(home, "renice: too many operands\n");
-      return finish(home, 1L);
+    if (index < count) {
+      err(home, "renice: too many operands\n");
+      return stop(home, 1L);
     }
+  } else if (length(first) > 0 && first[0] == '-') {
+    return badOpt(home);
   } else {
-    long ok = spanNum(first, firstLen, &priority);
-    if (ok != 0L || priority < -20L || priority > 20L) {
-      writeErr(home, "renice: invalid argument\n");
-      return finish(home, 1L);
+    long priority = 0L;
+    if (parseNum(first, &priority) != 0L || priority < -20L || priority > 20L) {
+      return badArg(home);
     }
-    index = 2L;
+    if (count < 3) {
+      return badArg(home);
+    }
+    int index = 2;
     while (index < count) {
-      long pid = 0L;
-      if (spanNum(argPtr(home, index), argLen(home, index), &pid) != 0L || pid < 1L) {
-        writeErr(home, "renice: invalid argument\n");
-        return finish(home, 1L);
+      string item = argAt(args, (long)index);
+      if (item == "-h" || item == "--help") {
+        return usage(home);
       }
-      index = index + 1L;
-    }
-    if (count < 3L) {
-      writeErr(home, "renice: invalid argument\n");
-      return finish(home, 1L);
+      if (length(item) > 0 && item[0] == '-') {
+        return badOpt(home);
+      }
+      long pid = 0L;
+      if (parseNum(item, &pid) != 0L || pid < 1L) {
+        return badArg(home);
+      }
+      index = index + 1;
     }
   }
-  writeErr(home, "renice: scheduling priority cannot be changed on this platform\n");
-  return finish(home, 1L);
+  err(home, "renice: scheduling priority cannot be changed on this platform\n");
+  return stop(home, 1L);
 }

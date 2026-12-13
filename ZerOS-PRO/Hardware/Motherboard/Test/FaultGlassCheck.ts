@@ -91,6 +91,29 @@ export namespace ZerOS {
         }
       }
 
+      /** 每个 gpu.text 前面的四个 place 就是外框。文字节点不能伸出这一帧。 */
+      function assertTextInside(lines: readonly string[], width: number, height: number): void {
+        for (let index = 0; index < lines.length; index += 1) {
+          if (!(lines[index] ?? "").startsWith("gpu.text")) {
+            continue;
+          }
+          const x = /^place r1, (\d+)$/.exec(lines[index - 4] ?? "");
+          const y = /^place r2, (\d+)$/.exec(lines[index - 3] ?? "");
+          const w = /^place r3, (\d+)$/.exec(lines[index - 2] ?? "");
+          const h = /^place r4, (\d+)$/.exec(lines[index - 1] ?? "");
+          if (x === null || y === null || w === null || h === null) {
+            fail("a text node was not placed");
+          }
+          const left = Number(x[1] ?? "0");
+          const top = Number(y[1] ?? "0");
+          const wide = Number(w[1] ?? "0");
+          const high = Number(h[1] ?? "0");
+          if (left < 0 || top < 0 || wide < 8 || high < 8 || left + wide > width || top + high > height) {
+            fail(`a text node was placed outside the ${String(width)} by ${String(height)} frame`);
+          }
+        }
+      }
+
       /**
        * 通电前的失败帧和调试入口核对。
        * 调试开关两种取值都要能过：关闭时全局没有入口，打开时入口在，且运行仍受文本限制。
@@ -111,6 +134,11 @@ export namespace ZerOS {
         if (!lines.includes("gpu.present") || !lines.includes("halt") || !lines.includes("place r5, 0") || !lines.includes("place r1, 16777215")) {
           fail("the fault frame is missing the clear, the white ink, or the present");
         }
+        const backgroundWrites = lines.filter((line) => line.startsWith("gpu.box r6, ")).length;
+        if (backgroundWrites !== 2) {
+          fail("a decoration overwrote the background box register");
+        }
+        assertTextInside(lines, 640, 480);
         const blocks = painted(lines);
         const expected = [
           "ERROR",
@@ -119,23 +147,48 @@ export namespace ZerOS {
           "CORE 2",
           "AT 40 schedule",
           "SITE Bios.obr:15 loading",
+          "TIME -",
           "schedule found no program",
+          "STACK TRACE (5 FRAMES)",
           "STACK at boot",
           "STACK at main",
           "STACK at third",
           "STACK at fourth",
+          "STACK at fifth",
+          "The guest stopped at instruction 40 in schedule.",
+          "The fault was reported by CPU core 2.",
+          "The source location is Bios.obr:15 loading.",
+          "The guest is halted and will not run again until the machine is reset.",
         ];
-        if (blocks.length !== expected.length) {
-          fail(`the fault frame has ${String(blocks.length)} text blocks`);
-        }
-        for (let index = 0; index < expected.length; index += 1) {
-          if (blocks[index] !== expected[index]) {
-            fail(`fault frame block ${String(index)} was ${blocks[index] ?? ""}`);
+        for (const text of expected) {
+          if (!blocks.includes(text)) {
+            fail(`the fault frame is missing ${text}`);
           }
+        }
+        for (let index = 0; index < blocks.length; index += 1) {
           assertAscii(blocks[index] ?? "", `block ${String(index)}`);
         }
         if (blocks.some((block) => block.includes("HALT"))) {
           fail("the fault frame still says HALT");
+        }
+        const roomy = errorPicture(sample, 1280, 800);
+        assertTextInside(roomy, 1280, 800);
+        if (!roomy.includes("place r3, 1280") || !roomy.includes("place r4, 800")) {
+          fail("the fault frame ignored the page size");
+        }
+        const roomyBlocks = painted(roomy);
+        const detailed = [
+          "STACK TRACE (5 FRAMES)",
+          "STACK at fifth",
+          "FAULT RECORD FIELDS",
+          "These are the failure fields carried by this fault record.",
+          "STACK lists every host frame captured for this fault.",
+          "END OF FAULT RECORD. RESET THE MACHINE TO START AGAIN.",
+        ];
+        for (const text of detailed) {
+          if (!roomyBlocks.includes(text)) {
+            fail(`the detailed fault frame is missing ${text}`);
+          }
         }
         const unnamed = faultFromWire({
           message: "x",
@@ -148,8 +201,19 @@ export namespace ZerOS {
           window: true,
         });
         const unnamedBlocks = painted(errorPicture(unnamed));
-        if (unnamedBlocks[3] !== "CORE -" || unnamedBlocks[4] !== "AT 0" || unnamedBlocks[5] !== "SITE -") {
-          fail("a fault without a core or an op was not labeled");
+        const unnamedExpected = [
+          "CORE -",
+          "AT 0",
+          "SITE -",
+          "TIME -",
+          "The guest stopped at instruction 0.",
+          "No guest core was attached to this fault.",
+          "No source location was recorded for this fault.",
+        ];
+        for (const text of unnamedExpected) {
+          if (!unnamedBlocks.includes(text)) {
+            fail(`a fault without a core or an op is missing ${text}`);
+          }
         }
         const aligned = faultFromText(
           "[ZerOS.Hardware.Motherboard.MemoryChannel] 宽度大于 1 时地址必须对齐到八位组",
@@ -162,6 +226,9 @@ export namespace ZerOS {
           fail("a non-ASCII memory fault was not rewritten in English");
         }
         const alignedBlocks = painted(errorPicture(aligned));
+        if (!alignedBlocks.includes(aligned.Text)) {
+          fail("a non-ASCII memory fault lost its explanation");
+        }
         for (const block of alignedBlocks) {
           assertAscii(block, "aligned fault");
         }
@@ -176,7 +243,7 @@ export namespace ZerOS {
             site: "-",
             window: true,
           })));
-          if (frame[0] !== "ERROR" || frame[1] !== `CODE ${String(code)}`) {
+          if (!frame.includes("ERROR") || !frame.includes(`CODE ${String(code)}`)) {
             fail(`code ${String(code)} was not drawn`);
           }
         }
@@ -192,8 +259,8 @@ export namespace ZerOS {
             site: "-",
             window: source !== 3,
           })));
-          if (frame[2] !== `SRC ${String(source)} ${name}`) {
-            fail(`source ${String(source)} was drawn as ${frame[2] ?? ""}`);
+          if (!frame.includes(`SRC ${String(source)} ${name}`)) {
+            fail(`source ${String(source)} was not drawn`);
           }
         }
         const cafe = faultFromText("caf\u00e9", 0, 0, "", "");
@@ -204,15 +271,19 @@ export namespace ZerOS {
           fail("an empty explanation was dropped");
         }
         const longText = "a".repeat(300);
-        if (faultFromText(longText, 0, 0, "", "").Text.length !== 240) {
+        const long = faultFromText(longText, 0, 0, "", "");
+        if (long.Text.length !== 240) {
           fail("the explanation was not kept to 240 characters");
         }
-        const wide = painted(errorPicture(faultFromText("b".repeat(90), 0, 1, "halt", "")));
-        const body = wide[6] ?? "";
-        if (body.length !== 90) {
+        if (!painted(errorPicture(long, 640, 480)).includes(long.Text)) {
+          fail("a long explanation was truncated on the fault frame");
+        }
+        const wideRecord = faultFromText("b".repeat(90), 0, 1, "halt", "");
+        if (!painted(errorPicture(wideRecord)).includes(wideRecord.Text)) {
           fail("a wrapped explanation was clipped");
         }
         const published = errorPicture(sample, 1024, 768);
+        assertTextInside(published, 1024, 768);
         if (!published.includes("place r3, 1024") || !published.includes("place r4, 768")) {
           fail("the fault frame ignored the published size");
         }
@@ -227,10 +298,42 @@ export namespace ZerOS {
           stack: ["at fail (http://localhost:5173/@fs/workspace/ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts?t=1:20:3)"],
           window: true,
         });
-        const crowdedBlocks = painted(errorPicture(crowded, 640, 480));
-        const stack = crowdedBlocks.find((block) => block.startsWith("STACK "));
-        if (stack === undefined || stack.length > 78 || stack.includes("http://") || !stack.includes("CpuRuntime.ts:20")) {
-          fail("a long stack frame was not shortened to the frame");
+        const crowdedLines = errorPicture(crowded, 640, 480);
+        assertTextInside(crowdedLines, 640, 480);
+        const crowdedBlocks = painted(crowdedLines);
+        const stack = `STACK ${crowded.Stack[0] ?? ""}`;
+        if (!crowdedBlocks.includes(stack)) {
+          fail("a long stack frame was shortened or dropped");
+        }
+        if (stack.length <= 76) {
+          fail("the long stack sample did not need wrapping");
+        }
+        const guest = faultFromWire({
+          message: "guest stack sample",
+          code: 4,
+          source: 1,
+          core: 0,
+          index: 7,
+          op: "halt",
+          site: "-",
+          stack: ["at boot"],
+          guestStack: ["at guest main", "at guest helper"],
+          window: true,
+          at: 1234,
+        });
+        const guestLines = errorPicture(guest, 1280, 800);
+        assertTextInside(guestLines, 1280, 800);
+        const guestBlocks = painted(guestLines);
+        const guestExpected = [
+          "TIME 1234 us",
+          "GUEST STACK (2 FRAMES)",
+          "GUEST at guest main",
+          "GUEST at guest helper",
+        ];
+        for (const text of guestExpected) {
+          if (!guestBlocks.includes(text)) {
+            fail(`the guest stack fault frame is missing ${text}`);
+          }
         }
         const gpu = faultFromText("gpu command failed", 0, 3, "gpu.present", "");
         if (gpu.Code !== 10 || gpu.Source !== 3 || gpu.Window) {
@@ -312,7 +415,7 @@ export namespace ZerOS {
           report: () => "trace report",
           dump: () => [],
           clear: () => undefined,
-          status: () => ({ Records: 0, Pending: 0, Dropped: 0, Prompts: 0 }),
+          status: () => ({ Records: 0, Pending: 0, Dropped: 0, Prompts: 0, Status: 0 }),
         });
         if ("ZerOSDebug" in quiet) {
           fail("the debug surface was installed while disabled");
@@ -327,7 +430,7 @@ export namespace ZerOS {
           report: () => "trace report",
           dump: () => [],
           clear: () => undefined,
-          status: () => ({ Records: 0, Pending: 0, Dropped: 0, Prompts: 0 }),
+          status: () => ({ Records: 0, Pending: 0, Dropped: 0, Prompts: 0, Status: 0 }),
         });
         const surface = loud as {
           ZerOSDebug?: {

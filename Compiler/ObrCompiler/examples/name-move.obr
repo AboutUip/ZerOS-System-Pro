@@ -1,0 +1,86 @@
+/* 开发者重命名一个普通文件。
+   沙盒替身从普通文件 "/tmp/note" 开始，节点号是 300。六次调用按这个顺序，结果必须是：
+   move("/tmp/note", "/tmp/gone") 成功。文件现在是 "/tmp/gone"。
+   move("/tmp/note", "/tmp/x") 是 Missing，号码 96。替身交回 -2。
+   move("/bin/echo", "/tmp/echo") 是 Denied，号码 -1。替身交回 -1。"/bin/echo" 是节点 2。
+   move("/tmp/gone", "") 是 Argument，号码 97。替身交回 -22。文件仍是 "/tmp/gone"。
+   move("/tmp/gone", "a/b") 是 Argument，号码 97。替身交回 -22。文件仍是 "/tmp/gone"。
+   move("/tmp/gone", "/tmp/gone") 是 Exists，号码 95。替身交回 -17。文件仍是 "/tmp/gone"。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.fs.name。六次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/name-move.obr examples/name-move-host.obr lib/obr/fs/name.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o name-move
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/name-move.obr lib/obr/fs/name.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o name-move-link */
+#VERSION 2
+import obr.fs.name;
+
+deRfun main(): int {
+  /* 第一次把 "/tmp/note" 改成 "/tmp/gone"。必须成功，不抛。 */
+  try {
+    obr::name::move("/tmp/note", "/tmp/gone");
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次旧路径已经不在。必须是 Missing，号码 96。 */
+  try {
+    obr::name::move("/tmp/note", "/tmp/x");
+    return 2;
+  } catch (fail missing) {
+    var[obr::name::Status] missingStatus = (obr::name::Status)missing.code;
+    if (missingStatus != obr::name::Status::Missing) {
+      return 3;
+    }
+  }
+  /* 第三次 "/bin/echo" 的节点号是 2，低于 300。必须是 Denied，号码 -1。 */
+  try {
+    obr::name::move("/bin/echo", "/tmp/echo");
+    return 4;
+  } catch (fail denied) {
+    var[obr::name::Status] deniedStatus = (obr::name::Status)denied.code;
+    if (deniedStatus != obr::name::Status::Denied) {
+      return 5;
+    }
+  }
+  /* 第四次新路径是空的。必须是 Argument，号码 97。文件仍是 "/tmp/gone"。 */
+  try {
+    obr::name::move("/tmp/gone", "");
+    return 6;
+  } catch (fail emptyName) {
+    var[obr::name::Status] emptyStatus = (obr::name::Status)emptyName.code;
+    if (emptyStatus != obr::name::Status::Argument) {
+      return 7;
+    }
+  }
+  /* 第五次新路径是相对的，并且里面有斜线。必须是 Argument，号码 97。文件仍是 "/tmp/gone"。 */
+  try {
+    obr::name::move("/tmp/gone", "a/b");
+    return 8;
+  } catch (fail slashed) {
+    var[obr::name::Status] slashedStatus = (obr::name::Status)slashed.code;
+    if (slashedStatus != obr::name::Status::Argument) {
+      return 9;
+    }
+  }
+  /* 第六次新路径就是文件现在的路径。必须是 Exists，号码 95。文件不拆下来。 */
+  try {
+    obr::name::move("/tmp/gone", "/tmp/gone");
+    return 10;
+  } catch (fail exists) {
+    var[obr::name::Status] existsStatus = (obr::name::Status)exists.code;
+    if (existsStatus != obr::name::Status::Exists) {
+      return 11;
+    }
+  }
+  return 0;
+}

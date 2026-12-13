@@ -1,0 +1,37 @@
+/* 只敲队列 1 的门铃。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，门铃不写。
+   对得上时只对字节偏移 12288 做一次 32 位写，写下 index 的低 32 位，然后返回 Ok。
+   index 是写进门铃的下标，不是队列号。这一刀只敲队列 1。
+   12288 是队列 1 门铃页的起点。页内偏移 0 的这一写由设备收下。这里不读门铃，也不退休描述符。
+   不读 12288。不写 12292。不写 8192。不写 4148，也不写 4164。
+   不打开使能，不装环，不写队尾寄存器，不写错误字。
+   不读队尾，也不读错误字。返回值不看设备有没有把下标留下。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmadbell1;
+
+/* 门铃是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   index 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。 */
+private deRfun dmadbell1Put(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long bits = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)bits;
+}
+
+/* (1) 身份不是 Ok 就关闭。门铃不写，也不再碰设备。
+   (2) 只对字节偏移 12288 写一次 32 位。写下的是 index 的低 32 位。
+       不读 12288，不写 12292，不写 8192，不写 4148，也不写 4164。
+   (3) 返回 Ok。不读队尾，也不读错误字。 */
+deRfun dmadbell1Post(long index): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmadbell1Result::Closed;
+  }
+  dmadbell1Put((long)Dmadbell1Byte::Queue1, index);
+  return (long)Dmadbell1Result::Ok;
+}

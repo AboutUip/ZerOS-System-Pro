@@ -1,0 +1,49 @@
+/* 只向 FAULT_IRQ 写一次确认，再读回这一字。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
+   占位页 3762327552 不是这扇 BAR。位址对不上就返回 Closed，不去碰设备。
+   FAULT_IRQ 的字节偏移是 0x014。低 8 位是线号，公布的线是 31。
+   挂起是 bit8，值 0x100。确认是 bit16，值 0x10000。
+   不含 0x10000 的写不改变挂起位。这一刀把 0x10000 写进去一次，不再写第二次。
+   读回始终带着线号 31；还有故障挂着时再加上 0x100。写进去的数值不会变成线号。
+   安静时读回 31，返回 Idle。域仍冻着时读回 287，返回 Held。其它读数返回 Moved。
+   Idle 和 Held 都不是 Ok。Held 表示冻结源还在，不是这次写失败。
+   不打开故障线控制位，不向中断控制器登记这条线，不解除冻结，也不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 寄存器与位
+   3. 确认口 */
+
+import iommuid;
+
+/* Closed 与身份口的关闭是同一个数。
+   Idle 是读回整字等于公布的线号 31，挂起位是 0。
+   Held 是读回整字等于 31 再或上 0x100，也就是 287。冻结源还在，挂起位清不掉。
+   Moved 是这两个整字之外的读数。三者都不取名叫 Ok。 */
+enum IommuackResult: long {
+  Closed = -5,
+  Idle = 3,
+  Held = 4,
+  Moved = 5
+}
+
+/* 字节偏移相对公布的窗口起点。这一刀只碰 FAULT_IRQ。 */
+enum IommuackReg: long {
+  FaultIrq = 0x014
+}
+
+/* 低 8 位的线号。读回的安静字整字就是它，不是把写进去的 0x10000 留下来。 */
+enum IommuackLine: long {
+  Published = 31
+}
+
+/* Pending 是 bit8。Ack 是 bit16。写进 FAULT_IRQ 的只有 Ack，不把线号再写一遍。 */
+enum IommuackBit: long {
+  Pending = 0x100,
+  Ack = 0x10000
+}
+
+/* baseBit 必须等于公布的 BAR 位址。对不上时返回 Closed，并且不读设备，也不写设备。
+   对上之后把 0x10000 写入 FAULT_IRQ 一次，再读一次。
+   读回 31 返回 Idle，读回 287 返回 Held，其余返回 Moved。不写第二次。 */
+deRfun iommuackSend(long baseBit): long;

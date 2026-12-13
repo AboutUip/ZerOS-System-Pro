@@ -76,8 +76,14 @@ export namespace ZerOS {
         scroll?: readonly number[],
       ) => void) | null = null;
 
-      /** 显卡换成新的帧尺寸时调用。页面再把同一组宽高交给显示器。 */
-      let panelListener: ((width: number, height: number) => void) | null = null;
+      /**
+       * 显卡换成新的帧尺寸时调用。页面再把同一组宽高交给显示器。
+       * follow 为真表示这次是 auto 的客户区。ticket 对不上时页面丢掉过期答复。
+       */
+      let panelListener: ((width: number, height: number, follow: boolean, ticket: number | null) => void) | null = null;
+
+      /** 固件进入 auto，还没有像素。页面去量窗口客户区。 */
+      let panelArmListener: (() => void) | null = null;
 
       /** 固件写下调试开关时调用。页面挂上或摘掉入口，并把这一位写入 /boot/debug。 */
       let debugSwitchListener: ((on: boolean) => void) | null = null;
@@ -238,8 +244,15 @@ export namespace ZerOS {
           const width = record["width"];
           const height = record["height"];
           if (typeof width === "number" && typeof height === "number") {
-            panelListener?.(width, height);
+            const follow = record["follow"] === true;
+            const ticket = record["ticket"];
+            const replyTicket = typeof ticket === "number" && Number.isInteger(ticket) ? ticket : null;
+            panelListener?.(width, height, follow, replyTicket);
           }
+          return;
+        }
+        if (kind === MailMessage.PanelFollow) {
+          panelArmListener?.();
           return;
         }
         if (kind === MailMessage.DebugSwitch) {
@@ -278,6 +291,11 @@ export namespace ZerOS {
           }
           if (pixels instanceof Uint32Array) {
             listener(frameWidth, frameHeight, pixels, null);
+            return;
+          }
+          const bands = Array.isArray(scroll) ? scroll.filter((item): item is number => typeof item === "number") : [];
+          if (bands.length >= 4) {
+            listener(frameWidth, frameHeight, null, null, 0, 0, bands);
           }
           return;
         }
@@ -428,6 +446,22 @@ export namespace ZerOS {
         },
 
         /**
+         * 请显卡换成客户区的整数宽高。
+         * 只在 auto 时由页面调用。ticket 用来丢掉已经被新一次盖住的旧答复。
+         */
+        ResizeFrame(width: number, height: number, ticket: number): void {
+          if (!Number.isInteger(width) || !Number.isInteger(height) || !Number.isInteger(ticket)) {
+            return;
+          }
+          sendBoard({
+            kind: MailMessage.HostResize,
+            width,
+            height,
+            ticket,
+          });
+        },
+
+        /**
          * 主板线程完成自身、内存和 CPU 的自检后调用。
          * 必须在 Power 之前登记。显示器不由主板导入。
          */
@@ -457,8 +491,13 @@ export namespace ZerOS {
         },
 
         /** 登记帧尺寸变化。必须在 Power 之前调用，免得第一次换尺寸没人接。 */
-        WhenPanel(listener: (width: number, height: number) => void): void {
+        WhenPanel(listener: (width: number, height: number, follow: boolean, ticket: number | null) => void): void {
           panelListener = listener;
+        },
+
+        /** 登记 auto。必须在 Power 之前调用，固件启动时读到的那一次才接得到。 */
+        WhenPanelArm(listener: () => void): void {
+          panelArmListener = listener;
         },
 
         /** 登记固件调试开关。必须在 Power 之前调用，免得启动时写下的那一档没人接。 */

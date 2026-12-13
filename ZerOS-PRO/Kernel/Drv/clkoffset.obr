@@ -1,0 +1,87 @@
+/* 写下 CLOCK_REALTIME 的有符号偏移，再读回实时钟。
+   低半字先写，高半字后写。两半都马上生效，不经过比较器的 Set。
+   单调字和实时字都按 clkMonotonic、clkRealtime 的规则：低半字先读并锁存整条 64 位，高半字只用这份锁存。
+   成功只在实时字等于单调字加上偏移的低 64 位时成立。
+   不写实时钟寄存器，不读 STATUS，不武装期限，不投递中断。
+   这一份不放进内核链接。驱动阶段还没有做完。 */
+import clk;
+import clkoffset;
+
+/* 计数是 MMIO。int 一次 32 位；long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，拼回纳秒之前先留下低 32 位。 */
+private deRfun offsetLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+private deRfun offsetAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return offsetLoad(base + byteOffset * step);
+}
+
+/* 一次写下 32 位。低半字和高半字各写一次，中间不空等。 */
+private deRfun offsetPut(long byteOffset, long value): void {
+  long bit = (long)ClkMmio::BarBase + byteOffset * (long)ClkMmio::Octet;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)value;
+}
+
+/* 窗口对不上就关闭。不空等设备出现。 */
+private deRfun offsetOpen(): long {
+  long magic = offsetAt((long)ClkReg::Magic);
+  long version = offsetAt((long)ClkReg::Version);
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  long want = (long)ClkMagic::Zclk;
+  long majorWant = (long)ClkVersion::Major;
+  if (magic != want || major != majorWant) {
+    return (long)ClkResult::Closed;
+  }
+  return (long)ClkResult::Ok;
+}
+
+/* 移位只收低 32 位，拿不走高半字，所以这里用除法。
+   除法向零截断。负数的余数是负的，再减一才是向下取整，高半字的位型才完整。
+   正数的余数不是负的，不会走到减一。结果交给 32 位写时只留下低 32 位。
+   最高位为 1 的高半字表示负偏移。写成 0 会把负数变成很大的正数。 */
+private deRfun offsetHigh(long offset): long {
+  long scale = (long)ClkHalf::Scale;
+  long quotient = offset / scale;
+  if (offset % scale < 0L) {
+    quotient = quotient - 1L;
+  }
+  return quotient;
+}
+
+/* 高半字乘上 2^32 再加低半字。不用会截成 32 位的移位。 */
+private deRfun offsetJoin(long lo, long hi): long {
+  return hi * (long)ClkHalf::Scale + lo;
+}
+
+/* (1) 先认窗口。对不上就返回 Closed，不写偏移。
+   (2) 低半字、高半字按无符号 32 位拆开，低的先写，高的后写。每写一半马上生效。
+   (3) 低半字先读单调计数，设备锁存整条 64 位，高半字用这份锁存。
+   (4) 实时钟再采样一次，同样先低后高。它不是自己累加的另一只钟。
+   (5) 两边都是有符号 64 位。相加的结果就是低 64 位。位型一致才返回 0。
+       对不上时把差交回去。这个差不是新的状态号。 */
+deRfun clkOffset(long offset): long {
+  if (offsetOpen() != (long)ClkResult::Ok) {
+    return (long)ClkResult::Closed;
+  }
+  long lo = offset & (long)ClkHalf::Mask;
+  long hi = offsetHigh(offset);
+  offsetPut((long)ClkReg::OffsetLo, lo);
+  offsetPut((long)ClkReg::OffsetHi, hi);
+  long countLo = offsetAt((long)ClkReg::CountLo);
+  long countHi = offsetAt((long)ClkReg::CountHi);
+  long realLo = offsetAt((long)ClkReg::RealtimeLo);
+  long realHi = offsetAt((long)ClkReg::RealtimeHi);
+  long mono = offsetJoin(countLo, countHi);
+  long real = offsetJoin(realLo, realHi);
+  long sum = mono + offset;
+  if (real != sum) {
+    return real - sum;
+  }
+  return (long)ClkResult::Ok;
+}

@@ -1,0 +1,62 @@
+/* TLS 1.3 客户端。函数体在 tls.obr。
+   只做一件事：在已经用 tcp::connect 建立的连接上完成握手，并收发应用数据。
+   不做这些事：不解析域名，不调用 tcp::connect，不组 HTTP，不校验证书链。
+   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   密码套件只认 TLS_AES_128_GCM_SHA256，密钥交换只认 x25519。
+   握手密钥由 Finished 核对；对不上就失败。证书签名留给调用方，这里不拒绝缺省的证书。
+
+   大缓冲从 home + RxAt 起，避开 TCP 的发送帧、接收交付、未取走载荷、连接状态和接收帧，
+   也避开 https 公布的正文区 BodyAt..StatusAt。 */
+
+namespace tls {
+/* 失败时的负数。连接、超时、复位仍把 tcp 的负数原样交回。 */
+const long FailArg = -7L;
+const long FailRecord = -8L;
+const long FailCrypto = -9L;
+const long FailAlert = -11L;
+
+/* 自检或握手写到这里的两个字：阶段，以及最近一次对照失败的字节下标。不影响返回值。 */
+const long StageAt = 2490368L;
+
+/* 下面的位偏移都相对调用者窗口。一个连接的状态 1024 个八位组，最多 4 条。 */
+const long StateAt = 917504L;
+const long StateBytes = 1024L;
+/* 收上来的 TLS 记录流，48 KiB。 */
+const long RxAt = 950272L;
+const long RxBytes = 49152L;
+/* 发出的记录，20 KiB。 */
+const long TxAt = 1343488L;
+const long TxBytes = 20480L;
+/* HTTP 侧也会借用这段做明文拼装；握手期间 tls 用它放解密结果。 */
+const long HttpAt = 1507328L;
+const long HttpBytes = 65536L;
+/* 握手抄本，只含 Handshake 层，不含记录头。 */
+const long TransAt = 2031616L;
+const long TransBytes = 49152L;
+/* HMAC、AEAD 和随机数的临时八位组。 */
+const long ScratchAt = 2424832L;
+const long ScratchBytes = 8192L;
+
+/* 用已知向量核对 SHA-256、HMAC、AES-128、GCM 和 X25519。0 是通过。
+   负数是哪一段没对上：-20 摘要，-21 HMAC，-22 AES，-23 GCM，-24 X25519。 */
+deRfun check(long home): long;
+
+/* 在 tcp::connect 之前把 x25519 公钥算好，避免连接建立后空等几十秒被主机 RST。
+   算的是 0 号连接。0 成功。 */
+deRfun prepare(long home): long;
+
+/* conn 必须是 tcp::connect 已经返回的连接号。host 写进 SNI。
+   一条握手消息可以拆在多条记录里，拼齐再写入抄本，再核对 Finished。
+   0 表示应用密钥已经装上，可以 send / recv。失败是负数，连接仍由调用方关闭。 */
+deRfun handshake(long home, long conn, string host, long timeoutMs): long;
+
+/* 把 data 的 length 个八位组加密后交给 tcp::send。0 成功。length 为 0 时不发送，返回 0。 */
+deRfun send(long home, long conn, long data, long length): long;
+
+/* 解开一段应用数据写到 dest，最多 destMax 个八位组。返回解开的个数。
+   0 是对端关闭。新会话票会被跳过。告警除 close_notify 以外返回 FailAlert。 */
+deRfun recv(long home, long conn, long dest, long destMax, long timeoutMs): long;
+
+/* 发出 close_notify。失败也把这条连接的 TLS 状态清掉。不调用 tcp::close。 */
+deRfun shutdown(long home, long conn): long;
+}

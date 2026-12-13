@@ -1,0 +1,356 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZCP3",
+  "version": 3,
+  "fullName": "ZerOS CPU Protocol",
+  "document": "PhysicalHardware/Cpu/ZCP3.md",
+  "documentSha256": "4928b7303201e2ee409d18fd19115ca01de0e5510b785b61d45be0763e1a0351",
+  "fieldTableSha256": "ec2cb4ca5de59d884bf3a583d085d485ecb5ed3d4f01bda231902da0e5cc17c1",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "cores",
+          "unit": "核",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "contexts",
+          "unit": "上下文",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "blockBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "vectors",
+          "unit": "段",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "imageBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "CPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "create",
+          "contract": "space image:bytes -> context ; 监督态验证装入并返回停止上下文"
+        },
+        {
+          "code": 2,
+          "name": "save",
+          "contract": "context -> state:bytes ; 在安全点停下并捕获"
+        },
+        {
+          "code": 3,
+          "name": "restore",
+          "contract": "context state:bytes -> - ; 仅停止态，同代同空间完整校验后替换"
+        },
+        {
+          "code": 4,
+          "name": "resume",
+          "contract": "context core -> - ; 在指定在线核继续"
+        },
+        {
+          "code": 5,
+          "name": "stop",
+          "contract": "context -> - ; 停止并撤销未开始操作"
+        },
+        {
+          "code": 6,
+          "name": "destroy",
+          "contract": "context -> - ; 排空、回收且不可恢复"
+        }
+      ]
+    },
+    {
+      "name": "Instruction",
+      "rows": [
+        {
+          "code": 0,
+          "name": "nop",
+          "contract": "无副作用"
+        },
+        {
+          "code": 1,
+          "name": "const",
+          "contract": "D=I 的 64 位原始位型"
+        },
+        {
+          "code": 2,
+          "name": "mov",
+          "contract": "D=A"
+        },
+        {
+          "code": 3,
+          "name": "add",
+          "contract": "D=A+B"
+        },
+        {
+          "code": 4,
+          "name": "sub",
+          "contract": "D=A−B"
+        },
+        {
+          "code": 5,
+          "name": "mul",
+          "contract": "D=A×B"
+        },
+        {
+          "code": 6,
+          "name": "udiv",
+          "contract": "D=无符号 A/B 商，除零陷入"
+        },
+        {
+          "code": 7,
+          "name": "sdiv",
+          "contract": "D=有符号 A/B 向零截断，除零陷入"
+        },
+        {
+          "code": 8,
+          "name": "rem",
+          "contract": "D=无符号 A 除以 B 的余数，除零陷入"
+        },
+        {
+          "code": 9,
+          "name": "and",
+          "contract": "D=A 按位与 B"
+        },
+        {
+          "code": 10,
+          "name": "or",
+          "contract": "D=A 按位或 B"
+        },
+        {
+          "code": 11,
+          "name": "xor",
+          "contract": "D=A 按位异或 B"
+        },
+        {
+          "code": 12,
+          "name": "shl",
+          "contract": "D=A 左移 B 低六位"
+        },
+        {
+          "code": 13,
+          "name": "shr",
+          "contract": "D=A 零扩展右移 B 低六位"
+        },
+        {
+          "code": 14,
+          "name": "sar",
+          "contract": "D=A 符号扩展右移 B 低六位"
+        },
+        {
+          "code": 15,
+          "name": "eq",
+          "contract": "D=(A=B)"
+        },
+        {
+          "code": 16,
+          "name": "lt",
+          "contract": "D=(有符号 A<B)"
+        },
+        {
+          "code": 17,
+          "name": "ult",
+          "contract": "D=(无符号 A<B)"
+        },
+        {
+          "code": 18,
+          "name": "load",
+          "contract": "D=地址 A+I 处 W 字节，零扩展"
+        },
+        {
+          "code": 19,
+          "name": "store",
+          "contract": "将 B 低 W 字节写到地址 A+I"
+        },
+        {
+          "code": 20,
+          "name": "cas",
+          "contract": "原子比较地址 A 的 8 B 与 B，相同写 C，D=旧值"
+        },
+        {
+          "code": 21,
+          "name": "fetchadd",
+          "contract": "地址 A 的 8 B 原子加 B，D=旧值"
+        },
+        {
+          "code": 22,
+          "name": "fence",
+          "contract": "全序读写屏障"
+        },
+        {
+          "code": 23,
+          "name": "jz",
+          "contract": "A=0 时 PC=下一 PC+I"
+        },
+        {
+          "code": 24,
+          "name": "jnz",
+          "contract": "A≠0 时 PC=下一 PC+I"
+        },
+        {
+          "code": 25,
+          "name": "jump",
+          "contract": "PC=A+I"
+        },
+        {
+          "code": 26,
+          "name": "call",
+          "contract": "D=下一 PC，PC=A+I"
+        },
+        {
+          "code": 27,
+          "name": "svc",
+          "contract": "A 指向一个请求信封，走内核陷入，D=完成状态"
+        },
+        {
+          "code": 28,
+          "name": "yield",
+          "contract": "让出当前执行权"
+        },
+        {
+          "code": 29,
+          "name": "move",
+          "contract": "将 B 起 C 字节搬到 A，D=C"
+        },
+        {
+          "code": 30,
+          "name": "repeat",
+          "contract": "将 A 起 C 字节填为 B 低字节，D=C"
+        },
+        {
+          "code": 31,
+          "name": "movev",
+          "contract": "A 指向 B 个三元组，D=总字节"
+        },
+        {
+          "code": 32,
+          "name": "compare",
+          "contract": "A、B 起各 C 字节字典序，D=−1、0 或 1"
+        },
+        {
+          "code": 33,
+          "name": "locate",
+          "contract": "A 起 B 字节中查找 C 低字节的第 I 次出现，D=零基偏移或全一"
+        },
+        {
+          "code": 34,
+          "name": "scanv",
+          "contract": "A 起 B 字节扫描并更新 C 指向的状态，D=B"
+        },
+        {
+          "code": 35,
+          "name": "transcode",
+          "contract": "A 起 B 字节转换到 C 指向的目标记录，D=写入字节"
+        },
+        {
+          "code": 36,
+          "name": "submit",
+          "contract": "A 为绑定句柄，B 指向 C 个请求信封，D=已接受前缀项数"
+        },
+        {
+          "code": 37,
+          "name": "complete",
+          "contract": "A 为绑定，B 为队列号，C 指向输出信封数组，I 为正容量，D=实际收割项数"
+        },
+        {
+          "code": 38,
+          "name": "waitany",
+          "contract": "A 指向 B 个等待项，C 为绝对期限，D=就绪项最小下标或超时全一"
+        },
+        {
+          "code": 39,
+          "name": "trapret",
+          "contract": "仅监督态，从 A 指向的帧恢复"
+        },
+        {
+          "code": 40,
+          "name": "halt",
+          "contract": "停止本上下文并通知监督态"
+        },
+        {
+          "code": 41,
+          "name": "fadd",
+          "contract": "D=A+B，binary64"
+        },
+        {
+          "code": 42,
+          "name": "fsub",
+          "contract": "D=A−B，binary64"
+        },
+        {
+          "code": 43,
+          "name": "fmul",
+          "contract": "D=A×B，binary64"
+        },
+        {
+          "code": 44,
+          "name": "fdiv",
+          "contract": "D=A/B，binary64"
+        },
+        {
+          "code": 45,
+          "name": "flt",
+          "contract": "D=(binary64 A<B)，NaN 返回 0"
+        },
+        {
+          "code": 46,
+          "name": "itof",
+          "contract": "D=有符号 A 转 binary64"
+        },
+        {
+          "code": 47,
+          "name": "ftoi",
+          "contract": "D=binary64 A 向零取整转有符号整数，越界或非有限陷入"
+        },
+        {
+          "code": 48,
+          "name": "spread",
+          "contract": "以 B 起 I 字节模式循环填满 A 起 C 字节，D=C"
+        },
+        {
+          "code": 49,
+          "name": "span",
+          "contract": "A 起 B 字节内等于 C 低字节的最长前缀长度写 D"
+        },
+        {
+          "code": 50,
+          "name": "scan",
+          "contract": "与 scanv 同布局；仅更新由 I 选择的单项计数及其跨块状态"
+        },
+        {
+          "code": 51,
+          "name": "vector",
+          "contract": "A、B 指向两个源，C 指向输出，I 选择向量算子，D=元素数"
+        },
+        {
+          "code": 52,
+          "name": "trapset",
+          "contract": "仅监督态，登记 A 为本核陷入入口，B 为该核陷入栈顶"
+        }
+      ]
+    }
+  ]
+}

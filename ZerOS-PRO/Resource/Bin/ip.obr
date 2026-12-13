@@ -1,85 +1,176 @@
-/* 初版 ip 命令：读取 /etc/network.conf 并显示静态地址。 */
+/* ip：读网络配置并印出一行静态地址。
+   接受的旗标：-4 -o -f -h --help。一项一个旗标，不粘短旗标，不认等号。
+   -f 的下一项是配置路径，缺省 /etc/network.conf。
+   -4 表示只看 IPv4，本命令本来就只有 IPv4。
+   -o 表示一行，输出本来就是一行。
+   下标 0 是程序名。单独一项 -- 之后不再当旗标。
+   不是旗标的项仍忽略，照样印配置。
+   配置不合法时把 ip: invalid network.conf 写到标准输出，退出 1。
+   还缺，库做不到，这里不假装：
+   addr、link、route、neigh 的增删改，-6，JSON，颜色，网络命名空间。
+   net 只装入一份静态配置，obr.fs 和 obr.proc 没有路由表可改。 */
+#VERSION 2
+#DYN
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.text.num;
 import net;
-import obr.print;
-import obr.proc;
 
-deRfun num(long home, long value): void {
-  if (value < 0L) {
-    obr::print::byte(home, 45L);
-    value = 0L - value;
-  }
-  long div = 1L;
-  while (div < 1000000000L && value / div >= 10L) {
-    div = div * 10L;
-  }
-  while (div > 0L) {
-    obr::print::byte(home, 48L + value / div % 10L);
-    div = div / 10L;
+const string Digits = "0123456789ABCDEF";
+
+deRfun argCount(array[string] args): long {
+  return (long)length(args);
+}
+
+deRfun nth(array[string] args, long index, long* ok): string {
+  try {
+    string text = obr::args::at(args, index)?;
+    *ok = 1L;
+    return text;
+  } catch (fail caught) {
+    long code = caught.code;
+    if (code == code) {
+      *ok = 0L;
+    }
+    return "";
   }
 }
 
-deRfun ip(long home, long value): void {
-  num(home, value / 16777216L % 256L);
-  obr::print::byte(home, 46L);
-  num(home, value / 65536L % 256L);
-  obr::print::byte(home, 46L);
-  num(home, value / 256L % 256L);
-  obr::print::byte(home, 46L);
-  num(home, value % 256L);
+deRfun dashed(string token): long {
+  if (length(token) < 2) {
+    return 0L;
+  }
+  if (token[0] != '-') {
+    return 0L;
+  }
+  return 1L;
 }
 
-deRfun mac(long home, long value): void {
-  long div = 1099511627776L;
-  long index = 0L;
-  while (index < 6L) {
-    if (index > 0L) obr::print::byte(home, 58L);
-    long octet = value / div % 256L;
-    if (octet < 16L) obr::print::byte(home, 48L);
-    long base = 16L;
-    long high = octet / base;
-    long low = octet % base;
-    obr::print::byte(home, high < 10L ? 48L + high : 55L + high);
-    obr::print::byte(home, low < 10L ? 48L + low : 55L + low);
-    div = div / 256L;
-    index = index + 1L;
+deRfun sayErr(long home, string text): void {
+  long total = (long)length(text);
+  long offset = 0L;
+  while (offset < total) {
+    long chunk = total - offset;
+    if (chunk > 512L) {
+      chunk = 512L;
+    }
+    string part = text.sub((int)offset, (int)chunk);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return;
+    }
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    offset = offset + chunk;
   }
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun main(): int {
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: ip [-4] [-o] [-f file] [-h] [--help]\n");
+  obr::print::flush(home);
+}
+
+deRfun ipText(long value): string {
+  if (value < 0L) {
+    value = 0L;
+  }
+  long a = (value / 16777216L) % 256L;
+  long b = (value / 65536L) % 256L;
+  long c = (value / 256L) % 256L;
+  long d = value % 256L;
+  return obr::num::text(a) + "." + obr::num::text(b) + "." + obr::num::text(c) + "." + obr::num::text(d);
+}
+
+deRfun hex2(long octet): string {
+  long high = (octet / 16L) % 16L;
+  long low = octet % 16L;
+  return Digits.sub((int)high, 1) + Digits.sub((int)low, 1);
+}
+
+deRfun macText(long value): string {
+  long div = 1099511627776L;
+  string out = "";
+  long index = 0L;
+  while (index < 6L) {
+    if (index > 0L) {
+      out = out + ":";
+    }
+    long octet = (value / div) % 256L;
+    if (octet < 0L) {
+      octet = 0L;
+    }
+    out = out + hex2(octet);
+    div = div / 256L;
+    index = index + 1L;
+  }
+  return out;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  NetConfig cfg = net::load(home, "/etc/network.conf");
+  long count = argCount(args);
+  long index = 1L;
+  long ended = 0L;
+  string path = "/etc/network.conf";
+  while (index < count) {
+    long ok = 0L;
+    string token = nth(args, index, &ok);
+    if (ok == 0L) {
+      sayErr(home, "ip: invalid option\n");
+      return stop(home, 1L);
+    }
+    if (ended == 0L && token == "--") {
+      ended = 1L;
+    } else if (ended == 0L && (token == "-h" || token == "--help")) {
+      usage(home);
+      return stop(home, 0L);
+    } else if (ended == 0L && token == "-f") {
+      index = index + 1L;
+      if (index >= count) {
+        sayErr(home, "ip: missing operand\n");
+        return stop(home, 1L);
+      }
+      path = nth(args, index, &ok);
+      if (ok == 0L) {
+        sayErr(home, "ip: missing operand\n");
+        return stop(home, 1L);
+      }
+    } else if (ended == 0L && (token == "-4" || token == "-o")) {
+      index = index;
+    } else if (ended == 0L && dashed(token) == 1L) {
+      sayErr(home, "ip: invalid option\n");
+      return stop(home, 1L);
+    }
+    index = index + 1L;
+  }
+  NetConfig cfg = net::load(home, path);
   if (cfg.ok == 0L) {
     obr::print::text(home, "ip: invalid network.conf\n");
-    obr::print::flush(home);
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  obr::print::text(home, "ip ");
-  ip(home, cfg.ip);
-  obr::print::text(home, "/");
-  num(home, cfg.prefix);
-  obr::print::text(home, " gateway ");
-  ip(home, cfg.gateway);
-  obr::print::text(home, " mac ");
-  mac(home, cfg.mac);
-  obr::print::text(home, " wire ");
+  string line = "ip " + ipText(cfg.ip) + "/" + obr::num::text(cfg.prefix);
+  line = line + " gateway " + ipText(cfg.gateway);
+  line = line + " mac " + macText(cfg.mac);
+  line = line + " wire ";
   if (cfg.wire == net::WireVirtual) {
-    obr::print::text(home, "virtual");
+    line = line + "virtual";
   } else if (cfg.wire == net::WireLoopback) {
-    obr::print::text(home, "loopback");
+    line = line + "loopback";
   } else if (cfg.wire == net::WireUdp) {
-    obr::print::text(home, "udp ");
-    ip(home, cfg.host);
-    obr::print::text(home, ":");
-    num(home, cfg.port);
+    line = line + "udp " + ipText(cfg.host) + ":" + obr::num::text(cfg.port);
   } else {
-    obr::print::text(home, "unknown");
+    line = line + "unknown";
   }
-  obr::print::byte(home, 10L);
-  obr::print::flush(home);
-  return finish(home, 0L);
+  obr::print::text(home, line + "\n");
+  return stop(home, 0L);
 }

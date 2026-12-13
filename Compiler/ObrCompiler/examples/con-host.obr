@@ -1,12 +1,12 @@
-/* obr.proc 的沙盒替身。只给 con-line.obr 用，不是库，也不进客根。
+/* obr.proc.proc 的沙盒替身。只给 con-line.obr 用，不是库，也不进客根。
    真实部署里 conline 会发服务 91。这里不发。
    第一次调用当作队列里已经有 hello 加换行，交回的正文是 hello，没有换行。
    第二次调用是没有更多输入，状态 8，库把它收成 End。
    窗口地址避开编译器栈和堆，落在 2 MiB 到 7 MiB 八位组。 */
 #VERSION 2
 import memory;
-import obr.proc;
-import obr.text;
+import obr.proc.proc;
+import obr.text.text;
 
 const long HostHome = 1048576L;
 const long HostBytes = 25165824L;

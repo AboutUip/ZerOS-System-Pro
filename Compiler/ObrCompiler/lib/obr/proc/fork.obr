@@ -1,0 +1,27 @@
+/* 派生一次，交回子进程号。调用方写 once()，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(33, 0, 0, 0, 0, 0, 0)，再按交回的 long 处理。
+   33 留在这里。不 import obr.sys.os，不 import memory，不改 obr.sys 的签名。
+   交回的 long 是子进程号，不是状态码。
+   非负数原样交回，包括 0。0 不抛。
+   这一内核不从同一次调用再进入一份调用方。库不另造那一份返回。
+   复制描述符表失败时内核交回 -23，收成 Full，号码 71。
+   其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。不另加状态号码。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.fork;
+import obr.sys;
+
+@Fails deRfun obr::fork::once(): long {
+  /* (1) 33 留在这一模块。六个参数都是 0。调用方不传 home，这里也不取 home。 */
+  long child = obr::sys::invoke(33L, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 负数才是失败。-23 是描述符表没复制成，收成 Full，号码 71。
+     其余负数收成 Denied，号码 -1。原来的号码不交出去。 */
+  if (child < 0L) {
+    if (child == -23L) {
+      throw fail.of(obr::fork::Status::Full);
+    }
+    throw fail.of(obr::fork::Status::Denied);
+  }
+  /* (3) 非负数是子进程号。0 也在这里交回，不抛。没有第二份返回。 */
+  return child;
+}

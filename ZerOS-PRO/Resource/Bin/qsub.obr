@@ -1,234 +1,408 @@
-/* POSIX.1-2017 qsub（utilities/qsub.html，批量作业族）。选定子集：
-   qsub [-a date_time] [-A account_string] [-c interval] [-C directive_prefix]
-        [-e path_name] [-h] [-I] [-j join] [-k keep] [-l resource_list]
-        [-m mail_options] [-M mail_list] [-N job_name] [-o path_name]
-        [-p priority] [-P project] [-q destination] [-r y|n] [-S path_name]
-        [-u user_list] [-v variable_list] [-z] [-X] [--] [script]
-   入队到 /var/spool/nqs/job.<N>（键值头 + 脚本）。脚本取自 script 或描述符 0。
-   -h 挂起（state:H，缺省 state:Q）；-I 交互作业——本平台无交互守护，写
-   qsub: interactive jobs are not supported on this platform，退出 1；
-   其余选项原样登记进头（account/cinterval/directive/errfile/join/keep/
-   mail_options/mail_list/jobname/outfile/priority/project/destination/
-   rerun/shell/user_list/variable_list），由 qstat/qalter 可见；
-   -z 兼容接受。属性值语义（资源表/邮件方式等）本平台无调度器，仅登记——
-   逐项如实注明「登记不解释」。
-   平台扩展 -X：手动 runner——把 state:Q 的作业脚本交 /os/sh 执行（管道喂
-   脚本与 exit，与 at -X 同口径），完成后置 state:D 并删除作业文件；H 作业
-   跳过。无自动到期判定（无守护进程，如实注明）。
-   成功打印 `<作业号>.<目的>` 到标准输出（子集格式 job id=NN）。
-   诊断英文 ASCII，描述符 2，前缀 qsub:。结束用服务 28。 */
+/* qsub。把作业写进 /var/spool/nqs/job.<号>。
+   用法：qsub [-a time] [-A account] [-c interval] [-C prefix] [-e path]
+         [-I] [-j join] [-k keep] [-l resource] [-m when] [-M list] [-N name]
+         [-o path] [-p priority] [-P project] [-q dest] [-r y|n] [-S shell]
+         [-u users] [-v vars] [-X] [-z] [--hold] [-h] [--help] [--] [script]
+   一项一个参数。不把短旗标粘成一串，不认 --name=value。值是下一项。下标 0 是程序名。
+   -- 之后都是操作数。-h 与 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写到标准错误：qsub: invalid option，然后退出 1。
+   没有脚本就读标准输入。成功时写出 job <号>，除非 -z。
+   --hold 把 state 写成 H，否则是 Q。POSIX 的 -h 是挂起，这里 -h 是帮助，挂起改到 --hold。
+   带值的旗标原样记进键值头，不解释日期、资源、邮件、指令前缀和变量。
+   所有者没有用户名表，仍写 root。obr.proc.id 只有号码，不拿号码假装名字。
+   库做不到、这里不假装：
+   没有调度器，登记的属性不会执行。
+   -I 交互作业没有交互守护。
+   -X 需要把脚本灌进 /os/sh 的标准输入。obr.proc.run 只按路径启动并等待，不接管道。
+   sh 的入口没有参数，不能把作业文件当成脚本打开。-X 因此直接失败，不删已有作业。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import nqslib;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.env.args;
+import obr.text.num;
+import obr.text.text;
+import obr.fs.file;
+import obr.fs.layer;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  if (st == 0L || buf == 0L || dir == 0L) {
-    writeErr(home, "qsub: out of memory\n");
-    return finish(home, 1L);
-  }
-  long dirLen = putText(dir, 0L, "/var/spool/nqs");
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long holdStart = 0L;
-  long runner = 0L;
-  long scriptAt = 0L;
-  long scriptLen = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L && scriptLen == 0L) {
-      long o = byteAt(at + 8L);
-      if (o == 104L && len == 2L) {
-        holdStart = 1L;
-      } else if (o == 88L && len == 2L) {
-        runner = 1L;
-      } else if (o == 73L && len == 2L) {
-        writeErr(home, "qsub: interactive jobs are not supported on this platform\n");
-        return finish(home, 1L);
-      } else if (o == 122L && len == 2L) {
-        /* -z：兼容接受。 */
-      } else if (o == 97L || o == 65L || o == 99L || o == 67L || o == 101L || o == 106L || o == 107L || o == 108L || o == 109L || o == 77L || o == 78L || o == 111L || o == 112L || o == 80L || o == 113L || o == 114L || o == 83L || o == 117L || o == 118L) {
-        /* 带值选项：值取词内剩余或下一词，登记为键值头。 */
-        long vAt = at + 16L;
-        long vLen = len - 2L;
-        if (vLen == 0L) {
-          index = index + 1L;
-          if (index < count) {
-            vAt = argPtr(home, index);
-            vLen = argLen(home, index);
-          } else {
-            vAt = 0L;
-            vLen = 0L;
-          }
-        }
-        /* 键名按选项字母登记（qstat 显示原始键）。 */
-        long keyBuf = obr::proc::bytes(home);
-        long kl = putText(keyBuf, 0L, "opt_");
-        memory::storeOctet(o, keyBuf + kl * 8L);
-        nqsSet(st, "opt", vAt, vLen);
-        /* 逐项语义登记（不解释）。 */
-        if (o == 78L) {
-          nqsSet(st, "name", vAt, vLen);
-        } else if (o == 111L) {
-          nqsSet(st, "outfile", vAt, vLen);
-        } else if (o == 101L) {
-          nqsSet(st, "errfile", vAt, vLen);
-        } else if (o == 112L) {
-          nqsSet(st, "priority", vAt, vLen);
-        } else if (o == 113L) {
-          nqsSet(st, "queue", vAt, vLen);
-        } else if (o == 65L) {
-          nqsSet(st, "account", vAt, vLen);
-        } else if (o == 80L) {
-          nqsSet(st, "project", vAt, vLen);
-        } else if (o == 77L) {
-          nqsSet(st, "mail", vAt, vLen);
-        } else if (o == 114L) {
-          nqsSet(st, "rerun", vAt, vLen);
-        } else if (o == 97L) {
-          nqsSet(st, "atime", vAt, vLen);
-        } else if (o == 83L) {
-          nqsSet(st, "shell", vAt, vLen);
-        }
-      } else {
-        writeErr(home, "qsub: invalid option\n");
-        return finish(home, 1L);
-      }
-    } else {
-      scriptAt = at;
-      scriptLen = len;
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int n = total - at;
+    if (n > 512) {
+      n = 512;
     }
-    index = index + 1L;
+    string piece = text.sub(at, n);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + n;
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: qsub [-a time] [-A account] [-c interval] [-C prefix] [-e path] [-I] [-j join] [-k keep] [-l resource] [-m when] [-M list] [-N name] [-o path] [-p priority] [-P project] [-q dest] [-r y|n] [-S shell] [-u users] [-v vars] [-X] [-z] [--hold] [-h] [--help] [--] [script]\n");
+  return stop(home, 0L);
+}
+
+deRfun badOpt(long home): int {
+  err(home, "qsub: invalid option\n");
+  return stop(home, 1L);
+}
+
+deRfun needArg(long home): int {
+  err(home, "qsub: option requires an argument\n");
+  return stop(home, 1L);
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return "";
+    }
+  }
+  return "";
+}
+
+deRfun valued(string item): long {
+  if (item == "-a" || item == "-A" || item == "-c" || item == "-C") {
+    return 1L;
+  }
+  if (item == "-e" || item == "-j" || item == "-k" || item == "-l") {
+    return 1L;
+  }
+  if (item == "-m" || item == "-M" || item == "-N" || item == "-o") {
+    return 1L;
+  }
+  if (item == "-p" || item == "-P" || item == "-q" || item == "-r") {
+    return 1L;
+  }
+  if (item == "-S" || item == "-u" || item == "-v") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun firstLine(string text): string {
+  int n = length(text);
+  int i = 0;
+  while (i < n) {
+    if (text.sub(i, 1) == "\n" || text.sub(i, 1) == "\r") {
+      return text.sub(0, i);
+    }
+    i = i + 1;
+  }
+  return text;
+}
+
+deRfun readIn(long home, ref long ok): string {
+  ok = 1L;
+  string all = "";
+  long offset = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
+      ok = 0L;
+      return "";
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got < 0L) {
+      ok = 0L;
+      return "";
+    }
+    if (got == 0L) {
+      reading = 0L;
+    } else {
+      long good = 0L;
+      string piece = obr::text::decode(obr::proc::bytes(home), got, &good);
+      if (good == 0L) {
+        ok = 0L;
+        return "";
+      }
+      all = all + piece;
+      offset = offset + got;
+      if (got < 4096L) {
+        reading = 0L;
+      }
+    }
+  }
+  return all;
+}
+
+deRfun addLine(string head, string key, string value, long have): string {
+  if (have == 0L) {
+    return head;
+  }
+  return head + key + ": " + value + "\n";
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  long ended = 0L;
+  long hold = 0L;
+  long quiet = 0L;
+  long runner = 0L;
+  long haveScript = 0L;
+  string scriptPath = "";
+  string atime = "";
+  string account = "";
+  string interval = "";
+  string prefix = "";
+  string errfile = "";
+  string join = "";
+  string keep = "";
+  string resource = "";
+  string mail = "";
+  string mailList = "";
+  string jobName = "";
+  string outfile = "";
+  string priority = "";
+  string project = "";
+  string queue = "";
+  string rerun = "";
+  string shell = "";
+  string users = "";
+  string vars = "";
+  long haveA = 0L;
+  long haveAccount = 0L;
+  long haveC = 0L;
+  long havePrefix = 0L;
+  long haveE = 0L;
+  long haveJ = 0L;
+  long haveK = 0L;
+  long haveL = 0L;
+  long haveM = 0L;
+  long haveMail = 0L;
+  long haveN = 0L;
+  long haveO = 0L;
+  long haveP = 0L;
+  long haveProject = 0L;
+  long haveQ = 0L;
+  long haveR = 0L;
+  long haveS = 0L;
+  long haveU = 0L;
+  long haveV = 0L;
+  while (index < count && ended == 0L) {
+    string item = argAt(args, (long)index);
+    if (item == "--") {
+      ended = 1L;
+      index = index + 1;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-I") {
+      err(home, "qsub: interactive jobs are not supported on this platform\n");
+      return stop(home, 1L);
+    } else if (item == "-X") {
+      runner = 1L;
+      index = index + 1;
+    } else if (item == "-z") {
+      quiet = 1L;
+      index = index + 1;
+    } else if (item == "--hold") {
+      hold = 1L;
+      index = index + 1;
+    } else if (valued(item) == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        return needArg(home);
+      }
+      string value = argAt(args, (long)index);
+      if (item == "-a") {
+        atime = value;
+        haveA = 1L;
+      } else if (item == "-A") {
+        account = value;
+        haveAccount = 1L;
+      } else if (item == "-c") {
+        interval = value;
+        haveC = 1L;
+      } else if (item == "-C") {
+        prefix = value;
+        havePrefix = 1L;
+      } else if (item == "-e") {
+        errfile = value;
+        haveE = 1L;
+      } else if (item == "-j") {
+        join = value;
+        haveJ = 1L;
+      } else if (item == "-k") {
+        keep = value;
+        haveK = 1L;
+      } else if (item == "-l") {
+        resource = value;
+        haveL = 1L;
+      } else if (item == "-m") {
+        mail = value;
+        haveM = 1L;
+      } else if (item == "-M") {
+        mailList = value;
+        haveMail = 1L;
+      } else if (item == "-N") {
+        jobName = value;
+        haveN = 1L;
+      } else if (item == "-o") {
+        outfile = value;
+        haveO = 1L;
+      } else if (item == "-p") {
+        priority = value;
+        haveP = 1L;
+      } else if (item == "-P") {
+        project = value;
+        haveProject = 1L;
+      } else if (item == "-q") {
+        queue = value;
+        haveQ = 1L;
+      } else if (item == "-r") {
+        rerun = value;
+        haveR = 1L;
+      } else if (item == "-S") {
+        shell = value;
+        haveS = 1L;
+      } else if (item == "-u") {
+        users = value;
+        haveU = 1L;
+      } else if (item == "-v") {
+        vars = value;
+        haveV = 1L;
+      }
+      index = index + 1;
+    } else if (length(item) > 1 && item[0] == '-') {
+      return badOpt(home);
+    } else {
+      if (haveScript == 1L) {
+        err(home, "qsub: too many operands\n");
+        return stop(home, 1L);
+      }
+      scriptPath = item;
+      haveScript = 1L;
+      ended = 1L;
+      index = index + 1;
+    }
+  }
+  if (haveScript == 0L && index < count) {
+    scriptPath = argAt(args, (long)index);
+    haveScript = 1L;
+    index = index + 1;
+  }
+  if (index < count) {
+    err(home, "qsub: too many operands\n");
+    return stop(home, 1L);
   }
   if (runner == 1L) {
-    /* 手动 runner：执行 state:Q 作业。 */
-    nqsEnsure(home, dir, dirLen);
-    plant(home, dir, dirLen);
-    long d = 0L;
-    while (d < 512L) {
-      if (obr::proc::readdir(home, d, 512L) != 0L) {
-        break;
+    err(home, "qsub: cannot feed a job script to the shell on this platform\n");
+    return stop(home, 1L);
+  }
+  string script = "";
+  if (haveScript == 1L) {
+    try {
+      script = obr::file::read(scriptPath);
+    } catch (fail missed) {
+      long code = missed.code;
+      if (code == code) {
+        err(home, "qsub: cannot read script\n");
+        return stop(home, 1L);
       }
-      long nlen = obr::proc::slot(home, 256L);
-      if (nlen < 1L) {
-        break;
-      }
-      long nameAt = obr::proc::bytes(home);
-      if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
-        long path = obr::proc::alloc(home, 8192L * 8L);
-        long plen = nqsPath(dir, dirLen, 0L, path);
-        /* 用 readdir 名字拼路径。 */
-        obr::oct::copy(dir, path, dirLen);
-        memory::storeOctet(47L, path + dirLen * 8L);
-        obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
-        plen = dirLen + 1L + nlen;
-        if (nqsLoad(home, st, buf, path, plen) == 0L) {
-          long vAt = 0L;
-          long vLen = 0L;
-          if (nqsGet(st, "state", &vAt, &vLen) == 1L && vLen == 1L && byteAt(vAt) == 81L) {
-            long bodyAt = memory::load64(st + 64L);
-            long bodyLen = memory::load64(st + 128L);
-            shellRun(home, buf + bodyAt * 8L, bodyLen);
-            nqsSet(st, "state", vAt, 0L);
-            vAt = obr::proc::bytes(home);
-            memory::storeOctet(68L, vAt);
-            nqsSet(st, "state", vAt, 1L);
-            nqsSave(home, st, buf, path, plen);
-            plant(home, path, plen);
-            obr::proc::unlink(home);
-          }
+    }
+  } else {
+    long ok = 0L;
+    script = readIn(home, ok);
+    if (ok == 0L) {
+      err(home, "qsub: cannot read script\n");
+      return stop(home, 1L);
+    }
+  }
+  try {
+    obr::layer::make("/var/spool/nqs");
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      err(home, "qsub: cannot queue job\n");
+      return stop(home, 1L);
+    }
+  }
+  long job = 1L;
+  try {
+    string raw = obr::file::read("/var/spool/nqs/.next");
+    string line = firstLine(raw);
+    if (line != "") {
+      try {
+        long n = obr::num::parse(line);
+        if (n >= 1L && n < 1000000L) {
+          job = n;
+        }
+      } catch (fail bad) {
+        long code = bad.code;
+        if (code == code) {
+          job = 1L;
         }
       }
-      d = d + 1L;
     }
-    return finish(home, 0L);
-  }
-  /* 入队。 */
-  nqsEnsure(home, dir, dirLen);
-  long job = nqsNext(home, dir, dirLen);
-  memory::store64(0L, st);
-  memory::store64(0L, st + 64L);
-  memory::store64(0L, st + 128L);
-  long vAt = obr::proc::bytes(home);
-  if (holdStart == 1L) {
-    memory::storeOctet(72L, vAt);
-    nqsSet(st, "state", vAt, 1L);
-  } else {
-    memory::storeOctet(81L, vAt);
-    nqsSet(st, "state", vAt, 1L);
-  }
-  nqsSet(st, "owner", vAt, 0L);
-  long oLen = putText(vAt, 0L, "root");
-  nqsSet(st, "owner", vAt, oLen);
-  /* 脚本正文。文件头也占同一块 64KiB 缓冲，正文从 20000 字节起，最多到缓冲尾。 */
-  long bodyAt = 20000L;
-  long bodyMax = 65536L - bodyAt;
-  long bodyLen = 0L;
-  if (scriptLen > 0L) {
-    plant(home, scriptAt, scriptLen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "qsub: cannot read script\n");
-      return finish(home, 1L);
-    }
-    long fd = obr::proc::slot(home, 192L);
-    while (bodyLen < bodyMax) {
-      if (obr::proc::read(home, fd, bodyLen, 4096L) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > 4096L) {
-        got = 4096L;
-      }
-      obr::oct::copy(obr::proc::bytes(home), buf + (bodyAt + bodyLen) * 8L, got);
-      bodyLen = bodyLen + got;
-      if (got < 4096L) {
-        break;
-      }
-    }
-    obr::proc::close(home, fd);
-  } else {
-    while (bodyLen < bodyMax) {
-      if (obr::proc::read(home, 0L, bodyLen, 4096L) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > 4096L) {
-        got = 4096L;
-      }
-      obr::oct::copy(obr::proc::bytes(home), buf + (bodyAt + bodyLen) * 8L, got);
-      bodyLen = bodyLen + got;
-      if (got < 4096L) {
-        break;
-      }
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      job = 1L;
     }
   }
-  memory::store64(bodyAt, st + 64L);
-  memory::store64(bodyLen, st + 128L);
-  long path = obr::proc::alloc(home, 8192L * 8L);
-  long plen = nqsPath(dir, dirLen, job, path);
-  if (nqsSave(home, st, buf, path, plen) != 0L) {
-    writeErr(home, "qsub: cannot queue job\n");
-    return finish(home, 1L);
+  try {
+    obr::file::write("/var/spool/nqs/.next", obr::num::text(job + 1L) + "\n");
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      err(home, "qsub: cannot queue job\n");
+      return stop(home, 1L);
+    }
   }
-  writeStr(home, 1L, "job ");
-  writeNum(home, 1L, job);
-  writeStr(home, 1L, "\n");
-  return finish(home, 0L);
+  string state = "Q";
+  if (hold == 1L) {
+    state = "H";
+  }
+  string head = "state: " + state + "\nowner: root\n";
+  head = addLine(head, "atime", atime, haveA);
+  head = addLine(head, "account", account, haveAccount);
+  head = addLine(head, "cinterval", interval, haveC);
+  head = addLine(head, "directive", prefix, havePrefix);
+  head = addLine(head, "errfile", errfile, haveE);
+  head = addLine(head, "join", join, haveJ);
+  head = addLine(head, "keep", keep, haveK);
+  head = addLine(head, "resource", resource, haveL);
+  head = addLine(head, "mail_options", mail, haveM);
+  head = addLine(head, "mail", mailList, haveMail);
+  head = addLine(head, "name", jobName, haveN);
+  head = addLine(head, "outfile", outfile, haveO);
+  head = addLine(head, "priority", priority, haveP);
+  head = addLine(head, "project", project, haveProject);
+  head = addLine(head, "queue", queue, haveQ);
+  head = addLine(head, "rerun", rerun, haveR);
+  head = addLine(head, "shell", shell, haveS);
+  head = addLine(head, "user_list", users, haveU);
+  head = addLine(head, "variable_list", vars, haveV);
+  string body = head + "\n" + script;
+  try {
+    obr::file::write("/var/spool/nqs/job." + obr::num::text(job), body);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      err(home, "qsub: cannot queue job\n");
+      return stop(home, 1L);
+    }
+  }
+  if (quiet == 0L) {
+    obr::print::text(home, "job " + obr::num::text(job) + "\n");
+  }
+  return stop(home, 0L);
 }

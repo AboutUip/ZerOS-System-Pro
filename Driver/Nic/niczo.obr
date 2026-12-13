@@ -3,7 +3,7 @@
    单函数、直接字节读写，避免在 flat 驱动尚未稳定的多层帧/嵌套调用路径上扩大风险。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long home = query(1L, 8L, obr::os::core());

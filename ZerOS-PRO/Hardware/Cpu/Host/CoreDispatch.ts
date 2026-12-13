@@ -133,7 +133,7 @@ export namespace ZerOS {
       let quiet = false;
       let quietFault = "";
       let program: readonly Record<string, unknown>[] | null = null;
-      /** P2b-8 per-core fast syscall state, shared with the CPU thread. */
+      /** per-core fast syscall state, shared with the CPU thread. */
       let fastShared: BigInt64Array | null = null;
       /** 0 armed、1 start release、2 end release。 */
       let fastControl: Int32Array | null = null;
@@ -448,6 +448,27 @@ export namespace ZerOS {
       let spanActive = false;
       /** 客程序读缓存还没这几个字节。先向主板要一段，再留在这一次访问里�?*/
       let linearPrime: { readonly bit: bigint; readonly length: number } | null = null;
+      /**
+       * 一条还没做完的 move。
+       * 源八位组已经在核心里时，突发里直接搬完，不回到宿主。
+       * 缺的一段向主板要一次，装进读缓存后再写目的，仍然不把整段交回宿主再写回来。
+       */
+      let moveFlight: {
+        cursor: number;
+        executedBefore: number;
+        result: number;
+        toBase: bigint;
+        fromBase: bigint;
+        count: number;
+        pendingIndex: number;
+        pendingLength: number;
+      } | null = null;
+      /** 这一拍里已经做完、还没算进下一次 runBurst 的条数。move 跨过主板读时用它把上限接上。 */
+      let moveCredit = 0;
+      /** 这一拍开始时宿主给的条数上限。中途不要改掉，续跑时用它减掉已经做完的。 */
+      let burstSliceCap = 0;
+      /** 续跑不要再把 1024 条上限拉成十万条。同一拍只拉长一次。 */
+      let moveContinuation = false;
       /** 这一条预读失败过。改走原来的单条访存，避免同一条上反复预读�?*/
       let primeBlock = -1;
       /** 原生写入正在等主板落下这一段。和上面的读取不能叠在一起�?*/
@@ -507,6 +528,11 @@ export namespace ZerOS {
 
       /**
        * 下一条指令会不会�?r6�?       * 加速绘制把结果放进 r6，但字形和矩形接着就不管它了�?       * 这种可以先攒进队列。紧跟着�?r6 的查询必须当场做完，不能攒�?       */
+      /** 下一条只是把没人用的绘制结果从 r6 抄走。可以当成 0，不必为这一笔单独等显卡。 */
+      function copiesAccelAside(step: Record<string, unknown> | undefined): boolean {
+        return step?.["Op"] === "or" && step["Left"] === 6 && step["Right"] === 6;
+      }
+
       function readsSix(step: Record<string, unknown> | undefined): boolean {
         if (step === undefined) {
           return false;
@@ -971,7 +997,42 @@ export namespace ZerOS {
         | { readonly kind: "fault"; readonly message: string }
         | { readonly kind: "hit"; readonly register: number; readonly value: bigint };
 
-      /** 查询缓存命中或命令本身不完整。未命中返回 leave，出核心批可以把它送去主板�?*/
+      /**
+       * 客程序可以读的查询。
+       * 座位 1 仍按本核限制。其余座位只放行已经写在指标页上的字段。
+       */
+      function guestQueryAllowed(seat: number, field: number, index: number): boolean {
+        if (seat === 0) {
+          return (field === 0 || field === 1 || field === 2) && index >= 0 && index < 64;
+        }
+        if (seat === 2) {
+          return field >= 0 && field <= 6 && index >= 0 && index < 64;
+        }
+        if (seat === 3) {
+          return field >= 0 && field <= 7 && index >= 0 && index < 64;
+        }
+        if (seat === 4) {
+          return field >= 0 && field <= 3 && index === 0;
+        }
+        if (seat === 5) {
+          if (field === 0) {
+            return index >= 0 && index < 4;
+          }
+          return field >= 1 && field <= 3 && index >= 0 && index < 256;
+        }
+        if (seat !== 1) {
+          return false;
+        }
+        if (field === 20 && index === 0) {
+          return true;
+        }
+        if (field < 0 || field > 12) {
+          return false;
+        }
+        return field < 5 || index === selfOrdinal;
+      }
+
+      /** 查询缓存命中或命令本身不完整。未命中返回 leave，出核心批可以把它送去主板。 */
       function queryPlan(step: Record<string, unknown>): QueryPlan {
         if (step["Op"] !== "query") {
           return { kind: "leave" };
@@ -989,7 +1050,7 @@ export namespace ZerOS {
         if (seat === null || field === null || index === null) {
           return { kind: "fault", message: `${corePrefix} query command integer is out of range` };
         }
-        if (guestCore && (seat !== 1 || field < 0 || field > 12 || (field >= 5 && index !== selfOrdinal))) {
+        if (guestCore && !guestQueryAllowed(seat, field, index)) {
           return { kind: "fault", message: "[ZerOS.Hardware.Cpu.CpuRuntime] privileged instruction" };
         }
         /* 本核的窗口字段直接读实时 bound。指标页是异步发布的：刚 install/bound
@@ -1020,6 +1081,10 @@ export namespace ZerOS {
         }
         if (published.kind === "value") {
           return { kind: "hit", register: destination, value: published.value };
+        }
+        /* 客核问别的座位时，页上没有的格子记 0。送到主板会等这颗核自己回答。 */
+        if (guestCore && seat !== 1) {
+          return { kind: "hit", register: destination, value: 0n };
         }
         const hit = queryCache.get(queryKey(seat, field, index));
         if (hit === undefined) {
@@ -1730,7 +1795,7 @@ export namespace ZerOS {
       }
 
       /**
-       * P2b-8：调用核自己的无状态 syscall。命中时直接写目的寄存器并计一次
+       * 调用核自己的无状态 syscall。命中时直接写目的寄存器并计一次
        * 快路调用，不再把这颗核停到 CPU 线程的 latch。状态由 CPU 线程发布到
        * 共享页；没发布或不是这几号调用时返回 false，走原 gate。
        */
@@ -1758,10 +1823,13 @@ export namespace ZerOS {
         if (addr < hotScratchEnd && addr + 64 > hotScratch) {
           return -1;
         }
-        if (addr < 16384) {
+        /* 结束标志、模式字、键盘环这些字必须每次问主板。
+           设置页自己的字符串和行表也在 16384 以下，不能和那些共享字一起每次都出核心。 */
+        if (touchesSharedFirmware(BigInt(addr), 64n)) {
           return -1;
         }
-        return addr >> 3;
+        /* 高半段用户窗口的位址可能大于 2^31，算术右移会把合法键变成负数。 */
+        return addr / 8;
       }
 
       /** 按当前窗口重填立即数地址的字下标。窗口没开时全部记成 -1。 */
@@ -1834,7 +1902,7 @@ export namespace ZerOS {
         for (let index = 7; index >= 0; index -= 1) {
           const octetKey = base + BigInt(index);
           const stored = keptOctets.get(octetKey);
-          const octet = stored !== undefined ? stored : recallRead(octetKey);
+          const octet = stored ?? recallRead(octetKey);
           if (octet === undefined) {
             return null;
           }
@@ -1891,6 +1959,36 @@ export namespace ZerOS {
       function dropHot(): void {
         wordHot.clear();
         wordDirty.clear();
+      }
+
+      /**
+       * 任意对齐地址上的一个有符号字。
+       * 热窗口没有覆盖堆上的字符串头。那些字节已经在本核心的写入或读缓存里，
+       * 不能为了每个字符都把 aidx 交回宿主再读一次内存。
+       */
+      function peekWord(bit: bigint): bigint | null {
+        if (bit < 0n || bit % 8n !== 0n || bit > maxSafeBig) {
+          return null;
+        }
+        const hot = peekHot(bit);
+        if (hot !== null) {
+          return hot;
+        }
+        const base = bit / 8n;
+        let loaded = 0n;
+        for (let index = 7; index >= 0; index -= 1) {
+          const octetKey = base + BigInt(index);
+          const stored = keptOctets.get(octetKey);
+          const octet = stored ?? recallRead(octetKey);
+          if (octet === undefined) {
+            return null;
+          }
+          loaded = (loaded << 8n) | BigInt(octet);
+        }
+        if (loaded >= hotSign) {
+          loaded -= hotMod;
+        }
+        return loaded;
       }
 
       /** 读窗口起点上的那个字。热路径命中就不再逐字节查表。 */
@@ -2011,6 +2109,36 @@ export namespace ZerOS {
         armMemKeys();
       }
 
+      /** 数组头和刚写入的长度属于同一份私有字缓存。读不到完整头才交给跨页路径。
+       * 先取两个输入再写目的寄存器，允许 aidx r0,r0,r1。普通越界仍走统一停机路径。 */
+      function absorbArrayIndex(step: Record<string, unknown>): boolean {
+        const array = registerIndex(step["Array"]);
+        const index = registerIndex(step["Index"]);
+        const dest = registerIndex(step["Destination"]);
+        const signal = step["Signal"] === true;
+        if (array === null || index === null || dest === null || (signal && dest === 1)) {
+          return false;
+        }
+        const base = readRegister(array);
+        const length = peekWord(base);
+        if (length === null || base <= 0n) {
+          return false;
+        }
+        const subscript = BigInt.asIntN(64, readRegister(index));
+        if (subscript < 0n || subscript >= length) {
+          if (!signal) {
+            return false;
+          }
+          registers[1] = 1n;
+          return true;
+        }
+        registers[dest] = BigInt.asIntN(64, base + (subscript + 1n) * 64n);
+        if (signal) {
+          registers[1] = 0n;
+        }
+        return true;
+      }
+
       function absorbFastSvc(step: Record<string, unknown>): boolean {
         const shared = fastShared;
         if (shared === null) {
@@ -2124,6 +2252,161 @@ export namespace ZerOS {
 
       /**
        * 从起点执行到程序结束、本拍条数用尽，或一条指令失败�?       * 连续的同一种整数运算走直循环。其余本地指令仍逐条�?applyPacked�?       * 失败�?cursor 停在失败的那一条，这一条不计入 executed�?       */
+      /** 监督核允许客核搬运的共享页。和宿主 withinBound 的例外是同一段。 */
+      const MoveSharedLow = 1114112n;
+      const MoveSharedHigh = MoveSharedLow + 32768n;
+
+      function moveBitsFit(address: bigint, bits: bigint): boolean {
+        if (address >= MoveSharedLow && address + bits <= MoveSharedHigh) {
+          return true;
+        }
+        return !outsideBound(address, bits);
+      }
+
+      function moveRangeSpecial(bit: bigint, octets: number): boolean {
+        const width = BigInt(octets) * 8n;
+        const end = bit + width;
+        if (bit < SharedKeyRingEnd && end > SharedKeyRing) {
+          return true;
+        }
+        if (bit < KeptSpEnd && end > KeptSp) {
+          return true;
+        }
+        return touchesSharedFirmware(bit, width);
+      }
+
+      function moveBoundFault(address: bigint): void {
+        quietFault = `bound access is outside the window at ${address.toString()} window ${boundOrigin.toString()} length ${boundLength.toString()}`;
+      }
+
+      /** 源里第一个还不在核心缓存的下标。都在时是 -1。 */
+      function firstMissingMove(fromBase: bigint, count: number): number {
+        for (let index = 0; index < count; index += 1) {
+          const key = fromBase + BigInt(index);
+          if (!keptOctets.has(key) && !hasRead(key)) {
+            return index;
+          }
+        }
+        return -1;
+      }
+
+      /**
+       * 先把源整段抄进临时缓冲，再写入目的。
+       * 重叠时不会读到刚写过的字节。窗口里的目的只留在核心，不逐段交主板。
+       */
+      function commitMoveBytes(fromBase: bigint, toBase: bigint, count: number): boolean {
+        const buf = new Uint8Array(count);
+        for (let index = 0; index < count; index += 1) {
+          const key = fromBase + BigInt(index);
+          const stored = keptOctets.get(key);
+          const octet = stored ?? recallRead(key);
+          if (octet === undefined) {
+            return false;
+          }
+          buf[index] = octet;
+        }
+        const startBit = toBase * 8n;
+        const endBit = count === 1 ? startBit : startBit + BigInt((count - 1) * 8);
+        const startRegion = regionEnd(startBit);
+        const endRegion = regionEnd(endBit);
+        const outside = startRegion === null || endRegion === null || startRegion !== endRegion;
+        for (let index = 0; index < count; index += 1) {
+          const key = toBase + BigInt(index);
+          keptOctets.set(key, buf[index] ?? 0);
+          if (outside) {
+            dirtyOctets.add(key);
+          } else {
+            dirtyOctets.delete(key);
+          }
+          readCache.delete(key);
+        }
+        forgetReadRange(toBase, toBase + BigInt(count));
+        const first = toBase & ~7n;
+        const last = toBase + BigInt(count - 1);
+        for (let key = first; key <= last; key += 8n) {
+          const num = Number(key);
+          if (Number.isSafeInteger(num)) {
+            wordHot.delete(num);
+            wordDirty.delete(num);
+          }
+        }
+        return true;
+      }
+
+      /**
+       * 在核心里做 move。
+       * done 是这条已经写完结果寄存器。fault 是和宿主单条路径同一句失败。
+       * need 是源还有洞，调用方去向主板要那一段。leave 留给宿主原来的来回。
+       */
+      function prepareMove(step: Record<string, unknown>): "done" | "fault" | "need" | "leave" {
+        if (spanActive || depositActive || linearPrime !== null || moveFlight !== null) {
+          return "leave";
+        }
+        const result = registerIndex(step["Result"]);
+        const toReg = registerIndex(step["To"]);
+        const fromReg = registerIndex(step["From"]);
+        const countReg = registerIndex(step["Count"]);
+        if (result === null || toReg === null || fromReg === null || countReg === null) {
+          return "leave";
+        }
+        flushHot();
+        const to = readRegister(toReg);
+        const from = readRegister(fromReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const rawBits = readRegister(countReg) & (width - 1n);
+        const count = rawBits >= sign ? rawBits - width : rawBits;
+        if (count < 0n || count > 268435456n) {
+          registers[result] = -22n;
+          return "done";
+        }
+        if (count === 0n) {
+          registers[result] = 0n;
+          return "done";
+        }
+        if (to < 0n || from < 0n || to % 8n !== 0n || from % 8n !== 0n) {
+          quietFault = "move address is not aligned";
+          return "fault";
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          quietFault = "move length is out of range";
+          return "fault";
+        }
+        const bits = BigInt(countNum) * 8n;
+        if (!moveBitsFit(to, bits)) {
+          moveBoundFault(to);
+          return "fault";
+        }
+        if (!moveBitsFit(from, bits)) {
+          moveBoundFault(from);
+          return "fault";
+        }
+        if (moveRangeSpecial(to, countNum) || moveRangeSpecial(from, countNum)) {
+          return "leave";
+        }
+        const fromBase = from / 8n;
+        const toBase = to / 8n;
+        if (firstMissingMove(fromBase, countNum) < 0) {
+          if (!commitMoveBytes(fromBase, toBase, countNum)) {
+            return "leave";
+          }
+          registers[result] = BigInt(countNum);
+          return "done";
+        }
+        moveFlight = {
+          cursor: 0,
+          executedBefore: 0,
+          result,
+          toBase,
+          fromBase,
+          count: countNum,
+          pendingIndex: 0,
+          pendingLength: 0,
+        };
+        return "need";
+      }
+
       function runBurst(start: number): { readonly cursor: number; readonly executed: number; readonly flush: boolean; readonly stop: string } {
         const steps = program;
         if (steps === null || !Number.isInteger(start) || start < 0) {
@@ -2152,10 +2435,12 @@ export namespace ZerOS {
          * 字仍是 0 时不提前停，1 毫秒和 10 万条仍由下面的钟点检查负责。
          * 钟点只在条数是 128 的倍数时读。129 条的循环不会每次都撞上这个倍数，所以抢占不跟那次读钟绑在一起。
          */
-        const stretchSlice = guestCore && burstLimit >= 512 && burstLimit <= 1024;
+        const stretchSlice = !moveContinuation && guestCore && burstLimit >= 512 && burstLimit <= 1024;
         const insnCap = stretchSlice ? 100000 : burstLimit;
         const burstStarted = stretchSlice ? performance.now() : 0;
         let preemptScanAt = 128;
+        /* 这一拍是因为时间到了才停。已经排上的绘制先留着，呈现时再一次送出。 */
+        let yieldSlice = false;
         while (cursor < steps.length && executed < insnCap) {
           if (stretchSlice && executed >= preemptScanAt) {
             const words = preemptWords;
@@ -2167,6 +2452,7 @@ export namespace ZerOS {
             ) {
               /* 这一拍已经看见。清掉，避免下一拍在没有新请求时也被 128 条截断。 */
               Atomics.store(words, selfOrdinal, 0);
+              yieldSlice = true;
               break;
             }
             preemptScanAt = executed + 128;
@@ -2177,6 +2463,7 @@ export namespace ZerOS {
             && (executed & 127) === 0
             && performance.now() - burstStarted >= 1
           ) {
+            yieldSlice = true;
             break;
           }
           /*
@@ -2239,12 +2526,13 @@ export namespace ZerOS {
           if (typeof op !== "string") {
             break;
           }
-          if (guestCore && op.startsWith("gpu.")) {
+          /* 客核心的绘制要留在这一拍里排成一队。场景树和点阵字形仍然当场拒绝。 */
+          if (guestCore && op.startsWith("gpu.") && op !== "gpu.accel" && op !== "gpu.present") {
             quietFault = `${corePrefix} privileged instruction`;
             break;
           }
           /* 收紧凑时漏掉的本地操作不能悄悄跳过，否则游标不前进，宿主会反复再发�?*/
-          if (op === "svc" && absorbFastSvc(step)) {
+          if ((op === "aidx" && absorbArrayIndex(step)) || (op === "svc" && absorbFastSvc(step))) {
             cursor += 1;
             executed += 1;
             continue;
@@ -2285,13 +2573,31 @@ export namespace ZerOS {
             executed += 1;
             continue;
           }
+          if (op === "move") {
+            const prepared = prepareMove(step);
+            if (prepared === "done") {
+              cursor += 1;
+              executed += 1;
+              continue;
+            }
+            if (prepared === "fault") {
+              break;
+            }
+            if (prepared === "need" && moveFlight !== null) {
+              moveFlight.cursor = cursor;
+              moveFlight.executedBefore = executed;
+              break;
+            }
+          }
 
-          if (op === "gpu.accel" && !readsSix(steps[cursor + 1])) {
+          if (op === "gpu.accel" && (!readsSix(steps[cursor + 1]) || copiesAccelAside(steps[cursor + 1]))) {
             const capturedAccel = captureAccel(step);
             if (capturedAccel === null) {
               break;
             }
             heldQueue.push(capturedAccel);
+            /* 绘制结果没有人读。抄走的那条 or 看到 0，这一帧才能攒成一次提交。 */
+            registers[6] = 0n;
             cursor += 1;
             executed += 1;
             continue;
@@ -2315,9 +2621,17 @@ export namespace ZerOS {
         const stopped = cursor < steps.length ? steps[cursor]?.["Op"] : undefined;
         const hold = quietFault === "" && typeof stopped === "string" && isMemoryOp(stopped);
         const stop = typeof stopped === "string" ? stopped : "";
+        /* 查询和端口不读显卡上的像素。先把队列送出会把设置页切成十几次提交，一帧就要数秒。
+           呈现时再一次送出。 */
+        const deferGpu = stop === "query" || stop === "xchg" || stop === "inbox"
+          || stop === "port.state" || stop === "port.char" || stop === "port.byte"
+          || stop === "dwell" || stop === "hertz" || stop === "metric" || stop === "core"
+          || stop === "aidx" || stop === "offer" || stop === "carry" || stop === "fill";
+        /* 停在绘制指令上仍要先送出，否则这一条会插到已经排好的队列前面。 */
+        const keepDrawing = yieldSlice && !stop.startsWith("gpu.");
         flushHot();
         dropHot();
-        return { cursor, executed, flush: !hold, stop };
+        return { cursor, executed, flush: !hold && !deferGpu && !keepDrawing, stop };
       }
 
       /**
@@ -2604,6 +2918,10 @@ export namespace ZerOS {
         spanActive = false;
         const payload = spanBytes;
         spanBytes = null;
+        /* 这一次为 aidx 读回的字符串头留在本核心。后面的字符就不再往返。 */
+        if (ok && payload !== null && payload.length > 0) {
+          installRead(spanBit / 8n, payload);
+        }
         const hold = fontHold;
         fontHold = null;
         if (hold !== null) {
@@ -2725,6 +3043,8 @@ export namespace ZerOS {
         readonly queryLive: boolean;
         readonly dropStart: bigint | null;
         readonly dropCount: number;
+        readonly loadBit: bigint | null;
+        readonly loadBits: number;
       }
 
       interface AccessBuilt {
@@ -2806,6 +3126,8 @@ export namespace ZerOS {
           queryLive: false,
           dropStart: null,
           dropCount: 0,
+          loadBit: null,
+          loadBits: 0,
         };
       }
 
@@ -2863,6 +3185,8 @@ export namespace ZerOS {
               ...meta,
               frameStore: writing && frame ? data : null,
               frameLoad: !writing && frame,
+              loadBit: writing ? null : address,
+              loadBits: writing ? 0 : bits,
             },
           },
         };
@@ -2931,7 +3255,7 @@ export namespace ZerOS {
         if (address < 0n || address % 8n !== 0n) {
           return { kind: "fault", message: "", hostFault: "fill-align" };
         }
-        if (countWord < 0n || countWord > 4096n) {
+        if (countWord < 0n || countWord > 268435456n) {
           return { kind: "fault", message: "", hostFault: "fill-length" };
         }
         const count = Number(countWord);
@@ -3626,6 +3950,17 @@ export namespace ZerOS {
           if (meta.frameLoad) {
             frameWord = value;
           }
+          /* 非共享的整字留下。设置页下一帧读同一行表就不必再问主板。 */
+          if (meta.loadBits === 64 && meta.loadBit !== null && !touchesSharedFirmware(meta.loadBit, 64n)) {
+            let rest = value < 0n ? value + hotMod : value;
+            const base = meta.loadBit / 8n;
+            for (let octet = 0; octet < 8; octet += 1) {
+              const key = base + BigInt(octet);
+              readCache.set(key, Number(rest & 0xffn));
+              readBlockIndex.delete(readBlockKey(key));
+              rest >>= 8n;
+            }
+          }
           return;
         }
         if (meta.apply === "inbox") {
@@ -4059,6 +4394,35 @@ export namespace ZerOS {
           }
           keepOnStore = false;
           finishDeposit(true, "");
+          return;
+        }
+        if (kind === "load-span-result" && moveFlight !== null) {
+          const flight = moveFlight;
+          const movePort = cpu;
+          const spanOk = record?.["ok"] !== false;
+          const chunk = record?.["bytes"];
+          const spanMessage = record?.["message"];
+          if (movePort === null) {
+            moveFlight = null;
+            return;
+          }
+          if (!spanOk || !(chunk instanceof Uint8Array) || chunk.length < flight.pendingLength) {
+            const failedAt = flight.cursor;
+            const done = flight.executedBefore + moveCredit;
+            moveFlight = null;
+            moveCredit = 0;
+            movePort.postMessage({
+              kind: "burst",
+              ok: false,
+              message: typeof spanMessage === "string" && spanMessage.length > 0 ? spanMessage : "move length is out of range",
+              cursor: failedAt,
+              executed: done,
+              registers: registers.slice(),
+            });
+            return;
+          }
+          installRead(flight.fromBase + BigInt(flight.pendingIndex), chunk.subarray(0, flight.pendingLength));
+          postMoveLoad();
           return;
         }
         if (kind === "load-span-result" && linearPrime !== null) {
@@ -4589,7 +4953,7 @@ export namespace ZerOS {
         const portNumber = readNumber(index);
         const address = readRegister(addressRegister);
         const count = readNumber(countRegister);
-        if (portNumber === null || count === null || address < 0n || address % 8n !== 0n || count < 0 || count > 4096) {
+        if (portNumber === null || count === null || address < 0n || address % 8n !== 0n || count < 0 || count > 268435456) {
           fail("carry command integer is out of range");
           return;
         }
@@ -4982,6 +5346,10 @@ export namespace ZerOS {
           if (!copyRegisters(record, ["node", "code"], payload)) {
             return;
           }
+        } else if (gpuOp === "scale") {
+          if (!copyRegisters(record, ["node", "scale"], payload)) {
+            return;
+          }
         } else if (gpuOp === "drop") {
           if (!copyRegisters(record, ["node"], payload)) {
             return;
@@ -5047,6 +5415,194 @@ export namespace ZerOS {
         port.postMessage(payload);
       }
 
+      /** 源上还缺的一段向主板要。要齐了就写目的并接着跑这一拍。 */
+      function postMoveLoad(): void {
+        const flight = moveFlight;
+        const boardPort = board;
+        const port = cpu;
+        if (flight === null || port === null) {
+          return;
+        }
+        if (boardPort === null) {
+          const failedAt = flight.cursor;
+          const done = flight.executedBefore + moveCredit;
+          moveFlight = null;
+          moveCredit = 0;
+          port.postMessage({
+            kind: "burst",
+            ok: false,
+            message: `${corePrefix} install memory access has no board`,
+            cursor: failedAt,
+            executed: done,
+            registers: registers.slice(),
+          });
+          return;
+        }
+        const missing = firstMissingMove(flight.fromBase, flight.count);
+        if (missing < 0) {
+          finishMoveFlight();
+          return;
+        }
+        let length = flight.count - missing;
+        if (length > SpanCeilBytes) {
+          length = SpanCeilBytes;
+        }
+        let end = missing + 1;
+        const cap = missing + length;
+        while (end < cap) {
+          const key = flight.fromBase + BigInt(end);
+          if (keptOctets.has(key) || hasRead(key)) {
+            break;
+          }
+          end += 1;
+        }
+        flight.pendingIndex = missing;
+        flight.pendingLength = end - missing;
+        boardPort.postMessage({
+          kind: "load-span",
+          address: (flight.fromBase + BigInt(missing)) * 8n,
+          length: flight.pendingLength,
+        });
+      }
+
+      /** 源已经齐。写入目的寄存器和缓存，再从下一条把这一拍跑完。 */
+      function finishMoveFlight(): void {
+        const flight = moveFlight;
+        const port = cpu;
+        if (flight === null || port === null) {
+          return;
+        }
+        if (!commitMoveBytes(flight.fromBase, flight.toBase, flight.count)) {
+          const failedAt = flight.cursor;
+          const done = flight.executedBefore + moveCredit;
+          moveFlight = null;
+          moveCredit = 0;
+          port.postMessage({
+            kind: "burst",
+            ok: false,
+            message: "move length is out of range",
+            cursor: failedAt,
+            executed: done,
+            registers: registers.slice(),
+          });
+          return;
+        }
+        registers[flight.result] = BigInt(flight.count);
+        moveCredit += flight.executedBefore + 1;
+        const next = flight.cursor + 1;
+        moveFlight = null;
+        const remain = burstSliceCap - moveCredit;
+        burstLimit = remain > 0 ? remain : 0;
+        let rest: { cursor: number; executed: number; flush: boolean; stop: string };
+        try {
+          moveContinuation = true;
+          rest = burstLimit > 0
+            ? runBurst(next)
+            : { cursor: next, executed: 0, flush: heldQueue.length > 0, stop: "" };
+          moveContinuation = false;
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : `${corePrefix} local execution failed`;
+          moveContinuation = false;
+          port.postMessage({
+            kind: "burst",
+            ok: false,
+            message,
+            cursor: next,
+            executed: moveCredit,
+            registers: registers.slice(),
+          });
+          moveCredit = 0;
+          return;
+        }
+        const fault = quietFault;
+        quietFault = "";
+        completeBurst(port, rest, fault);
+      }
+
+      /**
+       * 突发的收尾。move 还在等主板时先把那段读完，不要把半条指令交回宿主。
+       * 键盘环和显卡队列仍在真正结束时一次送出。
+       */
+      function completeBurst(
+        port: MessagePort,
+        outcome: { readonly cursor: number; readonly executed: number; readonly flush: boolean; readonly stop: string },
+        fault: string,
+      ): void {
+        if (moveFlight !== null && fault === "") {
+          postMoveLoad();
+          return;
+        }
+        if (moveFlight !== null) {
+          moveFlight = null;
+        }
+        const executed = outcome.executed + moveCredit;
+        moveCredit = 0;
+        if (fault === "" && keyRingDirty.size > 0 && !ringPublish && !depositActive) {
+          const boardPort = board;
+          const spans = collectKeyRingSpans();
+          if (boardPort !== null && spans.length > 0) {
+            pendingBurst = { cursor: outcome.cursor, executed, fault: "" };
+            ringPublish = true;
+            if (spans.length === 1) {
+              const one = spans[0];
+              if (one !== undefined) {
+                boardPort.postMessage({ kind: "store-span", address: one.address, bytes: one.bytes });
+              }
+            } else {
+              const addresses: bigint[] = [];
+              const parts: Uint8Array[] = [];
+              for (const item of spans) {
+                addresses.push(item.address);
+                parts.push(item.bytes);
+              }
+              boardPort.postMessage({ kind: "store-spans", addresses, parts });
+            }
+            return;
+          }
+        }
+        if (outcome.flush && heldQueue.length > 0) {
+          const boardPort = board;
+          if (boardPort === null) {
+            heldQueue = [];
+            port.postMessage({
+              kind: "burst",
+              ok: false,
+              message: `${corePrefix} GPU queue has no board`,
+              cursor: outcome.cursor,
+              executed,
+            });
+            return;
+          }
+          const commands = heldQueue;
+          heldQueue = [];
+          pendingBurst = { cursor: outcome.cursor, executed, fault };
+          boardPort.postMessage({ kind: "gpu-batch", commands });
+          return;
+        }
+        if (fault !== "") {
+          port.postMessage({
+            kind: "burst",
+            ok: false,
+            message: fault,
+            cursor: outcome.cursor,
+            executed,
+            registers: registers.slice(),
+          });
+          return;
+        }
+        const reply: Record<string, unknown> = {
+          kind: "burst",
+          ok: true,
+          cursor: outcome.cursor,
+          executed,
+          stop: outcome.stop,
+        };
+        if (outcome.stop.length > 0) {
+          reply["registers"] = registers.slice();
+        }
+        port.postMessage(reply);
+      }
+
       function onCpu(data: unknown): void {
         const record = asRecord(data);
         if (record === null) {
@@ -5071,6 +5627,10 @@ export namespace ZerOS {
         if (kind === "burst") {
           const port = cpu;
           if (port === null) {
+            return;
+          }
+          if (moveFlight !== null) {
+            port.postMessage({ kind: "burst", ok: false, message: `${corePrefix} a move is still in flight`, cursor: 0, executed: 0 });
             return;
           }
           if (pendingBurst !== null) {
@@ -5115,6 +5675,9 @@ export namespace ZerOS {
           }
           const limit = record["limit"];
           burstLimit = typeof limit === "number" && limit > 0 ? limit : 100000;
+          burstSliceCap = burstLimit;
+          moveCredit = 0;
+          moveContinuation = false;
           const origin = record["boundOrigin"];
           const length = record["boundLength"];
           boundOrigin = typeof origin === "bigint" ? origin : 0n;
@@ -5130,63 +5693,14 @@ export namespace ZerOS {
             outcome = runBurst(start);
           } catch (error: unknown) {
             const message = error instanceof Error ? error.message : `${corePrefix} local execution failed`;
+            moveFlight = null;
+            moveCredit = 0;
             port.postMessage({ kind: "burst", ok: false, message, cursor: start, executed: 0, registers: registers.slice() });
             return;
           }
           const fault = quietFault;
           quietFault = "";
-          if (fault === "" && keyRingDirty.size > 0 && !ringPublish && !depositActive) {
-            const boardPort = board;
-            const spans = collectKeyRingSpans();
-            if (boardPort !== null && spans.length > 0) {
-              pendingBurst = { cursor: outcome.cursor, executed: outcome.executed, fault: "" };
-              ringPublish = true;
-              if (spans.length === 1) {
-                const one = spans[0];
-                if (one !== undefined) {
-                  boardPort.postMessage({ kind: "store-span", address: one.address, bytes: one.bytes });
-                }
-              } else {
-                const addresses: bigint[] = [];
-                const parts: Uint8Array[] = [];
-                for (const item of spans) {
-                  addresses.push(item.address);
-                  parts.push(item.bytes);
-                }
-                boardPort.postMessage({ kind: "store-spans", addresses, parts });
-              }
-              return;
-            }
-          }
-          if (outcome.flush && heldQueue.length > 0) {
-            const boardPort = board;
-            if (boardPort === null) {
-              heldQueue = [];
-              port.postMessage({ kind: "burst", ok: false, message: `${corePrefix} GPU queue has no board`, cursor: outcome.cursor, executed: outcome.executed });
-              return;
-            }
-            const commands = heldQueue;
-            heldQueue = [];
-            pendingBurst = { cursor: outcome.cursor, executed: outcome.executed, fault };
-            boardPort.postMessage({ kind: "gpu-batch", commands });
-            return;
-          }
-          if (fault !== "") {
-            port.postMessage({ kind: "burst", ok: false, message: fault, cursor: outcome.cursor, executed: outcome.executed, registers: registers.slice() });
-            return;
-          }
-          const reply: Record<string, unknown> = {
-            kind: "burst",
-            ok: true,
-            cursor: outcome.cursor,
-            executed: outcome.executed,
-            stop: outcome.stop,
-          };
-          /* 只有真的停机/等待时才带寄存器；普通执行段不增加消息体积�?*/
-          if (outcome.stop.length > 0) {
-            reply["registers"] = registers.slice();
-          }
-          port.postMessage(reply);
+          completeBurst(port, outcome, fault);
           return;
         }
         if (kind === "access") {
@@ -5195,7 +5709,7 @@ export namespace ZerOS {
           if (port === null) {
             return;
           }
-          if (accessJob !== null || pendingBurst !== null) {
+          if (accessJob !== null || pendingBurst !== null || moveFlight !== null) {
             port.postMessage({
               kind: "access",
               ok: false,

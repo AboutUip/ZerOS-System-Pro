@@ -1,4 +1,4 @@
-/* P2b-LOCK product shared-lockdep stress (test-only).
+/* product shared-lockdep stress (test-only).
    Exercises lock.obr wrappers over slockdep with 8 kernel-thread owners and
    per-owner held state: 64 locks (8 owners x 8 classes) acquired outer->inner
    and released inner->outer, plus same-class, inversion and 23x23 edge tests. */
@@ -8,8 +8,8 @@ import sched;
 import proc;
 import cpu;
 import memory;
-import obr.atomic;
-import obr.os;
+import obr.sys.atomic;
+import obr.sys.os;
 
 deRfun sldStressOwner(long ctx, long t1, long t2, long t3, long t4, long t5, long t6, long t7, long t8): long {
   if (ctx == 0L) return t1;

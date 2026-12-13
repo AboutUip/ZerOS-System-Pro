@@ -1,8 +1,14 @@
 /* 显示器档位。五档宽高、比例，以及 /boot/display 里记住的那一档。
-   设置页上的选择栏由设置页画。7360 和 7424 的含义记在 Bios.obr。 */
+   设置页上的选择栏在 SetupPanel.obr。7360 和 7424 的含义记在 Bios.obr。
+   7360 为 5 是 auto：跟着窗口客户区，不是第六档固定宽高。比例在 auto 时不参与宽高。
+   /boot/display 前四个八位组仍是小端 16 位宽、小端 16 位高。
+   文件只有这四个八位组时是固定档，按宽高去对五档预设。
+   第五个八位组是模式：0 固定档，1 auto。其它值整份不采用，留在默认档。
+   比五个八位组更长的文件同样不采用，避免把多出来的字节当成模式。
+   auto 时前四个八位组是上次交给显示器的客户区，启动时不拿它们去对预设。 */
 import firmware;
 import panel;
-import obr.nas;
+import obr.sys.nas;
 import memory;
 
 /* 预设宽度。0 到 4 分别是 640、800、1024、1280、1920。 */
@@ -54,13 +60,22 @@ deRfun aspectHeight(long index, long aspect): long {
   return sizeHeight(index);
 }
 
-/* 经显示器驱动把当前选择交给显卡。宽高是浮点加速参数。显卡换帧后，页面再改面板。 */
+/* 经显示器驱动把当前选择交给显卡。宽高是浮点加速参数。显卡换帧后，页面再改面板。
+   7360 为 5 时不交固定宽高，只请页面按当前窗口进入 auto。 */
 deRfun commitPanel(): void {
   long index = *(long*)7360;
+  /* 换帧或进入 auto 都会拆掉旧节点。4224 里的编号已经作废，清掉，免得离开设置时再摘一次。 */
+  *(long*)4224 = 0L;
+  if (index == 5L) {
+    /* 返回值非 0 时页面没有进入 auto，档位字仍是 5，下次启动会再试。 */
+    long armed = panel::follow();
+    if (armed != 0L) {
+      return;
+    }
+    return;
+  }
   long aspect = *(long*)7424;
   long applied = panel::apply(sizeWidth(index), aspectHeight(index, aspect));
-  /* 换帧会拆掉旧节点。4224 里的编号已经作废，清掉，免得离开设置时再摘一次。 */
-  *(long*)4224 = 0L;
   if (applied != 0L) {
     return;
   }
@@ -86,26 +101,44 @@ deRfun matchPanel(long width, long height): void {
   }
 }
 
-/* 读 /boot/display 的四个八位组。服务没起来或内容对不上就留着默认档。 */
+/* 把暂存里的小端宽高对上五档。地址 7872、7888 的含义在 Bios.obr。 */
+deRfun applyStoredSize(): void {
+  long width = memory::load16(7872L) & 65535L;
+  long height = memory::load16(7888L) & 65535L;
+  matchPanel(width, height);
+}
+
+/* 读 /boot/display。四个八位组是旧的固定档。五个八位组时第五个是模式：0 固定，1 auto。
+   更短、更长，或模式字节不是 0 和 1，都不改当前档，免得把坏文件当成 auto。 */
 deRfun loadPanel(): void {
-  long kind = 0L;
-  long size = 0L;
-  long looked = obr::nas::stat("/boot/display", &kind, &size);
-  if (looked != 0L || kind != 1L || size != 4L) {
-    return;
-  }
   long handle = 0L;
   long opened = obr::nas::open("/boot/display", 0L, &handle);
   if (opened != 0L) {
     return;
   }
   long got = 0L;
-  long read = obr::nas::read(handle, 0L, 7872L, 4L, &got);
+  /* 多读一个八位组。得到 6 表示文件至少还有第六个字节，整份不用。暂存不写进档位字。 */
+  long read = obr::nas::read(handle, 0L, 7872L, 6L, &got);
   long closed = obr::nas::close(handle);
-  if (read != 0L || closed != 0L || got != 4L) {
+  if (read != 0L || closed != 0L) {
     return;
   }
-  long width = memory::loadOctet(7872L) + memory::loadOctet(7880L) * 256L;
-  long height = memory::loadOctet(7888L) + memory::loadOctet(7896L) * 256L;
-  matchPanel(width, height);
+  if (got == 4L) {
+    applyStoredSize();
+    return;
+  }
+  if (got != 5L) {
+    return;
+  }
+  long flag = memory::loadOctet(7904L) & 255L;
+  if (flag == 1L) {
+    *(long*)7360 = 5L;
+    *(long*)7424 = 0L;
+    commitPanel();
+    return;
+  }
+  if (flag != 0L) {
+    return;
+  }
+  applyStoredSize();
 }

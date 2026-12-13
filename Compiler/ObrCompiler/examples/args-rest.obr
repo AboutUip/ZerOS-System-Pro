@@ -2,16 +2,16 @@
    下标 0 是程序名。rest(args, 0) 含程序名。rest(args, 1) 是程序名后面的全部，顺序不变。
    起点等于长度是长度为 0 的数组，这是成功。
    起点大于长度，或起点为负，是 args 的 Missing。不另给一个码，也不用 NoValue。
-   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    沙盒里要和 args-rest-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    这一片不是整库升级。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/args-rest.obr examples/args-rest-host.obr lib/obr.args.obr lib/obr.num.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/args-rest.obr lib/obr.args.obr lib/obr.num.obr lib/obr.proc.obr
+   obrc examples/args-rest.obr examples/args-rest-host.obr lib/obr/env/args.obr lib/obr/text/num.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/args-rest.obr lib/obr/env/args.obr lib/obr/text/num.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.args;
+import obr.env.args;
 
 deRfun parts1(string text): array[string] {
   array[string] args = new array[string](1);

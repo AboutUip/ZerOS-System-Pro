@@ -2,9 +2,9 @@
    只派生 /os/session，然后等待。显示和壳由会话拉起。
    会话停在空转上，这里等不到它退出，驱动才能在这次等待之后放行。 */
 import memory;
-import obr.os;
-import obr.proc;
-import obr.text;
+import obr.sys.os;
+import obr.proc.proc;
+import obr.text.text;
 
 deRfun main(): int {
   long home = obr::proc::home();

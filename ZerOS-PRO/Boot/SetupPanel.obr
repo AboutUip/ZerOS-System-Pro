@@ -1,0 +1,385 @@
+/* 设置页上的显示器选择栏。只画尺寸和比例，并在点选、滚轮、方向键时写下 7360 和 7424。
+   不读 /boot/display，也不直接发显卡命令。档位怎么生效在 Panel.obr 的 commitPanel。
+   7360、7424、7488、7616 的含义只记在 Bios.obr，这里按那些地址读写，不另抄一张表。
+   尺寸 0 到 4 是原来的五档。5 是 auto：跟着当前窗口，不是另一档固定宽高。 */
+import SetupPanel;
+import firmware;
+import obr.draw.ui;
+import obr.draw.widget;
+
+/* 固件类别里的显示器页。详情层不算。子类编号的含义在 Bios.obr。 */
+deRfun onDisplay(): int {
+  if (*(long*)5248 != 0L) {
+    return 0;
+  }
+  if (*(long*)4160 != 4L) {
+    return 0;
+  }
+  if (*(long*)5376 != 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun sizeTop(long high): long {
+  return high - 118L;
+}
+
+deRfun aspectTop(long high): long {
+  return high - 70L;
+}
+
+/* 列表在选择条上方，第 0 项最靠上。 */
+deRfun listTop(long boxTop, long count, long index): long {
+  return boxTop - (count - index) * 26L;
+}
+
+/* 0 到 4 是五档预设，文案和 Panel.obr 的宽高是同一组。5 是 auto。 */
+deRfun drawSize(long index, long x, long y, long on): void {
+  long ink = obr::ui::rgb(232L, 236L, 242L);
+  long accent = obr::ui::rgb(88L, 168L, 255L);
+  long wide = boxWide();
+  if (index == 1L) {
+    obr::widget::row(x, y, wide, on, "800 x 600", ink, accent);
+    return;
+  }
+  if (index == 2L) {
+    obr::widget::row(x, y, wide, on, "1024 x 768", ink, accent);
+    return;
+  }
+  if (index == 3L) {
+    obr::widget::row(x, y, wide, on, "1280 x 720", ink, accent);
+    return;
+  }
+  if (index == 4L) {
+    obr::widget::row(x, y, wide, on, "1920 x 1080", ink, accent);
+    return;
+  }
+  if (index == 5L) {
+    obr::widget::row(x, y, wide, on, "auto", ink, accent);
+    return;
+  }
+  obr::widget::row(x, y, wide, on, "640 x 480", ink, accent);
+}
+
+deRfun drawAspect(long index, long x, long y, long on): void {
+  long ink = obr::ui::rgb(232L, 236L, 242L);
+  long accent = obr::ui::rgb(88L, 168L, 255L);
+  long wide = boxWide();
+  if (index == 1L) {
+    obr::widget::row(x, y, wide, on, "4:3", ink, accent);
+    return;
+  }
+  if (index == 2L) {
+    obr::widget::row(x, y, wide, on, "16:9", ink, accent);
+    return;
+  }
+  if (index == 3L) {
+    obr::widget::row(x, y, wide, on, "16:10", ink, accent);
+    return;
+  }
+  obr::widget::row(x, y, wide, on, "Native", ink, accent);
+}
+
+deRfun drawSizeBar(long openFlag): void {
+  long index = *(long*)7360;
+  long x = boxLeft();
+  long y = sizeTop(obr::ui::height());
+  long ink = obr::ui::rgb(232L, 236L, 242L);
+  long dim = obr::ui::rgb(132L, 144L, 162L);
+  long accent = obr::ui::rgb(88L, 168L, 255L);
+  long wide = boxWide();
+  if (index == 1L) {
+    obr::widget::bar(x, y, wide, openFlag, "800 x 600", ink, dim, accent);
+    return;
+  }
+  if (index == 2L) {
+    obr::widget::bar(x, y, wide, openFlag, "1024 x 768", ink, dim, accent);
+    return;
+  }
+  if (index == 3L) {
+    obr::widget::bar(x, y, wide, openFlag, "1280 x 720", ink, dim, accent);
+    return;
+  }
+  if (index == 4L) {
+    obr::widget::bar(x, y, wide, openFlag, "1920 x 1080", ink, dim, accent);
+    return;
+  }
+  if (index == 5L) {
+    obr::widget::bar(x, y, wide, openFlag, "auto", ink, dim, accent);
+    return;
+  }
+  obr::widget::bar(x, y, wide, openFlag, "640 x 480", ink, dim, accent);
+}
+
+deRfun drawAspectBar(long openFlag): void {
+  long index = *(long*)7424;
+  long x = boxLeft();
+  long y = aspectTop(obr::ui::height());
+  long ink = obr::ui::rgb(232L, 236L, 242L);
+  long dim = obr::ui::rgb(132L, 144L, 162L);
+  long accent = obr::ui::rgb(88L, 168L, 255L);
+  long wide = boxWide();
+  if (index == 1L) {
+    obr::widget::bar(x, y, wide, openFlag, "4:3", ink, dim, accent);
+    return;
+  }
+  if (index == 2L) {
+    obr::widget::bar(x, y, wide, openFlag, "16:9", ink, dim, accent);
+    return;
+  }
+  if (index == 3L) {
+    obr::widget::bar(x, y, wide, openFlag, "16:10", ink, dim, accent);
+    return;
+  }
+  obr::widget::bar(x, y, wide, openFlag, "Native", ink, dim, accent);
+}
+
+/* 点中列表的第几项。没有点中是 -1。 */
+deRfun hitList(long x, long y, long boxTop, long count): long {
+  long row = 0L;
+  while (row < count) {
+    long top = listTop(boxTop, count, row);
+    if (obr::ui::hit(x, y, boxLeft(), top, boxWide(), 26L) == 1L) {
+      return row;
+    }
+    row = row + 1L;
+  }
+  return 0L - 1L;
+}
+
+/* 尺寸列表比原来多一行 auto，所以是 6 项。比例仍是 4 项。点中就写下档位并交给 commitPanel。 */
+deRfun clickPanel(long x, long y): int {
+  if (onDisplay() == 0) {
+    return 0;
+  }
+  long open = *(long*)7488;
+  long high = obr::ui::height();
+  long left = boxLeft();
+  long wide = boxWide();
+  if (open == 1L) {
+    long hit = hitList(x, y, sizeTop(high), 6L);
+    if (hit >= 0L) {
+      set(5184L, 2L);
+      set(7360L, hit);
+      set(7488L, 0L);
+      commitPanel();
+      return 1;
+    }
+  }
+  if (open == 2L) {
+    long hit = hitList(x, y, aspectTop(high), 4L);
+    if (hit >= 0L) {
+      set(5184L, 2L);
+      set(7424L, hit);
+      set(7488L, 0L);
+      commitPanel();
+      return 1;
+    }
+  }
+  if (obr::ui::hit(x, y, left, sizeTop(high), wide, 28L) == 1L) {
+    set(5184L, 2L);
+    set(7616L, 0L);
+    if (open == 1L) {
+      set(7488L, 0L);
+    } else {
+      set(7488L, 1L);
+    }
+    return 1;
+  }
+  if (obr::ui::hit(x, y, left, aspectTop(high), wide, 28L) == 1L) {
+    set(5184L, 2L);
+    set(7616L, 1L);
+    if (open == 2L) {
+      set(7488L, 0L);
+    } else {
+      set(7488L, 2L);
+    }
+    return 1;
+  }
+  set(7488L, 0L);
+  return 0;
+}
+
+/* 指针是否落在已经打开的尺寸或比例列表上，含那条选择器本身。 */
+deRfun overSelector(long x, long y): int {
+  if (onDisplay() == 0) {
+    return 0;
+  }
+  long open = *(long*)7488;
+  long high = obr::ui::height();
+  long left = boxLeft();
+  long wide = boxWide();
+  if (open == 1L) {
+    if (obr::ui::hit(x, y, left, sizeTop(high), wide, 28L) == 1L) {
+      return 1;
+    }
+    if (hitList(x, y, sizeTop(high), 6L) >= 0L) {
+      return 1;
+    }
+  }
+  if (open == 2L) {
+    if (obr::ui::hit(x, y, left, aspectTop(high), wide, 28L) == 1L) {
+      return 1;
+    }
+    if (hitList(x, y, aspectTop(high), 4L) >= 0L) {
+      return 1;
+    }
+  }
+  return 0;
+}
+
+deRfun wheelPanel(long x, long y, long raw): void {
+  if (onDisplay() == 0) {
+    return;
+  }
+  long dy = wheelDy(raw);
+  if (dy == 0L) {
+    return;
+  }
+  long step = 1L;
+  if (dy < 0L) {
+    step = 0L - 1L;
+  }
+  long open = *(long*)7488;
+  if (open == 1L) {
+    long next = *(long*)7360 + step;
+    if (next < 0L) {
+      next = 0L;
+    }
+    /* 5 是 auto，再往下就停在 auto，不绕回 640。 */
+    if (next > 5L) {
+      next = 5L;
+    }
+    set(7360L, next);
+    commitPanel();
+    return;
+  }
+  if (open == 2L) {
+    long next = *(long*)7424 + step;
+    if (next < 0L) {
+      next = 0L;
+    }
+    if (next > 3L) {
+      next = 3L;
+    }
+    set(7424L, next);
+    commitPanel();
+  }
+}
+
+/* 显示器页底部两个选择器。打开的列表盖在选择条上面。尺寸列表含 auto。 */
+deRfun panelFace(): void {
+  if (onDisplay() == 0) {
+    set(7488L, 0L);
+    return;
+  }
+  long high = obr::ui::height();
+  long dim = obr::ui::rgb(132L, 144L, 162L);
+  long left = boxLeft();
+  long open = *(long*)7488;
+  obr::ui::text(left, sizeTop(high) - 18L, 16L, "SIZE", dim, 255L);
+  long sizeOpen = 0L;
+  if (open == 1L) {
+    sizeOpen = 1L;
+  }
+  drawSizeBar(sizeOpen);
+  obr::ui::text(left, aspectTop(high) - 18L, 16L, "RATIO", dim, 255L);
+  long aspectOpen = 0L;
+  if (open == 2L) {
+    aspectOpen = 1L;
+  }
+  drawAspectBar(aspectOpen);
+  if (open == 0L) {
+    long accent = obr::ui::rgb(88L, 168L, 255L);
+    long mark = sizeTop(high) + 26L;
+    if (*(long*)7616 != 0L) {
+      mark = aspectTop(high) + 26L;
+    }
+    obr::ui::rect(left, mark, boxWide(), 2L, accent, 255L);
+  }
+  if (open == 1L) {
+    long row = 0L;
+    long pick = *(long*)7360;
+    while (row < 6L) {
+      long on = 0L;
+      if (row == pick) {
+        on = 1L;
+      }
+      drawSize(row, left, listTop(sizeTop(high), 6L, row), on);
+      row = row + 1L;
+    }
+  }
+  if (open == 2L) {
+    long row = 0L;
+    long pick = *(long*)7424;
+    while (row < 4L) {
+      long on = 0L;
+      if (row == pick) {
+        on = 1L;
+      }
+      drawAspect(row, left, listTop(aspectTop(high), 4L, row), on);
+      row = row + 1L;
+    }
+  }
+}
+
+/* 焦点在右侧时才调用。7616 是当前选择器：0 尺寸，1 比例。回车打开或关上它。
+   方向键在尺寸列表里于 0 到 5 之间绕回。5 是 auto。 */
+deRfun panelKey(): int {
+  long name = *(long*)4864;
+  long open = *(long*)7488;
+  long field = *(long*)7616;
+  if (name == 0x7265746e45L) {
+    long which = 1L;
+    if (field != 0L) {
+      which = 2L;
+    }
+    if (open == which) {
+      set(7488L, 0L);
+    } else {
+      set(7488L, which);
+    }
+    return 1;
+  }
+  long dir = 0L;
+  if (backward(name) == 1) {
+    dir = 0L - 1L;
+  }
+  if (forward(name) == 1) {
+    dir = 1L;
+  }
+  if (dir == 0L) {
+    return 0;
+  }
+  if (open == 0L) {
+    if (dir < 0L) {
+      set(7616L, 0L);
+    } else {
+      set(7616L, 1L);
+    }
+    return 1;
+  }
+  if (open == 1L) {
+    long next = *(long*)7360 + dir;
+    if (next < 0L) {
+      next = 5L;
+    }
+    if (next > 5L) {
+      next = 0L;
+    }
+    set(7360L, next);
+    commitPanel();
+    return 1;
+  }
+  long next = *(long*)7424 + dir;
+  if (next < 0L) {
+    next = 3L;
+  }
+  if (next > 3L) {
+    next = 0L;
+  }
+  set(7424L, next);
+  commitPanel();
+  return 1;
+}

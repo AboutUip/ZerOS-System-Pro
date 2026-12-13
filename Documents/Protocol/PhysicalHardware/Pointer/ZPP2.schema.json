@@ -1,0 +1,45 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZPP2",
+  "version": 2,
+  "fullName": "ZerOS Pointer Protocol",
+  "document": "PhysicalHardware/Pointer/ZPP2.md",
+  "documentSha256": "30af7c225669e19372891764beef623fadfeab447664c8f077c3f5583ef976c5",
+  "fieldTableSha256": "258c9a2a79ffbc54662bd94bfa25b36d927670f3fbd38bcb67afd89146534eca",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "events",
+          "unit": "条",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pointers",
+          "unit": "指针",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "PPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "read",
+          "contract": "limit -> events ; 1..events 条，空时等待通知"
+        },
+        {
+          "code": 2,
+          "name": "snapshot",
+          "contract": "-> sequence active:bytes ; 所有活动指针最后状态，按 pointer 升序，清除失步"
+        }
+      ]
+    }
+  ]
+}

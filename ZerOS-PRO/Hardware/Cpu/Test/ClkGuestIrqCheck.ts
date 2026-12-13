@@ -39,7 +39,7 @@ import { ZerOS as IrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
 import { ZerOS as HeaderRoot } from "../Native/NativeHeader";
 import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
-import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.p2b8.generated";
+import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZIRQ1_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
 
 export namespace ZerOS {
@@ -76,7 +76,7 @@ export namespace ZerOS {
       const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
       const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
       const nativeSymbols = HeaderRoot.Hardware.Cpu.nativeSymbols;
-      const P2b8ApBoot = ApBootRoot.Hardware.Machine.P2b8ApBoot;
+      const CoreApBoot = ApBootRoot.Hardware.Machine.CoreApBoot;
       /* 装入原生映像时才会接上取指。这里持有导出名，避免打包把这一模块摇掉。 */
       const keepNativeImage = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
       const checkPrefix = "[ZerOS.Hardware.Cpu.ClkGuestIrqCheck]";
@@ -432,7 +432,7 @@ export namespace ZerOS {
        */
       export async function runClkGuestIrqCheck(image: Uint8Array): Promise<ClkGuestIrqReport> {
         void keepNativeImage;
-        if (P2b8ApBoot.KcpuBaseBits(GuestCore) + 4096n !== SeenBits) {
+        if (CoreApBoot.KcpuBaseBits(GuestCore) + 4096n !== SeenBits) {
           fail("guest seen address does not match KCPU");
         }
         const symbols = nativeSymbols(image);
@@ -522,7 +522,7 @@ export namespace ZerOS {
           if (entryPc === 0n || entryPc % 8n !== 0n) {
             fail("zirqTrapEntry was not published from the image");
           }
-          const tvbr = P2b8ApBoot.TvbrBaseBits(GuestCore);
+          const tvbr = CoreApBoot.TvbrBaseBits(GuestCore);
           if (nativeTvbrSet(GuestCore, tvbr) !== 0) {
             fail("TVBR base was rejected");
           }

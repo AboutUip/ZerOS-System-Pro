@@ -1,0 +1,23 @@
+/* 同一段里先写期限两个半字，再把偏移 24 写成 1，然后先读偏移 28，再读两个半字。
+   低半字字节偏移是 ClkReg::DeadlineLo，也就是 40，写成 7。
+   高半字字节偏移是 ClkReg::DeadlineHi，也就是 44，写成 7。
+   这两次写完之前不读。
+   然后把 ClkReg::Command，也就是偏移 24，写成 1。
+   写成 1 之后先读 ClkReg::Status，也就是偏移 28。这一次不把偏移 24 再写成 2。
+   读到的原字写进调用方的状态指针。
+   再读偏移 40 和 44。读到的原字写进调用方的另外两个指针。
+   调用方给出的 baseBit 必须等于 clk 公布的窗口位址。
+   对不上就返回 Closed：这三个字都不写，三个指针也不写，设备不被访问。
+   不写选核，不写模式字。不写别的偏移。
+   不给写成 1 的那个字起名字。
+   不给模式起名字，也不给偏移 28 这一字里的位起名字。
+   不改已有的读函数，不调用 clkdeadline、clkdeads、clkdeadk、clkdeadlw、clkdeadhw、clkdeadc、clkstat。
+   位址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 写口
+   2. 偏移 24 写成 1 之后、不再写 2 的读 */
+
+/* 窗口对上时按上面的顺序写三次，先读偏移 28，再读偏移 40 和 44，返回 Ok。
+   status、lo 和 hi 写下读到的 32 位原字。窗口关掉时三个指针都不写，返回 Closed。
+   返回值是 ClkResult：Ok 为 0，Closed 为 -5。这两个数在 clk 里，这里不另抄。 */
+deRfun clkdeadpWrite(long baseBit, long* status, long* lo, long* hi): long;

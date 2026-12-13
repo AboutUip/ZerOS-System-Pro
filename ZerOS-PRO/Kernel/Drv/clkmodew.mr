@@ -1,0 +1,14 @@
+/* 只写时钟模式的原始 32 位字。字节偏移是 20。
+   调用方给出的 baseBit 必须等于 clk 公布的窗口位址。
+   对不上就返回 Closed：这一字不写，设备不被访问。
+   对上时只写这一次 32 位，写下 value 的低 32 位，返回 0。
+   字节偏移用 clkmode 里的 ClkModeByte，这里不另抄一份。
+   不读这一字。不改 clkmode 的读函数。
+   不给这一字里的位起名字。不写别的寄存器。
+   位址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 写口 */
+
+/* 窗口对上时写一次模式字的低 32 位，返回 Ok。窗口关掉时返回 Closed，不写。
+   返回值是 ClkResult：Ok 为 0，Closed 为 -5。这两个数在 clk 里，这里不另抄。 */
+deRfun clkmodewWrite(long baseBit, long value): long;

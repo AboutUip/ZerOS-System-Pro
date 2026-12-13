@@ -1,0 +1,2 @@
+/* 监督核事件入口；用户帧布局归 trap，等待状态归 park。 */
+deRfun dispatchLoop(): void;

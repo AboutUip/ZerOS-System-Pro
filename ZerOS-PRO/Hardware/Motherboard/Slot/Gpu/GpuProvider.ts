@@ -47,6 +47,7 @@ export namespace ZerOS {
           Align(node: number, alignX: number, alignY: number): Promise<void>;
           Paint(node: number, foreground: number, background: number): Promise<void>;
           Glyph(node: number, code: number): Promise<void>;
+          Scale(node: number, factor: number): Promise<void>;
           Drop(node: number): Promise<void>;
           Compose(): Promise<void>;
           Present(): Promise<Uint32Array>;

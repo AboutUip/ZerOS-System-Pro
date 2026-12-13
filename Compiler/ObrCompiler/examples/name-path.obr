@@ -2,18 +2,18 @@
    改名之后旧路径没有，新路径能查看，大小仍是「你好」的 6 个八位组。
    没有这个路径、目标已存在，都用 try 接住，状态和枚举名比较。
    读出的当前目录一开始是 /。改到 /demo 之后再读，是 /demo。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。路径就是字符串。
    沙盒里要和 name-host.obr 一起编，由那份替身扮演内核窗口。
    编译（沙盒）：
-   obrc examples/name-path.obr examples/name-host.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.text.obr
+   obrc examples/name-path.obr examples/name-host.obr lib/obr/fs/item.obr lib/obr/fs/dir.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory
-   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
-   obrc examples/name-path.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.proc.obr lib/obr.text.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/name-path.obr lib/obr/fs/item.obr lib/obr/fs/dir.obr lib/obr/proc/proc.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.dir;
-import obr.item;
+import obr.fs.dir;
+import obr.fs.item;
 
 deRfun main(): int {
   try {

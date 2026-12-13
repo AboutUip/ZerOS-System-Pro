@@ -2,8 +2,8 @@
    对端是本地工作区 Debug/nic/peer.mjs 的 udp-echo 模式（ZEROS_DEV_ROOT，不交付）；不建 socket 表、不做分片。 */
 import net;
 import memory;
-import obr.print;
-import obr.proc;
+import obr.sys.print;
+import obr.proc.proc;
 
 deRfun payloadAt(long home): long {
   return home + 200704L;

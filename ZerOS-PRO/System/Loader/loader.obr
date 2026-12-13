@@ -6,7 +6,7 @@
 #LINK /task.obr, /exec.obr, /spawn.obr, /flat.obr
 import exec;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun imgOctet(long base, long index): long {
   long value = memory::loadOctet(base + index * 8L);

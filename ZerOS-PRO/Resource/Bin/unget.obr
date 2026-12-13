@@ -1,123 +1,232 @@
-/* POSIX.1-2017 unget（utilities/unget.html，SCCS 族）。选定子集：
-   unget [-r sid] [-s] [--] s.file...
-   撤销 get -e：删除 p 文件（get 的活动记录）。-r sid 校验 p 文件首行
-   sid 一致（子集）；-s 静默。
-   无 p 文件写 unget: 文件: no active deltas，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 unget:。结束用服务 28。 */
+/* unget [-n] [-r sid] [-s] [--] s.file...
+   下标 0 是程序名。一项一个参数。-r 的 sid 是下一项，不认 -rsid，不认 --sid=1.1。
+   -h、--help 把用法写到标准输出，然后 obr::exit::once(0)。
+   单独一项 -- 之后都是 s.file。撤销 get -e：删除 p 文件。
+   p 文件名仍按最后一个斜杠拆开。名字以 s. 开头就去掉这两字再加 p，否则原名加 p。
+   obr.fs.piece 会删掉 . 和 ..，所以这里不用它拆路径。
+   -r sid 校验 p 文件读出的前若干标量与 sid 一致。-s 不写成功行；本命令成功时本来也不写 SID。
+   -n 接受。POSIX 不带 -n 会删掉取出来的正文。obr.fs.name 的 drop 删得掉普通文件，
+   但上一份只删 p 文件。这里仍只删 p 文件，不把正文删掉。-n 因此和缺省相同。
+   无 p 文件写 unget: 路径: no active deltas。sid 不符写 unget: sid: sid mismatch。
+   删不掉写 unget: cannot remove p file。没有 s.file 写 unget: missing operand。
+   还没有：多条 delta 的 p 文件只看读出的前若干标量，不按空白切出第一词。
+   p 文件经 obr.fs.fd 的 read 按 UTF-8 收成字符串。非法 UTF-8 是 Denied，这时若给了 -r 就当成 sid 不符。
+   标准输出只有用法，走 obr.sys.print 的 text。诊断在描述符 2。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import sccslib;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.fs.fd;
+import obr.fs.name;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long sidAt = 0L;
-  long sidLen = 0L;
-  long silent = 0L;
-  long failed = 0L;
-  long operands = 0L;
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == 0L) {
+      return;
+    }
+  }
+}
+
+deRfun finish(long home, long code): int {
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("unget: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun help(long home): int {
+  obr::print::text(home, "usage: unget [-n] [-r sid] [-s] s.file...\n");
+  return finish(home, 0L);
+}
+
+/* 最后一个斜杠之前连同斜杠留下。没有斜杠得到空串。 */
+deRfun dirPrefix(string path): string {
+  int count = length(path);
+  int slash = -1;
+  int index = 0;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 114L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "unget: missing operand\n");
-          return finish(home, 1L);
-        }
-        sidAt = argPtr(home, index);
-        sidLen = argLen(home, index);
-      } else if (o == 115L) {
-        silent = 1L;
-      } else {
-        writeErr(home, "unget: invalid option\n");
-        return finish(home, 1L);
-      }
-    } else {
-      operands = operands + 1L;
-      /* p 文件名规则同 get。 */
-      long pn = obr::proc::alloc(home, 8192L * 8L);
-      long po = 0L;
-      long slash = -1L;
-      long k = 0L;
-      while (k < len) {
-        if (byteAt(at + k * 8L) == 47L) {
-          slash = k;
-        }
-        k = k + 1L;
-      }
-      long nameAt = at;
-      long nameLen = len;
-      if (slash >= 0L) {
-        obr::oct::copy(at, pn, slash + 1L);
-        po = slash + 1L;
-        nameAt = at + (slash + 1L) * 8L;
-        nameLen = len - slash - 1L;
-      }
-      if (nameLen > 2L && byteAt(nameAt) == 115L && byteAt(nameAt + 8L) == 46L) {
-        obr::oct::copy(nameAt + 16L, pn + po * 8L, nameLen - 2L);
-        po = po + nameLen - 2L;
-      } else {
-        obr::oct::copy(nameAt, pn + po * 8L, nameLen);
-        po = po + nameLen;
-      }
-      putText(pn, po, "p");
-      plant(home, pn, po + 1L);
-      if (obr::proc::open(home, 0L) != 0L) {
-        writeErr(home, "unget: ");
-        writeSpan(home, 2L, 0L, at, len);
-        writeErr(home, ": no active deltas\n");
-        failed = 1L;
-        index = index + 1L;
-        continue;
-      }
-      long fd = obr::proc::slot(home, 192L);
-      if (sidLen > 0L) {
-        /* 校验 p 文件首词与 -r sid 一致。 */
-        long line = obr::proc::bytes(home);
-        obr::proc::read(home, fd, 0L, 64L);
-        long same = 1L;
-        long c = 0L;
-        while (c < sidLen) {
-          if (byteAt(line + c * 8L) != byteAt(sidAt + c * 8L)) {
-            same = 0L;
-          }
-          c = c + 1L;
-        }
-        if (same == 0L) {
-          obr::proc::close(home, fd);
-          writeErr(home, "unget: ");
-          writeSpan(home, 2L, 0L, sidAt, sidLen);
-          writeErr(home, ": sid mismatch\n");
-          failed = 1L;
-          index = index + 1L;
-          continue;
-        }
-      }
-      obr::proc::close(home, fd);
-      plant(home, pn, po + 1L);
-      if (obr::proc::unlink(home) != 0L) {
-        writeErr(home, "unget: cannot remove p file\n");
-        failed = 1L;
-      }
+    if ((long)path[index] == 47L) {
+      slash = index;
+    }
+    index = index + 1;
+  }
+  if (slash < 0) {
+    return "";
+  }
+  return path.sub(0, slash + 1);
+}
+
+deRfun baseName(string path): string {
+  int count = length(path);
+  int slash = -1;
+  int index = 0;
+  while (index < count) {
+    if ((long)path[index] == 47L) {
+      slash = index;
+    }
+    index = index + 1;
+  }
+  if (slash < 0) {
+    return path;
+  }
+  return path.sub(slash + 1, count - slash - 1);
+}
+
+deRfun pFile(string path): string {
+  string name = baseName(path);
+  string base = name;
+  if (length(name) > 2 && (long)name[0] == 115L && (long)name[1] == 46L) {
+    base = name.sub(2, length(name) - 2);
+  }
+  return dirPrefix(path) + base + "p";
+}
+
+deRfun sidSame(string got, string sid): int {
+  long want = (long)length(sid);
+  long have = (long)length(got);
+  long index = 0L;
+  if (have < want) {
+    return 0;
+  }
+  while (index < want) {
+    if (got[(int)index] != sid[(int)index]) {
+      return 0;
     }
     index = index + 1L;
   }
-  if (operands == 0L) {
-    writeErr(home, "unget: missing operand\n");
+  return 1;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int silent = 0;
+  int keep = 0;
+  int failed = 0;
+  int operands = 0;
+  string sid = "";
+  int haveSid = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    int n = length(item);
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (n >= 2 && (long)item[0] == 45L) {
+      if (item == "-h" || item == "--help") {
+        return help(home);
+      } else if (item == "-r") {
+        index = index + 1;
+        if (index >= count) {
+          err("unget: missing operand\n");
+          return finish(home, 1L);
+        }
+        sid = args[index];
+        haveSid = 1;
+        index = index + 1;
+      } else if (item == "-s") {
+        silent = 1;
+        index = index + 1;
+      } else if (item == "-n") {
+        keep = 1;
+        index = index + 1;
+      } else {
+        err("unget: invalid option\n");
+        return finish(home, 1L);
+      }
+    } else {
+      ended = 1;
+    }
+  }
+  /* -s 不写成功行。-n 不删正文。两面目前都没有额外输出或删除。 */
+  if (silent == 1 && keep == 0) {
+    silent = 1;
+  }
+  while (index < count) {
+    string path = args[index];
+    operands = operands + 1;
+    string p = pFile(path);
+    long fd = -1L;
+    int opened = 0;
+    try {
+      fd = obr::fd::open(p);
+      opened = 1;
+    } catch (fail bad) {
+      long code = bad.code;
+      if (code == (long)obr::fd::Status::Missing || code != 0L) {
+        err("unget: " + path + ": no active deltas\n");
+        failed = 1;
+        index = index + 1;
+        continue;
+      }
+    }
+    if (opened == 0) {
+      err("unget: " + path + ": no active deltas\n");
+      failed = 1;
+      index = index + 1;
+      continue;
+    }
+    if (haveSid == 1) {
+      string got = "";
+      int readOk = 0;
+      try {
+        got = obr::fd::read(fd, 64L);
+        readOk = 1;
+      } catch (fail bad) {
+        long code = bad.code;
+        if (code == (long)obr::fd::Status::Denied || code != 0L) {
+          readOk = 0;
+        }
+      }
+      try {
+        obr::fd::shut(fd);
+      } catch (fail shutBad) {
+        long code = shutBad.code;
+        if (code != 0L) {
+          fd = -1L;
+        }
+      }
+      if (readOk == 0 || sidSame(got, sid) == 0) {
+        err("unget: " + sid + ": sid mismatch\n");
+        failed = 1;
+        index = index + 1;
+        continue;
+      }
+    } else {
+      try {
+        obr::fd::shut(fd);
+      } catch (fail shutBad) {
+        long code = shutBad.code;
+        if (code != 0L) {
+          fd = -1L;
+        }
+      }
+    }
+    try {
+      obr::name::drop(p);
+    } catch (fail bad) {
+      long code = bad.code;
+      if (code == (long)obr::name::Status::Missing || code != 0L) {
+        err("unget: cannot remove p file\n");
+        failed = 1;
+      }
+    }
+    index = index + 1;
+  }
+  if (operands == 0) {
+    err("unget: missing operand\n");
     return finish(home, 1L);
   }
-  return finish(home, failed);
+  if (failed != 0) {
+    return finish(home, 1L);
+  }
+  return finish(home, 0L);
 }

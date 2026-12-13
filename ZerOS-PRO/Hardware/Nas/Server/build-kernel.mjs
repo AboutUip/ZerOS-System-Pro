@@ -10,7 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { kernelTarget, p2aKernelTarget, p2b1KernelTarget, p2b2KernelTarget, p2b2bKernelTarget, p2b2cKernelTarget, p2b2dKernelTarget, p2b2dSlot0KernelTarget, p2b8Core0KernelTarget, p2b8Ap1KernelTarget, p2b8KernelTarget, p2b8IrqKernelTarget, p2b8Irq4KernelTarget, p2b8IpiKernelTarget, p2b8SmpKernelTarget, p2b8ShellKernelTarget, p2b8Shell4KernelTarget, p2b8AffKernelTarget, p2b8AffProdKernelTarget, p2b8SoloKernelTarget, p2b8ScaffoldKernelTarget, paths } from "../../../../Toolchain/Build/Plan.mjs";
+import { kernelTarget, paths } from "../../../../Toolchain/Build/Plan.mjs";
 import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
 import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
 import { resolveJobs, runPool } from "../../../../Toolchain/Build/Pool.mjs";
@@ -26,8 +26,6 @@ const obrld = path.join(p.compiler, `obrld${exe}`);
 function usage() {
   return [
     "用法：node ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs [选项]",
-    "  --kernel NAME       old(default), p2a, p2b8, p2b8-irq, p2b8-irq4, p2b8-shell4, p2b8-solo, ...",
-    "",
     "  --full              旧全量内核编译（不用 .zlo/缓存/obrld）",
     "  --object            对象级链接（实验；对象用 -c 编译，不走 -S）",
     "  --jobs N|auto       并行编译数；默认 auto",
@@ -46,7 +44,6 @@ function usage() {
 
 function parseArgs(argv) {
   const options = {
-    kernel: "old",
     full: false,
     jobs: "auto",
     cacheDir: defaultCacheDir(repoRoot),
@@ -63,18 +60,7 @@ function parseArgs(argv) {
   };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (arg === "--kernel" || arg.startsWith("--kernel=")) {
-      const value = arg === "--kernel" ? argv[index + 1] : arg.slice("--kernel=".length);
-      if (arg === "--kernel") index += 1;
-      const known = new Set([
-        "old", "p2a", "p2b1", "p2b2", "p2b2b", "p2b2c", "p2b2d", "p2b8-scaffold",
-        "p2b2d-slot0", "p2b8-core0", "p2b8-ap1", "p2b8", "p2b8-irq", "p2b8-irq4",
-        "p2b8-ipi", "p2b8-smp", "p2b8-shell", "p2b8-shell4", "p2b8-aff", "p2b8-affprod", "p2b8-solo",
-      ]);
-      if (value === undefined || !known.has(value)) throw new Error(`--kernel 收到未知值 ${String(value)}`);
-      options.kernel = value;
-    }
-    else if (arg === "--full") options.full = true;
+    if (arg === "--full") options.full = true;
     else if (arg === "--force") options.force = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--verbose") options.verbose = true;
@@ -189,26 +175,6 @@ async function linkObjects(objects, output, debug, objectLink) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  if (options.kernel === "p2a") target = p2aKernelTarget(repoRoot);
-  if (options.kernel === "p2b1") target = p2b1KernelTarget(repoRoot);
-  if (options.kernel === "p2b2") target = p2b2KernelTarget(repoRoot);
-  if (options.kernel === "p2b2b") target = p2b2bKernelTarget(repoRoot);
-  if (options.kernel === "p2b2c") target = p2b2cKernelTarget(repoRoot);
-  if (options.kernel === "p2b2d") target = p2b2dKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-scaffold") target = p2b8ScaffoldKernelTarget(repoRoot);
-  if (options.kernel === "p2b2d-slot0") target = p2b2dSlot0KernelTarget(repoRoot);
-  if (options.kernel === "p2b8-core0") target = p2b8Core0KernelTarget(repoRoot);
-  if (options.kernel === "p2b8-ap1") target = p2b8Ap1KernelTarget(repoRoot);
-  if (options.kernel === "p2b8") target = p2b8KernelTarget(repoRoot);
-  if (options.kernel === "p2b8-irq") target = p2b8IrqKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-irq4") target = p2b8Irq4KernelTarget(repoRoot);
-  if (options.kernel === "p2b8-ipi") target = p2b8IpiKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-smp") target = p2b8SmpKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-shell") target = p2b8ShellKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-shell4") target = p2b8Shell4KernelTarget(repoRoot);
-  if (options.kernel === "p2b8-aff") target = p2b8AffKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-affprod") target = p2b8AffProdKernelTarget(repoRoot);
-  if (options.kernel === "p2b8-solo") target = p2b8SoloKernelTarget(repoRoot);
   if (options.help) {
     process.stdout.write(`${usage()}\n`);
     return;

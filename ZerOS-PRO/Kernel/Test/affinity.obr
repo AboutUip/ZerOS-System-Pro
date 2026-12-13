@@ -1,6 +1,6 @@
-/* P2b-AFF/P2b-PLACE 最小真实切片：线程掩码、threadCreate 继承、按负载落核、
+/* 最小真实切片：线程掩码、threadCreate 继承、按负载落核、
    RUNNABLE 迁移（旧 rq -> 新 rq）与 BLOCKED 保留；syscall 161/162 的
-   EINVAL/EFAULT 路径也走真实 trapEntry。只由 start.p2b8.aff 链接。 */
+   EINVAL/EFAULT 路径也走真实 trapEntry。不链进默认内核。 */
 import affinity;
 import proc;
 import cpu;
@@ -11,9 +11,9 @@ import board;
 import loader;
 import fd;
 import vfs;
-import obr.os;
-import obr.nas;
-import obr.atomic;
+import obr.sys.os;
+import obr.sys.nas;
+import obr.sys.atomic;
 
 /* 监督核 scratch：host 可用 ZerOSDebug.kernelRead(位地址, 字节数) 读取。 */
 const long AffinityRecordBase = 1130000L;
@@ -414,7 +414,7 @@ deRfun affinityLoadUser(string path, long core, long* size): long {
 deRfun affinityUserSpawn(long core): long {
   long size = 0L;
   affinityUserStatus(60L, 1L);
-  long status = affinityLoadUser("/boot/p2b8/bin/3/afftest", core, &size);
+  long status = affinityLoadUser("/bin/afftest", core, &size);
   if (status != 0L) {
     affinityUserStatus(66L, status);
     return status;

@@ -1,571 +1,506 @@
-/* POSIX.1-2017 awk（utilities/awk.html）。
-   程序来自 -f 或首操作数。BEGIN/END 各一次；无模式或 /字面/ 动作；print、print $0、
-   print NR、print length；NR 从 1 递增；length 为当前行八位组数。
-   system 写 awk: system not supported。缺程序 awk: missing program 退出 1。
-   正则只做子串匹配。其它语句未实现。 */
+/* awk：跑一份很小的程序。程序来自 -f，或来自第一个操作数。
+   只做原来已经会的语句，再加上 -F 能切出来的栏。
+
+   用法：awk [-F sep] [-f progfile] [-h] [--help] [--] [program] [file...]
+   下标 0 是程序名。一项一个参数，短旗标不粘成 -abc，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词结束旗标。
+   -f 可以重复，按顺序用换行接成一份程序。-f 已经给过程序时，后面的词是文件。
+   没有 -f 时，第一个操作数是程序，其余是文件。没有文件就读标准输入。
+   单独一个 - 读标准输入。打不开的数据文件跳过，不写诊断。
+   -h 与 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 awk: invalid option，然后 obr::exit::once(1)。
+   没有程序，或 -f 打不开，写 awk: missing program。
+   -F 的分隔是空串，写 awk: invalid field separator。
+
+   BEGIN 与 END 各跑一次。无模式的 { } 每行都跑。/字面/ 是子串，空模式每行都中。
+   print、print $0 打整行。print $ 后的正整数打这一栏，超出的栏是空行。
+   print NR、print length 打当前记录号和当前行的标量个数。
+   system 写 awk: system not supported，然后继续。其它语句仍不执行。
+   缺省分隔是一个空格。-F 与缺省都按字面切开，连续分隔留出空栏。
+
+   还缺、库做不到，所以不假装：
+   正则、printf、getline、用户函数、数组下标、管道、赋值参数、-v。
+   空的 FS 不会按一个标量切开。缺省分隔不是空白正则。
+   system 不能真正启动进程。读失败或不是 UTF-8 时这一路到此结束，不另写诊断。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.fs.file;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.cut;
+import obr.text.find;
+import obr.text.num;
+import obr.text.text;
 
 struct Awk {
   long home;
-  long prog;
-  long progLen;
-  long line;
-  long lineLen;
+  string prog;
+  string fs;
+  string line;
   long nr;
-  long fnr;
-  long nf;
-  long fileOff;
-  map[string, string] arr;
-  array[long] fields;
-  array[long] fieldLen;
-  long fs;
-  long beginStart;
-  long beginLen;
-  long endStart;
-  long endLen;
-}
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  string beginBody;
+  string endBody;
 }
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  int cursor = 0;
-  while (index < count) {
-    memory::storeOctet(text[cursor], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-    cursor = cursor + 1;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun plantPath(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun splitFields(Awk* a): void {
-  long old = 0L;
-  while (old < a.nf) {
-    if (a.fields[old] != 0L) {
-      obr::proc::free(a.home, a.fields[old], a.fieldLen[old] * 8L);
-      a.fields[old] = 0L;
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int count = total - at;
+    if (count > 512) {
+      count = 512;
     }
-    old = old + 1L;
-  }
-  a.nf = 0L;
-  long start = 0L;
-  long index = 0L;
-  while (index <= a.lineLen) {
-    if (index == a.lineLen || u8(a.line + index * 8L) == a.fs) {
-      long len = index - start;
-      if (a.nf < 64L) {
-        long buf = obr::proc::alloc(a.home, len * 8L);
-        obr::oct::copy(a.line + start * 8L, buf, len);
-        a.fields[a.nf] = buf;
-        a.fieldLen[a.nf] = len;
-        a.nf = a.nf + 1L;
-      }
-      start = index + 1L;
+    string chunk = text.sub(at, count);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
     }
-    index = index + 1L;
+    at = at + count;
   }
 }
 
-deRfun fieldText(Awk* a, long n): long {
-  if (n < 1L || n > a.nf) {
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+/* 下标 0 是程序名。越界不取。一项就是一项，不在这里拆短旗标。 */
+deRfun argOf(array[string] args, long index): string {
+  int count = length(args);
+  if (index < 0L || index >= (long)count) {
+    return "";
+  }
+  int slot = (int)index;
+  return args[slot];
+}
+
+deRfun isFlag(string item): long {
+  int count = length(item);
+  if (count < 2) {
     return 0L;
   }
-  return a.fields[n - 1L];
-}
-
-deRfun fieldLen(Awk* a, long n): long {
-  if (n < 1L || n > a.nf) {
+  if (item[0] != '-') {
     return 0L;
-  }
-  return a.fieldLen[n - 1L];
-}
-
-deRfun writeBytes(long home, long addr, long count): void {
-  long off = 0L;
-  while (off < count) {
-    long chunk = count - off;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + off * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, 1L, 0L, chunk);
-    off = off + chunk;
-  }
-}
-
-deRfun runPrint(Awk* a, long what): void {
-  if (what == 0L) {
-    writeBytes(a.home, a.line, a.lineLen);
-  } else {
-    long fd = fieldText(a, what);
-    long fl = fieldLen(a, what);
-    writeBytes(a.home, fd, fl);
-  }
-  memory::storeOctet(10L, obr::proc::bytes(a.home));
-  obr::proc::write(a.home, 1L, 0L, 1L);
-}
-
-deRfun patMatch(Awk* a, long pat, long plen): long {
-  if (plen < 1L) {
-    return 1L;
-  }
-  long start = 0L;
-  while (start + plen <= a.lineLen) {
-    long ok = 1L;
-    long k = 0L;
-    while (k < plen) {
-      if (u8(a.line + (start + k) * 8L) != u8(pat + k * 8L)) {
-        ok = 0L;
-      }
-      k = k + 1L;
-    }
-    if (ok == 1L) {
-      return 1L;
-    }
-    start = start + 1L;
-  }
-  return 0L;
-}
-
-deRfun writeNumLine(long home, long val): void {
-  long buf = obr::proc::bytes(home);
-  if (val == 0L) {
-    memory::storeOctet(48L, buf);
-    memory::storeOctet(10L, buf + 8L);
-    obr::proc::write(home, 1L, 0L, 2L);
-    return;
-  }
-  long tmp = val;
-  if (tmp < 0L) {
-    tmp = 0L - tmp;
-  }
-  long digits = 0L;
-  long t = tmp;
-  while (t > 0L) {
-    digits = digits + 1L;
-    t = t / 10L;
-  }
-  t = tmp;
-  long at = digits;
-  while (at > 0L) {
-    at = at - 1L;
-    memory::storeOctet(48L + (t % 10L), buf + at * 8L);
-    t = t / 10L;
-  }
-  memory::storeOctet(10L, buf + digits * 8L);
-  obr::proc::write(home, 1L, 0L, digits + 1L);
-}
-
-deRfun skipProgWs(Awk* a, long* pos): void {
-  while (*pos < a.progLen) {
-    long c = u8(a.prog + *pos * 8L);
-    if (c != 32L && c != 9L && c != 10L && c != 13L) {
-      return;
-    }
-    *pos = *pos + 1L;
-  }
-}
-
-deRfun wordAtAddr(long text, long tlen, long pos, string word): long {
-  int raw = length(word);
-  long k = 0L;
-  int cursor = 0;
-  while (k < (long)raw) {
-    if (pos + k >= tlen) {
-      return 0L;
-    }
-    long bit = u8(text + (pos + k) * 8L);
-    char ch = word[cursor];
-    long sc = ch;
-    if (bit != sc) {
-      return 0L;
-    }
-    k = k + 1L;
-    cursor = cursor + 1;
   }
   return 1L;
 }
 
-deRfun wordAt(Awk* a, long pos, string word): long {
-  return wordAtAddr(a.prog, a.progLen, pos, word);
-}
-
-deRfun takeBraceBody(Awk* a, long* pos, long* bodyStart, long* bodyLen): long {
-  skipProgWs(a, pos);
-  if (*pos >= a.progLen || u8(a.prog + *pos * 8L) != 123L) {
+deRfun starts(string text, int pos, string word): long {
+  int total = length(text);
+  int count = length(word);
+  if (pos + count > total) {
     return 0L;
   }
-  *pos = *pos + 1L;
-  *bodyStart = *pos;
-  long depth = 1L;
-  while (*pos < a.progLen && depth > 0L) {
-    long c = u8(a.prog + *pos * 8L);
-    if (c == 123L) {
-      depth = depth + 1L;
+  int index = 0;
+  while (index < count) {
+    if (text[pos + index] != word[index]) {
+      return 0L;
     }
-    if (c == 125L) {
-      depth = depth - 1L;
-      if (depth == 0L) {
+    index = index + 1;
+  }
+  return 1L;
+}
+
+deRfun skipWs(string text, int pos): int {
+  int total = length(text);
+  while (pos < total) {
+    char bit = text[pos];
+    if (bit != ' ' && bit != '\t' && bit != '\n' && bit != '\r') {
+      return pos;
+    }
+    pos = pos + 1;
+  }
+  return pos;
+}
+
+deRfun takeBrace(string text, int* pos, int* bodyStart, int* bodyLen): long {
+  int total = length(text);
+  int cursor = skipWs(text, *pos);
+  if (cursor >= total || text[cursor] != '{') {
+    *pos = cursor;
+    return 0L;
+  }
+  cursor = cursor + 1;
+  *bodyStart = cursor;
+  int depth = 1;
+  while (cursor < total && depth > 0) {
+    char bit = text[cursor];
+    if (bit == '{') {
+      depth = depth + 1;
+    }
+    if (bit == '}') {
+      depth = depth - 1;
+      if (depth == 0) {
         break;
       }
     }
-    *pos = *pos + 1L;
+    cursor = cursor + 1;
   }
-  if (depth != 0L) {
+  if (depth != 0) {
+    *pos = cursor;
     return 0L;
   }
-  *bodyLen = *pos - *bodyStart;
-  *pos = *pos + 1L;
+  *bodyLen = cursor - *bodyStart;
+  *pos = cursor + 1;
   return 1L;
 }
 
-deRfun parseSpecial(Awk* a): void {
-  a.beginStart = 0L;
-  a.beginLen = 0L;
-  a.endStart = 0L;
-  a.endLen = 0L;
-  long pos = 0L;
-  while (pos < a.progLen) {
-    skipProgWs(a, &pos);
-    if (pos >= a.progLen) {
-      break;
+deRfun linesOf(string text): array[string] {
+  if (length(text) == 0) {
+    return new array[string](0);
+  }
+  try {
+    array[string] parts = obr::cut::parts(text, "\n");
+    int count = length(parts);
+    int total = length(text);
+    if (total > 0 && text[total - 1] == '\n' && count > 0) {
+      count = count - 1;
     }
-    if (wordAt(a, pos, "BEGIN") == 1L) {
-      pos = pos + 5L;
-      long bs = 0L;
-      long bl = 0L;
-      if (takeBraceBody(a, &pos, &bs, &bl) == 1L) {
-        a.beginStart = bs;
-        a.beginLen = bl;
-      }
-      continue;
+    array[string] rows = new array[string](count);
+    int index = 0;
+    while (index < count) {
+      rows[index] = parts[index];
+      index = index + 1;
     }
-    if (wordAt(a, pos, "END") == 1L) {
-      pos = pos + 3L;
-      long bs = 0L;
-      long bl = 0L;
-      if (takeBraceBody(a, &pos, &bs, &bl) == 1L) {
-        a.endStart = bs;
-        a.endLen = bl;
-      }
-      continue;
+    return rows;
+  } catch (fail bad) {
+    if (bad.code == bad.code) {
+      return new array[string](0);
     }
-    pos = pos + 1L;
+    return new array[string](0);
   }
 }
 
-deRfun runRule(Awk* a, long body, long blen): void {
-  long pos = 0L;
-  while (pos < blen) {
-    if (pos + 5L <= blen && u8(body + pos * 8L) == 112L && u8(body + (pos + 1L) * 8L) == 114L
-        && u8(body + (pos + 2L) * 8L) == 105L && u8(body + (pos + 3L) * 8L) == 110L
-        && u8(body + (pos + 4L) * 8L) == 116L) {
-      pos = pos + 5L;
-      while (pos < blen && u8(body + pos * 8L) == 32L) {
-        pos = pos + 1L;
+deRfun showNum(long home, long value): void {
+  obr::print::text(home, obr::num::text(value) + "\n");
+}
+
+/* n 小于 1 打整行。正数打这一栏，没有这一栏就打空行。 */
+deRfun showField(Awk* a, long n): void {
+  string out = "";
+  if (n < 1L) {
+    out = a.line;
+  } else {
+    try {
+      array[string] parts = obr::cut::parts(a.line, a.fs);
+      int count = length(parts);
+      int slot = (int)n;
+      slot = slot - 1;
+      if (slot >= 0 && slot < count) {
+        out = parts[slot];
       }
-      if (pos < blen && u8(body + pos * 8L) == 36L) {
-        pos = pos + 1L;
-        if (pos < blen && u8(body + pos * 8L) == 48L) {
-          pos = pos + 1L;
+    } catch (fail bad) {
+      if (bad.code == bad.code) {
+        out = "";
+      }
+    }
+  }
+  obr::print::text(a.home, out + "\n");
+}
+
+deRfun runRule(Awk* a, string body): void {
+  int count = length(body);
+  int pos = 0;
+  while (pos < count) {
+    if (starts(body, pos, "print") == 1L) {
+      pos = pos + 5;
+      while (pos < count && body[pos] == ' ') {
+        pos = pos + 1;
+      }
+      if (pos < count && body[pos] == '$') {
+        pos = pos + 1;
+        int start = pos;
+        while (pos < count) {
+          int digit = body[pos];
+          if (digit < 48 || digit > 57) {
+            break;
+          }
+          pos = pos + 1;
         }
-        runPrint(a, 0L);
+        int digits = pos - start;
+        if (digits < 1) {
+          showField(a, 0L);
+        } else {
+          try {
+            long n = obr::num::parse(body.sub(start, digits));
+            showField(a, n);
+          } catch (fail bad) {
+            if (bad.code == bad.code) {
+              showField(a, 0L);
+            }
+          }
+        }
         continue;
       }
-      if (wordAtAddr(body, blen, pos, "length") == 1L) {
-        pos = pos + 6L;
-        writeNumLine(a.home, a.lineLen);
+      if (starts(body, pos, "length") == 1L) {
+        pos = pos + 6;
+        showNum(a.home, (long)length(a.line));
         continue;
       }
-      if (wordAtAddr(body, blen, pos, "NR") == 1L) {
-        pos = pos + 2L;
-        writeNumLine(a.home, a.nr);
+      if (starts(body, pos, "NR") == 1L) {
+        pos = pos + 2;
+        showNum(a.home, a.nr);
         continue;
       }
-      runPrint(a, 0L);
+      showField(a, 0L);
       continue;
     }
-    if (pos + 6L <= blen && u8(body + pos * 8L) == 115L && u8(body + (pos + 1L) * 8L) == 121L
-        && u8(body + (pos + 2L) * 8L) == 115L && u8(body + (pos + 3L) * 8L) == 116L
-        && u8(body + (pos + 4L) * 8L) == 101L && u8(body + (pos + 5L) * 8L) == 109L) {
+    if (starts(body, pos, "system") == 1L) {
       writeErr(a.home, "awk: system not supported\n");
-      pos = pos + 6L;
+      pos = pos + 6;
       continue;
     }
-    if (wordAtAddr(body, blen, pos, "length") == 1L) {
-      pos = pos + 6L;
-      writeNumLine(a.home, a.lineLen);
+    if (starts(body, pos, "length") == 1L) {
+      pos = pos + 6;
+      showNum(a.home, (long)length(a.line));
       continue;
     }
-    pos = pos + 1L;
+    pos = pos + 1;
   }
 }
 
-deRfun inSpecial(Awk* a, long start, long len): long {
-  if (a.beginLen > 0L && start >= a.beginStart && start + len <= a.beginStart + a.beginLen) {
+deRfun matched(Awk* a, string pat): long {
+  if (length(pat) < 1) {
     return 1L;
   }
-  if (a.endLen > 0L && start >= a.endStart && start + len <= a.endStart + a.endLen) {
-    return 1L;
+  try {
+    long at = obr::find::at(a.line, pat);
+    if (at >= 0L) {
+      return 1L;
+    }
+  } catch (fail miss) {
+    if (miss.code == miss.code) {
+      return 0L;
+    }
   }
   return 0L;
 }
 
-deRfun runRules(Awk* a): void {
-  long pos = 0L;
-  while (pos < a.progLen) {
-    skipProgWs(a, &pos);
-    if (pos >= a.progLen) {
-      break;
+/* execute 为 0 时只收下 BEGIN 和 END。为 1 时按当前行跑其余规则。 */
+deRfun walk(Awk* a, long execute): void {
+  int pos = 0;
+  int count = length(a.prog);
+  while (pos < count) {
+    pos = skipWs(a.prog, pos);
+    if (pos >= count) {
+      return;
     }
-    if (wordAt(a, pos, "BEGIN") == 1L) {
-      pos = pos + 5L;
-      long bs = 0L;
-      long bl = 0L;
-      takeBraceBody(a, &pos, &bs, &bl);
-      continue;
-    }
-    if (wordAt(a, pos, "END") == 1L) {
-      pos = pos + 3L;
-      long bs = 0L;
-      long bl = 0L;
-      takeBraceBody(a, &pos, &bs, &bl);
-      continue;
-    }
-    if (u8(a.prog + pos * 8L) == 123L) {
-      pos = pos + 1L;
-      long bs = pos;
-      long depth = 1L;
-      while (pos < a.progLen && depth > 0L) {
-        long c = u8(a.prog + pos * 8L);
-        if (c == 123L) {
-          depth = depth + 1L;
-        }
-        if (c == 125L) {
-          depth = depth - 1L;
-          if (depth == 0L) {
-            break;
-          }
-        }
-        pos = pos + 1L;
-      }
-      long blen = pos - bs;
-      if (inSpecial(a, bs, blen) != 1L) {
-        runRule(a, a.prog + bs * 8L, blen);
-      }
-      if (pos < a.progLen) {
-        pos = pos + 1L;
+    if (starts(a.prog, pos, "BEGIN") == 1L) {
+      pos = pos + 5;
+      int start = 0;
+      int len = 0;
+      if (takeBrace(a.prog, &pos, &start, &len) == 1L && execute == 0L) {
+        a.beginBody = a.prog.sub(start, len);
       }
       continue;
     }
-    if (u8(a.prog + pos * 8L) == 47L) {
-      long ps = pos + 1L;
-      pos = ps;
-      while (pos < a.progLen && u8(a.prog + pos * 8L) != 47L) {
-        pos = pos + 1L;
+    if (starts(a.prog, pos, "END") == 1L) {
+      pos = pos + 3;
+      int start = 0;
+      int len = 0;
+      if (takeBrace(a.prog, &pos, &start, &len) == 1L && execute == 0L) {
+        a.endBody = a.prog.sub(start, len);
       }
-      if (pos >= a.progLen) {
+      continue;
+    }
+    if (a.prog[pos] == '{') {
+      int start = 0;
+      int len = 0;
+      if (takeBrace(a.prog, &pos, &start, &len) == 1L && execute == 1L) {
+        runRule(a, a.prog.sub(start, len));
+      }
+      continue;
+    }
+    if (a.prog[pos] == '/') {
+      int start = pos + 1;
+      int cursor = start;
+      while (cursor < count && a.prog[cursor] != '/') {
+        cursor = cursor + 1;
+      }
+      if (cursor >= count) {
         return;
       }
-      long plen = pos - ps;
-      pos = pos + 1L;
-      skipProgWs(a, &pos);
-      if (pos < a.progLen && u8(a.prog + pos * 8L) == 123L) {
-        pos = pos + 1L;
-        long bs = pos;
-        long depth = 1L;
-        while (pos < a.progLen && depth > 0L) {
-          long c = u8(a.prog + pos * 8L);
-          if (c == 123L) {
-            depth = depth + 1L;
+      string pat = "";
+      if (cursor > start) {
+        pat = a.prog.sub(start, cursor - start);
+      }
+      pos = skipWs(a.prog, cursor + 1);
+      if (pos < count && a.prog[pos] == '{') {
+        int bodyAt = 0;
+        int bodyLen = 0;
+        if (takeBrace(a.prog, &pos, &bodyAt, &bodyLen) == 1L && execute == 1L) {
+          if (matched(a, pat) == 1L) {
+            runRule(a, a.prog.sub(bodyAt, bodyLen));
           }
-          if (c == 125L) {
-            depth = depth - 1L;
-            if (depth == 0L) {
-              break;
-            }
-          }
-          pos = pos + 1L;
-        }
-        long blen = pos - bs;
-        if (patMatch(a, a.prog + ps * 8L, plen) == 1L) {
-          runRule(a, a.prog + bs * 8L, blen);
-        }
-        if (pos < a.progLen) {
-          pos = pos + 1L;
         }
       }
       continue;
     }
-    pos = pos + 1L;
+    pos = pos + 1;
   }
 }
 
-deRfun runProg(Awk* a): void {
-  runRules(a);
+deRfun processText(Awk* a, string text): void {
+  array[string] rows = linesOf(text);
+  int count = length(rows);
+  int index = 0;
+  while (index < count) {
+    a.line = rows[index];
+    a.nr = a.nr + 1L;
+    walk(a, 1L);
+    index = index + 1;
+  }
 }
 
-deRfun readLine(Awk* a, long fd): long {
-  if (a.line != 0L) {
-    obr::proc::free(a.home, a.line, 8192L * 8L);
-    a.line = 0L;
-  }
-  long buf = obr::proc::alloc(a.home, 8192L * 8L);
-  if (buf == 0L) {
-    return 2L;
-  }
-  long filled = 0L;
-  while (filled < 8192L) {
-    if (obr::proc::read(a.home, fd, a.fileOff, 1L) != 0L) {
-      obr::proc::free(a.home, buf, 8192L * 8L);
-      return 0L;
-    }
-    long n = obr::proc::slot(a.home, 320L);
-    if (n < 1L) {
-      obr::proc::free(a.home, buf, 8192L * 8L);
-      return 2L;
-    }
-    a.fileOff = a.fileOff + n;
-    long bit = u8(obr::proc::bytes(a.home));
-    if (bit == 10L) {
-      break;
-    }
-    memory::storeOctet(bit, buf + filled * 8L);
-    filled = filled + 1L;
-  }
-  a.line = buf;
-  a.lineLen = filled;
-  return 1L;
-}
-
-deRfun process(Awk* a, long fd): void {
-  a.fileOff = 0L;
+deRfun readAll(long home, long fd, long* bad): string {
+  *bad = 0L;
+  string all = "";
+  long offset = 0L;
   long more = 1L;
   while (more == 1L) {
-    long st = readLine(a, fd);
-    if (st == 2L) {
-      more = 0L;
-      break;
+    if (obr::proc::read(home, fd, offset, 262144L) != 0L) {
+      *bad = 1L;
+      return "";
     }
-    if (st != 1L) {
-      more = 0L;
-      break;
+    long count = obr::proc::slot(home, 320L);
+    if (count < 0L) {
+      *bad = 1L;
+      return "";
     }
-    a.nr = a.nr + 1L;
-    a.fnr = a.fnr + 1L;
-    splitFields(a);
-    runProg(a);
+    if (count == 0L) {
+      more = 0L;
+    } else {
+      if (count > 262144L) {
+        count = 262144L;
+      }
+      long ok = 0L;
+      string chunk = obr::text::decode(obr::proc::bytes(home), count, &ok);
+      if (ok != 1L) {
+        *bad = 1L;
+        return "";
+      }
+      all = all + chunk;
+      offset = offset + count;
+      if (count < 262144L) {
+        more = 0L;
+      }
+    }
   }
+  return all;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  Awk a;
-  a.home = home;
-  a.nr = 0L;
-  a.fnr = 0L;
-  a.fs = 32L;
-  a.fields = new array[long](64);
-  a.fieldLen = new array[long](64);
-  a.arr = new map[string, string]();
-  a.progLen = 0L;
+  int total = length(args);
   long index = 1L;
-  if (index < argc(home)) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len >= 2L && u8(at) == 45L && u8(at + 8L) == 102L) {
+  long opt = 1L;
+  long haveProg = 0L;
+  string prog = "";
+  string fs = " ";
+  list[string] files = new list[string]();
+  while (index < (long)total) {
+    string item = argOf(args, index);
+    if (opt == 1L && item == "--") {
+      opt = 0L;
+    } else if (opt == 1L && (item == "-h" || item == "--help")) {
+      obr::print::text(home, "usage: awk [-F sep] [-f progfile] [-h] [--help] [--] [program] [file...]\n");
+      obr::print::flush(home);
+      obr::exit::once(0L);
+      return 0;
+    } else if (opt == 1L && item == "-f") {
       index = index + 1L;
-      if (index >= argc(home)) {
+      if (index >= (long)total) {
         writeErr(home, "awk: missing program\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
-      long pa = argPtr(home, index);
-      long pl = argLen(home, index);
-      plantPath(home, pa, pl);
-      if (obr::proc::open(home, 0L) != 0L) {
-        writeErr(home, "awk: missing program\n");
-        return finish(home, 1L);
-      }
-      long fd = obr::proc::slot(home, 192L);
-      long off = 0L;
-      long buf = obr::proc::alloc(home, 16384L * 8L);
-      a.prog = buf;
-      while (obr::proc::read(home, fd, off, 4096L) == 0L) {
-        long n = obr::proc::slot(home, 320L);
-        if (n < 1L) {
-          break;
+      string path = argOf(args, index);
+      try {
+        string more = obr::file::read(path);
+        if (length(prog) > 0) {
+          prog = prog + "\n";
         }
-        obr::oct::copy(obr::proc::bytes(home), a.prog + a.progLen * 8L, n);
-        a.progLen = a.progLen + n;
-        off = off + n;
-      }
-      if (fd != 0L) {
-        obr::proc::close(home, fd);
-      }
-      index = index + 1L;
-    } else {
-      a.prog = argPtr(home, index);
-      a.progLen = len;
-      index = index + 1L;
-    }
-  } else {
-    writeErr(home, "awk: missing program\n");
-    return finish(home, 1L);
-  }
-  if (a.progLen < 1L) {
-    writeErr(home, "awk: missing program\n");
-    return finish(home, 1L);
-  }
-  parseSpecial(&a);
-  if (a.beginLen > 0L) {
-    a.lineLen = 0L;
-    a.nr = 0L;
-    runRule(&a, a.prog + a.beginStart * 8L, a.beginLen);
-  }
-  if (index >= argc(home)) {
-    process(&a, 0L);
-  }
-  while (index < argc(home)) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    a.fnr = 0L;
-    if (len == 1L && u8(at) == 45L) {
-      process(&a, 0L);
-    } else {
-      plantPath(home, at, len);
-      if (obr::proc::open(home, 0L) == 0L) {
-        long fd = obr::proc::slot(home, 192L);
-        process(&a, fd);
-        if (fd != 0L) {
-          obr::proc::close(home, fd);
+        prog = prog + more;
+        haveProg = 1L;
+      } catch (fail err) {
+        if (err.code == err.code) {
+          writeErr(home, "awk: missing program\n");
+          return stop(home, 1L);
         }
       }
+    } else if (opt == 1L && item == "-F") {
+      index = index + 1L;
+      if (index >= (long)total) {
+        writeErr(home, "awk: option requires an argument\n");
+        return stop(home, 1L);
+      }
+      string sep = argOf(args, index);
+      if (length(sep) < 1) {
+        writeErr(home, "awk: invalid field separator\n");
+        return stop(home, 1L);
+      }
+      fs = sep;
+    } else if (opt == 1L && isFlag(item) == 1L) {
+      writeErr(home, "awk: invalid option\n");
+      return stop(home, 1L);
+    } else if (haveProg == 0L) {
+      prog = item;
+      haveProg = 1L;
+      opt = 0L;
+    } else {
+      files.push(item);
+      opt = 0L;
     }
     index = index + 1L;
   }
-  if (a.endLen > 0L) {
-    runRule(&a, a.prog + a.endStart * 8L, a.endLen);
+  if (haveProg == 0L || length(prog) < 1) {
+    writeErr(home, "awk: missing program\n");
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  Awk state;
+  state.home = home;
+  state.prog = prog;
+  state.fs = fs;
+  state.line = "";
+  state.nr = 0L;
+  state.beginBody = "";
+  state.endBody = "";
+  walk(&state, 0L);
+  if (length(state.beginBody) > 0) {
+    runRule(&state, state.beginBody);
+  }
+  int count = length(files);
+  if (count < 1) {
+    long bad = 0L;
+    string text = readAll(home, 0L, &bad);
+    if (bad == 0L) {
+      processText(&state, text);
+    }
+  }
+  int cursor = 0;
+  while (cursor < count) {
+    string path = files[cursor];
+    if (path == "-") {
+      long bad = 0L;
+      string text = readAll(home, 0L, &bad);
+      if (bad == 0L) {
+        processText(&state, text);
+      }
+    } else {
+      try {
+        string text = obr::file::read(path);
+        processText(&state, text);
+      } catch (fail err) {
+        if (err.code == err.code) {
+          path = path;
+        }
+      }
+    }
+    cursor = cursor + 1;
+  }
+  if (length(state.endBody) > 0) {
+    runRule(&state, state.endBody);
+  }
+  return stop(home, 0L);
 }

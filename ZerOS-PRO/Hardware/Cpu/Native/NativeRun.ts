@@ -34,8 +34,14 @@ export namespace ZerOS {
       const NativeRdi = RegisterRoot.Hardware.Cpu.NativeRdi;
       const NativeR11 = RegisterRoot.Hardware.Cpu.NativeR11;
       const nativeEscapeArity = EscapeRoot.Hardware.Cpu.nativeEscapeArity;
-      const NativeEscapeMove = EscapeRoot.Hardware.Cpu.NativeEscapeMove;
-      const NativeEscapeAidx = EscapeRoot.Hardware.Cpu.NativeEscapeAidx;
+          const NativeEscapeMove = EscapeRoot.Hardware.Cpu.NativeEscapeMove;
+          const NativeEscapeSpread = EscapeRoot.Hardware.Cpu.NativeEscapeSpread;
+          const NativeEscapeRepeat = EscapeRoot.Hardware.Cpu.NativeEscapeRepeat;
+          const NativeEscapeSpan = EscapeRoot.Hardware.Cpu.NativeEscapeSpan;
+          const NativeEscapeAidx = EscapeRoot.Hardware.Cpu.NativeEscapeAidx;
+          const NativeEscapeProd = EscapeRoot.Hardware.Cpu.NativeEscapeProd;
+          const NativeEscapeMac = EscapeRoot.Hardware.Cpu.NativeEscapeMac;
+          const NativeEscapeWxor = EscapeRoot.Hardware.Cpu.NativeEscapeWxor;
       const compatUserBit = CompatRoot.Hardware.Cpu.compatUserBit;
       const compatUserOfBit = CompatRoot.Hardware.Cpu.compatUserOfBit;
       const compatFlags = CompatRoot.Hardware.Cpu.compatFlags;
@@ -255,7 +261,7 @@ export namespace ZerOS {
       function readImm(port: NativeOctetPort, bit: bigint, count: number, stream = false): bigint | null {
         if (!stream && port.loadWide !== undefined && (count === 4 || count === 8)) {
           const wide = port.loadWide(bit, count);
-          if (wide !== null && wide.hit) {
+          if (wide?.hit === true) {
             if (!wide.ok) {
               return null;
             }
@@ -294,7 +300,7 @@ export namespace ZerOS {
       function writeImm(port: NativeOctetPort, bit: bigint, value: bigint): boolean {
         if (port.storeWide !== undefined) {
           const wide = port.storeWide(bit, 8, value);
-          if (wide !== null && wide.hit) {
+          if (wide?.hit === true) {
             return wide.ok;
           }
         }
@@ -687,6 +693,136 @@ export namespace ZerOS {
       }
 
       /**
+       * 一段 64 位字。位地址按 64 对齐。读不到就失败，调用方不改结果寄存器。
+       * prod / mac / wxor 都走这里，避免每个字再拆成八次八位组。
+       */
+      function readWordAt(port: NativeOctetPort, bit: bigint): bigint | null {
+        if (bit < 0n || bit % 8n !== 0n) {
+          return null;
+        }
+        return readImm(port, bit, 8);
+      }
+
+      function writeWordAt(port: NativeOctetPort, bit: bigint, value: bigint): boolean {
+        if (bit < 0n || bit % 8n !== 0n) {
+          return false;
+        }
+        return writeImm(port, bit, value & wordMask);
+      }
+
+      function spanReject(state: NativeState, dest: number, count: bigint, limit: bigint): boolean {
+        if (count < 0n || count > limit) {
+          state.reg[dest] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n) {
+          state.reg[dest] = 0n;
+          return true;
+        }
+        return false;
+      }
+
+      /**
+       * prod 把两个 n 字序列乘成 2n 个字。mac 做标量乘加。wxor 按字异或。
+       * 先读完再写，源和目的重叠时仍按调用前的字计算。一条指令做完，再回到调度。
+       */
+      function applyLimb(
+        state: NativeState,
+        port: NativeOctetPort,
+        kind: "prod" | "mac" | "wxor",
+        regs: readonly number[],
+      ): boolean {
+        const result = regs[0] ?? 0;
+        const destReg = regs[1] ?? 0;
+        const third = regs[2] ?? 0;
+        const fourth = regs[3] ?? 0;
+        const countReg = kind === "wxor" ? third : (regs[4] ?? 0);
+        const destAt = regAt(state, destReg);
+        const countRaw = regAt(state, kind === "wxor" ? regs[3] ?? 0 : countReg);
+        if (destAt === null || countRaw === null || result < 0 || result > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        const limit = kind === "prod" ? 32n : 4096n;
+        if (spanReject(state, result, count, limit)) {
+          return true;
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum)) {
+          return false;
+        }
+        if (kind === "prod") {
+          const leftAt = regAt(state, third);
+          const rightAt = regAt(state, fourth);
+          if (leftAt === null || rightAt === null) {
+            return false;
+          }
+          const left: bigint[] = [];
+          const right: bigint[] = [];
+          for (let index = 0; index < countNum; index += 1) {
+            const step = BigInt(index) * 64n;
+            const a = readWordAt(port, leftAt + step);
+            const b = readWordAt(port, rightAt + step);
+            if (a === null || b === null) {
+              return false;
+            }
+            left.push(a);
+            right.push(b);
+          }
+          const wide = countNum * 2;
+          const out: bigint[] = [];
+          for (let limb = 0; limb < wide; limb += 1) {
+            let sum = 0n;
+            for (let leftIndex = 0; leftIndex < countNum; leftIndex += 1) {
+              const rightIndex = limb - leftIndex;
+              if (rightIndex >= 0 && rightIndex < countNum) {
+                sum = (sum + (left[leftIndex] ?? 0n) * (right[rightIndex] ?? 0n)) & wordMask;
+              }
+            }
+            out.push(sum);
+          }
+          for (let index = 0; index < wide; index += 1) {
+            if (readWordAt(port, destAt + BigInt(index) * 64n) === null) {
+              return false;
+            }
+          }
+          for (let index = 0; index < wide; index += 1) {
+            if (!writeWordAt(port, destAt + BigInt(index) * 64n, out[index] ?? 0n)) {
+              return false;
+            }
+          }
+          state.reg[result] = count;
+          return true;
+        }
+        const srcAt = regAt(state, kind === "wxor" ? third : fourth);
+        const scalar = kind === "mac" ? regAt(state, third) : 0n;
+        if (srcAt === null || scalar === null) {
+          return false;
+        }
+        const values: bigint[] = [];
+        for (let index = 0; index < countNum; index += 1) {
+          const step = BigInt(index) * 64n;
+          const src = readWordAt(port, srcAt + step);
+          const old = readWordAt(port, destAt + step);
+          if (src === null || old === null) {
+            return false;
+          }
+          if (kind === "wxor") {
+            values.push(old ^ src);
+          } else {
+            values.push((old + scalar * src) & wordMask);
+          }
+        }
+        for (let index = 0; index < countNum; index += 1) {
+          if (!writeWordAt(port, destAt + BigInt(index) * 64n, values[index] ?? 0n)) {
+            return false;
+          }
+        }
+        state.reg[result] = count;
+        return true;
+      }
+
+      /**
        * 一条 move 把给出的八位组一次搬完。上限 268435456，1 MiB 不用再拆。
        * 个数为 0 写成 0；负数或超上限写成 -22，这两种都不碰存储。
        * 地址没按 8 位对齐，或区间越出这条口的位元线，则整条失败，结果寄存器保持原值。
@@ -763,6 +899,215 @@ export namespace ZerOS {
         return true;
       }
 
+      /** 把源八位组写成 32 位格子，并把同一个属性写成 64 位。个数超过 4096 不写。 */
+      function applySpread(
+        state: NativeState,
+        port: NativeOctetPort,
+        resultReg: number,
+        cellReg: number,
+        attrReg: number,
+        srcReg: number,
+        paintReg: number,
+        countReg: number,
+      ): boolean {
+        const cells = regAt(state, cellReg);
+        const attrs = regAt(state, attrReg);
+        const src = regAt(state, srcReg);
+        const paint = regAt(state, paintReg);
+        const countRaw = regAt(state, countReg);
+        if (cells === null || attrs === null || src === null || paint === null || countRaw === null || resultReg < 0 || resultReg > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        if (count < 0n || count > 268435456n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n) {
+          state.reg[resultReg] = 0n;
+          return true;
+        }
+        if (cells < 0n || attrs < 0n || src < 0n || cells % 32n !== 0n || attrs % 64n !== 0n || src % 8n !== 0n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        const countNum = Number(count);
+        const cellNum = Number(cells);
+        const attrNum = Number(attrs);
+        const srcNum = Number(src);
+        if (!Number.isSafeInteger(countNum) || !Number.isSafeInteger(cellNum) || !Number.isSafeInteger(attrNum) || !Number.isSafeInteger(srcNum)) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (cellNum + countNum * 32 > port.limitBit || attrNum + countNum * 64 > port.limitBit || srcNum + countNum * 8 > port.limitBit) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (port.spreadCells !== undefined) {
+          if (!port.spreadCells(srcNum, cellNum, attrNum, paint, countNum)) {
+            state.reg[resultReg] = wrap(-22n);
+            return true;
+          }
+          state.reg[resultReg] = count;
+          return true;
+        }
+        const writeOctet = (bit: number, value: number): void => {
+          if (port.storeNumber !== undefined) {
+            port.storeNumber(bit, value);
+          } else {
+            port.store(BigInt(bit), value);
+          }
+        };
+        for (let index = 0; index < countNum; index += 1) {
+          const octet = port.loadNumber !== undefined
+            ? readOctetNumber(port, srcNum + index * 8)
+            : readOctet(port, BigInt(srcNum + index * 8));
+          if (octet === null) {
+            lastReject = "spread octet";
+            return false;
+          }
+          const glyph = octet & 255;
+          writeOctet(cellNum + index * 32, glyph);
+          writeOctet(cellNum + index * 32 + 8, 0);
+          writeOctet(cellNum + index * 32 + 16, 0);
+          writeOctet(cellNum + index * 32 + 24, 0);
+          let rest = paint;
+          for (let byte = 0; byte < 8; byte += 1) {
+            writeOctet(attrNum + index * 64 + byte * 8, Number(rest & 255n));
+            rest >>= 8n;
+          }
+        }
+        state.reg[resultReg] = count;
+        return true;
+      }
+
+      /** 把同一个八位组的低 8 位写 count 次。个数非法时结果是 -22，不写存储。 */
+      function applyRepeat(
+        state: NativeState,
+        port: NativeOctetPort,
+        resultReg: number,
+        toReg: number,
+        valueReg: number,
+        countReg: number,
+      ): boolean {
+        const to = regAt(state, toReg);
+        const value = regAt(state, valueReg);
+        const countRaw = regAt(state, countReg);
+        if (to === null || value === null || countRaw === null || resultReg < 0 || resultReg > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        if (count < 0n || count > 268435456n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n) {
+          state.reg[resultReg] = 0n;
+          return true;
+        }
+        if (to < 0n || to % 8n !== 0n) {
+          lastReject = "repeat align";
+          return false;
+        }
+        const countNum = Number(count);
+        const toNum = Number(to);
+        if (!Number.isSafeInteger(countNum) || !Number.isSafeInteger(toNum)) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (toNum + countNum * 8 > port.limitBit) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        const octet = Number(value & 255n);
+        if (port.repeatOctets !== undefined) {
+          if (!port.repeatOctets(toNum, octet, countNum)) {
+            lastReject = "repeat port";
+            return false;
+          }
+          state.reg[resultReg] = count;
+          return true;
+        }
+        for (let index = 0; index < countNum; index += 1) {
+          const bit = toNum + index * 8;
+          if (port.storeNumber !== undefined) {
+            port.storeNumber(bit, octet);
+          } else {
+            port.store(BigInt(bit), octet);
+          }
+        }
+        state.reg[resultReg] = count;
+        return true;
+      }
+
+      /** 数连续落在闭区间里的八位组。区间不在 0 到 255 时结果是 -22。 */
+      function applySpan(
+        state: NativeState,
+        port: NativeOctetPort,
+        resultReg: number,
+        addressReg: number,
+        countReg: number,
+        lowReg: number,
+        highReg: number,
+      ): boolean {
+        const address = regAt(state, addressReg);
+        const countRaw = regAt(state, countReg);
+        const lowRaw = regAt(state, lowReg);
+        const highRaw = regAt(state, highReg);
+        if (address === null || countRaw === null || lowRaw === null || highRaw === null || resultReg < 0 || resultReg > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        const low = signed(lowRaw);
+        const high = signed(highRaw);
+        if (count < 0n || count > 268435456n || low < 0n || low > 255n || high < 0n || high > 255n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n || low > high) {
+          state.reg[resultReg] = 0n;
+          return true;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          lastReject = "span align";
+          return false;
+        }
+        const countNum = Number(count);
+        const fromNum = Number(address);
+        if (!Number.isSafeInteger(countNum) || !Number.isSafeInteger(fromNum)) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (fromNum + countNum * 8 > port.limitBit) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        const lowNum = Number(low);
+        const highNum = Number(high);
+        if (port.spanOctets !== undefined) {
+          const matched = port.spanOctets(fromNum, countNum, lowNum, highNum);
+          state.reg[resultReg] = BigInt(matched);
+          return true;
+        }
+        let matched = 0;
+        for (let index = 0; index < countNum; index += 1) {
+          const bit = fromNum + index * 8;
+          const octet = port.loadNumber !== undefined
+            ? readOctetNumber(port, bit)
+            : readOctet(port, BigInt(bit));
+          if (octet === null) {
+            lastReject = "span octet";
+            return false;
+          }
+          if (octet < lowNum || octet > highNum) {
+            break;
+          }
+          matched += 1;
+        }
+        state.reg[resultReg] = BigInt(matched);
+        return true;
+      }
+
       /**
        * 数组元素位地址，和 obrcidx 的成功公式相同：对象加 64，再加下标乘 64。
        * 空指针停机，不改任何寄存器。下标为负或大于等于长度时不写元素地址。
@@ -827,7 +1172,7 @@ export namespace ZerOS {
         if (port.storeWide !== undefined && (count === 4 || count === 8)) {
           const mask = (1n << BigInt(count * 8)) - 1n;
           const wide = port.storeWide(bit, count, value & mask);
-          if (wide !== null && wide.hit) {
+          if (wide?.hit === true) {
             return wide.ok;
           }
         }
@@ -1497,6 +1842,68 @@ export namespace ZerOS {
                 regs.push(reg);
               }
               if (!applyMove(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            if (esc === NativeEscapeSpread) {
+              const regs: number[] = [];
+              for (let index = 0; index < 6; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applySpread(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0, regs[4] ?? 0, regs[5] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            if (esc === NativeEscapeRepeat) {
+              const regs: number[] = [];
+              for (let index = 0; index < 4; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applyRepeat(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            if (esc === NativeEscapeSpan) {
+              const regs: number[] = [];
+              for (let index = 0; index < 5; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applySpan(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0, regs[4] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            if (esc === NativeEscapeProd || esc === NativeEscapeMac || esc === NativeEscapeWxor) {
+              const arity = esc === NativeEscapeWxor ? 4 : 5;
+              const limbRegs: number[] = [];
+              for (let index = 0; index < arity; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                limbRegs.push(reg);
+              }
+              const kind = esc === NativeEscapeProd ? "prod" : esc === NativeEscapeMac ? "mac" : "wxor";
+              if (!applyLimb(state, port, kind, limbRegs)) {
                 return "fault";
               }
               state.rip = source.at;

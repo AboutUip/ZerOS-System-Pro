@@ -1,112 +1,107 @@
-/* POSIX.1-2017 touch。形式是 touch [-acm] [-r ref_file|-t time] file...
-   下标 0 是程序名。-- 结束选项。单独一个 - 是名为减号的文件。
-   第一个不是选项的参数也结束选项。短选项可以叠在一起。
-   -r 和 -t 若同一簇后面还有字节，那些字节就是参数；否则用下一个参数。
-   不认识的字母，以及 -h、--help，写 touch: invalid option，立刻退出 1。
-   缺了 -r 或 -t 的参数，写 touch: option requires an argument。
-   -r 和 -t 不能同时出现，写 touch: cannot specify both -r and -t。
-   没有文件操作数，写 touch: missing operand。这些都还没去动文件。
-
+/* POSIX touch。形式：
+   touch [-a] [-c] [-f] [-m] [-r file] [-t time] [--no-create] [--reference file] [--time word] [-h] [--help] [--] file...
+   下标 0 是程序名。一项一个参数，不把 -acm 粘成一串，不认 --name=value。
+   -r、-t、--reference、--time 的值是下一项。
+   单独一项 -- 之后都是文件。第一个不是旗标的参数也结束旗标。单独一个 - 是文件名。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 touch: invalid option，退出 1。
    -a 只改访问时间，-m 只改修改时间。两个都没写就两个都改。
-   没写 -r 和 -t 时，改成现在。-r 用参考文件的对应时间。-t 用给出的时刻。
-   时刻是从 Unix 纪元起的毫秒，本地时间与 UTC 相同。
-   参考文件不存在就 touch: 路径: No such file or directory，一个文件都不处理。
-   -t 不合法写 touch: invalid time，同样一个文件都不处理。
-   年份只写两位时，69 到 99 当作 19xx，00 到 68 当作 20xx。
-   没写年份时用今年。二月 29 日在非闰年不合法。秒可以是 60。
-
-   没有 -c 且 stat 得到 2：用打开标志 1 建一个空文件，不写入任何八位组，再按上面的规则改时间。
-   文件已经在：不打开，避免标志 1 把正文截掉，只改时间。
-   -c 时文件不在：不创建，不写诊断，这一项不算失败。
-   别的 stat 或打开失败写 touch: 路径: 原因，继续后面的文件，最后退出 1。
-   诊断在描述符 2。结束用服务 28。 */
+   --time 的下一项是 access、atime、modify 或 mtime，只留这一侧。
+   -f 接受，不改行为。--no-create 和 -c 一样：文件不在就不创建。
+   没写 -r 和 -t 时，时间是现在，来自服务 30。-r 用 obr.fs.item 看到的访问时间和修改时间。
+   服务 30 读不到时不再拒绝创建；没有 -t 和 -r 就把时刻按 0 算，建文件照旧成功。
+   -t 仍是 [[CC]YY]MMDDhhmm[.SS]。两位年 69 到 99 是 19xx，00 到 68 是 20xx。
+   没写年用今年。非闰年的二月 29 日不合法。秒可以是 60。
+   文件不在且没有 -c：用打开标志 3（创建/追加，不截断）建一个空文件，再改时间。
+   已经在的文件不打开；就算查不到之后文件又出现，标志 3 也不会把正文截掉。
+   库做不到、因此没做：
+   -d 和 --date 的相对日期、时区、自然语言时刻。没有这份日期语法。
+   --no-dereference。改时间走路径上的 utime，没有 lutimens，-h 已用作帮助。
+   obr.stat.stamp 和 obr.stat.mtime 读到的是系统调用 67 记下的 0，不是文件时刻，所以不用它们。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import time;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.fs.item;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
+deRfun err(long home, string text): void {
+  int count = length(text);
+  int index = 0;
+  long base = obr::proc::bytes(home);
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+    obr::oct::put(base, (long)index, (long)text[index]);
+    index = index + 1;
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun writeSpan(long home, long addr, long count): void {
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (done + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    done = done + chunk;
+  if (count > 0) {
+    obr::proc::write(home, 2L, 0L, (long)count);
   }
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun halt(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun usage(): string {
+  return "usage: touch [-a] [-c] [-f] [-m] [-r file] [-t time] [--no-create] [--reference file] [--time word] [-h] [--help] [--] file...\n";
 }
 
 deRfun fail(long home, string text): int {
-  writeErr(home, text);
-  return finish(home, 1L);
+  err(home, text);
+  return halt(home, 1L);
 }
 
-deRfun why(long home, long status): void {
-  if (status == -1L) {
-    writeErr(home, "Permission denied");
-  } else if (status == 3L) {
-    writeErr(home, "Not a directory");
-  } else if (status == 6L) {
-    writeErr(home, "File name too long");
-  } else if (status == 7L) {
-    writeErr(home, "No space left on device");
-  } else if (status == 13L) {
-    writeErr(home, "Invalid argument");
-  } else {
-    writeErr(home, "No such file or directory");
+deRfun why(long status): string {
+  if (status == -1L || status == -13L) {
+    return "Permission denied";
   }
-}
-
-deRfun blame(long home, long addr, long count, long status): void {
-  writeErr(home, "touch: ");
-  if (count > 0L) {
-    writeSpan(home, addr, count);
+  if (status == 2L || status == -2L) {
+    return "No such file or directory";
   }
-  writeErr(home, ": ");
-  why(home, status);
-  writeErr(home, "\n");
+  if (status == 3L || status == -3L || status == -20L) {
+    return "Not a directory";
+  }
+  if (status == 6L || status == 7L || status == -36L) {
+    return "File name too long";
+  }
+  if (status == 8L || status == 5L || status == -5L) {
+    return "Input/output error";
+  }
+  if (status == 11L) {
+    return "File exists";
+  }
+  if (status == 12L) {
+    return "Directory not empty";
+  }
+  if (status == 13L || status == -22L) {
+    return "Invalid argument";
+  }
+  if (status == -28L) {
+    return "No space left on device";
+  }
+  return "No such file or directory";
 }
 
-/* 两位十进制。不合法返回 -1。00 是合法的 0。 */
-deRfun twoDigits(long addr, long index): long {
-  long hi = u8(addr + index * 8L);
-  long lo = u8(addr + (index + 1L) * 8L);
+deRfun blame(long home, string path, long status): void {
+  err(home, "touch: ");
+  err(home, path);
+  err(home, ": ");
+  err(home, why(status));
+  err(home, "\n");
+}
+
+deRfun twoDigits(string text, int index): long {
+  int count = length(text);
+  if (index < 0 || index + 1 >= count) {
+    return -1L;
+  }
+  long hi = (long)text[index];
+  long lo = (long)text[index + 1];
   if (hi < 48L || hi > 57L || lo < 48L || lo > 57L) {
     return -1L;
   }
@@ -205,28 +200,29 @@ deRfun packMillis(long year, long month, long day, long hour, long minute, long 
 }
 
 /* [[CC]YY]MMDDhhmm[.SS]。合法时 *out 是毫秒，返回 1。没写年份就用 now 的年份。 */
-deRfun packTime(long addr, long count, long now, long* out): long {
+deRfun packTime(string text, long now, long* out): long {
+  int count = length(text);
   long sec = 0L;
-  long body = count;
-  if (count >= 3L && u8(addr + (count - 3L) * 8L) == 46L) {
-    sec = twoDigits(addr, count - 2L);
+  int body = count;
+  if (count >= 3 && (long)text[count - 3] == 46L) {
+    sec = twoDigits(text, count - 2);
     if (sec < 0L || sec > 60L) {
       return 0L;
     }
-    body = count - 3L;
+    body = count - 3;
   }
-  long base = 0L;
   long year = 0L;
-  if (body == 8L) {
+  int base = 0;
+  if (body == 8) {
     long monthNow = 0L;
     long dayNow = 0L;
     long hourNow = 0L;
     long minuteNow = 0L;
     long secondNow = 0L;
     breakMillis(now, &year, &monthNow, &dayNow, &hourNow, &minuteNow, &secondNow);
-    base = 0L;
-  } else if (body == 10L) {
-    long yy = twoDigits(addr, 0L);
+    base = 0;
+  } else if (body == 10) {
+    long yy = twoDigits(text, 0);
     if (yy < 0L) {
       return 0L;
     }
@@ -235,22 +231,22 @@ deRfun packTime(long addr, long count, long now, long* out): long {
     } else {
       year = 2000L + yy;
     }
-    base = 2L;
-  } else if (body == 12L) {
-    long cc = twoDigits(addr, 0L);
-    long yy = twoDigits(addr, 2L);
+    base = 2;
+  } else if (body == 12) {
+    long cc = twoDigits(text, 0);
+    long yy = twoDigits(text, 2);
     if (cc < 0L || yy < 0L) {
       return 0L;
     }
     year = cc * 100L + yy;
-    base = 4L;
+    base = 4;
   } else {
     return 0L;
   }
-  long month = twoDigits(addr, base);
-  long day = twoDigits(addr, base + 2L);
-  long hour = twoDigits(addr, base + 4L);
-  long minute = twoDigits(addr, base + 6L);
+  long month = twoDigits(text, base);
+  long day = twoDigits(text, base + 2);
+  long hour = twoDigits(text, base + 4);
+  long minute = twoDigits(text, base + 6);
   if (month < 1L || month > 12L || day < 1L || hour < 0L || hour > 23L || minute < 0L || minute > 59L) {
     return 0L;
   }
@@ -261,136 +257,166 @@ deRfun packTime(long addr, long count, long now, long* out): long {
   return 1L;
 }
 
+deRfun plant(long home, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 6L;
+  }
+  return 0L;
+}
+
 /* 返回 0 成功或按 -c 跳过，1 这一项失败。已存在的文件不打开，只改时间。 */
-deRfun touchOne(long home, long addr, long count, long keep, long setAccess, long setModify, long access, long modify): long {
-  if (count < 1L) {
-    blame(home, addr, count, 2L);
+deRfun touchOne(long home, string path, long keep, long setAccess, long setModify, long access, long modify): long {
+  if (length(path) < 1) {
+    blame(home, path, 2L);
     return 1L;
   }
-  plant(home, addr, count);
-  long status = obr::proc::stat(home);
-  if (status == 2L) {
+  long missing = 0L;
+  try {
+    obr::item::look(path)?;
+  } catch (fail missed) {
+    var[obr::item::Status] status = (obr::item::Status)missed.code;
+    if (status == obr::item::Status::Missing) {
+      missing = 1L;
+    } else {
+      blame(home, path, missed.code);
+      return 1L;
+    }
+  }
+  if (missing == 1L) {
     if (keep == 1L) {
       return 0L;
     }
-    plant(home, addr, count);
-    long opened = obr::proc::open(home, 1L);
+    long created = plant(home, path);
+    if (created != 0L) {
+      blame(home, path, created);
+      return 1L;
+    }
+    long opened = obr::proc::open(home, 3L);
     if (opened != 0L) {
-      blame(home, addr, count, opened);
+      blame(home, path, opened);
       return 1L;
     }
     long fd = obr::proc::slot(home, 192L);
     if (fd > 2L) {
       obr::proc::close(home, fd);
     }
-  } else if (status != 0L) {
-    blame(home, addr, count, status);
+  }
+  long planted = plant(home, path);
+  if (planted != 0L) {
+    blame(home, path, planted);
     return 1L;
   }
-  plant(home, addr, count);
   long changed = obr::proc::utime(home, setAccess, setModify, access, modify);
   if (changed != 0L) {
-    blame(home, addr, count, changed);
+    blame(home, path, changed);
     return 1L;
   }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun takeValue(array[string] args, int* index, int count, long* ok): string {
+  *ok = 0L;
+  *index = *index + 1;
+  if (*index >= count) {
+    return "";
+  }
+  try {
+    string value = obr::args::at(args, (long)*index)?;
+    *ok = 1L;
+    return value;
+  } catch (fail missed) {
+    return "";
+  }
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long keep = 0L;
   long sawAccess = 0L;
   long sawModify = 0L;
   long haveRef = 0L;
   long haveTime = 0L;
-  long refAt = 0L;
-  long refLen = 0L;
-  long timeAt = 0L;
-  long timeLen = 0L;
-  long index = 1L;
-  long count = argc(home);
+  string refPath = "";
+  string timeText = "";
+  int index = 1;
+  int count = length(args);
   long ended = 0L;
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L || len == 1L) {
+    string item = "";
+    try {
+      item = obr::args::at(args, (long)index)?;
+    } catch (fail missed) {
+      return fail(home, "touch: invalid option\n");
+    }
+    if (length(item) < 2 || item[0] != '-') {
       ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
-      index = index + 1L;
+    } else if (item == "--") {
+      index = index + 1;
       ended = 1L;
-    } else {
-      long cursor = 1L;
-      long stop = 0L;
-      while (cursor < len && stop == 0L) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 97L) {
-          sawAccess = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 109L) {
-          sawModify = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 99L) {
-          keep = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 114L || bit == 116L) {
-          long gotAt = 0L;
-          long gotLen = 0L;
-          long ok = 0L;
-          if (cursor + 1L < len) {
-            gotAt = at + (cursor + 1L) * 8L;
-            gotLen = len - cursor - 1L;
-            ok = 1L;
-          } else {
-            index = index + 1L;
-            if (index < count) {
-              gotAt = argPtr(home, index);
-              gotLen = argLen(home, index);
-              ok = 1L;
-            }
-          }
-          if (ok == 0L) {
-            return fail(home, "touch: option requires an argument\n");
-          }
-          if (bit == 114L) {
-            haveRef = 1L;
-            refAt = gotAt;
-            refLen = gotLen;
-          } else {
-            haveTime = 1L;
-            timeAt = gotAt;
-            timeLen = gotLen;
-          }
-          stop = 1L;
-          cursor = len;
-        } else {
-          return fail(home, "touch: invalid option\n");
-        }
+    } else if (item == "-h" || item == "--help") {
+      obr::print::text(home, usage());
+      return halt(home, 0L);
+    } else if (item == "-a") {
+      sawAccess = 1L;
+      index = index + 1;
+    } else if (item == "-m") {
+      sawModify = 1L;
+      index = index + 1;
+    } else if (item == "-c" || item == "--no-create") {
+      keep = 1L;
+      index = index + 1;
+    } else if (item == "-f") {
+      index = index + 1;
+    } else if (item == "-r" || item == "--reference" || item == "-t" || item == "--time") {
+      long ok = 0L;
+      string value = takeValue(args, &index, count, &ok);
+      if (ok == 0L) {
+        return fail(home, "touch: option requires an argument\n");
       }
-      index = index + 1L;
+      if (item == "-r" || item == "--reference") {
+        haveRef = 1L;
+        refPath = value;
+      } else if (item == "-t") {
+        haveTime = 1L;
+        timeText = value;
+      } else if (value == "access" || value == "atime") {
+        sawAccess = 1L;
+        sawModify = 0L;
+      } else if (value == "modify" || value == "mtime") {
+        sawAccess = 0L;
+        sawModify = 1L;
+      } else {
+        return fail(home, "touch: invalid argument\n");
+      }
+      index = index + 1;
+    } else {
+      return fail(home, "touch: invalid option\n");
     }
   }
   if (haveRef == 1L && haveTime == 1L) {
     return fail(home, "touch: cannot specify both -r and -t\n");
   }
-  if (time::clock(home) != 0L) {
-    return fail(home, "touch: cannot read clock\n");
+  /* 时间服务读不到时仍要能把文件建出来；没有 -t/-r 就把时刻当纪元 0。
+     有 -t 或 -r 时本来就不依赖这一次读数。 */
+  long now = 0L;
+  if (obr::proc::clock(home) == 0L) {
+    now = obr::proc::slot(home, 128L);
   }
-  long now = obr::proc::slot(home, 128L);
   long packed = 0L;
-  if (haveTime == 1L && packTime(timeAt, timeLen, now, &packed) == 0L) {
+  if (haveTime == 1L && packTime(timeText, now, &packed) == 0L) {
     return fail(home, "touch: invalid time\n");
   }
   long refAccess = 0L;
   long refModify = 0L;
   if (haveRef == 1L) {
-    plant(home, refAt, refLen);
-    long status = obr::proc::stat(home);
-    if (status != 0L) {
-      blame(home, refAt, refLen, status);
-      return finish(home, 1L);
+    try {
+      obr::item::Item info = obr::item::look(refPath)?;
+      refAccess = info.access;
+      refModify = info.modify;
+    } catch (fail missed) {
+      blame(home, refPath, missed.code);
+      return halt(home, 1L);
     }
-    refAccess = obr::proc::slot(home, 448L);
-    refModify = obr::proc::slot(home, 576L);
   }
   if (index >= count) {
     return fail(home, "touch: missing operand\n");
@@ -413,13 +439,19 @@ deRfun main(): int {
   }
   long failed = 0L;
   while (index < count) {
-    if (touchOne(home, argPtr(home, index), argLen(home, index), keep, setAccess, setModify, access, modify) != 0L) {
+    string path = "";
+    try {
+      path = obr::args::at(args, (long)index)?;
+    } catch (fail missed) {
+      return fail(home, "touch: missing operand\n");
+    }
+    if (touchOne(home, path, keep, setAccess, setModify, access, modify) != 0L) {
       failed = 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (failed != 0L) {
-    return finish(home, 1L);
+    return halt(home, 1L);
   }
-  return finish(home, 0L);
+  return halt(home, 0L);
 }

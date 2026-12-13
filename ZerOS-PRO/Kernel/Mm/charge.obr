@@ -1,0 +1,37 @@
+/* 统计已经不能再分的物理页。
+   页分配器从整机页数起算，启动时不把进程窗口划进去，只读它会得到已用 0。
+   3 号核上的壳占用一块终端窗口。4 到 7 号核上的命令各占用一块装入槽。
+   长度和 terminals.obr、spawn.obr 划定的是同一段。没有进程的核不计。
+   不改分配器的空闲计数，mmap 仍按原来的位图。 */
+import charge;
+import vm;
+import proc;
+import machine;
+
+deRfun chargePages(): long {
+  long taken = vmTotalPages() - vmFreePages();
+  if (taken < 0L) {
+    taken = 0L;
+  }
+  long shellBits = (MachineTaskPoolLimitBits - MachineTaskPoolOriginBits) / 8L / 32768L * 32768L;
+  long core = 0L;
+  while (core < MachineCoreCount) {
+    if (procByCore(core) > 0L) {
+      long bits = 0L;
+      if (core == 3L) {
+        bits = shellBits;
+      } else if (core >= 4L) {
+        bits = MachineSlotBits;
+      }
+      if (bits > 0L) {
+        taken = taken + bits / 32768L;
+      }
+    }
+    core = core + 1L;
+  }
+  long total = vmTotalPages();
+  if (taken > total) {
+    taken = total;
+  }
+  return taken;
+}

@@ -1,0 +1,44 @@
+/* 只有 main。监听端只调用 stream::accept、stream::write、stream::write、stream::shut。
+   不直接调用 tcp::accept、tcp::send 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口，也不传载荷地址。
+   结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是连接号。
+   第二个是 stream::write(0, 0)，第三个是 stream::write(0, 1461)，第四个是 stream::shut。
+   连接已经建立之后，长度 0 小于 1，长度 1461 大于 1460。
+   这两次都应在发帧之前交回 -7。
+   main 只有在两次都是 -7 时才继续去 shut。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long ListenPort = 18496L;
+const long AcceptWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  long conn = stream::accept(ListenPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  long first = stream::write(0L, 0L);
+  *(long*)(Scratch + 128L) = first;
+  long second = stream::write(0L, 1461L);
+  *(long*)(Scratch + 192L) = second;
+  if (first != -7L) {
+    return 2;
+  }
+  if (second != -7L) {
+    return 3;
+  }
+  long shut = stream::shut(conn);
+  *(long*)(Scratch + 256L) = shut;
+  if (shut != 0L) {
+    return 4;
+  }
+  return 0;
+}

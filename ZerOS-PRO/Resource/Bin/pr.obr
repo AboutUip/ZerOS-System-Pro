@@ -1,26 +1,35 @@
-/* POSIX.1-2017 pr（utilities/pr.html）。形式是 pr [+page] [-column] [-a] [-dFfmrt] [-e [char]] [-h header]
-   [-i [char]] [-l lines] [-n [char]] [-o offset] [-s [char]] [-w width] [file...]
-   没有区域设置时日期用固定英文月份 Jan..Dec，从 clock 毫秒换算。
-   缺省页长 66、页宽 72、起始页 1、页边空白 5+5 行；+page 改起始页号。
-   -t 不要页眉页脚边距，整页都是正文。-f 页末写换页 12；-F 页末写换行 10（缺省）。
-   -d 正文行后多留一行空白。-o 每行前补 offset 个空格。-w 页宽。-l 页长。
-   -h 页眉字串占第 2 至 5 行；空串 -h"" 只要日期和页码行。
-   -e 把制表 9 展成空格到下一 8 列边界。-i[char][gap] 把行首连续空白按制表位收成 char（缺省 9），
-   位点在 gap+1、2*gap+1…，gap 缺省 8；整段是数字则只设 gap。
-   -n 行号，分隔符缺省是制表 9。-column 多列；无 -a 时按列优先拆行，有 -a 时按行优先。
-   -m 每个输入文件占一列并行，不再首尾相接；-a 只改非 -m 时的分列顺序。
-   -r 打不开文件时不写诊断。-- 结束选项。
-   没有文件读标准输入。打开失败 pr: 路径: No such file or directory（-r 时不写），退出 1。
-   读失败 pr: read error，写失败 pr: write error，立刻退出 1。
-   正文先整段收下再分页：单行不超过 1024，总行数不超过 512，超出写 pr: line too long 或 pr: input too large。
-   这两项按客核堆的大小选定，再大就申请不到内存。 */
+/* POSIX pr 的分页。用法：
+   pr [-h] [--help] [+page] [-columns] [-a] [-d] [-e] [-f] [-F] [-m] [-n] [-r] [-s] [-t]
+      [-i spec] [-l lines] [-o offset] [-w width] [--header text] [--sep char]
+      [--number-sep char] [--tab-gap n] [--] [file...]
+   缺省页长 66、页宽 72、起始页 1。+page 与 -columns 各占一项，数字粘在符号后面。
+   -t 不要页眉页脚。-f 和 -F 页末都写换页 12，和原来的程序一样。
+   -d 正文后多留一行。-o 是行首空格数。-w 页宽。-l 页长。
+   --header 的下一项是页眉。-e 把制表展成空格。--tab-gap 的下一项是制表宽度，缺省 8。
+   -i 的下一项是缩进说明：先一个字符再一个宽度，或整段都是宽度。没有下一项就用制表和 8。
+   -n 加行号，分隔缺省是制表。--number-sep 的下一项改这个分隔，并打开行号。
+   -s 列与列之间用制表。--sep 的下一项改这个字符。
+   -m 每个文件一列。-a 只改不是 -m 时的分列顺序。-r 打不开文件时不写诊断。
+   下标 0 是程序名。一项一个参数。粘在一起的短旗标和等号赋值都不认。值是下一项。
+   单独一项 -- 之后都是操作数。单独一个 - 读标准输入。没有文件也读标准输入。
+   打开失败 pr: 路径: No such file or directory（-r 时不写），退出 1。
+   读失败 pr: read error，写失败 pr: write error。
+   单行不超过 1024，总行数不超过 512。
+   月份仍是 Jan..Dec，毫秒来自 obr.time.clock。
+   还做不到，不要当成已经完成：
+   -p 翻页暂停。obr.fs、obr.text、obr.proc、obr.env、obr.stat 都不读终端。
+   按区域设置排的日期。页眉不再用 -h，-h 是用法。
+   -h 与 --help 把用法写到标准输出后退出 0。
+   不认识的旗标写 pr: invalid option，退出 1。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import time;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.text.num;
+import obr.time.clock;
 
 struct Opt {
   long pageStart;
@@ -47,6 +56,7 @@ struct Opt {
   long indentChar;
   long indentGap;
   long hasIndent;
+  long tabGap;
 }
 
 /* 一列的正文与行表。merge 时每个文件一列；否则只用下标 0。 */
@@ -66,35 +76,35 @@ deRfun colStride(): long {
 }
 
 deRfun colBody(long set, long index): long {
-  return memory::load64(set + index * colStride());
+  return (*(long*)(set + index * colStride()));
 }
 
 deRfun colLines(long set, long index): long {
-  return memory::load64(set + index * colStride() + 64L);
+  return (*(long*)(set + index * colStride() + 64L));
 }
 
 deRfun colRows(long set, long index): long {
-  return memory::load64(set + index * colStride() + 64L * 2L);
+  return (*(long*)(set + index * colStride() + 64L * 2L));
 }
 
 deRfun colUsed(long set, long index): long {
-  return memory::load64(set + index * colStride() + 64L * 3L);
+  return (*(long*)(set + index * colStride() + 64L * 3L));
 }
 
 deRfun setColBody(long set, long index, long value): void {
-  memory::store64(value, set + index * colStride());
+  *(long*)(set + index * colStride()) = value;
 }
 
 deRfun setColLines(long set, long index, long value): void {
-  memory::store64(value, set + index * colStride() + 64L);
+  *(long*)(set + index * colStride() + 64L) = value;
 }
 
 deRfun setColRows(long set, long index, long value): void {
-  memory::store64(value, set + index * colStride() + 64L * 2L);
+  *(long*)(set + index * colStride() + 64L * 2L) = value;
 }
 
 deRfun setColUsed(long set, long index, long value): void {
-  memory::store64(value, set + index * colStride() + 64L * 3L);
+  *(long*)(set + index * colStride() + 64L * 3L) = value;
 }
 
 deRfun initColumn(long home, long set, long index): long {
@@ -131,7 +141,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -148,7 +158,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -157,18 +167,23 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 }
 
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  *(long*)(obr::proc::path(home)) = count;
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  if (obr::print::flush(home) != 0L) {
+    writeErr(home, "pr: write error\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  obr::exit::once(code);
   return 0;
 }
 
 deRfun die(long home, string text): void {
   writeErr(home, text);
-  obr::proc::exit(home, 1L);
+  obr::exit::once(1L);
 }
 
 deRfun parsePage(long addr, long len, long* page): long {
@@ -210,46 +225,16 @@ deRfun parsePos(long addr, long count, long* value): long {
   return 1L;
 }
 
-deRfun emitReady(long home, long* outAt, long count): void {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *outAt, chunk) != 0L) {
-      die(home, "pr: write error\n");
-      return;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      die(home, "pr: write error\n");
-      return;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *outAt = *outAt + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
-  }
-}
-
 deRfun putBuf(long home, long* outAt, long* filled, long bit): void {
-  long count = *filled;
-  if (count >= 4096L) {
-    emitReady(home, outAt, count);
-    count = 0L;
+  if (obr::print::byte(home, bit) != 0L) {
+    die(home, "pr: write error\n");
   }
-  memory::storeOctet(bit, obr::proc::bytes(home) + count * 8L);
-  *filled = count + 1L;
 }
 
 deRfun flushBuf(long home, long* outAt, long* filled): void {
-  emitReady(home, outAt, *filled);
-  *filled = 0L;
+  if (obr::print::flush(home) != 0L) {
+    die(home, "pr: write error\n");
+  }
 }
 
 deRfun putSpaces(long home, long* outAt, long* filled, long n): void {
@@ -287,7 +272,7 @@ deRfun putDec(long home, long* outAt, long* filled, long value): void {
   long count = 0L;
   long rest = value;
   while (rest > 0L) {
-    memory::storeOctet(rest % 10L + 48L, digits + count * 8L);
+    obr::oct::put(digits + count * 8L, 0L, rest % 10L + 48L);
     count = count + 1L;
     rest = rest / 10L;
   }
@@ -336,8 +321,7 @@ deRfun monthName(long index): string {
 }
 
 deRfun writeDate(long home, long* outAt, long* filled): void {
-  time::clock(home);
-  long ms = obr::proc::slot(home, 128L);
+  long ms = obr::clock::now();
   long sec = ms / 1000L;
   long minute = sec / 60L;
   long hour = minute / 60L;
@@ -409,34 +393,35 @@ deRfun writeDate(long home, long* outAt, long* filled): void {
 }
 
 deRfun lineOff(long lines, long row): long {
-  return memory::load64(lines + row * rowStride());
+  return (*(long*)(lines + row * rowStride()));
 }
 
 deRfun lineLen(long lines, long row): long {
-  return memory::load64(lines + row * rowStride() + 64L);
+  return (*(long*)(lines + row * rowStride() + 64L));
 }
 
-deRfun expandLineAt(long home, long body, long bodyOff, long addr, long len, long width, long expand): long {
+deRfun expandLineAt(long home, long body, long bodyOff, long addr, long len, long width, long expand, long gap): long {
+  long stops = gap;
+  if (stops < 1L) {
+    stops = 8L;
+  }
   long outLen = 0L;
   long col = 0L;
   long index = 0L;
   while (index < len) {
     long bit = u8(addr + index * 8L);
     if (expand == 1L && bit == 9L) {
-      long step = 8L - col % 8L;
-      if (step == 0L) {
-        step = 8L;
-      }
+      long step = stops - col % stops;
       long skip = 0L;
       while (skip < step && outLen < width) {
-        memory::storeOctet(32L, body + (bodyOff + outLen) * 8L);
+        obr::oct::put(body + (bodyOff + outLen) * 8L, 0L, 32L);
         outLen = outLen + 1L;
         col = col + 1L;
         skip = skip + 1L;
       }
     } else {
       if (outLen < width) {
-        memory::storeOctet(bit, body + (bodyOff + outLen) * 8L);
+        obr::oct::put(body + (bodyOff + outLen) * 8L, 0L, bit);
         outLen = outLen + 1L;
         col = col + 1L;
       }
@@ -484,7 +469,7 @@ deRfun prepCell(long home, long work, long addr, long len, Opt* opt, long colWid
     if (room < 1L) {
       room = 1L;
     }
-    return expandLineAt(home, work, 0L, addr, len, room, opt.expandTab);
+    return expandLineAt(home, work, 0L, addr, len, room, opt.expandTab, opt.tabGap);
   }
   long gap = opt.indentGap;
   if (gap < 1L) {
@@ -498,25 +483,26 @@ deRfun prepCell(long home, long work, long addr, long len, Opt* opt, long colWid
     if (bit == 32L) {
       col = col + 1L;
       if (col % gap == 0L) {
-        memory::storeOctet(opt.indentChar, work + outLen * 8L);
+        obr::oct::put(work + outLen * 8L, 0L, opt.indentChar);
         outLen = outLen + 1L;
       }
       index = index + 1L;
     } else if (opt.expandTab == 1L && bit == 9L) {
-      long step = 8L - col % 8L;
-      if (step == 0L) {
-        step = 8L;
+      long stops = opt.tabGap;
+      if (stops < 1L) {
+        stops = 8L;
       }
+      long step = stops - col % stops;
       long skip = 0L;
       while (skip < step && outLen < colWidth) {
-        memory::storeOctet(32L, work + outLen * 8L);
+        obr::oct::put(work + outLen * 8L, 0L, 32L);
         outLen = outLen + 1L;
         col = col + 1L;
         skip = skip + 1L;
       }
       index = index + 1L;
     } else {
-      memory::storeOctet(bit, work + outLen * 8L);
+      obr::oct::put(work + outLen * 8L, 0L, bit);
       outLen = outLen + 1L;
       col = col + 1L;
       index = index + 1L;
@@ -557,8 +543,8 @@ deRfun ingestFdCol(long home, long fd, long set, long colIndex): void {
             die(home, "pr: input too large\n");
             return;
           }
-          memory::store64(bodyUsed, lines + rowCount * rowStride());
-          memory::store64(holdLen, lines + rowCount * rowStride() + 64L);
+          *(long*)(lines + rowCount * rowStride()) = bodyUsed;
+          *(long*)(lines + rowCount * rowStride() + 64L) = holdLen;
           rowCount = rowCount + 1L;
           bodyUsed = bodyUsed + holdLen;
           holdLen = 0L;
@@ -567,7 +553,7 @@ deRfun ingestFdCol(long home, long fd, long set, long colIndex): void {
             die(home, "pr: line too long\n");
             return;
           }
-          memory::storeOctet(bit, body + (bodyUsed + holdLen) * 8L);
+          obr::oct::put(body + (bodyUsed + holdLen) * 8L, 0L, bit);
           holdLen = holdLen + 1L;
         }
         index = index + 1L;
@@ -580,8 +566,8 @@ deRfun ingestFdCol(long home, long fd, long set, long colIndex): void {
       die(home, "pr: input too large\n");
       return;
     }
-    memory::store64(bodyUsed, lines + rowCount * rowStride());
-    memory::store64(holdLen, lines + rowCount * rowStride() + 64L);
+    *(long*)(lines + rowCount * rowStride()) = bodyUsed;
+    *(long*)(lines + rowCount * rowStride() + 64L) = holdLen;
     rowCount = rowCount + 1L;
     bodyUsed = bodyUsed + holdLen;
   }
@@ -793,7 +779,89 @@ deRfun printAll(long home, Opt* opt, long set, long fileCols): void {
   }
 }
 
-deRfun main(): int {
+deRfun prHelp(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: pr [-h] [--help] [+page] [-columns] [-a] [-d] [-e] [-f] [-F] [-m] [-n] [-r] [-s] [-t] [-i spec] [-l lines] [-o offset] [-w width] [--header text] [--sep char] [--number-sep char] [--tab-gap n] [--] [file...]\n");
+  obr::print::flush(home);
+  obr::exit::once(0L);
+  return 0;
+}
+
+deRfun prAt(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    return "";
+  }
+}
+
+deRfun prDigits(string text, int from, long* out): long {
+  int n = length(text);
+  if (from >= n) {
+    return 0L;
+  }
+  long value = 0L;
+  int index = from;
+  while (index < n) {
+    long ch = (long)text[index];
+    if (ch < 48L || ch > 57L) {
+      return 0L;
+    }
+    value = value * 10L + ch - 48L;
+    index = index + 1;
+  }
+  *out = value;
+  return 1L;
+}
+
+deRfun prPack(long home, string text, long* addr, long* count): long {
+  long room = obr::text::span(text);
+  if (room < 0L || room > 8192L) {
+    return 0L;
+  }
+  long cap = room + 1L;
+  long buf = obr::proc::alloc(home, cap * 8L);
+  if (buf == 0L) {
+    return 0L;
+  }
+  long n = obr::text::encode(buf, cap, text);
+  if (n < 0L) {
+    return 0L;
+  }
+  *addr = buf;
+  *count = n;
+  return 1L;
+}
+
+deRfun prMark(string text): long {
+  int n = length(text);
+  if (n < 1) {
+    return 9L;
+  }
+  return (long)text[0];
+}
+
+deRfun prFile(long home, string text, long set, long col, long quiet, long* failed): void {
+  long room = obr::text::span(text);
+  long addr = 0L;
+  long n = 0L;
+  if (room < 0L || room > 8192L || prPack(home, text, &addr, &n) == 0L) {
+    if (room >= 0L && room <= 8192L) {
+      die(home, "pr: out of memory\n");
+      return;
+    }
+    if (quiet == 0L) {
+      writeErr(home, "pr: ");
+      writeErr(home, text);
+      writeErr(home, ": No such file or directory\n");
+    }
+    *failed = 1L;
+    return;
+  }
+  ingestFileCol(home, addr, n, set, col, quiet, failed);
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   Opt opt;
   opt.pageStart = 1L;
@@ -820,187 +888,175 @@ deRfun main(): int {
   opt.indentChar = 9L;
   opt.indentGap = 8L;
   opt.hasIndent = 0L;
-  long index = 1L;
-  long total = argc(home);
-  long ended = 0L;
-  long pageArg = opt.pageStart;
-  while (index < total && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (parsePage(at, len, &pageArg) == 1L) {
-      opt.pageStart = pageArg;
-      index = index + 1L;
-    } else if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit >= 48L && bit <= 57L) {
-          long value = 0L;
-          long start = cursor;
-          while (cursor < len) {
-            long digit = u8(at + cursor * 8L);
-            if (digit < 48L || digit > 57L) {
-              break;
-            }
-            value = value * 10L + digit - 48L;
-            cursor = cursor + 1L;
-          }
-          if (value < 1L) {
-            value = 1L;
-          }
-          opt.columns = value;
-        } else if (bit == 97L) {
-          opt.modLast = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 100L) {
-          opt.doubleSpace = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 70L) {
-          opt.formFeed = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 102L) {
-          opt.useFf = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 109L) {
-          opt.merge = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 114L) {
-          opt.quiet = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 116L) {
-          opt.noHead = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 101L) {
-          opt.expandTab = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 104L) {
-          if (cursor + 1L < len) {
-            opt.headerAt = at + (cursor + 1L) * 8L;
-            opt.headerLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= total) {
-              die(home, "pr: missing operand\n");
-              return 0;
-            }
-            opt.headerAt = argPtr(home, index);
-            opt.headerLen = argLen(home, index);
-            cursor = len;
-          }
-          opt.hasHeader = 1L;
-        } else if (bit == 105L) {
-          if (cursor + 1L < len) {
-            parseIndentArg(at + (cursor + 1L) * 8L, len - (cursor + 1L), &opt);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= total) {
-              parseIndentArg(0L, 0L, &opt);
-              cursor = len;
-            } else {
-              parseIndentArg(argPtr(home, index), argLen(home, index), &opt);
-              cursor = len;
-            }
-          }
-        } else if (bit == 108L) {
-          long numAt = 0L;
-          long numLen = 0L;
-          if (cursor + 1L < len) {
-            numAt = at + (cursor + 1L) * 8L;
-            numLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= total) {
-              die(home, "pr: missing operand\n");
-              return 0;
-            }
-            numAt = argPtr(home, index);
-            numLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parsePos(numAt, numLen, &value) == 0L || value < 1L) {
-            die(home, "pr: invalid page length\n");
-            return 0;
-          }
-          opt.pageLen = value;
-        } else if (bit == 110L) {
-          opt.lineNum = 1L;
-          if (cursor + 1L < len) {
-            opt.numSep = u8(at + (cursor + 1L) * 8L);
-            opt.hasNumSep = 1L;
-            cursor = len;
-          } else {
-            cursor = cursor + 1L;
-          }
-        } else if (bit == 111L) {
-          long numAt = 0L;
-          long numLen = 0L;
-          if (cursor + 1L < len) {
-            numAt = at + (cursor + 1L) * 8L;
-            numLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= total) {
-              die(home, "pr: missing operand\n");
-              return 0;
-            }
-            numAt = argPtr(home, index);
-            numLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parsePos(numAt, numLen, &value) == 0L) {
-            die(home, "pr: invalid offset\n");
-            return 0;
-          }
-          opt.offset = value;
-        } else if (bit == 115L) {
-          if (cursor + 1L < len) {
-            opt.sepChar = u8(at + (cursor + 1L) * 8L);
-            opt.hasSep = 1L;
-            cursor = len;
-          } else {
-            opt.hasSep = 1L;
-            cursor = cursor + 1L;
-          }
-        } else if (bit == 119L) {
-          long numAt = 0L;
-          long numLen = 0L;
-          if (cursor + 1L < len) {
-            numAt = at + (cursor + 1L) * 8L;
-            numLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= total) {
-              die(home, "pr: missing operand\n");
-              return 0;
-            }
-            numAt = argPtr(home, index);
-            numLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parsePos(numAt, numLen, &value) == 0L || value < 1L) {
-            die(home, "pr: invalid width\n");
-            return 0;
-          }
-          opt.pageWidth = value;
-        } else {
-          die(home, "pr: invalid option\n");
+  opt.tabGap = 8L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = prAt(args, index);
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      return prHelp();
+    } else if (obr::text::same(item, "-a") == 1L) {
+      opt.modLast = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-d") == 1L) {
+      opt.doubleSpace = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-e") == 1L) {
+      opt.expandTab = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-f") == 1L) {
+      opt.useFf = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-F") == 1L) {
+      opt.formFeed = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-m") == 1L) {
+      opt.merge = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-n") == 1L) {
+      opt.lineNum = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-r") == 1L) {
+      opt.quiet = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-s") == 1L) {
+      opt.hasSep = 1L;
+      opt.sepChar = 9L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-t") == 1L) {
+      opt.noHead = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "--header") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      long addr = 0L;
+      long n = 0L;
+      if (prPack(home, prAt(args, index), &addr, &n) == 0L) {
+        die(home, "pr: out of memory\n");
+        return 0;
+      }
+      opt.headerAt = addr;
+      opt.headerLen = n;
+      opt.hasHeader = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "--sep") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      opt.sepChar = prMark(prAt(args, index));
+      opt.hasSep = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "--number-sep") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      opt.numSep = prMark(prAt(args, index));
+      opt.hasNumSep = 1L;
+      opt.lineNum = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "--tab-gap") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      long value = 0L;
+      if (prDigits(prAt(args, index), 0, &value) == 0L || value < 1L) {
+        die(home, "pr: invalid tab gap\n");
+        return 0;
+      }
+      opt.tabGap = value;
+      opt.expandTab = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-l") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      long value = 0L;
+      if (prDigits(prAt(args, index), 0, &value) == 0L || value < 1L) {
+        die(home, "pr: invalid page length\n");
+        return 0;
+      }
+      opt.pageLen = value;
+      index = index + 1;
+    } else if (obr::text::same(item, "-o") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      long value = 0L;
+      if (prDigits(prAt(args, index), 0, &value) == 0L) {
+        die(home, "pr: invalid offset\n");
+        return 0;
+      }
+      opt.offset = value;
+      index = index + 1;
+    } else if (obr::text::same(item, "-w") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        die(home, "pr: missing operand\n");
+        return 0;
+      }
+      long value = 0L;
+      if (prDigits(prAt(args, index), 0, &value) == 0L || value < 1L) {
+        die(home, "pr: invalid width\n");
+        return 0;
+      }
+      opt.pageWidth = value;
+      index = index + 1;
+    } else if (obr::text::same(item, "-i") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        parseIndentArg(0L, 0L, &opt);
+      } else {
+        long addr = 0L;
+        long n = 0L;
+        if (prPack(home, prAt(args, index), &addr, &n) == 0L) {
+          die(home, "pr: out of memory\n");
           return 0;
         }
+        parseIndentArg(addr, n, &opt);
+        index = index + 1;
       }
-      index = index + 1L;
+    } else if (length(item) >= 2 && item[0] == '+') {
+      long value = 0L;
+      if (prDigits(item, 1, &value) == 0L) {
+        ended = 1;
+      } else {
+        if (value < 1L) {
+          value = 1L;
+        }
+        opt.pageStart = value;
+        index = index + 1;
+      }
+    } else if (length(item) >= 2 && item[0] == '-') {
+      long value = 0L;
+      if (prDigits(item, 1, &value) == 1L) {
+        if (value < 1L) {
+          value = 1L;
+        }
+        opt.columns = value;
+        index = index + 1;
+      } else {
+        die(home, "pr: invalid option\n");
+        return 0;
+      }
     } else {
-      ended = 1L;
+      ended = 1;
     }
   }
   long set = obr::proc::alloc(home, colMax() * colStride());
@@ -1016,25 +1072,20 @@ deRfun main(): int {
       return 0;
     }
     fileCols = 1L;
-    if (index >= total) {
+    if (index >= count) {
       ingestFdCol(home, 0L, set, 0L);
     }
-    while (index < total) {
-      long at = argPtr(home, index);
-      long len = argLen(home, index);
-      if (len == 1L && u8(at) == 45L) {
+    while (index < count) {
+      string item = prAt(args, index);
+      if (length(item) == 1 && item[0] == '-') {
         ingestFdCol(home, 0L, set, 0L);
       } else {
-        ingestFileCol(home, at, len, set, 0L, opt.quiet, &failed);
+        prFile(home, item, set, 0L, opt.quiet, &failed);
       }
-      index = index + 1L;
+      index = index + 1;
     }
   } else {
-    if (index >= total) {
-      if (fileCols >= colMax()) {
-        die(home, "pr: too many files\n");
-        return 0;
-      }
+    if (index >= count) {
       if (initColumn(home, set, fileCols) == 0L) {
         die(home, "pr: out of memory\n");
         return 0;
@@ -1042,9 +1093,7 @@ deRfun main(): int {
       ingestFdCol(home, 0L, set, fileCols);
       fileCols = fileCols + 1L;
     }
-    while (index < total) {
-      long at = argPtr(home, index);
-      long len = argLen(home, index);
+    while (index < count) {
       if (fileCols >= colMax()) {
         die(home, "pr: too many files\n");
         return 0;
@@ -1053,13 +1102,14 @@ deRfun main(): int {
         die(home, "pr: out of memory\n");
         return 0;
       }
-      if (len == 1L && u8(at) == 45L) {
+      string item = prAt(args, index);
+      if (length(item) == 1 && item[0] == '-') {
         ingestFdCol(home, 0L, set, fileCols);
       } else {
-        ingestFileCol(home, at, len, set, fileCols, opt.quiet, &failed);
+        prFile(home, item, set, fileCols, opt.quiet, &failed);
       }
       fileCols = fileCols + 1L;
-      index = index + 1L;
+      index = index + 1;
     }
   }
   if (failed != 0L) {

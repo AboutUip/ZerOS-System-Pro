@@ -2,6 +2,7 @@
 deRfun cwdLenAt(long work): long;
 deRfun cwdAt(long work): long;
 deRfun prevAt(long work): long;
+deRfun promptRootAt(long work): long;
 deRfun screenAt(long work): long;
 deRfun poolAt(long work): long;
 deRfun nestAt(long work): long;

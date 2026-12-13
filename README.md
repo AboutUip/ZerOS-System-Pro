@@ -1,6 +1,6 @@
-# ZerOS-System-Pro
+# ZerOS 1.0.0
 
-浏览器里的教学向虚拟机。分层可以拆开看，兼容性以协议为准，实现代码不是规范。
+发行版。浏览器里的教学向虚拟机。分层可以拆开看，兼容性以协议为准，实现代码不是规范。客机标识在 `/etc/os-release`（源文件 `ZerOS-PRO/Resource/Etc/os-release`）。
 
 与 [ZerOS-System](https://github.com/AboutUip/ZerOS-System) 并存：前作侧重桌面；本仓库从引导走到硬件。1 号任务在 `ZerOS-PRO/System/`，shell 在 `ZerOS-PRO/Resource/App/sh/`，命令源码在 `ZerOS-PRO/Resource/Bin/`，客路径是 `/bin`。内核映像放在 NAS 的 `/kernel/`，由固件在倒计时结束时装到核心 2。
 
@@ -24,7 +24,7 @@ ZerOS-System-Pro/
 ├── Driver/                   # Display、Gpu、Input、Nic、Pointer、Test、Time。默认宽高在 Display/panel
 ├── Compiler/ObrCompiler/     # 宿主编译器，.obr → ZAP；唯一构建入口
 ├── Compiler/Installer/       # Debian ISO 安装盘；与编译器构建分开
-├── Compiler/ObrExtension/    # 编辑器扩展，.obr / .mr / .zap
+├── Compiler/ObrLanguageTools/ # VS Code / Cursor 扩展，.obr / .mr / .zap
 ├── Compiler/Debugger/        # ZTrace 工具侧；v1.1 已交付，v2 P4 进行中
 ├── Toolchain/                # Vite、TypeScript、ESLint；不放产品源码
 └── Documents/
@@ -49,14 +49,19 @@ v1.1 当时覆盖 54 条 `/bin` 命令、命令退出码、基础 fault/stop 现
 
 ## 预览
 
-需要 Node.js（建议 LTS）。在 `Toolchain` 里：
+需要 Node.js（建议 LTS）和 C++20。干净克隆没有编译器、固件包和客根，这三样都不进版本库，也不能靠 `.keep` 或其它被排除的副本。按下面的顺序从源码生成：
 
 ```bash
+powershell -ExecutionPolicy Bypass -File Compiler/ObrCompiler/build.ps1
+cd Toolchain
 npm ci
+npm run guest
 npm run dev
 ```
 
-页面只开 [http://localhost:5173/](http://localhost:5173/)。Vite 锁死这个端口；端口被占用时先结束占用进程，再启动，不要改到别的端口。
+Linux / WSL 把第一行换成 `./Compiler/ObrCompiler/build.sh`。`npm run guest` 会编出 `/kernel/start`、`/os`、`/bin`，再把 `/etc/os-release` 和字体放进客根。客根目录还不存在时会自己建。
+
+NAS 不随页面启动。另开一个终端，在仓库根执行 `node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`。页面只开 [http://localhost:5173/](http://localhost:5173/)。Vite 锁死这个端口；端口被占用时先结束占用进程，再启动，不要改到别的端口。
 
 开发服会调用本机的宿主编译器。需要 C++20。Windows 上是 `Compiler/ObrCompiler/obrc.exe`，其它系统是 `Compiler/ObrCompiler/obrc`。编译器构建入口是 `Compiler/ObrCompiler`；ISO 安装盘在 `Compiler/Installer`，两者互不依赖。`obrc` 按既有约定直接写到 `Compiler/ObrCompiler/`，不写进 `build/` 子目录。先编出这个文件，再启动预览。
 
@@ -88,12 +93,12 @@ Linux / WSL：
 
 构建仍以全量为默认：不带新参数时 build-guest.mjs 串行、无缓存、不需要 .zlo / obrld。需要更快时显式 opt-in：
 
-`ash
+```bash
 node ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs                 # 只编内核，逐文件 .zlo + 缓存 + 并行
 node ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs --full          # 旧全量内核编译
 node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --incremental --jobs auto
 node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印目标，不写文件
-`
+```
 
 --jobs、--incremental、--cache-dir、--force、--dry-run、--verbose 都只影响显式传入的这次构建。加 `--link-cache` 可再缓存最终链接结果，`--clear-link-cache` 清理；默认关闭。缓存默认在 .cache/obr/，内容寻址；删除后可完整重建。逐文件对象链接的最终映像与全量构建逐字节一致。.zlo、.zla 和 .cache/ 都是构建产物，不提交。
 
@@ -101,34 +106,30 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 
 ## 协议
 
-第三方从 [Documents/Protocol](./Documents/Protocol/README.md) 进入，只读协议文本即可判定是否兼容。登记表优先于索引，索引优先于正文里的摘要。封闭数值留在正文里。
+[重写目标](./Documents/Protocol/README.md) 与 [软件格式](./Documents/Protocol/Software/README.md) 只规定新系统。下节实现说明不代表已经对齐；旧映像不可混装。
 
-| 标识 | 全名 | 管什么 | 索引 |
-|------|------|--------|------|
-| **ZMP1** | ZerOS Memory Protocol | 内存 | [Memory](./Documents/Protocol/PhysicalHardware/Memory/README.md) |
-| **ZVHP1** | ZerOS Virtual Hardware Pluggable Protocol | 可插拔插座 | [PluggableVirtualHardware](./Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/README.md) |
-| **ZCP1** | ZerOS CPU Protocol | CPU 与 ZAP | [Cpu](./Documents/Protocol/PhysicalHardware/Cpu/README.md) |
-| **ZGP1** | ZerOS GPU Protocol | 显卡 | [Gpu](./Documents/Protocol/PhysicalHardware/Gpu/README.md) |
-| **ZDP1** | ZerOS Display Protocol | 显示器 | [Display](./Documents/Protocol/PhysicalHardware/Display/README.md) |
-| **ZKP1** | ZerOS Keyboard Protocol | 键盘（7 字 + 关联号） | [Keyboard](./Documents/Protocol/PhysicalHardware/Keyboard/README.md) |
-| **ZPP1** | ZerOS Pointer Protocol | 鼠标（7 字 + 关联号） | [Pointer](./Documents/Protocol/PhysicalHardware/Pointer/README.md) |
-| **ZXP1** | ZerOS Expansion Port Protocol | 扩展口 | [Expansion](./Documents/Protocol/PhysicalHardware/Expansion/README.md) |
-| **ZXD1** | ZerOS Expansion Data Exchange Protocol | 扩展口数据交换 | [Expansion](./Documents/Protocol/PhysicalHardware/Expansion/README.md) |
-| **ZSP1** | ZerOS Sandbox Protocol | 沙盒 | [Sandbox](./Documents/Protocol/PhysicalHardware/Sandbox/README.md) |
-| **ZNP1** | ZerOS NAS Protocol | NAS | [Nas](./Documents/Protocol/PhysicalHardware/Nas/README.md) |
-| **ZNC1** | ZerOS NIC Protocol | 网卡（原始以太网帧） | [Nic](./Documents/Protocol/PhysicalHardware/Nic/README.md) |
-| **ZBAR1** | ZerOS BAR Protocol | 设备 BAR/MMIO | [Bus](./Documents/Protocol/PhysicalHardware/Bus/README.md) |
-| **ZIRQ1** | ZerOS IRQ Protocol | IRQ 控制器 | [Bus](./Documents/Protocol/PhysicalHardware/Bus/README.md) |
-| **ZDMA1** | ZerOS DMA Protocol | DMA 环 | [Bus](./Documents/Protocol/PhysicalHardware/Bus/README.md) |
-| **ZIOMMU1** | ZerOS IOMMU Protocol | IOMMU 域 | [Bus](./Documents/Protocol/PhysicalHardware/Bus/README.md) |
-| **ZRNG1** | ZerOS Random Protocol | TRNG/熵 | [Entropy](./Documents/Protocol/PhysicalHardware/Entropy/README.md) |
-| **ZCP2** | ZerOS ZCP2 CPU Protocol | ZCP2 CPU/ABI | [Cpu](./Documents/Protocol/PhysicalHardware/Cpu/README.md) |
-| **ZKABI1** | ZerOS Kernel ABI | 内核 ABI | [Cpu](./Documents/Protocol/PhysicalHardware/Cpu/README.md) |
-| **ZPMM1** | ZerOS Physical Memory Manager | 物理内存 | [Memory](./Documents/Protocol/PhysicalHardware/Memory/README.md) |
-| **ZCLK1** | ZerOS Clock Protocol | 时钟/timer | [Clock](./Documents/Protocol/PhysicalHardware/Clock/README.md) |
-| **Software** | ZerOS Software Format and Command Interface | 程序映像、目标文件、动态库、驱动、文件识别、命令接口 | [Software](./Documents/Protocol/Software/README.md) |
-
-协议标识 = 短名 + 主版本号，版本只在标识末尾写一次；标题和索引不再另写 `vN` 或第 `N` 版。完整登记表见 `Documents/Protocol/Registry.md` 和 `protocols.json`。软件格式登记表是 `Documents/Protocol/Software/formats.json`；`cd Toolchain && npm run protocol:check` 校验协议全名、标识、软件 ID、magic、版本、标签、规范文件和 fixture。
+|标识|全名|范围|
+|---|---|---|
+|[ZMP2](./Documents/Protocol/PhysicalHardware/Memory/ZMP2.md)|ZerOS Memory Protocol|64 位字节寻址、稀疏映射与可见性|
+|[ZVHP2](./Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/ZVHP2.md)|ZerOS Virtual Hardware Pluggable Protocol|整机拓扑、能力发现与引导交接|
+|[ZCP3](./Documents/Protocol/PhysicalHardware/Cpu/ZCP3.md)|ZerOS CPU Protocol|ZAP 统一指令、上下文与异步执行|
+|[ZGP2](./Documents/Protocol/PhysicalHardware/Gpu/ZGP2.md)|ZerOS GPU Protocol|驻留图形资源、批绘制、计算与时间线|
+|[ZDP2](./Documents/Protocol/PhysicalHardware/Display/ZDP2.md)|ZerOS Display Protocol|多输出、损伤区域与呈现反馈|
+|[ZKP2](./Documents/Protocol/PhysicalHardware/Keyboard/ZKP2.md)|ZerOS Keyboard Protocol|键盘、组合输入与失步恢复|
+|[ZPP2](./Documents/Protocol/PhysicalHardware/Pointer/ZPP2.md)|ZerOS Pointer Protocol|指针采样、相对位移与滚轮|
+|[ZXP2](./Documents/Protocol/PhysicalHardware/Expansion/ZXP2.md)|ZerOS Expansion Port Protocol|逻辑端口、多队列绑定与热拔插|
+|[ZXD2](./Documents/Protocol/PhysicalHardware/Expansion/ZXD2.md)|ZerOS Expansion Data Exchange Protocol|统一二进制提交、完成与流控|
+|[ZSP2](./Documents/Protocol/PhysicalHardware/Sandbox/ZSP2.md)|ZerOS Sandbox Protocol|隔离程序运行与资源结算|
+|[ZNP2](./Documents/Protocol/PhysicalHardware/Nas/ZNP2.md)|ZerOS NAS Protocol|二进制文件、目录快照与持久化|
+|[ZNC2](./Documents/Protocol/PhysicalHardware/Nic/ZNC2.md)|ZerOS NIC Protocol|内链批传、外链帧与收发队列|
+|[ZBAR2](./Documents/Protocol/PhysicalHardware/Bus/ZBAR2.md)|ZerOS BAR Protocol|资源窗口、寄存器与门铃|
+|[ZIRQ2](./Documents/Protocol/PhysicalHardware/Bus/ZIRQ2.md)|ZerOS IRQ Protocol|向量路由、合并与无丢失唤醒|
+|[ZDMA2](./Documents/Protocol/PhysicalHardware/Bus/ZDMA2.md)|ZerOS DMA Protocol|批量 DMA、散聚与完成|
+|[ZIOMMU2](./Documents/Protocol/PhysicalHardware/Bus/ZIOMMU2.md)|ZerOS IOMMU Protocol|设备地址域与区间租约|
+|[ZRNG2](./Documents/Protocol/PhysicalHardware/Entropy/ZRNG2.md)|ZerOS Random Protocol|随机字节流与健康状态|
+|[ZKABI2](./Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.md)|ZerOS Kernel ABI|内核服务、进程、文件与异步事件|
+|[ZPMM2](./Documents/Protocol/PhysicalHardware/Memory/ZPMM2.md)|ZerOS Physical Memory Manager|按需提交、分区分配与资源回收|
+|[ZCLK2](./Documents/Protocol/PhysicalHardware/Clock/ZCLK2.md)|ZerOS Clock Protocol|绝对期限、事件计时与记账|
 
 ## 参考实现现在在哪
 
@@ -141,11 +142,11 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --dry-run        # 只打印�
 | 驱动 | `Driver/` | 显示器默认宽高在 `Display/panel`。`Gpu/` 是固件调用的 OpenGL 切片 |
 | 语言 | `Compiler/ObrCompiler/` | 默认只写无扩展名二进制。`-zap` 才另写文本对照。`-version` 缺省是 2，也是当前最高语言版本；源文件没写 `#VERSION` 就按它编译，写出的版本不能更高，同一个编译单元不能混用 1 和 2。不小于 1048576 的立即数会按数据地址重定位，长度和上界要拆开再乘。语法见 [编译器说明](./Compiler/ObrCompiler/README.md) |
 | 网卡 | `Hardware/Nic/`、`Driver/Nic/` | Rust 硬件只搬原始以太网帧，不解析不管理；Obr 驱动拥有完整网络栈，目前是占位实现 |
-| 编辑器 | `Compiler/ObrExtension/` | `.obr`、`.mr`、`.zap` 的着色和诊断。诊断调用旁边的 `obrc` |
+| 编辑器 | [Obr Language Tools](./Compiler/ObrLanguageTools/README.md) | `.obr`、`.mr`、`.zap` 的着色、补全与导航；保存 `.obr` 时可调用 `obrc -c -S` 检查 |
 | 内核 | `Kernel/` | 入口 `/kernel/start`，常驻核心 2。文件在内核里。`/kernel/drv` 里的驱动从核心 4 起装入 |
 | 系统 | `System/`、`Resource/App/`、`Resource/Bin/` | `Init/init.obr` 是 pid 1，客路径 `/kernel/init`。`App/sh` 编成 `/os/sh`。`Bin/` 编成 `/bin`。每份命令的文件头写明规范页、接受的选项、退出状态和这一份实现的取舍 |
 
-设置画面可以改显示器宽高和调试开关，分别写进 `/boot/display` 和 `/boot/debug`。其余行只展示查询得到的状态。内核由固件在倒计时结束时装入，不从设置画面进入。
+设置画面可以改显示器宽高、auto（跟着窗口客户区）和调试开关，分别写进 `/boot/display` 和 `/boot/debug`。`/boot/display` 前四个八位组是小端宽高；第五个字节 0 是固定档，1 是 auto。只有四个八位组的旧文件仍是固定档。其余行只展示查询得到的状态。内核由固件在倒计时结束时装入，不从设置画面进入。
 
 ## 换插头
 
@@ -162,6 +163,7 @@ NAS 的参考服务不随页面启动。在仓库根目录执行 `node ZerOS-PRO
 | 协议文档 | [Documents/Skills](./Documents/Skills/README.md) | 写和审 `Documents/Protocol/` |
 | 编码规范 | 同上 | 写 `ZerOS-PRO/` |
 | Obr 语法 | [Documents/Skills/ObrLanguage](./Documents/Skills/ObrLanguage/SKILL.md) | 改编译器表面，或写 `.obr` / `.mr` |
+| Obr 库 | [Documents/Skills/ObrLibrary](./Documents/Skills/ObrLibrary/SKILL.md) | 查模块怎么放、怎么 import、哪些是动态库 |
 | 项目规则 | [Documents/Rules](./Documents/Rules/) | 预览端口、内核语言、引导失败说明 |
 | ZTrace 调试 | [Documents/Debug](./Documents/Debug/README.md) | 性能复现、观测、回归与记录；v1.1 交付 |
 

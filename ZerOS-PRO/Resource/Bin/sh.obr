@@ -1,149 +1,243 @@
-/* POSIX.1-2017 sh（utilities/sh.html）在本平台的 /bin/sh：平台壳在 /os/sh
-   （交互壳，内建 cd exit history clear；不支持 -c 与脚本参数）。
-   形式：sh [-irs] [-c command_string] [command_file [argument...]]
-   行为口径：
-   -c command_string：把 command_string 与 exit 两行经管道交 /os/sh 执行
-     （等价语义：命令在子壳里跑完即回），退出码是壳的退出码——真执行。
-     后续的 command_name 与 argument 因平台壳无 $0/$1 语义，登记忽略（注明）。
-   -s 或无操作数：标准输入即命令流——把标准输入接到派生壳（fd 0 继承），
-     交互/批用法都可；argument 登记忽略（同上）。
-   command_file：把该文件接到派生壳的描述符 0（dup2 后派生 /os/sh），退出码传递。
-   -i：交互（等价无操作数）。-r：受限壳——平台无受限设施，登记忽略（注明）。
-   其余传统 shell 选项字母（a b C e f h k m n o p t u v x）：平台壳不支持开关，
-   写 sh: option -X is not supported on this platform，退出 2（不假装）。
-   退出码：子壳退出码（收 0..255）；用法错误 2；找不到文件 127。
-   诊断英文 ASCII，描述符 2，前缀 sh:。结束用服务 28。 */
+/* /bin/sh。平台壳仍是 /os/sh。
+   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   一项一个参数。不把短旗标粘成 -abc，不认 --name=value。值是下一项。
+   单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写到标准错误：sh: invalid option，然后 obr::exit::once(2)。
+   真执行只有三条：
+   -c 的下一项是命令文本，经管道交给 /os/sh，末尾再送一行 exit。
+   第一个操作数是脚本文件时，把它接到派生壳的描述符 0。
+   没有 -c、也没有脚本文件时，标准输入原样交给 /os/sh。
+   -c 后面没有值：sh: option requires an argument，退出 2。
+   打不开脚本：sh: 路径: No such file or directory，退出 127。
+   没有脚本时派生失败：sh: cannot execute shell，退出 2。
+   平台壳没有位置参数。-c 后面多出来的名字、脚本后面的参数，都不传给 /os/sh。
+   这一轮不做，不假装：-i、-r、-s，以及 a b C e f k m n o p t u v x。
+   后台 &、作业表、fg、bg、多窗口、sudo 也不在 /bin/sh。
+   obr.env.args 的清单写了 ../text/num.obr，当前 obrc 报清单路径不能包含 ..，这里不 import。
+   取词仍按那一份：下标 0 是程序名，一项一个旗标。 */
 #DYN
-import memory;
-import obr.proc;
-import arg;
-import binutil;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long cmdAt = 0L;
-  long cmdLen = 0L;
-  long fileAt = 0L;
-  long fileLen = 0L;
-  long stdinMode = 0L;
+deRfun sameWord(string left, string right): long {
+  int count = length(left);
+  if (count != length(right)) {
+    return 0L;
+  }
+  int index = 0;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L && fileLen == 0L && cmdLen == 0L) {
-      long c = 1L;
-      while (c < len) {
-        long o = byteAt(at + c * 8L);
-        if (o == 99L) {
-          index = index + 1L;
-          if (index >= count) {
-            writeErr(home, "sh: option requires an argument\n");
-            return finish(home, 2L);
-          }
-          cmdAt = argPtr(home, index);
-          cmdLen = argLen(home, index);
-          c = len;
-        } else if (o == 115L || o == 105L) {
-          stdinMode = 1L;
-          c = c + 1L;
-        } else if (o == 114L) {
-          /* 受限壳：平台无受限设施，登记忽略。 */
-          c = c + 1L;
-        } else {
-          memory::storeOctet(o, obr::proc::bytes(home));
-          writeErr(home, "sh: option -");
-          writeStr(home, 2L, "");
-          obr::proc::write(home, 2L, 0L, 1L);
-          writeErr(home, " is not supported on this platform\n");
-          return finish(home, 2L);
-        }
-      }
-    } else {
-      if (fileLen == 0L && cmdLen == 0L) {
-        fileAt = at;
-        fileLen = len;
-      }
-      /* 其余 argument：平台壳无位置参数语义，登记忽略。 */
+    if (left[index] != right[index]) {
+      return 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (cmdLen > 0L) {
-    long status = shellRun(home, cmdAt, cmdLen);
-    return finish(home, status);
+  return 1L;
+}
+
+deRfun writeFd(long home, long fd, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 8192L, text);
+  if (count > 0L) {
+    obr::proc::write(home, fd, 0L, count);
   }
-  if (fileLen > 0L) {
-    plant(home, fileAt, fileLen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "sh: ");
-      writeSpan(home, 2L, 0L, fileAt, fileLen);
-      writeErr(home, ": No such file or directory\n");
-      return finish(home, 127L);
-    }
-    long fd = obr::proc::slot(home, 192L);
-    long saved = obr::proc::dup(home, 0L);
-    if (saved < 0L) {
-      return finish(home, 2L);
-    }
-    if (obr::proc::dup2(home, fd, 0L) != 0L) {
-      return finish(home, 2L);
-    }
-    obr::proc::close(home, fd);
-    long win = obr::proc::alloc(home, 213248L);
-    long scratch = obr::proc::alloc(home, 65728L);
-    if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
-      return finish(home, 2L);
-    }
-    if (setSolo(home, win, "/os/sh") != 0L) {
-      return finish(home, 2L);
-    }
-    putText(scratch, 0L, "/os/sh");
-    plant(home, scratch, 6L);
-    long status = 2L;
-    if (obr::proc::spawn(home, 0L) == 0L) {
-      long pid = obr::proc::slot(home, 192L);
-      obr::proc::dup2(home, saved, 0L);
-      obr::proc::close(home, saved);
-      obr::proc::wait(home, pid);
-      status = obr::proc::slot(home, 192L);
-      if (status < 0L) {
-        status = 0L;
-      }
-      if (status > 255L) {
-        status = status % 256L;
-      }
-    } else {
-      obr::proc::dup2(home, saved, 0L);
-      obr::proc::close(home, saved);
-    }
-    return finish(home, status);
-  }
-  /* 无操作数或 -s：标准输入即命令流（fd 0 继承给壳）。 */
-  long win = obr::proc::alloc(home, 213248L);
-  long scratch = obr::proc::alloc(home, 65728L);
-  if (win == 0L || scratch == 0L || saveWindow(home, win) != 0L) {
-    return finish(home, 2L);
-  }
-  if (setSolo(home, win, "/os/sh") != 0L) {
-    return finish(home, 2L);
-  }
-  putText(scratch, 0L, "/os/sh");
-  plant(home, scratch, 6L);
-  if (obr::proc::spawn(home, 0L) != 0L) {
-    writeErr(home, "sh: cannot execute shell\n");
-    return finish(home, 2L);
-  }
-  long pid = obr::proc::slot(home, 192L);
-  obr::proc::wait(home, pid);
-  long status = obr::proc::slot(home, 192L);
+}
+
+deRfun shStop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun shHelp(long home): int {
+  obr::print::text(home, "usage: sh [-h|--help] [-c command_string] [--] [command_file]\n");
+  return shStop(home, 0L);
+}
+
+deRfun clampStatus(long status): long {
   if (status < 0L) {
-    status = 0L;
+    return 0L;
   }
   if (status > 255L) {
-    status = status % 256L;
+    return status % 256L;
   }
-  return finish(home, status);
+  return status;
+}
+
+deRfun plantString(long home, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 只改参数区。环境仍留在原窗口：个数在 +64，长度表在 +8448，八位组在 +82176。 */
+deRfun setSolo(long home, string arg0): long {
+  long base = obr::proc::args(home);
+  long count = obr::text::encode(base + 16640L, 8192L, arg0);
+  if (count < 1L) {
+    return 1L;
+  }
+  obr::oct::le64(base, 1L);
+  obr::oct::le64(base + 128L, count);
+  long index = 0L;
+  while (index < 128L) {
+    obr::oct::le64(base + 256L + index * 64L, 0L);
+    index = index + 1L;
+  }
+  obr::oct::le64(base + 256L, count);
+  return 0L;
+}
+
+deRfun restoreIn(long home, long saved): void {
+  obr::proc::dup2(home, saved, 0L);
+  obr::proc::close(home, saved);
+}
+
+deRfun runChild(long home): long {
+  if (plantString(home, "/os/sh") != 0L) {
+    return -1L;
+  }
+  if (setSolo(home, "/os/sh") != 0L) {
+    return -1L;
+  }
+  if (obr::proc::spawn(home, 0L) != 0L) {
+    return -1L;
+  }
+  return obr::proc::slot(home, 192L);
+}
+
+deRfun waitChild(long home, long pid): long {
+  obr::proc::wait(home, pid);
+  return clampStatus(obr::proc::slot(home, 192L));
+}
+
+deRfun shellCommand(long home, string command): long {
+  long scratch = obr::proc::alloc(home, 65536L);
+  if (scratch == 0L) {
+    return 2L;
+  }
+  long count = obr::text::encode(scratch, 8192L, command);
+  if (count < 0L) {
+    return 2L;
+  }
+  if (obr::proc::pipe(home) != 0L) {
+    return 2L;
+  }
+  long readEnd = obr::proc::slot(home, 128L);
+  long writeEnd = obr::proc::slot(home, 192L);
+  long saved = obr::proc::dup(home, 0L);
+  if (saved < 0L) {
+    obr::proc::close(home, readEnd);
+    obr::proc::close(home, writeEnd);
+    return 2L;
+  }
+  if (obr::proc::dup2(home, readEnd, 0L) != 0L) {
+    obr::proc::close(home, readEnd);
+    obr::proc::close(home, writeEnd);
+    obr::proc::close(home, saved);
+    return 2L;
+  }
+  obr::proc::close(home, readEnd);
+  long pid = runChild(home);
+  if (pid < 0L) {
+    restoreIn(home, saved);
+    obr::proc::close(home, writeEnd);
+    return 2L;
+  }
+  restoreIn(home, saved);
+  if (count > 0L) {
+    obr::oct::copy(scratch, obr::proc::bytes(home), count);
+    obr::proc::write(home, writeEnd, 0L, count);
+  }
+  long tail = obr::text::encode(obr::proc::bytes(home), 8192L, "\nexit\n");
+  if (tail > 0L) {
+    obr::proc::write(home, writeEnd, 0L, tail);
+  }
+  obr::proc::close(home, writeEnd);
+  return waitChild(home, pid);
+}
+
+deRfun shellFile(long home, string path): long {
+  if (plantString(home, path) != 0L || obr::proc::open(home, 0L) != 0L) {
+    writeFd(home, 2L, "sh: ");
+    writeFd(home, 2L, path);
+    writeFd(home, 2L, ": No such file or directory\n");
+    return 127L;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long saved = obr::proc::dup(home, 0L);
+  if (saved < 0L) {
+    obr::proc::close(home, fd);
+    return 2L;
+  }
+  if (obr::proc::dup2(home, fd, 0L) != 0L) {
+    obr::proc::close(home, fd);
+    obr::proc::close(home, saved);
+    return 2L;
+  }
+  obr::proc::close(home, fd);
+  long pid = runChild(home);
+  restoreIn(home, saved);
+  if (pid < 0L) {
+    return 2L;
+  }
+  return waitChild(home, pid);
+}
+
+deRfun shellStdin(long home): long {
+  long pid = runChild(home);
+  if (pid < 0L) {
+    writeFd(home, 2L, "sh: cannot execute shell\n");
+    return 2L;
+  }
+  return waitChild(home, pid);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int haveCmd = 0;
+  int haveFile = 0;
+  string command = "";
+  string file = "";
+  while (index < count) {
+    string word = args[index];
+    if (ended == 0 && sameWord(word, "--") == 1L) {
+      ended = 1;
+    } else if (ended == 0 && haveCmd == 0 && haveFile == 0 && length(word) >= 2 && word[0] == '-') {
+      if (sameWord(word, "-h") == 1L || sameWord(word, "--help") == 1L) {
+        return shHelp(home);
+      }
+      if (sameWord(word, "-c") == 1L) {
+        index = index + 1;
+        if (index >= count) {
+          writeFd(home, 2L, "sh: option requires an argument\n");
+          return shStop(home, 2L);
+        }
+        command = args[index];
+        haveCmd = 1;
+      } else {
+        writeFd(home, 2L, "sh: invalid option\n");
+        return shStop(home, 2L);
+      }
+    } else if (haveCmd == 0 && haveFile == 0) {
+      file = word;
+      haveFile = 1;
+    }
+    index = index + 1;
+  }
+  long status = 0L;
+  if (haveCmd == 1) {
+    status = shellCommand(home, command);
+  } else if (haveFile == 1) {
+    status = shellFile(home, file);
+  } else {
+    status = shellStdin(home);
+  }
+  return shStop(home, status);
 }

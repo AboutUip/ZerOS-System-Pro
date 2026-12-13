@@ -1,0 +1,74 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZVHP2",
+  "version": 2,
+  "fullName": "ZerOS Virtual Hardware Pluggable Protocol",
+  "document": "PhysicalHardware/PluggableVirtualHardware/ZVHP2.md",
+  "documentSha256": "0ae189af658e35b1ff918eecb85660d6d8b18cea025f2616204865348cd26674",
+  "fieldTableSha256": "4a3b5f45822495cab8988d94c006f469d2c6e7ae8a504e60ee90634f1fa9d833",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "endpoints",
+          "unit": "端点",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "spaces",
+          "unit": "地址空间",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "contexts",
+          "unit": "上下文",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "imageBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "VHPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "enumerate",
+          "contract": "epoch start -> epoch total next entries ; 以一致快照遍历，start 为零基序号"
+        },
+        {
+          "code": 2,
+          "name": "describe",
+          "contract": "endpoint -> config ; 取端点完整配置"
+        },
+        {
+          "code": 3,
+          "name": "bind",
+          "contract": "endpoint generation -> handle ; 打开该代端点的数据与控制队列"
+        },
+        {
+          "code": 4,
+          "name": "revoke",
+          "contract": "handle -> - ; 停收、排空或取消、失效该绑定"
+        },
+        {
+          "code": 5,
+          "name": "start",
+          "contract": "context entry boot -> - ; 仅监督态，启动已装入的停止上下文"
+        }
+      ]
+    }
+  ]
+}

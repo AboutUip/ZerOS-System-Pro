@@ -1,0 +1,108 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZMP2",
+  "version": 2,
+  "fullName": "ZerOS Memory Protocol",
+  "document": "PhysicalHardware/Memory/ZMP2.md",
+  "documentSha256": "ae19e8a2eb4a75bffd2484fe6a3843c7bd3f864e0694b6be116307dfcb5a1445",
+  "fieldTableSha256": "7f4d0ed75d426ce965e154ffaaf616dd9af22941e0a2e1e127470e2599388e63",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "addressBits",
+          "unit": "位",
+          "type": "u64",
+          "min": "64",
+          "max": "64"
+        },
+        {
+          "name": "physicalBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "residentBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "mappedBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pageBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "extentBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "MPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "reserve",
+          "contract": "space base length -> address ; base=0 自动选址，否则精确预留"
+        },
+        {
+          "code": 2,
+          "name": "map",
+          "contract": "space address backing offset length rights -> epoch ; 将预留区绑定后备对象"
+        },
+        {
+          "code": 3,
+          "name": "protect",
+          "contract": "space address length rights -> epoch ; 改变现有映射授权范围内权限"
+        },
+        {
+          "code": 4,
+          "name": "unmap",
+          "contract": "space address length -> epoch ; 删除映射并释放预留"
+        },
+        {
+          "code": 5,
+          "name": "sync",
+          "contract": "space address length -> dirtyBytes ; 完成先前脏区回写"
+        },
+        {
+          "code": 6,
+          "name": "prefetch",
+          "contract": "space address length -> scheduledBytes ; 不改变内容与可见顺序"
+        },
+        {
+          "code": 7,
+          "name": "create",
+          "contract": "-> space epoch ; 监督态创建只含保留零页的空地址空间"
+        },
+        {
+          "code": 8,
+          "name": "clone",
+          "contract": "space -> child epoch ; 监督态以写时复制克隆，保留共享属性"
+        },
+        {
+          "code": 9,
+          "name": "destroy",
+          "contract": "space -> - ; 监督态停止在途租约，释放无执行引用的空间"
+        }
+      ]
+    }
+  ]
+}

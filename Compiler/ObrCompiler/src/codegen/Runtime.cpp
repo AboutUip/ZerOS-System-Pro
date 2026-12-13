@@ -17,6 +17,10 @@ std::string Generator::floatBits(double value) {
 void Generator::bump() {
     const int size = words_ + temp_ - 1;
     const std::string ready = fresh("e");
+    // loadSlot 会重装帧基址 r4。先取大小，再把 r4 用作堆顶；
+    // 否则下一次分配会从「当前栈帧 + 大小」开始，直接覆盖拼接操作数。
+    loadSlot(size, TypeKind::Long);
+    copy(2, 0);
     emit("load.64 r4, " + std::to_string(kHeapPtr));
     emit("place r5, 0");
     emit("eq r1, r4, r5");
@@ -24,15 +28,8 @@ void Generator::bump() {
     emit("place r4, " + std::to_string(kHeap));
     emit(ready + ":");
     copy(0, 4);
-    const int dest = words_ + temp_;
-    hold();
-    storeSlot(dest, TypeKind::Long);
-    loadSlot(size, TypeKind::Long);
-    copy(5, 0);
-    emit("add r4, r4, r5");
+    emit("add r4, r4, r2");
     emit("store.64 r4, " + std::to_string(kHeapPtr));
-    loadSlot(dest, TypeKind::Long);
-    release();
   }
 
 void Generator::emitString(const std::string& text) {
@@ -461,26 +458,9 @@ void Generator::emitFromRoutine() {
 }
 
 void Generator::emitCopyRoutine() {
+    /* r1 源、r2 个数、r3 目的。move 只写结果寄存器，返回地址 r7 留着。 */
     emit("scopy:");
-    emit("store.64 r7, 4587520");
-    emit("place r0, 0");
-    emit("schead:");
-    emit("lt r4, r0, r2");
-    emit("jz r4, sdone");
-    emit("place r5, 8");
-    emit("mul r4, r0, r5");
-    emit("add r4, r1, r4");
-    emit("ldi.octet r5, r4");
-    emit("place r4, 8");
-    emit("mul r4, r0, r4");
-    emit("add r4, r3, r4");
-    emit("sti.octet r5, r4");
-    emit("place r4, 1");
-    emit("add r0, r0, r4");
-    emit("place r4, 1");
-    emit("jnz r4, schead");
-    emit("sdone:");
-    emit("load.64 r7, 4587520");
+    emit("move r0, r3, r1, r2");
     emit("ret");
   }
 

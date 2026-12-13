@@ -1,0 +1,11 @@
+{
+  "name": "ZAP",
+  "scopeName": "source.zap",
+  "patterns": [
+    { "name": "comment.line.zap", "match": "(?://|;).*$" },
+    { "name": "entity.name.label.zap", "match": "\\b\\w+:" },
+    { "name": "variable.language.register.zap", "match": "\\br[0-7]\\b" },
+    { "name": "keyword.control.instruction.zap", "match": "^\\s*[a-zA-Z][\\w.]*(?!:)" },
+    { "name": "constant.numeric.zap", "match": "\\b(?:0x[\\da-fA-F]+|\\d+)\\b" }
+  ]
+}

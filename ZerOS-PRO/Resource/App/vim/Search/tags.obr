@@ -1,0 +1,65 @@
+/* ctags 的制表符记录。只把第三列当行号或查找模式，绝不将文件中的命令交给 Ex。 */
+import editor;
+
+deRfun tagJump(Vim* v, string name): void {
+  if (name == "") {
+    Region r = objectRange(v, 119, false, 1);
+    if (r.kind != Visual || !word(code(line(v), v.win.x))) { problem(v, "E349: No identifier"); return; }
+    name = part(line(v), r.x, r.endX);
+  }
+  Document* tags = readDoc(v, absolute(v, "tags"), false);
+  if (tags == null) { return; }
+  for (string record in tags.lines) {
+    int tab = indexOf(record, 9, 0);
+    if (tab != length(name) || part(record, 0, tab) != name) { continue; }
+    int second = indexOf(record, 9, tab + 1);
+    if (second <= tab + 1) { continue; }
+    string path = absolute(v, part(record, tab + 1, second));
+    string address = tail(record, second + 1);
+    Document* target = null;
+    for (Document* d in v.docs) { if (!d.closed && d.path == path) { target = d; break; } }
+    if (target == null) {
+      target = readDoc(v, path, false);
+      if (target == null) { return; }
+      v.docs.push(target);
+    }
+    int row = -1;
+    int col = 0;
+    int sep = code(address, 0);
+    if (digit(sep)) { row = decimal(address, 0) - 1; }
+    else if (sep == 47 || sep == 63) {
+      int end = 1;
+      while (end < length(address) && code(address, end) != sep) {
+        if (code(address, end) == 92) { end++; }
+        end++;
+      }
+      if (end >= length(address)) { continue; }
+      string pat = part(address, 1, end);
+      int n = length(target.lines);
+      for (int i = 0; i < n; i++) {
+        int y = sep == 47 ? i : n - 1 - i;
+        col = matchFrom(v, target.lines[y], pat, 0);
+        if (col >= 0) { row = y; break; }
+      }
+    }
+    if (row < 0 || row >= length(target.lines)) { continue; }
+    Hit previous;
+    previous.doc = v.doc;
+    previous.y = v.win.y;
+    previous.x = v.win.x;
+    v.tags.push(previous);
+    remember(v);
+    useDoc(v, target);
+    locate(v, row, col);
+    tell(v, name + "  " + path);
+    return;
+  }
+  problem(v, "E426: Tag not found: " + name);
+}
+deRfun tagBack(Vim* v): void {
+  while (length(v.tags) > 0) {
+    Hit h = v.tags.pop();
+    if (!h.doc.closed) { useDoc(v, h.doc); locate(v, h.y, h.x); return; }
+  }
+  problem(v, "E73: Tag stack empty");
+}

@@ -1,4 +1,4 @@
-/* P2a syscall ABI v2。编号以 ADR-007 §2.2 canonical 表为准，不得本地重排。 */
+/* syscall ABI v2。编号以 ADR-007 §2.2 canonical 表为准，不得本地重排。 */
 import trap;
 
 enum SyscallNo: long {
@@ -57,7 +57,7 @@ enum SyscallNo: long {
   /* P3 身份扩展；P3 canonical 表收口时保持号码。 */
   Setuid = 105,
   Setgid = 106,
-  /* 本系统扩展：posix_spawn 的 P2a 快路径；P3 收口到 fork/exec 语义。 */
+  /* 本系统扩展：posix_spawn 的 快路径；P3 收口到 fork/exec 语义。 */
   Spawn = 110,
   /* P3 auth：用户态 KDF 通过后 mint；login_commit 一次性消费。 */
   AuthMint = 98,
@@ -70,7 +70,7 @@ enum SyscallNo: long {
   Sigprocmask = 114,
   AuditRead = 120,
   AuditCount = 121,
-  /* P2c Gate：1 MiB pipe 往返；只由 Gate harness 调用。 */
+  /* Gate：1 MiB pipe 往返；只由 Gate harness 调用。 */
   BenchGate = 130,
   BenchFull = 131,
   Sigaction = 137,
@@ -92,15 +92,17 @@ enum SyscallNo: long {
   MemInfo = 156,
   VfsInfo = 157,
   TtyName = 159,
-  /* P2b-IRQ: K-only irq.wait(line, timeout); U gets -EACCES. */
+  /* K-only irq.wait(line, timeout); U gets -EACCES. */
   IrqWait = 160,
-  /* P2b-AFF first-come extension (129..255):
+  /* first-come extension (129..255):
      sched_setaffinity(tid|0|pid, cpuMask), sched_getaffinity(tid|0|pid, u64*).
      Mask bits are online user cores 1..7; core0/offline/0 => -EINVAL. */
   SchedSetaffinity = 161,
   SchedGetaffinity = 162,
-  /* P2b-IRQ product driver bridge: root/test app MMIO/MSI + wait primitives. */
-  IrqGate = 163
+  /* product driver bridge: root/test app MMIO/MSI + wait primitives. */
+  IrqGate = 163,
+  /* 口 3 的 shell 桥。命令在 a0，长度在 a1，应答在 a2，容量在 a3。 */
+  ShellExec = 164
 }
 
 deRfun irqWait(long line, long timeout): long;

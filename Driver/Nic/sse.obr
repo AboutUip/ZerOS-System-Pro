@@ -1,0 +1,436 @@
+/* SSE 实现。parse 吃一整段已经在内存里的字节。collect 只通过 https::read 取下一块。
+   块内找行，data 的值用 memory::move 一次搬完。不把网络读拆成一个八位组一次。
+   不做这些事：不实现 TLS，不组 HTTP 报文，不调用 tcp::recv。 */
+#DYN
+import sse;
+import https;
+import memory;
+
+/* 半行暂存。一次 https 应答最多盖住 BodyAt 到 BodyLenAt 的 8192 个八位组，
+   所以半行先整段搬到这里，下一块再接上。调用方不要读这些字。 */
+const long HoldAt = 1179648L;
+const long HoldMax = 8192L;
+const long HoldLenAt = 1245184L;
+/* 半行和新块的开头拼成一整行时落在这里。两段相加不超过 16384。 */
+const long LineAt = 1245248L;
+const long LineMax = 16384L;
+/* 当前事件还没遇到空行时，data 先写在 EventAt 已提交长度之后，长度记在这个字。 */
+const long StageLenAt = 1376384L;
+const long NameAt = 1376448L;
+const long NameMax = 256L;
+const long NameLenAt = 1378496L;
+const long IdAt = 1378560L;
+const long IdMax = 256L;
+const long IdLenAt = 1380608L;
+/* https 正文只有 BodyAt 那一块，下一次 read 会盖掉。
+   EventAt 又和 tls 的连接状态是同一段，连接还开着就写，close 会把事件开头清掉。
+   所以先整段搬到这里，关掉连接，再 parse。这段不占用正文区，也不占用事件区。 */
+const long CopyAt = 3145728L;
+const long CopyMax = 8192L;
+
+deRfun octet(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+deRfun word(long address): long {
+  return memory::load64(address);
+}
+
+deRfun save(long address, long value): void {
+  memory::store64(value, address);
+}
+
+/* (1) 已提交的 data、半行、未结束事件、上一块留下的名字和 id 都回到 0。
+   不擦 EventAt 里的旧八位组，长度是 0 时调用方不读它们。 */
+deRfun reset(long home): void {
+  save(home + sse::EventLenAt, 0L);
+  save(home + StageLenAt, 0L);
+  save(home + HoldLenAt, 0L);
+  save(home + NameLenAt, 0L);
+  save(home + IdLenAt, 0L);
+  save(home + sse::BlockNameLenAt, 0L);
+  save(home + sse::BlockIdLenAt, 0L);
+}
+
+/* 在 [start, count) 里找行尾。找到时 *mark 是行尾第一个八位组的下标，*next 是下一行的下标。
+   LF、CR、CR LF 都是行尾。CR 落在这段的最后一个八位组时先不当行尾：
+   它可能和后一块的 LF 合成 CR LF，现在拆开会多出一个空事件。 */
+deRfun findBreak(long base, long count, long start, long* mark, long* next): long {
+  long index = start;
+  while (index < count) {
+    long ch = octet(base + index * 8L);
+    if (ch == 10L) {
+      *mark = index;
+      *next = index + 1L;
+      return 1L;
+    }
+    if (ch == 13L) {
+      if (index + 1L >= count) {
+        return 0L;
+      }
+      *mark = index;
+      if (octet(base + (index + 1L) * 8L) == 10L) {
+        *next = index + 2L;
+      } else {
+        *next = index + 1L;
+      }
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun named(long base, long len, string text): long {
+  long count = (long)length(text);
+  if (len != count) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (octet(base + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 值已经按规范去掉最多一个前导空格。先把值整段搬到已提交 data 的后面，再补一个 LF。
+   空行交事件时再去掉这个 LF。这样两行 data 中间只剩一个 LF。装不下就一个八位组都不追加。 */
+deRfun appendData(long home, long valueAt, long valueLen): long {
+  long committed = word(home + sse::EventLenAt);
+  long stage = word(home + StageLenAt);
+  if (committed + stage + valueLen + 1L > sse::EventMax) {
+    return -7L;
+  }
+  long dest = home + sse::EventAt + (committed + stage) * 8L;
+  if (valueLen > 0L) {
+    long moved = memory::move(dest, valueAt, valueLen);
+    if (moved < 0L) {
+      return moved;
+    }
+  }
+  memory::storeOctet(10L, dest + valueLen * 8L);
+  save(home + StageLenAt, stage + valueLen + 1L);
+  return 0L;
+}
+
+deRfun setName(long home, long valueAt, long valueLen): long {
+  if (valueLen > NameMax) {
+    return -7L;
+  }
+  if (valueLen > 0L) {
+    long moved = memory::move(home + NameAt, valueAt, valueLen);
+    if (moved < 0L) {
+      return moved;
+    }
+  }
+  save(home + NameLenAt, valueLen);
+  return 0L;
+}
+
+/* id 里有 NUL 时这一字段作废，原来的 id 还留着。空值会把 id 清成 0 个八位组。 */
+deRfun setId(long home, long valueAt, long valueLen): long {
+  long index = 0L;
+  while (index < valueLen) {
+    if (octet(valueAt + index * 8L) == 0L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if (valueLen > IdMax) {
+    return -7L;
+  }
+  if (valueLen > 0L) {
+    long moved = memory::move(home + IdAt, valueAt, valueLen);
+    if (moved < 0L) {
+      return moved;
+    }
+  }
+  save(home + IdLenAt, valueLen);
+  return 0L;
+}
+
+/* 空行。data 去掉末尾那个补上的 LF 之后还有字节，才算一个事件。
+   名字和 id 抄到块上再交给调用方；名字只服务这一事件，id 继续留给后面的事件。 */
+deRfun dispatch(long home): long {
+  long stage = word(home + StageLenAt);
+  long committed = word(home + sse::EventLenAt);
+  if (stage > 0L) {
+    long last = octet(home + sse::EventAt + (committed + stage - 1L) * 8L);
+    if (last == 10L) {
+      stage = stage - 1L;
+    }
+  }
+  if (stage <= 0L) {
+    save(home + StageLenAt, 0L);
+    save(home + NameLenAt, 0L);
+    return 0L;
+  }
+  save(home + sse::EventLenAt, committed + stage);
+  save(home + StageLenAt, 0L);
+  long nameLen = word(home + NameLenAt);
+  save(home + sse::BlockNameLenAt, nameLen);
+  if (nameLen > 0L) {
+    long moved = memory::move(home + sse::BlockNameAt, home + NameAt, nameLen);
+    if (moved < 0L) {
+      return moved;
+    }
+  }
+  long idLen = word(home + IdLenAt);
+  save(home + sse::BlockIdLenAt, idLen);
+  if (idLen > 0L) {
+    long movedId = memory::move(home + sse::BlockIdAt, home + IdAt, idLen);
+    if (movedId < 0L) {
+      return movedId;
+    }
+  }
+  save(home + NameLenAt, 0L);
+  return 1L;
+}
+
+/* 一行已经去掉行尾。冒号开头是注释。没有冒号时整行是字段名，值是空的。
+   冒号后的一个空格不属于值。别的字段名忽略，不结束事件。 */
+deRfun onLine(long home, long base, long len): long {
+  if (len > 0L && octet(base) == 58L) {
+    return 0L;
+  }
+  if (len == 0L) {
+    return dispatch(home);
+  }
+  long colon = -1L;
+  long index = 0L;
+  while (index < len && colon < 0L) {
+    if (octet(base + index * 8L) == 58L) {
+      colon = index;
+    }
+    index = index + 1L;
+  }
+  long nameAt = base;
+  long nameLen = len;
+  long valueAt = base + len * 8L;
+  long valueLen = 0L;
+  if (colon >= 0L) {
+    nameLen = colon;
+    valueAt = base + (colon + 1L) * 8L;
+    valueLen = len - colon - 1L;
+    if (valueLen > 0L && octet(valueAt) == 32L) {
+      valueAt = valueAt + 8L;
+      valueLen = valueLen - 1L;
+    }
+  }
+  if (named(nameAt, nameLen, "data") == 1L) {
+    return appendData(home, valueAt, valueLen);
+  }
+  if (named(nameAt, nameLen, "event") == 1L) {
+    return setName(home, valueAt, valueLen);
+  }
+  if (named(nameAt, nameLen, "id") == 1L) {
+    return setId(home, valueAt, valueLen);
+  }
+  return 0L;
+}
+
+/* 喂进一块。返回这一块里新结束的事件条数。半行留在 HoldAt，不逐字节回读。
+   count 为 0 时不读 base。 */
+deRfun ingest(long home, long base, long count): long {
+  if (count < 0L) {
+    return -7L;
+  }
+  if (count == 0L) {
+    return 0L;
+  }
+  long events = 0L;
+  long pos = 0L;
+  long holdLen = word(home + HoldLenAt);
+  if (holdLen > 0L && octet(home + HoldAt + (holdLen - 1L) * 8L) == 13L) {
+    /* 上一段停在 CR。这一段的第一个八位组才能决定它是不是 CR LF。 */
+    long step = onLine(home, home + HoldAt, holdLen - 1L);
+    if (step < 0L) {
+      return step;
+    }
+    events = events + step;
+    save(home + HoldLenAt, 0L);
+    if (octet(base) == 10L) {
+      pos = 1L;
+    }
+  } else if (holdLen > 0L) {
+    long mark = 0L;
+    long next = 0L;
+    long found = findBreak(base, count, 0L, &mark, &next);
+    if (found == 0L) {
+      if (holdLen + count > HoldMax) {
+        return -7L;
+      }
+      long moved = memory::move(home + HoldAt + holdLen * 8L, base, count);
+      if (moved < 0L) {
+        return moved;
+      }
+      save(home + HoldLenAt, holdLen + count);
+      return 0L;
+    }
+    if (holdLen + mark > LineMax) {
+      return -7L;
+    }
+    long movedHold = memory::move(home + LineAt, home + HoldAt, holdLen);
+    if (movedHold < 0L) {
+      return movedHold;
+    }
+    if (mark > 0L) {
+      long movedPrefix = memory::move(home + LineAt + holdLen * 8L, base, mark);
+      if (movedPrefix < 0L) {
+        return movedPrefix;
+      }
+    }
+    long step = onLine(home, home + LineAt, holdLen + mark);
+    if (step < 0L) {
+      return step;
+    }
+    events = events + step;
+    save(home + HoldLenAt, 0L);
+    pos = next;
+  }
+  while (pos < count) {
+    long mark = 0L;
+    long next = 0L;
+    long found = findBreak(base, count, pos, &mark, &next);
+    if (found == 0L) {
+      long tail = count - pos;
+      if (tail > HoldMax) {
+        return -7L;
+      }
+      if (tail > 0L) {
+        long movedTail = memory::move(home + HoldAt, base + pos * 8L, tail);
+        if (movedTail < 0L) {
+          return movedTail;
+        }
+      }
+      save(home + HoldLenAt, tail);
+      return events;
+    }
+    long step = onLine(home, base + pos * 8L, mark - pos);
+    if (step < 0L) {
+      return step;
+    }
+    events = events + step;
+    pos = next;
+  }
+  save(home + HoldLenAt, 0L);
+  return events;
+}
+
+/* 整段已经结束。末尾单独一个 CR 就是行尾，不会再有 LF 过来。
+   不是 CR 的半行仍然没有行尾，不结束事件。 */
+deRfun finishCr(long home): long {
+  long holdLen = word(home + HoldLenAt);
+  if (holdLen < 1L) {
+    return 0L;
+  }
+  if (octet(home + HoldAt + (holdLen - 1L) * 8L) != 13L) {
+    return 0L;
+  }
+  long step = onLine(home, home + HoldAt, holdLen - 1L);
+  save(home + HoldLenAt, 0L);
+  return step;
+}
+
+deRfun sse::feed(long home, long base, long count): long {
+  if (count < 0L) {
+    return -7L;
+  }
+  return ingest(home, base, count);
+}
+
+deRfun sse::parse(long home, long base, long count): long {
+  if (count < 0L) {
+    return -7L;
+  }
+  reset(home);
+  long added = 0L;
+  if (count > 0L) {
+    added = ingest(home, base, count);
+    if (added < 0L) {
+      return added;
+    }
+  }
+  long tail = finishCr(home);
+  if (tail < 0L) {
+    return tail;
+  }
+  return added + tail;
+}
+
+/* 空行说明至少有一个事件已经结束。流本身不会关，看到空行就停，不再把超时睡满。 */
+deRfun sawBlank(long base, long count): long {
+  if (count < 2L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index + 1L < count) {
+    long ch = octet(base + index * 8L);
+    if (ch == 10L && octet(base + (index + 1L) * 8L) == 10L) {
+      return 1L;
+    }
+    if (ch == 13L && index + 3L < count
+        && octet(base + (index + 1L) * 8L) == 10L
+        && octet(base + (index + 2L) * 8L) == 13L
+        && octet(base + (index + 3L) * 8L) == 10L) {
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+/* 真实流。响应头没收齐时，open 的负数原样交回，不把没头的字节当成事件。
+   read 分次交回已经解开的正文。对端不关也会交，超时前解开的也不丢。
+   块先抄走。已经能看到空行就不再读。然后 close，再 parse。
+   读到 0 表示这段正文交完。读到 -4 时，已经抄下的字节解析后返回条数；没有字节就返回 0。 */
+deRfun sse::collect(long home, string url, string keyName, string keyValue, long timeoutMs): long {
+  if (timeoutMs < 0L) {
+    return -7L;
+  }
+  long conn = https::open(home, "GET", url, keyName, keyValue, 0L, 0L, timeoutMs);
+  if (conn < 0L) {
+    return conn;
+  }
+  long filled = 0L;
+  for (;;) {
+    long got = https::read(home, conn, timeoutMs);
+    if (got == 0L) {
+      break;
+    }
+    if (got < 0L) {
+      https::close(home, conn);
+      if (got == -4L && filled > 0L) {
+        return sse::parse(home, home + CopyAt, filled);
+      }
+      if (got == -4L) {
+        return 0L;
+      }
+      return got;
+    }
+    long room = CopyMax - filled;
+    long take = got;
+    if (take > room) {
+      take = room;
+    }
+    if (take > 0L) {
+      long moved = memory::move(home + CopyAt + filled * 8L, home + https::BodyAt, take);
+      if (moved < 0L) {
+        https::close(home, conn);
+        return moved;
+      }
+      filled = filled + take;
+    }
+    if (filled >= CopyMax || sawBlank(home + CopyAt, filled) == 1L) {
+      break;
+    }
+  }
+  https::close(home, conn);
+  if (filled <= 0L) {
+    return 0L;
+  }
+  return sse::parse(home, home + CopyAt, filled);
+}

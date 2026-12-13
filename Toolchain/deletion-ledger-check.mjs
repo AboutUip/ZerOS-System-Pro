@@ -25,7 +25,7 @@ if (!fs.existsSync(ledgerPath)) {
   process.exit(0);
 }
 
-const allowedPhases = new Set(["P1-recorded", "P2", "P2c", "P3", "P4", "P4.4", "P7"]);
+const allowedPhases = new Set(["P1-recorded", "P2", "", "P3", "P4", "P4.4", "P7"]);
 const failures = [];
 
 const allowlist = JSON.parse(fs.readFileSync(allowlistPath, "utf8"));

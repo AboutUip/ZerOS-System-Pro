@@ -1,0 +1,76 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZNC2",
+  "version": 2,
+  "fullName": "ZerOS NIC Protocol",
+  "document": "PhysicalHardware/Nic/ZNC2.md",
+  "documentSha256": "aba0025cf7450d3b727af168bd76593dc7ce1e3619bcba6071ed3bb0c73a2759",
+  "fieldTableSha256": "2014465511b523d09a6ebc4aee8c1bfa7fe7523171c911499b91fd9d619a7a2a",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "frameBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "batchBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "packets",
+          "unit": "帧",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "rxQueues",
+          "unit": "队列",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "txQueues",
+          "unit": "队列",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "NCOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "link",
+          "contract": "-> up mtu mac internal ; up、internal 为 0/1，mac 低 48 位按网络序数值"
+        },
+        {
+          "code": 2,
+          "name": "tx",
+          "contract": "batch:bytes -> sent ; 已接收完整帧前缀的帧数"
+        },
+        {
+          "code": 3,
+          "name": "rx",
+          "contract": "limit -> batch:bytes ; 1..packets，至少一帧或等待事件"
+        },
+        {
+          "code": 4,
+          "name": "stats",
+          "contract": "-> txFrames rxFrames dropped backlog ; 当前代累计与待收帧数"
+        }
+      ]
+    }
+  ]
+}

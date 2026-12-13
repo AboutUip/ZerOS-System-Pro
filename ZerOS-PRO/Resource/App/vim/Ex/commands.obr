@@ -1,0 +1,386 @@
+/* Ex 范围与命令分派。行地址在这里从用户的一基制换成内部零基制。
+   保存、退出、换缓冲区始终走文档层检查，命令别名不另开捷径。 */
+import editor;
+
+deRfun address(Vim* v, string s, ref int pos, int base): int {
+  int c = code(s, pos);
+  int row = base;
+  if (digit(c)) {
+    row = decimal(s, pos) - 1;
+    while (digit(code(s, pos))) { pos += 1; }
+  } else if (c == 36 || c == 46) {
+    if (c == 36) { row = last(v); }
+    pos += 1;
+  } else if (c == 39) {
+    int mark = code(s, pos + 1);
+    pos += 2;
+    if (mark < 0 || mark >= 128 || v.doc.marks[mark] == 0) { return -2; }
+    row = v.doc.marks[mark] - 1;
+  } else if (c == 47 || c == 63) {
+    int end = indexOf(s, c, pos + 1);
+    if (end < 0) { end = length(s); }
+    string pat = part(s, pos + 1, end);
+    if (pat == "") { pat = v.pattern; }
+    pos = low(end + 1, length(s));
+    int step = c == 47 ? 1 : -1;
+    int n = last(v) + 1;
+    for (int i = 0; i < n; i++) {
+      row = (row + step + n) % n;
+      if (matchFrom(v, v.doc.lines[row], pat, 0) >= 0) { break; }
+      if (i + 1 == n) { return -2; }
+    }
+  }
+  while (code(s, pos) == 43 || code(s, pos) == 45) {
+    int step = code(s, pos) == 43 ? 1 : -1;
+    pos += 1;
+    row += step * (digit(code(s, pos)) ? decimal(s, pos) : 1);
+    while (digit(code(s, pos))) { pos += 1; }
+  }
+  return row;
+}
+deRfun sortBefore(string a, string b, boolean fold, boolean numeric): boolean {
+  if (numeric) { return decimal(a, first(a)) < decimal(b, first(b)); }
+  for (int i = 0; i < length(a) && i < length(b); i++) {
+    int x = fold ? lower(a[i]) : (int)a[i];
+    int y = fold ? lower(b[i]) : (int)b[i];
+    if (x != y) { return x < y; }
+  }
+  return length(a) < length(b);
+}
+deRfun sortRows(Vim* v, int a, int b, boolean reverse, string flags): void {
+  // 归并在临时引用数组上完成，历史中每个变化的行只记录一次。
+  int n = b - a + 1;
+  array[string] data = new array[string](n);
+  array[string] work = new array[string](n);
+  for (int i = 0; i < n; i++) { data[i] = v.doc.lines[a + i]; }
+  boolean fold = has(flags, 105);
+  boolean numeric = has(flags, 110);
+  for (int step = 1; step < n; step *= 2) {
+    for (int i = 0; i < n; i += step * 2) {
+      int left = i;
+      int mid = low(i + step, n);
+      int right = mid;
+      int end = low(mid + step, n);
+      for (int j = i; j < end; j++) {
+        if (left == mid || (right < end && sortBefore(data[right], data[left], fold, numeric))) {
+          work[j] = data[right]; right++;
+        } else { work[j] = data[left]; left++; }
+      }
+    }
+    array[string] temp = data;
+    data = work;
+    work = temp;
+  }
+  int at = a;
+  for (int i = 0; i < n; i++) {
+    string s = data[reverse ? n - i - 1 : i];
+    if (at > a && has(flags, 117) && v.doc.lines[at - 1] == s) { continue; }
+    putLine(v, at, s);
+    at++;
+  }
+  if (at <= b) { cutLines(v, at, b); }
+  locate(v, a, 0);
+}
+deRfun quickJump(Vim* v, int at): void {
+  if (at < 0 || at >= length(v.quickfix)) { problem(v, "E553: No more items"); return; }
+  Hit h = v.quickfix[at];
+  if (h.doc.closed) { problem(v, "E86: Buffer deleted"); return; }
+  remember(v);
+  v.quick = at;
+  useDoc(v, h.doc);
+  locate(v, h.y, h.x);
+  tell(v, number(at + 1) + "/" + number(length(v.quickfix)) + " " + line(v));
+}
+deRfun collectMatches(Vim* v, string args): void {
+  int end = indexOf(args, code(args, 0), 1);
+  if (end <= 1) { problem(v, "E682: Expected /pattern/"); return; }
+  string pattern = part(args, 1, end);
+  v.quickfix = new list[Hit]();
+  v.quick = -1;
+  string paths = trim(tail(args, end + 1));
+  list[Document*] targets = new list[Document*]();
+  if (paths == "" || paths == "##") { targets = v.docs; }
+  else {
+    for (string name in splitText(paths, 32)) {
+      if (name == "") { continue; }
+      string path = name == "%" ? v.doc.path : absolute(v, name);
+      Document* found = null;
+      for (Document* d in v.docs) { if (!d.closed && d.path == path) { found = d; } }
+      if (found == null) {
+        found = readDoc(v, path, false);
+        if (found == null) { return; }
+        v.docs.push(found);
+      }
+      targets.push(found);
+    }
+  }
+  for (Document* d in targets) {
+    if (d.closed) { continue; }
+    for (int y = 0; y < length(d.lines); y++) {
+      int x = matchFrom(v, d.lines[y], pattern, 0);
+      if (x >= 0) {
+        Hit h;
+        h.doc = d; h.y = y; h.x = x;
+        v.quickfix.push(h);
+      }
+    }
+  }
+  quickJump(v, 0);
+}
+deRfun writeAll(Vim* v, boolean force): boolean {
+  for (Document* d in v.docs) {
+    if (!d.closed && dirty(d) && !writeDoc(v, d, d.path, 0, length(d.lines) - 1, force, false)) { return false; }
+  }
+  return true;
+}
+deRfun exCommand(Vim* v, string s): void {
+  int pos = 0;
+  while (code(s, pos) == 58 || white(code(s, pos))) { pos++; }
+  if (code(s, pos) == 34 || pos == length(s)) { return; }
+  int begin = pos;
+  int a = v.win.y;
+  int b = a;
+  if (code(s, pos) == 37) { a = 0; b = last(v); pos++; }
+  else {
+    a = address(v, s, pos, a);
+    b = a;
+    if (code(s, pos) == 44 || code(s, pos) == 59) {
+      int base = code(s, pos) == 59 ? a : v.win.y;
+      pos++;
+      b = address(v, s, pos, base);
+    }
+  }
+  boolean range = pos > begin;
+  if (a < -1 || b > last(v) || b < a) { problem(v, "E16: Invalid range"); return; }
+  while (white(code(s, pos))) { pos++; }
+  if (pos == length(s)) { remember(v); locate(v, high(0, b), first(v.doc.lines[high(0, b)])); return; }
+  int start = pos;
+  while (word(code(s, pos)) && !digit(code(s, pos))) { pos++; }
+  if (start == pos) { pos++; }
+  string cmd = part(s, start, pos);
+  boolean force = code(s, pos) == 33 && cmd != "s" && cmd != "substitute";
+  if (force) { pos++; }
+  while (white(code(s, pos))) { pos++; }
+  string args = tail(s, pos);
+  if (a < 0 && cmd != "r" && cmd != "read") { problem(v, "E16: Invalid range"); return; }
+  switch (cmd) {
+    case "q": case "quit": case "close": case "clo": closeView(v, force, false);
+    case "qa": case "qall": case "quitall": closeView(v, force, true);
+    case "w": case "write": case "wq": case "x": case "xit": case "exit": case "update": case "up": case "sav": case "saveas":
+      boolean append = part(args, 0, 2) == ">>";
+      if (append) { args = trim(tail(args, 2)); }
+      boolean saveAs = cmd == "sav" || cmd == "saveas";
+      if (saveAs && (append || range)) { problem(v, "E474: saveas requires the entire buffer"); return; }
+      if ((append || saveAs) && args == "") { problem(v, "E32: No file name"); return; }
+      string path = args == "" || args == "%" ? v.doc.path : absolute(v, args);
+      boolean always = cmd == "w" || cmd == "write" || cmd == "wq" || saveAs || args != "";
+      if (always || dirty(v.doc)) {
+        if (!writeDoc(v, v.doc, path, range ? a : 0, range ? b : last(v), force, append)) { return; }
+        if (saveAs && path != v.doc.path) {
+          Document* fresh = readDoc(v, path, false);
+          if (fresh == null) { return; }
+          v.doc.path = path; v.doc.size = fresh.size; v.doc.stamp = fresh.stamp; v.doc.saved = v.doc.head;
+        }
+      }
+      if (cmd == "wq" || cmd == "x" || cmd == "xit" || cmd == "exit") { closeView(v, false, false); }
+    case "wa": case "wall": case "wqa": case "wqall": case "xa":
+      if (writeAll(v, force) && cmd != "wa" && cmd != "wall") { closeView(v, false, true); }
+    case "e": case "edit": openDoc(v, args, force);
+    case "enew":
+      if (dirty(v.doc) && !force && !v.opt.hidden) { problem(v, "E37: No write since last change"); return; }
+      Document* empty = readDoc(v, "", true);
+      if (empty != null) { v.docs.push(empty); useDoc(v, empty); }
+    case "r": case "read": case "so": case "source":
+      Document* source = readDoc(v, absolute(v, args), false);
+      if (source == null) { return; }
+      if (cmd == "r" || cmd == "read") {
+        int at = b + 1;
+        for (string text in source.lines) { addLine(v, at, text); at++; }
+        locate(v, b + 1, 0);
+      } else {
+        for (string text in source.lines) { execute(v, text); if (v.quit || v.error || v.mode == Confirm) { break; } }
+      }
+    case "file": case "f":
+      if (args != "") { v.doc.path = absolute(v, args); v.doc.size = -1L; v.doc.saved = -1; }
+      tell(v, label(v.doc) + " " + number(last(v) + 1) + "L");
+    case "ls": case "buffers": case "files":
+      string names = "";
+      for (Document* d in v.docs) {
+        if (!d.closed) { names = names + number(bufferId(v, d)) + (d == v.doc ? "%" : " ") + (dirty(d) ? "+" : "") + label(d) + "  "; }
+      }
+      tell(v, names);
+    case "b": case "buffer":
+      int id = decimal(args, 0);
+      if (args == "#") { id = bufferId(v, v.alternate); }
+      else if (id == 0) {
+        for (Document* d in v.docs) {
+          if (!d.closed && tail(d.path, length(d.path) - length(args)) == args) { id = bufferId(v, d); break; }
+        }
+      }
+      switchDoc(v, id, false, force);
+    case "bn": case "bnext": case "n": case "next": switchDoc(v, 1, true, force);
+    case "bp": case "bprev": case "bprevious": case "prev": case "previous": switchDoc(v, -1, true, force);
+    case "bf": case "bfirst": case "first": switchDoc(v, 1, false, force);
+    case "bl": case "blast": case "last": switchDoc(v, length(v.docs), false, force);
+    case "bd": case "bdelete": case "bwipeout": deleteDoc(v, force);
+    case "sp": case "split": case "vs": case "vsplit": case "tabnew": case "tabedit": case "tabe": case "new": case "vnew":
+      boolean tab = part(cmd, 0, 3) == "tab";
+      if (!newView(v, code(cmd, 0) == 118, tab)) { return; }
+      if (args != "") { if (!openDoc(v, args, true)) { closeView(v, true, false); } }
+      else if (cmd == "new" || cmd == "vnew" || cmd == "tabnew") { execute(v, "enew!"); }
+    case "tabn": case "tabnext": cycleView(v, 1, true);
+    case "tabp": case "tabprevious": cycleView(v, -1, true);
+    case "tabc": case "tabclose":
+      int tabs = v.tabs;
+      while (!v.quit && tabs == v.tabs && !v.error) { closeView(v, force, false); }
+    case "only": case "on":
+      View* keep = v.win;
+      while (true) {
+        cycleView(v, 1, false);
+        if (v.win == keep) { break; }
+        closeView(v, force, false);
+        focus(v, keep);
+        if (v.error) { break; }
+      }
+    case "set": case "setlocal": case "se": options(v, args);
+    case "syntax": case "syn": v.opt.syntax = args != "off";
+    case "diffthis": v.opt.diff = true;
+    case "diffoff": v.opt.diff = false;
+    case "diffget": case "diffput":
+      for (View* w in v.views) {
+        if (w.tab == v.win.tab && w.doc != v.doc) {
+          View* original = v.win;
+          Document* from = w.doc;
+          if (cmd == "diffput") { from = v.doc; focus(v, w); }
+          for (int row = a; row <= b && row < length(from.lines); row++) {
+            if (row <= last(v)) { putLine(v, row, from.lines[row]); }
+            else { addLine(v, last(v) + 1, from.lines[row]); }
+          }
+          focus(v, original);
+          return;
+        }
+      }
+      problem(v, "E100: No other buffer in diff mode");
+    case "noh": case "nohlsearch": v.opt.highlight = false;
+    case "s": case "substitute": case "&": substitute(v, a, b, args);
+    case "g": case "global": case "v": case "vglobal":
+      globalCmd(v, range ? a : 0, range ? b : last(v), args, cmd == "v" || cmd == "vglobal" || force);
+    case "sort": sortRows(v, range ? a : 0, range ? b : last(v), force, args);
+    case "j": case "join": joinLines(v, a, b == a ? a + 1 : b, !force);
+    case "d": case "delete": case "y": case "yank": case "<": case ">":
+      if (args != "") { v.reg = args[0]; }
+      operate(v, rows(a, b), cmd[0]);
+      v.reg = 0;
+    case "pu": case "put":
+      int reg = args == "" ? 34 : (int)args[0];
+      locate(v, b, 0);
+      pasteText(v, readReg(v, reg), VisualLine, !force, 1);
+    case "m": case "move": case "co": case "copy": case "t":
+      int at = 0;
+      int dest = address(v, args, at, v.win.y);
+      boolean move = cmd == "m" || cmd == "move";
+      if (at == 0 || dest < -1 || dest > last(v) || (move && dest >= a && dest <= b)) { problem(v, "E16: Invalid range"); return; }
+      list[string] block = new list[string]();
+      for (int row = a; row <= b; row++) { block.push(v.doc.lines[row]); }
+      if (move) {
+        if (dest == a - 1) { return; }
+        cutLines(v, a, b);
+        if (dest > b) { dest -= length(block); }
+      }
+      for (string row in block) { dest++; addLine(v, dest, row); }
+      locate(v, dest, 0);
+    case "p": case "print": case "number": case "=":
+      locate(v, b, 0);
+      tell(v, cmd == "=" ? number(b + 1) : (cmd == "number" ? number(b + 1) + " " + line(v) : line(v)));
+    case "u": case "undo": case "redo": case "earlier": case "later":
+      int dir = cmd == "redo" ? 1 : (cmd == "earlier" ? -2 : (cmd == "later" ? 2 : -1));
+      travel(v, dir, high(1, decimal(args, 0)));
+    case "norm": case "normal":
+      string keys = decodeKeys(args);
+      for (int row = a; row <= b && row <= last(v); row++) {
+        if (range) { locate(v, row, 0); }
+        play(v, keys, 1);
+        if (v.mode != Normal) { feedKey(v, 27); }
+        if (v.error || v.quit) { break; }
+      }
+    case "map": case "nmap": case "nnoremap": case "imap": case "inoremap": case "unmap": case "nunmap": case "iunmap":
+      int space = indexOf(args, 32, 0);
+      string lhs = decodeKeys(space < 0 ? args : part(args, 0, space));
+      if (length(lhs) == 0) { problem(v, "E471: Argument required"); return; }
+      map[string,string] bindings = code(cmd, 0) == 105 ? v.imappings : v.mappings;
+      if (cmd == "unmap" || cmd == "nunmap" || cmd == "iunmap") { bindings.remove(lhs); }
+      else if (space >= 0) {
+        boolean known = false;
+        for (string seq in v.sequences) { if (seq == lhs) { known = true; break; } }
+        if (!known) { v.sequences.push(lhs); }
+        bindings[lhs] = decodeKeys(tail(args, space + 1));
+      } else if (bindings.has(lhs)) { tell(v, bindings[lhs]); }
+      else { problem(v, "E31: No such mapping"); }
+    case "reg": case "registers": case "display":
+      string text = "";
+      for (int i = 32; i < 127; i++) {
+        if (v.registers[i] && (args == "" || has(args, i))) { text = text + "\"" + (char)i + " " + part(v.registers[i], 0, 24) + "  "; }
+      }
+      tell(v, text);
+    case "marks":
+      string marks = "";
+      for (int i = 32; i < 127; i++) { if (v.doc.marks[i] > 0) { marks = marks + (char)i + ":" + number(v.doc.marks[i]) + " "; } }
+      tell(v, marks);
+    case "fold": v.doc.folds[a] = b; locate(v, a, 0);
+    case "foldopen": v.doc.folds.remove(a);
+    case "vim": case "vimgrep": collectMatches(v, args);
+    case "cn": case "cnext": quickJump(v, v.quick + 1);
+    case "cp": case "cprev": case "cprevious": quickJump(v, v.quick - 1);
+    case "cfir": case "cfirst": quickJump(v, 0);
+    case "clast": quickJump(v, length(v.quickfix) - 1);
+    case "cc": quickJump(v, args == "" ? v.quick : decimal(args, 0) - 1);
+    case "preserve": case "pre": preserve(v, force);
+    case "recover": case "rec": recover(v, force);
+    case "ta": case "tag": tagJump(v, args);
+    case "pop": tagBack(v);
+    case "help": case "h": helpPage(v, args);
+    default: problem(v, "E492: Not an editor command: " + cmd);
+  }
+}
+/* global 与 normal 自己消费命令尾；替换的两段中可以有 |，也可用它做分隔符。
+   配置命令按顺序执行，遇到错误、等待用户确认或退出立即停止。 */
+deRfun commandEnd(string text, int start): int {
+  int i = start;
+  while (i < length(text) && (white(code(text, i)) || digit(code(text, i)) || has(":.,%$+-", text[i]))) { i++; }
+  if (code(text, i) == 34) { return length(text); }
+  int name = i;
+  while (word(code(text, i))) { i++; }
+  string cmd = part(text, name, i);
+  if (cmd == "g" || cmd == "v" || cmd == "global" || cmd == "vglobal" || cmd == "normal" || cmd == "norm") { return length(text); }
+  if (cmd == "s" || cmd == "substitute") {
+    int sep = code(text, i);
+    i++;
+    int fields = 2;
+    while (i < length(text) && fields > 0) {
+      if (code(text, i) == 92) { i++; }
+      else if (code(text, i) == sep) { fields--; }
+      i++;
+    }
+  }
+  while (i < length(text)) {
+    if (code(text, i) == 124) { return i; }
+    if (code(text, i) == 92) { i++; }
+    i++;
+  }
+  return length(text);
+}
+deRfun execute(Vim* v, string text): void {
+  static int nesting = 0;
+  if (nesting >= 16) { problem(v, "E169: Command too recursive"); return; }
+  nesting += 1;
+  int start = 0;
+  while (start < length(text)) {
+    int end = has(text, 124) ? commandEnd(text, start) : length(text);
+    string command = part(text, start, end);
+    exCommand(v, end < length(text) ? trim(command) : command);
+    if (v.quit || v.error || v.mode != Normal) { break; }
+    start = end + 1;
+  }
+  nesting -= 1;
+  normalize(v);
+}

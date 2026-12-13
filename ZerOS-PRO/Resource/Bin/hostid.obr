@@ -1,26 +1,26 @@
-/* POSIX.1-2017 hostid（utilities/hostid.html）。形式是 hostid。
-   本系统没有主机标识系统调用。
-   选定：无操作数时向描述符 1 写 00000000 和换行，退出 0。
-   这是固定标识，不是硬件序列号。
-   有操作数写 hostid: too many operands 到描述符 2，退出 1。
-   诊断英文 ASCII，以 hostid: 开头。结束用 obr::proc::exit。 */
+/* POSIX hostid。形式是 hostid。
+   接受 -h 和 --help。不认识的旗标写 hostid: invalid option，退出 1。
+   单独一项 -- 之后都是操作数。下标 0 是程序名。一项一个参数，不把短旗标粘成一串，不认等号后面的值。
+   无操作数时向标准输出写 00000000 和换行，退出 0。这是固定标识，不是硬件序列号。
+   有操作数写 hostid: too many operands，退出 1。
+   库做不到的：没有主机标识系统调用。obr.proc.id 的 uid、euid、gid、egid、pid、ppid、tid 是进程凭证，不是主机标识。
+   obr.sys.entropy 的八位组不是稳定主机标识。obr.env.env 没有约定主机标识变量。
+   obr.fs、obr.text、obr.stat 也读不出主机标识。所以不另加旗标，也不把进程号冒充 hostid。
+   旗标按 obr.env.args：一项一个参数，值是下一项，不把短旗标粘成一串，不认等号后面的值，下标 0 是程序名。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以这里不 import 该模块，扫描规则与它相同。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
 
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    long bit = text[index];
+    obr::oct::put(obr::proc::bytes(home), index, bit);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -28,31 +28,41 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
-deRfun writeOut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 1L, 0L, count);
-  }
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: hostid [-h]\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  if (count > 1L) {
-    writeErr(home, "hostid: too many operands\n");
-    return finish(home, 1L);
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "hostid: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      ended = 1;
+    }
   }
-  writeOut(home, "00000000\n");
-  return finish(home, 0L);
+  if (index < count) {
+    writeErr(home, "hostid: too many operands\n");
+    return stop(home, 1L);
+  }
+  obr::print::text(home, "00000000\n");
+  return stop(home, 0L);
 }

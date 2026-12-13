@@ -14,6 +14,7 @@ import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
 import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
+import { ZerOS as LayoutRoot } from "../../Machine/MachineLayout.generated";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -222,14 +223,14 @@ export namespace ZerOS {
       /** 固件键盘环 5 槽。写入次数在位地址 6528。监督核已读次数在字符格起点 +960。 */
       const KeyRingSlots = 5;
       const KeyRingCountBits = 6528;
-      const LayoutGridBits = 537919488 + 13312 + 64;
+      const LayoutGridBits = LayoutRoot.Hardware.Machine.SupervisorOriginBits + 13376;
       const SeenOffset = 960;
-      const SlotWaitMs = 20;
-      const SlotTimeoutMs = 8000;
+      const SlotTimeoutMs = 1000;
 
-      function sleepMs(ms: number): Promise<void> {
+      /** 环满才等下一次画布回合；空位可用时不在字符之间插入任何延时。 */
+      function waitForSlot(): Promise<void> {
         return new Promise((resolve) => {
-          setTimeout(resolve, ms);
+          requestAnimationFrame((): void => { resolve(); });
         });
       }
 
@@ -295,7 +296,7 @@ export namespace ZerOS {
             if (Date.now() >= deadline) {
               throw new Error("键盘环没有空位");
             }
-            await sleepMs(SlotWaitMs);
+            await waitForSlot();
             unread = await unreadKeys(startWritten, published);
           }
           publish(EventKindDown, down);

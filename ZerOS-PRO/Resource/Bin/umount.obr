@@ -1,0 +1,74 @@
+/* umount。名字和 mount 打出来的那一列相同。
+   已经坐上或已经引导的设备仍被这块板用着，拒绝并写 device is busy。
+   空扩展口写 not mounted。不认识的名字写 not a mount point。
+   这里不拆插头。主板没有给客程序的卸载口。 */
+#VERSION 2
+#DYN
+import board;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
+
+deRfun err(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun busy(long home, string name): long {
+  err(home, "umount: " + name + ": device is busy\n");
+  return 1L;
+}
+
+deRfun one(long home, string name): long {
+  if (name == "cpu" || name == "memory" || name == "gpu" || name == "panel") {
+    return busy(home, name);
+  }
+  long port = -1L;
+  if (name == "port0") {
+    port = 0L;
+  } else if (name == "port1") {
+    port = 1L;
+  } else if (name == "port2") {
+    port = 2L;
+  } else if (name == "port3") {
+    port = 3L;
+  }
+  if (port < 0L) {
+    err(home, "umount: " + name + ": not a mount point\n");
+    return 1L;
+  }
+  long state = query(5L, 0L, port);
+  if (state == 0L) {
+    err(home, "umount: " + name + ": not mounted\n");
+    return 1L;
+  }
+  return busy(home, name);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  if (count < 2) {
+    err(home, "umount: missing operand\n");
+    return stop(home, 1L);
+  }
+  string item = args[1];
+  if (item == "-h" || item == "--help") {
+    obr::print::text(home, "usage: umount [-h|--help] name\n");
+    return stop(home, 0L);
+  }
+  if (count > 2) {
+    err(home, "umount: too many arguments\n");
+    return stop(home, 1L);
+  }
+  return stop(home, one(home, item));
+}

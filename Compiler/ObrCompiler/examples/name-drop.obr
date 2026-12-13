@@ -1,0 +1,76 @@
+/* 开发者删掉一个普通文件。
+   沙盒替身从普通文件 "/tmp/note" 开始，节点号是 300。另有一个非空目录 "/tmp/full"。
+   "/tmp/full" 只存在于替身里。五次调用按这个顺序，结果必须是：
+   drop("/tmp/note") 成功，文件被删掉。
+   drop("/tmp/note") 再次是 Missing，号码 96。替身交回 -2。
+   drop("") 是 Denied，号码 -1。替身交回 -1。空路径对上根，节点号是 0。
+   drop("/bin/echo") 是 Denied，号码 -1。替身交回 -1。"/bin/echo" 是节点 2。
+   drop("/tmp/full") 是 NotEmpty，号码 100。替身交回 -39，目录没有被删掉。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.fs.name。不调用 move。五次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/name-drop.obr examples/name-drop-host.obr lib/obr/fs/name.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o name-drop
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/name-drop.obr lib/obr/fs/name.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o name-drop-link */
+#VERSION 2
+import obr.fs.name;
+
+deRfun main(): int {
+  /* 第一次删掉 "/tmp/note"。必须成功，不抛。文件已经不在。 */
+  try {
+    obr::name::drop("/tmp/note");
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次这条路径已经不在。必须是 Missing，号码 96。 */
+  try {
+    obr::name::drop("/tmp/note");
+    return 2;
+  } catch (fail missing) {
+    var[obr::name::Status] missingStatus = (obr::name::Status)missing.code;
+    if (missingStatus != obr::name::Status::Missing) {
+      return 3;
+    }
+  }
+  /* 第三次路径是空的。必须是 Denied，号码 -1。调用前不拒绝，替身交回 -1。 */
+  try {
+    obr::name::drop("");
+    return 4;
+  } catch (fail emptyPath) {
+    var[obr::name::Status] emptyStatus = (obr::name::Status)emptyPath.code;
+    if (emptyStatus != obr::name::Status::Denied) {
+      return 5;
+    }
+  }
+  /* 第四次 "/bin/echo" 的节点号是 2，低于 300。必须是 Denied，号码 -1。 */
+  try {
+    obr::name::drop("/bin/echo");
+    return 6;
+  } catch (fail denied) {
+    var[obr::name::Status] deniedStatus = (obr::name::Status)denied.code;
+    if (deniedStatus != obr::name::Status::Denied) {
+      return 7;
+    }
+  }
+  /* 第五次 "/tmp/full" 是替身里的非空目录。必须是 NotEmpty，号码 100。目录还在。 */
+  try {
+    obr::name::drop("/tmp/full");
+    return 8;
+  } catch (fail full) {
+    var[obr::name::Status] fullStatus = (obr::name::Status)full.code;
+    if (fullStatus != obr::name::Status::NotEmpty) {
+      return 9;
+    }
+  }
+  return 0;
+}

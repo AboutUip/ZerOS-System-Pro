@@ -1,0 +1,61 @@
+/* 客机 stat。只填种类、长度、权限、属主和三个时间。
+   绝对路径先问客根，命中就不再扫节点表。设备这种客根上没有的名字再回节点表。
+   宿主目录记录只有修改时间。访问时间和状态时间用同一瞬。
+   不做：不打开文件，不列目录，不执行命令。 */
+import gueststat;
+import guestdir;
+import vfs;
+import Share;
+import proc;
+import memory;
+import obr.sys.nas;
+
+deRfun statStore(long home, long kind, long size, long mode, long uid, long gid, long stamp): void {
+  if (mode == 0L) {
+    mode = 493L;
+  }
+  memory::store64(kind, home + 128L);
+  memory::store64(size, home + 192L);
+  memory::store64(mode, home + 256L);
+  memory::store64(uid, home + 320L);
+  memory::store64(gid, home + 384L);
+  memory::store64(stamp, home + 448L);
+  memory::store64(0L, home + 512L);
+  memory::store64(stamp, home + 576L);
+  memory::store64(stamp, home + 640L);
+}
+
+deRfun statFromNode(long node): long {
+  long kind = vfsKind(node);
+  if (kind == 1L) {
+    return 2L;
+  }
+  if (kind == 2L || kind == 7L) {
+    return 1L;
+  }
+  return 3L;
+}
+
+deRfun guestStat(long home): long {
+  long path = guestPath(home);
+  if (path < 0L) {
+    return 13L;
+  }
+  if (memory::loadOctet(path * 8L) == 47L) {
+    long nasKind = 0L;
+    long nasSize = 0L;
+    long nasMode = 0L;
+    long nasUid = 0L;
+    long nasGid = 0L;
+    if (obr::nas::statMetaAt(home + 16384L, &nasKind, &nasSize, &nasMode, &nasUid, &nasGid) == 0L) {
+      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp());
+      return 0L;
+    }
+  }
+  long node = vfsResolveUser(procCwd(procCurrentPid()), path);
+  if (node < 0L) {
+    return 2L;
+  }
+  statStore(home, statFromNode(node), vfsSize(node), vfsMode(node), vfsOwnerUid(node), vfsOwnerGid(node), 0L);
+  return 0L;
+}

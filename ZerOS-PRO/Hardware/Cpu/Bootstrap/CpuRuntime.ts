@@ -51,8 +51,8 @@ import { ZerOS as SmpLockRoot } from "../Native/SmpLockPage";
 import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
 import { ZerOS as ZapTrapRoot } from "./ZapTrap";
 import { ZerOS as CpuIrqRoot } from "./CpuIrq";
-import { ZerOS as P2b8Root } from "../../Machine/ApBoot.p2b8.generated";
-import { ZerOS as P2b8MachineRoot } from "../../Machine/MachineLayout.p2b8.generated";
+import { ZerOS as CoreBootRoot } from "../../Machine/ApBoot.cores.generated";
+import { ZerOS as CoreMachineRoot } from "../../Machine/MachineLayout.cores.generated";
 import { ZerOS as NativeStateRoot } from "../Structure/NativeState";
 import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
 import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
@@ -130,19 +130,19 @@ export namespace ZerOS {
       const zirq1MmioRange = CpuIrqRoot.Hardware.Cpu.zirq1MmioRange;
       const cpuIrqNest = CpuIrqRoot.Hardware.Cpu.cpuIrqNest;
       const lineMeta = CpuIrqRoot.Hardware.Cpu.lineMeta;
-      const P2b8ApBoot = P2b8Root.Hardware.Machine.P2b8ApBoot;
-      const P2b8UserCores = new Set<number>(P2b8MachineRoot.Hardware.Machine.P2b8Layout.UserCores);
-      /* p2b8 把 core 1/2 从固件/沙盒改成用户核；旧拓扑里它们没有 AP record，
+      const CoreApBoot = CoreBootRoot.Hardware.Machine.CoreApBoot;
+      const CoreUserCores = new Set<number>(CoreMachineRoot.Hardware.Machine.CoreLayout.UserCores);
+      /* cores 把 core 1/2 从固件/沙盒改成用户核；旧拓扑里它们没有 AP record，
          所以仍保持“不是用户核”。core 3..7 两种拓扑都是用户核。 */
       function userCoreOrdinal(ordinal: number): boolean {
-        if (!P2b8UserCores.has(ordinal) || ordinal >= declaredCoreCount) {
+        if (!CoreUserCores.has(ordinal) || ordinal >= declaredCoreCount) {
           return false;
         }
         return ordinal >= 3 || apRuntimeRecords.has(ordinal) || zapCores.has(ordinal);
       }
-      const P2b8BootStackTopBits = 393216n;
-      const P2b8IrqStackTopBits = 524288n;
-      const P2b8CanaryReserveBits = 1048576n;
+      const CoreBootStackTopBits = 393216n;
+      const CoreIrqStackTopBits = 524288n;
+      const CoreCanaryReserveBits = 1048576n;
       /* SMP shared test page: one 4 KiB physical page at 139,264 B. */
       const SmpSharedPageBits = 1114112n;
       const SmpSharedPageEndBits = SmpSharedPageBits + 32768n;
@@ -451,19 +451,16 @@ export namespace ZerOS {
 
       /** 监督核。空表示还没有人调用 gate，这时装入和调度不设限。 */
       let gateOrdinal: number | null = null;
-      /** 上次向监督核注入 timer 向量的宿主墙钟。P2a 过渡运输，P2b 换成真实 IRQ。 */
+      /** 上次向监督核注入 timer 向量的宿主墙钟。过渡运输，换成真实 IRQ。 */
       let lastTimerInject = performance.now();
-      /** P2b-1 宿主 timer 计数：fire 是实际投递的 0x11，lost 是 latch 忙时错过的周期。 */
-      let hostTimerFire = 0;
-      let hostTimerLost = 0;
-      let hostTimerLateMax = 0;
+      /** 兼容计时器默认关闭。fire 是实际投递的 0x11，lost 是 latch 忙时错过的周期。 */
+      const hostTimer = { enabled: false, fire: 0, lost: 0, lateMax: 0 };
       const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
       const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
-      /** P2b-1 代码保留但默认关闭：nativeTake 轮询只有 ~4 tick/s，等 NativeCore 指令边界 trap。 */
-      const P2b1TimerEnabled = false;
+
       /** 到点才投递 0x11；只在 gate 核、latch 空时调用。 */
       function timerVectorDue(ordinal: number): bigint {
-        if (!P2b1TimerEnabled) {
+        if (!hostTimer.enabled) {
           return 0n;
         }
         if (gateOrdinal === null || ordinal !== gateOrdinal) {
@@ -475,38 +472,38 @@ export namespace ZerOS {
           return 0n;
         }
         const late = elapsed - 10;
-        if (late > hostTimerLateMax) {
-          hostTimerLateMax = late;
+        if (late > hostTimer.lateMax) {
+          hostTimer.lateMax = late;
         }
         lastTimerInject = now;
-        hostTimerFire += 1;
+        hostTimer.fire += 1;
         perfCounter(24, 1);
         perfMark(26, 0, Math.round(late));
         return 0x11n;
       }
       /** latch 忙时记一次错过的 timer 周期，避免把 0x11 覆盖到真实 svc 上。 */
       function timerNoteBusy(ordinal: number): void {
-        if (gateOrdinal === null || ordinal !== gateOrdinal) {
+        if (!hostTimer.enabled || gateOrdinal === null || ordinal !== gateOrdinal) {
           return;
         }
         const now = performance.now();
         if (now - lastTimerInject >= 20) {
-          hostTimerLost += 1;
+          hostTimer.lost += 1;
           perfCounter(25, 1);
           lastTimerInject = now;
         }
       }
       /** 正在跑兼容任务的核心。全机同时一份。没有时是空。 */
       let compatOwner: number | null = null;
-      /** P2b-1：从 ZNB1 导出表解析出的固定 timer 入口（native 位地址）。 */
+      /** 从 ZNB1 导出表解析出的固定 timer 入口（native 位地址）。 */
       const timerEntryPc = new Map<number, bigint>();
-      /** P2b-8：每核 TVBR sysreg #0（4 KiB 对齐的 35-bit 位地址）。 */
+      /** 每核 TVBR sysreg #0（4 KiB 对齐的 35-bit 位地址）。 */
       const tvbrBases = new Map<number, bigint>();
-      /** P2b-8：从 ZNB1 导出表解析出的 IPI 入口。 */
+      /** 从 ZNB1 导出表解析出的 IPI 入口。 */
       const ipiEntryPc = new Map<number, bigint>();
       /** M2a：从 ZNB1 导出表解析出的 ZIRQ1 外部向量入口（0x20..0x3F 共用）。 */
       const zirqEntryPc = new Map<number, bigint>();
-      /** P2b-8：已投递但 native 核尚未在指令边界接收的 IPI。 */
+      /** 已投递但 native 核尚未在指令边界接收的 IPI。 */
       interface NativeIpiPending {
         readonly vector: number;
         readonly payload: bigint;
@@ -514,7 +511,7 @@ export namespace ZerOS {
       const nativeIpiPending = new Map<number, NativeIpiPending>();
 
       /* ------------------------------------------------------------------ */
-      /* P2b-8 每核 syscall 快路                                             */
+      /* 每核 syscall 快路                                             */
       /* ------------------------------------------------------------------ */
       /*
        * 内核在 supervisor hold 低地址发布每核 pid/ppid/tid/pending 缓存。
@@ -540,7 +537,7 @@ export namespace ZerOS {
         needsGate: boolean;
         pending: bigint;
       }
-      /** null 还没确认；true 是 p2b8 快路内核；false 是旧内核，不再探测。 */
+      /** null 还没确认；true 是 cores 快路内核；false 是旧内核，不再探测。 */
       let fastSvcKernel: boolean | null = null;
       let fastSvcProbes = 0;
       const fastSvcIdentity = new Map<number, FastSvcIdentity>();
@@ -650,7 +647,7 @@ export namespace ZerOS {
             const state = fastSvcSignalState(core);
             const parent = fastSvcIdentity.get(core);
             state.valid = false;
-            state.needsGate = parentPid > 0n && parent !== undefined && parent.pid === parentPid;
+            state.needsGate = parentPid > 0n && parent?.pid === parentPid;
             if (state.needsGate) {
               fastSvcInvalidateSignalShared(core);
             }
@@ -824,7 +821,7 @@ export namespace ZerOS {
       const FastSvcMiss: FastSvcOutcome = { handled: false, value: 0n };
 
       /**
-       * 调用核自己的系统调用快路。只接受 p2b8 已发布缓存的用户核。
+       * 调用核自己的系统调用快路。只接受 cores 已发布缓存的用户核。
        * 任何不认识的状态都返回 miss，让原 gate 路径照旧处理。
        */
       async function fastSvcTry(ordinal: number, service: bigint): Promise<FastSvcOutcome> {
@@ -832,7 +829,7 @@ export namespace ZerOS {
           return FastSvcMiss;
         }
         const core = requireOrdinal(ordinal);
-        if (core.guest !== true) {
+        if (!core.guest) {
           return FastSvcMiss;
         }
         const home = core.boundOrigin;
@@ -853,13 +850,15 @@ export namespace ZerOS {
               && fastSvcLe64(bytes, 8) === FastSvcMagicNot) {
               fastSvcKernel = true;
             }
-          } catch (error) {
+          } catch {
+            // 未读到完整快速调用标志时，只走正常监督核分发，不能推断该内核支持缓存。
+            return FastSvcMiss;
           }
           if (fastSvcKernel !== true) {
             return FastSvcMiss;
           }
         }
-        if (fastSvcKernel !== true) {
+        if (!fastSvcKernel) {
           return FastSvcMiss;
         }
         const nrBytes = await readSpan(ordinal, home, 8);
@@ -1165,7 +1164,7 @@ export namespace ZerOS {
         if (field === 20) {
           const words = new Uint32Array(2);
           const cryptoApi = globalThis.crypto;
-          if (cryptoApi !== undefined && typeof cryptoApi.getRandomValues === "function") {
+          if (typeof cryptoApi === "object" && typeof cryptoApi.getRandomValues === "function") {
             cryptoApi.getRandomValues(words);
           } else {
             words[0] = (Date.now() ^ Math.floor(Math.random() * 4294967296)) >>> 0;
@@ -1865,7 +1864,11 @@ export namespace ZerOS {
         rememberFault(record);
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, TraceHostEvent.Fault, record.Code);
         const guestTask = userCore(ordinal) && requireOrdinal(ordinal).guest;
-        const machine = faultDelivery ? !guestTask : ordinal >= 2 && !userCore(ordinal);
+        /* crash.obr 的 gate 是客核心上唯一升级成整机停机的失败：
+           用户核、guest、Op=gate、Code=22 四条同时成立才升级；其它客核失败仍只记日志。
+           Code 22 是 FaultCodePrivilege，Text 与 Stack 沿用上面这条记录，不在这里改写。 */
+        const crashGate = guestTask && record.Op === "gate" && record.Code === 22;
+        const machine = crashGate || (faultDelivery ? !guestTask : ordinal >= 2 && !userCore(ordinal));
         const kind = machine ? FaultMessage : FaultLogMessage;
         if (parkFaultPosts) {
           parkedFaults.push({
@@ -1932,7 +1935,7 @@ export namespace ZerOS {
         core.state = CoreStateRunning;
         core.port.postMessage({ kind: "state", running: true });
         const zapTimer = zapCores.get(ordinal);
-        if (zapTimer !== undefined && zapTimer.timerArmed) {
+        if (zapTimer?.timerArmed === true) {
           zapTimer.timerNextMs = performance.now() + zapTimer.timerIntervalMs;
         }
         /* 页上立刻改成正在跑。否则上一拍的「已停止」会留到下一次出核心访问，扫表会把刚拉起来的任务再停一次。 */
@@ -2217,10 +2220,15 @@ export namespace ZerOS {
       }
 
       /**
-       * 客核心不能碰显卡、扩展口、频率、映射，也不能把整数交给别的核或自己再当监督核。
-       * 运算、访存、halt、yield、dwell、svc、slice、core 不在这张表里。
+       * 客核心不能碰场景树、点阵字形、频率、映射，也不能把整数交给别的核或自己再当监督核。
+       * gpu.accel 与 gpu.present 是绘制，不在这张表里。
+       * 运算、访存、halt、yield、dwell、svc、slice、core 也不在。
+       * 扩展口 0 的只读由 guestKeyboardRead 另放行。
        */
       function guestBlocked(op: string): boolean {
+        if (op === "gpu.accel" || op === "gpu.present") {
+          return false;
+        }
         return op.startsWith("gpu.")
           || op === "port.state"
           || op === "port.char"
@@ -2241,6 +2249,25 @@ export namespace ZerOS {
           || op === "gate";
       }
 
+      /**
+       * 扩展口 0 按参考机接键盘。客核心可以读它的状态、标识，以及方向 1 的交换。
+       * 方向 0 是写给设备的，仍拒绝。其它口的交换仍拒绝。
+       */
+      async function guestKeyboardRead(ordinal: number, step: CpuInstruction): Promise<boolean> {
+        if (step.Op !== "xchg" && step.Op !== "port.state" && step.Op !== "port.char") {
+          return false;
+        }
+        const port = await peekRegister(ordinal, step.Port);
+        if (port !== 0n) {
+          return false;
+        }
+        if (step.Op !== "xchg") {
+          return true;
+        }
+        const direction = await peekRegister(ordinal, step.Direction);
+        return direction === 1n;
+      }
+
       function refuseGuest(ordinal: number, op: string): void {
         if (requireOrdinal(ordinal).guest && guestBlocked(op)) {
           fail("privileged instruction");
@@ -2248,11 +2275,31 @@ export namespace ZerOS {
       }
 
       /**
-       * 客核心只能问 CPU 座位。
-       * 字段 0 至 4 是整机身份，任意下标都可以。
-       * 字段 5 至 12 是某一颗核心的状态，下标必须是正在执行的自己。
+       * 客核心可以问 CPU 座位，以及主板已经发布的只读身份。
+       * 座位 0 的字段 4、5 会改时间芯片，仍然拒绝。
+       * CPU 字段 0 至 4 是整机身份，任意下标都可以。
+       * CPU 字段 5 至 12 是某一颗核心的状态，下标必须是正在执行的自己。
        */
       function guestMayQuery(ordinal: number, seat: number, field: number, index: number): boolean {
+        if (seat === 0) {
+          return (field === 0 || field === 1 || field === 2) && index >= 0 && index < 64;
+        }
+        if (seat === 2) {
+          return field >= 0 && field <= 6 && index >= 0 && index < 64;
+        }
+        if (seat === 3) {
+          return field >= 0 && field <= 7 && index >= 0 && index < 64;
+        }
+        if (seat === 4) {
+          return field >= 0 && field <= 3 && index === 0;
+        }
+        if (seat === 5) {
+          if (field === 0) {
+            return index >= 0 && index < 4;
+          }
+          /* 下标是口号乘 64 再加字符偏移。空口由调用方先看状态，这里不替它读。 */
+          return field >= 1 && field <= 3 && index >= 0 && index < 256;
+        }
         if (seat !== 1) {
           return false;
         }
@@ -2408,7 +2455,7 @@ export namespace ZerOS {
           return Promise.resolve(false);
         }
         const core = cores.get(ordinal);
-        if (core === undefined || core.dirtyDone !== null) {
+        if (core?.dirtyDone !== null) {
           return Promise.resolve(false);
         }
         return new Promise((resolve): void => {
@@ -2432,9 +2479,6 @@ export namespace ZerOS {
           try {
             core.port.postMessage({ kind: "publish-dirty" });
           } catch {
-            if (settled) {
-              return;
-            }
             settled = true;
             clearTimeout(timer);
             core.dirtyDone = null;
@@ -2736,7 +2780,7 @@ export namespace ZerOS {
           svcSpans.set(ordinal, { Service: service, Span: span });
           return;
         }
-        if (service === PromptService) {
+        if ((service & 0xffff) === PromptService) {
           if (command !== undefined) {
             emitCommandExec(command);
             traceSpanEnd(TraceOp.CommandEnd, TraceLayer.Host, ordinal, command, 0, 0);
@@ -2747,9 +2791,9 @@ export namespace ZerOS {
           }
           /* 提示符是命令完成的语义信号，不能依赖命令 span 还在。
              登录程序和从共享核恢复的壳都可能没有 span；漏记会让 ztrace 永远等。 */
-          traceSpanEvent(TraceOp.Prompt, TraceLayer.Host, ordinal, command ?? 0, 0, 0, 0);
-          const span = traceSpanBegin(TraceOp.Svc, TraceLayer.Syscall, ordinal, 0, service, 0);
-          svcSpans.set(ordinal, { Service: service, Span: span });
+          traceSpanEvent(TraceOp.Prompt, TraceLayer.Host, ordinal, command ?? 0, 0, service >>> 16, 0);
+          const span = traceSpanBegin(TraceOp.Svc, TraceLayer.Syscall, ordinal, 0, service & 0xffff, 0);
+          svcSpans.set(ordinal, { Service: service & 0xffff, Span: span });
           return;
         }
         const parent = command ?? 0;
@@ -2855,8 +2899,8 @@ export namespace ZerOS {
             gateWaits.delete(wake);
             resolve();
           };
-          if (P2b1TimerEnabled) {
-            /* P2b-1：gate 核停在 latch 上时每 10 ms 醒一次，让 nativeTake 能投递 timer。 */
+          if (hostTimer.enabled) {
+            /* gate 核停在 latch 上时每 10 ms 醒一次，让 nativeTake 能投递 timer。 */
             timer = setTimeout(wake, 10);
           }
           gateWaits.add(wake);
@@ -2909,6 +2953,78 @@ export namespace ZerOS {
       export function noteKeyRing(): void {
         keyRingFresh = true;
         pendingHandled += 1;
+      }
+
+      /** 固件正在画设置页。其它核让出，避免把每一帧拖到数秒。 */
+      let firmwareSetupHold = false;
+
+      export function firmwareSetupHeld(): boolean {
+        return firmwareSetupHold;
+      }
+
+      export function setFirmwareSetupHold(hold: boolean): void {
+        firmwareSetupHold = hold;
+        if (hold) {
+          pokeFirmwareYield();
+        }
+        releaseGateWait();
+        pokeYield();
+      }
+
+      /** Ctrl+C 已经写进键环。监督核这一拍若还在替客程序做调用，下一拍让出后按这个停。 */
+      let supervisorBreak = false;
+      /** 正在等端口或显卡的监督核。中断一到就结束这次等待，不必等对方回答。 */
+      const supervisorBreakWaiters: (() => void)[] = [];
+      /** 和主板同一块 4 字节。取指循环直接读，不必等这条线程处理消息。 */
+      let supervisorBreakView: Int32Array | null = null;
+
+      export function bindSupervisorBreak(buffer: SharedArrayBuffer): void {
+        if (buffer.byteLength < 4) {
+          return;
+        }
+        supervisorBreakView = new Int32Array(buffer);
+      }
+
+      export function supervisorCore(ordinal: number): boolean {
+        return gateOrdinal !== null && ordinal === gateOrdinal;
+      }
+
+      export function requestSupervisorBreak(): void {
+        supervisorBreak = true;
+        if (supervisorBreakView !== null) {
+          Atomics.store(supervisorBreakView, 0, 1);
+        }
+        const waiting = supervisorBreakWaiters.splice(0, supervisorBreakWaiters.length);
+        for (const wake of waiting) {
+          wake();
+        }
+        pokeYield();
+      }
+
+      export function supervisorBreakPending(): boolean {
+        return supervisorBreak;
+      }
+
+      /** 共享字或布尔旗标有一个置上，取指循环就要把 6592 交给内核。 */
+      export function supervisorBreakArmed(): boolean {
+        if (supervisorBreak) {
+          return true;
+        }
+        return supervisorBreakView !== null && Atomics.load(supervisorBreakView, 0) !== 0;
+      }
+
+      /** 取走一次。空转里的轮询自己会读键环，不能让这个旗标留到下一次调用。 */
+      export function takeSupervisorBreak(): boolean {
+        const pending = supervisorBreak;
+        supervisorBreak = false;
+        return pending;
+      }
+
+      export function clearSupervisorBreakArm(): void {
+        supervisorBreak = false;
+        if (supervisorBreakView !== null) {
+          Atomics.store(supervisorBreakView, 0, 0);
+        }
       }
 
       /** 环已经写上、监督核这一拍还没读。松开键还在收件箱里时不算，免得把回显的写出切开。 */
@@ -3056,11 +3172,18 @@ export namespace ZerOS {
           const mark = MetricPageRoot.Hardware.Motherboard.keyAttentionWords();
           if (mark !== null && typeof Atomics.waitAsync === "function") {
             const current = Atomics.load(mark, 0);
-            const waited = Atomics.waitAsync(mark, 0, current);
+            /* 已在队列里的事件不会再通知一次。等 current 改变会让当前的松开和
+               下一次按下各多等一轮定时器。只交出本回合，保留其它核调度机会。 */
+            if (current > 0) {
+              firmwareChannel.port2.postMessage(epoch);
+              return;
+            }
+            const waited = Atomics.waitAsync(mark, 0, current, 8);
             if (waited.async) {
               void waited.value.then((): void => {
                 finish();
               });
+              return;
             } else {
               finish();
               return;
@@ -3775,7 +3898,7 @@ export namespace ZerOS {
           const message = error instanceof Error ? error.message : "supervisor setup failed";
           return failReport(message);
         }
-        if (requireOrdinal(guestOrdinal).guest !== true) {
+        if (!requireOrdinal(guestOrdinal).guest) {
           return failReport("core 1 was not marked guest");
         }
         const loopLines = [
@@ -3827,7 +3950,7 @@ export namespace ZerOS {
             }
           },
         );
-        type Sample = {
+        interface Sample {
           readonly elapsedMs: number;
           readonly stopped: true;
           readonly leftRunning: true;
@@ -3836,7 +3959,7 @@ export namespace ZerOS {
           readonly burstLimit: number;
           readonly burstExecuted: number;
           readonly guest: true;
-        };
+        }
         const samples: Sample[] = [];
         let attempts = 0;
         let notInBurst = 0;
@@ -4043,7 +4166,7 @@ export namespace ZerOS {
        * 先让循环跑起来，再武装定时器，给出合法栈顶和入口。
        * maybeTimer 第一次到期只抄一半，下一次拒绝并记下 RSP，再下一次进入并返回。
        * 计数只来自这条注入。这里不调用 noteIrqReject，也不用 dwell 把窗口撑到 10 毫秒。
-       * 观察到这条路径也不是 P2b-STACK 通过。
+       * 观察到这条路径也不是 通过。
        */
       export async function collectPartialTimer(): Promise<{
         readonly observed: boolean;
@@ -4086,8 +4209,8 @@ export namespace ZerOS {
         const emptyTrace = {
           calls: 0,
           last: "",
-          transitions: [] as string[],
-          counts: {} as Record<string, number>,
+          transitions: [] as readonly string[],
+          counts: {} as Readonly<Record<string, number>>,
         };
         const timerReturnText = (site: string): string => {
           if (site === "disarmed") return "maybeTimer 在定时器未武装时返回";
@@ -4116,7 +4239,7 @@ export namespace ZerOS {
         let ipiPending = false;
         let loopError = "";
         let cleanupError = "";
-        let canaryBefore = blankWitness.canaryMiss[guestOrdinal] ?? 0;
+        const canaryBefore = blankWitness.canaryMiss[guestOrdinal] ?? 0;
         let witness = blankWitness;
         let trace = emptyTrace;
         let coreState: Record<string, unknown> | null = null;
@@ -4136,7 +4259,7 @@ export namespace ZerOS {
             ]);
           }
           const core = cores.get(guestOrdinal);
-          if (core !== undefined && core.state === CoreStateHalted && !sequenceBusy.has(guestOrdinal)) {
+          if (core?.state === CoreStateHalted && !sequenceBusy.has(guestOrdinal)) {
             clearInstalled(guestOrdinal);
             restoreMounted(guestOrdinal);
           }
@@ -4190,7 +4313,7 @@ export namespace ZerOS {
             cursor += symbol.length;
             image[cursor] = 2;
             await nativeInstallTestImage(0, BigInt(guestOrdinal), image);
-            guestMarked = requireOrdinal(guestOrdinal).guest === true;
+            guestMarked = requireOrdinal(guestOrdinal).guest;
             hooks.reset(guestOrdinal);
             let runError = "";
             const watch = (): void => {
@@ -4320,8 +4443,8 @@ export namespace ZerOS {
             : timerReturnText(trace.last);
         }
         const note = observed
-          ? "不是 P2b-STACK 通过。客核已经在取指，定时器由运行时武装。maybeTimer 先留下半份影子，下一次拒绝并记下 RSP，再下一次进入并返回。返回后的线程栈与进入前相同，canaryMiss 没有增加。"
-          : `不是 P2b-STACK 通过。${stoppedAt}`;
+          ? "不是 通过。客核已经在取指，定时器由运行时武装。maybeTimer 先留下半份影子，下一次拒绝并记下 RSP，再下一次进入并返回。返回后的线程栈与进入前相同，canaryMiss 没有增加。"
+          : `不是 通过。${stoppedAt}`;
         return {
           observed,
           gateClaim: false,
@@ -4475,7 +4598,7 @@ export namespace ZerOS {
             && core.stopKind === StopReasonYielded
             && core.resumeCursor === resumeAt
             && core.installed !== null
-            && core.guest === true;
+            && core.guest;
         };
         try {
           await runSequence(0, lines([
@@ -4491,7 +4614,7 @@ export namespace ZerOS {
           const message = error instanceof Error ? error.message : "supervisor setup failed";
           return failReport(message);
         }
-        if (requireOrdinal(guestOrdinal).guest !== true) {
+        if (!requireOrdinal(guestOrdinal).guest) {
           clearGate();
           return failReport("core 1 was not marked guest");
         }
@@ -4527,13 +4650,13 @@ export namespace ZerOS {
         const setupFailure = readyToWake()
           ? ""
           : (loopError.length > 0 ? loopError : "guest did not park on yield");
-        type Sample = {
+        interface Sample {
           readonly elapsedMs: number;
           readonly wasWaiting: true;
           readonly enteredRunning: true;
           readonly executed: number;
           readonly guest: true;
-        };
+        }
         const samples: Sample[] = [];
         let attempts = 0;
         let notWoken = 0;
@@ -4646,7 +4769,7 @@ export namespace ZerOS {
               /* 收尾抢占失败时下面仍清掉装入，避免这颗核停在测量循环里。 */
             }
           }
-          if (core !== undefined && core.state === CoreStateHalted && !sequenceBusy.has(guestOrdinal)) {
+          if (core?.state === CoreStateHalted && !sequenceBusy.has(guestOrdinal)) {
             try {
               clearInstalled(guestOrdinal);
             } catch {
@@ -4757,6 +4880,10 @@ export namespace ZerOS {
         if (core.pending !== null) {
           fail("core still has a command in flight");
         }
+        /* 中断已经置上时不再把这次端口命令送出去。调用方回到取指循环，从最近的空转继续。 */
+        if (gateOrdinal === ordinal && supervisorBreakArmed()) {
+          return Promise.resolve({ IsStore: false, Value: 0n });
+        }
         const traceParent = traceParentOf(ordinal);
         return waitPace(core).then((): Promise<CpuCommandResult> => {
           return new Promise((resolve, reject): void => {
@@ -4767,6 +4894,36 @@ export namespace ZerOS {
               message["trace"] = traceParent;
             }
             core.port.postMessage(message);
+            if (gateOrdinal !== ordinal) {
+              return;
+            }
+            /* 这次等待还在飞。Ctrl+C 写进共享字后立刻交回，不必等端口应答。 */
+            const drop = (): void => {
+              if (core.pending !== resolve) {
+                return;
+              }
+              core.pending = null;
+              core.pendingReject = null;
+              resolve({ IsStore: false, Value: 0n });
+            };
+            supervisorBreakWaiters.push(drop);
+            if (supervisorBreakArmed()) {
+              drop();
+              return;
+            }
+            if (supervisorBreakView === null || typeof Atomics.waitAsync !== "function") {
+              return;
+            }
+            const watched = Atomics.waitAsync(supervisorBreakView, 0, 0);
+            if (!watched.async) {
+              if (Atomics.load(supervisorBreakView, 0) !== 0) {
+                drop();
+              }
+              return;
+            }
+            void watched.value.then((): void => {
+              drop();
+            });
           });
         });
       }
@@ -4913,11 +5070,11 @@ export namespace ZerOS {
         if (bits >= 1 && address >= SmpLockBaseBitBig && address + BigInt(bits) <= SmpLockLimitBitBig) {
           return true;
         }
-        /* P2b-1：TrapCtl 是机器保留页，放在编译器映像窗口之后、核心窗口之内。
+        /* TrapCtl 是机器保留页，放在编译器映像窗口之后、核心窗口之内。
            监督核的 timer 处理函数和宿主都必须能读写它，不能受客程序 bound 限制。 */
         if (ordinal === Machine.ResidentCore) {
-          const trapLow = BigInt(BringupLayout.TrapCtlBaseBits);
-          const trapHigh = trapLow + BigInt(BringupLayout.TrapCtlTotalBytes) * 8n;
+          const trapLow = BringupLayout.TrapCtlBaseBits;
+          const trapHigh = trapLow + BringupLayout.TrapCtlTotalBytes * 8n;
           if (bits >= 1 && address >= trapLow && address + BigInt(bits) <= trapHigh) {
             return true;
           }
@@ -5349,11 +5506,23 @@ export namespace ZerOS {
         refuseGpu(ordinal);
         const staged = takeStagedFont();
         /*
-         * 监督核的矩形、选字体和画字符串都先攒着，呈现时一次送进显卡。
-         * 一行一个往返时，滚一整屏要几十次消息，换行会空等好几秒。
-         * 字符串的标量已经抄在 staged 里，队列里带着这些字节，显卡不必再读线性位元。
-         * 打开字体面要马上回编号。缓冲里缺标量时先读回八位组再入队，不把这一行单独送进显卡。
+         * 监督核和固件的矩形、字形都先攒着，呈现时一次送进显卡。
+         * 固件设置页每个字都单独往返时，一帧要几十上百次消息，画面要等 5 到 20 秒。
+         * 打开字体面要马上回编号，不能进这队。
+         * 监督核画字符串时，标量已经抄在 staged 里，队列带着这些字节，显卡不必再读线性位元。
+         * 缓冲里缺标量时先读回八位组再入队，不把这一行单独送进显卡。
          */
+        if (ordinal === 0 && operation !== 40n) {
+          queuePaint(ordinal, {
+            gpuOp: "accel",
+            operation: Number(operation),
+            a,
+            b,
+            c,
+            d,
+          });
+          return 0n;
+        }
         if (ordinal === 2 && operation !== 40n && (operation !== 42n || staged !== null)) {
           const item: Record<string, unknown> = {
             gpuOp: "accel",
@@ -5543,13 +5712,13 @@ export namespace ZerOS {
         }
       }
 
-      /** 把扩展口已经准备好的应答写到位地址。至多 4096 个八位组。 */
+      /** 把扩展口已经准备好的应答写到位地址。至多搬运上界个八位组。 */
       export async function nativeFill(ordinal: number, port: bigint, address: bigint, count: bigint): Promise<bigint> {
         refuseGuest(ordinal, "fill");
         if (address < 0n || address % 8n !== 0n) {
           fail("fill address is not aligned");
         }
-        if (count < 0n || count > 4096n) {
+        if (count < 0n || count > 268435456n) {
           fail("fill length is out of range");
         }
         if (count > 0n) {
@@ -5755,7 +5924,7 @@ export namespace ZerOS {
               return;
             }
             const pending = cores.get(ordinal);
-            if (pending === undefined || pending.nativeReply === null || pending.latch === null || pending.nativeCode === null) {
+            if (pending?.nativeReply === undefined || pending.nativeReply === null || pending.latch === null || pending.nativeCode === null) {
               return;
             }
             if (sequenceBusy.has(ordinal)) {
@@ -5965,6 +6134,551 @@ export namespace ZerOS {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 92, 0);
           core.port.postMessage({ kind: "span", address, length });
         });
+      }
+
+      /**
+       * 程序二进制里的 move。四个寄存器是结果、目的位地址、源位地址、八位组个数。
+       * 先按调用前的八位组整段读出，再整段写下，重叠时不会吃到刚写过的字节。
+       * 个数为 0 写成 0；为负或大于 268435456 写成 -22。这两种都不读存储。
+       * 地址没按 8 位对齐，或越出这颗核心的窗口时，失败且不改结果寄存器。
+       */
+      async function programMove(ordinal: number, result: number, toReg: number, fromReg: number, countReg: number): Promise<void> {
+        requireRegister(result);
+        requireRegister(toReg);
+        requireRegister(fromReg);
+        requireRegister(countReg);
+        const to = await peekRegister(ordinal, toReg);
+        const from = await peekRegister(ordinal, fromReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const rawBits = countRaw & (width - 1n);
+        const count = rawBits >= sign ? rawBits - width : rawBits;
+        if (count < 0n || count > 268435456n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (to < 0n || from < 0n || to % 8n !== 0n || from % 8n !== 0n) {
+          fail("move address is not aligned");
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          fail("move length is out of range");
+        }
+        withinBound(ordinal, to, countNum * 8);
+        withinBound(ordinal, from, countNum * 8);
+        const bytes = new Uint8Array(countNum);
+        let filled = 0;
+        while (filled < countNum) {
+          const room = countNum - filled;
+          const take = room < InstallOctetLimit ? room : InstallOctetLimit;
+          const part = await readSpan(ordinal, from + BigInt(filled) * 8n, take);
+          if (part.length !== take) {
+            fail("move length is out of range");
+          }
+          bytes.set(part, filled);
+          filled += take;
+        }
+        await writeSpan(ordinal, to, bytes);
+        await place(ordinal, result, count);
+      }
+
+      /** 源八位组展开成连续的 32 位格子，属性值展开成连续的 64 位。 */
+      async function programSpread(
+        ordinal: number,
+        result: number,
+        cellReg: number,
+        attrReg: number,
+        srcReg: number,
+        paintReg: number,
+        countReg: number,
+      ): Promise<void> {
+        requireRegister(result);
+        requireRegister(cellReg);
+        requireRegister(attrReg);
+        requireRegister(srcReg);
+        requireRegister(paintReg);
+        requireRegister(countReg);
+        const cells = await peekRegister(ordinal, cellReg);
+        const attrs = await peekRegister(ordinal, attrReg);
+        const src = await peekRegister(ordinal, srcReg);
+        const paint = await peekRegister(ordinal, paintReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const rawBits = countRaw & (width - 1n);
+        const count = rawBits >= sign ? rawBits - width : rawBits;
+        if (count < 0n || count > 268435456n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (cells < 0n || attrs < 0n || src < 0n || cells % 32n !== 0n || attrs % 64n !== 0n || src % 8n !== 0n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        withinBound(ordinal, cells, countNum * 32);
+        withinBound(ordinal, attrs, countNum * 64);
+        withinBound(ordinal, src, countNum * 8);
+        const octets = await readSpan(ordinal, src, countNum);
+        if (octets.length !== countNum) {
+          fail("spread length is out of range");
+        }
+        const cellBytes = new Uint8Array(countNum * 4);
+        const attrBytes = new Uint8Array(countNum * 8);
+        for (let index = 0; index < countNum; index += 1) {
+          cellBytes[index * 4] = octets[index] ?? 0;
+          let rest = paint;
+          for (let byte = 0; byte < 8; byte += 1) {
+            attrBytes[index * 8 + byte] = Number(rest & 255n);
+            rest >>= 8n;
+          }
+        }
+        await writeSpan(ordinal, cells, cellBytes);
+        await writeSpan(ordinal, attrs, attrBytes);
+        await place(ordinal, result, count);
+      }
+
+      /** 把同一个八位组的低 8 位写 count 次。个数非法时结果是 -22，不写存储。 */
+      async function programRepeat(ordinal: number, result: number, toReg: number, valueReg: number, countReg: number): Promise<void> {
+        requireRegister(result);
+        requireRegister(toReg);
+        requireRegister(valueReg);
+        requireRegister(countReg);
+        const to = await peekRegister(ordinal, toReg);
+        const value = await peekRegister(ordinal, valueReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const rawBits = countRaw & (width - 1n);
+        const count = rawBits >= sign ? rawBits - width : rawBits;
+        if (count < 0n || count > 268435456n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (to < 0n || to % 8n !== 0n) {
+          fail("repeat address is not aligned");
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          fail("repeat length is out of range");
+        }
+        withinBound(ordinal, to, countNum * 8);
+        const unit = Number(value & 255n);
+        let filled = 0;
+        while (filled < countNum) {
+          const room = countNum - filled;
+          const take = room < InstallOctetLimit ? room : InstallOctetLimit;
+          const block = new Uint8Array(take);
+          block.fill(unit);
+          await writeSpan(ordinal, to + BigInt(filled) * 8n, block);
+          filled += take;
+        }
+        await place(ordinal, result, count);
+      }
+
+      /** 数连续落在闭区间里的八位组。区间非法时结果是 -22。 */
+      async function programSpan(
+        ordinal: number,
+        result: number,
+        addressReg: number,
+        countReg: number,
+        lowReg: number,
+        highReg: number,
+      ): Promise<void> {
+        requireRegister(result);
+        requireRegister(addressReg);
+        requireRegister(countReg);
+        requireRegister(lowReg);
+        requireRegister(highReg);
+        const address = await peekRegister(ordinal, addressReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const lowRaw = await peekRegister(ordinal, lowReg);
+        const highRaw = await peekRegister(ordinal, highReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const decode = (raw: bigint): bigint => {
+          const bits = raw & (width - 1n);
+          return bits >= sign ? bits - width : bits;
+        };
+        const count = decode(countRaw);
+        const low = decode(lowRaw);
+        const high = decode(highRaw);
+        if (count < 0n || count > 268435456n || low < 0n || low > 255n || high < 0n || high > 255n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n || low > high) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          fail("span address is not aligned");
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          fail("span length is out of range");
+        }
+        withinBound(ordinal, address, countNum * 8);
+        const lowNum = Number(low);
+        const highNum = Number(high);
+        let matched = 0;
+        while (matched < countNum) {
+          const room = countNum - matched;
+          const take = room < InstallOctetLimit ? room : InstallOctetLimit;
+          const part = await readSpan(ordinal, address + BigInt(matched) * 8n, take);
+          if (part.length !== take) {
+            fail("span length is out of range");
+          }
+          for (const octet of part) {
+            if (octet < lowNum || octet > highNum) {
+              await place(ordinal, result, BigInt(matched));
+              return;
+            }
+            matched += 1;
+          }
+        }
+        await place(ordinal, result, BigInt(matched));
+      }
+
+      /** 按 mode 扫 count 个八位组。语义写在 ZerOS-PRO/Hardware/Memory/memory.mr 的 scan 声明旁。 */
+      async function programScan(
+        ordinal: number,
+        result: number,
+        addressReg: number,
+        countReg: number,
+        modeReg: number,
+        stateReg: number,
+      ): Promise<void> {
+        requireRegister(result);
+        requireRegister(addressReg);
+        requireRegister(countReg);
+        requireRegister(modeReg);
+        requireRegister(stateReg);
+        const address = await peekRegister(ordinal, addressReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const modeRaw = await peekRegister(ordinal, modeReg);
+        const stateRaw = await peekRegister(ordinal, stateReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const decode = (raw: bigint): bigint => {
+          const bits = raw & (width - 1n);
+          return bits >= sign ? bits - width : bits;
+        };
+        const count = decode(countRaw);
+        const mode = decode(modeRaw);
+        const modeNum = Number(mode);
+        const state = decode(stateRaw);
+        if (count < 0n || count > 268435456n || mode < 0n || mode > 5n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          fail("scan address is not aligned");
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          fail("scan length is out of range");
+        }
+        withinBound(ordinal, address, countNum * 8);
+        let lines = 0;
+        let words = 0;
+        let longest = 0;
+        let nonPrintable = 0;
+        let matched = 0;
+        let inWord = (state & 1n) === 1n ? 1 : 0;
+        let currentLine = Number(state & 0xffffffffn);
+        let need = Number(state & 3n);
+        let got = Number((state >> 2n) & 3n);
+        let lo = 128 + Number((state >> 4n) & 63n);
+        let hi = 128 + Number((state >> 10n) & 63n);
+        let chars = 0;
+        const target = Number(state & 0xffn);
+        let done = 0;
+        while (done < countNum) {
+          const room = countNum - done;
+          const take = room < InstallOctetLimit ? room : InstallOctetLimit;
+          const part = await readSpan(ordinal, address + BigInt(done) * 8n, take);
+          if (part.length !== take) {
+            fail("scan length is out of range");
+          }
+          for (const octet of part) {
+            if (modeNum === 0) {
+              if (octet === 10) lines += 1;
+            } else if (modeNum === 1) {
+              const blank = octet === 9 || octet === 10 || octet === 11 || octet === 12 || octet === 13 || octet === 32;
+              if (!blank) {
+                if (inWord === 0) {
+                  words += 1;
+                  inWord = 1;
+                }
+              } else {
+                inWord = 0;
+              }
+            } else if (modeNum === 2) {
+              if (octet === 10) {
+                if (currentLine > longest) longest = currentLine;
+                currentLine = 0;
+              } else {
+                currentLine += 1;
+              }
+            } else if (modeNum === 3) {
+              let again = true;
+              while (again) {
+                again = false;
+                if (need > 0) {
+                  if (octet >= lo && octet <= hi) {
+                    got += 1;
+                    need -= 1;
+                    if (need === 0) {
+                      chars += 1;
+                      got = 0;
+                    } else {
+                      lo = 128;
+                      hi = 191;
+                    }
+                  } else {
+                    chars += got;
+                    got = 0;
+                    need = 0;
+                    again = true;
+                  }
+                } else if (octet < 128) {
+                  chars += 1;
+                } else if (octet < 194) {
+                  chars += 1;
+                } else if (octet < 224) {
+                  need = 1;
+                  got = 1;
+                  lo = 128;
+                  hi = 191;
+                } else if (octet === 224) {
+                  need = 2;
+                  got = 1;
+                  lo = 160;
+                  hi = 191;
+                } else if (octet < 237) {
+                  need = 2;
+                  got = 1;
+                  lo = 128;
+                  hi = 191;
+                } else if (octet === 237) {
+                  need = 2;
+                  got = 1;
+                  lo = 128;
+                  hi = 159;
+                } else if (octet < 240) {
+                  need = 2;
+                  got = 1;
+                  lo = 128;
+                  hi = 191;
+                } else if (octet === 240) {
+                  need = 3;
+                  got = 1;
+                  lo = 144;
+                  hi = 191;
+                } else if (octet < 244) {
+                  need = 3;
+                  got = 1;
+                  lo = 128;
+                  hi = 191;
+                } else if (octet === 244) {
+                  need = 3;
+                  got = 1;
+                  lo = 128;
+                  hi = 143;
+                } else {
+                  chars += 1;
+                }
+              }
+            } else if (modeNum === 4) {
+              const printable = octet === 9 || octet === 10 || octet === 13 || (octet >= 32 && octet <= 126);
+              if (!printable) nonPrintable += 1;
+            } else if (octet === target) {
+              matched += 1;
+            }
+          }
+          done += take;
+        }
+        let packed = 0n;
+        if (modeNum === 0) {
+          packed = BigInt(lines);
+        } else if (modeNum === 1) {
+          packed = (BigInt(words) << 1n) | BigInt(inWord);
+        } else if (modeNum === 2) {
+          packed = (BigInt(longest) << 32n) | BigInt(currentLine);
+        } else if (modeNum === 3) {
+          const next = BigInt(need) | (BigInt(got) << 2n) | (BigInt(lo - 128) << 4n) | (BigInt(hi - 128) << 10n);
+          packed = (next << 32n) | BigInt(chars);
+        } else if (modeNum === 4) {
+          packed = BigInt(nonPrintable);
+        } else {
+          packed = BigInt(matched);
+        }
+        await place(ordinal, result, packed);
+      }
+
+      /** 读 count 个 64 位字。位地址按 64 对齐，字与字相隔 64 位。 */
+      async function readWords(ordinal: number, bit: bigint, count: number): Promise<bigint[]> {
+        const bytes = await readSpan(ordinal, bit, count * 8);
+        if (bytes.length !== count * 8) {
+          fail("limb length is out of range");
+        }
+        const words: bigint[] = [];
+        for (let index = 0; index < count; index += 1) {
+          let value = 0n;
+          for (let byte = 0; byte < 8; byte += 1) {
+            value |= BigInt(bytes[index * 8 + byte] ?? 0) << BigInt(byte * 8);
+          }
+          words.push(value);
+        }
+        return words;
+      }
+
+      async function writeWords(ordinal: number, bit: bigint, words: readonly bigint[]): Promise<void> {
+        const bytes = new Uint8Array(words.length * 8);
+        const mask = (1n << 64n) - 1n;
+        for (let index = 0; index < words.length; index += 1) {
+          let value = (words[index] ?? 0n) & mask;
+          for (let byte = 0; byte < 8; byte += 1) {
+            bytes[index * 8 + byte] = Number(value & 255n);
+            value >>= 8n;
+          }
+        }
+        await writeSpan(ordinal, bit, bytes);
+      }
+
+      async function limbCount(ordinal: number, result: number, countReg: number, limit: bigint): Promise<number | null> {
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const raw = (await peekRegister(ordinal, countReg)) & (width - 1n);
+        const count = raw >= sign ? raw - width : raw;
+        if (count < 0n || count > limit) {
+          await place(ordinal, result, -22n);
+          return null;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return null;
+        }
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          fail("limb length is out of range");
+        }
+        return countNum;
+      }
+
+      /**
+       * 链接映像上的 prod。先读左右两段，再写 2n 个字。
+       * 字数非法时结果是 -22，地址不对则失败且不改结果。
+       */
+      async function programProd(ordinal: number, result: number, destReg: number, leftReg: number, rightReg: number, countReg: number): Promise<void> {
+        requireRegister(result);
+        requireRegister(destReg);
+        requireRegister(leftReg);
+        requireRegister(rightReg);
+        requireRegister(countReg);
+        const countNum = await limbCount(ordinal, result, countReg, 32n);
+        if (countNum === null) {
+          return;
+        }
+        const dest = await peekRegister(ordinal, destReg);
+        const left = await peekRegister(ordinal, leftReg);
+        const right = await peekRegister(ordinal, rightReg);
+        if (dest < 0n || left < 0n || right < 0n || dest % 8n !== 0n || left % 8n !== 0n || right % 8n !== 0n) {
+          fail("prod address is not aligned");
+        }
+        withinBound(ordinal, left, countNum * 64);
+        withinBound(ordinal, right, countNum * 64);
+        withinBound(ordinal, dest, countNum * 128);
+        const leftWords = await readWords(ordinal, left, countNum);
+        const rightWords = await readWords(ordinal, right, countNum);
+        const mask = (1n << 64n) - 1n;
+        const out: bigint[] = [];
+        for (let limb = 0; limb < countNum * 2; limb += 1) {
+          let sum = 0n;
+          for (let leftIndex = 0; leftIndex < countNum; leftIndex += 1) {
+            const rightIndex = limb - leftIndex;
+            if (rightIndex >= 0 && rightIndex < countNum) {
+              sum = (sum + (leftWords[leftIndex] ?? 0n) * (rightWords[rightIndex] ?? 0n)) & mask;
+            }
+          }
+          out.push(sum);
+        }
+        await writeWords(ordinal, dest, out);
+        await place(ordinal, result, BigInt(countNum));
+      }
+
+      /** 链接映像上的 mac。目的字加上标量与源字的低 64 位乘积。 */
+      async function programMac(ordinal: number, result: number, destReg: number, scalarReg: number, srcReg: number, countReg: number): Promise<void> {
+        requireRegister(result);
+        requireRegister(destReg);
+        requireRegister(scalarReg);
+        requireRegister(srcReg);
+        requireRegister(countReg);
+        const countNum = await limbCount(ordinal, result, countReg, 4096n);
+        if (countNum === null) {
+          return;
+        }
+        const dest = await peekRegister(ordinal, destReg);
+        const src = await peekRegister(ordinal, srcReg);
+        const scalar = await peekRegister(ordinal, scalarReg);
+        if (dest < 0n || src < 0n || dest % 8n !== 0n || src % 8n !== 0n) {
+          fail("mac address is not aligned");
+        }
+        withinBound(ordinal, dest, countNum * 64);
+        withinBound(ordinal, src, countNum * 64);
+        const old = await readWords(ordinal, dest, countNum);
+        const from = await readWords(ordinal, src, countNum);
+        const mask = (1n << 64n) - 1n;
+        const out = old.map((value, index) => (value + scalar * (from[index] ?? 0n)) & mask);
+        await writeWords(ordinal, dest, out);
+        await place(ordinal, result, BigInt(countNum));
+      }
+
+      /** 链接映像上的 wxor。按 64 位字把源异或进目的。 */
+      async function programWxor(ordinal: number, result: number, destReg: number, srcReg: number, countReg: number): Promise<void> {
+        requireRegister(result);
+        requireRegister(destReg);
+        requireRegister(srcReg);
+        requireRegister(countReg);
+        const countNum = await limbCount(ordinal, result, countReg, 4096n);
+        if (countNum === null) {
+          return;
+        }
+        const dest = await peekRegister(ordinal, destReg);
+        const src = await peekRegister(ordinal, srcReg);
+        if (dest < 0n || src < 0n || dest % 8n !== 0n || src % 8n !== 0n) {
+          fail("wxor address is not aligned");
+        }
+        withinBound(ordinal, dest, countNum * 64);
+        withinBound(ordinal, src, countNum * 64);
+        const old = await readWords(ordinal, dest, countNum);
+        const from = await readWords(ordinal, src, countNum);
+        const mask = (1n << 64n) - 1n;
+        const out = old.map((value, index) => (value ^ (from[index] ?? 0n)) & mask);
+        await writeWords(ordinal, dest, out);
+        await place(ordinal, result, BigInt(countNum));
       }
 
       /** 把目标核心的 8 个寄存器写成给出的整数。目标这时是停止的。 */
@@ -6293,7 +7007,7 @@ export namespace ZerOS {
         nativeResume = resume;
       }
 
-      /** P2b-8：原生取指模块的页缓存作废入口。由 NativeCore 在加载时接上。 */
+      /** 原生取指模块的页缓存作废入口。由 NativeCore 在加载时接上。 */
       let nativeForgetHook: ((ordinal: number, address: bigint, bytes: number) => void) | null = null;
 
       export function bindNativeForget(hook: (ordinal: number, address: bigint, bytes: number) => void): void {
@@ -6660,6 +7374,12 @@ export namespace ZerOS {
           return published.value;
         }
         if (seatNumber !== 1) {
+          /* 客核心正在执行这条查询。再在同一颗核上跑查询命令会等自己，永远回不来。
+             页上没有的字符读成 0，调用方把它当成标识结束。 */
+          if (requireOrdinal(ordinal).guest) {
+            requireOrdinal(ordinal).Executed += 1;
+            return 0n;
+          }
           const saved = await readRegisters(ordinal);
           try {
             await place(ordinal, 1, seat);
@@ -6713,7 +7433,7 @@ export namespace ZerOS {
         requireOrdinal(ordinal).Executed += 1;
       }
 
-      /** P2b-1：目标核心的 timer 固定入口；没有导出时为 0。 */
+      /** 目标核心的 timer 固定入口；没有导出时为 0。 */
       function apRecordWord(bytes: Uint8Array, index: number): bigint {
         let value = 0n;
         for (let step = 0; step < 8; step += 1) {
@@ -6737,7 +7457,7 @@ export namespace ZerOS {
       function apNewNonce(): bigint {
         const words = new Uint32Array(2);
         const cryptoApi = globalThis.crypto;
-        if (cryptoApi !== undefined && typeof cryptoApi.getRandomValues === "function") {
+        if (typeof cryptoApi === "object" && typeof cryptoApi.getRandomValues === "function") {
           cryptoApi.getRandomValues(words);
           return (BigInt(words[1] ?? 0) << 32n) | BigInt(words[0] ?? 0);
         }
@@ -6746,10 +7466,10 @@ export namespace ZerOS {
       }
 
       /**
-       * P2b-2b：host AP record + KCPU-shaped startup block + nonce ack 探针。
+       * host AP record + KCPU-shaped startup block + nonce ack 探针。
        * 只允许 gate/BSP 调用；目标固定 core 3；成功后才返回 0。
        */
-      /** P2b-2d：这些只给 gate。未建立 gate、或调用者不是 gate，一律失败。 */
+      /** 这些只给 gate。未建立 gate、或调用者不是 gate，一律失败。 */
       function requireZapGate(caller: number): void {
         if (gateOrdinal === null || caller !== gateOrdinal) {
           fail("zap trap requires the gate");
@@ -6758,7 +7478,7 @@ export namespace ZerOS {
 
       function zapTargetCore(caller: number, core: number): MountedCore {
         requireZapGate(caller);
-        if (!Number.isInteger(core) || !P2b8UserCores.has(core) || core >= declaredCoreCount) {
+        if (!Number.isInteger(core) || !CoreUserCores.has(core) || core >= declaredCoreCount) {
           fail("zap trap target is not mounted");
         }
         const target = requireOrdinal(core);
@@ -6846,7 +7566,7 @@ export namespace ZerOS {
 
       export function zapTrapDisarm(caller: number, core: number): number {
         requireZapGate(caller);
-        if (!Number.isInteger(core) || !P2b8UserCores.has(core) || core >= declaredCoreCount) {
+        if (!Number.isInteger(core) || !CoreUserCores.has(core) || core >= declaredCoreCount) {
           return -22;
         }
         const state = zapCoreState(core);
@@ -6857,14 +7577,14 @@ export namespace ZerOS {
       /** 单 pending IPI。目标必须已经由 AP record 记为 online。 */
       export async function zapIpiSend(caller: number, core: number, vector: number, payload: bigint): Promise<number> {
         requireZapGate(caller);
-        if (!Number.isInteger(core) || !P2b8UserCores.has(core) || core >= declaredCoreCount) {
+        if (!Number.isInteger(core) || !CoreUserCores.has(core) || core >= declaredCoreCount) {
           return -22;
         }
         if (vector !== 0x12) {
           return -22;
         }
         const record = apRuntimeRecords.get(core);
-        if (record === undefined || record.state !== "online") {
+        if (record?.state !== "online") {
           return -22;
         }
         const target = requireOrdinal(core);
@@ -6872,7 +7592,7 @@ export namespace ZerOS {
           if (nativeIpiPending.has(core)) {
             return -16;
           }
-          const kcpu = P2b8ApBoot.KcpuBaseBits(core);
+          const kcpu = CoreApBoot.KcpuBaseBits(core);
           const words = new Uint8Array(16);
           const view = new DataView(words.buffer);
           view.setBigUint64(0, BigInt(vector), true);
@@ -6964,10 +7684,10 @@ export namespace ZerOS {
           | (BigInt(state.lastStatus & 0xff) << 56n);
       }
 
-      /** P2b-8：按 core + record 启动一个 AP；KCPU 在该 core slot 顶部。 */
-      /** P2b-8：把 TVBR 基址和 timer 向量项（0x11）发布到 AP 的槽顶表。 */
-      async function publishP2b8Tvbr(cpu: number): Promise<void> {
-        const base = P2b8ApBoot.TvbrBaseBits(cpu);
+      /** 按 core + record 启动一个 AP；KCPU 在该 core slot 顶部。 */
+      /** 把 TVBR 基址和 timer 向量项（0x11）发布到 AP 的槽顶表。 */
+      async function publishCoreTvbr(cpu: number): Promise<void> {
+        const base = CoreApBoot.TvbrBaseBits(cpu);
         const writeEntry = async (vector: number, handler: bigint): Promise<void> => {
           if (handler === 0n) {
             return;
@@ -6991,9 +7711,9 @@ export namespace ZerOS {
       export async function nativeApBootCore(ordinal: number, cpu: number, recordBits: bigint): Promise<number> {
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2000, cpu);
         if (gateOrdinal === null || gateOrdinal !== ordinal) return -13;
-        if (!Number.isInteger(cpu) || !P2b8UserCores.has(cpu)) return -22;
+        if (!Number.isInteger(cpu) || !CoreUserCores.has(cpu)) return -22;
         if (nativeIsQuarantined(cpu)) return -5;
-        if (recordBits !== P2b8ApBoot.RecordBaseBits(cpu)) return -22;
+        if (recordBits !== CoreApBoot.RecordBaseBits(cpu)) return -22;
         if (apRuntimeRecords.has(cpu)) return -16;
         const core = cores.get(cpu);
         if (core === undefined) return -5;
@@ -7018,11 +7738,11 @@ export namespace ZerOS {
         const status = apRecordWord(record, 11);
         const ack = apRecordWord(record, 12);
         const checksum = apRecordWord(record, 13);
-        const expectedKcpu = P2b8ApBoot.KcpuBaseBits(cpu);
-        const expectedAck = P2b8ApBoot.AckBits(cpu);
-        const expectedStack = expectedKcpu + P2b8BootStackTopBits;
-        const expectedBound = P2b8ApBoot.StartupWindowBaseBits(cpu);
-        const expectedLength = P2b8ApBoot.StartupWindowBits;
+        const expectedKcpu = CoreApBoot.KcpuBaseBits(cpu);
+        const expectedAck = CoreApBoot.AckBits(cpu);
+        const expectedStack = expectedKcpu + CoreBootStackTopBits;
+        const expectedBound = CoreApBoot.StartupWindowBaseBits(cpu);
+        const expectedLength = CoreApBoot.StartupWindowBits;
         if (magic !== 0x31525041n || version !== 1n || recordCpu !== BigInt(cpu)
           || state !== 1n || ack !== 0n || status !== 0n || deadlineMs !== 5000n) {
           return -22;
@@ -7057,7 +7777,7 @@ export namespace ZerOS {
           return result;
         };
         try {
-          const canaryBits = expectedKcpu + P2b8CanaryReserveBits - 64n;
+          const canaryBits = expectedKcpu + CoreCanaryReserveBits - 64n;
           const canary = new Uint8Array(8);
           new DataView(canary.buffer).setBigUint64(0, 0x41504b43414e4152n, true);
           await writeSpan(cpu, canaryBits, canary);
@@ -7070,25 +7790,26 @@ export namespace ZerOS {
           view.setBigUint64(0x018, recordBits, true);
           view.setBigUint64(0x020, expectedAck, true);
           view.setBigUint64(0x028, expectedStack, true);
-          view.setBigUint64(0x030, expectedKcpu + P2b8IrqStackTopBits, true);
+          view.setBigUint64(0x030, expectedKcpu + CoreIrqStackTopBits, true);
           view.setBigUint64(0x078, nonce, true);
           await writeSpan(cpu, expectedKcpu, frame);
-          await publishP2b8Tvbr(cpu);
+          await publishCoreTvbr(cpu);
           await nativeBound(ordinal, BigInt(cpu), expectedBound, expectedLength);
           const baseline = core.Executed;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2003, cpu);
           schedule(cpu);
           const deadline = performance.now() + 5000;
-          while (core.state !== CoreStateHalted && performance.now() < deadline) {
+          while (coreState(cpu) !== CoreStateHalted && performance.now() < deadline) {
             await new Promise<void>((resolve): void => {
               setTimeout(resolve, 1);
             });
           }
-          if (core.state !== CoreStateHalted) {
+          if (coreState(cpu) !== CoreStateHalted) {
             nativeQuarantine(cpu);
             return failAp(-110);
           }
-          if (Number(core.stopKind) !== 1 || core.Executed <= baseline) {
+          /* schedule 后是另一条异步序列写回的停止原因，重新读取挂载核。 */
+          if (requireOrdinal(cpu).stopKind !== 1 || core.Executed <= baseline) {
             return failAp(-5);
           }
           let ackBytes: Uint8Array;
@@ -7101,7 +7822,7 @@ export namespace ZerOS {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2006, Number(apRecordWord(ackBytes, 1) & 0xffffffffn));
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2007, Number(apRecordWord(ackBytes, 2) & 0xffffffffn));
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2008, Number(apRecordWord(ackBytes, 3) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2009, Number(core.stopKind));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2009, core.stopKind);
           if (ackBytes.length !== 0x28
             || apRecordWord(ackBytes, 0) !== 0x32435041n
             || apRecordWord(ackBytes, 1) !== 1n
@@ -7119,24 +7840,24 @@ export namespace ZerOS {
         }
       }
 
-      /** P2b-8：启动已装入的 AP，不需要 guest record。 */
+      /** 启动已装入的 AP，不需要 guest record。 */
       export async function nativeApBootDirect(ordinal: number, cpu: number): Promise<number> {
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2000, cpu);
         if (gateOrdinal === null || gateOrdinal !== ordinal) return -13;
-        if (!Number.isInteger(cpu) || !P2b8UserCores.has(cpu)) return -22;
+        if (!Number.isInteger(cpu) || !CoreUserCores.has(cpu)) return -22;
         if (nativeIsQuarantined(cpu)) return -5;
         if (apRuntimeRecords.has(cpu)) return -16;
         const core = cores.get(cpu);
         if (core === undefined) return -5;
-        if (core.state !== CoreStateHalted || sequenceBusy.has(cpu) || core.resumeCursor !== null || core.stopKind !== 0) {
+        if (coreState(cpu) !== CoreStateHalted || sequenceBusy.has(cpu) || core.resumeCursor !== null || core.stopKind !== 0) {
           return -16;
         }
         if (core.nativeCode === null || core.nativeBase === null) return -2;
-        const kcpu = P2b8ApBoot.KcpuBaseBits(cpu);
-        const ackBits = P2b8ApBoot.AckBits(cpu);
-        const stackTop = kcpu + P2b8BootStackTopBits;
-        const bound = P2b8ApBoot.StartupWindowBaseBits(cpu);
-        const length = P2b8ApBoot.StartupWindowBits;
+        const kcpu = CoreApBoot.KcpuBaseBits(cpu);
+        const ackBits = CoreApBoot.AckBits(cpu);
+        const stackTop = kcpu + CoreBootStackTopBits;
+        const bound = CoreApBoot.StartupWindowBaseBits(cpu);
+        const length = CoreApBoot.StartupWindowBits;
         const nonce = apNewNonce();
         const runtime: ApRuntimeRecord = {
           cpu, state: "booting", ack: false, nonce, recordBits: 0n,
@@ -7150,7 +7871,7 @@ export namespace ZerOS {
           return result;
         };
         try {
-          const canaryBits = kcpu + P2b8CanaryReserveBits - 64n;
+          const canaryBits = kcpu + CoreCanaryReserveBits - 64n;
           const canary = new Uint8Array(8);
           new DataView(canary.buffer).setBigUint64(0, 0x41504b43414e4152n, true);
           await writeSpan(cpu, canaryBits, canary);
@@ -7162,22 +7883,22 @@ export namespace ZerOS {
           view.setBigUint64(0x010, BigInt(cpu), true);
           view.setBigUint64(0x020, ackBits, true);
           view.setBigUint64(0x028, stackTop, true);
-          view.setBigUint64(0x030, kcpu + P2b8IrqStackTopBits, true);
+          view.setBigUint64(0x030, kcpu + CoreIrqStackTopBits, true);
           view.setBigUint64(0x078, nonce, true);
           await writeSpan(cpu, kcpu, frame);
-          await publishP2b8Tvbr(cpu);
+          await publishCoreTvbr(cpu);
           await nativeBound(ordinal, BigInt(cpu), bound, length);
           const baseline = core.Executed;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2003, cpu);
           schedule(cpu);
           const deadline = performance.now() + 5000;
-          while (core.state !== CoreStateHalted && performance.now() < deadline) {
+          while (coreState(cpu) !== CoreStateHalted && performance.now() < deadline) {
             /* 启动还停在这里，监督核的取调用循环还没开始。
                客核若已经武装定时器并停在系统调用上，就把回复放回去，它才能接着进入并返回。
                服务 16 留给启动结束后的分发，这里不取。 */
             const gate = gateOrdinal;
-            const supervisor = gate === null ? undefined : cores.get(gate);
-            if (gate !== null && supervisor !== undefined && supervisor.latch !== null) {
+            const supervisor = cores.get(gate);
+            if (supervisor !== undefined && supervisor.latch !== null) {
               const packed = supervisor.latch;
               const service = packed & 0xffffffffn;
               const caller = Number(packed >> 32n);
@@ -7196,11 +7917,11 @@ export namespace ZerOS {
               setTimeout(resolve, 1);
             });
           }
-          if (core.state !== CoreStateHalted) {
+          if (coreState(cpu) !== CoreStateHalted) {
             nativeQuarantine(cpu);
             return failAp(-110);
           }
-          if (Number(core.stopKind) !== 1 || core.Executed <= baseline) return failAp(-5);
+          if (requireOrdinal(cpu).stopKind !== 1 || core.Executed <= baseline) return failAp(-5);
           let ackBytes: Uint8Array;
           try {
             ackBytes = await readSpan(cpu, ackBits, 0x28);
@@ -7211,7 +7932,7 @@ export namespace ZerOS {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2006, Number(apRecordWord(ackBytes, 1) & 0xffffffffn));
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2007, Number(apRecordWord(ackBytes, 2) & 0xffffffffn));
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2008, Number(apRecordWord(ackBytes, 3) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2009, Number(core.stopKind));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2009, core.stopKind);
           if (ackBytes.length !== 0x28
             || apRecordWord(ackBytes, 0) !== 0x32435041n
             || apRecordWord(ackBytes, 1) !== 1n
@@ -7228,7 +7949,7 @@ export namespace ZerOS {
               const tvbrBytes = await readSpan(cpu, kcpu + 2688n, 8);
               if (apRecordWord(statusBytes, 0) !== 1n
                 || apRecordWord(tickBytes, 0) < 100n
-                || apRecordWord(tvbrBytes, 0) !== P2b8ApBoot.TvbrBaseBits(cpu)) {
+                || apRecordWord(tvbrBytes, 0) !== CoreApBoot.TvbrBaseBits(cpu)) {
                 return failAp(-5);
               }
             } catch {
@@ -7327,7 +8048,7 @@ export namespace ZerOS {
             return -22;
           }
         }
-        if (core.state !== CoreStateHalted || sequenceBusy.has(cpu) || core.resumeCursor !== null || core.stopKind !== 0) {
+        if (coreState(cpu) !== CoreStateHalted || sequenceBusy.has(cpu) || core.resumeCursor !== null || core.stopKind !== 0) {
           return -16;
         }
         if (core.installed === null && core.nativeCode === null) {
@@ -7391,29 +8112,29 @@ export namespace ZerOS {
           await nativeBound(ordinal, BigInt(cpu), kcpuBaseBits, ApBootLayout.StartupWindowBits);
           const baseline = core.Executed;
           schedule(cpu);
-          const startedState = Number(core.state);
+          const startedState = coreState(cpu);
           if (startedState !== CoreStateRunning && !sequenceBusy.has(cpu)) {
             return failAp(-5);
           }
           const deadline = performance.now() + Number(ApBootLayout.DeadlineMs);
-          while (core.state !== CoreStateHalted && performance.now() < deadline) {
+          while (coreState(cpu) !== CoreStateHalted && performance.now() < deadline) {
             await new Promise<void>((resolve): void => {
               setTimeout(resolve, 1);
             });
           }
-          if (core.state !== CoreStateHalted) {
+          if (coreState(cpu) !== CoreStateHalted) {
             await Promise.race([
               preempt(cpu, 7),
               new Promise<void>((resolve): void => {
                 setTimeout(resolve, 1500);
               }),
             ]);
-            if (core.state !== CoreStateHalted) {
+            if (coreState(cpu) !== CoreStateHalted) {
               nativeQuarantine(cpu);
             }
             return failAp(-110);
           }
-          const stoppedKind = Number(core.stopKind);
+          const stoppedKind = requireOrdinal(cpu).stopKind;
           if (stoppedKind !== 1 || core.Executed <= baseline) {
             return failAp(-5);
           }
@@ -7524,7 +8245,7 @@ export namespace ZerOS {
         }
       }
 
-      /** P2b-8：TVBR 表项解析后写回 timer 入口缓存。 */
+      /** TVBR 表项解析后写回 timer 入口缓存。 */
       export function nativeSetTimerEntry(ordinal: number, entryPc: bigint): void {
         timerEntryPc.set(ordinal, entryPc);
       }
@@ -7545,12 +8266,12 @@ export namespace ZerOS {
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2014, 0);
       }
 
-      /** P2b-8：读某核 TVBR sysreg #0；未设置时为 0。 */
+      /** 读某核 TVBR sysreg #0；未设置时为 0。 */
       export function nativeTvbrBase(ordinal: number): bigint {
         return tvbrBases.get(ordinal) ?? 0n;
       }
 
-      /** P2b-8：写某核 TVBR。4 KiB 对齐、35-bit 位地址；0 表示清空。 */
+      /** 写某核 TVBR。4 KiB 对齐、35-bit 位地址；0 表示清空。 */
       export function nativeTvbrSet(ordinal: number, base: bigint): number {
         if (base < 0n || base >= (1n << 35n) || base % 32768n !== 0n) {
           return -22;
@@ -7563,15 +8284,15 @@ export namespace ZerOS {
         return 0;
       }
 
-      /** P2b-8：TVBR 模式下该核的 IRQ 栈顶（KCPU 保留区的固定位置）。 */
+      /** TVBR 模式下该核的 IRQ 栈顶（KCPU 保留区的固定位置）。 */
       export function nativeTvbrStackTop(ordinal: number): bigint | null {
-        if (!P2b8UserCores.has(ordinal) || !tvbrBases.has(ordinal)) {
+        if (!CoreUserCores.has(ordinal) || !tvbrBases.has(ordinal)) {
           return null;
         }
-        return P2b8ApBoot.KcpuBaseBits(ordinal) + P2b8IrqStackTopBits;
+        return CoreApBoot.KcpuBaseBits(ordinal) + CoreIrqStackTopBits;
       }
 
-      /** P2b-2c：native loop 的抢占检查/确认。 */
+      /** native loop 的抢占检查/确认。 */
       export function nativePreemptRequested(ordinal: number): boolean {
         return cores.get(ordinal)?.preemptRequested === true;
       }
@@ -8038,7 +8759,7 @@ export namespace ZerOS {
        * 只清这一段，不碰堆指针：堆上的旧对象不再被引用，新的分配从当前堆顶继续。
        */
       async function zeroInstalledStatics(caller: number, target: number): Promise<void> {
-        const strideBits = Machine.CompilerStaticStrideBits;
+        const strideBits: number = Machine.CompilerStaticStrideBits;
         if (strideBits < 8 || strideBits % 8 !== 0) {
           return;
         }
@@ -8241,11 +8962,11 @@ export namespace ZerOS {
             installFail("relocation");
           }
         }
-        /* 安全网：仍落在本任务窗口之前的旧布局数据立即数，补上同一 bias。
-           漏掉一条 load 会让 kSp 读到全局低地址的 0，随后写 frame+64 越界。 */
+        /* 只有没有重定位表的旧映像才需要推断。PIE 的表已经列出全部地址，
+           未列出的立即数是常量（例如参数块偏移、1 MiB），不能再加一次窗口位移。 */
         const dataFloor = BigInt(RelocateDataFloor);
         const origin = dataFloor + bias;
-        for (let index = 0; index < placed.length; index += 1) {
+        for (let index = 0; image.relocs.length === 0 && index < placed.length; index += 1) {
           const step = placed[index];
           if (step === undefined) {
             continue;
@@ -8255,9 +8976,18 @@ export namespace ZerOS {
               placed[index] = { ...step, Address: step.Address + bias };
             }
           } else if (step.Op === "place") {
-            /* 只认同紧凑/窗口布局的数据地址段。FNV 初值 2166136261 这类
-               大于该段、又小于窗口起点的常量不能当数据地址加 bias。 */
-            if (step.Data >= dataFloor && step.Data < BigInt(Machine.UserImageLimitBits)) {
+            /* 用户映像段里的地址要加窗口位移。
+               FNV 初值 2166136261、一天的毫秒数 86400000 也大于该段、又小于窗口起点，
+               那些是常量，不能加。
+               非 PIE 的壳把 kStack、kHeap 放在 0 号槽的编译器锚点上，锚点高于用户映像上限。
+               只认这几个锚点本身，不加锚点之间的普通整数。 */
+            const stackAt = BigInt(Machine.CompilerStackAtBits);
+            const heapAt = BigInt(Machine.CompilerHeapAtBits);
+            const staticAt = BigInt(Machine.CompilerStaticAtBits);
+            const heapPtrAt = BigInt(Machine.CompilerHeapPtrAtBits);
+            const anchor = step.Data === stackAt || step.Data === heapAt || step.Data === staticAt || step.Data === heapPtrAt;
+            if ((step.Data >= dataFloor && step.Data < BigInt(Machine.UserImageLimitBits))
+              || (anchor && step.Data < origin)) {
               placed[index] = { ...step, Data: step.Data + bias };
             }
           }
@@ -8433,7 +9163,7 @@ export namespace ZerOS {
         external: ZapExternalTrap | null = null,
       ): Promise<number> {
         const range = state.range;
-        if (range === null || range.steps !== steps) {
+        if (range?.steps !== steps) {
           return -1;
         }
         const start = range.starts.get(cause);
@@ -8466,7 +9196,7 @@ export namespace ZerOS {
         handlerRegs[7] = 0n;
         if (external !== null) {
           const delivery = pickCpuIrq(ordinal);
-          if (delivery === null || delivery.line !== external.line || delivery.vector !== external.vector) {
+          if (delivery?.line !== external.line || delivery.vector !== external.vector) {
             if (delivery !== null) {
               completeCpuIrq(ordinal, delivery.line);
             }
@@ -8680,10 +9410,10 @@ export namespace ZerOS {
               }
             }
           }
-          if (!(zap !== undefined && zap.trapActive) && stopIfPreempted(ordinal, cursor)) {
+          if (zap?.trapActive !== true && stopIfPreempted(ordinal, cursor)) {
             return;
           }
-          if (!(zap !== undefined && zap.trapActive) && started.sliceQuota > 0 && started.sliceLeft <= 0) {
+          if (zap?.trapActive !== true && started.sliceQuota > 0 && started.sliceLeft <= 0) {
             noteStop(ordinal, StopReasonYielded, cursor, instructionOp(ordinal, cursor), "");
             park(ordinal, cursor, 1);
             return;
@@ -8693,7 +9423,7 @@ export namespace ZerOS {
           if (zap !== undefined && (zap.timerArmed || zap.ipiPending !== null) && room > 1024) {
             room = 1024;
           }
-          if (zap !== undefined && zap.trapActive) {
+          if (zap?.trapActive === true) {
             const left = zap.trapEnd - cursor;
             if (left < 1) {
               cursor = await finishZapTrap(ordinal, zap);
@@ -8849,16 +9579,9 @@ export namespace ZerOS {
               continue;
             }
           }
-          if (ordinal !== 0 && step.Op !== "core") {
-            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 55, (cursor >>> 16) & 0xffff);
-            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 53, cursor & 0xffff);
-            let opHash = 0;
-            for (let at = 0; at < step.Op.length; at += 1) {
-              opHash = (opHash * 31 + step.Op.charCodeAt(at)) & 0xffff;
-            }
-            traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 54, opHash);
+          if (requireOrdinal(ordinal).guest && guestBlocked(step.Op) && !await guestKeyboardRead(ordinal, step)) {
+            fail("privileged instruction");
           }
-          refuseGuest(ordinal, step.Op);
           /* 跳转不算工作（M2-(d) 修正）：空转驱动的 while (core()) 编成 core();jnz，
              jnz 若也清零空转计数，驱动永远攒不到 2、永不停车——CPU 空烧、
              每圈回一次引擎，观测全被刷掉。访存、系统调用和其它转义仍清零。 */
@@ -9052,7 +9775,7 @@ export namespace ZerOS {
             const current = requireOrdinal(ordinal);
             let found = current.latch === null ? 0n : 1n;
             let data = current.latch === null ? 0n : take(ordinal);
-            /* P2a timer 向量：监督核空闲取调用时每 10 ms 注入 0x11；P2b 换真实 IRQ。 */
+            /* timer 向量：监督核空闲取调用时每 10 ms 注入 0x11；换真实 IRQ。 */
             if (found === 0n && gateOrdinal !== null && ordinal === gateOrdinal) {
               const now = performance.now();
               if (now - lastTimerInject >= 10) {
@@ -9079,7 +9802,7 @@ export namespace ZerOS {
             if (service < 0n || service > 0xffffffffn) {
               fail("syscall service is out of range");
             }
-            /* P2b-8：调用核自己能答复的 syscall 不再进监督核 latch。 */
+            /* 调用核自己能答复的 syscall 不再进监督核 latch。 */
             const fast = await fastSvcTry(ordinal, service);
             if (fast.handled) {
               await place(ordinal, step.Destination, fast.value);
@@ -9234,14 +9957,20 @@ export namespace ZerOS {
             if (step.Signal && step.Destination === 1) {
               fail("aidx status register overlaps the result");
             }
-            const loaded = await load(ordinal, 9, array, step.Destination);
+            /* 堆头可能只落在核心的私有写集合里。按同核 span 的顺序先合并这些字节，
+               再读取未覆盖部分；不能以主板上的旧长度判越界，也不能提前改目的寄存器。 */
+            withinBound(ordinal, array, 64);
+            const bytes = await readSpan(ordinal, array, 8);
+            if (bytes.length !== 8) {
+              fail("aidx length read was short");
+            }
             const width = 1n << 64n;
             const sign = 1n << 63n;
             const asSigned = (value: bigint): bigint => {
               const bits = value & (width - 1n);
               return bits >= sign ? bits - width : bits;
             };
-            const length = asSigned(loaded.Value);
+            const length = asSigned(fastSvcLe64(bytes, 0));
             const indexSigned = asSigned(index);
             if (indexSigned < 0n || indexSigned >= length) {
               if (step.Signal) {
@@ -9299,7 +10028,7 @@ export namespace ZerOS {
             if (address < 0n || address % 8n !== 0n) {
               fail("fill address is not aligned");
             }
-            if (count < 0n || count > 4096n) {
+            if (count < 0n || count > 268435456n) {
               fail("fill length is out of range");
             }
             if (count > 0n) {
@@ -9396,13 +10125,21 @@ export namespace ZerOS {
               }
               await place(ordinal, step.Register, value);
             } else {
-              await beginCommand(ordinal, {
-                kind: "query",
-                register: step.Register,
-                seat: step.Seat,
-                field: step.Field,
-                index: step.Index,
-              });
+              const published = MetricPageRoot.Hardware.Motherboard.readMetric(seat, field, index);
+              if (published.kind === "value") {
+                await place(ordinal, step.Register, published.value);
+              } else if (requireOrdinal(ordinal).guest) {
+                /* 客核不能再把查询丢回自己。页上没有的字符是 0。 */
+                await place(ordinal, step.Register, 0n);
+              } else {
+                await beginCommand(ordinal, {
+                  kind: "query",
+                  register: step.Register,
+                  seat: step.Seat,
+                  field: step.Field,
+                  index: step.Index,
+                });
+              }
             }
           } else if (step.Op === "load") {
             const watchLoad = globalThis as { __watchLoad?: boolean };
@@ -9460,6 +10197,8 @@ export namespace ZerOS {
             });
           } else if (step.Op === "gpu.align") {
             await gpu(ordinal, { kind: "gpu", gpuOp: "align", node: step.Node, alignX: step.AlignX, alignY: step.AlignY });
+          } else if (step.Op === "gpu.scale") {
+            await gpu(ordinal, { kind: "gpu", gpuOp: "scale", node: step.Node, scale: step.Scale });
           } else if (step.Op === "gpu.paint") {
             await gpu(ordinal, {
               kind: "gpu",
@@ -9549,6 +10288,22 @@ export namespace ZerOS {
             if (ordinal === 0) {
               globalThis.postMessage({ kind: "boot-mark", name: "present-leave" });
             }
+          } else if (step.Op === "move") {
+            await programMove(ordinal, step.Result, step.To, step.From, step.Count);
+          } else if (step.Op === "spread") {
+            await programSpread(ordinal, step.Result, step.Cells, step.Attrs, step.Src, step.Attr, step.Count);
+          } else if (step.Op === "repeat") {
+            await programRepeat(ordinal, step.Result, step.To, step.Value, step.Count);
+          } else if (step.Op === "span") {
+            await programSpan(ordinal, step.Result, step.Address, step.Count, step.Low, step.High);
+          } else if (step.Op === "scan") {
+            await programScan(ordinal, step.Result, step.Address, step.Count, step.Mode, step.State);
+          } else if (step.Op === "prod") {
+            await programProd(ordinal, step.Result, step.Dest, step.Left, step.Right, step.Count);
+          } else if (step.Op === "mac") {
+            await programMac(ordinal, step.Result, step.Dest, step.Scalar, step.Src, step.Count);
+          } else if (step.Op === "wxor") {
+            await programWxor(ordinal, step.Result, step.Dest, step.Src, step.Count);
           }
           cursor += 1;
           if (consume(ordinal, cursor, 1)) {

@@ -7,10 +7,9 @@
    放不下返回 1，调用方不派生。临时缓冲用完就还回。 */
 #DYN
 #LINK /run.obr, /expand.obr, /edit-check.obr
-import memory;
-import obr.proc;
-import obr.oct;
-import span;
+import obr.proc.proc;
+import obr.sys.oct;
+import Layout.span;
 import parse;
 import work;
 import expand;
@@ -43,19 +42,19 @@ deRfun sideAt(long hold, long which): long {
 
 
 deRfun sideCount(long side): long {
-  return memory::load64(side);
+  return obr::oct::le64(side);
 }
 
 
 deRfun sideClear(long side): void {
-  memory::store64(0L, side);
-  memory::store64(0L, side + 64L);
-  memory::store64(0L, side + 128L);
+  obr::oct::le64(side, 0L);
+  obr::oct::le64(side + 64L, 0L);
+  obr::oct::le64(side + 128L, 0L);
 }
 
 
 deRfun sideOff(long side, long index): long {
-  return memory::load64(side + 128L + index * 64L);
+  return obr::oct::le64(side + 128L + index * 64L);
 }
 
 
@@ -72,15 +71,15 @@ deRfun sideLen(long side, long index): long {
 /* 0 放得下。1 是条数或八位组已经到参数块的上限。 */
 deRfun sideAdd(long side, long addr, long len): long {
   long count = sideCount(side);
-  long used = memory::load64(side + 64L);
+  long used = obr::oct::le64(side + 64L);
   if (count >= 128L || len < 1L || used + len > 8192L) {
     return 1L;
   }
   obr::oct::copy(addr, side + 4288L + used * 8L, len);
-  memory::store64(used, side + 128L + count * 64L);
-  memory::store64(used + len, side + 128L + (count + 1L) * 64L);
-  memory::store64(used + len, side + 64L);
-  memory::store64(count + 1L, side);
+  obr::oct::le64(side + 128L + count * 64L, used);
+  obr::oct::le64(side + 128L + (count + 1L) * 64L, used + len);
+  obr::oct::le64(side + 64L, used + len);
+  obr::oct::le64(side, count + 1L);
   return 0L;
 }
 
@@ -89,7 +88,7 @@ deRfun pushArg(long base, long* count, long* used, long addr, long len): long {
   if (*count >= 128L || len < 0L || *used + len > 8192L) {
     return 1L;
   }
-  memory::store64(len, base + 256L + *count * 64L);
+  obr::oct::le64(base + 256L + *count * 64L, len);
   if (len > 0L) {
     obr::oct::copy(addr, base + 16640L + *used * 8L, len);
   }
@@ -114,13 +113,13 @@ deRfun packPlain(long base, long cmd, long begin): long {
     }
     index = index + 1L;
   }
-  memory::store64(argc, base);
-  memory::store64(total, base + 128L);
+  obr::oct::le64(base, argc);
+  obr::oct::le64(base + 128L, total);
   index = 0L;
   long filled = 0L;
   while (index < argc) {
     long count = cmdArgLen(cmd, begin + index);
-    memory::store64(count, base + 256L + index * 64L);
+    obr::oct::le64(base + 256L + index * 64L, count);
     obr::oct::copy(cmdArgAt(cmd, begin + index), base + 16640L + filled * 8L, count);
     filled = filled + count;
     index = index + 1L;
@@ -287,7 +286,7 @@ deRfun joinComp(long base, long baseLen, long name, long nameLen, long dest, lon
   }
   obr::oct::copy(base, dest, baseLen);
   if (slash == 1L) {
-    memory::storeOctet(47L, dest + baseLen * 8L);
+    obr::oct::put(dest + baseLen * 8L, 0L, 47L);
   }
   if (nameLen > 0L) {
     obr::oct::copy(name, dest + (baseLen + slash) * 8L, nameLen);
@@ -334,8 +333,8 @@ deRfun pourDir(long home, long hold, long dir, long dirLen, long pat, long patLe
         long at = obr::proc::bytes(home);
         long item = 0L;
         while (item < batch) {
-          long got = memory::load64(at);
-          long kind = memory::load64(at + 64L);
+          long got = obr::oct::le64(at);
+          long kind = obr::oct::le64(at + 64L);
           if (got < 1L || got > 512L) {
             reading = 0L;
             item = batch;
@@ -408,12 +407,12 @@ deRfun keepExisting(long home, long src, long dest, long dirsOnly): long {
 deRfun seedSide(long hold, long work, long side, long absolute): long {
   sideClear(side);
   if (absolute == 1L) {
-    memory::storeOctet(47L, pathBuf(hold));
+    obr::oct::put(pathBuf(hold), 0L, 47L);
     return sideAdd(side, pathBuf(hold), 1L);
   }
-  long cwdLen = memory::load64(cwdLenAt(work));
+  long cwdLen = obr::oct::le64(cwdLenAt(work));
   if (cwdLen < 1L || cwdLen > 512L) {
-    memory::storeOctet(47L, pathBuf(hold));
+    obr::oct::put(pathBuf(hold), 0L, 47L);
     return sideAdd(side, pathBuf(hold), 1L);
   }
   return sideAdd(side, cwdAt(work), cwdLen);
@@ -422,14 +421,14 @@ deRfun seedSide(long hold, long work, long side, long absolute): long {
 
 /* 按斜杠切开。返回 0。段数超过 32 返回 1。末尾斜杠记在 +6208，绝对路径记在 +6272。 */
 deRfun parseComps(long hold, long out, long cmdIndex, long argIndex, long word, long wordLen): long {
-  memory::store64(0L, hold);
-  memory::store64(0L, hold + 6208L);
-  memory::store64(0L, hold + 6272L);
+  obr::oct::le64(hold, 0L);
+  obr::oct::le64(hold + 6208L, 0L);
+  obr::oct::le64(hold + 6272L, 0L);
   long absolute = 0L;
   if (wordLen > 0L && u8(word) == 47L) {
     absolute = 1L;
   }
-  memory::store64(absolute, hold + 6272L);
+  obr::oct::le64(hold + 6272L, absolute);
   long index = 0L;
   while (index < wordLen && u8(word + index * 8L) == 47L) {
     index = index + 1L;
@@ -446,18 +445,18 @@ deRfun parseComps(long hold, long out, long cmdIndex, long argIndex, long word, 
       index = index + 1L;
     }
     if (len > 0L) {
-      long count = memory::load64(hold);
+      long count = obr::oct::le64(hold);
       if (count >= 32L) {
         return 1L;
       }
       long slot = hold + 64L + count * 192L;
-      memory::store64(start, slot);
-      memory::store64(len, slot + 64L);
-      memory::store64(wordMeta(out, cmdIndex, argIndex, word, start, len), slot + 128L);
-      memory::store64(count + 1L, hold);
+      obr::oct::le64(slot, start);
+      obr::oct::le64(slot + 64L, len);
+      obr::oct::le64(slot + 128L, wordMeta(out, cmdIndex, argIndex, word, start, len));
+      obr::oct::le64(hold, count + 1L);
     }
     if (slash == 1L && index >= wordLen) {
-      memory::store64(1L, hold + 6208L);
+      obr::oct::le64(hold + 6208L, 1L);
     }
   }
   return 0L;
@@ -469,18 +468,18 @@ deRfun collect(long home, long work, long hold, long out, long cmdIndex, long ar
   if (parseComps(hold, out, cmdIndex, argIndex, word, wordLen) != 0L) {
     return -1L;
   }
-  long absolute = memory::load64(hold + 6272L);
+  long absolute = obr::oct::le64(hold + 6272L);
   if (seedSide(hold, work, sideAt(hold, 0L), absolute) != 0L) {
     return -1L;
   }
-  long compCount = memory::load64(hold);
+  long compCount = obr::oct::le64(hold);
   long compIndex = 0L;
   long cur = 0L;
   while (compIndex < compCount) {
     long slot = hold + 64L + compIndex * 192L;
-    long start = memory::load64(slot);
-    long len = memory::load64(slot + 64L);
-    long meta = memory::load64(slot + 128L);
+    long start = obr::oct::le64(slot);
+    long len = obr::oct::le64(slot + 64L);
+    long meta = obr::oct::le64(slot + 128L);
     long next = 0L;
     if (cur == 0L) {
       next = 1L;
@@ -488,7 +487,7 @@ deRfun collect(long home, long work, long hold, long out, long cmdIndex, long ar
     long dest = sideAt(hold, next);
     sideClear(dest);
     long dirsOnly = 0L;
-    if (meta == 1L && compIndex + 1L == compCount && memory::load64(hold + 6208L) == 1L) {
+    if (meta == 1L && compIndex + 1L == compCount && obr::oct::le64(hold + 6208L) == 1L) {
       dirsOnly = 1L;
     }
     long src = sideAt(hold, cur);
@@ -532,14 +531,14 @@ deRfun collect(long home, long work, long hold, long out, long cmdIndex, long ar
   }
   long lastMeta = 0L;
   if (compCount > 0L) {
-    lastMeta = memory::load64(hold + 64L + (compCount - 1L) * 192L + 128L);
+    lastMeta = obr::oct::le64(hold + 64L + (compCount - 1L) * 192L + 128L);
   }
   if (lastMeta == 0L) {
     long next = 0L;
     if (cur == 0L) {
       next = 1L;
     }
-    long dirsOnly = memory::load64(hold + 6208L);
+    long dirsOnly = obr::oct::le64(hold + 6208L);
     if (keepExisting(home, sideAt(hold, cur), sideAt(hold, next), dirsOnly) != 0L) {
       return -1L;
     }
@@ -548,7 +547,7 @@ deRfun collect(long home, long work, long hold, long out, long cmdIndex, long ar
     }
     cur = next;
   }
-  memory::store64(cur, hold + 6336L);
+  obr::oct::le64(hold + 6336L, cur);
   return sideCount(sideAt(hold, cur));
 }
 
@@ -592,7 +591,7 @@ deRfun fillArgs(long home, long work, long out, long cmd, long begin): long {
           failed = 1L;
         }
       } else {
-        long side = sideAt(hold, memory::load64(hold + 6336L));
+        long side = sideAt(hold, obr::oct::le64(hold + 6336L));
         long index = 0L;
         while (index < found && failed == 0L) {
           if (pushArg(base, &count, &used, sidePtr(side, index), sideLen(side, index)) != 0L) {
@@ -605,8 +604,8 @@ deRfun fillArgs(long home, long work, long out, long cmd, long begin): long {
     arg = arg + 1L;
   }
   if (failed == 0L) {
-    memory::store64(count, base);
-    memory::store64(used, base + 128L);
+    obr::oct::le64(base, count);
+    obr::oct::le64(base + 128L, used);
   }
   obr::proc::free(home, hold, 180224L);
   return failed;

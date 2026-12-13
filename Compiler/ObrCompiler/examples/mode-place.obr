@@ -1,0 +1,76 @@
+/* 开发者改一条路径的权限位。
+   沙盒替身从 "/tmp/note" 开始，属主是 uid 0，权限是 0，调用者 uid 是 0。
+   五次调用按这个顺序，结果必须是：
+   place("/tmp/note", 511) 成功。记下的权限是 511。
+   place("/tmp/note", 4096) 成功。记下的权限是 0。
+   place("/tmp/note", -1) 成功。记下的权限是 4095。
+   place("/missing", 7) 是 Missing，号码 101。替身交回 -2。"/tmp/note" 的权限仍是 4095。
+   调用者变成 uid 7，不是属主，能力位 3 是清的。
+   place("/tmp/note", 63) 是 Denied，号码 -1。替身交回 -1。权限仍是 4095。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.fs.mode。五次的状态和记下的权限都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/mode-place.obr examples/mode-place-host.obr lib/obr/fs/mode.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o mode-place
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/mode-place.obr lib/obr/fs/mode.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o mode-place-link */
+#VERSION 2
+import obr.fs.mode;
+
+deRfun main(): int {
+  /* 第一次 511。低 12 位就是 511。必须成功。
+     替身只有在记下的权限是 511 时才交回 0。权限不对就交回 -1，这里会接到 Denied。 */
+  try {
+    obr::mode::place("/tmp/note", 511L);
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次 4096。低 12 位是 0。必须成功，不抛。
+     替身只有在记下的权限是 0 时才交回 0。 */
+  try {
+    obr::mode::place("/tmp/note", 4096L);
+  } catch (fail unexpected) {
+    return 2;
+  }
+  /* 第三次 -1。低 12 位是 4095。必须成功，不抛。
+     替身只有在记下的权限是 4095 时才交回 0。 */
+  try {
+    obr::mode::place("/tmp/note", -1L);
+  } catch (fail unexpected) {
+    return 3;
+  }
+  /* 第四次没有这个路径。必须是 Missing，号码 101。
+     替身只有在路径是 "/missing"、交回 -2、并且 "/tmp/note" 的权限仍是 4095 时，才让这次是 101。
+     权限被改掉，或路径不对，替身改交 -1，这里对不上 Missing。 */
+  try {
+    obr::mode::place("/missing", 7L);
+    return 4;
+  } catch (fail missing) {
+    var[obr::mode::Status] missingStatus = (obr::mode::Status)missing.code;
+    if (missingStatus != obr::mode::Status::Missing || missing.code != 101L) {
+      return 5;
+    }
+  }
+  /* 第五次。替身已经把调用者改成 uid 7。属主仍是 0，能力位 3 仍是清的。
+     必须是 Denied，号码 -1。替身交回 -1，而且权限仍是 4095。
+     权限被改掉，或这次没有被拒绝，替身改交 -2，这里对不上 Denied。 */
+  try {
+    obr::mode::place("/tmp/note", 63L);
+    return 6;
+  } catch (fail denied) {
+    var[obr::mode::Status] deniedStatus = (obr::mode::Status)denied.code;
+    if (deniedStatus != obr::mode::Status::Denied || denied.code != -1L) {
+      return 7;
+    }
+  }
+  return 0;
+}

@@ -12,20 +12,20 @@
    join(-1) 必须是 Argument，号码 52。负数要送进调用。进程组必须仍是 7。
    join(0) 必须是 Argument，号码 52，并且替身没有被调用。
    组号 0 若进了替身，替身交回的不是 -22，这里就会得到 Denied，而不是 Argument。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 self，不改 own，不改 of，也不改已有签名。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/group-join.obr examples/group-join-host.obr lib/obr.group.obr
+   obrc examples/group-join.obr examples/group-join-host.obr lib/obr/proc/group.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/group-join.obr lib/obr.group.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/group-join.obr lib/obr/proc/group.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.group;
+import obr.proc.group;
 
 /* 替身把进程组号、会话号和调用次数放在这里。位地址，相邻一笔隔 64 位。
    这不是窗口，也不是 home。名字和替身里的常量分开，编译单元不能重复。 */

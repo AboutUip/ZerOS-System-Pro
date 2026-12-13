@@ -1,0 +1,85 @@
+/* 沙盒替身。只和 unmap-drop.obr 一起编，不是库，也不进客根。
+   真实部署里释放由 obr.sys 的 invoke 发出系统调用 28。这里不发。
+   只接受号码 28，并且后四个参数都是 0。这才是 drop() 的那一次调用。
+   前两个参数是地址和长度。页下标 0 和页下标 1 一开始是保留，其余页是空闲。
+   表有 131072 页。每页 4096 字节。用户地址从 268435456 起。
+   地址低于 268435456，交回 -22，一页都不放。
+   长度小于等于 0，交回 -22，一页都不放。
+   第一页下标是 (地址 - 268435456) / 4096。页数是 (长度 + 4095) / 4096。
+   这一段落在表外，或其中有一页不是保留，交回 -22，一页都不放。
+   第一页下标 131072 的地址是 805306368，落在表外，交回 -22。
+   整段都是保留时交回 0，并把这些页清成空闲。
+   地址 7、长度 7 是这一份替身仅有的另案：交回 -14，一页都不放。
+   这个 -14 是替身自己选的，不是内核事实。真实内核会对地址 7 交回 -22。
+   别的号码不是这一次释放，不改页，交回 -1。
+   后四个参数里有一个不是 0，也不是这一次释放，不改页，交回 -1。
+   真实 obr.sys 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import obr.sys;
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 页 0 和页 1 一开始是保留。1 是保留，0 是空闲。其余页一直是空闲。 */
+  static long page0 = 1L;
+  static long page1 = 1L;
+  /* 不是 28 就不是这次释放。 */
+  if (nr != 28L) {
+    return -1L;
+  }
+  /* 库把后四个参数写成 0。有一个不是 0，就不是这一次。 */
+  if (a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 替身仅有的另案。交回 -14，页不动。真实内核这里会交回 -22。 */
+  if (a0 == 7L && a1 == 7L) {
+    return -14L;
+  }
+  /* 地址低于用户起点不被接受。交回 -22，页不动。 */
+  if (a0 < 268435456L) {
+    return -22L;
+  }
+  /* 长度小于等于 0 不被接受。交回 -22，页不动。 */
+  if (a1 <= 0L) {
+    return -22L;
+  }
+  /* 页下标和页数。表共 131072 页。 */
+  long index = (a0 - 268435456L) / 4096L;
+  long pages = (a1 + 4095L) / 4096L;
+  if (index >= 131072L) {
+    return -22L;
+  }
+  if (pages <= 0L) {
+    return -22L;
+  }
+  if (index + pages > 131072L) {
+    return -22L;
+  }
+  /* 先看整段是不是都已保留。有一页不是，整段都不放。 */
+  long cursor = 0L;
+  while (cursor < pages) {
+    long page = index + cursor;
+    long held = 0L;
+    if (page == 0L) {
+      held = page0;
+    }
+    if (page == 1L) {
+      held = page1;
+    }
+    if (held == 0L) {
+      return -22L;
+    }
+    cursor = cursor + 1L;
+  }
+  /* 整段都在，再清成空闲。交回 0。 */
+  cursor = 0L;
+  while (cursor < pages) {
+    long page = index + cursor;
+    if (page == 0L) {
+      page0 = 0L;
+    }
+    if (page == 1L) {
+      page1 = 0L;
+    }
+    cursor = cursor + 1L;
+  }
+  return 0L;
+}

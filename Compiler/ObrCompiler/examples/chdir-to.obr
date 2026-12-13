@@ -1,0 +1,91 @@
+/* 开发者改当前目录。
+   沙盒替身从 "/" 开始。七次调用按这个顺序，结果必须是：
+   to("") 成功，目录仍是 "/"。
+   to("/bin") 成功，目录变成 "/bin"。
+   to("") 是 Missing，号码 79，目录仍是 "/bin"。
+   to("/bin/echo") 是 NotDirectory，号码 80，目录仍是 "/bin"。
+   to("/missing") 是 Missing，号码 79，目录仍是 "/bin"。
+   to(".") 成功，目录仍是 "/bin"。
+   to("/deny") 是 Denied，号码 -1，目录仍是 "/bin"。
+   "/deny" 是替身的选择。替身交回 -3，库收成 Denied。真实内核遇到未知路径会交回 -2。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.env.chdir。七次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/chdir-to.obr examples/chdir-to-host.obr lib/obr/env/chdir.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o chdir-to
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/chdir-to.obr lib/obr/env/chdir.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o chdir-to-link */
+#VERSION 2
+import obr.env.chdir;
+
+deRfun main(): int {
+  /* 第一次是空字符串。当前目录是 "/" 时必须成功，不抛。 */
+  try {
+    obr::chdir::to("");
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次是绝对路径 "/bin"。目录必须改成它，不抛。 */
+  try {
+    obr::chdir::to("/bin");
+  } catch (fail unexpected) {
+    return 2;
+  }
+  /* 第三次又是空字符串。当前目录已经是 "/bin"，必须是 Missing，号码 79。 */
+  try {
+    obr::chdir::to("");
+    return 3;
+  } catch (fail missing) {
+    var[obr::chdir::Status] missingStatus = (obr::chdir::Status)missing.code;
+    if (missingStatus != obr::chdir::Status::Missing) {
+      return 4;
+    }
+  }
+  /* 第四次 "/bin/echo" 不是目录。必须是 NotDirectory，号码 80。 */
+  try {
+    obr::chdir::to("/bin/echo");
+    return 5;
+  } catch (fail kind) {
+    var[obr::chdir::Status] kindStatus = (obr::chdir::Status)kind.code;
+    if (kindStatus != obr::chdir::Status::NotDirectory) {
+      return 6;
+    }
+  }
+  /* 第五次没有这个节点。必须是 Missing，号码 79。 */
+  try {
+    obr::chdir::to("/missing");
+    return 7;
+  } catch (fail absent) {
+    var[obr::chdir::Status] absentStatus = (obr::chdir::Status)absent.code;
+    if (absentStatus != obr::chdir::Status::Missing) {
+      return 8;
+    }
+  }
+  /* 第六次 "." 就是当前目录。当前目录仍是目录，必须成功，不抛。 */
+  try {
+    obr::chdir::to(".");
+  } catch (fail unexpected) {
+    return 9;
+  }
+  /* 第七次 "/deny"。替身交回 -3，库必须收成 Denied，号码 -1。
+     这一次的 -3 是替身选的，不是内核规定未知路径一定交回 -3。 */
+  try {
+    obr::chdir::to("/deny");
+    return 10;
+  } catch (fail denied) {
+    var[obr::chdir::Status] deniedStatus = (obr::chdir::Status)denied.code;
+    if (deniedStatus != obr::chdir::Status::Denied) {
+      return 11;
+    }
+  }
+  return 0;
+}

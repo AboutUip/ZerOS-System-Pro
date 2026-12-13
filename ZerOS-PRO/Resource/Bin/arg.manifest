@@ -1,0 +1,3 @@
+# 路径相对本文件。arg.obr 是独立命令，函数体在 lib/argblock.obr。
+module arg
+impl lib/argblock.obr

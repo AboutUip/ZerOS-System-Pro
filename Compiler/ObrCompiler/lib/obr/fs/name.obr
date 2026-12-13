@@ -1,0 +1,135 @@
+/* 开发者重命名一个普通文件，也删掉一个普通文件。
+   move 把两条路径编进库缓冲，调用 obr::sys::invoke(78, fromByte, toByte, 0, 0, 0, 0)。
+   drop 把一条路径编进同一块缓冲，调用 obr::sys::invoke(77, byteAddress, 0, 0, 0, 0, 0)。
+   drop 不调用 move，也不调用 76。77 只写在 drop 里面。
+   不打开文件，不改当前目录，不列目录，不改目录名，不画画面。
+   不改 obr.sys、obr.text.text 的签名，也不往 obr.text.text 加函数。不 import obr.sys.os，也不 import obr.proc.proc。
+   系统调用 78 留在 move。系统调用 77 留在 drop。home 留在库里，调用方看不见。
+   bytes(home) 是 home 加上 131072，和读写字节区的起点是同一个数。
+   每一段路径区是 256 个八位组，结尾的 0 算在这 256 里。内核按 256 个八位组扫描这个 C 字符串。
+   move 的旧路径在前，新路径紧接在后 256 个八位组。两个字节地址都从 bytes(home()) / 8 推出，两段不重叠。
+   drop 只用前面这一段。空字符串也送进去。调用前不因为空字符串、斜线或节点种类返回。放不下时不调用，收成 Denied。
+   move：内核 -2 收成 Missing，号码 96。内核 -22 收成 Argument，号码 97。
+   内核 -36 收成 TooLong，号码 98。内核 -13 收成 Guarded，号码 99。
+   内核 -17 收成 Exists，号码 95。95 是新的，不复用 11。
+   内核 -1、-14，以及除此之外的每一个负数，还有 0 以外的非负数，收成 Denied，号码 -1。
+   move 成功只有交回 0。不把原来的号码交出去。move 不另加状态。
+   drop：内核 -2 收成 Missing，号码 96。内核 -13 收成已有的 Guarded，号码 99。
+   内核 -39 收成 NotEmpty，号码 100。100 是新的，不复用 94。
+   内核 -1、-14，以及除此之外的每一个负数，还有 0 以外的非负数，收成 Denied，号码 -1。
+   drop 成功只有交回 0。不把原来的号码交出去。不另加别的号码。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.fs.name;
+import obr.sys;
+import obr.text.text;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::name::move(string from, string to): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 78。
+     旧路径的字节地址是 bytes(home) 除以 8。新路径再往后 256 个八位组。
+     两段各占 256 个八位组，接在一起但不重叠。 */
+  long bits = bytes(obr::sys::home());
+  long fromByte = bits / 8L;
+  long toByte = fromByte + 256L;
+  long toBits = toByte * 8L;
+  /* (2) encode 把旧路径写成隔 8 位的 UTF-8。room 是 255，结尾的 0 占这 256 里的最后一格。
+     空字符串的个数是 0，仍继续写下这个 0。调用前不因为空字符串返回。
+     放不下时前缀不能当成这次的路径，不调用，收成 Denied。新路径这时还没送出去。 */
+  long fromCount = obr::text::encode(bits, 255L, from);
+  if (fromCount < 0L) {
+    throw fail.of(obr::name::Status::Denied);
+  }
+  memory::storeOctet(0L, bits + fromCount * 8L);
+  /* (3) 新路径用同一套编法，写进后面那 256 个八位组。放不下同样不调用。
+     两条都放下之后才进入系统调用。空的新路径也写下 0 再送出去。 */
+  long toCount = obr::text::encode(toBits, 255L, to);
+  if (toCount < 0L) {
+    throw fail.of(obr::name::Status::Denied);
+  }
+  memory::storeOctet(0L, toBits + toCount * 8L);
+  /* (4) 78 留在这一模块。第一个参数是旧路径的字节地址，第二个是新路径的字节地址。
+     后四个参数是 0。调用方不写 home。 */
+  long status = obr::sys::invoke(78L, fromByte, toByte, 0L, 0L, 0L, 0L);
+  /* (5) 成功只有交回 0。没有值可交。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (6) 内核交回 -2：没有这个旧路径，什么都没改名。收成 Missing，号码 96。
+     96 是新的。-2 本身不交回调用方。 */
+  if (status == -2L) {
+    throw fail.of(obr::name::Status::Missing);
+  }
+  /* (7) 内核交回 -22：新路径的最后一截是空的，或相对的新路径里有斜线。
+     收成 Argument，号码 97。97 是新的。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::name::Status::Argument);
+  }
+  /* (8) 内核交回 -36：新路径的最后一截超过 64 个八位组。收成 TooLong，号码 98。
+     98 是新的。-36 本身不交回调用方。 */
+  if (status == -36L) {
+    throw fail.of(obr::name::Status::TooLong);
+  }
+  /* (9) 内核交回 -13：父目录没有写许可。收成 Guarded，号码 99。
+     99 是新的。-13 本身不交回调用方。 */
+  if (status == -13L) {
+    throw fail.of(obr::name::Status::Guarded);
+  }
+  /* (10) 内核交回 -17：新路径已经在，包括改到自己现在的路径。文件不拆下来。
+     收成 Exists，号码 95。95 是新的，不复用 11。-17 本身不交回调用方。 */
+  if (status == -17L) {
+    throw fail.of(obr::name::Status::Exists);
+  }
+  /* (11) 内核 -1 和 -14 走这里。节点号低于 300、种类不是普通文件、目录、
+     以及 256 个八位组里找不到结尾 0，都是这一种。其余没单列的负数，还有任何正数，
+     也收成 Denied，号码 -1。原来的号码不交出去。不另加状态。 */
+  throw fail.of(obr::name::Status::Denied);
+}
+
+@Fails deRfun obr::name::drop(string path): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 77。
+     字节地址是 bytes(home) 除以 8，和内核 a0 的 C 字符串地址是同一个数。
+     77 留在这一函数。不调用 move，也不调用 76。 */
+  long bits = bytes(obr::sys::home());
+  long byteAddress = bits / 8L;
+  /* (2) 编法和 move 相同。encode 把路径写成隔 8 位的 UTF-8。
+     room 是 255，结尾的 0 占这 256 里的最后一格。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。调用前不拒绝。
+     路径加结尾的 0 放不下时，已经写下的前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::name::Status::Denied);
+  }
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (3) 77 是 Unlink。第一个参数是路径的字节地址。后五个参数是 0。
+     调用方不写 home。 */
+  long status = obr::sys::invoke(77L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (4) 成功只有交回 0。没有值可交。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (5) 内核交回 -2：没有这个路径，什么都没删。收成 Missing，号码 96。
+     96 是已有的。-2 本身不交回调用方。 */
+  if (status == -2L) {
+    throw fail.of(obr::name::Status::Missing);
+  }
+  /* (6) 内核交回 -13：父目录没有写许可。收成已有的 Guarded，号码 99。
+     99 不是新的。-13 本身不交回调用方。例子里不出现这一条。 */
+  if (status == -13L) {
+    throw fail.of(obr::name::Status::Guarded);
+  }
+  /* (7) 内核交回 -39：目录里还有子项，没有删掉。收成 NotEmpty，号码 100。
+     100 是新的，不复用 94。-39 本身不交回调用方。 */
+  if (status == -39L) {
+    throw fail.of(obr::name::Status::NotEmpty);
+  }
+  /* (8) 内核 -1 和 -14 走这里。节点号低于 300、空的相对路径对上根、
+     以及 256 个八位组里找不到结尾 0，都是这一种。其余没单列的负数，还有任何正数，
+     也收成 Denied，号码 -1。原来的号码不交出去。不另加别的号码。 */
+  throw fail.of(obr::name::Status::Denied);
+}

@@ -1,0 +1,399 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZKABI2",
+  "version": 2,
+  "fullName": "ZerOS Kernel ABI",
+  "document": "PhysicalHardware/Cpu/ZKABI2.md",
+  "documentSha256": "d08593e5f62df8f193bb15697a62de9debc0808f3097555185c69cb5444c70ad",
+  "fieldTableSha256": "84be24d49fb83a3aee56941877de05bcd0026a455517c547703f15ebabb808af",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "processes",
+          "unit": "进程",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "threads",
+          "unit": "线程",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "handles",
+          "unit": "句柄",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "ioBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pathBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "argBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "args",
+          "unit": "项",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "environmentBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pipeBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "atomicBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "maps",
+          "unit": "区间",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "modules",
+          "unit": "模块",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "symbols",
+          "unit": "符号",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "imageBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "KABIOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "identity",
+          "contract": "-> pid parent thread uid gid ; 当前调用者身份快照"
+        },
+        {
+          "code": 2,
+          "name": "spawn",
+          "contract": "path:text args:bytes env:bytes inherit:bytes -> process ; 新空间、独立上下文、继承表"
+        },
+        {
+          "code": 3,
+          "name": "wait",
+          "contract": "process -> exit ; 仅子进程，回收一次"
+        },
+        {
+          "code": 4,
+          "name": "exit",
+          "contract": "code -> - ; 0..255，停止进程并通知父进程"
+        },
+        {
+          "code": 5,
+          "name": "open",
+          "contract": "mode path:text -> handle ; 模式同 NAS，路径先由 VFS 解析"
+        },
+        {
+          "code": 6,
+          "name": "close",
+          "contract": "handle -> - ; 排空并释放一个引用"
+        },
+        {
+          "code": 7,
+          "name": "read",
+          "contract": "handle length -> data:bytes ; 使用共享打开说明的游标"
+        },
+        {
+          "code": 8,
+          "name": "write",
+          "contract": "handle data:bytes -> written ; 使用共享打开说明的游标"
+        },
+        {
+          "code": 9,
+          "name": "pread",
+          "contract": "handle offset length -> data:bytes ; 绝对偏移，不动游标"
+        },
+        {
+          "code": 10,
+          "name": "pwrite",
+          "contract": "handle offset data:bytes -> written ; 非追加句柄，绝对偏移"
+        },
+        {
+          "code": 11,
+          "name": "seek",
+          "contract": "handle offset -> offset ; 从文件首部起的绝对字节位置"
+        },
+        {
+          "code": 12,
+          "name": "flush",
+          "contract": "handle -> - ; 等待此前写入持久化"
+        },
+        {
+          "code": 13,
+          "name": "pipe",
+          "contract": "-> reader writer ; 创建双端流"
+        },
+        {
+          "code": 14,
+          "name": "dup",
+          "contract": "handle -> alias ; 同一打开说明，独立句柄"
+        },
+        {
+          "code": 15,
+          "name": "stat",
+          "contract": "path:text -> meta ; 布局同 NAS"
+        },
+        {
+          "code": 16,
+          "name": "list",
+          "contract": "snapshot cursor path:text -> snapshot next end entries ; 同 NAS"
+        },
+        {
+          "code": 17,
+          "name": "release",
+          "contract": "snapshot -> - ; 释放目录快照"
+        },
+        {
+          "code": 18,
+          "name": "map",
+          "contract": "handle offset length rights private -> address ; handle=0 匿名，private 为 0/1"
+        },
+        {
+          "code": 19,
+          "name": "unmap",
+          "contract": "address length -> - ; 撤销当前空间范围"
+        },
+        {
+          "code": 20,
+          "name": "protect",
+          "contract": "address length rights -> - ; 仅限原授权内改权"
+        },
+        {
+          "code": 21,
+          "name": "sync",
+          "contract": "address length -> dirtyBytes ; 共享映射同步"
+        },
+        {
+          "code": 22,
+          "name": "device",
+          "contract": "endpoint rights -> binding ; 按策略派生最小权限队列"
+        },
+        {
+          "code": 23,
+          "name": "limits",
+          "contract": "endpoint -> config ; 返回调用者有效配置"
+        },
+        {
+          "code": 24,
+          "name": "sleep",
+          "contract": "until -> now ; 单调绝对 ns"
+        },
+        {
+          "code": 25,
+          "name": "thread",
+          "contract": "entry stack argument -> thread ; 同空间新线程，r1=argument"
+        },
+        {
+          "code": 26,
+          "name": "join",
+          "contract": "thread -> result ; 同进程回收一次"
+        },
+        {
+          "code": 27,
+          "name": "finish",
+          "contract": "result -> - ; 只结束当前线程"
+        },
+        {
+          "code": 28,
+          "name": "watch",
+          "contract": "handle mask -> events ; 位 0 可读、1 可写、2 对端关闭；等待任一选中项"
+        },
+        {
+          "code": 29,
+          "name": "signal",
+          "contract": "process number -> - ; 1 中断、2 停止、3 继续、4 终止；只准获授权目标"
+        },
+        {
+          "code": 30,
+          "name": "cwd",
+          "contract": "-> path:text ; 当前绝对目录"
+        },
+        {
+          "code": 31,
+          "name": "chdir",
+          "contract": "path:text -> - ; 只改调用进程"
+        },
+        {
+          "code": 32,
+          "name": "mkdir",
+          "contract": "permission path:text -> - ; 同 NAS"
+        },
+        {
+          "code": 33,
+          "name": "remove",
+          "contract": "path:text -> - ; 同 NAS"
+        },
+        {
+          "code": 34,
+          "name": "rename",
+          "contract": "source:text target:text -> - ; 同 NAS"
+        },
+        {
+          "code": 35,
+          "name": "resize",
+          "contract": "handle length -> - ; 同 NAS"
+        },
+        {
+          "code": 36,
+          "name": "setmeta",
+          "contract": "mode uid gid modified path:text -> - ; 同 NAS，须授权"
+        },
+        {
+          "code": 37,
+          "name": "syncdir",
+          "contract": "path:text -> - ; 同 NAS"
+        },
+        {
+          "code": 38,
+          "name": "fork",
+          "contract": "-> pid ; 父得子号，子得 0，写时复制"
+        },
+        {
+          "code": 39,
+          "name": "exec",
+          "contract": "path:text args:bytes env:bytes -> - ; 成功原子替换当前映像，不返回"
+        },
+        {
+          "code": 40,
+          "name": "random",
+          "contract": "length -> data:bytes ; 经已授权熵源取得"
+        },
+        {
+          "code": 41,
+          "name": "clock",
+          "contract": "-> mono wall ; 同时钟"
+        },
+        {
+          "code": 42,
+          "name": "bindlib",
+          "contract": "path:text -> module ; 在调用者空间按格式契约装库"
+        },
+        {
+          "code": 43,
+          "name": "symbol",
+          "contract": "module name:text -> address ; 查导出地址"
+        },
+        {
+          "code": 44,
+          "name": "usage",
+          "contract": "-> runNs blockedNs committedBytes ; 进程累计时间及当前占用"
+        },
+        {
+          "code": 45,
+          "name": "pty",
+          "contract": "columns rows -> master slave ; 建立正尺寸双端终端，按读写句柄交付"
+        },
+        {
+          "code": 46,
+          "name": "terminal",
+          "contract": "handle -> columns rows flags foreground ; 当前列、行、模式、前台组"
+        },
+        {
+          "code": 47,
+          "name": "setterminal",
+          "contract": "handle columns rows flags foreground -> - ; 仅控制会话原子替换"
+        },
+        {
+          "code": 48,
+          "name": "session",
+          "contract": "-> session group ; 脱离原控制终端，以当前 pid 成为新会话和组长"
+        },
+        {
+          "code": 49,
+          "name": "group",
+          "contract": "process group -> - ; 同会话本进程或子进程入组，零表示以该 pid 建组"
+        },
+        {
+          "code": 50,
+          "name": "waitword",
+          "contract": "address expected -> value ; 对齐共享字，值不等立即返回，否则原子登记等待唤醒"
+        },
+        {
+          "code": 51,
+          "name": "wakeword",
+          "contract": "address count -> woken ; 按登记次序唤醒至多 count 个等待者"
+        },
+        {
+          "code": 52,
+          "name": "enumerate",
+          "contract": "cursor -> next end records ; 当前主体可见进程的有序分页"
+        },
+        {
+          "code": 53,
+          "name": "budget",
+          "contract": "endpoint field -> configured remaining ; field 为配置表从 0 起的字段号"
+        },
+        {
+          "code": 54,
+          "name": "audit",
+          "contract": "cursor -> next end records ; 授权只读事件分页"
+        },
+        {
+          "code": 55,
+          "name": "statfd",
+          "contract": "handle -> meta ; 打开对象一致快照"
+        },
+        {
+          "code": 56,
+          "name": "umask",
+          "contract": "mask -> previous ; 新建文件权限屏蔽，低 9 位"
+        }
+      ]
+    }
+  ]
+}

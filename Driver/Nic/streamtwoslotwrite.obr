@@ -1,0 +1,64 @@
+/* 只有 main。两条连接都还开着时，把四个八位组写进先接受的那条。
+   先 stream::accept(18800)。交回之后这条还不关。
+   再 stream::accept(18808)。0 还占着时，下一只空槽是 1。
+   然后把 112、105、110、103 放进这一核界限起点加 262144。相邻八位组隔 8 位。
+   再 stream::write(0, 4)。0 是写出成功，不是槽号。对端确认这一段之后才交回 0。
+   然后 stream::shut(0)，再 stream::shut(1)。
+   不调用 stream::read、stream::refuse。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   五个结果字依次是两次接受、这一次写出、关闭 0、关闭 1。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long FirstPort = 18800L;
+const long SecondPort = 18808L;
+const long AcceptWait = 4000L;
+const long PayloadAt = 262144L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 128L) = second;
+  long home = query(1L, 8L, obr::os::core());
+  if (home <= 0L) {
+    return 7;
+  }
+  memory::storeOctet(112L, home + PayloadAt);
+  memory::storeOctet(105L, home + PayloadAt + 8L);
+  memory::storeOctet(110L, home + PayloadAt + 16L);
+  memory::storeOctet(103L, home + PayloadAt + 24L);
+  long wrote = stream::write(0L, 4L);
+  *(long*)(Scratch + 192L) = wrote;
+  long shutFirst = stream::shut(0L);
+  *(long*)(Scratch + 256L) = shutFirst;
+  long shutSecond = stream::shut(1L);
+  *(long*)(Scratch + 320L) = shutSecond;
+  if (first != 0L) {
+    return 1;
+  }
+  if (second != 1L) {
+    return 2;
+  }
+  if (wrote != 0L) {
+    return 3;
+  }
+  if (shutFirst != 0L) {
+    return 4;
+  }
+  if (shutSecond != 0L) {
+    return 5;
+  }
+  return 0;
+}

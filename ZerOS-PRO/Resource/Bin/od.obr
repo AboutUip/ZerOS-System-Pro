@@ -1,18 +1,24 @@
-/* POSIX.1-2017 od（utilities/od.html）。形式是
-   od [-v] [-A base] [-j skip] [-N count] [-t type]... [file...]。
-   不做浮点，也不做 8 字节整数：有符号 64 位装不下无符号 64 位。
+/* POSIX.1-2017 od（utilities/od.html）。一项一个参数，下标 0 是程序名。
+   接受 -h、--help、-v、-a、-b、-c、-d、-o、-s、-x、-A、-j、-N、-t。
+   -A、-j、-N、-t 的值可以写在下一项，也可以直接粘在旗标后面：
+   -A d 或 -Ad，-A n 或 -An，-t x1 或 -tx1，-t o1 或 -to1，
+   -j 4 或 -j4，-N 8 或 -N8。
+   不认别的粘连：-vx 不是 -v -x，-abc 不是 -a -b -c，-vA 也不是 -v -A。
+   不认 --name=value；od 没有带值的长选项。
+   单独一项 -- 之后都是操作数。第一个不是旗标的参数也结束旗标。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 od: invalid option 到标准错误，然后 obr::exit::once(1)。
+   -a 等于追加类型 a，-b 是 o1，-c 是 c，-d 是 u2，-o 是 o2，-s 是 d2，-x 是 x2。
+   这些整数和命名字符 obr.text 排得出来。
+   库做不到、这里不做：-t 的 f 浮点，尺寸 8（有符号 64 位装不下无符号 64 位），
+   行宽（-w / --width），字节序切换，按字符串抽出，以及 --version。
+   粘连只认上面带值的 -A、-j、-N、-t；-vx 这类通用短旗标串仍不认。
+   obr.text.num 只认十进制，-j 和 -N 仍用这一命令自己的进制和 b、k、m 后缀。
    缺省等于 -A o -t o2。每行 16 个输入字节。
    多个文件按顺序接成一条流，地址不在文件交界处归零。
    没有文件，或单独一个 -，读标准输入，不关闭描述符 0。
-
-   -- 结束选项。第一个不是选项的参数也结束选项。
-   以 - 开头、长度至少 2、又不是单独的 --，按短选项簇解。
-   只允许 v、A、j、N、t。v 可以重复。
-   A、j、N、t 必须是这一串的最后一个字母。
-   参数可以紧跟在后面（-Ao、-j16、-N8、-tx1），也可以是下一个词。
    缺参数：od: missing operand，退出 1。
-   别的字母：od: invalid option，立刻退出 1。
-   后写的 -A、-j、-N 覆盖先写的。-t 累加，合计最多 8 个。
+   后写的 -A、-j、-N 覆盖先写的。-t 和上面的单字母类型累加，合计最多 8 个。
 
    -A 后面正好一个字符：d 十进制，o 八进制，x 十六进制，n 不写地址。
    别的：od: invalid base。缺省 o。
@@ -28,7 +34,8 @@
    十六进制里 b 是数位，会先被吃掉；k 和 m 不是数位，留在末尾才是后缀。
    空、负号、别的字、乘出有符号 64 位：od: invalid number。
 
-   -t 可以写多次，也可以在同一个参数里连着写多个类型。
+   -t 可以写多次，也可以在同一个参数里连着写多个类型；
+   -t 的值还可以写成 -tx1、-tc、-to1 这种粘连形，和分成两项等价。
    再多：od: too many types。没有 -t 时就是一个 o2。解不开：od: invalid type。
    a 是命名字符，每格三列。c 是字符，可印的三列，带反斜杠的四列。
    d、u、o、x 后面可以跟 1、2 或 4，不跟就是 4。
@@ -42,13 +49,15 @@
    收尾时有地址再写一行，内容是 skip 加上参加排版的字节数。
    打开失败写 od: 路径: No such file or directory，继续后面的文件，最终退出 1。
    读失败写 od: read error，立刻退出 1。写失败写 od: write error，立刻退出 1。
-   状态经 obr::proc::exit 交出，main 仍返回 0。诊断是英文 ASCII。 */
+   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。
+   main 在 once 之后仍返回 0。诊断是英文 ASCII。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
 /* 选项。base 为 0 表示 -A n，不写地址。kinds 和 sizes 各 8 个字。
    0 是 a，1 是 c，2 是 d，3 是 u，4 是 o，5 是 x。尺寸是 1、2 或 4。 */
@@ -104,18 +113,56 @@ deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-/* 诊断写描述符 2。控制台不看偏移，这一路每次从 0 写。 */
+/* 诊断写描述符 2。正文按 UTF-8 放进字节区再写，不走标准输出。 */
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
+}
+
+deRfun isOpt(string item): long {
+  int n = length(item);
+  if (n < 2) {
+    return 0L;
+  }
+  if ((long)item[0] != 45L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 把旗标的值铺成隔 8 位的八位组，给原来的数字和类型解析用。空串长度是 0。 */
+deRfun lay(long home, string text, long* addr, long* len): long {
+  long n = obr::text::span(text);
+  if (n < 0L) {
+    return 0L;
+  }
+  if (n == 0L) {
+    *addr = 0L;
+    *len = 0L;
+    return 1L;
+  }
+  long buf = obr::proc::alloc(home, n * 8L);
+  if (buf == 0L) {
+    return 0L;
+  }
+  if (obr::text::encode(buf, n, text) != n) {
+    return 0L;
+  }
+  *addr = buf;
+  *len = n;
+  return 1L;
+}
+
+deRfun pushType(Opt* opt, long kind, long size): long {
+  if (opt.typeCount >= 8L) {
+    return 2L;
+  }
+  obr::oct::le64(opt.kinds + opt.typeCount * 64L, kind);
+  obr::oct::le64(opt.sizes + opt.typeCount * 64L, size);
+  opt.typeCount = opt.typeCount + 1L;
+  return 0L;
 }
 
 /* 路径八位组写到标准错误。一次最多 4096。 */
@@ -128,7 +175,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -146,42 +193,32 @@ deRfun miss(long home, long addr, long count): void {
 
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  obr::oct::le64(obr::proc::path(home), count);
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
-/* 诊断已经写好。exit 不再返回。 */
+/* 诊断已经写好。once 把退出码交回去。 */
 deRfun die(long home, string text): void {
   writeErr(home, text);
-  obr::proc::exit(home, 1L);
+  obr::print::flush(home);
+  obr::exit::once(1L);
 }
 
-/* 字节区开头已经放好 count 个八位组。描述符 1 的偏移按实际写下的个数往前走。
-   写不满就把剩下的挪回字节区开头再写。失败立刻退出。 */
+/* 这一行的八位组先收成字符串，再交给标准输出。失败立刻退出。 */
 deRfun flush(Dump* d, long count): void {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(d.home, 1L, d.outAt, chunk) != 0L) {
-      die(d.home, "od: write error\n");
-      return;
-    }
-    long wrote = obr::proc::slot(d.home, 320L);
-    if (wrote < 1L) {
-      die(d.home, "od: write error\n");
-      return;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    d.outAt = d.outAt + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(d.home) + wrote * 8L, obr::proc::bytes(d.home), pending);
-    }
+  if (count < 1L) {
+    return;
+  }
+  int n = (int)count;
+  array[long] scalars = new array[long](n);
+  long index = 0L;
+  while (index < count) {
+    scalars[(int)index] = u8(d.line + index * 8L);
+    index = index + 1L;
+  }
+  string line = obr::text::from(scalars, count);
+  if (obr::print::text(d.home, line) != 0L) {
+    die(d.home, "od: write error\n");
   }
 }
 
@@ -353,8 +390,8 @@ deRfun parseTypes(Opt* opt, long at, long len): long {
     if (opt.typeCount >= 8L) {
       return 2L;
     }
-    memory::store64(kind, opt.kinds + opt.typeCount * 64L);
-    memory::store64(size, opt.sizes + opt.typeCount * 64L);
+    obr::oct::le64(opt.kinds + opt.typeCount * 64L, kind);
+    obr::oct::le64(opt.sizes + opt.typeCount * 64L, size);
     opt.typeCount = opt.typeCount + 1L;
   }
   return 0L;
@@ -385,6 +422,41 @@ deRfun parseBase(long at, long len, long* out): long {
   return 0L;
 }
 
+/* 应用一个带值的旗标。which 是 A、j、N、t 的 ASCII。
+   0 成功，1 invalid base，2 invalid number，3 invalid type，4 too many types。
+   下一项写法和粘连写法都走这里，后写的仍覆盖先写的。 */
+deRfun applyValue(Opt* opt, long which, long at, long len): long {
+  if (which == 65L) {
+    long base = 0L;
+    if (parseBase(at, len, &base) == 0L) {
+      return 1L;
+    }
+    opt.base = base;
+    return 0L;
+  }
+  if (which == 106L || which == 78L) {
+    long number = 0L;
+    if (takeCount(at, len, &number) == 0L) {
+      return 2L;
+    }
+    if (which == 106L) {
+      opt.skip = number;
+    } else {
+      opt.hasCount = 1L;
+      opt.count = number;
+    }
+    return 0L;
+  }
+  long status = parseTypes(opt, at, len);
+  if (status == 1L) {
+    return 3L;
+  }
+  if (status == 2L) {
+    return 4L;
+  }
+  return 0L;
+}
+
 /* 0 到 9 用数字，10 到 15 用 a 到 f。87 加 10 是 a。 */
 deRfun digitChar(long digit): long {
   if (digit >= 10L) {
@@ -394,7 +466,7 @@ deRfun digitChar(long digit): long {
 }
 
 deRfun put(Dump* d, long* used, long ch): void {
-  memory::storeOctet(ch, d.line + *used * 8L);
+  obr::oct::put(d.line + *used * 8L, 0L, ch);
   *used = *used + 1L;
 }
 
@@ -410,7 +482,7 @@ deRfun putAddress(Dump* d, long* used): void {
   long rest = d.address % span;
   long index = 0L;
   while (index < 7L) {
-    memory::storeOctet(rest % d.base, d.digits + index * 8L);
+    obr::oct::put(d.digits + index * 8L, 0L, rest % d.base);
     rest = rest / d.base;
     index = index + 1L;
   }
@@ -433,7 +505,7 @@ deRfun putNumber(Dump* d, long* used, long value, long radix): void {
   long n = 0L;
   long rest = value;
   while (rest > 0L) {
-    memory::storeOctet(rest % radix, d.digits + n * 8L);
+    obr::oct::put(d.digits + n * 8L, 0L, rest % radix);
     rest = rest / radix;
     n = n + 1L;
   }
@@ -448,7 +520,7 @@ deRfun putOctalCell(Dump* d, long* used, long value): void {
   long n = 0L;
   long rest = value;
   while (n < 3L) {
-    memory::storeOctet(rest % 8L, d.digits + n * 8L);
+    obr::oct::put(d.digits + n * 8L, 0L, rest % 8L);
     rest = rest / 8L;
     n = n + 1L;
   }
@@ -579,8 +651,8 @@ deRfun emitLine(Dump* d, long n, long typeIndex): void {
     put(d, &used, 32L);
     put(d, &used, 32L);
   }
-  long kind = memory::load64(d.kinds + typeIndex * 64L);
-  long size = memory::load64(d.sizes + typeIndex * 64L);
+  long kind = obr::oct::le64(d.kinds + typeIndex * 64L);
+  long size = obr::oct::le64(d.sizes + typeIndex * 64L);
   long units = (n + size - 1L) / size;
   long unit = 0L;
   while (unit < units) {
@@ -633,8 +705,8 @@ deRfun same16(long left, long right): long {
 }
 
 deRfun emitStar(Dump* d): void {
-  memory::storeOctet(42L, d.line);
-  memory::storeOctet(10L, d.line + 8L);
+  obr::oct::put(d.line, 0L, 42L);
+  obr::oct::put(d.line + 8L, 0L, 10L);
   flush(d, 2L);
 }
 
@@ -679,9 +751,22 @@ deRfun emitTrailer(Dump* d): void {
   flush(d, used);
 }
 
+deRfun missName(long home, string name): void {
+  writeErr(home, "od: ");
+  writeErr(home, name);
+  writeErr(home, ": No such file or directory\n");
+}
+
+deRfun plantString(long home, string name): long {
+  if (obr::text::put(obr::proc::path(home), name) != 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
 /* 打开下一个文件。标准输入的描述符留着。打不开就记失败并试后面的。
    成功时描述符立刻从 slot 192 取走。返回 1 还有文件，0 是流结束。 */
-deRfun openNext(In* in): long {
+deRfun openNext(In* in, array[string] names): long {
   if (in.stdinOnly == 1L) {
     if (in.opened == 1L) {
       return 0L;
@@ -692,27 +777,23 @@ deRfun openNext(In* in): long {
     return 1L;
   }
   while (in.index < in.argCount) {
-    long at = argPtr(in.home, in.index);
-    long len = argLen(in.home, in.index);
+    string name = names[(int)in.index];
     in.index = in.index + 1L;
-    if (len == 1L && u8(at) == 45L) {
+    if (name == "-") {
       in.fd = 0L;
       in.off = in.stdinOff;
       return 1L;
     }
-    if (len < 0L || len > 8192L) {
-      miss(in.home, at, 0L);
+    if (plantString(in.home, name) == 0L) {
+      missName(in.home, name);
+      in.failed = 1L;
+    } else if (obr::proc::open(in.home, 0L) != 0L) {
+      missName(in.home, name);
       in.failed = 1L;
     } else {
-      plant(in.home, at, len);
-      if (obr::proc::open(in.home, 0L) != 0L) {
-        miss(in.home, at, len);
-        in.failed = 1L;
-      } else {
-        in.fd = obr::proc::slot(in.home, 192L);
-        in.off = 0L;
-        return 1L;
-      }
+      in.fd = obr::proc::slot(in.home, 192L);
+      in.off = 0L;
+      return 1L;
     }
   }
   return 0L;
@@ -721,11 +802,11 @@ deRfun openNext(In* in): long {
 /* 读一次最多 4096。实际个数在 slot 320，马上抄进自己的缓冲。
    写也用字节区开头，不抄走的话下一行会把刚读到的字节盖掉。
    0 个是这个文件结束。读失败立刻退出。 */
-deRfun fill(In* in): long {
+deRfun fill(In* in, array[string] names): long {
   long going = 1L;
   while (going == 1L) {
     if (in.fd < 0L) {
-      if (openNext(in) == 0L) {
+      if (openNext(in, names) == 0L) {
         return 0L;
       }
     }
@@ -763,9 +844,9 @@ deRfun fill(In* in): long {
 }
 
 /* 返回 1 时 *out 是下一个输入字节。返回 0 是流结束。 */
-deRfun pull(In* in, long* out): long {
+deRfun pull(In* in, array[string] names, long* out): long {
   if (in.pos >= in.len) {
-    if (fill(in) == 0L) {
+    if (fill(in, names) == 0L) {
       return 0L;
     }
   }
@@ -775,17 +856,16 @@ deRfun pull(In* in, long* out): long {
 }
 
 /* -N 0 且不用跳过时不读正文，只确认文件在不在。单独的 - 不动描述符 0。 */
-deRfun touch(long home, long at, long len): long {
-  if (len == 1L && u8(at) == 45L) {
+deRfun touch(long home, string name): long {
+  if (name == "-") {
     return 0L;
   }
-  if (len < 0L || len > 8192L) {
-    miss(home, at, 0L);
+  if (plantString(home, name) == 0L) {
+    missName(home, name);
     return 1L;
   }
-  plant(home, at, len);
   if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, at, len);
+    missName(home, name);
     return 1L;
   }
   long fd = obr::proc::slot(home, 192L);
@@ -796,11 +876,70 @@ deRfun touch(long home, long at, long len): long {
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun main(): int {
+/* 把 applyValue 的错误码写成诊断，退出 1。 */
+deRfun valueFail(long home, long code): int {
+  if (code == 1L) {
+    writeErr(home, "od: invalid base\n");
+  } else if (code == 2L) {
+    writeErr(home, "od: invalid number\n");
+  } else if (code == 3L) {
+    writeErr(home, "od: invalid type\n");
+  } else {
+    writeErr(home, "od: too many types\n");
+  }
+  return finish(home, 1L);
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: od [-a] [-b] [-c] [-d] [-o] [-s] [-v] [-x] [-A d|o|x|n] [-j skip] [-N count] [-t type] [file...]\n");
+  return finish(home, 0L);
+}
+
+deRfun aliasOf(string item, long* kind, long* size): long {
+  if (item == "-a") {
+    *kind = 0L;
+    *size = 1L;
+    return 1L;
+  }
+  if (item == "-b") {
+    *kind = 4L;
+    *size = 1L;
+    return 1L;
+  }
+  if (item == "-c") {
+    *kind = 1L;
+    *size = 1L;
+    return 1L;
+  }
+  if (item == "-d") {
+    *kind = 3L;
+    *size = 2L;
+    return 1L;
+  }
+  if (item == "-o") {
+    *kind = 4L;
+    *size = 2L;
+    return 1L;
+  }
+  if (item == "-s") {
+    *kind = 2L;
+    *size = 2L;
+    return 1L;
+  }
+  if (item == "-x") {
+    *kind = 5L;
+    *size = 2L;
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   Opt opt;
   opt.verbose = 0L;
@@ -815,89 +954,82 @@ deRfun main(): int {
     writeErr(home, "od: out of memory\n");
     return finish(home, 1L);
   }
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      /* 118 是 v。65、106、78、116 是 A、j、N、t。
-         这四个必须是簇里最后一个字母，剩下的字节就是参数；没有剩下的就用下一个词。
-         内层把 index 拨到那个词上，出了簇再加 1，于是参数本身不会被当成文件。 */
-      long cursor = 1L;
-      while (cursor < len) {
-        long flag = u8(at + cursor * 8L);
-        if (flag == 118L) {
-          opt.verbose = 1L;
-          cursor = cursor + 1L;
-        } else if (flag == 65L || flag == 106L || flag == 78L || flag == 116L) {
-          long opAt = 0L;
-          long opLen = 0L;
-          if (cursor + 1L < len) {
-            opAt = at + (cursor + 1L) * 8L;
-            opLen = len - cursor - 1L;
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "od: missing operand\n");
-              return finish(home, 1L);
-            }
-            opAt = argPtr(home, index);
-            opLen = argLen(home, index);
-            cursor = len;
-          }
-          if (flag == 65L) {
-            long base = 0L;
-            if (parseBase(opAt, opLen, &base) == 0L) {
-              writeErr(home, "od: invalid base\n");
-              return finish(home, 1L);
-            }
-            opt.base = base;
-          } else if (flag == 106L || flag == 78L) {
-            long number = 0L;
-            if (takeCount(opAt, opLen, &number) == 0L) {
-              writeErr(home, "od: invalid number\n");
-              return finish(home, 1L);
-            }
-            if (flag == 106L) {
-              opt.skip = number;
-            } else {
-              opt.hasCount = 1L;
-              opt.count = number;
-            }
-          } else {
-            long status = parseTypes(&opt, opAt, opLen);
-            if (status == 1L) {
-              writeErr(home, "od: invalid type\n");
-              return finish(home, 1L);
-            }
-            if (status == 2L) {
-              writeErr(home, "od: too many types\n");
-              return finish(home, 1L);
-            }
-          }
-        } else {
-          writeErr(home, "od: invalid option\n");
+  int index = 1;
+  int count = length(args);
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (isOpt(item) == 1L) {
+      long kind = 0L;
+      long size = 0L;
+      long why = 0L;
+      if (item == "-v") {
+        opt.verbose = 1L;
+        index = index + 1;
+      } else if (aliasOf(item, &kind, &size) == 1L) {
+        if (pushType(&opt, kind, size) != 0L) {
+          writeErr(home, "od: too many types\n");
           return finish(home, 1L);
         }
+        index = index + 1;
+      } else if (item == "-A" || item == "-j" || item == "-N" || item == "-t") {
+        index = index + 1;
+        if (index >= count) {
+          writeErr(home, "od: missing operand\n");
+          return finish(home, 1L);
+        }
+        string val = args[index];
+        index = index + 1;
+        long at = 0L;
+        long len = 0L;
+        if (lay(home, val, &at, &len) == 0L) {
+          writeErr(home, "od: out of memory\n");
+          return finish(home, 1L);
+        }
+        why = applyValue(&opt, (long)item[1], at, len);
+        if (why != 0L) {
+          return valueFail(home, why);
+        }
+      } else if (length(item) > 2 && ((long)item[1] == 65L || (long)item[1] == 106L
+          || (long)item[1] == 78L || (long)item[1] == 116L)) {
+        /* 带值旗标的粘连形：-Ad、-An、-tx1、-j4、-N8。 */
+        string val = item.sub(2, length(item) - 2);
+        long at = 0L;
+        long len = 0L;
+        if (lay(home, val, &at, &len) == 0L) {
+          writeErr(home, "od: out of memory\n");
+          return finish(home, 1L);
+        }
+        why = applyValue(&opt, (long)item[1], at, len);
+        if (why != 0L) {
+          return valueFail(home, why);
+        }
+        index = index + 1;
+      } else {
+        writeErr(home, "od: invalid option\n");
+        return finish(home, 1L);
       }
-      index = index + 1L;
     } else {
-      ended = 1L;
+      ended = 1;
     }
   }
+  int nameSlots = count - index;
+  array[string] names = new array[string](nameSlots);
+  int nameAt = 0;
+  while (nameAt < nameSlots) {
+    names[nameAt] = args[index + nameAt];
+    nameAt = nameAt + 1;
+  }
   if (opt.typeCount == 0L) {
-    memory::store64(4L, opt.kinds);
-    memory::store64(2L, opt.sizes);
+    obr::oct::le64(opt.kinds, 4L);
+    obr::oct::le64(opt.sizes, 2L);
     opt.typeCount = 1L;
   }
-  /* 分配单位是位。读缓冲 4096 个八位组。当前块和上一个满块各 16 个，相邻隔 8 位。
-     余数缓冲 32 个，够放下 32 位八进制的 11 位。 */
   long readBuf = obr::proc::alloc(home, 4096L * 8L);
   long cur = obr::proc::alloc(home, 16L * 8L);
   long prev = obr::proc::alloc(home, 16L * 8L);
@@ -922,36 +1054,36 @@ deRfun main(): int {
   dump.starred = 0L;
   dump.address = opt.skip;
   long failed = 0L;
+  int nameCount = length(names);
   if (opt.skip == 0L && opt.hasCount == 1L && opt.count == 0L) {
-    while (index < count) {
-      long at = argPtr(home, index);
-      long len = argLen(home, index);
-      if (touch(home, at, len) != 0L) {
+    int cursor = 0;
+    while (cursor < nameCount) {
+      if (touch(home, names[cursor]) != 0L) {
         failed = 1L;
       }
-      index = index + 1L;
+      cursor = cursor + 1;
     }
   } else {
-    In in;
-    in.home = home;
-    in.index = index;
-    in.argCount = count;
-    in.stdinOnly = 0L;
-    if (index >= count) {
-      in.stdinOnly = 1L;
+    In inn;
+    inn.home = home;
+    inn.index = 0L;
+    inn.argCount = (long)nameCount;
+    inn.stdinOnly = 0L;
+    if (nameCount == 0) {
+      inn.stdinOnly = 1L;
     }
-    in.opened = 0L;
-    in.fd = -1L;
-    in.off = 0L;
-    in.stdinOff = 0L;
-    in.buf = readBuf;
-    in.pos = 0L;
-    in.len = 0L;
-    in.failed = 0L;
+    inn.opened = 0L;
+    inn.fd = -1L;
+    inn.off = 0L;
+    inn.stdinOff = 0L;
+    inn.buf = readBuf;
+    inn.pos = 0L;
+    inn.len = 0L;
+    inn.failed = 0L;
     long left = opt.skip;
     while (left > 0L) {
       long octet = 0L;
-      if (pull(&in, &octet) == 0L) {
+      if (pull(&inn, names, &octet) == 0L) {
         left = 0L;
       } else {
         left = left - 1L;
@@ -965,10 +1097,10 @@ deRfun main(): int {
         taking = 0L;
       } else {
         long octet = 0L;
-        if (pull(&in, &octet) == 0L) {
+        if (pull(&inn, names, &octet) == 0L) {
           taking = 0L;
         } else {
-          memory::storeOctet(octet, cur + blockLen * 8L);
+          obr::oct::put(cur + blockLen * 8L, 0L, octet);
           blockLen = blockLen + 1L;
           if (opt.hasCount == 1L) {
             remain = remain - 1L;
@@ -983,7 +1115,7 @@ deRfun main(): int {
     if (blockLen > 0L) {
       emitPartial(&dump, blockLen);
     }
-    if (in.failed != 0L) {
+    if (inn.failed != 0L) {
       failed = 1L;
     }
   }

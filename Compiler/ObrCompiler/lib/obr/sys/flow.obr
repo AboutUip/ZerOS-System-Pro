@@ -1,0 +1,63 @@
+/* 不带 home 的流。每次调用先取 home，再把同一个 home 交给 obr::io。
+   不持有 4096 八位组缓冲，不实现读写，不 import obr.sys.print。
+   失败值原样交出去，不另造状态号。 */
+#VERSION 2
+#DYN
+import obr.sys.flow;
+import obr.sys.io;
+import obr.proc.proc;
+
+@Fails deRfun obr::flow::print(string text): void {
+  long home = obr::proc::home();
+  obr::io::print(home, text);
+}
+
+@Fails deRfun obr::flow::println(string text): void {
+  long home = obr::proc::home();
+  obr::io::println(home, text);
+}
+
+@Fails deRfun obr::flow::printBytes(span[byte] buf): void {
+  long home = obr::proc::home();
+  obr::io::printBytes(home, buf);
+}
+
+@Fails deRfun obr::flow::flush(): void {
+  long home = obr::proc::home();
+  obr::io::flush(home);
+}
+
+@Fails deRfun obr::flow::read(long fd, long offset, span[byte] buf): long {
+  long home = obr::proc::home();
+  return obr::io::read(home, fd, offset, buf);
+}
+
+@Fails deRfun obr::flow::write(long fd, long offset, span[byte] buf): long {
+  long home = obr::proc::home();
+  return obr::io::write(home, fd, offset, buf);
+}
+
+@Fails deRfun obr::flow::writeAll(long fd, long offset, span[byte] buf): long {
+  long home = obr::proc::home();
+  return obr::io::writeAll(home, fd, offset, buf);
+}
+
+@Fails deRfun obr::flow::writeText(long fd, long offset, string text): long {
+  long home = obr::proc::home();
+  return obr::io::writeText(home, fd, offset, text);
+}
+
+@Fails deRfun obr::flow::lineOpen(long fd): long {
+  long home = obr::proc::home();
+  return obr::io::lineOpen(home, fd);
+}
+
+deRfun obr::flow::lineClose(long state): void {
+  long home = obr::proc::home();
+  obr::io::lineClose(home, state);
+}
+
+@Fails deRfun obr::flow::readLine(long state, span[byte] line, out long used): long {
+  long home = obr::proc::home();
+  return obr::io::readLine(home, state, line, used);
+}

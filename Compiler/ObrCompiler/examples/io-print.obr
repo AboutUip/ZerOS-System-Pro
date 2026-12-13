@@ -1,12 +1,12 @@
-/* M-I：obr.io 的输出面——print/println/printBytes/flush。
+/* M-I：obr.sys.io 的输出面——print/println/printBytes/flush。
    没有交互终端时也要结束：库把描述符 1 换成非阻塞 /dev/con，环满时写回 0 个八位组，不睡。
    退出码经服务 28 交回。编译（客程序再加 -pie -slot 0）：
-   obrc io-print.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
-        lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+   obrc io-print.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
+        lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
         -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.io;
-import obr.proc;
+import obr.sys.io;
+import obr.proc.proc;
 
 deRfun main(): long {
   long home = obr::proc::home();

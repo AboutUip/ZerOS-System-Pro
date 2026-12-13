@@ -1,4 +1,11 @@
 /* POSIX.1-2017 dd 的本系统选定。
+   旗标：-h、--help、--append、--notrunc。下标 0 是程序名。
+   一项一个旗标，不把短旗标粘成一簇，不认 --name=value。值是下一项；这条命令的旗标不取值。
+   单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 dd: invalid option，退出 1。
+   --append 用打开标志 3，不再截断。--notrunc 用打开标志 2，留下已有字节。
+   两个同时出现写 dd: --append and --notrunc are mutually exclusive，退出 1。
    操作数只接受 if of ibs obs bs count skip seek status，都是名字=值。
    名字只认小写。没有等号、名字不认识、值空着、或者 conv，都写
    dd: invalid operand，立刻退出 1。同一个名字以后写的为准。
@@ -9,7 +16,7 @@
    count、skip、seek 可以是 0。没写 count 就一直读到结束。
 
    没写 if 就读描述符 0，没写 of 就写描述符 1。
-   of 用标志 1 打开，因此会截断，哪怕 count 是 0。不实现 conv=notrunc。
+   没写 --append 也没写 --notrunc 时，of 用标志 1 打开，因此会截断，哪怕 count 是 0。
    if 与 of 折成同一条路径时不打开写出，写 dd: same file，退出 1。
    相对路径会拼上当前目录再收掉 . 和 ..。拿不到当前目录时只收路径本身。
    打不开写 dd: 路径: cannot open，退出 1。
@@ -23,13 +30,29 @@
    缺省在描述符 2 写两行：完整+零头 records in，以及完整+零头 records out。
    status=none 和 status=noxfer 都不写这两行，也不写字节数。别的 status 是非法操作数。
    读失败写 dd: read error，写失败写 dd: write error，立刻退出 1，不写汇总。
-   不调用 close，因此不会关掉描述符 0。结束用服务 28。 */
+   不调用 close，因此不会关掉描述符 0。退出用 obr.proc.exit 的 once。
+   还缺、库做不到，所以不做：
+   conv 的 sync、swab、sparse、ascii、ebcdic、lcase、ucase、excl，以及 cbs。
+   iflag 的 count_bytes、skip_bytes、fullblock、direct。
+   oflag 的 dsync、sync、excl、seek_bytes。status=progress。
+   obr.fs.file 的 read、copy 和 obr.fs.fd 的 read 按 UTF-8 收成字符串，不能搬任意八位组，
+   所以块拷贝仍走 proc 的 read 和 write。后缀 b、k、m 在这里乘，obr.text.num 只认十进制。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.text.num;
+
+deRfun storeOctet(long value, long address): void {
+  obr::oct::put(address, 0L, value);
+}
+
+deRfun store64(long value, long address): void {
+  *(long*)address = value;
+}
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
@@ -40,7 +63,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -57,7 +80,7 @@ deRfun writeSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -66,12 +89,13 @@ deRfun writeSpan(long home, long addr, long count): void {
 }
 
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+store64(count, obr::proc::path(home));
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
@@ -130,7 +154,7 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   }
   obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
-    memory::storeOctet(47L, dest + parentLen * 8L);
+storeOctet(47L, dest + parentLen * 8L);
   }
   obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
@@ -143,7 +167,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
   long out = 0L;
   if (srcLen > 0L && u8(src) == 47L) {
     absolute = 1L;
-    memory::storeOctet(47L, dest);
+storeOctet(47L, dest);
     out = 1L;
   }
   long index = 0L;
@@ -177,8 +201,8 @@ deRfun collapse(long src, long srcLen, long dest): long {
           }
         }
       } else if (kind == 2L && out == 0L) {
-        memory::storeOctet(46L, dest);
-        memory::storeOctet(46L, dest + 8L);
+storeOctet(46L, dest);
+storeOctet(46L, dest + 8L);
         out = 2L;
       } else if (kind == 2L) {
         long slash = -1L;
@@ -204,9 +228,9 @@ deRfun collapse(long src, long srcLen, long dest): long {
           if (out + 3L > 8192L) {
             return -1L;
           }
-          memory::storeOctet(47L, dest + out * 8L);
-          memory::storeOctet(46L, dest + (out + 1L) * 8L);
-          memory::storeOctet(46L, dest + (out + 2L) * 8L);
+storeOctet(47L, dest + out * 8L);
+storeOctet(46L, dest + (out + 1L) * 8L);
+storeOctet(46L, dest + (out + 2L) * 8L);
           out = out + 3L;
         } else if (slash < 0L) {
           out = 0L;
@@ -224,7 +248,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
           return -1L;
         }
         if (lead == 1L) {
-          memory::storeOctet(47L, dest + out * 8L);
+storeOctet(47L, dest + out * 8L);
           out = out + 1L;
         }
         obr::oct::copy(src + start * 8L, dest + out * 8L, n);
@@ -233,7 +257,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
     }
   }
   if (out == 0L) {
-    memory::storeOctet(46L, dest);
+storeOctet(46L, dest);
     return 1L;
   }
   return out;
@@ -262,50 +286,50 @@ deRfun maxInt(): long {
   return hi - 1L + hi;
 }
 
-/* 十进制。成功写成 *out 并返回 1。后缀 b、k、m 只认小写。 */
-deRfun parseNum(long addr, long count, long* out): long {
-  if (count < 1L) {
+/* 十进制。成功写成 *out 并返回 1。后缀 b、k、m 只认小写。数字交给 obr.text.num。 */
+deRfun parseNum(string text, long* out): long {
+  int count = length(text);
+  if (count < 1) {
     return 0L;
   }
-  long body = count;
   long mult = 1L;
-  long last = u8(addr + (count - 1L) * 8L);
-  if (last == 98L) {
-    mult = 512L;
-    body = count - 1L;
-  } else if (last == 107L) {
-    mult = 1024L;
-    body = count - 1L;
-  } else if (last == 109L) {
-    mult = 65536L * 16L;
-    body = count - 1L;
+  string body = text;
+  char last = text[count - 1];
+  if (last == 'b' || last == 'k' || last == 'm') {
+    if (count < 2) {
+      return 0L;
+    }
+    body = text.sub(0, count - 1);
+    if (last == 'b') {
+      mult = 512L;
+    } else if (last == 'k') {
+      mult = 1024L;
+    } else {
+      mult = 65536L * 16L;
+    }
   }
-  if (body < 1L) {
-    return 0L;
+  int size = length(body);
+  int index = 0;
+  while (index < size) {
+    char digit = body[index];
+    if (digit < '0' || digit > '9') {
+      return 0L;
+    }
+    index = index + 1;
   }
   long value = 0L;
-  long index = 0L;
-  while (index < body) {
-    long digit = u8(addr + index * 8L);
-    if (digit < 48L || digit > 57L) {
-      return 0L;
-    }
-    long piece = digit - 48L;
-    long limit = maxInt() / 10L;
-    if (value > limit) {
-      return 0L;
-    }
-    if (value == limit && piece > 7L) {
-      return 0L;
-    }
-    value = value * 10L + piece;
-    index = index + 1L;
+  try {
+    value = obr::num::parse(body);
+  } catch (fail e) {
+    return 0L;
+  }
+  if (value < 0L) {
+    return 0L;
   }
   if (mult > 1L && value > maxInt() / mult) {
     return 0L;
   }
-  value = value * mult;
-  *out = value;
+  *out = value * mult;
   return 1L;
 }
 
@@ -407,7 +431,7 @@ deRfun emit(long home, long fd, long* outOff, long* outFill, long obs, long* out
 }
 
 deRfun pushByte(long buf, long* used, long value): void {
-  memory::storeOctet(value, buf + (*used) * 8L);
+storeOctet(value, buf + (*used) * 8L);
   *used = *used + 1L;
 }
 
@@ -441,7 +465,11 @@ deRfun pushDec(long buf, long* used, long value): void {
   }
 }
 
-deRfun main(): int {
+deRfun takeNum(string text, long* number): long {
+  return parseNum(text, number);
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long ibs = 512L;
   long obs = 512L;
@@ -452,89 +480,115 @@ deRfun main(): int {
   long quiet = 0L;
   long hasIf = 0L;
   long hasOf = 0L;
+  long append = 0L;
+  long notrunc = 0L;
+  string ifText = "";
+  string ofText = "";
   long ifAt = 0L;
   long ifLen = 0L;
   long ofAt = 0L;
   long ofLen = 0L;
   long index = 1L;
-  long argcN = argc(home);
+  long argcN = (long)length(args);
+  long ended = 0L;
   while (index < argcN) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    long eq = -1L;
-    long cursor = 0L;
-    while (cursor < len) {
-      if (u8(at + cursor * 8L) == 61L) {
-        eq = cursor;
-        cursor = len;
+    string word = "";
+    try {
+      word = obr::args::at(args, index);
+    } catch (fail e) {
+      return die(home, "dd: invalid option\n");
+    }
+    int wlen = length(word);
+    if (ended == 0L && word == "--") {
+      ended = 1L;
+    } else if (ended == 0L && wlen >= 1 && word[0] == '-') {
+      if (word == "-h" || word == "--help") {
+        obr::print::text(home, "usage: dd [-h|--help] [--append|--notrunc] [--] [if=file] [of=file] [ibs=n] [obs=n] [bs=n] [count=n] [skip=n] [seek=n] [status=none|noxfer]\n-h, --help  print this help and exit\n--append    open the output for append\n--notrunc   open the output read-write and keep existing bytes\n");
+        return finish(home, 0L);
+      } else if (word == "--append") {
+        append = 1L;
+      } else if (word == "--notrunc") {
+        notrunc = 1L;
       } else {
-        cursor = cursor + 1L;
-      }
-    }
-    if (eq < 1L) {
-      return die(home, "dd: invalid operand\n");
-    }
-    long val = at + (eq + 1L) * 8L;
-    long valLen = len - eq - 1L;
-    if (valLen < 1L) {
-      return die(home, "dd: invalid operand\n");
-    }
-    if (match(at, eq, "if") == 1L) {
-      hasIf = 1L;
-      ifAt = val;
-      ifLen = valLen;
-    } else if (match(at, eq, "of") == 1L) {
-      hasOf = 1L;
-      ofAt = val;
-      ofLen = valLen;
-    } else if (match(at, eq, "ibs") == 1L) {
-      long number = 0L;
-      if (parseNum(val, valLen, &number) == 0L) {
-        return die(home, "dd: invalid operand\n");
-      }
-      ibs = number;
-    } else if (match(at, eq, "obs") == 1L) {
-      long number = 0L;
-      if (parseNum(val, valLen, &number) == 0L) {
-        return die(home, "dd: invalid operand\n");
-      }
-      obs = number;
-    } else if (match(at, eq, "bs") == 1L) {
-      long number = 0L;
-      if (parseNum(val, valLen, &number) == 0L) {
-        return die(home, "dd: invalid operand\n");
-      }
-      ibs = number;
-      obs = number;
-    } else if (match(at, eq, "count") == 1L) {
-      long number = 0L;
-      if (parseNum(val, valLen, &number) == 0L) {
-        return die(home, "dd: invalid operand\n");
-      }
-      count = number;
-      limited = 1L;
-    } else if (match(at, eq, "skip") == 1L) {
-      long number = 0L;
-      if (parseNum(val, valLen, &number) == 0L) {
-        return die(home, "dd: invalid operand\n");
-      }
-      skip = number;
-    } else if (match(at, eq, "seek") == 1L) {
-      long number = 0L;
-      if (parseNum(val, valLen, &number) == 0L) {
-        return die(home, "dd: invalid operand\n");
-      }
-      seek = number;
-    } else if (match(at, eq, "status") == 1L) {
-      if (match(val, valLen, "none") == 1L || match(val, valLen, "noxfer") == 1L) {
-        quiet = 1L;
-      } else {
-        return die(home, "dd: invalid operand\n");
+        return die(home, "dd: invalid option\n");
       }
     } else {
-      return die(home, "dd: invalid operand\n");
+      int eq = -1;
+      int cursor = 0;
+      while (cursor < wlen) {
+        if (word[cursor] == '=') {
+          eq = cursor;
+          cursor = wlen;
+        } else {
+          cursor = cursor + 1;
+        }
+      }
+      if (eq < 1) {
+        return die(home, "dd: invalid operand\n");
+      }
+      string name = word.sub(0, eq);
+      string val = word.sub(eq + 1, wlen - eq - 1);
+      if (length(val) < 1) {
+        return die(home, "dd: invalid operand\n");
+      }
+      if (name == "if") {
+        hasIf = 1L;
+        ifText = val;
+      } else if (name == "of") {
+        hasOf = 1L;
+        ofText = val;
+      } else if (name == "ibs") {
+        long number = 0L;
+        if (takeNum(val, &number) == 0L) {
+          return die(home, "dd: invalid operand\n");
+        }
+        ibs = number;
+      } else if (name == "obs") {
+        long number = 0L;
+        if (takeNum(val, &number) == 0L) {
+          return die(home, "dd: invalid operand\n");
+        }
+        obs = number;
+      } else if (name == "bs") {
+        long number = 0L;
+        if (takeNum(val, &number) == 0L) {
+          return die(home, "dd: invalid operand\n");
+        }
+        ibs = number;
+        obs = number;
+      } else if (name == "count") {
+        long number = 0L;
+        if (takeNum(val, &number) == 0L) {
+          return die(home, "dd: invalid operand\n");
+        }
+        count = number;
+        limited = 1L;
+      } else if (name == "skip") {
+        long number = 0L;
+        if (takeNum(val, &number) == 0L) {
+          return die(home, "dd: invalid operand\n");
+        }
+        skip = number;
+      } else if (name == "seek") {
+        long number = 0L;
+        if (takeNum(val, &number) == 0L) {
+          return die(home, "dd: invalid operand\n");
+        }
+        seek = number;
+      } else if (name == "status") {
+        if (val == "none" || val == "noxfer") {
+          quiet = 1L;
+        } else {
+          return die(home, "dd: invalid operand\n");
+        }
+      } else {
+        return die(home, "dd: invalid operand\n");
+      }
     }
     index = index + 1L;
+  }
+  if (append == 1L && notrunc == 1L) {
+    return die(home, "dd: --append and --notrunc are mutually exclusive\n");
   }
   if (ibs < 1L || obs < 1L) {
     return die(home, "dd: invalid operand\n");
@@ -550,9 +604,25 @@ deRfun main(): int {
   long scratch = obr::proc::alloc(home, 65536L);
   long leftBuf = obr::proc::alloc(home, 65536L);
   long rightBuf = obr::proc::alloc(home, 65536L);
+  long ifStore = obr::proc::alloc(home, 65536L);
+  long ofStore = obr::proc::alloc(home, 65536L);
   long hold = obr::proc::alloc(home, 4096L * 8L);
-  if (cwd == 0L || scratch == 0L || leftBuf == 0L || rightBuf == 0L || hold == 0L) {
+  if (cwd == 0L || scratch == 0L || leftBuf == 0L || rightBuf == 0L || ifStore == 0L || ofStore == 0L || hold == 0L) {
     return die(home, "dd: out of memory\n");
+  }
+  if (hasIf == 1L) {
+    ifLen = obr::text::encode(ifStore, 8192L, ifText);
+    if (ifLen < 0L) {
+      return die(home, "dd: " + ifText + ": cannot open\n");
+    }
+    ifAt = ifStore;
+  }
+  if (hasOf == 1L) {
+    ofLen = obr::text::encode(ofStore, 8192L, ofText);
+    if (ofLen < 0L) {
+      return die(home, "dd: " + ofText + ": cannot open\n");
+    }
+    ofAt = ofStore;
   }
   long cwdLen = readCwd(home, cwd);
   if (hasIf == 1L && hasOf == 1L) {
@@ -577,7 +647,14 @@ deRfun main(): int {
       return miss(home, ofAt, ofLen);
     }
     plant(home, ofAt, ofLen);
-    if (obr::proc::open(home, 1L) != 0L) {
+    long ofMode = 1L;
+    if (notrunc == 1L) {
+      ofMode = 2L;
+    }
+    if (append == 1L) {
+      ofMode = 3L;
+    }
+    if (obr::proc::open(home, ofMode) != 0L) {
       return miss(home, ofAt, ofLen);
     }
     outFd = obr::proc::slot(home, 192L);

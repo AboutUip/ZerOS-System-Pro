@@ -2,16 +2,16 @@
    下标 0 是程序名。下标 1 是程序名后面的第一项。
    下标为负、空数组、或下标越过末尾，是 args 的 Missing。
    这一份枚举没有 Argument，负数也用 Missing。
-   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    沙盒里要和 args-at-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    这一片不是整库升级。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/args-at.obr examples/args-at-host.obr lib/obr.args.obr lib/obr.num.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/args-at.obr lib/obr.args.obr lib/obr.num.obr lib/obr.proc.obr
+   obrc examples/args-at.obr examples/args-at-host.obr lib/obr/env/args.obr lib/obr/text/num.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/args-at.obr lib/obr/env/args.obr lib/obr/text/num.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.args;
+import obr.env.args;
 
 deRfun parts1(string text): array[string] {
   array[string] args = new array[string](1);

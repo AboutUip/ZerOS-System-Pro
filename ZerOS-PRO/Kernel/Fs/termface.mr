@@ -1,0 +1,7 @@
+/* 终端字体的唯一入口。只管理一次打开的等宽面，不管理终端格子或输入。 */
+deRfun termFaceOpen(): long;
+deRfun termFace(): long;
+deRfun termFontSize(): long;
+deRfun termCellWidth(): long;
+deRfun termRowHeight(): long;
+deRfun termBaseline(): long;

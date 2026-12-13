@@ -1,0 +1,3 @@
+/* 口 3 上的 shell 桥。命令和应答都是位地址，长度是八位组。
+   成功时返回写下的应答长度。服务没起来或放不下时返回负数。 */
+deRfun shellExec(long commandAt, long commandLen, long replyAt, long replyRoom): long;

@@ -1,4 +1,4 @@
-/* P2a 单核调度 skeleton：每 CPU rq、timer tick、sleep/wake。 */
+/* 单核调度 skeleton：每 CPU rq、timer tick、sleep/wake。 */
 struct Rq {
   long curr;
   long head;
@@ -27,7 +27,7 @@ deRfun schedSchedule(long cpu): long;
 deRfun schedHoldSeen(long which): long;
 /* 只接受 0 普通、1 FIFO、2 RR。其它策略号返回 -22。缺省仍是 0。 */
 deRfun schedSetPolicy(long tid, long policy): long;
-/* P2b waitqueue：seq 快照 + 入队后条件重检，覆盖丢唤醒。 */
+/* waitqueue：seq 快照 + 入队后条件重检，覆盖丢唤醒。 */
 deRfun waitqReset(): void;
 deRfun waitqSeq(long queue): long;
 deRfun waitqWait(long queue, long tid, long expected): long;

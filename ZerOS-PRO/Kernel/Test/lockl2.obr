@@ -1,4 +1,4 @@
-/* P2b-LOCK L2 test-only 32 KiB LockSharedPage waitqueue/lockdep model.
+/* L2 test-only 32 KiB LockSharedPage waitqueue/lockdep model.
    Uses only obr::smp::* (L2-0 guest SAB/Atomics) for page words.
    Layout (word = 64 bits, page base 16,777,216 bits):
      0..383     64 wait entries x 6 words (queue,tid,seq,state,token,flags)
@@ -11,9 +11,9 @@
    This module is a scheduler-model self-test, not product lock.obr. */
 import lockl2;
 import memory;
-import obr.atomic;
-import obr.os;
-import obr.smp;
+import obr.sys.atomic;
+import obr.sys.os;
+import obr.sys.smp;
 import proc;
 import cpu;
 import sched;

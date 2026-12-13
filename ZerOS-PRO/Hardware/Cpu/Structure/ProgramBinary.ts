@@ -46,6 +46,7 @@ export namespace ZerOS {
       const ProgramBinaryJmp = CodeRoot.Hardware.Cpu.ProgramBinaryJmp;
       const ProgramBinaryRet = CodeRoot.Hardware.Cpu.ProgramBinaryRet;
       const ProgramBinaryGpuGlyph = CodeRoot.Hardware.Cpu.ProgramBinaryGpuGlyph;
+      const ProgramBinaryGpuScale = CodeRoot.Hardware.Cpu.ProgramBinaryGpuScale;
       const ProgramBinaryGpuMetric = CodeRoot.Hardware.Cpu.ProgramBinaryGpuMetric;
       const ProgramBinaryGpuLoad = CodeRoot.Hardware.Cpu.ProgramBinaryGpuLoad;
       const ProgramBinaryGpuStore = CodeRoot.Hardware.Cpu.ProgramBinaryGpuStore;
@@ -113,6 +114,14 @@ export namespace ZerOS {
       const ProgramBinaryDwell = CodeRoot.Hardware.Cpu.ProgramBinaryDwell;
       const ProgramBinaryCore = CodeRoot.Hardware.Cpu.ProgramBinaryCore;
       const ProgramBinaryFill = CodeRoot.Hardware.Cpu.ProgramBinaryFill;
+      const ProgramBinaryMove = CodeRoot.Hardware.Cpu.ProgramBinaryMove;
+      const ProgramBinaryProd = CodeRoot.Hardware.Cpu.ProgramBinaryProd;
+      const ProgramBinaryMac = CodeRoot.Hardware.Cpu.ProgramBinaryMac;
+      const ProgramBinaryWxor = CodeRoot.Hardware.Cpu.ProgramBinaryWxor;
+      const ProgramBinarySpread = CodeRoot.Hardware.Cpu.ProgramBinarySpread;
+      const ProgramBinaryRepeat = CodeRoot.Hardware.Cpu.ProgramBinaryRepeat;
+      const ProgramBinarySpan = CodeRoot.Hardware.Cpu.ProgramBinarySpan;
+      const ProgramBinaryScan = CodeRoot.Hardware.Cpu.ProgramBinaryScan;
       const ProgramBinaryCarry = CodeRoot.Hardware.Cpu.ProgramBinaryCarry;
       const ProgramBinaryOffer = CodeRoot.Hardware.Cpu.ProgramBinaryOffer;
   const ProgramBinaryTag = CodeRoot.Hardware.Cpu.ProgramBinaryTag;
@@ -269,6 +278,10 @@ export namespace ZerOS {
             writeCode(writer, ProgramBinaryGpuGlyph);
             writeRegisters(writer, [step.Node, step.Code]);
             return;
+          case "gpu.scale":
+            writeCode(writer, ProgramBinaryGpuScale);
+            writeRegisters(writer, [step.Node, step.Scale]);
+            return;
           case "gpu.metric":
             writeCode(writer, ProgramBinaryGpuMetric);
             writeRegisters(writer, [step.Register, step.Kind]);
@@ -366,6 +379,38 @@ export namespace ZerOS {
           case "fill":
             writeCode(writer, ProgramBinaryFill);
             writeRegisters(writer, [step.Destination, step.Port, step.Address, step.Count]);
+            return;
+          case "move":
+            writeCode(writer, ProgramBinaryMove);
+            writeRegisters(writer, [step.Result, step.To, step.From, step.Count]);
+            return;
+          case "prod":
+            writeCode(writer, ProgramBinaryProd);
+            writeRegisters(writer, [step.Result, step.Dest, step.Left, step.Right, step.Count]);
+            return;
+          case "mac":
+            writeCode(writer, ProgramBinaryMac);
+            writeRegisters(writer, [step.Result, step.Dest, step.Scalar, step.Src, step.Count]);
+            return;
+          case "wxor":
+            writeCode(writer, ProgramBinaryWxor);
+            writeRegisters(writer, [step.Result, step.Dest, step.Src, step.Count]);
+            return;
+          case "spread":
+            writeCode(writer, ProgramBinarySpread);
+            writeRegisters(writer, [step.Result, step.Cells, step.Attrs, step.Src, step.Attr, step.Count]);
+            return;
+          case "repeat":
+            writeCode(writer, ProgramBinaryRepeat);
+            writeRegisters(writer, [step.Result, step.To, step.Value, step.Count]);
+            return;
+          case "span":
+            writeCode(writer, ProgramBinarySpan);
+            writeRegisters(writer, [step.Result, step.Address, step.Count, step.Low, step.High]);
+            return;
+          case "scan":
+            writeCode(writer, ProgramBinaryScan);
+            writeRegisters(writer, [step.Result, step.Address, step.Count, step.Mode, step.State]);
             return;
           case "carry":
             writeCode(writer, ProgramBinaryCarry);
@@ -713,6 +758,9 @@ export namespace ZerOS {
         if (code === ProgramBinaryGpuGlyph) {
           return { Op: "gpu.glyph", Node: readRegister(reader), Code: readRegister(reader) };
         }
+        if (code === ProgramBinaryGpuScale) {
+          return { Op: "gpu.scale", Node: readRegister(reader), Scale: readRegister(reader) };
+        }
         if (code === ProgramBinaryGpuMetric) {
           return { Op: "gpu.metric", Register: readRegister(reader), Kind: readRegister(reader) };
         }
@@ -823,6 +871,84 @@ export namespace ZerOS {
             Port: readRegister(reader),
             Address: readRegister(reader),
             Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryMove) {
+          return {
+            Op: "move",
+            Result: readRegister(reader),
+            To: readRegister(reader),
+            From: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryProd) {
+          return {
+            Op: "prod",
+            Result: readRegister(reader),
+            Dest: readRegister(reader),
+            Left: readRegister(reader),
+            Right: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryMac) {
+          return {
+            Op: "mac",
+            Result: readRegister(reader),
+            Dest: readRegister(reader),
+            Scalar: readRegister(reader),
+            Src: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryWxor) {
+          return {
+            Op: "wxor",
+            Result: readRegister(reader),
+            Dest: readRegister(reader),
+            Src: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinarySpread) {
+          return {
+            Op: "spread",
+            Result: readRegister(reader),
+            Cells: readRegister(reader),
+            Attrs: readRegister(reader),
+            Src: readRegister(reader),
+            Attr: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryRepeat) {
+          return {
+            Op: "repeat",
+            Result: readRegister(reader),
+            To: readRegister(reader),
+            Value: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinarySpan) {
+          return {
+            Op: "span",
+            Result: readRegister(reader),
+            Address: readRegister(reader),
+            Count: readRegister(reader),
+            Low: readRegister(reader),
+            High: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryScan) {
+          return {
+            Op: "scan",
+            Result: readRegister(reader),
+            Address: readRegister(reader),
+            Count: readRegister(reader),
+            Mode: readRegister(reader),
+            State: readRegister(reader),
           };
         }
         if (code === ProgramBinaryCarry) {
@@ -1124,8 +1250,9 @@ export namespace ZerOS {
       }
 
       const LinkNameMax = 64;
-      const LinkExportMax = 256;
-      const LinkImportMax = 256;
+      /* 交互壳的导入或导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
+      const LinkExportMax = 65536;
+      const LinkImportMax = 65536;
       /* 对象级 20 源 shell 有 11348 条重定位；与 obrld/Write.cpp 的上限同步。 */
       const LinkRelocMax = 65536;
 

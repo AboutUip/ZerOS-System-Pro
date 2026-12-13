@@ -1,77 +1,291 @@
-/* POSIX cat。只接受 -u，-uu 也行。读到一块就写到标准输出，所以 -u 不改变行为。
-   -- 结束选项；第一个不是选项的参数也结束选项，后面的 -u 是文件名。
+/* cat：把文件或标准输入抄到标准输出。
+   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   旗标一项一个，不把短旗标粘成 -abc，不认 --name=value。值是下一项。
+   单独一项 -- 之后都是操作数。第一个不是旗标的参数也结束旗标，后面的 -u 是文件名。
+   接受：-u -n -b -s -E -T -v -A -e -t，以及 -h 和 --help。
+   -u 每抄完一块就 flush。-n 给每行编号，-b 只给非空行编号。
+   -s 把连续空行收成一行。-E 在换行前写 $。-T 把制表符写成 ^I。
+   -v 把不可见八位组写成 ^X 或 M-。-A 等于 -v -E -T，-e 等于 -v -E，-t 等于 -v -T。
    没有文件，或文件是单独一个 -，就读标准输入，并且不关闭描述符 0。
-   打开失败写到标准错误，继续后面的文件，已经写出的内容留着，最后以 1 退出。 */
+   打开失败写到标准错误，继续后面的文件，已经写出的内容留着，最后以 1 退出。
+   读失败同样继续。写失败立刻以 1 退出。
+   库做不到、这里不假装的：没有区域设置，-v 按八位组范围分类，不看 LC_CTYPE。
+   obr.stat 能读种类和长度，cat 不用它挑选文件。不跟随符号链接另开一条路。
+   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.fs.fd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
 
-// 返回8位序列化值
-// 得到一个内存中8位组数据
-deRfun u8(long addr): long {
-  // 基于传入的addr得到8位组的值
-  return obr::oct::get(addr);
+struct CatOpt {
+  long unbuffered;
+  long number;
+  long nonblank;
+  long squeeze;
+  long ends;
+  long tabs;
+  long show;
 }
 
-/* 八位组先搬进读写字节区再 write。一次最多 4096。 */
-deRfun writeFd(long home, long fd, long addr, long count): void {
-  for (long offset = 0L; offset < count;) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(): void {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: cat [-u] [-n] [-b] [-s] [-E] [-T] [-v] [-A] [-e] [-t] [-h] [--help] [--] [file...]\n");
+  obr::print::flush(home);
+}
+
+deRfun isFlag(string item): long {
+  if (length(item) < 2) {
+    return 0L;
+  }
+  if (item[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun join(string left, string right): string {
+  return left + right;
+}
+
+deRfun cut(string text, int start, int count): string {
+  return text.sub(start, count);
+}
+
+deRfun nlIn(string text, int start): int {
+  int total = length(text);
+  int scan = start;
+  while (scan < total) {
+    if (text[scan] == '\n') {
+      return scan;
     }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, fd, 0L, chunk);
-    offset = offset + chunk;
+    scan = scan + 1;
   }
+  return -1;
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+deRfun octetsToString(long addr, long count): string {
+  if (count < 1L) {
+    return "";
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  int n = (int)count;
+  array[long] units = new array[long](n);
+  int index = 0;
+  while (index < n) {
+    units[index] = obr::oct::get(addr + (long)index * 8L);
+    index = index + 1;
   }
+  return obr::text::from(units, count);
 }
 
-/* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun showOne(long unit, long tabs, long show): string {
+  long b = unit;
+  if (b < 0L) {
+    b = b + 256L;
+  }
+  if (b > 255L) {
+    b = b % 256L;
+  }
+  if (b == 9L) {
+    if (tabs == 1L) {
+      return "^I";
+    }
+    return "\t";
+  }
+  if (show == 0L) {
+    return "" + (char)b;
+  }
+  if (b >= 128L) {
+    return "M-" + showOne(b - 128L, tabs, 1L);
+  }
+  if (b == 127L) {
+    return "^?";
+  }
+  if (b < 32L) {
+    return "^" + (char)(b + 64L);
+  }
+  return "" + (char)b;
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "cat: ");
-  writeFd(home, 2L, addr, count);
-  writeErr(home, ": No such file or directory\n");
+deRfun visible(string line, long tabs, long show): string {
+  string out = "";
+  int n = length(line);
+  int index = 0;
+  while (index < n) {
+    out = out + showOne((long)line[index], tabs, show);
+    index = index + 1;
+  }
+  return out;
 }
 
-/* 读和写共用 bytes()。这一块写完才读下一块。
-   普通文件的偏移是绝对位置，写出的位置要往下累加。
-   管道和控制台不看这个偏移。一次写不满时，剩下的挪回字节区开头。
-   返回 0 成功，1 读失败，2 写失败。 */
-deRfun pour(long home, long fd): long {
+deRfun field(long value): string {
+  string raw = obr::num::text(value);
+  while (length(raw) < 6) {
+    raw = " " + raw;
+  }
+  return raw + "\t";
+}
+
+deRfun emitLine(long home, string line, long withNl, CatOpt* opt, long* lineNo, long* prevBlank): long {
+  long blank = 0L;
+  if (length(line) == 0) {
+    blank = 1L;
+  }
+  if (opt.squeeze == 1L && blank == 1L && *prevBlank == 1L) {
+    return 0L;
+  }
+  *prevBlank = blank;
+  string out = "";
+  if (opt.nonblank == 1L) {
+    if (blank == 0L) {
+      out = field(*lineNo);
+      *lineNo = *lineNo + 1L;
+    }
+  } else if (opt.number == 1L) {
+    out = field(*lineNo);
+    *lineNo = *lineNo + 1L;
+  }
+  out = out + visible(line, opt.tabs, opt.show);
+  if (withNl == 1L) {
+    if (opt.ends == 1L) {
+      out = out + "$";
+    }
+    out = out + "\n";
+  }
+  if (obr::print::text(home, out) != 0L) {
+    return 2L;
+  }
+  if (opt.unbuffered == 1L) {
+    if (obr::print::flush(home) != 0L) {
+      return 2L;
+    }
+  }
+  return 0L;
+}
+
+deRfun plainOpt(CatOpt* opt): long {
+  if (opt.number != 0L || opt.nonblank != 0L || opt.squeeze != 0L) {
+    return 0L;
+  }
+  if (opt.ends != 0L || opt.tabs != 0L || opt.show != 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun putByte(long home, long unit): long {
+  if (obr::print::byte(home, unit) != 0L) {
+    return 2L;
+  }
+  return 0L;
+}
+
+deRfun putNum(long home, long value): long {
+  if (value >= 10L) {
+    if (putNum(home, value / 10L) != 0L) {
+      return 2L;
+    }
+  }
+  return putByte(home, 48L + (value % 10L));
+}
+
+deRfun putWidth(long home, long value, long width): long {
+  long mag = value;
+  long digits = 1L;
+  while (mag >= 10L) {
+    digits = digits + 1L;
+    mag = mag / 10L;
+  }
+  while (digits < width) {
+    if (putByte(home, 32L) != 0L) {
+      return 2L;
+    }
+    digits = digits + 1L;
+  }
+  if (putNum(home, value) != 0L) {
+    return 2L;
+  }
+  return putByte(home, 9L);
+}
+
+deRfun putShown(long home, long unit, long tabs, long show): long {
+  long b = unit;
+  if (b < 0L) {
+    b = b + 256L;
+  }
+  if (b > 255L) {
+    b = b % 256L;
+  }
+  if (b == 9L) {
+    if (tabs == 1L) {
+      if (putByte(home, 94L) != 0L) {
+        return 2L;
+      }
+      return putByte(home, 73L);
+    }
+    return putByte(home, 9L);
+  }
+  if (show == 0L) {
+    return putByte(home, b);
+  }
+  if (b >= 128L) {
+    if (putByte(home, 77L) != 0L) {
+      return 2L;
+    }
+    if (putByte(home, 45L) != 0L) {
+      return 2L;
+    }
+    return putShown(home, b - 128L, tabs, 1L);
+  }
+  if (b == 127L) {
+    if (putByte(home, 94L) != 0L) {
+      return 2L;
+    }
+    return putByte(home, 63L);
+  }
+  if (b < 32L) {
+    if (putByte(home, 94L) != 0L) {
+      return 2L;
+    }
+    return putByte(home, b + 64L);
+  }
+  return putByte(home, b);
+}
+
+/* 返回 0 成功，1 读失败，2 写失败。不在这一函数里保存字符串。 */
+deRfun pourFd(long fd, CatOpt* opt): long {
+  long home = obr::proc::home();
   long offset = 0L;
-  long outAt = 0L;
+  long plain = plainOpt(opt);
+  long lineNo = 1L;
+  long prevBlank = 0L;
+  long atStart = 1L;
   long reading = 1L;
   while (reading == 1L) {
-    /* 一次读 64KB。读小块会把 NAS 和内核的每次往返都摊到 4KB 上，
-       文件一大就变成每秒几十次系统调用；读大块再由写出侧切成 4KB。 */
     if (obr::proc::read(home, fd, offset, 65536L) != 0L) {
-      writeErr(home, "cat: read error\n");
+      err("cat: read error\n");
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 0L) {
-      writeErr(home, "cat: read error\n");
+      err("cat: read error\n");
       return 1L;
     }
     if (n == 0L) {
@@ -80,29 +294,69 @@ deRfun pour(long home, long fd): long {
       if (n > 65536L) {
         n = 65536L;
       }
-      long pending = n;
-      while (pending > 0L) {
-        long chunk = pending;
-        if (chunk > 4096L) {
-          chunk = 4096L;
-        }
-        if (obr::proc::write(home, 1L, outAt, chunk) != 0L) {
-          writeErr(home, "cat: write error\n");
+      long base = obr::proc::bytes(home);
+      if (plain == 1L) {
+        if (obr::print::out(home, base, n) != 0L) {
+          err("cat: write error\n");
           return 2L;
         }
-        long wrote = obr::proc::slot(home, 320L);
-        if (wrote < 1L) {
-          writeErr(home, "cat: write error\n");
-          return 2L;
+      } else {
+        long index = 0L;
+        while (index < n) {
+          long b = obr::oct::get(base + index * 8L);
+          if (b == 10L) {
+            long blank = 1L;
+            if (atStart == 0L) {
+              blank = 0L;
+            }
+            if (opt.squeeze == 1L && blank == 1L && prevBlank == 1L) {
+              atStart = 1L;
+              prevBlank = 1L;
+            } else {
+              if (atStart == 1L && opt.nonblank == 0L && opt.number == 1L) {
+                if (putWidth(home, lineNo, 6L) != 0L) {
+                  err("cat: write error\n");
+                  return 2L;
+                }
+                lineNo = lineNo + 1L;
+              }
+              if (opt.ends == 1L) {
+                if (putByte(home, 36L) != 0L) {
+                  err("cat: write error\n");
+                  return 2L;
+                }
+              }
+              if (putByte(home, 10L) != 0L) {
+                err("cat: write error\n");
+                return 2L;
+              }
+              prevBlank = blank;
+              atStart = 1L;
+            }
+          } else {
+            if (atStart == 1L) {
+              if (opt.nonblank == 1L || opt.number == 1L) {
+                if (putWidth(home, lineNo, 6L) != 0L) {
+                  err("cat: write error\n");
+                  return 2L;
+                }
+                lineNo = lineNo + 1L;
+              }
+              prevBlank = 0L;
+              atStart = 0L;
+            }
+            if (putShown(home, b, opt.tabs, opt.show) != 0L) {
+              err("cat: write error\n");
+              return 2L;
+            }
+          }
+          index = index + 1L;
         }
-        if (wrote > chunk) {
-          wrote = chunk;
-        }
-        pending = pending - wrote;
-        outAt = outAt + wrote;
-        if (pending > 0L) {
-          obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-        }
+      }
+      /* 每一块都交出去。整文件攒到退出才刷的话，短文件看起来像没有反应。 */
+      if (obr::print::flush(home) != 0L) {
+        err("cat: write error\n");
+        return 2L;
       }
       offset = offset + n;
     }
@@ -110,50 +364,96 @@ deRfun pour(long home, long fd): long {
   return 0L;
 }
 
-/* 只读打开。成功时描述符在 +192，必须在下一次 read 之前取走。描述符 0 不关。 */
-deRfun pourFile(long home, long addr, long count): long {
-  if (count < 0L || count > 8192L) {
-    miss(home, addr, count);
+deRfun pourPath(string path, CatOpt* opt): long {
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    err("cat: " + path + ": No such file or directory\n");
     return 1L;
   }
-  plant(home, addr, count);
   if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, addr, count);
+    err("cat: " + path + ": No such file or directory\n");
     return 1L;
   }
   long fd = obr::proc::slot(home, 192L);
-  long status = pour(home, fd);
+  long status = pourFd(fd, opt);
   if (fd != 0L) {
     obr::proc::close(home, fd);
   }
   return status;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun known(string item, CatOpt* opt): long {
+  if (item == "-u") {
+    opt.unbuffered = 1L;
+    return 1L;
+  }
+  if (item == "-n") {
+    opt.number = 1L;
+    return 1L;
+  }
+  if (item == "-b") {
+    opt.nonblank = 1L;
+    return 1L;
+  }
+  if (item == "-s") {
+    opt.squeeze = 1L;
+    return 1L;
+  }
+  if (item == "-E") {
+    opt.ends = 1L;
+    return 1L;
+  }
+  if (item == "-T") {
+    opt.tabs = 1L;
+    return 1L;
+  }
+  if (item == "-v") {
+    opt.show = 1L;
+    return 1L;
+  }
+  if (item == "-A") {
+    opt.show = 1L;
+    opt.ends = 1L;
+    opt.tabs = 1L;
+    return 1L;
+  }
+  if (item == "-e") {
+    opt.show = 1L;
+    opt.ends = 1L;
+    return 1L;
+  }
+  if (item == "-t") {
+    opt.show = 1L;
+    opt.tabs = 1L;
+    return 1L;
+  }
+  return 0L;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
+deRfun main(array[string] args): int {
+  CatOpt opt;
+  opt.unbuffered = 0L;
+  opt.number = 0L;
+  opt.nonblank = 0L;
+  opt.squeeze = 0L;
+  opt.ends = 0L;
+  opt.tabs = 0L;
+  opt.show = 0L;
+  int count = length(args);
   long index = 1L;
-  long count = argc(home);
   long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
+  while (index < (long)count && ended == 0L) {
+    string item = args[(int)index];
+    if (item == "--") {
       index = index + 1L;
       ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        /* 117 是 u。只有 u 可以连写。 */
-        if (u8(at + cursor * 8L) != 117L) {
-          writeErr(home, "cat: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
+    } else if (item == "-h" || item == "--help") {
+      usage();
+      return stop(0L);
+    } else if (isFlag(item) == 1L) {
+      if (known(item, &opt) != 1L) {
+        err("cat: invalid option\n");
+        return stop(1L);
       }
       index = index + 1L;
     } else {
@@ -161,26 +461,25 @@ deRfun main(): int {
     }
   }
   long failed = 0L;
-  if (index >= count) {
-    long status = pour(home, 0L);
+  if (index >= (long)count) {
+    long status = pourFd(0L, &opt);
     if (status == 2L) {
-      return finish(home, 1L);
+      return stop(1L);
     }
     if (status != 0L) {
       failed = 1L;
     }
   }
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
+  while (index < (long)count) {
+    string item = args[(int)index];
     long status = 0L;
-    if (len == 1L && u8(at) == 45L) {
-      status = pour(home, 0L);
+    if (item == "-") {
+      status = pourFd(0L, &opt);
     } else {
-      status = pourFile(home, at, len);
+      status = pourPath(item, &opt);
     }
     if (status == 2L) {
-      return finish(home, 1L);
+      return stop(1L);
     }
     if (status != 0L) {
       failed = 1L;
@@ -188,7 +487,7 @@ deRfun main(): int {
     index = index + 1L;
   }
   if (failed != 0L) {
-    return finish(home, 1L);
+    return stop(1L);
   }
-  return finish(home, 0L);
+  return stop(0L);
 }

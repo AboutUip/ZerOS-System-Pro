@@ -1,0 +1,56 @@
+/* 权限故障已经记下之后，只读这一次的域号。
+   先把调用方给的位址交给 iommupermReady。那个口返回 Closed、Rejected 或 NotReady 时，原样交回这个模块的同号结果，不去读 FAULT_DOMAIN。
+   那个口返回 Ready 时也只交回 Ready。别的数原样交回。这一次还不读故障寄存器。
+   客程序不安装页表，也不自己做翻译。页表仍在已经坐下的那一台设备里，这里不另造页表根寄存器。
+   宿主要在客程序交回 Ready 之后、客程序读域号之前，对这一台设备绑定、安装并翻译一次。那一次翻译是权限故障，不是物理地址。
+   故障已经记下之后，这里才先读一次 FAULT_STATUS，再读一次 FAULT_DOMAIN。
+   FAULT_STATUS 是 IommuRegister.FaultStatus，偏移 0x008。FAULT_DOMAIN 是 IommuRegister.FaultDomain，偏移 0x010。
+   不读故障地址寄存器，也不写任何寄存器。不发起失效，不登记中断线。
+   Valid 是 FaultStatusBit.Valid，即 0x1。OutOfRange 是 FaultStatusBit.OutOfRange，即 0x2。Permission 是 FaultStatusBit.Permission，即 0x4。
+   权限故障的状态字是 5：Valid 与 Permission 都在，OutOfRange 不在。
+   域 0 是真实的域。域字为 0 本身不能证明故障已经记下。上电时域字也是 0，但状态字是 0。
+   只有状态字带上 Valid 和 Permission、OutOfRange 是 0，并且域字是 0，才是 Recorded。其余组合是 Missing。Missing 不是成功。
+   窗口位址、八位组距和 32 位掩码仍用 iommuid 公布的那一份，这里不另写一个基址。
+   占位页不是这扇 BAR。ziommu.obr 是软件域表，不驱动这一台设备。这一刀只读已经记下的域号，驱动阶段还没有做完。
+
+   1. 结果
+   2. 故障寄存器与原因位
+   3. 就绪口与记录口 */
+
+import iommuperm;
+
+/* Ready 与 IommupermResult::Ready 同是 0。它只表示上一刀已经读到 Ready，这一刀还不读 FAULT_DOMAIN。
+   Closed、Rejected、NotReady 与上一刀的三个结果同号。交回它们时不读 FAULT_DOMAIN。
+   Recorded 是状态字里 Valid 与 Permission 都为 1、OutOfRange 为 0，并且域字是 0。它的名字不是 Ok。
+   Missing 是对不上。域字单独为 0 也是 Missing。它不是成功，也不把驱动阶段记成做完。 */
+enum IommudomResult: long {
+  Ready = 0,
+  Closed = -5,
+  Rejected = 1,
+  NotReady = 2,
+  Recorded = 3,
+  Missing = 4
+}
+
+/* 字节偏移相对窗口起点。这一刀只读这两个只读字，各一次。不给故障地址寄存器留一项。 */
+enum IommudomReg: long {
+  FaultStatus = 0x008,
+  FaultDomain = 0x010
+}
+
+/* 数值与 FaultStatusBit 的 Valid、OutOfRange、Permission 相同。只拿它们核对读到的 32 位字，不拿它们写寄存器。 */
+enum IommudomBit: long {
+  Valid = 0x1,
+  OutOfRange = 0x2,
+  Permission = 0x4
+}
+
+/* baseBit 交给 iommupermReady。上一刀返回 Closed、Rejected 或 NotReady 时交回同号，并且不读 FAULT_DOMAIN。
+   上一刀返回 Ready 时也只交回 Ready。status 留下上一刀写下的字。
+   上一刀给出别的数时原样交回，仍然不读 FAULT_DOMAIN。域号要等故障已经记下之后，再由 iommudomTake 来读。 */
+deRfun iommudomReady(long baseBit, long* status): long;
+
+/* 先读一次 FAULT_STATUS，再读一次 FAULT_DOMAIN。域字原样留下，包括 0。
+   Valid 与 Permission 都置位、OutOfRange 清掉、并且域字是 0，返回 Recorded。
+   否则返回 Missing。不再读第二次，也不写设备，也不读故障地址寄存器。 */
+deRfun iommudomTake(long* domain): long;

@@ -1,12 +1,10 @@
-# 总线与设备协议
+# Bus
 
-本目录是设备 BAR、IRQ 控制器、DMA 环和 IOMMU 的对外协议索引。机器可读登记表是 [../../protocols.json](../../protocols.json)。
+Registry > Index > 正文摘要。共用 [Wire](../Expansion/Wire.md)。
 
-| 标识 | 全名 | 管什么 | 正文 |
-|---|---|---|---|
-| **ZBAR1** | ZerOS BAR Protocol | 设备 BAR/能力/MMIO | [ZBAR1.md](./ZBAR1.md) |
-| **ZIRQ1** | ZerOS IRQ Protocol | 32 线电平 IRQ/优先级/亲和性/EOI | [ZIRQ1.md](./ZIRQ1.md) |
-| **ZDMA1** | ZerOS DMA Protocol | 32 B 描述符环/门铃/完成 | [ZDMA1.md](./ZDMA1.md) |
-| **ZIOMMU1** | ZerOS IOMMU Protocol | 每设备域/32-bit IOVA/fault/invalidate | [ZIOMMU1.md](./ZIOMMU1.md) |
-
-公共合同见 `Hardware-Contract`；设备总线 ADR 见 `ADR-013`。
+|标识|全名|必读登记与索引|
+|---|---|---|
+|[ZBAR2](./ZBAR2.md)|ZerOS BAR Protocol|[配置与编码](./ZBAR2.schema.json) · [BAROperation 登记](./BAROperationRegistry.md) · [索引](./BAROperationIndex.md)|
+|[ZIRQ2](./ZIRQ2.md)|ZerOS IRQ Protocol|[配置与编码](./ZIRQ2.schema.json) · [IRQOperation 登记](./IRQOperationRegistry.md) · [索引](./IRQOperationIndex.md)|
+|[ZDMA2](./ZDMA2.md)|ZerOS DMA Protocol|[配置与编码](./ZDMA2.schema.json) · [DMAOperation 登记](./DMAOperationRegistry.md) · [索引](./DMAOperationIndex.md)|
+|[ZIOMMU2](./ZIOMMU2.md)|ZerOS IOMMU Protocol|[配置与编码](./ZIOMMU2.schema.json) · [IOMMUOperation 登记](./IOMMUOperationRegistry.md) · [索引](./IOMMUOperationIndex.md)|

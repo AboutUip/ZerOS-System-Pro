@@ -1,0 +1,94 @@
+/* 开发者按秒和纳秒暂停。
+   六次 span 按这个顺序：
+   span(0, 0) 必须成功，而且不抛。替身看见 0 和 0，把剩余时间写成 0 和 0，交回 0。
+   span(0, 1) 必须成功，而且不抛。替身看见 0 和 1，把剩余时间写成 0 和 0，交回 0。这次不空等。
+   span(-1, 0) 必须是 Argument，号码 87。替身交回 -22，不写剩余时间。
+   span(0, -1) 必须是 Argument，号码 87。替身交回 -22，不写剩余时间。
+   span(0, 1000000000) 必须是 Argument，号码 87。替身交回 -22，不写剩余时间。
+   span(1, 0) 必须是 Again，号码 88。替身交回 -11，并把剩余时间写成 0 和 0。
+   这一秒是替身选了满的睡眠表，不是内核规定 1 秒一定被拒绝。交回 -11 时仍写下剩余时间，这一点和内核一致。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.doze。六次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/doze-span.obr examples/doze-span-host.obr lib/obr/proc/doze.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/doze-span.obr lib/obr/proc/doze.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.proc.doze;
+
+deRfun main(): int {
+  /* 第一次必须成功，而且不抛。替身看见 0 和 0，交回 0。 */
+  try {
+    obr::doze::span(0L, 0L);
+  } catch (fail zeroFail) {
+    return 1;
+  }
+  /* 第二次必须成功，而且不抛。替身看见 0 和 1，交回 0。这次不空等。 */
+  try {
+    obr::doze::span(0L, 1L);
+  } catch (fail oneFail) {
+    return 2;
+  }
+  /* 第三次必须是 Argument，号码 87。替身交回 -22，不写剩余时间。成功返回就不是这一次。 */
+  try {
+    obr::doze::span(-1L, 0L);
+    return 3;
+  } catch (fail negSecond) {
+    if (negSecond.code != 87L) {
+      return 4;
+    }
+    var[obr::doze::Status] negSecondStatus = (obr::doze::Status)negSecond.code;
+    if (negSecondStatus != obr::doze::Status::Argument) {
+      return 5;
+    }
+  }
+  /* 第四次必须是 Argument，号码 87。替身交回 -22，不写剩余时间。 */
+  try {
+    obr::doze::span(0L, -1L);
+    return 6;
+  } catch (fail negNano) {
+    if (negNano.code != 87L) {
+      return 7;
+    }
+    var[obr::doze::Status] negNanoStatus = (obr::doze::Status)negNano.code;
+    if (negNanoStatus != obr::doze::Status::Argument) {
+      return 8;
+    }
+  }
+  /* 第五次必须是 Argument，号码 87。纳秒到了 1000000000。替身交回 -22，不写剩余时间。 */
+  try {
+    obr::doze::span(0L, 1000000000L);
+    return 9;
+  } catch (fail hugeNano) {
+    if (hugeNano.code != 87L) {
+      return 10;
+    }
+    var[obr::doze::Status] hugeNanoStatus = (obr::doze::Status)hugeNano.code;
+    if (hugeNanoStatus != obr::doze::Status::Argument) {
+      return 11;
+    }
+  }
+  /* 第六次必须是 Again，号码 88。替身交回 -11，并写下剩余时间 0 和 0。
+     这一秒是替身选了满的睡眠表。内核并不规定 1 秒一定被拒绝。 */
+  try {
+    obr::doze::span(1L, 0L);
+    return 12;
+  } catch (fail fullTable) {
+    if (fullTable.code != 88L) {
+      return 13;
+    }
+    var[obr::doze::Status] fullTableStatus = (obr::doze::Status)fullTable.code;
+    if (fullTableStatus != obr::doze::Status::Again) {
+      return 14;
+    }
+  }
+  return 0;
+}

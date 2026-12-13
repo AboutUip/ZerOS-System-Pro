@@ -1,8 +1,8 @@
-/* M-I：obr.fmt 的整数/字符串格式化——进制、最小宽度、填充、左右对齐，
+/* M-I：obr.text.fmt 的整数/字符串格式化——进制、最小宽度、填充、左右对齐，
    以及参数越界走失败值（try 接住 code）。全部通过时 main 返回 0。
-   编译：obrc fmt-basic.obr lib/obr.fmt.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory */
-import obr.fmt;
-import obr.text;
+   编译：obrc fmt-basic.obr lib/obr/text/fmt.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory */
+import obr.text.fmt;
+import obr.text.text;
 
 deRfun main(): long {
   try {

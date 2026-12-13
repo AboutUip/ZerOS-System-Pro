@@ -1,6 +1,6 @@
 /* 客程序用库打开控制台并写一行。只用来确认库能编过，不放进引导。 */
-import obr.con;
-import obr.proc;
+import obr.term.console;
+import obr.proc.proc;
 
 deRfun main(): int {
   long home = obr::proc::home();

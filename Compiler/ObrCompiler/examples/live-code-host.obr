@@ -7,9 +7,9 @@
    下标 -1 和下标 2 交回 -22，不写这六个字，不让 code 成功。
    字节地址必须是 bytes(home()) / 8。home 在这份沙盒里是 0。
    别的号码不是这次读取。
-   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.sys 和 obr.proc.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
-import obr.proc;
+import obr.proc.proc;
 import obr.sys;
 
 deRfun obr::proc::home(): long {

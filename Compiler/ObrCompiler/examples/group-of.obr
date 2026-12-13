@@ -7,20 +7,20 @@
    of(1) 必须是 0。0 是真实组号，不能抛出。
    999 和 -1 必须是 Missing，不能成功。
    8 的调用交回 -1，必须收成 Denied，不能成功，也不能是 Missing。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 own，也不改已有签名。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/group-of.obr examples/group-of-host.obr lib/obr.group.obr
+   obrc examples/group-of.obr examples/group-of-host.obr lib/obr/proc/group.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/group-of.obr lib/obr.group.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/group-of.obr lib/obr/proc/group.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.group;
+import obr.proc.group;
 
 deRfun main(): int {
   try {

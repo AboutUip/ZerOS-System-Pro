@@ -1,4 +1,4 @@
-/* P2b-LOCK L1 test-only 16-slot waitqueue + WakeJournal.
+/* L1 test-only 16-slot waitqueue + WakeJournal.
    Not part of the product source list. Linked only by the L1 test kernel.
    Layout (legacy 4 KiB shared page, 1114112..1146879 bits):
      0..143   16 slots x 9 words (queue,tid,seq,deadline,state,class,owner,tag,wakeToken)

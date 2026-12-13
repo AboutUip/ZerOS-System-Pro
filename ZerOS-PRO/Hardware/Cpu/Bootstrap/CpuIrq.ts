@@ -21,6 +21,7 @@
  *   3. 测试命令与快照
  */
 
+import { ZerOS as CheckedEntryRoot } from "../Structure/CheckedEntry";
 import {
   createZirq1Controller,
   type ZirqCpuMask,
@@ -42,9 +43,10 @@ import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
+      const checkedEntry = CheckedEntryRoot.Hardware.Cpu.checkedEntry;
       const CpuCount = 8;
       const controller: Zirq1Controller = createZirq1Controller();
-      /** P2b-IRQ wait table bridge; completion returns waiters to the caller. */
+      /** wait table bridge; completion returns waiters to the caller. */
       const irqWait = createIrqWaitTable();
       /** Completed waiters awaiting a K-only irq.wait.take on their CPU/line. */
       const completedWaiters = new Map<number, IrqWaiter[]>();
@@ -413,7 +415,7 @@ export namespace ZerOS {
       }
 
       function allowedLines(cpu: number): number {
-        return (~cpuMask[cpu]!) >>> 0;
+        return (~checkedEntry(cpuMask[cpu])) >>> 0;
       }
 
       /**
@@ -428,7 +430,7 @@ export namespace ZerOS {
       }
 
       export function cpuIrqNest(cpu: number): number {
-        return validCpu(cpu) ? cpuNest[cpu]! : 0;
+        return validCpu(cpu) ? checkedEntry(cpuNest[cpu]) : 0;
       }
 
       /** 只看是否有可投递线，不 ack、不改 CPU/ZIRQ1 状态。 */
@@ -457,14 +459,14 @@ export namespace ZerOS {
           return null;
         }
         const bit = lineBit(picked.line);
-        cpuActive[cpu] = (cpuActive[cpu]! | bit) >>> 0;
+        cpuActive[cpu] = (checkedEntry(cpuActive[cpu]) | bit) >>> 0;
         cpuNest[cpu] = (cpuNest[cpu] ?? 0) + 1;
-        cpuMaxNest[cpu] = Math.max(cpuMaxNest[cpu] ?? 0, cpuNest[cpu]!);
-        cpuMask[cpu] = (cpuMask[cpu]! | bit) >>> 0;
+        cpuMaxNest[cpu] = Math.max(cpuMaxNest[cpu] ?? 0, checkedEntry(cpuNest[cpu]));
+        cpuMask[cpu] = (checkedEntry(cpuMask[cpu]) | bit) >>> 0;
         cpuDelivered[cpu] = (cpuDelivered[cpu] ?? 0) + 1;
         cpuLastLine[cpu] = picked.line;
         cpuLastVector[cpu] = picked.vector;
-        cpuLineStack[cpu]!.push(picked.line);
+        checkedEntry(cpuLineStack[cpu]).push(picked.line);
         return { line: picked.line, vector: picked.vector, trigger: lineTrigger(picked.line) };
       }
 
@@ -477,8 +479,8 @@ export namespace ZerOS {
         if (!validCpu(cpu) || !Number.isInteger(line) || line < 0 || line > 31) {
           return null;
         }
-        const stack = cpuLineStack[cpu]!;
-        const top = stack.length > 0 ? stack[stack.length - 1]! : -1;
+        const stack = checkedEntry(cpuLineStack[cpu]);
+        const top = stack.length > 0 ? checkedEntry(stack[stack.length - 1]) : -1;
         if (top !== line || (cpuNest[cpu] ?? 0) <= 0) {
           return null;
         }
@@ -487,7 +489,7 @@ export namespace ZerOS {
         stack.pop();
         cpuNest[cpu] = (cpuNest[cpu] ?? 0) - 1;
         cpuCompleted[cpu] = (cpuCompleted[cpu] ?? 0) + 1;
-        cpuLastLine[cpu] = stack.length > 0 ? stack[stack.length - 1]! : -1;
+        cpuLastLine[cpu] = stack.length > 0 ? checkedEntry(stack[stack.length - 1]) : -1;
         const active = controller.lineState(line)?.active ?? false;
         const completed = irqWait.complete(cpu, line);
         if (completed.woken.length > 0) {
@@ -565,8 +567,8 @@ export namespace ZerOS {
         const result = controller.eoiLine(line);
         if (result.ok) {
           cpuEoi[cpu] = (cpuEoi[cpu] ?? 0) + 1;
-          cpuMask[cpu] = (cpuMask[cpu]! & ~lineBit(line)) >>> 0;
-          cpuActive[cpu] = (cpuActive[cpu]! & ~lineBit(line)) >>> 0;
+          cpuMask[cpu] = (checkedEntry(cpuMask[cpu]) & ~lineBit(line)) >>> 0;
+          cpuActive[cpu] = (checkedEntry(cpuActive[cpu]) & ~lineBit(line)) >>> 0;
         }
         return { ok: result.ok, code: result.code };
       }
@@ -575,7 +577,7 @@ export namespace ZerOS {
         if (!validCpu(cpu) || !Number.isInteger(line) || line < 0 || line > 31) {
           return { ok: false, code: "INVALID_LINE" };
         }
-        cpuMask[cpu] = (cpuMask[cpu]! | lineBit(line)) >>> 0;
+        cpuMask[cpu] = (checkedEntry(cpuMask[cpu]) | lineBit(line)) >>> 0;
         return { ok: true, code: "OK" };
       }
 
@@ -583,7 +585,7 @@ export namespace ZerOS {
         if (!validCpu(cpu) || !Number.isInteger(line) || line < 0 || line > 31) {
           return { ok: false, code: "INVALID_LINE" };
         }
-        cpuMask[cpu] = (cpuMask[cpu]! & ~lineBit(line)) >>> 0;
+        cpuMask[cpu] = (checkedEntry(cpuMask[cpu]) & ~lineBit(line)) >>> 0;
         return { ok: true, code: "OK" };
       }
 
@@ -592,15 +594,15 @@ export namespace ZerOS {
         for (let cpu = 0; cpu < CpuCount; cpu += 1) {
           cpus.push({
             cpu,
-            active: cpuActive[cpu]!,
-            mask: cpuMask[cpu]!,
-            nest: cpuNest[cpu]!,
-            maxNest: cpuMaxNest[cpu]!,
-            delivered: cpuDelivered[cpu]!,
-            completed: cpuCompleted[cpu]!,
-            eoi: cpuEoi[cpu]!,
-            lastLine: cpuLastLine[cpu]!,
-            lastVector: cpuLastVector[cpu]!,
+            active: checkedEntry(cpuActive[cpu]),
+            mask: checkedEntry(cpuMask[cpu]),
+            nest: checkedEntry(cpuNest[cpu]),
+            maxNest: checkedEntry(cpuMaxNest[cpu]),
+            delivered: checkedEntry(cpuDelivered[cpu]),
+            completed: checkedEntry(cpuCompleted[cpu]),
+            eoi: checkedEntry(cpuEoi[cpu]),
+            lastLine: checkedEntry(cpuLastLine[cpu]),
+            lastVector: checkedEntry(cpuLastVector[cpu]),
           });
         }
         return { controller: controller.snapshot(), cpus };
@@ -640,7 +642,7 @@ export namespace ZerOS {
           }
         }
         const current = controller.lineState(line);
-        if (current === null || !current.registered) {
+        if (current?.registered !== true) {
           return { ok: false, code: "NOT_REGISTERED" };
         }
         /* (2) 已经是目标电平就停下。解码和挑选都不在这里做。 */
@@ -803,9 +805,9 @@ export namespace ZerOS {
               ok: false,
               code: "TIMEOUT",
               line,
-              delivered: cpuDelivered[cpu]!,
-              completed: cpuCompleted[cpu]!,
-              eoi: cpuEoi[cpu]!,
+              delivered: checkedEntry(cpuDelivered[cpu]),
+              completed: checkedEntry(cpuCompleted[cpu]),
+              eoi: checkedEntry(cpuEoi[cpu]),
             };
           }
           controller.lowerLine(line);
@@ -820,9 +822,9 @@ export namespace ZerOS {
           ok: true,
           code: "OK",
           line,
-          delivered: cpuDelivered[cpu]!,
-          completed: cpuCompleted[cpu]!,
-          eoi: cpuEoi[cpu]!,
+          delivered: checkedEntry(cpuDelivered[cpu]),
+          completed: checkedEntry(cpuCompleted[cpu]),
+          eoi: checkedEntry(cpuEoi[cpu]),
           woken: irqWait.snapshot().woken - wokenBefore,
         };
       }
@@ -1115,12 +1117,12 @@ export namespace ZerOS {
               : Math.min(latencies.length - 1, Math.max(0, Math.ceil(0.99 * latencies.length) - 1));
             const latency = latencies.length === 0 ? null : {
               n: latencies.length,
-              min: latencies[0]!,
+              min: checkedEntry(latencies[0]),
               median: latencies.length % 2 === 0
-                ? (latencies[middle - 1]! + latencies[middle]!) / 2
-                : latencies[middle]!,
-              p99: latencies[p99Index]!,
-              max: latencies[latencies.length - 1]!,
+                ? (checkedEntry(latencies[middle - 1]) + checkedEntry(latencies[middle])) / 2
+                : checkedEntry(latencies[middle]),
+              p99: checkedEntry(latencies[p99Index]),
+              max: checkedEntry(latencies[latencies.length - 1]),
             };
             return {
               ok: woken === count && missed === 0,
@@ -1268,11 +1270,11 @@ export namespace ZerOS {
             roundMs.sort((left, right) => left - right);
             const middle = Math.floor(roundMs.length / 2);
             const latency = roundMs.length === 0 ? null : {
-              min: roundMs[0]!,
+              min: checkedEntry(roundMs[0]),
               median: roundMs.length % 2 === 0
-                ? (roundMs[middle - 1]! + roundMs[middle]!) / 2
-                : roundMs[middle]!,
-              max: roundMs[roundMs.length - 1]!,
+                ? (checkedEntry(roundMs[middle - 1]) + checkedEntry(roundMs[middle])) / 2
+                : checkedEntry(roundMs[middle]),
+              max: checkedEntry(roundMs[roundMs.length - 1]),
             };
             return {
               ok: woken === total && missed === 0,

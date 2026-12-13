@@ -1,0 +1,45 @@
+/* 只有 main。监听端只调用 stream::accept 和 stream::shut。
+   不调用 stream::read、stream::write、stream::refuse。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是 stream::accept(18768)，第二个是 stream::accept(18776)，
+   第三个是 stream::shut(0)，第四个是 stream::shut(1)。
+   先接受 18768。交回之后这条还不关，再接受 18776。
+   第二条的槽号由 tcpAlloc 从 0 起找还没占用的连接。0 还占着时，下一只空槽是 1。
+   然后才 stream::shut(0)、stream::shut(1)。四次都做完，四个结果字都留下。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long FirstPort = 18768L;
+const long SecondPort = 18776L;
+const long AcceptWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 128L) = second;
+  long shutFirst = stream::shut(0L);
+  *(long*)(Scratch + 192L) = shutFirst;
+  long shutSecond = stream::shut(1L);
+  *(long*)(Scratch + 256L) = shutSecond;
+  if (first != 0L) {
+    return 1;
+  }
+  if (second != 1L) {
+    return 2;
+  }
+  if (shutFirst != 0L) {
+    return 3;
+  }
+  if (shutSecond != 0L) {
+    return 4;
+  }
+  return 0;
+}

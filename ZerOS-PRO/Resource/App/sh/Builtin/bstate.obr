@@ -15,7 +15,7 @@
    +271360 OPTARG 文字；+271872 名字输出暂存。整块 bsSpan()。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
+import obr.sys.oct;
 import bcore;
 import bstate;
 
@@ -28,31 +28,31 @@ deRfun bsSpan(): long {
 deRfun bsInit(long bs): void {
   long at = 0L;
   while (at < 1024L) {
-    memory::store64(0L, bs + at);
+    obr::oct::le64(bs + at, 0L);
     at = at + 64L;
   }
-  memory::store64(18L, bs + 64L);
-  memory::store64(1L, bs + 128L);
+  obr::oct::le64(bs + 64L, 18L);
+  obr::oct::le64(bs + 128L, 1L);
   /* getopts 的参数游标是 1 基（bcGetopts 按 argv+(游标-1)*640 取词）：
      初值必须是 1，落在 0 会取到参数表前一槽的垃圾长度，每次调用都判成
      无选项、变量写成 ? 且回 1。 */
-  memory::store64(1L, bs + 192L);
+  obr::oct::le64(bs + 192L, 1L);
   /* trap 表不看条数，32 格状态先清零。其余的表都按条数读写。 */
   long slot = 0L;
   while (slot < 32L) {
-    memory::store64(0L, bs + 153600L + slot * 2240L);
+    obr::oct::le64(bs + 153600L + slot * 2240L, 0L);
     slot = slot + 1L;
   }
 }
 
 
 deRfun bsOpt(long bs): long {
-  return memory::load64(bs);
+  return obr::oct::le64(bs);
 }
 
 
 deRfun bsOptOn(long bs, long mask): long {
-  if (memory::load64(bs) / mask % 2L == 1L) {
+  if (obr::oct::le64(bs) / mask % 2L == 1L) {
     return 1L;
   }
   return 0L;
@@ -60,87 +60,87 @@ deRfun bsOptOn(long bs, long mask): long {
 
 
 deRfun bsOptSet(long bs, long mask, long on): void {
-  long now = memory::load64(bs);
+  long now = obr::oct::le64(bs);
   if (on == 1L && now / mask % 2L == 0L) {
     now = now + mask;
   }
   if (on == 0L && now / mask % 2L == 1L) {
     now = now - mask;
   }
-  memory::store64(now, bs);
+  obr::oct::le64(bs, now);
 }
 
 
 deRfun bsUmask(long bs): long {
-  return memory::load64(bs + 64L);
+  return obr::oct::le64(bs + 64L);
 }
 
 
 deRfun bsUmaskSet(long bs, long value): void {
-  memory::store64(value % 512L, bs + 64L);
+  obr::oct::le64(bs + 64L, value % 512L);
 }
 
 
 deRfun bsWord(long bs, long at): long {
-  return memory::load64(bs + at);
+  return obr::oct::le64(bs + at);
 }
 
 
 deRfun bsWordSet(long bs, long at, long value): void {
-  memory::store64(value, bs + at);
+  obr::oct::le64(bs + at, value);
 }
 
 
 deRfun bsNestIn(long bs): long {
-  long now = memory::load64(bs + 320L);
+  long now = obr::oct::le64(bs + 320L);
   if (now >= 8L) {
     return 1L;
   }
-  memory::store64(now + 1L, bs + 320L);
+  obr::oct::le64(bs + 320L, now + 1L);
   return 0L;
 }
 
 
 deRfun bsNestOut(long bs): void {
-  long now = memory::load64(bs + 320L);
+  long now = obr::oct::le64(bs + 320L);
   if (now > 0L) {
-    memory::store64(now - 1L, bs + 320L);
+    obr::oct::le64(bs + 320L, now - 1L);
   }
 }
 
 
 deRfun bsSource(long bs): long {
-  return memory::load64(bs + 384L);
+  return obr::oct::le64(bs + 384L);
 }
 
 
 deRfun bsSourceIn(long bs): void {
-  memory::store64(memory::load64(bs + 384L) + 1L, bs + 384L);
+  obr::oct::le64(bs + 384L, obr::oct::le64(bs + 384L) + 1L);
 }
 
 
 deRfun bsSourceOut(long bs): void {
-  long now = memory::load64(bs + 384L);
+  long now = obr::oct::le64(bs + 384L);
   if (now > 0L) {
-    memory::store64(now - 1L, bs + 384L);
+    obr::oct::le64(bs + 384L, now - 1L);
   }
 }
 
 
 deRfun bsReturnHit(long bs): long {
-  return memory::load64(bs + 448L);
+  return obr::oct::le64(bs + 448L);
 }
 
 
 deRfun bsReturnSet(long bs, long code): void {
-  memory::store64(1L, bs + 448L);
-  memory::store64(code, bs + 512L);
+  obr::oct::le64(bs + 448L, 1L);
+  obr::oct::le64(bs + 512L, code);
 }
 
 
 deRfun bsReturnTake(long bs): long {
-  memory::store64(0L, bs + 448L);
-  return memory::load64(bs + 512L);
+  obr::oct::le64(bs + 448L, 0L);
+  return obr::oct::le64(bs + 512L);
 }
 
 
@@ -157,7 +157,7 @@ deRfun bsNameAt(long bs): long {
 /* ---- alias 表：16 格，步长 3200 ---- */
 
 deRfun bsAliasCount(long bs): long {
-  return memory::load64(bs + 576L);
+  return obr::oct::le64(bs + 576L);
 }
 
 
@@ -167,12 +167,12 @@ deRfun bsAliasSlot(long bs, long index): long {
 
 
 deRfun bsAliasNameLen(long bs, long index): long {
-  return memory::load64(bsAliasSlot(bs, index));
+  return obr::oct::le64(bsAliasSlot(bs, index));
 }
 
 
 deRfun bsAliasValueLen(long bs, long index): long {
-  return memory::load64(bsAliasSlot(bs, index) + 64L);
+  return obr::oct::le64(bsAliasSlot(bs, index) + 64L);
 }
 
 
@@ -210,11 +210,11 @@ deRfun bsAliasSet(long bs, long name, long nameLen, long value, long valueLen): 
     if (index >= 16L) {
       return 1L;
     }
-    memory::store64(index + 1L, bs + 576L);
-    memory::store64(nameLen, bsAliasSlot(bs, index));
+    obr::oct::le64(bs + 576L, index + 1L);
+    obr::oct::le64(bsAliasSlot(bs, index), nameLen);
     bcCopy(name, bsAliasNameAt(bs, index), nameLen);
   }
-  memory::store64(valueLen, bsAliasSlot(bs, index) + 64L);
+  obr::oct::le64(bsAliasSlot(bs, index) + 64L, valueLen);
   if (valueLen > 0L) {
     bcCopy(value, bsAliasValueAt(bs, index), valueLen);
   }
@@ -233,7 +233,7 @@ deRfun bsAliasDel(long bs, long name, long nameLen): long {
     long to = bsAliasSlot(bs, index);
     bcCopy(from, to, 3200L / 8L);
   }
-  memory::store64(last, bs + 576L);
+  obr::oct::le64(bs + 576L, last);
   return 0L;
 }
 
@@ -241,7 +241,7 @@ deRfun bsAliasDel(long bs, long name, long nameLen): long {
 /* ---- readonly 表：32 格，步长 640 ---- */
 
 deRfun bsRoCount(long bs): long {
-  return memory::load64(bs + 640L);
+  return obr::oct::le64(bs + 640L);
 }
 
 
@@ -251,7 +251,7 @@ deRfun bsRoNameAt(long bs, long index): long {
 
 
 deRfun bsRoNameLen(long bs, long index): long {
-  return memory::load64(bs + 55296L + index * 640L);
+  return obr::oct::le64(bs + 55296L + index * 640L);
 }
 
 
@@ -279,9 +279,9 @@ deRfun bsRoAdd(long bs, long name, long nameLen): long {
   if (index >= 32L) {
     return 1L;
   }
-  memory::store64(nameLen, bs + 55296L + index * 640L);
+  obr::oct::le64(bs + 55296L + index * 640L, nameLen);
   bcCopy(name, bsRoNameAt(bs, index), nameLen);
-  memory::store64(index + 1L, bs + 640L);
+  obr::oct::le64(bs + 640L, index + 1L);
   return 0L;
 }
 
@@ -295,7 +295,7 @@ deRfun bsRoDel(long bs, long name, long nameLen): long {
       if (index != last) {
         bcCopy(bs + 55296L + last * 640L, bs + 55296L + index * 640L, 640L / 8L);
       }
-      memory::store64(last, bs + 640L);
+      obr::oct::le64(bs + 640L, last);
       return 0L;
     }
     index = index + 1L;
@@ -307,7 +307,7 @@ deRfun bsRoDel(long bs, long name, long nameLen): long {
 /* ---- hash 表：32 格，步长 1792 ---- */
 
 deRfun bsHashCount(long bs): long {
-  return memory::load64(bs + 704L);
+  return obr::oct::le64(bs + 704L);
 }
 
 
@@ -317,7 +317,7 @@ deRfun bsHashNameAt(long bs, long index): long {
 
 
 deRfun bsHashNameLen(long bs, long index): long {
-  return memory::load64(bs + 75776L + index * 1792L);
+  return obr::oct::le64(bs + 75776L + index * 1792L);
 }
 
 
@@ -327,7 +327,7 @@ deRfun bsHashPathAt(long bs, long index): long {
 
 
 deRfun bsHashPathLen(long bs, long index): long {
-  return memory::load64(bs + 75776L + index * 1792L + 64L);
+  return obr::oct::le64(bs + 75776L + index * 1792L + 64L);
 }
 
 
@@ -354,18 +354,18 @@ deRfun bsHashPut(long bs, long name, long nameLen, long path, long pathLen): lon
     if (index >= 32L) {
       return 1L;
     }
-    memory::store64(index + 1L, bs + 704L);
-    memory::store64(nameLen, bs + 75776L + index * 1792L);
+    obr::oct::le64(bs + 704L, index + 1L);
+    obr::oct::le64(bs + 75776L + index * 1792L, nameLen);
     bcCopy(name, bsHashNameAt(bs, index), nameLen);
   }
-  memory::store64(pathLen, bs + 75776L + index * 1792L + 64L);
+  obr::oct::le64(bs + 75776L + index * 1792L + 64L, pathLen);
   bcCopy(path, bsHashPathAt(bs, index), pathLen);
   return 0L;
 }
 
 
 deRfun bsHashReset(long bs): void {
-  memory::store64(0L, bs + 704L);
+  obr::oct::le64(bs + 704L, 0L);
 }
 
 
@@ -377,7 +377,7 @@ deRfun bsPosBase(long bs): long {
 
 
 deRfun bsPosCount(long bs): long {
-  return memory::load64(bs + 768L);
+  return obr::oct::le64(bs + 768L);
 }
 
 
@@ -387,12 +387,12 @@ deRfun bsPosAt(long bs, long index): long {
 
 
 deRfun bsPosLen(long bs, long index): long {
-  return memory::load64(bs + 133120L + index * 640L);
+  return obr::oct::le64(bs + 133120L + index * 640L);
 }
 
 
 deRfun bsPosClear(long bs): void {
-  memory::store64(0L, bs + 768L);
+  obr::oct::le64(bs + 768L, 0L);
 }
 
 
@@ -400,7 +400,7 @@ deRfun bsPosSet(long bs, long index, long addr, long len): long {
   if (index < 0L || index >= 16L || len < 0L || len > 64L) {
     return 1L;
   }
-  memory::store64(len, bs + 133120L + index * 640L);
+  obr::oct::le64(bs + 133120L + index * 640L, len);
   if (len > 0L) {
     bcCopy(addr, bsPosAt(bs, index), len);
   }
@@ -409,7 +409,7 @@ deRfun bsPosSet(long bs, long index, long addr, long len): long {
 
 
 deRfun bsPosKeep(long bs, long count): void {
-  memory::store64(count, bs + 768L);
+  obr::oct::le64(bs + 768L, count);
 }
 
 
@@ -424,7 +424,7 @@ deRfun bsPosShift(long bs, long n): long {
     bcCopy(bs + 133120L + (index + n) * 640L, bs + 133120L + index * 640L, 640L / 8L);
     index = index + 1L;
   }
-  memory::store64(count - n, bs + 768L);
+  obr::oct::le64(bs + 768L, count - n);
   return 0L;
 }
 
@@ -445,7 +445,7 @@ deRfun bsOptArgvPut(long bs, long index, long addr, long len): long {
   if (index < 0L || index >= 16L || len < 0L || len > 64L) {
     return 1L;
   }
-  memory::store64(len, bs + 143360L + index * 640L);
+  obr::oct::le64(bs + 143360L + index * 640L, len);
   if (len > 0L) {
     bcCopy(addr, bsOptArgvAt(bs, index), len);
   }
@@ -454,7 +454,7 @@ deRfun bsOptArgvPut(long bs, long index, long addr, long len): long {
 
 
 deRfun bsOptArgvLen(long bs, long index): long {
-  return memory::load64(bs + 143360L + index * 640L);
+  return obr::oct::le64(bs + 143360L + index * 640L);
 }
 
 
@@ -466,12 +466,12 @@ deRfun bsTrapSlot(long bs, long sig): long {
 
 
 deRfun bsTrapState(long bs, long sig): long {
-  return memory::load64(bsTrapSlot(bs, sig));
+  return obr::oct::le64(bsTrapSlot(bs, sig));
 }
 
 
 deRfun bsTrapActionLen(long bs, long sig): long {
-  return memory::load64(bsTrapSlot(bs, sig) + 64L);
+  return obr::oct::le64(bsTrapSlot(bs, sig) + 64L);
 }
 
 
@@ -484,8 +484,8 @@ deRfun bsTrapSet(long bs, long sig, long state, long action, long actionLen): lo
   if (sig < 0L || sig > 31L || actionLen < 0L || actionLen > 256L) {
     return 1L;
   }
-  memory::store64(state, bsTrapSlot(bs, sig));
-  memory::store64(actionLen, bsTrapSlot(bs, sig) + 64L);
+  obr::oct::le64(bsTrapSlot(bs, sig), state);
+  obr::oct::le64(bsTrapSlot(bs, sig) + 64L, actionLen);
   if (actionLen > 0L) {
     bcCopy(action, bsTrapActionAt(bs, sig), actionLen);
   }
@@ -496,7 +496,7 @@ deRfun bsTrapSet(long bs, long sig, long state, long action, long actionLen): lo
 /* ---- 同名护栏栈：8 格，步长 640。alias 展开时同名不再展开 ---- */
 
 deRfun bsGuardCount(long bs): long {
-  return memory::load64(bs + 896L);
+  return obr::oct::le64(bs + 896L);
 }
 
 
@@ -505,7 +505,7 @@ deRfun bsGuardHas(long bs, long name, long nameLen): long {
   long count = bsGuardCount(bs);
   while (index < count) {
     long slot = bs + 225280L + index * 640L;
-    if (bcSame(slot + 64L, memory::load64(slot), name, nameLen) == 1L) {
+    if (bcSame(slot + 64L, obr::oct::le64(slot), name, nameLen) == 1L) {
       return 1L;
     }
     index = index + 1L;
@@ -520,9 +520,9 @@ deRfun bsGuardPush(long bs, long name, long nameLen): long {
     return 1L;
   }
   long slot = bs + 225280L + count * 640L;
-  memory::store64(nameLen, slot);
+  obr::oct::le64(slot, nameLen);
   bcCopy(name, slot + 64L, nameLen);
-  memory::store64(count + 1L, bs + 896L);
+  obr::oct::le64(bs + 896L, count + 1L);
   return 0L;
 }
 
@@ -530,7 +530,7 @@ deRfun bsGuardPush(long bs, long name, long nameLen): long {
 deRfun bsGuardPop(long bs): void {
   long count = bsGuardCount(bs);
   if (count > 0L) {
-    memory::store64(count - 1L, bs + 896L);
+    obr::oct::le64(bs + 896L, count - 1L);
   }
 }
 
@@ -547,9 +547,9 @@ deRfun bsSaveKeep(long bs, long index, long name, long nameLen, long oldSet, lon
     return 1L;
   }
   long slot = bsSaveSlot(bs, index);
-  memory::store64(nameLen, slot);
-  memory::store64(oldLen, slot + 64L);
-  memory::store64(oldSet, slot + 128L);
+  obr::oct::le64(slot, nameLen);
+  obr::oct::le64(slot + 64L, oldLen);
+  obr::oct::le64(slot + 128L, oldSet);
   bcCopy(name, slot + 192L, nameLen);
   if (oldSet == 1L && oldLen > 0L) {
     bcCopy(old, slot + 768L, oldLen);
@@ -564,12 +564,12 @@ deRfun bsSaveNameAt(long bs, long index): long {
 
 
 deRfun bsSaveNameLen(long bs, long index): long {
-  return memory::load64(bsSaveSlot(bs, index));
+  return obr::oct::le64(bsSaveSlot(bs, index));
 }
 
 
 deRfun bsSaveSet(long bs, long index): long {
-  return memory::load64(bsSaveSlot(bs, index) + 128L);
+  return obr::oct::le64(bsSaveSlot(bs, index) + 128L);
 }
 
 
@@ -579,7 +579,7 @@ deRfun bsSaveValueAt(long bs, long index): long {
 
 
 deRfun bsSaveValueLen(long bs, long index): long {
-  return memory::load64(bsSaveSlot(bs, index) + 64L);
+  return obr::oct::le64(bsSaveSlot(bs, index) + 64L);
 }
 
 

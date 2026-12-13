@@ -1,0 +1,68 @@
+/* 一批输入先从系统调用窗复制出来，再解释；按键中途的 :write 也可以重用该窗。
+   UTF-8 跨 read 保持解码状态，单独的 Escape 不为探测方向键等待下次输入。 */
+import editor;
+import memory;
+import obr.proc.proc;
+
+deRfun special(int c, int n): int {
+  switch (c) {
+    case 65: return Up;
+    case 66: return Down;
+    case 67: return Right;
+    case 68: return Left;
+    case 70: return End;
+    case 72: return Home;
+    case 126:
+      switch (n) {
+        case 1: case 7: return Home;
+        case 2: return InsKey;
+        case 3: return DeleteKey;
+        case 4: case 8: return End;
+        case 5: return PageUp;
+        case 6: return PageDown;
+      }
+  }
+  return 0;
+}
+deRfun input(Vim* v): boolean {
+  static array[int] batch = new array[int](256);
+  if (obr::proc::read(v.home, 0L, 0L, 256L) != 0L) { return false; }
+  int n = (int)obr::proc::slot(v.home, 320L);
+  if (n < 1 || n > 256) { return false; }
+  long buf = obr::proc::bytes(v.home);
+  for (int i = 0; i < n; i++) { batch[i] = (int)memory::loadOctet(buf + i * 8L) & 255; }
+  for (int i = 0; i < n && !v.quit; i++) {
+    int b = batch[i];
+    if (v.utfNeed > 0) {
+      if (b >= 128 && b <= 191) {
+        v.utfCode = v.utfCode * 64 + b - 128;
+        v.utfNeed -= 1;
+        if (v.utfNeed == 0) {
+          int c = v.utfCode;
+          if (c < v.utfMin || (c >= 55296 && c <= 57343) || c / 65536 > 16) { c = 65533; }
+          feedKey(v, c);
+        }
+        continue;
+      }
+      v.utfNeed = 0;
+      feedKey(v, 65533);
+    }
+    if (b >= 194 && b <= 244) {
+      v.utfNeed = b < 224 ? 1 : (b < 240 ? 2 : 3);
+      v.utfMin = b < 224 ? 128 : (b < 240 ? 2048 : 65536);
+      v.utfCode = b % (b < 224 ? 32 : (b < 240 ? 16 : 8));
+      continue;
+    }
+    if (b == 27 && i + 2 < n && (batch[i + 1] == 91 || batch[i + 1] == 79)) {
+      int j = i + 2;
+      int num = 0;
+      while (j < n && digit(batch[j])) { num = num * 10 + batch[j] - 48; j++; }
+      if (j < n) {
+        int key = special(batch[j], num);
+        if (key != 0) { feedKey(v, key); i = j; continue; }
+      }
+    }
+    feedKey(v, b >= 128 ? 65533 : b);
+  }
+  return true;
+}

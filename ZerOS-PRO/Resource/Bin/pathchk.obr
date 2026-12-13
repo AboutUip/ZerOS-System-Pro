@@ -1,33 +1,78 @@
-/* POSIX.1-2017 pathchk（utilities/pathchk.html）。形式是 pathchk [-p] pathname...
-   -p 再按可移植上限检查：整条路径不超过 256 个八位组，每个分量不超过 14。
+/* POSIX.1-2017 pathchk（utilities/pathchk.html）。接受 -h、--help、-p、-P。一项一个参数，值不粘在旗标上。
+   -p 再按可移植上限和字符集检查：整条不超过 256，分量不超过 14，只留字母、数字、点、下划线、减号。
+   -P 拒绝以减号开头的分量。没有 pathconf，obr.fs、obr.proc、obr.stat 读不出文件系统的 NAME_MAX。
    本系统整条最长 8192，分量最长 512。空路径无效。八位组 0 无效。
    没有操作数写 pathchk: missing operand，退出 1。
    不认识的选项写 pathchk: invalid option，退出 1。
    -- 结束选项。第一个不是选项的参数也结束选项。
    某个路径无效写 pathchk: 路径: 原因 到描述符 2，继续后面的操作数，最终退出 1。
-   全部有效退出 0。状态经 obr::proc::exit 交出。 */
+   全部有效退出 0。标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
+}
+
+deRfun isOpt(string item): long {
+  int n = length(item);
+  if (n < 2) {
+    return 0L;
+  }
+  if ((long)item[0] != 45L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun lay(long home, string text, long* addr, long* len): long {
+  long n = obr::text::span(text);
+  if (n < 0L) {
+    return 0L;
+  }
+  if (n == 0L) {
+    *addr = 0L;
+    *len = 0L;
+    return 1L;
+  }
+  long buf = obr::proc::alloc(home, n * 8L);
+  if (buf == 0L) {
+    return 0L;
+  }
+  if (obr::text::encode(buf, n, text) != n) {
+    return 0L;
+  }
+  *addr = buf;
+  *len = n;
+  return 1L;
+}
+
+deRfun portableChar(long bit): long {
+  if (bit >= 48L && bit <= 57L) {
+    return 1L;
+  }
+  if (bit >= 65L && bit <= 90L) {
+    return 1L;
+  }
+  if (bit >= 97L && bit <= 122L) {
+    return 1L;
+  }
+  if (bit == 46L || bit == 95L || bit == 45L) {
+    return 1L;
+  }
+  return 0L;
 }
 
 deRfun writeSpan(long home, long addr, long count): void {
@@ -39,7 +84,7 @@ deRfun writeSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -56,12 +101,18 @@ deRfun complain(long home, long addr, long count, string why): void {
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: pathchk [-p] [-P] pathname...\n");
+  return finish(home, 0L);
+}
+
 /* 返回 0 有效，否则返回要写的诊断句（不含前缀路径）。 */
-deRfun checkOne(long addr, long count, long portable): long {
+deRfun checkOne(long addr, long count, long portable, long hyphen): long {
   if (count < 1L) {
     return 1L;
   }
@@ -88,6 +139,12 @@ deRfun checkOne(long addr, long count, long portable): long {
       compLen = 0L;
       index = index + 1L;
     } else {
+      if (compLen == 0L && hyphen == 1L && bit == 45L) {
+        return 6L;
+      }
+      if (portable == 1L && portableChar(bit) == 0L) {
+        return 5L;
+      }
       compLen = compLen + 1L;
       index = index + 1L;
     }
@@ -111,51 +168,72 @@ deRfun whyText(long code): string {
   if (code == 4L) {
     return "component name too long";
   }
+  if (code == 5L) {
+    return "not a portable pathname";
+  }
+  if (code == 6L) {
+    return "leading hyphen";
+  }
   return "invalid pathname";
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long portable = 0L;
-  long index = 1L;
-  long total = argc(home);
-  long ended = 0L;
-  while (index < total && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        if (u8(at + cursor * 8L) == 112L) {
-          portable = 1L;
-          cursor = cursor + 1L;
-        } else {
-          writeErr(home, "pathchk: invalid option\n");
-          return finish(home, 1L);
-        }
+  long hyphen = 0L;
+  int index = 1;
+  int total = length(args);
+  int ended = 0;
+  while (index < total && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (isOpt(item) == 1L) {
+      if (item == "-p") {
+        portable = 1L;
+        index = index + 1;
+      } else if (item == "-P") {
+        hyphen = 1L;
+        index = index + 1;
+      } else {
+        writeErr(home, "pathchk: invalid option\n");
+        return finish(home, 1L);
       }
-      index = index + 1L;
     } else {
-      ended = 1L;
+      ended = 1;
     }
   }
-  if (index >= total) {
+  int nameSlots = total - index;
+  array[string] names = new array[string](nameSlots);
+  int nameAt = 0;
+  while (nameAt < nameSlots) {
+    names[nameAt] = args[index + nameAt];
+    nameAt = nameAt + 1;
+  }
+  int nameCount = length(names);
+  if (nameCount == 0) {
     writeErr(home, "pathchk: missing operand\n");
     return finish(home, 1L);
   }
   long failed = 0L;
-  while (index < total) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    long code = checkOne(at, len, portable);
-    if (code != 0L) {
-      complain(home, at, len, whyText(code));
+  int cursor = 0;
+  while (cursor < nameCount) {
+    long at = 0L;
+    long len = 0L;
+    if (lay(home, names[cursor], &at, &len) == 0L) {
+      writeErr(home, "pathchk: invalid pathname\n");
       failed = 1L;
+    } else {
+      long code = checkOne(at, len, portable, hyphen);
+      if (code != 0L) {
+        complain(home, at, len, whyText(code));
+        failed = 1L;
+      }
     }
-    index = index + 1L;
+    cursor = cursor + 1;
   }
   if (failed == 1L) {
     return finish(home, 1L);

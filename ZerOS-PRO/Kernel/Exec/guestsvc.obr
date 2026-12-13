@@ -1,0 +1,314 @@
+/* obr.proc 的文件和窗口适配。路径、进程控制、等待、画面分别由对应子系统处理。
+   服务 10 建客根上的一层目录。
+   打开 /dev/null 的写端不截断设备节点，直接挂到节点 9：写由 fdWriteUser 丢掉，读交回 0。 */
+import guestsvc;
+import board;
+import proc;
+import fd;
+import vfs;
+import memory;
+import guestdir;
+import gueststat;
+import nasfd;
+import opens;
+import sysshow;
+import syscall;
+import audit;
+import vm;
+import charge;
+import obr.text.text;
+import obr.sys.nas;
+
+deRfun guestHome(long caller): long {
+  long home = query(1L, 8L, caller);
+  if (home == 0L) {
+    home = 1048576L + caller * 268435456L;
+  }
+  return home;
+}
+
+deRfun guestHeaps(): array[long] {
+  static array[long] bump = new array[long](513);
+  return bump;
+}
+
+deRfun guestReset(long pid): void {
+  guestHeaps()[pid] = 0L;
+}
+
+deRfun guestOctet(long addr): long {
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* 壳打开的是 /dev/con。八个八位组对上才换成控制台节点。 */
+deRfun guestIsCon(long home, long len): long {
+  if (len != 8L) {
+    return 0L;
+  }
+  long at = home + 16448L;
+  if (guestOctet(at) != 47L) {
+    return 0L;
+  }
+  if (guestOctet(at + 8L) != 100L || guestOctet(at + 16L) != 101L || guestOctet(at + 24L) != 118L) {
+    return 0L;
+  }
+  if (guestOctet(at + 32L) != 47L || guestOctet(at + 40L) != 99L || guestOctet(at + 48L) != 111L || guestOctet(at + 56L) != 110L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun guestAlloc(long caller): long {
+  long home = guestHome(caller);
+  long size = memory::load64(home);
+  if (size < 1L || size > 16777216L) {
+    return 0L;
+  }
+  long aligned = size;
+  if (aligned % 64L != 0L) {
+    aligned = aligned + 64L - aligned % 64L;
+  }
+  long pid = procByCore(caller);
+  long bump = guestHeaps()[pid];
+  if (bump < home + 16777216L) {
+    bump = home + 16777216L;
+  }
+  /* 载荷前两个字是已发布的分配头，print/io 据此确认缓冲仍然属于本进程。
+     返回地址和下一块起点都按字对齐，不允许越过实际 bound。 */
+  long payload = bump + 128L;
+  if (payload + aligned > home + query(1L, 9L, caller)) {
+    return 0L;
+  }
+  memory::store64(aligned, bump);
+  memory::store64(-1L, bump + 64L);
+  guestHeaps()[pid] = payload + aligned;
+  return payload;
+}
+
+deRfun guestTable(long caller): long {
+  long pid = procByCore(caller);
+  if (pid < 1L) {
+    return -3L;
+  }
+  procSetCurrent(pid);
+  return procFdTable(pid);
+}
+
+deRfun guestOpen(long caller): long {
+  long table = guestTable(caller);
+  if (table < 0L) {
+    return table;
+  }
+  long home = guestHome(caller);
+  long len = memory::load64(home + 16384L);
+  if (len < 1L || len > 512L) {
+    return -2L;
+  }
+  long flags = memory::load64(home + 128L);
+  long fd = -2L;
+  if (guestIsCon(home, len) == 1L) {
+    if (procCtty(procCurrentPid()) != 11L) { return -6L; }
+    fd = fdOpenNode(table, 11L, flags);
+    if (fd >= 0L) {
+      auditAppend(procCurrentPid(), 4L, 11L, flags, fd);
+    }
+  } else {
+    long path = guestPath(home);
+    if (path < 0L) { return 13L; }
+    long node = vfsResolveUser(procCwd(procCurrentPid()), path);
+    long special = 0L;
+    if (node >= 0L) {
+      long kind = vfsKind(node);
+      /* 目录、设备和伪终端仍用节点表。普通文件改走客根，占位字符串不再占这个名字。 */
+      if (kind == 1L || kind == 3L || kind == 4L || kind == 5L || kind == 6L || kind == 7L) {
+        special = 1L;
+      }
+    }
+    if (node == 9L && (flags == 1L || flags == 3L)) {
+      /* /dev/null 的写打开不能走截断：vfsTruncate 只认普通文件，设备节点会回 -13。
+         直接挂到节点 9，写由 fdWriteUser 丢掉，读由 fdReadUser 交回 0。 */
+      long pid = procCurrentPid();
+      if (vfsPermit(9L, procEuid(pid), procEgid(pid), procCapsEffective(pid), 2L) != 0L) {
+        fd = -13L;
+      } else {
+        fd = fdOpenNode(table, 9L, flags);
+        if (fd >= 0L) {
+          auditAppend(pid, 4L, 9L, flags, fd);
+        }
+      }
+    } else if (special == 1L) {
+      fd = syscallDispatch(SyscallNo::Open, path, flags, 0L, 0L, 0L, 0L);
+    } else {
+      fd = nasfdOpen(table, path, flags, node);
+    }
+  }
+  if (fd < 0L) {
+    return fd;
+  }
+  memory::store64(fd, home + 192L);
+  return 0L;
+}
+
+deRfun guestDup2(long caller): long {
+  long table = guestTable(caller);
+  if (table < 0L) {
+    return table;
+  }
+  long home = guestHome(caller);
+  long opened = fdDup2(table, memory::load64(home + 128L), memory::load64(home + 192L));
+  if (opened < 0L) {
+    return opened;
+  }
+  return 0L;
+}
+
+deRfun guestClose(long caller): long {
+  long table = guestTable(caller);
+  if (table < 0L) {
+    return table;
+  }
+  return fdClose(table, memory::load64(guestHome(caller) + 128L));
+}
+
+deRfun guestWrite(long caller): long {
+  long table = guestTable(caller);
+  if (table < 0L) {
+    return table;
+  }
+  long home = guestHome(caller);
+  long offset = memory::load64(home + 192L);
+  long count = memory::load64(home + 256L);
+  if (offset < 0L || count < 0L || count > 262144L) {
+    return -22L;
+  }
+  /* offset 是流的位置；print 和 shell 每次都把新数据放到缓冲起点。 */
+  long wrote = fdWriteUser(table, memory::load64(home + 128L), home / 8L + 16384L, count);
+  if (wrote < 0L) {
+    return wrote;
+  }
+  memory::store64(wrote, home + 320L);
+  return 0L;
+}
+
+deRfun guestRead(long caller): long {
+  long table = guestTable(caller);
+  if (table < 0L) {
+    return table;
+  }
+  long home = guestHome(caller);
+  long offset = memory::load64(home + 192L);
+  long count = memory::load64(home + 256L);
+  if (offset < 0L || count < 0L || count > 262144L) {
+    return -22L;
+  }
+  long got = fdReadUser(table, memory::load64(home + 128L), home / 8L + 16384L, count);
+  if (got < 0L) {
+    return got;
+  }
+  memory::store64(got, home + 320L);
+  return 0L;
+}
+
+deRfun guestCwd(long caller): long {
+  long home = guestHome(caller);
+  string cwd = vfsPathOf(procCwd(procCurrentPid()));
+  long len = obr::text::encode(home + 131072L, 512L, cwd);
+  if (len < 1L) { return -34L; }
+  memory::store64(len, home + 256L);
+  return 0L;
+}
+
+deRfun guestSvc(long caller, long service): long {
+  long home = guestHome(caller);
+  long pid = procByCore(caller);
+  if (pid < 1L || home <= 0L) { return -3L; }
+  procSetCurrent(pid);
+  if (service == 2L) {
+    return guestAlloc(caller);
+  }
+  if (service == 4L) { return guestStat(home); }
+  if (service == 9L) { return guestReaddir(home); }
+  if (service == 34L) { return guestList(home); }
+  if (service == 20L) {
+    long reading = 0L;
+    long writing = 0L;
+    long result = fdPipe(procFdTable(pid), &reading, &writing);
+    if (result < 0L) { return result; }
+    memory::store64(reading, home + 128L);
+    memory::store64(writing, home + 192L);
+    return 0L;
+  }
+  if (service == 24L) {
+    long copied = fdDup(procFdTable(pid), memory::load64(home + 128L));
+    if (copied < 0L) { return copied; }
+    memory::store64(copied, home + 192L);
+    return 0L;
+  }
+  if (service == 5L) {
+    return guestOpen(caller);
+  }
+  if (service == 6L) {
+    return guestClose(caller);
+  }
+  if (service == 7L) {
+    return guestRead(caller);
+  }
+  if (service == 8L) {
+    return guestWrite(caller);
+  }
+  if (service == 25L) {
+    return guestDup2(caller);
+  }
+  if (service == 29L) {
+    return guestCwd(caller);
+  }
+  if (service == 10L) {
+    return nasfdMkdir(home);
+  }
+  if (service == 11L) {
+    return nasfdUnlink(home);
+  }
+  if (service == 31L) {
+    return nasfdUtime(home);
+  }
+  if (service == 35L || service == 36L) {
+    return 0L;
+  }
+  if (service == 168L) {
+    return sysshowFill(home);
+  }
+  if (service == 169L) {
+    return opensFill(home);
+  }
+  if (service == 167L) {
+    long used = 0L;
+    long avail = 0L;
+    long status = obr::nas::space(&used, &avail);
+    if (status != 0L) {
+      return -5L;
+    }
+    memory::store64(used, home + 128L);
+    memory::store64(avail, home + 192L);
+    return 0L;
+  }
+  if (service == 65L) {
+    return guestHome(caller);
+  }
+  /* 服务 156。总页数和空闲页写在字节区开头两个字。页大小是 4096。
+     空闲页去掉已经 bound 的窗口。分配器自己的计数不含这些窗口。 */
+  if (service == 156L) {
+    long totalPages = vmTotalPages();
+    long freePages = totalPages - chargePages();
+    if (freePages < 0L) {
+      freePages = 0L;
+    }
+    memory::store64(totalPages, home + 131072L);
+    memory::store64(freePages, home + 131072L + 64L);
+    return 0L;
+  }
+  return -38L;
+}

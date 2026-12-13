@@ -33,7 +33,11 @@ void Generator::frameBase() {
   }
 
 void Generator::emitLea(int dest, int base, long long bits) {
-    if (bits < -2147483648LL || bits > 2147483647LL) {
+    // 字段赋值会原地形成 r0 = r0 + offset。链接映像的 lea 被展开成
+    // place dest, offset; add dest, base, dest，同寄存器时第一条就覆盖了基址。
+    // r5 是地址生成专用的临时寄存器，在生成阶段选它，不劫持手写 ZAP 的寄存器。
+    if (dest == base || bits < -2147483648LL || bits > 2147483647LL) {
+      if (base == 5) fail("地址计算不能覆盖临时基址 r5");
       emit("place r5, " + std::to_string(bits));
       emit("add r" + std::to_string(dest) + ", r" + std::to_string(base) + ", r5");
       return;
@@ -76,6 +80,23 @@ void Generator::emitLoad(TypeKind type, bool volatileAccess, int dest) {
     else emit(std::string(head) + "64 " + reg);
   }
 
+/* 手写 ZAP 里的 0 号核心帧指针字按当前布局改写。
+   -pie 的帧在用户窗口，-slot 的帧在该核心槽上。原样留下 70729728 时，
+   用户程序装入后会读到窗口里另一处，字段运算不再返回。 */
+std::string frameWord(const std::string& line) {
+  const std::string anchor = std::to_string(obr::layout::kFrameAtBits);
+  if (line.size() <= anchor.size() || line.compare(line.size() - anchor.size(), anchor.size(), anchor) != 0) {
+    return line;
+  }
+  const std::size_t space = line.rfind(' ');
+  if (space == std::string::npos || space + 1 + anchor.size() != line.size()) return line;
+  const std::size_t headEnd = line.find(' ');
+  if (headEnd == std::string::npos) return line;
+  const std::string head = line.substr(0, headEnd);
+  if (head != "load.64" && head != "store.64") return line;
+  return line.substr(0, space + 1) + std::to_string(kFrame);
+}
+
 void Generator::emitZap(const std::string& body, int startLine) {
     const int saved = site_.line;
     int current = startLine;
@@ -89,7 +110,7 @@ void Generator::emitZap(const std::string& body, int startLine) {
       else if (trim > 0) line = line.substr(trim);
       if (!line.empty()) {
         if (current > 0) site_.line = current;
-        emit(line);
+        emit(frameWord(line));
       }
       const bool broke = end < body.size();
       index = broke ? end + 1 : end;

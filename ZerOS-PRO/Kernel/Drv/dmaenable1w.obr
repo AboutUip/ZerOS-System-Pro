@@ -1,0 +1,40 @@
+/* 只写队列 1 的 DMA_ENABLE。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4160 不写。
+   对得上时只对字节偏移 4160 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4160 是 0x1040。这是使能字，不是状态字，也不是门铃。状态字在 4156。错误字在 4164。
+   环长度在 4140。门铃在 12288。
+   写下的低位是 1 时，设备会尝试装环。环长度原词仍是 0，最小合法值是 1，所以装环失败。
+   使能字仍是 0。错误字变成 1。
+   7 不会留下。0 是使能字。返回值仍是 Ok。
+   不读 4160。不写 4156。不写 4164。不写 4140。不写 12288。
+   不给使能字里的位起名字，也不给错误位起名字。
+   不先写合法环长度，不装环，不敲门铃。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaenable1w;
+
+/* 使能字是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   bits 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。7 会不会留下，由设备决定，这里不再读回来改返回值。 */
+private deRfun dmaenable1wPut(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long word = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)word;
+}
+
+/* (1) 身份不是 Ok 就关闭。4160 不写，也不再碰设备。
+   (2) 只对字节偏移 4160 写一次 32 位。写下的是 bits 的低 32 位。
+       不读 4160，不写 4156，不写 4164，不写 4140，也不写 12288。
+   (3) 返回 Ok。环长度还是 0 时 7 不会留在使能字里，也不拿来当这次的返回值。 */
+deRfun dmaenable1wWrite(long bits): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmaenable1wResult::Closed;
+  }
+  dmaenable1wPut((long)Dmaenable1wByte::Enable, bits);
+  return (long)Dmaenable1wResult::Ok;
+}

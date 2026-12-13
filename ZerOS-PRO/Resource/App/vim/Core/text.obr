@@ -1,0 +1,137 @@
+/* 标量字符串工具。越界读作为行界，不让空行、空命令触发运行时下标失败。 */
+import editor;
+import obr.text.text;
+
+/* 不混用服务 2 的 bump 和 Obr 堆。array 的元素不会随追加移动；
+   ref 取的是元素自己的位地址，保留数组引用到程序退出。 */
+deRfun slotAddress(ref long slot): long { return (long)&slot; }
+deRfun storage(long bits): long {
+  static list[array[long]] blocks = new list[array[long]]();
+  array[long] data = new array[long]((bits + 63L) / 64L);
+  blocks.push(data);
+  return slotAddress(data[0]);
+}
+deRfun clearChars(list[long] data): void {
+  while (length(data) > 0) { data.pop(); }
+}
+deRfun appendChars(list[long] data, string s): void {
+  for (char c in s) { data.push((long)c); }
+}
+deRfun collect(list[long] data): string {
+  static array[long] work = new array[long](256);
+  int n = length(data);
+  if (length(work) < n) { work = new array[long](n * 2); }
+  for (int i = 0; i < n; i++) { work[i] = data[i]; }
+  return obr::text::from(work, n);
+}
+
+deRfun low(int a, int b): int { return a < b ? a : b; }
+deRfun high(int a, int b): int { return a > b ? a : b; }
+deRfun clamp(int n, int a, int b): int { return high(a, low(n, b)); }
+deRfun code(string s, int i): int {
+  if (i < 0 || i >= length(s)) { return -1; }
+  return (int)s[i];
+}
+deRfun part(string s, int a, int b): string {
+  int n = length(s);
+  a = high(a, 0);
+  b = low(b, n);
+  if (b <= a) { return ""; }
+  if (a == 0 && b == n) { return s; }
+  return s.sub(a, b - a);
+}
+deRfun tail(string s, int a): string { return part(s, a, length(s)); }
+deRfun copies(string s, int n): string {
+  string result = "";
+  while (n > 0) {
+    if (n % 2 == 1) { result = result + s; }
+    n = n / 2;
+    if (n > 0) { s = s + s; }
+  }
+  return result;
+}
+deRfun number(int n): string {
+  if (n < 0) { return "-" + number(-n); }
+  string s = "";
+  while (n >= 10) {
+    s = (char)(48 + n % 10) + s;
+    n = n / 10;
+  }
+  return (char)(48 + n) + s;
+}
+deRfun decimal(string s, int i): int {
+  int value = 0;
+  while (digit(code(s, i))) {
+    value = low(999999, value * 10 + code(s, i) - 48);
+    i++;
+  }
+  return value;
+}
+deRfun digit(int c): boolean { return c >= 48 && c <= 57; }
+deRfun word(int c): boolean {
+  return digit(c) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128;
+}
+deRfun white(int c): boolean { return c == 32 || c == 9; }
+deRfun first(string s): int {
+  int i = 0;
+  while (white(code(s, i))) { i++; }
+  return i;
+}
+deRfun trim(string s): string {
+  int n = length(s);
+  while (white(code(s, n - 1))) { n--; }
+  return part(s, first(s), n);
+}
+deRfun lower(int c): int {
+  if ((c >= 65 && c <= 90) || (c >= 192 && c <= 222 && c != 215) || (c >= 1040 && c <= 1071)) { return c + 32; }
+  return c;
+}
+deRfun upper(int c): int {
+  if ((c >= 97 && c <= 122) || (c >= 224 && c <= 254 && c != 247) || (c >= 1072 && c <= 1103)) { return c - 32; }
+  return c;
+}
+deRfun indexOf(string s, int c, int start): int {
+  for (int i = high(start, 0); i < length(s); i++) {
+    if ((int)s[i] == c) { return i; }
+  }
+  return -1;
+}
+deRfun has(string s, int c): boolean { return indexOf(s, c, 0) >= 0; }
+deRfun splitText(string s, int separator): list[string] {
+  list[string] result = new list[string]();
+  int start = 0;
+  for (int i = 0; i <= length(s); i++) {
+    if (i == length(s) || (int)s[i] == separator) {
+      result.push(part(s, start, i));
+      start = i + 1;
+    }
+  }
+  return result;
+}
+deRfun tell(Vim* v, string message): void { v.message = message; v.error = false; }
+deRfun problem(Vim* v, string message): void { v.message = message; v.error = true; }
+
+/* 制表位从正文起算，不能把左侧行号或横向滚动量算进去。 */
+deRfun cellWidth(int c, int col, int ts): int {
+  if (c == 9) { return ts - col % ts; }
+  if ((c >= 4352 && c <= 4447) || (c >= 11904 && c <= 42191)
+      || (c >= 44032 && c <= 55203) || (c >= 63744 && c <= 64255)
+      || (c >= 65281 && c <= 65376) || (c >= 127744 && c <= 129791)
+      || (c >= 131072 && c <= 262141)) { return 2; }
+  return 1;
+}
+deRfun column(string s, int x, int ts): int {
+  int col = 0;
+  for (int i = 0; i < x && i < length(s); i++) { col += cellWidth(s[i], col, ts); }
+  return col;
+}
+deRfun columnIndex(string s, int goal, int ts): int {
+  int col = 0;
+  int i = 0;
+  while (i < length(s)) {
+    col += cellWidth(s[i], col, ts);
+    if (col > goal) { break; }
+    i++;
+  }
+  return i;
+}

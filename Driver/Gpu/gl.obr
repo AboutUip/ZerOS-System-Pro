@@ -211,6 +211,11 @@ deRfun gl::resize(long width, long height): long {
   return gpu::accel(39L, width, height, 0.0, 0.0);
 }
 
+/* 第三参数 1 且宽高为 0：页面看到之后按客户区再发一次真正的 resize。这里不换帧。 */
+deRfun gl::follow(): long {
+  return gpu::accel(39L, 0.0, 0.0, 1.0, 0.0);
+}
+
 deRfun gl::raster(long x, long y, long width, long height): long {
   long* kept = (long*)4224;
   long* current = (long*)5504;

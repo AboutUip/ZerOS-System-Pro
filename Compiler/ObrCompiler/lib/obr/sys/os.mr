@@ -1,0 +1,83 @@
+/* 内核用的处理器指令。没有函数体，调用处直接变成一条 ZAP。客程序的系统调用在 obr.proc.proc。 */
+namespace obr {
+namespace os {
+/* 请求坐座调度一颗已停止、并且已经装入程序的核心。 */
+deRfun schedule(long core): void;
+/* 本核心每一轮最多执行这么多条。0 表示直到 halt。 */
+deRfun slice(long count): void;
+/* 把整数放进目标核心的空保持位。 */
+deRfun pass(long core, long value): void;
+deRfun setTag(long core, long index): void;
+deRfun passTask(long core, long tag, long value): void;
+/* 取出本核心的保持位。取到返回 1，并把整数写进 value。空则返回 0。 */
+deRfun take(long* value): long;
+/* 把服务号交给监督核，停在下一条。回复写回返回值。 */
+deRfun svc(long service): long;
+/* 划定目标核心可访问的位元范围。监督核自己不受限制。 */
+deRfun bound(long core, long origin, long length): void;
+/* 当前核心成为监督核。 */
+deRfun gate(): void;
+/* 卸下另一颗已停止的核心。 */
+deRfun release(long core): void;
+/* 停在下一条，寄存器保留。 */
+deRfun yield(): void;
+/* 从 IRQ 帧返回；只给固定 trap 入口用。 */
+deRfun trapReturn(long frame): void;
+/* 允许宿主在指令边界投递 timer；stackTopBits 是 IRQ 栈顶位地址。 */
+deRfun trapArm(long stackTopBits): long;
+/* 停止宿主 timer 投递。 */
+deRfun trapDisarm(): void;
+/* 按 BSP 内存里的 AP record 启动一个停止的 AP。只给 gate 用。 */
+deRfun apBoot(long recordBits): long;
+/* start one AP by core + record. */
+deRfun apBootCore(long core, long recordBits): long;
+/* start an already installed AP without a guest record. */
+deRfun apBootDirect(long core): long;
+/* TVBR sysreg #0, K-only; base is a 35-bit bit address, 4 KiB aligned. */
+deRfun tvbrRead(): long;
+deRfun tvbrWrite(long baseBits): long;
+/* M2b: CPU-local IRQ operations. result, line; K-only. */
+deRfun irqMask(long line): long;
+deRfun irqUnmask(long line): long;
+deRfun irqEoi(long line): long;
+deRfun irqNesting(): long;
+/* wait table. K-only; the kernel owns waitq/schedSleep. */
+deRfun irqWaitGeneration(long cpu, long line): long;
+deRfun irqWaitActive(long cpu, long line): long;
+deRfun irqWaitArm(long cpu, long line, long taskId, long token, long generation): long;
+deRfun irqWaitCancel(long waiterId): long;
+deRfun irqWaitComplete(long cpu, long line): long;
+deRfun irqWaitTake(long cpu, long line): long;
+/* register a straight-line ZAP trap body (core, vector, text bit address, bytes). Gate only. */
+deRfun zapTrapLoad(long core, long vector, long address, long length): long;
+/* arm/disarm a target ZAP core timer. Gate only. */
+deRfun zapTrapArm(long core, long intervalMs): long;
+deRfun zapTrapDisarm(long core): long;
+/* one IPI to a target ZAP core. Gate only. */
+deRfun ipiSend(long core, long vector, long payload): long;
+/* host online mask. Gate only. */
+deRfun onlineMask(): long;
+/* target ZAP core trap stats. Gate only. */
+deRfun zapTrapStats(long core): long;
+/* 按毫秒等待。0 马上继续，最大 1000。等待时核心仍在执行。 */
+deRfun dwell(long milliseconds): void;
+/* 把扩展口上的句柄按页映射进线性位元。返回起始位地址。客核心不能调用。 */
+deRfun mmap(long port, long handle, long length): long;
+/* 卸下 mmap 返回的那一段。地址和长度必须与当时一致。 */
+deRfun munmap(long address, long length): void;
+/* 正在执行的核心编号。 */
+deRfun core(): long;
+/* 把一段程序映像装到另一颗已停止的核心。 */
+deRfun install(long core, long address, long length): void;
+/* 让一颗已停止的核心进入兼容任务。描述符 32 个八位组。全机同时一份。 */
+deRfun admit(long core, long address, long length): void;
+/* 设置另一颗核心的 Hz。 */
+deRfun hertz(long core, long hz): void;
+/* 把已停止核心抄进 0 至 7 号槽。槽里还有别人读不到的已写入八位组。 */
+deRfun capture(long core, long slot): void;
+/* 把槽放回已停止的核心，私有写入整份替换。不启动它。 */
+deRfun restore(long core, long slot): void;
+/* 把动态库接到已停止核心的指令末尾。返回第一个导出的指令编号。 */
+deRfun attach(long core, long address, long length): long;
+}
+}

@@ -1,12 +1,13 @@
 /* POSIX XCU 索引（Issue 7）无 atrm（Issue 7 只留 at/batch/crontab；任务批 3 要求实现）。
    形式：atrm job...
    删除 /var/spool/at/ 里的作业（job.N）。
+   -h 和 --help 把用法写到标准输出，然后退出 0。不把帮助当成作业号。
    缺 job 写 atrm: missing operand，退出 1；删不掉写 atrm: job: cannot remove，
    该作业算失败，最终退出 1。诊断英文 ASCII，描述符 2，前缀 atrm:。结束用服务 28。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import arg;
 import binutil;
 
@@ -24,6 +25,10 @@ deRfun main(): int {
     long len = argLen(home, index);
     if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
       ended = 1L;
+    } else if (ended == 0L && (spanSame(at, len, "-h") == 1L || spanSame(at, len, "--help") == 1L)) {
+      writeStr(home, 1L, "usage: atrm [-h|--help] job...\n");
+      writeStr(home, 1L, "-h, --help  print this help and exit\n");
+      return finish(home, 0L);
     } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
       writeErr(home, "atrm: invalid option\n");
       return finish(home, 1L);

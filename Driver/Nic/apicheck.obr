@@ -1,0 +1,87 @@
+/* 客程序：把调用方传入的密钥写入环境变量和文件，再读回来。
+   有密钥才向 Deepseek 的聊天接口发 POST。没有密钥时仍走一次 https::request，
+   但不编造密钥；连接或握手失败就停，失败码留在记录里。 */
+#VERSION 2
+import https;
+import memory;
+import obr.proc.proc;
+import obr.env.env;
+import obr.fs.file;
+
+const long LogAt = 2523136L;
+
+deRfun apiNote(long home, long slot, long value): void {
+  memory::store64(value, home + LogAt + slot * 64L);
+}
+
+deRfun apiPut(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    long scalar = (long)text[index];
+    if (scalar < 0L) {
+      scalar = scalar + 256L;
+    }
+    memory::storeOctet(scalar % 256L, base + index * 8L);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  long slot = 0L;
+  while (slot < 8L) {
+    apiNote(home, slot, 0L);
+    slot = slot + 1L;
+  }
+  string key = "";
+  if ((long)length(args) >= 2L) {
+    key = args[1L];
+  }
+  long envCode = 0L;
+  try {
+    obr::env::set("DEEPSEEK_API_KEY", key);
+  } catch (fail missed) {
+    envCode = missed.code;
+  }
+  apiNote(home, 0L, envCode);
+  long writeCode = 0L;
+  try {
+    obr::file::write("/deepseek.key", key);
+  } catch (fail missed) {
+    writeCode = missed.code;
+  }
+  apiNote(home, 1L, writeCode);
+  long readCode = 0L;
+  string back = "";
+  try {
+    back = obr::file::read("/deepseek.key");
+  } catch (fail missed) {
+    readCode = missed.code;
+  }
+  apiNote(home, 2L, readCode);
+  string used = key;
+  if (readCode == 0L) {
+    used = back;
+  }
+  long matched = 0L;
+  if (readCode == 0L && used == key) {
+    matched = 1L;
+  }
+  apiNote(home, 4L, (long)length(used));
+  apiNote(home, 6L, matched);
+  long real = 0L;
+  long code = 0L;
+  if ((long)length(used) > 0L) {
+    real = 1L;
+    string json = "{\"model\":\"deepseek-chat\",\"messages\":[{\"role\":\"user\",\"content\":\"ping\"}],\"stream\":false}";
+    long count = apiPut(home + 700000L, json);
+    code = https::request(home, "POST", "https://api.deepseek.com/chat/completions", "Authorization", used, home + 700000L, count, 8000L);
+  } else {
+    code = https::request(home, "POST", "https://api.deepseek.com/chat/completions", "", "", 0L, 0L, 8000L);
+  }
+  apiNote(home, 3L, code);
+  apiNote(home, 5L, real);
+  return (int)code;
+}

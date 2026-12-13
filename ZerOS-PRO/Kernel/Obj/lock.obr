@@ -3,7 +3,7 @@
 import lock;
 import slockdep;
 
-/* P2b-LOCK: product lockdep state lives in the 32 KiB LockSharedPage via
+/* product lockdep state lives in the 32 KiB LockSharedPage via
    slockdep.obr. The public lockdep API and LockClass enum are unchanged. */
 deRfun lockdepInit(): long {
   return sldSelfTest();

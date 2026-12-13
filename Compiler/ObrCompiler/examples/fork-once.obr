@@ -1,0 +1,77 @@
+/* 开发者派生一次，拿回子进程号。
+   第一次 once() 必须交回 7，而且不抛。交回 0 则这一次失败。
+   第二次 once() 必须交回 0，而且不抛。交回 7 则这一次失败。
+   第三次 once() 必须失败，收成 Full，号码 71。
+   第四次 once() 必须失败，收成 Denied，号码 -1。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.fork。四次调用按这个顺序。都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fork-once.obr examples/fork-once-host.obr lib/obr/proc/fork.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o fork-once
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/fork-once.obr lib/obr/proc/fork.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o fork-once-link */
+#VERSION 2
+import obr.proc.fork;
+
+deRfun main(): int {
+  /* 第一次必须是子进程号 7。0 不是这一次的结果。抛了也不是。 */
+  try {
+    long child = obr::fork::once();
+    if (child == 0L) {
+      return 1;
+    }
+    if (child != 7L) {
+      return 2;
+    }
+  } catch (fail unexpected) {
+    return 3;
+  }
+  /* 第二次必须是 0，而且不抛。7 不是这一次的结果。 */
+  try {
+    long child = obr::fork::once();
+    if (child == 7L) {
+      return 4;
+    }
+    if (child != 0L) {
+      return 5;
+    }
+  } catch (fail unexpected) {
+    return 6;
+  }
+  /* 第三次必须是 Full，号码 71。成功返回说明没有把 -23 收成失败。 */
+  try {
+    obr::fork::once();
+    return 7;
+  } catch (fail full) {
+    if (full.code != 71L) {
+      return 8;
+    }
+    var[obr::fork::Status] status = (obr::fork::Status)full.code;
+    if (status != obr::fork::Status::Full) {
+      return 9;
+    }
+  }
+  /* 第四次必须是 Denied，号码 -1。原来的负数不交出去。 */
+  try {
+    obr::fork::once();
+    return 10;
+  } catch (fail denied) {
+    if (denied.code != -1L) {
+      return 11;
+    }
+    var[obr::fork::Status] status = (obr::fork::Status)denied.code;
+    if (status != obr::fork::Status::Denied) {
+      return 12;
+    }
+  }
+  return 0;
+}

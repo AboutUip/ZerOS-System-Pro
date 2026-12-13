@@ -1,0 +1,36 @@
+/* 只写队列 1 的 DMA_STATUS。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4156 不写。
+   对得上时，只对字节偏移 4156 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4156 是 0x103C。队列 0 的寄存器组从 0x1000 起，组距是 0x24。队列号是 1，所以这一组从 0x1024 起。
+   DMA_STATUS 相对这一组是 0x18。
+   安静的队列不是忙。设备收下这次 32 位写，但这个字被忽略。
+   状态仍是 0，错误字也仍是 0。这里不给错误位起名字。
+   7 不会留下。0 是状态，不是失败，也不拿来当返回值。函数仍返回 Ok。
+   不读 4156。不写 4152。不写 4160。不写 12288。
+   用 volatile int*。不使用 64 位写。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。八位组间距用 DmaidMmio::Octet。
+   低 32 位用 DmaidWord::Mask 留下。不另写一个掩码。
+   不打开使能，不装环，不敲门铃。
+   返回值不看写完之后设备还剩什么。调用方要看状态和错误字，另走已经有的读口。
+   这一份不放进内核链接。不改 start.obr，也不改 dmastat1。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 状态字字节
+   3. 状态字写口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0。
+   Closed 与 DmaidResult::Closed 同是 -5。窗口关掉时状态字不写。 */
+enum Dmastat1wResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* 相对窗口起点的字节偏移。队列 1 的 DMA_STATUS 在 4156。
+   4152、4160、12288 不放进这张表。 */
+enum Dmastat1wByte: long {
+  Status = 4156
+}
+
+/* 窗口对上时写一次队列 1 的状态字，返回 Ok。窗口关掉时返回 Closed，不写。 */
+deRfun dmastat1wWrite(long bits): long;

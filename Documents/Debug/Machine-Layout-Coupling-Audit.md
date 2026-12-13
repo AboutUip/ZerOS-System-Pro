@@ -194,7 +194,7 @@ Layout.hpp ──> Peephole.cpp kBase（同一编译器的第二份）
            ├──> KernelWindow.ts（TS 第三份）
            ├──> CoreDispatch.ts（运行时第四份）
            ├──> CpuRuntime.ts（第五份）
-           └──> start.obr / task.obr / obr.nas.obr（内核/库第六、七份）
+           └──> start.obr / task.obr / obr.sys.nas.obr（内核/库第六、七份）
 ```
 
 ---
@@ -239,7 +239,7 @@ Layout.hpp ──> Peephole.cpp kBase（同一编译器的第二份）
 | `ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts:176-185,392-406` | 运行时缓存的帧/临时/栈/堆地址 |
 | `ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:3665-3666` | `kSp/kStack` 字面量 |
 | `ZerOS-PRO/Kernel/Init/start.obr:524` | 诊断服务的 `68173760` |
-| `Compiler/ObrCompiler/lib/obr.nas.obr:209` | 监督核槽尾公式 |
+| `Compiler/ObrCompiler/lib/obr/sys/nas.obr:209` | 监督核槽尾公式 |
 | `Compiler/ObrCompiler/src/codegen/Layout.hpp:43-53` | flat 布局，另一组地址 |
 
 - 触发：改 `kSp/kStack/kFrame/kStatic/kHeapPtr/kHeap/kUi` 或 flat 布局。
@@ -253,7 +253,7 @@ Layout.hpp ──> Peephole.cpp kBase（同一编译器的第二份）
 - `ZerOS-PRO/Kernel/Proc/task.obr:17-19`：`kSpan() = 137904128`
 - `KernelWindowCheck.ts:219`：同一个 `137904128`
 - `KernelWindow.ts:72-75`：`CompilerHeap + CompilerHeapBits`
-- `obr.nas.obr:209`：`... + 137904128L + ((268435456L - 137904128L) / 8L - 90176L) * 8L`
+- `obr.sys.nas.obr:209`：`... + 137904128L + ((268435456L - 137904128L) / 8L - 90176L) * 8L`
 - `exec.obr:12`：`(kSlot() - kSpan()) / 8L - 90176L`
 
 - 触发：改编译器堆大小、栈大小、或者监督核窗口跨度。
@@ -513,7 +513,7 @@ inline void applySlot(int slot) {
 - `Peephole.cpp` 的 `kBase[]` 改为读同一组常量；
 - `KernelWindow.ts` 改为生成文件或从生成文件 re-export；
 - `CoreDispatch.ts` / `CpuRuntime.ts` 的帧、临时槽、栈、堆地址改为 import 生成值；
-- `task.obr`、`pool.obr`、`window.obr`、`exec.obr`、`console.obr`、`obr.nas.obr`
+- `task.obr`、`pool.obr`、`window.obr`、`exec.obr`、`console.obr`、`obr.sys.nas.obr`
   用生成标记块：
 
   ```obr
@@ -623,7 +623,7 @@ Phase 0 现在就能做；Phase 1/2 是“根治耦合”；Phase 3/4 与已有�
 - `ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts:171-185,389-406,5234-5281`
 - `ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts:3658-3666`
 - `ZerOS-PRO/Kernel/Init/start.obr:524`
-- `Compiler/ObrCompiler/lib/obr.nas.obr:206-210`
+- `Compiler/ObrCompiler/lib/obr/sys/nas.obr:206-210`
 
 ### 窗口 / 参数
 
@@ -664,7 +664,7 @@ Phase 0 现在就能做；Phase 1/2 是“根治耦合”；Phase 3/4 与已有�
    - `ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts`
    - `Compiler/ObrCompiler/src/codegen/Layout.generated.hpp`
    - `task.obr` 的 machine-layout / task-limit / slot-limit / task-stride / table-base 标记块
-   - `obr.nas.obr` 的 nas-hold、`font.obr` 的 font-base、`suite.obr` 的 suite-scratch
+   - `obr.sys.nas.obr` 的 nas-hold、`font.obr` 的 font-base、`suite.obr` 的 suite-scratch
 3. **地址空间与容量解耦**：
    - `LineBits = 2^AddressBits`，当前 32 位 = 4294967296，不再等于 `UnitCount × UnitSizeBytes × 8`；
    - `MapEndBits = RamBits - CompatTailBits`，随 RAM 派生；
@@ -676,7 +676,7 @@ Phase 0 现在就能做；Phase 1/2 是“根治耦合”；Phase 3/4 与已有�
 5. **兼容尾区单一表示**：`CompatTailBits = CompatSpaceBytes × 8`；
    `exec.obr:compatTail()` 改为调用生成的 `kCompatTail()`，旧值 `2432696320` 已消失。
 6. **编译器/运行时去重**：`Layout.hpp`、`Peephole.cpp`、`KernelWindow.ts`、
-   `CoreDispatch.ts`、`CpuRuntime.ts`、`task.obr`、`obr.nas.obr`、`console.obr`
+   `CoreDispatch.ts`、`CpuRuntime.ts`、`task.obr`、`obr.sys.nas.obr`、`console.obr`
    不再各自维护同一组地址。
 7. **自检修正**：`KernelWindowCheck` 不再用 `128×512 + 256×256 + 256×4096` 这套
    已经偏小的旧 VFS 算式；它改用生成的 `VfsEndBits` / `GridEndBits` / `AttrEndBits`，

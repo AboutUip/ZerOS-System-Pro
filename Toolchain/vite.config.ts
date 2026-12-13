@@ -115,10 +115,11 @@ function obrFirmwarePlugin(): Plugin {
         path.resolve(productRoot, "Boot/Keys.obr"),
         path.resolve(productRoot, "Boot/Splash.obr"),
         path.resolve(productRoot, "Boot/Panel.obr"),
+        path.resolve(productRoot, "Boot/SetupPanel.obr"),
         path.resolve(productRoot, "Boot/Clear.obr"),
         path.resolve(repoRoot, "Driver/Pointer/pointer.obr"),
-        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr.widget.obr"),
-        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr.nas.obr"),
+        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/draw/widget.obr"),
+        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/sys/nas.obr"),
         path.resolve(repoRoot, "Driver/Display/panel.obr"),
         gpuDriver,
       ],
@@ -132,8 +133,8 @@ function obrFirmwarePlugin(): Plugin {
     },
     {
       sources: [
-        path.resolve(productRoot, process.env.ZEROS_P2B8 === "1" ? "Boot/Load.p2b8.obr" : "Boot/Load.obr"),
-        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr.nas.obr"),
+        path.resolve(productRoot, "Boot/Load.obr"),
+        path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/sys/nas.obr"),
       ],
       output: path.resolve(outputDir, "Load"),
       exportName: "loadProgram",
@@ -246,7 +247,7 @@ function obrFirmwarePlugin(): Plugin {
     configureServer(server): void {
       compile();
       const watched = jobs.flatMap((job): readonly string[] => job.sources);
-      watched.push(path.resolve(gpuHeader, "gpu.mr"), path.resolve(driverHeader, "gl.mr"), path.resolve(boardHeader, "board.mr"), path.resolve(memoryHeader, "memory.mr"), path.resolve(productRoot, "Boot/firmware.mr"), path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr.widget.mr"));
+      watched.push(path.resolve(gpuHeader, "gpu.mr"), path.resolve(driverHeader, "gl.mr"), path.resolve(boardHeader, "board.mr"), path.resolve(memoryHeader, "memory.mr"), path.resolve(productRoot, "Boot/firmware.mr"), path.resolve(productRoot, "Boot/SetupPanel.mr"), path.resolve(repoRoot, "Driver/Display/panel.mr"), path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/widget.mr"));
       server.watcher.add(watched);
     },
     resolveId(id: string): string | null {

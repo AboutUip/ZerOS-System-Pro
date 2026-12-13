@@ -1,0 +1,590 @@
+/* 组 JSON-RPC 2.0，调用 https::request，再把 result 抄到调用者窗口。
+   不实现 TLS，不打开 TCP，也不解析一般的 SSE 事件流。
+   请求放在 requestAt，躲开 tcp 接收槽和 http 请求槽。
+   响应仍由 https 写在 ReplyAt。result 写在 resultAt，长度写在 resultLenAt。 */
+import mcp;
+import memory;
+
+deRfun octet(long base, long index): long {
+  return memory::loadOctet(base + index * 8L) & 255L;
+}
+
+deRfun putOctet(long dest, long index, long value): void {
+  memory::storeOctet(value & 255L, dest + index * 8L);
+}
+
+deRfun mcp::resultAt(long home): long {
+  /* 1048576。乘积不小于数据下限，不能收成一条 place。 */
+  return home + 65536L * 16L;
+}
+
+deRfun mcp::resultLenAt(long home): long {
+  /* 1114112。 */
+  return home + 65536L * 17L;
+}
+
+deRfun mcp::requestAt(long home): long {
+  /* 1179648。在结果长度字和 SSE 事件块之后，也不落进 589824 的接收槽。 */
+  return home + 65536L * 18L;
+}
+
+/* 一个标量的 UTF-8 长度。代理项和超出 U+10FFFF 的值返回 -1。 */
+deRfun scalarSize(long scalar): long {
+  if (scalar < 0L || scalar > 1114111L) {
+    return -1L;
+  }
+  if (scalar >= 55296L && scalar <= 57343L) {
+    return -1L;
+  }
+  if (scalar < 128L) {
+    return 1L;
+  }
+  if (scalar < 2048L) {
+    return 2L;
+  }
+  if (scalar < 65536L) {
+    return 3L;
+  }
+  return 4L;
+}
+
+/* 先数完再写。放不下或标量不合法时 dest 保持原样。 */
+deRfun writeBody(long dest, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  long total = 0L;
+  while (index < count) {
+    long need = scalarSize((long)text[index]);
+    if (need < 1L) {
+      return -1L;
+    }
+    total = total + need;
+    index = index + 1L;
+  }
+  if (total > mcp::Room) {
+    return -2L;
+  }
+  index = 0L;
+  long at = 0L;
+  while (index < count) {
+    long scalar = (long)text[index];
+    long need = scalarSize(scalar);
+    if (need == 1L) {
+      putOctet(dest, at, scalar);
+    }
+    if (need == 2L) {
+      putOctet(dest, at, scalar / 64L + 192L);
+      putOctet(dest, at + 1L, scalar % 64L + 128L);
+    }
+    if (need == 3L) {
+      putOctet(dest, at, scalar / 4096L + 224L);
+      putOctet(dest, at + 1L, (scalar / 64L) % 64L + 128L);
+      putOctet(dest, at + 2L, scalar % 64L + 128L);
+    }
+    if (need == 4L) {
+      putOctet(dest, at, scalar / 262144L + 240L);
+      putOctet(dest, at + 1L, (scalar / 4096L) % 64L + 128L);
+      putOctet(dest, at + 2L, (scalar / 64L) % 64L + 128L);
+      putOctet(dest, at + 3L, scalar % 64L + 128L);
+    }
+    at = at + need;
+    index = index + 1L;
+  }
+  return at;
+}
+
+deRfun nameOk(string name): long {
+  long count = (long)length(name);
+  if (count < 1L || count > mcp::Room) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)name[index];
+    if (ch < 32L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 引号和反斜杠按 JSON 字符串转义。其余标量原样留下，写正文时再编成 UTF-8。 */
+deRfun escapeName(string name): string {
+  string out = "";
+  long count = (long)length(name);
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)name[index];
+    if (ch == 34L || ch == 92L) {
+      out = out + (char)92;
+    }
+    out = out + name[index];
+    index = index + 1L;
+  }
+  return out;
+}
+
+deRfun spaceChar(long ch): long {
+  if (ch == 32L || ch == 9L || ch == 10L || ch == 13L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* arguments 必须是一个 JSON 对象，并且吃完整个字符串。原始控制字符不能出现在字符串里。 */
+deRfun objectOk(string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count && spaceChar((long)text[index]) == 1L) {
+    index = index + 1L;
+  }
+  if (index >= count || (long)text[index] != 123L) {
+    return 0L;
+  }
+  long depth = 0L;
+  long inString = 0L;
+  long escaped = 0L;
+  while (index < count) {
+    long ch = (long)text[index];
+    if (inString == 1L) {
+      if (escaped == 1L) {
+        escaped = 0L;
+      } else if (ch == 92L) {
+        escaped = 1L;
+      } else if (ch == 34L) {
+        inString = 0L;
+      } else if (ch < 32L) {
+        return 0L;
+      }
+      index = index + 1L;
+    } else if (ch == 34L) {
+      inString = 1L;
+      index = index + 1L;
+    } else if (ch < 32L && spaceChar(ch) == 0L) {
+      return 0L;
+    } else if (ch == 123L || ch == 91L) {
+      depth = depth + 1L;
+      index = index + 1L;
+    } else if (ch == 125L || ch == 93L) {
+      if (depth == 1L && ch != 125L) {
+        return 0L;
+      }
+      depth = depth - 1L;
+      if (depth < 0L) {
+        return 0L;
+      }
+      index = index + 1L;
+      if (depth == 0L) {
+        while (index < count && spaceChar((long)text[index]) == 1L) {
+          index = index + 1L;
+        }
+        if (index != count) {
+          return 0L;
+        }
+        return 1L;
+      }
+    } else {
+      index = index + 1L;
+    }
+  }
+  return 0L;
+}
+
+deRfun mcp::packInitialize(long dest): long {
+  return writeBody(dest, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ZerOS\",\"version\":\"1\"}}}");
+}
+
+deRfun mcp::packToolsList(long dest): long {
+  return writeBody(dest, "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
+}
+
+deRfun mcp::packToolsCall(long dest, string name, string argsJson): long {
+  if (nameOk(name) == 0L) {
+    return -1L;
+  }
+  string args = "{}";
+  if ((long)length(argsJson) != 0L) {
+    if ((long)length(argsJson) > mcp::Room || objectOk(argsJson) == 0L) {
+      return -1L;
+    }
+    args = argsJson;
+  }
+  string body = "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"";
+  body = body + escapeName(name);
+  body = body + "\",\"arguments\":";
+  body = body + args;
+  body = body + "}}";
+  return writeBody(dest, body);
+}
+
+deRfun packNotify(long dest): long {
+  return writeBody(dest, "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}");
+}
+
+deRfun skipWs(long base, long count, long index): long {
+  while (index < count) {
+    if (spaceChar(octet(base, index)) == 0L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return index;
+}
+
+deRfun spanIs(long base, long from, long to, string text): long {
+  long count = (long)length(text);
+  if (to - from != count) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (octet(base, from + index) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun skipString(long base, long count, long index): long {
+  if (index < 0L || index >= count || octet(base, index) != 34L) {
+    return -1L;
+  }
+  index = index + 1L;
+  while (index < count) {
+    long ch = octet(base, index);
+    if (ch == 92L) {
+      if (index + 1L >= count) {
+        return -1L;
+      }
+      if (octet(base, index + 1L) == 117L) {
+        if (index + 5L >= count) {
+          return -1L;
+        }
+        index = index + 6L;
+      } else {
+        index = index + 2L;
+      }
+    } else if (ch == 34L) {
+      return index + 1L;
+    } else {
+      index = index + 1L;
+    }
+  }
+  return -1L;
+}
+
+/* 同一种括号才加减深度。另一种括号的边界不是这一层的结束，字符串里的括号先跳过。 */
+deRfun skipValue(long base, long count, long index): long {
+  if (index < 0L || index >= count) {
+    return -1L;
+  }
+  long ch = octet(base, index);
+  if (ch == 34L) {
+    return skipString(base, count, index);
+  }
+  if (ch == 123L || ch == 91L) {
+    long open = ch;
+    long close = 125L;
+    if (ch == 91L) {
+      close = 93L;
+    }
+    long depth = 1L;
+    index = index + 1L;
+    while (index < count && depth > 0L) {
+      long cur = octet(base, index);
+      if (cur == 34L) {
+        index = skipString(base, count, index);
+        if (index < 0L) {
+          return -1L;
+        }
+      } else {
+        if (cur == open) {
+          depth = depth + 1L;
+        }
+        if (cur == close) {
+          depth = depth - 1L;
+        }
+        index = index + 1L;
+      }
+    }
+    if (depth != 0L) {
+      return -1L;
+    }
+    return index;
+  }
+  if (ch == 116L || ch == 102L || ch == 110L || ch == 45L || (ch >= 48L && ch <= 57L)) {
+    while (index < count) {
+      long cur = octet(base, index);
+      long ok = 0L;
+      if (cur >= 48L && cur <= 57L) {
+        ok = 1L;
+      }
+      if (cur >= 65L && cur <= 90L) {
+        ok = 1L;
+      }
+      if (cur >= 97L && cur <= 122L) {
+        ok = 1L;
+      }
+      if (cur == 43L || cur == 45L || cur == 46L) {
+        ok = 1L;
+      }
+      if (ok == 0L) {
+        break;
+      }
+      index = index + 1L;
+    }
+    return index;
+  }
+  return -1L;
+}
+
+/* 顶层对象。成功时 *from 和 *to 是 result 值的半开区间，下标相对 base。 */
+deRfun readRpc(long base, long count, long* from, long* to): long {
+  long index = skipWs(base, count, 0L);
+  if (index >= count || octet(base, index) != 123L) {
+    return -5L;
+  }
+  index = index + 1L;
+  long needComma = 0L;
+  long closed = 0L;
+  long sawResult = 0L;
+  long sawError = 0L;
+  long resultFrom = 0L;
+  long resultTo = 0L;
+  while (index < count && closed == 0L) {
+    index = skipWs(base, count, index);
+    if (index >= count) {
+      return -5L;
+    }
+    long ch = octet(base, index);
+    if (ch == 125L) {
+      if (needComma == 1L) {
+        return -5L;
+      }
+      index = index + 1L;
+      closed = 1L;
+    } else if (ch != 34L) {
+      return -5L;
+    } else {
+      long keyFrom = index + 1L;
+      long afterKey = skipString(base, count, index);
+      if (afterKey < 0L) {
+        return -5L;
+      }
+      index = skipWs(base, count, afterKey);
+      if (index >= count || octet(base, index) != 58L) {
+        return -5L;
+      }
+      index = skipWs(base, count, index + 1L);
+      if (index >= count) {
+        return -5L;
+      }
+      long valueFrom = index;
+      long valueTo = skipValue(base, count, index);
+      if (valueTo < 0L) {
+        return -5L;
+      }
+      if (spanIs(base, keyFrom, afterKey - 1L, "result") == 1L) {
+        sawResult = 1L;
+        resultFrom = valueFrom;
+        resultTo = valueTo;
+      }
+      if (spanIs(base, keyFrom, afterKey - 1L, "error") == 1L) {
+        if (spanIs(base, valueFrom, valueTo, "null") == 0L) {
+          sawError = 1L;
+        }
+      }
+      if (spanIs(base, keyFrom, afterKey - 1L, "jsonrpc") == 1L) {
+        if (spanIs(base, valueFrom, valueTo, "\"2.0\"") == 0L) {
+          return -5L;
+        }
+      }
+      index = skipWs(base, count, valueTo);
+      if (index >= count) {
+        return -5L;
+      }
+      ch = octet(base, index);
+      if (ch == 125L) {
+        index = index + 1L;
+        closed = 1L;
+      } else if (ch == 44L) {
+        index = index + 1L;
+        needComma = 1L;
+      } else {
+        return -5L;
+      }
+    }
+  }
+  if (closed == 0L) {
+    return -5L;
+  }
+  index = skipWs(base, count, index);
+  if (index != count) {
+    return -5L;
+  }
+  if (sawError == 1L) {
+    return -6L;
+  }
+  if (sawResult != 1L) {
+    return -5L;
+  }
+  *from = resultFrom;
+  *to = resultTo;
+  return 0L;
+}
+
+deRfun startsWith(long base, long from, long to, string text): long {
+  long count = (long)length(text);
+  if (to - from < count) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (octet(base, from + index) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 裸 JSON 用整段。否则用第一条 data: 对象，给 MCP 的 HTTP 响应用。 */
+deRfun payload(long base, long count, long* at, long* len): long {
+  if (count < 0L || count > mcp::Room) {
+    return -5L;
+  }
+  long begin = 0L;
+  if (count >= 3L && octet(base, 0L) == 239L && octet(base, 1L) == 187L && octet(base, 2L) == 191L) {
+    begin = 3L;
+  }
+  long index = skipWs(base, count, begin);
+  if (index < count && octet(base, index) == 123L) {
+    *at = base + index * 8L;
+    *len = count - index;
+    return 0L;
+  }
+  long line = begin;
+  while (line < count) {
+    long end = line;
+    while (end < count && octet(base, end) != 10L) {
+      end = end + 1L;
+    }
+    long stop = end;
+    if (stop > line && octet(base, stop - 1L) == 13L) {
+      stop = stop - 1L;
+    }
+    long cursor = line;
+    while (cursor < stop && (octet(base, cursor) == 32L || octet(base, cursor) == 9L)) {
+      cursor = cursor + 1L;
+    }
+    if (startsWith(base, cursor, stop, "data:") == 1L) {
+      cursor = cursor + 5L;
+      while (cursor < stop && (octet(base, cursor) == 32L || octet(base, cursor) == 9L)) {
+        cursor = cursor + 1L;
+      }
+      if (cursor < stop && octet(base, cursor) == 123L) {
+        *at = base + cursor * 8L;
+        *len = stop - cursor;
+        return 0L;
+      }
+    }
+    if (end < count) {
+      line = end + 1L;
+    } else {
+      line = end;
+    }
+  }
+  return -5L;
+}
+
+deRfun mcp::accept(long home, long body, long count): long {
+  long at = 0L;
+  long len = 0L;
+  long cut = payload(body, count, &at, &len);
+  if (cut != 0L) {
+    return cut;
+  }
+  long from = 0L;
+  long to = 0L;
+  long read = readRpc(at, len, &from, &to);
+  if (read != 0L) {
+    return read;
+  }
+  long size = to - from;
+  if (size < 1L || size > mcp::Room) {
+    return -5L;
+  }
+  /* 一次搬走 result 的原文，不逐字节拆开。 */
+  long moved = memory::move(mcp::resultAt(home), at + from * 8L, size);
+  if (moved != size) {
+    return -5L;
+  }
+  memory::store64(size, mcp::resultLenAt(home));
+  return 0L;
+}
+
+deRfun postJson(long home, string url, string keyName, string keyValue, long bodyLen): long {
+  if (bodyLen < 0L) {
+    return bodyLen;
+  }
+  long status = https::request(home, "POST", url, keyName, keyValue, mcp::requestAt(home), bodyLen, mcp::Timeout);
+  if (status < 0L) {
+    return status;
+  }
+  if (status != 200L) {
+    return -8L;
+  }
+  long count = memory::load64(home + mcp::ReplyLenAt);
+  if (count < 0L || count > mcp::Room) {
+    return -5L;
+  }
+  return mcp::accept(home, home + mcp::ReplyAt, count);
+}
+
+deRfun mcp::initialize(long home, string url, string keyName, string keyValue): long {
+  if ((long)length(url) < 1L) {
+    return -1L;
+  }
+  long wrote = mcp::packInitialize(mcp::requestAt(home));
+  if (wrote < 0L) {
+    return wrote;
+  }
+  long got = postJson(home, url, keyName, keyValue, wrote);
+  if (got != 0L) {
+    return got;
+  }
+  /* 结果已经落在 resultAt。通知再占用请求槽，不再改结果。 */
+  long note = packNotify(mcp::requestAt(home));
+  if (note < 0L) {
+    return note;
+  }
+  long status = https::request(home, "POST", url, keyName, keyValue, mcp::requestAt(home), note, mcp::Timeout);
+  if (status < 0L) {
+    return status;
+  }
+  return 0L;
+}
+
+deRfun mcp::toolsList(long home, string url, string keyName, string keyValue): long {
+  if ((long)length(url) < 1L) {
+    return -1L;
+  }
+  long wrote = mcp::packToolsList(mcp::requestAt(home));
+  if (wrote < 0L) {
+    return wrote;
+  }
+  return postJson(home, url, keyName, keyValue, wrote);
+}
+
+deRfun mcp::toolsCall(long home, string url, string keyName, string keyValue, string name, string argsJson): long {
+  if ((long)length(url) < 1L) {
+    return -1L;
+  }
+  long wrote = mcp::packToolsCall(mcp::requestAt(home), name, argsJson);
+  if (wrote < 0L) {
+    return wrote;
+  }
+  return postJson(home, url, keyName, keyValue, wrote);
+}

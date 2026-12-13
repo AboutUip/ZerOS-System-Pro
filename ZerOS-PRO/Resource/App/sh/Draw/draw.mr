@@ -1,4 +1,5 @@
-/* 壳的屏幕和标准输出。正文八位组在行编辑状态里，画面八位组在工作区的画面缓冲里。
+/* 壳的屏幕和标准输出。调用方给哪一块工作区就画哪一块。
+   不切换窗口，不读键盘。正文八位组在行编辑状态里，画面八位组在该工作区的画面缓冲里。
    标准输出直接写描述符 1，位移记在工作区，键入和提示符写完就交出。 */
 deRfun say(long home, long work, string text): void;
 deRfun saySpan(long home, long work, long addr, long count): void;
@@ -12,4 +13,4 @@ deRfun sayErrMissing(long home, string lead, long addr, long count, string tail)
 deRfun paintEdit(long home, long state, long work): void;
 deRfun paintStep(long home, long state, long work, long beforeLen, long beforeCur): void;
 deRfun paintMark(long home, long work): void;
-deRfun paintPrompt(long home, long work): void;
+deRfun paintPrompt(long home, long work, long code): void;

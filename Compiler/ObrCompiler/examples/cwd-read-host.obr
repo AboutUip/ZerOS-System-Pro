@@ -1,0 +1,67 @@
+/* 沙盒替身。只和 cwd-read.obr 一起编，不是库，也不进客根。
+   真实部署里当前目录由 obr.sys 的 invoke 发出系统调用 82。这里不发。
+   只接受号码 82，容量 512，后四个参数都是 0。这才是 read() 的那一次调用。
+   第 0 个参数必须是 bytes(home()) / 8。home 固定在 67108864，字节窗口落在映像外面。
+   库自己保存 bytes：起点是 home + 131072。这里用同一个式子核对地址。
+   第一次在字节地址上写下 "/" 和结尾 0，并交回这块缓冲区的字节地址。
+   第二次只写下结尾 0，前面没有路径八位组，并交回同一块的字节地址。
+   第三次交回 -34，不写缓冲区。
+   第四次交回 -14，不写缓冲区。
+   空路径和 -14 是这一份替身的选择。真实上电时的当前目录是 "/"。
+   别的号码不是这次读取，不计入上面的四次。
+   真实 obr.sys 和 obr.text.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+#VERSION 2
+import memory;
+import obr.sys;
+
+deRfun obr::sys::home(): long {
+  /* 沙盒不取真实界限。映像本身占着低位地址，home 为 0 时字节区会落进代码。
+     67108864 在编译器栈 68173824 下面，加上 131072 仍落在栈前的空档。 */
+  return 67108864L;
+}
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  /* 只数已经接受的 82。别的号码不增加它，也不写缓冲区。 */
+  static long accepted = 0L;
+  /* 不是 82 就不是这次读取。 */
+  if (nr != 82L) {
+    return -1L;
+  }
+  /* 容量是 512。后四个参数是 0。有一项对不上就不是这一次。 */
+  if (a1 != 512L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+    return -1L;
+  }
+  /* 第 0 个参数是缓冲区的字节地址，必须是 bytes(home()) / 8。写到别处，库就读不到这次的路径。 */
+  long expect = (obr::sys::home() + 131072L) / 8L;
+  if (a0 != expect) {
+    return -1L;
+  }
+  accepted = accepted + 1L;
+  long bit = a0 * 8L;
+  /* 第一次写下 "/" 和结尾 0。交回的是缓冲区字节地址，不是长度，也不是 0。 */
+  if (accepted == 1L) {
+    string path = "/";
+    long count = (long)length(path);
+    long index = 0L;
+    while (index < count) {
+      memory::storeOctet((long)path[index], bit + index * 8L);
+      index = index + 1L;
+    }
+    memory::storeOctet(0L, bit + count * 8L);
+    return a0;
+  }
+  /* 第二次只写下结尾 0。前面没有路径八位组。空路径是替身选的。交回仍是缓冲区字节地址。 */
+  if (accepted == 2L) {
+    memory::storeOctet(0L, bit);
+    return a0;
+  }
+  /* 第三次容量不够。交回 -34，不写缓冲区。库收成 TooSmall。 */
+  if (accepted == 3L) {
+    return -34L;
+  }
+  /* 第四次缓冲区不可访问。交回 -14，不写缓冲区。这是替身选的。库收成 Denied。 */
+  if (accepted == 4L) {
+    return -14L;
+  }
+  return -1L;
+}

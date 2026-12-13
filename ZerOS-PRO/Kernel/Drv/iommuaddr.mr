@@ -1,0 +1,54 @@
+/* 只发出一次地址失效，并报告这次命令有没有干净做完。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase，这里不另写一个基址。
+   域号和 IOVA 原样写入 INVALIDATE_DOMAIN、INVALIDATE_ADDR，包括 0。
+   INVALIDATE 只写地址位 1。不写域位 0x2，也不写全量位 0x4。
+   地址位只丢掉这一页的 IOTLB，不把域标成已覆盖，也不因此允许释放页表。
+   不读 FAULT_DOMAIN、FAULT_ADDR。不调用 releaseTables，不归还页面，不登记中断线。
+   不发明页表根寄存器。页表留在现有设备对象里。
+   完成字是 0 就是 Pending。完成字是 1 时只看 STATUS 的错误位；bit8–15 的绑定计数可以不是 0。
+   Finished 是唯一的干净完成，不叫 Ok。驱动阶段还没有做完。
+
+   1. 结果
+   2. 寄存器与命令位
+   3. 发送口 */
+
+/* Closed 与身份口、时钟、DMA 的关闭是同一个数。
+   Rejected 是命令被设备退回。NotFinished 是完成字既不是 0，也不是 1。
+   Finished 是完成字为 1 且错误位为 0。Pending 是完成字仍为 0。
+   不把 0 当作成功。 */
+enum IommuaddrResult: long {
+  Closed = -5,
+  Rejected = 1,
+  NotFinished = 2,
+  Finished = 3,
+  Pending = 4
+}
+
+/* 字节偏移相对已经公布的窗口起点。只碰这一次地址失效要用的五个字。 */
+enum IommuaddrReg: long {
+  Status = 0x004,
+  Invalidate = 0x018,
+  InvalidateAddr = 0x01C,
+  InvalidateDomain = 0x020,
+  InvalidateComplete = 0x024
+}
+
+/* 写进 INVALIDATE 的值。只有地址位。域位和全量位不在这里，避免被或进去。 */
+enum IommuaddrCmd: long {
+  Address = 1
+}
+
+/* STATUS 的错误位。绑定计数占 bit8–15，不能靠整个字是不是 0 来判断。 */
+enum IommuaddrStatus: long {
+  Error = 0x2
+}
+
+/* INVALIDATE_COMPLETE 做完时的整字。0 不是这个枚举，它直接对应 Pending。 */
+enum IommuaddrComplete: long {
+  Done = 1
+}
+
+/* baseBit 不是公布的窗口位址时返回 Closed，并且不访问设备。
+   对上之后按域、地址、命令的顺序各写一次，再各读一次完成字和 STATUS。
+   域号和 iova 原样写入，包括 0。返回值只按这一对读数分类。 */
+deRfun iommuaddrSend(long baseBit, long domain, long iova): long;

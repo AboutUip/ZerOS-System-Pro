@@ -1,0 +1,22 @@
+#DYN
+/* 只导入 stream。不链接 stream.obr。
+   main 引用 accept、read、write、shut。
+   先调用 accept，返回值小于 0 就直接返回，后面三次不会执行。
+   这一份只用来核对导入记录，不装库，也不执行调用。 */
+import stream;
+
+deRfun main(): int {
+  long conn = stream::accept(1L, 0L);
+  if (conn < 0L) {
+    return (int)conn;
+  }
+  long count = stream::read(conn, 0L);
+  if (count < 1L) {
+    return (int)count;
+  }
+  long wrote = stream::write(conn, count);
+  if (wrote != 0L) {
+    return (int)wrote;
+  }
+  return (int)stream::shut(conn);
+}

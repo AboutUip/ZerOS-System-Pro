@@ -4,15 +4,15 @@
    parent("/usr/bin") 是 "/usr"。parent("/") 没有上一级。
    name("/usr/bin") 是 "bin"。name("/") 没有名字。
    空段跳过。什么都不剩，是空输入。结果超过路径八位组上限，try 接住。
-   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   状态和枚举名比较。不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不打开文件。沙盒里要和 piece-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/piece-join.obr examples/piece-host.obr lib/obr.piece.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/piece-join.obr lib/obr.piece.obr lib/obr.proc.obr
+   obrc examples/piece-join.obr examples/piece-host.obr lib/obr/fs/piece.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/piece-join.obr lib/obr/fs/piece.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.piece;
+import obr.fs.piece;
 
 /* 把 unit 反复和自己拼接 times 次。0 次就是 unit 本身。用来做出整段相同的路径。 */
 deRfun doubled(string unit, int times): string {
@@ -209,7 +209,7 @@ deRfun main(): int {
     if (obr::piece::name("a/./b") != "b") {
       return 45;
     }
-    /* 512 个八位组刚好放下。513 个就超过 obr.path::norm 写明的那个上限。 */
+    /* 512 个八位组刚好放下。513 个就超过 obr.fs.path::norm 写明的那个上限。 */
     string ascii = doubled("a", 9);
     if (length(ascii) != 512) {
       return 47;

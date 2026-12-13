@@ -1,0 +1,32 @@
+/* 只经用户态派生门请求下一块终端；壳不接触固件环，不保存其它进程的屏幕。
+   这一文件自己填用户帧。不把整份 obr.sys 链进壳，也不把函数指针送进 PIE。 */
+import win;
+import memory;
+import obr.sys.os;
+import obr.proc.proc;
+import obr.text.text;
+
+deRfun winInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long h = obr::proc::home();
+  long offset = 0L;
+  while (offset <= 1472L) {
+    memory::store64(0L, h + offset);
+    offset = offset + 64L;
+  }
+  memory::store64(nr, h);
+  memory::store64(a2, h + 128L);
+  memory::store64(a1, h + 384L);
+  memory::store64(a0, h + 448L);
+  memory::store64(a4, h + 512L);
+  memory::store64(a5, h + 576L);
+  memory::store64(a3, h + 640L);
+  memory::store64(nr, h + 1024L);
+  memory::store64(nr, h + 1088L);
+  return obr::os::svc(16L);
+}
+
+deRfun winNext(long home): long {
+  long path = obr::proc::path(home);
+  if (obr::text::put(path, "/os/sh") != 0L) { return -22L; }
+  return winInvoke(110L, path, 0L, 0L, 1L, -1L, 1L);
+}

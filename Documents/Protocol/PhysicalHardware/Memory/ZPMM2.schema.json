@@ -1,0 +1,84 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZPMM2",
+  "version": 2,
+  "fullName": "ZerOS Physical Memory Manager",
+  "document": "PhysicalHardware/Memory/ZPMM2.md",
+  "documentSha256": "b381d6ff0d16147d44b61d5bd7c10e81282dd473dcfbfc852841511d14ff4cd3",
+  "fieldTableSha256": "4af22f1e31f27e7e259f40659d2976736a430f0af8770fd93ac33918fc641b84",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "commitBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pinnedBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "reserveBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "nodes",
+          "unit": "节点",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "PMMOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "alloc",
+          "contract": "length alignment node -> backing ; 正长度、二次幂对齐，node=0 允许任意节点"
+        },
+        {
+          "code": 2,
+          "name": "commit",
+          "contract": "backing offset length -> committed ; 让范围驻留，返回本次新增 B"
+        },
+        {
+          "code": 3,
+          "name": "pin",
+          "contract": "backing offset length -> lease ; 取得驻留租约"
+        },
+        {
+          "code": 4,
+          "name": "unpin",
+          "contract": "lease -> - ; 释放唯一租约"
+        },
+        {
+          "code": 5,
+          "name": "discard",
+          "contract": "backing offset length -> freed ; 回收可丢弃干净页并返回释放 B"
+        },
+        {
+          "code": 6,
+          "name": "free",
+          "contract": "backing -> - ; 只销毁无引用对象"
+        },
+        {
+          "code": 7,
+          "name": "usage",
+          "contract": "node -> allocated committed pinned reserved ; 单次一致快照，单位 B"
+        }
+      ]
+    }
+  ]
+}

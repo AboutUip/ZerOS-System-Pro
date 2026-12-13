@@ -1,5 +1,5 @@
-/* P2b-IRQ test-only harness: 10k wait/wake and the lockdep 10-minute model.
-   This file is not part of the p2b8 product source list. It is linked only by
+/* test-only harness: 10k wait/wake and the lockdep 10-minute model.
+   This file is not part of the cores product source list. It is linked only by
    dev/Temp/irqwait/build-min-kernel.mjs (or another explicit test target). */
 import irqstress;
 import syscall;
@@ -7,7 +7,7 @@ import trap;
 import sched;
 import lock;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 const long IrqWaitResultBits = 1077760L;
 const long IrqWaitHistBits = 1103040L;

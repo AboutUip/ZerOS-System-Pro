@@ -1,22 +1,135 @@
-/* top：全屏任务观察器。显示 PID、PPID、状态、核心、UID、VSZ、命令名。
-   每 d 秒刷新一次（默认 1 秒）；q 或 Ctrl-C 退出，r 立即刷新。
-   任务表来自服务 33；屏幕来自服务 73–77。没有累计 CPU 时间，所以不假装有 %CPU。
-   用法：top [-d seconds] [--once] [--]；top --help。结束用服务 28。 */
+/* top：任务观察器。显示 PID、PPID、状态、核心、UID 列、VSZ、命令名。
+   形式：top [-d seconds] [-n count] [-b] [-p pid] [-u uid] [--once] [-h] [--help] [--]
+   下标 0 是程序名。一项一个参数，不把短旗标粘成一串，不认 --name=value。
+   -d、-n、-p、-u 的值是下一项。-d 仍是 1 到 60 秒。没有操作数。
+   --once 只画一轮。-n 画这么多轮。后写的那个盖过先写的。
+   都没写时只往标准输出打一帧就退出，不再占住控制台等按键。
+   -b 把同样的列写到标准输出，不占控制台。-p 只留这一号进程。
+   -u 比的是画面上那一列 UID，任务记录第 6 个字，也就是有效用户号。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 top: invalid option，退出 1。
+   全屏仍用服务 73 到 77。等待用 obr.proc.wait，每次最多 1000 毫秒，因为 dwell 只收到这个上限。
+   q 或 Ctrl-C 退出，其它键立刻再画。
+   库做不到、因此没做：
+   %CPU 和累计 CPU。任务记录里没有每个进程的 CPU 时间，obr.time.times 只读调用者自己。
+   -H。没有单独的线程表，obr.proc.id 的 tid 只是调用者自己。
+   -o。没有 CPU、时间、内存这些可排序的列，不假装按它们排序。
+   完整命令行。名字最多 32 个八位组。
+   -u 不接受用户名。没有用户名册，只接受数字。
+   -i、-S，以及脱离控制台格子的 -w。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
-import binutil;
-import screen;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.proc.wait;
+import obr.env.args;
+import obr.text.num;
+import obr.text.text;
+
+deRfun err(long home, string text): void {
+  int count = length(text);
+  int index = 0;
+  long base = obr::proc::bytes(home);
+  while (index < count) {
+    obr::oct::put(base, (long)index, (long)text[index]);
+    index = index + 1;
+  }
+  if (count > 0) {
+    obr::proc::write(home, 2L, 0L, (long)count);
+  }
+}
+
+deRfun halt(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
 
 deRfun usage(): string {
-  return "usage: top [-d seconds] [--once] [--]\n";
+  return "usage: top [-d seconds] [-n count] [-b] [-p pid] [-u uid] [--once] [-h] [--help] [--]\n";
+}
+
+deRfun attr(long fg, long bg, long flags, long width): long {
+  return fg + bg * 16777216L + flags * 281474976710656L + width * 72057594037927936L;
+}
+
+deRfun cell(long buf, long index, long scalar, long ink): void {
+  obr::oct::le64(buf + index * 128L, scalar);
+  obr::oct::le64(buf + index * 128L + 64L, ink);
+}
+
+deRfun blank(long buf, long count, long ink): void {
+  long index = 0L;
+  while (index < count) {
+    cell(buf, index, 32L, ink);
+    index = index + 1L;
+  }
+}
+
+deRfun paint(long buf, long at, long max, string text, long ink): long {
+  int count = length(text);
+  int index = 0;
+  long col = at;
+  while (index < count && col < max) {
+    cell(buf, col, (long)text[index], ink);
+    index = index + 1;
+    col = col + 1L;
+  }
+  return col;
+}
+
+deRfun paintNum(long buf, long at, long max, long value, long width, long ink): long {
+  if (value < 0L) {
+    value = 0L;
+  }
+  if (width < 1L) {
+    long digits = 1L;
+    long left = value;
+    while (left >= 10L) {
+      left = left / 10L;
+      digits = digits + 1L;
+    }
+    long divisor = 1L;
+    long steps = digits - 1L;
+    while (steps > 0L) {
+      divisor = divisor * 10L;
+      steps = steps - 1L;
+    }
+    long col = at;
+    while (col < max && digits > 0L) {
+      cell(buf, col, 48L + (value / divisor) % 10L, ink);
+      divisor = divisor / 10L;
+      digits = digits - 1L;
+      col = col + 1L;
+    }
+    return col;
+  }
+  long end = at + width;
+  if (end > max) {
+    end = max;
+  }
+  long pos = end;
+  long left = value;
+  if (left == 0L && pos > at) {
+    pos = pos - 1L;
+    cell(buf, pos, 48L, ink);
+  }
+  while (left > 0L && pos > at) {
+    pos = pos - 1L;
+    cell(buf, pos, 48L + left % 10L, ink);
+    left = left / 10L;
+  }
+  while (pos > at) {
+    pos = pos - 1L;
+    cell(buf, pos, 32L, ink);
+  }
+  return end;
 }
 
 deRfun taskWord(long base, long row, long word): long {
-  return memory::load64(base + row * 1280L + word * 64L);
+  return obr::oct::le64(base + row * 1280L + word * 64L);
 }
 
 deRfun taskNameLen(long base, long row): long {
@@ -30,12 +143,72 @@ deRfun taskNameLen(long base, long row): long {
   return len;
 }
 
-deRfun taskName(long base, long row): long {
-  return base + row * 1280L + 768L;
+deRfun stateChar(long state): long {
+  if (state == 1L || state == 2L) {
+    return 82L;
+  }
+  if (state == 3L) {
+    return 83L;
+  }
+  if (state == 4L) {
+    return 84L;
+  }
+  if (state == 5L) {
+    return 90L;
+  }
+  return 63L;
 }
 
-/* 把任务表抄进 base，最多 64 条。返回条数；读失败返回 -1。 */
-deRfun takeTasks(long home, long base): long {
+deRfun pad2(long buf, long at, long max, long value, long ink): long {
+  if (value < 0L) {
+    value = 0L;
+  }
+  if (value > 99L) {
+    value = 99L;
+  }
+  if (at < max) {
+    cell(buf, at, 48L + value / 10L, ink);
+    at = at + 1L;
+  }
+  if (at < max) {
+    cell(buf, at, 48L + value % 10L, ink);
+    at = at + 1L;
+  }
+  return at;
+}
+
+deRfun drawClock(long buf, long at, long max, long millis, long ink): long {
+  long seconds = millis / 1000L;
+  long hh = (seconds / 3600L) % 24L;
+  long mm = (seconds / 60L) % 60L;
+  long ss = seconds % 60L;
+  at = pad2(buf, at, max, hh, ink);
+  if (at < max) {
+    cell(buf, at, 58L, ink);
+    at = at + 1L;
+  }
+  at = pad2(buf, at, max, mm, ink);
+  if (at < max) {
+    cell(buf, at, 58L, ink);
+    at = at + 1L;
+  }
+  return pad2(buf, at, max, ss, ink);
+}
+
+deRfun nameText(long base, long row): string {
+  long len = taskNameLen(base, row);
+  if (len < 1L) {
+    return "";
+  }
+  long ok = 0L;
+  string text = obr::text::decode(base + row * 1280L + 768L, len, &ok);
+  if (ok == 0L) {
+    return "?";
+  }
+  return text;
+}
+
+deRfun takeTasks(long home, long base, long havePid, long wantPid, long haveUid, long wantUid): long {
   long index = 0L;
   long count = 0L;
   while (count < 64L) {
@@ -46,27 +219,37 @@ deRfun takeTasks(long home, long base): long {
     if (status != 0L) {
       return -1L;
     }
-    long row = base + count * 1280L;
-    long word = 0L;
-    while (word < 12L) {
-      memory::store64(memory::load64(obr::proc::bytes(home) + word * 64L), row + word * 64L);
-      word = word + 1L;
+    long src = obr::proc::bytes(home);
+    long pid = obr::oct::le64(src);
+    long uid = obr::oct::le64(src + 384L);
+    long keep = 1L;
+    if (havePid == 1L && pid != wantPid) {
+      keep = 0L;
     }
-    long nameLen = taskWord(base, count, 11L);
-    if (nameLen > 32L) {
-      nameLen = 32L;
+    if (haveUid == 1L && uid != wantUid) {
+      keep = 0L;
     }
-    if (nameLen < 0L) {
-      nameLen = 0L;
-    }
-    memory::store64(nameLen, row + 11L * 64L);
-    long step = 0L;
-    while (step < nameLen) {
-      memory::storeOctet(byteAt(obr::proc::bytes(home) + 768L + step * 8L), row + 768L + step * 8L);
-      step = step + 1L;
+    if (keep == 1L) {
+      long row = base + count * 1280L;
+      long word = 0L;
+      while (word < 12L) {
+        obr::oct::le64(row + word * 64L, obr::oct::le64(src + word * 64L));
+        word = word + 1L;
+      }
+      long nameLen = taskWord(base, count, 11L);
+      if (nameLen > 32L) {
+        nameLen = 32L;
+      }
+      if (nameLen < 0L) {
+        nameLen = 0L;
+      }
+      obr::oct::le64(row + 11L * 64L, nameLen);
+      if (nameLen > 0L) {
+        obr::oct::copy(src + 768L, row + 768L, nameLen);
+      }
+      count = count + 1L;
     }
     long next = obr::proc::slot(home, 320L);
-    count = count + 1L;
     if (next <= index) {
       return count;
     }
@@ -75,74 +258,19 @@ deRfun takeTasks(long home, long base): long {
   return count;
 }
 
-deRfun stateChar(long state): long {
-  if (state == 1L || state == 2L) {
-    return 82L; /* R */
-  }
-  if (state == 3L) {
-    return 83L; /* S */
-  }
-  if (state == 4L) {
-    return 84L; /* T */
-  }
-  if (state == 5L) {
-    return 90L; /* Z */
-  }
-  return 63L; /* ? */
-}
-
-deRfun pad2(long buf, long at, long max, long value, long attr): long {
-  if (value < 0L) {
-    value = 0L;
-  }
-  if (value > 99L) {
-    value = 99L;
-  }
-  if (at < max) {
-    screen::cell(buf, at, 48L + value / 10L, attr);
-    at = at + 1L;
-  }
-  if (at < max) {
-    screen::cell(buf, at, 48L + value % 10L, attr);
-    at = at + 1L;
-  }
-  return at;
-}
-
-deRfun drawClock(long buf, long at, long max, long millis, long attr): long {
-  long seconds = millis / 1000L;
-  long hh = (seconds / 3600L) % 24L;
-  long mm = (seconds / 60L) % 60L;
-  long ss = seconds % 60L;
-  at = pad2(buf, at, max, hh, attr);
-  if (at < max) {
-    screen::cell(buf, at, 58L, attr);
-    at = at + 1L;
-  }
-  at = pad2(buf, at, max, mm, attr);
-  if (at < max) {
-    screen::cell(buf, at, 58L, attr);
-    at = at + 1L;
-  }
-  return pad2(buf, at, max, ss, attr);
-}
-
 deRfun drawTop(long home, long buf, long cols, long rows, long tasks, long count, long millis): void {
   static long lastShown = 0L;
-  long rev = screen::reverseAttr();
-  long normal = screen::defaultAttr();
-  screen::blank(buf, cols, rev);
-  long at = screen::text(buf, 0L, cols, "top  tasks:", rev);
-  at = screen::num(buf, at, cols, count, 0L, rev);
-  at = screen::text(buf, at, cols, "  ", rev);
+  long rev = attr(30L, 230L, 0L, 1L);
+  long normal = attr(230L, 30L, 0L, 1L);
+  blank(buf, cols, rev);
+  long at = paint(buf, 0L, cols, "top  tasks:", rev);
+  at = paintNum(buf, at, cols, count, 0L, rev);
+  at = paint(buf, at, cols, "  ", rev);
   at = drawClock(buf, at, cols, millis, rev);
-  screen::write(home, 0L, 0L, cols, buf);
-
-  screen::blank(buf, cols, normal);
-  at = 0L;
-  at = screen::text(buf, at, cols, "PID  PPID S C UID   VSZ CMD", normal);
-  screen::write(home, 1L, 0L, cols, buf);
-
+  obr::proc::gridWrite(home, 0L, 0L, cols, buf);
+  blank(buf, cols, normal);
+  at = paint(buf, 0L, cols, "PID  PPID S C UID   VSZ CMD", normal);
+  obr::proc::gridWrite(home, 1L, 0L, cols, buf);
   long status = rows - 1L;
   if (status < 2L) {
     status = 2L;
@@ -155,153 +283,279 @@ deRfun drawTop(long home, long buf, long cols, long rows, long tasks, long count
   long row = 2L;
   long index = 0L;
   while (index < shown) {
-    screen::blank(buf, cols, normal);
-    at = 0L;
-    at = screen::num(buf, at, cols, taskWord(tasks, index, 0L), 5L, normal);
-    at = screen::text(buf, at, cols, " ", normal);
-    at = screen::num(buf, at, cols, taskWord(tasks, index, 1L), 5L, normal);
-    at = screen::text(buf, at, cols, " ", normal);
-    screen::cell(buf, at, stateChar(taskWord(tasks, index, 2L)), normal);
+    blank(buf, cols, normal);
+    at = paintNum(buf, 0L, cols, taskWord(tasks, index, 0L), 5L, normal);
+    at = paint(buf, at, cols, " ", normal);
+    at = paintNum(buf, at, cols, taskWord(tasks, index, 1L), 5L, normal);
+    at = paint(buf, at, cols, " ", normal);
+    cell(buf, at, stateChar(taskWord(tasks, index, 2L)), normal);
     at = at + 1L;
-    at = screen::text(buf, at, cols, " ", normal);
-    at = screen::num(buf, at, cols, taskWord(tasks, index, 3L), 1L, normal);
-    at = screen::text(buf, at, cols, " ", normal);
-    at = screen::num(buf, at, cols, taskWord(tasks, index, 6L), 5L, normal);
-    at = screen::text(buf, at, cols, " ", normal);
+    at = paint(buf, at, cols, " ", normal);
+    at = paintNum(buf, at, cols, taskWord(tasks, index, 3L), 1L, normal);
+    at = paint(buf, at, cols, " ", normal);
+    at = paintNum(buf, at, cols, taskWord(tasks, index, 6L), 5L, normal);
+    at = paint(buf, at, cols, " ", normal);
     long bits = taskWord(tasks, index, 9L);
     long kb = 0L;
     if (bits > 0L) {
       kb = bits / 8192L;
     }
-    at = screen::num(buf, at, cols, kb, 6L, normal);
-    at = screen::text(buf, at, cols, " ", normal);
-    long nameLen = taskNameLen(tasks, index);
+    at = paintNum(buf, at, cols, kb, 6L, normal);
+    at = paint(buf, at, cols, " ", normal);
     if (at < cols) {
-      at = screen::span(buf, at, cols, taskName(tasks, index), nameLen, normal);
+      paint(buf, at, cols, nameText(tasks, index), normal);
     }
-    screen::write(home, row, 0L, cols, buf);
+    obr::proc::gridWrite(home, row, 0L, cols, buf);
     row = row + 1L;
     index = index + 1L;
   }
   if (lastShown > shown) {
     long clearRow = 2L + shown;
     while (clearRow < status && clearRow < 2L + lastShown) {
-      screen::blank(buf, cols, normal);
-      screen::write(home, clearRow, 0L, cols, buf);
+      blank(buf, cols, normal);
+      obr::proc::gridWrite(home, clearRow, 0L, cols, buf);
       clearRow = clearRow + 1L;
     }
   }
   lastShown = shown;
   if (count > taskRows && taskRows > 0L) {
-    screen::blank(buf, cols, normal);
-    screen::text(buf, 0L, cols, "...", normal);
-    screen::write(home, status - 1L, 0L, cols, buf);
+    blank(buf, cols, normal);
+    paint(buf, 0L, cols, "...", normal);
+    obr::proc::gridWrite(home, status - 1L, 0L, cols, buf);
   }
-  screen::blank(buf, cols, rev);
-  at = screen::text(buf, 0L, cols, "q quit  r refresh  ", rev);
-  at = screen::num(buf, at, cols, count, 0L, rev);
-  at = screen::text(buf, at, cols, " tasks", rev);
-  screen::write(home, status, 0L, cols, buf);
-  screen::cursor(home, status, cols > 0L ? cols - 1L : 0L);
+  blank(buf, cols, rev);
+  at = paint(buf, 0L, cols, "q quit  r refresh  ", rev);
+  at = paintNum(buf, at, cols, count, 0L, rev);
+  paint(buf, at, cols, " tasks", rev);
+  obr::proc::gridWrite(home, status, 0L, cols, buf);
+  long cursorCol = 0L;
+  if (cols > 0L) {
+    cursorCol = cols - 1L;
+  }
+  obr::proc::gridCursor(home, 1L, status, cursorCol);
+}
+
+deRfun printTasks(long home, long tasks, long count, long millis): void {
+  obr::print::text(home, "top tasks: ");
+  obr::print::text(home, obr::num::text(count));
+  obr::print::text(home, " ");
+  obr::print::text(home, obr::num::text(millis / 1000L));
+  obr::print::text(home, "\n");
+  obr::print::text(home, "PID PPID S C UID VSZ CMD\n");
+  long index = 0L;
+  while (index < count) {
+    long bits = taskWord(tasks, index, 9L);
+    long kb = 0L;
+    if (bits > 0L) {
+      kb = bits / 8192L;
+    }
+    string line = obr::num::text(taskWord(tasks, index, 0L));
+    line = line + " ";
+    line = line + obr::num::text(taskWord(tasks, index, 1L));
+    line = line + " ";
+    line = line + (char)stateChar(taskWord(tasks, index, 2L));
+    line = line + " ";
+    line = line + obr::num::text(taskWord(tasks, index, 3L));
+    line = line + " ";
+    line = line + obr::num::text(taskWord(tasks, index, 6L));
+    line = line + " ";
+    line = line + obr::num::text(kb);
+    line = line + " ";
+    line = line + nameText(tasks, index);
+    line = line + "\n";
+    obr::print::text(home, line);
+    index = index + 1L;
+  }
 }
 
 deRfun openConsole(long home): long {
-  long base = obr::proc::path(home);
-  memory::store64(8L, base);
-  putText(base + 64L, 0L, "/dev/con");
+  if (obr::text::put(obr::proc::path(home), "/dev/con") != 0L) {
+    return -1L;
+  }
   if (obr::proc::open(home, 4L) != 0L) {
     return -1L;
   }
   return obr::proc::slot(home, 192L);
 }
 
-deRfun pollKey(long home, long fd): long {
-  if (obr::proc::read(home, fd, 0L, 1L) != 0L) {
-    return -1L;
-  }
-  if (obr::proc::slot(home, 320L) < 1L) {
-    return -1L;
-  }
-  return byteAt(obr::proc::bytes(home));
-}
-
-/* 等 delay 毫秒，每 100ms 看一次键；不让 top 和显示程序抢 frameWait。 */
-deRfun waitDelay(long home, long millis, long fd, long* key): void {
+deRfun pause(long millis): void {
   long left = millis;
-  *key = -1L;
   while (left > 0L) {
-    long chunk = left > 100L ? 100L : left;
-    obr::os::dwell(chunk);
-    long pressed = pollKey(home, fd);
-    if (pressed >= 0L) {
-      *key = pressed;
+    long chunk = left;
+    if (chunk > 1000L) {
+      chunk = 1000L;
+    }
+    try {
+      obr::wait::ms(chunk)?;
+    } catch (fail bad) {
       return;
     }
     left = left - chunk;
   }
 }
 
-deRfun main(): int {
+deRfun waitKey(long home, long millis, long fd, long* key): void {
+  *key = -1L;
+  long left = millis;
+  while (left > 0L) {
+    long chunk = left;
+    if (chunk > 100L) {
+      chunk = 100L;
+    }
+    try {
+      obr::wait::ms(chunk)?;
+    } catch (fail bad) {
+      return;
+    }
+    if (obr::proc::read(home, fd, 0L, 1L) == 0L && obr::proc::slot(home, 320L) >= 1L) {
+      *key = obr::oct::get(obr::proc::bytes(home));
+      return;
+    }
+    left = left - chunk;
+  }
+}
+
+/* ok 1 是数字，2 是后面没有值，3 是值不是十进制。 */
+deRfun needNumber(array[string] args, int* index, int count, long* ok): long {
+  *ok = 2L;
+  *index = *index + 1;
+  if (*index >= count) {
+    return 0L;
+  }
+  try {
+    string text = obr::args::at(args, (long)*index)?;
+    long value = obr::num::parse(text)?;
+    *ok = 1L;
+    return value;
+  } catch (fail bad) {
+    *ok = 3L;
+    return 0L;
+  }
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
   long delay = 1L;
-  long once = 0L;
+  long rounds = 0L;
+  long batch = 0L;
+  long havePid = 0L;
+  long wantPid = 0L;
+  long haveUid = 0L;
+  long wantUid = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 6L && spanSame(at, len, "--help") == 1L) {
-      writeStr(home, 1L, usage());
-      return finish(home, 0L);
+    string item = "";
+    try {
+      item = obr::args::at(args, (long)index)?;
+    } catch (fail missed) {
+      err(home, "top: invalid option\n");
+      return halt(home, 1L);
     }
-    if (ended == 0L && len == 6L && spanSame(at, len, "--once") == 1L) {
-      once = 1L;
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len == 2L && (spanSame(at, len, "-d") == 1L || spanSame(at, len, "-h") == 1L)) {
-      if (spanSame(at, len, "-h") == 1L) {
-        writeStr(home, 1L, usage());
-        return finish(home, 0L);
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      obr::print::text(home, usage());
+      return halt(home, 0L);
+    } else if (ended == 0L && item == "--once") {
+      rounds = 1L;
+    } else if (ended == 0L && item == "-b") {
+      batch = 1L;
+    } else if (ended == 0L && (item == "-d" || item == "-n" || item == "-p" || item == "-u")) {
+      long ok = 0L;
+      long value = needNumber(args, &index, count, &ok);
+      if (ok != 1L) {
+        if (ok == 2L) {
+          if (item == "-d") {
+            err(home, "top: option -d requires an argument\n");
+          } else {
+            err(home, "top: option requires an argument\n");
+          }
+        } else if (item == "-d") {
+          err(home, "top: invalid delay\n");
+        } else if (item == "-n") {
+          err(home, "top: invalid count\n");
+        } else if (item == "-p") {
+          err(home, "top: invalid pid\n");
+        } else {
+          err(home, "top: invalid uid\n");
+        }
+        return halt(home, 2L);
       }
-      index = index + 1L;
-      if (index >= count) {
-        writeErr(home, "top: option -d requires an argument\n");
-        return finish(home, 2L);
+      if (item == "-d") {
+        if (value < 1L || value > 60L) {
+          err(home, "top: invalid delay\n");
+          return halt(home, 2L);
+        }
+        delay = value;
+      } else if (item == "-n") {
+        if (value < 1L) {
+          err(home, "top: invalid count\n");
+          return halt(home, 2L);
+        }
+        rounds = value;
+      } else if (item == "-p") {
+        if (value < 0L) {
+          err(home, "top: invalid pid\n");
+          return halt(home, 2L);
+        }
+        havePid = 1L;
+        wantPid = value;
+      } else {
+        if (value < 0L) {
+          err(home, "top: invalid uid\n");
+          return halt(home, 2L);
+        }
+        haveUid = 1L;
+        wantUid = value;
       }
-      long value = 0L;
-      if (spanNum(argPtr(home, index), argLen(home, index), &value) != 0L || value < 1L || value > 60L) {
-        writeErr(home, "top: invalid delay\n");
-        return finish(home, 2L);
-      }
-      delay = value;
-    } else if (ended == 0L && len >= 1L && byteAt(at) == 45L) {
-      writeErr(home, "top: invalid option\n");
-      return finish(home, 2L);
+    } else if (ended == 0L && length(item) >= 1 && item[0] == '-') {
+      err(home, "top: invalid option\n");
+      return halt(home, 1L);
     } else {
-      writeErr(home, "top: too many arguments\n");
-      return finish(home, 2L);
+      err(home, "top: too many arguments\n");
+      return halt(home, 2L);
     }
-    index = index + 1L;
+    index = index + 1;
   }
-
-  long tty = openConsole(home);
-  if (tty < 0L) {
-    writeErr(home, "top: cannot open console\n");
-    return finish(home, 1L);
+  /* 不写 -n 和 --once 时轮数是 0，原来会一直刷新。改成一帧写到标准输出后退出。 */
+  if (rounds == 0L) {
+    rounds = 1L;
+    batch = 1L;
   }
-  long cellBuf = obr::proc::alloc(home, 160L * 128L);
+  long tty = -1L;
+  long cellBuf = 0L;
+  if (batch == 0L) {
+    tty = openConsole(home);
+    if (tty < 0L) {
+      err(home, "top: cannot open console\n");
+      return halt(home, 1L);
+    }
+    cellBuf = obr::proc::alloc(home, 160L * 128L);
+    if (cellBuf == 0L) {
+      obr::proc::close(home, tty);
+      err(home, "top: out of memory\n");
+      return halt(home, 1L);
+    }
+    obr::proc::gridScroll(home, 2L, 0L);
+    obr::proc::gridCursor(home, 1L, 0L, 0L);
+  }
   long taskBuf = obr::proc::alloc(home, 81920L);
-  if (cellBuf == 0L || taskBuf == 0L) {
-    obr::proc::close(home, tty);
-    writeErr(home, "top: out of memory\n");
-    return finish(home, 1L);
+  if (taskBuf == 0L) {
+    if (tty >= 0L) {
+      obr::proc::close(home, tty);
+    }
+    if (cellBuf != 0L) {
+      obr::proc::free(home, cellBuf, 160L * 128L);
+    }
+    err(home, "top: out of memory\n");
+    return halt(home, 1L);
   }
-
-  screen::clear(home);
   long quit = 0L;
+  long shown = 0L;
   while (quit == 0L) {
-    long tasks = takeTasks(home, taskBuf);
+    long tasks = takeTasks(home, taskBuf, havePid, wantPid, haveUid, wantUid);
     if (tasks < 0L) {
       tasks = 0L;
     }
@@ -309,36 +563,48 @@ deRfun main(): int {
     if (obr::proc::clock(home) == 0L) {
       millis = obr::proc::slot(home, 128L);
     }
-    long cols = 80L;
-    long rows = 24L;
-    screen::info(home, &cols, &rows);
-    if (cols < 1L) {
-      cols = 80L;
+    if (batch == 1L) {
+      printTasks(home, taskBuf, tasks, millis);
+    } else {
+      long cols = 80L;
+      long rows = 24L;
+      if (obr::proc::gridInfo(home) == 0L) {
+        cols = obr::proc::slot(home, 128L);
+        rows = obr::proc::slot(home, 192L);
+      }
+      if (cols < 1L) {
+        cols = 80L;
+      }
+      if (cols > 160L) {
+        cols = 160L;
+      }
+      if (rows < 1L) {
+        rows = 24L;
+      }
+      if (rows > 48L) {
+        rows = 48L;
+      }
+      drawTop(home, cellBuf, cols, rows, taskBuf, tasks, millis);
     }
-    if (cols > 160L) {
-      cols = 160L;
-    }
-    if (rows < 1L) {
-      rows = 24L;
-    }
-    if (rows > 48L) {
-      rows = 48L;
-    }
-    drawTop(home, cellBuf, cols, rows, taskBuf, tasks, millis);
-    if (once == 1L) {
+    shown = shown + 1L;
+    if (rounds > 0L && shown >= rounds) {
       quit = 1L;
+    } else if (batch == 1L) {
+      pause(delay * 1000L);
     } else {
       long key = -1L;
-      waitDelay(home, delay * 1000L, tty, &key);
+      waitKey(home, delay * 1000L, tty, &key);
       if (key == 113L || key == 3L) {
         quit = 1L;
       }
     }
   }
-
-  screen::clear(home);
-  obr::proc::close(home, tty);
-  obr::proc::free(home, cellBuf, 160L * 128L);
+  if (batch == 0L) {
+    obr::proc::gridScroll(home, 2L, 0L);
+    obr::proc::gridCursor(home, 1L, 0L, 0L);
+    obr::proc::close(home, tty);
+    obr::proc::free(home, cellBuf, 160L * 128L);
+  }
   obr::proc::free(home, taskBuf, 81920L);
-  return finish(home, 0L);
+  return halt(home, 0L);
 }

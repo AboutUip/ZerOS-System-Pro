@@ -1,0 +1,45 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZKP2",
+  "version": 2,
+  "fullName": "ZerOS Keyboard Protocol",
+  "document": "PhysicalHardware/Keyboard/ZKP2.md",
+  "documentSha256": "3f663b64014318d3cf8882dbc142889f2b658822d146a3334b3b3032e3cead72",
+  "fieldTableSha256": "e04f0bf4e5dd4bb84dc4e67cf7b94c171d5be2e6d6b1bfdc9f79a6b28e77d494",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "events",
+          "unit": "条",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "textBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "KPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "read",
+          "contract": "limit -> events ; 1..events 条，空时等待通知"
+        },
+        {
+          "code": 2,
+          "name": "snapshot",
+          "contract": "-> sequence pressed:bytes ; 读取截点和当前按下键列表，并清除失步"
+        }
+      ]
+    }
+  ]
+}

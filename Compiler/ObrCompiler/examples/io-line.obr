@@ -1,10 +1,10 @@
-/* M-I：obr.io 的行切分纯函数——lineEnd/lineFirst 不碰设备，能直接跑原生映像。
+/* M-I：obr.sys.io 的行切分纯函数——lineEnd/lineFirst 不碰设备，能直接跑原生映像。
    行尾去掉 \n 和紧邻的 \r；没有换行、used 越界走失败值。全部通过时 main 返回 0。
-   编译：obrc io-line.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
-              lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+   编译：obrc io-line.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
+              lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
               -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.io;
+import obr.sys.io;
 
 deRfun main(): long {
   long base = 1048576L;

@@ -5,20 +5,20 @@
    资源 -1 和资源 16 交回 -22。current 必须是 Argument，号码 55。
    资源 1 交回 -9。current 必须是 Denied，号码 -1，不能把 -9 交出去。
    读到 8388608 说明拿了最大限制。读到 100 或 50 说明资源 0 没有交回当前值 0。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不设置限制。这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/limit-current.obr examples/limit-current-host.obr lib/obr.limit.obr
+   obrc examples/limit-current.obr examples/limit-current-host.obr lib/obr/proc/limit.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/limit-current.obr lib/obr.limit.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/limit-current.obr lib/obr/proc/limit.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.limit;
+import obr.proc.limit;
 
 deRfun main(): int {
   try {

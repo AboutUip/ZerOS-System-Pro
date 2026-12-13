@@ -1,151 +1,150 @@
-/* uname。形式是 uname [-amnrsv]。
-   没有查询名字的调用，五个字段写死：
-   s 是 ZerOS，n 是 zeros，r 是 0，v 是 0，m 是 zcp1。
-   缺省只印 s。-a 把 s n r v m 全部打开。
-   同一个字母写多次只记一次。输出顺序始终是 s n r v m，字段之间一个空格。
-   整行一次写到描述符 1，末尾一个换行。
-   -- 结束选项。单独的 -、空串和其它不是选项的词都是多余操作数。
-   不认识的字母写 uname: invalid option，退出 1。
-   有多余操作数写 uname: too many arguments，退出 1。
-   成功退出 0。诊断在描述符 2，每条以换行结束。 */
+/* uname [-a] [-m] [-n] [-r] [-s] [-v]。下标 0 是程序名。
+   一项一个参数。-amnrsv 这种粘在一起的短旗标不认，--name=value 不认。
+   -h、--help 把用法写到标准输出，然后 obr::exit::once(0)。
+   --all、--machine、--nodename、--kernel-release、--kernel-name、--kernel-version
+   分别是 -a、-m、-n、-r、-s、-v。单独一项 -- 之后都是操作数。
+   五个字段写死：s 是 ZerOS，n 是 zeros，r 是 0，v 是 0，m 是 zcp1。
+   缺省只印 s。-a 把五个都打开。同一旗标写多次只记一次。
+   输出顺序始终是 s n r v m，字段之间一个空格，末尾换行。
+   单独的 -、空串和其它不是旗标的词都是多余操作数，写 uname: too many arguments。
+   不认识的旗标写 uname: invalid option。成功退出 0。诊断在描述符 2。
+   还没有：-p 处理器名、-i 硬件平台、-o 与 -s 不同的操作系统名。
+   obr.proc、obr.env、obr.fs、obr.stat、obr.text 都不交系统名、节点名、发行号、版本或机器名。
+   obr.env.env 没有 HOSTNAME 这一项可读。所以这五个字段仍是上面的常数，不假装从库里读到。
+   标准输出是 obr.sys.print 的 text。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.fs.fd;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == 0L) {
+      return;
+    }
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun addText(long home, long* filled, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  long at = *filled;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + (at + index) * 8L);
-    index = index + 1L;
-  }
-  *filled = at + count;
-}
-
-/* 从第二个字段起，先放一个空格（字节 32）。 */
-deRfun gap(long home, long* filled, long* any): void {
-  if (*any == 1L) {
-    long at = *filled;
-    memory::storeOctet(32L, obr::proc::bytes(home) + at * 8L);
-    *filled = at + 1L;
-  }
-  *any = 1L;
-}
-
-deRfun emit(long home, long showS, long showN, long showR, long showV, long showM): void {
-  long filled = 0L;
-  long any = 0L;
-  if (showS == 1L) {
-    gap(home, &filled, &any);
-    addText(home, &filled, "ZerOS");
-  }
-  if (showN == 1L) {
-    gap(home, &filled, &any);
-    addText(home, &filled, "zeros");
-  }
-  if (showR == 1L) {
-    gap(home, &filled, &any);
-    addText(home, &filled, "0");
-  }
-  if (showV == 1L) {
-    gap(home, &filled, &any);
-    addText(home, &filled, "0");
-  }
-  if (showM == 1L) {
-    gap(home, &filled, &any);
-    addText(home, &filled, "zcp1");
-  }
-  memory::storeOctet(10L, obr::proc::bytes(home) + filled * 8L);
-  filled = filled + 1L;
-  obr::proc::write(home, 1L, 0L, filled);
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("uname: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun main(): int {
+deRfun help(long home): int {
+  obr::print::text(home, "usage: uname [-a] [-m] [-n] [-r] [-s] [-v] [--all] [--machine] [--nodename] [--kernel-release] [--kernel-name] [--kernel-version]\n");
+  return finish(home, 0L);
+}
+
+deRfun addField(string line, string text): string {
+  if (line == "") {
+    return text;
+  }
+  return line + " " + text;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long showS = 0L;
-  long showN = 0L;
-  long showR = 0L;
-  long showV = 0L;
-  long showM = 0L;
-  long saw = 0L;
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
-      ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len == 1L) {
-      ended = 1L;
-    } else {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        /* 97 a，109 m，110 n，114 r，115 s，118 v。 */
-        if (bit == 97L) {
-          showS = 1L;
-          showN = 1L;
-          showR = 1L;
-          showV = 1L;
-          showM = 1L;
-        } else if (bit == 109L) {
-          showM = 1L;
-        } else if (bit == 110L) {
-          showN = 1L;
-        } else if (bit == 114L) {
-          showR = 1L;
-        } else if (bit == 115L) {
-          showS = 1L;
-        } else if (bit == 118L) {
-          showV = 1L;
-        } else {
-          writeErr(home, "uname: invalid option\n");
-          return finish(home, 1L);
-        }
-        saw = 1L;
-        cursor = cursor + 1L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int saw = 0;
+  int showS = 0;
+  int showN = 0;
+  int showR = 0;
+  int showV = 0;
+  int showM = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    int n = length(item);
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (n >= 2 && (long)item[0] == 45L) {
+      if (item == "-h" || item == "--help") {
+        return help(home);
+      } else if (item == "-a" || item == "--all") {
+        showS = 1;
+        showN = 1;
+        showR = 1;
+        showV = 1;
+        showM = 1;
+        saw = 1;
+        index = index + 1;
+      } else if (item == "-m" || item == "--machine") {
+        showM = 1;
+        saw = 1;
+        index = index + 1;
+      } else if (item == "-n" || item == "--nodename") {
+        showN = 1;
+        saw = 1;
+        index = index + 1;
+      } else if (item == "-r" || item == "--kernel-release") {
+        showR = 1;
+        saw = 1;
+        index = index + 1;
+      } else if (item == "-s" || item == "--kernel-name") {
+        showS = 1;
+        saw = 1;
+        index = index + 1;
+      } else if (item == "-v" || item == "--kernel-version") {
+        showV = 1;
+        saw = 1;
+        index = index + 1;
+      } else {
+        err("uname: invalid option\n");
+        return finish(home, 1L);
       }
-      index = index + 1L;
+    } else {
+      ended = 1;
     }
   }
   if (index < count) {
-    writeErr(home, "uname: too many arguments\n");
+    err("uname: too many arguments\n");
     return finish(home, 1L);
   }
-  if (saw == 0L) {
-    showS = 1L;
+  if (saw == 0) {
+    showS = 1;
   }
-  emit(home, showS, showN, showR, showV, showM);
+  string line = "";
+  if (showS == 1) {
+    line = addField(line, "ZerOS");
+  }
+  if (showN == 1) {
+    line = addField(line, "zeros");
+  }
+  if (showR == 1) {
+    line = addField(line, "0");
+  }
+  if (showV == 1) {
+    line = addField(line, "0");
+  }
+  if (showM == 1) {
+    line = addField(line, "zcp1");
+  }
+  obr::print::text(home, line + "\n");
+  /* rest 从旗标结束处交出操作数。这里已经确认没有操作数，调用只是按 obr.env.args 走一遍。 */
+  try {
+    array[string] tail = obr::args::rest(args, (long)index);
+    int extra = length(tail);
+    if (extra != 0) {
+      err("uname: too many arguments\n");
+      return finish(home, 1L);
+    }
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == (long)obr::args::Status::Missing) {
+      err("uname: too many arguments\n");
+      return finish(home, 1L);
+    }
+  }
   return finish(home, 0L);
 }

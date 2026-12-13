@@ -1,0 +1,63 @@
+/* 只发出一次地址失效，并报告这次命令有没有干净做完。
+   窗口位址、八位组距和 32 位掩码用 iommuid 公布的名字，不另写一个基址。
+   先写域，再写 IOVA，最后把 INVALIDATE 写成 1。这样命令不会沿用上一次留下的域号。
+   地址位不把域标成已覆盖。调用方不能靠这次完成去释放页表。
+   不读故障地址和故障域，不调用 releaseTables，不归还页面，不登记中断线。
+   不发明页表根寄存器。页表留在现有设备对象里。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuaddr;
+
+/* 字节偏移换成位距后加到公布的窗口位址上。
+   对不上的基址不会走到这里，所以占位页不会被当成这扇 BAR。 */
+private deRfun iommuaddrBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 寄存器是 32 位 MMIO。int 才是 32 位；long 会按 64 位去写，设备直接拒绝。
+   volatile 保证这一次写真正发出，不会被收成上一条。 */
+private deRfun iommuaddrStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuaddrBit(byteOffset);
+  *cell = (int)value;
+}
+
+/* 读回的 int 按符号扩成 long。比较前用公布的 32 位掩码收掉高位。
+   同一个地址只读一次，不把完成字和 STATUS 合成一次访问。 */
+private deRfun iommuaddrLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuaddrBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的窗口就关闭。不读、也不写。
+   (2) 域号原样写入，包括 0。必须写在命令之前，否则设备会用上一趟留下的域。
+   (3) IOVA 原样写入。地址命令只针对这一页，不授权释放页表。
+   (4) INVALIDATE 只写地址位 1。不写域位，也不写全量位。
+   (5) 完成字读一次，STATUS 再读一次。完成字是 0 就是 Pending，不再看错误位。
+   (6) 完成字是 1 且错误位已置上，是 Rejected。错误位清着，才是 Finished。
+   (7) 其余组合是 NotFinished。绑定计数可以不是 0，不要求整个 STATUS 字为 0。 */
+deRfun iommuaddrSend(long baseBit, long domain, long iova): long {
+  long want = (long)IommuidMmio::BarBase;
+  if (baseBit != want) {
+    return (long)IommuaddrResult::Closed;
+  }
+  iommuaddrStore((long)IommuaddrReg::InvalidateDomain, domain);
+  iommuaddrStore((long)IommuaddrReg::InvalidateAddr, iova);
+  iommuaddrStore((long)IommuaddrReg::Invalidate, (long)IommuaddrCmd::Address);
+  long complete = iommuaddrLoad((long)IommuaddrReg::InvalidateComplete);
+  long status = iommuaddrLoad((long)IommuaddrReg::Status);
+  if (complete == 0L) {
+    return (long)IommuaddrResult::Pending;
+  }
+  if (complete == (long)IommuaddrComplete::Done) {
+    /* 位运算的结果是 int。先收回 long，再和 0 比较，避免两侧类型不一致。 */
+    long error = (long)(status & (long)IommuaddrStatus::Error);
+    if (error != 0L) {
+      return (long)IommuaddrResult::Rejected;
+    }
+    return (long)IommuaddrResult::Finished;
+  }
+  return (long)IommuaddrResult::NotFinished;
+}

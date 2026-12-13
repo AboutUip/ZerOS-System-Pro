@@ -1,35 +1,48 @@
-/* POSIX.1-2017 split（utilities/split.html）。
-   形式是 split [-a suffix_length] [-b n[k|m]] [-l line_count] [file [prefix]]。
-   缺省 -l 1000、前缀 x、后缀长度 2，首段后缀 aa。
-   -- 结束选项。没有 file 读标准输入。prefix 缺省 x。
-   -a 后缀长度 2 到 97 的正十进制。非法写 split: invalid suffix length。
-   -b 与 -l 同时出现时以后出现的生效。
+/* POSIX split。缺省 -l 1000、前缀 x、后缀长度 2，首段后缀 aa。
+   -- 结束选项。没有 file 读标准输入。单独一个 - 也读标准输入，不关闭描述符 0。
+   prefix 缺省 x。多于两个操作数时仍只用 file 和 prefix。
+   选项到第一个操作数为止。一项一个参数，不把短旗标粘成一串，不认等号后面的值。
+   值是下一项。下标 0 是程序名。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 split: invalid option，退出 1。
+   -a 和 --suffix-length 的下一项是 2 到 97 的正十进制。非法写 split: invalid suffix length。
+   -b 和 --bytes 与 -l 和 --lines 同时出现时以后出现的生效。
    -b 的 n 可跟 k（乘 1024）或 m（乘 1048576），必须放进有符号 64 位且至少 1。
-   -l 至少 1。非法数字写 split: invalid number。
-   行模式按字节 10 分行；最后一段无换行仍算一行。
-   字节模式不按行切。输出名 prefix+suffix，路径用 obr::text::put 放进 path 再 open(...,1)。
+   不认大写 K、M，也不认 G。-l 至少 1。非法数字写 split: invalid number。
+   -d 和 --numeric-suffixes 用 0 到 9。-x 和 --hex-suffixes 用 0 到 9 再加 a 到 f。
+   后写的覆盖先写的。都不带起始号。
+   --additional-suffix 的下一项接在生成的后缀后面。
+   行模式按字节 10 分行；最后一段无换行仍算一行。字节模式不按行切。
+   有字节才打开下一段，所以空输入不建空文件。
    打开输出失败写 split: 路径: No such file or directory，退出 1。
-   读失败 split: read error，写失败 split: write error，立刻退出 1。
-   未规定：后缀用尽（zz…）写 split: suffix exhausted，退出 1。
-   成功 0，失败 1。 */
+   读失败 split: read error，写失败 split: write error。
+   后缀用尽写 split: suffix exhausted，退出 1。
+   库做不到、因此没有的旗标：-n 和 --number（要先知道总长度，标准输入没有；
+   这里按段往下写，不把全文收进内存再切）；-C 和 --line-bytes；
+   --filter（不另开管道去跑命令）；-e 不单列，因为没有字节就不建文件；
+   --verbose；--version。等号形式是 invalid option。    当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
+*/
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import obr.text;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
+import obr.text.num;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun usage(): string {
+  return "usage: split [-h|--help] [-a|--suffix-length N] [-b|--bytes SIZE] [-l|--lines N] [-d|--numeric-suffixes] [-x|--hex-suffixes] [--additional-suffix SUF] [--] [FILE [PREFIX]]\n";
 }
 
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
+  long base = obr::proc::bytes(home);
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    char ch = text[(int)index];
+    long bit = ch;
+    obr::oct::put(base + index * 8L, 0L, bit);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -46,7 +59,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, obr::oct::get(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -54,17 +67,35 @@ deRfun writeErrSpan(long home, long addr, long count): void {
   }
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun writeUtf8(long home, string text): void {
+  long bytes = obr::text::span(text);
+  if (bytes < 1L) {
+    return;
+  }
+  long block = obr::proc::alloc(home, (bytes + 8L) * 8L);
+  if (block == 0L) {
+    return;
+  }
+  if (obr::text::encode(block, bytes, text) != bytes) {
+    return;
+  }
+  writeErrSpan(home, block, bytes);
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
 }
 
-/* 有符号 64 位上限。拆开写，避免一个大于等于 1048576 的立即数被 -pie 重定位后装入失败。 */
+deRfun help(long home): int {
+  obr::print::text(home, usage());
+  obr::print::flush(home);
+  return stop(0L);
+}
+
 deRfun intMax(): long {
   long value = 922337L;
   value = value * 1000000L + 203685L;
@@ -73,55 +104,62 @@ deRfun intMax(): long {
   return value;
 }
 
-deRfun parseDigits(long at, long len, long* out): long {
-  if (len < 1L) {
+deRfun headText(string word, int tail): string {
+  string out = "";
+  int index = 0;
+  while (index < tail) {
+    char ch = word[index];
+    out = out + ch;
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun parsePositive(string word, long* out): long {
+  int n = length(word);
+  if (n < 1) {
     return 0L;
   }
-  long value = 0L;
-  long cursor = 0L;
-  while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
+  int index = 0;
+  while (index < n) {
+    char ch = word[index];
+    long bit = ch;
     if (bit < 48L || bit > 57L) {
       return 0L;
     }
-    long digit = bit - 48L;
-    long limit = intMax() / 10L;
-    if (value > limit || (value == limit && digit > 7L)) {
+    index = index + 1;
+  }
+  try {
+    long value = obr::num::parse(word)?;
+    if (value < 1L) {
       return 0L;
     }
-    value = value * 10L + digit;
-    cursor = cursor + 1L;
-  }
-  *out = value;
-  return 1L;
-}
-
-deRfun parsePositive(long at, long len, long* out): long {
-  long value = 0L;
-  if (parseDigits(at, len, &value) == 0L || value < 1L) {
+    *out = value;
+    return 1L;
+  } catch (fail bad) {
     return 0L;
   }
-  *out = value;
-  return 1L;
 }
 
-deRfun parseSize(long at, long len, long* out): long {
-  if (len < 1L) {
+deRfun parseSize(string word, long* out): long {
+  int n = length(word);
+  if (n < 1) {
     return 0L;
   }
-  long tail = len;
+  int tail = n;
   long mult = 1L;
-  long last = u8(at + (len - 1L) * 8L);
-  if (last == 107L || last == 109L) {
-    tail = len - 1L;
-    if (last == 107L) {
+  char last = word[n - 1];
+  long bit = last;
+  if (bit == 107L || bit == 109L) {
+    tail = n - 1;
+    if (bit == 107L) {
       mult = 1024L;
     } else {
       mult = 65536L * 16L;
     }
   }
   long base = 0L;
-  if (parsePositive(at, tail, &base) == 0L) {
+  if (parsePositive(headText(word, tail), &base) == 0L) {
     return 0L;
   }
   if (base > intMax() / mult) {
@@ -135,8 +173,9 @@ struct Split {
   long mode;
   long chunk;
   long suffixLen;
-  long prefixAt;
-  long prefixLen;
+  long suffixKind;
+  string prefix;
+  string extra;
   long inFd;
   long outFd;
   long linesLeft;
@@ -145,64 +184,90 @@ struct Split {
   long outOff;
 }
 
-deRfun pathBuf(): long {
-  return 8192L;
+deRfun u8(long addr): long {
+  return obr::oct::get(addr);
 }
 
-deRfun suffixAt(long buf): long {
-  return buf;
+deRfun startGlyph(long kind): long {
+  if (kind == 0L) {
+    return 97L;
+  }
+  return 48L;
 }
 
-deRfun nameAt(long buf): long {
-  return buf + 64L;
+deRfun bumpGlyph(long kind, long bit, long* carry): long {
+  *carry = 0L;
+  if (kind == 0L) {
+    if (bit < 122L) {
+      return bit + 1L;
+    }
+    *carry = 1L;
+    return 97L;
+  }
+  if (kind == 1L) {
+    if (bit < 57L) {
+      return bit + 1L;
+    }
+    *carry = 1L;
+    return 48L;
+  }
+  if (bit >= 48L && bit < 57L) {
+    return bit + 1L;
+  }
+  if (bit == 57L) {
+    return 97L;
+  }
+  if (bit >= 97L && bit < 102L) {
+    return bit + 1L;
+  }
+  *carry = 1L;
+  return 48L;
 }
 
-deRfun initSuffix(long buf, long len): void {
+deRfun initSuffix(long buf, long len, long kind): void {
   long index = 0L;
+  long glyph = startGlyph(kind);
   while (index < len) {
-    memory::storeOctet(97L, suffixAt(buf) + index * 8L);
+    obr::oct::put(buf + index * 8L, 0L, glyph);
     index = index + 1L;
   }
 }
 
-deRfun bumpSuffix(long buf, long len): long {
+deRfun bumpSuffix(long buf, long len, long kind): long {
   long pos = len - 1L;
   while (pos >= 0L) {
-    long bit = u8(suffixAt(buf) + pos * 8L);
-    if (bit < 122L) {
-      memory::storeOctet(bit + 1L, suffixAt(buf) + pos * 8L);
+    long carry = 0L;
+    long next = bumpGlyph(kind, u8(buf + pos * 8L), &carry);
+    obr::oct::put(buf + pos * 8L, 0L, next);
+    if (carry == 0L) {
       return 0L;
     }
-    memory::storeOctet(97L, suffixAt(buf) + pos * 8L);
     pos = pos - 1L;
   }
   return 1L;
 }
 
-deRfun buildName(long home, Split* run, long buf): long {
-  long total = run.prefixLen + run.suffixLen;
-  if (total > 8192L) {
-    return 1L;
+deRfun suffixText(long buf, long len): string {
+  string out = "";
+  long index = 0L;
+  while (index < len) {
+    char ch = (char)u8(buf + index * 8L);
+    out = out + ch;
+    index = index + 1L;
   }
-  obr::oct::copy(run.prefixAt, nameAt(buf), run.prefixLen);
-  obr::oct::copy(suffixAt(buf), nameAt(buf) + run.prefixLen * 8L, run.suffixLen);
-  memory::store64(total, buf);
-  obr::oct::copy(nameAt(buf), obr::proc::path(home) + 64L, total);
-  memory::store64(total, obr::proc::path(home));
-  if (obr::text::len(obr::proc::path(home)) != total) {
-    return 1L;
-  }
-  return 0L;
+  return out;
 }
 
 deRfun openOut(long home, Split* run, long buf): long {
-  if (buildName(home, run, buf) != 0L) {
+  string name = run.prefix + suffixText(buf, run.suffixLen) + run.extra;
+  long span = obr::text::span(name);
+  if (span < 0L || span > 8192L || obr::text::put(obr::proc::path(home), name) != 0L) {
     writeErr(home, "split: output name too long\n");
     return 1L;
   }
   if (obr::proc::open(home, 1L) != 0L) {
     writeErr(home, "split: ");
-    writeErrSpan(home, obr::proc::path(home) + 64L, obr::text::len(obr::proc::path(home)));
+    writeUtf8(home, name);
     writeErr(home, ": No such file or directory\n");
     return 1L;
   }
@@ -225,7 +290,7 @@ deRfun closeOut(long home, Split* run): void {
 
 deRfun rotate(long home, Split* run, long buf): long {
   closeOut(home, run);
-  if (bumpSuffix(buf, run.suffixLen) != 0L) {
+  if (bumpSuffix(buf, run.suffixLen, run.suffixKind) != 0L) {
     writeErr(home, "split: suffix exhausted\n");
     return 1L;
   }
@@ -338,164 +403,155 @@ deRfun runInput(long home, Split* run, long buf): long {
   return 0L;
 }
 
-deRfun main(): int {
+deRfun takeWord(array[string] args, int index, string* out): long {
+  if (index < 0 || index >= length(args)) {
+    return 0L;
+  }
+  *out = args[index];
+  return 1L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
   Split run;
   run.mode = 1L;
   run.chunk = 1000L;
   run.suffixLen = 2L;
-  run.prefixAt = 0L;
-  run.prefixLen = 1L;
+  run.suffixKind = 0L;
+  run.prefix = "x";
+  run.extra = "";
   run.inFd = 0L;
   run.outFd = -1L;
-  long fileAt = 0L;
-  long fileLen = 0L;
-  long hasFile = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 97L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "split: invalid suffix length\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parsePositive(valAt, valLen, &value) == 0L || value < 2L || value > 97L) {
-            writeErr(home, "split: invalid suffix length\n");
-            return finish(home, 1L);
-          }
-          run.suffixLen = value;
-        } else if (bit == 98L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "split: invalid number\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parseSize(valAt, valLen, &value) == 0L) {
-            writeErr(home, "split: invalid number\n");
-            return finish(home, 1L);
-          }
-          run.mode = 2L;
-          run.chunk = value;
-        } else if (bit == 108L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "split: invalid number\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parsePositive(valAt, valLen, &value) == 0L) {
-            writeErr(home, "split: invalid number\n");
-            return finish(home, 1L);
-          }
-          run.mode = 1L;
-          run.chunk = value;
-        } else {
-          writeErr(home, "split: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
+  int count = length(args);
+  int index = 1;
+  long opt = 1L;
+  while (index < count && opt == 1L) {
+    string word = "";
+    if (takeWord(args, index, &word) == 0L) {
+      opt = 0L;
+    } else if (word == "--") {
+      index = index + 1;
+      opt = 0L;
+    } else if (word == "-h" || word == "--help") {
+      return help(home);
+    } else if (word == "-d" || word == "--numeric-suffixes") {
+      run.suffixKind = 1L;
+      index = index + 1;
+    } else if (word == "-x" || word == "--hex-suffixes") {
+      run.suffixKind = 2L;
+      index = index + 1;
+    } else if (word == "-a" || word == "--suffix-length") {
+      index = index + 1;
+      string val = "";
+      if (index >= count || takeWord(args, index, &val) == 0L) {
+        writeErr(home, "split: invalid suffix length\n");
+        return stop(1L);
       }
-      index = index + 1L;
+      long value = 0L;
+      if (parsePositive(val, &value) == 0L || value < 2L || value > 97L) {
+        writeErr(home, "split: invalid suffix length\n");
+        return stop(1L);
+      }
+      run.suffixLen = value;
+      index = index + 1;
+    } else if (word == "-b" || word == "--bytes") {
+      index = index + 1;
+      string val = "";
+      if (index >= count || takeWord(args, index, &val) == 0L) {
+        writeErr(home, "split: invalid number\n");
+        return stop(1L);
+      }
+      long value = 0L;
+      if (parseSize(val, &value) == 0L) {
+        writeErr(home, "split: invalid number\n");
+        return stop(1L);
+      }
+      run.mode = 2L;
+      run.chunk = value;
+      index = index + 1;
+    } else if (word == "-l" || word == "--lines") {
+      index = index + 1;
+      string val = "";
+      if (index >= count || takeWord(args, index, &val) == 0L) {
+        writeErr(home, "split: invalid number\n");
+        return stop(1L);
+      }
+      long value = 0L;
+      if (parsePositive(val, &value) == 0L) {
+        writeErr(home, "split: invalid number\n");
+        return stop(1L);
+      }
+      run.mode = 1L;
+      run.chunk = value;
+      index = index + 1;
+    } else if (word == "--additional-suffix") {
+      index = index + 1;
+      string val = "";
+      if (index >= count || takeWord(args, index, &val) == 0L) {
+        writeErr(home, "split: missing operand\n");
+        return stop(1L);
+      }
+      run.extra = val;
+      index = index + 1;
     } else {
-      ended = 1L;
+      int n = length(word);
+      long dashed = 0L;
+      if (n >= 2) {
+        char ch = word[0];
+        long bit = ch;
+        if (bit == 45L) {
+          dashed = 1L;
+        }
+      }
+      if (dashed == 1L) {
+        writeErr(home, "split: invalid option\n");
+        return stop(1L);
+      }
+      opt = 0L;
     }
   }
-  long hold = obr::proc::alloc(home, (pathBuf() + 256L) * 8L);
-  if (hold == 0L) {
+  if (index > count) {
+    index = count;
+  }
+  int nops = count - index;
+  long buf = obr::proc::alloc(home, 128L * 8L);
+  if (buf == 0L) {
     writeErr(home, "split: out of memory\n");
-    return finish(home, 1L);
+    return stop(1L);
   }
-  long prefixBuf = hold + pathBuf() * 8L;
-  if (obr::text::put(prefixBuf, "x") != 0L) {
-    writeErr(home, "split: out of memory\n");
-    return finish(home, 1L);
-  }
-  run.prefixAt = prefixBuf + 64L;
-  run.prefixLen = 1L;
-  long remain = count - index;
-  if (remain == 1L) {
-    fileAt = argPtr(home, index);
-    fileLen = argLen(home, index);
+  string file = "";
+  long hasFile = 0L;
+  if (nops == 1) {
+    file = args[index];
     hasFile = 1L;
-    index = index + 1L;
-  } else if (remain >= 2L) {
-    fileAt = argPtr(home, index);
-    fileLen = argLen(home, index);
-    run.prefixAt = argPtr(home, index + 1L);
-    run.prefixLen = argLen(home, index + 1L);
+  } else if (nops >= 2) {
+    file = args[index];
+    run.prefix = args[index + 1];
     hasFile = 1L;
-    index = index + 2L;
   }
-  initSuffix(hold, run.suffixLen);
+  initSuffix(buf, run.suffixLen, run.suffixKind);
   if (hasFile == 1L) {
-    if (fileLen == 1L && u8(fileAt) == 45L) {
+    if (file == "-") {
       run.inFd = 0L;
     } else {
-      plant(home, fileAt, fileLen);
-      if (obr::proc::open(home, 0L) != 0L) {
+      if (obr::text::put(obr::proc::path(home), file) != 0L || obr::proc::open(home, 0L) != 0L) {
         writeErr(home, "split: ");
-        writeErrSpan(home, fileAt, fileLen);
+        writeUtf8(home, file);
         writeErr(home, ": No such file or directory\n");
-        return finish(home, 1L);
+        return stop(1L);
       }
       run.inFd = obr::proc::slot(home, 192L);
     }
   } else {
     run.inFd = 0L;
   }
-  long status = runInput(home, &run, hold);
+  long status = runInput(home, &run, buf);
   closeOut(home, &run);
   if (run.inFd != 0L) {
     obr::proc::close(home, run.inFd);
   }
   if (status != 0L) {
-    return finish(home, 1L);
+    return stop(1L);
   }
-  return finish(home, 0L);
+  return stop(0L);
 }

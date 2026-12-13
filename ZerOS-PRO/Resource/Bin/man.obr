@@ -1,258 +1,296 @@
-/* POSIX.1-2017 man（utilities/man.html）的选定子集。
-   形式是 man [-k] 名字...
-   没有 mandoc。对每个 name，依次尝试打开 /share/man/<name> 和 /os/man/<name>，
-   打开则把正文写到描述符 1。都没有则写 man: no manual entry 到描述符 2，该名字失败。
-   -k 把 name 当关键字：若 /share/man 或 /os/man 能 readdir，就写出文件名里含有
-   这串八位组的项，每行一个路径；目录不存在则 man: no manual entry。
-   有任一名字失败则最终 1。缺名字写 man: missing operand，退出 1。
-   不认识的选项写 man: invalid option，退出 1。
-   诊断英文 ASCII，描述符 2，以 man: 开头。main 经 finish 调 exit。 */
+/* POSIX.1-2017 man 的选定子集。形式是
+   man [-h|--help] [-a] [-f] [-k] [-s section] [-w] [--] name...
+   一项一个参数。不把短旗标粘成一串，不认 --section=1。值是下一项。下标 0 是程序名。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   单独一项 -- 之后都是操作数。选项必须写在操作数前面。
+   不认识的旗标是 man: invalid option，退出 1。
+   没有名字写 man: missing operand，退出 1。
+   缺省对每个名字依次打开 /share/man/名字 和 /os/man/名字，打开则把正文写到标准输出。
+   -a 两处都在就都写出来。-w 只写路径，不写正文。
+   -s 再试 man<section>/名字、<section>/名字 和 名字.<section>，两棵树都试。
+   -k 把名字当关键字：/share/man 和 /os/man 这一层文件名里含有这串标量的，每行一条路径。
+   给了 -s 时也搜这两棵树下的 man<section> 和 <section>。
+   -f 只认文件名整段相同，不看子串；并往下多看一层目录。
+   -k 与 -f 同时给出时按整段相同。
+   都没有则写 man: no manual entry，这个名字失败。有任一名字失败则最终 1。
+   库做不到、这里不假装的：
+   没有 mandoc，不排版 roff。没有 MANPATH，不查 whatis 数据库，也不调分页器。
+   当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.fs.item;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun putText(long addr, long at, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
-    index = index + 1;
-  }
-  long next = at + raw;
-  return next;
-}
-
-deRfun writeErr(long home, string text): void {
+deRfun manErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+    long chunk = count - index;
+    if (chunk > 4096L) {
+      chunk = 4096L;
+    }
+    long cursor = 0L;
+    while (cursor < chunk) {
+      obr::oct::put(obr::proc::bytes(home) + cursor * 8L, 0L, text[index + cursor]);
+      cursor = cursor + 1L;
+    }
+    if (obr::proc::write(home, 2L, 0L, chunk) != 0L) {
+      return;
+    }
+    index = index + chunk;
   }
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun manStop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
-  }
-  return 0L;
+deRfun manHelp(long home): int {
+  obr::print::text(home, "usage: man [-h|--help] [-a] [-f] [-k] [-s section] [-w] [--] name...\n");
+  return manStop(home, 0L);
 }
 
-deRfun emitSpan(long home, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, place, chunk) != 0L) {
+deRfun manFile(string path): long {
+  try {
+    obr::item::Item found = obr::item::look(path);
+    if (found.kind == obr::item::Kind::File) {
       return 1L;
     }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-deRfun emitLine(long home, long* place, long addr, long count): long {
-  if (emitSpan(home, place, addr, count) != 0L) {
-    return 1L;
-  }
-  memory::storeOctet(10L, obr::proc::bytes(home));
-  return writeReady(home, place, 1L);
-}
-
-deRfun pour(long home, long fd, long* place): long {
-  long offset = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      return 1L;
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > 4096L) {
-        n = 4096L;
-      }
-      if (emitSpan(home, place, obr::proc::bytes(home), n) != 0L) {
-        return 1L;
-      }
-      offset = offset + n;
-    }
-  }
-  return 0L;
-}
-
-deRfun contains(long hay, long hayLen, long needle, long needleLen): long {
-  if (needleLen < 1L || hayLen < needleLen) {
+  } catch (fail missed) {
     return 0L;
   }
-  long start = 0L;
-  while (start <= hayLen - needleLen) {
+  return 0L;
+}
+
+deRfun manShow(long home, string path, long where): long {
+  if (manFile(path) == 0L) {
+    return 1L;
+  }
+  if (where == 1L) {
+    obr::print::text(home, path);
+    obr::print::text(home, "\n");
+    return 0L;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1L;
+  }
+  if (obr::proc::open(home, 0L) != 0L) {
+    return 1L;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long offset = 0L;
+  while (offset < 1048576L) {
+    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+      obr::proc::close(home, fd);
+      return 1L;
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got <= 0L) {
+      break;
+    }
+    if (got > 4096L) {
+      got = 4096L;
+    }
+    long ok = 0L;
+    string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
+    if (ok != 1L) {
+      obr::proc::close(home, fd);
+      return 1L;
+    }
+    obr::print::text(home, chunk);
+    offset = offset + got;
+    if (got < 4096L) {
+      break;
+    }
+  }
+  obr::proc::close(home, fd);
+  return 0L;
+}
+
+deRfun manPush(string path, long* slot, string* a, string* b, string* c, string* d, string* e, string* f): void {
+  if (*slot == 0L) {
+    *a = path;
+  } else if (*slot == 1L) {
+    *b = path;
+  } else if (*slot == 2L) {
+    *c = path;
+  } else if (*slot == 3L) {
+    *d = path;
+  } else if (*slot == 4L) {
+    *e = path;
+  } else if (*slot == 5L) {
+    *f = path;
+  }
+  *slot = *slot + 1L;
+}
+
+deRfun manPage(long home, string name, string section, long all, long where): long {
+  string a = "";
+  string b = "";
+  string c = "";
+  string d = "";
+  string e = "";
+  string f = "";
+  long slot = 0L;
+  if (length(section) > 0) {
+    string shareMan = "/share/man/man";
+    shareMan = shareMan + section;
+    shareMan = shareMan + "/";
+    shareMan = shareMan + name;
+    manPush(shareMan, &slot, &a, &b, &c, &d, &e, &f);
+    string shareSec = "/share/man/";
+    shareSec = shareSec + section;
+    shareSec = shareSec + "/";
+    shareSec = shareSec + name;
+    manPush(shareSec, &slot, &a, &b, &c, &d, &e, &f);
+    string shareDot = "/share/man/";
+    shareDot = shareDot + name;
+    shareDot = shareDot + ".";
+    shareDot = shareDot + section;
+    manPush(shareDot, &slot, &a, &b, &c, &d, &e, &f);
+    string osMan = "/os/man/man";
+    osMan = osMan + section;
+    osMan = osMan + "/";
+    osMan = osMan + name;
+    manPush(osMan, &slot, &a, &b, &c, &d, &e, &f);
+    string osSec = "/os/man/";
+    osSec = osSec + section;
+    osSec = osSec + "/";
+    osSec = osSec + name;
+    manPush(osSec, &slot, &a, &b, &c, &d, &e, &f);
+    string osDot = "/os/man/";
+    osDot = osDot + name;
+    osDot = osDot + ".";
+    osDot = osDot + section;
+    manPush(osDot, &slot, &a, &b, &c, &d, &e, &f);
+  } else {
+    string share = "/share/man/";
+    share = share + name;
+    manPush(share, &slot, &a, &b, &c, &d, &e, &f);
+    string osPath = "/os/man/";
+    osPath = osPath + name;
+    manPush(osPath, &slot, &a, &b, &c, &d, &e, &f);
+  }
+  long shown = 0L;
+  long index = 0L;
+  while (index < slot) {
+    string path = a;
+    if (index == 1L) {
+      path = b;
+    } else if (index == 2L) {
+      path = c;
+    } else if (index == 3L) {
+      path = d;
+    } else if (index == 4L) {
+      path = e;
+    } else if (index == 5L) {
+      path = f;
+    }
+    if (manShow(home, path, where) == 0L) {
+      shown = 1L;
+      if (all == 0L) {
+        return 0L;
+      }
+    }
+    index = index + 1L;
+  }
+  if (shown == 0L) {
+    manErr(home, "man: no manual entry\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun manHit(string name, string key, long exact): long {
+  int nameLen = length(name);
+  int keyLen = length(key);
+  if (keyLen < 1 || nameLen < keyLen) {
+    return 0L;
+  }
+  if (exact == 1L) {
+    if (name == key) {
+      return 1L;
+    }
+    return 0L;
+  }
+  int start = 0;
+  while (start <= nameLen - keyLen) {
     long match = 1L;
-    long index = 0L;
-    while (index < needleLen) {
-      if (u8(hay + (start + index) * 8L) != u8(needle + index * 8L)) {
+    int index = 0;
+    while (index < keyLen) {
+      if (name[start + index] != key[index]) {
         match = 0L;
       }
-      index = index + 1L;
+      index = index + 1;
     }
     if (match == 1L) {
       return 1L;
     }
-    start = start + 1L;
+    start = start + 1;
   }
   return 0L;
 }
 
-deRfun joinMan(long scratch, long prefixAt, long prefixLen, long name, long nameLen): long {
-  if (nameLen < 1L || prefixLen + nameLen > 8192L) {
-    return -1L;
+deRfun manList(long home, string dir): list[string] {
+  list[string] names = new list[string]();
+  if (obr::text::put(obr::proc::path(home), dir) != 0L) {
+    return names;
   }
-  obr::oct::copy(scratch + prefixAt * 8L, scratch, prefixLen);
-  obr::oct::copy(name, scratch + prefixLen * 8L, nameLen);
-  return prefixLen + nameLen;
-}
-
-deRfun tryOpen(long home, long path, long pathLen): long {
-  if (pathLen < 1L || pathLen > 8192L) {
-    return -1L;
-  }
-  plant(home, path, pathLen);
-  if (obr::proc::open(home, 0L) != 0L) {
-    return -1L;
-  }
-  return obr::proc::slot(home, 192L);
-}
-
-deRfun showPage(long home, long name, long nameLen, long* place): long {
-  long scratch = obr::proc::alloc(home, 16384L);
-  if (scratch == 0L) {
-    return 1L;
-  }
-  long p1 = putText(scratch, 0L, "/share/man/");
-  long total = joinMan(scratch, 0L, p1, name, nameLen);
-  long fd = -1L;
-  if (total > 0L) {
-    fd = tryOpen(home, scratch, total);
-  }
-  if (fd < 0L) {
-    long p2 = putText(scratch, 0L, "/os/man/");
-    total = joinMan(scratch, 0L, p2, name, nameLen);
-    if (total > 0L) {
-      fd = tryOpen(home, scratch, total);
-    }
-  }
-  if (fd < 0L) {
-    writeErr(home, "man: no manual entry\n");
-    return 1L;
-  }
-  long status = pour(home, fd, place);
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
-  }
-  return status;
-}
-
-deRfun scanDir(long home, long dirPath, long dirLen, long key, long keyLen, long* place, long* any): long {
-  plant(home, dirPath, dirLen);
   if (obr::proc::stat(home) != 0L) {
-    return 1L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  if (kind != 2L && kind != 4L && kind != 6L) {
-    return 1L;
-  }
-  long scratch = obr::proc::alloc(home, 16384L);
-  long nameBuf = obr::proc::alloc(home, 4096L);
-  if (scratch == 0L || nameBuf == 0L) {
-    return 1L;
+    return names;
   }
   long dent = 0L;
-  long hit = 0L;
   while (dent >= 0L) {
     long listed = obr::proc::readdir(home, dent, 512L);
-    if (listed == 2L) {
+    if (listed != 0L) {
       dent = -1L;
-    } else if (listed != 0L) {
-      return 1L;
     } else {
       long nlen = obr::proc::slot(home, 256L);
-      if (nlen == 0L) {
+      if (nlen < 1L) {
         dent = -1L;
       } else {
         if (nlen > 512L) {
           nlen = 512L;
         }
-        obr::oct::copy(obr::proc::bytes(home), nameBuf, nlen);
-        if (contains(nameBuf, nlen, key, keyLen) == 1L) {
-          obr::oct::copy(dirPath, scratch, dirLen);
-          long base = dirLen;
-          if (dirLen < 1L) {
-            return 1L;
-          }
-          if (u8(scratch + (dirLen - 1L) * 8L) != 47L) {
-            memory::storeOctet(47L, scratch + dirLen * 8L);
-            base = dirLen + 1L;
-          }
-          obr::oct::copy(nameBuf, scratch + base * 8L, nlen);
-          long full = base + nlen;
-          if (full <= 8192L) {
-            if (emitLine(home, place, scratch, full) != 0L) {
-              return 1L;
-            }
-            hit = 1L;
-            *any = 1L;
-          }
+        long ok = 0L;
+        string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
+        if (ok == 1L && name != "." && name != "..") {
+          names.push(name);
         }
         dent = dent + 1L;
       }
     }
+  }
+  return names;
+}
+
+deRfun manScan(long home, string dir, string key, long exact, long* any): long {
+  list[string] names = manList(home, dir);
+  int count = length(names);
+  int index = 0;
+  long hit = 0L;
+  while (index < count) {
+    string name = names[index];
+    if (manHit(name, key, exact) == 1L) {
+      string full = dir;
+      int dirLen = length(dir);
+      if (dirLen < 1 || (int)dir[dirLen - 1] != 47) {
+        full = full + "/";
+      }
+      full = full + name;
+      obr::print::text(home, full);
+      obr::print::text(home, "\n");
+      hit = 1L;
+      *any = 1L;
+    }
+    index = index + 1;
   }
   if (hit == 0L) {
     return 1L;
@@ -260,66 +298,115 @@ deRfun scanDir(long home, long dirPath, long dirLen, long key, long keyLen, long
   return 0L;
 }
 
-deRfun keyword(long home, long key, long keyLen, long* place): long {
-  long scratch = obr::proc::alloc(home, 512L);
-  if (scratch == 0L) {
-    return 1L;
+deRfun manScanDeep(long home, string dir, string key, long* any): long {
+  list[string] names = manList(home, dir);
+  int count = length(names);
+  int index = 0;
+  while (index < count) {
+    string name = names[index];
+    string full = dir;
+    full = full + "/";
+    full = full + name;
+    long kindDir = 0L;
+    try {
+      obr::item::Item found = obr::item::look(full);
+      if (found.kind == obr::item::Kind::Directory) {
+        kindDir = 1L;
+      }
+    } catch (fail missed) {
+      kindDir = 0L;
+    }
+    if (kindDir == 1L) {
+      manScan(home, full, key, 1L, any);
+    }
+    index = index + 1;
   }
+  return 0L;
+}
+
+deRfun manKeyword(long home, string key, string section, long exact): long {
   long any = 0L;
-  long fail = 0L;
-  long d1 = putText(scratch, 0L, "/share/man");
-  if (scanDir(home, scratch, d1, key, keyLen, place, &any) != 0L) {
-    fail = 1L;
+  manScan(home, "/share/man", key, exact, &any);
+  manScan(home, "/os/man", key, exact, &any);
+  if (exact == 1L) {
+    manScanDeep(home, "/share/man", key, &any);
+    manScanDeep(home, "/os/man", key, &any);
   }
-  long d2 = putText(scratch, 0L, "/os/man");
-  if (scanDir(home, scratch, d2, key, keyLen, place, &any) != 0L) {
-    fail = 1L;
+  if (length(section) > 0) {
+    manScan(home, "/share/man/man" + section, key, exact, &any);
+    manScan(home, "/os/man/man" + section, key, exact, &any);
+    manScan(home, "/share/man/" + section, key, exact, &any);
+    manScan(home, "/os/man/" + section, key, exact, &any);
   }
   if (any == 0L) {
-    writeErr(home, "man: no manual entry\n");
-    return 1L;
-  }
-  if (fail == 1L && any == 0L) {
+    manErr(home, "man: no manual entry\n");
     return 1L;
   }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
+  long count = (long)length(args);
   long index = 1L;
-  long count = argc(home);
-  long keywordMode = 0L;
-  if (index < count) {
-    long word = argPtr(home, index);
-    long wordLen = argLen(home, index);
-    if (wordLen == 2L && u8(word) == 45L && u8(word + 8L) == 107L) {
-      keywordMode = 1L;
+  long ended = 0L;
+  long keyword = 0L;
+  long exact = 0L;
+  long all = 0L;
+  long where = 0L;
+  string section = "";
+  while (index < count && ended == 0L) {
+    string word = args[(int)index];
+    if (word == "--") {
       index = index + 1L;
-    } else if (wordLen >= 2L && u8(word) == 45L) {
-      writeErr(home, "man: invalid option\n");
-      return finish(home, 1L);
+      ended = 1L;
+    } else if (length(word) < 2 || word[0] != '-') {
+      ended = 1L;
+    } else if (word == "-h" || word == "--help") {
+      return manHelp(home);
+    } else if (word == "-k") {
+      keyword = 1L;
+      index = index + 1L;
+    } else if (word == "-f") {
+      exact = 1L;
+      index = index + 1L;
+    } else if (word == "-a") {
+      all = 1L;
+      index = index + 1L;
+    } else if (word == "-w") {
+      where = 1L;
+      index = index + 1L;
+    } else if (word == "-s") {
+      index = index + 1L;
+      if (index >= count) {
+        manErr(home, "man: option requires an argument\n");
+        return manStop(home, 1L);
+      }
+      section = args[(int)index];
+      index = index + 1L;
+    } else {
+      manErr(home, "man: invalid option\n");
+      return manStop(home, 1L);
     }
   }
   if (index >= count) {
-    writeErr(home, "man: missing operand\n");
-    return finish(home, 1L);
+    manErr(home, "man: missing operand\n");
+    return manStop(home, 1L);
   }
-  long place = 0L;
-  long fail = 0L;
+  long failed = 0L;
   while (index < count) {
-    long name = argPtr(home, index);
-    long nameLen = argLen(home, index);
+    string name = args[(int)index];
     long status = 0L;
-    if (keywordMode == 1L) {
-      status = keyword(home, name, nameLen, &place);
+    if (keyword == 1L || exact == 1L) {
+      long mode = exact;
+      status = manKeyword(home, name, section, mode);
     } else {
-      status = showPage(home, name, nameLen, &place);
+      status = manPage(home, name, section, all, where);
     }
     if (status != 0L) {
-      fail = 1L;
+      failed = 1L;
     }
     index = index + 1L;
   }
-  return finish(home, fail);
+  return manStop(home, failed);
 }

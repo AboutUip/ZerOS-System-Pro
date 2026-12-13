@@ -1,0 +1,131 @@
+/* 统一输入管线。宏存按键而不是命令结果；重放走相同状态机但不递归录入宏。 */
+import editor;
+
+deRfun resetKeys(Vim* v): void {
+  v.count = 0;
+  v.multiplier = 0;
+  v.prefix = 0;
+  v.op = 0;
+  v.reg = 0;
+  v.keys = "";
+}
+deRfun finish(Vim* v): void {
+  if (v.doc.head > 0 && v.doc.changes[v.doc.head - 1].group == v.group && v.keys != "" && !v.replaying) {
+    v.repeat = v.keys;
+  }
+  resetKeys(v);
+}
+deRfun play(Vim* v, string keys, int count): void {
+  if (v.depth >= 32) { problem(v, "E223: Recursive mapping or macro"); return; }
+  v.depth += 1;
+  for (int i = 0; i < count && !v.quit; i++) {
+    for (char ch in keys) {
+      feedKey(v, ch);
+      if (v.error || v.quit) { break; }
+    }
+    if (v.error) { break; }
+  }
+  v.depth -= 1;
+}
+/* 普通模式按前缀等待；插入模式的可打印前缀已经回显在 pendingText，
+   命中完整序列才撤回前缀，因此映射 jj 不会让单个 j 在屏幕上延迟。 */
+deRfun expandMapping(Vim* v, int key): boolean {
+  if (v.mode == Normal && length(v.mappings) > 0) {
+    string seq = v.mapPrefix + (char)key;
+    if (v.mappings.has(seq)) {
+      v.mapPrefix = "";
+      play(v, v.mappings[seq], 1);
+      return true;
+    }
+    for (string lhs in v.sequences) {
+      if (length(lhs) > length(seq) && v.mappings.has(lhs) && part(lhs, 0, length(seq)) == seq) {
+        v.mapPrefix = seq;
+        return true;
+      }
+    }
+    if (v.mapPrefix != "") {
+      v.mapPrefix = "";
+      play(v, seq, 1);
+      return true;
+    }
+  }
+  if (v.mode == Insert && length(v.imappings) > 0) {
+    int best = 0;
+    string match = "";
+    for (string lhs in v.sequences) {
+      int n = length(lhs);
+      if (n <= best || n - 1 > length(v.pendingText) || code(lhs, n - 1) != key || !v.imappings.has(lhs)) { continue; }
+      int j = 0;
+      while (j < n - 1 && (long)lhs[j] == v.pendingText[length(v.pendingText) - n + 1 + j]) { j++; }
+      if (j == n - 1) { best = n; match = lhs; }
+    }
+    if (best > 0) {
+      for (int i = 1; i < best; i++) {
+        int c = (int)v.pendingText.pop();
+        v.pendingWidth -= cellWidth(c, 0, v.opt.tabstop);
+        v.insertKeys.pop();
+      }
+      play(v, v.imappings[match], 1);
+      return true;
+    }
+  }
+  return false;
+}
+deRfun feedKey(Vim* v, int key): void {
+  if (v.mode == Confirm) { confirmKey(v, key); return; }
+  if (v.mode != Prompt) { tell(v, ""); }
+  if (v.recording != 0 && v.depth == 0) {
+    if (v.mode == Normal && key == 113 && v.prefix == 0 && v.op == 0) {
+      storeReg(v, v.recording, collect(v.macro), Visual);
+      v.recording = 0;
+      resetKeys(v);
+      return;
+    }
+    v.macro.push((long)key);
+  }
+  if (v.mode == Prompt) { commandKey(v, key); previewSearch(v); return; }
+  if (v.depth == 0 && v.prefix == 0 && !v.literal && expandMapping(v, key)) { return; }
+  if (v.mode == Insert || v.mode == Replace) {
+    v.insertKeys.push((long)key);
+    insertKey(v, key);
+    return;
+  }
+  if (v.keys == "") { beginEdit(v); }
+  v.keys = v.keys + (char)key;
+  normalKey(v, key);
+}
+deRfun decodeKeys(string s): string {
+  string result = "";
+  for (int i = 0; i < length(s); i++) {
+    int c = s[i];
+    if (c == 60) {
+      int end = indexOf(s, 62, i + 1);
+      if (end > i) {
+        string token = part(s, i + 1, end);
+        switch (token) {
+          case "Esc": case "esc": case "ESC": c = 27;
+          case "CR": case "Enter": c = 13;
+          case "Tab": c = 9;
+          case "Space": c = 32;
+          case "BS": c = 8;
+          case "Del": c = DeleteKey;
+          case "Home": c = Home;
+          case "End": c = End;
+          case "PageUp": c = PageUp;
+          case "PageDown": c = PageDown;
+          case "Leader": case "leader": c = 92;
+          case "Bar": c = 124;
+          case "Left": c = Left;
+          case "Right": c = Right;
+          case "Up": c = Up;
+          case "Down": c = Down;
+          default:
+            if (length(token) == 3 && lower(token[0]) == 99 && (int)token[1] == 45) { c = upper(token[2]) & 31; }
+        }
+        if (c != 60) { i = end; }
+      }
+    }
+    result = result + (char)c;
+  }
+  return result;
+}

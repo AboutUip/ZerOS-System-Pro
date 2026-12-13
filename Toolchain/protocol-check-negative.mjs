@@ -1,13 +1,14 @@
 /**
  * protocol:check 负向夹具。
  *
- * 六个必须失败的场景：
+ * 必须失败的场景：
  *   1. 删除一个消费者文件；
  *   2. 改名消费者符号；
  *   3. withdrawn 协议仍带消费者；
  *   4. 手改生成的 Registry.md；
  *   5. tombstone 复用活协议 ID；
- *   6. 正文页眉状态与 registry status 不一致。
+ *   6. 正文页眉状态与 registry status 不一致；
+ *   7. 正文、操作登记或索引漂移，ZBIN 头错误。
  *
  * 每个场景复制一份临时协议树，跑 `protocol-check --phase=consumers --root=<tmp>`；
  * 只要有一个场景意外通过，本脚本失败。
@@ -95,10 +96,25 @@ const cases = [
     fs.writeFileSync(file, `${JSON.stringify(document, null, 2)}\n`);
   }],
   ["status-header-mismatch", (root) => {
-    const file = path.join(root, "Documents/Protocol/PhysicalHardware/Cpu/ZCP1.md");
+    const file = path.join(root, "Documents/Protocol", target.document);
     const text = fs.readFileSync(file, "utf8");
-    fs.writeFileSync(file, text.replace("> 规范状态：**旧版（Legacy）**", "> 规范状态：**规范性（Normative）**"));
+    fs.writeFileSync(file, text.replace("> 规范状态：**规范性（Normative）**", "> 规范状态：**旧版（Legacy）**"));
   }],
+  ["body-drift", (root) => fs.appendFileSync(path.join(root, "Documents/Protocol", target.document), "\ninvalid\n")],
+  ...["Registry", "Index"].map((suffix) => [`instruction-${suffix}`, (root) => {
+    const file = path.join(root, `Documents/Protocol/PhysicalHardware/Cpu/Instruction${suffix}.md`);
+    fs.writeFileSync(file, fs.readFileSync(file, "utf8").replaceAll("movev", "invalid"));
+  }]),
+  ...[["magic", 0], ["version", 4], ["kind", 6], ["directory", 24], ["overflow", 39], ["reserved", 56]].map(
+    ([name, offset]) => [`zbin-${name}`, (root) => {
+      const file = path.join(root, "Documents/Protocol/Software/formats.json");
+      const doc = JSON.parse(fs.readFileSync(file, "utf8"));
+      const header = Buffer.from(doc.formats[0].fixtureHex, "hex");
+      header[offset] ^= 255;
+      doc.formats[0].fixtureHex = header.toString("hex");
+      fs.writeFileSync(file, JSON.stringify(doc));
+    }],
+  ),
 ];
 
 let failed = 0;

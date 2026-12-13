@@ -1,6 +1,6 @@
 #DYN
 import memory;
-import obr.proc;
+import obr.proc.proc;
 import screen;
 
 deRfun screen::info(long home, long* cols, long* rows): void {

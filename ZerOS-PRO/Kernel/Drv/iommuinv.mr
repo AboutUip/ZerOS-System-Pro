@@ -1,0 +1,59 @@
+/* 只发出一次域失效，并报告这一次命令有没有干净做完。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
+   对不上这个位址时返回 Closed，不读设备，也不写设备。
+   INVALIDATE_DOMAIN 在前，INVALIDATE 的域命令位在后。不写地址位，也不写全量位。
+   两次写完之后才读一次 INVALIDATE_COMPLETE，再读一次 STATUS。
+   上电时完成位已经是 1，因为当时没有命令在进行。那一次读不能当成这次命令的结果。
+   STATUS 的错误位是 0x2。已绑定域数在 bit8–15，所以干净的状态字不必是 0。
+   完成字是 0 为 Pending。完成字是 1 且错误位置位为 Rejected。完成字是 1 且错误位清掉为 Finished。
+   其余配对是 NotFinished。Finished 是唯一的干净完成，不叫 Ok。
+   不释放页表，不归还页面，不读 FAULT_DOMAIN，不读 FAULT_ADDR，不登记中断线。
+   页表留在现有设备对象里，这里不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 寄存器与位
+   3. 失效口 */
+
+import iommuid;
+
+/* Closed 与身份口的关闭是同一个数。
+   Rejected 是命令已经做完，但 STATUS 的错误位置上。它不是成功。
+   NotFinished 是完成字和错误位配不成下面三种。
+   Finished 是完成字为 1 且错误位为 0。它是这一刀里唯一的干净完成，不取名叫 Ok。
+   Pending 是完成字为 0：命令还停在进行中。它也不是成功。 */
+enum IommuinvResult: long {
+  Closed = -5,
+  Rejected = 1,
+  NotFinished = 2,
+  Finished = 3,
+  Pending = 4
+}
+
+/* 字节偏移相对窗口起点。这一刀只碰这四个字。 */
+enum IommuinvReg: long {
+  Status = 0x004,
+  Invalidate = 0x018,
+  InvalidateDomain = 0x020,
+  InvalidateComplete = 0x024
+}
+
+/* 数值与 StatusBit.Error 相同。只拿它核对读到的 32 位字。绑定计数留在高位，不要求整字为 0。 */
+enum IommuinvStatus: long {
+  Error = 0x2
+}
+
+/* 数值与 InvalidateBit.Domain 相同。写进 INVALIDATE 的就是这一个位。
+   地址位 0x1 和全量位 0x4 不写。写成 0 的 INVALIDATE 在设备上是空操作，这里不写 0。 */
+enum IommuinvCommand: long {
+  Domain = 0x2
+}
+
+/* 数值与 CompleteBit.Done 相同。完成字要整字等于它，才算这一次已经做完。 */
+enum IommuinvComplete: long {
+  Done = 0x1
+}
+
+/* baseBit 必须等于公布的 BAR 位址。domain 原样写进 INVALIDATE_DOMAIN，0 也写进去。
+   返回 IommuinvResult。不释放页表。 */
+deRfun iommuinvSend(long baseBit, long domain): long;

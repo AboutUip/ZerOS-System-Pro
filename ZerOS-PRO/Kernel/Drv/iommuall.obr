@@ -1,0 +1,60 @@
+/* 只发一次全域失效，并按完成字和状态字报告这次命令有没有干净做完。
+   位址不是 iommuid 公布的窗口时直接关闭，不读也不写。
+   对上之后只把 4 写进 INVALIDATE，然后各读一次完成字和状态字。
+   不写地址位，不写域位，不写另外两个失效寄存器。
+   不读故障地址和故障域，不释放页表，不登记中断线。
+   页表仍在设备对象里。这里不发明页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuall;
+
+/* 字节偏移换成位距后加到公布的窗口位址上。不另选一个基址。
+   对不上的调用在比较之后就返回，不会走到这里。 */
+private deRfun iommuallAt(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* INVALIDATE 是 MMIO。int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   调用方传入的数值这一刀只有 4。 */
+private deRfun iommuallStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuallAt(byteOffset);
+  *cell = (int)value;
+}
+
+/* 完成字和状态字都是 MMIO。同一地址也不能被合并成一次。
+   int 按有符号扩成 long 之后，用公布的 32 位掩码收掉高位。 */
+private deRfun iommuallLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuallAt(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的窗口就关闭。占位页到不了后面的写和读。
+   (2) 只把 4 写进 INVALIDATE。这一写不带地址位，也不带域位。
+   (3) 然后读一次 INVALIDATE_COMPLETE，再读一次 STATUS。不再读别的寄存器。
+   (4) 完成字整字是 0，命令还没做完，返回 Pending。
+       整字是 1 且 Error 位已置上，返回 Rejected。
+       整字是 1 且 Error 位没有置上，返回 Finished。没有绑定域时也可以是这一结果。
+       状态字的域数可以不是 0，所以不要求整个状态字是 0。
+       其它一对读数返回 NotFinished。 */
+deRfun iommuallSend(long baseBit): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommuallResult::Closed;
+  }
+  iommuallStore((long)IommuallReg::Invalidate, (long)IommuallBit::All);
+  long complete = iommuallLoad((long)IommuallReg::InvalidateComplete);
+  long status = iommuallLoad((long)IommuallReg::Status);
+  if (complete == 0L) {
+    return (long)IommuallResult::Pending;
+  }
+  if (complete == (long)IommuallBit::Done) {
+    long error = (long)(status & (long)IommuallBit::Error);
+    if (error == (long)IommuallBit::Error) {
+      return (long)IommuallResult::Rejected;
+    }
+    return (long)IommuallResult::Finished;
+  }
+  return (long)IommuallResult::NotFinished;
+}

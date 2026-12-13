@@ -8,8 +8,8 @@
  * 生成物：
  *   ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts
  *   Compiler/ObrCompiler/src/codegen/Layout.generated.hpp
- *   ZerOS-PRO/Kernel/Proc/task.obr 的 machine-layout 标记块
- *   Compiler/ObrCompiler/lib/obr.nas.obr 的 nas-hold 标记块
+ *   ZerOS-PRO/Kernel/Mm/machine.mr（只读布局，不生成内核算法）
+ *   Compiler/ObrCompiler/lib/obr/sys/nas.obr 的 nas-hold 标记块
  *
  * 只使用 Node 自带模块。生成顺序固定，输出可逐字节复现。
  */
@@ -23,11 +23,8 @@ const repo = path.resolve(here, "..");
 const specPath = path.join(repo, "ZerOS-PRO/Hardware/Machine/MachineSpec.json");
 const tsPath = path.join(repo, "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts");
 const hppPath = path.join(repo, "Compiler/ObrCompiler/src/codegen/Layout.generated.hpp");
-const taskPath = path.join(repo, "ZerOS-PRO/Kernel/Proc/task.obr");
-const nasPath = path.join(repo, "Compiler/ObrCompiler/lib/obr.nas.obr");
-const fontPath = path.join(repo, "ZerOS-PRO/Kernel/Font/font.obr");
-const suitePath = path.join(repo, "ZerOS-PRO/Kernel/Test/suite.obr");
-const poolPath = path.join(repo, "ZerOS-PRO/Kernel/Proc/pool.obr");
+const machinePath = path.join(repo, "ZerOS-PRO/Kernel/Mm/machine.mr");
+const nasPath = path.join(repo, "Compiler/ObrCompiler/lib/obr/sys/nas.obr");
 const bringupSpecPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/BringupSpec.json");
 const trapCtlPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/TrapCtl.generated.ts");
 const apBootPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/ApBoot.generated.ts");
@@ -911,55 +908,16 @@ function renderHpp(layout, hash) {
   ].join("\n");
 }
 
-function renderTaskBlock(layout) {
-  return [
-    "deRfun kFloor(): long {",
-    `  return ${String(layout.dataFloorBits)}L;`,
-    "}",
-    "",
-    "/* 一槽的位宽。官方标定，不是 ZCP1 协议常量。 */",
-    "deRfun kSlot(): long {",
-    `  return ${String(layout.slotBits)}L;`,
-    "}",
-    "",
-    "/* 监督核窗口里编译器映像占的位宽。由 MachineSpec 的编译器地址派生。 */",
-    "deRfun kSpan(): long {",
-    `  return ${String(layout.supervisorSpanBits)}L;`,
-    "}",
-    "",
-    "/* 监督核窗口的起点，等于 kFloor + 常驻核号 × kSlot。 */",
-    "deRfun kSupervisor(): long {",
-    `  return ${String(layout.supervisorOriginBits)}L;`,
-    "}",
-    "",
-    "/* 兼容尾区的起点，等于位元线末端减 CompatSpaceBytes × 8。 */",
-    "deRfun kCompatTail(): long {",
-    `  return ${String(layout.mapEndBits)}L;`,
-    "}",
-    "",
-    "/* 编译器 Layout.hpp 的 kSp 在 0 号核上的位地址。 */",
-    "deRfun kCompilerSp(): long {",
-    `  return ${String(layout.compilerSpAtBits)}L;`,
-    "}",
-    "",
-    "/* 用户 -pie/-shared 的紧凑布局：运行堆起点（参数块之后）。 */",
-    "deRfun kUserSpan(): long {",
-    `  return ${String(layout.userSpanBits)}L;`,
-    "}",
-    "",
-    "/* 用户紧凑布局的 static 区起点，0 号核上的位地址。 */",
-    "deRfun kUserStatic(): long {",
-    `  return ${String(layout.userStaticAtBits)}L;`,
-    "}",
-    "",
-    "/* 全局池区域的标定。taskSpawn 和 execSpawn 都从这里取。 */",
-    "deRfun legacyRegionBits(): long {",
-    `  return ${String(layout.legacyRegionBits)}L;`,
-    "}",
-    "deRfun largeRegionBits(): long {",
-    `  return ${String(layout.largeRegionBits)}L;`,
-    "}",
-  ];
+/* 旧 task/font/suite/pool 已随内核替换。一个头保存所有标量布局，防止在新内核中
+   重新引入旧任务槽和旧的 VFS 实现。CPU/编译器和 Obr 的数字仍来自同一份 derive。 */
+function renderKernelLayout(layout, hash) {
+  const rows = [`/* @generated MachineSpec ${hash}。仅定义机器布局，不包含运行时逻辑。 */`];
+  for (const [key, value] of Object.entries(layout)) {
+    if (typeof value !== "number") continue;
+    if (!Number.isSafeInteger(value)) fail("non-integer layout field " + key);
+    rows.push(`const long Machine${key[0].toUpperCase()}${key.slice(1)} = ${value}L;`);
+  }
+  return rows.join("\n") + "\n";
 }
 
 export function main(argv = process.argv.slice(2)) {
@@ -976,80 +934,13 @@ export function main(argv = process.argv.slice(2)) {
   const hpp = renderHpp(layout, hash);
   const trapCtlTs = renderTrapCtl(trapCtl, bringupHash);
   const apBootTs = renderApBoot(apBoot, bringupHash);
-  const taskSource = fs.readFileSync(taskPath, "utf8");
   const nasSource = fs.readFileSync(nasPath, "utf8");
-  const fontSource = fs.readFileSync(fontPath, "utf8");
-  const suiteSource = fs.readFileSync(suitePath, "utf8");
-  const poolSource = fs.readFileSync(poolPath, "utf8");
-  let taskPatched = patchBlock(
-    taskSource,
-    "/* @generated:begin machine-layout */",
-    "/* @generated:end machine-layout */",
-    renderTaskBlock(layout),
-    "task.obr",
-  );
-  taskPatched = patchBlock(
-    taskPatched,
-    "/* @generated:begin task-limit */",
-    "/* @generated:end task-limit */",
-    ["deRfun taskLimit(): long {", `  return ${String(layout.taskCount)}L;`, "}"],
-    "task.obr",
-  );
-  taskPatched = patchBlock(
-    taskPatched,
-    "/* @generated:begin slot-limit */",
-    "/* @generated:end slot-limit */",
-    ["deRfun slotLimit(): long {", `  return ${String(layout.slotCount)}L;`, "}"],
-    "task.obr",
-  );
-  taskPatched = patchBlock(
-    taskPatched,
-    "/* @generated:begin task-stride */",
-    "/* @generated:end task-stride */",
-    ["deRfun taskStride(): long {", `  return ${String(layout.taskWords)}L * 64L;`, "}"],
-    "task.obr",
-  );
-  taskPatched = patchBlock(
-    taskPatched,
-    "/* @generated:begin table-base */",
-    "/* @generated:end table-base */",
-    ["deRfun tableBase(): long {", `  return kSupervisor() + ${String(layout.tableOffsetBits)}L;`, "}"],
-    "task.obr",
-  );
   const nasPatched = patchBlock(
     nasSource,
     "/* @generated:begin nas-hold */",
     "/* @generated:end nas-hold */",
     [`  return ${String(layout.nasHoldBits)}L;`],
-    "obr.nas.obr",
-  );
-  const fontPatched = patchBlock(
-    fontSource,
-    "/* @generated:begin font-base */",
-    "/* @generated:end font-base */",
-    [`  return ${String(layout.fontBaseBits)}L;`],
-    "font.obr",
-  );
-  const suitePatched = patchBlock(
-    suiteSource,
-    "/* @generated:begin suite-scratch */",
-    "/* @generated:end suite-scratch */",
-    [`  return ${String(layout.suiteScratchBits)}L;`],
-    "suite.obr",
-  );
-  const poolPatched = patchBlock(
-    poolSource,
-    "/* @generated:begin task-pool */",
-    "/* @generated:end task-pool */",
-    [
-      "deRfun taskPoolBase(): long {",
-      `  return ${String(layout.taskPoolOriginBits)}L;`,
-      "}",
-      "deRfun taskPoolLimit(): long {",
-      `  return ${String(layout.taskPoolLimitBits)}L;`,
-      "}",
-    ],
-    "pool.obr",
+    "obr.sys.nas.obr",
   );
 
   const outputs = [
@@ -1057,11 +948,8 @@ export function main(argv = process.argv.slice(2)) {
     { path: trapCtlPath, label: "TrapCtl.generated.ts", text: trapCtlTs },
     { path: apBootPath, label: "ApBoot.generated.ts", text: apBootTs },
     { path: hppPath, label: "Layout.generated.hpp", text: hpp },
-    { path: taskPath, label: "task.obr", text: taskPatched },
-    { path: nasPath, label: "obr.nas.obr", text: nasPatched },
-    { path: fontPath, label: "font.obr", text: fontPatched },
-    { path: suitePath, label: "suite.obr", text: suitePatched },
-    { path: poolPath, label: "pool.obr", text: poolPatched },
+    { path: machinePath, label: "machine.mr", text: renderKernelLayout(layout, hash) },
+    { path: nasPath, label: "obr.sys.nas.obr", text: nasPatched },
   ];
 
   let stale = 0;

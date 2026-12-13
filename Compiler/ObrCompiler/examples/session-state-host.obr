@@ -9,9 +9,9 @@
    原生映像从位地址 0 铺开，会盖住 131072。home 改到编译器栈下面的空档，窗口才不会写进代码。
    别的号码不是这次读取。
    状态字只写在缓冲里。
-   真实 obr.sys 和 obr.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.sys 和 obr.proc.proc 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
-import obr.proc;
+import obr.proc.proc;
 import obr.sys;
 
 deRfun obr::proc::home(): long {

@@ -1,4 +1,4 @@
-/* 集合没有下标。应当编译失败：集合没有下标。 */
+/* 集合没有下标。编译应当失败：集合没有下标。 */
 deRfun main(): int {
   set[long] seen = new set[long]();
   seen.add(1L);

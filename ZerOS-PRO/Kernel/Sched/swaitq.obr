@@ -1,11 +1,11 @@
-/* P2b-LOCK product shared-page waitqueue (staged).
+/* product shared-page waitqueue (staged).
    Layout uses the ADR-032 waitqueue region: 64 slots x 5 words at byte 2048,
    plus 8 queue sequences in the reserve at byte 20464.
    Every slot/sequence access goes through obr::smp::* on the 32 KiB
    LockSharedPage. The sched.obr waitq* wrappers use this module. */
 import swaitq;
 import memory;
-import obr.smp;
+import obr.sys.smp;
 
 const long SWQ_BASE_WORD = 3000L;      /* 24000 bytes, reserved area, avoids L2 test layout */
 const long SWQ_SLOT_WORDS = 5L;        /* queue,tid,seq,deadline,state */

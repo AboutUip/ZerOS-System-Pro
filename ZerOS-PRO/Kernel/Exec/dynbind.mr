@@ -1,0 +1,5 @@
+/* 引导装入之后，把 ZPB1 可执行映像的动态导入接到目标核心。
+   只按模块名读 /lib/模块名.zdll。不校验 ZZAP，不创建进程。 */
+deRfun dynbindAfter(long core, long size): long;
+/* mode 1 记下个数。mode 0 只读。还没装过是 -1。不是 ZPB1 时是 0。 */
+deRfun dynbindKept(long mode, long value): long;

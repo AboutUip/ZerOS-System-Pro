@@ -30,15 +30,15 @@ const libDir = path.join(root, "Compiler/ObrCompiler/lib");
 function extraLibsFor(file) {
   const source = fs.readFileSync(path.join(examplesDir, file), "utf8");
   const extra = [];
-  if (source.includes("import obr.fmt")) {
-    extra.push(path.join(libDir, "obr.fmt.obr"), path.join(libDir, "obr.text.obr"));
+  if (source.includes("import obr.text.fmt")) {
+    extra.push(path.join(libDir, "obr", "text", "fmt.obr"), path.join(libDir, "obr", "text", "text.obr"));
   }
-  if (source.includes("import obr.io")) {
-    extra.push(path.join(libDir, "obr.io.obr"), path.join(libDir, "obr.print.obr"),
-      path.join(libDir, "obr.proc.obr"), path.join(libDir, "obr.oct.obr"), path.join(libDir, "obr.text.obr"));
+  if (source.includes("import obr.sys.io")) {
+    extra.push(path.join(libDir, "obr", "sys", "io.obr"), path.join(libDir, "obr", "sys", "print.obr"),
+      path.join(libDir, "obr", "proc", "proc.obr"), path.join(libDir, "obr", "sys", "oct.obr"), path.join(libDir, "obr", "text", "text.obr"));
   }
-  if (source.includes("import obr.oct") && !source.includes("import obr.io")) {
-    extra.push(path.join(libDir, "obr.oct.obr"));
+  if (source.includes("import obr.sys.oct") && !source.includes("import obr.sys.io")) {
+    extra.push(path.join(libDir, "obr", "sys", "oct.obr"));
   }
   return extra;
 }

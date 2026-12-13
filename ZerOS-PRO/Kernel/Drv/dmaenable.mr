@@ -1,0 +1,50 @@
+/* 只读队列 0 的 DMA_ENABLE，把原始 32 位字交出去。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，不写 enable，也不读这一只寄存器。
+   对得上时，读到的字原样放进 enable，返回 Ok。
+   字是 0 也是一次成功的读。复位后这个 0 是队列还没打开的真实字，不是失败。
+   宿主对这一只写入 7 不会留下 7，后来读到的仍是 0。这里不提供写入。
+   队列 0 的寄存器组从 0x1000 起。组距是 0x24。队列号是 0，所以这一组仍从 0x1000 起。
+   DMA_ENABLE 相对这一组是 0x1c。绝对字节偏移是 0x101C，也就是 4124。
+   不读 4116。那是队列 0 的 COMPLETED。
+   不读 4160。那是队列 1 的 DMA_ENABLE。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。
+   不写寄存器，不复位，不提交，不打开 DMA_ENABLE，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   不排描述符环。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 队列 0
+   3. 使能字读口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0，客程序 rax 才是 0。
+   Closed 与 DmaidResult::Closed 同是 -5。
+   读到的字留在 enable 里，不拿来当返回值。窗口对上时，字是 0 也返回 Ok。 */
+enum DmaenableResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* DmaSelfCheck 的 RegBlockOffset。队列寄存器组从这里起，不相对 BAR 另起一个原点。 */
+enum DmaenableBlock: long {
+  RegBlock = 0x1000
+}
+
+/* 相对本队列寄存器组的字节偏移。合同点了 DMA_ENABLE 的名。这一刀只读这一只。
+   不给这一字里的任何一位起名。
+   0x14 是 COMPLETED。加上队列 0 的组起点就是 4116。
+   队列 1 的 DMA_ENABLE 是 4160。
+   这两只都不放进这张表，避免读到 4116、4160。 */
+enum DmaenableReg: long {
+  DmaEnable = 0x1c
+}
+
+/* 队列 0。Stride 是 DmaQueueStride，等于 36（0x24）。队列号乘上去仍停在 0x1000。
+   队列号不是 1，所以不会落到队列 1 的 DMA_ENABLE。 */
+enum DmaenableQueue: long {
+  Index = 0,
+  Stride = 0x24
+}
+
+/* 窗口对上时，enable 写下这次读到的 32 位字。窗口关掉时不写，因为没有读这只寄存器。
+   返回 DmaenableResult。 */
+deRfun dmaenableRead(long* enable): long;

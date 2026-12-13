@@ -1,0 +1,44 @@
+/* 只做一件事：认出时钟窗之后，向 COMMAND 写一次 Stop，再读一次 STATUS。
+   Stop 是 3，经 volatile int* 写出去。int 一次 32 位；写成 long 会变成设备拒绝的 64 位。
+   设备不把 3 留在 COMMAND。它把这一核收成停止。STATUS 里的停止是 0x2。
+   还没武装、还没停住、也没有到点时，读回的原词就是 2。调用方拿到的是这一次的原词。
+   窗口只在 MAGIC 为 ClkMagic::Zclk、版本主号为 1 时算对上。
+   对不上返回 ClkResult::Closed，不写 COMMAND，也不写调用方的指针。
+   对上返回 0。
+   位址只用 ClkMmio::BarBase，字节偏移只用 ClkReg。不另写一套。
+   不读计数、期限、实时钟和偏移，不投递中断。
+   这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 导入
+   2. 认窗口、写 Stop、读 STATUS */
+import clk;
+import clkstop;
+
+/* (1) 先读 MAGIC，再读 VERSION。移位只收低 32 位。
+       版本字放得进这 32 位，主号在第 16 位，右移再套上掩码就是主号。
+       两项有一项对不上就返回 Closed。这条路不写命令，也不碰调用方的指针。
+   (2) 对上之后才写 Stop。volatile int* 保证这一次写真实发出，而且只写这一次。
+   (3) 接着读一次 STATUS。读出的 int 先留下低 32 位，原词放进指针，返回 0。
+       指针里放的是状态字，不是刚写下去的命令 3。 */
+deRfun clkstopMark(long* status): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  long bit = base + (long)ClkReg::Magic * step;
+  volatile int* cell = (volatile int*)bit;
+  long magic = (long)(*cell) & (long)ClkHalf::Mask;
+  bit = base + (long)ClkReg::Version * step;
+  cell = (volatile int*)bit;
+  long version = (long)(*cell) & (long)ClkHalf::Mask;
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  if (magic != (long)ClkMagic::Zclk || major != (long)ClkVersion::Major) {
+    return (long)ClkResult::Closed;
+  }
+  bit = base + (long)ClkReg::Command * step;
+  cell = (volatile int*)bit;
+  *cell = (int)ClkStop::Stop;
+  bit = base + (long)ClkReg::Status * step;
+  cell = (volatile int*)bit;
+  long word = (long)(*cell) & (long)ClkHalf::Mask;
+  *status = word;
+  return (long)ClkResult::Ok;
+}

@@ -1,25 +1,30 @@
-/* POSIX.1-2017 unlink（utilities/unlink.html）。形式是 unlink pathname。
-   恰好一个操作数。调用 obr::proc::unlink。不实现符号链接语义。
-   没有操作数写 unlink: missing operand，多于一个写 unlink: too many operands，退出 1。
-   失败写 unlink: 路径: 原因 到描述符 2，退出 1。成功退出 0。
-   非空目录若内核拒绝，把返回状态翻成英文诊断。结束用 obr::proc::exit。 */
+/* POSIX unlink。形式是 unlink [--] pathname。
+   恰好一个操作数。下标 0 是程序名。一项一个参数。
+   不把短旗标粘成一串，不认等号后面的值。单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 unlink: invalid option，然后 obr::exit::once(1)。
+   没有操作数写 unlink: missing operand。多于一个写 unlink: too many operands。
+   删除走 obr.proc.proc 的 unlink（服务 11），失败时把状态写成英文。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   扫描规则与 obr.env.args 相同。
+   库做得到、这里不拿来删：obr.fs.item::remove 会删掉空目录。
+   服务 11 对目录交回 Is a directory，空目录也不删。两条不一样，所以不调用 remove。
+   obr.fs.name::drop 和 obr.fs.dir::remove 的实现要调用 obr::sys::home。
+   当前 obrc 报「没有函数 obr::sys::home」，链不进去，不把导入假装成已经删成。
+   符号链接没有单独的入口。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home), index, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -27,21 +32,31 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
-deRfun writeSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+deRfun writeErrPath(long home, string path): void {
+  long n = obr::text::span(path);
+  if (n < 0L || n > 4096L) {
+    writeErr(home, "???");
+    return;
   }
+  if (obr::text::encode(obr::proc::bytes(home), n, path) != n) {
+    writeErr(home, "???");
+    return;
+  }
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: unlink [-h] [--] pathname\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
 }
 
 deRfun writeWhy(long home, long status): void {
@@ -76,42 +91,51 @@ deRfun writeWhy(long home, long status): void {
   writeErr(home, "Unknown error");
 }
 
-deRfun complain(long home, long addr, long count, long status): void {
-  writeErr(home, "unlink: ");
-  writeSpan(home, addr, count);
-  writeErr(home, ": ");
-  writeWhy(home, status);
-  writeErr(home, "\n");
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  if (count < 2L) {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  string path = "";
+  int seen = 0;
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+      index = index + 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "unlink: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      if (seen == 1) {
+        writeErr(home, "unlink: too many operands\n");
+        return stop(home, 1L);
+      }
+      path = item;
+      seen = 1;
+      index = index + 1;
+    }
+  }
+  if (seen == 0) {
     writeErr(home, "unlink: missing operand\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  if (count > 2L) {
-    writeErr(home, "unlink: too many operands\n");
-    return finish(home, 1L);
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    writeErr(home, "unlink: ");
+    writeErrPath(home, path);
+    writeErr(home, ": File name too long\n");
+    return stop(home, 1L);
   }
-  long at = argPtr(home, 1L);
-  long len = argLen(home, 1L);
-  plant(home, at, len);
   long status = obr::proc::unlink(home);
   if (status != 0L) {
-    complain(home, at, len, status);
-    return finish(home, 1L);
+    writeErr(home, "unlink: ");
+    writeErrPath(home, path);
+    writeErr(home, ": ");
+    writeWhy(home, status);
+    writeErr(home, "\n");
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

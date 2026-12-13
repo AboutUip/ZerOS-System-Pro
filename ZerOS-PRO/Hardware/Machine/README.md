@@ -40,11 +40,13 @@
 | `ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts` | TypeScript 运行时（MemoryConfig / CpuConfig / KernelWindow / CoreDispatch / CpuRuntime） |
 | `Compiler/ObrCompiler/src/codegen/Layout.generated.hpp` | C++ 编译器（Layout.hpp / Peephole.cpp） |
 | `ZerOS-PRO/Kernel/Proc/task.obr` 的 `@generated` 标记块 | 内核 `kFloor/kSlot/kSpan/kSupervisor/kCompatTail/kCompilerSp/taskLimit/slotLimit/taskStride/tableBase` |
-| `Compiler/ObrCompiler/lib/obr.nas.obr` 的 `nas-hold` 块 | NAS 目录窗地址 |
+| `Compiler/ObrCompiler/lib/obr/sys/nas.obr` 的 `nas-hold` 块 | NAS 目录窗地址 |
 | `ZerOS-PRO/Kernel/Font/font.obr` 的 `font-base` 块 | 字体表地址 |
 | `ZerOS-PRO/Kernel/Test/suite.obr` 的 `suite-scratch` 块 | 自检暂存地址 |
 
 **不要手改生成物。** 改 `MachineSpec.json`，再跑生成器。
+
+八核启动用的是另一份输入：`MachineSpec.cores.json` 和 `BringupSpec.cores.json`。生成器是 `node Toolchain/gen-core-layout.mjs`。它只写 `MachineLayout.cores.generated.ts`、`ApBoot.cores.generated.ts` 和 `Layout.cores.generated.hpp`，不覆盖上面这套。
 
 ## 不变量
 

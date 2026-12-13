@@ -35,10 +35,19 @@ export default tseslint.config(
     ],
   },
   eslint.configs.recommended,
-  ...tseslint.configs.strictTypeChecked,
-  ...tseslint.configs.stylisticTypeChecked,
+  {
+    // Node 自检脚本不属于产品 tsconfig，按 ESM 校验；类型规则只在有类型信息的 TS 上运行。
+    files: ["ZerOS-PRO/**/*.mjs"],
+    languageOptions: {
+      globals: Object.fromEntries([
+        "process", "console", "Buffer", "URL", "TextEncoder", "TextDecoder", "performance", "structuredClone",
+        "WebSocket", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "queueMicrotask",
+      ].map(name => [name, "readonly"])),
+    },
+  },
   {
     files: ["ZerOS-PRO/**/*.ts"],
+    extends: [...tseslint.configs.strictTypeChecked, ...tseslint.configs.stylisticTypeChecked],
     languageOptions: {
       parserOptions: {
         project: [path.join(toolchainDir, "tsconfig.json")],

@@ -7,7 +7,7 @@
 namespace obr {
 
 /* M-E：cas / fetchAdd / memory::fence 的发射面（编译期签名与校验见 Checker::checkAtomicCall）。
-   load / store 的正文在 lib/obr.atomic.obr（`return *p`、`*p = value`），客程序能写出同一份。
+   load / store 的正文在 lib/obr/sys/atomic.obr（`return *p`、`*p = value`），客程序能写出同一份。
    调用处在这里展开成同一条 vld.64 / vst.64，不求值内存序，序不进指令。
    一份函数体发不出两种目标，所以下面三份仍按有没有 -pie 在编译期选择：
    - atomic.cas / atomic.fetchAdd 走监督核信箱：先经服务 65 取调用者窗口起点（flat 任务
@@ -21,7 +21,7 @@ namespace obr {
      syscall.obr 编进裸映像，这条必须留在 dwell 0，不能改成 svc。 */
 void Generator::emitAtomic(const Expr& expr, const Function& target) {
   const std::string& name = target.name;
-  /* 与 obr.atomic.obr 的函数体相同：volatile 解引用。不求值内存序，序不进指令。 */
+  /* 与 obr.sys.atomic.obr 的函数体相同：volatile 解引用。不求值内存序，序不进指令。 */
   if (name == "obr::atomic::load") {
     gen(expr.kids[0]);
     copy(5, 0);

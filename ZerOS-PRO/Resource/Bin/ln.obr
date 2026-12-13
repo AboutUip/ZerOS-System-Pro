@@ -1,50 +1,119 @@
-/* POSIX.1-2017 ln（utilities/ln.html）。
-   形式是 ln [-f] [-s] source target 与 ln [-f] [-s] source... directory。
-   选项认 -f（强制）和 -s（符号链接），可以连写，-- 结束选项；其余字母
-   写 ln: invalid option，退出 1。操作数至少两个，缺一写 ln: missing operand。
-   本系统 VFS 没有链接服务（nlink 恒为 1，内核未派发 link 类系统调用），
-   硬链接与符号链接都无法创建。完整处理完操作数后写
-   ln: link creation is not supported on this platform 到描述符 2，退出 1。
-   不假装成功，也不改任何文件。诊断英文 ASCII，前缀 ln:。结束用服务 28。 */
+/* POSIX ln。形式是 ln [-f] [-s] source target，或 ln [-f] [-s] source... directory。
+   一项一个参数，下标 0 是程序名。-f 与 -s 必须各占一项，不把 -fs 拆开。
+   不认 --name=value。单独一项 -- 之后都是操作数。
+   -h 与 --help 把用法写到标准输出，再 obr::exit::once(0)。
+   不认识的旗标写 ln: invalid option 到标准错误，再 once(1)。
+   操作数少于两个写 ln: missing operand。够了就写
+   ln: link creation is not supported on this platform，退出 1。
+   -f 与 -s 只被认下：不删除已有目标，也不建立链接。
+   库做不到、因此不接受：-L -P -i -n -r -t -T -v -b 以及 --backup --suffix。
+   obr.fs 能查看、删除、改名、复制，obr.fs.piece 能接路径，obr.stat.nlink 只能读链接字。
+   这些都不能建立硬链接或符号链接。 */
+#VERSION 2
 #DYN
-import obr.proc;
-import arg;
-import binutil;
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun main(): int {
+deRfun pull(array[string] args, long index, ref long ok): string {
+  try {
+    string item = obr::args::at(args, index);
+    ok = 1L;
+    return item;
+  } catch (fail missed) {
+    ok = 0L;
+    return "";
+  }
+}
+
+deRfun dash(string item): long {
+  if (length(item) < 2) {
+    return 0L;
+  }
+  if (item[0] == '-') {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun sayOut(string text): void {
+  obr::print::text(obr::proc::home(), text);
+}
+
+deRfun sayErr(string text): void {
+  long count = obr::text::span(text);
+  if (count < 1L) {
+    return;
+  }
   long home = obr::proc::home();
-  long count = argc(home);
+  if (obr::text::encode(obr::proc::bytes(home), count, text) != count) {
+    return;
+  }
+  obr::proc::write(home, 2L, 0L, count);
+}
+
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun help(): int {
+  sayOut("usage: ln [-f] [-s] source target\n");
+  sayOut("usage: ln [-f] [-s] source... directory\n");
+  sayOut("  -f  recognized; the destination is not removed\n");
+  sayOut("  -s  recognized; a symbolic link is not created\n");
+  sayOut("  -h, --help  write this help to standard output and exit\n");
+  return stop(0);
+}
+
+deRfun main(array[string] args): int {
   long index = 1L;
   long ended = 0L;
-  long operands = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && spanSame(at, len, "--") == 1L) {
+  long alive = 1L;
+  while (alive == 1L && ended == 0L) {
+    long ok = 0L;
+    string item = pull(args, index, ok);
+    if (ok == 0L) {
+      alive = 0L;
+    } else if (item == "--") {
+      index = index + 1L;
       ended = 1L;
-    } else if (len >= 2L && byteAt(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        long octet = byteAt(at + cursor * 8L);
-        if (octet != 102L && octet != 115L) {
-          writeErr(home, "ln: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
-      }
+    } else if (item == "-h" || item == "--help") {
+      return help();
+    } else if (item == "-f" || item == "-s") {
+      index = index + 1L;
+    } else if (dash(item) == 1L) {
+      sayErr("ln: invalid option\n");
+      return stop(1);
     } else {
       ended = 1L;
     }
-    index = index + 1L;
   }
-  while (index < count) {
-    operands = operands + 1L;
-    index = index + 1L;
+  long operands = 0L;
+  long scan = index;
+  long more = 1L;
+  while (more == 1L) {
+    long ok = 0L;
+    string skipped = pull(args, scan, ok);
+    if (ok == 0L) {
+      more = 0L;
+    } else if (length(skipped) < 0) {
+      more = 0L;
+    } else {
+      operands = operands + 1L;
+      scan = scan + 1L;
+    }
   }
   if (operands < 2L) {
-    writeErr(home, "ln: missing operand\n");
-    return finish(home, 1L);
+    sayErr("ln: missing operand\n");
+    return stop(1);
   }
-  writeErr(home, "ln: link creation is not supported on this platform\n");
-  return finish(home, 1L);
+  sayErr("ln: link creation is not supported on this platform\n");
+  return stop(1);
 }

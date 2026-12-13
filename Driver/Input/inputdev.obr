@@ -2,7 +2,7 @@
    只在 SIGTERM 时导出 24 个八位组（3 个 64 位字），重启后读回继续。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long home = obr::os::svc(65L);

@@ -3,15 +3,15 @@
    能认出 -n，取到 hello。没有 -v 时 try 接住 Missing。
    下标 0 是程序名，即使写成 -n 也不当成旗标。
    旗标在末尾、后面没有值，try 接住 NoValue。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。旗标和值都是字符串。
    这一片不是整库升级。
    编译：
-   obrc examples/args-flag.obr lib/obr.args.obr
+   obrc examples/args-flag.obr lib/obr/env/args.obr
    沙盒要把参数块放在界限（query 回 0）之后 512 KiB，
    和 main(array[string]) 的序言同一布局。 */
 #VERSION 2
-import obr.args;
+import obr.env.args;
 
 deRfun main(array[string] args): int {
   try {

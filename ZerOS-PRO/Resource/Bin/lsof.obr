@@ -1,0 +1,51 @@
+/* lsof。一次取出还开着的描述符。
+   每个活进程只看前 32 个槽。列是 PID FD NODE NAS PATH。
+   客根上打开、节点表里没有路径的，路径写 (nas)。
+   -h 和 --help 把用法写到标准输出，退出 0。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  if (count > 1) {
+    string item = args[1];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: lsof [-h|--help]\n");
+      return stop(home, 0L);
+    }
+    long n = obr::text::encode(obr::proc::bytes(home), 64L, "lsof: invalid option\n");
+    if (n > 0L) {
+      obr::proc::write(home, 2L, 0L, n);
+    }
+    return stop(home, 1L);
+  }
+  if (obr::proc::lsof(home) != 0L) {
+    long n = obr::text::encode(obr::proc::bytes(home), 64L, "lsof: cannot read\n");
+    if (n > 0L) {
+      obr::proc::write(home, 2L, 0L, n);
+    }
+    return stop(home, 1L);
+  }
+  long bytes = obr::proc::slot(home, 128L);
+  if (bytes < 0L) {
+    bytes = 0L;
+  }
+  if (bytes > 4096L) {
+    bytes = 4096L;
+  }
+  if (bytes > 0L && obr::proc::write(home, 1L, 0L, bytes) != 0L) {
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
+}

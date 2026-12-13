@@ -1,0 +1,72 @@
+/* :set 的类型检查、短名和反向开关，只接受实际被编辑器使用的选项。 */
+import editor;
+import terminal;
+
+deRfun flagOption(Vim* v, string name, ref boolean value, boolean enabled, int suffix): void {
+  if (suffix == 63) { tell(v, value ? name : "no" + name); }
+  else if (suffix == 33) { value = !value; }
+  else { value = enabled; }
+}
+deRfun options(Vim* v, string args): void {
+  if (args == "") {
+    tell(v, "ts=" + number(v.opt.tabstop) + " sw=" + number(v.opt.shiftwidth) + " so=" + number(v.opt.scrolloff) + (v.opt.expandtab ? " et" : " noet"));
+    return;
+  }
+  for (string arg in splitText(args, 32)) {
+    if (arg == "") { continue; }
+    int eq = indexOf(arg, 61, 0);
+    if (eq >= 0) {
+      string name = part(arg, 0, eq);
+      string value = tail(arg, eq + 1);
+      if (name == "ff" || name == "fileformat") {
+        if (value != "unix" && value != "dos") { problem(v, "E474: Invalid fileformat"); return; }
+        if ((int)v.doc.crlf != (int)(value == "dos")) { v.doc.crlf = value == "dos"; v.doc.saved = -1; }
+        continue;
+      }
+      for (char ch in value) { if (!digit(ch)) { problem(v, "E521: Number required"); return; } }
+      int n = decimal(value, 0);
+      if (name == "lines" || name == "columns" || name == "co") {
+        if (v.grid || !resizeScreen(v, name == "lines" ? n : v.rows, name == "lines" ? v.cols : n)) {
+          problem(v, "E594: Cannot resize display");
+        }
+        continue;
+      }
+      if (name == "so" || name == "scrolloff") { v.opt.scrolloff = n; continue; }
+      if (n < 1 || n > 256) { problem(v, "E487: Invalid width"); return; }
+      if (name == "ts" || name == "tabstop") { v.opt.tabstop = n; }
+      else if (name == "sw" || name == "shiftwidth") { v.opt.shiftwidth = n; }
+      else { problem(v, "E518: Unknown option: " + name); return; }
+      continue;
+    }
+    boolean on = part(arg, 0, 2) != "no";
+    string name = on ? arg : tail(arg, 2);
+    int suffix = code(name, length(name) - 1);
+    if (suffix == 33 || suffix == 63) { name = part(name, 0, length(name) - 1); }
+    switch (name) {
+      case "nu": case "number": flagOption(v, name, v.opt.number, on, suffix);
+      case "rnu": case "relativenumber": flagOption(v, name, v.opt.relative, on, suffix);
+      case "ai": case "autoindent": flagOption(v, name, v.opt.autoindent, on, suffix);
+      case "et": case "expandtab": flagOption(v, name, v.opt.expandtab, on, suffix);
+      case "ic": case "ignorecase": flagOption(v, name, v.opt.ignorecase, on, suffix);
+      case "scs": case "smartcase": flagOption(v, name, v.opt.smartcase, on, suffix);
+      case "hls": case "hlsearch": flagOption(v, name, v.opt.highlight, on, suffix);
+      case "is": case "incsearch": flagOption(v, name, v.opt.incsearch, on, suffix);
+      case "wrap": flagOption(v, name, v.opt.wrap, on, suffix);
+      case "ws": case "wrapscan": flagOption(v, name, v.opt.wrapscan, on, suffix);
+      case "cul": case "cursorline": flagOption(v, name, v.opt.cursorline, on, suffix);
+      case "list": flagOption(v, name, v.opt.listchars, on, suffix);
+      case "hid": case "hidden": flagOption(v, name, v.opt.hidden, on, suffix);
+      case "paste": flagOption(v, name, v.opt.paste, on, suffix);
+      case "ro": case "readonly": flagOption(v, name, v.doc.readonly, on, suffix);
+      case "diff": flagOption(v, name, v.opt.diff, on, suffix);
+      case "eol": case "endofline":
+        boolean old = v.doc.eol;
+        flagOption(v, name, v.doc.eol, on, suffix);
+        if ((int)old != (int)v.doc.eol) { v.doc.saved = -1; }
+      case "ts": case "tabstop": tell(v, "tabstop=" + number(v.opt.tabstop));
+      case "sw": case "shiftwidth": tell(v, "shiftwidth=" + number(v.opt.shiftwidth));
+      case "ff": case "fileformat": tell(v, v.doc.crlf ? "fileformat=dos" : "fileformat=unix");
+      default: problem(v, "E518: Unknown option: " + arg); return;
+    }
+  }
+}

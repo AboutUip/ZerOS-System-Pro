@@ -1,0 +1,105 @@
+/* hostsh。把后面的参数用空格拼成一条命令，交给口 3 的 shell 桥。
+   标准输出原样写到标准输出。标准错误原样写到标准错误。
+   退出码不是 0 时再写一行 hostsh: exit，进程也用这个码结束。
+   没有参数时写用法并退出 1。服务没起来或结果放不下时写一行说明并退出 1。 */
+#VERSION 2
+#DYN
+import obr.sys;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.fs.fd;
+import obr.text.text;
+import obr.text.num;
+import memory;
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun octetAt(long bits): long {
+  long value = memory::loadOctet(bits);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun wordAt(long bits): long {
+  return octetAt(bits) + octetAt(bits + 8L) * 256L + octetAt(bits + 16L) * 65536L + octetAt(bits + 24L) * 16777216L;
+}
+
+deRfun signedWord(long bits): long {
+  long value = wordAt(bits);
+  if (value >= 2147483648L) {
+    value = value - 4294967296L;
+  }
+  return value;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  if (count < 2) {
+    err("usage: hostsh <command>\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  string command = "";
+  int index = 1;
+  while (index < count) {
+    if (index > 1) {
+      command = command + " ";
+    }
+    command = command + args[index];
+    index = index + 1;
+  }
+  long bits = obr::proc::bytes(home);
+  long len = obr::text::encode(bits, 8192L, command);
+  if (len < 1L) {
+    err("hostsh: command is too long\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  /* 命令占开头 8192 个八位组。应答从再往后 16384 个八位组起，避免和命令重叠。 */
+  long reply = bits + 131072L;
+  long handed = obr::sys::invoke(164L, bits / 8L, len, reply / 8L, 65536L, 0L, 0L);
+  if (handed < 12L) {
+    err("hostsh: shell bridge is not ready\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  long code = signedWord(reply);
+  long outLen = wordAt(reply + 32L);
+  long errLen = wordAt(reply + 64L);
+  if (outLen < 0L || errLen < 0L || 12L + outLen + errLen > handed) {
+    err("hostsh: shell bridge reply is incomplete\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  long ok = 0L;
+  string out = obr::text::decode(reply + 96L, outLen, &ok);
+  if (ok == 1L && (long)length(out) > 0L) {
+    obr::print::text(home, out);
+    obr::print::flush(home);
+  }
+  if (errLen > 0L) {
+    long errOk = 0L;
+    string errText = obr::text::decode(reply + 96L + outLen * 8L, errLen, &errOk);
+    if (errOk == 1L && (long)length(errText) > 0L) {
+      err(errText);
+    }
+  }
+  if (code != 0L) {
+    err("hostsh: exit " + obr::num::text(code) + "\n");
+  }
+  long status = code;
+  if (status < 0L || status > 255L) {
+    status = 1L;
+  }
+  obr::exit::once(status);
+  return 0;
+}

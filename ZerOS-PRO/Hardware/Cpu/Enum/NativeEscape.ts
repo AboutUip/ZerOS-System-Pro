@@ -138,46 +138,46 @@ export namespace ZerOS {
       /** 带 tag 的延迟回复。三个寄存器：核心、tag、值。 */
       export const NativeEscapePassTask = 33;
 
-      /** P2b-1：从 IRQ 256 B 帧返回。一个寄存器：帧位地址。 */
+      /** 从 IRQ 256 B 帧返回。一个寄存器：帧位地址。 */
       export const NativeEscapeTrapReturn = 34;
 
-      /** P2b-1：允许宿主在指令边界投递 timer。一个寄存器：stackTopBits；返回 0/-errno。 */
+      /** 允许宿主在指令边界投递 timer。一个寄存器：stackTopBits；返回 0/-errno。 */
       export const NativeEscapeTrapArm = 35;
 
-      /** P2b-1：停止宿主 timer 投递。没有寄存器字节。 */
+      /** 停止宿主 timer 投递。没有寄存器字节。 */
       export const NativeEscapeTrapDisarm = 36;
 
-      /** P2b-2b：按 BSP record 启动 AP。一个寄存器：recordBits；返回 0/-errno。 */
+      /** 按 BSP record 启动 AP。一个寄存器：recordBits；返回 0/-errno。 */
       export const NativeEscapeApBoot = 37;
 
-      /** P2b-2d: register a straight-line ZAP trap body. result, core, vector, address, length. Gate only. */
+      /** register a straight-line ZAP trap body. result, core, vector, address, length. Gate only. */
       export const NativeEscapeZapTrapLoad = 38;
 
-      /** P2b-2d: arm a target ZAP core timer. result, core, intervalMs. Gate only. */
+      /** arm a target ZAP core timer. result, core, intervalMs. Gate only. */
       export const NativeEscapeZapTrapArm = 39;
 
-      /** P2b-2d: disarm a target ZAP core timer. result, core. Gate only. */
+      /** disarm a target ZAP core timer. result, core. Gate only. */
       export const NativeEscapeZapTrapDisarm = 40;
 
-      /** P2b-2d: send one IPI to a target ZAP core. result, core, vector, payload. Gate only. */
+      /** send one IPI to a target ZAP core. result, core, vector, payload. Gate only. */
       export const NativeEscapeIpiSend = 41;
 
-      /** P2b-2d: host online mask. result. Gate only. */
+      /** host online mask. result. Gate only. */
       export const NativeEscapeOnlineMask = 42;
 
-      /** P2b-2d: target ZAP core trap stats. result, core. Gate only. */
+      /** target ZAP core trap stats. result, core. Gate only. */
       export const NativeEscapeZapTrapStats = 43;
 
-      /** P2b-8: start one AP by core + record. result, core, record. Gate only. */
+      /** start one AP by core + record. result, core, record. Gate only. */
       export const NativeEscapeApBootCore = 44;
 
-      /** P2b-8: start one installed AP without a guest record. result, core. Gate only. */
+      /** start one installed AP without a guest record. result, core. Gate only. */
       export const NativeEscapeApBootDirect = 45;
 
-      /** P2b-8: read TVBR sysreg #0. result. K-only. */
+      /** read TVBR sysreg #0. result. K-only. */
       export const NativeEscapeTvbrGet = 46;
 
-      /** P2b-8: write TVBR sysreg #0. result, baseBits. K-only. */
+      /** write TVBR sysreg #0. result, baseBits. K-only. */
       export const NativeEscapeTvbrSet = 47;
 
       /** M2b: mask one CPU IMR line. result, line. K-only. */
@@ -192,22 +192,22 @@ export namespace ZerOS {
       /** M2b: read CPU-local IRQ_NEST. result. K-only. */
       export const NativeEscapeIrqNesting = 51;
 
-      /** P2b-IRQ: read the per-(cpu,line) wait generation. result, line. K-only. */
+      /** read the per-(cpu,line) wait generation. result, line. K-only. */
       export const NativeEscapeIrqWaitGeneration = 52;
 
-      /** P2b-IRQ: arm one waiter. result, line, task, token, generation. K-only. */
+      /** arm one waiter. result, line, task, token, generation. K-only. */
       export const NativeEscapeIrqWaitArm = 53;
 
-      /** P2b-IRQ: cancel one waiter. result, waiterId. K-only. */
+      /** cancel one waiter. result, waiterId. K-only. */
       export const NativeEscapeIrqWaitCancel = 54;
 
-      /** P2b-IRQ: complete a line and return the first woken task. result, line. K-only. */
+      /** complete a line and return the first woken task. result, line. K-only. */
       export const NativeEscapeIrqWaitComplete = 55;
 
-      /** P2b-IRQ: count armed waiters on this (cpu,line). result, cpu, line. K-only. */
+      /** count armed waiters on this (cpu,line). result, cpu, line. K-only. */
       export const NativeEscapeIrqWaitActive = 56;
 
-      /** P2b-IRQ: take one completed waiter. result, cpu, line. K-only. */
+      /** take one completed waiter. result, cpu, line. K-only. */
       export const NativeEscapeIrqWaitTake = 57;
 
       /** L2-0: load from the 32 KiB LockSharedPage SAB. dest, byteOffset. K-only. */
@@ -225,6 +225,50 @@ export namespace ZerOS {
        * 否则一条指令搬完这个个数。客核心可以执行。搬完停在下一条。
        */
       export const NativeEscapeMove = 62;
+
+      /**
+       * 两个 n 字序列的学校乘法。五个寄存器：结果、目的位地址、左位地址、右位地址、字数。
+       * 每个字是 64 位，相邻字相隔 64 位。目的写 2n 个字，第 k 个字是所有 i+j=k 的低 64 位乘积之和。
+       * 字数为 0 时结果是 0。字数为负或大于 32 时结果是 -22，不写存储。客程序可以写。
+       */
+      export const NativeEscapeProd = 64;
+
+      /**
+       * 标量乘上一段字再加进目的。五个寄存器：结果、目的位地址、标量、源位地址、字数。
+       * 目的第 i 个字加上标量与源第 i 个字的低 64 位乘积。字数 0 到 4096。
+       * 字数为负或更大时结果是 -22，不写存储。客程序可以写。
+       */
+      export const NativeEscapeMac = 65;
+
+      /**
+       * 按字异或。四个寄存器：结果、目的位地址、源位地址、字数。
+       * 目的第 i 个字异或源第 i 个字。字数 0 到 4096。超出时结果是 -22。客程序可以写。
+       */
+      export const NativeEscapeWxor = 66;
+
+      /**
+       * 把一段八位组展开成 32 位格子和 64 位属性。
+       * 六个寄存器：结果、格子位地址、属性位地址、源位地址、属性值、个数。
+       * 个数为 0 时结果是 0。个数为负或大于 268435456 时结果是 -22，不写存储。
+       * 客程序可以写。一条指令做完再回到调度。
+       */
+      export const NativeEscapeSpread = 67;
+
+      /**
+       * 把同一个八位组的低 8 位写 count 次。
+       * 四个寄存器：结果、目的位地址、值、个数。
+       * 个数为 0 时结果是 0。个数为负或大于 268435456 时结果是 -22，不写存储。
+       * 客程序可以写。一条指令做完再回到调度。
+       */
+      export const NativeEscapeRepeat = 68;
+
+      /**
+       * 数连续落在闭区间里的八位组。
+       * 五个寄存器：结果、源位地址、个数、下界、上界。
+       * 下界或上界不在 0 到 255，或个数非法时结果是 -22，不改存储。
+       * 下界大于上界时结果是 0。客程序可以写。
+       */
+      export const NativeEscapeSpan = 69;
 
       /**
        * 数组元素位地址。三个寄存器字节：结果、数组、下标。
@@ -312,14 +356,15 @@ export namespace ZerOS {
           || opcode === NativeEscapeIpiSend
           || opcode === NativeEscapeSmpCas
           || opcode === NativeEscapeMove
+          || opcode === NativeEscapeRepeat
         ) {
           return 4;
         }
-        if (opcode === NativeEscapeCharacter) {
+        if (opcode === NativeEscapeCharacter || opcode === NativeEscapeSpan) {
           return 5;
         }
         if (opcode === NativeEscapeAccel || opcode === NativeEscapeCarry || opcode === NativeEscapeOffer
-          || opcode === NativeEscapeIrqWaitArm) {
+          || opcode === NativeEscapeIrqWaitArm || opcode === NativeEscapeSpread) {
           return 6;
         }
         return null;

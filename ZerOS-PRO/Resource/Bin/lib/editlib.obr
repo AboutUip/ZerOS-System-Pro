@@ -3,16 +3,16 @@
    地址与范围解析、BRE 匹配与替换、正文插入、写文件、ed 命令集（runCmd）。
    struct Ed 的 tool 字段选诊断前缀：0 是 ex: ?，1 是 vi: ?。
    与 ed.obr 的差异：cmdWrite 按绝对偏移写、每行补换行（ed 原版两处都不写）。
-   runCmd 返回 2 表示退出。行最长 8192 八位组，缓冲最多 65536 行。
+   runCmd 返回 2 表示退出。行最长 8192 八位组，缓冲最多 4096 行。
    只被 ex.obr 与 vi.obr 引用；结构与函数经 editlib.mr 导出。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
+import obr.sys.oct;
+import obr.sys.os;
+import obr.proc.proc;
 import arg;
 import editlib;
-import obr.text;
+import obr.text.text;
 
 
 deRfun u8(long addr): long {
@@ -48,14 +48,14 @@ deRfun lineMax(): long {
 }
 
 deRfun lineCap(): long {
-  return 65536L;
+  return 4096L;
 }
 
 /* 建立编辑器状态。数组容量就是行数上限。 */
 deRfun initEditor(Ed* ed, long home, long tool): long {
   ed.home = home;
-  ed.lens = new array[long](65536);
-  ed.datas = new array[long](65536);
+  ed.lens = new array[long](4096);
+  ed.datas = new array[long](4096);
   ed.count = 0L;
   ed.cur = 0L;
   ed.dirty = 0L;

@@ -1,9 +1,7 @@
-# 熵协议
+# Entropy
 
-本目录是主板 TRNG 的对外协议索引。机器可读登记表是 [../../protocols.json](../../protocols.json)。
+Registry > Index > 正文摘要。共用 [Wire](../Expansion/Wire.md)。
 
-| 标识 | 全名 | 管什么 | 正文 |
-|---|---|---|---|
-| **ZRNG1** | ZerOS Random Protocol | TRNG 寄存器/健康/DRBG/播种 | [ZRNG1.md](./ZRNG1.md) |
-
-公共合同见 `Hardware-Contract`；熵 ADR 见 `ADR-014`。
+|标识|全名|必读登记与索引|
+|---|---|---|
+|[ZRNG2](./ZRNG2.md)|ZerOS Random Protocol|[配置与编码](./ZRNG2.schema.json) · [RNGOperation 登记](./RNGOperationRegistry.md) · [索引](./RNGOperationIndex.md)|

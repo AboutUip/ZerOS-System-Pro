@@ -48,6 +48,9 @@ export namespace ZerOS {
 
       /** 把槽 0 路径的权限位、属主、属组写回 NAS；12 个八位组跟在路径后。 */
       export const NasVerbMeta = 11;
+
+      /** 客根已存字节和所在卷还能用的字节。请求只有 8 字节头，应答 16 字节。 */
+      export const NasVerbSpace = 12;
     }
   }
 }

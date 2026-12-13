@@ -1489,10 +1489,10 @@ struct Vout {
             bandH,
             bandW: span,
           });
-          /* 页面画布不会自己跟着颜色目标挪。这一帧把源和目的都交出去，贴上的就是挪完的像素。 */
-          const top = srcY < dstY ? srcY : dstY;
-          const bottom = srcY + bandH > dstY + bandH ? srcY + bandH : dstY + bandH;
-          markInk(0, top, span, bottom - top);
+          /* 旧像素由页面立刻挪走，不必等整条横带从显卡读回来。
+             新露出的行由后面的填充和字形标进脏矩形，只上传那一条。
+             不要把整条横带再标进脏矩形：读回整帧才会又慢又顿。 */
+          viewBands.push(srcY, dstY, bandH, span);
           return 0;
         }
         if (op === Op.Frame) {

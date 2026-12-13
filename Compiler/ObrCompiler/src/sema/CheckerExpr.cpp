@@ -852,7 +852,8 @@ void Checker::checkExprAssign(Expr& expr) {
           fail("可失败 fn 不能赋给不可失败 fn（失败性不能收窄）");
         } else if (!fits(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].alt, expr.kids[0].altName, ParamMode::None, expr.kids[0].pointee, expr.kids[0].volatilePointee) && !(dest == TypeKind::Ptr && integral(expr.kids[1].type))) {
           rejectForeignEnum(expr.kids[0].typeName, dest, expr.kids[1].typeName, expr.kids[1].type);
-          fail("赋值类型不一致");
+          /* long 赋给 int、int 赋给 short：按目标位宽截断。byte 和枚举不在这里放行。 */
+          if (!integerNarrowing(expr.kids[1].type, dest)) fail("赋值类型不一致");
         }
         rejectForeignEnum(expr.kids[0].typeName, dest, expr.kids[1].typeName, expr.kids[1].type);
         if (dest == TypeKind::Ptr && expr.kids[1].type == TypeKind::Ptr) expr.pointee = expr.kids[1].pointee;
@@ -935,7 +936,8 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
       return;
     }
     if (expr.op == Tok::Lt || expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) {
-      if (left != right || !integral(left)) fail("关系运算只能比较相同的整数类型");
+      const bool sameChar = left == TypeKind::Char && right == TypeKind::Char;
+      if (!sameChar && (left != right || !integral(left))) fail("关系运算只能比较相同的整数类型");
       expr.type = TypeKind::Boolean;
       return;
     }

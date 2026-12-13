@@ -43,6 +43,10 @@ const OpcodeSpec* opcodeSpec(const std::string& name) {
       {"memory::hertz", "mem.hertz", TypeKind::Void, 1, 0, false, false},
       {"memory::metric", "mem.metric", TypeKind::Long, 1, 1, false, false},
       {"memory::move", "move", TypeKind::Long, 3, 1, false, false},
+      {"memory::spread", "spread", TypeKind::Long, 5, 1, false, false},
+      {"memory::repeat", "repeat", TypeKind::Long, 3, 1, false, false},
+      {"memory::span", "span", TypeKind::Long, 4, 1, false, false},
+      {"memory::scan", "scan", TypeKind::Long, 4, 1, false, false},
       {"obr::os::schedule", "schedule", TypeKind::Void, 1, 0, false, false},
       {"obr::os::slice", "slice", TypeKind::Void, 1, 0, false, false},
       {"obr::os::pass", "pass", TypeKind::Void, 2, 0, false, false},
@@ -111,7 +115,7 @@ bool sameShape(const Function& function, std::initializer_list<TypeKind> kinds, 
 
 /* M-E：obr::atomic 的签名面——地址参数必须是 `volatile long*`，其余参数是 long
    （内存序是编译期标注参数，Checker::checkAtomicCall 校验它必须是 MemoryOrder 常量）。
-   load/store 由旁边的 obr.atomic.obr 用 volatile 解引用提供，不再是内建。
+   load/store 由旁边的 obr.sys.atomic.obr 用 volatile 解引用提供，不再是内建。
    cas/fetchAdd 返回旧值；信箱服务与 fence 的发射见 LowerAtomic.cpp。 */
 bool volatileLongPtr(const Param& param) {
   return param.type == TypeKind::Ptr && param.pointee == TypeKind::Long && param.volatilePointee
@@ -128,7 +132,7 @@ bool atomicShape(const Function& function, std::size_t extra, TypeKind ret) {
 }
 
 bool libraryFunction(const Function& function) {
-  /* obr.ui 改由旁边的 .obr 提供函数体。 */
+  /* obr.draw.ui 改由旁边的 .obr 提供函数体。 */
   if (function.name == "obr::font::face") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
   if (function.name == "obr::font::select") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Void);
   if (function.name == "obr::font::draw") return sameShape(function, {TypeKind::Long, TypeKind::Long}, TypeKind::Void);
@@ -139,13 +143,13 @@ bool libraryFunction(const Function& function) {
   }
   /* M-E：memory::fence 内建签名（fence 语义 = release+acquire 全屏障，一档）。
      -pie 走 svc 86，裸映像走 dwell 0，见 LowerAtomic.cpp。一份函数体发不出两种，
-     所以 fence 不能挪进 obr.atomic.obr。 */
+     所以 fence 不能挪进 obr.sys.atomic.obr。 */
   if (function.name == "memory::fence") return sameShape(function, {}, TypeKind::Void);
-  /* load/store 改由 obr.atomic.obr 的 volatile 解引用提供，客程序能写出同一份。
+  /* load/store 改由 obr.sys.atomic.obr 的 volatile 解引用提供，客程序能写出同一份。
      cas/fetchAdd 仍是内建：-pie 走信箱 84/85，裸映像停机。 */
   if (function.name == "obr::atomic::cas") return atomicShape(function, 3, TypeKind::Long);
   if (function.name == "obr::atomic::fetchAdd") return atomicShape(function, 2, TypeKind::Long);
-  /* obr.math 的八个函数改由旁边的 .obr 提供函数体，不再是内建库。 */
+  /* obr.sys.math 的八个函数改由旁边的 .obr 提供函数体，不再是内建库。 */
   return false;
 }
 
@@ -163,8 +167,23 @@ void useObrInstructionBody(Function& function, const OpcodeSpec& spec) {
   function.opcodeCopyLast = spec.copyLast;
 }
 
+/* 只有返回类型和参数个数都对上，才是指令表里的那一条。
+   inbox/take 还要求唯一参数是 long*。同名但形状不同的是普通函数。 */
+bool opcodeShape(const Function& function, const OpcodeSpec& spec) {
+  if (std::string(spec.opcode) == "inbox" || std::string(spec.opcode) == "take") {
+    return function.ret == TypeKind::Long && function.params.size() == 1
+      && function.params[0].type == TypeKind::Ptr && function.params[0].pointee == TypeKind::Long;
+  }
+  return function.ret == spec.ret && static_cast<int>(function.params.size()) == spec.count;
+}
+
+bool matchesOpcode(const Function& function) {
+  const OpcodeSpec* spec = opcodeSpec(function.name);
+  return spec != nullptr && opcodeShape(function, *spec);
+}
+
 void bindOpcode(Function& function) {
-  /* load/store 的正文在 obr.atomic.obr，Sema 不把它算作内建，所以函数体可以留下。
+  /* load/store 的正文在 obr.sys.atomic.obr，Sema 不把它算作内建，所以函数体可以留下。
      调用处仍走库展开：只发 volatile 访存，不把内存序放进指令。
      展开必须和那份函数体一致（return *p、*p = value）。 */
   if ((function.name == "obr::atomic::load" || function.name == "obr::atomic::store") && !function.body.empty()) {
@@ -172,11 +191,8 @@ void bindOpcode(Function& function) {
     return;
   }
   const OpcodeSpec* spec = opcodeSpec(function.name);
-  if (spec == nullptr) return;
+  if (spec == nullptr || !opcodeShape(function, *spec)) return;
   if (std::string(spec->opcode) == "inbox" || std::string(spec->opcode) == "take") {
-    if (function.ret != TypeKind::Long || function.params.size() != 1 || function.params[0].type != TypeKind::Ptr || function.params[0].pointee != TypeKind::Long) {
-      fail("指令声明与通用指令不一致 " + function.name);
-    }
     if (!function.body.empty()) {
       if (!obrInstructionBody(function)) fail("指令不能再写函数体 " + function.name);
       useObrInstructionBody(function, *spec);
@@ -187,9 +203,6 @@ void bindOpcode(Function& function) {
     function.opcodeResultR6 = spec->resultR6;
     function.opcodeCopyLast = spec->copyLast;
     return;
-  }
-  if (function.ret != spec->ret || static_cast<int>(function.params.size()) != spec->count) {
-    fail("指令声明与通用指令不一致 " + function.name);
   }
   for (std::size_t index = 0; index < function.params.size(); index += 1) {
     const TypeKind type = function.params[index].type;

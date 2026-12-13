@@ -100,6 +100,14 @@ const NamedCode kNamed[] = {
     {"munmap", 83, 2},
     {"core", 75, 1},
     {"fill", 76, 4},
+    {"move", 94, 4},
+    {"prod", 95, 5},
+    {"mac", 96, 5},
+    {"wxor", 97, 4},
+    {"spread", 98, 6},
+    {"repeat", 99, 4},
+    {"span", 100, 5},
+    {"scan", 101, 5},
     {"carry", 77, 6},
     {"offer", 85, 6},
     {"capture", 78, 2},
@@ -635,17 +643,20 @@ void collectLinks(const Expanded& image, const Unit& unit, std::vector<LinkSite>
       else if (unit.shared) relocs.push_back(LinkReloc{cursor, 1, static_cast<int64_t>(found->second)});
     } else if ((unit.shared || unit.pie) && dataImmediate(head) && isNumberToken(target)) {
       uint64_t value = 0;
-      if (!parseUnsigned(target, value)) fail("立即数无法解析");
-      /* place 的立即数也可能是普通整数常量。用户 PIE/shared 的数据地址只落在
+      /* 带符号的字面量也是数字，但不是无符号地址。认不出无符号值时留成普通立即数：
+         不加数据重定位，也不中止编译。无符号值仍按下面的范围决定要不要重定位。
+         place 的立即数也可能是普通整数常量。用户 PIE/shared 的数据地址只落在
          [kUserSp, kUserImageLimit) 这一段；不能把 86400000 之类的时间/尺寸常量
          当数据地址加窗口位移（date/ls 的 1971 就来自这里）。
          load/store 的立即数天然是地址，仍从数据下限算起。 */
-      const bool placeLike = head == "place" || head == "fnaddr";
-      const bool relocatable = placeLike
-        ? value >= static_cast<uint64_t>(obr::layout::kUserSpAtBits) &&
-          value < static_cast<uint64_t>(obr::layout::kUserImageLimitBits)
-        : value >= kDataFloor;
-      if (relocatable) relocs.push_back(LinkReloc{cursor, 0, static_cast<int64_t>(value)});
+      if (parseUnsigned(target, value)) {
+        const bool placeLike = head == "place" || head == "fnaddr";
+        const bool relocatable = placeLike
+          ? value >= static_cast<uint64_t>(obr::layout::kUserSpAtBits) &&
+            value < static_cast<uint64_t>(obr::layout::kUserImageLimitBits)
+          : value >= kDataFloor;
+        if (relocatable) relocs.push_back(LinkReloc{cursor, 0, static_cast<int64_t>(value)});
+      }
     }
     cursor += 1;
   }
@@ -658,7 +669,8 @@ void writeProgramBinary(const std::string& path, const std::string& zapText, con
   std::vector<LinkSite> imports;
   std::vector<LinkReloc> relocs;
   collectLinks(image, unit, exports, imports, relocs);
-  if (exports.size() > 256 || imports.size() > 256) fail("符号太多");
+  /* 交互壳的导入或导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
+  if (exports.size() > 65536 || imports.size() > 65536) fail("符号太多");
   /* 与 Cpu/Structure/ProgramBinary.ts 的 LinkRelocMax 同步；20 源对象 shell 需要 11348。 */
   if (relocs.size() > 65536) fail("重定位太多");
   if (!unit.pie && !unit.shared && imports.empty() && relocs.empty() && nativeReady(image.lines)) {
@@ -675,7 +687,8 @@ void writeProgramBinary(const std::string& path, const std::string& zapText, con
   imports.clear();
   relocs.clear();
   collectLinks(image, unit, exports, imports, relocs);
-  if (exports.size() > 256 || imports.size() > 256) fail("符号太多");
+  /* 交互壳的导入或导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
+  if (exports.size() > 65536 || imports.size() > 65536) fail("符号太多");
   if (relocs.size() > 65536) fail("重定位太多");
   for (const std::string& line : image.lines) {
     const std::vector<std::string> parts = tokensOf(line);

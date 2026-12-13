@@ -32,7 +32,7 @@ import tcp;
 import net;
 import nic;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 const long TcpFixedWindow = 4096L;
 const long TcpMss = 1460L;

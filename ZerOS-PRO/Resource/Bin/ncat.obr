@@ -1,211 +1,374 @@
-/* POSIX cat 的版本 2 实现。 */
+/* ncat 是 cat，不是网络客户端。形式是
+   ncat [-h|--help] [-u] [-n] [-b] [-s] [-E] [-T] [-v] [-e] [-A] [file...]
+   下标 0 是程序名。一项一个参数，不把短旗标粘成 -abc，不认 --name=value。
+   值这一组旗标都不再跟值。单独一项 -- 之后都是操作数。
+   第一个不是旗标的词也结束旗标。单独一个 - 读标准输入，不关闭描述符 0。
+   没有文件也读标准输入。多个文件按顺序接到标准输出，写出按块累加。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 ncat: invalid option，然后 obr::exit::once(1)。
+
+   已补上、文本库能做的旗标：
+   -u 接受。每一块读到就 flush，和原来一样，所以它不改变字节。
+   -n 给每一行编号，-b 只给非空行编号。后写的盖住先写的。编号是六位、右补空格，再一个制表符。
+   -s 把连续的空行压成一行。空行是只有换行，空白字符不算空。
+   -E 在换行前写 $。-T 把制表符写成 ^I。
+   -v 把除制表符和换行以外的不可印字节写成 ^ 或 M- 形式。
+   -e 等于 -v 加 -E。-A 等于 -v 加 -E 加 -T。
+   这些旗标都不出现时，仍按块拷贝，不逐字节加工。
+
+   打开失败写 ncat: 路径: No such file or directory，继续后面的文件，退出 1。
+   读失败写 ncat: read error。写失败写 ncat: write error 并立刻退出 1。
+   标准输出走 obr.sys.print。诊断在标准错误。
+
+   库做不到、这里不假装做完的：
+   这条命令不连接、不监听、不认主机和端口。obr.sys.nas 不在这次用的范围内。
+   --number、--show-ends 这类长名字除了 --help 都不接受。 */
 #VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.atomic;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
 
-deRfun stringByteLength(string text): long {
-  return (long)length(text);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  if (code != 0L) {
+    return 1;
+  }
+  return 0;
 }
 
-class CatCommand {
-  long home;
-  long bytes;
-  long inputOffset;
-  long outputOffset;
-
-  deRfun CatCommand(long taskHome): void {
-    home = taskHome;
-    bytes = obr::proc::bytes(taskHome);
-    inputOffset = 0L;
-    outputOffset = 0L;
+deRfun err(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
   }
+}
 
-  deRfun copyBytes(long from, long to, long count): void {
-    obr::oct::copy(from, to, count);
-  }
-
-  deRfun writeWindow(long fd, long offset, long count): long {
-    long pending = count;
-    long written = 0L;
-    while (pending > 0L) {
-      if (obr::proc::write(home, fd, offset + written, pending) != 0L) {
-        return -1L;
-      }
-      long chunk = obr::proc::slot(home, 320L);
-      if (chunk < 1L) {
-        return -1L;
-      }
-      if (chunk > pending) {
-        chunk = pending;
-      }
-      pending = pending - chunk;
-      written = written + chunk;
-      if (pending > 0L) {
-        copyBytes(bytes + chunk * 8L, bytes, pending);
-      }
+deRfun errSpan(long home, long addr, long count): void {
+  long offset = 0L;
+  while (offset < count) {
+    long chunk = count - offset;
+    if (chunk > 4096L) {
+      chunk = 4096L;
     }
-    return written;
+    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    obr::proc::write(home, 2L, 0L, chunk);
+    offset = offset + chunk;
   }
+}
 
-  deRfun writeText(long fd, string text): long {
-    long textLength = stringByteLength(text);
-    for (long offset = 0L; offset < textLength;) {
-      long chunk = textLength - offset;
-      if (chunk > 4096L) {
-        chunk = 4096L;
-      }
-      for (long index = 0L; index < chunk; index = index + 1L) {
-        memory::storeOctet(text[offset + index], bytes + index * 8L);
-      }
-      if (writeWindow(fd, 0L, chunk) < 0L) {
-        return -1L;
-      }
-      offset = offset + chunk;
-    }
+deRfun take(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missing) {
+    return "";
+  }
+}
+
+deRfun isOpt(string item): long {
+  int count = length(item);
+  if (count < 2) {
     return 0L;
   }
-
-  deRfun writeMemory(long fd, long address, long count, long offset): long {
-    for (long copied = 0L; copied < count;) {
-      long chunk = count - copied;
-      if (chunk > 4096L) {
-        chunk = 4096L;
-      }
-      copyBytes(address + copied * 8L, bytes, chunk);
-      if (writeWindow(fd, offset + copied, chunk) < 0L) {
-        return -1L;
-      }
-      copied = copied + chunk;
-    }
+  if (item[0] != '-') {
     return 0L;
   }
+  return 1L;
+}
 
-  deRfun writeError(string text): void {
-    writeText(2L, text);
+deRfun plant(long home, long addr, long count): void {
+  obr::atomic::store((volatile long*)obr::proc::path(home), count, obr::atomic::MemoryOrder::SeqCst);
+  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+}
+
+deRfun reportMissing(long home, long addr, long count): void {
+  err(home, "ncat: ");
+  if (count > 0L) {
+    errSpan(home, addr, count);
   }
+  err(home, ": No such file or directory\n");
+}
 
-  deRfun reportMissing(long address, long count): void {
-    writeError("ncat: ");
-    writeMemory(2L, address, count, 0L);
-    writeError(": No such file or directory\n");
+deRfun emitRaw(long home, long octet): long {
+  if (obr::print::byte(home, octet) != 0L) {
+    return 1L;
   }
+  return 0L;
+}
 
-  deRfun stream(long fd, long fromStdin): long {
-    long readOffset = 0L;
-    if (fromStdin != 0L) {
-      readOffset = inputOffset;
+deRfun emitText(long home, string text): long {
+  if (obr::print::text(home, text) != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun emitNumber(long home, long lineNo): long {
+  string digits = obr::num::text(lineNo);
+  int pad = 6 - length(digits);
+  while (pad > 0) {
+    if (emitRaw(home, 32L) != 0L) {
+      return 1L;
     }
-    for (;;) {
-      if (obr::proc::read(home, fd, readOffset, 4096L) != 0L) {
-        writeError("ncat: read error\n");
+    pad = pad - 1;
+  }
+  if (emitText(home, digits) != 0L) {
+    return 1L;
+  }
+  return emitRaw(home, 9L);
+}
+
+/* optV 为 0 时原样写出。制表符和换行留给 -T 和 -E。高位先写 M-。 */
+deRfun emitVisible(long home, long octet, long optV, long optT): long {
+  if (octet == 9L && optT == 1L) {
+    if (emitRaw(home, 94L) != 0L) {
+      return 1L;
+    }
+    return emitRaw(home, 73L);
+  }
+  if (optV == 0L || octet == 9L || octet == 10L) {
+    return emitRaw(home, octet);
+  }
+  if (octet >= 128L) {
+    if (emitText(home, "M-") != 0L) {
+      return 1L;
+    }
+    octet = octet - 128L;
+  }
+  if (octet == 127L) {
+    return emitText(home, "^?");
+  }
+  if (octet < 32L) {
+    if (emitRaw(home, 94L) != 0L) {
+      return 1L;
+    }
+    return emitRaw(home, octet + 64L);
+  }
+  return emitRaw(home, octet);
+}
+
+/* numberMode：0 不编号，1 每一行，2 只编号非空行。空行被 -s 吃掉时不占编号。 */
+deRfun emitOne(long home, long octet, long* lineStart, long* blank, long* prevBlank, long* lineNo, long numberMode, long optS, long optE, long optT, long optV): long {
+  if (octet == 10L) {
+    if (optS == 1L && *blank == 1L && *prevBlank == 1L) {
+      *lineStart = 1L;
+      *blank = 1L;
+      return 0L;
+    }
+    if (*lineStart == 1L && numberMode == 1L) {
+      if (emitNumber(home, *lineNo) != 0L) {
         return 1L;
       }
-      long count = obr::proc::slot(home, 320L);
-      if (count < 0L) {
-        writeError("ncat: read error\n");
+    }
+    *prevBlank = *blank;
+    if (optE == 1L) {
+      if (emitRaw(home, 36L) != 0L) {
         return 1L;
       }
-      if (count == 0L) {
-        return 0L;
-      }
+    }
+    if (emitRaw(home, 10L) != 0L) {
+      return 1L;
+    }
+    if (numberMode == 1L || (numberMode == 2L && *blank == 0L)) {
+      *lineNo = *lineNo + 1L;
+    }
+    *lineStart = 1L;
+    *blank = 1L;
+    return 0L;
+  }
+  if (*lineStart == 1L && (numberMode == 1L || numberMode == 2L)) {
+    if (emitNumber(home, *lineNo) != 0L) {
+      return 1L;
+    }
+  }
+  *lineStart = 0L;
+  *blank = 0L;
+  return emitVisible(home, octet, optV, optT);
+}
+
+deRfun stream(long home, long fd, long fromStdin, long* inputAt, long filter, long* lineStart, long* blank, long* prevBlank, long* lineNo, long numberMode, long optS, long optE, long optT, long optV): long {
+  long readOffset = 0L;
+  if (fromStdin != 0L) {
+    readOffset = *inputAt;
+  }
+  long reading = 1L;
+  while (reading == 1L) {
+    if (obr::proc::read(home, fd, readOffset, 4096L) != 0L) {
+      err(home, "ncat: read error\n");
+      return 1L;
+    }
+    long count = obr::proc::slot(home, 320L);
+    if (count < 0L) {
+      err(home, "ncat: read error\n");
+      return 1L;
+    }
+    if (count == 0L) {
+      reading = 0L;
+    } else {
       if (count > 4096L) {
         count = 4096L;
       }
-      if (writeWindow(1L, outputOffset, count) < 0L) {
-        writeError("ncat: write error\n");
+      if (filter == 0L) {
+        if (obr::print::out(home, obr::proc::bytes(home), count) != 0L) {
+          err(home, "ncat: write error\n");
+          return 2L;
+        }
+      } else {
+        long index = 0L;
+        while (index < count) {
+          long octet = obr::oct::get(obr::proc::bytes(home) + index * 8L);
+          if (emitOne(home, octet, lineStart, blank, prevBlank, lineNo, numberMode, optS, optE, optT, optV) != 0L) {
+            err(home, "ncat: write error\n");
+            return 2L;
+          }
+          index = index + 1L;
+        }
+      }
+      if (obr::print::flush(home) != 0L) {
+        err(home, "ncat: write error\n");
         return 2L;
       }
       readOffset = readOffset + count;
       if (fromStdin != 0L) {
-        inputOffset = readOffset;
+        *inputAt = readOffset;
       }
-      outputOffset = outputOffset + count;
     }
   }
-
-  deRfun streamFile(long address, long count): long {
-    if (count < 0L || count > 8192L) {
-      reportMissing(address, count);
-      return 1L;
-    }
-    memory::store64(count, obr::proc::path(home));
-    copyBytes(address, obr::proc::path(home) + 64L, count);
-    if (obr::proc::open(home, 0L) != 0L) {
-      reportMissing(address, count);
-      return 1L;
-    }
-    long fd = obr::proc::slot(home, 192L);
-    long status = stream(fd, 0L);
-    if (fd != 0L) {
-      obr::proc::close(home, fd);
-    }
-    return status;
-  }
-
-  deRfun finish(long code): int {
-    obr::proc::exit(home, code);
-    return 0;
-  }
-
-  deRfun run(): int {
-    long argumentCount = argc(home);
-    long index = 1L;
-    long optionsEnded = 0L;
-
-    while (index < argumentCount && optionsEnded == 0L) {
-      long address = argPtr(home, index);
-      long count = argLen(home, index);
-      if (count == 2L && obr::oct::get(address) == 45L && obr::oct::get(address + 8L) == 45L) {
-        index = index + 1L;
-        optionsEnded = 1L;
-      } else if (count >= 2L && obr::oct::get(address) == 45L) {
-        for (long cursor = 1L; cursor < count; cursor = cursor + 1L) {
-          if (obr::oct::get(address + cursor * 8L) != 117L) {
-            writeError("ncat: invalid option\n");
-            return finish(1L);
-          }
-        }
-        index = index + 1L;
-      } else {
-        optionsEnded = 1L;
-      }
-    }
-
-    long failed = 0L;
-    if (index >= argumentCount) {
-      long status = stream(0L, 1L);
-      if (status == 2L) {
-        return finish(1L);
-      }
-      if (status != 0L) {
-        failed = 1L;
-      }
-    }
-
-    for (; index < argumentCount; index = index + 1L) {
-      long address = argPtr(home, index);
-      long count = argLen(home, index);
-      long status = 0L;
-      if (count == 1L && obr::oct::get(address) == 45L) {
-        status = stream(0L, 1L);
-      } else {
-        status = streamFile(address, count);
-      }
-      if (status == 2L) {
-        return finish(1L);
-      }
-      if (status != 0L) {
-        failed = 1L;
-      }
-    }
-    return finish(failed);
-  }
+  return 0L;
 }
 
-deRfun main(): int {
-  CatCommand command = new CatCommand(obr::proc::home());
-  return command.run();
+deRfun streamFile(long home, long addr, long count, long* inputAt, long filter, long* lineStart, long* blank, long* prevBlank, long* lineNo, long numberMode, long optS, long optE, long optT, long optV): long {
+  if (count < 0L || count > 8192L) {
+    reportMissing(home, addr, count);
+    return 1L;
+  }
+  plant(home, addr, count);
+  if (obr::proc::open(home, 0L) != 0L) {
+    reportMissing(home, addr, count);
+    return 1L;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long status = stream(home, fd, 0L, inputAt, filter, lineStart, blank, prevBlank, lineNo, numberMode, optS, optE, optT, optV);
+  if (fd != 0L) {
+    obr::proc::close(home, fd);
+  }
+  return status;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  long numberMode = 0L;
+  long optS = 0L;
+  long optE = 0L;
+  long optT = 0L;
+  long optV = 0L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = take(args, (long)index);
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      obr::print::text(home, "usage: ncat [-h] [--help] [-u] [-n] [-b] [-s] [-E] [-T] [-v] [-e] [-A] [file...]\n");
+      return stop(home, 0L);
+    } else if (obr::text::same(item, "-u") == 1L) {
+      index = index + 1;
+    } else if (obr::text::same(item, "-n") == 1L) {
+      numberMode = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-b") == 1L) {
+      numberMode = 2L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-s") == 1L) {
+      optS = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-E") == 1L) {
+      optE = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-T") == 1L) {
+      optT = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-v") == 1L) {
+      optV = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-e") == 1L) {
+      optV = 1L;
+      optE = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-A") == 1L) {
+      optV = 1L;
+      optE = 1L;
+      optT = 1L;
+      index = index + 1;
+    } else if (isOpt(item) == 1L) {
+      err(home, "ncat: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      ended = 1;
+    }
+  }
+  array[string] files = new array[string](0);
+  try {
+    files = obr::args::rest(args, (long)index);
+  } catch (fail missing) {
+    return stop(home, 1L);
+  }
+  long filter = 0L;
+  if (numberMode != 0L || optS == 1L || optE == 1L || optT == 1L || optV == 1L) {
+    filter = 1L;
+  }
+  long lineStart = 1L;
+  long blank = 1L;
+  long prevBlank = 0L;
+  long lineNo = 1L;
+  long inputAt = 0L;
+  long failed = 0L;
+  if (length(files) < 1) {
+    long status = stream(home, 0L, 1L, &inputAt, filter, &lineStart, &blank, &prevBlank, &lineNo, numberMode, optS, optE, optT, optV);
+    if (status == 2L) {
+      return stop(home, 1L);
+    }
+    if (status != 0L) {
+      failed = 1L;
+    }
+    return stop(home, failed);
+  }
+  long buf = obr::proc::alloc(home, 65536L);
+  if (buf == 0L) {
+    err(home, "ncat: out of memory\n");
+    return stop(home, 1L);
+  }
+  int cursor = 0;
+  int fileCount = length(files);
+  while (cursor < fileCount) {
+    string name = files[cursor];
+    long status = 0L;
+    if (obr::text::same(name, "-") == 1L) {
+      status = stream(home, 0L, 1L, &inputAt, filter, &lineStart, &blank, &prevBlank, &lineNo, numberMode, optS, optE, optT, optV);
+    } else {
+      long n = obr::text::encode(buf, 8192L, name);
+      if (n < 0L) {
+        err(home, "ncat: path too long\n");
+        status = 1L;
+      } else {
+        status = streamFile(home, buf, n, &inputAt, filter, &lineStart, &blank, &prevBlank, &lineNo, numberMode, optS, optE, optT, optV);
+      }
+    }
+    if (status == 2L) {
+      return stop(home, 1L);
+    }
+    if (status != 0L) {
+      failed = 1L;
+    }
+    cursor = cursor + 1;
+  }
+  return stop(home, failed);
 }

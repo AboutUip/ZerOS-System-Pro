@@ -9,20 +9,20 @@
    place(16, 1, 1) 交回 -22，收成 Argument，号码 55。不记下资源 16。
    place(-1, 1, 1) 交回 -22，收成 Argument，号码 55。不记下资源 -1。
    拒绝的那一次如果改了已经记下的一对字，替身会让这里失败。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/limit-place.obr examples/limit-place-host.obr lib/obr.limit.obr
+   obrc examples/limit-place.obr examples/limit-place-host.obr lib/obr/proc/limit.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/limit-place.obr lib/obr.limit.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/limit-place.obr lib/obr/proc/limit.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.limit;
+import obr.proc.limit;
 
 deRfun main(): int {
   try {

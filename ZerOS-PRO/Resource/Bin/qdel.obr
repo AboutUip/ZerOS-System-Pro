@@ -1,111 +1,260 @@
-/* POSIX.1-2017 qdel（utilities/qdel.html，批量作业族）。选定子集：
-   qdel [-u user_list] [-x] [--] job_identifier...
-   删除 /var/spool/nqs/job.<N>（job_identifier 子集：纯数字作业号，
-   可带 .queue 后缀，忽略后缀）；-u user_list 校验 owner 一致（不一致
-   写 qdel: job: not owner，退出 1）；-x 兼容接受。
-   不存在写 qdel: job: nonexistent job，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 qdel:。结束用服务 28。 */
+/* qdel：删掉 /var/spool/nqs/job.<号>。
+   接受的旗标：-a、-u、-x、-h、--help。
+   一项一个参数。-u 的用户名单是下一项，不认 -uuser，不认 --user=name，短旗标不粘连。
+   单独一项 -- 之后都是作业号。作业号可带 .queue 后缀，文件名只用点号前面的一段。
+   -u 把整串和作业里的 owner 字段比较。对不上写 qdel: <号>: not owner。
+   不按逗号拆开。拆开会改变原来的整串比较，所以不做。
+   库能做、这一轮补上的是 -a：用 obr.fs.dir 列出这一层，删掉每个 job. 开头的文件。
+   -a 使用命令读完时的 -u。显式作业号使用走到它时的 -u。
+   -x 仍然接受，但不向正在跑的作业发信号。这些库没有批处理运行器。
+   库做不到、因此不做：按调用者 uid 过滤、强制结束运行中的进程、邮件通知。
+   owner 是作业文件里的字符串，不是 obr.proc.id 的用户号。
+   没有这个作业写 qdel: <号>: nonexistent job。删不掉写 qdel: <号>: cannot delete。
+   标准输出只用于用法。诊断走描述符 2。退出只走 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import nqslib;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.fs.fd;
+import obr.fs.file;
+import obr.fs.dir;
+import obr.fs.item;
+import obr.fs.layer;
 
-deRfun main(): int {
+const string Spool = "/var/spool/nqs";
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail missed) {
+    long code = missed.code;
+    code = code;
+  }
+}
+
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: qdel [-a] [-u user_list] [-x] [-h] [--help] [--] job_identifier...\n");
+  obr::print::flush(home);
+}
+
+deRfun ensureSpool(): void {
+  try {
+    obr::layer::make(Spool);
+  } catch (fail missed) {
+    long code = missed.code;
+    code = code;
+  }
+}
+
+deRfun clip(string text, int cap): string {
+  if (length(text) > cap) {
+    return text.sub(0, cap);
+  }
+  return text;
+}
+
+deRfun putField(list[string] keys, map[string, string] fields, string key, string value): void {
+  key = clip(key, 16);
+  value = clip(value, 224);
+  if (fields.has(key)) {
+    fields.put(key, value);
+    return;
+  }
+  if (length(keys) >= 32) {
+    return;
+  }
+  keys.push(key);
+  fields.put(key, value);
+}
+
+deRfun jobStem(string name): string {
+  int count = length(name);
+  int index = 0;
+  while (index < count) {
+    if (name[index] == '.') {
+      return name.sub(0, index);
+    }
+    index = index + 1;
+  }
+  return name;
+}
+
+deRfun jobPath(string id): string {
+  return Spool + "/job." + id;
+}
+
+deRfun loadJob(string path, list[string] keys, map[string, string] fields, out long ok): string {
+  ok = 0L;
+  string text = "";
+  try {
+    text = obr::file::read(path);
+  } catch (fail missed) {
+    return "";
+  }
+  int count = length(text);
+  int pos = 0;
+  long header = 1L;
+  string body = "";
+  while (pos < count && header == 1L) {
+    int start = pos;
+    while (pos < count && text[pos] != '\n') {
+      pos = pos + 1;
+    }
+    int len = pos - start;
+    if (pos < count) {
+      pos = pos + 1;
+    }
+    if (len == 0) {
+      header = 0L;
+      if (pos < count) {
+        body = text.sub(pos, count - pos);
+      }
+    } else {
+      string line = text.sub(start, len);
+      int colon = -1;
+      int cursor = 0;
+      while (cursor < len) {
+        if (line[cursor] == ':') {
+          colon = cursor;
+          cursor = len;
+        } else {
+          cursor = cursor + 1;
+        }
+      }
+      if (colon > 0) {
+        string key = line.sub(0, colon);
+        int vs = colon + 1;
+        while (vs < len && line[vs] == ' ') {
+          vs = vs + 1;
+        }
+        string val = line.sub(vs, len - vs);
+        putField(keys, fields, key, val);
+      }
+    }
+  }
+  ok = 1L;
+  return body;
+}
+
+/* id 已经去掉调用方要忽略的 .queue 后缀。user 为空表示不核对 owner。 */
+deRfun deleteJob(string id, string user): long {
+  ensureSpool();
+  string path = jobPath(id);
+  list[string] keys = new list[string]();
+  map[string, string] fields = new map[string, string]();
+  long ok = 0L;
+  string body = loadJob(path, keys, fields, ok);
+  if (ok == 0L) {
+    err("qdel: " + id + ": nonexistent job\n");
+    return 1L;
+  }
+  if (user != "") {
+    long owned = 0L;
+    if (fields.has("owner")) {
+      if (fields.get("owner") == user) {
+        owned = 1L;
+      }
+    }
+    if (owned == 0L) {
+      err("qdel: " + id + ": not owner\n");
+      return 1L;
+    }
+  }
+  try {
+    obr::item::remove(path);
+  } catch (fail missed) {
+    err("qdel: " + id + ": cannot delete\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  long dirLen = putText(dir, 0L, "/var/spool/nqs");
-  nqsEnsure(home, dir, dirLen);
-  long count = argc(home);
-  long index = 1L;
+  int index = 1;
+  int count = length(args);
   long ended = 0L;
-  long userAt = 0L;
-  long userLen = 0L;
   long failed = 0L;
   long operands = 0L;
+  long all = 0L;
+  string user = "";
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    /* 下标 0 是程序名。值是下一项，由 obr.env.args 取出。 */
+    string item = "";
+    try {
+      item = obr::args::at(args, index);
+    } catch (fail missed) {
+      err("qdel: invalid option\n");
+      return stop(1L);
+    }
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 117L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "qdel: option requires an argument\n");
-          return finish(home, 1L);
+    } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
+      if (item == "-h" || item == "--help") {
+        usage(home);
+        return stop(0L);
+      }
+      if (item == "-u") {
+        int follow = index + 1;
+        if (follow >= count) {
+          err("qdel: option requires an argument\n");
+          return stop(1L);
         }
-        userAt = argPtr(home, index);
-        userLen = argLen(home, index);
-      } else if (o == 120L) {
-        /* 兼容接受。 */
+        try {
+          user = obr::args::at(args, follow);
+        } catch (fail missed) {
+          err("qdel: option requires an argument\n");
+          return stop(1L);
+        }
+        index = index + 1;
+      } else if (item == "-x") {
+        /* 兼容接受。没有运行器，不发信号。 */
+      } else if (item == "-a") {
+        all = 1L;
       } else {
-        writeErr(home, "qdel: invalid option\n");
-        return finish(home, 1L);
+        err("qdel: invalid option\n");
+        return stop(1L);
       }
     } else {
       operands = operands + 1L;
-      /* 作业号：去掉 .queue 后缀。 */
-      long idLen = 0L;
-      while (idLen < len && byteAt(at + idLen * 8L) != 46L) {
-        idLen = idLen + 1L;
-      }
-      long path = obr::proc::alloc(home, 8192L * 8L);
-      long plen = nqsPath(dir, dirLen, 0L, path);
-      /* 直接用操作数拼 job.<id>。 */
-      obr::oct::copy(dir, path, dirLen);
-      putText(path, dirLen, "/job.");
-      obr::oct::copy(at, path + (dirLen + 5L) * 8L, idLen);
-      plen = dirLen + 5L + idLen;
-      if (nqsLoad(home, st, buf, path, plen) != 0L) {
-        writeErr(home, "qdel: ");
-        writeSpan(home, 2L, 0L, at, idLen);
-        writeErr(home, ": nonexistent job\n");
-        failed = 1L;
-        index = index + 1L;
-        continue;
-      }
-      if (userLen > 0L) {
-        long vAt = 0L;
-        long vLen = 0L;
-        long ok = 0L;
-        if (nqsGet(st, "owner", &vAt, &vLen) == 1L && vLen == userLen) {
-          ok = 1L;
-          long c = 0L;
-          while (c < vLen) {
-            if (byteAt(userAt + c * 8L) != byteAt(vAt + c * 8L)) {
-              ok = 0L;
-            }
-            c = c + 1L;
-          }
-        }
-        if (ok == 0L) {
-          writeErr(home, "qdel: ");
-          writeSpan(home, 2L, 0L, at, idLen);
-          writeErr(home, ": not owner\n");
-          failed = 1L;
-          index = index + 1L;
-          continue;
-        }
-      }
-      plant(home, path, plen);
-      if (obr::proc::unlink(home) != 0L) {
-        writeErr(home, "qdel: ");
-        writeSpan(home, 2L, 0L, at, idLen);
-        writeErr(home, ": cannot delete\n");
+      if (deleteJob(jobStem(item), user) != 0L) {
         failed = 1L;
       }
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (operands == 0L) {
-    writeErr(home, "qdel: missing operand\n");
-    return finish(home, 1L);
+  /* -a 在显式作业号之后列目录，已经删掉的名字不会再出现。 */
+  if (all == 1L) {
+    ensureSpool();
+    try {
+      list[string] names = obr::dir::names(Spool);
+      int cursor = 0;
+      int total = length(names);
+      while (cursor < total) {
+        string name = names[cursor];
+        if (length(name) >= 4 && name.sub(0, 4) == "job.") {
+          string id = name.sub(4, length(name) - 4);
+          if (deleteJob(id, user) != 0L) {
+            failed = 1L;
+          }
+        }
+        cursor = cursor + 1;
+      }
+    } catch (fail missed) {
+      err("qdel: cannot list jobs\n");
+      failed = 1L;
+    }
   }
-  return finish(home, failed);
+  if (all == 0L && operands == 0L) {
+    err("qdel: missing operand\n");
+    return stop(1L);
+  }
+  return stop(failed);
 }

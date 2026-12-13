@@ -1,0 +1,126 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZNP2",
+  "version": 2,
+  "fullName": "ZerOS NAS Protocol",
+  "document": "PhysicalHardware/Nas/ZNP2.md",
+  "documentSha256": "6ba8b172428eeb8ba465734765451f43dffc12e88d2a49e64e8f7b7cda7c2b23",
+  "fieldTableSha256": "253aa18678148e7efb5bea5ed45961f3245a4984e1e7552185491864577055d2",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "fileBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "ioBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pathBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "handles",
+          "unit": "句柄",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "snapshots",
+          "unit": "快照",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "NPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "open",
+          "contract": "mode path:text -> handle ; mode 位 0 读、1 写、2 不存在则创建、3 排他创建、4 截断、5 追加"
+        },
+        {
+          "code": 2,
+          "name": "read",
+          "contract": "handle offset length -> data:bytes ; 最多 length B，EOF 可为零"
+        },
+        {
+          "code": 3,
+          "name": "write",
+          "contract": "handle offset data:bytes -> written ; 返回已接收前缀 B"
+        },
+        {
+          "code": 4,
+          "name": "flush",
+          "contract": "handle -> - ; 此前成功写入及相应元数据已持久化"
+        },
+        {
+          "code": 5,
+          "name": "close",
+          "contract": "handle -> - ; 等在途项终结，写句柄先 flush，失败不释放"
+        },
+        {
+          "code": 6,
+          "name": "stat",
+          "contract": "path:text -> meta ; 当前一致快照"
+        },
+        {
+          "code": 7,
+          "name": "list",
+          "contract": "snapshot cursor path:text -> snapshot next end entries ; 首次两个零，续传同一路径"
+        },
+        {
+          "code": 8,
+          "name": "release",
+          "contract": "snapshot -> - ; 丢弃目录快照"
+        },
+        {
+          "code": 9,
+          "name": "mkdir",
+          "contract": "permission path:text -> - ; 新建目录"
+        },
+        {
+          "code": 10,
+          "name": "remove",
+          "contract": "path:text -> - ; 只删文件或空目录"
+        },
+        {
+          "code": 11,
+          "name": "rename",
+          "contract": "source:text target:text -> - ; 同卷原子替换"
+        },
+        {
+          "code": 12,
+          "name": "setmeta",
+          "contract": "mode uid gid modified path:text -> - ; 原子修改权限、属主、组与时间"
+        },
+        {
+          "code": 13,
+          "name": "resize",
+          "contract": "handle length -> - ; 扩展部分逻辑零"
+        },
+        {
+          "code": 14,
+          "name": "syncdir",
+          "contract": "path:text -> - ; 持久化本目录此前的变更"
+        }
+      ]
+    }
+  ]
+}

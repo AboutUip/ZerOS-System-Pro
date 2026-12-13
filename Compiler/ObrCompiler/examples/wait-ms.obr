@@ -1,17 +1,17 @@
-/* 开发者等待若干毫秒，不必 import obr.os。
+/* 开发者等待若干毫秒，不必 import obr.sys.os。
    ms(10) 让替身记下 10。ms(0) 成功，并再记下一次 0。
    ms(-1) 是 obr::wait::Status::Missing，条数不再增加。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    记下的毫秒从替身写下的位地址读回。那不是窗口，也不是 home。
    沙盒里要和 wait-host.obr 一起编。替身看见 dwell 就记下毫秒并马上返回，不睡觉。
    这一片不是整库升级。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/wait-ms.obr examples/wait-host.obr lib/obr.wait.obr
-   和真实 obr.os、obr.proc 一起编（只检查能编过，不启动机器，不调用真实 dwell）：
-   obrc examples/wait-ms.obr lib/obr.wait.obr lib/obr.os.obr lib/obr.proc.obr
+   obrc examples/wait-ms.obr examples/wait-host.obr lib/obr/proc/wait.obr
+   和真实 obr.sys.os、obr.proc.proc 一起编（只检查能编过，不启动机器，不调用真实 dwell）：
+   obrc examples/wait-ms.obr lib/obr/proc/wait.obr lib/obr/sys/os.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.wait;
+import obr.proc.wait;
 
 /* 替身把条数和每一笔放在这里。位地址，相邻一笔隔 64 位。 */
 const long AskedCount = 125829120L;

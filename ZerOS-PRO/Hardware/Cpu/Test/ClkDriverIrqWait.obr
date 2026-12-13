@@ -3,7 +3,7 @@
    不写时钟命令，不改期限，也不空等设备。 */
 import clkirq;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long guard = 0L;

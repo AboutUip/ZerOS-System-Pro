@@ -1,19 +1,65 @@
-/* POSIX.1-2017 more（utilities/more.html）的选定子集。
-   没有原始终端模式。按页把文件写到描述符 1，默认 23 行。-n 改页长。
-   页间从描述符 0 读到换行，行首是 q 则退出 0，空格或回车下一页，其它也下一页。
-   -e 在文件读完后不再读命令。页与页之间仍然等待。
-   没有 -e 时，文件在不满一页处结束也会再读一行命令。
-   -s 把连续空行压成一行。
-   -c -i -u -p -t 接受，不改变结果。
-   没有文件读描述符 0。打开失败写 more: 路径: No such file or directory，退出 1。
-   不认识的选项写 more: invalid option，退出 1。-n 非法写 more: invalid number，退出 1。
-   诊断英文 ASCII，描述符 2，以 more: 开头。main 经 finish 调 exit。 */
+/* more。形式是
+   more [-h|--help] [-e] [-s] [-c] [-i] [-u] [-p] [-t] [-n number] [file...]
+   下标 0 是程序名。一项一个参数，不把短旗标粘成 -abc，不认 --name=value。
+   -n 的行数是下一项，不粘在旗标上。单独一项 -- 之后都是操作数。
+   第一个不是旗标的词也结束旗标。没有文件就读描述符 0。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 more: invalid option，然后 obr::exit::once(1)。
+   默认 23 行。-n 改页长，小于 1 或不是十进制写 more: invalid number。
+   缺 -n 的值写 more: missing operand。
+   -e 在文件读完后不再读命令。没有 -e 时，不满一页结束也会再读一行命令。
+   -s 把连续空行压成一行。页间从描述符 0 读到换行，行首是 q 则退出 0。
+   打开失败写 more: 路径: No such file or directory，继续后面的文件。
+   标准输出走 obr.sys.print，读命令之前先 flush。诊断在标准错误。
+
+   -c -i -u -p -t 仍然接受，但不改变结果。库做不到、这里不假装做完的：
+   -c 清屏：obr.fs、obr.text、obr.proc、obr.env、obr.stat 没有清屏。
+   -i 不区分大小写的查找：没有查找命令。
+   -u 不处理退格下划线：没有这个加工。
+   -p 不读取下一项命令，也没有 more 命令语言。
+   -t 不读取标签，也没有标签索引。
+   没有原始终端模式，不能按终端宽度折行，也不能做 +行号 和 +/模式。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.atomic;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
+
+deRfun loadWord(long addr): long {
+  return obr::atomic::load((volatile long*)addr, obr::atomic::MemoryOrder::SeqCst);
+}
+
+deRfun storeWord(long value, long addr): void {
+  obr::atomic::store((volatile long*)addr, value, obr::atomic::MemoryOrder::SeqCst);
+}
+
+deRfun putOctet(long value, long addr): void {
+  obr::oct::put(addr, 0L, value);
+}
+
+deRfun take(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missing) {
+    return "";
+  }
+}
+
+deRfun isOpt(string item): long {
+  int count = length(item);
+  if (count < 2) {
+    return 0L;
+  }
+  if (item[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
@@ -23,7 +69,7 @@ deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
+    putOctet(text[index], addr + (at + index) * 8L);
     index = index + 1;
   }
   long next = at + raw;
@@ -31,13 +77,7 @@ deRfun putText(long addr, long at, string text): long {
 }
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -57,38 +97,24 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 }
 
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  storeWord(count, obr::proc::path(home));
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  obr::print::flush(home);
+  obr::exit::once(code);
+  if (code != 0L) {
+    return 1;
+  }
   return 0;
 }
 
 deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+  if (obr::print::out(home, obr::proc::bytes(home), count) != 0L) {
+    return 1L;
   }
+  *place = *place + count;
   return 0L;
 }
 
@@ -144,6 +170,7 @@ deRfun readCount(long addr, long len, long* out): long {
 /* 状态：+0 读偏移，+64 页内行数，+128 上一行是否空（-s），+192 输入结束，
    +256 行缓冲长度，+320 起 4096 八位组行缓冲。 */
 deRfun prompt(long home): long {
+  obr::print::flush(home);
   long cursor = 0L;
   long first = 0L;
   long have = 0L;
@@ -178,7 +205,7 @@ deRfun prompt(long home): long {
 }
 
 deRfun flushPage(long home, long state, long* place, long optE, long moreInput): long {
-  memory::store64(0L, state + 64L);
+  storeWord(0L, state + 64L);
   if (moreInput == 0L && optE == 1L) {
     return 0L;
   }
@@ -189,28 +216,28 @@ deRfun flushPage(long home, long state, long* place, long optE, long moreInput):
 }
 
 deRfun emitLineBuf(long home, long state, long* place, long optS): long {
-  long len = memory::load64(state + 256L);
+  long len = loadWord(state + 256L);
   long blank = 0L;
   if (len == 0L) {
     blank = 1L;
   }
-  if (optS == 1L && blank == 1L && memory::load64(state + 128L) == 1L) {
-    memory::store64(0L, state + 256L);
+  if (optS == 1L && blank == 1L && loadWord(state + 128L) == 1L) {
+    storeWord(0L, state + 256L);
     return 0L;
   }
-  memory::store64(blank, state + 128L);
+  storeWord(blank, state + 128L);
   if (len > 0L) {
     if (emitSpan(home, place, state + 320L, len) != 0L) {
       return 1L;
     }
   }
-  memory::storeOctet(10L, obr::proc::bytes(home));
+  putOctet(10L, obr::proc::bytes(home));
   if (writeReady(home, place, 1L) != 0L) {
     return 1L;
   }
-  memory::store64(0L, state + 256L);
-  long lines = memory::load64(state + 64L) + 1L;
-  memory::store64(lines, state + 64L);
+  storeWord(0L, state + 256L);
+  long lines = loadWord(state + 64L) + 1L;
+  storeWord(lines, state + 64L);
   return 0L;
 }
 
@@ -219,7 +246,7 @@ deRfun pushLine(long home, long state, long* place, long pageSize, long optS, lo
     if (emitLineBuf(home, state, place, optS) != 0L) {
       return 1L;
     }
-    long lines = memory::load64(state + 64L);
+    long lines = loadWord(state + 64L);
     if (lines >= pageSize) {
       long more = 1L;
       if (atEof == 1L) {
@@ -235,17 +262,17 @@ deRfun pushLine(long home, long state, long* place, long pageSize, long optS, lo
     }
     return 0L;
   }
-  long len = memory::load64(state + 256L);
+  long len = loadWord(state + 256L);
   if (len >= 4096L) {
     return 1L;
   }
-  memory::storeOctet(octet, state + 320L + len * 8L);
-  memory::store64(len + 1L, state + 256L);
+  putOctet(octet, state + 320L + len * 8L);
+  storeWord(len + 1L, state + 256L);
   return 0L;
 }
 
 deRfun finishLine(long home, long state, long* place, long optS, long optE): long {
-  long len = memory::load64(state + 256L);
+  long len = loadWord(state + 256L);
   if (len > 0L) {
     if (emitLineBuf(home, state, place, optS) != 0L) {
       return 1L;
@@ -254,7 +281,7 @@ deRfun finishLine(long home, long state, long* place, long optS, long optE): lon
   if (optE == 1L) {
     return 0L;
   }
-  if (memory::load64(state + 64L) == 0L) {
+  if (loadWord(state + 64L) == 0L) {
     return 0L;
   }
   if (prompt(home) == 1L) {
@@ -269,7 +296,7 @@ deRfun scanFd(long home, long fd, long state, long* place, long pageSize, long o
     writeErr(home, "more: out of memory\n");
     return 1L;
   }
-  long offset = memory::load64(state);
+  long offset = loadWord(state);
   long reading = 1L;
   while (reading == 1L) {
     if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
@@ -289,7 +316,7 @@ deRfun scanFd(long home, long fd, long state, long* place, long pageSize, long o
       }
       long copied = 0L;
       while (copied < n) {
-        memory::storeOctet(u8(obr::proc::bytes(home) + copied * 8L), hold + copied * 8L);
+        putOctet(u8(obr::proc::bytes(home) + copied * 8L), hold + copied * 8L);
         copied = copied + 1L;
       }
       long index = 0L;
@@ -305,7 +332,7 @@ deRfun scanFd(long home, long fd, long state, long* place, long pageSize, long o
         index = index + 1L;
       }
       offset = offset + n;
-      memory::store64(offset, state);
+      storeWord(offset, state);
     }
   }
   long tail = finishLine(home, state, place, optS, optE);
@@ -333,11 +360,11 @@ deRfun showFile(long home, long path, long pathLen, long state, long* place, lon
     return 1L;
   }
   long fd = obr::proc::slot(home, 192L);
-  memory::store64(0L, state);
-  memory::store64(0L, state + 64L);
-  memory::store64(0L, state + 128L);
-  memory::store64(0L, state + 192L);
-  memory::store64(0L, state + 256L);
+  storeWord(0L, state);
+  storeWord(0L, state + 64L);
+  storeWord(0L, state + 128L);
+  storeWord(0L, state + 192L);
+  storeWord(0L, state + 256L);
   long status = scanFd(home, fd, state, place, pageSize, optS, optE);
   if (fd != 0L) {
     obr::proc::close(home, fd);
@@ -345,93 +372,93 @@ deRfun showFile(long home, long path, long pathLen, long state, long* place, lon
   return status;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long pageSize = 23L;
   long optE = 0L;
   long optS = 0L;
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
-  long fileBegin = 0L;
-  long foundFile = 0L;
-  while (index < count && ended == 0L) {
-    long word = argPtr(home, index);
-    long wordLen = argLen(home, index);
-    if (wordLen == 2L && u8(word) == 45L && u8(word + 8L) == 45L) {
-      ended = 1L;
-      index = index + 1L;
-      if (index < count) {
-        fileBegin = index;
-        foundFile = 1L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = take(args, (long)index);
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      obr::print::text(home, "usage: more [-h] [--help] [-e] [-s] [-c] [-i] [-u] [-p] [-t] [-n number] [file...]\n");
+      return finish(home, 0L);
+    } else if (obr::text::same(item, "-n") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        writeErr(home, "more: missing operand\n");
+        return finish(home, 1L);
       }
-    } else if (wordLen >= 2L && u8(word) == 45L) {
-      long cursor = 1L;
-      while (cursor < wordLen) {
-        long bit = u8(word + cursor * 8L);
-        if (bit == 110L) {
-          long numAt = 0L;
-          long numLen = 0L;
-          if (cursor + 1L >= wordLen) {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "more: missing operand\n");
-              return finish(home, 1L);
-            }
-            numAt = argPtr(home, index);
-            numLen = argLen(home, index);
-          } else {
-            numAt = word + (cursor + 1L) * 8L;
-            numLen = wordLen - cursor - 1L;
-            cursor = wordLen;
-          }
-          long pages = 0L;
-          if (readCount(numAt, numLen, &pages) == 0L) {
-            writeErr(home, "more: invalid number\n");
-            return finish(home, 1L);
-          }
-          pageSize = pages;
-          if (cursor < wordLen) {
-            cursor = wordLen;
-          }
-        } else if (bit == 101L || bit == 115L || bit == 99L || bit == 105L || bit == 117L || bit == 112L || bit == 116L) {
-          if (bit == 101L) {
-            optE = 1L;
-          }
-          if (bit == 115L) {
-            optS = 1L;
-          }
-          cursor = cursor + 1L;
-        } else {
-          writeErr(home, "more: invalid option\n");
-          return finish(home, 1L);
-        }
+      string num = take(args, (long)index);
+      long pages = 0L;
+      try {
+        pages = obr::num::parse(num);
+      } catch (fail bad) {
+        writeErr(home, "more: invalid number\n");
+        return finish(home, 1L);
       }
-      index = index + 1L;
+      if (pages < 1L) {
+        writeErr(home, "more: invalid number\n");
+        return finish(home, 1L);
+      }
+      pageSize = pages;
+      index = index + 1;
+    } else if (obr::text::same(item, "-e") == 1L) {
+      optE = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-s") == 1L) {
+      optS = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-c") == 1L || obr::text::same(item, "-i") == 1L || obr::text::same(item, "-u") == 1L || obr::text::same(item, "-p") == 1L || obr::text::same(item, "-t") == 1L) {
+      index = index + 1;
+    } else if (isOpt(item) == 1L) {
+      writeErr(home, "more: invalid option\n");
+      return finish(home, 1L);
     } else {
-      ended = 1L;
-      fileBegin = index;
-      foundFile = 1L;
+      ended = 1;
     }
+  }
+  array[string] files = new array[string](0);
+  try {
+    files = obr::args::rest(args, (long)index);
+  } catch (fail missing) {
+    return finish(home, 1L);
   }
   long state = obr::proc::alloc(home, 33088L);
   if (state == 0L) {
     return finish(home, 1L);
   }
   long place = 0L;
-  if (foundFile == 0L) {
+  if (length(files) < 1) {
     long status = scanFd(home, 0L, state, &place, pageSize, optS, optE);
     return finish(home, status);
   }
-  long fail = 0L;
-  while (fileBegin < count) {
-    long path = argPtr(home, fileBegin);
-    long pathLen = argLen(home, fileBegin);
-    long status = showFile(home, path, pathLen, state, &place, pageSize, optS, optE);
-    if (status != 0L) {
-      fail = 1L;
-    }
-    fileBegin = fileBegin + 1L;
+  long buf = obr::proc::alloc(home, 65536L);
+  if (buf == 0L) {
+    writeErr(home, "more: out of memory\n");
+    return finish(home, 1L);
   }
-  return finish(home, fail);
+  long failed = 0L;
+  int cursor = 0;
+  int fileCount = length(files);
+  while (cursor < fileCount) {
+    string name = files[cursor];
+    long n = obr::text::encode(buf, 8192L, name);
+    long status = 1L;
+    if (n < 0L) {
+      writeErr(home, "more: path too long\n");
+    } else {
+      status = showFile(home, buf, n, state, &place, pageSize, optS, optE);
+    }
+    if (status != 0L) {
+      failed = 1L;
+    }
+    cursor = cursor + 1;
+  }
+  return finish(home, failed);
 }

@@ -12,6 +12,8 @@ Toolchain/Dist/
 # Compiler host products. obrc writes an extensionless program. -zap also writes a .zap
 # sibling, -shared writes a .zdll.
 Compiler/**/build/
+# Local cmake -B build-lib. Same generated tree as build/, different directory name.
+Compiler/**/build-lib/
 Compiler/**/*.exe
 # MinGW runtime copied beside a local g++ obrc. Not source.
 *.dll
@@ -36,8 +38,6 @@ Compiler/Installer/*.sha256
 Compiler/**/*.pdb
 Compiler/**/*.ilk
 Compiler/**/*.exp
-# Packaged editor plugin. Source stays in Compiler/ObrExtension; rebuild with vsce.
-Compiler/ObrExtension/*.vsix
 # g++ -o obrc on Linux. The source file is obrc.cpp and stays tracked.
 Compiler/**/obrc
 # obrc -o beside an example. The .obr and .mr sources stay tracked.

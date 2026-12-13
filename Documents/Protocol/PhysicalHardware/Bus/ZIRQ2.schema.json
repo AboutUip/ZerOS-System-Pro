@@ -1,0 +1,60 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZIRQ2",
+  "version": 2,
+  "fullName": "ZerOS IRQ Protocol",
+  "document": "PhysicalHardware/Bus/ZIRQ2.md",
+  "documentSha256": "88b0fbf854622a1d49ffb250e0a188d5af816d20e1b8da49ff370df9ea92f886",
+  "fieldTableSha256": "ffee70a6bc504fc119883bd648c4586331486d4f7440ad5c7a14397a757b6fd3",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "vectors",
+          "unit": "向量",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "destinations",
+          "unit": "目标",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "IRQOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "route",
+          "contract": "vector priority cores:bytes -> epoch ; cores 为 u64 核号数组，非空不重复"
+        },
+        {
+          "code": 2,
+          "name": "raise",
+          "contract": "vector count -> sequence ; 增加正事件数"
+        },
+        {
+          "code": 3,
+          "name": "mask",
+          "contract": "vector enabled -> - ; enabled=1 屏蔽，0 解除"
+        },
+        {
+          "code": 4,
+          "name": "claim",
+          "contract": "core -> vector sequence count ; 原子领取最高优先级待处理批次"
+        },
+        {
+          "code": 5,
+          "name": "eoi",
+          "contract": "vector sequence -> - ; 结束该领取批次"
+        }
+      ]
+    }
+  ]
+}

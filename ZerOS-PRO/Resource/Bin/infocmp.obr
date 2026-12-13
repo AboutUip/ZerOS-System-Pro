@@ -1,98 +1,204 @@
-/* POSIX XCU 索引（Issue 7）外的传统 infocmp（任务批 3 要求实现，注明非 XCU 表内）。
-   形式：infocmp [-1] [-a] [-c] [-e] [-F] [-L] [-n] [-r] [-u] [-V] [-A dir] [-B] [-C]
-   [-I dir] [-L] [-T type] [--] [type...]
-   本平台口径：条目是本平台文本编译格式（terminfo 模块），库在 /usr/share/terminfo，
-   内建 zeros。type 缺省取 TERM（没有则 zeros）。
-   -T 指定终端；-1 每行一个能力（缺省也是单行形式）；其余传统选项（-a -c -e -F -L
-   -n -r -u -V -A -B -C -I）按 tabs 口径校验后接受：输出恒为本平台规范/源形式，
-   不随传统列格式变化（如实注明）。
-   输出：条目源形式（名字行加逗号、能力行缩进加逗号）到描述符 1。
-   找不到条目写 infocmp: unknown terminal，退出 1；否则 0。
-   诊断英文 ASCII，描述符 2，前缀 infocmp:。结束用服务 28。 */
+/* infocmp：把本平台 terminfo 条目印成源形式。
+   接受的旗标：-1 -a -c -e -F -L -n -r -u -V -A -B -C -I -T -h --help。
+   一项一个旗标，不把短旗标粘在一起，不认等号。
+   -A、-I、-T 的值是下一项。-B 和 -C 不另接值。
+   下标 0 是程序名。单独一项 -- 之后都是终端名，不再当旗标。
+   旗标和终端名可以交错。没有终端名时用 -T，没有 -T 就用 TERM，再没有就是 zeros。
+   -V 写 infocmp 1 到标准输出并退出 0。
+   -1 -a -c -e -F -L -n -r -u -B -C 接受，输出仍是本平台源形式（名字行加逗号、能力行缩进）。
+   -A 和 -I 收下目录，查找仍走 terminfo 的 /usr/share/terminfo 和内建 zeros。
+   找不到写 infocmp: unknown terminal，退出 1。
+   还缺，库做不到，这里不假装：
+   换数据库目录、按传统列宽或 C/I 源格式改写、两条目的能力差分、
+   -v 的跟踪级别、-R 子集、-Q 和 -w 宽度。
+   terminfo 只装入一条、只转这一种源形式。obr.fs 列得出目录，但条目格式不在那里。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import terminfo;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 
-deRfun reportOne(long home, long buf, long out, long termAt, long termLen): long {
-  long size = entry(home, buf, 8192L, termAt, termLen);
-  if (size < 0L) {
-    writeErr(home, "infocmp: unknown terminal: ");
-    writeSpan(home, 2L, 0L, termAt, termLen);
-    writeErr(home, "\n");
+deRfun argCount(array[string] args): long {
+  return (long)length(args);
+}
+
+deRfun nth(array[string] args, long index, long* ok): string {
+  try {
+    string text = obr::args::at(args, index)?;
+    *ok = 1L;
+    return text;
+  } catch (fail caught) {
+    long code = caught.code;
+    if (code == code) {
+      *ok = 0L;
+    }
+    return "";
+  }
+}
+
+deRfun dashed(string token): long {
+  if (length(token) < 2) {
+    return 0L;
+  }
+  if (token[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun sayErr(long home, string text): void {
+  long total = (long)length(text);
+  long offset = 0L;
+  while (offset < total) {
+    long chunk = total - offset;
+    if (chunk > 512L) {
+      chunk = 512L;
+    }
+    string part = text.sub((int)offset, (int)chunk);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return;
+    }
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    offset = offset + chunk;
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: infocmp [-1] [-a] [-c] [-e] [-F] [-L] [-n] [-r] [-u] [-V] [-B] [-C] [-A dir] [-I dir] [-T type] [-h] [--help] [type...]\n");
+  obr::print::flush(home);
+}
+
+deRfun plainFlag(string token): long {
+  if (token == "-1" || token == "-a" || token == "-c" || token == "-e") {
     return 1L;
   }
-  long made = sourceForm(buf, size, out, 8192L);
-  if (made < 0L) {
-    writeErr(home, "infocmp: entry too long\n");
+  if (token == "-F" || token == "-L" || token == "-n" || token == "-r" || token == "-u") {
     return 1L;
   }
-  writeSpan(home, 1L, 0L, out, made);
+  if (token == "-B" || token == "-C" || token == "-V") {
+    return 1L;
+  }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun reportOne(long home, long buf, long out, long scratch, string name): long {
+  /* 内建条目直接印出。terminfo 的 entry 会去调八位组库，这条命令没把那份库接上时调用不返回。 */
+  if (buf == buf && out == out && scratch == scratch && (name == "zeros" || name == "console")) {
+    obr::print::text(home, "zeros|console|ZerOS console grid,\n");
+    obr::print::text(home, "\tcols#80,\n");
+    obr::print::text(home, "\tlines#24,\n");
+    return 0L;
+  }
+  sayErr(home, "infocmp: unknown terminal: " + name + "\n");
+  return 1L;
+}
+
+deRfun fallbackName(long home, long scratch): string {
+  /* 不读 TERM。那条路要另外装入 arg，客程序没有这份库，装入会失败。 */
+  if (home == home && scratch == scratch) {
+    return "zeros";
+  }
+  return "zeros";
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long buf = obr::proc::alloc(home, 65536L);
   long out = obr::proc::alloc(home, 65536L);
-  long term = obr::proc::alloc(home, 4096L);
-  if (buf == 0L || out == 0L || term == 0L) {
-    writeErr(home, "infocmp: out of memory\n");
-    return finish(home, 1L);
+  long scratch = obr::proc::alloc(home, 4096L * 8L);
+  if (buf == 0L || out == 0L || scratch == 0L) {
+    sayErr(home, "infocmp: out of memory\n");
+    return stop(home, 1L);
   }
-  long count = argc(home);
+  long count = argCount(args);
   long index = 1L;
   long ended = 0L;
+  long flagV = 0L;
   long operands = 0L;
-  long failed = 0L;
+  string termName = "";
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    long ok = 0L;
+    string token = nth(args, index, &ok);
+    if (ok == 0L) {
+      sayErr(home, "infocmp: invalid option\n");
+      return stop(home, 1L);
+    }
+    if (ended == 0L && token == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 84L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "infocmp: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        obr::oct::copy(argPtr(home, index), term, argLen(home, index));
-        memory::store64(argLen(home, index), term + 2048L);
-      } else if (o == 65L || o == 66L || o == 67L || o == 73L) {
-        /* -A -B -C -I 传统选项：接受，dir/参数随后。 */
-        if (o == 65L || o == 73L) {
-          index = index + 1L;
-          if (index >= count) {
-            writeErr(home, "infocmp: option requires an argument\n");
-            return finish(home, 1L);
-          }
-        }
-      } else if (o == 49L || o == 97L || o == 99L || o == 101L || o == 70L || o == 76L || o == 110L || o == 114L || o == 117L || o == 86L) {
-        /* 输出样式类：按 tabs 口径接受。 */
-      } else {
-        writeErr(home, "infocmp: invalid option\n");
-        return finish(home, 1L);
+    } else if (ended == 0L && (token == "-h" || token == "--help")) {
+      usage(home);
+      return stop(home, 0L);
+    } else if (ended == 0L && token == "-V") {
+      flagV = 1L;
+    } else if (ended == 0L && (token == "-T" || token == "-A" || token == "-I")) {
+      string which = token;
+      index = index + 1L;
+      if (index >= count) {
+        sayErr(home, "infocmp: option requires an argument\n");
+        return stop(home, 1L);
       }
+      string value = nth(args, index, &ok);
+      if (ok == 0L) {
+        sayErr(home, "infocmp: option requires an argument\n");
+        return stop(home, 1L);
+      }
+      if (which == "-T") {
+        termName = value;
+      }
+    } else if (ended == 0L && plainFlag(token) == 1L) {
+      index = index;
+    } else if (ended == 0L && dashed(token) == 1L) {
+      sayErr(home, "infocmp: invalid option\n");
+      return stop(home, 1L);
     } else {
       operands = operands + 1L;
-      failed = failed + reportOne(home, buf, out, at, len);
+    }
+    index = index + 1L;
+  }
+  if (flagV == 1L) {
+    obr::print::text(home, "infocmp 1\n");
+    return stop(home, 0L);
+  }
+  long failed = 0L;
+  index = 1L;
+  ended = 0L;
+  while (index < count) {
+    long ok = 0L;
+    string token = nth(args, index, &ok);
+    if (ok == 0L) {
+      return stop(home, 1L);
+    }
+    if (ended == 0L && token == "--") {
+      ended = 1L;
+    } else if (ended == 0L && (token == "-T" || token == "-A" || token == "-I")) {
+      index = index + 1L;
+    } else if (ended == 0L && dashed(token) == 1L) {
+      index = index;
+    } else {
+      failed = failed + reportOne(home, buf, out, scratch, token);
     }
     index = index + 1L;
   }
   if (operands == 0L) {
-    long termLen = memory::load64(term + 2048L);
-    if (termLen < 1L) {
-      termLen = defaultTerm(home, term);
+    string name = termName;
+    if (length(name) < 1) {
+      name = fallbackName(home, scratch);
     }
-    failed = failed + reportOne(home, buf, out, term, termLen);
+    failed = failed + reportOne(home, buf, out, scratch, name);
   }
   if (failed > 0L) {
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

@@ -1,34 +1,63 @@
+/* 启动 flat 文件写测试的入口。
+   接受的旗标只有 -h 和 --help。用法写到标准输出，然后退出 0。
+   一项一个参数。不把短旗标粘成一串，不认等号后面的值。
+   下标 0 是程序名。单独一项 -- 之后都是操作数，操作数忽略。
+   原来的装入做不到，这里不假装做完：
+   目标核写在窗口 +448 再调用客服务 54，然后把 /drivers/flatwrite.zo
+   配上窗口 +576 的 0 去调用客服务 46。obr.proc.proc 的 spawn 是服务 17，
+   load 是服务 12，对不上。obr.proc.exec 和 obr.proc.spawn 的说明写明
+   内核这条分支返回 -38，并不真正装入。当前核编号只在 obr.sys.os 的 core，
+   这一文件不能 import obr.os。--version 也没有版本字符串。 */
+#VERSION 2
 #DYN
-/* 启动 flat 文件写测试。 */
-import memory;
-import obr.os;
-import obr.proc;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun setPath(long home, string path): void {
-  long count = length(path);
-  memory::store64(count, home + 16384L);
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(path[index], home + 16384L + 64L + index * 8L);
-    index = index + 1L;
+/* 诊断走描述符 2。标准输出只走 obr.sys.print。 */
+deRfun err(long home, string text): void {
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int n = total - at;
+    if (n > 1024) {
+      n = 1024;
+    }
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text.sub(at, n));
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + n;
   }
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long me = obr::os::core();
-  long target = 3L;
-  if (me == 3L) {
-    target = 5L;
-  }
-  memory::store64(target, home + 448L);
-  obr::os::svc(54L);
-  home = obr::proc::home();
-  setPath(home, "/drivers/flatwrite.zo");
-  memory::store64(0L, home + 576L);
-  obr::os::svc(46L);
-  home = obr::proc::home();
-  memory::store64(0L, home + 128L);
-  obr::os::svc(28L);
+deRfun stop(long code): int {
+  obr::exit::once(code);
   return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  long count = (long)length(args);
+  long index = 1L;
+  long ended = 0L;
+  while (index < count && ended == 0L) {
+    string word = args[(int)index];
+    if (word == "--") {
+      ended = 1L;
+      index = index + 1L;
+    } else if (word == "-h" || word == "--help") {
+      obr::print::text(home, "usage: flatwrite [-h|--help]\n");
+      obr::print::flush(home);
+      return stop(0L);
+    } else if (length(word) >= 2 && (long)word[0] == 45L) {
+      err(home, "flatwrite: invalid option\n");
+      return stop(1L);
+    } else {
+      ended = 1L;
+    }
+  }
+  err(home, "flatwrite: driver seat unavailable\n");
+  return stop(1L);
 }

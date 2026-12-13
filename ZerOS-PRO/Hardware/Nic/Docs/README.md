@@ -1,6 +1,6 @@
 # 网卡官方实现
 
-设备协议是 [ZNC1](../../../../Documents/Protocol/PhysicalHardware/Nic/ZNC1.md)。本文只描述这一份参考实现。
+设备协议是 [ZNC2（重写目标，非当前实现声明）](../../../../Documents/Protocol/PhysicalHardware/Nic/ZNC2.md)。本文只描述这一份参考实现。
 
 插头坐在扩展口 `1`。`ActiveProtocol` 是 `ZXD1`，`DeviceProtocol` 是 `ZNC1`。口编号不是协议的一部分。换插头时替换 `ActiveProvider/`，导出名保持 `ActiveNicProvider`。
 

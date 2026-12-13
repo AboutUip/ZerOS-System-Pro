@@ -1,0 +1,33 @@
+/* 只敲队列 1 的门铃。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，门铃不写。
+   对得上时，只对字节偏移 12288 做一次 32 位写，写下 index 的低 32 位，然后返回 Ok。
+   index 是写进门铃的下标，不是队列号。这一刀只敲队列 1。
+   12288 是队列 1 门铃页的起点，页内偏移是 0。这一写由设备收下。这一份不读门铃，也不退休描述符。
+   不读 12288。不写 12292。不写 8192。不写 4148，也不写 4164。
+   用 volatile int*。不使用 64 位写。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。八位组间距用 DmaidMmio::Octet。
+   低 32 位用 DmaidWord::Mask 留下。不另写一个掩码。
+   不打开使能，不装环，不写队尾寄存器，不写错误字。
+   不读队尾，也不读错误字。返回值不看设备有没有把下标留下。
+   这一份不放进内核链接。不改 start.obr，也不改 dmadbell。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 门铃字节
+   3. 门铃写口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0。
+   Closed 与 DmaidResult::Closed 同是 -5。窗口关掉时门铃不写。 */
+enum Dmadbell1Result: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* 相对窗口起点的字节偏移。队列 1 的门铃页从 12288 起，这一刀只写页内偏移 0。
+   12292、8192、4148、4164 不放进这张表。 */
+enum Dmadbell1Byte: long {
+  Queue1 = 12288
+}
+
+/* 窗口对上时写一次队列 1 的门铃，返回 Ok。窗口关掉时返回 Closed，不写。 */
+deRfun dmadbell1Post(long index): long;

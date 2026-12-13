@@ -8,7 +8,7 @@
 import wifi;
 import nic;
 import memory;
-import obr.text;
+import obr.text.text;
 
 const long WifiFrameAt = 8388608L;
 const long WifiFrameRoom = 512L;

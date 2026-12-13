@@ -4,7 +4,7 @@
 import clkirq;
 import rng;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long guard = 0L;

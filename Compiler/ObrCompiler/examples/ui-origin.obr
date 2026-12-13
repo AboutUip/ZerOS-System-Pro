@@ -1,5 +1,5 @@
 /* 平移到 200,100，再平移后恢复。白块应落在 200,100。返回 1。 */
-import obr.ui;
+import obr.draw.ui;
 
 deRfun main(): long {
   obr::ui::clear(0L, 255L);

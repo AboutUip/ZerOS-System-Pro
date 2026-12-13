@@ -38,6 +38,9 @@ export namespace ZerOS {
       const TraceWorkerKind = TraceOpRoot.Hardware.Diagnostics.TraceWorkerKind;
       const TraceWorkerPhase = TraceOpRoot.Hardware.Diagnostics.TraceWorkerPhase;
 
+      /** 每个 Worker 的 blob 地址都留在这里。丢掉的话，脚本还没取走，刷新时的回收就会把它收掉，这条线程永远起不来。 */
+      const blobUrls = new Set<string>();
+
       /**
        * 经典引导脚本。
        * acceptLookup 是调度模块上的函数路径，只由下面两个函数传入。
@@ -68,7 +71,15 @@ export namespace ZerOS {
           "});",
         ].join("\n");
         const blob = new Blob([source], { type: "text/javascript" });
-        const worker = new Worker(URL.createObjectURL(blob), { name });
+        const url = URL.createObjectURL(blob);
+        blobUrls.add(url);
+        const worker = new Worker(url, { name });
+        worker.addEventListener("error", (): void => {
+          /* 线程已经失败。地址留着也没有脚本可取，放开这一条，避免刷新多次之后堆住。 */
+          if (blobUrls.delete(url)) {
+            URL.revokeObjectURL(url);
+          }
+        });
         /* 创建线程可能还没有 trace 页；写入端会直接返回。只记低频生命周期，不记消息内容。 */
         traceWorker(kind, TraceWorkerPhase.Spawn, detail);
         observeWorker(worker, kind, detail);
@@ -95,7 +106,7 @@ export namespace ZerOS {
        */
       export function openBoardWorker(): Worker {
         /* 查询用来躲开上一次主板线程的模块缓存。改了座位上的搬运或指标页布局就要把数字加一。 */
-        const moduleUrl = `${resolveModuleUrl("./BoardDispatch.ts")}?board=117`;
+        const moduleUrl = `${resolveModuleUrl("./BoardDispatch.ts")}?board=140`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Motherboard.acceptBoardMessage",
@@ -109,7 +120,7 @@ export namespace ZerOS {
        * 只把地址交给引导脚本。主板线程不执行内存实现。
        */
       export function openMemoryWorker(): Worker {
-        const moduleUrl = `${resolveModuleUrl("../../Memory/Host/MemoryDispatch.ts")}?mem=5`;
+        const moduleUrl = `${resolveModuleUrl("../../Memory/Host/MemoryDispatch.ts")}?mem=6`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Memory.acceptMemoryMessage",
@@ -121,7 +132,7 @@ export namespace ZerOS {
       /** 打开 CPU 主体线程。核心 Worker 另开，不在这里创建。 */
       export function openCpuWorker(): Worker {
         /* 查询只用来躲开浏览器对上一次核心图的缓存。改了 CpuDispatch 的依赖就要把数字加一。 */
-        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CpuDispatch.ts")}?cpu=234`;
+        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CpuDispatch.ts")}?cpu=244`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Cpu.acceptCpuMessage",
@@ -133,7 +144,7 @@ export namespace ZerOS {
       /** 打开一个核心线程。主板每挂载一个核心调用一次。 */
       export function openCoreWorker(ordinal: number): Worker {
         /* 和 CPU 主体一样，查询用来躲开上一次核心线程的模块缓存。 */
-        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CoreDispatch.ts")}?core=65`;
+        const moduleUrl = `${resolveModuleUrl("../../Cpu/Host/CoreDispatch.ts")}?core=81`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Cpu.acceptCoreMessage",
@@ -146,7 +157,7 @@ export namespace ZerOS {
       /** 打开显卡线程。帧存储在那条线程里，不在主板线程里。 */
       export function openGpuWorker(): Worker {
         /* 查询用来躲开上一次显卡线程的模块缓存。改了呈现记账就要把数字加一。 */
-        const moduleUrl = `${resolveModuleUrl("../../Gpu/Host/GpuDispatch.ts")}?gpu=15`;
+        const moduleUrl = `${resolveModuleUrl("../../Gpu/Host/GpuDispatch.ts")}?gpu=16`;
         return openQueued(
           moduleUrl,
           "mod.ZerOS.Hardware.Gpu.acceptGpuMessage",

@@ -582,6 +582,17 @@ export namespace ZerOS {
         }
       }
 
+      /** 停机画面把文本字形放大。普通控制台保持 1。 */
+      export async function scale(node: number, factor: number): Promise<void> {
+        begin();
+        try {
+          SceneRoot.Hardware.Gpu.scaleNode(node, factor);
+          await spend(1);
+        } finally {
+          end();
+        }
+      }
+
       /** 给文本追加一个字形。 */
       export async function glyph(node: number, code: number): Promise<void> {
         begin();

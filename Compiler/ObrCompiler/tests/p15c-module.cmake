@@ -76,12 +76,12 @@ expect_ok("平铺 leaf 清单链接"
   NO_ZDLL
   COMMAND "${OBRC}" "${ex}/p15c/flat/use-flat.obr" -o "${WORK}/use-flat")
 expect_ok("import obr.sys 仍解析 obr.sys.mr"
-  COMMAND "${OBRC}" "${fix}/use-sys.obr" -I "${sys}" -o "${WORK}/use-sys")
+  COMMAND "${OBRC}" "${fix}/use-sys.obr" -I "${sys}" -I "${REPO}/ZEROS-PRO/Hardware/Memory" -I "${REPO}/ZEROS-PRO/Hardware/Motherboard" -o "${WORK}/use-sys")
 expect_ok("显式交出平铺实现，不靠清单"
   COMMAND "${OBRC}" "${fix}/nomanifest/use.obr" "${fix}/nomanifest/lib/a.obr" -o "${WORK}/explicit")
 expect_ok("旧平铺 const_header"
   COMMAND "${OBRC}" "${ex}/const-import.obr" -o "${WORK}/const-import")
-expect_ok("旧平铺 obr.math"
+expect_ok("旧平铺 obr.sys.math"
   COMMAND "${OBRC}" "${ex}/math.obr" -o "${WORK}/math")
 expect_ok("目录头 pkg.constpack"
   COMMAND "${OBRC}" "${ex}/pkg-import.obr" -o "${WORK}/pkg-import")

@@ -1,4 +1,4 @@
-/* 重复的字符串 case 编译失败。 */
+/* 重复的字符串 case 编译应当失败。 */
 deRfun main(): int {
   string cmd = "ls";
   switch (cmd) {

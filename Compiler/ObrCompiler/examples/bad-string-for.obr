@@ -1,4 +1,4 @@
-/* 反例：for-in 字符串的循环变量不是 char，编译失败。 */
+/* 反例：for-in 字符串的循环变量不是 char，编译应当失败。 */
 deRfun main(): int {
   string word = "ab";
   for (var[long] item in word) {

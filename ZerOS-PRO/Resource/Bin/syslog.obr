@@ -1,0 +1,59 @@
+/* syslog。一次取出审计环最后 32 条，再一次写到标准输出。
+   缺省文本由内核填好：KIND 仍是数字，后面多一列 NAME。
+   --raw 请求旧的纯数字，没有 NAME。种类不在这里再译一遍。
+   -h 和 --help 把用法写到标准输出，退出 0。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
+import memory;
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  long raw = 0L;
+  if (count > 1) {
+    string item = args[1];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: syslog [--raw] [-h|--help]\n");
+      return stop(home, 0L);
+    }
+    if (item == "--raw" && count == 2) {
+      raw = 1L;
+    } else {
+      long n = obr::text::encode(obr::proc::bytes(home), 64L, "syslog: invalid option\n");
+      if (n > 0L) {
+        obr::proc::write(home, 2L, 0L, n);
+      }
+      return stop(home, 1L);
+    }
+  }
+  /* 服务 168 进入前读这个字：1 是纯数字，其它值带 NAME。返回后这里改成字节个数。 */
+  memory::store64(raw, home + 128L);
+  if (obr::proc::syslog(home) != 0L) {
+    long n = obr::text::encode(obr::proc::bytes(home), 64L, "syslog: cannot read\n");
+    if (n > 0L) {
+      obr::proc::write(home, 2L, 0L, n);
+    }
+    return stop(home, 1L);
+  }
+  long bytes = obr::proc::slot(home, 128L);
+  if (bytes < 0L) {
+    bytes = 0L;
+  }
+  if (bytes > 4096L) {
+    bytes = 4096L;
+  }
+  if (bytes > 0L && obr::proc::write(home, 1L, 0L, bytes) != 0L) {
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
+}

@@ -1,0 +1,53 @@
+/* 只读 ZIOMMU1 的 FAULT_IRQ 原始字。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
+   FAULT_IRQ 的字节偏移是 0x014。低 8 位是线号，掩码 0xFF，公布的线是 31。
+   待决是 bit8，值 0x100。有故障冻住域时这一位置上。
+   确认是 bit16，值 0x10000。这一刀不写它，也不写 FAULT_IRQ。
+   上电字是 31：线号 31，待决为 0。31 是线号，不是失败。
+   已知的权限故障之后，待决置上，线号仍是 31，所以这一字是 287。
+   那一笔是域 0、IOVA 73728、MapPerm.FromDevice、一次 BusAccess.Read、物理页 536875008、设备 24。
+   翻译结果是权限，不是物理地址，域被冻住。这里不读故障地址，也不核对那一笔的字段。
+   不新增页表根寄存器，不向中断控制器登记这条线，也不打开故障中断使能位。
+   ziommu.obr 是软件域表，不驱动这一台设备。这一刀只读这一字，驱动阶段还没有做完。
+
+   1. 结果
+   2. 这一字的位
+   3. 读口 */
+
+import iommuid;
+
+/* Ready 只表示调用方给的位址就是公布的窗口。它还不读 FAULT_IRQ。
+   Closed 与 IommuidResult::Closed 同是 -5。位址不是这扇 BAR 时交回它，不去读。
+   Quiet 是读到的字低 8 位为 31，并且待决为 0。上电字 31 走这里。
+   Latched 是低 8 位仍为 31，并且待决已置。权限故障之后的 287 走这里。
+   NotLine 是低 8 位不是 31。Quiet 和 Latched 都不是 Ok。 */
+enum IommuirqResult: long {
+  Ready = 0,
+  Closed = -5,
+  Quiet = 3,
+  Latched = 4,
+  NotLine = 5
+}
+
+/* 字节偏移相对窗口起点。这一刀只读 FAULT_IRQ。 */
+enum IommuirqReg: long {
+  FaultIrq = 0x014
+}
+
+/* 低 8 位是线号。Line 是已经公布的 31，不是失败码。
+   Pending 是 bit8。确认位不在这里：这一刀不写 0x10000。 */
+enum IommuirqBit: long {
+  LineMask = 0xFF,
+  Line = 31,
+  Pending = 0x100
+}
+
+/* baseBit 不是公布的窗口位址时返回 Closed，并且不读 FAULT_IRQ。
+   对上时返回 Ready，仍然不读 FAULT_IRQ。 */
+deRfun iommuirqReady(long baseBit): long;
+
+/* 经 volatile int* 把 FAULT_IRQ 读一次，原字写进 word，包括上电的 31。
+   低 8 位是 31 且待决为 0 时返回 Quiet。
+   低 8 位是 31 且待决已置时返回 Latched。
+   其余返回 NotLine。不写设备。 */
+deRfun iommuirqTake(long* word): long;

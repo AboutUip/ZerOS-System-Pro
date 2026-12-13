@@ -1,0 +1,36 @@
+/* 用户态 PIE 的寄存器帧传输。只写参数和序号，不在返回时递归调用信号分发器。 */
+import obr.sys;
+import board;
+import memory;
+import obr.sys.os;
+import obr.text.text;
+
+deRfun obr::sys::home(): long { return query(1L, 8L, obr::os::core()); }
+
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long base = obr::sys::home();
+  memory::store64(nr, base);
+  memory::store64(a0, base + 448L);
+  memory::store64(a1, base + 384L);
+  memory::store64(a2, base + 128L);
+  memory::store64(a3, base + 640L);
+  memory::store64(a4, base + 512L);
+  memory::store64(a5, base + 576L);
+  memory::store64(nr, base + 1024L);
+  memory::store64(nr, base + 1088L);
+  return obr::os::svc(16L);
+}
+
+deRfun obr::sys::getpid(): long { return obr::sys::invoke(3L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::sys::getuid(): long { return obr::sys::invoke(53L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::sys::geteuid(): long { return obr::sys::invoke(54L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::sys::getgid(): long { return obr::sys::invoke(55L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::sys::getegid(): long { return obr::sys::invoke(56L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::sys::spawn(long home, string path, long stdIn, long stdOut, long core): long {
+  long status = obr::text::put(home + 16384L, path);
+  if (status != 0L) { return -22L; }
+  return obr::sys::invoke(110L, home + 16384L, 0L, stdIn, stdOut, core, 0L);
+}
+deRfun obr::sys::wait(long home): long {
+  return obr::sys::invoke(36L, -1L, (home + 3072L) / 8L, 0L, 0L, 0L, 0L);
+}

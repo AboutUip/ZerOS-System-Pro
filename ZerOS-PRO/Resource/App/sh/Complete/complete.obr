@@ -1,12 +1,11 @@
 /* 制表符补全。命令位置补内建和 PATH，其余补路径。不派生。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
-import obr.proc;
-import obr.line;
-import obr.path;
-import obr.oct;
-import span;
+import obr.proc.proc;
+import obr.text.line;
+import obr.fs.path;
+import obr.sys.oct;
+import Layout.span;
 import env;
 import draw;
 import work;
@@ -59,7 +58,7 @@ deRfun joinDir(long dir, long dirLen, long name, long nameLen, long dest): long 
   obr::oct::copy(dir, dest, dirLen);
   long out = dirLen;
   if (out < 1L || u8(dest + (out - 1L) * 8L) != 47L) {
-    memory::storeOctet(47L, dest + out * 8L);
+    obr::oct::put(dest + out * 8L, 0L, 47L);
     out = out + 1L;
   }
   obr::oct::copy(name, dest + out * 8L, nameLen);
@@ -150,7 +149,7 @@ deRfun offerText(long home, long work, string text, long prefix, long prefixLen,
   long at = scratchAt(work);
   int step = 0;
   while (step < raw) {
-    memory::storeOctet(text[step], at + step * 8L);
+    obr::oct::put(at + step * 8L, 0L, text[step]);
     step = step + 1;
   }
   long index = 0L;
@@ -213,8 +212,8 @@ deRfun offerFiles(long home, long work, long dir, long dirLen, long prefix, long
     long item = 0L;
     long wrote = 0L;
     while (item < batch) {
-      long got = memory::load64(at);
-      long kind = memory::load64(at + 64L);
+      long got = obr::oct::le64(at);
+      long kind = obr::oct::le64(at + 64L);
       if (got < 0L || got > 512L) {
         break;
       }
@@ -244,7 +243,7 @@ deRfun offerFiles(long home, long work, long dir, long dirLen, long prefix, long
 deRfun offerPath(long home, long work, long env, long prefix, long prefixLen, long* matches, long* commonLen, long listing): void {
   long pathLen = 0L;
   long path = pathValue(env, work, &pathLen);
-  long cwdLen = memory::load64(cwdLenAt(work));
+  long cwdLen = obr::oct::le64(cwdLenAt(work));
   long cursor = 0L;
   while (cursor <= pathLen) {
     long from = cursor;
@@ -287,7 +286,7 @@ deRfun completeCommand(long home, long state, long work, long env, long cur, lon
   obr::oct::copy(compCommonAt(work) + nameLen * 8L, scratchAt(work), extra);
   long suffix = extra;
   if (matches == 1L && (cur >= obr::line::editLen(state) || isBreak(obr::line::editAt(state, cur)) == 1L)) {
-    memory::storeOctet(32L, scratchAt(work) + suffix * 8L);
+    obr::oct::put(scratchAt(work) + suffix * 8L, 0L, 32L);
     suffix = suffix + 1L;
   }
   if (suffix > 0L) {
@@ -313,8 +312,8 @@ deRfun listMatches(long home, long work, long dir, long dirLen, long prefix, lon
     long item = 0L;
     long wrote = 0L;
     while (item < batch) {
-      long got = memory::load64(at);
-      long kind = memory::load64(at + 64L);
+      long got = obr::oct::le64(at);
+      long kind = obr::oct::le64(at + 64L);
       if (got < 0L || got > 512L) {
         break;
       }
@@ -388,7 +387,7 @@ deRfun completePath(long home, long state, long work): void {
   }
   long nameLen = cur - nameFrom;
   long normLen = 0L;
-  long cwdLen = memory::load64(cwdLenAt(work));
+  long cwdLen = obr::oct::le64(cwdLenAt(work));
   if (obr::path::norm(cwdAt(work), cwdLen, obr::line::lineBytes(state) + start * 8L, dirLen, destAt(work), scratchAt(work), &normLen) != 0L) {
     return;
   }
@@ -412,7 +411,7 @@ deRfun completePath(long home, long state, long work): void {
     long at = obr::proc::bytes(home);
     long item = 0L;
     while (item < batch) {
-      long got = memory::load64(at);
+      long got = obr::oct::le64(at);
       if (got < 0L || got > 512L) {
         break;
       }
@@ -432,7 +431,7 @@ deRfun completePath(long home, long state, long work): void {
           }
           commonLen = same;
         }
-        hitKind = memory::load64(at + 64L);
+        hitKind = obr::oct::le64(at + 64L);
         matches = matches + 1L;
       }
       at = at + 576L + got * 8L;
@@ -456,10 +455,10 @@ deRfun completePath(long home, long state, long work): void {
   }
   if (matches == 1L && atEnd == 1L) {
     if (hitKind == 2L || hitKind == 4L || hitKind == 6L) {
-      memory::storeOctet(47L, scratchAt(work) + suffix * 8L);
+      obr::oct::put(scratchAt(work) + suffix * 8L, 0L, 47L);
       suffix = suffix + 1L;
     } else {
-      memory::storeOctet(32L, scratchAt(work) + suffix * 8L);
+      obr::oct::put(scratchAt(work) + suffix * 8L, 0L, 32L);
       suffix = suffix + 1L;
     }
   }

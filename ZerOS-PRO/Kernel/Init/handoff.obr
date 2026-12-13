@@ -1,0 +1,31 @@
+/* 仅负责交还固件画笔。初始化期间固件画四方块，收到停笔确认后监督核才能清屏。
+   探针只记时，不能替代共享标志或显卡的 present。 */
+import handoff;
+import termtheme;
+import obr.sys.atomic;
+import obr.sys.os;
+import obr.draw.ui;
+import memory;
+
+deRfun handoffBegin(): void {
+  volatile long* done = (volatile long*)FirmwareLoaded;
+  *done = 1L;
+  memory::fence();
+}
+
+deRfun handoffFinish(long pid): void {
+  volatile long* stop = (volatile long*)FirmwareStop;
+  volatile long* ack = (volatile long*)FirmwareStopped;
+  *stop = 1L;
+  memory::fence();
+  /* 等待只发生在转交画笔时。让固件完成在途帧；空屏障会反复刷写共享页。 */
+  while (*ack == 0L) { obr::os::dwell(1L); }
+  memory::store64(38L, FirmwareStage);
+  if (pid <= 0L) {
+    obr::ui::clear(0L, 255L);
+    obr::ui::text(8L, 8L, 16L, "Boot failed: check /temp/boot.log", 16777215L, 255L);
+  } else {
+    termSurface(0L);
+  }
+  obr::ui::present();
+}

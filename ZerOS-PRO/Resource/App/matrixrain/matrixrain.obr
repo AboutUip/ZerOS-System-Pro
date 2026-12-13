@@ -1,0 +1,315 @@
+/* 字符雨。只画已经发布的那一帧，不碰控制台、管道、目录和调度。
+   列距按整幅宽度摊开，字头最亮，往上逐级变暗，拖尾尽头涂黑。
+   不在画面上写帧数。那些字会盖住雨，程序一写完雨就停。
+   无参数时一直下，按键结束。第一个参数是帧数，到了就停，仍然不写字。
+   第二个参数是 key 时，帧数没跑完也可以按键结束。 */
+#VERSION 2
+import obr.draw.ui;
+import obr.proc.proc;
+import obr.sys.os;
+import obr.sys.print;
+import memory;
+
+deRfun argCount(long home): long {
+  return memory::load64(obr::proc::args(home));
+}
+
+deRfun argSize(long home, long index): long {
+  if (index < 0L || index >= argCount(home)) return 0L;
+  return memory::load64(obr::proc::args(home) + 256L + index * 64L);
+}
+
+deRfun argByte(long home, long index, long at): long {
+  long base = obr::proc::args(home) + 16640L;
+  long n = 0L;
+  while (n < index) {
+    base = base + argSize(home, n) * 8L;
+    n = n + 1L;
+  }
+  return memory::loadOctet(base + at * 8L) & 255L;
+}
+
+deRfun argNumber(long home, long index, long* ok): long {
+  long size = argSize(home, index);
+  if (size < 1L || size > 8L) {
+    *ok = 0L;
+    return 0L;
+  }
+  long value = 0L;
+  long i = 0L;
+  while (i < size) {
+    long octet = argByte(home, index, i);
+    if (octet < 48L || octet > 57L) {
+      *ok = 0L;
+      return 0L;
+    }
+    value = value * 10L + octet - 48L;
+    i = i + 1L;
+  }
+  *ok = 1L;
+  return value;
+}
+
+deRfun argIsKey(long home): long {
+  if (argCount(home) < 3L) return 0L;
+  if (argSize(home, 2L) != 3L) return 0L;
+  if (argByte(home, 2L, 0L) != 107L) return 0L;
+  if (argByte(home, 2L, 1L) != 101L) return 0L;
+  if (argByte(home, 2L, 2L) != 121L) return 0L;
+  return 1L;
+}
+
+deRfun writeNum(long home, long value): void {
+  if (value < 0L) {
+    obr::print::byte(home, 45L);
+    value = 0L - value;
+  }
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + value / div % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun roll(long reset, long value): long {
+  static long state = 1L;
+  if (reset != 0L) {
+    state = value & 2147483647L;
+    if (state == 0L) state = 1L;
+  }
+  state = (state * 1103515245L + 12345L) & 2147483647L;
+  return state;
+}
+
+deRfun rainCode(): long {
+  long pick = roll(0L, 0L) % 46L;
+  if (pick < 10L) return 48L + pick;
+  if (pick < 36L) return 55L + pick;
+  if (pick < 38L) return 33L;
+  if (pick < 40L) return 35L;
+  if (pick < 42L) return 36L;
+  if (pick < 44L) return 37L;
+  return 43L;
+}
+
+deRfun putGlyph(long code, long x, long y, long color): void {
+  obr::ui::rect(x, y, 16L, 32L, 0L, 255L);
+  if (code >= 33L) {
+    obr::ui::glyph(code, x, y, 32L, color, 255L);
+  }
+}
+
+deRfun fadeColor(long level): long {
+  if (level <= 0L) return obr::ui::rgb(240L, 255L, 240L);
+  if (level == 1L) return obr::ui::rgb(150L, 255L, 165L);
+  if (level == 2L) return obr::ui::rgb(20L, 200L, 70L);
+  if (level == 3L) return obr::ui::rgb(0L, 120L, 40L);
+  if (level == 4L) return obr::ui::rgb(0L, 58L, 20L);
+  return obr::ui::rgb(0L, 22L, 8L);
+}
+
+/* 建帧之后指针在 r1。座位和字段写死，避免再占一个参数。 */
+deRfun beatInto(long* slot): void {
+  __zap__ {
+    or r6, r1, r1
+    place r1, 4
+    place r2, 3
+    place r3, 0
+    query r0, r1, r2, r3
+    sti.64 r0, r6
+  }
+}
+
+deRfun hzInto(long* slot): void {
+  __zap__ {
+    or r6, r1, r1
+    place r1, 4
+    place r2, 2
+    place r3, 0
+    query r0, r1, r2, r3
+    sti.64 r0, r6
+  }
+}
+
+deRfun entropyInto(long* slot): void {
+  __zap__ {
+    or r6, r1, r1
+    place r1, 1
+    place r2, 20
+    place r3, 0
+    query r0, r1, r2, r3
+    sti.64 r0, r6
+  }
+}
+
+deRfun readBeat(): long {
+  static long slot = 0L;
+  beatInto(&slot);
+  return slot;
+}
+
+deRfun readHz(): long {
+  static long slot = 0L;
+  hzInto(&slot);
+  return slot;
+}
+
+deRfun readEntropy(): long {
+  static long slot = 0L;
+  entropyInto(&slot);
+  return slot;
+}
+
+deRfun keyPut(long word, long* slot): void {
+  __zap__ {
+    or r6, r2, r2
+    or r3, r1, r1
+    place r1, 0
+    place r2, 1
+    xchg r1, r2, r3
+    or r0, r3, r3
+    sti.64 r0, r6
+  }
+}
+
+deRfun keyAsk(long word): long {
+  static long slot = 0L;
+  keyPut(word, &slot);
+  return slot;
+}
+
+deRfun pressed(): long {
+  static long seen = -1L;
+  long done = keyAsk(0L);
+  if (seen < 0L) {
+    seen = done;
+    return 0L;
+  }
+  if (done == seen) return 0L;
+  seen = done;
+  long kind = keyAsk(1L);
+  if (kind == 1L) return 0L;
+  return 1L;
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  long count = argCount(home);
+  long poll = 1L;
+  long cap = 10800L;
+  if (count >= 2L) {
+    long ok = 0L;
+    long n = argNumber(home, 1L, &ok);
+    if (ok == 1L && n > 0L) {
+      cap = n;
+      if (cap > 7200L) cap = 7200L;
+      poll = argIsKey(home);
+    }
+  }
+  long width = obr::ui::width();
+  long height = obr::ui::height();
+  if (width < 8L || height < 16L) {
+    obr::print::text(home, "matrixrain: display is not ready\n");
+    obr::print::flush(home);
+    return 1;
+  }
+  long cols = width / 64L;
+  if (cols < 1L) cols = 1L;
+  if (cols > 48L) cols = 48L;
+  long gap = width / cols;
+  long rows = height / 32L;
+  if (rows > 64L) rows = 64L;
+  if (rows < 6L) {
+    obr::print::text(home, "matrixrain: display is not ready\n");
+    obr::print::flush(home);
+    return 1;
+  }
+  long seed = readEntropy();
+  if (seed == 0L) seed = 2463534242L;
+  roll(1L, seed);
+  array[long] head = new array[long](48);
+  array[long] span = new array[long](48);
+  array[long] pace = new array[long](48);
+  array[long] wait = new array[long](48);
+  array[long] trail = new array[long](288);
+  long band = rows / 2L;
+  if (band < 4L) band = 4L;
+  long origin = (width - (cols - 1L) * gap - 16L) / 2L;
+  if (origin < 0L) origin = 0L;
+  obr::ui::clear(0L, 255L);
+  long i = 0L;
+  while (i < cols) {
+    long len = 8L + roll(0L, 0L) % band;
+    if (len >= rows) len = rows - 1L;
+    if (len < 8L) len = 8L;
+    long h = roll(0L, 0L) % rows;
+    long speed = 2L;
+    if (i % 3L == 0L) speed = 1L;
+    head[i] = h;
+    span[i] = len;
+    pace[i] = speed;
+    wait[i] = i % speed;
+    long level = 0L;
+    while (level < 6L) {
+      trail[i * 6L + level] = rainCode();
+      level = level + 1L;
+    }
+    long x = origin + i * gap;
+    long dist = 0L;
+    while (dist < len) {
+      long row = h - dist;
+      if (row < 0L) row = row + rows;
+      long ink = dist;
+      if (ink > 5L) ink = 5L;
+      long code = rainCode();
+      if (dist < 6L) code = trail[i * 6L + dist];
+      putGlyph(code, x, row * 32L, fadeColor(ink));
+      dist = dist + 1L;
+    }
+    i = i + 1L;
+  }
+  obr::ui::present();
+  pressed();
+  long frames = 0L;
+  while (frames < cap) {
+    i = 0L;
+    while (i < cols) {
+      long phase = wait[i] - 1L;
+      if (phase > 0L) {
+        wait[i] = phase;
+      } else {
+        wait[i] = pace[i];
+        long slot = 5L;
+        while (slot > 0L) {
+          trail[i * 6L + slot] = trail[i * 6L + slot - 1L];
+          slot = slot - 1L;
+        }
+        trail[i * 6L] = rainCode();
+        long nextRow = head[i] + 1L;
+        if (nextRow >= rows) nextRow = 0L;
+        head[i] = nextRow;
+        long x = origin + i * gap;
+        long level = 0L;
+        while (level < 6L) {
+          long row = nextRow - level;
+          if (row < 0L) row = row + rows;
+          putGlyph(trail[i * 6L + level], x, row * 32L, fadeColor(level));
+          level = level + 1L;
+        }
+        long tail = nextRow - span[i];
+        if (tail < 0L) tail = tail + rows;
+        putGlyph(0L, x, tail * 32L, 0L);
+      }
+      i = i + 1L;
+    }
+    long stamp = readBeat();
+    obr::ui::present();
+    if (readBeat() == stamp) obr::os::dwell(16L);
+    frames = frames + 1L;
+    if (frames > 8L && poll != 0L && pressed() != 0L) break;
+  }
+  return 0;
+}

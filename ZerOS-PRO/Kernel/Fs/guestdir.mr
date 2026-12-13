@@ -1,0 +1,4 @@
+/* 按调用方下标交出目录项。stat 记录在 gueststat。 */
+deRfun guestList(long home): long;
+deRfun guestReaddir(long home): long;
+deRfun guestPath(long home): long;

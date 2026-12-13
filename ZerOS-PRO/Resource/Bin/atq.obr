@@ -1,58 +1,223 @@
-/* POSIX XCU 索引（Issue 7）无 atq（Issue 7 只留 at/batch/crontab；任务批 3 要求实现）。
-   形式：atq [-q letter] [--] [user...]
-   列出 /var/spool/at/ 里的作业（job.N 一行一条：`job N`）。
-   -q letter 与 user... 按传统口径接受登记（本平台单用户 root，不筛选，注明）。
-   无作业时静默退出 0。诊断英文 ASCII，描述符 2，前缀 atq:。结束用服务 28。 */
-#DYN
-import memory;
-import obr.proc;
-import arg;
-import binutil;
+/* atq：列出 /var/spool/at/ 里还在的作业。
+   只做列出。不入队，不删除，不执行。
 
-deRfun main(): int {
+   用法：atq [-q letter] [-v] [-h] [--help] [--] [user...]
+   下标 0 是程序名。一项一个参数，短旗标不粘成 -abc，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是操作数。旗标可以出现在用户名前后，直到 --。
+   -h 与 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 atq: invalid option，然后 obr::exit::once(1)。
+   -q 后面不是一个标量，写 atq: invalid queue。缺了值写 atq: option requires an argument。
+
+   作业号在 /var/spool/at/.next，是十进制一行。从 1 试到这个号之前。
+   读得到 /var/spool/at/job.N 才列出。删掉或已经执行的号读不到，就跳过。
+   没有 -v 时一行是 job N。-v 再写出作业头里的 time、queue、user。
+   没有作业，或队列目录还没有，静默退出 0。
+
+   -q 按头里的 queue 行筛选。没有这一行的作业对不上。
+   给出了用户操作数时，按头里的 user 行做整段比较。没有用户操作数就不筛。
+
+   还缺、库做不到，所以不假装：
+   没有用户名表。obr.proc.id 只能给出数字 uid，登录名对不上任何作业。
+   没有按队列目录扫描的接口和 obr.fs.file 一起用：两边的常量名会撞。
+   所以这里按 .next 逐个读 job.N，不调用 obr.fs.dir。 */
+#VERSION 2
+#DYN
+import obr.fs.file;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.cut;
+import obr.text.lead;
+import obr.text.num;
+import obr.text.text;
+
+deRfun writeErr(long home, string text): void {
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int count = total - at;
+    if (count > 512) {
+      count = 512;
+    }
+    string chunk = text.sub(at, count);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + count;
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+/* 下标 0 是程序名。越界不取。一项就是一项，不在这里拆短旗标。 */
+deRfun argOf(array[string] args, long index): string {
+  int count = length(args);
+  if (index < 0L || index >= (long)count) {
+    return "";
+  }
+  int slot = (int)index;
+  return args[slot];
+}
+
+deRfun isFlag(string item): long {
+  int count = length(item);
+  if (count < 2) {
+    return 0L;
+  }
+  if (item[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 空行之前找 key 开头的那一行，交回后面的标量。没有就是空串。 */
+deRfun headerValue(string text, string key): string {
+  try {
+    array[string] rows = obr::cut::parts(text, "\n");
+    int count = length(rows);
+    int index = 0;
+    while (index < count) {
+      if (rows[index] == "") {
+        return "";
+      }
+      try {
+        return obr::lead::rest(rows[index], key);
+      } catch (fail miss) {
+        if (miss.code != obr::lead::Status::Missing) {
+          return "";
+        }
+      }
+      index = index + 1;
+    }
+  } catch (fail bad) {
+    if (bad.code == bad.code) {
+      return "";
+    }
+  }
+  return "";
+}
+
+deRfun readNext(): long {
+  try {
+    string cur = obr::file::read("/var/spool/at/.next");
+    int count = length(cur);
+    if (count > 0 && cur[count - 1] == '\n') {
+      cur = cur.sub(0, count - 1);
+    }
+    try {
+      long job = obr::num::parse(cur);
+      if (job < 1L) {
+        return 1L;
+      }
+      return job;
+    } catch (fail bad) {
+      if (bad.code == bad.code) {
+        return 1L;
+      }
+      return 1L;
+    }
+  } catch (fail miss) {
+    if (miss.code == miss.code) {
+      return 1L;
+    }
+    return 1L;
+  }
+}
+
+deRfun userHit(string owner, list[string] users): long {
+  int count = length(users);
+  if (count < 1) {
+    return 1L;
+  }
+  int index = 0;
+  while (index < count) {
+    if (users[index] == owner) {
+      return 1L;
+    }
+    index = index + 1;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long dir = obr::proc::alloc(home, 8192L);
-  long dirLen = putText(dir, 0L, "/var/spool/at");
-  long count = argc(home);
+  int total = length(args);
   long index = 1L;
   long ended = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+  long verbose = 0L;
+  long haveQueue = 0L;
+  string queue = "";
+  list[string] users = new list[string]();
+  while (index < (long)total) {
+    string item = argOf(args, index);
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      if (spanSame(at, len, "-q") == 1L) {
-        index = index + 1L;
-        if (index >= count || argLen(home, index) != 1L) {
-          writeErr(home, "atq: invalid queue\n");
-          return finish(home, 1L);
-        }
-      } else {
-        writeErr(home, "atq: invalid option\n");
-        return finish(home, 1L);
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      obr::print::text(home, "usage: atq [-q letter] [-v] [-h] [--help] [--] [user...]\n");
+      obr::print::flush(home);
+      obr::exit::once(0L);
+      return 0;
+    } else if (ended == 0L && item == "-v") {
+      verbose = 1L;
+    } else if (ended == 0L && item == "-q") {
+      index = index + 1L;
+      if (index >= (long)total) {
+        writeErr(home, "atq: option requires an argument\n");
+        return stop(home, 1L);
       }
+      string letter = argOf(args, index);
+      if (length(letter) != 1) {
+        writeErr(home, "atq: invalid queue\n");
+        return stop(home, 1L);
+      }
+      queue = letter;
+      haveQueue = 1L;
+    } else if (ended == 0L && isFlag(item) == 1L) {
+      writeErr(home, "atq: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      users.push(item);
     }
-    /* user 操作数：单用户平台，登记不筛选。 */
     index = index + 1L;
   }
-  plant(home, dir, dirLen);
-  long d = 0L;
-  while (d < 256L) {
-    if (obr::proc::readdir(home, d, 512L) != 0L) {
-      break;
+  long next = readNext();
+  long job = 1L;
+  while (job < next) {
+    string id = obr::num::text(job);
+    try {
+      string text = obr::file::read("/var/spool/at/job." + id);
+      string owner = headerValue(text, "user: ");
+      string letter = headerValue(text, "queue: ");
+      long show = 1L;
+      if (haveQueue == 1L && letter != queue) {
+        show = 0L;
+      }
+      if (userHit(owner, users) == 0L) {
+        show = 0L;
+      }
+      if (show == 1L) {
+        string line = "job " + id;
+        if (verbose == 1L) {
+          line = line + " time " + headerValue(text, "time: ");
+          line = line + " queue " + letter;
+          line = line + " user " + owner;
+        }
+        if (obr::print::text(home, line + "\n") != 0L) {
+          writeErr(home, "atq: write error\n");
+          return stop(home, 1L);
+        }
+      }
+    } catch (fail miss) {
+      if (miss.code == miss.code) {
+        job = job;
+      }
     }
-    long nlen = obr::proc::slot(home, 256L);
-    if (nlen < 1L) {
-      break;
-    }
-    long nameAt = obr::proc::bytes(home);
-    if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
-      writeStr(home, 1L, "job ");
-      writeSpan(home, 1L, 0L, nameAt + 32L, nlen - 4L);
-      writeStr(home, 1L, "\n");
-    }
-    d = d + 1L;
+    job = job + 1L;
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

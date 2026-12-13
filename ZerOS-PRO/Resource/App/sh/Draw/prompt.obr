@@ -1,0 +1,67 @@
+/* 只组装提示符，身份和当前目录来自本壳。使用标准 SGR，绝不把颜色写进编辑区或历史。 */
+import prompt;
+import work;
+import memory;
+import obr.proc.proc;
+import obr.text.text;
+
+/* SGR 参数只取 0 或两位色号。每段以 ESC[ 开始，以 m 结束。 */
+deRfun promptColor(long paint, long at, long code): long {
+  memory::storeOctet(27L, paint + at * 8L);
+  memory::storeOctet(91L, paint + (at + 1L) * 8L);
+  at = at + 2L;
+  if (code >= 10L) {
+    memory::storeOctet(48L + code / 10L, paint + at * 8L);
+    at = at + 1L;
+  }
+  memory::storeOctet(48L + code % 10L, paint + at * 8L);
+  memory::storeOctet(109L, paint + (at + 1L) * 8L);
+  return at + 2L;
+}
+
+deRfun promptText(long paint, long at, string text): long {
+  long wrote = obr::text::encode(paint + at * 8L, 2048L - at, text);
+  if (wrote < 0L) { return at; }
+  return at + wrote;
+}
+
+/* 路径和用户名是 UTF-8 字节；不允许其中的转义或换行串改提示符的控制序列。 */
+deRfun promptLabel(long paint, long at, long from, long len): long {
+  for (long i = 0L; i < len; i = i + 1L) {
+    long ch = memory::loadOctet(from + i * 8L) & 255L;
+    if (ch < 32L || ch == 127L) { ch = 63L; }
+    memory::storeOctet(ch, paint + (at + i) * 8L);
+  }
+  return at + len;
+}
+
+deRfun promptHeader(long home, long work, long paint, long at): long {
+  boolean root = obr::proc::ident(home) == 0L && obr::proc::slot(home, 256L) == 0L;
+  memory::store64(root ? 1L : 0L, promptRootAt(work));
+  at = promptColor(paint, at, 34L);
+  at = promptText(paint, at, "┌──(");
+  at = promptColor(paint, at, root ? 31L : 36L);
+  long user = memory::load64(userLenAt(work));
+  if (user > 0L && user <= 64L) {
+    at = promptLabel(paint, at, userAt(work), user);
+  } else { at = promptText(paint, at, root ? "root" : "user"); }
+  at = promptText(paint, at, "@zeros");
+  at = promptColor(paint, at, 34L);
+  at = promptText(paint, at, ")─[");
+  at = promptColor(paint, at, 97L);
+  long len = memory::load64(cwdLenAt(work));
+  if (len > 0L && len <= 512L) { at = promptLabel(paint, at, cwdAt(work), len); }
+  else { at = promptText(paint, at, "/"); }
+  at = promptColor(paint, at, 34L);
+  return promptText(paint, at, "]\n");
+}
+
+deRfun promptInput(long work, long paint, long at): long {
+  boolean root = memory::load64(promptRootAt(work)) == 1L;
+  at = promptColor(paint, at, 34L);
+  at = promptText(paint, at, "└─");
+  at = promptColor(paint, at, root ? 31L : 36L);
+  at = promptText(paint, at, root ? "#" : "$");
+  at = promptColor(paint, at, 0L);
+  return promptText(paint, at, " ");
+}

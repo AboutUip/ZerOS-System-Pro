@@ -1,27 +1,28 @@
-/* POSIX.1-2017 mesg（utilities/mesg.html）。形式是 mesg [y|n]。
-   本系统没有终端消息许可位，也没有真正的 mesg 位；y 与 n 都不改内核状态。
-   选定：无操作数时向描述符 1 写 is y 和换行，退出 0。
-   操作数 y 退出 0。操作数 n 向描述符 2 写
+/* POSIX.1-2017 mesg 的选定子集。形式是 mesg [-h|--help] [y|n]。
+   一项一个参数。不把短旗标粘成一串，不认等号后面的值。下标 0 是程序名。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   单独一项 -- 之后都是操作数。不认识的旗标是 mesg: invalid option，退出 1。
+   没有操作数时向标准输出写 is y 和换行，退出 0。
+   操作数 y 退出 0。操作数 n 向标准错误写
    mesg: terminal messages cannot be disabled 和换行，退出 1。
-   其它操作数写 mesg: invalid operand 和换行，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 mesg:。结束用 obr::proc::exit。 */
+   多于一个操作数，或操作数不是 y 或 n，写 mesg: invalid operand，退出 1。
+   库做不到、这里不假装的：
+   终端消息许可位。obr.term 没有这一位，y 和 n 都不改内核状态。
+   obr.fs、obr.text、obr.proc、obr.env、obr.stat 也没有可写的许可位可补。
+   当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeErr(long home, string text): void {
+deRfun mesgErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -29,45 +30,57 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
-deRfun writeOut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 1L, 0L, count);
-  }
-}
-
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun mesgStop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun main(): int {
+deRfun mesgHelp(long home): int {
+  obr::print::text(home, "usage: mesg [-h|--help] [y|n]\n");
+  return mesgStop(home, 0L);
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  if (count == 1L) {
-    writeOut(home, "is y\n");
-    return finish(home, 0L);
+  long count = (long)length(args);
+  long index = 1L;
+  long ended = 0L;
+  long operands = 0L;
+  string operand = "";
+  while (index < count) {
+    string word = args[(int)index];
+    if (ended == 0L && word == "--") {
+      ended = 1L;
+    } else if (ended == 0L && length(word) >= 2 && word[0] == '-') {
+      if (word == "-h" || word == "--help") {
+        return mesgHelp(home);
+      }
+      mesgErr(home, "mesg: invalid option\n");
+      return mesgStop(home, 1L);
+    } else {
+      if (operands == 0L) {
+        operand = word;
+      }
+      operands = operands + 1L;
+    }
+    index = index + 1L;
   }
-  if (count > 2L) {
-    writeErr(home, "mesg: invalid operand\n");
-    return finish(home, 1L);
+  if (operands == 0L) {
+    obr::print::text(home, "is y\n");
+    return mesgStop(home, 0L);
   }
-  long at = argPtr(home, 1L);
-  long len = argLen(home, 1L);
-  if (len == 1L && u8(at) == 121L) {
-    return finish(home, 0L);
+  if (operands > 1L) {
+    mesgErr(home, "mesg: invalid operand\n");
+    return mesgStop(home, 1L);
   }
-  if (len == 1L && u8(at) == 110L) {
-    writeErr(home, "mesg: terminal messages cannot be disabled\n");
-    return finish(home, 1L);
+  if (operand == "y") {
+    return mesgStop(home, 0L);
   }
-  writeErr(home, "mesg: invalid operand\n");
-  return finish(home, 1L);
+  if (operand == "n") {
+    mesgErr(home, "mesg: terminal messages cannot be disabled\n");
+    return mesgStop(home, 1L);
+  }
+  mesgErr(home, "mesg: invalid operand\n");
+  return mesgStop(home, 1L);
 }

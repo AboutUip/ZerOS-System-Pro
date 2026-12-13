@@ -1,0 +1,38 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZRNG2",
+  "version": 2,
+  "fullName": "ZerOS Random Protocol",
+  "document": "PhysicalHardware/Entropy/ZRNG2.md",
+  "documentSha256": "dd4f457da1c21b9b85fa63279a5245988e5e3b9b8fb38d5f93d0ced8b51b66c8",
+  "fieldTableSha256": "ae918ed6d99aa5d261ea2eeb9622b78680b31ba36fd3bc0146d231873f1dd900",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "requestBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "RNGOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "random",
+          "contract": "length -> data:bytes ; 1..requestBytes，成功必须整段"
+        },
+        {
+          "code": 2,
+          "name": "health",
+          "contract": "-> available epoch ; available 仅 0/1，恢复后更新源代"
+        }
+      ]
+    }
+  ]
+}

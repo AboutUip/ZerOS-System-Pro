@@ -6,20 +6,20 @@
    1000 是进程号，也是进程组替身交回的数，不能当成这两次的会话号。
    1 是进程 1000 的会话号，不能当成 of(7) 的会话号。
    999 和 -1 必须是 Missing，不能成功。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 own，也不改已有签名。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/sid-of.obr examples/sid-of-host.obr lib/obr.sid.obr
+   obrc examples/sid-of.obr examples/sid-of-host.obr lib/obr/proc/sid.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/sid-of.obr lib/obr.sid.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/sid-of.obr lib/obr/proc/sid.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.sid;
+import obr.proc.sid;
 
 deRfun main(): int {
   try {

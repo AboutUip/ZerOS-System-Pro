@@ -14,9 +14,9 @@
    路径对不上，或调用形状不对，就交回一个让这一例失败的数。
    前两例等的是描述符，失败时分别交回 0 和 5。
    后四例等的是抛出，失败时交回 0，库不抛。
-   真实 obr.sys、obr.proc 和 obr.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
+   真实 obr.sys、obr.proc.proc 和 obr.text.text 在另一条编译里只用来证明能编过，不在这里发系统调用，也不启动机器。 */
 #VERSION 2
-import obr.proc;
+import obr.proc.proc;
 import obr.sys;
 import memory;
 

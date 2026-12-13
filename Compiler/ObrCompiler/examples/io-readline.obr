@@ -1,13 +1,13 @@
-/* M-I：obr.io 的行读缓冲——readLine 在 lineOpen 的状态块上工作。
+/* M-I：obr.sys.io 的行读缓冲——readLine 在 lineOpen 的状态块上工作。
    本示例不调用设备：手工搭一份状态块（缓存已填满、到末尾标志已置），
    让 readLine 只走缓存分支，宿主原生映像上也能跑。
    连读三行（CRLF、LF、空行）、末尾返回 1、超长和零容量走失败值。结果 0。
-   编译：obrc io-readline.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
-              lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+   编译：obrc io-readline.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
+              lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
               -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
 import memory;
-import obr.io;
+import obr.sys.io;
 
 deRfun plant(long state, long at, long unit): void {
   memory::storeOctet(unit, state + 512L + at * 8L);

@@ -77,7 +77,7 @@ export namespace ZerOS {
         private context: CanvasRenderingContext2D | null = null;
 
         /** 横带中转。源和目的重叠时先抄到这里，再贴回面板。 */
-        private bandScratch: HTMLCanvasElement | null = null;
+        private bandScratch: OffscreenCanvas | null = null;
 
         /** 时间轴起点，单位毫秒。 */
         private origin = 0;
@@ -373,7 +373,7 @@ export namespace ZerOS {
             || originY < 0
             || bitmap.width < 1
             || bitmap.height < 1
-            || originX + bitmap.width > this.width
+            ||             originX + bitmap.width > this.width
             || originY + bitmap.height > this.height
           ) {
             bitmap.close();
@@ -428,7 +428,8 @@ export namespace ZerOS {
             ) {
               continue;
             }
-            const scratch = this.bandScratch ?? document.createElement("canvas");
+            /* 封印之后 document.createElement 会抛掉整帧，滚轮的位图就贴不上去。 */
+            const scratch = this.bandScratch ?? new OffscreenCanvas(bandWidth, bandHeight);
             this.bandScratch = scratch;
             if (scratch.width < bandWidth || scratch.height < bandHeight) {
               scratch.width = bandWidth;

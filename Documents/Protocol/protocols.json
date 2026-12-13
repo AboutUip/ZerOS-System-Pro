@@ -1,7 +1,7 @@
 {
   "schema": "zeros.protocol.registry/2",
-  "registryVersion": 2,
-  "updated": "2026-11-20",
+  "registryVersion": 3,
+  "updated": "2026-12-13",
   "description": "ZerOS 硬件协议登记表。标识、全名、短名和正文路径的唯一机器可读数据源；软件格式另见 Software/formats.json。",
   "naming": {
     "idPattern": "^Z[A-Z]{1,6}[1-9][0-9]*$",
@@ -11,20 +11,20 @@
   },
   "protocols": [
     {
-      "id": "ZMP1",
+      "id": "ZMP2",
       "shortName": "ZMP",
       "fullName": "ZerOS Memory Protocol",
       "displayName": "内存协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "内存",
-      "document": "PhysicalHardware/Memory/ZMP1.md",
+      "scope": "64 位字节寻址、稀疏映射与可见性",
+      "document": "PhysicalHardware/Memory/ZMP2.md",
       "index": "PhysicalHardware/Memory/README.md",
       "reference": "ZerOS-PRO/Hardware/Memory/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Memory/ZMP1.schema.json",
-        "version": 1,
-        "sha256": "ae48926d153a33cdae8112c6c3f3cd23c4053f3122430e4fabf244b8a00f8384"
+        "path": "Documents/Protocol/PhysicalHardware/Memory/ZMP2.schema.json",
+        "version": 2,
+        "sha256": "e801809aed9b694d00ebe29a902f829b0dd45da7c9fca849fee56965142ccc80"
       },
       "consumers": [
         {
@@ -33,23 +33,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "6d54fc6f692e8557a7710ef3156089031e1e661a6ceb7057d8e8644c7220cdf8"
+      "documentSha256": "ae19e8a2eb4a75bffd2484fe6a3843c7bd3f864e0694b6be116307dfcb5a1445"
     },
     {
-      "id": "ZVHP1",
+      "id": "ZVHP2",
       "shortName": "ZVHP",
       "fullName": "ZerOS Virtual Hardware Pluggable Protocol",
       "displayName": "可插拔虚拟硬件协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "插座与 Provider 绑定",
-      "document": "PhysicalHardware/PluggableVirtualHardware/ZVHP1.md",
+      "scope": "整机拓扑、能力发现与引导交接",
+      "document": "PhysicalHardware/PluggableVirtualHardware/ZVHP2.md",
       "index": "PhysicalHardware/PluggableVirtualHardware/README.md",
       "reference": "ZerOS-PRO/Hardware/Motherboard/Slot/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/ZVHP1.schema.json",
-        "version": 1,
-        "sha256": "145e9506eef2200ed22d52a59282755d9df9f6e944e1a8d1768d55b0baca1105"
+        "path": "Documents/Protocol/PhysicalHardware/PluggableVirtualHardware/ZVHP2.schema.json",
+        "version": 2,
+        "sha256": "4538048eb41fc5caa6c08d1137a2bae2c834c1494e10312857d07e53249a1f53"
       },
       "consumers": [
         {
@@ -58,23 +58,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "e9c2f76ce60f237ed253dd887ca593fd6bbfd67d8c0404fe9950d394ef8c8109"
+      "documentSha256": "0ae189af658e35b1ff918eecb85660d6d8b18cea025f2616204865348cd26674"
     },
     {
-      "id": "ZCP1",
+      "id": "ZCP3",
       "shortName": "ZCP",
       "fullName": "ZerOS CPU Protocol",
       "displayName": "CPU 协议",
       "category": "physical-hardware",
-      "status": "legacy",
-      "scope": "CPU 与 ZAP",
-      "document": "PhysicalHardware/Cpu/ZCP1.md",
+      "status": "normative",
+      "scope": "ZAP 统一指令、上下文与异步执行",
+      "document": "PhysicalHardware/Cpu/ZCP3.md",
       "index": "PhysicalHardware/Cpu/README.md",
       "reference": "ZerOS-PRO/Hardware/Cpu/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Cpu/ZCP1.schema.json",
-        "version": 1,
-        "sha256": "a1109ef363eca2cb32e335398579b1c80b832bc68fc702602cfa8fbb8192c714"
+        "path": "Documents/Protocol/PhysicalHardware/Cpu/ZCP3.schema.json",
+        "version": 3,
+        "sha256": "93e7d77def78105c9bfb4a5a158873dcd1d8bb42f08c8d3b4a9e7c8dc5d58a81"
       },
       "consumers": [
         {
@@ -83,25 +83,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "82827b83f43abbc75afb5e133e6aca701411b289b0179e4a5394ef72b35d957a",
-      "owner": "cpu",
-      "removal": "P2"
+      "documentSha256": "4928b7303201e2ee409d18fd19115ca01de0e5510b785b61d45be0763e1a0351"
     },
     {
-      "id": "ZGP1",
+      "id": "ZGP2",
       "shortName": "ZGP",
       "fullName": "ZerOS GPU Protocol",
       "displayName": "显卡协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "显卡",
-      "document": "PhysicalHardware/Gpu/ZGP1.md",
+      "scope": "驻留图形资源、批绘制、计算与时间线",
+      "document": "PhysicalHardware/Gpu/ZGP2.md",
       "index": "PhysicalHardware/Gpu/README.md",
       "reference": "ZerOS-PRO/Hardware/Gpu/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Gpu/ZGP1.schema.json",
-        "version": 1,
-        "sha256": "01964def8f18111b0167b39cfbeda7fb31d86755f38fdedf6724cc2c1f623262"
+        "path": "Documents/Protocol/PhysicalHardware/Gpu/ZGP2.schema.json",
+        "version": 2,
+        "sha256": "f4bffc36ba7501f4aa16d659e1fc6c5899b7f4d457ce860cb59dcd7139f2e985"
       },
       "consumers": [
         {
@@ -110,23 +108,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "d507d7d43405c00cd3e43222b326ef142c58c6257c45b4475761f5145ec80274"
+      "documentSha256": "02af7c572a831172518f8c5ddea289417aa64472dd223e6f3c3e07e01b250ef3"
     },
     {
-      "id": "ZDP1",
+      "id": "ZDP2",
       "shortName": "ZDP",
       "fullName": "ZerOS Display Protocol",
       "displayName": "显示器协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "显示器",
-      "document": "PhysicalHardware/Display/ZDP1.md",
+      "scope": "多输出、损伤区域与呈现反馈",
+      "document": "PhysicalHardware/Display/ZDP2.md",
       "index": "PhysicalHardware/Display/README.md",
       "reference": "ZerOS-PRO/Hardware/Display/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Display/ZDP1.schema.json",
-        "version": 1,
-        "sha256": "8a34e0ae01c85e0792397ff9379e32239bdda87978488f79e6fa212944acb56c"
+        "path": "Documents/Protocol/PhysicalHardware/Display/ZDP2.schema.json",
+        "version": 2,
+        "sha256": "0313857007b9dabf3cf7f02258afa82642c5130a122b616528aa8f0c95d0ffa7"
       },
       "consumers": [
         {
@@ -135,23 +133,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "11f7274522a93d53adb838803db2f23ec50cff413b2ed9895c2c2f24ca5cfd10"
+      "documentSha256": "ae74fc8efec2932485d9304b5da25404d2a7e64296c2fc5494babfa9df27977b"
     },
     {
-      "id": "ZKP1",
+      "id": "ZKP2",
       "shortName": "ZKP",
       "fullName": "ZerOS Keyboard Protocol",
       "displayName": "键盘协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "键盘（7 字 + 关联号）",
-      "document": "PhysicalHardware/Keyboard/ZKP1.md",
+      "scope": "键盘、组合输入与失步恢复",
+      "document": "PhysicalHardware/Keyboard/ZKP2.md",
       "index": "PhysicalHardware/Keyboard/README.md",
       "reference": "ZerOS-PRO/Hardware/Keyboard/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Keyboard/ZKP1.schema.json",
-        "version": 1,
-        "sha256": "f415d6aa3fcf15a99801eda725c3d9d08d11d01aa5d6fe33f71abb449a5ef04a"
+        "path": "Documents/Protocol/PhysicalHardware/Keyboard/ZKP2.schema.json",
+        "version": 2,
+        "sha256": "152d34d6fcdf3bde5b96fd209a7facd9f372651194df9a7b086f12cf3f79647c"
       },
       "consumers": [
         {
@@ -160,23 +158,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "7833cc188bbeb407f93374ff2c987e340f8b5685a613f75ed7ad078bb43003b0"
+      "documentSha256": "3f663b64014318d3cf8882dbc142889f2b658822d146a3334b3b3032e3cead72"
     },
     {
-      "id": "ZPP1",
+      "id": "ZPP2",
       "shortName": "ZPP",
       "fullName": "ZerOS Pointer Protocol",
       "displayName": "鼠标协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "鼠标（7 字 + 关联号）",
-      "document": "PhysicalHardware/Pointer/ZPP1.md",
+      "scope": "指针采样、相对位移与滚轮",
+      "document": "PhysicalHardware/Pointer/ZPP2.md",
       "index": "PhysicalHardware/Pointer/README.md",
       "reference": "ZerOS-PRO/Hardware/Pointer/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Pointer/ZPP1.schema.json",
-        "version": 1,
-        "sha256": "b6756240f54ba9ecedb19413208cd1a2a1209d6641c4176e72e7a2e47175eac2"
+        "path": "Documents/Protocol/PhysicalHardware/Pointer/ZPP2.schema.json",
+        "version": 2,
+        "sha256": "18505267c939d3d365f9c0aa731f6424158a415350c455f5be0f4b2fed3435c9"
       },
       "consumers": [
         {
@@ -185,23 +183,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "90688b1e424b6545ad157b608c70e84f2f99d3d03a822201817ccfe9a2f93436"
+      "documentSha256": "30af7c225669e19372891764beef623fadfeab447664c8f077c3f5583ef976c5"
     },
     {
-      "id": "ZXP1",
+      "id": "ZXP2",
       "shortName": "ZXP",
       "fullName": "ZerOS Expansion Port Protocol",
       "displayName": "扩展口协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "扩展口",
-      "document": "PhysicalHardware/Expansion/ZXP1.md",
+      "scope": "逻辑端口、多队列绑定与热拔插",
+      "document": "PhysicalHardware/Expansion/ZXP2.md",
       "index": "PhysicalHardware/Expansion/README.md",
       "reference": "ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXP1.schema.json",
-        "version": 1,
-        "sha256": "862b3202018068d779498d332622ef2480ba076be0fca899c5f0220bc577483d"
+        "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXP2.schema.json",
+        "version": 2,
+        "sha256": "0aba5b44e86df63938e048307a0697cca4a85d1dfbbb27f9b5a08f190ee88314"
       },
       "consumers": [
         {
@@ -210,23 +208,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "5ae6e29f8208170190276777f154c3907202ff383ec053732fea979a4c504887"
+      "documentSha256": "230aaff0462d7c69ed841843565c0a550733171c7d41dc4ac439c718c1963d12"
     },
     {
-      "id": "ZXD1",
+      "id": "ZXD2",
       "shortName": "ZXD",
       "fullName": "ZerOS Expansion Data Exchange Protocol",
       "displayName": "扩展口数据交换协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "扩展口数据交换",
-      "document": "PhysicalHardware/Expansion/ZXD1.md",
+      "scope": "统一二进制提交、完成与流控",
+      "document": "PhysicalHardware/Expansion/ZXD2.md",
       "index": "PhysicalHardware/Expansion/README.md",
       "reference": "ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXD1.schema.json",
-        "version": 1,
-        "sha256": "a990e88f559a96242e1247eccb48184f88b41f040276bbbd4df602c3ea604cd0"
+        "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXD2.schema.json",
+        "version": 2,
+        "sha256": "45b411831277fb572facae64239334067e248f495d6d6c414c2a1c14d9f222e3"
       },
       "consumers": [
         {
@@ -235,23 +233,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "9c5f88de372368b13cc8d6526a435f7ef4efa060ec4e46585eb0e4422367877b"
+      "documentSha256": "a86b33134bf8186746a52d6fff49459e9a95b338419b9a06aa99fc3a1ffd7073"
     },
     {
-      "id": "ZSP1",
+      "id": "ZSP2",
       "shortName": "ZSP",
       "fullName": "ZerOS Sandbox Protocol",
       "displayName": "沙盒协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "沙盒",
-      "document": "PhysicalHardware/Sandbox/ZSP1.md",
+      "scope": "隔离程序运行与资源结算",
+      "document": "PhysicalHardware/Sandbox/ZSP2.md",
       "index": "PhysicalHardware/Sandbox/README.md",
       "reference": "ZerOS-PRO/Hardware/Sandbox/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Sandbox/ZSP1.schema.json",
-        "version": 1,
-        "sha256": "d2486ba34f9d645d163494c3dad96f270cca7d47fe64a2b56416e32a69817251"
+        "path": "Documents/Protocol/PhysicalHardware/Sandbox/ZSP2.schema.json",
+        "version": 2,
+        "sha256": "341001af986f0e8d4a7d1a9061740fb357e4c84441b670c963bb8537507b80b7"
       },
       "consumers": [
         {
@@ -260,23 +258,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "2f844f5a63a2094f029fbffb6e3bdc64eded9475398a4a42b83bd0afbfa11c33"
+      "documentSha256": "5b73dd0f7aed8b7b0908b2e2e7ecdabff342c13c03b92d106bcac86037c7df85"
     },
     {
-      "id": "ZNP1",
+      "id": "ZNP2",
       "shortName": "ZNP",
       "fullName": "ZerOS NAS Protocol",
       "displayName": "NAS 协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "NAS",
-      "document": "PhysicalHardware/Nas/ZNP1.md",
+      "scope": "二进制文件、目录快照与持久化",
+      "document": "PhysicalHardware/Nas/ZNP2.md",
       "index": "PhysicalHardware/Nas/README.md",
       "reference": "ZerOS-PRO/Hardware/Nas/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Nas/ZNP1.schema.json",
-        "version": 1,
-        "sha256": "efaa1d525927bdca34212a7886cbe1191ffea68e55a908169689c98fc59b651f"
+        "path": "Documents/Protocol/PhysicalHardware/Nas/ZNP2.schema.json",
+        "version": 2,
+        "sha256": "a6f711f7edd09dc4a1e7a1a3972e053b6019958997120875d67f2a614638f337"
       },
       "consumers": [
         {
@@ -285,23 +283,23 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "54ad88afc5b4d48f7913b9b13253e606ee22148a82226dccef9cd3efd8ac6af0"
+      "documentSha256": "6ba8b172428eeb8ba465734765451f43dffc12e88d2a49e64e8f7b7cda7c2b23"
     },
     {
-      "id": "ZNC1",
+      "id": "ZNC2",
       "shortName": "ZNC",
       "fullName": "ZerOS NIC Protocol",
       "displayName": "网卡协议",
       "category": "physical-hardware",
       "status": "normative",
-      "scope": "网卡（原始以太网帧）",
-      "document": "PhysicalHardware/Nic/ZNC1.md",
+      "scope": "内链批传、外链帧与收发队列",
+      "document": "PhysicalHardware/Nic/ZNC2.md",
       "index": "PhysicalHardware/Nic/README.md",
       "reference": "ZerOS-PRO/Hardware/Nic/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Nic/ZNC1.schema.json",
-        "version": 1,
-        "sha256": "63438531e86e082dcbd11213189c61aadcb651407e55de81dc3d3222ebb0d5f9"
+        "path": "Documents/Protocol/PhysicalHardware/Nic/ZNC2.schema.json",
+        "version": 2,
+        "sha256": "bc99f797f94da25b3eafcec6688a4927aabbb07212e77ea958ce0efd00151b6e"
       },
       "consumers": [
         {
@@ -310,136 +308,141 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "ad47f4b257d7c39ff1807fb83597057fd574cb63e81b85c835ad44dd3fa17074"
+      "documentSha256": "aba0025cf7450d3b727af168bd76593dc7ce1e3619bcba6071ed3bb0c73a2759"
     },
     {
-      "id": "ZBAR1",
+      "id": "ZBAR2",
       "shortName": "ZBAR",
       "fullName": "ZerOS BAR Protocol",
       "displayName": "设备 BAR 协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "设备 BAR/能力/MMIO",
-      "document": "PhysicalHardware/Bus/ZBAR1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Dma/Config/DmaConfig.ts",
+          "symbol": "BarProtocol"
+        }
+      ],
+      "scope": "资源窗口、寄存器与门铃",
+      "document": "PhysicalHardware/Bus/ZBAR2.md",
       "index": "PhysicalHardware/Bus/README.md",
-      "reference": "ZerOS-PRO/Hardware/Motherboard/Bus/",
+      "reference": "ZerOS-PRO/Hardware/Dma/Config/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Bus/ZBAR1.schema.json",
-        "version": 1,
-        "sha256": "7216faccafabc3d78f41211ebc3c9ed108d002674fa867dee0296440840b2b35"
+        "path": "Documents/Protocol/PhysicalHardware/Bus/ZBAR2.schema.json",
+        "version": 2,
+        "sha256": "374d860656b931baae2a4aa8cec5513e003b06ecdf5c78a9cac54d613b5a9e4b"
       },
-      "documentSha256": "ac8ec5755ff455a91a8c643027d3d2231f9aed3405366bab8379f52c47c4c1b0"
+      "documentSha256": "0540d204be053a34ad96fb2e15eedd8737c6b21357e441f3086ab2ceb52840fd"
     },
     {
-      "id": "ZIRQ1",
+      "id": "ZIRQ2",
       "shortName": "ZIRQ",
       "fullName": "ZerOS IRQ Protocol",
       "displayName": "IRQ 控制器协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "32 线电平 IRQ/优先级/亲和性/EOI",
-      "document": "PhysicalHardware/Bus/ZIRQ1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Kernel/Sys/syscall.mr",
+          "symbol": "irqWaitOn"
+        }
+      ],
+      "scope": "向量路由、合并与无丢失唤醒",
+      "document": "PhysicalHardware/Bus/ZIRQ2.md",
       "index": "PhysicalHardware/Bus/README.md",
-      "reference": "ZerOS-PRO/Hardware/Motherboard/Bus/",
+      "reference": "ZerOS-PRO/Kernel/Sys/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Bus/ZIRQ1.schema.json",
-        "version": 1,
-        "sha256": "6adc370f3ceb6e58d23f9aeded0ae77c9087122b40c7da7d52b9fae0c1d7be41"
+        "path": "Documents/Protocol/PhysicalHardware/Bus/ZIRQ2.schema.json",
+        "version": 2,
+        "sha256": "51638045c4630a10e71a76ecb84683aab4a906b3a1778acd50d2a698216c3aac"
       },
-      "documentSha256": "bce119bd3d4a638b70cb500ed429d6d1bcbaeb69c4d2ea50bfbb540a954f36ce"
+      "documentSha256": "88b0fbf854622a1d49ffb250e0a188d5af816d20e1b8da49ff370df9ea92f886"
     },
     {
-      "id": "ZDMA1",
+      "id": "ZDMA2",
       "shortName": "ZDMA",
       "fullName": "ZerOS DMA Protocol",
       "displayName": "DMA 协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "32 B 描述符环/门铃/完成",
-      "document": "PhysicalHardware/Bus/ZDMA1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Dma/Config/DmaConfig.ts",
+          "symbol": "ActiveProtocol"
+        }
+      ],
+      "scope": "批量 DMA、散聚与完成",
+      "document": "PhysicalHardware/Bus/ZDMA2.md",
       "index": "PhysicalHardware/Bus/README.md",
-      "reference": "ZerOS-PRO/Hardware/Motherboard/Bus/",
+      "reference": "ZerOS-PRO/Hardware/Dma/Config/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Bus/ZDMA1.schema.json",
-        "version": 1,
-        "sha256": "2e90c5efd3ac562d9aa8102ca1683dc34da0e5618056b59fe5cbb724db13f133"
+        "path": "Documents/Protocol/PhysicalHardware/Bus/ZDMA2.schema.json",
+        "version": 2,
+        "sha256": "5cb36d39fa81d23eb8195f42319481fec821924989738c055dc9619fada01e0f"
       },
-      "documentSha256": "fed2816860a0feebb6ef889b766f4bb016bf4de0dbc2b0ff96c8226624de41e0"
+      "documentSha256": "8d9d1347c2ba1dc597dc543891ab15bc2756b37e20f8e1f096289921f201aba1"
     },
     {
-      "id": "ZIOMMU1",
+      "id": "ZIOMMU2",
       "shortName": "ZIOMMU",
       "fullName": "ZerOS IOMMU Protocol",
       "displayName": "IOMMU 协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "每设备域/32-bit IOVA/fault/invalidate",
-      "document": "PhysicalHardware/Bus/ZIOMMU1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Iommu/Config/IommuConfig.ts",
+          "symbol": "ActiveProtocol"
+        }
+      ],
+      "scope": "设备地址域与区间租约",
+      "document": "PhysicalHardware/Bus/ZIOMMU2.md",
       "index": "PhysicalHardware/Bus/README.md",
-      "reference": "ZerOS-PRO/Hardware/Motherboard/Bus/",
+      "reference": "ZerOS-PRO/Hardware/Iommu/Config/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Bus/ZIOMMU1.schema.json",
-        "version": 1,
-        "sha256": "81c358a7ddd30cfafa36166c9d6a7bd364f1ac3e52400666c1fbf43d6df3fdf6"
+        "path": "Documents/Protocol/PhysicalHardware/Bus/ZIOMMU2.schema.json",
+        "version": 2,
+        "sha256": "49bbdb09e0fa40cf151f46a102086e6aa07613bc4cc8f5ac578fbffdb97ac783"
       },
-      "documentSha256": "555fadd1faf1a15573cc81dd9172c6bf9e5adce5d402aef335bd1115b0ef177c"
+      "documentSha256": "5061fe6d0269b1a5ee6c6a2b9021df5001b956239074e17b7724670580571d7f"
     },
     {
-      "id": "ZRNG1",
+      "id": "ZRNG2",
       "shortName": "ZRNG",
       "fullName": "ZerOS Random Protocol",
       "displayName": "随机协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "TRNG 寄存器/健康/DRBG/播种",
-      "document": "PhysicalHardware/Entropy/ZRNG1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Entropy/Config/EntropyConfig.ts",
+          "symbol": "ActiveProtocol"
+        }
+      ],
+      "scope": "随机字节流与健康状态",
+      "document": "PhysicalHardware/Entropy/ZRNG2.md",
       "index": "PhysicalHardware/Entropy/README.md",
-      "reference": "ZerOS-PRO/Hardware/Motherboard/Entropy/",
+      "reference": "ZerOS-PRO/Hardware/Entropy/Config/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Entropy/ZRNG1.schema.json",
-        "version": 1,
-        "sha256": "88d46cc03d119ff7e1ed28f20605fd009da64500e79ab35c3800c3d2236ea64a"
+        "path": "Documents/Protocol/PhysicalHardware/Entropy/ZRNG2.schema.json",
+        "version": 2,
+        "sha256": "5e79d8e851b56d1c4dffeca749aac3f247d353501418de9743d401aa8092d80b"
       },
-      "documentSha256": "77af799ff76cc880bfd309804a1bdd6a00ae644e8ad9b46f5d6fe647204b3296"
+      "documentSha256": "dd4f457da1c21b9b85fa63279a5245988e5e3b9b8fb38d5f93d0ced8b51b66c8"
     },
     {
-      "id": "ZCP2",
-      "shortName": "ZCP",
-      "fullName": "ZerOS ZCP2 CPU Protocol",
-      "displayName": "ZCP2 CPU 协议",
-      "category": "physical-hardware",
-      "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "GPR/syscall ABI/trap frame/MMU/PTE/TLB",
-      "document": "PhysicalHardware/Cpu/ZCP2.md",
-      "index": "PhysicalHardware/Cpu/README.md",
-      "reference": "ZerOS-PRO/Hardware/Cpu/",
-      "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Cpu/ZCP2.schema.json",
-        "version": 1,
-        "sha256": "58016f38089fc5cd337c47d948354d114c02e5457010814b5849c7f5bf30cc1e"
-      },
-      "documentSha256": "a44f76fe92b1ceeb8b1021a8af1dd3e46b2a78da93e67ed9b760497cf5818088"
-    },
-    {
-      "id": "ZKABI1",
+      "id": "ZKABI2",
       "shortName": "ZKABI",
       "fullName": "ZerOS Kernel ABI",
       "displayName": "内核 ABI",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
+      "consumerPhase": "P1",
       "consumers": [
         {
           "path": "ZerOS-PRO/Kernel/Sys/syscall.mr",
@@ -450,59 +453,279 @@
           "symbol": "invoke"
         }
       ],
-      "scope": "syscall 号/结构体/schema hash；115–117 draft（ADR-021 pending security review）",
-      "document": "PhysicalHardware/Cpu/ZKABI1.md",
+      "scope": "内核服务、进程、文件与异步事件",
+      "document": "PhysicalHardware/Cpu/ZKABI2.md",
       "index": "PhysicalHardware/Cpu/README.md",
       "reference": "ZerOS-PRO/Hardware/Cpu/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI1.schema.json",
-        "version": 1,
-        "sha256": "d16d0c8e01f85d7f3fe8ab97eb3bc961a0f4e79556f1c88b6a2cbe80f49c7bd3"
+        "path": "Documents/Protocol/PhysicalHardware/Cpu/ZKABI2.schema.json",
+        "version": 2,
+        "sha256": "c56b0f41ac91f03162a161e52b907f9b5d613b46501f2e51351802d584d5c11e"
       },
-      "documentSha256": "7f82584209983c52a5330c007cda5865ca6fcf9a6161c3c3b70494c439e3fcef",
-      "notes": "115/116/117 draft, ADR-021 pending security review (Sudo-Security-Backlog S1-S12); consumerPhase P4 is re-verification, not a passed P2/P3 gate; no 118 auth_write in this revision."
+      "documentSha256": "d08593e5f62df8f193bb15697a62de9debc0808f3097555185c69cb5444c70ad"
     },
     {
-      "id": "ZPMM1",
+      "id": "ZPMM2",
       "shortName": "ZPMM",
       "fullName": "ZerOS Physical Memory Manager",
       "displayName": "物理内存管理协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "struct page/页表预算/直接映射/OOM",
-      "document": "PhysicalHardware/Memory/ZPMM1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Kernel/Mm/pages.obr",
+          "symbol": "vmPageCapacity"
+        }
+      ],
+      "scope": "按需提交、分区分配与资源回收",
+      "document": "PhysicalHardware/Memory/ZPMM2.md",
       "index": "PhysicalHardware/Memory/README.md",
-      "reference": "ZerOS-PRO/Hardware/Memory/",
+      "reference": "ZerOS-PRO/Kernel/Mm/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Memory/ZPMM1.schema.json",
-        "version": 1,
-        "sha256": "f2857a48c56aa876bf312a36c6f9355a13e06705184c687f5295a49af9b49f95"
+        "path": "Documents/Protocol/PhysicalHardware/Memory/ZPMM2.schema.json",
+        "version": 2,
+        "sha256": "2fa39ed9ac7e0cbfee9c3eb17427c81b58c9a9a11c3840bfb7e033b13935ef11"
       },
-      "documentSha256": "736702e4518f82db36efc8f3935f62d5714ac1ebd18ac05ac2d5a638d2bb69cb"
+      "documentSha256": "b381d6ff0d16147d44b61d5bd7c10e81282dd473dcfbfc852841511d14ff4cd3"
     },
     {
-      "id": "ZCLK1",
+      "id": "ZCLK2",
       "shortName": "ZCLK",
       "fullName": "ZerOS Clock Protocol",
       "displayName": "时钟协议",
       "category": "physical-hardware",
       "status": "normative",
-      "consumerPhase": "P4",
-      "consumers": [],
-      "scope": "单调时钟/timer/tickless/记账",
-      "document": "PhysicalHardware/Clock/ZCLK1.md",
+      "consumerPhase": "P1",
+      "consumers": [
+        {
+          "path": "ZerOS-PRO/Hardware/Clock/Config/ClockConfig.ts",
+          "symbol": "ActiveProtocol"
+        }
+      ],
+      "scope": "绝对期限、事件计时与记账",
+      "document": "PhysicalHardware/Clock/ZCLK2.md",
       "index": "PhysicalHardware/Clock/README.md",
-      "reference": "ZerOS-PRO/Hardware/Clock/",
+      "reference": "ZerOS-PRO/Hardware/Clock/Config/",
       "schema": {
-        "path": "Documents/Protocol/PhysicalHardware/Clock/ZCLK1.schema.json",
-        "version": 1,
-        "sha256": "3b9c7bb3e913ec3a3c1a9a97e19d0293ef9c4aea020f16c034693993ddde7d2a"
+        "path": "Documents/Protocol/PhysicalHardware/Clock/ZCLK2.schema.json",
+        "version": 2,
+        "sha256": "4a2d766dc934c5bf393ecd55aed68af793c27fa643592f502e865a33bf9ee5b9"
       },
-      "documentSha256": "d1d62792cedaf12e30a5918c2d0ea1e4639cdc0cc41d9f962a48513eda5e070d"
+      "documentSha256": "de2ea13b0dfd20c08a089cba583b72919f65661d761b73c883e5d4a5e36cb629"
     }
   ],
-  "tombstones": [],
+  "tombstones": [
+    {
+      "id": "ZMP1",
+      "shortName": "ZMP",
+      "fullName": "ZerOS Memory Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZMP2",
+      "document": "PhysicalHardware/Memory/ZMP1.md",
+      "schemaSha256": "ae48926d153a33cdae8112c6c3f3cd23c4053f3122430e4fabf244b8a00f8384"
+    },
+    {
+      "id": "ZVHP1",
+      "shortName": "ZVHP",
+      "fullName": "ZerOS Virtual Hardware Pluggable Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZVHP2",
+      "document": "PhysicalHardware/PluggableVirtualHardware/ZVHP1.md",
+      "schemaSha256": "145e9506eef2200ed22d52a59282755d9df9f6e944e1a8d1768d55b0baca1105"
+    },
+    {
+      "id": "ZCP1",
+      "shortName": "ZCP",
+      "fullName": "ZerOS CPU Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZCP3",
+      "document": "PhysicalHardware/Cpu/ZCP1.md",
+      "schemaSha256": "a1109ef363eca2cb32e335398579b1c80b832bc68fc702602cfa8fbb8192c714"
+    },
+    {
+      "id": "ZGP1",
+      "shortName": "ZGP",
+      "fullName": "ZerOS GPU Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZGP2",
+      "document": "PhysicalHardware/Gpu/ZGP1.md",
+      "schemaSha256": "01964def8f18111b0167b39cfbeda7fb31d86755f38fdedf6724cc2c1f623262"
+    },
+    {
+      "id": "ZDP1",
+      "shortName": "ZDP",
+      "fullName": "ZerOS Display Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZDP2",
+      "document": "PhysicalHardware/Display/ZDP1.md",
+      "schemaSha256": "8a34e0ae01c85e0792397ff9379e32239bdda87978488f79e6fa212944acb56c"
+    },
+    {
+      "id": "ZKP1",
+      "shortName": "ZKP",
+      "fullName": "ZerOS Keyboard Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZKP2",
+      "document": "PhysicalHardware/Keyboard/ZKP1.md",
+      "schemaSha256": "f415d6aa3fcf15a99801eda725c3d9d08d11d01aa5d6fe33f71abb449a5ef04a"
+    },
+    {
+      "id": "ZPP1",
+      "shortName": "ZPP",
+      "fullName": "ZerOS Pointer Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZPP2",
+      "document": "PhysicalHardware/Pointer/ZPP1.md",
+      "schemaSha256": "b6756240f54ba9ecedb19413208cd1a2a1209d6641c4176e72e7a2e47175eac2"
+    },
+    {
+      "id": "ZXP1",
+      "shortName": "ZXP",
+      "fullName": "ZerOS Expansion Port Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZXP2",
+      "document": "PhysicalHardware/Expansion/ZXP1.md",
+      "schemaSha256": "862b3202018068d779498d332622ef2480ba076be0fca899c5f0220bc577483d"
+    },
+    {
+      "id": "ZXD1",
+      "shortName": "ZXD",
+      "fullName": "ZerOS Expansion Data Exchange Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZXD2",
+      "document": "PhysicalHardware/Expansion/ZXD1.md",
+      "schemaSha256": "a990e88f559a96242e1247eccb48184f88b41f040276bbbd4df602c3ea604cd0"
+    },
+    {
+      "id": "ZSP1",
+      "shortName": "ZSP",
+      "fullName": "ZerOS Sandbox Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZSP2",
+      "document": "PhysicalHardware/Sandbox/ZSP1.md",
+      "schemaSha256": "d2486ba34f9d645d163494c3dad96f270cca7d47fe64a2b56416e32a69817251"
+    },
+    {
+      "id": "ZNP1",
+      "shortName": "ZNP",
+      "fullName": "ZerOS NAS Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZNP2",
+      "document": "PhysicalHardware/Nas/ZNP1.md",
+      "schemaSha256": "efaa1d525927bdca34212a7886cbe1191ffea68e55a908169689c98fc59b651f"
+    },
+    {
+      "id": "ZNC1",
+      "shortName": "ZNC",
+      "fullName": "ZerOS NIC Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZNC2",
+      "document": "PhysicalHardware/Nic/ZNC1.md",
+      "schemaSha256": "63438531e86e082dcbd11213189c61aadcb651407e55de81dc3d3222ebb0d5f9"
+    },
+    {
+      "id": "ZBAR1",
+      "shortName": "ZBAR",
+      "fullName": "ZerOS BAR Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZBAR2",
+      "document": "PhysicalHardware/Bus/ZBAR1.md",
+      "schemaSha256": "7216faccafabc3d78f41211ebc3c9ed108d002674fa867dee0296440840b2b35"
+    },
+    {
+      "id": "ZIRQ1",
+      "shortName": "ZIRQ",
+      "fullName": "ZerOS IRQ Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZIRQ2",
+      "document": "PhysicalHardware/Bus/ZIRQ1.md",
+      "schemaSha256": "6adc370f3ceb6e58d23f9aeded0ae77c9087122b40c7da7d52b9fae0c1d7be41"
+    },
+    {
+      "id": "ZDMA1",
+      "shortName": "ZDMA",
+      "fullName": "ZerOS DMA Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZDMA2",
+      "document": "PhysicalHardware/Bus/ZDMA1.md",
+      "schemaSha256": "2e90c5efd3ac562d9aa8102ca1683dc34da0e5618056b59fe5cbb724db13f133"
+    },
+    {
+      "id": "ZIOMMU1",
+      "shortName": "ZIOMMU",
+      "fullName": "ZerOS IOMMU Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZIOMMU2",
+      "document": "PhysicalHardware/Bus/ZIOMMU1.md",
+      "schemaSha256": "81c358a7ddd30cfafa36166c9d6a7bd364f1ac3e52400666c1fbf43d6df3fdf6"
+    },
+    {
+      "id": "ZRNG1",
+      "shortName": "ZRNG",
+      "fullName": "ZerOS Random Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZRNG2",
+      "document": "PhysicalHardware/Entropy/ZRNG1.md",
+      "schemaSha256": "88d46cc03d119ff7e1ed28f20605fd009da64500e79ab35c3800c3d2236ea64a"
+    },
+    {
+      "id": "ZCP2",
+      "shortName": "ZCP",
+      "fullName": "ZerOS ZCP2 CPU Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZCP3",
+      "document": "PhysicalHardware/Cpu/ZCP2.md",
+      "schemaSha256": "58016f38089fc5cd337c47d948354d114c02e5457010814b5849c7f5bf30cc1e"
+    },
+    {
+      "id": "ZKABI1",
+      "shortName": "ZKABI",
+      "fullName": "ZerOS Kernel ABI",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZKABI2",
+      "document": "PhysicalHardware/Cpu/ZKABI1.md",
+      "schemaSha256": "d16d0c8e01f85d7f3fe8ab97eb3bc961a0f4e79556f1c88b6a2cbe80f49c7bd3"
+    },
+    {
+      "id": "ZPMM1",
+      "shortName": "ZPMM",
+      "fullName": "ZerOS Physical Memory Manager",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZPMM2",
+      "document": "PhysicalHardware/Memory/ZPMM1.md",
+      "schemaSha256": "f2857a48c56aa876bf312a36c6f9355a13e06705184c687f5295a49af9b49f95"
+    },
+    {
+      "id": "ZCLK1",
+      "shortName": "ZCLK",
+      "fullName": "ZerOS Clock Protocol",
+      "withdrawnIn": "2026-12-13",
+      "reason": "字节寻址与批量执行断代",
+      "replacedBy": "ZCLK2",
+      "document": "PhysicalHardware/Clock/ZCLK1.md",
+      "schemaSha256": "3b9c7bb3e913ec3a3c1a9a97e19d0293ef9c4aea020f16c034693993ddde7d2a"
+    }
+  ],
   "phase": "P1"
 }

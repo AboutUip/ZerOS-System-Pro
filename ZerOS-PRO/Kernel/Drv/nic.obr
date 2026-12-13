@@ -1,4 +1,4 @@
-import nic;
+import nicdesc;
 
 class NicDesc {
   long cookie;

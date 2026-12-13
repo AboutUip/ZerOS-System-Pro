@@ -1,5 +1,5 @@
-/* P2a per-process fd 表 + 全局 OFD 表。fd 表按进程分配；dup/fork 共享 OFD ref。
-   设备/pipe 语义按 ADR-007；数据环在 PipeSlot，设备走 console ring。 */
+/* per-process fd 表 + 全局 OFD 表。fd 表按进程分配；dup/fork 共享 OFD ref。
+   设备/pipe 语义按 ADR-007；数据环在 pipe.obr，设备走 console ring。 */
 import fd;
 import vfs;
 import console;
@@ -8,7 +8,9 @@ import rng;
 import session;
 import memory;
 import board;
-import obr.os;
+import pipe;
+import shellcap;
+import obr.sys.nas;
 
 class FdSlot {
   long used;
@@ -29,15 +31,8 @@ class OfdSlot {
   /* pty 绑定：-1 表示普通 OFD；role 1 master、2 slave。 */
   long ptyId;
   long ptyRole;
-}
-
-class PipeSlot {
-  long count;
-  long head;
-  long tail;
-  /* 仍打开的写端 OFD 引用数；0 表示读端应看到 EOF。 */
-  long writers;
-  array[long] data;
+  /* 客根句柄。0 表示这一份打开不在客根上。 */
+  long nas;
 }
 
 /* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
@@ -57,29 +52,7 @@ deRfun fdTables(): array[FdTable] {
 
 deRfun ofdSlots(): array[OfdSlot] {
   static array[OfdSlot] table = new array[OfdSlot](8192);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < 8192L) {
-      table[index] = new OfdSlot();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return table;
-}
-
-deRfun pipeSlots(): array[PipeSlot] {
-  static array[PipeSlot] table = new array[PipeSlot](64);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < 64L) {
-      table[index] = new PipeSlot();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
+  /* 保留所有 OFD 编号；第一次领取时才建对象。 */
   return table;
 }
 
@@ -299,13 +272,16 @@ deRfun ofdCursor(long mode, long value): long {
 
 deRfun ofdClaim(long index, long node, long flags, long pipeId): long {
   array[OfdSlot] table = ofdSlots();
+  if (table[index] == null) { table[index] = new OfdSlot(); }
   table[index].refs = 1L;
+  if (pipeId != 0L) { pipeRef(pipeId, flags, 1L); }
   table[index].node = node;
   table[index].offset = 0L;
   table[index].flags = flags;
   table[index].pipeId = pipeId;
   table[index].ptyId = -1L;
   table[index].ptyRole = 0L;
+  table[index].nas = 0L;
   ofdCursor(1L, index + 1L);
   return index;
 }
@@ -318,14 +294,14 @@ deRfun ofdAlloc(long node, long flags, long pipeId): long {
   }
   long index = start;
   while (index < 8192L) {
-    if (table[index].refs == 0L) {
+    if (table[index] == null || table[index].refs == 0L) {
       return ofdClaim(index, node, flags, pipeId);
     }
     index = index + 1L;
   }
   index = 0L;
   while (index < start) {
-    if (table[index].refs == 0L) {
+    if (table[index] == null || table[index].refs == 0L) {
       return ofdClaim(index, node, flags, pipeId);
     }
     index = index + 1L;
@@ -358,15 +334,11 @@ deRfun ofdRef(long ofd): long {
     return -9L;
   }
   array[OfdSlot] table = ofdSlots();
-  if (table[ofd].refs == 0L) {
+  if (table[ofd] == null || table[ofd].refs == 0L) {
     return -9L;
   }
   table[ofd].refs = table[ofd].refs + 1L;
-  if (table[ofd].pipeId != 0L && table[ofd].flags % 2L == 1L) {
-    array[PipeSlot] pipes = pipeSlots();
-    long index = table[ofd].pipeId - 1L;
-    pipes[index].writers = pipes[index].writers + 1L;
-  }
+  if (table[ofd].pipeId != 0L) { pipeRef(table[ofd].pipeId, table[ofd].flags, 1L); }
   return 0L;
 }
 
@@ -376,23 +348,19 @@ deRfun ofdPut(long ofd): long {
     return -9L;
   }
   array[OfdSlot] table = ofdSlots();
-  if (table[ofd].refs == 0L) {
+  if (table[ofd] == null || table[ofd].refs == 0L) {
     return -9L;
   }
   table[ofd].refs = table[ofd].refs - 1L;
-  /* 管道写端：每个引用都算一个写者，ofdRef 加一次、这里就必须减一次。
-     只在 refs 归零时减会让 writers 在引用增加过之后永远回不到 0，读端看不到 EOF。 */
-  if (table[ofd].pipeId != 0L && table[ofd].flags % 2L == 1L) {
-    array[PipeSlot] pipes = pipeSlots();
-    long index = table[ofd].pipeId - 1L;
-    if (pipes[index].writers > 0L) {
-      pipes[index].writers = pipes[index].writers - 1L;
-    }
-  }
+  if (table[ofd].pipeId != 0L) { pipeRef(table[ofd].pipeId, table[ofd].flags, -1L); }
   if (table[ofd].refs == 0L) {
     if (table[ofd].ptyId >= 0L) {
       pttyRelease(table[ofd].ptyId, table[ofd].ptyRole);
     }
+    if (table[ofd].nas > 0L) {
+      obr::nas::close(table[ofd].nas);
+    }
+    table[ofd].nas = 0L;
     table[ofd].node = 0L;
     table[ofd].offset = 0L;
     table[ofd].flags = 0L;
@@ -404,6 +372,34 @@ deRfun ofdPut(long ofd): long {
     }
   }
   return 0L;
+}
+
+deRfun fdNas(long ofd): long {
+  ofd = fdBareOfd(ofd);
+  if (ofd < 0L || ofd >= 8192L) {
+    return 0L;
+  }
+  array[OfdSlot] table = ofdSlots();
+  if (table[ofd] == null || table[ofd].refs == 0L) {
+    return 0L;
+  }
+  return table[ofd].nas;
+}
+
+deRfun fdNasOf(long table, long fd): long {
+  return fdNas(fdOfd(table, fd));
+}
+
+deRfun fdNasSet(long ofd, long handle): void {
+  ofd = fdBareOfd(ofd);
+  if (ofd < 0L || ofd >= 8192L) {
+    return;
+  }
+  array[OfdSlot] table = ofdSlots();
+  if (table[ofd] == null) {
+    return;
+  }
+  table[ofd].nas = handle;
 }
 
 deRfun fdOfd(long table, long fd): long {
@@ -663,26 +659,20 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     return pttySlaveRead(tableOfd[ofd].ptyId, address, count);
   }
   if (tableOfd[ofd].pipeId != 0L) {
-    long index = 0L;
-    while (index < count) {
-      long value = fdReadByte(table, fd);
-      if (value < 0L) {
-        if (index > 0L) {
-          return index;
-        }
-        array[PipeSlot] pipes = pipeSlots();
-        long pipeIndex = tableOfd[ofd].pipeId - 1L;
-        /* 没有写端 = EOF；还有写端就交回 -EAGAIN，让用户态 yield 后再读。
-           不能在监督核里 yield：那会把整台机停住，父进程连 close 都跑不到。 */
-        if (pipes[pipeIndex].writers == 0L) {
-          return 0L;
-        }
-        return -11L;
-      }
-      memory::storeOctet(value, address * 8L + index * 8L);
-      index = index + 1L;
+    if (tableOfd[ofd].flags != 0L) { return -9L; }
+    return pipeReceive(tableOfd[ofd].pipeId, address * 8L, count);
+  }
+  if (tableOfd[ofd].nas > 0L) {
+    long got = 0L;
+    long status = obr::nas::read(tableOfd[ofd].nas, tableOfd[ofd].offset, address * 8L, count, &got);
+    if (status != 0L) {
+      return -5L;
     }
-    return count;
+    if (got < 0L) {
+      return -5L;
+    }
+    tableOfd[ofd].offset = tableOfd[ofd].offset + got;
+    return got;
   }
   long node = tableOfd[ofd].node;
   long kind = vfsKind(node);
@@ -694,7 +684,7 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
     }
     long index = offset / recordSize;
     if (node == 287L) {
-      if (index >= 8L) {
+      if (index >= ConsoleCapacity) {
         return 0L;
       }
       if (sessionRead(index, address) != 0L) {
@@ -742,12 +732,8 @@ deRfun fdReadUser(long table, long fd, long address, long count): long {
       return count;
     }
     if (node == 11L) {
-      /* P3 canonical TTY：没有整行时返回 -11，让 shell 让出并重试；
-         监督核循环会 pump 输出和 poll 键盘。 */
-      if (consoleInputCount() == 0L) {
-        consolePoll();
-        return -11L;
-      }
+      if (count == 0L) { return 0L; }
+      if (consoleInputCount() == 0L) { return consoleEnded() == 1L ? 0L : -11L; }
       return consoleReadLine(address * 8L, count);
     }
     if (node == 15L || node == 16L) {
@@ -778,19 +764,20 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
     return pttySlaveWrite(tableOfd[ofd].ptyId, address, count);
   }
   if (tableOfd[ofd].pipeId != 0L) {
-    long index = 0L;
-    while (index < count) {
-      long value = memory::loadOctet(address * 8L + index * 8L);
-      long status = fdWriteByte(table, fd, value);
-      if (status != 0L) {
-        if (index == 0L) {
-          return status;
-        }
-        return index;
-      }
-      index = index + 1L;
+    if (tableOfd[ofd].flags != 1L) { return -9L; }
+    return pipeSend(tableOfd[ofd].pipeId, address * 8L, count);
+  }
+  if (tableOfd[ofd].nas > 0L) {
+    long wrote = 0L;
+    long status = obr::nas::write(tableOfd[ofd].nas, tableOfd[ofd].offset, address * 8L, count, &wrote);
+    if (status != 0L && wrote <= 0L) {
+      return -5L;
     }
-    return count;
+    if (wrote < 0L) {
+      return -5L;
+    }
+    tableOfd[ofd].offset = tableOfd[ofd].offset + wrote;
+    return wrote;
   }
   long node = tableOfd[ofd].node;
   if (vfsKind(node) == 7L) {
@@ -801,14 +788,27 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
       return count;
     }
     if (node == 11L) {
+      /* 超过一行就成块铺进格子。逐字节进环再逐字节铺，会把监督核占到 Ctrl+C 也进不来。 */
+      if (fd == 2L) {
+        shellCapLane(2L);
+      }
+      if (count > 64L) {
+        long wrote = consoleBurst(address * 8L, count);
+        shellCapLane(1L);
+        return wrote;
+      }
       long index = 0L;
       while (index < count) {
         long value = memory::loadOctet(address * 8L + index * 8L);
-        if (consoleWrite(value) != 0L) {
-          return -11L;
+        /* 环满时交回已经写下的个数。一个都没写下就交回 0，不再用 -11 把调用者挂起。
+           挂起之后壳还在等这个程序，提示符就回不来。 */
+        if (consoleWrite(value & 255L) != 0L) {
+          shellCapLane(1L);
+          return index;
         }
         index = index + 1L;
       }
+      shellCapLane(1L);
       return count;
     }
     return -6L;
@@ -875,20 +875,9 @@ deRfun fdNode(long table, long fd): long {
 }
 
 deRfun fdPipe(long table, long* readFd, long* writeFd): long {
-  static var[long] nextPipe = 1L;
-  if (table < 0L || table >= 512L) {
-    return -9L;
-  }
-  if (nextPipe > 64L) {
-    return -23L;
-  }
-  array[PipeSlot] pipes = pipeSlots();
-  long pipeIndex = nextPipe - 1L;
-  pipes[pipeIndex].count = 0L;
-  pipes[pipeIndex].head = 0L;
-  pipes[pipeIndex].tail = 0L;
-  pipes[pipeIndex].writers = 1L;
-  pipes[pipeIndex].data = new array[long](64);
+  if (table < 0L || table >= 512L) { return -9L; }
+  long nextPipe = pipeAcquire();
+  if (nextPipe < 1L) { return nextPipe; }
   long readOfd = ofdAlloc(-1L, 0L, nextPipe);
   if (readOfd < 0L) {
     return readOfd;
@@ -911,7 +900,6 @@ deRfun fdPipe(long table, long* readFd, long* writeFd): long {
     ofdPut(writeOfd);
     return writeIndex;
   }
-  nextPipe = nextPipe + 1L;
   *readFd = readIndex;
   *writeFd = writeIndex;
   return 0L;
@@ -926,20 +914,8 @@ deRfun fdWriteByte(long table, long fd, long value): long {
   if (tableOfd[ofd].pipeId == 0L) {
     return -9L;
   }
-  array[PipeSlot] pipes = pipeSlots();
-  long pipeIndex = tableOfd[ofd].pipeId - 1L;
-  long spins = 0L;
-  while (pipes[pipeIndex].count >= 64L) {
-    obr::os::yield();
-    spins = spins + 1L;
-    if (spins > 1000000L) {
-      return -11L;
-    }
-  }
-  pipes[pipeIndex].data[pipes[pipeIndex].tail] = value;
-  pipes[pipeIndex].tail = (pipes[pipeIndex].tail + 1L) % 64L;
-  pipes[pipeIndex].count = pipes[pipeIndex].count + 1L;
-  return 0L;
+  if (tableOfd[ofd].flags != 1L) { return -9L; }
+  return pipePut(tableOfd[ofd].pipeId, value);
 }
 
 deRfun fdReadByte(long table, long fd): long {
@@ -951,20 +927,11 @@ deRfun fdReadByte(long table, long fd): long {
   if (tableOfd[ofd].pipeId == 0L) {
     return -9L;
   }
-  array[PipeSlot] pipes = pipeSlots();
-  long pipeIndex = tableOfd[ofd].pipeId - 1L;
-  if (pipes[pipeIndex].count == 0L) {
-    return -11L;
-  }
-  long value = pipes[pipeIndex].data[pipes[pipeIndex].head];
-  pipes[pipeIndex].head = (pipes[pipeIndex].head + 1L) % 64L;
-  pipes[pipeIndex].count = pipes[pipeIndex].count - 1L;
-  return value;
+  if (tableOfd[ofd].flags != 0L) { return -9L; }
+  return pipeGet(tableOfd[ofd].pipeId);
 }
 
 deRfun fdInit(): long {
-  /* new OfdSlot() 已把 refs/node/offset/flags/pipeId/pty 清零；这里只触发 eager 构造。 */
-  ofdSlots();
   long table = fdTableAlloc();
   if (table != 0L) {
     return -1L;

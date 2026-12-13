@@ -21,12 +21,12 @@
 
 import { ZerOS as KeyboardRoot } from "../../Keyboard/ActiveProvider/Provider";
 import { ZerOS as KeyboardConfigRoot } from "../../Keyboard/Config/KeyboardConfig";
-import { ZerOS as PointerRoot } from "../../Pointer/ActiveProvider/Provider";
-import { ZerOS as PointerConfigRoot } from "../../Pointer/Config/PointerConfig";
 import { ZerOS as NasRoot } from "../../Nas/ActiveProvider/Provider";
 import { ZerOS as NasConfigRoot } from "../../Nas/Config/NasConfig";
 import { ZerOS as NicRoot } from "../../Nic/ActiveProvider/Provider";
 import { ZerOS as NicConfigRoot } from "../../Nic/Config/NicConfig";
+import { ZerOS as ShellRoot } from "../../Shell/ActiveProvider/Provider";
+import { ZerOS as ShellConfigRoot } from "../../Shell/Config/ShellConfig";
 import { ZerOS as ConfigRoot } from "../Config/ExpansionConfig";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
 
@@ -46,8 +46,8 @@ export namespace ZerOS {
       const ActiveNicProvider = NicRoot.Hardware.Nic.ActiveNicProvider;
       const NasPort = NasConfigRoot.Hardware.Nas.NasConfig.OfficialPort;
       const ActiveNasProvider = NasRoot.Hardware.Nas.ActiveNasProvider;
-      const PointerPort = PointerConfigRoot.Hardware.Pointer.PointerConfig.OfficialPort;
-      const ActivePointerProvider = PointerRoot.Hardware.Pointer.ActivePointerProvider;
+      const ShellPort = ShellConfigRoot.Hardware.Shell.ShellConfig.OfficialPort;
+      const ActiveShellProvider = ShellRoot.Hardware.Shell.ActiveShellProvider;
       const seatPrefix = "[ZerOS.Hardware.Motherboard.ExpansionSeat]";
 
       /**
@@ -69,8 +69,9 @@ export namespace ZerOS {
         if (Get(NasPort) === null) {
           Bind(NasPort, ActiveNasProvider);
         }
-        if (Get(PointerPort) === null) {
-          Bind(PointerPort, ActivePointerProvider);
+        /* 口 3 留给 shell 桥。鼠标插头仍在，这块板不再把它坐上去。 */
+        if (Get(ShellPort) === null) {
+          Bind(ShellPort, ActiveShellProvider);
         }
         /* The loader needs the NAS port booted before the firmware countdown
            reaches it. Boot NAS explicitly first; a later port failure must not

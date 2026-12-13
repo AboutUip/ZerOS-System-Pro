@@ -1,0 +1,125 @@
+/* /app/vim 的启动与退出。命令行只收集文件和启动命令，实际编辑交给按键状态机。 */
+import editor;
+import obr.proc.proc;
+
+deRfun prepare(Vim* v): void {
+  v.docs = new list[Document*]();
+  v.views = new list[View*]();
+  v.history = new list[string]();
+  v.searches = new list[string]();
+  v.registers = new array[string](128);
+  v.kinds = new array[int](128);
+  v.macro = new list[long]();
+  v.inserted = new list[long]();
+  v.insertKeys = new list[long]();
+  v.pendingText = new list[long]();
+  v.mappings = new map[string,string]();
+  v.imappings = new map[string,string]();
+  v.sequences = new list[string]();
+  v.mapPrefix = "";
+  v.jumps = new list[Hit]();
+  v.tags = new list[Hit]();
+  v.quickfix = new list[Hit]();
+  v.opt.tabstop = 8;
+  v.opt.shiftwidth = 4;
+  v.opt.syntax = true;
+  v.opt.highlight = true;
+  v.opt.wrap = true;
+  v.opt.incsearch = true;
+  v.opt.wrapscan = true;
+  v.pattern = "";
+  v.direction = 1;
+  v.repeat = "";
+  v.keys = "";
+  v.message = "";
+  v.substitute = "";
+  v.flags = "";
+  v.blockLast = -1;
+  v.quick = -1;
+}
+deRfun runEditor(Vim* v, array[string] args): int {
+  prepare(v);
+  boolean operands = false;
+  boolean readonly = false;
+  int layout = 0;
+  list[string] commands = new list[string]();
+  list[string] files = new list[string]();
+  for (int i = 1; i < length(args); i++) {
+    string arg = args[i];
+    if (!operands && arg == "--") { operands = true; continue; }
+    if (!operands && code(arg, 0) == 43) {
+      commands.push(arg == "+" ? "$" : tail(arg, 1));
+      continue;
+    }
+    if (!operands && code(arg, 0) == 45) {
+      if (arg == "-h" || arg == "--help") {
+        emitText(v.home, 1L, "Usage: /app/vim [-R] [-r] [-o|-O|-p|-d] [-u vimrc] [-t tag] [-c command] [+command] [--] [file ...]\n");
+        return 0;
+      }
+      if (arg == "--version") { emitText(v.home, 1L, "ZerOS Vim / Obr 2 (no plugins)\n"); return 0; }
+      if (arg == "-R") { readonly = true; continue; }
+      if (arg == "-r") { commands.push("recover"); continue; }
+      if (arg == "-t" && i + 1 < length(args)) { i++; commands.push("tag " + args[i]); continue; }
+      if (arg == "-o" || arg == "-O" || arg == "-p" || arg == "-d") {
+        layout = arg == "-p" ? 3 : (arg == "-o" ? 1 : 2);
+        if (arg == "-d") { v.opt.diff = true; }
+        continue;
+      }
+      if ((arg == "-c" || arg == "-u") && i + 1 < length(args)) {
+        i++;
+        if (arg == "-c") { commands.push(args[i]); }
+        else if (args[i] != "NONE") { commands.push("source " + args[i]); }
+        continue;
+      }
+      emitText(v.home, 2L, "vim: invalid argument: " + arg + "\n");
+      return 2;
+    }
+    files.push(arg);
+  }
+  if (length(files) == 0) { files.push(""); }
+  for (string path in files) {
+    string name = absolute(v, path);
+    boolean exists = false;
+    for (Document* other in v.docs) { if (other.path == name) { exists = true; } }
+    if (exists) { continue; }
+    Document* d = readDoc(v, name, true);
+    if (d == null) { emitText(v.home, 2L, "vim: " + v.message + "\n"); return 1; }
+    d.readonly = readonly;
+    v.docs.push(d);
+  }
+  v.doc = v.docs[0];
+  if (!newView(v, false, false)) { return 1; }
+  if (layout != 0) {
+    for (int j = 1; j < length(v.docs); j++) {
+      if (!newView(v, layout == 2, layout == 3)) { return 1; }
+      useDoc(v, v.docs[j]);
+    }
+    focus(v, v.views[0]);
+  }
+  initScreen(v);
+  if (v.screen == 0L) { emitText(v.home, 2L, v.message + "\n"); return 1; }
+  for (string command in commands) {
+    beginEdit(v);
+    execute(v, command);
+    if (v.quit || v.error || v.mode == Confirm) { break; }
+  }
+  while (!v.quit) {
+    draw(v);
+    if (!input(v)) { break; }
+  }
+  flushTyping(v);
+  leaveScreen(v);
+  if (!v.quit) {
+    for (Document* d in v.docs) {
+      if (!d.closed && dirty(d)) { emitText(v.home, 2L, "vim: input closed with unsaved changes\n"); return 1; }
+    }
+  }
+  return 0;
+}
+deRfun main(array[string] args): int {
+  Vim editor;
+  editor.home = obr::proc::home();
+  int status = runEditor(&editor, args);
+  obr::proc::exit(editor.home, status);
+  return status;
+}

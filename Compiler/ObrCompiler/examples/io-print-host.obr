@@ -1,16 +1,16 @@
-/* M-I：obr.io 输出面的宿主自测——print/println/printBytes/flush。
-   真实部署里这些函数在 /lib/obr.io.zdll，底层走 obr.proc。本示例为了让宿主原生映像
+/* M-I：obr.sys.io 输出面的宿主自测——print/println/printBytes/flush。
+   真实部署里这些函数在 /lib/obr.sys.io.zdll，底层走 obr.proc.proc。本示例为了让宿主原生映像
    也能跑，在这里放了 obr::proc 的测试替身：alloc/bytes/slot/frame/read/write/free
    只操作固定内存区，不发系统调用。它不是库的一部分，也不进客根。
    结果验证：三次输出拼成 "hello\n!\n"；负容量的 span 走失败值 9；main 返回 0。
-   编译：obrc io-print-host.obr lib/obr.io.obr lib/obr.print.obr lib/obr.oct.obr
-              lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory */
+   编译：obrc io-print-host.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/sys/oct.obr
+              lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory */
 #VERSION 2
 import memory;
-import obr.io;
-import obr.proc;
+import obr.sys.io;
+import obr.proc.proc;
 
-/* 1 MiB 起的 4096 八位组冒充 obr.print 的堆缓冲。 */
+/* 1 MiB 起的 4096 八位组冒充 obr.sys.print 的堆缓冲。 */
 deRfun obr::proc::alloc(long home, long size): long {
   return 1048576L;
 }
@@ -29,7 +29,7 @@ deRfun obr::proc::frame(long home): long {
   return 0L;
 }
 
-/* obr.io 会把标准流换成非阻塞 /dev/con。这里不发系统调用。 */
+/* obr.sys.io 会把标准流换成非阻塞 /dev/con。这里不发系统调用。 */
 deRfun obr::proc::path(long home): long {
   return 31457280L;
 }
@@ -77,7 +77,7 @@ deRfun obr::proc::write(long home, long fd, long offset, long count): long {
 }
 
 deRfun main(): long {
-  /* obr.print 的缓冲头：前两个字表示“这块 4096 八位组在使用中”。 */
+  /* obr.sys.print 的缓冲头：前两个字表示“这块 4096 八位组在使用中”。 */
   memory::store64(-1L, 1048576L - 64L);
   memory::store64(32768L, 1048576L - 128L);
   try {

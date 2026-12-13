@@ -1,0 +1,85 @@
+/* 开发者读出系统调用 68（Lstat）写回的 stat 区里、字节偏移 52 的那一个 32 位字，再与 4294967295 相掩。
+   调用方写 of(path)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：把路径编进库缓冲，调用 obr::sys::invoke(68, pathByte, statByte, 0, 0, 0, 0)，
+   成功时只读字节偏移 52 上的那一个 32 位字。
+   不读偏移 48，不读偏移 56，不读偏移 0。
+   用 load32。不用 load64。
+   这不是 obr::gap::of。不调用那个函数，也不调用系统调用 67。
+   不改当前目录，不打开文件，不列目录，不画画面。
+   不改 obr.sys、obr.text.text 的签名，也不往 obr.text.text 加函数。不 import obr.sys.os，也不 import obr.proc.proc。
+   不调用 67，也不调用 obr::gap::of，也不调用 obr::lunit::of，也不调用 obr::lstat::of。
+   不改 obr.stat.lunit、obr.stat.llen、obr.stat.lstat、obr.stat.gap、obr.stat.unit，也不改它们的函数体。
+   系统调用 68 留在这里。home 留在库里，调用方看不见。
+   bytes(home) 是 home 加上 131072，和读写字节区的起点是同一个数。
+   路径区是 256 个八位组，结尾的 0 算在这 256 里。内核按 256 个八位组扫描这个 C 字符串。
+   stat 区是随后的 128 个八位组，仍在库的字节区里。两段地址都从 bytes(home()) / 8 推出来，互不重叠。
+   空字符串也送进去。放不下时不调用，收成 Denied。
+   空的相对路径由内核按当前目录解析。当前目录是 "/" 时，空路径对上根。
+   statFill 通常在这里 store32(0)，但函数交回的是读到的字。不要把 0 写死成返回值。
+   内核 -2 收成 Missing，号码 171。171 是新的，不复用 170，也不复用 133、169。
+   -2 本身不交回调用方。
+   其余每一个负数，包括 -14，以及任何正数，收成 Denied，号码 -1。
+   正数是系统调用的返回，不是这个字。
+   交回 0 才读这个 32 位字。交回的 0 本身不是这个字。
+   位地址是 statByte * 8 再加 416。416 是 52 乘 8。
+   用 load32 取出这一个字，再与 4294967295 相掩。不用 load64。
+   读到的 0、3 和 5 也返回，不抛出。0 也是这个字，不是调用失败，也不是状态号。不要把 0 当成调用失败。
+   不把 1 到 170 用来表示状态。
+   不把原来的号码交出去。不另加状态。失败时不读 stat 区。
+   不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.stat.lgap;
+import obr.sys;
+import obr.text.text;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::lgap::of(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 68。
+     路径和 stat 的字节地址都从 bytes(home) 除以 8 推出来。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long pathByte = bits / 8L;
+  /* (2) 路径区 256 个八位组，结尾的 0 占最后一格。stat 区从后面一格开始，长 128，两段不重叠。
+     字节偏移 52 落在这 128 里。stat 缓冲放在路径之后，仍在库的字节区里。 */
+  long statByte = pathByte + 256L;
+  /* (3) encode 把路径写成隔 8 位的 UTF-8。room 是 255，给结尾的 0 留在这 256 里。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。调用前不因为空字符串返回。
+     放不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::lgap::Status::Denied);
+  }
+  /* (4) 结尾写一个 0 八位组。调用按这个 C 字符串读路径。空字符串也留下这一个 0。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (5) 68 留在这一模块。路径字节地址在前，stat 字节地址在后。后四个参数是 0。
+     不调用 67，也不调用 obr::gap::of，也不调用 obr::lunit::of，也不调用 obr::lstat::of。 */
+  long status = obr::sys::invoke(68L, pathByte, statByte, 0L, 0L, 0L, 0L);
+  /* (6) 成功只有交回 0。这个字在 stat 区字节偏移 52，按 32 位读。
+     位地址是 statByte * 8 再加 416。416 是 52 乘 8。
+     用 load32 取出这一个字，再与 4294967295 相掩，只留下这 32 位。不用 load64。
+     不读偏移 48，不读偏移 56，不读偏移 0。
+     读到的 0、3 和 5 也返回，不抛出。0 也是这个字，不是调用失败，也不是状态号。不要把 0 当成调用失败。
+     statFill 通常在这里 store32(0)，但交回的是读到的字，不在这里写成一个固定数。
+     交回的 0 只表示调用成功，返回值仍是读出来的这个字。
+     失败的交回不进这里，所以失败时不读 stat 区。 */
+  if (status == 0L) {
+    long word = memory::load32(statByte * 8L + 416L);
+    return word & 4294967295L;
+  }
+  /* (7) 内核交回 -2：没有这个路径，stat 区没有被填上。收成 Missing，号码 171。
+     171 是新的。-2 本身不交回调用方。
+     不复用 170，也不复用 133、169。不读缓冲区里可能残留的字。 */
+  if (status == -2L) {
+    throw fail.of(obr::lgap::Status::Missing);
+  }
+  /* (8) 其余每一个负数，包括 -14，以及任何正数，收成 Denied，号码 -1。
+     正数是系统调用的返回，不是这个字。
+     原来的号码不交出去。不另加状态。失败时不读 stat 区。 */
+  throw fail.of(obr::lgap::Status::Denied);
+}

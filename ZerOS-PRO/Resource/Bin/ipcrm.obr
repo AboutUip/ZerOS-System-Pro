@@ -1,50 +1,128 @@
-/* POSIX.1-2017 ipcrm（utilities/ipcrm.html，XSI）。形式：
-   ipcrm [-q|-m|-s] id...
-   本内核没有 System V IPC（无队列/信号量/共享内存对象），没有任何对象可删：
-   完整处理选项与 id 后写 ipcrm: id: invalid id，退出 1，不假装成功。
-   选项全量：-q 按消息队列 id、-m 按共享内存 id、-s 按信号量 id；缺省按三者任一解释。
-   id 必须是正十进制整数，否则写 ipcrm: invalid id，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 ipcrm:。结束用服务 28。 */
+/* POSIX ipcrm 的这一子集。形式：ipcrm [-q|-m|-s] id...
+   一项一个参数。-q、-m、-s 各自单独写，不把短旗标粘成 -qm。
+   不认 --name=value。单独一项 -- 之后都是 id。下标 0 是程序名。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   本内核没有 System V 消息队列、共享内存和信号量。
+   obr.fs、obr.text、obr.proc、obr.env、obr.stat 都删不了这类对象，
+   所以下面这些旗标不做，也不假装删成功：
+   -Q key、-M key、-S key、-a。
+   正十进制 id 仍写 ipcrm: <id>: invalid id。没有对象被删掉。
+   不是正十进制的操作数写 ipcrm: invalid id。没有操作数写 ipcrm: missing operand。 */
+#VERSION 2
 #DYN
-import obr.proc;
-import arg;
-import binutil;
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.sys.oct;
 
-deRfun main(): int {
+deRfun writeErr(long home, string text): void {
+  int raw = length(text);
+  int index = 0;
+  long dest = obr::proc::bytes(home);
+  while (index < raw) {
+    long at = index;
+    obr::oct::put(dest, at, text[index]);
+    index = index + 1;
+  }
+  if (raw > 0) {
+    long count = raw;
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: ipcrm [-q|-m|-s] id...\n");
+  obr::print::text(home, "       ipcrm -h\n");
+  obr::print::text(home, "       ipcrm --help\n");
+  obr::print::text(home, "-q  select message queue ids\n");
+  obr::print::text(home, "-m  select shared memory ids\n");
+  obr::print::text(home, "-s  select semaphore ids\n");
+  obr::print::text(home, "-h, --help  write this help to standard output and exit\n");
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    if (missed.code == 2L) {
+      return "";
+    }
+    return "";
+  }
+}
+
+deRfun positiveId(string text, long* value): long {
+  int raw = length(text);
+  if (raw < 1) {
+    return 0L;
+  }
+  int index = 0;
+  long total = 0L;
+  while (index < raw) {
+    long bit = text[index];
+    if (bit < 48L || bit > 57L) {
+      return 0L;
+    }
+    long digit = bit - 48L;
+    if (total > 922337203685477580L) {
+      return 0L;
+    }
+    total = total * 10L + digit;
+    index = index + 1;
+  }
+  if (total < 1L) {
+    return 0L;
+  }
+  *value = total;
+  return 1L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
+  int raw = length(args);
+  long count = raw;
   long index = 1L;
   long ended = 0L;
   long mode = 0L;
   long operands = 0L;
   long failed = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    string item = argAt(args, index);
+    int n = length(item);
+    long lead = 0L;
+    if (n > 0) {
+      lead = item[0];
+    }
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len == 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 113L || o == 109L || o == 115L) {
-        if (mode != 0L) {
-          writeErr(home, "ipcrm: only one of -q -m -s\n");
-          return finish(home, 1L);
-        }
-        mode = o;
-      } else {
-        writeErr(home, "ipcrm: invalid option\n");
-        return finish(home, 1L);
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      usage(home);
+      return stop(home, 0L);
+    } else if (ended == 0L && (item == "-q" || item == "-m" || item == "-s")) {
+      long picked = item[1];
+      if (mode != 0L) {
+        writeErr(home, "ipcrm: only one of -q -m -s\n");
+        return stop(home, 1L);
       }
+      mode = picked;
+    } else if (ended == 0L && lead == 45L && n > 1) {
+      writeErr(home, "ipcrm: invalid option\n");
+      return stop(home, 1L);
     } else {
       operands = operands + 1L;
       long value = 0L;
-      if (spanNum(at, len, &value) != 0L || value < 1L) {
+      if (positiveId(item, &value) == 0L) {
         writeErr(home, "ipcrm: invalid id\n");
         failed = 1L;
       } else {
-        writeErr(home, "ipcrm: ");
-        writeSpan(home, 2L, 0L, at, len);
-        writeErr(home, ": invalid id\n");
+        writeErr(home, "ipcrm: " + item + ": invalid id\n");
         failed = 1L;
       }
     }
@@ -52,7 +130,7 @@ deRfun main(): int {
   }
   if (operands == 0L) {
     writeErr(home, "ipcrm: missing operand\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, failed);
+  return stop(home, failed);
 }

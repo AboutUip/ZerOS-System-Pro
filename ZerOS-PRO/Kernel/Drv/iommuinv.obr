@@ -1,0 +1,55 @@
+/* 对上公布的窗口之后，写一次域号，再写域失效命令，然后各读一次完成字和 STATUS。
+   基址对不上就返回 Closed，这一次不产生任何设备访问。
+   完成字要等这两次写都发出去再读。上电时那一位已经是 1，不能拿来当这次命令的结果。
+   不释放页表，不归还页面，不读故障寄存器，不登记中断线，也不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuinv;
+
+/* 寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。对不上的基址不会走到这里。 */
+private deRfun iommuinvBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 域号原样写下，包括 0。0 是一个域号，不是“没有域”。 */
+private deRfun iommuinvStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuinvBit(byteOffset);
+  *cell = (int)value;
+}
+
+private deRfun iommuinvLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuinvBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的 BAR 时关闭，不读也不写。
+   (2) 先把 domain 写入 INVALIDATE_DOMAIN。
+   (3) 再把 INVALIDATE 写成域命令位。不写地址位，不写全量位，也不写 0。
+   (4) 然后读一次 INVALIDATE_COMPLETE，再读一次 STATUS。
+   (5) 完成字为 0 是 Pending。完成字为 1 且错误位置位是 Rejected。
+       完成字为 1 且错误位清掉是 Finished。其余配对是 NotFinished。
+       Finished 不叫 Ok。状态字的绑定计数可以不是 0。 */
+deRfun iommuinvSend(long baseBit, long domain): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommuinvResult::Closed;
+  }
+  iommuinvStore((long)IommuinvReg::InvalidateDomain, domain);
+  iommuinvStore((long)IommuinvReg::Invalidate, (long)IommuinvCommand::Domain);
+  long complete = iommuinvLoad((long)IommuinvReg::InvalidateComplete);
+  long status = iommuinvLoad((long)IommuinvReg::Status);
+  if (complete == 0L) {
+    return (long)IommuinvResult::Pending;
+  }
+  long error = (long)(status & (long)IommuinvStatus::Error);
+  if (complete == (long)IommuinvComplete::Done && error != 0L) {
+    return (long)IommuinvResult::Rejected;
+  }
+  if (complete == (long)IommuinvComplete::Done && error == 0L) {
+    return (long)IommuinvResult::Finished;
+  }
+  return (long)IommuinvResult::NotFinished;
+}

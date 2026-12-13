@@ -1,0 +1,2 @@
+/* 按路径填客程序的 stat 记录。不做目录枚举。 */
+deRfun guestStat(long home): long;

@@ -1,350 +1,345 @@
-/* POSIX.1-2017 rmdir（utilities/rmdir.html）。形式是 rmdir [-p] dir...
-   -- 结束选项。-p 可以写多次，-pp 也算。单独一个 - 是目录名，不是选项。
-   第一个不是选项的参数也结束选项。不认识的选项立刻写
-   rmdir: invalid option，退出 1。没有操作数写 rmdir: missing operand，退出 1。
-
-   只删除空目录。先 stat，种类在 slot 128：2、4、6 才是目录。
-   不是目录就失败，不调用 unlink。空不空用 readdir 自己看。
-   返回 2，或成功且 slot 256 的名字长度是 0，表示没有更多项。
-   这是列完，不是「没有这个路径」。跳过名字 . 和 ..。
-   还有别的名字就是非空，诊断 Directory not empty，不调用 unlink。
-   readdir 把名字放在字节区，下一次调用会盖住，先抄走。
-
-   空目录再 unlink。路径是计数字符串：长度在 path，八位组从 +64 起隔 8 位。
-   -p 在这一层删掉之后，父目录若变空就继续删，直到删不掉，或父目录已经是根。
-   不删除 /。中间某一层失败就停，已经删掉的不恢复。
-   失败写到描述符 2，形式是 rmdir: 路径: 原因，然后继续后面的操作数。
-   有失败最终退出 1，全部成功退出 0。结束用服务 28，main 仍返回 0。 */
+/* POSIX rmdir。只删除空目录，不删除 /，最后一段是 . 或 .. 也不删。
+   -p 按字面削掉上一级，不展开 . 和 ..。某一层失败就停，已经删掉的不恢复。
+   短旗标一项一个：-pv 不是 -p 加 -v。不认 --name=value。值旗标这一条没有。
+   单独一项 -- 之后都是操作数。单独一个 - 是目录名。
+   第一个不是旗标的参数结束选项。
+   库能做、这里接受：-p/--parents（obr.fs.dir 的 remove），
+   -v/--verbose（obr.sys.print），--ignore-fail-on-non-empty（NotEmpty）。
+   库做不到、因此不实现：超过 255 个八位组的路径（remove 的 C 字符串只有 256，含结尾 0），
+   obr.fs.piece 的 parent 会丢掉 . 和 ..，和 -p 按字面往上削不一致，所以不用它。
+   obr.stat 的种类字是模式字，不是目录种类；空不空用 obr.fs.dir 的 names。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.fs.dir;
+import obr.fs.item;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-/* 诊断里的路径按八位组抄到描述符 2。一次最多 4096。 */
-deRfun writeSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+deRfun take(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, (long)index);
+  } catch (fail missed) {
+    if (missed.code == (long)obr::args::Status::Missing) {
+      return "";
     }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+    return "";
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+deRfun sayErr(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-deRfun writeWhy(long home, long status): void {
-  if (status == -1L) {
-    writeErr(home, "Permission denied");
-    return;
-  }
-  if (status == 2L) {
-    writeErr(home, "No such file or directory");
-    return;
-  }
-  if (status == 3L) {
-    writeErr(home, "Not a directory");
-    return;
-  }
-  if (status == 4L) {
-    writeErr(home, "Is a directory");
-    return;
-  }
-  if (status == 5L) {
-    writeErr(home, "Bad file descriptor");
-    return;
-  }
-  if (status == 6L) {
-    writeErr(home, "File name too long");
-    return;
-  }
-  if (status == 7L) {
-    writeErr(home, "No space left on device");
-    return;
-  }
-  if (status == 8L) {
-    writeErr(home, "Input/output error");
-    return;
-  }
-  if (status == 11L) {
-    writeErr(home, "File exists");
-    return;
-  }
-  if (status == 12L) {
-    writeErr(home, "Directory not empty");
-    return;
-  }
-  if (status == 13L) {
-    writeErr(home, "Invalid argument");
-    return;
-  }
-  writeErr(home, "Unknown error");
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun complain(long home, long addr, long count, long status): void {
-  writeErr(home, "rmdir: ");
-  writeSpan(home, addr, count);
-  writeErr(home, ": ");
-  writeWhy(home, status);
-  writeErr(home, "\n");
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: rmdir [-p] [-v] [--ignore-fail-on-non-empty] [--] dir...\n");
+  obr::print::text(home, "-h, --help                     print this help\n");
+  obr::print::text(home, "-p, --parents                  remove empty parent directories\n");
+  obr::print::text(home, "-v, --verbose                  print each directory removed\n");
+  obr::print::text(home, "--ignore-fail-on-non-empty     ignore a directory that is not empty\n");
+  return stop(home, 0L);
 }
 
-/* 长度在路径字，八位组从 +64 起隔 8 位。相对路径原样交给内核。 */
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun why(long code): string {
+  if (code == -1L) {
+    return "Permission denied";
+  }
+  if (code == 2L) {
+    return "No such file or directory";
+  }
+  if (code == 3L) {
+    return "Not a directory";
+  }
+  if (code == 4L) {
+    return "Is a directory";
+  }
+  if (code == 5L) {
+    return "Bad file descriptor";
+  }
+  if (code == 6L) {
+    return "File name too long";
+  }
+  if (code == 7L) {
+    return "No space left on device";
+  }
+  if (code == 8L) {
+    return "Input/output error";
+  }
+  if (code == 11L) {
+    return "File exists";
+  }
+  if (code == 12L) {
+    return "Directory not empty";
+  }
+  if (code == 13L) {
+    return "Invalid argument";
+  }
+  return "Unknown error";
 }
 
-/* 2 是 NAS 目录，4 是只在核里的目录，6 是内存目录。 */
-deRfun directory(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
-    return 1L;
-  }
-  return 0L;
+deRfun complain(long home, string path, long code): void {
+  sayErr(home, "rmdir: " + path + ": " + why(code) + "\n");
 }
 
-/* . 和 .. 留在目录里，不当成还有内容。 */
-deRfun isDot(long addr, long count): long {
-  if (count == 1L && u8(addr) == 46L) {
-    return 1L;
-  }
-  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-/* 最后一段是 . 或 .. 就不能删。先拿掉末尾斜杠，foo/ 的最后一段仍是 foo。 */
-deRfun finalDot(long addr, long count): long {
-  long end = count;
-  while (end > 1L && u8(addr + (end - 1L) * 8L) == 47L) {
-    end = end - 1L;
-  }
-  long start = end;
-  while (start > 0L && u8(addr + (start - 1L) * 8L) != 47L) {
-    start = start - 1L;
-  }
-  long span = end - start;
-  if (span == 1L && u8(addr + start * 8L) == 46L) {
-    return 1L;
-  }
-  if (span == 2L && u8(addr + start * 8L) == 46L && u8(addr + (start + 1L) * 8L) == 46L) {
-    return 1L;
-  }
-  return 0L;
-}
-
-/* 整段都是斜杠就是根。/// 与 / 相同，都不能删。 */
-deRfun rootPath(long addr, long count): long {
-  if (count < 1L) {
+deRfun allSlash(string path): long {
+  int count = length(path);
+  if (count < 1) {
     return 0L;
   }
-  long index = 0L;
+  int index = 0;
   while (index < count) {
-    if (u8(addr + index * 8L) != 47L) {
+    if (path[index] != '/') {
       return 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   return 1L;
 }
 
-/* 去掉末尾斜杠，再砍掉最后一段。没有斜杠，或剩下的只是根，返回 -1。
-   调用方见到 -1 就停，不会去删 /。 */
-deRfun parentLen(long addr, long count): long {
-  long end = count;
-  while (end > 1L && u8(addr + (end - 1L) * 8L) == 47L) {
-    end = end - 1L;
+deRfun trimEnd(string path): string {
+  int count = length(path);
+  int end = count;
+  while (end > 1 && path[end - 1] == '/') {
+    end = end - 1;
   }
-  long slash = -1L;
-  long index = 0L;
-  while (index < end) {
-    if (u8(addr + index * 8L) == 47L) {
+  if (end == count) {
+    return path;
+  }
+  return path.sub(0L, (long)end);
+}
+
+deRfun lastSlash(string path): int {
+  int count = length(path);
+  int index = 0;
+  int slash = -1;
+  while (index < count) {
+    if (path[index] == '/') {
       slash = index;
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (slash <= 0L) {
-    return -1L;
-  }
-  long parent = slash;
-  while (parent > 1L && u8(addr + (parent - 1L) * 8L) == 47L) {
-    parent = parent - 1L;
-  }
-  if (rootPath(addr, parent) == 1L) {
-    return -1L;
-  }
-  return parent;
+  return slash;
 }
 
-/* 0 是空目录，12 是非空，别的是读失败。
-   下标越过末尾时返回 2，空目录的第一项也是 2。成功且名字长度为 0 同样列完。
-   名字先从字节区抄走，再决定要不要继续。 */
-deRfun emptyStatus(long home, long names, long addr, long count): long {
-  long index = 0L;
-  long more = 1L;
-  while (more == 1L) {
-    plant(home, addr, count);
-    long listed = obr::proc::readdir(home, index, 512L);
-    if (listed == 2L) {
-      return 0L;
-    }
-    if (listed != 0L) {
-      return listed;
-    }
-    long nameLen = obr::proc::slot(home, 256L);
-    if (nameLen == 0L) {
-      return 0L;
-    }
-    if (nameLen < 0L || nameLen > 512L) {
-      return 13L;
-    }
-    obr::oct::copy(obr::proc::bytes(home), names, nameLen);
-    if (isDot(names, nameLen) == 0L) {
-      return 12L;
-    }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-/* 不是目录、非空、或路径是根时，都不调用 unlink。根按非法参数失败。 */
-deRfun removeEmpty(long home, long names, long addr, long count): long {
-  plant(home, addr, count);
-  long status = obr::proc::stat(home);
-  if (status != 0L) {
-    return status;
-  }
-  if (directory(obr::proc::slot(home, 128L)) == 0L) {
-    return 3L;
-  }
-  if (rootPath(addr, count) == 1L || finalDot(addr, count) == 1L) {
-    return 13L;
-  }
-  status = emptyStatus(home, names, addr, count);
-  if (status != 0L) {
-    return status;
-  }
-  plant(home, addr, count);
-  return obr::proc::unlink(home);
-}
-
-/* -p 时删掉一层就换成父目录再试。某一层失败立刻停，不往上，也不恢复。 */
-deRfun removeOperand(long home, long names, long addr, long count, long parents): long {
-  if (count < 1L) {
-    complain(home, addr, count, 2L);
+deRfun finalDot(string path): long {
+  string trimmed = trimEnd(path);
+  int count = length(trimmed);
+  int slash = lastSlash(trimmed);
+  int start = slash + 1;
+  string leaf = trimmed.sub((long)start, (long)(count - start));
+  if (leaf == "." || leaf == "..") {
     return 1L;
   }
-  long len = count;
-  long going = 1L;
-  while (going == 1L) {
-    long status = removeEmpty(home, names, addr, len);
-    if (status != 0L) {
-      complain(home, addr, len, status);
+  return 0L;
+}
+
+/* 没有可删的上一级时交回空串。根不再往上。 */
+deRfun parentOf(string path): string {
+  string trimmed = trimEnd(path);
+  int slash = lastSlash(trimmed);
+  if (slash <= 0) {
+    return "";
+  }
+  int parent = slash;
+  while (parent > 1 && trimmed[parent - 1] == '/') {
+    parent = parent - 1;
+  }
+  string up = trimmed.sub(0L, (long)parent);
+  if (allSlash(up) == 1L) {
+    return "";
+  }
+  return up;
+}
+
+deRfun crowded(list[string] names): long {
+  int count = length(names);
+  int index = 0;
+  while (index < count) {
+    string name = names[index];
+    if (name != "." && name != "..") {
       return 1L;
     }
-    if (parents == 0L) {
+    index = index + 1;
+  }
+  return 0L;
+}
+
+/* 0 删掉了，1 失败，2 非空但被忽略。忽略时不再往上削。 */
+deRfun removeOne(long home, string path, long verbose, long ignore): long {
+  if (length(path) < 1) {
+    complain(home, path, 2L);
+    return 1L;
+  }
+  long room = obr::text::span(path);
+  if (room < 0L || room > 255L) {
+    complain(home, path, 6L);
+    return 1L;
+  }
+  if (allSlash(path) == 1L || finalDot(path) == 1L) {
+    complain(home, path, 13L);
+    return 1L;
+  }
+  try {
+    list[string] names = obr::dir::names(path);
+    if (crowded(names) == 1L) {
+      if (ignore == 1L) {
+        return 2L;
+      }
+      complain(home, path, 12L);
+      return 1L;
+    }
+  } catch (fail listed) {
+    var[obr::dir::Status] listedStatus = (obr::dir::Status)listed.code;
+    long code = 0L;
+    if (listedStatus == obr::dir::Status::Denied) {
+      code = -1L;
+    } else if (listedStatus == obr::dir::Status::Missing) {
+      code = 2L;
+    } else if (listedStatus == obr::dir::Status::NotDirectory) {
+      code = 3L;
+    } else if (listedStatus == obr::dir::Status::Name) {
+      code = 6L;
+    } else if (listedStatus == obr::dir::Status::Full) {
+      code = 7L;
+    } else if (listedStatus == obr::dir::Status::Argument) {
+      code = 13L;
+    } else if (listedStatus == obr::dir::Status::Io) {
+      code = 8L;
+    } else {
+      code = 0L;
+    }
+    complain(home, path, code);
+    return 1L;
+  }
+  try {
+    /* 服务 11 同时认 VFS 节点和客根 NAS 目录；系统目录由内核节点号保护。 */
+    obr::item::remove(path);
+  } catch (fail removed) {
+    var[obr::item::Status] removedStatus = (obr::item::Status)removed.code;
+    if (removedStatus == obr::item::Status::NotEmpty) {
+      if (ignore == 1L) {
+        return 2L;
+      }
+      complain(home, path, 12L);
+      return 1L;
+    }
+    long code = 0L;
+    if (removedStatus == obr::item::Status::Missing) {
+      code = 2L;
+    } else if (removedStatus == obr::item::Status::Denied) {
+      code = -1L;
+    } else if (removedStatus == obr::item::Status::NotDirectory) {
+      code = 3L;
+    } else if (removedStatus == obr::item::Status::Name) {
+      code = 6L;
+    } else if (removedStatus == obr::item::Status::Full) {
+      code = 7L;
+    } else if (removedStatus == obr::item::Status::Argument) {
+      code = 13L;
+    } else if (removedStatus == obr::item::Status::Io) {
+      code = 8L;
+    } else {
+      code = 0L;
+    }
+    complain(home, path, code);
+    return 1L;
+  }
+  if (verbose == 1L) {
+    obr::print::text(home, "rmdir: removed " + path + "\n");
+  }
+  return 0L;
+}
+
+deRfun removeOperand(long home, string path, long parents, long verbose, long ignore): long {
+  string current = path;
+  long going = 1L;
+  while (going == 1L) {
+    long status = removeOne(home, current, verbose, ignore);
+    if (status == 1L) {
+      return 1L;
+    }
+    if (status == 2L || parents == 0L) {
       going = 0L;
     } else {
-      long up = parentLen(addr, len);
-      if (up < 0L) {
+      string up = parentOf(current);
+      if (length(up) < 1) {
         going = 0L;
       } else {
-        len = up;
+        current = up;
       }
     }
   }
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long parents = 0L;
-  long index = 1L;
-  long count = argc(home);
+  long verbose = 0L;
+  long ignore = 0L;
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
+    string item = take(args, index);
+    if (item == "--") {
+      index = index + 1;
       ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len == 1L) {
-      ended = 1L;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-p" || item == "--parents") {
+      parents = 1L;
+      index = index + 1;
+    } else if (item == "-v" || item == "--verbose") {
+      verbose = 1L;
+      index = index + 1;
+    } else if (item == "--ignore-fail-on-non-empty") {
+      ignore = 1L;
+      index = index + 1;
+    } else if (length(item) >= 2 && item[0] == '-') {
+      sayErr(home, "rmdir: invalid option\n");
+      return stop(home, 1L);
     } else {
-      long cursor = 1L;
-      while (cursor < len) {
-        if (u8(at + cursor * 8L) != 112L) {
-          writeErr(home, "rmdir: invalid option\n");
-          return finish(home, 1L);
-        }
-        parents = 1L;
-        cursor = cursor + 1L;
-      }
-      index = index + 1L;
+      ended = 1L;
     }
   }
-  if (index >= count) {
-    writeErr(home, "rmdir: missing operand\n");
-    return finish(home, 1L);
+  array[string] ops = null;
+  try {
+    ops = obr::args::rest(args, (long)index);
+  } catch (fail missed) {
+    if (missed.code == (long)obr::args::Status::Missing) {
+      sayErr(home, "rmdir: missing operand\n");
+      return stop(home, 1L);
+    }
+    sayErr(home, "rmdir: missing operand\n");
+    return stop(home, 1L);
   }
-  /* 路径最长 8192 个八位组，分配单位是位，所以是 65536。
-     名字最长 512，隔 8 位，占 4096 位。readdir 会盖住字节区，名字放这里。 */
-  long hold = obr::proc::alloc(home, 65536L);
-  long names = obr::proc::alloc(home, 512L * 8L);
-  if (hold == 0L || names == 0L) {
-    writeErr(home, "rmdir: out of memory\n");
-    return finish(home, 1L);
+  if (length(ops) < 1) {
+    sayErr(home, "rmdir: missing operand\n");
+    return stop(home, 1L);
   }
   long failed = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len > 8192L) {
-      complain(home, at, len, 6L);
+  int cursor = 0;
+  int total = length(ops);
+  while (cursor < total) {
+    if (removeOperand(home, ops[cursor], parents, verbose, ignore) != 0L) {
       failed = 1L;
-    } else {
-      obr::oct::copy(at, hold, len);
-      if (removeOperand(home, names, hold, len, parents) != 0L) {
-        failed = 1L;
-      }
     }
-    index = index + 1L;
+    cursor = cursor + 1;
   }
-  long code = 0L;
   if (failed == 1L) {
-    code = 1L;
+    return stop(home, 1L);
   }
-  return finish(home, code);
+  return stop(home, 0L);
 }

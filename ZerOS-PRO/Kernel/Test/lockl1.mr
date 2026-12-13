@@ -1,4 +1,4 @@
-/* P2b-LOCK L1 test-only interface. Not linked into product kernels. */
+/* L1 test-only interface. Not linked into product kernels. */
 deRfun l1Reset(): void;
 deRfun l1Seq(long queue): long;
 deRfun l1Wait(long queue, long tid, long expected): long;

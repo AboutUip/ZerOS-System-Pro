@@ -1,79 +1,97 @@
-/* POSIX.1-2017 logname（utilities/logname.html）。形式是 logname。
-   没有操作数。本系统没有 utmp。
-   选定：打印环境变量 LOGNAME 的值加一个换行；未设置或为空时写
-   logname: no login name 到描述符 2，退出 1。
-   有多余操作数写 logname: too many operands，退出 1。
-   成功退出 0。诊断英文。结束用 obr::proc::exit。 */
+/* logname。打印环境变量 LOGNAME，再加一个换行。
+   下标 0 是程序名。一项一个参数，不把短旗标粘成一串，不认等号赋值。
+   单独一项 -- 之后都是操作数。这条命令没有操作数。
+   旗标：-h、--help。
+   库做不到、这里也不做：没有 utmp，不能从登录表取名字。
+   obr.fs、obr.text、obr.proc、obr.stat 没有别的 logname 旗标可做。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.env.env;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun stop(long code): int {
+  long got = obr::exit::once(code);
+  return (int)got;
 }
 
-deRfun writeErr(long home, string text): void {
+deRfun errPut(long home, string text): void {
   int raw = length(text);
   long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+  if (count > 4096L) {
+    count = 4096L;
+  }
+  int index = 0;
+  while (index < raw && (long)index < count) {
+    long scalar = text[index];
+    obr::oct::put(obr::proc::bytes(home), index, scalar & 255L);
+    index = index + 1;
   }
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-deRfun writeSpan(long home, long fd, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, fd, 0L, chunk);
-    offset = offset + chunk;
-  }
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: logname [-h] [--]\n");
+  obr::print::flush(home);
+  return stop(0L);
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  if (count > 1L) {
-    writeErr(home, "logname: too many operands\n");
-    return finish(home, 1L);
-  }
-  string tag = "LOGNAME";
-  long nameAt = obr::proc::bytes(home);
-  int raw = length(tag);
-  long nameLen = raw;
-  long index = 0L;
-  while (index < nameLen) {
-    memory::storeOctet(tag[index], nameAt + index * 8L);
+  long count = length(args);
+  long index = 1L;
+  long ended = 0L;
+  long operands = 0L;
+  while (index < count) {
+    string item = "";
+    try {
+      item = obr::args::at(args, index);
+    } catch (fail e) {
+      item = "";
+    }
+    int raw = length(item);
+    long dash = 0L;
+    if (raw > 1) {
+      long lead = item[0];
+      if (lead == 45L) {
+        dash = 1L;
+      }
+    }
+    if (ended == 0L && item == "--") {
+      ended = 1L;
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0L && dash == 1L) {
+      errPut(home, "logname: invalid option\n");
+      return stop(1L);
+    } else {
+      operands = operands + 1L;
+    }
     index = index + 1L;
   }
-  long value = 0L;
-  long valueLen = 0L;
-  if (envLookup(home, nameAt, nameLen, &value, &valueLen) != 1L || valueLen < 1L) {
-    writeErr(home, "logname: no login name\n");
-    return finish(home, 1L);
+  if (operands > 0L) {
+    errPut(home, "logname: too many operands\n");
+    return stop(1L);
   }
-  writeSpan(home, 1L, value, valueLen);
-  memory::storeOctet(10L, obr::proc::bytes(home));
-  obr::proc::write(home, 1L, 0L, 1L);
-  return finish(home, 0L);
+  string value = "";
+  long ok = 0L;
+  try {
+    value = obr::env::get("LOGNAME");
+    ok = 1L;
+  } catch (fail e) {
+    ok = 0L;
+  }
+  if (ok != 1L || length(value) < 1) {
+    errPut(home, "logname: no login name\n");
+    return stop(1L);
+  }
+  obr::print::text(home, value);
+  obr::print::text(home, "\n");
+  obr::print::flush(home);
+  return stop(0L);
 }

@@ -1,98 +1,256 @@
-/* POSIX.1-2017 nice（utilities/nice.html）。
-   形式是 nice [-n increment] utility [argument...]，也认旧形式 nice -increment utility。
-   increment 是 -20 到 19 的十进制整数，缺省 10；-n 缺值或越界写
-   nice: invalid increment，退出 1。旧形式 -increment 只收 0 到 19。
-   本内核没有调度优先级接口，不假装调整优先级：派生 utility 前向描述符 2 写一行
+/* POSIX nice。用法见 usage。
+   接受的旗标：-h、--help、-n、--adjustment。单独一项 -- 之后都是操作数。
+   增量是下一项，十进制，范围 -20 到 19，缺省 10。不认粘在旗标上的 -10，
+   也不认 --adjustment=10。缺值或越界写 nice: invalid increment，退出 1。
+   obr.proc 没有调度优先级。obr.proc.limit 读写的是资源限制，不是 nice。
+   增量只检查，不套用。派生前向描述符 2 写
    nice: no scheduling priority interface; running at normal priority。
-   utility 与参数原样交给子任务（参数窗口从 utility 起发布，环境不动）。
-   找不到 utility 写 nice: 名字: No such file or directory，退出 127；
-   派生失败写 nice: 名字: cannot execute，退出 126；
-   否则退出码是子进程退出码（收在 0 到 255）。
-   诊断英文 ASCII，描述符 2，前缀 nice:。结束用服务 28。 */
+   找不到实用程序写 nice: 名字: No such file or directory，退出 127。
+   派生失败写 nice: 名字: cannot execute，退出 126。
+   否则退出码是子进程退出码，收在 0 到 255。
+   名字里没有斜杠时按 PATH 查找，缺省 /bin:/os:/kernel。种类 1 或 5 才算找到。
+   诊断英文 ASCII，描述符 2。退出用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.proc;
-import arg;
-import binutil;
+import obr.env.args;
+import obr.env.env;
+import obr.fs.fd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.cut;
+import obr.text.num;
+import obr.text.text;
 
-deRfun sayMiss(long home, long addr, long count): void {
-  writeErr(home, "nice: ");
-  writeSpan(home, 2L, 0L, addr, count);
-  writeErr(home, ": No such file or directory\n");
+deRfun halt(long code): int {
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun sayExec(long home, long addr, long count): void {
-  writeErr(home, "nice: ");
-  writeSpan(home, 2L, 0L, addr, count);
-  writeErr(home, ": cannot execute\n");
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
 }
 
-deRfun main(): int {
+deRfun say(long home, string text): void {
+  obr::print::text(home, text);
+  obr::print::flush(home);
+}
+
+deRfun usage(long home): int {
+  say(home, "usage: nice [-n increment] [--] utility [argument...]\n");
+  say(home, "  -h, --help          print this help and exit\n");
+  say(home, "  -n, --adjustment    increment is the next item, from -20 to 19\n");
+  return halt(0L);
+}
+
+deRfun isOpt(string item): long {
+  int n = length(item);
+  if (n < 2) {
+    return 0L;
+  }
+  if (item[0] == '-') {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun plant(long home, string path): long {
+  return obr::text::put(obr::proc::path(home), path);
+}
+
+deRfun isFile(long home, string path): long {
+  if (plant(home, path) != 0L) {
+    return 0L;
+  }
+  if (obr::proc::stat(home) != 0L) {
+    return 0L;
+  }
+  long kind = obr::proc::slot(home, 128L);
+  if (kind == 1L || kind == 5L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hasSlash(string name): long {
+  int n = length(name);
+  int i = 0;
+  while (i < n) {
+    if (name[i] == '/') {
+      return 1L;
+    }
+    i = i + 1;
+  }
+  return 0L;
+}
+
+deRfun resolve(long home, string name): string {
+  if (hasSlash(name) == 1L) {
+    if (isFile(home, name) == 1L) {
+      return name;
+    }
+    return "";
+  }
+  string path = "/bin:/os:/kernel";
+  try {
+    path = obr::env::get("PATH");
+  } catch (fail missed) {
+  }
+  try {
+    array[string] dirs = obr::cut::parts(path, ":");
+    int n = length(dirs);
+    int i = 0;
+    while (i < n) {
+      string dir = dirs[i];
+      string full = name;
+      int dn = length(dir);
+      if (dn > 0) {
+        if (dir[dn - 1] == '/') {
+          full = dir + name;
+        } else {
+          full = dir + "/" + name;
+        }
+      }
+      if (isFile(home, full) == 1L) {
+        return full;
+      }
+      i = i + 1;
+    }
+  } catch (fail missed) {
+  }
+  return "";
+}
+
+deRfun publish(long home, array[string] argv): long {
+  int raw = length(argv);
+  long n = raw;
+  if (n < 1L || n > 128L) {
+    return 1L;
+  }
+  long total = 0L;
+  long i = 0L;
+  while (i < n) {
+    long span = obr::text::span(argv[i]);
+    if (span < 0L || total + span > 8192L) {
+      return 1L;
+    }
+    total = total + span;
+    i = i + 1L;
+  }
+  long base = obr::proc::args(home);
+  obr::oct::le64(base, n);
+  obr::oct::le64(base + 128L, total);
+  long filled = 0L;
+  i = 0L;
+  while (i < 128L) {
+    long len = 0L;
+    if (i < n) {
+      len = obr::text::span(argv[i]);
+      if (len > 0L) {
+        if (obr::text::encode(base + 16640L + filled * 8L, len, argv[i]) < 0L) {
+          return 1L;
+        }
+      }
+      filled = filled + len;
+    }
+    obr::oct::le64(base + 256L + i * 64L, len);
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long saved = obr::proc::alloc(home, 213248L);
-  long scratch = obr::proc::alloc(home, 65728L);
-  if (saved == 0L || scratch == 0L) {
-    writeErr(home, "nice: out of memory\n");
-    return finish(home, 1L);
-  }
-  if (saveWindow(home, saved) != 0L) {
-    writeErr(home, "nice: out of memory\n");
-    return finish(home, 1L);
-  }
-  long count = savedCount(saved);
+  int raw = length(args);
+  long n = raw;
   long index = 1L;
-  long util = 1L;
   long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = savedArgPtr(saved, index);
-    long len = savedArgLen(saved, index);
-    if (len == 2L && spanSame(at, len, "--") == 1L) {
+  long inc = 10L;
+  while (index < n && ended == 0L) {
+    string item = "";
+    try {
+      item = obr::args::at(args, index);
+    } catch (fail missed) {
+      err("nice: invalid option\n");
+      return halt(1L);
+    }
+    if (item == "--") {
       index = index + 1L;
       ended = 1L;
-    } else if (len == 2L && spanSame(at, len, "-n") == 1L) {
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-n" || item == "--adjustment") {
       index = index + 1L;
-      if (index >= count) {
-        writeErr(home, "nice: invalid increment\n");
-        return finish(home, 1L);
+      if (index >= n) {
+        err("nice: invalid increment\n");
+        return halt(1L);
       }
-      long value = 0L;
-      if (spanNum(savedArgPtr(saved, index), savedArgLen(saved, index), &value) != 0L || value < -20L || value > 19L) {
-        writeErr(home, "nice: invalid increment\n");
-        return finish(home, 1L);
+      string text = "";
+      try {
+        text = obr::args::at(args, index);
+      } catch (fail missed) {
+        err("nice: invalid increment\n");
+        return halt(1L);
+      }
+      try {
+        inc = obr::num::parse(text);
+      } catch (fail bad) {
+        err("nice: invalid increment\n");
+        return halt(1L);
+      }
+      if (inc < -20L || inc > 19L) {
+        err("nice: invalid increment\n");
+        return halt(1L);
       }
       index = index + 1L;
-    } else if (len >= 2L && byteAt(at) == 45L) {
-      long value = 0L;
-      if (spanNum(at + 8L, len - 1L, &value) != 0L || value < 0L || value > 19L) {
-        writeErr(home, "nice: invalid increment\n");
-        return finish(home, 1L);
-      }
-      index = index + 1L;
+    } else if (isOpt(item) == 1L) {
+      err("nice: invalid option\n");
+      return halt(1L);
     } else {
       ended = 1L;
     }
-    util = index;
   }
-  if (util >= count) {
-    writeErr(home, "nice: missing operand\n");
-    return finish(home, 1L);
+  if (index >= n) {
+    err("nice: missing operand\n");
+    return halt(1L);
   }
-  long name = savedArgPtr(saved, util);
-  long nameLen = savedArgLen(saved, util);
-  long pathLen = 0L;
-  if (resolve(home, scratch, name, nameLen, &pathLen) == 0L) {
-    sayMiss(home, name, nameLen);
-    return finish(home, 127L);
+  array[string] child = new array[string](1);
+  try {
+    child = obr::args::rest(args, index);
+  } catch (fail missed) {
+    err("nice: missing operand\n");
+    return halt(1L);
   }
-  writeErr(home, "nice: no scheduling priority interface; running at normal priority\n");
-  if (publish(home, saved, util) != 0L) {
-    writeErr(home, "nice: out of memory\n");
-    return finish(home, 1L);
+  if (length(child) < 1) {
+    err("nice: missing operand\n");
+    return halt(1L);
   }
-  plant(home, scratch, pathLen);
+  string name = child[0];
+  string path = resolve(home, name);
+  if (path == "") {
+    err("nice: " + name + ": No such file or directory\n");
+    return halt(127L);
+  }
+  if (inc < -20L || inc > 19L) {
+    err("nice: invalid increment\n");
+    return halt(1L);
+  }
+  err("nice: no scheduling priority interface; running at normal priority\n");
+  if (publish(home, child) != 0L) {
+    err("nice: out of memory\n");
+    return halt(1L);
+  }
+  if (plant(home, path) != 0L) {
+    err("nice: " + name + ": cannot execute\n");
+    return halt(126L);
+  }
   if (obr::proc::spawn(home, 0L) != 0L) {
-    sayExec(home, name, nameLen);
-    return finish(home, 126L);
+    err("nice: " + name + ": cannot execute\n");
+    return halt(126L);
   }
   long pid = obr::proc::slot(home, 192L);
   obr::proc::wait(home, pid);
@@ -103,5 +261,5 @@ deRfun main(): int {
   if (code > 255L) {
     code = code % 256L;
   }
-  return finish(home, code);
+  return halt(code);
 }

@@ -1,331 +1,276 @@
-/* which 的选定行为。不是 POSIX。形式是 which 名字...，从下标 1 起。
+/* which 的选定行为。不是 POSIX。形式是 which 名字...。
+   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   参数按 obr.env.args：一项一个参数，不把短旗标粘成一串，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是操作数。单独一个 - 是要找的名字。
+   第一个不是旗标的词也结束旗标，后面的减号词也是名字。
+   接受 -a -s，以及 -h 和 --help。
+   -a 把 PATH 里每一个种类符合的都写出来。-s 不写路径，只留下退出状态。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 which: invalid option，然后 obr::exit::once(1)，一个名字都不查。
    没有名字写 which: missing operand，退出 1。
-   没有开关。长度至少为 2 且以减号开头的参数都是 which: invalid option，退出 1，
-   一个名字都不查。这包括 -a、-h 和 --help。单独一个减号是要找的名字。
-   名字里有斜杠就只 stat 这条路径，不搜 PATH。没有斜杠时按 PATH 的冒号分段。
+   名字里有斜杠就只查看这条路径。没有斜杠时按 PATH 的冒号分段。
    PATH 没有这一条时用 /bin:/os:/kernel。空段表示当前目录，路径就是名字本身。
-   段末不是斜杠就补一个再接名字。种类必须是 1 或 5，目录和其他种类跳过，继续下一段。
-   第一个符合的就是结果。已经以斜杠开头的路径原样打印。
-   相对路径前面接上当前目录的绝对路径，目录末尾已有斜杠就不再加。
-   打印这条绝对路径和一个换行。全部找到退出 0。
-   某个名字找不到就写 which: 名字: not found 到标准错误，继续后面的名字，最后退出 1。
-   当前目录拿不到写 which: cannot get current directory，路径超过 8192 个八位组写
-   which: path too long，写失败写 which: write error，这三种立刻退出 1。
-   alloc 的单位是位。失败写 which: out of memory，退出 1。
-   诊断写描述符 2，偏移从 0。标准输出的偏移从 0 累加，一次最多 4096 个八位组。
-   描述符 0 不关闭。main 经 finish 调 exit。 */
+   段末不是斜杠就补一个再接名字。服务 4 的种类必须是 1 或 5 才算找到。
+   已经以斜杠开头的路径原样打印。相对路径前面接上当前目录，目录末尾已有斜杠就不再加。
+   不删 . 和 ..。全部找到退出 0。某个名字找不到就写 which: 名字: not found，
+   -s 时这句也不写，继续后面的名字，最后退出 1。
+   当前目录拿不到写 which: cannot get current directory。路径超过 8192 个八位组写
+   which: path too long。写出失败写 which: write error。这三种立刻退出 1。
+   还缺、库做不到，所以不假装：别名、函数、~ 展开、只在终端上才找。
+   obr.stat.type 交回的是方式字（普通文件 33261，目录 16877），不是服务 4 的种类 1 或 5，
+   所以查找仍用 obr.proc.stat。obr.fs.place 会删掉 . 和 ..，这里不用它。
+   obr.env.env 的清单写了 ../text/num.obr，这份 obrc 拒绝，所以 PATH 按已发布的环境块自己读。
+   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.cwd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
+
+deRfun writeErr(long home, string text): void {
+  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (wrote > 0L) {
+    obr::proc::write(home, 2L, 0L, wrote);
+  }
+}
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun putText(long addr, long at, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
-    index = index + 1;
-  }
-  long next = at + raw;
-  return next;
+deRfun word(long addr): long {
+  return obr::oct::le64(addr);
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-/* 数据先放到读写区开头。*place 是描述符 1 上的文件偏移，写不满就挪回开头再写。 */
-deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      writeErr(home, "which: write error\n");
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "which: write error\n");
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
-  }
-  return 0L;
-}
-
-deRfun emitSpan(long home, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, place, chunk) != 0L) {
-      return 1L;
-    }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-deRfun emitLine(long home, long* place, long addr, long count): long {
-  if (emitSpan(home, place, addr, count) != 0L) {
-    return 1L;
-  }
-  memory::storeOctet(10L, obr::proc::bytes(home));
-  return writeReady(home, place, 1L);
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-/* 种类在 slot 128。必须在这次 stat 之后、下一次系统调用之前抄出来。 */
-deRfun fileKind(long home): long {
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  return kind;
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun hasSlash(long addr, long count): long {
-  long index = 0L;
-  while (index < count) {
-    if (u8(addr + index * 8L) == 47L) {
-      return 1L;
-    }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-/* 父路径正好是 /，或已经以 / 结尾，就直接接名字。拼出来超过 8192 个八位组就失败。 */
-deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
-  if (nameLen < 1L || parentLen < 1L) {
-    return -1L;
-  }
-  long slash = 1L;
-  if (u8(parent + (parentLen - 1L) * 8L) == 47L) {
-    slash = 0L;
-  }
-  long total = parentLen + slash + nameLen;
-  if (total > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(parent, dest, parentLen);
-  if (slash == 1L) {
-    memory::storeOctet(47L, dest + parentLen * 8L);
-  }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
-  return total;
-}
-
-/* scratch 前 8192 个八位组拼路径。缺省 PATH 在 +65536，名字 PATH 在 +65664。
-   找到时路径留在 scratch 开头。种类不是 1 或 5 就继续下一段。 */
-deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): long {
-  if (hasSlash(name, nameLen) == 1L) {
-    if (nameLen < 1L || nameLen > 8192L) {
-      return 0L;
-    }
-    obr::oct::copy(name, scratch, nameLen);
-    plant(home, scratch, nameLen);
-    long kind = fileKind(home);
-    if (kind == 1L || kind == 5L) {
-      *outLen = nameLen;
-      return 1L;
-    }
-    return 0L;
-  }
-  long path = 0L;
-  long pathLen = 0L;
-  long value = 0L;
-  long valueLen = 0L;
-  if (envLookup(home, scratch + 65664L, 4L, &value, &valueLen) == 1L) {
-    path = value;
-    pathLen = valueLen;
-  } else {
-    path = scratch + 65536L;
-    pathLen = putText(path, 0L, "/bin:/os:/kernel");
+/* 环境条数在参数块 +64，长度从 +8448，八位组从 +82176。 */
+deRfun pathOf(long home): string {
+  long base = obr::proc::args(home);
+  long entries = word(base + 64L);
+  if (entries < 0L || entries > 128L) {
+    return "/bin:/os:/kernel";
   }
   long cursor = 0L;
-  while (cursor <= pathLen) {
-    long start = cursor;
-    while (cursor < pathLen && u8(path + cursor * 8L) != 58L) {
-      cursor = cursor + 1L;
+  long filled = 0L;
+  while (cursor < entries) {
+    long len = word(base + 8448L + cursor * 64L);
+    long at = base + 82176L + filled * 8L;
+    if (len >= 5L && u8(at) == 80L && u8(at + 8L) == 65L && u8(at + 16L) == 84L && u8(at + 24L) == 72L && u8(at + 32L) == 61L) {
+      string value = "";
+      long index = 5L;
+      while (index < len && index < 8192L) {
+        long bit = u8(at + index * 8L);
+        value = value + ("" + (char)bit);
+        index = index + 1L;
+      }
+      return value;
     }
-    long compLen = cursor - start;
-    long joined = 0L;
-    long ok = 1L;
-    if (compLen == 0L) {
-      if (nameLen < 0L || nameLen > 8192L) {
-        ok = 0L;
-      } else {
-        if (nameLen > 0L) {
-          obr::oct::copy(name, scratch, nameLen);
-        }
-        joined = nameLen;
-      }
-    } else {
-      long extra = 0L;
-      if (u8(path + (start + compLen - 1L) * 8L) != 47L) {
-        extra = 1L;
-      }
-      joined = compLen + extra + nameLen;
-      if (nameLen < 0L || joined > 8192L) {
-        ok = 0L;
-      } else {
-        obr::oct::copy(path + start * 8L, scratch, compLen);
-        if (extra == 1L) {
-          memory::storeOctet(47L, scratch + compLen * 8L);
-        }
-        if (nameLen > 0L) {
-          obr::oct::copy(name, scratch + (compLen + extra) * 8L, nameLen);
-        }
-      }
-    }
-    if (ok == 1L && joined > 0L) {
-      plant(home, scratch, joined);
-      long kind = fileKind(home);
-      if (kind == 1L || kind == 5L) {
-        *outLen = joined;
-        return 1L;
-      }
-    }
-    if (cursor >= pathLen) {
-      return 0L;
+    if (len > 0L) {
+      filled = filled + len;
     }
     cursor = cursor + 1L;
   }
-  return 0L;
+  return "/bin:/os:/kernel";
 }
 
-/* 成功返回 1，绝对路径在 out。当前目录失败返回 0，拼出来太长返回 -1。
-   getcwd 的长度在 slot 256，要在下一次系统调用之前抄走。 */
-deRfun makeAbsolute(long home, long scratch, long pathLen, long cwd, long out, long* outLen): long {
-  if (pathLen < 1L || pathLen > 8192L) {
-    return -1L;
-  }
-  if (u8(scratch) == 47L) {
-    obr::oct::copy(scratch, out, pathLen);
-    *outLen = pathLen;
-    return 1L;
-  }
-  if (obr::proc::getcwd(home) != 0L) {
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: which [-a] [-s] [-h] [--help] [--] name...\n");
+  return stop(0L);
+}
+
+deRfun isFlag(string word): long {
+  int n = length(word);
+  if (n < 2) {
     return 0L;
   }
-  long n = obr::proc::slot(home, 256L);
-  if (n < 1L || n > 8192L) {
+  if (word[0] != '-') {
     return 0L;
   }
-  obr::oct::copy(obr::proc::bytes(home), cwd, n);
-  long joined = joinPath(cwd, n, scratch, pathLen, out);
-  if (joined < 0L) {
-    return -1L;
-  }
-  *outLen = joined;
   return 1L;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
-  if (count < 2L) {
-    writeErr(home, "which: missing operand\n");
-    return finish(home, 1L);
-  }
-  long index = 1L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len >= 2L && u8(at) == 45L) {
-      writeErr(home, "which: invalid option\n");
-      return finish(home, 1L);
+deRfun hasSlash(string name): long {
+  int n = length(name);
+  int index = 0;
+  while (index < n) {
+    if (name[index] == '/') {
+      return 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  /* 65728 是路径拼接。两个 65536 分别是当前目录和最终绝对路径，各 8192 个八位组。 */
-  long scratch = obr::proc::alloc(home, 65728L);
-  long cwd = obr::proc::alloc(home, 65536L);
-  long out = obr::proc::alloc(home, 65536L);
-  if (scratch == 0L || cwd == 0L || out == 0L) {
-    writeErr(home, "which: out of memory\n");
-    return finish(home, 1L);
+  return 0L;
+}
+
+deRfun fileKind(long home, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return -1L;
   }
-  putText(scratch + 65664L, 0L, "PATH");
-  long missing = 0L;
-  long place = 0L;
-  index = 1L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    long pathLen = 0L;
-    if (resolve(home, scratch, at, len, &pathLen) == 0L) {
-      writeErr(home, "which: ");
-      writeErrSpan(home, at, len);
-      writeErr(home, ": not found\n");
-      missing = 1L;
+  if (obr::proc::stat(home) != 0L) {
+    return -1L;
+  }
+  return obr::proc::slot(home, 128L);
+}
+
+deRfun joinDir(string dir, string name): string {
+  int n = length(dir);
+  if (n < 1) {
+    return name;
+  }
+  if (dir[n - 1] == '/') {
+    return dir + name;
+  }
+  return dir + "/" + name;
+}
+
+/* 0 是当前目录失败，1 是成功，*out 里是绝对路径。 */
+deRfun absolute(string path, string* out): long {
+  if (length(path) > 0 && path[0] == '/') {
+    *out = path;
+    return 1L;
+  }
+  try {
+    string cwd = obr::cwd::read();
+    *out = joinDir(cwd, path);
+    return 1L;
+  } catch (fail missed) {
+    return 0L;
+  }
+}
+
+/* 1 找到并已按需要写出。0 没找到。2 当前目录失败。3 路径太长。4 写出失败。 */
+deRfun emitHit(long home, string path, long silent): long {
+  string shown = "";
+  if (absolute(path, &shown) == 0L) {
+    return 2L;
+  }
+  if (obr::text::span(shown) > 8192L || obr::text::span(shown) < 0L) {
+    return 3L;
+  }
+  if (silent == 0L) {
+    if (obr::print::text(home, shown) != 0L) {
+      return 4L;
+    }
+    if (obr::print::text(home, "\n") != 0L) {
+      return 4L;
+    }
+  }
+  return 1L;
+}
+
+deRfun search(long home, string name, long all, long silent, long* found): long {
+  *found = 0L;
+  if (hasSlash(name) == 1L) {
+    if (length(name) < 1) {
+      return 0L;
+    }
+    if (fileKind(home, name) == 1L || fileKind(home, name) == 5L) {
+      long hit = emitHit(home, name, silent);
+      if (hit == 1L) {
+        *found = 1L;
+        return 0L;
+      }
+      return hit;
+    }
+    return 0L;
+  }
+  string path = pathOf(home);
+  int cursor = 0;
+  int n = length(path);
+  long more = 1L;
+  while (more == 1L) {
+    string part = "";
+    while (cursor < n && path[cursor] != ':') {
+      part = part + ("" + path[cursor]);
+      cursor = cursor + 1;
+    }
+    string joined = name;
+    if (length(part) > 0) {
+      joined = joinDir(part, name);
+    }
+    if (length(name) > 0 && (fileKind(home, joined) == 1L || fileKind(home, joined) == 5L)) {
+      long hit = emitHit(home, joined, silent);
+      if (hit != 1L) {
+        return hit;
+      }
+      *found = 1L;
+      if (all == 0L) {
+        return 0L;
+      }
+    }
+    if (cursor >= n) {
+      more = 0L;
     } else {
-      long outLen = 0L;
-      long made = makeAbsolute(home, scratch, pathLen, cwd, out, &outLen);
-      if (made == 0L) {
-        writeErr(home, "which: cannot get current directory\n");
-        return finish(home, 1L);
-      }
-      if (made < 0L) {
-        writeErr(home, "which: path too long\n");
-        return finish(home, 1L);
-      }
-      if (emitLine(home, &place, out, outLen) != 0L) {
-        return finish(home, 1L);
-      }
+      cursor = cursor + 1;
     }
-    index = index + 1L;
   }
-  return finish(home, missing);
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  long options = 1L;
+  long all = 0L;
+  long silent = 0L;
+  while (index < count && options == 1L) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      options = 0L;
+    } else if (word == "-h" || word == "--help") {
+      return usage();
+    } else if (word == "-a") {
+      all = 1L;
+      index = index + 1;
+    } else if (word == "-s") {
+      silent = 1L;
+      index = index + 1;
+    } else if (isFlag(word) == 1L) {
+      writeErr(home, "which: invalid option\n");
+      return stop(1L);
+    } else {
+      options = 0L;
+    }
+  }
+  if (index >= count) {
+    writeErr(home, "which: missing operand\n");
+    return stop(1L);
+  }
+  long missing = 0L;
+  while (index < count) {
+    string name = args[index];
+    long found = 0L;
+    long status = search(home, name, all, silent, &found);
+    if (status == 2L) {
+      writeErr(home, "which: cannot get current directory\n");
+      return stop(1L);
+    }
+    if (status == 3L) {
+      writeErr(home, "which: path too long\n");
+      return stop(1L);
+    }
+    if (status == 4L) {
+      writeErr(home, "which: write error\n");
+      return stop(1L);
+    }
+    if (found == 0L) {
+      if (silent == 0L) {
+        writeErr(home, "which: " + name + ": not found\n");
+      }
+      missing = 1L;
+    }
+    index = index + 1;
+  }
+  return stop(missing);
 }

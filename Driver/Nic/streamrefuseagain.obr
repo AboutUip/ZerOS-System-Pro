@@ -1,0 +1,35 @@
+/* 只有 main。同一条监听端先拒绝，再接受下一条连接，再关闭。
+   10.0.0.2 先 stream::refuse(18552, 500)。交回 0 之后才 stream::accept(18560, 500)，
+   然后 stream::shut。不在这里回答 ARP，也不解析 TCP。
+   连接号 0 是刚释放的槽，不是失败。三个返回值都是 0 时 main 才返回 0。
+   结果留在位地址 100663296 之后的三个字，不是网卡窗口。
+   调用之前先写成 -1，避免没跑完时把空白当成 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long RefusePort = 18552L;
+const long AcceptPort = 18560L;
+const long Wait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  long denied = stream::refuse(RefusePort, Wait);
+  *(long*)(Scratch + 64L) = denied;
+  if (denied != 0L) {
+    return 1;
+  }
+  long conn = stream::accept(AcceptPort, Wait);
+  *(long*)(Scratch + 128L) = conn;
+  if (conn != 0L) {
+    return 2;
+  }
+  long shut = stream::shut(conn);
+  *(long*)(Scratch + 192L) = shut;
+  if (shut != 0L) {
+    return 3;
+  }
+  return 0;
+}

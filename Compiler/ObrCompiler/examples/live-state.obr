@@ -2,20 +2,20 @@
    沙盒替身在系统调用 155 上：下标 0 写状态字 1 并交回 0，下标 1 写状态字 2 并交回 0。
    下标 1 若得到 1，就不是这份状态字。1 是下标 0 的状态字，例子不接受把它当成 state(1)。
    下标 -1 和下标 2 交回 -22，state 必须失败，而且是 Missing。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 count，不改 pid，不改 parent，不改 user，也不改已有签名。只取字节偏移 24 的那个字。
    0、1、2 不另起名字。这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/live-state.obr examples/live-state-host.obr lib/obr.live.obr
+   obrc examples/live-state.obr examples/live-state-host.obr lib/obr/proc/live.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/live-state.obr lib/obr.live.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/live-state.obr lib/obr/proc/live.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.live;
+import obr.proc.live;
 
 deRfun main(): int {
   try {

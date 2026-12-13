@@ -1,4 +1,4 @@
-/* P2b-LOCK shared-page product lockdep (staged).
+/* shared-page product lockdep (staged).
    Layout in the 32 KiB LockSharedPage reserve:
      64 entries x 4 words at word 3400 (cls, owner, held, flags)
      23 class counts at word 3656
@@ -9,7 +9,7 @@
    native contexts. Obj/lock.obr exposes this through the lockdep* API. */
 import slockdep;
 import memory;
-import obr.smp;
+import obr.sys.smp;
 
 const long SLD_BASE_WORD = 3400L;
 const long SLD_ENTRY_WORDS = 4L;

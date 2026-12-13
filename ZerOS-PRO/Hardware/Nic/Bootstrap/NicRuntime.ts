@@ -313,8 +313,7 @@ export namespace ZerOS {
           return null;
         }
         let text = "";
-        for (let index = 0; index < bytes.length; index += 1) {
-          const code = bytes[index] ?? 0;
+        for (const code of bytes) {
           if (code < 32 || code > 126) {
             return null;
           }
@@ -335,8 +334,7 @@ export namespace ZerOS {
           return null;
         }
         let text = "";
-        for (let index = 0; index < bytes.length; index += 1) {
-          const code = bytes[index] ?? 0;
+        for (const code of bytes) {
           if (code < 32 || code > 126) {
             return null;
           }

@@ -1,0 +1,67 @@
+/* 读时钟的秒字。
+   三次调用按这个顺序，结果必须是：
+   第一次交回 5，不抛。替身在字节偏移 0 写下 5，在字节偏移 8 写下 250000000，交回 0。
+   交回 250000000 则这一次失败。
+   第二次交回 0，不抛。替身在字节偏移 0 写下 0，在字节偏移 8 写下 500000000，交回 0。
+   0 是秒字，不是失败。交回 500000000 则这一次失败。
+   第三次必须失败，收成 Denied，号码 -1。替身交回 -14，并且不写。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.time.when。三次都对上时 main 才返回 0。
+   纳秒没有被交回去。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/when-seconds.obr examples/when-seconds-host.obr lib/obr/time/when.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o when-seconds
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/when-seconds.obr lib/obr/time/when.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o when-seconds-link */
+#VERSION 2
+import obr.time.when;
+
+deRfun main(): int {
+  /* 第一次必须是秒字 5。250000000 是纳秒。抛了也不是。 */
+  try {
+    long seconds = obr::when::seconds();
+    if (seconds == 250000000L) {
+      return 1;
+    }
+    if (seconds != 5L) {
+      return 2;
+    }
+  } catch (fail unexpected) {
+    return 3;
+  }
+  /* 第二次必须是 0，而且不抛。500000000 是纳秒。0 是秒字，不是失败。 */
+  try {
+    long seconds = obr::when::seconds();
+    if (seconds == 500000000L) {
+      return 4;
+    }
+    if (seconds != 0L) {
+      return 5;
+    }
+  } catch (fail unexpected) {
+    return 6;
+  }
+  /* 第三次必须是 Denied，号码 -1。原来的 -14 不出现在这里。 */
+  try {
+    obr::when::seconds();
+    return 7;
+  } catch (fail denied) {
+    if (denied.code != -1L) {
+      return 8;
+    }
+    var[obr::when::Status] status = (obr::when::Status)denied.code;
+    if (status != obr::when::Status::Denied) {
+      return 9;
+    }
+  }
+  return 0;
+}

@@ -1,0 +1,270 @@
+/* 普通与可视模式共用计数、前缀与动作。操作符前后的计数相乘；
+   只有完整命令才清理前缀，进入插入模式时保留整个变更供点号重放。 */
+import editor;
+
+deRfun activeVisual(Vim* v): boolean { return v.mode >= Visual && v.mode <= Block; }
+deRfun countKeys(Vim* v): int {
+  long n = (long)high(1, v.multiplier) * high(1, v.count);
+  return n > 999999L ? 999999 : (int)n;
+}
+deRfun applyMotion(Vim* v, int y, int x, int kind): void {
+  if (kind != 0 && v.op != 0) {
+    Region r = rows(y, v.win.y);
+    if (kind != 3) {
+      boolean forward = y < v.win.y || (y == v.win.y && x <= v.win.x);
+      r.kind = Visual;
+      r.x = forward ? x : v.win.x;
+      r.endX = (forward ? v.win.x : x) + (kind == 2 ? 1 : 0);
+      if (kind == 1 && r.endX == 0 && r.endY > r.y) {
+        r.endY -= 1;
+        r.endX = length(v.doc.lines[r.endY]);
+        if (r.x <= first(v.doc.lines[r.y])) { r.kind = VisualLine; }
+      }
+    }
+    locate(v, y, x);
+    if (r.kind == VisualLine || r.y != r.endY || r.endX > r.x) { operate(v, r, v.op); }
+  }
+  if (v.mode == Insert) { return; }
+  normalize(v);
+  if (v.op != 0) { finish(v); } else { resetKeys(v); }
+}
+deRfun shortRegion(Vim* v, int a, int b, int op): void {
+  Region r = rows(v.win.y, v.win.y);
+  r.kind = Visual;
+  r.x = high(0, a);
+  r.endX = low(length(line(v)), b);
+  if (r.endX > r.x || op == 99) { operate(v, r, op); }
+}
+deRfun visualStart(Vim* v, int mode): void {
+  if (!activeVisual(v)) { v.anchorY = v.win.y; v.anchorX = v.win.x; }
+  if (v.mode == mode) { v.mode = Normal; }
+  else { v.mode = mode; }
+  resetKeys(v);
+}
+deRfun prefixKey(Vim* v, int key): void {
+  int prefix = v.prefix;
+  v.prefix = 0;
+  int count = countKeys(v);
+  int y = v.win.y;
+  int x = v.win.x;
+  if (prefix == 34) {
+    if (key >= 32 && key < 128) { v.reg = key; return; }
+  } else if (prefix == 113) {
+    if (key < 128 && word(key)) { v.recording = key; clearChars(v.macro); }
+  } else if (prefix == 64) {
+    int reg = key == 64 ? v.lastMacro : key;
+    string macro = readReg(v, reg);
+    resetKeys(v);
+    if (macro == "") { problem(v, "E748: No macro"); return; }
+    v.lastMacro = reg;
+    if (reg == 58) { execute(v, macro); }
+    else { play(v, macro, count); }
+    return;
+  } else if (prefix == 109) {
+    if (key < 128 && word(key)) { v.doc.marks[key] = y + 1; v.doc.columns[key] = x; }
+  } else if (prefix == 39 || prefix == 96) {
+    if (key == 96) { key = 39; }
+    if (key >= 128 || v.doc.marks[key] == 0) { problem(v, "E20: Mark not set"); }
+    else {
+      int row = clamp(v.doc.marks[key] - 1, 0, last(v));
+      int col = prefix == 39 ? first(v.doc.lines[row]) : v.doc.columns[key];
+      remember(v);
+      locate(v, row, col);
+      applyMotion(v, y, x, prefix == 39 ? 3 : 1);
+      return;
+    }
+  } else if (has("ftFT", prefix)) {
+    v.findKey = prefix;
+    v.findChar = key;
+    int kind = findOnLine(v, prefix, key, count) ? (prefix >= 97 ? 2 : 1) : 0;
+    applyMotion(v, y, x, kind);
+    return;
+  } else if (prefix == 105 || prefix == 97) {
+    Region r = objectRange(v, key, prefix == 97, count);
+    if (r.kind != 0) {
+      if (activeVisual(v)) {
+        v.anchorY = r.y;
+        v.anchorX = r.x;
+        v.mode = r.kind;
+        locate(v, r.endY, r.endX - 1);
+      } else { operate(v, r, v.op); }
+    }
+  } else if (prefix == 114) {
+    v.target = key;
+    if (activeVisual(v)) { operate(v, selection(v), 114); }
+    else if (x + count <= length(line(v))) {
+      if (key == 10 || key == 13) {
+        string s = line(v);
+        putLine(v, y, part(s, 0, x));
+        addLine(v, y + 1, tail(s, x + count));
+        locate(v, y + 1, 0);
+      } else { shortRegion(v, x, x + count, 114); locate(v, y, x + count - 1); }
+    }
+  } else if (prefix == 90) {
+    if (key == 90) { execute(v, "x"); }
+    if (key == 81) { execute(v, "q!"); }
+  } else if (prefix == 23) {
+    if (key == 115 || key == 19) { newView(v, false, false); }
+    else if (key == 118 || key == 22) { newView(v, true, false); }
+    else if (key == 99 || key == 113) { closeView(v, false, false); }
+    else if (key == 111) { execute(v, "only"); }
+    else { cycleView(v, has("hkpW", key) ? -1 : 1, false); }
+  } else if (prefix == 122) {
+    if (key == 122 || key == 46) { v.win.top = high(0, y - v.win.height / 2); }
+    if (key == 116 || key == 13) { v.win.top = y; }
+    if (key == 98 || key == 45) { v.win.top = high(0, y - v.win.height + 2); }
+    if (key == 102 && activeVisual(v)) {
+      Region r = selection(v);
+      v.doc.folds[r.y] = r.endY;
+      v.mode = Normal;
+      locate(v, r.y, 0);
+    }
+    if (key == 111 || key == 100 || key == 97) { v.doc.folds.remove(y); }
+    if (key == 82 || key == 69) { v.doc.folds = new map[int,int](); }
+  } else if (prefix == 103) {
+    if (key == 103) { applyMotion(v, y, x, motion(v, key, count, v.count > 0 || v.multiplier > 0)); return; }
+    if (key == 117 || key == 85 || key == 126) {
+      if (activeVisual(v)) { operate(v, selection(v), key); }
+      else { v.op = key; v.multiplier = v.count; v.count = 0; return; }
+    }
+    if (key == 45 || key == 43) { travel(v, key == 45 ? -2 : 2, count); }
+    if (key == 116 || key == 84) { cycleView(v, key == 116 ? 1 : -1, true); }
+    if (key == 74) { joinLines(v, y, y + high(2, count) - 1, false); }
+    if (key == 118 && v.oldVisual != 0) {
+      v.mode = v.oldVisual;
+      v.anchorY = clamp(v.doc.marks[60] - 1, 0, last(v));
+      v.anchorX = v.doc.columns[60];
+      locate(v, v.doc.marks[62] - 1, v.doc.columns[62]);
+    }
+    if (key == 95) {
+      int end = length(line(v)) - 1;
+      while (end > 0 && white(code(line(v), end))) { end--; }
+      locate(v, y, end);
+      applyMotion(v, y, x, 2);
+      return;
+    }
+  }
+  if (v.mode != Insert) { finish(v); }
+}
+deRfun changeNumber(Vim* v, int by): void {
+  string s = line(v);
+  int a = v.win.x;
+  while (a < length(s) && !digit(code(s, a))) { a++; }
+  if (a >= length(s)) { return; }
+  while (a > 0 && digit(code(s, a - 1))) { a--; }
+  int b = a;
+  while (digit(code(s, b))) { b++; }
+  if (b - a > 6) { problem(v, "Number too large"); return; }
+  int n = decimal(s, a);
+  if (code(s, a - 1) == 45) { a--; n = -n; }
+  string value = number(n + by);
+  putLine(v, v.win.y, part(s, 0, a) + value + tail(s, b));
+  locate(v, v.win.y, a + length(value) - 1);
+}
+deRfun normalKey(Vim* v, int key): void {
+  if (key == 27 || key == 3) { v.mode = Normal; resetKeys(v); normalize(v); return; }
+  if (v.prefix != 0) { prefixKey(v, key); return; }
+  if (digit(key) && (key != 48 || v.count != 0)) { v.count = low(999999, v.count * 10 + key - 48); return; }
+  int count = countKeys(v);
+  int y = v.win.y;
+  int x = v.win.x;
+  boolean visual = activeVisual(v);
+  if (has("\"ftFT'`g", key) || ((visual || v.op != 0) && (key == 105 || key == 97))) {
+    v.prefix = key;
+    return;
+  }
+  if (key == 58 || key == 47 || key == 63) { promptMode(v, key); return; }
+  if (v.op != 0) {
+    if (key == v.op) {
+      operate(v, rows(y, low(last(v), y + count - 1)), key);
+      if (v.mode != Insert) { finish(v); }
+    } else {
+      int kind = motion(v, key, count, v.count > 0 || v.multiplier > 0);
+      applyMotion(v, y, x, kind);
+    }
+    return;
+  }
+  if (has("q@mrZz", key) || key == 23) { v.prefix = key; return; }
+  if (key == 118 || key == 86 || key == 22) { visualStart(v, key == 118 ? Visual : (key == 86 ? VisualLine : Block)); return; }
+  if (visual) {
+    Region r = selection(v);
+    if (key == 111 || key == 79) {
+      locate(v, v.anchorY, v.anchorX);
+      v.anchorY = y;
+      v.anchorX = x;
+    } else if (has("dyc<>~=uUxXsSDCY", key) || key == DeleteKey) {
+      if (has("XSDCY", key) && r.kind != Block) { r.kind = VisualLine; }
+      if (has("xXD", key) || key == DeleteKey) { key = 100; }
+      if (has("sSC", key)) { key = 99; }
+      if (key == 89) { key = 121; }
+      operate(v, r, key);
+    } else if (key == 74) { v.mode = Normal; joinLines(v, r.y, r.endY, true); }
+    else if (key == 112 || key == 80) {
+      string text = readReg(v, v.reg);
+      int shape = regKind(v, v.reg);
+      if (key == 80) { v.reg = 95; }
+      boolean whole = r.kind == VisualLine && r.y == 0 && r.endY == last(v);
+      boolean atEnd = r.kind == VisualLine && r.endY == last(v) && !whole;
+      operate(v, r, 100);
+      pasteText(v, text, shape, atEnd, count);
+      if (whole && shape == VisualLine) { change(v, last(v), v.doc.lines[last(v)], undefined); }
+    } else if (v.mode == Block && (key == 73 || key == 65)) {
+      v.blockLast = r.endY;
+      v.blockCol = key == 73 ? r.x : r.endX;
+      insertMode(v, Insert, 1);
+      locate(v, r.y, v.blockCol);
+    } else { motion(v, key, count, v.count > 0); }
+    if (v.mode != Insert) { finish(v); }
+    return;
+  }
+  if (has("dyc<>=", key)) { v.op = key; v.multiplier = v.count; v.count = 0; return; }
+  switch (key) {
+    case 105: case 97: case 73: case 65: case 82: case InsKey:
+      insertMode(v, key == 82 ? Replace : Insert, count);
+      if (key == 97) { x++; }
+      if (key == 73) { x = first(line(v)); }
+      if (key == 65) { x = length(line(v)); }
+      locate(v, y, x);
+      return;
+    case 111: case 79:
+      string pad = v.opt.autoindent ? part(line(v), 0, first(line(v))) : "";
+      if (key == 111) { y++; }
+      addLine(v, y, pad);
+      insertMode(v, Insert, count);
+      locate(v, y, length(pad));
+      return;
+    case 120: case DeleteKey: case 115: shortRegion(v, x, x + count, key == 115 ? 99 : 100);
+    case 88: shortRegion(v, x - count, x, 100);
+    case 68: case 67:
+      v.op = key == 68 ? 100 : 99;
+      applyMotion(v, y, x, motion(v, 36, count, true));
+      return;
+    case 89: case 83: operate(v, rows(y, low(last(v), y + count - 1)), key == 89 ? 121 : 99);
+    case 126: shortRegion(v, x, x + count, 126); locate(v, y, x + count);
+    case 74: joinLines(v, y, y + high(2, count) - 1, true);
+    case 112: case 80: pasteText(v, readReg(v, v.reg), regKind(v, v.reg), key == 112, count);
+    case 117: case 18: travel(v, key == 117 ? -1 : 1, count);
+    case 1: case 24: changeNumber(v, key == 1 ? count : -count);
+    case 15: case 9: jumpBack(v, key == 15 ? -1 : 1);
+    case 29: tagJump(v, "");
+    case 20: tagBack(v);
+    case 30: if (v.alternate != null) { switchDoc(v, bufferId(v, v.alternate), false, false); }
+    case 5: case 25:
+      v.win.top = clamp(v.win.top + (key == 5 ? count : -count), 0, last(v));
+      locate(v, clamp(y, v.win.top, v.win.top + high(0, v.win.height - 2)), x);
+    case 46:
+      string again = v.repeat;
+      resetKeys(v);
+      v.replaying = true;
+      play(v, again, count);
+      v.replaying = false;
+      return;
+    case 38: substitute(v, y, y, "");
+    case 7: tell(v, label(v.doc) + "  " + number(y + 1) + " of " + number(last(v) + 1));
+    default:
+      motion(v, key, count, v.count > 0);
+      resetKeys(v);
+      return;
+  }
+  if (v.mode != Insert) { finish(v); }
+}

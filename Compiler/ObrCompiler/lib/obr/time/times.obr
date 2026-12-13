@@ -1,0 +1,42 @@
+/* 只读这一次四个字。不改 now，不睡眠，不读时钟设备。
+   调用方写 read()，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(94, byteAddress, 0, 0, 0, 0, 0)。
+   94 留在这个函数里。第一个参数是库自己的缓冲区字节地址，不是 0。
+   不 import obr.sys.os，不 import memory，不改 obr.sys 的签名，不改 obr.time.clock 的 now。
+   home 留在库里，调用方看不见。
+   缓冲区起点是 home 加上 131072。字节地址是这个位地址除以 8。
+   从该位地址起连续四个 64 位字，相邻两个字相差 64 位。
+   内核在 a0 非 0 时写下这四个字：第 0 个是节拍，后三个是 0。返回值就是第 0 个字。
+   这里不读那四个字，也不写它们。节拍用调用交回的那个数。
+   交回负数时收成 Denied，号码 -1，并抛出。原来的号码不交出去。
+   交回 0 或正数时，把这个数原样返回。0 是真节拍，不是失败。
+   不另加状态号。不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.time.times;
+import obr.sys;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::times::read(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 94。
+     缓冲区的位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a0 要的字节地址是同一个数。四个 64 位字从这里排开，相邻相差 64 位。
+     这个字节地址不是 0。now() 才把第一个参数传成 0，那时内核不写缓冲区。这里不走那条。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 94 留在这一函数。a0 是字节地址。后五个参数是 0。
+     不睡眠，不读时钟设备，不改 now。调用前不拒绝。 */
+  long ticks = obr::sys::invoke(94L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 负数收成 Denied，号码 -1。-14 也走这里。原来的号码不交出去。
+     不另加状态号。失败时没有节拍可交。 */
+  if (ticks < 0L) {
+    throw fail.of(obr::times::Status::Denied);
+  }
+  /* (4) 0 和正数都是节拍，原样返回。0 是真节拍，不抛。
+     不从缓冲区再读第 0 个字。调用交回的数就是这个节拍。 */
+  return ticks;
+}

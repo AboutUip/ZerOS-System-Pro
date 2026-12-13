@@ -1,0 +1,2 @@
+/* 打开文件的文本。lsof 只调用这一次。 */
+deRfun opensFill(long home): long;

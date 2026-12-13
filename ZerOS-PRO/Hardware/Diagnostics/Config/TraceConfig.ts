@@ -44,6 +44,8 @@ export namespace ZerOS {
         MemCountSlot: 12,
         MemTotalSlot: 13,
         MemMaxSlot: 14,
+        /* 上一次提示符带上来的壳退出码。和 Prompt 计数同一刻写入。 */
+        StatusSlot: 15,
         /* 16..23 每核批次数，24..31 每核总耗时，32..39 每核最大批。 */
         MemCoreCountSlot: 16,
         MemCoreTotalSlot: 24,

@@ -1,0 +1,14 @@
+/* 设置页上的显示器选择栏。定义在 SetupPanel.obr。
+   尺寸和比例怎么换成宽高在 Panel.obr。格子地址的含义只记在 Bios.obr。
+   下面前五个由本文件实现。后五个在 Bios.obr，选择栏要用，不在这里再写一份。 */
+deRfun panelFace(): void;
+deRfun clickPanel(long x, long y): int;
+deRfun panelKey(): int;
+deRfun overSelector(long x, long y): int;
+deRfun wheelPanel(long x, long y, long raw): void;
+deRfun boxLeft(): long;
+deRfun boxWide(): long;
+deRfun set(long address, long value): void;
+deRfun backward(long name): int;
+deRfun forward(long name): int;
+deRfun wheelDy(long raw): long;

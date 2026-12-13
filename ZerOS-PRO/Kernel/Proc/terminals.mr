@@ -1,0 +1,8 @@
+/* 会话与进程的关联。网格和输入由 console 维护，不在这里存第二份。 */
+deRfun terminalBoot(): long;
+deRfun terminalSwitch(long caller, long path): long;
+deRfun terminalOf(long pid): long;
+deRfun terminalInherit(long pid, long parent): void;
+deRfun terminalIsShell(long pid): boolean;
+deRfun terminalExit(long pid): void;
+deRfun terminalHandoff(long caller, long child): long;

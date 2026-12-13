@@ -1,0 +1,20 @@
+/* 把 Continue 写进 COMMAND，再读回 STATUS。
+   窗口位址、八位组步长、MAGIC、版本主号和结果码都用 clk 里的名字，不另写一个基址。
+   Continue 是 4。这一次写只清掉停止，不武装比较器。
+   窗口对不上时返回 ClkResult::Closed，不写 COMMAND，也不写调用方的指针。
+   对上时返回 0，并把 STATUS 的原字放进指针。0 是安静状态，表示报告可以继续。
+   不写 Set、Cancel、Stop，不新增寄存器，不投递中断。
+   驱动阶段还没有做完。
+
+   1. 命令字
+   2. 入口 */
+
+/* 这一刀只发出 Continue。Set、Cancel、Stop 不在这张表里，函数体也不写它们。 */
+enum ClkCont: long {
+  Continue = 4
+}
+
+/* 窗口对上时，status 写下这一次读到的 32 位原字，0 也照写。
+   窗口关掉时不写，免得把没读到的 0 当成安静。
+   返回值是 ClkResult：Ok 是 0，Closed 是 -5。这两个数在 clk 里，这里不另抄。 */
+deRfun clkcontMark(long* status): long;

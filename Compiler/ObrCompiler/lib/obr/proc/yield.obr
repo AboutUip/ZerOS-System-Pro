@@ -1,0 +1,21 @@
+/* 让出处理器一次。调用方写 once()，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(97, 0, 0, 0, 0, 0, 0)。
+   97 留在这里。不 import obr.sys.os，不 import memory，不改 obr.sys 的签名。
+   内核这条路径马上交回 0，不换到另一份任务。库不自己调度。
+   成功只有交回 0。正数、负数，以及除 0 以外的任何交回，都收成 Denied，号码 -1。
+   原来的号码不交出去。不另加状态号码。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.yield;
+import obr.sys;
+
+@Fails deRfun obr::yield::once(): void {
+  /* (1) 97 留在这一模块。六个参数都是 0。调用方不传 home，这里也不取 home。 */
+  long status = obr::sys::invoke(97L, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* (2) 成功只有交回 0。没有值可交。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) 其余每一个交回都收成 Denied，号码 -1。原来的号码不交出去。 */
+  throw fail.of(obr::yield::Status::Denied);
+}

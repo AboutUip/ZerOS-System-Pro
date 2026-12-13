@@ -1,0 +1,55 @@
+/* 只有 main。监听端只调用 stream::accept、stream::read、stream::write、stream::shut。
+   不直接调用 tcp::accept、tcp::send 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是 stream::accept，第二个是 stream::read，第三个是 stream::write，第四个是 stream::shut。
+   端口 18752。先 stream::accept(18752, 500)。交回 0 之后 stream::read(0, 0)。
+   读交回之后，把 112、105、110、103 放进这一核的界限起点加 262144。
+   相邻八位组隔 8 位。stream::write(0, 4) 从这一块取出，这里不另抄。
+   然后 stream::shut(0)。accept 交回 0 之后，读、放字节、写、关都做完，四个结果字都留下。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long ListenPort = 18752L;
+const long AcceptWait = 500L;
+const long PayloadAt = 262144L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  long conn = stream::accept(ListenPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  long got = stream::read(0L, 0L);
+  *(long*)(Scratch + 128L) = got;
+  long home = query(1L, 8L, obr::os::core());
+  if (home <= 0L) {
+    return 5;
+  }
+  memory::storeOctet(112L, home + PayloadAt);
+  memory::storeOctet(105L, home + PayloadAt + 8L);
+  memory::storeOctet(110L, home + PayloadAt + 16L);
+  memory::storeOctet(103L, home + PayloadAt + 24L);
+  long wrote = stream::write(0L, 4L);
+  *(long*)(Scratch + 192L) = wrote;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 256L) = shut;
+  if (got != -4L) {
+    return 2;
+  }
+  if (wrote != 0L) {
+    return 3;
+  }
+  if (shut != 0L) {
+    return 4;
+  }
+  return 0;
+}

@@ -13,7 +13,7 @@
 import wifi;
 import dhcp;
 import memory;
-import obr.proc;
+import obr.proc.proc;
 
 const long ResultAt = 65536L;
 const long FrameAt = 262144L;

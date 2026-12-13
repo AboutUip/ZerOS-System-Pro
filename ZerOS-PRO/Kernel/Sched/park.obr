@@ -1,0 +1,250 @@
+/* 监督核上的阻塞门：读等输入或管道变化，wait 等指定子进程，定时等待用单调钟。
+   STOP 保留原先的等待原因；CONT 不伪造读结果或子进程退出。 */
+import park;
+import proc;
+import user;
+import guestsvc;
+import terminals;
+import console;
+import fd;
+import clk;
+import memory;
+import loader;
+import machine;
+import obr.sys.os;
+
+class PendingCall {
+  long kind;
+  long service;
+  long target;
+  long address;
+  long deadline;
+  long stopped;
+}
+
+deRfun pendingCalls(): array[PendingCall] {
+  static array[PendingCall] calls = new array[PendingCall](8);
+  if (calls[3] == null) {
+    for (long core = 3L; core < 8L; core = core + 1L) {
+      calls[core] = new PendingCall();
+    }
+  }
+  return calls;
+}
+
+deRfun parkForget(long caller): void {
+  array[PendingCall] calls = pendingCalls();
+  calls[caller].kind = 0L;
+  calls[caller].stopped = 0L;
+}
+
+deRfun parkRead(long caller, long service): long {
+  array[PendingCall] calls = pendingCalls();
+  calls[caller].service = service;
+  calls[caller].kind = 1L;
+  return userBlocked();
+}
+
+deRfun parkReap(long caller, long target, long address, long service): long {
+  long pid = procWaitFor(procByCore(caller), target);
+  if (pid <= 0L) { return pid; }
+  if (service == 21L) {
+    memory::store64(procWaitStatus(), userHome(caller) + 192L);
+  } else if (address != 0L) {
+    memory::store64(procWaitStatus() * 256L, address * 8L);
+  }
+  return pid;
+}
+
+deRfun parkWait(long caller, long target, long address, long service): long {
+  long result = parkReap(caller, target, address, service);
+  if (result != 0L) { return result; }
+  array[PendingCall] calls = pendingCalls();
+  calls[caller].kind = 2L;
+  calls[caller].target = target;
+  calls[caller].address = address;
+  calls[caller].service = service;
+  return userBlocked();
+}
+
+deRfun parkTimer(long caller, long address): long {
+  if (procUserAccessOk(procByCore(caller), address, 16L) == 0L) { return -14L; }
+  long seconds = memory::load64(address * 8L);
+  long ns = memory::load64(address * 8L + 64L);
+  if (seconds < 0L || ns < 0L || ns >= 1000000000L) { return -22L; }
+  if (seconds == 0L && ns == 0L) { return 0L; }
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) { return -5L; }
+  if (seconds > (9223372036854775807L - now - ns) / 1000000000L) { return -22L; }
+  array[PendingCall] calls = pendingCalls();
+  calls[caller].deadline = now + seconds * 1000000000L + ns;
+  calls[caller].kind = 3L;
+  return userBlocked();
+}
+
+deRfun parkSignal(long sender, long target, long signal): long {
+  long core = procCore(target);
+  if (core < 3L || core >= 8L || procState(target) != 1L) { return -3L; }
+  if (procEuid(sender) != 0L && procEuid(sender) != procUid(target)) { return -1L; }
+  if (signal == 0L) { return 0L; }
+  array[PendingCall] calls = pendingCalls();
+  if (signal == 19L || signal == 20L) {
+    if (terminalIsShell(target)) { return -1L; }
+    if (calls[core].stopped == 0L && calls[core].kind == 0L) {
+      obr::os::capture(core, 128L + core);
+    }
+    calls[core].stopped = 1L;
+    return 0L;
+  }
+  if (signal == 18L) {
+    if (calls[core].stopped != 0L && calls[core].kind == 0L) {
+      obr::os::restore(core, 128L + core);
+      obr::os::schedule(core);
+    }
+    calls[core].stopped = 0L;
+    return 0L;
+  }
+  return procSignal(target, signal);
+}
+
+/* 服务 33 交给 ps 的 12 个字：pid、ppid、状态、核心、uid、gid、euid、egid、
+   控制终端、长度、档、名字长度。名字是启动参数的最后一段，写在第 12 个字后面，最多 32 个八位组。
+   读不到参数时用 init，避免命令名变成问号。控制终端没有时按这块控制台记成 11。
+   ProcRead 的六个字顺序不同，不能原样留下，否则命令名会印出孤立的 S 和 R。 */
+deRfun parkArgBase(long core): long {
+  return loaderArena(core) + MachineWindowArgBlockBits;
+}
+
+deRfun parkStoreName(long dest, long from, long len): void {
+  if (len > 32L) {
+    len = 32L;
+  }
+  long index = 0L;
+  while (index < len) {
+    memory::storeOctet(memory::loadOctet(from + index * 8L), dest + 768L + index * 8L);
+    index = index + 1L;
+  }
+  memory::store64(len, dest + 11L * 64L);
+}
+
+deRfun parkFallbackName(long dest): void {
+  memory::storeOctet(105L, dest + 768L);
+  memory::storeOctet(110L, dest + 768L + 8L);
+  memory::storeOctet(105L, dest + 768L + 16L);
+  memory::storeOctet(116L, dest + 768L + 24L);
+  memory::store64(4L, dest + 11L * 64L);
+}
+
+/* 参数块：字 0 是个数，长度从 +256 起，八位组从 +16640 起。只要最后一段。 */
+deRfun parkFillName(long dest, long core): void {
+  if (core < 0L || core >= 8L) {
+    parkFallbackName(dest);
+    return;
+  }
+  long args = parkArgBase(core);
+  if (args == 0L) {
+    parkFallbackName(dest);
+    return;
+  }
+  long argc = memory::load64(args);
+  long nlen = memory::load64(args + 256L);
+  if (argc < 1L || nlen < 1L || nlen > 512L) {
+    parkFallbackName(dest);
+    return;
+  }
+  long from = args + 16640L;
+  long start = 0L;
+  long index = 0L;
+  while (index < nlen) {
+    long octet = memory::loadOctet(from + index * 8L);
+    if (octet < 0L) {
+      octet = octet + 256L;
+    }
+    if (octet == 47L) {
+      start = index + 1L;
+    }
+    index = index + 1L;
+  }
+  if (start >= nlen) {
+    parkFallbackName(dest);
+    return;
+  }
+  parkStoreName(dest, from + start * 8L, nlen - start);
+}
+
+deRfun parkTask(long home): long {
+  long index = memory::load64(home + 128L);
+  long dest = home + 131072L;
+  if (procRead(index, dest / 8L) != 0L) { return 2L; }
+  long pid = memory::load64(dest);
+  long ppid = memory::load64(dest + 64L);
+  long uid = memory::load64(dest + 128L);
+  long state = memory::load64(dest + 192L);
+  long core = memory::load64(dest + 256L);
+  long word = 0L;
+  while (word < 12L) {
+    memory::store64(0L, dest + word * 64L);
+    word = word + 1L;
+  }
+  if (state == 2L) { state = 5L; }
+  else if (core >= 3L && core < 8L && pendingCalls()[core].stopped != 0L) { state = 4L; }
+  long gid = 0L;
+  long euid = uid;
+  long egid = 0L;
+  if (pid >= 1L && pid <= 512L) {
+    gid = procGid(pid);
+    euid = procEuid(pid);
+    egid = procEgid(pid);
+    if (gid < 0L) { gid = 0L; }
+    if (euid < 0L) { euid = uid; }
+    if (egid < 0L) { egid = 0L; }
+  }
+  memory::store64(pid, dest);
+  memory::store64(ppid, dest + 64L);
+  memory::store64(state, dest + 128L);
+  memory::store64(core, dest + 192L);
+  memory::store64(uid, dest + 256L);
+  memory::store64(gid, dest + 320L);
+  memory::store64(euid, dest + 384L);
+  memory::store64(egid, dest + 448L);
+  long tty = -1L;
+  if (pid >= 1L && pid <= 512L) {
+    tty = procCtty(pid);
+  }
+  if (tty < 0L) {
+    tty = 11L;
+  }
+  memory::store64(tty, dest + 8L * 64L);
+  parkFillName(dest, core);
+  memory::store64(index + 1L, home + 320L);
+  return 0L;
+}
+
+deRfun parkPump(long input, long io): void {
+  array[PendingCall] calls = pendingCalls();
+  long now = 0L;
+  for (long core = 3L; core < 8L; core = core + 1L) {
+    PendingCall call = calls[core];
+    if (call.kind == 0L || call.stopped != 0L) { continue; }
+    long result = userBlocked();
+    if (call.kind == 1L) {
+      if (input == 0L && io == 0L) { continue; }
+      long pid = procByCore(core);
+      consoleRoute(terminalOf(pid));
+      result = guestSvc(core, call.service);
+      if (result == -11L) { continue; }
+    } else if (call.kind == 2L) {
+      if (io == 0L) { continue; }
+      result = parkReap(core, call.target, call.address, call.service);
+      if (result == 0L) { continue; }
+    } else if (call.kind == 3L) {
+      if (now == 0L && clkMonotonic(&now) != 0L) { result = -5L; }
+      else if (now >= call.deadline) { result = 0L; }
+    }
+    if (result != userBlocked()) {
+      call.kind = 0L;
+      obr::os::pass(core, result);
+      obr::os::schedule(core);
+    }
+  }
+}

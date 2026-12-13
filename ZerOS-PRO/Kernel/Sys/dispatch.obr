@@ -1,0 +1,245 @@
+/* 监督核只负责分发与回复。固件独占键盘口，调度时钟不随系统调用频度变快。
+   16 是 ABI v2 用户帧。17 只有在没有调用者时才是计时向量。 */
+import dispatch;
+import handoff;
+import guestsvc;
+import nicguest;
+import conline;
+import console;
+import terminals;
+import park;
+import user;
+import proc;
+import account;
+import sched;
+import memory;
+import clk;
+import obr.sys.os;
+
+/* 默认动作是终止。作业控制、子进程和窗口变化留着，不在这里杀掉前台命令。 */
+deRfun dispatchStop(long core, long pid): long {
+  long delivered = procTakeUnhandledSignal(pid);
+  if (delivered == 0L) { return 0L; }
+  if (delivered == 17L || delivered == 18L || delivered == 19L
+      || delivered == 20L || delivered == 23L || delivered == 28L) {
+    return 0L;
+  }
+  consoleBroke(2L);
+  long parent = 0L;
+  long status = procExitNotify(pid, 128L + delivered, &parent);
+  if (status != 0L) { return status; }
+  if (parent > 0L) {
+    long parentCore = procCore(parent);
+    if (parentCore >= 0L) {
+      obr::os::pass(parentCore, pid);
+      obr::os::schedule(parentCore);
+    }
+  }
+  obr::os::release(core);
+  return userExited();
+}
+
+/* 还没有壳时，前台组号自己就是不该杀的那一个。壳记下之后，只跳过壳。 */
+deRfun foregroundExcept(): long {
+  long owner = consoleOwner();
+  if (owner > 0L) { return owner; }
+  long fg = consoleGetFg();
+  if (fg > 0L) { return fg; }
+  return 0L;
+}
+
+/* 6592 已经写成 1。键可能还没进环。先通知前台，再清掉这个字。 */
+deRfun dispatchBreak(): void {
+  if (memory::load64(FirmwareBreak) == 0L) { return; }
+  memory::store64(0L, FirmwareBreak);
+  long pgid = consoleGetFg();
+  if (pgid < 1L) { return; }
+  long sent = procSignalJob(pgid, 2L, foregroundExcept());
+  if (sent > 0L) { consoleBroke(1L); }
+}
+
+/* 空转里也要终止。信号已经挂上，但前台若不再进系统调用，出口上的 dispatchStop 不会跑。
+   跳过的是壳，不是进程组组长。前台命令的 pid 等于它自己的组号。 */
+deRfun dispatchAttend(): void {
+  if (consoleBroke(0L) == 0L) { return; }
+  long pgid = consoleGetFg();
+  if (pgid < 1L) {
+    consoleBroke(2L);
+    return;
+  }
+  long except = foregroundExcept();
+  long index = 0L;
+  long stopped = 0L;
+  while (index < 512L) {
+    long pid = index + 1L;
+    if (pid != except && procState(pid) == 1L && procPgid(pid) == pgid) {
+      long core = procCore(pid);
+      if (core >= 3L && core < 8L) {
+        /* 定时或等待里的前台没有下一次系统调用。先丢掉这次阻塞，
+           否则期限到了之后 parkPump 会把已经退出的核再排上去。 */
+        parkForget(core);
+        dispatchStop(core, pid);
+        stopped = 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  consoleBroke(2L);
+  /* 壳停在 wait 上，不会自己再进系统调用。这里把 io 置上，parkPump 才能收尸并交回提示符。 */
+  if (stopped != 0L) {
+    parkPump(0L, 1L);
+  }
+}
+
+deRfun dispatchUser(long core, long service): long {
+  long pid = procByCore(core);
+  if (pid <= 0L) { return -3L; }
+  procSetCurrent(pid);
+  consoleRoute(terminalOf(pid));
+  /* 上一次循环里按下的 Ctrl+C 先终止作业，不再把列目录或整屏写出做完。 */
+  long stopped = dispatchStop(core, pid);
+  if (stopped != 0L) { return stopped; }
+  long home = userHome(core);
+  if (service == 16L) { return userSyscall(core); }
+  if (service == 17L) {
+    long requested = memory::load64(home + 128L);
+    long child = userSpawn(core, home + 16384L, 0L, 1L, requested == 0L ? -1L : requested, 0L);
+    if (child < 1L) { return child; }
+    memory::store64(child, home + 192L);
+    return 0L;
+  }
+  if (service == 18L) {
+    return parkSignal(pid, memory::load64(home + 128L), memory::load64(home + 192L));
+  }
+  if (service == 19L) { return procTakeSignal(pid); }
+  if (service == 21L) { return parkWait(core, memory::load64(home + 128L), 0L, service); }
+  if (service == 28L) {
+    memory::store64(memory::load64(home + 128L), home + 448L);
+    memory::store64(1L, home);
+    return userSyscall(core);
+  }
+  if (service == 30L) {
+    long ns = 0L;
+    if (clkRealtime(&ns) < 0L) { return -5L; }
+    memory::store64(ns / 1000000L, home + 128L);
+    return 0L;
+  }
+  if (service == 32L) {
+    memory::store64(procUid(pid), home + 128L);
+    memory::store64(procGid(pid), home + 192L);
+    memory::store64(procEuid(pid), home + 256L);
+    memory::store64(procEgid(pid), home + 320L);
+    return 0L;
+  }
+  if (service == 33L) { return parkTask(home); }
+  if (service == 87L) {
+    return procSetUid(pid, memory::load64(home + 128L), memory::load64(home + 192L));
+  }
+  /* 服务 88。uid 在 +448，gid 在 +512，核心在 +128。+384 为 1 时，调度前把控制台交给子任务。
+     只有 euid 0 能派生成别人。子任务跑起来之前就已经是目标用户号。 */
+  if (service == 88L) {
+    long uid = memory::load64(home + 448L);
+    long gid = memory::load64(home + 512L);
+    long requested = memory::load64(home + 128L);
+    long hand = memory::load64(home + 384L);
+    if (uid < 0L || gid < 0L) { return -22L; }
+    if ((uid != procUid(pid) || gid != procGid(pid)) && procEuid(pid) != 0L) { return -1L; }
+    long child = userSpawn(core, home + 16384L, 0L, 1L, requested == 0L ? -1L : requested, 1L);
+    if (child < 1L) { return child; }
+    long childCore = procCore(child);
+    if (uid != procUid(child) || gid != procGid(child)) {
+      if (procSetUidForced(child, uid, gid) != 0L) {
+        if (childCore >= 0L) {
+          procBindCore(child, -1L);
+          obr::os::release(childCore);
+        }
+        procExit(child, 1L);
+        return -1L;
+      }
+    }
+    if (hand == 1L && terminalHandoff(pid, child) != 0L) {
+      if (childCore >= 0L) {
+        procBindCore(child, -1L);
+        obr::os::release(childCore);
+      }
+      procExit(child, 1L);
+      return -1L;
+    }
+    if (childCore >= 0L) { obr::os::schedule(childCore); }
+    memory::store64(child, home + 192L);
+    return 0L;
+  }
+  if (service == 89L) { return procPpid(pid); }
+  /* 服务 92。目标 uid/gid 在 +128/+192，口令长度在 +256，口令八位组在字节区。
+     口令不对就返回 -1，不改当前用户号。 */
+  if (service == 92L) {
+    return accountSwitch(pid, memory::load64(home + 128L), memory::load64(home + 192L), home + 131072L, memory::load64(home + 256L));
+  }
+  /* 服务 93。只回答这个用户能不能 sudo，不改凭证。 */
+  if (service == 93L) { return accountSudo(procUid(pid)); }
+  /* 41 到 45 是网卡。逻辑在 nicguest，这里只把服务号交过去。 */
+  if (service == 41L || service == 42L || service == 43L || service == 44L || service == 45L) {
+    return nicGuest(core, service);
+  }
+  if (service == conlineServiceNo()) {
+    long result = conlineService(core);
+    return result == conlineHeld() ? userBlocked() : result;
+  }
+  long result = guestSvc(core, service);
+  /* 控制台还没有一行时，壳和 cat 都停下来等下一键。
+     管道读到的是 0，不是 -11，空管道仍然马上结束。 */
+  if (result == -11L && (service == 7L || service == 8L)) { return parkRead(core, service); }
+  stopped = dispatchStop(core, pid);
+  if (stopped != 0L) { return stopped; }
+  return result;
+}
+
+deRfun dispatchLoop(): void {
+  long value = 0L;
+  long firstPrompt = 1L;
+  while (1) {
+    consoleRoute(consoleVisible(-1L));
+    dispatchBreak();
+    long input = consolePoll();
+    dispatchAttend();
+    if (input != 0L) {
+      /* 回车已经把换行放进输出环。先画上这一帧，再叫醒壳。
+         conlinePump 会立刻 schedule。客程序若先跑起来，这一帧要等命令结束才交得出去。 */
+      consoleFeed();
+      conlinePump();
+      parkPump(input, 0L);
+    }
+    long io = 0L;
+    long ready = obr::os::take(&value);
+    if (ready == 1L) {
+      long core = value / 4294967296L;
+      long service = value % 4294967296L;
+      /* 提示符把退出码放在高 16 位。监督核只看 35，宿主在进入前已经记下退出码。 */
+      if (service % 65536L == 35L) {
+        service = 35L;
+      }
+      if (core == 0L && service == 17L) {
+        schedTimerTick();
+      } else if (core >= 3L && core < 8L) {
+        long result = dispatchUser(core, service);
+        /* 先提交已经写入的字形，再恢复客核。若先 schedule，监督核可能在
+           present 前停在客核的下一次系统调用上，光标要等下一键才动。 */
+        if (consoleCount() != 0L) { consoleFeed(); }
+        if (result != userExited() && result != userBlocked()) {
+          obr::os::pass(core, result);
+          obr::os::schedule(core);
+        }
+        if (service == 35L && core == 3L && firstPrompt == 1L) {
+          memory::store64(53L, FirmwareStage);
+          firstPrompt = 0L;
+        }
+        if (service == 6L || service == 7L || service == 8L || service == 16L
+            || service == 25L || result == userExited()) { io = 1L; }
+      }
+    }
+    parkPump(0L, io);
+    consoleRoute(consoleVisible(-1L));
+    /* 有键时也要喂入。只在空闲喂的话，回显和滚轮要等下一次回车才画出来。 */
+    consoleFeed();
+  }
+}

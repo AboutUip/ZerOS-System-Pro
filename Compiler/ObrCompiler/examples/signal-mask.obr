@@ -7,20 +7,20 @@
    mask(4) 必须是 2。mask(-1) 必须是 Argument，号码 51。
    随后再 mask(4) 必须仍是 4。负掩码没有改掉已经存下的 4。
    新掩码原样送进调用，包括负数。调用前不拒绝。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 pending、clear、probe、post 的签名。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/signal-mask.obr examples/signal-mask-host.obr lib/obr.signal.obr
+   obrc examples/signal-mask.obr examples/signal-mask-host.obr lib/obr/proc/signal.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys 一起编，包含路径与 obr.proc 相同（只检查能编过，不启动机器）：
-   obrc examples/signal-mask.obr lib/obr.signal.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys 一起编，包含路径与 obr.proc.proc 相同（只检查能编过，不启动机器）：
+   obrc examples/signal-mask.obr lib/obr/proc/signal.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.signal;
+import obr.proc.signal;
 
 deRfun main(): int {
   try {

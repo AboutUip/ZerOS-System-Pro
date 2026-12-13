@@ -1,0 +1,33 @@
+/* 只清队列 0 的错误字。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，错误字不写。
+   对得上时，只对字节偏移 4128 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4128 是 0x1020。这一只是写 1 清。写下的位会从错误字里去掉。
+   这里不给任何一位起名字。调用方传来的数只留下低 32 位。
+   不读 4128。不写 4132。不写 4112。不写 8192。
+   用 volatile int*。不使用 64 位写。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。八位组间距用 DmaidMmio::Octet。
+   低 32 位用 DmaidWord::Mask 留下。不另写一个掩码。
+   不打开使能，不装环，不敲门铃，不读门铃页。
+   不读队尾。返回值不看清完之后设备还剩什么。
+   这一份不放进内核链接。不改 start.obr，也不改 dmaerr、dmadbell。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 错误字字节
+   3. 错误字写口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0。
+   Closed 与 DmaidResult::Closed 同是 -5。窗口关掉时错误字不写。 */
+enum DmaerrclrResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* 相对窗口起点的字节偏移。队列 0 的错误字在 4128。
+   4132、4112、8192 不放进这张表。 */
+enum DmaerrclrByte: long {
+  Error = 4128
+}
+
+/* 窗口对上时写一次队列 0 的错误字，返回 Ok。窗口关掉时返回 Closed，不写。 */
+deRfun dmaerrclrWrite(long bits): long;

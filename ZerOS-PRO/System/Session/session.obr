@@ -1,10 +1,10 @@
 /* 1 号拉起的会话。用 -pie -slot 0 编译，放到 /os/session。
    先拉起显示程序，再拉起 /os/sh。没有那份就跳过。
    然后空转。不写控制台，也不发显卡。显示策略留在显示程序里。 */
-import obr.os;
-import obr.proc;
-import obr.text;
-import obr.ui;
+import obr.sys.os;
+import obr.proc.proc;
+import obr.text.text;
+import obr.draw.ui;
 
 deRfun launch(long home, string path): void {
   if (obr::text::put(obr::proc::path(home), path) == 0L) {

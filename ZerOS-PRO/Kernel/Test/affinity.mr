@@ -1,4 +1,4 @@
-/* P2b-AFF/P2b-PLACE test-only surface：只链接进 start.p2b8.aff。 */
+/* 测试用接口。不链进默认内核。 */
 deRfun affinitySelfTest(long pid): long;
 deRfun affinityProcessWindowTest(): long;
 deRfun affinityUserSpawn(long core): long;

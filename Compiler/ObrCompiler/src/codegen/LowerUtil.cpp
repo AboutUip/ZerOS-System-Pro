@@ -72,6 +72,9 @@ bool matchScaled(const Expr& address, const Expr*& base, const Expr*& index, int
 }
 
 bool Generator::tryScaled(const Expr& address, const Expr* value, TypeKind type) {
+  /* 带比例的访存只进原生映像。动态库、#DYN 导入和 -pie 走原来的映像，
+     那条指令写不进去，这里改回后面的普通 ldi/sti。 */
+  if (!scaleMemory_) return false;
   /* M-D：volatile 解引用不收带比例访存（load.scale/store.scale 是普通面）。 */
   if (address.volatilePointee) return false;
   if (type != TypeKind::Long && type != TypeKind::Ptr) return false;

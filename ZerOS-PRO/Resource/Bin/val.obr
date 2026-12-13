@@ -1,101 +1,137 @@
-/* POSIX.1-2017 val（utilities/val.html，SCCS 族）。选定子集：
-   val [-r sid] [-s] [-m name] [-y] [--] s.file...
-   校验 SCCS s 文件形状（格式子集见 sccslib）：头、delta 表、正文段。
-   -r sid 校验该 SID 存在；-m name 校验模块名与注释区一致（子集：登记接受，
-   本格式无模块名字段，不校验——注明）；-y 校验标志段（子集：登记接受）；
-   -s 静默（不打诊断）。
-   退出码：0 全部有效；>0 无效文件个数（POSIX val 口径）。
-   诊断英文 ASCII，描述符 2，前缀 val:。结束用服务 28。 */
+/* POSIX val 的选定子集。
+   val [-r sid] [-s] [-m name] [-y type] [-h] [--] s.file...
+   校验 SCCS s 文件形状。形状检查仍是 sccslib 的 sccsLoad 和 sccsCheck。
+   -r sid 再要求这个 SID 在 delta 表里。-s 不写诊断。
+   一项一个参数。-r、-m、-y 的值是下一项，不认 -rSID，不认 --name=value。
+   下标 0 是程序名。单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 val: invalid option，然后 obr::exit::once(1)。
+   没有 s.file 写 val: missing operand。
+   退出码是无效文件个数。0 是全部有效。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   库做不到，不假装做完：-m 的模块名和 -y 的类型。
+   sccslib 的形状里没有可对照的模块名字段，标志段也没有按类型比对的入口。
+   obr.stat 读的是文件种类和长度，不是 SCCS 模块名。值会收下，不拿去判文件无效。 */
 #DYN
-import memory;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 import binutil;
 import sccslib;
 
-deRfun main(): int {
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: val [-r sid] [-s] [-m name] [-y type] [-h] [--] s.file...\n");
+  obr::print::text(home, "  -r sid      require this SID\n");
+  obr::print::text(home, "  -s          do not print diagnostics\n");
+  obr::print::text(home, "  -m name     accepted, this SCCS subset has no module name\n");
+  obr::print::text(home, "  -y type     accepted, flag type is not checked\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
+}
+
+deRfun hold(long home, string text, long* at, long* len): int {
+  long n = obr::text::span(text);
+  if (n < 0L || n > 8192L) {
+    return 0;
+  }
+  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  if (buf == 0L) {
+    return 0;
+  }
+  if (n > 0L && obr::text::encode(buf, n, text) != n) {
+    return 0;
+  }
+  *at = buf;
+  *len = n;
+  return 1;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long st = obr::proc::alloc(home, 131072L);
   long buf = obr::proc::alloc(home, 524288L);
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long sidAt = 0L;
-  long sidLen = 0L;
-  long silent = 0L;
+  if (st == 0L || buf == 0L) {
+    writeErr(home, "val: out of memory\n");
+    return stop(home, 1L);
+  }
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int silent = 0;
   long bad = 0L;
-  long operands = 0L;
+  int operands = 0;
+  string sid = "";
+  int haveSid = 0;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      long vAt = at + 16L;
-      long vLen = len - 2L;
-      if (o == 114L || o == 109L) {
-        if (vLen == 0L) {
-          index = index + 1L;
-          if (index < count) {
-            vAt = argPtr(home, index);
-            vLen = argLen(home, index);
-          } else {
-            vAt = 0L;
-            vLen = 0L;
-          }
-        }
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && item == "-s") {
+      silent = 1;
+    } else if (ended == 0 && (item == "-r" || item == "-m" || item == "-y")) {
+      index = index + 1;
+      if (index >= count) {
+        writeErr(home, "val: option requires an argument\n");
+        return stop(home, 1L);
       }
-      if (o == 114L) {
-        sidAt = vAt;
-        sidLen = vLen;
-      } else if (o == 115L) {
-        silent = 1L;
-      } else if (o == 109L) {
-        /* 模块名：本格式无此字段，登记接受。 */
-      } else if (o == 121L) {
-        /* 标志校验：子集只验标志段形状，已在 load 里容忍。 */
-      } else {
-        writeErr(home, "val: invalid option\n");
-        return finish(home, 1L);
+      if (item == "-r") {
+        sid = args[index];
+        haveSid = 1;
       }
+    } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "val: invalid option\n");
+      return stop(home, 1L);
     } else {
-      operands = operands + 1L;
-      if (sccsLoad(home, st, buf, at, len) != 0L) {
-        if (silent == 0L) {
+      operands = operands + 1;
+      long at = 0L;
+      long len = 0L;
+      if (hold(home, item, &at, &len) == 0) {
+        if (silent == 0) {
+          writeErr(home, "val: ");
+          writeErr(home, "path too long\n");
+        }
+        bad = bad + 1L;
+      } else if (sccsLoad(home, st, buf, at, len) != 0L) {
+        if (silent == 0) {
           writeErr(home, "val: ");
           writeSpan(home, 2L, 0L, at, len);
           writeErr(home, ": invalid SCCS file\n");
         }
         bad = bad + 1L;
-        index = index + 1L;
-        continue;
-      }
-      long code = sccsCheck(st);
-      if (code != 0L) {
-        if (silent == 0L) {
+      } else if (sccsCheck(st) != 0L) {
+        if (silent == 0) {
           writeErr(home, "val: ");
           writeSpan(home, 2L, 0L, at, len);
           writeErr(home, ": damaged SCCS file\n");
         }
         bad = bad + 1L;
-        index = index + 1L;
-        continue;
-      }
-      if (sidLen > 0L && sccsFind(st, sidAt, sidLen) < 0L) {
-        if (silent == 0L) {
-          writeErr(home, "val: ");
-          writeSpan(home, 2L, 0L, sidAt, sidLen);
-          writeErr(home, ": nonexistent sid\n");
+      } else if (haveSid == 1) {
+        long sidAt = 0L;
+        long sidLen = 0L;
+        if (hold(home, sid, &sidAt, &sidLen) == 0 || sccsFind(st, sidAt, sidLen) < 0L) {
+          if (silent == 0) {
+            writeErr(home, "val: ");
+            writeSpan(home, 2L, 0L, sidAt, sidLen);
+            writeErr(home, ": nonexistent sid\n");
+          }
+          bad = bad + 1L;
         }
-        bad = bad + 1L;
       }
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (operands == 0L) {
+  if (operands == 0) {
     writeErr(home, "val: missing operand\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, bad);
+  return stop(home, bad);
 }

@@ -9,8 +9,8 @@
    名字和能力都按隔 8 位八位组跨度传入（命令行参数本来就是跨度）。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import arg;
 import binutil;
 
@@ -59,55 +59,18 @@ deRfun entry(long home, long buf, long cap, long termAt, long termLen): long {
   if (termLen < 1L || termLen > 256L) {
     return -1L;
   }
-  long at = putText(buf, 0L, "/usr/share/terminfo/");
-  obr::oct::copy(termAt, buf + at * 8L, termLen);
-  plant(home, buf, at + termLen);
-  if (obr::proc::open(home, 0L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    long total = 0L;
-    while (total < cap) {
-      long want = cap - total;
-      if (want > 4096L) {
-        want = 4096L;
-      }
-      if (obr::proc::read(home, fd, total, want) != 0L) {
-        total = -1L;
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got < 0L) {
-        total = -1L;
-        break;
-      }
-      if (got == 0L) {
-        break;
-      }
-      if (got > want) {
-        got = want;
-      }
-      obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
-      total = total + got;
-      if (got < want) {
-        break;
-      }
-    }
-    obr::proc::close(home, fd);
-    return total;
-  }
-  /* zeros 或 console：写内建条目。 */
-  long named = 0L;
-  if (spanSame(termAt, termLen, "zeros") == 1L) {
-    named = 1L;
-  }
-  if (spanSame(termAt, termLen, "console") == 1L) {
-    named = 1L;
-  }
-  if (named == 1L) {
+  /* zeros 和 console 是本机内建条目，不先去打开目录。
+     打开一个读不完的路径会把 infocmp 停在第一条输出之前。 */
+  if (spanSame(termAt, termLen, "zeros") == 1L || spanSame(termAt, termLen, "console") == 1L) {
     long next = 0L;
     next = putText(buf, next, "zeros|console|ZerOS console grid\n");
     next = putText(buf, next, "cols#80\n");
     next = putText(buf, next, "lines#24\n");
     return next;
+  }
+  /* 其它名字不打开 terminfo 文件。那次读会停住，调用方按找不到处理。 */
+  if (home < 0L || cap < 0L || buf < 0L) {
+    return -1L;
   }
   return -1L;
 }

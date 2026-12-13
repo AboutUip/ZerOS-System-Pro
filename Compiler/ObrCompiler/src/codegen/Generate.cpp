@@ -131,6 +131,8 @@ Generated Generator::run(Unit& unit) {
       }
       unit.imports = std::move(reachableImports);
     }
+    /* 过滤之后才知道这份程序会不会进原生映像。版本 3 不写 load.scale。 */
+    scaleMemory_ = !unit.shared && !unit.pie && unit.imports.empty();
     auto finish = [&]() {
       Generated result{out_.str(), std::move(sites_), kConstBase, stringHeapEnd_ - kHeap};
       /* 窥孔编出来的内核停在 Starting，自检画面被固件盖住。先关掉，等内核能到提示符再开。 */

@@ -1,0 +1,196 @@
+/* 操作符消费规范化区域。寄存器同时保留文字和形状，行模式不靠猜末尾换行来判断。 */
+import editor;
+import obr.text.text;
+
+deRfun readReg(Vim* v, int reg): string {
+  if (reg == 0) { reg = 34; }
+  if (reg == 37) { return v.doc.path; }
+  if (reg == 35 && v.alternate != null) { return v.alternate.path; }
+  if (reg == 47) { return v.pattern; }
+  if (reg < 0 || reg >= 128 || !v.registers[lower(reg)]) { return ""; }
+  return v.registers[lower(reg)];
+}
+deRfun regKind(Vim* v, int reg): int {
+  if (reg < 0 || reg >= 128) { return 0; }
+  return v.kinds[reg == 0 ? 34 : lower(reg)];
+}
+deRfun storeReg(Vim* v, int reg, string s, int kind): void {
+  if (reg < 0 || reg >= 128 || reg == 95) { return; }
+  if (reg == 0) { reg = 34; }
+  if (reg >= 65 && reg <= 90) {
+    string prev = readReg(v, reg);
+    if (regKind(v, reg) == VisualLine && prev != "") { prev = prev + "\n"; }
+    s = prev + s;
+    reg = lower(reg);
+  }
+  v.registers[reg] = s;
+  v.kinds[reg] = kind;
+}
+deRfun saveRegion(Vim* v, Region r, int op): void {
+  if (v.reg == 95) { return; }
+  // 两遍遍历精确分配。按行用 + 连接会把整个累积前缀为每一行再分配一次。
+  int size = r.endY - r.y;
+  for (int y = r.y; y <= r.endY; y++) {
+    string s = v.doc.lines[y];
+    int a = r.kind != VisualLine && (r.kind == Block || y == r.y) ? r.x : 0;
+    int b = r.kind != VisualLine && (r.kind == Block || y == r.endY) ? r.endX : length(s);
+    size += high(0, low(length(s), b) - a);
+  }
+  array[long] data = new array[long](size);
+  int at = 0;
+  for (int y = r.y; y <= r.endY; y++) {
+    string s = v.doc.lines[y];
+    int a = r.kind != VisualLine && (r.kind == Block || y == r.y) ? r.x : 0;
+    int b = r.kind != VisualLine && (r.kind == Block || y == r.endY) ? r.endX : length(s);
+    if (y > r.y) { data[at] = 10L; at++; }
+    for (int j = a; j < b && j < length(s); j++) { data[at] = s[j]; at++; }
+  }
+  string text = obr::text::from(data, at);
+  if (v.reg != 0 && v.reg != 34) { storeReg(v, v.reg, text, r.kind); text = readReg(v, v.reg); }
+  else if (op == 121) { storeReg(v, 48, text, r.kind); }
+  else if (r.kind == Visual && r.y == r.endY) { storeReg(v, 45, text, r.kind); }
+  else {
+    for (int i = 57; i > 49; i--) { storeReg(v, i, readReg(v, i - 1), regKind(v, i - 1)); }
+    storeReg(v, 49, text, r.kind);
+  }
+  storeReg(v, 34, text, r.kind);
+}
+deRfun indent(Vim* v, string s, int delta): string {
+  int i = first(s);
+  int ts = v.opt.tabstop;
+  int width = high(0, column(s, i, ts) + delta);
+  if (v.opt.expandtab) { return copies(" ", width) + tail(s, i); }
+  return copies("\t", width / ts) + copies(" ", width % ts) + tail(s, i);
+}
+deRfun transform(string s, int a, int b, int op, int replacement): string {
+  a = clamp(a, 0, length(s));
+  b = clamp(b, a, length(s));
+  array[long] buf = new array[long](b - a);
+  for (int i = a; i < b; i++) {
+    int c = s[i];
+    if (op == 114) { c = replacement; }
+    else if (op == 85) { c = upper(c); }
+    else if (op == 117) { c = lower(c); }
+    else { c = lower(c) == c ? upper(c) : lower(c); }
+    buf[i - a] = c;
+  }
+  return part(s, 0, a) + obr::text::from(buf, b - a) + tail(s, b);
+}
+deRfun operate(Vim* v, Region r, int op): void {
+  if (r.kind == 0 || r.y < 0 || r.endY > last(v) || r.y > r.endY) { return; }
+  if (v.mode >= Visual && v.mode <= Block) {
+    v.oldVisual = v.mode;
+    v.doc.marks[60] = r.y + 1;
+    v.doc.marks[62] = r.endY + 1;
+    v.doc.columns[60] = r.x;
+    v.doc.columns[62] = high(0, r.endX - 1);
+  }
+  v.mode = Normal;
+  if (op == 100 || op == 99 || op == 121) {
+    saveRegion(v, r, op);
+    if (op == 121) {
+      locate(v, r.y, r.kind == VisualLine ? v.win.x : r.x);
+      if (r.endY > r.y) { tell(v, number(r.endY - r.y + 1) + " lines yanked"); }
+      return;
+    }
+    if (r.kind == VisualLine) {
+      if (op == 99) {
+        string s = v.doc.lines[r.y];
+        string pad = v.opt.autoindent ? part(s, 0, first(s)) : "";
+        if (r.endY > r.y) { cutLines(v, r.y + 1, r.endY); }
+        putLine(v, r.y, pad);
+        r.x = length(pad);
+      } else {
+        cutLines(v, r.y, r.endY);
+        locate(v, v.win.y, first(line(v)));
+        return;
+      }
+    } else if (r.kind == Block) {
+      for (int y = r.y; y <= r.endY; y++) {
+        string s = v.doc.lines[y];
+        putLine(v, y, part(s, 0, r.x) + tail(s, r.endX));
+      }
+      if (op == 99) { v.blockLast = r.endY; v.blockCol = r.x; }
+    } else {
+      string next = part(v.doc.lines[r.y], 0, r.x) + tail(v.doc.lines[r.endY], r.endX);
+      if (r.endY != r.y) { cutLines(v, r.y + 1, r.endY); }
+      putLine(v, r.y, next);
+    }
+    if (op == 99) { insertMode(v, Insert, 1); }
+    locate(v, r.y, r.x);
+    return;
+  }
+  for (int y = r.y; y <= r.endY; y++) {
+    string s = v.doc.lines[y];
+    if (op == 60 || op == 62 || op == 61) {
+      int delta = op == 60 ? -v.opt.shiftwidth : v.opt.shiftwidth;
+      if (op == 61) {
+        string previous = y == 0 ? "" : v.doc.lines[y - 1];
+        delta = column(previous, first(previous), v.opt.tabstop) - column(s, first(s), v.opt.tabstop);
+        if (code(previous, length(previous) - 1) == 123) { delta += v.opt.shiftwidth; }
+        if (code(s, first(s)) == 125) { delta -= v.opt.shiftwidth; }
+      }
+      if (s != "") { putLine(v, y, indent(v, s, delta)); }
+    } else {
+      int a = r.kind != VisualLine && (r.kind == Block || y == r.y) ? r.x : 0;
+      int b = r.kind != VisualLine && (r.kind == Block || y == r.endY) ? r.endX : length(s);
+      putLine(v, y, transform(s, a, b, op, v.target));
+    }
+  }
+  locate(v, r.y, op == 60 || op == 62 || op == 61 ? first(v.doc.lines[r.y]) : r.x);
+}
+deRfun pasteText(Vim* v, string text, int kind, boolean after, int count): void {
+  if (kind == 0 && text == "") { problem(v, "E353: Nothing in register"); return; }
+  int y = v.win.y;
+  int x = v.win.x;
+  string s = line(v);
+  if (kind == VisualLine) {
+    list[string] data = splitText(text, 10);
+    if (after) { y++; }
+    int at = y;
+    for (int n = 0; n < count; n++) { for (string row in data) { addLine(v, at, row); at++; } }
+    locate(v, y, first(v.doc.lines[y]));
+    return;
+  }
+  if (after && x < length(s)) { x++; }
+  if (kind == Block) {
+    int at = y;
+    for (string piece in splitText(text, 10)) {
+      if (at > last(v)) { addLine(v, at, ""); }
+      string row = v.doc.lines[at];
+      putLine(v, at, part(row, 0, x) + copies(" ", x - length(row)) + copies(piece, count) + tail(row, x));
+      at++;
+    }
+    locate(v, y, x);
+    return;
+  }
+  list[string] parts = splitText(copies(text, count), 10);
+  int end = length(parts) - 1;
+  if (end == 0) {
+    putLine(v, y, part(s, 0, x) + parts[0] + tail(s, x));
+    locate(v, y, x + length(parts[0]) - 1);
+  } else {
+    putLine(v, y, part(s, 0, x) + parts[0]);
+    for (int i = 1; i < end; i++) { addLine(v, y + i, parts[i]); }
+    addLine(v, y + end, parts[end] + tail(s, x));
+    locate(v, y, x);
+  }
+}
+deRfun joinLines(Vim* v, int a, int b, boolean space): void {
+  b = low(last(v), b);
+  if (b <= a) { return; }
+  string s = v.doc.lines[a];
+  int pos = 0;
+  for (int i = a + 1; i <= b; i++) {
+    string next = v.doc.lines[i];
+    pos = length(s);
+    if (space) {
+      next = tail(next, first(next));
+      if (s != "" && !white(code(s, pos - 1)) && code(next, 0) != 41) { s = s + " "; }
+    }
+    s = s + next;
+  }
+  cutLines(v, a + 1, b);
+  putLine(v, a, s);
+  locate(v, a, pos);
+}

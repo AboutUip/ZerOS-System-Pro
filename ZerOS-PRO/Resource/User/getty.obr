@@ -26,10 +26,9 @@ deRfun main(): int {
     }
   }
   while (1) {
-    putPath(path, "/boot/p2a/bin/4/login");
+    putPath(path, "/bin/login");
     long child = obr::sys::spawnAt(home, path, -1L, -1L, 4L);
     if (child < 0L) {
-      putPath(path, "/boot/p2a/bin/5/login");
       child = obr::sys::spawnAt(home, path, -1L, -1L, 5L);
     }
     if (child < 0L) {

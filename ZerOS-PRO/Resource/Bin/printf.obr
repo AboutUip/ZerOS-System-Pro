@@ -1,7 +1,9 @@
-/* POSIX printf。形式是 printf format [argument...]。
-   没有别的选项。只有单独的 -- 结束选项，下一个词就是格式，哪怕以减号开头。
+/* POSIX printf。用法：printf [-h] [--help] [--] format [argument...]
+   没有别的旗标。单独一项 -- 之后的下一项就是格式，哪怕以减号开头。
    没有格式写 printf: missing operand，退出 1。
-   单独一个减号是格式文本，不是选项。其它以减号开头的词也是格式。
+   单独一个减号是格式文本，不是旗标。其它以减号开头、又不是 -h 或 --help 的项写 printf: invalid option。
+   下标 0 是程序名。一项一个参数。粘在一起的短旗标和等号赋值都不认。
+   -h 与 --help 把用法写到标准输出后退出 0。
 
    格式里的普通八位组原样写到描述符 1。字节 37 开始一次转换。
    做了 %、b、c、s、d、i、o、u、x、X。
@@ -44,13 +46,19 @@
    描述符 1 的偏移从 0 累加，一次最多 4096。写失败写 printf: write error，退出 1。
    诊断写描述符 2，偏移从 0。
    分配 32 个八位组倒着放整数各位，单位是位。失败写 printf: out of memory。
-   状态经 obr::proc::exit 交出，main 仍返回 0。 */
+   状态经 obr.proc.exit 的 once 交出，main 仍返回 0。
+   还做不到，不要当成已经完成：
+   浮点 a、A、e、E、f、F、g、G。obr.text.fmt 一次只能做一个整数转换，做不了把格式再走一遍，也做不了 %b 的转义。
+   %n 不把已经写出的个数写回调用方。
+   obr.fs、obr.proc、obr.env、obr.stat 没有能加到这条命令上的旗标：它不读文件，也不列进程。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.text.num;
 
 /* 一次转换已经收下的标志、宽度和精度。kind 是转换字节。 */
 struct Field {
@@ -63,11 +71,6 @@ struct Field {
   long precSet;
   long prec;
   long kind;
-}
-
-/* 一次 write 的上限。 */
-deRfun chunkMax(): long {
-  return 4096L;
 }
 
 /* 宽度和精度的上限。再大就拒绝。 */
@@ -85,7 +88,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -93,44 +96,13 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
-/* 字节区开头已经放好 count 个八位组。描述符 1 的偏移从 *place 起，按 slot 320 往下加。
-   一次最多 4096。写不满就把剩下的挪回字节区开头再写。失败返回 1。 */
-deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      writeErr(home, "printf: write error\n");
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "printf: write error\n");
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
-  }
-  return 0L;
-}
-
-/* 把字节区里还没送出的标准输出写完。失败时诊断已经写过。 */
+/* 把还留在 obr.sys.print 里的标准输出写完。失败时诊断已经写过。 */
 deRfun flushOut(long home, long* filled, long* place): long {
-  if (*filled > 0L) {
-    if (writeReady(home, place, *filled) != 0L) {
-      return 1L;
-    }
-    *filled = 0L;
+  if (obr::print::flush(home) != 0L) {
+    writeErr(home, "printf: write error\n");
+    return 1L;
   }
+  *filled = 0L;
   return 0L;
 }
 
@@ -144,44 +116,29 @@ deRfun note(long home, long* filled, long* place, string text): long {
 }
 
 deRfun emitByte(long home, long* filled, long* place, long value): long {
-  if (*filled >= chunkMax()) {
-    if (flushOut(home, filled, place) != 0L) {
-      return 1L;
-    }
+  if (obr::print::byte(home, value) != 0L) {
+    writeErr(home, "printf: write error\n");
+    return 1L;
   }
-  memory::storeOctet(value, obr::proc::bytes(home) + *filled * 8L);
-  *filled = *filled + 1L;
   return 0L;
 }
 
 deRfun emitRepeat(long home, long* filled, long* place, long value, long count): long {
-  long index = 0L;
-  while (index < count) {
-    if (emitByte(home, filled, place, value) != 0L) {
-      return 1L;
-    }
-    index = index + 1L;
+  if (obr::print::fill(home, value, count) != 0L) {
+    writeErr(home, "printf: write error\n");
+    return 1L;
   }
   return 0L;
 }
 
 /* 从参数或数字缓冲按八位组抄到描述符 1。空的一段什么都不写。 */
 deRfun emitSpan(long home, long* filled, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    if (*filled >= chunkMax()) {
-      if (flushOut(home, filled, place) != 0L) {
-        return 1L;
-      }
-    }
-    long room = chunkMax() - *filled;
-    long piece = count - offset;
-    if (piece > room) {
-      piece = room;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home) + *filled * 8L, piece);
-    *filled = *filled + piece;
-    offset = offset + piece;
+  if (count < 1L) {
+    return 0L;
+  }
+  if (obr::print::out(home, addr, count) != 0L) {
+    writeErr(home, "printf: write error\n");
+    return 1L;
   }
   return 0L;
 }
@@ -201,7 +158,12 @@ deRfun emitLit(long home, long* filled, long* place, string text): long {
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  if (obr::print::flush(home) != 0L) {
+    writeErr(home, "printf: write error\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  obr::exit::once(code);
   return 0;
 }
 
@@ -329,6 +291,15 @@ deRfun takeInt(long at, long len, long* out, long* huge): long {
   return 1L;
 }
 
+/* 参数表由 main 放进来。每一项两个字：八位组地址，长度。下标和 main 的 args 相同。 */
+deRfun fmtHold(long op, long value): long {
+  static long table = 0L;
+  if (op == 1L) {
+    table = value;
+  }
+  return table;
+}
+
 /* 还有参数就抄走并返回 1。没有了返回 0，地址和长度都是 0，下标不动。 */
 deRfun pull(long home, long* index, long count, long* addr, long* len): long {
   if (*index >= count) {
@@ -336,8 +307,9 @@ deRfun pull(long home, long* index, long count, long* addr, long* len): long {
     *len = 0L;
     return 0L;
   }
-  *addr = argPtr(home, *index);
-  *len = argLen(home, *index);
+  long table = fmtHold(0L, 0L);
+  *addr = (*(long*)(table + *index * 128L));
+  *len = (*(long*)(table + *index * 128L + 64L));
   *index = *index + 1L;
   return 1L;
 }
@@ -409,7 +381,7 @@ deRfun plantDigits(long buf, long mag, long base, long upper): long {
         ascii = 55L + digit;
       }
     }
-    memory::storeOctet(ascii, buf + count * 8L);
+    obr::oct::put(buf + count * 8L, 0L, ascii);
     count = count + 1L;
   }
   return count;
@@ -850,7 +822,7 @@ deRfun fillField(long home, long* filled, long* place, long fmt, long fmtLen, lo
     }
   }
   if (pos >= fmtLen) {
-    if (note(home, filled, place, "printf: invalid conversion\n") != 0L) {
+    if (note(home, filled, place, "\nprintf: invalid conversion\n") != 0L) {
       return 1L;
     }
     return 1L;
@@ -867,7 +839,7 @@ deRfun conversion(long home, long buf, long* filled, long* place, long fmt, long
     return 1L;
   }
   if (field.kind == 37L) {
-    memory::storeOctet(37L, buf);
+    obr::oct::put(buf, 0L, 37L);
     return emitPlain(home, filled, place, buf, 1L, field.left, field.width);
   }
   if (field.kind == 98L || field.kind == 99L || field.kind == 115L) {
@@ -902,29 +874,41 @@ deRfun conversion(long home, long buf, long* filled, long* place, long fmt, long
     }
     return emitInt(home, buf, filled, place, &field, number, huge);
   }
-  if (note(home, filled, place, "printf: invalid conversion\n") != 0L) {
+  if (note(home, filled, place, "\nprintf: invalid conversion\n") != 0L) {
     return 1L;
   }
   return 1L;
 }
 
-/* 把格式走一遍。普通八位组原样写。*halt 为 1 时是 %b 里的 \c，调用方不要再重复。 */
+/* 把格式走一遍。百分号进入转换。其余字节里的反斜杠按 \n \t \\ \r 这些转义展开。
+   *halt 为 1 时是 \c，调用方不要再重复。 */
 deRfun pass(long home, long buf, long* filled, long* place, long fmt, long fmtLen, long* argIndex, long argCount, long* bad, long* halt): long {
   long cursor = 0L;
   while (cursor < fmtLen && *halt == 0L) {
-    long start = cursor;
-    while (cursor < fmtLen) {
-      if (u8(fmt + cursor * 8L) == 37L) {
-        break;
-      }
-      cursor = cursor + 1L;
-    }
-    if (cursor > start) {
-      if (emitSpan(home, filled, place, fmt + start * 8L, cursor - start) != 0L) {
+    while (cursor < fmtLen && u8(fmt + cursor * 8L) != 37L && *halt == 0L) {
+      long unit = 0L;
+      long kind = 0L;
+      long next = nextUnit(fmt, fmtLen, cursor, &unit, &kind);
+      if (kind == 2L) {
+        if (note(home, filled, place, "printf: invalid escape\n") != 0L) {
+          return 1L;
+        }
         return 1L;
       }
+      if (next <= cursor) {
+        return 1L;
+      }
+      cursor = next;
+      if (kind == 1L) {
+        *halt = 1L;
+      } else {
+        obr::oct::put(buf, 0L, unit);
+        if (emitPlain(home, filled, place, buf, 1L, 0L, 0L) != 0L) {
+          return 1L;
+        }
+      }
     }
-    if (cursor < fmtLen && *halt == 0L) {
+    if (cursor < fmtLen && *halt == 0L && u8(fmt + cursor * 8L) == 37L) {
       if (conversion(home, buf, filled, place, fmt, fmtLen, &cursor, argIndex, argCount, bad, halt) != 0L) {
         return 1L;
       }
@@ -933,24 +917,91 @@ deRfun pass(long home, long buf, long* filled, long* place, long fmt, long fmtLe
   return 0L;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  if (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-    }
+deRfun fmtAt(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    return "";
   }
-  if (index >= count) {
+}
+
+deRfun fmtHelp(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: printf [-h] [--help] [--] format [argument...]\n");
+  obr::print::flush(home);
+  obr::exit::once(0L);
+  return 0;
+}
+
+deRfun fmtPack(long home, array[string] args): long {
+  int n = length(args);
+  long table = obr::proc::alloc(home, (long)n * 128L);
+  long blob = obr::proc::alloc(home, 8192L * 8L);
+  if (table == 0L || blob == 0L) {
+    return 0L;
+  }
+  long used = 0L;
+  int index = 0;
+  while (index < n) {
+    string item = fmtAt(args, index);
+    long room = obr::text::span(item);
+    if (room < 0L) {
+      return 0L;
+    }
+    long cap = room;
+    if (cap < 1L) {
+      cap = 1L;
+    }
+    if (used + room > 8192L) {
+      return 0L;
+    }
+    long wrote = obr::text::encode(blob + used * 8L, cap, item);
+    if (wrote < 0L) {
+      return 0L;
+    }
+    *(long*)(table + (long)index * 128L) = blob + used * 8L;
+    *(long*)(table + (long)index * 128L + 64L) = wrote;
+    used = used + wrote;
+    index = index + 1;
+  }
+  fmtHold(1L, table);
+  return 1L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  if (fmtPack(home, args) == 0L) {
+    writeErr(home, "printf: out of memory\n");
+    return finish(home, 1L);
+  }
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int haveFmt = 0;
+  while (index < count && haveFmt == 0) {
+    string item = fmtAt(args, index);
+    if (ended == 0 && obr::text::same(item, "--") == 1L) {
+      ended = 1;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L)) {
+      return fmtHelp();
+    }
+    if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      writeErr(home, "printf: invalid option\n");
+      return finish(home, 1L);
+    }
+    haveFmt = 1;
+  }
+  if (haveFmt == 0 || index >= count) {
     writeErr(home, "printf: missing operand\n");
     return finish(home, 1L);
   }
-  long fmt = argPtr(home, index);
-  long fmtLen = argLen(home, index);
-  index = index + 1L;
+  long slot = (long)index * 128L;
+  long table = fmtHold(0L, 0L);
+  long fmt = (*(long*)(table + slot));
+  long fmtLen = (*(long*)(table + slot + 64L));
   /* 分配单位是位。32 个八位组倒着放各位，有符号范围内的八进制最多 22 位。
      %% 也暂存一个百分号在这里。 */
   long buf = obr::proc::alloc(home, 32L * 8L);
@@ -961,15 +1012,16 @@ deRfun main(): int {
   long filled = 0L;
   long place = 0L;
   long bad = 0L;
-  long argIndex = index;
+  long argIndex = (long)index + 1L;
+  long total = (long)count;
   long again = 1L;
   while (again == 1L) {
     long mark = argIndex;
     long halt = 0L;
-    if (pass(home, buf, &filled, &place, fmt, fmtLen, &argIndex, count, &bad, &halt) != 0L) {
+    if (pass(home, buf, &filled, &place, fmt, fmtLen, &argIndex, total, &bad, &halt) != 0L) {
       return finish(home, 1L);
     }
-    if (halt == 1L || argIndex >= count) {
+    if (halt == 1L || argIndex >= total) {
       again = 0L;
     } else if (argIndex == mark) {
       argIndex = argIndex + 1L;

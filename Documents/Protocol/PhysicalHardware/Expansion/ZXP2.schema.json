@@ -1,0 +1,62 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZXP2",
+  "version": 2,
+  "fullName": "ZerOS Expansion Port Protocol",
+  "document": "PhysicalHardware/Expansion/ZXP2.md",
+  "documentSha256": "230aaff0462d7c69ed841843565c0a550733171c7d41dc4ac439c718c1963d12",
+  "fieldTableSha256": "858fc7fb1d4976155f6a11207b16b90f30c78a0e2665774626bdc9fd24e6bb57",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "ports",
+          "unit": "口",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "bindings",
+          "unit": "绑定",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "queuesPerPort",
+          "unit": "队列",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "XPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "attach",
+          "contract": "port endpoint generation -> binding ; 仅管理，未占用逻辑口绑定一代设备"
+        },
+        {
+          "code": 2,
+          "name": "open",
+          "contract": "port -> binding generation ; 以当前授权打开该设备"
+        },
+        {
+          "code": 3,
+          "name": "state",
+          "contract": "port -> endpoint generation opens ; 空口三个零"
+        },
+        {
+          "code": 4,
+          "name": "detach",
+          "contract": "port generation -> - ; 仅管理，拒绝旧代、撤销所有派生队列"
+        }
+      ]
+    }
+  ]
+}

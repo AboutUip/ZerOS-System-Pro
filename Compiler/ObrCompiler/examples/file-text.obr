@@ -1,16 +1,16 @@
 /* 开发者按路径读写文本的正例。写一段文字再读回来，内容要相同。
    没有这个路径时 try 接住 Missing。目录不是文本，try 接住 NotFile。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。路径和正文都是字符串。
    沙盒里要和 file-host.obr 一起编，由那份替身扮演内核窗口。
    编译（沙盒）：
-   obrc examples/file-text.obr examples/file-host.obr lib/obr.file.obr lib/obr.text.obr
+   obrc examples/file-text.obr examples/file-host.obr lib/obr/fs/file.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory
-   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
-   obrc examples/file-text.obr lib/obr.file.obr lib/obr.proc.obr lib/obr.text.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/file-text.obr lib/obr/fs/file.obr lib/obr/proc/proc.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.file;
+import obr.fs.file;
 
 deRfun main(): int {
   try {

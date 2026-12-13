@@ -2,12 +2,12 @@
    hello world 是两项：hello、world。空行长度是 0。
    连续空白只隔开一次。开头和结尾的空白丢掉。
    引号、竖线和 & 不是语法，原样留在词里。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级，也不重写 shell。
    编译（在 Compiler/ObrCompiler）：
-   obrc examples/words-split.obr lib/obr.words.obr */
+   obrc examples/words-split.obr lib/obr/text/words.obr */
 #VERSION 2
-import obr.words;
+import obr.text.words;
 
 deRfun main(): int {
   /* 正例：两个词。下标 0 是第一个词，下标 1 是后面的参数。 */

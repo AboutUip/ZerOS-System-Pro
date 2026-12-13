@@ -1,0 +1,13 @@
+/* 只读单调计数的低 32 位。字节偏移是 ClkReg::CountLo，也就是 32。
+   调用方给出的 baseBit 必须等于 clk 公布的窗口位址。
+   对不上就返回 Closed：这一字不读，调用方的指针不写，设备不被访问。
+   对上时只读这一次 32 位，与 ClkHalf::Mask 相与，把原字写进指针并返回 0。
+   不读高半字，也不把两个半字拼成 64 位。拼字是 clkMonotonic 的事，这一份不调用它。
+   不给这一字里的位起名字。不写寄存器。不读 VERSION、COMMAND 和 STATUS。
+   位址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 读口 */
+
+/* 窗口对上时，word 写下这次读到的 32 位原字。窗口关掉时不写。
+   返回值是 ClkResult：Ok 为 0，Closed 为 -5。这两个数在 clk 里，这里不另抄。 */
+deRfun clkcntloRead(long baseBit, long* word): long;

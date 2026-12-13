@@ -1,0 +1,65 @@
+/* 打开一条已经有的路径，交回描述符。
+   调用方给目录描述符和路径字符串，不写 home，也不写八位组。
+   这一文件只做这一件事：把路径编进库缓冲，调用 obr::sys::invoke(7, dirfd, byteAddress, 0, 0, 0, 0)。
+   只打开已有路径，不创建，不改权限，不改属主，不调用 6。
+   目录描述符不决定从哪个目录解析。系统调用 7 留在这一函数里。
+   这一片不是整库升级。 */
+#VERSION 2
+import memory;
+import obr.fs.at;
+import obr.sys;
+import obr.text.text;
+
+/* 内核按 256 个八位组扫描这条 C 字符串。结尾的 0 占最后一格，路径本身最多写 255。 */
+const long FsAtPathRoom = 255L;
+/* 读写字节区在界限后面的这一段。和客机窗口里放路径八位组的位置是同一个位移。 */
+const long FsAtByteWindow = 131072L;
+
+/* 界限留在这一模块。调用方的源文件不写这一行。 */
+private deRfun home(): long {
+  return obr::sys::home();
+}
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + FsAtByteWindow;
+}
+
+@Fails deRfun obr::at::open(long dirfd, string path): long {
+  /* (1) home 只在库里取。字节地址是 bytes(home()) 除以 8，和内核 a1 的字节地址是同一个数。
+     目录描述符还没送进去。这里不比较、不拒绝。空路径和负数也继续往下走。
+     这个描述符不决定从哪个目录解析。内核用的是当前目录，不读 a0。 */
+  long bits = bytes(home());
+  long byteAddress = bits / 8L;
+  /* (2) encode 把路径写成隔 8 位的 UTF-8。room 是 255，结尾的 0 占这 256 里的最后一格。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。
+     路径加结尾的 0 放不下时，前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, FsAtPathRoom, path);
+  if (count < 0L) {
+    throw fail.of(obr::at::Status::Denied);
+  }
+  /* (3) 结尾写一个 0 八位组。这个 0 落在 256 个八位组里面。调用按这个 C 字符串读路径。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (4) 7 留在这一函数。第一个参数是目录描述符，第二个参数是字节地址，第三个参数是 flags。
+     flags 固定是 0。后三个参数是 0。flags 不是 1，也不是 3，所以不创建文件。
+     目录描述符原样送进去，包括 0 和负数。调用方不写 home。不调用 6。 */
+  long opened = obr::sys::invoke(7L, dirfd, byteAddress, 0L, 0L, 0L, 0L);
+  /* (5) 非负数是描述符。0 是真实描述符，照样返回，不抛出。
+     交回几就返回几。返回值不是状态码。 */
+  if (opened >= 0L) {
+    return opened;
+  }
+  /* (6) 内核交回 -2：路径没有解析到。收成 Missing，号码 107。
+     107 是新的。不复用 105。-2 本身不交回调用方。 */
+  if (opened == -2L) {
+    throw fail.of(obr::at::Status::Missing);
+  }
+  /* (7) 没有空槽时内核交回 -23。收成 Full，号码 108。
+     108 是新的。不复用 61。-23 本身不交回调用方。 */
+  if (opened == -23L) {
+    throw fail.of(obr::at::Status::Full);
+  }
+  /* (8) 内核 -14、-13、-6、-9，以及其余每一个负数，都收成 Denied，号码 -1。
+     原来的号码不交出去。不另加状态。不使用 1 到 106。 */
+  throw fail.of(obr::at::Status::Denied);
+}

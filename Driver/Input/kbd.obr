@@ -3,7 +3,7 @@
    events / base / line / col。重启后从 base 继续，事件不丢。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long home = query(1L, 8L, obr::os::core());

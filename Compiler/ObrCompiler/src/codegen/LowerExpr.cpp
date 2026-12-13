@@ -245,9 +245,25 @@ void Generator::genCallStruct(const Expr& expr, const Function& target) {
         std::vector<int> slots;
         std::vector<TypeKind> kinds;
         int held = 0;
+        int scratchWords = 0;
+        int scratchAddr = -1;
         if (target.ret == TypeKind::Struct || target.ret == TypeKind::Union || target.ret == TypeKind::Span) {
-          if (structDestSlot_ < 0) fail("结构体返回值需要落点");
-          slots.push_back(structDestSlot_);
+          /* 调用方没给落点（单独一条语句、只要失败值）时，自己留一块临时字，调用完就丢掉。 */
+          int dest = structDestSlot_;
+          if (dest < 0) {
+            const int count = target.ret == TypeKind::Span ? 2
+              : target.ret == TypeKind::Union ? unionWords(target.retName) : structWords(target.retName);
+            const int block = words_ + temp_;
+            for (int j = 0; j < count; j += 1) hold();
+            scratchAddr = words_ + temp_;
+            hold();
+            address(block);
+            copy(0, 5);
+            storeSlot(scratchAddr, TypeKind::Long);
+            dest = scratchAddr;
+            scratchWords = count;
+          }
+          slots.push_back(dest);
           kinds.push_back(TypeKind::Long);
         }
         for (std::size_t index = 0; index < expr.kids.size(); index += 1) {
@@ -286,6 +302,11 @@ void Generator::genCallStruct(const Expr& expr, const Function& target) {
         emitIntegerCall(target.label, slots, kinds);
         temp_ -= held;
         if (target.fails) emitFailCheck(expr.ctorChain);
+        if (scratchAddr >= 0) {
+          loadSlot(scratchAddr, TypeKind::Long);
+          release();
+          for (int j = 0; j < scratchWords; j += 1) release();
+        }
         return;
       }
 
@@ -684,6 +705,77 @@ void Generator::genUpdate(const Expr& expr) {
       return;
     }
 
+namespace {
+Tok compoundOperator(Tok op) {
+  switch (op) {
+    case Tok::PlusEq: return Tok::Plus;
+    case Tok::MinusEq: return Tok::Minus;
+    case Tok::StarEq: return Tok::Star;
+    case Tok::SlashEq: return Tok::Slash;
+    case Tok::PercentEq: return Tok::Percent;
+    default: fail("不支持的复合赋值运算符");
+  }
+}
+}
+
+// 字段、集合槽和解引用都不是局部变量。先确定目标并读取旧值，再计算右侧；
+// 右侧可以调用函数或改动同一对象，不能在写回时再次求值左侧表达式。
+void Generator::genCompoundLocation(const Expr& expr) {
+  const Expr& lhs = expr.kids[0];
+  const Expr& rhs = expr.kids[1];
+  const bool pointer = lhs.kind == Expr::Kind::Unary;
+  const bool vol = pointer && lhs.kids[0].volatilePointee;
+  const bool list = lhs.kind == Expr::Kind::Binary && lhs.kids[0].type == TypeKind::List;
+  const int target = words_ + temp_;
+  hold();
+  if (list) {
+    // push 可能搬迁列表数据，因此保留对象和下标，而非即将失效的元素地址。
+    hold();
+    gen(lhs.kids[0]);
+    storeSlot(target, TypeKind::Long);
+    gen(lhs.kids[1]);
+    storeSlot(target + 1, TypeKind::Long);
+    copy(1, 0);
+    loadSlot(target, TypeKind::Long);
+    emitListElementAddress();
+  } else {
+    if (lhs.kind == Expr::Kind::Binary) emitElementAddress(lhs.kids[0], lhs.kids[1]);
+    else emitAddress(lhs);
+    storeSlot(target, TypeKind::Long);
+  }
+  copy(5, 0);
+  if (pointer) emitLoad(lhs.type, vol);
+  else if (lhs.packedAccess) emitPackedLoad(lhs.type, lhs.fieldWidth);
+  else emit("ldi.64 r0, r5");
+
+  const int saved = words_ + temp_;
+  hold();
+  storeSlot(saved, TypeKind::Long);
+  gen(rhs);
+  copy(2, 0);
+  loadSlot(saved, TypeKind::Long);
+  copy(1, 0);
+  arith(compoundOperator(expr.op), lhs.type, rhs.type, expr.type);
+  // 先按目标位宽落位，保证表达式结果与随后从同一字段读到的值一致。
+  storeSlot(saved, expr.type);
+  if (list) {
+    loadSlot(target + 1, TypeKind::Long);
+    copy(1, 0);
+  }
+  loadSlot(target, TypeKind::Long);
+  if (list) emitListElementAddress();
+  copy(1, 0);
+  loadSlot(saved, expr.type);
+  copy(5, 1);
+  release();
+  if (list) release();
+  release();
+  if (pointer) emitStore(lhs.type, vol);
+  else if (lhs.packedAccess) emitPackedStore(lhs.type, lhs.fieldWidth);
+  else emit("sti.64 r0, r5");
+  frameHeld_ = false;
+}
+
 void Generator::genAssign(const Expr& expr) {
       if (expr.kids[0].kind == Expr::Kind::Binary && expr.kids[0].op == Tok::LBracket
         && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Set) {
@@ -695,6 +787,10 @@ void Generator::genAssign(const Expr& expr) {
         && !expr.kids[0].kids.empty() && expr.kids[0].kids[0].type == TypeKind::Map) {
         if (expr.op != Tok::Assign) fail("map 下标赋值只支持 =");
         emitMapSubscript(expr.kids[0].kids[0], expr.kids[0].kids[1], &expr.kids[1]);
+        return;
+      }
+      if (expr.op != Tok::Assign && expr.kids[0].kind != Expr::Kind::Name) {
+        genCompoundLocation(expr);
         return;
       }
       if (expr.type == TypeKind::Struct || expr.type == TypeKind::Union || expr.type == TypeKind::Span) {
@@ -793,51 +889,16 @@ void Generator::genAssign(const Expr& expr) {
         return;
       }
       if (expr.kids[0].kind == Expr::Kind::Unary && expr.kids[0].op == Tok::Star) {
-        /* M-D：volatile 解引用经 vld./vst. 面读写（Peephole 全屏蔽）；
-           复合赋值（`*p += v`）走读旧值、算、写回三步——两跳都在 volatile 面上。 */
+        /* M-D：volatile 解引用经 vld./vst. 面读写（Peephole 全屏蔽）。 */
         const bool vol = expr.kids[0].kids[0].volatilePointee;
-        if (expr.op == Tok::Assign && tryScaled(expr.kids[0].kids[0], &expr.kids[1], expr.kids[0].type)) return;
+        if (tryScaled(expr.kids[0].kids[0], &expr.kids[1], expr.kids[0].type)) return;
         long long addr = 0;
-        if (expr.op == Tok::Assign && constantPtr(expr.kids[0].kids[0], addr)) {
+        if (constantPtr(expr.kids[0].kids[0], addr)) {
           gen(expr.kids[1]);
           if ((expr.type == TypeKind::Float || expr.type == TypeKind::Double) && expr.kids[1].type != TypeKind::Float && expr.kids[1].type != TypeKind::Double) {
             emit("itof r0, r0");
           }
           emit(std::string(storeAbs(expr.type)) + " r0, " + std::to_string(addr));
-          return;
-        }
-        if (expr.op != Tok::Assign) {
-          gen(expr.kids[0].kids[0]);
-          const int pointer = words_ + temp_;
-          hold();
-          storeSlot(pointer, TypeKind::Long);
-          loadSlot(pointer, TypeKind::Long);
-          copy(5, 0);
-          emitLoad(expr.kids[0].type, vol);
-          const int saved = words_ + temp_;
-          hold();
-          storeSlot(saved, TypeKind::Long);
-          gen(expr.kids[1]);
-          copy(2, 0);
-          loadSlot(saved, TypeKind::Long);
-          copy(1, 0);
-          release();
-          Tok op = Tok::Plus;
-          if (expr.op == Tok::MinusEq) op = Tok::Minus;
-          else if (expr.op == Tok::StarEq) op = Tok::Star;
-          else if (expr.op == Tok::SlashEq) op = Tok::Slash;
-          else if (expr.op == Tok::PercentEq) op = Tok::Percent;
-          arith(op, expr.kids[0].type, expr.kids[1].type, expr.type);
-          const int result = words_ + temp_;
-          hold();
-          storeSlot(result, TypeKind::Long);
-          loadSlot(pointer, TypeKind::Long);
-          copy(1, 0);
-          loadSlot(result, TypeKind::Long);
-          release();
-          release();
-          copy(5, 1);
-          emitStore(expr.type, vol);
           return;
         }
         gen(expr.kids[1]);
@@ -857,6 +918,7 @@ void Generator::genAssign(const Expr& expr) {
         if ((expr.type == TypeKind::Float || expr.type == TypeKind::Double) && expr.kids[1].type != TypeKind::Float && expr.kids[1].type != TypeKind::Double) {
           emit("itof r0, r0");
         }
+        if (integerNarrowing(expr.kids[1].type, expr.type)) truncate(expr.type);
         if (expr.kids[0].kind == Expr::Kind::Name) {
           /* M-C：out/ref 形参目标经槽里的地址字写（与 `*p = v` 同一指令形状）。 */
           if (outModeOf(static_cast<int>(expr.kids[0].integer)) != ParamMode::None) {
@@ -886,12 +948,7 @@ void Generator::genAssign(const Expr& expr) {
       loadSlot(saved, TypeKind::Long);
       copy(1, 0);
       release();
-      Tok op = Tok::Plus;
-      if (expr.op == Tok::MinusEq) op = Tok::Minus;
-      if (expr.op == Tok::StarEq) op = Tok::Star;
-      if (expr.op == Tok::SlashEq) op = Tok::Slash;
-      if (expr.op == Tok::PercentEq) op = Tok::Percent;
-      arith(op, expr.kids[0].type, expr.kids[1].type, expr.type);
+      arith(compoundOperator(expr.op), expr.kids[0].type, expr.kids[1].type, expr.type);
       if (compound != ParamMode::None) emitIndirectStore(static_cast<int>(expr.kids[0].integer), expr.type);
       else storeSlot(static_cast<int>(expr.kids[0].integer), expr.type);
       return;
@@ -899,15 +956,25 @@ void Generator::genAssign(const Expr& expr) {
 
 void Generator::arith(Tok op, TypeKind left, TypeKind right, TypeKind result) {
     if (result == TypeKind::String && op == Tok::Plus) {
+      // boxChar 和堆分配都会借用 r1、r2。每次装箱前保存另一侧，
+      // 两边都是 char 时第二次保存的是刚刚装好的左串。
       if (left == TypeKind::Char) {
+        const int saved = keep(2);
         copy(0, 1);
         boxChar();
         copy(1, 0);
+        loadSlot(saved, TypeKind::Long);
+        copy(2, 0);
+        release();
       }
       if (right == TypeKind::Char) {
+        const int saved = keep(1);
         copy(0, 2);
         boxChar();
         copy(2, 0);
+        loadSlot(saved, TypeKind::Long);
+        copy(1, 0);
+        release();
       }
       concat();
       return;

@@ -29,7 +29,7 @@ const evidenceName = process.env.ZIRQ1_EVIDENCE_NAME === undefined
   ? "m1"
   : process.env.ZIRQ1_EVIDENCE_NAME;
 const evidenceSlice = process.env.ZIRQ1_EVIDENCE_SLICE === undefined
-  ? "P2b-IRQ / M1"
+  ? "/ M1"
   : process.env.ZIRQ1_EVIDENCE_SLICE;
 const evidenceStatus = process.env.ZIRQ1_EVIDENCE_STATUS === undefined
   ? "M1 PASS"
@@ -87,8 +87,8 @@ const summary = {
 const payload = {
   slice: evidenceSlice,
   status: failed === 0 ? evidenceStatus : "M1 FAIL",
-  gate: "P2b-IRQ NOT PASSED",
-  scope: "host model only; no CPU/kernel integration; P2b-IRQ NOT PASSED",
+  gate: "NOT PASSED",
+  scope: "host model only; no CPU/kernel integration; NOT PASSED",
   contract: [
     "Hardware-Contract.md §2",
     "ADR-013-Device-Bus-BAR.md §2.3",
@@ -115,7 +115,7 @@ const logLines = [
   "ZIRQ1 host model check",
   `slice: ${evidenceSlice}`,
   `status: ${payload.status}`,
-  "scope: host model only; no CPU/kernel integration; P2b-IRQ NOT PASSED",
+  "scope: host model only; no CPU/kernel integration; NOT PASSED",
   `command: ${payload.command}`,
   ...results.map((result, index) => (
     `${String(index + 1).padStart(2, "0")} ${result.passed ? "PASS" : "FAIL"} ${result.name}`

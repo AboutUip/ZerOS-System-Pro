@@ -4,7 +4,7 @@
 import vfs;
 import Share;
 import memory;
-import obr.text;
+import obr.text.text;
 
 /* /dev/pts/N 没有前导零。对不上返回 -1，调用方再走普通扫描。 */
 deRfun vfsPtyDigits(long count, long c0, long c1, long c2): long {
@@ -101,7 +101,7 @@ deRfun vfsPtyNode(long pty): long {
   if (pty < 0L || pty > 255L) {
     return -1L;
   }
-  long node = 19L + pty;
+  long node = PtyFirstNode + pty;
   if (node < vfsCapacity() && vfsKind(node) == 5L) {
     return node;
   }
@@ -133,6 +133,7 @@ deRfun vfsLookup(string path): long {
   long limit = vfsScanEnd(0L, 0L);
   while (index < limit) {
     /* pts 已在上面按号命中；这里再比会把每次打开都拖过 256 条 /dev/pts/N。 */
+    if (index == PtyFirstNode) { index = PtyNodeLimit; continue; }
     if (vfsKind(index) != 0L && vfsKind(index) != 5L && vfsPathEqual(vfsPathOf(index), path) == 1L) {
       return index;
     }
@@ -151,7 +152,11 @@ deRfun vfsPathEqualUser(string path, long address): long {
     }
     index = index + 1L;
   }
-  if (memory::loadOctet(address * 8L + pathLength * 8L) != 0L) {
+  /* 末尾斜杠仍是这个目录。bin/ 和 /bin/ 都要落到 /bin，不能当成另一个名字。 */
+  while (memory::loadOctet(address * 8L + index * 8L) == 47L) {
+    index = index + 1L;
+  }
+  if (memory::loadOctet(address * 8L + index * 8L) != 0L) {
     return 0L;
   }
   return 1L;
@@ -165,6 +170,7 @@ deRfun vfsLookupUser(long address): long {
   long index = 0L;
   long limit = vfsScanEnd(0L, 0L);
   while (index < limit) {
+    if (index == PtyFirstNode) { index = PtyNodeLimit; continue; }
     if (vfsKind(index) != 0L && vfsKind(index) != 5L && vfsPathEqualUser(vfsPathOf(index), address) == 1L) {
       return index;
     }
@@ -286,6 +292,15 @@ deRfun vfsResolveUser(long cwd, long address): long {
         long ch = memory::loadOctet(address * 8L + offset * 8L);
         if (ch == 0L) {
           break;
+        }
+        if (ch == 47L && at + offset == pathLength) {
+          long peek = offset;
+          while (memory::loadOctet(address * 8L + peek * 8L) == 47L) {
+            peek = peek + 1L;
+          }
+          if (memory::loadOctet(address * 8L + peek * 8L) == 0L) {
+            return index;
+          }
         }
         long atPath = at + offset;
         if (atPath >= pathLength || (long)path[atPath] != ch) {
@@ -491,8 +506,7 @@ deRfun vfsMakePath(long parentNode, long nameAt, long nameLen): string {
   return result;
 }
 
-/* /dev/pts/N 的路径。string + char 会触发编译器 boxChar 覆盖左串寄存器的 bug；
-   这里只用 string + string 和 obr::text::from 构造十进制后缀，不依赖固定 scratch。 */
+/* 按需生成 /dev/pts/N。十进制后缀一次构造，不依赖固定 scratch。 */
 deRfun vfsPtyPath(long index): string {
   array[long] digits = new array[long](3);
   long count = 0L;

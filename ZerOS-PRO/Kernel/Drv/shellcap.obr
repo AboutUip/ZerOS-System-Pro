@@ -1,0 +1,33 @@
+/* 控制台每写出一个八位组就追加到机器暂存区。
+   标准输出：个数在起点，环从 +64 位起，6144 个八位组。
+   标准错误：个数在 +49216 位，环从 +49280 位起，2032 个八位组。
+   描述符 2 的写入先把通道拨到 2，写完拨回 1。页面自己记下两个个数再取新增的一段。 */
+import shellcap;
+import machine;
+import memory;
+
+deRfun shellCapLane(long lane): long {
+  static long current = 1L;
+  if (lane == 1L || lane == 2L) {
+    current = lane;
+  }
+  return current;
+}
+
+deRfun shellCapPut(long countAt, long ringAt, long cap, long value): void {
+  long count = memory::load64(MachineScratchBaseBits + countAt);
+  if (count < 0L) {
+    count = 0L;
+  }
+  long index = count % cap;
+  memory::storeOctet(value & 255L, MachineScratchBaseBits + ringAt + index * 8L);
+  memory::store64(count + 1L, MachineScratchBaseBits + countAt);
+}
+
+deRfun shellCapByte(long value): void {
+  if (shellCapLane(0L) == 2L) {
+    shellCapPut(49216L, 49280L, 2032L, value);
+    return;
+  }
+  shellCapPut(0L, 64L, 6144L, value);
+}

@@ -1,4 +1,4 @@
-/* P2b per-CPU 数据模型：KCPU 窗口的软件镜像；AP bring-up/online mask 在 P2b 接入。 */
+/* per-CPU 数据模型：KCPU 窗口的软件镜像；AP bring-up/online mask 在 接入。 */
 struct CpuInfo {
   long id;
   long online;
@@ -32,7 +32,7 @@ deRfun cpuEnqueue(long id, long tid): long;
 deRfun cpuDequeue(long id): long;
 deRfun cpuRemove(long id, long tid): long;
 deRfun cpuRqCount(long id): long;
-/* P2b WFQ/CFS 最小面：权重、vruntime、最小 vruntime 选取、跨 CPU 迁移。 */
+/* WFQ/CFS 最小面：权重、vruntime、最小 vruntime 选取、跨 CPU 迁移。 */
 deRfun cpuSetWeight(long tid, long weight): long;
 deRfun cpuWeightOf(long tid): long;
 deRfun cpuVtimeOf(long tid): long;

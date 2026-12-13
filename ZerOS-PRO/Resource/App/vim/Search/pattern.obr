@@ -1,0 +1,377 @@
+/* 行内 Vim magic 模式。文字迭代匹配，只有量词需要回溯；
+   成功返回尾后列，-1 表示失败。捕获区只在一次匹配与它的替换之间有效。 */
+import editor;
+
+deRfun captures(): array[int] {
+  static array[int] positions = new array[int](20);
+  return positions;
+}
+deRfun equalCode(int a, int b, boolean fold): boolean { return a == b || (fold && lower(a) == lower(b)); }
+deRfun atom(string p, int pos, int end, int c, boolean fold): boolean {
+  int a = p[pos];
+  if (a == 46) { return true; }
+  if (a == 91 && end > pos + 1) {
+    int i = pos + 1;
+    boolean invert = code(p, i) == 94;
+    if (invert) { i++; }
+    while (i < end - 1) {
+      int start = p[i];
+      if (start == 92 && i + 1 < end - 1) { i++; start = p[i]; }
+      if (i + 2 < end - 1 && code(p, i + 1) == 45) {
+        int stop = p[i + 2];
+        if ((c >= start && c <= stop) || (fold && lower(c) >= lower(start) && lower(c) <= lower(stop))) { return !invert; }
+        i += 3;
+      } else {
+        if (equalCode(c, start, fold)) { return !invert; }
+        i++;
+      }
+    }
+    return invert;
+  }
+  if (a == 92 && end == pos + 2) {
+    a = p[pos + 1];
+    switch (a) {
+      case 100: return digit(c);
+      case 68: return !digit(c);
+      case 115: return white(c);
+      case 83: return !white(c);
+      case 119: case 107: return word(c);
+      case 87: return !word(c);
+      case 97: return lower(c) >= 97 && lower(c) <= 122;
+      case 120: return digit(c) || (lower(c) >= 97 && lower(c) <= 102);
+      case 116: return c == 9;
+      case 114: return c == 13;
+    }
+  }
+  return equalCode(a, c, fold);
+}
+deRfun runPattern(string s, string p, int x, int i, int stop, boolean fold, int depth, int groups, ref int fuel): int {
+  if (depth > 48 || fuel <= 0) { return -1; }
+  while (i < stop) {
+    fuel -= 1;
+    if (fuel <= 0) { return -1; }
+    int a = p[i];
+    int b = code(p, i + 1);
+    if (a == 94 && (i == 0 || code(p, i - 1) == 124)) {
+      if (x != 0) { return -1; }
+      i++;
+      continue;
+    }
+    if (a == 36 && i + 1 == stop) { return x == length(s) ? x : -1; }
+    if (a == 92) {
+      if (b == 99 || b == 67) { fold = b == 99; i += 2; continue; }
+      if (b == 86) {
+        i += 2;
+        while (i < stop) {
+          if (!equalCode(code(s, x), p[i], fold)) { return -1; }
+          i++;
+          x++;
+        }
+        return x;
+      }
+      if (b == 60 || b == 62) {
+        boolean left = word(code(s, x - 1));
+        boolean right = word(code(s, x));
+        if ((int)left == (int)right || (b == 60 && left) || (b == 62 && right)) { return -1; }
+        i += 2;
+        continue;
+      }
+      if (b == 40 || b == 41) {
+        if (b == 40) { groups++; }
+        if (groups < 1 || groups > 9) { return -1; }
+        captures()[groups * 2 + (b == 40 ? 0 : 1)] = x;
+        i += 2;
+        continue;
+      }
+      if (b >= 49 && b <= 57) {
+        int start = captures()[(b - 48) * 2];
+        int end = captures()[(b - 48) * 2 + 1];
+        if (start < 0 || end < start) { return -1; }
+        while (start < end) {
+          if (!equalCode(code(s, start), code(s, x), fold)) { return -1; }
+          x++;
+          start++;
+        }
+        i += 2;
+        continue;
+      }
+    }
+    int pos = i;
+    i++;
+    if (a == 92 && i < stop) { i++; }
+    if (a == 91) {
+      int close = indexOf(p, 93, i);
+      if (close >= i && close < stop) { i = close + 1; }
+    }
+    int end = i;
+    int min = 1;
+    int max = 1;
+    boolean lazy = false;
+    if (i < stop && code(p, i) == 42) { min = 0; max = length(s); i++; }
+    else if (i + 1 < stop && code(p, i) == 92) {
+      int q = p[i + 1];
+      if (q == 43) { max = length(s); i += 2; }
+      else if (q == 63 || q == 61) { min = 0; i += 2; }
+      else if (q == 123) {
+        i += 2;
+        if (code(p, i) == 45) { lazy = true; i++; }
+        min = decimal(p, i);
+        max = digit(code(p, i)) ? min : length(s);
+        while (digit(code(p, i))) { i++; }
+        if (code(p, i) == 44) {
+          i++;
+          max = digit(code(p, i)) ? decimal(p, i) : length(s);
+          while (digit(code(p, i))) { i++; }
+        }
+        if (code(p, i) != 125) { return -1; }
+        i++;
+      }
+    }
+    int n = 0;
+    while (n < max && x + n < length(s) && atom(p, pos, end, s[x + n], fold)) { n++; }
+    if (n < min) { return -1; }
+    if (n == min || i == stop) { x += lazy ? min : n; continue; }
+    for (int j = 0; j <= n - min && fuel > 0; j++) {
+      int result = runPattern(s, p, x + (lazy ? min + j : n - j), i, stop, fold, depth + 1, groups, fuel);
+      if (result >= 0) { return result; }
+    }
+    return -1;
+  }
+  return x;
+}
+
+deRfun matchAt(Vim* v, string text, string pattern, int start): int {
+  if (start < 0 || start > length(text) || pattern == "") { return -1; }
+  boolean fold = v.opt.ignorecase;
+  if (fold && v.opt.smartcase) {
+    for (char ch in pattern) { if (lower(ch) != (int)ch) { fold = false; break; } }
+  }
+  int fuel = 100000;
+  int i = 0;
+  while (i <= length(pattern)) {
+    int stop = i;
+    while (stop < length(pattern)) {
+      if (code(pattern, stop) == 92 && stop + 1 < length(pattern)) {
+        if (code(pattern, stop + 1) == 124) { break; }
+        stop++;
+      }
+      stop++;
+    }
+    if (has(pattern, 40)) { for (int j = 0; j < 20; j++) { captures()[j] = -1; } }
+    int end = runPattern(text, pattern, start, i, stop, fold, 0, 0, fuel);
+    if (end >= 0) { return end; }
+    i = stop + 2;
+  }
+  return -1;
+}
+deRfun matchFrom(Vim* v, string text, string pattern, int start): int {
+  int c = code(pattern, 0);
+  boolean fast = word(c) && !has(pattern, 92) && code(pattern, 1) != 42;
+  for (int i = high(0, start); i <= length(text); i++) {
+    if (fast && !equalCode(c, code(text, i), v.opt.ignorecase)) { continue; }
+    if (matchAt(v, text, pattern, i) >= 0) { return i; }
+  }
+  return -1;
+}
+deRfun search(Vim* v, string pattern, int dir, int count): boolean {
+  if (pattern == "") { problem(v, "E35: No previous regular expression"); return false; }
+  if (pattern != v.pattern && v.mode != Prompt) { v.direction = dir; }
+  v.pattern = pattern;
+  int y = v.win.y;
+  int x = v.win.x;
+  for (int k = 0; k < count; k++) {
+    int found = -1;
+    for (int n = 0; n <= last(v) + 1; n++) {
+      string s = v.doc.lines[y];
+      if (dir > 0) { found = matchFrom(v, s, pattern, n == 0 ? x + 1 : 0); }
+      else {
+        int i = n == 0 ? x - 1 : length(s);
+        while (i >= 0) {
+          if (matchAt(v, s, pattern, i) >= 0) { found = i; break; }
+          i--;
+        }
+      }
+      if (found >= 0) { break; }
+      y += dir;
+      if (y < 0 || y > last(v)) {
+        if (!v.opt.wrapscan) { break; }
+        y = y < 0 ? last(v) : 0;
+      }
+    }
+    if (found < 0) { problem(v, "E486: Pattern not found: " + pattern); return false; }
+    x = found;
+  }
+  if (v.mode != Prompt) { remember(v); }
+  locate(v, y, x);
+  return true;
+}
+deRfun delimiter(string s, int from, int sep): int {
+  int i = from;
+  while (i < length(s)) {
+    if (code(s, i) == sep) { break; }
+    if (code(s, i) == 92) { i++; }
+    i++;
+  }
+  return low(i, length(s));
+}
+deRfun expandReplacement(string s, int a, int b, string rep): string {
+  string result = "";
+  for (int i = 0; i < length(rep); i++) {
+    int c = rep[i];
+    if (c == 38) { result = result + part(s, a, b); }
+    else if (c == 92 && i + 1 < length(rep)) {
+      i++;
+      int next = rep[i];
+      if (next == 48) { result = result + part(s, a, b); }
+      else if (digit(next)) {
+        int j = (next - 48) * 2;
+        result = result + part(s, captures()[j], captures()[j + 1]);
+      } else if (next == 114 || next == 110) { result = result + "\n"; }
+      else if (next == 116) { result = result + "\t"; }
+      else { result = result + rep[i]; }
+    } else { result = result + rep[i]; }
+  }
+  return result;
+}
+deRfun substitute(Vim* v, int a, int b, string args): void {
+  if (args != "") {
+    int sep = args[0];
+    int mid = delimiter(args, 1, sep);
+    if (mid == length(args)) { problem(v, "E488: Missing delimiter"); return; }
+    int end = delimiter(args, mid + 1, sep);
+    string flags = tail(args, end + 1);
+    for (char ch in flags) {
+      if (!has("gcniIe", ch)) { problem(v, "E488: Unsupported substitute flag"); return; }
+    }
+    v.substitute = mid == 1 ? v.pattern : part(args, 1, mid);
+    v.replacement = part(args, mid + 1, end);
+    v.flags = flags;
+  }
+  if (v.substitute == "") { problem(v, "E33: No previous substitute"); return; }
+  v.pattern = v.substitute;
+  boolean saved = v.opt.ignorecase;
+  boolean smart = v.opt.smartcase;
+  if (has(v.flags, 105) || has(v.flags, 73)) { v.opt.ignorecase = has(v.flags, 105); v.opt.smartcase = false; }
+  int total = 0;
+  int target = -1;
+  boolean preview = has(v.flags, 110);
+  if (has(v.flags, 99) && !preview) {
+    v.confirmIgnore = saved;
+    v.confirmSmart = smart;
+    v.confirmLast = b;
+    v.confirmed = 0;
+    v.mode = Confirm;
+    nextConfirmation(v, a, 0);
+    return;
+  }
+  for (int y = a; y <= b; y++) {
+    string s = v.doc.lines[y];
+    int i = 0;
+    int start = 0;
+    list[long] result = new list[long]();
+    boolean changed = false;
+    while (i <= length(s)) {
+      int hit = matchFrom(v, s, v.pattern, i);
+      if (hit < 0) { break; }
+      int end = matchAt(v, s, v.pattern, hit);
+      if (!preview) {
+        appendChars(result, part(s, start, hit));
+        appendChars(result, expandReplacement(s, hit, end, v.replacement));
+      }
+      start = end;
+      i = high(hit + 1, end);
+      total++;
+      changed = true;
+      if (!has(v.flags, 103)) { break; }
+    }
+    if (changed && !preview) {
+      appendChars(result, tail(s, start));
+      list[string] data = splitText(collect(result), 10);
+      putLine(v, y, data[0]);
+      for (int j = 1; j < length(data); j++) { y++; b++; addLine(v, y, data[j]); }
+      target = y;
+    }
+  }
+  v.opt.ignorecase = saved;
+  v.opt.smartcase = smart;
+  if (target >= 0) { locate(v, target, first(v.doc.lines[target])); }
+  if (total == 0 && !has(v.flags, 101)) { problem(v, "E486: Pattern not found: " + v.pattern); }
+  else { tell(v, number(total) + (preview ? " matches" : " substitutions")); }
+}
+/* 确认式替换不在命令内部阻塞读键。每次确认后只扫描未处理的后缀，
+   避免把刚插入的文本当成下一次命中；零宽模式强制跨过原来的一个标量。 */
+deRfun stopConfirmation(Vim* v): void {
+  v.mode = Normal;
+  v.opt.ignorecase = v.confirmIgnore;
+  v.opt.smartcase = v.confirmSmart;
+  tell(v, number(v.confirmed) + " substitutions");
+}
+deRfun nextConfirmation(Vim* v, int row, int start): void {
+  while (row <= v.confirmLast && row <= last(v)) {
+    string s = v.doc.lines[row];
+    int at = matchFrom(v, s, v.pattern, start);
+    if (at >= 0) {
+      v.confirmY = row;
+      v.confirmStart = at;
+      v.confirmEnd = matchAt(v, s, v.pattern, at);
+      locate(v, row, at);
+      tell(v, "replace with " + v.replacement + "? (y/n/a/q/l)");
+      return;
+    }
+    row++;
+    start = 0;
+  }
+  stopConfirmation(v);
+}
+deRfun confirmKey(Vim* v, int key): void {
+  if (key == 27 || key == 3 || key == 113) { stopConfirmation(v); return; }
+  if (!has("ynal", key)) { return; }
+  while (v.mode == Confirm) {
+    int y = v.confirmY;
+    int a = v.confirmStart;
+    int b = v.confirmEnd;
+    int next = b;
+    if (key != 110) {
+      string s = v.doc.lines[y];
+      // 屏幕的其他匹配可能复用捕获区，在展开反向引用前重新定位。
+      matchAt(v, s, v.pattern, a);
+      string rep = expandReplacement(s, a, b, v.replacement);
+      list[string] data = splitText(part(s, 0, a) + rep + tail(s, b), 10);
+      putLine(v, y, data[0]);
+      for (int j = 1; j < length(data); j++) {
+        y++;
+        v.confirmLast += 1;
+        addLine(v, y, data[j]);
+      }
+      next = length(v.doc.lines[y]) - (length(s) - b);
+      v.confirmed += 1;
+    }
+    if (key == 108) { stopConfirmation(v); return; }
+    if (a == b) { next++; }
+    if (!has(v.flags, 103)) { y++; next = 0; }
+    nextConfirmation(v, y, next);
+    if (key != 97) { return; }
+  }
+}
+deRfun globalCmd(Vim* v, int a, int b, string args, boolean inverse): void {
+  int mid = delimiter(args, 1, code(args, 0));
+  if (mid >= length(args)) { problem(v, "E148: Missing global delimiter"); return; }
+  string pat = mid == 1 ? v.pattern : part(args, 1, mid);
+  string cmd = trim(tail(args, mid + 1));
+  if (cmd == "") { cmd = "print"; }
+  v.pattern = pat;
+  list[int] chosen = new list[int]();
+  for (int i = a; i <= b; i++) {
+    if ((int)(matchFrom(v, v.doc.lines[i], pat, 0) >= 0) != (int)inverse) { chosen.push(i); }
+  }
+  Document* d = v.doc;
+  int offset = 0;
+  for (int y in chosen) {
+    if (y + offset < 0 || y + offset > last(v)) { continue; }
+    locate(v, y + offset, 0);
+    int before = last(v);
+    execute(v, cmd);
+    if (v.quit || v.error || v.mode == Confirm || v.doc != d) { break; }
+    offset += last(v) - before;
+  }
+}

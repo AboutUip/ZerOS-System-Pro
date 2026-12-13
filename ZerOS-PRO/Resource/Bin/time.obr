@@ -1,412 +1,244 @@
-/* POSIX.1-2017 time（utilities/time.html）的选定子集。
-   形式是 time [-p] 实用程序 [参数...]。-p 接受，有无 -p 都向描述符 2 写三行：
-   real 秒数（至少一位小数）、user 0.00、sys 0.00。
-   user 和 sys 不是测量值，固定为 0.00。
-   只报墙上时间：派生前后各调一次 obr::proc::clock，毫秒在 slot(home, 128)。
-   缺实用程序写 time: missing operand，退出 1。
-   实用程序解析与 xargs 相同：有斜杠就 stat 该路径，否则搜 PATH；
-   PATH 缺省 /bin:/os:/kernel。找不到 time: 名字: No such file or directory，127。
-   spawn 失败 time: 名字: cannot execute，126。
-   派生前 copyWindow 恢复环境，只改参数；实用程序路径 plant 到 path。
-   退出码是子进程退出码（收成 0 到 255）。
-   诊断英文 ASCII，描述符 2，以 time: 开头。main 经 finish 调 exit。 */
+/* POSIX time：time [-p] utility [argument...]
+   接受的旗标：-p，-h，--help，以及单独一项 --。
+   有没有 -p 都向标准错误写 real、user、sys 三行。没有另一套非移植格式。
+   一项一个参数。-px 不是 -p。不认 --name=value。下标 0 是程序名。
+   -- 之后的第一项是实用程序，可以叫 -p。
+   real 用 obr.time.clock 的 now 和 scale，包住 obr.proc.run。
+   user 和 sys 固定写 0.00。obr.time.beat 的后三个字由内核写成 0，
+   ticks 也不是这一次命令的用户时间，所以不拿来冒充 user 或 sys。
+   名字里有斜杠就直接查看；否则按 PATH 逐段拼接，缺省 /bin:/os:/kernel。
+   obr.env.env 的清单含 ../text/num.obr，当前 obrc 报「清单路径不能包含 ..」，
+   所以 PATH 用 obr.text 读参数块已发布的那一截，不另写一套环境。
+   找不到退出 127。run 失败退出 126。成功时退出码是子进程的 0 到 255。
+   库做不到、这里不假装：GNU 的 -f 格式串和 -o 输出文件。报告留在标准错误。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import time;
-import arg;
+import obr.fs.fd;
+import obr.fs.piece;
+import obr.stat.type;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.proc.run;
+import obr.sys.print;
+import obr.text.cut;
+import obr.text.num;
+import obr.text.text;
+import obr.time.clock;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun copyWindow(long from, long to): void {
-  long index = 0L;
-  while (index < 213248L) {
-    memory::store64(memory::load64(from + index), to + index);
-    index = index + 64L;
+deRfun sayErr(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) {
+      return;
+    }
   }
 }
 
-deRfun sumLens(long table, long index): long {
-  long filled = 0L;
-  long cursor = 0L;
-  while (cursor < index) {
-    filled = filled + memory::load64(table + cursor * 64L);
-    cursor = cursor + 1L;
+deRfun tail(array[string] args, int start): array[string] {
+  int count = length(args);
+  int size = count - start;
+  if (size < 0) {
+    size = 0;
   }
-  return filled;
-}
-
-deRfun putText(long addr, long at, string text): long {
-  int raw = length(text);
+  array[string] out = new array[string](size);
   int index = 0;
-  while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
+  while (index < size) {
+    out[index] = args[start + index];
     index = index + 1;
   }
-  long next = at + raw;
-  return next;
+  return out;
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun help(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: time [-p] [-h] [--help] [--] utility [argument...]\n");
+  obr::print::flush(home);
+  return stop(0L);
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun sayMiss(long home, long addr, long count): void {
-  writeErr(home, "time: ");
-  writeErrSpan(home, addr, count);
-  writeErr(home, ": No such file or directory\n");
-}
-
-deRfun sayExec(long home, long addr, long count): void {
-  writeErr(home, "time: ");
-  writeErrSpan(home, addr, count);
-  writeErr(home, ": cannot execute\n");
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun fileKind(long home): long {
-  if (obr::proc::stat(home) != 0L) {
-    return -1L;
-  }
-  long kind = obr::proc::slot(home, 128L);
-  return kind;
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun hasSlash(long addr, long count): long {
-  long index = 0L;
-  while (index < count) {
-    if (u8(addr + index * 8L) == 47L) {
-      return 1L;
-    }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-deRfun savedArgLen(long saved, long index): long {
-  return memory::load64(saved + 256L + index * 64L);
-}
-
-deRfun savedArgPtr(long saved, long index): long {
-  return saved + 16640L + sumLens(saved + 256L, index) * 8L;
-}
-
-deRfun saveWindow(long home, long dest): long {
-  long narg = argc(home);
-  long nenv = envc(home);
-  if (narg < 0L || narg > 128L || nenv < 0L || nenv > 128L) {
-    return 1L;
-  }
-  memory::store64(narg, dest);
-  memory::store64(nenv, dest + 64L);
-  long argBytes = 0L;
-  long index = 0L;
-  while (index < narg) {
-    long len = argLen(home, index);
-    if (len < 0L || len > 8192L || argBytes + len > 8192L) {
-      return 1L;
-    }
-    memory::store64(len, dest + 256L + index * 64L);
-    if (len > 0L) {
-      obr::oct::copy(argPtr(home, index), dest + 16640L + argBytes * 8L, len);
-    }
-    argBytes = argBytes + len;
-    index = index + 1L;
-  }
-  memory::store64(argBytes, dest + 128L);
-  while (index < 128L) {
-    memory::store64(0L, dest + 256L + index * 64L);
-    index = index + 1L;
-  }
-  long envBytes = 0L;
-  index = 0L;
-  while (index < nenv) {
-    long len = envLen(home, index);
-    if (len < 0L || len > 16384L || envBytes + len > 16384L) {
-      return 1L;
-    }
-    memory::store64(len, dest + 8448L + index * 64L);
-    if (len > 0L) {
-      obr::oct::copy(envPtr(home, index), dest + 82176L + envBytes * 8L, len);
-    }
-    envBytes = envBytes + len;
-    index = index + 1L;
-  }
-  memory::store64(envBytes, dest + 192L);
-  while (index < 128L) {
-    memory::store64(0L, dest + 8448L + index * 64L);
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): long {
-  if (hasSlash(name, nameLen) == 1L) {
-    if (nameLen < 1L || nameLen > 8192L) {
-      return 0L;
-    }
-    obr::oct::copy(name, scratch, nameLen);
-    plant(home, scratch, nameLen);
-    long kind = fileKind(home);
-    if (kind == 1L || kind == 5L) {
-      *outLen = nameLen;
+deRfun isFile(string path): long {
+  try {
+    long word = obr::type::of(path);
+    if (word / 4096L == 8L) {
       return 1L;
     }
     return 0L;
-  }
-  long path = 0L;
-  long pathLen = 0L;
-  long value = 0L;
-  long valueLen = 0L;
-  if (envLookup(home, scratch + 65664L, 4L, &value, &valueLen) == 1L) {
-    path = value;
-    pathLen = valueLen;
-  } else {
-    path = scratch + 65536L;
-    pathLen = putText(path, 0L, "/bin:/os:/kernel");
-  }
-  long cursor = 0L;
-  while (cursor <= pathLen) {
-    long start = cursor;
-    while (cursor < pathLen && u8(path + cursor * 8L) != 58L) {
-      cursor = cursor + 1L;
-    }
-    long compLen = cursor - start;
-    long joined = 0L;
-    long ok = 1L;
-    if (compLen == 0L) {
-      if (nameLen < 0L || nameLen > 8192L) {
-        ok = 0L;
-      } else {
-        if (nameLen > 0L) {
-          obr::oct::copy(name, scratch, nameLen);
-        }
-        joined = nameLen;
-      }
-    } else {
-      long extra = 0L;
-      if (u8(path + (start + compLen - 1L) * 8L) != 47L) {
-        extra = 1L;
-      }
-      joined = compLen + extra + nameLen;
-      if (nameLen < 0L || joined > 8192L) {
-        ok = 0L;
-      } else {
-        obr::oct::copy(path + start * 8L, scratch, compLen);
-        if (extra == 1L) {
-          memory::storeOctet(47L, scratch + compLen * 8L);
-        }
-        if (nameLen > 0L) {
-          obr::oct::copy(name, scratch + (compLen + extra) * 8L, nameLen);
-        }
-      }
-    }
-    if (ok == 1L && joined > 0L) {
-      plant(home, scratch, joined);
-      long kind = fileKind(home);
-      if (kind == 1L || kind == 5L) {
-        *outLen = joined;
-        return 1L;
-      }
-    }
-    if (cursor >= pathLen) {
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
       return 0L;
     }
-    cursor = cursor + 1L;
+    return 0L;
   }
-  return 0L;
 }
 
-deRfun publish(long home, long saved, long begin): long {
-  long base = obr::proc::args(home);
-  copyWindow(saved, base);
-  long all = memory::load64(saved);
-  if (begin < 1L || begin >= all) {
-    return 1L;
-  }
-  long argcOut = all - begin;
-  if (argcOut < 1L || argcOut > 128L) {
-    return 1L;
-  }
-  long total = 0L;
-  long index = 0L;
-  while (index < argcOut) {
-    long len = savedArgLen(saved, begin + index);
-    if (len < 0L || len > 8192L || total + len > 8192L) {
+deRfun hasSlash(string name): long {
+  int count = length(name);
+  int index = 0;
+  while (index < count) {
+    if (name[index] == '/') {
       return 1L;
     }
-    total = total + len;
-    index = index + 1L;
-  }
-  long skip = sumLens(saved + 256L, begin);
-  memory::store64(argcOut, base);
-  memory::store64(total, base + 128L);
-  index = 0L;
-  while (index < 128L) {
-    long len = 0L;
-    if (index < argcOut) {
-      len = savedArgLen(saved, begin + index);
-    }
-    memory::store64(len, base + 256L + index * 64L);
-    index = index + 1L;
-  }
-  if (total > 0L) {
-    obr::oct::copy(saved + 16640L + skip * 8L, base + 16640L, total);
+    index = index + 1;
   }
   return 0L;
 }
 
-deRfun emitDigit(long home, long* at, long digit): void {
-  memory::storeOctet(48L + digit, obr::proc::bytes(home) + *at * 8L);
-  *at = *at + 1L;
-}
-
-deRfun emitUlong(long home, long* at, long value): void {
-  if (value == 0L) {
-    emitDigit(home, at, 0L);
-    return;
+/* 参数块 +64 是环境条数，长度从 +8448 起，八位组从 +82176 起。和 obr.env.env 读的是同一截。 */
+deRfun pathValue(long home, long* found): string {
+  long base = obr::proc::args(home);
+  long count = obr::text::len(base + 64L);
+  *found = 0L;
+  if (count < 0L || count > 128L) {
+    return "";
   }
-  long div = 1L;
-  long temp = value;
-  while (temp >= 10L) {
-    temp = temp / 10L;
-    div = div * 10L;
-  }
-  long rest = value;
-  while (div > 0L) {
-    emitDigit(home, at, rest / div);
-    rest = rest % div;
-    div = div / 10L;
-  }
-}
-
-deRfun report(long home, long diffMs): void {
-  long whole = diffMs / 1000L;
-  long milli = diffMs % 1000L;
-  long at = putText(obr::proc::bytes(home), 0L, "real ");
-  emitUlong(home, &at, whole);
-  memory::storeOctet(46L, obr::proc::bytes(home) + at * 8L);
-  at = at + 1L;
-  long d1 = milli / 100L;
-  long d2 = (milli / 10L) % 10L;
-  long d3 = milli % 10L;
-  emitDigit(home, &at, d1);
-  if (d2 != 0L || d3 != 0L) {
-    emitDigit(home, &at, d2);
-    if (d3 != 0L) {
-      emitDigit(home, &at, d3);
+  long filled = 0L;
+  long index = 0L;
+  while (index < count) {
+    long len = obr::text::len(base + 8448L + index * 64L);
+    if (len < 0L || filled + len > 16384L) {
+      return "";
     }
-  } else if (d1 == 0L) {
-    emitDigit(home, &at, 0L);
+    long ok = 0L;
+    string entry = "";
+    if (len > 0L) {
+      entry = obr::text::decode(base + 82176L + filled * 8L, len, &ok);
+    } else {
+      ok = 1L;
+    }
+    filled = filled + len;
+    if (ok == 1L && length(entry) >= 5 && entry.sub(0, 5) == "PATH=") {
+      *found = 1L;
+      return entry.sub(5, length(entry) - 5);
+    }
+    index = index + 1L;
   }
-  at = putText(obr::proc::bytes(home), at, "\nuser 0.00\nsys 0.00\n");
-  obr::proc::write(home, 2L, 0L, at);
+  return "";
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long saved = obr::proc::alloc(home, 213248L);
-  long scratch = obr::proc::alloc(home, 65728L);
-  if (saved == 0L || scratch == 0L) {
-    return finish(home, 1L);
+deRfun joinPath(string dir, string name): string {
+  if (dir == "") {
+    return name;
   }
-  if (saveWindow(home, saved) != 0L) {
-    return finish(home, 1L);
+  array[string] parts = new array[string](2);
+  parts[0] = dir;
+  parts[1] = name;
+  try {
+    return obr::piece::join(parts);
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      return "";
+    }
+    return "";
   }
-  putText(scratch + 65664L, 0L, "PATH");
-  long index = 1L;
-  long count = memory::load64(saved);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = savedArgPtr(saved, index);
-    long len = savedArgLen(saved, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L && u8(at + 8L) == 112L && len == 2L) {
-      index = index + 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      writeErr(home, "time: invalid option\n");
-      return finish(home, 1L);
+}
+
+deRfun resolve(long home, string name): string {
+  if (hasSlash(name) == 1L) {
+    if (isFile(name) == 1L) {
+      return name;
+    }
+    return "";
+  }
+  long found = 0L;
+  string pathEnv = pathValue(home, &found);
+  if (found == 0L) {
+    pathEnv = "/bin:/os:/kernel";
+  }
+  array[string] dirs = obr::cut::parts(pathEnv, ":");
+  for (string dir in dirs) {
+    string full = joinPath(dir, name);
+    if (full != "" && isFile(full) == 1L) {
+      return full;
+    }
+  }
+  return "";
+}
+
+deRfun realText(long diff, long scale): string {
+  long whole = diff / scale;
+  long frac = diff % scale;
+  long tenth = (frac * 10L) / scale;
+  long hundred = ((frac * 100L) / scale) % 10L;
+  long thousand = ((frac * 1000L) / scale) % 10L;
+  string text = obr::num::text(whole) + "." + obr::num::text(tenth);
+  if (hundred != 0L || thousand != 0L) {
+    text = text + obr::num::text(hundred);
+    if (thousand != 0L) {
+      text = text + obr::num::text(thousand);
+    }
+  } else if (tenth == 0L) {
+    text = text + "0";
+  }
+  return text;
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (word == "-h" || word == "--help") {
+      return help();
+    } else if (word == "-p") {
+      index = index + 1;
+    } else if (length(word) > 0 && word[0] == '-') {
+      sayErr("time: invalid option\n");
+      return stop(1L);
     } else {
-      ended = 1L;
+      ended = 1;
     }
   }
   if (index >= count) {
-    writeErr(home, "time: missing operand\n");
-    return finish(home, 1L);
+    sayErr("time: missing operand\n");
+    return stop(1L);
   }
-  long name = savedArgPtr(saved, index);
-  long nameLen = savedArgLen(saved, index);
-  long pathLen = 0L;
-  if (resolve(home, scratch, name, nameLen, &pathLen) == 0L) {
-    sayMiss(home, name, nameLen);
-    return finish(home, 127L);
+  array[string] argv = tail(args, index);
+  string name = argv[0];
+  long home = obr::proc::home();
+  string path = resolve(home, name);
+  if (path == "") {
+    sayErr("time: " + name + ": No such file or directory\n");
+    return stop(127L);
   }
-  if (publish(home, saved, index) != 0L) {
-    return finish(home, 1L);
+  long scale = obr::clock::scale();
+  if (scale < 1L) {
+    scale = 1000L;
   }
-  if (time::monotonic(home) != 0L) {
-    return finish(home, 1L);
+  long t0 = obr::clock::now();
+  long code = 0L;
+  try {
+    code = obr::run::status(path, argv);
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      sayErr("time: " + name + ": cannot execute\n");
+      return stop(126L);
+    }
   }
-  long t0 = obr::proc::slot(home, 128L);
-  plant(home, scratch, pathLen);
-  if (obr::proc::spawn(home, 0L) != 0L) {
-    sayExec(home, name, nameLen);
-    return finish(home, 126L);
-  }
-  long pid = obr::proc::slot(home, 192L);
-  obr::proc::wait(home, pid);
-  long code = obr::proc::slot(home, 192L);
-  if (time::monotonic(home) != 0L) {
-    return finish(home, 1L);
-  }
-  long t1 = obr::proc::slot(home, 128L);
+  long t1 = obr::clock::now();
   long diff = t1 - t0;
   if (diff < 0L) {
     diff = 0L;
   }
-  report(home, diff);
+  sayErr("real " + realText(diff, scale) + "\nuser 0.00\nsys 0.00\n");
   if (code < 0L) {
     code = 0L;
   }
   if (code > 255L) {
     code = code % 256L;
   }
-  return finish(home, code);
+  return stop(code);
 }

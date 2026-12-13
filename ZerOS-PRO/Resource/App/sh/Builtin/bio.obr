@@ -4,14 +4,13 @@
    ulimit 在 run 的分发表里明确报不支持（内核没有资源限制面，不记假状态）。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import bcore;
 import bstate;
 import bvar;
 import env;
-import span;
+import Layout.span;
 import parse;
 import draw;
 import work;
@@ -21,10 +20,10 @@ import bio;
 /* 收一行的缓冲只在这里申请一次：原始行、去反斜杠行、IFS、字段区，8192 八位组。 */
 deRfun biBuf(long home, long work): long {
   long slot = lineBufAt(work);
-  long buf = memory::load64(slot);
+  long buf = obr::oct::le64(slot);
   if (buf == 0L) {
     buf = obr::proc::alloc(home, 8192L * 4L * 8L);
-    memory::store64(buf, slot);
+    obr::oct::le64(slot, buf);
   }
   return buf;
 }

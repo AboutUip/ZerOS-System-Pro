@@ -1,0 +1,72 @@
+/* 只有 main。两条连接都还开着时，从后接受的那条读取。
+   先 stream::accept(18784)。交回之后这条还不关，也不在这条上读。
+   再 stream::accept(18792)。0 还占着时，下一只空槽是 1。
+   然后 stream::read(1, 500)。读到的八位组在这一核界限起点加 262144。
+   读完先把这四个八位组抄到结果区，再 stream::shut(1)，再 stream::shut(0)。
+   不调用 stream::write、stream::refuse。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   五个结果字依次是两次接受、这一次读取、关闭 1、关闭 0。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long FirstPort = 18784L;
+const long SecondPort = 18792L;
+const long AcceptWait = 4000L;
+const long ReadWait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  *(long*)(Scratch + 448L) = -1L;
+  *(long*)(Scratch + 512L) = -1L;
+  *(long*)(Scratch + 576L) = -1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 128L) = second;
+  long got = stream::read(1L, ReadWait);
+  *(long*)(Scratch + 192L) = got;
+  long home = query(1L, 8L, obr::os::core());
+  long base = home + 262144L;
+  long b0 = memory::loadOctet(base);
+  long b1 = memory::loadOctet(base + 8L);
+  long b2 = memory::loadOctet(base + 16L);
+  long b3 = memory::loadOctet(base + 24L);
+  *(long*)(Scratch + 384L) = b0;
+  *(long*)(Scratch + 448L) = b1;
+  *(long*)(Scratch + 512L) = b2;
+  *(long*)(Scratch + 576L) = b3;
+  long shutSecond = stream::shut(1L);
+  *(long*)(Scratch + 256L) = shutSecond;
+  long shutFirst = stream::shut(0L);
+  *(long*)(Scratch + 320L) = shutFirst;
+  if (first != 0L) {
+    return 1;
+  }
+  if (second != 1L) {
+    return 2;
+  }
+  if (got != 4L) {
+    return 3;
+  }
+  if (b0 != 112L || b1 != 105L || b2 != 110L || b3 != 103L) {
+    return 4;
+  }
+  if (shutSecond != 0L) {
+    return 5;
+  }
+  if (shutFirst != 0L) {
+    return 6;
+  }
+  return 0;
+}

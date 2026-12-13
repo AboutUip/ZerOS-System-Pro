@@ -4,7 +4,7 @@
    调用收在 RUNTIME_READY 门后编译：签名/类型/编译期校验全部生效，信箱服务落地后改 1
    即可原样跑通（运行时行为例随运行时批补）。 */
 #VERSION 2
-import obr.atomic;
+import obr.sys.atomic;
 
 const long RUNTIME_READY = 0L;
 

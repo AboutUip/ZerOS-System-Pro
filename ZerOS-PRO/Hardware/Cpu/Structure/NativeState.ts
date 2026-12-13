@@ -71,6 +71,15 @@ export namespace ZerOS {
          * 没有这个方法时，执行循环改成逐个八位组搬。
          */
         moveOctets?(fromBit: number, toBit: number, count: number): boolean;
+        /**
+         * 把 count 个源八位组展开成 32 位格子和 64 位属性。
+         * 缺页时抛出 nativeMiss，装好再整段重做，不逐字节建稀疏脏项。
+         */
+        spreadCells?(srcBit: number, cellBit: number, attrBit: number, paint: bigint, count: number): boolean;
+        /** 把同一个八位组写入 count 个槽。缺页抛 nativeMiss，装好再整段重做。 */
+        repeatOctets?(toBit: number, value: number, count: number): boolean;
+        /** 数连续落在闭区间里的八位组。缺页抛 nativeMiss。返回命中的个数。 */
+        spanOctets?(fromBit: number, count: number, low: number, high: number): number;
       }
 
       export type NativeStop =

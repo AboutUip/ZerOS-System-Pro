@@ -1,4 +1,4 @@
-/* P2a 用户态 ls：列当前 VFS 根目录。getdents 每次返回一条记录：
+/* 用户态 ls：列当前 VFS 根目录。getdents 每次返回一条记录：
    +0 节点、+8 下标、+16 记录长、+18 种类、+19 名字（NUL 结尾）。 */
 import memory;
 import obr.sys;

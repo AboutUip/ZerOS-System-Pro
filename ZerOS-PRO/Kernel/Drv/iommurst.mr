@@ -1,0 +1,45 @@
+/* 只向 ZIOMMU1 的 CTRL 写一次平台复位，再根据随后两字判断这次复位有没有做完。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
+   占位页 3762327552 不是这扇 BAR。位址对不上就返回 Closed，不去碰设备。
+   CTRL 的字节偏移是 0x000。复位值是 4。这一刀把 4 写进去一次。
+   读 CTRL 不会看到复位位。使能和故障线使能都没有写进这一字时，复位做完之后 CTRL 读回 0。
+   INVALIDATE_COMPLETE 的字节偏移是 0x024。做完的整字是 1。上电时完成字就是 1。复位做完之后仍是 1。
+   失效还在进行，或已经超时，整次 CTRL 写直接返回：不复位，也不改使能位。命令停住时完成字保持 0。
+   复位做完会解开每个域，并放掉该域的页表。客程序不调用 releaseTables。
+   不登记 IRQ，也不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 寄存器与位
+   3. 复位口 */
+
+import iommuid;
+
+/* Closed 与身份口的关闭是同一个数。位址对不上时返回它，并且不访问设备。
+   Pulsed 是 CTRL 整字 0 且 INVALIDATE_COMPLETE 整字 1。复位已经做完。这个结果不叫 Ok。
+   Blocked 是 CTRL 整字 0 且 INVALIDATE_COMPLETE 整字 0。失效停在半路，复位没有做。
+   Left 是这两个组合之外的读数。CTRL 读回 4 也是 Left，不是 Pulsed。 */
+enum IommurstResult: long {
+  Closed = -5,
+  Blocked = 1,
+  Pulsed = 3,
+  Left = 4
+}
+
+/* 字节偏移相对公布的窗口起点。这一刀只写 CTRL，再读 CTRL 和 INVALIDATE_COMPLETE。 */
+enum IommurstReg: long {
+  Ctrl = 0x000,
+  InvalidateComplete = 0x024
+}
+
+/* Reset 是写进 CTRL 的那一个字。读回不锁存，所以读 CTRL 不会得到 4。
+   Done 是 INVALIDATE_COMPLETE 做完时的整字。只用来比较，不写进任何寄存器。 */
+enum IommurstBit: long {
+  Reset = 4,
+  Done = 1
+}
+
+/* baseBit 必须等于公布的 BAR 位址。对不上时返回 Closed，并且不读设备，也不写设备。
+   对上之后把 4 写入 CTRL 一次，再读一次 CTRL，再读一次 INVALIDATE_COMPLETE。
+   两字是 0 和 1 时返回 Pulsed，是 0 和 0 时返回 Blocked，其余返回 Left。 */
+deRfun iommurstSend(long baseBit): long;

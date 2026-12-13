@@ -1,0 +1,130 @@
+/* 按秒和纳秒暂停一次。调用方写 span(秒, 纳秒)、left(秒, 纳秒) 或 nanos(秒, 纳秒)，不写 home，也不写系统调用号。
+   span 把秒和纳秒写进请求缓冲，调用 obr::sys::invoke(93, 0, 0, requestByte, remainderByte, 0, 0)。
+   left 用同样的调用形状。交回 0 时只读剩余时间的第一个 64 位字并原样返回。
+   nanos 用同样的调用形状。交回 0 时只读剩余时间的后一个 64 位字并原样返回。
+   93 留在这里。两块缓冲的字节地址都从 bytes(home()) / 8 切出来。home 留在库里，调用方看不见。
+   秒写在请求的字节偏移 0，纳秒写在字节偏移 8。剩余时间是往后 16 个八位组的另一块，调用前不写它。
+   前两个参数保持 0，内核不看它们。请求是第三个参数，剩余时间是第四个。后两个参数是 0。
+   秒和纳秒原样送进去，包括 0 和负数。调用前不看这两个数，也不先拒绝。
+   span 成功只有交回 0。left 在交回 0 时返回读到的第一个字，包括 0 和 3。
+   nanos 在交回 0 时返回读到的后一个字，包括 0 和 3。后一个字的位地址是剩余时间字节地址乘 8，再加 64。不读前一个字。
+   内核交回 -22 时收成 Argument，号码 87。不把 -22 交出去。
+   内核交回 -11 时收成 Again，号码 88。不把 -11 交出去。
+   其余每一个交回，包括 7 和 -14，收成 Denied，号码 -1。不是 0 的正数也收成 Denied。
+   7 作为系统调用返回时不是剩余时间。原来的号码不交出去。不另加状态号码。
+   不调用系统调用 92，不调用 obr::os::dwell。不新增指令。这里并不真的暂停。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.doze;
+import obr.sys;
+import memory;
+
+/* 读写字节区的起点。home 是位地址。131072 是这一窗口的位偏移。
+   相邻八位组隔 8 位。请求和剩余时间都从这里切。调用方不传这两块地址。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::doze::span(long seconds, long nanoseconds): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 93。
+     请求的字节地址是 bytes(home()) / 8。剩余时间紧跟请求的两个字，再隔 16 个八位组。
+     两块不相交。剩余时间的地址不是 0，第四个参数才能交给内核。 */
+  long requestByte = bytes(obr::sys::home()) / 8L;
+  long remainderByte = requestByte + 16L;
+  /* (2) 只写请求。秒在字节偏移 0，纳秒在字节偏移 8。
+     相邻八位组隔 8 位，所以这两个字的位地址是字节地址乘 8，再加 0 和 64。
+     秒和纳秒原样写入，0 和负数也写进去。这里不写剩余时间，也不先拒绝。 */
+  memory::store64(seconds, requestByte * 8L);
+  memory::store64(nanoseconds, requestByte * 8L + 64L);
+  /* (3) 93 留在这一模块。前两个参数保持 0。请求是第三个参数，剩余时间是第四个。
+     后两个参数是 0。调用前不再看秒和纳秒。 */
+  long status = obr::sys::invoke(93L, 0L, 0L, requestByte, remainderByte, 0L, 0L);
+  /* (4) 成功只有交回 0。没有值可交。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (5) -22 是秒为负、纳秒为负，或纳秒不小于 1000000000。收成 Argument，号码 87。
+     87 是新的。原来的 -22 不交出去。 */
+  if (status == -22L) {
+    throw fail.of(obr::doze::Status::Argument);
+  }
+  /* (6) -11 是睡眠表已经满。收成 Again，号码 88。88 是新的。原来的 -11 不交出去。 */
+  if (status == -11L) {
+    throw fail.of(obr::doze::Status::Again);
+  }
+  /* (7) 其余每一个交回都收成 Denied，号码 -1。-14 走这里。不是 0 的正数也走这里。
+     原来的号码不交出去。 */
+  throw fail.of(obr::doze::Status::Denied);
+}
+
+@Fails deRfun obr::doze::left(long seconds, long nanoseconds): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 93。
+     请求和剩余时间的切法与 span 相同。这里不调用 span，也不改 span。
+     请求的字节地址是 bytes(home()) / 8。剩余时间是请求字节地址再加 16。
+     两块不相交。剩余时间的地址不是 0，第四个参数才能交给内核。 */
+  long requestByte = bytes(obr::sys::home()) / 8L;
+  long remainderByte = requestByte + 16L;
+  /* (2) 只写请求。秒在字节偏移 0，纳秒在字节偏移 8。
+     相邻八位组隔 8 位，所以这两个字的位地址是字节地址乘 8，再加 0 和 64。
+     秒和纳秒原样写入，包括 0。这里不写剩余时间，也不先拒绝。 */
+  memory::store64(seconds, requestByte * 8L);
+  memory::store64(nanoseconds, requestByte * 8L + 64L);
+  /* (3) 93 留在这一模块。前两个参数保持 0。请求是第三个参数，剩余时间是第四个。
+     后两个参数是 0。调用前不再看秒和纳秒。这里并不真的暂停。 */
+  long status = obr::sys::invoke(93L, 0L, 0L, requestByte, remainderByte, 0L, 0L);
+  /* (4) 成功只有交回 0。这时只读剩余时间的第一个 64 位字，原样返回，包括 0 和 3。
+     第一个字的位地址是剩余时间字节地址乘 8。不读后一个字。
+     交回的 0 只表示调用完成，返回值是读到的那个字。0 不是失败，也不抛出。 */
+  if (status == 0L) {
+    return memory::load64(remainderByte * 8L);
+  }
+  /* (5) -22 是已有的 Argument，号码 87。不把 -22 交出去。不另加号码。
+     失败时不读剩余时间。 */
+  if (status == -22L) {
+    throw fail.of(obr::doze::Status::Argument);
+  }
+  /* (6) -11 是已有的 Again，号码 88。88 不是 -1。不把 -11 交出去。不另加号码。
+     失败时不读剩余时间。 */
+  if (status == -11L) {
+    throw fail.of(obr::doze::Status::Again);
+  }
+  /* (7) 其余每一个交回都是已有的 Denied，号码 -1。7 和 -14 走这里。不是 0 的正数也走这里。
+     7 作为系统调用返回时不是剩余时间。失败时不读剩余时间。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::doze::Status::Denied);
+}
+
+@Fails deRfun obr::doze::nanos(long seconds, long nanoseconds): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 93。
+     请求和剩余时间的切法与 left 相同。这里不调用 left，也不改 left。
+     请求的字节地址是 bytes(home()) / 8。剩余时间是请求字节地址再加 16。
+     两块不相交。剩余时间的地址不是 0，第四个参数才能交给内核。 */
+  long requestByte = bytes(obr::sys::home()) / 8L;
+  long remainderByte = requestByte + 16L;
+  /* (2) 只写请求。秒在字节偏移 0，纳秒在字节偏移 8。
+     相邻八位组隔 8 位，所以这两个字的位地址是字节地址乘 8，再加 0 和 64。
+     秒和纳秒原样写入，包括 0。这里不写剩余时间，也不先拒绝。 */
+  memory::store64(seconds, requestByte * 8L);
+  memory::store64(nanoseconds, requestByte * 8L + 64L);
+  /* (3) 93 留在这一模块。前两个参数保持 0。请求是第三个参数，剩余时间是第四个。
+     后两个参数是 0。调用前不再看秒和纳秒。这里并不真的暂停。 */
+  long status = obr::sys::invoke(93L, 0L, 0L, requestByte, remainderByte, 0L, 0L);
+  /* (4) 成功只有交回 0。这时只读剩余时间的后一个 64 位字，原样返回，包括 0 和 3。
+     后一个字的位地址是剩余时间字节地址乘 8，再加 64。不读前一个字。
+     交回的 0 只表示调用完成，返回值是读到的那个字。0 不是失败，也不抛出。 */
+  if (status == 0L) {
+    return memory::load64(remainderByte * 8L + 64L);
+  }
+  /* (5) -22 是已有的 Argument，号码 87。不把 -22 交出去。不另加号码。
+     失败时不读剩余时间。 */
+  if (status == -22L) {
+    throw fail.of(obr::doze::Status::Argument);
+  }
+  /* (6) -11 是已有的 Again，号码 88。88 不是 -1。不把 -11 交出去。不另加号码。
+     失败时不读剩余时间。 */
+  if (status == -11L) {
+    throw fail.of(obr::doze::Status::Again);
+  }
+  /* (7) 其余每一个交回都是已有的 Denied，号码 -1。7 和 -14 走这里。不是 0 的正数也走这里。
+     7 作为系统调用返回时不是剩余时间。失败时不读剩余时间。原来的号码不交出去。不另加号码。 */
+  throw fail.of(obr::doze::Status::Denied);
+}

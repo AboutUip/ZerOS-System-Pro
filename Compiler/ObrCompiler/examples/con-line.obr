@@ -1,17 +1,17 @@
 /* 开发者读控制台下一行的正例。
    服务侧喂入的是 hello 加换行，交回的正文是 hello。
    再读一次没有更多输入，try 接住 End。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写换行字节。读出的正文是字符串。
    沙盒里要和 con-host.obr 一起编，由那份替身扮演服务 91。
    编译（沙盒）：
-   obrc examples/con-line.obr examples/con-host.obr lib/obr.in.obr lib/obr.text.obr
+   obrc examples/con-line.obr examples/con-host.obr lib/obr/term/in.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory
-   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
-   obrc examples/con-line.obr lib/obr.in.obr lib/obr.proc.obr lib/obr.text.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/con-line.obr lib/obr/term/in.obr lib/obr/proc/proc.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.in;
+import obr.term.in;
 
 deRfun main(): int {
   try {

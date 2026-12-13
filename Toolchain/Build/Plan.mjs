@@ -14,15 +14,15 @@ export function paths(repoRoot) {
     lib: path.join(compiler, "lib"),
     memory: path.join(product, "Hardware", "Memory"),
     board: path.join(product, "Hardware", "Motherboard"),
+    display: path.join(repoRoot, "Driver", "Display"),
     nic: path.join(repoRoot, "Driver", "Nic"),
     time: path.join(repoRoot, "Driver", "Time"),
   };
 }
 
 export function kernelTarget(repoRoot) {
-  /* 旧内核已封存在 ZerOS-PRO/Kernel-20261209.zip。默认目标改走现在的 Kernel，
-     产物仍是 start.p2a，不写冻结的 kernel/start。 */
-  const target = p2aKernelTarget(repoRoot);
+  /* 默认目标就是现在的 Kernel，产物写到 kernel/start。 */
+  const target = kernelSources(repoRoot);
   target.id = "kernel";
   /* 已经写好的五份 DMA 窗口口，紧挨着软件槽表 zdma.obr。
      已经写好的六份 IOMMU 窗口口，紧挨着软件域表 ziommu.obr。
@@ -58,20 +58,30 @@ export function kernelTarget(repoRoot) {
   return target;
 }
 
-export function p2aKernelTarget(repoRoot) {
+export function kernelSources(repoRoot) {
   const p = paths(repoRoot);
   const kernel = path.join(p.product, "Kernel");
   return {
-    id: "kernel2",
+    id: "kernel",
     sources: [
       path.join(kernel, "Init", "start.obr"),
+      path.join(kernel, "Init", "handoff.obr"),
+      path.join(kernel, "Init", "bootlog.obr"),
+      path.join(kernel, "Test", "bootcheck.obr"),
+      path.join(kernel, "Sys", "dispatch.obr"),
+      path.join(kernel, "Proc", "terminals.obr"),
+      path.join(kernel, "Exec", "spawn.obr"),
+      path.join(kernel, "Sched", "park.obr"),
       path.join(kernel, "Arch", "trap.obr"),
       path.join(kernel, "Sys", "session.obr"),
       path.join(kernel, "Sys", "auth.obr"),
+      path.join(kernel, "Sys", "account.obr"),
       path.join(kernel, "Sys", "syscall.obr"),
       path.join(kernel, "Sys", "user.obr"),
       path.join(kernel, "Sys", "audit.obr"),
       path.join(kernel, "Mm", "vm.obr"),
+      path.join(kernel, "Mm", "pages.obr"),
+      path.join(kernel, "Mm", "charge.obr"),
       path.join(kernel, "Obj", "lock.obr"),
       path.join(kernel, "Obj", "slockdep.obr"),
       path.join(kernel, "Proc", "proc.obr"),
@@ -95,6 +105,10 @@ export function p2aKernelTarget(repoRoot) {
       path.join(kernel, "Drv", "zdma.obr"),
       path.join(kernel, "Drv", "ziommu.obr"),
       path.join(kernel, "Drv", "nic.obr"),
+      path.join(p.nic, "niccore.obr"),
+      path.join(kernel, "Drv", "nicguest.obr"),
+      path.join(kernel, "Drv", "shellbridge.obr"),
+      path.join(kernel, "Drv", "shellcap.obr"),
       path.join(kernel, "Drv", "gpu.obr"),
       path.join(kernel, "Fs", "vfs.obr"),
       path.join(kernel, "Fs", "vfs", "Node.obr"),
@@ -103,14 +117,27 @@ export function p2aKernelTarget(repoRoot) {
       path.join(kernel, "Fs", "vfs", "Init.obr"),
       path.join(kernel, "Fs", "ptty.obr"),
       path.join(kernel, "Fs", "fd.obr"),
+      path.join(kernel, "Fs", "nasfd.obr"),
+      path.join(kernel, "Fs", "opens.obr"),
+      path.join(kernel, "Sys", "sysshow.obr"),
+      path.join(kernel, "Sys", "crashlog.obr"),
+      path.join(kernel, "Fs", "pipe.obr"),
       path.join(kernel, "Fs", "conscroll.obr"),
+      path.join(kernel, "Fs", "termface.obr"),
+      path.join(kernel, "Fs", "termtheme.obr"),
+      path.join(p.display, "monocell.obr"),
       path.join(kernel, "Fs", "console.obr"),
+      path.join(kernel, "Fs", "keyboard.obr"),
+      path.join(kernel, "Fs", "vfs", "GuestDir.obr"),
+      path.join(kernel, "Fs", "vfs", "GuestStat.obr"),
       path.join(kernel, "Fs", "conline.obr"),
       path.join(kernel, "Shell", "shell.obr"),
       path.join(kernel, "Exec", "loader.obr"),
+      path.join(kernel, "Exec", "dynbind.obr"),
+      path.join(kernel, "Exec", "guestsvc.obr"),
       path.join(kernel, "Test", "bench.obr"),
-      path.join(p.lib, "obr.text.obr"),
-      path.join(p.lib, "obr.nas.obr"),
+      path.join(p.lib, "obr", "text", "text.obr"),
+      path.join(p.lib, "obr", "sys", "nas.obr"),
     ],
     includes: [
       path.join(kernel, "Init"),
@@ -126,352 +153,17 @@ export function p2aKernelTarget(repoRoot) {
       path.join(kernel, "Test"),
       path.join(kernel, "Shell"),
       path.join(kernel, "Lib"),
+      path.join(p.product, "Hardware"),
+      p.display,
       p.memory,
       p.board,
       p.lib,
     ],
     linkFlags: ["-slot", "2"],
-    output: path.join(p.root, "kernel", "start.p2a"),
+    output: path.join(p.root, "kernel", "start"),
   };
 }
 
-export function p2b1KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2aKernelTarget(repoRoot);
-  const start = path.join(p.product, "Kernel", "Init", "start.obr");
-  const spike = path.join(p.product, "Kernel", "Init", "start.p2b1.obr");
-  const bench = path.join(p.product, "Kernel", "Test", "bench.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b1",
-    sources: base.sources.filter((file) => file !== bench).map((file) => (file === start ? spike : file)),
-    output: path.join(p.root, "kernel", "start.p2b1"),
-  };
-}
-
-export function p2b2KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b1KernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b1.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b2.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b2",
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b2"),
-  };
-}
-
-export function p2b2bKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2KernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b2b.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b2b",
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b2b"),
-  };
-}
-
-export function p2b2cKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2bKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2b.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b2c.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b2c",
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b2c"),
-  };
-}
-
-export function p2b2dKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2bKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2b.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b2d",
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b2d"),
-  };
-}
-
-export function p2b8Ap1KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.ap1.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-ap1",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.ap1"),
-  };
-}
-
-export function p2b8KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.obr");
-  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file === userOld ? userNew : file)),
-    output: path.join(p.root, "kernel", "start.p2b8"),
-  };
-}
-
-export function p2b8ShellKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.shell.obr");
-  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-shell",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file === userOld ? userNew : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.shell"),
-  };
-}
-
-export function p2b8Shell4KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.shell4.obr");
-  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-shell4",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file === userOld ? userNew : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.shell4"),
-  };
-}
-
-/* P2b-AFF test kernel: minimal 7-user-core boot + thread affinity selftest +
-   real user afftest on core5. Drivers/NIC/GPU/ZIRQ/shell are excluded. */
-export function p2b8AffKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const kernel = path.join(p.product, "Kernel");
-  return {
-    ...base,
-    id: "kernel2-p2b8-aff",
-    linkFlags: ["-slot", "0"],
-    sources: [
-      path.join(kernel, "Init", "start.p2b8.aff.obr"),
-      path.join(kernel, "Arch", "trap.obr"),
-      path.join(kernel, "Sys", "session.obr"),
-      path.join(kernel, "Sys", "auth.obr"),
-      path.join(kernel, "Sys", "syscall.obr"),
-      path.join(kernel, "Sys", "user.p2b8.obr"),
-      path.join(kernel, "Sys", "audit.obr"),
-      path.join(kernel, "Mm", "vm.obr"),
-      path.join(kernel, "Obj", "lock.obr"),
-      path.join(kernel, "Obj", "slockdep.obr"),
-      path.join(kernel, "Proc", "proc.obr"),
-      path.join(kernel, "Sched", "sched.obr"),
-      path.join(kernel, "Sched", "swaitq.obr"),
-      path.join(kernel, "Sched", "rt.obr"),
-      path.join(kernel, "Sched", "cpu.obr"),
-      path.join(kernel, "Drv", "rng.obr"),
-      path.join(kernel, "Fs", "vfs.obr"),
-      path.join(kernel, "Fs", "vfs", "Node.obr"),
-      path.join(kernel, "Fs", "vfs", "Path.obr"),
-      path.join(kernel, "Fs", "vfs", "Perm.obr"),
-      path.join(kernel, "Fs", "vfs", "Init.obr"),
-      path.join(kernel, "Fs", "ptty.obr"),
-      path.join(kernel, "Fs", "fd.obr"),
-      path.join(kernel, "Fs", "conscroll.obr"),
-      path.join(kernel, "Fs", "console.obr"),
-      path.join(kernel, "Exec", "loader.obr"),
-      path.join(kernel, "Test", "affinity.obr"),
-      path.join(p.lib, "obr.text.obr"),
-      path.join(p.lib, "obr.nas.obr"),
-    ],
-    output: path.join(p.root, "kernel", "start.p2b8.aff"),
-  };
-}
-
-/* Product AFF variant: shell4 minus NIC/GPU/ZBAR/ZDMA/ZIOMMU (AFF does not
-   need those seats); keeps ZIRQ/AP, shell, VFS/fd/console and the affinity ABI. */
-export function p2b8AffProdKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b8Shell4KernelTarget(repoRoot);
-  const kernel = path.join(p.product, "Kernel");
-  const shellStart = path.join(kernel, "Init", "start.p2b8.shell4.obr");
-  const next = path.join(kernel, "Init", "start.p2b8.affprod.obr");
-  const drop = new Set([
-    path.join(kernel, "Drv", "nic.obr"),
-    path.join(kernel, "Drv", "gpu.obr"),
-    path.join(kernel, "Drv", "zbar.obr"),
-    path.join(kernel, "Drv", "zdma.obr"),
-    path.join(kernel, "Drv", "ziommu.obr"),
-  ]);
-  return {
-    ...base,
-    id: "kernel2-p2b8-affprod",
-    sources: base.sources
-      .filter((file) => !drop.has(file))
-      .map((file) => (file === shellStart ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.affprod"),
-  };
-}
-
-export function p2b8Irq4KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.irq4.obr");
-  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-irq4",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file === userOld ? userNew : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.irq4"),
-  };
-}
-
-export function p2b8SoloKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.solo.obr");
-  const userOld = path.join(p.product, "Kernel", "Sys", "user.obr");
-  const userNew = path.join(p.product, "Kernel", "Sys", "user.p2b8.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-solo",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file === userOld ? userNew : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.solo"),
-  };
-}
-
-export function p2b8IrqKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.irq.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-irq",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.irq"),
-  };
-}
-
-export function p2b8IpiKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.ipi.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-ipi",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.ipi"),
-  };
-}
-
-export function p2b8SmpKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.smp.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-smp",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.smp"),
-  };
-}
-
-export function p2b8Core0KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.core0.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-core0",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.core0"),
-  };
-}
-
-export function p2b2dSlot0KernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  return {
-    ...base,
-    id: "kernel2-p2b2d-slot0",
-    linkFlags: ["-slot", "0"],
-    output: path.join(p.root, "kernel", "start.p2b2d.slot0"),
-  };
-}
-
-export function p2b8ScaffoldKernelTarget(repoRoot) {
-  const p = paths(repoRoot);
-  const base = p2b2dKernelTarget(repoRoot);
-  const previous = path.join(p.product, "Kernel", "Init", "start.p2b2d.obr");
-  const next = path.join(p.product, "Kernel", "Init", "start.p2b8.scaffold.obr");
-  return {
-    ...base,
-    id: "kernel2-p2b8-scaffold",
-    linkFlags: ["-slot", "0"],
-    sources: base.sources.map((file) => (file === previous ? next : file)),
-    output: path.join(p.root, "kernel", "start.p2b8.scaffold"),
-  };
-}
-
-function walkFiles(dir, out) {
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    const full = path.resolve(dir, entry.name);
-    if (entry.isDirectory()) walkFiles(full, out);
-    else if (entry.isFile()) out.push(full);
-  }
-}
-
-function includeDirs(dir) {
-  const dirs = [];
-  function visit(current) {
-    dirs.push(current);
-    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-      if (entry.isDirectory()) visit(path.resolve(current, entry.name));
-    }
-  }
-  visit(dir);
-  return dirs;
-}
-
-function hasMain(file) {
-  return fs.readFileSync(file, "utf8").includes("deRfun main");
-}
-
-/* `build-guest` 的目标图。默认全量入口仍按原顺序调用 obrc；显式
-   --jobs/--incremental/--dry-run 时才使用这里的记录。 */
 export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   const p = paths(repoRoot);
   const kernel = path.join(p.product, "Kernel");
@@ -505,18 +197,28 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     { compilePrefix: debugMaps ? ["-debug"] : [], meta: { debug: debugMaps } },
   );
 
-  const proc = path.join(p.lib, "obr.proc.obr");
-  const text = path.join(p.lib, "obr.text.obr");
-  const base = path.join(p.lib, "obr.base.obr");
+  const proc = path.join(p.lib, "obr", "proc", "proc.obr");
+  const text = path.join(p.lib, "obr", "text", "text.obr");
+  const base = path.join(p.lib, "obr", "text", "base.obr");
 
   make("kernel/init", [path.join(p.product, "System/Init/init.obr"), proc, text], path.join(p.root, "kernel/init"), userIncludeDirs, ["-pie", "-slot", "0"]);
   make("os/session", [path.join(p.product, "System/Session/session.obr"), proc, text], path.join(p.root, "os/session"), userIncludeDirs, ["-pie", "-slot", "0"]);
   make("os/display", [path.join(p.product, "System/Display/display.obr"), proc], path.join(p.root, "os/display"), userIncludeDirs, ["-pie", "-slot", "0"]);
-  make("kernel/idle", [path.join(kernel, "Idle/idle.obr")], path.join(p.root, "kernel/idle"), userIncludeDirs, ["-pie", "-slot", "0"]);
-  make("kernel/drv/pulse", [path.join(kernel, "Drv/pulse.obr")], path.join(p.root, "kernel/drv/pulse"), userIncludeDirs, ["-pie", "-slot", "0"]);
+  const idle = path.join(kernel, "Idle/idle.obr");
+  if (fs.existsSync(idle)) {
+    make("kernel/idle", [idle], path.join(p.root, "kernel/idle"), userIncludeDirs, ["-pie", "-slot", "0"]);
+  }
+  const pulse = path.join(kernel, "Drv/pulse.obr");
+  if (fs.existsSync(pulse)) {
+    make("kernel/drv/pulse", [pulse], path.join(p.root, "kernel/drv/pulse"), userIncludeDirs, ["-pie", "-slot", "0"]);
+  }
 
   const appRoot = path.join(p.product, "Resource/App");
-  const guestLibs = ["obr.line.obr", "obr.path.obr", "obr.oct.obr"].map((name) => path.join(p.lib, name));
+  const guestLibs = [
+    path.join(p.lib, "obr", "text", "line.obr"),
+    path.join(p.lib, "obr", "fs", "path.obr"),
+    path.join(p.lib, "obr", "sys", "oct.obr"),
+  ];
   for (const entry of fs.readdirSync(appRoot, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
     const dir = path.join(appRoot, entry.name);
@@ -538,7 +240,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     const appText = bodies.map((full) => fs.readFileSync(full, "utf8")).join("\n");
     const appExtras = [];
     if (appText.includes("import net")) appExtras.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
-    if (appText.includes("import obr.print")) appExtras.push(path.join(p.lib, "obr.print.obr"));
+    if (appText.includes("import obr.sys.print")) appExtras.push(path.join(p.lib, "obr", "sys", "print.obr"));
     if (mainFile !== null) {
       const guest = entry.name === "sh" ? path.join(p.root, "os/sh") : path.join(p.root, "app", entry.name);
       const debug = debugMaps && entry.name === "sh";
@@ -556,7 +258,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
         `${entry.name}/check/${index}`,
         [full, ...extras, ...appExtras, ...guestLibs],
         "",
-        [...appIncludes, p.memory, p.lib],
+        [...appIncludes, ...userIncludeDirs, path.join(p.product, "Resource/User")],
         [],
         { meta: { temporary: true, outputName: path.basename(full, ".obr") } },
       );
@@ -564,11 +266,11 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   }
 
   const sharedLibs = [
-    ["lib/obr.print", [path.join(p.lib, "obr.print.obr"), proc], sharedIncludeDirs],
-    ["lib/obr.oct", [path.join(p.lib, "obr.oct.obr")], sharedIncludeDirs],
-    ["lib/obr.path", [path.join(p.lib, "obr.path.obr")], sharedIncludeDirs],
-    ["lib/obr.line", [path.join(p.lib, "obr.line.obr")], sharedIncludeDirs],
-    ["lib/obr.io", [path.join(p.lib, "obr.io.obr"), path.join(p.lib, "obr.print.obr"), proc, path.join(p.lib, "obr.oct.obr"), text], sharedIncludeDirs],
+    ["lib/obr.sys.print", [path.join(p.lib, "obr", "sys", "print.obr"), proc], sharedIncludeDirs],
+    ["lib/obr.sys.oct", [path.join(p.lib, "obr", "sys", "oct.obr")], sharedIncludeDirs],
+    ["lib/obr.fs.path", [path.join(p.lib, "obr", "fs", "path.obr")], sharedIncludeDirs],
+    ["lib/obr.text.line", [path.join(p.lib, "obr", "text", "line.obr")], sharedIncludeDirs],
+    ["lib/obr.sys.io", [path.join(p.lib, "obr", "sys", "io.obr"), path.join(p.lib, "obr", "sys", "print.obr"), proc, path.join(p.lib, "obr", "sys", "oct.obr"), text], sharedIncludeDirs],
     ["lib/nic", [path.join(p.nic, "niclib.obr")], [p.nic, p.memory, p.board]],
     ["lib/time", [path.join(p.time, "time.obr"), proc], [p.time, p.memory, p.board, p.lib]],
   ];
@@ -597,17 +299,17 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
   }
 
   const bin = path.join(p.product, "Resource/Bin");
-  const arg = path.join(bin, "arg.obr");
-  for (const name of fs.readdirSync(bin).filter((item) => item.endsWith(".obr") && item !== "arg.obr")) {
+  const binIncludes = [...userIncludeDirs, path.join(p.product, "Resource/User")];
+  for (const name of fs.readdirSync(bin).filter((item) => item.endsWith(".obr"))) {
     const file = path.join(bin, name);
     const source = fs.readFileSync(file, "utf8");
     if (!source.includes("deRfun main")) continue;
     const extra = [];
-    if (source.includes("import obr.text")) extra.push(text);
-    if (source.includes("import obr.base")) extra.push(base);
-    if (source.includes("import obr.fmt")) extra.push(path.join(p.lib, "obr.fmt.obr"), text);
+    if (source.includes("import obr.text.text")) extra.push(text);
+    if (source.includes("import obr.text.base")) extra.push(base);
+    if (source.includes("import obr.text.fmt")) extra.push(path.join(p.lib, "obr", "text", "fmt.obr"), text);
     if (source.includes("import net")) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
-    if (source.includes("import obr.print")) extra.push(path.join(p.lib, "obr.print.obr"));
+    if (source.includes("import obr.sys.print")) extra.push(path.join(p.lib, "obr", "sys", "print.obr"));
     const binlib = path.join(bin, "lib", "binutil.obr");
     if (source.includes("import binutil") || source.includes("import terminfo") || source.includes("import sccslib") || source.includes("import nqslib")) extra.push(binlib);
     if (source.includes("import terminfo")) extra.push(path.join(bin, "lib", "terminfo.obr"));
@@ -615,7 +317,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import editlib")) extra.push(path.join(bin, "lib", "editlib.obr"));
     if (source.includes("import screen")) extra.push(path.join(bin, "lib", "screen.obr"));
     if (source.includes("import sccslib")) extra.push(path.join(bin, "lib", "sccslib.obr"));
-    make(`bin/${name.slice(0, -4)}`, [file, arg, proc, ...new Set(extra)], path.join(p.root, "bin", name.slice(0, -4)), [...userIncludeDirs, bin, path.join(bin, "lib")], ["-pie", "-slot", "0"]);
+    make(`bin/${name.slice(0, -4)}`, [file, proc, ...new Set(extra)], path.join(p.root, "bin", name.slice(0, -4)), [...binIncludes, bin, path.join(bin, "lib")], ["-pie", "-slot", "0"]);
   }
 
   return targets;

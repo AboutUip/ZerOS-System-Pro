@@ -1,261 +1,440 @@
-/* realpath。形式是 realpath 路径...。
-   没有可用的短选项。-m、-e、-q 以及其它字母都写 realpath: invalid option。
-   -- 结束选项。单独一个 - 是名为 - 的路径。
-   选项写在路径前面。第一个不是选项的参数结束选项，后面再出现的 -m 是路径名。
-   没有操作数时写 realpath: missing operand。
-   没有符号链接。绝对路径从 / 起。相对路径先接上 getcwd 的绝对路径。
-   连续斜杠收成一条。分量 . 丢掉。分量 .. 删掉上一段。再往上的 .. 停在 /。
-   末尾斜杠是空分量，丢掉。折叠先做完，然后只对收好的整条路径 stat 一次。
-   这一次 stat 成功，最后一段就存在。成功时把这条绝对路径和换行写到描述符 1。
-   stat 失败写 realpath: 原来的路径: No such file or directory，再继续后面的路径。
-   空路径同样写这一句。操作数或收好的结果超过 8192 个八位组，写 File name too long。
-   getcwd 失败或不是绝对路径时，相对路径写 cannot get current directory，绝对路径继续。
-   有失败则最终退出 1，全部成功退出 0。诊断在描述符 2，每条以换行结束。 */
+/* realpath。把路径收成绝对路径。
+   用法：realpath [-e|-m] [-q] [-s] [--relative-to dir] [--relative-base dir] [-h] [--help] [--] path...
+   一项一个参数。不把短旗标粘成一串，不认 --name=value。值是下一项。下标 0 是程序名。
+   单独一个 - 是名为 - 的路径。第一个不是旗标的参数结束旗标。-- 之后都是路径。
+   -h 与 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写到标准错误：realpath: invalid option，然后退出 1。
+   没有路径：realpath: missing operand。
+   绝对路径从 / 起。相对路径接上当前目录。连续斜杠收成一条。. 丢掉，.. 删上一段，再往上停在 /。
+   末尾斜杠丢掉。空路径报 No such file or directory。
+   操作数或结果超过 8192 个 UTF-8 八位组，报 File name too long。
+   当前目录读不到时，相对路径报 cannot get current directory，绝对路径照常。
+   缺省只对收好的整条路径查看一次。成功写出绝对路径和换行。查看失败报原来的路径不存在，然后继续。
+   有失败则退出 1。
+   新旗标：-m 不查看，路径可以不存在。-e 从结果往上每一层都要在。-q 不写路径诊断，退出状态仍是 1。
+   -s 接受。--relative-to 把结果收成相对路径。--relative-base 只在结果位于该目录下时才收成相对路径。
+   库做不到、这里不假装：
+   没有 readlink，不能做物理展开，所以没有 -P。-s 是唯一的解析方式。
+   obr.fs.place 和 obr.fs.piece 的上限是 512 个八位组，装不下原来的 8192。
+   折叠和相对路径在这条命令里用字符串完成，不调用 place::full。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.env.args;
+import obr.env.cwd;
+import obr.text.text;
+import obr.text.lead;
+import obr.fs.item;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-/* 八位组先搬进读写区再 write。一次最多 4096。文件偏移往后累加。 */
-deRfun writeFd(long home, long fd, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int n = total - at;
+    if (n > 512) {
+      n = 512;
     }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
+    string piece = text.sub(at, n);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
     }
-    obr::proc::write(home, fd, offset, chunk);
-    offset = offset + chunk;
+    at = at + n;
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: realpath [-e|-m] [-q] [-s] [--relative-to dir] [--relative-base dir] [-h] [--help] [--] path...\n");
+  return stop(home, 0L);
+}
+
+deRfun badOpt(long home): int {
+  err(home, "realpath: invalid option\n");
+  return stop(home, 1L);
+}
+
+deRfun needArg(long home): int {
+  err(home, "realpath: option requires an argument\n");
+  return stop(home, 1L);
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return "";
+    }
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  return "";
+}
+
+deRfun pushComp(list[string] parts, string comp): void {
+  if (comp == "" || comp == ".") {
+    return;
+  }
+  if (comp == "..") {
+    if (length(parts) > 0) {
+      parts.pop();
+    }
+    return;
+  }
+  parts.push(comp);
+}
+
+deRfun splitPush(list[string] parts, string text): void {
+  int n = length(text);
+  int i = 0;
+  int start = 0;
+  while (i <= n) {
+    long brk = 0L;
+    if (i == n) {
+      brk = 1L;
+    } else if (text.sub(i, 1) == "/") {
+      brk = 1L;
+    }
+    if (brk == 1L) {
+      int len = i - start;
+      string comp = "";
+      if (len > 0) {
+        comp = text.sub(start, len);
+      }
+      pushComp(parts, comp);
+      start = i + 1;
+    }
+    i = i + 1;
   }
 }
 
-deRfun writeLine(long home, long addr, long count): void {
-  writeFd(home, 1L, addr, count);
-  memory::storeOctet(10L, obr::proc::bytes(home));
-  obr::proc::write(home, 1L, count, 1L);
+deRfun joinAbs(list[string] parts): string {
+  int n = length(parts);
+  if (n == 0) {
+    return "/";
+  }
+  string out = "";
+  int i = 0;
+  while (i < n) {
+    out = out + "/" + parts[i];
+    i = i + 1;
+  }
+  return out;
 }
 
-deRfun showFail(long home, long addr, long count, string tail): void {
-  writeErr(home, "realpath: ");
-  writeFd(home, 2L, addr, count);
-  writeErr(home, tail);
-}
-
-/* 长度字在路径起点，八位组从 +64 起、隔 8 位。 */
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-/* getcwd 把绝对路径放在读写区，长度在 +256。马上抄走，后面的读写会盖住这一段。 */
-deRfun readCwd(long home, long dest): long {
-  if (obr::proc::getcwd(home) != 0L) {
-    return -1L;
-  }
-  long count = obr::proc::slot(home, 256L);
-  if (count < 1L || count > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(obr::proc::bytes(home), dest, count);
-  return count;
-}
-
-/* 结果已经以 / 开头时不再加斜杠。装不下 8192 个八位组就返回 -1。 */
-deRfun appendComp(long out, long outLen, long from, long comp): long {
-  long extra = comp;
-  long slash = 0L;
-  if (outLen < 1L || u8(out + (outLen - 1L) * 8L) != 47L) {
-    slash = 1L;
-    extra = extra + 1L;
-  }
-  if (outLen + extra > 8192L) {
-    return -1L;
-  }
-  if (slash == 1L) {
-    memory::storeOctet(47L, out + outLen * 8L);
-    outLen = outLen + 1L;
-  }
-  obr::oct::copy(from, out + outLen * 8L, comp);
-  return outLen + comp;
-}
-
-/* 删掉最后一段。根目录 / 不再往上。 */
-deRfun popComp(long out, long outLen): long {
-  if (outLen < 2L) {
-    return outLen;
-  }
-  long at = outLen - 1L;
-  while (at > 0L && u8(out + at * 8L) != 47L) {
-    at = at - 1L;
-  }
-  if (at < 1L) {
-    return 1L;
-  }
-  return at;
-}
-
-/* 收成绝对路径。点是 46，斜杠是 47。成功返回八位组数，太长返回 -1。 */
-deRfun canon(long cwd, long cwdLen, long path, long pathLen, long out): long {
-  long outLen = 0L;
+/* 成功时 *kind 为 0，结果在返回值。太长时 *kind 为 1。当前目录不能用时 *kind 为 2。 */
+deRfun canon(string cwd, long cwdOk, string path, long* kind): string {
+  *kind = 0L;
   long absolute = 0L;
-  if (pathLen > 0L && u8(path) == 47L) {
+  if (length(path) > 0 && path[0] == '/') {
     absolute = 1L;
   }
-  if (absolute == 1L) {
-    memory::storeOctet(47L, out);
-    outLen = 1L;
-  } else {
-    if (cwdLen < 1L || cwdLen > 8192L || u8(cwd) != 47L) {
-      return -1L;
-    }
-    obr::oct::copy(cwd, out, cwdLen);
-    outLen = cwdLen;
-    if (outLen > 1L && u8(out + (outLen - 1L) * 8L) == 47L) {
-      outLen = outLen - 1L;
-    }
+  if (absolute == 0L && cwdOk == 0L) {
+    *kind = 2L;
+    return "";
   }
-  long index = 0L;
-  while (index < pathLen) {
-    while (index < pathLen && u8(path + index * 8L) == 47L) {
-      index = index + 1L;
-    }
-    if (index < pathLen) {
-      long start = index;
-      while (index < pathLen && u8(path + index * 8L) != 47L) {
-        index = index + 1L;
-      }
-      long comp = index - start;
-      long kind = 0L;
-      if (comp == 1L && u8(path + start * 8L) == 46L) {
-        kind = 1L;
-      }
-      if (comp == 2L && u8(path + start * 8L) == 46L && u8(path + (start + 1L) * 8L) == 46L) {
-        kind = 2L;
-      }
-      if (kind == 2L) {
-        outLen = popComp(out, outLen);
-      } else if (kind == 0L) {
-        long next = appendComp(out, outLen, path + start * 8L, comp);
-        if (next < 0L) {
-          return -1L;
-        }
-        outLen = next;
-      }
-    }
-  }
-  if (outLen < 1L) {
-    memory::storeOctet(47L, out);
-    outLen = 1L;
-  }
-  return outLen;
-}
-
-deRfun resolveOne(long home, long cwd, long cwdLen, long out, long at, long len): long {
-  if (len < 1L) {
-    showFail(home, at, 0L, ": No such file or directory\n");
-    return 1L;
-  }
-  if (len > 8192L) {
-    showFail(home, at, len, ": File name too long\n");
-    return 1L;
-  }
-  long absolute = 0L;
-  if (u8(at) == 47L) {
-    absolute = 1L;
-  }
+  list[string] parts = new list[string]();
   if (absolute == 0L) {
-    if (cwdLen < 1L || u8(cwd) != 47L) {
-      showFail(home, at, len, ": cannot get current directory\n");
-      return 1L;
+    splitPush(parts, cwd);
+  }
+  splitPush(parts, path);
+  string out = joinAbs(parts);
+  long octets = obr::text::span(out);
+  if (octets < 0L || octets > 8192L) {
+    *kind = 1L;
+    return "";
+  }
+  return out;
+}
+
+deRfun parentOf(string path): string {
+  if (path == "/") {
+    return "/";
+  }
+  int end = length(path);
+  int start = end;
+  while (start > 0 && path.sub(start - 1, 1) != "/") {
+    start = start - 1;
+  }
+  if (start <= 1) {
+    return "/";
+  }
+  return path.sub(0, start - 1);
+}
+
+deRfun begins(string text, string prefix): long {
+  try {
+    obr::lead::rest(text, prefix);
+    return 1L;
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return 0L;
     }
   }
-  long outLen = canon(cwd, cwdLen, at, len, out);
-  if (outLen < 1L) {
-    showFail(home, at, len, ": File name too long\n");
-    return 1L;
-  }
-  plant(home, out, outLen);
-  if (obr::proc::stat(home) != 0L) {
-    showFail(home, at, len, ": No such file or directory\n");
-    return 1L;
-  }
-  writeLine(home, out, outLen);
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun under(string path, string base): long {
+  if (path == base) {
+    return 1L;
+  }
+  string prefix = base;
+  if (base != "/") {
+    prefix = base + "/";
+  }
+  return begins(path, prefix);
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
-      ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len == 1L) {
-      ended = 1L;
+deRfun restOf(string path, string prefix): string {
+  try {
+    return obr::lead::rest(path, prefix);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return "";
+    }
+  }
+  return "";
+}
+
+deRfun relativize(string path, string base): string {
+  if (path == base) {
+    return ".";
+  }
+  string ups = "";
+  string cursor = base;
+  long guard = 0L;
+  while (guard < 8192L) {
+    guard = guard + 1L;
+    if (path == cursor) {
+      if (ups == "") {
+        return ".";
+      }
+      return ups;
+    }
+    string prefix = cursor;
+    if (cursor != "/") {
+      prefix = cursor + "/";
+    }
+    if (begins(path, prefix) == 1L) {
+      string rest = restOf(path, prefix);
+      if (rest == "") {
+        if (ups == "") {
+          return ".";
+        }
+        return ups;
+      }
+      if (ups == "") {
+        return rest;
+      }
+      return ups + "/" + rest;
+    }
+    if (cursor == "/") {
+      return path;
+    }
+    if (ups == "") {
+      ups = "..";
     } else {
-      writeErr(home, "realpath: invalid option\n");
-      return finish(home, 1L);
+      ups = ups + "/..";
+    }
+    cursor = parentOf(cursor);
+  }
+  return path;
+}
+
+deRfun exists(string path): long {
+  try {
+    obr::item::look(path);
+    return 1L;
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return 0L;
+    }
+  }
+  return 0L;
+}
+
+deRfun existsAll(string path): long {
+  string cursor = path;
+  long guard = 0L;
+  while (guard < 8192L) {
+    guard = guard + 1L;
+    if (exists(cursor) == 0L) {
+      return 0L;
+    }
+    if (cursor == "/") {
+      return 1L;
+    }
+    cursor = parentOf(cursor);
+  }
+  return 0L;
+}
+
+deRfun complain(long home, long quiet, string path, string tail): void {
+  if (quiet == 1L) {
+    return;
+  }
+  err(home, "realpath: " + path + tail);
+}
+
+deRfun resolve(long home, string cwd, long cwdOk, string path, long mode, long quiet): long {
+  if (length(path) < 1) {
+    complain(home, quiet, path, ": No such file or directory\n");
+    return 1L;
+  }
+  long octets = obr::text::span(path);
+  if (octets < 0L || octets > 8192L) {
+    complain(home, quiet, path, ": File name too long\n");
+    return 1L;
+  }
+  long kind = 0L;
+  string full = canon(cwd, cwdOk, path, &kind);
+  if (kind == 2L) {
+    complain(home, quiet, path, ": cannot get current directory\n");
+    return 1L;
+  }
+  if (kind != 0L) {
+    complain(home, quiet, path, ": File name too long\n");
+    return 1L;
+  }
+  if (mode == 2L) {
+    if (existsAll(full) == 0L) {
+      complain(home, quiet, path, ": No such file or directory\n");
+      return 1L;
+    }
+  } else if (mode != 1L) {
+    if (exists(full) == 0L) {
+      complain(home, quiet, path, ": No such file or directory\n");
+      return 1L;
+    }
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  long ended = 0L;
+  long mode = 0L;
+  long quiet = 0L;
+  long haveTo = 0L;
+  long haveBase = 0L;
+  string relTo = "";
+  string relBase = "";
+  while (index < count && ended == 0L) {
+    string item = argAt(args, (long)index);
+    if (length(item) < 1 || item[0] != '-') {
+      ended = 1L;
+    } else if (item == "--") {
+      index = index + 1;
+      ended = 1L;
+    } else if (item == "-") {
+      ended = 1L;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-e") {
+      mode = 2L;
+      index = index + 1;
+    } else if (item == "-m") {
+      mode = 1L;
+      index = index + 1;
+    } else if (item == "-q") {
+      quiet = 1L;
+      index = index + 1;
+    } else if (item == "-s") {
+      index = index + 1;
+    } else if (item == "--relative-to" || item == "--relative-base") {
+      long which = 0L;
+      if (item == "--relative-base") {
+        which = 1L;
+      }
+      index = index + 1;
+      if (index >= count) {
+        return needArg(home);
+      }
+      string value = argAt(args, (long)index);
+      if (which == 1L) {
+        relBase = value;
+        haveBase = 1L;
+      } else {
+        relTo = value;
+        haveTo = 1L;
+      }
+      index = index + 1;
+    } else {
+      return badOpt(home);
     }
   }
   if (index >= count) {
-    writeErr(home, "realpath: missing operand\n");
-    return finish(home, 1L);
+    err(home, "realpath: missing operand\n");
+    return stop(home, 1L);
   }
-  /* 当前目录和结果各 8192 个八位组。分配单位是位，所以各是 65536。 */
-  long cwd = obr::proc::alloc(home, 65536L);
-  long out = obr::proc::alloc(home, 65536L);
-  if (cwd == 0L || out == 0L) {
-    writeErr(home, "realpath: out of memory\n");
-    return finish(home, 1L);
+  string cwd = "";
+  long cwdOk = 0L;
+  try {
+    cwd = obr::cwd::read();
+    if (length(cwd) > 0 && cwd[0] == '/') {
+      cwdOk = 1L;
+    }
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      cwdOk = 0L;
+    }
   }
-  long cwdLen = readCwd(home, cwd);
+  string toCanon = "";
+  string baseCanon = "";
+  if (haveTo == 1L || haveBase == 1L) {
+    string toRaw = relTo;
+    string baseRaw = relBase;
+    if (haveTo == 0L) {
+      toRaw = relBase;
+    }
+    if (haveBase == 0L) {
+      baseRaw = relTo;
+    }
+    if (resolve(home, cwd, cwdOk, toRaw, mode, quiet) != 0L) {
+      return stop(home, 1L);
+    }
+    if (resolve(home, cwd, cwdOk, baseRaw, mode, quiet) != 0L) {
+      return stop(home, 1L);
+    }
+    long kind = 0L;
+    toCanon = canon(cwd, cwdOk, toRaw, &kind);
+    kind = 0L;
+    baseCanon = canon(cwd, cwdOk, baseRaw, &kind);
+  }
   long failed = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (resolveOne(home, cwd, cwdLen, out, at, len) != 0L) {
+    string path = argAt(args, (long)index);
+    if (resolve(home, cwd, cwdOk, path, mode, quiet) != 0L) {
       failed = 1L;
+    } else {
+      long kind = 0L;
+      string full = canon(cwd, cwdOk, path, &kind);
+      string shown = full;
+      if (haveTo == 1L || haveBase == 1L) {
+        if (under(full, baseCanon) == 1L) {
+          shown = relativize(full, toCanon);
+        }
+      }
+      obr::print::text(home, shown + "\n");
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  long code = 0L;
   if (failed == 1L) {
-    code = 1L;
+    return stop(home, 1L);
   }
-  return finish(home, code);
+  return stop(home, 0L);
 }

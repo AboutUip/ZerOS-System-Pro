@@ -627,8 +627,8 @@ export namespace ZerOS {
       }
 
       /**
-       * 监督核划定另一颗核心之后，那颗核心不能再碰显卡。
-       * 运算仍然留下结果。卸下之后交还监督核，避免这颗核心一直停在客核心。
+       * 监督核划定另一颗核心之后，那颗核心不能再 compose。
+       * gpu.accel 与 gpu.present 另有放行。运算仍然留下结果。卸下之后交还监督核。
        */
       async function checkGuestPrivilege(): Promise<void> {
         if (declaredCount() < 2) {
@@ -801,28 +801,36 @@ export namespace ZerOS {
         return cleanupErrors;
       }
 
-      export async function runCpuRegisterCheck(): Promise<void> {
+      /** 会安装、丢弃客程序并故意制造失败的完整回归。外部直接调用仍默认执行整套。 */
+      async function runImageRegression(): Promise<void> {
+        await runNativeCoreCheck();
+        await runUtf8GuestCheck();
+        await runLinearMapCheck();
+        await checkProgramBinary();
+        await checkInstall();
+        await checkSlice();
+        await checkDwell();
+        await checkBound();
+        await checkAttach();
+        await checkPieInstall();
+        await checkGuestPrivilege();
+        await checkMap();
+        await runLocalStraightCheck();
+        await runUserFaultCheck();
+        await runSyscallResumeCheck();
+        await runContextSlotCheck();
+        await runFaultDeliveryCheck();
+        await runFaultFrameCheck();
+      }
+
+      /** 日常冷启动核实真实寄存器、访存、浮点、比较与清理，诊断启动还执行映像回归。 */
+      export async function runCpuRegisterCheck(diagnostics = true): Promise<void> {
         let failure: unknown = null;
         let cleanupErrors: string[] = [];
         try {
-          await runNativeCoreCheck();
-          await runUtf8GuestCheck();
-          await runLinearMapCheck();
-          await checkProgramBinary();
-          await checkInstall();
-          await checkSlice();
-          await checkDwell();
-          await checkBound();
-          await checkAttach();
-          await checkPieInstall();
-          await checkGuestPrivilege();
-          await checkMap();
-          await runLocalStraightCheck();
-          await runUserFaultCheck();
-          await runSyscallResumeCheck();
-          await runContextSlotCheck();
-          await runFaultDeliveryCheck();
-          await runFaultFrameCheck();
+          if (diagnostics) {
+            await runImageRegression();
+          }
           schedule(0);
           const placedLeft = await place(0, 0, 1n);
           const placedRight = await place(0, 1, 2n);
@@ -889,7 +897,7 @@ export namespace ZerOS {
         }
         if (failure !== null) {
           if (cleanupErrors.length === 0) {
-            throw failure;
+            throw failure instanceof Error ? failure : new Error(selfCheckErrorText(failure), { cause: failure });
           }
           throw new Error(`${selfCheckErrorText(failure)}; cleanup failed: ${cleanupErrors.join("; ")}`, { cause: failure });
         }

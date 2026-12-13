@@ -1,0 +1,62 @@
+{
+  "name": "objective-r-file-support",
+  "publisher": "kitepromiss",
+  "displayName": "Obr Language Tools · ZerOS",
+  "description": "Obr / ModuleR / ZAP：按导入加载、作用域补全、悬浮文档、参数提示、定义跳转与 obrc 诊断。",
+  "version": "1.0.0",
+  "license": "AGPL-3.0-only",
+  "engines": { "vscode": "^1.85.0" },
+  "categories": ["Programming Languages", "Snippets"],
+  "main": "./src/extension.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "bench": "node test/bench.js",
+    "package": "node pack.mjs"
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "受限模式只提供语言服务，不运行 obrc。",
+      "restrictedConfigurations": ["objectiveR.compiler.path", "objectiveR.includePaths"]
+    },
+    "virtualWorkspaces": { "supported": false }
+  },
+  "contributes": {
+    "iconThemes": [{ "id": "objective-r-icons", "label": "Obr Language Tools Icons", "path": "./theme.json" }],
+    "languages": [
+      { "id": "objective-r-obr", "extensions": [".obr"], "aliases": ["Obr", "ObjectiveR Obr"], "configuration": "./language.json", "icon": { "light": "./icons/obr.svg", "dark": "./icons/obr.svg" } },
+      { "id": "objective-r-mr", "extensions": [".mr"], "aliases": ["ModuleR", "ObjectiveR ModuleR"], "configuration": "./language.json", "icon": { "light": "./icons/mr.svg", "dark": "./icons/mr.svg" } },
+      { "id": "zap", "extensions": [".zap"], "aliases": ["ZAP"], "icon": { "light": "./icons/zap.svg", "dark": "./icons/zap.svg" } },
+      { "id": "zap-binary", "aliases": ["ZAP Image"], "icon": { "light": "./icons/zap.svg", "dark": "./icons/zap.svg" } }
+    ],
+    "grammars": [
+      { "language": "objective-r-obr", "scopeName": "source.obr", "path": "./syntaxes/obr.tmLanguage.json" },
+      { "language": "objective-r-mr", "scopeName": "source.module-r", "path": "./syntaxes/mr.tmLanguage.json" },
+      { "language": "zap", "scopeName": "source.zap", "path": "./syntaxes/zap.tmLanguage.json" }
+    ],
+    "commands": [
+      { "command": "objectiveR.checkCurrentFile", "title": "Obr: 检查当前文件" },
+      { "command": "objectiveR.reloadModules", "title": "Obr: 刷新模块目录" },
+      { "command": "objectiveR.showOutput", "title": "Obr: 查看语言服务日志" },
+      { "command": "objectiveR.openZapBinary", "title": "Obr: 查看程序映像" }
+    ],
+    "menus": {
+      "explorer/context": [
+        { "command": "objectiveR.openZapBinary", "when": "resourceScheme == file && resourceExtname =~ /^(\\.(zlo|zla|zdll|lib))?$/", "group": "navigation@20" }
+      ]
+    },
+    "configuration": {
+      "title": "Obr Language Tools",
+      "properties": {
+        "objectiveR.completion.enable": { "type": "boolean", "default": true, "description": "提供当前作用域、成员与可见模块的补全。" },
+        "objectiveR.semanticHighlighting.enable": { "type": "boolean", "default": true, "description": "对视口内已识别的符号进行语义着色。" },
+        "objectiveR.diagnostics.enable": { "type": "boolean", "default": true, "description": "启用 Obr 诊断。" },
+        "objectiveR.diagnostics.structural": { "type": "boolean", "default": true, "description": "检查括号、字面量、注释和指令；不推测类型或链接关系。" },
+        "objectiveR.diagnostics.compiler": { "type": "boolean", "default": true, "description": "在受信任工作区保存 .obr 时运行 obrc -c -S。无可靠位置的消息只进入日志。" },
+        "objectiveR.diagnostics.delay": { "type": "number", "minimum": 50, "maximum": 3000, "default": 300, "description": "输入停止后刷新结构诊断的延迟（毫秒）。" },
+        "objectiveR.compiler.path": { "type": "string", "default": "", "description": "obrc 的绝对路径或相对工作区的路径。默认使用 Compiler/ObrCompiler/obrc。" },
+        "objectiveR.includePaths": { "type": "array", "items": { "type": "string" }, "default": [], "description": "附加的 -I 目录，相对所属工作区解析。" }
+      }
+    }
+  }
+}

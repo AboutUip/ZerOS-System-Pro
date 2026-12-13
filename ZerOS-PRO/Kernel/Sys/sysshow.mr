@@ -1,0 +1,2 @@
+/* 审计环的最近记录，收成一段文本。syslog 只调用这一次。 */
+deRfun sysshowFill(long home): long;

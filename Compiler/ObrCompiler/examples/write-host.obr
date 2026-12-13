@@ -1,11 +1,11 @@
-/* obr.proc 的沙盒替身。只给 out-write.obr 用，不是库，也不进客根。
-   真实部署里这些函数在 obr.proc.obr，会发系统调用。这里不发。
+/* obr.proc.proc 的沙盒替身。只给 out-write.obr 用，不是库，也不进客根。
+   真实部署里这些函数在 obr.proc.proc.obr，会发系统调用。这里不发。
    窗口地址避开编译器栈（约 8.5 MiB 八位组）和堆，落在 2 MiB 到 7 MiB 八位组。
    每次 write 把窗口字节区接到捕获区末尾。空写不进这里。
    停机后捕获区应是 "# echo" 再加一个换行，不是提示符自己先换行。 */
 #VERSION 2
 import memory;
-import obr.proc;
+import obr.proc.proc;
 
 /* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
 const long HostHome = 1048576L;

@@ -41,7 +41,7 @@ import { ZerOS as IrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
 import { ZerOS as HeaderRoot } from "../Native/NativeHeader";
 import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
-import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.p2b8.generated";
+import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZIRQ1_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
 
 export namespace ZerOS {
@@ -91,7 +91,7 @@ export namespace ZerOS {
       const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
       const readNativeFrame = RuntimeRoot.Hardware.Cpu.readNativeFrame;
       const nativeSymbols = HeaderRoot.Hardware.Cpu.nativeSymbols;
-      const P2b8ApBoot = ApBootRoot.Hardware.Machine.P2b8ApBoot;
+      const CoreApBoot = ApBootRoot.Hardware.Machine.CoreApBoot;
       const keepNativeImage = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
       const checkPrefix = "[ZerOS.Hardware.Cpu.IrqDispatchCheck]";
       const GuestCore = 1;
@@ -622,7 +622,7 @@ export namespace ZerOS {
           if (entryPc === 0n || entryPc % 8n !== 0n) {
             fail("zirqTrapEntry was not published from the same link");
           }
-          const tvbr = P2b8ApBoot.TvbrBaseBits(GuestCore);
+          const tvbr = CoreApBoot.TvbrBaseBits(GuestCore);
           if (nativeTvbrSet(GuestCore, tvbr) !== 0) {
             fail("TVBR base was rejected");
           }

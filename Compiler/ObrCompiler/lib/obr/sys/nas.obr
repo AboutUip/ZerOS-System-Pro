@@ -1,0 +1,1106 @@
+/* ZNP1 的客侧。查看、打开、关闭、列目录、创建、删除和改名各用一次 offer。
+   读取仍用 carry。写入和探活仍用 8 个八位组的 xchg。列目录在监督核槽尾记住一窗。 */
+import board;
+import memory;
+
+deRfun nasPack(long b0, long b1, long b2, long b3, long b4, long b5, long b6, long b7): long {
+  return b0 + b1 * 256L + b2 * 65536L + b3 * 16777216L + b4 * 4294967296L + b5 * 1099511627776L + b6 * 281474976710656L + b7 * 72057594037927936L;
+}
+
+deRfun nasOctet(long word, long index): long {
+  long rest = word;
+  long cursor = 0L;
+  while (cursor < index) {
+    long low = rest & 255L;
+    rest = (rest - low) / 256L;
+    cursor = cursor + 1L;
+  }
+  return rest & 255L;
+}
+
+deRfun nasTalk(long b0, long b1, long b2, long b3, long b4, long b5, long b6, long b7): long {
+  return xchg(2L, 0L, nasPack(b0, b1, b2, b3, b4, b5, b6, b7));
+}
+
+deRfun nasBegin(): long {
+  long back = nasTalk(8L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+  return nasOctet(back, 0L);
+}
+
+deRfun nasFinish(long status): long {
+  long back = nasTalk(9L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+  long ended = nasOctet(back, 0L);
+  if (ended != 0L) {
+    return ended;
+  }
+  return status;
+}
+
+deRfun nasSend(string path): long {
+  int raw = length(path);
+  if (raw > 8192) {
+    return 7L;
+  }
+  long count = raw;
+  long index = 0L;
+  while (index < count) {
+    long room = count - index;
+    if (room > 6L) {
+      room = 6L;
+    }
+    long c0 = 0L;
+    long c1 = 0L;
+    long c2 = 0L;
+    long c3 = 0L;
+    long c4 = 0L;
+    long c5 = 0L;
+    if (room > 0L) {
+      c0 = path[index];
+    }
+    if (room > 1L) {
+      c1 = path[index + 1L];
+    }
+    if (room > 2L) {
+      c2 = path[index + 2L];
+    }
+    if (room > 3L) {
+      c3 = path[index + 3L];
+    }
+    if (room > 4L) {
+      c4 = path[index + 4L];
+    }
+    if (room > 5L) {
+      c5 = path[index + 5L];
+    }
+    long back = nasTalk(1L, room, c0, c1, c2, c3, c4, c5);
+    long status = nasOctet(back, 0L);
+    if (status != 0L) {
+      return status;
+    }
+    index = index + room;
+  }
+  return 0L;
+}
+
+deRfun nasKeep(long slot): long {
+  long back = nasTalk(2L, slot, 0L, 0L, 0L, 0L, 0L, 0L);
+  return nasOctet(back, 0L);
+}
+
+deRfun nasHandle(long handle): long {
+  long low = handle % 256L;
+  long high = (handle / 256L) % 256L;
+  long back = nasTalk(3L, low, high, 0L, 0L, 0L, 0L, 0L);
+  return nasOctet(back, 0L);
+}
+
+deRfun nasRange(long offset, long count): long {
+  long b1 = offset % 256L;
+  long b2 = (offset / 256L) % 256L;
+  long b3 = (offset / 65536L) % 256L;
+  long b4 = (offset / 16777216L) % 256L;
+  long b5 = count % 256L;
+  long b6 = (count / 256L) % 256L;
+  long back = nasTalk(4L, b1, b2, b3, b4, b5, b6, 0L);
+  return nasOctet(back, 0L);
+}
+
+/* 按 6 个八位组一组送出。opcode 1 是追加路径，5 是写入阶段。base 指向第一个八位组。 */
+deRfun nasFeed(long opcode, long base, long count): long {
+  long index = 0L;
+  while (index < count) {
+    long room = count - index;
+    if (room > 6L) {
+      room = 6L;
+    }
+    long c0 = 0L;
+    long c1 = 0L;
+    long c2 = 0L;
+    long c3 = 0L;
+    long c4 = 0L;
+    long c5 = 0L;
+    if (room > 0L) {
+      c0 = memory::loadOctet(base + index * 8L) & 255L;
+    }
+    if (room > 1L) {
+      c1 = memory::loadOctet(base + (index + 1L) * 8L) & 255L;
+    }
+    if (room > 2L) {
+      c2 = memory::loadOctet(base + (index + 2L) * 8L) & 255L;
+    }
+    if (room > 3L) {
+      c3 = memory::loadOctet(base + (index + 3L) * 8L) & 255L;
+    }
+    if (room > 4L) {
+      c4 = memory::loadOctet(base + (index + 4L) * 8L) & 255L;
+    }
+    if (room > 5L) {
+      c5 = memory::loadOctet(base + (index + 5L) * 8L) & 255L;
+    }
+    long back = nasTalk(opcode, room, c0, c1, c2, c3, c4, c5);
+    long status = nasOctet(back, 0L);
+    if (status != 0L) {
+      return status;
+    }
+    index = index + room;
+  }
+  return 0L;
+}
+
+deRfun nasStage(long address, long count): long {
+  return nasFeed(5L, address, count);
+}
+
+deRfun nasPull(long address, long count, long* got): long {
+  /* 拉回缓冲已经在宿主里。一次 fill 写下整段，不再逐个字交换、逐个八位组存储。 */
+  long n = bulk(2L, address, count);
+  if (n < 0L) {
+    *got = 0L;
+    return 0L - n;
+  }
+  *got = n;
+  return 0L;
+}
+
+deRfun nasDrain(long count): long {
+  long filled = 0L;
+  while (filled < count) {
+    long back = nasTalk(7L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+    long status = nasOctet(back, 0L);
+    if (status != 0L) {
+      return status;
+    }
+    long amount = nasOctet(back, 1L);
+    if (amount == 0L) {
+      return 0L;
+    }
+    filled = filled + amount;
+  }
+  return 0L;
+}
+
+deRfun nasSendAt(long address): long {
+  long raw = memory::load64(address);
+  if (raw > 8192L || raw < 0L) {
+    return 7L;
+  }
+  return nasFeed(1L, address + 64L, raw);
+}
+
+deRfun nasPathAt(long address, long slot): long {
+  long sent = nasSendAt(address);
+  if (sent != 0L) {
+    return sent;
+  }
+  return nasKeep(slot);
+}
+
+deRfun nasPath(string path, long slot): long {
+  long sent = nasSend(path);
+  if (sent != 0L) {
+    return sent;
+  }
+  return nasKeep(slot);
+}
+
+/* 监督核槽尾一共 90176 个八位组：64 记窗口，8192 记路径，65536 放应答，16384 放请求。
+   槽尾后面是启动记录，这扇窗不能再加大。应答预算用满这 65536，不再另卡 65535。 */
+deRfun nasReplyOctets(): long {
+  return 65536L;
+}
+
+deRfun nasAskOctets(): long {
+  return 16384L;
+}
+
+deRfun nasHold(): long {
+  /* @generated:begin nas-hold */
+  return 805633536L;
+  /* @generated:end nas-hold */
+}
+
+deRfun nasMeta(long word): long {
+  return nasHold() + word * 64L;
+}
+
+deRfun nasSavedPath(): long {
+  return nasHold() + 512L;
+}
+
+deRfun nasReplyAt(): long {
+  return nasSavedPath() + 8192L * 8L;
+}
+
+deRfun nasAskAt(): long {
+  return nasReplyAt() + nasReplyOctets() * 8L;
+}
+
+deRfun nasArm(): void {
+  static long armed = 0L;
+  if (armed == 0L) {
+    memory::store64(0L, nasMeta(0L));
+    armed = 1L;
+  }
+}
+
+deRfun nasDrop(): void {
+  nasArm();
+  memory::store64(0L, nasMeta(0L));
+}
+
+deRfun nasU8(long at): long {
+  long value = memory::loadOctet(at);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun nasPut(long index, long value): void {
+  long octet = value;
+  if (octet < 0L) {
+    octet = octet + 256L;
+  }
+  memory::storeOctet(octet, nasAskAt() + index * 8L);
+}
+
+deRfun nasHead(long verb, long mode, long start, long span): void {
+  /* 头正好一个 64 位字：一次写完，不再逐字节 8 次访存。 */
+  long word = (verb & 255L)
+    + (mode & 255L) * 256L
+    + (start & 255L) * 65536L
+    + ((start / 256L) & 255L) * 16777216L
+    + ((start / 65536L) & 255L) * 4294967296L
+    + ((start / 16777216L) & 255L) * 1099511627776L
+    + (span & 255L) * 281474976710656L
+    + ((span / 256L) & 255L) * 72057594037927936L;
+  memory::store64(word, nasAskAt());
+}
+
+deRfun nasPutCounted(long at, long bytes, long count): long {
+  nasPut(at, count % 256L);
+  nasPut(at + 1L, (count / 256L) % 256L);
+  if (count > 0L) {
+    memory::move(nasAskAt() + (at + 2L) * 8L, bytes, count);
+  }
+  return at + 2L + count;
+}
+
+deRfun nasPutString(long at, string path): long {
+  long count = length(path);
+  nasPut(at, count % 256L);
+  nasPut(at + 1L, (count / 256L) % 256L);
+  long index = 0L;
+  while (index < count) {
+    long value = path[index];
+    if (value < 0L) {
+      value = value + 256L;
+    }
+    nasPut(at + 2L + index, value);
+    index = index + 1L;
+  }
+  return at + 2L + count;
+}
+
+deRfun nasSubmit(long reqLen, long replyMax): long {
+  nasDrop();
+  return offer(2L, nasAskAt(), reqLen, nasReplyAt(), replyMax);
+}
+
+deRfun nasReadKind(): long {
+  return nasU8(nasReplyAt());
+}
+
+deRfun nasReadSize(): long {
+  return nasU8(nasReplyAt() + 8L) + nasU8(nasReplyAt() + 16L) * 256L + nasU8(nasReplyAt() + 24L) * 65536L + nasU8(nasReplyAt() + 32L) * 16777216L;
+}
+
+/* 从 base 起读 8 个小端八位组，按二进制补码收成有符号毫秒。最高八位组从 128 起表示负数。 */
+deRfun nasReadSigned(long base): long {
+  long value = nasU8(base);
+  value = value + nasU8(base + 8L) * 256L;
+  value = value + nasU8(base + 16L) * 65536L;
+  value = value + nasU8(base + 24L) * 16777216L;
+  value = value + nasU8(base + 32L) * 4294967296L;
+  value = value + nasU8(base + 40L) * 1099511627776L;
+  value = value + nasU8(base + 48L) * 281474976710656L;
+  long high = nasU8(base + 56L);
+  long place = 72057594037927936L;
+  if (high >= 128L) {
+    value = value + (high - 256L) * place;
+  } else {
+    value = value + high * place;
+  }
+  return value;
+}
+
+deRfun nasKeepStamp(): void {
+  memory::store64(nasReadSigned(nasReplyAt() + 40L), nasMeta(7L));
+}
+
+deRfun nasReadHandle(): long {
+  return nasU8(nasReplyAt()) + nasU8(nasReplyAt() + 8L) * 256L;
+}
+
+deRfun nasKeepPath(long bytes, long count): void {
+  memory::store64(count, nasMeta(4L));
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet(nasU8(bytes + index * 8L), nasSavedPath() + index * 8L);
+    index = index + 1L;
+  }
+}
+
+/* 把一项的起始字节写成两个小端八位组。请求缓冲在这次应答落下之后才空出来。 */
+deRfun nasPutOff(long slot, long cursor): void {
+  long at = nasAskAt() + slot * 16L;
+  memory::storeOctet(cursor % 256L, at);
+  memory::storeOctet((cursor / 256L) % 256L, at + 8L);
+}
+
+deRfun nasOff(long slot): long {
+  long at = nasAskAt() + slot * 16L;
+  return nasU8(at) + nasU8(at + 8L) * 256L;
+}
+
+/* 走一遍应答，记下每一项的字节偏移。一项是 27 个八位组再加名字。对不齐时返回 -1。
+   应答可以到目录窗那么大，不再停在 16 位的 65535。 */
+deRfun nasCount(long total): long {
+  /* 偏移表一项只有 16 位，应答停在 65535。缓冲本身还有 65536 个八位组。 */
+  if (total < 0L || total > 65535L) {
+    return -1L;
+  }
+  long cursor = 0L;
+  long at = 0L;
+  while (cursor + 27L <= total) {
+    long base = nasReplyAt() + cursor * 8L;
+    long nameLo = memory::loadOctet(base + 200L);
+    long nameHi = memory::loadOctet(base + 208L);
+    if (nameLo < 0L) { nameLo = nameLo + 256L; }
+    if (nameHi < 0L) { nameHi = nameHi + 256L; }
+    long nameLen = nameLo + nameHi * 256L;
+    if (cursor + 27L + nameLen > total) {
+      return -1L;
+    }
+    if (at >= 8192L) {
+      return -1L;
+    }
+    nasPutOff(at, cursor);
+    cursor = cursor + 27L + nameLen;
+    at = at + 1L;
+  }
+  if (cursor != total) {
+    return -1L;
+  }
+  return at;
+}
+
+deRfun nasStoreDir(long index, long bytes, long count, long total): long {
+  long entries = nasCount(total);
+  if (entries < 1L) {
+    return 8L;
+  }
+  memory::store64(index, nasMeta(1L));
+  memory::store64(entries, nasMeta(2L));
+  memory::store64(total, nasMeta(3L));
+  nasKeepPath(bytes, count);
+  memory::store64(1L, nasMeta(0L));
+  return 0L;
+}
+
+/* 路径对得上、窗口还在，就不看下标。下标越出末尾仍算这一窗，不能因此整表重取。 */
+deRfun nasPathHit(long bytes, long count): long {
+  nasArm();
+  if (count < 0L || count > 8192L) {
+    return 0L;
+  }
+  if (memory::load64(nasMeta(0L)) != 1L) {
+    return 0L;
+  }
+  if (memory::load64(nasMeta(4L)) != count) {
+    return 0L;
+  }
+  long cursor = 0L;
+  while (cursor < count) {
+    if (nasU8(nasSavedPath() + cursor * 8L) != nasU8(bytes + cursor * 8L)) {
+      return 0L;
+    }
+    cursor = cursor + 1L;
+  }
+  return 1L;
+}
+
+deRfun nasDirHit(long bytes, long count, long index): long {
+  nasArm();
+  if (count < 0L || count > 8192L) {
+    return 0L;
+  }
+  if (memory::load64(nasMeta(0L)) != 1L) {
+    return 0L;
+  }
+  if (memory::load64(nasMeta(4L)) != count) {
+    return 0L;
+  }
+  long cursor = 0L;
+  while (cursor < count) {
+    if (nasU8(nasSavedPath() + cursor * 8L) != nasU8(bytes + cursor * 8L)) {
+      return 0L;
+    }
+    cursor = cursor + 1L;
+  }
+  long start = memory::load64(nasMeta(1L));
+  long entries = memory::load64(nasMeta(2L));
+  if (index < start || index >= start + entries) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun nasDirHitString(string path, long index): long {
+  nasArm();
+  long count = length(path);
+  if (count < 0L || count > 8192L) {
+    return 0L;
+  }
+  if (memory::load64(nasMeta(0L)) != 1L || memory::load64(nasMeta(4L)) != count) {
+    return 0L;
+  }
+  long cursor = 0L;
+  while (cursor < count) {
+    long value = path[cursor];
+    if (value < 0L) {
+      value = value + 256L;
+    }
+    if (nasU8(nasSavedPath() + cursor * 8L) != value) {
+      return 0L;
+    }
+    cursor = cursor + 1L;
+  }
+  long start = memory::load64(nasMeta(1L));
+  long entries = memory::load64(nasMeta(2L));
+  if (index < start || index >= start + entries) {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 下标换成装窗时记下的字节偏移，不再从应答开头重扫。 */
+deRfun nasTake(long index, long address, long capacity, long* got): long {
+  long total = memory::load64(nasMeta(3L));
+  long entries = memory::load64(nasMeta(2L));
+  long start = memory::load64(nasMeta(1L));
+  long slot = index - start;
+  if (slot < 0L || slot >= entries) {
+    return 2L;
+  }
+  long cursor = nasOff(slot);
+  if (cursor + 27L > total) {
+    return 8L;
+  }
+  long base = nasReplyAt() + cursor * 8L;
+  long kind = memory::loadOctet(base);
+  if (kind < 0L) { kind = kind + 256L; }
+  long s0 = memory::loadOctet(base + 8L);
+  long s1 = memory::loadOctet(base + 16L);
+  long s2 = memory::loadOctet(base + 24L);
+  long s3 = memory::loadOctet(base + 32L);
+  if (s0 < 0L) { s0 = s0 + 256L; }
+  if (s1 < 0L) { s1 = s1 + 256L; }
+  if (s2 < 0L) { s2 = s2 + 256L; }
+  if (s3 < 0L) { s3 = s3 + 256L; }
+  long size = s0 + s1 * 256L + s2 * 65536L + s3 * 16777216L;
+  long nameLo = memory::loadOctet(base + 200L);
+  long nameHi = memory::loadOctet(base + 208L);
+  if (nameLo < 0L) { nameLo = nameLo + 256L; }
+  if (nameHi < 0L) { nameHi = nameHi + 256L; }
+  long nameLen = nameLo + nameHi * 256L;
+  if (cursor + 27L + nameLen > total) {
+    return 8L;
+  }
+  if (nameLen > capacity) {
+    return 7L;
+  }
+  if (nameLen > 0L) {
+    memory::move(address, base + 216L, nameLen);
+  }
+  *got = nameLen;
+  memory::store64(kind, nasMeta(5L));
+  memory::store64(size, nasMeta(6L));
+  memory::store64(nasReadSigned(base + 40L), nasMeta(7L));
+  memory::store64(nasRead32(base + 104L), nasMeta(8L));
+  memory::store64(nasRead32(base + 136L), nasMeta(9L));
+  memory::store64(nasRead32(base + 168L), nasMeta(10L));
+  return 0L;
+}
+
+/* 一项写成调用方的目录记录。只在这一份函数里读窗口，不再为种类、大小和属主各进一次函数。 */
+export deRfun obr::nas::readdirLay(long path, long index, long dest, long room): long {
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L || index < 0L) {
+    return 13L;
+  }
+  if (nasPathHit(path + 64L, raw) != 1L) {
+    return 1L;
+  }
+  long start = memory::load64(nasMeta(1L));
+  long entries = memory::load64(nasMeta(2L));
+  if (index < start || index >= start + entries) {
+    return 2L;
+  }
+  long total = memory::load64(nasMeta(3L));
+  long cursor = nasOff(index - start);
+  if (cursor + 27L > total) {
+    return 8L;
+  }
+  long base = nasReplyAt() + cursor * 8L;
+  long kind = memory::loadOctet(base);
+  if (kind < 0L) { kind = kind + 256L; }
+  long s0 = memory::loadOctet(base + 8L);
+  long s1 = memory::loadOctet(base + 16L);
+  long s2 = memory::loadOctet(base + 24L);
+  long s3 = memory::loadOctet(base + 32L);
+  if (s0 < 0L) { s0 = s0 + 256L; }
+  if (s1 < 0L) { s1 = s1 + 256L; }
+  if (s2 < 0L) { s2 = s2 + 256L; }
+  if (s3 < 0L) { s3 = s3 + 256L; }
+  long size = s0 + s1 * 256L + s2 * 65536L + s3 * 16777216L;
+  long nameLo = memory::loadOctet(base + 200L);
+  long nameHi = memory::loadOctet(base + 208L);
+  if (nameLo < 0L) { nameLo = nameLo + 256L; }
+  if (nameHi < 0L) { nameHi = nameHi + 256L; }
+  long nameLen = nameLo + nameHi * 256L;
+  if (cursor + 27L + nameLen > total) {
+    return 8L;
+  }
+  if (nameLen + 72L > room) {
+    return 7L;
+  }
+  long mode = nasRead32(base + 104L);
+  if (mode == 0L) { mode = 493L; }
+  long stamp = nasReadSigned(base + 40L);
+  memory::store64(nameLen, dest);
+  memory::store64(kind, dest + 64L);
+  memory::store64(size, dest + 128L);
+  memory::store64(mode, dest + 192L);
+  memory::store64(nasRead32(base + 136L), dest + 256L);
+  memory::store64(nasRead32(base + 168L), dest + 320L);
+  memory::store64(stamp, dest + 384L);
+  memory::store64(stamp, dest + 448L);
+  memory::store64(stamp, dest + 512L);
+  if (nameLen > 0L) {
+    memory::move(dest + 576L, base + 216L, nameLen);
+  }
+  return 0L;
+}
+
+deRfun obr::nas::ready(): long {
+  long back = nasTalk(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L);
+  long status = nasOctet(back, 0L);
+  if (status == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun nasRead32(long base): long {
+  return nasU8(base) + nasU8(base + 8L) * 256L + nasU8(base + 16L) * 65536L + nasU8(base + 24L) * 16777216L;
+}
+
+deRfun obr::nas::statMeta(string path, long* kind, long* size, long* mode, long* uid, long* gid): long {
+  *kind = 0L;
+  *size = 0L;
+  *mode = 0L;
+  *uid = 0L;
+  *gid = 0L;
+  long count = length(path);
+  if (count > 8192L) {
+    return 7L;
+  }
+  nasHead(1L, 0L, 0L, 0L);
+  long end = nasPutString(8L, path);
+  long n = nasSubmit(end, 25L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n != 25L) {
+    return 8L;
+  }
+  *kind = nasReadKind();
+  *size = nasReadSize();
+  *mode = nasRead32(nasReplyAt() + 104L);
+  *uid = nasRead32(nasReplyAt() + 136L);
+  *gid = nasRead32(nasReplyAt() + 168L);
+  nasKeepStamp();
+  return 0L;
+}
+
+deRfun obr::nas::stat(string path, long* kind, long* size): long {
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  return obr::nas::statMeta(path, kind, size, &mode, &uid, &gid);
+}
+
+deRfun obr::nas::open(string path, long mode, long* handle): long {
+  *handle = 0L;
+  if (mode < 0L || mode > 3L) {
+    return 13L;
+  }
+  long count = length(path);
+  if (count > 8192L) {
+    return 7L;
+  }
+  nasHead(2L, mode, 0L, 0L);
+  long end = nasPutString(8L, path);
+  long n = nasSubmit(end, 8L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n < 2L) {
+    return 8L;
+  }
+  *handle = nasReadHandle();
+  return 0L;
+}
+
+deRfun obr::nas::close(long handle): long {
+  if (handle < 1L || handle > 65535L) {
+    return 5L;
+  }
+  nasHead(3L, 0L, handle, 0L);
+  long n = nasSubmit(8L, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+/* M-B：read 的 span 形态（缓冲 = span[byte] 两字：元素位地址 + 元素个数）。
+   存量 (address, count) 签名不改不删，转调 span 新实现（逐字节一致）。 */
+deRfun obr::nas::read(long handle, long offset, span[byte] buf, long* got): long {
+  *got = 0L;
+  if (handle < 1L || handle > 65535L) {
+    return 5L;
+  }
+  if (buf.count < 0L || offset < 0L || offset > 4294967295L) {
+    return 13L;
+  }
+  if (buf.count > 268435456L) {
+    return 7L;
+  }
+  /* 句柄、窗口、执行和拉回都在宿主里一次做完。长度可以到搬运上界。 */
+  long n = carry(2L, handle, offset, buf.data, buf.count);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  *got = n;
+  return 0L;
+}
+
+deRfun obr::nas::read(long handle, long offset, long address, long count, long* got): long {
+  return obr::nas::read(handle, offset, span[byte](address, count), got);
+}
+
+/* 一次 offer 写下请求窗能装下的整段。不再按 6 个八位组交换，也不再按 65535 重开会话。
+   请求窗装不下时才切下一截。前面已经落下的留在 *wrote 里，这次调用返回 0。
+   应答是 8 个八位组的小端个数。 */
+deRfun obr::nas::write(long handle, long offset, span[byte] buf, long* wrote): long {
+  *wrote = 0L;
+  if (handle < 1L || handle > 65535L) {
+    return 5L;
+  }
+  if (buf.count < 0L || offset < 0L || offset > 4294967295L) {
+    return 13L;
+  }
+  if (buf.count > 268435456L) {
+    return 7L;
+  }
+  long room = nasAskOctets() - 8L;
+  long done = 0L;
+  while (done < buf.count) {
+    long piece = buf.count - done;
+    if (piece > room) {
+      piece = room;
+    }
+    nasHead(5L, 0L, offset + done, handle);
+    if (piece > 0L) {
+      memory::move(nasAskAt() + 64L, buf.data + done * 8L, piece);
+    }
+    long n = nasSubmit(8L + piece, 8L);
+    if (n < 0L) {
+      return 0L - n;
+    }
+    if (n != 8L) {
+      return 8L;
+    }
+    long got = memory::load64(nasReplyAt());
+    if (got < 0L) {
+      got = 0L;
+    }
+    done = done + got;
+    *wrote = done;
+    if (got < piece) {
+      return 0L;
+    }
+  }
+  return 0L;
+}
+
+deRfun obr::nas::write(long handle, long offset, long address, long count, long* wrote): long {
+  return obr::nas::write(handle, offset, span[byte](address, count), wrote);
+}
+
+deRfun obr::nas::readdirKind(): long {
+  nasArm();
+  return memory::load64(nasMeta(5L));
+}
+
+deRfun obr::nas::readdirSize(): long {
+  nasArm();
+  return memory::load64(nasMeta(6L));
+}
+
+deRfun obr::nas::readdirStamp(): long {
+  nasArm();
+  return memory::load64(nasMeta(7L));
+}
+
+deRfun obr::nas::readdirMode(): long {
+  nasArm();
+  return memory::load64(nasMeta(8L));
+}
+
+deRfun obr::nas::readdirUid(): long {
+  nasArm();
+  return memory::load64(nasMeta(9L));
+}
+
+deRfun obr::nas::readdirGid(): long {
+  nasArm();
+  return memory::load64(nasMeta(10L));
+}
+
+deRfun obr::nas::statStamp(): long {
+  nasArm();
+  return memory::load64(nasMeta(7L));
+}
+
+/* M-B：目录项名字缓冲的 span 形态；存量 (address, capacity) 签名转调新实现（逐字节一致）。 */
+deRfun obr::nas::readdir(string path, long index, span[byte] name, long* got): long {
+  *got = 0L;
+  if (index < 0L || index > 4294967295L || name.count < 0L) {
+    return 13L;
+  }
+  long count = length(path);
+  if (count > 8192L) {
+    return 7L;
+  }
+  if (nasDirHitString(path, index) == 1L) {
+    return nasTake(index, name.data, name.count, got);
+  }
+  /* 窗口长度 0 表示按应答上限一次装完，不再停在 65535。 */
+  nasHead(9L, 0L, index, 0L);
+  long end = nasPutString(8L, path);
+  long n = nasSubmit(end, 65535L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  long stored = nasStoreDir(index, nasAskAt() + 80L, count, n);
+  if (stored != 0L) {
+    return stored;
+  }
+  return nasTake(index, name.data, name.count, got);
+}
+
+deRfun obr::nas::readdir(string path, long index, long address, long capacity, long* got): long {
+  return obr::nas::readdir(path, index, span[byte](address, capacity), got);
+}
+
+deRfun nasVerbString(long verb, string path): long {
+  long count = length(path);
+  if (count > 8192L) {
+    return 7L;
+  }
+  nasHead(verb, 0L, 0L, 0L);
+  long end = nasPutString(8L, path);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::mkdir(string path): long {
+  return nasVerbString(6L, path);
+}
+
+deRfun obr::nas::unlink(string path): long {
+  return nasVerbString(7L, path);
+}
+
+deRfun nasVerbAt(long verb, long path): long {
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 7L;
+  }
+  nasHead(verb, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::statMetaAt(long path, long* kind, long* size, long* mode, long* uid, long* gid): long {
+  *kind = 0L;
+  *size = 0L;
+  *mode = 0L;
+  *uid = 0L;
+  *gid = 0L;
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 7L;
+  }
+  nasHead(1L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  long n = nasSubmit(end, 25L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n != 25L) {
+    return 8L;
+  }
+  *kind = nasReadKind();
+  *size = nasReadSize();
+  *mode = nasRead32(nasReplyAt() + 104L);
+  *uid = nasRead32(nasReplyAt() + 136L);
+  *gid = nasRead32(nasReplyAt() + 168L);
+  nasKeepStamp();
+  return 0L;
+}
+
+deRfun obr::nas::statAt(long path, long* kind, long* size): long {
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  return obr::nas::statMetaAt(path, kind, size, &mode, &uid, &gid);
+}
+
+deRfun obr::nas::openAt(long path, long mode, long* handle): long {
+  *handle = 0L;
+  if (mode < 0L || mode > 3L) {
+    return 13L;
+  }
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 7L;
+  }
+  nasHead(2L, mode, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  long n = nasSubmit(end, 8L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n < 2L) {
+    return 8L;
+  }
+  *handle = nasReadHandle();
+  return 0L;
+}
+
+/* 路径已经在装窗时核对过。这里只问下标还在不在这一窗里。 */
+deRfun nasIndexHit(long index): long {
+  nasArm();
+  if (memory::load64(nasMeta(0L)) != 1L) {
+    return 0L;
+  }
+  long start = memory::load64(nasMeta(1L));
+  long entries = memory::load64(nasMeta(2L));
+  if (index < start || index >= start + entries) {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 同一路径的窗口已经装好，而且下标落在最后一项之后。调用方不必再把整表走一遍。 */
+export deRfun obr::nas::readdirPast(long path, long index): long {
+  if (index < 0L) {
+    return 0L;
+  }
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 0L;
+  }
+  if (nasPathHit(path + 64L, raw) != 1L) {
+    return 0L;
+  }
+  long start = memory::load64(nasMeta(1L));
+  long entries = memory::load64(nasMeta(2L));
+  if (index >= start + entries) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* M-B：readdirCached/readdirAt 的 span 形态；存量 (address, capacity) 签名转调新实现。 */
+deRfun obr::nas::readdirCached(long index, span[byte] name, long* got): long {
+  *got = 0L;
+  if (index < 0L || index > 4294967295L || name.count < 0L) {
+    return 13L;
+  }
+  if (nasIndexHit(index) != 1L) {
+    return 1L;
+  }
+  return nasTake(index, name.data, name.count, got);
+}
+
+deRfun obr::nas::readdirCached(long index, long address, long capacity, long* got): long {
+  return obr::nas::readdirCached(index, span[byte](address, capacity), got);
+}
+
+deRfun obr::nas::readdirAt(long path, long index, span[byte] name, long* got): long {
+  *got = 0L;
+  if (index < 0L || index > 4294967295L || name.count < 0L) {
+    return 13L;
+  }
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 7L;
+  }
+  long bytes = path + 64L;
+  if (nasDirHit(bytes, raw, index) == 1L) {
+    return nasTake(index, name.data, name.count, got);
+  }
+  nasHead(9L, 0L, index, 0L);
+  long end = nasPutCounted(8L, bytes, raw);
+  long n = nasSubmit(end, 65535L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  long stored = nasStoreDir(index, bytes, raw, n);
+  if (stored != 0L) {
+    return stored;
+  }
+  return nasTake(index, name.data, name.count, got);
+}
+
+deRfun obr::nas::readdirAt(long path, long index, long address, long capacity, long* got): long {
+  return obr::nas::readdirAt(path, index, span[byte](address, capacity), got);
+}
+
+deRfun obr::nas::mkdirAt(long path): long {
+  return nasVerbAt(6L, path);
+}
+
+deRfun obr::nas::unlinkAt(long path): long {
+  return nasVerbAt(7L, path);
+}
+
+/* 16 个八位组的时间直接跟在路径后面，走和 stat/open 同一条 offer 请求。 */
+deRfun nasPut64(long at, long value): long {
+  long index = 0L;
+  while (index < 8L) {
+    nasPut(at + index, value & 255L);
+    value = value / 256L;
+    index = index + 1L;
+  }
+  return at + 8L;
+}
+
+deRfun nasPut32(long at, long value): long {
+  long index = 0L;
+  while (index < 4L) {
+    nasPut(at + index, value & 255L);
+    value = value / 256L;
+    index = index + 1L;
+  }
+  return at + 4L;
+}
+
+deRfun obr::nas::metaAt(long path, long mode, long uid, long gid): long {
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 7L;
+  }
+  nasHead(11L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  end = nasPut32(end, mode);
+  end = nasPut32(end, uid);
+  end = nasPut32(end, gid);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::utimeAt(long path, long atime, long mtime): long {
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > 8192L) {
+    return 7L;
+  }
+  nasHead(10L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  end = nasPut64(end, atime);
+  end = nasPut64(end, mtime);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::rename(string from, string to): long {
+  long left = length(from);
+  long right = length(to);
+  if (left > 8192L || right > 8192L) {
+    return 7L;
+  }
+  nasHead(8L, 0L, 0L, 0L);
+  long mid = nasPutString(8L, from);
+  long end = nasPutString(mid, to);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::space(long* used, long* avail): long {
+  *used = 0L;
+  *avail = 0L;
+  nasHead(12L, 0L, 0L, 0L);
+  long n = nasSubmit(8L, 16L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n < 16L) {
+    return 8L;
+  }
+  *used = nasReadSigned(nasReplyAt());
+  *avail = nasReadSigned(nasReplyAt() + 64L);
+  if (*used < 0L) {
+    *used = 0L;
+  }
+  if (*avail < 0L) {
+    *avail = 0L;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::renameAt(long from, long to): long {
+  long left = memory::load64(from);
+  long right = memory::load64(to);
+  if (left < 0L || right < 0L || left > 8192L || right > 8192L) {
+    return 7L;
+  }
+  nasHead(8L, 0L, 0L, 0L);
+  long mid = nasPutCounted(8L, from + 64L, left);
+  long end = nasPutCounted(mid, to + 64L, right);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}

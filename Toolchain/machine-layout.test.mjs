@@ -65,34 +65,15 @@ assert.equal(wide.ramBits, current.ramBits);
 assert.equal(wide.mapEndBits, current.mapEndBits);
 assert.equal(wide.slotBits, current.slotBits);
 
-/* 兼容尾区在 OBR 侧只剩一条源：task.obr 生成 kCompatTail，exec.obr 调用它。 */
-const taskSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Proc/task.obr"), "utf8");
-const execSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Exec/exec.obr"), "utf8");
-assert.match(taskSource, /deRfun kCompatTail\(\): long \{\s*return 4160749568L;/);
-assert.match(execSource, /deRfun compatTail\(\): long \{\s*return kCompatTail\(\);/);
-
-/* VFS 的尺寸函数仍是手写，但它们必须与 MachineSpec 一致；不一致时这里失败。 */
-const vfsSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Fs/vfs.obr"), "utf8");
-function vfsNumber(name) {
-  const match = vfsSource.match(new RegExp(`deRfun ${name}\\(\\): long \\{\\s*return ([0-9]+)L;`));
-  assert.ok(match, `vfs.obr 缺 ${name}()`);
-  return Number(match[1]);
+/* 旧内核中这些检查靠解析单个无参函数；现在逐字段核对整个生成头。
+   不把 v1 的 2048 OFD 和 v2 实际采用的 8192 条进程共享表混为一谈。 */
+const code = file => fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel", file), "utf8");
+const header = code("Mm/machine.mr");
+const constants = new Map([...header.matchAll(/^const long Machine(\w+) = (\d+)L;/gm)].map(m => [m[1], Number(m[2])]));
+for (const [key, value] of Object.entries(current)) {
+  if (typeof value === "number") assert.equal(constants.get(key[0].toUpperCase() + key.slice(1)), value, key);
 }
-assert.equal(vfsNumber("inodeCount"), current.inodeCount);
-assert.equal(vfsNumber("dentryCount"), current.dentryCount);
-assert.equal(vfsNumber("fileCount"), current.fileCount);
-assert.equal(vfsNumber("pipeCount"), current.pipeCount);
-assert.equal(vfsNumber("devCount"), current.deviceCount);
-assert.equal(vfsNumber("ringRoom"), current.ringRoomBytes);
-assert.equal(vfsNumber("pathDepth"), current.pathDepth);
-assert.equal(vfsNumber("scratchRoom"), current.scratchBytes);
-assert.equal(vfsNumber("memSlots"), current.memSlots);
-assert.equal(vfsNumber("memCap"), current.memCapBytes);
-assert.equal(vfsNumber("inodeStride"), current.inodeStrideBits);
-assert.equal(vfsNumber("fileStride"), current.fileStrideBits);
-assert.equal(vfsNumber("ofdCount"), current.ofdCount);
-assert.equal(vfsNumber("ofdStride"), current.ofdStrideBits);
-assert.equal(vfsNumber("ofdBitsWords"), current.ofdBitsWords);
+assert.equal(constants.get("MapEndBits"), 4160749568);
 assert.equal(current.fileCount, current.taskCount * 8);
 assert.equal(current.fileBytes, current.fileCount * current.fileStrideBits);
 assert.equal(current.ofdBytes, current.ofdCount * current.ofdStrideBits);
@@ -117,35 +98,34 @@ assert.ok(!("compiler" in v2));
 assert.equal(v2.mmu.pointerBits, 64);
 assert.equal(v2.mmu.levels, 2);
 assert.equal(v2.mmu.pteBytes, 4);
-assert.equal(vfsNumber("dentryStride"), current.dentryStrideBits);
-assert.equal(vfsNumber("nameStride"), current.nameStrideBits);
-assert.equal(vfsNumber("devStride"), current.devStrideBits);
-assert.equal(vfsNumber("bucketCount"), current.bucketCount);
+assert.ok(code("Fs/fd.obr").includes(`new array[OfdSlot](${v2.kernel.ofdCount})`));
+assert.ok(code("Fs/fd.obr").includes(`new array[FdSlot](${v2.kernel.fdSoftLimit})`));
 
-/* 终端格子/属性阵的偏移与 MachineSpec 一致。 */
-const consoleSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Fs/console.obr"), "utf8");
-assert.match(consoleSource, /deRfun conStateBase\(\): long \{\s*return gridBase\(\) \+ 253952L;/);
-assert.match(consoleSource, /deRfun conAttrBase\(\): long \{\s*return gridBase\(\) \+ 425984L;/);
-
-/* 窗口标定仍是当前的 512 KiB/40 格/5 核；Plan 落地前用 Spec 钉住它。 */
-const windowSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Mm/window.obr"), "utf8");
+/* 网格 + 128 行滚屏 + 管道放在监督核栈下。用户池从映射区之后开始，不覆盖兼容尾。 */
+const con = code("Fs/console.mr");
+const pipe = code("Fs/pipe.mr");
+const literal = (text, key) => {
+  const match = text.match(new RegExp("const long " + key + " = ([0-9]+)L;"));
+  assert.ok(match, key);
+  return Number(match[1]);
+};
+const consoles = literal(con, "ConsoleCapacity");
+const stride = literal(con, "ConStride");
+assert.ok(consoles >= 8);
+assert.ok(stride >= current.consoleAttrEndBits + 1024 + 128 * 15424);
+assert.match(code("Fs/console.obr"), /MachineMemSlotTableOriginBits \+ consoleRoute\(-1L\) \* ConStride/);
+assert.match(code("Fs/console.obr"), /gridBase\(\) \+ MachineConsoleAttrBaseBits/);
+assert.match(code("Fs/pipe.obr"), /MachineMemSlotTableOriginBits \+ ConStride \* ConsoleCapacity/);
+const end = current.memSlotTableOriginBits + stride * consoles + current.pipeCount * literal(pipe, "PipeOctets") * 8;
+assert.ok(end <= current.compilerSpAtBits + current.residentCore * current.slotBits);
 assert.equal(current.windowBits, 4194304);
 assert.equal(current.windowPerCore * current.userCores.length, 200);
-assert.match(windowSource, /deRfun windowBits\(\): long \{\s*return 4194304L;/);
-assert.match(windowSource, /while \(index < 200L\)/);
-assert.match(windowSource, /long core = index \/ 40L;/);
-assert.match(windowSource, /long within = index % 40L;/);
-const spawnSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Exec/spawn.obr"), "utf8");
-assert.match(spawnSource, /return home \+ 4194304L;/);
+assert.match(code("Exec/spawn.obr"), /MachineWindowArgBlockBits/);
+assert.match(code("Exec/loader.obr"), /MachineDataFloorBits \+ core \* MachineSlotBits/);
+assert.match(code("Proc/terminals.obr"), /MachineTaskPoolLimitBits - MachineTaskPoolOriginBits/);
+assert.ok(Math.floor(current.taskPoolBits / consoles / 32768) * 32768 >= current.userSpanBits);
 
-/* 全局池的生成值与 Spec 一致。 */
-const poolSource = fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Kernel/Proc/pool.obr"), "utf8");
-assert.match(poolSource, new RegExp(`deRfun taskPoolBase\\(\\): long \\{\\s*return ${String(current.taskPoolOriginBits)}L;`));
-assert.match(poolSource, new RegExp(`deRfun taskPoolLimit\\(\\): long \\{\\s*return ${String(current.taskPoolLimitBits)}L;`));
-assert.match(taskSource, new RegExp(`deRfun legacyRegionBits\\(\\): long \\{\\s*return ${String(current.legacyRegionBits)}L;`));
-assert.match(taskSource, new RegExp(`deRfun largeRegionBits\\(\\): long \\{\\s*return ${String(current.largeRegionBits)}L;`));
-
-/* P2b-1 BringupSpec：TrapCtl 总大小/对齐/字段位地址/生成物一致。 */
+/* BringupSpec：TrapCtl 总大小/对齐/字段位地址/生成物一致。 */
 const bringupSpec = JSON.parse(fs.readFileSync(path.resolve(here, "../ZerOS-PRO/Hardware/Machine/BringupSpec.json"), "utf8"));
 const trapCtl = deriveTrapCtl(bringupSpec, current);
 assert.equal(trapCtl.schema, "zeros.bringup.spec/1");

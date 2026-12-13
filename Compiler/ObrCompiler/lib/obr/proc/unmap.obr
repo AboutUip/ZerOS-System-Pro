@@ -1,0 +1,28 @@
+/* 释放一段已经预留的用户地址。调用方写 drop(address, length)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(28, address, length, 0, 0, 0, 0)，再按交回的 long 处理。
+   28 留在这里。address 和 length 原样送进去，包括 0 和负数。调用前不拒绝。
+   不 import obr.sys.os，不 import memory，不改 obr.sys 的签名。
+   成功只有交回 0。没有地址可交。
+   内核交回 -22 时收成 Argument，号码 77。
+   其余每一个负数收成 Denied，号码 -1。不是 0 也不是 -22 的交回同样收成 Denied。
+   原来的号码不交出去。不另加状态号码。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.unmap;
+import obr.sys;
+
+@Fails deRfun obr::unmap::drop(long address, long length): void {
+  /* (1) 28 留在这一模块。address 和 length 原样送进去，0 和负数也送。
+     后四个参数是 0。调用方不传 home，这里也不取 home。调用前不拒绝。 */
+  long status = obr::sys::invoke(28L, address, length, 0L, 0L, 0L, 0L);
+  /* (2) 成功只有交回 0。没有值可交，也不把地址交回去。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (3) -22 是参数不被接受，收成 Argument，号码 77。
+     其余每一个交回，包括其余负数，都收成 Denied，号码 -1。原来的号码不交出去。 */
+  if (status == -22L) {
+    throw fail.of(obr::unmap::Status::Argument);
+  }
+  throw fail.of(obr::unmap::Status::Denied);
+}

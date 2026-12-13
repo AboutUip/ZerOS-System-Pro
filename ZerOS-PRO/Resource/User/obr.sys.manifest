@@ -1,0 +1,3 @@
+# 路径相对本文件。只链进 PIE 能接受的 home 和 invoke。
+module obr.sys
+impl obr.sys.gate.obr

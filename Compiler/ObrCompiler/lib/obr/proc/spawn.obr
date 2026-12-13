@@ -1,0 +1,61 @@
+/* 开发者按路径拉起子进程，交回子进程号。调用方写 start(path, stdIn, stdOut, core)。
+   这一文件只做这一件事：把路径编进库缓冲，调用 obr::sys::invoke(110, pathByte, 0, stdIn, stdOut, core, 0)。
+   110 留在这里。它是内核表里的 Spawn。不 import obr.sys.os，不 import obr.proc.proc，不改 obr.sys 的签名。
+   不调用 obr::sys::spawn。不改 obr.text.text 的签名，也不往 obr.text.text 加函数。
+   不打开文件，不列目录，不画画面，也不真正拉起程序。
+   bytes(home) 是 home 加上 131072，和读写字节区的起点是同一个数。
+   路径区是 256 个八位组，结尾的 0 算在这 256 里。字节地址从 bytes(home()) / 8 推出来。
+   encode 的房间是 255，给结尾的 0 留在这 256 里。放不下时不调用，收成 Denied。
+   空字符串也送进去。调用前不因为空字符串返回。调用前不检查 stdIn、stdOut、core。
+   第二个参数保持 0。
+   内核分发器没有 Spawn 的分支。对不上已知号的调用在末尾返回 -38。
+   userSyscall 不是这一条路径。所以现在的真实路径交回 -38。库不自己去拉起。
+   非负数是子进程号，原样返回，不抛出。0 也是子进程号。7 也是子进程号。
+   交回 -38 收成 Unsupported，号码 146。146 是新的，不复用 145。-38 不交回调用方。
+   其余每一个负数，包括 -14，都收成 Denied，号码 -1。
+   这一刀不另给 -3、-14、-16 单独的号码。原来的号码不交出去。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.spawn;
+import obr.sys;
+import obr.text.text;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::spawn::start(string path, long stdIn, long stdOut, long core): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 110。
+     路径区的字节地址是 bytes(home) 除以 8。256 个八位组从这里开始。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long pathByte = bits / 8L;
+  /* (2) encode 把路径写成隔 8 位的 UTF-8。房间是 255，结尾的 0 留在这 256 里。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。调用前不因为空字符串返回。
+     放不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::spawn::Status::Denied);
+  }
+  /* (3) 结尾写一个 0 八位组。调用按这个 C 字符串读路径。空字符串也留下这一个 0。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (4) 110 留在这一模块。路径字节地址在前，第二个参数保持 0。
+     后面原样带上 stdIn、stdOut、core。最后一个参数是 0。
+     调用前不检查这三个数。分发器没有 Spawn。未知号落到末尾，真实路径交回 -38。
+     这里不拉起程序。userSyscall 不是这一条路径。 */
+  long child = obr::sys::invoke(110L, pathByte, 0L, stdIn, stdOut, core, 0L);
+  /* (5) 负数才是失败。-38 是分发器没有这条分支，收成 Unsupported，号码 146。
+     146 是新的，不复用 145。-38 本身不交回调用方。
+     其余每一个负数，包括 -14、-3 和 -16，收成 Denied，号码 -1。
+     这一刀不给这三个负数单独的号码。原来的号码不交出去。 */
+  if (child < 0L) {
+    if (child == -38L) {
+      throw fail.of(obr::spawn::Status::Unsupported);
+    }
+    throw fail.of(obr::spawn::Status::Denied);
+  }
+  /* (6) 非负数是子进程号。0 也在这里交回，不抛。7 也在这里交回，不收成 Denied。 */
+  return child;
+}

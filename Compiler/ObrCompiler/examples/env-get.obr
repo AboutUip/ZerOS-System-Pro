@@ -3,16 +3,16 @@
    PATH 读出种下的那一串。没有 NOSUCH 时 try 接住 Missing。
    PATHNAME 不是 PATH。EMPTY 的值是空字符串，不是没有这个名字。
    LANG 的值按标量取回。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。名字和值都是字符串。
    这一片不是整库升级。
    编译（在 Compiler/ObrCompiler）：
-   obrc examples/env-get.obr lib/obr.env.obr lib/obr.text.obr
+   obrc examples/env-get.obr lib/obr/env/env.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
    沙盒要把环境种在界限（query 回 0）之后 512 KiB 的已发布布局里：
    条数在 +64，长度从 +8448 起，八位组从 +82176 起。 */
 #VERSION 2
-import obr.env;
+import obr.env.env;
 
 deRfun main(): int {
   try {

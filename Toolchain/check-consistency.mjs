@@ -45,7 +45,7 @@ function documentedServices(text) {
   return found;
 }
 
-/** start.obr 里实际派发的服务号。范围写成 service >= a && service <= b。 */
+/** 分发单元里实际派发的服务号。范围写成 service >= a && service <= b。 */
 function implementedServices(text) {
   const found = new Set();
   for (const match of text.matchAll(/service == (\d+)L/g)) {
@@ -63,9 +63,13 @@ function implementedServices(text) {
 
 function checkKernelServices() {
   const docs = readText("ZerOS-PRO/Kernel/Docs/README.md");
-  const start = readText("ZerOS-PRO/Kernel/Init/start.obr");
+  const start = ["Init/start.obr", "Sys/dispatch.obr", "Exec/guestsvc.obr", "Fs/conline.obr"]
+    .map(file => readText(`ZerOS-PRO/Kernel/${file}`)).join("\n");
   const documented = documentedServices(docs);
-  const missing = [...implementedServices(start)].filter((number) => !documented.has(number)).sort((left, right) => left - right);
+  const services = implementedServices(start);
+  for (const match of start.matchAll(/const long ConlineNo = (\d+)L/g)) services.add(Number(match[1]));
+  if (!services.has(16) || !services.has(7) || !services.has(8)) fail("内核用户门或标准流分发缺失");
+  const missing = [...services].filter((number) => !documented.has(number)).sort((left, right) => left - right);
   if (missing.length > 0) {
     fail(`内核服务表缺 ${missing.join(", ")}`);
   }
@@ -157,8 +161,11 @@ function checkCompilerOutput() {
     fail("vite.config.ts 不再从 Compiler/ObrCompiler 读取 obrc");
   }
   const configs = ["", "_DEBUG", "_RELEASE", "_RELWITHDEBINFO", "_MINSIZEREL"];
+  if (!cmake.includes('set(OBRC_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH')) {
+    fail("OBRC_OUTPUT_DIR 的默认值必须仍然是编译器源码目录");
+  }
   for (const config of configs) {
-    const line = `RUNTIME_OUTPUT_DIRECTORY${config} "\${CMAKE_CURRENT_SOURCE_DIR}"`;
+    const line = `RUNTIME_OUTPUT_DIRECTORY${config} "\${OBRC_OUTPUT_DIR}"`;
     if (!cmake.includes(line)) {
       fail(`CMakeLists.txt 缺少 ${line}`);
     }
@@ -205,6 +212,9 @@ function checkDrivePaths() {
         if (name === "node_modules" || name === "Dist" || name === "build" || name === ".git") {
           continue;
         }
+        if (name === "CMakeFiles" && existsSync(path.join(current, "CMakeCache.txt"))) {
+          continue; // CMake 自己探测出的本机工具路径，不是源码。
+        }
         if (rel === "ZerOS-PRO/Hardware/Nas/Root" || rel.startsWith("ZerOS-PRO/Hardware/Nas/Root/")) {
           continue;
         }
@@ -224,7 +234,9 @@ function checkDrivePaths() {
       while (match !== null) {
         const found = match[1] ?? "";
         // NAS 自检把 C:/windows 当作必须拒绝的客路径，不是本机文件。其它盘符路径都算写死。
-        if (found !== "C:/windows") {
+        const negativeManifest = ext === ".md" && found.endsWith(".zdll")
+          && /拒绝例：\s*```text\s+[^`]*\nzdll$/u.test(text.slice(0, match.index));
+        if (found !== "C:/windows" && !negativeManifest) {
           fail(`${rel} 写死了本机路径 ${found}`);
         }
         match = driveRe.exec(text);

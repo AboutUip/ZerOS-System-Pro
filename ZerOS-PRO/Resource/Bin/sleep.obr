@@ -1,24 +1,35 @@
 /* POSIX sleep。一个操作数：非负十进制秒，可以有一个小数点，不要指数。
    没有操作数、多于一个、空串、负数或非数字，都在标准错误写诊断并退出 1。
-   -- 结束选项。没有短选项。以 - 开头、又不是十进制数的词是非法选项。
-   纯数字的 -1 带减号，按负数拒绝。整秒循环 dwell(1000)，余下毫秒再等一次。 */
+   小数只留小数点后前四位，再往后的截掉。(这四位 + 5) / 10 四舍五入到毫秒。
+   满 1000 进到秒。整数部分超过 1000000 秒则拒绝。
+   单独一项 -- 之后是操作数。-h 和 --help 把用法写到标准输出，然后退出 0。
+   一项一个参数，不把短旗标粘成一串，不认等号后面的值。值是下一项。
+   下标 0 是程序名。以 - 开头、从第二格起又不是十进制数的词，写 sleep: invalid option。
+   纯数字的 -1 带减号，按负数拒绝，写 sleep: invalid time interval。
+   暂停用 obr.proc.rest 的 span，一次交出整秒和剩余毫秒换成的纳秒。
+   库做不到、因此没有的旗标：--version（obr.fs、obr.text、obr.proc、obr.env、obr.stat
+   没有版本字符串）。s/m/h/d 后缀不是旗标，这条仍只要一个秒数。    当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
+*/
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.proc.rest;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun usage(): string {
+  return "usage: sleep [-h|--help] [--] seconds\n";
 }
 
 deRfun writeErr(long home, string text): void {
   int raw = length(text);
   long count = raw;
   long index = 0L;
+  long base = obr::proc::bytes(home);
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    char ch = text[(int)index];
+    long bit = ch;
+    obr::oct::put(base + index * 8L, 0L, bit);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -26,21 +37,31 @@ deRfun writeErr(long home, string text): void {
   }
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
 }
 
-/* 从 start 起是十进制数：至多一个小数点，至少一个数字，其余都必须是数字。 */
-deRfun decimal(long at, long len, long start): long {
-  if (start >= len) {
+deRfun help(long home): int {
+  obr::print::text(home, usage());
+  obr::print::flush(home);
+  return stop(0L);
+}
+
+deRfun decimalFrom(string word, int start): long {
+  int n = length(word);
+  if (start >= n) {
     return 0L;
   }
-  long cursor = start;
+  int cursor = start;
   long digits = 0L;
   long dots = 0L;
-  while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
+  while (cursor < n) {
+    char ch = word[cursor];
+    long bit = ch;
     if (bit == 46L) {
       dots = dots + 1L;
       if (dots > 1L) {
@@ -51,7 +72,7 @@ deRfun decimal(long at, long len, long start): long {
     } else {
       return 0L;
     }
-    cursor = cursor + 1L;
+    cursor = cursor + 1;
   }
   if (digits < 1L) {
     return 0L;
@@ -59,21 +80,19 @@ deRfun decimal(long at, long len, long start): long {
   return 1L;
 }
 
-/* 小数收成毫秒：只留小数点后前四位，再往后的截掉。不足四位就在右边补 0。
-   (这四位 + 5) / 10 用整数除法向零取整，即四舍五入到毫秒。满 1000 进到秒。
-   1.5 补成 5000，(5000 + 5) / 10 = 500。整数部分超过 1000000 秒则失败；
-   这个上限低于 1048576，避免 -pie 把这个比较收成一次大立即数数据重定位。 */
-deRfun scale(long at, long len, long* seconds, long* millis): long {
-  if (decimal(at, len, 0L) == 0L) {
+deRfun scale(string word, long* seconds, long* millis): long {
+  if (decimalFrom(word, 0) == 0L) {
     return 0L;
   }
   long whole = 0L;
   long frac = 0L;
   long fracCount = 0L;
   long seenDot = 0L;
-  long cursor = 0L;
-  while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
+  int n = length(word);
+  int cursor = 0;
+  while (cursor < n) {
+    char ch = word[cursor];
+    long bit = ch;
     if (bit == 46L) {
       seenDot = 1L;
     } else {
@@ -88,7 +107,7 @@ deRfun scale(long at, long len, long* seconds, long* millis): long {
         fracCount = fracCount + 1L;
       }
     }
-    cursor = cursor + 1L;
+    cursor = cursor + 1;
   }
   while (fracCount < 4L) {
     frac = frac * 10L;
@@ -107,49 +126,68 @@ deRfun scale(long at, long len, long* seconds, long* millis): long {
   return 1L;
 }
 
-deRfun main(): int {
+deRfun leadReady(string word): long {
+  int n = length(word);
+  if (n < 1) {
+    return 0L;
+  }
+  char ch = word[0];
+  long bit = ch;
+  if (bit != 45L) {
+    return 0L;
+  }
+  if (decimalFrom(word, 1) == 1L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
+  int count = length(args);
+  int index = 1;
+  long opt = 1L;
   long found = 0L;
-  long at = 0L;
-  long len = 0L;
-  while (index < count) {
-    long word = argPtr(home, index);
-    long wordLen = argLen(home, index);
-    if (ended == 0L && wordLen == 2L && u8(word) == 45L && u8(word + 8L) == 45L) {
-      ended = 1L;
-    } else if (ended == 0L && wordLen >= 1L && u8(word) == 45L && decimal(word, wordLen, 1L) == 0L) {
+  string operand = "";
+  while (index < count && opt == 1L) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      opt = 0L;
+    } else if (word == "-h" || word == "--help") {
+      return help(home);
+    } else if (leadReady(word) == 1L) {
       writeErr(home, "sleep: invalid option\n");
-      return finish(home, 1L);
+      return stop(1L);
     } else {
-      found = found + 1L;
-      at = word;
-      len = wordLen;
+      opt = 0L;
     }
-    index = index + 1L;
+  }
+  int cursor = index;
+  while (cursor < count) {
+    found = found + 1L;
+    operand = args[cursor];
+    cursor = cursor + 1;
   }
   if (found == 0L) {
     writeErr(home, "sleep: missing operand\n");
-    return finish(home, 1L);
+    return stop(1L);
   }
   if (found > 1L) {
     writeErr(home, "sleep: too many arguments\n");
-    return finish(home, 1L);
+    return stop(1L);
   }
   long seconds = 0L;
   long millis = 0L;
-  if (scale(at, len, &seconds, &millis) == 0L) {
+  if (scale(operand, &seconds, &millis) == 0L) {
     writeErr(home, "sleep: invalid time interval\n");
-    return finish(home, 1L);
+    return stop(1L);
   }
-  while (seconds > 0L) {
-    obr::os::dwell(1000L);
-    seconds = seconds - 1L;
+  try {
+    obr::rest::span(seconds, millis * 1000000L)?;
+  } catch (fail bad) {
+    writeErr(home, "sleep: invalid time interval\n");
+    return stop(1L);
   }
-  if (millis > 0L) {
-    obr::os::dwell(millis);
-  }
-  return finish(home, 0L);
+  return stop(0L);
 }

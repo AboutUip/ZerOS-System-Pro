@@ -1,0 +1,5 @@
+{
+  "name": "ModuleR",
+  "scopeName": "source.module-r",
+  "patterns": [{ "include": "source.obr" }]
+}

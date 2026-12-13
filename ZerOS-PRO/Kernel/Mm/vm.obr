@@ -1,112 +1,10 @@
-/* P2a VM 骨架：先冻结 Mm/Vma 的位布局（ADR-003）。
-   P2c-FAULT：copyFromUser/copyToUser 碰到未映射用户页时，先 handleMmFault，
+/* VM 骨架：先冻结 Mm/Vma 的位布局（ADR-003）。
+   copyFromUser/copyToUser 碰到未映射用户页时，先 handleMmFault，
    解不了就走 trap 异常表返回 -EFAULT，不读不写那一页。已映射页仍按字节搬运。
    sizeof/offsetof 的单位是位；每个标量字段占 64 位槽。 */
 import vm;
 import trap;
 import memory;
-
-deRfun vmPageCapacity(): long {
-  return 131072L;
-}
-
-deRfun vmPages(): array[long] {
-  static array[long] pages = new array[long](131072);
-  return pages;
-}
-
-deRfun vmTotalPages(): long {
-  return vmPageCapacity();
-}
-
-deRfun vmFreePages(): long {
-  array[long] pages = vmPages();
-  long count = 0L;
-  long index = 0L;
-  while (index < vmPageCapacity()) {
-    if (pages[index] == 0L) {
-      count = count + 1L;
-    }
-    index = index + 1L;
-  }
-  return count;
-}
-
-deRfun vmAllocPage(): long {
-  array[long] pages = vmPages();
-  long index = 0L;
-  while (index < vmPageCapacity()) {
-    if (pages[index] == 0L) {
-      pages[index] = 1L;
-      return index;
-    }
-    index = index + 1L;
-  }
-  return -12L;
-}
-
-deRfun vmFreePage(long page): long {
-  if (page < 0L || page >= vmPageCapacity()) {
-    return -22L;
-  }
-  array[long] pages = vmPages();
-  if (pages[page] == 0L) {
-    return -22L;
-  }
-  pages[page] = 0L;
-  return 0L;
-}
-
-/* 连续页分配：先找整段空闲，再一次性标记。失败不留半段。 */
-deRfun vmAllocRun(long count): long {
-  if (count <= 0L || count > vmPageCapacity()) {
-    return -22L;
-  }
-  array[long] pages = vmPages();
-  long start = 0L;
-  while (start + count <= vmPageCapacity()) {
-    long index = 0L;
-    long free = 1L;
-    while (index < count) {
-      if (pages[start + index] != 0L) {
-        free = 0L;
-        break;
-      }
-      index = index + 1L;
-    }
-    if (free == 1L) {
-      index = 0L;
-      while (index < count) {
-        pages[start + index] = 1L;
-        index = index + 1L;
-      }
-      return start;
-    }
-    start = start + 1L;
-  }
-  return -12L;
-}
-
-/* 整段释放：任意一页不是已分配就整体拒绝，保证 unmap 原子。 */
-deRfun vmFreeRun(long start, long count): long {
-  if (start < 0L || count <= 0L || start + count > vmPageCapacity()) {
-    return -22L;
-  }
-  array[long] pages = vmPages();
-  long index = 0L;
-  while (index < count) {
-    if (pages[start + index] == 0L) {
-      return -22L;
-    }
-    index = index + 1L;
-  }
-  index = 0L;
-  while (index < count) {
-    pages[start + index] = 0L;
-    index = index + 1L;
-  }
-  return 0L;
-}
 
 deRfun vmMap(long length): long {
   if (length <= 0L || length > vmPageCapacity() * 4096L) {
@@ -173,7 +71,7 @@ deRfun handleMmFault(long address): long {
   if (index < 0L) {
     return 1L;
   }
-  if (vmPages()[index] == 0L) {
+  if (!vmPagePresent(index)) {
     return 1L;
   }
   return 0L;
@@ -406,7 +304,7 @@ deRfun vmInit(): long {
     }
     page = page + 1L;
   }
-  /* P2c OOM/ENOMEM 回滚：整段失败不留半段，unmap 失败不部分释放。 */
+  /* OOM/ENOMEM 回滚：整段失败不留半段，unmap 失败不部分释放。 */
   if (vmAllocRun(3L) != 0L) {
     return -13L;
   }

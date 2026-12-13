@@ -1,0 +1,134 @@
+/* 读 times 缓冲区里的一个字。不改 now，不睡眠，不读时钟设备。
+   调用方写 ticks()、system()、children() 或 childsystem()，不写 home，也不写系统调用号。
+   ticks 只读第一个 64 位字。system 只读第二个 64 位字。children 只读第三个 64 位字。childsystem 只读第四个 64 位字。
+   四个函数各自调用 obr::sys::invoke(94, byteAddress, 0, 0, 0, 0, 0)。
+   94 留在各自的函数里。第一个参数是库自己的缓冲区字节地址，不是 0。
+   不 import obr.sys.os，不改 obr.sys 的签名，不改 obr.time.clock 的 now，不改 obr.time.tick。
+   home 留在库里，调用方看不见。
+   缓冲区起点是 home 加上 131072。字节地址是这个位地址除以 8。
+   ticks 的第一个 64 位字就在这个位地址，不再加 64。它不读第二个字。
+   system 的第二个 64 位字在这个位地址再加 64。它不读第一个字。
+   children 的第三个 64 位字在这个位地址再加 128。它不读前两个字。
+   childsystem 的第四个 64 位字在这个位地址再加 192。它不读前三个字。
+   内核在第一个参数不是 0 时，把节拍写进第一个字，后三个字写成 0，然后返回节拍。
+   now() 才把第一个参数传成 0，那时内核不写缓冲区。这里不走那条。
+   交回非负数时，ticks 把第一个字原样返回，system 把第二个字原样返回，
+   children 把第三个字原样返回，childsystem 把第四个字原样返回，包括 0。
+   0 是记下的值，不是失败。
+   交回 7 也是成功，仍返回对应的那个字，不把 7 收成 Denied。
+   交回的节拍本身不是返回值。
+   交回负数，包括 -38 和 -1，收成 Denied，号码 -1，并抛出。原来的号码不交出去。
+   这一模块不新编号。不另加状态号。
+   这里并不真的统计时间。
+   不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.time.beat;
+import obr.sys;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::beat::system(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 94。
+     缓冲区的位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a0 要的字节地址是同一个数。这个字节地址不是 0。
+     第二个 64 位字在位地址再加 64。now() 才把第一个参数传成 0。这里不走那条。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 94 留在这一函数。a0 是字节地址。后五个参数是 0。
+     不睡眠，不读时钟设备，不改 now，不改 obr.time.tick。
+     这里并不真的统计时间。调用前不拒绝。 */
+  long status = obr::sys::invoke(94L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 负数收成 Denied，号码 -1。-38 和 -1 也走这里。原来的号码不交出去。
+     不另加状态号。这一模块不新编号。失败时不读缓冲区，也不读第一个字。 */
+  if (status < 0L) {
+    throw fail.of(obr::beat::Status::Denied);
+  }
+  /* (4) 0 和正数都表示调用完成，包括 7。7 不是失败，不收成 Denied。
+     只读第二个 64 位字。不读第一个字，所以那个字保持调用前的样子。
+     读到的数原样返回，包括 0。0 是记下的值，不是失败。
+     交回的节拍本身不是返回值。 */
+  return memory::load64(bits + 64L);
+}
+
+@Fails deRfun obr::beat::children(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 94。
+     缓冲区和 system 一样。位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a0 要的字节地址是同一个数。这个字节地址不是 0。
+     第三个 64 位字在位地址再加 128。不读前两个字。
+     now() 才把第一个参数传成 0。这里不走那条。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 94 留在这个函数里。a0 是字节地址。后五个参数是 0。
+     不睡眠，不读时钟设备，不改 now，不改 obr.time.tick。
+     这里并不真的统计时间。调用前不拒绝。 */
+  long status = obr::sys::invoke(94L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 负数收成 Denied，号码 -1。-38 和 -1 也走这里。原来的号码不交出去。
+     不另加状态号。这一模块不新编号。失败时不读缓冲区，也不读前两个字。 */
+  if (status < 0L) {
+    throw fail.of(obr::beat::Status::Denied);
+  }
+  /* (4) 0 和正数都表示调用完成，包括 7。7 不是失败，不收成 Denied。
+     只读第三个 64 位字。位地址是缓冲区起点加 128。
+     不读前两个字，所以那两个字保持调用前的样子。
+     读到的数原样返回，包括 0。0 是记下的值，不是失败。
+     交回的节拍本身不是返回值。交回 7 仍返回第三个字。 */
+  return memory::load64(bits + 128L);
+}
+
+@Fails deRfun obr::beat::childsystem(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 94。
+     缓冲区和 children 一样。位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a0 要的字节地址是同一个数。这个字节地址不是 0。
+     第四个 64 位字在位地址再加 192。不读前三个字。
+     now() 才把第一个参数传成 0。这里不走那条。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 94 留在这个函数里。a0 是字节地址。后五个参数是 0。
+     不睡眠，不读时钟设备，不改 now，不改 obr.time.tick。
+     这里并不真的统计时间。调用前不拒绝。 */
+  long status = obr::sys::invoke(94L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 负数收成 Denied，号码 -1。-38 和 -1 也走这里。原来的号码不交出去。
+     不另加状态号。这一模块不新编号。失败时不读缓冲区，也不读前三个字。 */
+  if (status < 0L) {
+    throw fail.of(obr::beat::Status::Denied);
+  }
+  /* (4) 0 和正数都表示调用完成，包括 7。7 不是失败，不收成 Denied。
+     只读第四个 64 位字。位地址是缓冲区起点加 192。
+     不读前三个字，所以那三个字保持调用前的样子。
+     读到的数原样返回，包括 0。0 是记下的值，不是失败。
+     交回的节拍本身不是返回值。交回 7 仍返回第四个字。 */
+  return memory::load64(bits + 192L);
+}
+
+@Fails deRfun obr::beat::ticks(): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 94。
+     缓冲区和 system 一样。位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a0 要的字节地址是同一个数。这个字节地址不是 0。
+     第一个 64 位字就在这个位地址，不再加 64。不读第二个字。
+     now() 才把第一个参数传成 0。这里不走那条。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 94 留在这个函数里。a0 是字节地址。后五个参数是 0。
+     不睡眠，不读时钟设备，不改 now，不改 obr.time.tick。
+     这里并不真的统计时间。调用前不拒绝。 */
+  long status = obr::sys::invoke(94L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (3) 负数收成已有的 Denied，号码 -1。-38 和 -1 也走这里。原来的号码不交出去。
+     不另加状态号。这一模块不新编号。失败时不读缓冲区，也不读第二个字。 */
+  if (status < 0L) {
+    throw fail.of(obr::beat::Status::Denied);
+  }
+  /* (4) 0 和正数都表示调用完成，包括 7。7 不是失败，不收成 Denied。
+     只读第一个 64 位字。位地址就是缓冲区起点，不再加 64。
+     不读第二个字，所以那个字保持调用前的样子。
+     读到的数原样返回，包括 0。0 是记下的值，不是失败。
+     交回的节拍本身不是返回值。交回 7 仍返回第一个字。 */
+  return memory::load64(bits);
+}

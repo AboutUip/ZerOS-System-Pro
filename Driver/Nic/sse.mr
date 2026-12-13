@@ -1,0 +1,49 @@
+/* SSE 事件流。只解析 data / event / id，并在已经打开的 HTTPS 上按块收集。
+   不握手、不重传、不自己读套接字，也不逐字节向 HTTPS 要数据。
+   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   函数体在 sse.obr。夹具把写好的字节交给 parse，不调用 collect。 */
+
+namespace sse {
+/* 已经结束的事件，其 data 按到达顺序接在这段后面。
+   一段的容量是 EventMax 个八位组。再多返回 -7，已记下的长度不前进。 */
+const long EventAt = 917504L;
+const long EventLenAt = 983040L;
+const long EventMax = 8192L;
+
+/* 最近一次真正交出去的事件块。data 不放这里。
+   名字和 id 留在块里：交过 data 之后也不清掉，下一次成功的事件才覆盖。
+   这一事件没有 event 字段时，名字长度为 0。
+   没有 id 字段时，沿用连接上还留着的 id，不把 id 丢掉。
+   名字和 id 各自最多 256 个八位组。 */
+const long BlockNameAt = 1118208L;
+const long BlockNameLenAt = 1120256L;
+const long BlockIdAt = 1120320L;
+const long BlockIdLenAt = 1122368L;
+const long BlockNameMax = 256L;
+const long BlockIdMax = 256L;
+
+/* 解析 base 起的 count 个八位组。不打开连接。
+   这次调用先清掉上一次的半行和未结束事件，再整段解析。
+   空行结束一个事件。以冒号开头的行是注释，整行跳过。
+   event 与 id 记在当前块上，不当成 data，也不当成注释。
+   多行 data 用一个 LF 接起来，行尾的 CR LF 不进入 data。
+   末尾没有空行的半行不计入。段尾单独的 CR 在整段结束时算行尾。
+   成功返回这次的事件条数，失败返回负数。
+   count 为 0 时不读 base。count 为负返回 -7。 */
+deRfun parse(long home, long base, long count): long;
+
+/* 接下一块，不清除上一块留下的半行。段尾的 CR 先留着，等下一块看是不是 CR LF。
+   成功返回这一块里新结束的事件条数。count 为 0 时不读 base。count 为负返回 -7。 */
+deRfun feed(long home, long base, long count): long;
+
+/* 连上 url，按 SSE 解析 data 行。每个事件的 data 追加到 home+EventAt，长度写到 home+EventLenAt。
+   返回事件条数；失败返回负数。空行结束一个事件。注释行以冒号开头就跳过。id 和 event 名留在事件块里，不丢。
+   读取走 https::read，一次一块，不逐字节读。open 在响应头没收齐时失败，负数原样返回，
+   这时不改 EventLenAt：这个字落在 tls 接收区里，连接还没建立不能先写。
+   read 把已经解开的正文分次交回。对端不关，或再等会超时，也不把已经解开的字节丢掉。
+   交回的块先抄走。凑满一个以空行结束的事件就停，再 close，然后 parse。
+   EventAt 和 tls 连接状态是同一段，关掉之后才写入。
+   0 是这段正文结束。读超时是 -4；已经抄下字节时解析后返回条数，没有字节时返回 0。
+   其它负数原样返回。timeoutMs 小于 0 时不调用 https，直接返回 -7。 */
+deRfun collect(long home, string url, string keyName, string keyValue, long timeoutMs): long;
+}

@@ -1,5 +1,5 @@
-/* obr.item 的沙盒替身。只和 layer-make.obr 一起编，不是库，也不进客根。
-   真实的 make 在 obr.item.obr，会发系统调用。这里不发。
+/* obr.fs.item 的沙盒替身。只和 layer-make.obr 一起编，不是库，也不进客根。
+   真实的 make 在 obr.fs.item.obr，会发系统调用。这里不发。
    每接到一次 make，就把那条路径按顺序记下。位地址和例子读的是同一处。
    记下的格子在编译器栈和堆下面。
    「/tmp/a/note」当成已经存在的文件：make 回复 item 已有的 Exists。
@@ -7,7 +7,7 @@
    没见过的其它路径，这一次把它建成目录。 */
 #VERSION 2
 import memory;
-import obr.item;
+import obr.fs.item;
 
 /* 下面的数是位地址。八位组位置 = 位地址 / 8。
    条数在 HostCount。每一条从 HostBase 起，相隔 HostStride。

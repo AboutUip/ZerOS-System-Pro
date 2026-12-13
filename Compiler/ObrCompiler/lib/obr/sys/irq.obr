@@ -1,0 +1,474 @@
+/* 等一条中断线，按毫秒停一下，把一颗核交出去，取走一次等待，标记一条线的开关，交回一次结束，拉高一条中断线，并放下一条中断线，再敲一条中断门铃，再把槽号和值交给结果槽，再武装一次等待，再按偏移写一个寄存器字，再按偏移读一个寄存器字。调用方不写 home，也不写系统调用号。
+   wait 调用 obr::sys::invoke(160, line, timeout, 0, 0, 0, 0)。
+   160 留在这里。不 import obr.sys.os，不取 home，调用前不比较、不拒绝。
+   线和超时原样送进去。这里并不真的等中断，也不进入 irqWaitOn。
+   当前进程号不是 1 时，分发器直接交回 -13，不会进入 irqWaitOn。库不自己查进程号。
+   交回 0 原样返回，不抛。0 是等完，不是失败。
+   交回 -13 收成 Guarded，号码 159。-13 不交回调用方。
+   交回 -22 收成 Argument，号码 160。
+   其余每一个数，包括 -35 和 7，收成 Denied，号码 -1。
+   这一刀不给 -35 单独的号码。7 不是成功。原来的号码不交出去。
+   159 和 160 是新的，不复用 156、157、158。
+   pause 只做另一件事：调用 obr::sys::invoke(163, 9, ms, 0, 0, 0, 0)。
+   163 和 9 留在 pause 里。不取 home，不 import obr.sys.os，不调用 160。
+   毫秒原样送进去，调用前不比较、不拒绝。这里并不真的停留。
+   交回 0 原样返回，不抛。0 是停完，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是新的，不复用 159、160。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   wake 只做另一件事：调用 obr::sys::invoke(163, 8, core, 0, 0, 0, 0)。
+   163 和 8 留在 wake 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 9。
+   核号原样送进去，调用前不比较、不拒绝。这里并不真的调度。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   take 只做另一件事：调用 obr::sys::invoke(163, 1, core, line, 0, 0, 0)。
+   163 和 1 留在 take 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 8 或 9。
+   核号和线号原样送进去，调用前不比较、不拒绝。这里并不真的取走中断。
+   交回 0 原样返回，不抛。0 是已经取走，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   mark 只做另一件事：调用 obr::sys::invoke(163, 5, index, on, 0, 0, 0)。
+   163 和 5 留在 mark 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 1、8 或 9。
+   线号和开关原样送进去，调用前不比较、不拒绝，也不把非 0 收成 1。这里并不真的改中断线。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。开关 0 是关掉，也原样送进去。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   finish 只做另一件事：调用 obr::sys::invoke(163, 4, core, line, 0, 0, 0)。
+   163 和 4 留在 finish 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 1、5、8 或 9。
+   核号和线号原样送进去，调用前不比较、不拒绝，也不自己做左移。   这里并不真的结束中断。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   raise 只做另一件事：调用 obr::sys::invoke(163, 2, index, 0, 0, 0, 0)。
+   163 和 2 留在 raise 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 1、4、5、8 或 9。
+   线号原样送进去，调用前不比较、不拒绝。这里并不真的拉高中断线。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   lower 只做另一件事：调用 obr::sys::invoke(163, 3, index, 0, 0, 0, 0)。
+   163 和 3 留在 lower 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 1、2、4、5、8 或 9。
+   线号原样送进去，调用前不比较、不拒绝。这里并不真的放下中断线。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   bell 只做另一件事：调用 obr::sys::invoke(163, 6, index, value, 0, 0, 0)。
+   163 和 6 留在 bell 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 1、2、3、4、5、8 或 9。
+   线号和值原样送进去，调用前不比较、不拒绝，也不把非 0 收成 1。这里并不真的敲中断门铃。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   result 只做另一件事：调用 obr::sys::invoke(163, 13, slot, value, 0, 0, 0)。
+   163 和 13 留在 result 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 6 或其他已有操作号。
+   槽号和值原样送进去，调用前不比较、不拒绝，也不把非 0 收成 1。这里并不真的写入结果槽。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   arm 只做另一件事：调用 obr::sys::invoke(163, 0, core, line, timeout, 0, 0)。
+   163 和 0 留在 arm 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 13 或其他已有操作号。
+   核号、线号和超时原样送进去，调用前不比较、不拒绝。这里并不真的武装等待。
+   交回 0 原样返回，不抛。0 是已经武装，不是失败。
+   交回 1 原样返回，不抛。1 是中断已经完成，不是失败，也不是 Denied。不给 1 另起一个错误号。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。1 已经原样返回，不进这一支。
+   poke 只做另一件事：调用 obr::sys::invoke(163, 12, offset, value, 0, 0, 0)。
+   163 和 12 留在 poke 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 0 或其他已有操作号。
+   偏移和值原样送进去，调用前不比较、不拒绝，也不把非 0 收成 1。这里并不真的写寄存器。
+   交回 0 原样返回，不抛。0 是已经交出去，不是失败。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余每一个数，包括 7，收成 Denied，号码 -1。7 不是成功。
+   peek 只做另一件事：调用 obr::sys::invoke(163, 7, offset, 0, 0, 0, 0)。
+   163 和 7 留在 peek 里。不取 home，不 import obr.sys.os，不调用 160，也不调用操作号 12 或其他已有操作号。
+   偏移原样送进去，调用前不比较、不拒绝。这里并不真的读寄存器。
+   分发器操作号 7 按第一个参数读寄存器，把读到的数原样返回。未知操作号在末尾交回 -38。
+   交回 0 原样返回，不抛。0 是读到的字，不是失败。
+   交回 7 也原样返回，不抛。7 是读到的字，不是 Denied。
+   其他非负数同样原样返回，不抛。
+   交回 -22 收成 Argument，号码 160。160 是已有的，不新编号。
+   交回 -38 收成 Unsupported，号码 161。161 是已有的，不新编号。
+   -38 不交回调用方。
+   其余负数，包括 -1，收成 Denied，号码 -1。7 已经原样返回，不进这一支。
+   不新增指令。 */
+#VERSION 2
+import obr.sys.irq;
+import obr.sys;
+
+@Fails deRfun obr::irq::wait(long line, long timeout): long {
+  /* (1) 系统调用 160 留在这个函数里。line 是第一参，timeout 是第二参，后四个是 0。
+     两个数原样送进去。调用前不比较、不拒绝。0 和负数也照样送。
+     不取 home。不 import obr.sys.os。不等中断，也不进入 irqWaitOn。 */
+  long handed = obr::sys::invoke(160L, line, timeout, 0L, 0L, 0L, 0L);
+  /* (2) 交回 0 是等完。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -13：当前进程号不是 1 时分发器直接交这个数，不会进入 irqWaitOn。
+     收成 Guarded，号码 159。159 是新的，不复用 156、157、158。
+     -13 本身不交回调用方。 */
+  if (handed == -13L) {
+    throw fail.of(obr::irq::Status::Guarded);
+  }
+  /* (4) 交回 -22。收成 Argument，号码 160。
+     160 是这一片的失败号码，调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (5) 其余每一个数，包括 -35 和 7，收成 Denied，号码 -1。
+     这一刀不给 -35 单独的号码。7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::pause(long ms): long {
+  /* (1) 系统调用 163 和操作号 9 留在这个函数里。
+     invoke 的 a0 是操作号 9，a1 是毫秒，后四个是 0。
+     毫秒原样送进去。调用前不比较、不拒绝。0、7 和 1001 也照样送。
+     不取 home。不 import obr.sys.os。不调用 160。这里并不真的停留。 */
+  long handed = obr::sys::invoke(163L, 9L, ms, 0L, 0L, 0L, 0L);
+  /* (2) 交回 0 是停完。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是新的，不复用 159、160。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::wake(long core): long {
+  /* (1) 系统调用 163 和操作号 8 留在这个函数里。
+     invoke 的 a0 是操作号 8，a1 是核号，后四个是 0。
+     核号原样送进去。调用前不比较、不拒绝。0、7 和 8 也照样送。
+     不取 home。不 import obr.sys.os。不调用 160。不调用操作号 9。
+     这里并不真的调度。 */
+  long handed = obr::sys::invoke(163L, 8L, core, 0L, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::take(long core, long line): long {
+  /* (1) 系统调用 163 和操作号 1 留在这个函数里。
+     invoke 的 a0 是操作号 1，a1 是核号，a2 是线号，后三个是 0。
+     核号和线号原样送进去。调用前不比较、不拒绝。0、7、8、31 和 32 也照样送。
+     不取 home。不 import obr.sys.os。不调用 160。不调用操作号 8，也不调用操作号 9。
+     这里并不真的取走中断。 */
+  long handed = obr::sys::invoke(163L, 1L, core, line, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经取走。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::mark(long index, long on): long {
+  /* (1) 系统调用 163 和操作号 5 留在这个函数里。
+     invoke 的 a0 是操作号 5，a1 是线号，a2 是开关，后三个是 0。
+     线号和开关原样送进去。调用前不比较、不拒绝。0、7、31 和 32 也照样送。
+     不把非 0 收成 1。不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 1，也不调用操作号 8 或 9。
+     这里并不真的改中断线。 */
+  long handed = obr::sys::invoke(163L, 5L, index, on, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。
+     开关 0 是关掉，已经在上面原样送进去。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::finish(long core, long line): long {
+  /* (1) 系统调用 163 和操作号 4 留在这个函数里。
+     invoke 的 a0 是操作号 4，a1 是核号，a2 是线号，后三个是 0。
+     核号和线号原样送进去。调用前不比较、不拒绝。0、7、8、31 和 32 也照样送。
+     不自己做左移。不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 1，也不调用操作号 5、8 或 9。
+     这里并不真的结束中断。 */
+  long handed = obr::sys::invoke(163L, 4L, core, line, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::raise(long index): long {
+  /* (1) 系统调用 163 和操作号 2 留在这个函数里。
+     invoke 的 a0 是操作号 2，a1 是线号，后四个是 0。
+     线号原样送进去。调用前不比较、不拒绝。0、31 和 32 也照样送。
+     不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 1，也不调用操作号 4、5、8 或 9。
+     这里并不真的拉高中断线。 */
+  long handed = obr::sys::invoke(163L, 2L, index, 0L, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::lower(long index): long {
+  /* (1) 系统调用 163 和操作号 3 留在这个函数里。
+     invoke 的 a0 是操作号 3，a1 是线号，后四个是 0。
+     线号原样送进去。调用前不比较、不拒绝。0、31 和 32 也照样送。
+     不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 1，也不调用操作号 2、4、5、8 或 9。
+     这里并不真的放下中断线。 */
+  long handed = obr::sys::invoke(163L, 3L, index, 0L, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::bell(long index, long value): long {
+  /* (1) 系统调用 163 和操作号 6 留在这个函数里。
+     invoke 的 a0 是操作号 6，a1 是线号，a2 是值，后三个是 0。
+     线号和值原样送进去。调用前不比较、不拒绝。0、7、31 和 32 也照样送。
+     不把非 0 收成 1。不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 1、2、3、4、5、8 或 9。
+     这里并不真的敲中断门铃。 */
+  long handed = obr::sys::invoke(163L, 6L, index, value, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。
+     值 0 是要送进去的数，已经在上面原样送进去。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::result(long slot, long value): long {
+  /* (1) 系统调用 163 和操作号 13 留在这个函数里。
+     invoke 的 a0 是操作号 13，a1 是槽号，a2 是值，后三个是 0。
+     槽号和值原样送进去。调用前不比较、不拒绝。0、7、95 和 96 也照样送。
+     不把非 0 收成 1。不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 6，也不调用其他已有操作号。
+     这里并不真的写入结果槽。 */
+  long handed = obr::sys::invoke(163L, 13L, slot, value, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。
+     槽号 0 和值 0 已经在上面原样送进去。0 是槽号，也是值，不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::arm(long core, long line, long timeout): long {
+  /* (1) 系统调用 163 和操作号 0 留在这个函数里。
+     invoke 的 a0 是操作号 0，a1 是核号，a2 是线号，a3 是超时，后两个是 0。
+     核号、线号和超时原样送进去。调用前不比较、不拒绝。0、7、8、31 和 32 也照样送。
+     不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 13，也不调用其他已有操作号。
+     这里并不真的武装等待。 */
+  long handed = obr::sys::invoke(163L, 0L, core, line, timeout, 0L, 0L);
+  /* (2) 交回 0 是已经武装。原样返回，不抛。0 不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 1 是中断已经完成。原样返回，不抛。
+     1 不是失败，也不是 Denied。不给 1 另起一个错误号。 */
+  if (handed == 1L) {
+    return handed;
+  }
+  /* (4) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (5) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (6) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。1 已经在上面原样返回，不进这一支。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::poke(long offset, long value): long {
+  /* (1) 系统调用 163 和操作号 12 留在这个函数里。
+     invoke 的 a0 是操作号 12，a1 是偏移，a2 是值，后三个是 0。
+     偏移和值原样送进去。调用前不比较、不拒绝。0 和 7 也照样送。
+     不把非 0 收成 1。不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 0，也不调用其他已有操作号。
+     这里并不真的写寄存器。 */
+  long handed = obr::sys::invoke(163L, 12L, offset, value, 0L, 0L, 0L);
+  /* (2) 交回 0 是已经交出去。原样返回，不抛。0 不是失败。
+     偏移 0 和值 0 已经在上面原样送进去。0 是偏移，也是值，不是失败。 */
+  if (handed == 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余每一个数，包括 7，收成 Denied，号码 -1。
+     7 不是成功。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}
+
+@Fails deRfun obr::irq::peek(long offset): long {
+  /* (1) 系统调用 163 和操作号 7 留在这个函数里。
+     invoke 的 a0 是操作号 7，a1 是偏移，后四个是 0。
+     偏移原样送进去。调用前不比较、不拒绝。0 和 7 也照样送。
+     不取 home。不 import obr.sys.os。
+     不调用 160。不调用操作号 12，也不调用其他已有操作号。
+     这里并不真的读寄存器。
+     分发器操作号 7 按第一个参数读寄存器，把读到的数原样返回。
+     未知操作号在末尾交回 -38。 */
+  long handed = obr::sys::invoke(163L, 7L, offset, 0L, 0L, 0L, 0L);
+  /* (2) 交回的非负数原样返回，不抛。
+     0 是读到的字，不是失败。
+     7 也是读到的字，不是 Denied。
+     其他非负数同样是读到的字。 */
+  if (handed >= 0L) {
+    return handed;
+  }
+  /* (3) 交回 -22。收成 Argument，号码 160。
+     160 是这一模块已有的失败号码，不新编号。调用方看见的是它，不是 -22。 */
+  if (handed == -22L) {
+    throw fail.of(obr::irq::Status::Argument);
+  }
+  /* (4) 交回 -38。收成 Unsupported，号码 161。
+     161 是这一模块已有的失败号码，不新编号。-38 本身不交回调用方。 */
+  if (handed == -38L) {
+    throw fail.of(obr::irq::Status::Unsupported);
+  }
+  /* (5) 其余负数，包括 -1，收成 Denied，号码 -1。
+     7 已经在上面原样返回，不进这一支。原来的号码不交出去。 */
+  throw fail.of(obr::irq::Status::Denied);
+}

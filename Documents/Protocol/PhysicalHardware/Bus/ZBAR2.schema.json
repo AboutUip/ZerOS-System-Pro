@@ -1,0 +1,55 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZBAR2",
+  "version": 2,
+  "fullName": "ZerOS BAR Protocol",
+  "document": "PhysicalHardware/Bus/ZBAR2.md",
+  "documentSha256": "0540d204be053a34ad96fb2e15eedd8737c6b21357e441f3086ab2ceb52840fd",
+  "fieldTableSha256": "c71e49c47c8c58b12b7ef978848c2e7f72dd172a155b23ddbdc8131280a21701",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "regions",
+          "unit": "区域",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "regionBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "BAROperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "region",
+          "contract": "index -> size rights widths ; 1 起，widths 低四位依次指 1/2/4/8 B"
+        },
+        {
+          "code": 2,
+          "name": "read",
+          "contract": "region offset width -> value ; 一次寄存器访问，零扩展"
+        },
+        {
+          "code": 3,
+          "name": "write",
+          "contract": "region offset width value -> - ; 无效高位必须为零"
+        },
+        {
+          "code": 4,
+          "name": "ring",
+          "contract": "queue tail -> - ; release 发布生产者序号并唤醒设备"
+        }
+      ]
+    }
+  ]
+}

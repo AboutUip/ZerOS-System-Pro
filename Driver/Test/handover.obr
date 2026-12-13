@@ -3,7 +3,7 @@
    不循环，不占核，也不会饿死同一核上的其它任务。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun main(): int {
   long home = query(1L, 8L, obr::os::core());

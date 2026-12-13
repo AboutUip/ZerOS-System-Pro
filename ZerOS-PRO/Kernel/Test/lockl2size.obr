@@ -1,4 +1,4 @@
-/* P2b-LOCK L2 size-spike module (test-only, compile-only).
+/* L2 size-spike module (test-only, compile-only).
    Mirrors the 32 KiB L2 layout: 64 waiters x 6 words, 4 journals, 4 seqs,
    256 pending rings x 6 words, 64 lockdep entries, 23x23 edge table.
    It is not run and not linked into product kernels. */

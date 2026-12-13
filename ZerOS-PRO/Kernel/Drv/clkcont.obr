@@ -1,0 +1,56 @@
+/* 只做一件事：窗口对上之后，把 Continue 写进 COMMAND，再把 STATUS 读回来。
+   先认 MAGIC，再认版本主号。有一项对不上就返回 Closed，命令和调用方的指针都不写。
+   Continue 是 4，经 volatile int* 写一次。它清掉停止，不武装比较器。
+   然后 STATUS 只读一次，原字交给调用方。0 是安静状态，表示报告可以继续。
+   不写 Set、Cancel、Stop，不解释别的状态位，不新增寄存器，不投递中断。
+   驱动阶段还没有做完。 */
+import clk;
+import clkcont;
+
+/* MAGIC、VERSION、COMMAND、STATUS 都是 MMIO。每一次访问都要真实发出，不能被合并。
+   int 是 32 位。用 long 去读写会变成 64 位，设备直接拒绝。
+   读出的 int 按符号扩成 long，交出去之前用 ClkHalf::Mask 留下低 32 位。
+   这个掩码就是 4294967295，不另写一个数。 */
+private deRfun clkcontLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+/* 字节偏移乘上相邻八位组的位距，再加到公布的窗口位址上。偏移 0 仍是窗口起点。 */
+private deRfun clkcontAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return clkcontLoad(base + byteOffset * step);
+}
+
+/* 一次写下 32 位。调用方只在窗口已经对上之后用它写 COMMAND。 */
+private deRfun clkcontPut(long byteOffset, long value): void {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  long bit = base + byteOffset * step;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)value;
+}
+
+/* (1) MAGIC 不是 ZCLK 就关闭。版本、命令和 STATUS 都不碰，调用方的指针不写。
+   (2) 版本主号不是 1 也关闭。主号在高 16 位，用 ClkVersion 的移位数和掩码取出。
+       这一步仍然不写 COMMAND，也不读 STATUS。
+   (3) 两项都对上才写 Continue。volatile int* 保证这一次 32 位写真实发出，而且只写这一次。
+       4 清掉停止，不武装比较器。Set、Cancel、Stop 不从这里写出。
+   (4) STATUS 只读一次。读到的原字交给调用方，包括安静的 0。返回 Ok，不按这一字改返回值。 */
+deRfun clkcontMark(long* status): long {
+  long magic = clkcontAt((long)ClkReg::Magic);
+  if (magic != (long)ClkMagic::Zclk) {
+    return (long)ClkResult::Closed;
+  }
+  long version = clkcontAt((long)ClkReg::Version);
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  if (major != (long)ClkVersion::Major) {
+    return (long)ClkResult::Closed;
+  }
+  clkcontPut((long)ClkReg::Command, (long)ClkCont::Continue);
+  long word = clkcontAt((long)ClkReg::Status);
+  *status = word;
+  return (long)ClkResult::Ok;
+}

@@ -160,6 +160,29 @@ export namespace ZerOS {
       export const ProgramBinaryCore = 75;
       /** 四个寄存器：目的、扩展口、位元地址、八位组个数。 */
       export const ProgramBinaryFill = 76;
+      /**
+       * 四个寄存器：结果、目的位地址、源位地址、八位组个数。
+       * 顺序与 ZCP1 的 move 相同。个数为 0 时结果为 0；为负或大于 268435456 时结果为 -22，且不写存储。
+       */
+      export const ProgramBinaryMove = 94;
+      /** 五个寄存器：结果、目的、左、右、字数。学校乘法，目的写 2n 个 64 位字。 */
+      export const ProgramBinaryProd = 95;
+      /** 五个寄存器：结果、目的、标量、源、字数。目的加上标量乘源。 */
+      export const ProgramBinaryMac = 96;
+      /** 四个寄存器：结果、目的、源、字数。按 64 位字异或。 */
+      export const ProgramBinaryWxor = 97;
+      /**
+       * 六个寄存器：结果、格子位地址、属性位地址、源位地址、属性值、个数。
+       * 每个源八位组写成 32 位格子，属性值写成 64 位。个数 0 到 4096。
+       */
+      export const ProgramBinarySpread = 98;
+      /** 四个寄存器：结果、目的位地址、八位组、个数。低 8 位重复写入。 */
+      export const ProgramBinaryRepeat = 99;
+      /** 五个寄存器：结果、源位地址、个数、下界、上界。数连续落在闭区间里的八位组。 */
+      export const ProgramBinarySpan = 100;
+      export const ProgramBinaryScan = 101;
+      /** 两个寄存器：字形节点、缩放。 */
+      export const ProgramBinaryGpuScale = 102;
       /** 六个寄存器：目的、扩展口、句柄、偏移、位元地址、八位组个数。 */
       export const ProgramBinaryCarry = 77;
       /** 两个寄存器：目标核心、上下文槽。把已停止核心的寄存器和序列抄进槽。 */

@@ -1,0 +1,20 @@
+/* 只导入 stream。核对两次关闭都返回 -7。
+   调用方不传窗口。开始时没有活动连接，所以不会发出 FIN，也不等待。
+   两次都是 -7 才返回 0。成功关闭时的 0 不在这两次调用里。
+   两次结果留在窗口 16777216 加 65536 的前两个字，供停机后读出。 */
+
+import stream;
+
+deRfun main(): int {
+  long first = stream::shut(-1L);
+  long second = stream::shut(0L);
+  *(long*)(16777216L + 65536L) = first;
+  *(long*)(16777216L + 65536L + 64L) = second;
+  if (first != -7L) {
+    return 1;
+  }
+  if (second != -7L) {
+    return 2;
+  }
+  return 0;
+}

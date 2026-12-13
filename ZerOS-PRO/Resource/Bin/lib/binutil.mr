@@ -1,6 +1,6 @@
 /* Bin 命令共享辅助模块 binutil 的接口。实现见 binutil.obr。
    只被 Resource/Bin 下的新命令 import；老命令不引用，构建上零变化。
-   各函数不与 arg、obr.proc 导出的名字冲突。 */
+   各函数不与 arg、obr.proc.proc 导出的名字冲突。 */
 /* 按服务 28 交退出码并结束，不再返回。 */
 deRfun finish(long home, long code): int;
 /* 读隔 8 位布局里 addr 处的一个八位组。 */

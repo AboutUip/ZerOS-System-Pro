@@ -30,7 +30,7 @@ import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
 import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
-import { ZerOS as P2b8ApBootRoot } from "../../Machine/ApBoot.p2b8.generated";
+import { ZerOS as CoreApBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
 import { ZerOS as StateRoot } from "../Structure/NativeState";
 import { ZerOS as RegisterRoot } from "../Enum/NativeRegister";
@@ -109,7 +109,7 @@ export namespace ZerOS {
       const NativeRsp = RegisterRoot.Hardware.Cpu.NativeRsp;
       type CpuIrqTestResult = CpuIrqRoot.Hardware.Cpu.CpuIrqTestResult;
       type CpuIrqCompatOp = CpuIrqRoot.Hardware.Cpu.CpuIrqCompatOp;
-      const P2b8ApBoot = P2b8ApBootRoot.Hardware.Machine.P2b8ApBoot;
+      const CoreApBoot = CoreApBootRoot.Hardware.Machine.CoreApBoot;
       let gatePokeTimer: ReturnType<typeof setInterval> | null = null;
       const seatPrefix = "[ZerOS.Hardware.Motherboard.CpuSeat]";
 
@@ -167,6 +167,10 @@ export namespace ZerOS {
         const lock = record["lock"];
         if (lock instanceof SharedArrayBuffer) {
           RuntimeRoot.Hardware.Cpu.bindSharedLock(lock);
+        }
+        const foregroundBreak = record["break"];
+        if (foregroundBreak instanceof SharedArrayBuffer) {
+          RuntimeRoot.Hardware.Cpu.bindSupervisorBreak(foregroundBreak);
         }
         /* 用户核 halt 时没有系统调用把它送进保持位；监督核可能睡在
            nativeWaitLatch。它只等按键和显示拍。显示拍的 writeMetric 在共享页上，
@@ -236,8 +240,8 @@ export namespace ZerOS {
       }
 
       /** 内存已经坐稳之后，核对寄存器和一次八位组往返。 */
-      function onProbe(): void {
-        void runCpuRegisterCheck().then(
+      function onProbe(diagnostics: boolean): void {
+        void runCpuRegisterCheck(diagnostics).then(
           (): void => {
             /* 自检里故意的失败到此为止，不再补发。接下来固件的失败才送主板。 */
             parkInstalledFaults(false);
@@ -460,7 +464,7 @@ export namespace ZerOS {
           return;
         }
         if (kind === "probe") {
-          onProbe();
+          onProbe(record["diagnostics"] !== false);
           return;
         }
         if (kind === "run") {
@@ -485,12 +489,25 @@ export namespace ZerOS {
           return;
         }
         if (kind === "attention") {
+          /* 滚轮不进键盘环。只叫醒让出的话，监督核正停在 take 上就看不见，画面要等下一次回车。 */
           RuntimeRoot.Hardware.Cpu.pokeFirmwareYield();
+          RuntimeRoot.Hardware.Cpu.releaseGateWait();
+          return;
+        }
+        if (kind === "break") {
+          RuntimeRoot.Hardware.Cpu.requestSupervisorBreak();
+          RuntimeRoot.Hardware.Cpu.noteKeyRing();
+          RuntimeRoot.Hardware.Cpu.releaseGateWait();
+          return;
+        }
+        if (kind === "setup") {
+          RuntimeRoot.Hardware.Cpu.setFirmwareSetupHold(record["hold"] === true);
           return;
         }
         if (kind === "ring") {
           RuntimeRoot.Hardware.Cpu.noteKeyRing();
-          RuntimeRoot.Hardware.Cpu.pokeYield();
+          /* 键盘和 svc 都可以结束监督核的等待。只唤醒 yield 会漏掉刚停在 latch 的核。 */
+          RuntimeRoot.Hardware.Cpu.releaseGateWait();
           return;
         }
         if (kind === "trace") {
@@ -655,8 +672,8 @@ export namespace ZerOS {
           await nativeBound(
             0,
             BigInt(cpu),
-            P2b8ApBoot.StartupWindowBaseBits(cpu),
-            P2b8ApBoot.StartupWindowBits,
+            CoreApBoot.StartupWindowBaseBits(cpu),
+            CoreApBoot.StartupWindowBits,
           );
         }
         return results;
@@ -853,7 +870,7 @@ export namespace ZerOS {
             || offsetBits < 0 || length < 1 || length > 4096) {
             return { ok: false, code: "GUEST_SPAN_INVALID" };
           }
-          const base = P2b8ApBoot.KcpuBaseBits(cpu) + BigInt(offsetBits);
+          const base = CoreApBoot.KcpuBaseBits(cpu) + BigInt(offsetBits);
           const bytes = await nativeReadSpan(cpu, base, length);
           if (bytes.length !== length) {
             return { ok: false, code: "GUEST_SPAN_FAILED" };
@@ -933,8 +950,8 @@ export namespace ZerOS {
             await nativeBound(
               0,
               BigInt(cpu),
-              P2b8ApBoot.StartupWindowBaseBits(cpu),
-              P2b8ApBoot.StartupWindowBits,
+              CoreApBoot.StartupWindowBaseBits(cpu),
+              CoreApBoot.StartupWindowBits,
             );
           }
         }
@@ -1019,7 +1036,7 @@ export namespace ZerOS {
                   await delay(10);
                 }
               }
-              const base = P2b8ApBoot.KcpuBaseBits(cpu);
+              const base = CoreApBoot.KcpuBaseBits(cpu);
               const bytes = await nativeReadSpan(cpu, base + BigInt(offsetBits), 8);
               if (bytes.length !== 8) {
                 return null;
@@ -1035,7 +1052,7 @@ export namespace ZerOS {
           },
           writeGuestWord: async (cpu: number, offsetBits: number, value: bigint): Promise<boolean> => {
             try {
-              const base = P2b8ApBoot.KcpuBaseBits(cpu);
+              const base = CoreApBoot.KcpuBaseBits(cpu);
               const bytes = new Uint8Array(8);
               let word = BigInt.asUintN(64, value);
               for (let index = 0; index < 8; index += 1) {

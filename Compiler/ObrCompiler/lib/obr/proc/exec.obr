@@ -1,0 +1,59 @@
+/* 开发者按路径启动一段程序。调用方写 start(path)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：把路径编进库缓冲，调用 obr::sys::invoke(35, pathByte, 0, 0, 0, 0, 0)。
+   35 留在这里。它是内核表里的 Execve。不 import obr.sys.os，不 import obr.proc.proc，不改 obr.sys 的签名。
+   不改 obr.text.text 的签名，也不往 obr.text.text 加函数。
+   不打开文件，不列目录，不画画面，也不真正装入程序。
+   bytes(home) 是 home 加上 131072，和读写字节区的起点是同一个数。
+   路径区是 256 个八位组，结尾的 0 算在这 256 里。字节地址从 bytes(home()) / 8 推出来。
+   encode 的房间是 255，给结尾的 0 留在这 256 里。放不下时不调用，收成 Denied。
+   空字符串也送进去。调用前不因为空字符串返回。
+   内核分发器没有 Execve 的分支。对不上已知号的调用在末尾返回 -38。
+   所以现在的真实路径交回 -38。库不自己去装入。
+   交回 0 是成功，原样返回，不抛出。不要把它当成失败。
+   交回 -38 收成 Unsupported，号码 144。144 是新的，不复用 143。-38 不交回调用方。
+   其余每一个数，包括其他负数和任何正数，都收成 Denied，号码 -1。
+   7 不是成功。原来的号码不交出去。不另加别的状态号。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.exec;
+import obr.sys;
+import obr.text.text;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::exec::start(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 35。
+     路径区的字节地址是 bytes(home) 除以 8。256 个八位组从这里开始。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long pathByte = bits / 8L;
+  /* (2) encode 把路径写成隔 8 位的 UTF-8。房间是 255，结尾的 0 留在这 256 里。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。调用前不因为空字符串返回。
+     放不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::exec::Status::Denied);
+  }
+  /* (3) 结尾写一个 0 八位组。调用按这个 C 字符串读路径。空字符串也留下这一个 0。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (4) 35 留在这一模块。路径字节地址在前，后五个参数是 0。
+     分发器没有 Execve。未知号落到末尾，真实路径交回 -38。这里不装入程序。 */
+  long status = obr::sys::invoke(35L, pathByte, 0L, 0L, 0L, 0L, 0L);
+  /* (5) 交回 0 是成功。原样交回，不抛出，也不收成 Denied 或 Unsupported。
+     正数和负数都不走这一支。 */
+  if (status == 0L) {
+    return status;
+  }
+  /* (6) 交回 -38：分发器没有 Execve，未知号落到末尾。收成 Unsupported，号码 144。
+     144 是新的。-38 本身不交回调用方。不复用 143。 */
+  if (status == -38L) {
+    throw fail.of(obr::exec::Status::Unsupported);
+  }
+  /* (7) 其余每一个数，包括其他负数和任何正数，收成 Denied，号码 -1。
+     7 走这里，不是成功。原来的号码不交出去。不另加别的状态号。 */
+  throw fail.of(obr::exec::Status::Denied);
+}

@@ -1,0 +1,78 @@
+/* 开发者收一个已经退出的子进程，拿回它的进程号。
+   第一次 once() 必须交回 7，而且不抛。交回 0 则这一次失败。
+   第二次 once() 必须交回 0，而且不抛。交回 7 则这一次失败。
+   第三次 once() 必须失败，收成 None，号码 72。
+   第四次 once() 必须失败，收成 Denied，号码 -1。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.proc.reap。四次调用按这个顺序。都对上时 main 才返回 0。
+   退出状态没有被读出来，也没有被交回去。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/reap-once.obr examples/reap-once-host.obr lib/obr/proc/reap.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o reap-once
+   和真实 obr.sys 一起编，只检查能编过，不启动机器：
+   obrc examples/reap-once.obr lib/obr/proc/reap.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o reap-once-link */
+#VERSION 2
+import obr.proc.reap;
+
+deRfun main(): int {
+  /* 第一次必须是子进程号 7。0 不是这一次的结果。抛了也不是。 */
+  try {
+    long child = obr::reap::once();
+    if (child == 0L) {
+      return 1;
+    }
+    if (child != 7L) {
+      return 2;
+    }
+  } catch (fail unexpected) {
+    return 3;
+  }
+  /* 第二次必须是 0，而且不抛。7 不是这一次的结果。0 是进程号，不是失败。 */
+  try {
+    long child = obr::reap::once();
+    if (child == 7L) {
+      return 4;
+    }
+    if (child != 0L) {
+      return 5;
+    }
+  } catch (fail unexpected) {
+    return 6;
+  }
+  /* 第三次必须是 None，号码 72。成功返回说明没有把 -10 收成失败。 */
+  try {
+    obr::reap::once();
+    return 7;
+  } catch (fail none) {
+    if (none.code != 72L) {
+      return 8;
+    }
+    var[obr::reap::Status] status = (obr::reap::Status)none.code;
+    if (status != obr::reap::Status::None) {
+      return 9;
+    }
+  }
+  /* 第四次必须是 Denied，号码 -1。原来的负数不交出去。 */
+  try {
+    obr::reap::once();
+    return 10;
+  } catch (fail denied) {
+    if (denied.code != -1L) {
+      return 11;
+    }
+    var[obr::reap::Status] status = (obr::reap::Status)denied.code;
+    if (status != obr::reap::Status::Denied) {
+      return 12;
+    }
+  }
+  return 0;
+}

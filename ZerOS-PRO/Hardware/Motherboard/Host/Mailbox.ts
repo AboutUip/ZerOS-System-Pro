@@ -113,6 +113,10 @@ export namespace ZerOS {
         Inbox: "inbox",
         Panel: "panel",
         PanelSize: "panel-size",
+        /** 固件选了 auto，还没给出像素。页面量客户区后再发 HostResize。不是协议字段。 */
+        PanelFollow: "panel-follow",
+        /** 页面把客户区宽高交给显卡。只在 auto 时发送。不是协议字段。 */
+        HostResize: "host-resize",
         /**
          * 主板把指标页交给页面。缓冲是共享的，不是拷贝。
          * 页面上的显示器把已经走完的拍写进座位 4 的字段 3。客程序看不见这条消息。

@@ -1,0 +1,69 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZDP2",
+  "version": 2,
+  "fullName": "ZerOS Display Protocol",
+  "document": "PhysicalHardware/Display/ZDP2.md",
+  "documentSha256": "ae74fc8efec2932485d9304b5da25404d2a7e64296c2fc5494babfa9df27977b",
+  "fieldTableSha256": "80e456dd17021bcf677f572eebe6809cb4d128640ff0a6b5e5fbddcd6b7f8eb5",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "outputs",
+          "unit": "屏",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "edge",
+          "unit": "px",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pixels",
+          "unit": "px",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "frames",
+          "unit": "帧",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "DPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "configure",
+          "contract": "output width height -> epoch ; 正尺寸，在新代首次呈现前保留旧画面"
+        },
+        {
+          "code": 2,
+          "name": "present",
+          "contract": "output epoch surface fence damage:bytes -> ticket ; 队列接收，等待相关 GPU 完成后才可显示"
+        },
+        {
+          "code": 3,
+          "name": "feedback",
+          "contract": "ticket -> visible timestamp ; 显示为 1，被更新帧替代为 0，时间为单调 ns"
+        },
+        {
+          "code": 4,
+          "name": "mode",
+          "contract": "output -> epoch width height period ; period 为实测刷新间隔 ns，未知为零"
+        }
+      ]
+    }
+  ]
+}

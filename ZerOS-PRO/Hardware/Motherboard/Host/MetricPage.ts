@@ -6,7 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 每个数值字段占一格。座位在改写记录时写入，核心直接读，不必为了读数停下绘制。
- * 字符字段不在这里。还没写过的格子保持未发布，查询仍走原来的出核心路径。
+ * 内存、显卡和扩展口的标识字符也在这一页。还没写过的格子保持未发布。
  * 座位 0 的墙上时钟与写入控制不占格子，查询直接交主板时钟芯片。
  * 不解释其余字段含义，也不执行查询指令。布局是实现约定，不是协议。
  *
@@ -62,7 +62,13 @@ export namespace ZerOS {
       /** 座位 5 字段 0：每个口的状态。 */
       const PortBase = PanelBase + 4;
 
-      const SlotCount = PortBase + PortMax;
+      /** 标识字符。每段 48 个，读过末尾的格子是 0。 */
+      const IdentLen = 48;
+      const MemoryIdent = PortBase + PortMax;
+      const GpuIdent = MemoryIdent + 3 * IdentLen;
+      const PortIdent = GpuIdent + 3 * IdentLen;
+
+      const SlotCount = PortIdent + PortMax * 3 * IdentLen;
 
       /**
        * 数值在前，发布标记在后。
@@ -143,6 +149,24 @@ export namespace ZerOS {
             return null;
           }
           return PortBase + index;
+        }
+        if ((seat === 2 || seat === 3) && field >= 2 && field <= 4) {
+          if (!Number.isInteger(index) || index < 0 || index >= IdentLen) {
+            return null;
+          }
+          const origin = seat === 2 ? MemoryIdent : GpuIdent;
+          return origin + (field - 2) * IdentLen + index;
+        }
+        if (seat === 5 && field >= 1 && field <= 3) {
+          if (!Number.isInteger(index) || index < 0) {
+            return null;
+          }
+          const port = Math.floor(index / 64);
+          const offset = index % 64;
+          if (port < 0 || port >= PortMax || offset >= IdentLen) {
+            return null;
+          }
+          return PortIdent + (port * 3 + (field - 1)) * IdentLen + offset;
         }
         return null;
       }

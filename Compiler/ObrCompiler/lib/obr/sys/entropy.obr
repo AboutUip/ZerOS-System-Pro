@@ -1,0 +1,371 @@
+/* 开发者向熵源要一段八位组。调用方写 take(个数)、taken(个数)、flagged(个数)、
+   marked(个数, 标志)、block(个数)、second(个数)、third(个数)、fourth(个数) 或 fifth(个数)，不写 home，也不写系统调用号。
+   take 向库里的缓冲区要这一段，调用 obr::sys::invoke(112, byteAddress, count, 0, 0, 0, 0)，
+   再把写下的八位组用已有的 decode 收成字符串。take 的函数体不改。
+   taken 仍走系统调用 112。个数原样送进去，包括 0 和 7。第三个参数保持 0。
+   交回的非负数等于请求的个数时，taken 原样返回这个数，包括 0 和 7。
+   交回的非负数不等于请求的个数时，是已有的 Denied，号码 -1。这时 7 不是可接受的个数。
+   taken 不把八位组解成字符串，也不调用 obr::text::decode。taken 的函数体不改。
+   flagged 仍走系统调用 112。个数原样送进去，包括 0 和 7。第三个参数是 7，不是 0。
+   交回的非负数等于请求的个数时，flagged 原样返回这个数，包括 0 和 7。
+   请求个数是 7 且交回 7 时，返回的 7 是个数。第三个参数也是 7，那是送进去的标志，不是交回的个数。
+   交回的非负数不等于请求的个数时，是已有的 Denied，号码 -1。
+   flagged 不把八位组解成字符串，也不调用 obr::text::decode。
+   marked 仍走系统调用 112。count 和 mark 都原样送进去。mark 是第三个参数，由调用方送入。
+   交回的非负数等于 count 时，marked 原样返回这个数，包括 0 和 7。
+   请求个数是 7 且交回 7 时，返回的 7 是个数。mark 是送进去的标志，不是交回的个数。
+   交回的非负数不等于 count 时，是已有的 Denied，号码 -1。
+   marked 不把八位组解成字符串，也不调用 obr::text::decode。
+   block 仍走系统调用 112。调用形状和 taken 一样。count 原样送进去。第三个参数保持 0。
+   交回的数等于 count，并且 count 是 8 时，用 memory::load64 只读缓冲区的第一个 64 位字。
+   位地址是字节地址乘 8。原样返回这个字，包括 0、3 和 7。不读后面的字。
+   交回的非负数不等于 count 时，是已有的 Denied，号码 -1。
+   请求 4 个而交回 7 时，7 不是第一个字。个数对上但不是 8 时也不读，同样是已有的 Denied。
+   block 不把八位组解成字符串，也不调用 obr::text::decode。
+   second 仍走系统调用 112。调用形状和 block 一样。count 原样送进去。第三个参数保持 0。
+   交回的数等于 count，并且 count 是 16 时，用 memory::load64 只读缓冲区的第二个 64 位字。
+   位地址是字节地址乘 8，再加 64。原样返回这个字，包括 0、3 和 7。不读第一个字。
+   交回的非负数不等于 count 时，是已有的 Denied，号码 -1。
+   请求 8 个而交回 7 时，7 不是第二个字。个数对上但不是 16 时也不读，同样是已有的 Denied。
+   second 不把八位组解成字符串，也不调用 obr::text::decode。
+   third 仍走系统调用 112。调用形状和 second 一样。count 原样送进去。第三个参数保持 0。
+   交回的数等于 count，并且 count 是 24 时，用 memory::load64 只读缓冲区的第三个 64 位字。
+   位地址是字节地址乘 8，再加 128。128 是 2 乘 64。原样返回这个字，包括 0、3 和 7。不读第二个字。
+   交回的非负数不等于 count 时，是已有的 Denied，号码 -1。
+   请求 16 个而交回 7 时，7 不是第三个字。个数对上但不是 24 时也不读，同样是已有的 Denied。
+   third 不把八位组解成字符串，也不调用 obr::text::decode。
+   fourth 仍走系统调用 112。调用形状和 third 一样。count 原样送进去。第三个参数保持 0。
+   交回的数等于 count，并且 count 是 32 时，用 memory::load64 只读缓冲区的第四个 64 位字。
+   位地址是字节地址乘 8，再加 192。192 是 3 乘 64。原样返回这个字，包括 0、3 和 7。不读第三个字。
+   交回的非负数不等于 count 时，是已有的 Denied，号码 -1。
+   请求 24 个而交回 7 时，7 不是第四个字。个数对上但不是 32 时也不读，同样是已有的 Denied。
+   fourth 不把八位组解成字符串，也不调用 obr::text::decode。
+   fifth 仍走系统调用 112。调用形状和 fourth 一样。count 原样送进去。第三个参数保持 0。
+   交回的数等于 count，并且 count 是 40 时，用 memory::load64 只读缓冲区的第五个 64 位字。
+   位地址是字节地址乘 8，再加 256。256 是 4 乘 64。原样返回这个字，包括 0、3 和 7。不读第四个字。
+   交回的非负数不等于 count 时，是已有的 Denied，号码 -1。
+   请求 32 个而交回 7 时，7 不是第五个字。个数对上但不是 40 时也不读，同样是已有的 Denied。
+   fifth 不把八位组解成字符串，也不调用 obr::text::decode。
+   112 留在这里。字节地址是 bytes(home()) / 8。home 留在库里，调用方看不见。
+   take 的个数原样送进去，包括 0 和负数。调用前不看个数，也不先拒绝。
+   take、taken、block、second、third、fourth 和 fifth 的第三个参数保持 0。flagged 的第三个参数是 7。
+   marked 的第三个参数是调用方送入的 mark。后面三个参数都是 0。
+   take 看到的非负数表示已经写下这么多个八位组。它必须等于请求的个数。
+   take 交回的是字符串，不是个数。个数为 0 时是空字符串，不抛。
+   内核交回 -5 时收成 Closed，号码 82。不把 -5 交出去。
+   其余每一个负数，包括 -14，收成 Denied，号码 -1。原来的号码不交出去。
+   不给 flagged 新的状态号。不给 marked 新的状态号。不给 block 新的状态号。不给 second 新的状态号。不给 third 新的状态号。不给 fourth 新的状态号。不给 fifth 新的状态号。
+   不调用 obr.sys.rand。不新增指令。这一片不是整库升级。
+   这里并不真的取熵。fourth、third、second、block、marked、flagged、taken 和 take 的函数体没改。 */
+#VERSION 2
+import obr.sys.entropy;
+import obr.sys;
+import obr.text.text;
+import memory;
+
+/* 读写字节区的起点。home 是位地址。131072 是这一窗口的位偏移。
+   相邻八位组隔 8 位。要来的八位组就放在这里。调用方不传这块地址。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::entropy::take(long count): string {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和内核 a0 的字节地址是同一个数。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     个数原样送进去，包括 0 和负数。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。内核不读标志。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是熵源关闭、这一层看见负数、重新播种失败，或一块不健康。
+     收成 Closed，号码 82。82 是新的。原来的 -5 不交出去。失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数收成 Denied，号码 -1。-14 是缓冲区不可访问，或个数为负时内核先拒绝。
+     原来的号码不交出去。失败时不读缓冲区，也不交回更短的字符串。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数是写下的八位组数。它必须等于请求的个数。
+     对不上时收成 Denied，不按更短的一截去解码。个数为 0 且交回 0 时，下面解开的是空串。 */
+  if (status != count) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (6) 八位组是原始字节。这一片只使用本身也是单个 Unicode 标量的值。
+     从字节地址乘 8 的位地址起，用已有的 decode 收成字符串。个数为 0 得到空字符串，不抛。
+     解不开也收成 Denied。不另写字符串函数，也不把个数交回调用方。 */
+  long ok = 0L;
+  string text = obr::text::decode(byteAddress * 8L, status, &ok);
+  if (ok != 1L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  return text;
+}
+
+@Fails deRfun obr::entropy::taken(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 take 是同一个式子。
+     不从这里调用 take。take 的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     个数原样送进去，包括 0 和 7。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。内核不读标志。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数。对上时原样返回这个数，包括 0 和 7。
+     对不上时是已有的 Denied，号码 -1。
+     请求个数是 4 而交回 7 时，7 不是可接受的个数。不交回更短的一截，也不解码。 */
+  if (status != count) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  return status;
+}
+
+@Fails deRfun obr::entropy::flagged(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 taken 是同一个式子。
+     不从这里调用 taken，也不调用 take。taken 和 take 的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     个数原样送进去，包括 0 和 7。第三个参数是 7，不是 0。后面三个参数是 0。
+     调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 7L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数。对上时原样返回这个数，包括 0 和 7。
+     请求个数是 7 且交回 7 时，返回的 7 是个数。第三个参数也是 7，那是送进去的标志，不是这一次交回的个数。
+     对不上时是已有的 Denied，号码 -1。不交回更短的一截，也不解码。 */
+  if (status != count) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  return status;
+}
+
+@Fails deRfun obr::entropy::marked(long count, long mark): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 flagged 是同一个式子。
+     不从这里调用 flagged，也不调用 taken 或 take。这三份的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     count 和 mark 都原样送进去，包括 0 和 7。mark 是第三个参数，由调用方送入。
+     后面三个参数是 0。调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, mark, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数。对上时原样返回这个数，包括 0 和 7。
+     请求个数是 7 且交回 7 时，返回的 7 是个数。mark 是送进去的标志，不是这一次交回的个数。
+     对不上时是已有的 Denied，号码 -1。不交回更短的一截，也不解码。 */
+  if (status != count) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  return status;
+}
+
+@Fails deRfun obr::entropy::block(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 taken 是同一个式子。
+     不从这里调用 taken，也不调用 marked、flagged 或 take。这四份的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。调用形状和 taken 一样。
+     a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     count 原样送进去。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数，并且个数必须是 8，才读第一个字。
+     对不上时是已有的 Denied，号码 -1。
+     请求 4 个而交回 7 时，7 是系统调用交回的数，不是缓冲区的第一个字。
+     这时不读缓冲区。个数对上但不是 8 时也不读，同样是已有的 Denied。
+     不另加号码。 */
+  if (status != count || count != 8L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (6) 交回的数等于 count，并且 count 是 8。
+     用 memory::load64 只读缓冲区的第一个 64 位字。
+     位地址是字节地址乘 8。原样返回这个字，包括 0、3 和 7。
+     不读后面的字。 */
+  return memory::load64(byteAddress * 8L);
+}
+
+@Fails deRfun obr::entropy::second(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 block 是同一个式子。
+     不从这里调用 block，也不调用 marked、flagged、taken 或 take。这五份的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。调用形状和 block 一样。
+     a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     count 原样送进去。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数，并且个数必须是 16，才读第二个字。
+     对不上时是已有的 Denied，号码 -1。
+     请求 8 个而交回 7 时，7 是系统调用交回的数，不是缓冲区的第二个字。
+     这时不读缓冲区。个数对上但不是 16 时也不读，同样是已有的 Denied。
+     不另加号码。 */
+  if (status != count || count != 16L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (6) 交回的数等于 count，并且 count 是 16。
+     用 memory::load64 只读缓冲区的第二个 64 位字。
+     位地址是字节地址乘 8，再加 64。原样返回这个字，包括 0、3 和 7。
+     不读第一个字。 */
+  return memory::load64(byteAddress * 8L + 64L);
+}
+
+@Fails deRfun obr::entropy::third(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 second 是同一个式子。
+     不从这里调用 second，也不调用 block、marked、flagged、taken 或 take。这六份的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。调用形状和 second 一样。
+     a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     count 原样送进去。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数，并且个数必须是 24，才读第三个字。
+     对不上时是已有的 Denied，号码 -1。
+     请求 16 个而交回 7 时，7 是系统调用交回的数，不是缓冲区的第三个字。
+     这时不读缓冲区。个数对上但不是 24 时也不读，同样是已有的 Denied。
+     不另加号码。 */
+  if (status != count || count != 24L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (6) 交回的数等于 count，并且 count 是 24。
+     用 memory::load64 只读缓冲区的第三个 64 位字。
+     位地址是字节地址乘 8，再加 128。128 是 2 乘 64。原样返回这个字，包括 0、3 和 7。
+     不读第二个字。 */
+  return memory::load64(byteAddress * 8L + 128L);
+}
+
+@Fails deRfun obr::entropy::fourth(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 third 是同一个式子。
+     不从这里调用 third，也不调用 second、block、marked、flagged、taken 或 take。这七份的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。调用形状和 third 一样。
+     a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     count 原样送进去。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数，并且个数必须是 32，才读第四个字。
+     对不上时是已有的 Denied，号码 -1。
+     请求 24 个而交回 7 时，7 是系统调用交回的数，不是缓冲区的第四个字。
+     这时不读缓冲区。个数对上但不是 32 时也不读，同样是已有的 Denied。
+     不另加号码。 */
+  if (status != count || count != 32L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (6) 交回的数等于 count，并且 count 是 32。
+     用 memory::load64 只读缓冲区的第四个 64 位字。
+     位地址是字节地址乘 8，再加 192。192 是 3 乘 64。原样返回这个字，包括 0、3 和 7。
+     不读第三个字。 */
+  return memory::load64(byteAddress * 8L + 192L);
+}
+
+@Fails deRfun obr::entropy::fifth(long count): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 112。
+     字节地址是 bytes(home()) / 8，和 fourth 是同一个式子。
+     不从这里调用 fourth，也不调用 third、second、block、marked、flagged、taken 或 take。这八份的函数体不改。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 112 留在这一模块。调用形状和 fourth 一样。
+     a0 是缓冲区的字节地址，a1 是调用方给出的个数。
+     count 原样送进去。第三个参数保持 0，后四个参数都是 0。
+     调用前不拒绝。这里并不真的取熵。
+     不调用 obr::text::decode，也不把八位组解成字符串。 */
+  long status = obr::sys::invoke(112L, byteAddress, count, 0L, 0L, 0L, 0L);
+  /* (3) -5 是已有的 Closed，号码 82。不把 -5 交出去。不另加号码。
+     失败时不读缓冲区。 */
+  if (status == -5L) {
+    throw fail.of(obr::entropy::Status::Closed);
+  }
+  /* (4) 其余负数是已有的 Denied，号码 -1。-14 走这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (5) 非负数必须等于请求的个数，并且个数必须是 40，才读第五个字。
+     对不上时是已有的 Denied，号码 -1。
+     请求 32 个而交回 7 时，7 是系统调用交回的数，不是缓冲区的第五个字。
+     这时不读缓冲区。个数对上但不是 40 时也不读，同样是已有的 Denied。
+     不另加号码。 */
+  if (status != count || count != 40L) {
+    throw fail.of(obr::entropy::Status::Denied);
+  }
+  /* (6) 交回的数等于 count，并且 count 是 40。
+     用 memory::load64 只读缓冲区的第五个 64 位字。
+     位地址是字节地址乘 8，再加 256。256 是 4 乘 64。原样返回这个字，包括 0、3 和 7。
+     不读第四个字。第五个字的下标是 4。 */
+  return memory::load64(byteAddress * 8L + 256L);
+}

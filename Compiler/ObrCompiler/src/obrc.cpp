@@ -247,11 +247,20 @@ int main(int argc, char** argv) {
           if (imported == base) already = true;
         }
         if (already) continue;
-        bool found = false;
         std::vector<std::string> directories;
         directories.push_back(directoryOf(source.path));
         for (const std::string& include : includes) directories.push_back(include);
         for (const std::string& builtin : builtinLibraries(argv[0])) directories.push_back(builtin);
+        const std::string bare = directoryOf(source.path) + "/" + base + ".mr";
+        bool covered = false;
+        for (const std::string& imported : source.imports) {
+          if (imported.find('.') == std::string::npos) continue;
+          const std::string header = obr::resolveModuleHeader(imported, directories);
+          std::error_code error;
+          if (std::filesystem::equivalent(header, bare, error) && !error) covered = true;
+        }
+        if (covered) continue;
+        bool found = false;
         for (const std::string& directory : directories) {
           if (exists(directory + "/" + base + ".mr")) {
             found = true;

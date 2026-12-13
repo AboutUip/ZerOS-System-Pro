@@ -1,111 +1,208 @@
-/* POSIX.1-2017 prs（utilities/prs.html，SCCS 族）。选定子集：
-   prs [-r sid] [-d[dataspec]] [--] s.file...
-   打印 SCCS 文件的 delta 表与统计。缺省输出：每个 delta 一段——
-   D<sid> / date: <yymmdd hh:mm:ss> / user: <user> / serial: <n>
-   / pred: <pred> / 段落正文；-r sid 只打该 delta（缺省全部）。
-   未支持+原因：-d 关键字表（:D: :Dy: :MR: 等 20 余个）——子集输出固定格式，
-   -d 的 dataspec 仅登记接受（注明）。
-   校验失败写 prs: 文件: invalid SCCS file，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 prs:。结束用服务 28。 */
+/* POSIX prs 的子集。用法：prs [-h] [--help] [-r sid] [-d dataspec] [--] s.file...
+   每个 delta 一段：D<sid>、date、user、serial、pred，然后是段落正文。
+   没写 -r 时把这份文件里的 delta 都打出来。-r 的下一项是 sid，只打那一段。
+   -d 的下一项收下，不改变输出。关键字表没有做。
+   下标 0 是程序名。一项一个参数。粘在一起的短旗标和等号赋值都不认。值是下一项。
+   单独一项 -- 之后都是操作数。没有文件写 prs: missing operand，退出 1。
+   打不开或形状不对写 prs: 路径: invalid SCCS file。没有这个 sid 写 prs: nonexistent sid。
+   还做不到，不要当成已经完成：
+   -a 不打已删除的 delta。sccslib 不保留删除段。
+   -c、-e 的截止日期做不到。记录里的日期不是 obr.stat 的时间字，也没有比较入口。
+   -d 的 :D:、:Dy:、:MR: 这一类关键字做不到。obr.text 没有这张表，输出保持上面的固定段。
+   -h 与 --help 把用法写到标准输出后退出 0。
+   不认识的旗标写 prs: invalid option，退出 1。 */
 #DYN
-import memory;
-import obr.proc;
-import arg;
-import binutil;
 import sccslib;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.text.num;
 
-deRfun main(): int {
+deRfun prsErr(string text): void {
+  long home = obr::proc::home();
+  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
+  }
+}
+
+deRfun prsDie(string text): int {
+  prsErr(text);
+  obr::exit::once(1L);
+  return 1;
+}
+
+deRfun prsHelp(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: prs [-h] [--help] [-r sid] [-d dataspec] [--] s.file...\n");
+  obr::print::flush(home);
+  obr::exit::once(0L);
+  return 0;
+}
+
+deRfun prsAt(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    return "";
+  }
+}
+
+deRfun prsWord(long addr): long {
+  return *(long*)addr;
+}
+
+deRfun prsPack(long home, string text, long* addr, long* count): long {
+  long room = obr::text::span(text);
+  if (room < 0L) {
+    return 0L;
+  }
+  if (room > 8192L) {
+    return 0L;
+  }
+  long buf = obr::proc::alloc(home, (room + 1L) * 8L);
+  if (buf == 0L) {
+    return 0L;
+  }
+  long n = obr::text::encode(buf, room, text);
+  if (n < 0L) {
+    return 0L;
+  }
+  *addr = buf;
+  *count = n;
+  return 1L;
+}
+
+deRfun prsOut(long home, string text): void {
+  obr::print::text(home, text);
+}
+
+deRfun prsSpan(long home, long addr, long count): void {
+  long index = 0L;
+  while (index < count) {
+    obr::print::byte(home, obr::oct::get(addr + index * 8L));
+    index = index + 1L;
+  }
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long st = obr::proc::alloc(home, 131072L);
   long buf = obr::proc::alloc(home, 524288L);
-  long out = obr::proc::alloc(home, 524288L);
-  if (st == 0L || buf == 0L || out == 0L) {
-    writeErr(home, "prs: out of memory\n");
-    return finish(home, 1L);
+  if (st == 0L || buf == 0L) {
+    return prsDie("prs: out of memory\n");
   }
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  string sid = "";
+  int haveSid = 0;
+  list[string] files = new list[string]();
+  while (index < count) {
+    string item = prsAt(args, index);
+    if (ended == 0 && obr::text::same(item, "--") == 1L) {
+      ended = 1;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L)) {
+      return prsHelp();
+    }
+    if (ended == 0 && obr::text::same(item, "-r") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        return prsDie("prs: option requires an argument\n");
+      }
+      sid = prsAt(args, index);
+      haveSid = 1;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && obr::text::same(item, "-d") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        return prsDie("prs: option requires an argument\n");
+      }
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      return prsDie("prs: invalid option\n");
+    }
+    files.push(item);
+    index = index + 1;
+  }
+  int fileN = length(files);
+  if (fileN < 1) {
+    return prsDie("prs: missing operand\n");
+  }
   long sidAt = 0L;
   long sidLen = 0L;
-  long failed = 0L;
-  long operands = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      long vAt = at + 16L;
-      long vLen = len - 2L;
-      if (o == 114L) {
-        if (vLen == 0L) {
-          index = index + 1L;
-          if (index < count) {
-            vAt = argPtr(home, index);
-            vLen = argLen(home, index);
-          } else {
-            vAt = 0L;
-            vLen = 0L;
-          }
-        }
-        sidAt = vAt;
-        sidLen = vLen;
-      } else if (o == 100L) {
-        /* dataspec 登记接受（子集固定格式）。 */
-      } else {
-        writeErr(home, "prs: invalid option\n");
-        return finish(home, 1L);
-      }
-    } else {
-      operands = operands + 1L;
-      if (sccsLoad(home, st, buf, at, len) != 0L) {
-        writeErr(home, "prs: ");
-        writeSpan(home, 2L, 0L, at, len);
-        writeErr(home, ": invalid SCCS file\n");
-        failed = 1L;
-        index = index + 1L;
+  if (haveSid == 1) {
+    if (prsPack(home, sid, &sidAt, &sidLen) == 0L) {
+      return prsDie("prs: out of memory\n");
+    }
+  }
+  int failed = 0;
+  int fileAt = 0;
+  while (fileAt < fileN) {
+    string path = files[fileAt];
+    long pathAt = 0L;
+    long pathLen = 0L;
+    if (prsPack(home, path, &pathAt, &pathLen) == 0L) {
+      prsErr("prs: " + path + ": invalid SCCS file\n");
+      failed = 1;
+      fileAt = fileAt + 1;
+      continue;
+    }
+    if (sccsLoad(home, st, buf, pathAt, pathLen) != 0L) {
+      prsErr("prs: " + path + ": invalid SCCS file\n");
+      failed = 1;
+      fileAt = fileAt + 1;
+      continue;
+    }
+    long n = prsWord(st + 64L);
+    long row = 0L;
+    if (haveSid == 1 && sidLen > 0L) {
+      row = sccsFind(st, sidAt, sidLen);
+      if (row < 0L) {
+        prsErr("prs: nonexistent sid\n");
+        failed = 1;
+        fileAt = fileAt + 1;
         continue;
       }
-      long n = memory::load64(st + 64L);
-      long i = 0L;
-      if (sidLen > 0L) {
-        i = sccsFind(st, sidAt, sidLen);
-        if (i < 0L) {
-          writeErr(home, "prs: nonexistent sid\n");
-          failed = 1L;
-          index = index + 1L;
-          continue;
-        }
-        n = i + 1L;
-      }
-      while (i < n) {
-        long e = st + 8192L + i * 1536L;
-        writeStr(home, 1L, "D");
-        writeSpan(home, 1L, 0L, e + 64L, memory::load64(e));
-        writeStr(home, 1L, "\ndate: ");
-        writeSpan(home, 1L, 0L, e + 192L, 16L);
-        writeStr(home, 1L, "\nuser: ");
-        writeSpan(home, 1L, 0L, e + 512L, memory::load64(e + 448L));
-        writeStr(home, 1L, "\nserial: ");
-        writeNum(home, 1L, memory::load64(e + 768L));
-        writeStr(home, 1L, "\npred: ");
-        writeSpan(home, 1L, 0L, e + 896L, memory::load64(e + 832L));
-        writeStr(home, 1L, "\n");
-        long blen = memory::load64(e + 1088L);
-        if (blen > 0L) {
-          writeSpan(home, 1L, 0L, buf + memory::load64(e + 1024L) * 8L, blen);
-        }
-        writeStr(home, 1L, "\n");
-        i = i + 1L;
-      }
+      n = row + 1L;
     }
-    index = index + 1L;
+    while (row < n) {
+      long entry = st + 8192L + row * 1536L;
+      prsOut(home, "D");
+      prsSpan(home, entry + 64L, prsWord(entry));
+      prsOut(home, "\ndate: ");
+      prsSpan(home, entry + 192L, 16L);
+      prsOut(home, "\nuser: ");
+      prsSpan(home, entry + 512L, prsWord(entry + 448L));
+      prsOut(home, "\nserial: ");
+      prsOut(home, obr::num::text(prsWord(entry + 768L)));
+      prsOut(home, "\npred: ");
+      prsSpan(home, entry + 896L, prsWord(entry + 832L));
+      prsOut(home, "\n");
+      long bodyLen = prsWord(entry + 1088L);
+      if (bodyLen > 0L) {
+        prsSpan(home, buf + prsWord(entry + 1024L) * 8L, bodyLen);
+      }
+      prsOut(home, "\n");
+      row = row + 1L;
+    }
+    fileAt = fileAt + 1;
   }
-  if (operands == 0L) {
-    writeErr(home, "prs: missing operand\n");
-    return finish(home, 1L);
+  obr::print::flush(home);
+  long code = 0L;
+  if (failed != 0) {
+    code = 1L;
   }
-  return finish(home, failed);
+  obr::exit::once(code);
+  return failed;
 }

@@ -13,11 +13,18 @@ namespace parse {
 
   void Parser::parseTop(SourceFile& file, const std::string& space) {
     if (eat(Tok::Import)) {
-      /* M-J：头文件可以 import 其它头，声明按传递闭包复用（如 obr.oct.mr 引 memory）。 */
+      /* M-J：头文件可以 import 其它头，声明按传递闭包复用（如 obr.sys.oct.mr 引 memory）。 */
       if (!space.empty()) fail("import 只能写在文件顶层");
+      /* 星号只允许写在点分名末尾：import obr.a.*; 等于导入这一层的直接子模块。 */
+      if (check(Tok::Star)) fail("不能写成 import *;");
       if (!check(Tok::Ident)) fail("import 缺少模块名");
       std::string name = take().text;
       while (eat(Tok::Dot)) {
+        if (eat(Tok::Star)) {
+          if (check(Tok::Dot) || check(Tok::Ident) || check(Tok::Star)) fail("星号不能出现在模块名中间");
+          name += ".*";
+          break;
+        }
         if (!check(Tok::Ident)) fail("import 模块名不完整");
         name += ".";
         name += take().text;

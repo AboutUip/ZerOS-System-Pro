@@ -1,5 +1,5 @@
 /* Args.cpp —— main(array[string]) 的入口序言。
-   任务窗口里的参数块已经由内核放好。布局与 obr.proc::args / obr.sys 相同，不另做一套：
+   任务窗口里的参数块已经由内核放好。布局与 obr.proc.proc::args / obr.sys 相同，不另做一套：
    界限起点之后 512 KiB（65536*64，不写成一条不小于 1048576 的立即数），
    字 0 是个数（含程序名），长度从 +256 起一条一个字，UTF-8 八位组从 +16640 起、相邻隔 8 位。
    序言自己 query(1, 8, core()) 取界限。程序不写 home，也不 import obr.sys。

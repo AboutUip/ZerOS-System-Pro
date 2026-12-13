@@ -4,21 +4,21 @@
    下标 3 若得到 0，就不是这一条的序号。0 只属于下标 0。
    下标 3 若得到 3，得到的是下标本身，不是写下的序号。259 对 256 取余也是 3，同样不接受。
    下标 -1 和下标 4 交回 -22，seq 必须失败，而且是 Missing。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改 count，也不改已有签名。只取字节偏移 0 的那个字。
    0 也是真实序号。这一片不为 0 或 259 另起名字。不计算槽号。不对 256 取余。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/audit-seq.obr examples/audit-seq-host.obr lib/obr.audit.obr
+   obrc examples/audit-seq.obr examples/audit-seq-host.obr lib/obr/audit/audit.obr
         -I ../../ZerOS-PRO/Resource/User
-   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/audit-seq.obr lib/obr.audit.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/audit-seq.obr lib/obr/audit/audit.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.audit;
+import obr.audit.audit;
 
 deRfun main(): int {
   try {

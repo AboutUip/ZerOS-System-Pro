@@ -1,0 +1,91 @@
+/* mount。挂载点就是主板上已经坐着的设备。
+   每一行是位置、协议、设备名、厂商、状态，以及这一座额外的数。
+   设备名和厂商来自查询指令里已经发布的标识。空扩展口不读标识。
+   面板没有设备名，只给出宽高和刷新率。
+   -h 和 --help 把用法写到标准输出，退出 0。 */
+#VERSION 2
+#DYN
+import board;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun identAt(long seat, long field, long origin): string {
+  array[long] chars = new array[long](48);
+  long count = 0L;
+  while (count < 48L) {
+    long ch = query(seat, field, origin + count);
+    if (ch < 32L || ch > 126L) {
+      break;
+    }
+    chars[count] = ch;
+    count = count + 1L;
+  }
+  if (count == 0L) {
+    return "-";
+  }
+  return obr::text::from(chars, count);
+}
+
+deRfun line(long home, string name, string proto, string device, string vendor, string state, string extra): long {
+  return obr::print::text(home, name + " " + proto + " " + device + " " + vendor + " " + state + " " + extra + "\n");
+}
+
+deRfun portState(long state): string {
+  if (state == 1L) {
+    return "loaded";
+  }
+  if (state == 2L) {
+    return "booted";
+  }
+  return "empty";
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  if (count > 1) {
+    string item = args[1];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: mount [-h|--help]\n");
+      return stop(home, 0L);
+    }
+    obr::print::text(home, "mount: invalid option\n");
+    return stop(home, 1L);
+  }
+  obr::print::text(home, "WHERE PROTO DEVICE VENDOR STATE INFO\n");
+  long cores = query(1L, 0L, 0L);
+  line(home, "cpu", identAt(1L, 4L, 0L), identAt(1L, 2L, 0L), identAt(1L, 3L, 0L), "mounted", "cores " + obr::num::text(cores));
+  line(home, "memory", identAt(2L, 4L, 0L), identAt(2L, 2L, 0L), identAt(2L, 3L, 0L), "mounted", "-");
+  long width = query(3L, 0L, 0L);
+  long height = query(3L, 1L, 0L);
+  line(home, "gpu", identAt(3L, 4L, 0L), identAt(3L, 2L, 0L), identAt(3L, 3L, 0L), "mounted", obr::num::text(width) + "x" + obr::num::text(height));
+  long panelW = query(4L, 0L, 0L);
+  long panelH = query(4L, 1L, 0L);
+  long panelHz = query(4L, 2L, 0L);
+  line(home, "panel", "-", "-", "-", "mounted", obr::num::text(panelW) + "x" + obr::num::text(panelH) + " " + obr::num::text(panelHz) + "Hz");
+  long port = 0L;
+  while (port < 4L) {
+    long state = query(5L, 0L, port);
+    string proto = "-";
+    string device = "-";
+    string vendor = "-";
+    if (state != 0L) {
+      long origin = port * 64L;
+      proto = identAt(5L, 1L, origin);
+      device = identAt(5L, 2L, origin);
+      vendor = identAt(5L, 3L, origin);
+    }
+    line(home, "port" + obr::num::text(port), proto, device, vendor, portState(state), "-");
+    port = port + 1L;
+  }
+  return stop(home, 0L);
+}

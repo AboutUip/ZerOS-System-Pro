@@ -7,20 +7,20 @@
    open("full") 交回 -23。必须是 Full，号码 61。
    open("bad") 交回 -14。必须是 Denied，号码 -1。
    原来的 -2、-23、-14 不能交出去。不收成 Argument，也不收成 Guarded。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/fd-open.obr examples/fd-open-host.obr lib/obr.fd.obr lib/obr.text.obr
+   obrc examples/fd-open.obr examples/fd-open-host.obr lib/obr/fs/fd.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc、obr.text 一起编，只检查能编过，不启动机器：
-   obrc examples/fd-open.obr lib/obr.fd.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-open.obr lib/obr/fs/fd.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.fd;
+import obr.fs.fd;
 
 deRfun main(): int {
   try {

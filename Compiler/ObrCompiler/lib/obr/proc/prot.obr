@@ -1,0 +1,33 @@
+/* 开发者改一段地址的保护。调用方写 place(address, length, mode)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：调用 obr::sys::invoke(29, address, length, mode, 0, 0, 0)。
+   29 留在这里。它是内核表里的 Mprotect。不 import obr.sys.os，不 import obr.proc.proc，不 import memory，不改 obr.sys 的签名。
+   address、length、mode 原样送进去。调用前不检查这三个数，也不取 home。
+   内核分发器没有 Mprotect 的分支。Munmap 后面是 Brk。对不上已知号的调用在末尾返回 -38。
+   所以现在的真实路径交回 -38。库不自己改页保护。
+   交回 0 是成功，原样返回，不抛出。不要把它当成失败。
+   交回 -38 收成 Unsupported，号码 143。143 是新的，不复用 142。-38 不交回调用方。
+   其余每一个数，包括其他负数和任何正数，都收成 Denied，号码 -1。
+   7 不是成功。原来的号码不交出去。不另加别的状态号。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.proc.prot;
+import obr.sys;
+
+@Fails deRfun obr::prot::place(long address, long length, long mode): long {
+  /* (1) 29 留在这一模块。前三个参数是 address、length、mode，后三个是 0。
+     调用方不传 home，这里也不取 home。三个数原样送进去，调用前不检查。 */
+  long status = obr::sys::invoke(29L, address, length, mode, 0L, 0L, 0L);
+  /* (2) 交回 0 是成功。原样交回，不抛出，也不收成 Denied 或 Unsupported。
+     正数和负数都不走这一支。 */
+  if (status == 0L) {
+    return status;
+  }
+  /* (3) 交回 -38：分发器没有 Mprotect，未知号落到末尾。收成 Unsupported，号码 143。
+     143 是新的。-38 本身不交回调用方。不复用 142。 */
+  if (status == -38L) {
+    throw fail.of(obr::prot::Status::Unsupported);
+  }
+  /* (4) 其余每一个数，包括其他负数和任何正数，收成 Denied，号码 -1。
+     7 走这里，不是成功。原来的号码不交出去。不另加别的状态号。 */
+  throw fail.of(obr::prot::Status::Denied);
+}

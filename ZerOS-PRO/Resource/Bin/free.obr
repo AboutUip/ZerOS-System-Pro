@@ -1,0 +1,81 @@
+/* free。物理页来自服务 156，一页 4096 八位组。
+   总页数是机器内存。空闲页已经去掉各核心划走的窗口，也去掉页分配器划走的页。
+   used 是总数减去空闲。窗口按 bound 的长度计，不是进程映像的字节数。
+   三列右对齐，表头和数字同一宽度。
+   -h 和 --help 写用法，退出 0。-b 按八位组，缺省也是八位组。
+   不认识的旗标写 free: invalid option，退出 1。
+   页数读不到时写 free: memory counters are unavailable，退出 1。
+   没有交换区，不打 Swap。 */
+#VERSION 2
+#DYN
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.proc.pages;
+import obr.fs.fd;
+import obr.text.fmt;
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("free: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun column(string text): string {
+  return obr::fmt::pad(text, 12L, 32L, 0L);
+}
+
+deRfun digits(long value): string {
+  return obr::fmt::text(value, 10L, 12L, 32L, 0L);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  while (index < count) {
+    string item = args[index];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: free [-b] [-h|--help]\n");
+      return stop(0L);
+    }
+    if (item != "-b") {
+      err("free: invalid option\n");
+      return stop(1L);
+    }
+    index = index + 1;
+  }
+  long pages = 0L;
+  long idle = 0L;
+  try {
+    pages = obr::pages::total();
+    idle = obr::pages::free();
+  } catch (fail missed) {
+    err("free: memory counters are unavailable\n");
+    return stop(1L);
+  }
+  if (idle > pages) {
+    idle = pages;
+  }
+  long total = pages * 4096L;
+  long freeBytes = idle * 4096L;
+  long used = total - freeBytes;
+  string lead = obr::fmt::pad("", 6L, 32L, 0L);
+  string head = lead + column("total") + column("used") + column("free") + "\n";
+  string row = obr::fmt::pad("Mem:", 6L, 32L, 1L) + digits(total) + digits(used) + digits(freeBytes) + "\n";
+  if (obr::print::text(home, head) != 0L || obr::print::text(home, row) != 0L) {
+    return stop(1L);
+  }
+  return stop(0L);
+}

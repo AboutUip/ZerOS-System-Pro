@@ -1,0 +1,21 @@
+/* 只有 main。监听端只调用一次 stream::accept。
+   不调用 stream::read、stream::write、stream::shut，也不直接调用 tcp::accept。
+   不解析 TCP，不新增系统调用。调用方不传窗口。
+   返回值写在位地址 100663360，不是网卡窗口。
+   只有 accept 交回 -4 时 main 才返回 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long ListenPort = 18472L;
+const long ListenWait = 50L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -99L;
+  long got = stream::accept(ListenPort, ListenWait);
+  *(long*)(Scratch + 64L) = got;
+  if (got == -4L) {
+    return 0;
+  }
+  return 1;
+}

@@ -1,581 +1,595 @@
-/* POSIX.1-2017 nl（utilities/nl.html）。形式是 nl [-p] [-b type] [-d delim] [-f type]
-   [-h type] [-i incr] [-l num] [-n format] [-s sep] [-v startnum] [-w width] [file]。
-   最多一个文件。没有文件读标准输入。单独 - 读标准输入，不关闭 0。
-   逻辑页分隔行默认只有 :::、::、: 三种，整行只有分隔符字节时切换页眉/正文/页脚段。
-   -d 改两个分隔字节；只写一个时第二个仍是 :。
-   -p 时分页分隔不重置行号。缺省 -b t、-h n、-f n、-n rn、-s 制表 9、-v 1、-w 6、-i 1、-l 1。
-   type 的 a/t/n 同规范；p 前缀只按字面子串匹配，不做 BRE。
-   -n 只认 ln、rn、rz。非法写 nl: invalid argument，立刻退出 1。
-   读失败 nl: read error，写失败 nl: write error，行太长 nl: line too long，退出 1。
-   未规定：没有输入逻辑页分隔时整份输入当作一个正文段。
-   成功 0，失败 1。 */
+/* POSIX nl。用法见 usage。
+   接受的旗标：-h、--help、-p、--no-renumber、-b、--body-numbering、-d、
+   --section-delimiter、-f、--footer-numbering、--header-numbering、-i、
+   --line-increment、-l、--join-blank-lines、-n、--number-format、-s、
+   --number-separator、-v、--starting-line-number、-w、--number-width。
+   单独一项 -- 之后都是操作数。短旗标不粘连，值是下一项。
+   -h 是帮助，不是页眉编号。页眉编号用 --header-numbering。
+   缺省正文 t、页脚 n、页眉 n、格式 rn、分隔制表、起点 1、宽度 6、增量 1、空行 1。
+   type 只认 a、t、n，或 p 后面的字面子串。obr.text.find 不做 BRE。
+   -n 只认 ln、rn、rz。-w 超过 256 拒绝：obr.text.fmt 的 pad 宽度只到 256。
+   标准输出走 obr.sys.print 的 text。一个字符串单位写成一个八位组，
+   标量大于 255 时按 256 取余，不是 UTF-8。非 UTF-8 输入是 nl: read error。
+   最多一个文件。没有文件或单独 - 读标准输入，不关闭 0。
+   没有逻辑页分隔时整份输入当作一个正文段。分隔行本身不输出。
+   -p 时分页不重置行号。非法值写 nl: invalid argument，退出 1。
+   读失败 nl: read error，写失败 nl: write error，行太长 nl: line too long。
+   打不开文件写 nl: 名字: No such file or directory。成功 0，失败 1。
+   退出用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.fs.fd;
+import obr.fs.file;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.find;
+import obr.text.fmt;
+import obr.text.num;
+import obr.text.text;
 
-deRfun lineMax(): long { return 8192L; }
-deRfun chunkMax(): long { return 4096L; }
-
-deRfun u8(long addr): long { return obr::oct::get(addr); }
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > chunkMax()) { chunk = chunkMax(); }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-struct Nl {
+struct Page {
   long sect;
-  long bodyType;
-  long headType;
-  long footType;
+  string body;
+  string head;
+  string foot;
   long incr;
   long width;
-  long start;
   long number;
   long blankRun;
   long blankStep;
-  long keepPage;
-  long sep;
-  long d1;
-  long d2;
-  long fmt;
-  long pAt;
-  long pLen;
-  long outAt;
+  long keep;
+  string sep;
+  string d1;
+  string d2;
+  string fmt;
+  string pat;
 }
 
-deRfun writeReady(long home, Nl* run, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > chunkMax()) { chunk = chunkMax(); }
-    if (obr::proc::write(home, 1L, run.outAt, chunk) != 0L) {
-      writeErr(home, "nl: write error\n");
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "nl: write error\n");
-      return 1L;
-    }
-    if (wrote > chunk) { wrote = chunk; }
-    pending = pending - wrote;
-    run.outAt = run.outAt + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+deRfun halt(long code): int {
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
   }
-  return 0L;
 }
 
-deRfun emitSpan(long home, Nl* run, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > chunkMax()) { chunk = chunkMax(); }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, run, chunk) != 0L) { return 1L; }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-deRfun emitByte(long home, Nl* run, long value): long {
-  memory::storeOctet(value, obr::proc::bytes(home));
-  return writeReady(home, run, 1L);
-}
-
-deRfun isEmpty(long line, long len): long {
-  if (len < 1L) { return 1L; }
-  return 0L;
-}
-
-deRfun hasSub(long line, long len, long pat, long patLen): long {
-  if (patLen < 1L || len < patLen) { return 0L; }
-  long index = 0L;
-  while (index <= len - patLen) {
-    long same = 1L;
-    long k = 0L;
-    while (k < patLen) {
-      if (u8(line + (index + k) * 8L) != u8(pat + k * 8L)) { same = 0L; }
-      k = k + 1L;
-    }
-    if (same == 1L) { return 1L; }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-deRfun shouldNumber(Nl* run, long line, long len): long {
-  long ty = run.bodyType;
-  if (run.sect == 1L) { ty = run.headType; }
-  if (run.sect == 2L) { ty = run.footType; }
-  if (ty == 110L) { return 0L; }
-  if (ty == 97L) { return 1L; }
-  if (ty == 116L) {
-    if (isEmpty(line, len) == 1L) { return 0L; }
+deRfun say(long home, string text): long {
+  if (obr::print::text(home, text) != 0L) {
     return 1L;
   }
-  if (ty == 112L) {
-    if (run.pLen < 1L) { return 0L; }
-    if (hasSub(line, len, run.pAt, run.pLen) == 1L) { return 1L; }
+  return 0L;
+}
+
+deRfun usage(long home): int {
+  say(home, "usage: nl [-p] [-b type] [-d delim] [-f type] [--header-numbering type] [-i incr] [-l num] [-n format] [-s sep] [-v startnum] [-w width] [--] [file]\n");
+  say(home, "  -h, --help                         print this help and exit\n");
+  say(home, "  -p, --no-renumber                  do not reset the line number at a page section\n");
+  say(home, "  -b, --body-numbering type          a, t, n, or p followed by a literal\n");
+  say(home, "  -d, --section-delimiter delim      one or two delimiter characters\n");
+  say(home, "  -f, --footer-numbering type        a, t, n, or p followed by a literal\n");
+  say(home, "  --header-numbering type            a, t, n, or p followed by a literal\n");
+  say(home, "  -i, --line-increment incr          add this after each numbered line\n");
+  say(home, "  -l, --join-blank-lines num         number every num blank lines\n");
+  say(home, "  -n, --number-format format         ln, rn, or rz\n");
+  say(home, "  -s, --number-separator sep         first character separates the number\n");
+  say(home, "  -v, --starting-line-number start   first line number\n");
+  say(home, "  -w, --number-width width           width from 0 to 256\n");
+  obr::print::flush(home);
+  return halt(0L);
+}
+
+deRfun isOpt(string item): long {
+  int n = length(item);
+  if (n < 2) {
     return 0L;
   }
+  if (item[0] == '-') {
+    return 1L;
+  }
   return 0L;
 }
 
-deRfun blankTick(Nl* run, long line, long len): long {
-  if (isEmpty(line, len) == 1L) {
-    run.blankRun = run.blankRun + 1L;
-    if (run.blankRun < run.blankStep) { return 0L; }
-    run.blankRun = 0L;
+deRfun takeType(string text, string* kind, string* pat): long {
+  int n = length(text);
+  if (n < 1) {
     return 1L;
   }
-  run.blankRun = 0L;
+  char bit = text[0];
+  if (bit == 'a' || bit == 't' || bit == 'n') {
+    if (n != 1) {
+      return 1L;
+    }
+    if (bit == 'a') {
+      *kind = "a";
+    }
+    if (bit == 't') {
+      *kind = "t";
+    }
+    if (bit == 'n') {
+      *kind = "n";
+    }
+    return 0L;
+  }
+  if (bit == 'p') {
+    *kind = "p";
+    if (n == 1) {
+      *pat = "";
+    } else {
+      *pat = text.sub(1, n - 1);
+    }
+    return 0L;
+  }
   return 1L;
 }
 
-deRfun putDigit(long home, Nl* run, long value, long width, long rz): long {
-  long digits = 0L;
-  long tmp = value;
-  if (tmp == 0L) { digits = 1L; } else {
-    while (tmp > 0L) {
-      digits = digits + 1L;
-      tmp = tmp / 10L;
+deRfun takeNonNeg(string text, long* out): long {
+  try {
+    long value = obr::num::parse(text);
+    if (value < 0L) {
+      return 1L;
     }
+    *out = value;
+    return 0L;
+  } catch (fail bad) {
   }
-  long pad = width - digits;
-  if (pad < 0L) { pad = 0L; }
-  long index = 0L;
-  while (index < pad) {
-    long ch = 32L;
-    if (rz == 1L) { ch = 48L; }
-    if (emitByte(home, run, ch) != 0L) { return 1L; }
-    index = index + 1L;
-  }
-  long stack = value;
-  long pos = digits - 1L;
-  while (pos >= 0L) {
-    long pow = 1L;
-    long k = 0L;
-    while (k < pos) { pow = pow * 10L; k = k + 1L; }
-    long digit = stack / pow;
-    if (pos > 0L) { digit = digit % 10L; }
-    if (emitByte(home, run, 48L + digit) != 0L) { return 1L; }
-    pos = pos - 1L;
-  }
-  return 0L;
+  return 1L;
 }
 
-deRfun emitNumber(long home, Nl* run, long value): long {
-  if (run.fmt == 108L) {
-    return putDigit(home, run, value, run.width, 0L);
+deRfun sectionKind(Page* page): string {
+  if (page.sect == 1L) {
+    return page.head;
   }
-  if (run.fmt == 114L && run.width > 0L) {
-    long digits = 0L;
-    long tmp = value;
-    if (tmp == 0L) { digits = 1L; } else {
-      while (tmp > 0L) {
-        digits = digits + 1L;
-        tmp = tmp / 10L;
-      }
-    }
-    long pad = run.width - digits;
-    long index = 0L;
-    while (index < pad) {
-      if (emitByte(home, run, 32L) != 0L) { return 1L; }
-      index = index + 1L;
-    }
+  if (page.sect == 2L) {
+    return page.foot;
   }
-  if (run.fmt == 122L) {
-    if (putDigit(home, run, value, run.width, 1L) != 0L) { return 1L; }
+  return page.body;
+}
+
+deRfun hasPat(string line, string pat): long {
+  if (length(pat) < 1) {
     return 0L;
   }
-  long tmp = value;
-  if (tmp == 0L) {
-    return emitByte(home, run, 48L);
-  }
-  long stack = tmp;
-  long digits = 0L;
-  while (stack > 0L) {
-    digits = digits + 1L;
-    stack = stack / 10L;
-  }
-  long pos = digits - 1L;
-  while (pos >= 0L) {
-    long pow = 1L;
-    long k = 0L;
-    while (k < pos) { pow = pow * 10L; k = k + 1L; }
-    long digit = tmp / pow;
-    if (pos > 0L) { digit = digit % 10L; }
-    if (emitByte(home, run, 48L + digit) != 0L) { return 1L; }
-    pos = pos - 1L;
+  try {
+    long at = obr::find::at(line, pat);
+    if (at >= 0L) {
+      return 1L;
+    }
+  } catch (fail missed) {
   }
   return 0L;
 }
 
-deRfun isDelim(long line, long len, Nl* run): long {
-  if (len == 3L && u8(line) == run.d1 && u8(line + 8L) == run.d1 && u8(line + 16L) == run.d1) { return 3L; }
-  if (len == 2L && u8(line) == run.d1 && u8(line + 8L) == run.d2) { return 2L; }
-  if (len == 1L && u8(line) == run.d2) { return 1L; }
+deRfun shouldNumber(Page* page, string line): long {
+  string kind = sectionKind(page);
+  if (kind == "n") {
+    return 0L;
+  }
+  if (kind == "a") {
+    return 1L;
+  }
+  if (kind == "t") {
+    if (length(line) < 1) {
+      return 0L;
+    }
+    return 1L;
+  }
+  if (kind == "p") {
+    return hasPat(line, page.pat);
+  }
   return 0L;
 }
 
-deRfun emitLine(long home, Nl* run, long line, long len): long {
-  long delim = isDelim(line, len, run);
+deRfun blankTick(Page* page, string line): long {
+  if (length(line) < 1) {
+    page.blankRun = page.blankRun + 1L;
+    if (page.blankRun < page.blankStep) {
+      return 0L;
+    }
+    page.blankRun = 0L;
+    return 1L;
+  }
+  page.blankRun = 0L;
+  return 1L;
+}
+
+deRfun numberText(Page* page): string {
+  string digits = obr::num::text(page.number);
+  long fill = 32L;
+  long align = 0L;
+  if (page.fmt == "ln") {
+    align = 1L;
+  }
+  if (page.fmt == "rz") {
+    fill = 48L;
+  }
+  try {
+    return obr::fmt::pad(digits, page.width, fill, align);
+  } catch (fail missed) {
+  }
+  return digits;
+}
+
+deRfun isDelim(Page* page, string line): long {
+  if (line == page.d1 + page.d1 + page.d1) {
+    return 3L;
+  }
+  if (line == page.d1 + page.d2) {
+    return 2L;
+  }
+  if (line == page.d2) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun applyDelim(Page* page, long delim, long start): void {
   if (delim == 3L) {
-    run.sect = 1L;
-    if (run.keepPage == 0L) { run.number = run.start; }
-    run.blankRun = 0L;
-    return 0L;
+    page.sect = 1L;
   }
   if (delim == 2L) {
-    run.sect = 0L;
-    if (run.keepPage == 0L) { run.number = run.start; }
-    run.blankRun = 0L;
-    return 0L;
+    page.sect = 0L;
   }
   if (delim == 1L) {
-    run.sect = 2L;
-    if (run.keepPage == 0L) { run.number = run.start; }
-    run.blankRun = 0L;
+    page.sect = 2L;
+  }
+  if (page.keep == 0L) {
+    page.number = start;
+  }
+  page.blankRun = 0L;
+}
+
+deRfun emit(long home, Page* page, string line, long start): long {
+  long delim = isDelim(page, line);
+  if (delim != 0L) {
+    applyDelim(page, delim, start);
     return 0L;
   }
-  if (blankTick(run, line, len) == 0L) {
-    if (emitSpan(home, run, line, len) != 0L) { return 1L; }
-    if (emitByte(home, run, 10L) != 0L) { return 1L; }
-    return 0L;
+  if (blankTick(page, line) == 1L && shouldNumber(page, line) == 1L) {
+    if (say(home, numberText(page)) != 0L) {
+      err("nl: write error\n");
+      return 1L;
+    }
+    string mark = page.sep;
+    if (length(mark) > 0) {
+      mark = mark.sub(0, 1);
+    }
+    if (say(home, mark) != 0L) {
+      err("nl: write error\n");
+      return 1L;
+    }
+    page.number = page.number + page.incr;
   }
-  if (shouldNumber(run, line, len) == 1L) {
-    if (emitNumber(home, run, run.number) != 0L) { return 1L; }
-    if (emitByte(home, run, run.sep) != 0L) { return 1L; }
-    run.number = run.number + run.incr;
+  if (say(home, line) != 0L) {
+    err("nl: write error\n");
+    return 1L;
   }
-  if (emitSpan(home, run, line, len) != 0L) { return 1L; }
-  if (emitByte(home, run, 10L) != 0L) { return 1L; }
+  if (say(home, "\n") != 0L) {
+    err("nl: write error\n");
+    return 1L;
+  }
   return 0L;
 }
 
-deRfun pour(long home, Nl* run, long buf, long fd): long {
-  long off = 0L;
-  long hold = 0L;
-  long cur = 0L;
-  long stage = buf + lineMax() * 8L;
-  long len = 0L;
+deRfun nlAt(string text): int {
+  int n = length(text);
+  int i = 0;
+  while (i < n) {
+    if (text[i] == '\n') {
+      return i;
+    }
+    i = i + 1;
+  }
+  return -1;
+}
+
+deRfun stripCr(string line): string {
+  int n = length(line);
+  if (n > 0 && line[n - 1] == '\r') {
+    return line.sub(0, n - 1);
+  }
+  return line;
+}
+
+deRfun readSome(long home, long fd, string* out): long {
+  if (obr::proc::read(home, fd, 0L, 4096L) != 0L) {
+    return 1L;
+  }
+  long n = obr::proc::slot(home, 320L);
+  if (n < 0L) {
+    return 1L;
+  }
+  if (n == 0L) {
+    *out = "";
+    return 2L;
+  }
+  if (n > 4096L) {
+    n = 4096L;
+  }
+  long ok = 0L;
+  *out = obr::text::decode(obr::proc::bytes(home), n, &ok);
+  if (ok == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun fromStdin(long home, Page* page, long start): long {
+  string pending = "";
+  long eof = 0L;
+  while (eof == 0L) {
+    string chunk = "";
+    long status = readSome(home, 0L, &chunk);
+    if (status == 1L) {
+      err("nl: read error\n");
+      return 1L;
+    }
+    if (status == 2L) {
+      eof = 1L;
+    } else {
+      pending = pending + chunk;
+    }
+    int at = nlAt(pending);
+    while (at >= 0) {
+      string line = stripCr(pending.sub(0, at));
+      int drop = at + 1;
+      int rest = length(pending) - drop;
+      pending = pending.sub(drop, rest);
+      if (emit(home, page, line, start) != 0L) {
+        return 1L;
+      }
+      at = nlAt(pending);
+    }
+    if (length(pending) > 8192) {
+      err("nl: line too long\n");
+      return 1L;
+    }
+  }
+  if (length(pending) > 0) {
+    if (emit(home, page, stripCr(pending), start) != 0L) {
+      return 1L;
+    }
+  }
+  return 0L;
+}
+
+deRfun fromFile(long home, Page* page, string path, long start): long {
+  long at = 0L;
   while (1L == 1L) {
-    if (cur >= hold) {
-      if (obr::proc::read(home, fd, off, chunkMax()) != 0L) {
-        writeErr(home, "nl: read error\n");
+    string line = "";
+    long done = 0L;
+    try {
+      line = obr::file::line(path, at);
+    } catch (fail ended) {
+      var[obr::file::Status] status = (obr::file::Status)ended.code;
+      if (status == obr::file::Status::End) {
+        done = 1L;
+      } else if (status == obr::file::Status::Missing || status == obr::file::Status::NotFile) {
+        err("nl: " + path + ": No such file or directory\n");
+        return 1L;
+      } else {
+        err("nl: read error\n");
         return 1L;
       }
-      long n = obr::proc::slot(home, 320L);
-      if (n < 0L) {
-        writeErr(home, "nl: read error\n");
-        return 1L;
-      }
-      if (n == 0L) {
-        if (len > 0L) {
-          if (emitLine(home, run, buf, len) != 0L) { return 1L; }
-        }
-        return 0L;
-      }
-      if (n > chunkMax()) { n = chunkMax(); }
-      obr::oct::copy(obr::proc::bytes(home), stage, n);
-      off = off + n;
-      hold = n;
-      cur = 0L;
     }
-    long bit = u8(stage + cur * 8L);
-    cur = cur + 1L;
-    if (bit == 10L) {
-      if (emitLine(home, run, buf, len) != 0L) { return 1L; }
-      len = 0L;
-    } else {
-      if (len >= lineMax()) {
-        writeErr(home, "nl: line too long\n");
-        return 1L;
-      }
-      memory::storeOctet(bit, buf + len * 8L);
-      len = len + 1L;
+    if (done == 1L) {
+      return 0L;
+    }
+    if (length(line) > 8192) {
+      err("nl: line too long\n");
+      return 1L;
+    }
+    if (emit(home, page, line, start) != 0L) {
+      return 1L;
     }
   }
   return 0L;
 }
 
-deRfun parseType(long home, long at, long len, long* ty, long* pAt, long* pLen): long {
-  if (len < 1L) { writeErr(home, "nl: invalid argument\n"); return 1L; }
-  long bit = u8(at);
-  if (bit == 97L || bit == 116L || bit == 110L) {
-    *ty = bit;
-    return 0L;
-  }
-  if (bit == 112L) {
-    *ty = 112L;
-    *pAt = at + 8L;
-    *pLen = len - 1L;
-    return 0L;
-  }
-  writeErr(home, "nl: invalid argument\n");
-  return 1L;
-}
-
-deRfun parseDigits(long at, long len, long* out): long {
-  if (len < 1L) { return 0L; }
-  long value = 0L;
-  long cursor = 0L;
-  while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
-    if (bit < 48L || bit > 57L) { return 0L; }
-    value = value * 10L + bit - 48L;
-    cursor = cursor + 1L;
-  }
-  *out = value;
-  return 1L;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  Nl run;
-  run.sect = 0L;
-  run.bodyType = 116L;
-  run.headType = 110L;
-  run.footType = 110L;
-  run.incr = 1L;
-  run.width = 6L;
-  run.start = 1L;
-  run.number = 1L;
-  run.blankRun = 0L;
-  run.blankStep = 1L;
-  run.keepPage = 0L;
-  run.sep = 9L;
-  run.d1 = 58L;
-  run.d2 = 58L;
-  run.fmt = 114L;
-  run.pAt = 0L;
-  run.pLen = 0L;
-  run.outAt = 0L;
+  Page page;
+  page.sect = 0L;
+  page.body = "t";
+  page.head = "n";
+  page.foot = "n";
+  page.incr = 1L;
+  page.width = 6L;
+  page.number = 1L;
+  page.blankRun = 0L;
+  page.blankStep = 1L;
+  page.keep = 0L;
+  page.sep = "\t";
+  page.d1 = ":";
+  page.d2 = ":";
+  page.fmt = "rn";
+  page.pat = "";
+  long start = 1L;
+  int raw = length(args);
+  long n = raw;
   long index = 1L;
-  long count = argc(home);
   long ended = 0L;
-  long fileAt = 0L;
-  long fileLen = 0L;
-  long hasFile = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
+  while (index < n && ended == 0L) {
+    string item = "";
+    try {
+      item = obr::args::at(args, index);
+    } catch (fail missed) {
+      err("nl: invalid option\n");
+      return halt(1L);
+    }
+    if (item == "--") {
       index = index + 1L;
       ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 112L) {
-          run.keepPage = 1L;
-          cursor = cursor + 1L;
-        } else if (bit == 98L || bit == 104L || bit == 102L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "nl: invalid argument\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          long ty = 0L;
-          long patAt = 0L;
-          long patLen = 0L;
-          if (parseType(home, valAt, valLen, &ty, &patAt, &patLen) != 0L) {
-            return finish(home, 1L);
-          }
-          if (bit == 98L) { run.bodyType = ty; }
-          if (bit == 104L) { run.headType = ty; }
-          if (bit == 102L) { run.footType = ty; }
-          if (ty == 112L) {
-            run.pAt = patAt;
-            run.pLen = patLen;
-          }
-        } else if (bit == 100L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "nl: invalid argument\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          if (valLen < 1L) {
-            writeErr(home, "nl: invalid argument\n");
-            return finish(home, 1L);
-          }
-          run.d1 = u8(valAt);
-          run.d2 = 58L;
-          if (valLen >= 2L) { run.d2 = u8(valAt + 8L); }
-        } else if (bit == 105L || bit == 108L || bit == 118L || bit == 119L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "nl: invalid argument\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          long value = 0L;
-          if (parseDigits(valAt, valLen, &value) == 0L) {
-            writeErr(home, "nl: invalid argument\n");
-            return finish(home, 1L);
-          }
-          if (bit == 105L) { run.incr = value; }
-          if (bit == 108L) { run.blankStep = value; }
-          if (bit == 118L) { run.start = value; run.number = value; }
-          if (bit == 119L) { run.width = value; }
-        } else if (bit == 110L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "nl: invalid argument\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          if (valLen == 2L && u8(valAt) == 108L && u8(valAt + 8L) == 110L) { run.fmt = 108L; }
-          else if (valLen == 2L && u8(valAt) == 114L && u8(valAt + 8L) == 110L) { run.fmt = 114L; }
-          else if (valLen == 2L && u8(valAt) == 114L && u8(valAt + 8L) == 122L) { run.fmt = 122L; }
-          else {
-            writeErr(home, "nl: invalid argument\n");
-            return finish(home, 1L);
-          }
-        } else if (bit == 115L) {
-          long valAt = 0L;
-          long valLen = 0L;
-          if (cursor + 1L < len) {
-            valAt = at + (cursor + 1L) * 8L;
-            valLen = len - (cursor + 1L);
-            cursor = len;
-          } else {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "nl: invalid argument\n");
-              return finish(home, 1L);
-            }
-            valAt = argPtr(home, index);
-            valLen = argLen(home, index);
-            cursor = len;
-          }
-          if (valLen < 1L) {
-            writeErr(home, "nl: invalid argument\n");
-            return finish(home, 1L);
-          }
-          run.sep = u8(valAt);
-        } else {
-          writeErr(home, "nl: invalid option\n");
-          return finish(home, 1L);
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-p" || item == "--no-renumber") {
+      page.keep = 1L;
+      index = index + 1L;
+    } else if (item == "-b" || item == "--body-numbering" || item == "-f" || item == "--footer-numbering" || item == "--header-numbering") {
+      index = index + 1L;
+      if (index >= n) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      string text = "";
+      try {
+        text = obr::args::at(args, index);
+      } catch (fail missed) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      string kind = "";
+      string pat = page.pat;
+      if (takeType(text, &kind, &pat) != 0L) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      if (item == "-b" || item == "--body-numbering") {
+        page.body = kind;
+      }
+      if (item == "-f" || item == "--footer-numbering") {
+        page.foot = kind;
+      }
+      if (item == "--header-numbering") {
+        page.head = kind;
+      }
+      if (kind == "p") {
+        page.pat = pat;
+      }
+      index = index + 1L;
+    } else if (item == "-d" || item == "--section-delimiter") {
+      index = index + 1L;
+      if (index >= n) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      string text = "";
+      try {
+        text = obr::args::at(args, index);
+      } catch (fail missed) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      if (length(text) < 1) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      page.d1 = text.sub(0, 1);
+      page.d2 = ":";
+      if (length(text) >= 2) {
+        page.d2 = text.sub(1, 1);
+      }
+      index = index + 1L;
+    } else if (item == "-s" || item == "--number-separator") {
+      index = index + 1L;
+      if (index >= n) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      string text = "";
+      try {
+        text = obr::args::at(args, index);
+      } catch (fail missed) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      if (length(text) < 1) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      page.sep = text.sub(0, 1);
+      index = index + 1L;
+    } else if (item == "-n" || item == "--number-format") {
+      index = index + 1L;
+      if (index >= n) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      string text = "";
+      try {
+        text = obr::args::at(args, index);
+      } catch (fail missed) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      if (text != "ln" && text != "rn" && text != "rz") {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      page.fmt = text;
+      index = index + 1L;
+    } else if (item == "-i" || item == "--line-increment" || item == "-l" || item == "--join-blank-lines" || item == "-v" || item == "--starting-line-number" || item == "-w" || item == "--number-width") {
+      index = index + 1L;
+      if (index >= n) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      string text = "";
+      try {
+        text = obr::args::at(args, index);
+      } catch (fail missed) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      long value = 0L;
+      if (item == "-w" || item == "--number-width") {
+        if (takeNonNeg(text, &value) != 0L || value > 256L) {
+          err("nl: invalid argument\n");
+          return halt(1L);
         }
+      } else if (takeNonNeg(text, &value) != 0L) {
+        err("nl: invalid argument\n");
+        return halt(1L);
+      }
+      if (item == "-i" || item == "--line-increment") {
+        page.incr = value;
+      }
+      if (item == "-l" || item == "--join-blank-lines") {
+        page.blankStep = value;
+      }
+      if (item == "-v" || item == "--starting-line-number") {
+        start = value;
+        page.number = value;
+      }
+      if (item == "-w" || item == "--number-width") {
+        page.width = value;
       }
       index = index + 1L;
+    } else if (isOpt(item) == 1L) {
+      err("nl: invalid option\n");
+      return halt(1L);
     } else {
       ended = 1L;
     }
   }
-  if (index < count) {
-    if (count - index > 1L) {
-      writeErr(home, "nl: too many arguments\n");
-      return finish(home, 1L);
-    }
-    hasFile = 1L;
-    fileAt = argPtr(home, index);
-    fileLen = argLen(home, index);
+  array[string] ops = new array[string](1);
+  try {
+    ops = obr::args::rest(args, index);
+  } catch (fail missed) {
+    err("nl: too many arguments\n");
+    return halt(1L);
   }
-  long buf = obr::proc::alloc(home, (lineMax() + chunkMax()) * 8L);
-  if (buf == 0L) {
-    writeErr(home, "nl: out of memory\n");
-    return finish(home, 1L);
+  int count = length(ops);
+  if (count > 1) {
+    err("nl: too many arguments\n");
+    return halt(1L);
   }
-  long fd = 0L;
-  if (hasFile == 1L) {
-    if (fileLen == 1L && u8(fileAt) == 45L) {
-      fd = 0L;
-    } else {
-      plant(home, fileAt, fileLen);
-      if (obr::proc::open(home, 0L) != 0L) {
-        writeErr(home, "nl: ");
-        writeErrSpan(home, fileAt, fileLen);
-        writeErr(home, ": No such file or directory\n");
-        return finish(home, 1L);
-      }
-      fd = obr::proc::slot(home, 192L);
-    }
+  long status = 0L;
+  if (count == 0) {
+    status = fromStdin(home, &page, start);
+  } else if (ops[0] == "-") {
+    status = fromStdin(home, &page, start);
+  } else {
+    status = fromFile(home, &page, ops[0], start);
   }
-  long status = pour(home, &run, buf, fd);
-  if (fd != 0L) { obr::proc::close(home, fd); }
-  if (status != 0L) { return finish(home, 1L); }
-  return finish(home, 0L);
+  if (status != 0L) {
+    return halt(1L);
+  }
+  obr::print::flush(home);
+  return halt(0L);
 }

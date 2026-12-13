@@ -1,0 +1,72 @@
+/* lsblk。这台客机没有块设备容量。
+   USED 是查看 / 得到的文件字节合计，目录本身不加。
+   类型写 nas，不写成有分区表的 disk。
+   列按固定宽度对齐。
+   -h 和 --help 写用法，退出 0。
+   不认识的旗标写 lsblk: invalid option，退出 1。
+   根目录看不了时写 lsblk: cannot read the volume，退出 1。 */
+#VERSION 2
+#DYN
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.fs.fd;
+import obr.fs.item;
+import obr.text.fmt;
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("lsblk: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun stored(long* bytes): long {
+  obr::item::Item node = obr::item::look("/");
+  if (node.kind != obr::item::Kind::Directory || node.size < 0L) {
+    return 1L;
+  }
+  *bytes = node.size;
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  while (index < count) {
+    string item = args[index];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: lsblk [-h|--help]\n");
+      return stop(0L);
+    }
+    err("lsblk: invalid option\n");
+    return stop(1L);
+  }
+  long bytes = 0L;
+  try {
+    if (stored(&bytes) != 0L) {
+      err("lsblk: cannot read the volume\n");
+      return stop(1L);
+    }
+  } catch (fail missed) {
+    err("lsblk: cannot read the volume\n");
+    return stop(1L);
+  }
+  string head = obr::fmt::pad("NAME", 8L, 32L, 1L) + obr::fmt::pad("USED", 12L, 32L, 0L) + "  " + obr::fmt::pad("TYPE", 6L, 32L, 1L) + "MOUNTPOINT\n";
+  string row = obr::fmt::pad("nas0", 8L, 32L, 1L) + obr::fmt::text(bytes, 10L, 12L, 32L, 0L) + "  " + obr::fmt::pad("nas", 6L, 32L, 1L) + "/\n";
+  if (obr::print::text(home, head) != 0L || obr::print::text(home, row) != 0L) {
+    return stop(1L);
+  }
+  return stop(0L);
+}

@@ -1,0 +1,43 @@
+/* 对上公布的窗口之后，把故障线使能写进 CTRL，再把这个字读回来。
+   基址对不上就返回 Closed，这一次不产生任何设备访问。
+   写的是 2，只打开故障线。翻译保持关闭。复位不写。
+   不读 FAULT_IRQ，不写 FAULT_IRQ，不登记中断线，也不另造页表根寄存器。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuarm;
+
+/* 寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。对不上的基址不会走到这里。 */
+private deRfun iommuarmBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 故障线使能原样写下。这一刀的值是 2，不改成别的字。 */
+private deRfun iommuarmStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuarmBit(byteOffset);
+  *cell = (int)value;
+}
+
+private deRfun iommuarmLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuarmBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的 BAR 时关闭，不读也不写。
+   (2) 把 CTRL 写成故障线使能。只写这一次。
+   (3) 再读一次 CTRL。读回恰好是 2 才是 Armed，否则是 Rejected。
+       Armed 不叫 Ok。读回之前不再写第二次。 */
+deRfun iommuarmSend(long baseBit): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommuarmResult::Closed;
+  }
+  iommuarmStore((long)IommuarmReg::Ctrl, (long)IommuarmCtrl::FaultIrqEnable);
+  long word = iommuarmLoad((long)IommuarmReg::Ctrl);
+  if (word == (long)IommuarmCtrl::FaultIrqEnable) {
+    return (long)IommuarmResult::Armed;
+  }
+  return (long)IommuarmResult::Rejected;
+}

@@ -4,15 +4,15 @@
    parts("a,", ",") 是 a，然后一个空串。
    空分隔 try 接住，状态和枚举名比较。
    比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不打开文件。沙盒里要和 cut-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/cut-parts.obr examples/cut-host.obr lib/obr.cut.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/cut-parts.obr lib/obr.cut.obr lib/obr.proc.obr
+   obrc examples/cut-parts.obr examples/cut-host.obr lib/obr/text/cut.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/cut-parts.obr lib/obr/text/cut.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.cut;
+import obr.text.cut;
 
 /* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
 deRfun refused(string text, string sep, obr::cut::Status want): int {

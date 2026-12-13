@@ -3,7 +3,7 @@
 import nic;
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun nic::home(): long {
   return query(1L, 8L, obr::os::core());

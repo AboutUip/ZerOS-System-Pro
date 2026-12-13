@@ -1,4 +1,4 @@
-/* out 形参不是按值的 array[string]。应当编译失败。 */
+/* out 形参不是按值的 array[string]。编译应当失败。 */
 deRfun main(out array[string] args): int {
   return 0;
 }

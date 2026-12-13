@@ -4,18 +4,18 @@
    names 仍是 PATH、HOME，顺序不变。PATH 的值仍是 /bin:/os。
    空名字是 Argument。没有 NOSUCH 时 try 接住 Missing。
    新名字 USER 接在末尾。HOME 仍是 /tmp。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。名字和值都是字符串。
    这一片不是整库升级。
    沙盒宿主 examples/env-set-host.obr 把 PATH 和 HOME 种进 get 已经在读的那一截。
    编译并跑宿主（在 Compiler/ObrCompiler）：
-   obrc examples/env-set-host.obr lib/obr.env.obr lib/obr.text.obr
+   obrc examples/env-set-host.obr lib/obr/env/env.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/env-set.obr lib/obr.env.obr lib/obr.text.obr lib/obr.proc.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/env-set.obr lib/obr/env/env.obr lib/obr/text/text.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.env;
+import obr.env.env;
 
 deRfun main(): int {
   array[string] before = obr::env::names();

@@ -1,0 +1,51 @@
+/* 只读 ZIOMMU1 的 FAULT_IRQ 原始字。
+   位址对不上公布的窗口时直接关闭，不碰设备。对上了也先不读，等调用方来取。
+   取的时候只读一次。上电的 31 是线号，原样留下，并记成安静。
+   待决置上而线号仍是 31 时记成锁存。不写确认，也不把待决清掉。
+   不建页表，不绑定域，不向中断控制器登记这条线，也不打开故障中断使能位。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuirq;
+
+/* FAULT_IRQ 在公布的窗口上。偏移换成位距后再加上 IommuidMmio::BarBase。
+   不另写一个基址。占位页不是这扇 BAR，调用方传错时根本不会算到这里。 */
+private deRfun iommuirqBit(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 这一字是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   volatile 让这一次读留下来，不能被合并掉。读到的数再按公布的 32 位掩码收口。 */
+private deRfun iommuirqLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuirqBit(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的窗口，就关闭。占位页的位址走这里，FAULT_IRQ 一次都不读。
+   (2) 位址对上，也只交回 Ready。这一步仍然不读，字留给 iommuirqTake。 */
+deRfun iommuirqReady(long baseBit): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommuirqResult::Closed;
+  }
+  return (long)IommuirqResult::Ready;
+}
+
+/* (1) FAULT_IRQ 只读一次，原字写进调用方的字，包括上电的 31。
+   (2) 低 8 位是公布的线号 31，并且待决为 0，这是安静。31 是线号，不是失败。
+   (3) 低 8 位仍是 31，并且待决已置，这是锁存。确认位不写，待决不清。
+   (4) 低 8 位不是 31，就是 NotLine。不再读第二次。 */
+deRfun iommuirqTake(long* word): long {
+  long raw = iommuirqLoad((long)IommuirqReg::FaultIrq);
+  *word = raw;
+  long line = (long)(raw & (long)IommuirqBit::LineMask);
+  long pending = (long)(raw & (long)IommuirqBit::Pending);
+  if (line == (long)IommuirqBit::Line && pending == 0L) {
+    return (long)IommuirqResult::Quiet;
+  }
+  if (line == (long)IommuirqBit::Line && pending == (long)IommuirqBit::Pending) {
+    return (long)IommuirqResult::Latched;
+  }
+  return (long)IommuirqResult::NotLine;
+}

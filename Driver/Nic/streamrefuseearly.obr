@@ -1,0 +1,28 @@
+/* 只有 main。交换机开着时只跑监听端。
+   调用 stream::refuse(0, 0)、stream::refuse(65536, 0)、stream::refuse(1, -1)。
+   三次都是 -7 才返回 0。
+   不调用 tcp::connect，不启动对端，不走合法拒绝。
+   三次结果留在位地址 100663296 之后的三个字，不是网卡窗口。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+
+deRfun main(): int {
+  long first = stream::refuse(0L, 0L);
+  long second = stream::refuse(65536L, 0L);
+  long third = stream::refuse(1L, -1L);
+  *(long*)(Scratch + 64L) = first;
+  *(long*)(Scratch + 128L) = second;
+  *(long*)(Scratch + 192L) = third;
+  if (first != -7L) {
+    return 1;
+  }
+  if (second != -7L) {
+    return 2;
+  }
+  if (third != -7L) {
+    return 3;
+  }
+  return 0;
+}

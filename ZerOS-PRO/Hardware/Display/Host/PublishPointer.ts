@@ -140,6 +140,18 @@ export namespace ZerOS {
       /** 关联号只在一次页面会话内唯一；16 位足够覆盖一次采集。 */
       let nextCorrelation = 0;
 
+      /**
+       * 这一帧还没交出去的滚轮。
+       * 触控板一次手势会连着送来几十个 wheel。若每个都立刻推进客机，
+       * 客机还在画上一帧时，后面的分量全堆在浏览器里，松手才一次冲出来。
+       * 这里把同一帧的分量加在一起，动画帧到了再交一次。
+       */
+      let wheelX = 0;
+      let wheelY = 0;
+      let wheelModifiers = 0;
+      let wheelPoint: { readonly x: number; readonly y: number } | null = null;
+      let wheelFrame = 0;
+
       function correlation(): number {
         nextCorrelation = nextCorrelation % 65535 + 1;
         return nextCorrelation;
@@ -201,8 +213,42 @@ export namespace ZerOS {
           }
           publish(EventKindUp, button, event, 0n, true);
         }, true);
+        const flushWheel = (): void => {
+          wheelFrame = 0;
+          const point = wheelPoint;
+          const deltaX = wheelX;
+          const deltaY = wheelY;
+          const modifiers = wheelModifiers;
+          wheelPoint = null;
+          wheelX = 0;
+          wheelY = 0;
+          if (point === null || (deltaX === 0 && deltaY === 0)) {
+            return;
+          }
+          const id = correlation();
+          page.PublishPointer([
+            ...packEvent(EventKindWheel, ButtonNone, point, modifiers, packWheel(deltaX, deltaY)),
+            BigInt(id),
+          ]);
+          traceInstant(TraceOp.Input, TraceLayer.Host, -1, id, EventKindWheel);
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.PointerPage, EventKindWheel);
+        };
         window.addEventListener("wheel", (event: WheelEvent): void => {
-          publish(EventKindWheel, ButtonNone, event, packWheel(event.deltaX, event.deltaY), false);
+          /* 必须在这次监听里取消默认滚动。拖到动画帧再取消已经晚了，页面会先跟着滚。 */
+          event.preventDefault();
+          event.stopPropagation();
+          const point = locate(event, false);
+          if (point === null) {
+            return;
+          }
+          wheelX += event.deltaX;
+          wheelY += event.deltaY;
+          wheelModifiers = modifiersOf(event);
+          wheelPoint = point;
+          if (wheelFrame !== 0) {
+            return;
+          }
+          wheelFrame = requestAnimationFrame(flushWheel);
         }, { capture: true, passive: false });
         window.addEventListener("contextmenu", (event: MouseEvent): void => {
           event.preventDefault();

@@ -14,3 +14,8 @@ deRfun panel::defaultHeight(): long {
 deRfun panel::apply(long width, long height): long {
   return gl::resize(width, height);
 }
+
+/* auto 只通知页面，宽高由窗口客户区决定，不把 640×480 再交一次。 */
+deRfun panel::follow(): long {
+  return gl::follow();
+}

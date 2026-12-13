@@ -3,6 +3,7 @@
  * 编译内核之后执行：node ZerOS-PRO/Hardware/Nas/Server/provision.mjs
  *
  * /boot/display 不是源码。文件还不存在时，按显示器驱动的默认宽高写成四个八位组。
+ * 这四个八位组是固定档。页面之后可能再写第五个模式字节：0 固定，1 auto。缺这个字节仍是固定档。
  * 已经由 BIOS 或换分辨率改过的文件留着，重编不覆盖。
  * /boot/debug 也不是源码。缺文件时写成一个八位组 0，表示调试关闭。已经改过的不覆盖。
  * 字体源在 ZerOS-PRO/Resource/Font。这里拷到客路径 /font，并标成只读。
@@ -21,6 +22,7 @@ const resourceProfile = path.resolve(here, "../../../Resource/Etc/profile");
 const resourcePasswd = path.resolve(here, "../../../Resource/Etc/passwd");
 const resourceShadow = path.resolve(here, "../../../Resource/Etc/shadow");
 const resourceNetwork = path.resolve(here, "../../../Resource/Etc/network.conf");
+const resourceRelease = path.resolve(here, "../../../Resource/Etc/os-release");
 const driverSource = path.resolve(here, "../../../../Driver/Display/panel.obr");
 const hostSource = path.resolve(here, "../../Display/Config/DisplayConfig.ts");
 
@@ -102,6 +104,19 @@ export function seedProfile() {
   const dest = path.join(etc, "profile");
   if (!fs.existsSync(dest)) {
     fs.copyFileSync(resourceProfile, dest);
+  }
+}
+
+/** 发行版标识。缺文件才从资源目录放一份，已有内容不覆盖。 */
+export function seedRelease() {
+  if (!fs.existsSync(resourceRelease)) {
+    throw new Error(`没有发行版标识 ${resourceRelease}`);
+  }
+  const etc = path.join(root, "etc");
+  fs.mkdirSync(etc, { recursive: true });
+  const dest = path.join(etc, "os-release");
+  if (!fs.existsSync(dest)) {
+    fs.copyFileSync(resourceRelease, dest);
   }
 }
 
@@ -221,6 +236,7 @@ if (isDirectRun()) {
   seedProfile();
   seedUsers();
   seedNetwork();
+  seedRelease();
   copyFonts();
   copyTimeZones();
 }

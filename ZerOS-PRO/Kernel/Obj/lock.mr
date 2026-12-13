@@ -1,5 +1,5 @@
-/* P2b lockdep：按 ADR/Locking.md 的外→内类序做嵌套检查。
-   debug 默认开启；生产在 P2c/P7 改为编译期关闭。只检查顺序，不实现锁本身。 */
+/* lockdep：按 ADR/Locking.md 的外→内类序做嵌套检查。
+   debug 默认开启；生产构建改为编译期关闭。只检查顺序，不实现锁本身。 */
 enum LockClass: long {
   PidTable = 0,
   AuthStore = 1,

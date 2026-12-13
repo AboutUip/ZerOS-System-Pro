@@ -1,5 +1,7 @@
 /* 节点、路径、权限、自检之间的内部入口。
    调用方写 import Share。这些名字不在 vfs 公开头里。 */
+const long PtyFirstNode = 19L;
+const long PtyNodeLimit = 275L;
 deRfun vfsScanEnd(long mode, long value): long;
 deRfun vfsProtect(long node): long;
 deRfun vfsOwnerUid(long node): long;

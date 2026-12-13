@@ -1,4 +1,4 @@
-/* P2a ABI microbench smoke。 */
+/* ABI microbench smoke。 */
 import bench;
 import trap;
 import syscall;

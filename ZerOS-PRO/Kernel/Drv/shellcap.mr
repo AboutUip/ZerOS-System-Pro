@@ -1,0 +1,4 @@
+/* 把控制台新写出的字节记到暂存区，供页面在下一次提示符之前读走。
+   标准输出和标准错误各一个环。不执行命令，也不解释这些字节。 */
+deRfun shellCapLane(long lane): long;
+deRfun shellCapByte(long value): void;

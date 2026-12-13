@@ -1,0 +1,368 @@
+/* 固定 JSON-RPC 字节。不连外网，也不打开网卡。
+   main 返回 0 表示下面各项都对上。非 0 是第一项失败的编号：
+   1 initialize 请求，2 tools/list 请求，3 tools/call 请求，
+   4 名字里的引号，19 名字里的反斜杠，
+   5 空名字或控制字符不改缓冲，6 参数不是对象不改缓冲，
+   7 protocolVersion，8 工具名，9 tools/call 的结果，
+   10 error 不改长度字，17 截断报文不改长度字，11 data 行里的 protocolVersion，
+   12 经 https::request 的 initialize，13 tools/list，14 tools/call，
+   15 空 url 不调用 https，16 空工具名不调用 https，18 空参数收成 {}。
+   https::request 由本文件提供固定应答，签名与公开面一致。 */
+import mcp;
+import memory;
+
+deRfun window(): long {
+  return 2097152L;
+}
+
+deRfun scratch(): long {
+  return window() + 4096L;
+}
+
+deRfun peek(long address): long {
+  return memory::loadOctet(address) & 255L;
+}
+
+deRfun poke(long address, long value): void {
+  memory::storeOctet(value & 255L, address);
+}
+
+deRfun sameText(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    if (peek(base + index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun wantInit(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"ZerOS\",\"version\":\"1\"}}}";
+}
+
+deRfun wantList(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}";
+}
+
+deRfun wantCall(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{\"text\":\"hi\"}}}";
+}
+
+deRfun wantEmptyArgs(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"echo\",\"arguments\":{}}}";
+}
+
+deRfun wantQuote(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"a\\\"b\",\"arguments\":{}}}";
+}
+
+deRfun wantSlash(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"a\\\\b\",\"arguments\":{}}}";
+}
+
+deRfun wantNote(): string {
+  return "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}";
+}
+
+deRfun wantInitResult(): string {
+  return "{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"demo\",\"version\":\"0\"}}";
+}
+
+deRfun wantListResult(): string {
+  return "{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo\",\"inputSchema\":{\"type\":\"object\"}}]}";
+}
+
+deRfun wantCallResult(): string {
+  return "{\"content\":[{\"type\":\"text\",\"text\":\"pong\"}],\"isError\":false}";
+}
+
+deRfun wantInitReply(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"demo\",\"version\":\"0\"}}}";
+}
+
+deRfun wantListReply(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"echo\",\"description\":\"Echo\",\"inputSchema\":{\"type\":\"object\"}}]}}";
+}
+
+deRfun wantCallReply(): string {
+  return "{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"pong\"}],\"isError\":false}}";
+}
+
+deRfun wantUrl(): string {
+  return "https://mcp.example/mcp";
+}
+
+/* 0 清零，1 调用加一，2 通知加一，3 调用数，4 通知数，5 空密钥，6 Bearer，7 读空密钥，8 读 Bearer。 */
+deRfun tally(long op): long {
+  static long posts = 0L;
+  static long notes = 0L;
+  static long emptyKey = 0L;
+  static long bearer = 0L;
+  if (op == 0L) {
+    posts = 0L;
+    notes = 0L;
+    emptyKey = 0L;
+    bearer = 0L;
+    return 0L;
+  }
+  if (op == 1L) {
+    posts = posts + 1L;
+    return posts;
+  }
+  if (op == 2L) {
+    notes = notes + 1L;
+    return notes;
+  }
+  if (op == 3L) {
+    return posts;
+  }
+  if (op == 4L) {
+    return notes;
+  }
+  if (op == 5L) {
+    emptyKey = 1L;
+    bearer = 0L;
+    return 0L;
+  }
+  if (op == 6L) {
+    emptyKey = 0L;
+    bearer = 1L;
+    return 0L;
+  }
+  if (op == 7L) {
+    return emptyKey;
+  }
+  if (op == 8L) {
+    return bearer;
+  }
+  return -1L;
+}
+
+deRfun bodyIs(long body, long bodyLen, string text): long {
+  if (bodyLen != (long)length(text)) {
+    return 0L;
+  }
+  return sameText(body, text);
+}
+
+deRfun plantReply(long home, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  long base = home + mcp::ReplyAt;
+  while (index < count) {
+    poke(base + index * 8L, (long)text[index]);
+    index = index + 1L;
+  }
+  memory::store64(count, home + mcp::ReplyLenAt);
+  return 200L;
+}
+
+deRfun https::request(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs): long {
+  tally(1L);
+  if (method != "POST" || url != wantUrl() || timeoutMs != mcp::Timeout) {
+    return -1L;
+  }
+  if (bodyLen < 0L || bodyLen > mcp::Room) {
+    return -1L;
+  }
+  if (keyName == "" && keyValue == "") {
+    tally(5L);
+  }
+  if (keyName == "Authorization" && keyValue == "Bearer token") {
+    tally(6L);
+  }
+  if (bodyIs(body, bodyLen, wantNote()) == 1L) {
+    tally(2L);
+    return 202L;
+  }
+  if (bodyIs(body, bodyLen, wantInit()) == 1L) {
+    return plantReply(home, wantInitReply());
+  }
+  if (bodyIs(body, bodyLen, wantList()) == 1L) {
+    return plantReply(home, wantListReply());
+  }
+  if (bodyIs(body, bodyLen, wantCall()) == 1L) {
+    return plantReply(home, wantCallReply());
+  }
+  return -1L;
+}
+
+deRfun packed(long code, string want): long {
+  poke(scratch(), 90L);
+  long wrote = 0L;
+  if (code == 1L) {
+    wrote = mcp::packInitialize(scratch());
+  }
+  if (code == 2L) {
+    wrote = mcp::packToolsList(scratch());
+  }
+  if (wrote != (long)length(want) || sameText(scratch(), want) == 0L) {
+    return code;
+  }
+  return 0L;
+}
+
+deRfun checkPack(): long {
+  long code = packed(1L, wantInit());
+  if (code != 0L) {
+    return code;
+  }
+  code = packed(2L, wantList());
+  if (code != 0L) {
+    return code;
+  }
+  long wrote = mcp::packToolsCall(scratch(), "echo", "{\"text\":\"hi\"}");
+  if (wrote != (long)length(wantCall()) || sameText(scratch(), wantCall()) == 0L) {
+    return 3L;
+  }
+  wrote = mcp::packToolsCall(scratch(), "a\"b", "{}");
+  if (wrote != (long)length(wantQuote()) || sameText(scratch(), wantQuote()) == 0L) {
+    return 4L;
+  }
+  wrote = mcp::packToolsCall(scratch(), "a\\b", "{}");
+  if (wrote != (long)length(wantSlash()) || sameText(scratch(), wantSlash()) == 0L) {
+    return 19L;
+  }
+  wrote = mcp::packToolsCall(scratch(), "echo", "");
+  if (wrote != (long)length(wantEmptyArgs()) || sameText(scratch(), wantEmptyArgs()) == 0L) {
+    return 18L;
+  }
+  return 0L;
+}
+
+deRfun keptStamp(long wrote): long {
+  if (wrote != -1L || peek(scratch()) != 90L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun checkReject(): long {
+  poke(scratch(), 90L);
+  if (keptStamp(mcp::packToolsCall(scratch(), "", "{}")) == 0L) {
+    return 5L;
+  }
+  poke(scratch(), 90L);
+  if (keptStamp(mcp::packToolsCall(scratch(), "a\nb", "{}")) == 0L) {
+    return 5L;
+  }
+  poke(scratch(), 90L);
+  if (keptStamp(mcp::packToolsCall(scratch(), "echo", "[]")) == 0L) {
+    return 6L;
+  }
+  poke(scratch(), 90L);
+  if (keptStamp(mcp::packToolsCall(scratch(), "echo", "{\"a\":1}x")) == 0L) {
+    return 6L;
+  }
+  return 0L;
+}
+
+deRfun plantAt(long base, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    poke(base + index * 8L, (long)text[index]);
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun resultIs(string text): long {
+  long size = memory::load64(mcp::resultLenAt(window()));
+  if (size != (long)length(text)) {
+    return 0L;
+  }
+  if (sameText(mcp::resultAt(window()), text) == 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun checkAccept(): long {
+  long base = window() + 131072L;
+  memory::store64(-1L, mcp::resultLenAt(window()));
+  long count = plantAt(base, wantInitReply());
+  if (mcp::accept(window(), base, count) != 0L || resultIs(wantInitResult()) == 0L) {
+    return 7L;
+  }
+  count = plantAt(base, wantListReply());
+  if (mcp::accept(window(), base, count) != 0L || resultIs(wantListResult()) == 0L) {
+    return 8L;
+  }
+  count = plantAt(base, wantCallReply());
+  if (mcp::accept(window(), base, count) != 0L || resultIs(wantCallResult()) == 0L) {
+    return 9L;
+  }
+  memory::store64(-1L, mcp::resultLenAt(window()));
+  count = plantAt(base, "{\"jsonrpc\":\"2.0\",\"id\":1,\"error\":{\"code\":-32601,\"message\":\"missing\"}}");
+  if (mcp::accept(window(), base, count) != -6L || memory::load64(mcp::resultLenAt(window())) != -1L) {
+    return 10L;
+  }
+  count = plantAt(base, "{\"jsonrpc\":\"2.0\"");
+  if (mcp::accept(window(), base, count) != -5L || memory::load64(mcp::resultLenAt(window())) != -1L) {
+    return 17L;
+  }
+  string framed = "event: message\ndata: " + wantInitReply() + "\n\n";
+  count = plantAt(base, framed);
+  if (mcp::accept(window(), base, count) != 0L || resultIs(wantInitResult()) == 0L) {
+    return 11L;
+  }
+  return 0L;
+}
+
+deRfun checkLive(): long {
+  tally(0L);
+  memory::store64(-1L, mcp::resultLenAt(window()));
+  long got = mcp::initialize(window(), wantUrl(), "", "");
+  if (got != 0L || resultIs(wantInitResult()) == 0L) {
+    return 12L;
+  }
+  if (tally(3L) != 2L || tally(4L) != 1L || tally(7L) != 1L) {
+    return 12L;
+  }
+  got = mcp::toolsList(window(), wantUrl(), "", "");
+  if (got != 0L || resultIs(wantListResult()) == 0L) {
+    return 13L;
+  }
+  if (tally(3L) != 3L || tally(4L) != 1L || tally(7L) != 1L) {
+    return 13L;
+  }
+  got = mcp::toolsCall(window(), wantUrl(), "Authorization", "Bearer token", "echo", "{\"text\":\"hi\"}");
+  if (got != 0L || resultIs(wantCallResult()) == 0L) {
+    return 14L;
+  }
+  if (tally(3L) != 4L || tally(4L) != 1L || tally(8L) != 1L) {
+    return 14L;
+  }
+  tally(0L);
+  if (mcp::initialize(window(), "", "", "") != -1L || tally(3L) != 0L) {
+    return 15L;
+  }
+  if (mcp::toolsCall(window(), wantUrl(), "", "", "", "{}") != -1L || tally(3L) != 0L) {
+    return 16L;
+  }
+  return 0L;
+}
+
+deRfun main(): long {
+  long code = checkPack();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkReject();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkAccept();
+  if (code != 0L) {
+    return code;
+  }
+  code = checkLive();
+  if (code != 0L) {
+    return code;
+  }
+  return 0L;
+}

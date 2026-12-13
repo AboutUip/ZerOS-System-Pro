@@ -1,0 +1,5 @@
+/* 账户表。口令核对和 sudoers 查询在这里。
+   不改调用者的用户号；换号由 accountSwitch 在核对通过之后单独做。 */
+deRfun accountKnown(long uid, long gid): long;
+deRfun accountSudo(long uid): long;
+deRfun accountSwitch(long pid, long uid, long gid, long passAt, long passLen): long;

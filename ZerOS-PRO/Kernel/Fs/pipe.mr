@@ -1,0 +1,8 @@
+/* 管道端点由 OFD 引用；容量是同时存活的管道数，不是累计创建次数。 */
+const long PipeOctets = 65536L;
+deRfun pipeAcquire(): long;
+deRfun pipeRef(long id, long flags, long delta): void;
+deRfun pipeSend(long id, long pos, long count): long;
+deRfun pipeReceive(long id, long pos, long count): long;
+deRfun pipePut(long id, long value): long;
+deRfun pipeGet(long id): long;

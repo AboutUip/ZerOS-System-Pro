@@ -3,15 +3,15 @@
    rest("hello", "") 是 "hello"。rest("", "") 是空串。
    对不上，或后缀更长，try 接住，状态和枚举名比较。
    比较按 Unicode 标量，和字符串 == 相同。一个汉字、一个表情都是一个标量。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不打开文件。沙盒里要和 tail-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/tail-rest.obr examples/tail-host.obr lib/obr.tail.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/tail-rest.obr lib/obr.tail.obr lib/obr.proc.obr
+   obrc examples/tail-rest.obr examples/tail-host.obr lib/obr/text/tail.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/tail-rest.obr lib/obr/text/tail.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.tail;
+import obr.text.tail;
 
 /* 这一条应该失败。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
 deRfun refused(string text, string suffix, obr::tail::Status want): int {

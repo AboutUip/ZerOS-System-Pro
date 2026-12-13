@@ -1,0 +1,4 @@
+/* 仅引导诊断，交互热路径不记录每次系统调用。 */
+deRfun bootLog(string message): long;
+deRfun bootLogNum(string tag, long value): long;
+deRfun bootLogClose(): long;

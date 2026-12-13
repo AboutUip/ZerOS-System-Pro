@@ -1,4 +1,4 @@
-/* P2a trap/ABI frame contract（ADR-001/002、Sync-Contract §1）。
+/* trap/ABI frame contract（ADR-001/002、Sync-Contract §1）。
    256 B/层 = 64 B 硬件帧 + 192 B pt_regs。硬件帧在 pt_regs+192。 */
 struct PtRegs {
   long rax;

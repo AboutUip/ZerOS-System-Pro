@@ -1,0 +1,107 @@
+/* 从启动路径提取的整套诊断；没有缩短任何负载，不负责生产会话。 */
+import obr.sys.os;
+import obr.draw.ui;
+import trap;
+import syscall;
+import vm;
+import proc;
+import sched;
+import cpu;
+import vfs;
+import fd;
+import ptty;
+import rng;
+import zirq;
+import zbar;
+import zdma;
+import ziommu;
+import nicdesc;
+import gpu;
+import auth;
+import session;
+import console;
+import conline;
+import shell;
+import loader;
+import dynbind;
+import guestsvc;
+import bench;
+import user;
+import memory;
+import board;
+import lock;
+import audit;
+import obr.sys.nas;
+
+import bootlog;
+import bootcheck;
+deRfun bootCheck(long ti): long {
+  long sh = shellInit();
+  bootLogNum("s19 ", sh);
+  long bi = benchRun();
+  bootLog("bench done");
+
+  long n = trapEntry(SyscallNo::Null, 0L, 0L, 0L, 0L, 0L, 0L);
+  long p = trapEntry(SyscallNo::GetPid, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* pid 1 是内核进程，没有用户窗口；Write(1,0,5) 必须返回 EFAULT。
+     成功写路径由 shell/echo 覆盖，不在这里伪造窗口。 */
+  long w = trapEntry(SyscallNo::Write, 1L, 0L, 5L, 0L, 0L, 0L);
+  long y = trapEntry(SyscallNo::Yield, 0L, 0L, 0L, 0L, 0L, 0L);
+  /* 99 已是 AuthCommit；118 是保留未实现号，必须 ENOSYS。 */
+  long e = trapEntry(118L, 0L, 0L, 0L, 0L, 0L, 0L);
+  long f = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+  long exitParent = 0L;
+  long ex = procExitNotify(f, 7L, &exitParent);
+  /* SIGCHLD 必须已投递给父进程 pid 1。 */
+  long sigchld = (procSignalPending(1L) / (1L << 17L)) % 2L;
+  long wr = trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L);
+  long ws = procWaitStatus();
+  long mp = trapEntry(SyscallNo::Mmap, 0L, 8192L, 3L, 34L, -1L, 0L);
+  long mu = trapEntry(SyscallNo::Munmap, mp, 8192L, 0L, 0L, 0L, 0L);
+
+  /* ABI conformance 子集逐项证据：每行都是真实调用结果，不是断言结论。 */
+  bootLogNum("abi trapframe ", ti);
+  bootLogNum("abi null ", n);
+  bootLogNum("abi getpid ", p);
+  bootLogNum("abi write-efault ", w);
+  bootLogNum("abi yield ", y);
+  bootLogNum("abi enosys ", e);
+  bootLogNum("abi fork ", f);
+  bootLogNum("abi exitnotify ", ex);
+  bootLogNum("abi wait4 ", wr);
+  bootLogNum("abi waitstatus ", ws);
+  bootLogNum("abi sigchld ", sigchld);
+  bootLogNum("abi mmap ", mp);
+  bootLogNum("abi munmap ", mu);
+
+  if (n == 0L && p == 1L && w == -14L && y == 0L && e == -38L) {
+    bootLog("ABI OK");
+  } else {
+    bootLog("ABI FAIL");
+  }
+  if (f == 2L && ex == 0L && wr == 2L && ws == 7L && sigchld == 1L) {
+    bootLog("PROC OK");
+  } else {
+    bootLog("PROC FAIL");
+  }
+  if (mp >= 0x10000000L && mu == 0L) {
+    bootLog("VM OK");
+  } else {
+    bootLog("VM FAIL");
+  }
+  if (sh == 0L) {
+    bootLog("SHELL OK");
+  } else {
+    bootLog("SHELL FAIL");
+  }
+  if (bi == 0L) {
+    bootLog("BENCH OK");
+  } else {
+    bootLog("BENCH FAIL");
+  }
+  bootLogNum("bench result ", bi);
+  if (n != 0L || p != 1L || w != -14L || y != 0L || e != -38L || f != 2L || ex != 0L || wr != 2L || ws != 7L || sigchld != 1L || mp < 0x10000000L || mu != 0L || sh != 0L || bi != 0L) {
+    return -1L;
+  }
+  return 0L;
+}

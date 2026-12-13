@@ -1,0 +1,150 @@
+/* 打开路径，使之后的写入从文件长度开始，交回描述符。这一函数只打开，不写。
+   沙盒替身只接受系统调用 6，并且第二个参数不是 0 也不是 1，后四个参数是 0。别的号码不是这次调用。
+   第二个参数是 0 的是 open，第二个参数是 1 的是 make，都不是这次调用。
+   extend("new") 写下 110、101、119 然后 0，交回 5。这一例必须看见 5。交回 0 则这一例失败。
+   extend("a") 写下 97 然后 0，交回 0。这一例必须看见 0，并且不抛。交回 5 则这一例失败。
+   extend("") 只写下 0，交回 -22。必须是 Argument，号码 64。
+   extend("missing") 交回 -2。必须是 Missing，号码 66。
+   extend("long") 交回 -36。必须是 TooLong，号码 69。库仍要把这四个八位组送进去。
+   extend("full") 交回 -28。必须是 Capacity，号码 70。不是 Full。
+   extend("deny") 交回 -13。必须是 Guarded，号码 65。
+   原来的 -22、-2、-36、-28、-13 不能交出去。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/fd-extend.obr examples/fd-extend-host.obr lib/obr/fs/fd.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+   和真实 obr.sys、obr.proc.proc、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/fd-extend.obr lib/obr/fs/fd.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard */
+#VERSION 2
+import obr.fs.fd;
+
+deRfun main(): int {
+  try {
+    /* 路径 new 写成 110、101、119 然后 0。描述符是 5。0 不是这一例的结果。成功不抛。 */
+    long opened = obr::fd::extend("new");
+    if (opened == 0L) {
+      return 1;
+    }
+    if (opened != 5L) {
+      return 2;
+    }
+  } catch (fail bad) {
+    return 3;
+  }
+  try {
+    /* 路径 a 写成 97 然后 0。描述符是 0。0 是真的，必须交回，不能抛。5 不是这一例的结果。 */
+    long opened = obr::fd::extend("a");
+    if (opened == 5L) {
+      return 4;
+    }
+    if (opened != 0L) {
+      return 5;
+    }
+  } catch (fail bad) {
+    return 6;
+  }
+  try {
+    /* 空路径只写下 0。交回 -22，必须收成 Argument。原来的 -22 不能交出去。 */
+    obr::fd::extend("");
+    return 7;
+  } catch (fail bad) {
+    if (bad.code == -22L) {
+      return 8;
+    }
+    if (bad.code != 64L) {
+      return 9;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Argument) {
+      return 10;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Missing || status == obr::fd::Status::TooLong || status == obr::fd::Status::Capacity || status == obr::fd::Status::Guarded || status == obr::fd::Status::Full || status == obr::fd::Status::Again || status == obr::fd::Status::NotDirectory) {
+      return 11;
+    }
+  }
+  try {
+    /* 路径没有。交回 -2，必须收成 Missing。原来的 -2 不能交出去。 */
+    obr::fd::extend("missing");
+    return 12;
+  } catch (fail bad) {
+    if (bad.code == -2L) {
+      return 13;
+    }
+    if (bad.code != 66L) {
+      return 14;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Missing) {
+      return 15;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Argument || status == obr::fd::Status::TooLong || status == obr::fd::Status::Capacity || status == obr::fd::Status::Guarded || status == obr::fd::Status::Full || status == obr::fd::Status::Again || status == obr::fd::Status::NotDirectory) {
+      return 16;
+    }
+  }
+  try {
+    /* 最后一段长过 64 个八位组。交回 -36，必须收成 TooLong，号码 69。
+       原来的 -36 不能交出去。库必须把 long 这四个八位组送进去，不能自己拒绝这个词。 */
+    obr::fd::extend("long");
+    return 17;
+  } catch (fail bad) {
+    if (bad.code == -36L) {
+      return 18;
+    }
+    if (bad.code != 69L) {
+      return 19;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::TooLong) {
+      return 20;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Argument || status == obr::fd::Status::Missing || status == obr::fd::Status::Capacity || status == obr::fd::Status::Guarded || status == obr::fd::Status::Full || status == obr::fd::Status::Again || status == obr::fd::Status::NotDirectory) {
+      return 21;
+    }
+  }
+  try {
+    /* 文件池已经满。交回 -28，必须收成 Capacity，号码 70。
+       原来的 -28 不能交出去。不是 Full，号码也不是 61。 */
+    obr::fd::extend("full");
+    return 22;
+  } catch (fail bad) {
+    if (bad.code == -28L || bad.code == -23L || bad.code == 61L) {
+      return 23;
+    }
+    if (bad.code != 70L) {
+      return 24;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Capacity) {
+      return 25;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Full || status == obr::fd::Status::Argument || status == obr::fd::Status::Missing || status == obr::fd::Status::TooLong || status == obr::fd::Status::Guarded || status == obr::fd::Status::Again || status == obr::fd::Status::NotDirectory) {
+      return 26;
+    }
+  }
+  try {
+    /* 受保护。交回 -13，必须收成 Guarded，号码 65。原来的 -13 不能交出去。 */
+    obr::fd::extend("deny");
+    return 27;
+  } catch (fail bad) {
+    if (bad.code == -13L) {
+      return 28;
+    }
+    if (bad.code != 65L) {
+      return 29;
+    }
+    var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+    if (status != obr::fd::Status::Guarded) {
+      return 30;
+    }
+    if (status == obr::fd::Status::Denied || status == obr::fd::Status::Argument || status == obr::fd::Status::Missing || status == obr::fd::Status::TooLong || status == obr::fd::Status::Capacity || status == obr::fd::Status::Full || status == obr::fd::Status::Again || status == obr::fd::Status::NotDirectory) {
+      return 31;
+    }
+  }
+  return 0;
+}

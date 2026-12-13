@@ -1,63 +1,105 @@
-/* POSIX.1-2017 mv。形式是
-   mv [-if] source_file target_file
-   mv [-if] source_file... target_dir
-   下标 0 是程序名。-- 结束选项。单独一个 - 是名为减号的路径。
-   第一个不是选项的参数也结束选项。短选项可以叠在一起。
-   -f 不询问，-i 在目标已经存在时询问。后写的盖住先写的，
-   所以 -fi 询问，-if 不询问。两个都没写时也不询问：
-   规范里「目标不可写且标准输入是终端才询问」做不到，
-   没有判断终端的服务，也没有当前用户号，看不了是不是写得动。
-   别的字母写 mv: invalid option，立刻退出 1。
-   少于两个操作数写 mv: missing operand。
-   多于两个操作数时，最后一个必须已经是目录，否则一个都不移动。
+/* mv。形式是
+   mv [-h|--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source target
+   mv [-h|--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source... directory
+   下标 0 是程序名。一项一个参数，不把短旗标粘成 -abc，不认 --name=value。
+   所以 -if 不是 -i 再 -f，那一项是不认识的旗标。要写成 -i -f。
+   值是下一项。单独一项 -- 之后都是操作数。单独一个 - 是名为减号的路径。
+   第一个不是旗标的词也结束旗标。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 mv: invalid option，然后 obr::exit::once(1)。
+   -f 不询问，-i 在目标已经存在时询问，-n 在目标已经存在时跳过这一项，不算失败。
+   三者后写的盖住先写的。两个都没写时也不询问。
+   -v 成功搬完一项后，向标准输出写 mv: '源' -> '目标'。
+   -T 不把已有目录当成容器。目标已是目录时写 cannot overwrite directory。
+   -T 且源多于一个，写 mv: too many arguments。
+   -t 的下一项是目标目录，后面的每一项都是源。-t 与 -T 同时出现写 conflicting options。
+   少于两个操作数，或用了 -t 却没有源，写 mv: missing operand。
+   多于一个源且没有 -T 时，目标必须已经是目录，否则一个都不移动。
 
-   obr.proc 没有 rename。每次移动都是先复制，成功后再删除源。
-   这不是一次改名，中间失败时目标上可能已经有不完整的副本，源还留着。
-   没有时间服务，不能保留时间戳。
-   服务 15 只有超级用户能改属主，普通用户一调用就会失败，
-   所以这里不 chown。新建出来的属主是当前用户。
-   复制之后按源的低 9 位 chmod。chmod 失败写 cannot preserve，
-   不删除源。没有符号链接，也不建字符设备；种类不是普通文件
-   或目录时写 cannot move。
+   每次移动仍是先复制，成功后再删除源。obr.fs.name.move 能改普通文件的名字，
+   但失败时的诊断和「源还留着」按这条复制路径保留，这里不把它换成一次改名。
+   没有时间可以比较：obr.stat.mtime 读到的是记下的 0，不是测到的修改时刻，所以没有 -u。
+   也不保留时间戳。服务 15 只有超级用户能改属主，这里不 chown。
+   复制之后仍按源的低 9 位 chmod。chmod 失败写 cannot preserve，不删除源。
+   没有符号链接，也不建字符设备。种类不是普通文件或目录时写 cannot move。
+   obr.fs.file.copy 只复制文本，不能当作任意字节的备份，所以没有 -b 和 -S。
 
-   目标已是目录时，新路径是目标加上源的最后一段。
-   否则目标自己就是新路径。末尾斜杠表示必须是目录。
-   两边先拼上当前目录，再去掉 .、.. 和重复斜杠。
-   收成同一条路径写 same file，不打开，避免把源截成空的。
-   源是目录，且目标收成之后落在源里面，写
-   cannot move a directory into itself。
-   根、最后一段是 . 或 .. 的源，写 cannot move，不动。
-
-   源是目录时：目标不存在就 mkdir；目标已是空目录就沿用它；
-   目标目录里还有别的名字写 Directory not empty，不复制。
-   然后按层复制。层数从这一次操作数算第 1 层，超过 32 写 too deep。
-   正要进入的目录和栈上祖先收成同一条路径时，写 directory loop。
-   没有序列号，只能认这条路径。整棵复制成功后，再从叶子把源删掉。
-   复制中途失败则不删源。
+   目标已是目录时，新路径是目标加上源的最后一段。否则目标自己就是新路径。
+   末尾斜杠表示必须是目录。两边先拼上当前目录，再去掉 .、.. 和重复斜杠。
+   收成同一条路径写 same file。源是目录且目标落在源里面，写 cannot move a directory into itself。
+   根、最后一段是 . 或 .. 的源，写 cannot move。
+   源是目录时：目标不存在就 mkdir；目标已是空目录就沿用；里面还有名字写 Directory not empty。
+   然后按层复制。超过 32 层写 too deep。路径收成同一条时写 directory loop。
+   整棵复制成功后，再从叶子把源删掉。复制中途失败则不删源。
 
    -i 的询问写到描述符 2：mv: overwrite 路径? 再加一个空格。
    从描述符 0 读到换行或 512 个八位组，只认第一个是 y 或 Y。
    别的回答跳过这一项，不算失败。读失败写 mv: read error，立刻退出。
-   诊断在描述符 2。成功退出 0，失败退出 1。结束用服务 28。 */
+   诊断在描述符 2。成功退出 0，失败退出 1。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.atomic;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
+
+deRfun loadWord(long addr): long {
+  return obr::atomic::load((volatile long*)addr, obr::atomic::MemoryOrder::SeqCst);
+}
+
+deRfun storeWord(long value, long addr): void {
+  obr::atomic::store((volatile long*)addr, value, obr::atomic::MemoryOrder::SeqCst);
+}
+
+deRfun putOctet(long value, long addr): void {
+  obr::oct::put(addr, 0L, value);
+}
+
+deRfun take(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missing) {
+    return "";
+  }
+}
+
+deRfun isOpt(string item): long {
+  int count = length(item);
+  if (count < 2) {
+    return 0L;
+  }
+  if (item[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun encodePath(long addr, string text): long {
+  return obr::text::encode(addr, 8192L, text);
+}
+
+deRfun noteMove(long home, long src, long srcLen, long dest, long destLen): void {
+  obr::print::text(home, "mv: '");
+  if (srcLen > 0L) {
+    obr::print::out(home, src, srcLen);
+  }
+  obr::print::text(home, "' -> '");
+  if (destLen > 0L) {
+    obr::print::out(home, dest, destLen);
+  }
+  obr::print::text(home, "'\n");
+  obr::print::flush(home);
+}
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -72,7 +114,7 @@ deRfun writeSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (done + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      putOctet(u8(addr + (done + index) * 8L), obr::proc::bytes(home) + index * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -89,12 +131,16 @@ deRfun blame(long home, long addr, long count, string suffix): void {
 }
 
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  storeWord(count, obr::proc::path(home));
   obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  obr::print::flush(home);
+  obr::exit::once(code);
+  if (code != 0L) {
+    return 1;
+  }
   return 0;
 }
 
@@ -209,7 +255,7 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   }
   obr::oct::copy(parent, dest, parentLen);
   if (slash == 1L) {
-    memory::storeOctet(47L, dest + parentLen * 8L);
+    putOctet(47L, dest + parentLen * 8L);
   }
   obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
   return total;
@@ -230,7 +276,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
   long out = 0L;
   if (srcLen > 0L && u8(src) == 47L) {
     absolute = 1L;
-    memory::storeOctet(47L, dest);
+    putOctet(47L, dest);
     out = 1L;
   }
   long index = 0L;
@@ -264,8 +310,8 @@ deRfun collapse(long src, long srcLen, long dest): long {
           }
         }
       } else if (part == 2L && out == 0L) {
-        memory::storeOctet(46L, dest);
-        memory::storeOctet(46L, dest + 8L);
+        putOctet(46L, dest);
+        putOctet(46L, dest + 8L);
         out = 2L;
       } else if (part == 2L) {
         long slash = -1L;
@@ -291,9 +337,9 @@ deRfun collapse(long src, long srcLen, long dest): long {
           if (out + 3L > 8192L) {
             return -1L;
           }
-          memory::storeOctet(47L, dest + out * 8L);
-          memory::storeOctet(46L, dest + (out + 1L) * 8L);
-          memory::storeOctet(46L, dest + (out + 2L) * 8L);
+          putOctet(47L, dest + out * 8L);
+          putOctet(46L, dest + (out + 1L) * 8L);
+          putOctet(46L, dest + (out + 2L) * 8L);
           out = out + 3L;
         } else if (slash < 0L) {
           out = 0L;
@@ -311,7 +357,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
           return -1L;
         }
         if (lead == 1L) {
-          memory::storeOctet(47L, dest + out * 8L);
+          putOctet(47L, dest + out * 8L);
           out = out + 1L;
         }
         obr::oct::copy(src + start * 8L, dest + out * 8L, n);
@@ -320,7 +366,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
     }
   }
   if (out == 0L) {
-    memory::storeOctet(46L, dest);
+    putOctet(46L, dest);
     return 1L;
   }
   return out;
@@ -378,7 +424,7 @@ deRfun ask(long home, long addr, long count, long offsetAt): long {
     writeSpan(home, addr, count);
   }
   writeErr(home, "? ");
-  long cursor = memory::load64(offsetAt);
+  long cursor = loadWord(offsetAt);
   long got = 0L;
   long have = 0L;
   long first = 0L;
@@ -408,7 +454,7 @@ deRfun ask(long home, long addr, long count, long offsetAt): long {
       }
     }
   }
-  memory::store64(cursor, offsetAt);
+  storeWord(cursor, offsetAt);
   if (have == 1L && (first == 121L || first == 89L)) {
     return 1L;
   }
@@ -553,20 +599,20 @@ deRfun spanStep(long count): long {
 /* work：+128 名字，+192 源路径槽，+256 目标路径槽，+320 帧，+384 收好的路径，
    +448 当前目录，+512 它的长度，+576 草稿，+640 折叠结果。 */
 deRfun looped(long work, long sp, long raw, long rawLen, long folded, long foldedLen): long {
-  long slots = memory::load64(work + 192L);
-  long anc = memory::load64(work + 384L);
-  long frames = memory::load64(work + 320L);
+  long slots = loadWord(work + 192L);
+  long anc = loadWord(work + 384L);
+  long frames = loadWord(work + 320L);
   long index = 0L;
   while (index <= sp) {
     long frame = frames + index * 512L;
-    long alen = memory::load64(frame + 384L);
+    long alen = loadWord(frame + 384L);
     long hit = 0L;
     if (alen >= 0L && foldedLen >= 0L) {
       if (sameSpan(anc + index * 65536L, alen, folded, foldedLen) == 1L) {
         hit = 1L;
       }
     } else {
-      long plen = memory::load64(frame);
+      long plen = loadWord(frame);
       if (sameSpan(slots + index * 65536L, plen, raw, rawLen) == 1L) {
         hit = 1L;
       }
@@ -581,13 +627,13 @@ deRfun looped(long work, long sp, long raw, long rawLen, long folded, long folde
 
 /* 目录已经就绪。把里面的文件和子目录复制过去，不删除源。 */
 deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstLen): long {
-  long slots = memory::load64(work + 192L);
-  long dests = memory::load64(work + 256L);
-  long frames = memory::load64(work + 320L);
-  long anc = memory::load64(work + 384L);
-  long names = memory::load64(work + 128L);
-  long scratch = memory::load64(work + 576L);
-  long fold = memory::load64(work + 640L);
+  long slots = loadWord(work + 192L);
+  long dests = loadWord(work + 256L);
+  long frames = loadWord(work + 320L);
+  long anc = loadWord(work + 384L);
+  long names = loadWord(work + 128L);
+  long scratch = loadWord(work + 576L);
+  long fold = loadWord(work + 640L);
   if (srcLen > 8192L || dstLen > 8192L) {
     writeErr(home, "mv: path too long\n");
     return 1L;
@@ -595,26 +641,26 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
   obr::oct::copy(src, slots, srcLen);
   obr::oct::copy(dst, dests, dstLen);
   long top = frames;
-  memory::store64(srcLen, top);
-  memory::store64(dstLen, top + 64L);
-  memory::store64(0L, top + 128L);
-  memory::store64(1L, top + 192L);
-  memory::store64(1L, top + 256L);
-  long absLen = resolve(memory::load64(work + 448L), memory::load64(work + 512L), slots, srcLen, scratch, fold);
+  storeWord(srcLen, top);
+  storeWord(dstLen, top + 64L);
+  storeWord(0L, top + 128L);
+  storeWord(1L, top + 192L);
+  storeWord(1L, top + 256L);
+  long absLen = resolve(loadWord(work + 448L), loadWord(work + 512L), slots, srcLen, scratch, fold);
   if (absLen >= 0L) {
     obr::oct::copy(fold, anc, absLen);
-    memory::store64(absLen, top + 384L);
+    storeWord(absLen, top + 384L);
   } else {
-    memory::store64(-1L, top + 384L);
+    storeWord(-1L, top + 384L);
   }
   long sp = 0L;
   while (sp >= 0L) {
     long frame = frames + sp * 512L;
     long node = slots + sp * 65536L;
-    long nlen = memory::load64(frame);
+    long nlen = loadWord(frame);
     long dest = dests + sp * 65536L;
-    long dlen = memory::load64(frame + 64L);
-    long index = memory::load64(frame + 128L);
+    long dlen = loadWord(frame + 64L);
+    long index = loadWord(frame + 128L);
     plant(home, node, nlen);
     long listed = obr::proc::readdir(home, index, 512L);
     if (listed == 2L) {
@@ -631,9 +677,9 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
         return 1L;
       } else {
         obr::oct::copy(obr::proc::bytes(home), names, nameLen);
-        memory::store64(index + 1L, frame + 128L);
+        storeWord(index + 1L, frame + 128L);
         if (isDot(names, nameLen) == 0L) {
-          if (memory::load64(frame + 192L) >= 32L || sp >= 31L) {
+          if (loadWord(frame + 192L) >= 32L || sp >= 31L) {
             writeErr(home, "mv: too deep\n");
             return 1L;
           }
@@ -654,7 +700,7 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
           long kind = obr::proc::slot(home, 128L);
           long mode = obr::proc::slot(home, 256L);
           if (isDir(kind) == 1L) {
-            long folded = resolve(memory::load64(work + 448L), memory::load64(work + 512L), childSrc, childSLen, scratch, fold);
+            long folded = resolve(loadWord(work + 448L), loadWord(work + 512L), childSrc, childSLen, scratch, fold);
             if (looped(work, sp, childSrc, childSLen, fold, folded) == 1L) {
               blame(home, childSrc, childSLen, ": directory loop\n");
               return 1L;
@@ -692,16 +738,16 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
               return 1L;
             }
             long child = frames + (sp + 1L) * 512L;
-            memory::store64(childSLen, child);
-            memory::store64(childDLen, child + 64L);
-            memory::store64(0L, child + 128L);
-            memory::store64(memory::load64(frame + 192L) + 1L, child + 192L);
-            memory::store64(1L, child + 256L);
+            storeWord(childSLen, child);
+            storeWord(childDLen, child + 64L);
+            storeWord(0L, child + 128L);
+            storeWord(loadWord(frame + 192L) + 1L, child + 192L);
+            storeWord(1L, child + 256L);
             if (folded >= 0L) {
               obr::oct::copy(fold, anc + (sp + 1L) * 65536L, folded);
-              memory::store64(folded, child + 384L);
+              storeWord(folded, child + 384L);
             } else {
-              memory::store64(-1L, child + 384L);
+              storeWord(-1L, child + 384L);
             }
             sp = sp + 1L;
           } else if (isFile(kind) == 1L) {
@@ -733,44 +779,44 @@ deRfun copyKids(long home, long work, long src, long srcLen, long dst, long dstL
 
 /* 复制已经完成。从叶子删掉源。子项删掉之后下标不动。 */
 deRfun removeTree(long home, long work, long src, long srcLen): long {
-  long slots = memory::load64(work + 192L);
-  long frames = memory::load64(work + 320L);
-  long anc = memory::load64(work + 384L);
-  long names = memory::load64(work + 128L);
-  long scratch = memory::load64(work + 576L);
-  long fold = memory::load64(work + 640L);
+  long slots = loadWord(work + 192L);
+  long frames = loadWord(work + 320L);
+  long anc = loadWord(work + 384L);
+  long names = loadWord(work + 128L);
+  long scratch = loadWord(work + 576L);
+  long fold = loadWord(work + 640L);
   obr::oct::copy(src, slots, srcLen);
   long top = frames;
-  memory::store64(srcLen, top);
-  memory::store64(0L, top + 64L);
-  memory::store64(0L, top + 128L);
-  memory::store64(1L, top + 192L);
-  memory::store64(0L, top + 256L);
-  memory::store64(0L, top + 320L);
-  long absLen = resolve(memory::load64(work + 448L), memory::load64(work + 512L), slots, srcLen, scratch, fold);
+  storeWord(srcLen, top);
+  storeWord(0L, top + 64L);
+  storeWord(0L, top + 128L);
+  storeWord(1L, top + 192L);
+  storeWord(0L, top + 256L);
+  storeWord(0L, top + 320L);
+  long absLen = resolve(loadWord(work + 448L), loadWord(work + 512L), slots, srcLen, scratch, fold);
   if (absLen >= 0L) {
     obr::oct::copy(fold, anc, absLen);
-    memory::store64(absLen, top + 384L);
+    storeWord(absLen, top + 384L);
   } else {
-    memory::store64(-1L, top + 384L);
+    storeWord(-1L, top + 384L);
   }
   long sp = 0L;
   long failed = 0L;
   while (sp >= 0L) {
     long frame = frames + sp * 512L;
-    long phase = memory::load64(frame + 64L);
+    long phase = loadWord(frame + 64L);
     long node = slots + sp * 65536L;
-    long nlen = memory::load64(frame);
+    long nlen = loadWord(frame);
     if (phase == 0L) {
       plant(home, node, nlen);
       long status = obr::proc::stat(home);
       if (status != 0L) {
         blame(home, node, nlen, ": cannot remove\n");
         failed = 1L;
-        memory::store64(0L, frame + 256L);
-        memory::store64(1L, frame + 320L);
+        storeWord(0L, frame + 256L);
+        storeWord(1L, frame + 320L);
         if (sp > 0L) {
-          memory::store64(1L, frames + (sp - 1L) * 512L + 320L);
+          storeWord(1L, frames + (sp - 1L) * 512L + 320L);
         }
         sp = sp - 1L;
       } else {
@@ -782,79 +828,79 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
             blame(home, node, nlen, ": cannot remove\n");
             gone = 0L;
             failed = 1L;
-            memory::store64(1L, frame + 320L);
+            storeWord(1L, frame + 320L);
             if (sp > 0L) {
-              memory::store64(1L, frames + (sp - 1L) * 512L + 320L);
+              storeWord(1L, frames + (sp - 1L) * 512L + 320L);
             }
           }
-          memory::store64(gone, frame + 256L);
+          storeWord(gone, frame + 256L);
           sp = sp - 1L;
         } else {
-          long folded = memory::load64(frame + 384L);
+          long folded = loadWord(frame + 384L);
           if (sp > 0L && looped(work, sp - 1L, node, nlen, anc + sp * 65536L, folded) == 1L) {
             blame(home, node, nlen, ": directory loop\n");
             failed = 1L;
-            memory::store64(0L, frame + 256L);
-            memory::store64(1L, frame + 320L);
-            memory::store64(1L, frames + (sp - 1L) * 512L + 320L);
+            storeWord(0L, frame + 256L);
+            storeWord(1L, frame + 320L);
+            storeWord(1L, frames + (sp - 1L) * 512L + 320L);
             sp = sp - 1L;
           } else {
-            memory::store64(1L, frame + 64L);
-            memory::store64(0L, frame + 128L);
+            storeWord(1L, frame + 64L);
+            storeWord(0L, frame + 128L);
           }
         }
       }
     } else if (phase == 1L) {
-      if (memory::load64(frame + 320L) == 1L) {
-        memory::store64(2L, frame + 64L);
+      if (loadWord(frame + 320L) == 1L) {
+        storeWord(2L, frame + 64L);
       } else {
-        long index = memory::load64(frame + 128L);
+        long index = loadWord(frame + 128L);
         plant(home, node, nlen);
         long listed = obr::proc::readdir(home, index, 512L);
         if (listed == 2L) {
-          memory::store64(2L, frame + 64L);
+          storeWord(2L, frame + 64L);
         } else if (listed != 0L) {
           blame(home, node, nlen, ": cannot read\n");
-          memory::store64(1L, frame + 320L);
-          memory::store64(2L, frame + 64L);
+          storeWord(1L, frame + 320L);
+          storeWord(2L, frame + 64L);
         } else {
           long nameLen = obr::proc::slot(home, 256L);
           if (nameLen == 0L) {
-            memory::store64(2L, frame + 64L);
+            storeWord(2L, frame + 64L);
           } else if (nameLen < 0L || nameLen > 512L) {
             blame(home, node, nlen, ": cannot read\n");
-            memory::store64(1L, frame + 320L);
-            memory::store64(2L, frame + 64L);
+            storeWord(1L, frame + 320L);
+            storeWord(2L, frame + 64L);
           } else {
             obr::oct::copy(obr::proc::bytes(home), names, nameLen);
             if (isDot(names, nameLen) == 1L) {
-              memory::store64(index + 1L, frame + 128L);
-            } else if (memory::load64(frame + 192L) >= 32L || sp >= 31L) {
+              storeWord(index + 1L, frame + 128L);
+            } else if (loadWord(frame + 192L) >= 32L || sp >= 31L) {
               writeErr(home, "mv: too deep\n");
-              memory::store64(1L, frame + 320L);
-              memory::store64(2L, frame + 64L);
+              storeWord(1L, frame + 320L);
+              storeWord(2L, frame + 64L);
             } else {
               long childSrc = slots + (sp + 1L) * 65536L;
               long childLen = joinPath(node, nlen, names, nameLen, childSrc);
               if (childLen < 0L) {
                 writeErr(home, "mv: path too long\n");
-                memory::store64(1L, frame + 320L);
-                memory::store64(2L, frame + 64L);
+                storeWord(1L, frame + 320L);
+                storeWord(2L, frame + 64L);
               } else {
-                memory::store64(3L, frame + 64L);
+                storeWord(3L, frame + 64L);
                 long child = frames + (sp + 1L) * 512L;
-                memory::store64(childLen, child);
-                memory::store64(0L, child + 64L);
-                memory::store64(0L, child + 128L);
-                memory::store64(memory::load64(frame + 192L) + 1L, child + 192L);
-                memory::store64(0L, child + 256L);
-                memory::store64(0L, child + 320L);
-                long folded = resolve(memory::load64(work + 448L), memory::load64(work + 512L), childSrc, childLen, scratch, fold);
+                storeWord(childLen, child);
+                storeWord(0L, child + 64L);
+                storeWord(0L, child + 128L);
+                storeWord(loadWord(frame + 192L) + 1L, child + 192L);
+                storeWord(0L, child + 256L);
+                storeWord(0L, child + 320L);
+                long folded = resolve(loadWord(work + 448L), loadWord(work + 512L), childSrc, childLen, scratch, fold);
                 if (folded >= 0L) {
                   obr::oct::copy(fold, anc + (sp + 1L) * 65536L, folded);
-                  memory::store64(folded, child + 384L);
+                  storeWord(folded, child + 384L);
                 } else {
-                  memory::store64(-1L, child + 384L);
+                  storeWord(-1L, child + 384L);
                 }
                 sp = sp + 1L;
               }
@@ -865,34 +911,34 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
     } else if (phase == 3L) {
       /* 子帧还留在 sp+1。删掉了就不要加下标，下一项已经挤上来。 */
       long child = frames + (sp + 1L) * 512L;
-      if (memory::load64(child + 320L) == 1L || memory::load64(frame + 320L) == 1L) {
-        memory::store64(1L, frame + 320L);
-        memory::store64(2L, frame + 64L);
+      if (loadWord(child + 320L) == 1L || loadWord(frame + 320L) == 1L) {
+        storeWord(1L, frame + 320L);
+        storeWord(2L, frame + 64L);
       } else {
-        if (memory::load64(child + 256L) == 0L) {
-          memory::store64(memory::load64(frame + 128L) + 1L, frame + 128L);
+        if (loadWord(child + 256L) == 0L) {
+          storeWord(loadWord(frame + 128L) + 1L, frame + 128L);
         }
-        memory::store64(1L, frame + 64L);
+        storeWord(1L, frame + 64L);
       }
     } else {
-      long hold = memory::load64(frame + 320L);
+      long hold = loadWord(frame + 320L);
       if (hold == 0L) {
         plant(home, node, nlen);
         if (obr::proc::unlink(home) != 0L) {
           blame(home, node, nlen, ": cannot remove\n");
           hold = 1L;
           failed = 1L;
-          memory::store64(0L, frame + 256L);
+          storeWord(0L, frame + 256L);
         } else {
-          memory::store64(1L, frame + 256L);
+          storeWord(1L, frame + 256L);
         }
       } else {
         failed = 1L;
-        memory::store64(0L, frame + 256L);
+        storeWord(0L, frame + 256L);
       }
-      memory::store64(hold, frame + 320L);
+      storeWord(hold, frame + 320L);
       if (sp > 0L && hold == 1L) {
-        memory::store64(1L, frames + (sp - 1L) * 512L + 320L);
+        storeWord(1L, frames + (sp - 1L) * 512L + 320L);
       }
       sp = sp - 1L;
     }
@@ -904,7 +950,7 @@ deRfun removeTree(long home, long work, long src, long srcLen): long {
 }
 
 /* 返回 0 成功或用户跳过，1 这一项失败，-1 必须马上停。 */
-deRfun moveOne(long home, long work, long src, long srcLen, long target, long targetLen): long {
+deRfun moveOne(long home, long work, long src, long srcLen, long target, long targetLen, long forceFile, long verbose): long {
   if (srcLen < 1L || targetLen < 1L) {
     blame(home, src, srcLen, ": No such file or directory\n");
     return 1L;
@@ -938,6 +984,13 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
       targetDir = 1L;
     }
   }
+  if (forceFile == 1L && targetDir == 1L) {
+    blame(home, target, targetLen, ": cannot overwrite directory\n");
+    return 1L;
+  }
+  if (forceFile == 1L) {
+    targetDir = 0L;
+  }
   if (targetSlash == 1L && targetDir == 0L) {
     if (targetStatus == 0L) {
       blame(home, target, targetLen, ": not a directory\n");
@@ -946,7 +999,7 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
     }
     return 1L;
   }
-  long held = memory::load64(work + 704L);
+  long held = loadWord(work + 704L);
   long dest = held;
   long destLen = targetLen;
   if (targetDir == 1L) {
@@ -965,11 +1018,11 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
   } else {
     obr::oct::copy(target, held, targetLen);
   }
-  long scratch = memory::load64(work + 576L);
-  long fold = memory::load64(work + 640L);
-  long anc = memory::load64(work + 384L);
-  long srcAbs = resolve(memory::load64(work + 448L), memory::load64(work + 512L), src, srcLen, scratch, anc);
-  long dstAbs = resolve(memory::load64(work + 448L), memory::load64(work + 512L), dest, destLen, scratch, fold);
+  long scratch = loadWord(work + 576L);
+  long fold = loadWord(work + 640L);
+  long anc = loadWord(work + 384L);
+  long srcAbs = resolve(loadWord(work + 448L), loadWord(work + 512L), src, srcLen, scratch, anc);
+  long dstAbs = resolve(loadWord(work + 448L), loadWord(work + 512L), dest, destLen, scratch, fold);
   if (srcAbs < 0L || dstAbs < 0L) {
     writeErr(home, "mv: path too long\n");
     return 1L;
@@ -996,13 +1049,16 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
     blame(home, dest, destLen, ": cannot move\n");
     return 1L;
   }
-  if (destExists == 1L && memory::load64(work + 64L) == 1L) {
+  if (destExists == 1L && loadWord(work + 64L) == 2L) {
+    return 2L;
+  }
+  if (destExists == 1L && loadWord(work + 64L) == 1L) {
     long answer = ask(home, dest, destLen, work);
     if (answer < 0L) {
       return -1L;
     }
     if (answer == 0L) {
-      return 0L;
+      return 2L;
     }
   }
   if (isDir(kind) == 1L) {
@@ -1011,7 +1067,7 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
       return 1L;
     }
     if (destExists == 1L) {
-      long empty = isEmpty(home, dest, destLen, memory::load64(work + 128L));
+      long empty = isEmpty(home, dest, destLen, loadWord(work + 128L));
       if (empty < 0L) {
         return 1L;
       }
@@ -1033,7 +1089,11 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
     if (copied != 0L) {
       return copied;
     }
-    return removeTree(home, work, src, srcLen);
+    long removed = removeTree(home, work, src, srcLen);
+    if (removed == 0L && verbose == 1L) {
+      noteMove(home, src, srcLen, dest, destLen);
+    }
+    return removed;
   }
   if (isFile(kind) == 0L) {
     blame(home, src, srcLen, ": cannot move\n");
@@ -1052,56 +1112,82 @@ deRfun moveOne(long home, long work, long src, long srcLen, long target, long ta
     blame(home, src, srcLen, ": cannot remove\n");
     return 1L;
   }
+  if (verbose == 1L) {
+    noteMove(home, src, srcLen, dest, destLen);
+  }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long asking = 0L;
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L || len == 1L) {
-      ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 102L) {
-          asking = 0L;
-        } else if (bit == 105L) {
-          asking = 1L;
-        } else {
-          return fail(home, "mv: invalid option\n");
-        }
-        cursor = cursor + 1L;
+  long how = 0L;
+  long verbose = 0L;
+  long forceFile = 0L;
+  long haveT = 0L;
+  string targetOpt = "";
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = take(args, (long)index);
+    if (obr::text::same(item, "--") == 1L) {
+      index = index + 1;
+      ended = 1;
+    } else if (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L) {
+      obr::print::text(home, "usage: mv [-h] [--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source target\n");
+      obr::print::text(home, "usage: mv [-h] [--help] [-i] [-f] [-n] [-v] [-T] [-t dir] source... directory\n");
+      return finish(home, 0L);
+    } else if (obr::text::same(item, "-f") == 1L) {
+      how = 0L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-i") == 1L) {
+      how = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-n") == 1L) {
+      how = 2L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-v") == 1L) {
+      verbose = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-T") == 1L) {
+      forceFile = 1L;
+      index = index + 1;
+    } else if (obr::text::same(item, "-t") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        return fail(home, "mv: option requires an argument\n");
       }
-      index = index + 1L;
+      targetOpt = take(args, (long)index);
+      haveT = 1L;
+      index = index + 1;
+    } else if (isOpt(item) == 1L) {
+      return fail(home, "mv: invalid option\n");
+    } else {
+      ended = 1;
     }
   }
-  if (count - index < 2L) {
+  if (haveT == 1L && forceFile == 1L) {
+    return fail(home, "mv: conflicting options\n");
+  }
+  array[string] ops = new array[string](0);
+  try {
+    ops = obr::args::rest(args, (long)index);
+  } catch (fail missing) {
+    return finish(home, 1L);
+  }
+  int nops = length(ops);
+  int sources = nops;
+  if (haveT == 0L) {
+    sources = nops - 1;
+  }
+  if (haveT == 0L && nops < 2) {
     return fail(home, "mv: missing operand\n");
   }
-  if (count - index > 2L) {
-    long target = argPtr(home, count - 1L);
-    long targetLen = argLen(home, count - 1L);
-    plant(home, target, targetLen);
-    long targetStatus = obr::proc::stat(home);
-    if (targetStatus != 0L) {
-      blame(home, target, targetLen, ": No such file or directory\n");
-      return finish(home, 1L);
-    }
-    long targetKind = obr::proc::slot(home, 128L);
-    if (isDir(targetKind) == 0L) {
-      blame(home, target, targetLen, ": not a directory\n");
-      return finish(home, 1L);
-    }
+  if (haveT == 1L && nops < 1) {
+    return fail(home, "mv: missing operand\n");
+  }
+  if (forceFile == 1L && sources > 1) {
+    return fail(home, "mv: too many arguments\n");
   }
   long names = obr::proc::alloc(home, 512L * 8L);
   long srcSlots = obr::proc::alloc(home, 32L * 65536L);
@@ -1113,35 +1199,75 @@ deRfun main(): int {
   long fold = obr::proc::alloc(home, 65536L);
   long held = obr::proc::alloc(home, 65536L);
   long work = obr::proc::alloc(home, 2048L);
+  long srcBuf = obr::proc::alloc(home, 65536L);
+  long dstBuf = obr::proc::alloc(home, 65536L);
   if (names == 0L || srcSlots == 0L || dstSlots == 0L || frames == 0L || anc == 0L) {
     return fail(home, "mv: out of memory\n");
   }
   if (cwd == 0L || scratch == 0L || fold == 0L || held == 0L || work == 0L) {
     return fail(home, "mv: out of memory\n");
   }
+  if (srcBuf == 0L || dstBuf == 0L) {
+    return fail(home, "mv: out of memory\n");
+  }
+  string targetText = targetOpt;
+  if (haveT == 0L) {
+    targetText = ops[nops - 1];
+  }
+  long targetLen = encodePath(dstBuf, targetText);
+  if (targetLen < 0L) {
+    return fail(home, "mv: path too long\n");
+  }
+  long needDir = 0L;
+  if (haveT == 1L) {
+    needDir = 1L;
+  }
+  if (haveT == 0L && forceFile == 0L && nops > 2) {
+    needDir = 1L;
+  }
+  if (needDir == 1L) {
+    plant(home, dstBuf, targetLen);
+    long targetStatus = obr::proc::stat(home);
+    if (targetStatus != 0L) {
+      blame(home, dstBuf, targetLen, ": No such file or directory\n");
+      return finish(home, 1L);
+    }
+    long targetKind = obr::proc::slot(home, 128L);
+    if (isDir(targetKind) == 0L) {
+      blame(home, dstBuf, targetLen, ": not a directory\n");
+      return finish(home, 1L);
+    }
+  }
   long cwdLen = readCwd(home, cwd);
-  memory::store64(0L, work);
-  memory::store64(asking, work + 64L);
-  memory::store64(names, work + 128L);
-  memory::store64(srcSlots, work + 192L);
-  memory::store64(dstSlots, work + 256L);
-  memory::store64(frames, work + 320L);
-  memory::store64(anc, work + 384L);
-  memory::store64(cwd, work + 448L);
-  memory::store64(cwdLen, work + 512L);
-  memory::store64(scratch, work + 576L);
-  memory::store64(fold, work + 640L);
-  memory::store64(held, work + 704L);
+  storeWord(0L, work);
+  storeWord(how, work + 64L);
+  storeWord(names, work + 128L);
+  storeWord(srcSlots, work + 192L);
+  storeWord(dstSlots, work + 256L);
+  storeWord(frames, work + 320L);
+  storeWord(anc, work + 384L);
+  storeWord(cwd, work + 448L);
+  storeWord(cwdLen, work + 512L);
+  storeWord(scratch, work + 576L);
+  storeWord(fold, work + 640L);
+  storeWord(held, work + 704L);
   long failed = 0L;
-  while (index + 1L < count) {
-    long outcome = moveOne(home, work, argPtr(home, index), argLen(home, index), argPtr(home, count - 1L), argLen(home, count - 1L));
+  int cursor = 0;
+  while (cursor < sources) {
+    long srcLen = encodePath(srcBuf, ops[cursor]);
+    long outcome = 1L;
+    if (srcLen < 0L) {
+      writeErr(home, "mv: path too long\n");
+    } else {
+      outcome = moveOne(home, work, srcBuf, srcLen, dstBuf, targetLen, forceFile, verbose);
+    }
     if (outcome < 0L) {
       return finish(home, 1L);
     }
-    if (outcome != 0L) {
+    if (outcome == 1L) {
       failed = 1L;
     }
-    index = index + 1L;
+    cursor = cursor + 1;
   }
   if (failed != 0L) {
     return finish(home, 1L);

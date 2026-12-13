@@ -1,277 +1,317 @@
-/* POSIX.1-2017 stty（utilities/stty.html）。形式是 stty [-a|-g] 与 stty operand...。
-   本系统没有 termios：控制台是网格设备，没有可查可设的终端属性。
-   与 tabs 同口径：参数合法时退出 0，不向任何描述符写八位组，不改状态；
-   参数不合法时写 stty: invalid argument 到描述符 2，退出 1。
-   -a 写全部当前设置：本平台无设置可写，静默退出 0（口径如 tabs）。
-   -g 写可回灌的保存形式：输出 sane（组合模式操作数，回灌 round-trip 如实）。
-   操作数覆盖 POSIX 全集（认识即接受）：
-   控制 parenb parodd cs5 cs6 cs7 cs8 hupcl hup cstopb cread clocal（含负形），
-     number（波特率，纯十进制），ispeed number，ospeed number；
-   输入 ignbrk brkint ignpar parmrk inpck istrip inlcr igncr icrnl ixon ixany ixoff（含负形）；
-   输出 opost（含负形），XSI onlcr ocrnl onocr onlret ofill ofdel tabs（含负形），
-     cr0-cr3 nl0-nl1 tab0-tab3 bs0-bs1 ff0-ff1 vt0-vt1；
-   本地 isig icanon iexten echo echoe echok echonl noflsh tostop（含负形）；
-   控制字符赋值 eof eol erase intr kill quit susp start stop 加值：单个可打印字符、
-     ^X（^c 表：a-z A-Z [ \\ ] ^ _ ?）、^- 或 undef；
-   min number，time number；
-   组合模式 evenp parity oddp -parity -evenp -oddp nl -nl ek raw -raw cooked sane
-     （sane 亦是 -g 的输出，回灌被接受）。
-   另收 GNU 扩展 rows、cols（各带数值；注明扩展）。
-   -- 结束选项；单独一个 - 是标准输入操作数，最多一次。
-   诊断英文 ASCII，描述符 2，前缀 stty:。结束用服务 28。 */
+/* stty 检查终端设置操作数。本系统的控制台是网格，没有可保存的 termios。
+   接受的旗标：-a -all --all -g -h --help。
+   -a -all --all 没有设置可写，不写任何八位组，退出 0。
+   -g 把可回灌的保存形式 sane 写到标准输出，退出 0。
+   下标 0 是程序名。一项一个参数，不把短旗标粘成一截，不认 --name=value。
+   单独一项 -- 之后都是操作数。单独一个 - 是标准输入操作数，最多一次。
+   不认识的旗标写 stty: invalid option，退出 1。
+   操作数不认识，或数值、控制字符的值不合法，写 stty: invalid argument，退出 1。
+   认识即接受、但不写入设备的操作数：
+   parenb parodd cs5 cs6 cs7 cs8 hupcl hup cstopb cread clocal（可带一个前导 -）、
+   纯十进制波特率、ispeed ospeed min time rows cols（值是下一项，1 到 9 位十进制）、
+   ignbrk brkint ignpar parmrk inpck istrip inlcr igncr icrnl ixon ixany ixoff（可带一个前导 -）、
+   opost onlcr ocrnl onocr onlret ofill ofdel tabs（可带一个前导 -）、
+   cr0 cr1 cr2 cr3 nl0 nl1 tab0 tab1 tab2 tab3 bs0 bs1 ff0 ff1 vt0 vt1、
+   isig icanon iexten echo echoe echok echonl noflsh tostop（可带一个前导 -）、
+   eof eol erase intr kill quit susp start stop 加一个值
+   （可打印字符、^ 加 a-z A-Z [ \ ] ^ _ ?、- 或 undef）、
+   evenp parity oddp -parity -evenp -oddp nl -nl ek raw -raw cooked sane。
+   库做不到、这里不做：把上述模式、波特率、控制字符和窗口尺寸写进终端。
+   obr.term.win 的 place 只在伪终端从端成功，控制台网格会拒绝；没有 termios 记录可改。
+   rows 和 cols 因此只检查数值，不调用 place。
+   标准输出走 obr.sys.print 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
 #DYN
-import obr.proc;
-import arg;
-import binutil;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun isDigit(long o): long {
-  if (o >= 48L && o <= 57L) {
-    return 1L;
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int count = length(text);
+  int done = 0;
+  while (done < count) {
+    int chunk = count - done;
+    if (chunk > 1024) {
+      chunk = 1024;
+    }
+    string part = text.sub(done, chunk);
+    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
+    if (n > 0L) {
+      obr::proc::write(home, 2L, 0L, n);
+    }
+    done = done + chunk;
   }
-  return 0L;
 }
 
-deRfun isDecimal(long addr, long count): long {
-  if (count < 1L || count > 9L) {
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: stty [-a|-all|--all] [-g] [-h|--help] [--] [setting...]\n");
+}
+
+deRfun nth(array[string] args, int index): string {
+  return args[index];
+}
+
+deRfun bare(string text): string {
+  if (length(text) >= 2 && text[0] == '-') {
+    return text.sub(1, length(text) - 1);
+  }
+  return text;
+}
+
+deRfun isDecimal(string text): long {
+  int count = length(text);
+  if (count < 1 || count > 9) {
     return 0L;
   }
-  long index = 0L;
+  int index = 0;
   while (index < count) {
-    if (isDigit(byteAt(addr + index * 8L)) == 0L) {
+    long bit = text[index];
+    if (bit < 48L || bit > 57L) {
       return 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   return 1L;
 }
 
-/* 单字符、^X（按 ^c 表）、^- 或 undef。 */
-deRfun validCcValue(long addr, long count): long {
-  if (count == 1L) {
-    long o = byteAt(addr);
-    if (o >= 32L && o <= 126L) {
+deRfun validCc(string text): long {
+  int count = length(text);
+  if (count == 1) {
+    long bit = text[0];
+    if (bit >= 32L && bit <= 126L) {
       return 1L;
     }
     return 0L;
   }
-  if (count == 3L && spanSame(addr, count, "undef") == 1L) {
+  if (text == "undef") {
     return 1L;
   }
-  if (count == 2L && byteAt(addr) == 94L) {
-    long o = byteAt(addr + 8L);
-    if (o == 45L) {
+  if (count == 2 && text[0] == '^') {
+    long bit = text[1];
+    if (bit == 45L) {
       return 1L;
     }
-    if (o >= 97L && o <= 122L) {
+    if (bit >= 97L && bit <= 122L) {
       return 1L;
     }
-    if (o >= 65L && o <= 90L) {
+    if (bit >= 65L && bit <= 90L) {
       return 1L;
     }
-    if (o == 91L || o == 92L || o == 93L || o == 94L || o == 95L || o == 63L) {
+    if (bit == 91L || bit == 92L || bit == 93L || bit == 94L || bit == 95L || bit == 63L) {
       return 1L;
     }
   }
   return 0L;
 }
 
-deRfun controlModes(long addr, long count): long {
-  if (count >= 2L && byteAt(addr) == 45L) {
-    addr = addr + 8L;
-    count = count - 1L;
+deRfun oneOf(string text, string a): long {
+  if (text == a) {
+    return 1L;
   }
-  if (spanSame(addr, count, "parenb") == 1L) return 1L;
-  if (spanSame(addr, count, "parodd") == 1L) return 1L;
-  if (spanSame(addr, count, "hupcl") == 1L) return 1L;
-  if (spanSame(addr, count, "hup") == 1L) return 1L;
-  if (spanSame(addr, count, "cstopb") == 1L) return 1L;
-  if (spanSame(addr, count, "cread") == 1L) return 1L;
-  if (spanSame(addr, count, "clocal") == 1L) return 1L;
   return 0L;
 }
 
-deRfun csCodes(long addr, long count): long {
-  if (spanSame(addr, count, "cs5") == 1L) return 1L;
-  if (spanSame(addr, count, "cs6") == 1L) return 1L;
-  if (spanSame(addr, count, "cs7") == 1L) return 1L;
-  if (spanSame(addr, count, "cs8") == 1L) return 1L;
-  return 0L;
-}
-
-deRfun inputModes(long addr, long count): long {
-  if (count >= 2L && byteAt(addr) == 45L) {
-    addr = addr + 8L;
-    count = count - 1L;
+deRfun controlModes(string text): long {
+  string name = bare(text);
+  if (name == "parenb" || name == "parodd" || name == "hupcl" || name == "hup") {
+    return 1L;
   }
-  if (spanSame(addr, count, "ignbrk") == 1L) return 1L;
-  if (spanSame(addr, count, "brkint") == 1L) return 1L;
-  if (spanSame(addr, count, "ignpar") == 1L) return 1L;
-  if (spanSame(addr, count, "parmrk") == 1L) return 1L;
-  if (spanSame(addr, count, "inpck") == 1L) return 1L;
-  if (spanSame(addr, count, "istrip") == 1L) return 1L;
-  if (spanSame(addr, count, "inlcr") == 1L) return 1L;
-  if (spanSame(addr, count, "igncr") == 1L) return 1L;
-  if (spanSame(addr, count, "icrnl") == 1L) return 1L;
-  if (spanSame(addr, count, "ixon") == 1L) return 1L;
-  if (spanSame(addr, count, "ixany") == 1L) return 1L;
-  if (spanSame(addr, count, "ixoff") == 1L) return 1L;
-  return 0L;
-}
-
-deRfun outputModes(long addr, long count): long {
-  if (count >= 2L && byteAt(addr) == 45L) {
-    addr = addr + 8L;
-    count = count - 1L;
+  if (name == "cstopb" || name == "cread" || name == "clocal") {
+    return 1L;
   }
-  if (spanSame(addr, count, "opost") == 1L) return 1L;
-  if (spanSame(addr, count, "onlcr") == 1L) return 1L;
-  if (spanSame(addr, count, "ocrnl") == 1L) return 1L;
-  if (spanSame(addr, count, "onocr") == 1L) return 1L;
-  if (spanSame(addr, count, "onlret") == 1L) return 1L;
-  if (spanSame(addr, count, "ofill") == 1L) return 1L;
-  if (spanSame(addr, count, "ofdel") == 1L) return 1L;
-  if (spanSame(addr, count, "tabs") == 1L) return 1L;
   return 0L;
 }
 
-deRfun delayCodes(long addr, long count): long {
-  if (spanSame(addr, count, "cr0") == 1L) return 1L;
-  if (spanSame(addr, count, "cr1") == 1L) return 1L;
-  if (spanSame(addr, count, "cr2") == 1L) return 1L;
-  if (spanSame(addr, count, "cr3") == 1L) return 1L;
-  if (spanSame(addr, count, "nl0") == 1L) return 1L;
-  if (spanSame(addr, count, "nl1") == 1L) return 1L;
-  if (spanSame(addr, count, "tab0") == 1L) return 1L;
-  if (spanSame(addr, count, "tab1") == 1L) return 1L;
-  if (spanSame(addr, count, "tab2") == 1L) return 1L;
-  if (spanSame(addr, count, "tab3") == 1L) return 1L;
-  if (spanSame(addr, count, "bs0") == 1L) return 1L;
-  if (spanSame(addr, count, "bs1") == 1L) return 1L;
-  if (spanSame(addr, count, "ff0") == 1L) return 1L;
-  if (spanSame(addr, count, "ff1") == 1L) return 1L;
-  if (spanSame(addr, count, "vt0") == 1L) return 1L;
-  if (spanSame(addr, count, "vt1") == 1L) return 1L;
-  return 0L;
-}
-
-deRfun localModes(long addr, long count): long {
-  if (count >= 2L && byteAt(addr) == 45L) {
-    addr = addr + 8L;
-    count = count - 1L;
+deRfun csCodes(string text): long {
+  if (text == "cs5" || text == "cs6" || text == "cs7" || text == "cs8") {
+    return 1L;
   }
-  if (spanSame(addr, count, "isig") == 1L) return 1L;
-  if (spanSame(addr, count, "icanon") == 1L) return 1L;
-  if (spanSame(addr, count, "iexten") == 1L) return 1L;
-  if (spanSame(addr, count, "echo") == 1L) return 1L;
-  if (spanSame(addr, count, "echoe") == 1L) return 1L;
-  if (spanSame(addr, count, "echok") == 1L) return 1L;
-  if (spanSame(addr, count, "echonl") == 1L) return 1L;
-  if (spanSame(addr, count, "noflsh") == 1L) return 1L;
-  if (spanSame(addr, count, "tostop") == 1L) return 1L;
   return 0L;
 }
 
-deRfun combos(long addr, long count): long {
-  if (spanSame(addr, count, "evenp") == 1L) return 1L;
-  if (spanSame(addr, count, "parity") == 1L) return 1L;
-  if (spanSame(addr, count, "oddp") == 1L) return 1L;
-  if (spanSame(addr, count, "-parity") == 1L) return 1L;
-  if (spanSame(addr, count, "-evenp") == 1L) return 1L;
-  if (spanSame(addr, count, "-oddp") == 1L) return 1L;
-  if (spanSame(addr, count, "nl") == 1L) return 1L;
-  if (spanSame(addr, count, "-nl") == 1L) return 1L;
-  if (spanSame(addr, count, "ek") == 1L) return 1L;
-  if (spanSame(addr, count, "raw") == 1L) return 1L;
-  if (spanSame(addr, count, "-raw") == 1L) return 1L;
-  if (spanSame(addr, count, "cooked") == 1L) return 1L;
-  if (spanSame(addr, count, "sane") == 1L) return 1L;
+deRfun inputModes(string text): long {
+  string name = bare(text);
+  if (name == "ignbrk" || name == "brkint" || name == "ignpar" || name == "parmrk") {
+    return 1L;
+  }
+  if (name == "inpck" || name == "istrip" || name == "inlcr" || name == "igncr") {
+    return 1L;
+  }
+  if (name == "icrnl" || name == "ixon" || name == "ixany" || name == "ixoff") {
+    return 1L;
+  }
   return 0L;
 }
 
-deRfun ccNames(long addr, long count): long {
-  if (spanSame(addr, count, "eof") == 1L) return 1L;
-  if (spanSame(addr, count, "eol") == 1L) return 1L;
-  if (spanSame(addr, count, "erase") == 1L) return 1L;
-  if (spanSame(addr, count, "intr") == 1L) return 1L;
-  if (spanSame(addr, count, "kill") == 1L) return 1L;
-  if (spanSame(addr, count, "quit") == 1L) return 1L;
-  if (spanSame(addr, count, "susp") == 1L) return 1L;
-  if (spanSame(addr, count, "start") == 1L) return 1L;
-  if (spanSame(addr, count, "stop") == 1L) return 1L;
+deRfun outputModes(string text): long {
+  string name = bare(text);
+  if (name == "opost" || name == "onlcr" || name == "ocrnl" || name == "onocr") {
+    return 1L;
+  }
+  if (name == "onlret" || name == "ofill" || name == "ofdel" || name == "tabs") {
+    return 1L;
+  }
   return 0L;
 }
 
-/* 各带一个数值操作数的设置名（min time ispeed ospeed + GNU rows cols）。 */
-deRfun numNames(long addr, long count): long {
-  if (spanSame(addr, count, "min") == 1L) return 1L;
-  if (spanSame(addr, count, "time") == 1L) return 1L;
-  if (spanSame(addr, count, "ispeed") == 1L) return 1L;
-  if (spanSame(addr, count, "ospeed") == 1L) return 1L;
-  if (spanSame(addr, count, "rows") == 1L) return 1L;
-  if (spanSame(addr, count, "cols") == 1L) return 1L;
+deRfun delayCodes(string text): long {
+  if (text == "cr0" || text == "cr1" || text == "cr2" || text == "cr3") {
+    return 1L;
+  }
+  if (text == "nl0" || text == "nl1") {
+    return 1L;
+  }
+  if (text == "tab0" || text == "tab1" || text == "tab2" || text == "tab3") {
+    return 1L;
+  }
+  if (text == "bs0" || text == "bs1" || text == "ff0" || text == "ff1" || text == "vt0" || text == "vt1") {
+    return 1L;
+  }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun localModes(string text): long {
+  string name = bare(text);
+  if (name == "isig" || name == "icanon" || name == "iexten" || name == "echo") {
+    return 1L;
+  }
+  if (name == "echoe" || name == "echok" || name == "echonl" || name == "noflsh" || name == "tostop") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun combos(string text): long {
+  if (text == "evenp" || text == "parity" || text == "oddp") {
+    return 1L;
+  }
+  if (text == "-parity" || text == "-evenp" || text == "-oddp") {
+    return 1L;
+  }
+  if (text == "nl" || text == "-nl" || text == "ek") {
+    return 1L;
+  }
+  if (text == "raw" || text == "-raw" || text == "cooked" || text == "sane") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun ccNames(string text): long {
+  if (text == "eof" || text == "eol" || text == "erase" || text == "intr" || text == "kill") {
+    return 1L;
+  }
+  if (text == "quit" || text == "susp" || text == "start" || text == "stop") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun numNames(string text): long {
+  if (text == "min" || text == "time" || text == "ispeed" || text == "ospeed") {
+    return 1L;
+  }
+  if (text == "rows" || text == "cols") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun known(string text): long {
+  if (isDecimal(text) == 1L || numNames(text) == 1L || ccNames(text) == 1L) {
+    return 1L;
+  }
+  if (controlModes(text) == 1L || csCodes(text) == 1L || inputModes(text) == 1L) {
+    return 1L;
+  }
+  if (outputModes(text) == 1L || delayCodes(text) == 1L || localModes(text) == 1L) {
+    return 1L;
+  }
+  if (combos(text) == 1L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long dashSeen = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L && (len != 2L || byteAt(at + 8L) != 45L)) {
-      if (spanSame(at, len, "-a") == 1L || spanSame(at, len, "-all") == 1L || spanSame(at, len, "--all") == 1L) {
-        /* 本平台无可写设置：-a 静默成功。 */
-        return finish(home, 0L);
-      }
-      if (spanSame(at, len, "-g") == 1L) {
-        /* 保存形式：平台状态恒定，输出可回灌的操作数 sane。 */
-        writeStr(home, 1L, "sane\n");
-        return finish(home, 0L);
-      }
-      writeErr(home, "stty: invalid option\n");
-      return finish(home, 1L);
-    } else if (len == 1L && byteAt(at) == 45L) {
-      if (dashSeen == 1L) {
-        writeErr(home, "stty: too many operands\n");
-        return finish(home, 1L);
-      }
-      dashSeen = 1L;
-    } else if (isDecimal(at, len) == 1L) {
-      /* 纯十进制 = 波特率。 */
-    } else if (numNames(at, len) == 1L) {
-      index = index + 1L;
-      if (index >= count) {
-        writeErr(home, "stty: invalid argument\n");
-        return finish(home, 1L);
-      }
-      if (isDecimal(argPtr(home, index), argLen(home, index)) == 0L) {
-        writeErr(home, "stty: invalid argument\n");
-        return finish(home, 1L);
-      }
-    } else if (ccNames(at, len) == 1L) {
-      index = index + 1L;
-      if (index >= count || validCcValue(argPtr(home, index), argLen(home, index)) == 0L) {
-        writeErr(home, "stty: invalid argument\n");
-        return finish(home, 1L);
-      }
-    } else if (controlModes(at, len) == 1L) {
-      /* 合法设置按 tabs 口径静默接受。 */
-    } else if (csCodes(at, len) == 1L) {
-    } else if (inputModes(at, len) == 1L) {
-    } else if (outputModes(at, len) == 1L) {
-    } else if (delayCodes(at, len) == 1L) {
-    } else if (localModes(at, len) == 1L) {
-    } else if (combos(at, len) == 1L) {
-    } else {
-      writeErr(home, "stty: invalid argument\n");
-      return finish(home, 1L);
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = nth(args, index);
+    if (item == "--") {
+      ended = 1;
+    } else if (numNames(item) == 1L || ccNames(item) == 1L) {
+      index = index + 1;
+    } else if (item == "-h" || item == "--help") {
+      usage(home);
+      return stop(home, 0L);
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  return finish(home, 0L);
+  index = 1;
+  ended = 0;
+  int dashSeen = 0;
+  while (index < count) {
+    string item = nth(args, index);
+    int len = length(item);
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      usage(home);
+      return stop(home, 0L);
+    } else if (ended == 0 && (item == "-a" || item == "-all" || item == "--all")) {
+      return stop(home, 0L);
+    } else if (ended == 0 && item == "-g") {
+      obr::print::text(home, "sane\n");
+      return stop(home, 0L);
+    } else if (ended == 0 && len >= 2 && item[0] == '-' && known(item) == 0L) {
+      err(home, "stty: invalid option\n");
+      return stop(home, 1L);
+    } else if (len == 1 && item == "-") {
+      if (dashSeen == 1) {
+        err(home, "stty: too many operands\n");
+        return stop(home, 1L);
+      }
+      dashSeen = 1;
+    } else if (isDecimal(item) == 1L) {
+      /* 纯十进制是波特率。 */
+    } else if (numNames(item) == 1L) {
+      index = index + 1;
+      if (index >= count || isDecimal(nth(args, index)) == 0L) {
+        err(home, "stty: invalid argument\n");
+        return stop(home, 1L);
+      }
+    } else if (ccNames(item) == 1L) {
+      index = index + 1;
+      if (index >= count || validCc(nth(args, index)) == 0L) {
+        err(home, "stty: invalid argument\n");
+        return stop(home, 1L);
+      }
+    } else if (controlModes(item) == 1L) {
+      /* 合法设置按原口径接受，不写设备。 */
+    } else if (csCodes(item) == 1L) {
+    } else if (inputModes(item) == 1L) {
+    } else if (outputModes(item) == 1L) {
+    } else if (delayCodes(item) == 1L) {
+    } else if (localModes(item) == 1L) {
+    } else if (combos(item) == 1L) {
+    } else {
+      err(home, "stty: invalid argument\n");
+      return stop(home, 1L);
+    }
+    index = index + 1;
+  }
+  return stop(home, 0L);
 }

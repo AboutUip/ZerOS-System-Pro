@@ -1,12 +1,12 @@
-/* M-I：obr.io 的 fd 面——read/write/writeAll/writeText 与 lineOpen/readLine/lineClose。
+/* M-I：obr.sys.io 的 fd 面——read/write/writeAll/writeText 与 lineOpen/readLine/lineClose。
    没有交互终端、标准输入也没有字节时必须结束：无输入的 read 按非阻塞约定得到 0，
    readLine 因此返回 1，不睡。退出码经服务 28 交回。编译（客程序再加 -pie -slot 0）：
-   obrc io-fd.obr lib/obr.io.obr lib/obr.print.obr lib/obr.proc.obr
-        lib/obr.oct.obr lib/obr.text.obr -I ZerOS-PRO/Hardware/Memory
+   obrc io-fd.obr lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr
+        lib/obr/sys/oct.obr lib/obr/text/text.obr -I ZerOS-PRO/Hardware/Memory
         -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.io;
-import obr.proc;
+import obr.sys.io;
+import obr.proc.proc;
 
 @Fails deRfun demo(long home): long {
   long raw = obr::proc::alloc(home, 512L);

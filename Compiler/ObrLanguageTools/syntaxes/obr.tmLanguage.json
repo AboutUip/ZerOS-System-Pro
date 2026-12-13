@@ -1,0 +1,26 @@
+{
+  "name": "Obr",
+  "scopeName": "source.obr",
+  "patterns": [
+    { "name": "comment.line.double-slash.obr", "match": "//.*$" },
+    { "name": "comment.block.obr", "begin": "/\\*", "end": "\\*/" },
+    { "name": "string.quoted.double.obr", "begin": "\"", "end": "\"", "patterns": [{ "include": "#escape" }] },
+    { "name": "string.quoted.single.obr", "begin": "'", "end": "'", "patterns": [{ "include": "#escape" }] },
+    { "name": "meta.preprocessor.obr", "match": "^\\s*(#(?:VERSION|DYN|LINK))\\b.*$", "captures": { "1": { "name": "keyword.control.directive.obr" } } },
+    { "name": "meta.embedded.block.zap", "begin": "\\b(__zap__)\\s*\\{", "beginCaptures": { "1": { "name": "keyword.control.obr" } }, "end": "^\\s*\\}\\s*$", "patterns": [{ "include": "source.zap" }] },
+    { "name": "storage.modifier.annotation.obr", "match": "@(?:Fails|Callfun|Packed|Friend|Overwrite|Destruct)\\b" },
+    { "match": "\\b(class|interface|struct|union|enum|namespace)\\s+([A-Za-z_]\\w*)", "captures": { "1": { "name": "storage.type.obr" }, "2": { "name": "entity.name.type.obr" } } },
+    { "match": "\\b(deRfun)\\s+([\\w:]+)", "captures": { "1": { "name": "storage.type.function.obr" }, "2": { "name": "entity.name.function.obr" } } },
+    { "name": "keyword.control.obr", "match": "\\b(?:if|else|switch|case|default|fallthrough|while|for|in|try|catch|throw|break|continue|goto|return|defer|assert|panic|await|import|export|new|implements)\\b" },
+    { "name": "storage.modifier.obr", "match": "\\b(?:public|private|volatile|static|const|async|ref|out)\\b" },
+    { "name": "storage.type.obr", "match": "\\b(?:int|long|byte|short|float|double|char|boolean|void|string|var|fn|array|list|set|map|span|fail)\\b" },
+    { "name": "constant.language.obr", "match": "\\b(?:true|false|null|undefined)\\b" },
+    { "name": "constant.numeric.obr", "match": "\\b(?:0[xX][\\da-fA-F]+|\\d+(?:\\.\\d+)?)[FDLl]?\\b" },
+    { "name": "entity.name.namespace.obr", "match": "\\b[A-Za-z_]\\w*(?=\\s*::)" },
+    { "name": "entity.name.function.obr", "match": "\\b[A-Za-z_]\\w*(?=\\s*\\()" },
+    { "name": "keyword.operator.obr", "match": "::|[-+*/%&|^<>=~?!]" }
+  ],
+  "repository": {
+    "escape": { "name": "constant.character.escape.obr", "match": "\\\\." }
+  }
+}

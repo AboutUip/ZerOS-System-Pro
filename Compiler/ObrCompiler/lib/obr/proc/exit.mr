@@ -1,0 +1,10 @@
+/* 开发者按退出码交回一次。调用方写 once(code)，不传 home。
+   实现走服务 28，和 obr.proc.proc 的 exit 同一扇门。
+   监督核通知正在 wait 的父任务，再卸下调用者这颗核心。调用停在这里，不把退出码交回调用方。
+   不检查 code。不抛出，所以不标 @Fails，也没有状态枚举。 */
+namespace obr {
+namespace exit {
+/* 按退出码结束这次调用。code 原样送进服务 28。不检查 code。 */
+deRfun once(long code): long;
+}
+}

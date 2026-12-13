@@ -1,41 +1,27 @@
-/* POSIX.1-2017 tr（utilities/tr.html）这一轮。
-   只读标准输入，只写标准输出，没有文件操作数，不关闭描述符 0。
+/* POSIX tr。只读标准输入，只写标准输出，没有文件操作数，不关闭描述符 0。
    形式：
-   tr [-cC] [-s] string1 string2
-   tr -s [-cC] string1
-   tr -d [-cC] string1
-   tr -ds [-cC] string1 string2
-   -- 结束选项。第一个不是选项的词也结束选项。单独一个 - 是字符串，内容是减号。
-   以 - 开头、长度至少 2、又不是单独的 --，按短选项簇解。只允许 c、C、d、s。
-   这一轮 -c 和 -C 相同：按字节 0 到 255 取补，不看区域设置，补集从小到大排。
-   字符串按字节解，不解 UTF-8。string2 比 string1 短时，多出来的源字节不映射。
-   不把 string2 的末字节再重复出去。后写的映射盖过先写的。
-   [c*0] 是零次。[c*] 把 c 重复到和展开后的 string1 一样长，这个长度含补集。
-   删除在映射之前。-d 不用 string2 做映射。压缩在删除和映射之后。 */
+   tr [-c] [-C] [-d] [-s] [-t] [--complement] [--delete] [--squeeze-repeats] [--truncate-set1] [-h] [--help] [--] string1 [string2]
+   下标 0 是程序名。一项一个参数，不把 -ds 粘成一串，不认 --name=value。
+   单独一项 -- 之后都是字符串。第一个不是旗标的词也结束旗标。单独一个 - 是内容为减号的字符串。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 tr: invalid option，退出 1。
+   -c 和 -C 相同：按字节 0 到 255 取补，补集从小到大。--complement 一样。
+   字符串按标量解。标量大于 255 是 invalid range。string2 较短时多出来的源字节不映射。
+   不把 string2 的末字节再重复出去。-t 和 --truncate-set1 在映射前把 string1 截到 string2 的长度。
+   后写的映射盖过先写的。删除在映射之前。压缩在删除和映射之后。
+   库做不到、因此没做：
+   区域设置的等价类。[=c=] 只是这一个标量，没有本地化折叠。
+   多字节 UTF-8 不当成一个字符翻译。大于 255 的标量直接拒绝。
+   [:class:] 只按 ASCII，不看区域设置。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
 
-/* 过滤时留着的状态。map 和 sqz 各 256 个八位组，相邻隔 8 位。
-   deleting 为 1 时，除了字节 255，映射格写成 255 表示删掉。
-   255 读出来在补码下是 -1，和“映射到字节 255”分不开，所以 255 自己记在 drop255。
-   通道的八位组只收 0 到 255，不能把 -1 直接写进去。 */
-struct Tr {
-  long deleting;
-  long drop255;
-  long seen;
-  long last;
-  long place;
-  long map;
-  long sqz;
-  long out;
-}
-
-/* 字符串里下一个已经认出的片段。kind 1 是单个字节，2 是类，3 是重复。
-   err 1 转义，3 类，4 重复。范围和超长由展开那边报。 */
 struct Atom {
   long kind;
   long byte;
@@ -44,145 +30,122 @@ struct Atom {
   long err;
 }
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-/* 诊断写描述符 2，偏移写 0。控制台不看偏移。 */
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
+deRfun err(long home, string text): void {
+  int count = length(text);
+  int index = 0;
+  long base = obr::proc::bytes(home);
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+    obr::oct::put(base, (long)index, (long)text[index]);
+    index = index + 1;
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  if (count > 0) {
+    obr::proc::write(home, 2L, 0L, (long)count);
   }
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun halt(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
 }
 
-/* 展开用的错误号。1 转义，2 范围，3 类，4 重复，5 太长。 */
-deRfun failCode(long home, long err): int {
-  if (err == 1L) {
-    writeErr(home, "tr: invalid escape\n");
-  } else if (err == 2L) {
-    writeErr(home, "tr: invalid range\n");
-  } else if (err == 3L) {
-    writeErr(home, "tr: invalid class\n");
-  } else if (err == 4L) {
-    writeErr(home, "tr: invalid repeat\n");
+deRfun usage(): string {
+  return "usage: tr [-c] [-C] [-d] [-s] [-t] [--complement] [--delete] [--squeeze-repeats] [--truncate-set1] [-h] [--help] [--] string1 [string2]\n";
+}
+
+deRfun failCode(long home, long code): int {
+  if (code == 1L) {
+    err(home, "tr: invalid escape\n");
+  } else if (code == 2L) {
+    err(home, "tr: invalid range\n");
+  } else if (code == 3L) {
+    err(home, "tr: invalid class\n");
+  } else if (code == 4L) {
+    err(home, "tr: invalid repeat\n");
   } else {
-    writeErr(home, "tr: string too long\n");
+    err(home, "tr: string too long\n");
   }
-  return finish(home, 1L);
+  return halt(home, 1L);
 }
 
-/* 展开结果最多 256 个八位组。放不下就返回 0。 */
-deRfun pushByte(long buf, long* n, long value): long {
+deRfun pushByte(array[long] buf, long* n, long value): long {
   if (*n >= 256L) {
     return 0L;
   }
-  memory::storeOctet(value, buf + *n * 8L);
+  buf[(int)*n] = value;
   *n = *n + 1L;
   return 1L;
 }
 
-/* 闭区间。调用方保证 lo 不大于 hi。 */
-deRfun pushSpan(long buf, long* n, long lo, long hi): long {
+deRfun pushSpan(array[long] buf, long* n, long lo, long hi): long {
   long add = hi - lo + 1L;
   if (*n + add > 256L) {
     return 0L;
   }
   long value = lo;
   while (value <= hi) {
-    memory::storeOctet(value, buf + *n * 8L);
+    buf[(int)*n] = value;
     *n = *n + 1L;
     value = value + 1L;
   }
   return 1L;
 }
 
-/* 左端已经在缓冲里。这里补上它右边直到右端，两端字节值都算进范围。 */
-deRfun pushBetween(long buf, long* n, long left, long right): long {
+deRfun pushBetween(array[long] buf, long* n, long left, long right): long {
   long add = right - left;
   if (*n + add > 256L) {
     return 0L;
   }
   long value = left + 1L;
   while (value <= right) {
-    memory::storeOctet(value, buf + *n * 8L);
+    buf[(int)*n] = value;
     *n = *n + 1L;
     value = value + 1L;
   }
   return 1L;
 }
 
-deRfun sameText(long addr, long len, string text): long {
-  int raw = length(text);
-  long count = raw;
-  if (len != count) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < count) {
-    long want = text[index];
-    if (u8(addr + index * 8L) != want) {
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-/* 类名按 ASCII。不认识返回 0。编号和 appendClass 同一套。 */
-deRfun classId(long name, long nameLen): long {
-  if (sameText(name, nameLen, "alnum") == 1L) {
+deRfun classId(string name): long {
+  if (name == "alnum") {
     return 1L;
   }
-  if (sameText(name, nameLen, "alpha") == 1L) {
+  if (name == "alpha") {
     return 2L;
   }
-  if (sameText(name, nameLen, "blank") == 1L) {
+  if (name == "blank") {
     return 3L;
   }
-  if (sameText(name, nameLen, "cntrl") == 1L) {
+  if (name == "cntrl") {
     return 4L;
   }
-  if (sameText(name, nameLen, "digit") == 1L) {
+  if (name == "digit") {
     return 5L;
   }
-  if (sameText(name, nameLen, "graph") == 1L) {
+  if (name == "graph") {
     return 6L;
   }
-  if (sameText(name, nameLen, "lower") == 1L) {
+  if (name == "lower") {
     return 7L;
   }
-  if (sameText(name, nameLen, "print") == 1L) {
+  if (name == "print") {
     return 8L;
   }
-  if (sameText(name, nameLen, "punct") == 1L) {
+  if (name == "punct") {
     return 9L;
   }
-  if (sameText(name, nameLen, "space") == 1L) {
+  if (name == "space") {
     return 10L;
   }
-  if (sameText(name, nameLen, "upper") == 1L) {
+  if (name == "upper") {
     return 11L;
   }
-  if (sameText(name, nameLen, "xdigit") == 1L) {
+  if (name == "xdigit") {
     return 12L;
   }
   return 0L;
 }
 
-/* 类里的字节按值从小到大。punct 是 graph 里不是字母数字的那些。 */
-deRfun appendClass(long buf, long* n, long id): long {
+deRfun appendClass(array[long] buf, long* n, long id): long {
   if (id == 1L) {
     if (pushSpan(buf, n, 48L, 57L) == 0L) {
       return 0L;
@@ -267,106 +230,131 @@ deRfun appendClass(long buf, long* n, long id): long {
   return 0L;
 }
 
-/* 反斜杠已经在 i。成功时字节和下一位置写进指针，失败返回 1。 */
-deRfun takeEscape(long at, long len, long i, long* byte, long* next): long {
-  if (i + 1L >= len) {
+deRfun unitAt(string text, int index): long {
+  long value = (long)text[index];
+  if (value < 0L) {
+    return -1L;
+  }
+  if (value > 255L) {
+    return -1L;
+  }
+  return value;
+}
+
+deRfun takeEscape(string text, int i, long* byte, long* next): long {
+  int count = length(text);
+  if (i + 1 >= count) {
     return 1L;
   }
-  long c = u8(at + (i + 1L) * 8L);
+  long c = unitAt(text, i + 1);
+  if (c < 0L) {
+    return 2L;
+  }
   if (c == 92L) {
     *byte = 92L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 110L) {
     *byte = 10L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 116L) {
     *byte = 9L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 114L) {
     *byte = 13L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 97L) {
     *byte = 7L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 98L) {
     *byte = 8L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 102L) {
     *byte = 12L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c == 118L) {
     *byte = 11L;
-    *next = i + 2L;
+    *next = (long)(i + 2);
     return 0L;
   }
   if (c >= 48L && c <= 55L) {
     long val = c - 48L;
-    long used = 1L;
+    int used = 1;
     long more = 1L;
-    while (more == 1L && used < 3L && i + 1L + used < len) {
-      long digit = u8(at + (i + 1L + used) * 8L);
+    while (more == 1L && used < 3 && i + 1 + used < count) {
+      long digit = unitAt(text, i + 1 + used);
       if (digit < 48L || digit > 55L) {
         more = 0L;
       } else {
         val = val * 8L + (digit - 48L);
-        used = used + 1L;
+        used = used + 1;
       }
     }
     if (val > 255L) {
       return 1L;
     }
     *byte = val;
-    *next = i + 1L + used;
+    *next = (long)(i + 1 + used);
     return 0L;
   }
   return 1L;
 }
 
-/* 一个普通字节，或一条转义。2 表示这里已经没有字节。 */
-deRfun takeOne(long at, long len, long i, long* byte, long* next): long {
-  if (i >= len) {
+deRfun takeOne(string text, int i, long* byte, long* next): long {
+  int count = length(text);
+  if (i >= count) {
     return 2L;
   }
-  if (u8(at + i * 8L) == 92L) {
-    return takeEscape(at, len, i, byte, next);
+  if (unitAt(text, i) < 0L) {
+    return 2L;
   }
-  *byte = u8(at + i * 8L);
-  *next = i + 1L;
+  if ((long)text[i] == 92L) {
+    long status = takeEscape(text, i, byte, next);
+    if (status == 2L) {
+      return 2L;
+    }
+    return status;
+  }
+  *byte = (long)text[i];
+  *next = (long)(i + 1);
   return 0L;
 }
 
-/* which 为 1 是 string1。string1 里出现 [c*n] 直接算重复错误。
-   fill 是 [c*] 要重复的次数，等于展开并取补之后的 string1 长度。 */
-deRfun parseAtom(long at, long len, long i, long which, long fill, Atom* atom): void {
+deRfun parseAtom(string text, int i, long which, long fill, Atom* atom): void {
   atom.kind = 0L;
   atom.byte = 0L;
-  atom.next = i;
+  atom.next = (long)i;
   atom.count = 0L;
   atom.err = 0L;
-  if (i >= len) {
+  int count = length(text);
+  if (i >= count) {
     atom.err = 1L;
     return;
   }
-  long c = u8(at + i * 8L);
+  long c = unitAt(text, i);
+  if (c < 0L) {
+    atom.err = 2L;
+    return;
+  }
   if (c == 92L) {
     long byte = 0L;
     long next = 0L;
-    if (takeEscape(at, len, i, &byte, &next) != 0L) {
-      atom.err = 1L;
+    long status = takeEscape(text, i, &byte, &next);
+    if (status != 0L) {
+      atom.err = status;
       return;
     }
     atom.kind = 1L;
@@ -377,47 +365,48 @@ deRfun parseAtom(long at, long len, long i, long which, long fill, Atom* atom): 
   if (c != 91L) {
     atom.kind = 1L;
     atom.byte = c;
-    atom.next = i + 1L;
+    atom.next = (long)(i + 1);
     return;
   }
-  if (i + 1L < len && u8(at + (i + 1L) * 8L) == 58L) {
-    long start = i + 2L;
-    long cursor = start;
+  if (i + 1 < count && (long)text[i + 1] == 58L) {
+    int start = i + 2;
+    int cursor = start;
     long closed = 0L;
-    while (closed == 0L && cursor + 1L < len) {
-      if (u8(at + cursor * 8L) == 58L && u8(at + (cursor + 1L) * 8L) == 93L) {
+    while (closed == 0L && cursor + 1 < count) {
+      if ((long)text[cursor] == 58L && (long)text[cursor + 1] == 93L) {
         closed = 1L;
       } else {
-        cursor = cursor + 1L;
+        cursor = cursor + 1;
       }
     }
     if (closed == 0L) {
       atom.err = 3L;
       return;
     }
-    long id = classId(at + start * 8L, cursor - start);
+    long id = classId(text.sub(start, cursor - start));
     if (id == 0L) {
       atom.err = 3L;
       return;
     }
     atom.kind = 2L;
     atom.count = id;
-    atom.next = cursor + 2L;
+    atom.next = (long)(cursor + 2);
     return;
   }
-  if (i + 1L < len && u8(at + (i + 1L) * 8L) == 61L) {
+  if (i + 1 < count && (long)text[i + 1] == 61L) {
     long byte = 0L;
     long next = 0L;
-    long status = takeOne(at, len, i + 2L, &byte, &next);
+    long status = takeOne(text, i + 2, &byte, &next);
     if (status == 1L) {
       atom.err = 1L;
       return;
     }
     if (status != 0L) {
-      atom.err = 3L;
+      atom.err = status == 2L ? 2L : 3L;
       return;
     }
-    if (next + 1L < len && u8(at + next * 8L) == 61L && u8(at + (next + 1L) * 8L) == 93L) {
+    int at = (int)next;
+    if (at + 1 < count && (long)text[at] == 61L && (long)text[at + 1] == 93L) {
       atom.kind = 1L;
       atom.byte = byte;
       atom.next = next + 2L;
@@ -426,40 +415,45 @@ deRfun parseAtom(long at, long len, long i, long which, long fill, Atom* atom): 
     atom.err = 3L;
     return;
   }
-  if (i + 1L < len) {
+  if (i + 1 < count) {
     long byte = 0L;
     long next = 0L;
-    long status = takeOne(at, len, i + 1L, &byte, &next);
+    long status = takeOne(text, i + 1, &byte, &next);
     if (status == 1L) {
       atom.err = 1L;
       return;
     }
-    if (status == 0L && next < len && u8(at + next * 8L) == 42L) {
+    if (status == 2L) {
+      atom.err = 2L;
+      return;
+    }
+    int at = (int)next;
+    if (status == 0L && at < count && (long)text[at] == 42L) {
       if (which == 1L) {
         atom.err = 4L;
         return;
       }
-      long cursor = next + 1L;
-      if (cursor < len && u8(at + cursor * 8L) == 93L) {
+      int cursor = at + 1;
+      if (cursor < count && (long)text[cursor] == 93L) {
         atom.kind = 3L;
         atom.byte = byte;
         atom.count = fill;
-        atom.next = cursor + 1L;
+        atom.next = (long)(cursor + 1);
         return;
       }
-      if (cursor >= len) {
+      if (cursor >= count) {
         atom.err = 4L;
         return;
       }
-      long first = u8(at + cursor * 8L);
+      long first = unitAt(text, cursor);
       if (first < 48L || first > 57L) {
         atom.err = 4L;
         return;
       }
       long val = 0L;
       long reading = 1L;
-      while (reading == 1L && cursor < len) {
-        long digit = u8(at + cursor * 8L);
+      while (reading == 1L && cursor < count) {
+        long digit = unitAt(text, cursor);
         if (digit < 48L || digit > 57L) {
           reading = 0L;
         } else {
@@ -468,45 +462,47 @@ deRfun parseAtom(long at, long len, long i, long which, long fill, Atom* atom): 
             atom.err = 4L;
             return;
           }
-          cursor = cursor + 1L;
+          cursor = cursor + 1;
         }
       }
-      if (cursor >= len || u8(at + cursor * 8L) != 93L) {
+      if (cursor >= count || (long)text[cursor] != 93L) {
         atom.err = 4L;
         return;
       }
       atom.kind = 3L;
       atom.byte = byte;
       atom.count = val;
-      atom.next = cursor + 1L;
+      atom.next = (long)(cursor + 1);
       return;
     }
   }
   atom.kind = 1L;
   atom.byte = 91L;
-  atom.next = i + 1L;
+  atom.next = (long)(i + 1);
 }
 
-/* 减号两边都是已经解出的单个字节才是范围。类和重复不能当端点。
-   开头、结尾的减号是字面减号。左端大于右端返回 2。 */
-deRfun expandString(long at, long len, long buf, long* n, long which, long fill): long {
+deRfun expandString(string text, array[long] buf, long* n, long which, long fill): long {
   *n = 0L;
-  long index = 0L;
+  int count = length(text);
+  int index = 0;
   long prevKind = 0L;
   long prevByte = 0L;
   Atom atom;
-  while (index < len) {
-    long c = u8(at + index * 8L);
+  while (index < count) {
+    long c = unitAt(text, index);
+    if (c < 0L) {
+      return 2L;
+    }
     if (c == 45L) {
-      if (index + 1L >= len || prevKind == 0L) {
+      if (index + 1 >= count || prevKind == 0L) {
         if (pushByte(buf, n, 45L) == 0L) {
           return 5L;
         }
         prevKind = 1L;
         prevByte = 45L;
-        index = index + 1L;
+        index = index + 1;
       } else {
-        parseAtom(at, len, index + 1L, which, fill, &atom);
+        parseAtom(text, index + 1, which, fill, &atom);
         if (atom.err != 0L) {
           return atom.err;
         }
@@ -519,13 +515,13 @@ deRfun expandString(long at, long len, long buf, long* n, long which, long fill)
           }
           prevKind = 1L;
           prevByte = atom.byte;
-          index = atom.next;
+          index = (int)atom.next;
         } else {
           return 2L;
         }
       }
     } else {
-      parseAtom(at, len, index, which, fill, &atom);
+      parseAtom(text, index, which, fill, &atom);
       if (atom.err != 0L) {
         return atom.err;
       }
@@ -541,173 +537,152 @@ deRfun expandString(long at, long len, long buf, long* n, long which, long fill)
         }
         prevKind = 2L;
       } else if (atom.kind == 3L) {
-        long count = 0L;
-        while (count < atom.count) {
+        long times = 0L;
+        while (times < atom.count) {
           if (pushByte(buf, n, atom.byte) == 0L) {
             return 5L;
           }
-          count = count + 1L;
+          times = times + 1L;
         }
         prevKind = 2L;
       } else {
         return 3L;
       }
-      index = atom.next;
+      index = (int)atom.next;
     }
   }
   return 0L;
 }
 
-/* seen 是 256 格的临时集合。补集按字节值从小到大写回 seq。 */
-deRfun complementSet(long seq, long* n, long seen): void {
-  long index = 0L;
-  while (index < 256L) {
-    memory::storeOctet(0L, seen + index * 8L);
-    index = index + 1L;
+deRfun complementSet(array[long] seq, long* n): void {
+  array[long] seen = new array[long](256);
+  int index = 0;
+  while (index < 256) {
+    seen[index] = 0L;
+    index = index + 1;
   }
-  index = 0L;
-  while (index < *n) {
-    long bit = u8(seq + index * 8L);
-    memory::storeOctet(1L, seen + bit * 8L);
-    index = index + 1L;
+  long cursor = 0L;
+  while (cursor < *n) {
+    long bit = seq[(int)cursor];
+    if (bit >= 0L && bit < 256L) {
+      seen[(int)bit] = 1L;
+    }
+    cursor = cursor + 1L;
   }
   long written = 0L;
-  index = 0L;
-  while (index < 256L) {
-    if (u8(seen + index * 8L) == 0L) {
-      memory::storeOctet(index, seq + written * 8L);
+  index = 0;
+  while (index < 256) {
+    if (seen[index] == 0L) {
+      seq[(int)written] = (long)index;
       written = written + 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   *n = written;
 }
 
-/* 映射初值是自己。压缩格先清成 0。 */
-deRfun initTables(long map, long sqz): void {
-  long index = 0L;
-  while (index < 256L) {
-    memory::storeOctet(index, map + index * 8L);
-    memory::storeOctet(0L, sqz + index * 8L);
-    index = index + 1L;
+deRfun initMap(array[long] map, array[long] sqz): void {
+  int index = 0;
+  while (index < 256) {
+    map[index] = (long)index;
+    sqz[index] = 0L;
+    index = index + 1;
   }
 }
 
-/* 删掉的格子写成 255。补码读出来是 -1。字节 255 另记。 */
-deRfun markDelete(Tr* run, long seq, long n): void {
+deRfun markDelete(array[long] map, array[long] seq, long n): void {
   long index = 0L;
   while (index < n) {
-    long bit = u8(seq + index * 8L);
-    if (bit == 255L) {
-      run.drop255 = 1L;
-    } else {
-      memory::storeOctet(255L, run.map + bit * 8L);
+    long bit = seq[(int)index];
+    if (bit >= 0L && bit < 256L) {
+      map[(int)bit] = -1L;
     }
     index = index + 1L;
   }
 }
 
-/* 只映到 string2 还有字节的那些位置。更长的尾巴丢掉，较短时剩下的源保持初值。 */
-deRfun applyMap(long seq1, long n1, long seq2, long n2, long map): void {
+deRfun applyMap(array[long] seq1, long n1, array[long] seq2, long n2, array[long] map): void {
   long limit = n1;
   if (n2 < limit) {
     limit = n2;
   }
   long index = 0L;
   while (index < limit) {
-    long src = u8(seq1 + index * 8L);
-    long dst = u8(seq2 + index * 8L);
-    memory::storeOctet(dst, map + src * 8L);
+    long src = seq1[(int)index];
+    long dst = seq2[(int)index];
+    if (src >= 0L && src < 256L && dst >= 0L && dst < 256L) {
+      map[(int)src] = dst;
+    }
     index = index + 1L;
   }
 }
 
-deRfun markSqueeze(long seq, long n, long sqz): void {
+deRfun markSqueeze(array[long] seq, long n, array[long] sqz): void {
   long index = 0L;
   while (index < n) {
-    long bit = u8(seq + index * 8L);
-    memory::storeOctet(1L, sqz + bit * 8L);
+    long bit = seq[(int)index];
+    if (bit >= 0L && bit < 256L) {
+      sqz[(int)bit] = 1L;
+    }
     index = index + 1L;
   }
 }
 
-/* 输出已经放在 run.out。先搬进字节区，写不满就把剩下的挪回开头。 */
-deRfun emitOut(long home, Tr* run, long count): long {
+deRfun emitOut(long home, array[long] produced, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  obr::oct::copy(run.out, obr::proc::bytes(home), count);
-  long pending = count;
-  while (pending > 0L) {
-    if (obr::proc::write(home, 1L, run.place, pending) != 0L) {
-      writeErr(home, "tr: write error\n");
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "tr: write error\n");
-      return 1L;
-    }
-    if (wrote > pending) {
-      wrote = pending;
-    }
-    pending = pending - wrote;
-    run.place = run.place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+  string text = obr::text::from(produced, count);
+  if (obr::print::text(home, text) != 0L) {
+    err(home, "tr: write error\n");
+    return 1L;
   }
   return 0L;
 }
 
-/* 先删，再映射，再把压缩集合里连续相同的字节收成一个。状态跨过读块留着。 */
-deRfun filter(Tr* run, long input, long n, long* produced): void {
+deRfun filter(array[long] map, array[long] sqz, long deleting, long* seen, long* last, array[long] input, long n, array[long] produced, long* count): void {
   long index = 0L;
-  *produced = 0L;
+  *count = 0L;
   while (index < n) {
-    long bit = u8(input + index * 8L);
+    long bit = input[(int)index];
     index = index + 1L;
     long skip = 0L;
-    if (run.deleting == 1L) {
-      if (bit == 255L) {
-        if (run.drop255 == 1L) {
-          skip = 1L;
-        }
-      } else if (u8(run.map + bit * 8L) == 255L) {
-        skip = 1L;
-      }
+    if (deleting == 1L && bit >= 0L && bit < 256L && map[(int)bit] == -1L) {
+      skip = 1L;
     }
-    if (skip == 0L) {
+    if (skip == 0L && bit >= 0L && bit < 256L) {
       long outB = bit;
-      if (run.deleting == 0L) {
-        outB = u8(run.map + bit * 8L);
+      if (deleting == 0L) {
+        outB = map[(int)bit];
       }
       long crush = 0L;
-      if (u8(run.sqz + outB * 8L) == 1L && run.seen == 1L && run.last == outB) {
+      if (sqz[(int)outB] == 1L && *seen == 1L && *last == outB) {
         crush = 1L;
       }
       if (crush == 0L) {
-        memory::storeOctet(outB, run.out + *produced * 8L);
-        *produced = *produced + 1L;
-        run.seen = 1L;
-        run.last = outB;
+        produced[(int)*count] = outB;
+        *count = *count + 1L;
+        *seen = 1L;
+        *last = outB;
       }
     }
   }
 }
 
-/* 描述符 0 不关。一次最多读 4096，偏移从 0 累加。个数在 slot 320。 */
-deRfun pour(long home, Tr* run): long {
+deRfun pour(long home, array[long] map, array[long] sqz, long deleting): long {
   long offset = 0L;
   long reading = 1L;
+  long seen = 0L;
+  long last = 0L;
+  array[long] produced = new array[long](4096);
   while (reading == 1L) {
     if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
-      writeErr(home, "tr: read error\n");
+      err(home, "tr: read error\n");
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 0L) {
-      writeErr(home, "tr: read error\n");
+      err(home, "tr: read error\n");
       return 1L;
     }
     if (n == 0L) {
@@ -716,9 +691,16 @@ deRfun pour(long home, Tr* run): long {
       if (n > 4096L) {
         n = 4096L;
       }
-      long produced = 0L;
-      filter(run, obr::proc::bytes(home), n, &produced);
-      if (emitOut(home, run, produced) != 0L) {
+      array[long] input = new array[long]((int)n);
+      long index = 0L;
+      long base = obr::proc::bytes(home);
+      while (index < n) {
+        input[(int)index] = obr::oct::get(base + index * 8L);
+        index = index + 1L;
+      }
+      long count = 0L;
+      filter(map, sqz, deleting, &seen, &last, input, n, produced, &count);
+      if (emitOut(home, produced, count) != 0L) {
         return 1L;
       }
       offset = offset + n;
@@ -727,70 +709,71 @@ deRfun pour(long home, Tr* run): long {
   return 0L;
 }
 
-/* 四块 256 加上 4096 的输出。256 * 4 + 4096 = 5120 个八位组，乘 8 是位数。 */
-deRfun blockBits(): long {
-  return 40960L;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long index = 1L;
-  long count = argc(home);
+  int index = 1;
+  int count = length(args);
   long ended = 0L;
   long complement = 0L;
   long deleting = 0L;
   long squeezing = 0L;
+  long truncate = 0L;
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
+    string item = "";
+    try {
+      item = obr::args::at(args, (long)index)?;
+    } catch (fail missed) {
+      err(home, "tr: invalid option\n");
+      return halt(home, 1L);
+    }
+    if (item == "--") {
+      index = index + 1;
       ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      while (cursor < len) {
-        /* 99 是 c，67 是 C，100 是 d，115 是 s。 */
-        long bit = u8(at + cursor * 8L);
-        if (bit == 99L || bit == 67L) {
-          complement = 1L;
-        } else if (bit == 100L) {
-          deleting = 1L;
-        } else if (bit == 115L) {
-          squeezing = 1L;
-        } else {
-          writeErr(home, "tr: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
+    } else if (length(item) >= 2 && item[0] == '-') {
+      if (item == "-h" || item == "--help") {
+        obr::print::text(home, usage());
+        return halt(home, 0L);
       }
-      index = index + 1L;
+      if (item == "-c" || item == "-C" || item == "--complement") {
+        complement = 1L;
+      } else if (item == "-d" || item == "--delete") {
+        deleting = 1L;
+      } else if (item == "-s" || item == "--squeeze-repeats") {
+        squeezing = 1L;
+      } else if (item == "-t" || item == "--truncate-set1") {
+        truncate = 1L;
+      } else {
+        err(home, "tr: invalid option\n");
+        return halt(home, 1L);
+      }
+      index = index + 1;
     } else {
       ended = 1L;
     }
   }
-  long remain = count - index;
-  if (remain < 1L) {
-    writeErr(home, "tr: missing operand\n");
-    return finish(home, 1L);
+  int remain = count - index;
+  if (remain < 1) {
+    err(home, "tr: missing operand\n");
+    return halt(home, 1L);
   }
   if (deleting == 1L && squeezing == 0L) {
-    if (remain > 1L) {
-      writeErr(home, "tr: too many arguments\n");
-      return finish(home, 1L);
+    if (remain > 1) {
+      err(home, "tr: too many arguments\n");
+      return halt(home, 1L);
     }
   } else if (deleting == 0L && squeezing == 1L) {
-    if (remain > 2L) {
-      writeErr(home, "tr: too many arguments\n");
-      return finish(home, 1L);
+    if (remain > 2) {
+      err(home, "tr: too many arguments\n");
+      return halt(home, 1L);
     }
   } else {
-    if (remain < 2L) {
-      writeErr(home, "tr: missing operand\n");
-      return finish(home, 1L);
+    if (remain < 2) {
+      err(home, "tr: missing operand\n");
+      return halt(home, 1L);
     }
-    if (remain > 2L) {
-      writeErr(home, "tr: too many arguments\n");
-      return finish(home, 1L);
+    if (remain > 2) {
+      err(home, "tr: too many arguments\n");
+      return halt(home, 1L);
     }
   }
   long has2 = 0L;
@@ -798,42 +781,48 @@ deRfun main(): int {
     has2 = 1L;
   } else if (deleting == 0L && squeezing == 0L) {
     has2 = 1L;
-  } else if (squeezing == 1L && remain == 2L) {
+  } else if (squeezing == 1L && remain == 2) {
     has2 = 1L;
   }
-  long base = obr::proc::alloc(home, blockBits());
-  long seq1 = base;
-  long seq2 = base + 2048L;
-  long map = base + 4096L;
-  long sqz = base + 6144L;
-  long out = base + 8192L;
+  array[long] seq1 = new array[long](256);
+  array[long] seq2 = new array[long](256);
+  array[long] map = new array[long](256);
+  array[long] sqz = new array[long](256);
+  string left = "";
+  try {
+    left = obr::args::at(args, (long)index)?;
+  } catch (fail missed) {
+    err(home, "tr: missing operand\n");
+    return halt(home, 1L);
+  }
   long len1 = 0L;
-  long err = expandString(argPtr(home, index), argLen(home, index), seq1, &len1, 1L, 0L);
-  if (err != 0L) {
-    return failCode(home, err);
+  long bad = expandString(left, seq1, &len1, 1L, 0L);
+  if (bad != 0L) {
+    return failCode(home, bad);
   }
   if (complement == 1L) {
-    complementSet(seq1, &len1, sqz);
+    complementSet(seq1, &len1);
   }
   long len2 = 0L;
   if (has2 == 1L) {
-    err = expandString(argPtr(home, index + 1L), argLen(home, index + 1L), seq2, &len2, 2L, len1);
-    if (err != 0L) {
-      return failCode(home, err);
+    string right = "";
+    try {
+      right = obr::args::at(args, (long)index + 1L)?;
+    } catch (fail missed) {
+      err(home, "tr: missing operand\n");
+      return halt(home, 1L);
+    }
+    bad = expandString(right, seq2, &len2, 2L, len1);
+    if (bad != 0L) {
+      return failCode(home, bad);
     }
   }
-  initTables(map, sqz);
-  Tr run;
-  run.deleting = deleting;
-  run.drop255 = 0L;
-  run.seen = 0L;
-  run.last = 0L;
-  run.place = 0L;
-  run.map = map;
-  run.sqz = sqz;
-  run.out = out;
+  if (truncate == 1L && deleting == 0L && len1 > len2) {
+    len1 = len2;
+  }
+  initMap(map, sqz);
   if (deleting == 1L) {
-    markDelete(&run, seq1, len1);
+    markDelete(map, seq1, len1);
   } else {
     applyMap(seq1, len1, seq2, len2, map);
   }
@@ -844,8 +833,8 @@ deRfun main(): int {
       markSqueeze(seq1, len1, sqz);
     }
   }
-  if (pour(home, &run) != 0L) {
-    return finish(home, 1L);
+  if (pour(home, map, sqz, deleting) != 0L) {
+    return halt(home, 1L);
   }
-  return finish(home, 0L);
+  return halt(home, 0L);
 }

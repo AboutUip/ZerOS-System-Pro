@@ -43,7 +43,7 @@ const includes = [
   path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
   path.join(repo, "Compiler/ObrCompiler/lib"),
 ];
-const proc = path.join(repo, "Compiler/ObrCompiler/lib/obr.proc.obr");
+const proc = path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr");
 const niclib = path.join(repo, "Driver/Nic/niclib.obr");
 const net = path.join(repo, "Driver/Nic/net.obr");
 const tcp = path.join(repo, "Driver/Nic/tcp.obr");

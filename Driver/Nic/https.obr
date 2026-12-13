@@ -1,0 +1,885 @@
+/* 把 https://主机/路径 交给已经有的 TCP 和这份 TLS。
+   先 net::load，线没有地址时再走无线站点和 DHCP，名字交给 dns::resolve。
+   请求由 http::encodeRequest 起头，再写上 keyName/keyValue，以及 header 事先排好的头。
+   不在这里保存密钥，也不解析证书链，也不为某一个主机写死 User-Agent。
+   read 按块交出已经解开的正文。对端还没关，或这次再等会超时，也不把这些字节丢掉。
+   窗口地址都是位地址。 */
+import https;
+import tls;
+import tcp;
+import http;
+import net;
+import dns;
+import wifi;
+import dhcp;
+import memory;
+
+const long Meta = 2490624L;
+const long StoreAt = 32768L;
+/* 响应明文放在 HttpAt 前部。16384 之后给一次 recv 和解码时的挪动，不碰到 45056 处的 TLS 明文。 */
+const long ScratchOff = 16384L;
+const long RawMax = 12288L;
+/* 排队的请求头。在 StatusAt 之后、tls 状态之前，握手改不到这里。 */
+const long ExtraAt = 860160L;
+const long ExtraMax = 1024L;
+/* request 把多次 read 的正文先接在这里，再抄回 BodyAt。躲开正文区和 tls 区。 */
+const long GatherAt = 3211264L;
+
+deRfun httpsPut(long base, long index, long value): void {
+  long octet = value % 256L;
+  if (octet < 0L) {
+    octet = octet + 256L;
+  }
+  memory::storeOctet(octet, base + index * 8L);
+}
+
+deRfun httpsGet(long base, long index): long {
+  long value = memory::loadOctet(base + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun httpsMeta(long home, long index, long value): void {
+  memory::store64(value, home + Meta + index * 64L);
+}
+
+deRfun httpsMetaGet(long home, long index): long {
+  return memory::load64(home + Meta + index * 64L);
+}
+
+deRfun httpsResult(long home, long code, long count): void {
+  memory::store64(code, home + https::StatusAt);
+  memory::store64(count, home + https::BodyLenAt);
+}
+
+deRfun httpsPrefix(long mask): long {
+  if (mask <= 0L) {
+    return 0L;
+  }
+  long bits = 0L;
+  long probe = 2147483648L;
+  while (bits < 32L) {
+    if ((mask / probe) % 2L == 0L) {
+      return bits;
+    }
+    bits = bits + 1L;
+    if (probe <= 1L) {
+      return bits;
+    }
+    probe = probe / 2L;
+  }
+  return bits;
+}
+
+deRfun httpsBring(long home): NetConfig {
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  /* 配置里已经有地址就用这份。wifi::station 会先把网卡配成 radio:link，
+     虚拟线路上这一步会离开当前的段，共享的 8766 也会被带进射频。 */
+  if (cfg.ok != 0L && cfg.ip != 0L) {
+    return cfg;
+  }
+  long mac = 0L;
+  long station = wifi::station(home + 262144L, &mac);
+  if (station != 0L) {
+    return cfg;
+  }
+  long ip = 0L;
+  long mask = 0L;
+  long gateway = 0L;
+  long leased = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  if (leased != 0L) {
+    ip = 0L;
+    mask = 0L;
+    gateway = 0L;
+    leased = dhcp::request(home, mac, 8000L, &ip, &mask, &gateway);
+  }
+  if (leased != 0L) {
+    return cfg;
+  }
+  cfg.ok = 1L;
+  cfg.mac = mac;
+  cfg.ip = ip;
+  cfg.prefix = httpsPrefix(mask);
+  cfg.gateway = gateway;
+  cfg.wire = net::WireRadio;
+  cfg.host = 0L;
+  cfg.port = 0L;
+  cfg.wireText = "";
+  return cfg;
+}
+
+deRfun httpsWrite(long base, long at, string text): long {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    long scalar = (long)text[index];
+    if (scalar < 0L || scalar > 255L) {
+      return -1L;
+    }
+    httpsPut(base, at, scalar);
+    at = at + 1L;
+    index = index + 1L;
+  }
+  return at;
+}
+
+deRfun httpsBlank(long base, long count): long {
+  long index = 0L;
+  while (index + 3L < count) {
+    if (httpsGet(base, index) == 13L && httpsGet(base, index + 1L) == 10L
+        && httpsGet(base, index + 2L) == 13L && httpsGet(base, index + 3L) == 10L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun httpsDecimal(long base, long count): long {
+  if (count < 1L) {
+    return -1L;
+  }
+  long value = 0L;
+  long index = 0L;
+  while (index < count) {
+    long scalar = httpsGet(base, index);
+    if (scalar < 48L || scalar > 57L) {
+      return -1L;
+    }
+    value = value * 10L + (scalar - 48L);
+    index = index + 1L;
+  }
+  return value;
+}
+
+deRfun httpsFold(long scalar): long {
+  if (scalar >= 65L && scalar <= 90L) {
+    return scalar + 32L;
+  }
+  return scalar;
+}
+
+deRfun httpsHas(long base, long count, string needle): long {
+  long nlen = (long)length(needle);
+  if (nlen < 1L || count < nlen) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index + nlen <= count) {
+    long matched = 1L;
+    long step = 0L;
+    while (step < nlen) {
+      if (httpsFold(httpsGet(base, index + step)) != httpsFold((long)needle[step])) {
+        matched = 0L;
+        step = nlen;
+      } else {
+        step = step + 1L;
+      }
+    }
+    if (matched == 1L) {
+      return 1L;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun httpsHex(long scalar): long {
+  if (scalar >= 48L && scalar <= 57L) {
+    return scalar - 48L;
+  }
+  if (scalar >= 97L && scalar <= 102L) {
+    return scalar - 87L;
+  }
+  if (scalar >= 65L && scalar <= 70L) {
+    return scalar - 55L;
+  }
+  return -1L;
+}
+
+/* 字段名。和 HTTP token 同一组字符，这样名字里带不进 CR、LF 或冒号。 */
+deRfun httpsToken(long ch): long {
+  if (ch >= 48L && ch <= 57L) {
+    return 1L;
+  }
+  if (ch >= 65L && ch <= 90L) {
+    return 1L;
+  }
+  if (ch >= 97L && ch <= 122L) {
+    return 1L;
+  }
+  if (ch == 33L || ch == 35L || ch == 36L || ch == 37L || ch == 38L || ch == 39L) {
+    return 1L;
+  }
+  if (ch == 42L || ch == 43L || ch == 45L || ch == 46L) {
+    return 1L;
+  }
+  if (ch == 94L || ch == 95L || ch == 96L || ch == 124L || ch == 126L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun httpsNameOk(string name): long {
+  long count = (long)length(name);
+  if (count < 1L || count > 64L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    if (httpsToken((long)name[index]) == 0L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 值只收可见 ASCII。CR、LF 会把一个头拆成两行，这里直接拒绝。 */
+deRfun httpsValueOk(string value): long {
+  long count = (long)length(value);
+  if (count > 1024L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    long ch = (long)value[index];
+    if (ch < 32L || ch > 126L) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+deRfun httpsStarts(string text, string prefix): long {
+  long n = (long)length(prefix);
+  if ((long)length(text) < n) {
+    return 0L;
+  }
+  if (n < 1L) {
+    return 1L;
+  }
+  if (text.sub(0L, n) == prefix) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun httpsLine(long base, long at, string text): long {
+  long next = httpsWrite(base, at, text);
+  if (next < 0L) {
+    return -1L;
+  }
+  httpsPut(base, next, 13L);
+  httpsPut(base, next + 1L, 10L);
+  return next + 2L;
+}
+
+/* 流状态清掉，排队的头留着。8 号字是排队长度，超出 ExtraMax 就当成没有。 */
+deRfun httpsArm(long home): void {
+  long extra = httpsMetaGet(home, 8L);
+  if (extra < 0L || extra > ExtraMax) {
+    extra = 0L;
+  }
+  httpsMeta(home, 0L, 0L);
+  httpsMeta(home, 1L, 0L);
+  httpsMeta(home, 2L, -1L);
+  httpsMeta(home, 3L, 0L);
+  httpsMeta(home, 4L, 0L);
+  httpsMeta(home, 5L, 0L);
+  httpsMeta(home, 6L, 0L);
+  httpsMeta(home, 7L, 0L);
+  httpsMeta(home, 8L, extra);
+  httpsMeta(home, 9L, 0L);
+  httpsMeta(home, 10L, 0L);
+  httpsMeta(home, 11L, 0L);
+  httpsMeta(home, 12L, 0L);
+  httpsMeta(home, 13L, 0L);
+}
+
+/* 把 raw 前 drop 个八位组丢掉。scratch 在 16384，raw 不超过 12288，两段不叠。 */
+deRfun httpsShift(long base, long count, long drop): long {
+  if (drop <= 0L) {
+    return count;
+  }
+  if (drop >= count) {
+    return 0L;
+  }
+  long rest = count - drop;
+  long scratch = base + ScratchOff * 8L;
+  memory::move(scratch, base + drop * 8L, rest);
+  memory::move(base, scratch, rest);
+  return rest;
+}
+
+/* 从 raw 里抽出已经到齐的分块。半块留在 raw，下一笔再接。
+   11 号字是当前块还欠的正文字节。12 号字为 1 时，先吃掉块尾的 CR LF。
+   块大小 0 表示正文结束，后面的 trailer 不再当成正文。 */
+deRfun httpsTakeChunk(long home): void {
+  long raw = home + tls::HttpAt;
+  long count = httpsMetaGet(home, 9L);
+  long dest = raw + StoreAt * 8L;
+  long unread = httpsMetaGet(home, 4L);
+  long left = httpsMetaGet(home, 11L);
+  long skip = httpsMetaGet(home, 12L);
+  long pos = 0L;
+  long guard = 0L;
+  while (guard < 64L && unread < 8192L && pos < count) {
+    guard = guard + 1L;
+    if (skip == 1L) {
+      if (pos >= count) {
+        guard = 64L;
+      } else {
+        long ch = httpsGet(raw, pos);
+        if (ch == 13L && pos + 1L >= count) {
+          guard = 64L;
+        } else {
+          if (ch == 13L) {
+            pos = pos + 1L;
+            if (httpsGet(raw, pos) == 10L) {
+              pos = pos + 1L;
+            }
+          } else {
+            pos = pos + 1L;
+          }
+          skip = 0L;
+        }
+      }
+    } else if (left > 0L) {
+      long room = 8192L - unread;
+      long have = count - pos;
+      long take = left;
+      if (take > have) {
+        take = have;
+      }
+      if (take > room) {
+        take = room;
+      }
+      if (take <= 0L) {
+        guard = 64L;
+      } else {
+        memory::move(dest + unread * 8L, raw + pos * 8L, take);
+        unread = unread + take;
+        pos = pos + take;
+        left = left - take;
+        if (left == 0L) {
+          skip = 1L;
+        }
+      }
+    } else {
+      long scan = pos;
+      long size = 0L;
+      long saw = 0L;
+      long digits = 0L;
+      long scanning = 1L;
+      while (scan < count && scanning == 1L) {
+        long dig = httpsHex(httpsGet(raw, scan));
+        if (dig < 0L) {
+          scanning = 0L;
+        } else if (digits >= 6L) {
+          httpsMeta(home, 4L, unread);
+          httpsMeta(home, 7L, 2L);
+          httpsMeta(home, 9L, 0L);
+          httpsMeta(home, 11L, 0L);
+          httpsMeta(home, 12L, 0L);
+          return;
+        } else {
+          size = size * 16L + dig;
+          saw = 1L;
+          digits = digits + 1L;
+          scan = scan + 1L;
+        }
+      }
+      if (saw == 0L) {
+        guard = 64L;
+      } else {
+        long lineEnd = -1L;
+        long look = scan;
+        while (look < count && lineEnd < 0L) {
+          if (httpsGet(raw, look) == 10L) {
+            lineEnd = look;
+          }
+          look = look + 1L;
+        }
+        if (lineEnd < 0L) {
+          guard = 64L;
+        } else if (size == 0L) {
+          httpsMeta(home, 4L, unread);
+          httpsMeta(home, 7L, 2L);
+          httpsMeta(home, 9L, 0L);
+          httpsMeta(home, 11L, 0L);
+          httpsMeta(home, 12L, 0L);
+          return;
+        } else {
+          pos = lineEnd + 1L;
+          left = size;
+        }
+      }
+    }
+  }
+  httpsMeta(home, 4L, unread);
+  httpsMeta(home, 11L, left);
+  httpsMeta(home, 12L, skip);
+  httpsMeta(home, 9L, httpsShift(raw, count, pos));
+}
+
+/* 把 raw 里已经能交的正文挪进 store。分块走 httpsTakeChunk。
+   没有 Content-Length 时，来多少先交多少，不等对端关闭。
+   有长度时只交到那个长度，多出来的字节丢掉。 */
+deRfun httpsTake(long home): void {
+  long mode = httpsMetaGet(home, 1L);
+  if (mode == 2L) {
+    httpsTakeChunk(home);
+    return;
+  }
+  long raw = home + tls::HttpAt;
+  long count = httpsMetaGet(home, 9L);
+  long unread = httpsMetaGet(home, 4L);
+  long room = 8192L - unread;
+  if (room <= 0L || count <= 0L) {
+    if (mode == 1L) {
+      long need = httpsMetaGet(home, 2L);
+      if (need >= 0L && httpsMetaGet(home, 10L) >= need) {
+        httpsMeta(home, 7L, 2L);
+        httpsMeta(home, 9L, 0L);
+      }
+    }
+    return;
+  }
+  long take = count;
+  long accepted = httpsMetaGet(home, 10L);
+  if (mode == 1L) {
+    long need = httpsMetaGet(home, 2L);
+    long left = need - accepted;
+    if (left <= 0L) {
+      httpsMeta(home, 7L, 2L);
+      httpsMeta(home, 9L, 0L);
+      return;
+    }
+    if (take > left) {
+      take = left;
+    }
+  }
+  if (take > room) {
+    take = room;
+  }
+  if (take > 0L) {
+    memory::move(raw + StoreAt * 8L + unread * 8L, raw, take);
+    unread = unread + take;
+    httpsMeta(home, 4L, unread);
+    if (mode == 1L) {
+      accepted = accepted + take;
+      httpsMeta(home, 10L, accepted);
+    }
+    httpsMeta(home, 9L, httpsShift(raw, count, take));
+  }
+  if (mode == 1L && httpsMetaGet(home, 10L) >= httpsMetaGet(home, 2L)) {
+    httpsMeta(home, 7L, 2L);
+    httpsMeta(home, 9L, 0L);
+  }
+}
+
+deRfun httpsGive(long home): long {
+  long unread = httpsMetaGet(home, 4L);
+  long take = unread;
+  if (take > 8192L) {
+    take = 8192L;
+  }
+  if (take <= 0L) {
+    return 0L;
+  }
+  long store = home + tls::HttpAt + StoreAt * 8L;
+  memory::move(home + https::BodyAt, store, take);
+  httpsMeta(home, 4L, 0L);
+  memory::store64(take, home + https::BodyLenAt);
+  return take;
+}
+
+/* 先消化 raw 里已经有的字节。有正文且不是还没凑满的 Content-Length，就不再 recv。
+   这样 SSE 解出一块就能交回去，不必把超时睡满。超时发生时，调用方仍能把已解开的字节交走。 */
+deRfun httpsFill(long home, long conn, long timeoutMs): long {
+  httpsTake(home);
+  long mode = httpsMetaGet(home, 1L);
+  long phase = httpsMetaGet(home, 7L);
+  long unread = httpsMetaGet(home, 4L);
+  long accepted = httpsMetaGet(home, 10L);
+  long need = httpsMetaGet(home, 2L);
+  if (phase == 2L || unread >= 8192L) {
+    return 0L;
+  }
+  if (unread > 0L && mode != 1L) {
+    return 0L;
+  }
+  if (unread > 0L && mode == 1L && need >= 0L && accepted >= need) {
+    return 0L;
+  }
+  long rawLen = httpsMetaGet(home, 9L);
+  if (rawLen + 4096L > RawMax) {
+    if (unread > 0L) {
+      return 0L;
+    }
+    return tls::FailRecord;
+  }
+  long scratch = home + tls::HttpAt + ScratchOff * 8L;
+  long n = tls::recv(home, conn, scratch, 4096L, timeoutMs);
+  if (n < 0L) {
+    return n;
+  }
+  if (n == 0L) {
+    httpsMeta(home, 7L, 2L);
+    httpsTake(home);
+    return 0L;
+  }
+  long raw = home + tls::HttpAt;
+  memory::move(raw + rawLen * 8L, scratch, n);
+  httpsMeta(home, 9L, rawLen + n);
+  httpsTake(home);
+  return 0L;
+}
+
+/* 只读到响应头结束。头后面已经到达的正文留在 raw，交给 read，不等对端关闭。 */
+deRfun httpsHeaders(long home, long conn, long timeoutMs): long {
+  long raw = home + tls::HttpAt;
+  long got = 0L;
+  long blank = -1L;
+  long spins = 0L;
+  while (spins < 8L && blank < 0L && got < RawMax) {
+    spins = spins + 1L;
+    long room = RawMax - got;
+    if (room > 4096L) {
+      room = 4096L;
+    }
+    long scratch = raw + ScratchOff * 8L;
+    long n = tls::recv(home, conn, scratch, room, timeoutMs);
+    if (n < 0L) {
+      return n;
+    }
+    if (n == 0L) {
+      return tls::FailRecord;
+    }
+    memory::move(raw + got * 8L, scratch, n);
+    got = got + n;
+    blank = httpsBlank(raw, got);
+  }
+  if (blank < 0L) {
+    return tls::FailRecord;
+  }
+  long header = blank + 4L;
+  long status = 0L;
+  if (http::parseStatus(raw, header, &status) != 0L) {
+    return tls::FailRecord;
+  }
+  httpsMeta(home, 0L, status);
+  long addr = 0L;
+  long len = 0L;
+  long hit = http::headerValue(raw, header, "Content-Length", &addr, &len);
+  if (hit == 0L) {
+    long need = httpsDecimal(addr, len);
+    if (need < 0L) {
+      return tls::FailRecord;
+    }
+    httpsMeta(home, 1L, 1L);
+    httpsMeta(home, 2L, need);
+  } else {
+    hit = http::headerValue(raw, header, "Transfer-Encoding", &addr, &len);
+    if (hit == 0L && httpsHas(addr, len, "chunked") == 1L) {
+      httpsMeta(home, 1L, 2L);
+      httpsMeta(home, 2L, -1L);
+    } else {
+      httpsMeta(home, 1L, 0L);
+      httpsMeta(home, 2L, -1L);
+    }
+  }
+  long body = got - header;
+  if (body < 0L) {
+    body = 0L;
+  }
+  if (body > 0L) {
+    long scratch = raw + ScratchOff * 8L;
+    memory::move(scratch, raw + header * 8L, body);
+    memory::move(raw, scratch, body);
+  }
+  httpsMeta(home, 9L, body);
+  httpsMeta(home, 11L, 0L);
+  httpsMeta(home, 12L, 0L);
+  if (httpsMetaGet(home, 1L) == 1L && httpsMetaGet(home, 2L) == 0L) {
+    httpsMeta(home, 7L, 2L);
+    httpsMeta(home, 9L, 0L);
+  } else {
+    httpsMeta(home, 7L, 1L);
+  }
+  return 0L;
+}
+
+deRfun httpsSend(long home, long conn, string method, string path, string host, string keyName, string keyValue, long body, long bodyLen): long {
+  long wrote = http::encodeRequest(home, method, path, host, body, bodyLen);
+  if (wrote < 0L) {
+    return wrote;
+  }
+  long src = home + http::RequestAt;
+  long blank = httpsBlank(src, wrote);
+  if (blank < 0L) {
+    return tls::FailRecord;
+  }
+  long dest = home + tls::HttpAt;
+  memory::move(dest, src, blank + 2L);
+  long at = blank + 2L;
+  if (bodyLen > 0L) {
+    at = httpsLine(dest, at, "Content-Type: application/json");
+    if (at < 0L) {
+      return tls::FailArg;
+    }
+  }
+  /* 这一对按调用方给的名字写进请求。Authorization 仍带 Bearer，其它名字原样，API-KEY 以后走这里。 */
+  if ((long)length(keyName) > 0L) {
+    if (httpsNameOk(keyName) == 0L || httpsValueOk(keyValue) == 0L) {
+      return tls::FailArg;
+    }
+    string line = keyName + ": " + keyValue;
+    if (keyName == "Authorization" && httpsStarts(keyValue, "Bearer ") == 0L) {
+      line = "Authorization: Bearer " + keyValue;
+    }
+    at = httpsLine(dest, at, line);
+    if (at < 0L) {
+      return tls::FailArg;
+    }
+  }
+  long extraLen = httpsMetaGet(home, 8L);
+  if (extraLen < 0L || extraLen > ExtraMax) {
+    extraLen = 0L;
+  }
+  if (extraLen > 0L) {
+    memory::move(dest + at * 8L, home + ExtraAt, extraLen);
+    at = at + extraLen;
+  }
+  httpsMeta(home, 8L, 0L);
+  long tail = wrote - (blank + 2L);
+  if (tail > 0L) {
+    memory::move(dest + at * 8L, src + (blank + 2L) * 8L, tail);
+    at = at + tail;
+  }
+  /* TCP 随后会占用 RequestAt，所以短请求另外留一份在 GatherAt。13 号字是这份的长度。 */
+  if (at > 0L && at <= 1024L) {
+    memory::move(home + GatherAt, dest, at);
+    httpsMeta(home, 13L, at);
+  }
+  if (at > 0L && at <= 4096L) {
+    memory::move(home + http::RequestAt, dest, at);
+  }
+  return tls::send(home, conn, dest, at);
+}
+
+deRfun https::header(long home, string name, string value): long {
+  if (home <= 0L || httpsNameOk(name) == 0L || httpsValueOk(value) == 0L) {
+    return tls::FailArg;
+  }
+  long have = httpsMetaGet(home, 8L);
+  if (have < 0L || have > ExtraMax) {
+    have = 0L;
+  }
+  long add = (long)length(name) + 2L + (long)length(value) + 2L;
+  if (have + add > ExtraMax) {
+    return tls::FailArg;
+  }
+  long at = httpsLine(home + ExtraAt, have, name + ": " + value);
+  if (at < 0L) {
+    return tls::FailArg;
+  }
+  httpsMeta(home, 8L, have + add);
+  return 0L;
+}
+
+deRfun https::open(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs): long {
+  if (home <= 0L || timeoutMs < 0L || bodyLen < 0L) {
+    return tls::FailArg;
+  }
+  if (bodyLen > 0L && body <= 0L) {
+    return tls::FailArg;
+  }
+  /* 先保住排队的头，再清掉上一次连接留下的正文状态。 */
+  httpsArm(home);
+  long total = (long)length(url);
+  if (total < 9L || url.sub(0L, 8L) != "https://") {
+    return tls::FailArg;
+  }
+  long mark = 8L;
+  while (mark < total) {
+    long scalar = (long)url[mark];
+    if (scalar == 47L) {
+      mark = total;
+    } else {
+      if (scalar < 33L || scalar > 126L || scalar == 58L || scalar == 64L || scalar == 63L) {
+        return tls::FailArg;
+      }
+      mark = mark + 1L;
+    }
+  }
+  long hostLen = 0L;
+  long cursor = 8L;
+  while (cursor < total && (long)url[cursor] != 47L) {
+    hostLen = hostLen + 1L;
+    cursor = cursor + 1L;
+  }
+  if (hostLen < 1L) {
+    return tls::FailArg;
+  }
+  memory::store64(30L, home + tls::StageAt);
+  string host = url.sub(8L, hostLen);
+  string path = "/";
+  if (cursor < total) {
+    path = url.sub(cursor, total - cursor);
+  }
+  NetConfig cfg = httpsBring(home);
+  memory::store64(31L, home + tls::StageAt);
+  if (cfg.ok == 0L) {
+    return tls::FailArg;
+  }
+  /* 先按配置切到虚拟段，再问域名。否则 ARP 还留在默认段，对端在另一段上看不见。 */
+  long ready = net::ready(home, cfg);
+  if (ready != net::StatusOk) {
+    return 0L - ready;
+  }
+  long ip = 0L;
+  long found = dns::resolve(home, cfg, host, timeoutMs, &ip);
+  memory::store64(32L, home + tls::StageAt);
+  if (found < 1L) {
+    if (found < 0L) {
+      return found;
+    }
+    return -4L;
+  }
+  memory::store64(33L, home + tls::StageAt);
+  tls::prepare(home);
+  memory::store64(34L, home + tls::StageAt);
+  long conn = tcp::connect(home, cfg, ip, 443L, timeoutMs);
+  if (conn < 0L) {
+    return conn;
+  }
+  long shook = tls::handshake(home, conn, host, timeoutMs);
+  if (shook != 0L) {
+    tcp::close(home, conn);
+    return shook;
+  }
+  long sent = httpsSend(home, conn, method, path, host, keyName, keyValue, body, bodyLen);
+  if (sent != 0L) {
+    tcp::close(home, conn);
+    return sent;
+  }
+  long collected = httpsHeaders(home, conn, timeoutMs);
+  if (collected != 0L) {
+    tcp::close(home, conn);
+    return collected;
+  }
+  httpsMeta(home, 6L, conn + 1L);
+  httpsResult(home, httpsMetaGet(home, 0L), 0L);
+  return conn;
+}
+
+deRfun https::read(long home, long conn, long timeoutMs): long {
+  if (home <= 0L || conn < 0L || timeoutMs < 0L) {
+    return tls::FailArg;
+  }
+  if (httpsMetaGet(home, 6L) != conn + 1L) {
+    return tls::FailArg;
+  }
+  /* 有已解开的字节就先交。Content-Length 还没凑满时继续 recv，超时则把已有的交回去。
+     没有长度的流，包括 SSE，解出一块就返回，不等对端关闭。 */
+  long guard = 0L;
+  while (guard < 8L) {
+    guard = guard + 1L;
+    long unread = httpsMetaGet(home, 4L);
+    long mode = httpsMetaGet(home, 1L);
+    long phase = httpsMetaGet(home, 7L);
+    long accepted = httpsMetaGet(home, 10L);
+    long need = httpsMetaGet(home, 2L);
+    long done = 0L;
+    if (phase == 2L) {
+      done = 1L;
+    }
+    if (mode == 1L && need >= 0L && accepted >= need) {
+      done = 1L;
+    }
+    if (unread > 0L && (done == 1L || mode != 1L)) {
+      return httpsGive(home);
+    }
+    if (unread == 0L && done == 1L) {
+      return 0L;
+    }
+    long code = httpsFill(home, conn, timeoutMs);
+    if (code < 0L) {
+      if (httpsMetaGet(home, 4L) > 0L) {
+        return httpsGive(home);
+      }
+      return code;
+    }
+  }
+  if (httpsMetaGet(home, 4L) > 0L) {
+    return httpsGive(home);
+  }
+  if (httpsMetaGet(home, 7L) == 2L) {
+    return 0L;
+  }
+  return -4L;
+}
+
+deRfun https::close(long home, long conn): long {
+  if (home <= 0L || conn < 0L) {
+    return tls::FailArg;
+  }
+  tls::shutdown(home, conn);
+  long code = tcp::close(home, conn);
+  if (httpsMetaGet(home, 6L) == conn + 1L) {
+    httpsMeta(home, 6L, 0L);
+  }
+  return code;
+}
+
+deRfun https::request(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs): long {
+  httpsResult(home, 0L, 0L);
+  long conn = https::open(home, method, url, keyName, keyValue, body, bodyLen, timeoutMs);
+  if (conn < 0L) {
+    httpsResult(home, conn, 0L);
+    return conn;
+  }
+  /* read 按块交。有长度的正文可能拆在多块里，这里接到结束或 8192。
+     超时前已经拿到的字节留下，不因为最后一次 -4 整段丢掉。 */
+  long total = 0L;
+  long spins = 0L;
+  while (spins < 32L && total < 8192L) {
+    spins = spins + 1L;
+    long count = https::read(home, conn, timeoutMs);
+    if (count == 0L) {
+      spins = 32L;
+    } else if (count < 0L) {
+      https::close(home, conn);
+      if (count == -4L && total > 0L) {
+        memory::move(home + https::BodyAt, home + GatherAt, total);
+        long status = httpsMetaGet(home, 0L);
+        httpsResult(home, status, total);
+        return status;
+      }
+      httpsResult(home, count, 0L);
+      return count;
+    } else {
+      long room = 8192L - total;
+      long take = count;
+      if (take > room) {
+        take = room;
+      }
+      if (take > 0L) {
+        memory::move(home + GatherAt + total * 8L, home + https::BodyAt, take);
+        total = total + take;
+      }
+    }
+  }
+  https::close(home, conn);
+  if (total > 0L) {
+    memory::move(home + https::BodyAt, home + GatherAt, total);
+  }
+  long status = httpsMetaGet(home, 0L);
+  httpsResult(home, status, total);
+  return status;
+}

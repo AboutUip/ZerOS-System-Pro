@@ -1,216 +1,518 @@
-/* POSIX.1-2017 batch（utilities/batch.html）选定子集。队列：/var/spool/at/。
-   形式：batch [-f file] [-m] [-q letter] [-X] [--]
-   从描述符 0（或 -f file）读命令入队（时间串恒 batch：由 runner 择机执行），
-   请求行 job N at batch 写标准输出。选项 -m 通知登记、-q letter 队列字母登记。
-   平台扩展 -X：手动 runner，把队列里全部未执行作业交 /os/sh 执行并置 done
-   （与 at 同款；无守护进程，不自动到期判定，如实注明）。
-   诊断英文 ASCII，描述符 2，前缀 batch:。结束用服务 28。 */
+/* batch：把命令排进 /var/spool/at，或手动处理这一队列。
+   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   旗标一项一个，不把短旗标粘在一起，不认 --name=value。值是下一项。
+   单独一项 -- 之后都是操作数。操作数仍然拒绝。
+   接受：-f file，-m，-q letter，-l，-r job，-v，-X，-h，--help。
+   -f 从文件读命令，否则读标准输入。-q 的队列字母写进作业头，缺省是 b。
+   -m 只写下 mail: 1。-v 多写一行队列路径。-l 列出 job.*。-r 删掉 job.N。
+   -X 优先：把每个作业在空行之后的正文交给 /bin/sh，然后删掉作业。
+   其次是 -r，然后是 -l，都没有才入队。
+   库做不到、这里不假装的：没有邮寄，-m 不会发信。
+   obr.proc.run 只按路径和参数启动，不能把正文接到子进程标准输入，也不能换一套环境。
+   没有按系统负载自动到期的守护进程，也没有 at.allow、at.deny 和 -t 时间串。
+   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
+import obr.fs.fd;
+import obr.fs.file;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.proc.run;
+import obr.sys.print;
+import obr.text.find;
+import obr.text.lead;
+import obr.text.num;
+import obr.text.text;
 
-deRfun main(): int {
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(): void {
   long home = obr::proc::home();
-  long dir = obr::proc::alloc(home, 8192L);
-  long dirLen = putText(dir, 0L, "/var/spool/at");
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long runner = 0L;
-  long fileAt = 0L;
-  long fileLen = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 88L && len == 2L) {
-        runner = 1L;
-      } else if (o == 102L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "batch: option requires an argument\n");
-          return finish(home, 1L);
-        }
-        fileAt = argPtr(home, index);
-        fileLen = argLen(home, index);
-      } else if ((o == 109L || o == 113L) && len == 2L) {
-        if (o == 113L) {
-          index = index + 1L;
-          if (index >= count || argLen(home, index) != 1L) {
-            writeErr(home, "batch: invalid queue\n");
-            return finish(home, 1L);
-          }
-        }
-      } else {
-        writeErr(home, "batch: invalid option\n");
-        return finish(home, 1L);
+  obr::print::text(home, "usage: batch [-f file] [-m] [-q letter] [-l] [-r job] [-v] [-X] [-h] [--help] [--]\n");
+  obr::print::flush(home);
+}
+
+deRfun isFlag(string item): long {
+  if (length(item) < 2) {
+    return 0L;
+  }
+  if (item[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun say(string text): long {
+  long home = obr::proc::home();
+  if (obr::print::text(home, text) != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun makeDir(string path): void {
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return;
+  }
+  obr::proc::mkdir(home);
+}
+
+deRfun dropPath(string path): long {
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1L;
+  }
+  if (obr::proc::unlink(home) != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun dirName(long home): string {
+  long nlen = obr::proc::slot(home, 256L);
+  if (nlen < 1L) {
+    return "";
+  }
+  long ok = 0L;
+  string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
+  if (ok != 1L) {
+    return "";
+  }
+  return name;
+}
+
+deRfun join(string left, string right): string {
+  return left + right;
+}
+
+deRfun under(string name): string {
+  return join("/var/spool/at/", name);
+}
+
+deRfun jobLine(string rest): string {
+  return join(join("job ", rest), " at batch\n");
+}
+
+deRfun pageOf(string queue, string mailText, string body): string {
+  return join(join(join(join("time: batch\nqueue: ", queue), "\nmail: "), mailText), join("\n\n", body));
+}
+
+deRfun jobRest(string name): string {
+  try {
+    return obr::lead::rest(name, "job.");
+  } catch (fail missing) {
+    return "";
+  }
+}
+
+deRfun bodyOf(string text): string {
+  try {
+    long at = obr::find::at(text, "\n\n");
+    int start = (int)(at + 2L);
+    int n = length(text);
+    if (start < 0 || start > n) {
+      return text;
+    }
+    return text.sub(start, n - start);
+  } catch (fail missing) {
+    return text;
+  }
+}
+
+deRfun readStdin(): string {
+  string all = "";
+  while (1L == 1L) {
+    try {
+      string chunk = obr::fd::read(0L, 4096L);
+      if (length(chunk) == 0) {
+        break;
       }
-    } else {
-      writeErr(home, "batch: too many operands\n");
-      return finish(home, 1L);
+      all = join(all, chunk);
+    } catch (fail ended) {
+      break;
+    }
+  }
+  return all;
+}
+
+deRfun leadingNumber(string text): long {
+  string digits = "";
+  int n = length(text);
+  int index = 0;
+  while (index < n) {
+    long c = (long)text[index];
+    if (c < 48L || c > 57L) {
+      break;
+    }
+    digits = digits + (char)c;
+    index = index + 1;
+  }
+  if (length(digits) == 0) {
+    return 1L;
+  }
+  try {
+    long value = obr::num::parse(digits);
+    if (value < 1L || value >= 1000000L) {
+      return 1L;
+    }
+    return value;
+  } catch (fail bad) {
+    return 1L;
+  }
+}
+
+deRfun spoolOpen(long home): long {
+  if (obr::text::put(obr::proc::path(home), "/var/spool/at") != 0L) {
+    return 1L;
+  }
+  if (obr::proc::stat(home) != 0L) {
+    return 1L;
+  }
+  if (obr::text::put(obr::proc::path(home), "/var/spool/at") != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun listJobs(): int {
+  long home = obr::proc::home();
+  if (spoolOpen(home) != 0L) {
+    err("batch: cannot list jobs\n");
+    return stop(1L);
+  }
+  long index = 0L;
+  while (index < 256L) {
+    if (obr::proc::readdir(home, index, 512L) != 0L) {
+      break;
+    }
+    string name = dirName(home);
+    string rest = jobRest(name);
+    if (length(rest) > 0) {
+      if (say(jobLine(rest)) != 0L) {
+        err("batch: write error\n");
+        return stop(1L);
+      }
     }
     index = index + 1L;
   }
-  if (runner == 1L) {
-    /* 复用 at 的队列：逐条执行并置 done（简化：读 job.N 执行后删）。 */
-    plant(home, dir, dirLen);
-    long d = 0L;
-    while (d < 256L) {
-      if (obr::proc::readdir(home, d, 512L) != 0L) {
-        break;
-      }
-      long nlen = obr::proc::slot(home, 256L);
-      if (nlen < 1L) {
-        break;
-      }
-      long nameAt = obr::proc::bytes(home);
-      if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
-        long path = obr::proc::alloc(home, 8192L * 8L);
-        obr::oct::copy(dir, path, dirLen);
-        memory::storeOctet(47L, path + dirLen * 8L);
-        obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
-        plant(home, path, dirLen + 1L + nlen);
-        if (obr::proc::open(home, 0L) == 0L) {
-          long fd = obr::proc::slot(home, 192L);
-          long text = obr::proc::alloc(home, 65536L * 8L);
-          long total = 0L;
-          while (total < 65536L) {
-            if (obr::proc::read(home, fd, total, 4096L) != 0L) {
-              break;
-            }
-            long got = obr::proc::slot(home, 320L);
-            if (got <= 0L) {
-              break;
-            }
-            if (got > 4096L) {
-              got = 4096L;
-            }
-            obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
-            total = total + got;
-            if (got < 4096L) {
-              break;
-            }
-          }
-          obr::proc::close(home, fd);
-          long body = 0L;
-          while (body + 1L < total) {
-            if (byteAt(text + body * 8L) == 10L && byteAt(text + (body + 1L) * 8L) == 10L) {
-              body = body + 2L;
-              break;
-            }
-            body = body + 1L;
-          }
-          shellRun(home, text + body * 8L, total - body);
-          plant(home, path, dirLen + 1L + nlen);
-          obr::proc::unlink(home);
-        }
-      }
-      d = d + 1L;
-    }
-    return finish(home, 0L);
+  return stop(0L);
+}
+
+deRfun runOne(string name, string rest): int {
+  string path = under(name);
+  string text = "";
+  long opened = 0L;
+  try {
+    text = obr::file::read(path);
+    opened = 1L;
+  } catch (fail missing) {
+    opened = 0L;
   }
-  /* 入队（与 at 同布局，时间串恒 batch）。 */
-  putText(dir + 4096L, 0L, "/var");
-  plant(home, dir + 4096L, 4L);
-  obr::proc::mkdir(home);
-  putText(dir + 4096L, 0L, "/var/spool");
-  plant(home, dir + 4096L, 10L);
-  obr::proc::mkdir(home);
-  plant(home, dir, dirLen);
-  obr::proc::mkdir(home);
-  long nextPath = obr::proc::alloc(home, 8192L * 8L);
-  obr::oct::copy(dir, nextPath, dirLen);
-  putText(nextPath, dirLen, "/.next");
-  long job = 1L;
-  plant(home, nextPath, dirLen + 5L);
-  if (obr::proc::open(home, 0L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    obr::proc::read(home, fd, 0L, 8L);
-    long v = memory::load64(obr::proc::bytes(home));
-    if (v >= 1L && v < 1000000L) {
-      job = v;
-    }
-    obr::proc::close(home, fd);
+  if (opened != 1L) {
+    return 0;
   }
-  long path = obr::proc::alloc(home, 8192L * 8L);
-  obr::oct::copy(dir, path, dirLen);
-  putText(path, dirLen, "/job.");
-  long plen = putNum(path, dirLen + 5L, job);
-  plant(home, path, plen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "batch: cannot queue job\n");
-    return finish(home, 1L);
+  string runPath = under(join("run.", rest));
+  long wrote = 0L;
+  try {
+    obr::file::write(runPath, bodyOf(text));
+    wrote = 1L;
+  } catch (fail denied) {
+    wrote = 0L;
   }
-  long fd = obr::proc::slot(home, 192L);
-  long at = putText(obr::proc::bytes(home), 0L, "time: batch\n\n");
-  obr::proc::write(home, fd, 0L, at);
-  long off = at;
-  if (fileLen > 0L) {
-    plant(home, fileAt, fileLen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "batch: cannot read commands\n");
-      obr::proc::close(home, fd);
-      return finish(home, 1L);
+  if (wrote != 1L) {
+    err("batch: cannot run job\n");
+    return stop(1L);
+  }
+  array[string] argv = new array[string](2);
+  argv[0] = "/bin/sh";
+  argv[1] = runPath;
+  long ran = 0L;
+  try {
+    obr::run::status("/bin/sh", argv);
+    ran = 1L;
+  } catch (fail denied) {
+    ran = 0L;
+  }
+  dropPath(runPath);
+  if (ran != 1L) {
+    err("batch: cannot run job\n");
+    return stop(1L);
+  }
+  dropPath(path);
+  return 0;
+}
+
+deRfun runJobs(): int {
+  long home = obr::proc::home();
+  if (spoolOpen(home) != 0L) {
+    err("batch: cannot list jobs\n");
+    return stop(1L);
+  }
+  long index = 0L;
+  while (index < 256L) {
+    if (obr::proc::readdir(home, index, 512L) != 0L) {
+      break;
     }
-    long sfd = obr::proc::slot(home, 192L);
-    /* 源偏移 soff 从 0 顺序读；off 是作业文件的写偏移，两者不能混用。 */
-    long soff = 0L;
-    while (1L == 1L) {
-      if (obr::proc::read(home, sfd, soff, 4096L) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > 4096L) {
-        got = 4096L;
-      }
-      obr::proc::write(home, fd, off, got);
-      off = off + got;
-      soff = soff + got;
-      if (got < 4096L) {
-        break;
+    string name = dirName(home);
+    string rest = jobRest(name);
+    if (length(rest) > 0) {
+      int status = runOne(name, rest);
+      if (status != 0) {
+        return status;
       }
     }
-    obr::proc::close(home, sfd);
+    index = index + 1L;
+  }
+  return stop(0L);
+}
+
+deRfun enqueue(string file, long mail, string queue, long verbose): int {
+  string body = "";
+  if (length(file) > 0) {
+    try {
+      body = obr::file::read(file);
+    } catch (fail missing) {
+      err("batch: cannot read commands\n");
+      return stop(1L);
+    }
   } else {
-    long soff = 0L;
-    while (1L == 1L) {
-      if (obr::proc::read(home, 0L, soff, 4096L) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > 4096L) {
-        got = 4096L;
-      }
-      obr::proc::write(home, fd, off, got);
-      off = off + got;
-      soff = soff + got;
-      if (got < 4096L) {
-        break;
-      }
+    body = readStdin();
+  }
+  makeDir("/var");
+  makeDir("/var/spool");
+  makeDir("/var/spool/at");
+  long job = 1L;
+  try {
+    string nextText = obr::file::read("/var/spool/at/.next");
+    job = leadingNumber(nextText);
+  } catch (fail missing) {
+    job = 1L;
+  }
+  string path = under(join("job.", obr::num::text(job)));
+  string mailText = "0";
+  if (mail == 1L) {
+    mailText = "1";
+  }
+  string page = pageOf(queue, mailText, body);
+  try {
+    obr::file::write(path, page);
+  } catch (fail denied) {
+    err("batch: cannot queue job\n");
+    return stop(1L);
+  }
+  try {
+    obr::file::write("/var/spool/at/.next", obr::num::text(job + 1L));
+  } catch (fail denied) {
+  }
+  if (say(jobLine(obr::num::text(job))) != 0L) {
+    err("batch: write error\n");
+    return stop(1L);
+  }
+  if (verbose == 1L) {
+    if (say(join(join("batch: ", path), "\n")) != 0L) {
+      err("batch: write error\n");
+      return stop(1L);
     }
   }
-  obr::proc::close(home, fd);
-  plant(home, nextPath, dirLen + 5L);
-  if (obr::proc::open(home, 1L) == 0L) {
-    fd = obr::proc::slot(home, 192L);
-    memory::store64(job + 1L, obr::proc::bytes(home));
-    obr::proc::write(home, fd, 0L, 8L);
-    obr::proc::close(home, fd);
+  return stop(0L);
+}
+
+struct BatchOpt {
+  long mail;
+  long verbose;
+  long runner;
+  long list;
+  long remove;
+  string queue;
+  string file;
+  string jobId;
+}
+
+deRfun blankOpt(BatchOpt* opt): void {
+  opt.mail = 0L;
+  opt.verbose = 0L;
+  opt.runner = 0L;
+  opt.list = 0L;
+  opt.remove = 0L;
+  opt.queue = "b";
+  opt.file = "";
+  opt.jobId = "";
+}
+
+deRfun sameAt(array[string] args, long index, string lit): long {
+  if (args[(int)index] == lit) {
+    return 1L;
   }
-  writeStr(home, 1L, "job ");
-  writeNum(home, 1L, job);
-  writeStr(home, 1L, " at batch\n");
-  return finish(home, 0L);
+  return 0L;
+}
+
+deRfun flagAt(array[string] args, long index): long {
+  return isFlag(args[(int)index]);
+}
+
+deRfun storeValue(BatchOpt* opt, string item, string value): int {
+  if (item == "-f") {
+    opt.file = value;
+    return 0;
+  }
+  if (item == "-r") {
+    opt.remove = 1L;
+    opt.jobId = value;
+    return 0;
+  }
+  if (length(value) != 1) {
+    err("batch: invalid queue\n");
+    return stop(1L);
+  }
+  opt.queue = value;
+  return 0;
+}
+
+deRfun needValue(BatchOpt* opt, array[string] args, long index, long* next): int {
+  int count = length(args);
+  if (index + 1L >= (long)count) {
+    if (sameAt(args, index, "-q") == 1L) {
+      err("batch: invalid queue\n");
+    } else {
+      err("batch: option requires an argument\n");
+    }
+    return stop(1L);
+  }
+  int status = storeValue(opt, args[(int)index], args[(int)(index + 1L)]);
+  if (status != 0) {
+    return status;
+  }
+  *next = index + 2L;
+  return 0;
+}
+
+deRfun finishOpt(BatchOpt* opt): int {
+  if (opt.runner == 1L) {
+    return runJobs();
+  }
+  if (opt.remove == 1L) {
+    if (length(opt.jobId) == 0) {
+      err("batch: invalid job\n");
+      return stop(1L);
+    }
+    try {
+      obr::find::at(opt.jobId, "/");
+      err("batch: invalid job\n");
+      return stop(1L);
+    } catch (fail missing) {
+    }
+    if (dropPath(under(join("job.", opt.jobId))) != 0L) {
+      err("batch: cannot remove job\n");
+      return stop(1L);
+    }
+    return stop(0L);
+  }
+  if (opt.list == 1L) {
+    return listJobs();
+  }
+  return enqueue(opt.file, opt.mail, opt.queue, opt.verbose);
+}
+
+deRfun oneStep(BatchOpt* opt, array[string] args, long index, long* ended, long* next): int {
+  if (*ended == 0L && sameAt(args, index, "--") == 1L) {
+    *ended = 1L;
+    *next = index + 1L;
+    return 0;
+  }
+  if (*ended == 0L && (sameAt(args, index, "-h") == 1L || sameAt(args, index, "--help") == 1L)) {
+    usage();
+    return stop(0L);
+  }
+  if (*ended == 0L && sameAt(args, index, "-m") == 1L) {
+    opt.mail = 1L;
+    *next = index + 1L;
+    return 0;
+  }
+  if (*ended == 0L && sameAt(args, index, "-v") == 1L) {
+    opt.verbose = 1L;
+    *next = index + 1L;
+    return 0;
+  }
+  if (*ended == 0L && sameAt(args, index, "-X") == 1L) {
+    opt.runner = 1L;
+    *next = index + 1L;
+    return 0;
+  }
+  if (*ended == 0L && sameAt(args, index, "-l") == 1L) {
+    opt.list = 1L;
+    *next = index + 1L;
+    return 0;
+  }
+  if (*ended == 0L && (sameAt(args, index, "-f") == 1L || sameAt(args, index, "-q") == 1L || sameAt(args, index, "-r") == 1L)) {
+    return needValue(opt, args, index, next);
+  }
+  if (*ended == 0L && flagAt(args, index) == 1L) {
+    err("batch: invalid option\n");
+    return stop(1L);
+  }
+  err("batch: too many operands\n");
+  return stop(1L);
+}
+
+deRfun walk(BatchOpt* opt, array[string] args): int {
+  int count = length(args);
+  long index = 1L;
+  long ended = 0L;
+  while (index < (long)count) {
+    int status = oneStep(opt, args, index, &ended, &index);
+    if (status != 0) {
+      return status;
+    }
+  }
+  return finishOpt(opt);
+}
+
+deRfun pinBatch(BatchOpt* opt, array[string] args, long* ended, long* next): int {
+  int first = oneStep(opt, args, 1L, ended, next);
+  int second = needValue(opt, args, 1L, next);
+  int third = finishOpt(opt);
+  int fourth = walk(opt, args);
+  long fifthFlag = flagAt(args, 0L);
+  int fifth = runJobs();
+  int sixth = listJobs();
+  int seventh = enqueue("x", 0L, "b", 0L);
+  if (first != 0) {
+    return first;
+  }
+  if (second != 0) {
+    return second;
+  }
+  if (third != 0) {
+    return third;
+  }
+  if (fourth != 0) {
+    return fourth;
+  }
+  if (fifth != 0 || sixth != 0 || seventh != 0 || fifthFlag != 0L) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  BatchOpt opt;
+  blankOpt(&opt);
+  if (length(args) < 0) {
+    long ended = 0L;
+    long next = 0L;
+    return pinBatch(&opt, args, &ended, &next);
+  }
+  return walk(&opt, args);
 }

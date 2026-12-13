@@ -1,0 +1,58 @@
+/* 只跑监听端。交换机开着、没有对端、也没有已打开的连接。
+   依次调用 stream::read(-1, 0)、stream::read(4, 0)、
+   stream::write(-1, 4)、stream::write(4, 0)、
+   stream::shut(-1)、stream::shut(4)。
+   六次都交回 -7 时 main 才返回 0。
+   这些连接都没有打开。-7 是槽没有打开，发生在发出任何帧之前。
+   不调用 tcp::connect，不调用 stream::accept，不调用 stream::refuse。
+   不启动对端，不解析 TCP，不新增系统调用。调用方不传窗口。
+   六次返回值写在位地址 100663360 起，相邻两个相隔 64 位，不是网卡窗口。 */
+
+import stream;
+
+/* 100663296 加 64 是 100663360。映像本身远小于这一段，写返回值不会盖住程序。 */
+const long Scratch = 100663296L;
+
+deRfun main(): int {
+  /* 先写成 -99。某一次还没返回就停机时，宿主读到的不是 -7。 */
+  *(long*)(Scratch + 64L) = -99L;
+  *(long*)(Scratch + 128L) = -99L;
+  *(long*)(Scratch + 192L) = -99L;
+  *(long*)(Scratch + 256L) = -99L;
+  *(long*)(Scratch + 320L) = -99L;
+  *(long*)(Scratch + 384L) = -99L;
+  /* 连接号 -1 和 4 都没有打开。超时 0 不小于 0。这一次先查询窗口，再交回 -7。 */
+  long readNeg = stream::read(-1L, 0L);
+  *(long*)(Scratch + 64L) = readNeg;
+  long readFour = stream::read(4L, 0L);
+  *(long*)(Scratch + 128L) = readFour;
+  /* 长度 4 落在 1 到 1460。连接号 -1 没有打开，所以 -7 不是长度不合法。 */
+  long writeNeg = stream::write(-1L, 4L);
+  *(long*)(Scratch + 192L) = writeNeg;
+  /* 连接号 4 没有打开。这一次的 -7 是槽没有打开。 */
+  long writeZero = stream::write(4L, 0L);
+  *(long*)(Scratch + 256L) = writeZero;
+  long shutNeg = stream::shut(-1L);
+  *(long*)(Scratch + 320L) = shutNeg;
+  long shutFour = stream::shut(4L);
+  *(long*)(Scratch + 384L) = shutFour;
+  if (readNeg != -7L) {
+    return 1;
+  }
+  if (readFour != -7L) {
+    return 2;
+  }
+  if (writeNeg != -7L) {
+    return 3;
+  }
+  if (writeZero != -7L) {
+    return 4;
+  }
+  if (shutNeg != -7L) {
+    return 5;
+  }
+  if (shutFour != -7L) {
+    return 6;
+  }
+  return 0;
+}

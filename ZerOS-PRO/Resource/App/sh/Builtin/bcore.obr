@@ -2,17 +2,17 @@
    只碰调用方给的内存，不读键盘、不开文件、不派生。自检直接跑这些函数。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
+import obr.sys.oct;
 import bcore;
 
 
 deRfun bcU8(long addr): long {
-  return memory::loadOctet(addr);
+  return obr::oct::get(addr);
 }
 
 
 deRfun bcPut(long addr, long index, long value): void {
-  memory::storeOctet(value, addr + index * 8L);
+  obr::oct::put(addr + index * 8L, 0L, value);
 }
 
 
@@ -20,7 +20,7 @@ deRfun bcPut(long addr, long index, long value): void {
 deRfun bcCopy(long from, long to, long count): void {
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(bcU8(from + index * 8L), to + index * 8L);
+    obr::oct::put(to + index * 8L, 0L, bcU8(from + index * 8L));
     index = index + 1L;
   }
 }
@@ -391,7 +391,7 @@ deRfun bcOptFind(long optStr, long optLen, long letter): long {
 
 
 deRfun goName(long nameAt, long* nameLen, long letter): void {
-  memory::storeOctet(letter, nameAt);
+  obr::oct::put(nameAt, 0L, letter);
   *nameLen = 1L;
 }
 
@@ -426,7 +426,7 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
       return 1L;
     }
     long arg = argv + (*argIx - 1L) * 640L;
-    long argLen = memory::load64(arg);
+    long argLen = obr::oct::le64(arg);
     if (*charIx <= 0L) {
       *charIx = 1L;
     }
@@ -453,7 +453,7 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
       if (*charIx < argLen) {
         long at = 0L;
         while (*charIx < argLen) {
-          memory::storeOctet(bcU8(arg + 64L + *charIx * 8L), optArgAt + at * 8L);
+          obr::oct::put(optArgAt + at * 8L, 0L, bcU8(arg + 64L + *charIx * 8L));
           at = at + 1L;
           *charIx = *charIx + 1L;
         }
@@ -462,10 +462,10 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
       } else if (*argIx < argc) {
         goAdvance(argIx, charIx, optind);
         long next = argv + (*argIx - 1L) * 640L;
-        long nextLen = memory::load64(next);
+        long nextLen = obr::oct::le64(next);
         long at = 0L;
         while (at < nextLen && at < 64L) {
-          memory::storeOctet(bcU8(next + 64L + at * 8L), optArgAt + at * 8L);
+          obr::oct::put(optArgAt + at * 8L, 0L, bcU8(next + 64L + at * 8L));
           at = at + 1L;
         }
         *optArgLen = at;
@@ -474,7 +474,7 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
         *optind = argc + 1L;
         *bad = letter;
         if (silent == 1L) {
-          memory::storeOctet(letter, optArgAt);
+          obr::oct::put(optArgAt, 0L, letter);
           *optArgLen = 1L;
           goName(nameAt, nameLen, 58L);
         } else {
@@ -496,7 +496,7 @@ deRfun bcGetopts(long argv, long argc, long optStr, long optLen,
     }
     *bad = letter;
     if (silent == 1L) {
-      memory::storeOctet(letter, optArgAt);
+      obr::oct::put(optArgAt, 0L, letter);
       *optArgLen = 1L;
     }
     goName(nameAt, nameLen, 63L);

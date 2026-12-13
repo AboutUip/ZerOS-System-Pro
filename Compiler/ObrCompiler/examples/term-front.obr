@@ -6,19 +6,19 @@
    描述符 3 交回 -22。front(3) 必须是 Argument，号码 54。
    描述符 4 交回 -9。front(4) 必须是 Denied，号码 -1。
    描述符原样送进调用，包括 0。调用前不拒绝。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/term-front.obr examples/term-front-host.obr lib/obr.term.obr
+   obrc examples/term-front.obr examples/term-front-host.obr lib/obr/term/term.obr
         -I ../../ZerOS-PRO/Resource/User
    和真实 obr.sys 一起编，包含路径与 signal-hand 相同（只检查能编过，不启动机器）：
-   obrc examples/term-front.obr lib/obr.term.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   obrc examples/term-front.obr lib/obr/term/term.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.term;
+import obr.term.term;
 
 deRfun main(): int {
   try {

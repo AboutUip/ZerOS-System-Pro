@@ -1,0 +1,41 @@
+/* 只把 ZIOMMU1 的故障线使能写进 CTRL，并读回这一个字。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
+   对不上这个位址时返回 Closed，不读设备，也不写设备。
+   CTRL 的字节偏移是 0x000。这一刀只写故障线使能 0x2，并且只写一次。
+   写 2 只打开故障线。翻译保持关闭。复位不在这次写里，读回也不锁存复位。
+   读回的 32 位字恰好是 2，才是 Armed。Armed 不是 Ok。其余读回是 Rejected。
+   不读 FAULT_IRQ，不写 FAULT_IRQ，不向中断控制器登记这根线。
+   不建页表，不绑定域，不发起失效，也不另造页表根寄存器。
+   安静设备上，故障还没挂起，这根电平线在这次写之后仍是低。
+   已经挂起的故障要等使能位也置上，线才会变高。那是宿主看的，这一刀不去读那根线。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. CTRL 与故障线使能
+   3. 武装口 */
+
+import iommuid;
+
+/* Closed 与身份口的关闭是同一个数。基址对不上时交回它，设备一个字都不碰。
+   Rejected 是已经写过，但读回的字不是 2。它不是武装成功。
+   Armed 是读回的 32 位字恰好是 2。它只表示故障线使能已经置上，不取名叫 Ok。 */
+enum IommuarmResult: long {
+  Closed = -5,
+  Rejected = 1,
+  Armed = 3
+}
+
+/* 字节偏移相对窗口起点。这一刀只碰 CTRL。 */
+enum IommuarmReg: long {
+  Ctrl = 0x000
+}
+
+/* 写进 CTRL 的那一个字。故障线使能是这一位。
+   不把翻译使能写进去，也不把复位写进去。 */
+enum IommuarmCtrl: long {
+  FaultIrqEnable = 0x2
+}
+
+/* baseBit 必须等于公布的 BAR 位址。对上之后写一次 2，再读一次 CTRL。
+   返回 IommuarmResult。不读 FAULT_IRQ。 */
+deRfun iommuarmSend(long baseBit): long;

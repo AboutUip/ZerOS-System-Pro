@@ -1,0 +1,29 @@
+/* 客程序够到扩展口的唯一入口。
+   做：服务 41 探测，42 发送，43 接收，44 自检，45 配线，都调用已经有的 niccore。
+   不做：不组以太网，不读路径，不画控制台，不另建页表。 */
+import nicguest;
+import niccore;
+import user;
+
+deRfun nicGuest(long core, long service): long {
+  long home = userHome(core);
+  if (home == 0L) {
+    return -38L;
+  }
+  if (service == 41L) {
+    return niccore::probe(home);
+  }
+  if (service == 42L) {
+    return niccore::send(home);
+  }
+  if (service == 43L) {
+    return niccore::receive(home);
+  }
+  if (service == 44L) {
+    return niccore::selfCheck(home);
+  }
+  if (service == 45L) {
+    return niccore::configure(home);
+  }
+  return -38L;
+}

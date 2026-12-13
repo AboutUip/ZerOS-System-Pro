@@ -19,7 +19,7 @@
 
 ## ip / arp / ping
 
-初版网络命令，静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.print.obr`，不依赖新的 `.zdll`。
+初版网络命令，静态链接 `Driver/Nic/net.obr`、`niclib.obr` 和 `obr.sys.print.obr`，不依赖新的 `.zdll`。
 
 - `ip`：读取 `/etc/network.conf`，打印 `ip <地址>/<前缀> gateway <网关> mac <MAC> wire <线>`；只读，不探测 NIC。
 - `arp <IP>`：发 ARP request；在线打印 `<IP> -> <MAC>` 并退出 0，3 次重试后超时打印 `arp: no reply 4` 并退出 4，参数不合法退出 2。

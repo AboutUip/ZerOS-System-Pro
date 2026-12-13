@@ -212,9 +212,56 @@ export function createStore(root) {
   }
   /** 同一条目录路径的种类、大小和修改时间。服务端写入会丢掉；宿主在外面改目录时，下一次从 0 起列会重读。 */
   let snap = null;
+  /** 客根下可见文件的字节合计。写入丢掉，下一次查看根目录再算。 */
+  let storedBytes = null;
 
   function dropSnap() {
     snap = null;
+    storedBytes = null;
+  }
+
+  /**
+   * 客机能看见的文件字节。
+   * 目录项本身不计入。侧车和符号链接也不计入，和列目录跳过的是同一类。
+   */
+  function volumeBytes() {
+    if (storedBytes !== null) {
+      return storedBytes;
+    }
+    let sum = 0;
+    const pending = [base];
+    while (pending.length > 0) {
+      const dir = pending.pop();
+      let found;
+      try {
+        found = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of found) {
+        if (entry.name === ".zeros-meta.json" || entry.isSymbolicLink()) {
+          continue;
+        }
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          pending.push(full);
+        } else if (entry.isFile()) {
+          try {
+            const info = fs.statSync(full);
+            if (info.size > 0) {
+              sum += info.size;
+            }
+          } catch {
+            /* 文件在统计中途消失时，这一次不把它算进去。 */
+          }
+        }
+      }
+    }
+    if (!Number.isSafeInteger(sum) || sum < 0 || sum > 0xffffffff) {
+      sum = 0xffffffff;
+    }
+    storedBytes = sum;
+    return sum;
   }
 
   function sameNames(left, right) {
@@ -364,7 +411,7 @@ export function createStore(root) {
    * 目录大小写 0，修改时间仍是该目录自己的。第一项就放不下时状态是 7。起点已经越过末尾时状态是 2。
    */
   function readBatch(entries, index, limit) {
-    if (limit > 65535) {
+    if (limit > TransferCeil) {
       return emptyReply(StatusBadArgument);
     }
     const chunks = [];
@@ -408,6 +455,23 @@ export function createStore(root) {
     if (op === "ping") {
       return emptyReply(StatusOk);
     }
+    if (op === "space") {
+      const used = volumeBytes();
+      let avail = 0;
+      try {
+        const stat = fs.statfsSync(base);
+        const block = stat.bsize;
+        const free = stat.bavail;
+        if (Number.isSafeInteger(block) && Number.isSafeInteger(free) && block > 0 && free >= 0) {
+          const bytes = BigInt(block) * BigInt(free);
+          const cap = BigInt(Number.MAX_SAFE_INTEGER);
+          avail = Number(bytes > cap ? cap : bytes);
+        }
+      } catch {
+        avail = 0;
+      }
+      return { ...emptyReply(StatusOk), size: used, length: avail };
+    }
     if (op === "stat" || op === "mkdir" || op === "remove" || op === "open" || op === "readdir" || op === "utime" || op === "meta") {
       const located = resolveGuest(base, request.path);
       if (located.status !== undefined) {
@@ -419,10 +483,12 @@ export function createStore(root) {
           return emptyReply(seen.status);
         }
         const meta = metaFor(located.path);
+        /* 根目录的大小是卷里文件字节的合计。其它目录仍是 0，避免每次列目录都重算整棵树。 */
+        const size = seen.kind === KindDirectory && located.path === base ? volumeBytes() : seen.size;
         return {
           ...emptyReply(StatusOk),
           kind: seen.kind,
-          size: seen.size,
+          size,
           mtime: seen.mtime,
           mode: meta?.mode ?? seen.mode,
           uid: meta?.uid ?? seen.uid,

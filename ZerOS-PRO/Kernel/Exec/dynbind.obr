@@ -1,0 +1,253 @@
+/* 把已经 install 的 ZPB1 可执行映像的动态库接上。
+   做：读链接目录里的模块名，同一个模块只装一次，从 /lib/模块名.zdll 读入后 attach。
+   不做：不检查 ZZAP，不创建进程，不改画面，不解析符号名（attach 按名字对导出）。
+   名字表使用独立暂存，小程序也能装入比自身大的库。 */
+import dynbind;
+import loader;
+import memory;
+import obr.sys.nas;
+import obr.sys.os;
+
+deRfun dynOctet(long base, long index): long {
+  long value = memory::loadOctet(base + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun dyn16(long base, long index): long {
+  return memory::load16(base + index * 8L) & 65535L;
+}
+
+deRfun dyn32(long base, long index): long {
+  return memory::load32(base + index * 8L) & 4294967295L;
+}
+
+/* 监督核的固定名字暂存位于装入区之前，不和任何一次读库重叠。 */
+deRfun dynScratch(long size): long {
+  return loaderImageAt() - 32768L;
+}
+
+deRfun dynSlot(long size, long index): long {
+  return dynScratch(size) + 64L + index * 576L;
+}
+
+deRfun dynPath(long size): long {
+  return dynScratch(size) + 18496L;
+}
+
+/* 只跳过长度前缀的名字，不吃掉后面的编号。对不上就返回 1。 */
+deRfun dynSkipName(long base, long at, long end, long* next): long {
+  if (at < 0L || at >= end) {
+    return 1L;
+  }
+  long len = dynOctet(base, at);
+  if (len < 1L || len > 64L) {
+    return 1L;
+  }
+  long after = at + 1L + len;
+  if (after > end) {
+    return 1L;
+  }
+  *next = after;
+  return 0L;
+}
+
+deRfun dynKeep(long size, long slot, long base, long at, long len): void {
+  long item = dynSlot(size, slot);
+  memory::store64(len, item);
+  memory::move(item + 64L, base + (at + 1L) * 8L, len);
+}
+
+/* 同一库的导入通常有数百处。全名比较按整字做，末尾不足八字节时
+   向前重叠读最后一个字，不越过计数串，也不依赖哈希没有冲突。 */
+deRfun dynMatches(long left, long right, long len): boolean {
+  if (len < 8L) {
+    for (long i = 0L; i < len; i = i + 1L) {
+      if (memory::loadOctet(left + i * 8L) != memory::loadOctet(right + i * 8L)) { return false; }
+    }
+    return true;
+  }
+  long tail = (len - 8L) * 8L;
+  for (long at = 0L; at < tail; at = at + 64L) {
+    if (memory::load64(left + at) != memory::load64(right + at)) { return false; }
+  }
+  return memory::load64(left + tail) == memory::load64(right + tail);
+}
+
+/* /lib/ 加上模块名，再加 .zdll。长度字在 path，八位组从 +64 起。 */
+deRfun dynPlant(long size, long slot): void {
+  long item = dynSlot(size, slot);
+  long len = memory::load64(item);
+  long path = dynPath(size);
+  memory::store64(len + 10L, path);
+  memory::storeOctet(47L, path + 64L);
+  memory::storeOctet(108L, path + 64L + 8L);
+  memory::storeOctet(105L, path + 64L + 16L);
+  memory::storeOctet(98L, path + 64L + 24L);
+  memory::storeOctet(47L, path + 64L + 32L);
+  memory::move(path + 104L, item + 64L, len);
+  memory::storeOctet(46L, path + 64L + (5L + len) * 8L);
+  memory::storeOctet(122L, path + 64L + (6L + len) * 8L);
+  memory::storeOctet(100L, path + 64L + (7L + len) * 8L);
+  memory::storeOctet(108L, path + 64L + (8L + len) * 8L);
+  memory::storeOctet(108L, path + 64L + (9L + len) * 8L);
+}
+
+/* 读到实际长度后再交给 attach。 */
+deRfun dynRead(long size, long bytes): long {
+  if (bytes < 16L || bytes > 33554432L) {
+    return -7L;
+  }
+  long handle = 0L;
+  long status = obr::nas::openAt(dynPath(size), 0L, &handle);
+  if (status != 0L) {
+    return status;
+  }
+  long offset = 0L;
+  while (offset < bytes) {
+    long piece = bytes - offset;
+    long got = 0L;
+    status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+    long tries = 0L;
+    while (status == 1L && tries < 3L) {
+      obr::os::dwell(1L);
+      got = 0L;
+      status = obr::nas::read(handle, offset, loaderImageAt() + offset * 8L, piece, &got);
+      tries = tries + 1L;
+    }
+    if (status != 0L) {
+      obr::nas::close(handle);
+      return status;
+    }
+    if (got < 1L) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  return 0L;
+}
+
+deRfun dynbindKept(long mode, long value): long {
+  static var[long] kept = -1L;
+  if (mode == 1L) {
+    kept = value;
+  }
+  return kept;
+}
+
+deRfun dynbindAfter(long core, long size): long {
+  long base = loaderImageAt();
+  if (size < 16L) {
+    return 0L;
+  }
+  if (dynOctet(base, 0L) != 90L || dynOctet(base, 1L) != 80L || dynOctet(base, 2L) != 66L || dynOctet(base, 3L) != 49L) {
+    dynbindKept(1L, 0L);
+    return 0L;
+  }
+  if (dyn16(base, 4L) != 3L) {
+    return -8L;
+  }
+  long span = dyn32(base, 12L);
+  if (span < 0L || span > size - 16L) {
+    return -8L;
+  }
+  long cursor = 16L + span;
+  if (cursor + 16L > size) {
+    return -8L;
+  }
+  if (dyn16(base, cursor) != 1L || dyn16(base, cursor + 2L) != 0L) {
+    return -8L;
+  }
+  long exports = dyn32(base, cursor + 4L);
+  long imports = dyn32(base, cursor + 8L);
+  if (exports > 65536L || imports > 65536L) {
+    return -8L;
+  }
+  cursor = cursor + 16L;
+  long index = 0L;
+  while (index < exports) {
+    long next = 0L;
+    if (dynSkipName(base, cursor, size, &next) != 0L) {
+      return -8L;
+    }
+    /* 导出项在名字后面还有 32 位指令编号。 */
+    if (next + 4L > size) {
+      return -8L;
+    }
+    cursor = next + 4L;
+    index = index + 1L;
+  }
+  if (imports == 0L) {
+    dynbindKept(1L, 0L);
+    return 0L;
+  }
+  memory::store64(0L, dynScratch(size));
+  long kept = 0L;
+  index = 0L;
+  while (index < imports) {
+    if (cursor >= size) { return -8L; }
+    long symLen = memory::loadOctet(base + cursor * 8L);
+    if (symLen < 1L || symLen > 64L) { return -8L; }
+    long modAt = cursor + 1L + symLen;
+    if (modAt >= size) {
+      return -8L;
+    }
+    long modLen = dynOctet(base, modAt);
+    if (modLen < 1L || modLen > 64L) {
+      return -8L;
+    }
+    long after = modAt + 1L + modLen + 4L;
+    if (after > size) {
+      return -8L;
+    }
+    long prev = 0L;
+    long seen = 0L;
+    while (prev < kept && seen == 0L) {
+      long item = dynSlot(size, prev);
+      long len = memory::load64(item);
+      if (len == modLen && dynMatches(item + 64L, base + (modAt + 1L) * 8L, len)) {
+        seen = 1L;
+      }
+      prev = prev + 1L;
+    }
+    if (seen == 0L) {
+      /* 交互壳实际只有四个模块。32 个槽是目录写坏时的上限，不是协议上限。 */
+      if (kept >= 32L) {
+        return -8L;
+      }
+      dynKeep(size, kept, base, modAt, modLen);
+      kept = kept + 1L;
+    }
+    cursor = after;
+    index = index + 1L;
+  }
+  memory::store64(kept, dynScratch(size));
+  dynbindKept(1L, kept);
+  index = 0L;
+  while (index < kept) {
+    dynPlant(size, index);
+    long kind = 0L;
+    long bytes = 0L;
+    long status = obr::nas::statAt(dynPath(size), &kind, &bytes);
+    if (status != 0L) {
+      return status;
+    }
+    if (kind != 1L) {
+      return -13L;
+    }
+    status = dynRead(size, bytes);
+    if (status != 0L) {
+      return status;
+    }
+    long entry = obr::os::attach(core, loaderImageAt(), bytes);
+    if (entry < 0L) {
+      return entry;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}

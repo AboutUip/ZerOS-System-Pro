@@ -1,0 +1,10 @@
+/* 隔离的 ZDMA1 驱动往返。只调用已发布的提交和取回入口；
+   测试台在两者之间提供一次设备节拍，不重写描述符或补写寄存器。 */
+import dmacopy;
+
+deRfun main(): int {
+  long submitted = dmacopyPost();
+  if (submitted != (long)DmacopyResult::Posted) { return 1; }
+  if (dmacopyTake() != (long)DmacopyResult::Ok) { return 2; }
+  return 0;
+}

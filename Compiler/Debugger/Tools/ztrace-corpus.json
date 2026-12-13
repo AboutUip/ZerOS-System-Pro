@@ -1,6 +1,6 @@
 {
   "schema": "zeros.ztrace.corpus/1",
-  "description": "全命令语料，与 Resource/Bin 里除 arg 以外的命令一一对应。每项只验证命令能回到提示符，不比较输出文本。/temp/test 由 runner 在开跑前种下。",
+  "description": "全命令语料，与 Resource/Bin 顶层有 main 的命令一一对应。每项只验证命令能回到提示符，不比较输出文本。/temp/test 由 runner 在开跑前种下。",
   "commands": [
     {
       "name": "admin",
@@ -15,6 +15,11 @@
     {
       "name": "ar",
       "command": "ar -t /temp/test/lib.a",
+      "exit": 0
+    },
+    {
+      "name": "arg",
+      "command": "arg -n",
       "exit": 0
     },
     {
@@ -115,6 +120,11 @@
     {
       "name": "cp",
       "command": "cp /temp/test/test.txt /temp/test/perf/corpus-copy.txt",
+      "exit": 0
+    },
+    {
+      "name": "crash",
+      "command": "crash -h",
       "exit": 0
     },
     {
@@ -228,6 +238,11 @@
       "exit": 1
     },
     {
+      "name": "fdisk",
+      "command": "fdisk -l",
+      "exit": 0
+    },
+    {
       "name": "file",
       "command": "file /temp/test/test.txt",
       "exit": 0
@@ -251,6 +266,11 @@
       "name": "fort77",
       "command": "fort77 /temp/test/c.c",
       "exit": 127
+    },
+    {
+      "name": "free",
+      "command": "free -h",
+      "exit": 0
     },
     {
       "name": "fuser",
@@ -296,6 +316,11 @@
       "name": "hostid",
       "command": "hostid",
       "exit": 0
+    },
+    {
+      "name": "hostsh",
+      "command": "hostsh",
+      "exit": 1
     },
     {
       "name": "iconv",
@@ -393,6 +418,21 @@
       "exit": 0
     },
     {
+      "name": "lsblk",
+      "command": "lsblk -h",
+      "exit": 0
+    },
+    {
+      "name": "lscpu",
+      "command": "lscpu -h",
+      "exit": 0
+    },
+    {
+      "name": "lsof",
+      "command": "lsof -h",
+      "exit": 0
+    },
+    {
       "name": "m4",
       "command": "echo hello | m4",
       "exit": 0
@@ -435,6 +475,11 @@
     {
       "name": "more",
       "command": "more -e /temp/test/test.txt",
+      "exit": 0
+    },
+    {
+      "name": "mount",
+      "command": "mount -h",
       "exit": 0
     },
     {
@@ -648,6 +693,11 @@
       "exit": 0
     },
     {
+      "name": "stat",
+      "command": "stat -h",
+      "exit": 0
+    },
+    {
       "name": "strings",
       "command": "strings /temp/test/test.txt",
       "exit": 0
@@ -663,8 +713,18 @@
       "exit": 0
     },
     {
+      "name": "sudo",
+      "command": "sudo --help",
+      "exit": 0
+    },
+    {
       "name": "sync",
       "command": "sync",
+      "exit": 0
+    },
+    {
+      "name": "syslog",
+      "command": "syslog",
       "exit": 0
     },
     {
@@ -756,6 +816,11 @@
       "name": "umask",
       "command": "umask",
       "exit": 0
+    },
+    {
+      "name": "umount",
+      "command": "umount __no_such__",
+      "exit": 1
     },
     {
       "name": "uname",

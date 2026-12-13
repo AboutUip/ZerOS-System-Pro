@@ -1,0 +1,186 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZGP2",
+  "version": 2,
+  "fullName": "ZerOS GPU Protocol",
+  "document": "PhysicalHardware/Gpu/ZGP2.md",
+  "documentSha256": "02af7c572a831172518f8c5ddea289417aa64472dd223e6f3c3e07e01b250ef3",
+  "fieldTableSha256": "036438ed82fdc87962bb9cc85f3796cf6dcc1d3dbbf13bf118b21edbb2492f61",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "residentBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "bufferBytes",
+          "unit": "B",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "edge",
+          "unit": "px",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "pixels",
+          "unit": "px",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "layers",
+          "unit": "层",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "draws",
+          "unit": "条",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "glyphs",
+          "unit": "字形",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "workItems",
+          "unit": "项",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "frames",
+          "unit": "帧",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "compute",
+          "unit": "开关",
+          "type": "u64",
+          "min": "0",
+          "max": "1"
+        }
+      ]
+    },
+    {
+      "name": "GPOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "buffer",
+          "contract": "length -> resource ; 创建清零字节缓冲"
+        },
+        {
+          "code": 2,
+          "name": "surface",
+          "contract": "width height format -> resource ; 创建清零二维面"
+        },
+        {
+          "code": 3,
+          "name": "upload",
+          "contract": "resource offset data:bytes -> written ; 线性区间更新"
+        },
+        {
+          "code": 4,
+          "name": "download",
+          "contract": "resource offset length -> data:bytes ; 唯一显式 CPU 回读"
+        },
+        {
+          "code": 5,
+          "name": "batch",
+          "contract": "commands:bytes -> fence ; 验证整批并入队"
+        },
+        {
+          "code": 6,
+          "name": "wait",
+          "contract": "fence -> finished ; 执行真正完成的单调 ns"
+        },
+        {
+          "code": 7,
+          "name": "drop",
+          "contract": "resource -> - ; 停收新引用，最后一次使用结束后回收"
+        },
+        {
+          "code": 8,
+          "name": "usage",
+          "contract": "-> resident allocated copies readbacks ; 驻留 B、逻辑 B、复制 B、回读 B"
+        }
+      ]
+    },
+    {
+      "name": "Draw",
+      "rows": [
+        {
+          "code": 1,
+          "name": "clear",
+          "contract": "dst,rgba ; 整面填充"
+        },
+        {
+          "code": 2,
+          "name": "fill",
+          "contract": "dst,x,y,w,h,rgba ; 矩形覆盖"
+        },
+        {
+          "code": 3,
+          "name": "blit",
+          "contract": "dst,x,y,src,sx,sy,w,h ; 相同格式矩形复制，重叠如快照"
+        },
+        {
+          "code": 4,
+          "name": "blend",
+          "contract": "dst,x,y,src,sx,sy,w,h ; 预乘源覆盖目标"
+        },
+        {
+          "code": 5,
+          "name": "compose",
+          "contract": "dst,list,count ; 以缓冲内 count 个 (src,x,y,sx,sy,w,h) 依序 blend"
+        },
+        {
+          "code": 6,
+          "name": "glyphs",
+          "contract": "dst,atlas,list,count,rgba ; 每条 (x,y,sx,sy,w,h)，A8 覆盖率调制颜色后 blend"
+        },
+        {
+          "code": 7,
+          "name": "triangles",
+          "contract": "dst,vertices,indices,count,texture,depth ; 索引三角形，贴图及深度句柄零表示不用"
+        },
+        {
+          "code": 8,
+          "name": "dispatch",
+          "contract": "dst,left,right,n,op ; n 个 u32 元素逐项计算"
+        },
+        {
+          "code": 9,
+          "name": "reduce",
+          "contract": "dst,src,n,op ; 非空 u32 数组归约为一个字"
+        },
+        {
+          "code": 10,
+          "name": "copy",
+          "contract": "dst,offset,src,start,length ; 缓冲区字节复制，重叠如快照"
+        }
+      ]
+    }
+  ]
+}

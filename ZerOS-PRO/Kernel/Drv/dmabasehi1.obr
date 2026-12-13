@@ -1,0 +1,51 @@
+/* 只读队列 1 的 RING_BASE_HI，把原始 32 位字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这只寄存器不读，high 也不写。
+   对得上时按队列 1 的组起点加上 0x04 读一次 32 位。绝对字节偏移是 0x1028，也就是 4136。
+   读到的字原样留下。字是 0 是环基址的高半。字是 7 也是环基址的高半，返回值仍是 Ok。
+   不读 4132 的队列 1 RING_BASE_LO。
+   不读 4096 的队列 0 RING_BASE_LO，也不读 4100 的队列 0 RING_BASE_HI。
+   不写寄存器，不复位，不提交，不打开使能，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmabasehi1;
+
+/* RING_BASE_HI 是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。
+   这就是原始字。0 和 7 都留在这 32 位里，不在这里改成失败。 */
+private deRfun dmabasehi1Load(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 队列 1 的字节偏移：RegBlockOffset + 队列号 * DmaQueueStride + RING_BASE_HI。
+   队列号是 1，组距是 0x24，相对偏移是 0x04。
+   0x1000 + 0x24 + 0x04 = 0x1028。不另选一个基址。
+   0x1000 只拿来加，不是去读队列 0。0x00 不出现，所以不会读到 4132。 */
+private deRfun dmabasehi1Byte(long register): long {
+  long block = (long)Dmabasehi1Block::RegBlock;
+  long index = (long)Dmabasehi1Queue::Index;
+  long stride = (long)Dmabasehi1Queue::Stride;
+  return block + index * stride + register;
+}
+
+private deRfun dmabasehi1At(long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmabasehi1Load(base + dmabasehi1Byte(register) * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。RING_BASE_HI 不读，high 不写，设备的这只寄存器碰不到。
+   (2) 只读队列 1 的这一只 32 位字。绝对字节偏移是 4136。
+   (3) 原样交给调用方，返回 Ok。字是 0 或 7 都是高半，不拿来当失败。 */
+deRfun dmabasehi1Read(long* high): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmabasehi1Result::Closed;
+  }
+  long word = dmabasehi1At((long)Dmabasehi1Reg::RingBaseHi);
+  *high = word;
+  return (long)Dmabasehi1Result::Ok;
+}

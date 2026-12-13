@@ -1,0 +1,53 @@
+/* 只读队列 1 的 HEAD，把原始 32 位字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这只寄存器不读，head 也不写。
+   对得上时按队列 1 的组起点加上 0x0c 读一次 32 位。绝对字节偏移是 0x1030，也就是 4144。
+   组起点是 0x1000 + 1 * 0x24，也就是 0x1024。0x1000 只拿来加，不是去读队列 0。
+   读到的字原样留下。字是 0 是队头下标，返回值仍是 Ok。复位后这个 0 是队列 1 的真实队头。
+   不读 4132 的 RING_BASE_LO，不读 4136 的 RING_BASE_HI，不读 4140 的 RING_SIZE。
+   也不读 4108，那是队列 0 的 HEAD。
+   不写寄存器，不复位，不提交，不打开使能，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   HEAD 只读。对它的写由设备丢掉，这里不提供写入。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmahead1;
+
+/* HEAD 是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。
+   这就是原始字。0 留在这 32 位里，不在这里改成失败。 */
+private deRfun dmahead1Load(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 队列 1 的字节偏移：RegBlockOffset + 队列号 * DmaQueueStride + HEAD。
+   队列号是 1，组距是 0x24，HEAD 是 0x0c，所以落在 0x1000 + 0x24 + 0x0c，也就是 0x1030。
+   不另选一个基址。0x00、0x04、0x08 不出现，所以不会读到 4132、4136、4140。
+   队列号不是 0，所以也不会读到 4108。 */
+private deRfun dmahead1Byte(long register): long {
+  long block = (long)Dmahead1Block::RegBlock;
+  long index = (long)Dmahead1Queue::Index;
+  long stride = (long)Dmahead1Queue::Stride;
+  return block + index * stride + register;
+}
+
+private deRfun dmahead1At(long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmahead1Load(base + dmahead1Byte(register) * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。HEAD 不读，head 不写，也不再碰设备。
+   (2) 只读这一只 32 位字。不读同组的其它寄存器，也不写这一只。
+   (3) 原样交给调用方，返回 Ok。不看这个字是不是 0。0 仍是队头下标。 */
+deRfun dmahead1Read(long* head): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmahead1Result::Closed;
+  }
+  long word = dmahead1At((long)Dmahead1Reg::Head);
+  *head = word;
+  return (long)Dmahead1Result::Ok;
+}

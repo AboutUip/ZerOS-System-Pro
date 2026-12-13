@@ -1,92 +1,187 @@
-/* 初版 arp 命令：发 ARP request，打印目标 IP 的 MAC。 */
+/* 发 ARP request，把目标 IPv4 的 MAC 写到标准输出。
+   用法：arp [-h] [--help] [-n] [-c file] [--] IP
+   只认点分十进制 IPv4。-n 明确要求数字地址，这条命令本来就只印数字。
+   -c 改读下一项那份网络配置；缺省仍是 /etc/network.conf。
+   配置打不开写 arp: 路径: No such file or directory。
+   配置不合法写 arp: invalid network.conf。网卡没就绪写 arp: nic not ready。
+   IP 不合法写 arp: invalid ip，退出 2。没有操作数时把用法写到标准输出，退出 2。
+   没有应答写 arp: no reply，超时退出 4，其它失败退出 1。
+   还做不到，不要当成已经完成：
+   -a 列出邻居、-d 删邻居、-s 写入邻居。这一版没有持久邻居缓存。
+   -i 按接口名选择。obr.fs、obr.proc、obr.env、obr.stat 都不按接口名选线。
+   主机名解析没有对应模块，不能把名字收成 IPv4。
+   粘在一起的短旗标和等号赋值都不认。值是下一项。
+   诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。 */
+#DYN
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.text.text;
+import obr.text.num;
+import obr.text.fmt;
+import obr.fs.item;
 import net;
-import arg;
-import obr.print;
-import obr.proc;
 
-deRfun num(long home, long value): void {
-  long div = 1L;
-  while (div < 1000000000L && value / div >= 10L) {
-    div = div * 10L;
-  }
-  while (div > 0L) {
-    obr::print::byte(home, 48L + value / div % 10L);
-    div = div / 10L;
+deRfun cmdErr(string text): void {
+  long home = obr::proc::home();
+  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
   }
 }
 
-deRfun ip(long home, long value): void {
-  num(home, value / 16777216L % 256L);
-  obr::print::byte(home, 46L);
-  num(home, value / 65536L % 256L);
-  obr::print::byte(home, 46L);
-  num(home, value / 256L % 256L);
-  obr::print::byte(home, 46L);
-  num(home, value % 256L);
+deRfun cmdStop(string text, long code): int {
+  cmdErr(text);
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun mac(long home, long value): void {
-  long div = 1099511627776L;
-  long index = 0L;
-  while (index < 6L) {
-    if (index > 0L) obr::print::byte(home, 58L);
-    long octet = value / div % 256L;
-    if (octet < 16L) obr::print::byte(home, 48L);
-    long high = octet / 16L;
-    long low = octet % 16L;
-    obr::print::byte(home, high < 10L ? 48L + high : 55L + high);
-    obr::print::byte(home, low < 10L ? 48L + low : 55L + low);
-    div = div / 256L;
-    index = index + 1L;
-  }
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun cmdHelp(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: arp [-h] [--help] [-n] [-c file] [--] IP\n");
+  obr::print::flush(home);
+  obr::exit::once(0L);
   return 0;
 }
 
-deRfun main(): int {
+deRfun cmdUse(): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  if (count < 2L) {
-    obr::print::text(home, "usage: arp IP\n");
-    obr::print::flush(home);
-    return finish(home, 2L);
+  obr::print::text(home, "usage: arp [-h] [--help] [-n] [-c file] [--] IP\n");
+  obr::print::flush(home);
+  obr::exit::once(2L);
+  return 2;
+}
+
+deRfun cmdAt(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    return "";
   }
+}
+
+deRfun ipText(long value): string {
+  return obr::num::text(value / 16777216L % 256L) + "." + obr::num::text(value / 65536L % 256L) + "." + obr::num::text(value / 256L % 256L) + "." + obr::num::text(value % 256L);
+}
+
+deRfun octetHex(long octet): string {
+  try {
+    return obr::fmt::hex(octet, 2L);
+  } catch (fail missed) {
+    return "00";
+  }
+}
+
+deRfun macText(long value): string {
+  long div = 1099511627776L;
+  string out = "";
+  int index = 0;
+  while (index < 6) {
+    if (index > 0) {
+      out = out + ":";
+    }
+    out = out + octetHex(value / div % 256L);
+    div = div / 256L;
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  long numeric = 0L;
+  long hasConf = 0L;
+  string conf = "/etc/network.conf";
+  string address = "";
+  long sawAddress = 0L;
+  while (index < count) {
+    string item = cmdAt(args, index);
+    if (ended == 0 && obr::text::same(item, "--") == 1L) {
+      ended = 1;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L)) {
+      return cmdHelp();
+    }
+    if (ended == 0 && obr::text::same(item, "-n") == 1L) {
+      numeric = 1L;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && obr::text::same(item, "-c") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        return cmdStop("arp: option requires an argument\n", 1L);
+      }
+      string value = cmdAt(args, index);
+      if (length(value) == 0) {
+        return cmdStop("arp: option requires an argument\n", 1L);
+      }
+      hasConf = 1L;
+      conf = value;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      return cmdStop("arp: invalid option\n", 1L);
+    }
+    if (sawAddress == 1L) {
+      return cmdStop("arp: extra operand\n", 1L);
+    }
+    address = item;
+    sawAddress = 1L;
+    index = index + 1;
+  }
+  if (sawAddress == 0L) {
+    return cmdUse();
+  }
+  if (numeric != 0L && numeric != 1L) {
+    return cmdStop("arp: invalid option\n", 1L);
+  }
+  long home = obr::proc::home();
+  if (hasConf == 1L) {
+    try {
+      obr::item::look(conf);
+    } catch (fail missed) {
+      return cmdStop("arp: " + conf + ": No such file or directory\n", 1L);
+    }
+  }
+  long span = obr::text::span(address);
+  if (span < 0L || span > 64L) {
+    return cmdStop("arp: invalid ip\n", 2L);
+  }
+  long buf = obr::proc::alloc(home, (span + 1L) * 8L);
+  if (buf == 0L) {
+    return cmdStop("arp: out of memory\n", 1L);
+  }
+  long wrote = obr::text::encode(buf, span + 1L, address);
   long target = 0L;
-  if (net::parseIpText(argPtr(home, 1L), argLen(home, 1L), &target) == 0L) {
-    obr::print::text(home, "arp: invalid ip\n");
-    obr::print::flush(home);
-    return finish(home, 2L);
+  if (wrote < 0L || net::parseIpText(buf, wrote, &target) == 0L) {
+    return cmdStop("arp: invalid ip\n", 2L);
   }
-  NetConfig cfg = net::load(home, "/etc/network.conf");
+  NetConfig cfg = net::load(home, conf);
   if (cfg.ok == 0L) {
-    obr::print::text(home, "arp: invalid network.conf\n");
-    obr::print::flush(home);
-    return finish(home, 1L);
+    return cmdStop("arp: invalid network.conf\n", 1L);
   }
   long ready = net::ready(home, cfg);
   if (ready != net::StatusOk) {
-    obr::print::text(home, "arp: nic not ready ");
-    num(home, ready);
-    obr::print::byte(home, 10L);
-    obr::print::flush(home);
-    return finish(home, 1L);
+    return cmdStop("arp: nic not ready " + obr::num::text(ready) + "\n", 1L);
   }
   long macValue = 0L;
   long status = net::arpResolve(home, cfg, target, 1000L, &macValue);
   if (status != net::StatusOk) {
-    obr::print::text(home, "arp: no reply ");
-    num(home, status);
-    obr::print::byte(home, 10L);
-    obr::print::flush(home);
-    return status == net::StatusTimeout ? 4 : 1;
+    long code = 1L;
+    if (status == net::StatusTimeout) {
+      code = 4L;
+    }
+    return cmdStop("arp: no reply " + obr::num::text(status) + "\n", code);
   }
-  ip(home, target);
-  obr::print::text(home, " -> ");
-  mac(home, macValue);
-  obr::print::byte(home, 10L);
+  obr::print::text(home, ipText(target) + " -> " + macText(macValue) + "\n");
   obr::print::flush(home);
-  return finish(home, 0L);
+  obr::exit::once(0L);
+  return 0;
 }

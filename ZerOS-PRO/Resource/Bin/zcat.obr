@@ -1,82 +1,80 @@
-/* POSIX.1-2017 zcat（utilities/zcat.html）的本系统选定。
-   等价于 uncompress -c。形式 zcat [file...]。读 compress .Z，写到描述符 1，不删源。
-   无操作数从 0 解到 1。魔数不对：zcat: not in compressed format，1。
-   打不开 zcat: 路径: No such file or directory。成功 0，失败 1。诊断英文。结束 obr::proc::exit。 */
+/* POSIX zcat。等价于 uncompress -c：读 compress .Z，写到标准输出，不删源。
+   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   参数按 obr.env.args：一项一个参数，不把短旗标粘成一串，不认 --name=value。
+   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词也结束旗标。
+   接受 -c -t -v，以及 -h 和 --help。
+   -c 写到标准输出，这是 zcat 本来的行为。-t 只检查，不写出解开的字节。
+   -t 和 -c 同时给出时仍不写出。-v 在成功后把输入和输出八位组数写到标准错误。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 zcat: invalid option，然后 obr::exit::once(1)。
+   无操作数从描述符 0 解到标准输出，不关闭描述符 0。
+   魔数不对写 zcat: not in compressed format。打不开写 zcat: 路径: No such file or directory。
+   还缺、库做不到，所以不假装：-f 要改写未压缩文件，zcat 不写文件。
+   -b 会改掉文件头里的最大位数，这里按头里的位数解，不另收覆盖值。
+   gzip 的 -l -n -N 和 --version 不是这份 .Z。obr.fs.file 只收 UTF-8，二进制仍走 obr.proc 的 read。
+   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun dec(long value): string {
+  if (value < 0L) {
+    value = 0L;
+  }
+  if (value == 0L) {
+    return "0";
+  }
+  string out = "";
+  while (value > 0L) {
+    long digit = value % 10L;
+    value = value / 10L;
+    out = ("" + (char)(digit + 48L)) + out;
+  }
+  return out;
 }
 
+/* 不切 sub。和 obr.sys.oct 放在同一个编译单元里时，sub 会让这份 obrc 写不出 move。 */
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (wrote > 0L) {
+    obr::proc::write(home, 2L, 0L, wrote);
   }
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: zcat [-c] [-t] [-v] [-h] [--help] [--] [file...]\n");
+  return stop(0L);
+}
+
+deRfun isFlag(string word): long {
+  int n = length(word);
+  if (n < 2) {
+    return 0L;
   }
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun writeFd(long home, long fd, long* off, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, fd, *off, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *off = *off + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+  if (word[0] != '-') {
+    return 0L;
   }
-  return 0L;
+  return 1L;
+}
+
+deRfun wordAt(long addr): long {
+  return obr::oct::le64(addr);
+}
+
+deRfun wordSet(long value, long addr): void {
+  obr::oct::le64(addr, value);
 }
 
 deRfun readFully(long home, long fd, long off, long count): long {
@@ -88,6 +86,9 @@ deRfun readFully(long home, long fd, long off, long count): long {
     long n = obr::proc::slot(home, 320L);
     if (n < 1L) {
       return 1L;
+    }
+    if (n > count - got) {
+      n = count - got;
     }
     got = got + n;
   }
@@ -104,7 +105,7 @@ deRfun getBit(long home, long fd, long* inOff, long* acc, long* accBits): long {
       return -1L;
     }
     *inOff = *inOff + 1L;
-    *acc = u8(obr::proc::bytes(home));
+    *acc = obr::oct::get(obr::proc::bytes(home));
     *accBits = 8L;
   }
   long bit = (long)(*acc & 1L);
@@ -135,72 +136,88 @@ deRfun getCode(long home, long fd, long* inOff, long* acc, long* accBits, long w
   return code;
 }
 
-deRfun decReset(long* nextCode, long* nbits, long* limit): void {
-  *nextCode = 257L;
-  *nbits = 9L;
-  *limit = 512L;
-}
-
-deRfun prefGet(long pref, long idx): long {
-  return memory::load64(pref + idx * 64L);
-}
-
-deRfun prefSet(long pref, long idx, long val): void {
-  memory::store64(val, pref + idx * 64L);
-}
-
-deRfun suffGet(long suff, long idx): long {
-  return memory::load64(suff + idx * 64L);
-}
-
-deRfun suffSet(long suff, long idx, long val): void {
-  memory::store64(val, suff + idx * 64L);
-}
-
-deRfun emitChain(long home, long fd, long* outOff, long pref, long suff, long code): long {
-  long stackTop = 0L;
-  long c = code;
-  while (c > 255L) {
-    memory::storeOctet(suffGet(suff, c), obr::proc::bytes(home) + stackTop * 8L);
-    stackTop = stackTop + 1L;
-    if (stackTop > 4096L) {
-      return 1L;
-    }
-    c = prefGet(pref, c);
+deRfun emitBytes(long home, long addr, long count, long doWrite, long* outCount): long {
+  if (count < 1L) {
+    return 0L;
   }
-  memory::storeOctet(c, obr::proc::bytes(home) + stackTop * 8L);
-  stackTop = stackTop + 1L;
-  while (stackTop > 0L) {
-    long chunk = stackTop;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+  *outCount = *outCount + count;
+  if (doWrite == 0L) {
+    return 0L;
+  }
+  long index = 0L;
+  string chunk = "";
+  while (index < count) {
+    long bit = obr::oct::get(addr + index * 8L);
+    if (bit < 0L) {
+      bit = bit + 256L;
     }
-    if (writeFd(home, fd, outOff, chunk) != 0L) {
+    if (bit > 255L) {
+      bit = bit % 256L;
+    }
+    chunk = chunk + ("" + (char)bit);
+    if (length(chunk) >= 64) {
+      if (obr::print::text(home, chunk) != 0L) {
+        return 1L;
+      }
+      chunk = "";
+    }
+    index = index + 1L;
+  }
+  if (length(chunk) > 0) {
+    if (obr::print::text(home, chunk) != 0L) {
       return 1L;
-    }
-    stackTop = stackTop - chunk;
-    if (stackTop > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + chunk * 8L, obr::proc::bytes(home), stackTop);
     }
   }
   return 0L;
 }
 
-deRfun firstByte(long pref, long suff, long code): long {
+deRfun emitChain(long home, long stack, long pref, long suff, long code, long doWrite, long* outCount): long {
+  long stackTop = 0L;
   long c = code;
   while (c > 255L) {
-    c = prefGet(pref, c);
+    obr::oct::put(stack + stackTop * 8L, 0L, wordAt(suff + c * 64L) % 256L);
+    stackTop = stackTop + 1L;
+    if (stackTop > 4096L) {
+      return 1L;
+    }
+    c = wordAt(pref + c * 64L);
+  }
+  obr::oct::put(stack + stackTop * 8L, 0L, c);
+  stackTop = stackTop + 1L;
+  long index = stackTop;
+  long chunkAt = 0L;
+  while (index > 0L) {
+    index = index - 1L;
+    obr::oct::put(stack + (4096L + chunkAt) * 8L, 0L, obr::oct::get(stack + index * 8L));
+    chunkAt = chunkAt + 1L;
+    if (chunkAt == 4096L || index == 0L) {
+      if (emitBytes(home, stack + 4096L * 8L, chunkAt, doWrite, outCount) != 0L) {
+        return 1L;
+      }
+      chunkAt = 0L;
+    }
+  }
+  return 0L;
+}
+
+deRfun firstByte(long pref, long code): long {
+  long c = code;
+  while (c > 255L) {
+    c = wordAt(pref + c * 64L);
   }
   return c;
 }
 
-deRfun decompressStream(long home, long inFd, long outFd): long {
+/* 0 成功，1 失败，2 不是压缩格式。 */
+deRfun decompressStream(long home, long inFd, long doWrite, long* inCount, long* outCount): long {
+  *inCount = 0L;
+  *outCount = 0L;
   if (readFully(home, inFd, 0L, 3L) != 0L) {
     return 2L;
   }
-  long b0 = u8(obr::proc::bytes(home));
-  long b1 = u8(obr::proc::bytes(home) + 8L);
-  long b2 = u8(obr::proc::bytes(home) + 16L);
+  long b0 = obr::oct::get(obr::proc::bytes(home));
+  long b1 = obr::oct::get(obr::proc::bytes(home) + 8L);
+  long b2 = obr::oct::get(obr::proc::bytes(home) + 16L);
   long blockFlag = (long)(b2 & 128L);
   if (b0 != 31L || b1 != 157L || blockFlag == 0L) {
     return 2L;
@@ -209,92 +226,113 @@ deRfun decompressStream(long home, long inFd, long outFd): long {
   if (maxbits < 9L || maxbits > 16L) {
     return 2L;
   }
-  long slots = 65536;
+  long slots = 65536L;
   long tabBits = slots * 64L;
   long pref = obr::proc::alloc(home, tabBits);
   long suff = obr::proc::alloc(home, tabBits);
-  if (pref == 0L || suff == 0L) {
+  long stack = obr::proc::alloc(home, 65536L);
+  if (pref == 0L || suff == 0L || stack == 0L) {
     return 1L;
   }
   long nextCode = 257L;
   long nbits = 9L;
   long limit = 512L;
-  decReset(&nextCode, &nbits, &limit);
   long inOff = 3L;
-  long outOff = 0L;
   long acc = 0L;
   long accBits = 0L;
   long code = getCode(home, inFd, &inOff, &acc, &accBits, nbits);
   if (code < 0L) {
+    *inCount = inOff;
     return 1L;
   }
   while (code == 256L) {
-    decReset(&nextCode, &nbits, &limit);
+    nextCode = 257L;
+    nbits = 9L;
+    limit = 512L;
     code = getCode(home, inFd, &inOff, &acc, &accBits, nbits);
     if (code < 0L) {
+      *inCount = inOff;
       return 1L;
     }
   }
-  if (emitChain(home, outFd, &outOff, pref, suff, code) != 0L) {
+  if (emitChain(home, stack, pref, suff, code, doWrite, outCount) != 0L) {
+    *inCount = inOff;
     return 1L;
   }
   long oldcode = code;
-  while (1L == 1L) {
+  long reading = 1L;
+  while (reading == 1L) {
     code = getCode(home, inFd, &inOff, &acc, &accBits, nbits);
     if (code < 0L) {
-      break;
-    }
-    if (code == 256L) {
-      decReset(&nextCode, &nbits, &limit);
-      continue;
-    }
-    if (code > nextCode) {
+      reading = 0L;
+    } else if (code == 256L) {
+      nextCode = 257L;
+      nbits = 9L;
+      limit = 512L;
+    } else if (code > nextCode) {
+      *inCount = inOff;
       return 1L;
-    }
-    long first = 0L;
-    if (code == nextCode) {
-      first = firstByte(pref, suff, oldcode);
-      if (emitChain(home, outFd, &outOff, pref, suff, oldcode) != 0L) {
-        return 1L;
-      }
-      memory::storeOctet(first, obr::proc::bytes(home));
-      if (writeFd(home, outFd, &outOff, 1L) != 0L) {
-        return 1L;
-      }
     } else {
-      first = firstByte(pref, suff, code);
-      if (emitChain(home, outFd, &outOff, pref, suff, code) != 0L) {
-        return 1L;
+      long first = 0L;
+      if (code == nextCode) {
+        first = firstByte(pref, oldcode);
+        if (emitChain(home, stack, pref, suff, oldcode, doWrite, outCount) != 0L) {
+          *inCount = inOff;
+          return 1L;
+        }
+        obr::oct::put(stack, 0L, first);
+        if (emitBytes(home, stack, 1L, doWrite, outCount) != 0L) {
+          *inCount = inOff;
+          return 1L;
+        }
+      } else {
+        first = firstByte(pref, code);
+        if (emitChain(home, stack, pref, suff, code, doWrite, outCount) != 0L) {
+          *inCount = inOff;
+          return 1L;
+        }
       }
-    }
-    if (nextCode < 65536L) {
-      prefSet(pref, nextCode, oldcode);
-      suffSet(suff, nextCode, first);
-      nextCode = nextCode + 1L;
-      if (nextCode >= limit && nbits < maxbits) {
-        nbits = nbits + 1L;
-        limit = limit * 2L;
+      if (nextCode < 65536L) {
+        wordSet(oldcode, pref + nextCode * 64L);
+        wordSet(first, suff + nextCode * 64L);
+        nextCode = nextCode + 1L;
+        if (nextCode >= limit && nbits < maxbits) {
+          nbits = nbits + 1L;
+          limit = limit * 2L;
+        }
       }
+      oldcode = code;
     }
-    oldcode = code;
   }
+  *inCount = inOff;
   return 0L;
 }
 
-deRfun zcatOne(long home, long pathAt, long pathLen): long {
-  if (pathLen > 8192L) {
-    return 1L;
+deRfun report(long home, string name, long inCount, long outCount): void {
+  writeErr(home, "zcat: " + name + ": in=" + dec(inCount) + " out=" + dec(outCount) + "\n");
+}
+
+deRfun zcatOne(long home, string path, long fromStdin, long doWrite, long verbose): long {
+  long fd = 0L;
+  string shown = "{standard input}";
+  if (fromStdin == 0L) {
+    shown = path;
+    if (obr::text::put(obr::proc::path(home), path) != 0L) {
+      writeErr(home, "zcat: " + path + ": No such file or directory\n");
+      return 1L;
+    }
+    if (obr::proc::open(home, 0L) != 0L) {
+      writeErr(home, "zcat: " + path + ": No such file or directory\n");
+      return 1L;
+    }
+    fd = obr::proc::slot(home, 192L);
   }
-  plant(home, pathAt, pathLen);
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "zcat: ");
-    writeErrSpan(home, pathAt, pathLen);
-    writeErr(home, ": No such file or directory\n");
-    return 1L;
+  long inCount = 0L;
+  long outCount = 0L;
+  long st = decompressStream(home, fd, doWrite, &inCount, &outCount);
+  if (fromStdin == 0L) {
+    obr::proc::close(home, fd);
   }
-  long inFd = obr::proc::slot(home, 192L);
-  long st = decompressStream(home, inFd, 1L);
-  obr::proc::close(home, inFd);
   if (st == 2L) {
     writeErr(home, "zcat: not in compressed format\n");
     return 1L;
@@ -302,32 +340,57 @@ deRfun zcatOne(long home, long pathAt, long pathLen): long {
   if (st != 0L) {
     return 1L;
   }
+  if (verbose == 1L) {
+    report(home, shown, inCount, outCount);
+  }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long index = 1L;
-  long count = argc(home);
+  int count = length(args);
+  int index = 1;
+  long options = 1L;
+  long testOnly = 0L;
+  long verbose = 0L;
+  while (index < count && options == 1L) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      options = 0L;
+    } else if (word == "-h" || word == "--help") {
+      return usage();
+    } else if (word == "-c") {
+      index = index + 1;
+    } else if (word == "-t") {
+      testOnly = 1L;
+      index = index + 1;
+    } else if (word == "-v") {
+      verbose = 1L;
+      index = index + 1;
+    } else if (isFlag(word) == 1L) {
+      writeErr(home, "zcat: invalid option\n");
+      return stop(1L);
+    } else {
+      options = 0L;
+    }
+  }
+  long doWrite = 1L;
+  if (testOnly == 1L) {
+    doWrite = 0L;
+  }
   long fail = 0L;
   if (index >= count) {
-    long st = decompressStream(home, 0L, 1L);
-    if (st == 2L) {
-      writeErr(home, "zcat: not in compressed format\n");
-      return finish(home, 1L);
+    if (zcatOne(home, "", 1L, doWrite, verbose) != 0L) {
+      return stop(1L);
     }
-    if (st != 0L) {
-      return finish(home, 1L);
-    }
-    return finish(home, 0L);
+    return stop(0L);
   }
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (zcatOne(home, at, len) != 0L) {
+    if (zcatOne(home, args[index], 0L, doWrite, verbose) != 0L) {
       fail = 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  return finish(home, fail);
+  return stop(fail);
 }

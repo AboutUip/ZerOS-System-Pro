@@ -1,10 +1,10 @@
-/* P2a 用户态引导 shell：读 /etc/rc，按行解析空格分隔的命令和 `|`。
+/* 用户态引导 shell：读 /etc/rc，按行解析空格分隔的命令和 `|`。
    命令在核心 4/5 上运行；fork/exec 的完整语义由 P3 的 /os/sh 替换。
    这里是真实用户程序：所有打开、读、管道、spawn、wait 都走 ABI v2。 */
 import memory;
-import obr.os;
+import obr.sys.os;
 import obr.sys;
-import obr.text;
+import obr.text.text;
 
 deRfun byteAt(long home, long index): long {
   return memory::loadOctet(home + 131072L + index * 8L);
@@ -219,7 +219,7 @@ deRfun envPathCustom(long home): long {
   if (index < 0L) {
     return 0L;
   }
-  if (envValueIs(home, index, "/boot/p2a/bin") == 1L) {
+  if (envValueIs(home, index, "/bin") == 1L) {
     return 0L;
   }
   return 1L;
@@ -339,14 +339,13 @@ deRfun packArgs(long home, long from, long to): long {
   return to - from;
 }
 
-/* 未硬编码的命令按 PATH 约定拼成 /boot/p2a/bin/<core>/<name>，交给 loader 试装。
+/* 未硬编码的命令按 PATH 拼成 /bin/<name>，交给 loader 试装。
    spawnAt 的路径是计数串：长度在 +0，字节在 +64（位）。 */
 deRfun buildPath(long home, long index, long core): void {
   long base = home + 16384L;
   long chars = base + 64L;
   long position = 0L;
   long pathIndex = envFindLiteral(home, "PATH");
-  long custom = envPathCustom(home);
   if (pathIndex >= 0L) {
     long ptr = envValuePtr(home, pathIndex);
     long length = envValueLen(home, pathIndex);
@@ -355,7 +354,7 @@ deRfun buildPath(long home, long index, long core): void {
       position = position + 1L;
     }
   } else {
-    string prefix = "/boot/p2a/bin";
+    string prefix = "/bin";
     while (position < (long)length(prefix)) {
       memory::storeOctet((long)prefix[position], chars + position * 8L);
       position = position + 1L;
@@ -364,11 +363,6 @@ deRfun buildPath(long home, long index, long core): void {
   if (position == 0L || memory::loadOctet(chars + (position - 1L) * 8L) != 47L) {
     memory::storeOctet(47L, chars + position * 8L);
     position = position + 1L;
-  }
-  if (custom == 0L) {
-    memory::storeOctet(core == 5L ? 53L : 52L, chars + position * 8L);
-    memory::storeOctet(47L, chars + (position + 1L) * 8L);
-    position = position + 2L;
   }
   long count = wordLen(home, index);
   long at = wordAt(home, index);
@@ -389,52 +383,28 @@ deRfun commandPath(long home, long index, long core): long {
     return 0L;
   }
   if (wordEq(at, count, "echo") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/echo");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/echo");
+    return obr::text::put(home + 16384L, "/bin/echo");
   }
   if (wordEq(at, count, "cat") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/cat");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/cat");
+    return obr::text::put(home + 16384L, "/bin/cat");
   }
   if (wordEq(at, count, "ls") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/ls");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/ls");
+    return obr::text::put(home + 16384L, "/bin/ls");
   }
   if (wordEq(at, count, "id") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/id");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/id");
+    return obr::text::put(home + 16384L, "/bin/id");
   }
   if (wordEq(at, count, "kill") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/kill");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/kill");
+    return obr::text::put(home + 16384L, "/bin/kill");
   }
   if (wordEq(at, count, "audit") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/audit");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/audit");
+    return obr::text::put(home + 16384L, "/bin/audit");
   }
   if (wordEq(at, count, "bench") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/bench");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/bench");
+    return obr::text::put(home + 16384L, "/bin/bench");
   }
   if (wordEq(at, count, "benchfull") == 1L) {
-    if (core == 5L) {
-      return obr::text::put(home + 16384L, "/boot/p2a/bin/5/benchfull");
-    }
-    return obr::text::put(home + 16384L, "/boot/p2a/bin/4/benchfull");
+    return obr::text::put(home + 16384L, "/bin/benchfull");
   }
   buildPath(home, index, core);
   return 0L;
@@ -444,7 +414,7 @@ deRfun lastStatus(long home): long {
   return (memory::load64(home + 3072L) / 256L) % 256L;
 }
 
-/* P2a Gate 诊断槽：count @home+8192，状态 @home+8256 + count*8（最多 256 条）。
+/* Gate 诊断槽：count @home+8192，状态 @home+8256 + count*8（最多 256 条）。
    这是 shell 内部诊断，不是 ABI；不占用 args/path/word 区
    （4194304/16384/24576/32768），也不碰 wait/status/jobs（3072/3600/4096）。 */
 deRfun gateRecord(long home): void {
@@ -803,7 +773,7 @@ deRfun runCommand(long home, long words, long pipeAt, long redirAt, long redirKi
     return 0L;
   }
 
-  /* rc-test: the full P2a test set (formerly all of /etc/rc). The kernel keeps
+  /* rc-test: the full test set (formerly all of /etc/rc). The kernel keeps
      only the minimal boot rc; this full script lives in user space. */
   if (wordEq(wordAt(home, 0L), wordLen(home, 0L), "rc-test") == 1L) {
     string script = "echo hello\ncat /etc/motd\nls /\nid\nkill 1 0\nkill 999 0 || echo fallback\nkill 1 0 && echo ok\necho written > /tmp/out\ncat /tmp/out\naudit\nhello\nsigtest\nrand\nptytest\nauthtest\npermtest\nexport FOO=bar\necho $FOO\necho args: $0 count=$#\ntrue; echo true-status=$?\nfalse; echo false-status=$?\nenv\numask 022\numask\nrandtest\nshatest\npbkdf2test\nbase64test\nsutest\ncat /etc/motd | head 1\ncat /etc/motd | wc\ncat /etc/motd | grep hello\nuptime\nwho\nlast\nulimit\nps\nfree\ndf\ntty\nif true; then echo if-ok; fi\nif false; then echo if-bad; else echo else-ok; fi\ntest -f /etc/motd && echo test-file-ok\ntest -d /tmp && echo test-dir-ok\ntest -z '' && echo test-z-ok\nif test -f /etc/motd; then echo if-test-ok; fi\nfor x in a b c; do echo $x; done\nif true\nthen\necho multi-if-ok\nelse\necho multi-if-bad\nfi\nfor x in d e\ndo\necho $x\ndone\ntouch /tmp/w\nwhile test -f /tmp/w\ndo\necho while-ok\nrm /tmp/w\ndone\ncp /etc/motd /tmp/copy\ncat /tmp/copy\ntouch /tmp/t\nstat /tmp/t\nrm /tmp/copy\nrm /tmp/t\nstat /etc/motd\nchmod 0666 /tmp/out\nchown 0 0 /tmp/out\nstat /tmp/out\nmkdir /tmp/d\necho created > /tmp/new\ncat /tmp/new\nmv /tmp/new /tmp/new2\ncat /tmp/new2\nrm /tmp/new2\nrmdir /tmp/d\ntrue\nfalse || echo false-ok\npwd\nuname\nwhoami\nsleep 1\npwd\ncd /etc\npwd\ncat motd\ncd -\npwd\ncd ..\npwd\ncd /\necho background &\njobs\necho hi | cat\necho \"hello world\"; echo done\ncat < /etc/motd\n# comment line\n";
@@ -1487,9 +1457,9 @@ deRfun runScript(long home, long total): void {
 
 deRfun main(): int {
   long home = obr::sys::home();
-  /* P2a 没有用户 handler；SIGCHLD 默认忽略，先屏蔽，避免 sigdispatch 走坏 fn 表。 */
+  /* 没有用户 handler；SIGCHLD 默认忽略，先屏蔽，避免 sigdispatch 走坏 fn 表。 */
   obr::sys::sigprocmask(131072L);
-  envSetLiteral(home, "PATH", "/boot/p2a/bin");
+  envSetLiteral(home, "PATH", "/bin");
   envSetLiteral(home, "HOME", "/");
   envSetLiteral(home, "USER", "root");
   envSetLiteral(home, "SHELL", "/os/sh");

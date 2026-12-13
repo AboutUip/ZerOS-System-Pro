@@ -1,0 +1,153 @@
+/* 崩溃说明。把一次失败的全部已知字段追加到 /var/log/crash.log。
+   七个字段是 code、source、text、core、index、op、site；栈一帧一行，不截断。
+   正文只写可打印 ASCII，一行一个字段，首尾各有一行 begin/end。
+   先在自己的暂存里拼完整条，放不下就返回 -28 且不碰盘，不留半条。
+   不归类失败，不画错误帧，也不决定哪颗核该停。调用方把字段交进来。
+   暂存是 622000000 起的 16 KiB，夹在 bootlog 的 620000000 与壳的 631000000 之间。 */
+import crashlog;
+import memory;
+import obr.sys.nas;
+
+deRfun crashLogBase(): long { return 622000000L; }
+deRfun crashLogRoom(): long { return 16384L; }
+
+/* mark 1 清空这条说明，mark 2 记一次放不下。add 是这一笔新增的八位组数。
+   返回已用八位组数；放不下时返回 -1。 */
+deRfun crashLogState(long add, long mark): long {
+  static long used = 0L;
+  static long over = 0L;
+  if (mark == 1L) {
+    used = 0L;
+    over = 0L;
+  }
+  if (mark == 2L) {
+    over = 1L;
+  }
+  if (add < 0L) {
+    used = 0L;
+  } else {
+    used = used + add;
+  }
+  if (over != 0L) {
+    return -1L;
+  }
+  return used;
+}
+
+deRfun crashLogPut(long octet): void {
+  long used = crashLogState(0L, 0L);
+  if (used < 0L) {
+    return;
+  }
+  if (used >= crashLogRoom()) {
+    crashLogState(0L, 2L);
+    return;
+  }
+  memory::storeOctet(octet & 255L, crashLogBase() + used * 8L);
+  crashLogState(1L, 0L);
+}
+
+/* 字符串按 Unicode 标量取出。日志只收 ASCII，其它标量写成问号。 */
+deRfun crashLogText(string text): void {
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    long code = (long)text[index];
+    if (code < 32L || code > 126L) {
+      code = 63L;
+    }
+    crashLogPut(code);
+    index = index + 1L;
+  }
+}
+
+deRfun crashLogDec(long value): void {
+  if (value < 0L) {
+    crashLogPut(45L);
+    value = 0L - value;
+  }
+  if (value == 0L) {
+    crashLogPut(48L);
+    return;
+  }
+  long div = 1L;
+  long probe = value;
+  while (probe >= 10L) {
+    div = div * 10L;
+    probe = probe / 10L;
+  }
+  while (div > 0L) {
+    crashLogPut(48L + ((value / div) % 10L));
+    div = div / 10L;
+  }
+}
+
+deRfun crashLogField(string name, long value): void {
+  crashLogText("[crash] ");
+  crashLogText(name);
+  crashLogPut(61L);
+  crashLogDec(value);
+  crashLogPut(10L);
+}
+
+deRfun crashLogLine(string name, string value): void {
+  crashLogText("[crash] ");
+  crashLogText(name);
+  crashLogPut(61L);
+  crashLogText(value);
+  crashLogPut(10L);
+}
+
+/* 追加一条崩溃说明。成功返回 0；暂存放不下返回 -28；其余返回 NAS 状态。 */
+deRfun crashLogAppend(long code, long source, long core, long index, string op, string site, string text, array[string] stack): long {
+  crashLogState(0L, 1L);
+  crashLogText("[crash] begin");
+  crashLogPut(10L);
+  crashLogField("code", code);
+  crashLogField("source", source);
+  crashLogLine("text", text);
+  crashLogField("core", core);
+  crashLogField("index", index);
+  crashLogLine("op", op);
+  crashLogLine("site", site);
+  long frames = 0L;
+  if (stack != null) {
+    frames = (long)length(stack);
+  }
+  crashLogField("stackCount", frames);
+  long frame = 0L;
+  while (frame < frames) {
+    crashLogLine("stack", stack[frame]);
+    frame = frame + 1L;
+  }
+  crashLogText("[crash] end");
+  crashLogPut(10L);
+  long size = crashLogState(0L, 0L);
+  if (size < 0L) {
+    return -28L;
+  }
+  /* 目录不在就建；已经有这一层也算成功。 */
+  long made = obr::nas::mkdir("/var");
+  if (made != 0L && made != 11L) {
+    return made;
+  }
+  made = obr::nas::mkdir("/var/log");
+  if (made != 0L && made != 11L) {
+    return made;
+  }
+  long handle = 0L;
+  long status = obr::nas::open("/var/log/crash.log", 3L, &handle);
+  if (status != 0L) {
+    return status;
+  }
+  long wrote = 0L;
+  status = obr::nas::write(handle, 0L, crashLogBase(), size, &wrote);
+  long closed = obr::nas::close(handle);
+  if (status != 0L) {
+    return status;
+  }
+  if (wrote != size) {
+    return -5L;
+  }
+  return closed;
+}

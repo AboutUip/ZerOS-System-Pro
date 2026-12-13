@@ -1,4 +1,5 @@
-/* span 给壳里其它文件用的函数。 */
+/* 壳工作区的位址。调用方写 import Layout.span。
+   不写 import span：和 obr.proc.span 的 span.mr 撞名。 */
 deRfun destAt(long work): long;
 deRfun scratchAt(long work): long;
 deRfun paintAt(long work): long;

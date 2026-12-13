@@ -1,0 +1,35 @@
+/* 只写队列 1 的 RING_BASE_LO。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4132 不写。
+   对得上时，只对字节偏移 4132 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4132 是 0x1024。队列 0 的寄存器组从 0x1000 起，组距是 0x24。队列号是 1，所以这一组从 0x1024 起。
+   RING_BASE_LO 相对这一组是 0x00。
+   队列没打开、没有冻结、completed 和 tail 都是 0 时，设备把这个字留下。
+   再读仍是写下的数。7 是留下的环基址低字，不是失败，也不拿来当返回值。
+   不读 4132。不写 4096。不写 4136。不写 12288。
+   用 volatile int*。不使用 64 位写。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。八位组间距用 DmaidMmio::Octet。
+   低 32 位用 DmaidWord::Mask 留下。不另写一个掩码。
+   不打开使能，不装环，不敲门铃。
+   返回值不看写完之后设备还剩什么。调用方要看留下的字，另走已经有的读口。
+   这一份不放进内核链接。不改 start.obr，也不改 dmabase1。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 环基址低字字节
+   3. 环基址低字写口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0。
+   Closed 与 DmaidResult::Closed 同是 -5。窗口关掉时环基址低字不写。 */
+enum Dmabase1wResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* 相对窗口起点的字节偏移。队列 1 的 RING_BASE_LO 在 4132。
+   4096、4136、12288 不放进这张表。 */
+enum Dmabase1wByte: long {
+  RingBaseLo = 4132
+}
+
+/* 窗口对上时写一次队列 1 的环基址低字，返回 Ok。窗口关掉时返回 Closed，不写。 */
+deRfun dmabase1wWrite(long bits): long;

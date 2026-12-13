@@ -2,9 +2,9 @@
    读 /kernel/start 留在这里。成功时不写 5952：核心 2 还要装上其余映像。
    失败时写成 1，固件才清屏，避免一直停在 Starting。 */
 import board;
-import obr.nas;
-import obr.os;
-import obr.atomic;
+import obr.sys.nas;
+import obr.sys.os;
+import obr.sys.atomic;
 
 deRfun main(): int {
   /* 语义而非巧合：5952 是固件/监督核共享结束标志；失败路径每次写完整字后用
@@ -18,25 +18,16 @@ deRfun main(): int {
   }
   long kind = 0L;
   long size = 0L;
-  /* /boot/kernel-select 存在时走 P2a；文件缺失即回旧内核。
-     选择只看文件存在，旧内核 /kernel/start 始终保留。 */
   string kernelPath = "/kernel/start";
-  long selectKind = 0L;
-  long selectSize = 0L;
-  if (obr::nas::stat("/boot/kernel-select", &selectKind, &selectSize) == 0L) {
-    long p2aKind = 0L;
-    long p2aSize = 0L;
-    if (obr::nas::stat("/kernel/start.p2a", &p2aKind, &p2aSize) == 0L && p2aKind == 1L) {
-      kernelPath = "/kernel/start.p2a";
-    }
-  }
   if (obr::nas::stat(kernelPath, &kind, &size) != 0L) {
     *done = 1L;
     memory::fence();
     halt();
     return 0;
   }
-  if (kind != 1L || size < 1L || size > 2097152L) {
+  /* 不再用 2097152 拒绝内核映像。空文件和不是普通文件仍然拒绝。
+     映像从位地址 150000000 暂存。监督核窗口从 537919488 起，写过那里会盖住监督核。 */
+  if (kind != 1L || size < 1L) {
     *done = 1L;
     memory::fence();
     halt();
@@ -56,6 +47,14 @@ deRfun main(): int {
   long offset = 0L;
   long span = 256L * 1024L;
   while (offset < size) {
+    /* 4096 为 2 时人正在设置里。先让出，等离开设置再继续读内核，避免和设置页抢主板。
+       volatile：这一字由主板写，不能沿用这一轮早先读到的 0。 */
+    volatile long* setup = (volatile long*)4096;
+    if (*setup == 2L) {
+      while (*setup == 2L) {
+        obr::os::dwell(16L);
+      }
+    }
     long count = size - offset;
     if (count > span) {
       count = span;

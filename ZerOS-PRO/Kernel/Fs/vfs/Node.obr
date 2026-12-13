@@ -2,6 +2,7 @@
    路径比较在 Path.obr，权限判断在 Perm.obr，填完后的自检在 Init.obr。
    扫描上界只升不降，删除留空洞。本文件持有 NodeEnt，其它文件不直接碰表。 */
 import vfs;
+import console;
 import Share;
 import memory;
 
@@ -72,6 +73,10 @@ deRfun vfsPathOf(long node): string {
   if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
     return "";
   }
+  /* 直接按号定位 PTY 时不需要生成路径。只在首次呈现名字时构造一次。 */
+  if (table[node].kind == 5L && length(table[node].path) == 0) {
+    table[node].path = vfsPtyPath(node - PtyFirstNode);
+  }
   return table[node].path;
 }
 
@@ -134,7 +139,7 @@ deRfun vfsPackName(long node): void {
   if (node < 0L || node >= vfsCapacity()) {
     return;
   }
-  string path = table[node].path;
+  string path = vfsPathOf(node);
   long length = (long)length(path);
   long start = 0L;
   long index = 0L;
@@ -161,6 +166,7 @@ deRfun vfsNameCount(long node): long {
   if (node < 0L || node >= vfsCapacity()) {
     return 0L;
   }
+  if (table[node].kind == 5L && table[node].nameOctets == 0L) { vfsPackName(node); }
   return table[node].nameOctets;
 }
 
@@ -169,7 +175,7 @@ deRfun vfsCopyName(long node, long dest): long {
   if (node < 0L || node >= vfsCapacity()) {
     return 0L;
   }
-  long count = table[node].nameOctets;
+  long count = vfsNameCount(node);
   if (count > 0L) {
     memory::move(dest, vfsNameBits(node), count);
   }
@@ -266,7 +272,7 @@ deRfun vfsParents(): void {
   vfsRemember(18L, 8L);
   long pty = 0L;
   while (pty < 256L) {
-    vfsRemember(19L + pty, 18L);
+    vfsRemember(PtyFirstNode + pty, 18L);
     pty = pty + 1L;
   }
   vfsRemember(275L, 8L);
@@ -283,6 +289,11 @@ deRfun vfsParents(): void {
   vfsRemember(286L, 284L);
   vfsRemember(287L, 285L);
   vfsRemember(288L, 286L);
+  vfsRemember(289L, 0L);
+  vfsRemember(290L, 289L);
+  vfsRemember(291L, 289L);
+  vfsRemember(292L, 1L);
+  vfsRemember(293L, 5L);
 }
 
 deRfun vfsWire(): void {
@@ -300,7 +311,7 @@ deRfun vfsWire(): void {
   vfsParents();
   index = 0L;
   while (index < vfsCapacity()) {
-    if (table[index].kind != 0L) {
+    if (table[index].kind != 0L && table[index].kind != 5L) {
       vfsPackName(index);
     }
     index = index + 1L;
@@ -368,13 +379,52 @@ deRfun vfsReadUser(long node, long offset, long address, long count): long {
   return got;
 }
 
+/* 静态普通文件正文在 string data 里，writable 是 0，截断和写入会直接拒绝。
+   第一次要写时把现有正文本进数据池，之后和新建文件同一条路。
+   受保护节点不提升，避免把 /etc 里锁住的文件改成可写。 */
+deRfun vfsMakeWritable(long node): long {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity()) {
+    return -9L;
+  }
+  if (table[node].writable == 1L) {
+    return 0L;
+  }
+  if (table[node].kind != 2L || table[node].protect != 0L) {
+    return -13L;
+  }
+  long offset = vfsPoolNext(0L, 0L);
+  if (offset + 4096L > 65536L) {
+    return -28L;
+  }
+  vfsPoolNext(1L, offset + 4096L);
+  string data = table[node].data;
+  long size = (long)length(data);
+  if (size > 4096L) {
+    size = 4096L;
+  }
+  long index = 0L;
+  while (index < size) {
+    memory::storeOctet((long)data[index], vfsBodyBits(offset + index));
+    index = index + 1L;
+  }
+  table[node].writable = 1L;
+  table[node].poolOffset = offset;
+  table[node].capacity = 4096L;
+  table[node].size = size;
+  return 0L;
+}
+
 deRfun vfsWriteUser(long node, long offset, long address, long count): long {
   array[NodeEnt] table = vfsSlots();
   if (node < 0L || node >= vfsCapacity() || offset < 0L || count < 0L) {
     return -22L;
   }
   if (table[node].writable != 1L) {
-    return -13L;
+    long made = vfsMakeWritable(node);
+    if (made != 0L) {
+      return made;
+    }
   }
   if (offset + count > table[node].capacity) {
     return -28L;
@@ -394,7 +444,10 @@ deRfun vfsTruncate(long node): long {
     return -9L;
   }
   if (table[node].writable != 1L) {
-    return -13L;
+    long made = vfsMakeWritable(node);
+    if (made != 0L) {
+      return made;
+    }
   }
   table[node].size = 0L;
   return 0L;
@@ -422,7 +475,7 @@ deRfun vfsSize(long node): long {
     return 0L;
   }
   if (table[node].kind == 7L) {
-    return node == 287L ? 8L * 56L : 256L * 48L;
+    return node == 287L ? ConsoleCapacity * 56L : 256L * 48L;
   }
   return table[node].size;
 }
@@ -718,10 +771,12 @@ deRfun vfsInitFill(): long {
   table[6].path = "/etc/motd";
   table[6].data = "hello\n";
   table[6].mode = 420L;
+  /* name:uid:gid:home:shell。只放 ASCII，读出时一个标量一个八位组。 */
+  string passwdText = "root:0:0:/home/root:/os/sh\nguest:1000:1000:/home/guest:/os/sh\n";
   table[7].kind = 2L;
-  table[7].size = 73L;
+  table[7].size = (long)length(passwdText);
   table[7].path = "/etc/passwd";
-  table[7].data = "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:user:/home/user:/bin/sh\n";
+  table[7].data = passwdText;
   table[7].mode = 420L;
   table[7].protect = 2L;
   table[8].kind = 1L;
@@ -784,12 +839,12 @@ deRfun vfsInitFill(): long {
   table[18].mode = 493L;
   long ptyIndex = 0L;
   while (ptyIndex < 256L) {
-    long ptyNode = 19L + ptyIndex;
+    long ptyNode = PtyFirstNode + ptyIndex;
     table[ptyNode].kind = 5L;
     table[ptyNode].size = 0L;
     table[ptyNode].data = "";
     table[ptyNode].mode = 384L;
-    table[ptyNode].path = vfsPtyPath(ptyIndex);
+    table[ptyNode].path = "";
     ptyIndex = ptyIndex + 1L;
   }
   /* /dev/tty：解析到进程的 ctty，由 syscall open 处理。 */
@@ -798,10 +853,12 @@ deRfun vfsInitFill(): long {
   table[275].path = "/dev/tty";
   table[275].data = "";
   table[275].mode = 438L;
+  /* name:hash。散列是 32 位 FNV-1a 的 8 位小写十六进制。明文不进这张表。 */
+  string shadowText = "root:3903bcb6\nguest:3903bcb6\n";
   table[276].kind = 2L;
-  table[276].size = 64L;
+  table[276].size = (long)length(shadowText);
   table[276].path = "/etc/shadow";
-  table[276].data = "root:!locked:0:0:99999:7:::\nuser:!locked:1000:1000:99999:7:::\n";
+  table[276].data = shadowText;
   table[276].mode = 384L;
   table[276].protect = 3L;
   table[276].writable = 1L;
@@ -817,10 +874,11 @@ deRfun vfsInitFill(): long {
     memory::storeOctet(octet, vfsBodyBits(8192L + shadowIndex));
     shadowIndex = shadowIndex + 1L;
   }
+  string groupText = "root:x:0:root\nguest:x:1000:guest\n";
   table[277].kind = 2L;
-  table[277].size = 40L;
+  table[277].size = (long)length(groupText);
   table[277].path = "/etc/group";
-  table[277].data = "root:x:0:\nuser:x:1000:\n";
+  table[277].data = groupText;
   table[277].mode = 420L;
   table[277].protect = 2L;
   /* 三个文件 cap 二进制：CAP_AUTH(40) | CAP_FS_ETC(35)。 */
@@ -890,6 +948,34 @@ deRfun vfsInitFill(): long {
   table[288].path = "/var/log/wtmp";
   table[288].data = "";
   table[288].mode = 420L;
+  /* 家目录。guest 属主是 1000，root 仍是 0。动态创建从 300 起，这里用 289 至 293。 */
+  table[289].kind = 1L;
+  table[289].path = "/home";
+  table[289].data = "";
+  table[289].mode = 493L;
+  table[290].kind = 1L;
+  table[290].path = "/home/root";
+  table[290].data = "";
+  table[290].mode = 448L;
+  table[291].kind = 1L;
+  table[291].path = "/home/guest";
+  table[291].data = "";
+  table[291].mode = 448L;
+  table[291].ownerUid = 1000L;
+  table[291].ownerGid = 1000L;
+  /* /bin/sudo 只带 CAP_SETUID。没有这一位时，用户号 1000 的 setuid(0) 仍失败。 */
+  table[292].kind = 2L;
+  table[292].size = 5L;
+  table[292].path = "/bin/sudo";
+  table[292].data = "sudo\n";
+  table[292].mode = 365L;
+  table[292].fileCaps = 1L << 7L;
+  string sudoersText = "guest ALL=(root) NOPASSWD: ALL\n";
+  table[293].kind = 2L;
+  table[293].size = (long)length(sudoersText);
+  table[293].path = "/etc/sudoers";
+  table[293].data = sudoersText;
+  table[293].mode = 420L;
   vfsWire();
   return 0L;
 }

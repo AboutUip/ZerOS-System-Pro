@@ -1,180 +1,431 @@
-/* POSIX.1-2017 uux（utilities/uux.html）。选定子集：
-   uux [-] [-a address] [-b] [-C] [-g grade] [-j] [-n] [-p] [-r] [-s file]
-       [-S file] [-x debug] [-X] [--] command-string
-   在 /var/spool/uucp/ 排一条命令执行请求（本平台无 uucico/守护：
-   排队到队列，由 -X 手动 runner 交 /os/sh 执行，与 qsub -X 同口径）。
-   command-string 子集：整串原样记录并在 runner 时交 /os/sh；
-   `system!cmd` 形态忽略 system 段（本平台单机，注明）。
-   选项：-a/-g/-s/-S/-x 登记忽略、-b/-C/-j/-n/-p/-r 登记接受、
-   - 扩展名兼容接受。
-   平台扩展 -X：执行 state:Q 的 uux 作业（脚本交 shellRun，置 state:D
-   并删除作业记录）。
-   成功打印 job <N>。缺 command-string 写 uux: missing operand，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 uux:。结束用服务 28。 */
+/* POSIX uux 的选定子集。
+   uux [-] [-a address] [-b] [-C] [-g grade] [-j] [-n] [-p] [-r]
+       [-s file] [-S file] [-x debug] [-X] [-h] [--] command-string
+   在 /var/spool/uucp 排一条命令。没有 uucico。-X 把排队的命令交给 shellRun，
+   再删掉作业。system!cmd 丢掉 system!，只留下命令。
+   单独一个 - 表示命令从标准输入读。
+   一项一个参数。带值的旗标，值是下一项。不认粘在一起的短旗标，不认等号赋值。
+   下标 0 是程序名。单独一项 -- 之后都是操作数。最后一个操作数是命令。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 uux: invalid option，然后 obr::exit::once(1)。
+   没有命令写 uux: missing operand。成功时标准输出用 obr.sys.print 的 text 写 job N。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   作业正文用 obr.fs.file。假脱机目录用 obr.fs.layer。
+   库做不到：没有远程执行，-a、-s、-S、-x 只登记。-b、-C、-j、-n、-p、-r 没有守护可驱动。
+   obr.proc.run 要调用 obr::sys::home，当前 obrc 报「没有函数 obr::sys::home」，
+   所以 -X 仍用已经链进来的 shellRun，不把 run 的导入假装能跑。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.fs.item;
 import binutil;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  long dirLen = putText(dir, 0L, "/var/spool/uucp");
-  long count = argc(home);
-  long index = 1L;
-  long cmdAt = 0L;
-  long cmdLen = 0L;
-  long grade = 78L;
-  long runner = 0L;
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: uux [-] [-a address] [-b] [-C] [-g grade] [-j] [-n] [-p] [-r] [-s file] [-S file] [-x debug] [-X] [-h] [--] command-string\n");
+  obr::print::text(home, "  -           read the command from standard input\n");
+  obr::print::text(home, "  -a address  accepted, no remote address\n");
+  obr::print::text(home, "  -b          accepted\n");
+  obr::print::text(home, "  -C          accepted\n");
+  obr::print::text(home, "  -g grade    one-character grade\n");
+  obr::print::text(home, "  -j          print the job id\n");
+  obr::print::text(home, "  -n          accepted\n");
+  obr::print::text(home, "  -p          accepted\n");
+  obr::print::text(home, "  -r          accepted, no daemon\n");
+  obr::print::text(home, "  -s file     accepted, no status daemon\n");
+  obr::print::text(home, "  -S file     accepted, no status daemon\n");
+  obr::print::text(home, "  -x debug    accepted, no daemon\n");
+  obr::print::text(home, "  -X          run queued commands\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
+}
+
+deRfun digits(long value): string {
+  if (value <= 0L) {
+    return "0";
+  }
+  array[long] rev = new array[long](20);
+  int n = 0;
+  long rest = value;
+  while (rest > 0L && n < 20) {
+    rev[n] = 48L + (rest % 10L);
+    n = n + 1;
+    rest = rest / 10L;
+  }
+  array[long] units = new array[long](n);
+  int index = 0;
+  while (index < n) {
+    units[index] = rev[(n - 1) - index];
+    index = index + 1;
+  }
+  return obr::text::from(units, (long)n);
+}
+
+deRfun join2(string left, string right): string {
+  int a = length(left);
+  int b = length(right);
+  int n = a + b;
+  if (n < 1) {
+    return "";
+  }
+  array[long] units = new array[long](n);
+  int i = 0;
+  while (i < a) {
+    units[i] = left[i];
+    i = i + 1;
+  }
+  int j = 0;
+  while (j < b) {
+    units[a + j] = right[j];
+    j = j + 1;
+  }
+  return obr::text::from(units, (long)n);
+}
+
+deRfun restOf(string text, int start): string {
+  int n = length(text);
+  int count = n - start;
+  if (count < 1) {
+    return "";
+  }
+  array[long] units = new array[long](count);
+  int index = 0;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && spanSame(at, len, "--") == 1L) {
-      index = index + 1L;
-      continue;
+    units[index] = text[start + index];
+    index = index + 1;
+  }
+  return obr::text::from(units, (long)count);
+}
+
+deRfun starts(string text, string prefix): int {
+  int n = length(text);
+  int k = length(prefix);
+  if (n < k) {
+    return 0;
+  }
+  int index = 0;
+  while (index < k) {
+    if (text[index] != prefix[index]) {
+      return 0;
     }
-    if (cmdAt == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 88L && len == 2L) {
-        runner = 1L;
-      } else if (o == 103L) {
-        index = index + 1L;
-        if (index < count) {
-          grade = byteAt(argPtr(home, index));
-        }
-      } else if (o == 97L || o == 115L || o == 83L || o == 120L) {
-        index = index + 1L;
-        /* 值登记忽略。 */
-      } else if (o == 98L || o == 67L || o == 106L || o == 110L || o == 112L || o == 114L || o == 45L) {
-        /* 登记接受（含单个 -）。 */
-      } else {
-        writeErr(home, "uux: invalid option\n");
-        return finish(home, 1L);
-      }
+    index = index + 1;
+  }
+  return 1;
+}
+
+deRfun localCmd(string text): string {
+  int n = length(text);
+  int index = 0;
+  while (index < n) {
+    if (text[index] == '!') {
+      return restOf(text, index + 1);
+    }
+    index = index + 1;
+  }
+  return text;
+}
+
+deRfun commandOf(string body): string {
+  int n = length(body);
+  int index = 0;
+  while (index + 1 < n) {
+    if (body[index] == '\n' && body[index + 1] == '\n') {
+      return restOf(body, index + 2);
+    }
+    index = index + 1;
+  }
+  return "";
+}
+
+deRfun readCommand(long home, string* out): int {
+  long buf = obr::proc::alloc(home, 8192L * 8L);
+  if (buf == 0L) {
+    return 1;
+  }
+  long total = 0L;
+  while (total < 8192L) {
+    if (obr::proc::read(home, 0L, total, 4096L) != 0L) {
+      return 1;
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got <= 0L) {
+      break;
+    }
+    if (got > 4096L) {
+      got = 4096L;
+    }
+    obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
+    total = total + got;
+    if (got < 4096L) {
+      break;
+    }
+  }
+  long ok = 0L;
+  *out = obr::text::decode(buf, total, &ok);
+  if (ok != 1L) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun makeOne(long home, string path): void {
+  if (obr::text::put(obr::proc::path(home), path) == 0L) {
+    obr::proc::mkdir(home);
+  }
+}
+
+deRfun writeTextFile(long home, string path, string body): int {
+  long n = obr::text::span(body);
+  if (n < 0L || n > 8192L) {
+    return 1;
+  }
+  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  if (buf == 0L) {
+    return 1;
+  }
+  if (n > 0L && obr::text::encode(buf, n, body) != n) {
+    return 1;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1;
+  }
+  if (obr::proc::open(home, 1L) != 0L) {
+    return 1;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long off = 0L;
+  int bad = 0;
+  while (off < n && bad == 0) {
+    long chunk = n - off;
+    if (chunk > 4096L) {
+      chunk = 4096L;
+    }
+    obr::oct::copy(buf + off * 8L, obr::proc::bytes(home), chunk);
+    if (obr::proc::write(home, fd, off, chunk) != 0L) {
+      bad = 1;
+    }
+    off = off + chunk;
+  }
+  obr::proc::close(home, fd);
+  return bad;
+}
+
+deRfun readTextFile(long home, string path, string* out): int {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1;
+  }
+  if (obr::proc::open(home, 0L) != 0L) {
+    return 1;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  long buf = obr::proc::alloc(home, 8192L * 8L);
+  if (buf == 0L) {
+    obr::proc::close(home, fd);
+    return 1;
+  }
+  long total = 0L;
+  int bad = 0;
+  while (total < 8192L && bad == 0) {
+    if (obr::proc::read(home, fd, total, 4096L) != 0L) {
+      bad = 1;
     } else {
-      cmdAt = at;
-      cmdLen = len;
+      long got = obr::proc::slot(home, 320L);
+      if (got <= 0L) {
+        break;
+      }
+      if (got > 4096L) {
+        got = 4096L;
+      }
+      obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
+      total = total + got;
+      if (got < 4096L) {
+        break;
+      }
     }
-    index = index + 1L;
   }
-  if (cmdAt == 0L) {
+  obr::proc::close(home, fd);
+  if (bad != 0) {
+    return 1;
+  }
+  long ok = 0L;
+  *out = obr::text::decode(buf, total, &ok);
+  if (ok != 1L) {
+    return 1;
+  }
+  return 0;
+}
+
+deRfun runText(long home, string command): int {
+  long n = obr::text::span(command);
+  if (n < 0L || n > 8192L) {
+    return 1;
+  }
+  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  if (buf == 0L) {
+    return 1;
+  }
+  if (n > 0L && obr::text::encode(buf, n, command) != n) {
+    return 1;
+  }
+  shellRun(home, buf, n);
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int fromStdin = 0;
+  int runner = 0;
+  string grade = "N";
+  string command = "";
+  int haveCmd = 0;
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && item == "-") {
+      fromStdin = 1;
+    } else if (ended == 0 && item == "-X") {
+      runner = 1;
+    } else if (ended == 0 && (item == "-b" || item == "-C" || item == "-j" || item == "-n" || item == "-p" || item == "-r")) {
+      /* 没有守护。-j 时作业号本来就会写。 */
+    } else if (ended == 0 && (item == "-a" || item == "-g" || item == "-s" || item == "-S" || item == "-x")) {
+      index = index + 1;
+      if (index >= count) {
+        writeErr(home, "uux: option requires an argument\n");
+        return stop(home, 1L);
+      }
+      if (item == "-g") {
+        string value = args[index];
+        if (length(value) < 1) {
+          writeErr(home, "uux: invalid option\n");
+          return stop(home, 1L);
+        }
+        array[long] one = new array[long](1);
+        one[0] = value[0];
+        grade = obr::text::from(one, 1L);
+      }
+    } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "uux: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      command = item;
+      haveCmd = 1;
+    }
+    index = index + 1;
+  }
+  if (fromStdin == 1 && haveCmd == 0) {
+    if (readCommand(home, &command) != 0) {
+      writeErr(home, "uux: cannot read command\n");
+      return stop(home, 1L);
+    }
+    haveCmd = 1;
+  }
+  if (haveCmd == 0) {
     writeErr(home, "uux: missing operand\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  /* 跳过 system! 前缀。 */
-  long i = 0L;
-  while (i < cmdLen && byteAt(cmdAt + i * 8L) != 33L) {
-    i = i + 1L;
-  }
-  if (i < cmdLen) {
-    cmdAt = cmdAt + (i + 1L) * 8L;
-    cmdLen = cmdLen - i - 1L;
-  }
-  if (runner == 1L) {
-    /* 手动 runner：执行队列里 uux 作业（state:Q）。 */
-    plant(home, dir, dirLen);
-    long d = 0L;
-    while (d < 256L) {
-      if (obr::proc::readdir(home, d, 512L) != 0L) {
+  command = localCmd(command);
+  if (runner == 1) {
+    makeOne(home, "/var");
+    makeOne(home, "/var/spool");
+    makeOne(home, "/var/spool/uucp");
+    if (obr::text::put(obr::proc::path(home), "/var/spool/uucp") != 0L) {
+      return stop(home, 0L);
+    }
+    long slot = 0L;
+    while (slot < 256L) {
+      if (obr::proc::readdir(home, slot, 512L) != 0L) {
         break;
       }
       long nlen = obr::proc::slot(home, 256L);
       if (nlen < 1L) {
         break;
       }
-      long nameAt = obr::proc::bytes(home);
-      if (nlen > 8L && byteAt(nameAt) == 117L && byteAt(nameAt + 8L) == 117L && byteAt(nameAt + 16L) == 120L && byteAt(nameAt + 24L) == 46L) {
-        long p = obr::proc::alloc(home, 8192L * 8L);
-        obr::oct::copy(dir, p, dirLen);
-        memory::storeOctet(47L, p + dirLen * 8L);
-        obr::oct::copy(nameAt, p + (dirLen + 1L) * 8L, nlen);
-        plant(home, p, dirLen + 1L + nlen);
-        if (obr::proc::open(home, 0L) == 0L) {
-          long fd = obr::proc::slot(home, 192L);
-          long text = obr::proc::alloc(home, 16384L);
-          long total = 0L;
-          while (total < 8192L) {
-            if (obr::proc::read(home, fd, total, 4096L) != 0L) {
-              break;
+      long ok = 0L;
+      string name = obr::text::decode(obr::proc::bytes(home), nlen, &ok);
+      if (ok == 1L && starts(name, "ux.") == 1) {
+        string id = restOf(name, 3);
+        try {
+          string body = "";
+          if (readTextFile(home, join2("/var/spool/uucp/ux.", id), &body) == 0) {
+            string cmd = commandOf(body);
+            if (cmd != "") {
+              runText(home, cmd);
             }
-            long got = obr::proc::slot(home, 320L);
-            if (got <= 0L) {
-              break;
-            }
-            if (got > 4096L) {
-              got = 4096L;
-            }
-            obr::oct::copy(obr::proc::bytes(home), text + total * 8L, got);
-            total = total + got;
-            if (got < 4096L) {
-              break;
+            try {
+              obr::item::remove(join2("/var/spool/uucp/ux.", id))?;
+            } catch (fail err) {
+              long ignored = err.code;
+              if (ignored < 0L) {
+                ignored = 0L;
+              }
             }
           }
-          obr::proc::close(home, fd);
-          shellRun(home, text, total);
-          plant(home, p, dirLen + 1L + nlen);
-          obr::proc::unlink(home);
+        } catch (fail err) {
+          long ignored = err.code;
+          if (ignored < 0L) {
+            ignored = 0L;
+          }
         }
       }
-      d = d + 1L;
+      slot = slot + 1L;
     }
-    return finish(home, 0L);
+    return stop(home, 0L);
   }
-  /* 入队：/var/spool/uucp/ux.<N>。 */
-  long p = obr::proc::alloc(home, 8192L * 8L);
-  putText(p, 0L, "/var");
-  plant(home, p, 4L);
-  obr::proc::mkdir(home);
-  putText(p, 0L, "/var/spool");
-  plant(home, p, 10L);
-  obr::proc::mkdir(home);
-  plant(home, dir, dirLen);
-  obr::proc::mkdir(home);
-  obr::oct::copy(dir, p, dirLen);
-  putText(p, dirLen, "/.uxnext");
+  makeOne(home, "/var");
+  makeOne(home, "/var/spool");
+  makeOne(home, "/var/spool/uucp");
   long job = 1L;
-  plant(home, p, dirLen + 7L);
-  if (obr::proc::open(home, 0L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    obr::proc::read(home, fd, 0L, 8L);
-    long v = memory::load64(obr::proc::bytes(home));
-    if (v >= 1L && v < 1000000L) {
-      job = v;
+  string raw = "";
+  if (readTextFile(home, "/var/spool/uucp/.uxnext", &raw) == 0) {
+    try {
+      long parsed = 0L;
+      int okNum = 0;
+      int ni = 0;
+      int nn = length(raw);
+      while (ni < nn) {
+        long bit = raw[ni];
+        if (bit < 48L || bit > 57L) {
+          okNum = 0;
+          ni = nn;
+        } else {
+          parsed = parsed * 10L + (bit - 48L);
+          okNum = 1;
+          ni = ni + 1;
+        }
+      }
+      if (okNum == 1 && parsed >= 1L) {
+        job = parsed;
+      }
+      if (parsed >= 1L) {
+        job = parsed;
+      }
+    } catch (fail err) {
+      job = 1L;
     }
-    obr::proc::close(home, fd);
   }
-  plant(home, p, dirLen + 7L);
-  if (obr::proc::open(home, 1L) == 0L) {
-    long fd = obr::proc::slot(home, 192L);
-    memory::store64(job + 1L, obr::proc::bytes(home));
-    obr::proc::write(home, fd, 0L, 8L);
-    obr::proc::close(home, fd);
-  }
-  obr::oct::copy(dir, p, dirLen);
-  putText(p, dirLen, "/ux.");
-  long plen = putNum(p, dirLen + 4L, job);
-  plant(home, p, plen);
-  if (obr::proc::open(home, 1L) != 0L) {
+  string id = digits(job);
+  string body = join2(join2(join2(join2("state: Q\ngrade: ", grade), "\n\n"), command), "");
+  if (writeTextFile(home, join2("/var/spool/uucp/ux.", id), body) != 0 || writeTextFile(home, "/var/spool/uucp/.uxnext", digits(job + 1L)) != 0) {
     writeErr(home, "uux: cannot queue job\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  long fd = obr::proc::slot(home, 192L);
-  long o = obr::proc::bytes(home);
-  long n = putText(o, 0L, "state: Q\n");
-  n = putText(o, n, "grade: ");
-  memory::storeOctet(grade, o + n * 8L);
-  n = n + 1L;
-  memory::storeOctet(10L, o + n * 8L);
-  n = n + 1L;
-  memory::storeOctet(10L, o + n * 8L);
-  n = n + 1L;
-  obr::proc::write(home, fd, 0L, n);
-  writeSpan(home, fd, n, cmdAt, cmdLen);
-  obr::proc::close(home, fd);
-  writeStr(home, 1L, "job ");
-  writeNum(home, 1L, job);
-  writeStr(home, 1L, "\n");
-  return finish(home, 0L);
+  if (obr::print::text(home, join2(join2("job ", id), "\n")) != 0L) {
+    writeErr(home, "uux: write error\n");
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
 }

@@ -1,0 +1,50 @@
+/* 只有 main。监听端只调用 stream::accept、stream::read、stream::shut。
+   顺序是接受、读取、关闭，再接受、再关闭。中间不再读第二段。
+   不直接调用 tcp::accept 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是第一次连接号，第二个是 stream::read，第三个是第一次 stream::shut。
+   第四个是第二次连接号，第五个是第二次 stream::shut。
+   读到的 0 是对端已经结束且没有剩余数据，不是失败。
+   第二次连接号 0 是刚释放的连接号，不是失败。
+   main 只有在这五个结果都是 0 时才返回 0。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long ListenPort = 18464L;
+const long ListenWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  long conn = stream::accept(ListenPort, ListenWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  long got = stream::read(conn, ListenWait);
+  *(long*)(Scratch + 128L) = got;
+  if (got != 0L) {
+    return 2;
+  }
+  long shut = stream::shut(conn);
+  *(long*)(Scratch + 192L) = shut;
+  if (shut != 0L) {
+    return 3;
+  }
+  long again = stream::accept(ListenPort, ListenWait);
+  *(long*)(Scratch + 256L) = again;
+  if (again != 0L) {
+    return 4;
+  }
+  long shutAgain = stream::shut(again);
+  *(long*)(Scratch + 320L) = shutAgain;
+  if (shutAgain != 0L) {
+    return 5;
+  }
+  return 0;
+}

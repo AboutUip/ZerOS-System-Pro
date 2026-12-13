@@ -1,0 +1,8 @@
+/* 只登记尚未回复的用户门。状态跟随调用者，不用循环次数模拟墙钟。 */
+deRfun parkRead(long caller, long service): long;
+deRfun parkWait(long caller, long target, long address, long service): long;
+deRfun parkTimer(long caller, long address): long;
+deRfun parkSignal(long sender, long target, long signal): long;
+deRfun parkTask(long home): long;
+deRfun parkForget(long caller): void;
+deRfun parkPump(long input, long io): void;

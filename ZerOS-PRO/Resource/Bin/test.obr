@@ -1,82 +1,83 @@
-/* POSIX.1-2017 test。不另写名字是左方括号的程序，也不看 argv[0]。
-   不把 -- 当成选项结束，不实现 -h 或 --help 帮助。--help 只是一个非空字符串。
-   参数从下标 1 起。真退出 0，假退出 1。
-   没有操作数退出 1。整个命令只有一个参数且这个参数正好是 ! 时退出 1。
-   圆括号里的单个 !，以及别的单独非空字符串，仍按非空为真，所以 test ( ! ) 退出 0。
-   语法对不上就写 test: invalid expression，退出 2。不认识的运算符也走这一条。
-   不做 <、>、==、-nt、-ot、-ef、-k。
-
-   零到四个参数按标准的个数规则：
-   一个参数：非空为真。空串为假。上面的单独 ! 是唯一例外。
-   两个参数：! 否定后一个字符串的非空；已知的一元测试作用在后一个参数上；
-   其它是语法错误。
-   三个参数：中间若是 =、!= 或整数比较，就做这个二元测试。
-   中间若是 -a 或 -o，左右各按「一个参数非空」判断，不再把左边的 ! 当成否定。
-   否则若开头是 !，就否定后面那两个参数组成的测试。
-   否则若是 ( 某个词 )，中间那个词按一个参数的非空规则判断。
-   四个参数：开头是 ! 就否定后面三个参数组成的测试。
-   整组是 ( 词 词 ) 时，对中间两个词做两个参数的测试。
-   其余四个，以及多于四个，按下面的优先级，-a 和 -o 左结合：
-   圆括号先配平。! 只否定紧跟着的那一项，这一项可以是比较、一元测试或括号。
-   ! 不穿过 -a。
-   = 和 != 高于一元测试。一元测试高于 -eq 这一类整数比较。
-   这些又高于单独一个非空字符串。-a 高于 -o。
-
-   字符串按八位组比较，长度不同就是不等。
-   整数可以有一个前导正号或负号，其余全是十进制数字，前导 0 不是八进制。
-   不跳过空白。放不进有符号 64 位，或不是整数，都是语法错误。
-   -n 非空，-z 为空。-t 的参数必须是整数；只有 0、1、2 为真。
-   没有查询终端的服务，所以不看它们有没有被重定向。
-   -e 是 stat 成功。-r、-w、-x 也只看存在，因为当前只有根用户，没有 access。
-   -f 是种类 1 或 5，-d 是 2、4 或 6，-c 是 3，-s 是大小大于 0。
-   -b、-p、-S、-h、-L 永远为假：没有块设备、管道、套接字和符号链接。
-   -g、-u 看 stat 的权限字：内核只保留低 9 位，setgid/setuid 位无法表示，
-   因此在这台平台上如实为假；不假装成功。位以后真的出现时按位判断。
-   操作数仍然必须在，缺了是语法错误；文件不存在则对应的存在类测试为假，不另写诊断。
-   路径先写入 path，长度字在起点，八位组从 +64 起。stat 之后立刻抄走种类和大小。
-   不关闭描述符 0。 */
+/* POSIX test。命令旗标只有单独一项 -h、--help，以及单独一项 --。
+   单独的 -h 和出现在 -- 之前的 --help 写用法并退出 0。
+   -h 后面还有表达式操作数时仍是符号链接测试。
+   以 -- 开头、又不是 -- 和 --help 的词写 test: invalid option，退出 1。
+   表达式里的减号词不是命令旗标，不拆成 -abc，不认 --name=value。
+   对不上的表达式写 test: invalid expression，退出 2。真退出 0，假退出 1。
+   没有操作数退出 1。整个表达式只有一个 ! 时退出 1。
+   圆括号里的单个 ! 以及别的单独非空字符串按非空为真，所以 test ( ! ) 退出 0。
+   补上的、库做得了的：== 与 = 相同；< 和 > 按标量序；
+   -nt -ot 比 obr.stat.mtime；-ef 比 obr.stat.node 和 obr.stat.stdev；
+   -k -g -u 看 obr.stat.type 那个字的低 12 位；-r -w -x 走 obr.fs.access。
+   种类和长度用 obr.stat.type 与 obr.stat.stat。
+   obr.fs.item 里的成块搬运，当前 obrc 无 -pie 编不进这条指令，
+   而 -pie 又不能和 obr.sys 里的函数指针放在同一份映像。这里不链 item。
+   库做不到、结果如实为假、不假装成功：没有符号链接，-h 与 -L 为假；
+   没有块设备、管道、套接字，-b -p -S 为假。
+   mtime、设备字若内核记下的是 0，两个都在的文件 -nt -ot 为假。
+   权限位若只留低 9 位，-k -g -u 为假。
+   内核 Access 拒绝带写位的询问，所以 -w 在这条只读树上为假。
+   -r 与 -x 只在路径存在且这次询问不被拒绝时为真，不另读执行位。
+   -t 仍只认描述符 0、1、2。没有按描述符查询终端。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.fs.access;
+import obr.fs.fd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.stat.mtime;
+import obr.stat.stat;
+import obr.stat.type;
+import obr.stat.node;
+import obr.stat.stdev;
+import obr.sys.print;
+import obr.text.num;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun obr::oct::copy(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
+deRfun sayErr(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) {
+      return;
+    }
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    long bit = text[index];
-    memory::storeOctet(bit, obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun help(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: test [-h] [--help] [--] [expression]\n");
+  obr::print::text(home, "operators: ! ( ) -a -o = != == < > -eq -ne -lt -le -gt -ge -n -z -b -c -d -e -f -g -h -k -L -p -r -S -s -t -u -w -x -z -nt -ot -ef\n");
+  obr::print::flush(home);
+  return stop(0L);
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun tail(array[string] args, int start): array[string] {
+  int count = length(args);
+  int size = count - start;
+  if (size < 0) {
+    size = 0;
+  }
+  array[string] out = new array[string](size);
+  int index = 0;
+  while (index < size) {
+    out[index] = args[start + index];
+    index = index + 1;
+  }
+  return out;
 }
 
-deRfun die(long home): long {
-  writeErr(home, "test: invalid expression\n");
-  obr::proc::exit(home, 2L);
-  return 0L;
+deRfun word(array[string] expr, long index): string {
+  return expr[(int)index];
+}
+
+@Fails deRfun die(): long {
+  throw fail.of(2L);
 }
 
 deRfun flip(long value): long {
@@ -86,395 +87,409 @@ deRfun flip(long value): long {
   return 0L;
 }
 
-deRfun sameText(long addr, long count, string text): long {
-  int raw = length(text);
-  long expect = raw;
-  if (count != expect) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < count) {
-    long bit = text[index];
-    if (u8(addr + index * 8L) != bit) {
+deRfun readNum(string text, long* out): long {
+  try {
+    *out = obr::num::parse(text);
+    return 1L;
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
       return 0L;
     }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
-  if (leftLen != rightLen) {
     return 0L;
   }
-  long index = 0L;
-  while (index < leftLen) {
-    if (u8(left + index * 8L) != u8(right + index * 8L)) {
+}
+
+deRfun before(string left, string right): long {
+  int leftCount = length(left);
+  int rightCount = length(right);
+  int lim = leftCount;
+  if (rightCount < lim) {
+    lim = rightCount;
+  }
+  int index = 0;
+  while (index < lim) {
+    long a = (long)left[index];
+    long b = (long)right[index];
+    if (a < b) {
+      return 1L;
+    }
+    if (a > b) {
       return 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  return 1L;
+  if (leftCount < rightCount) {
+    return 1L;
+  }
+  return 0L;
 }
 
-deRfun argSame(long home, long index, string text): long {
-  return sameText(argPtr(home, index), argLen(home, index), text);
-}
-
-/* 有符号最大值除以 10。乘式拆开，避免 pie 把大立即数当成数据地址。 */
-deRfun maxTen(): long {
-  long hi = 65536L * 65536L * 65536L * 16384L;
-  return (hi - 1L + hi) / 10L;
-}
-
-/* 可选一个正号或负号。负数往下减，有符号最小值不必先变成正数。 */
-deRfun readInt(long addr, long len, long* out): long {
-  if (len < 1L) {
-    return 0L;
-  }
-  long index = 0L;
-  long neg = 0L;
-  long lead = u8(addr);
-  if (lead == 43L) {
-    index = 1L;
-  } else if (lead == 45L) {
-    neg = 1L;
-    index = 1L;
-  }
-  if (index >= len) {
-    return 0L;
-  }
-  long value = 0L;
-  while (index < len) {
-    long octet = u8(addr + index * 8L);
-    if (octet < 48L || octet > 57L) {
-      return 0L;
-    }
-    long digit = octet - 48L;
-    if (neg == 0L) {
-      if (value > maxTen()) {
-        return 0L;
-      }
-      if (value == maxTen() && digit > 7L) {
-        return 0L;
-      }
-      value = value * 10L + digit;
-    } else {
-      if (value < -maxTen()) {
-        return 0L;
-      }
-      if (value == -maxTen() && digit > 8L) {
-        return 0L;
-      }
-      value = value * 10L - digit;
-    }
-    index = index + 1L;
-  }
-  *out = value;
-  return 1L;
-}
-
-/* 成功返回 1，并把种类、大小、权限抄出来。失败返回 0，调用方把它当成假，不写诊断。 */
-deRfun probe(long home, long addr, long count, long* kind, long* size, long* mode): long {
-  if (count < 0L || count > 8192L) {
-    return 0L;
-  }
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-  if (obr::proc::stat(home) != 0L) {
-    return 0L;
-  }
-  *kind = obr::proc::slot(home, 128L);
-  *size = obr::proc::slot(home, 192L);
-  *mode = obr::proc::slot(home, 256L);
-  return 1L;
-}
-
-/* 一个参数：非空为真。这里不特殊处理 !，那个例外只在 main 里。 */
-deRfun one(long home, long* pos): long {
-  long len = argLen(home, *pos);
+deRfun one(array[string] expr, long* pos): long {
+  string text = word(expr, *pos);
   *pos = *pos + 1L;
-  if (len == 0L) {
+  if (text == "") {
     return 0L;
   }
   return 1L;
 }
 
-deRfun knownUnary(long home, long index): long {
-  if (argSame(home, index, "-b") == 1L) {
+deRfun knownUnary(array[string] expr, long index): long {
+  string text = word(expr, index);
+  if (text == "-b" || text == "-c" || text == "-d" || text == "-e") {
     return 1L;
   }
-  if (argSame(home, index, "-c") == 1L) {
+  if (text == "-f" || text == "-g" || text == "-h" || text == "-k" || text == "-L") {
     return 1L;
   }
-  if (argSame(home, index, "-d") == 1L) {
+  if (text == "-n" || text == "-p" || text == "-r" || text == "-S" || text == "-s") {
     return 1L;
   }
-  if (argSame(home, index, "-e") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-f") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-g") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-h") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-L") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-n") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-p") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-r") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-S") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-s") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-t") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-u") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-w") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-x") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-z") == 1L) {
+  if (text == "-t" || text == "-u" || text == "-w" || text == "-x" || text == "-z") {
     return 1L;
   }
   return 0L;
 }
 
-/* 长度正好 2 并且以减号开头。-a 和 -o 也算，调用方再把它们摘出去。 */
-deRfun dashPair(long home, long index): long {
-  if (argLen(home, index) != 2L) {
+deRfun dashPair(array[string] expr, long index): long {
+  string text = word(expr, index);
+  if (length(text) != 2) {
     return 0L;
   }
-  if (u8(argPtr(home, index)) != 45L) {
+  if (text[0] != '-') {
     return 0L;
   }
   return 1L;
 }
 
-deRfun isStringOp(long home, long index): long {
-  if (argSame(home, index, "=") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "!=") == 1L) {
+deRfun isStringOp(string text): long {
+  if (text == "=" || text == "!=" || text == "==" || text == "<" || text == ">") {
     return 1L;
   }
   return 0L;
 }
 
-deRfun isIntOp(long home, long index): long {
-  if (argSame(home, index, "-eq") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-ne") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-lt") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-le") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-gt") == 1L) {
-    return 1L;
-  }
-  if (argSame(home, index, "-ge") == 1L) {
+deRfun isIntOp(string text): long {
+  if (text == "-eq" || text == "-ne" || text == "-lt" || text == "-le" || text == "-gt" || text == "-ge") {
     return 1L;
   }
   return 0L;
 }
 
-deRfun isBinop(long home, long index): long {
-  if (isStringOp(home, index) == 1L) {
+deRfun isFileOp(string text): long {
+  if (text == "-nt" || text == "-ot" || text == "-ef") {
     return 1L;
   }
-  return isIntOp(home, index);
+  return 0L;
 }
 
-/* 操作数已经确认还在 end 里面。pos 事先跳过运算符和操作数。 */
-deRfun unary(long home, long* pos, long end): long {
+deRfun isBinop(string text): long {
+  if (isStringOp(text) == 1L || isIntOp(text) == 1L || isFileOp(text) == 1L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun modeBit(string path, long bit): long {
+  try {
+    long mode = obr::type::of(path) % 4096L;
+    if ((mode / bit) % 2L == 1L) {
+      return 1L;
+    }
+    return 0L;
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      return 0L;
+    }
+    return 0L;
+  }
+}
+
+deRfun typeWord(string path, long* word): long {
+  try {
+    *word = obr::type::of(path);
+    return 1L;
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      return 0L;
+    }
+    return 0L;
+  }
+}
+
+deRfun accessOk(string path, long how): long {
+  try {
+    obr::access::check(path, how);
+    return 1L;
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      return 0L;
+    }
+    return 0L;
+  }
+}
+
+@Fails deRfun unary(array[string] expr, long* pos, long end): long {
   if (*pos + 1L >= end) {
-    return die(home);
+    return die()?;
   }
   long op = *pos;
   long arg = *pos + 1L;
-  long addr = argPtr(home, arg);
-  long len = argLen(home, arg);
+  string flag = word(expr, op);
+  string text = word(expr, arg);
   *pos = *pos + 2L;
-  if (argSame(home, op, "-n") == 1L) {
-    if (len != 0L) {
+  if (flag == "-n") {
+    if (text != "") {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-z") == 1L) {
-    if (len == 0L) {
+  if (flag == "-z") {
+    if (text == "") {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-t") == 1L) {
+  if (flag == "-t") {
     long fd = 0L;
-    if (readInt(addr, len, &fd) == 0L) {
-      return die(home);
+    if (readNum(text, &fd) == 0L) {
+      return die()?;
     }
     if (fd == 0L || fd == 1L || fd == 2L) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-b") == 1L || argSame(home, op, "-p") == 1L || argSame(home, op, "-S") == 1L || argSame(home, op, "-h") == 1L || argSame(home, op, "-L") == 1L) {
+  if (flag == "-b" || flag == "-p" || flag == "-S" || flag == "-h" || flag == "-L") {
     return 0L;
   }
-  long kind = 0L;
-  long size = 0L;
-  long mode = 0L;
-  long ok = probe(home, addr, len, &kind, &size, &mode);
-  if (argSame(home, op, "-g") == 1L) {
-    if (ok == 0L) {
-      return 0L;
-    }
-    if ((mode / 1024L) % 2L == 1L) {
-      return 1L;
-    }
-    return 0L;
+  if (flag == "-k") {
+    return modeBit(text, 512L);
   }
-  if (argSame(home, op, "-u") == 1L) {
-    if (ok == 0L) {
-      return 0L;
-    }
-    if ((mode / 2048L) % 2L == 1L) {
-      return 1L;
-    }
-    return 0L;
+  if (flag == "-g") {
+    return modeBit(text, 1024L);
   }
-  if (argSame(home, op, "-e") == 1L || argSame(home, op, "-r") == 1L || argSame(home, op, "-w") == 1L || argSame(home, op, "-x") == 1L) {
+  if (flag == "-u") {
+    return modeBit(text, 2048L);
+  }
+  if (flag == "-r") {
+    return accessOk(text, 4L);
+  }
+  if (flag == "-w") {
+    return accessOk(text, 2L);
+  }
+  if (flag == "-x") {
+    return accessOk(text, 1L);
+  }
+  long word = 0L;
+  long ok = typeWord(text, &word);
+  long high = 0L;
+  if (ok == 1L) {
+    high = word / 4096L;
+  }
+  if (flag == "-e") {
     return ok;
+  }
+  if (flag == "-s") {
+    if (ok == 0L) {
+      return 0L;
+    }
+    try {
+      if (obr::stat::length(text) > 0L) {
+        return 1L;
+      }
+      return 0L;
+    } catch (fail bad) {
+      long unused = bad.code;
+      if (unused == unused) {
+        return 0L;
+      }
+      return 0L;
+    }
   }
   if (ok == 0L) {
     return 0L;
   }
-  if (argSame(home, op, "-c") == 1L) {
-    if (kind == 3L) {
+  if (flag == "-c") {
+    if (high == 2L) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-f") == 1L) {
-    if (kind == 1L || kind == 5L) {
+  if (flag == "-f") {
+    if (high == 8L) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-d") == 1L) {
-    if (kind == 2L || kind == 4L || kind == 6L) {
+  if (flag == "-d") {
+    if (high == 4L) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-s") == 1L) {
-    if (size > 0L) {
-      return 1L;
-    }
-    return 0L;
-  }
-  return die(home);
+  return die()?;
 }
 
-deRfun binary(long home, long* pos): long {
-  long leftAt = argPtr(home, *pos);
-  long leftLen = argLen(home, *pos);
-  long op = *pos + 1L;
-  long rightAt = argPtr(home, *pos + 2L);
-  long rightLen = argLen(home, *pos + 2L);
-  *pos = *pos + 3L;
-  if (argSame(home, op, "=") == 1L) {
-    return sameSpan(leftAt, leftLen, rightAt, rightLen);
+deRfun stamp(string path, long* out, long* ok): void {
+  try {
+    *out = obr::mtime::of(path);
+    *ok = 1L;
+  } catch (fail bad) {
+    long unused = bad.code;
+    *ok = 0L;
+    if (unused == unused) {
+      return;
+    }
   }
-  if (argSame(home, op, "!=") == 1L) {
-    return flip(sameSpan(leftAt, leftLen, rightAt, rightLen));
+}
+
+deRfun sameFile(string left, string right): long {
+  try {
+    long leftNode = obr::node::of(left);
+    long rightNode = obr::node::of(right);
+    long leftDev = obr::stdev::of(left);
+    long rightDev = obr::stdev::of(right);
+    if (leftNode == rightNode && leftDev == rightDev) {
+      return 1L;
+    }
+    return 0L;
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      return 0L;
+    }
+    return 0L;
+  }
+}
+
+@Fails deRfun fileBinary(array[string] expr, long* pos): long {
+  string left = word(expr, *pos);
+  string op = word(expr, *pos + 1L);
+  string right = word(expr, *pos + 2L);
+  *pos = *pos + 3L;
+  if (op == "-ef") {
+    return sameFile(left, right);
+  }
+  long leftTime = 0L;
+  long rightTime = 0L;
+  long leftOk = 0L;
+  long rightOk = 0L;
+  stamp(left, &leftTime, &leftOk);
+  stamp(right, &rightTime, &rightOk);
+  if (op == "-nt") {
+    if (leftOk == 1L && rightOk == 0L) {
+      return 1L;
+    }
+    if (leftOk == 1L && rightOk == 1L && leftTime > rightTime) {
+      return 1L;
+    }
+    return 0L;
+  }
+  if (op == "-ot") {
+    if (leftOk == 0L && rightOk == 1L) {
+      return 1L;
+    }
+    if (leftOk == 1L && rightOk == 1L && leftTime < rightTime) {
+      return 1L;
+    }
+    return 0L;
+  }
+  return die()?;
+}
+
+@Fails deRfun binary(array[string] expr, long* pos): long {
+  string leftText = word(expr, *pos);
+  string op = word(expr, *pos + 1L);
+  string rightText = word(expr, *pos + 2L);
+  *pos = *pos + 3L;
+  if (op == "=" || op == "==") {
+    if (leftText == rightText) {
+      return 1L;
+    }
+    return 0L;
+  }
+  if (op == "!=") {
+    if (leftText != rightText) {
+      return 1L;
+    }
+    return 0L;
+  }
+  if (op == "<") {
+    return before(leftText, rightText);
+  }
+  if (op == ">") {
+    return before(rightText, leftText);
   }
   long left = 0L;
   long right = 0L;
-  if (readInt(leftAt, leftLen, &left) == 0L || readInt(rightAt, rightLen, &right) == 0L) {
-    return die(home);
+  if (readNum(leftText, &left) == 0L || readNum(rightText, &right) == 0L) {
+    return die()?;
   }
-  if (argSame(home, op, "-eq") == 1L) {
+  if (op == "-eq") {
     if (left == right) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-ne") == 1L) {
+  if (op == "-ne") {
     if (left != right) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-lt") == 1L) {
+  if (op == "-lt") {
     if (left < right) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-le") == 1L) {
+  if (op == "-le") {
     if (left <= right) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-gt") == 1L) {
+  if (op == "-gt") {
     if (left > right) {
       return 1L;
     }
     return 0L;
   }
-  if (argSame(home, op, "-ge") == 1L) {
+  if (op == "-ge") {
     if (left >= right) {
       return 1L;
     }
     return 0L;
   }
-  return die(home);
+  return die()?;
 }
 
-deRfun two(long home, long* pos, long end): long {
+@Fails deRfun two(array[string] expr, long* pos, long end): long {
   if (*pos + 1L >= end) {
-    return die(home);
+    return die()?;
   }
-  if (argSame(home, *pos, "!") == 1L) {
+  if (word(expr, *pos) == "!") {
     *pos = *pos + 1L;
-    return flip(one(home, pos));
+    return flip(one(expr, pos));
   }
-  if (knownUnary(home, *pos) == 1L) {
-    return unary(home, pos, end);
+  if (knownUnary(expr, *pos) == 1L) {
+    return unary(expr, pos, end)?;
   }
-  return die(home);
+  return die()?;
 }
 
-/* 三个参数中间的 -a / -o。两边都是一个词，按非空判断。 */
-deRfun joinTwo(long home, long* pos): long {
-  long andOp = argSame(home, *pos + 1L, "-a");
-  long left = one(home, pos);
+deRfun joinTwo(array[string] expr, long* pos): long {
+  long andOp = 0L;
+  if (word(expr, *pos + 1L) == "-a") {
+    andOp = 1L;
+  }
+  long left = one(expr, pos);
   *pos = *pos + 1L;
-  long right = one(home, pos);
+  long right = one(expr, pos);
   if (andOp == 1L) {
     if (left == 1L && right == 1L) {
       return 1L;
@@ -487,36 +502,40 @@ deRfun joinTwo(long home, long* pos): long {
   return 0L;
 }
 
-deRfun three(long home, long* pos, long end): long {
+@Fails deRfun three(array[string] expr, long* pos, long end): long {
   if (*pos + 2L >= end) {
-    return die(home);
+    return die()?;
   }
-  if (isBinop(home, *pos + 1L) == 1L) {
-    return binary(home, pos);
+  string mid = word(expr, *pos + 1L);
+  if (isFileOp(mid) == 1L) {
+    return fileBinary(expr, pos)?;
   }
-  if (argSame(home, *pos + 1L, "-a") == 1L || argSame(home, *pos + 1L, "-o") == 1L) {
-    return joinTwo(home, pos);
+  if (isStringOp(mid) == 1L || isIntOp(mid) == 1L) {
+    return binary(expr, pos)?;
   }
-  if (argSame(home, *pos, "!") == 1L) {
+  if (mid == "-a" || mid == "-o") {
+    return joinTwo(expr, pos);
+  }
+  if (word(expr, *pos) == "!") {
     *pos = *pos + 1L;
-    return flip(two(home, pos, end));
+    return flip(two(expr, pos, end)?);
   }
-  if (argSame(home, *pos, "(") == 1L && argSame(home, *pos + 2L, ")") == 1L) {
+  if (word(expr, *pos) == "(" && word(expr, *pos + 2L) == ")") {
     *pos = *pos + 1L;
-    long value = one(home, pos);
+    long value = one(expr, pos);
     *pos = *pos + 1L;
     return value;
   }
-  return die(home);
+  return die()?;
 }
 
-deRfun matchParen(long home, long from, long end): long {
+@Fails deRfun matchParen(array[string] expr, long from, long end): long {
   long depth = 1L;
   long index = from;
   while (index < end) {
-    if (argSame(home, index, "(") == 1L) {
+    if (word(expr, index) == "(") {
       depth = depth + 1L;
-    } else if (argSame(home, index, ")") == 1L) {
+    } else if (word(expr, index) == ")") {
       depth = depth - 1L;
       if (depth == 0L) {
         return index;
@@ -524,50 +543,50 @@ deRfun matchParen(long home, long from, long end): long {
     }
     index = index + 1L;
   }
-  return die(home);
+  return die()?;
 }
 
-/* 开括号已经留在 *pos。配平后的那一对不放进里面的参数个数。 */
-deRfun group(long home, long* pos, long end): long {
+@Fails deRfun group(array[string] expr, long* pos, long end): long {
   *pos = *pos + 1L;
   long from = *pos;
-  long close = matchParen(home, from, end);
+  long close = matchParen(expr, from, end)?;
   long inner = close - from;
   if (inner < 1L) {
-    return die(home);
+    return die()?;
   }
-  long value = posix(home, pos, inner);
+  long value = posix(expr, pos, inner)?;
   if (*pos != close) {
-    return die(home);
+    return die()?;
   }
   *pos = close + 1L;
   return value;
 }
 
-deRfun term(long home, long* pos, long end): long {
+@Fails deRfun term(array[string] expr, long* pos, long end): long {
   long neg = 0L;
-  while (*pos < end && argSame(home, *pos, "!") == 1L) {
+  while (*pos < end && word(expr, *pos) == "!") {
     neg = 1L - neg;
     *pos = *pos + 1L;
   }
   if (*pos >= end) {
-    return die(home);
+    return die()?;
   }
   long value = 0L;
   long left = end - *pos;
-  /* 圆括号先配平。= 和 != 再高于一元，一元再高于整数比较。 */
-  if (argSame(home, *pos, "(") == 1L) {
-    value = group(home, pos, end);
-  } else if (left >= 3L && isStringOp(home, *pos + 1L) == 1L) {
-    value = binary(home, pos);
-  } else if (knownUnary(home, *pos) == 1L) {
-    value = unary(home, pos, end);
-  } else if (left >= 3L && isIntOp(home, *pos + 1L) == 1L) {
-    value = binary(home, pos);
-  } else if (dashPair(home, *pos) == 1L && argSame(home, *pos, "-a") == 0L && argSame(home, *pos, "-o") == 0L) {
-    return die(home);
+  if (word(expr, *pos) == "(") {
+    value = group(expr, pos, end)?;
+  } else if (left >= 3L && isStringOp(word(expr, *pos + 1L)) == 1L) {
+    value = binary(expr, pos)?;
+  } else if (left >= 3L && isFileOp(word(expr, *pos + 1L)) == 1L) {
+    value = fileBinary(expr, pos)?;
+  } else if (knownUnary(expr, *pos) == 1L) {
+    value = unary(expr, pos, end)?;
+  } else if (left >= 3L && isIntOp(word(expr, *pos + 1L)) == 1L) {
+    value = binary(expr, pos)?;
+  } else if (dashPair(expr, *pos) == 1L && word(expr, *pos) != "-a" && word(expr, *pos) != "-o") {
+    return die()?;
   } else {
-    value = one(home, pos);
+    value = one(expr, pos);
   }
   if (neg == 1L) {
     return flip(value);
@@ -575,11 +594,11 @@ deRfun term(long home, long* pos, long end): long {
   return value;
 }
 
-deRfun andExpr(long home, long* pos, long end): long {
-  long value = term(home, pos, end);
-  while (*pos < end && argSame(home, *pos, "-a") == 1L) {
+@Fails deRfun andExpr(array[string] expr, long* pos, long end): long {
+  long value = term(expr, pos, end)?;
+  while (*pos < end && word(expr, *pos) == "-a") {
     *pos = *pos + 1L;
-    long right = term(home, pos, end);
+    long right = term(expr, pos, end)?;
     if (value == 1L && right == 1L) {
       value = 1L;
     } else {
@@ -589,11 +608,11 @@ deRfun andExpr(long home, long* pos, long end): long {
   return value;
 }
 
-deRfun orExpr(long home, long* pos, long end): long {
-  long value = andExpr(home, pos, end);
-  while (*pos < end && argSame(home, *pos, "-o") == 1L) {
+@Fails deRfun orExpr(array[string] expr, long* pos, long end): long {
+  long value = andExpr(expr, pos, end)?;
+  while (*pos < end && word(expr, *pos) == "-o") {
     *pos = *pos + 1L;
-    long right = andExpr(home, pos, end);
+    long right = andExpr(expr, pos, end)?;
     if (value == 1L || right == 1L) {
       value = 1L;
     } else {
@@ -603,58 +622,76 @@ deRfun orExpr(long home, long* pos, long end): long {
   return value;
 }
 
-deRfun parseExpr(long home, long* pos, long end): long {
-  if (*pos >= end) {
-    return die(home);
-  }
-  return orExpr(home, pos, end);
-}
-
-/* 吃掉正好 nargs 个参数。四个及以上里，! 和整组圆括号仍先按个数规则。 */
-deRfun posix(long home, long* pos, long nargs): long {
+@Fails deRfun posix(array[string] expr, long* pos, long nargs): long {
   long start = *pos;
   long end = start + nargs;
   long value = 0L;
   if (nargs == 1L) {
-    value = one(home, pos);
+    value = one(expr, pos);
   } else if (nargs == 2L) {
-    value = two(home, pos, end);
+    value = two(expr, pos, end)?;
   } else if (nargs == 3L) {
-    value = three(home, pos, end);
-  } else if (nargs == 4L && argSame(home, *pos, "!") == 1L) {
+    value = three(expr, pos, end)?;
+  } else if (nargs == 4L && word(expr, *pos) == "!") {
     *pos = *pos + 1L;
-    value = flip(three(home, pos, end));
-  } else if (nargs == 4L && argSame(home, *pos, "(") == 1L && argSame(home, start + 3L, ")") == 1L) {
+    value = flip(three(expr, pos, end)?);
+  } else if (nargs == 4L && word(expr, *pos) == "(" && word(expr, start + 3L) == ")") {
     *pos = *pos + 1L;
-    value = two(home, pos, start + 3L);
+    value = two(expr, pos, start + 3L)?;
     if (*pos != start + 3L) {
-      return die(home);
+      return die()?;
     }
     *pos = *pos + 1L;
   } else if (nargs >= 4L) {
-    value = parseExpr(home, pos, end);
+    value = orExpr(expr, pos, end)?;
   } else {
-    return die(home);
+    return die()?;
   }
   if (*pos != end) {
-    return die(home);
+    return die()?;
   }
   return value;
 }
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long total = argc(home);
-  if (total < 2L) {
-    return finish(home, 1L);
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "--help" || (item == "-h" && count == 2)) {
+      return help();
+    } else if (length(item) >= 2 && item.sub(0, 2) == "--") {
+      sayErr("test: invalid option\n");
+      return stop(1L);
+    } else {
+      ended = 1;
+    }
   }
-  if (total == 2L && argSame(home, 1L, "!") == 1L) {
-    return finish(home, 1L);
+  array[string] expr = tail(args, index);
+  int nargs = length(expr);
+  if (nargs == 0) {
+    return stop(1L);
   }
-  long pos = 1L;
-  long value = posix(home, &pos, total - 1L);
+  if (nargs == 1 && expr[0] == "!") {
+    return stop(1L);
+  }
+  long pos = 0L;
+  long value = 0L;
+  try {
+    value = posix(expr, &pos, (long)nargs);
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      sayErr("test: invalid expression\n");
+      return stop(2L);
+    }
+  }
   if (value == 1L) {
-    return finish(home, 0L);
+    return stop(0L);
   }
-  return finish(home, 1L);
+  return stop(1L);
 }

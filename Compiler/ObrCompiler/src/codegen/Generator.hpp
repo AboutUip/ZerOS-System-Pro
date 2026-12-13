@@ -74,6 +74,8 @@ class Generator {
   bool needCollect_ = false;
   /** 原生映像支持 switch.table；链接程序和 ZPB1 回退仍用比较链。 */
   bool jumpTables_ = false;
+  /** 原生映像才能写 load.scale/store.scale。版本 3 和原来的映像改回普通 ldi/sti。 */
+  bool scaleMemory_ = false;
   /** 原生映像支持 itable.call；链接程序和 ZPB1 回退仍用 class ID 比较链。 */
   bool itables_ = false;
   /** M3 失败值：版本 2 起集合例程出错返回 fail 对象（r1），调用点发检查；版本 1 保持停机。 */
@@ -345,6 +347,8 @@ class Generator {
   void genUnary(const Expr& expr);
   void genUpdate(const Expr& expr);
   void genAssign(const Expr& expr);
+  void genCompoundLocation(const Expr& expr);
+  void emitListElementAddress();
   void arith(Tok op, TypeKind left, TypeKind right, TypeKind result);
   void collectExpr(const Expr& expr, std::vector<int>& calls, bool& zap) const;
   void collectStmt(const Stmt& stmt, std::vector<int>& calls, bool& zap) const;

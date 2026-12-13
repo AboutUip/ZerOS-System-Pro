@@ -1,5 +1,5 @@
-/* obr.proc 的沙盒替身。只给 item-mode.obr 用，不是库，也不进客根。
-   真实部署里 statAt 在 obr.proc.obr，会发系统调用 67。这里不发。
+/* obr.proc.proc 的沙盒替身。只给 item-mode.obr 用，不是库，也不进客根。
+   真实部署里 statAt 在 obr.proc.proc.obr，会发系统调用 67。这里不发。
    窗口地址避开编译器栈和堆，落在 2 MiB 到 8 MiB 八位组。
    路径仍写在计数字符串上。stat 缓冲是另一段，mode 把它从 bytes 传进来。
    只有 /tmp/a 时，按 statFill 的摆法把模式字 store32 到缓冲的字节偏移 16：
@@ -7,9 +7,9 @@
    没有这个路径回复 Missing。这个回复是客机已有的状态，替身不另造一套。 */
 #VERSION 2
 import memory;
-import obr.item;
-import obr.proc;
-import obr.text;
+import obr.fs.item;
+import obr.proc.proc;
+import obr.text.text;
 
 /* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
 const long HostHome = 1048576L;

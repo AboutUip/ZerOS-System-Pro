@@ -22,8 +22,8 @@
    pred 896(16 八位组)、正文偏移 1024、正文长 1088。64 条 → 至 98304。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import time;
 import arg;
 import binutil;

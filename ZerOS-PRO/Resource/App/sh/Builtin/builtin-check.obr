@@ -1,8 +1,12 @@
 /* 内建纯核心的自检：名字表、数字、引号、字段切分、getopts 解析和状态块。
    编成原生映像后由宿主核对三格：用例数、失败数、第一处失败。不进引导，也不打开终端。
-   这里只跑纯计算，不开文件、不派生、不写屏幕。三格在跑完后一次抄给宿主。 */
+   这里只跑纯计算，不开文件、不派生、不写屏幕。三格在跑完后一次抄给宿主。
+   入口是 deRfun main(array[string] args): int。这不是交互壳，不解析 -h。
+   结束用 obr.proc.exit 的 once(0)。jobs、fg、bg、sudo 不在这份自检里假装完成。 */
 #LINK /builtin-check.obr
-import memory;
+#DYN
+import obr.proc.exit;
+import obr.sys.oct;
 import builtin;
 import bcore;
 import bstate;
@@ -26,20 +30,20 @@ deRfun tick(): long {
 }
 
 deRfun expect(boolean ok, long id): void {
-  memory::store64(memory::load64(casesBit()) + 1L, casesBit());
+  obr::oct::le64(casesBit(), obr::oct::le64(casesBit()) + 1L);
   if (!ok) {
-    if (memory::load64(firstBit()) == 0L) {
-      memory::store64(id, firstBit());
+    if (obr::oct::le64(firstBit()) == 0L) {
+      obr::oct::le64(firstBit(), id);
     }
-    memory::store64(memory::load64(failsBit()) + 1L, failsBit());
-    memory::store64(id, 33488320L + memory::load64(failsBit()) * 64L);
+    obr::oct::le64(failsBit(), obr::oct::le64(failsBit()) + 1L);
+    obr::oct::le64(33488320L + obr::oct::le64(failsBit()) * 64L, id);
   }
 }
 
 deRfun report(): void {
-  memory::store64(memory::load64(casesBit()), 2097152L);
-  memory::store64(memory::load64(failsBit()), 2097216L);
-  memory::store64(memory::load64(firstBit()), 2097280L);
+  obr::oct::le64(2097152L, obr::oct::le64(casesBit()));
+  obr::oct::le64(2097216L, obr::oct::le64(failsBit()));
+  obr::oct::le64(2097280L, obr::oct::le64(firstBit()));
 }
 
 deRfun bsAt(): long {
@@ -54,7 +58,7 @@ deRfun plant(long addr, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    memory::storeOctet(text[index], addr + index * 8L);
+    obr::oct::put(addr + index * 8L, 0L, text[index]);
     index = index + 1;
   }
   long count = raw;
@@ -181,7 +185,7 @@ deRfun split3(long at, long lineLen, long ifs, long ifsLen, long out): long {
     if (bcSplitField(at, lineLen, &pos, ifs, ifsLen, out + n * 1024L, 64L, &len) == 0L) {
       break;
     }
-    memory::store64(len, out + 3072L + n * 64L);
+    obr::oct::le64(out + 3072L + n * 64L, len);
     n = n + 1L;
   }
   return n;
@@ -198,13 +202,13 @@ deRfun splitIs(string line, string ifs, long want, string f0, string f1, string 
   if (n != want) {
     ok = 0L;
   }
-  if (want > 0L && strIs(out, memory::load64(out + 3072L), f0) == 0L) {
+  if (want > 0L && strIs(out, obr::oct::le64(out + 3072L), f0) == 0L) {
     ok = 0L;
   }
-  if (want > 1L && strIs(out + 1024L, memory::load64(out + 3136L), f1) == 0L) {
+  if (want > 1L && strIs(out + 1024L, obr::oct::le64(out + 3136L), f1) == 0L) {
     ok = 0L;
   }
-  if (want > 2L && strIs(out + 2048L, memory::load64(out + 3200L), f2) == 0L) {
+  if (want > 2L && strIs(out + 2048L, obr::oct::le64(out + 3200L), f2) == 0L) {
     ok = 0L;
   }
   expect(ok == 1L, tick());
@@ -295,12 +299,12 @@ deRfun goArgLen(): long {
 
 deRfun goSetup(string opt, string a0, string a1, string a2): void {
   plant(goOptStr(), opt);
-  memory::store64(plant(goTable() + 64L, a0), goTable());
-  memory::store64(plant(goTable() + 640L + 64L, a1), goTable() + 640L);
-  memory::store64(plant(goTable() + 1280L + 64L, a2), goTable() + 1280L);
-  memory::store64(1L, goArgIx());
-  memory::store64(1L, goCharIx());
-  memory::store64(1L, goOptind());
+  obr::oct::le64(goTable(), plant(goTable() + 64L, a0));
+  obr::oct::le64(goTable() + 640L, plant(goTable() + 640L + 64L, a1));
+  obr::oct::le64(goTable() + 1280L, plant(goTable() + 1280L + 64L, a2));
+  obr::oct::le64(goArgIx(), 1L);
+  obr::oct::le64(goCharIx(), 1L);
+  obr::oct::le64(goOptind(), 1L);
 }
 
 
@@ -312,12 +316,12 @@ deRfun goStep(long argc, long optLen): long {
 
 
 deRfun goNameIs(string want): long {
-  return strIs(goNameAt(), memory::load64(goNameLen()), want);
+  return strIs(goNameAt(), obr::oct::le64(goNameLen()), want);
 }
 
 
 deRfun goArgIs(string want): long {
-  return strIs(goArgAt(), memory::load64(goArgLen()), want);
+  return strIs(goArgAt(), obr::oct::le64(goArgLen()), want);
 }
 
 
@@ -325,46 +329,46 @@ deRfun optCases(): void {
   long optLen = 0L;
   goSetup("ab", "-a", "-b", "");
   optLen = plant(goOptStr(), "ab");
-  expect(goStep(2L, optLen) == 0L && goNameIs("a") == 1L && memory::load64(goOptind()) == 2L, tick());
-  expect(goStep(2L, optLen) == 0L && goNameIs("b") == 1L && memory::load64(goOptind()) == 3L, tick());
-  expect(goStep(2L, optLen) == 1L && goNameIs("?") == 1L && memory::load64(goOptind()) == 3L, tick());
+  expect(goStep(2L, optLen) == 0L && goNameIs("a") == 1L && obr::oct::le64(goOptind()) == 2L, tick());
+  expect(goStep(2L, optLen) == 0L && goNameIs("b") == 1L && obr::oct::le64(goOptind()) == 3L, tick());
+  expect(goStep(2L, optLen) == 1L && goNameIs("?") == 1L && obr::oct::le64(goOptind()) == 3L, tick());
   goSetup("ab", "-ab", "", "");
   optLen = plant(goOptStr(), "ab");
-  expect(goStep(1L, optLen) == 0L && goNameIs("a") == 1L && memory::load64(goOptind()) == 1L, tick());
-  expect(goStep(1L, optLen) == 0L && goNameIs("b") == 1L && memory::load64(goOptind()) == 2L, tick());
+  expect(goStep(1L, optLen) == 0L && goNameIs("a") == 1L && obr::oct::le64(goOptind()) == 1L, tick());
+  expect(goStep(1L, optLen) == 0L && goNameIs("b") == 1L && obr::oct::le64(goOptind()) == 2L, tick());
   goSetup("ab", "-a", "x", "-b");
   optLen = plant(goOptStr(), "ab");
   expect(goStep(3L, optLen) == 0L && goNameIs("a") == 1L, tick());
-  expect(goStep(3L, optLen) == 1L && memory::load64(goOptind()) == 2L, tick());
+  expect(goStep(3L, optLen) == 1L && obr::oct::le64(goOptind()) == 2L, tick());
   goSetup("ab", "--", "-a", "");
   optLen = plant(goOptStr(), "ab");
-  expect(goStep(2L, optLen) == 1L && memory::load64(goOptind()) == 2L, tick());
+  expect(goStep(2L, optLen) == 1L && obr::oct::le64(goOptind()) == 2L, tick());
   goSetup("a:", "-a", "val", "");
   optLen = plant(goOptStr(), "a:");
   expect(goStep(2L, optLen) == 0L && goNameIs("a") == 1L && goArgIs("val") == 1L, tick());
-  expect(memory::load64(goOptind()) == 3L, tick());
+  expect(obr::oct::le64(goOptind()) == 3L, tick());
   goSetup("a:", "-aval", "", "");
   optLen = plant(goOptStr(), "a:");
   expect(goStep(1L, optLen) == 0L && goNameIs("a") == 1L && goArgIs("val") == 1L, tick());
   goSetup("a:", "-a", "", "");
   optLen = plant(goOptStr(), "a:");
-  expect(goStep(1L, optLen) == 3L && goNameIs("?") == 1L && memory::load64(goArgLen()) == -1L, tick());
-  expect(memory::load64(goOptind()) == 2L && memory::load64(goBad()) == 97L, tick());
+  expect(goStep(1L, optLen) == 3L && goNameIs("?") == 1L && obr::oct::le64(goArgLen()) == -1L, tick());
+  expect(obr::oct::le64(goOptind()) == 2L && obr::oct::le64(goBad()) == 97L, tick());
   goSetup(":a:", "-x", "", "");
   optLen = plant(goOptStr(), ":a:");
   expect(goStep(1L, optLen) == 2L && goNameIs("?") == 1L && goArgIs("x") == 1L, tick());
   goSetup("ab", "-x", "", "");
   optLen = plant(goOptStr(), "ab");
-  expect(goStep(1L, optLen) == 2L && goNameIs("?") == 1L && memory::load64(goArgLen()) == -1L, tick());
+  expect(goStep(1L, optLen) == 2L && goNameIs("?") == 1L && obr::oct::le64(goArgLen()) == -1L, tick());
   goSetup("a:", "-a", "-b", "");
   optLen = plant(goOptStr(), "a:");
   expect(goStep(2L, optLen) == 0L && goNameIs("a") == 1L && goArgIs("-b") == 1L, tick());
   goSetup("ab", "-", "", "");
   optLen = plant(goOptStr(), "ab");
-  expect(goStep(1L, optLen) == 1L && memory::load64(goOptind()) == 1L, tick());
+  expect(goStep(1L, optLen) == 1L && obr::oct::le64(goOptind()) == 1L, tick());
   goSetup("ab", "", "", "");
   optLen = plant(goOptStr(), "ab");
-  expect(goStep(1L, optLen) == 1L && memory::load64(goOptind()) == 1L, tick());
+  expect(goStep(1L, optLen) == 1L && obr::oct::le64(goOptind()) == 1L, tick());
   goSetup("a:b", "-ab", "", "");
   optLen = plant(goOptStr(), "a:b");
   expect(goStep(1L, optLen) == 0L && goNameIs("a") == 1L && goArgIs("b") == 1L, tick());
@@ -451,7 +455,12 @@ deRfun sigCases(): void {
 }
 
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
+  int seen = length(args);
+  if (seen < 0) {
+    obr::exit::once(2L);
+    return 2;
+  }
   nameCases();
   numCases();
   quoteCases();
@@ -461,6 +470,7 @@ deRfun main(): int {
   textCases();
   sigCases();
   report();
+  obr::exit::once(0L);
   return 0;
 }
 

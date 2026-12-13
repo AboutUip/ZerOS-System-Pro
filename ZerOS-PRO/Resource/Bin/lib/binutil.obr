@@ -7,8 +7,8 @@
    所有文本诊断写描述符 2。结束用 finish（服务 28）。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.oct;
+import obr.proc.proc;
 import arg;
 
 deRfun byteAt(long addr): long {

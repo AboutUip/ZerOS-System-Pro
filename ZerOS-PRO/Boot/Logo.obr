@@ -1,6 +1,6 @@
 /* 启动画面。Starting 带向左阴影，后面六个点从左起第一颗是红的。只画这一帧。
    默认档调度核心 3 之后不再调用 starting()，这一帧留在面板上，红点停在第一颗。 */
-import obr.ui;
+import obr.draw.ui;
 
 deRfun main(): int {
   long wide = obr::ui::width();

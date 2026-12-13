@@ -1,5 +1,5 @@
-/* obr.proc 的沙盒替身。只给 item-reach.obr 用，不是库，也不进客根。
-   真实部署里 access 在 obr.proc.obr，会发系统调用 69。这里不发。
+/* obr.proc.proc 的沙盒替身。只给 item-reach.obr 用，不是库，也不进客根。
+   真实部署里 access 在 obr.proc.proc.obr，会发系统调用 69。这里不发。
    窗口地址避开编译器栈和堆，落在 2 MiB 到 8 MiB 八位组。
    记下调用方交来的路径和 how。只有 /tmp/a 且 how 为 4 时成功。
    4 是内核已经在用的读模式：Access 一案写明 W_OK = 2，
@@ -9,9 +9,9 @@
    用来确认库在调用前就拒绝了。 */
 #VERSION 2
 import memory;
-import obr.item;
-import obr.proc;
-import obr.text;
+import obr.fs.item;
+import obr.proc.proc;
+import obr.text.text;
 
 /* 下面的数是位地址。八位组位置 = 位地址 / 8。 */
 const long HostHome = 1048576L;

@@ -1,18 +1,83 @@
-/* POSIX.1-2017 sync（utilities/sync.html）。
-   本系统文件写穿到 NAS：内核的写入直接走 obr::nas::write，没有待刷的缓冲。
-   选定：没有操作数时什么都不做，退出 0。
-   有操作数时写 sync: too many operands 到描述符 2，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 sync:。结束用 binutil::finish（服务 28）。 */
+/* sync 在本系统没有待刷的缓冲：写入已经直接到了存储。
+   没有操作数时什么都不做，退出 0。
+   接受的旗标只有 -h 和 --help。单独一项 -- 之后都是操作数。
+   下标 0 是程序名。一项一个参数，不把短旗标粘成一截，不认 --name=value。
+   不认识的旗标写 sync: invalid option，退出 1。
+   出现操作数写 sync: too many operands，退出 1。
+   库做不到、这里不做：-d --data、-f --file-system，以及按文件刷盘。
+   obr.fs、obr.proc、obr.stat 都没有把一块缓冲交回设备的入口。
+   标准输出走 obr.sys.print 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
 #DYN
-import obr.proc;
-import arg;
-import binutil;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  if (argc(home) != 1L) {
-    writeErr(home, "sync: too many operands\n");
-    return finish(home, 1L);
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int count = length(text);
+  int done = 0;
+  while (done < count) {
+    int chunk = count - done;
+    if (chunk > 1024) {
+      chunk = 1024;
+    }
+    string part = text.sub(done, chunk);
+    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
+    if (n > 0L) {
+      obr::proc::write(home, 2L, 0L, n);
+    }
+    done = done + chunk;
   }
-  return finish(home, 0L);
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: sync [-h|--help]\n");
+}
+
+deRfun startsDash(string item): long {
+  if (length(item) < 1) {
+    return 0L;
+  }
+  if (item[0] == '-') {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      usage(home);
+      return stop(home, 0L);
+    } else if (startsDash(item) == 1L && item != "-") {
+      err(home, "sync: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      err(home, "sync: too many operands\n");
+      return stop(home, 1L);
+    }
+  }
+  if (index < count) {
+    err(home, "sync: too many operands\n");
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
 }

@@ -11,7 +11,7 @@ import conline;
 import console;
 import memory;
 import board;
-import obr.os;
+import obr.sys.os;
 
 /* 服务 91。和旧的服务 16 不是同一个门。 */
 const long ConlineNo = 91L;
@@ -39,13 +39,14 @@ deRfun conlineHeld(): long {
   return ConlinePark;
 }
 
-/* mode 0 只读。mode 1 把等待者换成 caller，-1 表示没有人在等。 */
+/* 每块控制台有独立的等待者。内部存 core+1，数组初始零表示没人等待。 */
 deRfun conlineWaiter(long mode, long caller): long {
-  static var[long] parked = -1L;
+  static array[long] parked = new array[long](ConsoleCapacity);
+  long slot = consoleRoute(-1L);
   if (mode == 1L) {
-    parked = caller;
+    parked[slot] = caller + 1L;
   }
-  return parked;
+  return parked[slot] - 1L;
 }
 
 /* loadOctet 是补码。大于 127 的先加 256，再和字符比。 */

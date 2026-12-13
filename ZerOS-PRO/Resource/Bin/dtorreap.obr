@@ -1,61 +1,111 @@
 /* M2 触发点 (d) 端到端探针的驱动任务：
-   派生 /bin/dtorvictim（argv 继承 "hold" 时它持有析构对象后挂起），kill(9) 弃弃它，
+   派生 /bin/dtorvictim。命令行里的操作数留在原来的参数块里，受害任务继承后看见。
+   带操作数（语料是 dtorreap hold）时它挂起。这里 kill(9) 弃弃它，
    等清扫交回后核对见证文件两个八位组：0 = LIFO 累积 21，1 = 调用次数 2。
-   核对通过退出 0；调用次数不对时退出码就是次数（直接暴露现场）。 */
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+   核对通过退出 0；调用次数不对时退出码就是次数。0 次退 5，累积不是 21 退 6。
+   -s 不加：见证只认信号 9 的清扫。obr.proc.signal 能投别的号，投了就对不上 21 和 2。
+   -t 不加：等待仍是固定的一小段，不另做 -t。80 毫秒够受害任务挂起，整条命令要在 1 秒内回到提示符。
+   没有路径旗标：受害程序和见证路径写死。obr.fs 换路径会让语料读错文件。 */
+#VERSION 2
+#DYN
+import obr.sys.print;
+import obr.sys.oct;
+import obr.sys.os;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
 
-deRfun plantText(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  memory::store64(count, obr::proc::path(home));
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::path(home) + 64L + index * 8L);
-    index = index + 1L;
+deRfun take(array[string] args, int index): string {
+  return args[index];
+}
+
+deRfun isOption(string word): boolean {
+  int n = length(word);
+  if (n < 2) {
+    return false;
+  }
+  if (word[0] != '-') {
+    return false;
+  }
+  return true;
+}
+
+deRfun writeErr(string text): void {
+  long home = obr::proc::home();
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun main(): int {
+deRfun usage(long code): int {
+  obr::print::text(obr::proc::home(), "usage: dtorreap [-h] [--help] [--] [operand...]\n");
+  return stop(code);
+}
+
+deRfun plant(long home, string text): void {
+  obr::text::put(obr::proc::path(home), text);
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  boolean options = true;
+  while (index < count && options) {
+    string word = take(args, index);
+    if (word == "--") {
+      index = index + 1;
+      options = false;
+    } else if (word == "-h" || word == "--help") {
+      return usage(0L);
+    } else if (isOption(word)) {
+      writeErr("dtorreap: invalid option\n");
+      return stop(1L);
+    } else {
+      options = false;
+    }
+  }
   long home = obr::proc::home();
-  plantText(home, "/bin/dtorvictim");
-  /* argv 继承给受害任务：命令行带 "hold"（corpus: dtorreap hold）时它才挂起。 */
+  plant(home, "/bin/dtorvictim");
+  /* 操作数仍在参数块里。派生不改这块，受害任务才能看见 hold。 */
   if (obr::proc::spawn(home, 0L) != 0L) {
-    return finish(home, 1L);
+    return stop(1L);
   }
   long pid = obr::proc::slot(home, 192L);
   /* 等受害任务构造完并挂起。清扫是微秒级，这里给足余量。 */
-  obr::os::dwell(500L);
+  obr::os::dwell(80L);
   if (obr::proc::kill(home, pid, 9L) != 0L) {
-    return finish(home, 2L);
+    return stop(2L);
   }
   /* 清扫交回后才收得到它（清扫中的僵尸按未退出处理）。 */
   obr::proc::wait(home, pid);
-  plantText(home, "/temp/test/reap.txt");
-  /* fd 在 home+192（open 的返回是状态，全语料同一约定）。 */
+  plant(home, "/temp/test/reap.txt");
   if (obr::proc::open(home, 0L) != 0L) {
-    return finish(home, 3L);
+    return stop(3L);
   }
   long fd = obr::proc::slot(home, 192L);
   obr::proc::read(home, fd, 0L, 2L);
   obr::proc::close(home, fd);
   if (obr::proc::slot(home, 320L) != 2L) {
-    return finish(home, 4L);
+    return stop(4L);
   }
-  long sum = memory::loadOctet(obr::proc::bytes(home)) & 255L;
-  long calls = memory::loadOctet(obr::proc::bytes(home) + 8L) & 255L;
+  long sum = obr::oct::get(obr::proc::bytes(home));
+  long calls = obr::oct::get(obr::proc::bytes(home) + 8L);
   if (calls != 2L) {
-    /* 析构被多跑/少跑：退出码就是调用次数，直接暴露现场。
-       0 不作退出码：读到全 0 的见证是读错了位置，退 5，不能被误当成通过。 */
-    return finish(home, calls == 0L ? 5L : calls);
+    /* 0 不作退出码：读到全 0 的见证是读错了位置，退 5。 */
+    if (calls == 0L) {
+      return stop(5L);
+    }
+    return stop(calls);
   }
-  return finish(home, sum == 21L ? 0L : 6L);
+  if (sum == 21L) {
+    return stop(0L);
+  }
+  return stop(6L);
 }

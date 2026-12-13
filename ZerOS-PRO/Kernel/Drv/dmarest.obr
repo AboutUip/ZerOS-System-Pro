@@ -1,0 +1,70 @@
+/* 向 RESET_CTRL 写 1，脉冲整台 DMA 复位，再看队列 0 和队列 1 是否都空闲。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，复位控制位不写，八只队列寄存器也不读。
+   对得上时只写公共头的 Trigger。读 RESET_CTRL 不会锁存，这里不读它，也不把读数当成成功。
+   脉冲之后按队列 0、队列 1 的顺序各读 DMA_ENABLE、HEAD、TAIL、COMPLETED。
+   八个都是 0 才是 Ok。有一个不是 0 就返回 NotIdle，号码与队列 0 已经用的 1 相同。
+   不排描述符，不敲门铃，不打开使能，不动 IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmarest;
+
+/* 队列寄存器和复位控制都是 MMIO。同一地址要逐次访问，不能被合并成一次。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，比较前先留下低 32 位。 */
+private deRfun dmarestLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 只写 RESET_CTRL。不在写之前读它：读回是 0，触发位也不会留下。 */
+private deRfun dmarestStore(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)value;
+}
+
+/* 某一队的字节偏移：RegBlock + 队列号 * Stride + 寄存器。
+   队列 0 落在 0x1000。队列 1 落在 0x1000 + 36。窗口位址仍是身份模块公布的那一个。 */
+private deRfun dmarestAt(long index, long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long block = (long)DmareBlock::RegBlock;
+  long stride = (long)DmareQueue::Stride;
+  long byteOffset = block + index * stride + register;
+  return dmarestLoad(base + byteOffset * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。RESET_CTRL 不写，两队也不读。
+   (2) 向 RESET_CTRL 写入 Trigger。这一写是整机复位脉冲。
+   (3) 先读队列 0 的使能、头、尾、完成计数，再读队列 1 的同样四只。
+   (4) 八个字交给调用方。有一个不是 0 就是 NotIdle，否则是 Ok。 */
+deRfun dmarestPulse(long* enable0, long* head0, long* tail0, long* completed0, long* enable1, long* head1, long* tail1, long* completed1): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmareResult::Closed;
+  }
+  dmarestStore((long)DmareBar::ResetCtrl, (long)DmareReset::Trigger);
+  long enableWord0 = dmarestAt((long)DmareQueue::Queue0, (long)DmareReg::Enable);
+  long headWord0 = dmarestAt((long)DmareQueue::Queue0, (long)DmareReg::Head);
+  long tailWord0 = dmarestAt((long)DmareQueue::Queue0, (long)DmareReg::Tail);
+  long completedWord0 = dmarestAt((long)DmareQueue::Queue0, (long)DmareReg::Completed);
+  long enableWord1 = dmarestAt((long)DmareQueue::Queue1, (long)DmareReg::Enable);
+  long headWord1 = dmarestAt((long)DmareQueue::Queue1, (long)DmareReg::Head);
+  long tailWord1 = dmarestAt((long)DmareQueue::Queue1, (long)DmareReg::Tail);
+  long completedWord1 = dmarestAt((long)DmareQueue::Queue1, (long)DmareReg::Completed);
+  *enable0 = enableWord0;
+  *head0 = headWord0;
+  *tail0 = tailWord0;
+  *completed0 = completedWord0;
+  *enable1 = enableWord1;
+  *head1 = headWord1;
+  *tail1 = tailWord1;
+  *completed1 = completedWord1;
+  if (enableWord0 != 0L || headWord0 != 0L || tailWord0 != 0L || completedWord0 != 0L || enableWord1 != 0L || headWord1 != 0L || tailWord1 != 0L || completedWord1 != 0L) {
+    return (long)DmareResult::NotIdle;
+  }
+  return (long)DmareResult::Ok;
+}

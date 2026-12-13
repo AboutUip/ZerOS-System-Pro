@@ -1,0 +1,3 @@
+# name:x:gid:members
+root:x:0:root
+guest:x:1000:guest

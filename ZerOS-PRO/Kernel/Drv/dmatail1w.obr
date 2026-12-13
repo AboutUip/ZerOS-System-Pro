@@ -1,0 +1,37 @@
+/* 只写队列 1 的 TAIL。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4148 不写。
+   对得上时只对字节偏移 4148 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4148 是 0x1034。这不是门铃。门铃在 12288。
+   32 位写会被 MMIO 接受。队列没有打开时，队尾仍是 0，错误字变成 2。
+   7 不会留下。0 是队尾下标。返回值仍是 Ok。
+   不读 4148。不写 4144。不写 4152。不写 12288。
+   不打开使能，不装环，不敲门铃。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmatail1w;
+
+/* 队尾字是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   bits 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。队列没打开时设备不改队尾，这里也不再读回来改返回值。 */
+private deRfun dmatail1wPut(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long word = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)word;
+}
+
+/* (1) 身份不是 Ok 就关闭。4148 不写，也不再碰设备。
+   (2) 只对字节偏移 4148 写一次 32 位。写下的是 bits 的低 32 位。
+       不读 4148，不写 4144，不写 4152，也不写 12288。
+   (3) 返回 Ok。7 不会留在队尾里，也不拿来当这次的返回值。 */
+deRfun dmatail1wWrite(long bits): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmatail1wResult::Closed;
+  }
+  dmatail1wPut((long)Dmatail1wByte::Tail, bits);
+  return (long)Dmatail1wResult::Ok;
+}

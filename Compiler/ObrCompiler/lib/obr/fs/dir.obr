@@ -1,0 +1,285 @@
+/* 开发者列目录，并读出、改掉当前目录。也创建一层目录，也删掉一层空目录。
+   调用方给路径字符串，不写 home，也不写八位组。
+   不拼路径，不写斜杠字节。
+   列名字仍走 obr.proc.proc 的 stat / list。当前目录走已经有的 getcwd / chdir。
+   每个名字用 memory::move 一次搬出记录，再解开成字符串。
+   服务 34 一次交回的容量仍是 131072 个八位组，这里不改小。
+   当前目录的路径最长仍按计数字符串的 8192 个八位组收。
+   make 只做创建这一层：把路径编进库缓冲，调用 obr::sys::invoke(74, byteAddress, 0, 0, 0, 0, 0)。
+   不列目录，不读当前目录，不改当前目录。系统调用 74 留在这一函数里。
+   remove 只删掉这一层：路径编法与 make 相同，调用 obr::sys::invoke(76, byteAddress, 0, 0, 0, 0, 0)。
+   不调用 make，不调用 77。系统调用 76 留在 remove 里。
+   names、current、change 的签名和 Status 的号码不动。
+   这一片不是整库升级。 */
+#VERSION 2
+import memory;
+import obr.fs.dir;
+import obr.proc.proc;
+import obr.sys;
+import obr.text.text;
+
+/* stat 的种类在 +128，list 的条数在 +256。跟 obr.proc.proc 的窗口一致。 */
+const long DirKindSlot = 128L;
+const long DirCountSlot = 256L;
+/* 一条记录先是 9 个字，名字八位组紧跟在后面。 */
+const long RecordWords = 9L;
+const long RecordHead = RecordWords * 64L;
+/* 服务 34 用 2 表示下标越过末尾。数值和服务 4 的 Missing 相同，含义不同，不能混用枚举。 */
+const long ListEnd = 2L;
+/* 名字分量在内核里最长 512。暂存按这个长度要，不改小。 */
+const long NameOctets = 512L;
+/* list 一次请求的字节区。和 obr.proc.proc::list 里的 131072 相同，不另设更小的窗。 */
+const long BatchOctets = 131072L;
+
+/* 客机 stat 写在 +128 的种类。test 的 -d 认 2、4、6，-f 认 1 和 5，-c 认 3。
+   4 和 6 只在这里用来认出目录，不解释成别的文件种类。这个枚举不进公开头。 */
+private enum DirectoryEntryKind : long {
+  File = 1,
+  Directory = 2,
+  Device = 3,
+  DirectorySecond = 4,
+  FileSecond = 5,
+  DirectoryThird = 6
+}
+
+deRfun dirMap(long status): obr::dir::Status {
+  if (status == (long)obr::dir::Status::Denied) {
+    return obr::dir::Status::Denied;
+  }
+  if (status == (long)obr::dir::Status::Missing) {
+    return obr::dir::Status::Missing;
+  }
+  if (status == (long)obr::dir::Status::NotDirectory) {
+    return obr::dir::Status::NotDirectory;
+  }
+  if (status == (long)obr::dir::Status::Name) {
+    return obr::dir::Status::Name;
+  }
+  if (status == (long)obr::dir::Status::Full) {
+    return obr::dir::Status::Full;
+  }
+  if (status == (long)obr::dir::Status::Argument) {
+    return obr::dir::Status::Argument;
+  }
+  if (status == (long)obr::dir::Status::Again) {
+    return obr::dir::Status::Again;
+  }
+  return obr::dir::Status::Io;
+}
+
+deRfun dirIsDirectory(long kind): long {
+  if (kind == (long)DirectoryEntryKind::Directory) {
+    return 1L;
+  }
+  if (kind == (long)DirectoryEntryKind::DirectorySecond) {
+    return 1L;
+  }
+  if (kind == (long)DirectoryEntryKind::DirectoryThird) {
+    return 1L;
+  }
+  return 0L;
+}
+
+@Fails deRfun obr::dir::names(string path): list[string] {
+  /* (1) home 和请求路径都留在库里。调用方只给字符串。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::dir::Status::Name);
+  }
+  long status = obr::proc::stat(home);
+  if (status != 0L) {
+    throw fail.of(dirMap(status));
+  }
+  /* 种类必须在下一次系统调用之前抄走，后面的 list 会重用这些槽。 */
+  long kind = obr::proc::slot(home, DirKindSlot);
+  if (dirIsDirectory(kind) == 0L) {
+    throw fail.of(obr::dir::Status::NotDirectory);
+  }
+  long bits = NameOctets * 8L;
+  long scratch = obr::proc::alloc(home, bits);
+  if (scratch == 0L || scratch < home) {
+    throw fail.of(obr::dir::Status::Full);
+  }
+  defer obr::proc::free(home, scratch, bits);
+  list[string] names = new list[string]();
+  long index = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    /* 下一次 list 之前把路径再放回去。stat 和 list 共用请求槽。 */
+    if (obr::text::put(obr::proc::path(home), path) != 0L) {
+      throw fail.of(obr::dir::Status::Name);
+    }
+    status = obr::proc::list(home, index);
+    /* 服务 34 的 2 是下标已经越过末尾，空目录的第一次也是 2。
+       这不是服务 4 的「没有这个路径」，所以不抛 Missing。 */
+    if (status == ListEnd) {
+      reading = 0L;
+    } else if (status != 0L) {
+      throw fail.of(dirMap(status));
+    } else {
+      long count = obr::proc::slot(home, DirCountSlot);
+      if (count < 1L) {
+        reading = 0L;
+      } else {
+        long origin = obr::proc::bytes(home);
+        long at = origin;
+        long item = 0L;
+        while (item < count) {
+          long nameLen = memory::load64(at);
+          long used = (at - origin) / 8L;
+          if (nameLen < 1L || nameLen > NameOctets) {
+            throw fail.of(obr::dir::Status::Name);
+          }
+          if (used + RecordHead / 8L + nameLen > BatchOctets) {
+            throw fail.of(obr::dir::Status::Io);
+          }
+          /* 一个名字一次搬走。RecordWords 只说明记录头有 9 个字，搬运不逐字节。 */
+          long moved = memory::move(scratch, at + RecordHead, nameLen);
+          if (moved != nameLen) {
+            throw fail.of(obr::dir::Status::Io);
+          }
+          long ok = 0L;
+          string name = obr::text::decode(scratch, nameLen, &ok);
+          if (ok != 1L) {
+            throw fail.of(obr::dir::Status::Argument);
+          }
+          names.push(name);
+          at = at + RecordHead + nameLen * 8L;
+          item = item + 1L;
+        }
+        index = index + count;
+      }
+    }
+  }
+  return names;
+}
+
+@Fails deRfun obr::dir::current(): string {
+  /* 长度在 +256，和 list 的条数同一槽。下一次系统调用之前就要抄走并解开。 */
+  long home = obr::proc::home();
+  long status = obr::proc::getcwd(home);
+  if (status != 0L) {
+    throw fail.of(dirMap(status));
+  }
+  long count = obr::proc::slot(home, DirCountSlot);
+  if (count < 1L || count > 8192L) {
+    throw fail.of(obr::dir::Status::Name);
+  }
+  long ok = 0L;
+  string path = obr::text::decode(obr::proc::bytes(home), count, &ok);
+  if (ok != 1L) {
+    throw fail.of(obr::dir::Status::Argument);
+  }
+  return path;
+}
+
+@Fails deRfun obr::dir::change(string path): void {
+  /* 失败由客机回复。这一层不在失败后再把目录改回去：客机自己留在原地。 */
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    throw fail.of(obr::dir::Status::Name);
+  }
+  long status = obr::proc::chdir(home);
+  if (status != 0L) {
+    throw fail.of(dirMap(status));
+  }
+}
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::dir::make(string path): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 74。
+     字节地址是 bytes(home) 除以 8，和内核 a0 的字节地址是同一个数。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) encode 把路径写成隔 8 位的 UTF-8。room 是 255，结尾的 0 占这 256 里的最后一格。
+     256 是内核扫描这个 C 字符串的八位组数。空字符串的个数是 0，仍继续写下这个 0，再去调用。
+     调用前不因为空字符串、相对路径里的斜杠、或末段长短而拒绝。
+     路径加结尾的 0 放不下时，前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::dir::Create::Denied);
+  }
+  /* (3) 结尾写一个 0 八位组。这个 0 落在 256 个八位组里面。调用按这个 C 字符串读路径。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (4) 74 留在这一函数。第一个参数是字节地址。后五个参数是 0。调用方不写 home。 */
+  long status = obr::sys::invoke(74L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (5) 成功只有交回 0。没有节点号可交。0 以外的数都不是成功。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (6) 内核交回 -2：没有父目录，或父目录不是目录，什么都没建。
+     收成 Missing，号码 89。89 是新的。-2 本身不交回调用方。不复用 1 到 88。 */
+  if (status == -2L) {
+    throw fail.of(obr::dir::Create::Missing);
+  }
+  /* (7) 内核交回 -22：末段是空的，或相对路径里面有斜杠。空字符串属于这一条。
+     收成 Argument，号码 90。90 是新的。-22 本身不交回调用方。 */
+  if (status == -22L) {
+    throw fail.of(obr::dir::Create::Argument);
+  }
+  /* (8) 内核交回 -36：末段超过 64 个八位组。路径已经原样送进去。
+     收成 TooLong，号码 91。91 是新的。-36 本身不交回调用方。 */
+  if (status == -36L) {
+    throw fail.of(obr::dir::Create::TooLong);
+  }
+  /* (9) 内核交回 -13：没有写权限。收成 Guarded，号码 92。
+     92 是新的。-13 本身不交回调用方。 */
+  if (status == -13L) {
+    throw fail.of(obr::dir::Create::Guarded);
+  }
+  /* (10) 内核交回 -28：没有空闲节点。收成 Capacity，号码 93。
+     93 是新的。-28 本身不交回调用方。 */
+  if (status == -28L) {
+    throw fail.of(obr::dir::Create::Capacity);
+  }
+  /* (11) 其余每一个负数，包括 -14 和 -12，以及 0 以外的非负数，都收成 Denied，号码 -1。
+     原来的号码不交出去。不另加状态。失败时目录没有建出来。 */
+  throw fail.of(obr::dir::Create::Denied);
+}
+
+@Fails deRfun obr::dir::remove(string path): void {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 76。
+     字节地址是 bytes(home) 除以 8，和内核 a0 的字节地址是同一个数。
+     不调用 make。76 和 77 在内核里共用一个函数，这里只调用 76。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long byteAddress = bits / 8L;
+  /* (2) 编法和 make 相同。encode 把路径写成隔 8 位的 UTF-8。
+     room 是 255，结尾的 0 占这 256 里的最后一格。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。调用前不拒绝。
+     路径加结尾的 0 放不下时，不调用，收成已有的 Denied。 */
+  long count = obr::text::encode(bits, 255L, path);
+  if (count < 0L) {
+    throw fail.of(obr::dir::Create::Denied);
+  }
+  /* (3) 结尾写一个 0 八位组。这个 0 落在 256 个八位组里面。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (4) 76 留在这一函数。第一个参数是字节地址。后五个参数是 0。 */
+  long status = obr::sys::invoke(76L, byteAddress, 0L, 0L, 0L, 0L, 0L);
+  /* (5) 成功只有交回 0。0 以外的数都不是成功。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (6) 内核交回 -2：路径没有。收成 Missing，号码 89。-2 本身不交回调用方。 */
+  if (status == -2L) {
+    throw fail.of(obr::dir::Create::Missing);
+  }
+  /* (7) 内核交回 -13：父目录没有写权限。收成 Guarded，号码 92。
+     -13 本身不交回调用方。 */
+  if (status == -13L) {
+    throw fail.of(obr::dir::Create::Guarded);
+  }
+  /* (8) 内核交回 -39：目录里还有子项，没有删掉。收成 NotEmpty，号码 94。
+     94 是新的。不复用 12。-39 本身不交回调用方。 */
+  if (status == -39L) {
+    throw fail.of(obr::dir::Create::NotEmpty);
+  }
+  /* (9) -1、-14，以及其余每一个负数，还有 0 以外的非负数，都收成 Denied，号码 -1。
+     原来的号码不交出去。不另加状态。 */
+  throw fail.of(obr::dir::Create::Denied);
+}

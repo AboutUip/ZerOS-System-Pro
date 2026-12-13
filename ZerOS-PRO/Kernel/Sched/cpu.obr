@@ -1,6 +1,6 @@
-/* P2b per-CPU 数据模型。 */
+/* per-CPU 数据模型。 */
 import cpu;
-import obr.os;
+import obr.sys.os;
 
 class CpuSlot {
   long id;
@@ -141,7 +141,7 @@ deRfun cpuInit(): long {
   if (cpuIrqEnter(current) != 0L || cpuIrqNest(current) != 1L || cpuIrqExit(current) != 0L || cpuIrqNest(current) != 0L) {
     return -19L;
   }
-  /* P2b WFQ/CFS 自检：权重 1:2:4 的选取次数必须单调，且 21 次全部命中。 */
+  /* WFQ/CFS 自检：权重 1:2:4 的选取次数必须单调，且 21 次全部命中。 */
   if (cpuSetWeight(20L, 1L) != 0L || cpuSetWeight(21L, 2L) != 0L || cpuSetWeight(22L, 4L) != 0L) {
     return -20L;
   }
@@ -201,7 +201,7 @@ deRfun cpuInit(): long {
   }
   cpuRemove(current, 20L);
   cpuRemove(current, 21L);
-  /* P2b IRQ 栈/ksp、resched IPI、AP 超时、top/bottom half 自检。 */
+  /* IRQ 栈/ksp、resched IPI、AP 超时、top/bottom half 自检。 */
   if (cpuSetIrqStack(current, 16384L) != 0L || cpuIrqStackTop(current) != 16384L) {
     return -32L;
   }
@@ -494,7 +494,7 @@ deRfun cpuOnlineMask(): long {
   return mask;
 }
 
-/* P2b-2e: guest mirror of the host online mask. Does not touch bootState/bootAck. */
+/* guest mirror of the host online mask. Does not touch bootState/bootAck. */
 deRfun cpuApplyOnlineMask(long mask): long {
   if (mask < 0L || mask > 255L) {
     return -22L;
@@ -817,7 +817,7 @@ deRfun cpuClearResched(long id): long {
   return 0L;
 }
 
-/* P2b-AFF 观测口：不消费 IPI/resched，只读 pending 位。 */
+/* 观测口：不消费 IPI/resched，只读 pending 位。 */
 deRfun cpuReschedPending(long id): long {
   if (id < 0L || id >= 8L) {
     return -22L;

@@ -1,0 +1,249 @@
+/* 伪终端从端的窗口。rows 只读行数，不读列数。cols 只读列数，不读行数。这两个都不改窗口。
+   place 把调用方给的行数和列数写进缓冲区，再交给请求 21524。三个函数都不打开设备。
+   third 只读第三个字。
+   fourth 只读第四个字。
+   调用方写 rows(fd)、cols(fd) 或 place(fd, rows, cols)。不写 home，也不写请求号。
+   rows 和 cols 调用 obr::sys::invoke(111, fd, 21523, byteAddress, 0, 0, 0)。
+   21523 就是 0x5413。请求号留在函数里。
+   place 调用 obr::sys::invoke(111, fd, 21524, byteAddress, 0, 0, 0)。
+   21524 就是 0x5414。place 不调用 21523。
+   只有伪终端从端会写四个 64 位字并返回 0。
+   第一个字是行数。第二个字是列数。后两个字是 0。
+   rows 只读第一个字。cols 只读第二个字，位地址是缓冲再加 64。
+   place 先写第一个字和第二个字，不写第三个字。
+   0 是真行数，也是真列数。库在交回 0 时把读到的那个字原样返回，不因为字是 0 就抛。
+   place 在交回 0 时成功，不抛，不读回设备。行数 0 在调用前不拒绝，原样写进去。
+   缓冲区在 home + 131072。字节地址是这个位地址除以 8。
+   描述符原样送进去，包括 0 和负数。调用前不比较、不拒绝。
+   交回 0 时，rows 交回第一个字，cols 交回第二个字。0 原样交回，不抛出。
+   place 交回 0 时不抛。
+   交回 -9 收成 Missing，号码 153。153 是这一模块已有的号码。失败时不读缓冲区。
+   交回 -25 收成 NotTerminal，号码 154。
+   交回 -22 收成 Argument，号码 155。155 只对应 -22。
+   其余每一个数，包括正数，收成 Denied，号码 -1。
+   行数只在交回 0 之后从第一个字读。列数只在交回 0 之后从第二个字读。正数不是行数，也不是列数。
+   place 沿用 153、154、155 和 -1，不新编号。
+   不调用 21519，也不调用 21520。不新增指令。不打开设备。 */
+#VERSION 2
+import memory;
+import obr.term.win;
+import obr.sys;
+
+/* 读写字节区在界限后面的这一段。和客机窗口里放 64 位字的位置是同一个位移。 */
+private const long TermWinByteWindow = 131072L;
+/* 系统调用 111 是 Ioctl。号码留在这一模块，调用方不传。 */
+private const long TermWinSyscall = 111L;
+/* 0x5413，也就是 21523。只有伪终端从端认识这个请求。
+   它写四个 64 位字。rows 读第一个。cols 读第二个，位地址再加 64。 */
+private const long TermWinRequest = 0x5413L;
+/* 0x5414，也就是 21524。place 先写两个 64 位字，再发这个请求。
+   rows 和 cols 仍用上面的 21523。place 不写第三个字。 */
+private const long TermWinPlaceRequest = 0x5414L;
+/* 第二个 64 位字离缓冲区起点 64 位。cols 只读这里。rows 不读。
+   place 把列数写在这里。第三个字再隔 64 位，place 不写。 */
+private const long NextWord = 64L;
+/* 第三个 64 位字离缓冲区起点 128 位。third 只读这里。
+   不读第一个字，也不读第二个字，也不读第四个字。
+   NextWord 仍是 64，cols 还用它。 */
+private const long ThirdWord = 128L;
+/* 第四个 64 位字离缓冲区起点 192 位。fourth 只读这里。
+   不读前三个字。
+   ThirdWord 仍是 128，third 还用它。NextWord 仍是 64。 */
+private const long FourthWord = 192L;
+
+@Fails deRfun obr::win::rows(long fd): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 111 和 21523。
+     缓冲区的位地址是 home 加上 131072。字节地址是这个位地址除以 8，
+     和内核 a2 要的字节地址是同一个数。fd 还没送进去。这里不比较、不拒绝。 */
+  long home = obr::sys::home();
+  long bits = home + TermWinByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 111 和 21523 留在这个函数里。21523 就是 0x5413。
+     a0 是 fd，原样送进去，包括 0 和负数。
+     a1 是 21523。a2 是字节地址。后三个参数是 0。
+     不调用 21519，也不调用 21520。不写这个字，不打开设备。 */
+  long status = obr::sys::invoke(TermWinSyscall, fd, TermWinRequest, byteAddress, 0L, 0L, 0L);
+  /* (3) 只有交回 0 才读缓冲区。用 load64 取第一个字，不写它，也不读后面那个字。
+     交回几就返回几。0 是真行数，原样交回，不抛出。 */
+  if (status == 0L) {
+    return memory::load64(bits);
+  }
+  /* (4) 内核交回 -9：描述符对不上节点。收成 Missing，号码 153。
+     153 是新的，不复用 150、151、152。-9 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -9L) {
+    throw fail.of(obr::win::Status::Missing);
+  }
+  /* (5) 内核交回 -25：不是伪终端从端。收成 NotTerminal，号码 154。
+     -25 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -25L) {
+    throw fail.of(obr::win::Status::NotTerminal);
+  }
+  /* (6) 内核交回 -22：控制台走到未知请求。收成 Argument，号码 155。
+     155 只对应 -22。-22 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -22L) {
+    throw fail.of(obr::win::Status::Argument);
+  }
+  /* (7) 其余每一个数，包括正数，收成 Denied，号码 -1。
+     正数不是行数。行数只在交回 0 之后从第一个字读。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  throw fail.of(obr::win::Status::Denied);
+}
+
+@Fails deRfun obr::win::cols(long fd): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 111 和 21523。
+     缓冲区的位地址是 home 加上 131072，和 rows 是同一处。
+     字节地址是这个位地址除以 8，和内核 a2 要的字节地址是同一个数。
+     fd 还没送进去。这里不比较、不拒绝。 */
+  long home = obr::sys::home();
+  long bits = home + TermWinByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 111 和 21523 留在这个函数里。21523 就是 0x5413。
+     a0 是 fd，原样送进去，包括 0 和负数。
+     a1 是 21523。a2 是字节地址。后三个参数是 0。
+     不调用 21519，也不调用 21520。不写这两个字，不打开设备。 */
+  long status = obr::sys::invoke(TermWinSyscall, fd, TermWinRequest, byteAddress, 0L, 0L, 0L);
+  /* (3) 只有交回 0 才读缓冲区。只读第二个 64 位字，位地址是缓冲再加 64。
+     不读第一个字。交回几就返回几。0 是真列数，原样交回，不抛出。 */
+  if (status == 0L) {
+    return memory::load64(bits + NextWord);
+  }
+  /* (4) 内核交回 -9：描述符对不上节点。收成 Missing，号码 153。
+     153 沿用本模块已有的号码。-9 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -9L) {
+    throw fail.of(obr::win::Status::Missing);
+  }
+  /* (5) 内核交回 -25：不是伪终端从端。收成 NotTerminal，号码 154。
+     154 沿用本模块已有的号码。-25 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -25L) {
+    throw fail.of(obr::win::Status::NotTerminal);
+  }
+  /* (6) 内核交回 -22：控制台走到未知请求。收成 Argument，号码 155。
+     155 只对应 -22，沿用本模块已有的号码。-22 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -22L) {
+    throw fail.of(obr::win::Status::Argument);
+  }
+  /* (7) 其余每一个数，包括正数，收成 Denied，号码 -1。
+     正数不是列数。列数只在交回 0 之后从第二个字读。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  throw fail.of(obr::win::Status::Denied);
+}
+
+@Fails deRfun obr::win::place(long fd, long rows, long cols): void {
+  /* (1) home 只在库里取。调用方不写这一行，也不写 111 和 21524。
+     缓冲区的位地址是 home 加上 131072，和 rows 是同一处。
+     字节地址是这个位地址除以 8，和内核 a2 要的字节地址是同一个数。
+     fd、行数、列数还没送进去。这里不比较、不拒绝。行数 0 也照样往下走。 */
+  long home = obr::sys::home();
+  long bits = home + TermWinByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 先写两个 64 位字。第一个是行数，第二个是列数，位地址再加 64。
+     写进去的就是调用方给的两个数。0 原样写进去。第三个字不写。这一步不打开设备。 */
+  memory::store64(rows, bits);
+  memory::store64(cols, bits + NextWord);
+  /* (3) 111 和 21524 留在这个函数里。21524 就是 0x5414。
+     a0 是 fd，原样送进去。a1 是 21524。a2 是字节地址。后三个参数是 0。
+     不调用 21523。不读回这两个字，不打开设备。 */
+  long status = obr::sys::invoke(TermWinSyscall, fd, TermWinPlaceRequest, byteAddress, 0L, 0L, 0L);
+  /* (4) 交回 0 是成功。不抛。不读回设备，也不再读这两个字。 */
+  if (status == 0L) {
+    return;
+  }
+  /* (5) 内核交回 -9：描述符对不上节点。收成 Missing，号码 153。
+     153 沿用本模块已有的号码。-9 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -9L) {
+    throw fail.of(obr::win::Status::Missing);
+  }
+  /* (6) 内核交回 -25：不是伪终端从端。收成 NotTerminal，号码 154。
+     154 沿用本模块已有的号码。-25 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -25L) {
+    throw fail.of(obr::win::Status::NotTerminal);
+  }
+  /* (7) 内核交回 -22：行数或列数不在 1 到 65535，或从端还没就绪。收成 Argument，号码 155。
+     155 只对应 -22，沿用本模块已有的号码。-22 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -22L) {
+    throw fail.of(obr::win::Status::Argument);
+  }
+  /* (8) 其余每一个数，包括正数，收成 Denied，号码 -1。
+     正数不是成功。原来的号码不交出去。失败时不读缓冲区。 */
+  throw fail.of(obr::win::Status::Denied);
+}
+
+@Fails deRfun obr::win::third(long fd): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 111 和 21523。
+     缓冲区的位地址是 home 加上 131072，和 rows 是同一处。
+     字节地址是这个位地址除以 8，和内核 a2 要的字节地址是同一个数。
+     fd 还没送进去。这里不比较、不拒绝。 */
+  long home = obr::sys::home();
+  long bits = home + TermWinByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 111 和已有的 Request 留在这个函数里。Request 就是 0x5413，也就是 21523。
+     不另写一个请求号。a0 是 fd，原样送进去，包括 0 和负数。
+     a1 是 21523。a2 是字节地址。后三个参数是 0。
+     不调用 21519，也不调用 21520，也不调用 21524。不写这个字，不打开设备。 */
+  long status = obr::sys::invoke(TermWinSyscall, fd, TermWinRequest, byteAddress, 0L, 0L, 0L);
+  /* (3) 只有交回 0 才读缓冲区。只读第三个 64 位字，位地址是缓冲再加 128。
+     不读第一个字，也不读第二个字，也不读第四个字。
+     交回几就返回几。0 也是这个字，原样交回，不抛出。3 同样原样交回。 */
+  if (status == 0L) {
+    return memory::load64(bits + ThirdWord);
+  }
+  /* (4) 内核交回 -9：描述符对不上节点。收成 Missing，号码 153。
+     153 沿用本模块已有的号码。-9 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -9L) {
+    throw fail.of(obr::win::Status::Missing);
+  }
+  /* (5) 内核交回 -25：不是伪终端从端。收成 NotTerminal，号码 154。
+     154 沿用本模块已有的号码。-25 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -25L) {
+    throw fail.of(obr::win::Status::NotTerminal);
+  }
+  /* (6) 内核交回 -22：控制台走到未知请求。收成 Argument，号码 155。
+     155 只对应 -22，沿用本模块已有的号码。-22 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -22L) {
+    throw fail.of(obr::win::Status::Argument);
+  }
+  /* (7) 其余每一个数，包括 7 和其他正数，以及 -38、-1，收成 Denied，号码 -1。
+     7 是系统调用的返回，不是这个字。第三个字只在交回 0 之后才读。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  throw fail.of(obr::win::Status::Denied);
+}
+
+@Fails deRfun obr::win::fourth(long fd): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 111 和 21523。
+     缓冲区的位地址是 home 加上 131072，和 rows 是同一处。
+     字节地址是这个位地址除以 8，和内核 a2 要的字节地址是同一个数。
+     fd 还没送进去。这里不比较、不拒绝。 */
+  long home = obr::sys::home();
+  long bits = home + TermWinByteWindow;
+  long byteAddress = bits / 8L;
+  /* (2) 111 和已有的 Request 留在这个函数里。Request 就是 0x5413，也就是 21523。
+     不另写一个请求号。a0 是 fd，原样送进去，包括 0 和负数。
+     a1 是 21523。a2 是字节地址。后三个参数是 0。
+     不调用 21519，也不调用 21520，也不调用 21524。不写这个字，不打开设备。 */
+  long status = obr::sys::invoke(TermWinSyscall, fd, TermWinRequest, byteAddress, 0L, 0L, 0L);
+  /* (3) 只有交回 0 才读缓冲区。只读第四个 64 位字，位地址是缓冲再加 192。
+     不读前三个字。
+     交回几就返回几。0 也是这个字，原样交回，不抛出。3 同样原样交回。 */
+  if (status == 0L) {
+    return memory::load64(bits + FourthWord);
+  }
+  /* (4) 内核交回 -9：描述符对不上节点。收成 Missing，号码 153。
+     153 沿用本模块已有的号码。-9 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -9L) {
+    throw fail.of(obr::win::Status::Missing);
+  }
+  /* (5) 内核交回 -25：不是伪终端从端。收成 NotTerminal，号码 154。
+     154 沿用本模块已有的号码。-25 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -25L) {
+    throw fail.of(obr::win::Status::NotTerminal);
+  }
+  /* (6) 内核交回 -22：控制台走到未知请求。收成 Argument，号码 155。
+     155 只对应 -22，沿用本模块已有的号码。-22 本身不交回调用方。失败时不读缓冲区。 */
+  if (status == -22L) {
+    throw fail.of(obr::win::Status::Argument);
+  }
+  /* (7) 其余每一个数，包括 7 和其他正数，以及 -38、-1，收成 Denied，号码 -1。
+     7 是系统调用的返回，不是这个字。第四个字只在交回 0 之后才读。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  throw fail.of(obr::win::Status::Denied);
+}

@@ -1,15 +1,10 @@
-# 扩展口协议（ZXP1 / ZXD1）· 文档索引
+# Expansion
 
-本目录存放主板扩展口的两份契约：
+Registry > Index > 正文摘要。共用 [Wire](../Expansion/Wire.md)。
 
-- **ZerOS Expansion Port Protocol（ZXP1）** — 管口的空满和加载；
-- **ZerOS Expansion Data Exchange Protocol（ZXD1）** — 管加载之后的数据交换。
+|标识|全名|必读登记与索引|
+|---|---|---|
+|[ZXP2](./ZXP2.md)|ZerOS Expansion Port Protocol|[配置与编码](./ZXP2.schema.json) · [XPOperation 登记](./XPOperationRegistry.md) · [索引](./XPOperationIndex.md)|
+|[ZXD2](./ZXD2.md)|ZerOS Expansion Data Exchange Protocol|[配置与编码](./ZXD2.schema.json) · [XDOperation 登记](./XDOperationRegistry.md) · [索引](./XDOperationIndex.md)；[Status 登记](./StatusRegistry.md) · [索引](./StatusIndex.md)|
 
-权威冲突时以各正文为准。
-
-| 标识 | 全名 | 文档 | 说明 |
-|------|------|------|------|
-| `ZXP1` | ZerOS Expansion Port Protocol | [ZXP1.md](./ZXP1.md) | 4 个扩展口。可以为空。非空则 `Load` 再 `Boot` |
-| `ZXD1` | ZerOS Expansion Data Exchange Protocol | [ZXD1.md](./ZXD1.md) | 已引导设备的一次数据交换 |
-
-这 4 个口不是 ZVHP1 的 `BusSlot`。`Bus` 仍为预留。
+- [Wire](./Wire.md)

@@ -1,0 +1,60 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZCLK2",
+  "version": 2,
+  "fullName": "ZerOS Clock Protocol",
+  "document": "PhysicalHardware/Clock/ZCLK2.md",
+  "documentSha256": "de2ea13b0dfd20c08a089cba583b72919f65661d761b73c883e5d4a5e36cb629",
+  "fieldTableSha256": "e86571a1dc1b0851f06e5ff27193df2368be87acead1e350065fe9430a35a066",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "resolutionNs",
+          "unit": "ns",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "timers",
+          "unit": "定时器",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        }
+      ]
+    },
+    {
+      "name": "CLKOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "now",
+          "contract": "-> mono wall ; 单调 ns、Unix 纪元有符号 ns"
+        },
+        {
+          "code": 2,
+          "name": "arm",
+          "contract": "at period -> timer ; 绝对单调期限，period=0 单次，否则周期 ns"
+        },
+        {
+          "code": 3,
+          "name": "await",
+          "contract": "timer -> fired count ; 实际唤醒单调时刻及累计到期次数"
+        },
+        {
+          "code": 4,
+          "name": "drop",
+          "contract": "timer -> - ; 取消并唤醒等待者"
+        },
+        {
+          "code": 5,
+          "name": "usage",
+          "contract": "context -> runNs blockedNs ; 运行和阻塞分开累计"
+        }
+      ]
+    }
+  ]
+}

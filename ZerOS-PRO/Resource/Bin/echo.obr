@@ -1,56 +1,86 @@
-/* POSIX.1-2017 echo（utilities/echo.html）的本系统选定。
-   下标 0 是程序名，不打印。操作数从 1 起，按八位组原样写出。
-   操作数之间隔一个空格（字节 32），最后写换行（字节 10）到描述符 1。
-   -n 不是开关，反斜杠不转义。没有操作数时只写换行。成功退出 0。 */
+/* POSIX echo 的选定。下标 0 是程序名，不打印。
+   操作数从旗标结束后按标量原样写出，中间一个空格（标量 32）。
+   默认最后换行。-n 拿掉这一个换行。单独一个 - 是操作数。
+   -- 之后都是操作数，-n 也照样打印。短旗标不粘成一串，不认 --name=value。
+   -e 和 -E 不做：obr.text 没有反斜杠转义解码，不假装已经解释。
+   不写描述符 2 以外的诊断到标准输出。成功退出 0。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+deRfun take(array[string] args, int index): string {
+  return args[index];
 }
 
-/* 读写区里已经放好的一段写到标准输出。一次的个数由调用方限制，这里不再拆。 */
-deRfun writeOut(long home, long count): void {
-  if (count > 0L) {
-    obr::proc::write(home, 1L, 0L, count);
+deRfun isOption(string word): boolean {
+  int n = length(word);
+  if (n < 2) {
+    return false;
   }
-}
-
-/* 八位组放进读写区，相邻隔 8 位。满 4096 个先写出去，再从这块区的开头继续放。 */
-deRfun putByte(long home, long* filled, long value): void {
-  long count = *filled;
-  if (count >= 4096L) {
-    writeOut(home, count);
-    count = 0L;
+  if (word[0] != '-') {
+    return false;
   }
-  memory::storeOctet(value, obr::proc::bytes(home) + count * 8L);
-  *filled = count + 1L;
+  return true;
 }
 
-deRfun main(): int {
+deRfun writeErr(string text): void {
   long home = obr::proc::home();
-  long filled = 0L;
-  long total = argc(home);
-  long index = 1L;
-  while (index < total) {
-    if (index > 1L) {
-      putByte(home, &filled, 32L);
-    }
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    long cursor = 0L;
-    while (cursor < len) {
-      putByte(home, &filled, u8(at + cursor * 8L));
-      cursor = cursor + 1L;
-    }
-    index = index + 1L;
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
   }
-  putByte(home, &filled, 10L);
-  writeOut(home, filled);
-  obr::proc::exit(home, 0L);
-  return 0;
+}
+
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long code): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: echo [-n] [-h] [--help] [--] [string...]\n");
+  return stop(code);
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  boolean options = true;
+  boolean noNewline = false;
+  while (index < count && options) {
+    string word = take(args, index);
+    if (word == "--") {
+      index = index + 1;
+      options = false;
+    } else if (word == "-h" || word == "--help") {
+      return usage(0L);
+    } else if (word == "-n") {
+      noNewline = true;
+      index = index + 1;
+    } else if (isOption(word)) {
+      writeErr("echo: invalid option\n");
+      return stop(1L);
+    } else {
+      options = false;
+    }
+  }
+  long home = obr::proc::home();
+  boolean first = true;
+  while (index < count) {
+    if (!first) {
+      obr::print::text(home, " ");
+    }
+    first = false;
+    obr::print::text(home, take(args, index));
+    index = index + 1;
+  }
+  if (!noNewline) {
+    obr::print::text(home, "\n");
+  }
+  return stop(0L);
 }

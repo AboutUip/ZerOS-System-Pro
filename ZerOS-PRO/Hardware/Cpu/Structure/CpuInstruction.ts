@@ -64,6 +64,7 @@ export namespace ZerOS {
         | { readonly Op: "gpu.align"; readonly Node: number; readonly AlignX: number; readonly AlignY: number }
         | { readonly Op: "gpu.paint"; readonly Node: number; readonly Foreground: number; readonly Background: number }
         | { readonly Op: "gpu.glyph"; readonly Node: number; readonly Code: number }
+        | { readonly Op: "gpu.scale"; readonly Node: number; readonly Scale: number }
         | { readonly Op: "gpu.drop"; readonly Node: number }
         | { readonly Op: "gpu.hertz"; readonly Hertz: number }
         | { readonly Op: "gpu.metric"; readonly Register: number; readonly Kind: number }
@@ -108,6 +109,14 @@ export namespace ZerOS {
         | { readonly Op: "inbox"; readonly Found: number; readonly Value: number }
         | { readonly Op: "xchg"; readonly Port: number; readonly Direction: number; readonly Data: number }
         | { readonly Op: "fill"; readonly Destination: number; readonly Port: number; readonly Address: number; readonly Count: number }
+        | { readonly Op: "move"; readonly Result: number; readonly To: number; readonly From: number; readonly Count: number }
+        | { readonly Op: "prod"; readonly Result: number; readonly Dest: number; readonly Left: number; readonly Right: number; readonly Count: number }
+        | { readonly Op: "mac"; readonly Result: number; readonly Dest: number; readonly Scalar: number; readonly Src: number; readonly Count: number }
+        | { readonly Op: "wxor"; readonly Result: number; readonly Dest: number; readonly Src: number; readonly Count: number }
+        | { readonly Op: "spread"; readonly Result: number; readonly Cells: number; readonly Attrs: number; readonly Src: number; readonly Attr: number; readonly Count: number }
+        | { readonly Op: "repeat"; readonly Result: number; readonly To: number; readonly Value: number; readonly Count: number }
+        | { readonly Op: "span"; readonly Result: number; readonly Address: number; readonly Count: number; readonly Low: number; readonly High: number }
+        | { readonly Op: "scan"; readonly Result: number; readonly Address: number; readonly Count: number; readonly Mode: number; readonly State: number }
         | { readonly Op: "carry"; readonly Destination: number; readonly Port: number; readonly Handle: number; readonly Offset: number; readonly Address: number; readonly Count: number }
         | { readonly Op: "offer"; readonly Destination: number; readonly Port: number; readonly Request: number; readonly Length: number; readonly Reply: number; readonly Limit: number }
         | { readonly Op: "port.state"; readonly Destination: number; readonly Port: number }
@@ -480,6 +489,92 @@ export namespace ZerOS {
           }
           return { Op: "fill", Destination: destination, Port: port, Address: address, Count: count };
         }
+        if (head === "spread" && parts.length === 7) {
+          const result = registerOf(parts[1] ?? "");
+          const cells = registerOf(parts[2] ?? "");
+          const attrs = registerOf(parts[3] ?? "");
+          const src = registerOf(parts[4] ?? "");
+          const attr = registerOf(parts[5] ?? "");
+          const count = registerOf(parts[6] ?? "");
+          if (result === null || cells === null || attrs === null || src === null || attr === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "spread", Result: result, Cells: cells, Attrs: attrs, Src: src, Attr: attr, Count: count };
+        }
+        if (head === "repeat" && parts.length === 5) {
+          const result = registerOf(parts[1] ?? "");
+          const to = registerOf(parts[2] ?? "");
+          const value = registerOf(parts[3] ?? "");
+          const count = registerOf(parts[4] ?? "");
+          if (result === null || to === null || value === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "repeat", Result: result, To: to, Value: value, Count: count };
+        }
+        if (head === "span" && parts.length === 6) {
+          const result = registerOf(parts[1] ?? "");
+          const address = registerOf(parts[2] ?? "");
+          const count = registerOf(parts[3] ?? "");
+          const low = registerOf(parts[4] ?? "");
+          const high = registerOf(parts[5] ?? "");
+          if (result === null || address === null || count === null || low === null || high === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "span", Result: result, Address: address, Count: count, Low: low, High: high };
+        }
+        if (head === "scan" && parts.length === 6) {
+          const result = registerOf(parts[1] ?? "");
+          const address = registerOf(parts[2] ?? "");
+          const count = registerOf(parts[3] ?? "");
+          const mode = registerOf(parts[4] ?? "");
+          const state = registerOf(parts[5] ?? "");
+          if (result === null || address === null || count === null || mode === null || state === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "scan", Result: result, Address: address, Count: count, Mode: mode, State: state };
+        }
+        if (head === "move" && parts.length === 5) {
+          const result = registerOf(parts[1] ?? "");
+          const to = registerOf(parts[2] ?? "");
+          const from = registerOf(parts[3] ?? "");
+          const count = registerOf(parts[4] ?? "");
+          if (result === null || to === null || from === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "move", Result: result, To: to, From: from, Count: count };
+        }
+        if (head === "prod" && parts.length === 6) {
+          const result = registerOf(parts[1] ?? "");
+          const dest = registerOf(parts[2] ?? "");
+          const left = registerOf(parts[3] ?? "");
+          const right = registerOf(parts[4] ?? "");
+          const count = registerOf(parts[5] ?? "");
+          if (result === null || dest === null || left === null || right === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "prod", Result: result, Dest: dest, Left: left, Right: right, Count: count };
+        }
+        if (head === "mac" && parts.length === 6) {
+          const result = registerOf(parts[1] ?? "");
+          const dest = registerOf(parts[2] ?? "");
+          const scalar = registerOf(parts[3] ?? "");
+          const src = registerOf(parts[4] ?? "");
+          const count = registerOf(parts[5] ?? "");
+          if (result === null || dest === null || scalar === null || src === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "mac", Result: result, Dest: dest, Scalar: scalar, Src: src, Count: count };
+        }
+        if (head === "wxor" && parts.length === 5) {
+          const result = registerOf(parts[1] ?? "");
+          const dest = registerOf(parts[2] ?? "");
+          const src = registerOf(parts[3] ?? "");
+          const count = registerOf(parts[4] ?? "");
+          if (result === null || dest === null || src === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "wxor", Result: result, Dest: dest, Src: src, Count: count };
+        }
         if (head === "carry" && parts.length === 7) {
           const destination = registerOf(parts[1] ?? "");
           const port = registerOf(parts[2] ?? "");
@@ -780,6 +875,14 @@ export namespace ZerOS {
           }
           return { Op: "core", Register: register };
         }
+        if (head === "gpu.scale" && parts.length === 3) {
+          const node = registerOf(parts[1] ?? "");
+          const scale = registerOf(parts[2] ?? "");
+          if (node === null || scale === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "gpu.scale", Node: node, Scale: scale };
+        }
         if (head === "gpu.glyph" && parts.length === 3) {
           const node = registerOf(parts[1] ?? "");
           const code = registerOf(parts[2] ?? "");
@@ -868,6 +971,30 @@ export namespace ZerOS {
         if (instruction.Op === "fill") {
           return `fill r${String(instruction.Destination)}, r${String(instruction.Port)}, r${String(instruction.Address)}, r${String(instruction.Count)}`;
         }
+        if (instruction.Op === "move") {
+          return `move r${String(instruction.Result)}, r${String(instruction.To)}, r${String(instruction.From)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "prod") {
+          return `prod r${String(instruction.Result)}, r${String(instruction.Dest)}, r${String(instruction.Left)}, r${String(instruction.Right)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "mac") {
+          return `mac r${String(instruction.Result)}, r${String(instruction.Dest)}, r${String(instruction.Scalar)}, r${String(instruction.Src)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "wxor") {
+          return `wxor r${String(instruction.Result)}, r${String(instruction.Dest)}, r${String(instruction.Src)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "spread") {
+          return `spread r${String(instruction.Result)}, r${String(instruction.Cells)}, r${String(instruction.Attrs)}, r${String(instruction.Src)}, r${String(instruction.Attr)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "repeat") {
+          return `repeat r${String(instruction.Result)}, r${String(instruction.To)}, r${String(instruction.Value)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "span") {
+          return `span r${String(instruction.Result)}, r${String(instruction.Address)}, r${String(instruction.Count)}, r${String(instruction.Low)}, r${String(instruction.High)}`;
+        }
+        if (instruction.Op === "scan") {
+          return `scan r${String(instruction.Result)}, r${String(instruction.Address)}, r${String(instruction.Count)}, r${String(instruction.Mode)}, r${String(instruction.State)}`;
+        }
         if (instruction.Op === "carry") {
           return `carry r${String(instruction.Destination)}, r${String(instruction.Port)}, r${String(instruction.Handle)}, r${String(instruction.Offset)}, r${String(instruction.Address)}, r${String(instruction.Count)}`;
         }
@@ -948,6 +1075,9 @@ export namespace ZerOS {
         }
         if (instruction.Op === "gpu.glyph") {
           return `gpu.glyph r${String(instruction.Node)}, r${String(instruction.Code)}`;
+        }
+        if (instruction.Op === "gpu.scale") {
+          return `gpu.scale r${String(instruction.Node)}, r${String(instruction.Scale)}`;
         }
         if (instruction.Op === "place") {
           return `place r${String(instruction.Register)}, ${String(instruction.Data)}`;

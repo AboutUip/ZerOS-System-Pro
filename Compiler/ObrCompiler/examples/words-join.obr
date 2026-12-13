@@ -3,18 +3,18 @@
    只有一段时就是这一段。空数组是空字符串。空间隔把各段直接接上。
    空段不丢掉：join(["a", "", "b"], ",") 是 "a,,b"。
    引号、竖线和 & 留在段里，这里不解析。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不因长度失败，这一片没有 TooLong。
    split、quote、squote、quotes 的签名和行为不变。
    这一片不是整库升级，也不重写 shell。
    沙盒里要和 join-host.obr 一起编。这一片不调用内核，替身不扮演窗口。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/words-join.obr examples/join-host.obr lib/obr.words.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/words-join.obr lib/obr.words.obr lib/obr.proc.obr
+   obrc examples/words-join.obr examples/join-host.obr lib/obr/text/words.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/words-join.obr lib/obr/text/words.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.words;
+import obr.text.words;
 
 deRfun parts0(): array[string] {
   return new array[string](0);

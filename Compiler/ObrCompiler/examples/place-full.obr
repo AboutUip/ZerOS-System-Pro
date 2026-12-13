@@ -5,17 +5,18 @@
    full("") 和 full(".") 是 "/tmp"。不另交一条空结果。
    超长是 obr::piece::Status::TooLong。空结果仍是 obr::piece::Status::Empty。
    这两个数字不在 place 里再定义一份。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    沙盒里要和 place-host.obr 一起编。替身只提供当前目录 "/tmp"。
    编译（在 Compiler/ObrCompiler，沙盒）：
-   obrc examples/place-full.obr examples/place-host.obr lib/obr.place.obr lib/obr.piece.obr
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/place-full.obr lib/obr.place.obr lib/obr.piece.obr lib/obr.dir.obr
-        lib/obr.proc.obr lib/obr.text.obr
+   obrc examples/place-full.obr examples/place-host.obr lib/obr/fs/place.obr lib/obr/fs/piece.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/place-full.obr lib/obr/fs/place.obr lib/obr/fs/piece.obr lib/obr/fs/dir.obr
+        lib/obr/proc/proc.obr lib/obr/text/text.obr ../../ZerOS-PRO/Resource/User/obr.sys.obr
+        -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.place;
-import obr.piece;
+import obr.fs.place;
+import obr.fs.piece;
 
 /* 把 unit 反复和自己拼接 times 次。0 次就是 unit 本身。用来做出整段相同的路径。 */
 deRfun doubled(string unit, int times): string {

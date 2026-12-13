@@ -61,8 +61,8 @@ void Generator::emitLibrary(const Expr& expr, const Function& target) {
     emitAtomic(expr, target);
     return;
   }
-  /* 没有 __zap__ 函数体时仍走原来的字体发射。完整链接会带上 obr.font.obr，走上面的贴 ZAP。
-     obr.ui 的普通函数体直接编译，不再经过 emitUi。 */
+  /* 没有 __zap__ 函数体时仍走原来的字体发射。完整链接会带上 obr.draw.font.obr，走上面的贴 ZAP。
+     obr.draw.ui 的普通函数体直接编译，不再经过 emitUi。 */
   if (target.name.rfind("obr::font::", 0) == 0) {
     emitFont(expr, target);
     return;

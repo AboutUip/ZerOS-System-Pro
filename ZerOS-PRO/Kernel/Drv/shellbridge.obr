@@ -1,0 +1,15 @@
+/* 把一条命令交给扩展口 3，等到宿主 shell 结束。
+   做：检查长度，然后一次 offer。应答由插头按退出码和两段输出装好。
+   不做：不解析命令，不读标准输入，不设超时，不画控制台。 */
+import shellbridge;
+import board;
+
+deRfun shellExec(long commandAt, long commandLen, long replyAt, long replyRoom): long {
+  if (commandAt < 0L || commandLen < 1L || commandLen > 8192L) {
+    return -22L;
+  }
+  if (replyAt < 0L || replyRoom < 12L) {
+    return -22L;
+  }
+  return offer(3L, commandAt, commandLen, replyAt, replyRoom);
+}

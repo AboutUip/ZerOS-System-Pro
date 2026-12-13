@@ -1,0 +1,96 @@
+/* 物理页占用位图。只做页号的分配、释放与计数，不解释用户虚拟地址。
+   一个字使用低 32 位，移位次数始终在 0..31；页号上界与以前一致。 */
+import vm;
+import machine;
+
+const long PageWordBits = 32L;
+const long PageWordFull = 4294967295L;
+const long PhysicalPages = MachineRamBits / 32768L;
+
+deRfun vmPageCapacity(): long { return PhysicalPages; }
+deRfun vmTotalPages(): long { return PhysicalPages; }
+
+deRfun pageBitmap(): array[long] {
+  static array[long] bitmap = new array[long](PhysicalPages / PageWordBits);
+  return bitmap;
+}
+
+deRfun pageRemaining(long change): long {
+  static long free = PhysicalPages;
+  free = free + change;
+  return free;
+}
+deRfun vmFreePages(): long { return pageRemaining(0L); }
+
+deRfun pageBit(long index): long {
+  return (1L << (index % PageWordBits)) & PageWordFull;
+}
+deRfun vmPagePresent(long index): boolean {
+  if (index < 0L || index >= PhysicalPages) { return false; }
+  long present = pageBitmap()[index / PageWordBits] & pageBit(index);
+  return present != 0L;
+}
+
+/* 调用方先验证整个区间。整字直接写，只有两端的零头需要读改写。 */
+deRfun markPages(long start, long count, boolean take): void {
+  array[long] bitmap = pageBitmap();
+  long end = start + count;
+  while (start < end) {
+    long word = start / PageWordBits;
+    if (start % PageWordBits == 0L && end - start >= PageWordBits) {
+      bitmap[word] = take ? PageWordFull : 0L;
+      start = start + PageWordBits;
+    } else {
+      long mask = pageBit(start);
+      if (take) { bitmap[word] = bitmap[word] | mask; }
+      else { bitmap[word] = bitmap[word] & ~mask; }
+      start = start + 1L;
+    }
+  }
+  pageRemaining(take ? 0L - count : count);
+}
+
+/* 首次适配。碰到已占用页，所有包含该页的候选同时排除，不重扫前面空闲的前缀。 */
+deRfun vmAllocRun(long count): long {
+  if (count <= 0L || count > PhysicalPages) { return -22L; }
+  if (count > vmFreePages()) { return -12L; }
+  array[long] bitmap = pageBitmap();
+  long start = 0L;
+  long cursor = 0L;
+  while (start <= PhysicalPages - count) {
+    long word = bitmap[cursor / PageWordBits];
+    if (word == PageWordFull) {
+      cursor = (cursor / PageWordBits + 1L) * PageWordBits;
+      start = cursor;
+    } else if (vmPagePresent(cursor)) {
+      cursor = cursor + 1L;
+      start = cursor;
+    } else {
+      if (word == 0L) { cursor = (cursor / PageWordBits + 1L) * PageWordBits; }
+      else { cursor = cursor + 1L; }
+      if (cursor - start >= count) {
+        markPages(start, count, true);
+        return start;
+      }
+    }
+  }
+  return -12L;
+}
+
+deRfun vmFreeRun(long start, long count): long {
+  if (start < 0L || count <= 0L || count > PhysicalPages || start > PhysicalPages - count) { return -22L; }
+  long cursor = start;
+  long end = start + count;
+  array[long] bitmap = pageBitmap();
+  while (cursor < end) {
+    long word = bitmap[cursor / PageWordBits];
+    if (word == PageWordFull) { cursor = (cursor / PageWordBits + 1L) * PageWordBits; }
+    else if (!vmPagePresent(cursor)) { return -22L; }
+    else { cursor = cursor + 1L; }
+  }
+  markPages(start, count, false);
+  return 0L;
+}
+
+deRfun vmAllocPage(): long { return vmAllocRun(1L); }
+deRfun vmFreePage(long page): long { return vmFreeRun(page, 1L); }

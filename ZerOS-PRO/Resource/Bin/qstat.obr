@@ -1,170 +1,321 @@
-/* POSIX.1-2017 qstat（utilities/qstat.html，批量作业族）。选定子集：
-   qstat [-f] [-J] [-p] [-t] [-x] [--] [job_identifier... | destination...]
-   列出 /var/spool/nqs/ 作业。缺省：每行 `job id 状态 所有者 作业名`；
-   -f 全格式（列出全部键值头与脚本行数）；-J 显示作业号列（缺省已有，接受）；
-   -p 显示优先级列；-t 显示时间列（登记的 atime）；-x 显示扩展（= -f）。
-   job_identifier 子集：纯数字作业号（可带 .queue 后缀，忽略后缀）；
-   destination 形态（无数字）按队列名筛选（本平台队列字段 queue）。
-   无匹配时静默退出 0。诊断英文 ASCII，描述符 2，前缀 qstat:。结束用服务 28。 */
+/* qstat。列出 /var/spool/nqs/job.<号>。
+   用法：qstat [-J] [-f] [-p] [-t] [-u user] [-x] [-h] [--help] [--] [job|queue]...
+   一项一个参数。不把短旗标粘成一串，不认 --name=value。值是下一项。下标 0 是程序名。
+   -- 之后都是操作数。-h 与 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写到标准错误：qstat: invalid option，然后退出 1。
+   作业号以数字开头，点号后的队列后缀不参加比较。其它操作数按 queue 字段筛选。
+   没有操作数就列出全部。没有任何一项对上时不写行，退出 0。
+   缺省一行是 job、状态、所有者、作业名。-J 接受，作业号已经在这一行里。
+   -f 与 -x 再写出每一条键值，以及脚本的 UTF-8 八位组数。-p 加优先级，-t 加 atime。
+   -u 按 owner 字段筛选。这一项原来没有，作业文件里已经有 owner，文本比较做得到。
+   库做不到、这里不假装：
+   没有批处理调度器，读不到正在跑的主机、CPU 和会话。
+   队列只是目录里的文件，不是服务器上的目的地。
+   作业文件必须是合法 UTF-8，file::read 读不了原始八位组。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import nqslib;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.env.args;
+import obr.text.num;
+import obr.text.text;
+import obr.text.lead;
+import obr.text.find;
+import obr.fs.file;
+import obr.fs.dir;
 
-deRfun main(): int {
+struct JobText {
+  string header;
+  string body;
+}
+
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int total = length(text);
+  int at = 0;
+  while (at < total) {
+    int n = total - at;
+    if (n > 512) {
+      n = 512;
+    }
+    string piece = text.sub(at, n);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + n;
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: qstat [-J] [-f] [-p] [-t] [-u user] [-x] [-h] [--help] [--] [job|queue]...\n");
+  return stop(home, 0L);
+}
+
+deRfun badOpt(long home): int {
+  err(home, "qstat: invalid option\n");
+  return stop(home, 1L);
+}
+
+deRfun needArg(long home): int {
+  err(home, "qstat: option requires an argument\n");
+  return stop(home, 1L);
+}
+
+deRfun argAt(array[string] args, long index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      return "";
+    }
+  }
+  return "";
+}
+
+deRfun splitJob(string text): JobText {
+  JobText job;
+  job.header = text;
+  job.body = "";
+  try {
+    long at = obr::find::at(text, "\n\n");
+    int cut = (int)at;
+    int total = length(text);
+    if (cut > 0) {
+      job.header = text.sub(0, cut);
+    } else {
+      job.header = "";
+    }
+    int rest = total - cut - 2;
+    if (rest > 0) {
+      job.body = text.sub(cut + 2, rest);
+    }
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      job.header = text;
+      job.body = "";
+    }
+  }
+  return job;
+}
+
+deRfun field(string header, string key): string {
+  string prefix = key + ": ";
+  int n = length(header);
+  int i = 0;
+  int start = 0;
+  while (i <= n) {
+    long brk = 0L;
+    if (i == n) {
+      brk = 1L;
+    } else if (header.sub(i, 1) == "\n") {
+      brk = 1L;
+    }
+    if (brk == 1L) {
+      int len = i - start;
+      if (len > 0) {
+        string line = header.sub(start, len);
+        try {
+          return obr::lead::rest(line, prefix);
+        } catch (fail missed) {
+          long code = missed.code;
+          if (code == code) {
+            len = len;
+          }
+        }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+deRfun digitStart(string text): long {
+  if (length(text) < 1) {
+    return 0L;
+  }
+  long c = (long)text[0];
+  if (c >= 48L && c <= 57L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun jobKey(string text): string {
+  int n = length(text);
+  int i = 0;
+  while (i < n) {
+    if (text.sub(i, 1) == ".") {
+      return text.sub(0, i);
+    }
+    i = i + 1;
+  }
+  return text;
+}
+
+deRfun selected(string id, string queue, string owner, string user, long haveUser, list[string] filters): long {
+  if (haveUser == 1L && owner != user) {
+    return 0L;
+  }
+  int n = length(filters);
+  if (n == 0) {
+    return 1L;
+  }
+  int i = 0;
+  while (i < n) {
+    string one = filters[i];
+    if (digitStart(one) == 1L) {
+      if (jobKey(one) == id) {
+        return 1L;
+      }
+    } else if (one == queue) {
+      return 1L;
+    }
+    i = i + 1;
+  }
+  return 0L;
+}
+
+deRfun show(long home, string id, string header, string body, long full, long showP, long showT): void {
+  string state = field(header, "state");
+  if (state == "") {
+    state = "?";
+  }
+  string line = "job " + id + "  " + state + "  " + field(header, "owner") + "  " + field(header, "name");
+  if (showP == 1L) {
+    line = line + "  pri=" + field(header, "priority");
+  }
+  if (showT == 1L) {
+    line = line + "  at=" + field(header, "atime");
+  }
+  obr::print::text(home, line + "\n");
+  if (full == 1L) {
+    int n = length(header);
+    int i = 0;
+    int start = 0;
+    while (i <= n) {
+      long brk = 0L;
+      if (i == n) {
+        brk = 1L;
+      } else if (header.sub(i, 1) == "\n") {
+        brk = 1L;
+      }
+      if (brk == 1L) {
+        int len = i - start;
+        if (len > 0) {
+          obr::print::text(home, "  " + header.sub(start, len) + "\n");
+        }
+        start = i + 1;
+      }
+      i = i + 1;
+    }
+    long bytes = obr::text::span(body);
+    if (bytes < 0L) {
+      bytes = 0L;
+    }
+    obr::print::text(home, "  script-bytes: " + obr::num::text(bytes) + "\n");
+  }
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long st = obr::proc::alloc(home, 131072L);
-  long buf = obr::proc::alloc(home, 524288L);
-  long dir = obr::proc::alloc(home, 8192L * 8L);
-  long dirLen = putText(dir, 0L, "/var/spool/nqs");
-  long count = argc(home);
-  long index = 1L;
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
   long full = 0L;
   long showP = 0L;
   long showT = 0L;
-  long filter = obr::proc::alloc(home, 8192L * 8L);
-  long filterLen = 0L;
-  long filtIsJob = 0L;
+  long haveUser = 0L;
+  string user = "";
+  list[string] filters = new list[string]();
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    string item = argAt(args, (long)index);
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 102L || o == 120L) {
-        full = 1L;
-      } else if (o == 74L || o == 116L && len == 2L) {
-        /* -J 接受；-t 时间列。 */
-        if (o == 116L) {
-          showT = 1L;
-        }
-      } else if (o == 112L) {
-        showP = 1L;
-      } else {
-        writeErr(home, "qstat: invalid option\n");
-        return finish(home, 1L);
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0L && item == "-u") {
+      index = index + 1;
+      if (index >= count) {
+        return needArg(home);
       }
+      user = argAt(args, (long)index);
+      haveUser = 1L;
+    } else if (ended == 0L && (item == "-f" || item == "-x")) {
+      full = 1L;
+    } else if (ended == 0L && item == "-J") {
+      full = full;
+    } else if (ended == 0L && item == "-p") {
+      showP = 1L;
+    } else if (ended == 0L && item == "-t") {
+      showT = 1L;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      return badOpt(home);
     } else {
-      filterLen = len;
-      obr::oct::copy(at, filter, len);
-      if (len >= 48L && byteAt(at) >= 48L && byteAt(at) <= 57L) {
-        filtIsJob = 1L;
+      filters.push(item);
+    }
+    index = index + 1;
+  }
+  list[string] names;
+  try {
+    names = obr::dir::names("/var/spool/nqs");
+  } catch (fail missed) {
+    var[obr::dir::Status] status = (obr::dir::Status)missed.code;
+    if (status == obr::dir::Status::Missing) {
+      return stop(home, 0L);
+    }
+    err(home, "qstat: cannot read queue\n");
+    return stop(home, 1L);
+  }
+  int n = length(names);
+  int i = 0;
+  while (i < n) {
+    string name = names[i];
+    string id = "";
+    long jobFile = 0L;
+    try {
+      id = obr::lead::rest(name, "job.");
+      if (id != "") {
+        jobFile = 1L;
+      }
+    } catch (fail missed) {
+      long code = missed.code;
+      if (code == code) {
+        jobFile = 0L;
       }
     }
-    index = index + 1L;
-  }
-  plant(home, dir, dirLen);
-  nqsEnsure(home, dir, dirLen);
-  long d = 0L;
-  while (d < 512L) {
-    if (obr::proc::readdir(home, d, 512L) != 0L) {
-      break;
-    }
-    long nlen = obr::proc::slot(home, 256L);
-    if (nlen < 1L) {
-      break;
-    }
-    long nameAt = obr::proc::bytes(home);
-    if (nlen > 4L && byteAt(nameAt) == 106L && byteAt(nameAt + 8L) == 111L && byteAt(nameAt + 16L) == 98L && byteAt(nameAt + 24L) == 46L) {
-      long path = obr::proc::alloc(home, 8192L * 8L);
-      obr::oct::copy(dir, path, dirLen);
-      memory::storeOctet(47L, path + dirLen * 8L);
-      obr::oct::copy(nameAt, path + (dirLen + 1L) * 8L, nlen);
-      long plen = dirLen + 1L + nlen;
-      if (nqsLoad(home, st, buf, path, plen) == 0L) {
-        long jobName = nameAt + 32L;
-        long jobLen = nlen - 4L;
-        /* 过滤。 */
-        long hit = 1L;
-        if (filterLen > 0L) {
-          if (filtIsJob == 1L) {
-            hit = 0L;
-            if (filterLen == jobLen) {
-              long same = 1L;
-              long c = 0L;
-              while (c < jobLen) {
-                if (byteAt(filter + c * 8L) != byteAt(jobName + c * 8L)) {
-                  same = 0L;
-                }
-                c = c + 1L;
-              }
-              hit = same;
-            }
-          } else {
-            long qAt = 0L;
-            long qLen = 0L;
-            if (nqsGet(st, "queue", &qAt, &qLen) == 1L && qLen == filterLen) {
-              long same = 1L;
-              long c = 0L;
-              while (c < qLen) {
-                if (byteAt(filter + c * 8L) != byteAt(qAt + c * 8L)) {
-                  same = 0L;
-                }
-                c = c + 1L;
-              }
-              hit = same;
-            } else {
-              hit = 0L;
-            }
-          }
+    if (jobFile == 1L) {
+      string text = "";
+      long loaded = 0L;
+      try {
+        text = obr::file::read("/var/spool/nqs/" + name);
+        loaded = 1L;
+      } catch (fail missed) {
+        long code = missed.code;
+        if (code == code) {
+          loaded = 0L;
         }
-        if (hit == 1L) {
-          writeStr(home, 1L, "job ");
-          writeSpan(home, 1L, 0L, jobName, jobLen);
-          writeStr(home, 1L, "  ");
-          long vAt = 0L;
-          long vLen = 0L;
-          if (nqsGet(st, "state", &vAt, &vLen) == 1L) {
-            writeSpan(home, 1L, 0L, vAt, vLen);
-          } else {
-            writeStr(home, 1L, "?");
-          }
-          writeStr(home, 1L, "  ");
-          if (nqsGet(st, "owner", &vAt, &vLen) == 1L) {
-            writeSpan(home, 1L, 0L, vAt, vLen);
-          }
-          writeStr(home, 1L, "  ");
-          if (nqsGet(st, "name", &vAt, &vLen) == 1L) {
-            writeSpan(home, 1L, 0L, vAt, vLen);
-          }
-          if (showP == 1L) {
-            writeStr(home, 1L, "  pri=");
-            if (nqsGet(st, "priority", &vAt, &vLen) == 1L) {
-              writeSpan(home, 1L, 0L, vAt, vLen);
-            }
-          }
-          if (showT == 1L) {
-            writeStr(home, 1L, "  at=");
-            if (nqsGet(st, "atime", &vAt, &vLen) == 1L) {
-              writeSpan(home, 1L, 0L, vAt, vLen);
-            }
-          }
-          writeStr(home, 1L, "\n");
-          if (full == 1L) {
-            long rows = memory::load64(st);
-            long i = 0L;
-            while (i < rows) {
-              long e = st + 1024L + i * 2048L;
-              writeStr(home, 1L, "  ");
-              writeSpan(home, 1L, 0L, e + 64L, memory::load64(e));
-              writeStr(home, 1L, ": ");
-              writeSpan(home, 1L, 0L, e + 256L, memory::load64(e + 192L));
-              writeStr(home, 1L, "\n");
-              i = i + 1L;
-            }
-            writeStr(home, 1L, "  script-bytes: ");
-            writeNum(home, 1L, memory::load64(st + 128L));
-            writeStr(home, 1L, "\n");
-          }
+      }
+      if (loaded == 1L) {
+        JobText job = splitJob(text);
+        string owner = field(job.header, "owner");
+        string queue = field(job.header, "queue");
+        if (selected(id, queue, owner, user, haveUser, filters) == 1L) {
+          show(home, id, job.header, job.body, full, showP, showT);
         }
       }
     }
-    d = d + 1L;
+    i = i + 1;
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

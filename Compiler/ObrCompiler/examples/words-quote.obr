@@ -3,12 +3,12 @@
    引号外面仍按空白切开。连续空白算一个分隔，两头空白丢掉。
    引号没有配上对时，try 接住 Unclosed。
    竖线、&、单引号和反斜杠不是语法，原样留在词里。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级，也不重写 shell。
    编译（在 Compiler/ObrCompiler）：
-   obrc examples/words-quote.obr lib/obr.words.obr */
+   obrc examples/words-quote.obr lib/obr/text/words.obr */
 #VERSION 2
-import obr.words;
+import obr.text.words;
 
 deRfun main(): int {
   /* 正例：双引号里的空格留在第二个词。引号不留下。 */

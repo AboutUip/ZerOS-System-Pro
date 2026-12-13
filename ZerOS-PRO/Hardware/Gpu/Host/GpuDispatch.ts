@@ -48,6 +48,43 @@ export namespace ZerOS {
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       const GpuPhase = TraceOpRoot.Hardware.Diagnostics.GpuPhase;
       const seatPrefix = "[ZerOS.Hardware.Motherboard.GpuSeat]";
+      /** 与 gl::resize / gl::follow 同一条加速命令。 */
+      const ResizeOp = 39;
+      /**
+       * 客程序正在把固定档交给显卡时大于 0。
+       * 这段时间里页面的 auto 换帧先不排，免得窗口尺寸盖住用户刚选的预设。
+       */
+      let fixedPending = 0;
+      /** 换帧按到达顺序做完。两条同时改帧会让后完成的那条把先选的尺寸盖掉。 */
+      let resizeChain: Promise<void> = Promise.resolve();
+
+      function enqueueResize(work: () => Promise<void>): Promise<void> {
+        const run = resizeChain.then(work, work);
+        resizeChain = run.then((): void => undefined, (): void => undefined);
+        return run;
+      }
+
+      /** 加速参数是浮点位型。只取有限数的整数部分，和显卡插头的读法相同。 */
+      function accelInt(bits: bigint): number | null {
+        const view = new DataView(new ArrayBuffer(8));
+        view.setBigInt64(0, BigInt.asIntN(64, bits), true);
+        const value = view.getFloat64(0, true);
+        if (!Number.isFinite(value)) {
+          return null;
+        }
+        return Math.trunc(value);
+      }
+
+      function floatBits(value: number): bigint {
+        const view = new DataView(new ArrayBuffer(8));
+        view.setFloat64(0, value, true);
+        return view.getBigInt64(0, true);
+      }
+
+      /** gl::follow：宽高 0，第三参数 1。只通知页面，不换帧。 */
+      function isFollowArm(a: bigint, b: bigint, c: bigint): boolean {
+        return accelInt(a) === 0 && accelInt(b) === 0 && accelInt(c) === 1;
+      }
       /** 上一次 present 之后的场景和 accel 命令数；present 时清零。 */
       let sceneCommands = 0;
       let accelCommands = 0;
@@ -127,7 +164,13 @@ export namespace ZerOS {
         });
       }
 
-      function postOk(extra?: { readonly id?: number; readonly value?: number; readonly frameWidth?: number; readonly frameHeight?: number }): void {
+      function postOk(extra?: {
+        readonly id?: number;
+        readonly value?: number;
+        readonly frameWidth?: number;
+        readonly frameHeight?: number;
+        readonly followArm?: boolean;
+      }): void {
         const message: Record<string, unknown> = {
           kind: "ok",
           hertz: provider.Hertz(),
@@ -144,6 +187,9 @@ export namespace ZerOS {
         }
         if (extra?.frameHeight !== undefined) {
           message["frameHeight"] = extra.frameHeight;
+        }
+        if (extra?.followArm === true) {
+          message["followArm"] = true;
         }
         globalThis.postMessage(message);
       }
@@ -275,7 +321,14 @@ export namespace ZerOS {
               hertz: provider.Hertz(),
               executed: provider.Executed(),
             });
-            postHeldFrame(await hand.picture, origin.x, origin.y, scroll);
+            /* 位图晚一点交。这一拍先结束，下一帧才能接着画。
+               拷贝命令已经进队列，后面的绘制排在它后面，不会改掉这一张。 */
+            void hand.picture.then((picture): void => {
+              postHeldFrame(picture, origin.x, origin.y, scroll);
+            }, (error: unknown): void => {
+              const message = error instanceof Error ? error.message : `${seatPrefix} present handoff failed`;
+              postFault(message);
+            });
             return;
           }
           if (record["view"] === true) {
@@ -390,6 +443,14 @@ export namespace ZerOS {
               return;
             }
             await provider.Glyph(node, code);
+          } else if (kind === "scale") {
+            const node = readNumber(record, "node");
+            const factor = readNumber(record, "scale");
+            if (node === null || factor === null) {
+              postFault(`${seatPrefix} scale is missing arguments`);
+              return;
+            }
+            await provider.Scale(node, factor);
           } else if (kind === "drop") {
             const node = readNumber(record, "node");
             if (node === null) {
@@ -508,14 +569,27 @@ export namespace ZerOS {
         accelCommands += 1;
         const started = performance.now();
         try {
+          if (op === ResizeOp && isFollowArm(a, b, c)) {
+            postOk({ id: 0, followArm: true });
+            return;
+          }
+          if (op === ResizeOp) {
+            /* 固定档换帧期间，页面的 auto 提交看到 fixedPending 就先不排。 */
+            fixedPending += 1;
+            try {
+              await enqueueResize(async (): Promise<void> => {
+                const id = await provider.Accel(op, a, b, c, d);
+                postOk({ id, frameWidth: provider.FrameWidth, frameHeight: provider.FrameHeight });
+              });
+            } finally {
+              fixedPending -= 1;
+            }
+            return;
+          }
           const raw = record["bytes"];
           stageFontBytes(raw instanceof Uint8Array ? raw : null);
           const id = await provider.Accel(op, a, b, c, d);
-          if (op === 39) {
-            postOk({ id, frameWidth: provider.FrameWidth, frameHeight: provider.FrameHeight });
-          } else {
-            postOk({ id });
-          }
+          postOk({ id });
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : `${seatPrefix} an accel command failed`;
           postFault(message);
@@ -536,6 +610,7 @@ export namespace ZerOS {
           return false;
         }
         let resized = false;
+        let armed = false;
         try {
           for (const item of commands) {
             const command = asRecord(item);
@@ -616,6 +691,16 @@ export namespace ZerOS {
               const sceneStarted = performance.now();
               await provider.Glyph(node, code);
               addSceneMicros(sceneStarted);
+            } else if (gpuOp === "scale") {
+              const node = readNumber(command, "node");
+              const factor = readNumber(command, "scale");
+              if (node === null || factor === null) {
+                postFault(`${seatPrefix} scale is missing arguments`);
+                return;
+              }
+              const sceneStarted = performance.now();
+              await provider.Scale(node, factor);
+              addSceneMicros(sceneStarted);
             } else if (gpuOp === "drop") {
               const node = readNumber(command, "node");
               if (node === null) {
@@ -646,6 +731,24 @@ export namespace ZerOS {
                 postFault(`${seatPrefix} an accel command is missing arguments`);
                 return;
               }
+              if (op === ResizeOp && isFollowArm(a, b, c)) {
+                armed = true;
+                continue;
+              }
+              if (op === ResizeOp) {
+                fixedPending += 1;
+                const accelStarted = performance.now();
+                try {
+                  await enqueueResize(async (): Promise<void> => {
+                    await provider.Accel(op, a, b, c, d);
+                  });
+                  resized = true;
+                } finally {
+                  fixedPending -= 1;
+                  addAccelMicros(accelStarted);
+                }
+                continue;
+              }
               const raw = command["bytes"];
               stageFontBytes(raw instanceof Uint8Array ? raw : null);
               /* 字形和进度条只往列表里追加。当场做完，避免一帧里几百次让出。 */
@@ -655,9 +758,6 @@ export namespace ZerOS {
                 await provider.Accel(op, a, b, c, d);
               }
               addAccelMicros(accelStarted);
-              if (op === 39) {
-                resized = true;
-              }
             } else if (gpuOp === "store") {
               const address = readNumber(command, "address");
               const value = readNumber(command, "value");
@@ -674,6 +774,8 @@ export namespace ZerOS {
           if (!quiet) {
             if (resized) {
               postOk({ frameWidth: provider.FrameWidth, frameHeight: provider.FrameHeight });
+            } else if (armed) {
+              postOk({ followArm: true });
             } else {
               postOk();
             }
@@ -734,6 +836,44 @@ export namespace ZerOS {
         }
         if (kind === "accel") {
           void onAccel(record);
+          return;
+        }
+        if (kind === "host-resize") {
+          const width = record["width"];
+          const height = record["height"];
+          const ticket = record["ticket"];
+          if (
+            typeof width !== "number"
+            || typeof height !== "number"
+            || typeof ticket !== "number"
+            || !Number.isInteger(width)
+            || !Number.isInteger(height)
+            || !Number.isInteger(ticket)
+            || fixedPending > 0
+          ) {
+            return;
+          }
+          void enqueueResize(async (): Promise<void> => {
+            if (fixedPending > 0) {
+              return;
+            }
+            try {
+              await provider.Accel(ResizeOp, floatBits(width), floatBits(height), floatBits(0), floatBits(0));
+            } catch {
+              /* 边长不合法时帧不动。不发 fault，免得把客核心正在等的那条 ok 领走。 */
+              return;
+            }
+            if (fixedPending > 0) {
+              return;
+            }
+            globalThis.postMessage({
+              kind: "host-resized",
+              frameWidth: provider.FrameWidth,
+              frameHeight: provider.FrameHeight,
+              follow: true,
+              ticket,
+            });
+          });
           return;
         }
         if (kind === "batch") {

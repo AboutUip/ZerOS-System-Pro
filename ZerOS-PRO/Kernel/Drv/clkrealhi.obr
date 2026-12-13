@@ -1,0 +1,32 @@
+/* 只读 CLOCK_REALTIME 的高 32 位。字节偏移是 ClkReg::RealtimeHi，也就是 52。
+   调用方给出的 baseBit 必须等于 clk 公布的窗口位址。
+   对不上就返回 Closed：这一字不读，调用方的指针不写，设备不被访问。
+   对上时只读这一次 32 位，与 ClkHalf::Mask 相与，把原字写进指针并返回 0。
+   不读低半字，不改有符号偏移，不调用 clkRealtime，也不调用 clkOffset。
+   不给这一字里的位起名字。不写寄存器。不读 VERSION、COMMAND 和 STATUS。
+   位址只用 clk 公布的 BarBase。这一份不放进内核链接。驱动阶段还没有做完。
+
+   1. 读口 */
+import clk;
+import clkrealhi;
+
+/* (1) 位址不是公布的窗口就关闭。
+       比较在读之前完成，所以刚过窗口时设备不会被访问，指针保持调用前的值。
+   (2) 只读这一只 32 位。int 一次 32 位；用 long 去读会变成 64 位，设备直接拒绝。
+       读出的 int 按符号扩成 long。ClkHalf::Mask 留下低 32 位。
+       掩码用在这次已经读出的值上，不再次访问寄存器。
+   (3) 原字写进调用方的指针，返回 Ok。
+       0 也写回去：它是读到的字，不是没有读到。不看这个字里面有没有置位。 */
+deRfun clkrealhiRead(long baseBit, long* word): long {
+  long want = (long)ClkMmio::BarBase;
+  if (baseBit != want) {
+    return (long)ClkResult::Closed;
+  }
+  long step = (long)ClkMmio::Octet;
+  long bit = baseBit + (long)ClkReg::RealtimeHi * step;
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  long value = raw & (long)ClkHalf::Mask;
+  *word = value;
+  return (long)ClkResult::Ok;
+}

@@ -17,7 +17,15 @@
 namespace obr {
 namespace sema {
 
-  void Checker::checkStmt(Stmt& stmt) {
+  namespace {
+  // 嵌套语句逐层回退时，只附加最内层可定位的一处，不把外层块重复写入诊断。
+  class LocatedStatementError final : public Error {
+   public:
+    using Error::Error;
+  };
+  }
+
+  void Checker::checkStmt(Stmt& stmt) try {
     if (stmt.kind == Stmt::Kind::Block) {
       push();
       for (Stmt& inner : stmt.body) checkStmt(inner);
@@ -161,6 +169,13 @@ namespace sema {
       return;
     }
     if (stmt.kind == Stmt::Kind::Expr) checkExpr(stmt.expr);
+  } catch (const LocatedStatementError&) {
+    throw;
+  } catch (const Error& error) {
+    if (stmt.line <= 0 || !functions_ || self_ < 0 || static_cast<std::size_t>(self_) >= functions_->size()) throw;
+    const Function& function = (*functions_)[self_];
+    throw LocatedStatementError(function.origin + ":" + std::to_string(stmt.line) + ": " +
+                                function.name + ": " + error.what());
   }
 
 void Checker::checkStmtForIn(Stmt& stmt) {

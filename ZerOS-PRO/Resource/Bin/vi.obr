@@ -1,18 +1,40 @@
-/* POSIX.1-2017 vi 的稳定子集。显示走 cell-grid 服务 73–77，不再用单行回车重画。
-   选项：vi [-rR] [-c command] [-t tagstring] [-w size] [--] [file]
+/* POSIX vi 的稳定子集。显示走 cell-grid 服务 73–77。
+   选项：vi [-rR] [-c command] [-t tagstring] [-w size] [-h] [--] [file]
+   也接受单独的 +command。一项一个参数。-c、-t、-w 的值是下一项。
+   不把 -rR 粘成一个参数，不认 --name=value。下标 0 是程序名。
+   单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 vi: invalid option，然后 obr::exit::once(1)。
    普通模式：h j k l、0 $、G、gg、x、dd、i a o O、/ ?、n N、:、ZZ。
    插入模式：可打印字节、回车拆行、退格、Tab、ESC 回普通模式。
    命令模式：:q :q! :w :w path :wq :x :e :e! :<行号> :$ :help。
+   标准输出的用法用 obr.sys.print 的 text。画面仍是格子，不是这条流。
+   当前 obrc 读 obr.env.args 的清单时拒绝 ../text/num.obr，所以不 import 该模块。
+   库做不到，不假装做完：-r 恢复。没有恢复文件。
+   -w 只检查窗口数字。格子尺寸来自已经发布的帧。obr.term.win 要调用
+   obr::sys::home，当前 obrc 报「没有函数 obr::sys::home」，不能拿它改这一帧。
+   EXINIT 和 .exrc 不读。obr.env.env 的清单同样被 ../text/num.obr 拒绝。
    没有实现：宏、寄存器、块选择、撤销栈、语法高亮、diff 模式。
-   退出码：正常 0；带未写修改退出 1；参数/文件错误 1。结束用服务 28。 */
+   退出码：正常 0；带未写修改退出 1；参数或文件错误 1。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 import binutil;
 import editlib;
 import screen;
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun poke(long addr, long value): void {
+  obr::oct::put(addr, 0L, value);
+}
 
 struct View {
   long home;
@@ -64,7 +86,7 @@ deRfun editInsert(Ed* ed, long at, long octet): long {
     return 0L;
   }
   obr::oct::copy(old, block, at);
-  memory::storeOctet(octet, block + at * 8L);
+  poke(block + at * 8L, octet);
   obr::oct::copy(old + at * 8L, block + (at + 1L) * 8L, oldLen - at);
   setLine(ed, ed.cur, oldLen + 1L, block);
   if (oldLen > 0L) {
@@ -333,7 +355,7 @@ deRfun setMsg(View* v, string msg): void {
   }
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(msg[index], v.msgBuf + index * 8L);
+    poke(v.msgBuf + index * 8L, msg[index]);
     index = index + 1L;
   }
   v.msgLen = count;
@@ -374,7 +396,7 @@ deRfun initView(View* v, long home): long {
   }
   long row = 0L;
   while (row < 48L) {
-    memory::store64(0L, v.rowLens + row * 64L);
+    obr::oct::le64(v.rowLens + row * 64L, 0L);
     row = row + 1L;
   }
   return 1L;
@@ -384,12 +406,12 @@ deRfun rowLenAt(View* v, long row): long {
   if (row < 0L || row >= 48L) {
     return 0L;
   }
-  return memory::load64(v.rowLens + row * 64L);
+  return obr::oct::le64(v.rowLens + row * 64L);
 }
 
 deRfun setRowLen(View* v, long row, long len): void {
   if (row >= 0L && row < 48L) {
-    memory::store64(len, v.rowLens + row * 64L);
+    obr::oct::le64(v.rowLens + row * 64L, len);
   }
 }
 
@@ -782,7 +804,7 @@ deRfun inputFill(Input* in): long {
   }
   long index = 0L;
   while (index < got) {
-    memory::storeOctet(byteAt(obr::proc::bytes(in.home) + index * 8L), in.buf + index * 8L);
+    poke(in.buf + index * 8L, byteAt(obr::proc::bytes(in.home) + index * 8L));
     index = index + 1L;
   }
   in.off = in.off + got;
@@ -1056,10 +1078,10 @@ deRfun readPrompt(Input* in, View* v, long which): long {
       }
     } else if (key >= 32L) {
       if (which == 2L) {
-        memory::storeOctet(key, v.cmdBuf + len * 8L);
+        poke(v.cmdBuf + len * 8L, key);
         v.cmdLen = len + 1L;
       } else {
-        memory::storeOctet(key, v.searchBuf + len * 8L);
+        poke(v.searchBuf + len * 8L, key);
         v.searchLen = len + 1L;
       }
       len = len + 1L;
@@ -1368,16 +1390,57 @@ deRfun handleNormal(Input* in, View* v, Ed* ed, long key): long {
   return 0L;
 }
 
-deRfun usage(): string {
-  return "usage: vi [-rR] [-c command] [-t tag] [-w size] [--] [file]\n";
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: vi [-rR] [-c command] [-t tag] [-w size] [-h] [--] [file]\n");
+  obr::print::text(home, "  -c command  run an editor command after opening\n");
+  obr::print::text(home, "  -t tag      open the file named by the tag\n");
+  obr::print::text(home, "  -w size     check a window size, the frame is not resized\n");
+  obr::print::text(home, "  -r          no recovery files on this platform\n");
+  obr::print::text(home, "  -R          open the file readonly\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  return stop(home, 0L);
 }
 
-deRfun main(): int {
+deRfun restOf(string text, int start): string {
+  int n = length(text);
+  int count = n - start;
+  if (count < 1) {
+    return "";
+  }
+  array[long] units = new array[long](count);
+  int index = 0;
+  while (index < count) {
+    units[index] = text[start + index];
+    index = index + 1;
+  }
+  return obr::text::from(units, (long)count);
+}
+
+deRfun holdSpan(long home, string text, long* at, long* len): int {
+  long n = obr::text::span(text);
+  if (n < 0L || n > 8192L) {
+    return 0;
+  }
+  long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
+  if (buf == 0L) {
+    return 0;
+  }
+  if (n > 0L && obr::text::encode(buf, n, text) != n) {
+    return 0;
+  }
+  *at = buf;
+  *len = n;
+  return 1;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long operand = -1L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  long operandAt = 0L;
+  long operandLen = 0L;
+  int haveFile = 0;
   long readOnly = 0L;
   long cmdAt = 0L;
   long cmdLen = 0L;
@@ -1385,75 +1448,81 @@ deRfun main(): int {
   long tagAt = 0L;
   long tagLen = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 6L && spanSame(at, len, "--help") == 1L) {
-      writeStr(home, 1L, usage());
-      return finish(home, 0L);
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "-r") == 1L) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && item == "-r") {
       writeErr(home, "vi: option -r: no recovery files on this platform\n");
-      return finish(home, 1L);
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "-R") == 1L) {
+      return stop(home, 1L);
+    } else if (ended == 0 && item == "-R") {
       readOnly = 1L;
-    } else if (ended == 0L && len == 2L && (spanSame(at, len, "-c") == 1L || spanSame(at, len, "-t") == 1L)) {
-      long wantTag = 0L;
-      if (spanSame(at, len, "-t") == 1L) {
-        wantTag = 1L;
+    } else if (ended == 0 && (item == "-c" || item == "-t")) {
+      int wantTag = 0;
+      if (item == "-t") {
+        wantTag = 1;
       }
-      index = index + 1L;
+      index = index + 1;
       if (index >= count) {
         writeErr(home, "vi: option requires an argument\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
-      if (wantTag == 1L) {
-        tagAt = argPtr(home, index);
-        tagLen = argLen(home, index);
-      } else {
-        cmdAt = argPtr(home, index);
-        cmdLen = argLen(home, index);
+      if (wantTag == 1) {
+        if (holdSpan(home, args[index], &tagAt, &tagLen) == 0) {
+          writeErr(home, "vi: tag not found\n");
+          return stop(home, 1L);
+        }
+      } else if (holdSpan(home, args[index], &cmdAt, &cmdLen) == 0) {
+        writeErr(home, "vi: invalid option\n");
+        return stop(home, 1L);
       }
-    } else if (ended == 0L && len == 2L && spanSame(at, len, "-w") == 1L) {
-      index = index + 1L;
+    } else if (ended == 0 && item == "-w") {
+      index = index + 1;
       if (index >= count) {
         writeErr(home, "vi: option requires an argument\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
+      long valueAt = 0L;
+      long valueLen = 0L;
       long value = 0L;
-      if (spanNum(argPtr(home, index), argLen(home, index), &value) != 0L || value < 1L) {
+      if (holdSpan(home, args[index], &valueAt, &valueLen) == 0 || spanNum(valueAt, valueLen, &value) != 0L || value < 1L) {
         writeErr(home, "vi: invalid window size\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
-      /* 全屏显示由屏幕行数决定；-w 只做参数校验，不缩窗口。 */
-    } else if (ended == 0L && len >= 1L && byteAt(at) == 43L) {
-      cmdAt = at + 8L;
-      cmdLen = len - 1L;
-      if (cmdLen == 0L) {
+    } else if (ended == 0 && length(item) >= 1 && item[0] == '+') {
+      if (length(item) == 1) {
         plusSeen = 1L;
+      } else if (holdSpan(home, restOf(item, 1), &cmdAt, &cmdLen) == 0) {
+        writeErr(home, "vi: invalid option\n");
+        return stop(home, 1L);
       }
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
+    } else if (ended == 0 && length(item) >= 1 && item[0] == '-' && item != "-") {
       writeErr(home, "vi: invalid option\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     } else {
-      if (operand >= 0L) {
+      if (haveFile == 1) {
         writeErr(home, "vi: too many operands\n");
-        return finish(home, 1L);
+        return stop(home, 1L);
       }
-      operand = index;
+      if (holdSpan(home, item, &operandAt, &operandLen) == 0) {
+        writeErr(home, "vi: cannot open\n");
+        return stop(home, 1L);
+      }
+      haveFile = 1;
     }
-    index = index + 1L;
+    index = index + 1;
   }
 
   Ed ed;
   if (initEditor(&ed, home, 1L) != 1L) {
     writeErr(home, "vi: out of memory\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  if (operand >= 0L) {
-    if (loadFile(&ed, argPtr(home, operand), argLen(home, operand)) != 1L) {
+  if (haveFile == 1) {
+    if (loadFile(&ed, operandAt, operandLen) != 1L) {
       writeErr(home, "vi: cannot open\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
   }
   if (tagLen > 0L) {
@@ -1462,11 +1531,11 @@ deRfun main(): int {
     long line = 0L;
     if (tagBuf == 0L || findTag(home, tagAt, tagLen, tagBuf, &fileLen, &line) != 1L) {
       writeErr(home, "vi: tag not found\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     if (loadFile(&ed, tagBuf, fileLen) != 1L) {
       writeErr(home, "vi: cannot open\n");
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     ed.cur = line - 1L;
     if (ed.cur >= ed.count) {
@@ -1480,7 +1549,7 @@ deRfun main(): int {
   View v;
   if (initView(&v, home) != 1L) {
     writeErr(home, "vi: out of memory\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
   v.readOnly = readOnly;
   if (plusSeen == 1L || (cmdLen == 1L && spanSame(cmdAt, cmdLen, "$") == 1L)) {
@@ -1506,7 +1575,7 @@ deRfun main(): int {
   Input input;
   if (inputInit(&input, home) != 1L) {
     writeErr(home, "vi: out of memory\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
   screen::clear(home);
   v.mode = 0L;
@@ -1517,7 +1586,7 @@ deRfun main(): int {
     long quit = execCommand(&v, &ed, cmdAt, cmdLen);
     if (quit == 2L) {
       screen::clear(home);
-      return finish(home, 0L);
+      return stop(home, 0L);
     }
     renderAll(&v, &ed);
   }
@@ -1564,10 +1633,10 @@ deRfun main(): int {
   screen::clear(home);
   if (ed.dirty == 1L) {
     writeErr(home, "vi: no write since last change\n");
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
   if (ed.hadErr != 0L) {
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

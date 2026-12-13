@@ -1,197 +1,182 @@
-/* POSIX pwd。-L 是缺省，-P 打印 getcwd。两个都写了，以后写的为准。
-   -L 只在 PWD 是当前目录的绝对路径、且分量里没有 . 和 .. 时打印 PWD。
-   否则改走 -P。诊断写到标准错误。 */
+/* pwd：把当前目录写到标准输出。
+   接受的旗标：-L、--logical、-P、--physical、-h、--help。
+   一项一个参数。-LP 这种粘在一起的短旗标不认，--logical=1 这种等号也不认。
+   值没有粘在旗标上。单独一项 -- 之后都是操作数。本命令没有操作数。
+   -L 与 --logical 是缺省，后写的覆盖先写的。PWD 必须是绝对路径，分量里不能有空段、. 和 ..。
+   核对时用 obr.env.chdir 走进这条路径，再用 obr.env.cwd 看是否仍是原来的物理目录，然后走回去。
+   对得上就打印 PWD，否则与 -P 相同。-P 与 --physical 打印 obr.env.cwd 的物理路径。
+   库能做、这一轮补上的是长旗标 --logical 和 --physical，做的事与 -L、-P 相同。
+   库做不到、因此不做：--version。obr.fs、obr.text、obr.proc、obr.env、obr.stat 没有版本字符串。
+   诊断不按语言环境翻译。标准输出走 obr.sys.print，标准错误走 obr.fs.fd 的描述符 2。
+   退出只走 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.env.cwd;
+import obr.env.env;
+import obr.env.chdir;
+import obr.fs.fd;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeFd(long home, long fd, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, fd, 0L, chunk);
-    offset = offset + chunk;
+/* 标准错误。描述符 2 与标准输出不是同一条流，所以不走 obr.sys.print，也不走 obr.sys.io。 */
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail missed) {
+    long code = missed.code;
+    code = code;
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+/* 系统调用 1。调用方只给退出码。库返回之后这里再交回 0，避免 main 没有返回。 */
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return 0;
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-/* 字节区里的路径立刻抄走。下一次读写会盖住同一段。 */
-deRfun readCwd(long home, long dest): long {
-  if (obr::proc::getcwd(home) != 0L) {
-    return -1L;
-  }
-  long count = obr::proc::slot(home, 256L);
-  if (count < 1L || count > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(obr::proc::bytes(home), dest, count);
-  return count;
-}
-
-deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
-  if (leftLen != rightLen) {
-    return 0L;
-  }
-  long index = 0L;
-  while (index < leftLen) {
-    if (u8(left + index * 8L) != u8(right + index * 8L)) {
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 1L;
+/* 用法写到标准输出。换行会让 print 把缓冲交出去，flush 再把剩余的也交出去。 */
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: pwd [-L] [--logical] [-P] [--physical] [-h] [--help]\n");
+  obr::print::flush(home);
 }
 
 /* 绝对路径，分量里没有空串、. 和 ..。单独一个 / 可以。 */
-deRfun logicalOk(long addr, long count): long {
-  if (count < 1L || u8(addr) != 47L) {
+deRfun logicalOk(string path): long {
+  int count = length(path);
+  if (count < 1) {
     return 0L;
   }
-  if (count == 1L) {
+  if (path[0] != '/') {
+    return 0L;
+  }
+  if (count == 1) {
     return 1L;
   }
-  long index = 1L;
-  long start = 1L;
+  int index = 1;
+  int start = 1;
   while (index <= count) {
     long boundary = 0L;
     if (index == count) {
       boundary = 1L;
-    } else if (u8(addr + index * 8L) == 47L) {
+    } else if (path[index] == '/') {
       boundary = 1L;
     }
     if (boundary == 1L) {
-      long len = index - start;
-      if (len < 1L) {
+      int len = index - start;
+      if (len < 1) {
         return 0L;
       }
-      if (len == 1L && u8(addr + start * 8L) == 46L) {
+      if (len == 1 && path[start] == '.') {
         return 0L;
       }
-      if (len == 2L && u8(addr + start * 8L) == 46L && u8(addr + (start + 1L) * 8L) == 46L) {
+      if (len == 2 && path[start] == '.' && path[start + 1] == '.') {
         return 0L;
       }
-      start = index + 1L;
+      start = index + 1;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   return 1L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
+  /* (1) 标准输出要 home。当前目录和 PWD 由库自己取 home，这里不传。 */
   long home = obr::proc::home();
-  long physical = obr::proc::alloc(home, 65536L);
-  long other = obr::proc::alloc(home, 65536L);
-  if (physical == 0L || other == 0L) {
-    writeErr(home, "pwd: out of memory\n");
-    return finish(home, 1L);
-  }
-  long physicalLen = readCwd(home, physical);
-  if (physicalLen < 1L) {
-    writeErr(home, "pwd: cannot get current directory\n");
-    return finish(home, 1L);
-  }
   long logical = 1L;
-  long index = 1L;
-  long count = argc(home);
+  int index = 1;
+  int count = length(args);
   long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
+  while (index < count) {
+    /* 下标 0 是程序名。obr.env.args 从 1 起取一项，不把短旗标粘在一起。 */
+    string item = "";
+    try {
+      item = obr::args::at(args, index);
+    } catch (fail missed) {
+      err("pwd: invalid option\n");
+      return stop(1L);
+    }
+    /* (2) 单独一项 -- 结束旗标。后面的项即使以减号开头也是操作数。 */
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len == 1L) {
-      writeErr(home, "pwd: invalid option\n");
-      return finish(home, 1L);
+    } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
+      if (item == "-h" || item == "--help") {
+        usage(home);
+        return stop(0L);
+      }
+      if (item == "-L" || item == "--logical") {
+        logical = 1L;
+      } else if (item == "-P" || item == "--physical") {
+        logical = 0L;
+      } else {
+        err("pwd: invalid option\n");
+        return stop(1L);
+      }
     } else {
-      long cursor = 1L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 76L) {
-          logical = 1L;
-        } else if (bit == 80L) {
-          logical = 0L;
-        } else {
-          writeErr(home, "pwd: invalid option\n");
-          return finish(home, 1L);
-        }
-        cursor = cursor + 1L;
-      }
-      index = index + 1L;
+      err("pwd: too many arguments\n");
+      return stop(1L);
     }
+    index = index + 1;
   }
-  if (index < count) {
-    writeErr(home, "pwd: too many arguments\n");
-    return finish(home, 1L);
+  /* (3) 物理路径。空串和读失败都当成拿不到当前目录。 */
+  string physical = "";
+  try {
+    physical = obr::cwd::read();
+  } catch (fail missed) {
+    err("pwd: cannot get current directory\n");
+    return stop(1L);
   }
-  long out = physical;
-  long outLen = physicalLen;
+  if (physical == "") {
+    err("pwd: cannot get current directory\n");
+    return stop(1L);
+  }
+  string out = physical;
+  /* (4) 逻辑路径只在 PWD 合格、并且走进去之后物理目录没有变时采用。失败就留在物理路径。 */
   if (logical == 1L) {
-    long name = obr::proc::alloc(home, 512L);
-    long value = 0L;
-    long valueLen = 0L;
-    if (name != 0L) {
-      memory::storeOctet(80L, name);
-      memory::storeOctet(87L, name + 8L);
-      memory::storeOctet(68L, name + 16L);
-      if (envLookup(home, name, 3L, &value, &valueLen) == 1L && logicalOk(value, valueLen) == 1L) {
-        plant(home, value, valueLen);
-        if (obr::proc::chdir(home) == 0L) {
-          long seen = readCwd(home, other);
-          plant(home, physical, physicalLen);
-          if (obr::proc::chdir(home) != 0L) {
-            writeErr(home, "pwd: cannot restore current directory\n");
-            return finish(home, 1L);
-          }
-          if (seen == physicalLen && sameSpan(other, seen, physical, physicalLen) == 1L) {
-            out = value;
-            outLen = valueLen;
-          }
+    string pwd = "";
+    long have = 0L;
+    try {
+      pwd = obr::env::get("PWD");
+      have = 1L;
+    } catch (fail missed) {
+      have = 0L;
+    }
+    if (have == 1L && logicalOk(pwd) == 1L) {
+      long moved = 0L;
+      try {
+        obr::chdir::to(pwd);
+        moved = 1L;
+      } catch (fail missed) {
+        moved = 0L;
+      }
+      if (moved == 1L) {
+        string seen = "";
+        long saw = 0L;
+        try {
+          seen = obr::cwd::read();
+          saw = 1L;
+        } catch (fail missed) {
+          saw = 0L;
+        }
+        long restored = 0L;
+        try {
+          obr::chdir::to(physical);
+          restored = 1L;
+        } catch (fail missed) {
+          restored = 0L;
+        }
+        if (restored == 0L) {
+          err("pwd: cannot restore current directory\n");
+          return stop(1L);
+        }
+        if (saw == 1L && seen == physical) {
+          out = pwd;
         }
       }
     }
   }
-  writeFd(home, 1L, out, outLen);
-  memory::storeOctet(10L, obr::proc::bytes(home));
-  obr::proc::write(home, 1L, 0L, 1L);
-  return finish(home, 0L);
+  obr::print::text(home, out + "\n");
+  obr::print::flush(home);
+  return stop(0L);
 }

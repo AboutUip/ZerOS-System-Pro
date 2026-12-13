@@ -6,19 +6,19 @@
    BLANK 的值是空串，是 obr::num::Status::Empty。
    BIG 放不进有符号 64 位，是 obr::num::Status::Overflow。
    这三个状态不在 obr::env 里。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。名字是字符串，结果是 long。
    这一片不是整库升级。
    沙盒宿主 examples/env-number-host.obr 把这几条种进 get 已经在读的那一截。
    编译并跑宿主（在 Compiler/ObrCompiler）：
-   obrc examples/env-number-host.obr lib/obr.env.obr lib/obr.num.obr lib/obr.text.obr
+   obrc examples/env-number-host.obr lib/obr/env/env.obr lib/obr/text/num.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard
-   和真实 obr.proc 一起编（只检查能编过，不启动机器）：
-   obrc examples/env-number.obr lib/obr.env.obr lib/obr.num.obr lib/obr.text.obr lib/obr.proc.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，不启动机器）：
+   obrc examples/env-number.obr lib/obr/env/env.obr lib/obr/text/num.obr lib/obr/text/text.obr lib/obr/proc/proc.obr
         -I ../../ZerOS-PRO/Hardware/Memory -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.env;
-import obr.num;
+import obr.env.env;
+import obr.text.num;
 
 /* 这一条应该走 env 的状态。成功返回 1，状态不对返回 2，接住且名字相符返回 0。 */
 deRfun refusedEnv(string name, obr::env::Status want): int {

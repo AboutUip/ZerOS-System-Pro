@@ -1,0 +1,46 @@
+/* 只报告队列 1 复位之后是否仍空闲。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，不去读这一队列。
+   对得上时只读队列 1 的 DMA_ENABLE、HEAD、TAIL、COMPLETED。四个都是 0 才是 Ok。
+   有一个不是 0 就是 NotIdle。交出去的是这三个名字，不把 0 和 -1 裸着当结果。
+   字节偏移沿用 DmaRegister，寄存器组起点沿用 DmaSelfCheck 的 RegBlockOffset。
+   队列号是 1。组距沿用 DmaQueueStride，等于 ERROR_CODE 的下一字，也就是 36（0x24）。
+   这一组的起点是 0x1000 + 36。四只寄存器仍相对这一组，不另排一套地址。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。
+   不写寄存器，不排描述符，不敲门铃，不打开 DMA_ENABLE，不退休描述符，不动 IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 队列 1
+   3. 空闲读口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0，客程序 rax 才是 0。
+   Closed 与 DmaidResult::Closed 同是 -5，也是时钟和熵的关闭，不是 -1。
+   NotIdle 是四个寄存器里出现了非 0。 */
+enum Dmaq1Result: long {
+  Ok = 0,
+  Closed = -5,
+  NotIdle = 1
+}
+
+/* DmaSelfCheck 的 RegBlockOffset。队列寄存器组从这里起，不相对 BAR 另起一个原点。 */
+enum Dmaq1Block: long {
+  RegBlock = 0x1000
+}
+
+/* 相对本队列寄存器组的字节偏移，与 DmaRegister 相同。这一刀只读这四只。 */
+enum Dmaq1Reg: long {
+  Enable = 0x1c,
+  Head = 0x0c,
+  Tail = 0x10,
+  Completed = 0x14
+}
+
+/* 队列 1。Stride 是 DmaQueueStride，等于 ERROR_CODE 的下一字。 */
+enum Dmaq1Queue: long {
+  Index = 1,
+  Stride = 0x24
+}
+
+/* enable、head、tail、completed 在读到之后写下。窗口关掉时不写，因为没有读。
+   返回 Dmaq1Result。 */
+deRfun dmaq1Idle(long* enable, long* head, long* tail, long* completed): long;

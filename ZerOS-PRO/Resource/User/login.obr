@@ -39,10 +39,9 @@ deRfun main(): int {
     obr::sys::exit(1L);
   }
   long path = home + 16384L;
-  putPath(path, "/boot/p2a/bin/4/su");
+  putPath(path, "/bin/su");
   long child = obr::sys::spawnAt(home, path, -1L, -1L, 4L);
   if (child < 0L) {
-    putPath(path, "/boot/p2a/bin/5/su");
     child = obr::sys::spawnAt(home, path, -1L, -1L, 5L);
   }
   if (child < 0L) {

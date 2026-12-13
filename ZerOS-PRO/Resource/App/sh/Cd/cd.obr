@@ -1,11 +1,10 @@
 /* 内建 cd。按 POSIX 的步骤改工作目录和 PWD。不解析整行，不派生别的命令。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import memory;
-import obr.proc;
-import obr.path;
-import obr.oct;
-import span;
+import obr.proc.proc;
+import obr.fs.path;
+import obr.sys.oct;
+import Layout.span;
 import env;
 import parse;
 import draw;
@@ -25,7 +24,7 @@ deRfun u8(long addr): long {
 /* 把相对路径收成绝对路径，写进 dest。成功返回长度，失败返回 -1。 */
 deRfun normalize(long work, long rel, long relLen): long {
   long got = 0L;
-  long cwdLen = memory::load64(cwdLenAt(work));
+  long cwdLen = obr::oct::le64(cwdLenAt(work));
   if (obr::path::norm(cwdAt(work), cwdLen, rel, relLen, destAt(work), scratchAt(work), &got) != 0L) {
     return -1L;
   }
@@ -38,7 +37,7 @@ deRfun setCwd(long work, long addr, long count): void {
     return;
   }
   obr::oct::copy(addr, cwdAt(work), count);
-  memory::store64(count, cwdLenAt(work));
+  obr::oct::le64(cwdLenAt(work), count);
 }
 
 
@@ -54,7 +53,7 @@ deRfun cdText(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -72,7 +71,7 @@ deRfun cdSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -182,7 +181,7 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
           if (size > 512L || out + 1L + size > 512L) {
             return -3L;
           }
-          memory::storeOctet(47L, dest + out * 8L);
+          obr::oct::put(dest + out * 8L, 0L, 47L);
           out = out + 1L;
           obr::oct::copy(addr + start * 8L, dest + out * 8L, size);
           out = out + size;
@@ -192,7 +191,7 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
     pass = pass + 1L;
   }
   if (out < 1L) {
-    memory::storeOctet(47L, dest);
+    obr::oct::put(dest, 0L, 47L);
     out = 1L;
   }
   return out;
@@ -256,7 +255,7 @@ deRfun pullCwd(long home, long dest): long {
    -P 成功后再取 getcwd，作为 pwd -P 会打印的那条；读不到就走回旧目录。
    成功才写 PWD 和 OLDPWD。要打印时写的是这条新绝对路径，走标准输出。 */
 deRfun applyCd(long home, long work, long env, long pathLen, long logical, long printPath): long {
-  long oldLen = memory::load64(cwdLenAt(work));
+  long oldLen = obr::oct::le64(cwdLenAt(work));
   obr::oct::copy(cwdAt(work), oldCwdAt(work), oldLen);
   plantRaw(home, destAt(work), pathLen);
   long status = obr::proc::chdir(home);
@@ -314,7 +313,7 @@ deRfun joinCd(long work, long comp, long compLen, long rel, long relLen): long {
     obr::oct::copy(comp, at, compLen);
     filled = compLen;
     if (u8(at + (filled - 1L) * 8L) != 47L) {
-      memory::storeOctet(47L, at + filled * 8L);
+      obr::oct::put(at + filled * 8L, 0L, 47L);
       filled = filled + 1L;
     }
     obr::oct::copy(rel, at + filled * 8L, relLen);
@@ -397,7 +396,7 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
   }
   /* -L 用壳上的 PWD。-P 且操作数相对时用内核的当前目录，.. 才是物理上的上一层。 */
   long base = cwdAt(work);
-  long baseLen = memory::load64(cwdLenAt(work));
+  long baseLen = obr::oct::le64(cwdLenAt(work));
   if (logical == 0L && u8(rel) != 47L) {
     baseLen = pullCwd(home, paintAt(work));
     if (baseLen < 1L) {

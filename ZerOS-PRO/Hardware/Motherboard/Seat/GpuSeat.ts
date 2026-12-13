@@ -31,6 +31,7 @@ export namespace ZerOS {
     export namespace Motherboard {
       const seatPrefix = "[ZerOS.Hardware.Motherboard.GpuSeat]";
       const PanelSize = MailboxRoot.Hardware.Motherboard.MailMessage.PanelSize;
+      const PanelFollow = MailboxRoot.Hardware.Motherboard.MailMessage.PanelFollow;
       const writeMetric = MetricPageRoot.Hardware.Motherboard.writeMetric;
       const traceBuffer = TracePageRoot.Hardware.Diagnostics.traceBuffer;
 
@@ -88,6 +89,11 @@ export namespace ZerOS {
        * 没有这两个字段的回答保持原来的面板。
        */
       function noteFrame(record: Record<string, unknown>): void {
+        /* 宽高为 0、第三参数为 1 的加速命令。页面自己去量客户区，这里还没有新帧。 */
+        if (record["followArm"] === true) {
+          globalThis.postMessage({ kind: PanelFollow });
+          return;
+        }
         const width = record["frameWidth"];
         const height = record["frameHeight"];
         if (typeof width !== "number" || typeof height !== "number") {
@@ -95,8 +101,15 @@ export namespace ZerOS {
         }
         gpuWidth = width;
         gpuHeight = height;
-        publishGpu();
-        globalThis.postMessage({ kind: PanelSize, width, height });
+        /* 宽高先不写进查询页。页面把画布换成这个尺寸之后，notePanel 才发布。
+           客机若提前看到新边，会在画布被清空之前交一帧，尺寸对不上就被丢掉，画面一直黑到下一次按键。 */
+        const follow = record["follow"] === true;
+        const ticket = record["ticket"];
+        const note: Record<string, unknown> = { kind: PanelSize, width, height, follow };
+        if (typeof ticket === "number" && Number.isInteger(ticket)) {
+          note["ticket"] = ticket;
+        }
+        globalThis.postMessage(note);
       }
 
       function notePace(record: Record<string, unknown>): void {
@@ -111,10 +124,8 @@ export namespace ZerOS {
         publishGpu();
       }
 
-      /** 帧边和频率都在查询页上。画界面时直接读，不必再问一次显卡线程。 */
+      /** 频率和显存记在查询页上。宽高由面板落地时发布，避免客机早于画布换帧。 */
       function publishGpu(): void {
-        writeMetric(3, 0, 0, BigInt(gpuWidth));
-        writeMetric(3, 1, 0, BigInt(gpuHeight));
         writeMetric(3, 5, 0, BigInt(gpuMemoryBytes));
         writeMetric(3, 6, 0, BigInt(gpuHertz));
         writeMetric(3, 7, 0, BigInt(gpuExecuted));
@@ -135,6 +146,11 @@ export namespace ZerOS {
         worker.addEventListener("message", (event: MessageEvent): void => {
           const record = asRecord(event.data as unknown);
           if (record === null) {
+            return;
+          }
+          /* 页面发起的换帧不走客核心的等待队列，避免把下一条 ok 领走。 */
+          if (record["kind"] === "host-resized") {
+            noteFrame(record);
             return;
           }
           if (record["kind"] === "fault" && typeof record["message"] === "string") {
@@ -395,6 +411,18 @@ export namespace ZerOS {
       }
 
       /**
+       * 页面在 auto 时把客户区宽高送进显卡线程。
+       * 不等待。结果以 host-resized 回来，再转成面板尺寸。
+       */
+      export function postHostResize(width: number, height: number, ticket: number): void {
+        const worker = gpuWorker;
+        if (worker === null || !Number.isInteger(width) || !Number.isInteger(height) || !Number.isInteger(ticket)) {
+          return;
+        }
+        worker.postMessage({ kind: "host-resize", width, height, ticket });
+      }
+
+      /**
        * 把一条显卡命令原样送进显卡线程。
        * clear / plot / character 成功时只等 ok，不读像素。
        */
@@ -423,6 +451,7 @@ export namespace ZerOS {
           || gpuOp === "align"
           || gpuOp === "paint"
           || gpuOp === "glyph"
+          || gpuOp === "scale"
           || gpuOp === "drop"
           || gpuOp === "compose"
           || gpuOp === "hertz"

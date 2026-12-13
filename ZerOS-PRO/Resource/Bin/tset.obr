@@ -1,95 +1,184 @@
-/* POSIX XCU 索引（Issue 7）外的传统 tset（任务批 3 要求实现，注明非 XCU 表内）。
-   形式：tset [-IQqrs] [-] [-e c] [-i c] [-k c] [-m mapping] [type]
-   本平台没有 termios：tset 只解析与校验，不改任何终端状态（如实注明）。
-   type 缺省取 TERM 环境值，再缺省 zeros；类型在库或内建 zeros 中即成功退出 0。
-   -s 把解析出的类型名写到描述符 1 加换行；-r 传统上另报擦除字符，本平台无设置，
-   与 -s 同输出（注明）；-I -Q -q -e c -i c -k c -m mapping 校验后接受（不落内核）；
-   单独的 - 是旧式无类型操作数。
-   未定义类型写 tset: terminal type is not defined，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 tset:。结束用服务 28。 */
+/* 传统 tset，不在 POSIX XCU 表里。形式仍是
+   tset [-IQqrs] [-] [-e char] [-i char] [-k char] [-m mapping] [type]。
+   旗标改成一项一个词。不把短旗标粘成 -IQqrs，不认 -ec，也不认 --name=value。
+   -e、-i、-k、-m 的值是下一项。下标 0 是程序名。
+   单独一项 -- 之后都是操作数。单独一个 - 仍是旧式「不给类型」，不当成类型名。
+   第一个类型操作数生效，后面的类型操作数忽略。
+   缺省类型取 TERM。没有 TERM，或 TERM 是空的，用 zeros。
+   zeros 和 console 是内建类型。其它名字要能读到 /usr/share/terminfo/名字。
+   未定义写 tset: terminal type is not defined，退出 1。
+   名字超过 256 个八位组写 tset: invalid terminal name，退出 1。
+   -s 和 -r 把类型名写到标准输出并换行。-r 不再另报擦除字符。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 tset: invalid option，退出 1。
+   缺了 -e、-i、-k、-m 的值写 tset: option requires an argument，退出 1。
+   还缺、库做不到，这里只校验、不落终端：
+   -e、-i、-k 要改擦除、中断、杀死字符，没有 termios。
+   -I 要送初始化串，这五组库没有终端初始化。
+   -Q 和 -q 要压掉传统提示，这条命令本来也不写那句提示。
+   -m 要按波特率选类型，没有波特率。
+   -r 要报告擦除字符，没有这个字符可报，所以和 -s 一样只写类型名。
+   --version 没有命令版本字符串。
+   obr.env.args 和 obr.env.env 的清单都写了 ../text/num.obr，obrc 报
+   「清单路径不能包含 ..」，所以这里不 import 它们。
+   取词仍按 args 的规则。没有类型操作数时，从参数块里已发布的那一截读 TERM，
+   条数在 +64，长度从 +8448 起，八位组从 +82176 起，和 obr.env.env 是同一块。
+   读不到或值为空就用 zeros。这里不假装调用了 obr::env::get。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import terminfo;
+import obr.fs.fd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long buf = obr::proc::alloc(home, 65536L);
-  long term = obr::proc::alloc(home, 4096L);
-  if (buf == 0L || term == 0L) {
-    writeErr(home, "tset: out of memory\n");
-    return finish(home, 1L);
-  }
-  long termLen = 0L;
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long show = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L && (len != 1L)) {
-      long c = 1L;
-      while (c < len) {
-        long o = byteAt(at + c * 8L);
-        if (o == 115L || o == 114L) {
-          show = 1L;
-        } else if (o == 73L || o == 81L || o == 113L) {
-          /* -I -Q -q：接受。 */
-        } else if (o == 101L || o == 105L || o == 107L) {
-          /* -e -i -k 各带一个字符参数。 */
-          c = c + 1L;
-          if (c >= len) {
-            index = index + 1L;
-            if (index >= count) {
-              writeErr(home, "tset: option requires an argument\n");
-              return finish(home, 1L);
-            }
-          }
-        } else if (o == 109L) {
-          /* -m mapping：整段随后（简化：吃掉同词余下或下一词）。 */
-          index = index + 1L;
-          if (index >= count) {
-            writeErr(home, "tset: option requires an argument\n");
-            return finish(home, 1L);
-          }
-          c = len;
-        } else {
-          writeErr(home, "tset: invalid option\n");
-          return finish(home, 1L);
-        }
-        c = c + 1L;
-      }
-    } else {
-      if (len == 1L && byteAt(at) == 45L) {
-        /* 旧式无类型。 */
-      } else if (termLen == 0L) {
-        if (len > 256L) {
-          writeErr(home, "tset: invalid terminal name\n");
-          return finish(home, 1L);
-        }
-        obr::oct::copy(at, term, len);
-        termLen = len;
-      }
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == 0L) {
+      return;
     }
-    index = index + 1L;
   }
-  if (termLen == 0L) {
-    termLen = defaultTerm(home, term);
+}
+
+deRfun help(): int {
+  long home = obr::proc::home();
+  if (obr::print::text(home, "usage: tset [-I] [-Q] [-q] [-r] [-s] [-e char] [-i char] [-k char] [-m mapping] [-h] [--help] [--] [-] [type]\n") != 0L) {
+    err("tset: write error\n");
+    return stop(1L);
   }
-  long size = entry(home, buf, 8192L, term, termLen);
-  if (size < 0L) {
-    writeErr(home, "tset: terminal type is not defined\n");
-    return finish(home, 1L);
+  if (obr::print::flush(home) != 0L) {
+    err("tset: write error\n");
+    return stop(1L);
+  }
+  return stop(0L);
+}
+
+/* 收下的字符和映射不写进终端。长度读一下，避免参数被丢掉。 */
+deRfun hold(string text): void {
+  int n = length(text);
+  if (n < 0) {
+    obr::exit::once(1L);
+  }
+}
+
+/* 参数块和 obr.env.env 用的是同一截。模块清单链不进来，所以在这里读 TERM。 */
+deRfun termOf(long home): string {
+  long base = obr::proc::args(home);
+  long entries = obr::oct::le64(base + 64L);
+  if (entries < 1L || entries > 128L) {
+    return "zeros";
+  }
+  long filled = 0L;
+  long cursor = 0L;
+  while (cursor < entries) {
+    long len = obr::oct::le64(base + 8448L + cursor * 64L);
+    if (len < 0L || filled + len > 16384L) {
+      return "zeros";
+    }
+    long ok = 0L;
+    string row = obr::text::decode(base + 82176L + filled * 8L, len, &ok);
+    if (ok == 1L && length(row) >= 5 && (long)row[0] == 84L && (long)row[1] == 69L && (long)row[2] == 82L && (long)row[3] == 77L && (long)row[4] == 61L) {
+      string value = "";
+      int at = 5;
+      int n = length(row);
+      while (at < n) {
+        value = value + row[at];
+        at = at + 1;
+      }
+      if (value == "") {
+        return "zeros";
+      }
+      return value;
+    }
+    if (ok != 1L) {
+      return "zeros";
+    }
+    filled = filled + len;
+    cursor = cursor + 1L;
+  }
+  return "zeros";
+}
+
+/* obr.fs.file 里的 move 这条 obrc 编不成。打开路径能打开就算库里有这个类型。 */
+deRfun known(long home, string name): long {
+  if (obr::text::put(obr::proc::path(home), "/usr/share/terminfo/" + name) == 0L) {
+    if (obr::proc::open(home, 0L) == 0L) {
+      obr::proc::close(home, obr::proc::slot(home, 192L));
+      return 1L;
+    }
+  }
+  if (name == "zeros" || name == "console") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  long show = 0L;
+  string term = "";
+  int have = 0;
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return help();
+    } else if (ended == 0 && (item == "-s" || item == "-r")) {
+      show = 1L;
+    } else if (ended == 0 && (item == "-I" || item == "-Q" || item == "-q")) {
+      hold(item);
+    } else if (ended == 0 && (item == "-e" || item == "-i" || item == "-k" || item == "-m")) {
+      index = index + 1;
+      if (index >= count) {
+        err("tset: option requires an argument\n");
+        return stop(1L);
+      }
+      hold(args[index]);
+    } else if (item == "-") {
+      hold(item);
+    } else if (ended == 0 && length(item) > 0 && item[0] == '-') {
+      err("tset: invalid option\n");
+      return stop(1L);
+    } else if (have == 0) {
+      term = item;
+      have = 1;
+    }
+    index = index + 1;
+  }
+  long home = obr::proc::home();
+  if (have == 0) {
+    term = termOf(home);
+  }
+  long width = obr::text::span(term);
+  if (width < 0L || width > 256L) {
+    err("tset: invalid terminal name\n");
+    return stop(1L);
+  }
+  if (known(home, term) == 0L) {
+    err("tset: terminal type is not defined\n");
+    return stop(1L);
   }
   if (show == 1L) {
-    writeSpan(home, 1L, 0L, term, termLen);
-    writeStr(home, 1L, "\n");
+    if (obr::print::text(home, term + "\n") != 0L) {
+      err("tset: write error\n");
+      return stop(1L);
+    }
+    if (obr::print::flush(home) != 0L) {
+      err("tset: write error\n");
+      return stop(1L);
+    }
   }
-  return finish(home, 0L);
+  return stop(0L);
 }

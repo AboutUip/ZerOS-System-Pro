@@ -1,0 +1,66 @@
+/* 开发者读出当前目录。调用方写 read()，不写 home，也不写系统调用号。
+   这一文件只做这一件事：取 512 个八位组的缓冲区，调用 obr::sys::invoke(82, byteAddress, 512, 0, 0, 0, 0)，
+   再把写下的路径收成字符串。
+   82 留在这里。字节地址是 bytes(home()) / 8。home 留在库里，调用方看不见。
+   调用前不看路径，也不因为容量先拒绝。
+   非负数表示缓冲区已经写下。交回的是路径字符串，不是缓冲区地址。
+   内核交回 -34 时收成 TooSmall，号码 78。
+   其余每一个负数收成 Denied，号码 -1。原来的号码不交出去。
+   不提供改目录。不新增指令。这一片不是整库升级。 */
+#VERSION 2
+import obr.env.cwd;
+import obr.sys;
+import obr.text.text;
+
+/* 读写字节区的起点。home 是位地址。131072 是这一窗口的位偏移。
+   相邻八位组隔 8 位。512 个八位组的缓冲区就放在这里。 */
+private deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::cwd::read(): string {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 82。
+     字节地址是 bytes(home()) / 8，和内核 a0 的字节地址是同一个数。 */
+  long byteAddress = bytes(obr::sys::home()) / 8L;
+  /* (2) 82 留在这一模块。a0 是 512 个八位组缓冲区的字节地址，a1 是容量 512。
+     后四个参数是 0。调用前不拒绝。 */
+  long status = obr::sys::invoke(82L, byteAddress, 512L, 0L, 0L, 0L, 0L);
+  /* (3) -34 是容量装不下路径八位组再加结尾的 0。收成 TooSmall，号码 78。
+     内核不写缓冲区。原来的 -34 不交出去。 */
+  if (status == -34L) {
+    throw fail.of(obr::cwd::Status::TooSmall);
+  }
+  /* (4) 其余负数收成 Denied，号码 -1。-14 是缓冲区不可访问，也在这里。
+     原来的号码不交出去。失败时不读缓冲区。 */
+  if (status < 0L) {
+    throw fail.of(obr::cwd::Status::Denied);
+  }
+  /* (5) 非负数表示路径已经写下。从字节地址乘 8 的位地址起，每个八位组隔 8 位，
+     最后是一个 0。用已有的 next 停在这个 0 上。0 本身不放进字符串。
+     交回的 long 是缓冲区地址。这里不把它当长度，也不把它交回调用方。 */
+  long bit = byteAddress * 8L;
+  long used = 0L;
+  while (used < 512L) {
+    long scalar = 0L;
+    long next = obr::text::next(bit, 512L, used, &scalar);
+    if (next < 0L) {
+      throw fail.of(obr::cwd::Status::Denied);
+    }
+    if (scalar == 0L) {
+      break;
+    }
+    used = next;
+  }
+  /* 512 个八位组里没有结尾的 0。成功的内核不会这样写。收成 Denied，不另加状态。 */
+  if (used >= 512L) {
+    throw fail.of(obr::cwd::Status::Denied);
+  }
+  /* (6) 0 前面的八位组按已有的 decode 收成字符串。个数为 0 时是空字符串。
+     解不开也收成 Denied。不另写字符串函数。 */
+  long ok = 0L;
+  string text = obr::text::decode(bit, used, &ok);
+  if (ok != 1L) {
+    throw fail.of(obr::cwd::Status::Denied);
+  }
+  return text;
+}

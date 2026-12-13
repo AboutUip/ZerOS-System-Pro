@@ -1,10 +1,10 @@
-/* M-B：obr.oct 的 span 形态与旧 (address, count) 实现逐字节一致。
-   旧实现是迁移前 obr.oct.obr 的原文（memory::* 直调）；span 实现与 lib/obr.oct.obr 一致。
+/* M-B：obr.sys.oct 的 span 形态与旧 (address, count) 实现逐字节一致。
+   旧实现是迁移前 obr.sys.oct.obr 的原文（memory::* 直调）；span 实现与 lib/obr/sys/oct.obr 一致。
    两套在两片互不相交的八位组区跑同一序列，逐字节对拍 + 返回值对拍。结果 0。 */
 #VERSION 2
 import octmem;
 
-/* ---- 旧实现（迁移前 obr.oct.obr 原文） ---- */
+/* ---- 旧实现（迁移前 obr.sys.oct.obr 原文） ---- */
 
 deRfun oldRaw(long addr): long {
   long value = memory::loadOctet(addr);
@@ -47,7 +47,7 @@ deRfun oldEq(long addr, long count, string text): long {
   return 1L;
 }
 
-/* ---- span 形态（与 lib/obr.oct.obr 一致） ---- */
+/* ---- span 形态（与 lib/obr/sys/oct.obr 一致） ---- */
 
 @Fails deRfun newGet(span[byte] buf, long index): long {
   return (long)buf[index];

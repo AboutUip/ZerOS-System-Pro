@@ -1,4 +1,4 @@
-/* P2a console 输出环：256 字节环形缓冲；write(1/2) 先入环，呈现/驱动在 P2a.4 接入。
+/* console 输出环：256 字节环形缓冲；write(1/2) 先入环，呈现/驱动在 接入。
    槽位是 64-bit 值，低 8 位是字节；不把环当 ABI，用户只经 syscall 写入。 */
 struct ConsoleRing {
   long head;
@@ -9,6 +9,9 @@ struct ConsoleRing {
 
 deRfun consoleInit(): long;
 deRfun consoleWrite(long value): long;
+/* 长输出直接铺格子。address 是位地址。中断时提前返回已经写下的个数。 */
+deRfun consoleBurst(long address, long count): long;
+deRfun consoleBroke(long mode): long;
 deRfun consoleRead(): long;
 deRfun consoleCount(): long;
 /* P3 canonical TTY：输入行缓冲、行读取、键盘轮询。 */
@@ -29,3 +32,16 @@ deRfun consoleTermios(long mode, long value): long;
 /* P3 作业控制：控制终端的当前前台进程组。 */
 deRfun consoleSetFg(long pgid): long;
 deRfun consoleGetFg(): long;
+deRfun consoleSetOwner(long pid): long;
+deRfun consoleOwner(): long;
+
+/* 旧内核六个文件正文槽已退役；该段用于虚拟控制台和管道，布局测试检查上界。 */
+const long ConsoleCapacity = 8L;
+const long ConStride = 3000000L;
+deRfun consoleRoute(long index): long;
+deRfun consoleVisible(long index): long;
+deRfun consoleReset(): void;
+deRfun consoleEnsure(): void;
+deRfun consoleRepaint(): void;
+/* 可见行数变化。变高时只补空白行；变矮且光标超出时，把顶上的行送进回滚。 */
+deRfun consoleAdapt(long oldRows, long newRows): void;

@@ -1,0 +1,163 @@
+/* 把审计环最近的记录收成一段文本。
+   环里最多留 256 条，这里只取最后 32 条，一次填进调用方的字节区。
+   缺省表头是 SEQ PID KIND NAME ARG0 ARG1 RESULT。
+   NAME 只给源码里真实写过 auditAppend 的种类起英文小写单词。
+   没有对应种类的，NAME 仍写同一串十进制数字。
+   调用前窗口 +128 为 1 时不写 NAME，表头回到纯数字。填完后 +128 是字节个数。
+   不做：不逐条进系统调用，也不为没有写过的号码另起名字。 */
+import sysshow;
+import audit;
+import memory;
+
+deRfun showPut(long base, long* used, long cap, long value): void {
+  if (*used < 0L || *used >= cap) {
+    return;
+  }
+  memory::storeOctet(value & 255L, base + *used * 8L);
+  *used = *used + 1L;
+}
+
+deRfun showText(long base, long* used, long cap, string text): void {
+  int count = length(text);
+  int index = 0;
+  while (index < count) {
+    showPut(base, used, cap, text[index]);
+    index = index + 1;
+  }
+}
+
+deRfun showDec(long base, long* used, long cap, long value): void {
+  if (value < 0L) {
+    showPut(base, used, cap, 45L);
+    value = 0L - value;
+  }
+  if (value == 0L) {
+    showPut(base, used, cap, 48L);
+    return;
+  }
+  long div = 1L;
+  long probe = value;
+  while (probe >= 10L) {
+    div = div * 10L;
+    probe = probe / 10L;
+  }
+  while (div > 0L) {
+    showPut(base, used, cap, 48L + ((value / div) % 10L));
+    div = div / 10L;
+  }
+}
+
+/* 1 setuid，2 setgid，3 kill，4 open，5 umask。
+   10 是签发认证令牌，11 是提交这次认证。
+   12 是打开时权限被拒。13 chmod，14 chown，15 mkdir，16 unlink，17 rename。 */
+deRfun showName(long base, long* used, long cap, long kind): void {
+  if (kind == 1L) {
+    showText(base, used, cap, "setuid");
+    return;
+  }
+  if (kind == 2L) {
+    showText(base, used, cap, "setgid");
+    return;
+  }
+  if (kind == 3L) {
+    showText(base, used, cap, "kill");
+    return;
+  }
+  if (kind == 4L) {
+    showText(base, used, cap, "open");
+    return;
+  }
+  if (kind == 5L) {
+    showText(base, used, cap, "umask");
+    return;
+  }
+  if (kind == 10L) {
+    showText(base, used, cap, "auth");
+    return;
+  }
+  if (kind == 11L) {
+    showText(base, used, cap, "commit");
+    return;
+  }
+  if (kind == 12L) {
+    showText(base, used, cap, "deny");
+    return;
+  }
+  if (kind == 13L) {
+    showText(base, used, cap, "chmod");
+    return;
+  }
+  if (kind == 14L) {
+    showText(base, used, cap, "chown");
+    return;
+  }
+  if (kind == 15L) {
+    showText(base, used, cap, "mkdir");
+    return;
+  }
+  if (kind == 16L) {
+    showText(base, used, cap, "unlink");
+    return;
+  }
+  if (kind == 17L) {
+    showText(base, used, cap, "rename");
+    return;
+  }
+  showDec(base, used, cap, kind);
+}
+
+deRfun showRow(long base, long* used, long cap, long scratch, long raw): void {
+  long seq = memory::load64(scratch);
+  long pid = memory::load64(scratch + 64L);
+  long kind = memory::load64(scratch + 128L);
+  long arg0 = memory::load64(scratch + 192L);
+  long arg1 = memory::load64(scratch + 256L);
+  long result = memory::load64(scratch + 320L);
+  showDec(base, used, cap, seq);
+  showPut(base, used, cap, 32L);
+  showDec(base, used, cap, pid);
+  showPut(base, used, cap, 32L);
+  showDec(base, used, cap, kind);
+  showPut(base, used, cap, 32L);
+  if (raw == 0L) {
+    showName(base, used, cap, kind);
+    showPut(base, used, cap, 32L);
+  }
+  showDec(base, used, cap, arg0);
+  showPut(base, used, cap, 32L);
+  showDec(base, used, cap, arg1);
+  showPut(base, used, cap, 32L);
+  showDec(base, used, cap, result);
+  showPut(base, used, cap, 10L);
+}
+
+deRfun sysshowFill(long home): long {
+  long raw = 0L;
+  if (memory::load64(home + 128L) == 1L) {
+    raw = 1L;
+  }
+  long base = home + 131072L;
+  long scratch = base + 32768L;
+  long cap = 4096L;
+  long used = 0L;
+  if (raw == 0L) {
+    showText(base, &used, cap, "SEQ PID KIND NAME ARG0 ARG1 RESULT\n");
+  } else {
+    showText(base, &used, cap, "SEQ PID KIND ARG0 ARG1 RESULT\n");
+  }
+  long total = auditCount();
+  long take = 32L;
+  if (total < take) {
+    take = total;
+  }
+  long index = total - take;
+  /* 未知种类会把号码再写一列。按七个带符号长整数留出一整行，写不下一整行就停。 */
+  while (index < total && used + 152L < cap) {
+    if (auditRead(index, scratch / 8L) == 0L) {
+      showRow(base, &used, cap, scratch, raw);
+    }
+    index = index + 1L;
+  }
+  memory::store64(used, home + 128L);
+  return 0L;
+}

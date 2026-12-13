@@ -1,0 +1,2 @@
+/* 完整 ABI、进程、内存、壳和基准回归的独立入口。 */
+deRfun bootCheck(long ti): long;

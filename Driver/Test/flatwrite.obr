@@ -1,7 +1,7 @@
 /* flat 文件写测试：写一个字节到 /temp/flatwrite.cont。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun myHome(): long {
   long value = query(1L, 8L, obr::os::core());

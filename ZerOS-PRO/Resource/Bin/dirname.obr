@@ -1,128 +1,120 @@
-/* POSIX.1-2017 dirname（utilities/dirname.html）。
-   形式只有 dirname string。没有短选项。
-   以 - 开头的词也是路径，单独的 -- 也是路径，都不当成选项。
-   参数从下标 1。下标 0 是程序名。
-   零个操作数写 dirname: missing operand，多于一个写 dirname: too many arguments。
-   诊断写到描述符 2，退出 1。
-   结果写到描述符 1，末尾一个换行。成功退出 0。
-   空串得到 . 。整串都是斜杠（字节 47）得到一个 / 。
-   其余先拿掉末尾斜杠；拿完变空则是 / 。
-   剩下的没有斜杠则是 . 。
-   否则删掉最后一个分量，再拿掉新的末尾斜杠；变空则是 / 。 */
+/* POSIX.1-2017 dirname。结果规则与原来相同。
+   形式：dirname [-h|--help] [--] string。下标 0 是程序名。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   单独一项 -- 之后都是操作数，以 - 开头的路径要写在它后面。
+   不把短旗标粘成一簇，不认 --name=value。
+   不认识的旗标写 dirname: invalid option，退出 1。
+   零个操作数写 dirname: missing operand，多于一个写 dirname: too many arguments，退出 1。
+   空串得到 . 。整串都是斜杠得到 / 。其余先拿掉末尾斜杠，再删掉最后一段。
+   还缺、这五组做不到，所以不做：
+   -z 以 NUL 结尾。obr.sys.print 的 byte 能写 0，但不在 obr.fs、obr.text、obr.proc、obr.env、obr.stat。
+   obr.fs.piece 的 parent 会删掉 . 和 ..，根和单个相对分量失败，不是这条命令的结果。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+deRfun err(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-/* 一个结果字节再加换行，写到描述符 1。点是 46，斜杠是 47。 */
-deRfun writeMark(long home, long value): void {
-  memory::storeOctet(value, obr::proc::bytes(home));
-  memory::storeOctet(10L, obr::proc::bytes(home) + 8L);
-  obr::proc::write(home, 1L, 0L, 2L);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
 }
 
-/* kind：0 写出点，1 写出一个斜杠，2 写出原串从开头数出的前缀，长度在 outLen。
-   只读路径，不改参数里的八位组。 */
-deRfun dirOf(long addr, long count, long* kind, long* outLen): void {
-  *kind = 0L;
-  *outLen = 0L;
-  if (count < 1L) {
-    return;
+/* 只看标量。不打开路径，不删 . 和 ..。 */
+deRfun dirOf(string path): string {
+  int count = length(path);
+  if (count < 1) {
+    return ".";
   }
-  long index = 0L;
+  int index = 0;
   long slashes = 1L;
   while (index < count) {
-    if (u8(addr + index * 8L) != 47L) {
+    if (path[index] != '/') {
       slashes = 0L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (slashes == 1L) {
-    *kind = 1L;
-    return;
+    return "/";
   }
-  long end = count;
-  while (end > 0L && u8(addr + (end - 1L) * 8L) == 47L) {
-    end = end - 1L;
+  int end = count;
+  while (end > 0 && path[end - 1] == '/') {
+    end = end - 1;
   }
-  if (end < 1L) {
-    *kind = 1L;
-    return;
+  if (end < 1) {
+    return "/";
   }
   long seen = 0L;
-  long last = 0L;
-  index = 0L;
+  int last = 0;
+  index = 0;
   while (index < end) {
-    if (u8(addr + index * 8L) == 47L) {
+    if (path[index] == '/') {
       seen = 1L;
       last = index;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (seen == 0L) {
-    return;
+    return ".";
   }
-  long prefix = last;
-  while (prefix > 0L && u8(addr + (prefix - 1L) * 8L) == 47L) {
-    prefix = prefix - 1L;
+  int prefix = last;
+  while (prefix > 0 && path[prefix - 1] == '/') {
+    prefix = prefix - 1;
   }
-  if (prefix < 1L) {
-    *kind = 1L;
-    return;
+  if (prefix < 1) {
+    return "/";
   }
-  *kind = 2L;
-  *outLen = prefix;
+  return path.sub(0, prefix);
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long code = 0L;
-  long total = argc(home);
-  if (total < 2L) {
-    writeErr(home, "dirname: missing operand\n");
-    code = 1L;
-  } else if (total > 2L) {
-    writeErr(home, "dirname: too many arguments\n");
-    code = 1L;
-  } else {
-    long at = argPtr(home, 1L);
-    long len = argLen(home, 1L);
-    long kind = 0L;
-    long outLen = 0L;
-    dirOf(at, len, &kind, &outLen);
-    if (kind == 0L) {
-      writeMark(home, 46L);
-    } else if (kind == 1L) {
-      writeMark(home, 47L);
-    } else {
-      long index = 0L;
-      while (index < outLen) {
-        memory::storeOctet(u8(at + index * 8L), obr::proc::bytes(home) + index * 8L);
-        index = index + 1L;
-      }
-      memory::storeOctet(10L, obr::proc::bytes(home) + outLen * 8L);
-      obr::proc::write(home, 1L, 0L, outLen + 1L);
+  int count = length(args);
+  int index = 1;
+  long ended = 0L;
+  long seen = 0L;
+  string path = "";
+  while (index < count) {
+    string word = "";
+    try {
+      word = obr::args::at(args, (long)index);
+    } catch (fail e) {
+      err(home, "dirname: invalid option\n");
+      return stop(home, 1L);
     }
+    int size = length(word);
+    if (ended == 0L && word == "--") {
+      ended = 1L;
+    } else if (ended == 0L && size >= 1 && word[0] == '-') {
+      if (word == "-h" || word == "--help") {
+        obr::print::text(home, "usage: dirname [-h|--help] [--] string\n-h, --help  print this help and exit\n");
+        return stop(home, 0L);
+      }
+      err(home, "dirname: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      if (seen == 1L) {
+        err(home, "dirname: too many arguments\n");
+        return stop(home, 1L);
+      }
+      path = word;
+      seen = 1L;
+    }
+    index = index + 1;
   }
-  obr::proc::exit(home, code);
-  return 0;
+  if (seen == 0L) {
+    err(home, "dirname: missing operand\n");
+    return stop(home, 1L);
+  }
+  obr::print::text(home, dirOf(path) + "\n");
+  return stop(home, 0L);
 }

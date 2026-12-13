@@ -1,5 +1,5 @@
-/* P2a Process/Thread skeleton：字段按 ADR-004/005、Sync-Contract §1/§7。
-   P2a.2 先冻结对象字段；Mm 仍以句柄表示，页表/分配器在 P2a.2 后接入。 */
+/* Process/Thread skeleton：字段按 ADR-004/005、Sync-Contract §1/§7。
+   先冻结对象字段；Mm 仍以句柄表示，页表和分配器随后接入。 */
 struct Cred {
   long uid;
   long gid;
@@ -102,6 +102,7 @@ deRfun procSetCaps(long pid, long permitted, long effective): long;
 deRfun procCap(long pid, long bit): long;
 deRfun procSignal(long pid, long sig): long;
 /* 向整个进程组投递；用于 pty line discipline 的 SIGINT/SIGTSTP/SIGQUIT。 */
+deRfun procSignalJob(long pgid, long sig, long except): long;
 deRfun procSignalGroup(long pgid, long sig): long;
 deRfun procTakeSignal(long pid): long;
 deRfun procSignalPending(long pid): long;
@@ -129,7 +130,7 @@ deRfun threadCreate(long pid): long;
 deRfun threadExit(long tid): long;
 deRfun threadCount(long pid): long;
 deRfun threadTotal(): long;
-/* P2b-AFF：用户核 1..7；core0 是管理核，不是用户放置目标。 */
+/* 用户核 1..7；core0 是管理核，不是用户放置目标。 */
 deRfun procUserCoresOnline(): long;
 deRfun threadPrimary(long pid): long;
 deRfun threadAffinity(long tid): long;
@@ -145,4 +146,7 @@ deRfun threadSetState(long tid, long state): long;
 deRfun procFork(long parent): long;
 deRfun procExit(long pid, long code): long;
 deRfun procWait(long parent): long;
+/* 指定 PID 时区分活子进程 (0)、已收割 (pid) 和非子进程 (-ECHILD)。 */
+deRfun procWaitFor(long parent, long target): long;
+deRfun procState(long pid): long;
 deRfun procWaitStatus(): long;

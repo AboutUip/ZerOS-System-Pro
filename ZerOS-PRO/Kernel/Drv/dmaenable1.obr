@@ -1,0 +1,53 @@
+/* 只读队列 1 的 DMA_ENABLE，把原始 32 位字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这只寄存器不读，enable 也不写。
+   对得上时按队列 1 的组起点加上 0x1c 读一次 32 位。绝对字节偏移是 0x1040，也就是 4160。
+   组起点是 0x1000 + 1 * 0x24，也就是 0x1024。0x1000 只拿来加，不是去读队列 0。
+   读到的字原样留下。字是 0 是队列还没打开的真实字，返回值仍是 Ok。
+   复位后这个 0 就是队列 1 的 DMA_ENABLE。宿主写入 7 不会留下 7，这里不提供写入。
+   不读 4152 的 COMPLETED，不读 4156 的 DMA_STATUS，不读 4164 的 ERROR_CODE。
+   不写寄存器，不复位，不提交，不打开 DMA_ENABLE，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   不排描述符环。合同点了这一只寄存器的名。不给这一字里的任何一位起名。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaenable1;
+
+/* DMA_ENABLE 是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。
+   这就是原始字。0 留在这 32 位里，不在这里改成失败。 */
+private deRfun dmaenable1Load(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 队列 1 的字节偏移：RegBlockOffset + 队列号 * DmaQueueStride + DMA_ENABLE。
+   队列号是 1，组距是 0x24，DMA_ENABLE 是 0x1c，所以落在 0x1000 + 0x24 + 0x1c，也就是 0x1040。
+   不另选一个基址。0x14、0x18、0x20 不出现，所以不会读到 4152、4156、4164。
+   队列号不是 0，所以也不会读到队列 0 的 DMA_ENABLE。 */
+private deRfun dmaenable1Byte(long register): long {
+  long block = (long)Dmaenable1Block::RegBlock;
+  long index = (long)Dmaenable1Queue::Index;
+  long stride = (long)Dmaenable1Queue::Stride;
+  return block + index * stride + register;
+}
+
+private deRfun dmaenable1At(long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmaenable1Load(base + dmaenable1Byte(register) * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。DMA_ENABLE 不读，enable 不写，也不再碰设备。
+   (2) 只读这一只 32 位字。不读同组的 COMPLETED、DMA_STATUS、ERROR_CODE，也不写这一只。
+   (3) 原样交给调用方，返回 Ok。不看这个字是不是 0。0 仍是这一只寄存器的字。 */
+deRfun dmaenable1Read(long* enable): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmaenable1Result::Closed;
+  }
+  long word = dmaenable1At((long)Dmaenable1Reg::DmaEnable);
+  *enable = word;
+  return (long)Dmaenable1Result::Ok;
+}

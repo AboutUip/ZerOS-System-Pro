@@ -1,0 +1,45 @@
+/* 只有 main。监听端只调用 stream::accept、stream::read、stream::shut。
+   不直接调用 tcp::accept、tcp::send 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是 stream::accept，第二个是 stream::read(0, 0)，
+   第三个是 stream::read(0, 500)，第四个是 stream::shut。
+   端口 18760。先 stream::accept(18760, 500)。交回 0 之后 stream::read(0, 0)。
+   这一次交回 -4 是没有字节，连接还在。然后 stream::read(0, 500)。
+   读到的八位组留在这一核的界限起点加 262144，这里不另抄。
+   然后 stream::shut(0)。accept 交回 0 之后，两次读和关都做完，四个结果字都留下。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long ListenPort = 18760L;
+const long AcceptWait = 500L;
+const long ReadWait = 500L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  long conn = stream::accept(ListenPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  long empty = stream::read(0L, 0L);
+  *(long*)(Scratch + 128L) = empty;
+  long got = stream::read(0L, ReadWait);
+  *(long*)(Scratch + 192L) = got;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 256L) = shut;
+  if (empty != -4L) {
+    return 2;
+  }
+  if (got != 4L) {
+    return 3;
+  }
+  if (shut != 0L) {
+    return 4;
+  }
+  return 0;
+}

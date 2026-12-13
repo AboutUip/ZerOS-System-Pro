@@ -2,18 +2,18 @@
    查看一个文件要得到文件种类和八位组数。建立目录之后，列这一层能看见它。
    删除文件之后，再查看是没有这个路径。
    没有这个路径、目标是目录、目录非空，都用 try 接住，状态和枚举名比较。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不手写八位组。路径就是字符串。
    沙盒里要和 path-host.obr 一起编，由那份替身扮演内核窗口。
    编译（沙盒）：
-   obrc examples/path-item.obr examples/path-host.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.text.obr
+   obrc examples/path-item.obr examples/path-host.obr lib/obr/fs/item.obr lib/obr/fs/dir.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory
-   和真实 obr.proc 一起编（只检查能编过，沙盒没有监督核）：
-   obrc examples/path-item.obr lib/obr.item.obr lib/obr.dir.obr lib/obr.proc.obr lib/obr.text.obr
+   和真实 obr.proc.proc 一起编（只检查能编过，沙盒没有监督核）：
+   obrc examples/path-item.obr lib/obr/fs/item.obr lib/obr/fs/dir.obr lib/obr/proc/proc.obr lib/obr/text/text.obr
         -I ZerOS-PRO/Hardware/Memory -I ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.dir;
-import obr.item;
+import obr.fs.dir;
+import obr.fs.item;
 
 deRfun main(): int {
   try {

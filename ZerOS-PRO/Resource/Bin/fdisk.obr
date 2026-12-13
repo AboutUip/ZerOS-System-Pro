@@ -1,0 +1,93 @@
+/* fdisk。没有分区编辑器，也没有扇区几何。
+   -l 列出唯一的 NAS 卷：已存放的文件字节，以及没有分区表。
+   字节数是查看 / 得到的合计，和 lsblk 的 USED 是同一个数。
+   不带参数时写出用法，退出 0。
+   -h 和 --help 同样写用法，退出 0。
+   不认识的旗标写 fdisk: invalid option，退出 1。
+   卷读不到时写 fdisk: cannot read the volume，退出 1。
+   不改磁盘，不写分区。 */
+#VERSION 2
+#DYN
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.fs.fd;
+import obr.fs.item;
+import obr.text.num;
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("fdisk: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: fdisk [-l] [-h|--help]\n-l    list stored bytes on the NAS volume\n");
+  return stop(0L);
+}
+
+deRfun stored(long* bytes): long {
+  obr::item::Item node = obr::item::look("/");
+  if (node.kind != obr::item::Kind::Directory || node.size < 0L) {
+    return 1L;
+  }
+  *bytes = node.size;
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  long list = 0L;
+  if (index >= count) {
+    return usage(home);
+  }
+  while (index < count) {
+    string item = args[index];
+    if (item == "-h" || item == "--help") {
+      return usage(home);
+    }
+    if (item == "-l") {
+      list = 1L;
+    } else {
+      err("fdisk: invalid option\n");
+      return stop(1L);
+    }
+    index = index + 1;
+  }
+  if (list != 1L) {
+    return usage(home);
+  }
+  long bytes = 0L;
+  try {
+    if (stored(&bytes) != 0L) {
+      err("fdisk: cannot read the volume\n");
+      return stop(1L);
+    }
+  } catch (fail missed) {
+    err("fdisk: cannot read the volume\n");
+    return stop(1L);
+  }
+  if (obr::print::text(home, "Disk nas0: " + obr::num::text(bytes) + " bytes stored\n") != 0L) {
+    return stop(1L);
+  }
+  if (obr::print::text(home, "Disklabel type: none\n") != 0L) {
+    return stop(1L);
+  }
+  if (obr::print::text(home, "The volume is mounted at / and has no partition table.\n") != 0L) {
+    return stop(1L);
+  }
+  return stop(0L);
+}

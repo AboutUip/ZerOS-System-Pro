@@ -1,4 +1,4 @@
-/* P2b-LOCK shared-page product waitqueue interface (staged; not wired yet). */
+/* shared-page product waitqueue interface (staged; not wired yet). */
 deRfun swqReset(): void;
 deRfun swqSeq(long queue): long;
 deRfun swqWait(long queue, long tid, long expected): long;

@@ -7,7 +7,7 @@
    还不进冻结的 /kernel/start。驱动阶段还没有做完，不在这里收口。 */
 import clkirq;
 import rng;
-import obr.os;
+import obr.sys.os;
 
 /* 线号在 bit2 起的 6 位，和两份驱动头文件里的编码相同。控制器向量是 0x20 加线号。 */
 export deRfun zirqTrapEntry(long frame, long meta): void {

@@ -1,0 +1,36 @@
+/* 只写队列 1 的 RING_BASE_HI。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4136 不写。
+   对得上时只对字节偏移 4136 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4136 是 0x1028。队列没打开、没有冻结、completed 和 tail 都是 0 时，这个字会留下。
+   7 是留下的环基址高字。返回值仍是 Ok，不把 7 收成失败。
+   不读 4136。不写 4132。不写 4140。不写 12288。
+   不打开使能，不装环，不敲门铃。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmabasehi1w;
+
+/* 环基址高字是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   bits 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。 */
+private deRfun dmabasehi1wPut(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long word = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)word;
+}
+
+/* (1) 身份不是 Ok 就关闭。4136 不写，也不再碰设备。
+   (2) 只对字节偏移 4136 写一次 32 位。写下的是 bits 的低 32 位。
+       不读 4136，不写 4132，不写 4140，也不写 12288。
+   (3) 返回 Ok。7 留在设备里，不拿来当这次的返回值。 */
+deRfun dmabasehi1wWrite(long bits): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmabasehi1wResult::Closed;
+  }
+  dmabasehi1wPut((long)Dmabasehi1wByte::RingBaseHi, bits);
+  return (long)Dmabasehi1wResult::Ok;
+}

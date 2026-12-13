@@ -113,6 +113,11 @@ void Generator::emitElementAddress(const Expr& box, const Expr& index) {
     frameHeld_ = true;
     return;
   }
+  emitListElementAddress();
+}
+
+// r0 是列表对象、r1 是下标。复合赋值在右侧可能扩容后也要走相同的越界处理。
+void Generator::emitListElementAddress() {
   markCollect();
   emit("call obrlidx");
   /* 列表例程成功时不改 r4。失败要是没人接，检查会立刻跳走，用不到帧。 */

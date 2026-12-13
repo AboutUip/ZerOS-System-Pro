@@ -1,0 +1,266 @@
+/* 客机目录批读。只按调用方下标交出名字，不打开文件，也不填 stat 记录。
+   每个 NAS 下标只取一次，读完再补静态表里没有同名的项。
+   /dev、/tmp 这类不在客根上的节点因此还在；/bin、/etc 不再只剩表里那几个占位。
+   缓冲装不下就停在当前项，下一次从同一下标继续，不在这一次里插入静态项。 */
+import guestdir;
+import vfs;
+import Share;
+import proc;
+import memory;
+import obr.sys.nas;
+import console;
+
+deRfun guestPath(long home): long {
+  long len = memory::load64(home + 16384L);
+  if (len < 1L || len > 512L) { return -22L; }
+  long base = home + 16448L;
+  /* 路径里不能夹着 0。一次数完，不再逐字节离开核心。 */
+  if (memory::span(base, len, 1L, 255L) != len) { return -22L; }
+  /* 末尾斜杠不是名字的一部分。留下一个斜杠，根目录 / 仍然成立。 */
+  while (len > 1L && memory::loadOctet(base + (len - 1L) * 8L) == 47L) {
+    len = len - 1L;
+  }
+  memory::store64(len, home + 16384L);
+  memory::storeOctet(0L, base + len * 8L);
+  return base / 8L;
+}
+
+deRfun guestKind(long node): long {
+  long kind = vfsKind(node);
+  if (kind == 1L) { return 2L; }
+  if (kind == 2L || kind == 7L) { return 1L; }
+  return 3L;
+}
+
+deRfun guestSame(long left, long leftLen, long right, long rightLen): long {
+  if (leftLen != rightLen || leftLen < 0L) { return 0L; }
+  long index = 0L;
+  while (index < leftLen) {
+    if (memory::loadOctet(left + index * 8L) != memory::loadOctet(right + index * 8L)) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
+}
+
+/* 这一遍 NAS 名字留在 home+65536，供静态表去重。装不下就停，不另开一轮读取。 */
+deRfun guestRemember(long home, long used, long nameAt, long nameLen): long {
+  if (nameLen < 1L || used < 0L || used + 64L + nameLen * 8L > 65536L) { return -1L; }
+  memory::store64(nameLen, home + 65536L + used);
+  memory::move(home + 65536L + used + 64L, nameAt, nameLen);
+  return used + 64L + nameLen * 8L;
+}
+
+deRfun guestSeen(long home, long used, long nameAt, long nameLen): long {
+  long cursor = 0L;
+  while (cursor < used) {
+    long len = memory::load64(home + 65536L + cursor);
+    if (len < 1L || cursor + 64L + len * 8L > used) { return 0L; }
+    if (guestSame(home + 65536L + cursor + 64L, len, nameAt, nameLen) == 1L) { return 1L; }
+    cursor = cursor + 64L + len * 8L;
+  }
+  return 0L;
+}
+
+deRfun guestPut(long dest, long len, long kind, long size, long mode, long uid, long gid, long stamp, long nameAt): void {
+  memory::store64(len, dest);
+  memory::store64(kind, dest + 64L);
+  memory::store64(size, dest + 128L);
+  memory::store64(mode, dest + 192L);
+  memory::store64(uid, dest + 256L);
+  memory::store64(gid, dest + 320L);
+  memory::store64(stamp, dest + 384L);
+  memory::store64(stamp, dest + 448L);
+  memory::store64(stamp, dest + 512L);
+  if (len > 0L) {
+    memory::move(dest + 576L, nameAt, len);
+  }
+}
+
+/* 节点已经在表里时，列目录必须用它的绝对路径。
+   相对名 . 在客根上是整棵树，不能拿它去列当前目录。 */
+deRfun guestNas(long home, long node, long fallback): long {
+  if (node < 0L) { return fallback; }
+  string text = vfsPathOf(node);
+  long n = (long)length(text);
+  if (n < 1L || n > 512L) { return fallback; }
+  long abs = home + 40960L;
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet(((long)text[i]) & 255L, abs + 64L + i * 8L);
+    i = i + 1L;
+  }
+  memory::store64(n, abs);
+  memory::storeOctet(0L, abs + 64L + n * 8L);
+  return abs;
+}
+
+/* 从下标 index 起往前交。每个 NAS 下标只读一次，读完再补静态表里没有同名的项。 */
+deRfun guestList(long home): long {
+  long pathByte = guestPath(home);
+  if (pathByte < 0L) { return 13L; }
+  long path = home + 16384L;
+  long pid = procCurrentPid();
+  long node = vfsResolveUser(procCwd(pid), pathByte);
+  if (node >= 0L) {
+    if (vfsKind(node) != 1L) { return 3L; }
+    if (vfsPermit(node, procEuid(pid), procEgid(pid), procCapsEffective(pid), 4L) != 0L) { return -1L; }
+  }
+  path = guestNas(home, node, path);
+  long index = memory::load64(home + 128L);
+  long room = memory::load64(home + 192L);
+  if (index < 0L || room < 1L || room > 131072L) { return 13L; }
+  /* 上一轮已经把这一窗交完。再从 0 扫到末尾只为了回一个「没有了」，列目录会再慢一整遍。 */
+  if (index > 0L && obr::nas::readdirPast(path, index) == 1L) {
+    memory::store64(0L, home + 256L);
+    return 2L;
+  }
+  long scratch = home + 24576L;
+  long dest = home + 131072L;
+  long count = 0L;
+  long ordinal = 0L;
+  long nasIndex = 0L;
+  long noted = 0L;
+  long nasDone = 0L;
+  long full = 0L;
+  while (nasDone == 0L && full == 0L && nasIndex < 4096L) {
+  long got = 0L;
+  /* 第一项打开目录窗。后面的下标只读这扇窗，不再为每个名字重新要一整份目录。 */
+  long status = 1L;
+  if (nasIndex > 0L) {
+    status = obr::nas::readdirCached(nasIndex, scratch, 512L, &got);
+  }
+  if (status == 1L) {
+    status = obr::nas::readdirAt(path, nasIndex, scratch, 512L, &got);
+  }
+  if (status == 2L || (status != 0L && nasIndex == 0L)) {
+      nasDone = 1L;
+    } else if (status != 0L) {
+      return status;
+    } else if (got > 0L && got <= 512L) {
+      long next = guestRemember(home, noted, scratch, got);
+      if (next >= 0L) { noted = next; }
+      if (ordinal >= index) {
+        if (got + 72L > room) {
+          if (count == 0L) { return 7L; }
+          full = 1L;
+        } else {
+          long mode = obr::nas::readdirMode();
+          if (mode == 0L) { mode = 493L; }
+          guestPut(dest, got, obr::nas::readdirKind(), obr::nas::readdirSize(), mode, obr::nas::readdirUid(), obr::nas::readdirGid(), obr::nas::readdirStamp(), scratch);
+          dest = dest + 576L + got * 8L;
+          room = room - 72L - got;
+          count = count + 1L;
+          ordinal = ordinal + 1L;
+        }
+      } else {
+        ordinal = ordinal + 1L;
+      }
+    }
+    if (nasDone == 0L && full == 0L) {
+      nasIndex = nasIndex + 1L;
+      /* 几百个名字都在这一次调用里。不看键盘的话，Ctrl+C 要等列完才进得了环。 */
+      if (nasIndex % 32L == 0L) {
+        consolePoll();
+        if (consoleBroke(0L) != 0L) { return 4L; }
+      }
+    }
+  }
+  long childAt = 0L;
+  while (nasDone == 1L && full == 0L && node >= 0L && room > 72L) {
+    long child = vfsChildAt(node, childAt);
+    if (child < 0L) { break; }
+    long len = vfsNameCount(child);
+    if (len > 0L && len <= 512L) {
+      vfsCopyName(child, scratch);
+      if (guestSeen(home, noted, scratch, len) == 0L) {
+        if (ordinal >= index) {
+          if (len + 72L > room) {
+            if (count == 0L) { return 7L; }
+            break;
+          }
+          guestPut(dest, len, guestKind(child), vfsSize(child), vfsMode(child), vfsOwnerUid(child), vfsOwnerGid(child), 0L, scratch);
+          dest = dest + 576L + len * 8L;
+          room = room - 72L - len;
+          count = count + 1L;
+        }
+        ordinal = ordinal + 1L;
+      }
+    }
+    childAt = childAt + 1L;
+  }
+  memory::store64(count, home + 256L);
+  return count == 0L ? 2L : 0L;
+}
+
+/* 服务 9。一次只交回一个孩子的名字。
+   下标在 +128，容量在 +192。名字八位组写到 +131072，个数在 +256。
+   下标已经越过末尾时回复 2，和批读列完是同一个号码。
+   不在这里拼路径，也不打开文件。du 和 find 靠这一次调用往下走。 */
+deRfun guestReaddir(long home): long {
+  long pathByte = guestPath(home);
+  if (pathByte < 0L) { return 13L; }
+  long path = home + 16384L;
+  long pid = procCurrentPid();
+  long node = vfsResolveUser(procCwd(pid), pathByte);
+  if (node >= 0L) {
+    if (vfsKind(node) != 1L) { return 3L; }
+    if (vfsPermit(node, procEuid(pid), procEgid(pid), procCapsEffective(pid), 4L) != 0L) { return -1L; }
+  }
+  path = guestNas(home, node, path);
+  long index = memory::load64(home + 128L);
+  long room = memory::load64(home + 192L);
+  if (index < 0L || room < 1L) { return 13L; }
+  long scratch = home + 24576L;
+  long got = 0L;
+  long status = obr::nas::readdirAt(path, index, scratch, 512L, &got);
+  if (status == 0L && got > 0L && got <= 512L) {
+    if (got > room) { return 5L; }
+    memory::move(home + 131072L, scratch, got);
+    memory::store64(got, home + 256L);
+    return 0L;
+  }
+  if (status != 0L && status != 2L && index != 0L) { return status; }
+  long nasCount = 0L;
+  long nasIndex = 0L;
+  while (nasIndex < 4096L) {
+    long one = 0L;
+    long step = obr::nas::readdirAt(path, nasIndex, scratch, 512L, &one);
+    if (step != 0L || one < 1L) { break; }
+    nasCount = nasCount + 1L;
+    nasIndex = nasIndex + 1L;
+  }
+  if (index < nasCount) { return 2L; }
+  long want = index - nasCount;
+  long seen = 0L;
+  long childAt = 0L;
+  while (node >= 0L) {
+    long child = vfsChildAt(node, childAt);
+    if (child < 0L) { break; }
+    long len = vfsNameCount(child);
+    if (len > 0L && len <= 512L) {
+      vfsCopyName(child, scratch);
+      long dup = 0L;
+      long cursor = 0L;
+      while (cursor < nasCount) {
+        long have = 0L;
+        if (obr::nas::readdirAt(path, cursor, home + 32768L, 512L, &have) == 0L && guestSame(home + 32768L, have, scratch, len) == 1L) {
+          dup = 1L;
+        }
+        cursor = cursor + 1L;
+      }
+      if (dup == 0L) {
+        if (seen == want) {
+          if (len > room) { return 5L; }
+          memory::move(home + 131072L, scratch, len);
+          memory::store64(len, home + 256L);
+          return 0L;
+        }
+        seen = seen + 1L;
+      }
+    }
+    childAt = childAt + 1L;
+  }
+  return 2L;
+}

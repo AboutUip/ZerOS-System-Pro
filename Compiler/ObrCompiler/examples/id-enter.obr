@@ -9,21 +9,21 @@
    enter(-1) 交回 -22，必须是 Argument，号码 58。gid() 仍是 7。
    enter(9) 交回 -3，必须是 Missing，号码 59。gid() 仍是 7。
    -3 在这里只充当槽对不上。9 本身不是内核里缺失的组。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。不传用户号。
-   只 import obr.id。这一片不是整库升级。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。不传用户号。
+   只 import obr.proc.id。这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/id-enter.obr examples/id-enter-host.obr lib/obr.id.obr
+   obrc examples/id-enter.obr examples/id-enter-host.obr lib/obr/proc/id.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard
    和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/id-enter.obr lib/obr.id.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   obrc examples/id-enter.obr lib/obr/proc/id.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.id;
+import obr.proc.id;
 
 /* 这一次必须失败，而且号码和枚举都要对上。
    没有失败返回 1。号码不对返回 2。枚举对不上返回 3。对上返回 0。 */

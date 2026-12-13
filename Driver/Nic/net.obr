@@ -4,8 +4,8 @@
 import net;
 import nic;
 import memory;
-import obr.os;
-import obr.proc;
+import obr.sys.os;
+import obr.proc.proc;
 
 deRfun u8(long address): long {
   long value = memory::loadOctet(address);

@@ -1,152 +1,525 @@
-/* POSIX XCU 索引（Issue 7）外的传统 tic（任务批 3 要求实现，注明非 XCU 表内）。
-   形式：tic [-c] [-v[n]] [-x] [-o dir] [--] [file]
-   把 terminfo 源（本平台文本编译格式的源形式，见 terminfo 模块）编译成条目文件，
-   写到库目录（缺省 /usr/share/terminfo，-o 可改）。file 缺省或 - 读标准输入。
-   选项：-c 只检查不写文件；-v 写统计（可带数字级别，登记接受）；-x 把未知能力
-   当用户定义能力接受（本平台格式本来允许 name=value 自由能力，接受登记）。
-   语义：名字行第一段是主文件名，条目写到 <库目录>/<主名>。
-   语法错写 tic: 编译信息，退出 1；打不开退出 1；否则 0。
-   诊断英文 ASCII，描述符 2，前缀 tic:。结束用服务 28。 */
+/* tic：把 terminfo 源编译成文本条目，写到库目录。
+   接受的旗标：-c 只检查，-v 向标准输出写一行字节数，-x 记下但不另做能力表，
+   -o 的下一项是目录，-h，--help，以及单独一项 --。
+   一项一个参数。-cv 不是两个旗标。-v2 这种粘在旗标上的级别不认。
+   不认 --name=value。-o 的目录是下一项；没有下一项则 option requires an argument。
+   下标 0 是程序名。缺文件或单独的 - 读标准输入，最多 8192 个标量。
+   源是名字行加逗号，然后是 name、name#数、name=转义、name@。
+   条目写到目录/主名。缺省目录 /usr/share/terminfo。缺的层用 mkdir。
+   obr.fs.file 与 obr.fs.item 里的成块搬运，当前 obrc 无 -pie 编不进，
+   而 -pie 不能和 obr.sys 的函数指针放在同一份映像，所以读写走 obr.fs.fd。
+   库做不到、这里不假装：没有 ncurses 二进制 terminfo，也没有按首字母分子目录。
+   -x 没有一份已知能力表可对照，所以开不开都接受源里的名字。
+   Bin/lib 的八位组编译器不从这里调用。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
-import terminfo;
+import obr.fs.fd;
+import obr.fs.piece;
+import obr.stat.type;
+import obr.text.text;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.proc.yield;
+import obr.sys.print;
+import obr.text.num;
 
-deRfun main(): int {
-  long home = obr::proc::home();
-  long src = obr::proc::alloc(home, 65536L);
-  long out = obr::proc::alloc(home, 65536L);
-  long dir = obr::proc::alloc(home, 8192L);
-  if (src == 0L || out == 0L || dir == 0L) {
-    writeErr(home, "tic: out of memory\n");
-    return finish(home, 1L);
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun sayErr(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) {
+      return;
+    }
   }
-  long dirLen = putText(dir, 0L, "/usr/share/terminfo");
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long checkOnly = 0L;
-  long srcLen = 0L;
-  long operands = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o == 99L && len == 2L) {
-        checkOnly = 1L;
-      } else if (o == 118L) {
-        /* -v[n]：统计级别，接受。 */
-      } else if (o == 120L && len == 2L) {
-        /* -x：用户定义能力，接受（格式本就开放）。 */
-      } else if (o == 111L && len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "tic: option requires an argument\n");
-          return finish(home, 1L);
+}
+
+deRfun tail(array[string] args, int start): array[string] {
+  int count = length(args);
+  int size = count - start;
+  if (size < 0) {
+    size = 0;
+  }
+  array[string] out = new array[string](size);
+  int index = 0;
+  while (index < size) {
+    out[index] = args[start + index];
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun help(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: tic [-c] [-v] [-x] [-o dir] [-h] [--help] [--] [file]\n");
+  obr::print::flush(home);
+  return stop(0L);
+}
+
+deRfun nameChar(char unit): long {
+  long value = (long)unit;
+  if (value >= 48L && value <= 57L) {
+    return 1L;
+  }
+  if (value >= 65L && value <= 90L) {
+    return 1L;
+  }
+  if (value >= 97L && value <= 122L) {
+    return 1L;
+  }
+  if (value == 43L || value == 95L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun oct3(long value): string {
+  long d0 = value / 64L;
+  long d1 = (value / 8L) % 8L;
+  long d2 = value % 8L;
+  return "\\" + obr::num::text(d0) + obr::num::text(d1) + obr::num::text(d2);
+}
+
+@Fails deRfun compileSource(string src): string {
+  int count = length(src);
+  int index = 0;
+  while (index < count && src[index] == ' ') {
+    index = index + 1;
+  }
+  int namesStart = index;
+  while (index < count && src[index] != ',') {
+    index = index + 1;
+  }
+  if (index >= count) {
+    throw fail.of(1L);
+  }
+  int namesEnd = index;
+  while (namesEnd > namesStart && src[namesEnd - 1] == ' ') {
+    namesEnd = namesEnd - 1;
+  }
+  if (namesEnd <= namesStart) {
+    throw fail.of(1L);
+  }
+  int copy = namesStart;
+  while (copy < namesEnd) {
+    long value = (long)src[copy];
+    if (value < 33L || value > 126L) {
+      throw fail.of(1L);
+    }
+    copy = copy + 1;
+  }
+  string out = src.sub(namesStart, namesEnd - namesStart) + "\n";
+  index = index + 1;
+  while (1 == 1) {
+    while (index < count) {
+      char gap = src[index];
+      if (gap != ' ' && gap != '\n' && gap != '\t' && gap != ',') {
+        break;
+      }
+      index = index + 1;
+    }
+    if (index >= count) {
+      return out;
+    }
+    int nameStart = index;
+    while (index < count && nameChar(src[index]) == 1L) {
+      index = index + 1;
+    }
+    int nameLen = index - nameStart;
+    if (nameLen < 1) {
+      throw fail.of(1L);
+    }
+    string cap = src.sub(nameStart, nameLen);
+    int haveMark = 0;
+    char mark = ' ';
+    if (index < count) {
+      mark = src[index];
+      haveMark = 1;
+    }
+    if (haveMark == 1 && mark == '@') {
+      index = index + 1;
+    } else {
+      out = out + cap;
+      if (haveMark == 1 && mark == '#') {
+        index = index + 1;
+        while (index < count && src[index] == ' ') {
+          index = index + 1;
         }
-        dirLen = argLen(home, index);
-        obr::oct::copy(argPtr(home, index), dir, dirLen);
-      } else {
-        writeErr(home, "tic: invalid option\n");
-        return finish(home, 1L);
+        int numStart = index;
+        if (index < count && src[index] == '-') {
+          index = index + 1;
+        }
+        int digits = index;
+        while (index < count && (long)src[index] >= 48L && (long)src[index] <= 57L) {
+          index = index + 1;
+        }
+        if (digits == index) {
+          throw fail.of(1L);
+        }
+        string numeric = src.sub(numStart, index - numStart);
+        long parsed = obr::num::parse(numeric)?;
+        out = out + "#" + obr::num::text(parsed);
+      } else if (haveMark == 1 && mark == '=') {
+        index = index + 1;
+        out = out + "=";
+        while (index < count && src[index] != ',') {
+          char unit = src[index];
+          if (unit == '\\') {
+            index = index + 1;
+            if (index >= count) {
+              throw fail.of(1L);
+            }
+            char esc = src[index];
+            if (esc == 'E' || esc == 'e') {
+              out = out + "\\E";
+            } else if (esc == 'n') {
+              out = out + "\\n";
+            } else if (esc == 't') {
+              out = out + "\\t";
+            } else if (esc == 'r') {
+              out = out + "\\r";
+            } else if (esc == 'b') {
+              out = out + "\\b";
+            } else if (esc == 'f') {
+              out = out + "\\f";
+            } else if (esc == 's') {
+              out = out + " ";
+            } else if (esc == '\\' || esc == ',' || esc == ':' || esc == '^') {
+              out = out + "\\" + esc;
+            } else if ((long)esc >= 48L && (long)esc <= 57L) {
+              long value = 0L;
+              int used = 0;
+              while (used < 3 && index < count && (long)src[index] >= 48L && (long)src[index] <= 57L) {
+                value = value * 8L + (long)src[index] - 48L;
+                index = index + 1;
+                used = used + 1;
+              }
+              if (value > 255L) {
+                throw fail.of(1L);
+              }
+              out = out + oct3(value);
+              continue;
+            } else {
+              throw fail.of(1L);
+            }
+            index = index + 1;
+          } else if (unit == '^') {
+            index = index + 1;
+            if (index >= count) {
+              throw fail.of(1L);
+            }
+            long careted = (long)src[index];
+            long value = careted - 64L;
+            if (src[index] == '?') {
+              value = 127L;
+            }
+            if (value < 0L || value > 255L) {
+              throw fail.of(1L);
+            }
+            out = out + oct3(value);
+            index = index + 1;
+          } else {
+            long plain = (long)unit;
+            if (plain < 32L || plain > 126L) {
+              throw fail.of(1L);
+            }
+            if (unit == ':') {
+              out = out + "\\";
+            }
+            out = out + unit;
+            index = index + 1;
+          }
+        }
+      }
+      out = out + "\n";
+    }
+    if (index < count && src[index] == ',') {
+      index = index + 1;
+    }
+  }
+  return out;
+}
+
+deRfun readFd(long fd, long* bad): string {
+  string all = "";
+  while (length(all) < 8192) {
+    int room = 8192 - length(all);
+    if (room > 4096) {
+      room = 4096;
+    }
+    string chunk = "";
+    try {
+      chunk = obr::fd::read(fd, (long)room);
+    } catch (fail problem) {
+      if ((obr::fd::Status)problem.code == obr::fd::Status::Again) {
+        try {
+          obr::yield::once();
+        } catch (fail ignored) {
+          long unused = ignored.code;
+          if (unused == unused) {
+            room = room;
+          }
+        }
+        continue;
+      }
+      *bad = 1L;
+      return "";
+    }
+    if (chunk == "") {
+      break;
+    }
+    if (length(chunk) > room) {
+      chunk = chunk.sub(0, room);
+    }
+    all = all + chunk;
+  }
+  *bad = 0L;
+  return all;
+}
+
+deRfun writeFd(long fd, string text): long {
+  int at = 0;
+  int count = length(text);
+  while (at < count) {
+    int room = count - at;
+    if (room > 4096) {
+      room = 4096;
+    }
+    long wrote = 0L;
+    try {
+      wrote = obr::fd::write(fd, text.sub(at, room));
+    } catch (fail bad) {
+      long unused = bad.code;
+      if (unused == unused) {
+        return 1L;
+      }
+    }
+    if (wrote < 1L) {
+      return 1L;
+    }
+    if (wrote > (long)room) {
+      wrote = (long)room;
+    }
+    at = at + (int)wrote;
+  }
+  return 0L;
+}
+
+deRfun ensureDir(long home, string dir): long {
+  if (dir == "" || dir == "/") {
+    return 0L;
+  }
+  string parent = "";
+  int haveParent = 0;
+  try {
+    parent = obr::piece::parent(dir);
+    haveParent = 1;
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      haveParent = 0;
+    }
+  }
+  if (haveParent == 1) {
+    if (ensureDir(home, parent) != 0L) {
+      return 1L;
+    }
+  }
+  try {
+    long word = obr::type::of(dir);
+    if (word / 4096L == 4L) {
+      return 0L;
+    }
+    return 1L;
+  } catch (fail bad) {
+    if ((obr::type::Status)bad.code != obr::type::Status::Missing) {
+      return 1L;
+    }
+  }
+  if (obr::text::put(obr::proc::path(home), dir) != 0L) {
+    return 1L;
+  }
+  if (obr::proc::mkdir(home) != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun entryName(string body): string {
+  int count = length(body);
+  int index = 0;
+  while (index < count) {
+    char unit = body[index];
+    if (unit == '|' || unit == '\n') {
+      break;
+    }
+    index = index + 1;
+  }
+  if (index < 1) {
+    return "";
+  }
+  return body.sub(0, index);
+}
+
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  long checkOnly = 0L;
+  long verbose = 0L;
+  long accept = 0L;
+  string dir = "/usr/share/terminfo";
+  while (index < count && ended == 0) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (word == "-h" || word == "--help") {
+      return help();
+    } else if (word == "-c") {
+      checkOnly = 1L;
+      index = index + 1;
+    } else if (word == "-v") {
+      verbose = 1L;
+      index = index + 1;
+    } else if (word == "-x") {
+      accept = 1L;
+      index = index + 1;
+    } else if (word == "-o") {
+      index = index + 1;
+      if (index >= count) {
+        sayErr("tic: option requires an argument\n");
+        return stop(1L);
+      }
+      dir = args[index];
+      index = index + 1;
+    } else if (length(word) > 0 && word[0] == '-' && word != "-") {
+      sayErr("tic: invalid option\n");
+      return stop(1L);
+    } else {
+      ended = 1;
+    }
+  }
+  array[string] ops = tail(args, index);
+  string source = "";
+  int sawFile = 0;
+  for (string path in ops) {
+    sawFile = 1;
+    if (path == "-") {
+      long bad = 0L;
+      source = readFd(0L, &bad);
+      if (bad != 0L) {
+        sayErr("tic: -: No such file or directory\n");
+        return stop(1L);
       }
     } else {
-      operands = operands + 1L;
-      if (len == 1L && byteAt(at) == 45L) {
-        /* 标准输入。 */
-      } else {
-        plant(home, at, len);
-        if (obr::proc::open(home, 0L) != 0L) {
-          writeErr(home, "tic: ");
-          writeSpan(home, 2L, 0L, at, len);
-          writeErr(home, ": No such file or directory\n");
-          return finish(home, 1L);
+      long fd = 0L;
+      int opened = 0;
+      try {
+        fd = obr::fd::open(path);
+        opened = 1;
+      } catch (fail bad) {
+        long unused = bad.code;
+        if (unused == unused) {
+          sayErr("tic: " + path + ": No such file or directory\n");
+          return stop(1L);
         }
-        long fd = obr::proc::slot(home, 192L);
-        while (srcLen < 8192L) {
-          if (obr::proc::read(home, fd, srcLen, 4096L) != 0L) {
-            break;
-          }
-          long got = obr::proc::slot(home, 320L);
-          if (got <= 0L) {
-            break;
-          }
-          if (got > 4096L) {
-            got = 4096L;
-          }
-          obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
-          srcLen = srcLen + got;
-          if (got < 4096L) {
-            break;
+      }
+      if (opened == 1) {
+        long bad = 0L;
+        source = readFd(fd, &bad);
+        try {
+          obr::fd::shut(fd);
+        } catch (fail ignored) {
+          long unused = ignored.code;
+          if (unused == unused) {
+            bad = bad;
           }
         }
-        obr::proc::close(home, fd);
-      }
-    }
-    index = index + 1L;
-  }
-  if (operands == 0L) {
-    while (srcLen < 8192L) {
-      if (obr::proc::read(home, 0L, srcLen, 4096L) != 0L) {
-        break;
-      }
-      long got = obr::proc::slot(home, 320L);
-      if (got <= 0L) {
-        break;
-      }
-      if (got > 4096L) {
-        got = 4096L;
-      }
-      obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
-      srcLen = srcLen + got;
-      if (got < 4096L) {
-        break;
+        if (bad != 0L) {
+          sayErr("tic: " + path + ": No such file or directory\n");
+          return stop(1L);
+        }
       }
     }
   }
-  long made = compile(src, srcLen, out, 8192L);
-  if (made < 0L) {
-    writeErr(home, "tic: syntax error in source\n");
-    return finish(home, 1L);
+  if (sawFile == 0) {
+    long bad = 0L;
+    source = readFd(0L, &bad);
+    if (bad != 0L) {
+      sayErr("tic: -: No such file or directory\n");
+      return stop(1L);
+    }
+  }
+  string body = "";
+  try {
+    body = compileSource(source);
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      sayErr("tic: syntax error in source\n");
+      return stop(1L);
+    }
+  }
+  if (verbose == 1L) {
+    long home = obr::proc::home();
+    obr::print::text(home, "tic: " + obr::num::text((long)length(body)) + " bytes\n");
+    obr::print::flush(home);
   }
   if (checkOnly == 1L) {
-    return finish(home, 0L);
+    if (accept == accept) {
+      return stop(0L);
+    }
   }
-  /* 主名 = 名字行第一段。 */
-  long nameLen = 0L;
-  while (nameLen < made && byteAt(out + nameLen * 8L) != 124L && byteAt(out + nameLen * 8L) != 10L) {
-    nameLen = nameLen + 1L;
+  string entry = entryName(body);
+  if (entry == "") {
+    sayErr("tic: bad entry name\n");
+    return stop(1L);
   }
-  if (nameLen < 1L) {
-    writeErr(home, "tic: bad entry name\n");
-    return finish(home, 1L);
+  long home = obr::proc::home();
+  if (ensureDir(home, dir) != 0L) {
+    sayErr("tic: cannot write entry\n");
+    return stop(1L);
   }
-  /* 建库目录（尽力而为），写 <dir>/<name>。 */
-  long path = obr::proc::alloc(home, 8192L * 8L);
-  putText(path, 0L, "/usr/share");
-  plant(home, path, 10L);
-  obr::proc::mkdir(home);
-  putText(path, 0L, "/usr/share/terminfo");
-  plant(home, path, 19L);
-  obr::proc::mkdir(home);
-  plant(home, dir, dirLen);
-  obr::proc::mkdir(home);
-  obr::oct::copy(dir, path, dirLen);
-  memory::storeOctet(47L, path + dirLen * 8L);
-  obr::oct::copy(out, path + (dirLen + 1L) * 8L, nameLen);
-  plant(home, path, dirLen + 1L + nameLen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    writeErr(home, "tic: cannot write entry\n");
-    return finish(home, 1L);
+  array[string] parts = new array[string](2);
+  parts[0] = dir;
+  parts[1] = entry;
+  string full = "";
+  try {
+    full = obr::piece::join(parts);
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      sayErr("tic: cannot write entry\n");
+      return stop(1L);
+    }
   }
-  long fd = obr::proc::slot(home, 192L);
-  writeSpan(home, fd, 0L, out, made);
-  obr::proc::close(home, fd);
-  return finish(home, 0L);
+  long outFd = 0L;
+  try {
+    outFd = obr::fd::make(full);
+  } catch (fail bad) {
+    long unused = bad.code;
+    if (unused == unused) {
+      sayErr("tic: cannot write entry\n");
+      return stop(1L);
+    }
+  }
+  if (writeFd(outFd, body) != 0L) {
+    sayErr("tic: cannot write entry\n");
+    return stop(1L);
+  }
+  try {
+    obr::fd::shut(outFd);
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) {
+      return stop(0L);
+    }
+  }
+  return stop(0L);
 }

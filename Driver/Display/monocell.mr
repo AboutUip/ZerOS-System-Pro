@@ -1,0 +1,2 @@
+/* 更纱等宽网格的列度量；编辑器和控制台必须使用同一份规则。 */
+deRfun monoColumns(long scalar): long;

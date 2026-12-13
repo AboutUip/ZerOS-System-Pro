@@ -1,5 +1,5 @@
-/* P2a Process/Thread 骨架：先落 pid 表、fork、exit、wait4 的对象语义；
-   真正的地址空间切换/调度在 P2a.2/P2b 接入。字段按 ADR-004/005。 */
+/* Process/Thread 骨架：先落 pid 表、fork、exit、wait4 的对象语义；
+   真正的地址空间切换和调度随后接入。字段按 ADR-004/005。 */
 import proc;
 import fd;
 import memory;
@@ -33,7 +33,7 @@ class ProcEntry {
   long capsEffective;
   long capsInheritable;
   long capsBounding;
-  /* P2b-AFF：进程默认 cpuMask；主线程初值来自这里，fork/spawn 继承。 */
+  /* 进程默认 cpuMask；主线程初值来自这里，fork/spawn 继承。 */
   long cpuMask;
 }
 
@@ -65,7 +65,7 @@ deRfun procRootCaps(): long {
   return caps;
 }
 
-/* 固定 512 槽的 P2a pid 表；pid = 槽号 + 1。new array 只给 null 引用槽，
+/* 固定 512 槽的 pid 表；pid = 槽号 + 1。new array 只给 null 引用槽，
    首次进入时逐槽 new 出对象。 */
 deRfun procSlots(): array[ProcEntry] {
   static array[ProcEntry] table = new array[ProcEntry](512);
@@ -85,7 +85,7 @@ class ThreadEntry {
   long tid;
   long pid;
   long state;
-  /* P2b-AFF：state 1=RUNNABLE、2=BLOCKED；core=-1 表示未放置。
+  /* state 1=RUNNABLE、2=BLOCKED；core=-1 表示未放置。
      queued 记录该线程是否在 per-CPU rq 中，迁移/退出必须成对维护。 */
   long core;
   long cpuMask;
@@ -148,7 +148,7 @@ deRfun threadCursor(long mode, long value): long {
   return cursor;
 }
 
-/* P2b-AFF：在线用户核只有 1..7；core0 是管理核。
+/* 在线用户核只有 1..7；core0 是管理核。
    cpuInit 之前 online 全为 0 时先按 1..7 处理，真正的掩码校验仍以
    cpuOnlineMask 为准。 */
 deRfun procUserCoresOnline(): long {
@@ -693,6 +693,10 @@ deRfun procExit(long pid, long code): long {
   }
   /* 僵尸只保留 pid/ppid/exitCode；fd/OFD 在退出时释放（E2）。
      管道写端因此立即减 writers，阻塞读端能看到 EOF。 */
+  if (table[index].core >= 0L) {
+    procCoreOwners()[table[index].core] = 0L;
+    table[index].core = -1L;
+  }
   table[index].state = 2L;
   table[index].exitCode = code;
   table[index].waiting = 0L;
@@ -763,9 +767,29 @@ deRfun procStatus(long mode, long value): long {
 }
 
 deRfun procWait(long parent): long {
+  long result = procWaitFor(parent, -1L);
+  return result == 0L ? -10L : result;
+}
+
+deRfun procState(long pid): long {
+  if (pid < 1L || pid > 512L) { return 0L; }
+  array[ProcEntry] table = procSlots();
+  if (table[pid - 1L].pid != pid) { return 0L; }
+  return table[pid - 1L].state;
+}
+
+deRfun procWaitFor(long parent, long target): long {
   array[ProcEntry] table = procSlots();
   long index = 0L;
-  while (index < 512L) {
+  long end = 512L;
+  if (target > 0L) {
+    if (target > end) { return -10L; }
+    index = target - 1L;
+    end = target;
+  }
+  long pending = -10L;
+  while (index < end) {
+    if (table[index].pid != 0L && table[index].ppid == parent) { pending = 0L; }
     if (table[index].pid != 0L && table[index].ppid == parent && table[index].state == 2L) {
       long pid = table[index].pid;
       procStatus(1L, table[index].exitCode);
@@ -787,7 +811,7 @@ deRfun procWait(long parent): long {
     }
     index = index + 1L;
   }
-  return -10L;
+  return pending;
 }
 
 deRfun procWaitStatus(): long {
@@ -841,19 +865,18 @@ deRfun procCore(long pid): long {
   return table[pid - 1L].core;
 }
 
+/* 空核是派生时的高频查询。只在成功绑定后发布 PID，退出时先撤下再释放文件表。
+   这是驻留索引，进程身份仍是 PID；被 capture 的壳继续存在于进程表。 */
+deRfun procCoreOwners(): array[long] {
+  static array[long] owners = new array[long](8);
+  return owners;
+}
+
 deRfun procByCore(long core): long {
   if (core < 0L || core >= 8L) {
     return 0L;
   }
-  array[ProcEntry] table = procSlots();
-  long index = 0L;
-  while (index < 512L) {
-    if (table[index].pid != 0L && table[index].core == core && table[index].state != 2L) {
-      return table[index].pid;
-    }
-    index = index + 1L;
-  }
-  return 0L;
+  return procCoreOwners()[core];
 }
 
 deRfun procBindCore(long pid, long core): long {
@@ -864,10 +887,13 @@ deRfun procBindCore(long pid, long core): long {
     return -16L;
   }
   array[ProcEntry] table = procSlots();
-  if (table[pid - 1L].pid != pid) {
+  if (table[pid - 1L].pid != pid || table[pid - 1L].state == 2L) {
     return -3L;
   }
+  long previous = table[pid - 1L].core;
+  if (previous >= 0L) { procCoreOwners()[previous] = 0L; }
   table[pid - 1L].core = core;
+  if (core >= 0L) { procCoreOwners()[core] = pid; }
   long primary = threadPrimary(pid);
   if (primary > 0L && core >= 1L) {
     long mask = threadAffinity(primary);
@@ -919,6 +945,8 @@ deRfun procSpawn(long ppid, long core, long fdTable): long {
       }
       table[index].waitStatusAt = 0L;
       table[index].waiting = 0L;
+      /* 无父进程时四个号保持 0，第一个壳仍是 root。
+         父槽在时跟 procFork 一样抄父进程的 uid、gid、euid、egid。 */
       table[index].uid = 0L;
       table[index].gid = 0L;
       table[index].euid = 0L;
@@ -933,6 +961,10 @@ deRfun procSpawn(long ppid, long core, long fdTable): long {
       table[index].capsInheritable = 0L;
       table[index].capsBounding = procRootCaps();
       if (ppid > 0L && ppid <= 512L && table[ppid - 1L].pid == ppid) {
+        table[index].uid = table[ppid - 1L].uid;
+        table[index].gid = table[ppid - 1L].gid;
+        table[index].euid = table[ppid - 1L].euid;
+        table[index].egid = table[ppid - 1L].egid;
         table[index].capsPermitted = table[ppid - 1L].capsPermitted;
         table[index].capsEffective = table[ppid - 1L].capsEffective;
         table[index].capsInheritable = table[ppid - 1L].capsInheritable;
@@ -947,6 +979,7 @@ deRfun procSpawn(long ppid, long core, long fdTable): long {
         table[index].core = -1L;
         return tid;
       }
+      if (core >= 0L) { procCoreOwners()[core] = table[index].pid; }
       return table[index].pid;
     }
     index = index + 1L;
@@ -979,14 +1012,8 @@ deRfun procFreeCore(long core): long {
   if (core < 0L || core >= 8L) {
     return -3L;
   }
-  array[ProcEntry] table = procSlots();
-  long index = 0L;
-  while (index < 512L) {
-    if (table[index].pid != 0L && table[index].core == core) {
-      table[index].core = -1L;
-    }
-    index = index + 1L;
-  }
+  long pid = procByCore(core);
+  if (pid > 0L) { return procBindCore(pid, -1L); }
   return 0L;
 }
 
@@ -1222,6 +1249,29 @@ deRfun procSignal(long pid, long sig): long {
   }
   table[pid - 1L].pending = table[pid - 1L].pending | (1L << sig);
   return 0L;
+}
+
+/* 前台作业的中断。except 是壳的 pid，不投给它。
+   前台命令自己就是进程组组长，pid 等于组号。把组长排除掉，Ctrl+C 就杀不到正在跑的命令。
+   except 小于 1 时没有壳可排除，组里每个还在跑的进程都收到。 */
+deRfun procSignalJob(long pgid, long sig, long except): long {
+  if (pgid < 1L || pgid > 512L || sig < 0L || sig > 62L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlots();
+  long index = 0L;
+  long count = 0L;
+  while (index < 512L) {
+    long pid = table[index].pid;
+    if (pid != 0L && pid != except && table[index].pgid == pgid && table[index].state == 1L) {
+      if (sig != 0L) {
+        table[index].pending = table[index].pending | (1L << sig);
+        count = count + 1L;
+      }
+    }
+    index = index + 1L;
+  }
+  return count;
 }
 
 /* 进程组信号：只给仍存活的进程置 pending；返回投递数。 */

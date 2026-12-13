@@ -1,84 +1,167 @@
-/* 读子任务窗口里的参数和环境。不发系统调用。 */
+/* 打印这次调用的参数，或按名字读出、删掉环境变量。
+   用法：arg [-h] [--help] [-n] [-e] [-0] [-u name] [--] [name...]
+   没有名字、也没有 -e 时，把每一项参数写出来，下标 0 是程序名。
+   -n 先写出参数个数，含程序名；只有 -n 时不逐项再写。
+   给出名字时写出它的值。-e 写成 name=value；没有名字时 -e 列出全部环境变量。
+   -u 删掉下一项那个名字，删完再打印。-0 用空八位组分隔，不用换行。
+   没有这个名字写 arg: 名字: not found。
+   还做不到，不要当成已经完成：
+   参数块的位地址、另一任务窗口里的参数、按八位组而不是标量计的长度。
+   obr.fs、obr.stat、obr.proc 没有能加到这条命令上的旗标：它不读文件，也不列进程。
+   粘在一起的短旗标和等号赋值都不认。值是下一项。
+   诊断英文 ASCII，描述符 2。-h 与 --help 把用法写到标准输出后退出 0。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
+import obr.sys.print;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.env.args;
+import obr.env.env;
+import obr.text.text;
+import obr.text.num;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun argBase(long home): long {
-  return obr::proc::args(home);
-}
-
-deRfun argc(long home): long {
-  return memory::load64(argBase(home));
-}
-
-deRfun envc(long home): long {
-  return memory::load64(argBase(home) + 64L);
-}
-
-deRfun argLen(long home, long index): long {
-  if (index < 0L || index >= argc(home)) {
-    return 0L;
+deRfun cmdErr(string text): void {
+  long home = obr::proc::home();
+  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
   }
-  return memory::load64(argBase(home) + 256L + index * 64L);
 }
 
-deRfun envLen(long home, long index): long {
-  if (index < 0L || index >= envc(home)) {
-    return 0L;
+deRfun cmdDie(string text): int {
+  cmdErr(text);
+  obr::exit::once(1L);
+  return 1;
+}
+
+deRfun cmdHelp(): int {
+  long home = obr::proc::home();
+  obr::print::text(home, "usage: arg [-h] [--help] [-n] [-e] [-0] [-u name] [--] [name...]\n");
+  obr::print::flush(home);
+  obr::exit::once(0L);
+  return 0;
+}
+
+deRfun cmdAt(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, index);
+  } catch (fail missed) {
+    return "";
   }
-  return memory::load64(argBase(home) + 8448L + index * 64L);
 }
 
-deRfun argPtr(long home, long index): long {
-  long base = argBase(home) + 16640L;
-  long cursor = 0L;
-  long filled = 0L;
-  while (cursor < index && cursor < argc(home)) {
-    filled = filled + argLen(home, cursor);
-    cursor = cursor + 1L;
-  }
-  return base + filled * 8L;
+deRfun emit(string text): void {
+  long home = obr::proc::home();
+  obr::print::text(home, text);
 }
 
-deRfun envPtr(long home, long index): long {
-  long base = argBase(home) + 82176L;
-  long cursor = 0L;
-  long filled = 0L;
-  while (cursor < index && cursor < envc(home)) {
-    filled = filled + envLen(home, cursor);
-    cursor = cursor + 1L;
-  }
-  return base + filled * 8L;
-}
-
-deRfun envLookup(long home, long name, long nameLen, long* value, long* valueLen): long {
-  long index = 0L;
-  long count = envc(home);
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  long printCount = 0L;
+  long printEnv = 0L;
+  string gap = "\n";
+  list[string] names = new list[string]();
+  list[string] drops = new list[string]();
   while (index < count) {
-    long at = envPtr(home, index);
-    long len = envLen(home, index);
-    long same = 1L;
-    long cursor = 0L;
-    if (len < nameLen + 1L) {
-      same = 0L;
+    string item = cmdAt(args, index);
+    if (ended == 0 && obr::text::same(item, "--") == 1L) {
+      ended = 1;
+      index = index + 1;
+      continue;
     }
-    while (same == 1L && cursor < nameLen) {
-      if (u8(at + cursor * 8L) != u8(name + cursor * 8L)) {
-        same = 0L;
+    if (ended == 0 && (obr::text::same(item, "-h") == 1L || obr::text::same(item, "--help") == 1L)) {
+      return cmdHelp();
+    }
+    if (ended == 0 && obr::text::same(item, "-n") == 1L) {
+      printCount = 1L;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && obr::text::same(item, "-e") == 1L) {
+      printEnv = 1L;
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && obr::text::same(item, "-0") == 1L) {
+      gap = (char)0 + "";
+      index = index + 1;
+      continue;
+    }
+    if (ended == 0 && obr::text::same(item, "-u") == 1L) {
+      index = index + 1;
+      if (index >= count) {
+        return cmdDie("arg: option requires an argument\n");
       }
-      cursor = cursor + 1L;
+      string value = cmdAt(args, index);
+      if (length(value) == 0) {
+        return cmdDie("arg: option requires an argument\n");
+      }
+      drops.push(value);
+      index = index + 1;
+      continue;
     }
-    if (same == 1L && u8(at + nameLen * 8L) == 61L) {
-      *value = at + (nameLen + 1L) * 8L;
-      *valueLen = len - nameLen - 1L;
-      return 1L;
+    if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      return cmdDie("arg: invalid option\n");
     }
-    index = index + 1L;
+    names.push(item);
+    index = index + 1;
   }
-  return 0L;
+  int dropN = length(drops);
+  int dropAt = 0;
+  while (dropAt < dropN) {
+    try {
+      obr::env::clear(drops[dropAt]);
+    } catch (fail missed) {
+      return cmdDie("arg: " + drops[dropAt] + ": not found\n");
+    }
+    dropAt = dropAt + 1;
+  }
+  if (printCount == 1L) {
+    emit(obr::num::text(count) + gap);
+  }
+  int failed = 0;
+  int nameN = length(names);
+  if (nameN > 0) {
+    int cursor = 0;
+    while (cursor < nameN) {
+      string name = names[cursor];
+      try {
+        string value = obr::env::get(name);
+        if (printEnv == 1L) {
+          emit(name + "=" + value + gap);
+        } else {
+          emit(value + gap);
+        }
+      } catch (fail missed) {
+        cmdErr("arg: " + name + ": not found\n");
+        failed = 1;
+      }
+      cursor = cursor + 1;
+    }
+  } else if (printEnv == 1L) {
+    array[string] published = obr::env::names();
+    int publishedN = length(published);
+    int cursor = 0;
+    while (cursor < publishedN) {
+      string name = published[cursor];
+      try {
+        emit(name + "=" + obr::env::get(name) + gap);
+      } catch (fail missed) {
+        cmdErr("arg: " + name + ": not found\n");
+        failed = 1;
+      }
+      cursor = cursor + 1;
+    }
+  } else if (printCount == 0L) {
+    int cursor = 0;
+    while (cursor < count) {
+      emit(cmdAt(args, cursor) + gap);
+      cursor = cursor + 1;
+    }
+  }
+  long home = obr::proc::home();
+  obr::print::flush(home);
+  obr::exit::once(failed);
+  return failed;
 }

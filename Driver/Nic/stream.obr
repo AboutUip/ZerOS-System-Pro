@@ -1,0 +1,90 @@
+/* 客面不传窗口。窗口是调用方这一核的界限起点，由 query(1, 8, core()) 取得，不是固定位地址。
+   合法的接受先取这个窗口，再 net::load，再把同一份 NetConfig 交给 tcp::accept。
+   端口或超时不合法时立刻返回 -7，这之前不查询窗口，也不调用 net::load 或 tcp::accept。
+   读取把同一窗口交给 tcp::recv，不复制接收循环。
+   写回从同一窗口加 262144 取出 length 个八位组，交给 tcp::send，不复制发送循环。
+   关闭把同一窗口交给 tcp::close，不复制关闭序列。
+   拒绝在端口或超时不合法时立刻返回 -7。这之前不查询窗口，
+   不调用 net::load，也不调用 tcp::reject。
+   合法的拒绝先取这个窗口，再 net::load，再把同一份 NetConfig 交给 tcp::reject。
+   cfg.ok 为 0 时返回 -7，不再调用 tcp::reject。
+   其余把 tcp::reject 的返回值原样交回。0 表示 RST 已经发出。超时是 -4。
+   不解析 TCP，不新增系统调用。
+   不把读到的八位组留成调用方持有的字节流。 */
+
+import stream;
+import net;
+import tcp;
+import board;
+import obr.sys.os;
+
+/* 调用方这一核的界限起点。查询和 nic::home 相同：座位 1、字段 8、下标是当前核心。
+   不导出。新生核心上这份查询可以交回 0，那是界限起点，不是失败。 */
+private deRfun streamWindow(): long {
+  return query(1L, 8L, obr::os::core());
+}
+
+export deRfun stream::accept(long port, long timeoutMs): long {
+  if (port < 1L) {
+    return -7L;
+  }
+  if (port > 65535L) {
+    return -7L;
+  }
+  if (timeoutMs < 0L) {
+    return -7L;
+  }
+  long home = streamWindow();
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok == 0L) {
+    return -7L;
+  }
+  return tcp::accept(home, cfg, port, timeoutMs);
+}
+
+/* 调用方只给连接号和超时。窗口是这一核的界限起点。
+   tcp::recv 的返回值原样交回，不把 0 当成失败，也不把 -7 改写成别的状态。
+   连接不是 0 到 3 里已打开的槽，或超时小于 0 时，tcp::recv 在收任何帧之前返回 -7。 */
+export deRfun stream::read(long conn, long timeoutMs): long {
+  return tcp::recv(streamWindow(), conn, timeoutMs);
+}
+
+/* 调用方只给连接号和长度。载荷地址是这一核的界限起点再加 262144。
+   tcp::send 的返回值原样交回。成功是 0，要等对端确认这一段。
+   不把 -7 或 0 改写成别的状态。不在这里复制发送循环。 */
+export deRfun stream::write(long conn, long length): long {
+  long home = streamWindow();
+  return tcp::send(home, conn, home + 262144L, length);
+}
+
+/* 调用方只给连接号。窗口是这一核的界限起点。
+   tcp::close 的返回值原样交回。成功是 0。
+   连接不是 0 到 3 里已打开的槽时，tcp::close 在发出 FIN 之前返回 -7。
+   不把 -7 改写成别的状态。不在这里复制关闭序列。 */
+export deRfun stream::shut(long conn): long {
+  return tcp::close(streamWindow(), conn);
+}
+
+/* 端口或超时不合法时立刻返回 -7。
+   这之前不查询窗口，不调用 net::load，也不调用 tcp::reject。
+   合法时先取这一核的界限起点，再 net::load("/etc/network.conf")。
+   cfg.ok 为 0 时返回 -7，不再调用 tcp::reject。
+   其余把 tcp::reject 的返回值原样交回。0 表示 RST 已经发出。超时是 -4。
+   不把这些数改成新的状态号。 */
+export deRfun stream::refuse(long port, long timeoutMs): long {
+  if (port < 1L) {
+    return -7L;
+  }
+  if (port > 65535L) {
+    return -7L;
+  }
+  if (timeoutMs < 0L) {
+    return -7L;
+  }
+  long home = streamWindow();
+  NetConfig cfg = net::load(home, "/etc/network.conf");
+  if (cfg.ok == 0L) {
+    return -7L;
+  }
+  return tcp::reject(home, cfg, port, timeoutMs);
+}

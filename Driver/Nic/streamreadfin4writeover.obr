@@ -1,0 +1,105 @@
+/* 只有 main。监听端只调用 stream::accept、两次 stream::read、两次 stream::write、stream::shut。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   不改 stream、tcp、net 的函数体。停留只写在这一份测试主程序里。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   六个结果字依次是 stream::accept、第一次 stream::read、
+   停留之后的第二次 stream::read、stream::write(0, 1461)、stream::write(0, 4)、stream::shut。
+   端口 19328。先 stream::accept(19328, 4000)。交回 0 之后，
+   只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这里的第一个 0 是槽号。交回的 4 是四字节的长度。
+   然后再只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   这一次交回的 0 是对端已经结束，不是槽号，也不是 -4。
+   然后 stream::write(0, 1461)。1461 比单段上限 1460 多一个八位组，
+   应在发帧之前交回 -7，这一下不发应用数据。
+   不调用 stream::write(0, 1460)，也不调用 stream::write(0, 0)。
+   紧接着不停留，把 120、121、122、123 从同一处用 stream::write(0, 4) 发出。
+   交回的 0 是对端确认这一段。然后 stream::shut(0)。
+   六次都做完才看结果，六个结果字都留下。
+   读到的四个八位组在覆盖成写出字节之前抄进结果区。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long ListenPort = 19328L;
+const long AcceptWait = 4000L;
+const long StayAfterAccept = 200L;
+const long StayAfterRead = 200L;
+const long PayloadAt = 262144L;
+
+deRfun keptOctet(long address): long {
+  long value = memory::loadOctet(address);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  *(long*)(Scratch + 448L) = -1L;
+  *(long*)(Scratch + 512L) = -1L;
+  *(long*)(Scratch + 576L) = -1L;
+  *(long*)(Scratch + 640L) = -1L;
+  long conn = stream::accept(ListenPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  obr::os::dwell(StayAfterAccept);
+  long got = stream::read(0L, 0L);
+  *(long*)(Scratch + 128L) = got;
+  obr::os::dwell(StayAfterRead);
+  long again = stream::read(0L, 0L);
+  *(long*)(Scratch + 192L) = again;
+  long home = query(1L, 8L, obr::os::core());
+  if (home <= 0L) {
+    return 5;
+  }
+  long base = home + PayloadAt;
+  long b0 = keptOctet(base);
+  long b1 = keptOctet(base + 8L);
+  long b2 = keptOctet(base + 16L);
+  long b3 = keptOctet(base + 24L);
+  *(long*)(Scratch + 448L) = b0;
+  *(long*)(Scratch + 512L) = b1;
+  *(long*)(Scratch + 576L) = b2;
+  *(long*)(Scratch + 640L) = b3;
+  memory::storeOctet(120L, base);
+  memory::storeOctet(121L, base + 8L);
+  memory::storeOctet(122L, base + 16L);
+  memory::storeOctet(123L, base + 24L);
+  long over = stream::write(0L, 1461L);
+  *(long*)(Scratch + 256L) = over;
+  long wrote = stream::write(0L, 4L);
+  *(long*)(Scratch + 320L) = wrote;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 384L) = shut;
+  if (got != 4L) {
+    return 2;
+  }
+  if (again != 0L) {
+    return 3;
+  }
+  if (over != -7L) {
+    return 4;
+  }
+  if (wrote != 0L) {
+    return 8;
+  }
+  if (shut != 0L) {
+    return 6;
+  }
+  if (b0 != 112L || b1 != 105L || b2 != 110L || b3 != 103L) {
+    return 7;
+  }
+  return 0;
+}

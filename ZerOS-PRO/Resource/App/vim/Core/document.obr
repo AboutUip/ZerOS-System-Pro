@@ -1,0 +1,138 @@
+/* 文档的唯一变更入口。undefined 表示行不存在，空串表示真实的空行。
+   版本号就是变更下标加一；保存点与当前版本比较，撤销回保存点会自然清掉 [+]。 */
+import editor;
+
+deRfun line(Vim* v): string { return v.doc.lines[v.win.y]; }
+deRfun last(Vim* v): int { return length(v.doc.lines) - 1; }
+deRfun dirty(Document* d): boolean { return d.head != d.saved; }
+deRfun normalize(Vim* v): void {
+  v.win.y = clamp(v.win.y, 0, last(v));
+  int limit = length(line(v));
+  if (v.mode != Insert && v.mode != Replace) { limit--; }
+  v.win.x = clamp(v.win.x, 0, limit);
+}
+deRfun locate(Vim* v, int y, int x): void {
+  v.win.y = y;
+  v.win.x = x;
+  normalize(v);
+  v.win.goal = column(line(v), v.win.x, v.opt.tabstop);
+}
+deRfun beginEdit(Vim* v): void {
+  v.group += 1;
+  v.startY = v.win.y;
+  v.startX = v.win.x;
+}
+
+deRfun shiftPositions(Vim* v, int row, int delta): void {
+  for (int i = 0; i < length(v.doc.marks); i++) {
+    int y = v.doc.marks[i] - 1;
+    if (y >= row) { v.doc.marks[i] = clamp(y + delta, row, last(v)) + 1; }
+  }
+  for (View* w in v.views) {
+    if (w.doc == v.doc && w != v.win && w.y >= row) {
+      w.y = clamp(w.y + delta, 0, last(v));
+      w.x = clamp(w.x, 0, length(w.doc.lines[w.y]) - 1);
+    }
+  }
+  // 折叠记录按行号索引，结构变动时展开，避免把新插入的内容隐藏。
+  if (length(v.doc.folds) > 0) { v.doc.folds = new map[int,int](); }
+}
+deRfun applyLine(Vim* v, int row, string before, string after): void {
+  list[string] data = v.doc.lines;
+  // 空串与空引用在布尔上下文中都为假。只用类型明确的空引用表示增删行，
+  // 否则首次在空行中输入会额外插入一行，清空已有行又会误删该行。
+  string absent = undefined;
+  if (before == absent) {
+    data.push(after);
+    for (int i = length(data) - 1; i > row; i--) { data[i] = data[i - 1]; }
+    data[row] = after;
+    shiftPositions(v, row, 1);
+  } else if (after == absent) {
+    for (int i = row; i + 1 < length(data); i++) { data[i] = data[i + 1]; }
+    data.pop();
+    shiftPositions(v, row, -1);
+  } else { data[row] = after; }
+}
+deRfun change(Vim* v, int row, string before, string after): void {
+  if (before == after) { return; }
+  Document* d = v.doc;
+  Change item;
+  item.before = before;
+  item.after = after;
+  item.row = row;
+  item.y = v.startY;
+  item.x = v.startX;
+  item.group = v.group;
+  item.parent = d.head;
+  // 在旧版本继续输入只改它首选的重做边，旧分支仍由 g-/g+ 可达。
+  d.changes.push(item);
+  d.child[d.head] = length(d.changes);
+  d.head = length(d.changes);
+  d.child.push(0);
+  applyLine(v, row, before, after);
+  d.marks[46] = row + 1;
+  d.columns[46] = v.win.x;
+}
+deRfun putLine(Vim* v, int row, string s): void { change(v, row, v.doc.lines[row], s); }
+deRfun addLine(Vim* v, int row, string s): void { change(v, row, undefined, s); }
+deRfun cutLines(Vim* v, int a, int b): void {
+  for (int i = low(b, last(v)); i >= a; i--) {
+    if (last(v) == 0) { putLine(v, 0, ""); break; }
+    change(v, i, v.doc.lines[i], undefined);
+  }
+  locate(v, a, 0);
+}
+
+/* 按时间移动先找公共祖先，再沿目标分支重放；不把分支误当成一条线性栈。 */
+deRfun restoreVersion(Vim* v, int target): void {
+  Document* d = v.doc;
+  list[int] reverse = new list[int]();
+  int y = 0;
+  int x = 0;
+  while (d.head != target) {
+    if (d.head > target) {
+      Change back = d.changes[d.head - 1];
+      applyLine(v, back.row, back.after, back.before);
+      y = back.y;
+      x = back.x;
+      d.child[back.parent] = d.head;
+      d.head = back.parent;
+    } else {
+      reverse.push(target);
+      target = d.changes[target - 1].parent;
+    }
+  }
+  while (length(reverse) > 0) {
+    int next = reverse.pop();
+    Change step = d.changes[next - 1];
+    applyLine(v, step.row, step.before, step.after);
+    d.child[d.head] = next;
+    d.head = next;
+    y = step.row;
+    x = step.x;
+  }
+  locate(v, y, x);
+}
+deRfun travel(Vim* v, int direction, int count): void {
+  Document* d = v.doc;
+  for (int k = 0; k < count; k++) {
+    int n = d.head;
+    if (direction < 0 && n > 0) {
+      int group = d.changes[n - 1].group;
+      while (n > 0 && d.changes[n - 1].group == group) {
+        n = direction == -1 ? d.changes[n - 1].parent : n - 1;
+      }
+    } else if (direction > 0) {
+      int next = direction == 1 ? d.child[n] : n + 1;
+      if (next > 0 && next <= length(d.changes)) {
+        int group = d.changes[next - 1].group;
+        while (next > 0 && next <= length(d.changes) && d.changes[next - 1].group == group) {
+          n = next;
+          next = direction == 1 ? d.child[n] : n + 1;
+        }
+      }
+    }
+    if (n == d.head) { tell(v, direction < 0 ? "Already at oldest change" : "Already at newest change"); break; }
+    restoreVersion(v, n);
+  }
+}

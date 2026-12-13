@@ -1,81 +1,58 @@
-/* POSIX.1-2017 head（utilities/head.html）。形式是 head [-n number] [file...]。
-   缺省打印每个文件的前 10 行。行以字节 10 结束。
-   文件末尾没有换行的那一段也算一行。
-   -n 后面是正十进制整数，写成 -n 10 或 -n10。数字必须大于 0。
-   0、负数、空缺都写 head: invalid number，退出 1。
-   不做旧写法 head -10。那是非法选项，写 head: invalid option，立刻退出 1。
-   -- 结束选项。其后的 -n 是文件名。第一个不是选项的参数也结束选项。
-   没有文件就读标准输入。单独一个 - 也读标准输入，并且不关闭描述符 0。
-   两个及以上文件时，每个文件前写一行标题 ==> 名字 <== 再换行。
-   第一个文件前不多写空行，后面的文件在标题前多一个换行。
-   只有一个文件或只有标准输入时不写标题。
+/* POSIX head。形式是 head [-n number] [-c number] [-q] [-v] [-z] [file...]。
+   接受 -h 和 --help。不认识的旗标写 head: invalid option，立刻退出 1。
+   单独一项 -- 之后都是文件名。第一个不是旗标的参数也结束旗标。单独一个 - 读标准输入，不关闭描述符 0。
+   一项一个参数，不把短旗标粘成一串，不认等号后面的值，也不认 -n10。值是下一项。下标 0 是程序名。
+   旗标扫描按 obr.env.args 的规则。当前 obrc 读这份清单时拒绝 ../text/num.obr，所以不 import obr.env.args。
+   缺省打印每个文件的前 10 行。行以字节 10 结束。-z 时行以字节 0 结束。
+   文件末尾没有分隔字节的那一段也算一行。-n 和 -c 后写的生效，数字必须大于 0。
+   0、负数、正号、空缺都写 head: invalid number，退出 1。不做旧写法 head -10。
+   没写 -q 时，两个及以上文件才写标题 ==> 名字 <==。-v 即使只有一个文件也写标题。-q 不写标题。
+   第一个文件前不多写空行，后面的文件在标题前多一个换行。没有文件就读标准输入。
    打开失败写 head: 路径: No such file or directory，继续后面的文件，最终退出 1。
-   读失败写 head: read error，继续后面的文件。写失败写 head: write error，立刻退出 1。 */
+   读失败写 head: read error，继续后面的文件。写失败写 head: write error，立刻退出 1。
+   库做不到的：从末尾倒数的 -n -K 需要先拿到全部正文。obr.fs.file 的 read 按 UTF-8 收成字符串，二进制会失败。
+    行模式一次读最多 64 KiB，用 memory::scan 数分隔字节，再二分找第 N 个分隔位置。
+   obr.fs.fd 的 read 同样收成字符串。管道没有可先量完的长度，所以这一版仍只做从头数的正数。 */
 #DYN
 import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-/* 诊断路径写到描述符 2。控制台不看偏移，所以这一路每次从 0 写。一次最多 4096。 */
-deRfun writeFd(long home, long fd, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, fd, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 
 deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-/* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "head: ");
-  writeFd(home, 2L, addr, count);
-  writeErr(home, ": No such file or directory\n");
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: head [-n number] [-c number] [-q] [-v] [-z] [file...]\n");
+  obr::print::text(home, "  -h, --help  print this help and exit\n");
+  obr::print::text(home, "  -n number   print the first number lines\n");
+  obr::print::text(home, "  -c number   print the first number bytes\n");
+  obr::print::text(home, "  -q          never print file headers\n");
+  obr::print::text(home, "  -v          always print file headers\n");
+  obr::print::text(home, "  -z          lines end at NUL\n");
+  return stop(home, 0L);
 }
 
-/* 从第一个字节起都必须是 0 到 9。前导 0 可以，值必须大于 0。
-   减号、正号、空串和别的字符都拒绝。有符号 64 位放不下也拒绝。
-   成功写成 *out 并返回 1，否则返回 0，不改 *out。 */
-deRfun positive(long at, long len, long* out): long {
-  if (len < 1L) {
+deRfun positive(string text, long* out): long {
+  int count = length(text);
+  if (count < 1) {
     return 0L;
   }
   long value = 0L;
-  long cursor = 0L;
-  while (cursor < len) {
-    long bit = u8(at + cursor * 8L);
+  int index = 0;
+  while (index < count) {
+    long bit = text[index];
     if (bit < 48L || bit > 57L) {
       return 0L;
     }
@@ -84,7 +61,7 @@ deRfun positive(long at, long len, long* out): long {
       return 0L;
     }
     value = value * 10L + digit;
-    cursor = cursor + 1L;
+    index = index + 1;
   }
   if (value < 1L) {
     return 0L;
@@ -93,87 +70,25 @@ deRfun positive(long at, long len, long* out): long {
   return 1L;
 }
 
-/* 字节区开头的 count 个八位组写到描述符 1。
-   place 是已经写到标准输出的字节数，按 slot 320 的实际个数往下加，不要每次从 0 写。
-   一次最多 4096。写不满就把剩下的挪回字节区开头再写。
-   失败已经写过诊断，返回 2。成功返回 0。 */
-deRfun emitReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      writeErr(home, "head: write error\n");
-      return 2L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "head: write error\n");
-      return 2L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+deRfun emitReady(long home, long side, long count): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  if (obr::print::out(home, side, count) != 0L) {
+    writeErr(home, "head: write error\n");
+    return 2L;
   }
   return 0L;
 }
 
-deRfun emitText(long home, long* place, string text): long {
-  int raw = length(text);
-  long count = raw;
+/* 字节 10 或 -z 的 0 结束一行。数满 lines 就停。返回 0 成功，1 读失败，2 写失败。
+   整块用 memory::scan 数分隔字节；只在前缀够数时二分找第 lines 个分隔字节的位置。
+   不再逐字节解释执行。 */
+deRfun pourLines(long home, long side, long fd, long lines, long delim): long {
   long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(text[offset + index], obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    if (emitReady(home, place, chunk) != 0L) {
-      return 2L;
-    }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-/* 参数八位组相邻隔 8 位。按 4096 搬进字节区再写到描述符 1。 */
-deRfun emitSpan(long home, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (emitReady(home, place, chunk) != 0L) {
-      return 2L;
-    }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-/* 字节 10 结束一行，写出时带上这个 10。数满 lines 就停。
-   同一块里这个 10 后面的字节不写，也不再读下一块。
-   实际个数在 +320。0 是文件结束：末尾没有 10 的那一段已经按读到的字节写过，也算一行，不再补 10。
-   读偏移从本次文件的 0 起，按实际读到的个数累加。描述符 1 的位置在 place 里累加。
-   一次最多 4096。返回 0 成功，1 读失败，2 写失败。 */
-deRfun pour(long home, long fd, long lines, long* place): long {
-  long offset = 0L;
-  long seen = 0L;
-  while (seen < lines) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+  long left = lines;
+  while (left > 0L) {
+    if (obr::proc::read(home, fd, offset, 65536L) != 0L) {
       writeErr(home, "head: read error\n");
       return 1L;
     }
@@ -185,19 +100,42 @@ deRfun pour(long home, long fd, long lines, long* place): long {
     if (n == 0L) {
       return 0L;
     }
-    if (n > 4096L) {
-      n = 4096L;
+    if (n > 65536L) {
+      n = 65536L;
+    }
+    long base = obr::proc::bytes(home);
+    long found = 0L;
+    if (delim == 10L) {
+      found = memory::scan(base, n, 0L, 0L);
+    } else {
+      found = memory::scan(base, n, 5L, delim);
     }
     long keep = 0L;
-    long index = 0L;
-    while (index < n && seen < lines) {
-      keep = index + 1L;
-      if (u8(obr::proc::bytes(home) + index * 8L) == 10L) {
-        seen = seen + 1L;
+    if (found < left) {
+      keep = n;
+      left = left - found;
+    } else {
+      long lo = 1L;
+      long hi = n;
+      while (lo < hi) {
+        long mid = (lo + hi) / 2L;
+        long got = 0L;
+        if (delim == 10L) {
+          got = memory::scan(base, mid, 0L, 0L);
+        } else {
+          got = memory::scan(base, mid, 5L, delim);
+        }
+        if (got >= left) {
+          hi = mid;
+        } else {
+          lo = mid + 1L;
+        }
       }
-      index = index + 1L;
+      keep = lo;
+      left = 0L;
     }
-    if (emitReady(home, place, keep) != 0L) {
+    memory::move(side, base, keep);
+    if (emitReady(home, side, keep) != 0L) {
       return 2L;
     }
     offset = offset + n;
@@ -205,135 +143,207 @@ deRfun pour(long home, long fd, long lines, long* place): long {
   return 0L;
 }
 
-/* 只读打开。成功时描述符在 +192，必须在下一次 read 之前取走。描述符 0 不关。 */
-deRfun pourFile(long home, long addr, long count, long lines, long* place): long {
-  if (count < 0L || count > 8192L) {
-    miss(home, addr, count);
+deRfun pourBytes(long home, long side, long fd, long count): long {
+  long offset = 0L;
+  long seen = 0L;
+  while (seen < count) {
+    long ask = count - seen;
+    if (ask > 65536L) {
+      ask = 65536L;
+    }
+    if (obr::proc::read(home, fd, offset, ask) != 0L) {
+      writeErr(home, "head: read error\n");
+      return 1L;
+    }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) {
+      writeErr(home, "head: read error\n");
+      return 1L;
+    }
+    if (n == 0L) {
+      return 0L;
+    }
+    if (n > ask) {
+      n = ask;
+    }
+    memory::move(side, obr::proc::bytes(home), n);
+    if (emitReady(home, side, n) != 0L) {
+      return 2L;
+    }
+    offset = offset + n;
+    seen = seen + n;
+  }
+  return 0L;
+}
+
+deRfun pourFile(long home, long side, string path, long mode, long lines, long bytes, long delim): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    writeErr(home, "head: " + path + ": No such file or directory\n");
     return 1L;
   }
-  plant(home, addr, count);
   if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, addr, count);
+    writeErr(home, "head: " + path + ": No such file or directory\n");
     return 1L;
   }
   long fd = obr::proc::slot(home, 192L);
-  long status = pour(home, fd, lines, place);
+  long status = 0L;
+  if (mode == 1L) {
+    status = pourBytes(home, side, fd, bytes);
+  } else {
+    status = pourLines(home, side, fd, lines, delim);
+  }
   if (fd != 0L) {
     obr::proc::close(home, fd);
   }
   return status;
 }
 
-/* lead 不是 0 时，标题前多一个换行。名字按参数八位组原样写出。
-   标题先写完才读文件，读和写共用字节区。 */
-deRfun title(long home, long* place, long addr, long len, long lead): long {
-  long mark = 0L;
+deRfun title(long home, long side, string path, long lead): long {
   if (lead != 0L) {
-    mark = emitText(home, place, "\n==> ");
-  } else {
-    mark = emitText(home, place, "==> ");
-  }
-  if (mark != 0L) {
+    if (obr::print::text(home, "\n==> ") != 0L) {
+      writeErr(home, "head: write error\n");
+      return 2L;
+    }
+  } else if (obr::print::text(home, "==> ") != 0L) {
+    writeErr(home, "head: write error\n");
     return 2L;
   }
-  if (emitSpan(home, place, addr, len) != 0L) {
+  long count = obr::text::encode(side, 8192L, path);
+  if (count < 0L) {
+    writeErr(home, "head: write error\n");
     return 2L;
   }
-  if (emitText(home, place, " <==\n") != 0L) {
+  if (emitReady(home, side, count) != 0L) {
+    return 2L;
+  }
+  if (obr::print::text(home, " <==\n") != 0L) {
+    writeErr(home, "head: write error\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+deRfun takeNumber(array[string] args, int* index, int count, long* out): long {
+  *index = *index + 1;
+  if (*index >= count) {
+    return 0L;
+  }
+  if (positive(args[*index], out) == 0L) {
+    return 0L;
+  }
+  *index = *index + 1;
+  return 1L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long lines = 10L;
-  long index = 1L;
-  long count = argc(home);
-  long ended = 0L;
-  while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
-      ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      /* 110 是 n。只有 -n；-10 这种旧写法不是 n，按非法选项拒绝。 */
-      if (u8(at + 8L) != 110L) {
-        writeErr(home, "head: invalid option\n");
-        return finish(home, 1L);
+  long bytes = 0L;
+  long mode = 0L;
+  long quiet = 0L;
+  long verbose = 0L;
+  long delim = 10L;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      return usage(home);
+    } else if (item == "-n") {
+      if (takeNumber(args, &index, count, &lines) == 0L) {
+        writeErr(home, "head: invalid number\n");
+        return stop(home, 1L);
       }
-      if (len == 2L) {
-        index = index + 1L;
-        if (index >= count) {
-          writeErr(home, "head: invalid number\n");
-          return finish(home, 1L);
-        }
-        long numAt = argPtr(home, index);
-        long numLen = argLen(home, index);
-        if (positive(numAt, numLen, &lines) == 0L) {
-          writeErr(home, "head: invalid number\n");
-          return finish(home, 1L);
-        }
-        index = index + 1L;
-      } else {
-        /* 前两个字节是 - 和 n，数字从 +16 位起。后面的 -n 覆盖前面的行数。 */
-        if (positive(at + 16L, len - 2L, &lines) == 0L) {
-          writeErr(home, "head: invalid number\n");
-          return finish(home, 1L);
-        }
-        index = index + 1L;
+      mode = 0L;
+    } else if (item == "-c") {
+      if (takeNumber(args, &index, count, &bytes) == 0L) {
+        writeErr(home, "head: invalid number\n");
+        return stop(home, 1L);
       }
+      mode = 1L;
+    } else if (item == "-q") {
+      quiet = 1L;
+      verbose = 0L;
+      index = index + 1;
+    } else if (item == "-v") {
+      verbose = 1L;
+      quiet = 0L;
+      index = index + 1;
+    } else if (item == "-z") {
+      delim = 0L;
+      index = index + 1;
+    } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
+      writeErr(home, "head: invalid option\n");
+      return stop(home, 1L);
     } else {
-      ended = 1L;
+      ended = 1;
     }
   }
+  long side = obr::proc::alloc(home, 65536L * 8L);
+  if (side == 0L) {
+    writeErr(home, "head: out of memory\n");
+    return stop(home, 1L);
+  }
   long failed = 0L;
-  long outAt = 0L;
   if (index >= count) {
-    long status = pour(home, 0L, lines, &outAt);
+    long status = 0L;
+    if (mode == 1L) {
+      status = pourBytes(home, side, 0L, bytes);
+    } else {
+      status = pourLines(home, side, 0L, lines, delim);
+    }
     if (status == 2L) {
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     if (status != 0L) {
       failed = 1L;
     }
+    if (failed != 0L) {
+      return stop(home, 1L);
+    }
+    return stop(home, 0L);
   }
-  long files = count - index;
-  long begin = index;
+  int files = count - index;
+  int begin = index;
+  long headers = 0L;
+  if (quiet == 0L && (verbose == 1L || files >= 2)) {
+    headers = 1L;
+  }
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (files >= 2L) {
+    string path = args[index];
+    if (headers == 1L) {
       long lead = 0L;
       if (index > begin) {
         lead = 1L;
       }
-      if (title(home, &outAt, at, len, lead) != 0L) {
-        return finish(home, 1L);
+      if (title(home, side, path, lead) != 0L) {
+        return stop(home, 1L);
       }
     }
     long status = 0L;
-    if (len == 1L && u8(at) == 45L) {
-      status = pour(home, 0L, lines, &outAt);
+    if (path == "-") {
+      if (mode == 1L) {
+        status = pourBytes(home, side, 0L, bytes);
+      } else {
+        status = pourLines(home, side, 0L, lines, delim);
+      }
     } else {
-      status = pourFile(home, at, len, lines, &outAt);
+      status = pourFile(home, side, path, mode, lines, bytes, delim);
     }
     if (status == 2L) {
-      return finish(home, 1L);
+      return stop(home, 1L);
     }
     if (status != 0L) {
       failed = 1L;
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (failed != 0L) {
-    return finish(home, 1L);
+    return stop(home, 1L);
   }
-  return finish(home, 0L);
+  return stop(home, 0L);
 }

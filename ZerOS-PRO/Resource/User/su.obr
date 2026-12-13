@@ -199,7 +199,7 @@ deRfun main(): int {
     obr::sys::exit(1L);
   }
   obr::sys::close(slave);
-  putPath(path, "/os/sh.p2a");
+  putPath(path, "/os/sh");
   long child = obr::sys::spawnAt(home, path, 0L, 1L, 4L);
   if (child < 0L) {
     obr::sys::puts(2L, home, "su: shell spawn failed\n");

@@ -1,9 +1,9 @@
 /* 核对文本、进制、散列、随机数和 JSON。全部通过时 main 返回 73。 */
-import obr.base;
-import obr.hash;
-import obr.json;
-import obr.rand;
-import obr.text;
+import obr.text.base;
+import obr.text.hash;
+import obr.text.json;
+import obr.sys.rand;
+import obr.text.text;
 
 deRfun main(): int {
   if (obr::text::same("ab", "ab") != 1L) {

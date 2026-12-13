@@ -1,215 +1,269 @@
-/* POSIX.1-2017 chgrp（utilities/chgrp.html）。形式是 chgrp [-hR] group file...
-   以及 chgrp [-hR] [-H | -L | -P] group file... -- 结束选项。
-   没有组名数据库；group 只接受十进制非负整数，允许前导 0。
-   -h 接受且不改变结果，本系统没有符号链接。
-   -R 可以写多次。-H、-L、-P 互斥，同一行里后写的生效；
-   没有符号链接时三者都不改变目录怎么走，仍按 -R 列目录。
-   先 stat 读出属主 uid（slot 320），再 obr::proc::chown(home, uid, gid) 只改组。
-   -R 时种类 2、4、6 是目录，再 readdir；层数、去环与 chown 相同。
-   没有 group 或没有文件：chgrp: missing operand，退出 1。
-   group 非法：chgrp: invalid group，退出 1，后面的文件不处理。
-   某项失败继续后面的文件，最终退出 1。诊断写描述符 2。结束用服务 28。 */
+/* POSIX chgrp。形式是 chgrp [-R] [-H|-L|-P] [-v] [-c] [-f] [--from uid:gid] [--reference file] [--] group file...
+   main 收 array[string]。下标 0 是程序名。一项一个参数，短旗标不粘成一串，不认等号取值。
+   值是下一项。单独一项 -- 之后都是操作数。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 chgrp: invalid option，然后 obr::exit::once(1)。
+   补上的旗标：-v 每改一个就写一行，-c 只在组号真的变了才写，-f 不写诊断。
+   --reference 的下一项是路径，组号取这次 stat 槽 384。--from 的下一项是十进制 uid:gid，空的一侧不限制。
+   做不到，不假装：没有符号链接。-H、-L、-P 收下，不改变目录怎么走。
+   POSIX 的 -h 是不跟随链接，这里 -h 是帮助。没有用户名和组名数据库，组号只认十进制。
+   obr.stat.stgid 和 obr.stat.acct 读到的字是 0，不是这次 chown 的号，所以不用它们。
+   obr.fs.own、obr.fs.dir、obr.fs.item 把路径收成 256 个八位组的 C 字符串，
+   这条命令的路径可以到 8192，所以改组、列目录仍走 obr.proc.proc。
+   没有 group 或没有文件，而且也没有 --reference：chgrp: missing operand，退出 1。
+   group 非法：chgrp: invalid group，退出 1。某一项失败继续后面的文件，最终退出 1。
+   标准输出用 obr.sys.print 的 text。诊断写描述符 2。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.fs.fd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.os;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+struct ChgrpOpt {
+  long gid;
+  long recursive;
+  long verbose;
+  long changes;
+  long quiet;
+  long fromOn;
+  long fromHasUid;
+  long fromUid;
+  long fromHasGid;
+  long fromGid;
+  long symPick;
 }
 
-deRfun writeSpan(long home, long fd, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, fd, 0L, chunk);
-    offset = offset + chunk;
+deRfun show(string text): void {
+  long home = obr::proc::home();
+  obr::print::text(home, text);
+  obr::print::flush(home);
+}
+
+deRfun complain(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
+deRfun stop(long code): int {
+  obr::exit::once(code);
+  return 0;
 }
 
-deRfun writeNote(long home, string prefix, long addr, long count, string suffix): void {
-  writeErr(home, prefix);
-  if (count > 0L) {
-    writeSpan(home, 2L, addr, count);
+deRfun takeAt(array[string] args, long index): string {
+  long n = length(args);
+  if (index < 0L || index >= n) {
+    return "";
   }
-  writeErr(home, suffix);
+  return args[index];
 }
 
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
-  if (leftLen != rightLen) {
+deRfun isOpt(string item): long {
+  int n = length(item);
+  if (n < 2) {
     return 0L;
   }
-  long index = 0L;
-  while (index < leftLen) {
-    if (u8(left + index * 8L) != u8(right + index * 8L)) {
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-deRfun isDot(long addr, long count): long {
-  if (count == 1L && u8(addr) == 46L) {
-    return 1L;
-  }
-  if (count == 2L && u8(addr) == 46L && u8(addr + 8L) == 46L) {
+  long bit = item[0];
+  if (bit == 45L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun isDir(long kind): long {
+deRfun note(long quiet, string prefix, string path, string suffix): void {
+  if (quiet != 0L) {
+    return;
+  }
+  complain(prefix);
+  complain(path);
+  complain(suffix);
+}
+
+deRfun decimalLimit(): long {
+  long thousand = 1000L;
+  long million = thousand * thousand;
+  long billion = million * thousand;
+  return 922337203L * billion + 685477580L;
+}
+
+deRfun onlyDigits(string text): long {
+  int n = length(text);
+  if (n < 1) {
+    return -1L;
+  }
+  long limit = decimalLimit();
+  long value = 0L;
+  int index = 0;
+  while (index < n) {
+    long bit = text[index];
+    if (bit < 48L || bit > 57L) {
+      return -1L;
+    }
+    long digit = bit - 48L;
+    if (value > limit || (value == limit && digit > 7L)) {
+      return -1L;
+    }
+    value = value * 10L + digit;
+    index = index + 1;
+  }
+  return value;
+}
+
+deRfun parseFrom(string spec, long* hasUid, long* uid, long* hasGid, long* gid): long {
+  *hasUid = 0L;
+  *uid = 0L;
+  *hasGid = 0L;
+  *gid = 0L;
+  int n = length(spec);
+  int colon = -1;
+  int index = 0;
+  while (index < n) {
+    long bit = spec[index];
+    if (bit == 58L) {
+      colon = index;
+      break;
+    }
+    index = index + 1;
+  }
+  if (colon < 0) {
+    long value = onlyDigits(spec);
+    if (value < 0L) {
+      return 1L;
+    }
+    *hasUid = 1L;
+    *uid = value;
+    return 0L;
+  }
+  if (colon > 0) {
+    long value = onlyDigits(spec.sub(0, colon));
+    if (value < 0L) {
+      return 1L;
+    }
+    *hasUid = 1L;
+    *uid = value;
+  }
+  int groupLen = n - colon - 1;
+  if (groupLen < 1) {
+    return 0L;
+  }
+  long group = onlyDigits(spec.sub(colon + 1, groupLen));
+  if (group < 0L) {
+    return 2L;
+  }
+  *hasGid = 1L;
+  *gid = group;
+  return 0L;
+}
+
+deRfun dirKind(long kind): long {
   if (kind == 2L || kind == 4L || kind == 6L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun spanStep(long count): long {
-  long step = 64L + count * 8L;
-  long rem = step % 64L;
-  if (rem != 0L) {
-    step = step + (64L - rem);
-  }
-  return step;
-}
-
-deRfun seen(long base, long addr, long count): long {
-  long total = memory::load64(base);
-  long cursor = 128L;
+deRfun saw(list[string] seen, string path): long {
+  long n = length(seen);
   long index = 0L;
-  while (index < total) {
-    long len = memory::load64(base + cursor);
-    if (sameSpan(base + cursor + 64L, len, addr, count) == 1L) {
+  while (index < n) {
+    if (seen[index] == path) {
       return 1L;
     }
-    cursor = cursor + spanStep(len);
     index = index + 1L;
   }
   return 0L;
 }
 
-deRfun remember(long base, long cap, long addr, long count): long {
-  long next = memory::load64(base + 64L);
-  long step = spanStep(count);
-  if (next < 128L || next + step > cap) {
+deRfun joinChild(string parent, string name): string {
+  if (length(name) < 1) {
+    return "";
+  }
+  int n = length(parent);
+  string child = parent + "/" + name;
+  if (n > 0) {
+    long bit = parent[n - 1];
+    if (bit == 47L) {
+      child = parent + name;
+    }
+  }
+  long octets = obr::text::span(child);
+  if (octets < 0L || octets > 8192L) {
+    return "";
+  }
+  return child;
+}
+
+deRfun loadIds(string path, long* kind, long* uid, long* gid): long {
+  long home = obr::proc::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
     return 1L;
   }
-  memory::store64(count, base + next);
-  obr::oct::copy(addr, base + next + 64L, count);
-  memory::store64(next + step, base + 64L);
-  memory::store64(memory::load64(base) + 1L, base);
-  return 0L;
-}
-
-deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest): long {
-  long slash = 1L;
-  if (parentLen > 0L && u8(parent + (parentLen - 1L) * 8L) == 47L) {
-    slash = 0L;
-  }
-  long total = parentLen + slash + nameLen;
-  if (nameLen < 1L || total > 8192L) {
-    return -1L;
-  }
-  obr::oct::copy(parent, dest, parentLen);
-  if (slash == 1L) {
-    memory::storeOctet(47L, dest + parentLen * 8L);
-  }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
-  return total;
-}
-
-deRfun readDecimal(long addr, long count): long {
-  if (count < 1L) {
-    return -1L;
-  }
-  long value = 0L;
-  long index = 0L;
-  while (index < count) {
-    long bit = u8(addr + index * 8L);
-    if (bit < 48L || bit > 57L) {
-      return -1L;
-    }
-    long digit = bit - 48L;
-    if (value > 922337203685477580L || (value == 922337203685477580L && digit > 7L)) {
-      return -1L;
-    }
-    value = value * 10L + digit;
-    index = index + 1L;
-  }
-  return value;
-}
-
-deRfun walk(long home, long work, long addr, long len, long depth): long {
-  if (depth > 32L) {
-    writeNote(home, "chgrp: too deep: ", addr, len, "\n");
-    return 1L;
-  }
-  plant(home, addr, len);
   if (obr::proc::stat(home) != 0L) {
-    writeNote(home, "chgrp: ", addr, len, ": cannot access\n");
     return 1L;
   }
-  long kind = obr::proc::slot(home, 128L);
-  long uid = obr::proc::slot(home, 320L);
-  long gid = memory::load64(work + 128L);
-  plant(home, addr, len);
+  *kind = obr::proc::slot(home, 128L);
+  *uid = obr::proc::slot(home, 320L);
+  *gid = obr::proc::slot(home, 384L);
+  return 0L;
+}
+
+deRfun walkPath(ChgrpOpt opt, list[string] seen, string path, long depth): long {
+  if (depth > 32L) {
+    note(opt.quiet, "chgrp: too deep: ", path, "\n");
+    return 1L;
+  }
+  long kind = 0L;
+  long uid = 0L;
+  long gidNow = 0L;
+  if (loadIds(path, &kind, &uid, &gidNow) != 0L) {
+    note(opt.quiet, "chgrp: ", path, ": cannot access\n");
+    return 1L;
+  }
   long failed = 0L;
-  if (obr::proc::chown(home, uid, gid) != 0L) {
-    writeNote(home, "chgrp: ", addr, len, ": cannot change group\n");
-    failed = 1L;
+  long match = 1L;
+  if (opt.fromOn == 1L) {
+    if (opt.fromHasUid == 1L && uid != opt.fromUid) {
+      match = 0L;
+    }
+    if (opt.fromHasGid == 1L && gidNow != opt.fromGid) {
+      match = 0L;
+    }
   }
-  if (memory::load64(work) != 1L || isDir(kind) != 1L) {
+  if (match == 1L) {
+    long home = obr::proc::home();
+    if (obr::text::put(obr::proc::path(home), path) != 0L || obr::proc::chown(home, uid, opt.gid) != 0L) {
+      note(opt.quiet, "chgrp: ", path, ": cannot change group\n");
+      failed = 1L;
+    } else if (opt.verbose == 1L || (opt.changes == 1L && gidNow != opt.gid)) {
+      show("chgrp: group of " + path + " changed to " + obr::num::text(opt.gid) + "\n");
+    }
+  }
+  if (opt.recursive != 1L || dirKind(kind) != 1L) {
     return failed;
   }
-  long visited = memory::load64(work + 448L);
-  if (seen(visited, addr, len) == 1L) {
+  if (saw(seen, path) == 1L) {
     return failed;
   }
-  if (remember(visited, memory::load64(work + 512L), addr, len) != 0L) {
-    writeErr(home, "chgrp: out of memory\n");
-    return 1L;
-  }
-  long names = memory::load64(work + 384L);
-  long slots = memory::load64(work + 320L);
+  seen.push(path);
+  long home = obr::proc::home();
   long index = 0L;
   long more = 1L;
   while (more == 1L) {
-    plant(home, addr, len);
+    if (obr::text::put(obr::proc::path(home), path) != 0L) {
+      note(opt.quiet, "chgrp: ", path, ": cannot read\n");
+      return 1L;
+    }
     long listed = obr::proc::readdir(home, index, 512L);
     if (listed == 2L) {
       more = 0L;
     } else if (listed != 0L) {
-      writeNote(home, "chgrp: ", addr, len, ": cannot read\n");
+      note(opt.quiet, "chgrp: ", path, ": cannot read\n");
       failed = 1L;
       more = 0L;
     } else {
@@ -217,24 +271,28 @@ deRfun walk(long home, long work, long addr, long len, long depth): long {
       if (nameLen == 0L) {
         more = 0L;
       } else if (nameLen < 0L || nameLen > 512L) {
-        writeNote(home, "chgrp: ", addr, len, ": cannot read\n");
+        note(opt.quiet, "chgrp: ", path, ": cannot read\n");
         failed = 1L;
         more = 0L;
       } else {
-        obr::oct::copy(obr::proc::bytes(home), names, nameLen);
+        long ok = 0L;
+        string name = obr::text::decode(obr::proc::bytes(home), nameLen, &ok);
         index = index + 1L;
-        if (isDot(names, nameLen) == 0L) {
+        if (ok == 0L) {
+          note(opt.quiet, "chgrp: ", path, ": cannot read\n");
+          failed = 1L;
+          more = 0L;
+        } else if (name != "." && name != "..") {
           if (depth >= 32L) {
-            writeNote(home, "chgrp: too deep: ", addr, len, "\n");
+            note(opt.quiet, "chgrp: too deep: ", path, "\n");
             failed = 1L;
             more = 0L;
           } else {
-            long child = slots + depth * 65536L;
-            long childLen = joinPath(addr, len, names, nameLen, child);
-            if (childLen < 0L) {
-              writeNote(home, "chgrp: ", addr, len, ": path too long\n");
+            string child = joinChild(path, name);
+            if (child == "") {
+              note(opt.quiet, "chgrp: ", path, ": path too long\n");
               failed = 1L;
-            } else if (walk(home, work, child, childLen, depth + 1L) != 0L) {
+            } else if (walkPath(opt, seen, child, depth + 1L) != 0L) {
               failed = 1L;
             }
           }
@@ -245,100 +303,131 @@ deRfun walk(long home, long work, long addr, long len, long depth): long {
   return failed;
 }
 
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
-  long home = obr::proc::home();
+deRfun main(array[string] args): int {
   long recursive = 0L;
-  long symOpt = 80L;
+  long verbose = 0L;
+  long changes = 0L;
+  long quiet = 0L;
+  long symPick = 80L;
+  long hasRef = 0L;
+  string refPath = "";
+  long fromOn = 0L;
+  long fromHasUid = 0L;
+  long fromUid = 0L;
+  long fromHasGid = 0L;
+  long fromGid = 0L;
   long index = 1L;
-  long count = argc(home);
+  long count = length(args);
   long ended = 0L;
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
-      ended = 1L;
-    } else if (len == 2L && u8(at + 8L) == 45L) {
+    string item = takeAt(args, index);
+    if (item == "--") {
       index = index + 1L;
       ended = 1L;
-    } else if (len == 1L) {
-      ended = 1L;
+    } else if (item == "-h" || item == "--help") {
+      show("usage: chgrp [-h|--help] [-R] [-H|-L|-P] [-v] [-c] [-f] [--from uid:gid] [--] group file...\n");
+      show("usage: chgrp [-h|--help] [-R] [-H|-L|-P] [-v] [-c] [-f] [--from uid:gid] [--reference file] [--] file...\n");
+      return stop(0L);
+    } else if (item == "-R") {
+      recursive = 1L;
+      index = index + 1L;
+    } else if (item == "-H") {
+      symPick = 72L;
+      index = index + 1L;
+    } else if (item == "-L") {
+      symPick = 76L;
+      index = index + 1L;
+    } else if (item == "-P") {
+      symPick = 80L;
+      index = index + 1L;
+    } else if (item == "-v") {
+      verbose = 1L;
+      index = index + 1L;
+    } else if (item == "-c") {
+      changes = 1L;
+      index = index + 1L;
+    } else if (item == "-f") {
+      quiet = 1L;
+      index = index + 1L;
+    } else if (item == "--reference") {
+      index = index + 1L;
+      if (index >= count) {
+        complain("chgrp: missing operand\n");
+        return stop(1L);
+      }
+      refPath = takeAt(args, index);
+      hasRef = 1L;
+      index = index + 1L;
+    } else if (item == "--from") {
+      index = index + 1L;
+      if (index >= count) {
+        complain("chgrp: missing operand\n");
+        return stop(1L);
+      }
+      long parsed = parseFrom(takeAt(args, index), &fromHasUid, &fromUid, &fromHasGid, &fromGid);
+      if (parsed == 1L) {
+        complain("chgrp: invalid user\n");
+        return stop(1L);
+      }
+      if (parsed == 2L) {
+        complain("chgrp: invalid group\n");
+        return stop(1L);
+      }
+      fromOn = 1L;
+      index = index + 1L;
+    } else if (isOpt(item) == 1L) {
+      complain("chgrp: invalid option\n");
+      return stop(1L);
     } else {
-      long cursor = 1L;
-      long accept = 1L;
-      long sawR = 0L;
-      while (cursor < len) {
-        long bit = u8(at + cursor * 8L);
-        if (bit == 82L) {
-          sawR = 1L;
-        } else if (bit == 104L) {
-        } else if (bit == 72L || bit == 76L || bit == 80L) {
-          symOpt = bit;
-        } else {
-          accept = 0L;
-        }
-        cursor = cursor + 1L;
-      }
-      if (accept == 1L) {
-        if (sawR == 1L) {
-          recursive = 1L;
-        }
-        index = index + 1L;
-      } else {
-        writeErr(home, "chgrp: invalid option\n");
-        return finish(home, 1L);
-      }
+      ended = 1L;
+    }
+  }
+  long gid = 0L;
+  if (hasRef == 1L) {
+    long kind = 0L;
+    long uid = 0L;
+    if (loadIds(refPath, &kind, &uid, &gid) != 0L) {
+      note(0L, "chgrp: ", refPath, ": cannot access\n");
+      return stop(1L);
+    }
+  } else {
+    if (index >= count) {
+      complain("chgrp: missing operand\n");
+      return stop(1L);
+    }
+    gid = onlyDigits(takeAt(args, index));
+    index = index + 1L;
+    if (gid < 0L) {
+      complain("chgrp: invalid group\n");
+      return stop(1L);
     }
   }
   if (index >= count) {
-    writeErr(home, "chgrp: missing operand\n");
-    return finish(home, 1L);
+    complain("chgrp: missing operand\n");
+    return stop(1L);
   }
-  long groupAt = argPtr(home, index);
-  long groupLen = argLen(home, index);
-  index = index + 1L;
-  if (index >= count) {
-    writeErr(home, "chgrp: missing operand\n");
-    return finish(home, 1L);
-  }
-  long gid = readDecimal(groupAt, groupLen);
-  if (gid < 0L) {
-    writeErr(home, "chgrp: invalid group\n");
-    return finish(home, 1L);
-  }
-  long visitBits = 128L * 65536L;
-  long slots = obr::proc::alloc(home, 32L * 65536L);
-  long names = obr::proc::alloc(home, 512L * 8L);
-  long visited = obr::proc::alloc(home, visitBits);
-  long work = obr::proc::alloc(home, 1024L);
-  if (slots == 0L || names == 0L || visited == 0L || work == 0L) {
-    writeErr(home, "chgrp: out of memory\n");
-    return finish(home, 1L);
-  }
-  memory::store64(0L, visited);
-  memory::store64(128L, visited + 64L);
-  memory::store64(recursive, work);
-  memory::store64(gid, work + 128L);
-  memory::store64(slots, work + 320L);
-  memory::store64(names, work + 384L);
-  memory::store64(visited, work + 448L);
-  memory::store64(visitBits, work + 512L);
-  memory::store64(symOpt, work + 576L);
+  ChgrpOpt opt;
+  opt.gid = gid;
+  opt.recursive = recursive;
+  opt.verbose = verbose;
+  opt.changes = changes;
+  opt.quiet = quiet;
+  opt.fromOn = fromOn;
+  opt.fromHasUid = fromHasUid;
+  opt.fromUid = fromUid;
+  opt.fromHasGid = fromHasGid;
+  opt.fromGid = fromGid;
+  opt.symPick = symPick;
+  list[string] seen = new list[string]();
   long failed = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (walk(home, work, at, len, 1L) != 0L) {
+    if (walkPath(opt, seen, takeAt(args, index), 1L) != 0L) {
       failed = 1L;
     }
     index = index + 1L;
   }
   if (failed != 0L) {
-    return finish(home, 1L);
+    return stop(1L);
   }
-  return finish(home, 0L);
+  return stop(0L);
 }

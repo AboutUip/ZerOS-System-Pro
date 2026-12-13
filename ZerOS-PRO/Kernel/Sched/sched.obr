@@ -1,4 +1,4 @@
-/* P2a 单核调度骨架：先冻结 Rq 位布局与静态时钟；RR/WFQ/context switch 在 P2a.2/P2b 接入。
+/* 单核调度骨架：先冻结 Rq 位布局与静态时钟；RR、WFQ 和上下文切换随后接入。
    FIFO/RR 的 950ms/1000ms 节流在 schedSchedule 里询问 rtCheck。
    只有 schedSetPolicy 把策略写成 1 或 2；字段初值仍是 0。未让出时选出的人仍是原来的 schedPick。
    到 950 并且入队成功之后，这枚线程留在队列里，直到调度钟跨过本周期的 1000 边界才可以再成为 current。 */
@@ -7,7 +7,7 @@ import cpu;
 import lock;
 import memory;
 import swaitq;
-import obr.os;
+import obr.sys.os;
 import rt;
 
 deRfun schedClockState(long mode, long value): long {
@@ -386,7 +386,7 @@ deRfun schedSleep(long ticks): long {
   return 0L;
 }
 
-/* P2b-LOCK: product waitqueue storage lives in the 32 KiB LockSharedPage.
+/* product waitqueue storage lives in the 32 KiB LockSharedPage.
    The 64-slot/8-queue state machine is in swaitq.obr; these wrappers keep the
    existing sched.obr API while removing the per-core WaitEnt arrays. */
 deRfun waitqReset(): void {
@@ -755,7 +755,7 @@ deRfun schedInit(): long {
   if (schedPick(me) != 1L || schedPick(me) != 2L || schedPick(me) != 0L) {
     return -15L;
   }
-  /* P2b waitqueue 自检：正常唤醒、丢唤醒、timer 唤醒。 */
+  /* waitqueue 自检：正常唤醒、丢唤醒、timer 唤醒。 */
   waitqReset();
   long seq = waitqSeq(0L);
   if (waitqWait(0L, 5L, seq) != 0L || waitqWaiting(0L) != 1L) {

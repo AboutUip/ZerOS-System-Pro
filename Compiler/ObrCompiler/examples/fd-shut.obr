@@ -7,19 +7,19 @@
    shut(2) 交回 -1。必须是 Denied，号码 -1。描述符 2 保持开着。
    这里的 -1 是替身选的另一个负数，不是内核里描述符 2 不能关。
    描述符原样送进调用，包括 0 和负数。调用前不拒绝。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/fd-shut.obr examples/fd-shut-host.obr lib/obr.fd.obr
+   obrc examples/fd-shut.obr examples/fd-shut-host.obr lib/obr/fs/fd.obr
         -I ../../ZerOS-PRO/Resource/User
    和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/fd-shut.obr lib/obr.fd.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   obrc examples/fd-shut.obr lib/obr/fs/fd.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.fd;
+import obr.fs.fd;
 
 deRfun main(): int {
   try {

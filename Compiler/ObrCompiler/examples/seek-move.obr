@@ -9,20 +9,20 @@
    move(2, 5, 0) 替身交回 -29。收成 Stream，号码 63。
    move(3, 5, 0) 替身交回 -9。收成 Denied，号码 -1。
    拒绝的那一次如果改了已经记下的位置，替身会让这里失败。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/seek-move.obr examples/seek-move-host.obr lib/obr.seek.obr
+   obrc examples/seek-move.obr examples/seek-move-host.obr lib/obr/fs/seek.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
-   和真实 obr.sys、obr.proc 一起编，只检查能编过，不启动机器：
-   obrc examples/seek-move.obr lib/obr.seek.obr lib/obr.proc.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   和真实 obr.sys、obr.proc.proc 一起编，只检查能编过，不启动机器：
+   obrc examples/seek-move.obr lib/obr/fs/seek.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.seek;
+import obr.fs.seek;
 
 deRfun main(): int {
   try {

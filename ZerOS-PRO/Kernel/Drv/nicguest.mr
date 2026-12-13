@@ -1,0 +1,3 @@
+/* 客程序网卡服务的入口。只把 41 到 45 交给 niccore。
+   不解析帧，不改控制台、路径或调度。 */
+deRfun nicGuest(long core, long service): long;

@@ -1,370 +1,317 @@
-/* POSIX.1-2017 tsort（utilities/tsort.html）。形式是 tsort [file]。
-   从标准输入或至多一个文件读成对的前趣关系：每行两个词，空白分开。
-   空行跳过。只有一词的行忽略。输出一个全序，使每个对里第一个词都在第二个词前面。
-   有环写 tsort: cycle in data 到描述符 2，退出 1。
-   没有输入或打不开文件 tsort: 原因，退出 1。
-   词和边数各不超过 512，超出 tsort: input too large，退出 1。
-   单行不含换行超过 512 写 tsort: line too long，退出 1。
-   每个词占三个字：起点、长度、入度。堆只够放下这些表。 */
+/* POSIX tsort。形式是 tsort [file]。没有文件就读标准输入。至多一个操作数。
+   多出来写 tsort: too many arguments，退出 1。
+   每一行两个词，空白分开。空行跳过。只有一个词的行忽略。再多的词不看。
+   输出一个全序，使每个对里第一个词都在第二个词前面。
+   有环写 tsort: cycle in data，退出 1。
+   打不开文件写 tsort: 路径: No such file or directory，退出 1。
+   词和边各不超过 512，超出写 tsort: input too large，退出 1。
+   一行不含换行超过 512 个八位组写 tsort: line too long，退出 1。
+   旗标一项一个词。不把短旗标粘成 -abc，不认 --name=value。
+   下标 0 是程序名。单独一项 -- 之后都是操作数。单独一个 - 是名为 - 的文件。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 tsort: invalid option，退出 1。
+   还缺、库做不到：--version。obr.fs、obr.text、obr.proc、obr.env、obr.stat
+   都没有这条命令的版本字符串。不是合法 UTF-8 的输入，obr.fs.file 和 obr.fs.fd
+   收不成字符串，这里当成读错误，不假装按八位组排了序。
+   obr.fs.file 里的 move 这条 obrc 编不成，所以按路径打开后用 obr.fs.fd 读。
+   obr.env.args 的清单写了 ../text/num.obr，obrc 报「清单路径不能包含 ..」，
+   所以这里不 import 它。取词仍按它的规则。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.fs.fd;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun nodeMax(): long {
-  return 512L;
-}
-
-deRfun edgeMax(): long {
-  return 512L;
-}
-
-deRfun lineMax(): long {
-  return 512L;
-}
-
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun stop(long code): int {
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun die(long home, string text): void {
-  writeErr(home, text);
-  obr::proc::exit(home, 1L);
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == 0L) {
+      return;
+    }
+  }
 }
 
-deRfun isSpace(long bit): long {
-  if (bit == 32L || bit == 9L) {
+deRfun help(): int {
+  long home = obr::proc::home();
+  if (obr::print::text(home, "usage: tsort [-h] [--help] [--] [file]\n") != 0L) {
+    err("tsort: write error\n");
+    return stop(1L);
+  }
+  if (obr::print::flush(home) != 0L) {
+    err("tsort: write error\n");
+    return stop(1L);
+  }
+  return stop(0L);
+}
+
+deRfun die(long home, string text): void {
+  obr::print::flush(home);
+  err(text);
+  obr::exit::once(1L);
+}
+
+/* 字符串 sub 会发出这条 obrc 编不了的四操作数 move，所以按标量重抄。 */
+deRfun trimCr(string line): string {
+  int n = length(line);
+  if (n < 1 || (long)line[n - 1] != 13L) {
+    return line;
+  }
+  string out = "";
+  int index = 0;
+  while (index + 1 < n) {
+    out = out + line[index];
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun ensure(long home, map[string, long] ids, list[string] names, array[long] indeg, long* body, string word): long {
+  if (ids.has(word)) {
+    return ids.get(word);
+  }
+  if ((long)length(names) >= 512L) {
+    die(home, "tsort: input too large\n");
+    return 0L;
+  }
+  long width = obr::text::span(word);
+  if (width < 0L || *body + width > 262144L) {
+    die(home, "tsort: input too large\n");
+    return 0L;
+  }
+  long id = (long)length(names);
+  ids.put(word, id);
+  names.push(word);
+  indeg[(int)id] = 0L;
+  *body = *body + width;
+  return id;
+}
+
+deRfun link(long home, array[long] indeg, array[long] fromId, array[long] toId, long* edges, long from, long to): void {
+  if (*edges >= 512L) {
+    die(home, "tsort: input too large\n");
+    return;
+  }
+  int slot = (int)*edges;
+  fromId[slot] = from;
+  toId[slot] = to;
+  indeg[(int)to] = indeg[(int)to] + 1L;
+  *edges = *edges + 1L;
+}
+
+deRfun blank(long unit): long {
+  if (unit == 32L || unit == 9L || unit == 10L || unit == 13L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun nodeStride(): long {
-  return 192L;
-}
-
-deRfun edgeStride(): long {
-  return 128L;
-}
-
-deRfun nodeOff(long nodes, long id): long {
-  return memory::load64(nodes + id * nodeStride());
-}
-
-deRfun nodeLen(long nodes, long id): long {
-  return memory::load64(nodes + id * nodeStride() + 64L);
-}
-
-deRfun nodeIn(long nodes, long id): long {
-  return memory::load64(nodes + id * nodeStride() + 64L * 2L);
-}
-
-deRfun setNodeIn(long nodes, long id, long value): void {
-  memory::store64(value, nodes + id * nodeStride() + 64L * 2L);
-}
-
-deRfun findNode(long nodes, long nodeCount, long addr, long len): long {
-  long index = 0L;
-  while (index < nodeCount) {
-    long off = nodeOff(nodes, index);
-    long nlen = nodeLen(nodes, index);
-    if (nlen == len) {
-      long same = 1L;
-      long cursor = 0L;
-      while (same == 1L && cursor < len) {
-        if (u8(addr + cursor * 8L) != u8(off + cursor * 8L)) {
-          same = 0L;
-        }
-        cursor = cursor + 1L;
-      }
-      if (same == 1L) {
-        return index;
-      }
-    }
-    index = index + 1L;
+/* obr.text.words 用 sub 切开，sub 的 move 编不成，所以在这里按空白取词。 */
+deRfun wordAt(string line, long* from): string {
+  int n = length(line);
+  int index = (int)*from;
+  while (index < n && blank((long)line[index]) == 1L) {
+    index = index + 1;
   }
-  return -1L;
+  string word = "";
+  while (index < n && blank((long)line[index]) == 0L) {
+    word = word + line[index];
+    index = index + 1;
+  }
+  *from = (long)index;
+  return word;
 }
 
-deRfun addNode(long home, long nodes, long* nodeCount, long body, long* bodyLen, long addr, long len): long {
-  long found = findNode(nodes, *nodeCount, addr, len);
-  if (found >= 0L) {
-    return found;
-  }
-  if (*nodeCount >= nodeMax()) {
-    die(home, "tsort: input too large\n");
-    return 0L;
-  }
-  if (*bodyLen + len > lineMax() * nodeMax()) {
-    die(home, "tsort: input too large\n");
-    return 0L;
-  }
-  long id = *nodeCount;
-  memory::store64(body + *bodyLen * 8L, nodes + id * nodeStride());
-  memory::store64(len, nodes + id * nodeStride() + 64L);
-  memory::store64(0L, nodes + id * nodeStride() + 64L * 2L);
-  obr::oct::copy(addr, body + *bodyLen * 8L, len);
-  *bodyLen = *bodyLen + len;
-  *nodeCount = *nodeCount + 1L;
-  return id;
-}
-
-deRfun addEdge(long home, long nodes, long edges, long* edgeCount, long from, long to): void {
-  if (*edgeCount >= edgeMax()) {
-    die(home, "tsort: input too large\n");
+deRfun accept(long home, map[string, long] ids, list[string] names, array[long] indeg, array[long] fromId, array[long] toId, long* body, long* edges, string line): void {
+  line = trimCr(line);
+  long width = obr::text::span(line);
+  if (width < 0L || width > 512L) {
+    die(home, "tsort: line too long\n");
     return;
   }
-  memory::store64(from, edges + *edgeCount * edgeStride());
-  memory::store64(to, edges + *edgeCount * edgeStride() + 64L);
-  *edgeCount = *edgeCount + 1L;
-  setNodeIn(nodes, to, nodeIn(nodes, to) + 1L);
+  long at = 0L;
+  string first = wordAt(line, &at);
+  string second = wordAt(line, &at);
+  if (first == "" || second == "") {
+    return;
+  }
+  long from = ensure(home, ids, names, indeg, body, first);
+  long to = ensure(home, ids, names, indeg, body, second);
+  link(home, indeg, fromId, toId, edges, from, to);
 }
 
-deRfun emitLine(long home, long* outAt, long addr, long len): void {
-  long pending = len + 1L;
-  long offset = 0L;
-  while (offset < len) {
-    long chunk = len - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    if (obr::proc::write(home, 1L, *outAt, chunk) != 0L) {
-      die(home, "tsort: write error\n");
-      return;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      die(home, "tsort: write error\n");
-      return;
-    }
-    *outAt = *outAt + wrote;
-    offset = offset + chunk;
-  }
-  memory::storeOctet(10L, obr::proc::bytes(home));
-  if (obr::proc::write(home, 1L, *outAt, 1L) != 0L) {
-    die(home, "tsort: write error\n");
-    return;
-  }
-  *outAt = *outAt + 1L;
-}
-
-deRfun parseLine(long home, long nodes, long* nodeCount, long body, long* bodyLen, long edges, long* edgeCount, long line, long lineLen): void {
-  if (lineLen == 0L) {
-    return;
-  }
-  long cursor = 0L;
-  while (cursor < lineLen && isSpace(u8(line + cursor * 8L)) == 1L) {
-    cursor = cursor + 1L;
-  }
-  if (cursor >= lineLen) {
-    return;
-  }
-  long w1Start = cursor;
-  while (cursor < lineLen && isSpace(u8(line + cursor * 8L)) == 0L) {
-    cursor = cursor + 1L;
-  }
-  long w1Len = cursor - w1Start;
-  while (cursor < lineLen && isSpace(u8(line + cursor * 8L)) == 1L) {
-    cursor = cursor + 1L;
-  }
-  if (cursor >= lineLen) {
-    return;
-  }
-  long w2Start = cursor;
-  while (cursor < lineLen && isSpace(u8(line + cursor * 8L)) == 0L) {
-    cursor = cursor + 1L;
-  }
-  long w2Len = cursor - w2Start;
-  long id1 = addNode(home, nodes, nodeCount, body, bodyLen, line + w1Start * 8L, w1Len);
-  long id2 = addNode(home, nodes, nodeCount, body, bodyLen, line + w2Start * 8L, w2Len);
-  addEdge(home, nodes, edges, edgeCount, id1, id2);
-}
-
-deRfun feed(long home, long fd, long nodes, long* nodeCount, long body, long* bodyLen, long edges, long* edgeCount): void {
-  long hold = obr::proc::alloc(home, lineMax() * 8L);
-  long holdLen = 0L;
-  long offset = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
-      die(home, "tsort: read error\n");
-      return;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      die(home, "tsort: read error\n");
-      return;
-    }
-    if (n == 0L) {
-      reading = 0L;
+deRfun take(long home, string pending, long ended, map[string, long] ids, list[string] names, array[long] indeg, array[long] fromId, array[long] toId, long* body, long* edges): string {
+  string line = "";
+  int index = 0;
+  int n = length(pending);
+  while (index < n) {
+    if ((long)pending[index] == 10L) {
+      accept(home, ids, names, indeg, fromId, toId, body, edges, line);
+      line = "";
     } else {
-      if (n > 4096L) {
-        n = 4096L;
-      }
-      long index = 0L;
-      while (index < n) {
-        long bit = u8(obr::proc::bytes(home) + index * 8L);
-        if (bit == 10L) {
-          parseLine(home, nodes, nodeCount, body, bodyLen, edges, edgeCount, hold, holdLen);
-          holdLen = 0L;
-        } else {
-          if (holdLen >= lineMax()) {
-            die(home, "tsort: line too long\n");
-            return;
-          }
-          memory::storeOctet(bit, hold + holdLen * 8L);
-          holdLen = holdLen + 1L;
-        }
-        index = index + 1L;
-      }
-      offset = offset + n;
+      line = line + pending[index];
     }
+    index = index + 1;
   }
-  if (holdLen > 0L) {
-    parseLine(home, nodes, nodeCount, body, bodyLen, edges, edgeCount, hold, holdLen);
+  if (ended == 1L) {
+    if (length(line) > 0) {
+      accept(home, ids, names, indeg, fromId, toId, body, edges, line);
+    }
+    return "";
+  }
+  if (obr::text::span(line) > 512L) {
+    die(home, "tsort: line too long\n");
+    return "";
+  }
+  return line;
+}
+
+deRfun readFd(long home, long fd, map[string, long] ids, list[string] names, array[long] indeg, array[long] fromId, array[long] toId, long* body, long* edges): void {
+  string pending = "";
+  int reading = 1;
+  while (reading == 1) {
+    int got = 1;
+    string chunk = "";
+    try {
+      chunk = obr::fd::read(fd, 4096L);
+    } catch (fail bad) {
+      var[obr::fd::Status] status = (obr::fd::Status)bad.code;
+      if (status == obr::fd::Status::Again) {
+        reading = 0;
+        got = 0;
+      } else {
+        die(home, "tsort: read error\n");
+        return;
+      }
+    }
+    if (got == 1) {
+      if (chunk == "") {
+        reading = 0;
+      } else {
+        pending = pending + chunk;
+      }
+    }
+    long ended = 0L;
+    if (reading == 0) {
+      ended = 1L;
+    }
+    pending = take(home, pending, ended, ids, names, indeg, fromId, toId, body, edges);
   }
 }
 
-deRfun sortOut(long home, long nodes, long nodeCount, long edges, long edgeCount, long body): void {
-  long queue = obr::proc::alloc(home, nodeMax() * 64L);
-  long qHead = 0L;
-  long qTail = 0L;
-  long index = 0L;
-  while (index < nodeCount) {
-    if (nodeIn(nodes, index) == 0L) {
-      memory::store64(index, queue + qTail * 64L);
-      qTail = qTail + 1L;
-    }
-    index = index + 1L;
+deRfun readFile(long home, string path, map[string, long] ids, list[string] names, array[long] indeg, array[long] fromId, array[long] toId, long* body, long* edges): void {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    die(home, "tsort: " + path + ": No such file or directory\n");
+    return;
   }
-  long outAt = 0L;
-  long emitted = 0L;
-  while (qHead < qTail) {
-    long id = memory::load64(queue + qHead * 64L);
-    qHead = qHead + 1L;
-    emitLine(home, &outAt, nodeOff(nodes, id), nodeLen(nodes, id));
-    emitted = emitted + 1L;
-    long edge = 0L;
-    while (edge < edgeCount) {
-      if (memory::load64(edges + edge * edgeStride()) == id) {
-        long to = memory::load64(edges + edge * edgeStride() + 64L);
-        long left = nodeIn(nodes, to) - 1L;
-        setNodeIn(nodes, to, left);
-        if (left == 0L) {
-          memory::store64(to, queue + qTail * 64L);
-          qTail = qTail + 1L;
+  if (obr::proc::open(home, 0L) != 0L) {
+    die(home, "tsort: " + path + ": No such file or directory\n");
+    return;
+  }
+  long fd = obr::proc::slot(home, 192L);
+  readFd(home, fd, ids, names, indeg, fromId, toId, body, edges);
+  if (fd != 0L) {
+    obr::proc::close(home, fd);
+  }
+}
+
+deRfun sortOut(long home, list[string] names, array[long] indeg, array[long] fromId, array[long] toId, long edges): void {
+  array[long] queue = new array[long](512);
+  int head = 0;
+  int tail = 0;
+  int index = 0;
+  int count = length(names);
+  while (index < count) {
+    if (indeg[index] == 0L) {
+      queue[tail] = (long)index;
+      tail = tail + 1;
+    }
+    index = index + 1;
+  }
+  int emitted = 0;
+  while (head < tail) {
+    long id = queue[head];
+    head = head + 1;
+    if (obr::print::text(home, names[(int)id] + "\n") != 0L) {
+      die(home, "tsort: write error\n");
+      return;
+    }
+    emitted = emitted + 1;
+    int edge = 0;
+    while ((long)edge < edges) {
+      if (fromId[edge] == id) {
+        long to = toId[edge];
+        indeg[(int)to] = indeg[(int)to] - 1L;
+        if (indeg[(int)to] == 0L) {
+          queue[tail] = to;
+          tail = tail + 1;
         }
       }
-      edge = edge + 1L;
+      edge = edge + 1;
     }
   }
-  if (emitted != nodeCount) {
+  if (emitted != count) {
     die(home, "tsort: cycle in data\n");
     return;
   }
+  if (obr::print::flush(home) != 0L) {
+    err("tsort: write error\n");
+    obr::exit::once(1L);
+  }
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int files = 0;
+  string path = "";
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      return help();
+    } else if (length(item) > 0 && (long)item[0] == 45L && item != "-") {
+      err("tsort: invalid option\n");
+      return stop(1L);
+    } else {
+      ended = 1;
+    }
+  }
+  while (index < count) {
+    string item = args[index];
+    if (files == 0) {
+      path = item;
+      files = 1;
+    } else {
+      err("tsort: too many arguments\n");
+      return stop(1L);
+    }
+    index = index + 1;
+  }
   long home = obr::proc::home();
-  long index = 1L;
-  long total = argc(home);
-  long fileAt = 0L;
-  long fileLen = 0L;
-  long hasFile = 0L;
-  if (index < total) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len >= 1L && u8(at) != 45L) {
-      fileAt = at;
-      fileLen = len;
-      hasFile = 1L;
-      index = index + 1L;
-    }
+  map[string, long] ids = new map[string, long]();
+  list[string] names = new list[string]();
+  array[long] indeg = new array[long](512);
+  array[long] fromId = new array[long](512);
+  array[long] toId = new array[long](512);
+  long body = 0L;
+  long edges = 0L;
+  if (files == 1) {
+    readFile(home, path, ids, names, indeg, fromId, toId, &body, &edges);
+  } else {
+    readFd(home, 0L, ids, names, indeg, fromId, toId, &body, &edges);
   }
-  if (index < total) {
-    die(home, "tsort: too many arguments\n");
-    return 0;
-  }
-  long fd = 0L;
-  long opened = 0L;
-  if (hasFile == 1L) {
-    if (fileLen > 8192L) {
-      writeErr(home, "tsort: ");
-      writeErrSpan(home, fileAt, fileLen);
-      writeErr(home, ": No such file or directory\n");
-      return finish(home, 1L);
-    }
-    plant(home, fileAt, fileLen);
-    if (obr::proc::open(home, 0L) != 0L) {
-      writeErr(home, "tsort: ");
-      writeErrSpan(home, fileAt, fileLen);
-      writeErr(home, ": No such file or directory\n");
-      return finish(home, 1L);
-    }
-    fd = obr::proc::slot(home, 192L);
-    opened = 1L;
-  }
-  long nodes = obr::proc::alloc(home, nodeMax() * nodeStride());
-  long edges = obr::proc::alloc(home, edgeMax() * edgeStride());
-  long body = obr::proc::alloc(home, lineMax() * nodeMax() * 8L);
-  if (nodes == 0L || edges == 0L || body == 0L) {
-    die(home, "tsort: out of memory\n");
-    return 0;
-  }
-  long nodeCount = 0L;
-  long edgeCount = 0L;
-  long bodyLen = 0L;
-  feed(home, fd, nodes, &nodeCount, body, &bodyLen, edges, &edgeCount);
-  if (opened == 1L && fd != 0L) {
-    obr::proc::close(home, fd);
-  }
-  sortOut(home, nodes, nodeCount, edges, edgeCount, body);
-  return finish(home, 0L);
+  sortOut(home, names, indeg, fromId, toId, edges);
+  return stop(0L);
 }

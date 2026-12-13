@@ -1,126 +1,212 @@
-/* POSIX.1-2017 strip（utilities/strip.html）。形式是 strip [--] file...
-   选项：无（POSIX 选项集为空；-- 结束选项仅作习惯接受）。
-   本平台口径：可剥离文件是 obrc 产出的 ZerOS 映像（ZPB1 链接映像 / ZNB1 原生映像）。
-   映像内的符号表是装载所需（导入/导出链接表），不可剥离；可剥离的「不必要信息」
-   是映像旁的对照文件 <file>.debug（源行映射）与 <file>.zap（反汇编文本）。
-   strip 删除这两个旁文件：存在则删，不存在也算成功；两者都不在时输出 nothing to
-   strip 信息到描述符 2 并退出 0（不是错误）。
-   不是 ZerOS 映像的文件写 strip: 文件: file format not recognized，退出 1；
-   打不开写 strip: 文件: No such file or directory，退出 1。多文件逐个处理，
-   任一失败最终退出 1。
-   诊断英文 ASCII，描述符 2，前缀 strip:。结束用服务 28。 */
+/* strip 删掉 ZerOS 映像旁边的 .debug 和 .zap。映像本身的符号表要留给装入，不动。
+   接受的旗标：-h --help -o --output -v --verbose -g -S -d --strip-debug。
+   -o 和 --output 的值是下一项。把这一份映像复制过去，只删副本旁边的旁文件。
+   带 -o 时只能有一个操作数。源和目标是同一条路径时不再复制，就地删旁文件。
+   -v 和 --verbose 把删掉的旁文件路径写到标准输出。
+   -g -S -d --strip-debug 就是默认这一件事：删旁文件。
+   下标 0 是程序名。一项一个参数，不把短旗标粘成一截，不认 --name=value。
+   单独一项 -- 之后都是操作数。不认识的旗标写 strip: invalid option，退出 1。
+   没有操作数写 strip: missing operand。-o 后面没有值写 strip: option requires an argument。
+   打不开写 strip: 路径: No such file or directory。不是 ZPB1 或 ZNB1 写
+   strip: 路径: file format not recognized。两个旁文件都不在时写
+   strip: 路径: nothing to strip，这一项仍算成功。任一文件失败则最终退出 1。
+   库做不到、这里不做：-p（stat 记下的修改时间字不是测到的时刻，无法按原时刻写回）、
+   -s -x -X --strip-all --discard-all --discard-locals（装入还要映像里的符号表）、
+   -R -N -K -w --only-keep-debug --strip-unneeded（没有节区和符号编辑）。
+   标准输出走 obr.sys.print 的 text。标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.proc;
-import arg;
-import binutil;
+import obr.fs.file;
+import obr.fs.item;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun readAt(long home, long fd, long off, long count, long out): long {
-  if (obr::proc::read(home, fd, off, count) != 0L) {
-    return 0L;
+deRfun err(long home, string text): void {
+  obr::print::flush(home);
+  int count = length(text);
+  int done = 0;
+  while (done < count) {
+    int chunk = count - done;
+    if (chunk > 1024) {
+      chunk = 1024;
+    }
+    string part = text.sub(done, chunk);
+    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
+    if (n > 0L) {
+      obr::proc::write(home, 2L, 0L, n);
+    }
+    done = done + chunk;
   }
-  long got = obr::proc::slot(home, 320L);
-  if (got < 0L) {
-    return 0L;
-  }
-  obr::oct::copy(obr::proc::bytes(home), out, got);
-  return got;
 }
 
-deRfun isImage(long home, long at, long len): long {
-  plant(home, at, len);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun usage(long home): void {
+  obr::print::text(home, "usage: strip [-d|-g|-S|--strip-debug] [-o outfile|--output outfile] [-v|--verbose] [-h|--help] [--] file...\n");
+}
+
+/* 打开读前 4 个八位组。ZPB1 或 ZNB1 返回 1。打不开返回 -1。对不上返回 0。 */
+deRfun isImage(long home, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return -1L;
+  }
   if (obr::proc::open(home, 0L) != 0L) {
     return -1L;
   }
   long fd = obr::proc::slot(home, 192L);
-  long head = obr::proc::alloc(home, 64L);
-  long got = readAt(home, fd, 0L, 4L, head);
+  long kind = 0L;
+  if (obr::proc::read(home, fd, 0L, 4L) == 0L) {
+    long got = obr::proc::slot(home, 320L);
+    if (got > 4L) {
+      got = 4L;
+    }
+    if (got >= 4L) {
+      long ok = 0L;
+      string magic = obr::text::decode(obr::proc::bytes(home), got, &ok);
+      if (ok == 1L && (magic == "ZPB1" || magic == "ZNB1")) {
+        kind = 1L;
+      }
+    }
+  }
   obr::proc::close(home, fd);
-  if (got < 4L) {
+  return kind;
+}
+
+/* 旁文件不在、或删不掉，都记成没删。调用方据此决定要不要写 nothing to strip。 */
+deRfun dropSide(string path): long {
+  try {
+    obr::item::remove(path);
+    return 1L;
+  } catch (fail caught) {
+    long ignored = caught.code;
+    if (ignored == ignored) {
+      return 0L;
+    }
+  }
+  return 0L;
+}
+
+deRfun startsDash(string item): long {
+  if (length(item) < 1) {
     return 0L;
   }
-  long zpb = 0L;
-  long znb = 0L;
-  if (byteAt(head) == 90L && byteAt(head + 8L) == 80L && byteAt(head + 16L) == 66L && byteAt(head + 24L) == 49L) {
-    zpb = 1L;
-  }
-  if (byteAt(head) == 90L && byteAt(head + 8L) == 78L && byteAt(head + 16L) == 66L && byteAt(head + 24L) == 49L) {
-    znb = 1L;
-  }
-  if (zpb == 1L || znb == 1L) {
+  if (item[0] == '-') {
     return 1L;
   }
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = argc(home);
-  long index = 1L;
-  long ended = 0L;
-  long operands = 0L;
-  long failed = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
-      ended = 1L;
-      index = index + 1L;
-      continue;
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int verbose = 0;
+  int haveOutput = 0;
+  string output = "";
+  while (index < count && ended == 0) {
+    string item = args[index];
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (item == "-h" || item == "--help") {
+      usage(home);
+      return stop(home, 0L);
+    } else if (item == "-v" || item == "--verbose") {
+      verbose = 1;
+      index = index + 1;
+    } else if (item == "-g" || item == "-S" || item == "-d" || item == "--strip-debug") {
+      index = index + 1;
+    } else if (item == "-o" || item == "--output") {
+      index = index + 1;
+      if (index >= count) {
+        err(home, "strip: option requires an argument\n");
+        return stop(home, 1L);
+      }
+      output = args[index];
+      haveOutput = 1;
+      index = index + 1;
+    } else if (startsDash(item) == 1L && item != "-") {
+      err(home, "strip: invalid option\n");
+      return stop(home, 1L);
+    } else {
+      ended = 1;
     }
-    if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      writeErr(home, "strip: invalid option\n");
-      return finish(home, 1L);
-    }
-    operands = operands + 1L;
-    index = index + 1L;
-    long kind = isImage(home, at, len);
+  }
+  int filesN = 0;
+  if (index < count) {
+    filesN = count - index;
+  }
+  if (filesN < 1) {
+    err(home, "strip: missing operand\n");
+    return stop(home, 1L);
+  }
+  if (haveOutput == 1 && filesN != 1) {
+    err(home, "strip: too many operands\n");
+    return stop(home, 1L);
+  }
+  int failed = 0;
+  int cursor = 0;
+  while (cursor < filesN) {
+    string path = args[index + cursor];
+    long kind = isImage(home, path);
     if (kind < 0L) {
-      writeErr(home, "strip: ");
-      writeSpan(home, 2L, 0L, at, len);
-      writeErr(home, ": No such file or directory\n");
-      failed = 1L;
-      index = index + 1L;
-      continue;
+      err(home, "strip: " + path + ": No such file or directory\n");
+      failed = 1;
+    } else if (kind == 0L) {
+      err(home, "strip: " + path + ": file format not recognized\n");
+      failed = 1;
+    } else {
+      string target = path;
+      int copied = 1;
+      if (haveOutput == 1 && output != path) {
+        target = output;
+        try {
+          obr::file::copy(path, output);
+        } catch (fail caught) {
+          long code = caught.code;
+          copied = 0;
+          failed = 1;
+          if (code == (long)obr::file::Status::Missing || code == (long)obr::file::Status::NotDirectory) {
+            err(home, "strip: " + output + ": No such file or directory\n");
+          } else {
+            err(home, "strip: " + output + ": copy failed\n");
+          }
+        }
+      }
+      if (copied == 1) {
+        string debugPath = target + ".debug";
+        string zapPath = target + ".zap";
+        long removed = 0L;
+        if (dropSide(debugPath) == 1L) {
+          removed = removed + 1L;
+          if (verbose == 1) {
+            obr::print::text(home, "strip: removed " + debugPath + "\n");
+          }
+        }
+        if (dropSide(zapPath) == 1L) {
+          removed = removed + 1L;
+          if (verbose == 1) {
+            obr::print::text(home, "strip: removed " + zapPath + "\n");
+          }
+        }
+        if (removed == 0L) {
+          err(home, "strip: " + target + ": nothing to strip\n");
+        }
+      }
     }
-    if (kind == 0L) {
-      writeErr(home, "strip: ");
-      writeSpan(home, 2L, 0L, at, len);
-      writeErr(home, ": file format not recognized\n");
-      failed = 1L;
-      index = index + 1L;
-      continue;
-    }
-    /* 旁文件：<name>.debug 与 <name>.zap。存在即删；都不存在则提示。 */
-    long name = obr::proc::alloc(home, 8192L * 8L);
-    if (name == 0L) {
-      failed = 1L;
-      index = index + 1L;
-      continue;
-    }
-    long removed = 0L;
-    obr::oct::copy(at, name, len);
-    long next = putText(name, len, ".debug");
-    plant(home, name, next);
-    if (obr::proc::unlink(home) == 0L) {
-      removed = removed + 1L;
-    }
-    obr::oct::copy(at, name, len);
-    next = putText(name, len, ".zap");
-    plant(home, name, next);
-    if (obr::proc::unlink(home) == 0L) {
-      removed = removed + 1L;
-    }
-    if (removed == 0L) {
-      writeErr(home, "strip: ");
-      writeSpan(home, 2L, 0L, at, len);
-      writeErr(home, ": nothing to strip\n");
-    }
+    cursor = cursor + 1;
   }
-  if (operands == 0L) {
-    writeErr(home, "strip: missing operand\n");
-    return finish(home, 1L);
+  if (failed != 0) {
+    return stop(home, 1L);
   }
-  return finish(home, failed);
+  return stop(home, 0L);
 }

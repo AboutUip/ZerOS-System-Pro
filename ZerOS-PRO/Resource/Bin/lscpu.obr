@@ -1,0 +1,104 @@
+/* lscpu。只打印处理器查询里已经发布的字段。
+   架构、厂商、型号是座位 1 的标识字符。逻辑处理器个数是字段 0。
+   寄存器个数是字段 1。频率是正在跑这条命令的那颗核，客程序读不到别的核。
+   没有套接字、线程拓扑这些字段，这里不补。
+   -h 和 --help 把用法写到标准输出，退出 0。
+   不认识的旗标写 lscpu: invalid option，退出 1。
+   标识是空的就不打那一行。 */
+#VERSION 2
+#DYN
+import board;
+import obr.sys.os;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.fs.fd;
+import obr.text.num;
+import obr.text.text;
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail ignored) {
+  }
+}
+
+deRfun stop(long code): int {
+  long home = obr::proc::home();
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("lscpu: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun ident(long field): string {
+  array[long] chars = new array[long](64);
+  long count = 0L;
+  long more = 1L;
+  while (more == 1L && count < 64L) {
+    long ch = query(1L, field, count);
+    if (ch < 32L || ch > 126L) {
+      more = 0L;
+    } else {
+      chars[count] = ch;
+      count = count + 1L;
+    }
+  }
+  if (count == 0L) {
+    return "";
+  }
+  return obr::text::from(chars, count);
+}
+
+deRfun show(long home, string name, string value): long {
+  if (obr::text::same(value, "") == 1L) {
+    return 0L;
+  }
+  return obr::print::text(home, name + ": " + value + "\n");
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  while (index < count) {
+    string item = args[index];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: lscpu [-h|--help]\n");
+      return stop(0L);
+    }
+    err("lscpu: invalid option\n");
+    return stop(1L);
+  }
+  long cpus = query(1L, 0L, 0L);
+  long registers = query(1L, 1L, 0L);
+  long core = obr::os::core();
+  long hz = query(1L, 6L, core);
+  if (hz < 0L) {
+    hz = 0L;
+  }
+  if (show(home, "Architecture", ident(4L)) != 0L) {
+    return stop(1L);
+  }
+  if (show(home, "Vendor", ident(3L)) != 0L) {
+    return stop(1L);
+  }
+  if (show(home, "Model name", ident(2L)) != 0L) {
+    return stop(1L);
+  }
+  if (show(home, "CPU(s)", obr::num::text(cpus)) != 0L) {
+    return stop(1L);
+  }
+  if (show(home, "Registers", obr::num::text(registers)) != 0L) {
+    return stop(1L);
+  }
+  if (show(home, "CPU", obr::num::text(core)) != 0L) {
+    return stop(1L);
+  }
+  if (show(home, "CPU MHz", obr::num::text(hz / 1000000L)) != 0L) {
+    return stop(1L);
+  }
+  return stop(0L);
+}

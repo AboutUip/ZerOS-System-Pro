@@ -1,0 +1,61 @@
+/* 先问权限口。Closed、Rejected、NotReady 按本模块的同号交回，不去读 FAULT_DOMAIN。
+   Ready 也只交回 Ready。别的数原样交回。宿主在这之后记下的权限故障，由另一次调用读域号。
+   不从这里安装页表，不发起翻译，不写寄存器，不发起失效，也不登记中断线。
+   页表仍在已经坐下的设备里。ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuperm;
+import iommudom;
+
+/* 故障寄存器是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。就绪口没返回之前不会走到这里。 */
+private deRfun iommudomAt(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+private deRfun iommudomLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommudomAt(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 上一刀返回 Closed、Rejected 或 NotReady，就交回本模块的同号。不读 FAULT_DOMAIN。
+   (2) 上一刀返回 Ready，也只交回 Ready。状态字留给调用方，域号留给下一次调用。
+   (3) 上一刀给出别的数时原样交回，仍然不读故障寄存器。 */
+deRfun iommudomReady(long baseBit, long* status): long {
+  long ready = iommupermReady(baseBit, status);
+  if (ready == (long)IommupermResult::Closed) {
+    return (long)IommudomResult::Closed;
+  }
+  if (ready == (long)IommupermResult::Rejected) {
+    return (long)IommudomResult::Rejected;
+  }
+  if (ready == (long)IommupermResult::NotReady) {
+    return (long)IommudomResult::NotReady;
+  }
+  if (ready == (long)IommupermResult::Ready) {
+    return (long)IommudomResult::Ready;
+  }
+  return ready;
+}
+
+/* (1) FAULT_STATUS 只读一次。没有 Valid 时，域字即使是 0 也还没有记录。
+   (2) FAULT_DOMAIN 只读一次。域 0 是真实的域，读到 0 也要留下。
+   (3) Valid 和 Permission 两位都在，OutOfRange 不在，并且域字是 0，才是 Recorded。
+   (4) 少一位、越界位还在、或域字不是 0，都是 Missing，不是成功，也不叫 Ok。 */
+deRfun iommudomTake(long* domain): long {
+  long word = iommudomLoad((long)IommudomReg::FaultStatus);
+  long dom = iommudomLoad((long)IommudomReg::FaultDomain);
+  *domain = dom;
+  long valid = (long)IommudomBit::Valid;
+  long range = (long)IommudomBit::OutOfRange;
+  long perm = (long)IommudomBit::Permission;
+  long need = (long)(valid | perm);
+  long seenNeed = (long)(word & need);
+  long seenRange = (long)(word & range);
+  if (seenNeed == need && seenRange == 0L && dom == 0L) {
+    return (long)IommudomResult::Recorded;
+  }
+  return (long)IommudomResult::Missing;
+}

@@ -5,7 +5,7 @@
    帧号直接取显示拍号，并挡掉单次异常的巨大读数，避免基线被拉飞。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun homeNow(): long {
   return obr::os::svc(65L);

@@ -64,7 +64,7 @@ ls /temp/test       exit 0  3146 ms
    不只是内存重叠。已回退。
 4. **命令 + 共享库一起 `-flat` 重编**：
    - 只给命令 `-flat`、共享库仍旧布局：`.zdll` 数据仍会写到 512KiB 窗口外；
-   - 命令把 `obr.print/oct/path/line/io` 静态编进来：`obr::oct::copy`
+   - 命令把 `obr.sys.print/oct/path/line/io` 静态编进来：`obr::oct::copy`
      等出现“多个完全匹配”的重载冲突；
    - 命令、共享库、session/display/sh 全部 `-flat`：开机没有提示符，
      说明现有 app/session/display 的初始化还不能直接换成 flat 数据布局。
@@ -103,7 +103,7 @@ seq 1 5 | grep 2 | wc -l  541 ms, exit 0
 
 ## 管道读端延后关闭（2026-11-17 收尾）
 
-`ls` 的输出由 `obr.print` 缓冲到退出前才 flush。原来 `runList` 在派生完两段后
+`ls` 的输出由 `obr.sys.print` 缓冲到退出前才 flush。原来 `runList` 在派生完两段后
 立刻把父任务的读端也关掉；如果第二段先退出，读端计数先到 0，`ls` 的 flush
 就吃到 EPIPE（`ls c.c | cat` 退出码 0/1 交替）。
 
@@ -131,7 +131,7 @@ seq 1 5 | grep 2 | wc -l       0      （510 ms）
    但 `ls /temp/test` 退出 1（913 ms），`ls ... 2> file` 直接挂住；
    单条命令重定向也失败，说明 flat 主程序 + 旧布局共享库的组合会让 ls 的
    print/数据路径出错。
-3. **命令把 `obr.print/oct/path/line/io` 静态编入**：编译器报
+3. **命令把 `obr.sys.print/oct/path/line/io` 静态编入**：编译器报
    `obr::oct::copy` “多个完全匹配”的重载冲突，不能直接静态链接。
 
 结论：全 flat 迁移不只是加 `-flat` 编译开关，需要 ObrCompiler/加载器给出

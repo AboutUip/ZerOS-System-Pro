@@ -1,6 +1,6 @@
 /* 居中的白方块，原点在中心。Enter 之后圆角在 48 帧里收到半边，方块变成圆。
    整段循环超过沙盒 4096 个八位组。圆角和文字见 ui-flat，变圆和原点见 ui-round。 */
-import obr.ui;
+import obr.draw.ui;
 
 deRfun main(): long {
   long box = 220L;

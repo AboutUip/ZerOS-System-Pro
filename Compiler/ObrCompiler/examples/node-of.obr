@@ -1,0 +1,101 @@
+/* 开发者读出一个路径上记下的节点字。
+   沙盒替身的当前目录保持 "/"。六次调用按这个顺序，结果必须是：
+   of("/bin/echo") 返回 3。返回 2 这一例不接受。
+   of("/") 返回 1。返回 0 这一例不接受。
+   of("") 返回 1，并且不抛出。空路径在当前目录是 "/" 时对上根。
+   of("/bin") 返回 2。
+   of("/missing") 是 Missing，号码 85。节点字没有写入。
+   of("/deny") 是 Denied，号码 -1。替身交回 -14，并且什么都不写。
+   "/deny" 是替身的选择。真实内核遇到未知路径会交回 -2。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.stat.node。六次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/node-of.obr examples/node-of-host.obr lib/obr/stat/node.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o node-of
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/node-of.obr lib/obr/stat/node.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o node-of-link */
+#VERSION 2
+import obr.stat.node;
+
+deRfun main(): int {
+  /* 第一次是 "/bin/echo"。节点是 2，记下的字是 3。2 是节点号本身，拿它当这一次的字就不接受。 */
+  try {
+    long echo = obr::node::of("/bin/echo");
+    if (echo == 2L) {
+      return 2;
+    }
+    if (echo != 3L) {
+      return 3;
+    }
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次是 "/"。根节点是 0，记下的字是 1。0 是调用成功的交回，不是这一份的字。 */
+  try {
+    long root = obr::node::of("/");
+    if (root == 0L) {
+      return 5;
+    }
+    if (root != 1L) {
+      return 6;
+    }
+  } catch (fail unexpected) {
+    return 4;
+  }
+  /* 第三次是空字符串。当前目录是 "/"，空的相对路径对上根，字是 1，并且不抛出。 */
+  try {
+    long empty = obr::node::of("");
+    if (empty != 1L) {
+      return 8;
+    }
+  } catch (fail unexpected) {
+    return 7;
+  }
+  /* 第四次是 "/bin"。节点是 1，记下的字是 2。 */
+  try {
+    long bin = obr::node::of("/bin");
+    if (bin != 2L) {
+      return 10;
+    }
+  } catch (fail unexpected) {
+    return 9;
+  }
+  /* 第五次没有这个节点。必须是 Missing，号码 85。原来的 -2 不能交出去。 */
+  try {
+    obr::node::of("/missing");
+    return 11;
+  } catch (fail absent) {
+    if (absent.code == -2L) {
+      return 12;
+    }
+    var[obr::node::Status] absentStatus = (obr::node::Status)absent.code;
+    if (absentStatus != obr::node::Status::Missing) {
+      return 13;
+    }
+  }
+  /* 第六次 "/deny"。替身交回 -14，库必须收成 Denied，号码 -1。
+     这一次的 -14 是替身选的，不是内核规定未知路径一定交回 -14。
+     原来的 -14 不能交出去，也不能收成 Missing。 */
+  try {
+    obr::node::of("/deny");
+    return 14;
+  } catch (fail denied) {
+    if (denied.code == -14L || denied.code == -2L) {
+      return 15;
+    }
+    var[obr::node::Status] deniedStatus = (obr::node::Status)denied.code;
+    if (deniedStatus != obr::node::Status::Denied) {
+      return 16;
+    }
+  }
+  return 0;
+}

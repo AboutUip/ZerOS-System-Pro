@@ -1,0 +1,43 @@
+/* 只读时钟 STATUS 的原始 32 位字。
+   先读 MAGIC，再读版本主号。窗口对不上就返回 Closed，STATUS 不读，status 不写。
+   对得上时按 ClkReg::Status 的字节偏移读一次 32 位，原样留下。0 也是读数。
+   不解释这一字里的位，不写寄存器，不武装比较器，不投递中断。
+   驱动阶段还没有做完。 */
+import clk;
+import clkstat;
+
+/* MAGIC、VERSION、STATUS 都是 MMIO。每一次读都要真实发出，不能被合并。
+   int 是 32 位。用 long 去读会变成 64 位，设备直接拒绝。
+   读出的 int 按符号扩成 long，交出去之前用 ClkHalf::Mask 留下低 32 位。
+   这个掩码就是 4294967295，不另写一个数。 */
+private deRfun clkstatLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)ClkHalf::Mask;
+}
+
+/* 字节偏移乘上相邻八位组的位距，再加到公布的窗口位址上。偏移 0 仍是窗口起点。 */
+private deRfun clkstatAt(long byteOffset): long {
+  long base = (long)ClkMmio::BarBase;
+  long step = (long)ClkMmio::Octet;
+  return clkstatLoad(base + byteOffset * step);
+}
+
+/* (1) MAGIC 不是 ZCLK 就关闭。版本和 STATUS 都不读，调用方的指针不写。
+   (2) 版本主号不是 1 也关闭。主号在高 16 位，用 ClkVersion 的移位数和掩码取出。
+       这一步仍然不读 STATUS。
+   (3) STATUS 只读一次。读到的字原样写入，包括 0。返回 Ok，不看这个字里有没有置位。 */
+deRfun clkstatRead(long* status): long {
+  long magic = clkstatAt((long)ClkReg::Magic);
+  if (magic != (long)ClkMagic::Zclk) {
+    return (long)ClkResult::Closed;
+  }
+  long version = clkstatAt((long)ClkReg::Version);
+  long major = (version >> (long)ClkVersion::Shift) & (long)ClkVersion::Mask;
+  if (major != (long)ClkVersion::Major) {
+    return (long)ClkResult::Closed;
+  }
+  long word = clkstatAt((long)ClkReg::Status);
+  *status = word;
+  return (long)ClkResult::Ok;
+}

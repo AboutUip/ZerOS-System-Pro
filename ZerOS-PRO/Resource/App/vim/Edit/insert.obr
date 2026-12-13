@@ -1,0 +1,164 @@
+/* 插入、覆盖和块插入。一次进入到 Escape 之间共享撤销组；回车拆行，退格可合并行。 */
+import editor;
+
+deRfun insertMode(Vim* v, int mode, int count): void {
+  v.mode = mode;
+  clearChars(v.inserted);
+  clearChars(v.insertKeys);
+  v.insertCount = count;
+  v.prefix = 0;
+  v.literal = false;
+  v.op = 0;
+}
+deRfun typePiece(Vim* v, string piece): void {
+  int x = v.win.x;
+  string s = line(v);
+  int skip = v.mode == Replace ? length(piece) : 0;
+  putLine(v, v.win.y, part(s, 0, x) + piece + tail(s, x + skip));
+  locate(v, v.win.y, x + length(piece));
+  appendChars(v.inserted, piece);
+}
+/* 连续输入的可打印标量只追加到可复用的队列。绘制直接读队列；
+   移动、拆行、结束插入等需要实体行的边界才一次提交，避免每个字符复制整行。 */
+deRfun flushTyping(Vim* v): void {
+  if (length(v.pendingText) == 0) { return; }
+  typePiece(v, collect(v.pendingText));
+  clearChars(v.pendingText);
+  v.pendingWidth = 0;
+}
+deRfun splitHere(Vim* v): void {
+  string s = line(v);
+  int x = v.win.x;
+  int y = v.win.y;
+  string pad = "";
+  if (v.opt.autoindent && !v.opt.paste) { pad = part(s, 0, low(x, first(s))); }
+  putLine(v, y, part(s, 0, x));
+  addLine(v, y + 1, pad + tail(s, x));
+  locate(v, y + 1, length(pad));
+  v.inserted.push(10L);
+  v.blockLast = -1;
+}
+deRfun insertString(Vim* v, string s): void {
+  int start = 0;
+  for (int i = 0; i <= length(s); i++) {
+    if (i == length(s) || code(s, i) == 10) {
+      if (i > start) { typePiece(v, part(s, start, i)); }
+      if (i < length(s)) { splitHere(v); }
+      start = i + 1;
+    }
+  }
+}
+deRfun completeWord(Vim* v, int dir): void {
+  int x = v.win.x;
+  int start = x;
+  while (start > 0 && word(code(line(v), start - 1))) { start--; }
+  string prefix = part(line(v), start, x);
+  int n = last(v) + 1;
+  for (int i = 0; i < n; i++) {
+    int y = (v.win.y + dir * i + n) % n;
+    string s = v.doc.lines[y];
+    int j = 0;
+    string candidate = "";
+    while (j < length(s)) {
+      if (!word(code(s, j))) { j++; continue; }
+      int a = j;
+      while (word(code(s, j))) { j++; }
+      if (j - a > length(prefix) && part(s, a, a + length(prefix)) == prefix && !(y == v.win.y && a == start)) {
+        candidate = part(s, a + length(prefix), j);
+        if (dir > 0) { break; }
+      }
+    }
+    if (candidate != "") { typePiece(v, candidate); return; }
+  }
+  tell(v, "Pattern not found");
+}
+deRfun insertKey(Vim* v, int key): void {
+  if (v.mode == Insert && !v.literal && v.prefix == 0) {
+    if (key >= 32 && key != 127 && (key < Up || key > InsKey)) {
+      v.pendingText.push((long)key);
+      v.pendingWidth += cellWidth(key, 0, v.opt.tabstop);
+      return;
+    }
+    if ((key == 8 || key == 127) && length(v.pendingText) > 0) {
+      int removed = (int)v.pendingText.pop();
+      v.pendingWidth -= cellWidth(removed, 0, v.opt.tabstop);
+      return;
+    }
+  }
+  flushTyping(v);
+  int x = v.win.x;
+  int y = v.win.y;
+  string s = line(v);
+  if (v.literal) { v.literal = false; typePiece(v, "" + (char)key); return; }
+  if (v.prefix == 18) {
+    v.prefix = 0;
+    if (key != 27) { insertString(v, readReg(v, key)); }
+    return;
+  }
+  if (key == 27 || key == 3) {
+    string piece = collect(v.inserted);
+    v.keys = v.keys + collect(v.insertKeys);
+    if (v.insertCount > 1) { insertString(v, copies(piece, v.insertCount - 1)); }
+    if (v.blockLast > y && piece != "") {
+      for (int row = y + 1; row <= low(last(v), v.blockLast); row++) {
+        string rowText = v.doc.lines[row];
+        putLine(v, row, part(rowText, 0, v.blockCol) + copies(" ", v.blockCol - length(rowText)) + piece + tail(rowText, v.blockCol));
+      }
+    }
+    v.blockLast = -1;
+    storeReg(v, 46, piece, Visual);
+    v.mode = Normal;
+    locate(v, v.win.y, v.win.x - 1);
+    finish(v);
+    return;
+  }
+  if (key == 22) { v.literal = true; return; }
+  if (key == 18) { v.prefix = key; return; }
+  if (key == 14 || key == 16) { completeWord(v, key == 14 ? 1 : -1); return; }
+  if (key == InsKey) { v.mode = v.mode == Insert ? Replace : Insert; return; }
+  if (key == 13 || key == 10) { splitHere(v); return; }
+  if (key == 9) {
+    if (v.opt.expandtab && !v.opt.paste) {
+      typePiece(v, copies(" ", v.opt.tabstop - column(s, x, v.opt.tabstop) % v.opt.tabstop));
+    } else { typePiece(v, "\t"); }
+    return;
+  }
+  if (key == 8 || key == 127 || key == 23 || key == 21) {
+    if (x > 0) {
+      int start = x - 1;
+      if (key == 21) { start = 0; }
+      if (key == 23) {
+        while (start > 0 && white(code(s, start))) { start--; }
+        while (start > 0 && !white(code(s, start - 1)) && (int)word(code(s, start - 1)) == (int)word(code(s, start))) { start--; }
+      }
+      string restore = "";
+      if (v.mode == Replace && v.doc.head > 0) {
+        Change prev = v.doc.changes[v.doc.head - 1];
+        if (prev.group == v.group && prev.row == y && prev.before) { restore = part(prev.before, start, x); }
+      }
+      putLine(v, y, part(s, 0, start) + restore + tail(s, x));
+      locate(v, y, start);
+      for (int i = start; i < x && length(v.inserted) > 0; i++) { v.inserted.pop(); }
+    } else if (y > 0) {
+      int before = length(v.doc.lines[y - 1]);
+      joinLines(v, y - 1, y, false);
+      locate(v, y - 1, before);
+      if (length(v.inserted) > 0) { v.inserted.pop(); }
+    }
+    return;
+  }
+  if (key == DeleteKey) {
+    if (x < length(s)) { putLine(v, y, part(s, 0, x) + tail(s, x + 1)); }
+    else if (y < last(v)) { joinLines(v, y, y + 1, false); }
+    return;
+  }
+  if (key == 4 || key == 20) {
+    string next = indent(v, s, key == 4 ? -v.opt.shiftwidth : v.opt.shiftwidth);
+    putLine(v, y, next);
+    locate(v, y, x + length(next) - length(s));
+    return;
+  }
+  if (key == End) { locate(v, y, length(s)); return; }
+  if (key >= Up && key <= PageDown) { motion(v, key, 1, false); return; }
+  if (key >= 32) { typePiece(v, "" + (char)key); }
+}

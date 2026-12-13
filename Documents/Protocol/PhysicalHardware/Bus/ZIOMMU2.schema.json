@@ -1,0 +1,72 @@
+{
+  "schema": "zeros.protocol.schema/1",
+  "id": "ZIOMMU2",
+  "version": 2,
+  "fullName": "ZerOS IOMMU Protocol",
+  "document": "PhysicalHardware/Bus/ZIOMMU2.md",
+  "documentSha256": "5061fe6d0269b1a5ee6c6a2b9021df5001b956239074e17b7724670580571d7f",
+  "fieldTableSha256": "fa2189fcbf716f654f1d15e387e4c1b88ca6ed76f1705d8d200c0c59b0257861",
+  "tables": [
+    {
+      "name": "Config",
+      "rows": [
+        {
+          "name": "domains",
+          "unit": "域",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "mappings",
+          "unit": "区间",
+          "type": "u64",
+          "min": "1",
+          "max": "18446744073709551615"
+        },
+        {
+          "name": "iovaBits",
+          "unit": "位",
+          "type": "u64",
+          "min": "64",
+          "max": "64"
+        }
+      ]
+    },
+    {
+      "name": "IOMMUOperation",
+      "rows": [
+        {
+          "code": 1,
+          "name": "create",
+          "contract": "device -> domain ; 新空域"
+        },
+        {
+          "code": 2,
+          "name": "bind",
+          "contract": "domain iova backing offset length rights -> epoch ; 建立设备视图"
+        },
+        {
+          "code": 3,
+          "name": "resolve",
+          "contract": "domain epoch iova length rights -> lease ; 锁定全区间"
+        },
+        {
+          "code": 4,
+          "name": "release",
+          "contract": "lease -> - ; 完成访问后释放"
+        },
+        {
+          "code": 5,
+          "name": "invalidate",
+          "contract": "domain iova length -> epoch ; 收权并等待该范围租约归还"
+        },
+        {
+          "code": 6,
+          "name": "destroy",
+          "contract": "domain -> - ; 排空设备、撤销并释放"
+        }
+      ]
+    }
+  ]
+}

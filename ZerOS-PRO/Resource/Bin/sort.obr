@@ -1,47 +1,33 @@
-/* POSIX.1-2017 sort（utilities/sort.html）这一轮。
-   形式是 sort [-cCmu] [-o output] [-bdfinr] [-t char] [-k keydef]... [file...]。
-   不做 GNU 长选项，不做 -s -z -S -V -h -M。以 + 开头的词是文件名，不认旧式 +pos1 -pos2。
-
-   -- 结束选项。第一个不是选项的参数也结束选项，后面的 -r 是文件名。
+/* POSIX sort。形式是 sort [选项] [文件...]。
+   比较、键、-m 仍整段排序、-c/-C、-u、行和字节上限都跟原来一样。
+   以 + 开头的词是文件名，不认旧式 +pos1 -pos2。
+   选项到第一个操作数为止。单独一项 -- 之后都是操作数。
    单独一个 - 结束选项，并且读标准输入，不关闭描述符 0。
-   以 - 开头、长度至少 2、又不是 --，按一串短选项解。
-   只允许 b c C d f i k m n o r t u。别的字母写 sort: invalid option，立刻退出 1。
-   要参数的只有 o、t、k，并且必须是这一串的最后一个字母。
-   参数可以贴在字母后面（-oout、-t:、-k2,2n），也可以是下一个词。
-   没有参数写 sort: missing operand。-o 的空串同样算缺参数。空的 -k 解不开。
-   -t 必须正好一个八位组，空的或更长写 sort: invalid separator。可以是空格。
-
-   -m 收下，仍整段排序。-c 和 -C 后写的生效，不写排序结果，也不管 -o。
-   已经按同一套比较有序则退出 0。-c 在没排好时写 sort: not sorted；-C 不写这句。
-   同时有 -u 时，相邻且比较相等也算没排好。
-   检查时只能有一个文件，或者没有文件（标准输入）。更多写 sort: too many files，不读。
-
-   没有 -o 写描述符 1。-o 先把输入全部读进内存，排序后再按标志 1（只写并截断）打开。
-   这样输出路径可以和某个输入相同。-o - 是名字为 - 的文件，不是标准输出。
-   打不开写 sort: 路径: No such file or directory。
-   -u 在排完后，相邻且全部键都相等的行只留一行。留哪一行随排序结果，不要求稳定。
-
-   没有 -k 时，键就是整行（不含换行），全局 -b -d -f -i -n -r 都作用在这一键上。
-   有 -k 时只按写出的顺序比这些键，不再用整行打平。键相等则这两行相等，顺序不规定。
-   某个键自己写了 b d f i n r 里的任何一个，就只用键上的字母，不叠加全局。
-   键上的 b 只跳过起始字段里的前导空白。结束侧的 b 忽略，但仍然算这个键写过字母。
-
-   比较只看键，输出仍是原文。行以字节 10 切开，换行不进正文。
-   文件末尾没有换行的那一段仍是一行，输出时每一行都补上字节 10。
-   前一个文件末尾没有换行时，这一行到此结束，不和下一个文件拼起来。
-   -n 按有符号整数，数字超过 18 位写 sort: invalid number。加号不是符号。
-   排序是迭代堆排序，排的是行下标，不递归，也不做插入排序。不用移位。
-
-   输入合计超过 262144 个八位组（换行也算）写 sort: file too large。
-   单行不含换行超过 8192 写 sort: line too long。行数超过 4096 写 sort: too many lines。
-   读失败 sort: read error。写失败 sort: write error。都是立刻退出 1。
-   状态经 obr::proc::exit 交出，main 仍返回 0。long 的比较和初值用 0L。 */
+   一项一个参数，不把短旗标粘成一串，不认等号后面的值。值是下一项。
+   下标 0 是程序名。-h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 sort: invalid option，退出 1。
+   -o 和 --output 的下一项是输出路径。空串算缺参数。-o - 是名叫 - 的文件。
+   -t 和 --field-separator 的下一项必须正好一个标量，可以是空格。
+   -k 和 --key 的下一项是 field[.char][opts][,field[.char][opts]]。
+   没有 -o 时排序结果走标准输出。写出失败写 sort: write error。
+   库做不到、因此没有的旗标：-s 稳定排序（堆排序不稳定，这几组没有稳定排序）；
+   -z 以字节 0 分行（行仍按字节 10 切开）；-S 缓冲（读入上限仍是 262144）；
+   -V 版本序；-M 月份；GNU 的人类数字 -h（这里 -h 是帮助，obr.text.num 不认 1K）；
+   -R 随机（不在 obr.fs、obr.text、obr.proc、obr.env、obr.stat）；
+   --files0-from（按 NUL 分的名字，文本读取按 UTF-8）；
+   -T 临时目录和外排序；--parallel；--compress-program；--batch-size；--debug。
+   --check=silent 和 --output=FILE 这种等号形式是 invalid option。-C 仍是安静检查。    当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
+*/
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.proc;
+import obr.proc.exit;
+import obr.text.text;
+
+deRfun usage(): string {
+  return "usage: sort [-h|--help] [-b|--ignore-leading-blanks] [-d|--dictionary-order] [-f|--ignore-case] [-i|--ignore-nonprinting] [-n|--numeric-sort] [-r|--reverse] [-m|--merge] [-u|--unique] [-c|--check] [-C] [-o|--output FILE] [-t|--field-separator CHAR] [-k|--key KEYDEF] [--] [FILE...]\n";
+}
 
 /* 正文、行表、下标、键。sep 为 -1 时按空白分字段，否则是那一个分隔八位组。
    check：0 不检查，1 是 -c，2 是 -C。global 的位是 b d f i n r。 */
@@ -55,8 +41,7 @@ struct Bag {
   long global;
   long unique;
   long check;
-  long outAddr;
-  long outLen;
+  string outPath;
   long hasOut;
   long bodyLen;
   long lineCount;
@@ -106,11 +91,11 @@ deRfun u8(long addr): long {
 }
 
 deRfun lineWord(long lines, long row, long word): long {
-  return memory::load64(lines + row * rowStride() + word * 64L);
+  return obr::oct::le64(lines + row * rowStride() + word * 64L);
 }
 
 deRfun keyWord(long keys, long index, long word): long {
-  return memory::load64(keys + index * keyStride() + word * 64L);
+  return obr::oct::le64(keys + index * keyStride() + word * 64L);
 }
 
 /* 诊断写描述符 2。控制台不看偏移，这一路每次从 0 写。 */
@@ -119,7 +104,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -137,7 +122,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
+      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -145,16 +130,25 @@ deRfun writeErrSpan(long home, long addr, long count): void {
   }
 }
 
-deRfun miss(long home, long addr, long count): void {
-  writeErr(home, "sort: ");
-  writeErrSpan(home, addr, count);
-  writeErr(home, ": No such file or directory\n");
+deRfun writeUtf8(long home, string text): void {
+  long bytes = obr::text::span(text);
+  if (bytes < 1L) {
+    return;
+  }
+  long block = obr::proc::alloc(home, (bytes + 8L) * 8L);
+  if (block == 0L) {
+    return;
+  }
+  if (obr::text::encode(block, bytes, text) != bytes) {
+    return;
+  }
+  writeErrSpan(home, block, bytes);
 }
 
-/* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+deRfun miss(long home, string path): void {
+  writeErr(home, "sort: ");
+  writeUtf8(home, path);
+  writeErr(home, ": No such file or directory\n");
 }
 
 /* 字节区开头已经放好 count 个八位组，count 不超过 4096。
@@ -206,7 +200,7 @@ deRfun writeSpan(long home, long fd, long* place, long addr, long count): long {
 }
 
 deRfun writeOctet(long home, long fd, long* place, long value): long {
-  memory::storeOctet(value, obr::proc::bytes(home));
+  obr::oct::put(obr::proc::bytes(home), 0L, value);
   return writeReady(home, fd, place, 1L);
 }
 
@@ -241,25 +235,40 @@ deRfun modBit(long flag): long {
   return 0L;
 }
 
-/* 不带符号的十进制，至少一位，不能是 0，中间不能有空格。
-   放不进有符号 64 位也拒绝。成功时 *pos 停在数字后面。 */
-deRfun parseUnsigned(long at, long len, long* pos, long* out): long {
+deRfun tenLimit(): long {
+  long value = 922337L;
+  value = value * 1000000L + 203685L;
+  value = value * 1000L + 477L;
+  value = value * 1000L + 580L;
+  return value;
+}
+
+deRfun glyph(string text, long index): long {
+  char ch = text[(int)index];
+  long bit = ch;
+  return bit;
+}
+
+/* 不带符号的十进制，至少一位，不能是 0。成功时 *pos 停在数字后面。 */
+deRfun parseUnsigned(string text, long* pos, long* out): long {
   long cursor = *pos;
+  long len = (long)length(text);
   if (cursor >= len) {
     return 0L;
   }
-  long bit = u8(at + cursor * 8L);
+  long bit = glyph(text, cursor);
   if (bit < 48L || bit > 57L) {
     return 0L;
   }
   long value = 0L;
+  long limit = tenLimit();
   while (cursor < len) {
-    bit = u8(at + cursor * 8L);
+    bit = glyph(text, cursor);
     if (bit < 48L || bit > 57L) {
       break;
     }
     long digit = bit - 48L;
-    if (value > 922337203685477580L || (value == 922337203685477580L && digit > 7L)) {
+    if (value > limit || (value == limit && digit > 7L)) {
       return 0L;
     }
     value = value * 10L + digit;
@@ -273,12 +282,12 @@ deRfun parseUnsigned(long at, long len, long* pos, long* out): long {
   return 1L;
 }
 
-/* 连续的 b d f i n r。遇到别的字符就停，那个字符留给调用方。 */
-deRfun takeMods(long at, long len, long* pos): long {
+deRfun takeMods(string text, long* pos): long {
   long flags = 0L;
   long cursor = *pos;
+  long len = (long)length(text);
   while (cursor < len) {
-    long bit = modBit(u8(at + cursor * 8L));
+    long bit = modBit(glyph(text, cursor));
     if (bit == 0L) {
       break;
     }
@@ -289,23 +298,21 @@ deRfun takeMods(long at, long len, long* pos): long {
   return flags;
 }
 
-/* field[.char][opts][,field[.char][opts]]。
-   没有点时，起始字符是 1，结束字符记 0，表示收到该字段末尾。
-   结束字段号小于起始字段号拒绝。成功返回 1。 */
-deRfun parseKey(long at, long len, long* sf, long* sc, long* ef, long* ec, long* side, long* own): long {
+deRfun parseKey(string text, long* sf, long* sc, long* ef, long* ec, long* side, long* own): long {
   long pos = 0L;
   long field = 0L;
-  if (parseUnsigned(at, len, &pos, &field) == 0L) {
+  long len = (long)length(text);
+  if (parseUnsigned(text, &pos, &field) == 0L) {
     return 0L;
   }
   long ch = 1L;
-  if (pos < len && u8(at + pos * 8L) == 46L) {
+  if (pos < len && glyph(text, pos) == 46L) {
     pos = pos + 1L;
-    if (parseUnsigned(at, len, &pos, &ch) == 0L) {
+    if (parseUnsigned(text, &pos, &ch) == 0L) {
       return 0L;
     }
   }
-  long flags = takeMods(at, len, &pos);
+  long flags = takeMods(text, &pos);
   *sf = field;
   *sc = ch;
   *side = flags;
@@ -315,25 +322,25 @@ deRfun parseKey(long at, long len, long* sf, long* sc, long* ef, long* ec, long*
     *own = flags;
     return 1L;
   }
-  if (u8(at + pos * 8L) != 44L) {
+  if (glyph(text, pos) != 44L) {
     return 0L;
   }
   pos = pos + 1L;
   long endField = 0L;
-  if (parseUnsigned(at, len, &pos, &endField) == 0L) {
+  if (parseUnsigned(text, &pos, &endField) == 0L) {
     return 0L;
   }
   if (endField < field) {
     return 0L;
   }
   long endCh = 0L;
-  if (pos < len && u8(at + pos * 8L) == 46L) {
+  if (pos < len && glyph(text, pos) == 46L) {
     pos = pos + 1L;
-    if (parseUnsigned(at, len, &pos, &endCh) == 0L) {
+    if (parseUnsigned(text, &pos, &endCh) == 0L) {
       return 0L;
     }
   }
-  long endFlags = takeMods(at, len, &pos);
+  long endFlags = takeMods(text, &pos);
   if (pos != len) {
     return 0L;
   }
@@ -345,120 +352,147 @@ deRfun parseKey(long at, long len, long* sf, long* sc, long* ef, long* ec, long*
 
 deRfun putKey(long keys, long index, long sf, long sc, long ef, long ec, long side, long own): void {
   long slot = keys + index * keyStride();
-  memory::store64(sf, slot);
-  memory::store64(sc, slot + 64L);
-  memory::store64(ef, slot + 128L);
-  memory::store64(ec, slot + 192L);
-  memory::store64(side, slot + 256L);
-  memory::store64(own, slot + 320L);
+  obr::oct::le64(slot, sf);
+  obr::oct::le64(slot + 64L, sc);
+  obr::oct::le64(slot + 128L, ef);
+  obr::oct::le64(slot + 192L, ec);
+  obr::oct::le64(slot + 256L, side);
+  obr::oct::le64(slot + 320L, own);
 }
 
-/* 选项参数贴在标志后面，或落在下一个参数里。成功时 *index 已经跳过用掉的参数。 */
-deRfun operand(long home, long* index, long count, long at, long len, long cursor, long* argAt, long* argLen): long {
-  if (cursor + 1L < len) {
-    *argAt = at + (cursor + 1L) * 8L;
-    *argLen = len - cursor - 1L;
-    *index = *index + 1L;
-    return 1L;
-  }
-  *index = *index + 1L;
-  if (*index >= count) {
+deRfun takeAt(array[string] args, int index, string* out): long {
+  if (index < 0 || index >= length(args)) {
     return 0L;
   }
-  *argAt = argPtr(home, *index);
-  *argLen = argLen(home, *index);
-  *index = *index + 1L;
+  *out = args[index];
   return 1L;
 }
 
-/* 从下标 1 起。成功时 *fileAt 指着第一个文件；没有文件则等于 argc。失败已经写过诊断。 */
-deRfun parseArgs(long home, Bag* bag, long* fileAt): long {
-  long index = 1L;
-  long count = argc(home);
+deRfun addBit(Bag* bag, long bit): void {
+  bag.global = bag.global | bit;
+}
+
+deRfun oneChar(string text, long* out): long {
+  if (length(text) != 1) {
+    return 0L;
+  }
+  long bit = glyph(text, 0L);
+  if (bit > 255L) {
+    return 0L;
+  }
+  *out = bit;
+  return 1L;
+}
+
+/* 成功返回 0。帮助返回 2。失败已经写过诊断，返回 1。*fileAt 是第一个操作数。 */
+deRfun parseArgs(array[string] args, long home, Bag* bag, long* fileAt): long {
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
   while (index < count && ended == 0L) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 45L) {
-      index = index + 1L;
+    string word = "";
+    if (takeAt(args, index, &word) == 0L) {
       ended = 1L;
-    } else if (len == 1L && u8(at) == 45L) {
-      /* 单独一个减号结束选项，留给后面当标准输入。 */
+    } else if (word == "--") {
+      index = index + 1;
       ended = 1L;
-    } else if (len >= 2L && u8(at) == 45L) {
-      long cursor = 1L;
-      long ate = 0L;
-      while (cursor < len && ate == 0L) {
-        long flag = u8(at + cursor * 8L);
-        long bit = modBit(flag);
-        if (bit != 0L) {
-          bag.global = bag.global | bit;
-          cursor = cursor + 1L;
-        } else if (flag == 109L) {
-          /* m。收下，不改整段排序。 */
-          cursor = cursor + 1L;
-        } else if (flag == 117L) {
-          bag.unique = 1L;
-          cursor = cursor + 1L;
-        } else if (flag == 99L) {
-          bag.check = 1L;
-          cursor = cursor + 1L;
-        } else if (flag == 67L) {
-          bag.check = 2L;
-          cursor = cursor + 1L;
-        } else if (flag == 111L || flag == 116L || flag == 107L) {
-          long argAt = 0L;
-          long argLen = 0L;
-          if (operand(home, &index, count, at, len, cursor, &argAt, &argLen) == 0L) {
-            writeErr(home, "sort: missing operand\n");
-            return 1L;
-          }
-          if (flag == 116L) {
-            if (argLen != 1L) {
-              writeErr(home, "sort: invalid separator\n");
-              return 1L;
-            }
-            bag.sep = u8(argAt);
-          } else if (flag == 111L) {
-            if (argLen < 1L) {
-              writeErr(home, "sort: missing operand\n");
-              return 1L;
-            }
-            bag.outAddr = argAt;
-            bag.outLen = argLen;
-            bag.hasOut = 1L;
-          } else {
-            if (argLen < 1L || bag.keyCount >= keyMax()) {
-              writeErr(home, "sort: invalid key\n");
-              return 1L;
-            }
-            long sf = 0L;
-            long sc = 0L;
-            long ef = 0L;
-            long ec = 0L;
-            long side = 0L;
-            long own = 0L;
-            if (parseKey(argAt, argLen, &sf, &sc, &ef, &ec, &side, &own) == 0L) {
-              writeErr(home, "sort: invalid key\n");
-              return 1L;
-            }
-            putKey(bag.keys, bag.keyCount, sf, sc, ef, ec, side, own);
-            bag.keyCount = bag.keyCount + 1L;
-          }
-          ate = 1L;
-        } else {
-          writeErr(home, "sort: invalid option\n");
-          return 1L;
+    } else if (word == "-h" || word == "--help") {
+      return 2L;
+    } else if (word == "-") {
+      ended = 1L;
+    } else if (word == "-b" || word == "--ignore-leading-blanks") {
+      addBit(bag, 1L);
+      index = index + 1;
+    } else if (word == "-d" || word == "--dictionary-order") {
+      addBit(bag, 2L);
+      index = index + 1;
+    } else if (word == "-f" || word == "--ignore-case") {
+      addBit(bag, 4L);
+      index = index + 1;
+    } else if (word == "-i" || word == "--ignore-nonprinting") {
+      addBit(bag, 8L);
+      index = index + 1;
+    } else if (word == "-n" || word == "--numeric-sort") {
+      addBit(bag, 16L);
+      index = index + 1;
+    } else if (word == "-r" || word == "--reverse") {
+      addBit(bag, 32L);
+      index = index + 1;
+    } else if (word == "-m" || word == "--merge") {
+      index = index + 1;
+    } else if (word == "-u" || word == "--unique") {
+      bag.unique = 1L;
+      index = index + 1;
+    } else if (word == "-c" || word == "--check") {
+      bag.check = 1L;
+      index = index + 1;
+    } else if (word == "-C") {
+      bag.check = 2L;
+      index = index + 1;
+    } else if (word == "-o" || word == "--output") {
+      index = index + 1;
+      string val = "";
+      if (index >= count || takeAt(args, index, &val) == 0L || length(val) < 1) {
+        writeErr(home, "sort: missing operand\n");
+        return 1L;
+      }
+      bag.outPath = val;
+      bag.hasOut = 1L;
+      index = index + 1;
+    } else if (word == "-t" || word == "--field-separator") {
+      index = index + 1;
+      string val = "";
+      long sep = 0L;
+      if (index >= count || takeAt(args, index, &val) == 0L) {
+        writeErr(home, "sort: missing operand\n");
+        return 1L;
+      }
+      if (oneChar(val, &sep) == 0L) {
+        writeErr(home, "sort: invalid separator\n");
+        return 1L;
+      }
+      bag.sep = sep;
+      index = index + 1;
+    } else if (word == "-k" || word == "--key") {
+      index = index + 1;
+      string val = "";
+      if (index >= count || takeAt(args, index, &val) == 0L) {
+        writeErr(home, "sort: missing operand\n");
+        return 1L;
+      }
+      if (length(val) < 1 || bag.keyCount >= keyMax()) {
+        writeErr(home, "sort: invalid key\n");
+        return 1L;
+      }
+      long sf = 0L;
+      long sc = 0L;
+      long ef = 0L;
+      long ec = 0L;
+      long side = 0L;
+      long own = 0L;
+      if (parseKey(val, &sf, &sc, &ef, &ec, &side, &own) == 0L) {
+        writeErr(home, "sort: invalid key\n");
+        return 1L;
+      }
+      putKey(bag.keys, bag.keyCount, sf, sc, ef, ec, side, own);
+      bag.keyCount = bag.keyCount + 1L;
+      index = index + 1;
+    } else {
+      int n = length(word);
+      long dashed = 0L;
+      if (n >= 2) {
+        if (glyph(word, 0L) == 45L) {
+          dashed = 1L;
         }
       }
-      if (ate == 0L) {
-        index = index + 1L;
+      if (dashed == 1L) {
+        writeErr(home, "sort: invalid option\n");
+        return 1L;
       }
-    } else {
       ended = 1L;
     }
   }
-  *fileAt = index;
+  *fileAt = (long)index;
   return 0L;
 }
 
@@ -812,7 +846,7 @@ deRfun readNum(long home, long base, long from, long len, long* out): void {
     digits = digits + 1L;
     if (digits > 18L) {
       writeErr(home, "sort: invalid number\n");
-      obr::proc::exit(home, 1L);
+      obr::exit::once(1L);
       return;
     }
     value = value * 10L + (octet - 48L);
@@ -911,8 +945,8 @@ deRfun seal(Bag* bag): long {
     return 1L;
   }
   long slot = bag.lines + bag.lineCount * rowStride();
-  memory::store64(bag.curAt, slot);
-  memory::store64(bag.curLen, slot + 64L);
+  obr::oct::le64(slot, bag.curAt);
+  obr::oct::le64(slot + 64L, bag.curLen);
   bag.lineCount = bag.lineCount + 1L;
   bag.curAt = bag.bodyLen;
   bag.curLen = 0L;
@@ -958,7 +992,7 @@ deRfun pull(long home, Bag* bag, long fd, long* offset): long {
             writeErr(home, "sort: line too long\n");
             return 1L;
           }
-          memory::storeOctet(octet, bag.body + bag.bodyLen * 8L);
+          obr::oct::put(bag.body + bag.bodyLen * 8L, 0L, octet);
           bag.bodyLen = bag.bodyLen + 1L;
           bag.curLen = bag.curLen + 1L;
         }
@@ -977,14 +1011,9 @@ deRfun pull(long home, Bag* bag, long fd, long* offset): long {
 }
 
 /* 只读打开。成功时描述符在 +192，必须在下一次读写之前取走。描述符 0 不关。 */
-deRfun pullFile(long home, Bag* bag, long addr, long count): long {
-  if (count < 0L || count > 8192L) {
-    miss(home, addr, count);
-    return 1L;
-  }
-  plant(home, addr, count);
-  if (obr::proc::open(home, 0L) != 0L) {
-    miss(home, addr, count);
+deRfun pullFile(long home, Bag* bag, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L || obr::proc::open(home, 0L) != 0L) {
+    miss(home, path);
     return 1L;
   }
   long fd = obr::proc::slot(home, 192L);
@@ -995,8 +1024,6 @@ deRfun pullFile(long home, Bag* bag, long addr, long count): long {
   }
   return status;
 }
-
-/* 按输入顺序看相邻行。有序返回 1。-u 时相等也算没有排好。 */
 deRfun inOrder(long home, Bag* bag): long {
   long index = 1L;
   while (index < bag.lineCount) {
@@ -1022,14 +1049,14 @@ deRfun sift(long home, Bag* bag, long root, long heapCount): void {
     } else {
       long best = root;
       long right = left + 1L;
-      long bestId = memory::load64(bag.order + best * 64L);
-      long leftId = memory::load64(bag.order + left * 64L);
+      long bestId = obr::oct::le64(bag.order + best * 64L);
+      long leftId = obr::oct::le64(bag.order + left * 64L);
       if (cmpLines(home, bag, leftId, bestId) > 0L) {
         best = left;
       }
       if (right < heapCount) {
-        bestId = memory::load64(bag.order + best * 64L);
-        long rightId = memory::load64(bag.order + right * 64L);
+        bestId = obr::oct::le64(bag.order + best * 64L);
+        long rightId = obr::oct::le64(bag.order + right * 64L);
         if (cmpLines(home, bag, rightId, bestId) > 0L) {
           best = right;
         }
@@ -1037,10 +1064,10 @@ deRfun sift(long home, Bag* bag, long root, long heapCount): void {
       if (best == root) {
         live = 0L;
       } else {
-        long from = memory::load64(bag.order + root * 64L);
-        long to = memory::load64(bag.order + best * 64L);
-        memory::store64(to, bag.order + root * 64L);
-        memory::store64(from, bag.order + best * 64L);
+        long from = obr::oct::le64(bag.order + root * 64L);
+        long to = obr::oct::le64(bag.order + best * 64L);
+        obr::oct::le64(bag.order + root * 64L, to);
+        obr::oct::le64(bag.order + best * 64L, from);
         root = best;
       }
     }
@@ -1052,7 +1079,7 @@ deRfun heapSort(long home, Bag* bag): void {
   long count = bag.lineCount;
   long cursor = 0L;
   while (cursor < count) {
-    memory::store64(cursor, bag.order + cursor * 64L);
+    obr::oct::le64(bag.order + cursor * 64L, cursor);
     cursor = cursor + 1L;
   }
   long start = count / 2L;
@@ -1063,17 +1090,43 @@ deRfun heapSort(long home, Bag* bag): void {
   long end = count;
   while (end > 1L) {
     end = end - 1L;
-    long top = memory::load64(bag.order);
-    long last = memory::load64(bag.order + end * 64L);
-    memory::store64(last, bag.order);
-    memory::store64(top, bag.order + end * 64L);
+    long top = obr::oct::le64(bag.order);
+    long last = obr::oct::le64(bag.order + end * 64L);
+    obr::oct::le64(bag.order, last);
+    obr::oct::le64(bag.order + end * 64L, top);
     sift(home, bag, 0L, end);
   }
+}
+
+deRfun octetsToText(long addr, long count): string {
+  if (count < 1L) {
+    return "";
+  }
+  int n = (int)count;
+  array[long] scalars = new array[long](n);
+  int index = 0;
+  while (index < n) {
+    scalars[index] = obr::oct::get(addr + (long)index * 8L);
+    index = index + 1;
+  }
+  return obr::text::from(scalars, (long)n);
 }
 
 deRfun emitRow(long home, long fd, long* place, Bag* bag, long row): long {
   long origin = lineWord(bag.lines, row, 0L);
   long len = lineWord(bag.lines, row, 1L);
+  if (fd == 1L) {
+    string line = "";
+    if (len > 0L) {
+      line = octetsToText(bag.body + origin * 8L, len);
+    }
+    line = line + "\n";
+    if (obr::print::text(home, line) != 0L) {
+      writeErr(home, "sort: write error\n");
+      return 1L;
+    }
+    return 0L;
+  }
   if (writeSpan(home, fd, place, bag.body + origin * 8L, len) != 0L) {
     return 1L;
   }
@@ -1082,19 +1135,17 @@ deRfun emitRow(long home, long fd, long* place, Bag* bag, long row): long {
   }
   return 0L;
 }
-
-/* -u 时和上一行留下的那行比。键全相等就跳过。输出仍是原文，每行补一个换行。 */
 deRfun emitAll(long home, long fd, long* place, Bag* bag): long {
   if (bag.lineCount < 1L) {
     return 0L;
   }
-  long shown = memory::load64(bag.order);
+  long shown = obr::oct::le64(bag.order);
   if (emitRow(home, fd, place, bag, shown) != 0L) {
     return 1L;
   }
   long index = 1L;
   while (index < bag.lineCount) {
-    long row = memory::load64(bag.order + index * 64L);
+    long row = obr::oct::le64(bag.order + index * 64L);
     long drop = 0L;
     if (bag.unique == 1L && cmpLines(home, bag, shown, row) == 0L) {
       drop = 1L;
@@ -1116,30 +1167,32 @@ deRfun openOut(long home, Bag* bag, long* fd): long {
     *fd = 1L;
     return 0L;
   }
-  if (bag.outLen < 0L || bag.outLen > 8192L) {
-    miss(home, bag.outAddr, bag.outLen);
-    return 1L;
-  }
-  plant(home, bag.outAddr, bag.outLen);
-  if (obr::proc::open(home, 1L) != 0L) {
-    miss(home, bag.outAddr, bag.outLen);
+  if (obr::text::put(obr::proc::path(home), bag.outPath) != 0L || obr::proc::open(home, 1L) != 0L) {
+    miss(home, bag.outPath);
     return 1L;
   }
   *fd = obr::proc::slot(home, 192L);
   return 0L;
 }
-
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
 }
-
 deRfun die(long home, string text): int {
   writeErr(home, text);
   return finish(home, 1L);
 }
 
-deRfun main(): int {
+deRfun help(long home): int {
+  obr::print::text(home, usage());
+  obr::print::flush(home);
+  return finish(home, 0L);
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long body = obr::proc::alloc(home, bodyMax() * 8L);
   long lines = obr::proc::alloc(home, rowMax() * 2L * 64L);
@@ -1158,8 +1211,7 @@ deRfun main(): int {
   bag.global = 0L;
   bag.unique = 0L;
   bag.check = 0L;
-  bag.outAddr = 0L;
-  bag.outLen = 0L;
+  bag.outPath = "";
   bag.hasOut = 0L;
   bag.bodyLen = 0L;
   bag.lineCount = 0L;
@@ -1167,38 +1219,46 @@ deRfun main(): int {
   bag.curAt = 0L;
   bag.curLen = 0L;
   long fileAt = 0L;
-  if (parseArgs(home, &bag, &fileAt) != 0L) {
+  long parsed = parseArgs(args, home, &bag, &fileAt);
+  if (parsed == 2L) {
+    return help(home);
+  }
+  if (parsed != 0L) {
     return finish(home, 1L);
   }
-  /* 没有 -k：造一个整行键。起始字段 0 表示不按字段切，全局字母照用。 */
   if (bag.keyCount == 0L) {
     putKey(bag.keys, 0L, 0L, 1L, 0L, 0L, 0L, 0L);
     bag.keyCount = 1L;
   }
-  long count = argc(home);
-  if (bag.check != 0L && count - fileAt > 1L) {
+  int total = length(args);
+  if (fileAt < 0L || fileAt > (long)total) {
+    return die(home, "sort: missing operand\n");
+  }
+  int nfiles = total - (int)fileAt;
+  int base = (int)fileAt;
+  if (bag.check != 0L && nfiles > 1) {
     return die(home, "sort: too many files\n");
   }
-  if (fileAt >= count) {
+  if (nfiles == 0) {
     long offset = 0L;
     if (pull(home, &bag, 0L, &offset) != 0L) {
       return finish(home, 1L);
     }
   }
   long stdinAt = 0L;
-  while (fileAt < count) {
-    long at = argPtr(home, fileAt);
-    long len = argLen(home, fileAt);
+  int cursor = 0;
+  while (cursor < nfiles) {
+    string path = args[base + cursor];
     long status = 0L;
-    if (len == 1L && u8(at) == 45L) {
+    if (path == "-") {
       status = pull(home, &bag, 0L, &stdinAt);
     } else {
-      status = pullFile(home, &bag, at, len);
+      status = pullFile(home, &bag, path);
     }
     if (status != 0L) {
       return finish(home, 1L);
     }
-    fileAt = fileAt + 1L;
+    cursor = cursor + 1;
   }
   vet(home, &bag);
   if (bag.check != 0L) {
@@ -1217,7 +1277,13 @@ deRfun main(): int {
   }
   long place = 0L;
   if (emitAll(home, fd, &place, &bag) != 0L) {
+    if (fd == 1L) {
+      obr::print::flush(home);
+    }
     return finish(home, 1L);
+  }
+  if (fd == 1L && obr::print::flush(home) != 0L) {
+    return die(home, "sort: write error\n");
   }
   return finish(home, 0L);
 }

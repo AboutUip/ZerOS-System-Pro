@@ -1,8 +1,7 @@
-/* P2a trap 入口：在 Thread 内核栈上构造 256 B 软件 trap frame
+/* trap 入口：在 Thread 内核栈上构造 256 B 软件 trap frame
    （64 B 硬件帧 + 192 B pt_regs，字段按 Sync-Contract §1 排列），
-   填 syscall 号/参数后交给分发器。真实 TVBR 向量 0x10 的硬件入口在 P2b
-   替换本函数；P2a 冻结的是寄存器/返回约定与帧布局。
-   P2c-FAULT：没有硬件 fixup。用户拷贝的不可解析 fault 查软件异常表，
+   填 syscall 号/参数后交给分发器。真实 TVBR 向量 0x10 的硬件入口在 替换本函数；冻结的是寄存器/返回约定与帧布局。
+   没有硬件 fixup。用户拷贝的不可解析 fault 查软件异常表，
    命中返回 -EFAULT。每一层嵌套先把 24 字寄存器映像推进自己的槽，返回前写回。 */
 import trap;
 import syscall;

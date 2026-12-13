@@ -1,0 +1,13 @@
+/* 固件和监督核共用的显示权交接。这里不定义终端网格。 */
+const long FirmwareLoaded = 5952L;
+const long FirmwareStop = 6272L;
+const long FirmwareStopped = 6336L;
+const long FirmwareKeyCount = 6528L;
+/* 键盘次数和槽之间的空档。Ctrl+C 先写 1，不等固件把键放进环。监督核处理完写回 0。 */
+const long FirmwareBreak = 6592L;
+const long FirmwareKeys = 6656L;
+const long FirmwareKeySlots = 5L;
+const long FirmwareKeyStride = 128L;
+const long FirmwareStage = FirmwareKeys + FirmwareKeySlots * FirmwareKeyStride;
+deRfun handoffBegin(): void;
+deRfun handoffFinish(long pid): void;

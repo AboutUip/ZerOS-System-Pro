@@ -1,33 +1,26 @@
-# 硬件协议
+# 设备、执行与服务
 
-本目录是对外硬件协议。第三方从这里进入各协议的索引。登记表优先于索引，索引优先于正文里的摘要。
+先读 [Wire](./Expansion/Wire.md)，再按端点查找；每页引用的登记和布局是规范的一部分。
 
-机器可读登记表是 [../protocols.json](../protocols.json)，可读快照是 [../Registry.md](../Registry.md)。
-
-| 标识 | 全名 | 管什么 | 索引 |
-|------|------|--------|------|
-| **ZMP1** | ZerOS Memory Protocol | 内存 | [Memory](./Memory/README.md) |
-| **ZVHP1** | ZerOS Virtual Hardware Pluggable Protocol | 可插拔插座 | [PluggableVirtualHardware](./PluggableVirtualHardware/README.md) |
-| **ZCP1** | ZerOS CPU Protocol | CPU 与 ZAP | [Cpu](./Cpu/README.md) |
-| **ZGP1** | ZerOS GPU Protocol | 显卡 | [Gpu](./Gpu/README.md) |
-| **ZDP1** | ZerOS Display Protocol | 显示器 | [Display](./Display/README.md) |
-| **ZKP1** | ZerOS Keyboard Protocol | 键盘（7 字 + 关联号） | [Keyboard](./Keyboard/README.md) |
-| **ZPP1** | ZerOS Pointer Protocol | 鼠标（7 字 + 关联号） | [Pointer](./Pointer/README.md) |
-| **ZXP1** | ZerOS Expansion Port Protocol | 扩展口 | [Expansion](./Expansion/README.md) |
-| **ZXD1** | ZerOS Expansion Data Exchange Protocol | 扩展口数据交换 | [Expansion](./Expansion/README.md) |
-| **ZSP1** | ZerOS Sandbox Protocol | 沙盒 | [Sandbox](./Sandbox/README.md) |
-| **ZNP1** | ZerOS NAS Protocol | NAS | [Nas](./Nas/README.md) |
-| **ZNC1** | ZerOS NIC Protocol | 网卡（原始以太网帧） | [Nic](./Nic/README.md) |
-| **ZBAR1** | ZerOS BAR Protocol | 设备 BAR/MMIO | [Bus](./Bus/README.md) |
-| **ZIRQ1** | ZerOS IRQ Protocol | IRQ 控制器 | [Bus](./Bus/README.md) |
-| **ZDMA1** | ZerOS DMA Protocol | DMA 环 | [Bus](./Bus/README.md) |
-| **ZIOMMU1** | ZerOS IOMMU Protocol | IOMMU 域 | [Bus](./Bus/README.md) |
-| **ZRNG1** | ZerOS Random Protocol | TRNG/熵 | [Entropy](./Entropy/README.md) |
-| **ZCP2** | ZerOS ZCP2 CPU Protocol | ZCP2 CPU/ABI | [Cpu](./Cpu/README.md) |
-| **ZKABI1** | ZerOS Kernel ABI | 内核 ABI | [Cpu](./Cpu/README.md) |
-| **ZPMM1** | ZerOS Physical Memory Manager | 物理内存 | [Memory](./Memory/README.md) |
-| **ZCLK1** | ZerOS Clock Protocol | 时钟/timer | [Clock](./Clock/README.md) |
-
-协议标识、全名和短名的规则见 [../Registry.md](../Registry.md) §1。版本只由标识末尾的主版本号表示一次，正文和索引不再写 `vN` 或第 `N` 版。
-
-内核文本在 [../Kernel/README.md](../Kernel/README.md)，不属于硬件设备协议。
+|标识|全名|范围|
+|---|---|---|
+|[ZMP2](./Memory/ZMP2.md)|ZerOS Memory Protocol|64 位字节寻址、稀疏映射与可见性|
+|[ZVHP2](./PluggableVirtualHardware/ZVHP2.md)|ZerOS Virtual Hardware Pluggable Protocol|整机拓扑、能力发现与引导交接|
+|[ZCP3](./Cpu/ZCP3.md)|ZerOS CPU Protocol|ZAP 统一指令、上下文与异步执行|
+|[ZGP2](./Gpu/ZGP2.md)|ZerOS GPU Protocol|驻留图形资源、批绘制、计算与时间线|
+|[ZDP2](./Display/ZDP2.md)|ZerOS Display Protocol|多输出、损伤区域与呈现反馈|
+|[ZKP2](./Keyboard/ZKP2.md)|ZerOS Keyboard Protocol|键盘、组合输入与失步恢复|
+|[ZPP2](./Pointer/ZPP2.md)|ZerOS Pointer Protocol|指针采样、相对位移与滚轮|
+|[ZXP2](./Expansion/ZXP2.md)|ZerOS Expansion Port Protocol|逻辑端口、多队列绑定与热拔插|
+|[ZXD2](./Expansion/ZXD2.md)|ZerOS Expansion Data Exchange Protocol|统一二进制提交、完成与流控|
+|[ZSP2](./Sandbox/ZSP2.md)|ZerOS Sandbox Protocol|隔离程序运行与资源结算|
+|[ZNP2](./Nas/ZNP2.md)|ZerOS NAS Protocol|二进制文件、目录快照与持久化|
+|[ZNC2](./Nic/ZNC2.md)|ZerOS NIC Protocol|内链批传、外链帧与收发队列|
+|[ZBAR2](./Bus/ZBAR2.md)|ZerOS BAR Protocol|资源窗口、寄存器与门铃|
+|[ZIRQ2](./Bus/ZIRQ2.md)|ZerOS IRQ Protocol|向量路由、合并与无丢失唤醒|
+|[ZDMA2](./Bus/ZDMA2.md)|ZerOS DMA Protocol|批量 DMA、散聚与完成|
+|[ZIOMMU2](./Bus/ZIOMMU2.md)|ZerOS IOMMU Protocol|设备地址域与区间租约|
+|[ZRNG2](./Entropy/ZRNG2.md)|ZerOS Random Protocol|随机字节流与健康状态|
+|[ZKABI2](./Cpu/ZKABI2.md)|ZerOS Kernel ABI|内核服务、进程、文件与异步事件|
+|[ZPMM2](./Memory/ZPMM2.md)|ZerOS Physical Memory Manager|按需提交、分区分配与资源回收|
+|[ZCLK2](./Clock/ZCLK2.md)|ZerOS Clock Protocol|绝对期限、事件计时与记账|

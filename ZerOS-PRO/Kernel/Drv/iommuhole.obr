@@ -1,0 +1,98 @@
+/* 证明字节偏移 44（0x2C）是寄存器表后面的空洞。
+   对上公布的窗口之后读一次，写入 7，再读一次。7 不留下。
+   基址对不上就返回 Closed，这一次不产生任何设备访问。刚过窗口和占位页都走这条路。
+   不重做已经有函数的公布偏移，也不另造页表根寄存器。客程序交不出页表。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。 */
+import iommuid;
+import iommuhole;
+
+/* 空洞是 MMIO。int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   偏移换成位距后加到公布的窗口位址上。对不上的基址不会走到这里。
+   位址只用 IommuidMmio::BarBase，不把调用方传来的数当成第二扇窗口。 */
+private deRfun iommuholeAt(long byteOffset): long {
+  long base = (long)IommuidMmio::BarBase;
+  long step = (long)IommuidMmio::Octet;
+  return base + byteOffset * step;
+}
+
+/* 7 只写这一次。它放得进 32 位，设备才接受这次宽度。空洞不锁存它。 */
+private deRfun iommuholeStore(long byteOffset, long value): void {
+  volatile int* cell = (volatile int*)iommuholeAt(byteOffset);
+  *cell = (int)value;
+}
+
+/* 读回按有符号扩成 long 之后，用公布的 32 位掩码收掉高位。
+   同一地址不能被合并成上一次的写。7 不留下，必须真的再读一次。 */
+private deRfun iommuholeLoad(long byteOffset): long {
+  volatile int* cell = (volatile int*)iommuholeAt(byteOffset);
+  long raw = (long)(*cell);
+  return raw & (long)IommuidWord::Mask;
+}
+
+/* (1) 位址不是公布的 BAR 时关闭，不读也不写。刚过窗口和占位页走这里。
+   (2) 读一次偏移 44。原字应是 0。
+   (3) 把 7 写入同一偏移，只写这一次。
+   (4) 再读一次。仍是 0 才是 Open。出现别的字是 Stuck。两次读数都留给调用方。 */
+deRfun iommuholeTouch(long baseBit, long* before, long* after): long {
+  if (baseBit != (long)IommuidMmio::BarBase) {
+    return (long)IommuholeResult::Closed;
+  }
+  long first = iommuholeLoad((long)IommuholeReg::Hole);
+  iommuholeStore((long)IommuholeReg::Hole, (long)IommuholeMark::Probe);
+  long second = iommuholeLoad((long)IommuholeReg::Hole);
+  *before = first;
+  *after = second;
+  if (first == (long)IommuholeMark::Empty && second == (long)IommuholeMark::Empty) {
+    return (long)IommuholeResult::Open;
+  }
+  return (long)IommuholeResult::Stuck;
+}
+
+/* 入口只跑这一次证明。rax 是这里的返回。
+   (1) 刚过窗口的位址必须等于公布窗口加上 4096 个八位组。对不上就返回 3，还不碰设备。
+   (2) 占位页的位址不得等于公布窗口。相等就返回 6，还不碰设备。
+   (3) 对公布窗口读、写 7、再读。两次不是 0 就返回 1 或 2。
+   (4) 刚过窗口必须返回 Closed，并且不改调用方事先写下的 1。否则返回 4 或 5。
+   (5) 占位页同样必须返回 Closed，并且不改事先写下的 1。否则返回 7 或 8。
+   全部对上才返回 0。 */
+deRfun main(): int {
+  long step = (long)IommuidMmio::Octet;
+  long past = (long)IommuholeBound::PastBytes * step;
+  long span = (long)IommuholeBound::WindowBytes * step;
+  long computed = (long)IommuidMmio::BarBase + span;
+  if (past != computed) {
+    return 3;
+  }
+  long spacer = (long)IommuholeBound::SpacerBytes * step;
+  if (spacer == (long)IommuidMmio::BarBase) {
+    return 6;
+  }
+  long before = 0L;
+  long after = 0L;
+  long opened = iommuholeTouch((long)IommuidMmio::BarBase, &before, &after);
+  if (opened != (long)IommuholeResult::Open) {
+    return 1;
+  }
+  if (before != (long)IommuholeMark::Empty || after != (long)IommuholeMark::Empty) {
+    return 2;
+  }
+  long keptBefore = 1L;
+  long keptAfter = 1L;
+  long closed = iommuholeTouch(past, &keptBefore, &keptAfter);
+  if (closed != (long)IommuholeResult::Closed) {
+    return 4;
+  }
+  if (keptBefore != 1L || keptAfter != 1L) {
+    return 5;
+  }
+  long spacerBefore = 1L;
+  long spacerAfter = 1L;
+  long spacerClosed = iommuholeTouch(spacer, &spacerBefore, &spacerAfter);
+  if (spacerClosed != (long)IommuholeResult::Closed) {
+    return 7;
+  }
+  if (spacerBefore != 1L || spacerAfter != 1L) {
+    return 8;
+  }
+  return 0;
+}

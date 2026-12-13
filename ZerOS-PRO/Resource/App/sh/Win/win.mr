@@ -1,0 +1,2 @@
+/* 请求下一块终端。停在调用边界直到本终端再次被选中。 */
+deRfun winNext(long home): long;

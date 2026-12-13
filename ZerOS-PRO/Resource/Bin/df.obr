@@ -1,301 +1,204 @@
-/* POSIX.1-2017 df（utilities/df.html）的选定子集。
-   形式是 df [-k] [-P|-t] [路径...]。-k 和 -P 接受，不改变下面固定数字。
-   -t 在已打印的行后面追加一行总计：total 0 0 0 0% -。总计由各行常量相加，
-   不是新的测量值；本平台没有磁盘统计，每行本来就是 0。
-   -P 与 -t 同时出现写 df: -P and -t are mutually exclusive，退出 1。
-   没有磁盘统计。表头只在 -P 时输出：
-   Filesystem 512-blocks Used Available Capacity Mounted on
-   每行固定：文件系统名 nas，512 字节块数 0，已用 0，可用 0，容量 0%，
-   挂载点为该路径；没有操作数时挂载点是 /。
-   这些数字不是测量值。
-   没有操作数时 stat 根 / 并打一行。有操作数则先 stat，失败写
-   df: 路径: No such file or directory，最终退出 1；成功也打一行。
-   不认识的选项写 df: invalid option，退出 1。
-   诊断英文 ASCII，描述符 2，以 df: 开头。main 经 finish 调 exit。 */
+/* POSIX.1-2017 df 的选定子集。
+   形式：df [-h|--help] [-k] [-P] [-t] [-i|--inodes] [--] [file...]
+   下标 0 是程序名。短旗标一项一个，不把 -kP 粘成一簇，不认 --name=value。
+   单独一项 -- 之后都是路径。单独一个 - 是路径，不是旗标。
+   -h 和 --help 把用法写到标准输出，然后退出 0。
+   不认识的旗标写 df: invalid option，退出 1。
+   -k 接受。块列已经是 1024 八位组，不再另换单位。
+   -P 打表头。-t 在各行后面追加一行总计。-P 与 -t 同时出现写
+   df: -P and -t are mutually exclusive，退出 1。
+   没有 -i 时每行是：nas 总块 已用 可用 百分比 挂载点。块是 1024 八位组。
+   已用是客根里文件字节的合计，可用是客根所在卷还能用的字节。没有操作数时挂载点是 /。
+   有操作数则先查看路径，失败写
+   df: 路径: No such file or directory，最终退出 1。
+   -i 和 --inodes 改打整张文件节点表：Inodes、IUsed、IFree、IUse%。
+   数字来自 obr.proc.nodes 的 limit 和 used，每一行都是这一张表，不是该路径自己的 inode。
+   总计在 -i 时只打这一次，不按行相加。
+   还缺、库做不到，所以不做：
+   POSIX 的人类可读与这条 -h 撞名，块列又没有可缩放的测量值。
+   POSIX -t 按文件系统类型筛选不是这条 -t。没有类型清单。
+   -a、-l、-B 没有磁盘清单。obr.proc.pages 是内存页，不是磁盘。
+   obr.stat.blocks 和 obr.stat.stat 的 length 不是已用、可用和容量，不用它们冒充这三列。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.proc.nodes;
+import obr.fs.item;
+import obr.text.text;
+import obr.text.num;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun putText(long addr, long at, string text): long {
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
-    index = index + 1;
-  }
-  long next = at + raw;
-  return next;
-}
-
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
+deRfun err(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
 }
 
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
 }
 
-deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
+deRfun say(long home, string text): long {
+  if (obr::print::text(home, text) != 0L) {
+    return 1L;
   }
   return 0L;
 }
 
-deRfun emitText(long home, long* place, string text): long {
-  int raw = length(text);
-  long count = raw;
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(text[offset + index], obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    if (writeReady(home, place, chunk) != 0L) {
-      return 1L;
-    }
-    offset = offset + chunk;
+deRfun rowOf(string path, long inode, long total, long used, long free, long pct): string {
+  if (inode == 1L) {
+    return "nas " + obr::num::text(total) + " " + obr::num::text(used) + " " + obr::num::text(free) + " " + obr::num::text(pct) + "% " + path + "\n";
   }
-  return 0L;
+  return "nas " + obr::num::text(total) + " " + obr::num::text(used) + " " + obr::num::text(free) + " " + obr::num::text(pct) + "% " + path + "\n";
 }
 
-deRfun emitSpan(long home, long* place, long addr, long count): long {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, place, chunk) != 0L) {
-      return 1L;
-    }
-    offset = offset + chunk;
-  }
-  return 0L;
-}
-
-deRfun emitNum(long home, long* place, long value): long {
-  long div = 1L;
-  long temp = value;
-  while (temp >= 10L) {
-    temp = temp / 10L;
-    div = div * 10L;
-  }
-  long rest = value;
-  long count = 0L;
-  long at = obr::proc::bytes(home);
-  while (div > 0L) {
-    long digit = rest / div;
-    memory::storeOctet(48L + digit, at + count * 8L);
-    rest = rest % div;
-    div = div / 10L;
-    count = count + 1L;
-  }
-  return writeReady(home, place, count);
-}
-
-deRfun showTotal(long home, long* place, long blocks, long used, long avail): long {
-  if (emitText(home, place, "total ") != 0L) {
-    return 1L;
-  }
-  if (emitNum(home, place, blocks) != 0L) {
-    return 1L;
-  }
-  if (emitText(home, place, " ") != 0L) {
-    return 1L;
-  }
-  if (emitNum(home, place, used) != 0L) {
-    return 1L;
-  }
-  if (emitText(home, place, " ") != 0L) {
-    return 1L;
-  }
-  if (emitNum(home, place, avail) != 0L) {
-    return 1L;
-  }
-  return emitText(home, place, " 0% -\n");
-}
-
-deRfun showRow(long home, long* place, long mount, long mountLen): long {
-  if (emitText(home, place, "nas 0 0 0 0% ") != 0L) {
-    return 1L;
-  }
-  if (emitSpan(home, place, mount, mountLen) != 0L) {
-    return 1L;
-  }
-  return emitText(home, place, "\n");
-}
-
-deRfun sayMiss(long home, long addr, long count): void {
-  writeErr(home, "df: ");
-  writeErrSpan(home, addr, count);
-  writeErr(home, ": No such file or directory\n");
-}
-
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long index = 1L;
-  long count = argc(home);
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
   long posix = 0L;
   long totals = 0L;
-  long fileBegin = 0L;
-  long foundFile = 0L;
-  while (index < count && ended == 0L) {
-    long word = argPtr(home, index);
-    long wordLen = argLen(home, index);
-    if (wordLen == 2L && u8(word) == 45L && u8(word + 8L) == 45L) {
+  long inode = 0L;
+  list[string] files = new list[string]();
+  while (index < count) {
+    string word = "";
+    try {
+      word = obr::args::at(args, (long)index);
+    } catch (fail e) {
+      err(home, "df: invalid option\n");
+      return stop(home, 1L);
+    }
+    int size = length(word);
+    if (ended == 0L && word == "--") {
       ended = 1L;
-      index = index + 1L;
-      if (index < count) {
-        fileBegin = index;
-        foundFile = 1L;
+    } else if (ended == 0L && size >= 2 && word[0] == '-') {
+      if (word == "-h" || word == "--help") {
+        obr::print::text(home, "usage: df [-h|--help] [-k] [-P] [-t] [-i|--inodes] [--] [file...]\n-h, --help    print this help and exit\n-k            1024-octet blocks\n-P            print the POSIX header\n-t            print a total line; not with -P\n-i, --inodes  print the node table instead of blocks\n");
+        return stop(home, 0L);
+      } else if (word == "-k") {
+        ended = ended + 0L;
+      } else if (word == "-P") {
+        posix = 1L;
+      } else if (word == "-t") {
+        totals = 1L;
+      } else if (word == "-i" || word == "--inodes") {
+        inode = 1L;
+      } else {
+        err(home, "df: invalid option\n");
+        return stop(home, 1L);
       }
-    } else if (wordLen >= 2L && u8(word) == 45L) {
-      long cursor = 1L;
-      while (cursor < wordLen) {
-        long bit = u8(word + cursor * 8L);
-        if (bit == 107L || bit == 80L || bit == 116L) {
-          if (bit == 80L) {
-            posix = 1L;
-          } else if (bit == 116L) {
-            totals = 1L;
-          }
-          cursor = cursor + 1L;
-        } else {
-          writeErr(home, "df: invalid option\n");
-          return finish(home, 1L);
-        }
-      }
-      index = index + 1L;
     } else {
       ended = 1L;
-      fileBegin = index;
-      foundFile = 1L;
+      files.push(word);
+    }
+    index = index + 1;
+  }
+  if (posix == 1L && totals == 1L) {
+    err(home, "df: -P and -t are mutually exclusive\n");
+    return stop(home, 1L);
+  }
+  long nodes = 0L;
+  long used = 0L;
+  long free = 0L;
+  long pct = 0L;
+  if (inode == 1L) {
+    try {
+      used = obr::nodes::used();
+      nodes = obr::nodes::limit();
+      if (nodes > used) {
+        free = nodes - used;
+      }
+      if (nodes > 0L) {
+        pct = used * 100L / nodes;
+      }
+    } catch (fail e) {
+      nodes = 0L;
+      used = 0L;
+      free = 0L;
+      pct = 0L;
     }
   }
-  long place = 0L;
-  if (posix == 1L && totals == 1L) {
-    writeErr(home, "df: -P and -t are mutually exclusive\n");
-    return finish(home, 1L);
+  if (inode == 0L) {
+    if (obr::proc::space(home) == 0L) {
+      long usedBytes = obr::proc::slot(home, 128L);
+      long availBytes = obr::proc::slot(home, 192L);
+      if (usedBytes < 0L) {
+        usedBytes = 0L;
+      }
+      if (availBytes < 0L) {
+        availBytes = 0L;
+      }
+      used = usedBytes / 1024L;
+      free = availBytes / 1024L;
+      if (usedBytes > 0L && used == 0L) {
+        used = 1L;
+      }
+      if (availBytes > 0L && free == 0L) {
+        free = 1L;
+      }
+      nodes = used + free;
+      if (nodes > 0L) {
+        pct = used * 100L / nodes;
+      }
+    }
   }
   if (posix == 1L) {
-    if (emitText(home, &place, "Filesystem 512-blocks Used Available Capacity Mounted on\n") != 0L) {
-      return finish(home, 1L);
+    string head = "Filesystem 512-blocks Used Available Capacity Mounted on\n";
+    if (inode == 1L) {
+      head = "Filesystem Inodes IUsed IFree IUse% Mounted on\n";
+    }
+    if (say(home, head) != 0L) {
+      return stop(home, 1L);
     }
   }
   long fail = 0L;
   long rows = 0L;
-  long sumBlocks = 0L;
-  long sumUsed = 0L;
-  long sumAvail = 0L;
-  if (foundFile == 0L) {
-    long root = obr::proc::alloc(home, 512L);
-    if (root == 0L) {
-      return finish(home, 1L);
+  int filesN = length(files);
+  if (filesN == 0) {
+    try {
+      obr::item::look("/");
+    } catch (fail e) {
+      err(home, "df: /: No such file or directory\n");
+      return stop(home, 1L);
     }
-    long rootLen = putText(root, 0L, "/");
-    plant(home, root, rootLen);
-    if (obr::proc::stat(home) != 0L) {
-      sayMiss(home, root, rootLen);
-      return finish(home, 1L);
+    if (say(home, rowOf("/", inode, nodes, used, free, pct)) != 0L) {
+      return stop(home, 1L);
     }
-    if (showRow(home, &place, root, rootLen) != 0L) {
-      return finish(home, 1L);
-    }
-    sumBlocks = sumBlocks + 0L;
-    sumUsed = sumUsed + 0L;
-    sumAvail = sumAvail + 0L;
-    rows = rows + 1L;
-    if (totals == 1L) {
-      if (showTotal(home, &place, sumBlocks, sumUsed, sumAvail) != 0L) {
-        return finish(home, 1L);
-      }
-    }
-    return finish(home, 0L);
+    rows = 1L;
   }
-  while (fileBegin < count) {
-    long path = argPtr(home, fileBegin);
-    long pathLen = argLen(home, fileBegin);
-    plant(home, path, pathLen);
-    if (obr::proc::stat(home) != 0L) {
-      sayMiss(home, path, pathLen);
+  int fileAt = 0;
+  while (fileAt < filesN) {
+    string path = files[fileAt];
+    long missing = 0L;
+    try {
+      obr::item::look(path);
+    } catch (fail e) {
+      missing = 1L;
+    }
+    if (missing == 1L) {
+      err(home, "df: " + path + ": No such file or directory\n");
       fail = 1L;
     } else {
-      if (showRow(home, &place, path, pathLen) != 0L) {
-        return finish(home, 1L);
+      if (say(home, rowOf(path, inode, nodes, used, free, pct)) != 0L) {
+        return stop(home, 1L);
       }
-      sumBlocks = sumBlocks + 0L;
-      sumUsed = sumUsed + 0L;
-      sumAvail = sumAvail + 0L;
       rows = rows + 1L;
     }
-    fileBegin = fileBegin + 1L;
+    fileAt = fileAt + 1;
   }
   if (totals == 1L && rows > 0L) {
-    if (showTotal(home, &place, sumBlocks, sumUsed, sumAvail) != 0L) {
-      return finish(home, 1L);
+    string total = "total " + obr::num::text(nodes) + " " + obr::num::text(used) + " " + obr::num::text(free) + " " + obr::num::text(pct) + "% -\n";
+    if (inode == 1L) {
+      total = "total " + obr::num::text(nodes) + " " + obr::num::text(used) + " " + obr::num::text(free) + " " + obr::num::text(pct) + "% -\n";
+    }
+    if (say(home, total) != 0L) {
+      return stop(home, 1L);
     }
   }
-  return finish(home, fail);
+  return stop(home, fail);
 }

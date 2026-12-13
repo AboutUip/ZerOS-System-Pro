@@ -1,93 +1,156 @@
-/* POSIX.1-2017 rmdel（utilities/rmdel.html，SCCS 族）。选定子集：
-   rmdel -r sid [--] s.file...
-   删除指定 delta（子集：只允许删最新一条——SCCS 语义即不可删被后续引用的）。
-   -r 必给；缺写 rmdel: missing operand，退出 1。
-   不是最新 delta 写 rmdel: sid: not the newest，退出 1；
-   校验失败写 rmdel: 文件: invalid SCCS file，退出 1。
-   诊断英文 ASCII，描述符 2，前缀 rmdel:。结束用服务 28。 */
+/* POSIX rmdel。rmdel -r SID [--] file...
+   -r 的 SID 是下一项，不把 SID 粘在 -r 后面。不拆 -abc，不认 --name=value。
+   下标 0 是程序名。单独一项 -- 之后都是操作数。
+   只删最新一条 delta；被引用的更旧 delta 仍拒绝。
+   库做不到、因此不实现：分支 SID、删除段 ^AD、按 delta 图删非最新、清理 p 文件。
+   obr.fs 只能整段读写，SCCS 表仍走 sccslib。obr.env.args 的 has 会看见 -- 后面的项，
+   所以旗标只在 -- 之前用 at 逐项看。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.proc;
-import arg;
-import binutil;
+import obr.env.args;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
 import sccslib;
 
-deRfun main(): int {
+deRfun take(array[string] args, int index): string {
+  try {
+    return obr::args::at(args, (long)index);
+  } catch (fail missed) {
+    if (missed.code == (long)obr::args::Status::Missing) {
+      return "";
+    }
+    return "";
+  }
+}
+
+deRfun sayErr(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: rmdel -r SID [--] file...\n");
+  obr::print::text(home, "-h, --help  print this help\n");
+  obr::print::text(home, "-r SID      remove the newest delta\n");
+  return stop(home, 0L);
+}
+
+/* 把字符串写成隔 8 位的八位组，供 sccslib 按字节读。 */
+deRfun encodeAt(long home, string text, long* addr, long* count): long {
+  long room = obr::text::span(text);
+  if (room < 0L || room > 8192L) {
+    return 1L;
+  }
+  long bits = 8L;
+  if (room > 0L) {
+    bits = room * 8L;
+  }
+  long buf = obr::proc::alloc(home, bits);
+  if (buf == 0L) {
+    return 1L;
+  }
+  long wrote = 0L;
+  if (room > 0L) {
+    wrote = obr::text::encode(buf, room, text);
+    if (wrote < 0L) {
+      return 1L;
+    }
+  }
+  *addr = buf;
+  *count = wrote;
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
   long st = obr::proc::alloc(home, 131072L);
   long buf = obr::proc::alloc(home, 524288L);
   if (st == 0L || buf == 0L) {
-    writeErr(home, "rmdel: out of memory\n");
-    return finish(home, 1L);
+    sayErr(home, "rmdel: out of memory\n");
+    return stop(home, 1L);
   }
-  long count = argc(home);
-  long index = 1L;
+  int count = length(args);
+  int index = 1;
   long ended = 0L;
+  string sid = "";
   long sidAt = 0L;
   long sidLen = 0L;
   long failed = 0L;
   long operands = 0L;
   while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (ended == 0L && len == 2L && spanSame(at, len, "--") == 1L) {
+    string item = take(args, index);
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && len >= 2L && byteAt(at) == 45L) {
-      long o = byteAt(at + 8L);
-      if (o != 114L) {
-        writeErr(home, "rmdel: invalid option\n");
-        return finish(home, 1L);
-      }
-      index = index + 1L;
+    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0L && item == "-r") {
+      index = index + 1;
       if (index >= count) {
-        writeErr(home, "rmdel: missing operand\n");
-        return finish(home, 1L);
+        sayErr(home, "rmdel: missing operand\n");
+        return stop(home, 1L);
       }
-      sidAt = argPtr(home, index);
-      sidLen = argLen(home, index);
+      sid = take(args, index);
+      if (encodeAt(home, sid, &sidAt, &sidLen) != 0L) {
+        sayErr(home, "rmdel: out of memory\n");
+        return stop(home, 1L);
+      }
+    } else if (ended == 0L && length(item) >= 2 && item[0] == '-') {
+      sayErr(home, "rmdel: invalid option\n");
+      return stop(home, 1L);
     } else {
       operands = operands + 1L;
       if (sidLen == 0L) {
-        writeErr(home, "rmdel: missing operand\n");
-        return finish(home, 1L);
+        sayErr(home, "rmdel: missing operand\n");
+        return stop(home, 1L);
+      }
+      long at = 0L;
+      long len = 0L;
+      if (encodeAt(home, item, &at, &len) != 0L) {
+        sayErr(home, "rmdel: out of memory\n");
+        return stop(home, 1L);
       }
       if (sccsLoad(home, st, buf, at, len) != 0L) {
-        writeErr(home, "rmdel: ");
-        writeSpan(home, 2L, 0L, at, len);
-        writeErr(home, ": invalid SCCS file\n");
+        sayErr(home, "rmdel: " + item + ": invalid SCCS file\n");
         failed = 1L;
-        index = index + 1L;
+        index = index + 1;
         continue;
       }
       long idx = sccsFind(st, sidAt, sidLen);
       if (idx < 0L) {
-        writeErr(home, "rmdel: ");
-        writeSpan(home, 2L, 0L, sidAt, sidLen);
-        writeErr(home, ": nonexistent sid\n");
+        sayErr(home, "rmdel: " + sid + ": nonexistent sid\n");
         failed = 1L;
-        index = index + 1L;
+        index = index + 1;
         continue;
       }
-      long n = memory::load64(st + 64L);
+      long* deltas = (long*)(st + 64L);
+      long n = *deltas;
       if (idx != n - 1L) {
-        writeErr(home, "rmdel: ");
-        writeSpan(home, 2L, 0L, sidAt, sidLen);
-        writeErr(home, ": not the newest\n");
+        sayErr(home, "rmdel: " + sid + ": not the newest\n");
         failed = 1L;
-        index = index + 1L;
+        index = index + 1;
         continue;
       }
-      memory::store64(n - 1L, st + 64L);
+      *deltas = n - 1L;
       if (sccsSave(home, st, buf, at, len) != 0L) {
-        writeErr(home, "rmdel: cannot write SCCS file\n");
+        sayErr(home, "rmdel: cannot write SCCS file\n");
         failed = 1L;
       }
     }
-    index = index + 1L;
+    index = index + 1;
   }
   if (operands == 0L) {
-    writeErr(home, "rmdel: missing operand\n");
-    return finish(home, 1L);
+    sayErr(home, "rmdel: missing operand\n");
+    return stop(home, 1L);
   }
-  return finish(home, failed);
+  return stop(home, failed);
 }

@@ -1,0 +1,4 @@
+# 路径相对本文件。函数体和头文件在同一目录。
+# 文件名不用 con：Windows 把 CON 当成设备名，git 无法收进仓库。
+module obr.term.console
+impl console.obr

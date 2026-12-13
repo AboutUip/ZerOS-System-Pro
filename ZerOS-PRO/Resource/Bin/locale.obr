@@ -1,257 +1,217 @@
-/* POSIX.1-2017 locale 的本系统选定。
-   本系统只有 C 与 POSIX 两种 locale，二者等价。
-   形式是 locale [-a | -m] [名字...]。
-   -a 写出 C 与 POSIX，每行一个，退出 0。
-   -m 列出 charmap：本系统没有 charm map，标准输出不写任何字节，退出 0。
-   无操作数时写出 LANG、LC_ALL、LC_CTYPE、LC_NUMERIC、LC_TIME、LC_COLLATE、
-   LC_MONETARY、LC_MESSAGES；环境里没有的项取值 C。
-   操作数是类别名（同上）时只写该值一行；是 C 或 POSIX 时按 C 写出全部类别行。
-   其它 locale 名字写 locale: unknown name 到描述符 2，退出 1。
-   成功退出 0。诊断英文，描述符 2。 */
+/* POSIX locale 的本系统选定。只有 C 与 POSIX 两种内建 locale，二者等价。
+   形式是 locale [-a|-m] [-c] [name]。一项一个参数，下标 0 是程序名。
+   短旗标不粘成一串，不认 --name=value。单独一项 -- 之后都是操作数。
+   -h 与 --help 把用法写到标准输出，再 obr::exit::once(0)。
+   不认识的旗标写 locale: invalid option 到标准错误，再 once(1)。
+   -a 写出 C、POSIX，以及 /usr/lib/locale 这一层能列出来的名字。列不了目录时只写前两个。
+   这一层以下的子目录不展开：obr.fs.dir.names 只给一层。
+   -m 不写任何字节就退出 0。没有 charmap 库，多出来的操作数被忽略。
+   -a 与 -m、以及它们和 -c，不能叠在一起。
+   没有操作数时写 LANG、LC_CTYPE、LC_NUMERIC、LC_TIME、LC_COLLATE、LC_MONETARY、
+   LC_MESSAGES、LC_ALL，形式是名字=值。环境里没有或值为空时写 C。
+   -c 改成先写类别名，再写值。它不写关键字表。
+   一个操作数是类别名时只写该项；是 C 或 POSIX 时写全部类别。
+   其它名字写 locale: unknown name。多于一个操作数写 locale: too many operands。
+   库做不到、因此不接受：-k 和关键字名。obr.env 只能读环境字符串，
+   obr.text 没有 locale 关键字表，obr.fs 也没有 charmap 文件可读。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.env.env;
+import obr.fs.dir;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.text;
 
-deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-deRfun writeOut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 1L, 0L, count);
+deRfun pull(array[string] args, long index, ref long ok): string {
+  try {
+    string item = obr::args::at(args, index);
+    ok = 1L;
+    return item;
+  } catch (fail missed) {
+    ok = 0L;
+    return "";
   }
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun nameEq(long addr, long count, string name): long {
-  int raw = length(name);
-  long need = raw;
-  if (count != need) {
+deRfun dash(string item): long {
+  if (length(item) < 2) {
     return 0L;
   }
-  long index = 0L;
-  while (index < need) {
-    long bit = (long)name[index];
-    if (u8(addr + index * 8L) != bit) {
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return 1L;
-}
-
-deRfun envVal(long home, string key, long* at, long* len): long {
-  int raw = length(key);
-  long need = raw;
-  long nameAt = obr::proc::bytes(home);
-  int index = 0;
-  while (index < raw) {
-    memory::storeOctet(key[index], nameAt + index * 8L);
-    index = index + 1;
-  }
-  return envLookup(home, nameAt, need, at, len);
-}
-
-deRfun pickC(long home, string key, long* at, long* len): void {
-  if (envVal(home, key, at, len) == 0L) {
-    *at = 0L;
-    *len = 0L;
-  }
-}
-
-deRfun writeVal(long home, long at, long len): void {
-  long cursor = 0L;
-  while (cursor < len) {
-    long chunk = len - cursor;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(at + (cursor + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 1L, 0L, chunk);
-    cursor = cursor + chunk;
-  }
-}
-
-deRfun writePair(long home, string key): void {
-  long at = 0L;
-  long len = 0L;
-  pickC(home, key, &at, &len);
-  writeOut(home, key);
-  writeOut(home, "=");
-  if (len < 1L) {
-    writeOut(home, "C\n");
-    return;
-  }
-  writeVal(home, at, len);
-  writeOut(home, "\n");
-}
-
-deRfun isCategory(long addr, long count): long {
-  if (nameEq(addr, count, "LANG") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_ALL") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_CTYPE") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_NUMERIC") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_TIME") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_COLLATE") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_MONETARY") == 1L) {
-    return 1L;
-  }
-  if (nameEq(addr, count, "LC_MESSAGES") == 1L) {
+  if (item[0] == '-') {
     return 1L;
   }
   return 0L;
 }
 
-deRfun printAll(long home): void {
-  writePair(home, "LANG");
-  writePair(home, "LC_CTYPE");
-  writePair(home, "LC_NUMERIC");
-  writePair(home, "LC_TIME");
-  writePair(home, "LC_COLLATE");
-  writePair(home, "LC_MONETARY");
-  writePair(home, "LC_MESSAGES");
-  writePair(home, "LC_ALL");
+deRfun sayOut(string text): void {
+  obr::print::text(obr::proc::home(), text);
 }
 
-deRfun printCValue(long home, string key): void {
-  long at = 0L;
-  long len = 0L;
-  pickC(home, key, &at, &len);
-  if (len < 1L) {
-    writeOut(home, "C\n");
+deRfun sayErr(string text): void {
+  long count = obr::text::span(text);
+  if (count < 1L) {
     return;
   }
-  writeVal(home, at, len);
-  writeOut(home, "\n");
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
-  return 0;
-}
-
-deRfun main(): int {
   long home = obr::proc::home();
+  if (obr::text::encode(obr::proc::bytes(home), count, text) != count) {
+    return;
+  }
+  obr::proc::write(home, 2L, 0L, count);
+}
+
+deRfun stop(long code): int {
+  obr::print::flush(obr::proc::home());
+  obr::exit::once(code);
+  if (code == 0L) {
+    return 0;
+  }
+  return 1;
+}
+
+deRfun help(): int {
+  sayOut("usage: locale [-a|-m] [-c] [name]\n");
+  sayOut("  -a  list C, POSIX, and one level of /usr/lib/locale\n");
+  sayOut("  -m  write no charmap names\n");
+  sayOut("  -c  write the category name, then its value\n");
+  sayOut("  -h, --help  write this help to standard output and exit\n");
+  return stop(0);
+}
+
+deRfun envOrC(string key): string {
+  try {
+    string value = obr::env::get(key);
+    if (value == "") {
+      return "C";
+    }
+    return value;
+  } catch (fail missed) {
+    if (missed.code == missed.code) {
+      return "C";
+    }
+    return "C";
+  }
+}
+
+deRfun writeOne(string key, long named): void {
+  if (named == 1L) {
+    sayOut(key + "\n" + envOrC(key) + "\n");
+    return;
+  }
+  sayOut(key + "=" + envOrC(key) + "\n");
+}
+
+deRfun writeCategories(long named): void {
+  writeOne("LANG", named);
+  writeOne("LC_CTYPE", named);
+  writeOne("LC_NUMERIC", named);
+  writeOne("LC_TIME", named);
+  writeOne("LC_COLLATE", named);
+  writeOne("LC_MONETARY", named);
+  writeOne("LC_MESSAGES", named);
+  writeOne("LC_ALL", named);
+}
+
+deRfun category(string name): long {
+  if (name == "LANG" || name == "LC_ALL" || name == "LC_CTYPE") {
+    return 1L;
+  }
+  if (name == "LC_NUMERIC" || name == "LC_TIME" || name == "LC_COLLATE") {
+    return 1L;
+  }
+  if (name == "LC_MONETARY" || name == "LC_MESSAGES") {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun showLocales(): void {
+  sayOut("C\nPOSIX\n");
+  try {
+    list[string] found = obr::dir::names("/usr/lib/locale");
+    for (string name in found) {
+      if (name != "" && name != "." && name != ".." && name != "C" && name != "POSIX") {
+        sayOut(name + "\n");
+      }
+    }
+  } catch (fail missed) {
+    if (missed.code == missed.code) {
+      return;
+    }
+  }
+}
+
+deRfun main(array[string] args): int {
   long index = 1L;
-  long count = argc(home);
+  long ended = 0L;
+  long alive = 1L;
   long listAll = 0L;
   long listMap = 0L;
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len == 2L && u8(at) == 45L && u8(at + 8L) == 97L) {
+  long named = 0L;
+  while (alive == 1L && ended == 0L) {
+    long ok = 0L;
+    string item = pull(args, index, ok);
+    if (ok == 0L) {
+      alive = 0L;
+    } else if (item == "--") {
+      index = index + 1L;
+      ended = 1L;
+    } else if (item == "-h" || item == "--help") {
+      return help();
+    } else if (item == "-a") {
       listAll = 1L;
       index = index + 1L;
-    } else if (len == 2L && u8(at) == 45L && u8(at + 8L) == 109L) {
+    } else if (item == "-m") {
       listMap = 1L;
       index = index + 1L;
-    } else if (len == 3L && u8(at) == 45L && u8(at + 8L) == 45L && u8(at + 16L) == 97L) {
-      listAll = 1L;
+    } else if (item == "-c") {
+      named = 1L;
       index = index + 1L;
-    } else if (len == 3L && u8(at) == 45L && u8(at + 8L) == 45L && u8(at + 16L) == 109L) {
-      listMap = 1L;
-      index = index + 1L;
+    } else if (dash(item) == 1L) {
+      sayErr("locale: invalid option\n");
+      return stop(1);
     } else {
-      break;
+      ended = 1L;
     }
+  }
+  if (listAll + listMap + named > 1L) {
+    sayErr("locale: invalid option\n");
+    return stop(1);
   }
   if (listMap == 1L) {
-    return finish(home, 0L);
+    return stop(0);
   }
   if (listAll == 1L) {
-    writeOut(home, "C\nPOSIX\n");
-    if (index < count) {
-      writeErr(home, "locale: too many operands\n");
-      return finish(home, 1L);
+    long extra = 0L;
+    string rest = pull(args, index, extra);
+    if (extra == 1L && length(rest) >= 0) {
+      sayErr("locale: too many operands\n");
+      return stop(1);
     }
-    return finish(home, 0L);
+    showLocales();
+    return stop(0);
   }
-  if (index >= count) {
-    printAll(home);
-    return finish(home, 0L);
+  long hasName = 0L;
+  string name = pull(args, index, hasName);
+  if (hasName == 0L) {
+    writeCategories(named);
+    return stop(0);
   }
-  if (index + 1L < count) {
-    writeErr(home, "locale: too many operands\n");
-    return finish(home, 1L);
+  long hasNext = 0L;
+  string next = pull(args, index + 1L, hasNext);
+  if (hasNext == 1L && length(next) >= 0) {
+    sayErr("locale: too many operands\n");
+    return stop(1);
   }
-  long at = argPtr(home, index);
-  long len = argLen(home, index);
-  if (nameEq(at, len, "C") == 1L || nameEq(at, len, "POSIX") == 1L) {
-    printAll(home);
-    return finish(home, 0L);
+  if (name == "C" || name == "POSIX") {
+    writeCategories(named);
+    return stop(0);
   }
-  if (isCategory(at, len) == 1L) {
-    if (nameEq(at, len, "LANG") == 1L) {
-      printCValue(home, "LANG");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_ALL") == 1L) {
-      printCValue(home, "LC_ALL");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_CTYPE") == 1L) {
-      printCValue(home, "LC_CTYPE");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_NUMERIC") == 1L) {
-      printCValue(home, "LC_NUMERIC");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_TIME") == 1L) {
-      printCValue(home, "LC_TIME");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_COLLATE") == 1L) {
-      printCValue(home, "LC_COLLATE");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_MONETARY") == 1L) {
-      printCValue(home, "LC_MONETARY");
-      return finish(home, 0L);
-    }
-    if (nameEq(at, len, "LC_MESSAGES") == 1L) {
-      printCValue(home, "LC_MESSAGES");
-      return finish(home, 0L);
-    }
+  if (category(name) == 1L) {
+    writeOne(name, named);
+    return stop(0);
   }
-  writeErr(home, "locale: unknown name\n");
-  return finish(home, 1L);
+  sayErr("locale: unknown name\n");
+  return stop(1);
 }

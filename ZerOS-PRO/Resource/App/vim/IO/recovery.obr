@@ -1,0 +1,29 @@
+/* 显式恢复点是独立的 UTF-8 文件，不冒充上游 Vim 的二进制 swap。
+   恢复只改变内存，并作为一个完整撤销组，不覆盖原文件或自动删除恢复点。 */
+import editor;
+
+deRfun preserve(Vim* v, boolean force): void {
+  if (v.doc.path == "") { problem(v, "E32: No file name"); return; }
+  string path = v.doc.path + ".vim-recover";
+  if (writeDoc(v, v.doc, path, 0, last(v), force, false)) { tell(v, "Preserved: " + path); }
+}
+deRfun recover(Vim* v, boolean force): void {
+  if (v.doc.path == "") { problem(v, "E32: No file name"); return; }
+  if (dirty(v.doc) && !force) { problem(v, "E37: No write since last change"); return; }
+  Document* saved = readDoc(v, v.doc.path + ".vim-recover", false);
+  if (saved == null) { return; }
+  int n = length(saved.lines);
+  if (n <= last(v)) { cutLines(v, n, last(v)); }
+  for (int y = 0; y < n; y++) {
+    if (y <= last(v)) { putLine(v, y, saved.lines[y]); }
+    else { addLine(v, y, saved.lines[y]); }
+  }
+  if ((int)v.doc.eol != (int)saved.eol || (int)v.doc.crlf != (int)saved.crlf || (int)v.doc.bom != (int)saved.bom) {
+    v.doc.saved = -1;
+    v.doc.eol = saved.eol;
+    v.doc.crlf = saved.crlf;
+    v.doc.bom = saved.bom;
+  }
+  locate(v, 0, 0);
+  tell(v, "Recovered in memory; use :w to save");
+}

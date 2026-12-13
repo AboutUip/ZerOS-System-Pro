@@ -1,0 +1,49 @@
+/* 只有 main。监听端只调用 stream::accept、两次 stream::read、stream::shut。
+   不直接调用 tcp::accept 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   不改 stream、tcp、net 的函数体。这一份只是这次核对的主程序。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   第一个结果字是 stream::accept，第二个是第一次 stream::read，
+   第三个是紧接着的第二次 stream::read，第四个是 stream::shut。
+   端口 19240。先 stream::accept(19240, 4000)。交回 0 之后，
+   只在这个主程序里停留约 200 毫秒，再 stream::read(0, 0)。
+   第二个 0 是超时，不是失败。已经在槽里的长度应原样交回。
+   两次 read 之间不再停留。第二次 read 在槽里没有字节时应交回 -4。
+   这个 -4 不是把连接关掉。然后 stream::shut(0)。四个结果字都留下。 */
+
+import stream;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long ListenPort = 19240L;
+const long AcceptWait = 4000L;
+const long StayMs = 200L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  long conn = stream::accept(ListenPort, AcceptWait);
+  *(long*)(Scratch + 64L) = conn;
+  if (conn != 0L) {
+    return 1;
+  }
+  obr::os::dwell(StayMs);
+  long got = stream::read(0L, 0L);
+  *(long*)(Scratch + 128L) = got;
+  long again = stream::read(0L, 0L);
+  *(long*)(Scratch + 192L) = again;
+  long shut = stream::shut(0L);
+  *(long*)(Scratch + 256L) = shut;
+  if (got != 4L) {
+    return 2;
+  }
+  if (again != -4L) {
+    return 3;
+  }
+  if (shut != 0L) {
+    return 4;
+  }
+  return 0;
+}

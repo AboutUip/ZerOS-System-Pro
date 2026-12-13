@@ -1,0 +1,18 @@
+/* 装箱会借用 r1、r2。只验证另一侧的引用和字符不会丢失。 */
+#VERSION 2
+deRfun join(string left, char ch, string right): string {
+  return left + ch + right;
+}
+
+deRfun main(): int {
+  char dot = (char)46;
+  if (join("ls", dot, "") != "ls.") { return 1; }
+  if (dot + "x" != ".x") { return 2; }
+  if ("中文" + '界' != "中文界") { return 3; }
+  if ('你' + '好' != "你好") { return 4; }
+  string low = "" + (char)0;
+  if (length(low) != 1 || (long)low[0] != 0L) { return 5; }
+  string high = (char)1114111 + "";
+  if (length(high) != 1 || (long)high[0] != 1114111L) { return 6; }
+  return 0;
+}

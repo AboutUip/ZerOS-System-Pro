@@ -1,5 +1,5 @@
 /* 160×16 的横条放在 (80,200)，圆角 6，进度 40/100，填充宽 64。轨道是 rgb(0,80,40)。返回 1。 */
-import obr.ui;
+import obr.draw.ui;
 
 deRfun main(): long {
   obr::ui::clear(0L, 255L);

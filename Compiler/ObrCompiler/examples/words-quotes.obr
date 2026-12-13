@@ -3,12 +3,12 @@
    echo "say 'hi there'" 是两项：echo、say 'hi there'。外层双引号不留下，里面的单引号留下。
    引号外面仍按空白切开。任何一种引号没有配上对时，try 接住 Unclosed。
    竖线和 & 不是语法，原样留在词里。反斜杠也不吃掉后面的引号。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    这一片不是整库升级，也不重写 shell。
    编译（在 Compiler/ObrCompiler）：
-   obrc examples/words-quotes.obr lib/obr.words.obr */
+   obrc examples/words-quotes.obr lib/obr/text/words.obr */
 #VERSION 2
-import obr.words;
+import obr.text.words;
 
 deRfun main(): int {
   /* 正例：单引号包住带空格的双引号。外层引号去掉，里面的双引号和空格留在第二个词。 */

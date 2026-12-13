@@ -1,0 +1,232 @@
+/* 客机文件边界。读取成功才发布新文档；写入检查外部变更、短写和关闭状态。
+   字节窗与后续系统调用共用，所以不能在一次尚未消费完的读中再做路径查询。 */
+import editor;
+import memory;
+import obr.proc.proc;
+import obr.text.text;
+
+deRfun absolute(Vim* v, string path): string {
+  if (path == "") { return ""; }
+  if (code(path, 0) != 47) {
+    if (obr::proc::getcwd(v.home) != 0L) { return path; }
+    long ok = 0L;
+    string cwd = obr::text::decode(obr::proc::bytes(v.home), obr::proc::slot(v.home, 256L), &ok);
+    if (ok == 0L) { return path; }
+    path = cwd + "/" + path;
+  }
+  list[string] names = new list[string]();
+  for (string name in splitText(path, 47)) {
+    if (name == "" || name == ".") { continue; }
+    if (name == "..") {
+      if (length(names) > 0) { names.pop(); }
+    } else { names.push(name); }
+  }
+  string result = "";
+  for (string name in names) { result = result + "/" + name; }
+  return result == "" ? "/" : result;
+}
+deRfun inspectPath(long home, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L || obr::text::len(obr::proc::path(home)) > 512L) { return -1L; }
+  long status = obr::proc::stat(home);
+  if (status != 0L) { return status; }
+  long kind = obr::proc::slot(home, 128L);
+  if (kind != 1L && kind != 5L) { return -1L; }
+  return 0L;
+}
+deRfun loadBody(long home, long fd, Document* d): boolean {
+  long buf = obr::proc::bytes(home);
+  long offset = 0L;
+  long carry = 0L;
+  long prefix = 0L;
+  array[long] chars = new array[long](256);
+  int used = 0;
+  boolean firstChar = true;
+  boolean dos = false;
+  boolean unix = false;
+  while (true) {
+    if (obr::proc::read(home, fd, offset, 262144L - carry) != 0L) { return false; }
+    long got = obr::proc::slot(home, 320L);
+    if (got == 0L) { break; }
+    if (got < 0L || got + carry > 262144L) { return false; }
+    // 下一次 read 总从窗首写，跨窗的至多三个前缀字节暂存于栈上的一个字。
+    long start = buf;
+    if (carry > 0L) {
+      memory::move(buf + carry * 8L, buf, got);
+      memory::move(buf, (long)&prefix, carry);
+    }
+    long total = got + carry;
+    offset += got;
+    long i = 0L;
+    while (i < total) {
+      long cp = memory::loadOctet(start + i * 8L) & 255L;
+      if (cp < 128L) { i += 1L; }
+      else {
+        long next = obr::text::next(start, total, i, &cp);
+        if (next < 0L) {
+          if (total - i > 3L) { return false; }
+          break;
+        }
+        i = next;
+      }
+      if (firstChar) {
+        firstChar = false;
+        if (cp == 65279L) { d.bom = true; continue; }
+      }
+      if (cp == 10L) {
+        if (used > 0 && chars[used - 1] == 13L) { used--; dos = true; }
+        else { unix = true; }
+        // 不把混合换行静默转换成统一格式；失败文档不会替换当前文档。
+        if (dos && unix) { return false; }
+        d.lines.push(obr::text::from(chars, used));
+        used = 0;
+        d.eol = true;
+      } else {
+        if (used == length(chars)) {
+          array[long] grown = new array[long](used * 2);
+          for (int j = 0; j < used; j++) { grown[j] = chars[j]; }
+          chars = grown;
+        }
+        chars[used] = cp;
+        used++;
+        d.eol = false;
+      }
+    }
+    carry = total - i;
+    if (carry > 0L) { memory::move((long)&prefix, start + i * 8L, carry); }
+  }
+  if (carry != 0L || offset != d.size) { return false; }
+  if (used > 0 || length(d.lines) == 0) { d.lines.push(obr::text::from(chars, used)); }
+  d.crlf = dos;
+  return true;
+}
+deRfun readDoc(Vim* v, string path, boolean allowNew): Document* {
+  long home = v.home;
+  long status = path == "" ? 2L : inspectPath(home, path);
+  if (status != 0L && !(allowNew && status == 2L)) {
+    problem(v, "E484: Cannot open " + path);
+    return null;
+  }
+  long size = obr::proc::slot(home, 192L);
+  long stamp = obr::proc::slot(home, 576L);
+  long address = storage(sizeof(Document));
+  if (address <= 0L) { problem(v, "E342: Out of memory"); return null; }
+  memory::repeat(address, 0L, sizeof(Document) / 8L);
+  Document* d = (Document*)address;
+  d.path = path;
+  d.lines = new list[string]();
+  d.changes = new list[Change]();
+  d.child = new list[int]();
+  d.child.push(0);
+  d.marks = new array[int](128);
+  d.columns = new array[int](128);
+  d.folds = new map[int,int]();
+  d.size = -1L;
+  if (status == 2L) {
+    d.lines.push("");
+    d.eol = true;
+    if (path != "") { tell(v, "[New File] " + path); }
+    return d;
+  }
+  d.size = size;
+  d.stamp = stamp;
+  if (obr::proc::open(home, 0L) != 0L) { problem(v, "E212: Cannot open " + path); return null; }
+  long fd = obr::proc::slot(home, 192L);
+  boolean ok = loadBody(home, fd, d);
+  if (obr::proc::close(home, fd) != 0L || !ok) {
+    problem(v, "E513: Read failed, invalid UTF-8 or mixed line endings");
+    return null;
+  }
+  tell(v, path + "  " + number(length(d.lines)) + "L");
+  return d;
+}
+
+deRfun flushBytes(long home, long fd, long offset, long n): boolean {
+  long buf = obr::proc::bytes(home);
+  while (n > 0L) {
+    if (obr::proc::write(home, fd, offset, n) != 0L) { return false; }
+    long sent = obr::proc::slot(home, 320L);
+    if (sent <= 0L || sent > n) { return false; }
+    n -= sent;
+    offset += sent;
+    if (n > 0L) { memory::move(buf, buf + sent * 8L, n); }
+  }
+  return true;
+}
+deRfun emitText(long home, long fd, string text): void {
+  long n = obr::text::encode(obr::proc::bytes(home), 262144L, text);
+  if (n > 0L) { flushBytes(home, fd, 0L, n); }
+}
+deRfun writeBody(long home, long fd, Document* d, int a, int b, boolean append, out long bytes): boolean {
+  bytes = 0L;
+  long buf = obr::proc::bytes(home);
+  long used = 0L;
+  long offset = 0L;
+  if (d.bom && a == 0 && !append) { used = obr::text::encode(buf, 3L, "" + (char)65279); }
+  for (int i = a; i <= b; i++) {
+    string s = d.lines[i];
+    for (int j = 0; j < length(s); j += 32768) {
+      string piece = part(s, j, j + 32768);
+      if (used > 131070L) {
+        if (!flushBytes(home, fd, offset, used)) { return false; }
+        offset += used;
+        used = 0L;
+      }
+      long got = obr::text::encode(buf + used * 8L, 262144L - used, piece);
+      if (got < 0L) { return false; }
+      used += got;
+    }
+    if (used > 262142L) {
+      if (!flushBytes(home, fd, offset, used)) { return false; }
+      offset += used;
+      used = 0L;
+    }
+    if (i + 1 < length(d.lines) || (d.eol && !(i == 0 && s == "" && d.size <= 0L && d.head == 0))) {
+      if (d.crlf) { memory::storeOctet(13L, buf + used * 8L); used += 1L; }
+      memory::storeOctet(10L, buf + used * 8L);
+      used += 1L;
+    }
+  }
+  bytes = offset + used;
+  return flushBytes(home, fd, offset, used);
+}
+deRfun writeDoc(Vim* v, Document* d, string path, int a, int b, boolean force, boolean append): boolean {
+  if (path == "") { problem(v, "E32: No file name"); return false; }
+  long home = v.home;
+  long status = inspectPath(home, path);
+  boolean same = path == d.path;
+  boolean full = a == 0 && b + 1 == length(d.lines);
+  long oldSize = status == 0L ? obr::proc::slot(home, 192L) : 0L;
+  if (status != 0L && status != 2L) { problem(v, "E212: Invalid write target"); return false; }
+  for (Document* other in v.docs) {
+    if (other != d && !other.closed && other.path == path && dirty(other)) {
+      problem(v, "E139: Target is another modified buffer");
+      return false;
+    }
+  }
+  if (!force) {
+    if (same && d.readonly) { problem(v, "E45: 'readonly' option is set"); return false; }
+    if (same && !full && !append) { problem(v, "E140: Use ! to write partial buffer"); return false; }
+    if (!append && status == 0L && (!same || d.size < 0L)) { problem(v, "E13: File exists (add ! to override)"); return false; }
+    if (same && d.size >= 0L && (status != 0L || d.size != obr::proc::slot(home, 192L) || d.stamp != obr::proc::slot(home, 576L))) {
+      problem(v, "E325: File changed on disk (add ! to override)");
+      return false;
+    }
+  }
+  if (obr::proc::open(home, append ? 3L : 1L) != 0L) { problem(v, "E212: Cannot write " + path); return false; }
+  long fd = obr::proc::slot(home, 192L);
+  long bytes = 0L;
+  boolean ok = writeBody(home, fd, d, a, b, append, bytes);
+  if (obr::proc::close(home, fd) != 0L || !ok) { problem(v, "E514: Write failed; file may be incomplete"); return false; }
+  if (inspectPath(home, path) != 0L || obr::proc::slot(home, 192L) != bytes + (append ? oldSize : 0L)) {
+    problem(v, "E513: Cannot verify written file size");
+    return false;
+  }
+  if (!append && full && (same || d.path == "")) {
+    d.path = path;
+    d.size = obr::proc::slot(home, 192L);
+    d.stamp = obr::proc::slot(home, 576L);
+    d.saved = d.head;
+  }
+  tell(v, path + "  " + number(b - a + 1) + "L written");
+  return true;
+}

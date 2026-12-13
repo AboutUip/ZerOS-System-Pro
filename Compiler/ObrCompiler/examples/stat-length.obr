@@ -1,0 +1,101 @@
+/* 开发者读出一个路径的文件长度。
+   沙盒替身的当前目录保持 "/"。六次调用按这个顺序，结果必须是：
+   length("/bin/echo") 返回 5。返回 0 这一例不接受。
+   length("/bin") 返回 0，并且不抛出。
+   length("") 返回 0，并且不抛出。空路径在当前目录是 "/" 时对上根。
+   length("/bin/ls") 返回 4。返回 5 这一例不接受。
+   length("/missing") 是 Missing，号码 81。大小字没有写入。
+   length("/deny") 是 Denied，号码 -1。替身交回 -14，并且什么都不写。
+   "/deny" 是替身的选择。真实内核遇到未知路径会交回 -2。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.stat.stat。六次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/stat-length.obr examples/stat-length-host.obr lib/obr/stat/stat.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o stat-length
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/stat-length.obr lib/obr/stat/stat.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o stat-length-link */
+#VERSION 2
+import obr.stat.stat;
+
+deRfun main(): int {
+  /* 第一次是文件 "/bin/echo"。长度必须是 5。0 是调用成功的交回，不是这一份的长度。 */
+  try {
+    long echo = obr::stat::length("/bin/echo");
+    if (echo == 0L) {
+      return 1;
+    }
+    if (echo != 5L) {
+      return 2;
+    }
+  } catch (fail unexpected) {
+    return 3;
+  }
+  /* 第二次是目录 "/bin"。目录记下的长度是 0，必须交回 0，并且不抛出。 */
+  try {
+    long bin = obr::stat::length("/bin");
+    if (bin != 0L) {
+      return 4;
+    }
+  } catch (fail unexpected) {
+    return 5;
+  }
+  /* 第三次是空字符串。当前目录是 "/"，空的相对路径对上根，长度是 0，并且不抛出。 */
+  try {
+    long root = obr::stat::length("");
+    if (root != 0L) {
+      return 6;
+    }
+  } catch (fail unexpected) {
+    return 7;
+  }
+  /* 第四次是文件 "/bin/ls"。长度必须是 4。5 是上一份文件的长度，拿它当这一份就不接受。 */
+  try {
+    long listed = obr::stat::length("/bin/ls");
+    if (listed == 5L) {
+      return 8;
+    }
+    if (listed != 4L) {
+      return 9;
+    }
+  } catch (fail unexpected) {
+    return 10;
+  }
+  /* 第五次没有这个节点。必须是 Missing，号码 81。原来的 -2 不能交出去。 */
+  try {
+    obr::stat::length("/missing");
+    return 11;
+  } catch (fail absent) {
+    if (absent.code == -2L) {
+      return 12;
+    }
+    var[obr::stat::Status] absentStatus = (obr::stat::Status)absent.code;
+    if (absentStatus != obr::stat::Status::Missing) {
+      return 13;
+    }
+  }
+  /* 第六次 "/deny"。替身交回 -14，库必须收成 Denied，号码 -1。
+     这一次的 -14 是替身选的，不是内核规定未知路径一定交回 -14。
+     原来的 -14 不能交出去，也不能收成 Missing。 */
+  try {
+    obr::stat::length("/deny");
+    return 14;
+  } catch (fail denied) {
+    if (denied.code == -14L || denied.code == -2L) {
+      return 15;
+    }
+    var[obr::stat::Status] deniedStatus = (obr::stat::Status)denied.code;
+    if (deniedStatus != obr::stat::Status::Denied) {
+      return 16;
+    }
+  }
+  return 0;
+}

@@ -1,0 +1,96 @@
+/* stat。按路径读客根上的种类、长度、权限和三个时间。
+   时间是从 Unix 纪元起的毫秒，原样写出。
+   没有路径写 stat: missing operand。没有这个路径写 stat: 路径: No such file or directory。
+   -h 和 --help 把用法写到标准输出，退出 0。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
+
+deRfun err(long home, string text): void {
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun kindName(long kind): string {
+  if (kind == 2L) {
+    return "directory";
+  }
+  if (kind == 3L) {
+    return "device";
+  }
+  return "file";
+}
+
+deRfun octal(long mode): string {
+  long rest = mode & 4095L;
+  string out = "";
+  long place = 512L;
+  while (place > 0L) {
+    out = out + (char)(48L + ((rest / place) % 8L));
+    place = place / 8L;
+  }
+  return out;
+}
+
+deRfun one(long home, string path): long {
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    err(home, "stat: " + path + ": No such file or directory\n");
+    return 1L;
+  }
+  if (obr::proc::stat(home) != 0L) {
+    err(home, "stat: " + path + ": No such file or directory\n");
+    return 1L;
+  }
+  long kind = obr::proc::slot(home, 128L);
+  long size = obr::proc::slot(home, 192L);
+  long mode = obr::proc::slot(home, 256L);
+  long access = obr::proc::slot(home, 448L);
+  long modify = obr::proc::slot(home, 576L);
+  long change = obr::proc::slot(home, 640L);
+  string body = "File: " + path + "\n";
+  body = body + "Size: " + obr::num::text(size) + "\n";
+  body = body + "Type: " + kindName(kind) + "\n";
+  body = body + "Mode: " + octal(mode) + "\n";
+  body = body + "Access: " + obr::num::text(access) + "\n";
+  body = body + "Modify: " + obr::num::text(modify) + "\n";
+  body = body + "Change: " + obr::num::text(change) + "\n";
+  if (obr::print::text(home, body) != 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  if (count < 2) {
+    err(home, "stat: missing operand\n");
+    return stop(home, 1L);
+  }
+  int index = 1;
+  long failed = 0L;
+  while (index < count) {
+    string item = args[index];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: stat [-h|--help] file...\n");
+      return stop(home, 0L);
+    }
+    if (one(home, item) != 0L) {
+      failed = 1L;
+    }
+    index = index + 1;
+  }
+  return stop(home, failed);
+}

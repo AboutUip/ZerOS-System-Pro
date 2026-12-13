@@ -293,7 +293,7 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       function.links = source.links;
       bindOpcode(function);
       /* 界面库里整段只有 __zap__ 的，调用处按 r1 起摆参数再贴上，不建帧。 */
-      if (function.opcode.empty() && function.module == "obr.ui" && function.body.size() == 1
+      if (function.opcode.empty() && function.module == "obr.draw.ui" && function.body.size() == 1
           && function.body[0].kind == Stmt::Kind::Zap) {
         function.opcode = "library";
         function.opcodeArg0 = 1;
@@ -324,7 +324,7 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
   }
   for (const HeaderFile& header : headers) {
     for (const Function& decl : header.decls) {
-      const bool opcode = opcodeSpec(decl.name) != nullptr;
+      const bool opcode = matchesOpcode(decl);
       const bool library = libraryFunction(decl);
       bool wanted = false;
       if (!opcode && !library) {

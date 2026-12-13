@@ -1,0 +1,36 @@
+/* 只写队列 1 的 RING_SIZE。
+   先调用 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4140 不写。
+   对得上时，只对字节偏移 4140 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4140 是 0x102C。队列 0 的寄存器组从 0x1000 起，组距是 0x24。队列号是 1，所以这一组从 0x1024 起。
+   RING_SIZE 相对这一组是 0x08。
+   队列没打开、没有冻结、completed 和 tail 都是 0 时，设备把这个字留下。
+   再读仍是写下的数。7 是留下的环长度原词，不是失败，也不是 128。
+   不把这个字当成 log2 再解开，也不拿来当返回值。
+   不读 4140。不写 4132。不写 4136。不写 4144。不写 12288。
+   用 volatile int*。不使用 64 位写。
+   窗口位址用 DmaidMmio::BarBase，不另写一个基址。八位组间距用 DmaidMmio::Octet。
+   低 32 位用 DmaidWord::Mask 留下。不另写一个掩码。
+   不打开使能，不装环，不敲门铃。
+   返回值不看写完之后设备还剩什么。调用方要看留下的字，另走已经有的读口。
+   这一份不放进内核链接。不改 start.obr，也不改 dmasize1。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 环长度字字节
+   3. 环长度字写口 */
+
+/* Ok 与 DmaidResult::Ok 同是 0。
+   Closed 与 DmaidResult::Closed 同是 -5。窗口关掉时环长度字不写。 */
+enum Dmasize1wResult: long {
+  Ok = 0,
+  Closed = -5
+}
+
+/* 相对窗口起点的字节偏移。队列 1 的 RING_SIZE 在 4140。
+   4132、4136、4144、12288 不放进这张表。 */
+enum Dmasize1wByte: long {
+  RingSize = 4140
+}
+
+/* 窗口对上时写一次队列 1 的环长度字，返回 Ok。窗口关掉时返回 Closed，不写。 */
+deRfun dmasize1wWrite(long bits): long;

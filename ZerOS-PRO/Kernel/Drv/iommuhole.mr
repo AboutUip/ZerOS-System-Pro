@@ -1,0 +1,51 @@
+/* 只证明 ZIOMMU1 寄存器表后面的空洞：字节偏移 44，十六进制 0x2C。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase 和 Octet，32 位掩码用 IommuidWord::Mask。这里不另写一个基址。
+   窗口字节基址是 3762487296，长度是 4096。刚过窗口的字节基址是 3762491392。
+   占位页 3762327552 不是这扇 BAR。位址对不上就返回 Closed，不去读空洞，也不写空洞。
+   对上之后先读这一字，再写入 7，再读一次。原字是 0，写入的 7 不留下，再读仍是 0。
+   这一字不是合同里的寄存器。CTRL、STATUS、FAULT_STATUS、FAULT_ADDR、FAULT_DOMAIN、FAULT_IRQ、
+   INVALIDATE、INVALIDATE_ADDR、INVALIDATE_DOMAIN、INVALIDATE_COMPLETE、DOMAIN_COUNT 都已经有函数，这里不重做。
+   不另造页表根寄存器。客程序交不出页表。
+   ziommu.obr 是软件域表，不驱动这一台设备。驱动阶段还没有做完。
+
+   1. 结果
+   2. 空洞
+   3. 窗口外的两个字节地址
+   4. 证明口 */
+
+import iommuid;
+
+/* Closed 与身份口的关闭是同一个数。位址对不上时返回它，并且不访问设备。
+   Open 是原字和再读都是 0。7 没有留下来。
+   Stuck 是这两次读里出现了别的字。它不是成功。 */
+enum IommuholeResult: long {
+  Closed = -5,
+  Open = 0,
+  Stuck = 1
+}
+
+/* 字节偏移相对公布的窗口起点。44 是 0x2C。
+   它在 DOMAIN_COUNT 后面，是寄存器表后面的空洞，不是新寄存器。 */
+enum IommuholeReg: long {
+  Hole = 0x2C
+}
+
+/* Probe 是写进空洞的那一个字。Empty 是读回来应有的字。写进去的 7 不参与比较以外的任何寄存器。 */
+enum IommuholeMark: long {
+  Probe = 7,
+  Empty = 0
+}
+
+/* WindowBytes 是已经公布的窗口长度。PastBytes 是刚过这一窗的字节地址。
+   SpacerBytes 是 MachineSpec 的占位页，不是这台设备。这三个数都不是寄存器偏移。 */
+enum IommuholeBound: long {
+  WindowBytes = 4096,
+  PastBytes = 3762491392L,
+  SpacerBytes = 3762327552L
+}
+
+/* baseBit 必须等于公布的 BAR 位址。对不上时返回 Closed，并且不读空洞，也不写空洞。
+   调用方的 before 和 after 在这条路上保持原样。
+   对上之后读一次偏移 44，把 7 写入同一偏移，再读一次。两次读到的 32 位字写进 before 和 after。
+   两次都是 0 返回 Open，否则返回 Stuck。 */
+deRfun iommuholeTouch(long baseBit, long* before, long* after): long;

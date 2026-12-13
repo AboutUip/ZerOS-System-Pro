@@ -1,0 +1,64 @@
+/* 开发者读出路径上已经存好的块数。调用方写 of(path)，不写 home，也不写系统调用号。
+   这一文件只做这一件事：把路径编进库缓冲，调用 obr::sys::invoke(67, pathByte, statByte, 0, 0, 0, 0)，
+   成功时读出 stat 缓冲字节偏移 56 上已经存好的 64 位块数。
+   不按长度重算 (size + 511) / 512，不读偏移 40 的长度、偏移 8 的节点字、偏移 16 的方式。
+   不打开文件，不列目录，不改当前目录，不画画面，不增加 lstat。
+   不改 obr.sys、obr.text.text 的签名，也不往 obr.text.text 加函数。不 import obr.sys.os，也不 import obr.proc.proc。
+   系统调用 67 留在这里。home 留在库里，调用方看不见。
+   bytes(home) 是 home 加上 131072，和读写字节区的起点是同一个数。
+   路径缓冲放下 256 个八位组，再加结尾 0 的那一格。256 是用户侧通常的 C 字符串扫描，不是新的内核上限。
+   stat 缓冲是紧跟在这 257 个八位组后面的 128 个八位组，两段不重叠。
+   空字符串也送进去。放不下时不调用，收成 Denied。
+   内核 -2 收成 Missing，号码 86。86 是新的，不复用 85、81 或 79。
+   其余每一个负数，包括 -14，收成 Denied，号码 -1。交回 0 以外的非负数也收成 Denied。
+   成功只有交回 0，并且交回的是偏移 56 上的那个字。字是 0 也交回，不抛。
+   不把原来的号码交出去。不另加状态。不新增指令。
+   这一片不是整库升级。 */
+#VERSION 2
+import obr.stat.blocks;
+import obr.sys;
+import obr.text.text;
+import memory;
+
+/* 读写字节区的起点。调用方不传 home，这里也不把这块地址交出去。 */
+deRfun bytes(long home): long {
+  return home + 131072L;
+}
+
+@Fails deRfun obr::blocks::of(string path): long {
+  /* (1) home 只在库里取。调用方的源文件不写这一行，也不写 67。
+     路径的字节地址是 bytes(home) 除以 8，和内核 a0 的字节地址是同一个数。 */
+  long home = obr::sys::home();
+  long bits = bytes(home);
+  long pathByte = bits / 8L;
+  /* (2) encode 把路径写成隔 8 位的 UTF-8。room 是 256，结尾的 0 另占一格。
+     空字符串的个数是 0，仍继续写下这个 0，再去调用。调用前不因为空字符串返回。
+     放不下时前缀不能当成这次的路径，不调用，收成 Denied。 */
+  long count = obr::text::encode(bits, 256L, path);
+  if (count < 0L) {
+    throw fail.of(obr::blocks::Status::Denied);
+  }
+  /* (3) 结尾写一个 0 八位组。调用按这个 C 字符串读路径。
+     这一格算在 257 个八位组里面，stat 从下一格开始，两段不重叠。 */
+  memory::storeOctet(0L, bits + count * 8L);
+  /* (4) stat 缓冲是 128 个八位组。字节地址仍从 bytes(home) / 8 推出：
+     路径占 256 个八位组再加结尾的 0，所以 stat 在路径字节地址加 257。 */
+  long statByte = pathByte + 257L;
+  /* (5) 67 留在这一模块。a0 是路径字节地址，a1 是 stat 字节地址。后四个参数是 0。
+     调用方不写 home，也不写 67。 */
+  long status = obr::sys::invoke(67L, pathByte, statByte, 0L, 0L, 0L, 0L);
+  /* (6) 成功只有交回 0。块数是内核已经写在字节偏移 56 的 64 位字。
+     位地址是 (statByte + 56) * 8。这里不再用长度重算，也不读偏移 40、8、16。
+     读到的 0 是块数为 0，原样交回，不抛。 */
+  if (status == 0L) {
+    return memory::load64((statByte + 56L) * 8L);
+  }
+  /* (7) 内核交回 -2：没有这个节点，缓冲不填。收成 Missing，号码 86。
+     86 是新的。-2 本身不交回调用方。不复用 85、81 或 79。 */
+  if (status == -2L) {
+    throw fail.of(obr::blocks::Status::Missing);
+  }
+  /* (8) 其余每一个负数，包括缓冲区不能用的 -14，收成 Denied，号码 -1。
+     交回 0 以外的非负数也不是块数，同样收成这一个。原来的号码不交出去。不另加状态。 */
+  throw fail.of(obr::blocks::Status::Denied);
+}

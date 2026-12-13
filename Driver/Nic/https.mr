@@ -1,0 +1,42 @@
+/* HTTPS 客户端。函数体在 https.obr。
+   只做一件事：把 https://主机/路径 收成一次 HTTP/1.1，经 tcp::connect 的 443 和 tls 握手送出去。
+   不做这些事：不接受 http://，不写死密钥，不改 tcp、http、net 的实现。
+   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   其他程序按这一份签名调用。响应正文在 home + BodyAt，八位组数在 home + BodyLenAt。 */
+
+namespace https {
+/* 响应正文。到 BodyLenAt 为止是 8192 个八位组。 */
+const long BodyAt = 786432L;
+/* 放进 BodyAt 的八位组数。失败时写成 0。 */
+const long BodyLenAt = 851968L;
+/* request 成功时是状态码，失败时是同一个负数。 */
+const long StatusAt = 852032L;
+
+/* 在下一次 open 或 request 之前再追加一个请求头。名字按字段名，值按可见 ASCII。
+   两者都不能含 CR 或 LF。空名字、超长、或排不下时返回 -7，队列不动。
+   成功返回 0。可以连着调用，按调用顺序写进请求。发出之后队列清空。
+   User-Agent 走这里。这里不写死某一个主机，也不代替下面的 keyName/keyValue。 */
+deRfun header(long home, string name, string value): long;
+
+/* 做完连接、握手、发送，并收完这一次响应。成功返回状态码 100..599，失败返回负数。
+   正文在 home + BodyAt，个数在 home + BodyLenAt。正文可以分几次到达，这里接到 8192 个八位组为止。
+   url 只接受 https://主机/路径。
+   keyName 为空时不写这一对。keyName 是 Authorization 时，值已经以 "Bearer " 开头就原样写上，
+   否则写成 Authorization: Bearer 和 keyValue。其它非空名字写成 keyName: keyValue，以后 API-KEY 走这一对。
+   密钥由调用方传入，这里不保存。header 排上的头在这一对之后写上。 */
+deRfun request(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs): long;
+
+/* 同上，但是把连接留着。成功返回连接号。响应头已经读完，状态码在 StatusAt。
+   已经随响应头到达的正文留给 read。不等到对端关闭，也不把已经解开的字节丢掉。 */
+deRfun open(long home, string method, string url, string keyName, string keyValue, long body, long bodyLen, long timeoutMs): long;
+
+/* 把已经解开、还没交回的正文字节写到 home + BodyAt，返回这一次的个数。
+   对端还没关闭时，有多少交多少，不等整段结束。
+   这次等待超时或对端关闭之前已经解开的字节也交回去，不丢。
+   长度凑满、分块收到结束块、或对端关闭且没有剩余正文时返回 0。
+   这次一个新字节都没有解开时，负数仍是失败。 */
+deRfun read(long home, long conn, long timeoutMs): long;
+
+/* 发 close_notify，再 tcp::close。 */
+deRfun close(long home, long conn): long;
+}

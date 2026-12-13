@@ -1,0 +1,89 @@
+/* 开发者读出路径上已经存好的块数。
+   沙盒替身的当前目录保持 "/"。六次调用按这个顺序，结果必须是：
+   of("/bin/echo") 返回 1。结果是 5 时这一次失败。
+   of("/bin") 返回 0，不抛。
+   of("") 返回 0，不抛。
+   of("/bin/ls") 返回 1。结果是 4 时这一次失败。
+   of("/missing") 是 Missing，号码 86。那个字没有写入。
+   of("/deny") 是 Denied，号码 -1。
+   "/deny" 是替身的选择。替身交回 -14，什么都不写，库收成 Denied。
+   真实内核遇到未知路径会交回 -2。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.stat.blocks。六次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/blocks-of.obr examples/blocks-of-host.obr lib/obr/stat/blocks.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o blocks-of
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/blocks-of.obr lib/obr/stat/blocks.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o blocks-of-link */
+#VERSION 2
+import obr.stat.blocks;
+
+deRfun main(): int {
+  /* 第一次 "/bin/echo"。存好的块数必须是 1。长度 5 不能当成这一次的结果。 */
+  try {
+    long blocks = obr::blocks::of("/bin/echo");
+    if (blocks != 1L) {
+      return 1;
+    }
+  } catch (fail unexpected) {
+    return 2;
+  }
+  /* 第二次 "/bin"。长度是 0，存好的块数是 0，必须原样交回，不抛。 */
+  try {
+    long blocks = obr::blocks::of("/bin");
+    if (blocks != 0L) {
+      return 3;
+    }
+  } catch (fail unexpected) {
+    return 4;
+  }
+  /* 第三次是空字符串。当前目录是 "/"，空的相对路径对上根，块数是 0，不抛。 */
+  try {
+    long blocks = obr::blocks::of("");
+    if (blocks != 0L) {
+      return 5;
+    }
+  } catch (fail unexpected) {
+    return 6;
+  }
+  /* 第四次 "/bin/ls"。存好的块数必须是 1。长度 4 不能当成这一次的结果。 */
+  try {
+    long blocks = obr::blocks::of("/bin/ls");
+    if (blocks != 1L) {
+      return 7;
+    }
+  } catch (fail unexpected) {
+    return 8;
+  }
+  /* 第五次没有这个节点。必须是 Missing，号码 86。替身不写偏移 56 的那个字。 */
+  try {
+    obr::blocks::of("/missing");
+    return 9;
+  } catch (fail missing) {
+    var[obr::blocks::Status] missingStatus = (obr::blocks::Status)missing.code;
+    if (missingStatus != obr::blocks::Status::Missing) {
+      return 10;
+    }
+  }
+  /* 第六次 "/deny"。替身交回 -14，库必须收成 Denied，号码 -1。
+     这一次的 -14 是替身选的，不是内核规定未知路径一定交回 -14。 */
+  try {
+    obr::blocks::of("/deny");
+    return 11;
+  } catch (fail denied) {
+    var[obr::blocks::Status] deniedStatus = (obr::blocks::Status)denied.code;
+    if (deniedStatus != obr::blocks::Status::Denied) {
+      return 12;
+    }
+  }
+  return 0;
+}

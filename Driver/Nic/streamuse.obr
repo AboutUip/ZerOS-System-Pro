@@ -1,0 +1,9 @@
+#DYN
+/* 只导入 stream。不链接 stream.obr。
+   main 调用 stream::write 并返回该值。
+   这一份只用来核对导入记录，不装库，也不执行调用。 */
+import stream;
+
+deRfun main(): int {
+  return (int)stream::write(-1, 1);
+}

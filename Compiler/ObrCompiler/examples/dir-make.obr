@@ -1,0 +1,98 @@
+/* 开发者创建一层目录。
+   沙盒替身按这个顺序看六次调用，结果必须是：
+   make("/tmp/new") 成功，目录建出来，不抛。
+   make("") 是 Argument，号码 90。
+   make("a/b") 是 Argument，号码 90。相对路径里的斜杠不是两段。
+   make("/no/new") 是 Missing，号码 89。
+   make("/tmp/" 后面再接 65 个 a) 是 TooLong，号码 91。库必须把这条路径原样送进去。
+   make("/deny") 是 Denied，号码 -1。
+   "/deny" 是替身的选择。替身交回 -14，什么都不建，库收成 Denied。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.fs.dir。六次都对上时 main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/dir-make.obr examples/dir-make-host.obr lib/obr/fs/dir.obr lib/obr/proc/proc.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o dir-make
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/dir-make.obr lib/obr/fs/dir.obr lib/obr/proc/proc.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o dir-make-link */
+#VERSION 2
+import obr.fs.dir;
+
+deRfun main(): int {
+  /* 第一次 "/tmp/new"。父目录在，末段是 new。必须成功，不抛。目录由这一次建出来。 */
+  try {
+    obr::dir::make("/tmp/new");
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次是空字符串。末段是空的。必须是 Argument，号码 90。 */
+  try {
+    obr::dir::make("");
+    return 2;
+  } catch (fail empty) {
+    var[obr::dir::Create] emptyStatus = (obr::dir::Create)empty.code;
+    if (emptyStatus != obr::dir::Create::Argument || empty.code != 90L) {
+      return 3;
+    }
+  }
+  /* 第三次 "a/b"。这是一条相对路径，里面的斜杠不把它拆成两段。必须是 Argument，号码 90。 */
+  try {
+    obr::dir::make("a/b");
+    return 4;
+  } catch (fail relative) {
+    var[obr::dir::Create] relativeStatus = (obr::dir::Create)relative.code;
+    if (relativeStatus != obr::dir::Create::Argument || relative.code != 90L) {
+      return 5;
+    }
+  }
+  /* 第四次 "/no/new"。父目录没有。必须是 Missing，号码 89。 */
+  try {
+    obr::dir::make("/no/new");
+    return 6;
+  } catch (fail absent) {
+    var[obr::dir::Create] absentStatus = (obr::dir::Create)absent.code;
+    if (absentStatus != obr::dir::Create::Missing || absent.code != 89L) {
+      return 7;
+    }
+  }
+  /* 第五次 "/tmp/" 再接 65 个 a。末段超过 64 个八位组。必须是 TooLong，号码 91。
+     库不能在调用前把这条路径丢掉。 */
+  string path = "/tmp/";
+  long extra = 0L;
+  while (extra < 65L) {
+    path = path + "a";
+    extra = extra + 1L;
+  }
+  if (length(path) != 70) {
+    return 8;
+  }
+  try {
+    obr::dir::make(path);
+    return 9;
+  } catch (fail longer) {
+    var[obr::dir::Create] longerStatus = (obr::dir::Create)longer.code;
+    if (longerStatus != obr::dir::Create::TooLong || longer.code != 91L) {
+      return 10;
+    }
+  }
+  /* 第六次 "/deny"。替身交回 -14，库必须收成 Denied，号码 -1。什么都不建。
+     这一次的 -14 是替身选的，不是内核规定这条路径一定被拒绝。 */
+  try {
+    obr::dir::make("/deny");
+    return 11;
+  } catch (fail denied) {
+    var[obr::dir::Create] deniedStatus = (obr::dir::Create)denied.code;
+    if (deniedStatus != obr::dir::Create::Denied || denied.code != -1L) {
+      return 12;
+    }
+  }
+  return 0;
+}

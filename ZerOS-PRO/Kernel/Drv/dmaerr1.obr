@@ -1,0 +1,50 @@
+/* 只读队列 1 的 ERROR_CODE，把原始 32 位字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这只寄存器不读，code 也不写。
+   对得上时按队列 1 的组起点加上 0x20 读一次 32 位。绝对字节偏移是 0x1044。
+   读到的字原样留下。字是 0 是错误字。字不是 0 也是错误字，返回值仍是 Ok。
+   这一只是写 1 清。这里只读，不写。
+   合同点了 ERROR_CODE 这个寄存器名。这里不给里面的任何一位起名。
+   不读队列 0 的 ERROR_CODE，也不读 DMA_STATUS。
+   不写寄存器，不复位，不提交，不打开使能，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmaerr1;
+
+/* ERROR_CODE 是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，交出去之前先留下低 32 位，这就是原始字。 */
+private deRfun dmaerr1Load(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 队列 1 的字节偏移：RegBlockOffset + 队列号 * DmaQueueStride + ERROR_CODE。
+   队列号是 1，组距是 0x24，相对偏移是 0x20。
+   0x1000 + 0x24 + 0x20 = 0x1044。不另选一个基址，也不去读队列 0 的 0x1020。 */
+private deRfun dmaerr1Byte(long register): long {
+  long block = (long)Dmaerr1Block::RegBlock;
+  long index = (long)Dmaerr1Queue::Index;
+  long stride = (long)Dmaerr1Queue::Stride;
+  return block + index * stride + register;
+}
+
+private deRfun dmaerr1At(long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmaerr1Load(base + dmaerr1Byte(register) * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。ERROR_CODE 不读，code 不写。
+   (2) 只读队列 1 的这一只 32 位字。绝对字节偏移是 0x1044。不写这只写 1 清的寄存器。
+   (3) 原样交给调用方，返回 Ok。不看这个字是不是 0。 */
+deRfun dmaerr1Read(long* code): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)Dmaerr1Result::Closed;
+  }
+  long word = dmaerr1At((long)Dmaerr1Reg::ErrorCode);
+  *code = word;
+  return (long)Dmaerr1Result::Ok;
+}

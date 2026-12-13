@@ -1,0 +1,78 @@
+/* 固件已经独占 ZKP1；这里只消费已发布的按下事件，不再抢读设备或重复回显。 */
+import console;
+import handoff;
+import machine;
+import memory;
+import obr.sys.atomic;
+
+deRfun keySequence(long code): long {
+  if (consoleInputCount() > 253L) { return -11L; }
+  consoleInput(27L);
+  consoleInput(91L);
+  return consoleInput(code);
+}
+
+deRfun keyFeed(long packed, long name): long {
+  long unit = packed & 65535L;
+  long lowName = name & 4294967295L;
+  /* ZKP1 的修饰位 1 是 Ctrl，交给行编辑器的是控制字符，不是字母。 */
+  long ctrl = packed & 131072L;
+  if (ctrl != 0L && ((unit >= 65L && unit <= 90L) || (unit >= 97L && unit <= 122L))) {
+    return consoleInput(unit & 31L);
+  }
+  /* ZKP1 功能键可只有键名。Escape 键名与输入流中的 ESC 码元都只入队一次。
+     Ctrl+[ 是终端的同义按键，不应把 '[' 当成可打印正文。 */
+  if (name == 0x657061637345L || unit == 27L || (ctrl != 0L && unit == 91L)) {
+    return consoleInput(27L);
+  }
+  if (name == (long)0x323146) { return consoleInput(30L); }
+  if (name == (long)0x7265746e45 || unit == 13L) { return consoleInput(10L); }
+  if (lowName == (long)0x6b636142 || unit == 8L) { return consoleInput(127L); }
+  if (name == (long)0x626154) { return consoleInput(9L); }
+  if (name == (long)0x7055776f727241) { return keySequence(65L); }
+  if (name == (long)0x6e776f44) { return keySequence(66L); }
+  if (name == (long)0x7466654c) { return keySequence(68L); }
+  if (name == (long)0x7468676952) { return keySequence(67L); }
+  if (unit >= 1L && unit <= 127L) { return consoleInput(unit); }
+  /* ZKP1 的低半字是码元。行编辑器保存 UTF-8，不把中文截成一个八位组。
+     consolePoll 已为整个事件预留三格，不会在同一个字内切到下一次读。 */
+  if (unit >= 128L && (unit < 55296L || unit > 57343L)) {
+    if (unit < 2048L) {
+      consoleInput(192L + unit / 64L);
+    } else {
+      consoleInput(224L + unit / 4096L);
+      consoleInput(128L + unit / 64L % 64L);
+    }
+    return consoleInput(128L + unit % 64L);
+  }
+  return 0L;
+}
+
+deRfun consolePoll(): long {
+  static long consumed = 0L;
+  static long published = 0L;
+  /* 宿主的连续文本入口按这个发布字回压，不能让固件覆盖尚未读走的五格。
+     序号属于同一个物理键盘，切换终端也不重置。 */
+  if (published == 0L) {
+    memory::store64(MachineMemSlotTableOriginBits, MachineSupervisorOriginBits + 13376L);
+    memory::store64(0L, MachineMemSlotTableOriginBits + 960L);
+    memory::fence();
+    published = 1L;
+  }
+  if (consoleRoute(-1L) != consoleVisible(-1L)) { return 0L; }
+  volatile long* counter = (volatile long*)FirmwareKeyCount;
+  long end = *counter;
+  if (end == consumed) { return 0L; }
+  if (end - consumed > FirmwareKeySlots) { consumed = end - FirmwareKeySlots; }
+  while (consumed < end && consoleInputCount() <= 253L) {
+    long at = FirmwareKeys + (consumed % FirmwareKeySlots) * FirmwareKeyStride;
+    volatile long* value = (volatile long*)at;
+    volatile long* key = (volatile long*)(at + 64L);
+    long packed = *value;
+    long name = *key;
+    consumed = consumed + 1L;
+    keyFeed(packed, name);
+  }
+  memory::store64(consumed, MachineMemSlotTableOriginBits + 960L);
+  return 1L;
+}

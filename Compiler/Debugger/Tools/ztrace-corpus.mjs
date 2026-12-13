@@ -158,8 +158,8 @@ function binNames() {
   return new Set(
     fs.readdirSync(BIN_DIR)
       .filter((name) => name.endsWith(".obr"))
-      .map((name) => name.slice(0, -4))
-      .filter((name) => name !== "arg"),
+      .filter((name) => /\bdeRfun\s+main\s*\(/u.test(fs.readFileSync(path.join(BIN_DIR, name), "utf8").replace(/\/\*[\s\S]*?\*\//gu, "")))
+      .map((name) => name.slice(0, -4)),
   );
 }
 

@@ -1,13 +1,23 @@
-/* P2a 控制台输出环：256 格，每格是字节加颜色。style 在 8..15 位。
+/* 控制台字节环、网格和回显。字节环的 style 在 8..15 位，网格保存 Unicode 标量和独立属性。
    控制序列不占环。回滚的行环和视图在 conscroll.obr，这里不记那 128 行。
    喂入时最多取 8 个指针事件：种类 3 才滚，移动和按键也要消费，免得堵在队头。
+   滚轮按行距折成行数，只挪已经在屏上的横带，再补新露出来的行。不整屏清掉重画。
    活动格子放在监督核窗口里，不在映像里放一张全 0 的大表。
    视图停在历史里时，新字节只记进格子，不把画面拉回底部。 */
 import console;
+import termface;
+import termtheme;
+import monocell;
+import machine;
 import memory;
-import obr.ui;
+import obr.draw.ui;
 import conscroll;
 import board;
+import proc;
+import shellcap;
+
+/* 输出环一次装得下一条命令的帮助或全年历，避免每 256 个八位组就交一次画面。 */
+const long ConsoleOutCap = 8192L;
 
 class ConsoleSlot {
   long head;
@@ -25,76 +35,128 @@ class ConsoleSlot {
   array[long] line;
   long termios;
   long fgPgid;
+  /* 这块终端的壳。前台组号会换成正在跑的命令，壳的 pid 留在这里，Ctrl+C 才不会杀到提示符。 */
+  long owner;
   long viewRow;
   long viewCol;
   long viewShown;
   long viewDirty;
   long viewReady;
+  long firstRow;
+  long wrapDepth;
+  long dirtyStart;
+  long dirtyEnd;
+  long caret;
+  /* 写可以切在 UTF-8 标量中间。只在收到最后一个续字节时推进光标。 */
+  long utfValue;
+  long utfMin;
+  long utfLeft;
   /* 1 表示输入已经结束。字节不进环，旧的 Read 也不看这个标志。 */
   long inEnded;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时构造唯一的 ConsoleSlot。 */
+/* 只有监督核更换路由。后台进程写自己的格子，但不能发显卡命令。 */
+deRfun consoleRoute(long index): long {
+  static long current = 0L;
+  if (index >= 0L && index < ConsoleCapacity) { current = index; }
+  return current;
+}
+deRfun consoleVisible(long index): long {
+  static long active = 0L;
+  if (index >= 0L && index < ConsoleCapacity) { active = index; }
+  return active;
+}
+deRfun consoleOnScreen(): boolean {
+  return consoleVisible(-1L) == consoleRoute(-1L);
+}
 deRfun consoleSlot(): array[ConsoleSlot] {
-  static array[ConsoleSlot] ring = new array[ConsoleSlot](1);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    ring[0] = new ConsoleSlot();
-    ready = 1L;
-  }
+  static array[ConsoleSlot] ring = new array[ConsoleSlot](ConsoleCapacity);
+  long slot = consoleRoute(-1L);
+  if (ring[slot] == null) { ring[slot] = new ConsoleSlot(); }
   return ring;
+}
+deRfun consoleReset(): void {
+  array[ConsoleSlot] ring = consoleSlot();
+  long slot = consoleRoute(-1L);
+  if (ring[slot].data == null) {
+    ring[slot].data = new array[long](8192);
+    ring[slot].input = new array[long](256);
+    ring[slot].line = new array[long](256);
+  }
+  ring[slot].head = 0L;
+  ring[slot].tail = 0L;
+  ring[slot].count = 0L;
+  ring[slot].state = 0L;
+  ring[slot].ansi = 0L;
+  ring[slot].fg = 0L;
+  ring[slot].inHead = 0L;
+  ring[slot].inTail = 0L;
+  ring[slot].inCount = 0L;
+  ring[slot].lineCount = 0L;
+  ring[slot].firstRow = 0L;
+  ring[slot].wrapDepth = 0L;
+  ring[slot].dirtyStart = 0L;
+  ring[slot].dirtyEnd = 0L;
+  ring[slot].caret = 0L;
+  ring[slot].utfLeft = 0L;
+  ring[slot].fgPgid = 1L;
+  ring[slot].viewRow = 0L;
+  ring[slot].viewCol = 0L;
+  ring[slot].viewShown = 0L;
+  ring[slot].viewDirty = 0L;
+  ring[slot].viewReady = 0L;
+  ring[slot].inEnded = 0L;
+  ring[slot].termios = 0L;
 }
 
 /* SGR：0 复位，1 粗体，30..37 前景，39 默认，90..97 亮前景。 */
 deRfun consoleApply(long code): void {
   array[ConsoleSlot] ring = consoleSlot();
+  long slot = consoleRoute(-1L);
   if (code == 0L) {
-    ring[0].fg = 0L;
+    ring[slot].fg = 0L;
   } else if (code == 1L) {
-    ring[0].fg = 9L;
+    ring[slot].fg = 9L;
   } else if (code >= 30L && code <= 37L) {
-    ring[0].fg = code - 29L;
+    ring[slot].fg = code - 29L;
   } else if (code == 39L) {
-    ring[0].fg = 0L;
+    ring[slot].fg = 0L;
   } else if (code >= 90L && code <= 97L) {
-    ring[0].fg = code - 81L;
+    ring[slot].fg = code - 81L;
   }
+}
+
+/* mode 0 查询，1 按住不把每一行交给显卡，2 放开。大段输出结束时再整屏画一次。 */
+deRfun consoleHold(long mode): long {
+  static long held = 0L;
+  if (mode == 1L) {
+    held = 1L;
+  } else if (mode == 2L) {
+    held = 0L;
+  }
+  return held;
 }
 
 deRfun consoleEnqueue(long byte): long {
   array[ConsoleSlot] ring = consoleSlot();
-  if (ring[0].count >= 256L) {
+  long slot = consoleRoute(-1L);
+  if (ring[slot].count >= ConsoleOutCap) {
     return -11L;
   }
-  ring[0].data[ring[0].tail] = byte + ring[0].fg * 256L;
-  ring[0].tail = (ring[0].tail + 1L) % 256L;
-  ring[0].count = ring[0].count + 1L;
+  ring[slot].data[ring[slot].tail] = byte + ring[slot].fg * 256L;
+  ring[slot].tail = (ring[slot].tail + 1L) % ConsoleOutCap;
+  ring[slot].count = ring[slot].count + 1L;
+  /* 描述符 2 的通道只在这次写入期间有效。等画格子时再记，通道已经拨回去了。 */
+  shellCapByte(byte);
   return 0L;
 }
 
 deRfun consoleInit(): long {
   array[ConsoleSlot] ring = consoleSlot();
-  ring[0].head = 0L;
-  ring[0].tail = 0L;
-  ring[0].count = 0L;
-  ring[0].state = 0L;
-  ring[0].ansi = 0L;
-  ring[0].fg = 0L;
-  ring[0].data = new array[long](256);
-  ring[0].inHead = 0L;
-  ring[0].inTail = 0L;
-  ring[0].inCount = 0L;
-  ring[0].input = new array[long](256);
-  ring[0].lineCount = 0L;
-  ring[0].line = new array[long](256);
-  ring[0].termios = 3L;
-  ring[0].fgPgid = 1L;
-  ring[0].viewRow = 0L;
-  ring[0].viewCol = 0L;
-  ring[0].viewShown = 0L;
-  ring[0].viewDirty = 0L;
-  ring[0].viewReady = 0L;
-  ring[0].inEnded = 0L;
+  long slot = consoleRoute(-1L);
+  consoleReset();
+  /* 3 只有规范模式和回显。中断位不打开时，Ctrl+C 会被当成不可打印字节丢掉。 */
+  consoleTermios(1L, 7L);
   if (consoleCount() != 0L) {
     return -1L;
   }
@@ -121,7 +183,7 @@ deRfun consoleInit(): long {
       || consoleWrite(109L) != 0L) {
     return -7L;
   }
-  if (consoleCount() != 0L || ring[0].fg != 0L) {
+  if (consoleCount() != 0L || ring[slot].fg != 0L) {
     return -8L;
   }
   /* canonical TTY：ab\n 必须按行交回。 */
@@ -138,7 +200,7 @@ deRfun consoleInit(): long {
   while (consoleCount() > 0L) {
     consoleRead();
   }
-  if (consoleTermios(1L, 0L) != 3L) {
+  if (consoleTermios(1L, 0L) != 7L) {
     return -12L;
   }
   if (consoleInput(120L) != 0L || consoleInputCount() != 1L) {
@@ -151,10 +213,10 @@ deRfun consoleInit(): long {
     return -15L;
   }
   /* 单对象存在性：槽对象和三个工作数组都必须已构造。 */
-  if (consoleSlot()[0] == null) {
+  if (consoleSlot()[consoleRoute(-1L)] == null) {
     return -16L;
   }
-  if (ring[0].data == null || ring[0].input == null || ring[0].line == null) {
+  if (ring[slot].data == null || ring[slot].input == null || ring[slot].line == null) {
     return -17L;
   }
   return 0L;
@@ -162,74 +224,117 @@ deRfun consoleInit(): long {
 
 deRfun consoleWrite(long value): long {
   array[ConsoleSlot] ring = consoleSlot();
-  long byte = value % 256L;
-  if (ring[0].state == 0L) {
+  long slot = consoleRoute(-1L);
+  long byte = value & 255L;
+  if (ring[slot].state == 0L) {
     if (byte == 27L) {
-      ring[0].state = 1L;
+      ring[slot].state = 1L;
       return 0L;
     }
     return consoleEnqueue(byte);
   }
-  if (ring[0].state == 1L) {
+  if (ring[slot].state == 1L) {
     if (byte == 91L) {
-      ring[0].state = 2L;
-      ring[0].ansi = 0L;
+      ring[slot].state = 2L;
+      ring[slot].ansi = 0L;
     } else {
-      ring[0].state = 0L;
+      ring[slot].state = 0L;
     }
     return 0L;
   }
   if (byte >= 48L && byte <= 57L) {
-    ring[0].ansi = ring[0].ansi * 10L + (byte - 48L);
+    ring[slot].ansi = ring[slot].ansi * 10L + (byte - 48L);
     return 0L;
   }
   if (byte == 59L) {
-    consoleApply(ring[0].ansi);
-    ring[0].ansi = 0L;
+    consoleApply(ring[slot].ansi);
+    ring[slot].ansi = 0L;
     return 0L;
   }
   if (byte == 109L) {
-    consoleApply(ring[0].ansi);
-    ring[0].ansi = 0L;
-    ring[0].state = 0L;
+    consoleApply(ring[slot].ansi);
+    ring[slot].ansi = 0L;
+    ring[slot].state = 0L;
     return 0L;
   }
   /* 其它 CSI 终结符：P3 暂不处理，吞掉整段，不把它当可打印字节。 */
-  ring[0].ansi = 0L;
-  ring[0].state = 0L;
+  ring[slot].ansi = 0L;
+  ring[slot].state = 0L;
   return 0L;
 }
 
 deRfun consoleRead(): long {
   array[ConsoleSlot] ring = consoleSlot();
-  if (ring[0].count == 0L) {
+  long slot = consoleRoute(-1L);
+  if (ring[slot].count == 0L) {
     return -11L;
   }
-  long value = ring[0].data[ring[0].head];
-  ring[0].head = (ring[0].head + 1L) % 256L;
-  ring[0].count = ring[0].count - 1L;
+  long value = ring[slot].data[ring[slot].head];
+  ring[slot].head = (ring[slot].head + 1L) % ConsoleOutCap;
+  ring[slot].count = ring[slot].count - 1L;
   return value;
 }
 
 deRfun consoleCount(): long {
   array[ConsoleSlot] ring = consoleSlot();
-  return ring[0].count;
+  long slot = consoleRoute(-1L);
+  return ring[slot].count;
+}
+
+/* mode 0 查询，1 置上，2 清掉。长输出看见它就停，把核还给监督循环。 */
+deRfun consoleBroke(long mode): long {
+  static long flag = 0L;
+  if (mode == 1L) { flag = 1L; }
+  if (mode == 2L) { flag = 0L; }
+  return flag;
 }
 
 /* 键盘字节进输入环；canonical 模式按行，raw 模式立即交付。
-   echo 位只影响回显，不影响行缓冲。 */
+   echo 位只影响回显，不影响行缓冲。
+   Ctrl+C、Ctrl+Z、Ctrl+\ 只投给前台作业，不投给壳自己。没有作业时丢掉这一行，交一个换行让提示符重画。 */
 deRfun consoleInput(long value): long {
   array[ConsoleSlot] ring = consoleSlot();
+  long slot = consoleRoute(-1L);
   long byte = value % 256L;
-  long canonical = ring[0].termios % 2L;
-  long echo = (ring[0].termios / 2L) % 2L;
+  long canonical = ring[slot].termios % 2L;
+  long echo = (ring[slot].termios / 2L) % 2L;
+  long isig = (ring[slot].termios / 4L) % 2L;
+  if (isig == 1L && (byte == 3L || byte == 26L || byte == 28L)) {
+    long sig = 2L;
+    if (byte == 26L) { sig = 20L; }
+    if (byte == 28L) { sig = 3L; }
+    long sent = 0L;
+    if (ring[slot].fgPgid > 0L) {
+      long except = ring[slot].owner;
+      if (except < 1L) {
+        except = ring[slot].fgPgid;
+      }
+      sent = procSignalJob(ring[slot].fgPgid, sig, except);
+    }
+    if (echo == 1L && byte == 3L) {
+      consoleEnqueue(94L);
+      consoleEnqueue(67L);
+      consoleEnqueue(10L);
+    }
+    if (sent > 0L) {
+      consoleBroke(1L);
+    } else {
+      ring[slot].lineCount = 0L;
+      if (ring[slot].inCount < 256L) {
+        ring[slot].input[ring[slot].inTail] = 10L;
+        ring[slot].inTail = (ring[slot].inTail + 1L) % 256L;
+        ring[slot].inCount = ring[slot].inCount + 1L;
+      }
+    }
+    return 0L;
+  }
   if (canonical == 0L) {
-    if (ring[0].inCount >= 256L) {
+    if (ring[slot].inCount >= 256L) {
       return -11L;
     }
-    ring[0].input[ring[0].inTail] = byte;
-    ring[0].inTail = (ring[0].inTail + 1L) % 256L;
-    ring[0].inCount = ring[0].inCount + 1L;
+    ring[slot].input[ring[slot].inTail] = byte;
+    ring[slot].inTail = (ring[slot].inTail + 1L) % 256L;
+    ring[slot].inCount = ring[slot].inCount + 1L;
     if (echo == 1L && ((byte >= 32L && byte <= 126L) || byte == 10L)) {
       consoleEnqueue(byte);
     }
@@ -237,29 +342,29 @@ deRfun consoleInput(long value): long {
   }
   if (byte == 10L) {
     long index = 0L;
-    while (index < ring[0].lineCount) {
-      if (ring[0].inCount >= 256L) {
+    while (index < ring[slot].lineCount) {
+      if (ring[slot].inCount >= 256L) {
         return -11L;
       }
-      ring[0].input[ring[0].inTail] = ring[0].line[index];
-      ring[0].inTail = (ring[0].inTail + 1L) % 256L;
-      ring[0].inCount = ring[0].inCount + 1L;
+      ring[slot].input[ring[slot].inTail] = ring[slot].line[index];
+      ring[slot].inTail = (ring[slot].inTail + 1L) % 256L;
+      ring[slot].inCount = ring[slot].inCount + 1L;
       index = index + 1L;
     }
-    if (ring[0].inCount < 256L) {
-      ring[0].input[ring[0].inTail] = 10L;
-      ring[0].inTail = (ring[0].inTail + 1L) % 256L;
-      ring[0].inCount = ring[0].inCount + 1L;
+    if (ring[slot].inCount < 256L) {
+      ring[slot].input[ring[slot].inTail] = 10L;
+      ring[slot].inTail = (ring[slot].inTail + 1L) % 256L;
+      ring[slot].inCount = ring[slot].inCount + 1L;
     }
-    ring[0].lineCount = 0L;
+    ring[slot].lineCount = 0L;
     if (echo == 1L) {
       consoleEnqueue(10L);
     }
     return 0L;
   }
   if (byte == 8L || byte == 127L) {
-    if (ring[0].lineCount > 0L) {
-      ring[0].lineCount = ring[0].lineCount - 1L;
+    if (ring[slot].lineCount > 0L) {
+      ring[slot].lineCount = ring[slot].lineCount - 1L;
       if (echo == 1L) {
         consoleEnqueue(8L);
         consoleEnqueue(32L);
@@ -269,11 +374,11 @@ deRfun consoleInput(long value): long {
     return 0L;
   }
   if (byte >= 32L && byte <= 126L) {
-    if (ring[0].lineCount >= 256L) {
+    if (ring[slot].lineCount >= 256L) {
       return -11L;
     }
-    ring[0].line[ring[0].lineCount] = byte;
-    ring[0].lineCount = ring[0].lineCount + 1L;
+    ring[slot].line[ring[slot].lineCount] = byte;
+    ring[slot].lineCount = ring[slot].lineCount + 1L;
     if (echo == 1L) {
       consoleEnqueue(byte);
     }
@@ -283,25 +388,28 @@ deRfun consoleInput(long value): long {
 
 deRfun consoleTermios(long mode, long value): long {
   array[ConsoleSlot] ring = consoleSlot();
-  long old = ring[0].termios;
+  long slot = consoleRoute(-1L);
+  long old = ring[slot].termios;
   if (mode == 1L) {
-    ring[0].termios = value % 8L;
+    ring[slot].termios = value % 8L;
   }
   return old;
 }
 
 deRfun consoleInputCount(): long {
   array[ConsoleSlot] ring = consoleSlot();
-  return ring[0].inCount;
+  long slot = consoleRoute(-1L);
+  return ring[slot].inCount;
 }
 
 /* 从环头走到现有字节，看见换行就停。不改头尾，所以还不能读的半行留在环里。 */
 deRfun consoleHasLine(): long {
   array[ConsoleSlot] ring = consoleSlot();
-  long left = ring[0].inCount;
-  long index = ring[0].inHead;
+  long slot = consoleRoute(-1L);
+  long left = ring[slot].inCount;
+  long index = ring[slot].inHead;
   while (left > 0L) {
-    if (ring[0].input[index] == (long)'\n') {
+    if (ring[slot].input[index] == (long)'\n') {
       return 1L;
     }
     index = (index + 1L) % 256L;
@@ -311,30 +419,31 @@ deRfun consoleHasLine(): long {
 }
 
 deRfun consoleEnded(): long {
-  return consoleSlot()[0].inEnded;
+  return consoleSlot()[consoleRoute(-1L)].inEnded;
 }
 
 deRfun consoleMarkEnd(): long {
-  consoleSlot()[0].inEnded = 1L;
+  consoleSlot()[consoleRoute(-1L)].inEnded = 1L;
   return 0L;
 }
 
 deRfun consoleClearEnd(): long {
-  consoleSlot()[0].inEnded = 0L;
+  consoleSlot()[consoleRoute(-1L)].inEnded = 0L;
   return 0L;
 }
 
 /* 从输入环取最多 count 个字节，遇换行停止；返回实际个数。address 是位地址。 */
 deRfun consoleReadLine(long address, long count): long {
   array[ConsoleSlot] ring = consoleSlot();
-  if (count <= 0L || ring[0].inCount == 0L) {
+  long slot = consoleRoute(-1L);
+  if (count <= 0L || ring[slot].inCount == 0L) {
     return 0L;
   }
   long index = 0L;
-  while (index < count && ring[0].inCount > 0L) {
-    long value = ring[0].input[ring[0].inHead];
-    ring[0].inHead = (ring[0].inHead + 1L) % 256L;
-    ring[0].inCount = ring[0].inCount - 1L;
+  while (index < count && ring[slot].inCount > 0L) {
+    long value = ring[slot].input[ring[slot].inHead];
+    ring[slot].inHead = (ring[slot].inHead + 1L) % 256L;
+    ring[slot].inCount = ring[slot].inCount - 1L;
     memory::storeOctet(value, address + index * 8L);
     index = index + 1L;
     if (value == 10L) {
@@ -344,97 +453,42 @@ deRfun consoleReadLine(long address, long count): long {
   return index;
 }
 
-/* 键盘快照的五个字。方向 2 把种类、键值、修饰、键位名、关联号写在这里。
-   位址避开引导日志、行缓冲和描述符的暂存。 */
-const long ConsoleKeySnap = 632200000L;
-
-/* 找到 ZKP1 口。找不到就下次再扫，不把失败记死。 */
-deRfun consoleKeyPort(): long {
-  static var[long] found = -1L;
-  if (found >= 0L) {
-    return found;
-  }
-  long index = 0L;
-  while (index < 4L) {
-    if (port::state(index) == 2L
-        && port::char(index, 0L) == 90L
-        && port::char(index, 1L) == 75L
-        && port::char(index, 2L) == 80L
-        && port::char(index, 3L) == 49L) {
-      found = index;
-      return found;
-    }
-    index = index + 1L;
-  }
-  return -1L;
-}
-
-/* 小端键位名。Enter 和 Back 的键值是 0，只能靠名字认。 */
-deRfun consoleNameEnter(): long {
-  return 69L + 110L * 256L + 116L * 65536L + 101L * 16777216L + 114L * 4294967296L;
-}
-
-deRfun consoleNameBack(): long {
-  return 66L + 97L * 256L + 99L * 65536L + 107L * 16777216L;
-}
-
-/* 轮询宿主键盘，喂给行缓冲。P3 的 termios 映射在后续阶段细化。
-   obr::ui::key 交回的是键位名整字，字母和回车都对不上字节。
-   方向 2 把入站队列收成一次事件。快照要等核心继续跑才写入，这一拍读不到。
-   事件收完后用方向 1 读种类、键值和键位名。只收按下。 */
-deRfun consolePoll(): long {
-  long port = consoleKeyPort();
-  if (port < 0L) {
-    return 0L;
-  }
-  long next = xchg(port, 2L, ConsoleKeySnap);
-  if (next < 0L) {
-    return 0L;
-  }
-  long kind = xchg(port, 1L, 1L);
-  long unit = xchg(port, 1L, 2L);
-  long name = xchg(port, 1L, 3L);
-  if (kind != 0L) {
-    return 0L;
-  }
-  /* EOT：输入到此为止。这个字节不进环，旧的按行读也不把它当成正文。 */
-  if (unit == 4L) {
-    return consoleMarkEnd();
-  }
-  if (unit == 10L || unit == 13L || name == consoleNameEnter()) {
-    return consoleInput(10L);
-  }
-  if (unit == 8L || unit == 127L || name == consoleNameBack()) {
-    return consoleInput(127L);
-  }
-  if (unit >= 32L && unit <= 126L) {
-    return consoleInput(unit);
-  }
-  return 0L;
-}
-
 deRfun consoleSetFg(long pgid): long {
   if (pgid < 1L || pgid > 512L) {
     return -22L;
   }
-  consoleSlot()[0].fgPgid = pgid;
+  consoleSlot()[consoleRoute(-1L)].fgPgid = pgid;
   return 0L;
 }
 
 deRfun consoleGetFg(): long {
-  return consoleSlot()[0].fgPgid;
+  return consoleSlot()[consoleRoute(-1L)].fgPgid;
 }
 
-/* 监督核窗口里的活动格子。数字和 MachineLayout 的 GridBase / 属性阵一致。
-   回滚环接在属性阵终点，128 行由 conscroll 按调用时写入，映像里没有这块零。 */
-const long ConGrid = 596297792L;
-const long ConAttr = ConGrid + 425984L;
-const long ConScrollBase = ConGrid + 917504L;
-const long ConRows = 24L;
-const long ConCols = 96L;
+/* 记下这块终端的壳。换前台组号时不改它。0 表示壳还没起来。 */
+deRfun consoleSetOwner(long pid): long {
+  if (pid < 1L || pid > 512L) {
+    return -22L;
+  }
+  consoleSlot()[consoleRoute(-1L)].owner = pid;
+  return 0L;
+}
+
+deRfun consoleOwner(): long {
+  return consoleSlot()[consoleRoute(-1L)].owner;
+}
+
+/* 8 个独立网格从监督核空闲区底部向上排列，避开编译器栈与加载暂存。 */
+deRfun gridBase(): long { return MachineMemSlotTableOriginBits + consoleRoute(-1L) * ConStride; }
+
+/* 格子和属性共用一个物理行号。上滚只改行首，整行输出不再逐行搬两份数组。
+   环长固定为机器行数。可见行数跟着窗口变，拿它当模的话，拉高之后同一批格子会重新对位，中间空出一段。 */
+deRfun physicalRow(long row): long {
+  return (consoleSlot()[consoleRoute(-1L)].firstRow + row) % MachineConsoleRows;
+}
 
 deRfun consoleLenAt(long row): long {
-  return ConGrid + 1024L + row * 64L;
+  return gridBase() + 1024L + physicalRow(row) * 64L;
 }
 
 deRfun consoleRowLen(long row): long {
@@ -442,271 +496,403 @@ deRfun consoleRowLen(long row): long {
 }
 
 deRfun consoleCells(long row): long {
-  return ConGrid + 8192L + row * 5120L;
-}
-
-deRfun consoleCellAt(long row, long col): long {
-  return consoleCells(row) + col * 32L;
+  return gridBase() + 8192L + physicalRow(row) * MachineConsoleCols * MachineConsoleCellBits;
 }
 
 deRfun consoleAttrs(long row): long {
-  return ConAttr + row * 10240L;
+  return gridBase() + MachineConsoleAttrBaseBits + physicalRow(row) * MachineConsoleCols * MachineConsoleAttrBits;
 }
 
-/* 1..8 是 30..37，9..16 是 90..97 和粗体。和原来监督核上的颜色同一套。 */
-deRfun consoleInk(long style): long {
-  if (style == 1L) {
-    return obr::ui::rgb(80L, 80L, 80L);
-  }
-  if (style == 2L) {
-    return obr::ui::rgb(255L, 80L, 80L);
-  }
-  if (style == 3L) {
-    return obr::ui::rgb(80L, 255L, 80L);
-  }
-  if (style == 4L) {
-    return obr::ui::rgb(255L, 220L, 80L);
-  }
-  if (style == 5L) {
-    return obr::ui::rgb(80L, 160L, 255L);
-  }
-  if (style == 6L) {
-    return obr::ui::rgb(255L, 80L, 255L);
-  }
-  if (style == 7L) {
-    return obr::ui::rgb(80L, 255L, 255L);
-  }
-  if (style == 8L) {
-    return obr::ui::rgb(255L, 255L, 255L);
-  }
-  if (style == 9L) {
-    return obr::ui::rgb(255L, 255L, 255L);
-  }
-  if (style == 10L) {
-    return obr::ui::rgb(160L, 160L, 160L);
-  }
-  if (style == 11L) {
-    return obr::ui::rgb(255L, 140L, 140L);
-  }
-  if (style == 12L) {
-    return obr::ui::rgb(140L, 255L, 140L);
-  }
-  if (style == 13L) {
-    return obr::ui::rgb(255L, 240L, 140L);
-  }
-  if (style == 14L) {
-    return obr::ui::rgb(140L, 200L, 255L);
-  }
-  if (style == 15L) {
-    return obr::ui::rgb(255L, 140L, 255L);
-  }
-  if (style == 16L) {
-    return obr::ui::rgb(255L, 255L, 255L);
-  }
-  return obr::ui::rgb(200L, 220L, 200L);
+/* 新露出来的一行不能留着环里的旧长度，否则拉高窗口会把早已滚走的字又画出来。 */
+deRfun consoleBlankLine(long row): void {
+  memory::store64(0L, consoleLenAt(row));
+  memory::repeat(consoleCells(row), 0L, MachineConsoleCols * 4L);
 }
 
-/* 第一次喂入才绑行环并清行长。已经写过字头就不再把历史抹掉。 */
+/* 窗口变高时，已经在屏上的行留在原处，下面补空白。
+   变矮且光标超出新的最后一行时，顶上的行送进回滚，光标留在屏内。
+   调用时 termRows 还是旧值，这里不能再去问一次。 */
+deRfun consoleAdapt(long oldRows, long newRows): void {
+  ConsoleSlot view = consoleSlot()[consoleRoute(-1L)];
+  if (view.viewReady == 0L) { return; }
+  if (oldRows < 1L) { oldRows = 1L; }
+  if (newRows < 1L) { newRows = 1L; }
+  if (oldRows > MachineConsoleRows) { oldRows = MachineConsoleRows; }
+  if (newRows > MachineConsoleRows) { newRows = MachineConsoleRows; }
+  if (oldRows == newRows) { return; }
+  if (newRows > oldRows) {
+    long row = oldRows;
+    while (row < newRows) {
+      consoleBlankLine(row);
+      row = row + 1L;
+    }
+    return;
+  }
+  long drop = 0L;
+  if (view.viewRow >= newRows) {
+    drop = view.viewRow - (newRows - 1L);
+  }
+  long step = 0L;
+  while (step < drop) {
+    conScrollSave(consoleRowLen(0L), consoleCells(0L), consoleAttrs(0L));
+    view.firstRow = (view.firstRow + 1L) % MachineConsoleRows;
+    view.viewRow = view.viewRow - 1L;
+    step = step + 1L;
+  }
+  if (view.viewRow < 0L) { view.viewRow = 0L; }
+  if (view.wrapDepth > view.viewRow) { view.wrapDepth = view.viewRow; }
+  view.dirtyEnd = 0L;
+}
+
+deRfun consoleClearGrid(ConsoleSlot view): void {
+  view.firstRow = 0L;
+  view.wrapDepth = 0L;
+  view.viewRow = 0L;
+  view.viewCol = 0L;
+  view.dirtyEnd = 0L;
+  view.caret = 0L;
+  view.viewDirty = 1L;
+  long lens = gridBase() + 1024L;
+  long rows = termRows();
+  long cols = termCols();
+  for (long row = 0L; row < rows; row = row + 1L) {
+    memory::store64(0L, lens + row * 64L);
+    /* 长度归零以后，绘制不再画这一行。格子里的旧标量还在，短行会把右边的历史露出来。 */
+    memory::repeat(gridBase() + 8192L + row * MachineConsoleCols * MachineConsoleCellBits, 0L, cols * 4L);
+  }
+}
+
 deRfun consoleEnsure(): void {
-  array[ConsoleSlot] ring = consoleSlot();
-  if (ring[0].viewReady != 0L) {
-    return;
-  }
-  conScrollBind(ConScrollBase);
+  ConsoleSlot view = consoleSlot()[consoleRoute(-1L)];
+  conScrollBind(gridBase() + MachineConsoleAttrEndBits);
+  if (view.viewReady != 0L) { return; }
   conScrollClear();
-  conScrollRows(ConRows);
-  long row = 0L;
-  while (row < ConRows) {
-    memory::store64(0L, consoleLenAt(row));
-    row = row + 1L;
-  }
-  ring[0].viewReady = 1L;
+  conScrollRows(termRows());
+  consoleClearGrid(view);
+  view.viewReady = 1L;
 }
 
-/* 跟着最新一屏时，把已经画上的字上移一行。横带夹在当前帧里，越出就缩短。 */
-deRfun consoleShiftPixels(): void {
-  long high = obr::ui::height();
-  long src = 312L;
-  long dst = 296L;
-  long band = 368L;
-  if (src >= high || dst >= high) {
+/* 标量区和属性区分别保持紧凑。宽字符右格记零，跳过它，不向字体面发送 NUL。
+   首次上屏、滚轮回看、F12 恢复走同一处分色，只有连续同色才合并成一笔。 */
+deRfun consolePaintRange(long row, long cells, long attrs, long start, long end): void {
+  long col = start;
+  while (col < end) {
+    long scalar = memory::load32(cells + col * 32L);
+    /* 空格不送进字体。字体里的空格步进是 0，一整段一起画时后面的字会叠在前面。
+       下一词从它所在的格子重新定位，列距仍按格子，不靠字体步进。 */
+    if (scalar == 0L || scalar == 32L) {
+      col = col + 1L;
+      continue;
+    }
+    long first = col;
+    long style = memory::load64(attrs + col * 64L);
+    col = col + 1L;
+    while (col < end && memory::load64(attrs + col * 64L) == style
+        && memory::load32(cells + col * 32L) != 0L
+        && memory::load32(cells + col * 32L) != 32L) {
+      col = col + 1L;
+    }
+    termRun(cells + first * 32L, col - first, first, row, style);
+  }
+}
+
+deRfun consoleCommit(ConsoleSlot view): void {
+  if (view.dirtyEnd == 0L) { return; }
+  if (consoleHold(0L) == 1L) {
+    view.dirtyEnd = 0L;
     return;
   }
-  if (src + band > high) {
-    band = high - src;
+  if (consoleOnScreen() && conScrollBack() == 0L) {
+    consolePaintRange(view.viewRow, consoleCells(view.viewRow), consoleAttrs(view.viewRow), view.dirtyStart, view.dirtyEnd);
   }
-  if (dst + band > high) {
-    band = high - dst;
-  }
-  if (band > 0L) {
-    obr::ui::shift(src, dst, band, 0L);
-  }
-  long clearFrom = dst + band;
-  long clearTo = 680L;
-  if (clearTo > high) {
-    clearTo = high;
-  }
-  if (clearFrom < clearTo) {
-    obr::ui::rect(24L, clearFrom, 760L, clearTo - clearFrom, obr::ui::rgb(0L, 0L, 0L), 255L);
-  }
-}
-
-/* 顶行进入回滚，下面的行接上来。视图已经停在历史里时不搬像素。 */
-deRfun consoleScrollUp(): void {
-  long len = consoleRowLen(0L);
-  if (len < 0L) {
-    len = 0L;
-  }
-  if (len > 160L) {
-    len = 160L;
-  }
-  conScrollSave(len, consoleCells(0L), consoleAttrs(0L));
-  conScrollNote();
-  long row = 0L;
-  while (row < ConRows - 1L) {
-    memory::move(consoleCells(row), consoleCells(row + 1L), 640L);
-    memory::move(consoleAttrs(row), consoleAttrs(row + 1L), 1280L);
-    memory::store64(consoleRowLen(row + 1L), consoleLenAt(row));
-    row = row + 1L;
-  }
-  memory::store64(0L, consoleLenAt(ConRows - 1L));
-  if (conScrollBack() == 0L) {
-    consoleShiftPixels();
-  }
+  view.dirtyEnd = 0L;
 }
 
 deRfun consolePaintSource(long row): void {
   long live = 0L;
-  long cell = 0L;
+  long cells = 0L;
   long len = 0L;
-  long attr = 0L;
-  long kind = conScrollSource(row, live, cell, len, attr);
-  if (kind == 0L) {
-    if (live < 0L) {
-      live = 0L;
-    }
-    if (live >= ConRows) {
-      live = ConRows - 1L;
-    }
-    cell = consoleCells(live);
+  long attrs = 0L;
+  if (conScrollSource(row, live, cells, len, attrs) == 0L) {
+    if (live < 0L || live >= termRows()) { return; }
     len = consoleRowLen(live);
+    if (len < 1L) { return; }
+    cells = consoleCells(live);
+    attrs = consoleAttrs(live);
   }
-  if (len > ConCols) {
-    len = ConCols;
-  }
-  if (len < 1L) {
-    return;
-  }
-  long y = 296L + row * 16L;
-  long col = 0L;
-  while (col < len) {
-    long packed = memory::load32(cell + col * 32L);
-    long ch = packed % 256L;
-    if (ch < 0L) {
-      ch = ch + 256L;
-    }
-    if (ch >= 32L && ch <= 126L) {
-      long style = packed / 256L;
-      if (style < 0L) {
-        style = 0L;
-      }
-      obr::ui::glyph(ch, 32L + col * 8L, y, 16L, consoleInk(style % 256L), 255L);
-    }
-    col = col + 1L;
-  }
+  if (len > termCols()) { len = termCols(); }
+  if (len > 0L) { consolePaintRange(row, cells, attrs, 0L, len); }
 }
 
-/* 滚轮改了视图之后，按来源把这一屏重新画出来。帧外的行不画。 */
 deRfun consoleRepaint(): void {
-  long high = obr::ui::height();
-  long row = 0L;
-  while (row < ConRows) {
-    long y = 296L + row * 16L;
-    if (y < high) {
-      long tall = 16L;
-      if (y + tall > high) {
-        tall = high - y;
-      }
-      if (tall > 0L) {
-        obr::ui::rect(24L, y, 760L, tall, obr::ui::rgb(0L, 0L, 0L), 255L);
-        consolePaintSource(row);
-      }
+  if (!consoleOnScreen()) { return; }
+  long slot = consoleRoute(-1L);
+  ConsoleSlot view = consoleSlot()[slot];
+  view.caret = 0L;
+  termSurface(slot);
+  long rows = termRows();
+  long height = termRowHeight();
+  if (rows > 0L && height > 0L) {
+    obr::ui::rect(0L, TermTop, obr::ui::width(), rows * height, TermPaper, 255L);
+  }
+  for (long row = 0L; row < rows; row = row + 1L) { consolePaintSource(row); }
+  view.viewDirty = 1L;
+}
+
+/* 只移动正文的横带，底栏和上下边距不跟着滚。 */
+deRfun consoleScrollUp(ConsoleSlot view): void {
+  conScrollSave(consoleRowLen(0L), consoleCells(0L), consoleAttrs(0L));
+  conScrollNote();
+  long rows = termRows();
+  view.firstRow = (view.firstRow + 1L) % MachineConsoleRows;
+  memory::store64(0L, consoleLenAt(rows - 1L));
+  /* 大段输出先只改格子和回滚，滚屏的像素搬移留到这一段结束。 */
+  if (consoleHold(0L) == 1L) {
+    return;
+  }
+  if (consoleOnScreen() && conScrollBack() == 0L) {
+    long step = termRowHeight();
+    long band = (rows - 1L) * step;
+    if (band > 0L) { obr::ui::shift(TermTop + step, TermTop, band, 0L); }
+    obr::ui::rect(0L, TermTop + band, obr::ui::width(), step, TermPaper, 255L);
+  }
+}
+
+deRfun consoleAdvance(ConsoleSlot view, boolean wrapped): void {
+  consoleCommit(view);
+  view.viewRow = view.viewRow + 1L;
+  view.viewCol = 0L;
+  view.wrapDepth = wrapped ? view.wrapDepth + 1L : 0L;
+  view.viewDirty = 1L;
+  if (view.viewRow >= termRows()) {
+    consoleScrollUp(view);
+    view.viewRow = termRows() - 1L;
+    if (view.wrapDepth > view.viewRow) { view.wrapDepth = view.viewRow; }
+  }
+  /* 换到的这一行可能还留着上一屏的长度。不归零的话，短行会连旧格子一起画出来。 */
+  memory::store64(0L, consoleLenAt(view.viewRow));
+}
+
+/* 光标不进字符网格或回滚。实心块只能盖在空格上；插入点在字中时只占最下面两行像素。 */
+deRfun consoleCursor(ConsoleSlot view, boolean show): void {
+  if (!consoleOnScreen() || conScrollBack() != 0L) { return; }
+  long col = view.viewCol;
+  long row = view.viewRow;
+  if (col >= termCols()) { return; }
+  if (!show && view.caret == 0L) { return; }
+  boolean inside = false;
+  if (show) {
+    if (col < consoleRowLen(row)) {
+      long scalar = memory::load32(consoleCells(row) + col * 32L);
+      inside = scalar != 32L;
     }
-    row = row + 1L;
+    view.caret = inside ? 2L : 1L;
+  } else {
+    inside = view.caret == 2L;
+    view.caret = 0L;
   }
-  consoleSlot()[0].viewDirty = 1L;
+  termCaret(col, row, inside, show);
 }
 
-deRfun consoleAdvance(): void {
-  array[ConsoleSlot] ring = consoleSlot();
-  ring[0].viewRow = ring[0].viewRow + 1L;
-  ring[0].viewCol = 0L;
-  ring[0].viewDirty = 1L;
-  if (ring[0].viewRow >= ConRows) {
-    consoleScrollUp();
-    ring[0].viewRow = ConRows - 1L;
-    ring[0].viewCol = 0L;
-  }
-}
-
-/* 一个已经过 ANSI 的字节。视图在最新一屏时才落字形。 */
-deRfun consolePlace(long packed): void {
-  array[ConsoleSlot] ring = consoleSlot();
-  long value = packed % 256L;
-  if (value < 0L) {
-    value = value + 256L;
-  }
-  long style = (packed / 256L) % 256L;
-  if (style < 0L) {
-    style = 0L;
-  }
-  if (value == 10L) {
-    consoleAdvance();
+deRfun consoleScalar(ConsoleSlot view, long value, long style): void {
+  if (value == 10L) { consoleAdvance(view, false); return; }
+  if (value == 12L) {
+    consoleClearGrid(view);
+    /* 回滚环不跟着清的话，滚轮还能把已经滚出屏幕的行搬回来。 */
+    conScrollClear();
+    if (consoleOnScreen()) {
+      termSurface(consoleRoute(-1L));
+      consoleRepaint();
+    }
     return;
   }
-  if (value == 13L) {
-    ring[0].viewCol = 0L;
+  if (value == 13L || value == 8L) {
+    consoleCommit(view);
+    if (value == 13L) {
+      /* 行编辑用回车从提示符下行重写。自动换行不算一次提交。 */
+      view.viewRow = view.viewRow - view.wrapDepth;
+      view.wrapDepth = 0L;
+      view.viewCol = 0L;
+    }
+    else if (view.viewCol > 0L) { view.viewCol = view.viewCol - 1L; }
+    else if (view.wrapDepth > 0L) {
+      view.wrapDepth = view.wrapDepth - 1L;
+      view.viewRow = view.viewRow - 1L;
+      view.viewCol = consoleRowLen(view.viewRow) - 1L;
+      if (view.viewCol < 0L) { view.viewCol = 0L; }
+    }
     return;
   }
+  if (value < 32L && value != 9L) { return; }
+  long width = 1L;
+  if (value >= 128L) { width = monoColumns(value); }
+  long cols = termCols();
+  if (view.viewCol + width > cols) { consoleAdvance(view, true); }
+  long row = view.viewRow;
+  long col = view.viewCol;
+  /* 格子和属性在同一物理行。连续输出只定位一次，避免每个字多次查虚拟终端。 */
+  long line = physicalRow(row);
+  long base = gridBase();
+  long lenAt = base + 1024L + line * 64L;
+  long old = memory::load64(lenAt);
+  long cells = base + 8192L + line * MachineConsoleCols * MachineConsoleCellBits;
+  long attrs = base + MachineConsoleAttrBaseBits + line * MachineConsoleCols * MachineConsoleAttrBits;
   if (value == 9L) {
-    ring[0].viewCol = (ring[0].viewCol / 4L + 1L) * 4L;
+    width = 4L - col % 4L;
+    if (width > cols - col) { width = cols - col; }
+    value = 32L;
+  }
+  if (col < old && consoleOnScreen() && conScrollBack() == 0L && consoleHold(0L) == 0L) {
+    long clear = width;
+    if (col + width < old && memory::load32(cells + (col + width) * 32L) == 0L) {
+      clear = clear + 1L;
+    }
+    long step = termCellWidth();
+    obr::ui::rect(TermEdge + col * step, TermTop + row * termRowHeight(), clear * step, termRowHeight(), TermPaper, 255L);
+  }
+  memory::store32(value, cells + col * 32L);
+  memory::store64(style, attrs + col * 64L);
+  for (long i = 1L; i < width; i = i + 1L) {
+    memory::store32(value == 32L ? 32L : 0L, cells + (col + i) * 32L);
+    memory::store64(style, attrs + (col + i) * 64L);
+  }
+  if (view.dirtyEnd == 0L) { view.dirtyStart = col; }
+  view.dirtyEnd = col + width;
+  view.viewCol = col + width;
+  if (view.viewCol > old) { memory::store64(view.viewCol, lenAt); }
+  if (view.viewCol == cols) { consoleAdvance(view, true); }
+}
+
+/* 输入环的每个八位组携带原有 ANSI 色号，UTF-8 解码状态按终端隔离。
+   非法序列用替代字形；若续字节位置出现 ASCII，先结束坏序列，再处理这个新字节。 */
+deRfun consolePlace(ConsoleSlot view, long packed): void {
+  long value = packed % 256L;
+  long style = packed / 256L;
+  if (view.utfLeft != 0L) {
+    if (value >= 128L && value <= 191L) {
+      view.utfValue = view.utfValue * 64L + value - 128L;
+      view.utfLeft = view.utfLeft - 1L;
+      if (view.utfLeft == 0L) {
+        long scalar = view.utfValue;
+        if (scalar < view.utfMin || scalar > 1114111L || (scalar >= 55296L && scalar <= 57343L)) {
+          scalar = 65533L;
+        }
+        consoleScalar(view, scalar, style);
+      }
+      return;
+    }
+    view.utfLeft = 0L;
+    consoleScalar(view, 65533L, style);
+  }
+  if (value < 128L) { consoleScalar(view, value, style); return; }
+  if (value >= 194L && value <= 223L) {
+    view.utfLeft = 1L;
+    view.utfMin = 128L;
+    view.utfValue = value - 192L;
+  } else if (value >= 224L && value <= 239L) {
+    view.utfLeft = 2L;
+    view.utfMin = 2048L;
+    view.utfValue = value - 224L;
+  } else if (value >= 240L && value <= 244L) {
+    view.utfLeft = 3L;
+    view.utfMin = 65536L;
+    view.utfValue = value - 240L;
+  } else { consoleScalar(view, 65533L, style); }
+}
+
+/* 浏览器交来的是像素。按当前行距折成行，不足一行也至少翻一行，最多一屏。 */
+deRfun consoleWheelPack(long raw): long {
+  long dy = raw % 65536L;
+  if (dy < 0L) {
+    return raw;
+  }
+  if (dy >= 32768L) {
+    dy = dy - 65536L;
+  }
+  long pixels = dy;
+  long sign = 1L;
+  if (pixels < 0L) {
+    sign = -1L;
+    pixels = 0L - pixels;
+  }
+  if (pixels == 0L) {
+    return raw;
+  }
+  long height = termRowHeight();
+  if (height < 1L) {
+    height = 1L;
+  }
+  long lines = pixels / height;
+  if (lines < 1L) {
+    lines = 1L;
+  }
+  long rows = termRows();
+  if (rows > 0L && lines > rows) {
+    lines = rows;
+  }
+  if (sign < 0L) {
+    return 65536L - lines;
+  }
+  return lines;
+}
+
+/* 视图已经改完。只搬动正文横带，顶栏底栏留在原地。露出的行先铺底色再画字。 */
+deRfun consoleScrollView(long previous, long next): void {
+  if (!consoleOnScreen() || previous == next) {
     return;
   }
-  if (value < 32L || value > 126L) {
+  long rows = termRows();
+  long height = termRowHeight();
+  if (rows < 1L || height < 1L) {
+    consoleRepaint();
     return;
   }
-  if (ring[0].viewCol >= ConCols) {
-    consoleAdvance();
+  long stepRows = next - previous;
+  if (stepRows < 0L) {
+    stepRows = 0L - stepRows;
   }
-  long row = ring[0].viewRow;
-  long col = ring[0].viewCol;
-  if (row < 0L) {
-    row = 0L;
+  long width = obr::ui::width();
+  long area = rows * height;
+  if (stepRows >= rows) {
+    obr::ui::rect(0L, TermTop, width, area, TermPaper, 255L);
+    long row = 0L;
+    while (row < rows) {
+      consolePaintSource(row);
+      row = row + 1L;
+    }
+    return;
   }
-  if (row >= ConRows) {
-    row = ConRows - 1L;
-  }
-  if (col < 0L) {
-    col = 0L;
-  }
-  memory::store32(value + style * 256L, consoleCellAt(row, col));
-  if (col + 1L > consoleRowLen(row)) {
-    memory::store64(col + 1L, consoleLenAt(row));
-  }
-  if (conScrollBack() == 0L) {
-    obr::ui::glyph(value, 32L + col * 8L, 296L + row * 16L, 16L, consoleInk(style), 255L);
-  }
-  ring[0].viewCol = col + 1L;
-  ring[0].viewDirty = 1L;
-  if (ring[0].viewCol >= ConCols) {
-    consoleAdvance();
+  long pixels = stepRows * height;
+  long band = (rows - stepRows) * height;
+  if (next > previous) {
+    if (band > 0L) {
+      obr::ui::shift(TermTop, TermTop + pixels, band, 0L);
+    }
+    obr::ui::rect(0L, TermTop, width, pixels, TermPaper, 255L);
+    long row = 0L;
+    while (row < stepRows) {
+      consolePaintSource(row);
+      row = row + 1L;
+    }
+  } else {
+    if (band > 0L) {
+      obr::ui::shift(TermTop + pixels, TermTop, band, 0L);
+    }
+    obr::ui::rect(0L, TermTop + band, width, pixels, TermPaper, 255L);
+    long row = rows - stepRows;
+    while (row < rows) {
+      consolePaintSource(row);
+      row = row + 1L;
+    }
   }
 }
 
 deRfun consoleTakePointer(): long {
-  conScrollRows(ConRows);
   long guard = 0L;
   long changed = 0L;
+  long before = conScrollBack();
+  long hid = 0L;
+  ConsoleSlot view = consoleSlot()[consoleRoute(-1L)];
   while (guard < 8L) {
     long depth = xchg(3L, 1L, 8L);
     if (depth <= 0L) {
@@ -716,35 +902,181 @@ deRfun consoleTakePointer(): long {
     long wheel = xchg(3L, 1L, 6L);
     xchg(3L, 1L, 9L);
     if (kind == 3L) {
-      if (conScrollWheel(wheel) == 1L) {
+      if (hid == 0L && before == 0L) {
+        consoleCursor(view, false);
+        hid = 1L;
+      }
+      if (conScrollWheel(consoleWheelPack(wheel)) == 1L) {
         changed = 1L;
       }
     }
     guard = guard + 1L;
   }
   if (changed == 1L) {
-    consoleRepaint();
+    consoleScrollView(before, conScrollBack());
+    view.viewDirty = 1L;
+  } else if (hid == 1L) {
+    consoleCursor(view, true);
   }
   return changed;
 }
 
 /* 没有新字节也先看滚轮。人停在回滚里翻页时，输出环常常是空的。 */
+/* 长输出直接铺进格子。普通字一条 spread 写完当前行，不再逐字节进环。
+   每一行先看键盘。Ctrl+C 已经投给作业时立刻停，监督核才能回到循环。
+   整段结束才画一次可见的屏。逐字节铺格子再整屏重画，会把这一次系统调用占满。 */
+deRfun consoleBurst(long address, long count): long {
+  if (count < 0L) { return -22L; }
+  consoleEnsure();
+  array[ConsoleSlot] ring = consoleSlot();
+  long slot = consoleRoute(-1L);
+  ConsoleSlot view = ring[slot];
+  consoleCursor(view, false);
+  consoleHold(1L);
+  long index = 0L;
+  long pending = 0L;
+  while (index < count && consoleBroke(0L) == 0L) {
+    if (index % 64L == 0L) { consolePoll(); }
+    if (consoleBroke(0L) != 0L) { break; }
+    long value = memory::loadOctet(address + index * 8L) & 255L;
+    /* 控制序列必须走原来的状态机。直接当字形铺进去，颜色码会显示成 [31m。 */
+    if (view.state != 0L || value == 27L) {
+      consoleWrite(value);
+      index = index + 1L;
+    } else if (value < 32L || value >= 127L) {
+      shellCapByte(value);
+      consolePlace(view, value + view.fg * 256L);
+      pending = 1L;
+      index = index + 1L;
+    } else {
+      long room = termCols() - view.viewCol;
+      long left = count - index;
+      if (room > left) { room = left; }
+      if (room < 1L) {
+        long before = view.viewCol;
+        consoleAdvance(view, true);
+        pending = 1L;
+        /* 换行没有把光标挪走，或这一行根本没有列：吃掉这一字节，避免停在这里。 */
+        if (view.viewCol == before || termCols() < 1L) {
+          index = index + 1L;
+        }
+      } else {
+        /* 一行可印字节一次数完，再交给 spread。不再逐字节 loadOctet。 */
+        long run = memory::span(address + index * 8L, room, 32L, 126L);
+        if (run < 1L) {
+          index = index + 1L;
+        } else {
+          long row = view.viewRow;
+          long col = view.viewCol;
+          long line = physicalRow(row);
+          long base = gridBase();
+          long lenAt = base + 1024L + line * 64L;
+          long old = memory::load64(lenAt);
+          long cells = base + 8192L + line * MachineConsoleCols * MachineConsoleCellBits + col * 32L;
+          long attrs = base + MachineConsoleAttrBaseBits + line * MachineConsoleCols * MachineConsoleAttrBits + col * 64L;
+          /* 格子里存的是前景号本身。乘 256 只用于输出环把字节和颜色塞进同一个字。 */
+          long wrote = memory::spread(cells, attrs, address + index * 8L, view.fg, run);
+          if (wrote != run) {
+            long step = 0L;
+            while (step < run && consoleBroke(0L) == 0L) {
+              shellCapByte(memory::loadOctet(address + (index + step) * 8L));
+              consolePlace(view, (memory::loadOctet(address + (index + step) * 8L) & 255L) + view.fg * 256L);
+              step = step + 1L;
+            }
+            index = index + step;
+          } else {
+            view.viewCol = col + run;
+            if (view.dirtyEnd == 0L) { view.dirtyStart = col; }
+            view.dirtyEnd = col + run;
+            if (view.viewCol > old) { memory::store64(view.viewCol, lenAt); }
+            if (view.viewCol == termCols()) { consoleAdvance(view, true); }
+            /* spread 不经过 consolePlace。这一段可印字节也要记进 shell 桥。 */
+            long cap = 0L;
+            while (cap < run) {
+              shellCapByte(memory::loadOctet(address + (index + cap) * 8L));
+              cap = cap + 1L;
+            }
+            index = index + run;
+          }
+          pending = 1L;
+        }
+      }
+    }
+  }
+  consoleHold(2L);
+  if (pending != 0L && consoleOnScreen()) {
+    consoleRepaint();
+    consoleCursor(view, true);
+    obr::ui::present();
+    view.viewShown = 1L;
+    view.viewDirty = 0L;
+  }
+  if (consoleBroke(0L) != 0L) {
+    return index > 0L ? index : -4L;
+  }
+  return count;
+}
+
+/* 窗口拉大后显卡会换成空白帧。格子还在，这里按新的宽高再画一次，不用等回车。 */
+deRfun consoleNoteSize(): long {
+  static long seenW = -1L;
+  static long seenH = -1L;
+  if (!consoleOnScreen()) { return 0L; }
+  ConsoleSlot view = consoleSlot()[consoleRoute(-1L)];
+  if (view.viewShown == 0L) { return 0L; }
+  long w = obr::ui::width();
+  long h = obr::ui::height();
+  if (w < 1L || h < 1L) { return 0L; }
+  if (w == seenW && h == seenH) { return 0L; }
+  seenW = w;
+  seenH = h;
+  consoleRepaint();
+  obr::ui::present();
+  return 1L;
+}
+
 deRfun consoleFeed(): void {
   consoleEnsure();
-  long changed = consoleTakePointer();
-  array[ConsoleSlot] ring = consoleSlot();
-  long fresh = 0L;
-  while (consoleCount() > 0L) {
-    long packed = consoleRead();
-    if (packed < 0L) {
-      break;
-    }
-    fresh = 1L;
-    consolePlace(packed);
+  long changed = 0L;
+  /* 写入时直接把格子交给显卡。指针查询需要一次设备往返，在没有待画字节时取。 */
+  if (consoleOnScreen() && consoleCount() == 0L) {
+    changed = consoleTakePointer();
+    if (consoleNoteSize() == 1L) { changed = 1L; }
   }
-  if (fresh != 0L || ring[0].viewDirty != 0L || ring[0].viewShown == 0L || changed != 0L) {
+  array[ConsoleSlot] ring = consoleSlot();
+  long slot = consoleRoute(-1L);
+  ConsoleSlot view = ring[slot];
+  long hold = 0L;
+  if (view.count > 80L) {
+    consoleHold(1L);
+    hold = 1L;
+  }
+  if (view.count > 0L) { consoleCursor(view, false); }
+  long fresh = 0L;
+  long stepped = 0L;
+  while (view.count > 0L && consoleBroke(0L) == 0L) {
+    if (stepped % 64L == 0L) { consolePoll(); }
+    if (consoleBroke(0L) != 0L) { break; }
+    long packed = view.data[view.head];
+    view.head = (view.head + 1L) % ConsoleOutCap;
+    view.count = view.count - 1L;
+    fresh = 1L;
+    stepped = stepped + 1L;
+    consolePlace(view, packed);
+  }
+  if (hold == 1L) {
+    consoleHold(2L);
+    if (consoleOnScreen() && fresh == 1L) {
+      consoleRepaint();
+    }
+  } else {
+    consoleCommit(view);
+  }
+  if (!consoleOnScreen()) { return; }
+  if (fresh != 0L || ring[slot].viewDirty != 0L || ring[slot].viewShown == 0L || changed != 0L) {
+    consoleCursor(view, true);
     obr::ui::present();
-    ring[0].viewShown = 1L;
-    ring[0].viewDirty = 0L;
+    ring[slot].viewShown = 1L;
+    ring[slot].viewDirty = 0L;
   }
 }

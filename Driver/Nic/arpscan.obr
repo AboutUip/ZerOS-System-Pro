@@ -16,7 +16,7 @@ import wifi;
 import dhcp;
 import net;
 import memory;
-import obr.proc;
+import obr.proc.proc;
 
 const long FrameAt = 262144L;
 const long MaskAll = 4294967295L;

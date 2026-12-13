@@ -1,0 +1,120 @@
+/* 只有 main。四条都占满、第五次接受交回 -7 之后，只关掉连接 0，再接受一次。
+   再接受交回刚空出来的槽 0 之后，把 112、105、110、103 放进这一核界限起点加 262144。
+   相邻八位组隔 8 位。然后 stream::write(0, 4)。这是向刚交回的槽 0 写 4 个八位组。
+   交回的 0 是写出成功，不是槽号。对端确认这一段之后才交回 0。
+   不调用 stream::read、stream::refuse。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   十二个结果字依次是 stream::accept(19024)、stream::accept(19032)、
+   stream::accept(19040)、stream::accept(19048)、stream::accept(19056)、
+   stream::shut(0)、stream::accept(19064)、stream::write(0, 4)、
+   stream::shut(0)、stream::shut(1)、stream::shut(2)、stream::shut(3)。
+   先接受 19024、19032、19040、19048，交回 0、1、2、3。这四条都还不关。
+   再接受 19056。TcpSlots 是 4，四只槽都占着，tcpAlloc 失败，交回 -7。
+   这个 -7 是没有空槽。然后只 stream::shut(0)。连接 1、2、3 还开着。
+   再接受 19064。tcpAlloc 从槽 0 起找空槽，槽 0 刚被关掉，交回刚空出来的槽 0。
+   -7 后面的第一个 0 是 shut(0)。第二个 0 是再接受交回的槽号。第三个 0 是 write(0, 4)。
+   然后 stream::shut(0)、stream::shut(1)、stream::shut(2)、stream::shut(3)。
+   十二次都做完，十二个结果字都留下。 */
+
+import stream;
+import memory;
+import board;
+import obr.sys.os;
+
+const long Scratch = 100663296L;
+const long FirstPort = 19024L;
+const long SecondPort = 19032L;
+const long ThirdPort = 19040L;
+const long FourthPort = 19048L;
+const long FifthPort = 19056L;
+const long SixthPort = 19064L;
+const long AcceptWait = 4000L;
+const long PayloadAt = 262144L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  *(long*)(Scratch + 448L) = -1L;
+  *(long*)(Scratch + 512L) = -1L;
+  *(long*)(Scratch + 576L) = -1L;
+  *(long*)(Scratch + 640L) = -1L;
+  *(long*)(Scratch + 704L) = -1L;
+  *(long*)(Scratch + 768L) = -1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 128L) = second;
+  long third = stream::accept(ThirdPort, AcceptWait);
+  *(long*)(Scratch + 192L) = third;
+  long fourth = stream::accept(FourthPort, AcceptWait);
+  *(long*)(Scratch + 256L) = fourth;
+  long fifth = stream::accept(FifthPort, AcceptWait);
+  *(long*)(Scratch + 320L) = fifth;
+  long shutZero = stream::shut(0L);
+  *(long*)(Scratch + 384L) = shutZero;
+  long sixth = stream::accept(SixthPort, AcceptWait);
+  *(long*)(Scratch + 448L) = sixth;
+  long home = query(1L, 8L, obr::os::core());
+  if (home > 0L) {
+    memory::storeOctet(112L, home + PayloadAt);
+    memory::storeOctet(105L, home + PayloadAt + 8L);
+    memory::storeOctet(110L, home + PayloadAt + 16L);
+    memory::storeOctet(103L, home + PayloadAt + 24L);
+  }
+  long wrote = stream::write(0L, 4L);
+  *(long*)(Scratch + 512L) = wrote;
+  long shutZeroAgain = stream::shut(0L);
+  *(long*)(Scratch + 576L) = shutZeroAgain;
+  long shutOne = stream::shut(1L);
+  *(long*)(Scratch + 640L) = shutOne;
+  long shutTwo = stream::shut(2L);
+  *(long*)(Scratch + 704L) = shutTwo;
+  long shutThree = stream::shut(3L);
+  *(long*)(Scratch + 768L) = shutThree;
+  if (home <= 0L) {
+    return 13;
+  }
+  if (first != 0L) {
+    return 1;
+  }
+  if (second != 1L) {
+    return 2;
+  }
+  if (third != 2L) {
+    return 3;
+  }
+  if (fourth != 3L) {
+    return 4;
+  }
+  if (fifth != -7L) {
+    return 5;
+  }
+  if (shutZero != 0L) {
+    return 6;
+  }
+  if (sixth != 0L) {
+    return 7;
+  }
+  if (wrote != 0L) {
+    return 8;
+  }
+  if (shutZeroAgain != 0L) {
+    return 9;
+  }
+  if (shutOne != 0L) {
+    return 10;
+  }
+  if (shutTwo != 0L) {
+    return 11;
+  }
+  if (shutThree != 0L) {
+    return 12;
+  }
+  return 0;
+}

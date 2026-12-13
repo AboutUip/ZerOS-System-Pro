@@ -142,7 +142,7 @@ function compile(output) {
     path.join(repo, "Driver/Nic/http.obr"),
     path.join(repo, "Driver/Nic/httpreq.obr"),
     path.join(repo, "Driver/Nic/niclib.obr"),
-    path.join(repo, "Compiler/ObrCompiler/lib/obr.proc.obr"),
+    path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),
   ];
   const args = [...sources, ...includes.flatMap((dir) => ["-I", dir]), "-o", output];
   const result = spawn(obrc, args, { cwd: repo, encoding: "utf8" });

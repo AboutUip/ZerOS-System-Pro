@@ -1,0 +1,290 @@
+/* sudo：只对这一条命令提权。壳是父进程，用户号保持不变。
+   本进程核对 sudoers 后，用系统调用 105 把自己换成用户号 0，再派生命令。
+   105 仍要求 CAP_SETUID。这一位来自 /bin/sudo 的文件能力，不放宽 setuid。
+   命令结束本进程就退出，提权消失。
+   obr.proc.wait 的 ms 是按毫秒停留，不是等子进程。
+   assume 会改调用者自己，并把内核交回的数收成另一套号码，所以这里不用它。
+   交回的数原样写到标准错误。 */
+#VERSION 2
+import memory;
+import obr.proc.proc;
+import obr.sys.os;
+import obr.sys.print;
+import obr.text.text;
+
+const string Usage = "usage: sudo [-h|--help] [--] command [arg...]\n";
+const long BlockBits = 213248L;
+
+/* 已公布的用户帧。和 Resource/User/obr.sys.obr 的 invoke 同一布局：
+   0 是系统调用号，384/448/128/640/512/576 依次是第二、第一、第三、第四、第五、第六个参数。
+   运输是 svc(16)。这里不调用 assume，也不把交回的数改成别的号码。 */
+deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long h = obr::proc::home();
+  long offset = 0L;
+  while (offset <= 1472L) {
+    memory::store64(0L, h + offset);
+    offset = offset + 64L;
+  }
+  memory::store64(nr, h);
+  memory::store64(a2, h + 128L);
+  memory::store64(a1, h + 384L);
+  memory::store64(a0, h + 448L);
+  memory::store64(a4, h + 512L);
+  memory::store64(a5, h + 576L);
+  memory::store64(a3, h + 640L);
+  memory::store64(nr, h + 1024L);
+  memory::store64(nr, h + 1088L);
+  return obr::os::svc(16L);
+}
+
+deRfun digits(long value): string {
+  if (value == 0L) {
+    return "0";
+  }
+  long sign = 0L;
+  if (value < 0L) {
+    sign = 1L;
+    value = 0L - value;
+  }
+  string text = "";
+  while (value > 0L) {
+    long digit = value % 10L;
+    text = (char)(48L + digit) + text;
+    value = value / 10L;
+  }
+  if (sign == 1L) {
+    return "-" + text;
+  }
+  return text;
+}
+
+deRfun sayErr(string text): void {
+  long home = obr::proc::home();
+  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (count > 0L) {
+    obr::proc::write(home, 2L, 0L, count);
+  }
+}
+
+deRfun sayOut(string text): void {
+  long home = obr::proc::home();
+  obr::print::text(home, text);
+  obr::print::flush(home);
+}
+
+/* 系统调用 1。用户门收到后结束的是当前这一份进程，不是它的父进程。 */
+deRfun stop(long code): int {
+  obr::sys::invoke(1L, code, 0L, 0L, 0L, 0L, 0L);
+  return (int)code;
+}
+
+deRfun fail(long status): int {
+  sayErr("sudo: " + digits(status) + "\n");
+  return stop(1L);
+}
+
+/* 写成 main 序言认得的参数块。下标 0 是被运行程序的程序名。放不下就不调用。 */
+deRfun plant(long base, array[string] argv): long {
+  int count = length(argv);
+  if (count < 1 || count > 128) {
+    return -7L;
+  }
+  long total = 0L;
+  int index = 0;
+  while (index < count) {
+    long span = obr::text::span(argv[index]);
+    if (span < 0L || span > 8192L || total > 8192L - span) {
+      return -7L;
+    }
+    total = total + span;
+    index = index + 1;
+  }
+  memory::store64((long)count, base);
+  memory::store64(total, base + 128L);
+  index = 0;
+  long filled = 0L;
+  while (index < count) {
+    long span = obr::text::span(argv[index]);
+    memory::store64(span, base + 256L + (long)index * 64L);
+    long wrote = obr::text::encode(base + 16640L + filled * 8L, span, argv[index]);
+    if (wrote != span) {
+      return -7L;
+    }
+    filled = filled + wrote;
+    index = index + 1;
+  }
+  return 0L;
+}
+
+/* 系统调用 110。路径是计数字符串。标准输入输出沿用调用者的 0 和 1。
+   核心传 -1，由用户门在 4 到 7 里选一颗空的。失败时交回的负数原样返回。 */
+deRfun launch(long home, string path, array[string] argv): long {
+  long base = obr::proc::args(home);
+  /* 参数块、路径和用户帧互不重叠。派生期间不调用流读写，借用本进程
+     的字节区暂存完整参数和环境；不在解释器里逐个搬 3332 个字。 */
+  long saved = obr::proc::bytes(home);
+  long octets = BlockBits / 8L;
+  if (memory::move(saved, base, octets) != octets) { return -14L; }
+  defer memory::move(base, saved, octets);
+  long planted = plant(base, argv);
+  if (planted != 0L) {
+    return planted;
+  }
+  long put = obr::text::put(obr::proc::path(home), path);
+  if (put != 0L) {
+    return 0L - put;
+  }
+  return obr::sys::invoke(110L, obr::proc::path(home), 0L, 0L, 1L, -1L, 0L);
+}
+
+deRfun hasSlash(string name): long {
+  int count = length(name);
+  int index = 0;
+  while (index < count) {
+    if (name[index] == '/') {
+      return 1L;
+    }
+    index = index + 1;
+  }
+  return 0L;
+}
+
+deRfun joinPath(string dir, string name): string {
+  int count = length(dir);
+  if (count == 0) {
+    return name;
+  }
+  if (dir[count - 1] == '/') {
+    return dir + name;
+  }
+  return dir + "/" + name;
+}
+
+/* 环境在参数块 +64、长度 +8448、八位组 +82176。没有 PATH 时用 /bin:/os:/kernel。 */
+deRfun readPath(long home): string {
+  long base = obr::proc::args(home);
+  long count = memory::load64(base + 64L);
+  if (count < 1L || count > 128L) {
+    return "/bin:/os:/kernel";
+  }
+  long filled = 0L;
+  long index = 0L;
+  while (index < count) {
+    long len = memory::load64(base + 8448L + index * 64L);
+    if (len < 0L || len > 16384L || filled > 16384L - len) {
+      return "/bin:/os:/kernel";
+    }
+    if (len >= 5L) {
+      long ok = 0L;
+      string entry = obr::text::decode(base + 82176L + filled * 8L, len, &ok);
+      if (ok == 1L && length(entry) >= 5 && entry.sub(0, 5) == "PATH=") {
+        return entry.sub(5, length(entry) - 5);
+      }
+    }
+    filled = filled + len;
+    index = index + 1L;
+  }
+  return "/bin:/os:/kernel";
+}
+
+/* 名字里有斜杠就只试这一条。否则按 PATH 逐段拼。没有这个路径是 -2，换下一段。
+   其它交回立刻返回，不把后面的路径说成成功。 */
+deRfun search(long home, string name, array[string] argv): long {
+  if (hasSlash(name) == 1L) {
+    return launch(home, name, argv);
+  }
+  string pathEnv = readPath(home);
+  int count = length(pathEnv);
+  int start = 0;
+  int index = 0;
+  long last = -2L;
+  while (index <= count) {
+    if (index == count || pathEnv[index] == ':') {
+      string full = joinPath(pathEnv.sub(start, index - start), name);
+      long pid = launch(home, full, argv);
+      if (pid >= 1L) {
+        return pid;
+      }
+      if (pid != -2L) {
+        return pid;
+      }
+      last = pid;
+      start = index + 1;
+    }
+    index = index + 1;
+  }
+  return last;
+}
+
+/* 系统调用 36。子进程还在跑时这一次不返回。状态字是退出码乘 256。 */
+deRfun waitCode(long home, long* code): long {
+  long pid = obr::sys::invoke(36L, -1L, (home + 3072L) / 8L, 0L, 0L, 0L, 0L);
+  if (pid < 1L) {
+    return pid;
+  }
+  long word = memory::load64(home + 3072L);
+  if (word < 0L) {
+    return word;
+  }
+  *code = (word / 256L) % 256L;
+  return pid;
+}
+
+/* 本进程提权后派生命令。壳是父进程，这里不改它。
+   用户号不是 0 时先问服务 93。不在 sudoers 里就不调用 105。 */
+deRfun main(array[string] args): int {
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  while (index < count && ended == 0) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (word == "-h" || word == "--help") {
+      sayOut(Usage);
+      return stop(0L);
+    } else if (length(word) > 0 && word[0] == '-') {
+      sayErr("sudo: invalid option\n");
+      return stop(2L);
+    } else {
+      ended = 1;
+    }
+  }
+  if (index >= count) {
+    sayErr("sudo: a command is required\n");
+    return stop(2L);
+  }
+  int rest = count - index;
+  array[string] argv = new array[string](rest);
+  int cursor = 0;
+  while (cursor < rest) {
+    argv[cursor] = args[index + cursor];
+    cursor = cursor + 1;
+  }
+  long home = obr::proc::home();
+  long mine = obr::sys::invoke(53L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (mine != 0L && obr::proc::sudoOk() != 1L) {
+    sayErr("sudo: not permitted\n");
+    return stop(1L);
+  }
+  long status = obr::sys::invoke(105L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (status != 0L) {
+    return fail(status);
+  }
+  /* 105 只换用户号，组号仍是调用者的。再把组号换成 0，命令才是 root。 */
+  status = obr::sys::invoke(106L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (status != 0L) {
+    return fail(status);
+  }
+  long pid = search(home, argv[0], argv);
+  if (pid < 1L) {
+    return fail(pid);
+  }
+  long code = 0L;
+  long waited = waitCode(home, &code);
+  if (waited < 1L) {
+    return fail(waited);
+  }
+  return stop(code);
+}

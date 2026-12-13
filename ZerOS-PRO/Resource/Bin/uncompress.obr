@@ -1,91 +1,70 @@
-/* POSIX.1-2017 uncompress（utilities/uncompress.html）的本系统选定。
-   形式 uncompress [-c] [-f] [-v] [file...]。读 compress 的 .Z 格式。
-   -c 写到描述符 1 并保留源；否则去 .Z 写原名并删 .Z。无操作数从 0 解到 1。
-   魔数不对：uncompress: not in compressed format，1。打不开写 uncompress: 路径: No such file or directory。
-   成功 0，失败 1。诊断英文。结束 obr::proc::exit。 */
+/* uncompress [-c] [-f] [-v] [file...]。读 compress 的 .Z。
+   下标 0 是程序名。一项一个参数。-cfv 不粘在一起，不认 --stdout= 这种等号。
+   --stdout、--force、--verbose 分别是 -c、-f、-v。
+   -h、--help 把用法写到标准输出，然后 obr::exit::once(0)。
+   单独一项 -- 之后都是文件。-c 写到标准输出并保留源；否则去掉末尾 .Z 写原名并删掉 .Z。
+   无操作数从描述符 0 解到标准输出。-f 在目标已存在时仍覆盖。-v 成功后向标准错误写 uncompress: done。
+   魔数不对：uncompress: not in compressed format。打不开写 uncompress: 路径: No such file or directory。
+   目标已在写 uncompress: 路径: already exists。不认识的旗标写 uncompress: invalid option。
+   成功 0，失败 1。
+   还没有：解开后的文件不抄权限、属主和修改时间。
+   obr.fs.item 的 mode、permit、owner 和 obr.stat.mtime 读得到，obr.fs.mode 的 place 写得了权限。
+   写出仍走 proc::open 截断，不把这些字抄过去。
+   不进入目录。obr.fs.dir 的 names 列得出一层，这条命令的操作数仍是文件。
+   标准输出上的解开字节走 obr.sys.print 的 out，因为那是八位组，不是 Unicode 字符串。用法走 text。
+   诊断在描述符 2，经 obr.fs.fd 的 write。 */
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.env.args;
+import obr.sys.print;
+import obr.sys.oct;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.fs.fd;
+import obr.text.text;
+import obr.text.tail;
+
+deRfun err(string text): void {
+  try {
+    obr::fd::write(2L, text);
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == 0L) {
+      return;
+    }
+  }
+}
+
+deRfun finish(long home, long code): int {
+  if (obr::print::flush(home) != 0L && code == 0L) {
+    err("uncompress: write error\n");
+    code = 1L;
+  }
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun help(long home): int {
+  obr::print::text(home, "usage: uncompress [-c] [-f] [-v] [--stdout] [--force] [--verbose] [file...]\n");
+  return finish(home, 0L);
+}
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
-deRfun copySpan(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
-    index = index + 1L;
-  }
+deRfun put8(long addr, long value): void {
+  obr::oct::put(addr, 0L, value);
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
+deRfun plantPath(long home, string path): int {
+  long octets = obr::text::span(path);
+  if (octets < 0L || octets > 8192L) {
+    return 1;
   }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 1;
   }
-}
-
-deRfun writeErrSpan(long home, long addr, long count): void {
-  long offset = 0L;
-  while (offset < count) {
-    long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long index = 0L;
-    while (index < chunk) {
-      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
-      index = index + 1L;
-    }
-    obr::proc::write(home, 2L, 0L, chunk);
-    offset = offset + chunk;
-  }
-}
-
-deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
-  copySpan(addr, obr::proc::path(home) + 64L, count);
-}
-
-deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
   return 0;
-}
-
-deRfun writeFd(long home, long fd, long* off, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    if (obr::proc::write(home, fd, *off, chunk) != 0L) {
-      return 1L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      return 1L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *off = *off + wrote;
-    if (pending > 0L) {
-      copySpan(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
-  }
-  return 0L;
 }
 
 deRfun readFully(long home, long fd, long off, long count): long {
@@ -103,8 +82,7 @@ deRfun readFully(long home, long fd, long off, long count): long {
   return 0L;
 }
 
-/* 输入整段读进窗口字节区（bytes(home) 之后），再按位取；
-   一位一次 proc::read 会把每条字节拖成一次系统调用。 */
+/* 输入整段读进 inBuf。一位一次 proc::read 会把每个八位组拖成一次系统调用。 */
 deRfun loadInput(long home, long inFd, long inBuf): long {
   long total = 0L;
   while (total < 60000L) {
@@ -114,7 +92,6 @@ deRfun loadInput(long home, long inFd, long inBuf): long {
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 1L) {
-      /* 0 个字节可能只是暂存区这一拍没交上来，不能立刻当 EOF。 */
       long tries = 0L;
       while (tries < 4L) {
         if (obr::proc::read(home, inFd, 3L + total, want) != 0L) {
@@ -133,7 +110,7 @@ deRfun loadInput(long home, long inFd, long inBuf): long {
     if (n > want) {
       n = want;
     }
-    copySpan(obr::proc::bytes(home), inBuf + total * 8L, n);
+    obr::oct::copy(obr::proc::bytes(home), inBuf + total * 8L, n);
     total = total + n;
   }
   return total;
@@ -144,7 +121,7 @@ deRfun getBit(long inBuf, long inFill, long* inPos, long* acc, long* accBits): l
     if (*inPos >= inFill) {
       return -1L;
     }
-    *acc = memory::loadOctet(inBuf + *inPos * 8L) & 255L;
+    *acc = u8(inBuf + *inPos * 8L);
     *inPos = *inPos + 1L;
     *accBits = 8L;
   }
@@ -183,30 +160,35 @@ deRfun decReset(long* nextCode, long* nbits, long* limit): void {
 }
 
 deRfun prefGet(long pref, long idx): long {
-  return memory::load64(pref + idx * 64L);
+  return obr::oct::le64(pref + idx * 64L);
 }
 
 deRfun prefSet(long pref, long idx, long val): void {
-  memory::store64(val, pref + idx * 64L);
+  obr::oct::le64(pref + idx * 64L, val);
 }
 
 deRfun suffGet(long suff, long idx): long {
-  return memory::load64(suff + idx * 64L);
+  return obr::oct::le64(suff + idx * 64L);
 }
 
 deRfun suffSet(long suff, long idx, long val): void {
-  memory::store64(val, suff + idx * 64L);
+  obr::oct::le64(suff + idx * 64L, val);
 }
 
 deRfun appendOut(long outBuf, long fill, long src, long count): void {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(memory::loadOctet(src + index * 8L) & 255L, outBuf + (fill + index) * 8L);
-    index = index + 1L;
-  }
+  obr::oct::copy(src, outBuf + fill * 8L, count);
 }
 
-deRfun flushOut(long home, long fd, long outBuf, long fill, long off): long {
+deRfun flushOut(long home, long fd, long outBuf, long fill, long off, long toStdout): long {
+  if (toStdout == 1L) {
+    if (fill < 1L) {
+      return 0L;
+    }
+    if (obr::print::out(home, outBuf, fill) != 0L) {
+      return 1L;
+    }
+    return 0L;
+  }
   long pending = fill;
   long at = off;
   while (pending > 0L) {
@@ -214,8 +196,7 @@ deRfun flushOut(long home, long fd, long outBuf, long fill, long off): long {
     if (chunk > 4096L) {
       chunk = 4096L;
     }
-    /* proc::write 只从 byteAt(home) 取数，先把这一块搬到窗口暂存区。 */
-    copySpan(outBuf, obr::proc::bytes(home), chunk);
+    obr::oct::copy(outBuf, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, at, chunk) != 0L) {
       return 1L;
     }
@@ -229,33 +210,32 @@ deRfun flushOut(long home, long fd, long outBuf, long fill, long off): long {
     pending = pending - wrote;
     at = at + wrote;
     if (pending > 0L) {
-      copySpan(outBuf + wrote * 8L, outBuf, pending);
+      obr::oct::copy(outBuf + wrote * 8L, outBuf, pending);
     }
   }
   return 0L;
 }
 
-/* 把一条链按正序压进 bytes(home) 的栈区，返回长度；失败返回 -1。 */
 deRfun emitChain(long home, long pref, long suff, long code): long {
   long stackTop = 0L;
   long c = code;
   while (c > 255L) {
-    memory::storeOctet(suffGet(suff, c), obr::proc::bytes(home) + stackTop * 8L);
+    put8(obr::proc::bytes(home) + stackTop * 8L, suffGet(suff, c));
     stackTop = stackTop + 1L;
     if (stackTop > 4096L) {
       return -1L;
     }
     c = prefGet(pref, c);
   }
-  memory::storeOctet(c, obr::proc::bytes(home) + stackTop * 8L);
+  put8(obr::proc::bytes(home) + stackTop * 8L, c);
   stackTop = stackTop + 1L;
   long low = 0L;
   long high = stackTop - 1L;
   while (low < high) {
-    long first = memory::loadOctet(obr::proc::bytes(home) + low * 8L) & 255L;
-    long last = memory::loadOctet(obr::proc::bytes(home) + high * 8L) & 255L;
-    memory::storeOctet(last, obr::proc::bytes(home) + low * 8L);
-    memory::storeOctet(first, obr::proc::bytes(home) + high * 8L);
+    long first = u8(obr::proc::bytes(home) + low * 8L);
+    long last = u8(obr::proc::bytes(home) + high * 8L);
+    put8(obr::proc::bytes(home) + low * 8L, last);
+    put8(obr::proc::bytes(home) + high * 8L, first);
     low = low + 1L;
     high = high - 1L;
   }
@@ -270,22 +250,22 @@ deRfun firstByte(long pref, long suff, long code): long {
   return c;
 }
 
-deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
+deRfun decompressStream(long home, long inFd, long outFd, long verbose, long toStdout): long {
   if (readFully(home, inFd, 0L, 3L) != 0L) {
     return 2L;
   }
   long b0 = u8(obr::proc::bytes(home));
   long b1 = u8(obr::proc::bytes(home) + 8L);
   long b2 = u8(obr::proc::bytes(home) + 16L);
-  long blockFlag = (long)(b2 & 128L);
+  long blockFlag = b2 & 128L;
   if (b0 != 31L || b1 != 157L || blockFlag == 0L) {
     return 2L;
   }
-  long maxbits = (long)(b2 & 31L);
+  long maxbits = b2 & 31L;
   if (maxbits < 9L || maxbits > 16L) {
     return 2L;
   }
-  long slots = 65536;
+  long slots = 65536L;
   long tabBits = slots * 64L;
   long pref = obr::proc::alloc(home, tabBits);
   long suff = obr::proc::alloc(home, tabBits);
@@ -346,7 +326,7 @@ deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
       }
       appendOut(outBuf, outFill, obr::proc::bytes(home), oldLen);
       outFill = outFill + oldLen;
-      memory::storeOctet(first, obr::proc::bytes(home));
+      put8(obr::proc::bytes(home), first);
       appendOut(outBuf, outFill, obr::proc::bytes(home), 1L);
       outFill = outFill + 1L;
     } else {
@@ -368,7 +348,7 @@ deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
       }
     }
     if (outFill > 16384L) {
-      if (flushOut(home, outFd, outBuf, outFill, outOff) != 0L) {
+      if (flushOut(home, outFd, outBuf, outFill, outOff, toStdout) != 0L) {
         return 1L;
       }
       outOff = outOff + outFill;
@@ -376,79 +356,87 @@ deRfun decompressStream(long home, long inFd, long outFd, long verbose): long {
     }
     oldcode = code;
   }
-  if (flushOut(home, outFd, outBuf, outFill, outOff) != 0L) {
+  if (flushOut(home, outFd, outBuf, outFill, outOff, toStdout) != 0L) {
     return 1L;
   }
+  if (toStdout == 1L) {
+    if (obr::print::flush(home) != 0L) {
+      return 1L;
+    }
+  }
   if (verbose == 1L) {
-    writeErr(home, "uncompress: done\n");
+    err("uncompress: done\n");
   }
   return 0L;
 }
 
-deRfun stripZ(long home, long at, long len, long* outLen): long {
-  if (len < 3L) {
-    return 0L;
+deRfun stripZ(string path, string* out): int {
+  if (length(path) < 3) {
+    return 0;
   }
-  if (u8(at + (len - 2L) * 8L) != 46L || u8(at + (len - 1L) * 8L) != 90L) {
-    return 0L;
+  try {
+    *out = obr::tail::rest(path, ".Z");
+    return 1;
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == (long)obr::tail::Status::Missing || code != 0L) {
+      return 0;
+    }
   }
-  *outLen = len - 2L;
-  return 1L;
+  return 0;
 }
 
-deRfun uncompressOne(long home, long pathAt, long pathLen, long toStdout, long force, long verbose): long {
-  if (pathLen > 8192L) {
+deRfun uncompressOne(long home, string path, long toStdout, long force, long verbose): long {
+  if (plantPath(home, path) != 0) {
     return 1L;
   }
-  plant(home, pathAt, pathLen);
   if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "uncompress: ");
-    writeErrSpan(home, pathAt, pathLen);
-    writeErr(home, ": No such file or directory\n");
+    err("uncompress: " + path + ": No such file or directory\n");
     return 1L;
   }
   long inFd = obr::proc::slot(home, 192L);
   long outFd = 1L;
   long closeOut = 0L;
-  long outLen = 0L;
+  string outPath = "";
   if (toStdout == 0L) {
-    if (stripZ(home, pathAt, pathLen, &outLen) == 0L) {
+    if (stripZ(path, &outPath) == 0) {
       obr::proc::close(home, inFd);
-      writeErr(home, "uncompress: not in compressed format\n");
+      err("uncompress: not in compressed format\n");
       return 1L;
     }
-    plant(home, pathAt, outLen);
+    if (plantPath(home, outPath) != 0) {
+      obr::proc::close(home, inFd);
+      return 1L;
+    }
     if (force == 0L && obr::proc::stat(home) == 0L) {
       obr::proc::close(home, inFd);
-      writeErr(home, "uncompress: ");
-      writeErrSpan(home, pathAt, outLen);
-      writeErr(home, ": already exists\n");
+      err("uncompress: " + outPath + ": already exists\n");
       return 1L;
     }
     if (obr::proc::open(home, 1L) != 0L) {
       obr::proc::close(home, inFd);
-      writeErr(home, "uncompress: ");
-      writeErrSpan(home, pathAt, outLen);
-      writeErr(home, ": No such file or directory\n");
+      err("uncompress: " + outPath + ": No such file or directory\n");
       return 1L;
     }
     outFd = obr::proc::slot(home, 192L);
     closeOut = 1L;
   }
-  long st = decompressStream(home, inFd, outFd, verbose);
+  long st = decompressStream(home, inFd, outFd, verbose, toStdout);
   obr::proc::close(home, inFd);
   if (closeOut == 1L) {
     obr::proc::close(home, outFd);
   }
   if (st == 2L) {
-    writeErr(home, "uncompress: not in compressed format\n");
+    err("uncompress: not in compressed format\n");
     return 1L;
   }
   if (st != 0L) {
     return 1L;
   }
   if (toStdout == 0L) {
-    plant(home, pathAt, pathLen);
+    if (plantPath(home, path) != 0) {
+      return 1L;
+    }
     if (obr::proc::unlink(home) != 0L) {
       return 1L;
     }
@@ -456,44 +444,55 @@ deRfun uncompressOne(long home, long pathAt, long pathLen, long toStdout, long f
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
   long toStdout = 0L;
   long force = 0L;
   long verbose = 0L;
-  long index = 1L;
-  long count = argc(home);
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (len < 1L || u8(at) != 45L) {
-      break;
-    }
-    if (len == 1L) {
-      break;
-    }
-    long cursor = 1L;
-    while (cursor < len) {
-      long ch = u8(at + cursor * 8L);
-      if (ch == 99L) {
+  while (index < count && ended == 0) {
+    string item = args[index];
+    int n = length(item);
+    if (item == "--") {
+      index = index + 1;
+      ended = 1;
+    } else if (n >= 2 && (long)item[0] == 45L) {
+      if (item == "-h" || item == "--help") {
+        return help(home);
+      } else if (item == "-c" || item == "--stdout") {
         toStdout = 1L;
-      } else if (ch == 102L) {
+        index = index + 1;
+      } else if (item == "-f" || item == "--force") {
         force = 1L;
-      } else if (ch == 118L) {
+        index = index + 1;
+      } else if (item == "-v" || item == "--verbose") {
         verbose = 1L;
+        index = index + 1;
       } else {
-        writeErr(home, "uncompress: invalid option\n");
+        err("uncompress: invalid option\n");
         return finish(home, 1L);
       }
-      cursor = cursor + 1L;
+    } else {
+      ended = 1;
     }
-    index = index + 1L;
   }
-  long fail = 0L;
-  if (index >= count) {
-    long st = decompressStream(home, 0L, 1L, verbose);
+  array[string] files;
+  try {
+    files = obr::args::rest(args, (long)index);
+  } catch (fail bad) {
+    long code = bad.code;
+    if (code == (long)obr::args::Status::Missing || code != 0L) {
+      err("uncompress: invalid option\n");
+      return finish(home, 1L);
+    }
+  }
+  int fileCount = length(files);
+  if (fileCount == 0) {
+    long st = decompressStream(home, 0L, 1L, verbose, 1L);
     if (st == 2L) {
-      writeErr(home, "uncompress: not in compressed format\n");
+      err("uncompress: not in compressed format\n");
       return finish(home, 1L);
     }
     if (st != 0L) {
@@ -501,13 +500,16 @@ deRfun main(): int {
     }
     return finish(home, 0L);
   }
-  while (index < count) {
-    long at = argPtr(home, index);
-    long len = argLen(home, index);
-    if (uncompressOne(home, at, len, toStdout, force, verbose) != 0L) {
+  long fail = 0L;
+  int fileIndex = 0;
+  while (fileIndex < fileCount) {
+    if (uncompressOne(home, files[fileIndex], toStdout, force, verbose) != 0L) {
       fail = 1L;
     }
-    index = index + 1L;
+    fileIndex = fileIndex + 1;
   }
-  return finish(home, fail);
+  if (fail != 0L) {
+    return finish(home, 1L);
+  }
+  return finish(home, 0L);
 }

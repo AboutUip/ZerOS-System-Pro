@@ -1,6 +1,6 @@
-/* P2b-LOCK L2 smp unaligned-fault negative (test-only). */
-import obr.os;
-import obr.smp;
+/* L2 smp unaligned-fault negative (test-only). */
+import obr.sys.os;
+import obr.sys.smp;
 import memory;
 import board;
 

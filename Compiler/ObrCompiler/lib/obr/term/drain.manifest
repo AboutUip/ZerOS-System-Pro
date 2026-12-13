@@ -1,0 +1,3 @@
+# 路径相对本文件。函数体和头文件在同一目录。
+module obr.term.drain
+impl drain.obr

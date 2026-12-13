@@ -1,4 +1,4 @@
-/* P2a VM skeleton：结构按 ADR-003；v1 先落单核、2 级页表、COW。 */
+/* VM skeleton：结构按 ADR-003；v1 先落单核、2 级页表、COW。 */
 struct Vma {
   long start;
   long end;
@@ -26,6 +26,7 @@ struct Mm {
 
 deRfun vmInit(): long;
 deRfun vmPageCapacity(): long;
+deRfun vmPagePresent(long index): boolean;
 deRfun vmTotalPages(): long;
 deRfun vmFreePages(): long;
 deRfun vmAllocPage(): long;

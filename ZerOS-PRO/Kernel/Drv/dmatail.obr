@@ -1,0 +1,54 @@
+/* 只读队列 0 的 TAIL，把原始 32 位字交出去。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，这只寄存器不读，tail 也不写。
+   对得上时按队列 0 的组起点加上 0x10 读一次 32 位。绝对字节偏移是 0x1010，也就是 4112。
+   组起点是 0x1000 + 0 * 0x24，也就是 0x1000。0x1000 只拿来加，不是去读 RING_BASE_LO。
+   读到的字原样留下。字是 0 是队尾下标，返回值仍是 Ok。复位后这个 0 是队列 0 的真实队尾。
+   队列没有打开时，写进 TAIL 的新下标不会留下来，再读仍是这个 0。
+   不读 4096 的 RING_BASE_LO，不读 4100 的 RING_BASE_HI，不读 4104 的 RING_SIZE。
+   也不读 4108，那是队列 0 的 HEAD。不读 4148，那是队列 1 的 TAIL。不读 ERROR_CODE。
+   不写寄存器，不复位，不提交，不打开使能，不敲门铃，不动 IOMMU，也不登记 IRQ。
+   TAIL 在这一刀只读。对它的写由设备在队列未打开时丢掉，这里不提供写入。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmatail;
+
+/* TAIL 是 MMIO。这一次读要真实发出，不能被合并掉。
+   int 是 32 位。long 会读成 64 位，设备直接拒绝。
+   读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。
+   这就是原始字。0 留在这 32 位里，不在这里改成失败。 */
+private deRfun dmatailLoad(long bit): long {
+  volatile int* cell = (volatile int*)bit;
+  long raw = (long)(*cell);
+  return raw & (long)DmaidWord::Mask;
+}
+
+/* 队列 0 的字节偏移：RegBlockOffset + 队列号 * DmaQueueStride + TAIL。
+   队列号是 0，组距是 0x24，TAIL 是 0x10，所以落在 0x1000 + 0x10，也就是 0x1010。
+   不另选一个基址。0x00、0x04、0x08、0x0c 不出现，所以不会读到 4096、4100、4104、4108。
+   队列号不是 1，所以也不会读到 4148。ERROR_CODE 的偏移不参与这次加法。 */
+private deRfun dmatailByte(long register): long {
+  long block = (long)DmatailBlock::RegBlock;
+  long index = (long)DmatailQueue::Index;
+  long stride = (long)DmatailQueue::Stride;
+  return block + index * stride + register;
+}
+
+private deRfun dmatailAt(long register): long {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  return dmatailLoad(base + dmatailByte(register) * step);
+}
+
+/* (1) 身份不是 Ok 就关闭。TAIL 不读，tail 不写，也不再碰设备。
+   (2) 只读这一只 32 位字。不读同组的其它寄存器，也不写这一只。
+   (3) 原样交给调用方，返回 Ok。不看这个字是不是 0。0 仍是队尾下标。 */
+deRfun dmatailRead(long* tail): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmatailResult::Closed;
+  }
+  long word = dmatailAt((long)DmatailReg::Tail);
+  *tail = word;
+  return (long)DmatailResult::Ok;
+}

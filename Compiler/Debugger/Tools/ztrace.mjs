@@ -8,7 +8,7 @@
  * 从预览页读取 ZerOSDebug.trace 的报告、原始记录和状态，按命令写出 capture.json。
  * 不改 /boot/debug，不改客程序，也不生成 .debug。
  *
- * 主题：preflight -> 启动无头浏览器 -> CDP -> 等 term-up 和调试入口 -> 逐条命令抓取 -> 清理。
+ * 主题：preflight -> 启动无头浏览器 -> CDP -> 等提示符或 term-up 和调试入口 -> 逐条命令抓取 -> 清理。
  */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -763,7 +763,7 @@ const TRACE_CLEAR = `(() => {
 const PAGE_HEALTH = `(() => {
   const boot = globalThis.__zerosBoot;
   const api = globalThis.ZerOSDebug;
-  const booted = Array.isArray(boot) && boot.some((item) => item !== null && typeof item === "object" && item.Name === "term-up");
+  const booted = Array.isArray(boot) && boot.some((item) => item !== null && typeof item === "object" && (item.Name === "prompt" || item.Name === "term-up"));
   return booted && api !== null && typeof api === "object" && api.trace !== null && typeof api.trace === "object";
 })()`;
 
@@ -845,14 +845,16 @@ async function waitForBoot(cdp) {
       lastError = errorMessage(error);
       marks = null;
     }
-    if (Array.isArray(marks) && marks.includes("term-up")) return marks;
+    /* 现行内核在壳的第一次读返回时写阶段 53（prompt），不再写 37（term-up）。
+       旧映像仍可能只写 term-up。两条都算终端已经起来。 */
+    if (Array.isArray(marks) && (marks.includes("prompt") || marks.includes("term-up"))) return marks;
     if (Array.isArray(marks)) {
       lastMarks = marks;
     }
     await sleep(250);
   }
   throw new Error(
-    `等待 __zerosBoot 出现 term-up 超时（${String(BOOT_TIMEOUT_MS)}ms）`
+    `等待 __zerosBoot 出现 prompt 或 term-up 超时（${String(BOOT_TIMEOUT_MS)}ms）`
       + ` marks=${lastMarks.length > 0 ? lastMarks.join(",") : "none"}`
       + `${lastError.length > 0 ? `：${clip(lastError)}` : ""}`,
   );
@@ -1681,7 +1683,7 @@ async function main() {
     log("CDP attached; waiting for boot");
 
     const marks = await waitForBoot(cdp);
-    log(`boot term-up ok marks=${String(marks.length)}; waiting for ZerOSDebug`);
+    log(`boot ready marks=${String(marks.length)}; waiting for ZerOSDebug`);
     await waitForSurface(cdp);
     log("debug surface ready; waiting for the initial prompt");
     const initialPrompt = await waitForInitialPrompt(cdp);

@@ -1,4 +1,4 @@
-/* P2b-LOCK product waitqueue stress (test-only).
+/* product waitqueue stress (test-only).
    Exercises the sched.obr waitq* wrappers, which now use swaitq on the
    32 KiB LockSharedPage. 8 kernel-thread contexts, 8 queues, all BLOCKED
    and woken each cycle. This is a scheduler model, not AP execution. */
@@ -7,9 +7,9 @@ import sched;
 import proc;
 import cpu;
 import memory;
-import obr.atomic;
-import obr.smp;
-import obr.os;
+import obr.sys.atomic;
+import obr.sys.smp;
+import obr.sys.os;
 
 const long SwqBaseWord = 3000L;
 const long SwqSlotWords = 5L;

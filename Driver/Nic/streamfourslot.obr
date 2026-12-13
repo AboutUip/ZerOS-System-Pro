@@ -1,0 +1,74 @@
+/* 只有 main。监听端只调用 stream::accept 和 stream::shut。
+   不调用 stream::read、stream::write、stream::refuse。
+   不直接调用 tcp::accept、tcp::send、tcp::recv 或 tcp::close。
+   不回答 ARP，不解析 TCP，不发送应用数据，不新增系统调用。
+   调用方不传窗口。结果字在位地址 100663296，不是网卡窗口。
+   八个结果字依次是 stream::accept(18856)、stream::accept(18864)、stream::accept(18872)、
+   stream::accept(18880)、stream::shut(0)、stream::shut(1)、stream::shut(2)、stream::shut(3)。
+   先接受 18856。交回之后这条还不关。
+   再接受 18864。0 还占着时，下一只空槽是 1。这条也不关。
+   再接受 18872。0 和 1 都还占着时，下一只空槽是 2。这条也不关。
+   再接受 18880。0、1 和 2 都还占着时，下一只空槽是 3。
+   3 是第四只空槽，不是失败。然后才 stream::shut(0)、stream::shut(1)、stream::shut(2)、stream::shut(3)。
+   八次都做完，八个结果字都留下。 */
+
+import stream;
+
+const long Scratch = 100663296L;
+const long FirstPort = 18856L;
+const long SecondPort = 18864L;
+const long ThirdPort = 18872L;
+const long FourthPort = 18880L;
+const long AcceptWait = 4000L;
+
+deRfun main(): int {
+  *(long*)(Scratch + 64L) = -1L;
+  *(long*)(Scratch + 128L) = -1L;
+  *(long*)(Scratch + 192L) = -1L;
+  *(long*)(Scratch + 256L) = -1L;
+  *(long*)(Scratch + 320L) = -1L;
+  *(long*)(Scratch + 384L) = -1L;
+  *(long*)(Scratch + 448L) = -1L;
+  *(long*)(Scratch + 512L) = -1L;
+  long first = stream::accept(FirstPort, AcceptWait);
+  *(long*)(Scratch + 64L) = first;
+  long second = stream::accept(SecondPort, AcceptWait);
+  *(long*)(Scratch + 128L) = second;
+  long third = stream::accept(ThirdPort, AcceptWait);
+  *(long*)(Scratch + 192L) = third;
+  long fourth = stream::accept(FourthPort, AcceptWait);
+  *(long*)(Scratch + 256L) = fourth;
+  long shutZero = stream::shut(0L);
+  *(long*)(Scratch + 320L) = shutZero;
+  long shutOne = stream::shut(1L);
+  *(long*)(Scratch + 384L) = shutOne;
+  long shutTwo = stream::shut(2L);
+  *(long*)(Scratch + 448L) = shutTwo;
+  long shutThree = stream::shut(3L);
+  *(long*)(Scratch + 512L) = shutThree;
+  if (first != 0L) {
+    return 1;
+  }
+  if (second != 1L) {
+    return 2;
+  }
+  if (third != 2L) {
+    return 3;
+  }
+  if (fourth != 3L) {
+    return 4;
+  }
+  if (shutZero != 0L) {
+    return 5;
+  }
+  if (shutOne != 0L) {
+    return 6;
+  }
+  if (shutTwo != 0L) {
+    return 7;
+  }
+  if (shutThree != 0L) {
+    return 8;
+  }
+  return 0;
+}

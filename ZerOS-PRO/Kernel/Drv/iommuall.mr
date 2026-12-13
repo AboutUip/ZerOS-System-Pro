@@ -1,0 +1,45 @@
+/* 只发一次全域失效，并报告这次命令有没有干净做完。
+   窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
+   INVALIDATE 只写 4。这是全部域的命令位。不写地址位 0x1，也不写域位 0x2。
+   不写 INVALIDATE_ADDR，也不写 INVALIDATE_DOMAIN。
+   写完之后读一次 INVALIDATE_COMPLETE，再读一次 STATUS。不读故障地址，也不读故障域。
+   完成字整字是 0，返回 Pending。整字是 1 且 STATUS 的 Error 位已置上，返回 Rejected。
+   整字是 1 且 Error 位没有置上，返回 Finished。Finished 才是干净做完，不把它叫做 Ok。
+   其它一对读数返回 NotFinished。STATUS 的 bit8–15 可以不是 0，不要求整个状态字是 0。
+   页表留在现有设备对象里。这里不发明页表根寄存器，不调用 releaseTables，不释放页，也不登记中断线。
+   占位页 3762327552 不是这扇 BAR。位址对不上就返回 Closed，不去碰设备。
+   ziommu.obr 是软件域表，不驱动这一台设备。这一刀只发全域失效，驱动阶段还没有做完。
+
+   1. 结果
+   2. 寄存器与命令位
+   3. 全域失效 */
+
+/* Closed 与身份口的关闭是同一个数。Rejected 不是成功。
+   NotFinished 是这一对读数落在三种明确结果之外。
+   Finished 是唯一的干净完成。Pending 是完成字仍为 0，不是成功。 */
+enum IommuallResult: long {
+  Closed = -5,
+  Rejected = 1,
+  NotFinished = 2,
+  Finished = 3,
+  Pending = 4
+}
+
+/* 字节偏移相对公布的窗口起点。这一刀只碰这三个字。 */
+enum IommuallReg: long {
+  Status = 0x004,
+  Invalidate = 0x018,
+  InvalidateComplete = 0x024
+}
+
+/* Error 只用来核对 STATUS，不写进任何寄存器。
+   All 是写进 INVALIDATE 的唯一数值。Done 是完成字整字等于 1，不是地址命令位。 */
+enum IommuallBit: long {
+  Error = 0x2,
+  All = 0x4,
+  Done = 0x1
+}
+
+/* baseBit 不是公布的窗口位址时返回 Closed，并且不访问设备。
+   对上之后只写 4，再各读一次完成字和状态字。返回 IommuallResult。 */
+deRfun iommuallSend(long baseBit): long;

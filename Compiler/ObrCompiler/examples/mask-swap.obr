@@ -2,20 +2,20 @@
    沙盒替身从 18 起。swap(63) 必须交回 18，随后 swap(18) 必须交回 63。
    swap(512) 必须把存下的掩码收成 0，下一次交换交回 0。
    swap(-1) 是 Argument，而且替身收不到这次调用。掩码保持调用前的 18。
-   不写 home，不 import obr.sys，不 import obr.os，不 import memory。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
    不改已有入口的签名。512 不在库里拒绝。
    这一片不是整库升级。
    编译并跑沙盒（在 Compiler/ObrCompiler）：
-   obrc examples/mask-swap.obr examples/mask-swap-host.obr lib/obr.mask.obr
+   obrc examples/mask-swap.obr examples/mask-swap-host.obr lib/obr/proc/mask.obr
         -I ../../ZerOS-PRO/Resource/User
    和真实 obr.sys 一起编，只检查能编过，不启动机器：
-   obrc examples/mask-swap.obr lib/obr.mask.obr
-        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr.text.obr
+   obrc examples/mask-swap.obr lib/obr/proc/mask.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
         -I ../../ZerOS-PRO/Resource/User
         -I ../../ZerOS-PRO/Hardware/Memory
         -I ../../ZerOS-PRO/Hardware/Motherboard */
 #VERSION 2
-import obr.mask;
+import obr.proc.mask;
 
 deRfun main(): int {
   try {

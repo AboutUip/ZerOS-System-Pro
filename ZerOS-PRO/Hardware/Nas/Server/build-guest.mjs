@@ -3,8 +3,8 @@
  * 在仓库根目录执行：node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs
  *
  * 入口是 -slot 2 的原生映像。会装到核心 4 至 7 的程序是 -pie -slot 0。
- * Resource/Bin 里带 main 的每个 .obr 编成 /bin/同名文件，并链上 arg.obr 与 obr.proc.obr。
- * obr.print、obr.oct、obr.path、obr.line 分别编成 /lib 下的同名 .zdll，不链进这些程序。
+ * Resource/Bin 里带 main 的每个 .obr 编成 /bin/同名文件，并链上 arg.obr 与 lib/obr/proc/proc.obr。
+ * obr.sys.print、obr.sys.oct、obr.fs.path、obr.text.line 分别编成 /lib 下的同名 .zdll，不链进这些程序。
  * Driver/Nic/niclib 编成 /lib/nic.zdll；Driver/Time/time 编成 /lib/time.zdll；
  * Driver/Nic/niccore 链接进内核。离线时区数据库由 provision.mjs 安装。
  * Resource/App 的每个子目录是一个程序：带 main 的那份是入口，目录树里其余 .obr 都链进去。
@@ -415,7 +415,7 @@ compile(
     path.resolve(kernel, "Font/font.obr"),
     path.resolve(kernel, "Text/utf8.obr"),
     path.resolve(kernel, "Test/suite.obr"),
-    path.resolve(lib, "obr.nas.obr"),
+    path.resolve(lib, "obr", "sys", "nas.obr"),
     path.resolve(nicDriver, "niccore.obr"),
   ],
   path.resolve(root, "kernel/start"),
@@ -423,9 +423,9 @@ compile(
 );
 
 const userIncludes = ["-pie", "-slot", "0", "-I", memory, "-I", board, "-I", nicDriver, "-I", timeDriver];
-const proc = path.resolve(lib, "obr.proc.obr");
-const text = path.resolve(lib, "obr.text.obr");
-const base = path.resolve(lib, "obr.base.obr");
+const proc = path.resolve(lib, "obr", "proc", "proc.obr");
+const text = path.resolve(lib, "obr", "text", "text.obr");
+const base = path.resolve(lib, "obr", "text", "base.obr");
 
 compile(
   [path.resolve(product, "System/Init/init.obr"), proc, text],
@@ -458,7 +458,11 @@ function includeArgs(dir) {
 }
 
 const appRoot = path.resolve(product, "Resource/App");
-const guestLibs = ["obr.line.obr", "obr.path.obr", "obr.oct.obr"].map((name) => path.resolve(lib, name));
+const guestLibs = [
+  path.resolve(lib, "obr", "text", "line.obr"),
+  path.resolve(lib, "obr", "fs", "path.obr"),
+  path.resolve(lib, "obr", "sys", "oct.obr"),
+];
 for (const entry of fs.readdirSync(appRoot, { withFileTypes: true })) {
   if (!entry.isDirectory()) {
     continue;
@@ -488,8 +492,8 @@ for (const entry of fs.readdirSync(appRoot, { withFileTypes: true })) {
   if (appText.includes("import net")) {
     appExtras.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
   }
-  if (appText.includes("import obr.print")) {
-    appExtras.push(path.resolve(lib, "obr.print.obr"));
+  if (appText.includes("import obr.sys.print")) {
+    appExtras.push(path.resolve(lib, "obr", "sys", "print.obr"));
   }
   if (mainFile !== null) {
     const guest = entry.name === "sh" ? path.resolve(root, "os/sh") : path.resolve(root, "app", entry.name);
@@ -531,27 +535,35 @@ compile(
 );
 
 compile(
-  [path.resolve(lib, "obr.print.obr"), proc],
-  path.resolve(root, "lib/obr.print"),
+  [path.resolve(lib, "obr", "sys", "print.obr"), proc],
+  path.resolve(root, "lib/obr.sys.print"),
   ["-shared", "-slot", "0", "-I", memory, "-I", board],
 );
-for (const name of ["obr.oct", "obr.path", "obr.line"]) {
-  compile(
-    [path.resolve(lib, `${name}.obr`)],
-    path.resolve(root, "lib", name),
-    ["-shared", "-slot", "0", "-I", memory, "-I", board],
-  );
-}
-/* M-I：obr.io 是带缓冲/设备状态的 .zdll，源码面依赖 print/proc/oct/text。 */
+compile(
+  [path.resolve(lib, "obr", "sys", "oct.obr")],
+  path.resolve(root, "lib/obr.sys.oct"),
+  ["-shared", "-slot", "0", "-I", memory, "-I", board],
+);
+compile(
+  [path.resolve(lib, "obr", "fs", "path.obr")],
+  path.resolve(root, "lib/obr.fs.path"),
+  ["-shared", "-slot", "0", "-I", memory, "-I", board],
+);
+compile(
+  [path.resolve(lib, "obr", "text", "line.obr")],
+  path.resolve(root, "lib/obr.text.line"),
+  ["-shared", "-slot", "0", "-I", memory, "-I", board],
+);
+/* M-I：obr.sys.io 是带缓冲/设备状态的 .zdll，源码面依赖 print/proc/oct/text。 */
 compile(
   [
-    path.resolve(lib, "obr.io.obr"),
-    path.resolve(lib, "obr.print.obr"),
+    path.resolve(lib, "obr", "sys", "io.obr"),
+    path.resolve(lib, "obr", "sys", "print.obr"),
     proc,
-    path.resolve(lib, "obr.oct.obr"),
+    path.resolve(lib, "obr", "sys", "oct.obr"),
     text,
   ],
-  path.resolve(root, "lib/obr.io"),
+  path.resolve(root, "lib/obr.sys.io"),
   ["-shared", "-slot", "0", "-I", memory, "-I", board],
 );
 compile(
@@ -612,22 +624,22 @@ for (const name of names) {
   }
   const guest = name.slice(0, -4);
   const extra = [];
-  if (source.includes("import obr.text")) {
+  if (source.includes("import obr.text.text")) {
     extra.push(text);
   }
-  if (source.includes("import obr.base")) {
+  if (source.includes("import obr.text.base")) {
     extra.push(base);
   }
-  /* M-I：obr.fmt 是无状态源码库；obr.io 走 .zdll，不需要把源码并进程序。 */
-  if (source.includes("import obr.fmt")) {
-    extra.push(path.resolve(lib, "obr.fmt.obr"), text);
+  /* M-I：obr.text.fmt 是无状态源码库；obr.sys.io 走 .zdll，不需要把源码并进程序。 */
+  if (source.includes("import obr.text.fmt")) {
+    extra.push(path.resolve(lib, "obr", "text", "fmt.obr"), text);
   }
   /* 初版用户态网络命令：静态链 net + niclib；输出走 print 源库。 */
   if (source.includes("import net")) {
     extra.push(path.resolve(nicDriver, "net.obr"), path.resolve(nicDriver, "niclib.obr"));
   }
-  if (source.includes("import obr.print")) {
-    extra.push(path.resolve(lib, "obr.print.obr"));
+  if (source.includes("import obr.sys.print")) {
+    extra.push(path.resolve(lib, "obr", "sys", "print.obr"));
   }
   /* Bin/lib 下的公共源：按 import 追加，老命令不 import 就不进编译单元。
      同一公共源可能被多条 import 规则命中（如 binutil+nqslib），去重防重复定义。 */
@@ -651,7 +663,7 @@ for (const name of names) {
     extra.push(path.resolve(bin, "lib", "sccslib.obr"));
   }
   compile(
-    /* 同一公共源可能被多条 import 规则命中（obr.fmt 会带 obr.text），按路径去重防重复定义。 */
+    /* 同一公共源可能被多条 import 规则命中（obr.text.fmt 会带 obr.text.text），按路径去重防重复定义。 */
     [path.resolve(bin, name), arg, proc, ...new Set(extra)],
     path.resolve(root, "bin", guest),
     [...userIncludes, "-I", bin, "-I", path.resolve(bin, "lib")],

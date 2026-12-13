@@ -1,0 +1,104 @@
+/* 改一条路径的属主和属组。
+   沙盒替身按这个顺序看五次调用，结果必须是：
+   place("/tmp/note", 7, 8) 成功，记下的用户是 7，组是 8。
+   place("/tmp/note", 0, 0) 成功，记下的用户是 0，组是 0。0 是真的。
+   place("/tmp/note", -1, 8) 是 Denied，号码 -1。替身交回 -9。记下的用户和组仍是 0 和 0。
+   place("/missing", 1, 1) 是 Missing，号码 103。替身交回 -2。"/tmp/note" 仍是 0 和 0。
+   这之后调用者的用户号是 7，能力位 0 是清的。
+   place("/tmp/note", 4, 5) 是 Denied，号码 -1。替身交回 -1。记下的用户和组仍是 0 和 0。
+   替身只在记下的属主和这次预想的一致时，才交回上面的号码。属主被改错时，成功的那次会抛，失败的那次不抛。
+   原来的 -9、-2、-1 不能交出去。-13 收成 Guarded，号码 104。这一例不走那一条。
+   不写 home，不 import obr.sys，不 import obr.sys.os，不 import memory。
+   只 import obr.fs.own。五次都对上，包括记下的属主，main 才返回 0。
+   这一片不是整库升级。
+   编译并跑沙盒（在 Compiler/ObrCompiler）：
+   obrc examples/own-place.obr examples/own-place-host.obr lib/obr/fs/own.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o own-place
+   和真实 obr.sys、obr.text.text 一起编，只检查能编过，不启动机器：
+   obrc examples/own-place.obr lib/obr/fs/own.obr
+        ../../ZerOS-PRO/Resource/User/obr.sys.obr lib/obr/text/text.obr
+        -I ../../ZerOS-PRO/Resource/User
+        -I ../../ZerOS-PRO/Hardware/Memory
+        -I ../../ZerOS-PRO/Hardware/Motherboard
+        -o own-place-link */
+#VERSION 2
+import obr.fs.own;
+
+deRfun main(): int {
+  /* 第一次 "/tmp/note"，用户 7，组 8。必须成功，不抛。替身记下 7 和 8。 */
+  try {
+    obr::own::place("/tmp/note", 7L, 8L);
+  } catch (fail unexpected) {
+    return 1;
+  }
+  /* 第二次用户 0、组 0。0 是真的，必须成功。替身只有先前记下的是 7 和 8 才接受，然后记下 0 和 0。 */
+  try {
+    obr::own::place("/tmp/note", 0L, 0L);
+  } catch (fail unexpected) {
+    return 2;
+  }
+  /* 第三次用户 -1。负数原样送进去。替身交回 -9，库必须收成 Denied，号码 -1。
+     原来的 -9 不能交出去。记下的用户和组仍是 0 和 0。 */
+  try {
+    obr::own::place("/tmp/note", -1L, 8L);
+    return 3;
+  } catch (fail denied) {
+    if (denied.code == -9L || denied.code == -14L || denied.code == -2L || denied.code == -13L) {
+      return 4;
+    }
+    if (denied.code == 103L || denied.code == 104L) {
+      return 5;
+    }
+    if (denied.code != -1L) {
+      return 6;
+    }
+    var[obr::own::Status] status = (obr::own::Status)denied.code;
+    if (status != obr::own::Status::Denied) {
+      return 7;
+    }
+  }
+  /* 第四次 "/missing"。替身交回 -2，库必须收成 Missing，号码 103。
+     原来的 -2 不能交出去。"/tmp/note" 的用户和组仍是 0 和 0。 */
+  try {
+    obr::own::place("/missing", 1L, 1L);
+    return 8;
+  } catch (fail absent) {
+    if (absent.code == -2L || absent.code == -1L || absent.code == -9L || absent.code == -13L) {
+      return 9;
+    }
+    if (absent.code != 103L) {
+      return 10;
+    }
+    var[obr::own::Status] status = (obr::own::Status)absent.code;
+    if (status != obr::own::Status::Missing) {
+      return 11;
+    }
+    if (status == obr::own::Status::Denied || status == obr::own::Status::Guarded) {
+      return 12;
+    }
+  }
+  /* 第五次。调用者的用户号已经是 7，能力位 0 是清的。替身交回 -1，库必须收成 Denied。
+     记下的用户和组仍是 0 和 0。不收成 Missing，也不收成 Guarded。 */
+  try {
+    obr::own::place("/tmp/note", 4L, 5L);
+    return 13;
+  } catch (fail blocked) {
+    if (blocked.code == -9L || blocked.code == -2L || blocked.code == -13L || blocked.code == -14L) {
+      return 14;
+    }
+    if (blocked.code == 103L || blocked.code == 104L) {
+      return 15;
+    }
+    if (blocked.code != -1L) {
+      return 16;
+    }
+    var[obr::own::Status] status = (obr::own::Status)blocked.code;
+    if (status != obr::own::Status::Denied) {
+      return 17;
+    }
+  }
+  return 0;
+}

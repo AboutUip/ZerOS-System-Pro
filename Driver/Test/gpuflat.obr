@@ -3,7 +3,7 @@
    窗口任务，不走旧布局 kSp。 */
 import board;
 import memory;
-import obr.os;
+import obr.sys.os;
 
 deRfun myHome(): long {
   long value = query(1L, 8L, obr::os::core());

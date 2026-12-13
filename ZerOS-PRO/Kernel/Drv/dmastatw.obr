@@ -1,0 +1,38 @@
+/* 只写队列 0 的 DMA_STATUS。
+   先问 dmaidIdentify。窗口对不上就返回 Closed，字节偏移 4120 不写。
+   对得上时只对字节偏移 4120 做一次 32 位写，写下 bits 的低 32 位，然后返回 Ok。
+   4120 是 0x1018。这是状态字，不是完成计数，也不是门铃。完成计数在 4116。门铃在 8192。
+   设备收下这次写。状态字仍是原来的 0，错误字也仍是 0。
+   7 不会留下。0 是安静队列的状态字。返回值仍是 Ok。
+   不读 4120。不写 4116。不写 4124。不写 8192。
+   不给状态位起名字。
+   不打开使能，不装环，不敲门铃。
+   zdma.obr 是软件槽表，不驱动这一台设备。驱动阶段还没有做完。 */
+import dmaid;
+import dmastatw;
+
+/* 状态字是 MMIO。这一次写要真实发出，不能被合并掉。
+   int 是 32 位。long 会写成 64 位，设备直接拒绝。
+   bits 先与 DmaidWord::Mask 相与，留下低 32 位，再经 volatile int* 写出去。
+   写完不读这一格。状态字会不会留下，由设备决定，这里不再读回来改返回值。 */
+private deRfun dmastatwPut(long byteOffset, long value): void {
+  long base = (long)DmaidMmio::BarBase;
+  long step = (long)DmaidMmio::Octet;
+  long word = value & (long)DmaidWord::Mask;
+  volatile int* cell = (volatile int*)(base + byteOffset * step);
+  *cell = (int)word;
+}
+
+/* (1) 身份不是 Ok 就关闭。4120 不写，也不再碰设备。
+   (2) 只对字节偏移 4120 写一次 32 位。写下的是 bits 的低 32 位。
+       不读 4120，不写 4116，不写 4124，也不写 8192。
+   (3) 返回 Ok。7 不会留在状态字里，也不拿来当这次的返回值。 */
+deRfun dmastatwWrite(long bits): long {
+  long magic = 0L;
+  long ident = dmaidIdentify(&magic);
+  if (ident != (long)DmaidResult::Ok) {
+    return (long)DmastatwResult::Closed;
+  }
+  dmastatwPut((long)DmastatwByte::Status, bits);
+  return (long)DmastatwResult::Ok;
+}

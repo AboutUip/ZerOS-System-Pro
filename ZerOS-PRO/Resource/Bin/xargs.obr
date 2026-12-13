@@ -1,12 +1,16 @@
-/* xargs 的选定行为。
-   形式是 xargs [-n 个数] [实用程序 [参数...]]。从下标 1 起扫。
-   只认 -n。-n 可以写成下一个参数，也可以贴在后面，例如 -n2。
-   个数是十进制，可以有前导 0，至少为 1。0、负数、夹着别的字节，都是
-   xargs: invalid number，退出 1。-n 后面没有个数是 xargs: missing operand，退出 1。
-   后写的 -n 覆盖先写的。不写 -n 时，一次在 64 个参数、8192 个八位组里尽量多带。
-   不认识的选项，包括 -0、-I、-P、-t、-r、-h、--help、--，都是
-   xargs: invalid option，退出 1。单独一个减号是实用程序名，不是选项。
-   第一个不是选项的词就是实用程序，它后面的词都是每次都带上的参数。
+/* xargs。入口是 deRfun main(array[string] args): int。下标 0 是程序名。
+   参数按 obr.env.args：一项一个参数，不把短旗标粘成 -n2，不认 --name=value。值是下一项。
+   单独一项 -- 之后都是操作数。单独一个减号是实用程序名。
+   第一个不是旗标的词就是实用程序，它后面的词都是每次都带上的参数。
+   接受 -n -s -a -E -0 -d -t -r，以及 -h 和 --help。
+   -n 的下一项是每批新词个数，十进制，至少 1。0、负数、不是数字写 xargs: invalid number。
+   没有下一项写 xargs: missing operand。后写的 -n 覆盖先写的。
+   -s 的下一项是整条命令的八位组上限，1 到 8192。超出写 xargs: invalid number。
+   -a 的下一项是读词的文件，不再读描述符 0。-E 的下一项是结束词，遇到就停，这个词不交给实用程序。
+   -0 只按 NUL 切词，不认引号。-d 的下一项第一个标量是分隔，也不认引号。-0 优先于 -d。
+   -t 在派生前把这一批参数写到标准错误。-r 收下：本来就没有词就不派生。
+   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
+   不认识的旗标写 xargs: invalid option，然后 obr::exit::once(1)。
    没有实用程序时用 /bin/echo，参数向量的第 0 条就是这九个字节。
 
    标准输入按八位组切词，不按码点。分隔字节是空格 32、制表 9、换行 10、回车 13。
@@ -38,22 +42,80 @@
    不清整段。参数向量第 0 条是用户写的名字，不是搜到的路径。
    描述符 0 不关闭。诊断写描述符 2，偏移从 0。一次读写最多 4096 个八位组。
    alloc 的单位是位。失败写 xargs: out of memory，退出 1。
-   main 经 finish 调 exit。 */
+   还缺、库做不到，所以不假装：-I 替换串、按行的 -L、交互的 -p、并行的 -P。
+   obr.proc.spawn 的包装交回不支持，这里仍用 obr.proc.proc 的 spawn 一次拉起一个。
+   obr.stat.type 是方式字，不是服务 4 的种类 1 或 5，查找仍用 obr.proc.stat。
+   参数块最多 64 条、8192 个八位组，-s 不能再放大。
+   标准输出只用于用法。-t 和诊断在标准错误。退出只用 obr.proc.exit 的 once。 */
+#VERSION 2
 #DYN
-import memory;
-import obr.oct;
-import obr.os;
-import obr.proc;
-import arg;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.oct;
+import obr.sys.print;
+import obr.text.num;
+import obr.text.text;
 
 deRfun u8(long addr): long {
   return obr::oct::get(addr);
 }
 
+deRfun word(long addr): long {
+  return obr::oct::le64(addr);
+}
+
+deRfun wordSet(long value, long addr): void {
+  obr::oct::le64(addr, value);
+}
+
+deRfun octetSet(long value, long addr): void {
+  obr::oct::put(addr, 0L, value);
+}
+
+/* 0 读出当前上限，1 写下。平台参数块最大 8192，更大的数在调用前已经拒绝。 */
+deRfun byteCap(long op, long value): long {
+  static long cap = 8192L;
+  if (op == 1L) {
+    cap = value;
+  }
+  return cap;
+}
+
+deRfun inputFd(long op, long value): long {
+  static long fd = 0L;
+  if (op == 1L) {
+    fd = value;
+  }
+  return fd;
+}
+
+/* kind 0 是空白和引号，1 是只按 NUL 切，2 是只按 cut 切。op 2 读出 cut。 */
+deRfun splitHold(long op, long kind, long cut): long {
+  static long mode = 0L;
+  static long delim = -1L;
+  if (op == 1L) {
+    mode = kind;
+    delim = cut;
+    return 0L;
+  }
+  if (op == 2L) {
+    return delim;
+  }
+  return mode;
+}
+
+deRfun traceHold(long op, long value): long {
+  static long on = 0L;
+  if (op == 1L) {
+    on = value;
+  }
+  return on;
+}
+
 deRfun copySpan(long from, long to, long count): void {
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(u8(from + index * 8L), to + index * 8L);
+    octetSet(u8(from + index * 8L), to + index * 8L);
     index = index + 1L;
   }
 }
@@ -62,7 +124,7 @@ deRfun copySpan(long from, long to, long count): void {
 deRfun copyWindow(long from, long to): void {
   long index = 0L;
   while (index < 213248L) {
-    memory::store64(memory::load64(from + index), to + index);
+    wordSet(word(from + index), to + index);
     index = index + 64L;
   }
 }
@@ -71,7 +133,7 @@ deRfun sumLens(long table, long index): long {
   long filled = 0L;
   long cursor = 0L;
   while (cursor < index) {
-    filled = filled + memory::load64(table + cursor * 64L);
+    filled = filled + word(table + cursor * 64L);
     cursor = cursor + 1L;
   }
   return filled;
@@ -81,7 +143,7 @@ deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    memory::storeOctet(text[index], addr + (at + index) * 8L);
+    octetSet(text[index], addr + (at + index) * 8L);
     index = index + 1;
   }
   long next = at + raw;
@@ -93,7 +155,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
+    octetSet(text[index], obr::proc::bytes(home) + index * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -127,7 +189,7 @@ deRfun sayExec(long home, long addr, long count): void {
 }
 
 deRfun plant(long home, long addr, long count): void {
-  memory::store64(count, obr::proc::path(home));
+  wordSet(count, obr::proc::path(home));
   copySpan(addr, obr::proc::path(home) + 64L, count);
 }
 
@@ -141,8 +203,84 @@ deRfun fileKind(long home): long {
 }
 
 deRfun finish(long home, long code): int {
-  obr::proc::exit(home, code);
+  obr::print::flush(home);
+  obr::exit::once(code);
   return 0;
+}
+
+deRfun usage(long home): int {
+  obr::print::text(home, "usage: xargs [-n count] [-s size] [-a file] [-E eof] [-d delim] [-0] [-t] [-r] [-h] [--help] [--] [utility [argument...]]\n");
+  return finish(home, 0L);
+}
+
+deRfun isFlag(string word): long {
+  int n = length(word);
+  if (n < 2) {
+    return 0L;
+  }
+  if (word[0] != '-') {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun needNumber(string text, long lo, long hi, long* out): long {
+  try {
+    long value = obr::num::parse(text);
+    if (value < lo || value > hi) {
+      return 0L;
+    }
+    *out = value;
+    return 1L;
+  } catch (fail missed) {
+    return 0L;
+  }
+}
+
+deRfun sameWord(long addr, long len, string text): long {
+  int n = length(text);
+  if ((long)n != len) {
+    return 0L;
+  }
+  int index = 0;
+  while (index < n) {
+    if (u8(addr + (long)index * 8L) != (long)text[index]) {
+      return 0L;
+    }
+    index = index + 1;
+  }
+  return 1L;
+}
+
+deRfun oneChar(long bit): string {
+  long unit = bit;
+  if (unit < 0L) {
+    unit = unit + 256L;
+  }
+  if (unit > 255L) {
+    unit = unit % 256L;
+  }
+  return "" + (char)unit;
+}
+
+deRfun showTrace(long home, long batch): void {
+  long count = word(batch);
+  long index = 0L;
+  string line = "";
+  while (index < count) {
+    if (index > 0L) {
+      line = line + " ";
+    }
+    long len = batchLen(batch, index);
+    long at = batchPtr(batch, index);
+    long cursor = 0L;
+    while (cursor < len) {
+      line = line + oneChar(u8(at + cursor * 8L));
+      cursor = cursor + 1L;
+    }
+    index = index + 1L;
+  }
+  writeErr(home, line + "\n");
 }
 
 deRfun hasSlash(long addr, long count): long {
@@ -157,7 +295,7 @@ deRfun hasSlash(long addr, long count): long {
 }
 
 deRfun savedArgLen(long saved, long index): long {
-  return memory::load64(saved + 256L + index * 64L);
+  return word(saved + 256L + index * 64L);
 }
 
 deRfun savedArgPtr(long saved, long index): long {
@@ -166,10 +304,10 @@ deRfun savedArgPtr(long saved, long index): long {
 
 /* 头上的四个数必须落在限度里，并且和两张长度表加出来的一样。 */
 deRfun windowOk(long saved): long {
-  long argc = memory::load64(saved);
-  long envc = memory::load64(saved + 64L);
-  long argBytes = memory::load64(saved + 128L);
-  long envBytes = memory::load64(saved + 192L);
+  long argc = word(saved);
+  long envc = word(saved + 64L);
+  long argBytes = word(saved + 128L);
+  long envBytes = word(saved + 192L);
   if (argc < 0L || argc > 128L || envc < 0L || envc > 128L) {
     return 0L;
   }
@@ -192,7 +330,7 @@ deRfun windowOk(long saved): long {
   sum = 0L;
   index = 0L;
   while (index < envc) {
-    long len = memory::load64(saved + 8448L + index * 64L);
+    long len = word(saved + 8448L + index * 64L);
     if (len < 0L || len > 16384L || sum + len > 16384L) {
       return 0L;
     }
@@ -208,17 +346,17 @@ deRfun windowOk(long saved): long {
 /* 组装区：字 0 是条数，字 1 是八位组数。长度从 +128 起，八位组从 +4224 起。
    64 条长度是 4096 位，再加 8192 个八位组，整块 69760 位。 */
 deRfun clearBatch(long batch): void {
-  memory::store64(0L, batch);
-  memory::store64(0L, batch + 64L);
+  wordSet(0L, batch);
+  wordSet(0L, batch + 64L);
   long index = 0L;
   while (index < 64L) {
-    memory::store64(0L, batch + 128L + index * 64L);
+    wordSet(0L, batch + 128L + index * 64L);
     index = index + 1L;
   }
 }
 
 deRfun batchLen(long batch, long index): long {
-  return memory::load64(batch + 128L + index * 64L);
+  return word(batch + 128L + index * 64L);
 }
 
 deRfun batchPtr(long batch, long index): long {
@@ -227,26 +365,27 @@ deRfun batchPtr(long batch, long index): long {
 
 /* 放不下返回 1。条数到 64，或八位组合计超过 8192，都算放不下。 */
 deRfun batchAdd(long batch, long addr, long len): long {
-  long count = memory::load64(batch);
-  long total = memory::load64(batch + 64L);
-  if (len < 0L || len > 8192L || count >= 64L || total + len > 8192L) {
+  long count = word(batch);
+  long total = word(batch + 64L);
+  long cap = byteCap(0L, 0L);
+  if (len < 0L || len > cap || count >= 64L || total + len > cap) {
     return 1L;
   }
   if (len > 0L) {
     copySpan(addr, batch + 4224L + total * 8L, len);
   }
-  memory::store64(len, batch + 128L + count * 64L);
-  memory::store64(count + 1L, batch);
-  memory::store64(total + len, batch + 64L);
+  wordSet(len, batch + 128L + count * 64L);
+  wordSet(count + 1L, batch);
+  wordSet(total + len, batch + 64L);
   return 0L;
 }
 
 deRfun resetBatch(long batch, long prefixArgc, long prefixBytes): void {
-  memory::store64(prefixArgc, batch);
-  memory::store64(prefixBytes, batch + 64L);
+  wordSet(prefixArgc, batch);
+  wordSet(prefixBytes, batch + 64L);
   long index = prefixArgc;
   while (index < 64L) {
-    memory::store64(0L, batch + 128L + index * 64L);
+    wordSet(0L, batch + 128L + index * 64L);
     index = index + 1L;
   }
 }
@@ -256,12 +395,12 @@ deRfun loadPrefix(long batch, long saved, long begin, long useEcho): long {
   clearBatch(batch);
   if (useEcho == 1L) {
     long n = putText(batch + 4224L, 0L, "/bin/echo");
-    memory::store64(1L, batch);
-    memory::store64(n, batch + 64L);
-    memory::store64(n, batch + 128L);
+    wordSet(1L, batch);
+    wordSet(n, batch + 64L);
+    wordSet(n, batch + 128L);
     return 0L;
   }
-  long argc = memory::load64(saved);
+  long argc = word(saved);
   long index = begin;
   while (index < argc) {
     if (batchAdd(batch, savedArgPtr(saved, index), savedArgLen(saved, index)) != 0L) {
@@ -269,7 +408,7 @@ deRfun loadPrefix(long batch, long saved, long begin, long useEcho): long {
     }
     index = index + 1L;
   }
-  if (memory::load64(batch) < 1L) {
+  if (word(batch) < 1L) {
     return 1L;
   }
   return 0L;
@@ -277,6 +416,36 @@ deRfun loadPrefix(long batch, long saved, long begin, long useEcho): long {
 
 /* scratch 前 8192 个八位组拼路径。缺省 PATH 在 +65536，名字 PATH 在 +65664。
    找到时路径留在 scratch 开头，长度写进 *outLen。 */
+/* 环境条数在参数块 +64，长度从 +8448，八位组从 +82176。对不上就用缺省 PATH。 */
+deRfun readPath(long home, long dest): long {
+  long base = obr::proc::args(home);
+  long entries = word(base + 64L);
+  if (entries < 0L || entries > 128L) {
+    return putText(dest, 0L, "/bin:/os:/kernel");
+  }
+  long cursor = 0L;
+  long filled = 0L;
+  while (cursor < entries) {
+    long len = word(base + 8448L + cursor * 64L);
+    long at = base + 82176L + filled * 8L;
+    if (len >= 5L && u8(at) == 80L && u8(at + 8L) == 65L && u8(at + 16L) == 84L && u8(at + 24L) == 72L && u8(at + 32L) == 61L) {
+      long n = len - 5L;
+      if (n > 8192L) {
+        n = 8192L;
+      }
+      if (n > 0L) {
+        copySpan(at + 40L, dest, n);
+      }
+      return n;
+    }
+    if (len > 0L) {
+      filled = filled + len;
+    }
+    cursor = cursor + 1L;
+  }
+  return putText(dest, 0L, "/bin:/os:/kernel");
+}
+
 deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): long {
   if (hasSlash(name, nameLen) == 1L) {
     if (nameLen < 1L || nameLen > 8192L) {
@@ -291,17 +460,9 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
     }
     return 0L;
   }
-  long path = 0L;
-  long pathLen = 0L;
-  long value = 0L;
-  long valueLen = 0L;
-  if (envLookup(home, scratch + 65664L, 4L, &value, &valueLen) == 1L) {
-    path = value;
-    pathLen = valueLen;
-  } else {
-    path = scratch + 65536L;
-    pathLen = putText(path, 0L, "/bin:/os:/kernel");
-  }
+  /* obr.env.env 的清单写了 ../text/num.obr，这份 obrc 拒绝，所以按已发布的环境块自己读 PATH。 */
+  long path = scratch + 65536L;
+  long pathLen = readPath(home, path);
   long cursor = 0L;
   while (cursor <= pathLen) {
     long start = cursor;
@@ -331,7 +492,7 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
       } else {
         copySpan(path + start * 8L, scratch, compLen);
         if (extra == 1L) {
-          memory::storeOctet(47L, scratch + compLen * 8L);
+          octetSet(47L, scratch + compLen * 8L);
         }
         if (nameLen > 0L) {
           copySpan(name, scratch + (compLen + extra) * 8L, nameLen);
@@ -359,17 +520,17 @@ deRfun resolve(long home, long scratch, long name, long nameLen, long* outLen): 
 deRfun publish(long home, long saved, long batch): void {
   long base = obr::proc::args(home);
   copyWindow(saved, base);
-  long argcOut = memory::load64(batch);
-  long total = memory::load64(batch + 64L);
-  memory::store64(argcOut, base);
-  memory::store64(total, base + 128L);
+  long argcOut = word(batch);
+  long total = word(batch + 64L);
+  wordSet(argcOut, base);
+  wordSet(total, base + 128L);
   long index = 0L;
   while (index < 64L) {
     long len = 0L;
     if (index < argcOut) {
       len = batchLen(batch, index);
     }
-    memory::store64(len, base + 256L + index * 64L);
+    wordSet(len, base + 256L + index * 64L);
     index = index + 1L;
   }
   if (total > 0L) {
@@ -387,6 +548,9 @@ deRfun launch(long home, long saved, long batch, long scratch, long* ready, long
       return 127L;
     }
     *ready = 1L;
+  }
+  if (traceHold(0L, 0L) == 1L) {
+    showTrace(home, batch);
   }
   publish(home, saved, batch);
   plant(home, scratch, *pathLen);
@@ -409,37 +573,37 @@ deRfun launch(long home, long saved, long batch, long scratch, long* ready, long
 /* 流：+0 读位置，+64 这一块的长度，+128 文件偏移，+192 已经到结尾，+256 错误。
    错误 1 是读失败，2 是词超过 8192。缓冲从 +320 起，4096 个八位组。整块 33088 位。 */
 deRfun nextByte(long home, long stream): long {
-  long pos = memory::load64(stream);
-  long len = memory::load64(stream + 64L);
+  long pos = word(stream);
+  long len = word(stream + 64L);
   if (pos < len) {
     long byte = u8(stream + 320L + pos * 8L);
-    memory::store64(pos + 1L, stream);
+    wordSet(pos + 1L, stream);
     return byte;
   }
-  if (memory::load64(stream + 192L) == 1L) {
+  if (word(stream + 192L) == 1L) {
     return -1L;
   }
-  long offset = memory::load64(stream + 128L);
-  if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
-    memory::store64(1L, stream + 256L);
+  long offset = word(stream + 128L);
+  if (obr::proc::read(home, inputFd(0L, 0L), offset, 4096L) != 0L) {
+    wordSet(1L, stream + 256L);
     return -1L;
   }
   long n = obr::proc::slot(home, 320L);
   if (n < 0L) {
-    memory::store64(1L, stream + 256L);
+    wordSet(1L, stream + 256L);
     return -1L;
   }
   if (n == 0L) {
-    memory::store64(1L, stream + 192L);
+    wordSet(1L, stream + 192L);
     return -1L;
   }
   if (n > 4096L) {
     n = 4096L;
   }
   copySpan(obr::proc::bytes(home), stream + 320L, n);
-  memory::store64(n, stream + 64L);
-  memory::store64(1L, stream);
-  memory::store64(offset + n, stream + 128L);
+  wordSet(n, stream + 64L);
+  wordSet(1L, stream);
+  wordSet(offset + n, stream + 128L);
   return u8(stream + 320L);
 }
 
@@ -447,7 +611,7 @@ deRfun pushByte(long word, long* len, long value): long {
   if (*len >= 8192L) {
     return 1L;
   }
-  memory::storeOctet(value, word + *len * 8L);
+  octetSet(value, word + *len * 8L);
   *len = *len + 1L;
   return 0L;
 }
@@ -471,14 +635,14 @@ deRfun blank(long byte): long {
 /* 得到一个词返回 1，输入结束且没有词返回 0，读失败或词太长返回 -1。
    模式 0 在引号外，1 是单引号，2 是双引号。反斜杠先于引号处理。 */
 deRfun takeWord(long home, long stream, long word, long* wordLen): long {
-  memory::store64(0L, stream + 256L);
+  wordSet(0L, stream + 256L);
   *wordLen = 0L;
   long mode = 0L;
   long inWord = 0L;
   long reading = 1L;
   while (reading == 1L) {
     long byte = nextByte(home, stream);
-    if (memory::load64(stream + 256L) != 0L) {
+    if (word(stream + 256L) != 0L) {
       return -1L;
     }
     if (byte < 0L) {
@@ -487,9 +651,23 @@ deRfun takeWord(long home, long stream, long word, long* wordLen): long {
       }
       return 0L;
     }
-    if (byte == 92L) {
+    long kind = splitHold(0L, 0L, 0L);
+    if (kind == 1L || kind == 2L) {
+      long cut = 0L;
+      if (kind == 2L) {
+        cut = splitHold(2L, 0L, 0L);
+      }
+      if (byte == cut) {
+        return 1L;
+      }
+      if (pushByte(word, wordLen, byte) != 0L) {
+        wordSet(2L, stream + 256L);
+        return -1L;
+      }
+      inWord = 1L;
+    } else if (byte == 92L) {
       long next = nextByte(home, stream);
-      if (memory::load64(stream + 256L) != 0L) {
+      if (word(stream + 256L) != 0L) {
         return -1L;
       }
       if (next < 0L) {
@@ -499,7 +677,7 @@ deRfun takeWord(long home, long stream, long word, long* wordLen): long {
         return 0L;
       }
       if (pushByte(word, wordLen, next) != 0L) {
-        memory::store64(2L, stream + 256L);
+        wordSet(2L, stream + 256L);
         return -1L;
       }
       inWord = 1L;
@@ -519,7 +697,7 @@ deRfun takeWord(long home, long stream, long word, long* wordLen): long {
       }
     } else {
       if (pushByte(word, wordLen, byte) != 0L) {
-        memory::store64(2L, stream + 256L);
+        wordSet(2L, stream + 256L);
         return -1L;
       }
       inWord = 1L;
@@ -565,7 +743,7 @@ deRfun readCount(long addr, long len, long* out): long {
 
 /* 选项在实用程序前面。返回 1 时诊断已经写过。*index 停在实用程序上，没有实用程序就停在末尾。 */
 deRfun parseOpt(long home, long saved, long* index, long* limit): long {
-  long argc = memory::load64(saved);
+  long argc = word(saved);
   long ended = 0L;
   while (*index < argc && ended == 0L) {
     long at = savedArgPtr(saved, *index);
@@ -604,16 +782,83 @@ deRfun parseOpt(long home, long saved, long* index, long* limit): long {
   return 0L;
 }
 
-deRfun main(): int {
+deRfun main(array[string] args): int {
   long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  long options = 1L;
+  long limit = 0L;
+  long haveEof = 0L;
+  string eofText = "";
+  long useFile = 0L;
+  string inputName = "";
+  while (index < count && options == 1L) {
+    string word = args[index];
+    if (word == "--") {
+      index = index + 1;
+      options = 0L;
+    } else if (word == "-h" || word == "--help") {
+      return usage(home);
+    } else if (word == "-n" || word == "-s" || word == "-a" || word == "-E" || word == "-d") {
+      string flag = word;
+      index = index + 1;
+      if (index >= count) {
+        writeErr(home, "xargs: missing operand\n");
+        return finish(home, 1L);
+      }
+      string value = args[index];
+      if (flag == "-n") {
+        long number = 0L;
+        if (needNumber(value, 1L, 1000000L, &number) == 0L) {
+          writeErr(home, "xargs: invalid number\n");
+          return finish(home, 1L);
+        }
+        limit = number;
+      } else if (flag == "-s") {
+        long number = 0L;
+        if (needNumber(value, 1L, 8192L, &number) == 0L) {
+          writeErr(home, "xargs: invalid number\n");
+          return finish(home, 1L);
+        }
+        byteCap(1L, number);
+      } else if (flag == "-a") {
+        useFile = 1L;
+        inputName = value;
+      } else if (flag == "-E") {
+        haveEof = 1L;
+        eofText = value;
+      } else {
+        if (length(value) < 1) {
+          writeErr(home, "xargs: invalid option\n");
+          return finish(home, 1L);
+        }
+        splitHold(1L, 2L, (long)value[0]);
+      }
+      index = index + 1;
+    } else if (word == "-0") {
+      splitHold(1L, 1L, 0L);
+      index = index + 1;
+    } else if (word == "-t") {
+      traceHold(1L, 1L);
+      index = index + 1;
+    } else if (word == "-r") {
+      index = index + 1;
+    } else if (isFlag(word) == 1L) {
+      writeErr(home, "xargs: invalid option\n");
+      return finish(home, 1L);
+    } else {
+      options = 0L;
+    }
+  }
+  long begin = (long)index;
   /* 139520 是活窗口。69760 是一批参数。65536 是一个词。
-     33088 是输入流。65728 是路径拼接，末尾留给缺省 PATH 和名字 PATH。 */
+     33088 是输入流。65728 是路径拼接。 */
   long saved = obr::proc::alloc(home, 213248L);
   long batch = obr::proc::alloc(home, 69760L);
-  long word = obr::proc::alloc(home, 65536L);
+  long lex = obr::proc::alloc(home, 65536L);
   long stream = obr::proc::alloc(home, 33088L);
   long scratch = obr::proc::alloc(home, 65728L);
-  if (saved == 0L || batch == 0L || word == 0L || stream == 0L || scratch == 0L) {
+  if (saved == 0L || batch == 0L || lex == 0L || stream == 0L || scratch == 0L) {
     writeErr(home, "xargs: out of memory\n");
     return finish(home, 1L);
   }
@@ -622,19 +867,20 @@ deRfun main(): int {
     writeErr(home, "xargs: argument list too long\n");
     return finish(home, 1L);
   }
-  memory::store64(0L, stream);
-  memory::store64(0L, stream + 64L);
-  memory::store64(0L, stream + 128L);
-  memory::store64(0L, stream + 192L);
-  memory::store64(0L, stream + 256L);
-  putText(scratch + 65664L, 0L, "PATH");
-  long begin = 1L;
-  long limit = 0L;
-  if (parseOpt(home, saved, &begin, &limit) != 0L) {
-    return finish(home, 1L);
+  wordSet(0L, stream);
+  wordSet(0L, stream + 64L);
+  wordSet(0L, stream + 128L);
+  wordSet(0L, stream + 192L);
+  wordSet(0L, stream + 256L);
+  if (useFile == 1L) {
+    if (obr::text::put(obr::proc::path(home), inputName) != 0L || obr::proc::open(home, 0L) != 0L) {
+      writeErr(home, "xargs: " + inputName + ": No such file or directory\n");
+      return finish(home, 1L);
+    }
+    inputFd(1L, obr::proc::slot(home, 192L));
   }
   long useEcho = 0L;
-  if (begin >= memory::load64(saved)) {
+  if (begin >= word(saved)) {
     useEcho = 1L;
   }
   long primed = 0L;
@@ -646,7 +892,7 @@ deRfun main(): int {
   long reading = 1L;
   while (reading == 1L) {
     long wordLen = 0L;
-    long got = takeWord(home, stream, word, &wordLen);
+    long got = takeWord(home, stream, lex, &wordLen);
     if (got < 0L) {
       if (added > 0L) {
         long code = launch(home, saved, batch, scratch, &ready, &pathLen);
@@ -654,7 +900,7 @@ deRfun main(): int {
           return finish(home, code);
         }
       }
-      if (memory::load64(stream + 256L) == 1L) {
+      if (word(stream + 256L) == 1L) {
         writeErr(home, "xargs: read error\n");
       } else {
         writeErr(home, "xargs: argument list too long\n");
@@ -662,17 +908,19 @@ deRfun main(): int {
       return finish(home, 1L);
     } else if (got == 0L) {
       reading = 0L;
+    } else if (haveEof == 1L && sameWord(lex, wordLen, eofText) == 1L) {
+      reading = 0L;
     } else {
       if (primed == 0L) {
         if (loadPrefix(batch, saved, begin, useEcho) != 0L) {
           writeErr(home, "xargs: argument list too long\n");
           return finish(home, 1L);
         }
-        prefixArgc = memory::load64(batch);
-        prefixBytes = memory::load64(batch + 64L);
+        prefixArgc = word(batch);
+        prefixBytes = word(batch + 64L);
         primed = 1L;
       }
-      long fit = batchAdd(batch, word, wordLen);
+      long fit = batchAdd(batch, lex, wordLen);
       if (fit != 0L) {
         if (added == 0L) {
           writeErr(home, "xargs: argument list too long\n");
@@ -684,7 +932,7 @@ deRfun main(): int {
         }
         resetBatch(batch, prefixArgc, prefixBytes);
         added = 0L;
-        if (batchAdd(batch, word, wordLen) != 0L) {
+        if (batchAdd(batch, lex, wordLen) != 0L) {
           writeErr(home, "xargs: argument list too long\n");
           return finish(home, 1L);
         }
