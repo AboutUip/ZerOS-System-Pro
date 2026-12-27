@@ -19,15 +19,19 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const repo = path.resolve(here, "..");
-const specPath = path.join(repo, "ZerOS-PRO/Hardware/Machine/MachineSpec.json");
-const tsPath = path.join(repo, "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts");
-const hppPath = path.join(repo, "Compiler/ObrCompiler/src/codegen/Layout.generated.hpp");
-const machinePath = path.join(repo, "ZerOS-PRO/Kernel/Mm/machine.mr");
-const nasPath = path.join(repo, "Compiler/ObrCompiler/lib/obr/sys/nas.obr");
-const bringupSpecPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/BringupSpec.json");
-const trapCtlPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/TrapCtl.generated.ts");
-const apBootPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/ApBoot.generated.ts");
+const defaultRoot = path.resolve(here, "..");
+function resolvePaths(root) {
+  return {
+    spec: path.join(root, "ZerOS-PRO/Hardware/Machine/MachineSpec.json"),
+    bringupSpec: path.join(root, "ZerOS-PRO/Hardware/Machine/BringupSpec.json"),
+    ts: path.join(root, "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts"),
+    hpp: path.join(root, "Compiler/ObrCompiler/src/codegen/Layout.generated.hpp"),
+    machine: path.join(root, "ZerOS-PRO/Kernel/Mm/machine.mr"),
+    nas: path.join(root, "Compiler/ObrCompiler/lib/obr/sys/nas.obr"),
+    trapCtl: path.join(root, "ZerOS-PRO/Hardware/Machine/TrapCtl.generated.ts"),
+    apBoot: path.join(root, "ZerOS-PRO/Hardware/Machine/ApBoot.generated.ts"),
+  };
+}
 
 
 function fail(message) {
@@ -58,8 +62,8 @@ const trapCtlFieldNames = {
   reserved: "Reserved",
 };
 
-function readBringupSpec() {
-  const text = fs.readFileSync(bringupSpecPath, "utf8");
+function readBringupSpec(file) {
+  const text = fs.readFileSync(file, "utf8");
   let spec;
   try {
     spec = JSON.parse(text);
@@ -348,8 +352,8 @@ function renderApBoot(layout, hash) {
   return lines.join("\n");
 }
 
-function readSpec() {
-  const text = fs.readFileSync(specPath, "utf8");
+function readSpec(file) {
+  const text = fs.readFileSync(file, "utf8");
   let spec;
   try {
     spec = JSON.parse(text);
@@ -363,6 +367,11 @@ function readSpec() {
 }
 
 export function derive(spec) {
+  /* 地址线的单位必须写出来：bit 与 byte 差 8 倍容量，不能靠字段名猜。 */
+  const addressUnit = spec.addressUnit ?? "bit";
+  if (addressUnit !== "bit") {
+    fail(`addressUnit 当前只接受 "bit"，实际 ${JSON.stringify(addressUnit)}`);
+  }
   const addressBits = integer(spec.addressBits, "addressBits", 1);
   const coreCount = integer(spec.coreCount, "coreCount", 1);
   const residentCore = integer(spec.residentCore, "residentCore", 0);
@@ -388,9 +397,12 @@ export function derive(spec) {
   const bitsPerByte = 8;
   const ramBits = unitCount * unitSizeBytes * bitsPerByte;
   const lineBits = 2 ** addressBits;
+  const ramBytes = ramBits / bitsPerByte;
+  const lineBytes = lineBits / bitsPerByte;
   if (!Number.isSafeInteger(ramBits)) fail("ramBits 超出 Number.MAX_SAFE_INTEGER");
   if (!Number.isSafeInteger(lineBits)) fail("lineBits 超出 Number.MAX_SAFE_INTEGER；先把 addressBits 收进 53 位");
   if (ramBits > lineBits) fail(`RAM ${String(ramBits)} 位超过地址线 ${String(lineBits)} 位`);
+  if (ramBytes > lineBytes) fail(`RAM ${String(ramBytes)} 字节超过地址线容量 ${String(lineBytes)} 字节`);
 
   let shallowDimension;
   if (shallowPolicy === "per-unit") {
@@ -429,6 +441,7 @@ export function derive(spec) {
   const compilerHeapStrideBits = integer(compiler.heapStrideBits, "compiler.heapStrideBits", 1);
   const compilerStaticStrideBits = integer(compiler.staticStrideBits, "compiler.staticStrideBits", 1);
   const imageStageOctets = integer(compiler.imageStageOctets, "compiler.imageStageOctets", 1);
+  const imageBudgetOctets = integer(compiler.imageBudgetOctets, "compiler.imageBudgetOctets", 1);
   const taskDataFloorBits = integer(compiler.taskDataFloorBits, "compiler.taskDataFloorBits", 1);
   const user = compiler.user ?? {};
   const userSpAtBits = integer(user.spAtBits, "compiler.user.spAtBits", 1);
@@ -456,26 +469,29 @@ export function derive(spec) {
   const windowLimitBits = compilerImageLimitBits + residentCore * slotBits;
   const supervisorSpanBits = windowLimitBits - windowOriginBits;
   if (supervisorSpanBits <= 0 || supervisorSpanBits >= slotBits) fail("监督核窗口跨度不在 (0, slotBits) 内");
-  const slotImageBits = slotBits - supervisorSpanBits;
-  const imageStageBits = imageStageOctets * bitsPerByte;
+  const supervisorTailBits = slotBits - supervisorSpanBits;
   const align8 = (value) => (value % 8 === 0 ? value : value + (8 - (value % 8)));
-  const imageStageOriginBits = align8(compilerImageLimitBits + (residentCore + 1) * slotBits);
+  const imageStageBits = imageStageOctets * bitsPerByte;
+  const imageStageScratchBits = 32768;
 
   const kernel = spec.kernel ?? {};
   const taskCount = integer(kernel.taskCount, "kernel.taskCount", 1);
+  const procLimit = integer(kernel.procLimit, "kernel.procLimit", 1);
+  const threadLimit = integer(kernel.threadLimit, "kernel.threadLimit", 1);
+  if (threadLimit < procLimit) fail("kernel.threadLimit 不得小于 kernel.procLimit");
   const taskWords = integer(kernel.taskWords, "kernel.taskWords", 1);
   const slotCount = integer(kernel.slotCount, "kernel.slotCount", 1);
   const inodeCount = integer(kernel.inodeCount, "kernel.inodeCount", 1);
   const dentryCount = integer(kernel.dentryCount, "kernel.dentryCount", 1);
   const fileCount = integer(kernel.fileCount, "kernel.fileCount", 1);
-  const pipeCount = integer(kernel.pipeCount, "kernel.pipeCount", 1);
   const deviceCount = integer(kernel.deviceCount, "kernel.deviceCount", 1);
   const ringRoomBytes = integer(kernel.ringRoomBytes, "kernel.ringRoomBytes", 1);
   const pathDepth = integer(kernel.pathDepth, "kernel.pathDepth", 1);
   const scratchBytes = integer(kernel.scratchBytes, "kernel.scratchBytes", 1);
-  const memSlots = integer(kernel.memSlots, "kernel.memSlots", 1);
-  const memCapBytes = integer(kernel.memCapBytes, "kernel.memCapBytes", 1);
   const nasHoldOctets = integer(kernel.nasHoldOctets, "kernel.nasHoldOctets", 1);
+  const loaderCacheSlots = integer(kernel.loaderCacheSlots, "kernel.loaderCacheSlots", 1);
+  const loaderCacheSlotOctets = integer(kernel.loaderCacheSlotOctets, "kernel.loaderCacheSlotOctets", 1);
+  const loaderCachePathOctets = integer(kernel.loaderCachePathOctets, "kernel.loaderCachePathOctets", 1);
   const tableOffsetBits = integer(kernel.tableOffsetBits, "kernel.tableOffsetBits", 0);
   const inodeStrideBits = integer(kernel.inodeStrideBits, "kernel.inodeStrideBits", 1);
   const dentryStrideBits = integer(kernel.dentryStrideBits, "kernel.dentryStrideBits", 1);
@@ -484,7 +500,6 @@ export function derive(spec) {
   const ofdCount = integer(kernel.ofdCount, "kernel.ofdCount", 1);
   const ofdStrideBits = integer(kernel.ofdStrideBits, "kernel.ofdStrideBits", 1);
   const ofdBitsWords = Math.ceil(ofdCount / 32);
-  const pipeStrideBits = integer(kernel.pipeStrideBits, "kernel.pipeStrideBits", 1);
   const devStrideBits = integer(kernel.devStrideBits, "kernel.devStrideBits", 1);
   const bucketCount = integer(kernel.bucketCount, "kernel.bucketCount", 1);
 
@@ -505,44 +520,43 @@ export function derive(spec) {
   const scratchBaseBits = ofdBaseBits + ofdBytes + ofdBits;
   const scratchBits = 64 + scratchBytes * bitsPerByte;
   const stackAtBits = scratchBaseBits + scratchBits;
-  const pipeBaseBits = stackAtBits + pathDepth * 64;
-  const pipeBytes = pipeCount * pipeStrideBits;
-  const pipeDataBaseBits = pipeBaseBits + pipeBytes;
-  const pipeDataBytes = pipeCount * ringRoomBytes * bitsPerByte;
-  const devBaseBits = pipeDataBaseBits + pipeDataBytes;
+  /* 管道槽表和每条管道的字节环改由内核堆按需倍增；监督核槽不再预留
+     固定管道表或固定管道数据区。设备环仍使用 ringRoomBytes。 */
+  const devBaseBits = stackAtBits + pathDepth * 64;
   const devRingBaseBits = devBaseBits + deviceCount * devStrideBits;
   const ringEndBits = devRingBaseBits + deviceCount * 2 * ringRoomBytes * bitsPerByte;
   const hashHeadBits = ringEndBits;
   const hashLinkBits = hashHeadBits + bucketCount * 64;
   const vfsEndBits = hashLinkBits + dentryCount * 64;
-  const memSlotTableOriginBits = vfsEndBits + inodeCount * 64;
-  const memBodiesEndBits = memSlotTableOriginBits + memSlots * memCapBytes * bitsPerByte;
-
+  /* 控制台槽表和每槽屏幕区都放在 VFS 之后的连续空闲区里动态分配。
+     这里只标出可用窗口：起点接 VFS 终点，终点止于核心 residentCore 的栈指针字之前；
+     不再生成固定列数、行数、输出环、回滚行数或每槽固定的几何布局。 */
   const consoleSpec = spec.console ?? {};
-  const consoleCols = integer(consoleSpec.cols, "console.cols", 1);
-  const consoleRows = integer(consoleSpec.rows, "console.rows", 1);
   const consoleCellBits = integer(consoleSpec.cellBits, "console.cellBits", 1);
   const consoleAttrBits = integer(consoleSpec.attrBits, "console.attrBits", 1);
-  const consoleStateBits = integer(consoleSpec.stateBits, "console.stateBits", 0);
-  const consoleGridEndBits = integer(consoleSpec.gridEndBits, "console.gridEndBits", 1);
-  const consoleCommBaseBits = integer(consoleSpec.commBaseBits, "console.commBaseBits", 0);
-  const consoleCommStrideBits = integer(consoleSpec.commStrideBits, "console.commStrideBits", 1);
-  const consoleAttrBaseBits = integer(consoleSpec.attrBaseBits, "console.attrBaseBits", 0);
-  const consoleAttrEndBits = integer(consoleSpec.attrEndBits, "console.attrEndBits", 1);
-  if (consoleCols * consoleRows * consoleCellBits > consoleGridEndBits) {
-    fail("终端格子几何超过 gridEndBits");
+  const consoleRowHeaderBits = integer(consoleSpec.rowHeaderBits, "console.rowHeaderBits", 1);
+  const consoleHeaderBits = integer(consoleSpec.headerBits, "console.headerBits", 1);
+  if (consoleRowHeaderBits % 64 !== 0 || consoleHeaderBits % 64 !== 0) {
+    fail("控制台行头和槽头必须按 64 位对齐");
   }
-  if (consoleAttrBaseBits + consoleCols * consoleRows * consoleAttrBits !== consoleAttrEndBits) {
-    fail("终端属性阵终点和几何不一致");
+  const consoleArenaOriginBits = vfsEndBits + inodeCount * 64;
+  const consoleArenaEndBits = compilerSpAtBits + residentCore * slotBits;
+  if (consoleArenaOriginBits % 64 !== 0 || consoleArenaEndBits % 64 !== 0) {
+    fail("控制台动态区未按 64 位对齐");
   }
-  const gridBaseBits = memBodiesEndBits;
-  const gridEndBits = gridBaseBits + consoleGridEndBits;
-  const gridStateEndBits = gridEndBits + consoleStateBits;
-  const commBaseBits = gridBaseBits + consoleCommBaseBits;
-  const commEndBits = commBaseBits + taskCount * consoleCommStrideBits;
-  if (commEndBits !== gridBaseBits + consoleAttrBaseBits) fail("命令名表终点和属性阵起点不一致");
-  const attrBaseBits = gridBaseBits + consoleAttrBaseBits;
-  const attrEndBits = gridBaseBits + consoleAttrEndBits;
+  if (consoleArenaEndBits <= consoleArenaOriginBits) {
+    fail("控制台动态区空间为空");
+  }
+  if (consoleArenaOriginBits < vfsEndBits) {
+    fail("控制台动态区压到 VFS 终点之前");
+  }
+  if (consoleArenaEndBits > compilerStackAtBits + residentCore * slotBits) {
+    fail("控制台动态区压到核心栈");
+  }
+  if (consoleArenaOriginBits + consoleHeaderBits * 2 > consoleArenaEndBits) {
+    fail("控制台动态区放不下槽头");
+  }
+  const consoleArenaBits = consoleArenaEndBits - consoleArenaOriginBits;
 
   const window = spec.window ?? {};
   const windowBits = integer(window.bits, "window.bits", 1);
@@ -552,6 +566,19 @@ export function derive(spec) {
   const windowArgBlockBits = integer(window.argBlockBits, "window.argBlockBits", 1);
   const windowHeapOffsetBits = integer(window.heapOffsetBits, "window.heapOffsetBits", 0);
 
+  const vmSpec = spec.vm ?? {};
+  const vmPageBytes = integer(vmSpec.pageBytes, "vm.pageBytes", 1);
+  const vmUserBaseBytes = integer(vmSpec.userBaseBytes, "vm.userBaseBytes", 0);
+  const vmBrkBaseBytes = integer(vmSpec.brkBaseBytes, "vm.brkBaseBytes", 0);
+  if ((vmPageBytes & (vmPageBytes - 1)) !== 0 || vmPageBytes < 256) {
+    fail("vm.pageBytes 必须是至少 256 的二次幂");
+  }
+  if (vmUserBaseBytes % vmPageBytes !== 0 || vmBrkBaseBytes % vmPageBytes !== 0) {
+    fail("vm 用户窗口基址与 brk 基址必须按页对齐");
+  }
+  if (vmBrkBaseBytes < vmUserBaseBytes) {
+    fail("vm.brkBaseBytes 必须在用户窗口内");
+  }
   const font = spec.font ?? {};
   const fontFileOctetsMax = integer(font.fileOctetsMax, "font.fileOctetsMax", 1);
   const pool = spec.pool ?? {};
@@ -562,6 +589,24 @@ export function derive(spec) {
   const taskPoolOriginBits = mapArenaEndBits;
   const taskPoolLimitBits = mapEndBits;
   const taskPoolBits = taskPoolLimitBits - taskPoolOriginBits;
+  /* 用户映像暂存不再借用监督核槽尾：独占任务池起始的 32 MiB + loader 名字暂存，
+     任务池分配从其后开始，避免大映像覆盖 NAS 目录窗或终端区。 */
+  const imageStageOriginBits = align8(taskPoolOriginBits);
+  const loaderCacheOriginBits = imageStageOriginBits + imageStageBits + imageStageScratchBits;
+  const loaderCacheImageBits = loaderCacheSlotOctets * bitsPerByte;
+  const loaderCacheMetaBits = 512 + loaderCachePathOctets * bitsPerByte;
+  const loaderCacheHeaderBits = loaderCacheSlots * loaderCacheMetaBits;
+  const loaderCacheBits = loaderCacheHeaderBits + loaderCacheSlots * loaderCacheImageBits;
+  if (loaderCacheMetaBits % 64 !== 0) {
+    fail("装入缓存元数据未按 64 位对齐");
+  }
+  if (!Number.isSafeInteger(loaderCacheBits) || loaderCacheBits <= 0) {
+    fail("装入缓存总位数超出安全整数或为空");
+  }
+  if (loaderCacheOriginBits % 8 !== 0) {
+    fail("装入缓存起点未按八位对齐");
+  }
+  const taskPoolUsableOriginBits = align8(loaderCacheOriginBits + loaderCacheBits);
   const legacyRegionBits = legacyRegionOctets * bitsPerByte;
   const largeRegionBits = largeRegionOctets * bitsPerByte;
   if (mapArenaEndBits - mapArenaOriginBits < fontFileOctetsMax * bitsPerByte) {
@@ -576,18 +621,24 @@ export function derive(spec) {
   if (legacyRegionBits < userSpanBits) {
     fail("legacy region 小于用户紧凑布局的运行堆起点");
   }
-  const core4StackBits = compilerStackAtBits + (residentCore + 2) * slotBits;
-  if (imageStageOriginBits < dataFloorBits + (residentCore + 1) * slotBits) {
-    fail("映像暂存落在核心 3 的槽之前");
+  if (imageBudgetOctets < 67108864) {
+    fail("有效映像预算小于 64 MiB 矩阵上限");
   }
-  if (imageStageOriginBits + imageStageBits > core4StackBits) {
-    fail("映像暂存越过核心 4 的栈");
+  if (imageStageOctets < imageBudgetOctets) {
+    fail("映像暂存小于有效映像预算");
   }
-  if (gridEndBits >= compilerStackAtBits + residentCore * slotBits) {
-    fail("终端格子写进编译器栈");
+  if (loaderCachePathOctets < 1 || loaderCachePathOctets > 65536) {
+    fail("装入缓存路径上限超出范围");
   }
-  if (attrEndBits >= compilerStackAtBits + residentCore * slotBits) {
-    fail("终端属性阵写进编译器栈");
+  if (imageStageOriginBits % 8 !== 0) fail("映像暂存起点未按八位对齐");
+  if (imageStageOriginBits < mapArenaEndBits) {
+    fail("映像暂存落进映射区或核心槽");
+  }
+  if (loaderCacheOriginBits < imageStageOriginBits + imageStageBits) {
+    fail("装入缓存与映像暂存重叠");
+  }
+  if (taskPoolUsableOriginBits > taskPoolLimitBits) {
+    fail("映像暂存与装入缓存越过任务池终点");
   }
 
   const nasHoldBits = windowOriginBits + supervisorSpanBits + ((slotBits - supervisorSpanBits) / bitsPerByte - nasHoldOctets) * bitsPerByte;
@@ -597,9 +648,10 @@ export function derive(spec) {
   }
 
   return {
-    addressBits, coreCount, residentCore, sandboxCore, loaderCore, userCores,
+    addressUnit, addressBits, coreCount, residentCore, sandboxCore, loaderCore, userCores,
     dataFloorBits, slotBits, officialSlotCount,
-    unitCount, unitSizeBytes, bitsPerByte, ramBits, lineBits, shallowDimension, deepDimension,
+    vmPageBytes, vmUserBaseBytes, vmBrkBaseBytes,
+    unitCount, unitSizeBytes, bitsPerByte, ramBits, lineBits, ramBytes, lineBytes, shallowDimension, deepDimension,
     compatSpaceBytes, compatUserFloorBytes, compatTailBits, mapEndBits, mapArenaOriginBits,
     coreWindowEndBits, supervisorOriginBits, supervisorSlotEndBits,
     compilerSpAtBits, compilerStackAtBits, compilerFrameAtBits, compilerStaticAtBits,
@@ -609,29 +661,27 @@ export function derive(spec) {
     userHeapPtrAtBits, userHeapAtBits, userUiAtBits,
     userStackStrideBits, userHeapStrideBits, userStaticStrideBits,
     userImageLimitBits, userSpanBits,
-    imageStageOctets, imageStageBits, imageStageOriginBits, taskDataFloorBits,
-    compilerImageLimitBits, windowOriginBits, windowLimitBits, supervisorSpanBits, slotImageBits,
-    taskCount, taskWords, slotCount, taskStrideBits, taskTableOriginBits, taskTableEndBits,
-    inodeCount, dentryCount, fileCount, pipeCount, deviceCount, ringRoomBytes,
-    pathDepth, scratchBytes, memSlots, memCapBytes, nasHoldOctets,
+    imageStageOctets, imageBudgetOctets, imageStageBits, imageStageOriginBits, imageStageScratchBits, taskDataFloorBits,
+    loaderCacheSlots, loaderCacheSlotOctets, loaderCachePathOctets,
+    loaderCacheImageBits, loaderCacheMetaBits, loaderCacheHeaderBits, loaderCacheOriginBits, loaderCacheBits,
+    compilerImageLimitBits, windowOriginBits, windowLimitBits, supervisorSpanBits, supervisorTailBits,
+    taskCount, procLimit, threadLimit, taskWords, slotCount, taskStrideBits, taskTableOriginBits, taskTableEndBits,
+    inodeCount, dentryCount, fileCount, deviceCount, ringRoomBytes,
+    pathDepth, scratchBytes, nasHoldOctets,
     tableOffsetBits, inodeStrideBits, dentryStrideBits, nameStrideBits,
     fileStrideBits, ofdCount, ofdStrideBits, ofdBitsWords,
-    pipeStrideBits, devStrideBits, bucketCount,
+    devStrideBits, bucketCount,
     vfsBaseBits, inodeBytes, dentryBaseBits, dentryBytes, nameBaseBits, nameBytes,
     fileBaseBits, fileBytes, ofdBaseBits, ofdBytes, ofdBits, scratchBaseBits, scratchBits, stackAtBits,
-    pipeBaseBits, pipeBytes, pipeDataBaseBits, pipeDataBytes, devBaseBits,
+    devBaseBits,
     devRingBaseBits, ringEndBits, hashHeadBits, hashLinkBits, vfsEndBits,
-    memSlotTableOriginBits, memBodiesEndBits,
-    consoleCols, consoleRows, consoleCellBits, consoleAttrBits, consoleStateBits,
-    consoleGridEndBits, consoleCommBaseBits, consoleCommStrideBits,
-    consoleAttrBaseBits, consoleAttrEndBits,
-    gridBaseBits, gridEndBits, gridStateEndBits, commBaseBits, commEndBits,
-    attrBaseBits, attrEndBits,
+    consoleCellBits, consoleAttrBits, consoleRowHeaderBits, consoleHeaderBits,
+    consoleArenaOriginBits, consoleArenaBits, consoleArenaEndBits,
     windowBits, windowPerCore, windowLowCount, windowHighBaseBits,
     windowArgBlockBits, windowHeapOffsetBits,
     fontFileOctetsMax, nasHoldBits,
     mapReserveOctets, legacyRegionOctets, largeRegionOctets,
-    mapArenaEndBits, taskPoolOriginBits, taskPoolLimitBits, taskPoolBits,
+    mapArenaEndBits, taskPoolOriginBits, taskPoolUsableOriginBits, taskPoolLimitBits, taskPoolBits,
     legacyRegionBits, largeRegionBits,
     fontBaseBits: supervisorOriginBits + 20480,
     suiteScratchBits: supervisorOriginBits + 65536,
@@ -686,8 +736,11 @@ function renderTs(layout, hash) {
     "  export namespace Hardware {",
     "    export namespace Machine {",
     `      export const SpecHash = "${hash}";`,
+    `      export const AddressUnit = "${layout.addressUnit}";`,
     `      export const AddressBits = ${String(layout.addressBits)};`,
     `      export const LineBits = ${String(layout.lineBits)};`,
+    `      export const LineBytes = ${String(layout.lineBytes)};`,
+    `      export const RamBytes = ${String(layout.ramBytes)};`,
     `      export const CoreCount = ${String(layout.coreCount)};`,
     `      export const ResidentCore = ${String(layout.residentCore)};`,
     `      export const SandboxCore = ${String(layout.sandboxCore)};`,
@@ -711,6 +764,7 @@ function renderTs(layout, hash) {
     `      export const MapArenaEndBits = ${String(layout.mapArenaEndBits)};`,
     `      export const MapReserveOctets = ${String(layout.mapReserveOctets)};`,
     `      export const TaskPoolOriginBits = ${String(layout.taskPoolOriginBits)};`,
+    `      export const TaskPoolUsableOriginBits = ${String(layout.taskPoolUsableOriginBits)};`,
     `      export const TaskPoolLimitBits = ${String(layout.taskPoolLimitBits)};`,
     `      export const TaskPoolBits = ${String(layout.taskPoolBits)};`,
     `      export const LegacyRegionOctets = ${String(layout.legacyRegionOctets)};`,
@@ -747,11 +801,23 @@ function renderTs(layout, hash) {
     `      export const WindowOriginBits = ${String(layout.windowOriginBits)};`,
     `      export const WindowLimitBits = ${String(layout.windowLimitBits)};`,
     `      export const SupervisorSpanBits = ${String(layout.supervisorSpanBits)};`,
-    `      export const SlotImageBits = ${String(layout.slotImageBits)};`,
+    `      export const SupervisorTailBits = ${String(layout.supervisorTailBits)};`,
     `      export const ImageStageOctets = ${String(layout.imageStageOctets)};`,
+    `      export const ImageBudgetOctets = ${String(layout.imageBudgetOctets)};`,
     `      export const ImageStageBits = ${String(layout.imageStageBits)};`,
     `      export const ImageStageOriginBits = ${String(layout.imageStageOriginBits)};`,
+    `      export const ImageStageScratchBits = ${String(layout.imageStageScratchBits)};`,
+    `      export const LoaderCacheSlots = ${String(layout.loaderCacheSlots)};`,
+    `      export const LoaderCacheSlotOctets = ${String(layout.loaderCacheSlotOctets)};`,
+    `      export const LoaderCachePathOctets = ${String(layout.loaderCachePathOctets)};`,
+    `      export const LoaderCacheImageBits = ${String(layout.loaderCacheImageBits)};`,
+    `      export const LoaderCacheMetaBits = ${String(layout.loaderCacheMetaBits)};`,
+    `      export const LoaderCacheHeaderBits = ${String(layout.loaderCacheHeaderBits)};`,
+    `      export const LoaderCacheOriginBits = ${String(layout.loaderCacheOriginBits)};`,
+    `      export const LoaderCacheBits = ${String(layout.loaderCacheBits)};`,
     `      export const TaskCount = ${String(layout.taskCount)};`,
+    `      export const ProcLimit = ${String(layout.procLimit)};`,
+    `      export const ThreadLimit = ${String(layout.threadLimit)};`,
     `      export const TaskWords = ${String(layout.taskWords)};`,
     `      export const TaskStrideBits = ${String(layout.taskStrideBits)};`,
     `      export const TaskTableOriginBits = ${String(layout.taskTableOriginBits)};`,
@@ -760,13 +826,10 @@ function renderTs(layout, hash) {
     `      export const InodeCount = ${String(layout.inodeCount)};`,
     `      export const DentryCount = ${String(layout.dentryCount)};`,
     `      export const FileCount = ${String(layout.fileCount)};`,
-    `      export const PipeCount = ${String(layout.pipeCount)};`,
     `      export const DeviceCount = ${String(layout.deviceCount)};`,
     `      export const RingRoomBytes = ${String(layout.ringRoomBytes)};`,
     `      export const PathDepth = ${String(layout.pathDepth)};`,
     `      export const ScratchBytes = ${String(layout.scratchBytes)};`,
-    `      export const MemSlots = ${String(layout.memSlots)};`,
-    `      export const MemCapBytes = ${String(layout.memCapBytes)};`,
     `      export const NasHoldOctets = ${String(layout.nasHoldOctets)};`,
     `      export const TableOffsetBits = ${String(layout.tableOffsetBits)};`,
     `      export const InodeStrideBits = ${String(layout.inodeStrideBits)};`,
@@ -776,7 +839,6 @@ function renderTs(layout, hash) {
     `      export const OfdCount = ${String(layout.ofdCount)};`,
     `      export const OfdStrideBits = ${String(layout.ofdStrideBits)};`,
     `      export const OfdBitsWords = ${String(layout.ofdBitsWords)};`,
-    `      export const PipeStrideBits = ${String(layout.pipeStrideBits)};`,
     `      export const DevStrideBits = ${String(layout.devStrideBits)};`,
     `      export const BucketCount = ${String(layout.bucketCount)};`,
     `      export const VfsBaseBits = ${String(layout.vfsBaseBits)};`,
@@ -793,36 +855,19 @@ function renderTs(layout, hash) {
     `      export const ScratchBaseBits = ${String(layout.scratchBaseBits)};`,
     `      export const ScratchBits = ${String(layout.scratchBits)};`,
     `      export const StackAtBits = ${String(layout.stackAtBits)};`,
-    `      export const PipeBaseBits = ${String(layout.pipeBaseBits)};`,
-    `      export const PipeBytes = ${String(layout.pipeBytes)};`,
-    `      export const PipeDataBaseBits = ${String(layout.pipeDataBaseBits)};`,
-    `      export const PipeDataBytes = ${String(layout.pipeDataBytes)};`,
     `      export const DevBaseBits = ${String(layout.devBaseBits)};`,
     `      export const DevRingBaseBits = ${String(layout.devRingBaseBits)};`,
     `      export const RingEndBits = ${String(layout.ringEndBits)};`,
     `      export const HashHeadBits = ${String(layout.hashHeadBits)};`,
     `      export const HashLinkBits = ${String(layout.hashLinkBits)};`,
     `      export const VfsEndBits = ${String(layout.vfsEndBits)};`,
-    `      export const MemSlotTableOriginBits = ${String(layout.memSlotTableOriginBits)};`,
-    `      export const MemBodiesEndBits = ${String(layout.memBodiesEndBits)};`,
-    `      export const ConsoleCols = ${String(layout.consoleCols)};`,
-    `      export const ConsoleRows = ${String(layout.consoleRows)};`,
     `      export const ConsoleCellBits = ${String(layout.consoleCellBits)};`,
     `      export const ConsoleAttrBits = ${String(layout.consoleAttrBits)};`,
-    `      export const ConsoleStateBits = ${String(layout.consoleStateBits)};`,
-    `      export const ConsoleGridEndBits = ${String(layout.consoleGridEndBits)};`,
-    `      export const ConsoleCommBaseBits = ${String(layout.consoleCommBaseBits)};`,
-    `      export const ConsoleCommStrideBits = ${String(layout.consoleCommStrideBits)};`,
-    `      export const ConsoleAttrBaseBits = ${String(layout.consoleAttrBaseBits)};`,
-    `      export const ConsoleAttrEndBits = ${String(layout.consoleAttrEndBits)};`,
-    `      export const GridBaseBits = ${String(layout.gridBaseBits)};`,
-    `      export const GridBits = ${String(layout.consoleGridEndBits)};`,
-    `      export const GridEndBits = ${String(layout.gridEndBits)};`,
-    `      export const GridStateEndBits = ${String(layout.gridStateEndBits)};`,
-    `      export const CommBaseBits = ${String(layout.commBaseBits)};`,
-    `      export const CommEndBits = ${String(layout.commEndBits)};`,
-    `      export const AttrBaseBits = ${String(layout.attrBaseBits)};`,
-    `      export const AttrEndBits = ${String(layout.attrEndBits)};`,
+    `      export const ConsoleRowHeaderBits = ${String(layout.consoleRowHeaderBits)};`,
+    `      export const ConsoleHeaderBits = ${String(layout.consoleHeaderBits)};`,
+    `      export const ConsoleArenaOriginBits = ${String(layout.consoleArenaOriginBits)};`,
+    `      export const ConsoleArenaBits = ${String(layout.consoleArenaBits)};`,
+    `      export const ConsoleArenaEndBits = ${String(layout.consoleArenaEndBits)};`,
     `      export const WindowBits = ${String(layout.windowBits)};`,
     `      export const WindowPerCore = ${String(layout.windowPerCore)};`,
     `      export const WindowLowCount = ${String(layout.windowLowCount)};`,
@@ -859,8 +904,10 @@ function renderHpp(layout, hash) {
     `constexpr int kTaskDataFloorBits = ${String(layout.taskDataFloorBits)};`,
     `constexpr int kSupervisorOriginBits = ${String(layout.supervisorOriginBits)};`,
     `constexpr int kSupervisorSpanBits = ${String(layout.supervisorSpanBits)};`,
-    `constexpr int kSlotImageBits = ${String(layout.slotImageBits)};`,
+    `constexpr int kSupervisorTailBits = ${String(layout.supervisorTailBits)};`,
     `constexpr long long kLineBits = ${String(layout.lineBits)}LL;`,
+    `constexpr long long kLineBytes = ${String(layout.lineBytes)}LL;`,
+    `constexpr long long kRamBytes = ${String(layout.ramBytes)}LL;`,
     `constexpr long long kCompatTailBits = ${String(layout.mapEndBits)}LL;`,
     `constexpr int kSpAtBits = ${String(layout.compilerSpAtBits)};`,
     `constexpr int kStackAtBits = ${String(layout.compilerStackAtBits)};`,
@@ -887,17 +934,28 @@ function renderHpp(layout, hash) {
     `constexpr int kUserSpanBits = ${String(layout.userSpanBits)};`,
     `constexpr int kWindowOriginBits = ${String(layout.windowOriginBits)};`,
     `constexpr int kWindowLimitBits = ${String(layout.windowLimitBits)};`,
-    `constexpr int kImageStageOriginBits = ${String(layout.imageStageOriginBits)};`,
+    `constexpr long long kImageStageOriginBits = ${String(layout.imageStageOriginBits)}LL;`,
     `constexpr int kImageStageBits = ${String(layout.imageStageBits)};`,
+    `constexpr int kImageStageScratchBits = ${String(layout.imageStageScratchBits)};`,
+    `constexpr int kImageBudgetOctets = ${String(layout.imageBudgetOctets)};`,
+    `constexpr int kLoaderCacheSlots = ${String(layout.loaderCacheSlots)};`,
+    `constexpr int kLoaderCacheImageBits = ${String(layout.loaderCacheImageBits)};`,
+    `constexpr int kLoaderCacheMetaBits = ${String(layout.loaderCacheMetaBits)};`,
+    `constexpr int kLoaderCacheHeaderBits = ${String(layout.loaderCacheHeaderBits)};`,
+    `constexpr long long kLoaderCacheOriginBits = ${String(layout.loaderCacheOriginBits)}LL;`,
+    `constexpr long long kLoaderCacheBits = ${String(layout.loaderCacheBits)}LL;`,
     `constexpr int kTaskStrideBits = ${String(layout.taskStrideBits)};`,
     `constexpr int kTaskLimit = ${String(layout.taskCount)};`,
+    `constexpr int kProcLimit = ${String(layout.procLimit)};`,
+    `constexpr int kThreadLimit = ${String(layout.threadLimit)};`,
     `constexpr int kTaskTableOriginBits = ${String(layout.taskTableOriginBits)};`,
     `constexpr int kVfsBaseBits = ${String(layout.vfsBaseBits)};`,
     `constexpr int kVfsEndBits = ${String(layout.vfsEndBits)};`,
-    `constexpr int kGridBaseBits = ${String(layout.gridBaseBits)};`,
-    `constexpr int kGridEndBits = ${String(layout.gridEndBits)};`,
+    `constexpr int kConsoleArenaOriginBits = ${String(layout.consoleArenaOriginBits)};`,
+    `constexpr int kConsoleArenaBits = ${String(layout.consoleArenaBits)};`,
     `constexpr long long kMapArenaEndBits = ${String(layout.mapArenaEndBits)}LL;`,
     `constexpr long long kTaskPoolOriginBits = ${String(layout.taskPoolOriginBits)}LL;`,
+    `constexpr long long kTaskPoolUsableOriginBits = ${String(layout.taskPoolUsableOriginBits)}LL;`,
     `constexpr long long kTaskPoolLimitBits = ${String(layout.taskPoolLimitBits)}LL;`,
     `constexpr int kLegacyRegionBits = ${String(layout.legacyRegionBits)};`,
     `constexpr int kLargeRegionBits = ${String(layout.largeRegionBits)};`,
@@ -922,10 +980,13 @@ function renderKernelLayout(layout, hash) {
 
 export function main(argv = process.argv.slice(2)) {
   const checkOnly = argv.includes("--check");
-  const spec = readSpec();
+  const rootArg = argv.find((arg) => arg.startsWith("--root="));
+  const root = rootArg === undefined ? defaultRoot : path.resolve(rootArg.slice("--root=".length));
+  const paths = resolvePaths(root);
+  const spec = readSpec(paths.spec);
   const layout = derive(spec);
   const hash = createHash("sha256").update(JSON.stringify(spec)).digest("hex").slice(0, 16);
-  const bringupSpec = readBringupSpec();
+  const bringupSpec = readBringupSpec(paths.bringupSpec);
   const bringupHash = createHash("sha256").update(JSON.stringify(bringupSpec)).digest("hex").slice(0, 16);
   const trapCtl = deriveTrapCtl(bringupSpec, layout);
   const apBoot = deriveApBoot(bringupSpec, layout);
@@ -934,7 +995,7 @@ export function main(argv = process.argv.slice(2)) {
   const hpp = renderHpp(layout, hash);
   const trapCtlTs = renderTrapCtl(trapCtl, bringupHash);
   const apBootTs = renderApBoot(apBoot, bringupHash);
-  const nasSource = fs.readFileSync(nasPath, "utf8");
+  const nasSource = fs.readFileSync(paths.nas, "utf8");
   const nasPatched = patchBlock(
     nasSource,
     "/* @generated:begin nas-hold */",
@@ -944,12 +1005,12 @@ export function main(argv = process.argv.slice(2)) {
   );
 
   const outputs = [
-    { path: tsPath, label: "MachineLayout.generated.ts", text: ts },
-    { path: trapCtlPath, label: "TrapCtl.generated.ts", text: trapCtlTs },
-    { path: apBootPath, label: "ApBoot.generated.ts", text: apBootTs },
-    { path: hppPath, label: "Layout.generated.hpp", text: hpp },
-    { path: machinePath, label: "machine.mr", text: renderKernelLayout(layout, hash) },
-    { path: nasPath, label: "obr.sys.nas.obr", text: nasPatched },
+    { path: paths.ts, label: "MachineLayout.generated.ts", text: ts },
+    { path: paths.trapCtl, label: "TrapCtl.generated.ts", text: trapCtlTs },
+    { path: paths.apBoot, label: "ApBoot.generated.ts", text: apBootTs },
+    { path: paths.hpp, label: "Layout.generated.hpp", text: hpp },
+    { path: paths.machine, label: "machine.mr", text: renderKernelLayout(layout, hash) },
+    { path: paths.nas, label: "obr.sys.nas.obr", text: nasPatched },
   ];
 
   let stale = 0;
@@ -958,11 +1019,11 @@ export function main(argv = process.argv.slice(2)) {
     if (current !== item.text) {
       stale += 1;
       if (checkOnly) {
-        process.stderr.write(`stale: ${path.relative(repo, item.path).split(path.sep).join("/")}\n`);
+        process.stderr.write(`stale: ${path.relative(root, item.path).split(path.sep).join("/")}\n`);
       } else {
         fs.mkdirSync(path.dirname(item.path), { recursive: true });
         fs.writeFileSync(item.path, item.text, "utf8");
-        process.stdout.write(`wrote: ${path.relative(repo, item.path).split(path.sep).join("/")}\n`);
+        process.stdout.write(`wrote: ${path.relative(root, item.path).split(path.sep).join("/")}\n`);
       }
     }
   }

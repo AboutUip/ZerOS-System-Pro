@@ -1,12 +1,12 @@
 /**
  * @module ZerOS.Hardware.Entropy.BarBit
- * @description ZBAR1 公共头的位和复位状态
+ * @description ZBAR2 公共头的位和复位状态
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
  * 只放合同已经写明的 RESET_CTRL、RESET_STATUS、DEVICE_STATUS、ERROR 位。
- * 不放 ZRNG1 的 CONTROL/STATUS。
+ * 不放 ZRNG2 的 CONTROL/STATUS。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -50,7 +50,7 @@ export namespace ZerOS {
       /* ------------------------------------------------------------------ */
 
       /**
-       * ZBAR1 ERROR，写 1 清对应位。
+       * ZBAR2 ERROR，写 1 清对应位。
        * bit0 未实现寄存器，bit1 总线 fault，bit2 DMA。TRNG 没有 DMA，bit2 保持 0。
        */
       export const BarErrorBit = {

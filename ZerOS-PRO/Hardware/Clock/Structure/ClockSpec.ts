@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Clock.ClockSpec
- * @description 从 MachineSpec 读出 ZCLK1 的时间源、Hz 和确定性 seed
+ * @description 从 MachineSpec 读出 ZCLK2 的时间源、Hz 和确定性 seed
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 只核对 `MachineSpec.v2.draft.json` 的 `clock` 段，或自检递进来的同一形状。
+ * 只核对 `MachineSpec.json` 的 `clock` 段，或自检递进来的同一形状。
  * 缺字段、多字段、时间源对不上、Hz 不是这只计数器的纳秒速率、seed 不是安全整数，都直接失败。
  * 不采样 HostClock，不把 seed 加进计数，也不把 Hz 换成调试用的 1 kHz。
  *
@@ -21,7 +21,7 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
-import draftSpec from "../../Machine/MachineSpec.v2.draft.json" with { type: "json" };
+import machineSpec from "../../Machine/MachineSpec.json" with { type: "json" };
 import { ZerOS as ConfigRoot } from "../Config/ClockConfig";
 
 export namespace ZerOS {
@@ -144,10 +144,10 @@ export namespace ZerOS {
        * 段本身不在，就按缺段失败，不退回写死的另一套数。
        */
       export function readPublishedClockSpec(): ClockSpec {
-        if (!Object.hasOwn(draftSpec, "clock")) {
+        if (!Object.hasOwn(machineSpec, "clock")) {
           fail("clock section is missing");
         }
-        return readClockSpec(draftSpec.clock);
+        return readClockSpec(machineSpec.clock);
       }
     }
   }

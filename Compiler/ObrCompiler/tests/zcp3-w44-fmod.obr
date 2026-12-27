@@ -1,0 +1,25 @@
+#VERSION 2
+
+deRfun main(): int {
+  double a = 5.0D % 3.0D;
+  if (a != 2.0D) return 1;
+  double b = -5.0D % 3.0D;
+  if (b != -2.0D) return 2;
+  double c = 5.0D % -3.0D;
+  if (c != 2.0D) return 3;
+  double d = 5.5D % 2.0D;
+  if (d != 1.5D) return 4;
+  double e = 8.0D % 4.0D;
+  if (e != 0.0D) return 5;
+  double f = 2.0D % 5.0D;
+  if (f != 2.0D) return 6;
+  float g = 5.0F % 3.0F;
+  if (g != 2.0F) return 7;
+  double h = 1000000.0D % 7.0D;
+  if (h != 1.0D) return 8;
+  double i = -8.5D % 2.0D;
+  if (i != -0.5D) return 9;
+  double z = 0.0D % 5.0D;
+  if (z != 0.0D) return 10;
+  return 0;
+}

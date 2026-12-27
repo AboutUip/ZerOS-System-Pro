@@ -67,7 +67,7 @@ struct NumberShift {
   bool active = false;
 };
 
-std::string replaceNumbers(const std::string& line, const std::map<int, int>& table,
+std::string replaceNumbers(const std::string& line, const std::map<int64_t, int64_t>& table,
                            const NumberShift& first, const NumberShift& second) {
   std::string out;
   std::size_t index = 0;
@@ -90,7 +90,7 @@ std::string replaceNumbers(const std::string& line, const std::map<int, int>& ta
       out += token;
       continue;
     }
-    const auto found = table.find(static_cast<int>(value));
+    const auto found = table.find(value);
     if (found != table.end()) {
       out += std::to_string(found->second);
       continue;
@@ -182,7 +182,7 @@ std::size_t dtorSweepObject(const std::vector<ObjectView>& views) {
 }
 
 template <typename FinalName>
-void emitEntry(std::ostringstream& text, std::vector<DebugSite>& sites, bool shared,
+void emitEntry(std::ostringstream& text, std::vector<DebugSite>& sites, bool shared, bool explicitReloc,
                const std::string& mainLabel, std::size_t mainObject, const std::string& dtorSweep,
                const std::vector<ObjectView>& views, FinalName finalName) {
   if (shared) return;
@@ -190,7 +190,7 @@ void emitEntry(std::ostringstream& text, std::vector<DebugSite>& sites, bool sha
     text << line << '\n';
     sites.push_back(site);
   };
-  emitText("place r0, " + std::to_string(kStack));
+  emitText(std::string(explicitReloc ? "place.addr r0, " : "place r0, ") + std::to_string(kStack));
   emitText("store.64 r0, " + std::to_string(kSp));
   /* 与 Generate 的启动前导一致：有析构记录才清影子链根；清扫入口恒写 0。 */
   if (!dtorSweep.empty()) {
@@ -300,13 +300,13 @@ int linkObjectProgram(const std::vector<ObjectData>& objects, const std::string&
   }
   if (shared && !mainLabel.empty()) fail("动态库不能有 main");
 
-  const int oldSp = kSp;
-  const int oldStack = kStack;
-  const int oldFrame = kFrame;
-  const int oldStatic = kStatic;
-  const int oldHeapPtr = kHeapPtr;
-  const int oldHeap = kHeap;
-  const int oldUi = kUi;
+  const int64_t oldSp = kSp;
+  const int64_t oldStack = kStack;
+  const int64_t oldFrame = kFrame;
+  const int64_t oldStatic = kStatic;
+  const int64_t oldHeapPtr = kHeapPtr;
+  const int64_t oldHeap = kHeap;
+  const int64_t oldUi = kUi;
   if (flat) {
     applyFlat();
   } else if (pie || shared) {
@@ -314,7 +314,7 @@ int linkObjectProgram(const std::vector<ObjectData>& objects, const std::string&
   } else {
     applySlot(slot);
   }
-  std::map<int, int> rebase;
+  std::map<int64_t, int64_t> rebase;
   if (oldSp != kSp) rebase[oldSp] = kSp;
   if (oldStack != kStack) rebase[oldStack] = kStack;
   if (oldFrame != kFrame) rebase[oldFrame] = kFrame;
@@ -332,7 +332,7 @@ int linkObjectProgram(const std::vector<ObjectData>& objects, const std::string&
   const std::string dtorSweep = sweepObject < views.size() ? finalName(sweepObject, "__dtor_sweep") : std::string();
   std::ostringstream text;
   std::vector<DebugSite> sites;
-  emitEntry(text, sites, shared, mainLabel, mainObject, dtorSweep, views, finalName);
+  emitEntry(text, sites, shared, pie || shared, mainLabel, mainObject, dtorSweep, views, finalName);
   auto emitText = [&](const std::string& line, const DebugSite& site = DebugSite{}) {
     text << line << '\n';
     sites.push_back(site);
@@ -404,7 +404,7 @@ int linkObjectProgram(const std::vector<ObjectData>& objects, const std::string&
   if (namedZap || writeZap) {
     std::ofstream zap(zapPath, std::ios::binary);
     if (!zap) fail("写不出 " + zapPath);
-    zap << text.str();
+    zap << publicZap(text.str());
   }
   writeProgramBinary(binaryPath, text.str(), unit, debug ? &sites : nullptr);
   return 0;

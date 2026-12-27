@@ -58,6 +58,13 @@ export namespace ZerOS {
          * 没有这一位、或位地址不在副本里时返回 undefined，调用方再按数据去读。
          */
         codeByte?(bit: number): number | undefined;
+        /** ??????????????????????????????? */
+        codeBuffer?: Uint8Array;
+        codeBaseBit?: number;
+        /** 代码内容代：同一缓冲被重装或改写时必须换值（缓存键的一部分）。 */
+        codeGeneration?: number | string;
+        /** 执行权限：false 时不进入预解码块缓存（缓存键的一部分）。 */
+        codeExecutable?: boolean;
         storeNumber?(bit: number, value: number): void;
         /**
          * MMIO 宽访问钩子。返回 null 表示这不是设备地址，走普通存储；
@@ -80,6 +87,13 @@ export namespace ZerOS {
         repeatOctets?(toBit: number, value: number, count: number): boolean;
         /** 数连续落在闭区间里的八位组。缺页抛 nativeMiss。返回命中的个数。 */
         spanOctets?(fromBit: number, count: number, low: number, high: number): number;
+        /** 比较两段等长八位组，按无符号字典序返回 -1 / 0 / 1。缺页抛 nativeMiss。 */
+        compareOctets?(leftBit: number, rightBit: number, count: number): number;
+        /**
+         * 单补码 16 位校验和累加器。返回折叠后的 0..65535；缺页抛 nativeMiss。
+         * null 表示口不接这条快路，调用方退回逐八位组读取。
+         */
+        checksum16Octets?(fromBit: number, count: number, seed: bigint): number | null;
       }
 
       export type NativeStop =

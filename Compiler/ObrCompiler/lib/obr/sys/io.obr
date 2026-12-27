@@ -9,9 +9,15 @@ import obr.sys.print;
 import obr.proc.proc;
 import obr.text.text;
 
-/* 行读状态整块的位数：5 个字的状态 + 4096 个八位组的缓存。 */
+/* 统一的数据搬运块与行缓存：直接读写由服务 78/79 承载，单次最多 4 MiB，
+   足够大的调用按块推进；行缓存和窗口数据区同为 262144 字节。 */
+const long IoChunkOctets = 4194304L;
+const long IoWindowOctets = 262144L;
+const long LineCacheOctets = 262144L;
+
+/* 行读状态整块的位数：5 个字的状态 + LineCacheOctets 个八位组的缓存。 */
 deRfun lineSize(): long {
-  return 512L + 4096L * 8L;
+  return 512L + LineCacheOctets * 8L;
 }
 
 /* 标准流换成非阻塞控制台。打不开就保持原描述符。每次调用都做：
@@ -41,6 +47,21 @@ deRfun consoleNonblock(long home): void {
 /* 把窗口字节区里已有的 count 个八位组写到 fd。 */
 @Fails deRfun writeWindow(long home, long fd, long offset, long count): long {
   long status = obr::proc::write(home, fd, offset, count);
+  if (status == 14L) {
+    return 0L;
+  }
+  if (status != 0L) {
+    throw fail.of(100L + status);
+  }
+  long wrote = obr::proc::slot(home, 320L);
+  if (wrote < 0L || wrote > count) {
+    throw fail.of(9);
+  }
+  return wrote;
+}
+
+@Fails deRfun writeDirect(long home, long fd, long offset, long address, long count): long {
+  long status = obr::proc::writeFrom(home, fd, offset, address, count);
   if (status == 14L) {
     return 0L;
   }
@@ -89,35 +110,101 @@ deRfun consoleNonblock(long home): void {
 }
 
 @Fails export deRfun obr::io::read(long home, long fd, long offset, span[byte] buf): long {
-  if (buf.count < 0L || buf.count > 262144L) {
+  if (buf.count < 0L) {
     throw fail.of(9);
   }
-  consoleNonblock(home);
-  long status = obr::proc::read(home, fd, offset, buf.count);
-  /* 14 是非阻塞「暂无」：+320 为 0，不睡，也不算 101..107 那种失败。 */
-  if (status == 14L) {
+  if (buf.count == 0L) {
     return 0L;
   }
-  if (status != 0L) {
-    throw fail.of(100L + status);
+  consoleNonblock(home);
+  long total = 0L;
+  if (buf.data >= 0L && buf.data % 8L == 0L) {
+    while (total < buf.count) {
+      long chunk = buf.count - total;
+      if (chunk > IoChunkOctets) {
+        chunk = IoChunkOctets;
+      }
+      long status = obr::proc::readInto(home, fd, offset + total, buf.data + total * 8L, chunk);
+      if (status == 14L) {
+        return total;
+      }
+      if (status != 0L) {
+        throw fail.of(100L + status);
+      }
+      long got = obr::proc::slot(home, 320L);
+      if (got < 0L || got > chunk) {
+        throw fail.of(9);
+      }
+      total = total + got;
+      if (got < chunk) {
+        return total;
+      }
+    }
+    return total;
   }
-  long got = obr::proc::slot(home, 320L);
-  if (got < 0L || got > buf.count) {
-    throw fail.of(9);
+  while (total < buf.count) {
+    long chunk = buf.count - total;
+    if (chunk > IoWindowOctets) {
+      chunk = IoWindowOctets;
+    }
+    long status = obr::proc::read(home, fd, offset + total, chunk);
+    if (status == 14L) {
+      return total;
+    }
+    if (status != 0L) {
+      throw fail.of(100L + status);
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got < 0L || got > chunk) {
+      throw fail.of(9);
+    }
+    if (got > 0L) {
+      obr::oct::copy(span[byte](obr::proc::bytes(home), got), buf.sub(total, got));
+    }
+    total = total + got;
+    if (got < chunk) {
+      return total;
+    }
   }
-  if (got > 0L) {
-    obr::oct::copy(span[byte](obr::proc::bytes(home), got), buf.sub(0L, got));
-  }
-  return got;
+  return total;
 }
 
 @Fails export deRfun obr::io::write(long home, long fd, long offset, span[byte] buf): long {
-  if (buf.count < 0L || buf.count > 262144L) {
+  if (buf.count < 0L) {
     throw fail.of(9);
   }
+  if (buf.count == 0L) {
+    return 0L;
+  }
   consoleNonblock(home);
-  obr::oct::copy(buf, span[byte](obr::proc::bytes(home), buf.count));
-  return writeWindow(home, fd, offset, buf.count);
+  long total = 0L;
+  if (buf.data >= 0L && buf.data % 8L == 0L) {
+    while (total < buf.count) {
+      long chunk = buf.count - total;
+      if (chunk > IoChunkOctets) {
+        chunk = IoChunkOctets;
+      }
+      long wrote = writeDirect(home, fd, offset + total, buf.data + total * 8L, chunk);
+      total = total + wrote;
+      if (wrote < chunk) {
+        return total;
+      }
+    }
+    return total;
+  }
+  while (total < buf.count) {
+    long chunk = buf.count - total;
+    if (chunk > IoWindowOctets) {
+      chunk = IoWindowOctets;
+    }
+    obr::oct::copy(buf.sub(total, chunk), span[byte](obr::proc::bytes(home), chunk));
+    long wrote = writeWindow(home, fd, offset + total, chunk);
+    total = total + wrote;
+    if (wrote < chunk) {
+      return total;
+    }
+  }
+  return total;
 }
 
 @Fails export deRfun obr::io::writeAll(long home, long fd, long offset, span[byte] buf): long {
@@ -126,11 +213,7 @@ deRfun consoleNonblock(long home): void {
   }
   long total = 0L;
   while (total < buf.count) {
-    long chunk = buf.count - total;
-    if (chunk > 262144L) {
-      chunk = 262144L;
-    }
-    long wrote = obr::io::write(home, fd, offset + total, buf.sub(total, chunk));
+    long wrote = obr::io::write(home, fd, offset + total, buf.sub(total, buf.count - total));
     if (wrote < 1L) {
       throw fail.of(9);
     }
@@ -141,14 +224,30 @@ deRfun consoleNonblock(long home): void {
 
 @Fails export deRfun obr::io::writeText(long home, long fd, long offset, string text): long {
   consoleNonblock(home);
-  long need = obr::text::span(text);
-  if (need < 0L || need > 262144L) {
-    throw fail.of(9);
+  long chars = (long)length(text);
+  long start = 0L;
+  long total = 0L;
+  while (start < chars) {
+    long take = chars - start;
+    if (take > 32768L) {
+      take = 32768L;
+    }
+    string part = text.sub(start, take);
+    long need = obr::text::span(part);
+    if (need < 0L || need > IoWindowOctets) {
+      throw fail.of(9);
+    }
+    if (obr::text::encode(obr::proc::bytes(home), need, part) != need) {
+      throw fail.of(9);
+    }
+    long wrote = writeWindow(home, fd, offset + total, need);
+    total = total + wrote;
+    if (wrote < need) {
+      return total;
+    }
+    start = start + take;
   }
-  if (obr::text::encode(obr::proc::bytes(home), need, text) != need) {
-    throw fail.of(9);
-  }
-  return writeWindow(home, fd, offset, need);
+  return total;
 }
 
 @Fails export deRfun obr::io::lineOpen(long home, long fd): long {
@@ -173,7 +272,7 @@ export deRfun obr::io::lineClose(long home, long state): void {
   if (line.count < 1L) {
     throw fail.of(9);
   }
-  var[span[byte]] store = span[byte](state + 512L, 4096L);
+  var[span[byte]] store = span[byte](state + 512L, LineCacheOctets);
   long outCount = 0L;
   while (1L) {
     long start = memory::load64(state + 128L);

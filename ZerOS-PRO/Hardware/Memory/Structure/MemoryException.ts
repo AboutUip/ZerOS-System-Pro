@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 单独定义 ZMP1 §4.11 MemoryException 四属性结构、概述长度常量，
+ * 单独定义 ZMP2 §4.11 MemoryException 四属性结构、概述长度常量，
  * 以及校验构造工厂 createMemoryException。不包含单元/总控类。
  *
  * ---------------------------------------------------------------------------
@@ -31,7 +31,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 异常概述最大长度语义常量（ZMP1 §4.11.4）：码点长度必须严格小于本值。
+       * 异常概述最大长度语义常量（ZMP2 §4.11.4）：码点长度必须严格小于本值。
        * 非配置面必选字段；实现侧用于校验。
        */
       export const ExceptionSummaryMaxLength = 256;
@@ -41,7 +41,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 内存异常对象（ZMP1 §4.11）：四属性名称逐字固定、大小写敏感。
+       * 内存异常对象（ZMP2 §4.11）：四属性名称逐字固定、大小写敏感。
        *
        * 主机侧互操作只保证识别下列四属性；可以附加实现私有属性，但不得替代规范名。
        */
@@ -73,7 +73,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 计算字符串 Unicode 码点长度（ZMP1 概述计量方式）。
+       * 计算字符串 Unicode 码点长度（ZMP2 概述计量方式）。
        * 使用 for...of，避免对 string 使用扩展运算触发误用告警。
        */
       function exceptionSummaryCodePointLength(summary: string): number {
@@ -106,7 +106,7 @@ export namespace ZerOS {
           params.ExceptionCategory;
 
         const summary: string = params.ExceptionSummary;
-        // 检查：概述码点长度严格小于 256（ZMP1 §4.11.4）
+        // 检查：概述码点长度严格小于 256（ZMP2 §4.11.4）
         if (
           typeof summary !== "string" ||
           exceptionSummaryCodePointLength(summary) >= ExceptionSummaryMaxLength

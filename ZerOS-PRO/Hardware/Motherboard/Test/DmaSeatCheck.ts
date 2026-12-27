@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Motherboard.DmaSeatCheck
- * @description ZDMA1 座位与一次寄存器读
+ * @description ZDMA2 座位与一次寄存器读
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 核对座位基址、长度和协议原文 ZDMA1，并确认一次 32 位读打到设备，而不是内存颗粒。
+ * 核对座位基址、长度和协议原文 ZDMA2，并确认一次 32 位读打到设备，而不是内存颗粒。
  * 同时核对原生页填充把这一窗挖掉，避免寄存器读留成 0。
  * 不登记 IRQ，不编译驱动，不占用预览端口，也不把驱动阶段记成已经做完。
  * 失败句子是英文 ASCII。
@@ -82,7 +82,7 @@ export namespace ZerOS {
         readonly clearOfTrng: true;
         readonly clearOfClock: true;
         readonly clearOfIommu: true;
-        /** 合同没有线号，座位没有向 ZIRQ1 登记。 */
+        /** 合同没有线号，座位没有向 ZIRQ2 登记。 */
         readonly irqWired: false;
         readonly complete: false;
       }
@@ -233,7 +233,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 坐上 ZDMA1，读 MAGIC。
+       * 坐上 ZDMA2，读 MAGIC。
        * 坐上之前同一次访问不命中，那条路径才会进内存颗粒。
        */
       export async function runDmaSeatCheck(): Promise<DmaSeatReport> {
@@ -246,8 +246,8 @@ export namespace ZerOS {
         if (!info.seated || info.baseBytes !== BarBaseBytes || info.barBytes !== BarSizeBytes) {
           fail("DMA seat does not match the published BAR");
         }
-        if (info.protocol !== "ZDMA1") {
-          fail("DMA protocol text is not ZDMA1");
+        if (info.protocol !== "ZDMA2") {
+          fail("DMA protocol text is not ZDMA2");
         }
         checkSeparation();
         checkPageExcluded();

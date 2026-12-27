@@ -12,8 +12,16 @@ deRfun auditSlots(): array[long] {
 
 deRfun auditState(long mode, long value): long {
   static var[long] count = 0L;
+  static var[long] overwritten = 0L;
   if (mode == 1L) {
     count = value;
+  } else if (mode == 2L) {
+    return overwritten;
+  } else if (mode == 3L) {
+    overwritten = value;
+  } else if (mode == 4L) {
+    overwritten = overwritten + value;
+    return overwritten;
   }
   return count;
 }
@@ -22,9 +30,17 @@ deRfun auditCount(): long {
   return auditState(0L, 0L);
 }
 
+/* 被覆盖掉的旧审计记录数；环形槽写满后每次追加都加一，syslog 会显示。 */
+deRfun auditOverwritten(): long {
+  return auditState(2L, 0L);
+}
+
 deRfun auditAppend(long pid, long kind, long arg0, long arg1, long result): long {
   array[long] table = auditSlots();
   long count = auditCount();
+  if (count >= 256L) {
+    auditState(4L, 1L);
+  }
   long base = (count % 256L) * 6L;
   table[base] = count;
   table[base + 1L] = pid;
@@ -60,6 +76,7 @@ deRfun auditInit(): long {
     index = index + 1L;
   }
   auditState(1L, 0L);
+  auditState(3L, 0L);
   if (auditAppend(1L, 9L, 10L, 11L, 12L) != 0L) {
     return -1L;
   }
@@ -73,5 +90,17 @@ deRfun auditInit(): long {
     return -4L;
   }
   auditState(1L, 0L);
+  auditState(3L, 0L);
+  /* 环形写满后的覆盖必须被显式计数，不能静默。先走 258 次验证 2 次覆盖，再还原空环。 */
+  long probe = 0L;
+  while (probe < 258L) {
+    auditAppend(1L, 9L, 10L, 11L, 12L);
+    probe = probe + 1L;
+  }
+  if (auditCount() != 258L || auditOverwritten() != 2L) {
+    return -5L;
+  }
+  auditState(1L, 0L);
+  auditState(3L, 0L);
   return 0L;
 }

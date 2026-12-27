@@ -1,0 +1,2922 @@
+{
+  "schema": "zeros.zap-rewrite.i2-appendix-map/1",
+  "sourcePlanSection": "七、普查追踪单 · 交付后逐条销项",
+  "expectedCount": 86,
+  "items": [
+    {
+      "id": "L01",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "cp pour/copyDirectFast 删除 4 KiB 正文切块，改 1 MiB readInto/writeFrom（服务 78/79）并保留短读短写续传",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cp.obr",
+          "contains": "deRfun pour"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cp.obr",
+          "contains": "readInto"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cp.obr",
+          "contains": "copyDirectFast"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cp.obr",
+          "contains": "1048576L"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/command-stream-block.test.mjs",
+        "node Toolchain/command-inventory.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.log",
+        "dev/Debug/e2-perf/final-summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L02",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXII",
+      "handling": "Compiler/ObrCompiler/lib/obr/proc/proc.obr/.mr 新增统一 obr::proc::ioOctets()=262144L",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+          "contains": "ioOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cp.obr",
+          "contains": "obr::proc::ioOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cp.obr",
+          "contains": "readInto"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/command-stream-block.test.mjs",
+        "node Toolchain/command-inventory.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-l02-audit/run-command-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l02-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l02-audit/audit.log",
+        "dev/Debug/ZAP-Rewrite/20261218-l02-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L03",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLIX",
+      "handling": "cat/head 服务 7/8 数据块从 64 KiB 提升并统一到 262144 B（dd/wc/awk 原本即 262144），head 行/字节路径与 side 缓冲改为 262144 B（alloc 262144*8 bits），不再有 64x/4x 块长差",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cat.obr",
+          "contains": "readInto"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/head.obr",
+          "contains": "262144"
+        },
+        {
+          "path": "Toolchain/command-block-size.test.mjs",
+          "contains": "262144"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/command-block-size.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l03-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l03-audit/command-block-size.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L04",
+      "owner": "D2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXIX",
+      "handling": "guestsvc.obr 的 guestRead/guestWrite 改为委托 guestReadInto/guestWriteFrom，缓冲位地址取自 home+384、要求 8 位对齐并经 procUserAccessOk 校验完整用户范围",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/guestsvc.obr",
+          "contains": "guestReadInto"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/guestsvc.obr",
+          "contains": "procUserAccessOk"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+          "contains": "384L"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/fs/file.obr",
+          "contains": "readInto"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/stream-service-limits.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l04-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l04-audit/audit.log",
+        "dev/Debug/ZAP-Rewrite/20261218-l04-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L05",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "write64 请求头 16B 含 u64 offset，正文经 CARRY 搬运（最长约 1 MiB/次，不再 16 KiB 或 65535 槽窗）",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/sys/nas.obr",
+          "contains": "write64"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "NasVerbWrite64"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-frame.mjs",
+          "contains": "writeBigUInt64LE"
+        }
+      ],
+      "reproduction": [
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs",
+        "node Toolchain/zxd2-transport.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L06",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXIV",
+      "handling": "NasRuntime.ts 在 CARRY/OFFER read 公共底层加入按句柄自动读合并：ReadAheadOctets=NasConfig.TransferFloor（262144）、ReadAheadAlign=4096，小读按 4 KiB 对齐一次取回窗口并缓存，同句柄顺序小读直接命中，EOF 短读正确截断",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "ReadAheadOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "ReadCacheWindows"
+        },
+        {
+          "path": "Toolchain/nas-read-coalesce.test.mjs",
+          "contains": "ReadCache"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/nas-read-coalesce.test.mjs",
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l06-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l06-audit/audit.log",
+        "dev/Debug/ZAP-Rewrite/20261218-l55-l56-l70-l06-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L07",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "ZNP2 OFFER/CARRY 使用 dataBytes/raw 二进制向量",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-frame.mjs",
+          "contains": "dataBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/serve.mjs",
+          "contains": "1003"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": ".zeros-meta.json"
+        }
+      ],
+      "reproduction": [
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasFrame.test.mjs",
+        "node Toolchain/zxd2-transport.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-e1-pipeline/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L08",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLIV",
+      "handling": "ExpansionPort 删除整口 busy/单笔互斥，Exchange/Drain/Carry/Offer/Queue 可并发",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts",
+          "contains": "Exchange"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "postOffer"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/zxd2-transport.test.mjs",
+        "node Toolchain/b2-bus-fault.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/audit.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L09",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "nas-fs.mjs 全异步 node:fs/promises + FileHandle，每 store FIFO 串行",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": "import { promises as fs }"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": "sharedPathQueues"
+        }
+      ],
+      "reproduction": [
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasFsSemantics.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-e1-fd-ofd/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L10",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "NAS 每 store 句柄上限 4096，NasConfig.HandleMax、nas-frame.mjs NasHandleMax 与 nas-fs.mjs 一致执行",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Config/NasConfig.ts",
+          "contains": "HandleMax"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-frame.mjs",
+          "contains": "NasHandleMax"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": "HandleMax = 4096"
+        }
+      ],
+      "reproduction": [
+        "node ZerOS-PRO/Hardware/Nas/Server/check.mjs",
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasFrame.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/nas-server-check.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L11",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "ZNP2 stat64 返回 u64 size+i64 mtimeNs",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/sys/nas.obr",
+          "contains": "statMeta64At"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "listCall"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-frame.mjs",
+          "contains": "readBigUInt64LE"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": "FileBytesMax"
+        }
+      ],
+      "reproduction": [
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs",
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasDirectoryCursor.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-e1-list64/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L12",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLIV",
+      "handling": "早期 CPU/扩展/NAS 规范文档 等 9 份旧规范文档退出活动集合并列入 protocols.json tombstones",
+      "sourceAnchors": [
+        {
+          "path": "Documents/Protocol/protocols.json",
+          "contains": "tombstones"
+        },
+        {
+          "path": "Documents/Protocol/PhysicalHardware/Expansion/Wire.md",
+          "contains": "96"
+        },
+        {
+          "path": "Toolchain/protocol-check.mjs",
+          "contains": "protocol-check"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/protocol-check.mjs --phase=all",
+        "node Toolchain/zxd2-transport.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/protocol-check.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L13",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLIV",
+      "handling": "ZCP3/Blocks 改用可标定 blockBytes 并删除 4 KiB fill 固定表述",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "nativeFill"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts",
+          "contains": "this port cannot fill"
+        },
+        {
+          "path": "Documents/Protocol/PhysicalHardware/Cpu/Blocks.md",
+          "contains": "blockBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "postOffer"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/protocol-check.mjs --phase=all",
+        "node Toolchain/b2-bus-fault.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/protocol-check.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L14",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLIV",
+      "handling": "ServiceTimeoutMs=3000 只作为帧/连接等待的 setTimeout 上限，收到回复 clearTimeout 立即 resolve，nasTimeoutForBytes/大帧预算按字节扩展，无每笔 sleep",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Config/NasConfig.ts",
+          "contains": "ServiceTimeoutMs"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "nasTimeoutForBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "clearTimeout"
+        }
+      ],
+      "reproduction": [
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs",
+        "node Toolchain/b2-bus-fault.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-b2-audit/nas-test.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L15",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "通用块指令（move/repeat/span/scan/scanv/compare/fill/write 等）存在于编译器 intrinsic 与 ZCP3 编码，NativeRun 预解码为批量 fast block op",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/src/intrinsic/Intrinsic.cpp",
+          "contains": "move"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeRun.ts",
+          "contains": "FastBlock"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/native-block.test.mjs",
+        "node Toolchain/native-fast.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c2-block/c2-datapath-e2e.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L16",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "NativeMove.copyContiguous 对已装入 64 KiB 页按方向用 Uint8Array.set/subarray 批量复制，重叠保 memmove 语义，无整段临时副本/两次逐字节循环",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeMove.ts",
+          "contains": "copyContiguous"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts",
+          "contains": "copyContiguous"
+        },
+        {
+          "path": "Toolchain/native-move.test.mjs",
+          "contains": "copyContiguous"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/native-move.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c2-block/c2-datapath-e2e.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L17",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "NativeMove.BulkRanges 以有序区间二分插入并原地合并/删除，NativeCore 按范围登记脏区",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeMove.ts",
+          "contains": "BulkRanges"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts",
+          "contains": "BulkRanges"
+        },
+        {
+          "path": "Toolchain/native-move.test.mjs",
+          "contains": "dirty"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/native-move.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c2-block/c2-datapath-e2e.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L18",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLI",
+      "handling": "删除 CoreDispatch moveFlight/prepareMove/commitMoveBytes/firstMissingMove/postMoveLoad/finishMoveFlight/moveBitsFit/moveRangeSpecial/moveBoundFault 本地 move 路径，move 指令交宿主 CpuRuntime.programMove span 路径",
+      "sourceAnchors": [
+        {
+          "path": "Toolchain/core-move.test.mjs",
+          "contains": "programMove"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "async function programMove("
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/core-move.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l18-l19-fix/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l18-l19-fix/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L19",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLI",
+      "handling": "programMove 删除 <=16 MiB 整段 readSpan 分支，始终按 memmove 方向以 MoveChunkOctets=1 MiB 分块读写（正向/重叠反向均 Math.min(MoveChunkOctets,...)），0/负值/对齐/越界语义保持",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "MoveChunkOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "programMove"
+        },
+        {
+          "path": "Toolchain/core-move.test.mjs",
+          "contains": "MoveChunkOctets"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/core-move.test.mjs",
+        "node Toolchain/move-bytes.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l18-l19-fix/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L20",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "NativeCore.repeatOctets/applyRepeat 用 page.fill 整页填充，spread 用页级批量",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts",
+          "contains": "repeatOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts",
+          "contains": "spreadCells"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeRun.ts",
+          "contains": "repeat"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/native-block.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c2-block/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L21",
+      "owner": "C1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVI",
+      "handling": "NativeEscape.nativeEscapeArity 补齐 Prod(64)/Mac(65)/Wxor(66) 寄存器数 5/5/4",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/src/image/Write.cpp",
+          "contains": "trap.return"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Enum/NativeEscape.ts",
+          "contains": "nativeEscapeArity"
+        },
+        {
+          "path": "Toolchain/c1-consumer-parity.test.mjs",
+          "contains": "trap.return"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/c1-consumer-parity.test.mjs",
+        "node Toolchain/program-binary-coverage.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/audit.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L22",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "wc 多指标/-m 每块一次 memory::scanv，单指标走对应 scan mode",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/wc.obr",
+          "contains": "memory::scanv"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/head.obr",
+          "contains": "memory::scan("
+        },
+        {
+          "path": "Toolchain/scanv.test.mjs",
+          "contains": "scanv"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/scanv.test.mjs",
+        "node Toolchain/native-scanv.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/scanv.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L23",
+      "owner": "D2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "copyChecked 先整段 vmSpanUnmapped 检查用户映射，再调用 copyMove→memory::moveBytes",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Mm/vm.obr",
+          "contains": "copyChecked"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Mm/vm.obr",
+          "contains": "memory::moveBytes"
+        },
+        {
+          "path": "Toolchain/move-bytes.test.mjs",
+          "contains": "moveBytes"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/move-bytes.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-b1-item1-closure/move-bytes.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L24",
+      "owner": "B1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "LinearMap.bringInRanges 合并同映射/同代连续缺页，CpuSeat.demandBytes 一次 Carry 搬运整段",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Map/LinearMap.ts",
+          "contains": "bringInRanges"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Seat/CpuSeat.ts",
+          "contains": "demandBytes"
+        },
+        {
+          "path": "Toolchain/linear-map.test.mjs",
+          "contains": "bringInRanges"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/linear-map.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/linear-map.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L25",
+      "owner": "B1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "MapLengthMax 与机器 mapReserveOctets 同为 256 MiB，MapArena 256 MiB",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Config/MapConfig.ts",
+          "contains": "MapLengthMax = 268435456"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
+          "contains": "\"mapReserveOctets\": 268435456"
+        },
+        {
+          "path": "Toolchain/linear-map.test.mjs",
+          "contains": "268435456"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/linear-map.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/linear-map.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L26",
+      "owner": "B1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "主板/内存线程搬运区按需从 256 KiB 起倍增，单次上限默认 16 MiB 可至 256 MiB",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Host/Mailbox.ts",
+          "contains": "SpanCeilBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Host/SpanBudget.ts",
+          "contains": "spanTake"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Memory/Host/ChannelServer.ts",
+          "contains": "planSpanMove"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Host/MemoryLink.ts",
+          "contains": "ensureSpan"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/span-move.test.mjs",
+        "node Toolchain/memory-channel.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/span-move.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L27",
+      "owner": "B1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVIII",
+      "handling": "StorageTick 的 200 ms 是单拍真实搬运工作上限（deadline=now+TickWorkMs）而非等待：空队列立即返回不推进时钟，提前完成立即续下一份，未到上限不补齐，源码无 setTimeout/await/sleep",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Memory/Host/StorageTick.ts",
+          "contains": "TickWorkMs"
+        },
+        {
+          "path": "Toolchain/storage-tick.test.mjs",
+          "contains": "TickWorkMs"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/storage-tick.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l27-l83-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l27-l83-audit/storage-tick.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L28",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "MemoryClock/GpuClock/CpuRuntime 的 spend 只推进频率账并返回已解决 Promise，不再用 setTimeout/等待到 Hz 到期",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Memory/Host/MemoryClock.ts",
+          "contains": "spendBulk"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Gpu/Bootstrap/GpuClock.ts",
+          "contains": "spend"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "nativePaceBudget"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/cpu-irq.test.mjs",
+        "node Toolchain/memory-capacity.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/memory-channel.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L29",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLV",
+      "handling": "NativeCore 保持 sliceMs=1 与 sliceCheck=64 的 1ms 墙钟切片/周期检查，CpuRuntime.nativePaceBudget 删除监督核 2500 条固定上限并保留显式 sliceQuota",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "nativePaceBudget"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts",
+          "contains": "sliceMs"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts",
+          "contains": "yieldTurn"
+        },
+        {
+          "path": "Toolchain/c2-scheduler.test.mjs",
+          "contains": "2500"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/c2-scheduler.test.mjs",
+        "node Toolchain/native-fast.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l29-l30-fix/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l29-l30-fix/c2-scheduler.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L30",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLV",
+      "handling": "CpuRuntime.runSequence 删除 1024/2048/4096 条件 room 与 bootShare，CoreDispatch.runBurst 删除 stretchSlice 补丁，统一所有解释突发为 1ms hostSliceMs + 每 128 条读共享抢占字/检查时间，直循环分段最多 128 条，显式 sliceQuota 语义保留",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "runSequence"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts",
+          "contains": "runBurst"
+        },
+        {
+          "path": "Toolchain/c2-scheduler.test.mjs",
+          "contains": "128"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/c2-scheduler.test.mjs",
+        "node Toolchain/native-block.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l29-l30-fix/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l29-l30-fix/c2-scheduler.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L31",
+      "owner": "B1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "MachineSpec/machine.mr 改为 37 位位地址（16 GiB 线）覆盖 8 GiB RAM",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
+          "contains": "\"addressBits\": 37"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Mm/machine.mr",
+          "contains": "MachineAddressBits = 37L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Mm/machine.mr",
+          "contains": "MachineRamBytes = 8589934592L"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/memory-channel.test.mjs",
+        "node Toolchain/byte-memory.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/memory-channel.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L32",
+      "owner": "A1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVIII",
+      "handling": "ZCP3 Config 的 cores/contexts 改为 u64 可标定能力，旧 早期 CPU 规范 256 核/256 上下文文档删除",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
+          "contains": "\"coreCount\": 16"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Clock/Config/ClockConfig.ts",
+          "contains": "CoreCount = MachineLayoutRoot"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuIrq.ts",
+          "contains": "64"
+        },
+        {
+          "path": "Toolchain/capacity-profile.test.mjs",
+          "contains": "capacity-profile"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/capacity-profile.test.mjs",
+        "node Toolchain/core-topology.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l32-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l32-audit/capacity-profile.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L33",
+      "owner": "D2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "spawn.obr 缺省从 core 4 扫描到 MachineCoreCount-1（16 核为 12 个候选），显式核仅校验 4..MachineCoreCount-1 与空闲",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/spawn.obr",
+          "contains": "MachineCoreCount"
+        },
+        {
+          "path": "Toolchain/core-topology.test.mjs",
+          "contains": "MachineCoreCount"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/core-topology.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/d2-fair/fair.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L34",
+      "owner": "D2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXI",
+      "handling": "Kernel/Sys/dispatch.obr 新增 DispatchBatchMax=16 与 DispatchBatchMetrics（rounds/services/batched/maxBatch/limitHits），dispatchNoteBatch/dispatchResetStats/dispatchStat 统计并在 benchGate(12..17/19) 暴露",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Sys/dispatch.obr",
+          "contains": "DispatchBatchMax"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Sys/dispatch.obr",
+          "contains": "dispatchNoteBatch"
+        },
+        {
+          "path": "Toolchain/dispatch-batch.test.mjs",
+          "contains": "DispatchBatchMax"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/dispatch-batch.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l34-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l34-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L35",
+      "owner": "D2",
+      "status": "closed",
+      "planDate": "2026-12-19",
+      "planPhase": "LXXIX",
+      "handling": "proc.obr 删除固定 ProcEntry/ThreadEntry 数组与 pid<=MachineProcLimit/tid<=MachineThreadLimit 界限，初始 64/128 槽起步，procSlotsFor/threadSlotsFor 按需倍增并保留引用，新增 procCapacity()，primary/counts 与 procAlloc/procSpawn/threadCreate 动态扩容，procFork 重新取表",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Proc/proc.obr",
+          "contains": "procSlotsFor"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Sched/cpu.obr",
+          "contains": "cpuGrowQueue"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Sched/swaitq.obr",
+          "contains": "swqSlotsFor"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/fd.obr",
+          "contains": "fdTableCapacity"
+        },
+        {
+          "path": "Toolchain/l35-dynamic-capacity.test.mjs",
+          "contains": "l35"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l35-dynamic-capacity.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-l35-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l35-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l35-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L36",
+      "owner": "B1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "guestAlloc 改空闲链 first-fit 切分/合并/防越界 free，单次上限放宽至 268435456 位（32 MiB），home 由 query 动态获得",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/guestsvc.obr",
+          "contains": "deRfun guestAlloc"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/guestsvc.obr",
+          "contains": "268435456L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/guestsvc.obr",
+          "contains": "guestFree"
+        }
+      ],
+      "reproduction": [
+        "node dev/Debug/headless-boot/command-probe.mjs --command /bin/allocprobe"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-b1-guestalloc/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261218-b1-item3/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L37",
+      "owner": "D1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXIV",
+      "handling": "删除 CpuRuntime 全机单任务 let compatOwner: number | null，新增 ZerOS-PRO/Hardware/Cpu/Structure/CompatOwners.ts（CompatOwners：has/add/remove/count/list/clear，add 幂等，remove 返回是否最后一个所有者）",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Structure/CompatOwners.ts",
+          "contains": "class CompatOwners"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "compatOwners"
+        },
+        {
+          "path": "Toolchain/compat-shared-tail.test.mjs",
+          "contains": "CompatOwners"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/compat-shared-tail.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l37-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l37-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L38",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LIX",
+      "handling": "getconf.obr 删除 ARG_MAX/LINE_MAX/NAME_MAX/OPEN_MAX/PATH_MAX 硬编码，改调 obr::sys::sysconf(selector) 并支持 CLK_TCK/PAGESIZE/PAGE_SIZE/_NPROCESSORS_ONLN/NPROCESSORS_ONLN",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/getconf.obr",
+          "contains": "sysconf"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Sys/syscall.obr",
+          "contains": "Sysconf"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/fd.obr",
+          "contains": "fdCapacity"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Proc/proc.obr",
+          "contains": "procLimitRead"
+        },
+        {
+          "path": "Toolchain/sysconf-capacity.test.mjs",
+          "contains": "sysconf"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/sysconf-capacity.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l38-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l38-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L39",
+      "owner": "C2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "删除 0x7D/0x7E/0x7F 与 smpbench 专用快路/共享环，仅保留通用 ABI Null/GetPid/GetPpid/GetTid/Sigpending 快路径",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "nativePaceBudget"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts",
+          "contains": "runBurst"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts",
+          "contains": "fast"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/core-move.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-c2-block/c2-datapath-e2e.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c2-block/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L40",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXV",
+      "handling": "统一路径口径 **8192 字节** / 分量 **512 字节**",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Config/NasConfig.ts",
+          "contains": "PathMax"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": "PathMax = 8192"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs.mr",
+          "contains": "VfsPathMax = 8192L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+          "contains": "VfsNameMax"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/sh.obr",
+          "contains": "8192L"
+        },
+        {
+          "path": "Toolchain/path-limit-consistency.test.mjs",
+          "contains": "8192"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/path-limit-consistency.test.mjs",
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l40-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l40-l72-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L41",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "ZNP2 list64: 22B 请求头(u64 snapshot/cursor@10,u32 limit@18)+counted path",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/GuestDir.obr",
+          "contains": "listAt"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/sys/nas.obr",
+          "contains": "listAt"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs",
+          "contains": "batchRecords64"
+        },
+        {
+          "path": "Toolchain/nas-guest-list.test.mjs",
+          "contains": "list"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/nas-guest-list.test.mjs",
+        "node --test ZerOS-PRO/Hardware/Nas/Test/NasDirectoryHundredK.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-e1-list64/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L42",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LIII",
+      "handling": "ls.obr 删除固定 LsMaxEntries=65536、LsNamePools=32、dirN>=64、fileN>=1024、512 KiB 操作数池与固定 2 MiB -R 子目录池",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/ls.obr",
+          "contains": "mapBlock"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/ls.obr",
+          "contains": "mapBlockAlloc"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/tree.obr",
+          "contains": "obr::dir::names"
+        },
+        {
+          "path": "Toolchain/command-entry-limits.test.mjs",
+          "contains": "ls"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/command-entry-limits.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l42-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-final-verification/SHA256SUMS"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L43",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LV",
+      "handling": "NodeEnt 增加 system 与字符串 baseName，删除固定 512 槽 new array[NodeEnt](512)/vfsCapacity=512/vfsScanEnd 512 上限及固定 vfsNameBits 每节点 64B 地址区",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+          "contains": "VfsInitialSlots = 320L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+          "contains": "vfsSlotsFor"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+          "contains": "baseName"
+        },
+        {
+          "path": "Toolchain/vfs-node-capacity.test.mjs",
+          "contains": "VfsInitialSlots"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/vfs-node-capacity.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l43-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-final-verification/SHA256SUMS"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L44",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "Node.obr vfsPoolCapOctets=4194304（4 MiB），vfsWriteUser 调 vfsEnsureCapacity 以 4 KiB 起点倍增并搬移既有正文，超限返回 -28",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+          "contains": "return 4194304L;"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+          "contains": "vfsEnsureCapacity"
+        },
+        {
+          "path": "Toolchain/machine-layout.test.mjs",
+          "contains": "vfsPoolCapOctets"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/machine-layout.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L45",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LIV",
+      "handling": "fd.obr 删除每进程 FD 固定 256 槽与全局 OFD 固定 8192/打包位",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/fd.obr",
+          "contains": "FdInitialSlots = 64L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/fd.obr",
+          "contains": "OfdInitialSlots = 64L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/fd.obr",
+          "contains": "fdCapacityCheck"
+        },
+        {
+          "path": "Toolchain/fd-ofd-capacity.test.mjs",
+          "contains": "FdInitialSlots"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/fd-ofd-capacity.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l45-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-final-verification/SHA256SUMS"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L46",
+      "owner": "E1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LVI",
+      "handling": "pipe.mr 删除固定 PipeOctets=65536L，新增 PipeInitialSlots=8L/PipeInitialOctets=8192L 与 pipeCapacity/pipeSlotCapacity/pipeAtomicBytes",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/pipe.mr",
+          "contains": "PipeInitialSlots = 8L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/pipe.mr",
+          "contains": "PipeInitialOctets = 8192L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/pipe.obr",
+          "contains": "pipeCapacity"
+        },
+        {
+          "path": "Toolchain/pipe-capacity.test.mjs",
+          "contains": "PipeInitialSlots"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/pipe-capacity.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l46-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l46-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L47",
+      "owner": "G2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "pty 槽表/输入/行/输出缓冲按需倍增，初始 8/64/64/128",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/ptty.obr",
+          "contains": "PtyInitialSlots = 8L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/ptty.obr",
+          "contains": "pttySlots"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/ptty.obr",
+          "contains": "pttyGrowIn"
+        },
+        {
+          "path": "Toolchain/machine-layout.test.mjs",
+          "contains": "pttySlots"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-b1-item2-closure/kernel-verify.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L48",
+      "owner": "G2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LVII",
+      "handling": "console.mr 删除固定 ConsoleCapacity/ConStride，新增 consoleCapacity/consoleReserve/consoleOutCapacity",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/console.mr",
+          "contains": "consoleCapacity"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/console.obr",
+          "contains": "ConsoleInitialSlots = 8L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/console.obr",
+          "contains": "consoleAdaptSize"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/conscroll.obr",
+          "contains": "conScrollBindLayout"
+        },
+        {
+          "path": "Toolchain/console-capacity.test.mjs",
+          "contains": "consoleCapacity"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/console-capacity.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l48-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l48-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L49",
+      "owner": "G2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "键盘前后队列改 InputRingPage/InputWirePublisher 事件批（键盘 512 槽/3584 B 区），固件 5 槽环退役",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Host/Inbox.ts",
+          "contains": "InboxCapacity = 3584"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Host/PublishKeyboard.ts",
+          "contains": "PublishKeyboardWire"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Init/handoff.mr",
+          "contains": "FirmwareStage"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/input-host-bridge.test.mjs",
+        "node Toolchain/input-wire-host.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261217-g2-wire/input-fault-e2e.log"
+      ],
+      "findings": [
+        "Historical 20261217-g2-wire/input-fault-e2e.log is UTF-16LE with BOM (FF FE) and NUL bytes, not UTF-8 no-NUL text evidence; it is supplementary pre-audit evidence. The L49 audit manifest 20261218-l-audit/audit.json and its checks are UTF-8 clean and closed."
+      ]
+    },
+    {
+      "id": "L50",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LVIII",
+      "handling": "opens.mr 改 opensFill(long home, long caller) 分页协议：输入游标 +192、页容量 +256，输出本页字节数 +128、下一页游标 +320",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/opens.mr",
+          "contains": "opensFill"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/opens.obr",
+          "contains": "OpensCursorStride = 4294967296L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Fs/opens.obr",
+          "contains": "opensFill"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+          "contains": "lsofPage"
+        },
+        {
+          "path": "Toolchain/opens-paging.test.mjs",
+          "contains": "opensFill"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/opens-paging.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l50-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l50-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L51",
+      "owner": "F1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "K/Drv/nic.obr 动态队列（默认深度256、帧上限1 MiB、batch 16 MiB），ZNC2 wire/Rust 支持队列5/6/7与批量",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Nic/Config/NicConfig.ts",
+          "contains": "FrameMax: 1048576"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nic/Config/NicConfig.ts",
+          "contains": "QueueDepth: 256"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Drv/nic.obr",
+          "contains": "nicRingSetMax"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/nic-znc2-e2e.test.mjs",
+        "node Toolchain/nic-wire.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-f1-multiqueue/f1-multiqueue-e2e.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L52",
+      "owner": "F1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "移除固定 8TX/8RX 64 KiB 描述符限制，K/Drv/nic.obr 按需建队列/描述符环，深度默认256可配到65536，帧上限1 MiB",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Drv/nic.obr",
+          "contains": "nicRxQueue"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nic/Server/src/wire.rs",
+          "contains": "queue"
+        },
+        {
+          "path": "Toolchain/nic-wire.test.mjs",
+          "contains": "queue"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/nic-wire.test.mjs",
+        "node Toolchain/nic-znc2-e2e.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-f1-multiqueue/f1-multiqueue-e2e.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L53",
+      "owner": "F2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "TCP 滑动窗口按 MSS/对端协商，批确认、快速重传、RTO、延迟 ACK、拥塞控制",
+      "sourceAnchors": [
+        {
+          "path": "Driver/Nic/tcp.obr",
+          "contains": "TcpDefaultWindow"
+        },
+        {
+          "path": "Driver/Nic/tcp.obr",
+          "contains": "tcpDelta"
+        },
+        {
+          "path": "Toolchain/tcp-model.test.mjs",
+          "contains": "tcp"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/tcp-model.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-f2-nontcp/tcp-window-e2e.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L54",
+      "owner": "F2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "空收统一 nic::recvWait 事件等待，预算贯通到绝对截止",
+      "sourceAnchors": [
+        {
+          "path": "Driver/Nic/tcp.obr",
+          "contains": "recvWait"
+        },
+        {
+          "path": "Driver/Nic/net.obr",
+          "contains": "recvWait"
+        },
+        {
+          "path": "Driver/Nic/dhcp.obr",
+          "contains": "timeout"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/tcp-model.test.mjs",
+        "node ZerOS-PRO/Hardware/Nic/Test/nontcp-fault-e2e.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-f2-nontcp/nontcp-fault-e2e.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L55",
+      "owner": "F2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXIV",
+      "handling": "net.mr 公布 UdpPayloadAt=2491648/UdpPayloadBytes=65535",
+      "sourceAnchors": [
+        {
+          "path": "Driver/Nic/net.mr",
+          "contains": "UdpPayloadAt"
+        },
+        {
+          "path": "Driver/Nic/tcp.obr",
+          "contains": "TcpRxFrame = 655360L"
+        },
+        {
+          "path": "Driver/Nic/dns.mr",
+          "contains": "PayloadMax"
+        },
+        {
+          "path": "Driver/Nic/http.mr",
+          "contains": "http"
+        },
+        {
+          "path": "Toolchain/network-payload-limits.test.mjs",
+          "contains": "UdpPayload"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/network-payload-limits.test.mjs",
+        "node ZerOS-PRO/Hardware/Nic/Test/nontcp-fault-e2e.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l55-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l55-l56-l70-l06-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L56",
+      "owner": "F2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXIV",
+      "handling": "tls.obr 按 RFC 8446 新增 TlsPlainLimit=16384、TlsBufferMax=33554432、TlsPendingMax=384，移除 HsAsmMax",
+      "sourceAnchors": [
+        {
+          "path": "Driver/Nic/tls.obr",
+          "contains": "TlsPlainLimit = 16384L"
+        },
+        {
+          "path": "Driver/Nic/https.obr",
+          "contains": "RawMax = 16384L"
+        },
+        {
+          "path": "Toolchain/tls-payload-limits.test.mjs",
+          "contains": "16384"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/tls-payload-limits.test.mjs",
+        "node ZerOS-PRO/Hardware/Nic/Test/nontcp-fault-e2e.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l56-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l55-l56-l70-l06-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L57",
+      "owner": "F2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XL",
+      "handling": "SSE/MCP 使用剩余绝对截止驱动接收/解析与流式交付，复用 HTTPS 流式响应",
+      "sourceAnchors": [
+        {
+          "path": "Driver/Nic/sse.obr",
+          "contains": "timeoutMs"
+        },
+        {
+          "path": "Driver/Nic/mcp.obr",
+          "contains": "deadline"
+        },
+        {
+          "path": "Driver/Nic/https.obr",
+          "contains": "read"
+        }
+      ],
+      "reproduction": [
+        "node ZerOS-PRO/Hardware/Nic/Test/nontcp-fault-e2e.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-f2-nontcp/nontcp-fault-e2e.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L58",
+      "owner": "D1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LX",
+      "handling": "CpuRuntime.ts 的 InstallOctetLimit 从 16777216 提到 33554432，installImageInner/attachImage 的 length 拒绝门槛与 loader/dynbind 的 32 MiB 公布上限统一",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts",
+          "contains": "const InstallOctetLimit = Machine.ImageBudgetOctets;"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts",
+          "contains": "const InstallOctetLimit = Machine.ImageBudgetOctets;"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/loader.obr",
+          "contains": "MachineImageBudgetOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/dynbind.obr",
+          "contains": "MachineImageBudgetOctets"
+        },
+        {
+          "path": "Toolchain/image-install-limit.test.mjs",
+          "contains": "imageBudgetOctets, 67108864"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/image-install-limit.test.mjs",
+        "node Toolchain/l60-boot-install.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l58-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l58-final-verification/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261219-w16-image/summary.json"
+      ],
+      "findings": [
+        "Plan/evidence l58 describes a fixed 32 MiB (33554432) InstallOctetLimit; current source derives InstallOctetLimit from Machine.ImageBudgetOctets and MachineSpec.compiler.imageBudgetOctets=67108864 after W16. 20261218-l58-audit staticChecks are historical/stale; current 64 MiB shared budget is stronger and verified by Toolchain/image-install-limit.test.mjs + 20261219-w16-image/summary.json."
+      ]
+    },
+    {
+      "id": "L59",
+      "owner": "D1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXX",
+      "handling": "MachineSpec.json 的 compiler.imageStageOctets 从 2 MiB 提到 32 MiB（匹配用户映像/字体上限）",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
+          "contains": "\"imageStageOctets\": 67108864"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts",
+          "contains": "ImageBudgetOctets = 67108864"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/loader.obr",
+          "contains": "loaderImageAt"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/loader.obr",
+          "contains": "MachineImageStageOriginBits"
+        },
+        {
+          "path": "Toolchain/loader-image-stage.test.mjs",
+          "contains": "imageStageOctets"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/loader-image-stage.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l59-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l59-final-verification/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261219-w16-image/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261220-w31-zmat/summary.json"
+      ],
+      "findings": [
+        "Plan/evidence l59 states 32 MiB (33554432) image stage; current MachineSpec.imageStageOctets=67108864 and W16 moved loader cache to a dedicated task-pool arena. 20261218-l59-audit staticChecks stageOctets32MiB is historical/stale; current layout is verified by Toolchain/loader-image-stage.test.mjs, 20261219-w16-image/summary.json and W31 real load matrix evidence."
+      ]
+    },
+    {
+      "id": "L60",
+      "owner": "D1",
+      "status": "closed",
+      "planDate": "2026-12-19",
+      "planPhase": "LXXX",
+      "handling": "Hardware/Cpu/Native/NativeHeader.ts 新增严格 parseNativeImage(octets)，按有效 imageBytes 精确校验整份 ZNB1（12 B 头 + codeLength 代码 + 可选导出表/零保留字",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Boot/Load.obr",
+          "contains": "MachineImageBudgetOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/NativeHeader.ts",
+          "contains": "export function parseNativeImage"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Native/ImageContract.ts",
+          "contains": "ImageBudgetOctets"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts",
+          "contains": "inspectImage"
+        },
+        {
+          "path": "Toolchain/l60-boot-install.test.mjs",
+          "contains": "imageBudgetOctets"
+        },
+        {
+          "path": "Toolchain/l60-real-load-matrix.test.mjs",
+          "contains": "matrix"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l60-boot-install.test.mjs",
+        "node Toolchain/l60-real-load-matrix.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l60-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l60-final-verification/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261219-w16-image/summary.json",
+        "dev/Debug/ZAP-Rewrite/20261220-w31-zmat/summary.json"
+      ],
+      "findings": [
+        "Plan/evidence l60 describes a 32 MiB install cap and private ZNB1 parser; W16 replaced it with shared ImageContract/imagecheck effective imageBytes budget 64 MiB and W31 added the real 2/16/32/64 MiB ZBIN load matrix. 20261218-l60-audit details are historical/stale, while the current implementation and tests are stronger."
+      ]
+    },
+    {
+      "id": "L61",
+      "owner": "C1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXVII",
+      "handling": "统一 ZPB1 链接目录导出、导入、重定位门槛为 65536",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/src/image/Write.cpp",
+          "contains": "kLinkDirectoryMax = 65536"
+        },
+        {
+          "path": "Compiler/ObrCompiler/src/image/NativeImage.cpp",
+          "contains": "kLinkDirectoryMax = 65536"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Cpu/Structure/ProgramBinary.ts",
+          "contains": "LinkDirectoryMax = 65536"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/dynbind.obr",
+          "contains": "LinkDirectoryMax = 65536L"
+        },
+        {
+          "path": "ZerOS-PRO/System/Loader/loader.obr",
+          "contains": "LinkDirectoryMax = 65536L"
+        },
+        {
+          "path": "Toolchain/link-directory-limits.test.mjs",
+          "contains": "65536"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/link-directory-limits.test.mjs",
+        "node Toolchain/l64-explicit-reloc.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l61-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l61-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L62",
+      "owner": "D1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXVIII",
+      "handling": "Kernel/Exec/dynbind.obr 删除固定 32 模块槽与 kept >= 32L 拒绝（原 dynSlot=...index*576L），改为 DynNamesAt=128/DynPathAt=31744 的紧凑去重表：每项 64 位长度字 + 64 位对齐字节，count/used 头在暂存起点与 +64，dynEntry 顺序定位，dynKeep 容量检查超限返回 -12",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/dynbind.obr",
+          "contains": "DynNamesAt = 128L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/dynbind.obr",
+          "contains": "DynPathAt = 31744L"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/dynbind.obr",
+          "contains": "dynKeep"
+        },
+        {
+          "path": "Toolchain/dynamic-module-load.test.mjs",
+          "contains": "DynNamesAt"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/dynamic-module-load.test.mjs",
+        "node Toolchain/link-directory-limits.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l62-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l62-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L63",
+      "owner": "C1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVI",
+      "handling": "LowerStruct struct/packed 复制与装箱降为 move 块指令，Runtime 字符串相等用 compare 并保留 >256 MiB 标量回退，LowerString 减法复制用 move",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/src/codegen/LowerStruct.cpp",
+          "contains": "move"
+        },
+        {
+          "path": "Compiler/ObrCompiler/src/codegen/LowerString.cpp",
+          "contains": "move"
+        },
+        {
+          "path": "Toolchain/block-lower.test.mjs",
+          "contains": "struct"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/block-lower.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/block-lower.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L64",
+      "owner": "C1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXVI",
+      "handling": "Peephole.cpp 删除 kFoldLimit=1048576、canEmit 数值门槛、n:/c:/r: 数值分类与 shl 的 ±524288 折叠限制",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/src/codegen/Peephole.cpp",
+          "contains": "place.addr"
+        },
+        {
+          "path": "Compiler/ObrCompiler/src/codegen/Emit.cpp",
+          "contains": "emitAddressValue"
+        },
+        {
+          "path": "Toolchain/l64-explicit-reloc.test.mjs",
+          "contains": "1048576L"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l64-explicit-reloc.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l64-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l64-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L65",
+      "owner": "A1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVI",
+      "handling": "obrc/obrld 的 -slot 解析改用生成布局 kMaxCompilerSlot=15，覆盖 -flat 与 -c -S，并在重建的 obrc.exe/obrld.exe 中验证",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/src/obrc.cpp",
+          "contains": "kMaxCompilerSlot"
+        },
+        {
+          "path": "Compiler/ObrCompiler/src/obrld.cpp",
+          "contains": "kMaxCompilerSlot"
+        },
+        {
+          "path": "Compiler/ObrCompiler/src/codegen/Layout.generated.hpp",
+          "contains": "kMaxCompilerSlot"
+        },
+        {
+          "path": "Toolchain/c1-slot-jobs.test.mjs",
+          "contains": "kMaxCompilerSlot"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/c1-slot-jobs.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/c1-slot-jobs.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L66",
+      "owner": "C1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVI",
+      "handling": "Build/Pool.mjs resolveJobs('auto') 采用 availableParallelism 无 16 上限，release-build.mjs 复用 resolveJobs，Interactive 同口径",
+      "sourceAnchors": [
+        {
+          "path": "Toolchain/Build/Pool.mjs",
+          "contains": "availableParallelism"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs",
+          "contains": "resolveJobs"
+        },
+        {
+          "path": "Toolchain/release-build.mjs",
+          "contains": "resolveJobs"
+        },
+        {
+          "path": "Toolchain/c1-slot-jobs.test.mjs",
+          "contains": "resolveJobs"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/c1-slot-jobs.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-c1-a1-l-audit/c1-slot-jobs.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L67",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-19",
+      "planPhase": "LXXXI",
+      "handling": "Parse/parse.obr/.mr 解析根 out 只留魔数/状态指针，完整状态、列表、命令、参数和逐字节字面标记全在任务堆按需分配",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Parse/parse.obr",
+          "contains": "parseClear"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Parse/parse.obr",
+          "contains": "cmdIndexOf"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Expand/expand.obr",
+          "contains": "argEntryMax"
+        },
+        {
+          "path": "Toolchain/l67-l68-argv-budget.test.mjs",
+          "contains": "cmdIndexOf"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l67-l68-argv-budget.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261219-l67-l68-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261219-l67-l68-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261219-l67-l68-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L68",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-19",
+      "planPhase": "LXXXI",
+      "handling": "Layout/span.obr/.mr 公布 argEntryMax=128/argByteMax=8192/envEntryMax=128/envByteMax=16384，与 Args.cpp、内核 spawn、xargs 数值一致",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Layout/span.obr",
+          "contains": "argEntryMax"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Env/env.obr",
+          "contains": "envEntryMax"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Exec/spawn.obr",
+          "contains": "userArgsOk"
+        },
+        {
+          "path": "Toolchain/l67-l68-argv-budget.test.mjs",
+          "contains": "userArgsOk"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l67-l68-argv-budget.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261219-l67-l68-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261219-l67-l68-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261219-l67-l68-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L69",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXV",
+      "handling": "Parse/parse.obr 删除 here-document 总量 4/每命令 2/结束词 128 固定检查，改为 parseReset 初始化 out 头 + obr::proc::alloc 动态链表描述符（512 位节点含 next/cmd/strip/delimLen/bodyAddr/bodyLen/bodyCap/fd，结束词紧随节点），parseClear 释放上一行全部描述符和正文块，takeHere 分配失败返回 2，parseLine 传播",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Parse/parse.obr",
+          "contains": "hdSlot"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Parse/parse.obr",
+          "contains": "parseReset"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Run/run.obr",
+          "contains": "absorbLine"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/App/sh/Run/run.obr",
+          "contains": "attachHere"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Drv/shellbridge.obr",
+          "contains": "shellExec"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Shell/Server/serve.mjs",
+          "contains": "maxHeaderSize"
+        },
+        {
+          "path": "Toolchain/heredoc-bridge-limits.test.mjs",
+          "contains": "heredoc"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/heredoc-bridge-limits.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-l69-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l69-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l69-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L70",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXIV",
+      "handling": "io.obr 统一 IoChunkOctets=4194304、IoWindowOctets=262144、LineCacheOctets=262144 与 lineSize=512+262144*8",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/sys/io.obr",
+          "contains": "IoChunkOctets = 4194304L"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/sys/io.obr",
+          "contains": "writeDirect"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/sys/print.obr",
+          "contains": "262144"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/term/out.obr",
+          "contains": "writeFrom"
+        },
+        {
+          "path": "Toolchain/library-buffer-limits.test.mjs",
+          "contains": "IoChunkOctets"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/library-buffer-limits.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l70-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l55-l56-l70-l06-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L71",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXII",
+      "handling": "json.obr 删除源文本 512 与节点 64 上限",
+      "sourceAnchors": [
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/text/json.obr",
+          "contains": "JsonDepthMax = 64L"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/text/base.obr",
+          "contains": "obr::base::hex"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/text/text.obr",
+          "contains": "put"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/text/fmt.obr",
+          "contains": "grow"
+        },
+        {
+          "path": "Toolchain/text-library-capacity.test.mjs",
+          "contains": "json"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/text-library-capacity.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l71-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l71-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L72",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXV",
+      "handling": "sort.obr 保留 256 KiB 单 run 内存预算但不再把文件/行长/行数当处理上界：growBytes 动态扩展行缓冲",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/sort.obr",
+          "contains": "spillRun"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/sort.obr",
+          "contains": "mergeRuns"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/tail.obr",
+          "contains": "emitTailStream"
+        },
+        {
+          "path": "Compiler/ObrCompiler/lib/obr/proc/proc.obr",
+          "contains": "seek"
+        },
+        {
+          "path": "Toolchain/sort-tail-limits.test.mjs",
+          "contains": "growBytes"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/sort-tail-limits.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l72-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l40-l72-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L73",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXVII",
+      "handling": "grep.obr 删除 patMax=32/patTextMax=512/fileTextMax=1048576/lineMax=262144/chunkMax=4096/insMax=4096/classMax=128/slotMax=64/frameMax=1024 固定预算函数及 readAll 和 pattern/line/file 超限拒绝路径",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/grep.obr",
+          "contains": "patOffs"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/grep.obr",
+          "contains": "ensureProgCode"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/grep.obr",
+          "contains": "progressYield"
+        },
+        {
+          "path": "Toolchain/grep-budget-limits.test.mjs",
+          "contains": "grep"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/grep-budget-limits.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-l73-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l73-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l73-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L74",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXVI",
+      "handling": "cut.obr 删除 lineMax=8192/readMax=4096/posMax=8193 固定块，选择范围改 list[long] 三段区间，行/输出用 growBytes、读块用 ioOctets()、写出用 print::out（短行逐字节）",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/cut.obr",
+          "contains": "growBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/uniq.obr",
+          "contains": "growBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/paste.obr",
+          "contains": "growBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/tsort.obr",
+          "contains": "growLongs"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/pr.obr",
+          "contains": "growBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/diff.obr",
+          "contains": "growBytes"
+        },
+        {
+          "path": "Toolchain/l74-dynamic-limits.test.mjs",
+          "contains": "growBytes"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l74-dynamic-limits.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-l74-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l74-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l74-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L75",
+      "owner": "E2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXVIII",
+      "handling": "paste.obr 删除 fileCap()=5、paste: too many files 与固定六列 pick()，并列列状态改 list[Col] columns 按文件数动态建立，描述符仅受进程 FD 表现有容量约束",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Resource/Bin/paste.obr",
+          "contains": "list[Col] columns"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/xargs.obr",
+          "contains": "argEntryMax"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/ps.obr",
+          "contains": "ensureLongArray"
+        },
+        {
+          "path": "ZerOS-PRO/Resource/Bin/make.obr",
+          "contains": "deRfun arenaEnsure("
+        },
+        {
+          "path": "Toolchain/l75-command-limits.test.mjs",
+          "contains": "arenaEnsure"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/l75-command-limits.test.mjs",
+        "node dev/Debug/ZAP-Rewrite/20261218-l75-audit/run-probe.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l75-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l75-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L76",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXIII",
+      "handling": "ExpansionConfig.PortCount 改为参考标定起始 4 口",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Config/ExpansionConfig.ts",
+          "contains": "PortCount"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts",
+          "contains": "Capacity"
+        },
+        {
+          "path": "Toolchain/expansion-capacity.test.mjs",
+          "contains": "Capacity"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/expansion-capacity.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l76-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l76-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L77",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LI",
+      "handling": "ZDMA2 Config.batchBytes 为可标定 u64 能力",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Dma/Config/DmaConfig.ts",
+          "contains": "batchBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Dma/Host/DmaQueue.ts",
+          "contains": "batchBytes"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Drv/zdma.obr",
+          "contains": "length"
+        },
+        {
+          "path": "Toolchain/dma-batch.test.mjs",
+          "contains": "batchBytes"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/dma-batch.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l77-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l77-audit/dma-batch.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L78",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LII",
+      "handling": "ZIOMMU2 Config.domains 与 ZBAR2 regions/regionBytes 为可标定 u64",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Iommu/Config/IommuConfig.ts",
+          "contains": "domains"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Iommu/Host/IommuDevice.ts",
+          "contains": "domainCount"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Drv/ziommu.obr",
+          "contains": "ziommuCapacity"
+        },
+        {
+          "path": "Toolchain/iommu-domains.test.mjs",
+          "contains": "domainCount"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/iommu-domains.test.mjs",
+        "node ZerOS-PRO/Hardware/Iommu/Test/IommuCheck.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l78-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-final-verification/SHA256SUMS"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L79",
+      "owner": "B2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "L",
+      "handling": "ZIRQ2/ZCLK2/ZRNG2 协议 Config 分别暴露 vectors/destinations、resolutionNs/timers、requestBytes 可标定能力",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Clock/Config/ClockConfig.ts",
+          "contains": "IrqLine = 18"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Entropy/Config/EntropyConfig.ts",
+          "contains": "FifoWords = 64"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Sys/syscall.obr",
+          "contains": "irqWaitOn"
+        },
+        {
+          "path": "ZerOS-PRO/Kernel/Drv/rng.obr",
+          "contains": "RngReg::Caps"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/b2-bus-fault.test.mjs",
+        "node Toolchain/cpu-irq.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l79-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l79-audit/source-hashes.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L80",
+      "owner": "G1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "GpuConfig FramePixelMaxCount 与 DisplayConfig MaxPixelCount 均 67108864（4×16M），EdgeMax 32768",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Gpu/Config/GpuConfig.ts",
+          "contains": "FramePixelMaxCount = 67108864"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Config/DisplayConfig.ts",
+          "contains": "MaxPixelCount = 67108864"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Gpu/Config/GpuConfig.ts",
+          "contains": "FrameEdgeMax = 32768"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Config/DisplayConfig.ts",
+          "contains": "MaxEdge = 32768"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/gpu-protocol.test.mjs",
+        "node Toolchain/display-device-host.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/gpu-protocol.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L81",
+      "owner": "G3",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LVIV",
+      "handling": "Display 新增 PresentFrame(pixels, damage)",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Bootstrap/Display.ts",
+          "contains": "PresentFrame"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Device/DisplayDevice.ts",
+          "contains": "public PresentFrame"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Host/AcceptGpuFrame.ts",
+          "contains": "Display.PresentFrame"
+        },
+        {
+          "path": "Toolchain/display-frame-path.test.mjs",
+          "contains": "PresentFrame"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/display-frame-path.test.mjs",
+        "node Toolchain/display-device-host.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l81-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l81-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L82",
+      "owner": "G3",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "MachineSpec.font.fileOctetsMax=33554432（32 MiB）生成到 MachineLayout/machine.mr，FontLimit.FontFileOctets 读取布局，CoreDispatch.beginFontRead 校验 second<=FontFileOctets，InstallOctetLimit 16 MiB 仅用于通用 install",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
+          "contains": "\"fileOctetsMax\": 67108864"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts",
+          "contains": "FontFileOctetsMax = 67108864"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Gpu/Config/FontLimit.ts",
+          "contains": "FontFileOctets = MachineLayoutRoot"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Gpu/Bootstrap/WebGpuAccel.ts",
+          "contains": "FramePixelMaxCount"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/g3-guest-font-limit.test.mjs",
+        "node Toolchain/kernel-window.test.mjs",
+        "node Toolchain/machine-layout.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/kernel-window.log",
+        "dev/Debug/ZAP-Rewrite/20261219-w16-image/summary.json"
+      ],
+      "findings": [
+        "Plan/evidence l82 states font.fileOctetsMax=33554432 (32 MiB) and InstallOctetLimit 16 MiB used only for generic install. Current MachineSpec.font.fileOctetsMax=67108864 and CpuRuntime/CoreDispatch InstallOctetLimit = Machine.ImageBudgetOctets = 67108864 (W16); the historical fixed 16/32 MiB split no longer exists. 20261218-l-fixed-audit staticChecks spec32MiB is stale; current 64 MiB path is verified by g3-guest-font-limit/machine-layout tests and W16 evidence."
+      ]
+    },
+    {
+      "id": "L83",
+      "owner": "G2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVIII",
+      "handling": "旧 PointerConfig/PointerRuntime 固定队列删除，ZKP2/ZPP2 队列 events/pointers/textBytes 可配置",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Keyboard/Host/InputHostBridge.ts",
+          "contains": "pointersLimit"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Keyboard/Host/InputHostBridge.ts",
+          "contains": "setPointerIdentity"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Display/Host/PublishKeyboard.ts",
+          "contains": "textBytesLimit"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Input/Config/InputWireLayout.ts",
+          "contains": "InputPointerSlots = 4096"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/input-host-bridge.test.mjs",
+        "node Toolchain/input-wire-host.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l27-l83-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l27-l83-audit/input-host-bridge.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L84",
+      "owner": "D1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXI",
+      "handling": "SandboxConfig 的 TextMax/FaultMax 改为 Number.MAX_SAFE_INTEGER 默认预算（不再固定 4096/256），GuestCore 改为 Math.max(1, Machine.CoreCount - 1) 由机器布局派生（16 核=15，不再写死 1）",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Sandbox/Config/SandboxConfig.ts",
+          "contains": "TextMax: Number.MAX_SAFE_INTEGER"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Sandbox/Config/SandboxConfig.ts",
+          "contains": "GuestCore: Math.max(1, Machine.CoreCount - 1)"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts",
+          "contains": "createSandboxRuntime"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts",
+          "contains": "ImageBudgetOctets"
+        },
+        {
+          "path": "Toolchain/sandbox-capacity.test.mjs",
+          "contains": "SandboxConfig"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/sandbox-capacity.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l84-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l84-final-verification/summary.json"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L85",
+      "owner": "H2",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "XLVII",
+      "handling": "TraceConfig/PerfProbeConfig 改为内存预算可伸缩环形（默认 65536/131072、上限 1048576、窗口 64 MiB）并审计 overwritten/rejected/written",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Diagnostics/Config/TraceConfig.ts",
+          "contains": "MaxWindowBytes: 64 * 1024 * 1024"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Diagnostics/Config/PerfProbeConfig.ts",
+          "contains": "MaxWindowBytes: 64 * 1024 * 1024"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Host/MemoryLink.ts",
+          "contains": "memorySpanTimeoutMs"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Motherboard/Host/FaultDelivery.ts",
+          "contains": "truncated"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts",
+          "contains": "nasTimeoutForBytes"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/diagnostics.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l-fixed-audit/diagnostics.log"
+      ],
+      "findings": []
+    },
+    {
+      "id": "L86",
+      "owner": "A1",
+      "status": "closed",
+      "planDate": "2026-12-18",
+      "planPhase": "LXXIII",
+      "handling": "删除 MachineSpec.v2.draft.json（旧 zeros.machine.spec/2 冻结模型）",
+      "sourceAnchors": [
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineSpec.json",
+          "contains": "\"schema\": \"zeros.machine.spec/1\""
+        },
+        {
+          "path": "Toolchain/spec-check.mjs",
+          "contains": "MachineSpec.json"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts",
+          "contains": "SpecHash"
+        },
+        {
+          "path": "Toolchain/machine-spec-single-source.test.mjs",
+          "contains": "spec-check"
+        }
+      ],
+      "reproduction": [
+        "node Toolchain/machine-spec-single-source.test.mjs",
+        "node Toolchain/spec-check.mjs",
+        "node Toolchain/capacity-profile.test.mjs"
+      ],
+      "evidence": [
+        "dev/Debug/ZAP-Rewrite/20261218-l86-audit/audit.json",
+        "dev/Debug/ZAP-Rewrite/20261218-l86-final-verification/summary.json"
+      ],
+      "findings": [
+        "Plan/evidence l86 cites SpecHash eb8500c22cd27d95 from 2026-12-18; current MachineLayout.generated.ts SpecHash is a513bd7988f822c2 because W16 changed MachineSpec imageStageOctets/imageBudgetOctets/font.fileOctetsMax. The l86 audit hash/static evidence is historical/stale, but the single-source /1 contract still holds and is checked by Toolchain/machine-spec-single-source.test.mjs."
+      ]
+    }
+  ]
+}

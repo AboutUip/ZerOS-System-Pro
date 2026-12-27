@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Dma.DmaBit
- * @description ZDMA1 环寄存器里的值和错误位
+ * @description ZDMA2 环寄存器里的值和错误位
  *
  * ---------------------------------------------------------------------------
  * 文件职责

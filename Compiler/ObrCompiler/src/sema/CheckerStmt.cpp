@@ -273,6 +273,7 @@ void Checker::checkStmtDecl(Stmt& stmt) {
           const bool addressable = init.kind == Expr::Kind::Name || init.kind == Expr::Kind::Member
             || (init.kind == Expr::Kind::Binary && init.op == Tok::LBracket)
             || init.kind == Expr::Kind::Call || init.kind == Expr::Kind::VirtualCall
+            || init.kind == Expr::Kind::Dispatch
             || (init.kind == Expr::Kind::Unary && init.op == Tok::Star);
           if (!fromStruct || !addressable) {
             fail(stmt.type == TypeKind::Union

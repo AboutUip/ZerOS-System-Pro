@@ -66,20 +66,20 @@ export namespace ZerOS {
        */
       export function runBoardSelfCheck(): void {
         runTimeChipCheck();
-        if (!includes(SupportedMemoryProtocols, "ZMP1")) {
-          fail("内存协议名单里没有 ZMP1");
+        if (!includes(SupportedMemoryProtocols, "ZMP2") || SupportedMemoryProtocols.length !== 1) {
+          fail("内存协议名单必须只有 ZMP2");
         }
-        if (!includes(SupportedCpuProtocols, "ZCP1")) {
-          fail("CPU 协议名单里没有 ZCP1");
+        if (!includes(SupportedCpuProtocols, "ZCP3") || SupportedCpuProtocols.length !== 1) {
+          fail("CPU 协议名单必须只有 ZCP3");
         }
-        if (!includes(SupportedGpuProtocols, "ZGP1")) {
-          fail("显卡协议名单里没有 ZGP1");
+        if (!includes(SupportedGpuProtocols, "ZGP2") || SupportedGpuProtocols.length !== 1) {
+          fail("显卡协议名单必须只有 ZGP2");
         }
-        if (!includes(SupportedExpansionProtocols, "ZXP1")) {
-          fail("扩展口协议名单里没有 ZXP1");
+        if (!includes(SupportedExpansionProtocols, "ZXP2") || SupportedExpansionProtocols.length !== 1) {
+          fail("扩展口协议名单必须只有 ZXP2");
         }
-        if (!includes(SupportedExchangeProtocols, "ZXD1")) {
-          fail("扩展交换协议名单里没有 ZXD1");
+        if (!includes(SupportedExchangeProtocols, "ZXD2") || SupportedExchangeProtocols.length !== 1) {
+          fail("扩展交换协议名单必须只有 ZXD2");
         }
         const expected: readonly (readonly [number, number, number])[] = [
           [1, ChannelWidthBit, ChannelDirectionRead],

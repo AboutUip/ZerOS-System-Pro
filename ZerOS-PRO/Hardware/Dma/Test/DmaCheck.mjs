@@ -1,5 +1,5 @@
 /**
- * ZDMA1 参考设备自检运行器。
+ * ZDMA2 参考设备自检运行器。
  * 用 esbuild 把带命名空间的 TypeScript 打成一份临时脚本，跑完立刻删掉。
  * 记录留在 dev/Debug/dma-hw-20261210/。不占用 5173 或 5181。
  */
@@ -52,7 +52,7 @@ try {
 }
 
 const record = {
-  protocol: "ZDMA1",
+  protocol: "ZDMA2",
   device: "dma0",
   seated: false,
   iommu: "not-imported",
@@ -63,7 +63,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZDMA1 dma reference device self-check",
+  "ZDMA2 dma reference device self-check",
   failed === null ? "PASS" : "FAIL",
   "board: not attached",
 ];

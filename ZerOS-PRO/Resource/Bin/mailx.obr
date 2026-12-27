@@ -36,8 +36,8 @@ deRfun mailxErr(long home, string text): void {
   long index = 0L;
   while (index < count) {
     long chunk = count - index;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long cursor = 0L;
     while (cursor < chunk) {
@@ -76,15 +76,19 @@ deRfun mailxBody(long home): string {
   string body = "";
   long offset = 0L;
   while (offset < 16384L) {
-    if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
+    long ask = 16384L - offset;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, 0L, offset, ask) != 0L) {
       break;
     }
     long got = obr::proc::slot(home, 320L);
     if (got <= 0L) {
       break;
     }
-    if (got > 4096L) {
-      got = 4096L;
+    if (got > ask) {
+      got = ask;
     }
     long ok = 0L;
     string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
@@ -93,7 +97,7 @@ deRfun mailxBody(long home): string {
     }
     body = body + chunk;
     offset = offset + got;
-    if (got < 4096L) {
+    if (got < ask) {
       break;
     }
   }
@@ -129,7 +133,11 @@ deRfun mailxRead(long home, string path, string* body): long {
   string text = "";
   long offset = 0L;
   while (offset < 1048576L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    long ask = 1048576L - offset;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, fd, offset, ask) != 0L) {
       obr::proc::close(home, fd);
       return 1L;
     }
@@ -137,8 +145,8 @@ deRfun mailxRead(long home, string path, string* body): long {
     if (got <= 0L) {
       break;
     }
-    if (got > 4096L) {
-      got = 4096L;
+    if (got > ask) {
+      got = ask;
     }
     long ok = 0L;
     string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
@@ -148,7 +156,7 @@ deRfun mailxRead(long home, string path, string* body): long {
     }
     text = text + chunk;
     offset = offset + got;
-    if (got < 4096L) {
+    if (got < ask) {
       break;
     }
   }
@@ -188,7 +196,7 @@ deRfun mailxAppend(long home, string path, string text): long {
       chunk = 512;
     }
     string part = mailxSlice(text, index, chunk);
-    long n = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    long n = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
     if (n < 0L) {
       obr::proc::close(home, fd);
       return 1L;

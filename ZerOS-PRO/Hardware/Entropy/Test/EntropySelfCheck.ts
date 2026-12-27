@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Entropy.EntropySelfCheck
- * @description ZRNG1 参考设备自检
+ * @description ZRNG2 参考设备自检
  *
  * ---------------------------------------------------------------------------
  * 文件职责

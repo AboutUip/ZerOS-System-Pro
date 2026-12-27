@@ -71,8 +71,8 @@ deRfun sayErr(long home, string text): void {
   long offset = 0L;
   while (offset < wrote) {
     long chunk = wrote - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(buf + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
@@ -116,8 +116,8 @@ deRfun emitOut(long home, long addr, long count, long outFd, long side, long* ou
   long local = 0L;
   while (pending > 0L) {
     long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(side + local * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, outFd, *outAt, chunk) != 0L) {
@@ -188,7 +188,7 @@ deRfun convertStream(long home, long fd, long* outAt, long outFd, long side, lon
   long inOff = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, inOff, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, inOff, obr::proc::ioOctets()) != 0L) {
       sayErr(home, "iconv: read error\n");
       return 1L;
     }
@@ -213,8 +213,8 @@ deRfun convertStream(long home, long fd, long* outAt, long outFd, long side, lon
         }
       }
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       long base = obr::proc::bytes(home);
       if (carryLen > 0L) {
@@ -347,8 +347,8 @@ deRfun main(array[string] args): int {
     sayErr(home, "iconv: unsupported conversion\n");
     return stop(home, 1L);
   }
-  long side = obr::proc::alloc(home, 4100L * 8L);
-  long scan = obr::proc::alloc(home, 4100L * 8L);
+  long side = obr::proc::alloc(home, (obr::proc::ioOctets() + 4L) * 8L);
+  long scan = obr::proc::alloc(home, (obr::proc::ioOctets() + 4L) * 8L);
   long hold = obr::proc::alloc(home, 32L);
   if (side == 0L || scan == 0L || hold == 0L) {
     sayErr(home, "iconv: out of memory\n");

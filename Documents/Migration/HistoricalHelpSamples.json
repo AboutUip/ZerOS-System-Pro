@@ -1,0 +1,1241 @@
+{
+  "schema": "zeros.migration.help-samples/1",
+  "description": "Historical help/usage sample summary captured before the 188-command expansion (acceptance-1212-final). Used as historical inventory input only; current positive/negative cases come from ztrace-corpus.json and Build/Plan.mjs.",
+  "capturedAt": "2026-12-12",
+  "source": "dev/Debug/acceptance-1212-final/commands.json",
+  "commandCount": 176,
+  "commands": [
+    {
+      "cmd": "admin",
+      "status": 0,
+      "bytes": 168,
+      "prefix": "usage: admin [-h] [--help] [-n] [-i file",
+      "sha256": "c0570bd49b34d24054dd6543a57f963befb8b3125894dc4243172e159a283218"
+    },
+    {
+      "cmd": "apply",
+      "status": 0,
+      "bytes": 78,
+      "prefix": "usage: apply [-h] [--help] [-a char] [-d",
+      "sha256": "c5dbf41d5ca1fae4345b797b14ac1ada168c56640e17b727eca4f0e70612c82a"
+    },
+    {
+      "cmd": "ar",
+      "status": 0,
+      "bytes": 87,
+      "prefix": "usage: ar [-h] [--help] (-d|-m|-p|-q|-r|",
+      "sha256": "b9bbb50a621da6e601bd9e726282e3821cbc80fcff7ee67d526d69ff308d1099"
+    },
+    {
+      "cmd": "arg",
+      "status": 0,
+      "bytes": 65,
+      "prefix": "usage: arg [-h] [--help] [-n] [-e] [-0] ",
+      "sha256": "06559a1919d6cdd77e37ea605e36b5fba693201c2cade22554128dfdc5a83ef4"
+    },
+    {
+      "cmd": "arp",
+      "status": 0,
+      "bytes": 48,
+      "prefix": "usage: arp [-h] [--help] [-n] [-c file] ",
+      "sha256": "a078859c2c6e615127e478d1bb26a8eb095db0e34636da81787190e91939fdf2"
+    },
+    {
+      "cmd": "asa",
+      "status": 0,
+      "bytes": 40,
+      "prefix": "usage: asa [-h] [--help] [--] [file...]\n",
+      "sha256": "dfc8b1889afba39a7b8dcc22d5147f39a97a1cdd5a24cf0b246e250c051fc3f8"
+    },
+    {
+      "cmd": "at",
+      "status": 0,
+      "bytes": 117,
+      "prefix": "usage: at [-m] [-f file] [-q letter] [-t",
+      "sha256": "a626d21e4046134e185bbda0a2f62d96d3fb37a26908a02a3334d2f236d970a4"
+    },
+    {
+      "cmd": "atq",
+      "status": 0,
+      "bytes": 57,
+      "prefix": "usage: atq [-q letter] [-v] [-h] [--help",
+      "sha256": "c5efaa329317b4c6abe08cccefb702a6b265c2de2870f293e77b7ac40545b028"
+    },
+    {
+      "cmd": "awk",
+      "status": 0,
+      "bytes": 73,
+      "prefix": "usage: awk [-F sep] [-f progfile] [-h] [",
+      "sha256": "609e47b3e09b83488a8c5d5c4033c91432009163b09c04cc9f9c90c6d2e2f2cd"
+    },
+    {
+      "cmd": "basename",
+      "status": 0,
+      "bytes": 73,
+      "prefix": "usage: basename [-a] [-s suffix] [-z] [-",
+      "sha256": "6482a5e2436fe9b29668c602bcce81d1b75a860c5b2002f730813ed8eae2b80d"
+    },
+    {
+      "cmd": "batch",
+      "status": 0,
+      "bytes": 83,
+      "prefix": "usage: batch [-f file] [-m] [-q letter] ",
+      "sha256": "2de3297d130a0c4f1f5d8f3188849b467a852e6444359d83831f65b88f5d6f6d"
+    },
+    {
+      "cmd": "bc",
+      "status": 0,
+      "bytes": 65,
+      "prefix": "usage: bc [-l] [-q] [-e expression] [-h]",
+      "sha256": "6183c7201fcf63003b1fb726255f8b5f63946fc16c8fcb4d418f38b87cfb2d69"
+    },
+    {
+      "cmd": "c99",
+      "status": 0,
+      "bytes": 130,
+      "prefix": "usage: c99 [-c] [-E] [-g] [-O] [-s] [-D ",
+      "sha256": "4e9f20be0ffcf2ec4afb3d0596b17794ea90e83410b185dabac853dc54d12cf9"
+    },
+    {
+      "cmd": "cal",
+      "status": 0,
+      "bytes": 75,
+      "prefix": "usage: cal [-1] [-3] [-j] [-m] [-y] [-w]",
+      "sha256": "1e2236a118cfabe34560405af99540308088715ddca10a0354f1eb37a504353c"
+    },
+    {
+      "cmd": "cat",
+      "status": 0,
+      "bytes": 90,
+      "prefix": "usage: cat [-u] [-n] [-b] [-s] [-E] [-T]",
+      "sha256": "7fbab603d7a2ed85d638edbd61725b624d9595b93eeca31477a4bd278a3b74c6"
+    },
+    {
+      "cmd": "cflow",
+      "status": 0,
+      "bytes": 82,
+      "prefix": "usage: cflow [-h|--help] [-r] [-n] [-x] ",
+      "sha256": "c36c30f74eb36ca7aeeb9a75f7f5933909d8570fa9c941e69005df0f2f0fb506"
+    },
+    {
+      "cmd": "chgrp",
+      "status": 0,
+      "bytes": 197,
+      "prefix": "usage: chgrp [-h|--help] [-R] [-H|-L|-P]",
+      "sha256": "5c46242e8339a79d304bae2f57c4ef054095fe543a3c1355cda80859482f504d"
+    },
+    {
+      "cmd": "chmod",
+      "status": 0,
+      "bytes": 140,
+      "prefix": "usage: chmod [-h|--help] [-R] [-v] [-c] ",
+      "sha256": "27953922eae54b55b27cedd77c730c2b7540e5f4ed2aa3470d14c238dc45922a"
+    },
+    {
+      "cmd": "chown",
+      "status": 0,
+      "bytes": 183,
+      "prefix": "usage: chown [-h|--help] [-R] [-v] [-c] ",
+      "sha256": "e1323654ab60d62841d1345e03a463f2d8c0f7b4ba3869918250229cc07e019f"
+    },
+    {
+      "cmd": "cksum",
+      "status": 0,
+      "bytes": 47,
+      "prefix": "usage: cksum [-h|--help] [-o 1] [--] [fi",
+      "sha256": "9da667ca12d6a7868aca2f1ce6f82cebfc181bdcc3dc2d8fe0b6f8f1ab380216"
+    },
+    {
+      "cmd": "cmp",
+      "status": 0,
+      "bytes": 259,
+      "prefix": "usage: cmp [-l] [-s] [-n count] [-i skip",
+      "sha256": "0aee1207afab6e12584d6e3161bfde7ad26b219b611a7eac7eb32d9669deb381"
+    },
+    {
+      "cmd": "comm",
+      "status": 0,
+      "bytes": 304,
+      "prefix": "usage: comm [-1] [-2] [-3] [-d text] [-z",
+      "sha256": "367339974713214dc69fccd01e23661d071f555c6a3f6a1f2f2112642fcf965f"
+    },
+    {
+      "cmd": "compress",
+      "status": 0,
+      "bytes": 275,
+      "prefix": "usage: compress [-f] [-v] [-c] [-b bits]",
+      "sha256": "ff5b34bcce830c20801c0994e74af6deb1f2343a3b62f21dc4e78636b1549356"
+    },
+    {
+      "cmd": "cp",
+      "status": 0,
+      "bytes": 439,
+      "prefix": "usage: cp [-f|-i|-n] [-p] [-R|-r] [-v] [",
+      "sha256": "7572d9fda7f5781595bbca6cc24ee319b268e948a4cfec69448ea464c043833d"
+    },
+    {
+      "cmd": "crontab",
+      "status": 0,
+      "bytes": 306,
+      "prefix": "usage: crontab [-u user] [-i] [-l | -e |",
+      "sha256": "96d5048f62a4d4c6ebaf10ab3a289c53a62d0dda29d32efdc17095d8bd83ad6b"
+    },
+    {
+      "cmd": "csplit",
+      "status": 0,
+      "bytes": 313,
+      "prefix": "usage: csplit [-h] [-k] [-s] [-f prefix]",
+      "sha256": "70df232d271796767648f213d799702668463f1f0c4ba091ff6c0e640999abf5"
+    },
+    {
+      "cmd": "ctags",
+      "status": 0,
+      "bytes": 237,
+      "prefix": "usage: ctags [-h] [-a] [-f file] [-x] [-",
+      "sha256": "0b33b71a4b6bc6b2897ee67c223d32e9ec8b243cae97d774f1c78aeb430898ec"
+    },
+    {
+      "cmd": "cut",
+      "status": 0,
+      "bytes": 440,
+      "prefix": "usage: cut [-h] -b list [-n] [--] [file.",
+      "sha256": "c365beb5cb59fddb88ef959f99c7011c81547d9de0ddf7035cd699c62bbe4448"
+    },
+    {
+      "cmd": "cxref",
+      "status": 0,
+      "bytes": 486,
+      "prefix": "usage: cxref [-h] [-c] [-s] [-o file] [-",
+      "sha256": "173cb771123ddcb01b5c4302b2757c9c2509e4b626cacd4e8dbe5ed268247059"
+    },
+    {
+      "cmd": "date",
+      "status": 0,
+      "bytes": 202,
+      "prefix": "usage: date [-h] [-u] [-r file] [+format",
+      "sha256": "b97e6b5e9839c725cadd80cf4657591b73515a0b8817000c27733b2c91c909f3"
+    },
+    {
+      "cmd": "dd",
+      "status": 0,
+      "bytes": 279,
+      "prefix": "usage: dd [-h|--help] [--append|--notrun",
+      "sha256": "92d9db960f9e78d2412907c54c8eecd8d34221e058749f15d583448be31994c7"
+    },
+    {
+      "cmd": "delta",
+      "status": 0,
+      "bytes": 258,
+      "prefix": "usage: delta [-h|--help] [-r sid] [-s] [",
+      "sha256": "9077617d27dacfb5a5630f2c791c6ba73d1aa93f0ef4bcfe5a04047dafd9fd28"
+    },
+    {
+      "cmd": "df",
+      "status": 0,
+      "bytes": 291,
+      "prefix": "usage: df [-h|--help] [-k] [-P] [-t] [-i",
+      "sha256": "96daf9fb0f9bf433e3d08bfdfcf5108cc8d834fa4c7f325a43b9bf7c75d5d4ea"
+    },
+    {
+      "cmd": "diff",
+      "status": 0,
+      "bytes": 428,
+      "prefix": "usage: diff [-h|--help] [-c|-e|-f|-u|-q|",
+      "sha256": "5dfeb97f672a141970ccb3c149936643f64eb1373e4163c93d268fc998f2cdf8"
+    },
+    {
+      "cmd": "dirname",
+      "status": 0,
+      "bytes": 76,
+      "prefix": "usage: dirname [-h|--help] [--] string\n-",
+      "sha256": "8fa8cae7fcbf49f692177784bffe3afb653c47ca18abb5f8592d208d726ca713"
+    },
+    {
+      "cmd": "drv",
+      "status": 0,
+      "bytes": 191,
+      "prefix": "usage: drv [-C DIR] [-h] [--help] [--] l",
+      "sha256": "7210a89f87af4ae53151907352b9501fad22d2728826045b52d1a6b1e2bd81fa"
+    },
+    {
+      "cmd": "dtorreap",
+      "status": 0,
+      "bytes": 48,
+      "prefix": "usage: dtorreap [-h] [--help] [--] [oper",
+      "sha256": "a2b38b1cbe0b70b98831ece67ba2e09c9614e249d2227b7dc2efa1f0daed7118"
+    },
+    {
+      "cmd": "dtorvictim",
+      "status": 0,
+      "bytes": 50,
+      "prefix": "usage: dtorvictim [-h] [--help] [--] [op",
+      "sha256": "ab5dd2b289b407c10537d64f87a80d2e954a4d4e0bd1e0ec4f47ae888f9fce79"
+    },
+    {
+      "cmd": "du",
+      "status": 0,
+      "bytes": 81,
+      "prefix": "usage: du [-a] [-b] [-c] [-k] [-s] [-B S",
+      "sha256": "724bdbc0ca7661ab2b4f15cfdd9cb7b353c862808411a84b9a8fef6915af05cc"
+    },
+    {
+      "cmd": "echo",
+      "status": 0,
+      "bytes": 48,
+      "prefix": "usage: echo [-n] [-h] [--help] [--] [str",
+      "sha256": "2c2acc54db60c41e112e80c0cc9349dac829671b07fb135ac3586b3c3ab14be1"
+    },
+    {
+      "cmd": "ed",
+      "status": 0,
+      "bytes": 126,
+      "prefix": "usage: ed [-p string] [--] [file]\n-p str",
+      "sha256": "9c002fade90298e297f8b7a0471e6f55a404122f6ed83be82583504799ae3462"
+    },
+    {
+      "cmd": "env",
+      "status": 0,
+      "bytes": 244,
+      "prefix": "usage: env [-i] [-0] [-u name] [-C dir] ",
+      "sha256": "a3f6415b14d709b6833353e44b11bc1b105622c8eee1dce8dadc5a53f2ed9515"
+    },
+    {
+      "cmd": "ex",
+      "status": 0,
+      "bytes": 430,
+      "prefix": "usage: ex [-s|-] [-l] [-L] [-R] [-r] [-t",
+      "sha256": "36e3cf95b27504867ac9dc86ed4c7330ccc1ce6fb3d7f2f65a93aaaa3db7c3f0"
+    },
+    {
+      "cmd": "expand",
+      "status": 0,
+      "bytes": 193,
+      "prefix": "usage: expand [-i] [-t tablist] [file...",
+      "sha256": "68fcfcabe4656f6724b0296bdb59f5b5c03ea853afcb0421b7cc334903aee3cb"
+    },
+    {
+      "cmd": "expr",
+      "status": 0,
+      "bytes": 79,
+      "prefix": "usage: expr [-h] [--] expression\n-h, --h",
+      "sha256": "22bd5ce7c56ee812f860aba725bb608e59255bd34d22585106b78cb6968c4449"
+    },
+    {
+      "cmd": "false",
+      "status": 0,
+      "bytes": 25,
+      "prefix": "usage: false [-h|--help]\n",
+      "sha256": "67a2703c1f320967cf8f5ab95cf423bcd935850454a57319b4b1d3d720f4f03d"
+    },
+    {
+      "cmd": "file",
+      "status": 0,
+      "bytes": 175,
+      "prefix": "usage: file [-b|--brief] [-d] [-i|--mime",
+      "sha256": "a284e13c242e3c7623135f8abc61d1854bd7f6cad36dc696a18405eac06904ef"
+    },
+    {
+      "cmd": "find",
+      "status": 0,
+      "bytes": 193,
+      "prefix": "usage: find [-H] [-L] [-P] [-h|--help] [",
+      "sha256": "67bc90c557aa948edef0223d95bf36776455b1550859cb95e46b93d070cd5f9f"
+    },
+    {
+      "cmd": "flatwrite",
+      "status": 0,
+      "bytes": 29,
+      "prefix": "usage: flatwrite [-h|--help]\n",
+      "sha256": "d9d87dee600d0e71e36c3d717abbc451cead7e0bf7799036d4adf55ddc4d2796"
+    },
+    {
+      "cmd": "fold",
+      "status": 0,
+      "bytes": 85,
+      "prefix": "usage: fold [-b|--bytes] [-s|--spaces] [",
+      "sha256": "c695c2a36cf55c98aaacecaabfdba26238dc2026d9db5a0ddb394bd8386566dd"
+    },
+    {
+      "cmd": "fort77",
+      "status": 0,
+      "bytes": 104,
+      "prefix": "usage: fort77 [-c] [-g] [-O] [-S] [-w] [",
+      "sha256": "8bf1d1d3bee506016c10e0ce37ce0aa15ef68e572e45cb1e9435ea052a69b77f"
+    },
+    {
+      "cmd": "fuser",
+      "status": 0,
+      "bytes": 60,
+      "prefix": "usage: fuser [-c] [-f] [-s] [-u] [-h] [-",
+      "sha256": "50639ce4ae2455a90d6b7982c7962f91cde10491ea42b0807fe8821086ccd3ee"
+    },
+    {
+      "cmd": "gencat",
+      "status": 0,
+      "bytes": 52,
+      "prefix": "usage: gencat [-h] [--help] [--] catfile",
+      "sha256": "678c9b0882131bc9bb5ecfdf2dc25c5299fcd0520e2b6876dd461503f69b1fee"
+    },
+    {
+      "cmd": "get",
+      "status": 0,
+      "bytes": 96,
+      "prefix": "usage: get [-r sid] [-s] [-p] [-e] [-i] ",
+      "sha256": "7e196f63490870dc486ded34101654e33d17a77843a808cc11acd97de8b1a98b"
+    },
+    {
+      "cmd": "getconf",
+      "status": 0,
+      "bytes": 51,
+      "prefix": "usage: getconf [-a] [-v] [-h] [--help] [",
+      "sha256": "540f66c3abe9c2e0f23237942026fa8829f2051ee6e51efd69aa55ed260e3fbe"
+    },
+    {
+      "cmd": "gpuflat",
+      "status": 0,
+      "bytes": 155,
+      "prefix": "usage: gpuflat [-o path] [-t core]\n  -h,",
+      "sha256": "2d25e71ef1cf8366f3324685b355094d697cc341816c45a7614f01f97a43512d"
+    },
+    {
+      "cmd": "grep",
+      "status": 0,
+      "bytes": 803,
+      "prefix": "usage: grep [-E] [-F] [-c] [-l] [-q] [-i",
+      "sha256": "21ff434636ccac45586b6dfefb16443011c53e74be1146e767253acdc9df5c83"
+    },
+    {
+      "cmd": "groups",
+      "status": 0,
+      "bytes": 63,
+      "prefix": "usage: groups [user...]\n  -h, --help  pr",
+      "sha256": "a410e718b8636921d72889419d1976b107cf9a7f1b94c68d92242d34fe322ee6"
+    },
+    {
+      "cmd": "head",
+      "status": 0,
+      "bytes": 296,
+      "prefix": "usage: head [-n number] [-c number] [-q]",
+      "sha256": "6a4fc52bae76cfe67a1aaaea4e1ee9fd06722869628b510e5a9493ef6b6a3770"
+    },
+    {
+      "cmd": "hostid",
+      "status": 0,
+      "bytes": 58,
+      "prefix": "usage: hostid [-h]\n  -h, --help  print t",
+      "sha256": "315857a3b6e97a13e614cef5be743e4121f64be402712e32c8ca3197af3cba18"
+    },
+    {
+      "cmd": "iconv",
+      "status": 0,
+      "bytes": 88,
+      "prefix": "usage: iconv [-c] [-s] [-l] [-h] [-o fil",
+      "sha256": "942ac9abe818a92a7b5e6e835c8cb81b1125d0a50cc9036872654e1b722e81c7"
+    },
+    {
+      "cmd": "id",
+      "status": 0,
+      "bytes": 66,
+      "prefix": "usage: id [-a] [-G] [-g] [-n] [-r] [-u] ",
+      "sha256": "cc1556bcaf76806d9c535d9d0e423cc25409159ad226620e44804797b1d8669a"
+    },
+    {
+      "cmd": "infocmp",
+      "status": 0,
+      "bytes": 127,
+      "prefix": "usage: infocmp [-1] [-a] [-c] [-e] [-F] ",
+      "sha256": "c623869f5da0351c69ac1e29fa853ed26975041bca55de2b3f89fa7dd6442c7d"
+    },
+    {
+      "cmd": "install",
+      "status": 0,
+      "bytes": 176,
+      "prefix": "usage: install [-D] [-T] [-p] [-v] [-m m",
+      "sha256": "800b843495ab39b4a9953f1c23d3c842430e9e835db4b2c3415cd7c825d8170a"
+    },
+    {
+      "cmd": "ip",
+      "status": 0,
+      "bytes": 44,
+      "prefix": "usage: ip [-4] [-o] [-f file] [-h] [--he",
+      "sha256": "622d6d8305b32da20a02b969d0253497ae7a0fd0d58249a45d5a11361b877df3"
+    },
+    {
+      "cmd": "ipcrm",
+      "status": 0,
+      "bytes": 205,
+      "prefix": "usage: ipcrm [-q|-m|-s] id...\n       ipc",
+      "sha256": "bab364aa62b6394ffe94826e2090843b4c000be790bf52b1fa1ac269985d364d"
+    },
+    {
+      "cmd": "ipcs",
+      "status": 0,
+      "bytes": 169,
+      "prefix": "usage: ipcs [-q] [-m] [-s]\n       ipcs -",
+      "sha256": "f13652722faf68d39387252235cc21086672f09b2a7a66013886636d5c35fcae"
+    },
+    {
+      "cmd": "join",
+      "status": 0,
+      "bytes": 798,
+      "prefix": "usage: join [-a number] [-e string] [-o ",
+      "sha256": "9c734d70486370a8da16f2c2cb4ba625f7408874939a79349effeec99ac9db48"
+    },
+    {
+      "cmd": "kill",
+      "status": 0,
+      "bytes": 462,
+      "prefix": "usage: kill [-s signal] pid...\n       ki",
+      "sha256": "e786e3bc3ff80f7c00abe1b45ea5cf5ecfb1bdfa8b8c8d1914a8abf9f9e7bfce"
+    },
+    {
+      "cmd": "lex",
+      "status": 0,
+      "bytes": 335,
+      "prefix": "usage: lex [-c] [-t] [-n] [-v] [-o file]",
+      "sha256": "099ed16dc3e60ce18e0f3f16c77679a62087b7612ca6a94e37a729e1ae1ad8d2"
+    },
+    {
+      "cmd": "link",
+      "status": 0,
+      "bytes": 82,
+      "prefix": "usage: link file1 file2\n  -h, --help  wr",
+      "sha256": "0a2447e2d59a11e5bf99de42b06148597c86e1e410a70bf2b5ec2529c2378adc"
+    },
+    {
+      "cmd": "ln",
+      "status": 0,
+      "bytes": 230,
+      "prefix": "usage: ln [-f] [-s] source target\nusage:",
+      "sha256": "cdea8af531716e819aeaa7c6a9222ea10044b2d58fb30203869b82dc7b2aaf60"
+    },
+    {
+      "cmd": "locale",
+      "status": 0,
+      "bytes": 221,
+      "prefix": "usage: locale [-a|-m] [-c] [name]\n  -a  ",
+      "sha256": "95a12b8a07ab7676adb96b646333e839247ffa7e36313c1e1c9979e03beaa87e"
+    },
+    {
+      "cmd": "localedef",
+      "status": 0,
+      "bytes": 408,
+      "prefix": "usage: localedef [-c] [-f charmap] [-i s",
+      "sha256": "f11abb82409d6b9a5f12cf026d44324c466119b380c11959d70a3a9ba0fde7df"
+    },
+    {
+      "cmd": "logger",
+      "status": 0,
+      "bytes": 350,
+      "prefix": "usage: logger [-i] [-s] [-p priority] [-",
+      "sha256": "e7fbdb3b6abd615c58e65d830549592bc5785446b8dce05dbae837be6a827e86"
+    },
+    {
+      "cmd": "login",
+      "status": 0,
+      "bytes": 44,
+      "prefix": "usage: login [-f] [-p] [-h] [--] [userna",
+      "sha256": "8ba550c96147612d928d92f1d44a2b6fab228e9008ecf61bf07c87af37e1f333"
+    },
+    {
+      "cmd": "logname",
+      "status": 0,
+      "bytes": 25,
+      "prefix": "usage: logname [-h] [--]\n",
+      "sha256": "a06fe72fcdf9fce689130313c07686f71d1dbdabc3b2d6a01fde189826ceb3b9"
+    },
+    {
+      "cmd": "lp",
+      "status": 0,
+      "bytes": 141,
+      "prefix": "usage: lp [-c] [-d destination] [-m] [-n",
+      "sha256": "a868dc944239414bedcdade77a0d9968680748e28ce4979cb5a30647509f3860"
+    },
+    {
+      "cmd": "ls",
+      "status": 0,
+      "bytes": 173,
+      "prefix": "usage: ls [-1] [-A] [-C] [-F] [-H] [-L] ",
+      "sha256": "ac750ed03507d5bd57220fd1aff1b99eee4e37ef5bb9d1310bcf7c18aa6eab45"
+    },
+    {
+      "cmd": "m4",
+      "status": 0,
+      "bytes": 56,
+      "prefix": "usage: m4 [-D definition] [-U name] [-h]",
+      "sha256": "31c385436a3e7c283aa45231a66779c63b98bef142187ba6afbdb2313ed4123d"
+    },
+    {
+      "cmd": "mailx",
+      "status": 0,
+      "bytes": 138,
+      "prefix": "usage: mailx [-h|--help] [-a header] [-b",
+      "sha256": "d3b67000209ac24c4cb6d87bb71e10afe7a2bc7ba2803108ff603f38e21cdd84"
+    },
+    {
+      "cmd": "make",
+      "status": 0,
+      "bytes": 132,
+      "prefix": "usage: make [-h|--help] [-i] [-k] [-n] [",
+      "sha256": "b90c16b0f64117a15284f79d87e5dad16545b8b76d5cb7ef9760a4d37953544d"
+    },
+    {
+      "cmd": "man",
+      "status": 0,
+      "bytes": 69,
+      "prefix": "usage: man [-h|--help] [-a] [-f] [-k] [-",
+      "sha256": "28e471ed144e24855671b6184f3675e2a559aa9ec74cd80367a52375e3e358b0"
+    },
+    {
+      "cmd": "mesg",
+      "status": 0,
+      "bytes": 30,
+      "prefix": "usage: mesg [-h|--help] [y|n]\n",
+      "sha256": "2892cebd4d50fc18420bf04d997c1081a05cb3d1e47dda4fee663ad0f1aadf85"
+    },
+    {
+      "cmd": "mkdir",
+      "status": 0,
+      "bytes": 84,
+      "prefix": "usage: mkdir [-h|--help] [-p|--parents] ",
+      "sha256": "2188dc094c629d8ab441f9d8f4682b181632ef637e331b7b39144f6d594e9110"
+    },
+    {
+      "cmd": "mkfifo",
+      "status": 0,
+      "bytes": 46,
+      "prefix": "usage: mkfifo [-h] [--help] [-m mode] na",
+      "sha256": "ba796809dd7c490943b71ebf825074ca085f7b234e5f17303c67a9f2df8b5d46"
+    },
+    {
+      "cmd": "mktemp",
+      "status": 0,
+      "bytes": 101,
+      "prefix": "usage: mktemp [-h] [--help] [-d] [-q] [-",
+      "sha256": "5e935af50a147aa1488dcb50615dd7841f3846d22e5b91244c6791a761d8ad3b"
+    },
+    {
+      "cmd": "more",
+      "status": 0,
+      "bytes": 83,
+      "prefix": "usage: more [-h] [--help] [-e] [-s] [-c]",
+      "sha256": "820dcd704744877f92c97931e452124c3dc38d26e5f4ce4ddc69752884cd4053"
+    },
+    {
+      "cmd": "mv",
+      "status": 0,
+      "bytes": 150,
+      "prefix": "usage: mv [-h] [--help] [-i] [-f] [-n] [",
+      "sha256": "00470a347438cdb56ed7296f4a8b5b498aaed7bcd02ab9f48c61bea90c0b4a38"
+    },
+    {
+      "cmd": "ncat",
+      "status": 0,
+      "bytes": 81,
+      "prefix": "usage: ncat [-h] [--help] [-u] [-n] [-b]",
+      "sha256": "655e9ba534076d36b058d1299d57bf6feccd2327ada161e3ee1dc5d41267a2ef"
+    },
+    {
+      "cmd": "newgrp",
+      "status": 0,
+      "bytes": 161,
+      "prefix": "usage: newgrp [-l] [--] [group]\n\u0000\u0000\u0000\u0000\u0000\u0000\u0000\u0000",
+      "sha256": "7bd225c0db8f19836cdb14e472e3226f8fd2c280f35e34c98985d093b3492d8a"
+    },
+    {
+      "cmd": "nice",
+      "status": 0,
+      "bytes": 166,
+      "prefix": "usage: nice [-n increment] [--] utility ",
+      "sha256": "0d4a20b06750d266a38d9a0f3efe9c846360e2aa8959f88ffb1a7248738f3b6b"
+    },
+    {
+      "cmd": "nl",
+      "status": 0,
+      "bytes": 957,
+      "prefix": "usage: nl [-p] [-b type] [-d delim] [-f ",
+      "sha256": "fc1d30d3513a6ee9c53ab1fec6e25f300493935c51428e27300d650fa912518c"
+    },
+    {
+      "cmd": "nm",
+      "status": 0,
+      "bytes": 666,
+      "prefix": "usage: nm [-A] [-P] [-e] [-f] [-g] [-n] ",
+      "sha256": "7e4c4328fc0ddce7d0ba284b327f0b97b38503092ab4ad023eab1fed6b775c2b"
+    },
+    {
+      "cmd": "nohup",
+      "status": 0,
+      "bytes": 81,
+      "prefix": "usage: nohup [--] utility [argument...]\n",
+      "sha256": "4391695a47e8f84728d082d2f818541b3ccbb2d952661bb3b3d37b842a331256"
+    },
+    {
+      "cmd": "od",
+      "status": 0,
+      "bytes": 101,
+      "prefix": "usage: od [-a] [-b] [-c] [-d] [-o] [-s] ",
+      "sha256": "cba65fba8d5b87b39c77123c7db8607593b67b3e08a1e490d2063fc73f86e89a"
+    },
+    {
+      "cmd": "paste",
+      "status": 0,
+      "bytes": 38,
+      "prefix": "usage: paste [-s] [-d list] [file...]\n",
+      "sha256": "42599dc93e5d892ebdacbc47061d0f522630dc7870226da23d5c0e87316f8ed0"
+    },
+    {
+      "cmd": "patch",
+      "status": 0,
+      "bytes": 134,
+      "prefix": "usage: patch [-b] [-c] [-d dir] [-D defi",
+      "sha256": "847f269f7835bc19ea26cbc429f2880422aacfb84a3006f529daea1e000c49c3"
+    },
+    {
+      "cmd": "pathchk",
+      "status": 0,
+      "bytes": 37,
+      "prefix": "usage: pathchk [-p] [-P] pathname...\n",
+      "sha256": "14e6a941e091618e73f3de21752ac70ac1c1ad9652f63f211c027cfca47b7ee5"
+    },
+    {
+      "cmd": "pax",
+      "status": 0,
+      "bytes": 114,
+      "prefix": "usage: pax [-d] [-k] [-p string] [-t] [-",
+      "sha256": "53fba3084788908f63da453b18938bf49401a78158a19769c10eaf774ca97d40"
+    },
+    {
+      "cmd": "ping",
+      "status": 0,
+      "bytes": 81,
+      "prefix": "usage: ping [-h] [--help] [-c count] [-W",
+      "sha256": "3fac01339659cd88cf7eb217d9b7ee192e678835a27bce3973d5fa37bee9f015"
+    },
+    {
+      "cmd": "pr",
+      "status": 0,
+      "bytes": 215,
+      "prefix": "usage: pr [-h] [--help] [+page] [-column",
+      "sha256": "0e7b795a9903a001bfcbd847049d85384673a3a9059dadb6b0031f45429703fe"
+    },
+    {
+      "cmd": "printf",
+      "status": 0,
+      "bytes": 54,
+      "prefix": "usage: printf [-h] [--help] [--] format ",
+      "sha256": "203dc480df200c8a2625a48714cadd4e63aa3b9b200d0390638786ce231de9fc"
+    },
+    {
+      "cmd": "prs",
+      "status": 0,
+      "bytes": 63,
+      "prefix": "usage: prs [-h] [--help] [-r sid] [-d da",
+      "sha256": "fafac18fc2cbe698cc3c31eb0d794d0efaf8e39165299fb656d7d07d01112b21"
+    },
+    {
+      "cmd": "ps",
+      "status": 0,
+      "bytes": 151,
+      "prefix": "usage: ps [-h] [--help] [-a] [-A] [-d] [",
+      "sha256": "a76e2cd79f3871cca3b813d82df901af0efb96849c4b3ccf1d1a41f819513398"
+    },
+    {
+      "cmd": "pwd",
+      "status": 0,
+      "bytes": 60,
+      "prefix": "usage: pwd [-L] [--logical] [-P] [--phys",
+      "sha256": "20edb3441efd02eb08316f4a151893e909d1696c015c50e3834854155cab30a8"
+    },
+    {
+      "cmd": "qalter",
+      "status": 0,
+      "bytes": 300,
+      "prefix": "usage: qalter [-a date_time] [-A account",
+      "sha256": "0b339aa5217630a0c0103292cd98a57e540e4048b5d76189ba3cf7edcc447c59"
+    },
+    {
+      "cmd": "qdel",
+      "status": 0,
+      "bytes": 74,
+      "prefix": "usage: qdel [-a] [-u user_list] [-x] [-h",
+      "sha256": "69a644e9c84ecc117983566feefc51164df67c6f1ce2eb9b88b98c86fef58c4f"
+    },
+    {
+      "cmd": "qhold",
+      "status": 0,
+      "bytes": 63,
+      "prefix": "usage: qhold [--hold u|h] [-h] [--help] ",
+      "sha256": "49cc28fc44c2fb7523dc968b250098728858a177b1783565a167ce055f111027"
+    },
+    {
+      "cmd": "qmove",
+      "status": 0,
+      "bytes": 62,
+      "prefix": "usage: qmove [-h] [--help] [--] destinat",
+      "sha256": "0354c698906b4010e0ccdfb781406377c8d6c3004b9bff455898a76c053a03a8"
+    },
+    {
+      "cmd": "qmsg",
+      "status": 0,
+      "bytes": 67,
+      "prefix": "usage: qmsg [-E] [-O] [-h] [--help] [--]",
+      "sha256": "2fb88ad2b423bc043c724ce596c26ee488abebf65cfc1f6a3daeedf9786b4868"
+    },
+    {
+      "cmd": "qrerun",
+      "status": 0,
+      "bytes": 51,
+      "prefix": "usage: qrerun [-h] [--help] [--] job_ide",
+      "sha256": "26449ef088827470bce7c031c2f128fb1196adab33f6f66228aa9208022bc45a"
+    },
+    {
+      "cmd": "qrls",
+      "status": 0,
+      "bytes": 62,
+      "prefix": "usage: qrls [--hold u|h] [-h] [--help] [",
+      "sha256": "0a1465500000b424a231e37eae572c25d1ad85438fece96b7dd33d6f7f96a467"
+    },
+    {
+      "cmd": "qselect",
+      "status": 0,
+      "bytes": 183,
+      "prefix": "usage: qselect [-a time] [-A account] [-",
+      "sha256": "b0e376129e061467f2128c92ff40d7842db898e62f35c3f9ea9030418fe917ed"
+    },
+    {
+      "cmd": "qsig",
+      "status": 0,
+      "bytes": 61,
+      "prefix": "usage: qsig [-s signal] [-h] [--help] [-",
+      "sha256": "7aaab767558e0b51bc618a0f5e944ce9fbd6fdedebb408030f7e062b90a7993e"
+    },
+    {
+      "cmd": "qstat",
+      "status": 0,
+      "bytes": 82,
+      "prefix": "usage: qstat [-J] [-f] [-p] [-t] [-u use",
+      "sha256": "12ce94db326e705d3437042de7c233a5b6c4389b7dbdba7421524386655a8bca"
+    },
+    {
+      "cmd": "qsub",
+      "status": 0,
+      "bytes": 275,
+      "prefix": "usage: qsub [-a time] [-A account] [-c i",
+      "sha256": "479bb5c5df6ee38d6e84e6fb206407ad18b3e9fdf52f92f74c80cb5fb6036842"
+    },
+    {
+      "cmd": "realpath",
+      "status": 0,
+      "bytes": 103,
+      "prefix": "usage: realpath [-e|-m] [-q] [-s] [--rel",
+      "sha256": "108fe6150a9e197ef0730bff2d7d7763f3d0e1781037d8f2ad79d769c33f3810"
+    },
+    {
+      "cmd": "renice",
+      "status": 0,
+      "bytes": 111,
+      "prefix": "usage: renice [-n increment] [-p pid...]",
+      "sha256": "8f3f959ef0c413a620124b2a2a88441afb769e594ba1997d35fca137315a6e05"
+    },
+    {
+      "cmd": "rm",
+      "status": 0,
+      "bytes": 70,
+      "prefix": "usage: rm [-d] [-f] [-i] [-I] [-r|-R] [-",
+      "sha256": "b1f288441f78c879dfabdcc24ea959bcdc3be7a9893fdd1ac110bab78b4627db"
+    },
+    {
+      "cmd": "rmdel",
+      "status": 0,
+      "bytes": 97,
+      "prefix": "usage: rmdel -r SID [--] file...\n-h, --h",
+      "sha256": "a7ec8356138c00ae27d25a9891b6688f5bebab4154abf7f855ba64ab13a8874a"
+    },
+    {
+      "cmd": "rmdir",
+      "status": 0,
+      "bytes": 302,
+      "prefix": "usage: rmdir [-p] [-v] [--ignore-fail-on",
+      "sha256": "1bf28f868fce794fa0840ac43b2897615347b598094b34aeddff075d582e9fc2"
+    },
+    {
+      "cmd": "sact",
+      "status": 0,
+      "bytes": 53,
+      "prefix": "usage: sact [--] file...\n-h, --help  pri",
+      "sha256": "6df874c26fdac7a39afca92633031eb00eb8536bb9601f1e805e87a6f23be80c"
+    },
+    {
+      "cmd": "sccs",
+      "status": 0,
+      "bytes": 227,
+      "prefix": "usage: sccs [-r] [-d path] [-p path] [--",
+      "sha256": "9fbc92fda6f1506fa90a6aa42e3c530ff63c45eb39b6d6c833f9a2ecead65e00"
+    },
+    {
+      "cmd": "sed",
+      "status": 0,
+      "bytes": 285,
+      "prefix": "usage: sed [-n] [-u] [-i] [-e script] [-",
+      "sha256": "bc076cc60aee58febb1d74aa26a854c432c06dbbeb6f524b851b1f2647f0d79e"
+    },
+    {
+      "cmd": "seq",
+      "status": 0,
+      "bytes": 93,
+      "prefix": "usage: seq [-h|--help] [-s|--separator S",
+      "sha256": "6bf3bce532d0f6cac548342d145e027ba345b3d764767345c960fd372c4dc8e5"
+    },
+    {
+      "cmd": "sh",
+      "status": 0,
+      "bytes": 62,
+      "prefix": "usage: sh [-h|--help] [-c command_string",
+      "sha256": "9f58acde4bc9f1b12fa0eb5d422261dfe05bd69e93eaa0b74bc5a699ec7b1e3c"
+    },
+    {
+      "cmd": "sleep",
+      "status": 0,
+      "bytes": 38,
+      "prefix": "usage: sleep [-h|--help] [--] seconds\n",
+      "sha256": "5238fe0652825ce5f0d3569827e0348d9a1091e31d07971357125b05f6e8b46c"
+    },
+    {
+      "cmd": "sort",
+      "status": 0,
+      "bytes": 282,
+      "prefix": "usage: sort [-h|--help] [-b|--ignore-lea",
+      "sha256": "c9e53e7747d520d302eddc38c7c68551c46591e7f139497c8d49eea6524a6ebf"
+    },
+    {
+      "cmd": "split",
+      "status": 0,
+      "bytes": 172,
+      "prefix": "usage: split [-h|--help] [-a|--suffix-le",
+      "sha256": "660056faaea5fa89cce7b45ab6b98338d9c822e489008dbfe4c118741a959233"
+    },
+    {
+      "cmd": "strings",
+      "status": 0,
+      "bytes": 137,
+      "prefix": "usage: strings [-h|--help] [-a|--all] [-",
+      "sha256": "c40a9ff79ae7057ba4ae0bb8c4b6dfed07d9c474a947a194c03ab9ee30d87d61"
+    },
+    {
+      "cmd": "strip",
+      "status": 0,
+      "bytes": 108,
+      "prefix": "usage: strip [-d|-g|-S|--strip-debug] [-",
+      "sha256": "1686c428c1eef9444c17a815ba1298809c3f3d98c71c11a45ce6086d80f80251"
+    },
+    {
+      "cmd": "stty",
+      "status": 0,
+      "bytes": 63,
+      "prefix": "usage: stty [-a|-all|--all] [-g] [-h|--h",
+      "sha256": "f46d96c3de49144eff9b66c668b7fa8040b397e9f9dd3988a86aab4121a132b9"
+    },
+    {
+      "cmd": "sudo",
+      "status": 0,
+      "bytes": 46,
+      "prefix": "usage: sudo [-h|--help] [--] command [ar",
+      "sha256": "08cb69a84e860e0342b49e40fea9c348368c9e01b6aa8ac4cd2348b32f1564ff"
+    },
+    {
+      "cmd": "sync",
+      "status": 0,
+      "bytes": 24,
+      "prefix": "usage: sync [-h|--help]\n",
+      "sha256": "bf65bd7812e84d4d34ada0b09faa202512c57d1a24730822767a1c906d342baf"
+    },
+    {
+      "cmd": "tabs",
+      "status": 0,
+      "bytes": 74,
+      "prefix": "usage: tabs [-a|-a2|-c|-c2|-c3|-f|-p|-s|",
+      "sha256": "ebde006332094e04eda8a8e8a187ef6404e0cc9ef4604b98f10dcaabacafe37f"
+    },
+    {
+      "cmd": "tail",
+      "status": 0,
+      "bytes": 153,
+      "prefix": "usage: tail [-n number|--lines number] [",
+      "sha256": "2c370c121a0abadd2b74d8dede84e2dc9ce88376a7cafe44a9ea45b49efed56c"
+    },
+    {
+      "cmd": "talk",
+      "status": 0,
+      "bytes": 49,
+      "prefix": "usage: talk [-h] [--help] [--] person [t",
+      "sha256": "671f52544f36e8f6314789475c4b80561e67f8f7fdde0de4a2c2b8053063bc96"
+    },
+    {
+      "cmd": "tee",
+      "status": 0,
+      "bytes": 50,
+      "prefix": "usage: tee [-a] [-i] [-h] [--help] [--] ",
+      "sha256": "ae8e16e7492731b2cf242a6d412458c66b03d3952ee1ae0ee933a98b5f710b4a"
+    },
+    {
+      "cmd": "test",
+      "status": 0,
+      "bytes": 175,
+      "prefix": "usage: test [-h] [--help] [--] [expressi",
+      "sha256": "d4d8c6050175bfcf7f81410e2c455ac386feee90f85b10914bd052219cc749e4"
+    },
+    {
+      "cmd": "tic",
+      "status": 0,
+      "bytes": 61,
+      "prefix": "usage: tic [-c] [-v] [-x] [-o dir] [-h] ",
+      "sha256": "7eef1cce166b9c2152527e7af5dbc9390b7d217b4e3c5e7b144a03f9d51a9a38"
+    },
+    {
+      "cmd": "time",
+      "status": 0,
+      "bytes": 58,
+      "prefix": "usage: time [-p] [-h] [--help] [--] util",
+      "sha256": "c9632d45c3155cb691d81c9f4779e0256dbd2e19d968496de892ee6edd137784"
+    },
+    {
+      "cmd": "toe",
+      "status": 0,
+      "bytes": 69,
+      "prefix": "usage: toe [-a] [-u] [-U] [-v] [-R dir] ",
+      "sha256": "eb31fbb337a8217b1af2d59869a8bddd80339d1d4e0a410d7752d5daadae0eea"
+    },
+    {
+      "cmd": "top",
+      "status": 0,
+      "bytes": 86,
+      "prefix": "usage: top [-d seconds] [-n count] [-b] ",
+      "sha256": "412d517e6e4f80ae62647e9ce104bf0c7b32fc396e7859c43792a85b82d5297d"
+    },
+    {
+      "cmd": "touch",
+      "status": 0,
+      "bytes": 127,
+      "prefix": "usage: touch [-a] [-c] [-f] [-m] [-r fil",
+      "sha256": "3fc55b77747190169a5aca05b0d3f50f28d0cb5ea40dbd6b90850c4d5fb5d95d"
+    },
+    {
+      "cmd": "tput",
+      "status": 0,
+      "bytes": 68,
+      "prefix": "usage: tput [-T type] [--term type] [-S]",
+      "sha256": "a5b89d705de856a56053b4991c03a1ff5ddb8a1df590a9eeda66cf5640b67a05"
+    },
+    {
+      "cmd": "tr",
+      "status": 0,
+      "bytes": 136,
+      "prefix": "usage: tr [-c] [-C] [-d] [-s] [-t] [--co",
+      "sha256": "2bdc272f622c5c5ae756ae33d834d84af7adb6a132a30854014a3b8dbdfb51b4"
+    },
+    {
+      "cmd": "tree",
+      "status": 0,
+      "bytes": 132,
+      "prefix": "usage: tree [-a] [-d] [-f] [-s] [-p] [-F",
+      "sha256": "2f7a6ab4a87c2c488db468162d8b77d8adf1750334be4ab62e7253e77e22d924"
+    },
+    {
+      "cmd": "true",
+      "status": 0,
+      "bytes": 44,
+      "prefix": "usage: true [-h] [--help] [--] [operand.",
+      "sha256": "203cb37c1e259b41a80cbad97d96610e2fd0237259dda3c89b5805407b4b2ac9"
+    },
+    {
+      "cmd": "tset",
+      "status": 0,
+      "bytes": 110,
+      "prefix": "usage: tset [-I] [-Q] [-q] [-r] [-s] [-e",
+      "sha256": "e3280b36d9090c2d4cbe8e82f4c19a2e63954bb113451fb64cca3dc78195192d"
+    },
+    {
+      "cmd": "tsort",
+      "status": 0,
+      "bytes": 39,
+      "prefix": "usage: tsort [-h] [--help] [--] [file]\n",
+      "sha256": "01fb63906c99f6c2fd6f96bfed7746d7f72cb51093790dd48ebb405af1d7a65c"
+    },
+    {
+      "cmd": "tty",
+      "status": 0,
+      "bytes": 56,
+      "prefix": "usage: tty [-s] [--silent] [--quiet] [-h",
+      "sha256": "c1b898a146074a154351024e16b23a7fd8cc55566f51e2841953d6527b7695ac"
+    },
+    {
+      "cmd": "umask",
+      "status": 0,
+      "bytes": 53,
+      "prefix": "usage: umask [-p] [-S] [--print] [--symb",
+      "sha256": "c392238f7ce9af600cbb3eac954f71a34ebf6fd39888625687efe45c1aa20f84"
+    },
+    {
+      "cmd": "uname",
+      "status": 0,
+      "bytes": 130,
+      "prefix": "usage: uname [-a] [-m] [-n] [-r] [-s] [-",
+      "sha256": "ffe2a0567f4a98a330c9f94b555e0b1d35afe9886e5fd3e9a2ce0e6cedae11f9"
+    },
+    {
+      "cmd": "uncompress",
+      "status": 0,
+      "bytes": 76,
+      "prefix": "usage: uncompress [-c] [-f] [-v] [--stdo",
+      "sha256": "60d46798657d118941382414e0a17a05363c16175ed57ed78e0b3e1d48f08708"
+    },
+    {
+      "cmd": "unexpand",
+      "status": 0,
+      "bytes": 84,
+      "prefix": "usage: unexpand [-a] [--first-only] [-t ",
+      "sha256": "9e2157bf034f9257bce3a27fedcc6e0c9775c59e1594f37144c58a2e6d3c4118"
+    },
+    {
+      "cmd": "unget",
+      "status": 0,
+      "bytes": 42,
+      "prefix": "usage: unget [-n] [-r sid] [-s] s.file..",
+      "sha256": "7b04cc25d9b8d471f9cc2e82311f23e04514a7ac35aba6091fc0b8b028bf1589"
+    },
+    {
+      "cmd": "uniq",
+      "status": 0,
+      "bytes": 375,
+      "prefix": "usage: uniq [-c|-d|-u] [-f fields] [-s c",
+      "sha256": "5564a6507c59bc8440a2571e7a31af792a255d9141bf224d12a46847594f035c"
+    },
+    {
+      "cmd": "unlink",
+      "status": 0,
+      "bytes": 72,
+      "prefix": "usage: unlink [-h] [--] pathname\n  -h, -",
+      "sha256": "52c10c430de47550727073299b922fabbf642ff92f892ab07fe365eee84d37f6"
+    },
+    {
+      "cmd": "uucp",
+      "status": 0,
+      "bytes": 670,
+      "prefix": "usage: uucp [-cCdfjmruh] [-g grade] [-n ",
+      "sha256": "bb7a95f0da195fb9da7af414b2235ec3d5992e696b44fba7c7b0c9e3b422fd39"
+    },
+    {
+      "cmd": "uudecode",
+      "status": 0,
+      "bytes": 186,
+      "prefix": "usage: uudecode [-o outfile] [-p] [-h] [",
+      "sha256": "f01522befa8a5056dcc5a4aca26fd55f4da51e0b0fbc0e4626bebce6e78527d3"
+    },
+    {
+      "cmd": "uuencode",
+      "status": 0,
+      "bytes": 133,
+      "prefix": "usage: uuencode [-m] [-h] [--] [file] de",
+      "sha256": "9a6519b17066c7276933c28174aa8b083895847677377c924eb19b250394859c"
+    },
+    {
+      "cmd": "uustat",
+      "status": 0,
+      "bytes": 615,
+      "prefix": "usage: uustat [-a] [-e] [-j] [-k job] [-",
+      "sha256": "7aab259323590087965c0d67d99c45443c7934b8e6a348b0539d07f6354991b8"
+    },
+    {
+      "cmd": "uux",
+      "status": 0,
+      "bytes": 603,
+      "prefix": "usage: uux [-] [-a address] [-b] [-C] [-",
+      "sha256": "3f23844d0cd0d13e42af8110fff185ca9942eabf8e0adb195e27236c9e848709"
+    },
+    {
+      "cmd": "val",
+      "status": 0,
+      "bytes": 283,
+      "prefix": "usage: val [-r sid] [-s] [-m name] [-y t",
+      "sha256": "c14f230636109d767c6b458c654fbcf2cb0bd3f7ff8ef1cab456c592f71de806"
+    },
+    {
+      "cmd": "vi",
+      "status": 0,
+      "bytes": 345,
+      "prefix": "usage: vi [-rR] [-c command] [-t tag] [-",
+      "sha256": "0125306d2485c462c4b0a9d5b01f2ea301ff7a9c5de9a8a41f513a66aa30e71a"
+    },
+    {
+      "cmd": "wc",
+      "status": 0,
+      "bytes": 290,
+      "prefix": "usage: wc [-c] [-m] [-l] [-w] [-L] [-h] ",
+      "sha256": "29abb2b68efb618a15f8616b1deeccbce5fc55173493805cf6f2b0a70f72c14d"
+    },
+    {
+      "cmd": "what",
+      "status": 0,
+      "bytes": 46,
+      "prefix": "usage: what [-s] [-h] [--help] [--] [fil",
+      "sha256": "5899d64bb986a8d30e6680db0326e1ab99bdb26e98c3109411064064e7f7a7cf"
+    },
+    {
+      "cmd": "which",
+      "status": 0,
+      "bytes": 50,
+      "prefix": "usage: which [-a] [-s] [-h] [--help] [--",
+      "sha256": "4a11e0ac252b1cd4a7f0795d9258debb8e82125f6d447ee9eb68f7b6aa375941"
+    },
+    {
+      "cmd": "who",
+      "status": 0,
+      "bytes": 67,
+      "prefix": "usage: who [-H] [-m] [-q] [-s] [-T] [-u]",
+      "sha256": "b2f8bd72e0118c4156a6d35ad16b9f6c9649706bdda6f8ec839059506397e82c"
+    },
+    {
+      "cmd": "whoami",
+      "status": 0,
+      "bytes": 28,
+      "prefix": "usage: whoami [-h] [--help]\n",
+      "sha256": "e906d9838af7a2470ba2e960b473c1cb8ea43fddc7b7cf4bd2b18d59061d9897"
+    },
+    {
+      "cmd": "write",
+      "status": 0,
+      "bytes": 48,
+      "prefix": "usage: write [-h] [--help] [--] user [te",
+      "sha256": "d33acbe6313110e126861f8a3f0487ae97ca6df208b24b276430fcbee630d16e"
+    },
+    {
+      "cmd": "xargs",
+      "status": 0,
+      "bytes": 122,
+      "prefix": "usage: xargs [-n count] [-s size] [-a fi",
+      "sha256": "72f324d79876e959715ca338245f84e490889e61bf661a826462a94c6646ba49"
+    },
+    {
+      "cmd": "yacc",
+      "status": 0,
+      "bytes": 99,
+      "prefix": "usage: yacc [-d] [-l] [-t] [-v] [-b pref",
+      "sha256": "95c0be2b7db3d6cdd7ab60c1ed07d002f7040b4cf41cd9ba15b434567c9607c0"
+    },
+    {
+      "cmd": "yes",
+      "status": 0,
+      "bytes": 42,
+      "prefix": "usage: yes [-h] [--help] [--] [string...",
+      "sha256": "95ccb5a1142197bcebb5e68e1f7e77e0d656edf85f0c34d007f4ce3bf1e0e379"
+    },
+    {
+      "cmd": "zcat",
+      "status": 0,
+      "bytes": 56,
+      "prefix": "usage: zcat [-c] [-t] [-v] [-h] [--help]",
+      "sha256": "84fce97f141725ed6359ad2ce38c05e109f2bd97f26b5861cdc309652e0912ee"
+    }
+  ]
+}

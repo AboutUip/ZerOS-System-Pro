@@ -1,4 +1,4 @@
-/* 使能已经成功之后，只读一次 ZIOMMU1 的 32 位 STATUS，看 Ready 位在不在。
+/* 使能已经成功之后，只读一次 ZIOMMU2 的 32 位 STATUS，看 Ready 位在不在。
    先把调用方给的位址交给 iommuenEnable。那个位址不是公布的窗口时，使能口返回 Closed，这里原样交回 Closed，不去读 STATUS。
    使能口返回 Rejected 时，原样交回 Rejected。那一次读回不对，不能当成已经就绪。
    只有使能口返回 Ok，才读 IommuRegister.Status，偏移 0x004。Ready 位是 StatusBit.Ready，即 0x1。

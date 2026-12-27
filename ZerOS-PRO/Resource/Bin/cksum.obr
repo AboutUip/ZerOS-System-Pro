@@ -126,7 +126,7 @@ deRfun sumFd(long fd, long* sum, long* size): long {
   long offset = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
       complain("cksum: read error\n");
       return 1L;
     }
@@ -138,8 +138,8 @@ deRfun sumFd(long fd, long* sum, long* size): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       long index = 0L;
       long base = obr::proc::bytes(home);

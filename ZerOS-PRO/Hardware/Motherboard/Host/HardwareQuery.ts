@@ -21,7 +21,6 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as BoardSupportRoot } from "../Config/BoardSupport";
-import { ZerOS as ExpansionConfigRoot } from "../Config/ExpansionConfig";
 import { ZerOS as MetricPageRoot } from "./MetricPage";
 import { ZerOS as GpuSeatRoot } from "../Seat/GpuSeat";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
@@ -30,9 +29,9 @@ import { ZerOS as TimeChipRoot } from "./TimeChip";
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Motherboard {
-      const PortCount = ExpansionConfigRoot.Hardware.Motherboard.ExpansionConfig.PortCount;
       const FieldChar = PortRoot.Hardware.Motherboard.Slot.FieldChar;
       const State = PortRoot.Hardware.Motherboard.Slot.State;
+      const Capacity = PortRoot.Hardware.Motherboard.Slot.Capacity;
       const gpuInfo = GpuSeatRoot.Hardware.Motherboard.gpuInfo;
       const writeMetric = MetricPageRoot.Hardware.Motherboard.writeMetric;
       const queryPrefix = "[ZerOS.Hardware.Motherboard.HardwareQuery]";
@@ -123,7 +122,7 @@ export namespace ZerOS {
         publishText(3, 2, 0, gpu.id);
         publishText(3, 3, 0, gpu.vendor);
         publishText(3, 4, 0, gpu.protocol);
-        for (let port = 0; port < PortCount; port += 1) {
+        for (let port = 0; port < Capacity(); port += 1) {
           writeMetric(5, 0, port, BigInt(State(port)));
           if (State(port) === 0) {
             continue;
@@ -162,23 +161,32 @@ export namespace ZerOS {
         writeMetric(3, 1, 0, BigInt(panelHeight));
       }
 
+      /** 最近一次由页面发布的面板帧尺寸。错误屏按这一档排版，不用旧 640×480。 */
+      export function panelInfo(): { readonly width: number; readonly height: number; readonly hertz: number } {
+        return { width: panelWidth, height: panelHeight, hertz: panelHertz };
+      }
+
       /**
        * 打开指标页，并写下主板个数和当前已经记下的内存、面板、扩展口。
        * 第一次要在坐显卡之前。之后再调用只是把这些数再写一遍，不碰显卡那几格。
        */
       export function openQueryPage(): SharedArrayBuffer {
         const buffer = MetricPageRoot.Hardware.Motherboard.openMetricPage();
-        writeMetric(0, 0, 0, BigInt(PortCount));
+        writeMetric(0, 0, 0, BigInt(Capacity()));
         writeMetric(0, 1, 0, BigInt(protocols.length));
         publishMemory();
         writeMetric(4, 0, 0, BigInt(panelWidth));
         writeMetric(4, 1, 0, BigInt(panelHeight));
         writeMetric(4, 2, 0, BigInt(panelHertz));
+        /* Publish the current panel size for GPU seat width/height queries even
+           when the panel message arrived before the shared metric page opened. */
+        writeMetric(3, 0, 0, BigInt(panelWidth));
+        writeMetric(3, 1, 0, BigInt(panelHeight));
         /* 拍号由显示器往后加。这里只在还没人写过时发布 0，避免后一次打开把已经走完的拍清掉。 */
         if (MetricPageRoot.Hardware.Motherboard.readMetric(4, 3, 0).kind !== "value") {
           writeMetric(4, 3, 0, 0n);
         }
-        for (let index = 0; index < PortCount; index += 1) {
+        for (let index = 0; index < Capacity(); index += 1) {
           writeMetric(5, 0, index, BigInt(State(index)));
         }
         publishDevices();
@@ -195,7 +203,7 @@ export namespace ZerOS {
         }
         if (seat === 0) {
           if (field === 0) {
-            return BigInt(PortCount);
+            return BigInt(Capacity());
           }
           if (field === 1) {
             return BigInt(protocols.length);

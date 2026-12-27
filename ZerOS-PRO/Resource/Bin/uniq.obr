@@ -1,6 +1,6 @@
 /* POSIX uniq。形式是 uniq [-c|-d|-u] [-f fields] [-s chars] [-w chars] [--] [input [output]]。
-   只比较相邻行。行以字节 10 结束。一行不含结尾换行最多 8192 个八位组。
-   更长写 uniq: line too long，退出 1。最后一段没有换行也算一行，输出不补换行。
+   只比较相邻行。行以字节 10 结束。行长按需在堆里增长，不再设固定上限；
+   最后一段没有换行也算一行，输出不补换行。
    缺省写出每一组的第一行。-d 只写出现不止一次的组。-u 只写只出现一次的行。
    -c 行首是次数、一个空格、再是第一行。-c、-d、-u 后写的生效。
    -f 跳过字段（空格和制表），-s 再跳过八位组，-w 最多再比这么多个八位组。
@@ -24,21 +24,64 @@ import obr.proc.exit;
 import obr.proc.proc;
 import obr.text.num;
 import obr.text.text;
+import memory;
 
-deRfun lineMax(): long {
-  return 8192L;
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
-deRfun chunkMax(): long {
-  return 4096L;
+deRfun releaseBlock(long home, long ptr, long cap): void {
+  if (ptr != 0L && cap > 0L) {
+    obr::proc::free(home, ptr, cap * 8L);
+  }
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
 }
 
 deRfun poke(long addr, long value): void {
-  obr::oct::put(addr, 0L, value);
+  memory::storeOctet(value, addr);
 }
 
 deRfun writeErr(long home, string text): void {
@@ -46,7 +89,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home), index, text[index]);
+    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -183,10 +226,11 @@ deRfun keysEqual(long aAt, long aLen, long bAt, long bLen, long fields, long cha
 
 deRfun writeReady(long home, long fd, long* place, long count): int {
   long pending = count;
+  long block = obr::proc::ioOctets();
   while (pending > 0L) {
     long chunk = pending;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > block) {
+      chunk = block;
     }
     if (obr::proc::write(home, fd, *place, chunk) != 0L) {
       writeErr(home, "uniq: write error\n");
@@ -200,7 +244,7 @@ deRfun writeReady(long home, long fd, long* place, long count): int {
     pending = pending - wrote;
     *place = *place + wrote;
     if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
+      memory::move(obr::proc::bytes(home), obr::proc::bytes(home) + wrote * 8L, pending);
     }
   }
   return 0;
@@ -211,6 +255,17 @@ deRfun emitRaw(long home, long fd, long* place, long addr, long count): int {
     return 0;
   }
   if (fd == 1L) {
+    if (count <= 64L) {
+      long index = 0L;
+      while (index < count) {
+        if (obr::print::byte(home, u8(addr + index * 8L)) != 0L) {
+          writeErr(home, "uniq: write error\n");
+          return 1;
+        }
+        index = index + 1L;
+      }
+      return 0;
+    }
     if (obr::print::out(home, addr, count) != 0L) {
       writeErr(home, "uniq: write error\n");
       return 1;
@@ -218,12 +273,13 @@ deRfun emitRaw(long home, long fd, long* place, long addr, long count): int {
     return 0;
   }
   long offset = 0L;
+  long block = obr::proc::ioOctets();
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > block) {
+      chunk = block;
     }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    memory::move(obr::proc::bytes(home), addr + offset * 8L, chunk);
     if (writeReady(home, fd, place, chunk) != 0) {
       return 1;
     }
@@ -292,7 +348,8 @@ deRfun openPath(long home, string path, long flags, long* fd): int {
 }
 
 deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): int {
-  if (obr::proc::read(home, fd, *fileOff, chunkMax()) != 0L) {
+  long block = obr::proc::ioOctets();
+  if (obr::proc::read(home, fd, *fileOff, block) != 0L) {
     writeErr(home, "uniq: read error\n");
     return 1;
   }
@@ -301,19 +358,28 @@ deRfun readChunk(long home, long fd, long stage, long* fileOff, long* got): int 
     writeErr(home, "uniq: read error\n");
     return 1;
   }
-  if (n > chunkMax()) {
-    n = chunkMax();
+  if (n > block) {
+    n = block;
   }
-  obr::oct::copy(obr::proc::bytes(home), stage, n);
+  memory::move(stage, obr::proc::bytes(home), n);
   *fileOff = *fileOff + n;
   *got = n;
   return 0;
 }
 
-deRfun filter(long home, long inFd, long outFd, long mode, long fields, long chars, long width, long bufA, long bufB): int {
-  long stage = bufA + lineMax() * 8L;
-  long prev = bufA;
-  long cur = bufB;
+deRfun filter(long home, long inFd, long outFd, long mode, long fields, long chars, long width): int {
+  long stage = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
+  if (stage == 0L || stage < home) {
+    writeErr(home, "uniq: out of memory\n");
+    return 1;
+  }
+  defer releaseBlock(home, stage, obr::proc::ioOctets());
+  long prev = 0L;
+  long cur = 0L;
+  long prevCap = 0L;
+  long curCap = 0L;
+  defer releaseBlock(home, prev, prevCap);
+  defer releaseBlock(home, cur, curCap);
   long prevLen = 0L;
   long prevNl = 0L;
   long hasPrev = 0L;
@@ -342,6 +408,9 @@ deRfun filter(long home, long inFd, long outFd, long mode, long fields, long cha
             long swap = prev;
             prev = cur;
             cur = swap;
+            long capSwap = prevCap;
+            prevCap = curCap;
+            curCap = capSwap;
             prevLen = curLen;
             prevNl = 1L;
             hasPrev = 1L;
@@ -355,15 +424,24 @@ deRfun filter(long home, long inFd, long outFd, long mode, long fields, long cha
             long swap = prev;
             prev = cur;
             cur = swap;
+            long capSwap = prevCap;
+            prevCap = curCap;
+            curCap = capSwap;
             prevLen = curLen;
             prevNl = 1L;
             seen = 1L;
           }
           curLen = 0L;
         } else {
-          if (curLen >= lineMax()) {
-            writeErr(home, "uniq: line too long\n");
-            return 1;
+          if (curLen >= curCap) {
+            long nextCap = curCap;
+            long grown = growBytes(home, cur, curCap, curLen, curLen + 1L, &nextCap);
+            if (grown == 0L) {
+              writeErr(home, "uniq: out of memory\n");
+              return 1;
+            }
+            cur = grown;
+            curCap = nextCap;
           }
           poke(cur + curLen * 8L, bit);
           curLen = curLen + 1L;
@@ -381,6 +459,9 @@ deRfun filter(long home, long inFd, long outFd, long mode, long fields, long cha
       long swap = prev;
       prev = cur;
       cur = swap;
+      long capSwap = prevCap;
+      prevCap = curCap;
+      curCap = capSwap;
       prevLen = curLen;
       prevNl = 0L;
       hasPrev = 1L;
@@ -394,6 +475,9 @@ deRfun filter(long home, long inFd, long outFd, long mode, long fields, long cha
       long swap = prev;
       prev = cur;
       cur = swap;
+      long capSwap = prevCap;
+      prevCap = curCap;
+      curCap = capSwap;
       prevLen = curLen;
       prevNl = 0L;
       seen = 1L;
@@ -489,12 +573,6 @@ deRfun main(array[string] args): int {
     writeErr(home, "uniq: same file\n");
     return stop(home, 1L);
   }
-  long bufA = obr::proc::alloc(home, (lineMax() + chunkMax()) * 8L);
-  long bufB = obr::proc::alloc(home, lineMax() * 8L);
-  if (bufA == 0L || bufB == 0L) {
-    writeErr(home, "uniq: out of memory\n");
-    return stop(home, 1L);
-  }
   long inFd = 0L;
   int inOwned = 0;
   if (hasIn == 1 && inPath != "-") {
@@ -514,7 +592,7 @@ deRfun main(array[string] args): int {
     }
     outOwned = 1;
   }
-  int status = filter(home, inFd, outFd, mode, fields, chars, width, bufA, bufB);
+  int status = filter(home, inFd, outFd, mode, fields, chars, width);
   if (inOwned == 1) {
     obr::proc::close(home, inFd);
   }

@@ -1,0 +1,646 @@
+/* ZXD2 客机控制队列 + 数据队列 1 驱动。
+   BAR 内 SQ/CQ 环深度 16；每次请求写一个 SQ、敲门铃、等线 23 中断。
+   数据队列 1 依次做 stat、open+read+close（/kernel/start）和
+   open+write+close（/tmp/zxd2-data.txt）。 */
+import zxd2;
+import memory;
+import obr.sys.os;
+
+deRfun zxd2State(): array[long] {
+  static array[long] state = new array[long](8);
+  return state;
+}
+
+deRfun zxd2Tails(): array[long] {
+  static array[long] tails = new array[long](16);
+  return tails;
+}
+
+deRfun zxd2Read(long offset): long {
+  long bit = (long)Zxd2Mmio::BarBase + offset * (long)Zxd2Mmio::Octet;
+  volatile int* cell = (volatile int*)bit;
+  return (long)(*cell) & 0xFFFFFFFFL;
+}
+
+deRfun zxd2Write(long offset, long value): void {
+  long bit = (long)Zxd2Mmio::BarBase + offset * (long)Zxd2Mmio::Octet;
+  volatile int* cell = (volatile int*)bit;
+  *cell = (int)(value & 0xFFFFFFFFL);
+}
+
+deRfun zxd2Put64(long offset, long value): void {
+  zxd2Write(offset, value & 0xFFFFFFFFL);
+  zxd2Write(offset + 4L, (value / 4294967296L) & 0xFFFFFFFFL);
+}
+
+deRfun zxd2Get64(long offset): long {
+  long lo = zxd2Read(offset);
+  long hi = zxd2Read(offset + 4L);
+  return hi * 4294967296L + lo;
+}
+
+deRfun zxd2Load64(long offset): long {
+  long bit = (long)Zxd2Mmio::BarBase + offset * (long)Zxd2Mmio::Octet;
+  return memory::load64(bit);
+}
+
+deRfun zxd2Store64(long offset, long value): void {
+  long bit = (long)Zxd2Mmio::BarBase + offset * (long)Zxd2Mmio::Octet;
+  memory::store64(value, bit);
+}
+
+deRfun zxd2Done(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::Done * 64L);
+}
+
+deRfun zxd2Status(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::Status * 64L);
+}
+
+deRfun zxd2Ready(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::Ready * 64L);
+}
+
+deRfun zxd2DataSize(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::DataSize * 64L);
+}
+
+deRfun zxd2ReadBytes(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::ReadBytes * 64L);
+}
+
+deRfun zxd2Written(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::Written * 64L);
+}
+
+deRfun zxd2Queues(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::Queues * 64L);
+}
+
+deRfun zxd2BulkBytes(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BulkBytes * 64L);
+}
+
+deRfun zxd2BulkHead(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BulkHead * 64L);
+}
+
+deRfun zxd2Width8(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::Width8 * 64L);
+}
+
+deRfun zxd2PerQueue(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::PerQueue * 64L);
+}
+
+deRfun zxd2BigUsed(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BigUsed * 64L);
+}
+
+deRfun zxd2BigOk(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BigOk * 64L);
+}
+
+deRfun zxd2RealUsed(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealUsed * 64L);
+}
+
+deRfun zxd2RealOk(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealOk * 64L);
+}
+
+deRfun zxd2BigPaLo(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BigPaLo * 64L);
+}
+
+deRfun zxd2BigPaHi(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BigPaHi * 64L);
+}
+
+deRfun zxd2Routes(): long {
+  long witness = (long)Zxd2Witness::Base;
+  long count = 0L;
+  long index = 0L;
+  while (index < 9L) {
+    if (memory::load64(witness + ((long)Zxd2Witness::RouteBase + index) * 64L) == 1L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  return count;
+}
+
+deRfun zxd2LastSlot(): long {
+  return zxd2State()[3];
+}
+
+deRfun zxd2LastUsed(): long {
+  return zxd2State()[2];
+}
+
+deRfun zxd2ResultWord(long slot, long word): long {
+  array[long] state = zxd2State();
+  long at = state[4] + slot * 64L + word * 8L;
+  return zxd2Get64(at);
+}
+
+/* 一次同步提交：写 SQ、敲 SqTail、等中断，再读 CQ 的 queue/tag/status/used。
+   返回 CQ status；超时 -1，queue/tag 不对 -2/-3。 */
+deRfun zxd2Submit(long queue, long op, long inPtr, long inCount, long outCount, long outPtr): long {
+  array[long] state = zxd2State();
+  array[long] tails = zxd2Tails();
+  long seq = tails[queue];
+  long slot = seq % (long)Zxd2Reg::QueueDepth;
+  long at = (long)Zxd2Reg::SqRing + queue * (long)Zxd2Reg::SqRingStride + slot * 96L;
+  zxd2Put64(at + 0L, 1L);
+  zxd2Put64(at + 8L, 1L);
+  zxd2Put64(at + 16L, queue);
+  zxd2Put64(at + 24L, seq + 1L);
+  zxd2Put64(at + 32L, op);
+  zxd2Put64(at + 40L, 0L);
+  zxd2Put64(at + 48L, inPtr);
+  zxd2Put64(at + 56L, inCount);
+  zxd2Put64(at + 64L, outPtr);
+  zxd2Put64(at + 72L, outCount);
+  zxd2Put64(at + 80L, 0L);
+  zxd2Put64(at + 88L, 0L);
+  memory::store64(0L, (long)Zxd2Witness::Base + (long)Zxd2Witness::Done * 64L);
+  tails[queue] = seq + 1L;
+  state[3] = slot;
+  state[4] = (long)Zxd2Reg::ResultRing + queue * (long)Zxd2Reg::ResultRingStride;
+  long doorbell = (long)Zxd2Reg::QueueRegBase + queue * (long)Zxd2Reg::QueueStride + (long)Zxd2Reg::QueueSqTail;
+  zxd2Write(doorbell, tails[queue]);
+  long spins = 0L;
+  while (spins < 1000000L && zxd2Done() == 0L) {
+    obr::os::dwell(1L);
+    spins = spins + 1L;
+  }
+  if (zxd2Done() != 1L) {
+    state[1] = -1L;
+    state[2] = 0L;
+    return -1L;
+  }
+  long cq = (long)Zxd2Reg::CqRing + queue * (long)Zxd2Reg::CqRingStride + slot * 64L;
+  if (zxd2Get64(cq + 16L) != queue) {
+    return -2L;
+  }
+  if (zxd2Get64(cq + 24L) != seq + 1L) {
+    return -3L;
+  }
+  state[1] = zxd2Get64(cq + 32L);
+  state[2] = zxd2Get64(cq + 40L);
+  return state[1];
+}
+
+deRfun zxd2Request(long queue, long op, long inPtr, long inCount, long outCount): long {
+  return zxd2Submit(queue, op, inPtr, inCount, outCount, 0L);
+}
+
+deRfun zxd2RequestBulk(long queue, long op, long inPtr, long inCount, long outCount): long {
+  return zxd2Submit(queue, op, inPtr, inCount, outCount, 1L);
+}
+
+/* Bench helper: one real ZXD2 request on queue 0..8. Queue 0 is poll; the
+   data queues stat /kernel/start. Completion is witnessed by whichever core
+   receives that queue's IRQ line. The wait is bounded so a missing handler
+   reports failure instead of holding the diagnostic for a full timeout. */
+deRfun zxd2BenchSubmit(long queue): long {
+  return zxd2BenchSubmitMode(queue, 0L);
+}
+
+deRfun zxd2BenchSubmitKernel(long queue): long {
+  return zxd2BenchSubmitMode(queue, 1L);
+}
+
+deRfun zxd2BenchSubmitMode(long queue, long kernelWait): long {
+  if (queue < 0L || queue > 8L) {
+    return -22L;
+  }
+  long op = 6L;
+  long inCount = 13L;
+  long outCount = 48L;
+  if (queue == 0L) {
+    zxd2Put64((long)Zxd2Reg::InputRing, 1L);
+    op = 3L;
+    inCount = 1L;
+    outCount = 8L;
+  } else {
+    zxd2PutPath((long)Zxd2Reg::InputRing);
+  }
+  array[long] state = zxd2State();
+  array[long] tails = zxd2Tails();
+  long seq = tails[queue];
+  long slot = seq % (long)Zxd2Reg::QueueDepth;
+  long at = (long)Zxd2Reg::SqRing + queue * (long)Zxd2Reg::SqRingStride + slot * 96L;
+  zxd2Put64(at + 0L, 1L);
+  zxd2Put64(at + 8L, 1L);
+  zxd2Put64(at + 16L, queue);
+  zxd2Put64(at + 24L, seq + 1L);
+  zxd2Put64(at + 32L, op);
+  zxd2Put64(at + 40L, 0L);
+  zxd2Put64(at + 48L, (long)Zxd2Reg::InputRing);
+  zxd2Put64(at + 56L, inCount);
+  zxd2Put64(at + 64L, 0L);
+  zxd2Put64(at + 72L, outCount);
+  zxd2Put64(at + 80L, 0L);
+  zxd2Put64(at + 88L, 0L);
+  tails[queue] = seq + 1L;
+  state[3] = slot;
+  state[4] = (long)Zxd2Reg::ResultRing + queue * (long)Zxd2Reg::ResultRingStride;
+  long doorbell = (long)Zxd2Reg::QueueRegBase + queue * (long)Zxd2Reg::QueueStride + (long)Zxd2Reg::QueueSqTail;
+  long spins = 0L;
+  if (kernelWait != 0L) {
+    memory::store64(0L, (long)Zxd2Witness::Base + (long)Zxd2Witness::Done * 64L);
+    zxd2Write(doorbell, tails[queue]);
+    while (spins < 200L && zxd2Done() != 1L) {
+      obr::os::dwell(1L);
+      spins = spins + 1L;
+    }
+    if (zxd2Done() != 1L) {
+      memory::store64(spins, (long)Zxd2Witness::Base + 16L * 64L);
+      return -99L;
+    }
+  } else {
+    zxd2Write(doorbell, tails[queue]);
+    long hitBit = 16777216L + (3900L + queue * 9L + 8L) * 64L;
+    while (spins < 200L && memory::load64(hitBit) == 0L) {
+      obr::os::dwell(1L);
+      spins = spins + 1L;
+    }
+    if (memory::load64(hitBit) == 0L) {
+      memory::store64(spins, (long)Zxd2Witness::Base + 16L * 64L);
+      return -99L;
+    }
+  }
+  long cq = (long)Zxd2Reg::CqRing + queue * (long)Zxd2Reg::CqRingStride + slot * 64L;
+  if (zxd2Get64(cq + 16L) != queue) {
+    return -2L;
+  }
+  if (zxd2Get64(cq + 24L) != seq + 1L) {
+    return -3L;
+  }
+  state[1] = zxd2Get64(cq + 32L);
+  state[2] = zxd2Get64(cq + 40L);
+  return state[1];
+}
+
+deRfun zxd2PutPath(long offset): void {
+  zxd2Write(offset + 0L, 0x72656B2FL);
+  zxd2Write(offset + 4L, 0x2F6C656EL);
+  zxd2Write(offset + 8L, 0x72617473L);
+  zxd2Write(offset + 12L, 0x00000074L);
+}
+
+deRfun zxd2PutTmpPath(long offset): void {
+  zxd2Write(offset + 0L, 0x706D742FL);
+  zxd2Write(offset + 4L, 0x64787A2FL);
+  zxd2Write(offset + 8L, 0x61642D32L);
+  zxd2Write(offset + 12L, 0x742E6174L);
+  zxd2Write(offset + 16L, 0x00007478L);
+}
+
+deRfun zxd2PutBigPath(long offset): void {
+  zxd2Write(offset + 0L, 0x706D742FL);
+  zxd2Write(offset + 4L, 0x6769622FL);
+  zxd2Write(offset + 8L, 0x2E323135L);
+  zxd2Write(offset + 12L, 0x006E6962L);
+}
+
+deRfun zxd2PutDirPath(long offset): void {
+  zxd2Write(offset + 0L, 0x706D742FL);
+  zxd2Write(offset + 4L, 0x64787A2FL);
+  zxd2Write(offset + 8L, 0x69642D32L);
+  zxd2Write(offset + 12L, 0x00000072L);
+}
+
+deRfun zxd2Init(): long {
+  long witness = (long)Zxd2Witness::Base;
+  memory::store64(0L, witness + (long)Zxd2Witness::Done * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::Status * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::Used * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::Ready * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::DataSize * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::ReadBytes * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::Written * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::Queues * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::BulkBytes * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::BulkHead * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::Width8 * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::PerQueue * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::BigUsed * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::BigOk * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealUsed * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealOk * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::BigPaLo * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::BigPaHi * 64L);
+  long rw = 0L;
+  while (rw < 9L) {
+    memory::store64(0L, witness + ((long)Zxd2Witness::RouteBase + rw) * 64L);
+    rw = rw + 1L;
+  }
+  array[long] state = zxd2State();
+  state[0] = 0L;
+  array[long] tails = zxd2Tails();
+  long qi = 0L;
+  while (qi < 16L) {
+    tails[qi] = 0L;
+    qi = qi + 1L;
+  }
+  if (zxd2Read((long)Zxd2Reg::Magic) != (long)Zxd2Magic::Word) {
+    return -1L;
+  }
+  if (zxd2Read((long)Zxd2Reg::Abi) != (long)Zxd2Magic::Abi) {
+    return -2L;
+  }
+  if (zxd2Read((long)Zxd2Reg::SqBase) != (long)Zxd2Reg::SqRing
+      || zxd2Read((long)Zxd2Reg::CqBase) != (long)Zxd2Reg::CqRing) {
+    return -3L;
+  }
+  zxd2Write((long)Zxd2Reg::IrqMask, 1L);
+  long ul = 0L;
+  while (ul < (long)Zxd2Irq::Count) {
+    if (obr::os::irqUnmask((long)Zxd2Irq::BaseLine + ul) != 0L) {
+      return -4L;
+    }
+    ul = ul + 1L;
+  }
+  zxd2Write((long)Zxd2Reg::IrqMask, 0L);
+
+  /* 0) 每队列独立环基址与信用（深度 4） */
+  long qi2 = 0L;
+  while (qi2 <= 8L) {
+    long qb2 = (long)Zxd2Reg::QueueRegBase + qi2 * (long)Zxd2Reg::QueueStride;
+    if (zxd2Read(qb2 + (long)Zxd2Reg::QueueCredits) != (long)Zxd2Reg::QueueDepth) {
+      return -60L;
+    }
+    if (zxd2Read(qb2 + (long)Zxd2Reg::QueueSqBase)
+        != (long)Zxd2Reg::SqRing + qi2 * (long)Zxd2Reg::SqRingStride) {
+      return -61L;
+    }
+    if (zxd2Read(qb2 + (long)Zxd2Reg::QueueCqBase)
+        != (long)Zxd2Reg::CqRing + qi2 * (long)Zxd2Reg::CqRingStride) {
+      return -62L;
+    }
+    qi2 = qi2 + 1L;
+  }
+  memory::store64(1L, witness + (long)Zxd2Witness::PerQueue * 64L);
+
+  /* 1) 控制队列 poll(queue=1) */
+  zxd2Put64((long)Zxd2Reg::InputRing, 1L);
+  if (zxd2Request(0L, 3L, (long)Zxd2Reg::InputRing, 1L, 8L) != 0L
+      || zxd2LastUsed() != 8L || zxd2ResultWord(zxd2LastSlot(), 0L) < 0L) {
+    return -10L;
+  }
+
+  /* 2) 数据队列 1 stat("/kernel/start") */
+  zxd2PutPath((long)Zxd2Reg::InputRing);
+  if (zxd2Request(1L, 6L, (long)Zxd2Reg::InputRing, 13L, 48L) != 0L
+      || zxd2LastUsed() != 48L) {
+    return -11L;
+  }
+  long slot = zxd2LastSlot();
+  long kind = zxd2ResultWord(slot, 0L);
+  long size = zxd2ResultWord(slot, 1L);
+  if (kind != 1L || size < 1L) {
+    return -12L;
+  }
+  memory::store64(size, witness + (long)Zxd2Witness::DataSize * 64L);
+
+  /* 3) open("/kernel/start", mode=0) + read(32) + close */
+  zxd2Put64((long)Zxd2Reg::InputRing, 0L);
+  zxd2PutPath((long)Zxd2Reg::InputRing + 8L);
+  if (zxd2Request(1L, 1L, (long)Zxd2Reg::InputRing, 21L, 8L) != 0L
+      || zxd2LastUsed() != 8L) {
+    return -13L;
+  }
+  long h1 = zxd2ResultWord(zxd2LastSlot(), 0L);
+  if (h1 < 1L) {
+    return -14L;
+  }
+  zxd2Put64((long)Zxd2Reg::InputRing + 0L, h1);
+  zxd2Put64((long)Zxd2Reg::InputRing + 8L, 0L);
+  zxd2Put64((long)Zxd2Reg::InputRing + 16L, 32L);
+  if (zxd2Request(1L, 2L, (long)Zxd2Reg::InputRing, 24L, 32L) != 0L
+      || zxd2LastUsed() != 32L) {
+    return -15L;
+  }
+  memory::store64(zxd2LastUsed(), witness + (long)Zxd2Witness::ReadBytes * 64L);
+  zxd2Put64((long)Zxd2Reg::InputRing, h1);
+  if (zxd2Request(1L, 5L, (long)Zxd2Reg::InputRing, 8L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -16L;
+  }
+
+  /* 4) open("/tmp/zxd2-data.txt", mode=1) + write("hello zxd2") + close */
+  zxd2Put64((long)Zxd2Reg::InputRing + 0L, 1L);
+  zxd2PutTmpPath((long)Zxd2Reg::InputRing + 8L);
+  if (zxd2Request(1L, 1L, (long)Zxd2Reg::InputRing, 26L, 8L) != 0L
+      || zxd2LastUsed() != 8L) {
+    return -17L;
+  }
+  long h2 = zxd2ResultWord(zxd2LastSlot(), 0L);
+  if (h2 < 1L) {
+    return -18L;
+  }
+  zxd2Put64((long)Zxd2Reg::InputRing + 0L, h2);
+  zxd2Put64((long)Zxd2Reg::InputRing + 8L, 0L);
+  zxd2Write((long)Zxd2Reg::InputRing + 16L, 0x6C6C6568L);
+  zxd2Write((long)Zxd2Reg::InputRing + 20L, 0x787A206FL);
+  zxd2Write((long)Zxd2Reg::InputRing + 24L, 0x00003264L);
+  if (zxd2Request(1L, 3L, (long)Zxd2Reg::InputRing, 26L, 8L) != 0L
+      || zxd2LastUsed() != 8L) {
+    return -19L;
+  }
+  long wrote = zxd2ResultWord(zxd2LastSlot(), 0L);
+  if (wrote != 10L) {
+    return -20L;
+  }
+  memory::store64(wrote, witness + (long)Zxd2Witness::Written * 64L);
+  zxd2Put64((long)Zxd2Reg::InputRing, h2);
+  if (zxd2Request(1L, 4L, (long)Zxd2Reg::InputRing, 8L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -22L;
+  }
+  if (zxd2Request(1L, 5L, (long)Zxd2Reg::InputRing, 8L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -21L;
+  }
+  /* 5) setmeta（mode=0600、uid/gid=0、modified=1700000000000 ms） */
+  zxd2Put64((long)Zxd2Reg::InputRing + 0L, 384L);
+  zxd2Put64((long)Zxd2Reg::InputRing + 8L, 0L);
+  zxd2Put64((long)Zxd2Reg::InputRing + 16L, 0L);
+  zxd2Put64((long)Zxd2Reg::InputRing + 24L, 1700000000000L);
+  zxd2PutTmpPath((long)Zxd2Reg::InputRing + 32L);
+  if (zxd2Request(1L, 12L, (long)Zxd2Reg::InputRing, 50L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -25L;
+  }
+  /* 6) mkdir/remove /tmp/zxd2-dir */
+  zxd2PutDirPath((long)Zxd2Reg::InputRing);
+  if (zxd2Request(1L, 9L, (long)Zxd2Reg::InputRing, 13L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -23L;
+  }
+  if (zxd2Request(1L, 10L, (long)Zxd2Reg::InputRing, 13L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -24L;
+  }
+  /* 7) 数据队列 2..8 各做一次 stat("/kernel/start")。 */
+  long checked = 0L;
+  zxd2PutPath((long)Zxd2Reg::InputRing);
+  long q = 2L;
+  while (q <= 8L) {
+    if (zxd2Request(q, 6L, (long)Zxd2Reg::InputRing, 13L, 48L) != 0L
+        || zxd2LastUsed() != 48L) {
+      return -30L;
+    }
+    long qs = zxd2LastSlot();
+    if (zxd2ResultWord(qs, 0L) != 1L || zxd2ResultWord(qs, 1L) < 1L) {
+      return -31L;
+    }
+    checked = checked + 1L;
+    q = q + 1L;
+  }
+  memory::store64(checked, witness + (long)Zxd2Witness::Queues * 64L);
+
+  /* ZBAR2 区域描述、IOMMU 租约申请/释放/再申请、32 KiB bulk 读 >1 MiB。 */
+  if (zxd2Read((long)Zxd2Reg::RegionCount) != 1L
+      || zxd2Read((long)Zxd2Reg::RegionSize) != 65536L
+      || zxd2Read((long)Zxd2Reg::RegionRights) != 7L
+      || zxd2Read((long)Zxd2Reg::RegionWidths) != 12L) {
+    return -40L;
+  }
+  zxd2Write((long)Zxd2Reg::LeaseAcquire, 1L);
+  if (zxd2Read((long)Zxd2Reg::LeaseState) != 1L) {
+    return -41L;
+  }
+  long iovaLo = zxd2Read((long)Zxd2Reg::LeaseIovaLo);
+  long iovaHi = zxd2Read((long)Zxd2Reg::LeaseIovaHi);
+  if (zxd2Read((long)Zxd2Reg::LeaseBytes) != 32768L) {
+    return -42L;
+  }
+  if (iovaLo == 0L && iovaHi == 0L) {
+    return -42L;
+  }
+  zxd2Write((long)Zxd2Reg::LeaseRelease, 1L);
+  if (zxd2Read((long)Zxd2Reg::LeaseState) != 0L) {
+    return -43L;
+  }
+  zxd2Write((long)Zxd2Reg::LeaseAcquire, 1L);
+  if (zxd2Read((long)Zxd2Reg::LeaseState) != 1L) {
+    return -44L;
+  }
+  zxd2Put64((long)Zxd2Reg::InputRing, 0L);
+  zxd2PutPath((long)Zxd2Reg::InputRing + 8L);
+  if (zxd2Request(1L, 1L, (long)Zxd2Reg::InputRing, 21L, 8L) != 0L
+      || zxd2LastUsed() != 8L) {
+    return -45L;
+  }
+  long h3 = zxd2ResultWord(zxd2LastSlot(), 0L);
+  if (h3 < 1L) {
+    return -46L;
+  }
+  long off = 0L;
+  long total = 0L;
+  long chunks = 0L;
+  long head = 0L;
+  while (off < size) {
+    zxd2Put64((long)Zxd2Reg::InputRing + 0L, h3);
+    zxd2Put64((long)Zxd2Reg::InputRing + 8L, off);
+    zxd2Put64((long)Zxd2Reg::InputRing + 16L, 32768L);
+    if (zxd2RequestBulk(1L, 2L, (long)Zxd2Reg::InputRing, 24L, 32768L) != 0L) {
+      return -47L;
+    }
+    long got = zxd2LastUsed();
+    if (got > 32768L) {
+      return -48L;
+    }
+    if (got <= 0L) {
+      break;
+    }
+    if (chunks == 0L) {
+      head = zxd2Read((long)Zxd2Reg::BulkBase);
+      if (head != 0x31424E5AL && head != 0x4E49425AL) {
+        return -49L;
+      }
+    }
+    off = off + got;
+    total = total + got;
+    chunks = chunks + 1L;
+  }
+  if (total != size || total <= 1048576L) {
+    return -50L;
+  }
+  memory::store64(total, witness + (long)Zxd2Witness::BulkBytes * 64L);
+  memory::store64(head, witness + (long)Zxd2Witness::BulkHead * 64L);
+  zxd2Put64((long)Zxd2Reg::InputRing, h3);
+  if (zxd2Request(1L, 5L, (long)Zxd2Reg::InputRing, 8L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -51L;
+  }
+  /* ZBAR2 8-byte width: read magic+abi as one 64-bit word, write/read InputRing. */
+  if (zxd2Load64((long)Zxd2Reg::Magic) != 0x000000013244585AL) {
+    return -52L;
+  }
+  zxd2Store64((long)Zxd2Reg::InputRing, 0x1122334455667788L);
+  if (zxd2Load64((long)Zxd2Reg::InputRing) != 0x1122334455667788L) {
+    return -53L;
+  }
+  zxd2Store64((long)Zxd2Reg::InputRing, 0L);
+  memory::store64(1L, witness + (long)Zxd2Witness::Width8 * 64L);
+  /* 512 MiB 单请求 IOMMU 直连：op 15 lease-fill（字节模式 0xA5）。 */
+  zxd2Put64((long)Zxd2Reg::InputRing, 0x00000000A5A5A5A5L);
+  long bigStatus = zxd2Request(8L, 15L, (long)Zxd2Reg::InputRing, 8L, 0L);
+  if (bigStatus != 0L) {
+    return -100L + bigStatus;
+  }
+  if (zxd2LastUsed() != 536870912L) {
+    return -55L;
+  }
+  long bigPaLo = zxd2Read((long)Zxd2Reg::BigPaLo);
+  long bigPaHi = zxd2Read((long)Zxd2Reg::BigPaHi);
+  if (zxd2Read((long)Zxd2Reg::BigState) != 1L
+      || zxd2Read((long)Zxd2Reg::BigBytesReg) != 536870912L
+      || zxd2Read((long)Zxd2Reg::BigHeadLo) != 0xA5A5A5A5L
+      || zxd2Read((long)Zxd2Reg::BigTailLo) != 0xA5A5A5A5L
+      || bigPaHi != 1L || bigPaLo != 0x20000000L) {
+    return -56L;
+  }
+  memory::store64(536870912L, witness + (long)Zxd2Witness::BigUsed * 64L);
+  memory::store64(1L, witness + (long)Zxd2Witness::BigOk * 64L);
+  memory::store64(bigPaLo, witness + (long)Zxd2Witness::BigPaLo * 64L);
+  memory::store64(bigPaHi, witness + (long)Zxd2Witness::BigPaHi * 64L);
+  /* 真实 NAS 文件单请求 512 MiB 直连读取：/tmp/big512.bin。 */
+  zxd2Put64((long)Zxd2Reg::InputRing, 0L);
+  zxd2PutBigPath((long)Zxd2Reg::InputRing + 8L);
+  if (zxd2Request(1L, 1L, (long)Zxd2Reg::InputRing, 23L, 8L) != 0L
+      || zxd2LastUsed() != 8L) {
+    return -57L;
+  }
+  long h4 = zxd2ResultWord(zxd2LastSlot(), 0L);
+  if (h4 < 1L) {
+    return -58L;
+  }
+  zxd2Put64((long)Zxd2Reg::InputRing + 0L, h4);
+  zxd2Put64((long)Zxd2Reg::InputRing + 8L, 0L);
+  zxd2Put64((long)Zxd2Reg::InputRing + 16L, 536870912L);
+  if (zxd2RequestBulk(1L, 2L, (long)Zxd2Reg::InputRing, 24L, 536870912L) != 0L) {
+    return -59L;
+  }
+  if (zxd2LastUsed() != 536870912L) {
+    return -60L;
+  }
+  if (zxd2Read((long)Zxd2Reg::BigState) != 1L
+      || zxd2Read((long)Zxd2Reg::BigHeadLo) != 0x12345678L
+      || zxd2Read((long)Zxd2Reg::BigTailLo) != 0x9ABCDEF0L) {
+    return -61L;
+  }
+  memory::store64(536870912L, witness + (long)Zxd2Witness::RealUsed * 64L);
+  memory::store64(1L, witness + (long)Zxd2Witness::RealOk * 64L);
+  zxd2Put64((long)Zxd2Reg::InputRing, h4);
+  if (zxd2Request(1L, 5L, (long)Zxd2Reg::InputRing, 8L, 0L) != 0L
+      || zxd2LastUsed() != 0L) {
+    return -62L;
+  }
+  return 0L;
+}

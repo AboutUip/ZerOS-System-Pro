@@ -1,0 +1,3 @@
+# ZerOS sudoers: <user> ALL=(root) <command>
+root ALL=(root) ALL
+guest ALL=(root) /bin/id

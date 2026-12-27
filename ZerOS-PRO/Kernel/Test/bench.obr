@@ -5,6 +5,20 @@ import syscall;
 import proc;
 import vfs;
 import fd;
+import pipe;
+import console;
+import machine;
+import cpu;
+import memory;
+import board;
+import zxd2;
+import loader;
+import user;
+import dispatch;
+import sched;
+import park;
+import obr.sys.os;
+import obr.sys.atomic;
 
 /* 通过 64 B 管道环做往返校验；rounds * 64 字节。 */
 deRfun benchPipe(long table, long rounds): long {
@@ -68,12 +82,889 @@ deRfun benchFull(): long {
   return 0L;
 }
 
-deRfun benchGate(): long {
+deRfun benchClearCpuSignals(): void {
+  long core = 0L;
+  while (core < MachineCoreCount) {
+    cpuIpiTake(core);
+    cpuClearResched(core);
+    core = core + 1L;
+  }
+}
+
+/* Live 16-core queue/migration: per-core rq must hold >8 queued threads, and
+   RUNNABLE/BLOCKED migration must update rq counts and IPI/resched flags. */
+deRfun benchMigration(): long {
+  if (cpuCount() != MachineCoreCount) {
+    return -40L;
+  }
+  long online = (1L << MachineCoreCount) - 1L;
+  if (cpuOnlineMask() != online) {
+    return -41L;
+  }
+  long pid = procCurrentPid();
+  long tid = threadCreate(pid);
+  if (tid < 1L) {
+    return -42L;
+  }
+  benchClearCpuSignals();
+  long from = threadCore(tid);
+  if (from < 1L || from >= MachineCoreCount) {
+    threadExit(tid);
+    return -43L;
+  }
+  long target = from == MachineCoreCount - 1L ? 1L : MachineCoreCount - 1L;
+  long fromBefore = cpuRqCount(from);
+  long targetBefore = cpuRqCount(target);
+  long moved = threadSetAffinity(tid, 1L << target);
+  if (moved != 0L || threadCore(tid) != target
+      || cpuRqCount(from) != fromBefore - 1L
+      || cpuRqCount(target) != targetBefore + 1L) {
+    threadExit(tid);
+    return -44L;
+  }
+  if (cpuIpiPending(from) != 1L || cpuIpiPending(target) != 1L
+      || cpuReschedPending(from) != 1L || cpuReschedPending(target) != 1L) {
+    threadExit(tid);
+    return -45L;
+  }
+  benchClearCpuSignals();
+  threadSetState(tid, 2L);
+  long blockedTo = target == 1L ? 2L : 1L;
+  threadSetAffinity(tid, (1L << target) | (1L << blockedTo));
+  long blockedBefore = cpuRqCount(blockedTo);
+  if (threadMigrate(tid, blockedTo) != 0L || threadState(tid) != 2L
+      || threadCore(tid) != blockedTo || cpuRqCount(blockedTo) != blockedBefore) {
+    threadExit(tid);
+    return -46L;
+  }
+  threadSetState(tid, 1L);
+  threadExit(tid);
+
+  const long perCore = 24L;
+  array[long] tids = new array[long](MachineCoreCount * perCore);
+  long created = 0L;
+  long core = 1L;
+  while (core < MachineCoreCount) {
+    long before = cpuRqCount(core);
+    long count = 0L;
+    while (count < perCore) {
+      long queued = threadCreate(pid);
+      if (queued < 1L || threadSetAffinity(queued, 1L << core) != 0L) {
+        threadExit(queued);
+        while (created > 0L) {
+          created = created - 1L;
+          threadExit(tids[created]);
+        }
+        return -50L;
+      }
+      tids[created] = queued;
+      created = created + 1L;
+      count = count + 1L;
+    }
+    if (cpuRqCount(core) < before + perCore) {
+      while (created > 0L) {
+        created = created - 1L;
+        threadExit(tids[created]);
+      }
+      return -51L;
+    }
+    core = core + 1L;
+  }
+  while (created > 0L) {
+    created = created - 1L;
+    if (threadExit(tids[created]) != 0L) {
+      return -52L;
+    }
+  }
+  benchClearCpuSignals();
+  return 0L;
+}
+
+/* D2 guest IRQ affinity probe: boot a native AP guest image on core 15,
+   route ZXD2 completion lines 22..30 to it, let its real TVBR handler clear
+   each CQ and EOI, then reroute line 22 to resident core 2 with the kernel
+   handler and stop/restore the guest. Test-only diagnostic behind BenchGate. */
+const long BenchIrqCore = 15L;
+
+deRfun benchIrqZirqWrite(long offset, long value): void {
+  volatile int* cell = (volatile int*)(0xFFFF0000L + offset * 8L);
+  *cell = (int)(value & 0xFFFFFFFFL);
+}
+
+deRfun benchIrqZirqRead(long offset): long {
+  volatile int* cell = (volatile int*)(0xFFFF0000L + offset * 8L);
+  return (long)(*cell) & 0xFFFFFFFFL;
+}
+
+deRfun benchIrqStoreUser(long home, long word, long value): void {
+  memory::store64(value, home + 131072L + word * 64L);
+}
+
+deRfun benchIrqSmpLoad(long word): long {
+  return memory::load64(16777216L + word * 64L);
+}
+
+deRfun benchIrqSmpStore(long word, long value): void {
+  memory::store64(value, 16777216L + word * 64L);
+}
+
+deRfun benchGuestIrq(): long {
+  long target = BenchIrqCore;
+  if (procByCore(target) != 0L) {
+    return -30L;
+  }
+  long pid = procCurrentPid();
+  long core = procCore(pid);
+  if (core < 3L || core >= MachineCoreCount || core == target) {
+    return -31L;
+  }
+  long home = userHome(core);
+  long i = 0L;
+  while (i < 112L) {
+    benchIrqStoreUser(home, i, 0L);
+    i = i + 1L;
+  }
+  i = 0L;
+  while (i < 120L) {
+    benchIrqSmpStore(3880L + i, 0L);
+    i = i + 1L;
+  }
+  long size = 0L;
+  long status = loaderReadString("/boot/zxd2ap", &size);
+  if (status != 0L) {
+    benchIrqStoreUser(home, 0L, -100L - status);
+    return -100L - status;
+  }
+  long base = loaderImageAt();
+  if (size < 64L || memory::loadOctet(base) != 90L || memory::loadOctet(base + 8L) != 78L
+      || memory::loadOctet(base + 16L) != 66L || memory::loadOctet(base + 24L) != 49L) {
+    benchIrqStoreUser(home, 0L, -110L);
+    return -110L;
+  }
+  procBound(target, loaderArena(target), loaderSlot());
+  obr::os::install(target, base, size);
+  procBound(target, loaderArena(target), loaderSlot());
+  long boot = obr::os::apBootDirect(target);
+  if (boot != 0L) {
+    benchIrqStoreUser(home, 0L, -120L + boot);
+    return -120L + boot;
+  }
+  /* Let the test AP driver reach its own CQ/EOI gates and the witnessed
+     completion slots. The kernel grants the driver window for this probe. */
+  procBound(target, 0L, 77312032768L);
+  obr::os::schedule(target);
+  long spins = 0L;
+  while (spins < 2000L && benchIrqSmpLoad(3890L) != 1L) {
+    obr::os::dwell(1L);
+    spins = spins + 1L;
+  }
+  if (benchIrqSmpLoad(3890L) != 1L) {
+    benchIrqStoreUser(home, 0L, -130L);
+    return -130L;
+  }
+  long mask = 1L << target;
+  long q = 0L;
+  while (q < 9L) {
+    long line = 22L + q;
+    long aff = 0x180L + line * 8L;
+    long prio = 0x100L + line * 4L;
+    benchIrqZirqWrite(aff, mask);
+    benchIrqZirqWrite(aff + 4L, 0L);
+    benchIrqZirqWrite(prio, q % 16L);
+    if (benchIrqZirqRead(aff) != mask || benchIrqZirqRead(aff + 4L) != 0L
+        || benchIrqZirqRead(prio) != (q % 16L)) {
+      benchIrqStoreUser(home, 0L, -140L - q);
+      return -140L - q;
+    }
+    q = q + 1L;
+  }
+  long lineMask = 0L;
+  long coreMask = 0L;
+  long okCount = 0L;
+  long hits = 0L;
+  long lastLine = -1L;
+  long lastCore = -1L;
+  long reroute = -1L;
+  q = 0L;
+  while (q < 9L && status == 0L) {
+    long submitted = zxd2BenchSubmit(q);
+    if (submitted != 0L) {
+      status = -200L - q;
+      break;
+    }
+    long w = 3900L + q * 9L;
+    long wline = benchIrqSmpLoad(w);
+    long wq = benchIrqSmpLoad(w + 1L);
+    long wcore = benchIrqSmpLoad(w + 2L);
+    long wtag = benchIrqSmpLoad(w + 3L);
+    long wstatus = benchIrqSmpLoad(w + 4L);
+    long wused = benchIrqSmpLoad(w + 5L);
+    long wready = benchIrqSmpLoad(w + 6L);
+    long weoi = benchIrqSmpLoad(w + 7L);
+    long whit = benchIrqSmpLoad(w + 8L);
+    long expectedUsed = q == 0L ? 8L : 48L;
+    if (wline == 22L + q) { lineMask = lineMask | (1L << q); }
+    if (wcore == target) { coreMask = coreMask | (1L << target); }
+    if (whit >= 1L) { hits = hits + whit; }
+    if (wline == 22L + q && wq == q && wcore == target && wstatus == 0L
+        && wused == expectedUsed && weoi == 0L && whit >= 1L) {
+      okCount = okCount + 1L;
+    } else {
+      status = -230L - q;
+      break;
+    }
+    lastLine = wline;
+    lastCore = wcore;
+    long at = 16L + q * 9L;
+    benchIrqStoreUser(home, at + 0L, wline);
+    benchIrqStoreUser(home, at + 1L, wq);
+    benchIrqStoreUser(home, at + 2L, wcore);
+    benchIrqStoreUser(home, at + 3L, wtag);
+    benchIrqStoreUser(home, at + 4L, wstatus);
+    benchIrqStoreUser(home, at + 5L, wused);
+    benchIrqStoreUser(home, at + 6L, wready);
+    benchIrqStoreUser(home, at + 7L, weoi);
+    benchIrqStoreUser(home, at + 8L, whit);
+    q = q + 1L;
+  }
+  if (status == 0L && lineMask == 511L && coreMask == mask && okCount == 9L) {
+    /* Reroute line 22 from guest core 15 to kernel core 2 and submit queue 0
+       again: the guest handler witness must not change, while the kernel
+       handler must clear the CQ and complete the request. */
+    long beforeHits = benchIrqSmpLoad(3908L);
+    memory::store64(0L, 630040000L + 20L * 64L);
+    benchIrqZirqWrite(0x180L + 22L * 8L, 4L);
+    benchIrqZirqWrite(0x180L + 22L * 8L + 4L, 0L);
+    if (benchIrqZirqRead(0x180L + 22L * 8L) != 4L) {
+      status = -250L;
+    } else {
+      long second = zxd2BenchSubmitKernel(0L);
+      long afterHits = benchIrqSmpLoad(3908L);
+      if (second != 0L || afterHits != beforeHits
+          || memory::load64(630040000L + 20L * 64L) != 1L) {
+        status = -251L;
+      } else {
+        reroute = 1L;
+      }
+    }
+  }
+  long kcpu = (target + 1L) * MachineSlotBits;
+  benchIrqSmpStore(3995L, status);
+  memory::store64(1L, kcpu + 16384L);
+  memory::fence();
+  obr::os::dwell(2L);
+  q = 0L;
+  while (q < 9L) {
+    long line = 22L + q;
+    long aff = 0x180L + line * 8L;
+    benchIrqZirqWrite(aff, 0xFFFFFFFFL);
+    benchIrqZirqWrite(aff + 4L, 0xFFFFFFFFL);
+    benchIrqZirqWrite(0x100L + line * 4L, 0L);
+    q = q + 1L;
+  }
+  procUnbound(target);
+  benchIrqStoreUser(home, 0L, status);
+  benchIrqStoreUser(home, 1L, lineMask);
+  benchIrqStoreUser(home, 2L, coreMask);
+  benchIrqStoreUser(home, 3L, okCount);
+  benchIrqStoreUser(home, 4L, hits);
+  benchIrqStoreUser(home, 5L, lastLine);
+  benchIrqStoreUser(home, 6L, lastCore);
+  benchIrqStoreUser(home, 7L, reroute);
+  return status;
+}
+
+deRfun benchPipeDrop(long id): void {
+  if (id >= 1L) {
+    pipeRef(id, 0L, -1L);
+    pipeRef(id, 1L, -1L);
+  }
+}
+
+deRfun benchPipeOctet(long bit): long {
+  long value = memory::loadOctet(bit);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* L46 管道容量回归：同时存活 70 条管道越过旧 64 条上限；单次 1 MiB 写入
+   越过旧 64 KiB 固定环并扩到 1 MiB；5 KiB 写入在空间不足时返回 -11 而不是
+   旧 4 KiB 阈值下的正短写；随后验证回绕读取和引用释放。 */
+deRfun benchPipeCapacity(): long {
+  long small = pipeAcquire();
+  if (small < 1L) {
+    return -1L;
+  }
+  pipeRef(small, 0L, 1L);
+  pipeRef(small, 1L, 1L);
+  long bigId = pipeAcquire();
+  if (bigId < 1L) {
+    benchPipeDrop(small);
+    return -2L;
+  }
+  pipeRef(bigId, 0L, 1L);
+  pipeRef(bigId, 1L, 1L);
+  if (pipeSlotCapacity(small) != PipeInitialOctets
+      || pipeAtomicBytes(small) != PipeInitialOctets
+      || pipeAtomicBytes(small) < 4096L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -3L;
+  }
+
+  long big = 1048576L;
+  long chunk = 65536L;
+  /* 源取 Load.obr 留在核心 0 暂存区的完整内核映像（只读已有字节）；搬运目标/模式
+     缓冲选监督窗口未占用尾部，按 64 KiB 分块读回并与源比较，不需要额外 1 MiB 连续目标。 */
+  long srcBit = 150000000L;
+  long chunkBit = 166000000L;
+  long patternBit = 167000000L;
+  long outBit = 167200000L;
+  if (memory::loadOctet(srcBit) == 0L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -51L;
+  }
+  long index = 0L;
+  while (index < 12000L) {
+    memory::storeOctet(index % 251L, patternBit + index * 8L);
+    index = index + 1L;
+  }
+
+  long wrote = pipeSend(bigId, srcBit, big);
+  if (wrote != big || pipeSlotCapacity(bigId) < big
+      || pipeAtomicBytes(bigId) != pipeSlotCapacity(bigId)) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -52L;
+  }
+  long moved = 0L;
+  while (moved < big) {
+    long got = pipeReceive(bigId, chunkBit, chunk);
+    if (got != chunk) {
+      benchPipeDrop(bigId);
+      benchPipeDrop(small);
+      return -53L;
+    }
+    if (memory::compare(chunkBit, srcBit + moved * 8L, chunk) != 0L) {
+      benchPipeDrop(bigId);
+      benchPipeDrop(small);
+      return -54L;
+    }
+    moved = moved + chunk;
+  }
+  if (pipeReceive(bigId, chunkBit, 1L) != -11L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -55L;
+  }
+
+  /* 5 KiB 写满一部分后，再来一次 5 KiB：不得按旧 4 KiB 阈值短写 3192 B。 */
+  if (pipeSend(small, patternBit, 5000L) != 5000L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -7L;
+  }
+  if (pipeSend(small, patternBit, 5000L) != -11L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -8L;
+  }
+  if (pipeReceive(small, outBit, 5000L) != 5000L
+      || memory::compare(patternBit, outBit, 5000L) != 0L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -9L;
+  }
+  if (pipeReceive(small, outBit, 1L) != -11L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -10L;
+  }
+
+  /* 回绕：写 6000、读 3000 后 tail 绕回环中；再写 4000（内核映像字节），读 7000 校验顺序。 */
+  if (pipeSend(small, patternBit, 6000L) != 6000L
+      || pipeReceive(small, outBit, 3000L) != 3000L
+      || pipeSend(small, srcBit, 4000L) != 4000L
+      || pipeReceive(small, outBit, 7000L) != 7000L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -12L;
+  }
+  index = 0L;
+  while (index < 3000L) {
+    long expected = (3000L + index) % 251L;
+    if (benchPipeOctet(outBit + index * 8L) != expected) {
+      benchPipeDrop(bigId);
+      benchPipeDrop(small);
+      return -11L;
+    }
+    index = index + 1L;
+  }
+  if (memory::compare(outBit + 3000L * 8L, srcBit, 4000L) != 0L) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -12L;
+  }
+  if (pipeAtomicBytes(small) != PipeInitialOctets) {
+    benchPipeDrop(bigId);
+    benchPipeDrop(small);
+    return -13L;
+  }
+  benchPipeDrop(bigId);
+  benchPipeDrop(small);
+  if (pipeSlotCapacity(small) != 0L || pipeSlotCapacity(bigId) != 0L) {
+    return -14L;
+  }
+
+  array[long] reads = new array[long](70L);
+  array[long] writes = new array[long](70L);
+  long table = fdTableAlloc();
+  if (table < 0L) {
+    return -15L;
+  }
+  long made = 0L;
+  while (made < 70L) {
+    long readFd = 0L;
+    long writeFd = 0L;
+    if (fdPipe(table, &readFd, &writeFd) != 0L) {
+      long undo = 0L;
+      while (undo < made) {
+        fdClose(table, reads[undo]);
+        fdClose(table, writes[undo]);
+        undo = undo + 1L;
+      }
+      fdTableFree(table);
+      return -16L;
+    }
+    reads[made] = readFd;
+    writes[made] = writeFd;
+    made = made + 1L;
+  }
+  if (pipeCapacity() < 70L) {
+    index = 0L;
+    while (index < made) {
+      fdClose(table, reads[index]);
+      fdClose(table, writes[index]);
+      index = index + 1L;
+    }
+    fdTableFree(table);
+    return -17L;
+  }
+  index = 0L;
+  while (index < 70L) {
+    if (fdWriteByte(table, writes[index], (index + 41L) % 256L) != 0L) {
+      long undo = 0L;
+      while (undo < 70L) {
+        fdClose(table, reads[undo]);
+        fdClose(table, writes[undo]);
+        undo = undo + 1L;
+      }
+      fdTableFree(table);
+      return -18L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 70L) {
+    if (fdReadByte(table, reads[index]) != ((index + 41L) % 256L)) {
+      long undo = 0L;
+      while (undo < 70L) {
+        fdClose(table, reads[undo]);
+        fdClose(table, writes[undo]);
+        undo = undo + 1L;
+      }
+      fdTableFree(table);
+      return -19L;
+    }
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < 70L) {
+    fdClose(table, reads[index]);
+    fdClose(table, writes[index]);
+    index = index + 1L;
+  }
+  if (fdTableFree(table) != 0L) {
+    return -20L;
+  }
+  return 0L;
+}
+
+/* D2-A 调度/等待切片自检：waitq per-queue 链表顺序唤醒、wake(0) 反例、
+   跨队列 timerAll 批收割、sleep 单槽重挂/取消/空闲不扫描、线程迁移与
+   BLOCKED/RUNNABLE 原子切换、单核 >512 可运行队列、多核 rq 无饿死。 */
+deRfun d2SchedulerCheck(): long {
+  /* 1. waitqueue FIFO + wake(0) negative. */
+  waitqReset();
+  long wseq = waitqSeq(3L);
+  if (waitqWait(3L, 101L, wseq) != 0L) return -1L;
+  if (waitqWait(3L, 102L, wseq) != 0L) return -2L;
+  if (waitqWait(3L, 103L, wseq) != 0L) return -3L;
+  if (waitqWaiting(3L) != 3L) return -4L;
+  long seqBefore = waitqSeq(3L);
+  if (waitqWake(3L, 0L) != 0L) return -5L;
+  if (waitqWaiting(3L) != 3L) return -6L;
+  if (waitqSeq(3L) == seqBefore) return -7L;
+  if (waitqWake(3L, 1L) != 1L) return -8L;
+  if (waitqWoken(3L, 101L) != 1L) return -9L;
+  if (waitqWoken(3L, 102L) != 0L) return -10L;
+  if (waitqWaiting(3L) != 2L) return -11L;
+  if (waitqWake(3L, 5L) != 2L) return -12L;
+  if (waitqWoken(3L, 102L) != 1L || waitqWoken(3L, 103L) != 1L) return -13L;
+  if (waitqWaiting(3L) != 0L) return -14L;
+
+  /* 2. 600 waiters over 20 queues: capacity growth + batch deadline sweep. */
+  waitqReset();
+  long base = schedClock();
+  long totalWaiters = 600L;
+  long queuesUsed = 20L;
+  long wi = 0L;
+  while (wi < totalWaiters) {
+    long q = wi % queuesUsed;
+    long wtid = 5000L + wi;
+    long ticks = 5L + (wi % 3L) * 5L;
+    if (waitqSleep(q, wtid, ticks, waitqSeq(q)) != 0L) return -20L;
+    wi = wi + 1L;
+  }
+  if (waitqCapacity() <= 64L) return -21L;
+  if (waitqQueueCapacity() <= 8L) return -22L;
+  if (waitqTimerAll(base + 5L) != 200L) return -23L;
+  if (waitqTimerAll(base + 5L) != 0L) return -24L;
+  wi = 0L;
+  while (wi < totalWaiters) {
+    long q = wi % queuesUsed;
+    long wtid = 5000L + wi;
+    long expectWoken = wi % 3L == 0L ? 1L : 0L;
+    if (waitqWoken(q, wtid) != expectWoken) return -25L;
+    wi = wi + 1L;
+  }
+  long stillWaiting = 0L;
+  long qid = 0L;
+  while (qid < queuesUsed) {
+    stillWaiting = stillWaiting + waitqWaiting(qid);
+    qid = qid + 1L;
+  }
+  if (stillWaiting != 400L) return -26L;
+  if (waitqTimerAll(base + 15L) != 400L) return -27L;
+  wi = 0L;
+  while (wi < totalWaiters) {
+    if (wi % 3L != 0L) {
+      long q = wi % queuesUsed;
+      long wtid = 5000L + wi;
+      if (waitqWoken(q, wtid) != 1L) return -28L;
+    }
+    wi = wi + 1L;
+  }
+  if (waitqTimerAll(base + 15L) != 0L) return -29L;
+
+  /* 3. sleeper table: duplicate re-arm, cancel, idle tick no scan, batch wake. */
+  long scansStart = schedSleepTimerScans();
+  if (schedSleepOn(0L, 1L) != -22L) return -30L;
+  if (schedSleepOn(31000L, -1L) != -22L) return -31L;
+  long sbase = schedClock();
+  long sn = 600L;
+  long si = 0L;
+  while (si < sn) {
+    long stid = 31000L + si;
+    long sticks = 3L + (si % 10L);
+    if (schedSleepOn(stid, sticks) != 0L) return -32L;
+    si = si + 1L;
+  }
+  if (schedSleepOn(31000L, 12L) != 0L) return -33L;
+  if (schedSleepCancel(31007L) != 1L) return -34L;
+  if (schedSleepCancel(31007L) != 0L) return -35L;
+  if (schedSleepSlotCapacity() < sn) return -36L;
+  if (schedSleeping(31000L) == 0L) return -37L;
+  long scansAfterArm = schedSleepTimerScans();
+  if (schedTimerTick() != 0L) return -38L;
+  if (schedTimerTick() != 0L) return -39L;
+  if (schedSleepTimerScans() != scansAfterArm) return -40L;
+  if (schedTimerTick() != 59L) return -41L;
+  if (schedSleepTimerScans() != scansAfterArm + 1L) return -42L;
+  if (schedSleeping(31000L) == 0L) return -43L;
+  if (schedSleeping(31010L) != 0L) return -44L;
+  if (schedSleeping(31011L) == 0L) return -45L;
+  if (schedSleepCancel(31000L) != 1L) return -46L;
+  if (schedSleeping(31000L) != 0L) return -47L;
+  long scansBeforeRest = schedSleepTimerScans();
+  long wokenRest = 0L;
+  long steps = 0L;
+  while (steps < 9L) {
+    wokenRest = wokenRest + schedTimerTick();
+    steps = steps + 1L;
+  }
+  if (wokenRest != 539L) return -48L;
+  if (schedSleepTimerScans() != scansBeforeRest + 9L) return -49L;
+  if (schedSleeping(31011L) != 0L) return -50L;
+  si = 0L;
+  while (si < sn) {
+    if (schedSleeping(31000L + si) != 0L) return -51L;
+    si = si + 1L;
+  }
+  if (schedSleeping(31011L) != 0L || schedSleepCancel(31011L) != 0L) return -52L;
+
+  /* 4. thread migration/state transactional invariants. */
+  benchClearCpuSignals();
+  long pid = procCurrentPid();
+  long beforeThreads = threadTotal();
+  long tid = threadCreate(pid);
+  if (tid < 1L) return -60L;
+  long from = threadCore(tid);
+  if (from < 1L || from >= MachineCoreCount) {
+    threadExit(tid);
+    return -61L;
+  }
+  long target = from == MachineCoreCount - 1L ? 1L : MachineCoreCount - 1L;
+  long fromBefore = cpuRqCount(from);
+  long targetBefore = cpuRqCount(target);
+  if (cpuRqContains(from, tid) != 1L) {
+    threadExit(tid);
+    return -62L;
+  }
+  if (threadMigrate(tid, MachineCoreCount) != -22L) {
+    threadExit(tid);
+    return -63L;
+  }
+  if (threadCore(tid) != from || cpuRqCount(from) != fromBefore || cpuRqContains(from, tid) != 1L) {
+    threadExit(tid);
+    return -64L;
+  }
+  long maskBefore = threadAffinity(tid);
+  if (threadSetAffinity(tid, 0L) != -22L || threadAffinity(tid) != maskBefore) {
+    threadExit(tid);
+    return -65L;
+  }
+  if (threadSetAffinity(tid, 1L << target) != 0L) {
+    threadExit(tid);
+    return -66L;
+  }
+  if (threadCore(tid) != target || cpuRqCount(from) != fromBefore - 1L
+      || cpuRqCount(target) != targetBefore + 1L
+      || cpuRqContains(from, tid) != 0L || cpuRqContains(target, tid) != 1L) {
+    threadExit(tid);
+    return -67L;
+  }
+  if (cpuIpiPending(from) != 1L || cpuIpiPending(target) != 1L
+      || cpuReschedPending(from) != 1L || cpuReschedPending(target) != 1L) {
+    threadExit(tid);
+    return -68L;
+  }
+  benchClearCpuSignals();
+  long other = target == 1L ? 2L : 1L;
+  long otherBefore = cpuRqCount(other);
+  if (threadMigrate(tid, other) != -22L || threadCore(tid) != target
+      || cpuRqCount(other) != otherBefore || cpuRqContains(other, tid) != 0L) {
+    threadExit(tid);
+    return -69L;
+  }
+  if (threadSetState(tid, 2L) != 0L || threadQueued(tid) != 0L) {
+    threadExit(tid);
+    return -70L;
+  }
+  if (threadSetState(tid, 3L) != -22L) {
+    threadExit(tid);
+    return -71L;
+  }
+  if (threadSetAffinity(tid, 1L << other) != 0L) {
+    threadExit(tid);
+    return -72L;
+  }
+  if (threadState(tid) != 2L || threadCore(tid) != other
+      || threadQueued(tid) != 0L || cpuRqCount(other) != otherBefore + 0L) {
+    threadExit(tid);
+    return -73L;
+  }
+  if (threadSetState(tid, 1L) != 0L || threadQueued(tid) != 1L
+      || cpuRqContains(other, tid) != 1L) {
+    threadExit(tid);
+    return -74L;
+  }
+  if (threadExit(tid) != 0L) return -75L;
+  if (threadTotal() != beforeThreads) return -76L;
+  benchClearCpuSignals();
+
+  /* 5. >512 runnable threads on one core, queue capacity grows past 512. */
+  long targetCore = MachineCoreCount - 1L;
+  if (cpuOnline(targetCore) != 1L) {
+    targetCore = 1L;
+  }
+  if (targetCore < 1L || targetCore >= MachineCoreCount) return -79L;
+  long targetBase = cpuRqCount(targetCore);
+  long perTarget = 520L;
+  array[long] tids = new array[long](perTarget);
+  long made = 0L;
+  long fail = 0L;
+  while (made < perTarget && fail == 0L) {
+    long t = threadCreate(pid);
+    if (t < 1L) {
+      fail = -80L;
+    } else {
+      tids[made] = t;
+      made = made + 1L;
+      if (threadSetAffinity(t, 1L << targetCore) != 0L) {
+        fail = -81L;
+      } else if (threadCore(t) != targetCore || threadQueued(t) != 1L
+          || cpuRqContains(targetCore, t) != 1L) {
+        fail = -82L;
+      }
+    }
+  }
+  if (fail == 0L) {
+    if (cpuRqCount(targetCore) < targetBase + perTarget) {
+      fail = -83L;
+    } else if (cpuQueueCapacity(targetCore) <= 512L) {
+      fail = -84L;
+    }
+  }
+  if (fail == 0L) {
+    long checkIndex = 0L;
+    while (checkIndex < perTarget && fail == 0L) {
+      if (cpuRqContains(targetCore, tids[checkIndex]) != 1L) {
+        fail = -85L;
+      }
+      checkIndex = checkIndex + 1L;
+    }
+  }
+  long cleanIndex = 0L;
+  while (cleanIndex < made) {
+    threadExit(tids[cleanIndex]);
+    cleanIndex = cleanIndex + 1L;
+  }
+  benchClearCpuSignals();
+  if (fail != 0L) return fail;
+  if (cpuRqCount(targetCore) != targetBase) return -86L;
+  if (threadTotal() != beforeThreads) return -87L;
+
+  /* 6. multi-core full run queues: every thread runs within a bounded pick. */
+  long perCore = 2L;
+  long userCores = MachineCoreCount - 1L;
+  long totalCoreThreads = perCore * userCores;
+  array[long] coreTids = new array[long](totalCoreThreads);
+  long created = 0L;
+  long core = 1L;
+  while (core < MachineCoreCount && fail == 0L) {
+    if (cpuOnline(core) == 1L) {
+      long n = 0L;
+      while (n < perCore && fail == 0L) {
+        long t = threadCreate(pid);
+        if (t < 1L) {
+          fail = -90L;
+        } else {
+          coreTids[created] = t;
+          created = created + 1L;
+          if (threadSetAffinity(t, 1L << core) != 0L) {
+            fail = -91L;
+          } else {
+            n = n + 1L;
+          }
+        }
+      }
+    }
+    core = core + 1L;
+  }
+  core = 1L;
+  long pickedOk = 0L;
+  while (core < MachineCoreCount && fail == 0L) {
+    if (cpuOnline(core) == 1L) {
+      long found = 0L;
+      long guard = 0L;
+      long rqNow = cpuRqCount(core);
+      long limit = (rqNow + 8L) * 8L + 128L;
+      while (found < perCore && guard < limit && fail == 0L) {
+        long picked = cpuPickWeighted(core);
+        if (picked < 1L) {
+          fail = -92L;
+        } else {
+          guard = guard + 1L;
+          long known = 0L;
+          long j = 0L;
+          while (j < created) {
+            if (coreTids[j] == picked && threadCore(picked) == core) {
+              known = 1L;
+            }
+            j = j + 1L;
+          }
+          if (known == 1L) {
+            found = found + 1L;
+          } else if (cpuEnqueue(core, picked) != 0L) {
+            fail = -93L;
+          }
+        }
+      }
+      if (fail == 0L && found != perCore) {
+        fail = -94L;
+      }
+      pickedOk = pickedOk + found;
+    }
+    core = core + 1L;
+  }
+  if (fail == 0L && pickedOk != created) {
+    fail = -95L;
+  }
+  cleanIndex = 0L;
+  while (cleanIndex < created) {
+    threadExit(coreTids[cleanIndex]);
+    cleanIndex = cleanIndex + 1L;
+  }
+  benchClearCpuSignals();
+  if (fail != 0L) return fail;
+  if (threadTotal() != beforeThreads) return -96L;
+  return 0L;
+}
+
+deRfun benchGate(long mode): long {
+  if (mode == 1L) { return benchForkCapacity(); }
+  if (mode == 2L) { return benchThreadCapacity(); }
+  if (mode == 4L) { return benchMigration(); }
+  if (mode == 5L) { return benchGuestIrq(); }
+  if (mode == 6L) { return fdCapacityCheck(); }
+  if (mode == 7L) { return vfsCapacityCheck(); }
+  if (mode == 8L) { return benchPipeCapacity(); }
+  if (mode == 9L) { return consoleCapacityCheck(); }
+  if (mode == 10L) { return sysconfCapacityCheck(); }
+  if (mode == 11L) { return loaderStageCheck(); }
+  if (mode >= 12L && mode <= 17L) { return dispatchStat(mode - 12L); }
+  if (mode == 18L) { return l35CapacityCheck(); }
+  if (mode == 19L) { dispatchResetStats(); return 0L; }
+  if (mode == 20L) { return procCapacity(); }
+  if (mode == 21L) { return threadCapacity(); }
+  if (mode == 22L) { return waitqCapacity(); }
+  if (mode == 23L) { return waitqQueueCapacity(); }
+  if (mode == 24L) { return schedSleepSlotCapacity(); }
+  if (mode == 25L) { return parkCapacity(); }
+  if (mode == 27L) { return d2SchedulerCheck(); }
+  if (mode == 28L) { return schedSleepTimerScans(); }
+  if (mode == 29L) { return d2RqWakeCheck(); }
+  if (mode >= 30L && mode <= 37L) { return d2Report()[mode - 30L]; }
+  if (mode >= 38L && mode <= 42L) { return d2RqWakePhases(mode - 37L); }
+  if (mode >= 43L && mode <= 50L) { return dispatchSchedStat(mode - 43L); }
+  if (mode == 51L) { dispatchSchedReset(); return 0L; }
+  if (mode == 52L) { return threadTotal(); }
+  if (mode == 53L) { return procCtxSlotCapacity(); }
+  if (mode == 54L) { return procCapacity(); }
+  if (mode == 55L) { return procCore(procCurrentPid()); }
+  if (mode == 56L) { return loaderWindowUsedQuanta(); }
+  if (mode == 57L) { return procCtxSlotUsed(); }
+  if (mode == 58L) { return loaderWindowCapacity(); }
+  if (mode == 26L) {
+    long best = 0L;
+    long core = 0L;
+    while (core < MachineCoreCount) {
+      long cap = cpuQueueCapacity(core);
+      if (cap > best) { best = cap; }
+      core = core + 1L;
+    }
+    return best;
+  }
   /* 从用户进程调用时不能拿 pid 1 的 fd 表；用当前进程。 */
   long table = procFdTable(procCurrentPid());
   if (table < 0L) {
     return -1L;
   }
+  if (mode == 3L) { return benchPipe(table, 16384L); }
   if (benchPipe(table, 16384L) != 0L) {
     return -22L;
   }
@@ -83,60 +974,56 @@ deRfun benchGate(): long {
   return benchThreadCapacity();
 }
 
-/* 511 进程并发容量。每个 fork 的 fd 表首次分配会 eager 构造 256 个 FdSlot，
-   合计约 13 万个对象；这条在启动路径太重，改由 /bin/bench 调用。 */
+/* 进程表按需增长：越过旧 512 进程界限并核对动态容量与线程总数。 */
 deRfun benchForkCapacity(): long {
-  long before = threadTotal();
-  array[long] pids = new array[long](512);
+  long beforeThreads = threadTotal();
+  long beforeProcs = procCount();
+  long target = 600L;
+  if (beforeProcs >= target) {
+    target = beforeProcs + 64L;
+  }
+  long children = target - beforeProcs;
+  array[long] pids = new array[long](children);
   long count = 0L;
-  while (count < 511L) {
-    long child = trapEntry(SyscallNo::Fork, 0L, 0L, 0L, 0L, 0L, 0L);
+  while (count < children) {
+    long child = procAlloc(0L);
     if (child < 0L) {
       return -17L;
     }
     pids[count] = child;
     count = count + 1L;
   }
-  if (threadTotal() != before + 511L) {
+  if (procCount() != target || threadTotal() != beforeThreads + children || procCapacity() < target) {
     return -18L;
   }
   count = 0L;
-  while (count < 511L) {
+  while (count < children) {
     if (procExit(pids[count], 0L) != 0L) {
       return -19L;
     }
-    count = count + 1L;
-  }
-  count = 0L;
-  while (count < 511L) {
-    if (trapEntry(SyscallNo::Wait4, 0L, 0L, 0L, 0L, 0L, 0L) < 0L) {
+    if (procWaitFor(0L, pids[count]) != pids[count]) {
       return -20L;
     }
     count = count + 1L;
   }
-  if (threadTotal() != before) {
+  if (threadTotal() != beforeThreads || procCount() != beforeProcs) {
     return -21L;
   }
   return 0L;
 }
 
-/* 线程槽容量：把当前总数补到 2032，再全部回收。只在 /bin/bench 显式跑。 */
+/* 线程表按需增长：越过旧 2032 线程界限并回收全部记录。 */
 deRfun benchThreadCapacity(): long {
   long before = threadTotal();
-  long room = 2032L - before;
-  if (room < 0L) {
-    return -30L;
+  long target = 2200L;
+  if (before >= target) {
+    target = before + 64L;
   }
-  if (room == 0L) {
-    return 0L;
-  }
-  if (room > 2032L) {
-    return -30L;
-  }
-  array[long] tids = new array[long](2032);
+  long children = target - before;
+  array[long] tids = new array[long](children);
   long pid = procCurrentPid();
   long created = 0L;
-  while (created < room) {
+  while (created < children) {
     long tid = threadCreate(pid);
     if (tid < 0L) {
       break;
@@ -145,7 +1032,7 @@ deRfun benchThreadCapacity(): long {
     created = created + 1L;
   }
   long status = 0L;
-  if (created != room || threadTotal() != 2032L) {
+  if (created != children || threadTotal() != target || threadCapacity() < target) {
     status = -31L;
   }
   while (created > 0L) {
@@ -160,6 +1047,1095 @@ deRfun benchThreadCapacity(): long {
     }
   }
   return status;
+}
+
+/* L35 容量回归：真实越过旧 512 进程/2032 线程，并越过当前标定 4096/16384；
+   同时验证每核运行队列、等待队列与休眠登记按需增长并回收。 */
+deRfun l35CapacityCheck(): long {
+  long beforeProcs = procCount();
+  long beforeThreads = threadTotal();
+  long procTarget = 4200L;
+  if (beforeProcs >= procTarget) {
+    procTarget = beforeProcs + 64L;
+  }
+  long procs = procTarget - beforeProcs;
+  array[long] pids = new array[long](procs);
+  long made = 0L;
+  while (made < procs) {
+    long child = procAlloc(0L);
+    if (child < 0L) {
+      return -101L;
+    }
+    pids[made] = child;
+    made = made + 1L;
+  }
+  if (procCount() != procTarget || procCapacity() <= 4096L || procCapacity() < procTarget) {
+    return -102L;
+  }
+  long userQueueGrown = 0L;
+  long core = 1L;
+  while (core < MachineCoreCount) {
+    if (cpuQueueCapacity(core) > 64L) { userQueueGrown = 1L; }
+    core = core + 1L;
+  }
+  if (userQueueGrown == 0L) {
+    return -103L;
+  }
+  made = 0L;
+  while (made < procs) {
+    if (procExit(pids[made], 0L) != 0L) {
+      return -104L;
+    }
+    if (procWaitFor(0L, pids[made]) != pids[made]) {
+      return -105L;
+    }
+    made = made + 1L;
+  }
+  if (procCount() != beforeProcs || threadTotal() != beforeThreads) {
+    return -106L;
+  }
+  long pid = procCurrentPid();
+  long threadTarget = 16600L;
+  if (beforeThreads >= threadTarget) {
+    threadTarget = beforeThreads + 64L;
+  }
+  long threads = threadTarget - beforeThreads;
+  array[long] tids = new array[long](threads);
+  long created = 0L;
+  while (created < threads) {
+    long tid = threadCreate(pid);
+    if (tid < 0L) {
+      return -110L;
+    }
+    tids[created] = tid;
+    created = created + 1L;
+  }
+  if (threadTotal() != threadTarget || threadCapacity() <= 16384L || threadCapacity() < threadTarget) {
+    return -111L;
+  }
+  while (created > 0L) {
+    created = created - 1L;
+    if (threadExit(tids[created]) != 0L) {
+      return -112L;
+    }
+  }
+  if (threadTotal() != beforeThreads) {
+    return -113L;
+  }
+  /* 等待队列：越过旧 64 槽与 8 队列，并验证唤醒/回收。 */
+  waitqReset();
+  long seq0 = waitqSeq(0L);
+  long waiters = 80L;
+  long w = 0L;
+  while (w < waiters) {
+    if (waitqWait(0L, 1L + w, seq0) != 0L) {
+      return -120L;
+    }
+    w = w + 1L;
+  }
+  if (waitqWaiting(0L) != waiters || waitqCapacity() <= 64L) {
+    return -121L;
+  }
+  if (waitqWake(0L, waiters) != waiters) {
+    return -122L;
+  }
+  w = 0L;
+  while (w < waiters) {
+    if (waitqWoken(0L, 1L + w) != 1L) {
+      return -123L;
+    }
+    w = w + 1L;
+  }
+  long seq12 = waitqSeq(12L);
+  if (waitqWait(12L, 1L, seq12) != 0L) {
+    return -124L;
+  }
+  if (waitqWake(12L, 1L) != 1L || waitqWoken(12L, 1L) != 1L
+      || waitqQueueCapacity() <= 8L) {
+    return -125L;
+  }
+  if (waitqWaiting(0L) != 0L) {
+    return -126L;
+  }
+  /* 休眠登记：越过旧 8 对。 */
+  long sleepers = 40L;
+  long s = 0L;
+  while (s < sleepers) {
+    if (schedSleepOn(20000L + s, 0L) != 0L) {
+      return -130L;
+    }
+    s = s + 1L;
+  }
+  if (schedSleepSlotCapacity() < sleepers) {
+    return -131L;
+  }
+  schedTimerTick();
+  if (schedSleeping(20000L) != 0L || schedSleeping(20039L) != 0L) {
+    return -132L;
+  }
+  parkForget(15L);
+  if (parkCapacity() < MachineCoreCount) {
+    return -133L;
+  }
+  if (procCount() != beforeProcs || threadTotal() != beforeThreads) {
+    return -134L;
+  }
+  return 0L;
+}
+
+deRfun d2Report(): array[long] {
+  static array[long] report = new array[long](8L);
+  return report;
+}
+
+/* D2 第二批真实切片自检：
+   1) 每核 rq 二叉最小堆索引：320 线程 >512 容量增长、O(1) 成员/中段摘除、
+      重复入队/非法参数/空队列反例、剩余线程逐个弹出无丢无重；
+   2) 权重 1:2:4 84 次堆顶挑选公平单调；
+   3) 多核满载（>512 线程跨在线用户核）与 RUNNABLE 跨核迁移、resched/IPI、
+      抢占计数/needResched 状态；
+   4) 原子 waitq wake/timer -> runnable：FIFO、批量计数、wake(0)、锁忙 -35、
+      未消费 WOKEN 拒绝 -16、非法等待者/离线核入队失败全量回滚；
+   5) 120 真实阻塞线程跨 12 队列（动态扩槽/扩队列）+ BLOCKED 跨核迁移 +
+      三轮交错唤醒无丢无重。 */
+deRfun d2RqWakeCheck(): long {
+  return d2RqWakePhases(0L);
+}
+
+/* stop 0 = all five phases; 1..5 = run through that phase only (test-only
+   isolation hook behind benchGate 38..42). */
+deRfun d2RqWakePhases(long stop): long {
+  array[long] report = d2Report();
+  long index = 0L;
+  while (index < 8L) {
+    report[index] = 0L;
+    index = index + 1L;
+  }
+  long pid = procCurrentPid();
+  if (pid < 1L) {
+    return -190L;
+  }
+  long result = 0L;
+  benchClearCpuSignals();
+  long beforeThreads = threadTotal();
+
+  /* 1. single-core heap stress */
+  if (result == 0L) {
+    long core = -1L;
+    long c = MachineCoreCount - 1L;
+    while (c >= 1L) {
+      if (cpuOnline(c) == 1L && cpuRqCount(c) == 0L) {
+        core = c;
+        break;
+      }
+      c = c - 1L;
+    }
+    if (core < 0L) {
+      c = 1L;
+      while (c < MachineCoreCount) {
+        if (cpuOnline(c) == 1L) {
+          core = c;
+          break;
+        }
+        c = c + 1L;
+      }
+    }
+    long n = 320L;
+    if (core < 0L) {
+      result = -200L;
+    } else {
+      long baseCount = cpuRqCount(core);
+      array[long] tids = new array[long](n);
+      long made = 0L;
+      while (made < n && result == 0L) {
+        long t = threadCreate(pid);
+        if (t < 1L) {
+          result = -201L;
+        } else {
+          tids[made] = t;
+          made = made + 1L;
+          if (threadSetAffinity(t, 1L << core) != 0L) {
+            result = -202L;
+          } else if (threadCore(t) != core || threadQueued(t) != 1L || cpuRqContains(core, t) != 1L) {
+            result = -203L;
+          }
+        }
+      }
+      long cap = threadCapacity();
+      array[long] owned = new array[long](cap + 1L);
+      array[long] removedFlag = new array[long](cap + 1L);
+      array[long] seen = new array[long](cap + 1L);
+      index = 0L;
+      while (index < made) {
+        if (tids[index] > 0L && tids[index] <= cap) {
+          owned[tids[index]] = 1L;
+        }
+        index = index + 1L;
+      }
+      if (result == 0L) {
+        if (cpuRqCount(core) != baseCount + n) {
+          result = -204L;
+        } else if (cpuQueueCapacity(core) <= 64L) {
+          result = -205L;
+        } else if (cpuEnqueue(core, tids[0]) != -17L || cpuRqCount(core) != baseCount + n) {
+          result = -206L;
+        } else if (cpuEnqueue(core, -7L) != -22L) {
+          result = -207L;
+        } else if (cpuRemove(core, 2000000L) != -3L) {
+          result = -208L;
+        } else if (cpuMigrate(core, core, tids[0]) != -22L) {
+          result = -209L;
+        }
+      }
+      long removed = 0L;
+      if (result == 0L) {
+        index = 0L;
+        while (index < n && result == 0L) {
+          if (index % 3L == 0L) {
+            long victim = tids[index];
+            if (cpuRemove(core, victim) != 0L) {
+              result = -210L;
+            } else if (cpuRqContains(core, victim) != 0L) {
+              result = -211L;
+            } else if (cpuRemove(core, victim) != -3L) {
+              result = -212L;
+            } else {
+              removedFlag[victim] = 1L;
+              removed = removed + 1L;
+            }
+          }
+          index = index + 1L;
+        }
+        if (result == 0L && cpuRqCount(core) != baseCount + n - removed) {
+          result = -213L;
+        }
+      }
+      long pickedCount = 0L;
+      if (result == 0L) {
+        long expected = n - removed;
+        long guard = 0L;
+        long limit = (n + baseCount + 8L) * 12L;
+        while (pickedCount < expected && guard < limit && result == 0L) {
+          long picked = cpuPickWeighted(core);
+          guard = guard + 1L;
+          if (picked < 1L) {
+            result = -214L;
+          } else if (picked <= cap && owned[picked] == 1L) {
+            if (removedFlag[picked] != 0L) {
+              result = -215L;
+            } else if (seen[picked] != 0L) {
+              result = -216L;
+            } else {
+              seen[picked] = 1L;
+              pickedCount = pickedCount + 1L;
+            }
+          } else if (cpuEnqueue(core, picked) != 0L) {
+            result = -217L;
+          }
+        }
+        if (result == 0L && pickedCount != expected) {
+          result = -218L;
+        }
+        if (result == 0L && cpuPickWeighted(core) != -11L) {
+          result = -219L;
+        }
+        if (result == 0L && cpuRqCount(core) != baseCount) {
+          result = -220L;
+        }
+        if (result == 0L) {
+          report[0] = n;
+          report[1] = pickedCount;
+        }
+      }
+      index = 0L;
+      while (index < made) {
+        if (threadExit(tids[index]) != 0L && result == 0L) {
+          result = -221L;
+        }
+        index = index + 1L;
+      }
+      if (result == 0L && threadTotal() != beforeThreads) {
+        result = -222L;
+      }
+      if (result == 0L && cpuRqCount(core) != baseCount) {
+        result = -223L;
+      }
+    }
+  }
+  if (stop == 1L) {
+    benchClearCpuSignals();
+    return result;
+  }
+
+  /* 2. weighted min-heap fairness 1:2:4 over 84 picks */
+  if (result == 0L) {
+    long core = -1L;
+    long c = 1L;
+    while (c < MachineCoreCount) {
+      if (cpuOnline(c) == 1L && cpuRqCount(c) == 0L) {
+        core = c;
+        break;
+      }
+      c = c + 1L;
+    }
+    if (core < 0L) {
+      result = -230L;
+    } else {
+      array[long] w3 = new array[long](3);
+      long made = 0L;
+      while (made < 3L && result == 0L) {
+        long t = threadCreate(pid);
+        if (t < 1L) {
+          result = -231L;
+        } else {
+          w3[made] = t;
+          made = made + 1L;
+          if (threadSetAffinity(t, 1L << core) != 0L) {
+            result = -232L;
+          }
+        }
+      }
+      if (result == 0L) {
+        if (cpuSetWeight(w3[0], 1L) != 0L || cpuSetWeight(w3[1], 2L) != 0L || cpuSetWeight(w3[2], 4L) != 0L) {
+          result = -233L;
+        } else if (cpuRqWeight(core) != 7L) {
+          result = -234L;
+        }
+      }
+      long c0 = 0L;
+      long c1 = 0L;
+      long c2 = 0L;
+      long picks = 0L;
+      while (picks < 84L && result == 0L) {
+        long picked = cpuPickWeighted(core);
+        if (picked < 1L) {
+          result = -235L;
+        } else {
+          if (picked == w3[0]) {
+            c0 = c0 + 1L;
+          } else if (picked == w3[1]) {
+            c1 = c1 + 1L;
+          } else if (picked == w3[2]) {
+            c2 = c2 + 1L;
+          } else {
+            result = -236L;
+          }
+          if (result == 0L && cpuEnqueue(core, picked) != 0L) {
+            result = -237L;
+          }
+          picks = picks + 1L;
+        }
+      }
+      if (result == 0L && (c0 >= c1 || c1 >= c2 || c0 + c1 + c2 != 84L)) {
+        result = -238L;
+      }
+      if (result == 0L) {
+        report[2] = picks;
+      }
+      index = 0L;
+      while (index < 3L) {
+        cpuSetWeight(w3[index], 1024L);
+        if (threadExit(w3[index]) != 0L && result == 0L) {
+          result = -239L;
+        }
+        index = index + 1L;
+      }
+      if (result == 0L && threadTotal() != beforeThreads) {
+        result = -240L;
+      }
+    }
+  }
+  if (stop == 2L) {
+    benchClearCpuSignals();
+    return result;
+  }
+
+  /* 3. multi-core full load, migration and preemption state */
+  if (result == 0L) {
+    long onlineCores = 0L;
+    long c = 1L;
+    while (c < MachineCoreCount) {
+      if (cpuOnline(c) == 1L) {
+        onlineCores = onlineCores + 1L;
+      }
+      c = c + 1L;
+    }
+    long perCore = 36L;
+    if (onlineCores < 1L) {
+      result = -250L;
+    } else if (onlineCores * perCore < 520L) {
+      perCore = (520L + onlineCores - 1L) / onlineCores;
+    }
+    if (result == 0L) {
+      long total = onlineCores * perCore;
+      array[long] mt = new array[long](total);
+      array[long] baseRq = new array[long](MachineCoreCount);
+      long made = 0L;
+      c = 1L;
+      while (c < MachineCoreCount && result == 0L) {
+        if (cpuOnline(c) == 1L) {
+          baseRq[c] = cpuRqCount(c);
+          long n = 0L;
+          while (n < perCore && result == 0L) {
+            long t = threadCreate(pid);
+            if (t < 1L) {
+              result = -251L;
+            } else {
+              mt[made] = t;
+              made = made + 1L;
+              if (threadSetAffinity(t, 1L << c) != 0L) {
+                result = -252L;
+              } else if (threadCore(t) != c || cpuRqContains(c, t) != 1L) {
+                result = -253L;
+              } else {
+                n = n + 1L;
+              }
+            }
+          }
+          if (result == 0L && cpuRqCount(c) != baseRq[c] + perCore) {
+            result = -254L;
+          }
+        }
+        c = c + 1L;
+      }
+      if (result == 0L && threadTotal() != beforeThreads + total) {
+        result = -255L;
+      }
+      long coreA = -1L;
+      long coreB = -1L;
+      c = 1L;
+      while (c < MachineCoreCount) {
+        if (cpuOnline(c) == 1L) {
+          if (coreA < 0L) {
+            coreA = c;
+          } else if (coreB < 0L) {
+            coreB = c;
+          }
+        }
+        c = c + 1L;
+      }
+      if (result == 0L && (coreA < 0L || coreB < 0L)) {
+        result = -256L;
+      }
+      /* first migration checks rq membership + resched/IPI on both cores */
+      if (result == 0L) {
+        benchClearCpuSignals();
+        long t = mt[0];
+        long old = threadCore(t);
+        long dest = old == coreA ? coreB : coreA;
+        long oldBefore = cpuRqCount(old);
+        long destBefore = cpuRqCount(dest);
+        long moved = threadSetAffinity(t, 1L << dest);
+        if (moved != 0L || threadCore(t) != dest) {
+          result = -257L;
+        } else if (cpuRqCount(old) != oldBefore - 1L || cpuRqCount(dest) != destBefore + 1L) {
+          result = -258L;
+        } else if (cpuRqContains(old, t) != 0L || cpuRqContains(dest, t) != 1L) {
+          result = -259L;
+        } else if (cpuIpiPending(old) != 1L || cpuIpiPending(dest) != 1L
+            || cpuReschedPending(old) != 1L || cpuReschedPending(dest) != 1L) {
+          result = -260L;
+        }
+        if (result == 0L) {
+          report[4] = 1L;
+        }
+      }
+      if (result == 0L) {
+        long migrations = report[4];
+        index = 0L;
+        while (index < total && result == 0L) {
+          if (index % 7L == 0L) {
+            long t = mt[index];
+            long old = threadCore(t);
+            long dest = old == coreA ? coreB : coreA;
+            if (threadSetAffinity(t, 1L << dest) != 0L) {
+              result = -261L;
+            } else if (threadCore(t) != dest || cpuRqContains(dest, t) != 1L || cpuRqContains(old, t) != 0L) {
+              result = -262L;
+            } else {
+              migrations = migrations + 1L;
+            }
+          }
+          index = index + 1L;
+        }
+        if (result == 0L) {
+          report[4] = migrations;
+          report[3] = total;
+        }
+      }
+      if (result == 0L) {
+        long pt = mt[0];
+        if (schedPreemptDisable(pt) != 1L) {
+          result = -263L;
+        } else if (schedPreemptCount(pt) != 1L) {
+          result = -264L;
+        } else if (schedNeedResched(pt) != 0L) {
+          result = -265L;
+        } else if (schedPreemptEnable(pt) != 1L) {
+          result = -266L;
+        } else if (schedPreemptCount(pt) != 0L) {
+          result = -267L;
+        }
+      }
+      index = 0L;
+      while (index < made) {
+        if (threadExit(mt[index]) != 0L && result == 0L) {
+          result = -268L;
+        }
+        index = index + 1L;
+      }
+      if (result == 0L && threadTotal() != beforeThreads) {
+        result = -269L;
+      }
+      c = 1L;
+      while (c < MachineCoreCount && result == 0L) {
+        if (cpuOnline(c) == 1L && cpuRqCount(c) != baseRq[c]) {
+          result = -270L;
+        }
+        c = c + 1L;
+      }
+      benchClearCpuSignals();
+    }
+  }
+  if (stop == 3L) {
+    benchClearCpuSignals();
+    return result;
+  }
+
+  /* 4. atomic waitq wake/timer -> runnable and rollback */
+  long rollbackCases = 0L;
+  if (result == 0L) {
+    long core = -1L;
+    long cur = cpuCurrent();
+    long c = 1L;
+    while (c < MachineCoreCount) {
+      if (cpuOnline(c) == 1L && c != cur) {
+        core = c;
+        break;
+      }
+      c = c + 1L;
+    }
+    if (core < 0L) {
+      c = 1L;
+      while (c < MachineCoreCount) {
+        if (cpuOnline(c) == 1L) {
+          core = c;
+          break;
+        }
+        c = c + 1L;
+      }
+    }
+    if (core < 0L) {
+      result = -290L;
+    } else {
+      long n = 8L;
+      array[long] wt = new array[long](n);
+      long made = 0L;
+      while (made < n && result == 0L) {
+        long t = threadCreate(pid);
+        if (t < 1L) {
+          result = -291L;
+        } else {
+          wt[made] = t;
+          made = made + 1L;
+          if (threadSetAffinity(t, 1L << core) != 0L) {
+            result = -292L;
+          }
+        }
+      }
+      if (result == 0L) {
+        waitqReset();
+        long seq = waitqSeq(5L);
+        index = 0L;
+        while (index < n && result == 0L) {
+          if (threadSetState(wt[index], 2L) != 0L || threadQueued(wt[index]) != 0L) {
+            result = -293L;
+          } else if (waitqWait(5L, wt[index], seq) != 0L) {
+            result = -294L;
+          }
+          index = index + 1L;
+        }
+      }
+      if (result == 0L && waitqWaiting(5L) != n) {
+        result = -295L;
+      }
+      if (result == 0L) {
+        long seqBefore = waitqSeq(5L);
+        long rc = waitqWakeRunnable(5L, 3L, 9001L);
+        if (rc != 3L || waitqWaiting(5L) != n - 3L) {
+          result = -296L;
+        } else if (waitqSeq(5L) <= seqBefore) {
+          result = -297L;
+        } else {
+          index = 0L;
+          while (index < n && result == 0L) {
+            if (index < 3L) {
+              if (threadState(wt[index]) != 1L || threadQueued(wt[index]) != 1L || cpuRqContains(core, wt[index]) != 1L) {
+                result = -298L;
+              }
+            } else if (threadState(wt[index]) != 2L || threadQueued(wt[index]) != 0L
+                || cpuRqContains(core, wt[index]) != 0L) {
+              result = -299L;
+            }
+            index = index + 1L;
+          }
+        }
+      }
+      if (result == 0L) {
+        long rc = waitqWakeRunnable(5L, 20L, 9001L);
+        if (rc != 5L || waitqWaiting(5L) != 0L) {
+          result = -300L;
+        } else {
+          index = 0L;
+          while (index < n && result == 0L) {
+            if (threadState(wt[index]) != 1L || threadQueued(wt[index]) != 1L
+                || cpuRqContains(core, wt[index]) != 1L) {
+              result = -301L;
+            }
+            index = index + 1L;
+          }
+        }
+        if (result == 0L && waitqWoken(5L, wt[0]) != 0L) {
+          result = -302L;
+        }
+      }
+      if (result == 0L) {
+        long seqBefore = waitqSeq(5L);
+        long rc = waitqWakeRunnable(5L, 0L, 9001L);
+        if (rc != 0L || waitqSeq(5L) <= seqBefore) {
+          result = -303L;
+        }
+        if (result == 0L && waitqWakeRunnable(-1L, 1L, 9001L) != -22L) {
+          result = -304L;
+        }
+        if (result == 0L && waitqWakeRunnable(5L, -1L, 9001L) != -22L) {
+          result = -305L;
+        }
+        if (result == 0L && waitqWakeRunnable(5L, 1L, 0L) != -22L) {
+          result = -306L;
+        }
+      }
+      if (result == 0L) {
+        if (threadSetState(wt[0], 2L) != 0L) {
+          result = -307L;
+        } else if (waitqWait(6L, wt[0], waitqSeq(6L)) != 0L) {
+          result = -308L;
+        } else if (waitqLock(9002L) != 0L) {
+          result = -309L;
+        } else {
+          long rc = waitqWakeRunnable(6L, 1L, 9001L);
+          if (rc != -35L || waitqWaiting(6L) != 1L || threadState(wt[0]) != 2L) {
+            result = -310L;
+          }
+          waitqUnlock(9002L);
+        }
+        if (result == 0L) {
+          if (schedLock(9002L) != 0L) {
+            result = -311L;
+          } else {
+            long rc = waitqWakeRunnable(6L, 1L, 9001L);
+            if (rc != -35L || waitqWaiting(6L) != 1L || threadState(wt[0]) != 2L) {
+              result = -312L;
+            }
+            schedUnlock(9002L);
+            if (result == 0L) {
+              if (waitqLock(9001L) != 0L) {
+                result = -313L;
+              } else {
+                waitqUnlock(9001L);
+              }
+            }
+          }
+        }
+        if (result == 0L && waitqWakeRunnable(6L, 1L, 9001L) != 1L) {
+          result = -314L;
+        }
+        if (result == 0L && threadState(wt[0]) != 1L) {
+          result = -315L;
+        }
+      }
+      if (result == 0L) {
+        if (threadSetState(wt[1], 2L) != 0L) {
+          result = -316L;
+        } else if (waitqWait(7L, wt[1], waitqSeq(7L)) != 0L) {
+          result = -317L;
+        } else if (waitqWake(7L, 1L) != 1L) {
+          result = -318L;
+        } else if (waitqWakeRunnable(7L, 1L, 9001L) != -16L) {
+          result = -319L;
+        } else if (threadState(wt[1]) != 2L || waitqWaiting(7L) != 0L) {
+          result = -320L;
+        } else if (waitqWoken(7L, wt[1]) != 1L) {
+          result = -321L;
+        }
+      }
+      if (result == 0L) {
+        if (threadSetState(wt[1], 2L) != 0L) {
+          result = -322L;
+        } else if (waitqWait(7L, wt[1], waitqSeq(7L)) != 0L) {
+          result = -323L;
+        } else if (waitqWakeRunnable(7L, 1L, 9001L) != 1L) {
+          result = -324L;
+        } else if (threadState(wt[1]) != 1L) {
+          result = -325L;
+        }
+      }
+      if (result == 0L) {
+        if (threadSetState(wt[2], 2L) != 0L) {
+          result = -326L;
+        }
+        long seqDirty = waitqSeq(8L);
+        if (result == 0L && waitqWait(8L, wt[2], seqDirty) != 0L) {
+          result = -327L;
+        }
+        if (result == 0L && waitqWait(8L, 2000000L, seqDirty) != 0L) {
+          result = -328L;
+        }
+        if (result == 0L) {
+          long seqBefore = waitqSeq(8L);
+          long rc = waitqWakeRunnable(8L, 2L, 9001L);
+          if (rc != -22L) {
+            result = -329L;
+          } else if (waitqSeq(8L) != seqBefore) {
+            result = -330L;
+          } else if (waitqWaiting(8L) != 2L) {
+            result = -331L;
+          } else if (threadState(wt[2]) != 2L || threadQueued(wt[2]) != 0L
+              || cpuRqContains(core, wt[2]) != 0L) {
+            result = -332L;
+          } else {
+            rollbackCases = rollbackCases + 1L;
+            if (waitqRemove(8L, 2000000L) != 1L) {
+              result = -333L;
+            } else if (waitqWakeRunnable(8L, 1L, 9001L) != 1L) {
+              result = -334L;
+            } else if (threadState(wt[2]) != 1L) {
+              result = -335L;
+            }
+          }
+        }
+      }
+      if (result == 0L) {
+        long coreA = -1L;
+        long coreB = -1L;
+        c = 1L;
+        while (c < MachineCoreCount) {
+          if (cpuOnline(c) == 1L && c != cur) {
+            if (coreA < 0L) {
+              coreA = c;
+            } else if (coreB < 0L) {
+              coreB = c;
+            }
+          }
+          c = c + 1L;
+        }
+        if (coreA < 0L || coreB < 0L) {
+          result = -336L;
+        } else if (threadSetAffinity(wt[3], 1L << coreA) != 0L) {
+          result = -337L;
+        } else if (threadSetAffinity(wt[4], 1L << coreB) != 0L) {
+          result = -338L;
+        } else if (threadSetState(wt[3], 2L) != 0L || threadSetState(wt[4], 2L) != 0L) {
+          result = -339L;
+        } else {
+          long seq9 = waitqSeq(9L);
+          if (waitqWait(9L, wt[3], seq9) != 0L) {
+            result = -340L;
+          } else if (waitqWait(9L, wt[4], seq9) != 0L) {
+            result = -341L;
+          } else {
+            long savedMask = cpuOnlineMask();
+            long offMask = savedMask - (1L << coreB);
+            if (cpuApplyOnlineMask(offMask) != 0L) {
+              result = -342L;
+            } else {
+              long seqBefore = waitqSeq(9L);
+              long rc = waitqWakeRunnable(9L, 2L, 9001L);
+              if (rc != -19L) {
+                result = -343L;
+              } else if (waitqSeq(9L) != seqBefore) {
+                result = -344L;
+              } else if (waitqWaiting(9L) != 2L) {
+                result = -345L;
+              } else if (threadState(wt[3]) != 2L || threadQueued(wt[3]) != 0L
+                  || cpuRqContains(coreA, wt[3]) != 0L) {
+                result = -346L;
+              } else if (threadState(wt[4]) != 2L || threadQueued(wt[4]) != 0L) {
+                result = -347L;
+              } else {
+                rollbackCases = rollbackCases + 1L;
+              }
+              cpuApplyOnlineMask(savedMask);
+              if (result == 0L && cpuOnlineMask() != savedMask) {
+                result = -348L;
+              }
+              if (result == 0L && waitqRemove(9L, wt[3]) != 1L) {
+                result = -349L;
+              }
+              if (result == 0L && waitqRemove(9L, wt[4]) != 1L) {
+                result = -350L;
+              }
+              if (result == 0L && threadSetState(wt[3], 1L) != 0L) {
+                result = -351L;
+              }
+              if (result == 0L && threadSetState(wt[4], 1L) != 0L) {
+                result = -352L;
+              }
+            }
+          }
+        }
+      }
+      if (result == 0L) {
+        waitqReset();
+        long seq10 = waitqSeq(10L);
+        if (threadSetState(wt[1], 2L) != 0L || threadSetState(wt[5], 2L) != 0L
+            || threadSetState(wt[6], 2L) != 0L) {
+          result = -353L;
+        }
+        if (result == 0L && waitqSleep(10L, wt[1], 0L, seq10) != 0L) {
+          result = -354L;
+        }
+        if (result == 0L && waitqSleep(10L, wt[5], 0L, seq10) != 0L) {
+          result = -355L;
+        }
+        if (result == 0L && waitqSleep(10L, wt[6], 1000000L, seq10) != 0L) {
+          result = -356L;
+        }
+        if (result == 0L) {
+          long now = schedClock() + 2L;
+          long rc = waitqTimerRunnable(10L, now, 9001L);
+          if (rc != 2L || waitqWaiting(10L) != 1L) {
+            result = -357L;
+          } else if (threadState(wt[1]) != 1L || threadState(wt[5]) != 1L
+              || threadState(wt[6]) != 2L) {
+            result = -358L;
+          } else if (waitqTimerRunnable(10L, 2000000000L, 9001L) != 1L) {
+            result = -359L;
+          } else if (threadState(wt[6]) != 1L || waitqWaiting(10L) != 0L) {
+            result = -360L;
+          }
+        }
+        if (result == 0L) {
+          long seq11 = waitqSeq(11L);
+          if (threadSetState(wt[7], 2L) != 0L) {
+            result = -361L;
+          } else if (waitqSleep(11L, wt[7], 0L, seq11) != 0L) {
+            result = -362L;
+          } else if (waitqSleep(11L, 2000000L, 0L, seq11) != 0L) {
+            result = -363L;
+          } else {
+            long seqBefore = waitqSeq(11L);
+            long rc = waitqTimerRunnable(11L, schedClock() + 2L, 9001L);
+            if (rc != -22L || waitqSeq(11L) != seqBefore || waitqWaiting(11L) != 2L) {
+              result = -364L;
+            } else if (threadState(wt[7]) != 2L || threadQueued(wt[7]) != 0L) {
+              result = -365L;
+            } else {
+              rollbackCases = rollbackCases + 1L;
+              waitqRemove(11L, 2000000L);
+              waitqWakeRunnable(11L, 1L, 9001L);
+            }
+          }
+        }
+        if (result == 0L && waitqTimerRunnable(-1L, 1L, 9001L) != -22L) {
+          result = -366L;
+        }
+        if (result == 0L && waitqTimerRunnable(10L, -1L, 9001L) != -22L) {
+          result = -367L;
+        }
+        if (result == 0L && waitqTimerRunnable(10L, 1L, 0L) != -22L) {
+          result = -368L;
+        }
+      }
+      if (result == 0L) {
+        index = 0L;
+        while (index < n && result == 0L) {
+          if (threadState(wt[index]) != 1L) {
+            if (threadSetState(wt[index], 1L) != 0L) {
+              result = -369L;
+            }
+          }
+          if (result == 0L && threadExit(wt[index]) != 0L) {
+            result = -370L;
+          }
+          index = index + 1L;
+        }
+        waitqReset();
+      }
+      if (result == 0L) {
+        if (threadTotal() != beforeThreads) {
+          result = -371L;
+        } else {
+          report[5] = n;
+        }
+      }
+    }
+  }
+  if (stop == 4L) {
+    benchClearCpuSignals();
+    return result;
+  }
+
+  /* 5. 120 real waiters over 12 queues, blocked migration, interleaved wake */
+  long totalWoken = 0L;
+  if (result == 0L) {
+    long nWait = 120L;
+    long queues = 12L;
+    array[long] wl = new array[long](nWait);
+    long created = 0L;
+    while (created < nWait && result == 0L) {
+      long t = threadCreate(pid);
+      if (t < 1L) {
+        result = -372L;
+      } else {
+        wl[created] = t;
+        created = created + 1L;
+      }
+    }
+    if (result == 0L && threadTotal() != beforeThreads + nWait) {
+      result = -373L;
+    }
+    if (result == 0L) {
+      waitqReset();
+      index = 0L;
+      while (index < nWait && result == 0L) {
+        long q = index % queues;
+        if (threadSetState(wl[index], 2L) != 0L || threadQueued(wl[index]) != 0L) {
+          result = -374L;
+        } else if (waitqWait(q, wl[index], waitqSeq(q)) != 0L) {
+          result = -375L;
+        }
+        index = index + 1L;
+      }
+    }
+    if (result == 0L && waitqCapacity() <= 64L) {
+      result = -376L;
+    }
+    if (result == 0L && waitqQueueCapacity() <= 8L) {
+      result = -377L;
+    }
+    if (result == 0L) {
+      long q = 0L;
+      while (q < queues && result == 0L) {
+        if (waitqWaiting(q) != 10L) {
+          result = -378L;
+        }
+        q = q + 1L;
+      }
+    }
+    if (result == 0L) {
+      long coreA = -1L;
+      long coreB = -1L;
+      long c = 1L;
+      while (c < MachineCoreCount) {
+        if (cpuOnline(c) == 1L) {
+          if (coreA < 0L) {
+            coreA = c;
+          } else if (coreB < 0L) {
+            coreB = c;
+          }
+        }
+        c = c + 1L;
+      }
+      if (coreB < 0L) {
+        result = -379L;
+      } else {
+        index = 0L;
+        while (index < nWait && result == 0L) {
+          if (index % 10L == 0L) {
+            long dest = ((index / 10L) % 2L) == 0L ? coreB : coreA;
+            if (threadSetAffinity(wl[index], 1L << dest) != 0L) {
+              result = -380L;
+            } else if (threadCore(wl[index]) != dest || threadState(wl[index]) != 2L
+                || threadQueued(wl[index]) != 0L) {
+              result = -381L;
+            }
+          }
+          index = index + 1L;
+        }
+      }
+    }
+    if (result == 0L) {
+      long cap = threadCapacity();
+      array[long] seen = new array[long](cap + 1L);
+      long round = 0L;
+      while (round < 3L && result == 0L) {
+        long want = round == 0L ? 3L : (round == 1L ? 4L : 10L);
+        long q = 0L;
+        while (q < queues && result == 0L) {
+          long remaining = 10L - (round == 0L ? 0L : (round == 1L ? 3L : 7L));
+          long expect = want > remaining ? remaining : want;
+          long rc = waitqWakeRunnable(q, want, 9001L);
+          if (rc < 0L) {
+            result = -382L;
+          } else if (rc != expect) {
+            result = -383L;
+          }
+          q = q + 1L;
+        }
+        long newly = 0L;
+        if (result == 0L) {
+          index = 0L;
+          while (index < nWait && result == 0L) {
+            long tid = wl[index];
+            if (threadState(tid) == 1L) {
+              if (tid > 0L && tid <= cap && seen[tid] == 0L) {
+                seen[tid] = 1L;
+                newly = newly + 1L;
+                totalWoken = totalWoken + 1L;
+              }
+              long cc = threadCore(tid);
+              if (threadQueued(tid) != 1L || cc < 1L || cc >= MachineCoreCount
+                  || cpuRqContains(cc, tid) != 1L) {
+                result = -384L;
+              }
+            }
+            index = index + 1L;
+          }
+          long perQNew = 3L;
+          if (round == 1L) {
+            perQNew = 4L;
+          } else if (round == 2L) {
+            perQNew = 3L;
+          }
+          long expectNew = perQNew * queues;
+          if (result == 0L && newly != expectNew) {
+            result = -385L;
+          }
+        }
+        round = round + 1L;
+      }
+      if (result == 0L && totalWoken != nWait) {
+        result = -386L;
+      }
+      if (result == 0L) {
+        long q = 0L;
+        while (q < queues && result == 0L) {
+          if (waitqWaiting(q) != 0L) {
+            result = -387L;
+          }
+          q = q + 1L;
+        }
+      }
+      index = 0L;
+      while (index < nWait) {
+        if (threadExit(wl[index]) != 0L && result == 0L) {
+          result = -388L;
+        }
+        index = index + 1L;
+      }
+      waitqReset();
+      if (result == 0L && threadTotal() != beforeThreads) {
+        result = -389L;
+      }
+    }
+  }
+  if (result == 0L) {
+    report[6] = totalWoken;
+    report[7] = rollbackCases;
+  }
+  benchClearCpuSignals();
+  return result;
 }
 
 deRfun benchRun(): long {

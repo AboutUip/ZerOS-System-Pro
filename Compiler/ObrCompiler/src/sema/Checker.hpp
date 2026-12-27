@@ -80,6 +80,8 @@ class Checker {
   bool shared_ = false;
   /** M-F：PIE 映像与动态库一样不允许函数指针（地址是装入期重定位，跨映像不通用）。 */
   bool pie_ = false;
+  /** 显式 -zbin/-zcp3 后端：仅在该后端放开的语言扩展（旧默认后端保持原拒绝语义）。 */
+  bool zcp3_ = false;
   const std::vector<StructDecl>* structs_ = nullptr;
   /** M-G：union 表（layoutUnions 之后 fields 全在偏移 0）。 */
   const std::vector<UnionDecl>* unions_ = nullptr;

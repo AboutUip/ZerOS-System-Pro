@@ -1,4 +1,4 @@
-/* P4 ZRNG1：ChaCha20 DRBG 留在驱动里。种子从 trng0 的 DATA 读原始熵。
+/* P4 ZRNG2：ChaCha20 DRBG 留在驱动里。种子从 trng0 的 DATA 读原始熵。
    启动和重播种做重复字节检查。/dev/random 与 /dev/urandom 共用这一只 DRBG。
    向量 52 的入口只调用已有的重播种，不在这里做控制台、管道或设备环。
    见证区只给这次自检看种子，不是设备寄存器，也不表示驱动阶段已经做完。
@@ -10,7 +10,7 @@ enum RngResult: long {
 
 /* BAR0 字节地址 3762331648 乘 8。座位若改基址，这个位地址必须一起改。 */
 enum RngMmio: long {
-  BarBase = 30098653184L,
+  BarBase = 77309739008L,
   Octet = 8
 }
 
@@ -19,7 +19,7 @@ enum RngMagic: long {
   Zrng = 0x5A524E47
 }
 
-/* 字节偏移相对 BAR0。ZRNG1 寄存器在 0x1000 的 REG_BLOCK 里。 */
+/* 字节偏移相对 BAR0。ZRNG2 寄存器在 0x1000 的 REG_BLOCK 里。 */
 enum RngReg: long {
   ZbarMagic = 0,
   ZbarAbi = 4,

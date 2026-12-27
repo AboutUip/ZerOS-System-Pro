@@ -73,6 +73,7 @@ export namespace ZerOS {
       const DomainCount = IommuConfigRoot.Hardware.Iommu.DomainCount;
       const GuardBytes = IommuConfigRoot.Hardware.Iommu.GuardBytes;
       const PageBytes = IommuConfigRoot.Hardware.Iommu.PageBytes;
+      const PaLimit = IommuConfigRoot.Hardware.Iommu.PaLimit;
       const ApertureBase = IommuConfigRoot.Hardware.Iommu.ApertureBase;
       const MmioBits = IommuConfigRoot.Hardware.Iommu.MmioBits;
       const CtrlBit = CtrlRoot.Hardware.Iommu.CtrlBit;
@@ -233,7 +234,7 @@ export namespace ZerOS {
 
       function present(device: IommuDevice, domain: number, iova: number): boolean {
         const pte = device.pteAt(domain, iova);
-        return pte !== null && (pte & PteBit.Present) !== 0;
+        return pte !== null && (pte & PteBit.Present) !== 0n;
       }
 
       function takePa(): number {
@@ -376,7 +377,7 @@ export namespace ZerOS {
         if (!flag(DefaultDeny) || flag(IdentityMap)) {
           fail("domain policy drifted");
         }
-        if (text(DmaProtocol) !== "ZDMA1" || text(IommuProtocol) !== "ZIOMMU1") {
+        if (text(DmaProtocol) !== "ZDMA2" || text(IommuProtocol) !== "ZIOMMU2") {
           fail("protocol name drifted");
         }
         if (CrossLength > LengthMaxBytes) {
@@ -470,7 +471,8 @@ export namespace ZerOS {
         expectNotOk(direct(BufIova, 16, true, false), "frozen read");
         expectFrozen(device, directDomain, true, "direction");
         const pte = device.pteAt(directDomain, BufIova);
-        if (pte === null || (pte & PteBit.Present) === 0 || (pte & PteBit.Read) === 0 || (pte & PteBit.Write) !== 0) {
+        if (pte === null || (pte & PteBit.Present) === 0n
+            || (pte & PteBit.Read) === 0n || (pte & PteBit.Write) !== 0n) {
           fail("permission fault rewrote the leaf");
         }
 
@@ -505,13 +507,41 @@ export namespace ZerOS {
       }
 
       /** 空域拒绝一次从未映射的 IOVA。另一域让队列退休这条失败，而不是把它完成。 */
+      /** DMA 查找必须保留 4 GiB 以上的物理地址，不能又被收成 32 位。 */
+      function checkHighPhysical(device: IommuDevice): void {
+        const domain = bind(device, 0xd8);
+        const iova = GuardBytes + PageBytes * 12;
+        const pa = 0x1_4000_0000;
+        const bytes = new Uint8Array(PageBytes);
+        const pages = new Map<number, Uint8Array>([[pa, bytes]]);
+        mapPage(device, domain, iova, pa, MapPerm.Both);
+        const lookup = createIommuLookup(device, domain, pages);
+        const query = lookup(iova + 8, 16, false, true);
+        const span = requireSpan(query, "high pa lookup");
+        for (let index = 0; index < 16; index += 1) {
+          span.bytes[span.offset + index] = 0xa0 + index;
+        }
+        for (let index = 0; index < 16; index += 1) {
+          expectEqual(bytes[8 + index] ?? -1, 0xa0 + index, "high pa byte");
+        }
+        const topIova = iova + PageBytes * 4;
+        const topPa = PaLimit - PageBytes;
+        const top = new Uint8Array(PageBytes);
+        top[0] = 0x5a;
+        const topPages = new Map<number, Uint8Array>([[topPa, top]]);
+        mapPage(device, domain, topIova, topPa, MapPerm.Both);
+        const topLookup = createIommuLookup(device, domain, topPages);
+        const topSpan = requireSpan(topLookup(topIova, 1, true, false), "top pa lookup");
+        expectEqual(topSpan.bytes[topSpan.offset] ?? -1, 0x5a, "top pa byte");
+      }
+
       function checkUnmapped(device: IommuDevice): void {
         const empty = new Map<number, Uint8Array>();
         const naked = bind(device, 0xd4);
         const nakedLookup = createIommuLookup(device, naked, empty);
         expectHit(nakedLookup(HoleIova, 16, true, false), MapHit.Missing, "default deny");
         expectFrozen(device, naked, true, "default deny");
-        expectTrue(device.pteAt(naked, HoleIova) === 0, "default deny leaf");
+        expectTrue(device.pteAt(naked, HoleIova) === 0n, "default deny leaf");
         expectMapReason(device.map(naked, RingIova, takePa(), MapPerm.Both), MapReason.Frozen, "deny stays frozen");
 
         const pages = new Map<number, Uint8Array>();
@@ -608,12 +638,14 @@ export namespace ZerOS {
           "limits",
           "mapped-complete",
           "direction",
+          "high-pa",
           "unmapped",
           "frozen",
           "guard",
         ];
         checkMapped(device);
         checkDirection(device);
+        checkHighPhysical(device);
         checkUnmapped(device);
         checkFrozen(device);
         checkGuard(device);

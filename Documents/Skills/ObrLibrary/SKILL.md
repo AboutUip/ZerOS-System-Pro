@@ -43,7 +43,7 @@ description: >-
 
 其余有函数体的模块是源码库。`.mr` 声明，`.obr` 函数体，完整编译和程序链在一起。清单若有，只写 `impl`，不写 `zdll`。模块改了就要重编依赖它的程序。
 
-当前带清单的是：`obr.env.args` 并进 `args.obr` 和 `../text/num.obr`；`obr.env.env` 并进 `env.obr`、`../text/num.obr` 和 `../text/text.obr`；`obr.sys.atomic` 并进 `atomic.obr`；`obr.sys.os`、`obr.sys.smp`、`obr.sys.math`、`obr.draw.ui`、`obr.draw.font` 各并进旁边的同名 `.obr`。没有清单的源码库，把实现 `.obr` 和程序一起交给编译器。`obr.sys.flow` 并进 `flow.obr` 和 `../proc/proc.obr`。
+当前带清单的是：`obr.env.args` 并进 `args.obr` 和 `../text/num.obr`；`obr.env.env` 并进 `env.obr`、`../text/num.obr` 和 `../text/text.obr`；`obr.sys.atomic` 并进 `atomic.obr`；`obr.sys.os`、`obr.sys.smp`、`obr.sys.math`、`obr.draw.ui`、`obr.draw.font`、`obr.gpu` 各并进旁边的同名 `.obr`。没有清单的源码库，把实现 `.obr` 和程序一起交给编译器。`obr.sys.flow` 并进 `flow.obr` 和 `../proc/proc.obr`。
 
 ## audit
 
@@ -57,6 +57,10 @@ description: >-
 - `obr.draw.font`：`face`、`select`、`draw` 由编译器在调用处收成已有的 `gpu.accel`，操作码是 40、41、42。调用方自己把标量按小端放进连续的 4 个八位组。调用方不写 `#DYN`。
 - `obr.draw.ui`：布局、样式、文字、原点和按键。`pad`、`span`、`align`、`meter` 是整数运算。`rect`、`text`、`bar` 等绘制收成 `gpu.accel`，`width`、`height` 读已经发布的帧边。
 - `obr.draw.widget`：`bar` 画一条高 28 的选择器。`row` 画下拉列表的一行。它们不保存当前项，点中与否由调用方用 `obr::ui::hit` 判断。
+
+## gpu
+
+- `obr.gpu`：`dispatch(dst, left, right, count, op)` 和 `reduce(dst, src, count, op)` 在客机内存上运行 ZGP2 通用计算，操作码 44、45 走已有 `gpu.accel`。地址是位地址，目标不得与源重叠；`op` 与 ZGP2 dispatch/reduce 登记一致。
 
 ## env
 

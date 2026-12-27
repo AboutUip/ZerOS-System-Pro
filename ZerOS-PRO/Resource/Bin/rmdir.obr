@@ -1,39 +1,56 @@
-/* POSIX rmdir。只删除空目录，不删除 /，最后一段是 . 或 .. 也不删。
-   -p 按字面削掉上一级，不展开 . 和 ..。某一层失败就停，已经删掉的不恢复。
-   短旗标一项一个：-pv 不是 -p 加 -v。不认 --name=value。值旗标这一条没有。
-   单独一项 -- 之后都是操作数。单独一个 - 是目录名。
-   第一个不是旗标的参数结束选项。
-   库能做、这里接受：-p/--parents（obr.fs.dir 的 remove），
-   -v/--verbose（obr.sys.print），--ignore-fail-on-non-empty（NotEmpty）。
-   库做不到、因此不实现：超过 255 个八位组的路径（remove 的 C 字符串只有 256，含结尾 0），
-   obr.fs.piece 的 parent 会丢掉 . 和 ..，和 -p 按字面往上削不一致，所以不用它。
-   obr.stat 的种类字是模式字，不是目录种类；空不空用 obr.fs.dir 的 names。 */
+/* rmdir：删除空目录，对齐 GNU coreutils。
+   形式：rmdir [OPTION]... DIRECTORY...
+   选项：-p/--parents、-v/--verbose、--ignore-fail-on-non-empty、--help、--version。
+   短选项可组合（-pv）；长选项可出现在操作数前后（GNU getopt 置换），-- 结束选项。
+   -v 在尝试删除每个目录前向标准输出写：rmdir: removing directory, '路径'。
+   --ignore-fail-on-non-empty 只忽略“目录非空”这一类错误，其它错误照常报并退出 1。
+   -p 按字面削掉上一级并继续，某层失败或忽略非空即停；不展开 . 和 ..，不删根。
+   错误写标准错误：rmdir: failed to remove '路径': 原因；缺失操作数与选项错误附 GNU Try 行。 */
 #VERSION 2
 #DYN
-import obr.env.args;
-import obr.sys.print;
 import obr.proc.exit;
 import obr.proc.proc;
+import obr.sys.print;
 import obr.text.text;
-import obr.fs.dir;
-import obr.fs.item;
 
-deRfun take(array[string] args, int index): string {
-  try {
-    return obr::args::at(args, (long)index);
-  } catch (fail missed) {
-    if (missed.code == (long)obr::args::Status::Missing) {
-      return "";
+deRfun writeErr(long home, string text): void {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
     }
-    return "";
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
   }
 }
 
-deRfun sayErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
   }
+  return 0L;
 }
 
 deRfun stop(long home, long code): int {
@@ -42,54 +59,57 @@ deRfun stop(long home, long code): int {
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: rmdir [-p] [-v] [--ignore-fail-on-non-empty] [--] dir...\n");
-  obr::print::text(home, "-h, --help                     print this help\n");
-  obr::print::text(home, "-p, --parents                  remove empty parent directories\n");
-  obr::print::text(home, "-v, --verbose                  print each directory removed\n");
-  obr::print::text(home, "--ignore-fail-on-non-empty     ignore a directory that is not empty\n");
-  return stop(home, 0L);
+deRfun optionError(long home, string text): int {
+  writeErr(home, "rmdir: " + text + "\nTry 'rmdir --help' for more information.\n");
+  return stop(home, 1L);
 }
 
-deRfun why(long code): string {
-  if (code == -1L) {
-    return "Permission denied";
-  }
-  if (code == 2L) {
-    return "No such file or directory";
-  }
-  if (code == 3L) {
-    return "Not a directory";
-  }
-  if (code == 4L) {
-    return "Is a directory";
-  }
-  if (code == 5L) {
-    return "Bad file descriptor";
-  }
-  if (code == 6L) {
-    return "File name too long";
-  }
-  if (code == 7L) {
-    return "No space left on device";
-  }
-  if (code == 8L) {
-    return "Input/output error";
-  }
-  if (code == 11L) {
-    return "File exists";
-  }
-  if (code == 12L) {
-    return "Directory not empty";
-  }
-  if (code == 13L) {
-    return "Invalid argument";
-  }
+deRfun helpText(): string {
+  return "Usage: rmdir [OPTION]... DIRECTORY...\nRemove the DIRECTORY(ies), if they are empty.\n\n      --ignore-fail-on-non-empty\n                  ignore each failure that is solely because a directory\n                    is non-empty\n  -p, --parents   remove DIRECTORY and its ancestors; e.g., 'rmdir -p a/b/c' is\n                    similar to 'rmdir a/b/c a/b a'\n  -v, --verbose   output a diagnostic for every directory processed\n      --help     display this help and exit\n      --version  output version information and exit\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/rmdir>\nor available locally via: info '(coreutils) rmdir invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "rmdir (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie.\n";
+}
+
+deRfun reason(long status): string {
+  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
+  if (status == 2L || status == -2L) { return "No such file or directory"; }
+  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
+  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
+  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
+  if (status == 11L || status == -17L) { return "File exists"; }
+  if (status == 12L || status == -39L) { return "Directory not empty"; }
+  if (status == 13L || status == -22L) { return "Invalid argument"; }
+  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
+  if (status == 14L || status == -14L) { return "Bad address"; }
+  if (status == 16L || status == -16L) { return "Device or resource busy"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -38L) { return "Function not implemented"; }
+  if (status == -9L) { return "Bad file descriptor"; }
   return "Unknown error";
 }
 
-deRfun complain(long home, string path, long code): void {
-  sayErr(home, "rmdir: " + path + ": " + why(code) + "\n");
+deRfun complain(long home, string path, long status): void {
+  writeErr(home, "rmdir: failed to remove '" + path + "': " + reason(status) + "\n");
+}
+
+deRfun plantPath(long home, string path): long {
+  long span = obr::text::span(path);
+  if (span < 0L || span > 8192L) {
+    return 6L;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 6L;
+  }
+  return 0L;
+}
+
+deRfun isDirKind(long kind): long {
+  if (kind == 2L || kind == 4L || kind == 6L) {
+    return 1L;
+  }
+  return 0L;
 }
 
 deRfun allSlash(string path): long {
@@ -116,7 +136,7 @@ deRfun trimEnd(string path): string {
   if (end == count) {
     return path;
   }
-  return path.sub(0L, (long)end);
+  return path.sub(0, end);
 }
 
 deRfun lastSlash(string path): int {
@@ -137,14 +157,17 @@ deRfun finalDot(string path): long {
   int count = length(trimmed);
   int slash = lastSlash(trimmed);
   int start = slash + 1;
-  string leaf = trimmed.sub((long)start, (long)(count - start));
-  if (leaf == "." || leaf == "..") {
+  string leaf = trimmed.sub(start, count - start);
+  if (leaf == ".") {
     return 1L;
+  }
+  if (leaf == "..") {
+    return 2L;
   }
   return 0L;
 }
 
-/* 没有可删的上一级时交回空串。根不再往上。 */
+/* 按字面削掉最后一段；根和没有上一级时交回空串。 */
 deRfun parentOf(string path): string {
   string trimmed = trimEnd(path);
   int slash = lastSlash(trimmed);
@@ -155,131 +178,120 @@ deRfun parentOf(string path): string {
   while (parent > 1 && trimmed[parent - 1] == '/') {
     parent = parent - 1;
   }
-  string up = trimmed.sub(0L, (long)parent);
+  if (parent < 1) {
+    return "";
+  }
+  string up = trimmed.sub(0, parent);
   if (allSlash(up) == 1L) {
     return "";
   }
   return up;
 }
 
-deRfun crowded(list[string] names): long {
-  int count = length(names);
-  int index = 0;
-  while (index < count) {
-    string name = names[index];
-    if (name != "." && name != "..") {
+/* 返回 0 成功，1 失败，2 非空但被忽略。 */
+deRfun removeOne(long home, string path, long verbose, long ignore): long {
+  if (verbose == 1L) {
+    if (sayText(home, "rmdir: removing directory, '" + path + "'\n") != 0L) {
+      writeErr(home, "rmdir: write error\n");
       return 1L;
     }
-    index = index + 1;
   }
-  return 0L;
-}
-
-/* 0 删掉了，1 失败，2 非空但被忽略。忽略时不再往上削。 */
-deRfun removeOne(long home, string path, long verbose, long ignore): long {
-  if (length(path) < 1) {
+  int plen = length(path);
+  if (plen < 1) {
     complain(home, path, 2L);
     return 1L;
   }
-  long room = obr::text::span(path);
-  if (room < 0L || room > 255L) {
+  long span = obr::text::span(path);
+  if (span < 0L || span > 8192L) {
     complain(home, path, 6L);
     return 1L;
   }
-  if (allSlash(path) == 1L || finalDot(path) == 1L) {
+  if (allSlash(path) == 1L) {
+    complain(home, path, 16L);
+    return 1L;
+  }
+  long dotKind = finalDot(path);
+  if (dotKind == 1L) {
     complain(home, path, 13L);
     return 1L;
   }
-  try {
-    list[string] names = obr::dir::names(path);
-    if (crowded(names) == 1L) {
-      if (ignore == 1L) {
-        return 2L;
-      }
-      complain(home, path, 12L);
-      return 1L;
-    }
-  } catch (fail listed) {
-    var[obr::dir::Status] listedStatus = (obr::dir::Status)listed.code;
-    long code = 0L;
-    if (listedStatus == obr::dir::Status::Denied) {
-      code = -1L;
-    } else if (listedStatus == obr::dir::Status::Missing) {
-      code = 2L;
-    } else if (listedStatus == obr::dir::Status::NotDirectory) {
-      code = 3L;
-    } else if (listedStatus == obr::dir::Status::Name) {
-      code = 6L;
-    } else if (listedStatus == obr::dir::Status::Full) {
-      code = 7L;
-    } else if (listedStatus == obr::dir::Status::Argument) {
-      code = 13L;
-    } else if (listedStatus == obr::dir::Status::Io) {
-      code = 8L;
-    } else {
-      code = 0L;
-    }
-    complain(home, path, code);
+  if (dotKind == 2L) {
+    complain(home, path, 12L);
     return 1L;
   }
-  try {
-    /* 服务 11 同时认 VFS 节点和客根 NAS 目录；系统目录由内核节点号保护。 */
-    obr::item::remove(path);
-  } catch (fail removed) {
-    var[obr::item::Status] removedStatus = (obr::item::Status)removed.code;
-    if (removedStatus == obr::item::Status::NotEmpty) {
-      if (ignore == 1L) {
-        return 2L;
-      }
-      complain(home, path, 12L);
-      return 1L;
-    }
-    long code = 0L;
-    if (removedStatus == obr::item::Status::Missing) {
-      code = 2L;
-    } else if (removedStatus == obr::item::Status::Denied) {
-      code = -1L;
-    } else if (removedStatus == obr::item::Status::NotDirectory) {
-      code = 3L;
-    } else if (removedStatus == obr::item::Status::Name) {
-      code = 6L;
-    } else if (removedStatus == obr::item::Status::Full) {
-      code = 7L;
-    } else if (removedStatus == obr::item::Status::Argument) {
-      code = 13L;
-    } else if (removedStatus == obr::item::Status::Io) {
-      code = 8L;
-    } else {
-      code = 0L;
-    }
-    complain(home, path, code);
+  long planted = plantPath(home, path);
+  if (planted != 0L) {
+    complain(home, path, planted);
     return 1L;
   }
-  if (verbose == 1L) {
-    obr::print::text(home, "rmdir: removed " + path + "\n");
+  long state = obr::proc::stat(home);
+  if (state != 0L) {
+    complain(home, path, state);
+    return 1L;
   }
-  return 0L;
+  long kind = obr::proc::slot(home, 128L);
+  if (isDirKind(kind) == 0L) {
+    complain(home, path, 3L);
+    return 1L;
+  }
+  planted = plantPath(home, path);
+  if (planted != 0L) {
+    complain(home, path, planted);
+    return 1L;
+  }
+  long status = obr::proc::unlink(home);
+  if (status == 0L) {
+    return 0L;
+  }
+  if (status == 12L || status == -39L) {
+    if (ignore == 1L) {
+      return 2L;
+    }
+    complain(home, path, 12L);
+    return 1L;
+  }
+  complain(home, path, status);
+  return 1L;
 }
 
 deRfun removeOperand(long home, string path, long parents, long verbose, long ignore): long {
   string current = path;
-  long going = 1L;
-  while (going == 1L) {
+  while (1L) {
     long status = removeOne(home, current, verbose, ignore);
     if (status == 1L) {
       return 1L;
     }
     if (status == 2L || parents == 0L) {
-      going = 0L;
-    } else {
-      string up = parentOf(current);
-      if (length(up) < 1) {
-        going = 0L;
-      } else {
-        current = up;
-      }
+      return 0L;
     }
+    string up = parentOf(current);
+    if (length(up) < 1) {
+      return 0L;
+    }
+    current = up;
   }
+  return 0L;
+}
+
+/* 1=parents 2=verbose 3=ignore-fail-on-non-empty 4=help 5=version */
+deRfun longMatch(string name): long {
+  if (name == "parents") { return 1L; }
+  if (name == "verbose") { return 2L; }
+  if (name == "ignore-fail-on-non-empty") { return 3L; }
+  if (name == "help") { return 4L; }
+  if (name == "version") { return 5L; }
+  int nlen = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (nlen > 0) {
+    if (nlen < 8 && "parents".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 24 && "ignore-fail-on-non-empty".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+  }
+  if (hits == 1L) { return code; }
+  if (hits > 1L) { return -1L; }
   return 0L;
 }
 
@@ -291,54 +303,79 @@ deRfun main(array[string] args): int {
   int count = length(args);
   int index = 1;
   long ended = 0L;
-  while (index < count && ended == 0L) {
-    string item = take(args, index);
-    if (item == "--") {
-      index = index + 1;
+  list[string] ops = new list[string]();
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (item == "-h" || item == "--help") {
-      return usage(home);
-    } else if (item == "-p" || item == "--parents") {
-      parents = 1L;
       index = index + 1;
-    } else if (item == "-v" || item == "--verbose") {
-      verbose = 1L;
+    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) { eq = pos; }
+        pos = pos + 1;
+      }
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      long which = longMatch(name);
+      if (which == 4L || which == 5L || which == 1L || which == 2L || which == 3L) {
+        if (eq >= 0) {
+          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        }
+        if (which == 4L) {
+          sayText(home, helpText());
+          return stop(home, 0L);
+        }
+        if (which == 5L) {
+          sayText(home, versionText());
+          return stop(home, 0L);
+        }
+        if (which == 1L) {
+          parents = 1L;
+        } else if (which == 2L) {
+          verbose = 1L;
+        } else {
+          ignore = 1L;
+        }
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else {
+        return optionError(home, "unrecognized option '--" + name + "'");
+      }
       index = index + 1;
-    } else if (item == "--ignore-fail-on-non-empty") {
-      ignore = 1L;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      int pos = 1;
+      while (pos < length(item)) {
+        char ch = item[pos];
+        if (ch == 'p') {
+          parents = 1L;
+        } else if (ch == 'v') {
+          verbose = 1L;
+        } else {
+          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        }
+        pos = pos + 1;
+      }
       index = index + 1;
-    } else if (length(item) >= 2 && item[0] == '-') {
-      sayErr(home, "rmdir: invalid option\n");
-      return stop(home, 1L);
     } else {
-      ended = 1L;
+      ops.push(item);
+      index = index + 1;
     }
   }
-  array[string] ops = null;
-  try {
-    ops = obr::args::rest(args, (long)index);
-  } catch (fail missed) {
-    if (missed.code == (long)obr::args::Status::Missing) {
-      sayErr(home, "rmdir: missing operand\n");
-      return stop(home, 1L);
-    }
-    sayErr(home, "rmdir: missing operand\n");
-    return stop(home, 1L);
-  }
-  if (length(ops) < 1) {
-    sayErr(home, "rmdir: missing operand\n");
+  int total = length(ops);
+  if (total < 1) {
+    writeErr(home, "rmdir: missing operand\nTry 'rmdir --help' for more information.\n");
     return stop(home, 1L);
   }
   long failed = 0L;
   int cursor = 0;
-  int total = length(ops);
   while (cursor < total) {
     if (removeOperand(home, ops[cursor], parents, verbose, ignore) != 0L) {
       failed = 1L;
     }
     cursor = cursor + 1;
   }
-  if (failed == 1L) {
+  if (failed != 0L) {
     return stop(home, 1L);
   }
   return stop(home, 0L);

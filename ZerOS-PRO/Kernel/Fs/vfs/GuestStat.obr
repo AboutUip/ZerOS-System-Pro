@@ -47,6 +47,10 @@ deRfun guestStat(long home): long {
     long nasMode = 0L;
     long nasUid = 0L;
     long nasGid = 0L;
+    if (obr::nas::statMeta64At(home + 16384L, &nasKind, &nasSize, &nasMode, &nasUid, &nasGid) == 0L) {
+      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp());
+      return 0L;
+    }
     if (obr::nas::statMetaAt(home + 16384L, &nasKind, &nasSize, &nasMode, &nasUid, &nasGid) == 0L) {
       statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp());
       return 0L;

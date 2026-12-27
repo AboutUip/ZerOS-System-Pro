@@ -1,4 +1,4 @@
-/* 只公布 ZIOMMU1 这一窗的身份：32 位 DOMAIN_COUNT 是不是已经公布的 16。
+/* 只公布 ZIOMMU2 这一窗的身份：32 位 DOMAIN_COUNT 是不是已经公布的 16。
    窗口字节基址是 IommuWindow.BarBaseBytes 3762487296，位址是它乘 8。
    DOMAIN_COUNT 的字节偏移是 IommuRegister.DomainCount，即 0x028。不另排一套地址。
    MachineSpec 的 iommu.baseBytes 3762327552 是占位页，不是这扇 BAR。
@@ -20,7 +20,7 @@ enum IommuidResult: long {
 
 /* 字节基址 3762487296 乘 8。Octet 是相邻八位组的位距。 */
 enum IommuidMmio: long {
-  BarBase = 30099898368L,
+  BarBase = 77310984192L,
   Octet = 8
 }
 

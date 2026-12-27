@@ -6,11 +6,15 @@ import user;
 import guestsvc;
 import terminals;
 import console;
+import conline;
 import fd;
 import clk;
+import sched;
+import swaitq;
 import memory;
 import loader;
 import machine;
+import board;
 import obr.sys.os;
 
 class PendingCall {
@@ -20,29 +24,265 @@ class PendingCall {
   long address;
   long deadline;
   long stopped;
+  /* Waitqueue registration for this blocked core. Slot tag is the real
+     primary thread id; thread state follows RUNNABLE <-> BLOCKED and the
+     per-object queue supplies the event wake instead of polling. */
+  long queue;
+  long tid;
+  long waiting;
+  long ready;
+  long epoch;
 }
 
-deRfun pendingCalls(): array[PendingCall] {
-  static array[PendingCall] calls = new array[PendingCall](8);
-  if (calls[3] == null) {
-    for (long core = 3L; core < 8L; core = core + 1L) {
-      calls[core] = new PendingCall();
+const long ParkInitialCores = 4L;
+
+/* 每核阻塞门按需扩表；不再固定按机器核数一次性构造。 */
+deRfun pendingCallsFor(long need): array[PendingCall] {
+  static array[PendingCall] calls = new array[PendingCall](ParkInitialCores);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < (long)length(calls)) {
+      calls[index] = new PendingCall();
+      index = index + 1L;
     }
+    ready = 1L;
+  }
+  long cap = (long)length(calls);
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return calls;
+      }
+      nextCap = grown;
+    }
+    array[PendingCall] next = new array[PendingCall](nextCap);
+    long index = 0L;
+    while (index < cap) {
+      next[index] = calls[index];
+      index = index + 1L;
+    }
+    while (index < nextCap) {
+      next[index] = new PendingCall();
+      index = index + 1L;
+    }
+    calls = next;
   }
   return calls;
 }
 
+deRfun pendingCalls(): array[PendingCall] {
+  return pendingCallsFor(0L);
+}
+
+deRfun parkActiveCalls(long delta): long {
+  static var[long] active = 0L;
+  if (delta != 0L) {
+    active = active + delta;
+    if (active < 0L) { active = 0L; }
+  }
+  return active;
+}
+
+deRfun parkTimedCalls(long delta): long {
+  static var[long] timed = 0L;
+  if (delta != 0L) {
+    timed = timed + delta;
+    if (timed < 0L) { timed = 0L; }
+  }
+  return timed;
+}
+
+deRfun parkSetKind(PendingCall call, long next): void {
+  long old = call.kind;
+  if (old == next) { return; }
+  if (old == 0L && next != 0L) {
+    parkActiveCalls(1L);
+  } else if (old != 0L && next == 0L) {
+    parkActiveCalls(-1L);
+  }
+  if (old == 3L) { parkTimedCalls(-1L); }
+  if (next == 3L) { parkTimedCalls(1L); }
+  call.kind = next;
+}
+
+deRfun parkCapacity(): long {
+  return (long)length(pendingCallsFor(0L));
+}
+
+/* D2 fork shadow: 父核停在等待子 exec/exit 的期间登记一个无队列的占位
+   PendingCall(kind=6)。parkFaultSweep/parkPump 都跳过非零 kind，避免把
+   正常挂起的父核当作异常停核收尸；子进程释放 shadow 时清掉。 */
+deRfun parkForkWait(long caller): void {
+  if (caller < 3L || caller >= MachineCoreCount) { return; }
+  parkForget(caller);
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  parkSetKind(call, 6L);
+  call.service = 0L;
+  call.target = 0L;
+  call.address = 0L;
+  call.deadline = 0L;
+  call.stopped = 0L;
+  call.queue = 0L;
+  call.tid = 0L;
+  call.waiting = 0L;
+  call.ready = 0L;
+  call.epoch = 0L;
+}
+
+deRfun parkForkWake(long caller): void {
+  if (caller < 0L || caller >= MachineCoreCount) { return; }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  if (call.kind == 6L) {
+    parkSetKind(call, 0L);
+    call.service = 0L;
+    call.target = 0L;
+    call.address = 0L;
+    call.deadline = 0L;
+    call.stopped = 0L;
+    call.queue = 0L;
+    call.tid = 0L;
+    call.waiting = 0L;
+    call.ready = 0L;
+    call.epoch = 0L;
+  }
+}
+
 deRfun parkForget(long caller): void {
-  array[PendingCall] calls = pendingCalls();
-  calls[caller].kind = 0L;
-  calls[caller].stopped = 0L;
+  if (caller < 0L) { return; }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  long hadConline = (call.kind == 4L || call.service == 91L) ? 1L : 0L;
+  if (call.waiting == 1L && call.queue != 0L && call.tid > 0L) {
+    waitqRemove(call.queue, call.tid);
+  }
+  if (call.tid > 0L && threadState(call.tid) == 2L) {
+    long active = procByCore(caller);
+    if (active > 0L && procThreadPid(call.tid) == active) {
+      procActivateThreadOnCore(call.tid, caller);
+    } else {
+      threadSetState(call.tid, 1L);
+    }
+  }
+  if (hadConline == 1L) {
+    conlineAbandon(caller);
+  }
+  parkSetKind(call, 0L);
+  call.service = 0L;
+  call.target = 0L;
+  call.address = 0L;
+  call.deadline = 0L;
+  call.stopped = 0L;
+  call.queue = 0L;
+  call.tid = 0L;
+  call.waiting = 0L;
+  call.ready = 0L;
+  call.epoch = 0L;
+}
+
+/* Enqueue this core's primary thread on one per-object waitqueue. The thread
+   is marked BLOCKED and removed from its run queue while it owns a slot; a
+   failed registration falls back to the old bounded pump path. */
+deRfun parkWaitEnqueue(long caller, long queue): long {
+  if (caller < 3L || caller >= MachineCoreCount || queue <= 0L) {
+    return 0L;
+  }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  long pid = procByCore(caller);
+  if (pid < 1L) {
+    return 0L;
+  }
+  long tid = procRuntimeTid(pid, caller);
+  if (tid <= 0L || threadState(tid) != 1L) {
+    return 0L;
+  }
+  if (threadSetState(tid, 2L) != 0L) {
+    return 0L;
+  }
+  long expected = waitqSeq(queue);
+  long status = waitqWait(queue, tid, expected);
+  long tries = 0L;
+  while (status == 1L && tries < 4L) {
+    expected = waitqSeq(queue);
+    status = waitqWait(queue, tid, expected);
+    tries = tries + 1L;
+  }
+  if (status != 0L) {
+    if (threadState(tid) == 2L) {
+      threadSetState(tid, 1L);
+    }
+    return 0L;
+  }
+  call.queue = queue;
+  call.tid = tid;
+  call.waiting = 1L;
+  call.ready = 0L;
+  call.epoch = swqEpoch();
+  return 1L;
+}
+
+deRfun parkWaitRearm(long caller): long {
+  if (caller < 3L || caller >= MachineCoreCount) {
+    return 0L;
+  }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  call.ready = 0L;
+  call.waiting = 0L;
+  if (call.queue <= 0L || call.tid <= 0L) {
+    return 0L;
+  }
+  long state = threadState(call.tid);
+  if (state == 1L) {
+    if (threadSetState(call.tid, 2L) != 0L) {
+      return 0L;
+    }
+  } else if (state != 2L) {
+    return 0L;
+  }
+  long expected = waitqSeq(call.queue);
+  long status = waitqWait(call.queue, call.tid, expected);
+  long tries = 0L;
+  while (status == 1L && tries < 4L) {
+    expected = waitqSeq(call.queue);
+    status = waitqWait(call.queue, call.tid, expected);
+    tries = tries + 1L;
+  }
+  if (status != 0L) {
+    return 0L;
+  }
+  call.waiting = 1L;
+  call.epoch = swqEpoch();
+  return 1L;
 }
 
 deRfun parkRead(long caller, long service): long {
-  array[PendingCall] calls = pendingCalls();
-  calls[caller].service = service;
-  calls[caller].kind = 1L;
-  return userBlocked();
+  if (caller < 0L) { return -22L; }
+  parkForget(caller);
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  call.service = service;
+  parkSetKind(call, 1L);
+  long queue = 0L;
+  long pid = procByCore(caller);
+  if (pid >= 1L) {
+    long home = userHome(caller);
+    long fd = memory::load64(home + 128L);
+    long writing = (service == 8L || service == 79L) ? 1L : 0L;
+    queue = fdWaitQueue(procFdTable(pid), fd, writing);
+  }
+  if (parkWaitEnqueue(caller, queue) == 0L) {
+    call.queue = 0L;
+    call.tid = 0L;
+    call.waiting = 0L;
+    call.ready = 0L;
+  }
+  return UserBlocked;
 }
 
 deRfun parkReap(long caller, long target, long address, long service): long {
@@ -59,12 +299,26 @@ deRfun parkReap(long caller, long target, long address, long service): long {
 deRfun parkWait(long caller, long target, long address, long service): long {
   long result = parkReap(caller, target, address, service);
   if (result != 0L) { return result; }
-  array[PendingCall] calls = pendingCalls();
-  calls[caller].kind = 2L;
-  calls[caller].target = target;
-  calls[caller].address = address;
-  calls[caller].service = service;
-  return userBlocked();
+  if (caller < 0L) { return -22L; }
+  parkForget(caller);
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  parkSetKind(call, 2L);
+  call.target = target;
+  call.address = address;
+  call.service = service;
+  long parent = procByCore(caller);
+  long queue = 0L;
+  if (parent >= 1L) {
+    queue = swqEventQueueFor(SwqEventProcWait, parent);
+  }
+  if (parkWaitEnqueue(caller, queue) == 0L) {
+    call.queue = 0L;
+    call.tid = 0L;
+    call.waiting = 0L;
+    call.ready = 0L;
+  }
+  return UserBlocked;
 }
 
 deRfun parkTimer(long caller, long address): long {
@@ -76,30 +330,140 @@ deRfun parkTimer(long caller, long address): long {
   long now = 0L;
   if (clkMonotonic(&now) != 0L) { return -5L; }
   if (seconds > (9223372036854775807L - now - ns) / 1000000000L) { return -22L; }
-  array[PendingCall] calls = pendingCalls();
-  calls[caller].deadline = now + seconds * 1000000000L + ns;
-  calls[caller].kind = 3L;
-  return userBlocked();
+  if (caller < 0L) { return -22L; }
+  parkForget(caller);
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  call.deadline = now + seconds * 1000000000L + ns;
+  parkSetKind(call, 3L);
+  long queue = swqEventQueueFor(SwqEventTimer, 0L);
+  if (parkWaitEnqueue(caller, queue) == 0L) {
+    call.queue = 0L;
+    call.tid = 0L;
+    call.waiting = 0L;
+    call.ready = 0L;
+  } else {
+    swqSetDeadline(queue, call.tid, call.deadline);
+  }
+  return UserBlocked;
+}
+
+deRfun parkConline(long caller): long {
+  if (caller < 0L) { return -22L; }
+  parkForget(caller);
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  parkSetKind(call, 4L);
+  call.service = conlineServiceNo();
+  long slot = consoleRoute(-1L);
+  long queue = 0L;
+  if (slot >= 0L) {
+    queue = swqEventQueueFor(SwqEventConsole, slot);
+  }
+  if (parkWaitEnqueue(caller, queue) == 0L) {
+    call.queue = 0L;
+    call.tid = 0L;
+    call.waiting = 0L;
+    call.ready = 0L;
+  }
+  return UserBlocked;
+}
+
+/* Sync syscall waits share the same per-object waitqueue registration; the
+   actual syscall retry stays in dispatchSyncPoll, which only fires when the
+   event pump marks this core ready. */
+deRfun parkSyncStart(long caller, long fd, long writing): void {
+  if (caller < 0L) { return; }
+  parkForget(caller);
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  parkSetKind(call, 5L);
+  long queue = 0L;
+  long pid = procByCore(caller);
+  if (pid >= 1L) {
+    queue = fdWaitQueue(procFdTable(pid), fd, writing);
+  }
+  if (parkWaitEnqueue(caller, queue) == 0L) {
+    call.queue = 0L;
+    call.tid = 0L;
+    call.waiting = 0L;
+    call.ready = 1L;
+  }
+}
+
+deRfun parkSyncReady(long caller): long {
+  if (caller < 3L || caller >= MachineCoreCount) { return 0L; }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  if (call.kind != 5L) { return 0L; }
+  if (call.queue == 0L) { return 1L; }
+  return call.ready;
+}
+
+deRfun parkSyncRearm(long caller): long {
+  if (caller < 3L || caller >= MachineCoreCount) { return 0L; }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  if (call.kind != 5L) { return 0L; }
+  if (call.queue == 0L) {
+    call.ready = 1L;
+    return 0L;
+  }
+  if (parkWaitRearm(caller) == 0L) {
+    call.queue = 0L;
+    call.ready = 1L;
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun parkSuspend(long caller): void {
+  if (caller < 0L) { return; }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  if (call.waiting == 1L && call.queue != 0L && call.tid > 0L) {
+    waitqRemove(call.queue, call.tid);
+    call.waiting = 0L;
+  }
+  call.ready = 0L;
+}
+
+deRfun parkResume(long caller): void {
+  if (caller < 0L) { return; }
+  array[PendingCall] calls = pendingCallsFor(caller + 1L);
+  PendingCall call = calls[caller];
+  if (call.kind == 0L) { return; }
+  call.stopped = 0L;
+  call.ready = 1L;
+  if (call.kind == 5L || call.queue == 0L) {
+    return;
+  }
+  parkMarkReadyCore(caller);
 }
 
 deRfun parkSignal(long sender, long target, long signal): long {
   long core = procCore(target);
-  if (core < 3L || core >= 8L || procState(target) != 1L) { return -3L; }
+  if (core < 3L || core >= MachineCoreCount || procState(target) != 1L) { return -3L; }
   if (procEuid(sender) != 0L && procEuid(sender) != procUid(target)) { return -1L; }
   if (signal == 0L) { return 0L; }
-  array[PendingCall] calls = pendingCalls();
+  array[PendingCall] calls = pendingCallsFor(core + 1L);
   if (signal == 19L || signal == 20L) {
     if (terminalIsShell(target)) { return -1L; }
     if (calls[core].stopped == 0L && calls[core].kind == 0L) {
       obr::os::capture(core, 128L + core);
     }
     calls[core].stopped = 1L;
+    parkSuspend(core);
     return 0L;
   }
   if (signal == 18L) {
     if (calls[core].stopped != 0L && calls[core].kind == 0L) {
       obr::os::restore(core, 128L + core);
       obr::os::schedule(core);
+    } else if (calls[core].stopped != 0L && calls[core].kind != 0L) {
+      calls[core].stopped = 0L;
+      parkResume(core);
+      return 0L;
     }
     calls[core].stopped = 0L;
     return 0L;
@@ -137,7 +501,7 @@ deRfun parkFallbackName(long dest): void {
 
 /* 参数块：字 0 是个数，长度从 +256 起，八位组从 +16640 起。只要最后一段。 */
 deRfun parkFillName(long dest, long core): void {
-  if (core < 0L || core >= 8L) {
+  if (core < 0L || core >= MachineCoreCount) {
     parkFallbackName(dest);
     return;
   }
@@ -187,11 +551,11 @@ deRfun parkTask(long home): long {
     word = word + 1L;
   }
   if (state == 2L) { state = 5L; }
-  else if (core >= 3L && core < 8L && pendingCalls()[core].stopped != 0L) { state = 4L; }
+  else if (core >= 3L && core < MachineCoreCount && pendingCallsFor(core + 1L)[core].stopped != 0L) { state = 4L; }
   long gid = 0L;
   long euid = uid;
   long egid = 0L;
-  if (pid >= 1L && pid <= 512L) {
+  if (pid >= 1L && pid <= procCapacity()) {
     gid = procGid(pid);
     euid = procEuid(pid);
     egid = procEgid(pid);
@@ -208,7 +572,7 @@ deRfun parkTask(long home): long {
   memory::store64(euid, dest + 384L);
   memory::store64(egid, dest + 448L);
   long tty = -1L;
-  if (pid >= 1L && pid <= 512L) {
+  if (pid >= 1L && pid <= procCapacity()) {
     tty = procCtty(pid);
   }
   if (tty < 0L) {
@@ -220,31 +584,390 @@ deRfun parkTask(long home): long {
   return 0L;
 }
 
-deRfun parkPump(long input, long io): void {
-  array[PendingCall] calls = pendingCalls();
+/* 用户核在指令故障或异常 halt 中停止而没有走 exit 系统调用时，
+   监督核在这里发现停核、按 SIGSEGV 收尸并唤醒等待它的父任务。
+   这保证用户陷阱只终止该进程，shell 和其他核心继续响应。 */
+deRfun parkFaultSweep(): void {
+  long remaining = procCoreOwnerMask(0L, 0L) & 0xFFF8L;
+  if (remaining == 0L) { return; }
+  array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
+  array[long] owners = procCoreOwners();
+  while (remaining != 0L) {
+    long core = procCoreLow(remaining);
+    remaining = remaining & (remaining - 1L);
+    PendingCall call = calls[core];
+    if (call.kind != 0L || call.stopped != 0L) { continue; }
+    long pid = owners[core];
+    if (pid < 1L || procState(pid) != 1L) { continue; }
+    /* 0 是已停止，1 是执行中；只有确实停下的空闲核心才视为异常终止。 */
+    if (query(1L, 5L, core) != 0L) { continue; }
+    /* 调度器为抢占/换人会把核心停在指令边界（停止原因 1，仍有续跑点），
+       系统调用等待中的上下文在抢占回滚后也可能短暂停在原因 2。
+       这些是正常调度状态，不是用户故障：只有原因 0、没有续跑点、
+       没有待交回复且没有执行中序列的停核才按故障收尸。 */
+    if (query(1L, 11L, core) != 0L) { continue; }
+    if (query(1L, 10L, core) != -1L) { continue; }
+    if (query(1L, 18L, core) != 0L || query(1L, 17L, core) != 0L) { continue; }
+    if (query(1L, 13L, core) != 0L) { continue; }
+    long ignoredParent = 0L;
+    procExitNotify(pid, 128L + 11L, &ignoredParent);
+  }
+}
+
+deRfun parkReadyState(): array[long] {
+  static array[long] state = new array[long](2L);
+  return state;
+}
+
+deRfun parkReadyListFor(long need): array[long] {
+  static array[long] list = new array[long](16L);
+  long cap = (long)length(list);
+  if (need <= cap) {
+    return list;
+  }
+  long nextCap = cap;
+  while (nextCap < need) {
+    long grown = nextCap * 2L;
+    if (grown <= nextCap) {
+      return list;
+    }
+    nextCap = grown;
+  }
+  array[long] next = new array[long](nextCap);
+  long index = 0L;
+  while (index < cap) {
+    next[index] = list[index];
+    index = index + 1L;
+  }
+  list = next;
+  return list;
+}
+
+deRfun parkMarkReadyCore(long core): void {
+  if (core < 3L || core >= MachineCoreCount) {
+    return;
+  }
+  array[long] state = parkReadyState();
+  long head = state[0L];
+  long tail = state[1L];
+  array[long] list = parkReadyListFor(0L);
+  long cap = (long)length(list);
+  if (tail >= cap) {
+    if (head > 0L) {
+      long remain = tail - head;
+      long index = 0L;
+      while (index < remain) {
+        list[index] = list[head + index];
+        index = index + 1L;
+      }
+      head = 0L;
+      tail = remain;
+      state[0L] = head;
+      state[1L] = tail;
+      cap = (long)length(list);
+    }
+    if (tail >= cap) {
+      list = parkReadyListFor(cap * 2L);
+    }
+  }
+  list[tail] = core;
+  state[1L] = tail + 1L;
+}
+
+deRfun parkReadyTake(): long {
+  array[long] state = parkReadyState();
+  long head = state[0L];
+  long tail = state[1L];
+  if (head >= tail) {
+    state[0L] = 0L;
+    state[1L] = 0L;
+    return 0L;
+  }
+  array[long] list = parkReadyListFor(0L);
+  long core = list[head];
+  head = head + 1L;
+  if (head >= tail) {
+    state[0L] = 0L;
+    state[1L] = 0L;
+  } else {
+    state[0L] = head;
+  }
+  return core;
+}
+
+deRfun parkReadyPending(): long {
+  array[long] state = parkReadyState();
+  return state[1L] - state[0L];
+}
+
+deRfun parkEpochState(long mode, long value): long {
+  static var[long] epoch = 0L;
+  if (mode == 1L) {
+    epoch = value;
+  }
+  return epoch;
+}
+
+/* Waitqueue reset (only scheduler/bench self-tests do this) clears live
+   waiter slots. Re-arm every active park waiter once on the new epoch and
+   force one condition recheck so a reset cannot silently lose a wake. */
+deRfun parkEpochCheck(): void {
+  long epoch = swqEpoch();
+  long seen = parkEpochState(0L, 0L);
+  if (seen == 0L) {
+    parkEpochState(1L, epoch);
+    return;
+  }
+  if (seen == epoch) {
+    return;
+  }
+  parkEpochState(1L, epoch);
+  array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
+  for (long core = 3L; core < MachineCoreCount; core = core + 1L) {
+    PendingCall call = calls[core];
+    if (call.kind == 0L) { continue; }
+    if (call.waiting == 1L) {
+      call.waiting = 0L;
+      call.ready = 1L;
+      if (call.kind != 5L && call.stopped == 0L) {
+        parkMarkReadyCore(core);
+      }
+    }
+  }
+}
+
+deRfun parkCoreForWaiter(long tid, long queue): long {
+  array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
+  for (long core = 3L; core < MachineCoreCount; core = core + 1L) {
+    PendingCall call = calls[core];
+    if (call.kind != 0L && call.waiting == 1L && call.queue == queue && call.tid == tid) {
+      return core;
+    }
+  }
+  return 0L;
+}
+
+deRfun parkTimerPump(): void {
+  if (parkTimedCalls(0L) <= 0L) { return; }
+  long queue = swqEventQueue(SwqEventTimer, 0L);
+  if (queue == 0L) {
+    return;
+  }
+  long waiting = waitqWaiting(queue);
+  if (waiting <= 0L) {
+    return;
+  }
   long now = 0L;
-  for (long core = 3L; core < 8L; core = core + 1L) {
+  if (clkMonotonic(&now) == 0L) {
+    swqEventTimer(queue, now);
+  }
+}
+
+deRfun parkResolve(long core): void {
+  if (core < 3L || core >= MachineCoreCount) {
+    return;
+  }
+  array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
+  PendingCall call = calls[core];
+  if (call.kind == 0L || call.stopped != 0L || call.ready != 1L) {
+    return;
+  }
+  if (call.kind == 5L) {
+    return;
+  }
+  long pid = procByCore(core);
+  if (pid < 1L || procState(pid) != 1L) {
+    parkForget(core);
+    return;
+  }
+  long waitTid = call.tid;
+  if (waitTid <= 0L) {
+    waitTid = procRuntimeTid(pid, core);
+  }
+  if (waitTid > 0L && procLeaseWakeReady(pid, waitTid, core) == 0L) {
+    parkMarkReadyCore(core);
+    return;
+  }
+  long result = UserBlocked;
+  if (call.kind == 1L) {
+    procSetCurrent(pid);
+    consoleRoute(terminalOf(pid));
+    result = guestSvc(core, call.service);
+    if (result == -11L) {
+      result = UserBlocked;
+    }
+  } else if (call.kind == 2L) {
+    result = parkReap(core, call.target, call.address, call.service);
+    if (result == 0L) {
+      result = UserBlocked;
+    }
+  } else if (call.kind == 3L) {
+    long now = 0L;
+    if (clkMonotonic(&now) != 0L) {
+      result = -5L;
+    } else if (now >= call.deadline) {
+      result = 0L;
+    } else {
+      result = UserBlocked;
+    }
+  } else if (call.kind == 4L) {
+    procSetCurrent(pid);
+    consoleRoute(terminalOf(pid));
+    result = conlineRetry(core);
+    if (result == conlineHeld()) {
+      result = UserBlocked;
+    }
+  }
+  if (result == UserBlocked) {
+    call.ready = 0L;
+    if (call.queue != 0L) {
+      if (parkWaitRearm(core) == 0L) {
+        call.queue = 0L;
+      }
+    }
+    if (waitTid > 0L) {
+      procLeaseRelease(pid, waitTid, core, 1L);
+    }
+    return;
+  }
+  call.ready = 0L;
+  call.waiting = 0L;
+  parkForget(core);
+  obr::os::pass(core, result);
+  obr::os::schedule(core);
+}
+
+deRfun parkEventDrain(): void {
+  parkEpochCheck();
+  if (swqReadyPending() <= 0L && parkReadyPending() <= 0L) { return; }
+  array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
+  long passGuard = 0L;
+  while (passGuard < 16L) {
+    long queueGuard = 0L;
+    while (queueGuard < 256L) {
+      long queue = swqReadyNext();
+      if (queue < 0L) {
+        break;
+      }
+      long slotGuard = 0L;
+      while (slotGuard < 2048L) {
+        long slot = swqNextWokenSlot(queue, -1L);
+        if (slot < 0L) {
+          break;
+        }
+        long tid = swqSlotTid(slot);
+        long core = parkCoreForWaiter(tid, queue);
+        if (core > 0L) {
+          PendingCall call = calls[core];
+          if (call.kind != 0L && call.waiting == 1L && call.queue == queue && call.tid == tid) {
+            waitqRemove(queue, tid);
+            call.waiting = 0L;
+            if (call.stopped == 0L) {
+              call.ready = 1L;
+              if (call.kind != 5L) {
+                parkMarkReadyCore(core);
+              }
+            }
+          } else {
+            waitqRemove(queue, tid);
+          }
+        } else {
+          waitqRemove(queue, tid);
+        }
+        slotGuard = slotGuard + 1L;
+      }
+      queueGuard = queueGuard + 1L;
+    }
+    long readyGuard = 0L;
+    while (readyGuard < 256L) {
+      long core = parkReadyTake();
+      if (core <= 0L) {
+        break;
+      }
+      PendingCall call = calls[core];
+      if (call.kind == 5L) {
+        continue;
+      }
+      if (call.kind != 0L && call.stopped == 0L && call.ready == 1L) {
+        parkResolve(core);
+      }
+      readyGuard = readyGuard + 1L;
+    }
+    if (swqReadyPending() <= 0L && parkReadyPending() <= 0L) {
+      break;
+    }
+    passGuard = passGuard + 1L;
+  }
+}
+
+deRfun parkEventService(): void {
+  if (parkActiveCalls(0L) <= 0L) { return; }
+  parkTimerPump();
+  parkEventDrain();
+}
+
+deRfun parkPump(long input, long io): void {
+  if (parkActiveCalls(0L) <= 0L) {
+    parkFaultSweep();
+    return;
+  }
+  array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
+  array[long] owners = procCoreOwners();
+  long remaining = procCoreOwnerMask(0L, 0L) & 0xFFF8L;
+  parkFaultSweep();
+  parkTimerPump();
+  parkEventDrain();
+  long now = 0L;
+  while (remaining != 0L) {
+    long core = procCoreLow(remaining);
+    remaining = remaining & (remaining - 1L);
     PendingCall call = calls[core];
     if (call.kind == 0L || call.stopped != 0L) { continue; }
-    long result = userBlocked();
+    if (call.queue != 0L) { continue; }
+    if (call.kind == 5L) { continue; }
+    if (call.kind == 1L && input == 0L && io == 0L) { continue; }
+    if (call.kind == 2L && io == 0L) { continue; }
+    long pid = owners[core];
+    if (pid < 1L || procState(pid) != 1L) { continue; }
+    long waitTid = call.tid;
+    if (waitTid <= 0L) {
+      waitTid = procRuntimeTid(pid, core);
+    }
+    if (waitTid > 0L && procLeaseWakeReady(pid, waitTid, core) == 0L) {
+      continue;
+    }
+    long result = UserBlocked;
     if (call.kind == 1L) {
-      if (input == 0L && io == 0L) { continue; }
-      long pid = procByCore(core);
       consoleRoute(terminalOf(pid));
       result = guestSvc(core, call.service);
-      if (result == -11L) { continue; }
+      if (result == -11L) {
+        if (waitTid > 0L) { procLeaseRelease(pid, waitTid, core, 1L); }
+        continue;
+      }
     } else if (call.kind == 2L) {
-      if (io == 0L) { continue; }
       result = parkReap(core, call.target, call.address, call.service);
-      if (result == 0L) { continue; }
+      if (result == 0L) {
+        if (waitTid > 0L) { procLeaseRelease(pid, waitTid, core, 1L); }
+        continue;
+      }
     } else if (call.kind == 3L) {
       if (now == 0L && clkMonotonic(&now) != 0L) { result = -5L; }
       else if (now >= call.deadline) { result = 0L; }
+    } else if (call.kind == 4L) {
+      procSetCurrent(pid);
+      consoleRoute(terminalOf(pid));
+      result = conlineRetry(core);
+      if (result == conlineHeld()) {
+        if (waitTid > 0L) { procLeaseRelease(pid, waitTid, core, 1L); }
+        continue;
+      }
     }
-    if (result != userBlocked()) {
-      call.kind = 0L;
+    if (result != UserBlocked) {
+      parkForget(core);
       obr::os::pass(core, result);
       obr::os::schedule(core);
+    } else if (waitTid > 0L) {
+      procLeaseRelease(pid, waitTid, core, 1L);
     }
   }
 }

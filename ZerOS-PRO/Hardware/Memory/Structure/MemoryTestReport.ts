@@ -30,7 +30,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * `Test` 写到 MemoryInit 上的报告（ZMP1 §4.22）。
+       * `Test` 写到 MemoryInit 上的报告（ZMP2 §4.22）。
        * AllPassed 为 1 当且仅当每一条 Passed 都是 1。
        */
       export interface MemoryTestReport {

@@ -31,6 +31,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       const PageBytes = MapConfigRoot.Hardware.Cpu.Config.MapPageBytes;
+      const LengthMax = MapConfigRoot.Hardware.Cpu.Config.MapLengthMax;
       const createLinearMap = MapRoot.Hardware.Cpu.createLinearMap;
       const bringIn = MapRoot.Hardware.Cpu.bringIn;
       const machineMap = MapRoot.Hardware.Cpu.machineMap;
@@ -55,8 +56,8 @@ export namespace ZerOS {
 
       /** 内存坐稳之后、寄存器核对之前调用。失败会抛出。 */
       export async function runLinearMapCheck(): Promise<void> {
-        const origin = BigInt(DataFloor + CoreCount * SlotBits);
-        const limit = BigInt(Machine.MapArenaEndBits);
+        const origin = BigInt(DataFloor + CoreCount * SlotBits) / 8n;
+        const limit = BigInt(Machine.MapArenaEndBits) / 8n;
         const ram = BigInt(UnitCount) * BigInt(UnitSizeBytes) * 8n;
         if (machineMap().origin !== origin || machineMap().limit !== limit) {
           fail("the map arena is not the free range above the core windows");
@@ -70,30 +71,50 @@ export namespace ZerOS {
         if (ram !== BigInt(Machine.RamBits)) {
           fail("installed memory does not match MachineSpec");
         }
-        if ((limit - origin) / 8n < BigInt(FontFileOctets)) {
+        if (limit - origin < BigInt(FontFileOctets)) {
           fail("the map arena cannot hold a font file");
         }
         if (machineMap().liveCount() !== 0) {
           fail("the machine map was not empty at boot");
         }
+        if (limit - origin < BigInt(LengthMax)) {
+          fail("the machine map arena cannot hold the largest single mapping");
+        }
+        const arena = createLinearMap(origin, limit);
+        const large = arena.map(7, 9, 65 * 1024 * 1024);
+        if (large !== origin) {
+          fail("the machine map arena rejected a mapping above 64 MiB");
+        }
+        if (!arena.unmap(large, 65 * 1024 * 1024)) {
+          fail("the large mapping could not be released");
+        }
+        const full = arena.map(7, 9, LengthMax);
+        if (full !== origin) {
+          fail("the machine map arena rejected a mapping at the single-map limit");
+        }
+        if (arena.map(8, 10, 1) !== null) {
+          fail("the machine map arena overcommitted its reserved range");
+        }
+        if (!arena.unmap(full, LengthMax)) {
+          fail("the maximum mapping could not be released");
+        }
 
-        const map = createLinearMap(origin, origin + BigInt(PageBytes * 3) * 8n);
+        const map = createLinearMap(origin, origin + BigInt(PageBytes * 3));
         if (map.map(1, 2, 0) !== null || map.map(1, 2, -1) !== null || map.map(-1, 2, 8) !== null) {
           fail("an illegal map was accepted");
         }
         const address = map.map(7, 9, 100);
-        if (address === null || address !== origin || address % 8n !== 0n) {
+        if (address === null || address !== origin) {
           fail("the first map did not start at the arena");
         }
         if (map.liveCount() !== 1) {
           fail("a successful map was not live");
         }
 
-        const trace = { carries: 0 };
-        const written: bigint[] = [];
-        const carry = (page: { readonly count: number; readonly offset: number; readonly port: number; readonly handle: number }): Promise<Uint8Array | null> => {
+        const trace = { carries: 0, payload: 0, zeroTail: 0 };
+        const carry = (page: { readonly count: number; readonly offset: bigint; readonly port: number; readonly handle: number }): Promise<Uint8Array | null> => {
           trace.carries += 1;
-          if (page.port !== 7 || page.handle !== 9 || page.offset !== 0 || page.count !== 100) {
+          if (page.port !== 7 || page.handle !== 9 || page.offset !== 0n || page.count !== 100) {
             fail("the first page request was not the file prefix");
           }
           const bytes = new Uint8Array(page.count);
@@ -101,21 +122,32 @@ export namespace ZerOS {
           return Promise.resolve(bytes);
         };
         await bringIn(map, address, 1, carry, (at, bytes): void => {
-          written.push(at);
-          if (bytes.length !== 100 || bytes[0] !== 0x41) {
-            fail("the page was not written in full");
+          if (at === address && bytes.length === 100 && bytes[0] === 0x41) {
+            trace.payload += 1;
+            return;
           }
+          if (at === address + 100n && bytes.length === PageBytes - 100) {
+            for (const byte of bytes) {
+              if (byte !== 0) fail("EOF tail was not zero-filled");
+            }
+            trace.zeroTail += 1;
+            return;
+          }
+          fail("the page was not written in full");
         });
-        if (trace.carries !== 1 || written.length !== 1) {
-          fail("the first touch did not carry exactly one page");
+        if (trace.carries !== 1 || trace.payload !== 1 || trace.zeroTail !== 1) {
+          fail("the first touch did not carry one page and zero-fill its EOF tail");
         }
-        await bringIn(map, address + 8n, 1, (): Promise<Uint8Array | null> => {
+        if (map.touch(address + 100n, 1).kind !== "fault") {
+          fail("a read past the logical mapping length succeeded");
+        }
+        await bringIn(map, address + 1n, 1, (): Promise<Uint8Array | null> => {
           fail("a resident page was carried again");
         }, (): void => {
           fail("a resident page was written again");
         });
 
-        const across = map.touch(address - 8n, 2);
+        const across = map.touch(address - 1n, 2);
         if (across.kind !== "fault") {
           fail("a read crossing into the arena was treated as ram");
         }
@@ -124,7 +156,7 @@ export namespace ZerOS {
           fail("ordinary ram was treated as a map");
         }
 
-        if (map.unmap(address, 99) || map.unmap(address + 8n, 100)) {
+        if (map.unmap(address, 99) || map.unmap(address + 1n, 100)) {
           fail("a mismatched unmap succeeded");
         }
         if (map.touch(address, 1).kind !== "ready") {
@@ -134,7 +166,7 @@ export namespace ZerOS {
         if (region === null) {
           fail("the live map had no region");
         }
-        if (region.octets !== PageBytes) {
+        if (region.octets !== BigInt(PageBytes)) {
           fail("the reserved length was not rounded up to a page");
         }
         if (!map.unmap(address, 100) || map.unmap(address, 100)) {
@@ -148,11 +180,11 @@ export namespace ZerOS {
         if (again === null) {
           fail("the arena did not accept another map");
         }
-        if (createLinearMap(origin, origin + 8n).map(1, 1, 1) !== null) {
+        if (createLinearMap(origin, origin + 1n).map(1, 1, 2) !== null) {
           fail("a map larger than the arena was accepted");
         }
         const traceWide = { noted: false, rejected: false };
-        const wide = createLinearMap(origin, origin + BigInt(PageBytes * 2) * 8n);
+        const wide = createLinearMap(origin, origin + BigInt(PageBytes * 2));
         const wideAddress = wide.map(3, 4, PageBytes + 1);
         if (wideAddress === null) {
           fail("a two-page map was rejected");
@@ -164,7 +196,7 @@ export namespace ZerOS {
             wideAddress,
             PageBytes + 1,
             (page): Promise<Uint8Array | null> => {
-              if (page.offset === 0) {
+              if (page.offset === 0n) {
                 return Promise.resolve(new Uint8Array(page.count));
               }
               second += 1;
@@ -184,7 +216,7 @@ export namespace ZerOS {
         if (wide.touch(wideAddress, 1).kind !== "ready") {
           fail("the completed page was fetched again");
         }
-        if (wide.touch(wideAddress + BigInt(PageBytes) * 8n, 1).kind !== "fill") {
+        if (wide.touch(wideAddress + BigInt(PageBytes), 1).kind !== "fill") {
           fail("the failed page was marked resident");
         }
         if (!traceWide.noted) {

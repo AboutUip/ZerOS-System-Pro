@@ -6,7 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 只定义信箱布局和文本读写。不创建 Worker，也不调用内存端口。
- * 这是官方宿主的线程传输，不是一份新的硬件协议。ZMP1 和通道字宽都不在这里改。
+ * 这是官方宿主的线程传输，不是一份新的硬件协议。ZMP2 和通道字宽都不在这里改。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -81,6 +81,10 @@ export namespace ZerOS {
         WriteSpan: 6,
         /** 从线性地址读出一段八位组，放进搬运区。Width 槽是个数。 */
         ReadSpan: 7,
+        /** ?????????????????????Width ???????? */
+        WriteSpans: 8,
+        /** 主机线性内存内搬运：Words[0] 源位地址，Words[1] 目地位地址，Width 为八位组个数。 */
+        MoveSpan: 9,
       } as const;
 
       /**
@@ -110,7 +114,10 @@ export namespace ZerOS {
         Trace: "trace",
         TracePage: "trace-page",
         PerfProbe: "perf-probe",
-        Inbox: "inbox",
+        /** ZKP2 键盘单事件线格式帧（56 B 头 + UTF-8 文本）。 */
+        KeyboardWire: "keyboard-wire",
+        /** ZPP2 指针单事件线格式帧（固定 96 B）。 */
+        PointerWire: "pointer-wire",
         Panel: "panel",
         PanelSize: "panel-size",
         /** 固件选了 auto，还没给出像素。页面量客户区后再发 HostResize。不是协议字段。 */
@@ -122,7 +129,6 @@ export namespace ZerOS {
          * 页面上的显示器把已经走完的拍写进座位 4 的字段 3。客程序看不见这条消息。
          */
         Metrics: "metrics",
-        Pointer: "pointer",
         Exchange: "exchange",
         ExchangeResult: "exchange-result",
         /** 一颗核心最近一次停机。页面留下它，不写进客程序能读的内存。 */
@@ -153,20 +159,28 @@ export namespace ZerOS {
         KernelRead: "kernel-read",
         /** 调试：KernelRead 的答复，bytes 是 Uint8Array。 */
         KernelBytes: "kernel-bytes",
-        /** M2a host-only 测试：ZIRQ1/IRQ 注入命令。只由调试入口使用，不是协议字段。 */
+        /** M2a host-only 测试：ZIRQ2/IRQ 注入命令。只由调试入口使用，不是协议字段。 */
         IrqTest: "irq-test",
         /**
-         * 主板把 trng0 的电平交给 CPU 线程上已有的 ZIRQ1。
+         * 主板把 trng0 的电平交给 CPU 线程上已有的 ZIRQ2。
          * 不是客程序 ABI，也不另开一台控制器。
          */
         EntropyLine: "entropy-line",
         /**
-         * 主板把时钟比较器的电平交给 CPU 线程上已有的那一台 ZIRQ1。
+         * 主板把时钟比较器的电平交给 CPU 线程上已有的那一台 ZIRQ2。
          * 不是客程序 ABI。协议向量仍留在时钟寄存器里，这里不另开一台控制器。
          */
         ClockLine: "clock-line",
+        /** 主板把 ZXD2 完成线的电平交给 CPU 线程上已有的 ZIRQ2。 */
+        Zxd2Line: "zxd2-line",
         /** M2a host-only 测试：IrqTest 的答复。 */
         IrqTestResult: "irq-test-result",
+        /** G3-R 验收：页面经主板线程向显卡线程取一次只读诊断快照，不是客程序协议。 */
+        G3rDiagnostics: "g3r-diagnostics",
+        G3rDiagnosticsResult: "g3r-diagnostics-result",
+        /** G3-R 验收：仅 ?g3r=1 时触发的设备丢失重建探针，不是客程序协议。 */
+        G3rLoseDevice: "g3r-lose-device",
+        G3rLoseDeviceResult: "g3r-lose-device-result",
       } as const;
 
       /* ------------------------------------------------------------------ */

@@ -5,28 +5,82 @@ import niccore;
 import board;
 import memory;
 
+deRfun nicSelectState(): array[long] {
+  static array[long] state = new array[long](2);
+  return state;
+}
+
+/* 只在选择改变时发一次控制字，把 TX 队列和 raw/batch 模式交给宿主插头。 */
+deRfun nicSelect(long queue, long mode): long {
+  array[long] state = nicSelectState();
+  long currentQueue = state[0L];
+  if (currentQueue == 0L) {
+    currentQueue = 1L;
+  }
+  long currentMode = state[1L];
+  if (currentQueue == queue && currentMode == mode) {
+    return 0L;
+  }
+  long word = 2L + queue * 256L + mode * 16777216L;
+  long reply = xchg(1L, 0L, word);
+  long status = reply % 256L;
+  if (status < 0L) {
+    status = status + 256L;
+  }
+  if (status != 0L) {
+    return 0L - status;
+  }
+  state[0L] = queue;
+  state[1L] = mode;
+  return 0L;
+}
+
 deRfun niccore::probe(long home): long {
   if (port::state(1L) != 2L) {
     memory::store64(2L, home + 128L);
+    memory::store64(0L, home + 576L);
+    memory::store64(0L, home + 640L);
     return 2L;
   }
   /* 控制字的低 8 位是状态，接着 4 个八位组是帧上界，
      接着 2 个八位组是队列深度，最后 1 个八位组是线的种类。
-     第一个八位组 0 表示读能力。 */
+     第一个八位组 0 表示读能力；随后控制字 3 读 RX/TX 队列数。 */
   long word = xchg(1L, 0L, 0L);
   long status = word & 255L;
   memory::store64(status, home + 128L);
   memory::store64((word / 256L) % 4294967296L, home + 192L);
   memory::store64((word / 1099511627776L) % 65536L, home + 256L);
   memory::store64((word / 72057594037927936L) % 256L, home + 320L);
+  long queues = xchg(1L, 0L, 3L);
+  long queueStatus = queues % 256L;
+  if (queueStatus == 0L) {
+    memory::store64((queues / 256L) % 65536L, home + 576L);
+    memory::store64((queues / 16777216L) % 65536L, home + 640L);
+  } else {
+    memory::store64(0L, home + 576L);
+    memory::store64(0L, home + 640L);
+  }
   return status;
 }
 
 deRfun niccore::send(long home): long {
   long address = memory::load64(home + 192L);
   long length = memory::load64(home + 128L);
-  if (address < 0L || address % 8L != 0L || length < 1L || length > 262144L) {
+  long queue = memory::load64(home + 448L);
+  if (queue == 0L) {
+    queue = 1L;
+  }
+  long mode = memory::load64(home + 512L);
+  if (mode != 1L) {
+    mode = 0L;
+  }
+  if (address < 0L || address % 8L != 0L || length < 1L || length > 1048576L
+      || queue < 1L || queue > 65535L) {
     return -7L;
+  }
+  long selected = nicSelect(queue, mode);
+  if (selected != 0L) {
+    return selected;
   }
   long offered = offer(1L, address, length, home + 320L, 8L);
   if (offered < 0L) {
@@ -38,10 +92,29 @@ deRfun niccore::send(long home): long {
 deRfun niccore::receive(long home): long {
   long address = memory::load64(home + 192L);
   long capacity = memory::load64(home + 128L);
-  if (address < 0L || address % 8L != 0L || capacity < 0L || capacity > 262144L) {
+  long wait = memory::load64(home + 384L);
+  memory::store64(0L, home + 384L);
+  long queue = memory::load64(home + 448L);
+  if (queue == 0L) {
+    queue = 1L;
+  }
+  long batch = memory::load64(home + 512L);
+  memory::store64(0L, home + 512L);
+  if (address < 0L || address % 8L != 0L || capacity < 0L || capacity > 1048576L
+      || queue < 1L || queue > 65535L) {
     return -7L;
   }
-  long carried = carry(1L, 0L, 0L, address, capacity);
+  if (wait < 0L) {
+    wait = 0L;
+  }
+  if (wait > 60000L) {
+    wait = 60000L;
+  }
+  long handle = wait;
+  if (batch == 1L) {
+    handle = 1073741824L + wait;
+  }
+  long carried = carry(1L, handle, queue, address, capacity);
   if (carried < 0L) {
     return carried;
   }

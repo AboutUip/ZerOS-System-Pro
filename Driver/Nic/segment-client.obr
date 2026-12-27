@@ -77,6 +77,7 @@ deRfun main(): int {
     note(index, -1L);
     index = index + 1L;
   }
+  tcp::setTiming(home, 100L, 50L, 1000L, 40L, 8L);
   NetConfig cfg = net::load(home, "/etc/network.conf");
   cfg.wire = net::WireVirtual;
   cfg.wireText = "virtual:lab";
@@ -127,7 +128,7 @@ deRfun main(): int {
   }
   long got = net::udpRecv(home, cfg, 40000L, 1000L);
   note(4L, got);
-  long matched = same(home + 200704L, "netecho");
+  long matched = same(home + net::UdpPayloadAt, "netecho");
   note(5L, matched);
   if (got != udpLen || matched != 1L) {
     note(0L, 5L);

@@ -3,12 +3,14 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::Arc;
 
 use crate::base64;
 use crate::sha1;
 
 const MAX_HEADER: usize = 8192;
-const MAX_MESSAGE: usize = 16 * 1024 * 1024;
+/* ZNC2 requires >=16 MiB batches excluding length words; leave headroom. */
+const MAX_MESSAGE: usize = 64 * 1024 * 1024;
 const ACCEPT_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 pub struct Request {
@@ -22,6 +24,25 @@ pub enum Frame {
     Ping(Vec<u8>),
     Pong,
     Close,
+}
+
+pub enum PooledFrame {
+    Data {
+        opcode: u8,
+        bytes: Arc<Vec<u8>>,
+        length: usize,
+    },
+    Ping(Vec<u8>),
+    Pong,
+    Close,
+}
+
+struct Head {
+    fin: bool,
+    masked: bool,
+    opcode: u8,
+    length: usize,
+    mask: [u8; 4],
 }
 
 fn find_header_end(bytes: &[u8]) -> Option<usize> {
@@ -105,7 +126,30 @@ fn read_exact(stream: &mut TcpStream, size: usize) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
-fn read_one(stream: &mut TcpStream) -> io::Result<(bool, u8, Vec<u8>)> {
+fn unmask(payload: &mut [u8], mask: [u8; 4]) {
+    let mask32 = u32::from_ne_bytes(mask);
+    let mask64 = (mask32 as u64) | ((mask32 as u64) << 32);
+    let mut chunks = payload.chunks_exact_mut(8);
+    for chunk in &mut chunks {
+        let mut bytes = [0u8; 8];
+        bytes.copy_from_slice(chunk);
+        let value = u64::from_ne_bytes(bytes) ^ mask64;
+        chunk.copy_from_slice(&value.to_ne_bytes());
+    }
+    let mut rest = chunks.into_remainder();
+    if rest.len() >= 4 {
+        let mut bytes = [0u8; 4];
+        bytes.copy_from_slice(&rest[..4]);
+        let value = u32::from_ne_bytes(bytes) ^ mask32;
+        rest[..4].copy_from_slice(&value.to_ne_bytes());
+        rest = &mut rest[4..];
+    }
+    for (index, byte) in rest.iter_mut().enumerate() {
+        *byte ^= mask[index];
+    }
+}
+
+fn read_head(stream: &mut TcpStream) -> io::Result<Head> {
     let head = read_exact(stream, 2)?;
     let first = head[0];
     let second = head[1];
@@ -134,14 +178,119 @@ fn read_one(stream: &mut TcpStream) -> io::Result<(bool, u8, Vec<u8>)> {
     if length > MAX_MESSAGE {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "message is too long"));
     }
-    let mask = if masked { Some(read_exact(stream, 4)?) } else { None };
-    let mut payload = read_exact(stream, length)?;
-    if let Some(mask) = mask {
-        for (index, byte) in payload.iter_mut().enumerate() {
-            *byte ^= mask[index & 3];
+    let mask = if masked {
+        let bytes = read_exact(stream, 4)?;
+        [bytes[0], bytes[1], bytes[2], bytes[3]]
+    } else {
+        [0; 4]
+    };
+    Ok(Head {
+        fin,
+        masked,
+        opcode,
+        length,
+        mask,
+    })
+}
+
+fn read_payload(stream: &mut TcpStream, head: &Head) -> io::Result<Vec<u8>> {
+    let mut payload = read_exact(stream, head.length)?;
+    if head.masked {
+        unmask(&mut payload, head.mask);
+    }
+    Ok(payload)
+}
+
+fn read_one(stream: &mut TcpStream) -> io::Result<(bool, u8, Vec<u8>)> {
+    let head = read_head(stream)?;
+    let payload = read_payload(stream, &head)?;
+    Ok((head.fin, head.opcode, payload))
+}
+
+fn acquire_pool_buffer(pool: &mut Vec<Arc<Vec<u8>>>, length: usize) -> Arc<Vec<u8>> {
+    let mut index = 0;
+    while index < pool.len() {
+        if Arc::strong_count(&pool[index]) == 1 {
+            let mut candidate = pool.remove(index);
+            if let Some(bytes) = Arc::get_mut(&mut candidate) {
+                if bytes.len() < length {
+                    bytes.resize(length, 0);
+                }
+                return candidate;
+            }
+            pool.push(candidate);
+            index += 1;
+        } else {
+            index += 1;
         }
     }
-    Ok((fin, opcode, payload))
+    Arc::new(vec![0u8; length])
+}
+
+pub fn read_frame_pooled(
+    stream: &mut TcpStream,
+    pool: &mut Vec<Arc<Vec<u8>>>,
+) -> io::Result<Option<PooledFrame>> {
+    let first = read_head(stream)?;
+    match first.opcode {
+        0x1 | 0x2 if first.fin => {
+            let mut bytes = acquire_pool_buffer(pool, first.length);
+            if let Some(buffer) = Arc::get_mut(&mut bytes) {
+                stream.read_exact(&mut buffer[..first.length])?;
+                if first.masked {
+                    unmask(&mut buffer[..first.length], first.mask);
+                }
+            } else {
+                let mut owned = vec![0u8; first.length];
+                stream.read_exact(&mut owned)?;
+                if first.masked {
+                    unmask(&mut owned, first.mask);
+                }
+                bytes = Arc::new(owned);
+            }
+            Ok(Some(PooledFrame::Data {
+                opcode: first.opcode,
+                bytes,
+                length: first.length,
+            }))
+        }
+        0x1 | 0x2 => {
+            let mut data = read_payload(stream, &first)?;
+            let fin = first.fin;
+            let mut fin = fin;
+            while !fin {
+                let (next_fin, next_opcode, next_payload) = read_one(stream)?;
+                if next_opcode != 0x0 {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected continuation"));
+                }
+                data.extend_from_slice(&next_payload);
+                if data.len() > MAX_MESSAGE {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData, "message is too long"));
+                }
+                fin = next_fin;
+            }
+            let length = data.len();
+            Ok(Some(PooledFrame::Data {
+                opcode: first.opcode,
+                bytes: Arc::new(data),
+                length,
+            }))
+        }
+        0x0 => Err(io::Error::new(io::ErrorKind::InvalidData, "unexpected continuation")),
+        0x8 => {
+            let _ = read_payload(stream, &first)?;
+            Ok(Some(PooledFrame::Close))
+        }
+        0x9 => {
+            let payload = read_payload(stream, &first)?;
+            Ok(Some(PooledFrame::Ping(payload)))
+        }
+        0xa => {
+            let _ = read_payload(stream, &first)?;
+            Ok(Some(PooledFrame::Pong))
+        }
+        _ => Err(io::Error::new(io::ErrorKind::InvalidData, "unknown opcode")),
+    }
 }
 
 pub fn read_frame(stream: &mut TcpStream) -> io::Result<Option<Frame>> {
@@ -186,18 +335,25 @@ pub fn read_frame(stream: &mut TcpStream) -> io::Result<Option<Frame>> {
 
 fn write_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let length = payload.len();
-    let mut header = Vec::with_capacity(10);
-    header.push(0x80 | opcode);
+    let mut header = [0u8; 10];
+    let mut at = 0;
+    header[0] = 0x80 | opcode;
+    at += 1;
     if length < 126 {
-        header.push(length as u8);
+        header[at] = length as u8;
+        at += 1;
     } else if length <= 0xffff {
-        header.push(126);
-        header.extend_from_slice(&(length as u16).to_be_bytes());
+        header[at] = 126;
+        at += 1;
+        header[at..at + 2].copy_from_slice(&(length as u16).to_be_bytes());
+        at += 2;
     } else {
-        header.push(127);
-        header.extend_from_slice(&(length as u64).to_be_bytes());
+        header[at] = 127;
+        at += 1;
+        header[at..at + 8].copy_from_slice(&(length as u64).to_be_bytes());
+        at += 8;
     }
-    stream.write_all(&header)?;
+    stream.write_all(&header[..at])?;
     stream.write_all(payload)?;
     stream.flush()
 }

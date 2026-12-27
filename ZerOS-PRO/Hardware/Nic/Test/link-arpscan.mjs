@@ -365,6 +365,11 @@ function releaseRadio() {
 
 async function handleSvc(side, service) {
   const memory = side.memory;
+  if (service === 30n) {
+    if (side.clockStart === undefined) side.clockStart = Date.now();
+    writeI64(memory, homeBit + 128n, BigInt(Date.now() - side.clockStart));
+    return 0n;
+  }
   if (service === 45n) {
     const marker = readI64(memory, homeBit + 256n);
     let text = "";
@@ -564,7 +569,7 @@ async function main() {
     const take = (chunk) => {
       const text = chunk.toString();
       serverLog.push(text);
-      if (text.includes("ZNC1 NIC")) {
+      if (text.includes("ZNC2 NIC")) {
         clearTimeout(timer);
         resolve();
       }

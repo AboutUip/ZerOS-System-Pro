@@ -14,7 +14,7 @@
    单独一项 -- 之后都是操作数。单独一个 - 读标准输入。没有文件也读标准输入。
    打开失败 pr: 路径: No such file or directory（-r 时不写），退出 1。
    读失败 pr: read error，写失败 pr: write error。
-   单行不超过 1024，总行数不超过 512。
+   行正文和行表按需在堆里增长，不再设固定单行长度或总行数上限。
    月份仍是 Jan..Dec，毫秒来自 obr.time.clock。
    还做不到，不要当成已经完成：
    -p 翻页暂停。obr.fs、obr.text、obr.proc、obr.env、obr.stat 都不读终端。
@@ -30,6 +30,7 @@ import obr.env.args;
 import obr.text.text;
 import obr.text.num;
 import obr.time.clock;
+import memory;
 
 struct Opt {
   long pageStart;
@@ -65,6 +66,8 @@ struct Column {
   long lines;
   long rowCount;
   long bodyUsed;
+  long bodyCap;
+  long lineCap;
 }
 
 deRfun colMax(): long {
@@ -72,7 +75,47 @@ deRfun colMax(): long {
 }
 
 deRfun colStride(): long {
-  return 256L;
+  return 384L;
+}
+
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
 deRfun colBody(long set, long index): long {
@@ -107,25 +150,30 @@ deRfun setColUsed(long set, long index, long value): void {
   *(long*)(set + index * colStride() + 64L * 3L) = value;
 }
 
+deRfun colBodyCap(long set, long index): long {
+  return (*(long*)(set + index * colStride() + 64L * 4L));
+}
+
+deRfun colLineCap(long set, long index): long {
+  return (*(long*)(set + index * colStride() + 64L * 5L));
+}
+
+deRfun setColBodyCap(long set, long index, long value): void {
+  *(long*)(set + index * colStride() + 64L * 4L) = value;
+}
+
+deRfun setColLineCap(long set, long index, long value): void {
+  *(long*)(set + index * colStride() + 64L * 5L) = value;
+}
+
 deRfun initColumn(long home, long set, long index): long {
-  long body = obr::proc::alloc(home, lineMax() * rowMax() * 8L);
-  long lines = obr::proc::alloc(home, rowMax() * rowStride());
-  if (body == 0L || lines == 0L) {
-    return 0L;
-  }
-  setColBody(set, index, body);
-  setColLines(set, index, lines);
+  setColBody(set, index, 0L);
+  setColLines(set, index, 0L);
   setColRows(set, index, 0L);
   setColUsed(set, index, 0L);
+  setColBodyCap(set, index, 0L);
+  setColLineCap(set, index, 0L);
   return 1L;
-}
-
-deRfun lineMax(): long {
-  return 1024L;
-}
-
-deRfun rowMax(): long {
-  return 512L;
 }
 
 deRfun rowStride(): long {
@@ -133,7 +181,11 @@ deRfun rowStride(): long {
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
 }
 
 deRfun writeErr(long home, string text): void {
@@ -141,7 +193,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -153,12 +205,12 @@ deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long index = 0L;
     while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
+      memory::storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -168,7 +220,9 @@ deRfun writeErrSpan(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
   *(long*)(obr::proc::path(home)) = count;
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  if (count > 0L) {
+    memory::move(obr::proc::path(home) + 64L, addr, count);
+  }
 }
 
 deRfun finish(long home, long code): int {
@@ -232,9 +286,8 @@ deRfun putBuf(long home, long* outAt, long* filled, long bit): void {
 }
 
 deRfun flushBuf(long home, long* outAt, long* filled): void {
-  if (obr::print::flush(home) != 0L) {
-    die(home, "pr: write error\n");
-  }
+  /* print 自己按 262144 字节缓冲并在退出时 flush；逐行 flush 会为每行付一次写系统调用。 */
+  *filled = *filled + 0L;
 }
 
 deRfun putSpaces(long home, long* outAt, long* filled, long n): void {
@@ -272,7 +325,7 @@ deRfun putDec(long home, long* outAt, long* filled, long value): void {
   long count = 0L;
   long rest = value;
   while (rest > 0L) {
-    obr::oct::put(digits + count * 8L, 0L, rest % 10L + 48L);
+    memory::storeOctet(rest % 10L + 48L, digits + count * 8L);
     count = count + 1L;
     rest = rest / 10L;
   }
@@ -414,14 +467,14 @@ deRfun expandLineAt(long home, long body, long bodyOff, long addr, long len, lon
       long step = stops - col % stops;
       long skip = 0L;
       while (skip < step && outLen < width) {
-        obr::oct::put(body + (bodyOff + outLen) * 8L, 0L, 32L);
+        memory::storeOctet(32L, body + (bodyOff + outLen) * 8L);
         outLen = outLen + 1L;
         col = col + 1L;
         skip = skip + 1L;
       }
     } else {
       if (outLen < width) {
-        obr::oct::put(body + (bodyOff + outLen) * 8L, 0L, bit);
+        memory::storeOctet(bit, body + (bodyOff + outLen) * 8L);
         outLen = outLen + 1L;
         col = col + 1L;
       }
@@ -483,7 +536,7 @@ deRfun prepCell(long home, long work, long addr, long len, Opt* opt, long colWid
     if (bit == 32L) {
       col = col + 1L;
       if (col % gap == 0L) {
-        obr::oct::put(work + outLen * 8L, 0L, opt.indentChar);
+        memory::storeOctet(opt.indentChar, work + outLen * 8L);
         outLen = outLen + 1L;
       }
       index = index + 1L;
@@ -495,14 +548,14 @@ deRfun prepCell(long home, long work, long addr, long len, Opt* opt, long colWid
       long step = stops - col % stops;
       long skip = 0L;
       while (skip < step && outLen < colWidth) {
-        obr::oct::put(work + outLen * 8L, 0L, 32L);
+        memory::storeOctet(32L, work + outLen * 8L);
         outLen = outLen + 1L;
         col = col + 1L;
         skip = skip + 1L;
       }
       index = index + 1L;
     } else {
-      obr::oct::put(work + outLen * 8L, 0L, bit);
+      memory::storeOctet(bit, work + outLen * 8L);
       outLen = outLen + 1L;
       col = col + 1L;
       index = index + 1L;
@@ -511,16 +564,36 @@ deRfun prepCell(long home, long work, long addr, long len, Opt* opt, long colWid
   return outLen;
 }
 
+deRfun addRow(long home, long lines, long* lineCap, long rowCount, long offset, long length, long* outLines): long {
+  if (rowCount + 1L > *lineCap) {
+    long nextCap = *lineCap;
+    long oldBytes = *lineCap * 16L;
+    long newBytes = (rowCount + 1L) * 16L;
+    long grown = growBytes(home, lines, oldBytes, rowCount * 16L, newBytes, &nextCap);
+    if (grown == 0L) {
+      return 0L;
+    }
+    *outLines = grown;
+    *lineCap = nextCap / 16L;
+  } else {
+    *outLines = lines;
+  }
+  return 1L;
+}
+
 deRfun ingestFdCol(long home, long fd, long set, long colIndex): void {
   long body = colBody(set, colIndex);
+  long bodyCap = colBodyCap(set, colIndex);
   long lines = colLines(set, colIndex);
+  long lineCap = colLineCap(set, colIndex);
   long rowCount = colRows(set, colIndex);
   long bodyUsed = colUsed(set, colIndex);
   long holdLen = 0L;
   long offset = 0L;
   long reading = 1L;
+  long block = obr::proc::ioOctets();
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, block) != 0L) {
       die(home, "pr: read error\n");
       return;
     }
@@ -532,28 +605,37 @@ deRfun ingestFdCol(long home, long fd, long set, long colIndex): void {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > block) {
+        n = block;
       }
       long index = 0L;
       while (index < n) {
         long bit = u8(obr::proc::bytes(home) + index * 8L);
         if (bit == 10L) {
-          if (rowCount >= rowMax()) {
-            die(home, "pr: input too large\n");
+          long nextLines = lines;
+          if (addRow(home, lines, &lineCap, rowCount, bodyUsed, holdLen, &nextLines) == 0L) {
+            die(home, "pr: out of memory\n");
             return;
           }
-          *(long*)(lines + rowCount * rowStride()) = bodyUsed;
-          *(long*)(lines + rowCount * rowStride() + 64L) = holdLen;
+          lines = nextLines;
+          memory::store64(bodyUsed, lines + rowCount * rowStride());
+          memory::store64(holdLen, lines + rowCount * rowStride() + 64L);
           rowCount = rowCount + 1L;
           bodyUsed = bodyUsed + holdLen;
           holdLen = 0L;
         } else {
-          if (holdLen >= lineMax()) {
-            die(home, "pr: line too long\n");
-            return;
+          long used = bodyUsed + holdLen;
+          if (used + 1L > bodyCap) {
+            long nextCap = bodyCap;
+            long grown = growBytes(home, body, bodyCap, used, used + 1L, &nextCap);
+            if (grown == 0L) {
+              die(home, "pr: out of memory\n");
+              return;
+            }
+            body = grown;
+            bodyCap = nextCap;
           }
-          obr::oct::put(body + (bodyUsed + holdLen) * 8L, 0L, bit);
+          memory::storeOctet(bit, body + used * 8L);
           holdLen = holdLen + 1L;
         }
         index = index + 1L;
@@ -562,15 +644,21 @@ deRfun ingestFdCol(long home, long fd, long set, long colIndex): void {
     }
   }
   if (holdLen > 0L) {
-    if (rowCount >= rowMax()) {
-      die(home, "pr: input too large\n");
+    long nextLines = lines;
+    if (addRow(home, lines, &lineCap, rowCount, bodyUsed, holdLen, &nextLines) == 0L) {
+      die(home, "pr: out of memory\n");
       return;
     }
-    *(long*)(lines + rowCount * rowStride()) = bodyUsed;
-    *(long*)(lines + rowCount * rowStride() + 64L) = holdLen;
+    lines = nextLines;
+    memory::store64(bodyUsed, lines + rowCount * rowStride());
+    memory::store64(holdLen, lines + rowCount * rowStride() + 64L);
     rowCount = rowCount + 1L;
     bodyUsed = bodyUsed + holdLen;
   }
+  setColBody(set, colIndex, body);
+  setColBodyCap(set, colIndex, bodyCap);
+  setColLines(set, colIndex, lines);
+  setColLineCap(set, colIndex, lineCap);
   setColRows(set, colIndex, rowCount);
   setColUsed(set, colIndex, bodyUsed);
 }

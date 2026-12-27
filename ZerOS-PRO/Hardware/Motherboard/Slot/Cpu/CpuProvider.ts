@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Motherboard.Slot.Cpu.Provider
- * @description Cpu Provider 形态（ZVHP1 + ZCP1）
+ * @description Cpu Provider 形态（ZVHP2 + ZCP3）
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -32,7 +32,7 @@ export namespace ZerOS {
 
         /**
          * Cpu Provider。
-         * CoreCount 是这份实现的核心数上限。方法名与 ZCP1 逐字一致。
+         * CoreCount 是这份实现的核心数上限。方法名与 ZCP3 逐字一致。
          */
         export interface CpuProvider {
           readonly ProviderId: ProviderMetaRoot.Hardware.Motherboard.Slot.ProviderId;

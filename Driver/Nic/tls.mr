@@ -1,7 +1,7 @@
 /* TLS 1.3 客户端。函数体在 tls.obr。
    只做一件事：在已经用 tcp::connect 建立的连接上完成握手，并收发应用数据。
    不做这些事：不解析域名，不调用 tcp::connect，不组 HTTP，不校验证书链。
-   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
    密码套件只认 TLS_AES_128_GCM_SHA256，密钥交换只认 x25519。
    握手密钥由 Finished 核对；对不上就失败。证书签名留给调用方，这里不拒绝缺省的证书。
 
@@ -18,19 +18,21 @@ const long FailAlert = -11L;
 /* 自检或握手写到这里的两个字：阶段，以及最近一次对照失败的字节下标。不影响返回值。 */
 const long StageAt = 2490368L;
 
-/* 下面的位偏移都相对调用者窗口。一个连接的状态 1024 个八位组，最多 4 条。 */
+/* 下面的位偏移都相对调用者窗口。一个连接的状态 1024 个八位组，最多 4 条。
+   应用记录按 TLS 1.3 的 2^14 字节上限切分；握手拼装和抄本从客堆按需增长，
+   Rx 流在消费后前移，长连接不再累计收满固定小窗就失败。 */
 const long StateAt = 917504L;
 const long StateBytes = 1024L;
-/* 收上来的 TLS 记录流，48 KiB。 */
+/* 收上来的 TLS 记录流窗口，48 KiB；消费后压缩复用。 */
 const long RxAt = 950272L;
 const long RxBytes = 49152L;
-/* 发出的记录，20 KiB。 */
+/* ClientHello 与暂存记录区，20 KiB；单条应用加密记录按需在堆上生成。 */
 const long TxAt = 1343488L;
 const long TxBytes = 20480L;
-/* HTTP 侧也会借用这段做明文拼装；握手期间 tls 用它放解密结果。 */
+/* HTTP 侧做明文/握手解密结果区，64 KiB。 */
 const long HttpAt = 1507328L;
 const long HttpBytes = 65536L;
-/* 握手抄本，只含 Handshake 层，不含记录头。 */
+/* 保留布局名；握手抄本已改由每连接动态堆块保存（不再有 48 KiB 固定上限）。 */
 const long TransAt = 2031616L;
 const long TransBytes = 49152L;
 /* HMAC、AEAD 和随机数的临时八位组。 */
@@ -50,8 +52,12 @@ deRfun prepare(long home): long;
    0 表示应用密钥已经装上，可以 send / recv。失败是负数，连接仍由调用方关闭。 */
 deRfun handshake(long home, long conn, string host, long timeoutMs): long;
 
-/* 把 data 的 length 个八位组加密后交给 tcp::send。0 成功。length 为 0 时不发送，返回 0。 */
+/* 把 data 的 length 个八位组按 TLS 记录上限 2^14 分条加密后交给 tcp::send。
+   0 成功。length 为 0 时不发送，返回 0。 */
 deRfun send(long home, long conn, long data, long length): long;
+
+/* 同上，但全部记录分段发送共用 timeoutMs 的绝对截止预算。 */
+deRfun sendTimeout(long home, long conn, long data, long length, long timeoutMs): long;
 
 /* 解开一段应用数据写到 dest，最多 destMax 个八位组。返回解开的个数。
    0 是对端关闭。新会话票会被跳过。告警除 close_notify 以外返回 FailAlert。 */

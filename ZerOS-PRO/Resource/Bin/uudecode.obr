@@ -86,20 +86,20 @@ deRfun writeFile(long home, long fd, long addr, long count, long* offset): int {
   long cursor = 0L;
   while (cursor < count) {
     long chunk = count - cursor;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
-    long index = 0L;
-    while (index < chunk) {
-      poke(obr::proc::bytes(home) + index * 8L, u8(addr + (cursor + index) * 8L));
-      index = index + 1L;
-    }
-    if (obr::proc::write(home, fd, *offset, chunk) != 0L) {
+    if (obr::proc::writeFrom(home, fd, *offset, addr + cursor * 8L, chunk) != 0L) {
       writeErr(home, "uudecode: write error\n");
       return 1;
     }
-    *offset = *offset + chunk;
-    cursor = cursor + chunk;
+    long wrote = obr::proc::slot(home, 320L);
+    if (wrote < 1L || wrote > chunk) {
+      writeErr(home, "uudecode: write error\n");
+      return 1;
+    }
+    *offset = *offset + wrote;
+    cursor = cursor + wrote;
   }
   return 0;
 }
@@ -215,7 +215,7 @@ deRfun main(array[string] args): int {
   long state = 0L;
   string permitPath = "";
   while (reading == 1L) {
-    if (obr::proc::read(home, fdIn, inOff, 4096L) != 0L) {
+    if (obr::proc::read(home, fdIn, inOff, obr::proc::ioOctets()) != 0L) {
       writeErr(home, "uudecode: read error\n");
       return stop(home, 1L);
     }
@@ -292,19 +292,25 @@ deRfun main(array[string] args): int {
               long expect = uuDec(u8(line));
               long pos = 1L;
               long outCount = 0L;
-              while (pos + 3L <= lineLen && outCount + 3L <= expect) {
+              while (pos + 3L <= lineLen && outCount < expect) {
                 long c0 = uuDec(u8(line + pos * 8L));
                 long c1 = uuDec(u8(line + (pos + 1L) * 8L));
                 long c2 = uuDec(u8(line + (pos + 2L) * 8L));
                 long c3 = uuDec(u8(line + (pos + 3L) * 8L));
-                poke(data + outCount * 8L, c0 * 4L + c1 / 16L);
-                poke(data + (outCount + 1L) * 8L, (c1 % 16L) * 16L + c2 / 4L);
-                poke(data + (outCount + 2L) * 8L, (c2 % 4L) * 64L + c3);
-                outCount = outCount + 3L;
+                long b0 = c0 * 4L + c1 / 16L;
+                long b1 = (c1 % 16L) * 16L + c2 / 4L;
+                long b2 = (c2 % 4L) * 64L + c3;
+                poke(data + outCount * 8L, b0);
+                outCount = outCount + 1L;
+                if (outCount < expect) {
+                  poke(data + outCount * 8L, b1);
+                  outCount = outCount + 1L;
+                }
+                if (outCount < expect) {
+                  poke(data + outCount * 8L, b2);
+                  outCount = outCount + 1L;
+                }
                 pos = pos + 4L;
-              }
-              if (outCount > expect) {
-                outCount = expect;
               }
               if (emitData(home, toStdout, outFd, data, outCount, &fileOff) != 0) {
                 return stop(home, 1L);

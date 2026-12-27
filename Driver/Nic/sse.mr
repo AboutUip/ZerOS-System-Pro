@@ -1,6 +1,6 @@
 /* SSE 事件流。只解析 data / event / id，并在已经打开的 HTTPS 上按块收集。
    不握手、不重传、不自己读套接字，也不逐字节向 HTTPS 要数据。
-   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
    函数体在 sse.obr。夹具把写好的字节交给 parse，不调用 collect。 */
 
 namespace sse {

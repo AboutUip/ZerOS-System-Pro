@@ -83,11 +83,13 @@ Linux / WSL：
 
 | 命令 | 作用 |
 |------|------|
-| `npm test` | 协议全名/标识/页眉/目录索引、软件格式登记表与 fixture、内核服务表、本机路径、编译器输出路径、语料与命令源一致 |
+| `npm test` | 协议全名/标识/页眉/目录索引、软件格式登记表与 fixture、单一事实源协议生成物与正负向量、内核服务表、本机路径、编译器输出路径、语料与命令源一致 |
+| `npm run protocol:source:gen` | 从 `Documents/Protocol` 生成 TS/C++/Rust/Obr/编辑器/调试器共用的协议常量与正负向量（生成物不要手改） |
+| `npm run protocol:source:check` | 校验生成物、单位/端序/偏移/对齐/权限/范围/未知值/缓存键、布局与旁文身份，以及每类源/每个生成物的变异敏感度 |
 | `npm run check` | 类型检查 + Lint |
 | `npm run build` | 校验后产出到 `Toolchain/Dist/` |
 
-`node Toolchain/gate.mjs` 的五件套里，第 1/4/5 件依赖本地探针（`ZEROS_DEV_ROOT` 指定的本地工作区，未设置时沿用仓库根的默认本地目录）；干净克隆会跳过它们，只跑第 2/3 件（`npm test` 与客根构建）。这是预期行为，不是失败。
+`node Toolchain/gate.mjs` 的五件套里，第 1 件（编译器构建 + ctest）、第 2 件（`npm test`）、第 3 件（客根构建）和第 5 件（Obr Language Tools 测试）都是仓库内门禁；只有第 4 件 m2d 探针仍从 `ZEROS_DEV_ROOT` 指定的本地工作区读取（未设置时沿用仓库根已忽略的默认本地目录），干净克隆会跳过第 4 件。这是预期行为，不是失败。
 
 开发服的根是 `ZerOS-PRO/Hardware/Display`。引导在页面里给主板通电，再把启动画面和固件交给 CPU。浏览器包里没有内核映像，也没有 `System/` 里的用户态映像。这两份都在 NAS 上。
 

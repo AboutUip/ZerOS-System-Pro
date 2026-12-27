@@ -23,6 +23,9 @@
 import { ZerOS as EscapeRoot } from "../Enum/NativeEscape";
 import { ZerOS as RegisterRoot } from "../Enum/NativeRegister";
 import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
+import { ZerOS as ScanvRoot } from "../Structure/Scanv";
+import { ZerOS as CompareRoot } from "../../Memory/Compare";
+import { ZerOS as ChecksumRoot } from "../../Memory/Checksum";
 import type { ZerOS as StateRoot } from "../Structure/NativeState";
 
 export namespace ZerOS {
@@ -38,6 +41,9 @@ export namespace ZerOS {
           const NativeEscapeSpread = EscapeRoot.Hardware.Cpu.NativeEscapeSpread;
           const NativeEscapeRepeat = EscapeRoot.Hardware.Cpu.NativeEscapeRepeat;
           const NativeEscapeSpan = EscapeRoot.Hardware.Cpu.NativeEscapeSpan;
+          const NativeEscapeScanv = EscapeRoot.Hardware.Cpu.NativeEscapeScanv;
+          const NativeEscapeCompare = EscapeRoot.Hardware.Cpu.NativeEscapeCompare;
+          const NativeEscapeSum16 = EscapeRoot.Hardware.Cpu.NativeEscapeSum16;
           const NativeEscapeAidx = EscapeRoot.Hardware.Cpu.NativeEscapeAidx;
           const NativeEscapeProd = EscapeRoot.Hardware.Cpu.NativeEscapeProd;
           const NativeEscapeMac = EscapeRoot.Hardware.Cpu.NativeEscapeMac;
@@ -47,6 +53,10 @@ export namespace ZerOS {
       const compatFlags = CompatRoot.Hardware.Cpu.compatFlags;
       const compatOrigin = CompatRoot.Hardware.Cpu.CompatTailOrigin;
       type NativeStep = StateRoot.Hardware.Cpu.NativeStep;
+      const scanvBytes = ScanvRoot.Hardware.Cpu.scanvBytes;
+      const ScanvWords = ScanvRoot.Hardware.Cpu.ScanvWords;
+      const compareOctets = CompareRoot.Hardware.Memory.compareOctets;
+      const fold16 = ChecksumRoot.Hardware.Memory.fold16;
       const wordMask = (1n << 64n) - 1n;
       const signBit = 1n << 63n;
       const floatBytes = new ArrayBuffer(8);
@@ -54,20 +64,54 @@ export namespace ZerOS {
       /* 八位组拼成一个 64 位字。每次读写只造一个大整数，不再按字节左移。 */
       const wordBytes = new Uint8Array(8);
       const wordView = new DataView(wordBytes.buffer);
+      const parityTable = new Uint8Array(256);
+      for (let index = 0; index < 256; index += 1) {
+        let bits = index;
+        let ones = 0;
+        while (bits !== 0) {
+          ones ^= bits & 1;
+          bits >>= 1;
+        }
+        parityTable[index] = ones;
+      }
+      const mask8 = 0xffn;
+      const mask16 = 0xffffn;
+      const mask32 = 0xffffffffn;
+      const sign8 = 0x80n;
+      const sign16 = 0x8000n;
+      const sign32 = 0x80000000n;
 
       /** 这一拍的存储还不在调用方的缓冲里。调用方补上之后必须重试同一条。 */
+      export interface NativeHostMove {
+        readonly fromOctet: number;
+        readonly toOctet: number;
+        readonly count: number;
+        nextRip?: bigint;
+        resultReg?: number;
+      }
+
+      export interface NativeMoveMiss {
+        readonly fromStart: number;
+        readonly fromEnd: number;
+        readonly toStart: number;
+        readonly toEnd: number;
+        readonly host?: NativeHostMove;
+      }
+
       export class NativeMiss extends Error {
         readonly miss = true;
         readonly bit: bigint;
+        readonly move: NativeMoveMiss | null;
 
-        constructor(bit: bigint) {
+        constructor(bit: bigint, move: NativeMoveMiss | null = null) {
           super("native memory is not cached");
           this.bit = bit;
+          this.move = move;
         }
       }
 
-      export function nativeMiss(bit: bigint): NativeMiss {
-        return new NativeMiss(bit);
+      export function nativeMiss(bit: bigint, move: NativeMoveMiss | null = null): NativeMiss {
+        return new NativeMiss(bit, move);
       }
 
       export function isNativeMiss(value: unknown): value is NativeMiss {
@@ -113,6 +157,9 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       function wrap(value: bigint): bigint {
+        if (value >= 0n && value <= wordMask) {
+          return value;
+        }
         return value & wordMask;
       }
 
@@ -126,49 +173,49 @@ export namespace ZerOS {
       }
 
       function parity(value: bigint): boolean {
-        let bits = Number(value & 0xffn);
-        let ones = 0;
-        while (bits !== 0) {
-          ones += bits & 1;
-          bits >>= 1;
-        }
-        return ones % 2 === 0;
+        return parityTable[Number(value & mask8)] === 0;
       }
 
       function markLogic(state: NativeState, result: bigint): void {
-        markLogicWidth(state, result, 64);
+        const bits = wrap(result);
+        state.cf = false;
+        state.of = false;
+        state.zf = bits === 0n;
+        state.sf = (bits & signBit) !== 0n;
+        state.pf = parityTable[Number(bits & mask8)] === 0;
       }
 
       /** 逻辑运算的标志。width 是 32 或 64，SF 取这一宽的最高位，不是总看第 63 位。 */
       function markLogicWidth(state: NativeState, result: bigint, width: 8 | 16 | 32 | 64): void {
-        const mask = width === 64 ? wordMask : (1n << BigInt(width)) - 1n;
-        const bits = wrap(result) & mask;
+        const mask = width === 64 ? wordMask : width === 32 ? mask32 : width === 16 ? mask16 : mask8;
+        const sign = width === 64 ? signBit : width === 32 ? sign32 : width === 16 ? sign16 : sign8;
+        const bits = result & mask;
         state.cf = false;
         state.of = false;
         state.zf = bits === 0n;
-        state.sf = (bits & (1n << BigInt(width - 1))) !== 0n;
-        state.pf = parity(bits);
+        state.sf = (bits & sign) !== 0n;
+        state.pf = parityTable[Number(bits & mask8)] === 0;
       }
 
       /** inc 与 dec 不改 CF。OF 只在跨过该宽度的符号边界时置位。 */
       function markInc(state: NativeState, before: bigint, after: bigint, width: 8 | 32 | 64, increment: boolean): void {
-        const mask = width === 32 ? 0xffffffffn : wordMask;
+        const mask = width === 32 ? mask32 : width === 8 ? mask8 : wordMask;
+        const sign = width === 32 ? sign32 : width === 8 ? sign8 : signBit;
         const bits = after & mask;
-        const sign = 1n << BigInt(width - 1);
         state.zf = bits === 0n;
         state.sf = (bits & sign) !== 0n;
-        state.pf = parity(bits);
+        state.pf = parityTable[Number(bits & mask8)] === 0;
         const edge = increment ? sign - 1n : sign;
         state.of = (before & mask) === edge;
       }
 
       function markAdd(state: NativeState, left: bigint, right: bigint, result: bigint): void {
-        const sum = left + right;
         const bits = wrap(result);
+        const sum = left + right;
         state.cf = sum > wordMask;
         state.zf = bits === 0n;
         state.sf = bits >= signBit;
-        state.pf = parity(bits);
+        state.pf = parityTable[Number(bits & mask8)] === 0;
         const leftSign = left >= signBit;
         const rightSign = right >= signBit;
         const resultSign = bits >= signBit;
@@ -180,7 +227,7 @@ export namespace ZerOS {
         state.cf = left < right;
         state.zf = bits === 0n;
         state.sf = bits >= signBit;
-        state.pf = parity(bits);
+        state.pf = parityTable[Number(bits & mask8)] === 0;
         const leftSign = left >= signBit;
         const rightSign = right >= signBit;
         const resultSign = bits >= signBit;
@@ -189,16 +236,16 @@ export namespace ZerOS {
 
       /** 8 位或 32 位加减的标志。操作数先按宽度截断，SF 取这一宽的最高位。 */
       function markAddWidth(state: NativeState, left: bigint, right: bigint, width: 8 | 16 | 32 | 64): void {
-        const mask = (1n << BigInt(width)) - 1n;
+        const mask = width === 64 ? wordMask : width === 32 ? mask32 : width === 16 ? mask16 : mask8;
+        const sign = width === 64 ? signBit : width === 32 ? sign32 : width === 16 ? sign16 : sign8;
         const low = left & mask;
         const high = right & mask;
         const sum = low + high;
         const bits = sum & mask;
-        const sign = 1n << BigInt(width - 1);
         state.cf = sum > mask;
         state.zf = bits === 0n;
         state.sf = (bits & sign) !== 0n;
-        state.pf = parity(bits);
+        state.pf = parityTable[Number(bits & mask8)] === 0;
         const leftSign = (low & sign) !== 0n;
         const rightSign = (high & sign) !== 0n;
         const resultSign = (bits & sign) !== 0n;
@@ -206,15 +253,15 @@ export namespace ZerOS {
       }
 
       function markSubWidth(state: NativeState, left: bigint, right: bigint, width: 8 | 16 | 32 | 64): void {
-        const mask = (1n << BigInt(width)) - 1n;
+        const mask = width === 64 ? wordMask : width === 32 ? mask32 : width === 16 ? mask16 : mask8;
+        const sign = width === 64 ? signBit : width === 32 ? sign32 : width === 16 ? sign16 : sign8;
         const low = left & mask;
         const high = right & mask;
         const bits = (low - high) & mask;
-        const sign = 1n << BigInt(width - 1);
         state.cf = low < high;
         state.zf = bits === 0n;
         state.sf = (bits & sign) !== 0n;
-        state.pf = parity(bits);
+        state.pf = parityTable[Number(bits & mask8)] === 0;
         const leftSign = (low & sign) !== 0n;
         const rightSign = (high & sign) !== 0n;
         const resultSign = (bits & sign) !== 0n;
@@ -248,25 +295,62 @@ export namespace ZerOS {
 
       /** 指令流上的一个八位组。代码副本里有就用副本，客内存里的同号地址不从这里读。 */
       function readStreamOctet(port: NativeOctetPort, bit: number): number | null {
-        const coded = port.codeByte?.(bit);
-        if (coded !== undefined) {
-          if (!Number.isInteger(coded) || coded < 0 || coded > 255) {
-            return null;
+        const code = port.codeBuffer;
+        if (code !== undefined) {
+          const offset = bit - (port.codeBaseBit ?? 0);
+          if ((offset & 7) === 0) {
+            const index = offset >> 3;
+            if (index >= 0 && index < code.length) {
+              return code[index] ?? 0;
+            }
           }
-          return coded;
+        } else {
+          const coded = port.codeByte?.(bit);
+          if (coded !== undefined) {
+            if (!Number.isInteger(coded) || coded < 0 || coded > 255) {
+              return null;
+            }
+            return coded;
+          }
         }
         return readOctetNumber(port, bit);
       }
 
       function readImm(port: NativeOctetPort, bit: bigint, count: number, stream = false): bigint | null {
-        if (!stream && port.loadWide !== undefined && (count === 4 || count === 8)) {
+        if (stream) {
+          const code = port.codeBuffer;
+          if (code !== undefined) {
+            const cursor = Number(bit);
+            if (Number.isSafeInteger(cursor)) {
+              const offset = cursor - (port.codeBaseBit ?? 0);
+              if ((offset & 7) === 0) {
+                const index = offset >> 3;
+                if (index >= 0 && index + count <= code.length) {
+                  wordBytes.fill(0);
+                  for (let step = 0; step < count; step += 1) {
+                    wordBytes[step] = code[index + step] ?? 0;
+                  }
+                  const raw = wordView.getBigUint64(0, true);
+                  if (count === 8) {
+                    return raw;
+                  }
+                  return raw & ((1n << BigInt(count * 8)) - 1n);
+                }
+              }
+            }
+          }
+        }
+        if (!stream && port.loadWide !== undefined
+          && (count === 1 || count === 2 || count === 4 || count === 8)) {
           const wide = port.loadWide(bit, count);
           if (wide?.hit === true) {
             if (!wide.ok) {
               return null;
             }
-            const mask = (1n << BigInt(count * 8)) - 1n;
-            return wide.value & mask;
+            if (count === 8) {
+              return wrap(wide.value);
+            }
+            return wide.value & (count === 4 ? mask32 : count === 2 ? mask16 : mask8);
           }
         }
         if ((stream || port.loadNumber !== undefined) && count >= 1 && count <= 8) {
@@ -415,6 +499,10 @@ export namespace ZerOS {
        * 复用这一只读取器，避免每条指令都新建一个对象。
        */
       let readerPort: NativeOctetPort | null = null;
+      let readerCode: Uint8Array | null = null;
+      let readerCodeBase = 0;
+      let readerCodeLength = 0;
+      let readerCodeView: DataView | null = null;
       /* 每拍取指按八位组走这里；上界与数字模式在每次 reader() 时缓存，避免逐字节转换大整数。 */
       let readerLimit = 0;
       let readerNumeric = false;
@@ -435,21 +523,34 @@ export namespace ZerOS {
           if (port === null) {
             return null;
           }
-          const coded = port.codeByte?.(this.cursor);
-          if (coded !== undefined) {
-            if (!Number.isInteger(coded) || coded < 0 || coded > 255) {
-              return null;
+          const cursor = this.cursor;
+          const code = readerCode;
+          if (code !== null) {
+            const offset = cursor - readerCodeBase;
+            if ((offset & 7) === 0) {
+              const index = offset >> 3;
+              if (index >= 0 && index < readerCodeLength) {
+                this.cursor = cursor + 8;
+                return code[index] ?? 0;
+              }
             }
-            this.cursor += 8;
-            return coded;
+          } else {
+            const coded = port.codeByte?.(cursor);
+            if (coded !== undefined) {
+              if (!Number.isInteger(coded) || coded < 0 || coded > 255) {
+                return null;
+              }
+              this.cursor = cursor + 8;
+              return coded;
+            }
           }
           const value = readerNumeric && port.loadNumber !== undefined
-            ? readOctetNumber(port, this.cursor)
-            : readOctet(port, BigInt(this.cursor));
+            ? readOctetNumber(port, cursor)
+            : readOctet(port, BigInt(cursor));
           if (value === null) {
             return null;
           }
-          this.cursor += 8;
+          this.cursor = cursor + 8;
           return value;
         },
       };
@@ -458,6 +559,10 @@ export namespace ZerOS {
         readerPort = port;
         readerNumeric = port.loadNumber !== undefined;
         readerLimit = Number(port.limitBit);
+        readerCode = port.codeBuffer ?? null;
+        readerCodeBase = port.codeBaseBit ?? 0;
+        readerCodeLength = readerCode === null ? 0 : readerCode.length;
+        readerCodeView = readerCode === null ? null : new DataView(readerCode.buffer, readerCode.byteOffset, readerCode.byteLength);
         reusedReader.at = rip;
         return reusedReader;
       }
@@ -730,15 +835,19 @@ export namespace ZerOS {
         state: NativeState,
         port: NativeOctetPort,
         kind: "prod" | "mac" | "wxor",
-        regs: readonly number[],
+        r0: number,
+        r1: number,
+        r2: number,
+        r3: number,
+        r4 = 0,
       ): boolean {
-        const result = regs[0] ?? 0;
-        const destReg = regs[1] ?? 0;
-        const third = regs[2] ?? 0;
-        const fourth = regs[3] ?? 0;
-        const countReg = kind === "wxor" ? third : (regs[4] ?? 0);
+        const result = r0;
+        const destReg = r1;
+        const third = r2;
+        const fourth = r3;
+        const countReg = kind === "wxor" ? third : r4;
         const destAt = regAt(state, destReg);
-        const countRaw = regAt(state, kind === "wxor" ? regs[3] ?? 0 : countReg);
+        const countRaw = regAt(state, kind === "wxor" ? r3 : countReg);
         if (destAt === null || countRaw === null || result < 0 || result > 15) {
           return false;
         }
@@ -1109,11 +1218,291 @@ export namespace ZerOS {
       }
 
       /**
+       * ZCP3 scanv：源八位组按块读进暂存，12 字状态只在整段成功后写回。
+       * 非法 UTF-8 返回 -22，计数越界返回 -75；两者都不改状态。
+       */
+      function applyScanv(
+        state: NativeState,
+        port: NativeOctetPort,
+        resultReg: number,
+        addressReg: number,
+        countReg: number,
+        stateReg: number,
+        needleReg: number,
+      ): boolean {
+        const address = regAt(state, addressReg);
+        const countRaw = regAt(state, countReg);
+        const stateAt = regAt(state, stateReg);
+        const needleRaw = regAt(state, needleReg);
+        if (address === null || countRaw === null || stateAt === null || needleRaw === null || resultReg < 0 || resultReg > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        const needle = signed(needleRaw);
+        if (count < 0n || count > 268435456n || needle < 0n || needle > 255n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n) {
+          state.reg[resultReg] = 0n;
+          return true;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          lastReject = "scanv align";
+          return false;
+        }
+        if (stateAt < 0n || stateAt % 64n !== 0n) {
+          lastReject = "scanv state";
+          return false;
+        }
+        const stateEnd = stateAt + BigInt(ScanvWords) * 64n;
+        const dataEnd = address + count * 8n;
+        if (stateAt < dataEnd && address < stateEnd) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        const words: bigint[] = [];
+        for (let index = 0; index < ScanvWords; index += 1) {
+          const word = readWordAt(port, stateAt + BigInt(index) * 64n);
+          if (word === null) {
+            lastReject = "scanv state";
+            return false;
+          }
+          words.push(word);
+        }
+        words[11] = needle;
+        let current: readonly bigint[] = words;
+        const countNum = Number(count);
+        const startNum = Number(address);
+        if (!Number.isSafeInteger(countNum) || !Number.isSafeInteger(startNum) || countNum < 1) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        const scratch = new Uint8Array(65536);
+        let done = 0;
+        while (done < countNum) {
+          const take = Math.min(countNum - done, scratch.length);
+          for (let index = 0; index < take; index += 1) {
+            const bit = startNum + (done + index) * 8;
+            const octet = port.loadNumber !== undefined
+              ? readOctetNumber(port, bit)
+              : readOctet(port, BigInt(bit));
+            if (octet === null) {
+              lastReject = "scanv octet";
+              return false;
+            }
+            scratch[index] = octet;
+          }
+          const outcome = scanvBytes(scratch.subarray(0, take), current);
+          if (!outcome.ok) {
+            state.reg[resultReg] = wrap(BigInt(outcome.status));
+            return true;
+          }
+          current = outcome.state;
+          done += take;
+        }
+        for (let index = 0; index < ScanvWords; index += 1) {
+          if (!writeWordAt(port, stateAt + BigInt(index) * 64n, current[index] ?? 0n)) {
+            lastReject = "scanv state";
+            return false;
+          }
+        }
+        state.reg[resultReg] = 0n;
+        return true;
+      }
+
+      /**
        * 数组元素位地址，和 obrcidx 的成功公式相同：对象加 64，再加下标乘 64。
        * 空指针停机，不改任何寄存器。下标为负或大于等于长度时不写元素地址。
        * 结果字节第 7 位为 0：rax 写成 -1 并停机。为 1：不改 rax，rdi（ZAP 的 r1）写成 1，继续。
        * 成功且第 7 位为 1 时，rdi 写成 0，编译器据此知道这次成功。地址没对齐或读不到长度则整条失败。
        */
+      /** memory::compare：无符号八位组字典序，返回 -1 / 0 / 1，非法个数返回 -22。 */
+      function applyCompare(
+        state: NativeState,
+        port: NativeOctetPort,
+        resultReg: number,
+        leftReg: number,
+        rightReg: number,
+        countReg: number,
+      ): boolean {
+        const left = regAt(state, leftReg);
+        const right = regAt(state, rightReg);
+        const countRaw = regAt(state, countReg);
+        if (left === null || right === null || countRaw === null || resultReg < 0 || resultReg > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        if (count < 0n || count > 268435456n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        if (count === 0n) {
+          state.reg[resultReg] = 0n;
+          return true;
+        }
+        if (left < 0n || right < 0n || left % 8n !== 0n || right % 8n !== 0n) {
+          lastReject = "compare align";
+          return false;
+        }
+        const span = count * 8n;
+        if (left + span > port.limitBit || right + span > port.limitBit) {
+          lastReject = "compare range";
+          return false;
+        }
+        const countNum = Number(count);
+        const leftNum = Number(left);
+        const rightNum = Number(right);
+        if (!Number.isSafeInteger(countNum) || !Number.isSafeInteger(leftNum) || !Number.isSafeInteger(rightNum)) {
+          lastReject = "compare width";
+          return false;
+        }
+        if (port.compareOctets !== undefined) {
+          state.reg[resultReg] = wrap(BigInt(port.compareOctets(leftNum, rightNum, countNum)));
+          return true;
+        }
+        const scratchA = new Uint8Array(65536);
+        const scratchB = new Uint8Array(65536);
+        let done = 0;
+        while (done < countNum) {
+          const take = countNum - done < 65536 ? countNum - done : 65536;
+          for (let index = 0; index < take; index += 1) {
+            const offset = (done + index) * 8;
+            const a = port.loadNumber !== undefined
+              ? readOctetNumber(port, leftNum + offset)
+              : readOctet(port, BigInt(leftNum + offset));
+            const b = port.loadNumber !== undefined
+              ? readOctetNumber(port, rightNum + offset)
+              : readOctet(port, BigInt(rightNum + offset));
+            if (a === null || b === null) {
+              lastReject = "compare octet";
+              return false;
+            }
+            scratchA[index] = a;
+            scratchB[index] = b;
+          }
+          const order = compareOctets(scratchA.subarray(0, take), scratchB.subarray(0, take));
+          if (order !== 0) {
+            state.reg[resultReg] = wrap(BigInt(order));
+            return true;
+          }
+          done += take;
+        }
+        state.reg[resultReg] = 0n;
+        return true;
+      }
+
+      /**
+       * memory::sum16：RFC1071 单补码 16 位校验和累加器（不取反）。
+       * 输入按大端 16 位字，末尾奇数字节作为高八位、低八位为 0。
+       * seed 按无符号 64 位折叠加入；非法个数写 -22 且不读存储，个数 0 写 fold16(seed)。
+       * 地址未按 8 位对齐或越界时失败且不写结果。
+       */
+      function applySum16(
+        state: NativeState,
+        port: NativeOctetPort,
+        resultReg: number,
+        addressReg: number,
+        countReg: number,
+        seedReg: number,
+      ): boolean {
+        const address = regAt(state, addressReg);
+        const countRaw = regAt(state, countReg);
+        const seedRaw = regAt(state, seedReg);
+        if (address === null || countRaw === null || seedRaw === null || resultReg < 0 || resultReg > 15) {
+          return false;
+        }
+        const count = signed(countRaw);
+        if (count < 0n || count > 268435456n) {
+          state.reg[resultReg] = wrap(-22n);
+          return true;
+        }
+        const seed = seedRaw & wordMask;
+        const foldedSeed = fold16(seed);
+        if (count === 0n) {
+          state.reg[resultReg] = BigInt(foldedSeed);
+          return true;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          lastReject = "sum16 align";
+          return false;
+        }
+        const span = count * 8n;
+        if (address + span > port.limitBit) {
+          lastReject = "sum16 range";
+          return false;
+        }
+        const countNum = Number(count);
+        const startNum = Number(address);
+        if (!Number.isSafeInteger(countNum) || !Number.isSafeInteger(startNum)) {
+          lastReject = "sum16 width";
+          return false;
+        }
+        if (port.checksum16Octets !== undefined) {
+          const fast = port.checksum16Octets(startNum, countNum, seed);
+          if (fast !== null) {
+            if (!Number.isInteger(fast) || fast < 0 || fast > 0xffff) {
+              lastReject = "sum16 port";
+              return false;
+            }
+            state.reg[resultReg] = BigInt(fast);
+            return true;
+          }
+        }
+        let sum = foldedSeed;
+        if (port.loadNumber !== undefined) {
+          const loadNumber = port.loadNumber.bind(port);
+          const even = countNum - (countNum & 1);
+          const evenBits = even * 8;
+          for (let offset = 0; offset < evenBits; offset += 16) {
+            const high = loadNumber(startNum + offset);
+            const low = loadNumber(startNum + offset + 8);
+            if (!Number.isInteger(high) || high < 0 || high > 255
+              || !Number.isInteger(low) || low < 0 || low > 255) {
+              lastReject = "sum16 octet";
+              return false;
+            }
+            sum += (high << 8) | low;
+            sum = (sum & 0xffff) + (sum >>> 16);
+          }
+          if ((countNum & 1) !== 0) {
+            const octet = loadNumber(startNum + even * 8);
+            if (!Number.isInteger(octet) || octet < 0 || octet > 255) {
+              lastReject = "sum16 octet";
+              return false;
+            }
+            sum += octet << 8;
+            sum = (sum & 0xffff) + (sum >>> 16);
+          }
+        } else {
+          const base = BigInt(startNum);
+          const total = BigInt(countNum);
+          let index = 0n;
+          while (index + 1n < total) {
+            const high = readOctet(port, base + index * 8n);
+            const low = readOctet(port, base + (index + 1n) * 8n);
+            if (high === null || low === null) {
+              lastReject = "sum16 octet";
+              return false;
+            }
+            sum += (high << 8) | low;
+            sum = (sum & 0xffff) + (sum >>> 16);
+            index += 2n;
+          }
+          if (index < total) {
+            const octet = readOctet(port, base + index * 8n);
+            if (octet === null) {
+              lastReject = "sum16 octet";
+              return false;
+            }
+            sum += octet << 8;
+            sum = (sum & 0xffff) + (sum >>> 16);
+          }
+        }
+        state.reg[resultReg] = BigInt(sum);
+        return true;
+      }
+
       function applyAidx(
         state: NativeState,
         port: NativeOctetPort,
@@ -1169,9 +1558,10 @@ export namespace ZerOS {
       }
 
       function writeCount(port: NativeOctetPort, bit: bigint, value: bigint, count: number): boolean {
-        if (port.storeWide !== undefined && (count === 4 || count === 8)) {
-          const mask = (1n << BigInt(count * 8)) - 1n;
-          const wide = port.storeWide(bit, count, value & mask);
+        if (port.storeWide !== undefined && (count === 1 || count === 2 || count === 4 || count === 8)) {
+          const masked = count === 8 ? wrap(value)
+            : value & (count === 4 ? mask32 : count === 2 ? mask16 : mask8);
+          const wide = port.storeWide(bit, count, masked);
           if (wide?.hit === true) {
             return wide.ok;
           }
@@ -1188,15 +1578,6 @@ export namespace ZerOS {
         return true;
       }
 
-      function signExtend(value: bigint, bits: number): bigint {
-        const width = 1n << BigInt(bits);
-        const masked = value & (width - 1n);
-        const sign = width >> 1n;
-        if (masked >= sign) {
-          return wrap(masked - width);
-        }
-        return masked;
-      }
 
       function floatFrom(bits: bigint): number | null {
         const signedBits = signed(bits);
@@ -1237,49 +1618,57 @@ export namespace ZerOS {
         if (dest > 15 || left > 15 || right > 15) {
           return false;
         }
-        const lhs = regAt(state, left);
-        const rhs = regAt(state, right);
-        if (lhs === null || rhs === null) {
-          return false;
+        const next = source.at;
+        const lhs = state.reg[left] ?? 0n;
+        const rhs = state.reg[right] ?? 0n;
+        if (opcode === 0x01) {
+          const result = (lhs + rhs) & wordMask;
+          state.reg[dest] = result;
+          markAdd(state, lhs, rhs, result);
+          state.rip = next;
+          return true;
         }
-        const write = (value: bigint): void => {
-          state.reg[dest] = wrap(value);
-        };
-        if (opcode === 0x01 || opcode === 0x02 || opcode === 0x03 || opcode === 0x04 || opcode === 0x05) {
-          let result = 0n;
-          if (opcode === 0x01) {
-            result = wrap(lhs + rhs);
-            markAdd(state, lhs, rhs, result);
-          } else if (opcode === 0x02) {
-            result = wrap(lhs - rhs);
-            markSub(state, lhs, rhs, result);
-          } else if (opcode === 0x03) {
-            result = wrap(lhs & rhs);
-            markLogic(state, result);
-          } else if (opcode === 0x04) {
-            result = wrap(lhs | rhs);
-            markLogic(state, result);
-          } else {
-            result = wrap(lhs ^ rhs);
-            markLogic(state, result);
-          }
-          write(result);
-          state.rip = source.at;
+        if (opcode === 0x02) {
+          const result = (lhs - rhs) & wordMask;
+          state.reg[dest] = result;
+          markSub(state, lhs, rhs, result);
+          state.rip = next;
+          return true;
+        }
+        if (opcode === 0x03) {
+          const result = (lhs & rhs) & wordMask;
+          state.reg[dest] = result;
+          markLogic(state, result);
+          state.rip = next;
+          return true;
+        }
+        if (opcode === 0x04) {
+          const result = (lhs | rhs) & wordMask;
+          state.reg[dest] = result;
+          markLogic(state, result);
+          state.rip = next;
+          return true;
+        }
+        if (opcode === 0x05) {
+          const result = (lhs ^ rhs) & wordMask;
+          state.reg[dest] = result;
+          markLogic(state, result);
+          state.rip = next;
           return true;
         }
         if (opcode === 0x06) {
-          write(signed(lhs) * signed(rhs));
-          state.rip = source.at;
+          state.reg[dest] = (signed(lhs) * signed(rhs)) & wordMask;
+          state.rip = next;
           return true;
         }
         if (opcode === 0x07 || opcode === 0x08) {
+          const dividend = signed(lhs);
           const divisor = signed(rhs);
           if (divisor === 0n) {
             return false;
           }
-          const dividend = signed(lhs);
-          write(opcode === 0x07 ? dividend / divisor : dividend % divisor);
-          state.rip = source.at;
+          state.reg[dest] = (opcode === 0x07 ? dividend / divisor : dividend % divisor) & wordMask;
+          state.rip = next;
           return true;
         }
         if (opcode === 0x09 || opcode === 0x0a) {
@@ -1288,8 +1677,8 @@ export namespace ZerOS {
           if (dividend < 0n || divisor <= 0n) {
             return false;
           }
-          write(opcode === 0x09 ? dividend / divisor : dividend % divisor);
-          state.rip = source.at;
+          state.reg[dest] = (opcode === 0x09 ? dividend / divisor : dividend % divisor) & wordMask;
+          state.rip = next;
           return true;
         }
         if (opcode === 0x0b || opcode === 0x0c) {
@@ -1298,35 +1687,36 @@ export namespace ZerOS {
             return false;
           }
           const value = signed(lhs);
-          const shifted = opcode === 0x0b ? value << count : value >> count;
-          const result = wrap(shifted);
+          const result = (opcode === 0x0b ? value << count : value >> count) & wordMask;
+          state.reg[dest] = result;
           markLogic(state, result);
-          write(result);
-          state.rip = source.at;
+          state.rip = next;
           return true;
         }
         if (opcode >= 0x0d && opcode <= 0x11) {
-          const leftSigned = signed(lhs);
-          const rightSigned = signed(rhs);
-          let bit = false;
           if (opcode === 0x0d) {
-            bit = leftSigned === rightSigned;
-          } else if (opcode === 0x0e) {
-            bit = leftSigned < rightSigned;
-          } else if (opcode === 0x0f) {
-            bit = leftSigned <= rightSigned;
-          } else if (opcode === 0x10) {
-            bit = leftSigned > rightSigned;
+            state.reg[dest] = lhs === rhs ? 1n : 0n;
           } else {
-            bit = leftSigned >= rightSigned;
+            const leftSigned = signed(lhs);
+            const rightSigned = signed(rhs);
+            let bit = false;
+            if (opcode === 0x0e) {
+              bit = leftSigned < rightSigned;
+            } else if (opcode === 0x0f) {
+              bit = leftSigned <= rightSigned;
+            } else if (opcode === 0x10) {
+              bit = leftSigned > rightSigned;
+            } else {
+              bit = leftSigned >= rightSigned;
+            }
+            state.reg[dest] = bit ? 1n : 0n;
           }
-          write(bit ? 1n : 0n);
-          state.rip = source.at;
+          state.rip = next;
           return true;
         }
         if (opcode === 0x12) {
-          write(~signed(lhs));
-          state.rip = source.at;
+          state.reg[dest] = (~signed(lhs)) & wordMask;
+          state.rip = next;
           return true;
         }
         if (opcode === 0x13) {
@@ -1334,22 +1724,22 @@ export namespace ZerOS {
           if (bits === null) {
             return false;
           }
-          write(bits);
-          state.rip = source.at;
+          state.reg[dest] = bits;
+          state.rip = next;
           return true;
         }
         if (opcode >= 0x14 && opcode <= 0x1a) {
-          const lhsNumber = floatFrom(lhs);
-          const rhsNumber = floatFrom(rhs);
           if (opcode === 0x1a) {
             floatView.setBigInt64(0, signed(lhs), true);
             const leftRaw = floatView.getFloat64(0, true);
             floatView.setBigInt64(0, signed(rhs), true);
             const rightRaw = floatView.getFloat64(0, true);
-            write(leftRaw === rightRaw ? 1n : 0n);
-            state.rip = source.at;
+            state.reg[dest] = leftRaw === rightRaw ? 1n : 0n;
+            state.rip = next;
             return true;
           }
+          const lhsNumber = floatFrom(lhs);
+          const rhsNumber = floatFrom(rhs);
           if (lhsNumber === null || rhsNumber === null) {
             return false;
           }
@@ -1373,21 +1763,17 @@ export namespace ZerOS {
           if (bits === null) {
             return false;
           }
-          write(bits);
-          state.rip = source.at;
+          state.reg[dest] = bits;
+          state.rip = next;
           return true;
         }
         if (opcode >= 0x20 && opcode <= 0x2b) {
           const address = lhs;
-          if (address < 0n || address % 8n !== 0n) {
+          if (address < 0n || (address & 7n) !== 0n) {
             lastReject = "wide " + opcode.toString(16) + " address=" + address.toString() + " (needs 8-aligned)";
             return false;
           }
           const storing = opcode === 0x21 || opcode === 0x23 || opcode === 0x25 || opcode === 0x27 || opcode === 0x29 || opcode === 0x2b;
-          const value = regAt(state, dest);
-          if (value === null) {
-            return false;
-          }
           let count = 8;
           if (opcode === 0x22 || opcode === 0x23) {
             count = 1;
@@ -1396,25 +1782,26 @@ export namespace ZerOS {
           } else if (opcode === 0x26 || opcode === 0x27 || opcode === 0x2a || opcode === 0x2b) {
             count = 4;
           }
-          if (opcode === 0x2b) {
-            const number = floatFrom(value);
-            if (number === null) {
-              return false;
-            }
-            floatView.setFloat32(0, number, true);
-            if (!writeCount(port, address, BigInt(floatView.getUint32(0, true)), 4)) {
-              lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
-              return false;
-            }
-            state.rip = source.at;
-            return true;
-          }
           if (storing) {
+            const value = state.reg[dest] ?? 0n;
+            if (opcode === 0x2b) {
+              const number = floatFrom(value);
+              if (number === null) {
+                return false;
+              }
+              floatView.setFloat32(0, number, true);
+              if (!writeCount(port, address, BigInt(floatView.getUint32(0, true)), 4)) {
+                lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
+                return false;
+              }
+              state.rip = next;
+              return true;
+            }
             if (!writeCount(port, address, value, count)) {
               lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
               return false;
             }
-            state.rip = source.at;
+            state.rip = next;
             return true;
           }
           const loaded = readImm(port, address, count);
@@ -1423,19 +1810,28 @@ export namespace ZerOS {
             return false;
           }
           if (opcode === 0x28) {
-            write(loaded);
+            state.reg[dest] = loaded & wordMask;
           } else if (opcode === 0x2a) {
-            floatView.setUint32(0, Number(loaded & 0xffffffffn), true);
+            floatView.setUint32(0, Number(loaded & mask32), true);
             const number = floatView.getFloat32(0, true);
             const bits = floatTo(number);
             if (bits === null) {
               return false;
             }
-            write(bits);
+            state.reg[dest] = bits;
+          } else if (count === 8) {
+            state.reg[dest] = loaded & wordMask;
+          } else if (count === 4) {
+            const low = loaded & mask32;
+            state.reg[dest] = low >= sign32 ? (low | 0xffffffff00000000n) : low;
+          } else if (count === 2) {
+            const low = loaded & mask16;
+            state.reg[dest] = low >= sign16 ? (low | 0xffffffffffff0000n) : low;
           } else {
-            write(signExtend(loaded, count * 8));
+            const low = loaded & mask8;
+            state.reg[dest] = low >= sign8 ? (low | 0xffffffffffffff00n) : low;
           }
-          state.rip = source.at;
+          state.rip = next;
           return true;
         }
         return false;
@@ -1675,10 +2071,1581 @@ export namespace ZerOS {
        * 做一条。0F 3F 不在这里产生副作用，调用方拿到 escape 后再做。
        * 失败和 escape 都不改指令指针。
        */
+      function fastWide(state: NativeState, port: NativeOctetPort, opcode: number, dest: number, left: number, right: number): "cont" | "fault" | null {
+        if (!((opcode >= 0x01 && opcode <= 0x1a) || (opcode >= 0x20 && opcode <= 0x2b))) {
+          return null;
+        }
+
+        const lhs = state.reg[left] ?? 0n;
+        if (opcode === 0x01) {
+          const rhs = state.reg[right] ?? 0n;
+          const result = (lhs + rhs) & wordMask;
+          state.reg[dest] = result;
+          markAdd(state, lhs, rhs, result);
+
+          return "cont";
+        }
+        if (opcode === 0x02) {
+          const rhs = state.reg[right] ?? 0n;
+          const result = (lhs - rhs) & wordMask;
+          state.reg[dest] = result;
+          markSub(state, lhs, rhs, result);
+
+          return "cont";
+        }
+        if (opcode === 0x03 || opcode === 0x04 || opcode === 0x05) {
+          const rhs = state.reg[right] ?? 0n;
+          const result = (opcode === 0x03 ? lhs & rhs : opcode === 0x04 ? lhs | rhs : lhs ^ rhs) & wordMask;
+          state.reg[dest] = result;
+          markLogic(state, result);
+
+          return "cont";
+        }
+        if (opcode === 0x06) {
+          const rhs = state.reg[right] ?? 0n;
+          state.reg[dest] = (signed(lhs) * signed(rhs)) & wordMask;
+
+          return "cont";
+        }
+        if (opcode === 0x07 || opcode === 0x08) {
+          const rhs = state.reg[right] ?? 0n;
+          const dividend = signed(lhs);
+          const divisor = signed(rhs);
+          if (divisor === 0n) {
+            return "fault";
+          }
+          state.reg[dest] = (opcode === 0x07 ? dividend / divisor : dividend % divisor) & wordMask;
+
+          return "cont";
+        }
+        if (opcode === 0x09 || opcode === 0x0a) {
+          const rhs = state.reg[right] ?? 0n;
+          const dividend = signed(lhs);
+          const divisor = signed(rhs);
+          if (dividend < 0n || divisor <= 0n) {
+            return "fault";
+          }
+          state.reg[dest] = (opcode === 0x09 ? dividend / divisor : dividend % divisor) & wordMask;
+
+          return "cont";
+        }
+        if (opcode === 0x0b || opcode === 0x0c) {
+          const rhs = state.reg[right] ?? 0n;
+          const count = signed(rhs);
+          if (count < 0n || count > 63n) {
+            return "fault";
+          }
+          const value = signed(lhs);
+          const result = (opcode === 0x0b ? value << count : value >> count) & wordMask;
+          state.reg[dest] = result;
+          markLogic(state, result);
+
+          return "cont";
+        }
+        if (opcode >= 0x0d && opcode <= 0x11) {
+          if (opcode === 0x0d) {
+            const rhs = state.reg[right] ?? 0n;
+            state.reg[dest] = lhs === rhs ? 1n : 0n;
+          } else {
+            const leftSigned = signed(lhs);
+            const rightSigned = signed(state.reg[right] ?? 0n);
+            const bit = opcode === 0x0e
+              ? leftSigned < rightSigned
+              : opcode === 0x0f
+                ? leftSigned <= rightSigned
+                : opcode === 0x10
+                  ? leftSigned > rightSigned
+                  : leftSigned >= rightSigned;
+            state.reg[dest] = bit ? 1n : 0n;
+          }
+
+          return "cont";
+        }
+        if (opcode === 0x12) {
+          state.reg[dest] = (~signed(lhs)) & wordMask;
+
+          return "cont";
+        }
+        if (opcode === 0x13) {
+          const bits = floatTo(Number(signed(lhs)));
+          if (bits === null) {
+            return "fault";
+          }
+          state.reg[dest] = bits;
+
+          return "cont";
+        }
+        if (opcode >= 0x14 && opcode <= 0x1a) {
+          const rhs = state.reg[right] ?? 0n;
+          if (opcode === 0x1a) {
+            floatView.setBigInt64(0, signed(lhs), true);
+            const leftRaw = floatView.getFloat64(0, true);
+            floatView.setBigInt64(0, signed(rhs), true);
+            const rightRaw = floatView.getFloat64(0, true);
+            state.reg[dest] = leftRaw === rightRaw ? 1n : 0n;
+
+            return "cont";
+          }
+          const lhsNumber = floatFrom(lhs);
+          const rhsNumber = floatFrom(rhs);
+          if (lhsNumber === null || rhsNumber === null) {
+            return "fault";
+          }
+          let number = 0;
+          if (opcode === 0x14) {
+            number = lhsNumber + rhsNumber;
+          } else if (opcode === 0x15) {
+            number = lhsNumber - rhsNumber;
+          } else if (opcode === 0x16) {
+            number = lhsNumber * rhsNumber;
+          } else if (opcode === 0x18) {
+            number = lhsNumber ** rhsNumber;
+          } else if (rhsNumber === 0) {
+            return "fault";
+          } else if (opcode === 0x19) {
+            number = lhsNumber % rhsNumber;
+          } else {
+            number = lhsNumber / rhsNumber;
+          }
+          const bits = floatTo(number);
+          if (bits === null) {
+            return "fault";
+          }
+          state.reg[dest] = bits;
+
+          return "cont";
+        }
+        if (opcode >= 0x20 && opcode <= 0x2b) {
+          const address = lhs;
+          if (address < 0n || (address & 7n) !== 0n) {
+            lastReject = "wide " + opcode.toString(16) + " address=" + address.toString() + " (needs 8-aligned)";
+            return "fault";
+          }
+          const storing = opcode === 0x21 || opcode === 0x23 || opcode === 0x25 || opcode === 0x27 || opcode === 0x29 || opcode === 0x2b;
+          let count = 8;
+          if (opcode === 0x22 || opcode === 0x23) {
+            count = 1;
+          } else if (opcode === 0x24 || opcode === 0x25) {
+            count = 2;
+          } else if (opcode === 0x26 || opcode === 0x27 || opcode === 0x2a || opcode === 0x2b) {
+            count = 4;
+          }
+          if (storing) {
+            const value = state.reg[dest] ?? 0n;
+            if (opcode === 0x2b) {
+              const number = floatFrom(value);
+              if (number === null) {
+                return "fault";
+              }
+              floatView.setFloat32(0, number, true);
+              if (!writeCount(port, address, BigInt(floatView.getUint32(0, true)), 4)) {
+                lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
+                return "fault";
+              }
+
+              return "cont";
+            }
+            if (!writeCount(port, address, value, count)) {
+              lastReject = "wide " + opcode.toString(16) + " store at " + address.toString();
+              return "fault";
+            }
+
+            return "cont";
+          }
+          const loaded = readImm(port, address, count);
+          if (loaded === null) {
+            lastReject = "wide " + opcode.toString(16) + " load at " + address.toString();
+            return "fault";
+          }
+          if (opcode === 0x28) {
+            state.reg[dest] = loaded & wordMask;
+          } else if (opcode === 0x2a) {
+            floatView.setUint32(0, Number(loaded & mask32), true);
+            const bits = floatTo(floatView.getFloat32(0, true));
+            if (bits === null) {
+              return "fault";
+            }
+            state.reg[dest] = bits;
+          } else if (count === 8) {
+            state.reg[dest] = loaded & wordMask;
+          } else if (count === 4) {
+            const low = loaded & mask32;
+            state.reg[dest] = low >= sign32 ? (low | 0xffffffff00000000n) : low;
+          } else if (count === 2) {
+            const low = loaded & mask16;
+            state.reg[dest] = low >= sign16 ? (low | 0xffffffffffff0000n) : low;
+          } else {
+            const low = loaded & mask8;
+            state.reg[dest] = low >= sign8 ? (low | 0xffffffffffffff00n) : low;
+          }
+
+          return "cont";
+        }
+        return null;
+      }
+
+      export interface NativeFastResult {
+        readonly kind: "cont" | "slow" | "halt";
+        readonly steps: number;
+      }
+
+      /* ------------------------------------------------------------------ */
+      /* 2b. 热点预解码基本块缓存与局部化执行                                 */
+      /* ------------------------------------------------------------------ */
+
+      const FastBlockOpLimit = 32;
+      const FastBlockCacheLimit = 8192;
+      const FastKindMovImm = 1;
+      const FastKindLea = 2;
+      const FastKindTest = 3;
+      const FastKindAluImm = 4;
+      const FastKindMovRR = 5;
+      const FastKindLoad = 6;
+      const FastKindStore = 7;
+      const FastKindWideInt = 8;
+      const FastKindWideOther = 9;
+      const FastKindAidx = 10;
+      const FastKindCompare = 11;
+      const FastKindRepeat = 12;
+      const FastKindSpan = 13;
+      const FastKindSpread = 14;
+      const FastKindJcc = 15;
+      const FastKindJmp = 16;
+      const FastKindCall = 17;
+      const FastKindRet = 18;
+      const FastKindScanv = 19;
+      const FastKindMove = 20;
+      const FastKindLimb = 21;
+      const FastKindSum16 = 22;
+      const FfCf = 1;
+      const FfZf = 2;
+      const FfSf = 4;
+      const FfOf = 8;
+      const FfPf = 16;
+
+      interface FastBlockOp {
+        kind: number;
+        next: number;
+        target: number;
+        a: number;
+        b: number;
+        c: number;
+        d: number;
+        e: number;
+        f: number;
+        imm: bigint;
+        memBase: number;
+        memIndex: number;
+        memScale: number;
+        memDisp: bigint;
+        memRipRelative: boolean;
+        terminal: boolean;
+      }
+
+      interface FastBlock {
+        readonly startIdx: number;
+        readonly byteLength: number;
+        readonly bytes: Uint8Array;
+        readonly ops: readonly FastBlockOp[];
+      }
+
+      interface FastMemDecoded {
+        readonly base: number;
+        readonly index: number;
+        readonly scale: number;
+        readonly disp: bigint;
+        readonly ripRelative: boolean;
+        readonly next: number;
+      }
+
+      const fastBlockCaches = new WeakMap<Uint8Array, Map<string, Map<number, FastBlock>>>();
+      const fastCacheStats = { decodes: 0, hits: 0, invalidations: 0, fallbacks: 0, instructions: 0 };
+
+      export function nativeFastCacheStats(): {
+        readonly decodes: number;
+        readonly hits: number;
+        readonly invalidations: number;
+        readonly fallbacks: number;
+        readonly instructions: number;
+      } {
+        return { ...fastCacheStats };
+      }
+
+      export function resetNativeFastCacheStats(): void {
+        fastCacheStats.decodes = 0;
+        fastCacheStats.hits = 0;
+        fastCacheStats.invalidations = 0;
+        fastCacheStats.fallbacks = 0;
+        fastCacheStats.instructions = 0;
+      }
+
+      function fastBlockOp(kind: number, next: number): FastBlockOp {
+        return {
+          kind,
+          next,
+          target: next,
+          a: 0,
+          b: 0,
+          c: 0,
+          d: 0,
+          e: 0,
+          f: 0,
+          imm: 0n,
+          memBase: -1,
+          memIndex: -1,
+          memScale: 1,
+          memDisp: 0n,
+          memRipRelative: false,
+          terminal: false,
+        };
+      }
+
+      function decodeFastMem(
+        code: Uint8Array,
+        view: DataView,
+        codeLength: number,
+        at: number,
+        mod: number,
+        rmLow: number,
+        rexB: boolean,
+        rexX: boolean,
+      ): FastMemDecoded | null {
+        let p = at;
+        let base = -1;
+        let index = -1;
+        let scale = 1;
+        let disp = 0n;
+        let ripRelative = false;
+        if (rmLow === 4) {
+          if (p >= codeLength) return null;
+          const sib = code[p] ?? 0;
+          p += 1;
+          scale = 1 << (sib >> 6);
+          const indexLow = (sib >> 3) & 7;
+          const baseLow = sib & 7;
+          index = indexLow === 4 && !rexX ? -1 : indexLow + (rexX ? 8 : 0);
+          if (baseLow === 5 && mod === 0) {
+            if (p + 4 > codeLength) return null;
+            disp = BigInt(view.getInt32(p, true));
+            p += 4;
+            base = -1;
+          } else {
+            if (mod === 1) {
+              if (p >= codeLength) return null;
+              const raw = code[p] ?? 0;
+              p += 1;
+              disp = BigInt(raw < 128 ? raw : raw - 256);
+            } else if (mod === 2) {
+              if (p + 4 > codeLength) return null;
+              disp = BigInt(view.getInt32(p, true));
+              p += 4;
+            }
+            base = baseLow + (rexB ? 8 : 0);
+          }
+          return { base, index, scale, disp, ripRelative, next: p };
+        }
+        if (mod === 0 && rmLow === 5) {
+          if (p + 4 > codeLength) return null;
+          disp = BigInt(view.getInt32(p, true));
+          p += 4;
+          ripRelative = true;
+          return { base: -1, index: -1, scale: 1, disp, ripRelative, next: p };
+        }
+        if (mod === 1) {
+          if (p >= codeLength) return null;
+          const raw = code[p] ?? 0;
+          p += 1;
+          disp = BigInt(raw < 128 ? raw : raw - 256);
+        } else if (mod === 2) {
+          if (p + 4 > codeLength) return null;
+          disp = BigInt(view.getInt32(p, true));
+          p += 4;
+        }
+        base = rmLow + (rexB ? 8 : 0);
+        return { base, index: -1, scale: 1, disp, ripRelative, next: p };
+      }
+
+      function decodeFastBlock(
+        code: Uint8Array,
+        view: DataView,
+        codeLength: number,
+        baseNum: number,
+        startIdx: number,
+      ): FastBlock | null {
+        const ops: FastBlockOp[] = [];
+        let idx = startIdx;
+        while (ops.length < FastBlockOpLimit && idx < codeLength) {
+          const b0 = code[idx] ?? 0;
+          let op: FastBlockOp | null = null;
+          let endIdx = -1;
+          if (b0 === 0x0f) {
+            if (idx + 1 >= codeLength) break;
+            const b1 = code[idx + 1] ?? 0;
+            if (b1 === 0x3e && idx + 6 <= codeLength) {
+              const wideOp = code[idx + 2] ?? 0;
+              const wideDest = code[idx + 3] ?? 0;
+              const wideLeft = code[idx + 4] ?? 0;
+              const wideRight = code[idx + 5] ?? 0;
+              if (wideDest <= 15 && wideLeft <= 15 && wideRight <= 15
+                && ((wideOp >= 0x01 && wideOp <= 0x1a) || (wideOp >= 0x20 && wideOp <= 0x2b))) {
+                endIdx = idx + 6;
+                op = fastBlockOp(wideOp >= 0x01 && wideOp <= 0x12 ? FastKindWideInt : FastKindWideOther, 0);
+                op.a = wideOp;
+                op.b = wideDest;
+                op.c = wideLeft;
+                op.d = wideRight;
+              }
+            } else if (b1 === 0x3f && idx + 3 <= codeLength) {
+              const esc = code[idx + 2] ?? 0;
+              if (esc === NativeEscapeAidx && idx + 6 <= codeLength) {
+                endIdx = idx + 6;
+                op = fastBlockOp(FastKindAidx, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+              } else if (esc === NativeEscapeCompare && idx + 7 <= codeLength) {
+                endIdx = idx + 7;
+                op = fastBlockOp(FastKindCompare, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+                op.d = code[idx + 6] ?? 0;
+              } else if (esc === NativeEscapeSum16 && idx + 7 <= codeLength) {
+                endIdx = idx + 7;
+                op = fastBlockOp(FastKindSum16, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+                op.d = code[idx + 6] ?? 0;
+              } else if (esc === NativeEscapeRepeat && idx + 7 <= codeLength) {
+                endIdx = idx + 7;
+                op = fastBlockOp(FastKindRepeat, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+                op.d = code[idx + 6] ?? 0;
+              } else if (esc === NativeEscapeSpan && idx + 8 <= codeLength) {
+                endIdx = idx + 8;
+                op = fastBlockOp(FastKindSpan, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+                op.d = code[idx + 6] ?? 0;
+                op.e = code[idx + 7] ?? 0;
+              } else if (esc === NativeEscapeSpread && idx + 9 <= codeLength) {
+                endIdx = idx + 9;
+                op = fastBlockOp(FastKindSpread, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+                op.d = code[idx + 6] ?? 0;
+                op.e = code[idx + 7] ?? 0;
+                op.f = code[idx + 8] ?? 0;
+              } else if (esc === NativeEscapeScanv && idx + 8 <= codeLength) {
+                endIdx = idx + 8;
+                op = fastBlockOp(FastKindScanv, 0);
+                op.a = code[idx + 3] ?? 0;
+                op.b = code[idx + 4] ?? 0;
+                op.c = code[idx + 5] ?? 0;
+                op.d = code[idx + 6] ?? 0;
+                op.e = code[idx + 7] ?? 0;
+              } else if (esc === NativeEscapeMove && idx + 7 <= codeLength) {
+                const r0 = code[idx + 3] ?? 0;
+                const r1 = code[idx + 4] ?? 0;
+                const r2 = code[idx + 5] ?? 0;
+                const r3 = code[idx + 6] ?? 0;
+                if (r0 <= 15 && r1 <= 15 && r2 <= 15 && r3 <= 15) {
+                  endIdx = idx + 7;
+                  op = fastBlockOp(FastKindMove, 0);
+                  op.a = r0;
+                  op.b = r1;
+                  op.c = r2;
+                  op.d = r3;
+                }
+              } else if ((esc === NativeEscapeProd || esc === NativeEscapeMac) && idx + 8 <= codeLength) {
+                const r0 = code[idx + 3] ?? 0;
+                const r1 = code[idx + 4] ?? 0;
+                const r2 = code[idx + 5] ?? 0;
+                const r3 = code[idx + 6] ?? 0;
+                const r4 = code[idx + 7] ?? 0;
+                if (r0 <= 15 && r1 <= 15 && r2 <= 15 && r3 <= 15 && r4 <= 15) {
+                  endIdx = idx + 8;
+                  op = fastBlockOp(FastKindLimb, 0);
+                  op.a = esc;
+                  op.b = r0;
+                  op.c = r1;
+                  op.d = r2;
+                  op.e = r3;
+                  op.f = r4;
+                }
+              } else if (esc === NativeEscapeWxor && idx + 7 <= codeLength) {
+                const r0 = code[idx + 3] ?? 0;
+                const r1 = code[idx + 4] ?? 0;
+                const r2 = code[idx + 5] ?? 0;
+                const r3 = code[idx + 6] ?? 0;
+                if (r0 <= 15 && r1 <= 15 && r2 <= 15 && r3 <= 15) {
+                  endIdx = idx + 7;
+                  op = fastBlockOp(FastKindLimb, 0);
+                  op.a = esc;
+                  op.b = r0;
+                  op.c = r1;
+                  op.d = r2;
+                  op.e = r3;
+                }
+              }
+            } else if (b1 >= 0x80 && b1 <= 0x8f && idx + 6 <= codeLength) {
+              const rel = view.getInt32(idx + 2, true);
+              const nextBit = baseNum + (idx + 6) * 8;
+              const target = nextBit + rel * 8;
+              if (Number.isSafeInteger(target)) {
+                endIdx = idx + 6;
+                op = fastBlockOp(FastKindJcc, 0);
+                op.a = b1 & 15;
+                op.target = target;
+                op.terminal = true;
+              }
+            }
+          } else if (b0 === 0xe9 && idx + 5 <= codeLength) {
+            const rel = view.getInt32(idx + 1, true);
+            const nextBit = baseNum + (idx + 5) * 8;
+            const target = nextBit + rel * 8;
+            if (Number.isSafeInteger(target) && target >= 0) {
+              endIdx = idx + 5;
+              op = fastBlockOp(FastKindJmp, 0);
+              op.target = target;
+              op.terminal = true;
+            }
+          } else if (b0 === 0xe8 && idx + 5 <= codeLength) {
+            const rel = view.getInt32(idx + 1, true);
+            const nextBit = baseNum + (idx + 5) * 8;
+            const target = nextBit + rel * 8;
+            if (Number.isSafeInteger(target) && target >= 0) {
+              endIdx = idx + 5;
+              op = fastBlockOp(FastKindCall, 0);
+              op.target = target;
+              op.terminal = true;
+            }
+          } else if (b0 === 0xc3) {
+            endIdx = idx + 1;
+            op = fastBlockOp(FastKindRet, 0);
+            op.terminal = true;
+          } else if (b0 >= 0x48 && b0 <= 0x4f && (b0 & 8) !== 0 && idx + 1 < codeLength) {
+            const b1 = code[idx + 1] ?? 0;
+            const rexR = (b0 & 4) !== 0;
+            const rexX = (b0 & 2) !== 0;
+            const rexB = (b0 & 1) !== 0;
+            if (b1 >= 0xb8 && b1 <= 0xbf && idx + 10 <= codeLength) {
+              endIdx = idx + 10;
+              op = fastBlockOp(FastKindMovImm, 0);
+              op.a = (b1 & 7) + (rexB ? 8 : 0);
+              op.imm = view.getBigUint64(idx + 2, true);
+            } else if (b1 === 0x8d && idx + 2 < codeLength) {
+              const modrm = code[idx + 2] ?? 0;
+              const mod = modrm >> 6;
+              if (mod !== 3) {
+                const mem = decodeFastMem(code, view, codeLength, idx + 3, mod, modrm & 7, rexB, rexX);
+                if (mem !== null) {
+                  endIdx = mem.next;
+                  op = fastBlockOp(FastKindLea, 0);
+                  op.a = ((modrm >> 3) & 7) + (rexR ? 8 : 0);
+                  op.memBase = mem.base;
+                  op.memIndex = mem.index;
+                  op.memScale = mem.scale;
+                  op.memDisp = mem.disp;
+                  op.memRipRelative = mem.ripRelative;
+                }
+              }
+            } else if (b1 === 0x85 && idx + 3 <= codeLength) {
+              const modrm = code[idx + 2] ?? 0;
+              if ((modrm >> 6) === 3) {
+                endIdx = idx + 3;
+                op = fastBlockOp(FastKindTest, 0);
+                op.a = (modrm & 7) + (rexB ? 8 : 0);
+                op.b = ((modrm >> 3) & 7) + (rexR ? 8 : 0);
+              }
+            } else if (b1 === 0x83 && idx + 4 <= codeLength) {
+              const modrm = code[idx + 2] ?? 0;
+              const operation = (modrm >> 3) & 7;
+              if ((modrm >> 6) === 3 && operation !== 2 && operation !== 3) {
+                const raw = code[idx + 3] ?? 0;
+                endIdx = idx + 4;
+                op = fastBlockOp(FastKindAluImm, 0);
+                op.a = operation;
+                op.b = (modrm & 7) + (rexB ? 8 : 0);
+                op.imm = wrap(BigInt(raw < 128 ? raw : raw - 256));
+              }
+            } else if (b1 === 0x81 && idx + 7 <= codeLength) {
+              const modrm = code[idx + 2] ?? 0;
+              const operation = (modrm >> 3) & 7;
+              if ((modrm >> 6) === 3 && operation !== 2 && operation !== 3) {
+                endIdx = idx + 7;
+                op = fastBlockOp(FastKindAluImm, 0);
+                op.a = operation;
+                op.b = (modrm & 7) + (rexB ? 8 : 0);
+                op.imm = wrap(BigInt(view.getInt32(idx + 3, true)));
+              }
+            } else if ((b1 === 0x89 || b1 === 0x8b) && idx + 2 < codeLength) {
+              const modrm = code[idx + 2] ?? 0;
+              const mod = modrm >> 6;
+              const regField = ((modrm >> 3) & 7) + (rexR ? 8 : 0);
+              if (mod === 3) {
+                const rmField = (modrm & 7) + (rexB ? 8 : 0);
+                endIdx = idx + 3;
+                op = fastBlockOp(FastKindMovRR, 0);
+                op.a = b1 === 0x89 ? rmField : regField;
+                op.b = b1 === 0x89 ? regField : rmField;
+              } else {
+                const mem = decodeFastMem(code, view, codeLength, idx + 3, mod, modrm & 7, rexB, rexX);
+                if (mem !== null) {
+                  endIdx = mem.next;
+                  op = fastBlockOp(b1 === 0x8b ? FastKindLoad : FastKindStore, 0);
+                  op.a = regField;
+                  op.memBase = mem.base;
+                  op.memIndex = mem.index;
+                  op.memScale = mem.scale;
+                  op.memDisp = mem.disp;
+                  op.memRipRelative = mem.ripRelative;
+                }
+              }
+            }
+          }
+          if (op === null || endIdx < 0) break;
+          op.next = baseNum + endIdx * 8;
+          if (op.target === 0) op.target = op.next;
+          ops.push(op);
+          idx = endIdx;
+          if (op.terminal) break;
+        }
+        if (ops.length === 0) return null;
+        return {
+          startIdx,
+          byteLength: idx - startIdx,
+          bytes: code.slice(startIdx, idx),
+          ops,
+        };
+      }
+
+      function fastBlockBytesMatch(code: Uint8Array, startIdx: number, bytes: Uint8Array): boolean {
+        if (startIdx < 0 || startIdx + bytes.length > code.length) return false;
+        for (let index = 0; index < bytes.length; index += 1) {
+          if (code[startIdx + index] !== bytes[index]) return false;
+        }
+        return true;
+      }
+
+      function flagsFromState(state: NativeState): number {
+        return (state.cf ? FfCf : 0) | (state.zf ? FfZf : 0) | (state.sf ? FfSf : 0)
+          | (state.of ? FfOf : 0) | (state.pf ? FfPf : 0);
+      }
+
+      function writeStateFlags(state: NativeState, flags: number): void {
+        state.cf = (flags & FfCf) !== 0;
+        state.zf = (flags & FfZf) !== 0;
+        state.sf = (flags & FfSf) !== 0;
+        state.of = (flags & FfOf) !== 0;
+        state.pf = (flags & FfPf) !== 0;
+      }
+
+      function fastLogicFlags(result: bigint): number {
+        const bits = wrap(result);
+        return (bits === 0n ? FfZf : 0) | (bits >= signBit ? FfSf : 0)
+          | (parityTable[Number(bits & mask8)] === 0 ? FfPf : 0);
+      }
+
+      function fastAddFlags(left: bigint, right: bigint, result: bigint): number {
+        const bits = wrap(result);
+        const sum = left + right;
+        const leftSign = left >= signBit;
+        const rightSign = right >= signBit;
+        const resultSign = bits >= signBit;
+        return (sum > wordMask ? FfCf : 0) | (bits === 0n ? FfZf : 0)
+          | (resultSign ? FfSf : 0) | (parityTable[Number(bits & mask8)] === 0 ? FfPf : 0)
+          | (leftSign === rightSign && resultSign !== leftSign ? FfOf : 0);
+      }
+
+      function fastSubFlags(left: bigint, right: bigint, result: bigint): number {
+        const bits = wrap(result);
+        const leftSign = left >= signBit;
+        const rightSign = right >= signBit;
+        const resultSign = bits >= signBit;
+        return (left < right ? FfCf : 0) | (bits === 0n ? FfZf : 0)
+          | (resultSign ? FfSf : 0) | (parityTable[Number(bits & mask8)] === 0 ? FfPf : 0)
+          | (leftSign !== rightSign && resultSign !== leftSign ? FfOf : 0);
+      }
+
+      function fastCondition(flags: number, code: number): boolean {
+        const cf = (flags & FfCf) !== 0;
+        const zf = (flags & FfZf) !== 0;
+        const sf = (flags & FfSf) !== 0;
+        const of = (flags & FfOf) !== 0;
+        const pf = (flags & FfPf) !== 0;
+        const less = sf !== of;
+        if (code === 0) return of;
+        if (code === 1) return !of;
+        if (code === 2) return cf;
+        if (code === 3) return !cf;
+        if (code === 4) return zf;
+        if (code === 5) return !zf;
+        if (code === 6) return cf || zf;
+        if (code === 7) return !cf && !zf;
+        if (code === 8) return sf;
+        if (code === 9) return !sf;
+        if (code === 10) return pf;
+        if (code === 11) return !pf;
+        if (code === 12) return less;
+        if (code === 13) return !less;
+        if (code === 14) return zf || less;
+        return !zf && !less;
+      }
+
+      function fastMemBit(reg: readonly bigint[], op: FastBlockOp, nextBit: number): bigint {
+        if (op.memRipRelative) {
+          return (BigInt(nextBit / 8) + op.memDisp) * 8n;
+        }
+        let octet = op.memDisp;
+        if (op.memBase >= 0) octet += signed(reg[op.memBase] ?? 0n);
+        if (op.memIndex >= 0) octet += signed(reg[op.memIndex] ?? 0n) * BigInt(op.memScale);
+        return octet * 8n;
+      }
+
+      function executeFastBlock(
+        state: NativeState,
+        port: NativeOctetPort,
+        block: FastBlock,
+        startRip: number,
+        maxSteps: number,
+      ): { readonly kind: "cont" | "halt" | "fallback"; readonly steps: number } {
+        const reg = state.reg;
+        let flags = flagsFromState(state);
+        let rip = startRip;
+        let steps = 0;
+        let fallback = false;
+        try {
+          for (const op of block.ops) {
+            if (steps >= maxSteps) break;
+            const nextBit = op.next;
+            let nextRip = nextBit;
+            let ok = true;
+            if (op.kind === FastKindMovImm) {
+              reg[op.a] = op.imm;
+            } else if (op.kind === FastKindLea) {
+              if (op.memRipRelative) {
+                reg[op.a] = wrap(BigInt(nextBit / 8) + op.memDisp);
+              } else {
+                let octet = op.memDisp;
+                if (op.memBase >= 0) octet += signed(reg[op.memBase] ?? 0n);
+                if (op.memIndex >= 0) octet += signed(reg[op.memIndex] ?? 0n) * BigInt(op.memScale);
+                reg[op.a] = wrap(octet);
+              }
+            } else if (op.kind === FastKindTest) {
+              flags = fastLogicFlags((reg[op.a] ?? 0n) & (reg[op.b] ?? 0n));
+            } else if (op.kind === FastKindAluImm) {
+              const left = reg[op.b] ?? 0n;
+              if (op.a === 7) {
+                flags = fastSubFlags(left, op.imm, wrap(left - op.imm));
+              } else if (op.a === 0 || op.a === 5) {
+                const adding = op.a === 0;
+                const result = wrap(adding ? left + op.imm : left - op.imm);
+                reg[op.b] = result;
+                flags = adding ? fastAddFlags(left, op.imm, result) : fastSubFlags(left, op.imm, result);
+              } else {
+                const result = op.a === 1 ? left | op.imm : op.a === 4 ? left & op.imm : left ^ op.imm;
+                const stored = wrap(result);
+                reg[op.b] = stored;
+                flags = fastLogicFlags(stored);
+              }
+            } else if (op.kind === FastKindMovRR) {
+              reg[op.a] = reg[op.b] ?? 0n;
+            } else if (op.kind === FastKindLoad) {
+              const bit = fastMemBit(reg, op, nextBit);
+              const loaded = readImm(port, bit, 8);
+              if (loaded === null) ok = false;
+              else reg[op.a] = wrap(loaded);
+            } else if (op.kind === FastKindStore) {
+              const bit = fastMemBit(reg, op, nextBit);
+              if (!writeImm(port, bit, reg[op.a] ?? 0n)) ok = false;
+            } else if (op.kind === FastKindWideInt) {
+              const lhs = reg[op.c] ?? 0n;
+              const rhs = reg[op.d] ?? 0n;
+              if (op.a === 0x01) {
+                const result = (lhs + rhs) & wordMask;
+                reg[op.b] = result;
+                flags = fastAddFlags(lhs, rhs, result);
+              } else if (op.a === 0x02) {
+                const result = (lhs - rhs) & wordMask;
+                reg[op.b] = result;
+                flags = fastSubFlags(lhs, rhs, result);
+              } else if (op.a === 0x03 || op.a === 0x04 || op.a === 0x05) {
+                const result = (op.a === 0x03 ? lhs & rhs : op.a === 0x04 ? lhs | rhs : lhs ^ rhs) & wordMask;
+                reg[op.b] = result;
+                flags = fastLogicFlags(result);
+              } else if (op.a === 0x06) {
+                reg[op.b] = (signed(lhs) * signed(rhs)) & wordMask;
+              } else if (op.a === 0x07 || op.a === 0x08) {
+                const dividend = signed(lhs);
+                const divisor = signed(rhs);
+                if (divisor === 0n) ok = false;
+                else reg[op.b] = (op.a === 0x07 ? dividend / divisor : dividend % divisor) & wordMask;
+              } else if (op.a === 0x09 || op.a === 0x0a) {
+                const dividend = signed(lhs);
+                const divisor = signed(rhs);
+                if (dividend < 0n || divisor <= 0n) ok = false;
+                else reg[op.b] = (op.a === 0x09 ? dividend / divisor : dividend % divisor) & wordMask;
+              } else if (op.a === 0x0b || op.a === 0x0c) {
+                const count = signed(rhs);
+                if (count < 0n || count > 63n) ok = false;
+                else {
+                  const value = signed(lhs);
+                  const result = (op.a === 0x0b ? value << count : value >> count) & wordMask;
+                  reg[op.b] = result;
+                  flags = fastLogicFlags(result);
+                }
+              } else if (op.a >= 0x0d && op.a <= 0x11) {
+                if (op.a === 0x0d) {
+                  reg[op.b] = lhs === rhs ? 1n : 0n;
+                } else {
+                  const leftSigned = signed(lhs);
+                  const rightSigned = signed(rhs);
+                  const bit = op.a === 0x0e ? leftSigned < rightSigned
+                    : op.a === 0x0f ? leftSigned <= rightSigned
+                      : op.a === 0x10 ? leftSigned > rightSigned
+                        : leftSigned >= rightSigned;
+                  reg[op.b] = bit ? 1n : 0n;
+                }
+              } else if (op.a === 0x12) {
+                reg[op.b] = (~signed(lhs)) & wordMask;
+              } else {
+                ok = false;
+              }
+            } else if (op.kind === FastKindWideOther) {
+              if (fastWide(state, port, op.a, op.b, op.c, op.d) !== "cont") ok = false;
+            } else if (op.kind === FastKindAidx) {
+              const outcome = applyAidx(state, port, op.a, op.b, op.c);
+              if (outcome === "halt") {
+                writeStateFlags(state, flags);
+                state.rip = BigInt(nextBit);
+                fastCacheStats.instructions += steps;
+                return { kind: "halt", steps };
+              }
+              if (outcome !== "cont") ok = false;
+            } else if (op.kind === FastKindCompare) {
+              if (!applyCompare(state, port, op.a, op.b, op.c, op.d)) ok = false;
+            } else if (op.kind === FastKindSum16) {
+              if (!applySum16(state, port, op.a, op.b, op.c, op.d)) ok = false;
+            } else if (op.kind === FastKindRepeat) {
+              if (!applyRepeat(state, port, op.a, op.b, op.c, op.d)) ok = false;
+            } else if (op.kind === FastKindSpan) {
+              if (!applySpan(state, port, op.a, op.b, op.c, op.d, op.e)) ok = false;
+            } else if (op.kind === FastKindSpread) {
+              if (!applySpread(state, port, op.a, op.b, op.c, op.d, op.e, op.f)) ok = false;
+            } else if (op.kind === FastKindScanv) {
+              if (!applyScanv(state, port, op.a, op.b, op.c, op.d, op.e)) ok = false;
+            } else if (op.kind === FastKindMove) {
+              if (!applyMove(state, port, op.a, op.b, op.c, op.d)) ok = false;
+            } else if (op.kind === FastKindLimb) {
+              const kind = op.a === NativeEscapeProd ? "prod" : op.a === NativeEscapeMac ? "mac" : "wxor";
+              if (!applyLimb(state, port, kind, op.b, op.c, op.d, op.e, op.f)) ok = false;
+            } else if (op.kind === FastKindJcc) {
+              nextRip = fastCondition(flags, op.a) ? op.target : nextBit;
+            } else if (op.kind === FastKindJmp) {
+              nextRip = op.target;
+            } else if (op.kind === FastKindCall) {
+              const rsp = reg[NativeRsp] ?? 0n;
+              if (rsp < 8n || port.storeWide === undefined) ok = false;
+              else {
+                const nextSp = rsp - 8n;
+                const wide = port.storeWide(nextSp * 8n, 8, BigInt(nextBit));
+                if (wide?.hit !== true || !wide.ok) ok = false;
+                else {
+                  reg[NativeRsp] = nextSp;
+                  nextRip = op.target;
+                }
+              }
+            } else if (op.kind === FastKindRet) {
+              const rsp = reg[NativeRsp] ?? 0n;
+              if (rsp < 0n || port.loadWide === undefined) ok = false;
+              else {
+                const wide = port.loadWide(rsp * 8n, 8);
+                if (wide?.hit !== true || !wide.ok) ok = false;
+                else {
+                  const raw = wide.value & wordMask;
+                  if (raw > BigInt(Number.MAX_SAFE_INTEGER)) ok = false;
+                  else {
+                    reg[NativeRsp] = rsp + 8n;
+                    nextRip = Number(raw);
+                  }
+                }
+              }
+            } else {
+              ok = false;
+            }
+            if (!ok) {
+              fallback = true;
+              break;
+            }
+            rip = nextRip;
+            steps += 1;
+            if (op.terminal) break;
+          }
+        } catch (error: unknown) {
+          writeStateFlags(state, flags);
+          state.rip = BigInt(rip);
+          if (isNativeMiss(error)) {
+            fastCacheStats.instructions += steps;
+            return { kind: "fallback", steps };
+          }
+          throw error;
+        }
+        writeStateFlags(state, flags);
+        state.rip = BigInt(rip);
+        fastCacheStats.instructions += steps;
+        return { kind: fallback ? "fallback" : "cont", steps };
+      }
+
+      function runFastBlockStep(
+        state: NativeState,
+        port: NativeOctetPort,
+        code: Uint8Array,
+        view: DataView,
+        baseNum: number,
+        blocks: Map<number, FastBlock>,
+        maxSteps: number,
+      ): { readonly kind: "cont" | "halt" | "fallback"; readonly steps: number } {
+        if (maxSteps < 1 || state.compat || port.codeExecutable === false) {
+          return { kind: "fallback", steps: 0 };
+        }
+        const rip = Number(state.rip);
+        if (!Number.isSafeInteger(rip) || rip < 0 || ((rip - baseNum) & 7) !== 0) {
+          return { kind: "fallback", steps: 0 };
+        }
+        const startIdx = (rip - baseNum) >> 3;
+        if (startIdx < 0 || startIdx >= code.length) return { kind: "fallback", steps: 0 };
+        let block = blocks.get(startIdx);
+        if (block !== undefined) {
+          if (fastBlockBytesMatch(code, startIdx, block.bytes)) {
+            fastCacheStats.hits += 1;
+          } else {
+            fastCacheStats.invalidations += 1;
+            blocks.delete(startIdx);
+            block = undefined;
+          }
+        }
+        if (block === undefined) {
+          const decoded = decodeFastBlock(code, view, code.length, baseNum, startIdx);
+          if (decoded === null) {
+            fastCacheStats.fallbacks += 1;
+            return { kind: "fallback", steps: 0 };
+          }
+          fastCacheStats.decodes += 1;
+          if (blocks.size >= FastBlockCacheLimit) {
+            const first = blocks.keys().next();
+            if (first.value !== undefined) blocks.delete(first.value);
+          }
+          blocks.set(startIdx, decoded);
+          block = decoded;
+        }
+        const outcome = executeFastBlock(state, port, block, rip, maxSteps);
+        if (outcome.steps === 0 && outcome.kind === "fallback") fastCacheStats.fallbacks += 1;
+        return outcome;
+      }
+
+      /**
+       * 一段已经命中的快路指令连续执行。先走预解码基本块；块结束、指令不支持、
+       * 缺页或故障时按原有 slow/cont/halt 契约交回调用方。只做无缺页副作用的指令；
+       * 碰到慢指令、缺页或故障都退回单条 stepNative，保留原诊断和页缺失重试。
+       */
+      export function runNativeFast(state: NativeState, port: NativeOctetPort, maxSteps: number): NativeFastResult {
+        if (maxSteps < 1 || state.compat) {
+          return { kind: "slow", steps: 0 };
+        }
+        if (readerPort !== port || readerLimit === 0
+          || port.codeBuffer !== readerCode || (port.codeBaseBit ?? 0) !== readerCodeBase) {
+          reader(port, state.rip);
+        }
+        const code = readerCode;
+        const view = readerCodeView;
+        if (code === null || view === null) {
+          return { kind: "slow", steps: 0 };
+        }
+        const baseNum = readerCodeBase;
+        const executable = port.codeExecutable !== false;
+        if (!executable) {
+          return { kind: "slow", steps: 0 };
+        }
+        const regionKey = `${String(baseNum)}|${String(port.codeGeneration ?? 0)}|1`;
+        let regions = fastBlockCaches.get(code);
+        if (regions === undefined) {
+          regions = new Map();
+          fastBlockCaches.set(code, regions);
+        }
+        let blocks = regions.get(regionKey);
+        if (blocks === undefined) {
+          if (regions.size >= 8) {
+            const first = regions.keys().next();
+            if (typeof first.value === "string") {
+              regions.delete(first.value);
+            }
+          }
+          blocks = new Map();
+          regions.set(regionKey, blocks);
+        }
+        let steps = 0;
+        try {
+          while (steps < maxSteps) {
+            const outcome = runFastBlockStep(state, port, code, view, baseNum, blocks, maxSteps - steps);
+            if (outcome.kind === "halt") {
+              return { kind: "halt", steps: steps + outcome.steps };
+            }
+            steps += outcome.steps;
+            if (outcome.kind === "cont") {
+              if (steps >= maxSteps) {
+                return { kind: "cont", steps };
+              }
+              continue;
+            }
+            return { kind: steps === maxSteps ? "cont" : "slow", steps };
+          }
+        } catch (error: unknown) {
+          if (!isNativeMiss(error)) {
+            throw error;
+          }
+          return { kind: steps === maxSteps ? "cont" : "slow", steps };
+        }
+        return { kind: steps === maxSteps ? "cont" : "slow", steps };
+      }
+
+      /**
+       * 旧逐条快路保留为独立对照/兼容入口；新的 runNativeFast 在基本块命中时
+       * 走预解码表，未命中指令仍由调用方 stepNative 处理。
+       */
+      export function runNativeFastBaseline(state: NativeState, port: NativeOctetPort, maxSteps: number): NativeFastResult {
+        if (maxSteps < 1 || state.compat) {
+          return { kind: "slow", steps: 0 };
+        }
+        if (readerPort !== port || readerLimit === 0
+          || port.codeBuffer !== readerCode || (port.codeBaseBit ?? 0) !== readerCodeBase) {
+          reader(port, state.rip);
+        }
+        const code = readerCode;
+        const view = readerCodeView;
+        if (code === null || view === null) {
+          return { kind: "slow", steps: 0 };
+        }
+        const baseNum = readerCodeBase;
+        const codeLength = code.length;
+        let rip = Number(state.rip);
+        if (!Number.isSafeInteger(rip) || rip < 0 || ((rip - baseNum) & 7) !== 0) {
+          return { kind: "slow", steps: 0 };
+        }
+        let steps = 0;
+        try {
+          while (steps < maxSteps) {
+            const offset = rip - baseNum;
+            if ((offset & 7) !== 0) {
+              break;
+            }
+            const idx = offset >> 3;
+            if (idx < 0 || idx >= codeLength) {
+              break;
+            }
+            const b0 = code[idx] ?? 0;
+            let nextRip = rip;
+            let handled = false;
+            if (b0 === 0x0f && idx + 1 < codeLength) {
+              const b1 = code[idx + 1] ?? 0;
+              if (b1 === 0x3e && idx + 6 <= codeLength) {
+                const wideOpcode = code[idx + 2] ?? 0;
+                const wideDest = code[idx + 3] ?? 0;
+                const wideLeft = code[idx + 4] ?? 0;
+                const wideRight = code[idx + 5] ?? 0;
+                if (wideDest <= 15 && wideLeft <= 15 && wideRight <= 15) {
+                  if ((wideOpcode >= 0x01 && wideOpcode <= 0x1a)
+                    || (wideOpcode >= 0x20 && wideOpcode <= 0x2b)) {
+                    if (fastWide(state, port, wideOpcode, wideDest, wideLeft, wideRight) === "cont") {
+                      nextRip = rip + 48;
+                      handled = true;
+                    }
+                  }
+                }
+              } else if (b1 === 0x3f && idx + 3 <= codeLength) {
+                const esc = code[idx + 2] ?? 0;
+                if (esc === NativeEscapeAidx && idx + 6 <= codeLength) {
+                  const rawDest = code[idx + 3] ?? 0;
+                  const arrayReg = code[idx + 4] ?? 0;
+                  const indexReg = code[idx + 5] ?? 0;
+                  const outcome = applyAidx(state, port, rawDest, arrayReg, indexReg);
+                  if (outcome === "cont") {
+                    nextRip = rip + 48;
+                    handled = true;
+                  } else if (outcome === "halt") {
+                    state.rip = BigInt(rip + 48);
+                    return { kind: "halt", steps };
+                  }
+                } else if (esc === NativeEscapeCompare && idx + 7 <= codeLength) {
+                  const resultReg = code[idx + 3] ?? 0;
+                  const leftReg = code[idx + 4] ?? 0;
+                  const rightReg = code[idx + 5] ?? 0;
+                  const countReg = code[idx + 6] ?? 0;
+                  if (applyCompare(state, port, resultReg, leftReg, rightReg, countReg)) {
+                    nextRip = rip + 56;
+                    handled = true;
+                  }
+                } else if (esc === NativeEscapeSum16 && idx + 7 <= codeLength) {
+                  const resultReg = code[idx + 3] ?? 0;
+                  const addressReg = code[idx + 4] ?? 0;
+                  const countReg = code[idx + 5] ?? 0;
+                  const seedReg = code[idx + 6] ?? 0;
+                  if (applySum16(state, port, resultReg, addressReg, countReg, seedReg)) {
+                    nextRip = rip + 56;
+                    handled = true;
+                  }
+                } else if (esc === NativeEscapeRepeat && idx + 7 <= codeLength) {
+                  if (applyRepeat(state, port, code[idx + 3] ?? 0, code[idx + 4] ?? 0,
+                    code[idx + 5] ?? 0, code[idx + 6] ?? 0)) {
+                    nextRip = rip + 56;
+                    handled = true;
+                  }
+                } else if (esc === NativeEscapeSpan && idx + 8 <= codeLength) {
+                  if (applySpan(state, port, code[idx + 3] ?? 0, code[idx + 4] ?? 0,
+                    code[idx + 5] ?? 0, code[idx + 6] ?? 0, code[idx + 7] ?? 0)) {
+                    nextRip = rip + 64;
+                    handled = true;
+                  }
+                } else if (esc === NativeEscapeSpread && idx + 9 <= codeLength) {
+                  if (applySpread(state, port, code[idx + 3] ?? 0, code[idx + 4] ?? 0,
+                    code[idx + 5] ?? 0, code[idx + 6] ?? 0, code[idx + 7] ?? 0,
+                    code[idx + 8] ?? 0)) {
+                    nextRip = rip + 72;
+                    handled = true;
+                  }
+                }
+              } else if (b1 >= 0x80 && b1 <= 0x8f && idx + 6 <= codeLength) {
+                const rel = view.getInt32(idx + 2, true);
+                const nextBit = rip + 48;
+                const target = nextBit + rel * 8;
+                if (Number.isSafeInteger(target)) {
+                  nextRip = condition(state, b1 & 15) ? target : nextBit;
+                  handled = true;
+                }
+              }
+            } else if (b0 === 0xe8 && idx + 5 <= codeLength) {
+              const rsp = state.reg[NativeRsp] ?? 0n;
+              if (rsp >= 8n && port.storeWide !== undefined) {
+                const rel = view.getInt32(idx + 1, true);
+                const nextBit = rip + 40;
+                const target = nextBit + rel * 8;
+                if (Number.isSafeInteger(target) && target >= 0) {
+                  const nextSp = rsp - 8n;
+                  const wide = port.storeWide(nextSp * 8n, 8, BigInt(nextBit));
+                  if (wide?.hit === true && wide.ok) {
+                    state.reg[NativeRsp] = nextSp;
+                    nextRip = target;
+                    handled = true;
+                  }
+                }
+              }
+            } else if (b0 === 0xe9 && idx + 5 <= codeLength) {
+              const rel = view.getInt32(idx + 1, true);
+              const target = rip + 40 + rel * 8;
+              if (Number.isSafeInteger(target) && target >= 0) {
+                nextRip = target;
+                handled = true;
+              }
+            } else if (b0 === 0xc3 && port.loadWide !== undefined) {
+              const rsp = state.reg[NativeRsp] ?? 0n;
+              if (rsp >= 0n) {
+                const wide = port.loadWide(rsp * 8n, 8);
+                if (wide?.hit === true && wide.ok) {
+                  const raw = wide.value & wordMask;
+                  if (raw <= BigInt(Number.MAX_SAFE_INTEGER)) {
+                    const target = Number(raw);
+                    state.reg[NativeRsp] = rsp + 8n;
+                    nextRip = target;
+                    handled = true;
+                  }
+                }
+              }
+            } else if (b0 >= 0x48 && b0 <= 0x4f && (b0 & 8) !== 0 && idx + 2 < codeLength) {
+              const b1 = code[idx + 1] ?? 0;
+              if (b1 >= 0xb8 && b1 <= 0xbf && idx + 10 <= codeLength) {
+                const dest = (b1 & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                state.reg[dest] = view.getBigUint64(idx + 2, true);
+                nextRip = rip + 80;
+                handled = true;
+              } else if (b1 === 0x8d) {
+                const modrm = code[idx + 2] ?? 0;
+                const mod = modrm >> 6;
+                const rmLow = modrm & 7;
+                if (mod !== 3) {
+                  const rexX = (b0 & 2) !== 0;
+                  const rexB = (b0 & 1) !== 0;
+                  let p = idx + 3;
+                  let base: number | null = null;
+                  let indexReg: number | null = null;
+                  let scale = 1;
+                  let disp = 0n;
+                  let ripRelative = false;
+                  let complete = true;
+                  if (rmLow === 4) {
+                    if (p >= codeLength) { complete = false; }
+                    else {
+                      const sib = code[p] ?? 0;
+                      p += 1;
+                      scale = 1 << (sib >> 6);
+                      const indexLow = (sib >> 3) & 7;
+                      const baseLow = sib & 7;
+                      indexReg = indexLow === 4 && !rexX ? null : indexLow + (rexX ? 8 : 0);
+                      if (baseLow === 5 && mod === 0) {
+                        if (p + 4 > codeLength) { complete = false; }
+                        else { disp = BigInt(view.getInt32(p, true)); p += 4; }
+                      } else {
+                        if (mod === 1) {
+                          if (p >= codeLength) { complete = false; }
+                          else { const raw = code[p] ?? 0; p += 1; disp = BigInt(raw < 128 ? raw : raw - 256); }
+                        } else if (mod === 2) {
+                          if (p + 4 > codeLength) { complete = false; }
+                          else { disp = BigInt(view.getInt32(p, true)); p += 4; }
+                        }
+                        base = baseLow + (rexB ? 8 : 0);
+                      }
+                    }
+                  } else if (mod === 0 && rmLow === 5) {
+                    if (p + 4 > codeLength) { complete = false; }
+                    else { disp = BigInt(view.getInt32(p, true)); p += 4; ripRelative = true; }
+                  } else {
+                    if (mod === 1) {
+                      if (p >= codeLength) { complete = false; }
+                      else { const raw = code[p] ?? 0; p += 1; disp = BigInt(raw < 128 ? raw : raw - 256); }
+                    } else if (mod === 2) {
+                      if (p + 4 > codeLength) { complete = false; }
+                      else { disp = BigInt(view.getInt32(p, true)); p += 4; }
+                    }
+                    base = rmLow + (rexB ? 8 : 0);
+                  }
+                  if (complete) {
+                    let address: bigint;
+                    if (ripRelative) {
+                      address = BigInt(Math.floor(rip / 8) + (p - idx)) + disp;
+                    } else {
+                      address = disp;
+                      if (base !== null) { address += signed(state.reg[base] ?? 0n); }
+                      if (indexReg !== null) { address += signed(state.reg[indexReg] ?? 0n) * BigInt(scale); }
+                    }
+                    const dest = ((modrm >> 3) & 7) + ((b0 & 4) !== 0 ? 8 : 0);
+                    state.reg[dest] = wrap(address);
+                    nextRip = rip + (p - idx) * 8;
+                    handled = true;
+                  }
+                }
+              } else if (b1 === 0x85 && idx + 3 <= codeLength) {
+                const modrm = code[idx + 2] ?? 0;
+                if ((modrm >> 6) === 3) {
+                  const reg = ((modrm >> 3) & 7) + ((b0 & 4) !== 0 ? 8 : 0);
+                  const rm = (modrm & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                  markLogic(state, (state.reg[rm] ?? 0n) & (state.reg[reg] ?? 0n));
+                  nextRip = rip + 24;
+                  handled = true;
+                }
+              } else if (b1 === 0x83 && idx + 4 <= codeLength) {
+                const modrm = code[idx + 2] ?? 0;
+                if ((modrm >> 6) === 3) {
+                  const operation = (modrm >> 3) & 7;
+                  if (operation !== 2 && operation !== 3) {
+                    const rm = (modrm & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                    const raw = code[idx + 3] ?? 0;
+                    const imm = BigInt(raw < 128 ? raw : raw - 256);
+                    const left = state.reg[rm] ?? 0n;
+                    if (operation === 7) {
+                      markSub(state, left, wrap(imm), wrap(left - imm));
+                      nextRip = rip + 32;
+                      handled = true;
+                    } else if (operation === 0 || operation === 5) {
+                      const adding = operation === 0;
+                      const result = wrap(adding ? left + imm : left - imm);
+                      state.reg[rm] = result;
+                      if (adding) { markAdd(state, left, wrap(imm), result); }
+                      else { markSub(state, left, wrap(imm), result); }
+                      nextRip = rip + 32;
+                      handled = true;
+                    } else if (operation === 1 || operation === 4 || operation === 6) {
+                      const wide = wrap(imm);
+                      const stored = wrap(operation === 1 ? left | wide : operation === 4 ? left & wide : left ^ wide);
+                      state.reg[rm] = stored;
+                      markLogic(state, stored);
+                      nextRip = rip + 32;
+                      handled = true;
+                    }
+                  }
+                }
+              } else if (b1 === 0x81 && idx + 7 <= codeLength) {
+                const modrm = code[idx + 2] ?? 0;
+                if ((modrm >> 6) === 3) {
+                  const operation = (modrm >> 3) & 7;
+                  if (operation !== 2 && operation !== 3) {
+                    const rm = (modrm & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                    const imm = wrap(BigInt(view.getInt32(idx + 3, true)));
+                    const left = state.reg[rm] ?? 0n;
+                    if (operation === 7) {
+                      markSub(state, left, imm, wrap(left - imm));
+                      nextRip = rip + 56;
+                      handled = true;
+                    } else if (operation === 0 || operation === 5) {
+                      const adding = operation === 0;
+                      const result = wrap(adding ? left + imm : left - imm);
+                      state.reg[rm] = result;
+                      if (adding) {
+                        markAdd(state, left, imm, result);
+                      } else {
+                        markSub(state, left, imm, result);
+                      }
+                      nextRip = rip + 56;
+                      handled = true;
+                    } else if (operation === 1 || operation === 4 || operation === 6) {
+                      const result = operation === 1 ? left | imm : operation === 4 ? left & imm : left ^ imm;
+                      const stored = wrap(result);
+                      state.reg[rm] = stored;
+                      markLogic(state, stored);
+                      nextRip = rip + 56;
+                      handled = true;
+                    }
+                  }
+                }
+              }
+            }
+            if (!handled) {
+              break;
+            }
+            rip = nextRip;
+            steps += 1;
+          }
+        } catch (error: unknown) {
+          if (!isNativeMiss(error)) {
+            throw error;
+          }
+          state.rip = BigInt(rip);
+          return { kind: steps === maxSteps ? "cont" : "slow", steps };
+        }
+        state.rip = BigInt(rip);
+        return { kind: steps === maxSteps ? "cont" : "slow", steps };
+      }
+
       export function stepNative(state: NativeState, port: NativeOctetPort): NativeStep {
         lastReject = "";
         if (state.compat && compatUserOfBit(state.rip) === null) {
           return "fault";
+        }
+        if (!state.compat) {
+          if (readerPort !== port || readerLimit === 0
+            || port.codeBuffer !== readerCode || (port.codeBaseBit ?? 0) !== readerCodeBase) {
+            reader(port, state.rip);
+          }
+          const fastCode = readerCode;
+          const view = readerCodeView;
+          if (fastCode !== null && view !== null) {
+            const ripNum = Number(state.rip);
+            const offset = ripNum - readerCodeBase;
+            if (Number.isSafeInteger(ripNum) && ripNum >= 0 && (offset & 7) === 0) {
+              const fastIndex = offset >> 3;
+              if (fastIndex >= 0 && fastIndex < fastCode.length) {
+                const b0 = fastCode[fastIndex] ?? 0;
+                if (b0 === 0x0f && fastIndex + 1 < fastCode.length) {
+                  const b1 = fastCode[fastIndex + 1] ?? 0;
+                  if (b1 === 0x3e && fastIndex + 6 <= fastCode.length) {
+                    const wideOpcode = fastCode[fastIndex + 2] ?? 0;
+                    const wideDest = fastCode[fastIndex + 3] ?? 0;
+                    const wideLeft = fastCode[fastIndex + 4] ?? 0;
+                    const wideRight = fastCode[fastIndex + 5] ?? 0;
+                    if (wideDest <= 15 && wideLeft <= 15 && wideRight <= 15) {
+                      if ((wideOpcode === 0x20 || wideOpcode === 0x28) && port.loadWide !== undefined) {
+                        const address = state.reg[wideLeft] ?? 0n;
+                        if (address >= 0n && (address & 7n) === 0n) {
+                          const wide = port.loadWide(address, 8);
+                          if (wide?.hit === true) {
+                            if (!wide.ok) {
+                              lastReject = "wide " + wideOpcode.toString(16) + " load at " + address.toString();
+                              return "fault";
+                            }
+                            state.reg[wideDest] = wide.value & wordMask;
+                            state.rip = BigInt(ripNum + 48);
+                            return "cont";
+                          }
+                        }
+                      } else if ((wideOpcode === 0x21 || wideOpcode === 0x29) && port.storeWide !== undefined) {
+                        const address = state.reg[wideLeft] ?? 0n;
+                        if (address >= 0n && (address & 7n) === 0n) {
+                          const value = wrap(state.reg[wideDest] ?? 0n);
+                          const wide = port.storeWide(address, 8, value);
+                          if (wide?.hit === true) {
+                            if (!wide.ok) {
+                              lastReject = "wide " + wideOpcode.toString(16) + " store at " + address.toString();
+                              return "fault";
+                            }
+                            state.rip = BigInt(ripNum + 48);
+                            return "cont";
+                          }
+                        }
+                      }
+                      const fastResult = fastWide(state, port, wideOpcode, wideDest, wideLeft, wideRight);
+                      if (fastResult === "cont") {
+                        state.rip = BigInt(ripNum + 48);
+                        return "cont";
+                      }
+                      if (fastResult === "fault") {
+                        return "fault";
+                      }
+                    }
+                  } else if (b1 >= 0x80 && b1 <= 0x8f && fastIndex + 6 <= fastCode.length) {
+                    const rel = view.getInt32(fastIndex + 2, true);
+                    const nextBit = ripNum + 48;
+                    const target = BigInt(nextBit) + BigInt(rel) * 8n;
+                    state.rip = condition(state, b1 & 15) ? target : BigInt(nextBit);
+                    return "cont";
+                  }
+                } else if (b0 === 0xe8 && fastIndex + 5 <= fastCode.length) {
+                  const rel = view.getInt32(fastIndex + 1, true);
+                  const nextBit = ripNum + 40;
+                  const target = BigInt(nextBit) + BigInt(rel) * 8n;
+                  if (!pushValue(state, port, BigInt(nextBit))) {
+                    return "fault";
+                  }
+                  state.rip = target;
+                  return "cont";
+                } else if (b0 === 0xc3) {
+                  const back = popValue(state, port);
+                  if (back === null) {
+                    return "fault";
+                  }
+                  state.rip = back;
+                  return "cont";
+                } else if (b0 >= 0x48 && b0 <= 0x4f && (b0 & 8) !== 0 && fastIndex + 2 < fastCode.length) {
+                  const b1 = fastCode[fastIndex + 1] ?? 0;
+                  if (b1 >= 0xb8 && b1 <= 0xbf && fastIndex + 10 <= fastCode.length) {
+                    const dest = (b1 & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                    state.reg[dest] = view.getBigUint64(fastIndex + 2, true);
+                    state.rip = BigInt(ripNum + 80);
+                    return "cont";
+                  }
+                  if (b1 === 0x8d) {
+                    const modrm = fastCode[fastIndex + 2] ?? 0;
+                    const mod = modrm >> 6;
+                    const rmLow = modrm & 7;
+                    if (mod === 3) {
+                      return "fault";
+                    }
+                    const rexX = (b0 & 2) !== 0;
+                    const rexB = (b0 & 1) !== 0;
+                    let p = fastIndex + 3;
+                    let base: number | null = null;
+                    let indexReg: number | null = null;
+                    let scale = 1;
+                    let disp = 0n;
+                    let ripRelative = false;
+                    if (rmLow === 4) {
+                      if (p >= fastCode.length) { return "fault"; }
+                      const sib = fastCode[p] ?? 0;
+                      p += 1;
+                      scale = 1 << (sib >> 6);
+                      const indexLow = (sib >> 3) & 7;
+                      const baseLow = sib & 7;
+                      indexReg = indexLow === 4 && !rexX ? null : indexLow + (rexX ? 8 : 0);
+                      if (baseLow === 5 && mod === 0) {
+                        if (p + 4 > fastCode.length) { return "fault"; }
+                        disp = BigInt(view.getInt32(p, true));
+                        p += 4;
+                      } else {
+                        if (mod === 1) {
+                          if (p >= fastCode.length) { return "fault"; }
+                          const raw = fastCode[p] ?? 0;
+                          p += 1;
+                          disp = BigInt(raw < 128 ? raw : raw - 256);
+                        } else if (mod === 2) {
+                          if (p + 4 > fastCode.length) { return "fault"; }
+                          disp = BigInt(view.getInt32(p, true));
+                          p += 4;
+                        }
+                        base = baseLow + (rexB ? 8 : 0);
+                      }
+                    } else if (mod === 0 && rmLow === 5) {
+                      if (p + 4 > fastCode.length) { return "fault"; }
+                      disp = BigInt(view.getInt32(p, true));
+                      p += 4;
+                      ripRelative = true;
+                    } else {
+                      if (mod === 1) {
+                        if (p >= fastCode.length) { return "fault"; }
+                        const raw = fastCode[p] ?? 0;
+                        p += 1;
+                        disp = BigInt(raw < 128 ? raw : raw - 256);
+                      } else if (mod === 2) {
+                        if (p + 4 > fastCode.length) { return "fault"; }
+                        disp = BigInt(view.getInt32(p, true));
+                        p += 4;
+                      }
+                      base = rmLow + (rexB ? 8 : 0);
+                    }
+                    let address: bigint;
+                    if (ripRelative) {
+                      address = BigInt(Math.floor(ripNum / 8) + (p - fastIndex)) + disp;
+                    } else {
+                      address = disp;
+                      if (base !== null) { address += signed(state.reg[base] ?? 0n); }
+                      if (indexReg !== null) { address += signed(state.reg[indexReg] ?? 0n) * BigInt(scale); }
+                    }
+                    const dest = ((modrm >> 3) & 7) + ((b0 & 4) !== 0 ? 8 : 0);
+                    state.reg[dest] = wrap(address);
+                    state.rip = BigInt(ripNum + (p - fastIndex) * 8);
+                    return "cont";
+                  }
+                  if (b1 === 0x85 && fastIndex + 3 <= fastCode.length) {
+                    const modrm = fastCode[fastIndex + 2] ?? 0;
+                    if ((modrm >> 6) !== 3) {
+                      return "fault";
+                    }
+                    const reg = ((modrm >> 3) & 7) + ((b0 & 4) !== 0 ? 8 : 0);
+                    const rm = (modrm & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                    markLogic(state, (state.reg[rm] ?? 0n) & (state.reg[reg] ?? 0n));
+                    state.rip = BigInt(ripNum + 24);
+                    return "cont";
+                  }
+                  if (b1 === 0x83 && fastIndex + 4 <= fastCode.length) {
+                    const modrm = fastCode[fastIndex + 2] ?? 0;
+                    if ((modrm >> 6) === 3) {
+                      const operation = (modrm >> 3) & 7;
+                      if (operation === 2 || operation === 3) {
+                        return "fault";
+                      }
+                      const rm = (modrm & 7) + ((b0 & 1) !== 0 ? 8 : 0);
+                      const raw = fastCode[fastIndex + 3] ?? 0;
+                      const imm = BigInt(raw < 128 ? raw : raw - 256);
+                      const left = state.reg[rm] ?? 0n;
+                      if (operation === 7) {
+                        markSub(state, left, wrap(imm), wrap(left - imm));
+                      } else if (operation === 0 || operation === 5) {
+                        const adding = operation === 0;
+                        const result = wrap(adding ? left + imm : left - imm);
+                        state.reg[rm] = result;
+                        if (adding) {
+                          markAdd(state, left, wrap(imm), result);
+                        } else {
+                          markSub(state, left, wrap(imm), result);
+                        }
+                      } else if (operation === 1 || operation === 4 || operation === 6) {
+                        const wide = wrap(imm);
+                        const result = operation === 1 ? left | wide : operation === 4 ? left & wide : left ^ wide;
+                        const stored = wrap(result);
+                        state.reg[rm] = stored;
+                        markLogic(state, stored);
+                      } else {
+                        return "fault";
+                      }
+                      state.rip = BigInt(ripNum + 32);
+                      return "cont";
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
         const source = reader(port, state.rip);
         const first = source.take();
@@ -1841,8 +3808,16 @@ export namespace ZerOS {
                 }
                 regs.push(reg);
               }
-              if (!applyMove(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
-                return "fault";
+              try {
+                if (!applyMove(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
+                  return "fault";
+                }
+              } catch (error: unknown) {
+                if (isNativeMiss(error) && error.move?.host !== undefined) {
+                  error.move.host.nextRip = source.at;
+                  error.move.host.resultReg = regs[0] ?? 0;
+                }
+                throw error;
               }
               state.rip = source.at;
               return "cont";
@@ -1892,6 +3867,51 @@ export namespace ZerOS {
               state.rip = source.at;
               return "cont";
             }
+            if (esc === NativeEscapeScanv) {
+              const regs: number[] = [];
+              for (let index = 0; index < 5; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applyScanv(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0, regs[4] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            if (esc === NativeEscapeCompare) {
+              const regs: number[] = [];
+              for (let index = 0; index < 4; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applyCompare(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
+            if (esc === NativeEscapeSum16) {
+              const regs: number[] = [];
+              for (let index = 0; index < 4; index += 1) {
+                const reg = source.take();
+                if (reg === null || reg > 15) {
+                  return "fault";
+                }
+                regs.push(reg);
+              }
+              if (!applySum16(state, port, regs[0] ?? 0, regs[1] ?? 0, regs[2] ?? 0, regs[3] ?? 0)) {
+                return "fault";
+              }
+              state.rip = source.at;
+              return "cont";
+            }
             if (esc === NativeEscapeProd || esc === NativeEscapeMac || esc === NativeEscapeWxor) {
               const arity = esc === NativeEscapeWxor ? 4 : 5;
               const limbRegs: number[] = [];
@@ -1903,7 +3923,8 @@ export namespace ZerOS {
                 limbRegs.push(reg);
               }
               const kind = esc === NativeEscapeProd ? "prod" : esc === NativeEscapeMac ? "mac" : "wxor";
-              if (!applyLimb(state, port, kind, limbRegs)) {
+              if (!applyLimb(state, port, kind,
+                limbRegs[0] ?? 0, limbRegs[1] ?? 0, limbRegs[2] ?? 0, limbRegs[3] ?? 0, limbRegs[4] ?? 0)) {
                 return "fault";
               }
               state.rip = source.at;
@@ -2730,12 +4751,12 @@ export namespace ZerOS {
         const fromReg = state.reg[reg] ?? 0n;
         const writing = opcode === 0x01 || opcode === 0x09 || opcode === 0x21 || opcode === 0x29 || opcode === 0x31 || opcode === 0x89;
         if (writing) {
+          if (opcode === 0x89) {
+            return writeImm(port, bit, fromReg);
+          }
           const current = readImm(port, bit, 8);
           if (current === null) {
             return false;
-          }
-          if (opcode === 0x89) {
-            return writeImm(port, bit, fromReg);
           }
           const result = opcode === 0x01
             ? wrap(current + fromReg)

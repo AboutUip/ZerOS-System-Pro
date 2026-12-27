@@ -1,230 +1,1784 @@
-/* 从 /etc/passwd、/etc/shadow、/etc/sudoers 读账户。
-   做：按 uid/gid 认人，按口令散列决定能不能换成目标用户，按 sudoers 决定能不能提权。
-   不做：不放宽 setuid，不把明文口令写进源码，不自己打开 NAS。
-   代码组织：
-   1. 行与字段
-   2. passwd / shadow / sudoers
-   3. 散列
-   4. 查询和换号 */
+/* 账户与组数据库：单一来源为客根 /etc/passwd、/etc/shadow、/etc/group、/etc/sudoers。
+   读取/写入都经 nas，不在内核留第二份账户表。口令散列由用户态 KDF 计算，
+   内核只校验账户/组字段和调用者能力，并作为唯一写入入口。 */
 import account;
 import vfs;
+import Share;
 import proc;
 import memory;
+import obr.sys.nas;
+import obr.sys.os;
+import obr.text.text;
 
-deRfun accountSkip(string text, long at, long end): long {
-  if (at >= end) {
-    return 1L;
+const long AcctScratchA = 645000000L;
+const long AcctScratchB = 646000000L;
+const long AcctScratchC = 647000000L;
+const long AcctScratchD = 648000000L;
+const long AcctPathBits = 649000000L;
+const long AcctVfsPathBits = 649100000L;
+const long AcctInName = 649200000L;
+const long AcctInHash = 649300000L;
+const long AcctInHome = 649400000L;
+const long AcctInShell = 649500000L;
+const long AcctInNew = 649600000L;
+const long AcctMaxOctets = 60000L;
+
+/* 用户态请求/应答窗口：与字节区共享起始，字段按八位组偏移排。 */
+const long AcctOffName = 0L;
+const long AcctOffHash = 64L;
+const long AcctOffHome = 320L;
+const long AcctOffShell = 832L;
+const long AcctOffNew = 960L;
+const long AcctOffOutName = 1024L;
+const long AcctOffOutHome = 1088L;
+const long AcctOffOutShell = 1600L;
+const long AcctOffData = 2048L;
+
+const string AcctDefaultPasswd = "root:0:0:/home/root:/os/sh\nguest:1000:1000:/home/guest:/os/sh\n";
+const string AcctDefaultGroup = "root:x:0:root\nguest:x:1000:guest\n";
+const string AcctDefaultSudoers = "# ZerOS sudoers: <user> ALL=(root) <command>\nroot ALL=(root) ALL\nguest ALL=(root) /bin/id\n";
+/* 旧默认口令的 PBKDF2-SHA256 记录。明文不进入源码。 */
+const string AcctDefaultRootHash = "$pbkdf2-sha256$v=1$i=256$s=GXOHhHu90YciJzy7jI5tUw==$h=kTbmzLD23rKkVChCWP6UpO0jOl+ShYZeCgSoQj6zTNM=";
+const string AcctDefaultGuestHash = "$pbkdf2-sha256$v=1$i=256$s=hRBaioTJS25XPDiqr8pCzA==$h=nrTc4DkWgjov4LgKt9zLQ3Qp9Wno/tLHgyBrzsztTXg=";
+const string AcctDefaultShadow = "root:$pbkdf2-sha256$v=1$i=256$s=GXOHhHu90YciJzy7jI5tUw==$h=kTbmzLD23rKkVChCWP6UpO0jOl+ShYZeCgSoQj6zTNM=\nguest:$pbkdf2-sha256$v=1$i=256$s=hRBaioTJS25XPDiqr8pCzA==$h=nrTc4DkWgjov4LgKt9zLQ3Qp9Wno/tLHgyBrzsztTXg=\n";
+
+deRfun acctHasCap(long caps, long bit): long {
+  if (bit < 0L || bit > 62L) {
+    return 0L;
   }
-  long lead = (long)text[at];
-  if (lead == 35L || lead == 10L || lead == 13L) {
-    return 1L;
+  return (caps / (1L << bit)) % 2L;
+}
+
+deRfun acctOct(long bit): long {
+  return memory::loadOctet(bit) & 255L;
+}
+
+deRfun acctTextOct(string text, long index): long {
+  long value = (long)text[(int)index];
+  return value & 255L;
+}
+
+deRfun acctPlantPath(string path): long {
+  int raw = length(path);
+  long n = raw;
+  memory::store64(n, AcctPathBits);
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet((long)path[(int)i] & 255L, AcctPathBits + 64L + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, AcctPathBits + 64L + n * 8L);
+  return n;
+}
+
+deRfun acctPlantVfsPath(string path): long {
+  int raw = length(path);
+  long n = raw;
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet((long)path[(int)i] & 255L, AcctVfsPathBits + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, AcctVfsPathBits + n * 8L);
+  return n;
+}
+
+deRfun acctReadFile(string path, long dest, long cap, long* outLen): long {
+  *outLen = 0L;
+  long kind = 0L;
+  long size = 0L;
+  long st = obr::nas::stat64(path, &kind, &size);
+  if (st == 2L) {
+    return 0L;
+  }
+  if (st != 0L) {
+    return -5L;
+  }
+  if (kind != 1L) {
+    return -13L;
+  }
+  if (size < 0L || size > cap) {
+    return -28L;
+  }
+  long handle = 0L;
+  st = obr::nas::open(path, 0L, &handle);
+  if (st == 2L) {
+    return 0L;
+  }
+  if (st != 0L) {
+    return -5L;
+  }
+  long offset = 0L;
+  while (offset < size) {
+    long got = 0L;
+    long piece = size - offset;
+    st = obr::nas::read(handle, offset, dest + offset * 8L, piece, &got);
+    long tries = 0L;
+    while (st == 1L && tries < 4L) {
+      obr::os::dwell(1L);
+      got = 0L;
+      st = obr::nas::read(handle, offset, dest + offset * 8L, piece, &got);
+      tries = tries + 1L;
+    }
+    if (st != 0L || got < 1L || got > piece) {
+      obr::nas::close(handle);
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  obr::nas::close(handle);
+  *outLen = offset;
+  return 0L;
+}
+
+deRfun acctWriteFile(string path, long src, long len, long mode): long {
+  if (len < 0L || len > AcctMaxOctets) {
+    return -28L;
+  }
+  acctPlantPath(path);
+  long handle = 0L;
+  long st = obr::nas::open(path, 1L, &handle);
+  if (st != 0L) {
+    return -5L;
+  }
+  long wrote = 0L;
+  if (len > 0L) {
+    st = obr::nas::write(handle, 0L, src, len, &wrote);
+  }
+  obr::nas::close(handle);
+  if (st != 0L || wrote != len) {
+    return -5L;
+  }
+  long mst = obr::nas::metaAt(AcctPathBits, mode, 0L, 0L);
+  if (mst != 0L) {
+    return -5L;
   }
   return 0L;
 }
 
-deRfun accountLineEnd(string text, long at): long {
-  long count = (long)length(text);
-  long end = at;
-  while (end < count && (long)text[end] != 10L) {
-    end = end + 1L;
+deRfun acctPutByte(long dest, long* len, long value): void {
+  long at = *len;
+  if (at < 0L || at >= AcctMaxOctets) {
+    return;
   }
-  return end;
+  memory::storeOctet(value & 255L, dest + at * 8L);
+  *len = at + 1L;
 }
 
-deRfun accountTrim(string text, long at, long end): long {
-  while (end > at && (long)text[end - 1L] == 13L) {
-    end = end - 1L;
+deRfun acctPutText(long dest, long* len, string text): void {
+  int raw = length(text);
+  long i = 0L;
+  while (i < (long)raw) {
+    acctPutByte(dest, len, (long)text[(int)i]);
+    i = i + 1L;
   }
-  return end;
 }
 
-/* 第 which 个冒号字段。which 从 0 起。找不到就空串。 */
-deRfun accountField(string text, long at, long end, long which): string {
+deRfun acctPutBuf(long dest, long* len, long src, long count): void {
+  long i = 0L;
+  while (i < count) {
+    acctPutByte(dest, len, memory::loadOctet(src + i * 8L) & 255L);
+    i = i + 1L;
+  }
+}
+
+deRfun acctPutNum(long dest, long* len, long value): void {
+  if (value == 0L) {
+    acctPutByte(dest, len, 48L);
+    return;
+  }
+  long sign = 0L;
+  long v = value;
+  if (v < 0L) {
+    sign = 1L;
+    v = 0L - v;
+  }
+  array[long] digits = new array[long](24);
+  long count = 0L;
+  while (v > 0L && count < 24L) {
+    digits[(int)count] = 48L + (v % 10L);
+    v = v / 10L;
+    count = count + 1L;
+  }
+  if (sign == 1L) {
+    acctPutByte(dest, len, 45L);
+  }
+  while (count > 0L) {
+    count = count - 1L;
+    acctPutByte(dest, len, digits[(int)count]);
+  }
+}
+
+deRfun acctFieldRange(long base, long start, long end, long which, long* fs, long* fe): long {
+  *fs = start;
+  *fe = start;
   long field = 0L;
-  long start = at;
-  long cursor = at;
+  long cursor = start;
+  long here = start;
   while (cursor <= end) {
-    long stop = 0L;
-    if (cursor == end || (long)text[cursor] == 58L) {
-      stop = 1L;
+    long boundary = 0L;
+    if (cursor == end) {
+      boundary = 1L;
     }
-    if (stop == 1L) {
+    if (cursor < end) {
+      long ch = memory::loadOctet(base + cursor * 8L) & 255L;
+      if (ch == 58L) {
+        boundary = 1L;
+      }
+    }
+    if (boundary == 1L) {
       if (field == which) {
-        if (cursor <= start) {
-          return "";
-        }
-        return text.sub(start, cursor - start);
+        *fs = here;
+        *fe = cursor;
+        return 1L;
       }
       field = field + 1L;
-      start = cursor + 1L;
+      here = cursor + 1L;
     }
     cursor = cursor + 1L;
   }
-  return "";
+  return 0L;
 }
 
-deRfun accountNumber(string text): long {
-  long count = (long)length(text);
-  if (count < 1L) {
-    return -1L;
+deRfun acctParseDec(long base, long start, long end, long* out): long {
+  if (start >= end) {
+    return 0L;
   }
   long value = 0L;
-  long index = 0L;
-  while (index < count) {
-    long digit = (long)text[index] - 48L;
-    if (digit < 0L || digit > 9L) {
-      return -1L;
+  long cursor = start;
+  while (cursor < end) {
+    long ch = memory::loadOctet(base + cursor * 8L) & 255L;
+    if (ch < 48L || ch > 57L) {
+      return 0L;
     }
-    value = value * 10L + digit;
-    index = index + 1L;
+    value = value * 10L + (ch - 48L);
+    cursor = cursor + 1L;
   }
-  return value;
+  *out = value;
+  return 1L;
 }
 
-deRfun accountPasswd(): string {
-  long node = vfsLookup("/etc/passwd");
-  if (node < 0L) {
-    return "";
+deRfun acctLineContentEnd(long base, long end): long {
+  if (end > 0L && acctOct(base + (end - 1L) * 8L) == 13L) {
+    return end - 1L;
   }
-  return vfsData(node);
+  return end;
 }
 
-deRfun accountShadow(): string {
-  long node = vfsLookup("/etc/shadow");
-  if (node < 0L) {
-    return "";
-  }
-  return vfsData(node);
-}
-
-deRfun accountSudoers(): string {
-  long node = vfsLookup("/etc/sudoers");
-  if (node < 0L) {
-    return "";
-  }
-  return vfsData(node);
-}
-
-/* 在 passwd 里找 uid。gid 小于 0 时不看组号。 */
-deRfun accountName(long uid, long gid): string {
-  string text = accountPasswd();
-  long count = (long)length(text);
+deRfun acctFindLine(long base, long len, long nameBits, long nameLen): long {
   long at = 0L;
-  while (at < count) {
-    long end = accountTrim(text, at, accountLineEnd(text, at));
-    if (accountSkip(text, at, end) == 0L) {
-      string name = accountField(text, at, end, 0L);
-      long foundUid = accountNumber(accountField(text, at, end, 1L));
-      long foundGid = accountNumber(accountField(text, at, end, 2L));
-      if ((long)length(name) > 0L && foundUid == uid && (gid < 0L || foundGid == gid)) {
-        return name;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(base + stop * 8L) != 10L) {
+      stop = stop + 1L;
+    }
+    long end = acctLineContentEnd(base, stop);
+    if (end > at && acctOct(base + at * 8L) != 35L) {
+      long colon = at;
+      while (colon < end && acctOct(base + colon * 8L) != 58L) {
+        colon = colon + 1L;
+      }
+      if (colon - at == nameLen) {
+        long same = 1L;
+        long i = 0L;
+        while (i < nameLen) {
+          if (acctOct(base + (at + i) * 8L) != acctOct(nameBits + i * 8L)) {
+            same = 0L;
+            break;
+          }
+          i = i + 1L;
+        }
+        if (same == 1L) {
+          return at;
+        }
       }
     }
-    at = accountLineEnd(text, at) + 1L;
+    at = stop + 1L;
   }
-  return "";
+  return -1L;
 }
 
-deRfun accountKnown(long uid, long gid): long {
-  if ((long)length(accountName(uid, gid)) < 1L) {
+deRfun acctLineStop(long base, long len, long start): long {
+  long stop = start;
+  while (stop < len && acctOct(base + stop * 8L) != 10L) {
+    stop = stop + 1L;
+  }
+  return acctLineContentEnd(base, stop);
+}
+
+deRfun acctBytesEqStr(long base, long start, long end, string text): long {
+  int raw = length(text);
+  if (end - start != (long)raw) {
     return 0L;
+  }
+  long i = 0L;
+  while (i < (long)raw) {
+    if (acctOct(base + (start + i) * 8L) != acctTextOct(text, i)) {
+      return 0L;
+    }
+    i = i + 1L;
   }
   return 1L;
 }
 
-deRfun accountHashOf(string name): string {
-  string text = accountShadow();
-  long count = (long)length(text);
-  long at = 0L;
-  while (at < count) {
-    long end = accountTrim(text, at, accountLineEnd(text, at));
-    if (accountSkip(text, at, end) == 0L && accountField(text, at, end, 0L) == name) {
-      return accountField(text, at, end, 1L);
-    }
-    at = accountLineEnd(text, at) + 1L;
-  }
-  return "";
-}
-
-/* 32 位 FNV-1a，8 个小写十六进制。和 login 的口令摘要同一条算法。 */
-deRfun accountHash(long passAt, long passLen): string {
-  long value = 2166136261L;
-  long index = 0L;
-  while (index < passLen) {
-    long scalar = memory::loadOctet(passAt + index * 8L);
-    if (scalar < 0L) {
-      scalar = scalar + 256L;
-    }
-    value = value ^ (scalar & 255L);
-    value = (value * 16777619L) % 4294967296L;
-    index = index + 1L;
-  }
-  string digits = "0123456789abcdef";
-  string out = "";
-  long div = 268435456L;
-  while (div > 0L) {
-    long nib = (value / div) % 16L;
-    out = out + digits[(int)nib];
-    div = div / 16L;
-  }
-  return out;
-}
-
-/* 行首是用户名，后面一个空格。注释行和更长的前缀不算。 */
-deRfun accountSudo(long uid): long {
-  if (uid == 0L) {
-    return 1L;
-  }
-  string name = accountName(uid, -1L);
-  if ((long)length(name) < 1L) {
+deRfun acctBytesEqBits(long aBits, long aLen, long bBits, long bLen): long {
+  if (aLen != bLen) {
     return 0L;
   }
-  string text = accountSudoers();
-  long count = (long)length(text);
-  long at = 0L;
-  long nameLen = (long)length(name);
-  while (at < count) {
-    long end = accountTrim(text, at, accountLineEnd(text, at));
-    if (accountSkip(text, at, end) == 0L && end - at > nameLen) {
-      long same = 1L;
-      long step = 0L;
-      while (step < nameLen) {
-        if ((long)text[at + step] != (long)name[step]) {
-          same = 0L;
-        }
-        step = step + 1L;
-      }
-      if (same == 1L && (long)text[at + nameLen] == 32L) {
-        return 1L;
-      }
+  long i = 0L;
+  while (i < aLen) {
+    if (acctOct(aBits + i * 8L) != acctOct(bBits + i * 8L)) {
+      return 0L;
     }
-    at = accountLineEnd(text, at) + 1L;
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun acctContains(long base, long len, string needle): long {
+  int raw = length(needle);
+  long nl = raw;
+  if (nl < 1L || len < nl) {
+    return 0L;
+  }
+  long at = 0L;
+  while (at + nl <= len) {
+    long same = 1L;
+    long i = 0L;
+    while (i < nl) {
+      if (acctOct(base + (at + i) * 8L) != acctTextOct(needle, i)) {
+        same = 0L;
+        break;
+      }
+      i = i + 1L;
+    }
+    if (same == 1L) {
+      return 1L;
+    }
+    at = at + 1L;
   }
   return 0L;
 }
 
-/* euid 0 可以换成已登记的用户，不看口令。
-   其它调用者必须对上目标用户的 shadow 散列，否则用户号保持原样。 */
-deRfun accountSwitch(long pid, long uid, long gid, long passAt, long passLen): long {
-  if (pid < 1L || uid < 0L || gid < 0L || passLen < 0L || passLen > 128L) {
+deRfun acctCopyLine(long dest, long* len, long base, long start, long end): void {
+  acctPutBuf(dest, len, base + start * 8L, end - start);
+  acctPutByte(dest, len, 10L);
+}
+
+deRfun acctValidNameBits(long nameBits, long nameLen): long {
+  if (nameLen < 1L || nameLen > 32L) {
+    return 0L;
+  }
+  long i = 0L;
+  while (i < nameLen) {
+    long ch = memory::loadOctet(nameBits + i * 8L) & 255L;
+    long ok = 0L;
+    if (ch >= 97L && ch <= 122L) { ok = 1L; }
+    if (ch >= 65L && ch <= 90L) { ok = 1L; }
+    if (ch >= 48L && ch <= 57L) { ok = 1L; }
+    if (ch == 95L || ch == 45L || ch == 46L) { ok = 1L; }
+    if (ok == 0L) { return 0L; }
+    if (i == 0L && ch >= 48L && ch <= 57L) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun acctValidPathBits(long bits, long len, long minLen): long {
+  if (len < minLen || len > 256L) {
+    return 0L;
+  }
+  if (acctOct(bits) != 47L) {
+    return 0L;
+  }
+  long i = 0L;
+  while (i < len) {
+    long ch = memory::loadOctet(bits + i * 8L) & 255L;
+    if (ch < 33L || ch > 126L) {
+      return 0L;
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun acctHashStrong(long hashBits, long hashLen): long {
+  if (hashLen < 16L || hashLen > 255L) {
+    return 0L;
+  }
+  string prefix = "$pbkdf2-sha256$";
+  int raw = length(prefix);
+  if (hashLen < (long)raw) {
+    return 0L;
+  }
+  long i = 0L;
+  while (i < (long)raw) {
+    if (acctOct(hashBits + i * 8L) != acctTextOct(prefix, i)) {
+      return 0L;
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun acctHashNeedMigrate(long hashBits, long hashLen): long {
+  if (acctHashStrong(hashBits, hashLen) == 1L) { return 0L; }
+  if (hashLen > 0L && acctOct(hashBits) == 33L) { return 0L; }
+  return 1L;
+}
+
+deRfun acctHashAllowed(long hashBits, long hashLen): long {
+  if (hashLen < 1L || hashLen > 255L) {
+    return 0L;
+  }
+  if (acctOct(hashBits) == 33L) {
+    return 1L;
+  }
+  return acctHashStrong(hashBits, hashLen);
+}
+
+deRfun acctCopyUserField(long home, long off, long destBits, long cap, long* outLen): long {
+  *outLen = 0L;
+  long base = home + 131072L;
+  long src = base + off * 8L;
+  long i = 0L;
+  while (i < cap - 1L) {
+    long ch = memory::loadOctet(src + i * 8L) & 255L;
+    if (ch == 0L) {
+      memory::storeOctet(0L, destBits + i * 8L);
+      *outLen = i;
+      return 0L;
+    }
+    memory::storeOctet(ch, destBits + i * 8L);
+    i = i + 1L;
+  }
+  return -22L;
+}
+
+deRfun acctOutBits(long home, long off): long {
+  return home + 131072L + off * 8L;
+}
+
+deRfun acctCopyOutBits(long src, long count, long home, long off, long cap): void {
+  long dest = acctOutBits(home, off);
+  long n = count;
+  if (n > cap - 1L) {
+    n = cap - 1L;
+  }
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet(memory::loadOctet(src + i * 8L) & 255L, dest + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, dest + n * 8L);
+}
+
+deRfun acctEnsureHomeText(string homePath, long uid, long gid): long {
+  int raw = length(homePath);
+  long n = raw;
+  if (n < 1L || n > 256L) {
     return -22L;
   }
-  string name = accountName(uid, gid);
-  if ((long)length(name) < 1L) {
-    return -1L;
+  acctPlantPath(homePath);
+  long kind = 0L;
+  long size = 0L;
+  long mode = 0L;
+  long fuid = 0L;
+  long fgid = 0L;
+  long st = obr::nas::statMeta64At(AcctPathBits, &kind, &size, &mode, &fuid, &fgid);
+  if (st == 2L) {
+    long made = obr::nas::mkdirAt(AcctPathBits);
+    if (made != 0L) {
+      return -5L;
+    }
+  } else if (st != 0L) {
+    return -5L;
+  } else if (kind != 2L) {
+    return -20L;
   }
-  if (procEuid(pid) == 0L) {
-    return procSetUidForced(pid, uid, gid);
+  long mst = obr::nas::metaAt(AcctPathBits, 448L, uid, gid);
+  if (mst != 0L) {
+    return -5L;
   }
-  if (passLen < 1L) {
-    return -1L;
+  acctPlantVfsPath(homePath);
+  long node = vfsLookup(homePath);
+  if (node < 0L) {
+    long madeNode = vfsMkdirUser(0L, AcctVfsPathBits / 8L, 448L, 0L, 0L, procRootCaps());
+    if (madeNode < 0L) {
+      return madeNode;
+    }
+    node = madeNode;
   }
-  string want = accountHashOf(name);
-  if ((long)length(want) < 1L) {
-    return -1L;
+  if (node >= 0L && vfsSystem(node) == 0L) {
+    vfsSetOwners(node, uid, gid);
+    vfsSetMode(node, 448L);
   }
-  if (accountHash(passAt, passLen) != want) {
-    return -1L;
+  return 0L;
+}
+
+deRfun acctEnsureHomeBits(long homeBits, long homeLen, long uid, long gid): long {
+  if (homeLen < 1L || homeLen > 256L) {
+    return -22L;
   }
+  memory::store64(homeLen, AcctPathBits);
+  long i = 0L;
+  while (i < homeLen) {
+    memory::storeOctet(memory::loadOctet(homeBits + i * 8L) & 255L, AcctPathBits + 64L + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, AcctPathBits + 64L + homeLen * 8L);
+  long kind = 0L;
+  long size = 0L;
+  long mode = 0L;
+  long fuid = 0L;
+  long fgid = 0L;
+  long st = obr::nas::statMeta64At(AcctPathBits, &kind, &size, &mode, &fuid, &fgid);
+  if (st == 2L) {
+    long made = obr::nas::mkdirAt(AcctPathBits);
+    if (made != 0L) { return -5L; }
+  } else if (st != 0L) {
+    return -5L;
+  } else if (kind != 2L) {
+    return -20L;
+  }
+  long mst = obr::nas::metaAt(AcctPathBits, 448L, uid, gid);
+  if (mst != 0L) { return -5L; }
+  i = 0L;
+  while (i < homeLen) {
+    memory::storeOctet(memory::loadOctet(homeBits + i * 8L) & 255L, AcctVfsPathBits + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, AcctVfsPathBits + homeLen * 8L);
+  long vnode = vfsLookupUser(AcctVfsPathBits / 8L);
+  if (vnode < 0L) {
+    vnode = vfsMkdirUser(0L, AcctVfsPathBits / 8L, 448L, 0L, 0L, procRootCaps());
+    if (vnode < 0L) { return vnode; }
+  }
+  if (vnode >= 0L && vfsSystem(vnode) == 0L) {
+    vfsSetOwners(vnode, uid, gid);
+    vfsSetMode(vnode, 448L);
+  }
+  return 0L;
+}
+
+deRfun acctBuildPasswdLine(long dest, long* len, long nameBits, long nameLen, long uid, long gid, long homeBits, long homeLen, long shellBits, long shellLen): void {
+  acctPutBuf(dest, len, nameBits, nameLen);
+  acctPutByte(dest, len, 58L);
+  acctPutNum(dest, len, uid);
+  acctPutByte(dest, len, 58L);
+  acctPutNum(dest, len, gid);
+  acctPutByte(dest, len, 58L);
+  acctPutBuf(dest, len, homeBits, homeLen);
+  acctPutByte(dest, len, 58L);
+  acctPutBuf(dest, len, shellBits, shellLen);
+  acctPutByte(dest, len, 10L);
+}
+
+deRfun acctBuildShadowLine(long dest, long* len, long nameBits, long nameLen, long hashBits, long hashLen): void {
+  acctPutBuf(dest, len, nameBits, nameLen);
+  acctPutByte(dest, len, 58L);
+  acctPutBuf(dest, len, hashBits, hashLen);
+  acctPutText(dest, len, ":0:0:99999:7:::\n");
+}
+
+deRfun acctFindPasswdUid(long nameBits, long nameLen, long wantUid, long* uidOut, long* gidOut, long homeBits, long* homeLen, long shellBits, long* shellLen): long {
+  long len = 0L;
+  if (acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len) != 0L) {
+    return -5L;
+  }
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    if (end > at && acctOct(AcctScratchA + at * 8L) != 35L) {
+      long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L; long f4s=0L; long f4e=0L;
+      if (acctFieldRange(AcctScratchA, at, end, 0L, &f0s, &f0e) == 1L
+          && acctFieldRange(AcctScratchA, at, end, 1L, &f1s, &f1e) == 1L
+          && acctFieldRange(AcctScratchA, at, end, 2L, &f2s, &f2e) == 1L
+          && acctFieldRange(AcctScratchA, at, end, 3L, &f3s, &f3e) == 1L
+          && acctFieldRange(AcctScratchA, at, end, 4L, &f4s, &f4e) == 1L) {
+        long uid = 0L; long gid = 0L;
+        if (acctParseDec(AcctScratchA, f1s, f1e, &uid) == 1L && acctParseDec(AcctScratchA, f2s, f2e, &gid) == 1L) {
+          long match = 0L;
+          if (wantUid >= 0L) {
+            if (uid == wantUid) { match = 1L; }
+          } else if (f0e - f0s == nameLen) {
+            match = 1L;
+            long k = 0L;
+            while (k < nameLen) {
+              if (acctOct(AcctScratchA + (f0s + k) * 8L) != acctOct(nameBits + k * 8L)) { match = 0L; break; }
+              k = k + 1L;
+            }
+          }
+          if (match == 1L) {
+            *uidOut = uid; *gidOut = gid;
+            long k = 0L;
+            while (k < f3e - f3s) { memory::storeOctet(memory::loadOctet(AcctScratchA + (f3s + k) * 8L) & 255L, homeBits + k * 8L); k = k + 1L; }
+            memory::storeOctet(0L, homeBits + k * 8L);
+            *homeLen = f3e - f3s;
+            k = 0L;
+            while (k < f4e - f4s) { memory::storeOctet(memory::loadOctet(AcctScratchA + (f4s + k) * 8L) & 255L, shellBits + k * 8L); k = k + 1L; }
+            memory::storeOctet(0L, shellBits + k * 8L);
+            *shellLen = f4e - f4s;
+            return 0L;
+          }
+        }
+      }
+    }
+    at = stop + 1L;
+  }
+  return -2L;
+}
+
+deRfun acctFindPasswdName(long nameBits, long nameLen, long* uidOut, long* gidOut, long homeBits, long* homeLen, long shellBits, long* shellLen): long {
+  return acctFindPasswdUid(nameBits, nameLen, -1L, uidOut, gidOut, homeBits, homeLen, shellBits, shellLen);
+}
+
+deRfun acctNameByUid(long uid, long destBits): long {
+  long len = 0L;
+  if (acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len) != 0L) { return -5L; }
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L;
+    if (acctFieldRange(AcctScratchA, at, end, 0L, &f0s, &f0e) == 1L && acctFieldRange(AcctScratchA, at, end, 1L, &f1s, &f1e) == 1L) {
+      long found = 0L;
+      if (acctParseDec(AcctScratchA, f1s, f1e, &found) == 1L && found == uid) {
+        long i = 0L;
+        while (i < f0e - f0s) { memory::storeOctet(memory::loadOctet(AcctScratchA + (f0s + i) * 8L) & 255L, destBits + i * 8L); i = i + 1L; }
+        memory::storeOctet(0L, destBits + i * 8L);
+        return i;
+      }
+    }
+    at = stop + 1L;
+  }
+  return -2L;
+}
+
+deRfun acctShadowHash(long nameBits, long nameLen, long hashBits, long* hashLenOut): long {
+  long len = 0L;
+  if (acctReadFile("/etc/shadow", AcctScratchC, AcctMaxOctets, &len) != 0L) { return -5L; }
+  long at = acctFindLine(AcctScratchC, len, nameBits, nameLen);
+  if (at < 0L) { return -2L; }
+  long end = acctLineStop(AcctScratchC, len, at);
+  long fs=0L; long fe=0L;
+  if (acctFieldRange(AcctScratchC, at, end, 1L, &fs, &fe) == 0L) { return -2L; }
+  long i = 0L;
+  while (i < fe - fs) { memory::storeOctet(memory::loadOctet(AcctScratchC + (fs + i) * 8L) & 255L, hashBits + i * 8L); i = i + 1L; }
+  memory::storeOctet(0L, hashBits + i * 8L);
+  *hashLenOut = fe - fs;
+  return 0L;
+}
+
+deRfun acctFindGroupByName(long nameBits, long nameLen, long* gidOut): long {
+  long len = 0L;
+  if (acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &len) != 0L) { return -5L; }
+  long at = acctFindLine(AcctScratchC, len, nameBits, nameLen);
+  if (at < 0L) { return -2L; }
+  long end = acctLineStop(AcctScratchC, len, at);
+  long f2s=0L; long f2e=0L;
+  if (acctFieldRange(AcctScratchC, at, end, 2L, &f2s, &f2e) == 0L) { return -2L; }
+  long gid = 0L;
+  if (acctParseDec(AcctScratchC, f2s, f2e, &gid) == 0L) { return -2L; }
+  *gidOut = gid;
+  return 0L;
+}
+
+deRfun acctGidUsedInGroups(long gid): long {
+  long len = 0L;
+  if (acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &len) != 0L) { return 0L; }
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchC + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchC, stop);
+    long f2s=0L; long f2e=0L;
+    if (acctFieldRange(AcctScratchC, at, end, 2L, &f2s, &f2e) == 1L) {
+      long v = 0L;
+      if (acctParseDec(AcctScratchC, f2s, f2e, &v) == 1L && v == gid) { return 1L; }
+    }
+    at = stop + 1L;
+  }
+  return 0L;
+}
+
+deRfun acctGroupNameExists(long nameBits, long nameLen): long {
+  long len = 0L;
+  if (acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &len) != 0L) { return 0L; }
+  return acctFindLine(AcctScratchC, len, nameBits, nameLen) >= 0L ? 1L : 0L;
+}
+
+deRfun acctUidUsed(long uid): long {
+  long len = 0L;
+  if (acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len) != 0L) { return 1L; }
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    long f1s=0L; long f1e=0L;
+    if (acctFieldRange(AcctScratchA, at, end, 1L, &f1s, &f1e) == 1L) {
+      long v = 0L;
+      if (acctParseDec(AcctScratchA, f1s, f1e, &v) == 1L && v == uid) { return 1L; }
+    }
+    at = stop + 1L;
+  }
+  return 0L;
+}
+
+deRfun acctMaxUidGid(long* maxUid, long* maxGid): void {
+  *maxUid = 0L;
+  *maxGid = 0L;
+  long len = 0L;
+  if (acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len) == 0L) {
+    long at = 0L;
+    while (at < len) {
+      long stop = at;
+      while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+      long end = acctLineContentEnd(AcctScratchA, stop);
+      long f1s=0L; long f1e=0L;
+      if (acctFieldRange(AcctScratchA, at, end, 1L, &f1s, &f1e) == 1L) {
+        long v = 0L;
+        if (acctParseDec(AcctScratchA, f1s, f1e, &v) == 1L && v > *maxUid) { *maxUid = v; }
+      }
+      at = stop + 1L;
+    }
+  }
+  len = 0L;
+  if (acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &len) == 0L) {
+    long at = 0L;
+    while (at < len) {
+      long stop = at;
+      while (stop < len && acctOct(AcctScratchC + stop * 8L) != 10L) { stop = stop + 1L; }
+      long end = acctLineContentEnd(AcctScratchC, stop);
+      long f2s=0L; long f2e=0L;
+      if (acctFieldRange(AcctScratchC, at, end, 2L, &f2s, &f2e) == 1L) {
+        long v = 0L;
+        if (acctParseDec(AcctScratchC, f2s, f2e, &v) == 1L && v > *maxGid) { *maxGid = v; }
+      }
+      at = stop + 1L;
+    }
+  }
+}
+
+deRfun acctMemberHas(long base, long start, long end, long nameBits, long nameLen): long {
+  long cur = start;
+  while (cur <= end) {
+    long stop = cur;
+    while (stop < end && acctOct(base + stop * 8L) != 44L) { stop = stop + 1L; }
+    if (stop - cur == nameLen && stop > cur) {
+      long same = 1L;
+      long i = 0L;
+      while (i < nameLen) {
+        if (acctOct(base + (cur + i) * 8L) != acctOct(nameBits + i * 8L)) { same = 0L; break; }
+        i = i + 1L;
+      }
+      if (same == 1L) { return 1L; }
+    }
+    if (stop == end) { break; }
+    cur = stop + 1L;
+  }
+  return 0L;
+}
+
+deRfun acctNormalizeShadow(long hashBits, long hashLen, long outBits, long* outLen): void {
+  long locked = 0L;
+  if (hashLen > 0L && acctOct(hashBits) == 33L) {
+    locked = 1L;
+  }
+  if (locked == 1L || acctHashStrong(hashBits, hashLen) == 1L) {
+    long i = 0L;
+    while (i < hashLen) { memory::storeOctet(memory::loadOctet(hashBits + i * 8L) & 255L, outBits + i * 8L); i = i + 1L; }
+    *outLen = hashLen;
+    return;
+  }
+  memory::storeOctet(33L, outBits);
+  *outLen = 1L;
+}
+
+deRfun accountInit(): long {
+  long len = 0L;
+  long st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return -1L; }
+  if (len == 0L) {
+    long n = 0L;
+    acctPutText(AcctScratchA, &n, AcctDefaultPasswd);
+    if (acctWriteFile("/etc/passwd", AcctScratchA, n, 420L) != 0L) { return -1L; }
+    len = n;
+  } else {
+    acctPlantPath("/etc/passwd");
+    if (obr::nas::metaAt(AcctPathBits, 420L, 0L, 0L) != 0L) { return -1L; }
+  }
+  long slen = 0L;
+  st = acctReadFile("/etc/shadow", AcctScratchB, AcctMaxOctets, &slen);
+  if (st != 0L) { return -2L; }
+  if (slen == 0L) {
+    long n = 0L;
+    acctPutText(AcctScratchC, &n, AcctDefaultShadow);
+    if (acctWriteFile("/etc/shadow", AcctScratchC, n, 384L) != 0L) { return -2L; }
+    slen = n;
+  } else {
+    long outLen = 0L;
+    long at = 0L;
+    long changed = 0L;
+    long build = AcctScratchC;
+    while (at < slen) {
+      long stop = at;
+      while (stop < slen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+      long end = acctLineContentEnd(AcctScratchB, stop);
+      if (end > at && acctOct(AcctScratchB + at * 8L) != 35L) {
+        long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L;
+        if (acctFieldRange(AcctScratchB, at, end, 0L, &f0s, &f0e) == 1L && acctFieldRange(AcctScratchB, at, end, 1L, &f1s, &f1e) == 1L) {
+          string rootName = "root";
+          string guestName = "guest";
+          long isRoot = acctBytesEqStr(AcctScratchB, f0s, f0e, rootName);
+          long isGuest = acctBytesEqStr(AcctScratchB, f0s, f0e, guestName);
+          long hbits = AcctScratchD;
+          long hlen = f1e - f1s;
+          long i = 0L;
+          while (i < hlen) { memory::storeOctet(memory::loadOctet(AcctScratchB + (f1s + i) * 8L) & 255L, hbits + i * 8L); i = i + 1L; }
+          if (isRoot == 1L && acctHashNeedMigrate(hbits, hlen) == 1L) {
+            long n = 0L;
+            acctPutText(hbits, &n, AcctDefaultRootHash);
+            hlen = n;
+            changed = 1L;
+          } else if (isGuest == 1L && acctHashNeedMigrate(hbits, hlen) == 1L) {
+            long n = 0L;
+            acctPutText(hbits, &n, AcctDefaultGuestHash);
+            hlen = n;
+            changed = 1L;
+          } else {
+            long n = 0L;
+            acctNormalizeShadow(hbits, hlen, hbits + 2048L, &n);
+            if (n != hlen) {
+              long k = 0L;
+              while (k < n) { memory::storeOctet(memory::loadOctet(hbits + 2048L + k * 8L) & 255L, hbits + k * 8L); k = k + 1L; }
+              hlen = n;
+              changed = 1L;
+            }
+          }
+          acctPutBuf(build, &outLen, AcctScratchB + at * 8L, f1s - at);
+          acctPutBuf(build, &outLen, hbits, hlen);
+          acctPutBuf(build, &outLen, AcctScratchB + f1e * 8L, end - f1e);
+          acctPutByte(build, &outLen, 10L);
+        } else {
+          acctPutBuf(build, &outLen, AcctScratchB + at * 8L, end - at);
+          acctPutByte(build, &outLen, 10L);
+        }
+      } else if (end > at) {
+        acctPutBuf(build, &outLen, AcctScratchB + at * 8L, end - at);
+        acctPutByte(build, &outLen, 10L);
+      }
+      at = stop + 1L;
+    }
+    if (changed == 1L) {
+      if (acctWriteFile("/etc/shadow", build, outLen, 384L) != 0L) { return -2L; }
+    } else {
+      acctPlantPath("/etc/shadow");
+      if (obr::nas::metaAt(AcctPathBits, 384L, 0L, 0L) != 0L) { return -2L; }
+    }
+  }
+  long glen = 0L;
+  st = acctReadFile("/etc/group", AcctScratchB, AcctMaxOctets, &glen);
+  if (st != 0L) { return -3L; }
+  if (glen == 0L) {
+    long n = 0L;
+    acctPutText(AcctScratchB, &n, AcctDefaultGroup);
+    if (acctWriteFile("/etc/group", AcctScratchB, n, 420L) != 0L) { return -3L; }
+  } else {
+    acctPlantPath("/etc/group");
+    if (obr::nas::metaAt(AcctPathBits, 420L, 0L, 0L) != 0L) { return -3L; }
+  }
+  long ulen = 0L;
+  st = acctReadFile("/etc/sudoers", AcctScratchB, AcctMaxOctets, &ulen);
+  if (st != 0L) { return -4L; }
+  long rewrite = 0L;
+  if (ulen == 0L) { rewrite = 1L; }
+  if (ulen > 0L && acctContains(AcctScratchB, ulen, "NOPASSWD") == 1L) { rewrite = 1L; }
+  if (rewrite == 1L) {
+    long n = 0L;
+    acctPutText(AcctScratchB, &n, AcctDefaultSudoers);
+    if (acctWriteFile("/etc/sudoers", AcctScratchB, n, 288L) != 0L) { return -4L; }
+  } else {
+    acctPlantPath("/etc/sudoers");
+    if (obr::nas::metaAt(AcctPathBits, 288L, 0L, 0L) != 0L) { return -4L; }
+  }
+  acctPlantPath("/etc");
+  if (obr::nas::metaAt(AcctPathBits, 493L, 0L, 0L) != 0L) { return -5L; }
+  acctPlantPath("/home");
+  if (obr::nas::metaAt(AcctPathBits, 493L, 0L, 0L) != 0L) { return -5L; }
+  acctPlantPath("/tmp");
+  if (obr::nas::metaAt(AcctPathBits, 511L, 0L, 0L) != 0L) { return -5L; }
+  if (acctEnsureHomeText("/home/root", 0L, 0L) != 0L) { return -6L; }
+  if (acctEnsureHomeText("/home/guest", 1000L, 1000L) != 0L) { return -6L; }
+  return 0L;
+}
+
+deRfun accountKnown(long uid, long gid): long {
+  long len = 0L;
+  if (acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len) != 0L) { return 0L; }
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L;
+    if (acctFieldRange(AcctScratchA, at, end, 1L, &f1s, &f1e) == 1L && acctFieldRange(AcctScratchA, at, end, 2L, &f2s, &f2e) == 1L) {
+      long u = 0L; long g = 0L;
+      if (acctParseDec(AcctScratchA, f1s, f1e, &u) == 1L && acctParseDec(AcctScratchA, f2s, f2e, &g) == 1L && u == uid && g == gid) { return 1L; }
+    }
+    at = stop + 1L;
+  }
+  return 0L;
+}
+
+deRfun accountLockedByUid(long uid): long {
+  long nameBits = AcctInName;
+  long nameLen = acctNameByUid(uid, nameBits);
+  if (nameLen < 1L) { return 1L; }
+  long hashBits = AcctInHash;
+  long hashLen = 0L;
+  if (acctShadowHash(nameBits, nameLen, hashBits, &hashLen) != 0L) { return 1L; }
+  if (hashLen < 1L) { return 1L; }
+  if (acctOct(hashBits) == 33L) { return 1L; }
+  if (acctHashStrong(hashBits, hashLen) != 1L) { return 1L; }
+  return 0L;
+}
+
+deRfun accountSudo(long uid): long {
+  if (uid == 0L) { return 1L; }
+  long nameBits = AcctInName;
+  long nameLen = acctNameByUid(uid, nameBits);
+  if (nameLen < 1L) { return 0L; }
+  long len = 0L;
+  if (acctReadFile("/etc/sudoers", AcctScratchB, AcctMaxOctets, &len) != 0L) { return 0L; }
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchB, stop);
+    if (end > at && acctOct(AcctScratchB + at * 8L) != 35L && end - at > nameLen) {
+      long same = 1L;
+      long i = 0L;
+      while (i < nameLen) {
+        if (acctOct(AcctScratchB + (at + i) * 8L) != acctOct(nameBits + i * 8L)) { same = 0L; break; }
+        i = i + 1L;
+      }
+      if (same == 1L && acctOct(AcctScratchB + (at + nameLen) * 8L) == 32L) {
+        return 1L;
+      }
+    }
+    at = stop + 1L;
+  }
+  return 0L;
+}
+
+deRfun accountSwitch(long pid, long uid, long gid, long passAt, long passLen): long {
+  if (pid < 1L || uid < 0L || gid < 0L || passLen < 0L || passLen > 128L) { return -22L; }
+  if (accountKnown(uid, gid) == 0L) { return -1L; }
+  if (procEuid(pid) != 0L) { return -1L; }
   return procSetUidForced(pid, uid, gid);
+}
+
+deRfun accountApply(long pid, long uid, long gid): long {
+  long nameBits = AcctInName;
+  long nameLen = acctNameByUid(uid, nameBits);
+  if (nameLen < 1L) { return -1L; }
+  long uidOut = 0L;
+  long gidOut = 0L;
+  long homeBits = AcctInHome;
+  long homeLen = 0L;
+  long shellBits = AcctInShell;
+  long shellLen = 0L;
+  if (acctFindPasswdName(nameBits, nameLen, &uidOut, &gidOut, homeBits, &homeLen, shellBits, &shellLen) != 0L) { return -1L; }
+  if (gidOut != gid) { return -1L; }
+  if (acctEnsureHomeBits(homeBits, homeLen, uid, gid) != 0L) { return -1L; }
+  array[long] groups = new array[long](32);
+  long groupCount = 0L;
+  long glen = 0L;
+  if (acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &glen) == 0L) {
+    long at = 0L;
+    while (at < glen && groupCount < 32L) {
+      long stop = at;
+      while (stop < glen && acctOct(AcctScratchC + stop * 8L) != 10L) { stop = stop + 1L; }
+      long end = acctLineContentEnd(AcctScratchC, stop);
+      long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L;
+      if (acctFieldRange(AcctScratchC, at, end, 2L, &f2s, &f2e) == 1L && acctFieldRange(AcctScratchC, at, end, 3L, &f3s, &f3e) == 1L) {
+        long gg = 0L;
+        if (acctParseDec(AcctScratchC, f2s, f2e, &gg) == 1L && acctMemberHas(AcctScratchC, f3s, f3e, nameBits, nameLen) == 1L) {
+          groups[(int)groupCount] = gg;
+          groupCount = groupCount + 1L;
+        }
+      }
+      at = stop + 1L;
+    }
+  }
+  procSetGroups(pid, groups, groupCount);
+  return 0L;
+}
+
+/* ---------- 服务 100 的各操作 ---------- */
+
+deRfun acctOutWord(long home, long slotOffset, long value): void {
+  memory::store64(value, home + slotOffset);
+}
+
+deRfun acctLookupName(long home, long dataBits, long pid): long {
+  long nameLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  long uid = 0L; long gid = 0L; long homeBits = AcctInHome; long homeLen = 0L; long shellBits = AcctInShell; long shellLen = 0L;
+  if (acctFindPasswdName(AcctInName, nameLen, &uid, &gid, homeBits, &homeLen, shellBits, &shellLen) != 0L) { return -2L; }
+  acctOutWord(home, 640L, uid);
+  acctOutWord(home, 704L, gid);
+  acctCopyOutBits(AcctInName, nameLen, home, AcctOffOutName, 64L);
+  acctCopyOutBits(homeBits, homeLen, home, AcctOffOutHome, 512L);
+  acctCopyOutBits(shellBits, shellLen, home, AcctOffOutShell, 128L);
+  return 0L;
+}
+
+deRfun acctLookupUid(long home, long dataBits, long pid): long {
+  long uid = memory::load64(home + 192L);
+  long gid = 0L; long homeBits = AcctInHome; long homeLen = 0L; long shellBits = AcctInShell; long shellLen = 0L;
+  if (acctFindPasswdUid(AcctInName, 0L, uid, &uid, &gid, homeBits, &homeLen, shellBits, &shellLen) != 0L) { return -2L; }
+  long nameLen = acctNameByUid(uid, AcctInName);
+  if (nameLen < 1L) { return -2L; }
+  acctOutWord(home, 640L, gid);
+  acctOutWord(home, 704L, uid);
+  acctCopyOutBits(AcctInName, nameLen, home, AcctOffOutName, 64L);
+  acctCopyOutBits(homeBits, homeLen, home, AcctOffOutHome, 512L);
+  acctCopyOutBits(shellBits, shellLen, home, AcctOffOutShell, 128L);
+  return 0L;
+}
+
+deRfun acctAuthRead(long home, long dataBits, long pid): long {
+  long caps = procCapsEffective(pid);
+  if (acctHasCap(caps, 40L) == 0L && acctHasCap(caps, 35L) == 0L && procEuid(pid) != 0L) { return -13L; }
+  long which = memory::load64(home + 192L);
+  long cap = memory::load64(home + 256L);
+  if (cap < 1L || cap > 32768L) { return -22L; }
+  string path = "/etc/passwd";
+  if (which == 2L) { path = "/etc/shadow"; }
+  else if (which == 3L) { path = "/etc/group"; }
+  else if (which == 4L) { path = "/etc/sudoers"; }
+  else if (which != 1L) { return -22L; }
+  long len = 0L;
+  long st = acctReadFile(path, AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return st; }
+  if (len > cap) { return -28L; }
+  long dst = dataBits + AcctOffData * 8L;
+  if (len > 0L) {
+    memory::move(dst, AcctScratchA, len);
+  }
+  acctOutWord(home, 640L, len);
+  return 0L;
+}
+
+deRfun acctCreateUser(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L; long hashLen = 0L; long homeLen = 0L; long shellLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffHash, AcctInHash, 256L, &hashLen) != 0L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffHome, AcctInHome, 512L, &homeLen) != 0L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffShell, AcctInShell, 128L, &shellLen) != 0L) { return -22L; }
+  if (acctValidNameBits(AcctInName, nameLen) == 0L) { return -22L; }
+  if (acctHashAllowed(AcctInHash, hashLen) == 0L) { return -22L; }
+  if (acctValidPathBits(AcctInHome, homeLen, 6L) == 0L) { return -22L; }
+  if (acctValidPathBits(AcctInShell, shellLen, 2L) == 0L) { return -22L; }
+  long uid = memory::load64(home + 192L);
+  long gid = memory::load64(home + 256L);
+  long len = 0L;
+  long st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return st; }
+  if (acctFindLine(AcctScratchA, len, AcctInName, nameLen) >= 0L) { return -17L; }
+  long slen = 0L;
+  st = acctReadFile("/etc/shadow", AcctScratchB, AcctMaxOctets, &slen);
+  if (st != 0L) { return st; }
+  if (acctFindLine(AcctScratchB, slen, AcctInName, nameLen) >= 0L) { return -17L; }
+  long glen = 0L;
+  st = acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &glen);
+  if (st != 0L) { return st; }
+  long maxUid = 0L; long maxGid = 0L;
+  acctMaxUidGid(&maxUid, &maxGid);
+  if (uid < 0L) {
+    uid = maxUid + 1L;
+    if (uid < 1000L) { uid = 1000L; }
+  }
+  if (uid <= 0L || uid >= 65534L) { return -22L; }
+  if (acctUidUsed(uid) == 1L) { return -17L; }
+  long groupCreated = 0L;
+  if (gid < 0L) {
+    long existingGid = 0L;
+    if (acctGroupNameExists(AcctInName, nameLen) == 1L && acctFindGroupByName(AcctInName, nameLen, &existingGid) == 0L) {
+      gid = existingGid;
+    } else {
+      if (uid >= 1000L && acctGidUsedInGroups(uid) == 0L) { gid = uid; }
+      else { gid = maxGid + 1L; if (gid < 1000L) { gid = 1000L; } }
+      groupCreated = 1L;
+    }
+  } else {
+    if (gid <= 0L || gid >= 65534L || acctGidUsedInGroups(gid) == 0L) { return -22L; }
+  }
+  long plen = len;
+  if (plen > 0L && acctOct(AcctScratchA + (plen - 1L) * 8L) != 10L) {
+    if (plen >= AcctMaxOctets) { return -28L; }
+    memory::storeOctet(10L, AcctScratchA + plen * 8L);
+    plen = plen + 1L;
+  }
+  if (plen > AcctMaxOctets - 512L) { return -28L; }
+  acctBuildPasswdLine(AcctScratchA, &plen, AcctInName, nameLen, uid, gid, AcctInHome, homeLen, AcctInShell, shellLen);
+  long shlen = slen;
+  if (shlen > 0L && acctOct(AcctScratchB + (shlen - 1L) * 8L) != 10L) {
+    if (shlen >= AcctMaxOctets) { return -28L; }
+    memory::storeOctet(10L, AcctScratchB + shlen * 8L);
+    shlen = shlen + 1L;
+  }
+  if (shlen > AcctMaxOctets - 512L) { return -28L; }
+  acctBuildShadowLine(AcctScratchB, &shlen, AcctInName, nameLen, AcctInHash, hashLen);
+  if (groupCreated == 1L) {
+    if (glen > 0L && acctOct(AcctScratchC + (glen - 1L) * 8L) != 10L) {
+      if (glen >= AcctMaxOctets) { return -28L; }
+      memory::storeOctet(10L, AcctScratchC + glen * 8L);
+      glen = glen + 1L;
+    }
+    if (glen > AcctMaxOctets - 128L) { return -28L; }
+    acctPutBuf(AcctScratchC, &glen, AcctInName, nameLen);
+    acctPutText(AcctScratchC, &glen, ":x:");
+    acctPutNum(AcctScratchC, &glen, gid);
+    acctPutText(AcctScratchC, &glen, ":\n");
+  }
+  if (acctWriteFile("/etc/passwd", AcctScratchA, plen, 420L) != 0L) { return -5L; }
+  if (acctWriteFile("/etc/shadow", AcctScratchB, shlen, 384L) != 0L) { return -5L; }
+  if (groupCreated == 1L) {
+    if (acctWriteFile("/etc/group", AcctScratchC, glen, 420L) != 0L) { return -5L; }
+  }
+  if (acctEnsureHomeBits(AcctInHome, homeLen, uid, gid) != 0L) { return -5L; }
+  acctOutWord(home, 640L, uid);
+  acctOutWord(home, 704L, gid);
+  return 0L;
+}
+
+deRfun acctRemoveGroupMember(long src, long slen, long dest, long* dlen, long memberBits, long memberLen): void {
+  long at = 0L;
+  while (at < slen) {
+    long stop = at;
+    while (stop < slen && acctOct(src + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(src, stop);
+    long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L;
+    if (end > at && acctOct(src + at * 8L) != 35L
+        && acctFieldRange(src, at, end, 0L, &f0s, &f0e) == 1L
+        && acctFieldRange(src, at, end, 1L, &f1s, &f1e) == 1L
+        && acctFieldRange(src, at, end, 2L, &f2s, &f2e) == 1L) {
+      long hasMembers = acctFieldRange(src, at, end, 3L, &f3s, &f3e);
+      acctPutBuf(dest, dlen, src + at * 8L, f0e - at);
+      acctPutByte(dest, dlen, 58L);
+      acctPutBuf(dest, dlen, src + f1s * 8L, f1e - f1s);
+      acctPutByte(dest, dlen, 58L);
+      acctPutBuf(dest, dlen, src + f2s * 8L, f2e - f2s);
+      acctPutByte(dest, dlen, 58L);
+      if (hasMembers == 1L) {
+        long cur = f3s;
+        long first = 1L;
+        while (cur <= f3e) {
+          long tokenEnd = cur;
+          while (tokenEnd < f3e && acctOct(src + tokenEnd * 8L) != 44L) { tokenEnd = tokenEnd + 1L; }
+          long same = 0L;
+          if (tokenEnd - cur == memberLen && tokenEnd > cur) {
+            same = 1L;
+            long k = 0L;
+            while (k < memberLen) {
+              if (acctOct(src + (cur + k) * 8L) != acctOct(memberBits + k * 8L)) { same = 0L; break; }
+              k = k + 1L;
+            }
+          }
+          if (same == 0L && tokenEnd > cur) {
+            if (first == 0L) { acctPutByte(dest, dlen, 44L); }
+            acctPutBuf(dest, dlen, src + cur * 8L, tokenEnd - cur);
+            first = 0L;
+          }
+          if (tokenEnd == f3e) { break; }
+          cur = tokenEnd + 1L;
+        }
+      }
+      acctPutByte(dest, dlen, 10L);
+    } else {
+      acctCopyLine(dest, dlen, src, at, end);
+    }
+    at = stop + 1L;
+  }
+}
+
+deRfun acctReplaceGroupMember(long src, long slen, long dest, long* dlen, long oldBits, long oldLen, long newBits, long newLen): void {
+  long at = 0L;
+  while (at < slen) {
+    long stop = at;
+    while (stop < slen && acctOct(src + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(src, stop);
+    long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L;
+    if (end > at && acctOct(src + at * 8L) != 35L
+        && acctFieldRange(src, at, end, 0L, &f0s, &f0e) == 1L
+        && acctFieldRange(src, at, end, 1L, &f1s, &f1e) == 1L
+        && acctFieldRange(src, at, end, 2L, &f2s, &f2e) == 1L) {
+      long hasMembers = acctFieldRange(src, at, end, 3L, &f3s, &f3e);
+      long had = 0L;
+      if (hasMembers == 1L) { had = acctMemberHas(src, f3s, f3e, oldBits, oldLen); }
+      acctPutBuf(dest, dlen, src + at * 8L, f0e - at);
+      acctPutByte(dest, dlen, 58L);
+      acctPutBuf(dest, dlen, src + f1s * 8L, f1e - f1s);
+      acctPutByte(dest, dlen, 58L);
+      acctPutBuf(dest, dlen, src + f2s * 8L, f2e - f2s);
+      acctPutByte(dest, dlen, 58L);
+      long first = 1L;
+      if (hasMembers == 1L) {
+        long cur = f3s;
+        while (cur <= f3e) {
+          long tokenEnd = cur;
+          while (tokenEnd < f3e && acctOct(src + tokenEnd * 8L) != 44L) { tokenEnd = tokenEnd + 1L; }
+          long isOld = 0L;
+          if (tokenEnd - cur == oldLen && tokenEnd > cur) {
+            isOld = 1L;
+            long k = 0L;
+            while (k < oldLen) {
+              if (acctOct(src + (cur + k) * 8L) != acctOct(oldBits + k * 8L)) { isOld = 0L; break; }
+              k = k + 1L;
+            }
+          }
+          if (isOld == 0L && tokenEnd > cur) {
+            if (first == 0L) { acctPutByte(dest, dlen, 44L); }
+            acctPutBuf(dest, dlen, src + cur * 8L, tokenEnd - cur);
+            first = 0L;
+          }
+          if (tokenEnd == f3e) { break; }
+          cur = tokenEnd + 1L;
+        }
+      }
+      if (had == 1L) {
+        if (first == 0L) { acctPutByte(dest, dlen, 44L); }
+        acctPutBuf(dest, dlen, newBits, newLen);
+      }
+      acctPutByte(dest, dlen, 10L);
+    } else {
+      acctCopyLine(dest, dlen, src, at, end);
+    }
+    at = stop + 1L;
+  }
+}
+
+deRfun acctDeleteUser(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  string rootName = "root";
+  if (acctBytesEqBits(AcctInName, nameLen, AcctInName, nameLen) == 0L) { return -22L; }
+  if (nameLen == 4L && acctBytesEqStr(AcctInName, 0L, nameLen, rootName) == 1L) { return -1L; }
+  long len = 0L;
+  long st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return st; }
+  long line = acctFindLine(AcctScratchA, len, AcctInName, nameLen);
+  if (line < 0L) { return -2L; }
+  long endLine = acctLineStop(AcctScratchA, len, line);
+  long f1s=0L; long f1e=0L;
+  long uid = 0L;
+  if (acctFieldRange(AcctScratchA, line, endLine, 1L, &f1s, &f1e) == 1L) { acctParseDec(AcctScratchA, f1s, f1e, &uid); }
+  if (uid == 0L) { return -1L; }
+  long outLen = 0L;
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    if (at != line) { acctCopyLine(AcctScratchD, &outLen, AcctScratchA, at, end); }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/passwd", AcctScratchD, outLen, 420L) != 0L) { return -5L; }
+  long slen = 0L;
+  st = acctReadFile("/etc/shadow", AcctScratchB, AcctMaxOctets, &slen);
+  if (st != 0L) { return st; }
+  long sline = acctFindLine(AcctScratchB, slen, AcctInName, nameLen);
+  if (sline >= 0L) {
+    long sout = 0L;
+    at = 0L;
+    while (at < slen) {
+      long stop = at;
+      while (stop < slen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+      long end = acctLineContentEnd(AcctScratchB, stop);
+      if (at != sline) { acctCopyLine(AcctScratchD, &sout, AcctScratchB, at, end); }
+      at = stop + 1L;
+    }
+    if (acctWriteFile("/etc/shadow", AcctScratchD, sout, 384L) != 0L) { return -5L; }
+  }
+  long glen = 0L;
+  st = acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &glen);
+  if (st == 0L && glen > 0L) {
+    long gout = 0L;
+    acctRemoveGroupMember(AcctScratchC, glen, AcctScratchD, &gout, AcctInName, nameLen);
+    if (acctWriteFile("/etc/group", AcctScratchD, gout, 420L) != 0L) { return -5L; }
+  }
+  return 0L;
+}
+
+deRfun acctSetHash(long home, long dataBits, long pid): long {
+  if (acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L; long hashLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffHash, AcctInHash, 256L, &hashLen) != 0L) { return -22L; }
+  if (acctHashStrong(AcctInHash, hashLen) == 0L) { return -22L; }
+  long len = 0L;
+  long st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return st; }
+  long pline = acctFindLine(AcctScratchA, len, AcctInName, nameLen);
+  if (pline < 0L) { return -2L; }
+  long pend = acctLineStop(AcctScratchA, len, pline);
+  long f1s=0L; long f1e=0L;
+  long targetUid = 0L;
+  if (acctFieldRange(AcctScratchA, pline, pend, 1L, &f1s, &f1e) == 1L) { acctParseDec(AcctScratchA, f1s, f1e, &targetUid); }
+  long callerUid = procUid(pid);
+  if (callerUid != 0L && callerUid != targetUid) { return -13L; }
+  long slen = 0L;
+  st = acctReadFile("/etc/shadow", AcctScratchB, AcctMaxOctets, &slen);
+  if (st != 0L) { return st; }
+  long sline = acctFindLine(AcctScratchB, slen, AcctInName, nameLen);
+  if (sline < 0L) { return -2L; }
+  long send = acctLineStop(AcctScratchB, slen, sline);
+  long hfs=0L; long hfe=0L;
+  if (acctFieldRange(AcctScratchB, sline, send, 1L, &hfs, &hfe) == 0L) { return -2L; }
+  long outLen = 0L;
+  long at = 0L;
+  while (at < slen) {
+    long stop = at;
+    while (stop < slen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchB, stop);
+    if (at != sline) {
+      acctCopyLine(AcctScratchC, &outLen, AcctScratchB, at, end);
+    } else {
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + at * 8L, hfs - at);
+      acctPutBuf(AcctScratchC, &outLen, AcctInHash, hashLen);
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + hfe * 8L, end - hfe);
+      acctPutByte(AcctScratchC, &outLen, 10L);
+    }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/shadow", AcctScratchC, outLen, 384L) != 0L) { return -5L; }
+  return 0L;
+}
+
+deRfun acctSetLock(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  long lockFlag = memory::load64(home + 192L);
+  long slen = 0L;
+  long st = acctReadFile("/etc/shadow", AcctScratchB, AcctMaxOctets, &slen);
+  if (st != 0L) { return st; }
+  long sline = acctFindLine(AcctScratchB, slen, AcctInName, nameLen);
+  if (sline < 0L) { return -2L; }
+  long send = acctLineStop(AcctScratchB, slen, sline);
+  long hfs=0L; long hfe=0L;
+  if (acctFieldRange(AcctScratchB, sline, send, 1L, &hfs, &hfe) == 0L) { return -2L; }
+  long outLen = 0L;
+  long at = 0L;
+  while (at < slen) {
+    long stop = at;
+    while (stop < slen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchB, stop);
+    if (at != sline) {
+      acctCopyLine(AcctScratchC, &outLen, AcctScratchB, at, end);
+    } else {
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + at * 8L, hfs - at);
+      if (lockFlag != 0L) {
+        if (hfe > hfs && acctOct(AcctScratchB + hfs * 8L) == 33L) {
+          acctPutBuf(AcctScratchC, &outLen, AcctScratchB + hfs * 8L, hfe - hfs);
+        } else {
+          acctPutByte(AcctScratchC, &outLen, 33L);
+          acctPutBuf(AcctScratchC, &outLen, AcctScratchB + hfs * 8L, hfe - hfs);
+        }
+      } else {
+        if (hfe <= hfs || acctOct(AcctScratchB + hfs * 8L) != 33L) { return -22L; }
+        long start = hfs + 1L;
+        if (start >= hfe || acctOct(AcctScratchB + start * 8L) == 33L) { return -22L; }
+        acctPutBuf(AcctScratchC, &outLen, AcctScratchB + start * 8L, hfe - start);
+      }
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + hfe * 8L, end - hfe);
+      acctPutByte(AcctScratchC, &outLen, 10L);
+    }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/shadow", AcctScratchC, outLen, 384L) != 0L) { return -5L; }
+  return 0L;
+}
+
+deRfun acctModifyUser(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L; long newLen = 0L; long homeLen = 0L; long shellLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffNew, AcctInNew, 64L, &newLen) != 0L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffHome, AcctInHome, 512L, &homeLen) != 0L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffShell, AcctInShell, 128L, &shellLen) != 0L) { return -22L; }
+  long reqUid = memory::load64(home + 192L);
+  long reqGid = memory::load64(home + 256L);
+  if (newLen > 0L && acctValidNameBits(AcctInNew, newLen) == 0L) { return -22L; }
+  if (homeLen > 0L && acctValidPathBits(AcctInHome, homeLen, 2L) == 0L) { return -22L; }
+  if (shellLen > 0L && acctValidPathBits(AcctInShell, shellLen, 2L) == 0L) { return -22L; }
+  long len = 0L;
+  long st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return st; }
+  long line = acctFindLine(AcctScratchA, len, AcctInName, nameLen);
+  if (line < 0L) { return -2L; }
+  long endLine = acctLineStop(AcctScratchA, len, line);
+  long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L; long f4s=0L; long f4e=0L;
+  if (acctFieldRange(AcctScratchA, line, endLine, 0L, &f0s, &f0e) == 0L
+      || acctFieldRange(AcctScratchA, line, endLine, 1L, &f1s, &f1e) == 0L
+      || acctFieldRange(AcctScratchA, line, endLine, 2L, &f2s, &f2e) == 0L
+      || acctFieldRange(AcctScratchA, line, endLine, 3L, &f3s, &f3e) == 0L
+      || acctFieldRange(AcctScratchA, line, endLine, 4L, &f4s, &f4e) == 0L) { return -22L; }
+  long oldUid = 0L; long oldGid = 0L;
+  acctParseDec(AcctScratchA, f1s, f1e, &oldUid);
+  acctParseDec(AcctScratchA, f2s, f2e, &oldGid);
+  long newUid = oldUid;
+  long newGid = oldGid;
+  if (reqUid >= 0L) { newUid = reqUid; }
+  if (reqGid >= 0L) { newGid = reqGid; }
+  string rootName = "root";
+  long rootLine = oldUid == 0L || acctBytesEqStr(AcctScratchA, f0s, f0e, rootName) == 1L ? 1L : 0L;
+  if (newLen == 0L) {
+    long i = 0L;
+    while (i < nameLen) { memory::storeOctet(memory::loadOctet(AcctInName + i * 8L) & 255L, AcctInNew + i * 8L); i = i + 1L; }
+    memory::storeOctet(0L, AcctInNew + i * 8L);
+    newLen = nameLen;
+  }
+  if (rootLine == 1L) {
+    if (acctBytesEqBits(AcctInNew, newLen, AcctInName, nameLen) == 0L || newUid != oldUid || newGid != oldGid) {
+      return -1L;
+    }
+  }
+  if (newUid <= 0L || newUid >= 65534L || newGid < 0L || newGid >= 65534L) { return -22L; }
+  if (newUid != oldUid && acctUidUsed(newUid) == 1L) { return -17L; }
+  if (newGid != oldGid && acctGidUsedInGroups(newGid) == 0L) { return -22L; }
+  if (acctBytesEqBits(AcctInNew, newLen, AcctInName, nameLen) == 0L) {
+    if (acctFindLine(AcctScratchA, len, AcctInNew, newLen) >= 0L) { return -17L; }
+  }
+  long finalHomeLen = homeLen;
+  if (homeLen == 0L) {
+    long i = 0L;
+    while (i < f3e - f3s) { memory::storeOctet(memory::loadOctet(AcctScratchA + (f3s + i) * 8L) & 255L, AcctInHome + i * 8L); i = i + 1L; }
+    memory::storeOctet(0L, AcctInHome + i * 8L);
+    finalHomeLen = f3e - f3s;
+  }
+  long finalShellLen = shellLen;
+  if (shellLen == 0L) {
+    long i = 0L;
+    while (i < f4e - f4s) { memory::storeOctet(memory::loadOctet(AcctScratchA + (f4s + i) * 8L) & 255L, AcctInShell + i * 8L); i = i + 1L; }
+    memory::storeOctet(0L, AcctInShell + i * 8L);
+    finalShellLen = f4e - f4s;
+  }
+  long outLen = 0L;
+  long at = 0L;
+  while (at < len) {
+    long stop = at;
+    while (stop < len && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    if (at != line) {
+      acctCopyLine(AcctScratchB, &outLen, AcctScratchA, at, end);
+    } else {
+      acctBuildPasswdLine(AcctScratchB, &outLen, AcctInNew, newLen, newUid, newGid, AcctInHome, finalHomeLen, AcctInShell, finalShellLen);
+    }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/passwd", AcctScratchB, outLen, 420L) != 0L) { return -5L; }
+  long renamed = acctBytesEqBits(AcctInNew, newLen, AcctInName, nameLen) == 0L ? 1L : 0L;
+  if (renamed == 1L) {
+    long slen = 0L;
+    st = acctReadFile("/etc/shadow", AcctScratchC, AcctMaxOctets, &slen);
+    if (st == 0L) {
+      long sline = acctFindLine(AcctScratchC, slen, AcctInName, nameLen);
+      if (sline >= 0L) {
+        long sout = 0L;
+        at = 0L;
+        while (at < slen) {
+          long stop = at;
+          while (stop < slen && acctOct(AcctScratchC + stop * 8L) != 10L) { stop = stop + 1L; }
+          long end = acctLineContentEnd(AcctScratchC, stop);
+          if (at != sline) { acctCopyLine(AcctScratchD, &sout, AcctScratchC, at, end); }
+          else {
+            acctPutBuf(AcctScratchD, &sout, AcctInNew, newLen);
+            acctPutBuf(AcctScratchD, &sout, AcctScratchC + (at + nameLen) * 8L, end - (at + nameLen));
+            acctPutByte(AcctScratchD, &sout, 10L);
+          }
+          at = stop + 1L;
+        }
+        if (acctWriteFile("/etc/shadow", AcctScratchD, sout, 384L) != 0L) { return -5L; }
+      }
+    }
+    long glen = 0L;
+    st = acctReadFile("/etc/group", AcctScratchC, AcctMaxOctets, &glen);
+    if (st == 0L && glen > 0L) {
+      long gout = 0L;
+      acctReplaceGroupMember(AcctScratchC, glen, AcctScratchD, &gout, AcctInName, nameLen, AcctInNew, newLen);
+      if (acctWriteFile("/etc/group", AcctScratchD, gout, 420L) != 0L) { return -5L; }
+    }
+  }
+  if (acctEnsureHomeBits(AcctInHome, finalHomeLen, newUid, newGid) != 0L) { return -5L; }
+  return 0L;
+}
+
+deRfun acctSetGroupsForUser(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  long count = memory::load64(home + 192L);
+  if (count < 0L || count > 32L) { return -22L; }
+  long len = 0L;
+  long st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &len);
+  if (st != 0L) { return st; }
+  if (acctFindLine(AcctScratchA, len, AcctInName, nameLen) < 0L) { return -2L; }
+  long glen = 0L;
+  st = acctReadFile("/etc/group", AcctScratchB, AcctMaxOctets, &glen);
+  if (st != 0L) { return st; }
+  long outLen = 0L;
+  long at = 0L;
+  while (at < glen) {
+    long stop = at;
+    while (stop < glen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchB, stop);
+    long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L;
+    if (end > at && acctOct(AcctScratchB + at * 8L) != 35L
+        && acctFieldRange(AcctScratchB, at, end, 0L, &f0s, &f0e) == 1L
+        && acctFieldRange(AcctScratchB, at, end, 1L, &f1s, &f1e) == 1L
+        && acctFieldRange(AcctScratchB, at, end, 2L, &f2s, &f2e) == 1L) {
+      long gid = 0L;
+      acctParseDec(AcctScratchB, f2s, f2e, &gid);
+      long want = 0L;
+      long k = 0L;
+      while (k < count) {
+        if (memory::load64(dataBits + AcctOffData * 8L + k * 64L) == gid) { want = 1L; break; }
+        k = k + 1L;
+      }
+      long hasMembers = acctFieldRange(AcctScratchB, at, end, 3L, &f3s, &f3e);
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + at * 8L, f0e - at);
+      acctPutByte(AcctScratchC, &outLen, 58L);
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + f1s * 8L, f1e - f1s);
+      acctPutByte(AcctScratchC, &outLen, 58L);
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + f2s * 8L, f2e - f2s);
+      acctPutByte(AcctScratchC, &outLen, 58L);
+      long first = 1L;
+      if (hasMembers == 1L) {
+        long cur = f3s;
+        while (cur <= f3e) {
+          long tokenEnd = cur;
+          while (tokenEnd < f3e && acctOct(AcctScratchB + tokenEnd * 8L) != 44L) { tokenEnd = tokenEnd + 1L; }
+          long same = 0L;
+          if (tokenEnd - cur == nameLen && tokenEnd > cur) {
+            same = 1L;
+            long j = 0L;
+            while (j < nameLen) {
+              if (acctOct(AcctScratchB + (cur + j) * 8L) != acctOct(AcctInName + j * 8L)) { same = 0L; break; }
+              j = j + 1L;
+            }
+          }
+          if (same == 0L && tokenEnd > cur) {
+            if (first == 0L) { acctPutByte(AcctScratchC, &outLen, 44L); }
+            acctPutBuf(AcctScratchC, &outLen, AcctScratchB + cur * 8L, tokenEnd - cur);
+            first = 0L;
+          }
+          if (tokenEnd == f3e) { break; }
+          cur = tokenEnd + 1L;
+        }
+      }
+      if (want == 1L) {
+        if (first == 0L) { acctPutByte(AcctScratchC, &outLen, 44L); }
+        acctPutBuf(AcctScratchC, &outLen, AcctInName, nameLen);
+      }
+      acctPutByte(AcctScratchC, &outLen, 10L);
+    } else {
+      acctCopyLine(AcctScratchC, &outLen, AcctScratchB, at, end);
+    }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/group", AcctScratchC, outLen, 420L) != 0L) { return -5L; }
+  return 0L;
+}
+
+deRfun acctCreateGroup(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L) { return -22L; }
+  if (acctValidNameBits(AcctInName, nameLen) == 0L) { return -22L; }
+  long gid = memory::load64(home + 192L);
+  long glen = 0L;
+  long st = acctReadFile("/etc/group", AcctScratchB, AcctMaxOctets, &glen);
+  if (st != 0L) { return st; }
+  if (acctFindLine(AcctScratchB, glen, AcctInName, nameLen) >= 0L) { return -17L; }
+  if (gid < 0L) {
+    long maxU = 0L; long maxG = 0L;
+    acctMaxUidGid(&maxU, &maxG);
+    gid = maxG + 1L;
+    if (gid < 1000L) { gid = 1000L; }
+  } else {
+    if (gid <= 0L || gid >= 65534L) { return -22L; }
+    if (acctGidUsedInGroups(gid) == 1L) { return -17L; }
+  }
+  long outLen = glen;
+  if (outLen > 0L && acctOct(AcctScratchB + (outLen - 1L) * 8L) != 10L) {
+    if (outLen >= AcctMaxOctets) { return -28L; }
+    memory::storeOctet(10L, AcctScratchB + outLen * 8L);
+    outLen = outLen + 1L;
+  }
+  if (outLen > AcctMaxOctets - 96L) { return -28L; }
+  acctPutBuf(AcctScratchB, &outLen, AcctInName, nameLen);
+  acctPutText(AcctScratchB, &outLen, ":x:");
+  acctPutNum(AcctScratchB, &outLen, gid);
+  acctPutText(AcctScratchB, &outLen, ":\n");
+  if (acctWriteFile("/etc/group", AcctScratchB, outLen, 420L) != 0L) { return -5L; }
+  acctOutWord(home, 640L, gid);
+  return 0L;
+}
+
+deRfun acctDeleteGroup(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  long glen = 0L;
+  long st = acctReadFile("/etc/group", AcctScratchB, AcctMaxOctets, &glen);
+  if (st != 0L) { return st; }
+  long line = acctFindLine(AcctScratchB, glen, AcctInName, nameLen);
+  if (line < 0L) { return -2L; }
+  long endLine = acctLineStop(AcctScratchB, glen, line);
+  long f2s=0L; long f2e=0L;
+  long gid = 0L;
+  if (acctFieldRange(AcctScratchB, line, endLine, 2L, &f2s, &f2e) == 1L) { acctParseDec(AcctScratchB, f2s, f2e, &gid); }
+  if (gid == 0L) { return -1L; }
+  long plen = 0L;
+  st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &plen);
+  if (st != 0L) { return st; }
+  long at = 0L;
+  while (at < plen) {
+    long stop = at;
+    while (stop < plen && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchA, stop);
+    long f2s2=0L; long f2e2=0L;
+    if (acctFieldRange(AcctScratchA, at, end, 2L, &f2s2, &f2e2) == 1L) {
+      long ug = 0L;
+      if (acctParseDec(AcctScratchA, f2s2, f2e2, &ug) == 1L && ug == gid) { return -1L; }
+    }
+    at = stop + 1L;
+  }
+  long outLen = 0L;
+  at = 0L;
+  while (at < glen) {
+    long stop = at;
+    while (stop < glen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchB, stop);
+    if (at != line) { acctCopyLine(AcctScratchC, &outLen, AcctScratchB, at, end); }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/group", AcctScratchC, outLen, 420L) != 0L) { return -5L; }
+  return 0L;
+}
+
+deRfun acctModifyGroup(long home, long dataBits, long pid): long {
+  if (procEuid(pid) != 0L || acctHasCap(procCapsEffective(pid), 35L) == 0L) { return -1L; }
+  long nameLen = 0L; long newLen = 0L;
+  if (acctCopyUserField(home, AcctOffName, AcctInName, 64L, &nameLen) != 0L || nameLen < 1L) { return -22L; }
+  if (acctCopyUserField(home, AcctOffNew, AcctInNew, 64L, &newLen) != 0L) { return -22L; }
+  long reqGid = memory::load64(home + 192L);
+  if (newLen > 0L && acctValidNameBits(AcctInNew, newLen) == 0L) { return -22L; }
+  long glen = 0L;
+  long st = acctReadFile("/etc/group", AcctScratchB, AcctMaxOctets, &glen);
+  if (st != 0L) { return st; }
+  long line = acctFindLine(AcctScratchB, glen, AcctInName, nameLen);
+  if (line < 0L) { return -2L; }
+  long endLine = acctLineStop(AcctScratchB, glen, line);
+  long f0s=0L; long f0e=0L; long f1s=0L; long f1e=0L; long f2s=0L; long f2e=0L; long f3s=0L; long f3e=0L;
+  if (acctFieldRange(AcctScratchB, line, endLine, 0L, &f0s, &f0e) == 0L
+      || acctFieldRange(AcctScratchB, line, endLine, 1L, &f1s, &f1e) == 0L
+      || acctFieldRange(AcctScratchB, line, endLine, 2L, &f2s, &f2e) == 0L) { return -22L; }
+  long oldGid = 0L;
+  acctParseDec(AcctScratchB, f2s, f2e, &oldGid);
+  if (oldGid == 0L) { return -1L; }
+  long newGid = oldGid;
+  if (reqGid >= 0L) { newGid = reqGid; }
+  if (newGid <= 0L || newGid >= 65534L) { return -22L; }
+  if (newGid != oldGid && acctGidUsedInGroups(newGid) == 1L) { return -17L; }
+  if (newLen == 0L) {
+    long i = 0L;
+    while (i < nameLen) { memory::storeOctet(memory::loadOctet(AcctInName + i * 8L) & 255L, AcctInNew + i * 8L); i = i + 1L; }
+    memory::storeOctet(0L, AcctInNew + i * 8L);
+    newLen = nameLen;
+  } else if (acctFindLine(AcctScratchB, glen, AcctInNew, newLen) >= 0L && acctBytesEqBits(AcctInNew, newLen, AcctInName, nameLen) == 0L) {
+    return -17L;
+  }
+  long hasMembers = acctFieldRange(AcctScratchB, line, endLine, 3L, &f3s, &f3e);
+  long outLen = 0L;
+  long at = 0L;
+  while (at < glen) {
+    long stop = at;
+    while (stop < glen && acctOct(AcctScratchB + stop * 8L) != 10L) { stop = stop + 1L; }
+    long end = acctLineContentEnd(AcctScratchB, stop);
+    if (at != line) {
+      acctCopyLine(AcctScratchC, &outLen, AcctScratchB, at, end);
+    } else {
+      acctPutBuf(AcctScratchC, &outLen, AcctInNew, newLen);
+      acctPutByte(AcctScratchC, &outLen, 58L);
+      acctPutBuf(AcctScratchC, &outLen, AcctScratchB + f1s * 8L, f1e - f1s);
+      acctPutByte(AcctScratchC, &outLen, 58L);
+      acctPutNum(AcctScratchC, &outLen, newGid);
+      if (hasMembers == 1L) {
+        acctPutByte(AcctScratchC, &outLen, 58L);
+        acctPutBuf(AcctScratchC, &outLen, AcctScratchB + f3s * 8L, f3e - f3s);
+      }
+      acctPutByte(AcctScratchC, &outLen, 10L);
+    }
+    at = stop + 1L;
+  }
+  if (acctWriteFile("/etc/group", AcctScratchC, outLen, 420L) != 0L) { return -5L; }
+  if (newGid != oldGid) {
+    long plen = 0L;
+    st = acctReadFile("/etc/passwd", AcctScratchA, AcctMaxOctets, &plen);
+    if (st == 0L) {
+      long pout = 0L;
+      at = 0L;
+      while (at < plen) {
+        long stop = at;
+        while (stop < plen && acctOct(AcctScratchA + stop * 8L) != 10L) { stop = stop + 1L; }
+        long end = acctLineContentEnd(AcctScratchA, stop);
+        long f1s2=0L; long f1e2=0L; long f2s2=0L; long f2e2=0L;
+        if (acctFieldRange(AcctScratchA, at, end, 1L, &f1s2, &f1e2) == 1L && acctFieldRange(AcctScratchA, at, end, 2L, &f2s2, &f2e2) == 1L) {
+          long ug = 0L;
+          if (acctParseDec(AcctScratchA, f2s2, f2e2, &ug) == 1L && ug == oldGid) {
+            acctPutBuf(AcctScratchD, &pout, AcctScratchA + at * 8L, f2s2 - at);
+            acctPutNum(AcctScratchD, &pout, newGid);
+            acctPutBuf(AcctScratchD, &pout, AcctScratchA + f2e2 * 8L, end - f2e2);
+            acctPutByte(AcctScratchD, &pout, 10L);
+            at = stop + 1L;
+            continue;
+          }
+        }
+        acctCopyLine(AcctScratchD, &pout, AcctScratchA, at, end);
+        at = stop + 1L;
+      }
+      if (acctWriteFile("/etc/passwd", AcctScratchD, pout, 420L) != 0L) { return -5L; }
+    }
+  }
+  return 0L;
+}
+
+deRfun accountService(long home, long pid): long {
+  long dataBits = home + 131072L;
+  if (procUserAccessOk(pid, dataBits / 8L, 36864L) == 0L) { return -14L; }
+  long op = memory::load64(home + 128L);
+  if (op == 1L) { return acctLookupName(home, dataBits, pid); }
+  if (op == 2L) { return acctLookupUid(home, dataBits, pid); }
+  if (op == 3L) { return acctAuthRead(home, dataBits, pid); }
+  if (op == 4L) { return acctCreateUser(home, dataBits, pid); }
+  if (op == 5L) { return acctDeleteUser(home, dataBits, pid); }
+  if (op == 6L) { return acctSetHash(home, dataBits, pid); }
+  if (op == 7L) { return acctSetLock(home, dataBits, pid); }
+  if (op == 8L) { return acctModifyUser(home, dataBits, pid); }
+  if (op == 9L) { return acctSetGroupsForUser(home, dataBits, pid); }
+  if (op == 10L) { return acctCreateGroup(home, dataBits, pid); }
+  if (op == 11L) { return acctDeleteGroup(home, dataBits, pid); }
+  if (op == 12L) { return acctModifyGroup(home, dataBits, pid); }
+  return -38L;
 }

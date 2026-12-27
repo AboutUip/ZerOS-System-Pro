@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 把一句宿主失败收成 ZCP1 §4.11 的记录：错误码、来源、说明、核心、指令编号、操作名、源位置。
+ * 把一句宿主失败收成 ZCP3 §4.11 的记录：错误码、来源、说明、核心、指令编号、操作名、源位置。
  * 只做形状和归类。不画面板，也不决定监督核要不要停。
  * Window 和 Stack 是坐座宿主自己的，不是协议字段。Window 为假时禁止把这一帧送上显卡。
  *
@@ -66,10 +66,16 @@ export namespace ZerOS {
       /* 2. 记录                                                             */
       /* ------------------------------------------------------------------ */
 
+      const MaxHostFrames = 32;
+      const MaxGuestFrames = 64;
+      const MaxFrameChars = 256;
+      const MaxSiteChars = 200;
+
       /**
        * 一次失败。
        * Code、Source、Text、Core、Index、Op、Site 是协议字段。
-       * Stack 是宿主调用栈里已经收成 ASCII 的几帧，至多 8 帧。没有就是空数组。
+       * Stack 是宿主调用栈里已经收成 ASCII 的几帧，至多 32 帧；超出部分计入 OmittedHostFrames。
+       * Address 是完整 64 位地址（十六进制），Request 是完整 64 位请求号（十进制）；没有时写 `-`/`0`。
        * Window 为假表示这一次不能再交给显卡画。显卡来源一定为假。
        */
       export interface FaultRecord {
@@ -80,6 +86,10 @@ export namespace ZerOS {
         readonly Index: number;
         readonly Op: string;
         readonly Site: string;
+        /** 完整 64 位故障地址（十六进制文本，如 0x...）；没有时为 `-`。 */
+        readonly Address: string;
+        /** 完整 64 位请求号（十进制文本）；没有时为 `0`。 */
+        readonly Request: string;
         /** 会话微秒时间；0 表示来源没有给出时间。 */
         readonly At: number;
         /** 宿主 JS 栈。客程序栈另走 GuestStack。 */
@@ -88,6 +98,11 @@ export namespace ZerOS {
         readonly GuestStack: readonly string[];
         /** 旧字段，兼容已写出的 capture；值等同 HostStack。 */
         readonly Stack: readonly string[];
+        /** 因采样上界被省略的宿主/客机栈帧数；0 表示完整保留。 */
+        readonly OmittedHostFrames: number;
+        readonly OmittedGuestFrames: number;
+        /** 任意字段发生截断时为 true，调用方据此显式报告。 */
+        readonly Truncated: boolean;
         readonly Window: boolean;
       }
 
@@ -189,24 +204,123 @@ export namespace ZerOS {
         return out;
       }
 
-      /** 宿主栈按行切开。空行和收不出 ASCII 的行丢掉，最多留 8 帧。 */
-      function stackFrames(stack: string): readonly string[] {
+      interface StackRead {
+        readonly Frames: readonly string[];
+        readonly Omitted: number;
+        readonly Truncated: boolean;
+      }
+
+      /** 宿主栈按行切开。空行和收不出 ASCII 的行丢掉，最多留 MaxHostFrames 帧。 */
+      function stackFrames(stack: string): StackRead {
         const frames: string[] = [];
+        let omitted = 0;
+        let truncated = false;
         const lines = stack.split("\n");
         for (const line of lines) {
-          if (frames.length >= 8) {
-            break;
-          }
           const trimmed = line.trim();
           if (trimmed.length < 1) {
             continue;
           }
-          const frame = ascii(trimmed, 160, "");
+          if (frames.length >= MaxHostFrames) {
+            omitted += 1;
+            truncated = true;
+            continue;
+          }
+          const frame = ascii(trimmed, MaxFrameChars, "");
+          if (trimmed.length > MaxFrameChars) {
+            truncated = true;
+          }
           if (frame.length > 0 && frame !== "?") {
             frames.push(frame);
           }
         }
-        return frames;
+        return { Frames: frames, Omitted: omitted, Truncated: truncated };
+      }
+
+      function readStackDetailed(value: unknown, maxFrames: number): StackRead {
+        if (!Array.isArray(value)) {
+          return { Frames: [], Omitted: 0, Truncated: false };
+        }
+        const frames: string[] = [];
+        let omitted = 0;
+        let truncated = false;
+        for (const item of value) {
+          if (typeof item !== "string") {
+            continue;
+          }
+          if (frames.length >= maxFrames) {
+            omitted += 1;
+            truncated = true;
+            continue;
+          }
+          const frame = ascii(item, MaxFrameChars, "");
+          if (item.length > MaxFrameChars) {
+            truncated = true;
+          }
+          if (frame.length > 0) {
+            frames.push(frame);
+          }
+        }
+        return { Frames: frames, Omitted: omitted, Truncated: truncated };
+      }
+
+      /** 规范化 64 位请求号：接受 number/bigint/十进制或 0x 文本，输出十进制文本。 */
+      export function normalizeFaultRequest(value: unknown): string {
+        if (typeof value === "bigint") {
+          return value.toString(10);
+        }
+        if (typeof value === "number") {
+          if (!Number.isFinite(value)) {
+            return "0";
+          }
+          return BigInt(Math.trunc(value)).toString(10);
+        }
+        if (typeof value === "string") {
+          const trimmed = value.trim();
+          if (trimmed.length === 0) {
+            return "0";
+          }
+          try {
+            const parsed = /^[-+]?0x/i.test(trimmed) || /^0x/i.test(trimmed)
+              ? BigInt(trimmed.replace(/^\+/, ""))
+              : BigInt(trimmed);
+            return parsed.toString(10);
+          } catch {
+            return "0";
+          }
+        }
+        return "0";
+      }
+
+      /** 规范化 64 位地址：输出小写 0x 十六进制文本；没有地址时是 `-`。 */
+      export function normalizeFaultAddress(value: unknown): string {
+        if (value === null || value === undefined || value === "") {
+          return "-";
+        }
+        try {
+          let raw: bigint;
+          if (typeof value === "bigint") {
+            raw = value;
+          } else if (typeof value === "number") {
+            if (!Number.isFinite(value)) {
+              return "-";
+            }
+            raw = BigInt(Math.trunc(value));
+          } else if (typeof value === "string") {
+            const trimmed = value.trim();
+            if (trimmed.length === 0 || trimmed === "-") {
+              return "-";
+            }
+            raw = /^[-+]?0x/i.test(trimmed)
+              ? BigInt(trimmed.replace(/^\+/, ""))
+              : BigInt(trimmed);
+          } else {
+            return "-";
+          }
+          return `0x${BigInt.asUintN(64, raw).toString(16)}`;
+        } catch {
+          return "-";
+        }
       }
 
       function clampCode(code: number): number {
@@ -303,6 +417,8 @@ export namespace ZerOS {
         stack: string,
         at = 0,
         guestStack: readonly string[] = [],
+        request: unknown = 0,
+        address: unknown = null,
       ): FaultRecord {
         const ruled = ruleOf(message);
         const prefixed = sourceFromPrefix(message);
@@ -314,7 +430,8 @@ export namespace ZerOS {
           source = prefixed;
         }
         const safeSource = clampSource(source);
-        const frames = stackFrames(stack);
+        const host = stackFrames(stack);
+        const guest = readStackDetailed(guestStack, MaxGuestFrames);
         return {
           Code: clampCode(code),
           Source: safeSource,
@@ -323,29 +440,17 @@ export namespace ZerOS {
           Index: clampIndex(index),
           Op: ascii(op, 32, ""),
           Site: "-",
+          Address: normalizeFaultAddress(address),
+          Request: normalizeFaultRequest(request),
           At: clampAt(at),
-          HostStack: frames,
-          GuestStack: readStack(guestStack),
-          Stack: frames,
+          HostStack: host.Frames,
+          GuestStack: guest.Frames,
+          Stack: host.Frames,
+          OmittedHostFrames: host.Omitted,
+          OmittedGuestFrames: guest.Omitted,
+          Truncated: host.Truncated || guest.Truncated || message.length > 240 || op.length > 32,
           Window: windowOf(safeSource, message),
         };
-      }
-
-      function readStack(value: unknown): readonly string[] {
-        if (!Array.isArray(value)) {
-          return [];
-        }
-        const frames: string[] = [];
-        for (const item of value) {
-          if (frames.length >= 8 || typeof item !== "string") {
-            continue;
-          }
-          const frame = ascii(item, 160, "");
-          if (frame.length > 0) {
-            frames.push(frame);
-          }
-        }
-        return frames;
       }
 
       /**
@@ -359,44 +464,76 @@ export namespace ZerOS {
         const op = typeof data["op"] === "string" ? data["op"] : "";
         const stackText = typeof data["stackText"] === "string" ? data["stackText"] : "";
         const at = typeof data["at"] === "number" ? data["at"] : 0;
-        const guestStack = readStack(data["guestStack"]);
+        const requestValue = data["request"] ?? data["requestId"] ?? data["req"] ?? 0;
+        const addressValue = data["address"] ?? data["faultAddress"] ?? data["pc"] ?? null;
+        const guest = readStackDetailed(data["guestStack"], MaxGuestFrames);
         if (typeof data["code"] !== "number") {
-          const hinted = faultFromText(message, core, index, op, stackText, at, guestStack);
-          const listed = readStack(data["stack"]);
-          if (listed.length < 1) {
-            return hinted;
+          const hostText = stackFrames(stackText);
+          const hinted = faultFromText(message, core, index, op, stackText, at, guest.Frames, requestValue, addressValue);
+          const listed = readStackDetailed(data["stack"], MaxHostFrames);
+          if (listed.Frames.length < 1) {
+            return {
+              ...hinted,
+              OmittedHostFrames: hostText.Omitted,
+              OmittedGuestFrames: guest.Omitted,
+              Truncated: hinted.Truncated || hostText.Truncated || guest.Truncated || listed.Truncated,
+            };
           }
-          return { ...hinted, HostStack: listed, Stack: listed };
+          return {
+            ...hinted,
+            HostStack: listed.Frames,
+            Stack: listed.Frames,
+            OmittedHostFrames: listed.Omitted,
+            OmittedGuestFrames: guest.Omitted,
+            Truncated: hinted.Truncated || hostText.Truncated || guest.Truncated || listed.Truncated,
+          };
         }
         const source = clampSource(typeof data["source"] === "number" ? data["source"] : FaultSourceBoard);
-        const site = typeof data["site"] === "string" ? ascii(data["site"], 80, "-") : "-";
+        const rawSite = typeof data["site"] === "string" ? data["site"] : "-";
+        const site = ascii(rawSite, MaxSiteChars, "-");
         const windowBit = typeof data["window"] === "boolean" ? data["window"] : source !== FaultSourceGpu;
-        const frames = readStack(data["stack"]);
+        const host = readStackDetailed(data["stack"], MaxHostFrames);
+        const text = panelText(message);
+        const shortOp = ascii(op, 32, "");
+        const wireOmittedHost = typeof data["omittedHostFrames"] === "number" && Number.isFinite(data["omittedHostFrames"])
+          ? Math.max(0, Math.floor(data["omittedHostFrames"]))
+          : 0;
+        const wireOmittedGuest = typeof data["omittedGuestFrames"] === "number" && Number.isFinite(data["omittedGuestFrames"])
+          ? Math.max(0, Math.floor(data["omittedGuestFrames"]))
+          : 0;
+        const wireTruncated = data["truncated"] === true;
         return {
           Code: clampCode(data["code"]),
           Source: source,
-          Text: panelText(message),
+          Text: text,
           Core: clampCore(core),
           Index: clampIndex(index),
-          Op: ascii(op, 32, ""),
+          Op: shortOp,
           Site: site,
+          Address: normalizeFaultAddress(addressValue),
+          Request: normalizeFaultRequest(requestValue),
           At: clampAt(at),
-          HostStack: frames,
-          GuestStack: guestStack,
-          Stack: frames,
+          HostStack: host.Frames,
+          GuestStack: guest.Frames,
+          Stack: host.Frames,
+          OmittedHostFrames: Math.max(host.Omitted, wireOmittedHost),
+          OmittedGuestFrames: Math.max(guest.Omitted, wireOmittedGuest),
+          Truncated: wireTruncated || host.Truncated || guest.Truncated || rawSite.length > MaxSiteChars || op.length > 32 || message.length > 240,
           Window: windowBit && source !== FaultSourceGpu,
         };
       }
 
       /**
        * 显卡画不出来时写给控制台的一行。
-       * 七个字段都在这一行里。超长只裁这一行，不改记录本身。
+       * 八个主字段和完整请求号/地址/栈都在这一行里；超长时显式带 truncated 标记。
        */
       export function formatSevere(record: FaultRecord): string {
         const stack = record.HostStack.length > 0 ? ` stack=${record.HostStack.join(" | ")}` : "";
-        const line = `ERROR code=${String(record.Code)} source=${String(record.Source)} core=${String(record.Core)} at=${String(record.Index)} op=${record.Op} site=${record.Site} text=${record.Text}${stack}`;
-        if (line.length > 1000) {
-          return line.slice(0, 1000);
+        const guest = record.GuestStack.length > 0 ? ` guest=${record.GuestStack.join(" | ")}` : "";
+        const marks = record.Truncated ? " truncated=yes" : "";
+        const line = `ERROR code=${String(record.Code)} source=${String(record.Source)} core=${String(record.Core)} at=${String(record.Index)} op=${record.Op} site=${record.Site} text=${record.Text} req=${record.Request} addr=${record.Address}${stack}${guest}${marks}`;
+        if (line.length > 4096) {
+          return `${line.slice(0, 4096)} truncated=yes`;
         }
         return line;
       }

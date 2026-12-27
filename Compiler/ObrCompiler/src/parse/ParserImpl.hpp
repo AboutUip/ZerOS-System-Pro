@@ -16,6 +16,7 @@ class Parser {
   Parser(std::vector<Token> tokens, bool header) : tokens_(std::move(tokens)), header_(header) {}
 
   SourceFile parseFile();
+  SourceFile parseFileBody();
 
  private:
   std::vector<Token> tokens_;

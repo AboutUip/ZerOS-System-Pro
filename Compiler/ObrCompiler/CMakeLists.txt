@@ -41,6 +41,7 @@ set(OBR_CORE_SOURCES
   src/codegen/LowerFail.cpp
   src/codegen/LowerFlow.cpp
   src/codegen/LowerStruct.cpp
+  src/codegen/LowerBlock.cpp
   src/codegen/LowerSpan.cpp
   src/codegen/LowerString.cpp
   src/codegen/LowerCall.cpp
@@ -65,6 +66,18 @@ set(OBR_CORE_SOURCES
   src/image/Object.cpp
   src/image/ObjectLink.cpp
   src/image/Archive.cpp
+  src/image/Zbin.cpp
+  src/image/Zcp3.cpp
+  src/image/ZbinEmitter.cpp
+  src/zcp3/Zcp3Util.cpp
+  src/zcp3/Zcp3Stmt.cpp
+  src/zcp3/Zcp3Expr.cpp
+  src/zcp3/Zcp3Lang.cpp
+  src/zcp3/Zcp3Block.cpp
+  src/zcp3/Zcp3Transcode.cpp
+  src/zcp3/Zcp3Backend.cpp
+  src/zcp3/Zcp3Cli.cpp
+  src/zcp3/Zcp3Platform.cpp
 )
 
 add_executable(obrc src/obrc.cpp ${OBR_CORE_SOURCES})
@@ -74,10 +87,40 @@ add_executable(native-encode-check
   src/image/Native.cpp
   src/image/NativeCheck.cpp
 )
+add_executable(protocol-constants-check
+  tests/protocol-constants-check.cpp
+)
+add_executable(zbin-container-check
+  tests/zbin-container-check.cpp
+  src/image/Zbin.cpp
+)
+add_executable(zcp3-codec-check
+  src/image/Zcp3.cpp
+  tests/zcp3-codec-check.cpp
+)
+add_executable(zcp3-tool
+  src/tools/zcp3_tool.cpp
+  src/image/Zcp3.cpp
+)
+add_executable(zbin-tool
+  src/tools/zbin_tool.cpp
+  src/image/ZbinEmitter.cpp
+  src/image/Zbin.cpp
+  src/image/Zcp3.cpp
+)
+add_executable(zbin-emitter-check
+  tests/zbin-emitter-check.cpp
+  src/image/ZbinEmitter.cpp
+  src/image/Zbin.cpp
+  src/image/Zcp3.cpp
+)
+target_compile_definitions(zcp3-codec-check PRIVATE
+  ZCP3_INSTRUCTION_REGISTRY_MD="${CMAKE_CURRENT_SOURCE_DIR}/../../Documents/Protocol/PhysicalHardware/Cpu/InstructionRegistry.md"
+)
 # Vite 在本目录找 obrc / obrc.exe，不看 build/。多配置生成器默认再套一层 Debug/Release，所以每一档都指回这里。
 # -DOBRC_OUTPUT_DIR 只在单独验收时把新二进制写到别处，缺省仍是本目录。
 set(OBRC_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}" CACHE PATH "Directory for obrc, obrld, and obrar")
-foreach(target obrc obrld obrar)
+foreach(target obrc obrld obrar zcp3-tool zbin-tool)
   set_target_properties(${target} PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${OBRC_OUTPUT_DIR}"
     RUNTIME_OUTPUT_DIRECTORY_DEBUG "${OBRC_OUTPUT_DIR}"
@@ -88,6 +131,42 @@ foreach(target obrc obrld obrar)
 endforeach()
 
 add_test(NAME native-encode-check COMMAND native-encode-check)
+add_test(NAME protocol-constants-check COMMAND protocol-constants-check)
+add_test(NAME zbin-container-check COMMAND zbin-container-check)
+add_test(NAME zcp3-codec-check COMMAND zcp3-codec-check)
+add_test(NAME zbin-emitter-check COMMAND zbin-emitter-check)
+add_test(
+  NAME zcp3-tool-check
+  COMMAND "${CMAKE_COMMAND}"
+    -DZCP3TOOL=$<TARGET_FILE:zcp3-tool>
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zcp3-tool-check
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zcp3-tool-check.cmake"
+)
+add_test(
+  NAME zbin-tool-check
+  COMMAND "${CMAKE_COMMAND}"
+    -DZBINTOOL=$<TARGET_FILE:zbin-tool>
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zbin-tool-check
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zbin-tool-check.cmake"
+)
+add_test(
+  NAME zcp3-obr-check
+  COMMAND "${CMAKE_COMMAND}"
+    -DOBRC=$<TARGET_FILE:obrc>
+    -DOBRLD=$<TARGET_FILE:obrld>
+    -DOBRAR=$<TARGET_FILE:obrar>
+    -DZBINTOOL=$<TARGET_FILE:zbin-tool>
+    -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}
+    -DWORK=${CMAKE_CURRENT_BINARY_DIR}/zcp3-obr-check
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/zcp3-obr-check.cmake"
+)
+add_test(
+  NAME protocol-constants-obr
+  COMMAND obrc
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/protocol-constants.obr"
+    -I "${CMAKE_CURRENT_SOURCE_DIR}/lib"
+    -o "${CMAKE_CURRENT_BINARY_DIR}/protocol-constants-obr"
+)
 add_test(
   NAME obrc-smoke
   COMMAND obrc

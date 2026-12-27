@@ -1,5 +1,6 @@
 /* per-CPU 数据模型。 */
 import cpu;
+import machine;
 import obr.sys.os;
 
 class CpuSlot {
@@ -28,15 +29,20 @@ class CpuSlot {
   long head;
   long tail;
   long count;
+  long queueCap;
+  long rqWeight;
   array[long] queue;
 }
 
+const long CpuQueueInitial = 64L;
+const long CpuTidInitial = 64L;
+
 deRfun cpuSlots(): array[CpuSlot] {
-  static array[CpuSlot] slots = new array[CpuSlot](8);
+  static array[CpuSlot] slots = new array[CpuSlot](MachineCoreCount);
   static var[long] ready = 0L;
   if (ready == 0L) {
     long index = 0L;
-    while (index < 8L) {
+    while (index < MachineCoreCount) {
       slots[index] = new CpuSlot();
       index = index + 1L;
     }
@@ -63,7 +69,7 @@ deRfun cpuInit(): long {
   }
   array[CpuSlot] slots = cpuSlots();
   long index = 0L;
-  while (index < 8L) {
+  while (index < MachineCoreCount) {
     slots[index].id = index;
     slots[index].online = 1L;
     slots[index].current = 0L;
@@ -89,10 +95,12 @@ deRfun cpuInit(): long {
     slots[index].head = 0L;
     slots[index].tail = 0L;
     slots[index].count = 0L;
-    slots[index].queue = new array[long](8);
+    slots[index].queueCap = CpuQueueInitial;
+    slots[index].rqWeight = 0L;
+    slots[index].queue = new array[long](CpuQueueInitial);
     index = index + 1L;
   }
-  if (cpuCount() != 8L) {
+  if (cpuCount() != MachineCoreCount) {
     return -1L;
   }
   long current = cpuCurrent();
@@ -123,10 +131,11 @@ deRfun cpuInit(): long {
   if (cpuIpiSend(current, 3L) != 0L || cpuIpiTake(current) != 3L || cpuIpiTake(current) != -1L) {
     return -10L;
   }
-  if (cpuOnlineMask() != 255L) {
+  if (cpuOnlineMask() != (1L << MachineCoreCount) - 1L) {
     return -14L;
   }
-  if (cpuBootStart(7L) != 0L || cpuBootAck(7L, 1L) != 0L || cpuOnlineMask() != 255L) {
+  if (cpuBootStart(MachineCoreCount - 1L) != 0L || cpuBootAck(MachineCoreCount - 1L, 1L) != 0L
+      || cpuOnlineMask() != (1L << MachineCoreCount) - 1L) {
     return -15L;
   }
   if (cpuIrqMask(current, 3L) != 0L || cpuIrqMasked(current, 3L) != 1L) {
@@ -208,25 +217,27 @@ deRfun cpuInit(): long {
   if (cpuSetKsp(current, 8192L) != 0L || cpuKsp(current) != 8192L) {
     return -33L;
   }
-  if (cpuReschedRemote(5L, 3L) != 0L) {
+  long peerA = MachineCoreCount > 5L ? 5L : MachineCoreCount - 1L;
+  long peerB = MachineCoreCount > 6L ? 6L : MachineCoreCount - 2L;
+  if (cpuReschedRemote(peerA, 3L) != 0L) {
     return -34L;
   }
-  if (cpuClearResched(5L) != 0L) {
+  if (cpuClearResched(peerA) != 0L) {
     return -35L;
   }
-  if (cpuIpiTake(5L) != 3L) {
+  if (cpuIpiTake(peerA) != 3L) {
     return -36L;
   }
-  if (cpuBootStart(6L) != 0L || cpuBootWait(6L, 100L) != 0L) {
+  if (cpuBootStart(peerB) != 0L || cpuBootWait(peerB, 100L) != 0L) {
     return -37L;
   }
-  if (cpuBootTimeout(6L, 99L) != 0L) {
+  if (cpuBootTimeout(peerB, 99L) != 0L) {
     return -38L;
   }
-  if (cpuBootTimeout(6L, 100L) != 1L || cpuOnline(6L) != 0L || cpuBootState(6L) != 3L) {
+  if (cpuBootTimeout(peerB, 100L) != 1L || cpuOnline(peerB) != 0L || cpuBootState(peerB) != 3L) {
     return -39L;
   }
-  if (cpuBootStart(6L) != 0L || cpuBootAck(6L, 1L) != 0L || cpuOnline(6L) != 1L) {
+  if (cpuBootStart(peerB) != 0L || cpuBootAck(peerB, 1L) != 0L || cpuOnline(peerB) != 1L) {
     return -40L;
   }
   if (cpuTopHalfEnter(current, 7L) != 0L) {
@@ -261,6 +272,25 @@ deRfun cpuInit(): long {
     return -50L;
   }
   cpuRtReset(current);
+  /* 索引化运行队列自检：重复入队拒绝、O(1) 成员/摘除、堆顶按 (vtime,tid) 选取。 */
+  if (cpuEnqueue(current, 30L) != 0L || cpuEnqueue(current, 31L) != 0L || cpuEnqueue(current, 32L) != 0L) {
+    return -51L;
+  }
+  if (cpuEnqueue(current, 31L) != -17L || cpuRqCount(current) != 3L) {
+    return -52L;
+  }
+  if (cpuRqContains(current, 31L) != 1L || cpuRemove(current, 31L) != 0L || cpuRqContains(current, 31L) != 0L) {
+    return -53L;
+  }
+  if (cpuRqCount(current) != 2L || cpuRqWeight(current) != 2048L) {
+    return -54L;
+  }
+  if (cpuPickWeighted(current) != 30L || cpuPickWeighted(current) != 32L) {
+    return -55L;
+  }
+  if (cpuPickWeighted(current) != -11L || cpuRemove(current, 30L) != -3L) {
+    return -56L;
+  }
   return 0L;
 }
 
@@ -273,7 +303,7 @@ deRfun cpuIrqBit(long line): long {
 
 deRfun cpuIrqMask(long id, long line): long {
   long bit = cpuIrqBit(line);
-  if (id < 0L || id >= 8L || bit < 0L) {
+  if (id < 0L || id >= MachineCoreCount || bit < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -283,7 +313,7 @@ deRfun cpuIrqMask(long id, long line): long {
 
 deRfun cpuIrqUnmask(long id, long line): long {
   long bit = cpuIrqBit(line);
-  if (id < 0L || id >= 8L || bit < 0L) {
+  if (id < 0L || id >= MachineCoreCount || bit < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -293,7 +323,7 @@ deRfun cpuIrqUnmask(long id, long line): long {
 
 deRfun cpuIrqMasked(long id, long line): long {
   long bit = cpuIrqBit(line);
-  if (id < 0L || id >= 8L || bit < 0L) {
+  if (id < 0L || id >= MachineCoreCount || bit < 0L) {
     return 0L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -302,7 +332,7 @@ deRfun cpuIrqMasked(long id, long line): long {
 
 deRfun cpuIrqActiveSet(long id, long line): long {
   long bit = cpuIrqBit(line);
-  if (id < 0L || id >= 8L || bit < 0L) {
+  if (id < 0L || id >= MachineCoreCount || bit < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -312,7 +342,7 @@ deRfun cpuIrqActiveSet(long id, long line): long {
 
 deRfun cpuIrqActiveClear(long id, long line): long {
   long bit = cpuIrqBit(line);
-  if (id < 0L || id >= 8L || bit < 0L) {
+  if (id < 0L || id >= MachineCoreCount || bit < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -322,7 +352,7 @@ deRfun cpuIrqActiveClear(long id, long line): long {
 
 deRfun cpuIrqActive(long id, long line): long {
   long bit = cpuIrqBit(line);
-  if (id < 0L || id >= 8L || bit < 0L) {
+  if (id < 0L || id >= MachineCoreCount || bit < 0L) {
     return 0L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -330,7 +360,7 @@ deRfun cpuIrqActive(long id, long line): long {
 }
 
 deRfun cpuIrqEnter(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -342,7 +372,7 @@ deRfun cpuIrqEnter(long id): long {
 }
 
 deRfun cpuIrqExit(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -354,7 +384,7 @@ deRfun cpuIrqExit(long id): long {
 }
 
 deRfun cpuIrqNest(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -362,14 +392,14 @@ deRfun cpuIrqNest(long id): long {
 }
 
 deRfun cpuIrqStackTop(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   return cpuSlots()[id].irqStackTop;
 }
 
 deRfun cpuSetIrqStack(long id, long top): long {
-  if (id < 0L || id >= 8L || top < 0L) {
+  if (id < 0L || id >= MachineCoreCount || top < 0L) {
     return -22L;
   }
   cpuSlots()[id].irqStackTop = top;
@@ -377,14 +407,14 @@ deRfun cpuSetIrqStack(long id, long top): long {
 }
 
 deRfun cpuKsp(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   return cpuSlots()[id].ksp;
 }
 
 deRfun cpuSetKsp(long id, long ksp): long {
-  if (id < 0L || id >= 8L || ksp < 0L) {
+  if (id < 0L || id >= MachineCoreCount || ksp < 0L) {
     return -22L;
   }
   cpuSlots()[id].ksp = ksp;
@@ -393,12 +423,12 @@ deRfun cpuSetKsp(long id, long ksp): long {
 
 /* top half 只做 mask/active/nest + 记 BH；BH 清源后才 unmask。 */
 deRfun cpuBottoms(): array[long] {
-  static array[long] table = new array[long](256);
+  static array[long] table = new array[long](MachineCoreCount * 32L);
   return table;
 }
 
 deRfun cpuBottomSet(long id, long line, long value): long {
-  if (id < 0L || id >= 8L || line < 0L || line >= 32L) {
+  if (id < 0L || id >= MachineCoreCount || line < 0L || line >= 32L) {
     return -22L;
   }
   cpuBottoms()[id * 32L + line] = value;
@@ -406,7 +436,7 @@ deRfun cpuBottomSet(long id, long line, long value): long {
 }
 
 deRfun cpuBottomHalfPending(long id, long line): long {
-  if (id < 0L || id >= 8L || line < 0L || line >= 32L) {
+  if (id < 0L || id >= MachineCoreCount || line < 0L || line >= 32L) {
     return 0L;
   }
   return cpuBottoms()[id * 32L + line];
@@ -446,7 +476,7 @@ deRfun cpuBottomHalfClear(long id, long line): long {
 }
 
 deRfun cpuRtReset(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -458,7 +488,7 @@ deRfun cpuRtReset(long id): long {
 
 /* 1 s 窗口内 RT 预算 950 ms；超出后 throttle 50 ms。 */
 deRfun cpuRtCharge(long id, long now, long runtime): long {
-  if (id < 0L || id >= 8L || now < 0L || runtime < 0L) {
+  if (id < 0L || id >= MachineCoreCount || now < 0L || runtime < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -475,7 +505,7 @@ deRfun cpuRtCharge(long id, long now, long runtime): long {
 }
 
 deRfun cpuRtThrottled(long id, long now): long {
-  if (id < 0L || id >= 8L || now < 0L) {
+  if (id < 0L || id >= MachineCoreCount || now < 0L) {
     return 0L;
   }
   return now < cpuSlots()[id].rtThrottledUntil ? 1L : 0L;
@@ -485,7 +515,7 @@ deRfun cpuOnlineMask(): long {
   array[CpuSlot] slots = cpuSlots();
   long mask = 0L;
   long index = 0L;
-  while (index < 8L) {
+  while (index < MachineCoreCount) {
     if (slots[index].online == 1L) {
       mask = mask | (1L << index);
     }
@@ -496,12 +526,12 @@ deRfun cpuOnlineMask(): long {
 
 /* guest mirror of the host online mask. Does not touch bootState/bootAck. */
 deRfun cpuApplyOnlineMask(long mask): long {
-  if (mask < 0L || mask > 255L) {
+  if (mask < 0L || mask > (1L << MachineCoreCount) - 1L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
   long index = 0L;
-  while (index < 8L) {
+  while (index < MachineCoreCount) {
     slots[index].online = (mask / (1L << index)) % 2L;
     index = index + 1L;
   }
@@ -509,7 +539,7 @@ deRfun cpuApplyOnlineMask(long mask): long {
 }
 
 deRfun cpuBootStart(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -520,7 +550,7 @@ deRfun cpuBootStart(long id): long {
 }
 
 deRfun cpuBootAck(long id, long ok): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -539,7 +569,7 @@ deRfun cpuBootAck(long id, long ok): long {
 }
 
 deRfun cpuBootState(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -547,7 +577,7 @@ deRfun cpuBootState(long id): long {
 }
 
 deRfun cpuBootWait(long id, long deadline): long {
-  if (id < 0L || id >= 8L || deadline < 0L) {
+  if (id < 0L || id >= MachineCoreCount || deadline < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -560,7 +590,7 @@ deRfun cpuBootWait(long id, long deadline): long {
 
 /* AP bring-up 5 s 超时：未 ack 的核下线，不能继续等。 */
 deRfun cpuBootTimeout(long id, long now): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -574,7 +604,7 @@ deRfun cpuBootTimeout(long id, long now): long {
 }
 
 deRfun cpuTimerArm(long id, long deadline): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -587,7 +617,7 @@ deRfun cpuTimerArm(long id, long deadline): long {
 }
 
 deRfun cpuTimerFired(long id, long now): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return 0L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -599,7 +629,7 @@ deRfun cpuTimerFired(long id, long now): long {
 }
 
 deRfun cpuIpiSend(long target, long source): long {
-  if (target < 0L || target >= 8L) {
+  if (target < 0L || target >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -612,7 +642,7 @@ deRfun cpuIpiSend(long target, long source): long {
 }
 
 deRfun cpuIpiTake(long target): long {
-  if (target < 0L || target >= 8L) {
+  if (target < 0L || target >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -625,111 +655,412 @@ deRfun cpuIpiTake(long target): long {
   return source;
 }
 
+/* 每核就绪环按需倍增，初始 64 项；不再用线程总量当固定环长度。 */
+deRfun cpuGrowQueue(long id, long need): long {
+  array[CpuSlot] slots = cpuSlots();
+  if (id < 0L || id >= MachineCoreCount || need < 0L) {
+    return -22L;
+  }
+  if (slots[id].queueCap < 1L || slots[id].queue == null) {
+    slots[id].queueCap = CpuQueueInitial;
+    slots[id].queue = new array[long](CpuQueueInitial);
+    slots[id].head = 0L;
+    slots[id].tail = 0L;
+    slots[id].count = 0L;
+  }
+  if (need <= slots[id].queueCap) {
+    return 0L;
+  }
+  long nextCap = slots[id].queueCap;
+  while (nextCap < need) {
+    long grown = nextCap * 2L;
+    if (grown <= nextCap) {
+      return -11L;
+    }
+    nextCap = grown;
+  }
+  array[long] next = new array[long](nextCap);
+  long index = 0L;
+  while (index < slots[id].count) {
+    next[index] = slots[id].queue[index];
+    index = index + 1L;
+  }
+  slots[id].queue = next;
+  slots[id].queueCap = nextCap;
+  slots[id].head = 0L;
+  slots[id].tail = slots[id].count;
+  return 0L;
+}
+
+deRfun cpuQueueCapacity(long id): long {
+  if (id < 0L || id >= MachineCoreCount) {
+    return -22L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].queueCap < 1L) {
+    return 0L;
+  }
+  return slots[id].queueCap;
+}
+
+/* 线程 -> (core,堆下标) 反向索引，按 tid 按需倍增。每条记录两个 64 位字：
+   core+1（0 表示不在队列），堆下标+1。 */
+deRfun cpuLocFor(long need): array[long] {
+  static array[long] loc = new array[long](CpuTidInitial * 2L);
+  long cap = (long)length(loc) / 2L;
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return loc;
+      }
+      nextCap = grown;
+    }
+    array[long] next = new array[long](nextCap * 2L);
+    long index = 0L;
+    while (index < cap * 2L) {
+      next[index] = loc[index];
+      index = index + 1L;
+    }
+    loc = next;
+  }
+  return loc;
+}
+
+deRfun cpuLocSet(long tid, long core, long pos): void {
+  if (tid < 0L) {
+    return;
+  }
+  array[long] loc = cpuLocFor(tid + 1L);
+  loc[tid * 2L] = core + 1L;
+  loc[tid * 2L + 1L] = pos + 1L;
+}
+
+deRfun cpuLocCore(long tid): long {
+  if (tid < 0L) {
+    return -1L;
+  }
+  array[long] loc = cpuLocFor(0L);
+  if (tid >= (long)length(loc) / 2L) {
+    return -1L;
+  }
+  return loc[tid * 2L] - 1L;
+}
+
+deRfun cpuLocPos(long tid): long {
+  if (tid < 0L) {
+    return -1L;
+  }
+  array[long] loc = cpuLocFor(0L);
+  if (tid >= (long)length(loc) / 2L) {
+    return -1L;
+  }
+  return loc[tid * 2L + 1L] - 1L;
+}
+
+/* 每核运行队列是按 (vruntime, tid) 排序的二叉最小堆。
+   堆下标与线程反向索引一起维护，入队/摘除/挑选都是 O(log n)，成员查询 O(1)。 */
+deRfun cpuHeapLess(long leftTid, long rightTid): long {
+  long leftVtime = cpuVtimeOf(leftTid);
+  long rightVtime = cpuVtimeOf(rightTid);
+  if (leftVtime != rightVtime) {
+    return leftVtime < rightVtime ? 1L : 0L;
+  }
+  return leftTid < rightTid ? 1L : 0L;
+}
+
+deRfun cpuHeapSwap(long id, long left, long right): void {
+  array[CpuSlot] slots = cpuSlots();
+  long leftTid = slots[id].queue[left];
+  long rightTid = slots[id].queue[right];
+  slots[id].queue[left] = rightTid;
+  slots[id].queue[right] = leftTid;
+  cpuLocSet(leftTid, id, right);
+  cpuLocSet(rightTid, id, left);
+}
+
+deRfun cpuHeapSiftUp(long id, long at): void {
+  long cursor = at;
+  while (cursor > 0L) {
+    long parent = (cursor - 1L) / 2L;
+    array[CpuSlot] slots = cpuSlots();
+    if (cpuHeapLess(slots[id].queue[cursor], slots[id].queue[parent]) == 0L) {
+      return;
+    }
+    cpuHeapSwap(id, cursor, parent);
+    cursor = parent;
+  }
+}
+
+deRfun cpuHeapSiftDown(long id, long at): void {
+  long cursor = at;
+  while (1) {
+    array[CpuSlot] slots = cpuSlots();
+    long count = slots[id].count;
+    long left = cursor * 2L + 1L;
+    if (left >= count) {
+      return;
+    }
+    long best = left;
+    long right = left + 1L;
+    if (right < count && cpuHeapLess(slots[id].queue[right], slots[id].queue[left]) == 1L) {
+      best = right;
+    }
+    if (cpuHeapLess(slots[id].queue[best], slots[id].queue[cursor]) == 0L) {
+      return;
+    }
+    cpuHeapSwap(id, best, cursor);
+    cursor = best;
+  }
+}
+
 deRfun cpuEnqueue(long id, long tid): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount || tid < 0L) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
   if (slots[id].online == 0L) {
     return -19L;
   }
-  if (slots[id].count >= 8L) {
-    return -11L;
+  long existingCore = cpuLocCore(tid);
+  if (existingCore >= 0L) {
+    if (existingCore < MachineCoreCount && cpuRqContains(existingCore, tid) == 1L) {
+      return -17L;
+    }
+    cpuLocSet(tid, -1L, -1L);
   }
-  slots[id].queue[slots[id].tail] = tid;
-  slots[id].tail = (slots[id].tail + 1L) % 8L;
-  slots[id].count = slots[id].count + 1L;
+  if (slots[id].queueCap < 1L || slots[id].queue == null) {
+    if (cpuGrowQueue(id, 1L) != 0L) {
+      return -11L;
+    }
+    slots = cpuSlots();
+  }
+  if (slots[id].count >= slots[id].queueCap) {
+    if (cpuGrowQueue(id, slots[id].count + 1L) != 0L) {
+      return -11L;
+    }
+    slots = cpuSlots();
+  }
+  long at = slots[id].count;
+  slots[id].queue[at] = tid;
+  slots[id].count = at + 1L;
+  slots[id].tail = slots[id].count;
+  slots[id].rqWeight = slots[id].rqWeight + cpuWeightOf(tid);
+  cpuLocSet(tid, id, at);
+  cpuHeapSiftUp(id, at);
   return 0L;
 }
 
-deRfun cpuWeights(): array[long] {
-  static array[long] table = new array[long](64);
+/* 权重与本周期记账按线程号按需扩表，不再把 tid 对固定线程总数取模。 */
+deRfun cpuWeightTable(long need): array[long] {
+  static array[long] table = new array[long](CpuTidInitial);
+  long cap = (long)length(table);
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return table;
+      }
+      nextCap = grown;
+    }
+    array[long] next = new array[long](nextCap);
+    long index = 0L;
+    while (index < cap) {
+      next[index] = table[index];
+      index = index + 1L;
+    }
+    table = next;
+  }
   return table;
+}
+
+deRfun cpuVtimeTable(long need): array[long] {
+  static array[long] table = new array[long](CpuTidInitial);
+  long cap = (long)length(table);
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return table;
+      }
+      nextCap = grown;
+    }
+    array[long] next = new array[long](nextCap);
+    long index = 0L;
+    while (index < cap) {
+      next[index] = table[index];
+      index = index + 1L;
+    }
+    table = next;
+  }
+  return table;
+}
+
+deRfun cpuWeights(): array[long] {
+  return cpuWeightTable(0L);
 }
 
 deRfun cpuVtimes(): array[long] {
-  static array[long] table = new array[long](64);
-  return table;
+  return cpuVtimeTable(0L);
 }
 
 deRfun cpuSetWeight(long tid, long weight): long {
-  if (tid < 0L || tid >= 64L || weight < 1L || weight > 65535L) {
+  if (tid < 0L || weight < 1L || weight > 65535L) {
     return -22L;
   }
-  cpuWeights()[tid] = weight;
+  long oldWeight = cpuWeightOf(tid);
+  long core = cpuLocCore(tid);
+  if (core >= 0L && core < MachineCoreCount && cpuRqContains(core, tid) == 1L) {
+    array[CpuSlot] slots = cpuSlots();
+    slots[core].rqWeight = slots[core].rqWeight - oldWeight + weight;
+  }
+  cpuWeightTable(tid + 1L)[tid] = weight;
+  /* Lowering a thread's weight makes its already-consumed virtual time worth
+     more under the new weight; rescale the backlog so the next slices are
+     charged at the requested share instead of the old default share. */
+  if (weight < oldWeight) {
+    array[long] vtimes = cpuVtimeTable(tid + 1L);
+    long used = vtimes[tid];
+    if (used > 0L) {
+      long capV = 9223372036854775807L;
+      if (used > capV / oldWeight) {
+        vtimes[tid] = capV;
+      } else {
+        long scaled = used * oldWeight / weight;
+        if (scaled > used) {
+          vtimes[tid] = scaled;
+        }
+      }
+    }
+  }
   return 0L;
 }
 
 deRfun cpuWeightOf(long tid): long {
-  if (tid < 0L || tid >= 64L) {
+  if (tid < 0L) {
     return 1024L;
   }
-  long weight = cpuWeights()[tid];
+  array[long] table = cpuWeightTable(0L);
+  if (tid >= (long)length(table)) {
+    return 1024L;
+  }
+  long weight = table[tid];
   return weight > 0L ? weight : 1024L;
 }
 
 deRfun cpuVtimeOf(long tid): long {
-  if (tid < 0L || tid >= 64L) {
+  if (tid < 0L) {
     return 0L;
   }
-  return cpuVtimes()[tid];
+  array[long] table = cpuVtimeTable(0L);
+  if (tid >= (long)length(table)) {
+    return 0L;
+  }
+  return table[tid];
 }
 
-/* 从环形 rq 里删掉指定下标，后面的条目左移。 */
+/* Undo the vruntime advance charged when a candidate was picked but could not
+   actually be restored; the slice never ran, so it must not distort fairness. */
+deRfun cpuRefundVtime(long tid): void {
+  if (tid < 0L) {
+    return;
+  }
+  array[long] table = cpuVtimeTable(0L);
+  if (tid >= (long)length(table)) {
+    return;
+  }
+  long delta = 1048576L / cpuWeightOf(tid);
+  long value = table[tid];
+  if (value > delta) {
+    table[tid] = value - delta;
+  } else {
+    table[tid] = 0L;
+  }
+}
+
+/* O(1) 摘除：用反向索引定位后把堆尾搬到空位，再向上/向下修复堆。 */
 deRfun cpuRemoveAt(long id, long at): long {
   array[CpuSlot] slots = cpuSlots();
-  long cursor = at;
-  long remaining = slots[id].count - 1L;
-  while (remaining > 0L) {
-    long next = (cursor + 1L) % 8L;
-    slots[id].queue[cursor] = slots[id].queue[next];
-    cursor = next;
-    remaining = remaining - 1L;
+  if (id < 0L || id >= MachineCoreCount) {
+    return -22L;
   }
-  slots[id].tail = (slots[id].tail + 7L) % 8L;
-  slots[id].count = slots[id].count - 1L;
+  long count = slots[id].count;
+  if (count < 1L || at < 0L || at >= count) {
+    return -3L;
+  }
+  long removedTid = slots[id].queue[at];
+  long last = count - 1L;
+  if (at != last) {
+    cpuHeapSwap(id, at, last);
+  }
+  slots = cpuSlots();
+  slots[id].queue[last] = 0L;
+  slots[id].count = last;
+  slots[id].tail = last;
+  slots[id].rqWeight = slots[id].rqWeight - cpuWeightOf(removedTid);
+  cpuLocSet(removedTid, -1L, -1L);
+  if (at < last) {
+    if (at > 0L) {
+      array[CpuSlot] after = cpuSlots();
+      long parent = (at - 1L) / 2L;
+      if (cpuHeapLess(after[id].queue[at], after[id].queue[parent]) == 1L) {
+        cpuHeapSiftUp(id, at);
+        return 0L;
+      }
+    }
+    cpuHeapSiftDown(id, at);
+  }
   return 0L;
 }
 
 deRfun cpuRemove(long id, long tid): long {
-  array[CpuSlot] slots = cpuSlots();
-  long index = 0L;
-  while (index < slots[id].count) {
-    long at = (slots[id].head + index) % 8L;
-    if (slots[id].queue[at] == tid) {
-      return cpuRemoveAt(id, at);
-    }
-    index = index + 1L;
+  if (id < 0L || id >= MachineCoreCount) {
+    return -22L;
   }
-  return -3L;
+  if (tid < 0L) {
+    return -3L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  long locCap = (long)length(cpuLocFor(0L)) / 2L;
+  if (tid >= locCap) {
+    /* Unknown/oversized tid is a negative remove, not a reason to grow the
+       reverse-index table (which would allocate by attacker-controlled tid). */
+    return -3L;
+  }
+  if (slots[id].queueCap < 1L || slots[id].count < 1L) {
+    return -3L;
+  }
+  long core = cpuLocCore(tid);
+  long at = cpuLocPos(tid);
+  if (core != id || at < 0L || at >= slots[id].count || slots[id].queue[at] != tid) {
+    if (core == id || core < 0L) {
+      cpuLocSet(tid, -1L, -1L);
+    }
+    return -3L;
+  }
+  return cpuRemoveAt(id, at);
 }
 
-/* 最小 vruntime 优先；选中的任务推进 2^20 / weight。 */
+/* 堆顶即最小 (vruntime, tid)；取走后按 weight 推进 2^20 / weight。 */
 deRfun cpuPickWeighted(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
-  if (slots[id].count == 0L) {
+  if (slots[id].count == 0L || slots[id].queueCap < 1L) {
     return -11L;
   }
-  long bestAt = slots[id].head;
-  long bestTid = slots[id].queue[bestAt];
+  long bestTid = slots[id].queue[0];
   long bestVtime = cpuVtimeOf(bestTid);
-  long index = 1L;
-  while (index < slots[id].count) {
-    long at = (slots[id].head + index) % 8L;
-    long tid = slots[id].queue[at];
-    long vtime = cpuVtimeOf(tid);
-    if (vtime < bestVtime) {
-      bestAt = at;
-      bestTid = tid;
-      bestVtime = vtime;
-    }
-    index = index + 1L;
+  if (cpuRemoveAt(id, 0L) != 0L) {
+    return -3L;
   }
-  cpuRemoveAt(id, bestAt);
-  cpuVtimes()[bestTid] = bestVtime + 1048576L / cpuWeightOf(bestTid);
+  if (bestTid >= 0L) {
+    cpuVtimeTable(bestTid + 1L)[bestTid] = bestVtime + 1048576L / cpuWeightOf(bestTid);
+  }
   return bestTid;
 }
 
@@ -737,8 +1068,35 @@ deRfun cpuDequeue(long id): long {
   return cpuPickWeighted(id);
 }
 
+/* Thread exit cleanup: drop any rq membership and reset weight/vruntime so a
+   recycled tid starts with default scheduling state. */
+deRfun cpuForgetThread(long tid): long {
+  if (tid < 0L) {
+    return -22L;
+  }
+  long core = cpuLocCore(tid);
+  if (core >= 0L && core < MachineCoreCount && cpuRqContains(core, tid) == 1L) {
+    long status = cpuRemove(core, tid);
+    if (status != 0L) {
+      return status;
+    }
+  }
+  if (tid < (long)length(cpuLocFor(0L)) / 2L) {
+    cpuLocSet(tid, -1L, -1L);
+  }
+  array[long] weights = cpuWeightTable(0L);
+  if (tid < (long)length(weights)) {
+    weights[tid] = 0L;
+  }
+  array[long] vtimes = cpuVtimeTable(0L);
+  if (tid < (long)length(vtimes)) {
+    vtimes[tid] = 0L;
+  }
+  return 0L;
+}
+
 deRfun cpuMigrate(long from, long to, long tid): long {
-  if (from < 0L || from >= 8L || to < 0L || to >= 8L || from == to) {
+  if (from < 0L || from >= MachineCoreCount || to < 0L || to >= MachineCoreCount || from == to) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -749,34 +1107,56 @@ deRfun cpuMigrate(long from, long to, long tid): long {
   if (status != 0L) {
     return status;
   }
-  return cpuEnqueue(to, tid);
+  long queued = cpuEnqueue(to, tid);
+  if (queued != 0L) {
+    /* 目标入队失败时把线程放回原核，保持成员/权重不变。 */
+    long restore = cpuEnqueue(from, tid);
+    if (restore != 0L) {
+      return restore;
+    }
+    return queued;
+  }
+  return 0L;
 }
 
 deRfun cpuRqWeight(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
-  array[CpuSlot] slots = cpuSlots();
-  long total = 0L;
-  long index = 0L;
-  while (index < slots[id].count) {
-    long at = (slots[id].head + index) % 8L;
-    total = total + cpuWeightOf(slots[id].queue[at]);
-    index = index + 1L;
-  }
-  return total;
+  return cpuSlots()[id].rqWeight;
 }
 
 deRfun cpuRqCount(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
   return slots[id].count;
 }
 
+deRfun cpuRqContains(long id, long tid): long {
+  if (id < 0L || id >= MachineCoreCount) {
+    return -22L;
+  }
+  if (tid < 0L) {
+    return 0L;
+  }
+  array[CpuSlot] slots = cpuSlots();
+  if (slots[id].queueCap < 1L || slots[id].count < 1L) {
+    return 0L;
+  }
+  if (cpuLocCore(tid) != id) {
+    return 0L;
+  }
+  long at = cpuLocPos(tid);
+  if (at < 0L || at >= slots[id].count) {
+    return 0L;
+  }
+  return slots[id].queue[at] == tid ? 1L : 0L;
+}
+
 deRfun cpuSetCurrent(long id, long tid): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -788,7 +1168,7 @@ deRfun cpuSetCurrent(long id, long tid): long {
 }
 
 deRfun cpuResched(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -809,7 +1189,7 @@ deRfun cpuReschedRemote(long target, long source): long {
 }
 
 deRfun cpuClearResched(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -819,14 +1199,14 @@ deRfun cpuClearResched(long id): long {
 
 /* 观测口：不消费 IPI/resched，只读 pending 位。 */
 deRfun cpuReschedPending(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   return cpuSlots()[id].reschedPending;
 }
 
 deRfun cpuIpiPending(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return -22L;
   }
   return cpuSlots()[id].ipiPending;
@@ -837,7 +1217,7 @@ deRfun cpuCurrent(): long {
 }
 
 deRfun cpuOnline(long id): long {
-  if (id < 0L || id >= 8L) {
+  if (id < 0L || id >= MachineCoreCount) {
     return 0L;
   }
   array[CpuSlot] slots = cpuSlots();
@@ -845,5 +1225,5 @@ deRfun cpuOnline(long id): long {
 }
 
 deRfun cpuCount(): long {
-  return 8L;
+  return MachineCoreCount;
 }

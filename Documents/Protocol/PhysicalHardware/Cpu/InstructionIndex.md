@@ -48,6 +48,7 @@
 - [store · 19](./InstructionRegistry.md#n19)
 - [sub · 4](./InstructionRegistry.md#n4)
 - [submit · 36](./InstructionRegistry.md#n36)
+- [sum16 · 53](./InstructionRegistry.md#n53)
 - [svc · 27](./InstructionRegistry.md#n27)
 - [transcode · 35](./InstructionRegistry.md#n35)
 - [trapret · 39](./InstructionRegistry.md#n39)

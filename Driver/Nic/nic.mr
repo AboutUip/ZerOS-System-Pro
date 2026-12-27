@@ -7,6 +7,18 @@ deRfun probe(): long;
 deRfun send(long address, long length): long;
 /* 接收一帧原始以太网报文。成功返回帧长，失败返回负数状态；-1 是空。 */
 deRfun recv(long address, long capacity): long;
+/* 事件等待取帧。waitMs=0 非阻塞，waitMs>0 等到帧到达立即返回，超时空返回 -1。 */
+deRfun recvWait(long address, long capacity, long waitMs): long;
+/* 指定发送/接收队列（1 起）。队列号与偏移布局由 niccore 校验。 */
+deRfun sendQueue(long queue, long address, long length): long;
+deRfun recvQueueWait(long queue, long address, long capacity, long waitMs): long;
+deRfun recvQueue(long queue, long address, long capacity): long;
+/* 批量发送/接收：address 处是 ZNC2 批编码 (u64 size, frame[size]) 重复。
+   成功返回帧数/批字节数，失败返回负数状态；不把外链 MTU 当作本 API 上限。 */
+deRfun sendBatch(long queue, long address, long length): long;
+deRfun recvBatch(long queue, long address, long capacity, long waitMs): long;
+/* 读取可用收发队列数。成功返回 0 并写入两个输出。 */
+deRfun queues(long* rxQueues, long* txQueues): long;
 /* 自检。0 是服务可达且能力字合法。 */
 deRfun selfCheck(): long;
 /* 读取能力。frameMax 是帧上界，queueDepth 是参考队列深度，wireKind 是线的种类。 */

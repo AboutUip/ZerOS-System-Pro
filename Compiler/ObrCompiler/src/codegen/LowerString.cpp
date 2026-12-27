@@ -96,7 +96,7 @@ void Generator::emitStringFresh(int countSlot) {
   emit("place r5, 0");
   emit("eq r0, r4, r5");
   emit("jz r0, " + ready);
-  emit("place r4, " + std::to_string(kHeap));
+  emitAddressValue(4, kHeap);
   emit(ready + ":");
   copy(0, 4);
   copy(1, 6);

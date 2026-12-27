@@ -1,5 +1,8 @@
 import nicdesc;
 
+/* 设备侧多队列描述符环。队列与描述符按需创建，不预分配固定 8 槽或
+   64 KiB 上限；默认深度/帧上界可由 nicRingSetDepth/nicRingSetMax 标定。
+   描述符只记录所有权和完成状态，原始字节由 niccore / 扩展口承担。 */
 class NicDesc {
   long cookie;
   long length;
@@ -7,214 +10,396 @@ class NicDesc {
   long completed;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
-deRfun nicTxSlots(): array[NicDesc] {
-  static array[NicDesc] table = new array[NicDesc](8);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < 8L) {
-      table[index] = new NicDesc();
-      index = index + 1L;
-    }
-    ready = 1L;
+class NicQueue {
+  long id;
+  long txDepth;
+  long rxDepth;
+  long txCount;
+  long rxCount;
+  long txPending;
+  long rxPending;
+  list[NicDesc] tx;
+  list[NicDesc] rx;
+}
+
+class NicRingState {
+  list[NicQueue] queues;
+  long frameBytes;
+  long txDepth;
+  long rxDepth;
+  long errors;
+  long txTotal;
+  long rxTotal;
+  long txPending;
+  long rxPending;
+}
+
+deRfun nicQueueNew(long id): NicQueue {
+  NicQueue queue = new NicQueue();
+  queue.id = id;
+  queue.tx = new list[NicDesc]();
+  queue.rx = new list[NicDesc]();
+  return queue;
+}
+
+deRfun nicState(): NicRingState {
+  static NicRingState state = new NicRingState();
+  if (state.queues == null) {
+    state.queues = new list[NicQueue]();
+    state.frameBytes = 1048576L;
+    state.txDepth = 256L;
+    state.rxDepth = 256L;
+    state.errors = 0L;
+    state.txTotal = 0L;
+    state.rxTotal = 0L;
+    state.txPending = 0L;
+    state.rxPending = 0L;
   }
-  return table;
+  return state;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
-deRfun nicRxSlots(): array[NicDesc] {
-  static array[NicDesc] table = new array[NicDesc](8);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
-    long index = 0L;
-    while (index < 8L) {
-      table[index] = new NicDesc();
-      index = index + 1L;
-    }
-    ready = 1L;
-  }
-  return table;
-}
-
-deRfun nicStats(): array[long] {
-  static array[long] stats = new array[long](8);
-  return stats;
-}
-
-deRfun nicInit(): long {
-  array[NicDesc] tx = nicTxSlots();
-  array[NicDesc] rx = nicRxSlots();
+deRfun nicQueueLookup(long id): NicQueue {
+  NicRingState state = nicState();
   long index = 0L;
-  while (index < 8L) {
-    tx[index].cookie = 0L;
-    tx[index].length = 0L;
-    tx[index].state = 0L;
-    tx[index].completed = 0L;
-    rx[index].cookie = 0L;
-    rx[index].length = 0L;
-    rx[index].state = 0L;
-    rx[index].completed = 0L;
+  while (index < (long)length(state.queues)) {
+    NicQueue queue = state.queues[index];
+    if (queue.id == id) {
+      return queue;
+    }
     index = index + 1L;
   }
-  array[long] stats = nicStats();
-  index = 0L;
-  while (index < 8L) {
-    stats[index] = 0L;
-    index = index + 1L;
-  }
-  if (nicTx(1L, 64L) != 0L || nicTxCount() != 1L || nicTxPending() != 1L) {
-    return -1L;
-  }
-  if (nicTx(1L, 64L) != -17L) {
-    return -2L;
-  }
-  if (nicCompleteTx(1L, 64L) != 0L || nicTxPending() != 0L) {
-    return -3L;
-  }
-  if (nicTx(1L, 64L) != 0L || nicTxCount() != 2L) {
-    return -4L;
-  }
-  if (nicRx(2L, 128L) != 0L || nicRxCount() != 1L || nicRxPending() != 1L) {
-    return -5L;
-  }
-  if (nicCompleteRx(2L, 128L) != 0L || nicRxPending() != 0L) {
-    return -6L;
-  }
-  if (nicTx(0L, 64L) != -22L || nicCompleteTx(99L, 1L) != -3L) {
-    return -7L;
-  }
-  /* 两个 TX cookie 的 descriptor 互不覆盖。 */
-  if (nicTx(3L, 32L) != 0L || nicTx(4L, 48L) != 0L) {
-    return -8L;
-  }
-  if (tx[1L].cookie != 3L || tx[2L].cookie != 4L
-      || tx[1L].state != 1L || tx[2L].state != 1L) {
-    return -9L;
-  }
-  if (nicCompleteTx(3L, 32L) != 0L
-      || tx[1L].state != 2L || tx[1L].completed != 32L
-      || tx[2L].state != 1L || tx[2L].completed != 0L) {
-    return -10L;
-  }
-  nicCompleteTx(4L, 48L);
-  return 0L;
+  return null;
 }
 
-deRfun nicTx(long cookie, long length): long {
-  if (cookie < 1L || length < 1L || length > 65536L) {
-    nicStats()[7L] = nicStats()[7L] + 1L;
+deRfun nicQueueGet(long id): NicQueue {
+  NicRingState state = nicState();
+  NicQueue found = nicQueueLookup(id);
+  if (found != null) {
+    return found;
+  }
+  NicQueue queue = nicQueueNew(id);
+  queue.txDepth = state.txDepth;
+  queue.rxDepth = state.rxDepth;
+  state.queues.push(queue);
+  return queue;
+}
+
+deRfun nicDescFind(list[NicDesc] table, long cookie): NicDesc {
+  long index = 0L;
+  while (index < (long)length(table)) {
+    NicDesc entry = table[index];
+    if (entry.state == 1L && entry.cookie == cookie) {
+      return entry;
+    }
+    index = index + 1L;
+  }
+  return null;
+}
+
+deRfun nicDescSlot(list[NicDesc] table): NicDesc {
+  long index = 0L;
+  while (index < (long)length(table)) {
+    NicDesc entry = table[index];
+    if (entry.state != 1L) {
+      return entry;
+    }
+    index = index + 1L;
+  }
+  NicDesc fresh = new NicDesc();
+  table.push(fresh);
+  return fresh;
+}
+
+deRfun nicRingReset(long depth): long {
+  if (depth < 1L || depth > 65536L) {
     return -22L;
   }
-  array[NicDesc] table = nicTxSlots();
-  long freeIndex = -1L;
-  long index = 0L;
-  while (index < 8L) {
-    if (table[index].state == 1L && table[index].cookie == cookie) {
-      nicStats()[7L] = nicStats()[7L] + 1L;
-      return -17L;
-    }
-    if (table[index].state != 1L && freeIndex < 0L) {
-      freeIndex = index;
-    }
-    index = index + 1L;
+  NicRingState state = nicState();
+  state.queues = new list[NicQueue]();
+  state.frameBytes = 1048576L;
+  state.txDepth = depth;
+  state.rxDepth = depth;
+  state.errors = 0L;
+  state.txTotal = 0L;
+  state.rxTotal = 0L;
+  state.txPending = 0L;
+  state.rxPending = 0L;
+  return 0L;
+}
+
+deRfun nicRingSetDepth(long queueId, long direction, long depth): long {
+  if (queueId < 1L || queueId > 65535L || (direction != 0L && direction != 1L)
+      || depth < 1L || depth > 65536L) {
+    return -22L;
   }
-  if (freeIndex < 0L) {
-    nicStats()[7L] = nicStats()[7L] + 1L;
+  NicQueue queue = nicQueueGet(queueId);
+  if (direction == 0L) {
+    queue.txDepth = depth;
+  } else {
+    queue.rxDepth = depth;
+  }
+  return 0L;
+}
+
+deRfun nicRingSetMax(long frameBytes): long {
+  if (frameBytes < 1L || frameBytes > 268435456L) {
+    return -22L;
+  }
+  nicState().frameBytes = frameBytes;
+  return 0L;
+}
+
+deRfun nicRingMax(): long {
+  return nicState().frameBytes;
+}
+
+deRfun nicRingQueueCount(): long {
+  return (long)length(nicState().queues);
+}
+
+deRfun nicTxQueue(long queueId, long cookie, long length): long {
+  NicRingState state = nicState();
+  if (queueId < 1L || queueId > 65535L || cookie < 1L || length < 1L
+      || length > state.frameBytes) {
+    state.errors = state.errors + 1L;
+    return -22L;
+  }
+  NicQueue queue = nicQueueGet(queueId);
+  if (nicDescFind(queue.tx, cookie) != null) {
+    state.errors = state.errors + 1L;
+    return -17L;
+  }
+  if (queue.txPending >= queue.txDepth) {
+    state.errors = state.errors + 1L;
     return -28L;
   }
-  table[freeIndex].cookie = cookie;
-  table[freeIndex].length = length;
-  table[freeIndex].state = 1L;
-  table[freeIndex].completed = 0L;
-  nicStats()[0L] = nicStats()[0L] + 1L;
-  nicStats()[2L] = nicStats()[2L] + 1L;
+  NicDesc entry = nicDescSlot(queue.tx);
+  entry.cookie = cookie;
+  entry.length = length;
+  entry.state = 1L;
+  entry.completed = 0L;
+  queue.txCount = queue.txCount + 1L;
+  queue.txPending = queue.txPending + 1L;
+  state.txTotal = state.txTotal + 1L;
+  state.txPending = state.txPending + 1L;
   return 0L;
+}
+
+deRfun nicRxQueue(long queueId, long cookie, long length): long {
+  NicRingState state = nicState();
+  if (queueId < 1L || queueId > 65535L || cookie < 1L || length < 1L
+      || length > state.frameBytes) {
+    state.errors = state.errors + 1L;
+    return -22L;
+  }
+  NicQueue queue = nicQueueGet(queueId);
+  if (nicDescFind(queue.rx, cookie) != null) {
+    state.errors = state.errors + 1L;
+    return -17L;
+  }
+  if (queue.rxPending >= queue.rxDepth) {
+    state.errors = state.errors + 1L;
+    return -28L;
+  }
+  NicDesc entry = nicDescSlot(queue.rx);
+  entry.cookie = cookie;
+  entry.length = length;
+  entry.state = 1L;
+  entry.completed = 0L;
+  queue.rxCount = queue.rxCount + 1L;
+  queue.rxPending = queue.rxPending + 1L;
+  state.rxTotal = state.rxTotal + 1L;
+  state.rxPending = state.rxPending + 1L;
+  return 0L;
+}
+
+deRfun nicCompleteTxQueue(long queueId, long cookie, long bytes): long {
+  if (queueId < 1L || queueId > 65535L) {
+    return -22L;
+  }
+  NicQueue queue = nicQueueLookup(queueId);
+  if (queue == null) {
+    return -3L;
+  }
+  NicDesc entry = nicDescFind(queue.tx, cookie);
+  if (entry == null) {
+    return -3L;
+  }
+  if (bytes < 0L || bytes > entry.length) {
+    return -22L;
+  }
+  NicRingState state = nicState();
+  entry.state = 2L;
+  entry.completed = bytes;
+  queue.txPending = queue.txPending - 1L;
+  state.txPending = state.txPending - 1L;
+  return 0L;
+}
+
+deRfun nicCompleteRxQueue(long queueId, long cookie, long bytes): long {
+  if (queueId < 1L || queueId > 65535L) {
+    return -22L;
+  }
+  NicQueue queue = nicQueueLookup(queueId);
+  if (queue == null) {
+    return -3L;
+  }
+  NicDesc entry = nicDescFind(queue.rx, cookie);
+  if (entry == null) {
+    return -3L;
+  }
+  if (bytes < 0L || bytes > entry.length) {
+    return -22L;
+  }
+  NicRingState state = nicState();
+  entry.state = 2L;
+  entry.completed = bytes;
+  queue.rxPending = queue.rxPending - 1L;
+  state.rxPending = state.rxPending - 1L;
+  return 0L;
+}
+
+/* 兼容原有队列 1 包装；新代码用显式队列版本。 */
+deRfun nicTx(long cookie, long length): long {
+  return nicTxQueue(1L, cookie, length);
 }
 
 deRfun nicRx(long cookie, long length): long {
-  if (cookie < 1L || length < 1L || length > 65536L) {
-    nicStats()[7L] = nicStats()[7L] + 1L;
-    return -22L;
-  }
-  array[NicDesc] table = nicRxSlots();
-  long freeIndex = -1L;
-  long index = 0L;
-  while (index < 8L) {
-    if (table[index].state == 1L && table[index].cookie == cookie) {
-      nicStats()[7L] = nicStats()[7L] + 1L;
-      return -17L;
-    }
-    if (table[index].state != 1L && freeIndex < 0L) {
-      freeIndex = index;
-    }
-    index = index + 1L;
-  }
-  if (freeIndex < 0L) {
-    nicStats()[7L] = nicStats()[7L] + 1L;
-    return -28L;
-  }
-  table[freeIndex].cookie = cookie;
-  table[freeIndex].length = length;
-  table[freeIndex].state = 1L;
-  table[freeIndex].completed = 0L;
-  nicStats()[1L] = nicStats()[1L] + 1L;
-  nicStats()[3L] = nicStats()[3L] + 1L;
-  return 0L;
+  return nicRxQueue(1L, cookie, length);
 }
 
 deRfun nicCompleteTx(long cookie, long bytes): long {
-  array[NicDesc] table = nicTxSlots();
-  long index = 0L;
-  while (index < 8L) {
-    if (table[index].state == 1L && table[index].cookie == cookie) {
-      if (bytes < 0L || bytes > table[index].length) {
-        return -22L;
-      }
-      table[index].state = 2L;
-      table[index].completed = bytes;
-      nicStats()[2L] = nicStats()[2L] - 1L;
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return -3L;
+  return nicCompleteTxQueue(1L, cookie, bytes);
 }
 
 deRfun nicCompleteRx(long cookie, long bytes): long {
-  array[NicDesc] table = nicRxSlots();
-  long index = 0L;
-  while (index < 8L) {
-    if (table[index].state == 1L && table[index].cookie == cookie) {
-      if (bytes < 0L || bytes > table[index].length) {
-        return -22L;
-      }
-      table[index].state = 2L;
-      table[index].completed = bytes;
-      nicStats()[3L] = nicStats()[3L] - 1L;
-      return 0L;
-    }
-    index = index + 1L;
+  return nicCompleteRxQueue(1L, cookie, bytes);
+}
+
+deRfun nicTxCountQueue(long queueId): long {
+  NicQueue queue = nicQueueLookup(queueId);
+  if (queue == null) {
+    return 0L;
   }
-  return -3L;
+  return queue.txCount;
+}
+
+deRfun nicRxCountQueue(long queueId): long {
+  NicQueue queue = nicQueueLookup(queueId);
+  if (queue == null) {
+    return 0L;
+  }
+  return queue.rxCount;
+}
+
+deRfun nicTxPendingQueue(long queueId): long {
+  NicQueue queue = nicQueueLookup(queueId);
+  if (queue == null) {
+    return 0L;
+  }
+  return queue.txPending;
+}
+
+deRfun nicRxPendingQueue(long queueId): long {
+  NicQueue queue = nicQueueLookup(queueId);
+  if (queue == null) {
+    return 0L;
+  }
+  return queue.rxPending;
 }
 
 deRfun nicTxCount(): long {
-  return nicStats()[0L];
+  return nicState().txTotal;
 }
 
 deRfun nicRxCount(): long {
-  return nicStats()[1L];
+  return nicState().rxTotal;
 }
 
 deRfun nicTxPending(): long {
-  return nicStats()[2L];
+  return nicState().txPending;
 }
 
 deRfun nicRxPending(): long {
-  return nicStats()[3L];
+  return nicState().rxPending;
 }
 
 deRfun nicErrors(): long {
-  return nicStats()[7L];
+  return nicState().errors;
+}
+
+deRfun nicInit(): long {
+  if (nicRingReset(256L) != 0L) {
+    return -1L;
+  }
+  if (nicTx(1L, 64L) != 0L || nicTxCount() != 1L || nicTxPending() != 1L) {
+    return -2L;
+  }
+  if (nicTx(1L, 64L) != -17L) {
+    return -3L;
+  }
+  if (nicCompleteTx(1L, 64L) != 0L || nicTxPending() != 0L) {
+    return -4L;
+  }
+  if (nicTx(1L, 64L) != 0L || nicTxCount() != 2L) {
+    return -5L;
+  }
+  if (nicRx(2L, 128L) != 0L || nicRxCount() != 1L || nicRxPending() != 1L) {
+    return -6L;
+  }
+  if (nicCompleteRx(2L, 128L) != 0L || nicRxPending() != 0L) {
+    return -7L;
+  }
+  if (nicTx(0L, 64L) != -22L || nicCompleteTx(99L, 1L) != -3L) {
+    return -8L;
+  }
+  /* 多队列彼此独立：不同队列可复用同一 cookie，计数与积压分开。 */
+  if (nicTxQueue(2L, 1L, 1500L) != 0L || nicTxQueue(2L, 1L, 1500L) != -17L
+      || nicTxQueue(1L, 3L, 32L) != 0L) {
+    return -9L;
+  }
+  if (nicTxPendingQueue(2L) != 1L || nicTxPendingQueue(1L) != 2L
+      || nicTxPending() != 3L || nicTxCountQueue(2L) != 1L) {
+    return -10L;
+  }
+  if (nicCompleteTxQueue(2L, 1L, 1500L) != 0L || nicTxPendingQueue(2L) != 0L) {
+    return -11L;
+  }
+  /* 队列深度可标定，队满无进展且不改计数；完成后槽位可复用。 */
+  if (nicRingSetDepth(3L, 0L, 2L) != 0L) {
+    return -12L;
+  }
+  if (nicTxQueue(3L, 11L, 4096L) != 0L || nicTxQueue(3L, 12L, 4096L) != 0L
+      || nicTxQueue(3L, 13L, 4096L) != -28L) {
+    return -13L;
+  }
+  if (nicTxPendingQueue(3L) != 2L || nicTxCountQueue(3L) != 2L) {
+    return -14L;
+  }
+  if (nicCompleteTxQueue(3L, 11L, 4096L) != 0L || nicTxQueue(3L, 13L, 4096L) != 0L
+      || nicTxPendingQueue(3L) != 2L) {
+    return -15L;
+  }
+  /* 帧上限不写死 64 KiB/1 MiB：标定到 2 MiB 后可接受 2 MiB 描述符。 */
+  if (nicRingSetMax(2097152L) != 0L || nicRingMax() != 2097152L
+      || nicTxQueue(4L, 1L, 2097152L) != 0L
+      || nicTxQueue(4L, 2L, 2097153L) != -22L) {
+    return -16L;
+  }
+  if (nicRxQueue(4L, 7L, 1048576L) != 0L || nicRxPendingQueue(4L) != 1L
+      || nicCompleteRxQueue(4L, 7L, 1048576L) != 0L
+      || nicRxPendingQueue(4L) != 0L) {
+    return -17L;
+  }
+  if (nicRingQueueCount() < 4L) {
+    return -18L;
+  }
+  nicCompleteTxQueue(3L, 12L, 4096L);
+  nicCompleteTxQueue(3L, 13L, 4096L);
+  nicCompleteTxQueue(4L, 1L, 2097152L);
+  /* 自检结束恢复默认 1 MiB 标定值。 */
+  if (nicRingSetMax(1048576L) != 0L || nicRingMax() != 1048576L) {
+    return -19L;
+  }
+  return 0L;
 }

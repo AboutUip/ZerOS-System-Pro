@@ -1,22 +1,135 @@
-/* ZNC1 的独立虚拟交换机。
+/* ZNC2 的独立虚拟交换机。
    每个连接是一个虚拟端口；只按以太网地址交换原始帧，不解释 ARP/IP/TCP。
    这里不打开任何宿主 socket；WebSocket/pipe 只是本地承载。
    每个端口有一个段名。转发只发生在同一段里。裸配置 `virtual` 留在进程启动段，
    不把端口悄悄挪到另一段，也不回退到 loopback 或 UDP。 */
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 pub const QUEUE_DEPTH: usize = 256;
 pub const MAC_TTL: Duration = Duration::from_secs(60);
 pub const DEFAULT_SEGMENT: &str = "default";
 
+#[derive(Clone)]
+pub struct FrameStorage {
+  kind: FrameKind,
+}
+
+#[derive(Clone)]
+enum FrameKind {
+  Owned(Vec<u8>),
+  Shared(Arc<Vec<u8>>, usize, usize),
+}
+
+impl FrameStorage {
+  pub fn as_slice(&self) -> &[u8] {
+    match &self.kind {
+      FrameKind::Owned(bytes) => bytes.as_slice(),
+      FrameKind::Shared(batch, offset, length) => &batch[*offset..*offset + *length],
+    }
+  }
+
+  pub fn len(&self) -> usize {
+    match &self.kind {
+      FrameKind::Owned(bytes) => bytes.len(),
+      FrameKind::Shared(_, _, length) => *length,
+    }
+  }
+
+  fn owned(bytes: Vec<u8>) -> Self {
+    Self {
+      kind: FrameKind::Owned(bytes),
+    }
+  }
+
+  fn shared(batch: Arc<Vec<u8>>, offset: usize, length: usize) -> Self {
+    Self {
+      kind: FrameKind::Shared(batch, offset, length),
+    }
+  }
+
+  fn into_vec(self) -> Vec<u8> {
+    match self.kind {
+      FrameKind::Owned(bytes) => bytes,
+      FrameKind::Shared(batch, offset, length) => batch[offset..offset + length].to_vec(),
+    }
+  }
+}
+
+impl std::fmt::Debug for FrameStorage {
+  fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    write!(formatter, "FrameStorage({} bytes)", self.len())
+  }
+}
+
+#[derive(Clone, Debug)]
+struct QueuedFrame {
+  deliver_at: Instant,
+  frame: FrameStorage,
+}
+
+/* Optional deterministic link impairment for the virtual switch:
+   one-way propagation delay, strict per-sender serialization at a fixed
+   link rate, and deterministic frame loss (ppm). Default None preserves the
+   historical immediate-forwarding behavior of every existing test. */
+#[derive(Clone, Copy, Debug, Default)]
+pub struct LinkShape {
+  pub one_way: Duration,
+  pub rate_mbit: Option<f64>,
+  pub loss_ppm: u32,
+}
+
+impl LinkShape {
+  pub fn serialization(&self, bytes: usize) -> Duration {
+    let Some(mbit) = self.rate_mbit else {
+      return Duration::ZERO;
+    };
+    if !mbit.is_finite() || mbit <= 0.0 || bytes == 0 {
+      return Duration::ZERO;
+    }
+    let seconds = (bytes as f64 * 8.0) / (mbit * 1_000_000.0);
+    Duration::from_secs_f64(seconds)
+  }
+}
+
 #[derive(Clone, Debug)]
 struct PortState {
-  queue: VecDeque<Vec<u8>>,
+  /* 每个接收队列独立有界；未创建/未使用的队列不预分配。 */
+  queues: HashMap<u64, VecDeque<QueuedFrame>>,
+  rx_queues: u64,
+  hash_rx: bool,
   loopback: bool,
   segment: String,
   dropped: u64,
+  dropped_by_queue: HashMap<u64, u64>,
+  signal: Arc<(Mutex<u64>, Condvar)>,
+  /* Per-sender transmit serialization clock for full-duplex shaped links. */
+  tx_free: Instant,
+}
+
+impl PortState {
+  fn new(segment: String) -> Self {
+    Self {
+      queues: HashMap::new(),
+      rx_queues: 1,
+      hash_rx: false,
+      loopback: false,
+      segment,
+      dropped: 0,
+      dropped_by_queue: HashMap::new(),
+      signal: Arc::new((Mutex::new(0), Condvar::new())),
+      tx_free: Instant::now(),
+    }
+  }
+
+  fn notify(&self) {
+    let (lock, wake) = &*self.signal;
+    let mut version = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    *version = version.wrapping_add(1);
+    wake.notify_all();
+  }
 }
 
 pub struct VirtualSwitch {
@@ -26,6 +139,8 @@ pub struct VirtualSwitch {
   next_id: usize,
   dropped: u64,
   startup_segment: String,
+  shape: Option<LinkShape>,
+  rng_state: u64,
 }
 
 /* 段名是交换机的配置名，不是协议字段。只接受短 ASCII，拒绝空名和路径字符。 */
@@ -66,7 +181,52 @@ impl VirtualSwitch {
       next_id: 1,
       dropped: 0,
       startup_segment: startup.into(),
+      shape: None,
+      rng_state: 0x9e37_79b9_7f4a_7c15,
     }
+  }
+
+  pub fn set_link_shape(&mut self, shape: LinkShape) {
+    self.shape = Some(shape);
+  }
+
+  pub fn link_shape(&self) -> Option<LinkShape> {
+    self.shape
+  }
+
+  fn drop_by_shape(&mut self) -> bool {
+    let Some(shape) = self.shape else {
+      return false;
+    };
+    if shape.loss_ppm == 0 {
+      return false;
+    }
+    let mut state = self.rng_state;
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    self.rng_state = state;
+    let draw = (state % 1_000_000) as u32;
+    if draw < shape.loss_ppm.min(1_000_000) {
+      self.dropped = self.dropped.saturating_add(1);
+      return true;
+    }
+    false
+  }
+
+  fn schedule_shape(&mut self, from: usize, bytes: usize) -> Instant {
+    let Some(shape) = self.shape else {
+      return Instant::now();
+    };
+    let now = Instant::now();
+    let serial = shape.serialization(bytes);
+    let Some(port) = self.ports.get_mut(&from) else {
+      return now;
+    };
+    let start = if port.tx_free > now { port.tx_free } else { now };
+    let end = start + serial;
+    port.tx_free = end;
+    end + shape.one_way
   }
 
   pub fn startup_segment(&self) -> &str {
@@ -77,21 +237,59 @@ impl VirtualSwitch {
     let id = self.next_id;
     self.next_id += 1;
     let segment = self.startup_segment.clone();
-    self.ports.insert(
-      id,
-      PortState {
-        queue: VecDeque::new(),
-        loopback: false,
-        segment,
-        dropped: 0,
-      },
-    );
+    self.ports.insert(id, PortState::new(segment));
     id
   }
 
   pub fn unregister(&mut self, id: usize) {
+    if let Some(port) = self.ports.get(&id) {
+      port.notify();
+    }
     self.ports.remove(&id);
     self.forget_port(id);
+  }
+
+  /* Wake token for blocking RX: callers capture the version under the switch
+   * mutex before dropping it, then wait on the port's Condvar until the version
+   * changes or the deadline expires. */
+  pub fn wait_token(&self, id: usize) -> Option<(u64, Arc<(Mutex<u64>, Condvar)>)> {
+    let port = self.ports.get(&id)?;
+    let version = {
+      let (lock, _) = &*port.signal;
+      *lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    };
+    Some((version, Arc::clone(&port.signal)))
+  }
+
+  pub fn has_port(&self, id: usize) -> bool {
+    self.ports.contains_key(&id)
+  }
+
+  /* ZNC2 端点配置的接收队列数。只在数量真正变化时清空，重复宣告保持队列。 */
+  pub fn set_rx_queues(&mut self, id: usize, count: u64) {
+    if count == 0 {
+      return;
+    }
+    if let Some(port) = self.ports.get_mut(&id) {
+      if port.rx_queues != count {
+        port.rx_queues = count;
+        port.hash_rx = false;
+        port.notify();
+      }
+    }
+  }
+
+  /* Legacy OP_RX keeps all frames on queue 1 until the endpoint actually uses
+   * explicit RX queues; then deterministic flow steering distributes queues. */
+  pub fn enable_rx_hash(&mut self, id: usize) {
+    if let Some(port) = self.ports.get_mut(&id) {
+      port.hash_rx = true;
+    }
+  }
+
+  #[allow(dead_code)]
+  pub fn rx_queues(&self, id: usize) -> u64 {
+    self.ports.get(&id).map_or(0, |port| port.rx_queues)
   }
 
   pub fn set_loopback(&mut self, id: usize, enabled: bool) {
@@ -138,16 +336,35 @@ impl VirtualSwitch {
   }
 
   pub fn offer(&mut self, from: usize, frame: &[u8]) {
+    self.offer_storage(from, FrameStorage::owned(frame.to_vec()));
+  }
+
+  pub fn offer_shared(
+    &mut self,
+    from: usize,
+    batch: Arc<Vec<u8>>,
+    offset: usize,
+    length: usize,
+  ) {
+    self.offer_storage(from, FrameStorage::shared(batch, offset, length));
+  }
+
+  fn offer_storage(&mut self, from: usize, storage: FrameStorage) {
     self.age();
     let Some(source_port) = self.ports.get(&from).map(|_| from) else {
       return;
     };
+    let frame = storage.as_slice();
     if frame.is_empty() {
       return;
     }
+    if self.drop_by_shape() {
+      return;
+    }
+    let deliver_at = self.schedule_shape(source_port, frame.len());
     let loopback = self.ports.get(&source_port).map_or(false, |port| port.loopback);
     if loopback {
-      self.push(source_port, frame.to_vec());
+      self.push(source_port, storage, deliver_at);
       return;
     }
     let Some(segment) = self.ports.get(&source_port).map(|port| port.segment.clone()) else {
@@ -170,32 +387,152 @@ impl VirtualSwitch {
           .copied();
         if let Some((target, _)) = target {
           if target != source_port && self.same_segment(target, &segment) {
-            self.push(target, frame.to_vec());
+            self.push(target, storage, deliver_at);
             return;
           }
           if target == source_port {
             return;
           }
         }
-        self.flood(source_port, &segment, frame);
+        self.flood(source_port, &segment, &storage, deliver_at);
       }
-      _ => self.flood(source_port, &segment, frame),
+      _ => self.flood(source_port, &segment, &storage, deliver_at),
     }
   }
 
   pub fn carry(&mut self, id: usize) -> Option<Vec<u8>> {
-    self.ports.get_mut(&id).and_then(|port| port.queue.pop_front())
+    let now = Instant::now();
+    self.ports.get_mut(&id).and_then(|port| {
+      let queue = port.queues.get_mut(&1)?;
+      let due = queue.front().is_some_and(|item| item.deliver_at <= now);
+      if due {
+        queue.pop_front().map(|item| item.frame.into_vec())
+      } else {
+        None
+      }
+    })
+  }
+
+  /* Earliest scheduled delivery on a queue, used by blocking ZNC2 RX waits. */
+  pub fn next_delivery(&self, id: usize, queue: u64) -> Option<Instant> {
+    self
+      .ports
+      .get(&id)
+      .and_then(|port| port.queues.get(&queue))
+      .and_then(|queued| queued.front())
+      .map(|item| item.deliver_at)
+  }
+
+  /*
+   * ZNC2 RX batch: take up to max_frames / max_bytes, counting each frame's
+   * 8-byte little-endian length prefix. If the queue head alone exceeds
+   * max_bytes return Err(needed) and retain the queue unchanged.
+   */
+  #[allow(dead_code)]
+  pub fn take_batch(
+    &mut self,
+    id: usize,
+    max_bytes: u64,
+    max_frames: u64,
+    frame_bytes: u64,
+  ) -> Result<Vec<Vec<u8>>, u64> {
+    self.take_queue_batch(id, 1, max_bytes, max_frames, frame_bytes)
+  }
+
+  pub fn take_queue_batch(
+    &mut self,
+    id: usize,
+    queue: u64,
+    max_bytes: u64,
+    max_frames: u64,
+    frame_bytes: u64,
+  ) -> Result<Vec<Vec<u8>>, u64> {
+    let taken = self.take_queue_batch_storage(id, queue, max_bytes, max_frames, frame_bytes)?;
+    Ok(taken.into_iter().map(FrameStorage::into_vec).collect())
+  }
+
+  pub fn take_queue_batch_storage(
+    &mut self,
+    id: usize,
+    queue: u64,
+    max_bytes: u64,
+    max_frames: u64,
+    frame_bytes: u64,
+  ) -> Result<Vec<FrameStorage>, u64> {
+    let now = Instant::now();
+    let Some(port) = self.ports.get_mut(&id) else {
+      return Ok(Vec::new());
+    };
+    let Some(queued) = port.queues.get_mut(&queue) else {
+      return Ok(Vec::new());
+    };
+    let Some(head) = queued.front() else {
+      return Ok(Vec::new());
+    };
+    if head.deliver_at > now {
+      return Ok(Vec::new());
+    }
+    let head_need = 8u64.saturating_add(head.frame.len() as u64);
+    if head.frame.len() as u64 > frame_bytes {
+      /* An oversized frame cannot be delivered under this endpoint config. */
+      return Err(0);
+    }
+    if head_need > max_bytes {
+      return Err(head_need);
+    }
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for item in queued.iter() {
+      if item.deliver_at > now {
+        break;
+      }
+      if count as u64 >= max_frames {
+        break;
+      }
+      if item.frame.len() as u64 > frame_bytes {
+        break;
+      }
+      let need = 8u64.saturating_add(item.frame.len() as u64);
+      if total.saturating_add(need) > max_bytes {
+        break;
+      }
+      total += need;
+      count += 1;
+    }
+    if count == 0 {
+      return Ok(Vec::new());
+    }
+    let taken: Vec<FrameStorage> = queued.drain(..count).map(|item| item.frame).collect();
+    Ok(taken)
   }
 
   /* 端口改走射频时清掉交换机队列，避免旧帧被当成以太网帧交出去。 */
   pub fn drain(&mut self, id: usize) {
     if let Some(port) = self.ports.get_mut(&id) {
-      port.queue.clear();
+      port.queues.clear();
+      port.dropped_by_queue.clear();
+      port.notify();
     }
   }
 
   pub fn queue_len(&self, id: usize) -> usize {
-    self.ports.get(&id).map_or(0, |port| port.queue.len())
+    self.ports.get(&id).map_or(0, |port| port.queues.values().map(VecDeque::len).sum())
+  }
+
+  pub fn queue_len_for(&self, id: usize, queue: u64) -> usize {
+    self
+      .ports
+      .get(&id)
+      .and_then(|port| port.queues.get(&queue))
+      .map_or(0, VecDeque::len)
+  }
+
+  pub fn dropped_for_queue(&self, id: usize, queue: u64) -> u64 {
+    self
+      .ports
+      .get(&id)
+      .and_then(|port| port.dropped_by_queue.get(&queue).copied())
+      .unwrap_or(0)
   }
 
   pub fn port_count(&self) -> usize {
@@ -206,19 +543,27 @@ impl VirtualSwitch {
     self.dropped
   }
 
-  fn push(&mut self, id: usize, frame: Vec<u8>) {
+  fn push(&mut self, id: usize, frame: FrameStorage, deliver_at: Instant) {
     let Some(port) = self.ports.get_mut(&id) else {
       return;
     };
-    if port.queue.len() >= QUEUE_DEPTH {
-      port.queue.pop_front();
+    let queue_id = if port.hash_rx {
+      steer_queue(frame.as_slice(), port.rx_queues)
+    } else {
+      1
+    };
+    let queued = port.queues.entry(queue_id).or_default();
+    if queued.len() >= QUEUE_DEPTH {
+      queued.pop_front();
       port.dropped += 1;
+      *port.dropped_by_queue.entry(queue_id).or_insert(0) += 1;
       self.dropped += 1;
     }
-    port.queue.push_back(frame);
+    queued.push_back(QueuedFrame { deliver_at, frame });
+    port.notify();
   }
 
-  fn flood(&mut self, from: usize, segment: &str, frame: &[u8]) {
+  fn flood(&mut self, from: usize, segment: &str, frame: &FrameStorage, deliver_at: Instant) {
     let targets: Vec<usize> = self
       .ports
       .iter()
@@ -231,7 +576,7 @@ impl VirtualSwitch {
       })
       .collect();
     for target in targets {
-      self.push(target, frame.to_vec());
+      self.push(target, frame.clone(), deliver_at);
     }
   }
 
@@ -268,6 +613,46 @@ impl VirtualSwitch {
       !table.is_empty()
     });
   }
+}
+
+fn fnv_mix(mut hash: u64, bytes: &[u8]) -> u64 {
+  for byte in bytes {
+    hash ^= *byte as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+  }
+  hash
+}
+
+/* 稳定的流哈希：只使用端点/流字段，不含 TCP 序号、校验和或载荷；
+ * 同一 TCP/UDP 流总落到同一 RX 队列，从而保证跨批次的顺序。 */
+fn flow_hash(frame: &[u8]) -> u64 {
+  let mut hash = 0xcbf29ce484222325u64;
+  if frame.len() >= 14 {
+    hash = fnv_mix(hash, &frame[12..14]);
+    if frame[12] == 0x08 && frame[13] == 0x00 && frame.len() >= 34 {
+      let ihl = ((frame[14] & 0x0f) as usize) * 4;
+      hash = fnv_mix(hash, &frame[23..24]);
+      hash = fnv_mix(hash, &frame[26..34]);
+      if (frame[23] == 6 || frame[23] == 17) && ihl >= 20 && frame.len() >= 14 + ihl + 4 {
+        let at = 14 + ihl;
+        hash = fnv_mix(hash, &frame[at..at + 4]);
+      } else if frame.len() > 14 {
+        let end = frame.len().min(42);
+        hash = fnv_mix(hash, &frame[14..end]);
+      }
+    } else {
+      let end = frame.len().min(42);
+      hash = fnv_mix(hash, &frame[..end]);
+    }
+  } else {
+    hash = fnv_mix(hash, frame);
+  }
+  hash
+}
+
+fn steer_queue(frame: &[u8], rx_queues: u64) -> u64 {
+  let count = if rx_queues == 0 { 1 } else { rx_queues };
+  1 + (flow_hash(frame) % count)
 }
 
 fn mac_at(frame: &[u8], at: usize) -> Option<[u8; 6]> {
@@ -807,5 +1192,68 @@ mod tests {
     switch.offer(right, &learned);
     assert_eq!(switch.carry(left).as_deref(), Some(learned.as_slice()));
     assert_silent(&mut switch, &[right, witness, other]);
+  }
+
+  #[test]
+  fn shaped_delay_serialization_and_loss_are_bounded_and_deterministic() {
+    let shape = LinkShape {
+      one_way: Duration::from_millis(20),
+      rate_mbit: Some(100.0),
+      loss_ppm: 0,
+    };
+    let serial = shape.serialization(1250);
+    assert!(
+      (serial.as_secs_f64() - 0.0001).abs() < 0.000001,
+      "1250 B at 100 Mbit/s must serialize in 0.1 ms: {:?}",
+      serial
+    );
+
+    let mut switch = VirtualSwitch::new();
+    switch.set_link_shape(shape);
+    let a = switch.register();
+    let b = switch.register();
+    let first = frame([0xff; 6], [0x10; 6], b"first");
+    let second = frame([0xff; 6], [0x10; 6], b"second");
+    let started = Instant::now();
+    switch.offer(a, &first);
+    switch.offer(a, &second);
+    assert!(switch.carry(b).is_none(), "shaped frame must not be delivered before delay");
+    loop {
+      if let Some(delivered) = switch.carry(b) {
+        assert_eq!(delivered, first);
+        break;
+      }
+      assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "shaped frame did not arrive within bound"
+      );
+      std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+      started.elapsed() >= Duration::from_millis(15),
+      "shaped frame arrived too early: {:?}",
+      started.elapsed()
+    );
+    loop {
+      if let Some(delivered) = switch.carry(b) {
+        assert_eq!(delivered, second, "FIFO order must be preserved");
+        break;
+      }
+      assert!(started.elapsed() < Duration::from_millis(500));
+      std::thread::sleep(Duration::from_millis(2));
+    }
+
+    let mut dropped = VirtualSwitch::new();
+    dropped.set_link_shape(LinkShape {
+      one_way: Duration::ZERO,
+      rate_mbit: None,
+      loss_ppm: 1_000_000,
+    });
+    let left = dropped.register();
+    let right = dropped.register();
+    let lost = frame([0xff; 6], [0x10; 6], b"lost");
+    dropped.offer(left, &lost);
+    assert!(dropped.carry(right).is_none());
+    assert!(dropped.dropped() >= 1);
   }
 }

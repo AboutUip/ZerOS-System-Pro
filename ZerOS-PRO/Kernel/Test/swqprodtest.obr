@@ -1,9 +1,10 @@
 /* product waitqueue stress (test-only).
-   Exercises the sched.obr waitq* wrappers, which now use swaitq on the
-   32 KiB LockSharedPage. 8 kernel-thread contexts, 8 queues, all BLOCKED
-   and woken each cycle. This is a scheduler model, not AP execution. */
+   Exercises the sched.obr waitq* wrappers, which now use dynamic swaitq
+   slots/queues. 8 kernel-thread contexts, 8 queues, all BLOCKED and woken
+   each cycle. This is a scheduler model, not AP execution. */
 import swqprodtest;
 import sched;
+import swaitq;
 import proc;
 import cpu;
 import memory;
@@ -11,8 +12,6 @@ import obr.sys.atomic;
 import obr.sys.smp;
 import obr.sys.os;
 
-const long SwqBaseWord = 3000L;
-const long SwqSlotWords = 5L;
 const long SwqStateEmpty = 0L;
 const long SwqStateClaimed = 1L;
 const long SwqStateWaiting = 2L;
@@ -29,14 +28,9 @@ deRfun swqOne(long queue, long tid): long {
   return 0L;
 }
 
-/* Plant a crash state directly in a product swaitq slot (test-only). */
+/* Plant a crash state in a dynamic product swaitq slot (test-only). */
 deRfun swqCrashSlot(long slot, long queue, long tid, long state): void {
-  long base = SwqBaseWord + slot * SwqSlotWords;
-  obr::smp::stRelease((base + 0L) * 8L, queue);
-  obr::smp::stRelease((base + 1L) * 8L, tid);
-  obr::smp::stRelease((base + 2L) * 8L, waitqSeq(queue));
-  obr::smp::stRelease((base + 3L) * 8L, 0L);
-  obr::smp::stRelease((base + 4L) * 8L, state);
+  swqPlant(slot, queue, tid, state);
 }
 
 deRfun swqProdRun(long cycles): long {
@@ -128,17 +122,16 @@ deRfun swqProdRun(long cycles): long {
   if (waitqWoken(7L, t1) != 1L) errors = errors + 1L;
   if (waitqWake(7L, 2L) != 0L) errors = errors + 1L; /* spurious */
 
-  long crashBase = SwqBaseWord + 63L * SwqSlotWords;
   /* crash after claim, before publish */
   swqCrashSlot(63L, 7L, 701L, SwqStateClaimed);
   if (waitqWake(7L, 1L) != 0L) errors = errors + 1L;
   if (waitqRemove(7L, 701L) != 1L) errors = errors + 1L;
-  if (obr::smp::ldAcquire((crashBase + 4L) * 8L) != SwqStateEmpty) errors = errors + 1L;
+  if (swqSlotState(63L) != SwqStateEmpty) errors = errors + 1L;
   /* crash while published/WAITING */
   swqCrashSlot(63L, 7L, 702L, SwqStateWaiting);
   if (waitqWake(7L, 1L) != 1L) errors = errors + 1L;
   if (waitqRemove(7L, 702L) != 1L) errors = errors + 1L;
-  if (obr::smp::ldAcquire((crashBase + 4L) * 8L) != SwqStateEmpty) errors = errors + 1L;
+  if (swqSlotState(63L) != SwqStateEmpty) errors = errors + 1L;
   /* crash after wake, before consume */
   swqCrashSlot(63L, 7L, 703L, SwqStateWoken);
   if (waitqWake(7L, 1L) != 0L) errors = errors + 1L;

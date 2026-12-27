@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Dma.DmaSelfCheck
- * @description ZDMA1 参考设备自检
+ * @description ZDMA2 参考设备自检
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -313,7 +313,7 @@ export namespace ZerOS {
         if (DescriptorField.Reserved + ReservedBytes !== DescriptorBytes) {
           fail("reserved bytes do not end the descriptor");
         }
-        if (text(ActiveProtocol) !== "ZDMA1" || text(BarProtocol) !== "ZBAR1") {
+        if (text(ActiveProtocol) !== "ZDMA2" || text(BarProtocol) !== "ZBAR2") {
           fail("protocol name drifted");
         }
       }

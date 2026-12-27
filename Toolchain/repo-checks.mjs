@@ -17,10 +17,10 @@ function fail(message) {
   process.exitCode = 1;
 }
 
-function namesAt(store, dir) {
+async function namesAt(store, dir) {
   const names = [];
   for (let index = 0; index < 64; index += 1) {
-    const reply = store.call({ op: "readdir", path: dir, index });
+    const reply = await store.call({ op: "readdir", path: dir, index });
     if (reply.status === 2) {
       return names;
     }
@@ -38,29 +38,29 @@ function same(left, right) {
   return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
-function checkSnapshot() {
+async function checkSnapshot() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-snap-"));
   const store = createStore(root);
   try {
     fs.writeFileSync(path.join(root, "a.txt"), "a\n");
-    const first = namesAt(store, "/");
+    const first = await namesAt(store, "/");
     if (!same(first, ["a.txt"])) {
       fail(`初始名单是 ${first.join(", ")}`);
       return;
     }
     fs.writeFileSync(path.join(root, "b.txt"), "b\n");
-    const added = namesAt(store, "/");
+    const added = await namesAt(store, "/");
     if (!same(added, ["a.txt", "b.txt"])) {
       fail(`外部新增后是 ${added.join(", ")}`);
       return;
     }
     fs.renameSync(path.join(root, "a.txt"), path.join(root, "c.txt"));
-    const renamed = namesAt(store, "/");
+    const renamed = await namesAt(store, "/");
     if (!same(renamed, ["b.txt", "c.txt"])) {
       fail(`外部改名后是 ${renamed.join(", ")}`);
     }
   } finally {
-    store.closeAll();
+    await store.closeAll();
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
@@ -137,7 +137,7 @@ function checkNoHomePaths() {
  * 标准 npm test 不依赖本地工作区，克隆仓库后也能单独通过。
  */
 
-checkSnapshot();
+await checkSnapshot();
 checkPlant();
 checkNoHomePaths();
 if (process.exitCode === 1) {

@@ -7,7 +7,7 @@
    单独一项 -- 之后都是操作数。单独一个 - 是名为 - 的路径。
    直接写在命令行上的名字不受点文件限制。子项里 . 和 .. 不进入。
    没有 -a 时跳过点开头的子项。-d 只显示目录，操作数自己即使是文件也打印。
-   每一层先收齐、按标量排序，再画。一层最多 256 项，再多写 tree: 路径: too many entries。
+   每一层先收齐、按标量排序，再画。按实际收到的项数分配数组，不再停在 256。
    名字超过 255 个八位组写 tree: 路径: name too long。拼出来的路径超过 8192 个八位组写 tree: path too long。
    查看失败写 tree: 路径: No such file or directory。列目录失败写 tree: 路径: cannot read。
    写失败写 tree: write error，退出 1。有过失败则合计照写，退出 1。
@@ -31,7 +31,7 @@
    人类可读的大小。-h 已用作帮助，库里也没有 K、M 后缀。
    --timefmt。-D 只印修改计数，没有日历格式。
    --charset、HTML、--fromfile、--gitignore、--device。设备字是 0。
-   --filelimit 不另做旗标，一层 256 项仍是原来的上限。
+   --filelimit 不另做旗标，一层的项数按实际收到的名字分配。
    旧的 out of memory 也不再印：名字表走语言的堆，堆失败不会把状态交回这条命令。
    框线用 ASCII 的 |-- 和 `--。UTF-8 框线要走字符串 sub，sub 发出的四操作数 move 这版 obrc 写不进映像。
    obr.env.args 的清单写了 ../text/num.obr，obrc 报「清单路径不能包含 ..」，
@@ -98,6 +98,11 @@ deRfun help(): int {
 
 deRfun emit(long home, string text): long {
   if (obr::print::text(home, text) != 0L) {
+    err("tree: write error\n");
+    return 1L;
+  }
+  /* 打印缓冲是每核一份；任务跨核后旧缓冲里的行会丢，一行交一次。 */
+  if (obr::print::flush(home) != 0L) {
     err("tree: write error\n");
     return 1L;
   }
@@ -386,11 +391,6 @@ deRfun acceptName(long home, long showAll, long dirsOnly, long dirsFirst, long s
     *failed = 1L;
     return 0;
   }
-  if (stored >= 256) {
-    err("tree: " + path + ": too many entries\n");
-    *failed = 1L;
-    return -1;
-  }
   string child = joinChild(path, name);
   long plen = obr::text::span(child);
   if (plen < 0L || plen > 8192L) {
@@ -439,12 +439,13 @@ deRfun descend(long home, Opt opt, string path, long depth, string below, long* 
       return;
     }
   }
-  array[string] names = new array[string](256);
-  array[long] kinds = new array[long](256);
-  array[long] times = new array[long](256);
+  int total = length(found);
+  int capacity = total < 1 ? 1 : total;
+  array[string] names = new array[string](capacity);
+  array[long] kinds = new array[long](capacity);
+  array[long] times = new array[long](capacity);
   int stored = 0;
   int index = 0;
-  int total = length(found);
   int stopCollect = 0;
   while (index < total && stopCollect == 0) {
     int took = acceptName(home, opt.showAll, opt.dirsOnly, opt.dirsFirst, opt.sortTime, path, found[index], names, kinds, times, stored, failed);

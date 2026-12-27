@@ -102,6 +102,9 @@ function obrFirmwarePlugin(): Plugin {
   const driverHeader = path.resolve(repoRoot, "Driver/Gpu");
   const boardHeader = path.resolve(productRoot, "Hardware/Motherboard");
   const memoryHeader = path.resolve(productRoot, "Hardware/Memory");
+  const inputHeader = path.resolve(productRoot, "Kernel/Fs");
+  const kernelLayoutHeader = path.resolve(productRoot, "Kernel/Mm");
+  const kernelExecHeader = path.resolve(productRoot, "Kernel/Exec");
   const gpuDriver = path.resolve(driverHeader, "gl.obr");
   const jobs: readonly {
     readonly sources: readonly string[];
@@ -134,6 +137,7 @@ function obrFirmwarePlugin(): Plugin {
     {
       sources: [
         path.resolve(productRoot, "Boot/Load.obr"),
+        path.resolve(productRoot, "Kernel/Exec/imagecheck.obr"),
         path.resolve(repoRoot, "Compiler/ObrCompiler/lib/obr/sys/nas.obr"),
       ],
       output: path.resolve(outputDir, "Load"),
@@ -152,6 +156,7 @@ function obrFirmwarePlugin(): Plugin {
       const result = spawnSync(
         compiler,
         [
+          "--legacy",
           ...job.sources,
           "-I",
           gpuHeader,
@@ -161,6 +166,12 @@ function obrFirmwarePlugin(): Plugin {
           boardHeader,
           "-I",
           memoryHeader,
+          "-I",
+          inputHeader,
+          "-I",
+          kernelLayoutHeader,
+          "-I",
+          kernelExecHeader,
           ...(job.slot === undefined ? [] : ["-slot", String(job.slot)]),
           "-debug",
           "-o",

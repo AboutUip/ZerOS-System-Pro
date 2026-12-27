@@ -2,20 +2,19 @@
    形式是 getconf [-a] [-v] [-h] [--help] [--] [name]。
    一项一个参数。短旗标不粘成 -av。不认 --name=value。值不是粘在旗标上的。
    下标 0 是程序名。选项只在第一个操作数之前。单独一项 -- 之后都是操作数。
-   只公布这五个名字，数值是本系统已经写死的上限：
-   ARG_MAX 8192，LINE_MAX 240，NAME_MAX 512，OPEN_MAX 8，PATH_MAX 8192。
+   数值经系统调用 95 向内核读取，不在命令里另写一份上限：
+   ARG_MAX/LINE_MAX/NAME_MAX/OPEN_MAX/PATH_MAX，以及 _NPROCESSORS_ONLN、PAGESIZE、CLK_TCK。
    -a 按字母序每行一个名字，不带数值。-v 接受，不改变输出，也不另收规格名。
    不认识的名字写 getconf: 名字: unknown variable，退出 1。
    成功查到单个名字时只写十进制数和换行。
-   还不能做，也不假装做完：-v 后面的规格名（没有第二套规格），
-   pathconf（名字再加路径），以及 PAGE_SIZE、CHILD_MAX 等未公布的名字。
-   obr.proc.span 能读页长，obr.proc.limit 能读资源限制，这里不把它们冒充成上述五个名字。
+   还不能做，也不假装做完：-v 后面的规格名（没有第二套规格），pathconf（名字再加路径）。
    诊断英文 ASCII。退出用 obr::exit::once。 */
 #VERSION 2
 #DYN
 import obr.env.args;
 import obr.proc.exit;
 import obr.proc.proc;
+import obr.sys;
 import obr.sys.print;
 import obr.text.num;
 import obr.text.text;
@@ -67,27 +66,33 @@ deRfun usage(long home): void {
 }
 
 deRfun lookup(string name, long* value): int {
+  long selector = -1L;
   if (name == "ARG_MAX") {
-    *value = 8192L;
-    return 1;
+    selector = 0L;
+  } else if (name == "CLK_TCK") {
+    selector = 2L;
+  } else if (name == "OPEN_MAX") {
+    selector = 4L;
+  } else if (name == "PAGESIZE" || name == "PAGE_SIZE") {
+    selector = 30L;
+  } else if (name == "_NPROCESSORS_ONLN" || name == "NPROCESSORS_ONLN") {
+    selector = 84L;
+  } else if (name == "LINE_MAX") {
+    selector = 200L;
+  } else if (name == "NAME_MAX") {
+    selector = 201L;
+  } else if (name == "PATH_MAX") {
+    selector = 202L;
   }
-  if (name == "LINE_MAX") {
-    *value = 240L;
-    return 1;
+  if (selector < 0L) {
+    return 0;
   }
-  if (name == "NAME_MAX") {
-    *value = 512L;
-    return 1;
+  long got = obr::sys::sysconf(selector);
+  if (got < 0L) {
+    return 0;
   }
-  if (name == "OPEN_MAX") {
-    *value = 8L;
-    return 1;
-  }
-  if (name == "PATH_MAX") {
-    *value = 8192L;
-    return 1;
-  }
-  return 0;
+  *value = got;
+  return 1;
 }
 
 deRfun main(array[string] args): int {
@@ -126,7 +131,7 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (all == 1) {
-    obr::print::text(home, "ARG_MAX\nLINE_MAX\nNAME_MAX\nOPEN_MAX\nPATH_MAX\n");
+    obr::print::text(home, "ARG_MAX\nCLK_TCK\nLINE_MAX\nNAME_MAX\nNPROCESSORS_ONLN\nOPEN_MAX\nPAGESIZE\nPAGE_SIZE\nPATH_MAX\n_NPROCESSORS_ONLN\n");
     return stop(home, 0L);
   }
   int n = length(names);

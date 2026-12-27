@@ -26,20 +26,25 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as PageRoot } from "./TracePage";
+import { ZerOS as ConfigRoot } from "../Config/TraceConfig";
 import { ZerOS as OpRoot } from "../Enum/TraceOp";
 import { ZerOS as DebugMapRoot } from "../../Debug/Host/DebugMap";
 import { ZerOS as CoreStopRoot } from "../../Cpu/Host/PageCoreStop";
 import { ZerOS as DebugLogRoot } from "../../Debug/Host/DebugLog";
-import { type ZerOS as EntryRoot } from "../Structure/TraceEntry";
+import { ZerOS as EntryRoot } from "../Structure/TraceEntry";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Diagnostics {
+      const TraceConfig = ConfigRoot.Hardware.Diagnostics.TraceConfig;
       const readTrace = PageRoot.Hardware.Diagnostics.readTrace;
       const traceDropped = PageRoot.Hardware.Diagnostics.traceDropped;
       const tracePending = PageRoot.Hardware.Diagnostics.tracePending;
       const traceStatus = PageRoot.Hardware.Diagnostics.traceStatus;
       const traceMemStatus = PageRoot.Hardware.Diagnostics.traceMemStatus;
+      const traceEntryA0 = EntryRoot.Hardware.Diagnostics.traceEntryA0;
+      const traceEntryA1 = EntryRoot.Hardware.Diagnostics.traceEntryA1;
+      const formatTraceRequest = EntryRoot.Hardware.Diagnostics.formatTraceRequest;
       const readCoreStop = CoreStopRoot.Hardware.Cpu.readCoreStop;
       const readFaults = DebugLogRoot.Hardware.Debug.readFaults;
       const traceOpName = OpRoot.Hardware.Diagnostics.traceOpName;
@@ -82,6 +87,7 @@ export namespace ZerOS {
         readonly Duration: number;
         readonly A0: number;
         readonly A1: number;
+        readonly Request: string;
       }
 
       interface ServiceRun {
@@ -179,6 +185,7 @@ export namespace ZerOS {
               Duration: Math.max(0, entry.At - start.At),
               A0: start.A0,
               A1: start.A1,
+              Request: formatTraceRequest(start),
             });
             continue;
           }
@@ -600,7 +607,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 页面按键与客侧 key ring 消费按 ZKP1 关联号配对。
+       * 页面按键与客侧 key ring 消费按 ZKP2 关联号配对。
        * Input.A0 是页面写入第 7 字的关联号；KeyConsumed.A0 是固件查询码 7 读回的同一个号。
        */
       function inputEdges(entries: readonly TraceEntry[]): readonly InputEdge[] {
@@ -623,7 +630,7 @@ export namespace ZerOS {
         return out;
       }
 
-      /** 鼠标按键/滚轮输入与固件消费按 ZPP1 关联号配对。 */
+      /** 鼠标按键/滚轮输入与固件消费按 ZPP2 关联号配对。 */
       function pointerEdges(entries: readonly TraceEntry[]): readonly InputEdge[] {
         const inputs = entries
           .filter((entry): boolean => entry.Op === TraceOp.Input && entry.A1 >= 0 && entry.A1 <= 3)
@@ -658,14 +665,15 @@ export namespace ZerOS {
       }
 
       function spanLabel(run: SpanRun): string {
+        const req = run.Request !== "-" ? ` req=${run.Request}` : "";
         if (run.Op === TraceOp.Svc) {
-          return `svc ${traceServiceName(run.A0)} core=${String(run.Core)}`;
+          return `svc ${traceServiceName(run.A0)} core=${String(run.Core)}${req}`;
         }
         if (run.Op === TraceOp.Exchange) {
-          return `exchange port=${String(run.A0)} dir=${String(run.A1)}`;
+          return `exchange port=${String(run.A0)} dir=${String(run.A1)}${req}`;
         }
         if (run.Op === TraceOp.Install) {
-          return `install core=${String(run.A0)}`;
+          return `install core=${String(run.A0)}${req}`;
         }
         if (run.Op === TraceOp.Gpu) {
           const name = run.A0 === 1 ? "gpu.compose" : run.A0 === 2 ? "gpu.present" : `gpu ${String(run.A0)}`;
@@ -822,7 +830,8 @@ export namespace ZerOS {
         const stops = stopCounts(entries);
         const lines: string[] = [];
         lines.push("ztrace report");
-        lines.push(`records: ${String(entries.length)}  dropped: ${String(traceDropped())}  pending: ${String(tracePending())}  prompts: ${String(traceStatus().Prompts)}  boot marks: ${String(marks.length)}`);
+        const status = traceStatus();
+        lines.push(`records: ${String(entries.length)}  dropped: ${String(traceDropped())}  pending: ${String(tracePending())}  prompts: ${String(status.Prompts)}  boot marks: ${String(marks.length)}  capacity=${String(status.Capacity)}  written=${String(status.Written)}  overwritten=${String(status.Overwritten)}  rejected=${String(status.Rejected)}  audit=${status.Audit ? "on" : "off"}  pageBytes=${String(status.PageBytes)}`);
         const tree = commandTree(spans, entries, services, exchanges);
         if (tree.length > 0) {
           lines.push(...tree);
@@ -842,7 +851,7 @@ export namespace ZerOS {
           for (const fault of faults.slice(-8)) {
             const site = fault.Site.length > 0 ? fault.Site : "-";
             const guest = fault.GuestStack.length > 0 ? fault.GuestStack.join(" | ") : "-";
-            lines.push(`  at=${millis(fault.At)} core=${String(fault.Core)} code=${String(fault.Code)} index=${String(fault.Index)} op=${fault.Op.length > 0 ? fault.Op : "-"} site=${site} hostFrames=${String(fault.HostStack.length)} guest=${guest} window=${fault.Window ? "yes" : "no"}`);
+            lines.push(`  at=${millis(fault.At)} core=${String(fault.Core)} code=${String(fault.Code)} index=${String(fault.Index)} op=${fault.Op.length > 0 ? fault.Op : "-"} site=${site} req=${fault.Request} addr=${fault.Address} hostFrames=${String(fault.HostStack.length)} guestFrames=${String(fault.GuestStack.length)} omittedHost=${String(fault.OmittedHostFrames)} omittedGuest=${String(fault.OmittedGuestFrames)} truncated=${fault.Truncated ? "yes" : "no"} guest=${guest} window=${fault.Window ? "yes" : "no"}`);
           }
         }
         const mem = traceMemStatus();
@@ -1001,12 +1010,15 @@ export namespace ZerOS {
             continue;
           }
           const runs = maps.get(entry.Core);
-          const site = runs === undefined ? "-" : lookupSite(runs, entry.A0);
-          /* A1=1 是原生单条采样；无源行时按 64 字节窗口聚合，避免每 PC 只有一两次。 */
-          const start = entry.A1 === 1 ? Math.floor(entry.A0 / 512) * 512 : entry.A0;
+          const pcBig = traceEntryA0(entry);
+          const pc = Number.isSafeInteger(Number(pcBig)) ? Number(pcBig) : entry.A0;
+          const unitBig = traceEntryA1(entry);
+          const unit = Number.isSafeInteger(Number(unitBig)) ? Number(unitBig) : 1;
+          const site = runs === undefined ? "-" : lookupSite(runs, pc);
+          const start = unit === 1 ? Math.floor(pc / 512) * 512 : pc;
           const key = site !== "-" ? `${String(entry.Core)}:${site}` : `${String(entry.Core)}:${String(start)}`;
           const current = ranges.get(key) ?? { Core: entry.Core, Start: start, Site: site, Total: 0, Samples: 0, Time: 0 };
-          current.Total += entry.A1;
+          current.Total += unit;
           current.Samples += 1;
           ranges.set(key, current);
           const previous = lastInsn.get(entry.Core);
@@ -1023,9 +1035,9 @@ export namespace ZerOS {
           lastInsn.set(entry.Core, { At: entry.At, Key: key });
           const core = insnCores.get(entry.Core) ?? { Samples: 0, Total: 0 };
           core.Samples += 1;
-          core.Total += entry.A1;
+          core.Total += unit;
           insnCores.set(entry.Core, core);
-          insnTotal += entry.A1;
+          insnTotal += unit;
           insnSamples += 1;
         }
         if (ranges.size > 0) {
@@ -1102,7 +1114,7 @@ export namespace ZerOS {
           }
         }
         const latest: { Core: number; Reason: number; Index: number; Op: string; At: number; Snapshot: { Mode: string; Registers: readonly string[]; Pc: string; StackPointer: string; StackStart: string; StackEnd: string; StackBytes?: string } | null }[] = [];
-        for (let core = 0; core < 8; core += 1) {
+        for (let core = 0; core < TraceConfig.MemCoreSlots; core += 1) {
           const stop = readCoreStop(core);
           if (stop === null) {
             continue;

@@ -1,86 +1,311 @@
-/* POSIX echo 的选定。下标 0 是程序名，不打印。
-   操作数从旗标结束后按标量原样写出，中间一个空格（标量 32）。
-   默认最后换行。-n 拿掉这一个换行。单独一个 - 是操作数。
-   -- 之后都是操作数，-n 也照样打印。短旗标不粘成一串，不认 --name=value。
-   -e 和 -E 不做：obr.text 没有反斜杠转义解码，不假装已经解释。
-   不写描述符 2 以外的诊断到标准输出。成功退出 0。 */
+/* echo：按 GNU coreutils /bin/echo 的规则输出参数。
+   单独一个 --help 或 --version 打印用法/版本；与其它参数同现时按普通参数打印。
+   开头连续的、只由 n/e/E 组成的短选项簇被识别（如 -ne、-nE、-nn），
+   遇到第一个不是这种选项的词就停止解析；-- 不是选项结束标记，而是普通参数；
+   未知选项如 -z、-h 也按普通参数原样打印，不报错。
+   -n 去掉末尾换行；-e 解释反斜杠转义；-E 关闭转义（默认）；同一簇里后写的 e/E 生效。
+   -e 识别：\\ \a \b \c \e \E \f \n \r \t \v \0NNN \xHH \uHHHH \UHHHHHHHH
+   以及 GNU echo 支持的 \NNN（1 到 3 位八进制）。\c 立刻停止所有后续输出并抑制末尾换行。
+   未知转义保留反斜杠和原字符。参数之间一个空格，默认末尾换行。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
 import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.print;
 import obr.text.text;
 
-deRfun take(array[string] args, int index): string {
-  return args[index];
-}
-
-deRfun isOption(string word): boolean {
-  int n = length(word);
-  if (n < 2) {
-    return false;
-  }
-  if (word[0] != '-') {
-    return false;
-  }
-  return true;
-}
-
-deRfun writeErr(string text): void {
-  long home = obr::proc::home();
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun writeErr(long home, string text): void {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
   }
 }
 
-deRfun stop(long code): int {
-  long home = obr::proc::home();
+deRfun stop(long home, long code): int {
   obr::print::flush(home);
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun usage(long code): int {
-  long home = obr::proc::home();
-  obr::print::text(home, "usage: echo [-n] [-h] [--help] [--] [string...]\n");
-  return stop(code);
+deRfun emitText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
+}
+
+deRfun emitUnit(long home, long scalar): long {
+  long cp = scalar;
+  if (cp < 128L) {
+    return obr::print::byte(home, cp);
+  }
+  if (cp < 2048L) {
+    if (obr::print::byte(home, 192L + cp / 64L) != 0L) { return 1L; }
+    return obr::print::byte(home, 128L + cp % 64L);
+  }
+  if (cp < 65536L) {
+    if (obr::print::byte(home, 224L + cp / 4096L) != 0L) { return 1L; }
+    if (obr::print::byte(home, 128L + (cp / 64L) % 64L) != 0L) { return 1L; }
+    return obr::print::byte(home, 128L + cp % 64L);
+  }
+  if (obr::print::byte(home, 240L + cp / 262144L) != 0L) { return 1L; }
+  if (obr::print::byte(home, 128L + (cp / 4096L) % 64L) != 0L) { return 1L; }
+  if (obr::print::byte(home, 128L + (cp / 64L) % 64L) != 0L) { return 1L; }
+  return obr::print::byte(home, 128L + cp % 64L);
+}
+
+deRfun isOctal(char ch): long {
+  long code = (long)ch;
+  if (code >= 48L && code <= 55L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun hexValue(char ch): long {
+  long code = (long)ch;
+  if (code >= 48L && code <= 57L) { return code - 48L; }
+  if (code >= 65L && code <= 70L) { return code - 55L; }
+  if (code >= 97L && code <= 102L) { return code - 87L; }
+  return -1L;
+}
+
+deRfun validScalar(long cp): long {
+  if (cp < 0L || cp > 1114111L) { return 0L; }
+  if (cp >= 55296L && cp <= 57343L) { return 0L; }
+  return 1L;
+}
+
+/* 返回 1 表示遇到 \c 停止。 */
+deRfun escapeWord(long home, string word, long* stopped): long {
+  int count = length(word);
+  int pos = 0;
+  while (pos < count) {
+    char ch = word[pos];
+    if (ch != '\\') {
+      if (emitUnit(home, (long)ch) != 0L) {
+        return 2L;
+      }
+      pos = pos + 1;
+      continue;
+    }
+    if (pos + 1 >= count) {
+      if (obr::print::byte(home, 92L) != 0L) {
+        return 2L;
+      }
+      pos = pos + 1;
+      continue;
+    }
+    pos = pos + 1;
+    char esc = word[pos];
+    pos = pos + 1;
+    long code = (long)esc;
+    if (code == 97L) { if (obr::print::byte(home, 7L) != 0L) { return 2L; } }
+    else if (code == 98L) { if (obr::print::byte(home, 8L) != 0L) { return 2L; } }
+    else if (code == 99L) { *stopped = 1L; return 0L; }
+    else if (code == 101L || code == 69L) { if (obr::print::byte(home, 27L) != 0L) { return 2L; } }
+    else if (code == 102L) { if (obr::print::byte(home, 12L) != 0L) { return 2L; } }
+    else if (code == 110L) { if (obr::print::byte(home, 10L) != 0L) { return 2L; } }
+    else if (code == 114L) { if (obr::print::byte(home, 13L) != 0L) { return 2L; } }
+    else if (code == 116L) { if (obr::print::byte(home, 9L) != 0L) { return 2L; } }
+    else if (code == 118L) { if (obr::print::byte(home, 11L) != 0L) { return 2L; } }
+    else if (code == 92L) { if (obr::print::byte(home, 92L) != 0L) { return 2L; } }
+    else if (code == 120L) {
+      long value = 0L;
+      long digits = 0L;
+      while (pos < count && digits < 2L) {
+        long h = hexValue(word[pos]);
+        if (h < 0L) { break; }
+        value = value * 16L + h;
+        pos = pos + 1;
+        digits = digits + 1L;
+      }
+      if (digits == 0L) {
+        if (obr::print::byte(home, 92L) != 0L) { return 2L; }
+        if (obr::print::byte(home, 120L) != 0L) { return 2L; }
+      } else if (obr::print::byte(home, value % 256L) != 0L) {
+        return 2L;
+      }
+    } else if (code == 117L || code == 85L) {
+      long limit = 4L;
+      if (code == 85L) { limit = 8L; }
+      long value = 0L;
+      long digits = 0L;
+      while (pos < count && digits < limit) {
+        long h = hexValue(word[pos]);
+        if (h < 0L) { break; }
+        if (value <= 1114111L) {
+          value = value * 16L + h;
+        } else {
+          value = 1114112L;
+        }
+        pos = pos + 1;
+        digits = digits + 1L;
+      }
+      if (digits == 0L) {
+        if (obr::print::byte(home, 92L) != 0L) { return 2L; }
+        if (obr::print::byte(home, code) != 0L) { return 2L; }
+      } else if (validScalar(value) == 1L) {
+        if (emitUnit(home, value) != 0L) { return 2L; }
+      } else if (obr::print::byte(home, 63L) != 0L) {
+        return 2L;
+      }
+    } else if (code >= 48L && code <= 55L) {
+      long value = 0L;
+      long digits = 0L;
+      if (code == 48L) {
+        while (pos < count && digits < 3L && isOctal(word[pos]) == 1L) {
+          value = value * 8L + (long)word[pos] - 48L;
+          pos = pos + 1;
+          digits = digits + 1L;
+        }
+      } else {
+        value = code - 48L;
+        digits = 1L;
+        while (pos < count && digits < 3L && isOctal(word[pos]) == 1L) {
+          value = value * 8L + (long)word[pos] - 48L;
+          pos = pos + 1;
+          digits = digits + 1L;
+        }
+      }
+      if (obr::print::byte(home, value % 256L) != 0L) { return 2L; }
+    } else {
+      if (obr::print::byte(home, 92L) != 0L) { return 2L; }
+      if (emitUnit(home, code) != 0L) { return 2L; }
+    }
+  }
+  return 0L;
+}
+
+deRfun helpText(): string {
+  return "Usage: echo [SHORT-OPTION]... [STRING]...\n  or:  echo LONG-OPTION\nEcho the STRING(s) to standard output.\n\n  -n             do not output the trailing newline\n  -e             enable interpretation of backslash escapes\n  -E             disable interpretation of backslash escapes (default)\n      --help     display this help and exit\n      --version  output version information and exit\n\nIf -e is in effect, the following sequences are recognized:\n\n  \\\\      backslash\n  \\a      alert (BEL)\n  \\b      backspace\n  \\c      produce no further output\n  \\e      escape\n  \\E      escape\n  \\f      form feed\n  \\n      new line\n  \\r      carriage return\n  \\t      horizontal tab\n  \\v      vertical tab\n  \\0NNN   byte with octal value NNN (1 to 3 digits)\n  \\xHH    byte with hexadecimal value HH (1 to 2 digits)\n  \\uHHHH  Unicode scalar value (1 to 4 hex digits)\n  \\UHHHHHHHH Unicode scalar value (1 to 8 hex digits)\n\nNOTE: your shell may have its own version of echo, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/echo>\nor available locally via: info '(coreutils) echo invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "echo (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Brian Fox and Chet Ramey.\n";
 }
 
 deRfun main(array[string] args): int {
-  int count = length(args);
-  int index = 1;
-  boolean options = true;
-  boolean noNewline = false;
-  while (index < count && options) {
-    string word = take(args, index);
-    if (word == "--") {
-      index = index + 1;
-      options = false;
-    } else if (word == "-h" || word == "--help") {
-      return usage(0L);
-    } else if (word == "-n") {
-      noNewline = true;
-      index = index + 1;
-    } else if (isOption(word)) {
-      writeErr("echo: invalid option\n");
-      return stop(1L);
-    } else {
-      options = false;
+  long home = obr::proc::home();
+  int total = length(args);
+  if (total == 2) {
+    if (args[1] == "--help") {
+      if (emitText(home, helpText()) != 0L) {
+        writeErr(home, "echo: write error\n");
+        return stop(home, 1L);
+      }
+      return stop(home, 0L);
+    }
+    if (args[1] == "--version") {
+      if (emitText(home, versionText()) != 0L) {
+        writeErr(home, "echo: write error\n");
+        return stop(home, 1L);
+      }
+      return stop(home, 0L);
     }
   }
-  long home = obr::proc::home();
-  boolean first = true;
-  while (index < count) {
-    if (!first) {
-      obr::print::text(home, " ");
+  int index = 1;
+  long options = 1L;
+  long noNewline = 0L;
+  long interpret = 0L;
+  while (index < total && options == 1L) {
+    string word = args[index];
+    int n = length(word);
+    if (n >= 2 && word[0] == '-') {
+      int pos = 1;
+      long allKnown = 1L;
+      while (pos < n) {
+        char ch = word[pos];
+        if (ch != 'n' && ch != 'e' && ch != 'E') {
+          allKnown = 0L;
+        }
+        pos = pos + 1;
+      }
+      if (allKnown == 1L) {
+        pos = 1;
+        while (pos < n) {
+          char ch = word[pos];
+          if (ch == 'n') {
+            noNewline = 1L;
+          } else if (ch == 'e') {
+            interpret = 1L;
+          } else if (ch == 'E') {
+            interpret = 0L;
+          }
+          pos = pos + 1;
+        }
+        index = index + 1;
+        if (index >= total) {
+          options = 2L;
+        }
+      } else {
+        options = 2L;
+      }
+    } else {
+      options = 2L;
     }
-    first = false;
-    obr::print::text(home, take(args, index));
+  }
+  long stopped = 0L;
+  long failed = 0L;
+  long first = 1L;
+  while (index < total && stopped == 0L) {
+    if (first == 0L) {
+      if (obr::print::byte(home, 32L) != 0L) {
+        failed = 1L;
+        stopped = 1L;
+      }
+    }
+    first = 0L;
+    if (stopped == 0L) {
+      string word = args[index];
+      if (interpret == 1L) {
+        long status = escapeWord(home, word, &stopped);
+        if (status == 2L) {
+          failed = 1L;
+          stopped = 1L;
+        }
+      } else if (emitText(home, word) != 0L) {
+        failed = 1L;
+        stopped = 1L;
+      }
+    }
     index = index + 1;
   }
-  if (!noNewline) {
-    obr::print::text(home, "\n");
+  if (failed != 0L) {
+    writeErr(home, "echo: write error\n");
+    return stop(home, 1L);
   }
-  return stop(0L);
+  if (noNewline == 0L && stopped == 0L) {
+    if (obr::print::byte(home, 10L) != 0L) {
+      writeErr(home, "echo: write error\n");
+      return stop(home, 1L);
+    }
+  }
+  return stop(home, 0L);
 }

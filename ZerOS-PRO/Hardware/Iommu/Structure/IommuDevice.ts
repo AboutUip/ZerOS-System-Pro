@@ -26,7 +26,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Iommu {
       /**
-       * 一块已经上电的 ZIOMMU1 平台块。
+       * 一块已经上电的 ZIOMMU2 平台块。
        * 映射和翻译是宿主侧的页表操作，对应内核装页，不是客机驱动寄存器。
        */
       export interface IommuDevice {
@@ -42,13 +42,13 @@ export namespace ZerOS {
           perm: PermRoot.Hardware.Iommu.MapPermCode,
         ): CommandRoot.Hardware.Iommu.MapResult;
         /**
-         * 把调用方给的 32 位字写进叶项。
+         * 把调用方给的 64 位字写进叶项。
          * 用来放进合同禁止的位，正常映射走 `map`。
          */
-        plantPte(domain: number, iova: number, pte: number): CommandRoot.Hardware.Iommu.MapResult;
-        /** 往已经存在的上一级表项里或进若干位，不新建表项。 */
-        plantPgdBits(domain: number, iova: number, bits: number): CommandRoot.Hardware.Iommu.MapResult;
-        /** 按两级页表翻译。故障会冻住该域。 */
+        plantPte(domain: number, iova: number, pte: bigint): CommandRoot.Hardware.Iommu.MapResult;
+        /** 往已经存在的根表项里或进若干位，不新建表项。 */
+        plantPgdBits(domain: number, iova: number, bits: bigint): CommandRoot.Hardware.Iommu.MapResult;
+        /** 按三级页表翻译。故障会冻住该域。 */
         translate(
           domain: number,
           iova: number,
@@ -87,7 +87,7 @@ export namespace ZerOS {
          * 叶项原字。
          * 页表还在但这一页没装时是 0。页表已经释放时是 null。
          */
-        pteAt(domain: number, iova: number): number | null;
+        pteAt(domain: number, iova: number): bigint | null;
       }
     }
   }

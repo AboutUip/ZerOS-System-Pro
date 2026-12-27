@@ -51,7 +51,7 @@ export namespace ZerOS {
       export const ReferenceCpuProvider: CpuProviderRoot.Hardware.Motherboard.Slot.CpuProvider = {
         ProviderId: "ZerOS-Reference-Cpu",
         ProviderVendor: "ZerOS-Team",
-        ActiveProtocol: "ZCP1",
+        ActiveProtocol: "ZCP3",
         CoreCount: OfficialCoreCount,
         Schedule(ordinal: number): void {
           schedule(ordinal);

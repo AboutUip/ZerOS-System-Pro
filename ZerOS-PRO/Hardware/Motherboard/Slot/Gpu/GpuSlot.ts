@@ -72,7 +72,7 @@ export namespace ZerOS {
           ) {
             return false;
           }
-          if (provider.ActiveProtocol !== "ZGP1") {
+          if (provider.ActiveProtocol !== "ZGP2") {
             return false;
           }
           if (!edgeOk(provider.FrameWidth) || !edgeOk(provider.FrameHeight)) {
@@ -91,13 +91,13 @@ export namespace ZerOS {
         let activeGpuProvider: GpuProvider | null = null;
 
         /**
-         * GpuSlot：ZVHP1 规范插座对象名。
+         * GpuSlot：ZVHP2 规范插座对象名。
          * 谁来 Bind 由主板决定。帧尺寸以绑定成功的这份实现为准。
          */
         export const GpuSlot = {
           /**
            * 绑定 Active GPU Provider。
-           * 协议不是 ZGP1，或帧尺寸越界时，保持原来的 Active 不变。
+           * 协议不是 ZGP2，或帧尺寸越界时，保持原来的 Active 不变。
            */
           Bind(provider: GpuProvider): void {
             if (!isValidGpuProvider(provider)) {

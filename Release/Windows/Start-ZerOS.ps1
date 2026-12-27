@@ -1,6 +1,9 @@
 ﻿# ZerOS 1.0.0 Windows launcher.
 # Starts the page, the NAS, the virtual NIC, and the shell bridge.
 # Double-click this file, or double-click Start-ZerOS.bat. Either one is enough.
+param(
+  [switch]$CheckOnly
+)
 $ErrorActionPreference = "Stop"
 
 function Find-Root([string]$Start) {
@@ -92,6 +95,35 @@ if (-not (Test-Path -LiteralPath $guest)) {
   throw "没有客根内核 $guest。发行包应已带好编译好的客根。"
 }
 
+$vite = Join-Path $Root "Toolchain\node_modules\vite\bin\vite.js"
+if (-not (Test-Path -LiteralPath $vite)) {
+  throw "没有工具链里的 Vite：$vite"
+}
+foreach ($required in @(
+  "ZerOS-PRO\Hardware\Nas\Server\serve.mjs",
+  "ZerOS-PRO\Hardware\Shell\Server\serve.mjs",
+  "Compiler\ObrCompiler\obrc.exe",
+  "Documents\Protocol\protocols.json",
+  "SDK\SDK-MANIFEST.json"
+)) {
+  if (-not (Test-Path -LiteralPath (Join-Path $Root $required))) {
+    throw "发行包缺少 $required"
+  }
+}
+
+if ($CheckOnly) {
+  $checker = Join-Path $Root "Toolchain\release-check.mjs"
+  if (-not (Test-Path -LiteralPath $checker)) {
+    throw "发行包缺少 $checker"
+  }
+  & $Node $checker verify $Root
+  if ($LASTEXITCODE -ne 0) {
+    throw "发行包校验失败，退出 $LASTEXITCODE"
+  }
+  Write-Host "check ok root=$Root"
+  exit 0
+}
+
 Write-Host "ZerOS 1.0.0  Windows"
 Write-Host "网卡只在 Windows 上测试过，这一包使用虚拟交换机，不连接外部网络。"
 Write-Host ""
@@ -99,11 +131,6 @@ Write-Host ""
 Start-ZerOSProcess "nas" $Node @((Join-Path $Root "ZerOS-PRO\Hardware\Nas\Server\serve.mjs")) $Root 8765
 Start-ZerOSProcess "nic" $Nic @("--addr", "127.0.0.1:8766", "--wire", "virtual") $Root 8766
 Start-ZerOSProcess "shell" $Node @((Join-Path $Root "ZerOS-PRO\Hardware\Shell\Server\serve.mjs")) $Root 8773
-
-$vite = Join-Path $Root "Toolchain\node_modules\vite\bin\vite.js"
-if (-not (Test-Path -LiteralPath $vite)) {
-  throw "没有工具链里的 Vite：$vite"
-}
 Start-ZerOSProcess "page" $Node @($vite, "--port", "5173", "--strictPort") (Join-Path $Root "Toolchain") 5173
 
 $nasUp = Wait-Listening 8765 20 "NAS"

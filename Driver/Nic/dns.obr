@@ -17,9 +17,18 @@
 import dns;
 import net;
 import memory;
+import obr.sys.os;
 
-/* udpRecv 把载荷抄到调用者窗口的这个位偏移。这里只读抄好的载荷，不重扫以太网头。 */
-const long DnsReplyAt = 200704L;
+deRfun dnsNow(long home): long {
+  long status = obr::os::svc(30L);
+  if (status != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
+
+/* udpRecv 把载荷抄到 net 公布的 UDP 载荷区。这里只读抄好的载荷，不重扫以太网头。 */
+const long DnsReplyAt = net::UdpPayloadAt;
 
 /* loadOctet 是补码。线上的八位组先与 255 相与。 */
 private deRfun dnsU8(long base, long offset): long {
@@ -227,7 +236,7 @@ deRfun dns::encode(long buffer, string name, long id): long {
 }
 
 deRfun dns::read(long payload, long length, long id, string name, long* ip): long {
-  if (payload < 0L || payload % 8L != 0L || length < 12L || length > 2048L || id < 0L || id > 65535L) {
+  if (payload < 0L || payload % 8L != 0L || length < 12L || length > 65535L || id < 0L || id > 65535L) {
     return -7L;
   }
   if (dnsGet16(payload, 0L) != id) {
@@ -302,16 +311,25 @@ private deRfun dnsAsk(long home, NetConfig cfg, long dst, string name, long time
   if (dst <= 0L || dst >= 4294967295L) {
     return -4L;
   }
+  long budget = timeoutMs;
+  if (budget < 0L) {
+    budget = 0L;
+  }
+  long deadline = dnsNow(home) + budget;
   long buffer = home + dns::QueryAt;
   long size = dns::encode(buffer, name, dns::QueryId);
   if (size < 0L) {
     return size;
   }
-  long sent = net::udpSend(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size);
+  long sent = net::udpSendTimeout(home, cfg, dst, dns::ClientPort, dns::Port, buffer, size, budget);
   if (sent != net::StatusOk) {
     return -4L;
   }
-  long got = net::udpRecv(home, cfg, dns::ClientPort, timeoutMs);
+  long left = deadline - dnsNow(home);
+  if (left < 0L) {
+    left = 0L;
+  }
+  long got = net::udpRecv(home, cfg, dns::ClientPort, left);
   if (got < 0L) {
     return -4L;
   }
@@ -329,7 +347,18 @@ deRfun dns::resolve(long home, NetConfig cfg, string name, long timeoutMs, long*
   if (dns::encode(home + dns::QueryAt, name, dns::QueryId) < 0L) {
     return -7L;
   }
-  if (dnsAsk(home, cfg, cfg.gateway, name, timeoutMs, ip) > 0L) {
+  long startNow = dnsNow(home);
+  long deadline = startNow + timeoutMs;
+  /* 给网关一次有界份额；静默网关不能把全部预算耗尽，至少给公共解析器留出剩余预算。 */
+  long firstWait = (timeoutMs + 1L) / 2L;
+  long firstLeft = deadline - dnsNow(home);
+  if (firstLeft < 0L) {
+    firstLeft = 0L;
+  }
+  if (firstWait > firstLeft) {
+    firstWait = firstLeft;
+  }
+  if (dnsAsk(home, cfg, cfg.gateway, name, firstWait, ip) > 0L) {
     return 1L;
   }
   /* 网关没给 A 记录。若 ARP 已经记下网关的 MAC，就用它当 8.8.8.8 的下一跳。
@@ -345,7 +374,11 @@ deRfun dns::resolve(long home, NetConfig cfg, string name, long timeoutMs, long*
     memory::store64(hop, cache + 128L);
     memory::store64(net::NeighborFromFrame, cache + 192L);
   }
-  if (dnsAsk(home, cfg, dns::Public, name, timeoutMs, ip) > 0L) {
+  long secondWait = deadline - dnsNow(home);
+  if (secondWait < 0L) {
+    secondWait = 0L;
+  }
+  if (dnsAsk(home, cfg, dns::Public, name, secondWait, ip) > 0L) {
     return 2L;
   }
   return -4L;

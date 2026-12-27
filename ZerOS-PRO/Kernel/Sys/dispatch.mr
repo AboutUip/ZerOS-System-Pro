@@ -1,2 +1,8 @@
 /* 监督核事件入口；用户帧布局归 trap，等待状态归 park。 */
 deRfun dispatchLoop(): void;
+deRfun dispatchResetStats(): void;
+deRfun dispatchStat(long which): long;
+deRfun dispatchSchedReset(): void;
+deRfun dispatchSchedStat(long which): long;
+deRfun dispatchScheduleCore(long core): long;
+deRfun dispatchTimerSched(): void;

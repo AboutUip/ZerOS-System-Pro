@@ -79,7 +79,8 @@
    多个操作数时，先排好不是目录的那些再写，目录按命令行顺序。
    目录标题在多于一个操作数、或者前面已经写过文件、或者 -R 时才写。
    标题前若已经有输出，先空一行。-l 的 total 只加在目录内容前面。
-   一层最多 1024 项。再多写 ls: 路径: too many entries，这一层不显示。
+   一层的项数和操作数个数按实际需要动态分配，不再有 1024/65536 项或固定参数个数上限；
+   内存不足时写 ls: 路径: out of memory，这一层不显示。
 
    名字按无符号八位组排。-S 先按字节数从大到小，一样再比名字。
    -r 把比较结果整个倒过来。stat 失败写 ls: 路径: 原因，继续别的。
@@ -103,15 +104,32 @@ import obr.text.num;
 import obr.text.text;
 import time;
 
+/* `ls` 的工作区按需分配：entry 每 2048 项一页，名字每 2048 个一页。
+   页表本身用堆上的两级指针块按需扩展，索引表按实际项数增长；不再有固定项数上限。 */
+const long LsHeaderBits = 16384L;
+const long LsEntryChunk = 2048L;
+const long LsEntryStride = 768L;
+const long LsNamePoolNames = 2048L;
+const long LsNamePoolBits = 2048L * 512L * 8L;
+const long LsMapSlots = 512L;
+const long LsMapBlockBits = 64L + LsMapSlots * 64L;
+const long LsEntryTable = 3072L;
+const long LsNameTable = 5120L;
+const long LsDotPool = 9216L;
+const long LsIndexPtr = 1408L;
+const long LsIndexCap = 2752L;
+const long LsNameHigh = 2816L;
+const long LsMeasureReady = 2880L;
+
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    obr::oct::put(addr + (at + index) * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (addr + (at + index) * 8L) + (0L) * 8L);
     index = index + 1;
   }
   long next = at + raw;
@@ -123,7 +141,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -140,7 +158,7 @@ deRfun writeErrSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (done + index) * 8L));
+      memory::storeOctet(u8(addr + (done + index) * 8L), (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -181,8 +199,8 @@ deRfun blameWhy(long home, long addr, long count, long status): void {
 }
 
 deRfun plant(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  memory::store64(count, obr::proc::path(home));
+  memory::move(obr::proc::path(home) + 64L, addr, count);
 }
 
 /* 一行先攒在 grab 里，换行或满 240 个八位组再一次 out。
@@ -291,11 +309,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (total > 8192L) {
     return -1L;
   }
-  obr::oct::copy(parent, dest, parentLen);
+  memory::move(dest, parent, parentLen);
   if (slash == 1L) {
-    obr::oct::put(dest + parentLen * 8L, 0L, 47L);
+    memory::storeOctet(47L, (dest + parentLen * 8L) + (0L) * 8L);
   }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
+  memory::move(dest + (parentLen + slash) * 8L, name, nameLen);
   return total;
 }
 
@@ -305,7 +323,7 @@ deRfun collapse(long src, long srcLen, long dest): long {
   long out = 0L;
   if (srcLen > 0L && u8(src) == 47L) {
     absolute = 1L;
-    obr::oct::put(dest, 0L, 47L);
+    memory::storeOctet(47L, (dest) + (0L) * 8L);
     out = 1L;
   }
   long index = 0L;
@@ -339,8 +357,8 @@ deRfun collapse(long src, long srcLen, long dest): long {
           }
         }
       } else if (part == 2L && out == 0L) {
-        obr::oct::put(dest, 0L, 46L);
-        obr::oct::put(dest + 8L, 0L, 46L);
+        memory::storeOctet(46L, (dest) + (0L) * 8L);
+        memory::storeOctet(46L, (dest + 8L) + (0L) * 8L);
         out = 2L;
       } else if (part == 2L) {
         long slash = -1L;
@@ -366,9 +384,9 @@ deRfun collapse(long src, long srcLen, long dest): long {
           if (out + 3L > 8192L) {
             return -1L;
           }
-          obr::oct::put(dest + out * 8L, 0L, 47L);
-          obr::oct::put(dest + (out + 1L) * 8L, 0L, 46L);
-          obr::oct::put(dest + (out + 2L) * 8L, 0L, 46L);
+          memory::storeOctet(47L, (dest + out * 8L) + (0L) * 8L);
+          memory::storeOctet(46L, (dest + (out + 1L) * 8L) + (0L) * 8L);
+          memory::storeOctet(46L, (dest + (out + 2L) * 8L) + (0L) * 8L);
           out = out + 3L;
         } else if (slash < 0L) {
           out = 0L;
@@ -386,16 +404,16 @@ deRfun collapse(long src, long srcLen, long dest): long {
           return -1L;
         }
         if (lead == 1L) {
-          obr::oct::put(dest + out * 8L, 0L, 47L);
+          memory::storeOctet(47L, (dest + out * 8L) + (0L) * 8L);
           out = out + 1L;
         }
-        obr::oct::copy(src + start * 8L, dest + out * 8L, n);
+        memory::move(dest + out * 8L, src + start * 8L, n);
         out = out + n;
       }
     }
   }
   if (out == 0L) {
-    obr::oct::put(dest, 0L, 46L);
+    memory::storeOctet(46L, (dest) + (0L) * 8L);
     return 1L;
   }
   return out;
@@ -408,7 +426,7 @@ deRfun resolve(long cwd, long cwdLen, long path, long pathLen, long scratch, lon
   }
   long absLen = 0L;
   if (cwdLen < 1L || u8(path) == 47L) {
-    obr::oct::copy(path, scratch, pathLen);
+    memory::move(scratch, path, pathLen);
     absLen = pathLen;
   } else {
     absLen = joinPath(cwd, cwdLen, path, pathLen, scratch);
@@ -486,21 +504,26 @@ deRfun joinShow(string parent, string name): string {
    节点、链接和块数要再做系统调用，那些调用会写进目录批读用的同一块字节区。
    批读还没抄完就调用，下一条的名字长度会被盖掉，整层变成 cannot read。 */
 deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long mode, long uid, long gid, long stamp, long opt, string path, long now): void {
-  obr::oct::le64(entry, nameLen);
-  obr::oct::le64(entry + 64L, kind);
-  obr::oct::le64(entry + 128L, size);
-  obr::oct::le64(entry + 192L, mode);
-  obr::oct::le64(entry + 256L, uid);
-  obr::oct::le64(entry + 320L, gid);
-  obr::oct::le64(entry + 384L, name);
-  obr::oct::le64(entry + 448L, stamp);
+  memory::store64(nameLen, entry);
+  memory::store64(kind, entry + 64L);
+  memory::store64(size, entry + 128L);
+  memory::store64(mode, entry + 192L);
+  memory::store64(uid, entry + 256L);
+  memory::store64(gid, entry + 320L);
+  memory::store64(name, entry + 384L);
+  memory::store64(stamp, entry + 448L);
   long inode = 0L;
   long links = 1L;
-  long blocks = blocksOf(size, obr::oct::le64(opt + 512L));
+  long blockUnit = memory::load64(opt + 512L);
+  long blocks = 0L;
+  if (size > 0L && blockUnit > 0L) {
+    blocks = size / blockUnit;
+    if (size % blockUnit != 0L) { blocks = blocks + 1L; }
+  }
   if (now == 1L) {
     int plen = length(path);
     if (plen > 0 && plen <= 255) {
-      if (obr::oct::le64(opt + 448L) == 1L) {
+      if ((memory::load64(opt + 448L)) == 1L) {
         try {
           inode = obr::node::of(path);
         } catch (fail e) {
@@ -508,10 +531,10 @@ deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long 
         }
       }
       /* 内核 stat 把链接数固定写成 1。不再为这一栏对每个名字做一次 stat。 */
-      if (obr::oct::le64(opt + 640L) == 1L) {
+      if ((memory::load64(opt + 640L)) == 1L) {
         try {
           long raw = obr::blocks::of(path);
-          if (obr::oct::le64(opt + 512L) == 1024L) {
+          if ((memory::load64(opt + 512L)) == 1024L) {
             raw = (raw + 1L) / 2L;
           }
           blocks = raw;
@@ -520,15 +543,15 @@ deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long 
       }
     }
   }
-  obr::oct::le64(entry + 512L, inode);
-  obr::oct::le64(entry + 576L, links);
-  obr::oct::le64(entry + 640L, blocks);
+  memory::store64(inode, entry + 512L);
+  memory::store64(links, entry + 576L);
+  memory::store64(blocks, entry + 640L);
 }
 
 /* 目录记录已经全部抄出字节区之后，再按路径补节点、链接和块数。 */
 deRfun enrich(long home, long opt, long entries, long n, string parent): void {
-  long wantNode = obr::oct::le64(opt + 448L);
-  long wantBlock = obr::oct::le64(opt + 640L);
+  long wantNode = (memory::load64(opt + 448L));
+  long wantBlock = (memory::load64(opt + 640L));
   /* 长格式的链接数就是 1，不在这里按路径再 stat。-i 和 -s 仍要补节点和块数。 */
   if (wantNode != 1L && wantBlock != 1L) {
     return;
@@ -540,8 +563,8 @@ deRfun enrich(long home, long opt, long entries, long n, string parent): void {
   long index = 0L;
   while (index < n) {
     long entry = entryAt(entries, index);
-    long nameLen = obr::oct::le64(entry);
-    long name = obr::oct::le64(entry + 384L);
+    long nameLen = (memory::load64(entry));
+    long name = (memory::load64(entry + 384L));
     string full = joinShow(parent, octetsToText(name, nameLen));
     int fullLen = length(full);
     if (fullLen > 0 && fullLen <= 255) {
@@ -552,15 +575,15 @@ deRfun enrich(long home, long opt, long entries, long n, string parent): void {
         } catch (fail e) {
           inode = 0L;
         }
-        obr::oct::le64(entry + 512L, inode);
+        memory::store64(inode, entry + 512L);
       }
       if (wantBlock == 1L) {
         try {
           long raw = obr::blocks::of(full);
-          if (obr::oct::le64(opt + 512L) == 1024L) {
+          if ((memory::load64(opt + 512L)) == 1024L) {
             raw = (raw + 1L) / 2L;
           }
-          obr::oct::le64(entry + 640L, raw);
+          memory::store64(raw, entry + 640L);
         } catch (fail e) {
         }
       }
@@ -569,8 +592,105 @@ deRfun enrich(long home, long opt, long entries, long n, string parent): void {
   }
 }
 
+deRfun entryHome(): long {
+  static var[long] home = 0L;
+  if (home == 0L) {
+    home = obr::proc::home();
+  }
+  return home;
+}
+
+deRfun mapBlockAlloc(): long {
+  long block = obr::proc::alloc(entryHome(), LsMapBlockBits);
+  if (block == 0L) {
+    return 0L;
+  }
+  memory::store64(0L, block);
+  memory::repeat(block + 64L, 0L, LsMapSlots * 8L);
+  return block;
+}
+
+/* 把 index 映射到链式指针块里的一个槽；槽空时按 allocBits 申请新页块。
+   root 是指针根字段的位地址，index 是页号/池号。返回 0 表示内存不足。 */
+deRfun mapBlock(long root, long index, long allocBits): long {
+  long group = index / LsMapSlots;
+  long slot = index % LsMapSlots;
+  long link = root;
+  long block = memory::load64(link);
+  long at = 0L;
+  while (at < group) {
+    if (block == 0L) {
+      block = mapBlockAlloc();
+      if (block == 0L) {
+        return 0L;
+      }
+      memory::store64(block, link);
+    }
+    link = block;
+    block = memory::load64(link);
+    at = at + 1L;
+  }
+  if (block == 0L) {
+    block = mapBlockAlloc();
+    if (block == 0L) {
+      return 0L;
+    }
+    memory::store64(block, link);
+  }
+  long cell = block + 64L + slot * 64L;
+  long value = memory::load64(cell);
+  if (value == 0L) {
+    value = obr::proc::alloc(entryHome(), allocBits);
+    if (value == 0L) {
+      return 0L;
+    }
+    memory::store64(value, cell);
+  }
+  return value;
+}
+
+/* entry 表按 2048 项一页；页指针存在链式页表里，没有固定页数上限。 */
 deRfun entryAt(long base, long index): long {
-  return base + index * 768L;
+  long chunk = index / LsEntryChunk;
+  long slot = index % LsEntryChunk;
+  long block = mapBlock(base, chunk, LsEntryChunk * LsEntryStride);
+  if (block == 0L) {
+    return 0L;
+  }
+  return block + slot * LsEntryStride;
+}
+
+/* 名字池每 2048 个一页，每页 1 MiB；块首 64 位记录已用位数。 */
+deRfun namePoolBlock(long opt, long pool): long {
+  long block = mapBlock(opt + LsNameTable, pool, LsNamePoolBits + 64L);
+  if (block != 0L && pool + 1L > memory::load64(opt + LsNameHigh)) {
+    memory::store64(0L, block);
+    memory::store64(pool + 1L, opt + LsNameHigh);
+  }
+  return block;
+}
+
+deRfun namePoolAt(long opt, long pool): long {
+  long block = namePoolBlock(opt, pool);
+  if (block == 0L) {
+    return 0L;
+  }
+  return block + 64L;
+}
+
+deRfun nameUsedGet(long opt, long pool): long {
+  long block = namePoolBlock(opt, pool);
+  if (block == 0L) {
+    return LsNamePoolBits;
+  }
+  return memory::load64(block);
+}
+
+deRfun nameUsedSet(long opt, long pool, long value): void {
+  long block = namePoolBlock(opt, pool);
+  if (block != 0L) {
+    memory::store64(value, block);
+  }
 }
 
 /* 在 -a 的目录内容里补一项 . 或 ..。名字字节已经写进 namePool。
@@ -662,62 +782,222 @@ deRfun comesAfter(long base, long leftIndex, long rightIndex, long sortKey, long
   return 0L;
 }
 
-deRfun layIndex(long idx, long n): void {
+deRfun layIndex(long base, long idx, long n): void {
+  long limit = n < LsEntryChunk ? n : LsEntryChunk;
   long index = 0L;
+  long slot = idx;
+  long first = 0L;
+  if (n > 0L) { first = entryAt(base, 0L); }
+  if (first != 0L) {
+    long entry = first;
+    while (index < limit) {
+      memory::store64(entry, slot);
+      entry = entry + LsEntryStride;
+      slot = slot + 64L;
+      index = index + 1L;
+    }
+  } else {
+    if (limit > 0L) {
+      memory::repeat(slot, 0L, limit * 8L);
+      slot = slot + limit * 64L;
+    }
+    index = limit;
+  }
   while (index < n) {
-    memory::store64(index, idx + index * 64L);
+    memory::store64(entryAt(base, index), slot);
+    slot = slot + 64L;
     index = index + 1L;
   }
 }
 
-/* 父节点应排在子节点后面时，子节点上浮。比较次数按 n log n，不再两两插入。 */
-deRfun sortSift(long base, long idx, long start, long end, long sortKey, long reverse): void {
-  long root = start;
-  while (root * 2L + 1L <= end) {
-    long child = root * 2L + 1L;
-    long swap = root;
-    long rootIndex = memory::load64(idx + root * 64L);
-    long childIndex = memory::load64(idx + child * 64L);
-    if (comesAfter(base, childIndex, rootIndex, sortKey, reverse) == 1L) {
-      swap = child;
+deRfun sortEntriesName(long idx, long tmp, long n): void {
+  long scan = 1L;
+  long check = 1L;
+  long prev = idx;
+  if (n > 0L) { prev = memory::load64(idx); }
+  long aName = 0L;
+  long aLen = 0L;
+  if (prev != 0L) {
+    aName = memory::load64(prev + 384L);
+    aLen = memory::load64(prev);
+  }
+  long curSlot = idx + 64L;
+  while (check < n) {
+    long cur = memory::load64(curSlot);
+    long bName = memory::load64(cur + 384L);
+    long bLen = memory::load64(cur);
+    long shared = aLen;
+    if (bLen < shared) { shared = bLen; }
+    long order = 0L;
+    if (shared > 0L) { order = memory::compare(aName, bName, shared); }
+    if (order == 0L) {
+      if (aLen > bLen) { order = 1L; }
+      else if (aLen < bLen) { order = -1L; }
     }
-    if (child + 1L <= end) {
-      long right = child + 1L;
-      long rightIndex = memory::load64(idx + right * 64L);
-      long swapIndex = memory::load64(idx + swap * 64L);
-      if (comesAfter(base, rightIndex, swapIndex, sortKey, reverse) == 1L) {
-        swap = right;
+    if (order > 0L) {
+      scan = 0L;
+      check = n;
+    } else {
+      aName = bName;
+      aLen = bLen;
+      curSlot = curSlot + 64L;
+      check = check + 1L;
+    }
+  }
+  if (scan == 1L) { return; }
+  long src = idx;
+  long dst = tmp;
+  long width = 1L;
+  while (width < n) {
+    long left = 0L;
+    while (left < n) {
+      long mid = left + width;
+      if (mid > n) { mid = n; }
+      long right = mid + width;
+      if (right > n) { right = n; }
+      long pi = src + left * 64L;
+      long pj = src + mid * 64L;
+      long piEnd = src + mid * 64L;
+      long pjEnd = src + right * 64L;
+      long pk = dst + left * 64L;
+      while (pi < piEnd && pj < pjEnd) {
+        long a = memory::load64(pi);
+        long b = memory::load64(pj);
+        long aName = memory::load64(a + 384L);
+        long bName = memory::load64(b + 384L);
+        long aLen = memory::load64(a);
+        long bLen = memory::load64(b);
+        long shared = aLen;
+        if (bLen < shared) { shared = bLen; }
+        long order = 0L;
+        if (shared > 0L) { order = memory::compare(aName, bName, shared); }
+        if (order == 0L) {
+          if (aLen > bLen) { order = 1L; }
+          else if (aLen < bLen) { order = -1L; }
+        }
+        if (order > 0L) {
+          memory::store64(b, pk);
+          pj = pj + 64L;
+        } else {
+          memory::store64(a, pk);
+          pi = pi + 64L;
+        }
+        pk = pk + 64L;
       }
+      while (pi < piEnd) {
+        memory::store64(memory::load64(pi), pk);
+        pi = pi + 64L;
+        pk = pk + 64L;
+      }
+      while (pj < pjEnd) {
+        memory::store64(memory::load64(pj), pk);
+        pj = pj + 64L;
+        pk = pk + 64L;
+      }
+      left = right;
     }
-    if (swap == root) {
-      return;
+    long swap = src;
+    src = dst;
+    dst = swap;
+    width = width * 2L;
+  }
+  if (src != idx) {
+    long copy = 0L;
+    while (copy < n) {
+      memory::store64(memory::load64(src + copy * 64L), idx + copy * 64L);
+      copy = copy + 1L;
     }
-    long kept = memory::load64(idx + root * 64L);
-    memory::store64(memory::load64(idx + swap * 64L), idx + root * 64L);
-    memory::store64(kept, idx + swap * 64L);
-    root = swap;
   }
 }
 
-deRfun sortEntries(long base, long idx, long n, long sortKey, long reverse): void {
-  if (n < 2L) {
+deRfun sortEntries(long idx, long tmp, long n, long sortKey, long reverse): void {
+  if (sortKey == 0L && reverse == 0L) {
+    sortEntriesName(idx, tmp, n);
     return;
   }
-  long start = n / 2L - 1L;
-  while (1) {
-    sortSift(base, idx, start, n - 1L, sortKey, reverse);
-    if (start == 0L) {
-      break;
+  long src = idx;
+  long dst = tmp;
+  long width = 1L;
+  while (width < n) {
+    long left = 0L;
+    while (left < n) {
+      long mid = left + width;
+      if (mid > n) { mid = n; }
+      long right = mid + width;
+      if (right > n) { right = n; }
+      long pi = src + left * 64L;
+      long pj = src + mid * 64L;
+      long piEnd = src + mid * 64L;
+      long pjEnd = src + right * 64L;
+      long pk = dst + left * 64L;
+      while (pi < piEnd && pj < pjEnd) {
+        long a = memory::load64(pi);
+        long b = memory::load64(pj);
+        long aLen = memory::load64(a);
+        long bLen = memory::load64(b);
+        long aName = memory::load64(a + 384L);
+        long bName = memory::load64(b + 384L);
+        long shared = aLen;
+        if (bLen < shared) { shared = bLen; }
+        long ord = 0L;
+        if (shared > 0L) { ord = memory::compare(aName, bName, shared); }
+        if (ord == 0L) {
+          if (aLen > bLen) { ord = 1L; }
+          else if (aLen < bLen) { ord = 2L; }
+        } else if (ord < 0L) {
+          ord = 2L;
+        } else {
+          ord = 1L;
+        }
+        if (sortKey == 1L || sortKey == 2L) {
+          long sl = memory::load64(a + 128L);
+          long sr = memory::load64(b + 128L);
+          if (sortKey == 2L) {
+            sl = memory::load64(a + 448L);
+            sr = memory::load64(b + 448L);
+          }
+          if (sl != sr) {
+            if (sl < sr) { ord = 1L; } else { ord = 2L; }
+          }
+        }
+        long takeB = 0L;
+        if (reverse == 1L) {
+          if (ord == 2L) { takeB = 1L; }
+        } else if (ord == 1L) {
+          takeB = 1L;
+        }
+        if (takeB == 1L) {
+          memory::store64(b, pk);
+          pj = pj + 64L;
+        } else {
+          memory::store64(a, pk);
+          pi = pi + 64L;
+        }
+        pk = pk + 64L;
+      }
+      while (pi < piEnd) {
+        memory::store64(memory::load64(pi), pk);
+        pi = pi + 64L;
+        pk = pk + 64L;
+      }
+      while (pj < pjEnd) {
+        memory::store64(memory::load64(pj), pk);
+        pj = pj + 64L;
+        pk = pk + 64L;
+      }
+      left = right;
     }
-    start = start - 1L;
+    long swap = src;
+    src = dst;
+    dst = swap;
+    width = width * 2L;
   }
-  long end = n - 1L;
-  while (end > 0L) {
-    long top = memory::load64(idx);
-    memory::store64(memory::load64(idx + end * 64L), idx);
-    memory::store64(top, idx + end * 64L);
-    end = end - 1L;
-    sortSift(base, idx, 0L, end, sortKey, reverse);
+  if (src != idx) {
+    long copy = 0L;
+    while (copy < n) {
+      memory::store64(memory::load64(src + copy * 64L), idx + copy * 64L);
+      copy = copy + 1L;
+    }
   }
 }
 
@@ -878,7 +1158,7 @@ deRfun markOf(long kind, long mode, long style): long {
 
 /* 已经往标准输出放过字节。目录标题前据此决定要不要先空一行。 */
 deRfun noteOut(long opt): void {
-  obr::oct::le64(opt + 1024L, 1L);
+  memory::store64(1L, opt + 1024L);
 }
 
 deRfun emitSpan(long home, long opt, long addr, long count): long {
@@ -890,7 +1170,7 @@ deRfun emitSpan(long home, long opt, long addr, long count): long {
     return 0L;
   }
   /* 名字直接交给出缓冲。逐个字符拼字符串会为每个字母分配一份新串。 */
-  long grab = obr::oct::le64(opt + 2432L);
+  long grab = (memory::load64(opt + 2432L));
   if (grab == 0L || count > 512L) {
     string text = "";
     long index = 0L;
@@ -901,7 +1181,7 @@ deRfun emitSpan(long home, long opt, long addr, long count): long {
     }
     return emitText(home, opt, text);
   }
-  obr::oct::copy(addr, grab, count);
+  memory::move(grab, addr, count);
   if (obr::print::out(home, grab, count) != 0L) {
     writeErr(home, "ls: write error\n");
     return -1L;
@@ -942,7 +1222,7 @@ deRfun emitLiteral(long home, long opt, string text): long {
 }
 
 deRfun emitOctet(long home, long opt, long octet): long {
-  long grab = obr::oct::le64(opt + 2432L);
+  long grab = (memory::load64(opt + 2432L));
   if (grab == 0L) {
     if (obr::print::byte(home, octet & 255L) != 0L) {
       writeErr(home, "ls: write error\n");
@@ -964,7 +1244,7 @@ deRfun emitOctet(long home, long opt, long octet): long {
   if (count == 0L) {
     noteOut(opt);
   }
-  obr::oct::put(grab, count, octet & 255L);
+  memory::storeOctet(octet & 255L, (grab) + (count) * 8L);
   lineHold(2L, count + 1L, &at, &count);
   long unit = octet & 255L;
   if (unit == 10L) {
@@ -1024,24 +1304,24 @@ deRfun emitName(long home, long opt, long addr, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  if (obr::oct::le64(opt + 576L) == 0L) {
+  if ((memory::load64(opt + 576L)) == 0L) {
     return emitSpan(home, opt, addr, count);
   }
-  long dest = obr::oct::le64(opt + 1280L);
+  long dest = (memory::load64(opt + 1280L));
   long index = 0L;
   while (index < count) {
     long octet = u8(addr + index * 8L);
     if (octet < 32L || octet > 126L) {
       octet = 63L;
     }
-    obr::oct::put(dest + index * 8L, 0L, octet);
+    memory::storeOctet(octet, (dest + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   return emitSpan(home, opt, dest, count);
 }
 
 deRfun emitMode(long home, long opt, long kind, long mode): long {
-  long dest = obr::oct::le64(opt + 1216L);
+  long dest = (memory::load64(opt + 1216L));
   long type = 45L;
   if (isDir(kind) == 1L) {
     type = 100L;
@@ -1050,7 +1330,7 @@ deRfun emitMode(long home, long opt, long kind, long mode): long {
   } else if (kind != 1L && kind != 5L) {
     type = 63L;
   }
-  obr::oct::put(dest, 0L, type);
+  memory::storeOctet(type, (dest) + (0L) * 8L);
   long bits = mode % 512L;
   long flag = 256L;
   long index = 0L;
@@ -1068,7 +1348,7 @@ deRfun emitMode(long home, long opt, long kind, long mode): long {
         ch = 120L;
       }
     }
-    obr::oct::put(dest + (index + 1L) * 8L, 0L, ch);
+    memory::storeOctet(ch, (dest + (index + 1L) * 8L) + (0L) * 8L);
     flag = flag / 2L;
     index = index + 1L;
   }
@@ -1077,16 +1357,16 @@ deRfun emitMode(long home, long opt, long kind, long mode): long {
 
 /* 序列号来自 obr.stat.node。块数按量好的宽度补空格。 */
 deRfun emitLead(long home, long opt, long blocks, long inode): long {
-  if (obr::oct::le64(opt + 448L) == 1L) {
-    if (emitDecimal(home, opt, inode, obr::oct::le64(opt + 2560L)) != 0L) {
+  if ((memory::load64(opt + 448L)) == 1L) {
+    if (emitDecimal(home, opt, inode, (memory::load64(opt + 2560L))) != 0L) {
       return -1L;
     }
     if (emitOctet(home, opt, 32L) != 0L) {
       return -1L;
     }
   }
-  if (obr::oct::le64(opt + 640L) == 1L) {
-    if (emitDecimal(home, opt, blocks, obr::oct::le64(opt + 2240L)) != 0L) {
+  if ((memory::load64(opt + 640L)) == 1L) {
+    if (emitDecimal(home, opt, blocks, (memory::load64(opt + 2240L))) != 0L) {
       return -1L;
     }
     if (emitOctet(home, opt, 32L) != 0L) {
@@ -1097,6 +1377,9 @@ deRfun emitLead(long home, long opt, long blocks, long inode): long {
 }
 
 deRfun measure(long opt, long base, long idx, long n): void {
+  if (memory::load64(opt + LsMeasureReady) == 1L) {
+    return;
+  }
   long maxName = 0L;
   long maxOwner = 1L;
   long maxGroup = 1L;
@@ -1105,88 +1388,94 @@ deRfun measure(long opt, long base, long idx, long n): void {
   long maxInode = 1L;
   long maxLinks = 1L;
   long total = 0L;
-  long style = obr::oct::le64(opt + 192L);
+  long style = (memory::load64(opt + 192L));
+  long shape = (memory::load64(opt));
+  long wantInode = (memory::load64(opt + 448L));
+  long wantBlocks = (memory::load64(opt + 640L));
   long index = 0L;
   while (index < n) {
-    long which = memory::load64(idx + index * 64L);
-    long entry = entryAt(base, which);
+    long entry = memory::load64(idx + index * 64L);
     long nameLen = memory::load64(entry);
-    long kind = memory::load64(entry + 64L);
-    long size = memory::load64(entry + 128L);
-    long mode = memory::load64(entry + 192L);
-    long uid = memory::load64(entry + 256L);
-    long gid = memory::load64(entry + 320L);
     long extra = 0L;
-    if (markOf(kind, mode, style) != 0L) {
-      extra = 1L;
+    if (style != 0L) {
+      if (markOf(memory::load64(entry + 64L), memory::load64(entry + 192L), style) != 0L) {
+        extra = 1L;
+      }
     }
     if (nameLen + extra > maxName) {
       maxName = nameLen + extra;
     }
-    long blocks = memory::load64(entry + 640L);
-    total = total + blocks;
-    long inodeDigits = digitsOf(memory::load64(entry + 512L));
-    if (inodeDigits > maxInode) {
-      maxInode = inodeDigits;
-    }
-    long linkDigits = digitsOf(memory::load64(entry + 576L));
-    if (linkDigits > maxLinks) {
-      maxLinks = linkDigits;
-    }
-    long blockDigits = digitsOf(blocks);
-    if (blockDigits > maxBlocks) {
-      maxBlocks = blockDigits;
-    }
-    long sizeDigits = 0L;
-    if (obr::oct::le64(opt + 2688L) == 1L) {
-      sizeDigits = humanSize(0L, 0L, 0L, size);
-    } else {
-      sizeDigits = digitsOf(size);
-    }
-    if (sizeDigits > maxSize) {
-      maxSize = sizeDigits;
-    }
-    if (obr::oct::le64(opt + 704L) == 0L) {
-      long ownerDigits = digitsOf(uid);
-      if (ownerDigits > maxOwner) {
-        maxOwner = ownerDigits;
+    if (shape == 1L) {
+      long blocks = memory::load64(entry + 640L);
+      total = total + blocks;
+      if (wantBlocks == 1L) {
+        long blockDigits = digitsOf(blocks);
+        if (blockDigits > maxBlocks) { maxBlocks = blockDigits; }
       }
-    }
-    if (obr::oct::le64(opt + 768L) == 0L) {
-      long groupDigits = digitsOf(gid);
-      if (groupDigits > maxGroup) {
-        maxGroup = groupDigits;
+      if (wantInode == 1L) {
+        long inodeDigits = digitsOf(memory::load64(entry + 512L));
+        if (inodeDigits > maxInode) { maxInode = inodeDigits; }
+      }
+      long linkDigits = digitsOf(memory::load64(entry + 576L));
+      if (linkDigits > maxLinks) { maxLinks = linkDigits; }
+      long size = memory::load64(entry + 128L);
+      long sizeDigits = 0L;
+      if ((memory::load64(opt + 2688L)) == 1L) {
+        sizeDigits = humanSize(0L, 0L, 0L, size);
+      } else {
+        sizeDigits = digitsOf(size);
+      }
+      if (sizeDigits > maxSize) { maxSize = sizeDigits; }
+      if ((memory::load64(opt + 704L)) == 0L) {
+        long ownerDigits = digitsOf(memory::load64(entry + 256L));
+        if (ownerDigits > maxOwner) { maxOwner = ownerDigits; }
+      }
+      if ((memory::load64(opt + 768L)) == 0L) {
+        long groupDigits = digitsOf(memory::load64(entry + 320L));
+        if (groupDigits > maxGroup) { maxGroup = groupDigits; }
+      }
+    } else {
+      if (wantInode == 1L) {
+        long inodeDigits = digitsOf(memory::load64(entry + 512L));
+        if (inodeDigits > maxInode) { maxInode = inodeDigits; }
+      }
+      if (wantBlocks == 1L) {
+        long blocks = memory::load64(entry + 640L);
+        total = total + blocks;
+        long blockDigits = digitsOf(blocks);
+        if (blockDigits > maxBlocks) { maxBlocks = blockDigits; }
       }
     }
     index = index + 1L;
   }
-  obr::oct::le64(opt + 1984L, maxName);
-  obr::oct::le64(opt + 2048L, maxOwner);
-  obr::oct::le64(opt + 2112L, maxGroup);
-  obr::oct::le64(opt + 2176L, maxSize);
-  obr::oct::le64(opt + 2240L, maxBlocks);
-  obr::oct::le64(opt + 2304L, total);
-  obr::oct::le64(opt + 2560L, maxInode);
-  obr::oct::le64(opt + 2624L, maxLinks);
+  memory::store64(maxName, opt + 1984L);
+  memory::store64(maxOwner, opt + 2048L);
+  memory::store64(maxGroup, opt + 2112L);
+  memory::store64(maxSize, opt + 2176L);
+  memory::store64(maxBlocks, opt + 2240L);
+  memory::store64(total, opt + 2304L);
+  memory::store64(maxInode, opt + 2560L);
+  memory::store64(maxLinks, opt + 2624L);
 }
 
 deRfun leadWidth(long opt): long {
   long width = 0L;
-  if (obr::oct::le64(opt + 448L) == 1L) {
-    width = width + obr::oct::le64(opt + 2560L) + 1L;
+  if ((memory::load64(opt + 448L)) == 1L) {
+    width = width + (memory::load64(opt + 2560L)) + 1L;
   }
-  if (obr::oct::le64(opt + 640L) == 1L) {
-    width = width + obr::oct::le64(opt + 2240L) + 1L;
+  if ((memory::load64(opt + 640L)) == 1L) {
+    width = width + (memory::load64(opt + 2240L)) + 1L;
   }
   return width;
 }
 
 deRfun namePart(long opt, long entry): long {
   long extra = 0L;
-  if (markOf(obr::oct::le64(entry + 64L), obr::oct::le64(entry + 192L), obr::oct::le64(opt + 192L)) != 0L) {
+  long style = memory::load64(opt + 192L);
+  if (style != 0L && markOf((memory::load64(entry + 64L)), (memory::load64(entry + 192L)), style) != 0L) {
     extra = 1L;
   }
-  return obr::oct::le64(entry) + extra;
+  return (memory::load64(entry)) + extra;
 }
 
 deRfun floorDiv(long n, long d): long {
@@ -1356,7 +1645,7 @@ deRfun emitZero2(long home, long opt, long value): long {
 
 /* 六个月以内，且不晚于现在：Mmm dd HH:MM。否则 Mmm dd  YYYY。两边各留一个空格。 */
 deRfun emitWhen(long home, long opt, long when): long {
-  long now = obr::oct::le64(opt + 2496L);
+  long now = (memory::load64(opt + 2496L));
   long clock = 0L;
   if (when <= now && when >= monthsAgo(now)) {
     clock = 1L;
@@ -1596,11 +1885,11 @@ deRfun emitItem(long home, long opt, long entry, long mode): long {
   if (mode == 1L) {
     return writeLong(home, opt, entry);
   }
-  long kind = obr::oct::le64(entry + 64L);
-  long size = obr::oct::le64(entry + 128L);
-  long bits = obr::oct::le64(entry + 192L);
-  long blocks = obr::oct::le64(entry + 640L);
-  long inode = obr::oct::le64(entry + 512L);
+  long kind = (memory::load64(entry + 64L));
+  long size = (memory::load64(entry + 128L));
+  long bits = (memory::load64(entry + 192L));
+  long blocks = (memory::load64(entry + 640L));
+  long inode = (memory::load64(entry + 512L));
   if (emitLead(home, opt, blocks, inode) != 0L) {
     return -1L;
   }
@@ -1611,39 +1900,39 @@ deRfun emitItem(long home, long opt, long entry, long mode): long {
     if (emitOctet(home, opt, 32L) != 0L) {
       return -1L;
     }
-    if (emitDecimal(home, opt, obr::oct::le64(entry + 576L), obr::oct::le64(opt + 2624L)) != 0L) {
+    if (emitDecimal(home, opt, (memory::load64(entry + 576L)), (memory::load64(opt + 2624L))) != 0L) {
       return -1L;
     }
-    if (obr::oct::le64(opt + 704L) == 0L) {
+    if ((memory::load64(opt + 704L)) == 0L) {
       if (emitOctet(home, opt, 32L) != 0L) {
         return -1L;
       }
-      if (emitDecimal(home, opt, obr::oct::le64(entry + 256L), obr::oct::le64(opt + 2048L)) != 0L) {
+      if (emitDecimal(home, opt, (memory::load64(entry + 256L)), (memory::load64(opt + 2048L))) != 0L) {
         return -1L;
       }
     }
-    if (obr::oct::le64(opt + 768L) == 0L) {
+    if ((memory::load64(opt + 768L)) == 0L) {
       if (emitOctet(home, opt, 32L) != 0L) {
         return -1L;
       }
-      if (emitDecimal(home, opt, obr::oct::le64(entry + 320L), obr::oct::le64(opt + 2112L)) != 0L) {
+      if (emitDecimal(home, opt, (memory::load64(entry + 320L)), (memory::load64(opt + 2112L))) != 0L) {
         return -1L;
       }
     }
     if (emitOctet(home, opt, 32L) != 0L) {
       return -1L;
     }
-    if (emitDecimal(home, opt, size, obr::oct::le64(opt + 2176L)) != 0L) {
+    if (emitDecimal(home, opt, size, (memory::load64(opt + 2176L))) != 0L) {
       return -1L;
     }
-    if (emitWhen(home, opt, obr::oct::le64(entry + 448L)) != 0L) {
+    if (emitWhen(home, opt, (memory::load64(entry + 448L))) != 0L) {
       return -1L;
     }
   }
-  if (emitName(home, opt, obr::oct::le64(entry + 384L), obr::oct::le64(entry)) != 0L) {
+  if (emitName(home, opt, (memory::load64(entry + 384L)), (memory::load64(entry))) != 0L) {
     return -1L;
   }
-  long mark = markOf(kind, bits, obr::oct::le64(opt + 192L));
+  long mark = markOf(kind, bits, (memory::load64(opt + 192L)));
   if (mark != 0L) {
     if (emitOctet(home, opt, mark) != 0L) {
       return -1L;
@@ -1661,8 +1950,8 @@ deRfun columnCount(long opt, long n): long {
   if (n < 1L) {
     return 1L;
   }
-  long width = obr::oct::le64(opt + 832L);
-  long item = leadWidth(opt) + obr::oct::le64(opt + 1984L);
+  long width = (memory::load64(opt + 832L));
+  long item = leadWidth(opt) + (memory::load64(opt + 1984L));
   if (item < 1L) {
     item = 1L;
   }
@@ -1680,7 +1969,7 @@ deRfun columnCount(long opt, long n): long {
 }
 
 deRfun padGap(long home, long opt, long entry): long {
-  long pad = obr::oct::le64(opt + 1984L) - namePart(opt, entry);
+  long pad = (memory::load64(opt + 1984L)) - namePart(opt, entry);
   if (pad > 0L) {
     if (emitSpaces(home, opt, pad) != 0L) {
       return -1L;
@@ -1721,17 +2010,13 @@ deRfun emitPacked(long home, long opt, long addr, long count): long {
     writeErr(home, "ls: write error\n");
     return -1L;
   }
-  if (obr::print::flush(home) != 0L) {
-    writeErr(home, "ls: write error\n");
-    return -1L;
-  }
   noteOut(opt);
   return 0L;
 }
 
 deRfun showDown(long home, long opt, long base, long idx, long n): long {
   /* 带 -i、-s 或 -q 时仍逐项写。普通名字一行一次交出。 */
-  if (obr::oct::le64(opt + 448L) == 1L || obr::oct::le64(opt + 576L) == 1L || obr::oct::le64(opt + 640L) == 1L) {
+  if ((memory::load64(opt + 448L)) == 1L || (memory::load64(opt + 576L)) == 1L || (memory::load64(opt + 640L)) == 1L) {
     long cols = columnCount(opt, n);
     long rows = (n + cols - 1L) / cols;
     long row = 0L;
@@ -1740,19 +2025,12 @@ deRfun showDown(long home, long opt, long base, long idx, long n): long {
       while (col < cols) {
         long pos = row + col * rows;
         if (pos < n) {
-          long which = obr::oct::le64(idx + pos * 64L);
-          long entry = entryAt(base, which);
+          long entry = memory::load64(idx + pos * 64L);
           if (emitItem(home, opt, entry, 2L) != 0L) {
             return -1L;
           }
           long more = 0L;
-          long next = col + 1L;
-          while (next < cols) {
-            if (row + next * rows < n) {
-              more = 1L;
-            }
-            next = next + 1L;
-          }
+          if (col + 1L < cols && row + (col + 1L) * rows < n) { more = 1L; }
           if (more == 1L && padGap(home, opt, entry) != 0L) {
             return -1L;
           }
@@ -1768,8 +2046,53 @@ deRfun showDown(long home, long opt, long base, long idx, long n): long {
   }
   long cols = columnCount(opt, n);
   long rows = (n + cols - 1L) / cols;
-  long grab = obr::oct::le64(opt + 2432L);
-  long width = obr::oct::le64(opt + 1984L);
+  long grab = (memory::load64(opt + 2432L));
+  long width = (memory::load64(opt + 1984L));
+  if (memory::load64(opt + 192L) == 0L && width <= 480L) {
+    long used = 0L;
+    long row = 0L;
+    long slotStep = rows * 64L;
+    long stride = width + 2L;
+    while (row < rows) {
+      long left = n - 1L - row;
+      long rowCols = 0L;
+      if (left >= 0L) {
+        rowCols = left / rows + 1L;
+        if (rowCols > cols) { rowCols = cols; }
+      }
+      long rowMax = rowCols * stride;
+      if (used + rowMax > 500L) {
+        if (obr::print::out(home, grab, used) != 0L) { return -1L; }
+        used = 0L;
+      }
+      if (rowMax > 0L) {
+        memory::repeat(grab + used * 8L, 32L, rowMax);
+      }
+      long slot = idx + row * 64L;
+      long col = 0L;
+      long lastLen = 0L;
+      while (col < rowCols) {
+        long entry = memory::load64(slot);
+        long nameLen = memory::load64(entry);
+        long name = memory::load64(entry + 384L);
+        if (nameLen > 0L) {
+          memory::move(grab + (used + col * stride) * 8L, name, nameLen);
+        }
+        if (col + 1L == rowCols) { lastLen = nameLen; }
+        slot = slot + slotStep;
+        col = col + 1L;
+      }
+      if (rowCols > 0L) {
+        used = used + (rowCols - 1L) * stride + lastLen;
+      }
+      memory::storeOctet(10L, grab + used * 8L);
+      used = used + 1L;
+      row = row + 1L;
+    }
+    if (used > 0L && obr::print::out(home, grab, used) != 0L) { return -1L; }
+    noteOut(opt);
+    return 0L;
+  }
   long row = 0L;
   while (row < rows) {
     long used = 0L;
@@ -1777,17 +2100,10 @@ deRfun showDown(long home, long opt, long base, long idx, long n): long {
     while (col < cols) {
       long pos = row + col * rows;
       if (pos < n) {
-        long which = memory::load64(idx + pos * 64L);
-        long entry = entryAt(base, which);
+        long entry = memory::load64(idx + pos * 64L);
         used = layName(grab, used, opt, entry);
         long more = 0L;
-        long next = col + 1L;
-        while (next < cols) {
-          if (row + next * rows < n) {
-            more = 1L;
-          }
-          next = next + 1L;
-        }
+        if (col + 1L < cols && row + (col + 1L) * rows < n) { more = 1L; }
         if (more == 1L) {
           long pad = width - namePart(opt, entry);
           if (pad < 0L) {
@@ -1810,11 +2126,10 @@ deRfun showDown(long home, long opt, long base, long idx, long n): long {
 
 deRfun showAcross(long home, long opt, long base, long idx, long n): long {
   long cols = columnCount(opt, n);
-  if (obr::oct::le64(opt + 448L) == 1L || obr::oct::le64(opt + 576L) == 1L || obr::oct::le64(opt + 640L) == 1L) {
+  if ((memory::load64(opt + 448L)) == 1L || (memory::load64(opt + 576L)) == 1L || (memory::load64(opt + 640L)) == 1L) {
     long index = 0L;
     while (index < n) {
-      long which = obr::oct::le64(idx + index * 64L);
-      long entry = entryAt(base, which);
+      long entry = memory::load64(idx + index * 64L);
       if (emitItem(home, opt, entry, 2L) != 0L) {
         return -1L;
       }
@@ -1835,15 +2150,14 @@ deRfun showAcross(long home, long opt, long base, long idx, long n): long {
     }
     return 0L;
   }
-  long grab = obr::oct::le64(opt + 2432L);
-  long width = obr::oct::le64(opt + 1984L);
+  long grab = (memory::load64(opt + 2432L));
+  long width = (memory::load64(opt + 1984L));
   long index = 0L;
   while (index < n) {
     long used = 0L;
     long col = 0L;
     while (col < cols && index < n) {
-      long which = memory::load64(idx + index * 64L);
-      long entry = entryAt(base, which);
+      long entry = memory::load64(idx + index * 64L);
       used = layName(grab, used, opt, entry);
       long endLine = 0L;
       if (index + 1L == n || col + 1L == cols) {
@@ -1870,11 +2184,10 @@ deRfun showAcross(long home, long opt, long base, long idx, long n): long {
 
 deRfun showStream(long home, long opt, long base, long idx, long n): long {
   long column = 0L;
-  long width = obr::oct::le64(opt + 832L);
+  long width = (memory::load64(opt + 832L));
   long index = 0L;
   while (index < n) {
-    long which = obr::oct::le64(idx + index * 64L);
-    long entry = entryAt(base, which);
+    long entry = memory::load64(idx + index * 64L);
     long part = leadWidth(opt) + namePart(opt, entry);
     long extra = 0L;
     if (index + 1L < n) {
@@ -1905,7 +2218,7 @@ deRfun showStream(long home, long opt, long base, long idx, long n): long {
 /* withTotal 为 1 时，长格式先写 total。返回 0 成功，-1 写失败。 */
 deRfun showEntries(long home, long opt, long base, long idx, long n, long withTotal): long {
   measure(opt, base, idx, n);
-  long shape = obr::oct::le64(opt);
+  long shape = (memory::load64(opt));
   if (withTotal == 1L && shape == 1L) {
     /* total 行前再清一次行缓冲，不把别的写行留下的计数带进来。 */
     long holdAt = 0L;
@@ -1928,7 +2241,7 @@ deRfun showEntries(long home, long opt, long base, long idx, long n, long withTo
     if (emitLiteral(home, opt, "total ") != 0L) {
       return -1L;
     }
-    if (emitDecimal(home, opt, obr::oct::le64(opt + 2304L), 0L) != 0L) {
+    if (emitDecimal(home, opt, (memory::load64(opt + 2304L)), 0L) != 0L) {
       return -1L;
     }
     if (emitOctet(home, opt, 10L) != 0L) {
@@ -1942,15 +2255,11 @@ deRfun showEntries(long home, long opt, long base, long idx, long n, long withTo
     }
     long index = 0L;
     while (index < n) {
-      long which = obr::oct::le64(idx + index * 64L);
-      if (emitItem(home, opt, entryAt(base, which), mode) != 0L) {
+      long entry = memory::load64(idx + index * 64L);
+      if (emitItem(home, opt, entry, mode) != 0L) {
         return -1L;
       }
       /* 一行一次交出。整表攒成一次大写会走成块铺屏，换行和后面的名字会叠在同一行。 */
-      if (obr::print::flush(home) != 0L) {
-        writeErr(home, "ls: write error\n");
-        return -1L;
-      }
       index = index + 1L;
     }
     return 0L;
@@ -1964,12 +2273,43 @@ deRfun showEntries(long home, long opt, long base, long idx, long n, long withTo
   return showDown(home, opt, base, idx, n);
 }
 
-deRfun orderEntries(long opt, long base, long idx, long n): void {
-  layIndex(idx, n);
-  if (obr::oct::le64(opt + 384L) == 1L || n < 2L) {
-    return;
+deRfun orderEntries(long home, long opt, long base, long n): long {
+  if (n < 1L) {
+    return 1L;
   }
-  sortEntries(base, idx, n, obr::oct::le64(opt + 320L), obr::oct::le64(opt + 256L));
+  long ptr = memory::load64(opt + LsIndexPtr);
+  long cap = memory::load64(opt + LsIndexCap);
+  if (ptr == 0L || cap < n) {
+    long nextCap = cap;
+    if (nextCap < 1024L) {
+      nextCap = 1024L;
+    }
+    while (nextCap < n) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        nextCap = n;
+        break;
+      }
+      nextCap = grown;
+    }
+    long block = obr::proc::alloc(home, nextCap * 64L);
+    if (block == 0L) {
+      return 0L;
+    }
+    memory::store64(block, opt + LsIndexPtr);
+    memory::store64(nextCap, opt + LsIndexCap);
+    ptr = block;
+  }
+  layIndex(base, ptr, n);
+  if ((memory::load64(opt + 384L)) != 1L && n > 1L) {
+    long temp = obr::proc::alloc(home, n * 64L);
+    if (temp == 0L) {
+      return 0L;
+    }
+    sortEntries(ptr, temp, n, (memory::load64(opt + 320L)), (memory::load64(opt + 256L)));
+    obr::proc::free(home, temp, n * 64L);
+  }
+  return 1L;
 }
 
 deRfun spanStep(long count): long {
@@ -1982,16 +2322,44 @@ deRfun spanStep(long count): long {
 }
 
 deRfun poolAdd(long opt, long name, long nameLen): long {
-  long pool = obr::oct::le64(opt + 1536L);
-  long cap = obr::oct::le64(opt + 1600L);
-  long at = obr::oct::le64(opt + 1664L);
+  long pool = (memory::load64(opt + 1536L));
+  long cap = (memory::load64(opt + 1600L));
+  long at = (memory::load64(opt + 1664L));
   long step = spanStep(nameLen);
-  if (at < 0L || step < 64L || at + step > cap) {
+  if (at < 0L || step < 64L) {
     return 1L;
   }
-  obr::oct::le64(pool + at, nameLen);
-  obr::oct::copy(name, pool + at + 64L, nameLen);
-  obr::oct::le64(opt + 1664L, at + step);
+  long need = at + step;
+  if (need < 0L) {
+    return 1L;
+  }
+  if (pool == 0L || need > cap) {
+    long nextCap = cap;
+    if (nextCap < 4096L) {
+      nextCap = 4096L;
+    }
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        nextCap = need;
+        break;
+      }
+      nextCap = grown;
+    }
+    long next = obr::proc::alloc(entryHome(), nextCap);
+    if (next == 0L) {
+      return 1L;
+    }
+    if (pool != 0L && at > 0L) {
+      memory::move(next, pool, at / 8L);
+    }
+    memory::store64(next, opt + 1536L);
+    memory::store64(nextCap, opt + 1600L);
+    pool = next;
+  }
+  memory::store64(nameLen, pool + at);
+  memory::move(pool + at + 64L, name, nameLen);
+  memory::store64(need, opt + 1664L);
   return 0L;
 }
 
@@ -1999,30 +2367,30 @@ deRfun childName(long pool, long start, long index, long* at, long* len): void {
   long cursor = start;
   long item = 0L;
   while (item < index) {
-    long n = obr::oct::le64(pool + cursor);
+    long n = (memory::load64(pool + cursor));
     cursor = cursor + spanStep(n);
     item = item + 1L;
   }
-  *len = obr::oct::le64(pool + cursor);
+  *len = (memory::load64(pool + cursor));
   *at = pool + cursor + 64L;
 }
 
 /* 祖先 0 到 sp 含当前目录。foldedLen 小于 0 时改比原始路径。 */
 deRfun looped(long opt, long sp, long raw, long rawLen, long folded, long foldedLen): long {
-  long paths = obr::oct::le64(opt + 1728L);
-  long anc = obr::oct::le64(opt + 1792L);
-  long frames = obr::oct::le64(opt + 1856L);
+  long paths = (memory::load64(opt + 1728L));
+  long anc = (memory::load64(opt + 1792L));
+  long frames = (memory::load64(opt + 1856L));
   long index = 0L;
   while (index <= sp) {
     long frame = frames + index * 512L;
-    long alen = obr::oct::le64(frame + 384L);
+    long alen = (memory::load64(frame + 384L));
     long hit = 0L;
     if (alen >= 0L && foldedLen >= 0L) {
       if (sameSpan(anc + index * 65536L, alen, folded, foldedLen) == 1L) {
         hit = 1L;
       }
     } else {
-      long plen = obr::oct::le64(frame);
+      long plen = (memory::load64(frame));
       if (sameSpan(paths + index * 65536L, plen, raw, rawLen) == 1L) {
         hit = 1L;
       }
@@ -2036,7 +2404,7 @@ deRfun looped(long opt, long sp, long raw, long rawLen, long folded, long folded
 }
 
 deRfun writeHead(long home, long opt, long path, long pathLen): long {
-  if (obr::oct::le64(opt + 1024L) == 1L) {
+  if ((memory::load64(opt + 1024L)) == 1L) {
     if (emitOctet(home, opt, 10L) != 0L) {
       return -1L;
     }
@@ -2049,22 +2417,42 @@ deRfun writeHead(long home, long opt, long path, long pathLen): long {
 
 /* 返回 0 这一层列完，1 这一层失败，-1 必须停。子目录名字按排序装进池。 */
 deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long heads): long {
-  long entries = obr::oct::le64(opt + 1344L);
-  long indices = obr::oct::le64(opt + 1408L);
-  long namePool = obr::oct::le64(opt + 1472L);
-  long grab = obr::oct::le64(opt + 2432L);
-  long nameCap = 1024L * 512L * 8L;
-  long nameUsed = 0L;
+  long entries = (memory::load64(opt + 1344L));
+  long indices = 0L;
+  long grab = (memory::load64(opt + 2432L));
   long n = 0L;
+  /* 名字池按页轮换；每层把已经分配过的池头清零。 */
+  long clearPool = 0L;
+  long poolCount = memory::load64(opt + LsNameHigh);
+  while (clearPool < poolCount) {
+    nameUsedSet(opt, clearPool, 0L);
+    clearPool = clearPool + 1L;
+  }
   string parentText = "";
   /* 目录记录已经包含短格式所需的全部字段。只有额外 stat 才需要拼绝对路径。 */
   /* 长格式不再为链接数拼绝对路径。只有 -i 和 -s 还要按路径补字段。 */
-  boolean needPath = obr::oct::le64(opt + 448L) == 1L || obr::oct::le64(opt + 640L) == 1L;
+  boolean needPath = (memory::load64(opt + 448L)) == 1L || (memory::load64(opt + 640L)) == 1L;
   if (needPath && dirLen > 0L && dirLen <= 255L) {
     parentText = octetsToText(dir, dirLen);
   }
+  long plain = 0L;
+  if (memory::load64(opt) == 2L && memory::load64(opt + 64L) == 0L
+      && memory::load64(opt + 128L) == 0L && memory::load64(opt + 192L) == 0L
+      && memory::load64(opt + 256L) == 0L && memory::load64(opt + 320L) == 0L
+      && memory::load64(opt + 384L) == 0L && memory::load64(opt + 448L) == 0L
+      && memory::load64(opt + 576L) == 0L && memory::load64(opt + 640L) == 0L) {
+    plain = 1L;
+  }
+  long dots = memory::load64(opt + 64L);
+  long which = memory::load64(opt + 2368L);
+  long maxPlain = 0L;
   long index = 0L;
   long reading = 1L;
+  long poolNo = -1L;
+  long poolBlock = 0L;
+  long poolUsed = 0L;
+  long poolLimitN = 0L;
+  long entryPage0 = 0L;
   while (reading == 1L) {
     plant(home, dir, dirLen);
     long listed = obr::proc::list(home, index);
@@ -2072,7 +2460,7 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
       reading = 0L;
     } else if (listed != 0L) {
       blameWhy(home, dir, dirLen, listed);
-      obr::oct::le64(opt + 960L, 1L);
+      memory::store64(1L, opt + 960L);
       return 1L;
     } else {
       long count = obr::proc::slot(home, 256L);
@@ -2081,44 +2469,157 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
       } else {
         long at = obr::proc::bytes(home);
         long item = 0L;
-        long which = memory::load64(opt + 2368L);
-        while (item < count) {
-          long nameLen = memory::load64(at);
-          long kind = memory::load64(at + 64L);
-          long size = memory::load64(at + 128L);
-          long mode = memory::load64(at + 192L);
-          long uid = memory::load64(at + 256L);
-          long gid = memory::load64(at + 320L);
-          long stamp = memory::load64(at + 448L);
-          if (which == 1L) {
-            stamp = memory::load64(at + 512L);
-          } else if (which == 2L) {
-            stamp = memory::load64(at + 384L);
-          }
-          if (nameLen < 0L || nameLen > 512L) {
-            blame(home, dir, dirLen, ": cannot read\n");
-            obr::oct::le64(opt + 960L, 1L);
-            return 1L;
-          }
-          obr::oct::copy(at + 576L, grab, nameLen);
-          if (hiddenName(grab, nameLen, obr::oct::le64(opt + 64L)) == 0L) {
-            if (n >= 1024L || nameUsed + nameLen * 8L > nameCap) {
-              blame(home, dir, dirLen, ": too many entries\n");
-              obr::oct::le64(opt + 960L, 1L);
+        long fastPlain = 0L;
+        if (plain == 1L && dots == 0L && n + count <= LsEntryChunk) {
+          if (entryPage0 == 0L) { entryPage0 = entryAt(entries, 0L); }
+          if (entryPage0 != 0L) { fastPlain = 1L; }
+        }
+        if (fastPlain == 1L) {
+          long leftItems = count;
+          long entryWalk = entryPage0 + n * LsEntryStride;
+          long poolBase = poolBlock + 64L;
+          while (leftItems > 0L) {
+            long nameLen = memory::load64(at);
+            if (nameLen < 0L || nameLen > 512L) {
+              blame(home, dir, dirLen, ": cannot read\n");
+              memory::store64(1L, opt + 960L);
               return 1L;
             }
-            if (size < 0L) {
-              size = 0L;
+            long nameSrc = at + 576L;
+            long need = nameLen * 8L;
+            if (nameLen >= 1L) {
+              long firstOctet = memory::loadOctet(nameSrc);
+              if (firstOctet < 0L) { firstOctet = firstOctet + 256L; }
+              if (firstOctet != 46L) {
+                if (n >= poolLimitN) {
+                  if (poolNo >= 0L && poolBlock != 0L) {
+                    memory::store64(poolUsed, poolBlock);
+                  }
+                  poolNo = poolNo + 1L;
+                  poolLimitN = poolLimitN + LsNamePoolNames;
+                  poolBlock = namePoolBlock(opt, poolNo);
+                  poolUsed = 0L;
+                  poolBase = poolBlock + 64L;
+                  if (poolBlock != 0L) { poolUsed = memory::load64(poolBlock); }
+                }
+                if (poolBlock == 0L || poolUsed + need > LsNamePoolBits) {
+                  blame(home, dir, dirLen, ": out of memory\n");
+                  memory::store64(1L, opt + 960L);
+                  return 1L;
+                }
+                long namePooled = poolBase + poolUsed;
+                memory::move(namePooled, nameSrc, nameLen);
+                memory::store64(nameLen, entryWalk);
+                memory::store64(namePooled, entryWalk + 384L);
+                if (nameLen > maxPlain) { maxPlain = nameLen; }
+                poolUsed = poolUsed + need;
+                entryWalk = entryWalk + LsEntryStride;
+                n = n + 1L;
+              }
             }
-            obr::oct::copy(grab, namePool + nameUsed, nameLen);
-            string full = "";
-            if (needPath) { full = joinShow(parentText, octetsToText(grab, nameLen)); }
-            putEntry(entryAt(entries, n), namePool + nameUsed, nameLen, kind, size, mode, uid, gid, stamp, opt, full, 0L);
-            nameUsed = nameUsed + nameLen * 8L;
-            n = n + 1L;
+            at = nameSrc + need;
+            leftItems = leftItems - 1L;
           }
-          at = at + 576L + nameLen * 8L;
-          item = item + 1L;
+          if (poolNo >= 0L && poolBlock != 0L) {
+            memory::store64(poolUsed, poolBlock);
+          }
+          item = count;
+        } else {
+          while (item < count) {
+            long nameLen = memory::load64(at);
+            if (nameLen < 0L || nameLen > 512L) {
+              blame(home, dir, dirLen, ": cannot read\n");
+              memory::store64(1L, opt + 960L);
+              return 1L;
+            }
+            long nameSrc = at + 576L;
+            long hidden = 0L;
+            if (nameLen < 1L) {
+              hidden = 1L;
+            } else {
+              long firstOctet = memory::loadOctet(nameSrc);
+              if (firstOctet < 0L) { firstOctet = firstOctet + 256L; }
+              if (firstOctet == 46L) {
+                if (dots == 1L) {
+                  hidden = 0L;
+                } else if (dots == 2L) {
+                  hidden = 1L;
+                  if (nameLen == 2L) {
+                    long secondOctet = memory::loadOctet(nameSrc + 8L);
+                    if (secondOctet < 0L) { secondOctet = secondOctet + 256L; }
+                    if (secondOctet != 46L) { hidden = 0L; }
+                  } else if (nameLen != 1L) {
+                    hidden = 0L;
+                  }
+                } else {
+                  hidden = 1L;
+                }
+              }
+            }
+            if (hidden == 0L) {
+              long pool = n / LsNamePoolNames;
+              if (pool != poolNo) {
+                if (poolNo >= 0L && poolBlock != 0L) {
+                  memory::store64(poolUsed, poolBlock);
+                }
+                poolNo = pool;
+                poolBlock = namePoolBlock(opt, pool);
+                poolUsed = 0L;
+                if (poolBlock != 0L) { poolUsed = memory::load64(poolBlock); }
+              }
+              if (poolBlock == 0L || poolUsed + nameLen * 8L > LsNamePoolBits) {
+                blame(home, dir, dirLen, ": out of memory\n");
+                memory::store64(1L, opt + 960L);
+                return 1L;
+              }
+              long atPool = poolBlock + 64L;
+              long entry = 0L;
+              if (n < LsEntryChunk) {
+                if (entryPage0 == 0L) { entryPage0 = entryAt(entries, 0L); }
+                if (entryPage0 != 0L) { entry = entryPage0 + n * LsEntryStride; }
+              } else {
+                entry = entryAt(entries, n);
+              }
+              if (entry == 0L) {
+                blame(home, dir, dirLen, ": out of memory\n");
+                memory::store64(1L, opt + 960L);
+                return 1L;
+              }
+              long namePooled = atPool + poolUsed;
+              memory::move(namePooled, nameSrc, nameLen);
+              if (plain == 1L) {
+                memory::store64(nameLen, entry);
+                memory::store64(namePooled, entry + 384L);
+                if (nameLen > maxPlain) { maxPlain = nameLen; }
+                poolUsed = poolUsed + nameLen * 8L;
+                memory::store64(poolUsed, poolBlock);
+                n = n + 1L;
+              } else {
+                long kind = memory::load64(at + 64L);
+                long size = memory::load64(at + 128L);
+                long mode = memory::load64(at + 192L);
+                long uid = memory::load64(at + 256L);
+                long gid = memory::load64(at + 320L);
+                long stamp = memory::load64(at + 448L);
+                if (which == 1L) {
+                  stamp = memory::load64(at + 512L);
+                } else if (which == 2L) {
+                  stamp = memory::load64(at + 384L);
+                }
+                if (size < 0L) {
+                  size = 0L;
+                }
+                string full = "";
+                if (needPath) { full = joinShow(parentText, octetsToText(nameSrc, nameLen)); }
+                putEntry(entry, namePooled, nameLen, kind, size, mode, uid, gid, stamp, opt, full, 0L);
+                poolUsed = poolUsed + nameLen * 8L;
+                memory::store64(poolUsed, poolBlock);
+                n = n + 1L;
+              }
+            }
+            at = at + 576L + nameLen * 8L;
+            item = item + 1L;
+          }
         }
         index = index + count;
         /* 这一批离 131072 八位组的上限还差一整条记录，说明目录已经读完。
@@ -2131,27 +2632,35 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
     }
   }
   /* 内核的目录批读不交 . 和 ..。 -a（含 -f 打开的 -a）在这里补两项；
-     -A 和缺省不补。名字池只多 3 个八位组，项数仍受 1024 的上限约束。 */
-  if (obr::oct::le64(opt + 64L) == 1L) {
-    if (n + 2L > 1024L || nameUsed + 3L * 8L > nameCap) {
-      blame(home, dir, dirLen, ": too many entries\n");
-      obr::oct::le64(opt + 960L, 1L);
+     -A 和缺省不补。名字池只多 3 个八位组，页容量足够。 */
+  if (plain == 1L) {
+    memory::store64(maxPlain, opt + 1984L);
+    memory::store64(1L, opt + LsMeasureReady);
+  }
+  if ((memory::load64(opt + 64L)) == 1L) {
+    if (entryAt(entries, n) == 0L || entryAt(entries, n + 1L) == 0L) {
+      blame(home, dir, dirLen, ": out of memory\n");
+      memory::store64(1L, opt + 960L);
       return 1L;
     }
-    long dotAt = namePool + nameUsed;
-    obr::oct::put(dotAt, 0L, 46L);
-    obr::oct::put(dotAt + 8L, 0L, 46L);
-    obr::oct::put(dotAt + 16L, 0L, 46L);
-    long scratch = obr::oct::le64(opt + 1216L);
+    long dotAt = opt + LsDotPool;
+    memory::storeOctet(46L, (dotAt) + (0L) * 8L);
+    memory::storeOctet(46L, (dotAt + 8L) + (0L) * 8L);
+    memory::storeOctet(46L, (dotAt + 16L) + (0L) * 8L);
+    long scratch = (memory::load64(opt + 1216L));
     long upLen = joinPath(dir, dirLen, dotAt, 2L, scratch);
     addDot(home, opt, entries, n, dotAt, 1L, dir, dirLen);
     n = n + 1L;
     addDot(home, opt, entries, n, dotAt + 8L, 2L, scratch, upLen);
     n = n + 1L;
-    nameUsed = nameUsed + 24L;
   }
   enrich(home, opt, entries, n, parentText);
-  orderEntries(opt, entries, indices, n);
+  if (orderEntries(home, opt, entries, n) == 0L) {
+    blame(home, dir, dirLen, ": out of memory\n");
+    memory::store64(1L, opt + 960L);
+    return 1L;
+  }
+  indices = memory::load64(opt + LsIndexPtr);
   if (heads == 1L) {
     if (writeHead(home, opt, dir, dirLen) != 0L) {
       return -1L;
@@ -2160,24 +2669,23 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
   if (showEntries(home, opt, entries, indices, n, 1L) != 0L) {
     return -1L;
   }
-  obr::oct::le64(frame + 320L, obr::oct::le64(opt + 1664L));
-  obr::oct::le64(frame + 256L, 0L);
-  if (obr::oct::le64(opt + 128L) != 1L) {
+  memory::store64((memory::load64(opt + 1664L)), frame + 320L);
+  memory::store64(0L, frame + 256L);
+  if ((memory::load64(opt + 128L)) != 1L) {
     return 0L;
   }
   long item = 0L;
   while (item < n) {
-    long which = obr::oct::le64(indices + item * 64L);
-    long entry = entryAt(entries, which);
-    long kind = obr::oct::le64(entry + 64L);
-    long np = obr::oct::le64(entry + 384L);
-    long nl = obr::oct::le64(entry);
+    long entry = memory::load64(indices + item * 64L);
+    long kind = (memory::load64(entry + 64L));
+    long np = (memory::load64(entry + 384L));
+    long nl = (memory::load64(entry));
     if (isDir(kind) == 1L && isDot(np, nl) == 0L) {
       if (poolAdd(opt, np, nl) != 0L) {
         writeErr(home, "ls: out of memory\n");
         return -1L;
       }
-      obr::oct::le64(frame + 256L, obr::oct::le64(frame + 256L) + 1L);
+      memory::store64((memory::load64(frame + 256L)) + 1L, frame + 256L);
     }
     item = item + 1L;
   }
@@ -2185,44 +2693,44 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
 }
 
 deRfun pushChild(long home, long opt, long sp): long {
-  long frames = obr::oct::le64(opt + 1856L);
-  long paths = obr::oct::le64(opt + 1728L);
-  long anc = obr::oct::le64(opt + 1792L);
-  long scratch = obr::oct::le64(opt + 1216L);
-  long fold = obr::oct::le64(opt + 1280L);
+  long frames = (memory::load64(opt + 1856L));
+  long paths = (memory::load64(opt + 1728L));
+  long anc = (memory::load64(opt + 1792L));
+  long scratch = (memory::load64(opt + 1216L));
+  long fold = (memory::load64(opt + 1280L));
   long frame = frames + sp * 512L;
   long parent = paths + sp * 65536L;
-  long parentLen = obr::oct::le64(frame);
+  long parentLen = (memory::load64(frame));
   long nameAt = 0L;
   long nameLen = 0L;
-  childName(obr::oct::le64(opt + 1536L), obr::oct::le64(frame + 320L), obr::oct::le64(frame + 192L), &nameAt, &nameLen);
-  obr::oct::le64(frame + 192L, obr::oct::le64(frame + 192L) + 1L);
+  childName((memory::load64(opt + 1536L)), (memory::load64(frame + 320L)), (memory::load64(frame + 192L)), &nameAt, &nameLen);
+  memory::store64((memory::load64(frame + 192L)) + 1L, frame + 192L);
   long slot = paths + (sp + 1L) * 65536L;
   long childLen = joinPath(parent, parentLen, nameAt, nameLen, slot);
   if (childLen < 0L) {
     writeErr(home, "ls: path too long\n");
-    obr::oct::le64(opt + 960L, 1L);
+    memory::store64(1L, opt + 960L);
     return sp;
   }
-  long absLen = resolve(obr::oct::le64(opt + 1088L), obr::oct::le64(opt + 1152L), slot, childLen, scratch, fold);
+  long absLen = resolve((memory::load64(opt + 1088L)), (memory::load64(opt + 1152L)), slot, childLen, scratch, fold);
   if (looped(opt, sp, slot, childLen, fold, absLen) == 1L) {
     blame(home, slot, childLen, ": directory loop\n");
-    obr::oct::le64(opt + 960L, 1L);
+    memory::store64(1L, opt + 960L);
     return sp;
   }
   long next = sp + 1L;
   long child = frames + next * 512L;
-  obr::oct::le64(child, childLen);
-  obr::oct::le64(child + 64L, 0L);
-  obr::oct::le64(child + 128L, obr::oct::le64(frame + 128L) + 1L);
-  obr::oct::le64(child + 192L, 0L);
-  obr::oct::le64(child + 256L, 0L);
-  obr::oct::le64(child + 320L, 0L);
+  memory::store64(childLen, child);
+  memory::store64(0L, child + 64L);
+  memory::store64((memory::load64(frame + 128L)) + 1L, child + 128L);
+  memory::store64(0L, child + 192L);
+  memory::store64(0L, child + 256L);
+  memory::store64(0L, child + 320L);
   if (absLen >= 0L) {
-    obr::oct::copy(fold, anc + next * 65536L, absLen);
-    obr::oct::le64(child + 384L, absLen);
+    memory::move(anc + next * 65536L, fold, absLen);
+    memory::store64(absLen, child + 384L);
   } else {
-    obr::oct::le64(child + 384L, -1L);
+    memory::store64(-1L, child + 384L);
   }
   return next;
 }
@@ -2231,63 +2739,63 @@ deRfun pushChild(long home, long opt, long sp): long {
 deRfun walkOne(long home, long opt, long dir, long dirLen, long heads): long {
   if (dirLen < 1L || dirLen > 8192L) {
     writeErr(home, "ls: path too long\n");
-    obr::oct::le64(opt + 960L, 1L);
+    memory::store64(1L, opt + 960L);
     return 0L;
   }
-  obr::oct::le64(opt + 1664L, 0L);
-  long paths = obr::oct::le64(opt + 1728L);
-  long anc = obr::oct::le64(opt + 1792L);
-  long frames = obr::oct::le64(opt + 1856L);
-  long scratch = obr::oct::le64(opt + 1216L);
-  long fold = obr::oct::le64(opt + 1280L);
-  obr::oct::copy(dir, paths, dirLen);
-  long absLen = resolve(obr::oct::le64(opt + 1088L), obr::oct::le64(opt + 1152L), paths, dirLen, scratch, fold);
+  memory::store64(0L, opt + 1664L);
+  long paths = (memory::load64(opt + 1728L));
+  long anc = (memory::load64(opt + 1792L));
+  long frames = (memory::load64(opt + 1856L));
+  long scratch = (memory::load64(opt + 1216L));
+  long fold = (memory::load64(opt + 1280L));
+  memory::move(paths, dir, dirLen);
+  long absLen = resolve((memory::load64(opt + 1088L)), (memory::load64(opt + 1152L)), paths, dirLen, scratch, fold);
   long frame = frames;
-  obr::oct::le64(frame, dirLen);
-  obr::oct::le64(frame + 64L, 0L);
-  obr::oct::le64(frame + 128L, 1L);
-  obr::oct::le64(frame + 192L, 0L);
-  obr::oct::le64(frame + 256L, 0L);
-  obr::oct::le64(frame + 320L, 0L);
+  memory::store64(dirLen, frame);
+  memory::store64(0L, frame + 64L);
+  memory::store64(1L, frame + 128L);
+  memory::store64(0L, frame + 192L);
+  memory::store64(0L, frame + 256L);
+  memory::store64(0L, frame + 320L);
   if (absLen >= 0L) {
-    obr::oct::copy(fold, anc, absLen);
-    obr::oct::le64(frame + 384L, absLen);
+    memory::move(anc, fold, absLen);
+    memory::store64(absLen, frame + 384L);
   } else {
-    obr::oct::le64(frame + 384L, -1L);
+    memory::store64(-1L, frame + 384L);
   }
   long sp = 0L;
   while (sp >= 0L) {
     frame = frames + sp * 512L;
-    long phase = obr::oct::le64(frame + 64L);
+    long phase = (memory::load64(frame + 64L));
     if (phase == 0L) {
       long useHead = heads;
-      if (obr::oct::le64(frame + 128L) > 1L) {
+      if ((memory::load64(frame + 128L)) > 1L) {
         useHead = 1L;
       }
-      long result = fillDir(home, opt, frame, paths + sp * 65536L, obr::oct::le64(frame), useHead);
+      long result = fillDir(home, opt, frame, paths + sp * 65536L, (memory::load64(frame)), useHead);
       if (result < 0L) {
         return -1L;
       }
-      if (result > 0L || obr::oct::le64(frame + 256L) == 0L) {
+      if (result > 0L || (memory::load64(frame + 256L)) == 0L) {
         sp = sp - 1L;
       } else {
-        obr::oct::le64(frame + 64L, 1L);
-        obr::oct::le64(frame + 192L, 0L);
+        memory::store64(1L, frame + 64L);
+        memory::store64(0L, frame + 192L);
       }
     } else {
-      long next = obr::oct::le64(frame + 192L);
-      long kids = obr::oct::le64(frame + 256L);
+      long next = (memory::load64(frame + 192L));
+      long kids = (memory::load64(frame + 256L));
       if (next >= kids) {
-        obr::oct::le64(opt + 1664L, obr::oct::le64(frame + 320L));
+        memory::store64((memory::load64(frame + 320L)), opt + 1664L);
         sp = sp - 1L;
-      } else if (obr::oct::le64(frame + 128L) >= 32L) {
+      } else if ((memory::load64(frame + 128L)) >= 32L) {
         writeErr(home, "ls: too deep\n");
-        obr::oct::le64(opt + 960L, 1L);
-        obr::oct::le64(frame + 192L, kids);
+        memory::store64(1L, opt + 960L);
+        memory::store64(kids, frame + 192L);
       } else if (sp >= 31L) {
         writeErr(home, "ls: too deep\n");
-        obr::oct::le64(opt + 960L, 1L);
-        obr::oct::le64(frame + 192L, kids);
+        memory::store64(1L, opt + 960L);
+        memory::store64(kids, frame + 192L);
       } else {
         sp = pushChild(home, opt, sp);
       }
@@ -2539,89 +3047,82 @@ deRfun main(array[string] args): int {
     reverse = 0L;
     sortKey = 0L;
   }
-  /* 子目录名字和 32 层路径只在 -R 时申请。单目录只留当前这一层。 */
-  long childPool = 0L;
+  /* 子目录名字池按需增长；32 层路径栈只在 -R 时申请。单目录只留当前这一层。 */
   long pathSlots = 1L;
   long frameBytes = 512L;
   if (descend == 1L) {
-    childPool = obr::proc::alloc(home, 65536L * 256L);
     pathSlots = 32L;
     frameBytes = 32L * 512L;
   }
-  /* 同寿命的工作区一次申请，所有分区仍按原位数分配。最大递归档也小于单次分配上界。 */
-  long namesBits = 1024L * 512L * 8L;
+  /* 工作区只放固定栈和行缓冲；entry、名字池、索引和页表都按实际用量动态申请。 */
   long pathBits = pathSlots * 65536L;
-  long room = 8192L + 1024L * 768L + 1024L * 64L + namesBits * 2L
-    + pathBits * 2L + frameBytes + 3L * 65536L + 3L * 4096L + 64L;
+  long room = LsHeaderBits + pathBits * 2L + frameBytes
+    + 3L * 65536L + 2L * 4096L + 64L;
   long opt = obr::proc::alloc(home, room);
-  if (opt == 0L || (descend == 1L && childPool == 0L)) {
+  if (opt == 0L) {
     return fail(home, "ls: out of memory\n");
   }
-  long entries = opt + 8192L;
-  long indices = entries + 1024L * 768L;
-  long namePool = indices + 1024L * 64L;
-  long paths = namePool + namesBits;
+  long entries = opt + LsEntryTable;
+  long paths = opt + LsHeaderBits;
   long anc = paths + pathBits;
   long frames = anc + pathBits;
   long cwd = frames + frameBytes;
   long scratch = cwd + 65536L;
   long fold = scratch + 65536L;
   long grab = fold + 65536L;
-  long dirAt = grab + 4096L;
-  long dirLn = dirAt + 4096L;
-  long dot = dirLn + 4096L;
-  long opPool = dot + 64L;
-  obr::oct::put(dot, 0L, 46L);
+  long dot = grab + 4096L;
+  /* 页表根、索引缓存和名字池高水位从 0 开始。 */
+  memory::store64(0L, opt + LsEntryTable);
+  memory::store64(0L, opt + LsNameTable);
+  memory::store64(0L, opt + LsIndexPtr);
+  memory::store64(0L, opt + LsIndexCap);
+  memory::store64(0L, opt + LsNameHigh);
+  memory::store64(0L, opt + LsMeasureReady);
+  memory::storeOctet(46L, (dot) + (0L) * 8L);
   long columns = columnsOf();
   if (widthOverride > 0L) {
     columns = widthOverride;
   }
   long cwdLen = readCwd(cwd);
-  obr::oct::le64(opt, shape);
-  obr::oct::le64(opt + 64L, dots);
-  obr::oct::le64(opt + 128L, descend);
-  obr::oct::le64(opt + 192L, mark);
-  obr::oct::le64(opt + 256L, reverse);
-  obr::oct::le64(opt + 320L, sortKey);
-  obr::oct::le64(opt + 384L, unsorted);
-  obr::oct::le64(opt + 448L, inode);
-  obr::oct::le64(opt + 512L, unit);
-  obr::oct::le64(opt + 576L, quote);
-  obr::oct::le64(opt + 640L, showBlocks);
-  obr::oct::le64(opt + 704L, omitOwner);
-  obr::oct::le64(opt + 768L, omitGroup);
-  obr::oct::le64(opt + 832L, columns);
-  obr::oct::le64(opt + 896L, 0L);
-  obr::oct::le64(opt + 960L, 0L);
-  obr::oct::le64(opt + 1024L, 0L);
-  obr::oct::le64(opt + 1088L, cwd);
-  obr::oct::le64(opt + 1152L, cwdLen);
-  obr::oct::le64(opt + 1216L, scratch);
-  obr::oct::le64(opt + 1280L, fold);
-  obr::oct::le64(opt + 1344L, entries);
-  obr::oct::le64(opt + 1408L, indices);
-  obr::oct::le64(opt + 1472L, namePool);
-  obr::oct::le64(opt + 1536L, childPool);
-  long childCap = 0L;
-  if (descend == 1L) {
-    childCap = 65536L * 256L;
-  }
-  obr::oct::le64(opt + 1600L, childCap);
-  obr::oct::le64(opt + 1664L, 0L);
-  obr::oct::le64(opt + 1728L, paths);
-  obr::oct::le64(opt + 1792L, anc);
-  obr::oct::le64(opt + 1856L, frames);
-  obr::oct::le64(opt + 2432L, grab);
-  obr::oct::le64(opt + 2368L, timeSelect);
+  memory::store64(shape, opt);
+  memory::store64(dots, opt + 64L);
+  memory::store64(descend, opt + 128L);
+  memory::store64(mark, opt + 192L);
+  memory::store64(reverse, opt + 256L);
+  memory::store64(sortKey, opt + 320L);
+  memory::store64(unsorted, opt + 384L);
+  memory::store64(inode, opt + 448L);
+  memory::store64(unit, opt + 512L);
+  memory::store64(quote, opt + 576L);
+  memory::store64(showBlocks, opt + 640L);
+  memory::store64(omitOwner, opt + 704L);
+  memory::store64(omitGroup, opt + 768L);
+  memory::store64(columns, opt + 832L);
+  memory::store64(0L, opt + 896L);
+  memory::store64(0L, opt + 960L);
+  memory::store64(0L, opt + 1024L);
+  memory::store64(cwd, opt + 1088L);
+  memory::store64(cwdLen, opt + 1152L);
+  memory::store64(scratch, opt + 1216L);
+  memory::store64(fold, opt + 1280L);
+  memory::store64(entries, opt + 1344L);
+  memory::store64(0L, opt + 1536L);
+  memory::store64(0L, opt + 1600L);
+  memory::store64(0L, opt + 1664L);
+  memory::store64(paths, opt + 1728L);
+  memory::store64(anc, opt + 1792L);
+  memory::store64(frames, opt + 1856L);
+  memory::store64(grab, opt + 2432L);
+  memory::store64(timeSelect, opt + 2368L);
   long now = 0L;
   if (time::clock(home) == 0L) {
     now = obr::proc::slot(home, 128L);
   }
-  obr::oct::le64(opt + 2496L, now);
-  obr::oct::le64(opt + 2688L, human);
+  memory::store64(now, opt + 2496L);
+  memory::store64(human, opt + 2688L);
   long fileN = 0L;
-  long dirN = 0L;
-  long opUsed = 0L;
+  list[long] dirAts = new list[long]();
+  list[long] dirLens = new list[long]();
   long cursor = index;
   long running = 1L;
   if (index >= count) {
@@ -2638,15 +3139,19 @@ deRfun main(array[string] args): int {
     } else {
       operand = argItem(args, cursor);
       long n = obr::text::span(operand);
-      if (n < 0L || n > 8192L || opUsed + n * 8L > 1024L * 512L * 8L) {
+      if (n < 0L || n > 8192L) {
         return fail(home, "ls: path too long\n");
       }
-      if (n > 0L && obr::text::encode(opPool + opUsed, n, operand) < 0L) {
-        return fail(home, "ls: path too long\n");
-      }
-      path = opPool + opUsed;
       pathLen = n;
-      opUsed = opUsed + n * 8L;
+      if (n > 0L) {
+        path = obr::proc::alloc(home, n * 8L);
+        if (path == 0L) {
+          return fail(home, "ls: out of memory\n");
+        }
+        if (obr::text::encode(path, n, operand) < 0L) {
+          return fail(home, "ls: path too long\n");
+        }
+      }
       cursor = cursor + 1L;
       if (cursor >= count) {
         running = 0L;
@@ -2661,40 +3166,42 @@ deRfun main(array[string] args): int {
     long status = statOf(home, path, pathLen, &kind, &size, &mode, &uid, &gid, timeSelect, &stamp);
     if (status != 0L) {
       blameWhy(home, path, pathLen, status);
-      obr::oct::le64(opt + 960L, 1L);
+      memory::store64(1L, opt + 960L);
     } else if (descend != 2L && isDir(kind) == 1L) {
-      if (dirN >= 64L) {
-        return fail(home, "ls: too many arguments\n");
-      }
-      obr::oct::le64(dirAt + dirN * 64L, path);
-      obr::oct::le64(dirLn + dirN * 64L, pathLen);
-      dirN = dirN + 1L;
-    } else if (fileN >= 1024L) {
-      return fail(home, "ls: too many arguments\n");
+      dirAts.push(path);
+      dirLens.push(pathLen);
     } else {
-      putEntry(entryAt(entries, fileN), path, pathLen, kind, size, mode, uid, gid, stamp, opt, operand, 1L);
+      long entry = entryAt(entries, fileN);
+      if (entry == 0L) {
+        return fail(home, "ls: out of memory\n");
+      }
+      putEntry(entry, path, pathLen, kind, size, mode, uid, gid, stamp, opt, operand, 1L);
       fileN = fileN + 1L;
     }
   }
   if (fileN > 0L) {
-    orderEntries(opt, entries, indices, fileN);
-    if (showEntries(home, opt, entries, indices, fileN, 0L) != 0L) {
+    if (orderEntries(home, opt, entries, fileN) == 0L) {
+      return fail(home, "ls: out of memory\n");
+    }
+    long fileIdx = memory::load64(opt + LsIndexPtr);
+    if (showEntries(home, opt, entries, fileIdx, fileN, 0L) != 0L) {
       return finish(home, 1L);
     }
   }
+  int dirN = length(dirAts);
   long heads = 0L;
-  if (descend == 1L || dirN > 1L || (fileN > 0L && dirN > 0L)) {
+  if (descend == 1L || dirN > 1 || (fileN > 0L && dirN > 0)) {
     heads = 1L;
   }
-  long dirIndex = 0L;
+  int dirIndex = 0;
   while (dirIndex < dirN) {
-    long outcome = walkOne(home, opt, obr::oct::le64(dirAt + dirIndex * 64L), obr::oct::le64(dirLn + dirIndex * 64L), heads);
+    long outcome = walkOne(home, opt, dirAts[dirIndex], dirLens[dirIndex], heads);
     if (outcome < 0L) {
       return finish(home, 1L);
     }
-    dirIndex = dirIndex + 1L;
+    dirIndex = dirIndex + 1;
   }
-  if (obr::oct::le64(opt + 960L) != 0L) {
+  if ((memory::load64(opt + 960L)) != 0L) {
     return finish(home, 1L);
   }
   return finish(home, 0L);

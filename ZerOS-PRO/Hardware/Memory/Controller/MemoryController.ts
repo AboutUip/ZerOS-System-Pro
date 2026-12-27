@@ -9,11 +9,11 @@
  * 总控 Exceptions、跨颗粒端口，以及在浅切完成之后将成功颗粒推进至正式可用（0x4）。
  * 索引 ID、冻结 Map、异常结构/枚举已拆至独立文件。
  *
- * 概念分层（InitState · ZMP1 §4.12 主路径）：
+ * 概念分层（InitState · ZMP2 §4.12 主路径）：
  *   - MemoryUnit 实例化：0x0 → 0x1 → 0x3（成功）/ 0x2（失败）/ 0x5（无法恢复）
  *   - MemoryController（本文件）：颗粒关联完成后做浅切（Blocks），
  *       然后仅将 0x3 更新为 0x4；0x2 / 0x5 保持不动
- *   - 仅 0x4 在 ZMP1 中算正式可用
+ *   - 仅 0x4 在 ZMP2 中算正式可用
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -49,6 +49,7 @@ import { ZerOS as Uint64Root } from "../Structure/Uint64";
 import { ZerOS as FloatBitsRoot } from "../Structure/FloatBits";
 import { ZerOS as IntegerWidthRoot } from "../Enum/IntegerWidth";
 import { ZerOS as MemoryClockRoot } from "../Host/MemoryClock";
+import { ZerOS as BitCompatRoot } from "../Compatibility/Zmp1BitProtocol";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -60,7 +61,7 @@ export namespace ZerOS {
       /**
        * MemoryController：内存总控。
        *
-       * 建立并持有「索引 ID → 颗粒」关联；不负责 ZMP1 MemoryId。
+       * 建立并持有「索引 ID → 颗粒」关联；不负责 ZMP2 MemoryId。
        * 条目数强制等于 Config.UnitCount；键由内置 RNG 动态生成。
        */
       export class MemoryController {
@@ -77,10 +78,10 @@ export namespace ZerOS {
          * 不是协议字段；协议可见的序号在每一颗的 UnitOrdinal 上。
          * Units 的键仍是实现自己的 UnitIndexId。
          */
-        private readonly UnitsByOrdinal: readonly MemoryUnitRoot.Hardware.Memory.MemoryUnit[];
+        public readonly UnitsByOrdinal: readonly MemoryUnitRoot.Hardware.Memory.MemoryUnit[];
 
         /**
-         * 浅切所得的内存块序列（ZMP1 §4.16 / §4.20）。
+         * 浅切所得的内存块序列（ZMP2 §4.16 / §4.20）。
          * 长度必须等于 ShallowDimension。每一块用 BitLength 覆盖位元线上的一段。
          * 不是「第 i 块等于第 i 颗」。
          */
@@ -105,8 +106,6 @@ export namespace ZerOS {
          * 各颗 CellCount 的缓存。构造时按序号算一次。
          * 线性地址不再每次访问都新建一张计数表。
          */
-        private readonly linearCellCounts: Uint32Root.Hardware.Memory.Uint32[] = [];
-
         /** 各颗八位组起点和终点。终点是下颗的起点，最后一颗的终点是整机八位组数。 */
         private readonly linearOctetOrigin: bigint[] = [];
         private readonly linearOctetEnd: bigint[] = [];
@@ -123,7 +122,7 @@ export namespace ZerOS {
         private hitOctet = 0;
 
         /**
-         * 构造总控（ZMP1 主路径阶段 D：全部初始化完成后正式可用）：
+         * 构造总控（ZMP2 主路径阶段 D：全部初始化完成后正式可用）：
          *   (0) 空 Exceptions，空序号表
          *   (1) 检查 UnitCount（1 .. 4294967296）
          *   (2) 填工作 Map（new MemoryUnit(序号)：实例化内完成 0x0→0x1→0x3|0x2|0x5）
@@ -295,7 +294,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 按浅维度切出内存块（ZMP1 §4.16）。
+         * 按浅维度切出内存块（ZMP2 §4.16）。
          *
          * 块数必须等于 ShallowDimension。每块 NestingDepth 固定为 1，
          * 并且必须 ≤ DeepDimension。失败时 Abort 并抛出，调用方得不到序列。
@@ -488,7 +487,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 跨颗粒读取一个位元（ZMP1 §4.19）。
+         * 跨颗粒读取一个位元（ZMP2 §4.19）。
          * 序号先检查。序号合法之后，失败由那一颗自己记入它的 Exceptions。
          */
         public ReadBit(
@@ -501,7 +500,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 跨颗粒写入一个位元（ZMP1 §4.19）。
+         * 跨颗粒写入一个位元（ZMP2 §4.19）。
          * 序号越界时不调用颗粒，存储体保持原样。
          */
         public WriteBit(
@@ -515,7 +514,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 跨颗粒读取一个八位组（ZMP1 §4.19）。
+         * 跨颗粒读取一个八位组（ZMP2 §4.19）。
          */
         public ReadOctet(
           UnitOrdinal: Uint32Root.Hardware.Memory.Uint32,
@@ -527,7 +526,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 跨颗粒写入一个八位组（ZMP1 §4.19）。
+         * 跨颗粒写入一个八位组（ZMP2 §4.19）。
          * 写入值是否落在 0–255，由颗粒上的 WriteOctet 判定。
          */
         public WriteOctet(
@@ -541,7 +540,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 跨颗粒读取一个小端整数（ZMP1 §4.24）。
+         * 跨颗粒读取一个小端整数（ZMP2 §4.24）。
          * 序号合法之后，宽度和跨度由那一颗自己判定。
          */
         public ReadInteger(
@@ -555,7 +554,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 跨颗粒写入一个小端整数（ZMP1 §4.24）。
+         * 跨颗粒写入一个小端整数（ZMP2 §4.24）。
          * 整数不得跨出这一颗。
          */
         public WriteInteger(
@@ -570,8 +569,10 @@ export namespace ZerOS {
         }
 
         /**
-         * 按整机位元线读取一个位元（ZMP1 §4.23 规范方法名 `ReadLinearBit`）。
-         * 地址 = 前面各颗 CellCount 之和 + 目标位元下标。
+         * 按整机位元线读取一个位元（ZMP2 §4.23 规范方法名 `ReadLinearBit`）。
+         * 仅保留为 1 位通道的旧位元协议入口；地址 = 前面各颗 CellCount 之和 +
+         * 目标位元下标。8/16/32/64 位通道与 ZMP2 字节路径走
+         * ReadLinearOctet / ReadLinearInteger（字节 u64）。
          */
         public ReadLinearBit(LinearBitIndex: bigint): BitValueRoot.Hardware.Memory.BitValue {
           const place: BlockSpanRoot.Hardware.Memory.LinearPlace =
@@ -580,7 +581,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 按整机位元线写入一个位元（ZMP1 §4.23 规范方法名 `WriteLinearBit`）。
+         * 按整机位元线写入一个位元（ZMP2 §4.23 规范方法名 `WriteLinearBit`）。
          */
         public WriteLinearBit(LinearBitIndex: bigint, BitValue: number): void {
           const place: BlockSpanRoot.Hardware.Memory.LinearPlace =
@@ -589,7 +590,81 @@ export namespace ZerOS {
         }
 
         /**
-         * 按整机八位组线读取一个小端整数（ZMP1 §4.24 规范方法名 `ReadLinearInteger`）。
+         * 按整机字节 u64 地址读取一个八位组。先以 bigint 定位颗粒，
+         * 只有证明落在该颗粒局部范围内后才转 Number 下标。
+         */
+        public ReadLinearOctet(LinearByteIndex: bigint): number {
+          if (LinearByteIndex < 0n) {
+            this.recordAndThrow({
+              ExceptionCode:
+                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.IntegerSpanOutOfRange,
+              ExceptionCategory:
+                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
+              ExceptionSummary: "LinearByteIndex 不是 Uint64",
+              ExceptionChain: {
+                Source: "ZerOS.Hardware.Memory.MemoryController.ReadLinearOctet",
+              },
+            });
+          }
+          const place = this.locateLinearOctet(LinearByteIndex);
+          if (place === null) {
+            this.recordAndThrow({
+              ExceptionCode:
+                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.IntegerSpanOutOfRange,
+              ExceptionCategory:
+                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
+              ExceptionSummary: "线性字节地址越出整机八位组",
+              ExceptionChain: {
+                Source: "ZerOS.Hardware.Memory.MemoryController.ReadLinearOctet",
+              },
+            });
+          }
+          return place.unit.ReadOctet(
+            Uint32Root.Hardware.Memory.uint32OrThrow(
+              place.localOctet,
+              "ZerOS.Hardware.Memory.MemoryController.ReadLinearOctet",
+            ),
+          );
+        }
+
+        /** 按整机字节 u64 地址写入一个八位组。地址非法时不改任何存储体。 */
+        public WriteLinearOctet(LinearByteIndex: bigint, OctetValue: number): void {
+          if (LinearByteIndex < 0n) {
+            this.recordAndThrow({
+              ExceptionCode:
+                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.IntegerSpanOutOfRange,
+              ExceptionCategory:
+                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
+              ExceptionSummary: "LinearByteIndex 不是 Uint64",
+              ExceptionChain: {
+                Source: "ZerOS.Hardware.Memory.MemoryController.WriteLinearOctet",
+              },
+            });
+          }
+          const place = this.locateLinearOctet(LinearByteIndex);
+          if (place === null) {
+            this.recordAndThrow({
+              ExceptionCode:
+                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.IntegerSpanOutOfRange,
+              ExceptionCategory:
+                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
+              ExceptionSummary: "线性字节地址越出整机八位组",
+              ExceptionChain: {
+                Source: "ZerOS.Hardware.Memory.MemoryController.WriteLinearOctet",
+              },
+            });
+          }
+          place.unit.WriteOctet(
+            Uint32Root.Hardware.Memory.uint32OrThrow(
+              place.localOctet,
+              "ZerOS.Hardware.Memory.MemoryController.WriteLinearOctet",
+            ),
+            OctetValue,
+          );
+        }
+
+        /**
+         * 按整机八位组线读取一个小端整数（ZMP2 §4.24 规范方法名 `ReadLinearInteger`）。
          * 可以跨过颗粒边界。最低的线性八位组是最低有效字节。
          */
         public ReadLinearInteger(LinearOctetIndex: bigint, OctetWidth: number): bigint {
@@ -598,7 +673,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 按整机八位组线写入一个小端整数（ZMP1 §4.24 规范方法名 `WriteLinearInteger`）。
+         * 按整机八位组线写入一个小端整数（ZMP2 §4.24 规范方法名 `WriteLinearInteger`）。
          * 跨度或值不合法时不改存储体。
          */
         public WriteLinearInteger(
@@ -667,7 +742,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 读一个有限浮点（ZMP1 §4.28）。
+         * 读一个有限浮点（ZMP2 §4.28）。
          * 八位组先按补码整数读出，再按该宽度的浮点格式交回有限数。
          */
         public ReadLinearFloat(LinearOctetIndex: bigint, OctetWidth: number): number {
@@ -694,7 +769,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 写一个有限浮点（ZMP1 §4.28）。
+         * 写一个有限浮点（ZMP2 §4.28）。
          * 先收成补码位型，再交给已经有的小端整数写入。失败时存储体不变。
          */
         public WriteLinearFloat(LinearOctetIndex: bigint, OctetWidth: number, Value: number): void {
@@ -720,7 +795,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 领取一枚浅切根（ZMP1 §4.26 规范方法名 `Claim`）。
+         * 领取一枚浅切根（ZMP2 §4.26 规范方法名 `Claim`）。
          * 不改存储体。已经有主人时拒绝。
          */
         public Claim(
@@ -765,7 +840,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 归还一枚浅切根（ZMP1 §4.26 规范方法名 `Release`）。
+         * 归还一枚浅切根（ZMP2 §4.26 规范方法名 `Release`）。
          * 主人一致时，清掉这块覆盖的全部位元，再把 Owner 放回 null。
          */
         public Release(
@@ -824,7 +899,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 改内存频率（ZMP1 §4.27 规范方法名 `SetHertz`）。
+         * 改内存频率（ZMP2 §4.27 规范方法名 `SetHertz`）。
          * 超出 1 至 1000000000 时失败，已记下的 Hz 不动。
          * 成功时换上新值，重新记下这条频率的时间起点，并记一次已完成访问。
          */
@@ -833,7 +908,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 读内存指标（ZMP1 §4.27 规范方法名 `Metric`）。
+         * 读内存指标（ZMP2 §4.27 规范方法名 `Metric`）。
          * Kind 为 0 时返回当前 Hz，为 1 时返回已完成条数。其它 Kind 失败。
          * 成功时先记一次已完成访问，再返回。
          */
@@ -879,7 +954,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 内置 RNG：产出定长 UnitIndexId（拒绝采样；非 ZMP1 MemoryId）。
+         * 内置 RNG：产出定长 UnitIndexId（拒绝采样；非 ZMP2 MemoryId）。
          */
         private generateUnitIndexId(): UnitIndexIdRoot.Hardware.Memory.UnitIndexId {
           const alphabet: string =
@@ -950,12 +1025,16 @@ export namespace ZerOS {
         private requireLinearBit(
           linearBitIndex: bigint,
         ): BlockSpanRoot.Hardware.Memory.LinearPlace {
-          const gated: Uint64Root.Hardware.Memory.Uint64 | null =
-            Uint64Root.Hardware.Memory.toUint64(linearBitIndex);
-          const place: BlockSpanRoot.Hardware.Memory.LinearPlace | null =
-            gated === null
+          const site = BitCompatRoot.Hardware.Memory.splitLinearBitAddress(linearBitIndex);
+          const located = site === null ? null : this.locateLinearOctet(site.byteAddress);
+          const cellIndex: Uint32Root.Hardware.Memory.Uint32 | null =
+            located === null || site === null
               ? null
-              : BlockSpanRoot.Hardware.Memory.locateLinear(gated, this.linearCellCounts);
+              : Uint32Root.Hardware.Memory.toUint32(located.localOctet * 8 + site.bit);
+          const place: BlockSpanRoot.Hardware.Memory.LinearPlace | null =
+            located === null || site === null || cellIndex === null
+              ? null
+              : { UnitOrdinal: located.unit.UnitOrdinal, CellIndex: cellIndex };
           if (place === null) {
             this.recordAndThrow({
               ExceptionCode:
@@ -976,10 +1055,43 @@ export namespace ZerOS {
          * 把各颗的位元数和八位组区间记下来。
          * 颗粒数量在构造时就冻结，成功路径不再改 CellCount。
          */
+        /**
+         * 线性字节地址（u64 八位组下标）落在哪一颗。按 origin 二分，4096 颗时不逐颗扫。
+         * 高位只做 bigint 区间选择；命中后 localOctet 已证明小于该颗局部容量，才转 Number。
+         * 失败颗粒长度为 0，不会命中。
+         */
+        public locateLinearOctet(linearOctet: bigint): {
+          readonly unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit;
+          readonly localOctet: number;
+        } | null {
+          if (linearOctet < 0n || this.UnitsByOrdinal.length === 0) {
+            return null;
+          }
+          const units = this.UnitsByOrdinal;
+          let low = 0;
+          let high = units.length - 1;
+          while (low <= high) {
+            const mid = (low + high) >> 1;
+            const origin = this.linearOctetOrigin[mid];
+            const end = this.linearOctetEnd[mid];
+            const unit = units[mid];
+            if (origin === undefined || end === undefined || unit === undefined) {
+              return null;
+            }
+            if (linearOctet < origin) {
+              high = mid - 1;
+            } else if (linearOctet >= end) {
+              low = mid + 1;
+            } else {
+              return { unit, localOctet: Number(linearOctet - origin) };
+            }
+          }
+          return null;
+        }
+
         private rememberLinearSpans(): void {
           let origin = 0n;
           for (const unit of this.UnitsByOrdinal) {
-            this.linearCellCounts.push(unit.CellCount);
             const octets = Math.floor(unit.CellCount / 8);
             this.linearOctetOrigin.push(origin);
             origin += BigInt(octets);
@@ -992,19 +1104,13 @@ export namespace ZerOS {
          * 命中时写进 hitUnit / hitOctet，不新建落点对象。
          */
         private findLinearOctet(index: bigint): boolean {
-          const ends = this.linearOctetEnd;
-          let unit = 0;
-          while (unit < ends.length) {
-            const start = this.linearOctetOrigin[unit] ?? 0n;
-            const end = ends[unit] ?? 0n;
-            if (index >= start && index < end) {
-              this.hitUnit = unit;
-              this.hitOctet = Number(index - start);
-              return true;
-            }
-            unit += 1;
+          const place = this.locateLinearOctet(index);
+          if (place === null) {
+            return false;
           }
-          return false;
+          this.hitUnit = Number(place.unit.UnitOrdinal);
+          this.hitOctet = place.localOctet;
+          return true;
         }
 
         /**
@@ -1178,29 +1284,16 @@ export namespace ZerOS {
           let offset = 0n;
           while (offset < length) {
             const at: bigint = start + offset;
-            const wide: boolean = at % 8n === 0n && offset + 8n <= length;
             const site: {
               readonly unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit;
               readonly octetIndex: number;
               readonly bit: number;
             } = this.requireClearSite(at, counts);
-            if (wide && site.bit !== 0) {
-              this.recordAndThrow({
-                ExceptionCode:
-                  ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.LinearBitIndexOutOfRange,
-                ExceptionCategory:
-                  ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
-                ExceptionSummary: "对齐清零的落点不是八位组起点",
-                ExceptionChain: {
-                  Source: "ZerOS.Hardware.Memory.MemoryController.walkClear",
-                },
-              });
-            }
+            const wide: boolean = site.bit === 0 && offset + 8n <= length;
             if (apply && wide) {
-              site.unit.Cells[site.octetIndex] = 0;
+              site.unit.ClearOctet(site.octetIndex);
             } else if (apply) {
-              const current: number = site.unit.Cells[site.octetIndex] ?? 0;
-              site.unit.Cells[site.octetIndex] = current & (0xff ^ (1 << site.bit));
+              site.unit.ClearBit(site.octetIndex, site.bit);
             }
             offset += wide ? 8n : 1n;
           }
@@ -1211,18 +1304,18 @@ export namespace ZerOS {
          */
         private requireClearSite(
           linearBit: bigint,
-          counts: readonly Uint32Root.Hardware.Memory.Uint32[],
+          _counts: readonly Uint32Root.Hardware.Memory.Uint32[],
         ): {
           readonly unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit;
           readonly octetIndex: number;
           readonly bit: number;
         } {
-          const place: BlockSpanRoot.Hardware.Memory.LinearPlace | null =
-            BlockSpanRoot.Hardware.Memory.locateLinear(linearBit, counts);
-          const unit: MemoryUnitRoot.Hardware.Memory.MemoryUnit | undefined =
-            place === null ? undefined : this.UnitsByOrdinal[place.UnitOrdinal];
-          const octetIndex: number = place === null ? -1 : Math.floor(place.CellIndex / 8);
-          if (place === null || unit === undefined || octetIndex < 0 || octetIndex >= unit.Cells.length) {
+          const split = BitCompatRoot.Hardware.Memory.splitLinearBitAddress(linearBit);
+          const located = split === null ? null : this.locateLinearOctet(split.byteAddress);
+          const unit = located?.unit;
+          const octetIndex = located?.localOctet ?? -1;
+          const bit = split?.bit ?? -1;
+          if (located === null || split === null || unit === undefined || octetIndex < 0 || octetIndex >= unit.SizeBytes) {
             this.recordAndThrow({
               ExceptionCode:
                 ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.LinearBitIndexOutOfRange,
@@ -1234,11 +1327,7 @@ export namespace ZerOS {
               },
             });
           }
-          return {
-            unit,
-            octetIndex,
-            bit: place.CellIndex % 8,
-          };
+          return { unit, octetIndex, bit };
         }
 
         /**

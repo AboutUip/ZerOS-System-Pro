@@ -171,7 +171,7 @@ void Generator::emitPanicSite(int messageIndex) {
     fail("panic 消息串索引越界");
   }
   needPanic_ = true;
-  emit("place r1, " + std::to_string(stringAddresses_[static_cast<std::size_t>(messageIndex)]));
+  emitAddressValue(1, stringAddresses_[static_cast<std::size_t>(messageIndex)]);
   emit("call __panic");
   /* __panic 恒 halt；这一条只是不让落穿后的代码把停机变成继续执行。 */
   emit("halt");

@@ -183,6 +183,11 @@
       "exit": 0
     },
     {
+      "name": "display",
+      "command": "display --help",
+      "exit": 0
+    },
+    {
       "name": "drv",
       "command": "drv list",
       "exit": 0
@@ -300,6 +305,21 @@
     {
       "name": "grep",
       "command": "grep Hello /temp/test/test.txt",
+      "exit": 0
+    },
+    {
+      "name": "groupadd",
+      "command": "groupadd --help",
+      "exit": 0
+    },
+    {
+      "name": "groupdel",
+      "command": "groupdel --help",
+      "exit": 0
+    },
+    {
+      "name": "groupmod",
+      "command": "groupmod --help",
       "exit": 0
     },
     {
@@ -523,6 +543,11 @@
       "exit": 0
     },
     {
+      "name": "passwd",
+      "command": "passwd --help",
+      "exit": 0
+    },
+    {
       "name": "paste",
       "command": "paste /temp/test/perf/a.txt /temp/test/perf/b.txt",
       "exit": 0
@@ -673,6 +698,11 @@
       "exit": 0
     },
     {
+      "name": "service",
+      "command": "service --help",
+      "exit": 0
+    },
+    {
       "name": "sh",
       "command": "sh -c true",
       "exit": 0
@@ -710,6 +740,11 @@
     {
       "name": "stty",
       "command": "stty -a",
+      "exit": 0
+    },
+    {
+      "name": "su",
+      "command": "su --help",
       "exit": 0
     },
     {
@@ -788,6 +823,11 @@
       "exit": 0
     },
     {
+      "name": "trapuser",
+      "command": "trapuser -h",
+      "exit": 0
+    },
+    {
       "name": "tree",
       "command": "tree -L 1 /temp/test/perf",
       "exit": 0
@@ -850,6 +890,21 @@
     {
       "name": "unlink",
       "command": "unlink /temp/test/gone.txt",
+      "exit": 0
+    },
+    {
+      "name": "useradd",
+      "command": "useradd --help",
+      "exit": 0
+    },
+    {
+      "name": "userdel",
+      "command": "userdel --help",
+      "exit": 0
+    },
+    {
+      "name": "usermod",
+      "command": "usermod --help",
       "exit": 0
     },
     {

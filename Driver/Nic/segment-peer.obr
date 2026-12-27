@@ -89,6 +89,7 @@ deRfun main(): int {
     note(index, -1L);
     index = index + 1L;
   }
+  tcp::setTiming(home, 100L, 50L, 1000L, 40L, 8L);
   NetConfig cfg = peerCfg();
   if (net::ready(home, cfg) != net::StatusOk) {
     note(0L, 1L);

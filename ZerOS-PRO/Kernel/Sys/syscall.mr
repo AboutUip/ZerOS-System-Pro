@@ -24,6 +24,7 @@ enum SyscallNo: long {
   Mprotect = 29,
   Brk = 30,
   Fork = 33,
+  Clone = 34,
   Execve = 35,
   Wait4 = 36,
   Getuid = 53,
@@ -64,7 +65,7 @@ enum SyscallNo: long {
   AuthCommit = 99,
   /* P3 TTY：TCGETS/TCSETS 最小面。 */
   Ioctl = 111,
-  /* P4 ZRNG1：用户态 getrandom(buf, buflen, flags)。 */
+  /* P4 ZRNG2：用户态 getrandom(buf, buflen, flags)。 */
   Getrandom = 112,
   Kill = 62,
   Sigprocmask = 114,
@@ -96,16 +97,36 @@ enum SyscallNo: long {
   IrqWait = 160,
   /* first-come extension (129..255):
      sched_setaffinity(tid|0|pid, cpuMask), sched_getaffinity(tid|0|pid, u64*).
-     Mask bits are online user cores 1..7; core0/offline/0 => -EINVAL. */
+     Mask bits are online user cores 1..MachineCoreCount-1; core0/offline/0 => -EINVAL.
+     Weighted scheduling: sched_setweight(tid|0|pid, weight 1..65535),
+     sched_getweight(tid|0|pid, u64*). Weight is the WFQ weight consumed by the
+     existing per-tid vruntime heap; out-of-range weights return -EINVAL. */
   SchedSetaffinity = 161,
   SchedGetaffinity = 162,
   /* product driver bridge: root/test app MMIO/MSI + wait primitives. */
   IrqGate = 163,
   /* 口 3 的 shell 桥。命令在 a0，长度在 a1，应答在 a2，容量在 a3。 */
-  ShellExec = 164
+  ShellExec = 164,
+  /* D2 用户线程生命周期扩展：a0=tid（0/主线程退出走 Exit/ExitGroup），a1=退出码保留。 */
+  ThreadExit = 165,
+  SchedSetweight = 166,
+  SchedGetweight = 167
 }
+
+/* syscallExec 成功把当前用户的 svc 上下文切到新映像并返回此哨兵，调用方不回复旧帧。 */
+const long SyscallExecStarted = -1003L;
 
 deRfun irqWait(long line, long timeout): long;
 deRfun irqWaitOn(long cpu, long line, long timeout): long;
 deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+/* Execve(35)：a0 是 C 路径字节地址；a1=0 合成 argv[0]=path/env 空，a1=1 使用
+   home+MachineWindowArgBlockBits 的参数/环境块（同 spawn）；a2 必须为 0。
+   先在空闲核原子装入并复制参数，成功后才释放旧核/旧窗口并切换；失败不碰旧映像。 */
+deRfun syscallExec(long pid, long callerCore, long pathByte, long argMode, long unused): long;
 deRfun syscallFrame(TrapFrame* frame): long;
+deRfun syscallFrameBits(long home): long;
+deRfun syscallRunFrame(long home): long;
+deRfun syscallKill(long sender, long target, long sig): long;
+deRfun syscallKillAudit(long sender, long target, long sig): long;
+/* 内核自检：sysconf 真值、动态 FD 容量、每进程 rlimit 继承/隔离。 */
+deRfun sysconfCapacityCheck(): long;

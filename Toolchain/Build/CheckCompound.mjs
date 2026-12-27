@@ -12,7 +12,7 @@ const p = paths(fileURLToPath(new URL("../../", import.meta.url)));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "obr-compound-"));
 try {
   const compiler = process.env.OBRC || path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc");
-  execFileSync(compiler, [path.join(p.compiler, "examples/compound-location.obr"), "-o", "compound"], { cwd: tmp });
+  execFileSync(compiler, [path.join(p.compiler, "examples/compound-location.obr"), "--legacy", "-o", "compound"], { cwd: tmp });
   const { outputFiles } = await build({
     stdin: {
       contents: `import { ZerOS as Run } from "./Native/NativeRun";

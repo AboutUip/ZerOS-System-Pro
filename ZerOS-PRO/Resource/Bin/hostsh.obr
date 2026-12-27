@@ -57,16 +57,28 @@ deRfun main(array[string] args): int {
     command = command + args[index];
     index = index + 1;
   }
-  long bits = obr::proc::bytes(home);
-  long len = obr::text::encode(bits, 8192L, command);
+  long len = obr::text::span(command);
   if (len < 1L) {
-    err("hostsh: command is too long\n");
+    err("hostsh: command is empty or invalid\n");
     obr::exit::once(1L);
     return 0;
   }
-  /* 命令占开头 8192 个八位组。应答从再往后 16384 个八位组起，避免和命令重叠。 */
-  long reply = bits + 131072L;
-  long handed = obr::sys::invoke(164L, bits / 8L, len, reply / 8L, 65536L, 0L, 0L);
+  long cmdBits = obr::proc::alloc(home, len * 8L);
+  if (cmdBits == 0L || cmdBits < home) {
+    err("hostsh: out of memory\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  if (obr::text::encode(cmdBits, len, command) != len) {
+    obr::proc::free(home, cmdBits, len * 8L);
+    err("hostsh: command is not valid text\n");
+    obr::exit::once(1L);
+    return 0;
+  }
+  /* 命令在堆里按实际长度分配；应答仍放在窗口后半段，两者不重叠。 */
+  long reply = obr::proc::bytes(home) + 131072L;
+  long handed = obr::sys::invoke(164L, cmdBits / 8L, len, reply / 8L, 65536L, 0L, 0L);
+  obr::proc::free(home, cmdBits, len * 8L);
   if (handed < 12L) {
     err("hostsh: shell bridge is not ready\n");
     obr::exit::once(1L);

@@ -42,7 +42,7 @@
     ],
     "menus": {
       "explorer/context": [
-        { "command": "objectiveR.openZapBinary", "when": "resourceScheme == file && resourceExtname =~ /^(\\.(zlo|zla|zdll|lib))?$/", "group": "navigation@20" }
+        { "command": "objectiveR.openZapBinary", "when": "resourceScheme == file && resourceExtname =~ /^(\\.(zlo|zla|zbin|zdll|lib))?$/", "group": "navigation@20" }
       ]
     },
     "configuration": {

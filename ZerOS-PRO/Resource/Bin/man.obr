@@ -31,8 +31,8 @@ deRfun manErr(long home, string text): void {
   long index = 0L;
   while (index < count) {
     long chunk = count - index;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long cursor = 0L;
     while (cursor < chunk) {
@@ -87,7 +87,11 @@ deRfun manShow(long home, string path, long where): long {
   long fd = obr::proc::slot(home, 192L);
   long offset = 0L;
   while (offset < 1048576L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    long ask = 1048576L - offset;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, fd, offset, ask) != 0L) {
       obr::proc::close(home, fd);
       return 1L;
     }
@@ -95,8 +99,8 @@ deRfun manShow(long home, string path, long where): long {
     if (got <= 0L) {
       break;
     }
-    if (got > 4096L) {
-      got = 4096L;
+    if (got > ask) {
+      got = ask;
     }
     long ok = 0L;
     string chunk = obr::text::decode(obr::proc::bytes(home), got, &ok);
@@ -106,7 +110,7 @@ deRfun manShow(long home, string path, long where): long {
     }
     obr::print::text(home, chunk);
     offset = offset + got;
-    if (got < 4096L) {
+    if (got < ask) {
       break;
     }
   }

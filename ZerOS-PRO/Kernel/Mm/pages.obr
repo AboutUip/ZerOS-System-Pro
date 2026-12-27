@@ -5,7 +5,7 @@ import machine;
 
 const long PageWordBits = 32L;
 const long PageWordFull = 4294967295L;
-const long PhysicalPages = MachineRamBits / 32768L;
+const long PhysicalPages = MachineRamBytes / MachineVmPageBytes;
 
 deRfun vmPageCapacity(): long { return PhysicalPages; }
 deRfun vmTotalPages(): long { return PhysicalPages; }

@@ -67,7 +67,7 @@ export namespace ZerOS {
           ) {
             return false;
           }
-          if (provider.ActiveProtocol !== "ZCP1") {
+          if (provider.ActiveProtocol !== "ZCP3") {
             return false;
           }
           if (
@@ -91,13 +91,13 @@ export namespace ZerOS {
         let activeCpuProvider: CpuProvider | null = null;
 
         /**
-         * CpuSlot：ZVHP1 规范插座对象名。
+         * CpuSlot：ZVHP2 规范插座对象名。
          * 谁来 Bind 由主板决定。核心数以绑定成功的这份实现为准。
          */
         export const CpuSlot = {
           /**
            * 绑定 Active CPU Provider。
-           * 核心数不在 1..256、或协议不是 ZCP1 时，保持原来的 Active 不变。
+           * 核心数不在 1..256、或协议不是 ZCP3 时，保持原来的 Active 不变。
            */
           Bind(provider: CpuProvider): void {
             if (!isValidCpuProvider(provider)) {

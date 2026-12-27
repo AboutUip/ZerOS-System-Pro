@@ -13,7 +13,7 @@ const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-concat-"));
 try {
   const image = path.join(temp, "concat");
   execFileSync(path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc"),
-    [path.join(p.compiler, "examples/string-char-concat.obr"), "-zap", "-o", image]);
+    [path.join(p.compiler, "examples/string-char-concat.obr"), "--legacy", "-zap", "-o", image]);
   const { outputFiles } = await build({
     stdin: {
       contents: `import {ZerOS as Run} from "./Native/NativeRun";

@@ -5,12 +5,8 @@
    追加时原来的正文留在文件里，新文字接在末尾。这一文件不把原文再读出来重写。
    这一文件不列目录，不画画面，不改 obr.sys.io / obr.proc.proc / obr.fs.path 的签名，
    也不改 obr.sys、obr.env.env、obr.env.args、obr.fs.item、obr.proc.run 的已有入口。
-   路径用 obr.text.text 放进请求槽。正文用 memory::move 搬进或搬出窗口字节区。
-   窗口一次仍是 262144 个八位组，move 一次仍是 268435456。
-   目录列表那一窗的 131072 不在这里，也不改小。
-   放得进一窗的正文只搬一次，不逐字节循环。复制不删源。
-   放得进同一窗的一行也只读一次，不按一个八位组去等。
-   放得进同一窗的追加也只搬一次。 */
+   路径用 obr.text.text 放进请求槽。正文经服务 78/79 直接读写调用方堆暂存，不再经固定缓冲窗搬运。
+   单次 move 上限仍是 268435456。复制不删源，读行按需增长直到换行或读满文件。 */
 #VERSION 2
 import memory;
 import obr.fs.file;
@@ -28,10 +24,9 @@ const long FsFileCountSlot = 320L;
 const long ReadOnly = 0L;
 const long WriteNew = 1L;
 const long AppendOpen = 3L;
-/* 服务 7 和 8 一次最多这么多个八位组。不把这个上限改小。 */
-const long FsFileWindowOctets = 262144L;
 /* move 一条指令能搬的上限。再长的正文这一片拒绝，不另造更小的窗。 */
 const long FsFileMoveOctets = 268435456L;
+const long FsFileLineGrowStart = 65536L;
 
 /* 客机 stat 写在 +128 的种类。1 和 5 是普通文件，2、4、6 是目录。
    4 在这里是种类，不是打开失败的 NotFile。这个枚举不进公开头。 */
@@ -172,23 +167,16 @@ deRfun fileDrop(long home, long block, long bits): void {
     throw fail.of(obr::file::Status::Io);
   }
   defer fileShut(home, fd);
-  /* (3) 每一段都是一次 read 加一次 move。段长是窗口既有上限。 */
+  /* (3) 直接读到调用方暂存，不再经固定起点缓冲复制。 */
   long filled = 0L;
   while (filled < size) {
     long chunk = size - filled;
-    if (chunk > FsFileWindowOctets) {
-      chunk = FsFileWindowOctets;
-    }
-    status = obr::proc::read(home, fd, filled, chunk);
+    status = obr::proc::readInto(home, fd, filled, scratch + filled * 8L, chunk);
     if (status != 0L) {
       throw fail.of(fileMap(status));
     }
     long got = obr::proc::slot(home, FsFileCountSlot);
     if (got < 1L || got > chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    long moved = memory::move(scratch + filled * 8L, obr::proc::bytes(home), got);
-    if (moved != got) {
       throw fail.of(obr::file::Status::Io);
     }
     filled = filled + got;
@@ -254,18 +242,11 @@ deRfun fileDrop(long home, long block, long bits): void {
     throw fail.of(obr::file::Status::Io);
   }
   defer fileShut(home, fd);
-  /* (3) 空字符串只截断，不写八位组。其余每一段是一次 move 加一次 write。 */
+  /* (3) 空字符串只截断，不写八位组。其余直接从调用方暂存写入。 */
   long sent = 0L;
   while (sent < count) {
     long chunk = count - sent;
-    if (chunk > FsFileWindowOctets) {
-      chunk = FsFileWindowOctets;
-    }
-    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
-    if (moved != chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    status = obr::proc::write(home, fd, sent, chunk);
+    status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
     if (status != 0L) {
       throw fail.of(fileMap(status));
     }
@@ -362,14 +343,7 @@ deRfun fileDrop(long home, long block, long bits): void {
   long sent = 0L;
   while (sent < count) {
     long chunk = count - sent;
-    if (chunk > FsFileWindowOctets) {
-      chunk = FsFileWindowOctets;
-    }
-    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
-    if (moved != chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    status = obr::proc::write(home, fd, at + sent, chunk);
+    status = obr::proc::writeFrom(home, fd, at + sent, scratch + sent * 8L, chunk);
     if (status != 0L) {
       throw fail.of(fileMap(status));
     }
@@ -437,8 +411,7 @@ deRfun fileDrop(long home, long block, long bits): void {
   } else {
     throw fail.of(fileMap(status));
   }
-  /* (3) 先把源的正文留在暂存，再打开目标。这样截断发生在正文已经离开窗口之后。
-     放得进 262144 的只走一圈：一次 read、一次 move。更长的按这一窗切，不逐字节。 */
+  /* (3) 先把源的正文读入调用方暂存，再打开目标，截断不会丢掉尚未读出的源。 */
   long fd = -1L;
   long scratch = 0L;
   long bits = 0L;
@@ -465,19 +438,12 @@ deRfun fileDrop(long home, long block, long bits): void {
     long filled = 0L;
     while (filled < size) {
       long chunk = size - filled;
-      if (chunk > FsFileWindowOctets) {
-        chunk = FsFileWindowOctets;
-      }
-      status = obr::proc::read(home, fd, filled, chunk);
+      status = obr::proc::readInto(home, fd, filled, scratch + filled * 8L, chunk);
       if (status != 0L) {
         throw fail.of(fileMap(status));
       }
       long got = obr::proc::slot(home, FsFileCountSlot);
       if (got < 1L || got > chunk) {
-        throw fail.of(obr::file::Status::Io);
-      }
-      long moved = memory::move(scratch + filled * 8L, obr::proc::bytes(home), got);
-      if (moved != got) {
         throw fail.of(obr::file::Status::Io);
       }
       filled = filled + got;
@@ -488,9 +454,7 @@ deRfun fileDrop(long home, long block, long bits): void {
       throw fail.of(fileMap(shut));
     }
   }
-  /* (4) 只写并截断。没有这个路径时由客机建出来。空文件只建或截成空，不写八位组。
-     放得进一窗的是一次 move 加一次 write。
-     */
+  /* (4) 只写并截断。没有这个路径时由客机建出来。空文件只建或截成空，不写八位组。 */
   if (obr::text::put(obr::proc::path(home), to) != 0L) {
     throw fail.of(obr::file::Status::Name);
   }
@@ -505,14 +469,7 @@ deRfun fileDrop(long home, long block, long bits): void {
   long sent = 0L;
   while (sent < size) {
     long chunk = size - sent;
-    if (chunk > FsFileWindowOctets) {
-      chunk = FsFileWindowOctets;
-    }
-    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
-    if (moved != chunk) {
-      throw fail.of(obr::file::Status::Io);
-    }
-    status = obr::proc::write(home, fd, sent, chunk);
+    status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
     if (status != 0L) {
       throw fail.of(fileMap(status));
     }
@@ -601,22 +558,57 @@ deRfun lineCut(long addr, long count): long {
   if (fd < 0L) {
     throw fail.of(obr::file::Status::Io);
   }
-  /* 跨窗的那一行才需要暂存。放得进一窗时 block 保持 0，直接解开窗口里的前缀。 */
   long block = 0L;
   long bits = 0L;
+  long capacity = 0L;
   defer fileShut(home, fd);
   defer fileDrop(home, block, bits);
-  long window = obr::proc::bytes(home);
   long pos = at;
   long held = 0L;
-  /* (2) 每一段都是一次 read。段长是窗口既有上限，不改小。
-     换行如果在这一段里，就不再读下一段，也不按一个八位组重读。 */
+  /* (2) 直接读到按需增长的堆暂存；到换行就停，不按一个八位组重读。 */
   while (pos < size) {
-    long chunk = size - pos;
-    if (chunk > FsFileWindowOctets) {
-      chunk = FsFileWindowOctets;
+    if (block == 0L) {
+      long initial = size - at;
+      if (initial > FsFileLineGrowStart) {
+        initial = FsFileLineGrowStart;
+      }
+      bits = initial * 8L;
+      long made = obr::proc::alloc(home, bits);
+      if (made == 0L || made < home) {
+        throw fail.of(obr::file::Status::Full);
+      }
+      block = made;
+      capacity = initial;
+    } else if (held == capacity) {
+      long next = capacity + capacity;
+      long remain = size - at;
+      if (next > remain) {
+        next = remain;
+      }
+      if (next > FsFileMoveOctets || next <= capacity) {
+        throw fail.of(obr::file::Status::Full);
+      }
+      long oldBits = bits;
+      long newBits = next * 8L;
+      long made = obr::proc::alloc(home, newBits);
+      if (made == 0L || made < home) {
+        throw fail.of(obr::file::Status::Full);
+      }
+      long moved = memory::move(made, block, held);
+      if (moved != held) {
+        obr::proc::free(home, made, newBits);
+        throw fail.of(obr::file::Status::Io);
+      }
+      obr::proc::free(home, block, oldBits);
+      block = made;
+      bits = newBits;
+      capacity = next;
     }
-    status = obr::proc::read(home, fd, pos, chunk);
+    long chunk = capacity - held;
+    if (chunk > size - pos) {
+      chunk = size - pos;
+    }
+    status = obr::proc::readInto(home, fd, pos, block + held * 8L, chunk);
     if (status != 0L) {
       throw fail.of(fileMap(status));
     }
@@ -624,70 +616,22 @@ deRfun lineCut(long addr, long count): long {
     if (got < 1L || got > chunk) {
       throw fail.of(obr::file::Status::Io);
     }
-    long cut = lineCut(window, got);
-    long done = 0L;
-    if (cut >= 0L || got < chunk || pos + got >= size) {
-      done = 1L;
+    long cut = lineCut(block + held * 8L, got);
+    long total = held + got;
+    if (total > FsFileMoveOctets) {
+      throw fail.of(obr::file::Status::Full);
     }
-    if (done == 0L) {
-      /* 这一窗没有换行，文件后面还有。先整段搬进暂存，再读下一窗。 */
-      long need = held + got;
-      if (need > FsFileMoveOctets) {
-        throw fail.of(obr::file::Status::Full);
-      }
-      if (block == 0L) {
-        long remain = size - at;
-        if (remain > FsFileMoveOctets) {
-          remain = FsFileMoveOctets;
-        }
-        bits = remain * 8L;
-        long scratch = obr::proc::alloc(home, bits);
-        if (scratch == 0L || scratch < home) {
-          throw fail.of(obr::file::Status::Full);
-        }
-        block = scratch;
-      }
-      long moved = memory::move(block + held * 8L, window, got);
-      if (moved != got) {
-        throw fail.of(obr::file::Status::Io);
-      }
-      held = need;
-      pos = pos + got;
-    } else {
-      /* (3) 行尾换行不进入字符串。紧挨着的回车一并去掉。
-         成功关文件之后才移动起点，失败时起点保持调用前的值。 */
-      long take = got;
+    if (cut >= 0L || pos + got >= size) {
+      long take = total;
       long step = got;
       if (cut >= 0L) {
-        take = cut;
+        take = held + cut;
         step = cut + 1L;
-        if (take > 0L) {
-          if (lineUnit(window, take - 1L) == (long)'\r') {
-            take = take - 1L;
-          }
-        } else if (held > 0L) {
-          if (lineUnit(block, held - 1L) == (long)'\r') {
-            held = held - 1L;
-          }
+        if (take > 0L && lineUnit(block, take - 1L) == (long)'\r') {
+          take = take - 1L;
         }
       }
-      long total = held + take;
-      if (total > FsFileMoveOctets) {
-        throw fail.of(obr::file::Status::Full);
-      }
-      string text = "";
-      if (held == 0L) {
-        text = lineString(window, take);
-      } else {
-        if (take > 0L) {
-          long moved = memory::move(block + held * 8L, window, take);
-          if (moved != take) {
-            throw fail.of(obr::file::Status::Io);
-          }
-          held = held + take;
-        }
-        text = lineString(block, held);
-      }
+      string text = lineString(block, take);
       long shut = obr::proc::close(home, fd);
       fd = -1L;
       if (shut != 0L) {
@@ -696,6 +640,8 @@ deRfun lineCut(long addr, long count): long {
       at = pos + step;
       return text;
     }
+    held = total;
+    pos = pos + got;
   }
   throw fail.of(obr::file::Status::End);
 }

@@ -1,7 +1,7 @@
-/* 监督核只负责分发与回复。固件独占键盘口，调度时钟不随系统调用频度变快。
-   16 是 ABI v2 用户帧。17 只有在没有调用者时才是计时向量。 */
+/* 鐩戠潱鏍稿彧璐熻矗鍒嗗彂涓庡洖澶嶃€傚浐浠剁嫭鍗犻敭鐩樺彛锛岃皟搴︽椂閽熶笉闅忕郴缁熻皟鐢ㄩ搴﹀彉蹇€?   16 鏄?ABI v2 鐢ㄦ埛甯с€?7 鍙湁鍦ㄦ病鏈夎皟鐢ㄨ€呮椂鎵嶆槸璁℃椂鍚戦噺銆?*/
 import dispatch;
 import handoff;
+import syscall;
 import guestsvc;
 import nicguest;
 import conline;
@@ -11,35 +11,766 @@ import park;
 import user;
 import proc;
 import account;
+import auth;
+import service;
 import sched;
+import cpu;
 import memory;
 import clk;
+import machine;
+import board;
 import obr.sys.os;
 
-/* 默认动作是终止。作业控制、子进程和窗口变化留着，不在这里杀掉前台命令。 */
-deRfun dispatchStop(long core, long pid): long {
-  long delivered = procTakeUnhandledSignal(pid);
-  if (delivered == 0L) { return 0L; }
-  if (delivered == 17L || delivered == 18L || delivered == 19L
-      || delivered == 20L || delivered == 23L || delivered == 28L) {
+/* 鐩戠潱鏍镐竴娆″鍦堟渶澶氳繛缁敹鍓茶繖涔堝宸插氨缁湇鍔°€傚埌涓婇檺灏卞洖澶栧湀鍠傝緭鍏ャ€?   鏀堕樆濉炵瓑寰呫€佹鏌?Ctrl+C 鍜屽埛鏂扮敾闈紝閬垮厤鏈嶅姟娲按楗挎杈撳叆鎴栧叾瀹冮槦鍒椼€?*/
+const long DispatchBatchMax = 16L;
+
+class DispatchBatchMetrics {
+  long rounds;
+  long services;
+  long batched;
+  long maxBatch;
+  long limitHits;
+}
+
+deRfun dispatchMetrics(): DispatchBatchMetrics {
+  static DispatchBatchMetrics meters = new DispatchBatchMetrics();
+  return meters;
+}
+
+deRfun dispatchNoteBatch(long count): void {
+  if (count <= 0L) { return; }
+  DispatchBatchMetrics meters = dispatchMetrics();
+  meters.rounds = meters.rounds + 1L;
+  meters.services = meters.services + count;
+  if (count > 1L) { meters.batched = meters.batched + 1L; }
+  if (count > meters.maxBatch) { meters.maxBatch = count; }
+  if (count >= DispatchBatchMax) { meters.limitHits = meters.limitHits + 1L; }
+}
+
+deRfun dispatchResetStats(): void {
+  DispatchBatchMetrics meters = dispatchMetrics();
+  meters.rounds = 0L;
+  meters.services = 0L;
+  meters.batched = 0L;
+  meters.maxBatch = 0L;
+  meters.limitHits = 0L;
+}
+
+deRfun dispatchStat(long which): long {
+  DispatchBatchMetrics meters = dispatchMetrics();
+  if (which == 0L) { return meters.rounds; }
+  if (which == 1L) { return meters.services; }
+  if (which == 2L) { return meters.batched; }
+  if (which == 3L) { return meters.maxBatch; }
+  if (which == 4L) { return meters.limitHits; }
+  if (which == 5L) { return DispatchBatchMax; }
+  return -22L;
+}
+
+/* 杩愯鏃惰皟搴﹀櫒锛氭瘡涓敤鎴锋牳鐨?rq 澶嶇敤 cpu 鍫?鏉冮噸锛岃繘绋嬩笂涓嬫枃缁忓涓绘Ы鎹㈠叆鎹㈠嚭銆?   0 switches, 1 preempts, 2 yields, 3 migrations, 4 timer ticks,
+   5 failed switches, 6 restored contexts, 7 max slice wait ticks. */
+const long DispatchSliceTicks = 4L;
+const long DispatchThreadSliceTicks = 4L;
+
+deRfun dispatchSchedMeters(): array[long] {
+  static array[long] meters = new array[long](8L);
+  return meters;
+}
+
+deRfun dispatchSchedReset(): void {
+  array[long] meters = dispatchSchedMeters();
+  long index = 0L;
+  while (index < 8L) {
+    meters[index] = 0L;
+    index = index + 1L;
+  }
+}
+
+deRfun dispatchSchedStat(long which): long {
+  if (which < 0L || which >= 8L) {
+    return -22L;
+  }
+  return dispatchSchedMeters()[which];
+}
+
+deRfun dispatchSchedSlice(): array[long] {
+  static array[long] slices = new array[long](MachineCoreCount);
+  return slices;
+}
+
+deRfun dispatchSkipTids(): array[long] {
+  static array[long] skipped = new array[long](256L);
+  return skipped;
+}
+
+deRfun dispatchTidRunnable(long tid, long core): long {
+  if (tid < 1L || core < 1L || core >= MachineCoreCount) {
     return 0L;
   }
-  consoleBroke(2L);
+  long pid = procThreadPid(tid);
+  if (pid < 1L) {
+    return 0L;
+  }
+  if (procState(pid) != 1L || procLoaded(pid) == 0L) {
+    return 0L;
+  }
+  if (threadState(tid) != 1L || threadCore(tid) != core) {
+    return 0L;
+  }
+  if ((threadAffinity(tid) / (1L << core)) % 2L == 0L) {
+    return 0L;
+  }
+  if (procThreadCtxSlot(tid) <= 0L && procThreadResident(tid) != 1L) {
+    return 0L;
+  }
+  if (procLeaseRunnable(pid, tid, core) == 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+/* 鎶婂綋鍓嶆牳涓?tid 鎵€灞炶繘绋嬫斁鍥?rq锛岃鍐呮牳 schedSchedule 閫夊嚭涓嬩竴涓彲杩愯涓婁笅鏂囥€?   deliver=1 鏃跺厛 pass 鍥炲锛堣涓婁笅鏂?妲戒繚瀛樿繑鍥炲€硷級锛寃asRunning=1 琛ㄧず鏍稿湪鑷敱杩愯锛?   涓嶄氦鎹㈡椂鏃犻渶閲嶆柊 schedule銆傝繑鍥?1 琛ㄧず宸叉崲鍒板彟涓€涓笂涓嬫枃銆?*/
+deRfun dispatchStepScheduler(long core, long pid, long tid, long result, long deliver, long wasRunning, long kind): long {
+  if (deliver != 0L) {
+    obr::os::pass(core, result);
+  }
+  long queued = procQueueThread(tid);
+  if (queued != 0L) {
+    if (wasRunning == 0L) {
+      obr::os::schedule(core);
+    }
+    return 0L;
+  }
+  array[long] skipped = dispatchSkipTids();
+  long skipCount = 0L;
+  long picked = schedSchedule(core);
+  while (picked > 0L && dispatchTidRunnable(picked, core) == 0L && skipCount < 256L) {
+    skipped[skipCount] = picked;
+    skipCount = skipCount + 1L;
+    cpuRefundVtime(picked);
+    schedSetRunning(core, tid);
+    picked = schedSchedule(core);
+  }
+  if (picked > 0L && dispatchTidRunnable(picked, core) == 0L) {
+    cpuRefundVtime(picked);
+    if (cpuEnqueue(core, picked) == 0L) {
+      procSetThreadQueued(picked, 1L);
+    }
+    picked = 0L;
+  }
+  long restoreAt = 0L;
+  while (restoreAt < skipCount) {
+    long skippedTid = skipped[restoreAt];
+    skipped[restoreAt] = 0L;
+    if (cpuEnqueue(core, skippedTid) == 0L) {
+      procSetThreadQueued(skippedTid, 1L);
+    }
+    restoreAt = restoreAt + 1L;
+  }
+  if (picked <= 0L || dispatchTidRunnable(picked, core) == 0L) {
+    if (cpuRqContains(core, tid) == 1L) {
+      cpuRemove(core, tid);
+    }
+    procSetThreadQueued(tid, 0L);
+    cpuSetCurrent(core, tid);
+    schedSetRunning(core, tid);
+    if (wasRunning == 0L) {
+      obr::os::schedule(core);
+    }
+    return 0L;
+  }
+  if (picked == tid) {
+    procSetThreadQueued(tid, 0L);
+    if (wasRunning == 0L) {
+      obr::os::schedule(core);
+    }
+    return 0L;
+  }
+  long allowSvc = 0L;
+  if (kind == 1L) { allowSvc = 1L; }
+  long slot = procThreadCtxCapture(tid, core, allowSvc);
+  if (slot < 0L) {
+    cpuRefundVtime(picked);
+    if (cpuEnqueue(core, picked) == 0L) {
+      procSetThreadQueued(picked, 1L);
+    }
+    if (cpuRqContains(core, tid) == 1L) {
+      cpuRemove(core, tid);
+    }
+    procSetThreadQueued(tid, 0L);
+    cpuSetCurrent(core, tid);
+    schedSetRunning(core, tid);
+    if (wasRunning == 0L) {
+      obr::os::schedule(core);
+    }
+    if (slot != -16L) {
+      dispatchSchedMeters()[5L] = dispatchSchedMeters()[5L] + 1L;
+    }
+    return 0L;
+  }
+  procSetThreadQueued(tid, 1L);
+  long restored = procThreadCtxRestore(picked, core);
+  if (restored != 0L) {
+    cpuRefundVtime(picked);
+    if (cpuEnqueue(core, picked) == 0L) {
+      procSetThreadQueued(picked, 1L);
+    }
+    long back = procThreadCtxRestore(tid, core);
+    if (back == 0L) {
+      cpuSetCurrent(core, tid);
+      schedSetRunning(core, tid);
+    }
+    obr::os::schedule(core);
+    dispatchSchedMeters()[5L] = dispatchSchedMeters()[5L] + 1L;
+    return 0L;
+  }
+  long launchVal = 0L;
+  if (procThreadTakeLaunch(picked, &launchVal) == 1L) {
+    obr::os::pass(core, launchVal);
+  }
+  dispatchSchedSlice()[core] = 0L;
+  array[long] meters = dispatchSchedMeters();
+  meters[0L] = meters[0L] + 1L;
+  meters[6L] = meters[6L] + 1L;
+  if (kind == 1L) {
+    meters[2L] = meters[2L] + 1L;
+  } else {
+    meters[1L] = meters[1L] + 1L;
+  }
+  obr::os::schedule(core);
+  return 1L;
+}
+
+/* 鏌愭牳绌洪棽鍚庝粠 rq 閫変笅涓€涓笂涓嬫枃鎭㈠骞跺惎鍔ㄣ€?*/
+deRfun dispatchScheduleCore(long core): long {
+  if (core < 3L || core >= MachineCoreCount || core == MachineResidentCore) {
+    return 0L;
+  }
+  if (procByCore(core) != 0L) {
+    return 0L;
+  }
+  if (query(1L, 5L, core) != 0L || query(1L, 13L, core) != 0L) {
+    return 0L;
+  }
+  long picked = 0L;
+  array[long] skipped = dispatchSkipTids();
+  long skipCount = 0L;
+  while (skipCount < 256L) {
+    long candidate = schedSchedule(core);
+    if (candidate <= 0L) {
+      break;
+    }
+    if (dispatchTidRunnable(candidate, core) == 1L) {
+      picked = candidate;
+      break;
+    }
+    skipped[skipCount] = candidate;
+    skipCount = skipCount + 1L;
+    cpuRefundVtime(candidate);
+  }
+  long restoreAt = 0L;
+  while (restoreAt < skipCount) {
+    long skippedTid = skipped[restoreAt];
+    skipped[restoreAt] = 0L;
+    if (cpuEnqueue(core, skippedTid) == 0L) {
+      procSetThreadQueued(skippedTid, 1L);
+    }
+    restoreAt = restoreAt + 1L;
+  }
+  if (picked <= 0L) {
+    schedClearRunning(core);
+    return 0L;
+  }
+  long restored = procThreadCtxRestore(picked, core);
+  if (restored != 0L) {
+    cpuRefundVtime(picked);
+    if (cpuEnqueue(core, picked) == 0L) {
+      procSetThreadQueued(picked, 1L);
+    }
+    schedClearRunning(core);
+    return 0L;
+  }
+  long launchVal = 0L;
+  if (procThreadTakeLaunch(picked, &launchVal) == 1L) {
+    obr::os::pass(core, launchVal);
+  }
+  dispatchSchedSlice()[core] = 0L;
+  array[long] meters = dispatchSchedMeters();
+  meters[0L] = meters[0L] + 1L;
+  meters[6L] = meters[6L] + 1L;
+  obr::os::schedule(core);
+  return 1L;
+}
+
+/* 瀹氭椂鍣?tick 鐨勬湁鐣岀墖璋冨害锛氬彧鎶㈠崰鑷敱杩愯鐨勭敤鎴锋牳锛涢樆濉?绛夊緟鏍镐繚鐣欒嚜宸辩殑鏍稿績銆?*/
+deRfun dispatchTimerSched(): void {
+  array[long] meters = dispatchSchedMeters();
+  meters[4L] = meters[4L] + 1L;
+  long remaining = procCoreOwnerMask(0L, 0L) & 0xFFF8L;
+  if (remaining == 0L) { return; }
+  array[long] slices = dispatchSchedSlice();
+  array[long] owners = procCoreOwners();
+  while (remaining != 0L) {
+    long core = procCoreLow(remaining);
+    remaining = remaining & (remaining - 1L);
+    long pid = owners[core];
+    if (pid <= 0L) {
+      slices[core] = 0L;
+      continue;
+    }
+    if (procState(pid) != 1L || procLoaded(pid) == 0L) {
+      continue;
+    }
+    long resched = cpuReschedPending(core);
+    if (resched == 1L) {
+      cpuClearResched(core);
+    }
+    cpuIpiTake(core);
+    if (query(1L, 5L, core) != 1L || query(1L, 11L, core) != 0L) {
+      slices[core] = 0L;
+      continue;
+    }
+    long tid = procRuntimeTid(pid, core);
+    if (tid <= 0L) {
+      continue;
+    }
+    slices[core] = slices[core] + 1L;
+    long sliceLimit = DispatchSliceTicks;
+    if (threadCount(pid) > 1L) {
+      sliceLimit = DispatchThreadSliceTicks;
+    }
+    if (resched == 0L && slices[core] < sliceLimit) {
+      continue;
+    }
+    if (cpuRqCount(core) <= 0L) {
+      slices[core] = 0L;
+      continue;
+    }
+    if (slices[core] > meters[7L]) {
+      meters[7L] = slices[core];
+    }
+    slices[core] = 0L;
+    dispatchStepScheduler(core, pid, tid, 0L, 0L, 1L, 0L);
+  }
+}
+
+/* 澧欓挓椹卞姩璋冨害鐗囷細瀹夸富娌℃湁鎵撳紑铏氭嫙 timer 娉ㄥ叆鏃讹紝鐩戠潱寰幆浠嶆寜鍗曡皟绾崇
+   鍛ㄦ湡鎬ц繘鍏?dispatchTimerSched锛屼繚璇佺函璁＄畻杩涚▼涔熸湁 10 ms 绾ф湁鐣岀墖鎶㈠崰銆?*/
+deRfun dispatchWallState(): array[long] {
+  static array[long] state = new array[long](2L);
+  return state;
+}
+
+deRfun dispatchWallTick(): void {
+  array[long] state = dispatchWallState();
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) {
+    return;
+  }
+  if (state[0L] == 0L) {
+    state[0L] = 1L;
+    state[1L] = now;
+    return;
+  }
+  if (now - state[1L] >= 10000000L) {
+    state[1L] = now;
+    dispatchTimerSched();
+  }
+}
+
+deRfun dispatchYield(long core, long pid, long result): void {
+  long tid = procRuntimeTid(pid, core);
+  if (tid <= 0L) {
+    obr::os::pass(core, result);
+    obr::os::schedule(core);
+    return;
+  }
+  dispatchStepScheduler(core, pid, tid, result, 1L, 0L, 1L);
+}
+
+deRfun dispatchMigrationPending(long core, long pid): long {
+  if (pid < 1L || procState(pid) != 1L || procLoaded(pid) == 0L || procCore(pid) != core) {
+    return 0L;
+  }
+  long tid = threadPrimary(pid);
+  if (tid <= 0L) {
+    return 0L;
+  }
+  if (threadCore(tid) != core) {
+    return 1L;
+  }
+  return 0L;
+}
+
+/* 鎶婂綋鍓嶆牳涓婄殑杩涚▼瀹為檯鎼埌 thread 褰掑睘鐨勭洰鏍囨牳锛氭棫鏍稿洖澶嶅厛鍐欏叆涓婁笅鏂囨Ы锛?   鏃ф牳绔嬪嵆鎶婁笅涓€涓彲杩愯杩涚▼鎹笂鏉ワ紱鐩爣鏍哥┖闂叉垨鍙姠鍗犳椂绔嬪埢鎭㈠鏈繘绋嬨€?*/
+deRfun dispatchMigrateActive(long core, long pid, long result): long {
+  long tid = threadPrimary(pid);
+  if (tid <= 0L) {
+    return 0L;
+  }
+  long target = threadCore(tid);
+  if (target < 3L || target >= MachineCoreCount || target == MachineResidentCore || target == core) {
+    return 0L;
+  }
+  if ((threadAffinity(tid) / (1L << target)) % 2L == 0L) {
+    return 0L;
+  }
+  obr::os::pass(core, result);
+  long slot = procCtxCapture(pid, core, 1L);
+  if (slot < 0L) {
+    return 0L;
+  }
+  /* 杩佸嚭鏍镐笉鍐嶄繚鐣欐棫涓婁笅鏂囷紙鍚繚鎸佷綅閲岀殑鏈鍥炲锛夛紱娓呯┖鍚庝笅涓€杩涚▼
+     鎵嶈兘鍦ㄨ鏍镐笂瀹夊叏瑁呭叆骞跺紑濮嬫柊鐨勮皟鐢ㄣ€?*/
+  procUnbound(core);
+  procRelocate(pid, target);
+  array[long] meters = dispatchSchedMeters();
+  meters[3L] = meters[3L] + 1L;
+  dispatchScheduleCore(core);
+  long active = procByCore(target);
+  if (active == 0L) {
+    procDequeueThread(tid);
+    long restored = procCtxRestore(pid, target);
+    if (restored == 0L) {
+      meters[0L] = meters[0L] + 1L;
+      meters[6L] = meters[6L] + 1L;
+      obr::os::schedule(target);
+      return 1L;
+    }
+    procQueueThread(tid);
+    return 1L;
+  }
+  if (active != pid && procState(active) == 1L
+      && query(1L, 5L, target) == 1L && query(1L, 11L, target) == 0L) {
+    long activeTid = threadPrimary(active);
+    if (activeTid > 0L) {
+      long moved = procCtxCapture(active, target, 0L);
+      if (moved >= 0L) {
+        procQueueThread(activeTid);
+        procDequeueThread(tid);
+        long restored = procCtxRestore(pid, target);
+        if (restored == 0L) {
+          meters[0L] = meters[0L] + 1L;
+          meters[1L] = meters[1L] + 1L;
+          meters[6L] = meters[6L] + 1L;
+          obr::os::schedule(target);
+          return 1L;
+        }
+        procQueueThread(tid);
+        long back = procCtxRestore(active, target);
+        if (back == 0L) {
+          obr::os::schedule(target);
+        }
+        return 1L;
+      }
+    }
+  }
+  procQueueThread(tid);
+  return 1L;
+}
+
+/* 姣忔牳鐨勯樆濉?浣滀笟鎺у埗鐘舵€侊細闃诲闂ㄦ槸鍚︾櫥璁般€佸悓姝?I/O 绛夊緟鍙傛暟銆佽鏆傚仠鐨?pid銆?*/
+class DispatchCoreState {
+  long parked;
+  long syncKind;
+  long syncFd;
+  long syncAddr;
+  long syncCount;
+  long stoppedPid;
+  long pendingStopSig;
+}
+
+deRfun dispatchCoreStates(): array[DispatchCoreState] {
+  static array[DispatchCoreState] states = new array[DispatchCoreState](MachineCoreCount);
+  static var[long] ready = 0L;
+  if (ready == 0L) {
+    long index = 0L;
+    while (index < MachineCoreCount) {
+      states[index] = new DispatchCoreState();
+      index = index + 1L;
+    }
+    ready = 1L;
+  }
+  return states;
+}
+
+deRfun dispatchSyncCount(long delta): long {
+  static var[long] active = 0L;
+  if (delta != 0L) {
+    active = active + delta;
+    if (active < 0L) { active = 0L; }
+  }
+  return active;
+}
+
+deRfun dispatchParkNote(long core, long value): void {
+  if (core < 0L || core >= MachineCoreCount) { return; }
+  dispatchCoreStates()[core].parked = value;
+}
+
+deRfun dispatchCoreForget(long core): void {
+  if (core < 0L || core >= MachineCoreCount) { return; }
+  dispatchSchedSlice()[core] = 0L;
+  DispatchCoreState state = dispatchCoreStates()[core];
+  state.parked = 0L;
+  if (state.syncKind != 0L) {
+    dispatchSyncCount(-1L);
+  }
+  state.syncKind = 0L;
+  state.syncFd = 0L;
+  state.syncAddr = 0L;
+  state.syncCount = 0L;
+  state.stoppedPid = 0L;
+  state.pendingStopSig = 0L;
+}
+
+/* 鏈嶅姟杈圭晫鍒拌揪鐨?STOP/TSTP/TTIN/TTOU 涓嶄涪寮冩湰娆¤姹傦細鍏堣褰撳墠璋冪敤瀹屾垚鎴栬繘鍏ョ瓑寰咃紝
+   鍐嶅湪鍥炲鍚庢殏鍋滐紝閬垮厤楂橀 syscall 寰幆璁╀繚鎸佷綅涓€鐩村崰鐢ㄨ€岄タ姝荤洃鐫ｆ牳鎵弿銆?*/
+deRfun dispatchApplyPendingStop(long core, long pid): long {
+  if (core < 0L || core >= MachineCoreCount) { return 0L; }
+  DispatchCoreState state = dispatchCoreStates()[core];
+  if (state.pendingStopSig == 0L) { return 0L; }
+  long sig = state.pendingStopSig;
+  state.pendingStopSig = 0L;
+  return dispatchJobStop(core, pid, sig);
+}
+
+/* 鍚屾璇诲啓閬囧埌 -11 鏃惰繘鍏ヤ笌寮傛鏈嶅姟鐩稿悓鐨勭瓑寰咃紱鏁版嵁/EOF/淇″彿鐢辩洃鐫ｅ惊鐜噸璇曟垨鍞ら啋銆?*/
+deRfun dispatchSyncPoll(): long {
+  if (dispatchSyncCount(0L) <= 0L) { return 0L; }
+  long acted = 0L;
+  long core = 3L;
+  array[DispatchCoreState] states = dispatchCoreStates();
+  while (core < MachineCoreCount) {
+    DispatchCoreState state = states[core];
+    if (state.syncKind != 0L) {
+      long pid = procByCore(core);
+      if (pid < 1L || procState(pid) != 1L) {
+        dispatchSyncCount(-1L);
+        state.syncKind = 0L;
+        state.parked = 0L;
+        parkForget(core);
+      } else if (state.stoppedPid != pid && parkSyncReady(core) != 0L) {
+        procSetCurrent(pid);
+        consoleRoute(terminalOf(pid));
+        long result = syscallDispatch(state.syncKind, state.syncFd, state.syncAddr, state.syncCount, 0L, 0L, 0L);
+        if (result != -11L) {
+          dispatchSyncCount(-1L);
+          state.syncKind = 0L;
+          state.parked = 0L;
+          parkForget(core);
+          if (result != UserExited && result != UserBlocked) {
+            obr::os::pass(core, result);
+            obr::os::schedule(core);
+            acted = 1L;
+          }
+        } else {
+          parkSyncRearm(core);
+        }
+      }
+    }
+    core = core + 1L;
+  }
+  return acted;
+}
+
+deRfun dispatchPendingHandled(long pid, long blockedMask, long pending): long {
+  long index = 1L;
+  while (index <= 62L) {
+    long bit = 1L << index;
+    if ((pending / bit) % 2L == 1L && (blockedMask / bit) % 2L == 0L
+        && procSignalHandled(pid, index) == 1L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return 0L;
+}
+
+deRfun dispatchJobStop(long core, long pid, long sig): long {
+  if (core < 3L || core >= MachineCoreCount || procState(pid) != 1L) { return -3L; }
+  if (terminalIsShell(pid)) { return -1L; }
+  DispatchCoreState state = dispatchCoreStates()[core];
+  if (state.stoppedPid == pid) { return 0L; }
+  if (state.syncKind != 0L) {
+    state.stoppedPid = pid;
+    parkSuspend(core);
+    return 0L;
+  }
+  long status = parkSignal(pid, pid, sig);
+  if (status != 0L) { return status; }
+  state.stoppedPid = pid;
+  return 0L;
+}
+
+deRfun dispatchJobContinue(long core, long pid): long {
+  if (core < 3L || core >= MachineCoreCount || procState(pid) != 1L) { return -3L; }
+  DispatchCoreState state = dispatchCoreStates()[core];
+  if (state.stoppedPid != pid) { return 0L; }
+  if (state.syncKind != 0L) {
+    state.stoppedPid = 0L;
+    parkResume(core);
+    return 0L;
+  }
+  long status = parkSignal(pid, pid, 18L);
+  if (status == 0L) {
+    state.stoppedPid = 0L;
+  }
+  return status;
+}
+
+deRfun dispatchTerminate(long core, long pid, long delivered): long {
   long parent = 0L;
   long status = procExitNotify(pid, 128L + delivered, &parent);
   if (status != 0L) { return status; }
-  if (parent > 0L) {
-    long parentCore = procCore(parent);
-    if (parentCore >= 0L) {
-      obr::os::pass(parentCore, pid);
-      obr::os::schedule(parentCore);
-    }
-  }
-  obr::os::release(core);
-  return userExited();
+  dispatchCoreForget(core);
+  procUnbound(core);
+  parkForget(core);
+  terminalExit(pid);
+  return UserExited;
 }
 
-/* 还没有壳时，前台组号自己就是不该杀的那一个。壳记下之后，只跳过壳。 */
+/* 榛樿鍔ㄤ綔鏄粓姝紱STOP/TSTP/TTIN/TTOU 涓?CONT 浜ゅ洖鐩戠潱寰幆鐨勪綔涓氭帶鍒惰矾寰勩€?*/
+deRfun dispatchStop(long core, long pid): long {
+  if (procSignalAny() == 0L) { return 0L; }
+  long delivered = procTakeUnhandledSignal(pid);
+  while (delivered != 0L) {
+    if (delivered == 17L || delivered == 23L || delivered == 28L) {
+      /* 榛樿蹇界暐 */
+    } else if (delivered == 19L || delivered == 20L
+        || delivered == 21L || delivered == 22L) {
+      if (core >= 0L && core < MachineCoreCount) {
+        dispatchCoreStates()[core].pendingStopSig = delivered;
+      }
+      return 0L;
+    } else if (delivered == 18L) {
+      procSignal(pid, delivered);
+      return 0L;
+    } else {
+      consoleBroke(2L);
+      return dispatchTerminate(core, pid, delivered);
+    }
+    delivered = procTakeUnhandledSignal(pid);
+  }
+  return 0L;
+}
+
+deRfun dispatchAfterSyscall(long core, long pid, long result): long {
+  if (procSignalAny() == 0L) { return result; }
+  long delivered = procTakeUnhandledSignal(pid);
+  while (delivered != 0L) {
+    if (delivered == 17L || delivered == 23L || delivered == 28L) {
+      /* 榛樿蹇界暐 */
+    } else if (delivered == 18L || delivered == 19L || delivered == 20L
+        || delivered == 21L || delivered == 22L) {
+      procSignal(pid, delivered);
+      return result;
+    } else {
+      return dispatchTerminate(core, pid, delivered);
+    }
+    delivered = procTakeUnhandledSignal(pid);
+  }
+  return result;
+}
+
+/* 姣忓湀妫€鏌ユ墍鏈夌敤鎴锋牳锛氱珛鍗崇粓姝㈤粯璁や俊鍙枫€佸仠/缁х画浣滀笟缁勩€佹妸 handled 淇″彿浠?EINTR
+   鍞ら啋鍋滃湪绛夊緟闂ㄩ噷鐨勬牳锛岃瀹氭椂绛夊緟/绛夊緟瀛愯繘绋?绠￠亾璇讳笉鍐嶆嫋鍒版湡闄愭垨琚拷鐣ャ€?*/
+deRfun dispatchSignalPump(): long {
+  if (procSignalAny() == 0L) { return 0L; }
+  long acted = 0L;
+  long self = obr::os::core();
+  long core = 3L;
+  while (core < MachineCoreCount) {
+    long pid = procByCore(core);
+    if (pid < 1L || procState(pid) != 1L) {
+      DispatchCoreState dead = dispatchCoreStates()[core];
+      dead.parked = 0L;
+      if (dead.syncKind != 0L) {
+        dispatchSyncCount(-1L);
+      }
+      dead.syncKind = 0L;
+      dead.stoppedPid = 0L;
+      core = core + 1L;
+      continue;
+    }
+    DispatchCoreState state = dispatchCoreStates()[core];
+    long pendingEarly = procSignalPending(pid);
+    if (pendingEarly == 0L) {
+      core = core + 1L;
+      continue;
+    }
+    long svcDest = query(1L, 18L, core);
+    long nativeReply = query(1L, 17L, core);
+    long stopKind = query(1L, 11L, core);
+    long coreLatch = query(1L, 19L, core);
+    long running = (svcDest == 0L && nativeReply == 0L) ? 1L : 0L;
+    long parked = 0L;
+    if (state.parked == 1L && (svcDest == 1L || nativeReply == 1L)
+        && stopKind == 2L && coreLatch == 0L) {
+      parked = 1L;
+    }
+    long stopped = state.stoppedPid == pid ? 1L : 0L;
+    if (stopped == 0L && running == 0L && parked == 0L) {
+      /* Core 姝ｇ瓑鏈鏈嶅姟鍥炲锛涘彧鏈夌洃鐫ｆ牳淇濇寔浣嶇┖闂叉墠纭涓嶆槸鏂拌姹傘€?*/
+      if (query(1L, 19L, self) != 0L) {
+        core = core + 1L;
+        continue;
+      }
+    }
+    long delivered = procTakeUnhandledSignal(pid);
+    while (delivered != 0L) {
+      acted = 1L;
+      if (delivered == 17L || delivered == 23L || delivered == 28L) {
+        /* 榛樿蹇界暐 */
+      } else if (delivered == 18L) {
+        if (stopped != 0L) {
+          if (dispatchJobContinue(core, pid) == 0L) {
+            stopped = 0L;
+          }
+        }
+      } else if (delivered == 19L || delivered == 20L || delivered == 21L || delivered == 22L) {
+        if (stopped == 0L && dispatchJobStop(core, pid, delivered) == 0L) {
+          stopped = 1L;
+        }
+      } else {
+        dispatchTerminate(core, pid, delivered);
+        /* 淇″彿榛樿缁堟浼氬嵏涓嬪綋鍓嶆牳蹇冿紱鍚屾牳 rq 閲岃繕鍙兘鎺掔潃鍙繍琛屼笂涓嬫枃锛?           绔嬪嵆琛ヤ竴娆¤皟搴︼紝閬垮厤鏁翠釜鏍稿仠鍦ㄧ┖闂茶€岃闃熷垪楗挎銆?*/
+        dispatchScheduleCore(core);
+        return 1L;
+      }
+      delivered = procTakeUnhandledSignal(pid);
+    }
+    if (stopped == 0L && state.parked == 1L) {
+      long pending = procSignalPending(pid);
+      if (pending != 0L) {
+        long handled = dispatchPendingHandled(pid, procSignalMask(pid), pending);
+        if (handled != 0L) {
+          long svcDest = query(1L, 18L, core);
+          long nativeReply = query(1L, 17L, core);
+          long stopKind = query(1L, 11L, core);
+          long latch = query(1L, 19L, core);
+          if ((svcDest == 1L || nativeReply == 1L) && stopKind == 2L && latch == 0L) {
+            if (state.syncKind != 0L) {
+              dispatchSyncCount(-1L);
+            }
+            state.syncKind = 0L;
+            state.parked = 0L;
+            parkForget(core);
+            obr::os::pass(core, -4L);
+            obr::os::schedule(core);
+            acted = 1L;
+          } else {
+            state.parked = 0L;
+          }
+        }
+      }
+    }
+    core = core + 1L;
+  }
+  return acted;
+}
+
+/* 杩樻病鏈夊３鏃讹紝鍓嶅彴缁勫彿鑷繁灏辨槸涓嶈鏉€鐨勯偅涓€涓€傚３璁颁笅涔嬪悗锛屽彧璺宠繃澹炽€?*/
 deRfun foregroundExcept(): long {
   long owner = consoleOwner();
   if (owner > 0L) { return owner; }
@@ -48,7 +779,7 @@ deRfun foregroundExcept(): long {
   return 0L;
 }
 
-/* 6592 已经写成 1。键可能还没进环。先通知前台，再清掉这个字。 */
+/* 6592 宸茬粡鍐欐垚 1銆傞敭鍙兘杩樻病杩涚幆銆傚厛閫氱煡鍓嶅彴锛屽啀娓呮帀杩欎釜瀛椼€?*/
 deRfun dispatchBreak(): void {
   if (memory::load64(FirmwareBreak) == 0L) { return; }
   memory::store64(0L, FirmwareBreak);
@@ -58,8 +789,7 @@ deRfun dispatchBreak(): void {
   if (sent > 0L) { consoleBroke(1L); }
 }
 
-/* 空转里也要终止。信号已经挂上，但前台若不再进系统调用，出口上的 dispatchStop 不会跑。
-   跳过的是壳，不是进程组组长。前台命令的 pid 等于它自己的组号。 */
+/* 绌鸿浆閲屼篃瑕佺粓姝€備俊鍙峰凡缁忔寕涓婏紝浣嗗墠鍙拌嫢涓嶅啀杩涚郴缁熻皟鐢紝鍑哄彛涓婄殑 dispatchStop 涓嶄細璺戙€?   璺宠繃鐨勬槸澹筹紝涓嶆槸杩涚▼缁勭粍闀裤€傚墠鍙板懡浠ょ殑 pid 绛変簬瀹冭嚜宸辩殑缁勫彿銆?*/
 deRfun dispatchAttend(): void {
   if (consoleBroke(0L) == 0L) { return; }
   long pgid = consoleGetFg();
@@ -68,39 +798,121 @@ deRfun dispatchAttend(): void {
     return;
   }
   long except = foregroundExcept();
-  long index = 0L;
   long stopped = 0L;
-  while (index < 512L) {
-    long pid = index + 1L;
-    if (pid != except && procState(pid) == 1L && procPgid(pid) == pgid) {
+  long pid = procGroupFirst(pgid);
+  while (pid > 0L) {
+    long next = procGroupNext(pid);
+    if (pid != except && procPgid(pid) == pgid && procState(pid) == 1L) {
       long core = procCore(pid);
-      if (core >= 3L && core < 8L) {
-        /* 定时或等待里的前台没有下一次系统调用。先丢掉这次阻塞，
-           否则期限到了之后 parkPump 会把已经退出的核再排上去。 */
-        parkForget(core);
-        dispatchStop(core, pid);
-        stopped = 1L;
+      if (core >= 3L && core < MachineCoreCount && dispatchCoreStates()[core].stoppedPid != pid) {
+        /* 瀹氭椂鎴栫瓑寰呴噷鐨勫墠鍙版病鏈変笅涓€娆＄郴缁熻皟鐢ㄣ€傚厛涓㈡帀杩欐闃诲锛?           鍚﹀垯鏈熼檺鍒颁簡涔嬪悗 parkPump 浼氭妸宸茬粡閫€鍑虹殑鏍稿啀鎺掍笂鍘汇€?*/
+        if (dispatchStop(core, pid) == UserExited) {
+          stopped = 1L;
+        }
       }
     }
-    index = index + 1L;
+    pid = next;
   }
   consoleBroke(2L);
-  /* 壳停在 wait 上，不会自己再进系统调用。这里把 io 置上，parkPump 才能收尸并交回提示符。 */
+  /* 澹冲仠鍦?wait 涓婏紝涓嶄細鑷繁鍐嶈繘绯荤粺璋冪敤銆傝繖閲屾妸 io 缃笂锛宲arkPump 鎵嶈兘鏀跺案骞朵氦鍥炴彁绀虹銆?*/
   if (stopped != 0L) {
     parkPump(0L, 1L);
   }
 }
 
+/* 褰撳墠鐢ㄦ埛绾跨▼閫€鍑哄悗锛屽悓涓€鏍稿績浠?rq 閫変笅涓€涓彲杩愯涓婁笅鏂囧苟鎭㈠锛涙病鏈夊彲杩愯
+   涓婁笅鏂囨椂鍗镐笅璇ユ牳鏃т笂涓嬫枃锛堝彧淇濈暀浠嶅湪鍒鎺掗槦鐨勭嚎绋嬶級銆?*/
+deRfun dispatchThreadExitSched(long core, long pid): void {
+  long picked = 0L;
+  long guard = 0L;
+  while (guard < 64L && picked == 0L) {
+    long candidate = schedSchedule(core);
+    if (candidate <= 0L) {
+      break;
+    }
+    if (dispatchTidRunnable(candidate, core) == 1L) {
+      picked = candidate;
+    } else {
+      if (cpuEnqueue(core, candidate) == 0L) {
+        procSetThreadQueued(candidate, 1L);
+      }
+      guard = guard + 1L;
+    }
+  }
+  if (picked <= 0L) {
+    schedClearRunning(core);
+    procUnbound(core);
+    return;
+  }
+  long restored = procThreadCtxRestore(picked, core);
+  if (restored != 0L) {
+    if (cpuEnqueue(core, picked) == 0L) {
+      procSetThreadQueued(picked, 1L);
+    }
+    schedClearRunning(core);
+    procUnbound(core);
+    return;
+  }
+  long launchVal = 0L;
+  if (procThreadTakeLaunch(picked, &launchVal) == 1L) {
+    obr::os::pass(core, launchVal);
+  }
+  array[long] meters = dispatchSchedMeters();
+  meters[0L] = meters[0L] + 1L;
+  meters[6L] = meters[6L] + 1L;
+  meters[2L] = meters[2L] + 1L;
+  obr::os::schedule(core);
+}
+
 deRfun dispatchUser(long core, long service): long {
   long pid = procByCore(core);
   if (pid <= 0L) { return -3L; }
+  /* 每次进入用户服务边界重置该核的定时片计数：频繁协作让出/系统调用的线程
+     不会被定时抢占切进两条访存指令之间；纯计算线程仍按 DispatchSliceTicks
+     个宿主 tick 被抢占。 */
+  if (core >= 3L && core < MachineCoreCount) {
+    dispatchSchedSlice()[core] = 0L;
+  }
   procSetCurrent(pid);
   consoleRoute(terminalOf(pid));
-  /* 上一次循环里按下的 Ctrl+C 先终止作业，不再把列目录或整屏写出做完。 */
+  /* 涓婁竴娆″惊鐜噷鎸変笅鐨?Ctrl+C 鍏堢粓姝綔涓氾紝涓嶅啀鎶婂垪鐩綍鎴栨暣灞忓啓鍑哄仛瀹屻€?*/
   long stopped = dispatchStop(core, pid);
   if (stopped != 0L) { return stopped; }
   long home = userHome(core);
-  if (service == 16L) { return userSyscall(core); }
+  if (service == 16L) {
+    long nr = memory::load64(home);
+    if (nr == SyscallNo::Kill) {
+      long killResult = syscallRunFrame(home);
+      return dispatchAfterSyscall(core, pid, killResult);
+    }
+    long syncResult = userSyscall(core);
+    if (syncResult == UserThreadExited) {
+      dispatchThreadExitSched(core, pid);
+      return UserRescheduled;
+    }
+    if (syncResult == -11L && (nr == 9L || nr == 10L)) {
+      DispatchCoreState state = dispatchCoreStates()[core];
+      if (state.syncKind == 0L) {
+        dispatchSyncCount(1L);
+      }
+      state.syncKind = nr;
+      state.syncFd = memory::load64(home + 448L);
+      state.syncAddr = memory::load64(home + 384L);
+      state.syncCount = memory::load64(home + 128L);
+      parkSyncStart(core, state.syncFd, nr == 10L ? 1L : 0L);
+      return UserBlocked;
+    }
+    if (nr == SyscallNo::Yield) {
+      dispatchYield(core, pid, syncResult);
+      return UserRescheduled;
+    }
+    if (dispatchMigrationPending(core, pid) != 0L) {
+      if (dispatchMigrateActive(core, pid, syncResult) != 0L) {
+        return UserRescheduled;
+      }
+    }
+    return syncResult;
+  }
   if (service == 17L) {
     long requested = memory::load64(home + 128L);
     long child = userSpawn(core, home + 16384L, 0L, 1L, requested == 0L ? -1L : requested, 0L);
@@ -109,7 +921,7 @@ deRfun dispatchUser(long core, long service): long {
     return 0L;
   }
   if (service == 18L) {
-    return parkSignal(pid, memory::load64(home + 128L), memory::load64(home + 192L));
+    return syscallKillAudit(pid, memory::load64(home + 128L), memory::load64(home + 192L));
   }
   if (service == 19L) { return procTakeSignal(pid); }
   if (service == 21L) { return parkWait(core, memory::load64(home + 128L), 0L, service); }
@@ -135,8 +947,7 @@ deRfun dispatchUser(long core, long service): long {
   if (service == 87L) {
     return procSetUid(pid, memory::load64(home + 128L), memory::load64(home + 192L));
   }
-  /* 服务 88。uid 在 +448，gid 在 +512，核心在 +128。+384 为 1 时，调度前把控制台交给子任务。
-     只有 euid 0 能派生成别人。子任务跑起来之前就已经是目标用户号。 */
+  /* 鏈嶅姟 88銆倁id 鍦?+448锛実id 鍦?+512锛屾牳蹇冨湪 +128銆?384 涓?1 鏃讹紝璋冨害鍓嶆妸鎺у埗鍙颁氦缁欏瓙浠诲姟銆?     鍙湁 euid 0 鑳芥淳鐢熸垚鍒汉銆傚瓙浠诲姟璺戣捣鏉ヤ箣鍓嶅氨宸茬粡鏄洰鏍囩敤鎴峰彿銆?*/
   if (service == 88L) {
     long uid = memory::load64(home + 448L);
     long gid = memory::load64(home + 512L);
@@ -151,7 +962,7 @@ deRfun dispatchUser(long core, long service): long {
       if (procSetUidForced(child, uid, gid) != 0L) {
         if (childCore >= 0L) {
           procBindCore(child, -1L);
-          obr::os::release(childCore);
+          procUnbound(childCore);
         }
         procExit(child, 1L);
         return -1L;
@@ -160,7 +971,7 @@ deRfun dispatchUser(long core, long service): long {
     if (hand == 1L && terminalHandoff(pid, child) != 0L) {
       if (childCore >= 0L) {
         procBindCore(child, -1L);
-        obr::os::release(childCore);
+        procUnbound(childCore);
       }
       procExit(child, 1L);
       return -1L;
@@ -170,76 +981,171 @@ deRfun dispatchUser(long core, long service): long {
     return 0L;
   }
   if (service == 89L) { return procPpid(pid); }
-  /* 服务 92。目标 uid/gid 在 +128/+192，口令长度在 +256，口令八位组在字节区。
-     口令不对就返回 -1，不改当前用户号。 */
+  /* 鏈嶅姟 92銆傜洰鏍?uid/gid 鍦?+128/+192锛屽彛浠ら暱搴﹀湪 +256锛屽彛浠ゅ叓浣嶇粍鍦ㄥ瓧鑺傚尯銆?     鍙ｄ护涓嶅灏辫繑鍥?-1锛屼笉鏀瑰綋鍓嶇敤鎴峰彿銆?*/
   if (service == 92L) {
     return accountSwitch(pid, memory::load64(home + 128L), memory::load64(home + 192L), home + 131072L, memory::load64(home + 256L));
   }
-  /* 服务 93。只回答这个用户能不能 sudo，不改凭证。 */
-  if (service == 93L) { return accountSudo(procUid(pid)); }
-  /* 41 到 45 是网卡。逻辑在 nicguest，这里只把服务号交过去。 */
+  /* 鏈嶅姟 93銆傚彧鍥炵瓟杩欎釜鐢ㄦ埛鑳戒笉鑳?sudo锛屼笉鏀瑰嚟璇併€?*/
+    if (service == 100L) {
+    long aop = memory::load64(home + 128L);
+    if (aop == 20L) {
+      return authMintSession(pid, memory::load64(home + 192L), memory::load64(home + 256L), memory::load64(home + 320L));
+    }
+    if (aop == 21L) {
+      return authCommitInPlace(pid, memory::load64(home + 192L));
+    }
+    return accountService(home, pid);
+  }
+  if (service == 101L) { return serviceService(home, pid); }
+if (service == 93L) { return accountSudo(procUid(pid)); }
+  /* 41 鍒?45 鏄綉鍗°€傞€昏緫鍦?nicguest锛岃繖閲屽彧鎶婃湇鍔″彿浜よ繃鍘汇€?*/
   if (service == 41L || service == 42L || service == 43L || service == 44L || service == 45L) {
     return nicGuest(core, service);
   }
   if (service == conlineServiceNo()) {
     long result = conlineService(core);
-    return result == conlineHeld() ? userBlocked() : result;
+    if (result == conlineHeld()) { return parkConline(core); }
+    return result;
   }
   long result = guestSvc(core, service);
-  /* 控制台还没有一行时，壳和 cat 都停下来等下一键。
-     管道读到的是 0，不是 -11，空管道仍然马上结束。 */
-  if (result == -11L && (service == 7L || service == 8L)) { return parkRead(core, service); }
+  /* 鎺у埗鍙拌繕娌℃湁涓€琛屾椂锛屽３鍜?cat 閮藉仠涓嬫潵绛変笅涓€閿€?     绠￠亾璇诲埌鐨勬槸 0锛屼笉鏄?-11锛岀┖绠￠亾浠嶇劧椹笂缁撴潫銆?*/
+  if (result == -11L && (service == 7L || service == 8L || service == 78L || service == 79L)) { return parkRead(core, service); }
   stopped = dispatchStop(core, pid);
   if (stopped != 0L) { return stopped; }
   return result;
 }
 
+/* 闃诲闂ㄦ敹璧板綋鍓嶇嚎绋嬪墠锛岄噴鏀剧獥鍙?active 鍚嶉骞舵妸鍚岀獥鍙ｅ叾瀹冨彲杩愯绾跨▼
+   锛坒ork 瀛愯繘绋嬫垨鍚岃繘绋嬬敤鎴风嚎绋嬶級杩佸嚭灏嗚鍗犱綇鐨勬牳銆?*/
+deRfun dispatchBlockWindow(long core, long pid): void {
+  if (core < 3L || core >= MachineCoreCount || core == MachineResidentCore || pid <= 0L) {
+    return;
+  }
+  long tid = procRuntimeTid(pid, core);
+  if (tid <= 0L) {
+    return;
+  }
+  procBlockMigrate(pid, tid, core);
+  if (procQueuedState(0L, 0L) <= 0L) { return; }
+  array[long] owners = procCoreOwners();
+  long c = 3L;
+  while (c < MachineCoreCount) {
+    if (c != core && c != MachineResidentCore && owners[c] == 0L
+        && procCoreHasRunnable(c) == 1L) {
+      dispatchScheduleCore(c);
+    }
+    c = c + 1L;
+  }
+}
+
 deRfun dispatchLoop(): void {
   long value = 0L;
   long firstPrompt = 1L;
+  long idleLoops = 0L;
+  array[long] owners = procCoreOwners();
   while (1) {
-    consoleRoute(consoleVisible(-1L));
+    consoleSyncFocus();
     dispatchBreak();
     long input = consolePoll();
+    long fed = 0L;
+    boolean worked = input != 0L;
     dispatchAttend();
     if (input != 0L) {
-      /* 回车已经把换行放进输出环。先画上这一帧，再叫醒壳。
-         conlinePump 会立刻 schedule。客程序若先跑起来，这一帧要等命令结束才交得出去。 */
+      /* 鍥炶溅宸茬粡鎶婃崲琛屾斁杩涜緭鍑虹幆銆傚厛鐢讳笂杩欎竴甯э紝鍐嶅彨閱掑３銆?         conlinePump 浼氱珛鍒?schedule銆傚绋嬪簭鑻ュ厛璺戣捣鏉ワ紝杩欎竴甯ц绛夊懡浠ょ粨鏉熸墠浜ゅ緱鍑哄幓銆?*/
       consoleFeed();
+      fed = 1L;
       conlinePump();
       parkPump(input, 0L);
     }
     long io = 0L;
-    long ready = obr::os::take(&value);
-    if (ready == 1L) {
+    long batch = 0L;
+    while (batch < DispatchBatchMax) {
+      long ready = obr::os::take(&value);
+      if (ready != 1L) { break; }
+      batch = batch + 1L;
       long core = value / 4294967296L;
+      worked = true;
       long service = value % 4294967296L;
-      /* 提示符把退出码放在高 16 位。监督核只看 35，宿主在进入前已经记下退出码。 */
+      /* 鎻愮ず绗︽妸閫€鍑虹爜鏀惧湪楂?16 浣嶃€傜洃鐫ｆ牳鍙湅 35锛屽涓诲湪杩涘叆鍓嶅凡缁忚涓嬮€€鍑虹爜銆?*/
       if (service % 65536L == 35L) {
         service = 35L;
       }
       if (core == 0L && service == 17L) {
         schedTimerTick();
-      } else if (core >= 3L && core < 8L) {
+        dispatchTimerSched();
+      } else if (core >= 3L && core < MachineCoreCount) {
         long result = dispatchUser(core, service);
-        /* 先提交已经写入的字形，再恢复客核。若先 schedule，监督核可能在
-           present 前停在客核的下一次系统调用上，光标要等下一键才动。 */
-        if (consoleCount() != 0L) { consoleFeed(); }
-        if (result != userExited() && result != userBlocked()) {
+        if (result == UserBlocked) {
+          dispatchParkNote(core, 1L);
+          dispatchBlockWindow(core, owners[core]);
+        } else {
+          dispatchParkNote(core, 0L);
+          if (result == UserExited) { dispatchCoreForget(core); dispatchScheduleCore(core); servicePump(); }
+        }
+        boolean feedPending = consoleCount() != 0L;
+        /* 鍏堝洖澶嶈皟鐢ㄦ牳锛岃澹冲湪鐩戠潱鏍告敹鏍?鎻愪氦杩欎竴甯х殑鍚屾椂缁х画瑙ｆ瀽涓嬩竴鏉¤緭鍏ャ€?           鐩戠潱鏍镐粛鍦ㄥ悓涓€鏉¤皟鐢ㄦ爤閲屽畬鎴?consoleFeed锛岃緭鍑洪『搴忎笉鍙樸€?*/
+        long stopSig = 0L;
+        if (core >= 0L && core < MachineCoreCount && result != UserExited && result != UserBlocked && result != UserRescheduled) {
+          stopSig = dispatchCoreStates()[core].pendingStopSig;
+          if (stopSig != 0L) { dispatchCoreStates()[core].pendingStopSig = 0L; }
+        }
+        if (stopSig != 0L) {
+          /* 鍥炲鐣欏湪淇濇寔浣嶏紝鏆備笉璋冨害锛汣ONT 鎭㈠鍚庝粛浼氬彇璧拌繖涓洖澶嶃€?*/
+          obr::os::pass(core, result);
+          if (dispatchJobStop(core, owners[core], stopSig) != 0L) {
+            obr::os::schedule(core);
+          }
+        } else if (result == UserRescheduled) {
+          /* 璁╁嚭/杩佺Щ/鎹汉宸茬敱璋冨害鍣ㄥ湪褰撳墠璋冪敤鏍堝唴瀹屾垚銆?*/
+        } else if (result != userExited() && result != userBlocked()) {
           obr::os::pass(core, result);
           obr::os::schedule(core);
         }
+        if (result == UserBlocked) {
+          dispatchApplyPendingStop(core, procByCore(core));
+        }
+        if (feedPending) { consoleFeed(); fed = 1L; }
         if (service == 35L && core == 3L && firstPrompt == 1L) {
           memory::store64(53L, FirmwareStage);
           firstPrompt = 0L;
         }
         if (service == 6L || service == 7L || service == 8L || service == 16L
-            || service == 25L || result == userExited()) { io = 1L; }
+            || service == 25L || service == 78L || service == 79L || result == UserExited) { io = 1L; }
+      }
+      /* Event-driven wait completion runs after every harvested service so
+         a blocking core/service never delays input or another core's reply
+         until a full batch boundary. */
+      parkEventService();
+      consoleSyncFocus();
+      long midInput = consolePoll();
+      if (midInput != 0L) {
+        consoleFeed();
+        fed = 1L;
+        conlinePump();
+        parkEventService();
       }
     }
+    if (batch > 0L) {
+      dispatchWallTick();
+    }
+    long syncActed = dispatchSyncPoll();
+    long signalActed = dispatchSignalPump();
+    if (syncActed != 0L || signalActed != 0L) { io = 1L; }
+    dispatchNoteBatch(batch);
     parkPump(0L, io);
-    consoleRoute(consoleVisible(-1L));
-    /* 有键时也要喂入。只在空闲喂的话，回显和滚轮要等下一次回车才画出来。 */
-    consoleFeed();
+    servicePump();
+    consoleSyncFocus();
+    /* 鏈夐敭鏃朵篃瑕佸杺鍏ャ€傚彧鍦ㄧ┖闂插杺鐨勮瘽锛屽洖鏄惧拰婊氳疆瑕佺瓑涓嬩竴娆″洖杞︽墠鐢诲嚭鏉ャ€?*/
+    if (fed == 0L) {
+      if (consoleCount() > 0L) {
+        consoleFeed();
+        idleLoops = 0L;
+      } else if (!worked) {
+        if (idleLoops % 4L == 0L) { consoleFeed(); }
+        idleLoops = idleLoops + 1L;
+      } else {
+        idleLoops = 0L;
+      }
+    }
   }
 }

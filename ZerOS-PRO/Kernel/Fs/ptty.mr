@@ -1,5 +1,5 @@
 /* P3 Unix98 pty：/dev/ptmx 分配一对 master/slave，slave 走 line discipline。
-   队列按字节保存；容量 64 对，每对输入 8 KiB、输出 16 KiB。 */
+   槽表和输入/行/输出缓冲按需倍增，按实际可用内存维护，不设固定小容量上限。 */
 deRfun pttyInit(): long;
 deRfun pttyCapacity(): long;
 deRfun pttyMasterCount(): long;

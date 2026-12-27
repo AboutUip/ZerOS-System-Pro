@@ -37,7 +37,6 @@ export namespace ZerOS {
         const PortStateBooted = ConfigRoot.Hardware.Motherboard.ExpansionConfig.PortStateBooted;
         const DirectionHostToDevice = ConfigRoot.Hardware.Motherboard.ExpansionConfig.DirectionHostToDevice;
         const DirectionDeviceToHost = ConfigRoot.Hardware.Motherboard.ExpansionConfig.DirectionDeviceToHost;
-        const PayloadMaxLength = ConfigRoot.Hardware.Motherboard.ExpansionConfig.PayloadMaxLength;
         const DeviceProtocolMaxLength = ConfigRoot.Hardware.Motherboard.ExpansionConfig.DeviceProtocolMaxLength;
         const ExchangeProtocol = ConfigRoot.Hardware.Motherboard.ExpansionConfig.ExchangeProtocol;
         const portPrefix = "[ZerOS.Hardware.Motherboard.ExpansionPort]";
@@ -45,10 +44,9 @@ export namespace ZerOS {
         interface SeatedPort {
           readonly provider: ExpansionProvider;
           state: number;
-          busy: boolean;
         }
 
-        const ports: (SeatedPort | null)[] = [null, null, null, null];
+        const ports: (SeatedPort | null)[] = new Array<SeatedPort | null>(PortCount).fill(null);
 
         function fail(message: string): never {
           throw new Error(`${portPrefix} ${message}`);
@@ -68,9 +66,23 @@ export namespace ZerOS {
         }
 
         function requireIndex(index: number): void {
-          if (!Number.isInteger(index) || index < 0 || index >= PortCount) {
-            fail("扩展口编号不在 0 到 3");
+          if (!Number.isInteger(index) || index < 0 || index >= ports.length) {
+            fail("扩展口编号超出当前容量");
           }
+        }
+
+        function ensureIndex(index: number): void {
+          if (!Number.isInteger(index) || index < 0) {
+            fail("扩展口编号超出当前容量");
+          }
+          while (ports.length <= index) {
+            ports.push(null);
+          }
+        }
+
+        /** 当前已经分配的逻辑扩展口容量（默认参考标定为 4，可随绑定增长）。 */
+        export function Capacity(): number {
+          return ports.length;
         }
 
         /**
@@ -78,7 +90,7 @@ export namespace ZerOS {
          * 口已经有插头、或标识不合法时，这个口保持原状。
          */
         export function Bind(index: number, provider: ExpansionProvider): void {
-          requireIndex(index);
+          ensureIndex(index);
           const seated = ports[index];
           if (seated !== null && seated !== undefined) {
             fail("这个扩展口已经有设备");
@@ -95,7 +107,7 @@ export namespace ZerOS {
           ) {
             fail("扩展设备的标识不合法");
           }
-          ports[index] = { provider, state: PortStateEmpty, busy: false };
+          ports[index] = { provider, state: PortStateEmpty };
         }
 
         /** 取出该口的插头。空口返回 null。 */
@@ -118,8 +130,8 @@ export namespace ZerOS {
           if (!Number.isInteger(field) || field < 0 || field > 2) {
             fail("设备字段不是 0、1 或 2");
           }
-          if (!Number.isInteger(offset) || offset < 0 || offset >= DeviceProtocolMaxLength) {
-            fail("设备标识的偏移不在 0 到 63");
+          if (!Number.isInteger(offset) || offset < 0 || offset > Number.MAX_SAFE_INTEGER) {
+            fail("设备标识的偏移超出范围");
           }
           const seated = ports[index];
           if (seated === null || seated === undefined) {
@@ -182,9 +194,8 @@ export namespace ZerOS {
         }
 
         /**
-         * 在已引导的口上交换一块八位组。
-         * 宿主不查看内容。长度或方向不合法时不调用设备。
-         * 设备可以返回 Promise。忙标志会留到它结束，避免同一口重叠。
+         * 在已引导的口上交换一块八位组。宿主不查看内容，方向不合法时不调用设备；
+         * 移除整口 busy 与固定 4096 B 窗口，允许多笔并发，由设备/传输层的 SQ/CQ 信用约束。
          */
         export function Exchange(index: number, direction: number, payload: Uint8Array): Uint8Array | Promise<Uint8Array> {
           requireIndex(index);
@@ -195,52 +206,17 @@ export namespace ZerOS {
           if (direction !== DirectionHostToDevice && direction !== DirectionDeviceToHost) {
             fail("交换方向不是 0 或 1");
           }
-          if (payload.length > PayloadMaxLength) {
-            fail("载荷长于 4096");
-          }
-          if (seated.busy) {
-            fail("这个扩展口还有一次交换没结束");
-          }
-          seated.busy = true;
-          let result: Uint8Array | Promise<Uint8Array>;
-          try {
-            result = seated.provider.Exchange(direction, payload);
-          } catch (error: unknown) {
-            seated.busy = false;
-            throw error;
-          }
-          if (result instanceof Promise) {
-            return result.then((value: Uint8Array) => {
-              if (value.length > PayloadMaxLength) {
-                fail("设备返回的载荷长于 4096");
-              }
-              return value;
-            }).finally(() => {
-              seated.busy = false;
-            });
-          }
-          try {
-            if (result.length > PayloadMaxLength) {
-              fail("设备返回的载荷长于 4096");
-            }
-            return result;
-          } finally {
-            seated.busy = false;
-          }
+          return seated.provider.Exchange(direction, payload);
         }
 
         /**
-         * 一次取走该口已经准备好的应答。
-         * 插头没有 Drain 时返回 null。忙着交换时失败，不改会话。
+         * 一次取走该口已经准备好的应答。插头没有 Drain 时返回 null。
          */
         export function Drain(index: number, max: number): { readonly status: number; readonly bytes: Uint8Array } | null {
           requireIndex(index);
           const seated = ports[index];
           if (seated?.state !== PortStateBooted) {
             fail("这个扩展口还不能交换数据");
-          }
-          if (seated.busy) {
-            fail("这个扩展口还有一次交换没结束");
           }
           if (seated.provider.Drain === undefined) {
             return null;
@@ -249,8 +225,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 按句柄一次读取。插头没有 Carry 时返回 null。
-         * 忙着交换时失败。进行中占住这个口，结束时放开。
+         * 按句柄一次读取。插头没有 Carry 时返回 null。允许多笔并发，不再整口互斥。
          */
         export async function Carry(index: number, handle: number, offset: number, count: number): Promise<{ readonly status: number; readonly bytes: Uint8Array } | null> {
           requireIndex(index);
@@ -258,23 +233,14 @@ export namespace ZerOS {
           if (seated?.state !== PortStateBooted) {
             fail("这个扩展口还不能交换数据");
           }
-          if (seated.busy) {
-            fail("这个扩展口还有一次交换没结束");
-          }
           if (seated.provider.Carry === undefined) {
             return null;
           }
-          seated.busy = true;
-          try {
-            return await seated.provider.Carry(handle, offset, count);
-          } finally {
-            seated.busy = false;
-          }
+          return await seated.provider.Carry(handle, offset, count);
         }
 
         /**
-         * 把一段请求交给这个口。插头没有 Offer 时返回 null。
-         * 忙着交换时失败。进行中占住这个口，结束时放开。
+         * 把一段请求交给这个口。插头没有 Offer 时返回 null。进行中不再占住整个扩展口。
          */
         export async function Offer(index: number, request: Uint8Array, replyMax: number): Promise<{ readonly status: number; readonly bytes: Uint8Array } | null> {
           requireIndex(index);
@@ -282,18 +248,33 @@ export namespace ZerOS {
           if (seated?.state !== PortStateBooted) {
             fail("expansion port is not ready");
           }
-          if (seated.busy) {
-            fail("expansion port is busy");
-          }
           if (seated.provider.Offer === undefined) {
             return null;
           }
-          seated.busy = true;
-          try {
-            return await seated.provider.Offer(request, replyMax);
-          } finally {
-            seated.busy = false;
+          return await seated.provider.Offer(request, replyMax);
+        }
+
+        /**
+         * ZXD2 远端 SQ/CQ 提交。插头没有 Queue 时返回 null。
+         * SQ/CQ 的 96/64 B 编码、批描述符与信用在传输层完成；口不再因在途请求整口 busy。
+         */
+        export async function Queue(
+          index: number,
+          queue: number,
+          op: number,
+          object: number,
+          inputs: readonly Uint8Array[],
+          outputs: readonly number[],
+        ): Promise<{ readonly status: number; readonly detail: number; readonly result: Uint8Array } | null> {
+          requireIndex(index);
+          const seated = ports[index];
+          if (seated?.state !== PortStateBooted) {
+            fail("expansion port is not ready");
           }
+          if (seated.provider.Queue === undefined) {
+            return null;
+          }
+          return await seated.provider.Queue(queue, op, object, inputs, outputs);
         }
       }
     }

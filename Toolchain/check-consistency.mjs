@@ -63,7 +63,7 @@ function implementedServices(text) {
 
 function checkKernelServices() {
   const docs = readText("ZerOS-PRO/Kernel/Docs/README.md");
-  const start = ["Init/start.obr", "Sys/dispatch.obr", "Exec/guestsvc.obr", "Fs/conline.obr"]
+  const start = ["Init/start.obr", "Sys/dispatch.obr", "Exec/guestsvc.obr", "Fs/conline.obr", "Drv/nicguest.obr"]
     .map(file => readText(`ZerOS-PRO/Kernel/${file}`)).join("\n");
   const documented = documentedServices(docs);
   const services = implementedServices(start);
@@ -72,6 +72,10 @@ function checkKernelServices() {
   const missing = [...services].filter((number) => !documented.has(number)).sort((left, right) => left - right);
   if (missing.length > 0) {
     fail(`内核服务表缺 ${missing.join(", ")}`);
+  }
+  const undocumented = [...documented].filter((number) => !services.has(number)).sort((left, right) => left - right);
+  if (undocumented.length > 0) {
+    fail(`内核服务表多出未实现服务号 ${undocumented.join(", ")}`);
   }
 }
 

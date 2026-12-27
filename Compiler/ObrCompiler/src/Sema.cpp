@@ -322,6 +322,19 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       unit.functions.push_back(std::move(function));
     }
   }
+  std::set<std::string> dynamicHeaders;
+  for (const SourceFile& source : sources) {
+    if (!source.dyn) continue;
+    std::vector<std::string> queue = source.imports;
+    for (std::size_t index = 0; index < queue.size(); index += 1) {
+      const std::string name = queue[index];
+      if (!dynamicHeaders.insert(name).second) continue;
+      for (const HeaderFile& header : headers) {
+        if (header.name != name) continue;
+        for (const std::string& inner : header.imports) queue.push_back(inner);
+      }
+    }
+  }
   for (const HeaderFile& header : headers) {
     for (const Function& decl : header.decls) {
       const bool opcode = matchesOpcode(decl);
@@ -369,7 +382,10 @@ Unit combine(std::vector<SourceFile> sources, const std::vector<HeaderFile>& hea
       function.module = header.name;
       if (library) function.opcode = "library";
       else if (opcode) bindOpcode(function);
-      else function.imported = true;
+      else {
+        function.imported = true;
+        function.dynamicImport = dynamicHeaders.find(header.name) != dynamicHeaders.end();
+      }
       unit.functions.push_back(std::move(function));
     }
   }

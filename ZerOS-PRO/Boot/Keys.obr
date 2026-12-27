@@ -1,66 +1,93 @@
-/* 键盘交给监督核。停笔之后、且不在设置里时，把按下写入 6528 起的环。
-   不管设置页自己怎么处理方向键。格子地址记在 Bios.obr，这里不另抄一张表。 */
+/* 固件阶段直接从共享 ZKP2 键盘环取事件，供设置界面导航。
+   内核接管输入环之前，消费序号也写回同一环头；内核 inputWireInit 发现环已就绪会保留
+   生产/消费序号，因此固件消费过的设置按键不会漏到终端。交接确认后不再碰输入环。 */
 import firmware;
-import board;
-import obr.sys.atomic;
+import inputwire;
+import memory;
+import obr.sys.os;
 
-/* 设置阶段还需要修饰位、重复和键名。交接后不再为松开、keypress 重写这些格子。 */
+deRfun keyName(long usage): long {
+  if (usage == 0x45L) { return 0x323146L; }       /* F12 */
+  if (usage == 0x29L) { return 0x657061637345L; } /* Escape */
+  if (usage == 0x2bL) { return 0x626154L; }       /* Tab */
+  if (usage == 0x28L || usage == 0x58L) { return 0x7265746e45L; } /* Enter / NumpadEnter */
+  if (usage == 0x52L) { return 0x7055776f727241L; } /* ArrowUp */
+  if (usage == 0x50L) { return 0x7466654cL; }       /* Left */
+  if (usage == 0x51L) { return 0x6e776f44L; }       /* Down */
+  if (usage == 0x4fL) { return 0x7468676952L; }     /* Right */
+  if (usage == 0x60L) { return 0x386461706d754eL; } /* Numpad8 */
+  if (usage == 0x5cL) { return 0x346461706d754eL; } /* Numpad4 */
+  if (usage == 0x5aL) { return 0x326461706d754eL; } /* Numpad2 */
+  if (usage == 0x5eL) { return 0x366461706d754eL; } /* Numpad6 */
+  return 0L;
+}
+
+/* 一次轮询按 ZKP2 描述字/UTF-8 arena 读取当前事件；最多扫 128 个环项，
+   找到 BIOS 认识的按下或连按就填快照交 onkey，键松开/文本事件直接消费掉。 */
 deRfun poll(): int {
-  long port = *(long*)4480;
-  if (port == 4L) { return 0; }
-  long next = xchg(port, 2L, 4544L);
-  if (next < 0L) { return 0; }
-  volatile long* counter = (volatile long*)4352;
-  *counter = next;
-  long packed = *(long*)4544;
-  *(long*)5056 = packed / 256L;
-  *(long*)4992 = *(long*)4608;
-  *(long*)4928 = *(long*)4672;
-  *(long*)4864 = *(long*)4736;
-  *(long*)5120 = *(long*)4800;
-  return packed % 256L == 0L ? 1 : 2;
+  if (memory::load64(InputKbdBaseBits + InputHdrMagic) != InputMagicKbd
+      || memory::load64(InputKbdBaseBits + InputHdrReady) != 1L) {
+    return 0;
+  }
+  long head = memory::load64(InputKbdBaseBits + InputHdrConsumer);
+  long tail = memory::load64(InputKbdBaseBits + InputHdrProducer);
+  if (memory::load64(InputKbdBaseBits + InputHdrOverflow) != 0L) {
+    memory::store64(0L, InputKbdBaseBits + InputHdrOverflow);
+    memory::store64(tail, InputKbdBaseBits + InputHdrConsumer);
+    return 0;
+  }
+  if (head >= tail) {
+    return 0;
+  }
+  long processed = 0L;
+  while (head < tail && processed < 128L) {
+    long seq = head + 1L;
+    long slot = (seq - 1L) % InputKbdSlots;
+    long desc = memory::load64(InputKbdDescBaseBits + slot * 64L);
+    long offset = desc % 4294967296L;
+    long length = desc / 4294967296L;
+    head = seq;
+    processed = processed + 1L;
+    if (length < 56L || length > InputKbdTextBytes + 56L
+        || offset < 0L || offset + length > InputKbdArenaBytes) {
+      memory::store64(memory::load64(InputKbdBaseBits + InputHdrInvalid) + 1L, InputKbdBaseBits + InputHdrInvalid);
+      continue;
+    }
+    long eventAt = InputKbdArenaBaseBits + offset * 8L;
+    long eventSeq = memory::load64(eventAt);
+    long action = memory::load64(eventAt + 256L);
+    long key = memory::load64(eventAt + 192L);
+    long modifiers = memory::load64(eventAt + 320L);
+    long textLength = memory::load64(eventAt + 384L);
+    if (eventSeq != seq || textLength != length - 56L || action < 1L || action > 6L
+        || modifiers < 0L || modifiers > 15L) {
+      memory::store64(memory::load64(InputKbdBaseBits + InputHdrInvalid) + 1L, InputKbdBaseBits + InputHdrInvalid);
+      continue;
+    }
+    if ((action == 1L || action == 3L) && textLength == 0L) {
+      if (key < 1L || key > 65535L) {
+        continue;
+      }
+      long name = keyName(key);
+      if (name == 0L) {
+        continue;
+      }
+      *(long*)5056 = action == 3L ? 1L : 0L;
+      *(long*)4992 = key;
+      *(long*)4928 = modifiers;
+      *(long*)4864 = name;
+      *(long*)5120 = seq;
+      memory::store64(head, InputKbdBaseBits + InputHdrConsumer);
+      return 1;
+    }
+  }
+  memory::store64(head, InputKbdBaseBits + InputHdrConsumer);
+  return 0;
 }
 
-/* 停笔之后把这一次按下交给监督核。设置画面自己留着用，不写入环。
-   先写两个字，再增加次数，读的一侧才不会拿到写了一半的槽。
-   语义而非巧合：6528/6656 是固件-监督核共享的键盘环，6336 是停笔应答；
-   环次数、槽字与应答用 volatile 访问，发布点用 memory::fence()——槽字先交上
-   主板，次数后写，读的一侧看见新次数时槽已经完整。 */
-deRfun keyOffer(long count): void {
-  long slot = count % 5L;
-  long at = 6656L + slot * 128L;
-  long unit = *(long*)4608;
-  long mods = *(long*)4672;
-  if (unit < 0L) {
-    unit = 0L;
-  }
-  while (unit >= 65536L) {
-    unit = unit - 65536L;
-  }
-  /* 低 16 位是键值，接着 16 位是修饰位；高 32 位放 ZKP1 关联号。
-     内核只读低 32 位，高 32 位对终端透明。 */
-  volatile long* cell = (volatile long*)at;
-  *cell = unit + mods * 65536L + *(long*)4800 * 4294967296L;
-  volatile long* nameCell = (volatile long*)(at + 64L);
-  *nameCell = *(long*)4736;
-  /* 发布栅栏：槽里两个字写完后先把已写的交上主板，再增加 6528。
-     旧实现写 6592 只是约定（硬件不认识这一格）；memory::fence() 才是语义。 */
-  memory::fence();
-}
-
-/* 终端接管是单向转换。只在进入时读一次生产者序号。按下每件只发布一次，
-   不在两个事件之间再轮询 4096/5952/6272 或重复发布 6336。 */
+/* 固件交笔应答后不再发布旧 5 槽环，也不抢内核输入环的消费序号；只保持等待态。 */
 deRfun keyboardLoop(long port): void {
-  volatile long* counter = (volatile long*)6528;
-  volatile long* completed = (volatile long*)4352;
-  long count = *counter;
   while (1) {
-    long next = xchg(port, 2L, 4544L);
-    if (next < 0L) { continue; }
-    *completed = next;
-    if (*(long*)4544 % 256L != 0L) { continue; }
-    keyOffer(count);
-    count = count + 1L;
-    *counter = count;
+    obr::os::dwell(16L);
   }
 }

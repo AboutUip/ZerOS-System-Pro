@@ -1,0 +1,41 @@
+/* Supported ZCP3 subset fixture: arithmetic, locals, control flow, memory, calls. */
+deRfun add(long a, long b): long {
+  return a + b;
+}
+
+deRfun bump(long* p): void {
+  *p = *p + 1L;
+}
+
+deRfun fact(long n): long {
+  long r = 1L;
+  long i = 2L;
+  while (i <= n) {
+    r = r * i;
+    i = i + 1L;
+  }
+  return r;
+}
+
+deRfun main(): int {
+  long x = add(20L, 22L);
+  if (x != 42L) return 1;
+  long y = fact(5L);
+  if (y != 120L) return 2;
+  long* out = (long*)600000000L;
+  *out = y;
+  if (*out != 120L) return 3;
+  long local = 7L;
+  bump(&local);
+  if (local != 8L) return 4;
+  long sum = 0L;
+  for (long i = 0L; i < 5L; i = i + 1L) {
+    sum += i;
+  }
+  if (sum != 10L) return 5;
+  long pick = (sum > 3L) ? 7L : 9L;
+  long flipped = sum ^ 3L;
+  if (flipped != 9L) return 6;
+  if (!(pick == 7L) || (sum == 0L && pick != 7L)) return 6;
+  return 0;
+}

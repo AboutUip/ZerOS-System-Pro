@@ -1,45 +1,76 @@
-/* pwd：把当前目录写到标准输出。
-   接受的旗标：-L、--logical、-P、--physical、-h、--help。
-   一项一个参数。-LP 这种粘在一起的短旗标不认，--logical=1 这种等号也不认。
-   值没有粘在旗标上。单独一项 -- 之后都是操作数。本命令没有操作数。
-   -L 与 --logical 是缺省，后写的覆盖先写的。PWD 必须是绝对路径，分量里不能有空段、. 和 ..。
-   核对时用 obr.env.chdir 走进这条路径，再用 obr.env.cwd 看是否仍是原来的物理目录，然后走回去。
-   对得上就打印 PWD，否则与 -P 相同。-P 与 --physical 打印 obr.env.cwd 的物理路径。
-   库能做、这一轮补上的是长旗标 --logical 和 --physical，做的事与 -L、-P 相同。
-   库做不到、因此不做：--version。obr.fs、obr.text、obr.proc、obr.env、obr.stat 没有版本字符串。
-   诊断不按语言环境翻译。标准输出走 obr.sys.print，标准错误走 obr.fs.fd 的描述符 2。
-   退出只走 obr.proc.exit 的 once。 */
+/* pwd：输出当前工作目录，对齐 GNU coreutils。
+   选项：-L/--logical、-P/--physical、--help、--version；短选项可组合（-LP、-PL），
+   后写的生效；长选项可缩写，可出现在操作数前后（GNU getopt 置换）。
+   缺省与 GNU pwd 相同按 -P（物理路径）处理。操作数被忽略并在标准错误提示一次。
+   -L 检查环境 PWD：必须是绝对路径，分量不能为空、. 或 ..；走进去后读回物理路径
+   与当前一致才打印 PWD，否则退回物理路径。保持临时切换后恢复原目录。 */
 #VERSION 2
 #DYN
 import obr.sys.print;
 import obr.proc.proc;
 import obr.proc.exit;
-import obr.env.args;
 import obr.env.cwd;
 import obr.env.env;
 import obr.env.chdir;
-import obr.fs.fd;
+import obr.text.text;
 
-/* 标准错误。描述符 2 与标准输出不是同一条流，所以不走 obr.sys.print，也不走 obr.sys.io。 */
-deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    code = code;
+deRfun writeErr(long home, string text): void {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
   }
 }
 
-/* 系统调用 1。调用方只给退出码。库返回之后这里再交回 0，避免 main 没有返回。 */
-deRfun stop(long code): int {
-  obr::exit::once(code);
-  return 0;
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
 }
 
-/* 用法写到标准输出。换行会让 print 把缓冲交出去，flush 再把剩余的也交出去。 */
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: pwd [-L] [--logical] [-P] [--physical] [-h] [--help]\n");
+deRfun stop(long home, long code): int {
   obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun optionError(long home, string text): int {
+  writeErr(home, "pwd: " + text + "\nTry 'pwd --help' for more information.\n");
+  return stop(home, 1L);
+}
+
+deRfun helpText(): string {
+  return "Usage: pwd [OPTION]...\nPrint the full filename of the current working directory.\n\n  -L, --logical   use PWD from environment, even if it contains symlinks\n  -P, --physical  avoid all symlinks\n      --help     display this help and exit\n      --version  output version information and exit\n\nIf no option is specified, -P is assumed.\n\nNOTE: your shell may have its own version of pwd, which usually supersedes\nthe version described here.  Please refer to your shell's documentation\nfor details about the options it supports.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/pwd>\nor available locally via: info '(coreutils) pwd invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "pwd (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Jim Meyering.\n";
 }
 
 /* 绝对路径，分量里没有空串、. 和 ..。单独一个 / 可以。 */
@@ -81,58 +112,101 @@ deRfun logicalOk(string path): long {
   return 1L;
 }
 
+/* 1=logical; 2=physical; 3=help; 4=version; 0 unknown; -1 ambiguous */
+deRfun longMatch(string name): long {
+  if (name == "logical") { return 1L; }
+  if (name == "physical") { return 2L; }
+  if (name == "help") { return 3L; }
+  if (name == "version") { return 4L; }
+  int nlen = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (nlen > 0) {
+    if (nlen < 7 && "logical".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 8 && "physical".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+  }
+  if (hits == 1L) { return code; }
+  if (hits > 1L) { return -1L; }
+  return 0L;
+}
+
 deRfun main(array[string] args): int {
-  /* (1) 标准输出要 home。当前目录和 PWD 由库自己取 home，这里不传。 */
   long home = obr::proc::home();
-  long logical = 1L;
-  int index = 1;
-  int count = length(args);
+  long logical = 0L;
   long ended = 0L;
+  long operands = 0L;
+  int count = length(args);
+  int index = 1;
   while (index < count) {
-    /* 下标 0 是程序名。obr.env.args 从 1 起取一项，不把短旗标粘在一起。 */
-    string item = "";
-    try {
-      item = obr::args::at(args, index);
-    } catch (fail missed) {
-      err("pwd: invalid option\n");
-      return stop(1L);
-    }
-    /* (2) 单独一项 -- 结束旗标。后面的项即使以减号开头也是操作数。 */
+    string item = args[index];
     if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && length(item) > 0 && item[0] == '-') {
-      if (item == "-h" || item == "--help") {
-        usage(home);
-        return stop(0L);
+    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) { eq = pos; }
+        pos = pos + 1;
       }
-      if (item == "-L" || item == "--logical") {
-        logical = 1L;
-      } else if (item == "-P" || item == "--physical") {
-        logical = 0L;
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      long which = longMatch(name);
+      if (which == 3L || which == 4L || which == 1L || which == 2L) {
+        if (eq >= 0) {
+          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        }
+        if (which == 3L) {
+          sayText(home, helpText());
+          return stop(home, 0L);
+        }
+        if (which == 4L) {
+          sayText(home, versionText());
+          return stop(home, 0L);
+        }
+        if (which == 1L) {
+          logical = 1L;
+        } else {
+          logical = 0L;
+        }
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
       } else {
-        err("pwd: invalid option\n");
-        return stop(1L);
+        return optionError(home, "unrecognized option '--" + name + "'");
+      }
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      int pos = 1;
+      while (pos < length(item)) {
+        char ch = item[pos];
+        if (ch == 'L') {
+          logical = 1L;
+        } else if (ch == 'P') {
+          logical = 0L;
+        } else {
+          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        }
+        pos = pos + 1;
       }
     } else {
-      err("pwd: too many arguments\n");
-      return stop(1L);
+      operands = operands + 1L;
     }
     index = index + 1;
   }
-  /* (3) 物理路径。空串和读失败都当成拿不到当前目录。 */
+  if (operands > 0L) {
+    writeErr(home, "pwd: ignoring non-option arguments\n");
+  }
   string physical = "";
   try {
     physical = obr::cwd::read();
   } catch (fail missed) {
-    err("pwd: cannot get current directory\n");
-    return stop(1L);
+    writeErr(home, "pwd: cannot get current directory\n");
+    return stop(home, 1L);
   }
   if (physical == "") {
-    err("pwd: cannot get current directory\n");
-    return stop(1L);
+    writeErr(home, "pwd: cannot get current directory\n");
+    return stop(home, 1L);
   }
   string out = physical;
-  /* (4) 逻辑路径只在 PWD 合格、并且走进去之后物理目录没有变时采用。失败就留在物理路径。 */
   if (logical == 1L) {
     string pwd = "";
     long have = 0L;
@@ -167,8 +241,8 @@ deRfun main(array[string] args): int {
           restored = 0L;
         }
         if (restored == 0L) {
-          err("pwd: cannot restore current directory\n");
-          return stop(1L);
+          writeErr(home, "pwd: cannot restore current directory\n");
+          return stop(home, 1L);
         }
         if (saw == 1L && seen == physical) {
           out = pwd;
@@ -176,7 +250,9 @@ deRfun main(array[string] args): int {
       }
     }
   }
-  obr::print::text(home, out + "\n");
-  obr::print::flush(home);
-  return stop(0L);
+  if (sayText(home, out) != 0L || sayText(home, "\n") != 0L) {
+    writeErr(home, "pwd: write error\n");
+    return stop(home, 1L);
+  }
+  return stop(home, 0L);
 }

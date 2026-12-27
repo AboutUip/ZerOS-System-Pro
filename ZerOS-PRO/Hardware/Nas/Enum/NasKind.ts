@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nas.NasKind
- * @description ZNP1 节点种类
+ * @description ZNP2 节点种类
  *
  * ---------------------------------------------------------------------------
  * 文件职责

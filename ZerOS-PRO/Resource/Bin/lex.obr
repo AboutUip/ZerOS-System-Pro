@@ -78,8 +78,8 @@ deRfun writeStr(long home, long fd, string text): void {
   int index = 0;
   while (index < raw) {
     int chunk = raw - index;
-    if (chunk > 4096) {
-      chunk = 4096;
+    if ((long)chunk > obr::proc::ioOctets()) {
+      chunk = (int)obr::proc::ioOctets();
     }
     int cursor = 0;
     long dest = obr::proc::bytes(home);
@@ -88,8 +88,17 @@ deRfun writeStr(long home, long fd, string text): void {
       obr::oct::put(dest, at, text[index + cursor]);
       cursor = cursor + 1;
     }
-    long count = chunk;
-    obr::proc::write(home, fd, 0L, count);
+    long done = 0L;
+    while (done < (long)chunk) {
+      if (obr::proc::writeFrom(home, fd, 0L, dest + done * 8L, (long)chunk - done) != 0L) {
+        return;
+      }
+      long wrote = obr::proc::slot(home, 320L);
+      if (wrote < 1L || wrote > (long)chunk - done) {
+        return;
+      }
+      done = done + wrote;
+    }
     index = index + chunk;
   }
 }
@@ -111,8 +120,8 @@ deRfun writeSpan(long home, long fd, long offset, long addr, long count): long {
   long done = 0L;
   while (done < count) {
     long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, offset + done, chunk) != 0L) {
@@ -1130,19 +1139,23 @@ deRfun usage(long home): void {
 
 deRfun readInto(long home, long fd, long src, long* srcLen): void {
   while (*srcLen < 65536L) {
-    if (obr::proc::read(home, fd, *srcLen, 4096L) != 0L) {
+    long ask = 65536L - *srcLen;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, fd, *srcLen, ask) != 0L) {
       return;
     }
     long got = obr::proc::slot(home, 320L);
     if (got <= 0L) {
       return;
     }
-    if (got > 4096L) {
-      got = 4096L;
+    if (got > ask) {
+      got = ask;
     }
     obr::oct::copy(obr::proc::bytes(home), src + *srcLen * 8L, got);
     *srcLen = *srcLen + got;
-    if (got < 4096L) {
+    if (got < ask) {
       return;
     }
   }

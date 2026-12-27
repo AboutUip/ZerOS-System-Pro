@@ -1,0 +1,29 @@
+/* 错误屏共享记录。绘制前先确认固件已停笔，主板与无头探针直接读回面板尺寸、
+   字体面、ASCII 行数、中文字符数与停笔确认。 */
+enum ErrorScreen: long {
+  Base = 630070000,
+  Magic = 0x45525231573135,
+  Version = 1
+}
+
+enum ErrorField: long {
+  Magic = 0,
+  Version = 1,
+  Mode = 2,
+  Code = 3,
+  PanelWidth = 4,
+  PanelHeight = 5,
+  FontFace = 6,
+  AsciiLines = 7,
+  ChineseCount = 8,
+  ChineseFirst = 9,
+  PenStopRequested = 10,
+  PenStoppedAck = 11,
+  Background = 12,
+  AsciiInk = 13,
+  ChineseInk = 14,
+  PresentCount = 15
+}
+
+/* 1 内核启动失败，2 诊断故障注入，3 诊断检查结果。 */
+deRfun errorScreenShow(long mode, long code): long;

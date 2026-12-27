@@ -18,7 +18,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * 必选用例名，顺序就是 `Test` 必须执行的顺序（ZMP1 §4.22）。
+       * 必选用例名，顺序就是 `Test` 必须执行的顺序（ZMP2 §4.22）。
        * 禁止增删或换序后仍声称这是同一次完整测试。
        */
       export const TestCaseOrder = [

@@ -8,13 +8,20 @@ import vm;
 import charge;
 import fd;
 import vfs;
+import Share;
 import console;
 import ptty;
+import terminals;
 import rng;
 import auth;
 import session;
 import memory;
 import sched;
+import cpu;
+import machine;
+import loader;
+import dynbind;
+import board;
 import audit;
 import bench;
 import obr.sys.os;
@@ -42,7 +49,7 @@ deRfun irqWait(long line, long timeout): long {
 }
 
 deRfun irqWaitOn(long cpu, long line, long timeout): long {
-  if (cpu < 0L || cpu >= 8L || line < 0L || line >= 32L || timeout < 0L) {
+  if (cpu < 0L || cpu >= MachineCoreCount || line < 0L || line >= 32L || timeout < 0L) {
     return -22L;
   }
   long tid = procCurrentPid();
@@ -158,14 +165,14 @@ deRfun irqGateMmioRead(long offset): long {
 
 deRfun irqGateDispatch(long op, long a, long b, long c): long {
   if (op == 0L) {
-    if (a < 0L || a >= 8L || b < 0L || b >= 32L || c < 1L) {
+    if (a < 0L || a >= MachineCoreCount || b < 0L || b >= 32L || c < 1L) {
       return -22L;
     }
     long generation = obr::os::irqWaitGeneration(a, b);
     return obr::os::irqWaitArm(a, b, procCurrentPid(), c, generation);
   }
   if (op == 1L) {
-    if (a < 0L || a >= 8L || b < 0L || b >= 32L) {
+    if (a < 0L || a >= MachineCoreCount || b < 0L || b >= 32L) {
       return -22L;
     }
     return obr::os::irqWaitTake(a, b);
@@ -181,7 +188,7 @@ deRfun irqGateDispatch(long op, long a, long b, long c): long {
     return 0L;
   }
   if (op == 4L) {
-    if (a < 0L || a >= 8L || b < 0L || b >= 32L) return -22L;
+    if (a < 0L || a >= MachineCoreCount || b < 0L || b >= 32L) return -22L;
     irqGateMmioWrite(0x020L, (a << 8L) | b);
     return 0L;
   }
@@ -204,7 +211,7 @@ deRfun irqGateDispatch(long op, long a, long b, long c): long {
     return irqGateMmioRead(a);
   }
   if (op == 8L) {
-    if (a < 0L || a >= 8L) return -22L;
+    if (a < 0L || a >= MachineCoreCount) return -22L;
     obr::os::schedule(a);
     return 0L;
   }
@@ -225,24 +232,104 @@ deRfun irqGateDispatch(long op, long a, long b, long c): long {
   return -38L;
 }
 
-deRfun limitSlots(): array[long] {
-  static array[long] limits = new array[long](32);
-  return limits;
+const long SysconfArgMax = 8192L;
+const long SysconfLineMax = 8192L;
+const long SysconfNameMax = 512L;
+const long SysconfPathMax = 8192L;
+const long LimitResourceCount = 16L;
+
+/* 资源默认值从真实内核/机器布局读取，不再写死另一套容量。 */
+deRfun limitDefault(long resource, long pid, long* current, long* maximum): void {
+  *current = 0L;
+  *maximum = 0L;
+  if (resource == 3L) {
+    long bytes = MachineUserStackStrideBits / 8L;
+    *current = bytes;
+    *maximum = bytes;
+    return;
+  }
+  if (resource == 6L) {
+    long procCap = procCapacity();
+    *current = procCap;
+    *maximum = procCap;
+    return;
+  }
+  if (resource == 7L) {
+    long cap = fdCapacity(procFdTable(pid));
+    if (cap < 1L) { cap = 1L; }
+    *current = cap;
+    *maximum = cap;
+    return;
+  }
+  if (resource == 9L) {
+    *current = 3221225472L;
+    *maximum = 3221225472L;
+  }
 }
 
 deRfun limitInit(): long {
-  array[long] limits = limitSlots();
-  if (limits[0L] == 0L && limits[1L] == 0L) {
-    limits[3L * 2L] = 8388608L;
-    limits[3L * 2L + 1L] = 8388608L;
-    limits[6L * 2L] = 4096L;
-    limits[6L * 2L + 1L] = 4096L;
-    limits[7L * 2L] = 1024L;
-    limits[7L * 2L + 1L] = 1024L;
-    limits[9L * 2L] = 3221225472L;
-    limits[9L * 2L + 1L] = 3221225472L;
-  }
   return 0L;
+}
+
+deRfun limitRead(long pid, long resource, long* current, long* maximum): void {
+  if (procLimitRead(pid, resource, current, maximum) <= 0L) {
+    limitDefault(resource, pid, current, maximum);
+  }
+}
+
+deRfun sysconfCapacityCheck(): long {
+  if (syscallDispatch(SyscallNo::Sysconf, 0L, 0L, 0L, 0L, 0L, 0L) != SysconfArgMax) { return -1L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 2L, 0L, 0L, 0L, 0L, 0L) != 1000L) { return -2L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 30L, 0L, 0L, 0L, 0L, 0L) != MachineVmPageBytes) { return -3L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 84L, 0L, 0L, 0L, 0L, 0L) != MachineCoreCount) { return -4L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 200L, 0L, 0L, 0L, 0L, 0L) != SysconfLineMax) { return -5L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 201L, 0L, 0L, 0L, 0L, 0L) != SysconfNameMax) { return -6L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 202L, 0L, 0L, 0L, 0L, 0L) != SysconfPathMax) { return -7L; }
+  if (syscallDispatch(SyscallNo::Sysconf, 7777L, 0L, 0L, 0L, 0L, 0L) != -22L) { return -8L; }
+  long pid = procCurrentPid();
+  long table = procFdTable(pid);
+  if (table < 0L) { return -9L; }
+  long capacity = fdCapacity(table);
+  if (syscallDispatch(SyscallNo::Sysconf, 4L, 0L, 0L, 0L, 0L, 0L) != capacity) { return -10L; }
+  long current = 0L;
+  long maximum = 0L;
+  long child = procFork(pid);
+  if (child < 1L) { return -11L; }
+  long result = 0L;
+  if (procLimitRead(child, 15L, &current, &maximum) != 0L) {
+    result = -12L;
+  } else if (procLimitWrite(child, 15L, 11L, 22L) != 0L
+      || procLimitRead(child, 15L, &current, &maximum) != 1L
+      || current != 11L || maximum != 22L) {
+    result = -13L;
+  }
+  long grand = 0L;
+  if (result == 0L) {
+    grand = procFork(child);
+    if (grand < 1L) {
+      result = -14L;
+    } else if (procLimitRead(grand, 15L, &current, &maximum) != 1L
+        || current != 11L || maximum != 22L) {
+      result = -15L;
+    } else if (procLimitWrite(grand, 15L, 5L, 9L) != 0L
+        || procLimitRead(child, 15L, &current, &maximum) != 1L
+        || current != 11L || maximum != 22L
+        || procLimitRead(grand, 15L, &current, &maximum) != 1L
+        || current != 5L || maximum != 9L) {
+      result = -16L;
+    }
+  }
+  if (grand > 0L) {
+    procExit(grand, 0L);
+  }
+  procExit(child, 0L);
+  if (grand > 0L && procWait(child) != grand) {
+    if (result == 0L) { result = -17L; }
+  }
+  if (procWait(pid) != child) {
+    if (result == 0L) { result = -18L; }
+  }
+  return result;
 }
 
 deRfun syscallUmask(long mode): long {
@@ -290,8 +377,274 @@ deRfun syscallFrame(TrapFrame* frame): long {
   return result;
 }
 
+/* 监督核在用户帧边界直接调用（用于在 user.obr 之前截获需要统一语义的系统调用）。
+   用户 home 帧位于机器位地址空间，按位偏移读写，避免 ZCP3 字节指针偏移语义错位。 */
+deRfun syscallFrameBits(long home): long {
+  long nr = memory::load64(home);
+  long a0 = memory::load64(home + 448L);
+  long a1 = memory::load64(home + 384L);
+  long a2 = memory::load64(home + 128L);
+  long a3 = memory::load64(home + 640L);
+  long a4 = memory::load64(home + 512L);
+  long a5 = memory::load64(home + 576L);
+  long result = syscallDispatch(nr, a0, a1, a2, a3, a4, a5);
+  memory::store64(result, home);
+  memory::store64(result < 0L ? -result : 0L, home + 1152L);
+  return result;
+}
+
+deRfun syscallRunFrame(long home): long {
+  return syscallFrameBits(home);
+}
+
+/* 信号投递权限：euid 0 或发送者 euid 匹配目标 uid/euid。 */
+deRfun syscallKillPermitted(long sender, long target): long {
+  if (procEuid(sender) == 0L) {
+    return 1L;
+  }
+  long euid = procEuid(sender);
+  if (euid == procUid(target) || euid == procEuid(target)) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun syscallKillOne(long sender, long pid, long sig, long direct, long* seen, long* denied): long {
+  long state = procState(pid);
+  if (state == 0L) {
+    return 0L;
+  }
+  *seen = 1L;
+  if (pid == 1L) {
+    if (sig == 0L) {
+      return 1L;
+    }
+    if (direct == 1L) {
+      *denied = 1L;
+    }
+    return 0L;
+  }
+  if (syscallKillPermitted(sender, pid) == 0L) {
+    *denied = 1L;
+    return 0L;
+  }
+  if (sig == 0L) {
+    return 1L;
+  }
+  if ((sig == 19L || sig == 20L) && terminalIsShell(pid)) {
+    if (direct == 1L) {
+      *denied = 1L;
+    }
+    return 0L;
+  }
+  if (state == 1L) {
+    if (procSignal(pid, sig) < 0L) {
+      return 0L;
+    }
+    return 1L;
+  }
+  return 1L;
+}
+
+/* kill(2) 目标解析：pid>0 单进程，0 调用者进程组，-1 全部（除 init），<-1 指定进程组。 */
+deRfun syscallKill(long sender, long target, long sig): long {
+  if (sender < 1L || procState(sender) == 0L) {
+    return -3L;
+  }
+  if (sig < 0L || sig > 62L) {
+    return -22L;
+  }
+  long seen = 0L;
+  long denied = 0L;
+  long hits = 0L;
+  long cap = procCapacity();
+  if (target > 0L) {
+    hits = hits + syscallKillOne(sender, target, sig, 1L, &seen, &denied);
+  } else if (target == 0L) {
+    long group = procPgid(sender);
+    long pid = procGroupFirst(group);
+    while (pid > 0L) {
+      long next = procGroupNext(pid);
+      if (procState(pid) != 0L && procPgid(pid) == group) {
+        hits = hits + syscallKillOne(sender, pid, sig, 0L, &seen, &denied);
+      }
+      pid = next;
+    }
+  } else if (target == -1L) {
+    long pid = procAllFirst();
+    while (pid > 0L) {
+      long next = procAllNext(pid);
+      if (pid != 1L && procState(pid) != 0L) {
+        hits = hits + syscallKillOne(sender, pid, sig, 0L, &seen, &denied);
+      }
+      pid = next;
+    }
+  } else {
+    if (target < 0L - cap) {
+      return -3L;
+    }
+    long group = 0L - target;
+    long pid = procGroupFirst(group);
+    while (pid > 0L) {
+      long next = procGroupNext(pid);
+      if (procState(pid) != 0L && procPgid(pid) == group) {
+        hits = hits + syscallKillOne(sender, pid, sig, 0L, &seen, &denied);
+      }
+      pid = next;
+    }
+  }
+  if (hits > 0L) {
+    return 0L;
+  }
+  if (denied != 0L || seen != 0L) {
+    return -1L;
+  }
+  return -3L;
+}
+
+deRfun syscallKillAudit(long sender, long target, long sig): long {
+  long result = syscallKill(sender, target, sig);
+  auditAppend(sender, 3L, target, sig, result);
+  return result;
+}
+
+deRfun syscallGroupExists(long pgid, long sid): long {
+  if (pgid < 1L || pgid > procCapacity()) {
+    return 0L;
+  }
+  long pid = procGroupFirst(pgid);
+  while (pid > 0L) {
+    long next = procGroupNext(pid);
+    if (procState(pid) == 1L && procPgid(pid) == pgid && procSid(pid) == sid) {
+      return 1L;
+    }
+    pid = next;
+  }
+  return 0L;
+}
+
+deRfun syscallSetpgid(long caller, long pid, long pgid): long {
+  if (pid == 0L) {
+    pid = caller;
+  }
+  if (pid < 1L || pid > procCapacity() || procState(pid) == 0L) {
+    return -3L;
+  }
+  if (pgid < 0L || pgid > procCapacity()) {
+    return -22L;
+  }
+  if (procState(pid) != 1L) {
+    return -3L;
+  }
+  if (pid != caller && procPpid(pid) != caller) {
+    return -1L;
+  }
+  if (procEuid(caller) != 0L && procEuid(caller) != procUid(pid) && procUid(caller) != procUid(pid)) {
+    return -1L;
+  }
+  if (procSid(pid) == pid) {
+    return -1L;
+  }
+  long group = pgid == 0L ? pid : pgid;
+  if (group != pid) {
+    if (procState(group) != 0L && procSid(group) != procSid(pid)) {
+      return -1L;
+    }
+    if (syscallGroupExists(group, procSid(pid)) == 0L) {
+      return -3L;
+    }
+  }
+  return procSetPgid(pid, group);
+}
+
+deRfun syscallGetpgid(long caller, long pid): long {
+  if (pid == 0L) {
+    pid = caller;
+  }
+  if (pid < 1L || pid > procCapacity() || procState(pid) == 0L) {
+    return -3L;
+  }
+  return procPgid(pid);
+}
+
+deRfun syscallSetsid(long caller): long {
+  if (caller < 1L || procState(caller) != 1L) {
+    return -3L;
+  }
+  if (procPgid(caller) == caller) {
+    return -1L;
+  }
+  if (procCtty(caller) >= 0L) {
+    procSetCtty(caller, -1L);
+  }
+  return procSetSid(caller);
+}
+
+deRfun syscallGetsid(long caller, long pid): long {
+  if (pid == 0L) {
+    pid = caller;
+  }
+  if (pid < 1L || pid > procCapacity() || procState(pid) == 0L) {
+    return -3L;
+  }
+  return procSid(pid);
+}
+
+deRfun syscallTcsetpgrp(long caller, long fdTable, long fd, long pgid): long {
+  long node = fdNode(fdTable, fd);
+  if (node < 0L) {
+    return -9L;
+  }
+  if (procCtty(caller) != node) {
+    return -25L;
+  }
+  if (pgid < 1L || pgid > procCapacity()) {
+    return -22L;
+  }
+  if (syscallGroupExists(pgid, procSid(caller)) == 0L) {
+    return -1L;
+  }
+  if (node == 11L) {
+    return consoleSetFg(pgid);
+  }
+  long pty = fdPty(fdTable, fd, 2L);
+  if (pty >= 0L) {
+    return pttySetFg(pty, pgid);
+  }
+  return -25L;
+}
+
+deRfun syscallTcgetpgrp(long caller, long fdTable, long fd): long {
+  long node = fdNode(fdTable, fd);
+  if (node < 0L) {
+    return -9L;
+  }
+  if (procCtty(caller) != node) {
+    return -25L;
+  }
+  if (node == 11L) {
+    return consoleGetFg();
+  }
+  long pty = fdPty(fdTable, fd, 2L);
+  if (pty >= 0L) {
+    return pttyGetFg(pty);
+  }
+  return -25L;
+}
+
+/* 所有用户指针在解引用或写入前先过整段窗口检查；失败统一回 -EFAULT。 */
+deRfun syscallUserPtrOk(long address, long bytes): long {
+  if (address < 0L) {
+    return 0L;
+  }
+  return procUserAccessOk(procCurrentPid(), address, bytes);
+}
+
 /* 把 open/openat 的节点打开集中到一处：/dev/tty 先解析 ctty，再递归打开目标。 */
 deRfun syscallOpenNode(long fdTable, long node, long flags, long pid): long {
+  if (flags < 0L || flags > 3L) {
+    return -22L;
+  }
   long kind = vfsKind(node);
   if (kind == 6L) {
     long ctty = procCtty(pid);
@@ -323,13 +676,16 @@ deRfun syscallOpenNode(long fdTable, long node, long flags, long pid): long {
     }
     return slave;
   }
+  if (kind == 1L && flags != 0L) {
+    return -21L;
+  }
   long want = 4L;
   if (flags == 1L || flags == 3L) {
     want = 2L;
   } else if (flags == 2L) {
     want = 6L;
   }
-  if (vfsPermit(node, procEuid(pid), procEgid(pid), procCapsEffective(pid), want) != 0L) {
+  if (vfsPermitPid(node, pid, procCapsEffective(pid), want) != 0L) {
     auditAppend(pid, 12L, node, want, -13L);
     return -13L;
   }
@@ -357,6 +713,202 @@ deRfun syscallSetCtty(long pid, long node): long {
   return procSetCtty(pid, node);
 }
 
+const long SyscallNasPathBits = 644100032L;
+
+/* ??? C ??????????????????? NAS ????/?????? */
+deRfun syscallStageAbsPath(long pid, long userAddr, long dest): long {
+  long plen = 0L;
+  while (plen < 8192L) {
+    if (syscallByte(userAddr * 8L + plen * 8L) == 0L) { break; }
+    plen = plen + 1L;
+  }
+  if (plen < 1L || plen >= 8192L) { return -22L; }
+  long total = 0L;
+  if (syscallByte(userAddr * 8L) != 47L) {
+    string cwd = vfsPathOf(procCwd(pid));
+    long cl = (long)length(cwd);
+    if (cl < 1L || cl > 4096L) { return -36L; }
+    long i = 0L;
+    while (i < cl) {
+      memory::storeOctet((long)cwd[(int)i] & 255L, dest + 64L + total * 8L);
+      total = total + 1L;
+      i = i + 1L;
+    }
+    if (total > 0L && syscallByte(dest + 64L + (total - 1L) * 8L) != 47L) {
+      memory::storeOctet(47L, dest + 64L + total * 8L);
+      total = total + 1L;
+    }
+  }
+  long i = 0L;
+  while (i < plen) {
+    if (total >= 8192L) { return -36L; }
+    memory::storeOctet(syscallByte(userAddr * 8L + i * 8L), dest + 64L + total * 8L);
+    total = total + 1L;
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, dest + 64L + total * 8L);
+  memory::store64(total, dest);
+  return total;
+}
+
+deRfun syscallProgramToken(long pathBits, long pathLen): long {
+  long hash = 2166136261L;
+  long index = 0L;
+  while (index < pathLen) {
+    long value = memory::loadOctet(pathBits + index * 8L) & 255L;
+    hash = ((hash ^ value) * 16777619L) & 4294967295L;
+    index = index + 1L;
+  }
+  hash = (hash ^ pathLen) & 4294967295L;
+  return hash == 0L ? 1L : hash;
+}
+
+/* D2 Execve：不再依赖空闲备用核。先完成路径/参数/文件/映像校验并把新映像读入
+   装载缓存，再为新映像分配独立窗口并搬运参数块；随后捕获调用核上的旧上下文到
+   临时槽，在调用核原地绑定新窗口并安装/动态绑定。任何失败都恢复旧上下文与旧
+   bound 并释放新窗口；全部成功后才提交 fd/cloexec、堆、caps、线程组和窗口表。 */
+deRfun syscallByte(long bit): long {
+  long value = memory::loadOctet(bit);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun syscallExec(long pid, long callerCore, long pathByte, long argMode, long unused): long {
+  if (unused != 0L) { return -22L; }
+  if (argMode != 0L && argMode != 1L) { return -22L; }
+  if (pid < 1L || pid > procCapacity() || procState(pid) != 1L) { return -3L; }
+  if (callerCore < 3L || callerCore >= MachineCoreCount) { return -22L; }
+  long home = procWindowBase(pid);
+  long oldSpan = procWindowSpan(pid);
+  if (home <= 0L || oldSpan <= 0L) { return -14L; }
+  if (pathByte < 0L || procUserCStringOk(pid, pathByte, SysconfPathMax) == 0L) {
+    return -14L;
+  }
+  long pathBits = pathByte * 8L;
+  long pathLen = 0L;
+  while (pathLen < SysconfPathMax && memory::loadOctet(pathBits + pathLen * 8L) != 0L) {
+    pathLen = pathLen + 1L;
+  }
+  if (pathLen < 1L) { return -2L; }
+  if (pathLen >= VfsPathMax) { return -36L; }
+  if (procTextOkBits(pathBits, pathLen) == 0L) { return -2L; }
+  long pathStage = loaderImageAt();
+  memory::store64(pathLen, pathStage);
+  memory::move(pathStage + 64L, pathBits, pathLen);
+  memory::storeOctet(0L, pathStage + 64L + pathLen * 8L);
+  long node = vfsResolveUser(procCwd(pid), pathByte);
+  if (node >= 0L
+      && vfsPermitPid(node, pid, procCapsEffective(pid), 1L) != 0L) {
+    return -13L;
+  }
+  if (syscallStageAbsPath(pid, pathByte, SyscallNasPathBits) > 0L) {
+    long nast = nasPermitPath(SyscallNasPathBits, pid, procCapsEffective(pid), 1L);
+    if (nast == -1L) { return -13L; }
+  }
+  long oldArgsBase = home + MachineWindowArgBlockBits;
+  if (argMode == 1L) {
+    if (procUserAccessOk(pid, oldArgsBase / 8L, 26656L) == 0L) {
+      return -14L;
+    }
+    if (procArgsOkAt(oldArgsBase) == 0L) {
+      return -7L;
+    }
+  }
+  long newProgramToken = syscallProgramToken(pathBits, pathLen);
+  long imageSize = 0L;
+  long imageBase = 0L;
+  long status = loaderReadPath(pathStage, &imageSize, &imageBase);
+  if (status != 0L) {
+    return status > 0L ? 0L - status : status;
+  }
+  status = loaderCheckZapAt(imageBase, imageSize);
+  if (status != 0L) {
+    return status;
+  }
+  long isZbin = 0L;
+  if (imageSize >= 64L) {
+    if (syscallByte(imageBase) == 90L) {
+      if (syscallByte(imageBase + 8L) == 66L) {
+        if (syscallByte(imageBase + 16L) == 73L) {
+          if (syscallByte(imageBase + 24L) == 78L) {
+            isZbin = 1L;
+            status = dynbindZbinAt(callerCore, imageSize, imageBase);
+            if (status != 0L) {
+              return status > 0L ? 0L - status : status;
+            }
+          }
+        }
+      }
+    }
+  }
+  long newSpan = 67108864L;
+  long newBase = loaderWindowAlloc(newSpan);
+  if (newBase <= 0L) {
+    return -12L;
+  }
+  /* 任务池窗口会被释放复用；旧映像留在窗内的静态/栈/堆字节不能泄漏进
+     新映像（否则重定位后的静态守卫和指针会读到脏值）。 */
+  memory::repeat(newBase, 0L, newSpan / 8L);
+  long newArgsBase = newBase + MachineWindowArgBlockBits;
+  if (argMode == 1L) {
+    procArgsCopyBlocks(oldArgsBase, newArgsBase);
+  } else {
+    procArgsBuildPath(newArgsBase, pathBits, pathLen);
+  }
+  long tid = schedRunning(callerCore);
+  if (tid <= 0L) { tid = threadPrimary(pid); }
+  long slot = procCtxSlotAlloc(tid);
+  if (slot < 0L) {
+    loaderWindowFree(newBase, newSpan);
+    return slot;
+  }
+  obr::os::capture(callerCore, slot);
+  procUnbound(callerCore);
+  procBound(callerCore, newBase, newSpan);
+  obr::os::install(callerCore, imageBase, imageSize);
+  procBound(callerCore, newBase, newSpan);
+  status = isZbin == 1L ? 0L : dynbindAfterAt(callerCore, imageSize, imageBase);
+  if (status != 0L) {
+    procBound(callerCore, home, oldSpan);
+    procClearCoreKey(callerCore);
+    procBound(callerCore, home, oldSpan);
+    obr::os::restore(callerCore, slot);
+    procCtxSlotRelease(slot);
+    loaderWindowFree(newBase, newSpan);
+    return status > 0L ? 0L - status : status;
+  }
+  long fdStatus = fdCloseExec(procFdTable(pid));
+  if (fdStatus != 0L) {
+    procBound(callerCore, home, oldSpan);
+    procClearCoreKey(callerCore);
+    procBound(callerCore, home, oldSpan);
+    obr::os::restore(callerCore, slot);
+    procCtxSlotRelease(slot);
+    loaderWindowFree(newBase, newSpan);
+    return fdStatus;
+  }
+  procGuestHeapReset(pid);
+  long fileCaps = node >= 0L ? vfsFileCaps(node) : 0L;
+  long bounding = procCapsBounding(pid);
+  long granted = fileCaps & bounding;
+  if (procEuid(pid) == 0L) {
+    granted = granted | procRootCaps();
+  }
+  procSetCaps(pid, granted, granted);
+  procCtxSlotRelease(slot);
+  procWindowDetach(pid);
+  procExecCleanThreads(pid);
+  procSetProgramToken(pid, newProgramToken, callerCore);
+  long switched = procExecSwitch(pid, callerCore, callerCore, newBase, newSpan);
+  if (switched != 0L) {
+    return switched;
+  }
+  obr::os::schedule(callerCore);
+  return SyscallExecStarted;
+}
+
 deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   /* 无 fd 依赖的 fast path 先走，避免每次 Null/GetPid/Yield 都查进程 fd 表。 */
   if (nr == SyscallNo::Null) {
@@ -369,7 +921,11 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return procPpid(procCurrentPid());
   }
   if (nr == SyscallNo::GetTid) {
-    return procCurrentPid();
+    long pid = procCurrentPid();
+    long tid = procRuntimeTid(pid, -1L);
+    if (tid > 0L) { return tid; }
+    long primary = threadPrimary(pid);
+    return primary > 0L ? primary : pid;
   }
   if (nr == SyscallNo::SchedSetaffinity) {
     long pid = procCurrentPid();
@@ -395,10 +951,34 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     memory::store64(mask, a1 * 8L);
     return 0L;
   }
+  if (nr == SyscallNo::SchedSetweight) {
+    long pid = procCurrentPid();
+    long tid = threadSelector(pid, a0);
+    if (tid < 0L) {
+      return tid;
+    }
+    return cpuSetWeight(tid, a1);
+  }
+  if (nr == SyscallNo::SchedGetweight) {
+    long pid = procCurrentPid();
+    long tid = threadSelector(pid, a0);
+    if (tid < 0L) {
+      return tid;
+    }
+    if (procUserAccessOk(pid, a1, 8L) == 0L) {
+      return -14L;
+    }
+    long weight = cpuWeightOf(tid);
+    memory::store64(weight, a1 * 8L);
+    return 0L;
+  }
   long fdTable = procFdTable(procCurrentPid());
   if (nr == SyscallNo::Open) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L) {
+    if (a1 < 0L || a1 > 3L) {
+      return -22L;
+    }
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
       return -14L;
     }
     long cwd = procCwd(pid);
@@ -414,7 +994,10 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Openat) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a1, 256L) == 0L) {
+    if (a2 < 0L || a2 > 3L) {
+      return -22L;
+    }
+    if (procUserCStringOk(pid, a1, SysconfPathMax) == 0L) {
       return -14L;
     }
     long cwd = procCwd(pid);
@@ -432,12 +1015,22 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return fdClose(fdTable, a0);
   }
   if (nr == SyscallNo::Read) {
+    if (a2 < 0L) {
+      return -22L;
+    }
+    /* 零长 I/O 与异步服务一致：先验句柄和方向，立即成功，不碰数据地址。 */
+    if (a2 == 0L) {
+      return fdReadUser(fdTable, a0, 0L, 0L);
+    }
     if (procUserAccessOk(procCurrentPid(), a1, a2) == 0L) {
       return -14L;
     }
     return fdReadUser(fdTable, a0, a1, a2);
   }
   if (nr == SyscallNo::Getdents) {
+    if (a2 < 0L) {
+      return -22L;
+    }
     if (procUserAccessOk(procCurrentPid(), a1, a2) == 0L) {
       return -14L;
     }
@@ -455,7 +1048,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Stat || nr == SyscallNo::Lstat) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L || procUserAccessOk(pid, a1, 128L) == 0L) {
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L || procUserAccessOk(pid, a1, 128L) == 0L) {
       return -14L;
     }
     long node = vfsResolveUser(procCwd(pid), a0);
@@ -466,27 +1059,34 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Getrlimit || nr == SyscallNo::Setrlimit) {
     long resource = a0;
-    if (resource < 0L || resource >= 16L) {
+    if (resource < 0L || resource >= LimitResourceCount) {
       return -22L;
     }
-    limitInit();
-    array[long] limits = limitSlots();
-    long current = memory::load64(a1 * 8L);
-    long maximum = memory::load64(a1 * 8L + 8L * 8L);
+    long pid = procCurrentPid();
+    if (procUserAccessOk(pid, a1, 16L) == 0L) {
+      return -14L;
+    }
+    long base = a1 * 8L;
     if (nr == SyscallNo::Getrlimit) {
-      memory::store64(limits[resource * 2L], a1 * 8L);
-      memory::store64(limits[resource * 2L + 1L], a1 * 8L + 8L * 8L);
+      long current = 0L;
+      long maximum = 0L;
+      limitRead(pid, resource, &current, &maximum);
+      memory::store64(current, base);
+      memory::store64(maximum, base + 8L * 8L);
       return 0L;
     }
+    long current = memory::load64(base);
+    long maximum = memory::load64(base + 8L * 8L);
     if (current < 0L || maximum < 0L || current > maximum) {
       return -22L;
     }
-    if (maximum > limits[resource * 2L + 1L]) {
+    long defaultCurrent = 0L;
+    long defaultMaximum = 0L;
+    limitDefault(resource, pid, &defaultCurrent, &defaultMaximum);
+    if (resource != 7L && maximum > defaultMaximum) {
       return -1L;
     }
-    limits[resource * 2L] = current;
-    limits[resource * 2L + 1L] = maximum;
-    return 0L;
+    return procLimitWrite(pid, resource, current, maximum);
   }
   if (nr == SyscallNo::Umask) {
     long pid = procCurrentPid();
@@ -508,15 +1108,38 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Chmod) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L) {
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
       return -14L;
     }
+    long caps = procCapsEffective(pid);
     long node = vfsResolveUser(procCwd(pid), a0);
-    if (node < 0L) {
-      return -2L;
+    long result = -2L;
+    if (node >= 0L && vfsSystem(node) == 1L) {
+      result = vfsChmod(node, a1, procEuid(pid), caps);
+      if (result != 0L) {
+        auditAppend(pid, 13L, node, a1, result);
+        return result;
+      }
     }
-    long result = vfsChmod(node, a1, procEuid(pid), procCapsEffective(pid));
-    auditAppend(pid, 13L, node, a1, result);
+    if (syscallStageAbsPath(pid, a0, SyscallNasPathBits) > 0L) {
+      long kind = 0L; long size = 0L; long mode = 0L; long fuid = 0L; long fgid = 0L;
+      if (obr::nas::statMeta64At(SyscallNasPathBits, &kind, &size, &mode, &fuid, &fgid) == 0L) {
+        if (nasPathUnderEtc(SyscallNasPathBits) == 1L && ((caps / (1L << 35L)) % 2L) != 1L) {
+          result = -13L;
+        } else if (nasPermitPath(SyscallNasPathBits, pid, caps, 0L) != 0L) {
+          result = -13L;
+        } else if (procEuid(pid) != 0L && procEuid(pid) != fuid && ((caps / (1L << 3L)) % 2L) != 1L) {
+          result = -1L;
+        } else {
+          long mst = obr::nas::metaAt(SyscallNasPathBits, a1 & 4095L, fuid, fgid);
+          result = mst == 0L ? 0L : -5L;
+        }
+      }
+    }
+    if (result == 0L && node >= 0L) {
+      vfsSetMode(node, a1 & 4095L);
+    }
+    auditAppend(pid, 13L, node >= 0L ? node : 0L, a1, result);
     return result;
   }
   if (nr == SyscallNo::Fchmod) {
@@ -531,15 +1154,39 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Chown) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L) {
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
       return -14L;
     }
+    if (a1 < 0L || a2 < 0L) { return -22L; }
+    long caps = procCapsEffective(pid);
     long node = vfsResolveUser(procCwd(pid), a0);
-    if (node < 0L) {
-      return -2L;
+    long result = -2L;
+    if (node >= 0L && vfsSystem(node) == 1L) {
+      result = vfsChown(node, a1, a2, procEuid(pid), caps);
+      if (result != 0L) {
+        auditAppend(pid, 14L, node, a1, result);
+        return result;
+      }
     }
-    long result = vfsChown(node, a1, a2, procEuid(pid), procCapsEffective(pid));
-    auditAppend(pid, 14L, node, a1, result);
+    if (syscallStageAbsPath(pid, a0, SyscallNasPathBits) > 0L) {
+      long kind = 0L; long size = 0L; long mode = 0L; long fuid = 0L; long fgid = 0L;
+      if (obr::nas::statMeta64At(SyscallNasPathBits, &kind, &size, &mode, &fuid, &fgid) == 0L) {
+        if (nasPathUnderEtc(SyscallNasPathBits) == 1L && ((caps / (1L << 35L)) % 2L) != 1L) {
+          result = -13L;
+        } else if (nasPermitPath(SyscallNasPathBits, pid, caps, 0L) != 0L) {
+          result = -13L;
+        } else if (procEuid(pid) != 0L && ((caps / 1L) % 2L) != 1L) {
+          result = -1L;
+        } else {
+          long mst = obr::nas::metaAt(SyscallNasPathBits, mode & 4095L, a1, a2);
+          result = mst == 0L ? 0L : -5L;
+        }
+      }
+    }
+    if (result == 0L && node >= 0L) {
+      vfsSetOwners(node, a1, a2);
+    }
+    auditAppend(pid, 14L, node >= 0L ? node : 0L, a1, result);
     return result;
   }
   if (nr == SyscallNo::Fchown) {
@@ -554,7 +1201,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Mkdir) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L) {
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
       return -14L;
     }
     long mask = procUmask(pid, 0L, 0L);
@@ -564,7 +1211,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Unlink || nr == SyscallNo::Rmdir) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L) {
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
       return -14L;
     }
     long result = vfsUnlinkUser(procCwd(pid), a0, procEuid(pid), procCapsEffective(pid));
@@ -573,7 +1220,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Rename) {
     long pid = procCurrentPid();
-    if (procUserCStringOk(pid, a0, 256L) == 0L || procUserCStringOk(pid, a1, 256L) == 0L) {
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L || procUserCStringOk(pid, a1, SysconfPathMax) == 0L) {
       return -14L;
     }
     long result = vfsRenameUser(procCwd(pid), a0, a1, procEuid(pid), procCapsEffective(pid));
@@ -582,9 +1229,13 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
   }
   if (nr == SyscallNo::Chdir) {
     long pid = procCurrentPid();
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
+      return -14L;
+    }
     long node = vfsResolveUser(procCwd(pid), a0);
-    /* 静态表没有这一层时，客根上的目录仍要能进入。先按调用方留下的计数字符串问 NAS。 */
-    if (node < 0L) {
+    /* 静态表没有这一层时，客根上的目录仍要能进入。先按调用方留下的计数字符串问 NAS。
+       计数字长在字符串前 8 字节，必须同样落在该进程窗口内才读取。 */
+    if (node < 0L && a0 >= 8L && procUserAccessOk(pid, a0 - 8L, 8L) == 1L) {
       long bits = a0 * 8L;
       long len = memory::load64(bits - 64L);
       if (len >= 1L && len <= 512L && memory::loadOctet(bits) == 47L && memory::loadOctet(bits + len * 8L) == 0L) {
@@ -607,7 +1258,11 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return procSetCwd(pid, node);
   }
   if (nr == SyscallNo::Access) {
-    long node = vfsResolveUser(procCwd(procCurrentPid()), a0);
+    long pid = procCurrentPid();
+    if (procUserCStringOk(pid, a0, SysconfPathMax) == 0L) {
+      return -14L;
+    }
+    long node = vfsResolveUser(procCwd(pid), a0);
     if (node < 0L) {
       return -2L;
     }
@@ -618,6 +1273,9 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return 0L;
   }
   if (nr == SyscallNo::Lseek) {
+    if (a1 < 0L || procUserAccessOk(procCurrentPid(), a1, 8L) == 0L) {
+      return -14L;
+    }
     long offset = memory::load64(a1 * 8L);
     return fdSeek(fdTable, a0, offset, a2);
   }
@@ -663,22 +1321,16 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return procEgid(procCurrentPid());
   }
   if (nr == SyscallNo::Write) {
+    if (a2 < 0L) {
+      return -22L;
+    }
+    /* 与异步写同一顺序：零长也先验句柄/方向；未打开 fd1/2 回 EBADF，不再
+       用控制台兜底吞掉错误或把部分写状态码漏给调用方。 */
+    if (a2 == 0L) {
+      return fdWriteUser(fdTable, a0, 0L, 0L);
+    }
     if (procUserAccessOk(procCurrentPid(), a1, a2) == 0L) {
       return -14L;
-    }
-    /* 标准输出在 spawn 后可能是 pipe/文件；只有 fd 表里没有 1/2 时才走
-       控制台快路径，避免把 `echo hi | cat` 的写端吞掉。 */
-    if ((a0 == 1L || a0 == 2L) && fdUsed(fdTable, a0) == 0L) {
-      long index = 0L;
-      while (index < a2) {
-        long value = memory::loadOctet(a1 * 8L + index * 8L);
-        long status = consoleWrite(value);
-        if (status != 0L) {
-          return status;
-        }
-        index = index + 1L;
-      }
-      return a2;
     }
     long wrote = fdWriteUser(fdTable, a0, a1, a2);
     /* pty master 写入后把 line discipline 产生的信号投递给前台进程组。 */
@@ -709,10 +1361,34 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     procExit(procCurrentPid(), a0);
     return a0;
   }
+  if (nr == SyscallNo::ExitGroup) {
+    long pid = procCurrentPid();
+    long parent = 0L;
+    long status = procExitNotify(pid, a0, &parent);
+    return status != 0L ? status : a0;
+  }
   if (nr == SyscallNo::Fork) {
     return procFork(procCurrentPid());
   }
+  if (nr == SyscallNo::Clone) {
+    if (a0 != 0L || a1 != 0L || a2 != 0L || a3 != 0L || a4 != 0L || a5 != 0L) {
+      return -22L;
+    }
+    return procUserThreadCreate(procCurrentPid());
+  }
+  if (nr == SyscallNo::ThreadExit) {
+    if (a1 != 0L) { return -22L; }
+    return procUserThreadExit(procCurrentPid(), a0);
+  }
+  if (nr == SyscallNo::Execve) {
+    long pid = procCurrentPid();
+    long result = syscallExec(pid, procCore(pid), a0, a1, a2);
+    return result == SyscallExecStarted ? 0L : result;
+  }
   if (nr == SyscallNo::Wait4) {
+    if (a1 != 0L && procUserAccessOk(procCurrentPid(), a1, 8L) == 0L) {
+      return -14L;
+    }
     long pid = procWait(procCurrentPid());
     if (pid < 0L) {
       return pid;
@@ -732,12 +1408,16 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return vmBrk(a0);
   }
   if (nr == SyscallNo::Kill) {
-    long pid = procCurrentPid();
-    long result = procSignal(a0, a1);
-    auditAppend(pid, 3L, a0, a1, result);
-    return result;
+    return syscallKillAudit(procCurrentPid(), a0, a1);
   }
   if (nr == SyscallNo::Sigaction) {
+    if (a0 < 1L || a0 > 62L || a1 < 0L || a1 > 2L) {
+      return -22L;
+    }
+    /* SIGKILL/SIGSTOP 不能被捕获或忽略。 */
+    if ((a0 == 9L || a0 == 19L) && a1 != 0L) {
+      return -22L;
+    }
     long old = procSignalIgnore(procCurrentPid(), a0, a1);
     if (old < 0L) {
       return old;
@@ -754,14 +1434,22 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return auditCount();
   }
   if (nr == SyscallNo::BenchGate) {
-    return benchGate();
+    return benchGate(a0);
   }
   if (nr == SyscallNo::BenchFull) {
     return benchFull();
   }
   if (nr == SyscallNo::Sigprocmask) {
     long pid = procCurrentPid();
-    long old = procSetSignalMask(pid, a1);
+    if (a1 < 0L) {
+      return -22L;
+    }
+    if (a2 != 0L && procUserAccessOk(pid, a2, 8L) == 0L) {
+      return -14L;
+    }
+    long hard = (1L << 9L) | (1L << 19L);
+    long mask = a1 - (a1 & hard);
+    long old = procSetSignalMask(pid, mask);
     if (old < 0L) {
       return old;
     }
@@ -774,44 +1462,28 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return procSignalPending(procCurrentPid());
   }
   if (nr == SyscallNo::Sigclear) {
+    if (a0 == 9L || a0 == 19L) {
+      return -1L;
+    }
     return procClearSignal(procCurrentPid(), a0);
   }
   if (nr == SyscallNo::Setpgid) {
-    long pid = a0 == 0L ? procCurrentPid() : a0;
-    return procSetPgid(pid, a1);
+    return syscallSetpgid(procCurrentPid(), a0, a1);
   }
   if (nr == SyscallNo::Getpgid) {
-    long pid = a0 == 0L ? procCurrentPid() : a0;
-    return procPgid(pid);
+    return syscallGetpgid(procCurrentPid(), a0);
   }
   if (nr == SyscallNo::Setsid) {
-    return procSetSid(procCurrentPid());
+    return syscallSetsid(procCurrentPid());
   }
   if (nr == SyscallNo::Getsid) {
-    long pid = a0 == 0L ? procCurrentPid() : a0;
-    return procSid(pid);
+    return syscallGetsid(procCurrentPid(), a0);
   }
   if (nr == SyscallNo::Tcsetpgrp) {
-    long node = fdNode(fdTable, a0);
-    if (node == 11L) {
-      return consoleSetFg(a1);
-    }
-    long pty = fdPty(fdTable, a0, 2L);
-    if (pty >= 0L) {
-      return pttySetFg(pty, a1);
-    }
-    return -25L;
+    return syscallTcsetpgrp(procCurrentPid(), fdTable, a0, a1);
   }
   if (nr == SyscallNo::Tcgetpgrp) {
-    long node = fdNode(fdTable, a0);
-    if (node == 11L) {
-      return consoleGetFg();
-    }
-    long pty = fdPty(fdTable, a0, 2L);
-    if (pty >= 0L) {
-      return pttyGetFg(pty);
-    }
-    return -25L;
+    return syscallTcgetpgrp(procCurrentPid(), fdTable, a0);
   }
   if (nr == SyscallNo::Getrandom) {
     long pid = procCurrentPid();
@@ -834,11 +1506,21 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     }
     if (node == 11L) {
       if (a1 == 0x5401L) {
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         memory::store64(consoleTermios(0L, 0L), a2 * 8L);
         return 0L;
       }
       if (a1 == 0x5402L) {
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         return consoleTermios(1L, memory::load64(a2 * 8L));
+      }
+      if (a1 == 0x5413L) {
+        if (syscallUserPtrOk(a2, 32L) == 0L) { return -14L; }
+        memory::store64(consoleScreenRows(), a2 * 8L);
+        memory::store64(consoleScreenCols(), a2 * 8L + 64L);
+        memory::store64(0L, a2 * 8L + 128L);
+        memory::store64(0L, a2 * 8L + 192L);
+        return 0L;
       }
       if (a1 == 0x540EL) {
         return syscallSetCtty(procCurrentPid(), 11L);
@@ -855,11 +1537,13 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     if (masterPty >= 0L) {
       if (a1 == 0x80045430L) {
         /* TIOCGPTN：返回 pts 号。 */
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         memory::store64(pttyNumber(masterPty), a2 * 8L);
         return 0L;
       }
       if (a1 == 0x40045431L) {
         /* TIOCSPTLCK：0 解锁，非 0 上锁。 */
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         if (memory::load64(a2 * 8L) == 0L) {
           return pttyUnlock(masterPty);
         }
@@ -870,26 +1554,32 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     long slavePty = fdPty(fdTable, a0, 2L);
     if (slavePty >= 0L) {
       if (a1 == 0x5401L) {
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         memory::store64(pttyTermios(slavePty, 0L, 0L), a2 * 8L);
         return 0L;
       }
       if (a1 == 0x5402L) {
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         return pttyTermios(slavePty, 1L, memory::load64(a2 * 8L));
       }
       if (a1 == 0x5403L || a1 == 0x5404L) {
         /* TCSETSW/TCSETSF：设置后 drain/flush。 */
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         long old = pttyTermios(slavePty, 1L, memory::load64(a2 * 8L));
         pttyFlush(slavePty, a1 == 0x5404L ? 2L : 1L);
         return old;
       }
       if (a1 == 0x540FL) {
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         memory::store64(pttyGetFg(slavePty), a2 * 8L);
         return 0L;
       }
       if (a1 == 0x5410L) {
+        if (syscallUserPtrOk(a2, 8L) == 0L) { return -14L; }
         return pttySetFg(slavePty, memory::load64(a2 * 8L));
       }
       if (a1 == 0x5413L) {
+        if (syscallUserPtrOk(a2, 32L) == 0L) { return -14L; }
         memory::store64(pttyRows(slavePty), a2 * 8L);
         memory::store64(pttyCols(slavePty), a2 * 8L + 8L * 8L);
         memory::store64(0L, a2 * 8L + 16L * 8L);
@@ -897,6 +1587,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
         return 0L;
       }
       if (a1 == 0x5414L) {
+        if (syscallUserPtrOk(a2, 16L) == 0L) { return -14L; }
         return pttySetWinsize(slavePty, memory::load64(a2 * 8L), memory::load64(a2 * 8L + 8L * 8L));
       }
       if (a1 == 0x540EL) {
@@ -935,6 +1626,12 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return schedSleep(milliseconds);
   }
   if (nr == SyscallNo::ClockNanosleep) {
+    if (syscallUserPtrOk(a2, 16L) == 0L) {
+      return -14L;
+    }
+    if (a3 != 0L && syscallUserPtrOk(a3, 16L) == 0L) {
+      return -14L;
+    }
     long seconds = memory::load64(a2 * 8L);
     long nanoseconds = memory::load64(a2 * 8L + 8L * 8L);
     if (seconds < 0L || nanoseconds < 0L || nanoseconds >= 1000000000L) {
@@ -949,6 +1646,9 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return status;
   }
   if (nr == SyscallNo::Times) {
+    if (a0 != 0L && syscallUserPtrOk(a0, 32L) == 0L) {
+      return -14L;
+    }
     long ticks = schedClock();
     if (a0 != 0L) {
       long base = a0 * 8L;
@@ -960,21 +1660,37 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return ticks;
   }
   if (nr == SyscallNo::Sysconf) {
+    if (a0 == 0L) {
+      return SysconfArgMax;
+    }
     if (a0 == 2L) {
       return 1000L;
     }
     if (a0 == 4L) {
-      return 1024L;
+      long pid = procCurrentPid();
+      return fdCapacity(procFdTable(pid));
     }
     if (a0 == 30L) {
-      return 4096L;
+      return MachineVmPageBytes;
     }
     if (a0 == 84L) {
-      return 1L;
+      return MachineCoreCount;
+    }
+    if (a0 == 200L) {
+      return SysconfLineMax;
+    }
+    if (a0 == 201L) {
+      return SysconfNameMax;
+    }
+    if (a0 == 202L) {
+      return SysconfPathMax;
     }
     return -22L;
   }
   if (nr == SyscallNo::Getrusage) {
+    if (syscallUserPtrOk(a1, 144L) == 0L) {
+      return -14L;
+    }
     long base = a1 * 8L;
     long index = 0L;
     while (index < 18L) {
@@ -1075,7 +1791,7 @@ deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, lon
     return shellExec(a0 * 8L, a1, a2 * 8L, a3);
   }
   if (nr == SyscallNo::Yield) {
-    /* 单核骨架没有本地可运行队列；ZCP1 的 yield 会停住物理核，
+    /* 单核骨架没有本地可运行队列；ZCP3 的 yield 会停住物理核，
        而停住的监督核没有人再 schedule。sched_yield 在没有同级任务时直接返回 0。 */
     return 0L;
   }

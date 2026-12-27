@@ -25,7 +25,7 @@ try {
   });
   const image = path.join(temp, "clock");
   execFileSync(path.join(root.compiler, process.platform === "win32" ? "obrc.exe" : "obrc"), [
-    path.join(hw, "Clock/Test/ClkDeadline.obr"), path.join(driver, "clk.obr"), path.join(driver, "clkdeadline.obr"),
+    path.join(hw, "Clock/Test/ClkDeadline.obr"), "--legacy", path.join(driver, "clk.obr"), path.join(driver, "clkdeadline.obr"),
     "-I", driver, "-I", root.memory, "-o", image,
   ], { stdio: "inherit" });
   globalThis.postMessage ??= () => {};

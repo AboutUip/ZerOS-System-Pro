@@ -1,14 +1,44 @@
 /* 把一行拆成命令、参数和重定向。不读键盘，不执行。
    一条简单命令或一条管道末尾的单独 & 给这一列表打上后台标记，壳不等它结束。
    && 仍是并且。& 后面还可以再写下一条命令。
-   每个参数再记 64 个标记，1 表示这个字节来自引号或反斜杠。
-   一条命令最多 32 个参数。前 8 个留在命令记录里，其余放在 out+200704。
-   参数标记从 out+131072 起，每个参数 512 位。正在收集的词放在 out+196608，最多 160 个字节。
-   out 因此至少要有 262144 位。标记给路径展开用，这里不读目录。 */
+   解析结果按行从任务堆分配：列表、命令、参数和逐字节字面标记都按需增长，
+   解析阶段不套用 argv 的 128 项/8192 字节 ABI 上限，也不设单词、重定向或命令条数上限。
+   参数正文与标记放在同一堆块里：128 位头（长度）后跟正文，再接同长度标记。
+   out 只保留固定的解析根（魔数、状态指针），不再按旧固定表布局切分。
+   标记给路径展开用，这里不读目录，也不创建任何文件或进程。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
 import obr.sys.oct;
+import obr.proc.proc;
 import parse;
+import memory;
+
+
+/* 解析根头部：out+0 和 out+128 是就绪标记，out+64 指向堆上的状态块。 */
+deRfun parseMagic(): long {
+  return 0x5a4cL;
+}
+
+
+deRfun parseMagic2(): long {
+  return 0x4c5aL;
+}
+
+
+deRfun parseHeaderOk(long out): long {
+  if (memory::load64(out) != parseMagic()) {
+    return 0L;
+  }
+  if (memory::load64(out + 128L) != parseMagic2()) {
+    return 0L;
+  }
+  return 1L;
+}
+
+
+deRfun parseStateOf(long out): long {
+  return memory::load64(out + 64L);
+}
 
 
 deRfun copyBytes(long from, long to, long count): void {
@@ -21,276 +51,670 @@ deRfun copyBytes(long from, long to, long count): void {
 
 
 deRfun putByte(long addr, long index, long value): void {
-  obr::oct::put(addr + index * 8L, 0L, value);
+  memory::storeOctet(value, (addr + index * 8L) + (0L) * 8L);
 }
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
    ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun lexU8(long addr): long {
-  __zap__ {
-  }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 
-/* 参数标记紧跟在 16 条命令后面。一个参数 64 个字节，一步 512 位。 */
+deRfun parseAlloc(long size): long {
+  if (size < 1L) {
+    return 0L;
+  }
+  long home = obr::proc::home();
+  if (home <= 0L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, size);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  return block;
+}
+
+
+deRfun parseFree(long block, long size): void {
+  if (block == 0L) {
+    return;
+  }
+  long home = obr::proc::home();
+  if (home > 0L) {
+    obr::proc::free(home, block, size);
+  }
+}
+
+
+/* 状态块 768 位：
+   +0 列表头，+64 列表尾，+128 列表数，+192 命令头，+256 命令尾，+320 命令数，
+   +384 当前词正文字节，+448 当前词标记字节，+512 当前词容量，
+   +576 here-document 数，+640 描述符头，+704 描述符尾。 */
+deRfun parseEnsureState(long out): long {
+  if (parseHeaderOk(out) == 0L) {
+    return 0L;
+  }
+  long state = parseStateOf(out);
+  if (state != 0L) {
+    return state;
+  }
+  state = parseAlloc(768L);
+  if (state == 0L) {
+    return 0L;
+  }
+  long at = 0L;
+  while (at < 768L) {
+    memory::store64(0L, state + at);
+    at = at + 64L;
+  }
+  memory::store64(state, out + 64L);
+  return state;
+}
+
+
+deRfun parseReset(long out): void {
+  if (parseHeaderOk(out) == 1L) {
+    long state = parseStateOf(out);
+    parseClear(out);
+    if (state != 0L) {
+      long bytes = memory::load64(state + 384L);
+      long flags = memory::load64(state + 448L);
+      long cap = memory::load64(state + 512L);
+      if (bytes != 0L && cap > 0L) {
+        parseFree(bytes, cap * 8L);
+      }
+      if (flags != 0L && cap > 0L) {
+        parseFree(flags, cap * 8L);
+      }
+      parseFree(state, 768L);
+    }
+  }
+  memory::store64(parseMagic(), out);
+  memory::store64(0L, out + 64L);
+  memory::store64(parseMagic2(), out + 128L);
+}
+
+
+/* 当前词暂存按需倍增。正文字节和标记各自独立分配，旧块复制后释放。 */
+deRfun ensureWord(long out, long need): long {
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 1L;
+  }
+  long cap = memory::load64(state + 512L);
+  if (need <= cap) {
+    return 0L;
+  }
+  long next = cap;
+  if (next < 64L) {
+    next = 64L;
+  }
+  while (next < need) {
+    long doubled = next + next;
+    if (doubled <= next) {
+      return 1L;
+    }
+    next = doubled;
+  }
+  long bytes = parseAlloc(next * 8L);
+  if (bytes == 0L) {
+    return 1L;
+  }
+  long flags = parseAlloc(next * 8L);
+  if (flags == 0L) {
+    parseFree(bytes, next * 8L);
+    return 1L;
+  }
+  long oldBytes = memory::load64(state + 384L);
+  long oldFlags = memory::load64(state + 448L);
+  if (cap > 0L) {
+    if (oldBytes != 0L) {
+      memory::move(bytes, oldBytes, cap);
+    }
+    if (oldFlags != 0L) {
+      memory::move(flags, oldFlags, cap);
+    }
+  }
+  if (oldBytes != 0L) {
+    parseFree(oldBytes, cap * 8L);
+  }
+  if (oldFlags != 0L) {
+    parseFree(oldFlags, cap * 8L);
+  }
+  memory::store64(bytes, state + 384L);
+  memory::store64(flags, state + 448L);
+  memory::store64(next, state + 512L);
+  return 0L;
+}
+
+
+/* 词的字节进暂存，同时记下这一位是不是字面。literal 为 1 时通配符不当模式。 */
+deRfun keepByte(long out, long index, long value, long literal): long {
+  if (ensureWord(out, index + 1L) != 0L) {
+    return 1L;
+  }
+  long state = parseStateOf(out);
+  memory::storeOctet(value, (memory::load64(state + 384L) + index * 8L) + (0L) * 8L);
+  memory::storeOctet(literal, (memory::load64(state + 448L) + index * 8L) + (0L) * 8L);
+  return 0L;
+}
+
+
+deRfun cmdOf(long out, long index): long {
+  if (index < 0L || parseHeaderOk(out) == 0L) {
+    return 0L;
+  }
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 0L;
+  }
+  long node = memory::load64(state + 192L);
+  long at = 0L;
+  while (node != 0L && at < index) {
+    node = memory::load64(node);
+    at = at + 1L;
+  }
+  return node;
+}
+
+
+/* 给展开层按命令地址找回全局命令下标。 */
+deRfun cmdIndexOf(long out, long cmd): long {
+  if (cmd == 0L || parseHeaderOk(out) == 0L) {
+    return -1L;
+  }
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return -1L;
+  }
+  long node = memory::load64(state + 192L);
+  long index = 0L;
+  while (node != 0L) {
+    if (node == cmd) {
+      return index;
+    }
+    node = memory::load64(node);
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+
+deRfun listCount(long out): long {
+  if (parseHeaderOk(out) == 0L) {
+    return 0L;
+  }
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 0L;
+  }
+  return (memory::load64(state + 128L));
+}
+
+
+deRfun listSlot(long out, long index): long {
+  if (index < 0L || parseHeaderOk(out) == 0L) {
+    return 0L;
+  }
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 0L;
+  }
+  long node = memory::load64(state);
+  long at = 0L;
+  while (node != 0L && at < index) {
+    node = memory::load64(node);
+    at = at + 1L;
+  }
+  return node;
+}
+
+
+deRfun listJoiner(long out, long index): long {
+  long node = listSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return (memory::load64(node + 64L));
+}
+
+
+deRfun listCmdCount(long out, long index): long {
+  long node = listSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return (memory::load64(node + 192L));
+}
+
+
+deRfun listCmd(long out, long index): long {
+  long node = listSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return (memory::load64(node + 128L));
+}
+
+
+/* 1 表示这一列表末尾有单独的 &。 */
+deRfun listBack(long out, long index): long {
+  long node = listSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return (memory::load64(node + 256L));
+}
+
+
+deRfun cmdArgc(long cmd): long {
+  if (cmd == 0L) {
+    return 0L;
+  }
+  return (memory::load64(cmd + 64L));
+}
+
+
+deRfun cmdRedir(long cmd): long {
+  if (cmd == 0L) {
+    return 0L;
+  }
+  return (memory::load64(cmd + 256L));
+}
+
+
+deRfun cmdRedirLen(long cmd): long {
+  if (cmd == 0L) {
+    return 0L;
+  }
+  return (memory::load64(cmd + 320L));
+}
+
+
+deRfun cmdRedirAt(long cmd): long {
+  if (cmd == 0L) {
+    return 0L;
+  }
+  return (memory::load64(cmd + 384L));
+}
+
+
+deRfun argNode(long cmd, long index): long {
+  if (cmd == 0L || index < 0L) {
+    return 0L;
+  }
+  long argc = memory::load64(cmd + 64L);
+  if (index >= argc) {
+    return 0L;
+  }
+  long table = memory::load64(cmd + 192L);
+  if (table == 0L) {
+    return 0L;
+  }
+  return (memory::load64(table + index * 64L));
+}
+
+
+deRfun cmdArgLen(long cmd, long index): long {
+  long node = argNode(cmd, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return (memory::load64(node));
+}
+
+
+deRfun cmdArgAt(long cmd, long index): long {
+  long node = argNode(cmd, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return node + 128L;
+}
+
+
 deRfun argFlagAt(long out, long cmdIndex, long argIndex): long {
-  if (argIndex < argInline()) {
-    return out + 131072L + (cmdIndex * 8L + argIndex) * 512L;
+  long cmd = cmdOf(out, cmdIndex);
+  long node = argNode(cmd, argIndex);
+  if (node == 0L) {
+    long state = parseStateOf(out);
+    if (state == 0L) {
+      return 0L;
+    }
+    return (memory::load64(state + 448L));
   }
-  long head = obr::oct::le64(cmdOf(out, cmdIndex) + 5824L);
-  if (head == 0L) {
-    return out + 196608L;
-  }
-  return head + (argIndex - argInline()) * extraStride() + 704L;
+  long len = memory::load64(node);
+  return node + 128L + len * 8L;
 }
 
 
 /* 1 是引号或反斜杠里的字节。越界当成字面，避免展开去读到别的参数。 */
 deRfun argLiteral(long out, long cmdIndex, long argIndex, long byteIndex): long {
-  if (cmdIndex < 0L || argIndex < 0L || byteIndex < 0L || byteIndex >= 64L) {
+  if (cmdIndex < 0L || argIndex < 0L || byteIndex < 0L) {
     return 1L;
   }
-  return lexU8(argFlagAt(out, cmdIndex, argIndex) + byteIndex * 8L);
-}
-
-
-deRfun markByte(long out, long index, long literal): void {
-  if (index >= 0L && index < 160L) {
-    obr::oct::put(out + 196608L + index * 8L, 0L, literal);
+  long cmd = cmdOf(out, cmdIndex);
+  long node = argNode(cmd, argIndex);
+  if (node == 0L) {
+    return 1L;
   }
+  long len = memory::load64(node);
+  if (byteIndex >= len) {
+    return 1L;
+  }
+  long flags = node + 128L + len * 8L;
+  return lexU8(flags + byteIndex * 8L);
 }
 
 
-/* 词的字节进暂存，同时记下这一位是不是字面。literal 为 1 时通配符不当模式。 */
-deRfun keepByte(long out, long index, long value, long literal): void {
-  putByte(lexScratchAt(out), index, value);
-  markByte(out, index, literal);
-}
-
-
-deRfun cmdStride(): long {
-  return 6144L;
-}
-
-
-/* 一条命令的前 8 个参数留在命令记录里。第 9 个起放在 out+200704。
-   一格 1216 位：命令号、参数号、长度、64 个八位组、64 个标记。一行最多再放 24 个。 */
-deRfun argInline(): long {
-  return 8L;
-}
-
-
-deRfun argLimit(): long {
-  return 32L;
-}
-
-
-deRfun extraMax(): long {
-  return 24L;
-}
-
-
-deRfun extraStride(): long {
-  return 1216L;
-}
-
-
-deRfun extraCount(long out): long {
-  return obr::oct::le64(out + 200640L);
-}
-
-
-deRfun extraSet(long out, long count): void {
-  obr::oct::le64(out + 200640L, count);
-}
-
-
-deRfun extraSlot(long out, long ordinal): long {
-  return out + 200704L + ordinal * extraStride();
-}
-
-
-deRfun listCount(long out): long {
-  return obr::oct::le64(out);
-}
-
-
-deRfun listJoiner(long out, long index): long {
-  return obr::oct::le64(out + (1L + index * 3L) * 64L);
-}
-
-
-deRfun listCmdCount(long out, long index): long {
-  return obr::oct::le64(out + (2L + index * 3L) * 64L);
-}
-
-
-deRfun listCmd(long out, long index): long {
-  return obr::oct::le64(out + (3L + index * 3L) * 64L);
-}
-
-
-/* 1 表示这一列表末尾有单独的 &。字 16 起，一条列表一个字，落在命令区前面的空档。 */
-deRfun listBack(long out, long index): long {
-  if (index < 0L || index >= 4L) {
+/* 追加命令和列表记录。返回 0 表示分配失败。 */
+deRfun listAppend(long out, long joiner, long first): long {
+  long state = parseStateOf(out);
+  if (state == 0L) {
     return 0L;
   }
-  return obr::oct::le64(out + (16L + index) * 64L);
-}
-
-
-deRfun markBack(long out, long index): void {
-  if (index >= 0L && index < 4L) {
-    obr::oct::le64(out + (16L + index) * 64L, 1L);
+  long node = parseAlloc(320L);
+  if (node == 0L) {
+    return 0L;
   }
-}
-
-
-/* 后台 & 在内部先记成 4，下一条列表按分号接上，不走并且。 */
-deRfun storeJoiner(long out, long lists, long joiner): void {
   long kept = joiner;
   if (kept == 4L) {
     kept = 3L;
   }
-  obr::oct::le64(out + (1L + lists * 3L) * 64L, kept);
-}
-
-
-deRfun cmdOf(long out, long index): long {
-  return out + 4096L + index * cmdStride();
-}
-
-
-deRfun cmdArgc(long cmd): long {
-  return obr::oct::le64(cmd);
-}
-
-
-deRfun cmdRedir(long cmd): long {
-  return obr::oct::le64(cmd + 64L);
-}
-
-
-deRfun cmdRedirLen(long cmd): long {
-  return obr::oct::le64(cmd + 128L);
-}
-
-
-deRfun cmdRedirAt(long cmd): long {
-  return cmd + 704L;
-}
-
-
-deRfun cmdArgLen(long cmd, long index): long {
-  if (index < argInline()) {
-    return obr::oct::le64(cmd + 192L + index * 64L);
+  memory::store64(0L, node);
+  memory::store64(kept, node + 64L);
+  memory::store64(first, node + 128L);
+  memory::store64(0L, node + 192L);
+  memory::store64(0L, node + 256L);
+  long tail = memory::load64(state + 64L);
+  if (tail == 0L) {
+    memory::store64(node, state);
+  } else {
+    memory::store64(node, tail);
   }
-  long head = obr::oct::le64(cmd + 5824L);
-  if (head == 0L) {
+  memory::store64(node, state + 64L);
+  memory::store64((memory::load64(state + 128L)) + 1L, state + 128L);
+  return node;
+}
+
+
+deRfun cmdAppend(long out): long {
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return -1L;
+  }
+  long index = memory::load64(state + 320L);
+  long node = parseAlloc(512L);
+  if (node == 0L) {
+    return -1L;
+  }
+  memory::store64(0L, node);
+  memory::store64(0L, node + 64L);
+  memory::store64(0L, node + 128L);
+  memory::store64(0L, node + 192L);
+  memory::store64(0L, node + 256L);
+  memory::store64(0L, node + 320L);
+  memory::store64(0L, node + 384L);
+  memory::store64(0L, node + 448L);
+  long tail = memory::load64(state + 256L);
+  if (tail == 0L) {
+    memory::store64(node, state + 192L);
+  } else {
+    memory::store64(node, tail);
+  }
+  memory::store64(node, state + 256L);
+  memory::store64(index + 1L, state + 320L);
+  return index;
+}
+
+
+deRfun openFirst(long out, long joiner, long* cur, long* curList): long {
+  long index = cmdAppend(out);
+  if (index < 0L) {
+    return 2L;
+  }
+  long list = listAppend(out, joiner, index);
+  if (list == 0L) {
+    return 2L;
+  }
+  memory::store64(1L, list + 192L);
+  *cur = index;
+  *curList = list;
+  return 0L;
+}
+
+
+deRfun openPipe(long out, long* cur, long* curList): long {
+  long index = cmdAppend(out);
+  if (index < 0L) {
+    return 2L;
+  }
+  long list = *curList;
+  if (list == 0L) {
+    return 2L;
+  }
+  memory::store64((memory::load64(list + 192L)) + 1L, list + 192L);
+  *cur = index;
+  return 0L;
+}
+
+
+/* 参数指针表按倍增扩容。命令有 448 位头：next、argc、cap、表指针、重定向类型/长度/正文。 */
+deRfun cmdArgEnsure(long cmd): long {
+  long argc = memory::load64(cmd + 64L);
+  long cap = memory::load64(cmd + 128L);
+  if (argc < cap) {
     return 0L;
   }
-  return obr::oct::le64(head + (index - argInline()) * extraStride() + 128L);
-}
-
-
-deRfun cmdArgAt(long cmd, long index): long {
-  if (index < argInline()) {
-    return cmd + 1728L + index * 512L;
-  }
-  long head = obr::oct::le64(cmd + 5824L);
-  if (head == 0L) {
-    return cmd;
-  }
-  return head + (index - argInline()) * extraStride() + 192L;
-}
-
-
-deRfun lexScratchAt(long out): long {
-  return out + 110592L;
-}
-
-
-/* 16 条命令占到 out+102400。暂存从 out+110592 起。中间 8192 位只放结束词。
-   个数在起点。随后最多四格，步长 1280：命令号、是否剥制表符、结束词长度、正文长度、128 个八位组。
-   正文本身不在这里，壳另外放进堆。壳和自检按这些偏移直接读，不经过头文件。 */
-deRfun lexHdBase(long out): long {
-  return out + 102400L;
-}
-
-
-deRfun hdStride(): long {
-  return 1280L;
-}
-
-
-deRfun lexHdCount(long out): long {
-  return obr::oct::le64(lexHdBase(out));
-}
-
-
-deRfun lexHdSlot(long out, long index): long {
-  return lexHdBase(out) + 64L + index * hdStride();
-}
-
-
-deRfun lexHdCmd(long out, long index): long {
-  return obr::oct::le64(lexHdSlot(out, index));
-}
-
-
-deRfun lexHdStrip(long out, long index): long {
-  return obr::oct::le64(lexHdSlot(out, index) + 64L);
-}
-
-
-deRfun lexHdDelimLen(long out, long index): long {
-  return obr::oct::le64(lexHdSlot(out, index) + 128L);
-}
-
-
-deRfun lexHdBodyLen(long out, long index): long {
-  return obr::oct::le64(lexHdSlot(out, index) + 192L);
-}
-
-
-deRfun lexHdSetBody(long out, long index, long length): void {
-  obr::oct::le64(lexHdSlot(out, index) + 192L, length);
-}
-
-
-deRfun lexHdDelimAt(long out, long index): long {
-  return lexHdSlot(out, index) + 256L;
-}
-
-
-deRfun hdFor(long out, long cmd, long total): long {
-  long count = 0L;
-  long index = 0L;
-  while (index < total) {
-    if (lexHdCmd(out, index) == cmd) {
-      count = count + 1L;
+  long next = cap;
+  if (next < 8L) {
+    next = 8L;
+  } else {
+    long doubled = next + next;
+    if (doubled <= next) {
+      return 1L;
     }
-    index = index + 1L;
+    next = doubled;
   }
-  return count;
+  long table = parseAlloc(next * 64L);
+  if (table == 0L) {
+    return 1L;
+  }
+  long old = memory::load64(cmd + 192L);
+  if (old != 0L && argc > 0L) {
+    memory::move(table, old, argc * 8L);
+  }
+  if (old != 0L && cap > 0L) {
+    parseFree(old, cap * 64L);
+  }
+  memory::store64(next, cmd + 128L);
+  memory::store64(table, cmd + 192L);
+  return 0L;
+}
+
+
+/* 把当前词的正文和标记抄进独立参数块。参数块：+0 长度、+128 正文字节、随后标记字节。 */
+deRfun addArg(long out, long cmdIndex, long len): long {
+  long cmd = cmdOf(out, cmdIndex);
+  if (cmd == 0L) {
+    return 1L;
+  }
+  if (cmdArgEnsure(cmd) != 0L) {
+    return 1L;
+  }
+  long node = parseAlloc(128L + len * 16L);
+  if (node == 0L) {
+    return 1L;
+  }
+  memory::store64(len, node);
+  long state = parseStateOf(out);
+  if (len > 0L) {
+    memory::move(node + 128L, memory::load64(state + 384L), len);
+    memory::move(node + 128L + len * 8L, memory::load64(state + 448L), len);
+  }
+  long argc = memory::load64(cmd + 64L);
+  long table = memory::load64(cmd + 192L);
+  memory::store64(node, table + argc * 64L);
+  memory::store64(argc + 1L, cmd + 64L);
+  return 0L;
+}
+
+
+/* 结束词描述符动态放在堆里，状态块只留计数、头指针和尾指针。
+   节点 512 位：下一节点、命令号、是否剥制表符、结束词长度、正文地址、正文长度、
+   正文容量、已挂读端；结束词字节紧随其后。正文由壳在堆里按需增长。 */
+deRfun hdReadyMark(): long {
+  return 0x5a4cL;
+}
+
+
+deRfun hdCount(long out): long {
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 0L;
+  }
+  return (memory::load64(state + 576L));
+}
+
+
+deRfun hdSlot(long out, long index): long {
+  if (index < 0L) {
+    return 0L;
+  }
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 0L;
+  }
+  long node = memory::load64(state + 640L);
+  long at = 0L;
+  while (node != 0L && at < index) {
+    node = memory::load64(node);
+    at = at + 1L;
+  }
+  return node;
+}
+
+
+deRfun hdCmd(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return memory::load64(node + 64L);
+}
+
+
+deRfun hdStrip(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return memory::load64(node + 128L);
+}
+
+
+deRfun hdDelimLen(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return memory::load64(node + 192L);
+}
+
+
+deRfun hdBodyAddr(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return memory::load64(node + 256L);
+}
+
+
+deRfun hdBodyLen(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return memory::load64(node + 320L);
+}
+
+
+deRfun hdBodyCap(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return memory::load64(node + 384L);
+}
+
+
+deRfun hdFd(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return -1L;
+  }
+  return memory::load64(node + 448L);
+}
+
+
+deRfun hdSetBodyAddr(long out, long index, long value): void {
+  long node = hdSlot(out, index);
+  if (node != 0L) {
+    memory::store64(value, node + 256L);
+  }
+}
+
+
+deRfun hdSetBodyLen(long out, long index, long value): void {
+  long node = hdSlot(out, index);
+  if (node != 0L) {
+    memory::store64(value, node + 320L);
+  }
+}
+
+
+deRfun hdSetBodyCap(long out, long index, long value): void {
+  long node = hdSlot(out, index);
+  if (node != 0L) {
+    memory::store64(value, node + 384L);
+  }
+}
+
+
+deRfun hdSetFd(long out, long index, long value): void {
+  long node = hdSlot(out, index);
+  if (node != 0L) {
+    memory::store64(value, node + 448L);
+  }
+}
+
+
+deRfun hdDelimAt(long out, long index): long {
+  long node = hdSlot(out, index);
+  if (node == 0L) {
+    return 0L;
+  }
+  return node + 512L;
 }
 
 
 /* 文件重定向仍是 < 时，here-document 不再占标准输入。否则这一命令最后一份才生效。 */
-deRfun lexHdLast(long out, long cmd): long {
+deRfun hdLast(long out, long cmd): long {
   if (cmd < 0L) {
     return -1L;
   }
   if (cmdRedir(cmdOf(out, cmd)) == 3L) {
     return -1L;
   }
-  long total = lexHdCount(out);
+  long total = hdCount(out);
   long found = -1L;
   long index = 0L;
   while (index < total) {
-    if (lexHdCmd(out, index) == cmd) {
+    if (hdCmd(out, index) == cmd) {
       found = index;
     }
     index = index + 1L;
@@ -300,21 +724,66 @@ deRfun lexHdLast(long out, long cmd): long {
 
 
 deRfun parseClear(long out): void {
-  obr::oct::le64(out, 0L);
-  obr::oct::le64(lexHdBase(out), 0L);
-  extraSet(out, 0L);
-  long back = 0L;
-  while (back < 4L) {
-    obr::oct::le64(out + (16L + back) * 64L, 0L);
-    back = back + 1L;
+  if (parseHeaderOk(out) == 0L) {
+    memory::store64(parseMagic(), out);
+    memory::store64(0L, out + 64L);
+    memory::store64(parseMagic2(), out + 128L);
+    return;
   }
-  long index = 0L;
-  while (index < 16L) {
-    obr::oct::le64(cmdOf(out, index), 0L);
-    obr::oct::le64(cmdOf(out, index) + 64L, 0L);
-    obr::oct::le64(cmdOf(out, index) + 128L, 0L);
-    index = index + 1L;
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return;
   }
+  long list = memory::load64(state);
+  while (list != 0L) {
+    long listNext = memory::load64(list);
+    parseFree(list, 320L);
+    list = listNext;
+  }
+  long cmd = memory::load64(state + 192L);
+  while (cmd != 0L) {
+    long cmdNext = memory::load64(cmd);
+    long argc = memory::load64(cmd + 64L);
+    long table = memory::load64(cmd + 192L);
+    long index = 0L;
+    while (index < argc && table != 0L) {
+      long node = memory::load64(table + index * 64L);
+      if (node != 0L) {
+        parseFree(node, 128L + memory::load64(node) * 16L);
+      }
+      index = index + 1L;
+    }
+    if (table != 0L) {
+      parseFree(table, memory::load64(cmd + 128L) * 64L);
+    }
+    long redir = memory::load64(cmd + 384L);
+    if (redir != 0L) {
+      parseFree(redir, memory::load64(cmd + 320L) * 8L);
+    }
+    parseFree(cmd, 512L);
+    cmd = cmdNext;
+  }
+  long node = memory::load64(state + 640L);
+  while (node != 0L) {
+    long nodeNext = memory::load64(node);
+    long delimLen = memory::load64(node + 192L);
+    long body = memory::load64(node + 256L);
+    long bodyCap = memory::load64(node + 384L);
+    if (body != 0L) {
+      parseFree(body, bodyCap * 8L);
+    }
+    parseFree(node, 512L + delimLen * 8L);
+    node = nodeNext;
+  }
+  memory::store64(0L, state);
+  memory::store64(0L, state + 64L);
+  memory::store64(0L, state + 128L);
+  memory::store64(0L, state + 192L);
+  memory::store64(0L, state + 256L);
+  memory::store64(0L, state + 320L);
+  memory::store64(0L, state + 576L);
+  memory::store64(0L, state + 640L);
+  memory::store64(0L, state + 704L);
 }
 
 
@@ -341,97 +810,103 @@ deRfun putDigits(long addr, long value): long {
 }
 
 
-/* 把暂存里的词放进当前命令。整词且没有单引号字节时，$? 换成状态的十进制。返回 0，放不下返回 1。 */
+/* 把暂存里的词放进当前命令。整词且没有单引号字节时，$? 换成状态的十进制。返回 0，放不下或分配失败返回 2/1。 */
 deRfun takeWord(long out, long cmdIndex, long wordLen, long status, long redir, long plain): long {
-  if (cmdIndex < 0L || cmdIndex >= 16L) {
+  if (cmdIndex < 0L) {
     return 1L;
   }
   long cmd = cmdOf(out, cmdIndex);
-  long from = lexScratchAt(out);
+  if (cmd == 0L) {
+    return 1L;
+  }
+  long state = parseStateOf(out);
+  if (state == 0L) {
+    return 1L;
+  }
+  long from = memory::load64(state + 384L);
   if (redir != 0L) {
-    if (wordLen < 1L || wordLen > 128L) {
+    if (wordLen < 1L) {
       return 1L;
     }
-    obr::oct::le64(cmd + 64L, redir);
-    obr::oct::le64(cmd + 128L, wordLen);
-    copyBytes(from, cmdRedirAt(cmd), wordLen);
+    long block = parseAlloc(wordLen * 8L);
+    if (block == 0L) {
+      return 2L;
+    }
+    memory::move(block, from, wordLen);
+    memory::store64(redir, cmd + 256L);
+    memory::store64(wordLen, cmd + 320L);
+    memory::store64(block, cmd + 384L);
     return 0L;
   }
   if (plain == 1L && wordLen == 2L && lexU8(from) == 36L && lexU8(from + 8L) == 63L) {
+    if (ensureWord(out, 3L) != 0L) {
+      return 2L;
+    }
+    state = parseStateOf(out);
+    from = memory::load64(state + 384L);
+    long flags = memory::load64(state + 448L);
     wordLen = putDigits(from, status);
-    /* 换成的是十进制数字，不再带原来的 $ 和 ?。每一位都按字面记。 */
     long step = 0L;
     while (step < wordLen) {
-      markByte(out, step, 1L);
+      memory::storeOctet(1L, (flags + step * 8L) + (0L) * 8L);
       step = step + 1L;
     }
   }
-  long argc = obr::oct::le64(cmd);
-  if (argc >= argLimit() || wordLen > 64L) {
-    return 1L;
+  if (addArg(out, cmdIndex, wordLen) != 0L) {
+    return 2L;
   }
-  if (argc >= argInline()) {
-    long used = extraCount(out);
-    if (used >= extraMax()) {
-      return 1L;
-    }
-    long slot = extraSlot(out, used);
-    obr::oct::le64(slot, cmdIndex);
-    obr::oct::le64(slot + 64L, argc);
-    obr::oct::le64(slot + 128L, wordLen);
-    copyBytes(from, slot + 192L, wordLen);
-    long step = 0L;
-    while (step < wordLen) {
-      obr::oct::put(slot + 704L + step * 8L, 0L, lexU8(out + 196608L + step * 8L));
-      step = step + 1L;
-    }
-    if (argc == argInline()) {
-      obr::oct::le64(cmd + 5824L, slot);
-    }
-    extraSet(out, used + 1L);
-    obr::oct::le64(cmd, argc + 1L);
-    return 0L;
-  }
-  obr::oct::le64(cmd + 192L + argc * 64L, wordLen);
-  copyBytes(from, cmdArgAt(cmd, argc), wordLen);
-  long step = 0L;
-  while (step < wordLen) {
-    obr::oct::put(argFlagAt(out, cmdIndex, argc) + step * 8L, 0L, lexU8(out + 196608L + step * 8L));
-    step = step + 1L;
-  }
-  obr::oct::le64(cmd, argc + 1L);
   return 0L;
 }
 
 
-/* 结束词按剥引号后的字节原样收下，不把 $? 换成状态。空结束词合法。后写的 << 盖过先前的 <。 */
+/* 结束词按剥引号后的字节原样收下，不把 $? 换成状态。空结束词合法。后写的 << 盖过先前的 <。
+   每份描述符单独从堆分配；数量、每命令份数和结束词长度只受实际内存约束，分配失败返回 2。 */
 deRfun takeHere(long out, long cmdIndex, long wordLen, long strip): long {
-  if (cmdIndex < 0L || cmdIndex >= 16L || wordLen < 0L || wordLen > 128L) {
+  if (cmdIndex < 0L || wordLen < 0L) {
     return 1L;
   }
-  long total = lexHdCount(out);
-  if (total < 0L || total >= 4L || hdFor(out, cmdIndex, total) >= 2L) {
+  long state = parseStateOf(out);
+  if (state == 0L) {
     return 1L;
   }
-  long slot = lexHdSlot(out, total);
-  obr::oct::le64(slot, cmdIndex);
-  obr::oct::le64(slot + 64L, strip);
-  obr::oct::le64(slot + 128L, wordLen);
-  obr::oct::le64(slot + 192L, 0L);
+  long node = parseAlloc(512L + wordLen * 8L);
+  if (node == 0L) {
+    return 2L;
+  }
+  memory::store64(0L, node);
+  memory::store64(cmdIndex, node + 64L);
+  memory::store64(strip, node + 128L);
+  memory::store64(wordLen, node + 192L);
+  memory::store64(0L, node + 256L);
+  memory::store64(0L, node + 320L);
+  memory::store64(0L, node + 384L);
+  memory::store64(-1L, node + 448L);
   if (wordLen > 0L) {
-    copyBytes(lexScratchAt(out), slot + 256L, wordLen);
+    memory::move(node + 512L, memory::load64(state + 384L), wordLen);
   }
-  obr::oct::le64(lexHdBase(out), total + 1L);
+  long tail = memory::load64(state + 704L);
+  if (tail == 0L) {
+    memory::store64(node, state + 640L);
+  } else {
+    memory::store64(node, tail);
+  }
+  memory::store64(node, state + 704L);
+  memory::store64((memory::load64(state + 576L)) + 1L, state + 576L);
   long cmd = cmdOf(out, cmdIndex);
-  if (cmdRedir(cmd) == 3L) {
-    obr::oct::le64(cmd + 64L, 0L);
-    obr::oct::le64(cmd + 128L, 0L);
+  if (cmd != 0L && cmdRedir(cmd) == 3L) {
+    long block = memory::load64(cmd + 384L);
+    if (block != 0L) {
+      parseFree(block, memory::load64(cmd + 320L) * 8L);
+    }
+    memory::store64(0L, cmd + 256L);
+    memory::store64(0L, cmd + 320L);
+    memory::store64(0L, cmd + 384L);
   }
   return 0L;
 }
 
 
-/* hdWait 为 1 是 <<，为 2 是 <<-。其它词仍走原来的参数或文件重定向。 */
+/* hdWait 为 1 是 <<，为 2 是 <<-。其它词仍走参数或文件重定向。 */
 deRfun putWord(long out, long cur, long wordLen, long status, long redir, long plain, long hdWait): long {
   if (hdWait != 0L) {
     long strip = 0L;
@@ -444,16 +919,19 @@ deRfun putWord(long out, long cur, long wordLen, long status, long redir, long p
 }
 
 
-/* 0 成功，1 语法错误。out 至少要有 262144 位。
+/* 0 成功，1 语法错误，2 内存不足。out 只需保存解析根；列表/命令/参数/here-document 都在堆里按需增长。
    列表之间是 &&、||、; 或单独的 &。列表里面是管道。文件重定向是 >、>>、<。
    单独的 & 结束当前列表并打上后台标记，下一条按顺序接着跑。&& 仍是并且。
-   << 和 <<- 的下一个词是结束词，不进参数。一条简单命令最多两个，一行最多四个。 */
+   << 和 <<- 的下一个词是结束词，不进参数；份数不设固定上限。 */
 deRfun parseLine(long src, long count, long out, long status): long {
   parseClear(out);
+  long state = parseEnsureState(out);
+  if (state == 0L) {
+    return 2L;
+  }
   long index = 0L;
-  long lists = 0L;
-  long cmds = 0L;
   long cur = -1L;
+  long curList = 0L;
   long joiner = 0L;
   long wordLen = 0L;
   long held = 0L;
@@ -469,8 +947,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
         if (cur < 0L) {
           return 1L;
         }
-        if (putWord(out, cur, wordLen, status, redir, plain, hdWait) != 0L) {
-          return 1L;
+        long put = putWord(out, cur, wordLen, status, redir, plain, hdWait);
+        if (put != 0L) {
+          return put;
         }
         wordLen = 0L;
         held = 0L;
@@ -489,15 +968,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
       quoting = 1L;
       index = index + 1L;
       if (cur < 0L) {
-        if (lists >= 4L || cmds >= 16L) {
-          return 1L;
+        if (openFirst(out, joiner, &cur, &curList) != 0L) {
+          return 2L;
         }
-        storeJoiner(out, lists, joiner);
-        obr::oct::le64(out + (2L + lists * 3L) * 64L, 1L);
-        obr::oct::le64(out + (3L + lists * 3L) * 64L, cmds);
-        cur = cmds;
-        cmds = cmds + 1L;
-        lists = lists + 1L;
         joiner = 0L;
       }
       continue;
@@ -507,14 +980,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
         quoting = 0L;
         held = 1L;
       } else {
-        long limit = 64L;
-        if (redir != 0L || hdWait != 0L) {
-          limit = 128L;
+        if (keepByte(out, wordLen, value, 1L) != 0L) {
+          return 2L;
         }
-        if (wordLen >= limit) {
-          return 1L;
-        }
-        keepByte(out, wordLen, value, 1L);
         wordLen = wordLen + 1L;
         plain = 0L;
       }
@@ -525,15 +993,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
       quoting = 2L;
       index = index + 1L;
       if (cur < 0L) {
-        if (lists >= 4L || cmds >= 16L) {
-          return 1L;
+        if (openFirst(out, joiner, &cur, &curList) != 0L) {
+          return 2L;
         }
-        storeJoiner(out, lists, joiner);
-        obr::oct::le64(out + (2L + lists * 3L) * 64L, 1L);
-        obr::oct::le64(out + (3L + lists * 3L) * 64L, cmds);
-        cur = cmds;
-        cmds = cmds + 1L;
-        lists = lists + 1L;
         joiner = 0L;
       }
       continue;
@@ -554,14 +1016,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
         index = index + 1L;
         continue;
       }
-      long limit = 64L;
-      if (redir != 0L || hdWait != 0L) {
-        limit = 128L;
+      if (keepByte(out, wordLen, value, 1L) != 0L) {
+        return 2L;
       }
-      if (wordLen >= limit) {
-        return 1L;
-      }
-      keepByte(out, wordLen, value, 1L);
       wordLen = wordLen + 1L;
       index = index + 1L;
       continue;
@@ -570,21 +1027,14 @@ deRfun parseLine(long src, long count, long out, long status): long {
       index = index + 1L;
       value = lexU8(src + index * 8L);
       if (cur < 0L) {
-        if (lists >= 4L || cmds >= 16L) {
-          return 1L;
+        if (openFirst(out, joiner, &cur, &curList) != 0L) {
+          return 2L;
         }
-        storeJoiner(out, lists, joiner);
-        obr::oct::le64(out + (2L + lists * 3L) * 64L, 1L);
-        obr::oct::le64(out + (3L + lists * 3L) * 64L, cmds);
-        cur = cmds;
-        cmds = cmds + 1L;
-        lists = lists + 1L;
         joiner = 0L;
       }
-      if (hdWait != 0L && wordLen >= 128L) {
-        return 1L;
+      if (keepByte(out, wordLen, value, 1L) != 0L) {
+        return 2L;
       }
-      keepByte(out, wordLen, value, 1L);
       wordLen = wordLen + 1L;
       index = index + 1L;
       continue;
@@ -634,8 +1084,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
         if (cur < 0L) {
           return 1L;
         }
-        if (putWord(out, cur, wordLen, status, redir, plain, hdWait) != 0L) {
-          return 1L;
+        long put = putWord(out, cur, wordLen, status, redir, plain, hdWait);
+        if (put != 0L) {
+          return put;
         }
         wordLen = 0L;
         held = 0L;
@@ -649,20 +1100,10 @@ deRfun parseLine(long src, long count, long out, long status): long {
       }
       if (op == 7L) {
         if (cur < 0L) {
-          if (lists >= 4L || cmds >= 16L) {
-            return 1L;
+          if (openFirst(out, joiner, &cur, &curList) != 0L) {
+            return 2L;
           }
-          storeJoiner(out, lists, joiner);
-          obr::oct::le64(out + (2L + lists * 3L) * 64L, 1L);
-          obr::oct::le64(out + (3L + lists * 3L) * 64L, cmds);
-          cur = cmds;
-          cmds = cmds + 1L;
-          lists = lists + 1L;
           joiner = 0L;
-        }
-        long total = lexHdCount(out);
-        if (total >= 4L || hdFor(out, cur, total) >= 2L) {
-          return 1L;
         }
         hdWait = 1L;
         if (opStrip == 1L) {
@@ -670,15 +1111,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
         }
       } else if (op == 6L) {
         if (cur < 0L) {
-          if (lists >= 4L || cmds >= 16L) {
-            return 1L;
+          if (openFirst(out, joiner, &cur, &curList) != 0L) {
+            return 2L;
           }
-          storeJoiner(out, lists, joiner);
-          obr::oct::le64(out + (2L + lists * 3L) * 64L, 1L);
-          obr::oct::le64(out + (3L + lists * 3L) * 64L, cmds);
-          cur = cmds;
-          cmds = cmds + 1L;
-          lists = lists + 1L;
           joiner = 0L;
         }
         if (redir != 0L || cmdRedir(cmdOf(out, cur)) != 0L) {
@@ -689,19 +1124,19 @@ deRfun parseLine(long src, long count, long out, long status): long {
         if (cur < 0L || redir != 0L) {
           return 1L;
         }
-        if (lists < 1L || cmds >= 16L) {
+        if (listCount(out) < 1L) {
           return 1L;
         }
-        long slot = lists - 1L;
-        obr::oct::le64(out + (2L + slot * 3L) * 64L, obr::oct::le64(out + (2L + slot * 3L) * 64L) + 1L);
-        cur = cmds;
-        cmds = cmds + 1L;
+        long piped = openPipe(out, &cur, &curList);
+        if (piped != 0L) {
+          return piped;
+        }
         any = 0L;
       } else if (op == 8L) {
         if (cur < 0L || redir != 0L) {
           return 1L;
         }
-        markBack(out, lists - 1L);
+        memory::store64(1L, curList + 256L);
         cur = -1L;
         any = 0L;
         joiner = 4L;
@@ -723,25 +1158,14 @@ deRfun parseLine(long src, long count, long out, long status): long {
       continue;
     }
     if (cur < 0L) {
-      if (lists >= 4L || cmds >= 16L) {
-        return 1L;
+      if (openFirst(out, joiner, &cur, &curList) != 0L) {
+        return 2L;
       }
-      storeJoiner(out, lists, joiner);
-      obr::oct::le64(out + (2L + lists * 3L) * 64L, 1L);
-      obr::oct::le64(out + (3L + lists * 3L) * 64L, cmds);
-      cur = cmds;
-      cmds = cmds + 1L;
-      lists = lists + 1L;
       joiner = 0L;
     }
-    long limit = 160L;
-    if (hdWait != 0L) {
-      limit = 128L;
+    if (keepByte(out, wordLen, value, 0L) != 0L) {
+      return 2L;
     }
-    if (wordLen >= limit) {
-      return 1L;
-    }
-    keepByte(out, wordLen, value, 0L);
     wordLen = wordLen + 1L;
     held = 1L;
     index = index + 1L;
@@ -753,8 +1177,9 @@ deRfun parseLine(long src, long count, long out, long status): long {
     if (cur < 0L) {
       return 1L;
     }
-    if (putWord(out, cur, wordLen, status, redir, plain, hdWait) != 0L) {
-      return 1L;
+    long put = putWord(out, cur, wordLen, status, redir, plain, hdWait);
+    if (put != 0L) {
+      return put;
     }
     any = 1L;
     redir = 0L;
@@ -764,13 +1189,11 @@ deRfun parseLine(long src, long count, long out, long status): long {
   if (redir != 0L || hdWait != 0L) {
     return 1L;
   }
-  /* 行尾的单独 & 已经结束这条列表，不再要求后面还有命令。分号和并且不行。 */
   if (joiner != 0L && cur < 0L && joiner != 4L) {
     return 1L;
   }
-  if (any == 0L && lists > 0L && cur >= 0L && cmdArgc(cmdOf(out, cur)) == 0L && cmdRedir(cmdOf(out, cur)) == 0L) {
+  if (any == 0L && listCount(out) > 0L && cur >= 0L && cmdArgc(cmdOf(out, cur)) == 0L && cmdRedir(cmdOf(out, cur)) == 0L) {
     return 1L;
   }
-  obr::oct::le64(out, lists);
   return 0L;
 }

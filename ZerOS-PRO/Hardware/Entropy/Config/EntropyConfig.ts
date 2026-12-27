@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Entropy.EntropyConfig
- * @description ZRNG1 参考熵设备的合同常量
+ * @description ZRNG2 参考熵设备的合同常量
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -25,30 +25,30 @@ export namespace ZerOS {
       /* 1. 协议身份                                                         */
       /* ------------------------------------------------------------------ */
 
-      /** 设备类协议。必须与 ZRNG1 逐字一致。 */
-      export const ActiveProtocol = "ZRNG1";
+      /** 设备类协议。必须与 ZRNG2 逐字一致。 */
+      export const ActiveProtocol = "ZRNG2";
 
-      /** BAR0 第 0 页公共头协议。必须与 ZBAR1 逐字一致。 */
-      export const BarProtocol = "ZBAR1";
+      /** BAR0 第 0 页公共头协议。必须与 ZBAR2 逐字一致。 */
+      export const BarProtocol = "ZBAR2";
 
       /**
-       * ZRNG1 MAGIC 复位字。
+       * ZRNG2 MAGIC 复位字。
        * ADR-014 写的是 `0x5A524E47`，字符 Z,R,N,G 从高位排到低位。
        * 32 位读出的就是这个字。
        */
       export const ZrngMagic = 0x5a524e47;
 
-      /** ZRNG1 VERSION。major 在 [31:16]，minor 在 [15:0]。驱动要求 major = 1。 */
+      /** ZRNG2 VERSION。major 在 [31:16]，minor 在 [15:0]。驱动要求 major = 1。 */
       export const ZrngVersion = 0x00010000;
 
       /**
-       * ZBAR1 MAGIC。
-       * 合同写的是 ASCII “ZBAR”。MMIO 是小端，读出的 32 位字按 ZIRQ1 模型的同样拼法。
+       * ZBAR2 MAGIC。
+       * 合同写的是 ASCII “ZBAR”。MMIO 是小端，读出的 32 位字按 ZIRQ2 模型的同样拼法。
        */
       export const ZbarMagic = 0x5241425a;
 
       /**
-       * ZBAR1 ABI。major/minor 的拼法与 ZIRQ1 模型相同，这一版是 major 1、minor 0。
+       * ZBAR2 ABI。major/minor 的拼法与 ZIRQ2 模型相同，这一版是 major 1、minor 0。
        * 合同要求 major 相等，没有另外公布一个不同的数。
        */
       export const ZbarAbi = 0x00010000;
@@ -73,9 +73,9 @@ export namespace ZerOS {
        * 驱动使用的线性位地址是这个字节地址乘 8，写在 `Kernel/Drv/rng.mr` 的 `RngMmio::BarBase`。
        * 座位每次上电都重算一遍，对不上就停，避免驱动和窗口各写一个数。
        */
-      export const BarBaseBytes = 3762331648;
+      export const BarBaseBytes = 9663717376;
 
-      /** `REG_BLOCK` 相对 BAR0 的起点。ZRNG1 固定 `0x1000`。 */
+      /** `REG_BLOCK` 相对 BAR0 的起点。ZRNG2 固定 `0x1000`。 */
       export const RegBlockOffset = 0x1000;
 
       /** `REG_BLOCK` 长度。一页，4 KiB。 */
@@ -93,7 +93,7 @@ export namespace ZerOS {
        */
       export const WatermarkWords = 32;
 
-      /** 一个 MMIO 字的字节数。ZBAR1 只允许 32 位访问。 */
+      /** 一个 MMIO 字的字节数。ZBAR2 只允许 32 位访问。 */
       export const WordBytes = 4;
 
       /** 合法 MMIO 宽度。8/16/64 位都是总线 fault。 */
@@ -111,7 +111,7 @@ export namespace ZerOS {
       /** 这一页 BAR 的个数。TRNG 只有 BAR0。 */
       export const BarCount = 1;
 
-      /** 能力项字节数。ZBAR1：id u16、version u8、flags u8、offset u32、length u32。 */
+      /** 能力项字节数。ZBAR2：id u16、version u8、flags u8、offset u32、length u32。 */
       export const CapEntryBytes = 12;
 
       /** 能力项 version。这一版 REG_BLOCK 描述是 1。 */
@@ -156,14 +156,14 @@ export namespace ZerOS {
       /* ------------------------------------------------------------------ */
 
       /**
-       * ZBAR1 DEVICE_ID。
+       * ZBAR2 DEVICE_ID。
        * 合同只写 class/instance，没有分配数值。
        * 高 16 位 1 是这一份参考 TRNG 的类号，低 16 位 0 是 trng0。
        * 驱动发现设备仍以 MAGIC、VERSION、能力链为准。
        */
       export const DeviceIdWord = 0x00010000;
 
-      /** ZBAR1 DEVICE_REV。只作诊断，复位不改变。这一版参考模型是 1。 */
+      /** ZBAR2 DEVICE_REV。只作诊断，复位不改变。这一版参考模型是 1。 */
       export const DeviceRevWord = 0x00000001;
     }
   }

@@ -32,7 +32,7 @@ export namespace ZerOS {
               `单颗构造结束时期望 0x3，实际 ${String(unit.InitState)}`,
             );
           }
-          const beforeLength = unit.Cells.length;
+          const beforeLength = unit.SizeBytes;
           const beforeExceptions = unit.Exceptions.length;
           let threw = false;
           try {
@@ -42,7 +42,7 @@ export namespace ZerOS {
           }
           if (
             !threw ||
-            unit.Cells.length !== beforeLength ||
+            unit.SizeBytes !== beforeLength ||
             unit.Exceptions.length !== beforeExceptions + 1 ||
             !ExpectRoot.Hardware.Memory.lastIsAbort(
               unit.Exceptions,

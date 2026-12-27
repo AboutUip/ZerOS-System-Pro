@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 提供 ZMP1 §4.14 规范名 `MachineMemory`、`MemoryInit`、`MemoryController`。
+ * 提供 ZMP2 §4.14 规范名 `MachineMemory`、`MemoryInit`、`MemoryController`。
  * `MemoryController` 挂在本门面上。初始化完成前为 null。
  * 成功发布后是总控自身。内存不把总控写进 Kernel，也不自己 Bind 插头。
  *
@@ -44,7 +44,7 @@ export namespace ZerOS {
 
       /**
        * 把已经通过放行的总控挂到 `MachineMemory.MemoryController`。
-       * 只有 `MemoryInit.Initialize` 可以调用。这不是 ZMP1 方法名。
+       * 只有 `MemoryInit.Initialize` 可以调用。这不是 ZMP2 方法名。
        */
       export function publishMemoryController(
         controller: MemoryControllerRoot.Hardware.Memory.MemoryController,
@@ -57,7 +57,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * MachineMemory：ZMP1 引导门面。
+       * MachineMemory：ZMP2 引导门面。
        * `MemoryInit` 来自当前插在主板上的 Provider。没人 Bind 时不能取到入口。
        */
       export const MachineMemory: {

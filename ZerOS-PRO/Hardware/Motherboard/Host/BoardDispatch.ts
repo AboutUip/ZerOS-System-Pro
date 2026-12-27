@@ -28,11 +28,9 @@ import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as BoardRuntimeRoot } from "../Bootstrap/BoardRuntime";
 import { ZerOS as CpuSeatRoot } from "../Seat/CpuSeat";
 import { ZerOS as GpuSeatRoot } from "../Seat/GpuSeat";
-import { ZerOS as InboxRoot } from "./Inbox";
 import { ZerOS as MemoryLinkRoot } from "./MemoryLink";
 import { ZerOS as MailboxRoot } from "./Mailbox";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
-import { ZerOS as PointerConfigRoot } from "../../Pointer/Config/PointerConfig";
 import { ZerOS as QueryRoot } from "./HardwareQuery";
 import { ZerOS as BootTraceRoot } from "../../Debug/Host/BootTrace";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
@@ -40,6 +38,11 @@ import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
 import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 import { ZerOS as SmpLockRoot } from "../../Cpu/Native/SmpLockPage";
+import { ZerOS as InputRingRoot } from "../../Input/Host/InputRingPage";
+import { ZerOS as InputWireRoot } from "../../Input/Host/InputWirePublisher";
+import { ZerOS as MetricPageRoot } from "./MetricPage";
+import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generated";
+import { ZerOS as ByteAddressRoot } from "../../Memory/Structure/ByteAddress";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -47,6 +50,8 @@ export namespace ZerOS {
       const MailMessage = MailboxRoot.Hardware.Motherboard.MailMessage;
       const powerBoard = BoardRuntimeRoot.Hardware.Motherboard.powerBoard;
       const presentFrame = GpuSeatRoot.Hardware.Motherboard.presentFrame;
+      const readGpuDiagnostics = GpuSeatRoot.Hardware.Motherboard.readGpuDiagnostics;
+      const debugLoseGpuDevice = GpuSeatRoot.Hardware.Motherboard.debugLoseGpuDevice;
       const runInstructionLines = CpuSeatRoot.Hardware.Motherboard.runInstructionLines;
       const runFaultPicture = CpuSeatRoot.Hardware.Motherboard.runFaultPicture;
       const runInstructionBinary = CpuSeatRoot.Hardware.Motherboard.runInstructionBinary;
@@ -54,13 +59,107 @@ export namespace ZerOS {
       const startResidentBinary = CpuSeatRoot.Hardware.Motherboard.startResidentBinary;
       const requestDebugRun = CpuSeatRoot.Hardware.Motherboard.requestDebugRun;
       const seatBinary = CpuSeatRoot.Hardware.Motherboard.seatBinary;
-      const pushInbox = InboxRoot.Hardware.Motherboard.pushInbox;
       const notePanel = QueryRoot.Hardware.Motherboard.notePanel;
+      const panelInfo = QueryRoot.Hardware.Motherboard.panelInfo;
       const exchangePort = PortRoot.Hardware.Motherboard.Slot.Exchange;
-      const portGet = PortRoot.Hardware.Motherboard.Slot.Get;
-      const PointerPort = PointerConfigRoot.Hardware.Pointer.PointerConfig.OfficialPort;
-      const PointerProtocol = PointerConfigRoot.Hardware.Pointer.PointerConfig.Protocol;
       const sharedMemoryLink = MemoryLinkRoot.Hardware.Motherboard.sharedMemoryLink;
+      const byteAddressOfBit = ByteAddressRoot.Hardware.Memory.byteAddressOfBit;
+      const inputRingReadSpan = InputRingRoot.Hardware.Input.inputRingReadSpan;
+      const initializeInputRings = InputRingRoot.Hardware.Input.initializeInputRings;
+      const CompilerStaticAtBits = MachineLayoutRoot.Hardware.Machine.CompilerStaticAtBits;
+      const CompilerStaticStrideBits = MachineLayoutRoot.Hardware.Machine.CompilerStaticStrideBits;
+      const InputWirePublisher = InputWireRoot.Hardware.Input.InputWirePublisher;
+      type InputWirePublisherType = InputWireRoot.Hardware.Input.InputWirePublisher;
+      let keyboardPublisher: InputWirePublisherType | null = null;
+      let pointerPublisher: InputWirePublisherType | null = null;
+      let inputFlushTimer: ReturnType<typeof setTimeout> | null = null;
+      const noteHostKeyAttention = MetricPageRoot.Hardware.Motherboard.raiseKeyAttention;
+      const notifyKeyRing = CpuSeatRoot.Hardware.Motherboard.notifyCpuRing;
+      const notifyInputAttention = CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention;
+      const noteHostForegroundBreak = CpuSeatRoot.Hardware.Motherboard.noteForegroundBreak;
+
+      function wakeBoardInput(): void {
+        noteHostKeyAttention(true);
+        notifyKeyRing();
+      }
+
+      function onKeyboardWirePushed(frame: Uint8Array): void {
+        const view = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
+        const key = Number(view.getBigUint64(24, true));
+        const action = Number(view.getBigUint64(32, true));
+        const modifiers = Number(view.getBigUint64(40, true));
+        wakeBoardInput();
+        if ((action === 1 || action === 3) && key === 0x06 && (modifiers & 2) !== 0) {
+          noteHostForegroundBreak();
+        }
+      }
+
+      function onPointerWirePushed(_frame: Uint8Array): void {
+        notifyInputAttention();
+      }
+
+      function ensureInputPublishers(): void {
+        initializeInputRings();
+        keyboardPublisher ??= new InputWirePublisher("keyboard", { onPushed: onKeyboardWirePushed });
+        pointerPublisher ??= new InputWirePublisher("pointer", { onPushed: onPointerWirePushed });
+      }
+
+      function scheduleInputFlush(): void {
+        if (inputFlushTimer !== null) {
+          return;
+        }
+        inputFlushTimer = setTimeout((): void => {
+          inputFlushTimer = null;
+          flushInputPublishers();
+        }, 20);
+      }
+
+      function flushInputPublishers(): void {
+        let pending = 0;
+        if (keyboardPublisher !== null) {
+          keyboardPublisher.flush();
+          pending += keyboardPublisher.pendingCount;
+        }
+        if (pointerPublisher !== null) {
+          pointerPublisher.flush();
+          pending += pointerPublisher.pendingCount;
+        }
+        if (pending > 0) {
+          scheduleInputFlush();
+        }
+      }
+
+      function receiveKeyboardWire(record: Record<string, unknown>): void {
+        const bytes = record["bytes"];
+        if (!(bytes instanceof Uint8Array) || bytes.length < 56) {
+          traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Inbox, TraceRejectReason.Shape);
+          return;
+        }
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        const keySeq = Number(view.getBigUint64(0, true));
+        const key = Number(view.getBigUint64(24, true));
+        const action = Number(view.getBigUint64(32, true));
+        perfMark(PerfProbeKind.HostKey, keySeq, key, action, 0);
+        perfCounter(PerfProbeKind.HostKey);
+        ensureInputPublishers();
+        keyboardPublisher?.push(bytes);
+        if ((keyboardPublisher?.pendingCount ?? 0) > 0) {
+          scheduleInputFlush();
+        }
+      }
+
+      function receivePointerWire(record: Record<string, unknown>): void {
+        const bytes = record["bytes"];
+        if (!(bytes instanceof Uint8Array) || bytes.length !== 96) {
+          traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Pointer, TraceRejectReason.Shape);
+          return;
+        }
+        ensureInputPublishers();
+        pointerPublisher?.push(bytes);
+        if ((pointerPublisher?.pendingCount ?? 0) > 0) {
+          scheduleInputFlush();
+        }
+      }
       /* 12288 是固件设置页的页目录，不是鼠标环。往这里 writeSpan 会改掉页起点，
          设置页随后按坏地址去读，主板又停在内存信箱里，光标要等这一次超时才动。
          固件的 pointer:: 读的是官方鼠标口，事件只进那个口。 */
@@ -95,9 +194,63 @@ export namespace ZerOS {
       const siteMaps = new Map<number, readonly DebugSiteRun[]>();
       let driveSites: readonly DebugSiteRun[] = [];
 
+      /** 从共享内存读 64 位字状态（字地址是位地址）。 */
+      function readSharedWord(bitAddress: bigint): bigint {
+        const byteAddress = byteAddressOfBit(bitAddress);
+        if (byteAddress === null) {
+          return 0n;
+        }
+        const bytes = sharedMemoryLink().readByteSpan(byteAddress, 8);
+        if (bytes.length !== 8) {
+          return 0n;
+        }
+        return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+      }
+
+      /** 写共享内存 64 位字状态，先写负载再交给检查方。 */
+      function writeSharedWord(bitAddress: bigint, value: bigint): void {
+        const byteAddress = byteAddressOfBit(bitAddress);
+        if (byteAddress === null) {
+          return;
+        }
+        const bytes = new Uint8Array(8);
+        new DataView(bytes.buffer).setBigUint64(0, value, true);
+        sharedMemoryLink().writeByteSpan(byteAddress, bytes);
+      }
+
+      /**
+       * 错误屏之前先停固件笔：写 6272，等固件在 6336 回执。
+       * 内核还没交出画笔时固件可能仍在 Starting/Logo 循环，不响应停笔请求，
+       * 这时不空等，随后 runFaultPicture 仍会接管 0 号核心并 halt 固件。
+       */
+      async function stopFirmwarePen(): Promise<void> {
+        try {
+          if (readSharedWord(6336n) === 1n) {
+            return;
+          }
+          const handed = readSharedWord(5952n) === 1n;
+          writeSharedWord(6272n, 1n);
+          if (!handed) {
+            return;
+          }
+          const deadline = Date.now() + 1000;
+          while (Date.now() < deadline) {
+            if (readSharedWord(6336n) === 1n) {
+              return;
+            }
+            await new Promise<void>((resolve): void => {
+              setTimeout(resolve, 10);
+            });
+          }
+        } catch {
+          /* 共享内存尚未坐稳时仍允许后续故障帧或控制台路径处理。 */
+        }
+      }
+
       /**
        * 能画就画一帧。显卡来源或这一帧自己失败，只写控制台，不再求显卡画第二次。
        * 控制台这一行带错误码、来源、核心、指令编号和源位置。普通失败不走这里。
+       * 画错前先停固件笔，再用最近发布的面板帧宽度排版 ASCII 错误屏。
        */
       function showFault(record: FaultRecord): void {
         const placed = applySite(record, siteMaps);
@@ -108,23 +261,26 @@ export namespace ZerOS {
         if (channel === "console") {
           const line = formatSevere(placed);
           console.error(line);
-          reportFault(line, false);
+          reportFault(line, false, placed);
           return;
         }
         /* 只在真的去画的时候记住。显卡故障走控制台，不能因此挡住后面还能画的失败。 */
         errorShown = true;
-        /* 帧宽高跟 BIOS 已经发布的那一档。写死 640 时，字会切在旧边界上，右边是空的。 */
+        /* 帧宽高跟已经发布的那一档面板；未发布时才退回显卡当前帧。 */
+        const panel = panelInfo();
         const gpu = gpuInfo();
-        const lines = errorPicture(placed, gpu.width, gpu.height);
-        void runFaultPicture(lines).then(
+        const width = panel.width >= 320 && panel.height >= 240 ? panel.width : gpu.width;
+        const height = panel.width >= 320 && panel.height >= 240 ? panel.height : gpu.height;
+        const lines = errorPicture(placed, width, height);
+        void stopFirmwarePen().then((): Promise<void> => runFaultPicture(lines)).then(
           (): void => {
-            reportFault(placed.Text, true);
+            reportFault(placed.Text, true, placed);
           },
           (error: unknown): void => {
             const text = error instanceof Error ? error.message : "fault picture was not drawn";
             const line = `${formatSevere(placed)} draw=${text}`;
             console.error(line);
-            reportFault(line, false);
+            reportFault(line, false, placed);
           },
         );
       }
@@ -229,12 +385,29 @@ export namespace ZerOS {
        * 把失败送回页面。
        * window 为假时页面只能写控制台：错误帧没有画出来，或者这一次本来就不能画。
        */
-      function reportFault(text: string, window: boolean): void {
-        globalThis.postMessage({
+      function reportFault(text: string, window: boolean, record: FaultRecord | null = null): void {
+        const message: Record<string, unknown> = {
           kind: MailMessage.Fault,
           message: text,
           window,
-        });
+        };
+        if (record !== null) {
+          message["code"] = record.Code;
+          message["source"] = record.Source;
+          message["core"] = record.Core;
+          message["index"] = record.Index;
+          message["op"] = record.Op;
+          message["site"] = record.Site;
+          message["address"] = record.Address;
+          message["request"] = record.Request;
+          message["at"] = record.At;
+          message["stack"] = record.Stack;
+          message["guestStack"] = record.GuestStack;
+          message["omittedHostFrames"] = record.OmittedHostFrames;
+          message["omittedGuestFrames"] = record.OmittedGuestFrames;
+          message["truncated"] = record.Truncated;
+        }
+        globalThis.postMessage(message);
       }
 
       /** ZAP 行或程序二进制。二进制原样交给 CPU，文本仍走助记符解析。 */
@@ -310,56 +483,6 @@ export namespace ZerOS {
             showError(text);
           },
         );
-      }
-
-      /**
-       * 把一次鼠标事件的七个字写进官方鼠标口。
-       * 不进键盘的入站队列，免得固件把坐标当成按键。
-       * 口还没引导或某一字不合法时整段停下，设备会丢掉没写完的事件。
-       */
-      function deliverPointer(record: Record<string, unknown>): void {
-        const incoming = record["words"];
-        if (!Array.isArray(incoming) || incoming.length !== 7) {
-          traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Pointer, TraceRejectReason.Shape);
-          return;
-        }
-        const words: bigint[] = [];
-        for (const word of incoming) {
-          if (typeof word !== "bigint") {
-            traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Pointer, TraceRejectReason.Invalid);
-            return;
-          }
-          words.push(word);
-        }
-        const seated = portGet(PointerPort);
-        if (seated?.DeviceProtocol !== PointerProtocol) {
-          return;
-        }
-        traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Pointer, words.length);
-        /* 滚轮不进键盘队列。不叫醒监督核的话，要等下一次按键才会把画面滚出来。
-           事件进官方鼠标口。不写 12288：那是固件页目录。 */
-        CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention();
-        try {
-          for (const word of words) {
-            const payload = new Uint8Array(8);
-            let rest = word;
-            for (let octet = 0; octet < 8; octet += 1) {
-              payload[octet] = Number(rest & 0xffn);
-              rest >>= 8n;
-            }
-            /* 官方鼠标的交换当场返回。若实现改成异步，这一字还没落地，后面的字不能接着写。 */
-            const result = exchangePort(PointerPort, 0, payload);
-            if (result instanceof Promise) {
-              void result.then(
-                (): void => undefined,
-                (): void => undefined,
-              );
-              return;
-            }
-          }
-        } catch {
-          /* 这一段没有写完。设备里未收满的字已经丢掉。 */
-        }
       }
 
       /** 把一个 64 位字按小端交给扩展口，再把返回的 8 个八位组拼回一个字。 */
@@ -458,16 +581,29 @@ export namespace ZerOS {
           const address = record["address"];
           const length = record["length"];
           if (typeof address === "number" && typeof length === "number"
-            && Number.isInteger(address) && Number.isInteger(length) && length > 0 && length <= 16384) {
+            && Number.isInteger(address) && Number.isInteger(length) && length > 0 && length <= 65536) {
             try {
-              /* 锁页只活在 SAB 上。普通 readSpan 读到的是另一份内存，magic 会一直是 0。 */
-              const lockBytes = SmpLockRoot.Hardware.Cpu.smpLockReadSpan(BigInt(address), length);
-              const bytes = lockBytes ?? sharedMemoryLink().readSpan(BigInt(address), length);
+              /* 锁页和输入环活在 SAB 上，先读共享页；普通 readSpan 读到的是另一份内存。 */
+              const inputBytes = inputRingReadSpan(BigInt(address), length);
+              const lockBytes = inputBytes ?? SmpLockRoot.Hardware.Cpu.smpLockReadSpan(BigInt(address), length);
+              const byteAddress = byteAddressOfBit(BigInt(address));
+              if (lockBytes === null && byteAddress === null) {
+                throw new Error("[ZerOS.Hardware.Motherboard.BoardDispatch] kernel read address is not an aligned byte address");
+              }
+              const bytes = lockBytes ?? (byteAddress === null ? new Uint8Array(0) : sharedMemoryLink().readByteSpan(byteAddress, length));
               globalThis.postMessage({ kind: MailMessage.KernelBytes, bytes });
             } catch {
               globalThis.postMessage({ kind: MailMessage.KernelBytes, bytes: new Uint8Array(0) });
             }
           }
+          return;
+        }
+        if (readKind(record) === MailMessage.KeyboardWire) {
+          receiveKeyboardWire(record);
+          return;
+        }
+        if (readKind(record) === MailMessage.PointerWire) {
+          receivePointerWire(record);
           return;
         }
         if (readKind(record) === MailMessage.IrqTest) {
@@ -478,55 +614,47 @@ export namespace ZerOS {
           }
           return;
         }
+        if (readKind(record) === MailMessage.G3rDiagnostics) {
+          const id = record["id"];
+          if (typeof id === "number" && Number.isInteger(id)) {
+            void readGpuDiagnostics().then(
+              (data): void => {
+                const input = {
+                  keyboardHost: keyboardPublisher?.statistics ?? null,
+                  pointerHost: pointerPublisher?.statistics ?? null,
+                  ring: InputRingRoot.Hardware.Input.inputRingSnapshot(),
+                };
+                globalThis.postMessage({ kind: MailMessage.G3rDiagnosticsResult, id, data: { ...(data ?? {}), input } });
+              },
+              (error: unknown): void => {
+                const message = error instanceof Error ? error.message : "gpu diagnostics failed";
+                globalThis.postMessage({ kind: MailMessage.G3rDiagnosticsResult, id, error: message });
+              },
+            );
+          }
+          return;
+        }
+        if (readKind(record) === MailMessage.G3rLoseDevice) {
+          const id = record["id"];
+          if (typeof id === "number" && Number.isInteger(id)) {
+            void debugLoseGpuDevice().then(
+              (data): void => {
+                globalThis.postMessage({ kind: MailMessage.G3rLoseDeviceResult, id, data });
+              },
+              (error: unknown): void => {
+                const message = error instanceof Error ? error.message : "gpu device loss failed";
+                globalThis.postMessage({ kind: MailMessage.G3rLoseDeviceResult, id, error: message });
+              },
+            );
+          }
+          return;
+        }
         if (readKind(record) === MailMessage.Run) {
           onRun(record);
           return;
         }
         if (readKind(record) === MailMessage.Present) {
           onPresent();
-          return;
-        }
-        if (readKind(record) === MailMessage.Pointer) {
-          deliverPointer(record);
-          return;
-        }
-        if (readKind(record) === MailMessage.Inbox) {
-          const incoming = record["words"];
-          if (!Array.isArray(incoming)) {
-            traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Inbox, TraceRejectReason.Shape);
-            return;
-          }
-          const words: bigint[] = [];
-          for (const word of incoming) {
-            if (typeof word !== "bigint") {
-              traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Inbox, TraceRejectReason.Invalid);
-              return;
-            }
-            words.push(word);
-          }
-          const pushed = pushInbox(words);
-          if (pushed === "ok") {
-            traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.Inbox, words.length);
-            if (words.length >= 7) {
-              perfMark(PerfProbeKind.HostKey, Number(words[6] ?? 0n), Number(words[4] ?? 0n), words.length, 0);
-              perfCounter(PerfProbeKind.HostKey);
-            }
-            const kind = words[0] ?? 0n;
-            const modifiers = words[3] ?? 0n;
-            const unit = words[4] ?? 0n;
-            const ctrl = (modifiers & 2n) !== 0n;
-            const down = kind === 0n || kind === 2n;
-            if (words.length >= 5 && down && ctrl && (unit === 67n || unit === 99n)) {
-              CpuSeatRoot.Hardware.Motherboard.noteForegroundBreak();
-            }
-            /* F12 的键位名是小端 F、1、2。终端还没接画面时，主板先把设置模式写上。 */
-            if (words.length >= 6 && down && (words[5] ?? 0n) === 0x323146n) {
-              CpuSeatRoot.Hardware.Motherboard.noteFirmwareSetup();
-            }
-            CpuSeatRoot.Hardware.Motherboard.notifyCpuAttention();
-          } else {
-            traceInstant(TraceOp.HostReject, TraceLayer.Host, -1, TraceRejectSource.Inbox, pushed === "overflow" ? TraceRejectReason.Overflow : TraceRejectReason.Invalid);
-          }
           return;
         }
         if (readKind(record) === MailMessage.Exchange) {
@@ -576,12 +704,15 @@ export namespace ZerOS {
         }
         if (readKind(record) === MailMessage.PerfProbe) {
           const buffer = record["buffer"];
-          attachPerfProbePage(buffer instanceof SharedArrayBuffer ? buffer : null);
+          const page = buffer instanceof SharedArrayBuffer ? buffer : null;
+          attachPerfProbePage(page);
+          CpuSeatRoot.Hardware.Motherboard.attachPerfProbe(page);
           return;
         }
         if (readKind(record) !== MailMessage.Power) {
           return;
         }
+        GpuSeatRoot.Hardware.Motherboard.setSoftwareGpu(record["softwareGpu"] === true);
         if (powering) {
           return;
         }
@@ -610,6 +741,13 @@ export namespace ZerOS {
               /* 引导画面已经结束。0 号核心接下来跑的是固件循环，源位置改对这份程序。 */
               siteMaps.set(0, driveSites);
               BootTraceRoot.Hardware.Debug.markBoot("bios");
+              /* Logo 是原生映像，Bios 是解释映像；两者共用 0 号核编译器静态区。
+                 静态槽的就绪标志在上一份固件里可能已经置 1，换到 Bios 前先清空该区，
+                 否则槽位顺序不同会让新程序跳过初始化并拿旧值当指针。 */
+              sharedMemoryLink().writeByteSpan(
+                BigInt(CompilerStaticAtBits) / 8n,
+                new Uint8Array(CompilerStaticStrideBits / 8),
+              );
               if (drive instanceof Uint8Array) {
                 startResidentBinary(drive, onFault);
               } else {

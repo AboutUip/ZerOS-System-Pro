@@ -1,5 +1,5 @@
 {
-  "Schema": "ZVHP1-ActiveProvider-Manifest",
+  "Schema": "ZVHP2-ActiveProvider-Manifest",
   "EntryModule": "Provider.ts",
   "ExportName": "ActiveGpuProvider"
 }

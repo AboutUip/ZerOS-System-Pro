@@ -10,14 +10,21 @@ deRfun schedInit(): long;
 deRfun schedTick(): long;
 deRfun schedClock(): long;
 deRfun schedSleep(long ticks): long;
+deRfun schedSleepSlotCapacity(): long;
 deRfun schedSleepOn(long tid, long ticks): long;
+deRfun schedSleepCancel(long tid): long;
 deRfun schedSleeping(long tid): long;
+deRfun schedSleepTimerScans(): long;
 deRfun schedTimerTick(): long;
 deRfun schedPreemptDisable(long tid): long;
 deRfun schedPreemptEnable(long tid): long;
 deRfun schedNeedResched(long tid): long;
 deRfun schedPreemptCount(long tid): long;
 deRfun schedPick(long cpu): long;
+/* 运行时上下文切换通知：记录/清除某核当前已装入的 tid。 */
+deRfun schedSetRunning(long cpu, long tid): long;
+deRfun schedRunning(long cpu): long;
+deRfun schedClearRunning(long cpu): long;
 /* 缺省策略 0 时，选出的线程与 schedPick 相同。
    FIFO/RR 的 usedMs 到 950 后先入队，成功才把 current 清成 0。入队失败不改 current。
    调度钟跨过这次 1000ms 周期边界之前，后面的每一次调用都不把这枚线程设成 current。
@@ -28,12 +35,16 @@ deRfun schedHoldSeen(long which): long;
 /* 只接受 0 普通、1 FIFO、2 RR。其它策略号返回 -22。缺省仍是 0。 */
 deRfun schedSetPolicy(long tid, long policy): long;
 /* waitqueue：seq 快照 + 入队后条件重检，覆盖丢唤醒。 */
+deRfun waitqCapacity(): long;
+deRfun waitqQueueCapacity(): long;
+deRfun waitqPlant(long slot, long queue, long tid, long state): void;
 deRfun waitqReset(): void;
 deRfun waitqSeq(long queue): long;
 deRfun waitqWait(long queue, long tid, long expected): long;
 deRfun waitqSleep(long queue, long tid, long ticks, long expected): long;
 deRfun waitqWake(long queue, long count): long;
 deRfun waitqTimer(long queue, long now): long;
+deRfun waitqTimerAll(long now): long;
 deRfun waitqWoken(long queue, long tid): long;
 deRfun waitqRemove(long queue, long tid): long;
 deRfun waitqWaiting(long queue): long;

@@ -21,7 +21,7 @@
    相对路径会拼上当前目录再收掉 . 和 ..。拿不到当前目录时只收路径本身。
    打不开写 dd: 路径: cannot open，退出 1。
 
-   一次读写最多 4096 个八位组。读块比这大时拆开读，短读结束这一条记录。
+   一次读写最多 ioOctets() 个八位组；读块比这大时拆开读，短读结束这一条记录。
    写块同样拆开。skip 丢掉那么多条输入记录，不算进汇总。
    seek 是写出的起始偏移，单位是 obs 个八位组，不先补零。
    控制台和管道不看偏移，所以对它们 seek 和 skip 的绝对位置不会生效，
@@ -45,9 +45,10 @@ import obr.proc.exit;
 import obr.proc.proc;
 import obr.text.text;
 import obr.text.num;
+import memory;
 
 deRfun storeOctet(long value, long address): void {
-  obr::oct::put(address, 0L, value);
+  memory::storeOctet(value, (address) + (0L) * 8L);
 }
 
 deRfun store64(long value, long address): void {
@@ -55,7 +56,7 @@ deRfun store64(long value, long address): void {
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 deRfun writeErr(long home, string text): void {
@@ -90,7 +91,7 @@ storeOctet(u8(addr + (offset + index) * 8L), obr::proc::bytes(home) + index * 8L
 
 deRfun plant(long home, long addr, long count): void {
 store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  memory::move(obr::proc::path(home) + 64L, addr, count);
 }
 
 deRfun finish(long home, long code): int {
@@ -152,11 +153,11 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest)
   if (nameLen < 1L || total > 8192L) {
     return -1L;
   }
-  obr::oct::copy(parent, dest, parentLen);
+  memory::move(dest, parent, parentLen);
   if (slash == 1L) {
 storeOctet(47L, dest + parentLen * 8L);
   }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
+  memory::move(dest + (parentLen + slash) * 8L, name, nameLen);
   return total;
 }
 
@@ -251,7 +252,7 @@ storeOctet(46L, dest + (out + 2L) * 8L);
 storeOctet(47L, dest + out * 8L);
           out = out + 1L;
         }
-        obr::oct::copy(src + start * 8L, dest + out * 8L, n);
+        memory::move(dest + out * 8L, src + start * 8L, n);
         out = out + n;
       }
     }
@@ -269,7 +270,7 @@ deRfun resolve(long cwd, long cwdLen, long path, long pathLen, long scratch, lon
   }
   long absLen = 0L;
   if (cwdLen < 1L || u8(path) == 47L) {
-    obr::oct::copy(path, scratch, pathLen);
+    memory::move(scratch, path, pathLen);
     absLen = pathLen;
   } else {
     absLen = joinPath(cwd, cwdLen, path, pathLen, scratch);
@@ -341,7 +342,7 @@ deRfun readCwd(long home, long dest): long {
   if (n < 1L || n > 8192L) {
     return 0L;
   }
-  obr::oct::copy(obr::proc::bytes(home), dest, n);
+  memory::move(dest, obr::proc::bytes(home), n);
   return n;
 }
 
@@ -364,17 +365,19 @@ deRfun miss(long home, long addr, long count): int {
   return finish(home, 1L);
 }
 
-/* 从偏移读，最多 want 个，并且不超过 4096。抄进 hold。0 是结束。失败返回 -1。 */
+/* 从偏移读，最多 want 个，并且不超过 ioOctets()。readInto 直达 hold，不再经家窗搬运。
+   0 是结束。失败返回 -1。 */
 deRfun take(long home, long fd, long* off, long want, long hold, long* got): long {
+  long cap = obr::proc::ioOctets();
   long ask = want;
-  if (ask > 4096L) {
-    ask = 4096L;
+  if (ask > cap) {
+    ask = cap;
   }
   if (ask < 1L) {
     *got = 0L;
     return 0L;
   }
-  if (obr::proc::read(home, fd, *off, ask) != 0L) {
+  if (obr::proc::readInto(home, fd, *off, hold, ask) != 0L) {
     return -1L;
   }
   long n = obr::proc::slot(home, 320L);
@@ -384,17 +387,16 @@ deRfun take(long home, long fd, long* off, long want, long hold, long* got): lon
   if (n > ask) {
     n = ask;
   }
-  if (n > 0L) {
-    obr::oct::copy(obr::proc::bytes(home), hold, n);
-  }
   *off = *off + n;
   *got = n;
   return 0L;
 }
 
-/* 把 hold 写到输出。outFill 是当前写块里已经有的个数，满 obs 就记一条完整记录。 */
+/* 把 hold 写到输出。outFill 是当前写块里已经有的个数，满 obs 就记一条完整记录。
+   writeFrom 从 hold 直接写，不再复制到 home 字节窗。 */
 deRfun emit(long home, long fd, long* outOff, long* outFill, long obs, long* outFull, long hold, long count): long {
   long done = 0L;
+  long cap = obr::proc::ioOctets();
   while (done < count) {
     long room = obs - *outFill;
     if (room < 1L) {
@@ -405,11 +407,10 @@ deRfun emit(long home, long fd, long* outOff, long* outFill, long obs, long* out
     if (chunk > room) {
       chunk = room;
     }
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > cap) {
+      chunk = cap;
     }
-    obr::oct::copy(hold + done * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, *outOff, chunk) != 0L) {
+    if (obr::proc::writeFrom(home, fd, *outOff, hold + done * 8L, chunk) != 0L) {
       return 1L;
     }
     long wrote = obr::proc::slot(home, 320L);
@@ -606,7 +607,7 @@ deRfun main(array[string] args): int {
   long rightBuf = obr::proc::alloc(home, 65536L);
   long ifStore = obr::proc::alloc(home, 65536L);
   long ofStore = obr::proc::alloc(home, 65536L);
-  long hold = obr::proc::alloc(home, 4096L * 8L);
+  long hold = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   if (cwd == 0L || scratch == 0L || leftBuf == 0L || rightBuf == 0L || ifStore == 0L || ofStore == 0L || hold == 0L) {
     return die(home, "dd: out of memory\n");
   }
@@ -673,8 +674,8 @@ deRfun main(array[string] args): int {
     } else {
       filled = filled + got;
       long ask = want;
-      if (ask > 4096L) {
-        ask = 4096L;
+      if (ask > obr::proc::ioOctets()) {
+        ask = obr::proc::ioOctets();
       }
       if (filled >= ibs || got < ask) {
         skipped = skipped + 1L;
@@ -712,8 +713,8 @@ deRfun main(array[string] args): int {
         }
         filled = filled + got;
         long ask = want;
-        if (ask > 4096L) {
-          ask = 4096L;
+        if (ask > obr::proc::ioOctets()) {
+          ask = obr::proc::ioOctets();
         }
         long finishRec = 0L;
         if (filled >= ibs) {
@@ -748,11 +749,10 @@ deRfun main(array[string] args): int {
     long fileAt = 0L;
     while (done < used) {
       long chunk = used - done;
-      if (chunk > 4096L) {
-        chunk = 4096L;
+      if (chunk > obr::proc::ioOctets()) {
+        chunk = obr::proc::ioOctets();
       }
-      obr::oct::copy(hold + done * 8L, obr::proc::bytes(home), chunk);
-      if (obr::proc::write(home, 2L, fileAt, chunk) != 0L) {
+      if (obr::proc::writeFrom(home, 2L, fileAt, hold + done * 8L, chunk) != 0L) {
         return die(home, "dd: write error\n");
       }
       long wrote = obr::proc::slot(home, 320L);

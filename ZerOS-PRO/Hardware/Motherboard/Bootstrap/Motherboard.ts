@@ -120,6 +120,38 @@ export namespace ZerOS {
       let irqTestWait: IrqTestPending | null = null;
       let irqTestSeq = 0;
 
+      interface G3rPending {
+        readonly id: number;
+        readonly resolve: (value: unknown) => void;
+        readonly reject: (error: Error) => void;
+        readonly timer: ReturnType<typeof setTimeout>;
+      }
+      const g3rPending = new Map<number, G3rPending>();
+      let g3rSeq = 0;
+
+      function g3rRequest(kind: string, payload: Record<string, unknown>): Promise<unknown> {
+        g3rSeq += 1;
+        const id = g3rSeq;
+        return new Promise((resolve, reject): void => {
+          const timer = setTimeout((): void => {
+            if (g3rPending.delete(id)) {
+              reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] g3r request timed out"));
+            }
+          }, 35000);
+          g3rPending.set(id, { id, resolve, reject, timer });
+          try {
+            sendBoard({ ...payload, kind, id });
+          } catch (error) {
+            const entry = g3rPending.get(id);
+            if (entry !== undefined) {
+              clearTimeout(entry.timer);
+              g3rPending.delete(id);
+            }
+            reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        });
+      }
+
       function messageData(event: MessageEvent): unknown {
         return event.data as unknown;
       }
@@ -190,6 +222,11 @@ export namespace ZerOS {
         const pendingIrqTest = irqTestWait;
         irqTestWait = null;
         pendingIrqTest?.reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 主板线程停了"));
+        for (const pending of g3rPending.values()) {
+          clearTimeout(pending.timer);
+          pending.reject(new Error("[ZerOS.Hardware.Motherboard.Motherboard] 主板线程停了"));
+        }
+        g3rPending.clear();
       }
 
       /** 主板线程报回来的失败。页面不把它变成同步异常，因为 Power 已经返回。 */
@@ -342,6 +379,25 @@ export namespace ZerOS {
           }
           return;
         }
+        if (kind === MailMessage.G3rDiagnosticsResult || kind === MailMessage.G3rLoseDeviceResult) {
+          const id = record["id"];
+          if (typeof id !== "number") {
+            return;
+          }
+          const pending = g3rPending.get(id);
+          if (pending === undefined) {
+            return;
+          }
+          clearTimeout(pending.timer);
+          g3rPending.delete(id);
+          const failure = record["error"];
+          if (typeof failure === "string" && failure.length > 0) {
+            pending.reject(new Error(failure));
+            return;
+          }
+          pending.resolve(record["data"] ?? null);
+          return;
+        }
         if (kind === MailMessage.DebugResult && typeof message === "string") {
           const wait = debugWait;
           debugWait = null;
@@ -389,8 +445,16 @@ export namespace ZerOS {
             return;
           }
           powerAccepted = true;
+          let softwareGpu = false;
+          try {
+            const query = new URLSearchParams(globalThis.location.search);
+            softwareGpu = query.get("gpu") === "software" || query.get("mode") === "software";
+          } catch {
+            softwareGpu = false;
+          }
           sendBoard({
             kind: MailMessage.Power,
+            softwareGpu,
             logo: logoLines,
             drive: driveLines,
             loader: loaderLines,
@@ -413,25 +477,19 @@ export namespace ZerOS {
           sendBoard({ kind: MailMessage.PerfProbe, buffer });
         },
 
-        /**
-         * 把一段整数交给主板线程的入站队列。
-         * 主板不解释这些数。放不下时由主板整段丢掉。
-         */
-        Publish(words: readonly bigint[]): void {
+        /** 把一条序列化的 ZKP2 键盘事件交给主板输入环。 */
+        PublishKeyboardWire(frame: Uint8Array): void {
           sendBoard({
-            kind: MailMessage.Inbox,
-            words,
+            kind: MailMessage.KeyboardWire,
+            bytes: frame.slice(),
           });
         },
 
-        /**
-         * 把一次鼠标事件的六个字交给主板线程。
-         * 主板写进鼠标扩展口，不放进键盘用的入站队列。
-         */
-        PublishPointer(words: readonly bigint[]): void {
+        /** 把一条序列化的 ZPP2 指针事件交给主板输入环。 */
+        PublishPointerWire(frame: Uint8Array): void {
           sendBoard({
-            kind: MailMessage.Pointer,
-            words,
+            kind: MailMessage.PointerWire,
+            bytes: frame.slice(),
           });
         },
 
@@ -595,7 +653,7 @@ export namespace ZerOS {
         },
 
         /**
-         * M2a host-only test API：把一条 ZIRQ1/CPU IRQ 测试命令交给 CPU 线程。
+         * M2a host-only test API：把一条 ZIRQ2/CPU IRQ 测试命令交给 CPU 线程。
          * 只由调试入口调用；不是客程序 ABI，也不进内核协议。
          */
         IrqTest(command: unknown): Promise<unknown> {
@@ -616,6 +674,18 @@ export namespace ZerOS {
               reject(error instanceof Error ? error : new Error(String(error)));
             }
           });
+        },
+
+        /** G3-R 验收：经主板线程读取显卡线程的字形/纹理/GPU/队列/预算计数。 */
+        G3rDiagnostics(): Promise<Record<string, unknown> | null> {
+          return g3rRequest(MailMessage.G3rDiagnostics, {})
+            .then((data): Record<string, unknown> | null => asRecord(data));
+        },
+
+        /** G3-R 验收：触发真实设备销毁与重建探针。 */
+        G3rLoseDevice(): Promise<Record<string, unknown> | null> {
+          return g3rRequest(MailMessage.G3rLoseDevice, {})
+            .then((data): Record<string, unknown> | null => asRecord(data));
         },
 
         /**

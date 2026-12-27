@@ -36,16 +36,16 @@ struct ObjectReloc {
 
 /** 对象生成时的布局与数据切片。旧对象没有这一段，链接器退回文本重定位。 */
 struct ObjectLayout {
-  int sp = 0;
-  int stack = 0;
-  int frame = 0;
-  int staticBase = 0;
-  int heapPtr = 0;
-  int heap = 0;
-  int ui = 0;
-  int constStart = 0;
-  int constEnd = 0;
-  int staticCount = 0;
+  int64_t sp = 0;
+  int64_t stack = 0;
+  int64_t frame = 0;
+  int64_t staticBase = 0;
+  int64_t heapPtr = 0;
+  int64_t heap = 0;
+  int64_t ui = 0;
+  int64_t constStart = 0;
+  int64_t constEnd = 0;
+  int64_t staticCount = 0;
 };
 
 struct ObjectData {

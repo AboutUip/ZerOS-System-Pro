@@ -1,4 +1,4 @@
-/* 只读 ZBAR1 CAP_LIST_OFF 这一只 32 位字。
+/* 只读 ZBAR2 CAP_LIST_OFF 这一只 32 位字。
    先调用 dmaidIdentify。窗口对不上就返回 Closed，不写 at，也不读 CAP_LIST_OFF。
    对得上时，按字节偏移 28 读一次 32 位，与 4294967295 相与，把这一字放进 at，返回 Ok。
    公布的原词是 52。52 是能力项区起点 BarRegister.CapArea，也就是 0x034。
@@ -22,7 +22,7 @@ enum DmacapoffResult: long {
   Closed = -5
 }
 
-/* 相对窗口起点的字节偏移。ZBAR1 CAP_LIST_OFF 在 28。这一刀只读这一只。 */
+/* 相对窗口起点的字节偏移。ZBAR2 CAP_LIST_OFF 在 28。这一刀只读这一只。 */
 enum DmacapoffReg: long {
   CapListOff = 28
 }

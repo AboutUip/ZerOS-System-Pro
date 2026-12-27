@@ -1,6 +1,9 @@
 /* 行编辑的实现。编成 /lib/obr.text.line.zdll。
-   不读键盘，不写屏幕，也不知道壳的提示符。 */
+   不读键盘，不写屏幕，也不知道壳的提示符。
+   行、暂存和历史条目都从任务堆按需分配/倍增，不再有 240 字节行长或固定 32 条历史上限。
+   调用方状态块只需 1024 位根：长度/光标/历史游标/暂存长度/转义状态/正文标志和堆指针。 */
 import memory;
+import obr.proc.proc;
 import obr.text.line;
 
 
@@ -10,6 +13,62 @@ deRfun u8(long addr): long {
     value = value + 256L;
   }
   return value;
+}
+
+
+deRfun lineMagic1(): long {
+  return 0x4c4eL;
+}
+
+
+deRfun lineMagic2(): long {
+  return 0x3145L;
+}
+
+
+/* 状态根 1024 位：+0 长度、+64 光标、+128 历史条数、+192 历史游标、+256 暂存长度、
+   +320 CSI、+384 here-document 标志、+448 行指针、+512 行容量、+576 暂存指针、
+   +640 暂存容量、+704 历史指针表、+768 历史表容量、+832/+896 魔数。 */
+deRfun lineStateOk(long state): long {
+  if (memory::load64(state + 832L) != lineMagic1()) {
+    return 0L;
+  }
+  if (memory::load64(state + 896L) != lineMagic2()) {
+    return 0L;
+  }
+  return 1L;
+}
+
+
+deRfun lineHome(): long {
+  return obr::proc::home();
+}
+
+
+deRfun lineAlloc(long bits): long {
+  if (bits < 1L) {
+    return 0L;
+  }
+  long home = lineHome();
+  if (home <= 0L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, bits);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  return block;
+}
+
+
+deRfun lineFree(long block, long bits): void {
+  if (block == 0L || bits < 1L) {
+    return;
+  }
+  long home = lineHome();
+  if (home > 0L) {
+    obr::proc::free(home, block, bits);
+  }
 }
 
 
@@ -23,47 +82,61 @@ deRfun editCursor(long state): long {
 }
 
 
-deRfun lineAt(long state): long {
-  return state + 4096L;
-}
-
-
-deRfun editAt(long state, long index): long {
-  if (index < 0L || index >= editLen(state)) {
-    return 0L;
-  }
-  return u8(lineAt(state) + index * 8L);
-}
-
-
-deRfun stashAt(long state): long {
-  return state + 6144L;
-}
-
-
-deRfun histAt(long state, long index): long {
-  return state + 8192L + index * 2112L;
-}
-
-
 deRfun editHistCount(long state): long {
   return memory::load64(state + 128L);
 }
 
 
-deRfun editInit(long state): void {
-  memory::store64(0L, state);
-  memory::store64(0L, state + 64L);
-  memory::store64(0L, state + 128L);
-  memory::store64(-1L, state + 192L);
-  memory::store64(0L, state + 256L);
-  memory::store64(0L, state + 320L);
-  memory::store64(0L, state + 384L);
+deRfun linePtr(long state): long {
+  return memory::load64(state + 448L);
+}
+
+
+deRfun lineCap(long state): long {
+  return memory::load64(state + 512L);
+}
+
+
+/* 行缓冲按需倍增，复制旧内容后释放旧块。失败不改状态。 */
+deRfun ensureLine(long state, long need): long {
+  if (need < 0L) {
+    return 0L;
+  }
+  long ptr = linePtr(state);
+  long cap = lineCap(state);
+  if (ptr != 0L && need <= cap) {
+    return 1L;
+  }
+  long next = cap;
+  if (next < 256L) {
+    next = 256L;
+  }
+  while (next < need) {
+    long doubled = next + next;
+    if (doubled <= next) {
+      return 0L;
+    }
+    next = doubled;
+  }
+  long block = lineAlloc(next * 8L);
+  if (block == 0L) {
+    return 0L;
+  }
+  if (ptr != 0L && cap > 0L) {
+    memory::move(block, ptr, cap);
+    lineFree(ptr, cap * 8L);
+  }
+  memory::store64(block, state + 448L);
+  memory::store64(next, state + 512L);
+  return 1L;
 }
 
 
 deRfun lineBytes(long state): long {
-  return state + 4096L;
+  if (linePtr(state) == 0L) {
+    ensureLine(state, 256L);
+  }
+  return linePtr(state);
 }
 
 
@@ -75,6 +148,57 @@ deRfun editBody(long state): long {
 
 deRfun editBodySet(long state, long value): void {
   memory::store64(value, state + 384L);
+}
+
+
+deRfun editInit(long state): void {
+  if (lineStateOk(state) == 1L) {
+    long count = editHistCount(state);
+    long table = memory::load64(state + 704L);
+    long index = 0L;
+    while (index < count && table != 0L) {
+      long entry = memory::load64(table + index * 64L);
+      if (entry != 0L) {
+        lineFree(entry, 64L + memory::load64(entry) * 8L);
+      }
+      index = index + 1L;
+    }
+    if (table != 0L) {
+      long tableCap = memory::load64(state + 768L);
+      lineFree(table, tableCap * 64L);
+    }
+    long line = linePtr(state);
+    long cap = lineCap(state);
+    if (line != 0L && cap > 0L) {
+      lineFree(line, cap * 8L);
+    }
+    long stash = memory::load64(state + 576L);
+    long stashCap = memory::load64(state + 640L);
+    if (stash != 0L && stashCap > 0L) {
+      lineFree(stash, stashCap * 8L);
+    }
+  }
+  long at = 0L;
+  while (at < 1024L) {
+    memory::store64(0L, state + at);
+    at = at + 64L;
+  }
+  memory::store64(lineMagic1(), state + 832L);
+  memory::store64(lineMagic2(), state + 896L);
+  memory::store64(-1L, state + 192L);
+  ensureLine(state, 256L);
+}
+
+
+deRfun editAt(long state, long index): long {
+  if (index < 0L || index >= editLen(state)) {
+    return 0L;
+  }
+  long line = linePtr(state);
+  if (line == 0L) {
+    return 0L;
+  }
+  return u8(line + index * 8L);
 }
 
 
@@ -92,10 +216,8 @@ deRfun putByte(long addr, long index, long value): void {
 
 
 deRfun copyBytes(long from, long to, long count): void {
-  long index = 0L;
-  while (index < count) {
-    putByte(to, index, u8(from + index * 8L));
-    index = index + 1L;
+  if (count > 0L) {
+    memory::move(to, from, count);
   }
 }
 
@@ -137,15 +259,21 @@ deRfun seqForward(long state, long index): long {
 deRfun editInsert(long state, long value): void {
   long len = editLen(state);
   long cur = editCursor(state);
-  if (len >= 240L || value < 0L || value > 255L) {
+  if (cur < 0L || cur > len || value < 0L || value > 255L) {
     return;
   }
-  long at = len;
-  while (at > cur) {
-    putByte(lineAt(state), at, editAt(state, at - 1L));
-    at = at - 1L;
+  if (ensureLine(state, len + 1L) == 0L) {
+    return;
   }
-  putByte(lineAt(state), cur, value);
+  long line = linePtr(state);
+  if (line == 0L) {
+    return;
+  }
+  long tail = len - cur;
+  if (tail > 0L) {
+    memory::move(line + (cur + 1L) * 8L, line + cur * 8L, tail);
+  }
+  putByte(line, cur, value);
   memory::store64(len + 1L, state);
   memory::store64(cur + 1L, state + 64L);
   memory::store64(-1L, state + 192L);
@@ -158,10 +286,12 @@ deRfun editDrop(long state, long from, long to): void {
     return;
   }
   long gap = to - from;
-  long index = from;
-  while (index + gap < len) {
-    putByte(lineAt(state), index, editAt(state, index + gap));
-    index = index + 1L;
+  long line = linePtr(state);
+  if (gap > 0L && line != 0L) {
+    long tail = len - to;
+    if (tail > 0L) {
+      memory::move(line + from * 8L, line + to * 8L, tail);
+    }
   }
   memory::store64(len - gap, state);
   memory::store64(from, state + 64L);
@@ -169,32 +299,45 @@ deRfun editDrop(long state, long from, long to): void {
 }
 
 
-/* 用 src 的 srcLen 个八位组换掉行内 [at, at+span)。光标落到换进去的末尾。放不下就不动。 */
+/* 用 src 的 srcLen 个八位组换掉行内 [at, at+span)。光标落到换进去的末尾。
+   空间不够时行缓冲倍增；分配失败不改行。 */
 deRfun editSplice(long state, long at, long span, long src, long srcLen): void {
   long len = editLen(state);
-  if (at < 0L || span < 0L || srcLen < 0L || at + span > len) {
+  if (at < 0L || span < 0L || srcLen < 0L || at > len || span > len - at) {
     return;
   }
   long next = len - span + srcLen;
-  if (next > 240L) {
+  if (next < len - span || next < srcLen) {
     return;
   }
-  long line = lineAt(state);
+  long oldLine = linePtr(state);
+  long srcOffset = -1L;
+  if (oldLine != 0L && src >= oldLine && src < oldLine + len * 8L) {
+    srcOffset = (src - oldLine) / 8L;
+  }
+  if (ensureLine(state, next) == 0L) {
+    return;
+  }
+  long line = linePtr(state);
+  if (line == 0L) {
+    return;
+  }
+  if (srcOffset >= 0L) {
+    src = line + srcOffset * 8L;
+  }
   long tail = len - (at + span);
   if (srcLen > span) {
-    long index = tail;
-    while (index > 0L) {
-      index = index - 1L;
-      putByte(line, at + srcLen + index, editAt(state, at + span + index));
+    if (tail > 0L) {
+      memory::move(line + (at + srcLen) * 8L, line + (at + span) * 8L, tail);
     }
   } else if (srcLen < span) {
-    long index = 0L;
-    while (index < tail) {
-      putByte(line, at + srcLen + index, editAt(state, at + span + index));
-      index = index + 1L;
+    if (tail > 0L) {
+      memory::move(line + (at + srcLen) * 8L, line + (at + span) * 8L, tail);
     }
   }
-  copyBytes(src, line + at * 8L, srcLen);
+  if (srcLen > 0L) {
+    memory::move(line + at * 8L, src, srcLen);
+  }
   memory::store64(next, state);
   memory::store64(at + srcLen, state + 64L);
   memory::store64(-1L, state + 192L);
@@ -216,6 +359,51 @@ deRfun sameSpan(long left, long leftLen, long right, long rightLen): long {
 }
 
 
+deRfun histSlot(long state, long index): long {
+  long table = memory::load64(state + 704L);
+  if (table == 0L || index < 0L) {
+    return 0L;
+  }
+  return memory::load64(table + index * 64L);
+}
+
+
+deRfun ensureHistTable(long state, long need): long {
+  long table = memory::load64(state + 704L);
+  long cap = memory::load64(state + 768L);
+  if (table != 0L && need <= cap) {
+    return 1L;
+  }
+  long next = cap;
+  if (next < 8L) {
+    next = 8L;
+  }
+  while (next < need) {
+    long doubled = next + next;
+    if (doubled <= next) {
+      return 0L;
+    }
+    next = doubled;
+  }
+  long block = lineAlloc(next * 64L);
+  if (block == 0L) {
+    return 0L;
+  }
+  if (table != 0L) {
+    long count = editHistCount(state);
+    if (count > 0L) {
+      memory::move(block, table, count * 8L);
+    }
+    if (cap > 0L) {
+      lineFree(table, cap * 64L);
+    }
+  }
+  memory::store64(block, state + 704L);
+  memory::store64(next, state + 768L);
+  return 1L;
+}
+
+
 deRfun histRemember(long state): void {
   long len = editLen(state);
   if (len < 1L) {
@@ -223,55 +411,129 @@ deRfun histRemember(long state): void {
   }
   long count = editHistCount(state);
   if (count > 0L) {
-    long last = histAt(state, count - 1L);
-    if (sameSpan(lineAt(state), len, last + 64L, memory::load64(last)) == 1L) {
+    long last = histSlot(state, count - 1L);
+    if (last != 0L && sameSpan(linePtr(state), len, last + 64L, memory::load64(last)) == 1L) {
       return;
     }
   }
-  if (count >= 32L) {
-    long index = 0L;
-    while (index < 31L) {
-      long from = histAt(state, index + 1L);
-      long into = histAt(state, index);
-      long got = memory::load64(from);
-      memory::store64(got, into);
-      copyBytes(from + 64L, into + 64L, got);
-      index = index + 1L;
-    }
-    count = 31L;
+  if (ensureHistTable(state, count + 1L) == 0L) {
+    return;
   }
-  long slot = histAt(state, count);
-  memory::store64(len, slot);
-  copyBytes(lineAt(state), slot + 64L, len);
+  long line = linePtr(state);
+  if (line == 0L) {
+    return;
+  }
+  long entry = lineAlloc(64L + len * 8L);
+  if (entry == 0L) {
+    return;
+  }
+  memory::store64(len, entry);
+  copyBytes(line, entry + 64L, len);
+  long table = memory::load64(state + 704L);
+  if (table == 0L) {
+    lineFree(entry, 64L + len * 8L);
+    return;
+  }
+  memory::store64(entry, table + count * 64L);
   memory::store64(count + 1L, state + 128L);
 }
 
 
 deRfun histLoad(long state, long index): void {
-  long slot = histAt(state, index);
-  long got = memory::load64(slot);
-  if (got < 0L || got > 240L) {
-    got = 0L;
+  long slot = histSlot(state, index);
+  if (slot == 0L) {
+    return;
   }
-  copyBytes(slot + 64L, lineAt(state), got);
+  long got = memory::load64(slot);
+  if (got < 0L) {
+    return;
+  }
+  if (ensureLine(state, got) == 0L) {
+    return;
+  }
+  long line = linePtr(state);
+  if (line == 0L) {
+    return;
+  }
+  copyBytes(slot + 64L, line, got);
   memory::store64(got, state);
   memory::store64(got, state + 64L);
 }
 
 
+deRfun ensureStash(long state, long need): long {
+  if (need < 0L) {
+    return 0L;
+  }
+  long ptr = memory::load64(state + 576L);
+  long cap = memory::load64(state + 640L);
+  if (ptr != 0L && need <= cap) {
+    return 1L;
+  }
+  long next = cap;
+  if (next < 256L) {
+    next = 256L;
+  }
+  while (next < need) {
+    long doubled = next + next;
+    if (doubled <= next) {
+      return 0L;
+    }
+    next = doubled;
+  }
+  long block = lineAlloc(next * 8L);
+  if (block == 0L) {
+    return 0L;
+  }
+  if (ptr != 0L && cap > 0L) {
+    memory::move(block, ptr, cap);
+    lineFree(ptr, cap * 8L);
+  }
+  memory::store64(block, state + 576L);
+  memory::store64(next, state + 640L);
+  return 1L;
+}
+
+
 deRfun stashSave(long state): void {
   long len = editLen(state);
+  if (len < 0L) {
+    return;
+  }
+  if (ensureStash(state, len) == 0L) {
+    return;
+  }
+  long line = linePtr(state);
+  long stash = memory::load64(state + 576L);
+  if (stash == 0L) {
+    return;
+  }
+  if (len > 0L && line != 0L) {
+    copyBytes(line, stash, len);
+  }
   memory::store64(len, state + 256L);
-  copyBytes(lineAt(state), stashAt(state), len);
 }
 
 
 deRfun stashLoad(long state): void {
   long got = memory::load64(state + 256L);
-  if (got < 0L || got > 240L) {
+  if (got < 0L) {
     got = 0L;
   }
-  copyBytes(stashAt(state), lineAt(state), got);
+  long stash = memory::load64(state + 576L);
+  if (got > 0L && stash == 0L) {
+    got = 0L;
+  }
+  if (ensureLine(state, got) == 0L) {
+    return;
+  }
+  long line = linePtr(state);
+  if (line == 0L) {
+    return;
+  }
+  if (got > 0L) {
+    copyBytes(stash, line, got);
+  }
   memory::store64(got, state);
   memory::store64(got, state + 64L);
   memory::store64(-1L, state + 192L);
@@ -283,7 +545,11 @@ deRfun editHist(long state, long index, long dest, long* count): long {
     *count = 0L;
     return 1L;
   }
-  long slot = histAt(state, index);
+  long slot = histSlot(state, index);
+  if (slot == 0L) {
+    *count = 0L;
+    return 1L;
+  }
   long got = memory::load64(slot);
   *count = got;
   copyBytes(slot + 64L, dest, got);

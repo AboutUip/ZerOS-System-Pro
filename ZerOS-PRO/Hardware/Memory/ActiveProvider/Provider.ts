@@ -34,7 +34,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 当前生效的 Memory Provider（ZVHP1）。
+       * 当前生效的 Memory Provider（ZVHP2）。
        * 导出名必须为 `ActiveMemoryProvider`。内存线程坐座时只认此名。
        */
       export const ActiveMemoryProvider: MemoryProviderRoot.Hardware.Motherboard.Slot.MemoryProvider =

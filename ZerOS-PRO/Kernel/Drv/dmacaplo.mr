@@ -1,4 +1,4 @@
-/* 只读 ZBAR1 CAP_BITS_LO 这一只 32 位字。
+/* 只读 ZBAR2 CAP_BITS_LO 这一只 32 位字。
    先调用 dmaidIdentify。窗口对不上就返回 Closed，不写 bits，也不读 CAP_BITS_LO。
    对得上时，按字节偏移 16 读一次 32 位，与 4294967295 相与，把这一字放进 bits，返回 Ok。
    公布的原词是 0。0 是真实能力字：合同没有给这一台 DMA 引擎分配能力位。
@@ -21,7 +21,7 @@ enum DmacaploResult: long {
   Closed = -5
 }
 
-/* 相对窗口起点的字节偏移。ZBAR1 CAP_BITS_LO 在 16。这一刀只读这一只。 */
+/* 相对窗口起点的字节偏移。ZBAR2 CAP_BITS_LO 在 16。这一刀只读这一只。 */
 enum DmacaploReg: long {
   CapBitsLo = 16
 }

@@ -1,5 +1,5 @@
 /* 自动生成，不要手改。源：Toolchain/gen-machine-layout.mjs + Hardware/Machine/BringupSpec.json。 */
-/* bringup spec 827059c63d22b22e */
+/* bringup spec 740f940d68ccfe6a */
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Machine {

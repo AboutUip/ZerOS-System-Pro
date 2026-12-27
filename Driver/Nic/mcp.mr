@@ -1,6 +1,6 @@
 /* MCP 客户。只组 JSON-RPC 2.0 并读回 result。
    不握手、不重传、不解析 TLS。传输只调用 https::request。
-   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
    函数体在 mcp.obr。夹具在 mcpcheck.obr，不连外网。 */
 
 namespace https {

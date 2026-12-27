@@ -15,15 +15,16 @@ import parse;
 import draw;
 import work;
 import bio;
+import memory;
 
 
 /* 收一行的缓冲只在这里申请一次：原始行、去反斜杠行、IFS、字段区，8192 八位组。 */
 deRfun biBuf(long home, long work): long {
   long slot = lineBufAt(work);
-  long buf = obr::oct::le64(slot);
+  long buf = (memory::load64(slot));
   if (buf == 0L) {
     buf = obr::proc::alloc(home, 8192L * 4L * 8L);
-    obr::oct::le64(slot, buf);
+    memory::store64(buf, slot);
   }
   return buf;
 }
@@ -42,7 +43,7 @@ deRfun biIfs(long env, long work, long ifs): long {
   if (valueLen > 64L) {
     valueLen = 64L;
   }
-  obr::oct::copy(value, ifs, valueLen);
+  memory::move(ifs, value, valueLen);
   return valueLen;
 }
 

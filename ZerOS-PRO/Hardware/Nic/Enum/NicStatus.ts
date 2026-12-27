@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nic.NicStatus
- * @description ZNC1 状态码
+ * @description ZNC2 状态码
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -33,6 +33,8 @@ export namespace ZerOS {
       export const NicStatusBusy = 6;
       /** 参数不合法。 */
       export const NicStatusBadArgument = 7;
+      /** 链路断开，等待或操作被 LOST 唤醒。 */
+      export const NicStatusLost = 8;
     }
   }
 }

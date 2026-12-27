@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Motherboard.Slot.ProviderMeta
- * @description 可插拔 Provider 元数据（ZVHP1 §4.2）
+ * @description 可插拔 Provider 元数据（ZVHP2 §4.2）
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -19,10 +19,10 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Motherboard {
       export namespace Slot {
-        /** ProviderId 最大长度（ZVHP1：1–64） */
+        /** ProviderId 最大长度（ZVHP2：1–64） */
         export const ProviderIdMaxLength = 64;
 
-        /** ProviderVendor 最大长度（ZVHP1：1–32） */
+        /** ProviderVendor 最大长度（ZVHP2：1–32） */
         export const ProviderVendorMaxLength = 32;
 
         /** Provider 标识字符串 */
@@ -33,7 +33,7 @@ export namespace ZerOS {
 
         /**
          * 领域协议标识。
-         * 内存插头当前必须为 "ZMP1"（ZVHP1 对内存 Provider 的要求）。
+         * 内存插头当前必须为 "ZMP2"（ZVHP2 对内存 Provider 的要求）。
          */
         export type ActiveProtocol = string;
       }

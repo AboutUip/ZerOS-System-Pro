@@ -431,6 +431,11 @@ function describeFrame(frame) {
 
 async function handleSvc(side, service) {
   const memory = side.memory;
+  if (service === 30n) {
+    if (side.clockStart === undefined) side.clockStart = Date.now();
+    writeI64(memory, homeBit + 128n, BigInt(Date.now() - side.clockStart));
+    return 0n;
+  }
   if (service === 41n) {
     const reply = await nic(side.socket, 0, new Uint8Array());
     const status = reply[0] ?? 2;
@@ -685,7 +690,7 @@ async function main() {
       const take = (chunk) => {
         const text = chunk.toString();
         serverLog.push(text);
-        if (!ready && text.includes("ZNC1 NIC")) {
+        if (!ready && text.includes("ZNC2 NIC")) {
           ready = true;
           clearTimeout(timer);
           resolve();

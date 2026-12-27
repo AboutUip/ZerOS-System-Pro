@@ -23,6 +23,7 @@
 
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as ClockRoot } from "./MemoryClock";
+import { ZerOS as RamPagePoolRoot } from "../Space/RamPagePool";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -48,6 +49,7 @@ export namespace ZerOS {
         executeChannelWrite: (address: bigint, width: number, data: bigint) => void;
         executeSpanWrite: (address: bigint, bytes: Uint8Array) => void;
         executeSpanRead: (address: bigint, bytes: Uint8Array) => void;
+        executeSpanMove: (from: bigint, to: bigint, length: number) => void;
         seatActiveMemory: (supported: readonly string[]) => void;
         memoryObserveText: () => string;
       }
@@ -113,6 +115,7 @@ export namespace ZerOS {
               executeChannelWrite: channelMod.ZerOS.Hardware.Memory.executeChannelWrite,
               executeSpanWrite: channelMod.ZerOS.Hardware.Memory.executeSpanWrite,
               executeSpanRead: channelMod.ZerOS.Hardware.Memory.executeSpanRead,
+              executeSpanMove: channelMod.ZerOS.Hardware.Memory.executeSpanMove,
               seatActiveMemory: seatMod.ZerOS.Hardware.Memory.seatActiveMemory,
               memoryObserveText: seatMod.ZerOS.Hardware.Memory.memoryObserveText,
             };
@@ -147,6 +150,12 @@ export namespace ZerOS {
         if (typeof origin === "number") {
           adoptOrigin(origin);
         }
+        const ramPool = record["ramPool"];
+        const ramDirectory = record["ramDirectory"];
+        RamPagePoolRoot.Hardware.Memory.bindRamPageAllocator(
+          ramPool instanceof SharedArrayBuffer ? ramPool : null,
+          ramDirectory instanceof SharedArrayBuffer ? ramDirectory : null,
+        );
         finish(MailStatus.Bound, "");
       }
 
@@ -219,6 +228,15 @@ export namespace ZerOS {
             finish(MailStatus.Ok, paceText());
             return;
           }
+          if (op === MailOp.MoveSpan) {
+            if (!Number.isInteger(width) || width < 1 || width > SpanCeilBytes) {
+              throw new Error("[ZerOS.Hardware.Motherboard.MemoryLink] 内存搬运行长度不合法");
+            }
+            ready.executeSpanMove(address, data, width);
+            await spendBulk(width, width);
+            finish(MailStatus.Ok, paceText());
+            return;
+          }
           if (op === MailOp.WriteSpan || op === MailOp.ReadSpan) {
             const lane = span;
             if (lane === null || width < 1 || width > lane.length) {
@@ -229,6 +247,32 @@ export namespace ZerOS {
               ready.executeSpanWrite(address, view);
             } else {
               ready.executeSpanRead(address, view);
+            }
+            await spendBulk(width, width);
+            finish(MailStatus.Ok, paceText());
+            return;
+          }
+          if (op === MailOp.WriteSpans) {
+            const lane = span;
+            if (lane === null || width < 16 || width > lane.length) {
+              throw new Error("[ZerOS.Hardware.Motherboard.MemoryLink] ????????");
+            }
+            const view = new DataView(lane.buffer, lane.byteOffset, width);
+            const count = view.getUint32(0, true);
+            if (count < 1 || count > 128 || 4 + count * 12 > width) {
+              throw new Error("[ZerOS.Hardware.Motherboard.MemoryLink] ?????????");
+            }
+            let desc = 4;
+            let at = 4 + count * 12;
+            for (let index = 0; index < count; index += 1) {
+              const address = view.getBigUint64(desc, true);
+              const length = view.getUint32(desc + 8, true);
+              if (length < 1 || at + length > width) {
+                throw new Error("[ZerOS.Hardware.Motherboard.MemoryLink] ?????????");
+              }
+              ready.executeSpanWrite(address, lane.subarray(at, at + length));
+              desc += 12;
+              at += length;
             }
             await spendBulk(width, width);
             finish(MailStatus.Ok, paceText());

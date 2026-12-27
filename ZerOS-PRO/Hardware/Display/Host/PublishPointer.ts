@@ -1,13 +1,13 @@
 /**
  * @file PublishPointer.ts
- * @desc 因为浏览器的存在，迫不得已做出的让步。
- *       鼠标事件只出现在持有文档的那条线程上，显示器是唯一持有文档的虚拟硬件。
- *       这里只把事件收成整数并交给主板，不解释点击，也不刷新别的设备。
+ * @desc 浏览器指针事件进入 ZPP2 线格式队列（1/256 逻辑像素、有符号 64 位），
+ *       再把校验/合并后的 96 B 事件交给主板指针输入环。不再打旧 ZPP2 七字包。
  */
 
-import { ZerOS as ConfigRoot } from "../../Pointer/Config/PointerConfig";
 import { ZerOS as KindRoot } from "../../Pointer/Enum/EventKind";
 import { ZerOS as ButtonRoot } from "../../Pointer/Enum/Button";
+import { ZerOS as BridgeRoot } from "../../Keyboard/Host/InputHostBridge";
+import { ZerOS as InputProtocolRoot } from "../../Keyboard/Structure/InputProtocol";
 import { ZerOS as MotherboardRoot } from "../../Motherboard/Bootstrap/Motherboard";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
@@ -15,7 +15,6 @@ import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Display {
-      const CoordMax = ConfigRoot.Hardware.Pointer.PointerConfig.CoordMax;
       const EventKindMove = KindRoot.Hardware.Pointer.EventKindMove;
       const EventKindDown = KindRoot.Hardware.Pointer.EventKindDown;
       const EventKindUp = KindRoot.Hardware.Pointer.EventKindUp;
@@ -31,8 +30,65 @@ export namespace ZerOS {
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
       const TraceHostEvent = TraceOpRoot.Hardware.Diagnostics.TraceHostEvent;
+      const PointerHostQueue = BridgeRoot.Hardware.Pointer.PointerHostQueue;
+      const Zpp2Status = InputProtocolRoot.Hardware.Pointer.Zpp2Status;
+      const serializePointerEvent = InputProtocolRoot.Hardware.Pointer.serializePointerEvent;
+      type PointerHostCounters = BridgeRoot.Hardware.Pointer.HostPointerCounters;
+      type PointerSnapshotResult = InputProtocolRoot.Hardware.Pointer.PointerSnapshotResult;
+      type ProtocolPointerEvent = InputProtocolRoot.Hardware.Pointer.PointerEvent;
 
-      /** 浏览器键号收成 ZPP1 的键。不认识的键不发布。 */
+      const pointerProtocol = new PointerHostQueue();
+      const CoordScale = 256;
+
+      function quantizeWheelAxis(value: number): number {
+        if (!Number.isFinite(value)) {
+          return 0;
+        }
+        if (value > 0 && value < 1) {
+          return 1;
+        }
+        if (value < 0 && value > -1) {
+          return -1;
+        }
+        const whole = Math.trunc(value);
+        if (!Number.isSafeInteger(whole)) {
+          return whole > 0 ? Number.MAX_SAFE_INTEGER : -Number.MAX_SAFE_INTEGER;
+        }
+        return whole;
+      }
+
+      function emitPointerEvents(events: readonly ProtocolPointerEvent[]): void {
+        for (const event of events) {
+          let bytes: Uint8Array;
+          try {
+            bytes = serializePointerEvent(event);
+          } catch {
+            continue;
+          }
+          page.PublishPointerWire(bytes);
+        }
+      }
+
+      function recordProtocolPointer(kind: number, button: number, point: { readonly x: number; readonly y: number }): void {
+        const x = point.x * CoordScale;
+        const y = point.y * CoordScale;
+        if (kind === EventKindMove) {
+          const result = pointerProtocol.move(x, y);
+          emitPointerEvents(result.events);
+          return;
+        }
+        if (kind === EventKindDown) {
+          const result = pointerProtocol.button(button, true, x, y);
+          emitPointerEvents(result.events);
+          return;
+        }
+        if (kind === EventKindUp) {
+          const result = pointerProtocol.button(button, false, x, y);
+          emitPointerEvents(result.events);
+        }
+      }
+
+      /** 浏览器键号收成 ZPP2 的键号；不认识的键不发布。 */
       function buttonOf(button: number): number | null {
         if (button === 0) {
           return ButtonLeft;
@@ -50,24 +106,6 @@ export namespace ZerOS {
           return ButtonForward;
         }
         return null;
-      }
-
-      /** 修饰位和键盘同一套：Shift、Ctrl、Alt、Meta。 */
-      function modifiersOf(event: MouseEvent): number {
-        let modifiers = 0;
-        if (event.shiftKey) {
-          modifiers += 1;
-        }
-        if (event.ctrlKey) {
-          modifiers += 2;
-        }
-        if (event.altKey) {
-          modifiers += 4;
-        }
-        if (event.metaKey) {
-          modifiers += 8;
-        }
-        return modifiers;
       }
 
       /**
@@ -102,99 +140,45 @@ export namespace ZerOS {
         if (y >= canvas.height) {
           y = canvas.height - 1;
         }
-        if (x > CoordMax || y > CoordMax) {
-          return null;
-        }
         return { x, y };
-      }
-
-      /**
-       * 垂直分量在低 16 位，水平分量在接着的 16 位，都是补码。
-       * 不到 1 的非零分量收成 1 格，否则触控板的小步进会被截成 0，固件看不到滚轮。
-       */
-      function packWheel(deltaX: number, deltaY: number): bigint {
-        const quantizeAxis = (value: number): number => {
-          if (!Number.isFinite(value)) {
-            return 0;
-          }
-          if (value > 0 && value < 1) {
-            return 1;
-          }
-          if (value < 0 && value > -1) {
-            return -1;
-          }
-          const whole = Math.trunc(value);
-          if (whole > 32767) {
-            return 32767;
-          }
-          if (whole < -32768) {
-            return -32768;
-          }
-          return whole;
-        };
-        const vertical = quantizeAxis(deltaY) & 0xffff;
-        const horizontal = quantizeAxis(deltaX) & 0xffff;
-        return BigInt(vertical) | (BigInt(horizontal) << 16n);
       }
 
       /** 关联号只在一次页面会话内唯一；16 位足够覆盖一次采集。 */
       let nextCorrelation = 0;
-
-      /**
-       * 这一帧还没交出去的滚轮。
-       * 触控板一次手势会连着送来几十个 wheel。若每个都立刻推进客机，
-       * 客机还在画上一帧时，后面的分量全堆在浏览器里，松手才一次冲出来。
-       * 这里把同一帧的分量加在一起，动画帧到了再交一次。
-       */
-      let wheelX = 0;
-      let wheelY = 0;
-      let wheelModifiers = 0;
-      let wheelPoint: { readonly x: number; readonly y: number } | null = null;
-      let wheelFrame = 0;
 
       function correlation(): number {
         nextCorrelation = nextCorrelation % 65535 + 1;
         return nextCorrelation;
       }
 
-      /**
-       * 收成 ZPP1 的 6 个语义字。
-       * 种类只说明浏览器触发了哪一种监听，不决定这个键做什么。
-       */
-      function packEvent(
-        kind: number,
-        button: number,
-        point: { readonly x: number; readonly y: number },
-        modifiers: number,
-        wheel: bigint,
-      ): readonly bigint[] {
-        return [BigInt(kind), BigInt(button), BigInt(point.x), BigInt(point.y), BigInt(modifiers), wheel];
-      }
-
       /** 截住这次鼠标事件并发布。页面上的其它监听不再看见它。 */
-      function publish(kind: number, button: number, event: MouseEvent, wheel: bigint, clamp: boolean): void {
+      function publish(_kind: number, button: number, event: MouseEvent, _wheel: bigint, clamp: boolean): void {
         event.preventDefault();
         event.stopPropagation();
         const point = locate(event, clamp);
-        if (point === null) {
+        if (point === null || _kind === EventKindWheel) {
           return;
         }
+        recordProtocolPointer(_kind, button, point);
         const id = correlation();
-        /* 先交给主板；同步投递失败会由 sendBoard 记 HostReject page，这里不再记成功事件。 */
-        page.PublishPointer([...packEvent(kind, button, point, modifiersOf(event), wheel), BigInt(id)]);
-        /* pointermove 太密，只记按下/松开/滚轮，避免把环冲掉。 */
-        if (kind !== EventKindMove) {
-          traceInstant(TraceOp.Input, TraceLayer.Host, -1, id, kind);
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.PointerPage, kind);
+        /* pointermove 太密，只记按下/松开，避免把环冲掉。 */
+        if (_kind !== EventKindMove) {
+          traceInstant(TraceOp.Input, TraceLayer.Host, -1, id, _kind);
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.PointerPage, _kind);
         }
       }
 
-      /**
-       * 接上指针的移动、按下、松开和滚轮。
-       * 听指针事件，并在记下之后取消默认动作，这样浏览器不再另发一套鼠标事件。
-       * 必须在封印之后调用。封印名单里没有这三件，否则捕获阶段会把它们丢掉。
-       * 右键菜单只取消，不另记一次事件，按下和松开已经记过右键。
-       */
+      /** ZPP2 指针队列计数，供宿主诊断使用。 */
+      export function pointerProtocolStats(): PointerHostCounters {
+        return pointerProtocol.stats;
+      }
+
+      /** 当前指针活动快照。 */
+      export function pointerProtocolSnapshot(): PointerSnapshotResult {
+        return pointerProtocol.snapshot();
+      }
+
+      /** 接上指针的移动、按下、松开和滚轮。必须在封印之后调用。 */
       export function publishPointer(): void {
         window.addEventListener("pointermove", (event: PointerEvent): void => {
           publish(EventKindMove, ButtonNone, event, 0n, false);
@@ -213,42 +197,28 @@ export namespace ZerOS {
           }
           publish(EventKindUp, button, event, 0n, true);
         }, true);
-        const flushWheel = (): void => {
-          wheelFrame = 0;
-          const point = wheelPoint;
-          const deltaX = wheelX;
-          const deltaY = wheelY;
-          const modifiers = wheelModifiers;
-          wheelPoint = null;
-          wheelX = 0;
-          wheelY = 0;
-          if (point === null || (deltaX === 0 && deltaY === 0)) {
-            return;
-          }
-          const id = correlation();
-          page.PublishPointer([
-            ...packEvent(EventKindWheel, ButtonNone, point, modifiers, packWheel(deltaX, deltaY)),
-            BigInt(id),
-          ]);
-          traceInstant(TraceOp.Input, TraceLayer.Host, -1, id, EventKindWheel);
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.PointerPage, EventKindWheel);
-        };
         window.addEventListener("wheel", (event: WheelEvent): void => {
-          /* 必须在这次监听里取消默认滚动。拖到动画帧再取消已经晚了，页面会先跟着滚。 */
           event.preventDefault();
           event.stopPropagation();
           const point = locate(event, false);
-          if (point === null) {
+          if (point === null || (event.deltaX === 0 && event.deltaY === 0)) {
             return;
           }
-          wheelX += event.deltaX;
-          wheelY += event.deltaY;
-          wheelModifiers = modifiersOf(event);
-          wheelPoint = point;
-          if (wheelFrame !== 0) {
+          const wheelXUnits = BigInt(quantizeWheelAxis(event.deltaX)) * BigInt(CoordScale);
+          const wheelYUnits = BigInt(quantizeWheelAxis(event.deltaY)) * BigInt(CoordScale);
+          const wheelResult = pointerProtocol.wheel(
+            point.x * CoordScale,
+            point.y * CoordScale,
+            wheelXUnits,
+            wheelYUnits,
+          );
+          if (wheelResult.status !== Zpp2Status.Ok) {
             return;
           }
-          wheelFrame = requestAnimationFrame(flushWheel);
+          emitPointerEvents(wheelResult.events);
+          const id = correlation();
+          traceInstant(TraceOp.Input, TraceLayer.Host, -1, id, EventKindWheel);
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, -1, TraceHostEvent.PointerPage, EventKindWheel);
         }, { capture: true, passive: false });
         window.addEventListener("contextmenu", (event: MouseEvent): void => {
           event.preventDefault();

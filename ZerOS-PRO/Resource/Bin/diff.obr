@@ -31,10 +31,8 @@
    POSIX 把另一边的最后一个名字接在目录后面比较。符号链接不存在，所以目录环
    不可能出现；递归深度仍限制为 8 层，超过写 diff: too deep，退出 2。
 
-   每个文件最多 8192 行，一行不含换行最多 8192 个八位组，超过写
-   diff: too many lines 或 diff: line too long，退出 2。普通文件按偏移重读，
-   不整份放进堆；标准输入最多 131072 个八位组，超过写
-   diff: standard input too large，退出 2。读失败写 diff: read error，
+   每个文件的行数和单行长度按需在堆里增长，不再设固定上限。普通文件和
+   标准输入正文都按需放进堆，行表记录每行起止偏移。读失败写 diff: read error，
    写失败写 diff: write error，都退出 2。打不开写
    diff: 路径: No such file or directory，退出 2。
    诊断英文 ASCII，写描述符 2，前缀 diff:。文字走 obr.sys.print 的 text，行内八位组走 print 的 out。
@@ -55,9 +53,10 @@ import obr.proc.exit;
 import obr.proc.proc;
 import obr.text.text;
 import obr.text.num;
+import memory;
 
 deRfun storeOctet(long value, long address): void {
-  obr::oct::put(address, 0L, value);
+  memory::storeOctet(value, address);
 }
 
 deRfun load64(long address): long {
@@ -79,11 +78,12 @@ struct Diff {
   long report;
   long opt;
   long optLen;
-  long starts1;
-  long starts2;
   long bufA;
   long bufB;
+  long bufACap;
+  long bufBCap;
   long map;
+  long mapCap;
   long stamp;
   long leaf;
 }
@@ -98,22 +98,8 @@ struct Lines {
   long starts;
   long count;
   long finalNl;
-}
-
-deRfun lineMax(): long {
-  return 8192L;
-}
-
-deRfun rowMax(): long {
-  return 8192L;
-}
-
-deRfun chunkMax(): long {
-  return 4096L;
-}
-
-deRfun bodyMax(): long {
-  return 131072L;
+  long bodyCap;
+  long startsCap;
 }
 
 deRfun depthMax(): long {
@@ -121,11 +107,55 @@ deRfun depthMax(): long {
 }
 
 deRfun pathMax(): long {
-  return 2048L;
+  return 8192L;
+}
+
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
 }
 
 deRfun putText(long addr, long at, string text): long {
@@ -173,10 +203,11 @@ storeOctet(text[index], obr::proc::bytes(home) + index * 8L);
 
 deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
+  long block = obr::proc::ioOctets();
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > block) {
+      chunk = block;
     }
     long index = 0L;
     while (index < chunk) {
@@ -196,42 +227,15 @@ deRfun miss(long home, long addr, long count): void {
 
 deRfun plant(long home, long addr, long count): void {
 store64(count, obr::proc::path(home));
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  if (count > 0L) {
+    memory::move(obr::proc::path(home) + 64L, addr, count);
+  }
 }
 
 deRfun finish(long home, long code): int {
   obr::print::flush(home);
   obr::exit::once(code);
   return 0;
-}
-
-/* 字节区开头已经放好 count 个八位组。失败返回 2，诊断已经写过。 */
-deRfun writeReady(long home, long* place, long count): long {
-  long pending = count;
-  while (pending > 0L) {
-    long chunk = pending;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
-    }
-    if (obr::proc::write(home, 1L, *place, chunk) != 0L) {
-      writeErr(home, "diff: write error\n");
-      return 2L;
-    }
-    long wrote = obr::proc::slot(home, 320L);
-    if (wrote < 1L) {
-      writeErr(home, "diff: write error\n");
-      return 2L;
-    }
-    if (wrote > chunk) {
-      wrote = chunk;
-    }
-    pending = pending - wrote;
-    *place = *place + wrote;
-    if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + wrote * 8L, obr::proc::bytes(home), pending);
-    }
-  }
-  return 0L;
 }
 
 deRfun outText(Diff* d, long* place, string text): long {
@@ -246,6 +250,17 @@ deRfun outText(Diff* d, long* place, string text): long {
 deRfun outSpan(Diff* d, long* place, long addr, long count): long {
   *place = *place + 0L;
   if (count <= 0L) {
+    return 0L;
+  }
+  if (count <= 64L) {
+    long index = 0L;
+    while (index < count) {
+      if (obr::print::byte(d.home, u8(addr + index * 8L)) != 0L) {
+        writeErr(d.home, "diff: write error\n");
+        return 2L;
+      }
+      index = index + 1L;
+    }
     return 0L;
   }
   if (obr::print::out(d.home, addr, count) != 0L) {
@@ -314,11 +329,15 @@ deRfun joinPath(long parent, long parentLen, long name, long nameLen, long dest,
   if (total > cap) {
     return -1L;
   }
-  obr::oct::copy(parent, dest, parentLen);
+  if (parentLen > 0L) {
+    memory::move(dest, parent, parentLen);
+  }
   if (slash == 1L) {
 storeOctet(47L, dest + parentLen * 8L);
   }
-  obr::oct::copy(name, dest + (parentLen + slash) * 8L, nameLen);
+  if (nameLen > 0L) {
+    memory::move(dest + (parentLen + slash) * 8L, name, nameLen);
+  }
   return total;
 }
 
@@ -357,10 +376,10 @@ deRfun lineLen(Lines* ln, long index): long {
   return end - start - 1L;
 }
 
-/* 把第 index 行读进 dest。dest 至少 8192 个八位组。 */
+/* 把第 index 行读进 dest；dest 的容量由调用方按需扩容。 */
 deRfun lineGet(long home, Lines* ln, long index, long dest): long {
   long len = lineLen(ln, index);
-  if (len < 0L || len > lineMax()) {
+  if (len < 0L) {
     writeErr(home, "diff: read error\n");
     return 2L;
   }
@@ -369,20 +388,19 @@ deRfun lineGet(long home, Lines* ln, long index, long dest): long {
   }
   long start = load64(ln.starts + index * 64L);
   if (ln.body != 0L) {
-    obr::oct::copy(ln.body + start * 8L, dest, len);
+    if (len <= 1024L) {
+      long offset = 0L;
+      while (offset < len) {
+        memory::storeOctet(u8(ln.body + (start + offset) * 8L), dest + offset * 8L);
+        offset = offset + 1L;
+      }
+    } else {
+      memory::move(dest, ln.body + start * 8L, len);
+    }
     return 0L;
   }
-  if (obr::proc::read(home, ln.fd, start, len) != 0L) {
-    writeErr(home, "diff: read error\n");
-    return 2L;
-  }
-  long got = obr::proc::slot(home, 320L);
-  if (got != len) {
-    writeErr(home, "diff: read error\n");
-    return 2L;
-  }
-  obr::oct::copy(obr::proc::bytes(home), dest, len);
-  return 0L;
+  writeErr(home, "diff: read error\n");
+  return 2L;
 }
 
 /* 放下已经打开的普通文件或标准输入缓冲。 */
@@ -391,46 +409,65 @@ deRfun dropLines(Diff* d, Lines* ln): void {
     obr::proc::close(d.home, ln.fd);
     ln.owned = 0L;
   }
-  if (ln.body != 0L) {
-    obr::proc::free(d.home, ln.body, bodyMax() * 8L);
+  if (ln.body != 0L && ln.bodyCap > 0L) {
+    obr::proc::free(d.home, ln.body, ln.bodyCap * 8L);
     ln.body = 0L;
+    ln.bodyCap = 0L;
+  }
+  if (ln.starts != 0L && ln.startsCap > 0L) {
+    obr::proc::free(d.home, ln.starts, ln.startsCap * 8L);
+    ln.starts = 0L;
+    ln.startsCap = 0L;
   }
 }
 
-/* 读入 path 或标准输入。普通文件只建行表，正文留在原文件里。 */
-deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, long starts, Lines* ln): long {
+deRfun ensureStart(Diff* d, Lines* ln, long entries): long {
+  long need = entries * 8L;
+  if (need <= ln.startsCap) {
+    return 1L;
+  }
+  long nextCap = ln.startsCap;
+  long grown = growBytes(d.home, ln.starts, ln.startsCap, (ln.count + 1L) * 8L, need, &nextCap);
+  if (grown == 0L) {
+    return 0L;
+  }
+  ln.starts = grown;
+  ln.startsCap = nextCap;
+  return 1L;
+}
+
+/* 读入 path 或标准输入，正文按需放进堆并建立行表。 */
+deRfun loadLines(Diff* d, long addr, long count, long stdinFlag, Lines* ln): long {
   ln.owned = 0L;
   ln.body = 0L;
+  ln.bodyCap = 0L;
   ln.bodyLen = 0L;
-  ln.starts = starts;
+  ln.starts = 0L;
+  ln.startsCap = 0L;
   ln.count = 0L;
   ln.finalNl = 1L;
-store64(0L, starts);
   if (stdinFlag == 1L) {
     ln.fd = 0L;
-    ln.body = obr::proc::alloc(d.home, bodyMax() * 8L);
-    if (ln.body == 0L) {
-      writeErr(d.home, "diff: out of memory\n");
-      return 2L;
-    }
   } else {
     if (count < 1L || count > 8192L) {
       miss(d.home, addr, count);
+      dropLines(d, ln);
       return 2L;
     }
     plant(d.home, addr, count);
     if (obr::proc::open(d.home, 0L) != 0L) {
       miss(d.home, addr, count);
+      dropLines(d, ln);
       return 2L;
     }
     ln.fd = obr::proc::slot(d.home, 192L);
     ln.owned = 1L;
   }
   long off = 0L;
-  long cursorLen = 0L;
   long reading = 1L;
+  long block = obr::proc::ioOctets();
   while (reading == 1L) {
-    if (obr::proc::read(d.home, ln.fd, off, chunkMax()) != 0L) {
+    if (obr::proc::read(d.home, ln.fd, off, block) != 0L) {
       writeErr(d.home, "diff: read error\n");
       dropLines(d, ln);
       return 2L;
@@ -441,59 +478,116 @@ store64(0L, starts);
       dropLines(d, ln);
       return 2L;
     }
-    if (got > chunkMax()) {
-      got = chunkMax();
+    if (got > block) {
+      got = block;
     }
     if (got == 0L) {
       reading = 0L;
     } else {
-      long index = 0L;
-      while (index < got) {
-        long octet = u8(obr::proc::bytes(d.home) + index * 8L);
-        long absolute = off + index;
-        if (ln.body != 0L) {
-          if (absolute >= bodyMax()) {
-            writeErr(d.home, "diff: standard input too large\n");
-            dropLines(d, ln);
-            return 2L;
-          }
-storeOctet(octet, ln.body + absolute * 8L);
+      long need = off + got;
+      if (need > ln.bodyCap) {
+        long nextCap = ln.bodyCap;
+        long grown = growBytes(d.home, ln.body, ln.bodyCap, off, need, &nextCap);
+        if (grown == 0L) {
+          writeErr(d.home, "diff: out of memory\n");
+          dropLines(d, ln);
+          return 2L;
         }
-        if (octet == 10L) {
-          if (ln.count >= rowMax()) {
-            writeErr(d.home, "diff: too many lines\n");
-            dropLines(d, ln);
-            return 2L;
-          }
-          ln.count = ln.count + 1L;
-store64(absolute + 1L, starts + ln.count * 64L);
-          cursorLen = 0L;
-          ln.finalNl = 1L;
-        } else {
-          cursorLen = cursorLen + 1L;
-          if (cursorLen > lineMax()) {
-            writeErr(d.home, "diff: line too long\n");
-            dropLines(d, ln);
-            return 2L;
-          }
-          ln.finalNl = 0L;
-        }
-        index = index + 1L;
+        ln.body = grown;
+        ln.bodyCap = nextCap;
       }
-      off = off + got;
+      if (memory::move(ln.body + off * 8L, obr::proc::bytes(d.home), got) != got) {
+        writeErr(d.home, "diff: read error\n");
+        dropLines(d, ln);
+        return 2L;
+      }
+      off = need;
     }
   }
+  if (ln.owned == 1L) {
+    obr::proc::close(d.home, ln.fd);
+    ln.owned = 0L;
+  }
   ln.bodyLen = off;
-  if (ln.finalNl == 0L) {
-    if (ln.count >= rowMax()) {
-      writeErr(d.home, "diff: too many lines\n");
+  if (off == 0L) {
+    if (ensureStart(d, ln, 2L) == 0L) {
+      writeErr(d.home, "diff: out of memory\n");
       dropLines(d, ln);
       return 2L;
     }
-    ln.count = ln.count + 1L;
-store64(off, starts + ln.count * 64L);
+    store64(0L, ln.starts);
+    return 0L;
   }
+  ln.finalNl = u8(ln.body + (off - 1L) * 8L) == 10L ? 1L : 0L;
+  long lines = memory::scan(ln.body, off, 0L, 0L);
+  if (lines < 0L) {
+    writeErr(d.home, "diff: read error\n");
+    dropLines(d, ln);
+    return 2L;
+  }
+  long rows = lines;
+  if (ln.finalNl == 0L) {
+    rows = rows + 1L;
+  }
+  if (ensureStart(d, ln, rows + 1L) == 0L) {
+    writeErr(d.home, "diff: out of memory\n");
+    dropLines(d, ln);
+    return 2L;
+  }
+  store64(0L, ln.starts);
+  long index = 0L;
+  long row = 0L;
+  while (index < off) {
+    if (u8(ln.body + index * 8L) == 10L) {
+      row = row + 1L;
+      store64(index + 1L, ln.starts + row * 64L);
+    }
+    index = index + 1L;
+  }
+  if (ln.finalNl == 0L) {
+    row = row + 1L;
+    store64(off, ln.starts + row * 64L);
+  }
+  ln.count = row;
   return 0L;
+}
+
+deRfun lineA(Diff* d, Lines* ln, long index): long {
+  long len = lineLen(ln, index);
+  if (len < 0L) {
+    writeErr(d.home, "diff: read error\n");
+    return 2L;
+  }
+  if (len > 0L) {
+    long nextCap = d.bufACap;
+    long grown = growBytes(d.home, d.bufA, d.bufACap, 0L, len, &nextCap);
+    if (grown == 0L) {
+      writeErr(d.home, "diff: out of memory\n");
+      return 2L;
+    }
+    d.bufA = grown;
+    d.bufACap = nextCap;
+  }
+  return lineGet(d.home, ln, index, d.bufA);
+}
+
+deRfun lineB(Diff* d, Lines* ln, long index): long {
+  long len = lineLen(ln, index);
+  if (len < 0L) {
+    writeErr(d.home, "diff: read error\n");
+    return 2L;
+  }
+  if (len > 0L) {
+    long nextCap = d.bufBCap;
+    long grown = growBytes(d.home, d.bufB, d.bufBCap, 0L, len, &nextCap);
+    if (grown == 0L) {
+      writeErr(d.home, "diff: out of memory\n");
+      return 2L;
+    }
+    d.bufB = grown;
+    d.bufBCap = nextCap;
+  }
+  return lineGet(d.home, ln, index, d.bufB);
 }
 
 deRfun isBlank(long octet): long {
@@ -559,10 +653,34 @@ deRfun mapAt(Diff* d, long index): long {
 deRfun sameAt(Diff* d, Lines* a, Lines* b, long index): long {
   long aLen = lineLen(a, index);
   long bLen = lineLen(b, index);
-  if (lineGet(d.home, a, index, d.bufA) != 0L) {
+  if (d.ignoreBlank == 0L) {
+    if (aLen != bLen) {
+      return 1L;
+    }
+    if (aLen <= 0L) {
+      return 0L;
+    }
+    long aStart = load64(a.starts + index * 64L);
+    long bStart = load64(b.starts + index * 64L);
+    if (aLen <= 1024L) {
+      long offset = 0L;
+      while (offset < aLen) {
+        if (u8(a.body + (aStart + offset) * 8L) != u8(b.body + (bStart + offset) * 8L)) {
+          return 1L;
+        }
+        offset = offset + 1L;
+      }
+      return 0L;
+    }
+    if (memory::compare(a.body + aStart * 8L, b.body + bStart * 8L, aLen) == 0L) {
+      return 0L;
+    }
+    return 1L;
+  }
+  if (lineA(d, a, index) != 0L) {
     return 2L;
   }
-  if (lineGet(d.home, b, index, d.bufB) != 0L) {
+  if (lineB(d, b, index) != 0L) {
     return 2L;
   }
   if (sameBuffers(d.bufA, aLen, d.bufB, bLen, d.ignoreBlank) == 1L) {
@@ -572,6 +690,16 @@ deRfun sameAt(Diff* d, Lines* a, Lines* b, long index): long {
 }
 
 deRfun buildMap(Diff* d, Lines* a, Lines* b, long total, long* differed): long {
+  if (total > 0L) {
+    long nextCap = d.mapCap;
+    long mapBuf = growBytes(d.home, d.map, d.mapCap, 0L, total, &nextCap);
+    if (mapBuf == 0L) {
+      writeErr(d.home, "diff: out of memory\n");
+      return 2L;
+    }
+    d.map = mapBuf;
+    d.mapCap = nextCap;
+  }
   long index = 0L;
   long count = 0L;
   while (index < total) {
@@ -601,14 +729,20 @@ storeOctet(mark, d.map + index * 8L);
 
 deRfun emitLine(Diff* d, Lines* ln, long index, string mark, long* place): long {
   long len = lineLen(ln, index);
-  if (lineGet(d.home, ln, index, d.bufA) != 0L) {
-    return 2L;
-  }
   if (outText(d, place, mark) != 0L) {
     return 2L;
   }
-  if (outSpan(d, place, d.bufA, len) != 0L) {
-    return 2L;
+  if (len > 0L) {
+    if (ln.body != 0L) {
+      long start = load64(ln.starts + index * 64L);
+      if (outSpan(d, place, ln.body + start * 8L, len) != 0L) {
+        return 2L;
+      }
+    } else {
+      if (lineA(d, ln, index) != 0L || outSpan(d, place, d.bufA, len) != 0L) {
+        return 2L;
+      }
+    }
   }
   return outText(d, place, "\n");
 }
@@ -948,7 +1082,7 @@ deRfun emitScriptBody(Diff* d, Lines* b, long first, long last, long base, long*
   long index = first;
   while (index <= last) {
     long len = lineLen(b, index);
-    if (lineGet(d.home, b, index, d.bufA) != 0L) {
+    if (lineA(d, b, index) != 0L) {
       return 2L;
     }
     if (len == 1L && u8(d.bufA) == 46L) {
@@ -971,7 +1105,7 @@ deRfun emitScriptBody(Diff* d, Lines* b, long first, long last, long base, long*
   index = first;
   while (index <= last) {
     long len = lineLen(b, index);
-    if (lineGet(d.home, b, index, d.bufA) != 0L) {
+    if (lineA(d, b, index) != 0L) {
       return 2L;
     }
     if (len == 1L && u8(d.bufA) == 46L) {
@@ -1399,10 +1533,10 @@ deRfun emitCommandLine(Diff* d, long p1, long p1Len, long p2, long p2Len, long* 
 deRfun compareFiles(Diff* d, long p1, long p1Len, long in1, long p2, long p2Len, long in2, long announce, long* place): long {
   Lines a;
   Lines b;
-  if (loadLines(d, p1, p1Len, in1, d.starts1, &a) != 0L) {
+  if (loadLines(d, p1, p1Len, in1, &a) != 0L) {
     return 2L;
   }
-  if (loadLines(d, p2, p2Len, in2, d.starts2, &b) != 0L) {
+  if (loadLines(d, p2, p2Len, in2, &b) != 0L) {
     dropLines(d, &a);
     return 2L;
   }
@@ -1570,7 +1704,7 @@ deRfun compareDirs(Diff* d, long p1, long p1Len, long p2, long p2Len, long depth
         failed = 2L;
         reading = 0L;
       } else {
-        obr::oct::copy(obr::proc::bytes(d.home), name, nameLen);
+        memory::move(name, obr::proc::bytes(d.home), nameLen);
         index = index + 1L;
         if (isDot(name, nameLen) == 0L) {
           long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
@@ -1664,7 +1798,7 @@ deRfun compareDirs(Diff* d, long p1, long p1Len, long p2, long p2Len, long depth
           failed = 2L;
           reading = 0L;
         } else {
-          obr::oct::copy(obr::proc::bytes(d.home), name, nameLen);
+          memory::move(name, obr::proc::bytes(d.home), nameLen);
           index = index + 1L;
           if (isDot(name, nameLen) == 0L) {
             long len1 = joinPath(p1, p1Len, name, nameLen, child1, pathMax());
@@ -1799,6 +1933,12 @@ deRfun main(array[string] args): int {
   d.brief = 0L;
   d.report = 0L;
   d.optLen = 0L;
+  d.bufA = 0L;
+  d.bufB = 0L;
+  d.bufACap = 0L;
+  d.bufBCap = 0L;
+  d.map = 0L;
+  d.mapCap = 0L;
   long place = 0L;
   long count = (long)length(args);
   long index = 1L;
@@ -1913,14 +2053,9 @@ deRfun main(array[string] args): int {
     return finish(home, 2L);
   }
   d.opt = obr::proc::alloc(home, 128L * 8L);
-  d.starts1 = obr::proc::alloc(home, (rowMax() + 1L) * 64L);
-  d.starts2 = obr::proc::alloc(home, (rowMax() + 1L) * 64L);
-  d.bufA = obr::proc::alloc(home, lineMax() * 8L);
-  d.bufB = obr::proc::alloc(home, lineMax() * 8L);
-  d.map = obr::proc::alloc(home, rowMax() * 8L);
   d.stamp = obr::proc::alloc(home, 128L * 8L);
   d.leaf = obr::proc::alloc(home, 8192L * 8L);
-  if (d.opt == 0L || d.starts1 == 0L || d.starts2 == 0L || d.bufA == 0L || d.bufB == 0L || d.map == 0L || d.stamp == 0L || d.leaf == 0L) {
+  if (d.opt == 0L || d.stamp == 0L || d.leaf == 0L) {
     writeErr(home, "diff: out of memory\n");
     return finish(home, 2L);
   }

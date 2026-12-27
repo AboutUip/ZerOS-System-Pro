@@ -14,17 +14,72 @@ export deRfun nic::probe(): long {
 }
 
 export deRfun nic::send(long address, long length): long {
+  return nic::sendQueue(1L, address, length);
+}
+
+export deRfun nic::sendQueue(long queue, long address, long length): long {
   long home = nic::home();
   memory::store64(length, home + 128L);
   memory::store64(address, home + 192L);
+  memory::store64(queue, home + 448L);
+  memory::store64(0L, home + 512L);
   return obr::os::svc(42L);
 }
 
-export deRfun nic::recv(long address, long capacity): long {
+export deRfun nic::sendBatch(long queue, long address, long length): long {
+  long home = nic::home();
+  memory::store64(length, home + 128L);
+  memory::store64(address, home + 192L);
+  memory::store64(queue, home + 448L);
+  memory::store64(1L, home + 512L);
+  return obr::os::svc(42L);
+}
+
+deRfun nic::clampWait(long waitMs): long {
+  long wait = waitMs;
+  if (wait < 0L) {
+    wait = 0L;
+  }
+  if (wait > 60000L) {
+    wait = 60000L;
+  }
+  return wait;
+}
+
+export deRfun nic::recvWait(long address, long capacity, long waitMs): long {
+  return nic::recvQueueWait(1L, address, capacity, waitMs);
+}
+
+export deRfun nic::recvQueueWait(long queue, long address, long capacity, long waitMs): long {
   long home = nic::home();
   memory::store64(capacity, home + 128L);
   memory::store64(address, home + 192L);
-  return obr::os::svc(43L);
+  memory::store64(nic::clampWait(waitMs), home + 384L);
+  memory::store64(queue, home + 448L);
+  memory::store64(0L, home + 512L);
+  long got = obr::os::svc(43L);
+  memory::store64(0L, home + 384L);
+  return got;
+}
+
+export deRfun nic::recvQueue(long queue, long address, long capacity): long {
+  return nic::recvQueueWait(queue, address, capacity, 0L);
+}
+
+export deRfun nic::recvBatch(long queue, long address, long capacity, long waitMs): long {
+  long home = nic::home();
+  memory::store64(capacity, home + 128L);
+  memory::store64(address, home + 192L);
+  memory::store64(nic::clampWait(waitMs), home + 384L);
+  memory::store64(queue, home + 448L);
+  memory::store64(1L, home + 512L);
+  long got = obr::os::svc(43L);
+  memory::store64(0L, home + 384L);
+  return got;
+}
+
+export deRfun nic::recv(long address, long capacity): long {
+  return nic::recvWait(address, capacity, 0L);
 }
 
 export deRfun nic::selfCheck(): long {
@@ -37,6 +92,14 @@ export deRfun nic::info(long* frameMax, long* queueDepth, long* wireKind): long 
   *frameMax = memory::load64(home + 192L);
   *queueDepth = memory::load64(home + 256L);
   *wireKind = memory::load64(home + 320L);
+  return status;
+}
+
+export deRfun nic::queues(long* rxQueues, long* txQueues): long {
+  long status = nic::probe();
+  long home = nic::home();
+  *rxQueues = memory::load64(home + 576L);
+  *txQueues = memory::load64(home + 640L);
   return status;
 }
 

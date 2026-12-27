@@ -30,7 +30,7 @@ deRfun bufferLive(long home, long storage): long {
   if (memory::load64(storage - 64L) != -1L) {
     return 0L;
   }
-  if (memory::load64(storage - 128L) != printCap() * 8L) {
+  if (memory::load64(storage - 128L) < printCap() * 8L) {
     return 0L;
   }
   return 1L;
@@ -94,8 +94,7 @@ deRfun drain(long home): long {
     if (chunk > printCap()) {
       chunk = printCap();
     }
-    copyOctets(buf + offset * 8L, obr::proc::bytes(home), chunk);
-    long status = obr::proc::write(home, 1L, place, chunk);
+    long status = obr::proc::writeFrom(home, 1L, place, buf + offset * 8L, chunk);
     long wrote = obr::proc::slot(home, 320L);
     /* 非阻塞描述符环满时回 14。留下还没写走的字节，调用结束，不再睡。 */
     if (status == 14L) {
@@ -149,7 +148,7 @@ deRfun sync(long home): long {
   if (hold(home, 0L, 0L, &buf, &used, &place, &epoch) == 0L) {
     return 1L;
   }
-  /* 缓冲不到 4KB 就不按帧切开：整块一次写出，少等很多次显示拍。
+  /* 缓冲没满就不按帧切开：整块一次写出，少等很多次显示拍。
      程序退出时 finish 会显式 flush，提示符前一定看得到。 */
   if (used < printCap()) {
     return 0L;
@@ -166,7 +165,7 @@ deRfun sync(long home): long {
   return 0L;
 }
 
-/* 放入一个八位组。满 4096 才交出，换行不再单独触发。
+/* 放入一个八位组。满 printCap 才交出，换行不再单独触发。
    列目录这类程序一条一行，按换行交出会把一次命令拆成几十次写，
    每次写都要等一次 feed+present，这才是 ls 慢的主因。
    程序结束前会显式 flush，提示符之前一定看得到。 */

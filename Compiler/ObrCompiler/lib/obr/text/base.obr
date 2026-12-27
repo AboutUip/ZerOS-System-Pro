@@ -92,9 +92,6 @@ deRfun obr::base::read(string text, long radix, long* value): long {
 
 deRfun obr::base::hex(string raw): string {
   int count = length(raw);
-  if (count > 128) {
-    return "";
-  }
   string digits = "0123456789abcdef";
   string out = "";
   int index = 0;
@@ -112,9 +109,6 @@ deRfun obr::base::hex(string raw): string {
 
 deRfun obr::base::b64(string raw): string {
   int count = length(raw);
-  if (count > 192) {
-    return "";
-  }
   string alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   string out = "";
   int index = 0;
@@ -156,7 +150,7 @@ deRfun obr::base::unb64(string coded, list[long] out): long {
   if (count == 0) {
     return 0L;
   }
-  if (count > 256 || count % 4 != 0) {
+  if (count % 4 != 0) {
     return 7L;
   }
   int index = 0;

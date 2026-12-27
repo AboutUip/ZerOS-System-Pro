@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nic.NicOpcode
- * @description ZNC1 的 WebSocket 请求操作码
+ * @description ZNC2 的 WebSocket 请求操作码
  *
  * ---------------------------------------------------------------------------
  * 文件职责

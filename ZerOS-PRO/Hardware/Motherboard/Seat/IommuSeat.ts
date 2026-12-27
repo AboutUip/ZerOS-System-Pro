@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Motherboard.IommuSeat
- * @description 主板上的 ZIOMMU1 座位
+ * @description 主板上的 ZIOMMU2 座位
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
  * 把已经落地的 IOMMU 寄存器按公布的窗口坐上。
  * 32 位访问交给设备。更宽或没对齐的访问命中并失败，不落到内存颗粒。
- * MachineSpec 的 `devices` 没有这台设备。`iommu.fault_irq` 是模型自检用的线，不送进 ZIRQ1。
+ * MachineSpec 的 `devices` 没有这台设备。`iommu.fault_irq` 是模型自检用的线，不送进 ZIRQ2。
  * `iommu.baseBytes` 那一页只是占位，不拿来当 BAR，也不挪走。
  * 已经坐上的那一台可以由调用方取回，用来做映射和翻译。取回的仍是这一台，不另造一台，也不改这一窗。
  * 不改 trng0、时钟和 DMA 的座位，也不把驱动阶段写成已经做完。
@@ -25,7 +25,7 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
-import draftSpec from "../../Machine/MachineSpec.v2.draft.json" with { type: "json" };
+import machineSpec from "../../Machine/MachineSpec.json" with { type: "json" };
 import { ZerOS as IommuConfigRoot } from "../../Iommu/Config/IommuConfig";
 import { ZerOS as WindowRoot } from "../../Iommu/Config/IommuWindow";
 import { ZerOS as EntropyRoot } from "../../Entropy/Config/EntropyConfig";
@@ -73,7 +73,7 @@ export namespace ZerOS {
 
       /**
        * 坐上之后给自检看的窗口。
-       * `protocol` 是 ZIOMMU1 原文。这里没有 IRQ：合同没有把线分配给这台设备。
+       * `protocol` 是 ZIOMMU2 原文。这里没有 IRQ：合同没有把线分配给这台设备。
        */
       export interface IommuSeatInfo {
         readonly baseBytes: number;
@@ -108,10 +108,10 @@ export namespace ZerOS {
       }
 
       function section(key: "mmioAperture" | "iommu"): Record<string, unknown> {
-        if (!Object.hasOwn(draftSpec, key)) {
+        if (!Object.hasOwn(machineSpec, key)) {
           fail(`MachineSpec ${key} is missing`);
         }
-        const value: unknown = draftSpec[key];
+        const value: unknown = machineSpec[key];
         if (!isRecord(value)) {
           fail(`MachineSpec ${key} is missing`);
         }
@@ -199,7 +199,7 @@ export namespace ZerOS {
       /**
        * 坐上已经落地的 IOMMU 设备。
        * 重复调用直接返回，不换一台设备，也不改 trng0、时钟和 DMA。
-       * 合同没有把 IRQ 分配给这台设备，这里不向 ZIRQ1 登记线。
+       * 合同没有把 IRQ 分配给这台设备，这里不向 ZIRQ2 登记线。
        */
       export function seatIommu(): void {
         if (device !== null) {

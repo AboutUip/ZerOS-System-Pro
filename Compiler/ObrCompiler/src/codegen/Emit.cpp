@@ -14,6 +14,10 @@ void Generator::emit(const std::string& line) {
     if (call || writesFrame) frameHeld_ = false;
   }
 
+void Generator::emitAddressValue(int reg, long long value) {
+    emit(std::string(explicitReloc_ ? "place.addr r" : "place r") + std::to_string(reg) + ", " + std::to_string(value));
+}
+
 void Generator::copy(int dest, int src) {
     if (dest == src) return;
     emit("or r" + std::to_string(dest) + ", r" + std::to_string(src) + ", r" + std::to_string(src));
@@ -49,7 +53,7 @@ void Generator::address(int slot) {
     slot = locate(slot);
     if (slot < 0) {
       const bool held = frameHeld_;
-      emit("place r5, " + std::to_string(kStatic + (-slot - 1) * 128 + 64));
+      emitAddressValue(5, kStatic + (-slot - 1) * 128 + 64);
       frameHeld_ = held;
       return;
     }

@@ -17,7 +17,7 @@ namespace obr {
    - memory::fence()：guest 映像（-pie）发轻量 svc 86（ping，回复 0；svc 边界由宿主执行
      publishDirty + forget-reads，即 release+acquire 全屏障）。裸映像/内核自身（无 -pie）
      没有监督核可发 svc，走宿主已有的逃逸边界 flush 路径：`dwell 0` 不等待、只把本拍
-     交出去，宿主在逃逸边界发布脏字节并丢掉共享缓存——不加 CPU 指令、不改 ZCP1。
+     交出去，宿主在逃逸边界发布脏字节并丢掉共享缓存——不加 CPU 指令、不改 ZCP3。
      syscall.obr 编进裸映像，这条必须留在 dwell 0，不能改成 svc。 */
 void Generator::emitAtomic(const Expr& expr, const Function& target) {
   const std::string& name = target.name;

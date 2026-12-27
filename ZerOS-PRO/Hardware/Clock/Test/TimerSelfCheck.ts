@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Clock.TimerSelfCheck
- * @description ZCLK1 定时器寄存器自检
+ * @description ZCLK2 定时器寄存器自检
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -312,7 +312,7 @@ export namespace ZerOS {
 
       function identity(): void {
         /* 字面量留在自检里，配置改了才会失败。设备路径只引用 Config / Enum。 */
-        expectText(ActiveProtocol, "ZCLK1", "protocol id");
+        expectText(ActiveProtocol, "ZCLK2", "protocol id");
         expectEqual(TimerVector, 0x11, "timer vector");
         expectEqual(FixedTickHz, 1000, "fixed tick");
         if (FixedTickPeriodNs * BigInt(FixedTickHz) !== NanosPerSecond) {

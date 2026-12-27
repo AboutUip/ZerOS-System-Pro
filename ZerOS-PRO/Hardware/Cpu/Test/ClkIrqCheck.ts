@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Cpu.ClkIrqCheck
- * @description 比较器到点后，电平进入现有 ZIRQ1
+ * @description 比较器到点后，电平进入现有 ZIRQ2
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 坐上时钟窗，把座位发布的电平送进这一进程里的那一台 ZIRQ1。
+ * 坐上时钟窗，把座位发布的电平送进这一进程里的那一台 ZIRQ2。
  * 期限已经落在单调时间后面、并且仍武装时，这条线为高。
  * 取消之后，或期限还在后面时，线为低。实时钟偏移越过期限也不把线拉高。
  * 不启动客程序，不空等，不挑选，不 EOI，也不把驱动阶段记成已经做完。
@@ -31,7 +31,7 @@ import { ZerOS as EntropyRoot } from "../../Entropy/Config/EntropyConfig";
 import { ZerOS as SeatRoot } from "../../Motherboard/Seat/ClockSeat";
 import { ZerOS as LineRoot } from "../../Motherboard/Seat/ClockLine";
 import { ZerOS as IrqRoot } from "../Bootstrap/CpuIrq";
-import { ZIRQ1_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
+import { ZIRQ2_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -56,7 +56,7 @@ export namespace ZerOS {
       const cpuIrqSnapshot = IrqRoot.Hardware.Cpu.cpuIrqSnapshot;
       const zirq1MmioRead = IrqRoot.Hardware.Cpu.zirq1MmioRead;
       const checkPrefix = "[ZerOS.Hardware.Cpu.ClkIrqCheck]";
-      /** 现有 ZIRQ1 寄存器页的位地址。和 trng0 那条自检看的是同一扇窗。 */
+      /** 现有 ZIRQ2 寄存器页的位地址。和 trng0 那条自检看的是同一扇窗。 */
       const ZirqMagicBits = 0xffff0000n;
       /**
        * 和期限自检同一档距离。六十秒足够这次核对跑完，一小时的偏移会先越过它。
@@ -140,7 +140,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 把座位上的电平送进这一进程里的那一台 ZIRQ1。
+       * 把座位上的电平送进这一进程里的那一台 ZIRQ2。
        * 正式机器由主板把同一对线号和电平交给 CPU 线程，处理函数还是 noteDeviceLevel。
        */
       function followSeat(): void {
@@ -160,7 +160,7 @@ export namespace ZerOS {
         followSeat();
         const zirq = zirq1MmioRead(ZirqMagicBits, WordBytes * 8, false);
         const claimed = zirq1MmioRead(bitOf(TimerRegister.Magic), WordBytes * 8, false);
-        if (!zirq.hit || !zirq.ok || zirq.value !== BigInt(ZIRQ1_MAGIC_U32) || claimed.hit) {
+        if (!zirq.hit || !zirq.ok || zirq.value !== BigInt(ZIRQ2_MAGIC_U32) || claimed.hit) {
           fail("ZIRQ window no longer decodes by itself");
         }
         seatClock();

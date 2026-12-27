@@ -20,6 +20,9 @@ constexpr uint8_t kMagic1 = 0x50;
 constexpr uint8_t kMagic2 = 0x42;
 constexpr uint8_t kMagic3 = 0x31;
 
+/* ZPB1 链接目录统一门槛：导出、导入、重定位各不超过 65536 项。 */
+constexpr std::size_t kLinkDirectoryMax = 65536;
+
 struct NamedCode {
   const char* name;
   uint16_t code;
@@ -108,6 +111,10 @@ const NamedCode kNamed[] = {
     {"repeat", 99, 4},
     {"span", 100, 5},
     {"scan", 101, 5},
+    {"gpu.scale", 102, 2},
+    {"scanv", 103, 5},
+    {"compare", 104, 4},
+    {"sum16", 105, 4},
     {"carry", 77, 6},
     {"offer", 85, 6},
     {"capture", 78, 2},
@@ -323,8 +330,9 @@ void encodeLine(std::vector<uint8_t>& out, const std::string& line) {
   const std::vector<std::string> parts = tokensOf(line);
   if (parts.empty()) fail("空指令");
   const std::string& head = parts[0];
-  /* M-F：fnaddr 的立即数就是代码地址（与 place 同编码；写 .zap 文本时保留助记符）。 */
-  if (head == "place" || head == "fnaddr") {
+  /* M-F：fnaddr 的立即数就是代码地址（与 place 同编码；写 .zap 文本时保留助记符）。
+     place.addr 是 PIE/shared 显式数据地址标记，编码与 place 相同。 */
+  if (head == "place" || head == "place.addr" || head == "fnaddr") {
     if (parts.size() != 3) fail("无法编码 " + line);
     append16(out, 60);
     appendByte(out, static_cast<uint8_t>(registerOf(parts[1])));
@@ -419,11 +427,8 @@ struct LinkReloc {
   int64_t addend = 0;
 };
 
-constexpr uint64_t kDataFloor = 1048576;
-
-bool dataImmediate(const std::string& head) {
-  /* M-F：fnaddr 的立即数是代码地址，与 place 同一类数据立即数（PIE 装入时加窗口位移）。 */
-  return head == "place" || head == "fnaddr" || head.rfind("load.", 0) == 0 || head.rfind("store.", 0) == 0;
+bool absoluteMemoryImmediate(const std::string& head) {
+  return head.rfind("load.", 0) == 0 || head.rfind("store.", 0) == 0;
 }
 
 const LinkName* importNamed(const Unit& unit, const std::string& label) {
@@ -470,7 +475,7 @@ Expanded expand(const std::string& zapText, const std::vector<DebugSite>* sites,
       continue;
     }
     /* M-F：`fncall rN, 返回标号` 是间接调用伪指令。原生映像编成 `call rN`（FF /2），
-       链接/旧映像展开成 `place r7, 返回标号` + `jmp rN`——ZCP1 只有寄存器间接跳转，
+       链接/旧映像展开成 `place r7, 返回标号` + `jmp rN`——ZCP3 只有寄存器间接跳转，
        r7 是链接寄存器（被调方序言会存它、结尾恢复）。两行各带一份调用点的对照行。 */
     if (zapForm && line.rfind("fncall ", 0) == 0) {
       const std::size_t comma = line.find(',');
@@ -559,7 +564,7 @@ Expanded expand(const std::string& zapText, const std::vector<DebugSite>* sites,
        place 的标号立即数记进 labelOperands：跳转目标由 rewriteJump 重映射，
        place 不是跳转，删掉硬件栈调整行后要在这里记下、写出时另改。 */
     const bool jump = head == "jz" || head == "jnz" || head == "link" || head == "call" || head == "place"
-      || head == "fnaddr" || head == "fncall";
+      || head == "place.addr" || head == "fnaddr" || head == "fncall";
     if (!jump || parts.size() < 2 || isRegisterToken(target) || isNumberToken(target)) {
       image.lines.push_back(line);
     } else {
@@ -601,6 +606,26 @@ void writeName(std::vector<uint8_t>& out, const std::string& name) {
 
 }  // namespace
 
+std::string publicZap(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  std::size_t start = 0;
+  while (start < text.size()) {
+    const std::size_t end = text.find('\n', start);
+    const std::size_t stop = end == std::string::npos ? text.size() : end;
+    if (stop - start >= 11 && text.compare(start, 11, "place.addr ") == 0) {
+      out += "place ";
+      out.append(text, start + 11, stop - start - 11);
+    } else {
+      out.append(text, start, stop - start);
+    }
+    if (end == std::string::npos) break;
+    out.push_back('\n');
+    start = end + 1;
+  }
+  return out;
+}
+
 bool stackAdjust(const std::string& line) {
   return line == "rsp.bias" || line == "rsp.restore";
 }
@@ -641,21 +666,14 @@ void collectLinks(const Expanded& image, const Unit& unit, std::vector<LinkSite>
       const LinkName* imported = importNamed(unit, target);
       if (imported != nullptr) imports.push_back(LinkSite{imported->name, cursor, imported->module});
       else if (unit.shared) relocs.push_back(LinkReloc{cursor, 1, static_cast<int64_t>(found->second)});
-    } else if ((unit.shared || unit.pie) && dataImmediate(head) && isNumberToken(target)) {
+    } else if ((unit.shared || unit.pie) && (head == "place.addr" || absoluteMemoryImmediate(head)) && isNumberToken(target)) {
       uint64_t value = 0;
-      /* 带符号的字面量也是数字，但不是无符号地址。认不出无符号值时留成普通立即数：
-         不加数据重定位，也不中止编译。无符号值仍按下面的范围决定要不要重定位。
-         place 的立即数也可能是普通整数常量。用户 PIE/shared 的数据地址只落在
-         [kUserSp, kUserImageLimit) 这一段；不能把 86400000 之类的时间/尺寸常量
-         当数据地址加窗口位移（date/ls 的 1971 就来自这里）。
-         load/store 的立即数天然是地址，仍从数据下限算起。 */
+      /* 数据地址由显式 place.addr 标记或 load/store 的地址语义给出，不再按立即数
+         数值区间猜测。负立即数不是无符号地址，普通 place 常数不登记重定位。 */
       if (parseUnsigned(target, value)) {
-        const bool placeLike = head == "place" || head == "fnaddr";
-        const bool relocatable = placeLike
-          ? value >= static_cast<uint64_t>(obr::layout::kUserSpAtBits) &&
-            value < static_cast<uint64_t>(obr::layout::kUserImageLimitBits)
-          : value >= kDataFloor;
-        if (relocatable) relocs.push_back(LinkReloc{cursor, 0, static_cast<int64_t>(value)});
+        relocs.push_back(LinkReloc{cursor, 0, static_cast<int64_t>(value)});
+      } else if (head == "place.addr") {
+        fail("数据地址标记不是无符号立即数 " + target);
       }
     }
     cursor += 1;
@@ -669,10 +687,9 @@ void writeProgramBinary(const std::string& path, const std::string& zapText, con
   std::vector<LinkSite> imports;
   std::vector<LinkReloc> relocs;
   collectLinks(image, unit, exports, imports, relocs);
-  /* 交互壳的导入或导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
-  if (exports.size() > 65536 || imports.size() > 65536) fail("符号太多");
-  /* 与 Cpu/Structure/ProgramBinary.ts 的 LinkRelocMax 同步；20 源对象 shell 需要 11348。 */
-  if (relocs.size() > 65536) fail("重定位太多");
+  /* 与 ProgramBinary.ts / dynbind / System loader 共用 kLinkDirectoryMax。 */
+  if (exports.size() > kLinkDirectoryMax || imports.size() > kLinkDirectoryMax) fail("符号太多");
+  if (relocs.size() > kLinkDirectoryMax) fail("重定位太多");
   if (!unit.pie && !unit.shared && imports.empty() && relocs.empty() && nativeReady(image.lines)) {
     std::vector<NativeSymbol> symbols;
     for (const LinkSite& item : exports) symbols.push_back(NativeSymbol{item.name, item.index});
@@ -687,9 +704,8 @@ void writeProgramBinary(const std::string& path, const std::string& zapText, con
   imports.clear();
   relocs.clear();
   collectLinks(image, unit, exports, imports, relocs);
-  /* 交互壳的导入或导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
-  if (exports.size() > 65536 || imports.size() > 65536) fail("符号太多");
-  if (relocs.size() > 65536) fail("重定位太多");
+  if (exports.size() > kLinkDirectoryMax || imports.size() > kLinkDirectoryMax) fail("符号太多");
+  if (relocs.size() > kLinkDirectoryMax) fail("重定位太多");
   for (const std::string& line : image.lines) {
     const std::vector<std::string> parts = tokensOf(line);
     if (!parts.empty() && (parts[0] == "lea" || parts[0] == "load.scale" || parts[0] == "store.scale")) {

@@ -11,34 +11,35 @@ import parse;
 import draw;
 import work;
 import bjob;
+import memory;
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。 */
 deRfun bjGet(long addr): long {
   __zap__ {
   }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 
 deRfun bjWord(long addr): long {
   __zap__ {
   }
-  return obr::oct::le64(addr);
+  return (memory::load64(addr));
 }
 
 
 deRfun bjSet(long addr, long value): void {
   __zap__ {
   }
-  obr::oct::le64(addr, value);
+  memory::store64(value, addr);
 }
 
 
 deRfun bjPut(long addr, long index, long value): void {
   __zap__ {
   }
-  obr::oct::put(addr + index * 8L, 0L, value);
+  memory::storeOctet(value, (addr + index * 8L) + (0L) * 8L);
 }
 
 
@@ -102,6 +103,11 @@ deRfun bjPool(long home, long work): long {
     return 0L;
   }
   bjSet(slot, pool);
+  long runSlot = 0L;
+  while (runSlot < 4L) {
+    parseReset(pool + runSlot * 393216L);
+    runSlot = runSlot + 1L;
+  }
   long base = bjBase(pool);
   long index = 0L;
   while (index < 324L) {

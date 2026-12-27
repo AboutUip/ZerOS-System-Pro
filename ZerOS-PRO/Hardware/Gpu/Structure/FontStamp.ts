@@ -20,7 +20,7 @@ export namespace ZerOS {
     export namespace Gpu {
       /**
        * 一个字形里要盖上的像素。
-       * `coverage` 行优先，255 着墨，0 不着墨。坐标是颜色目标的像素，原点在左上，y 向下。
+       * `coverage` 行优先，0 全透明，255 全覆盖，中间值按比例做 alpha 混合。坐标是颜色目标的像素，原点在左上，y 向下。
        */
       export interface FontStamp {
         readonly x: number;

@@ -42,7 +42,7 @@ import { ZerOS as RuntimeRoot } from "../Bootstrap/CpuRuntime";
 import { ZerOS as HeaderRoot } from "../Native/NativeHeader";
 import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
 import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.cores.generated";
-import { ZIRQ1_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
+import { ZIRQ2_MAGIC_U32, zirqVectorForLine } from "../../Irq/Model/Zirq1.ts";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -96,7 +96,7 @@ export namespace ZerOS {
       const checkPrefix = "[ZerOS.Hardware.Cpu.IrqDispatchCheck]";
       const GuestCore = 1;
       const CallerCore = 0;
-      /** 控制器向量。线 18、线 20 按现有 ZIRQ1 从 0x20 起编。 */
+      /** 控制器向量。线 18、线 20 按现有 ZIRQ2 从 0x20 起编。 */
       const ClockVector = 50;
       const ReseedVector = 52;
       /** 与 clkirq.mr 的 ClkIrqMark 是同一组位地址。 */
@@ -546,7 +546,7 @@ export namespace ZerOS {
           /* (1) 先听两条座位，再坐设备。初始低电平只登记，不另拉高。 */
           followSeats();
           const zirq = zirq1MmioRead(ZirqMagicBits, WordBytes * 8, false);
-          if (!zirq.hit || !zirq.ok || zirq.value !== BigInt(ZIRQ1_MAGIC_U32)) {
+          if (!zirq.hit || !zirq.ok || zirq.value !== BigInt(ZIRQ2_MAGIC_U32)) {
             fail("ZIRQ window no longer decodes by itself");
           }
           seatClock();

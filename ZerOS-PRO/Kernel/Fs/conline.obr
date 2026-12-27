@@ -8,9 +8,11 @@
    3. 挂起与唤醒
    4. 引导自检 */
 import conline;
+import proc;
 import console;
 import memory;
 import board;
+import swaitq;
 import obr.sys.os;
 
 /* 服务 91。和旧的服务 16 不是同一个门。 */
@@ -39,10 +41,28 @@ deRfun conlineHeld(): long {
   return ConlinePark;
 }
 
+deRfun conlineParked(long need): array[long] {
+  static array[long] parked = new array[long](8L);
+  long cap = (long)length(parked);
+  if (need <= cap) { return parked; }
+  long next = cap;
+  while (next < need) { next = next * 2L; }
+  array[long] grown = new array[long](next);
+  long index = 0L;
+  while (index < cap) {
+    grown[index] = parked[index];
+    index = index + 1L;
+  }
+  parked = grown;
+  return parked;
+}
+
 /* 每块控制台有独立的等待者。内部存 core+1，数组初始零表示没人等待。 */
 deRfun conlineWaiter(long mode, long caller): long {
-  static array[long] parked = new array[long](ConsoleCapacity);
+  long cap = consoleCapacity();
+  array[long] parked = conlineParked(cap);
   long slot = consoleRoute(-1L);
+  if (slot < 0L || slot >= cap) { return -1L; }
   if (mode == 1L) {
     parked[slot] = caller + 1L;
   }
@@ -107,7 +127,7 @@ deRfun conlineCopy(long address, long capacity, long* count): long {
 }
 
 deRfun conlineFinish(long caller): long {
-  long home = query(1L, 8L, caller);
+  long home = procCoreHome(caller);
   if (home <= 0L) {
     return ConlineBad;
   }
@@ -131,23 +151,39 @@ deRfun conlineService(long caller): long {
   return status;
 }
 
-deRfun conlinePump(): void {
-  long caller = conlineWaiter(0L, 0L);
+/* Supervisor park layer retries the held line reader from the console
+   waitqueue event; it clears the per-console waiter only when a line/end is
+   actually available. */
+deRfun conlineRetry(long caller): long {
+  if (caller < 0L) {
+    return ConlineBad;
+  }
+  if (conlineWaiter(0L, 0L) != caller) {
+    return ConlinePark;
+  }
+  long status = conlineFinish(caller);
+  if (status != ConlinePark) {
+    conlineWaiter(1L, -1L);
+  }
+  return status;
+}
+
+deRfun conlineAbandon(long caller): void {
   if (caller < 0L) {
     return;
   }
-  /* 这一拍既没有整行，也没有结束，就继续挂着。不睡，也不空转重试。 */
-  if (consoleHasLine() == 0L && consoleEnded() == 0L) {
-    return;
+  if (conlineWaiter(0L, 0L) == caller) {
+    conlineWaiter(1L, -1L);
   }
-  conlineWaiter(1L, -1L);
-  long status = conlineFinish(caller);
-  if (status == ConlinePark) {
-    conlineWaiter(1L, caller);
-    return;
+}
+
+deRfun conlinePump(): void {
+  /* Input already wakes the console event queue from consoleInput; keep this
+     entry point as an explicit wake hint for callers that feed input. */
+  long slot = consoleRoute(-1L);
+  if (slot >= 0L) {
+    swqEventWake(SwqEventConsole, slot, 1000000L);
   }
-  obr::os::pass(caller, status);
-  obr::os::schedule(caller);
 }
 
 /* 喂入 hello 和换行，读回的五个八位组必须是 hello。

@@ -25,9 +25,20 @@ deRfun shellCapPut(long countAt, long ringAt, long cap, long value): void {
 }
 
 deRfun shellCapByte(long value): void {
+  long countAt = 0L;
+  long ringAt = 64L;
+  long cap = 6144L;
   if (shellCapLane(0L) == 2L) {
-    shellCapPut(49216L, 49280L, 2032L, value);
-    return;
+    countAt = 49216L;
+    ringAt = 49280L;
+    cap = 2032L;
   }
-  shellCapPut(0L, 64L, 6144L, value);
+  long base = MachineScratchBaseBits;
+  long count = memory::load64(base + countAt);
+  if (count < 0L) {
+    count = 0L;
+  }
+  long index = count % cap;
+  memory::storeOctet(value & 255L, base + ringAt + index * 8L);
+  memory::store64(count + 1L, base + countAt);
 }

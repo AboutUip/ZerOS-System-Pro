@@ -1,0 +1,5 @@
+#VERSION 2
+deRfun main(): int {
+  panic("boom");
+  return 0;
+}

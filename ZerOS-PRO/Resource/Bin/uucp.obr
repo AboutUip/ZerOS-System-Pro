@@ -45,7 +45,7 @@ deRfun writeErr(long home, string text): void {
 
 deRfun writeErrPath(long home, string path): void {
   long n = obr::text::span(path);
-  if (n < 0L || n > 4096L) {
+  if (n < 0L || n > obr::proc::ioOctets()) {
     writeErr(home, "???");
     return;
   }
@@ -193,7 +193,7 @@ deRfun makeOne(long home, string path): void {
 
 deRfun writeTextFile(long home, string path, string body): int {
   long n = obr::text::span(body);
-  if (n < 0L || n > 8192L) {
+  if (n < 0L || n > obr::proc::ioOctets()) {
     return 1;
   }
   long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
@@ -214,14 +214,19 @@ deRfun writeTextFile(long home, string path, string body): int {
   int bad = 0;
   while (off < n && bad == 0) {
     long chunk = n - off;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
-    obr::oct::copy(buf + off * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, off, chunk) != 0L) {
+    if (obr::proc::writeFrom(home, fd, off, buf + off * 8L, chunk) != 0L) {
       bad = 1;
+    } else {
+      long wrote = obr::proc::slot(home, 320L);
+      if (wrote < 1L || wrote > chunk) {
+        bad = 1;
+      } else {
+        off = off + wrote;
+      }
     }
-    off = off + chunk;
   }
   obr::proc::close(home, fd);
   return bad;
@@ -229,7 +234,7 @@ deRfun writeTextFile(long home, string path, string body): int {
 
 deRfun appendTextFile(long home, string path, string body): int {
   long n = obr::text::span(body);
-  if (n < 0L || n > 4096L) {
+  if (n < 0L || n > obr::proc::ioOctets()) {
     return 1;
   }
   long buf = obr::proc::alloc(home, (n > 0L ? n : 1L) * 8L);
@@ -246,12 +251,23 @@ deRfun appendTextFile(long home, string path, string body): int {
     return 1;
   }
   long fd = obr::proc::slot(home, 192L);
-  if (n > 0L) {
-    obr::oct::copy(buf, obr::proc::bytes(home), n);
-  }
+  long off = 0L;
   int bad = 0;
-  if (n > 0L && obr::proc::write(home, fd, 0L, n) != 0L) {
-    bad = 1;
+  while (off < n && bad == 0) {
+    long chunk = n - off;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
+    }
+    if (obr::proc::writeFrom(home, fd, 0L, buf + off * 8L, chunk) != 0L) {
+      bad = 1;
+    } else {
+      long wrote = obr::proc::slot(home, 320L);
+      if (wrote < 1L || wrote > chunk) {
+        bad = 1;
+      } else {
+        off = off + wrote;
+      }
+    }
   }
   obr::proc::close(home, fd);
   return bad;
@@ -265,27 +281,28 @@ deRfun readTextFile(long home, string path, string* out): int {
     return 1;
   }
   long fd = obr::proc::slot(home, 192L);
-  long buf = obr::proc::alloc(home, 8192L * 8L);
+  long buf = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   if (buf == 0L) {
     obr::proc::close(home, fd);
     return 1;
   }
   long total = 0L;
   int bad = 0;
-  while (total < 8192L && bad == 0) {
-    if (obr::proc::read(home, fd, total, 4096L) != 0L) {
+  while (total < obr::proc::ioOctets() && bad == 0) {
+    long ask = obr::proc::ioOctets() - total;
+    if (obr::proc::read(home, fd, total, ask) != 0L) {
       bad = 1;
     } else {
       long got = obr::proc::slot(home, 320L);
       if (got <= 0L) {
         break;
       }
-      if (got > 4096L) {
-        got = 4096L;
+      if (got > ask) {
+        got = ask;
       }
       obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
       total = total + got;
-      if (got < 4096L) {
+      if (got < ask) {
         break;
       }
     }
@@ -319,26 +336,41 @@ deRfun rawCopy(long home, string from, string to): int {
     return 1;
   }
   long outFd = obr::proc::slot(home, 192L);
-  long off = 0L;
+  long inOff = 0L;
+  long outOff = 0L;
   int bad = 0;
   while (bad == 0) {
-    if (obr::proc::read(home, inFd, off, 4096L) != 0L) {
+    if (obr::proc::read(home, inFd, inOff, obr::proc::ioOctets()) != 0L) {
       bad = 1;
     } else {
       long got = obr::proc::slot(home, 320L);
       if (got <= 0L) {
         break;
       }
-      if (got > 4096L) {
-        got = 4096L;
+      if (got > obr::proc::ioOctets()) {
+        got = obr::proc::ioOctets();
       }
-      if (obr::proc::write(home, outFd, off, got) != 0L) {
-        bad = 1;
-      } else {
-        off = off + got;
-        if (got < 4096L) {
-          break;
+      long done = 0L;
+      while (done < got && bad == 0) {
+        long chunk = got - done;
+        if (chunk > obr::proc::ioOctets()) {
+          chunk = obr::proc::ioOctets();
         }
+        if (obr::proc::writeFrom(home, outFd, outOff, obr::proc::bytes(home) + done * 8L, chunk) != 0L) {
+          bad = 1;
+        } else {
+          long wrote = obr::proc::slot(home, 320L);
+          if (wrote < 1L || wrote > chunk) {
+            bad = 1;
+          } else {
+            done = done + wrote;
+            outOff = outOff + wrote;
+          }
+        }
+      }
+      inOff = inOff + got;
+      if (bad == 0 && got < obr::proc::ioOctets()) {
+        break;
       }
     }
   }

@@ -47,6 +47,6 @@ node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs --jobs 1 --dry-run
 
 `import obr.sys.nas;` 的函数头在 `Compiler/ObrCompiler/lib/obr/sys/nas.mr`，函数体在旁边的 `obr.sys.nas.obr`。编译时要把这个 `.obr` 和程序放在一起，并让 `board.mr`、`memory.mr` 处在搜索路径里。库内部通过 `xchg` 组 ZNP1 的字，再由插头经 WebSocket 询问参考服务。`Exec` 之后的拉回缓冲用 `fill` 一次写到位元线。客程序看不见 URL。
 
-官方库使用扩展口 `2`。路径是 `string`。读写缓冲区是线性位地址，相邻八位组相隔 8 位，没有字符串那种 64 位长度头。一次读取从 262144 个八位组起，搬满则加倍，最多 268435456。对象更短就一次读完。返回值是 ZNP1 状态，`0` 是成功。
+官方库使用扩展口 `2`。路径是 `string`。读写缓冲区是线性位地址，相邻八位组相隔 8 位，没有字符串那种 64 位长度头。一次读取从 262144 个八位组起，搬满则加倍，最多 536870912。对象更短就一次读完。返回值是 ZNP1 状态，`0` 是成功。服务端二进制帧、4096 句柄表、1 TiB 文件 stat64、纳秒 mtime、100,000 项目录 cursor 和 32 KiB 客机路径已按 ZNP2 数据面标定；`nasHold` 为 164096 字节。ZXD2 支持 96 B SQ、64 B CQ、控制队列 0 的 poll/wait/barrier/cancel，以及 16 B 兼容控制帧。
 
 参考服务把宿主文件的 `mtimeMs` 截成整数毫秒，小数朝 0 丢掉。带路径的查看把这个数放进 JSON 的 `mtime`，插头再编成 13 个八位组。列目录记录把同一个数写成 8 个小端八位组。不是安全整数时状态是 `8`。8 个八位组的动词 `1` 和动词 `9` 不带这个数。

@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nas.NasSelfCheck
- * @description ZNP1 会话自检
+ * @description ZNP2 会话自检
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -70,8 +70,8 @@ export namespace ZerOS {
         return payload;
       }
 
-      function answered(status: number, kind = 0, size = 0, handle = 0, name = "", data = "", length = 0, mtime = 0, mode = 0, uid = 0, gid = 0): NasReply {
-        return { status, kind, size, handle, name, data, length, mtime, mode, uid, gid };
+      function answered(status: number, kind = 0, size = 0, handle = 0, name = "", dataBytes: Uint8Array = new Uint8Array(0), length = 0, mtime = 0, mode = 0, uid = 0, gid = 0): NasReply {
+        return { status, kind, size, handle, name, dataBytes, length, mtime, mode, uid, gid };
       }
 
       function drive(session: NasSession, payload: Uint8Array, fetched: NasReply | null = null): Uint8Array {
@@ -82,7 +82,7 @@ export namespace ZerOS {
        * 用改前的逐字节规则做出对照。
        * 整字和尾巴都从这里取，不从运行时再抄一份。
        */
-      function bytewiseSample(values: readonly number[]): { readonly encoded: string; readonly bytes: Uint8Array } {
+      function bytewiseSample(values: readonly number[]): { readonly bytes: Uint8Array } {
         let text = "";
         for (const value of values) {
           text += String.fromCharCode(value & 255);
@@ -91,7 +91,7 @@ export namespace ZerOS {
         for (let index = 0; index < text.length; index += 1) {
           bytes[index] = text.charCodeAt(index);
         }
-        return { encoded: btoa(text), bytes };
+        return { bytes };
       }
 
       /**
@@ -193,7 +193,7 @@ export namespace ZerOS {
         const read = drive(
           session,
           octets([NasOpcodeExec, NasVerbRead, 0]),
-          answered(NasStatusOk, 0, 0, 0, "", btoa("AB"), 2),
+          answered(NasStatusOk, 0, 0, 0, "", Uint8Array.of(0x41, 0x42), 2),
         );
         if ((read[0] ?? 0) !== NasStatusOk || (read[2] ?? 0) !== 2) {
           fail("读取没有报告 2 个八位组");
@@ -226,7 +226,7 @@ export namespace ZerOS {
         const wide = drive(
           session,
           octets([NasOpcodeExec, NasVerbRead, 0]),
-          answered(NasStatusOk, 0, 0, 0, "", sample.encoded, sample.bytes.length),
+          answered(NasStatusOk, 0, 0, 0, "", sample.bytes, sample.bytes.length),
         );
         if ((wide[0] ?? 0) !== NasStatusOk || (wide[2] ?? 0) !== (sample.bytes.length & 255) || (wide[3] ?? 0) !== 0) {
           fail("奇数长度没有按小端放回");

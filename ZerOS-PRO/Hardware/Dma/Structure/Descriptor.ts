@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Dma.Descriptor
- * @description 已经从字节里读出的一条 ZDMA1 描述符
+ * @description 已经从字节里读出的一条 ZDMA2 描述符
  *
  * ---------------------------------------------------------------------------
  * 文件职责

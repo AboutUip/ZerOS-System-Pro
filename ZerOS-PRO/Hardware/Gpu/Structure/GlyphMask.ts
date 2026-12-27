@@ -20,7 +20,7 @@ export namespace ZerOS {
     export namespace Gpu {
       /**
        * 一次光栅的掩码。
-       * `coverage` 行优先，第 0 行是包围盒最上边。255 是着墨，0 是不着墨。
+       * `coverage` 行优先，第 0 行是包围盒最上边。0 是不着墨，255 是全覆盖，中间值是像素内子采样的部分覆盖。
        */
       export interface GlyphMask {
         /** 掩码宽，像素。没有轮廓时为 0。 */

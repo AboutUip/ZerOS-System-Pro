@@ -1,10 +1,10 @@
 /* 位元线上的计数字符串，以及 UTF-8 和 string 的互转。
-   计数字符串的长度是一个 64 位字，八位组从 +64 起、相邻隔 8 位。整段最长 8192。
+   计数字符串的长度是一个 64 位字，八位组从 +64 起、相邻隔 8 位。整段长度由调用方缓冲决定，不设固定 8192 上限。
    string 里是 Unicode 标量。放进计数字符串、参数块或文件时写成 UTF-8。
    不解码的程序仍按八位组调用内核。 */
 namespace obr {
 namespace text {
-/* 把字符串按 UTF-8 写到 address。成功返回 0。超过 8192 个八位组、或标量不合法时返回 7，原处不动。 */
+/* 把字符串按 UTF-8 写到 address。成功返回 0。标量不合法时返回 7，原处不动。 */
 deRfun put(long address, string text): long;
 /* 读出长度字。长度是八位组数，不是标量个数。 */
 deRfun len(long address): long;

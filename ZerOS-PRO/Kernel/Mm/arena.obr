@@ -1,0 +1,114 @@
+/* Kernel shared dynamic arena in the resident arbitration region.
+   64-bit aligned bit ranges, first-fit reuse, and coalescing on free. Console
+   screen regions and pipe byte rings share this allocator. */
+import arena;
+import machine;
+
+class KernelArenaState {
+  long used;
+  long freeCount;
+  array[long] freeBase;
+  array[long] freeBits;
+}
+
+deRfun kernelArenaState(): KernelArenaState {
+  static KernelArenaState st = new KernelArenaState();
+  if (st.freeBase == null) {
+    st.freeBase = new array[long](16);
+    st.freeBits = new array[long](16);
+  }
+  return st;
+}
+
+deRfun kernelArenaAlign(long bits): long {
+  if (bits <= 0L) { return 0L; }
+  return ((bits + 63L) / 64L) * 64L;
+}
+
+deRfun kernelFreeGrow(KernelArenaState st, long need): void {
+  long cap = (long)length(st.freeBase);
+  if (need <= cap) { return; }
+  long next = cap;
+  while (next < need) { next = next * 2L; }
+  array[long] bases = new array[long](next);
+  array[long] bits = new array[long](next);
+  long index = 0L;
+  while (index < st.freeCount) {
+    bases[index] = st.freeBase[index];
+    bits[index] = st.freeBits[index];
+    index = index + 1L;
+  }
+  st.freeBase = bases;
+  st.freeBits = bits;
+}
+
+deRfun kernelFreeRemove(KernelArenaState st, long index): void {
+  long last = st.freeCount - 1L;
+  if (index != last) {
+    st.freeBase[index] = st.freeBase[last];
+    st.freeBits[index] = st.freeBits[last];
+  }
+  st.freeCount = last;
+}
+
+deRfun kernelArenaAlloc(long needBits): long {
+  long bits = kernelArenaAlign(needBits);
+  if (bits < 64L) { return 0L; }
+  KernelArenaState st = kernelArenaState();
+  long index = 0L;
+  while (index < st.freeCount) {
+    long have = st.freeBits[index];
+    if (have >= bits) {
+      long base = st.freeBase[index];
+      if (have == bits) {
+        kernelFreeRemove(st, index);
+      } else {
+        st.freeBase[index] = base + bits;
+        st.freeBits[index] = have - bits;
+      }
+      return base;
+    }
+    index = index + 1L;
+  }
+  if (st.used + bits > MachineConsoleArenaBits) { return 0L; }
+  long base = MachineConsoleArenaOriginBits + st.used;
+  st.used = st.used + bits;
+  return base;
+}
+
+deRfun kernelArenaFree(long base, long bitsIn): void {
+  long bits = kernelArenaAlign(bitsIn);
+  if (base == 0L || bits < 64L) { return; }
+  KernelArenaState st = kernelArenaState();
+  kernelFreeGrow(st, st.freeCount + 1L);
+  st.freeBase[st.freeCount] = base;
+  st.freeBits[st.freeCount] = bits;
+  st.freeCount = st.freeCount + 1L;
+  long changed = 1L;
+  while (changed == 1L) {
+    changed = 0L;
+    long i = 0L;
+    while (i < st.freeCount) {
+      long j = i + 1L;
+      while (j < st.freeCount) {
+        long bi = st.freeBase[i];
+        long li = st.freeBits[i];
+        long bj = st.freeBase[j];
+        long lj = st.freeBits[j];
+        if (bi + li == bj) {
+          st.freeBits[i] = li + lj;
+          kernelFreeRemove(st, j);
+          changed = 1L;
+        } else if (bj + lj == bi) {
+          st.freeBase[i] = bj;
+          st.freeBits[i] = li + lj;
+          kernelFreeRemove(st, j);
+          changed = 1L;
+        } else {
+          j = j + 1L;
+        }
+      }
+      i = i + 1L;
+    }
+  }
+}

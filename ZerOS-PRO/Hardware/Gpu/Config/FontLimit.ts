@@ -37,11 +37,12 @@ export namespace ZerOS {
         /** 像素字号上界，含。 */
         export const FontPpemMax = 256;
 
-        /** FontFace 文件长度上界，含。单位是八位组。由 MachineSpec 派生，映射区放得下一份。 */
+        /**
+         * 客机侧把一份字体从线性映射读进命令时的暂存上界，含。单位是八位组。
+         * 由 MachineSpec 派生，映射区放得下一份。显卡会话本身不把这个值当成全局字体大小常数，
+         * 大于该值的字体面可以经协议设备直接提交；FontDraw 同样不设全局标量个数常数。
+         */
         export const FontFileOctets = MachineLayoutRoot.Hardware.Machine.FontFileOctetsMax;
-
-        /** FontDraw 标量个数上界，含。0 也成功。 */
-        export const FontDrawMax = 4096;
 
         /** 简单字形轮廓点上限，含。超过则该字形改画 `.notdef`。 */
         export const FontPointLimit = 4096;

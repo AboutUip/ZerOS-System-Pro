@@ -183,38 +183,46 @@ deRfun main(array[string] args): int {
       if (obr::proc::open(home, 0L) == 0L) {
         long fd = obr::proc::slot(home, 192L);
         while (bodyLen < 65536L) {
-          if (obr::proc::read(home, fd, bodyLen, 4096L) != 0L) {
+          long ask = 65536L - bodyLen;
+          if (ask > obr::proc::ioOctets()) {
+            ask = obr::proc::ioOctets();
+          }
+          if (obr::proc::read(home, fd, bodyLen, ask) != 0L) {
             break;
           }
           long got = obr::proc::slot(home, 320L);
           if (got <= 0L) {
             break;
           }
-          if (got > 4096L) {
-            got = 4096L;
+          if (got > ask) {
+            got = ask;
           }
           obr::oct::copy(obr::proc::bytes(home), out + bodyLen * 8L, got);
           bodyLen = bodyLen + got;
-          if (got < 4096L) {
+          if (got < ask) {
             break;
           }
         }
         obr::proc::close(home, fd);
       } else {
         while (bodyLen < 65536L) {
-          if (obr::proc::read(home, 0L, bodyLen, 4096L) != 0L) {
+          long ask = 65536L - bodyLen;
+          if (ask > obr::proc::ioOctets()) {
+            ask = obr::proc::ioOctets();
+          }
+          if (obr::proc::read(home, 0L, bodyLen, ask) != 0L) {
             break;
           }
           long got = obr::proc::slot(home, 320L);
           if (got <= 0L) {
             break;
           }
-          if (got > 4096L) {
-            got = 4096L;
+          if (got > ask) {
+            got = ask;
           }
           obr::oct::copy(obr::proc::bytes(home), out + bodyLen * 8L, got);
           bodyLen = bodyLen + got;
-          if (got < 4096L) {
+          if (got < ask) {
             break;
           }
         }

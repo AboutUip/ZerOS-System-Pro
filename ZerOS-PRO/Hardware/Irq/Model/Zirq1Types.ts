@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Irq.Zirq1Types
- * @description ZIRQ1 公开常量、寄存器偏移与类型
+ * @description ZIRQ2 公开常量、寄存器偏移与类型
  *
  * ---------------------------------------------------------------------------
  * 合同来源
  * ---------------------------------------------------------------------------
- * - Hardware-Contract.md §2（ZIRQ1 寄存器、level/edge 顺序、EOI）
+ * - Hardware-Contract.md §2（ZIRQ2 寄存器、level/edge 顺序、EOI）
  * - ADR-013-Device-Bus-BAR.md §2.3（32 线、向量 0x20..0x3F、EOI 单路径）
- * - ADR-002-ZCP2-ISA.md D4（CPU 拥有 mask/active/nest；ZIRQ1 拥有
+ * - ADR-002-ZCP3-ISA.md D4（CPU 拥有 mask/active/nest；ZIRQ2 拥有
  *   line/priority/affinity/trigger）
  *
  * ---------------------------------------------------------------------------
@@ -16,39 +16,39 @@
  * 1. PRIO[n] 是 4-bit，**0 最高**（Hardware-Contract §2.1 / ADR-013 §2.3）。
  *    因此仲裁取数值最小者；同值取线号较小者。任务简报里“higher numeric
  *    priority wins”不是本合同语义，未采用。
- * 2. ZIRQ1 寄存器表没有 TRIGGER 寄存器。trigger 是线接线/平台配置属性，本模型
+ * 2. ZIRQ2 寄存器表没有 TRIGGER 寄存器。trigger 是线接线/平台配置属性，本模型
  *    通过 setTrigger/registerLine 暴露，不伪造 MMIO 偏移。
  * 3. M2 MMIO 层实现 MSI 门铃；CAPS 报告 level/MSI/priority/affinity。宿主只读寄存器视图仍把 MSI 地址/数据初始为 0。
  * 4. CPU 拥有 CPU mask/active/nest。pickPending 接受 CPU 侧允许线掩码与在线 CPU
  *    掩码，控制器不持久化 CPU 私有状态。
  * 5. EOI 只有本模型的 eoiLine 一条权威清除路径；没有第二条寄存器写路径。
  * 6. SPURIOUS/MISSED 是 32-bit W1C 计数，饱和在 0xFFFF_FFFF，不回绕。storm 是
- *    宿主诊断计数（按“ack/eoi 前连续 raise 次数”判定），不是 ZIRQ1 MMIO 寄存器。
+ *    宿主诊断计数（按“ack/eoi 前连续 raise 次数”判定），不是 ZIRQ2 MMIO 寄存器。
  */
 
 /* -------------------------------------------------------------------------- */
 /* 1. 常量与寄存器偏移                                                        */
 /* -------------------------------------------------------------------------- */
 
-export const ZIRQ1_LINE_COUNT = 32;
-export const ZIRQ1_LAST_LINE = ZIRQ1_LINE_COUNT - 1;
-export const ZIRQ1_VECTOR_BASE = 0x20;
-export const ZIRQ1_VECTOR_LAST = ZIRQ1_VECTOR_BASE + ZIRQ1_LAST_LINE;
-export const ZIRQ1_CPU_COUNT_MAX = 64;
-export const ZIRQ1_ALL_CPUS: bigint = (1n << 64n) - 1n;
-export const ZIRQ1_ALL_LINES = 0xffff_ffff;
-export const ZIRQ1_MAGIC = "ZIRQ";
+export const ZIRQ2_LINE_COUNT = 32;
+export const ZIRQ2_LAST_LINE = ZIRQ2_LINE_COUNT - 1;
+export const ZIRQ2_VECTOR_BASE = 0x20;
+export const ZIRQ2_VECTOR_LAST = ZIRQ2_VECTOR_BASE + ZIRQ2_LAST_LINE;
+export const ZIRQ2_CPU_COUNT_MAX = 64;
+export const ZIRQ2_ALL_CPUS: bigint = (1n << 64n) - 1n;
+export const ZIRQ2_ALL_LINES = 0xffff_ffff;
+export const ZIRQ2_MAGIC = "ZIRQ";
 /** "ZIRQ" 的小端 u32 读值：0x5A 0x49 0x52 0x51。 */
-export const ZIRQ1_MAGIC_U32 = 0x5152_495a;
+export const ZIRQ2_MAGIC_U32 = 0x5152_495a;
 /** major[31:16] = 1，minor[15:0] = 0。 */
-export const ZIRQ1_ABI = 0x0001_0000;
-export const ZIRQ1_CAP_LEVEL = 1 << 0;
-export const ZIRQ1_CAP_MSI = 1 << 1;
-export const ZIRQ1_CAP_PRIORITY = 1 << 2;
-export const ZIRQ1_CAP_AFFINITY = 1 << 3;
+export const ZIRQ2_ABI = 0x0001_0000;
+export const ZIRQ2_CAP_LEVEL = 1 << 0;
+export const ZIRQ2_CAP_MSI = 1 << 1;
+export const ZIRQ2_CAP_PRIORITY = 1 << 2;
+export const ZIRQ2_CAP_AFFINITY = 1 << 3;
 /** M2 MMIO 层实现 MSI 门铃；CAPS.bit1 为 1。 */
-export const ZIRQ1_CAPS = ZIRQ1_CAP_LEVEL | ZIRQ1_CAP_MSI | ZIRQ1_CAP_PRIORITY | ZIRQ1_CAP_AFFINITY;
-export const ZIRQ1_DEFAULT_STORM_THRESHOLD = 32;
+export const ZIRQ2_CAPS = ZIRQ2_CAP_LEVEL | ZIRQ2_CAP_MSI | ZIRQ2_CAP_PRIORITY | ZIRQ2_CAP_AFFINITY;
+export const ZIRQ2_DEFAULT_STORM_THRESHOLD = 32;
 
 /** Hardware-Contract §2.1 的寄存器偏移，供后续 MMIO 层直接复用。 */
 export const Zirq1RegisterOffset = Object.freeze({
@@ -204,7 +204,7 @@ export interface Zirq1Snapshot {
   readonly rawStatus: number;
   readonly pending: number;
   readonly active: number;
-  /** 1 = masked，与 ZIRQ1 MASK 寄存器一致。 */
+  /** 1 = masked，与 ZIRQ2 MASK 寄存器一致。 */
   readonly mask: number;
   readonly spurious: number;
   readonly missed: number;

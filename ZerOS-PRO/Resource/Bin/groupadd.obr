@@ -1,0 +1,77 @@
+/* groupadd：由 root 新建组。支持 -g gid 指定组号。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import userlib;
+
+deRfun stop(long code): int {
+  long got = obr::exit::once(code);
+  return (int)got;
+}
+
+deRfun usage(long home): int {
+  ubSay(home, "usage: groupadd [-g gid] [-h] group\n");
+  return stop(0L);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int haveName = 0;
+  int haveGid = 0;
+  string name = "";
+  long gid = -1L;
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && item == "-g") {
+      index = index + 1;
+      if (index >= count) {
+        ubErr(home, "groupadd: option requires an argument\n");
+        return stop(1L);
+      }
+      if (ubParseDec(args[index], &gid) != 1L) {
+        ubErr(home, "groupadd: invalid gid\n");
+        return stop(1L);
+      }
+      haveGid = 1;
+    } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      ubErr(home, "groupadd: invalid option\n");
+      return stop(1L);
+    } else {
+      if (haveName == 1) {
+        ubErr(home, "groupadd: too many arguments\n");
+        return stop(1L);
+      }
+      haveName = 1;
+      name = item;
+    }
+    index = index + 1;
+  }
+  if (haveName == 0 || length(name) < 1) {
+    ubErr(home, "groupadd: group name required\n");
+    return stop(1L);
+  }
+  long rc = ubCreateGroup(home, name, haveGid == 1 ? gid : -1L);
+  if (rc != 0L) {
+    if (rc == -17L) {
+      ubErr(home, "groupadd: group '" + name + "' already exists\n");
+    } else if (rc == -22L) {
+      ubErr(home, "groupadd: invalid group name or gid\n");
+    } else if (rc == -1L) {
+      ubErr(home, "groupadd: permission denied\n");
+    } else {
+      ubErr(home, "groupadd: failed (" + ubDec(rc) + ")\n");
+    }
+    return stop(1L);
+  }
+  long made = ubResult(home, 0L);
+  ubSay(home, "groupadd: group '" + name + "' created (gid=" + ubDec(made) + ")\n");
+  return stop(0L);
+}

@@ -1,35 +1,77 @@
-/* POSIX.1-2017 dirname。结果规则与原来相同。
-   形式：dirname [-h|--help] [--] string。下标 0 是程序名。
-   -h 和 --help 把用法写到标准输出，然后退出 0。
-   单独一项 -- 之后都是操作数，以 - 开头的路径要写在它后面。
-   不把短旗标粘成一簇，不认 --name=value。
-   不认识的旗标写 dirname: invalid option，退出 1。
-   零个操作数写 dirname: missing operand，多于一个写 dirname: too many arguments，退出 1。
-   空串得到 . 。整串都是斜杠得到 / 。其余先拿掉末尾斜杠，再删掉最后一段。
-   还缺、这五组做不到，所以不做：
-   -z 以 NUL 结尾。obr.sys.print 的 byte 能写 0，但不在 obr.fs、obr.text、obr.proc、obr.env、obr.stat。
-   obr.fs.piece 的 parent 会删掉 . 和 ..，根和单个相对分量失败，不是这条命令的结果。 */
+/* dirname：输出每个路径去掉最后一段后的目录部分，对齐 GNU coreutils。
+   形式：dirname [-z|--zero] [--help] [--version] [--] NAME...
+   -z/--zero 以 NUL 结束每条结果，默认换行。
+   选项可出现在操作数前后（GNU getopt 置换）；-- 结束选项，单独 - 是路径。
+   规则：去掉末尾斜杠；全斜杠得到 /；无斜杠得到 .；删掉最后一段后再去掉其前斜杠，
+   删空得到 /；不解析 . 和 ..。每个操作数一行/NUL。
+   不认识的短/长选项、缺操作数写标准错误并退出 1，文案按 GNU。 */
+#VERSION 2
 #DYN
-import obr.env.args;
-import obr.sys.print;
 import obr.proc.exit;
 import obr.proc.proc;
+import obr.sys.print;
 import obr.text.text;
 
-deRfun err(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+deRfun writeErr(long home, string text): void {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
   }
+}
+
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
 }
 
 deRfun stop(long home, long code): int {
   obr::print::flush(home);
   obr::exit::once(code);
-  return 0;
+  return (int)code;
 }
 
-/* 只看标量。不打开路径，不删 . 和 ..。 */
+deRfun optionError(long home, string text): int {
+  writeErr(home, "dirname: " + text + "\nTry 'dirname --help' for more information.\n");
+  return stop(home, 1L);
+}
+
+deRfun helpText(): string {
+  return "Usage: dirname [OPTION] NAME...\nOutput each NAME with its last non-slash component and trailing slashes\nremoved; if NAME contains no /'s, output '.' (meaning the current directory).\n\n  -z, --zero     end each output line with NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nExamples:\n  dirname /usr/bin/          -> \"/usr\"\n  dirname dir1/str dir2/str  -> \"dir1\" followed by \"dir2\"\n  dirname stdio.h            -> \".\"\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/dirname>\nor available locally via: info '(coreutils) dirname invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "dirname (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie and Jim Meyering.\n";
+}
+
+/* 只看路径字符串。不打开路径，不删 . 和 ..。 */
 deRfun dirOf(string path): string {
   int count = length(path);
   if (count < 1) {
@@ -76,45 +118,116 @@ deRfun dirOf(string path): string {
   return path.sub(0, prefix);
 }
 
+/* 长选项名匹配：返回 1 表示 --zero，2 表示 --help，3 表示 --version；0 不认，-1 有歧义。 */
+deRfun longMatch(string name): long {
+  if (name == "zero") { return 1L; }
+  if (name == "help") { return 2L; }
+  if (name == "version") { return 3L; }
+  long hits = 0L;
+  long code = 0L;
+  int nlen = length(name);
+  if (nlen > 0) {
+    if (nlen < 4 && "zero".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+  }
+  if (hits == 1L) {
+    return code;
+  }
+  if (hits > 1L) {
+    return -1L;
+  }
+  return 0L;
+}
+
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
+  long zero = 0L;
+  long ended = 0L;
   int count = length(args);
   int index = 1;
-  long ended = 0L;
-  long seen = 0L;
-  string path = "";
+  list[string] ops = new list[string]();
   while (index < count) {
-    string word = "";
-    try {
-      word = obr::args::at(args, (long)index);
-    } catch (fail e) {
-      err(home, "dirname: invalid option\n");
-      return stop(home, 1L);
-    }
-    int size = length(word);
-    if (ended == 0L && word == "--") {
+    string item = args[index];
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (ended == 0L && size >= 1 && word[0] == '-') {
-      if (word == "-h" || word == "--help") {
-        obr::print::text(home, "usage: dirname [-h|--help] [--] string\n-h, --help  print this help and exit\n");
+    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) {
+          eq = pos;
+        }
+        pos = pos + 1;
+      }
+      string name = item;
+      if (eq >= 0) {
+        name = item.sub(2, eq - 2);
+      } else {
+        name = item.sub(2, length(item) - 2);
+      }
+      long which = longMatch(name);
+      if (which == 2L) {
+        if (eq >= 0) {
+          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        }
+        sayText(home, helpText());
         return stop(home, 0L);
       }
-      err(home, "dirname: invalid option\n");
-      return stop(home, 1L);
-    } else {
-      if (seen == 1L) {
-        err(home, "dirname: too many arguments\n");
-        return stop(home, 1L);
+      if (which == 3L) {
+        if (eq >= 0) {
+          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        }
+        sayText(home, versionText());
+        return stop(home, 0L);
       }
-      path = word;
-      seen = 1L;
+      if (which == 1L) {
+        if (eq >= 0) {
+          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        }
+        zero = 1L;
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else {
+        return optionError(home, "unrecognized option '--" + name + "'");
+      }
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      int pos = 1;
+      while (pos < length(item)) {
+        char ch = item[pos];
+        if (ch == 'z') {
+          zero = 1L;
+        } else {
+          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        }
+        pos = pos + 1;
+      }
+    } else {
+      ops.push(item);
     }
     index = index + 1;
   }
-  if (seen == 0L) {
-    err(home, "dirname: missing operand\n");
+  int total = length(ops);
+  if (total < 1) {
+    writeErr(home, "dirname: missing operand\nTry 'dirname --help' for more information.\n");
     return stop(home, 1L);
   }
-  obr::print::text(home, dirOf(path) + "\n");
+  int cursor = 0;
+  while (cursor < total) {
+    if (sayText(home, dirOf(ops[cursor])) != 0L) {
+      writeErr(home, "dirname: write error\n");
+      return stop(home, 1L);
+    }
+    if (zero == 1L) {
+      if (obr::print::byte(home, 0L) != 0L) {
+        writeErr(home, "dirname: write error\n");
+        return stop(home, 1L);
+      }
+    } else if (sayText(home, "\n") != 0L) {
+      writeErr(home, "dirname: write error\n");
+      return stop(home, 1L);
+    }
+    cursor = cursor + 1;
+  }
   return stop(home, 0L);
 }

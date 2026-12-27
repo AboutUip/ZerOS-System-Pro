@@ -262,7 +262,7 @@ deRfun main(array[string] args): int {
   long reading = 1L;
   long offset = 0L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
       writeErr(home, "uuencode: read error\n");
       return stop(home, 1L);
     }

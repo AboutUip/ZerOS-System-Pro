@@ -69,12 +69,11 @@ export namespace ZerOS {
       }
 
       function pageBase(value: number): number {
-        /* 与 IOMMU 同一条页掩码。先转无符号，避免高地址被 `&` 收成负数。 */
-        return ((value >>> 0) & ~(PageBytes - 1)) >>> 0;
+        return value - (value % PageBytes);
       }
 
       function pageOff(value: number): number {
-        return (value >>> 0) & (PageBytes - 1);
+        return value % PageBytes;
       }
 
       function miss(hit: MapHitCode): MapQuery {
@@ -124,16 +123,25 @@ export namespace ZerOS {
        * `pages` 的键是页对齐物理地址，值必须是一页字节。构造时复制这份登记；
        * 之后再往调用方的 Map 里加页，不会进这一次查找。字节数组仍是同一块，描述符回写才看得见。
        */
+      export interface IommuLookupOptions {
+        readonly domainCount?: number;
+      }
+
       export function createIommuLookup(
         device: IommuDevice,
         domain: number,
         pages: ReadonlyMap<number, Uint8Array>,
+        options: IommuLookupOptions = {},
       ): QueueLookup {
         /* 两套合同的空指针保护区必须是同一段，否则 Guard 和 IOMMU 故障会对不上。 */
         if (asNumber(NullGuardBytes) !== asNumber(GuardBytes)) {
           throw new Error(`${lookupPrefix} null guard does not match the IOMMU`);
         }
-        if (!Number.isInteger(domain) || domain < 0 || domain >= DomainCount) {
+        const domainCount = options.domainCount ?? DomainCount;
+        if (!Number.isInteger(domainCount) || domainCount < 1 || domainCount > 255) {
+          throw new Error(`${lookupPrefix} domainCount must be an integer in 1..255`);
+        }
+        if (!Number.isInteger(domain) || domain < 0 || domain >= domainCount) {
           throw new Error(`${lookupPrefix} domain is outside the block`);
         }
         const stored = new Map<number, Uint8Array>();
@@ -144,7 +152,7 @@ export namespace ZerOS {
           if (!(bytes instanceof Uint8Array) || bytes.length !== PageBytes) {
             throw new Error(`${lookupPrefix} physical page length does not match the IOMMU page`);
           }
-          stored.set(pa >>> 0, bytes);
+          stored.set(pa, bytes);
         }
 
         function requirePage(pa: number): Uint8Array {
@@ -175,7 +183,7 @@ export namespace ZerOS {
             }
             const base = pageBase(pa);
             const prevBase = pageBase(prev);
-            if (base !== ((prevBase + PageBytes) >>> 0)) {
+            if (base !== prevBase + PageBytes) {
               throw new Error(`${lookupPrefix} translated pages are not contiguous`);
             }
             const next = requirePage(base);
@@ -204,7 +212,7 @@ export namespace ZerOS {
           if (pageOff(translated.pa) !== pageOff(at)) {
             throw new Error(`${lookupPrefix} translation offset does not match the IOVA`);
           }
-          return translated.pa >>> 0;
+          return translated.pa;
         }
 
         const lookup: QueueLookup = (iova, length, toDev, fromDev): MapQuery => {

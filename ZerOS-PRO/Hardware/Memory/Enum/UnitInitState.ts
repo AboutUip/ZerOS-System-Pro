@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 单独承载 ZMP1 §4.12 InitState 取值类型与规范短名常量；
+ * 单独承载 ZMP2 §4.12 InitState 取值类型与规范短名常量；
  * 权威语义见 InitStateRegistry / InitStateIndex。
  *
  * ---------------------------------------------------------------------------
@@ -19,7 +19,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * 内存单元初始化状态取值（ZMP1 §4.12）：仅 0x0–0x5。
+       * 内存单元初始化状态取值（ZMP2 §4.12）：仅 0x0–0x5。
        */
       export type UnitInitState = 0x0 | 0x1 | 0x2 | 0x3 | 0x4 | 0x5;
 
@@ -35,7 +35,7 @@ export namespace ZerOS {
         InitFault: 0x2 as const,
         /** 0x3：实例化完成（尚未正式可用） */
         InitComplete: 0x3 as const,
-        /** 0x4：正式可用（ZMP1 唯一正式可用状态） */
+        /** 0x4：正式可用（ZMP2 唯一正式可用状态） */
         Active: 0x4 as const,
         /** 0x5：无法恢复异常（终局） */
         Unrecoverable: 0x5 as const,

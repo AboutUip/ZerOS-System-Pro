@@ -42,28 +42,33 @@ deRfun termSync(): void {
   seenH = h;
   long cell = termCellWidth();
   if (cell < 1L) { cell = 1L; }
+  long oldCols = termColsKept(0L);
   long oldRows = termRowsKept(0L);
   long cols = (w - TermEdge * 2L) / cell;
   if (cols < 2L) { cols = 2L; }
-  if (cols > MachineConsoleCols) { cols = MachineConsoleCols; }
   long rowH = termRowHeight();
   if (rowH < 1L) { rowH = 1L; }
   long rows = (h - TermBar - TermTop - 8L) / rowH;
   if (rows < 1L) { rows = 1L; }
-  if (rows > MachineConsoleRows) { rows = MachineConsoleRows; }
-  /* 先按旧行数挪格子，再发布新行数。反过来的话，重画会用新的模去读旧环。 */
-  if (rows != oldRows) { consoleAdapt(oldRows, rows); }
+  /* 先按槽内可用内存收进可排布范围，再把几何变化交给控制台迁移；固定 160×48 不再是上界。 */
+  long fitCols = cols;
+  long fitRows = rows;
+  consoleFit(cols, rows, fitCols, fitRows);
+  cols = fitCols;
+  rows = fitRows;
+  if (cols != oldCols || rows != oldRows) {
+    consoleAdaptSize(oldCols, oldRows, cols, rows);
+  }
   termColsKept(cols);
   termRowsKept(rows);
 }
 
+/* 尺寸在写入/重绘入口同步一次；逐字排版只读缓存的列数行数，不再每字两次设备查询。 */
 deRfun termRows(): long {
-  termSync();
   return termRowsKept(0L);
 }
 
 deRfun termCols(): long {
-  termSync();
   return termColsKept(0L);
 }
 
@@ -100,32 +105,32 @@ deRfun termTint(long rgb): void {
 
 deRfun termRun(long cell, long count, long col, long row, long style): void {
   if (count <= 0L) { return; }
-  long step = termCellWidth();
-  long x = TermEdge + col * step;
-  long y = TermTop + row * termRowHeight();
-  long ink = termInk(style);
-  if (termFace() > 0L) {
+  static var[long] cachedStep = -1L;
+  static var[long] cachedHeight = -1L;
+  static var[long] cachedBaseline = -1L;
+  static var[long] cachedFace = 0L;
+  if (cachedStep < 0L) {
+    cachedStep = termCellWidth();
+    cachedHeight = termRowHeight();
+    cachedBaseline = termBaseline();
+  }
+  if (cachedFace <= 0L) { cachedFace = termFace(); }
+  long x = TermEdge + col * cachedStep;
+  long y = TermTop + row * cachedHeight;
+  long ink = style == 0L ? TermText : termInk(style);
+  if (cachedFace > 0L) {
     termTint(ink);
-    /* 每个标量按格子定位。一次 font::draw 整段时，空格和部分字形的步进是 0，
-       后面的名字会叠在第一个字上，ls 的多列就只剩一团。 */
-    long index = 0L;
-    while (index < count) {
-      long scalar = memory::load32(cell + index * 32L);
-      if (scalar != 0L && scalar != 32L) {
-        obr::font::select(termFace(), x + index * step, y + termBaseline());
-        obr::font::draw(cell + index * 32L, 1L);
-      }
-      index = index + 1L;
-    }
+    obr::font::select(cachedFace, x, y + cachedBaseline);
+    obr::font::draw(cell, count);
     return;
   }
-  /* 点阵不具备中文。没有字体文件时仅用可确认的 ASCII 和线框的等价字符。 */
+  long fontSize = termFontSize();
   for (long i = 0L; i < count; i = i + 1L) {
     long ch = memory::load32(cell + i * 32L);
     if (ch == 9472L) { ch = 45L; }
     if (ch == 9484L || ch == 9492L) { ch = 43L; }
     if (ch < 32L || ch > 126L) { ch = 63L; }
-    obr::ui::glyph(ch, x + i * step, y + 2L, termFontSize(), ink, 255L);
+    obr::ui::glyph(ch, x + i * cachedStep, y + 2L, fontSize, ink, 255L);
   }
 }
 
@@ -158,8 +163,19 @@ deRfun barText(string text, long x, long y, long ink): void {
 }
 
 deRfun termSurface(long active): void {
+  static var[long] drawnW = -1L;
+  static var[long] drawnH = -1L;
+  static var[long] drawnActive = -1L;
+  termSync();
   long width = obr::ui::width();
-  long y = obr::ui::height() - TermBar;
+  long height = obr::ui::height();
+  if (width == drawnW && height == drawnH && active == drawnActive) {
+    return;
+  }
+  drawnW = width;
+  drawnH = height;
+  drawnActive = active;
+  long y = height - TermBar;
   long middle = y + TermBar / 2L;
   long baseline = middle + termFontSize() * 7L / 20L;
   long step = termCellWidth();
@@ -177,7 +193,8 @@ deRfun termSurface(long active): void {
   obr::ui::rect(left, middle - 9L, 1L, 18L, BarLine, 255L);
   left = left + 16L;
   barText(BarTty, left, baseline, TermAccent);
-  if (active >= 0L && active < ConsoleCapacity) {
+  long slots = consoleCapacity();
+  if (active >= 0L && active < slots) {
     long digit = 49L + active;
     if (termFace() > 0L) {
       memory::store32(digit, MachineFontBaseBits);
@@ -189,8 +206,8 @@ deRfun termSurface(long active): void {
   left = left + 4L * step + 16L;
   long right = width - TermEdge - 8L * step;
   long key = right - 3L * step - 24L;
-  if (left + ConsoleCapacity * 14L + 16L < key) {
-    for (long i = 0L; i < ConsoleCapacity; i = i + 1L) {
+  if (left + slots * 14L + 16L < key) {
+    for (long i = 0L; i < slots; i = i + 1L) {
       long color = i == active ? TermAccent : 0x485978L;
       obr::ui::rect(left + i * 14L, middle - 2L, 9L, 4L, color, 255L);
     }

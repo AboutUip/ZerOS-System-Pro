@@ -25,6 +25,7 @@ import { ZerOS as ActiveRoot } from "../ActiveProvider/Provider";
 import { ZerOS as AccelRoot } from "../Bootstrap/WebGpuAccel";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/GpuRuntime";
 import { ZerOS as FontBytesRoot } from "../Font/FontBytes";
+import { ZerOS as FontSessionRoot } from "../Font/FontSession";
 import { ZerOS as ClockRoot } from "../Bootstrap/GpuClock";
 import { ZerOS as GpuSlotRoot } from "../../Motherboard/Slot/Gpu/GpuSlot";
 import { ZerOS as GpuSelfCheckRoot } from "../Test/GpuSelfCheck";
@@ -36,8 +37,24 @@ export namespace ZerOS {
     export namespace Gpu {
       const provider = ActiveRoot.Hardware.Gpu.ActiveGpuProvider;
       const requireRealPresent = RuntimeRoot.Hardware.Gpu.requireRealPresent;
+      const gpuProtocolSnapshot = RuntimeRoot.Hardware.Gpu.gpuProtocolSnapshot;
+      const gpuProtocolLoseDevice = RuntimeRoot.Hardware.Gpu.gpuProtocolLoseDevice;
+      const gpuProtocolDispatch = RuntimeRoot.Hardware.Gpu.gpuProtocolDispatch;
+      const gpuProtocolReduce = RuntimeRoot.Hardware.Gpu.gpuProtocolReduce;
+      const gpuComputeDispatch = RuntimeRoot.Hardware.Gpu.gpuComputeDispatch;
+      const gpuComputeReduce = RuntimeRoot.Hardware.Gpu.gpuComputeReduce;
+      const gpuProtocolDownloadFrame = RuntimeRoot.Hardware.Gpu.gpuProtocolDownloadFrame;
       const viewOrigin = AccelRoot.Hardware.Gpu.viewOrigin;
       const takeViewBands = AccelRoot.Hardware.Gpu.takeViewBands;
+      const gpuNeedsSubmit = AccelRoot.Hardware.Gpu.gpuNeedsSubmit;
+      const gpuSubmitCount = AccelRoot.Hardware.Gpu.gpuSubmitCount;
+      const accelResourceSnapshot = AccelRoot.Hardware.Gpu.accelResourceSnapshot;
+      const accelDeviceSnapshot = AccelRoot.Hardware.Gpu.accelDeviceSnapshot;
+      const accelTransferSnapshot = AccelRoot.Hardware.Gpu.accelTransferSnapshot;
+      const destroyAccelDevices = AccelRoot.Hardware.Gpu.destroyDevices;
+      const prepareAccelBackend = AccelRoot.Hardware.Gpu.prepareAccelBackend;
+      const accelBackendSnapshot = AccelRoot.Hardware.Gpu.accelBackendSnapshot;
+      const machineFontStats = FontSessionRoot.Hardware.Gpu.machineFont;
       const stageFontBytes = FontBytesRoot.Hardware.Gpu.stageFontBytes;
       const adoptOrigin = ClockRoot.Hardware.Gpu.adoptOrigin;
       const GpuSlot = GpuSlotRoot.Hardware.Motherboard.Slot.GpuSlot;
@@ -50,6 +67,10 @@ export namespace ZerOS {
       const seatPrefix = "[ZerOS.Hardware.Motherboard.GpuSeat]";
       /** 与 gl::resize / gl::follow 同一条加速命令。 */
       const ResizeOp = 39;
+      /** 客机 ZGP2 通用计算操作码，与 AccelOp.ComputeDispatch/ComputeReduce 一致。 */
+      const ComputeDispatchOp = 44;
+      const ComputeReduceOp = 45;
+      const ComputeWorkItemsMax = 4194304;
       /**
        * 客程序正在把固定档交给显卡时大于 0。
        * 这段时间里页面的 auto 换帧先不排，免得窗口尺寸盖住用户刚选的预设。
@@ -57,6 +78,57 @@ export namespace ZerOS {
       let fixedPending = 0;
       /** 换帧按到达顺序做完。两条同时改帧会让后完成的那条把先选的尺寸盖掉。 */
       let resizeChain: Promise<void> = Promise.resolve();
+      /** 显卡线程按消息到达顺序逐条处理，避免多个批次的屏幕状态交错。 */
+      const messageQueue: (() => void | Promise<void>)[] = [];
+      let messageBusy = false;
+      let currentRequestId: number | undefined = undefined;
+      /** 诊断计数：只由显卡线程更新，随 diagnostics 回包交回页面验收读取。 */
+      let messagesHandled = 0;
+      let faultsPosted = 0;
+      let lastFault: string | null = null;
+      let batchesHandled = 0;
+      let batchesFailed = 0;
+      let presentsAccepted = 0;
+      let framesPosted = 0;
+
+      function pumpMessages(): void {
+        if (messageBusy) {
+          return;
+        }
+        while (messageQueue.length > 0) {
+          const work = messageQueue.shift();
+          if (work === undefined) {
+            return;
+          }
+          messageBusy = true;
+          let result: void | Promise<void>;
+          try {
+            result = work();
+          } catch {
+            messageBusy = false;
+            continue;
+          }
+          if (result !== undefined) {
+            void result.then(
+              (): void => {
+                messageBusy = false;
+                pumpMessages();
+              },
+              (): void => {
+                messageBusy = false;
+                pumpMessages();
+              },
+            );
+            return;
+          }
+          messageBusy = false;
+        }
+      }
+
+      function enqueueMessage(work: () => void | Promise<void>): void {
+        messageQueue.push(work);
+        pumpMessages();
+      }
 
       function enqueueResize(work: () => Promise<void>): Promise<void> {
         const run = resizeChain.then(work, work);
@@ -73,6 +145,29 @@ export namespace ZerOS {
           return null;
         }
         return Math.trunc(value);
+      }
+
+      /** 地址与打包计数必须是精确有限整数，不用截断接受小数。 */
+      function accelSafeInt(bits: bigint): number | null {
+        const view = new DataView(new ArrayBuffer(8));
+        view.setBigInt64(0, BigInt.asIntN(64, bits), true);
+        const value = view.getFloat64(0, true);
+        if (!Number.isSafeInteger(value)) {
+          return null;
+        }
+        return value;
+      }
+
+      function decodeU32(bytes: Uint8Array): Uint32Array | null {
+        if (bytes.byteLength % 4 !== 0) {
+          return null;
+        }
+        if ((bytes.byteOffset & 3) === 0) {
+          return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+        }
+        const copy = new Uint32Array(bytes.byteLength / 4);
+        new Uint8Array(copy.buffer).set(bytes);
+        return copy;
       }
 
       function floatBits(value: number): bigint {
@@ -112,8 +207,14 @@ export namespace ZerOS {
         return data as Record<string, unknown>;
       }
 
-      function postFault(message: string): void {
-        globalThis.postMessage({ kind: "fault", message });
+      function postFault(message: string, requestId: number | undefined = currentRequestId): void {
+        faultsPosted += 1;
+        lastFault = message;
+        const record: Record<string, unknown> = { kind: "fault", message };
+        if (requestId !== undefined) {
+          record["requestId"] = requestId;
+        }
+        globalThis.postMessage(record);
       }
 
       function readSupported(record: Record<string, unknown>): string[] | null {
@@ -131,7 +232,7 @@ export namespace ZerOS {
         return supported;
       }
 
-      function onBind(record: Record<string, unknown>): void {
+      function onBind(record: Record<string, unknown>): Promise<void> | void {
         /* 诊断页只在开启时从主板转来；关闭时这里是空，GPU 不碰任何共享内存。 */
         const trace = record["trace"];
         if (trace instanceof SharedArrayBuffer) {
@@ -151,7 +252,7 @@ export namespace ZerOS {
         if (typeof origin === "number") {
           adoptOrigin(origin);
         }
-        globalThis.postMessage({
+        const seated: Record<string, unknown> = {
           kind: "seated",
           frameWidth: provider.FrameWidth,
           frameHeight: provider.FrameHeight,
@@ -161,7 +262,16 @@ export namespace ZerOS {
           memoryBytes: provider.MemoryBytes,
           hertz: provider.Hertz(),
           executed: provider.Executed(),
-        });
+        };
+        if (currentRequestId !== undefined) {
+          seated["requestId"] = currentRequestId;
+        }
+        globalThis.postMessage(seated);
+        if (typeof prepareAccelBackend !== "function") {
+          return;
+        }
+        /* 后端探测在 seated 之后、exercise 之前完成；消息队列保证顺序。 */
+        return prepareAccelBackend(record["software"] === true).then((): void => undefined);
       }
 
       function postOk(extra?: {
@@ -170,12 +280,16 @@ export namespace ZerOS {
         readonly frameWidth?: number;
         readonly frameHeight?: number;
         readonly followArm?: boolean;
+        readonly bytes?: Uint8Array;
       }): void {
         const message: Record<string, unknown> = {
           kind: "ok",
           hertz: provider.Hertz(),
           executed: provider.Executed(),
         };
+        if (currentRequestId !== undefined) {
+          message["requestId"] = currentRequestId;
+        }
         if (extra?.id !== undefined) {
           message["id"] = extra.id;
         }
@@ -190,6 +304,9 @@ export namespace ZerOS {
         }
         if (extra?.followArm === true) {
           message["followArm"] = true;
+        }
+        if (extra?.bytes !== undefined) {
+          message["bytes"] = extra.bytes;
         }
         globalThis.postMessage(message);
       }
@@ -211,73 +328,85 @@ export namespace ZerOS {
         originX: number,
         originY: number,
         scroll: readonly number[],
+        frameWidth: number,
+        frameHeight: number,
+        requestId: number | undefined,
       ): void {
-        const frameWidth = provider.FrameWidth;
-        const frameHeight = provider.FrameHeight;
         const hertz = provider.Hertz();
         const executed = provider.Executed();
         if (view instanceof ImageBitmap) {
-          globalThis.postMessage(
-            {
-              kind: "frame",
-              frameWidth,
-              frameHeight,
-              originX,
-              originY,
-              scroll,
-              hertz,
-              executed,
-              bitmap: view,
-            },
-            { transfer: [view] },
-          );
+          framesPosted += 1;
+          const message: Record<string, unknown> = {
+            kind: "frame",
+            frameWidth,
+            frameHeight,
+            originX,
+            originY,
+            scroll,
+            hertz,
+            executed,
+            bitmap: view,
+          };
+          if (requestId !== undefined) {
+            message["requestId"] = requestId;
+          }
+          globalThis.postMessage(message, { transfer: [view] });
           return;
         }
         const buffer = view.buffer;
         if (!(buffer instanceof ArrayBuffer)) {
-          postFault(`${seatPrefix} the present copy could not be transferred`);
+          postFault(`${seatPrefix} the present copy could not be transferred`, requestId);
           return;
         }
-        globalThis.postMessage(
-          { kind: "frame", frameWidth, frameHeight, hertz, executed, pixels: view },
-          { transfer: [buffer] },
-        );
+        framesPosted += 1;
+        const message: Record<string, unknown> = { kind: "frame", frameWidth, frameHeight, hertz, executed, pixels: view };
+        if (requestId !== undefined) {
+          message["requestId"] = requestId;
+        }
+        globalThis.postMessage(message, { transfer: [buffer] });
       }
 
       /** 像素副本或位图，连同节拍一起交回主板。位图和像素缓冲都只转交一次。 */
-      function postFrame(view: ImageBitmap | Uint32Array): void {
-        const frameWidth = provider.FrameWidth;
-        const frameHeight = provider.FrameHeight;
+      function postFrame(
+        view: ImageBitmap | Uint32Array,
+        frameWidth: number,
+        frameHeight: number,
+        requestId: number | undefined,
+      ): void {
         const hertz = provider.Hertz();
         const executed = provider.Executed();
         const scroll = takeViewBands();
         if (view instanceof ImageBitmap) {
+          framesPosted += 1;
           const origin = viewOrigin();
-          globalThis.postMessage(
-            {
-              kind: "frame",
-              frameWidth,
-              frameHeight,
-              originX: origin.x,
-              originY: origin.y,
-              scroll,
-              hertz,
-              executed,
-              bitmap: view,
-            },
-            { transfer: [view] },
-          );
+          const message: Record<string, unknown> = {
+            kind: "frame",
+            frameWidth,
+            frameHeight,
+            originX: origin.x,
+            originY: origin.y,
+            scroll,
+            hertz,
+            executed,
+            bitmap: view,
+          };
+          if (requestId !== undefined) {
+            message["requestId"] = requestId;
+          }
+          globalThis.postMessage(message, { transfer: [view] });
           return;
         }
         const buffer = view.buffer;
         if (!(buffer instanceof ArrayBuffer)) {
-          postFault(`${seatPrefix} the present copy could not be transferred`);
+          postFault(`${seatPrefix} the present copy could not be transferred`, requestId);
           return;
         }
-        globalThis.postMessage(
-          { kind: "frame", frameWidth, frameHeight, hertz, executed, pixels: view },
-          { transfer: [buffer] },
-        );
+        framesPosted += 1;
+        const message: Record<string, unknown> = { kind: "frame", frameWidth, frameHeight, hertz, executed, pixels: view };
+        if (requestId !== undefined) {
+          message["requestId"] = requestId;
+        }
+        globalThis.postMessage(message, { transfer: [buffer] });
       }
 
       /**
@@ -286,6 +415,7 @@ export namespace ZerOS {
        */
       async function onPresent(record: Record<string, unknown>): Promise<void> {
         const started = performance.now();
+        const requestId = currentRequestId;
         try {
           /* 同一条消息里先画再提交。分开等批处理完成，会多一次显卡往返。 */
           const commands = record["commands"];
@@ -295,6 +425,8 @@ export namespace ZerOS {
               return;
             }
           }
+          const frameWidth = provider.FrameWidth;
+          const frameHeight = provider.FrameHeight;
           /* 一次 present 交回这一段场景和 accel 的命令数，随后清零。 */
           const sceneSince = sceneCommands;
           const accelSince = accelCommands;
@@ -314,31 +446,36 @@ export namespace ZerOS {
             await hand.accepted;
             const origin = viewOrigin();
             const scroll = takeViewBands();
-            globalThis.postMessage({
+            const accepted: Record<string, unknown> = {
               kind: "accepted",
-              frameWidth: provider.FrameWidth,
-              frameHeight: provider.FrameHeight,
+              frameWidth,
+              frameHeight,
               hertz: provider.Hertz(),
               executed: provider.Executed(),
-            });
+            };
+            if (requestId !== undefined) {
+              accepted["requestId"] = requestId;
+            }
+            presentsAccepted += 1;
+            globalThis.postMessage(accepted);
             /* 位图晚一点交。这一拍先结束，下一帧才能接着画。
                拷贝命令已经进队列，后面的绘制排在它后面，不会改掉这一张。 */
             void hand.picture.then((picture): void => {
-              postHeldFrame(picture, origin.x, origin.y, scroll);
+              postHeldFrame(picture, origin.x, origin.y, scroll, frameWidth, frameHeight, requestId);
             }, (error: unknown): void => {
               const message = error instanceof Error ? error.message : `${seatPrefix} present handoff failed`;
-              postFault(message);
+              postFault(message, requestId);
             });
             return;
           }
           if (record["view"] === true) {
-            postFrame(await provider.PresentView());
+            postFrame(await provider.PresentView(), frameWidth, frameHeight, requestId);
             return;
           }
-          postFrame(await provider.Present());
+          postFrame(await provider.Present(), frameWidth, frameHeight, requestId);
         } catch (error: unknown) {
           const message = error instanceof Error ? error.message : `${seatPrefix} present failed`;
-          postFault(message);
+          postFault(message, requestId);
         } finally {
           emitGpuPhase(GpuPhase.Capture, (performance.now() - started) * 1000);
         }
@@ -555,6 +692,86 @@ export namespace ZerOS {
         return value;
       }
 
+      /**
+       * 客机 ZGP2 通用计算入口。输入缓冲由执行核心从客机内存读出后挂在 bytes 上；
+       * 这里走 live GpuProtocolHost 的 ZGP2 batch 执行，并把结果字节交回主板写回客机内存。
+       */
+      async function onComputeAccel(
+        record: Record<string, unknown>,
+        op: number,
+        a: bigint,
+        b: bigint,
+        c: bigint,
+        d: bigint,
+      ): Promise<void> {
+        const raw = record["bytes"];
+        if (!(raw instanceof Uint8Array)) {
+          throw new Error(`${seatPrefix} compute command is missing input bytes`);
+        }
+        const dstBit = accelSafeInt(a);
+        if (dstBit === null || dstBit < 0 || dstBit % 8 !== 0) {
+          throw new Error(`${seatPrefix} compute destination address is invalid`);
+        }
+        if (typeof record["computeDst"] === "number" && record["computeDst"] !== dstBit) {
+          throw new Error(`${seatPrefix} compute destination address mismatch`);
+        }
+        if (op === ComputeDispatchOp) {
+          const leftBit = accelSafeInt(b);
+          const rightBit = accelSafeInt(c);
+          const packed = accelSafeInt(d);
+          if (leftBit === null || rightBit === null || packed === null || leftBit < 0 || rightBit < 0) {
+            throw new Error(`${seatPrefix} dispatch arguments are invalid`);
+          }
+          if (leftBit % 8 !== 0 || rightBit % 8 !== 0 || packed < 4) {
+            throw new Error(`${seatPrefix} dispatch addresses or parameters are invalid`);
+          }
+          const count = Math.floor(packed / 4);
+          const opArg = packed - count * 4;
+          if (count < 1 || count > ComputeWorkItemsMax || opArg < 0 || opArg > 3) {
+            throw new Error(`${seatPrefix} dispatch count or op is invalid`);
+          }
+          if (raw.byteLength !== count * 8) {
+            throw new Error(`${seatPrefix} dispatch input byte length does not match count`);
+          }
+          const left = decodeU32(raw.subarray(0, count * 4));
+          const right = decodeU32(raw.subarray(count * 4));
+          if (left === null || right === null) {
+            throw new Error(`${seatPrefix} dispatch input buffers are misaligned`);
+          }
+          const computed = await gpuComputeDispatch(left, right, opArg);
+          const out = new Uint8Array(computed.values.buffer, computed.values.byteOffset, computed.values.byteLength).slice();
+          if (typeof record["computeBytes"] === "number" && record["computeBytes"] !== out.byteLength) {
+            throw new Error(`${seatPrefix} dispatch output byte length mismatch`);
+          }
+          postOk({ value: out.byteLength, bytes: out });
+          return;
+        }
+        const srcBit = accelSafeInt(b);
+        const packed = accelSafeInt(c);
+        if (srcBit === null || packed === null || srcBit < 0 || packed < 4 || srcBit % 8 !== 0) {
+          throw new Error(`${seatPrefix} reduce arguments are invalid`);
+        }
+        const count = Math.floor(packed / 4);
+        const opArg = packed - count * 4;
+        if (count < 1 || count > ComputeWorkItemsMax || opArg < 0 || opArg > 3) {
+          throw new Error(`${seatPrefix} reduce count or op is invalid`);
+        }
+        if (raw.byteLength !== count * 4) {
+          throw new Error(`${seatPrefix} reduce input byte length does not match count`);
+        }
+        const values = decodeU32(raw);
+        if (values === null) {
+          throw new Error(`${seatPrefix} reduce input buffer is misaligned`);
+        }
+        const reduced = await gpuComputeReduce(values, opArg);
+        const out = new Uint8Array(4);
+        new DataView(out.buffer).setUint32(0, reduced.value, true);
+        if (typeof record["computeBytes"] === "number" && record["computeBytes"] !== out.byteLength) {
+          throw new Error(`${seatPrefix} reduce output byte length mismatch`);
+        }
+        postOk({ value: out.byteLength, bytes: out });
+      }
+
       /** 一条 WebGPU 加速命令。结果编号通过 ok 的 id 交回核心。 */
       async function onAccel(record: Record<string, unknown>): Promise<void> {
         const op = readNumber(record, "operation");
@@ -569,6 +786,10 @@ export namespace ZerOS {
         accelCommands += 1;
         const started = performance.now();
         try {
+          if (op === ComputeDispatchOp || op === ComputeReduceOp) {
+            await onComputeAccel(record, op, a, b, c, d);
+            return;
+          }
           if (op === ResizeOp && isFollowArm(a, b, c)) {
             postOk({ id: 0, followArm: true });
             return;
@@ -601,8 +822,27 @@ export namespace ZerOS {
       /**
        * 一队不返回编号的命令在这条线程里按顺序做完，只回答一次。
        * 中途失败就停，后面的命令不再画，和一条一条送时停在失败那条一样。
+       * 失败的批次把还没提交的屏幕图元、横带和脏区撤回，不留半帧等下次提交。
        */
       async function onBatch(record: Record<string, unknown>): Promise<boolean | undefined> {
+        const checkpoint = AccelRoot.Hardware.Gpu.beginScreenBatch();
+        let keep = false;
+        batchesHandled += 1;
+        try {
+          const result = await runBatchCommands(record);
+          keep = result === true;
+          if (!keep) {
+            batchesFailed += 1;
+          }
+          return result;
+        } finally {
+          if (!keep) {
+            AccelRoot.Hardware.Gpu.rollbackScreenBatch(checkpoint);
+          }
+        }
+      }
+
+      async function runBatchCommands(record: Record<string, unknown>): Promise<boolean | undefined> {
         const commands = record["commands"];
         const quiet = record["quiet"] === true;
         if (!Array.isArray(commands)) {
@@ -788,101 +1028,264 @@ export namespace ZerOS {
         }
       }
 
+      /** 把快照里的 BigInt 转成字符串，方便页面直接 JSON 化保存验收证据。 */
+      function jsonSafe(value: unknown): unknown {
+        if (typeof value === "bigint") {
+          return value.toString();
+        }
+        if (Array.isArray(value)) {
+          return value.map(jsonSafe);
+        }
+        if (value !== null && typeof value === "object") {
+          const out: Record<string, unknown> = {};
+          for (const [key, item] of Object.entries(value)) {
+            out[key] = jsonSafe(item);
+          }
+          return out;
+        }
+        return value;
+      }
+
+      /** 验收诊断：页面上的 g3r 只读钩子通过它取字形/纹理/GPU/队列/预算计数。 */
+      function collectDiagnostics(): Record<string, unknown> {
+        return jsonSafe({
+          worker: {
+            queued: messageQueue.length,
+            busy: messageBusy,
+            messagesHandled,
+            faultsPosted,
+            lastFault,
+            batchesHandled,
+            batchesFailed,
+            presentsAccepted,
+            framesPosted,
+            submitCount: gpuSubmitCount(),
+            needsSubmit: gpuNeedsSubmit(),
+          },
+          provider: {
+            id: provider.ProviderId,
+            vendor: provider.ProviderVendor,
+            protocol: provider.ActiveProtocol,
+            memoryBytes: provider.MemoryBytes,
+            frameWidth: provider.FrameWidth,
+            frameHeight: provider.FrameHeight,
+            hertz: provider.Hertz(),
+            executed: provider.Executed(),
+          },
+          screen: {
+            origin: viewOrigin(),
+            drawn: accelResourceSnapshot().submitCount,
+          },
+          accel: {
+            backend: typeof accelBackendSnapshot === "function" ? accelBackendSnapshot() : null,
+            resource: accelResourceSnapshot(),
+            device: accelDeviceSnapshot(),
+            transfer: accelTransferSnapshot(),
+            font: machineFontStats().stats(),
+            protocol: RuntimeRoot.Hardware.Gpu.gpuProtocolSnapshot(),
+          },
+        }) as Record<string, unknown>;
+      }
+
+      function onDiagnostics(): void {
+        globalThis.postMessage({
+          kind: "diagnostics",
+          requestId: currentRequestId,
+          data: collectDiagnostics(),
+        });
+      }
+
+      async function onDebugLoseDevice(): Promise<void> {
+        try {
+          const lost = await destroyAccelDevices();
+          globalThis.postMessage({
+            kind: "ok",
+            requestId: currentRequestId,
+            lost: jsonSafe(lost),
+          });
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : `${seatPrefix} device loss failed`;
+          postFault(message);
+        }
+      }
+
+      function onProtocol(record: Record<string, unknown>): void {
+        const op = record["op"];
+        try {
+          if (op === "snapshot") {
+            globalThis.postMessage({ kind: "protocol", op, snapshot: gpuProtocolSnapshot() });
+            return;
+          }
+          if (op === "lose") {
+            const generation = gpuProtocolLoseDevice();
+            globalThis.postMessage({ kind: "protocol", op, generation, snapshot: gpuProtocolSnapshot() });
+            return;
+          }
+          if (op === "download-frame") {
+            globalThis.postMessage({ kind: "protocol", op, bytes: gpuProtocolDownloadFrame() });
+            return;
+          }
+          if (op === "dispatch") {
+            const left = record["left"];
+            const right = record["right"];
+            const operation = record["operation"];
+            if (!(left instanceof Uint32Array) || !(right instanceof Uint32Array) || typeof operation !== "number") {
+              postFault(`${seatPrefix} protocol dispatch is missing inputs`);
+              return;
+            }
+            const started = performance.now();
+            const computed = gpuProtocolDispatch(left, right, operation);
+            globalThis.postMessage({
+              kind: "protocol",
+              op,
+              fence: computed.fence,
+              result: computed.values,
+              elapsedMs: performance.now() - started,
+              timings: computed.timings,
+            });
+            return;
+          }
+          if (op === "reduce") {
+            const values = record["values"];
+            const operation = record["operation"];
+            if (!(values instanceof Uint32Array) || typeof operation !== "number") {
+              postFault(`${seatPrefix} protocol reduce is missing inputs`);
+              return;
+            }
+            const started = performance.now();
+            const reduced = gpuProtocolReduce(values, operation);
+            globalThis.postMessage({
+              kind: "protocol",
+              op,
+              fence: reduced.fence,
+              value: reduced.value,
+              elapsedMs: performance.now() - started,
+              timings: reduced.timings,
+            });
+            return;
+          }
+          postFault(`${seatPrefix} unknown protocol op ${String(op)}`);
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : `${seatPrefix} protocol request failed`;
+          postFault(message);
+        }
+      }
+
       export function acceptGpuMessage(data: unknown): void {
         const record = asRecord(data);
         if (record === null) {
           return;
         }
-        const kind = record["kind"];
-        if (kind === "bind") {
-          onBind(record);
-          return;
-        }
-        if (kind === "exercise") {
-          void onExercise();
-          return;
-        }
-        if (kind === "present") {
-          void onPresent(record);
-          return;
-        }
-        if (kind === "clear") {
-          void onClear(record);
-          return;
-        }
-        if (kind === "plot") {
-          void onPlot(record);
-          return;
-        }
-        if (kind === "character") {
-          void onCharacter(record);
-          return;
-        }
-        if (kind === "hertz") {
-          void onHertz(record);
-          return;
-        }
-        if (kind === "metric") {
-          void onMetric(record);
-          return;
-        }
-        if (kind === "load") {
-          void onLoadByte(record);
-          return;
-        }
-        if (kind === "store") {
-          void onStoreByte(record);
-          return;
-        }
-        if (kind === "accel") {
-          void onAccel(record);
-          return;
-        }
-        if (kind === "host-resize") {
-          const width = record["width"];
-          const height = record["height"];
-          const ticket = record["ticket"];
-          if (
-            typeof width !== "number"
-            || typeof height !== "number"
-            || typeof ticket !== "number"
-            || !Number.isInteger(width)
-            || !Number.isInteger(height)
-            || !Number.isInteger(ticket)
-            || fixedPending > 0
-          ) {
+        enqueueMessage(async (): Promise<void> => {
+          messagesHandled += 1;
+          const rawId = record["requestId"];
+          currentRequestId = typeof rawId === "number" && Number.isInteger(rawId) ? rawId : undefined;
+          const kind = record["kind"];
+          if (kind === "diagnostics") {
+            onDiagnostics();
             return;
           }
-          void enqueueResize(async (): Promise<void> => {
-            if (fixedPending > 0) {
+          if (kind === "debug-lose-device") {
+            await onDebugLoseDevice();
+            return;
+          }
+          if (kind === "bind") {
+            const preparing = onBind(record);
+            if (preparing !== undefined) {
+              await preparing;
+            }
+            return;
+          }
+          if (kind === "exercise") {
+            await onExercise();
+            return;
+          }
+          if (kind === "present") {
+            await onPresent(record);
+            return;
+          }
+          if (kind === "clear") {
+            await onClear(record);
+            return;
+          }
+          if (kind === "plot") {
+            await onPlot(record);
+            return;
+          }
+          if (kind === "character") {
+            await onCharacter(record);
+            return;
+          }
+          if (kind === "hertz") {
+            await onHertz(record);
+            return;
+          }
+          if (kind === "metric") {
+            await onMetric(record);
+            return;
+          }
+          if (kind === "load") {
+            await onLoadByte(record);
+            return;
+          }
+          if (kind === "store") {
+            await onStoreByte(record);
+            return;
+          }
+          if (kind === "accel") {
+            await onAccel(record);
+            return;
+          }
+          if (kind === "host-resize") {
+            const width = record["width"];
+            const height = record["height"];
+            const ticket = record["ticket"];
+            if (
+              typeof width !== "number"
+              || typeof height !== "number"
+              || typeof ticket !== "number"
+              || !Number.isInteger(width)
+              || !Number.isInteger(height)
+              || !Number.isInteger(ticket)
+              || fixedPending > 0
+            ) {
               return;
             }
-            try {
-              await provider.Accel(ResizeOp, floatBits(width), floatBits(height), floatBits(0), floatBits(0));
-            } catch {
-              /* 边长不合法时帧不动。不发 fault，免得把客核心正在等的那条 ok 领走。 */
-              return;
-            }
-            if (fixedPending > 0) {
-              return;
-            }
-            globalThis.postMessage({
-              kind: "host-resized",
-              frameWidth: provider.FrameWidth,
-              frameHeight: provider.FrameHeight,
-              follow: true,
-              ticket,
+            await enqueueResize(async (): Promise<void> => {
+              if (fixedPending > 0) {
+                return;
+              }
+              try {
+                await provider.Accel(ResizeOp, floatBits(width), floatBits(height), floatBits(0), floatBits(0));
+              } catch {
+                /* 边长不合法时帧不动。不发 fault，免得把客核心正在等的那条 ok 领走。 */
+                return;
+              }
+              if (fixedPending > 0) {
+                return;
+              }
+              globalThis.postMessage({
+                kind: "host-resized",
+                frameWidth: provider.FrameWidth,
+                frameHeight: provider.FrameHeight,
+                follow: true,
+                ticket,
+              });
             });
-          });
-          return;
-        }
-        if (kind === "batch") {
-          void onBatch(record);
-          return;
-        }
-        if (kind === "box" || kind === "text" || kind === "align" || kind === "paint" || kind === "glyph" || kind === "drop" || kind === "compose") {
-          void onScene(record, kind);
-        }
+            return;
+          }
+          if (kind === "batch") {
+            await onBatch(record);
+            return;
+          }
+          if (kind === "protocol") {
+            onProtocol(record);
+            return;
+          }
+          if (kind === "box" || kind === "text" || kind === "align" || kind === "paint" || kind === "glyph" || kind === "scale" || kind === "drop" || kind === "compose") {
+            await onScene(record, kind);
+          }
+        });
       }
     }
   }

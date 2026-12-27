@@ -45,6 +45,9 @@ export namespace ZerOS {
 
       /** 只在页面这条线程里累积。主板线程不保留第二份。 */
       const marks: BootMark[] = [];
+      /** Stage writes may repeat; keep the retained trace window bounded. */
+      const BootMarkMax = 4096;
+      const BootMarkTrim = 512;
 
       /** 页面上的监听器。加载画面用它在固件切到方标时接手。 */
       type BootMarkListener = (name: string, at: number) => void;
@@ -162,6 +165,9 @@ export namespace ZerOS {
       export function acceptBootMark(name: string, at: number): void {
         if (!Number.isFinite(at)) {
           return;
+        }
+        if (marks.length >= BootMarkMax) {
+          marks.splice(0, BootMarkTrim);
         }
         marks.push({ Name: name, At: at });
         publish();

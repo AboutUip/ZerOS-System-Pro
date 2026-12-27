@@ -1,0 +1,324 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ZerOS G1/G3 2K browser WebGPU acceptance report (max 2560x1600)",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "reportType",
+    "kind",
+    "capturedAt",
+    "status",
+    "environment",
+    "items"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "reportType": { "const": "g1-g3-hardware-slot-report" },
+    "kind": { "enum": ["hardware", "software-fallback"] },
+    "capturedAt": { "type": "string", "format": "date-time" },
+    "completedAt": { "type": ["string", "null"], "format": "date-time" },
+    "status": { "type": "string", "minLength": 1 },
+    "ok": { "type": "boolean" },
+    "error": { "type": ["string", "null"] },
+    "acceptanceMaxResolution": {
+      "type": "object",
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "const": 2560 },
+        "height": { "const": 1600 }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["seconds", "durationMs", "mode"],
+      "properties": {
+        "seconds": { "type": "integer", "minimum": 1, "maximum": 900 },
+        "durationMs": { "type": "integer", "minimum": 1000 },
+        "mode": { "enum": ["hardware", "software"] }
+      }
+    },
+    "build": {
+      "type": ["object", "null"],
+      "properties": {
+        "available": { "type": "boolean" },
+        "head": { "type": ["string", "null"] },
+        "dirty": { "type": ["boolean", "null"] },
+        "node": { "type": "string" },
+        "platform": { "type": "string" }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "required": ["userAgent", "webgpuAvailable", "crossOriginIsolated"],
+      "properties": {
+        "userAgent": { "type": "string" },
+        "platform": { "type": ["string", "null"] },
+        "hardwareConcurrency": { "type": ["integer", "null"] },
+        "devicePixelRatio": { "type": ["number", "null"] },
+        "screen": { "type": ["object", "null"] },
+        "crossOriginIsolated": { "type": "boolean" },
+        "webgpuAvailable": { "type": "boolean" },
+        "secureContext": { "type": "boolean" }
+      }
+    },
+    "adapter": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "isFallbackAdapter", "hardwareAdapter"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "info": {
+          "type": ["object", "null"],
+          "properties": {
+            "vendor": { "type": "string" },
+            "architecture": { "type": "string" },
+            "device": { "type": "string" },
+            "description": { "type": "string" }
+          }
+        },
+        "limits": { "type": "object" },
+        "features": { "type": "array", "items": { "type": "string" } },
+        "isFallbackAdapter": { "type": ["boolean", "null"] },
+        "hardwareAdapter": { "type": "boolean" }
+      }
+    },
+    "fonts": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "fontBytes", "fontDrawScalars"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "fontBytes": { "type": "integer", "minimum": 0 },
+        "fontDrawScalars": { "type": "integer", "minimum": 0 },
+        "faceId": { "type": ["integer", "null"] },
+        "cjkFaceId": { "type": ["integer", "null"] },
+        "submitMs": { "type": ["number", "null"] },
+        "atlas": { "type": "object" },
+        "bigFontPixels": { "type": "object" },
+        "cjkPixels": { "type": "object" }
+      }
+    },
+    "compute": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "elements", "dispatch", "reduce"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "elements": { "type": "integer", "minimum": 1048576 },
+        "requiredMinElements": { "const": 1048576 },
+        "timestampQuery": { "type": "boolean" },
+        "dispatch": { "$ref": "#/$defs/computeEntry" },
+        "reduce": { "$ref": "#/$defs/computeEntry" },
+        "dispatchOps": { "type": "array", "items": { "$ref": "#/$defs/computeEntry" } },
+        "reduceOps": { "type": "array", "items": { "$ref": "#/$defs/computeEntry" } }
+      }
+    },
+    "crossover": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "profiles"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "sizes": {
+          "type": "array",
+          "items": { "enum": [4096, 65536, 1048576, 4194304] }
+        },
+        "profiles": {
+          "type": "array",
+          "minItems": 4,
+          "items": {
+            "type": "object",
+            "required": ["elements", "webgpuTotalMs", "referenceTotalMs", "chosen", "selectedRoute"],
+            "properties": {
+              "elements": { "enum": [4096, 65536, 1048576, 4194304] },
+              "webgpuTotalMs": { "type": ["number", "null"], "minimum": 0 },
+              "referenceTotalMs": { "type": "number", "minimum": 0 },
+              "chosen": { "enum": ["webgpu", "reference"] },
+              "selectedRoute": { "enum": ["webgpu", "reference"] }
+            }
+          }
+        },
+        "routeVerification": { "type": "array" }
+      }
+    },
+    "draw": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "slice", "atlas", "instances", "resourceFence", "deviceLoss"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "slice": { "$ref": "#/$defs/passItem" },
+        "atlas": { "$ref": "#/$defs/passItem" },
+        "instances": { "$ref": "#/$defs/passItem" },
+        "rasterSemantics": { "$ref": "#/$defs/passItem" },
+        "resourceFence": { "$ref": "#/$defs/passItem" },
+        "deviceLoss": { "$ref": "#/$defs/passItem" }
+      }
+    },
+    "display": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "swapchain", "mixed60s", "tripleBuffer2K", "highRefresh120"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "swapchain": { "$ref": "#/$defs/passItem" },
+        "resolution2K": {
+          "type": "object",
+          "properties": {
+            "width": { "const": 2560 },
+            "height": { "const": 1440 },
+            "colorBytes": { "const": 14745600 }
+          }
+        },
+        "resolution2KMax": {
+          "type": "object",
+          "properties": {
+            "width": { "const": 2560 },
+            "height": { "const": 1600 },
+            "colorBytes": { "const": 16384000 }
+          }
+        },
+        "resolutionChange": { "$ref": "#/$defs/passItem" },
+        "mixed60s": {
+          "type": "object",
+          "required": [
+            "ok", "error", "width", "height", "durationMs", "elapsedMs", "frames", "fps",
+            "frameIntervalMs", "submitMs", "droppedFrameRatio", "firstFrameMs",
+            "readbacksBytes", "copiesBytes", "rawSamplesSha256"
+          ],
+          "properties": {
+            "ok": { "type": "boolean" },
+            "error": { "type": ["string", "null"] },
+            "width": { "const": 2560 },
+            "height": { "const": 1440 },
+            "durationMs": { "type": "number", "minimum": 1000, "maximum": 900000 },
+            "elapsedMs": { "type": "number", "minimum": 0 },
+            "frames": { "type": "integer", "minimum": 0 },
+            "fps": { "type": ["number", "null"], "minimum": 0 },
+            "frameIntervalMs": { "$ref": "#/$defs/stats" },
+            "submitMs": { "$ref": "#/$defs/stats" },
+            "droppedFrameRatio": { "type": "number", "minimum": 0, "maximum": 1 },
+            "firstFrameMs": { "type": ["number", "null"], "minimum": 0 },
+            "readbacksBytes": { "const": 0 },
+            "copiesBytes": { "const": 0 },
+            "rawSamplesSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+            "rawSamples": { "type": "object" }
+          }
+        },
+        "tripleBuffer2K": {
+          "type": "object",
+          "required": ["ok", "error", "width", "height", "surfaceCount", "surfaceRotation", "fps"],
+          "properties": {
+            "ok": { "type": "boolean" },
+            "error": { "type": ["string", "null"] },
+            "width": { "const": 2560 },
+            "height": { "const": 1440 },
+            "surfaceCount": { "const": 3 },
+            "surfaceRotation": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 2 } },
+            "rotationOk": { "type": "boolean" },
+            "fps": { "type": ["number", "null"], "minimum": 0 },
+            "minFpsTarget": { "const": 30 }
+          }
+        },
+        "highRefresh120": {
+          "type": "object",
+          "required": ["ok", "error", "detectedHz", "highRefreshAvailable", "frameIntervalMs"],
+          "properties": {
+            "ok": { "type": "boolean" },
+            "error": { "type": ["string", "null"] },
+            "detectedHz": { "type": ["number", "null"], "minimum": 0 },
+            "highRefreshAvailable": { "type": "boolean" },
+            "meets120": { "type": "boolean" },
+            "frameIntervalMs": { "$ref": "#/$defs/stats" }
+          }
+        }
+      }
+    },
+    "fallback": {
+      "type": ["object", "null"],
+      "required": ["ok", "error", "runSeparate", "basicDrawOk", "computeUnsupportedOk", "displayOk", "inputOk", "fontOk"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "runSeparate": { "const": true },
+        "gpuDisabled": { "type": "boolean" },
+        "reason": { "type": "string" },
+        "basicDrawOk": { "type": "boolean" },
+        "computeUnsupportedOk": { "type": "boolean" },
+        "displayOk": { "type": "boolean" },
+        "inputOk": { "type": "boolean" },
+        "fontOk": { "type": "boolean" }
+      }
+    },
+    "items": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["ok", "error"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "error": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "raw": { "type": "object" },
+    "extraction": {
+      "type": ["object", "null"],
+      "properties": {
+        "globalKeys": { "type": "array", "items": { "type": "string" } },
+        "serverEndpoint": { "type": "string" },
+        "serverSaved": { "type": "boolean" },
+        "savedPath": { "type": ["string", "null"] },
+        "serverError": { "type": ["string", "null"] }
+      }
+    }
+  },
+  "$defs": {
+    "passItem": {
+      "type": "object",
+      "required": ["ok", "error"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] }
+      }
+    },
+    "stats": {
+      "type": "object",
+      "required": ["count", "min", "p50", "p95", "p99", "max", "mean"],
+      "properties": {
+        "count": { "type": "integer", "minimum": 0 },
+        "min": { "type": ["number", "null"] },
+        "p50": { "type": ["number", "null"] },
+        "p95": { "type": ["number", "null"] },
+        "p99": { "type": ["number", "null"] },
+        "max": { "type": ["number", "null"] },
+        "mean": { "type": ["number", "null"] }
+      }
+    },
+    "computeEntry": {
+      "type": "object",
+      "required": ["ok", "error", "elements", "checksum", "timings"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "error": { "type": ["string", "null"] },
+        "op": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "elements": { "type": "integer", "minimum": 1048576 },
+        "checksum": { "type": ["string", "null"] },
+        "expectedChecksum": { "type": "string" },
+        "timings": {
+          "type": ["object", "null"],
+          "required": ["uploadMs", "submitMs", "waitMs", "downloadMs", "cleanupMs", "totalMs", "computeNs"],
+          "properties": {
+            "uploadMs": { "type": "number", "minimum": 0 },
+            "submitMs": { "type": "number", "minimum": 0 },
+            "waitMs": { "type": "number", "minimum": 0 },
+            "downloadMs": { "type": "number", "minimum": 0 },
+            "cleanupMs": { "type": "number", "minimum": 0 },
+            "totalMs": { "type": "number", "minimum": 0 },
+            "computeNs": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    }
+  }
+}

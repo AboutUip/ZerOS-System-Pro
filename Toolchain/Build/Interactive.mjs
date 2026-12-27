@@ -104,7 +104,7 @@ async function worker() {
       const sources = units(targets.get(name), shared);
       // PIE 和共享库都以 UserSpAtBits 为栈指针单元。普通 ZPB1 即使有导入也可能
       // 使用 CompilerSpAtBits；这两种栈布局不能通过补齐几个重定位项混用。
-      await exec(compiler, [...sources, shared ? "-shared" : "-pie", "-slot", "0",
+      await exec(compiler, [...sources, "--legacy", shared ? "-shared" : "-pie", "-slot", "0",
         ...dirs.flatMap(dir => ["-I", dir]), "-o", dest], { windowsHide: true });
       if (!shared) checkImports(dest);
     } catch (error) {

@@ -1,5 +1,5 @@
 /**
- * ZIOMMU1 参考设备自检运行器。
+ * ZIOMMU2 参考设备自检运行器。
  * 用 esbuild 把带命名空间的 TypeScript 打成一份临时脚本，跑完立刻删掉。
  * 记录留在 dev/Debug/iommu-hw-20261210/。不占用 5173 或 5181。
  * 这一台设备没有接上主板，也不包含 DMA。
@@ -20,7 +20,7 @@ const outDir = path.join(repo, "dev", "Debug", "iommu-hw-20261210");
 const bundlePath = path.join(outDir, "iommu-self-check.bundle.mjs");
 const logPath = path.join(outDir, "iommu-self-check.log");
 const jsonPath = path.join(outDir, "iommu-self-check.json");
-const specPath = path.join(repo, "ZerOS-PRO", "Hardware", "Machine", "MachineSpec.v2.draft.json");
+const specPath = path.join(repo, "ZerOS-PRO", "Hardware", "Machine", "MachineSpec.json");
 
 fs.mkdirSync(outDir, { recursive: true });
 
@@ -57,7 +57,7 @@ try {
 }
 
 const record = {
-  protocol: "ZIOMMU1",
+  protocol: "ZIOMMU2",
   device: "iommu",
   attached: false,
   dma: false,
@@ -68,7 +68,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZIOMMU1 iommu device self-check",
+  "ZIOMMU2 iommu device self-check",
   "host model only; motherboard and DMA are not attached",
   failed === null ? "PASS" : "FAIL",
 ];

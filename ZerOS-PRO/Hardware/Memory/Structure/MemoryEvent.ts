@@ -25,7 +25,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * 一条内存事件（ZMP1 §4.13）。
+       * 一条内存事件（ZMP2 §4.13）。
        * EventCode 取自登记表。Subject 是颗粒序号或浅切根下标。Detail 没有额外含义时为 0。
        */
       export interface MemoryEvent {

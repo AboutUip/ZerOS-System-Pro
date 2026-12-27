@@ -1,0 +1,1042 @@
+/* 用户态账户/认证公共库：账户服务调用、PBKDF2-HMAC-SHA256、base64、终端输入。 */
+import memory;
+import obr.sys.os;
+import obr.proc.proc;
+
+const long UbOffName = 0L;
+const long UbOffHash = 64L;
+const long UbOffHome = 320L;
+const long UbOffShell = 832L;
+const long UbOffNew = 960L;
+const long UbOffOutName = 1024L;
+const long UbOffOutHome = 1088L;
+const long UbOffOutShell = 1600L;
+const long UbOffData = 2048L;
+const long UbDefaultIterations = 256L;
+
+deRfun ubBase(long home): long {
+  return obr::proc::bytes(home);
+}
+
+deRfun ubTextOct(string text, long index): long {
+  long value = (long)text[(int)index];
+  return value & 255L;
+}
+
+deRfun ubPutC(long home, long off, string text): long {
+  long base = ubBase(home) + off * 8L;
+  int raw = length(text);
+  long i = 0L;
+  while (i < (long)raw) {
+    memory::storeOctet(ubTextOct(text, i), base + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, base + i * 8L);
+  return i;
+}
+
+deRfun ubReadC(long home, long off, long cap): string {
+  long base = ubBase(home) + off * 8L;
+  long i = 0L;
+  string out = "";
+  while (i < cap - 1L) {
+    long ch = memory::loadOctet(base + i * 8L);
+    if (ch < 0L) { ch = ch + 256L; }
+    if (ch == 0L) { break; }
+    out = out + (char)ch;
+    i = i + 1L;
+  }
+  return out;
+}
+
+deRfun ubCall(long home, long op, long a0, long a1, long a2, long a3): long {
+  memory::store64(op, home + 128L);
+  memory::store64(a0, home + 192L);
+  memory::store64(a1, home + 256L);
+  memory::store64(a2, home + 320L);
+  memory::store64(a3, home + 384L);
+  memory::store64(0L, home + 640L);
+  memory::store64(0L, home + 704L);
+  memory::store64(0L, home + 768L);
+  return obr::os::svc(100L);
+}
+
+deRfun ubResult(long home, long index): long {
+  return memory::load64(home + 640L + index * 64L);
+}
+
+deRfun ubLookupName(long home, string name, long* uid, long* gid, string* homeDir, string* shell): long {
+  ubPutC(home, UbOffName, name);
+  long rc = ubCall(home, 1L, 0L, 0L, 0L, 0L);
+  if (rc != 0L) { return rc; }
+  *uid = ubResult(home, 0L);
+  *gid = ubResult(home, 1L);
+  *homeDir = ubReadC(home, UbOffOutHome, 512L);
+  *shell = ubReadC(home, UbOffOutShell, 128L);
+  return 0L;
+}
+
+deRfun ubLookupUid(long home, long uid, string* name, long* gid, string* homeDir): long {
+  long rc = ubCall(home, 2L, uid, 0L, 0L, 0L);
+  if (rc != 0L) { return rc; }
+  *gid = ubResult(home, 0L);
+  *name = ubReadC(home, UbOffOutName, 64L);
+  *homeDir = ubReadC(home, UbOffOutHome, 512L);
+  return 0L;
+}
+
+deRfun ubAuthRead(long home, long which, long cap, long* outLen): long {
+  long rc = ubCall(home, 3L, which, cap, 0L, 0L);
+  if (rc != 0L) { return rc; }
+  *outLen = ubResult(home, 0L);
+  return 0L;
+}
+
+deRfun ubAuthData(long home): long {
+  return ubBase(home) + UbOffData * 8L;
+}
+
+deRfun ubCreateUser(long home, string name, long uid, long gid, string homeDir, string shell, string hash): long {
+  ubPutC(home, UbOffName, name);
+  ubPutC(home, UbOffHash, hash);
+  ubPutC(home, UbOffHome, homeDir);
+  ubPutC(home, UbOffShell, shell);
+  return ubCall(home, 4L, uid, gid, 0L, 0L);
+}
+
+deRfun ubDeleteUser(long home, string name): long {
+  ubPutC(home, UbOffName, name);
+  return ubCall(home, 5L, 0L, 0L, 0L, 0L);
+}
+
+deRfun ubSetHash(long home, string name, string hash): long {
+  ubPutC(home, UbOffName, name);
+  ubPutC(home, UbOffHash, hash);
+  return ubCall(home, 6L, 0L, 0L, 0L, 0L);
+}
+
+deRfun ubSetLock(long home, string name, long lock): long {
+  ubPutC(home, UbOffName, name);
+  return ubCall(home, 7L, lock, 0L, 0L, 0L);
+}
+
+deRfun ubModifyUser(long home, string name, string newName, long uid, long gid, string homeDir, string shell): long {
+  ubPutC(home, UbOffName, name);
+  ubPutC(home, UbOffNew, newName);
+  ubPutC(home, UbOffHome, homeDir);
+  ubPutC(home, UbOffShell, shell);
+  return ubCall(home, 8L, uid, gid, 0L, 0L);
+}
+
+deRfun ubSetGroups(long home, string name, array[long] gids, long count): long {
+  ubPutC(home, UbOffName, name);
+  long data = ubBase(home) + UbOffData * 8L;
+  long i = 0L;
+  while (i < count) {
+    memory::store64(gids[(int)i], data + i * 64L);
+    i = i + 1L;
+  }
+  return ubCall(home, 9L, count, 0L, 0L, 0L);
+}
+
+deRfun ubCreateGroup(long home, string name, long gid): long {
+  ubPutC(home, UbOffName, name);
+  return ubCall(home, 10L, gid, 0L, 0L, 0L);
+}
+
+deRfun ubDeleteGroup(long home, string name): long {
+  ubPutC(home, UbOffName, name);
+  return ubCall(home, 11L, 0L, 0L, 0L, 0L);
+}
+
+deRfun ubModifyGroup(long home, string name, string newName, long gid): long {
+  ubPutC(home, UbOffName, name);
+  ubPutC(home, UbOffNew, newName);
+  return ubCall(home, 12L, gid, 0L, 0L, 0L);
+}
+
+deRfun ubMint(long home, long uid, long gid, long purpose): long {
+  return ubCall(home, 20L, uid, gid, purpose, 0L);
+}
+
+deRfun ubCommit(long home, long token): long {
+  return ubCall(home, 21L, token, 0L, 0L, 0L);
+}
+
+/* ---------- 原始系统调用（帧布局同 lib/obr.sys） ---------- */
+deRfun ubInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long h = obr::proc::home();
+  long off = 0L;
+  while (off <= 1472L) {
+    memory::store64(0L, h + off);
+    off = off + 64L;
+  }
+  memory::store64(nr, h);
+  memory::store64(a2, h + 128L);
+  memory::store64(a1, h + 384L);
+  memory::store64(a0, h + 448L);
+  memory::store64(a4, h + 512L);
+  memory::store64(a5, h + 576L);
+  memory::store64(a3, h + 640L);
+  memory::store64(nr, h + 1024L);
+  memory::store64(nr, h + 1088L);
+  return obr::os::svc(16L);
+}
+
+deRfun ubRandom(long bits, long count): long {
+  long status = ubInvoke(112L, bits / 8L, count, 0L, 0L, 0L, 0L);
+  if (status < 0L) { return status; }
+  if (status != count) { return -5L; }
+  return status;
+}
+
+deRfun ubExecve(long pathBits, long argMode): long {
+  return ubInvoke(35L, pathBits / 8L, argMode, 0L, 0L, 0L, 0L);
+}
+
+/* ---------- 输出与输入 ---------- */
+deRfun ubWrite(long home, long fd, string text): void {
+  int raw = length(text);
+  int at = 0;
+  while (at < raw) {
+    int count = raw - at;
+    if (count > 512) { count = 512; }
+    string part = text.sub(at, count);
+    long n = 0L;
+    long i = 0L;
+    while (i < (long)length(part)) {
+      memory::storeOctet(ubTextOct(part, i), obr::proc::bytes(home) + i * 8L);
+      i = i + 1L;
+    }
+    n = (long)length(part);
+    if (n > 0L) {
+      obr::proc::write(home, fd, 0L, n);
+    }
+    at = at + count;
+  }
+}
+
+deRfun ubSay(long home, string text): void {
+  ubWrite(home, 1L, text);
+}
+
+deRfun ubErr(long home, string text): void {
+  ubWrite(home, 2L, text);
+}
+
+deRfun ubReadLine(long home, long mask, long cap): string {
+  string line = "";
+  while (1L == 1L) {
+    long status = obr::proc::read(home, 0L, 0L, 1L);
+    if (status != 0L) {
+      return line;
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got < 1L) {
+      return line;
+    }
+    long ch = memory::loadOctet(obr::proc::bytes(home));
+    if (ch < 0L) { ch = ch + 256L; }
+    if (ch == 10L || ch == 13L) {
+      break;
+    }
+    if (ch == 8L || ch == 127L) {
+      if ((long)length(line) > 0L) {
+        line = line.sub(0, length(line) - 1);
+        string erase = "";
+        erase = erase + (char)8L;
+        erase = erase + " ";
+        erase = erase + (char)8L;
+        ubSay(home, erase);
+      }
+      continue;
+    }
+    if (ch < 32L) {
+      continue;
+    }
+    if ((long)length(line) < cap) {
+      line = line + (char)ch;
+      if (mask == 0L) {
+        string echo = "";
+        echo = echo + (char)ch;
+        ubSay(home, echo);
+      } else {
+        ubSay(home, "*");
+      }
+    }
+  }
+  ubSay(home, "\n");
+  return line;
+}
+
+deRfun ubDec(long value): string {
+  if (value == 0L) { return "0"; }
+  long sign = 0L;
+  long v = value;
+  if (v < 0L) {
+    sign = 1L;
+    v = 0L - v;
+  }
+  string out = "";
+  while (v > 0L) {
+    long digit = v % 10L;
+    out = (char)(48L + digit) + out;
+    v = v / 10L;
+  }
+  if (sign == 1L) {
+    out = "-" + out;
+  }
+  return out;
+}
+
+/* ---------- SHA-256 / HMAC / PBKDF2 ---------- */
+deRfun ubK(): array[long] {
+  static array[long] k = new array[long](64);
+  return k;
+}
+
+deRfun ubW(): array[long] {
+  static array[long] w = new array[long](64);
+  return w;
+}
+
+deRfun ubState(): array[long] {
+  static array[long] s = new array[long](8);
+  return s;
+}
+
+deRfun ubInner(): array[long] {
+  static array[long] s = new array[long](8);
+  return s;
+}
+
+deRfun ubOuter(): array[long] {
+  static array[long] s = new array[long](8);
+  return s;
+}
+
+deRfun ubBlock(): array[long] {
+  static array[long] b = new array[long](64);
+  return b;
+}
+
+deRfun ubKeyBlock(): array[long] {
+  static array[long] b = new array[long](64);
+  return b;
+}
+
+deRfun ubInitK(): void {
+  static var[long] ready = 0L;
+  if (ready == 1L) { return; }
+  array[long] k = ubK();
+  k[0L] = 0x428a2f98L; k[1L] = 0x71374491L; k[2L] = 0xb5c0fbcfL; k[3L] = 0xe9b5dba5L;
+  k[4L] = 0x3956c25bL; k[5L] = 0x59f111f1L; k[6L] = 0x923f82a4L; k[7L] = 0xab1c5ed5L;
+  k[8L] = 0xd807aa98L; k[9L] = 0x12835b01L; k[10L] = 0x243185beL; k[11L] = 0x550c7dc3L;
+  k[12L] = 0x72be5d74L; k[13L] = 0x80deb1feL; k[14L] = 0x9bdc06a7L; k[15L] = 0xc19bf174L;
+  k[16L] = 0xe49b69c1L; k[17L] = 0xefbe4786L; k[18L] = 0x0fc19dc6L; k[19L] = 0x240ca1ccL;
+  k[20L] = 0x2de92c6fL; k[21L] = 0x4a7484aaL; k[22L] = 0x5cb0a9dcL; k[23L] = 0x76f988daL;
+  k[24L] = 0x983e5152L; k[25L] = 0xa831c66dL; k[26L] = 0xb00327c8L; k[27L] = 0xbf597fc7L;
+  k[28L] = 0xc6e00bf3L; k[29L] = 0xd5a79147L; k[30L] = 0x06ca6351L; k[31L] = 0x14292967L;
+  k[32L] = 0x27b70a85L; k[33L] = 0x2e1b2138L; k[34L] = 0x4d2c6dfcL; k[35L] = 0x53380d13L;
+  k[36L] = 0x650a7354L; k[37L] = 0x766a0abbL; k[38L] = 0x81c2c92eL; k[39L] = 0x92722c85L;
+  k[40L] = 0xa2bfe8a1L; k[41L] = 0xa81a664bL; k[42L] = 0xc24b8b70L; k[43L] = 0xc76c51a3L;
+  k[44L] = 0xd192e819L; k[45L] = 0xd6990624L; k[46L] = 0xf40e3585L; k[47L] = 0x106aa070L;
+  k[48L] = 0x19a4c116L; k[49L] = 0x1e376c08L; k[50L] = 0x2748774cL; k[51L] = 0x34b0bcb5L;
+  k[52L] = 0x391c0cb3L; k[53L] = 0x4ed8aa4aL; k[54L] = 0x5b9cca4fL; k[55L] = 0x682e6ff3L;
+  k[56L] = 0x748f82eeL; k[57L] = 0x78a5636fL; k[58L] = 0x84c87814L; k[59L] = 0x8cc70208L;
+  k[60L] = 0x90befffaL; k[61L] = 0xa4506cebL; k[62L] = 0xbef9a3f7L; k[63L] = 0xc67178f2L;
+  ready = 1L;
+}
+
+deRfun ubRotr(long value, long bits): long {
+  return ((value >> bits) | (value << (32L - bits))) & 0xFFFFFFFFL;
+}
+
+deRfun ubCompress(): void {
+  ubInitK();
+  array[long] w = ubW();
+  array[long] block = ubBlock();
+  array[long] k = ubK();
+  long index = 0L;
+  while (index < 16L) {
+    long b0 = block[(int)(index * 4L)];
+    long b1 = block[(int)(index * 4L + 1L)];
+    long b2 = block[(int)(index * 4L + 2L)];
+    long b3 = block[(int)(index * 4L + 3L)];
+    w[(int)index] = ((b0 << 24L) | (b1 << 16L) | (b2 << 8L) | b3) & 0xFFFFFFFFL;
+    index = index + 1L;
+  }
+  while (index < 64L) {
+    long x = w[(int)(index - 15L)];
+    long y = w[(int)(index - 2L)];
+    long s0 = ubRotr(x, 7L) ^ ubRotr(x, 18L) ^ (x >> 3L);
+    long s1 = ubRotr(y, 17L) ^ ubRotr(y, 19L) ^ (y >> 10L);
+    w[(int)index] = (w[(int)(index - 16L)] + s0 + w[(int)(index - 7L)] + s1) & 0xFFFFFFFFL;
+    index = index + 1L;
+  }
+  array[long] h = ubState();
+  long a = h[0L]; long b = h[1L]; long c = h[2L]; long d = h[3L];
+  long e = h[4L]; long f = h[5L]; long g = h[6L]; long hh = h[7L];
+  index = 0L;
+  while (index < 64L) {
+    long bigS1 = ubRotr(e, 6L) ^ ubRotr(e, 11L) ^ ubRotr(e, 25L);
+    long choose = (e & f) ^ ((~e) & g);
+    long temp1 = (hh + bigS1 + choose + k[(int)index] + w[(int)index]) & 0xFFFFFFFFL;
+    long bigS0 = ubRotr(a, 2L) ^ ubRotr(a, 13L) ^ ubRotr(a, 22L);
+    long majority = (a & b) ^ (a & c) ^ (b & c);
+    long temp2 = (bigS0 + majority) & 0xFFFFFFFFL;
+    hh = g; g = f; f = e; e = (d + temp1) & 0xFFFFFFFFL;
+    d = c; c = b; b = a; a = (temp1 + temp2) & 0xFFFFFFFFL;
+    index = index + 1L;
+  }
+  h[0L] = (h[0L] + a) & 0xFFFFFFFFL;
+  h[1L] = (h[1L] + b) & 0xFFFFFFFFL;
+  h[2L] = (h[2L] + c) & 0xFFFFFFFFL;
+  h[3L] = (h[3L] + d) & 0xFFFFFFFFL;
+  h[4L] = (h[4L] + e) & 0xFFFFFFFFL;
+  h[5L] = (h[5L] + f) & 0xFFFFFFFFL;
+  h[6L] = (h[6L] + g) & 0xFFFFFFFFL;
+  h[7L] = (h[7L] + hh) & 0xFFFFFFFFL;
+}
+
+deRfun ubShaReset(): void {
+  array[long] h = ubState();
+  h[0L] = 0x6a09e667L; h[1L] = 0xbb67ae85L; h[2L] = 0x3c6ef372L; h[3L] = 0xa54ff53aL;
+  h[4L] = 0x510e527fL; h[5L] = 0x9b05688cL; h[6L] = 0x1f83d9abL; h[7L] = 0x5be0cd19L;
+}
+
+deRfun ubStateToBytes(long outBits): void {
+  array[long] h = ubState();
+  long i = 0L;
+  while (i < 8L) {
+    long word = h[(int)i];
+    memory::storeOctet((word >> 24L) & 255L, outBits + (i * 4L) * 8L);
+    memory::storeOctet((word >> 16L) & 255L, outBits + (i * 4L + 1L) * 8L);
+    memory::storeOctet((word >> 8L) & 255L, outBits + (i * 4L + 2L) * 8L);
+    memory::storeOctet(word & 255L, outBits + (i * 4L + 3L) * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun ubSetLength(long totalBytes): void {
+  array[long] block = ubBlock();
+  long value = totalBytes * 8L;
+  long at = 63L;
+  while (at >= 56L) {
+    block[(int)at] = value % 256L;
+    value = value / 256L;
+    at = at - 1L;
+  }
+}
+
+deRfun ubShaBits(long msgBits, long msgLen, long outBits): void {
+  ubShaReset();
+  array[long] block = ubBlock();
+  long offset = 0L;
+  while (msgLen - offset >= 64L) {
+    long i = 0L;
+    while (i < 64L) {
+      block[(int)i] = memory::loadOctet(msgBits + (offset + i) * 8L) & 255L;
+      i = i + 1L;
+    }
+    ubCompress();
+    offset = offset + 64L;
+  }
+  long remaining = msgLen - offset;
+  long i = 0L;
+  while (i < 64L) { block[(int)i] = 0L; i = i + 1L; }
+  i = 0L;
+  while (i < remaining) {
+    block[(int)i] = memory::loadOctet(msgBits + (offset + i) * 8L) & 255L;
+    i = i + 1L;
+  }
+  block[(int)remaining] = 0x80L;
+  if (remaining >= 56L) {
+    ubCompress();
+    i = 0L;
+    while (i < 64L) { block[(int)i] = 0L; i = i + 1L; }
+  }
+  ubSetLength(msgLen);
+  ubCompress();
+  ubStateToBytes(outBits);
+}
+
+deRfun ubCopyState(array[long] from, array[long] to): void {
+  long i = 0L;
+  while (i < 8L) {
+    to[(int)i] = from[(int)i];
+    i = i + 1L;
+  }
+}
+
+deRfun ubHmacInit(string password): long {
+  long home = obr::proc::home();
+  array[long] key = ubKeyBlock();
+  long i = 0L;
+  while (i < 64L) { key[(int)i] = 0L; i = i + 1L; }
+  long plen = (long)length(password);
+  if (plen <= 64L) {
+    i = 0L;
+    while (i < plen) {
+      key[(int)i] = ubTextOct(password, i);
+      i = i + 1L;
+    }
+  } else {
+    long src = obr::proc::alloc(home, plen * 8L);
+    long dig = obr::proc::alloc(home, 32L * 8L);
+    if (src == 0L || dig == 0L) { return -12L; }
+    i = 0L;
+    while (i < plen) {
+      memory::storeOctet(ubTextOct(password, i), src + i * 8L);
+      i = i + 1L;
+    }
+    ubShaBits(src, plen, dig);
+    i = 0L;
+    while (i < 32L) {
+      key[(int)i] = memory::loadOctet(dig + i * 8L) & 255L;
+      i = i + 1L;
+    }
+    obr::proc::free(home, src, plen * 8L);
+    obr::proc::free(home, dig, 32L * 8L);
+  }
+  array[long] block = ubBlock();
+  i = 0L;
+  while (i < 64L) {
+    block[(int)i] = key[(int)i] ^ 0x36L;
+    i = i + 1L;
+  }
+  ubShaReset();
+  ubCompress();
+  ubCopyState(ubState(), ubInner());
+  i = 0L;
+  while (i < 64L) {
+    block[(int)i] = key[(int)i] ^ 0x5cL;
+    i = i + 1L;
+  }
+  ubShaReset();
+  ubCompress();
+  ubCopyState(ubState(), ubOuter());
+  return 0L;
+}
+
+deRfun ubHmacProcess(long msgBits, long msgLen, long outBits): void {
+  array[long] block = ubBlock();
+  long i = 0L;
+  while (i < 64L) {
+    if (i < msgLen) {
+      block[(int)i] = memory::loadOctet(msgBits + i * 8L) & 255L;
+    } else {
+      block[(int)i] = 0L;
+    }
+    i = i + 1L;
+  }
+  block[(int)msgLen] = 0x80L;
+  ubSetLength(64L + msgLen);
+  ubCopyState(ubInner(), ubState());
+  ubCompress();
+  array[long] h = ubState();
+  i = 0L;
+  while (i < 32L) {
+    long word = h[(int)(i / 4L)];
+    long shift = (3L - (i % 4L)) * 8L;
+    block[(int)i] = (word >> shift) & 255L;
+    i = i + 1L;
+  }
+  while (i < 64L) { block[(int)i] = 0L; i = i + 1L; }
+  block[32L] = 0x80L;
+  ubSetLength(96L);
+  ubCopyState(ubOuter(), ubState());
+  ubCompress();
+  h = ubState();
+  i = 0L;
+  while (i < 32L) {
+    long word = h[(int)(i / 4L)];
+    long shift = (3L - (i % 4L)) * 8L;
+    memory::storeOctet((word >> shift) & 255L, outBits + i * 8L);
+    i = i + 1L;
+  }
+}
+
+deRfun ubPbkdf2(string password, long saltBits, long saltLen, long iterations, long outBits, long outLen): long {
+  if (iterations < 1L || outLen != 32L || saltLen < 1L || saltLen > 51L) {
+    return -22L;
+  }
+  if (ubHmacInit(password) != 0L) {
+    return -1L;
+  }
+  /* INT(1) 大端计数器跟在盐后面。 */
+  memory::storeOctet(0L, saltBits + saltLen * 8L);
+  memory::storeOctet(0L, saltBits + (saltLen + 1L) * 8L);
+  memory::storeOctet(0L, saltBits + (saltLen + 2L) * 8L);
+  memory::storeOctet(1L, saltBits + (saltLen + 3L) * 8L);
+  long home = obr::proc::home();
+  long tmp = obr::proc::alloc(home, 64L * 8L);
+  if (tmp == 0L) { return -12L; }
+  long uBits = tmp;
+  long tBits = tmp + 32L * 8L;
+  ubHmacProcess(saltBits, saltLen + 4L, uBits);
+  long i = 0L;
+  while (i < 32L) {
+    memory::storeOctet(memory::loadOctet(uBits + i * 8L) & 255L, tBits + i * 8L);
+    i = i + 1L;
+  }
+  long round = 1L;
+  while (round < iterations) {
+    ubHmacProcess(uBits, 32L, uBits);
+    i = 0L;
+    while (i < 32L) {
+      long x = memory::loadOctet(tBits + i * 8L) & 255L;
+      long y = memory::loadOctet(uBits + i * 8L) & 255L;
+      memory::storeOctet(x ^ y, tBits + i * 8L);
+      i = i + 1L;
+    }
+    round = round + 1L;
+  }
+  i = 0L;
+  while (i < 32L) {
+    memory::storeOctet(memory::loadOctet(tBits + i * 8L) & 255L, outBits + i * 8L);
+    i = i + 1L;
+  }
+  obr::proc::free(home, tmp, 64L * 8L);
+  return 0L;
+}
+
+/* ---------- base64 ---------- */
+deRfun ubB64Char(long index): long {
+  if (index < 26L) { return 65L + index; }
+  if (index < 52L) { return 97L + index - 26L; }
+  if (index < 62L) { return 48L + index - 52L; }
+  if (index == 62L) { return 43L; }
+  return 47L;
+}
+
+deRfun ubB64Val(long ch): long {
+  if (ch >= 65L && ch <= 90L) { return ch - 65L; }
+  if (ch >= 97L && ch <= 122L) { return ch - 97L + 26L; }
+  if (ch >= 48L && ch <= 57L) { return ch - 48L + 52L; }
+  if (ch == 43L) { return 62L; }
+  if (ch == 47L) { return 63L; }
+  return -1L;
+}
+
+deRfun ubB64Encode(long inBits, long inLen): string {
+  string out = "";
+  long index = 0L;
+  while (index + 2L < inLen) {
+    long a = memory::loadOctet(inBits + index * 8L) & 255L;
+    long b = memory::loadOctet(inBits + (index + 1L) * 8L) & 255L;
+    long c = memory::loadOctet(inBits + (index + 2L) * 8L) & 255L;
+    out = out + (char)ubB64Char(a >> 2L);
+    out = out + (char)ubB64Char(((a & 3L) << 4L) | (b >> 4L));
+    out = out + (char)ubB64Char(((b & 15L) << 2L) | (c >> 6L));
+    out = out + (char)ubB64Char(c & 63L);
+    index = index + 3L;
+  }
+  if (index < inLen) {
+    long a = memory::loadOctet(inBits + index * 8L) & 255L;
+    out = out + (char)ubB64Char(a >> 2L);
+    if (index + 1L < inLen) {
+      long b = memory::loadOctet(inBits + (index + 1L) * 8L) & 255L;
+      out = out + (char)ubB64Char(((a & 3L) << 4L) | (b >> 4L));
+      out = out + (char)ubB64Char((b & 15L) << 2L);
+      out = out + "=";
+    } else {
+      out = out + (char)ubB64Char((a & 3L) << 4L);
+      out = out + "==";
+    }
+  }
+  return out;
+}
+
+deRfun ubB64Decode(string text, long outBits): long {
+  long out = 0L;
+  long bits = 0L;
+  long acc = 0L;
+  int n = length(text);
+  int index = 0;
+  while (index < n) {
+    long ch = ubTextOct(text, index);
+    if (ch == 61L) { break; }
+    long value = ubB64Val(ch);
+    if (value < 0L) { return -22L; }
+    acc = ((acc << 6L) | value) & 0xFFFFFFL;
+    bits = bits + 6L;
+    if (bits >= 8L) {
+      bits = bits - 8L;
+      memory::storeOctet((acc >> bits) & 255L, outBits + out * 8L);
+      out = out + 1L;
+    }
+    index = index + 1;
+  }
+  return out;
+}
+
+deRfun ubFind(string text, string needle, long start): long {
+  int raw = length(text);
+  int need = length(needle);
+  if (need < 1) { return -1L; }
+  long at = start;
+  while (at + (long)need <= (long)raw) {
+    long same = 1L;
+    long i = 0L;
+    while (i < (long)need) {
+      if (text[(int)(at + i)] != needle[(int)i]) {
+        same = 0L;
+        break;
+      }
+      i = i + 1L;
+    }
+    if (same == 1L) { return at; }
+    at = at + 1L;
+  }
+  return -1L;
+}
+
+deRfun ubParseIter(string record, long iPos): long {
+  long at = iPos + 3L;
+  long value = 0L;
+  long seen = 0L;
+  while (at < (long)length(record)) {
+    long ch = record[(int)at];
+    if (ch < 48L || ch > 57L) { break; }
+    value = value * 10L + (ch - 48L);
+    seen = seen + 1L;
+    at = at + 1L;
+  }
+  if (seen < 1L) { return -1L; }
+  return value;
+}
+
+deRfun ubVerifyPassword(string password, string record): long {
+  int n = length(record);
+  if (n < 20) { return 0L; }
+  if (ubFind(record, "$pbkdf2-sha256$", 0L) != 0L) { return 0L; }
+  long iPos = ubFind(record, "$i=", 0L);
+  long sPos = ubFind(record, "$s=", 0L);
+  long hPos = ubFind(record, "$h=", 0L);
+  if (iPos < 0L || sPos < 0L || hPos < 0L) { return 0L; }
+  long iterations = ubParseIter(record, iPos);
+  if (iterations < 1L || iterations > 2000000L) { return 0L; }
+  long saltStart = sPos + 3L;
+  long saltEnd = ubFind(record, "$", saltStart);
+  if (saltEnd < 0L) { return 0L; }
+  long hashStart = hPos + 3L;
+  long hashEnd = n;
+  while (hashEnd > hashStart) {
+    long tailCh = (long)record[(int)(hashEnd - 1L)];
+    if (tailCh != 13L) {
+      if (tailCh != 10L) { break; }
+    }
+    hashEnd = hashEnd - 1L;
+  }
+  string saltStr = record.sub((int)saltStart, (int)(saltEnd - saltStart));
+  string hashStr = record.sub((int)hashStart, (int)(hashEnd - hashStart));
+  long home = obr::proc::home();
+  long hex = obr::proc::alloc(home, 256L * 8L);
+  if (hex == 0L) { return 0L; }
+  long saltBits = hex;
+  long expectedBits = hex + 64L * 8L;
+  long calcBits = hex + 96L * 8L;
+  long saltLen = ubB64Decode(saltStr, saltBits);
+  long expectedLen = ubB64Decode(hashStr, expectedBits);
+  long ok = 0L;
+  if (saltLen >= 1L && saltLen <= 51L && expectedLen == 32L) {
+    if (ubPbkdf2(password, saltBits, saltLen, iterations, calcBits, 32L) == 0L) {
+      long same = 1L;
+      long i = 0L;
+      while (i < 32L) {
+        long a = memory::loadOctet(calcBits + i * 8L) & 255L;
+        long b = memory::loadOctet(expectedBits + i * 8L) & 255L;
+        long diff = a ^ b;
+        same = same & (diff == 0L ? 1L : 0L);
+        i = i + 1L;
+      }
+      ok = same;
+    }
+  }
+  obr::proc::free(home, hex, 256L * 8L);
+  return ok;
+}
+
+deRfun ubHashPassword(string password, long iterations): string {
+  if (iterations < 1L) { iterations = UbDefaultIterations; }
+  long home = obr::proc::home();
+  long buf = obr::proc::alloc(home, 256L * 8L);
+  if (buf == 0L) { return ""; }
+  long saltBits = buf;
+  long hashBits = buf + 64L * 8L;
+  if (ubRandom(saltBits, 16L) != 16L) {
+    obr::proc::free(home, buf, 256L * 8L);
+    return "";
+  }
+  if (ubPbkdf2(password, saltBits, 16L, iterations, hashBits, 32L) != 0L) {
+    obr::proc::free(home, buf, 256L * 8L);
+    return "";
+  }
+  string salt = ubB64Encode(saltBits, 16L);
+  string hash = ubB64Encode(hashBits, 32L);
+  obr::proc::free(home, buf, 256L * 8L);
+  return "$pbkdf2-sha256$v=1$i=" + ubDec(iterations) + "$s=" + salt + "$h=" + hash;
+}
+
+/* ---------- ???? execve ---------- */
+deRfun ubArgsClear(long home): void {
+  long base = obr::proc::args(home);
+  long at = 0L;
+  while (at < 213248L) {
+    memory::store64(0L, base + at);
+    at = at + 64L;
+  }
+}
+
+deRfun ubEnvAdd(long base, long index, long* used, string name, string value): void {
+  string row = name + "=" + value;
+  long len = (long)length(row);
+  long off = *used;
+  long i = 0L;
+  while (i < len) {
+    memory::storeOctet(ubTextOct(row, i), base + 82176L + (off + i) * 8L);
+    i = i + 1L;
+  }
+  memory::store64(len, base + 8448L + index * 64L);
+  *used = off + len;
+}
+
+deRfun ubBuildShellArgs(long home, string user, string homeDir): void {
+  ubArgsClear(home);
+  long base = obr::proc::args(home);
+  string shell = "/os/sh";
+  long sl = (long)length(shell);
+  memory::store64(1L, base);
+  memory::store64(sl, base + 128L);
+  memory::store64(sl, base + 256L);
+  long i = 0L;
+  while (i < sl) {
+    memory::storeOctet(ubTextOct(shell, i), base + 16640L + i * 8L);
+    i = i + 1L;
+  }
+  long used = 0L;
+  long envs = 0L;
+  ubEnvAdd(base, envs, &used, "PATH", "/bin:/os:/kernel"); envs = envs + 1L;
+  ubEnvAdd(base, envs, &used, "HOME", homeDir); envs = envs + 1L;
+  ubEnvAdd(base, envs, &used, "USER", user); envs = envs + 1L;
+  ubEnvAdd(base, envs, &used, "LOGNAME", user); envs = envs + 1L;
+  ubEnvAdd(base, envs, &used, "SHELL", shell); envs = envs + 1L;
+  ubEnvAdd(base, envs, &used, "TZ", "Asia/Shanghai"); envs = envs + 1L;
+  ubEnvAdd(base, envs, &used, "PWD", homeDir); envs = envs + 1L;
+  memory::store64(envs, base + 64L);
+  memory::store64(used, base + 192L);
+}
+
+deRfun ubExecShell(long home): long {
+  ubPutC(home, UbOffName, "/os/sh");
+  return ubExecve(ubBase(home), 1L);
+}
+
+deRfun ubExecCommand(long home, string path, array[string] argv, long keepEnv): long {
+  long base = obr::proc::args(home);
+  if (keepEnv == 0L) {
+    /* ??????????? argv */
+  } else {
+    /* ?????????????????? argv ??? */
+  }
+  long argc = (long)length(argv);
+  if (argc < 1L || argc > 128L) { return -7L; }
+  long at = 0L;
+  long index = 0L;
+  while (index < 128L) {
+    memory::store64(0L, base + 256L + index * 64L);
+    index = index + 1L;
+  }
+  index = 0L;
+  while (index < argc) {
+    string item = argv[(int)index];
+    long len = (long)length(item);
+    if (at + len > 8192L) { return -7L; }
+    memory::store64(len, base + 256L + index * 64L);
+    long k = 0L;
+    while (k < len) {
+      memory::storeOctet(ubTextOct(item, k), base + 16640L + (at + k) * 8L);
+      k = k + 1L;
+    }
+    at = at + len;
+    index = index + 1L;
+  }
+  memory::store64(argc, base);
+  memory::store64(at, base + 128L);
+  ubPutC(home, UbOffName, path);
+  return ubExecve(ubBase(home), 1L);
+}
+
+deRfun ubReadStringBits(long bits, long len): string {
+  string out = "";
+  long i = 0L;
+  while (i < len) {
+    long ch = memory::loadOctet(bits + i * 8L);
+    if (ch < 0L) { ch = ch + 256L; }
+    out = out + (char)ch;
+    i = i + 1L;
+  }
+  return out;
+}
+
+deRfun ubChdir(long home, string path): long {
+  long p = obr::proc::path(home);
+  long len = (long)length(path);
+  memory::store64(len, p);
+  long i = 0L;
+  while (i < len) {
+    memory::storeOctet(ubTextOct(path, i), p + 64L + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, p + 64L + len * 8L);
+  return obr::proc::chdir(home);
+}
+
+deRfun ubPathPut(long home, string path): void {
+  long p = obr::proc::path(home);
+  long len = (long)length(path);
+  memory::store64(len, p);
+  long i = 0L;
+  while (i < len) {
+    memory::storeOctet(ubTextOct(path, i), p + 64L + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, p + 64L + len * 8L);
+}
+
+deRfun ubPathKind(long home): long {
+  if (obr::proc::stat(home) != 0L) { return -1L; }
+  return obr::proc::slot(home, 128L);
+}
+
+deRfun ubTrimLine(string line): string {
+  int n = length(line);
+  while (n > 0) {
+    long last = line[n - 1];
+    if (last == 13L || last == 10L) { n = n - 1; } else { break; }
+  }
+  if (n == length(line)) { return line; }
+  return line.sub(0, n);
+}
+
+deRfun ubFieldOf(string line, long which): string {
+  int n = length(line);
+  long field = 0L;
+  long start = 0L;
+  long i = 0L;
+  while (i <= (long)n) {
+    long stop = 0L;
+    if (i == (long)n) {
+      stop = 1L;
+    } else if (line[(int)i] == ':') {
+      stop = 1L;
+    }
+    if (stop == 1L) {
+      if (field == which) {
+        if (i <= start) { return ""; }
+        return line.sub((int)start, (int)(i - start));
+      }
+      field = field + 1L;
+      start = i + 1L;
+    }
+    i = i + 1L;
+  }
+  return "";
+}
+
+deRfun ubCsvHas(string list, string item): long {
+  long n = (long)length(list);
+  long start = 0L;
+  long i = 0L;
+  while (i <= n) {
+    if (i == n || list[(int)i] == ',') {
+      if (i - start == (long)length(item) && i > start) {
+        string got = list.sub((int)start, (int)(i - start));
+        if (got == item) { return 1L; }
+      }
+      start = i + 1L;
+    }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun ubReadAccount(long home, long which, long cap, string* text): long {
+  long len = 0L;
+  long rc = ubAuthRead(home, which, cap, &len);
+  if (rc != 0L) { return rc; }
+  *text = ubReadStringBits(ubAuthData(home), len);
+  return 0L;
+}
+
+deRfun ubParseDec(string text, long* value): long {
+  long n = (long)length(text);
+  if (n < 1L) { return 0L; }
+  long v = 0L;
+  long i = 0L;
+  while (i < n) {
+    long ch = (long)text[(int)i];
+    if (ch < 48L || ch > 57L) { return 0L; }
+    v = v * 10L + (ch - 48L);
+    i = i + 1L;
+  }
+  *value = v;
+  return 1L;
+}
+
+deRfun ubGroupByName(string groupText, string name, long* gid): long {
+  int n = length(groupText);
+  int at = 0;
+  while (at < n) {
+    int stop = at;
+    while (stop < n && (long)groupText[stop] != 10L) { stop = stop + 1; }
+    int end = stop;
+    while (end > at) {
+      long last = (long)groupText[end - 1];
+      if (last == 13L) { end = end - 1; } else { break; }
+    }
+    if (end > at) {
+      string line = groupText.sub(at, end - at);
+      if ((long)line[0] != 35L) {
+        string gname = ubFieldOf(line, 0L);
+        if (gname == name) {
+          long v = 0L;
+          if (ubParseDec(ubFieldOf(line, 2L), &v) == 1L) {
+            *gid = v;
+            return 1L;
+          }
+          return 0L;
+        }
+      }
+    }
+    at = stop + 1;
+  }
+  return 0L;
+}
+
+deRfun ubGroupByGid(string groupText, long gid, string* name): long {
+  int n = length(groupText);
+  int at = 0;
+  while (at < n) {
+    int stop = at;
+    while (stop < n && (long)groupText[stop] != 10L) { stop = stop + 1; }
+    int end = stop;
+    while (end > at) {
+      long last = (long)groupText[end - 1];
+      if (last == 13L) { end = end - 1; } else { break; }
+    }
+    if (end > at) {
+      string line = groupText.sub(at, end - at);
+      if ((long)line[0] != 35L) {
+        long v = 0L;
+        if (ubParseDec(ubFieldOf(line, 2L), &v) == 1L && v == gid) {
+          *name = ubFieldOf(line, 0L);
+          return 1L;
+        }
+      }
+    }
+    at = stop + 1;
+  }
+  return 0L;
+}

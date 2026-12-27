@@ -30,7 +30,10 @@ import { ZerOS as SpanBudgetRoot } from "./SpanBudget";
 import { ZerOS as EntropySeatRoot } from "../Seat/EntropySeat";
 import { ZerOS as ClockSeatRoot } from "../Seat/ClockSeat";
 import { ZerOS as DmaSeatRoot } from "../Seat/DmaSeat";
+import { ZerOS as Zxd2SeatRoot } from "../Seat/Zxd2Seat";
 import { ZerOS as IommuSeatRoot } from "../Seat/IommuSeat";
+import { ZerOS as ByteAddressRoot } from "../../Memory/Structure/ByteAddress";
+import { ZerOS as RamPagePoolRoot } from "../../Memory/Space/RamPagePool";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -53,6 +56,9 @@ export namespace ZerOS {
       const routeDmaAccess = DmaSeatRoot.Hardware.Motherboard.routeDmaAccess;
       const routeDmaSpanRead = DmaSeatRoot.Hardware.Motherboard.routeDmaSpanRead;
       const routeDmaSpanWrite = DmaSeatRoot.Hardware.Motherboard.routeDmaSpanWrite;
+      const routeZxd2Access = Zxd2SeatRoot.Hardware.Motherboard.routeZxd2Access;
+      const routeZxd2SpanRead = Zxd2SeatRoot.Hardware.Motherboard.routeZxd2SpanRead;
+      const routeZxd2SpanWrite = Zxd2SeatRoot.Hardware.Motherboard.routeZxd2SpanWrite;
       const routeIommuAccess = IommuSeatRoot.Hardware.Motherboard.routeIommuAccess;
       const routeIommuSpanRead = IommuSeatRoot.Hardware.Motherboard.routeIommuSpanRead;
       const routeIommuSpanWrite = IommuSeatRoot.Hardware.Motherboard.routeIommuSpanWrite;
@@ -61,8 +67,48 @@ export namespace ZerOS {
       const writeMailboxText = MailboxRoot.Hardware.Motherboard.writeMailboxText;
       const readMailboxText = MailboxRoot.Hardware.Motherboard.readMailboxText;
       const noteMemoryPace = QueryRoot.Hardware.Motherboard.noteMemoryPace;
+      const checkedByteRange = ByteAddressRoot.Hardware.Memory.checkedByteRange;
+      const bitAddressOfByte = ByteAddressRoot.Hardware.Memory.bitAddressOfByte;
+      const byteAddressOfBit = ByteAddressRoot.Hardware.Memory.byteAddressOfBit;
+      const ByteU32Max = 0xffffffff;
 
       const linkPrefix = "[ZerOS.Hardware.Motherboard.MemoryLink]";
+
+      function requireBitOfByte(address: bigint): bigint {
+        const bit = bitAddressOfByte(address);
+        if (bit === null) {
+          throw new Error(`${linkPrefix} byte address is outside the memory line`);
+        }
+        return bit;
+      }
+
+      function requireByteOfBit(address: bigint): bigint {
+        const byte = byteAddressOfBit(address);
+        if (byte === null) {
+          throw new Error(`${linkPrefix} bit address is not an aligned byte address`);
+        }
+        return byte;
+      }
+
+      /**
+       * 通道信箱地址：1 位通道沿用位地址协议；8/16/32/64 位通道在边界精确折算
+       * 成字节 u64 地址后送内存线程，内存线程不再做整址除法。
+       */
+      function channelWireAddress(address: bigint, width: number): bigint {
+        if (width === 1) {
+          return address;
+        }
+        if (width === 8 || width === 16 || width === 32 || width === 64) {
+          return requireByteOfBit(address);
+        }
+        return address;
+      }
+
+      /** 大跨度传输的超时随字节数增长，默认 30 秒加每 8 MiB 一秒。 */
+      export function memorySpanTimeoutMs(bytes: number, baseMs = 30000): number {
+        const safe = Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes) : 0;
+        return baseMs + Math.ceil(safe / (8 * 1024 * 1024)) * 1000;
+      }
 
       /**
        * 主板线程持有的那一条内存链接。
@@ -76,6 +122,11 @@ export namespace ZerOS {
         private readonly words: BigInt64Array;
 
         private readonly worker: Worker;
+
+        /** Shared page backing and directory exposed to the CPU worker for direct RAM views. */
+        public readonly ramPool: SharedArrayBuffer;
+
+        public readonly ramDirectory: SharedArrayBuffer;
 
         /**
          * 和内存线程共用的搬运区。
@@ -108,6 +159,9 @@ export namespace ZerOS {
           this.control = mailboxControl(this.buffer);
           this.words = mailboxWords(this.buffer);
           this.span = new Uint8Array(new SharedArrayBuffer(SpanLaneBytes));
+          const poolBuffers = RamPagePoolRoot.Hardware.Memory.createRamPagePoolBuffers();
+          this.ramPool = poolBuffers.pool;
+          this.ramDirectory = poolBuffers.directory;
           this.worker = QueuedWorkerRoot.Hardware.Motherboard.openMemoryWorker();
           this.whenReady = this.listenForReady();
         }
@@ -124,6 +178,8 @@ export namespace ZerOS {
                 kind: MailMessage.Bind,
                 mailbox: this.buffer,
                 span: this.span.buffer,
+                ramPool: this.ramPool,
+                ramDirectory: this.ramDirectory,
                 clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
               });
             };
@@ -223,6 +279,13 @@ export namespace ZerOS {
             }
             return dma.value;
           }
+          const zxd2 = routeZxd2Access(address, width, false, 0n);
+          if (zxd2.hit) {
+            if (!zxd2.ok) {
+              throw new Error(zxd2.message);
+            }
+            return zxd2.value;
+          }
           const iommu = routeIommuAccess(address, width, false, 0n);
           if (iommu.hit) {
             if (!iommu.ok) {
@@ -230,8 +293,9 @@ export namespace ZerOS {
             }
             return iommu.value;
           }
+          const wireAddress = channelWireAddress(address, width);
           this.transact(MailOp.Read, (): void => {
-            this.storeWord(0, address);
+            this.storeWord(0, wireAddress);
             Atomics.store(this.control, MailSlot.Width, width);
           }, null, 5000);
           noteMemoryPace(readMailboxText(this.buffer));
@@ -261,6 +325,13 @@ export namespace ZerOS {
             }
             return;
           }
+          const zxd2 = routeZxd2Access(address, width, true, data);
+          if (zxd2.hit) {
+            if (!zxd2.ok) {
+              throw new Error(zxd2.message);
+            }
+            return;
+          }
           const iommu = routeIommuAccess(address, width, true, data);
           if (iommu.hit) {
             if (!iommu.ok) {
@@ -268,8 +339,9 @@ export namespace ZerOS {
             }
             return;
           }
+          const wireAddress = channelWireAddress(address, width);
           this.transact(MailOp.Write, (): void => {
-            this.storeWord(0, address);
+            this.storeWord(0, wireAddress);
             this.storeWord(1, data);
             Atomics.store(this.control, MailSlot.Width, width);
           }, null, 5000);
@@ -277,20 +349,27 @@ export namespace ZerOS {
         }
 
         /**
-         * 把一整段八位组写入连续的线性地址。相邻八位组相隔 8 个位元。
+         * 把一整段八位组写入连续的字节 u64 地址。
          * 每一段只送这一次用到的长度。送满当前上限并且后面还有时，立刻把上限加一倍再送下一段。
          */
-        public writeSpan(address: bigint, bytes: Uint8Array): void {
-          if (routeEntropySpanWrite(address, bytes)) {
+        public writeByteSpan(address: bigint, bytes: Uint8Array): void {
+          if (checkedByteRange(address, bytes.length) === null) {
+            throw new Error(`${linkPrefix} span address is outside u64`);
+          }
+          const bitAddress = requireBitOfByte(address);
+          if (routeEntropySpanWrite(bitAddress, bytes)) {
             return;
           }
-          if (routeClockSpanWrite(address, bytes)) {
+          if (routeClockSpanWrite(bitAddress, bytes)) {
             return;
           }
-          if (routeDmaSpanWrite(address, bytes)) {
+          if (routeDmaSpanWrite(bitAddress, bytes)) {
             return;
           }
-          if (routeIommuSpanWrite(address, bytes)) {
+          if (routeZxd2SpanWrite(bitAddress, bytes)) {
+            return;
+          }
+          if (routeIommuSpanWrite(bitAddress, bytes)) {
             return;
           }
           let offset = 0;
@@ -298,11 +377,11 @@ export namespace ZerOS {
             const run = spanTake(bytes.length - offset);
             this.ensureSpan(run);
             this.span.set(bytes.subarray(offset, offset + run));
-            const bit = address + BigInt(offset) * 8n;
+            const at = address + BigInt(offset);
             this.transact(MailOp.WriteSpan, (): void => {
-              this.storeWord(0, bit);
+              this.storeWord(0, at);
               Atomics.store(this.control, MailSlot.Width, run);
-            }, null, 30000);
+            }, null, memorySpanTimeoutMs(run));
             offset += run;
             if (offset < bytes.length) {
               spanFilled(run);
@@ -313,39 +392,133 @@ export namespace ZerOS {
           }
         }
 
+        /** 批量写入字节 u64 地址的段；描述符里的地址就是字节地址。 */
+        public writeByteSpans(spans: readonly { readonly address: bigint; readonly bytes: Uint8Array }[]): void {
+          if (spans.length === 0) {
+            return;
+          }
+          const plain: { readonly address: bigint; readonly bytes: Uint8Array }[] = [];
+          for (const span of spans) {
+            if (span.bytes.length === 0) {
+              continue;
+            }
+            if (checkedByteRange(span.address, span.bytes.length) === null) {
+              throw new Error(`${linkPrefix} span address is outside u64`);
+            }
+            const bitAddress = requireBitOfByte(span.address);
+            if (routeEntropySpanWrite(bitAddress, span.bytes)) { continue; }
+            if (routeClockSpanWrite(bitAddress, span.bytes)) { continue; }
+            if (routeDmaSpanWrite(bitAddress, span.bytes)) { continue; }
+            if (routeZxd2SpanWrite(bitAddress, span.bytes)) { continue; }
+            if (routeIommuSpanWrite(bitAddress, span.bytes)) { continue; }
+            plain.push(span);
+          }
+          if (plain.length === 0) {
+            return;
+          }
+          if (plain.length === 1) {
+            const one = plain[0];
+            if (one !== undefined) {
+              this.writeByteSpan(one.address, one.bytes);
+            }
+            return;
+          }
+          if (plain.length > 128) {
+            for (const span of plain) {
+              this.writeByteSpan(span.address, span.bytes);
+            }
+            return;
+          }
+          let total = 4 + plain.length * 12;
+          for (const span of plain) {
+            total += span.bytes.length;
+          }
+          if (!Number.isSafeInteger(total) || total > SpanCeilBytes || spanTake(total) < total) {
+            for (const span of plain) {
+              this.writeByteSpan(span.address, span.bytes);
+            }
+            return;
+          }
+          this.ensureSpan(total);
+          const lane = this.span;
+          const view = new DataView(lane.buffer, lane.byteOffset, total);
+          view.setUint32(0, plain.length, true);
+          let desc = 4;
+          let data = 4 + plain.length * 12;
+          for (const span of plain) {
+            if (span.bytes.length > ByteU32Max) {
+              throw new Error(`${linkPrefix} span batch entry is too long`);
+            }
+            view.setBigUint64(desc, span.address, true);
+            view.setUint32(desc + 8, span.bytes.length, true);
+            desc += 12;
+            lane.set(span.bytes, data);
+            data += span.bytes.length;
+          }
+          this.transact(MailOp.WriteSpans, (): void => {
+            this.storeWord(0, 0n);
+            Atomics.store(this.control, MailSlot.Width, total);
+          }, null, memorySpanTimeoutMs(total));
+          noteMemoryPace(readMailboxText(this.buffer));
+        }
+
         /**
-         * 从连续的线性地址读出一整段八位组。
-         * 返回的是拷贝，搬运区可以立刻再给下一次用。
-         * 调用方要的长度可以大于当前上限。这里按上限分段，段满了立刻加倍，一次调用里把要的字节读完。
+         * 在内存线程内部直接搬一段八位组。源和目标都是字节 u64 地址；
+         * 重叠由内存线程按方向分块处理，不经过搬运行，适合整块内存拷贝。
          */
-        public readSpan(address: bigint, length: number): Uint8Array {
-          const entropy = routeEntropySpanRead(address, length);
-          if (entropy !== null) {
-            return entropy;
+        public moveByteSpan(from: bigint, to: bigint, length: number): void {
+          if (!Number.isInteger(length) || length < 1 || length > SpanCeilBytes
+              || checkedByteRange(from, length) === null
+              || checkedByteRange(to, length) === null) {
+            throw new Error(`${linkPrefix} invalid span move`);
           }
-          const clock = routeClockSpanRead(address, length);
-          if (clock !== null) {
-            return clock;
-          }
-          const dma = routeDmaSpanRead(address, length);
-          if (dma !== null) {
-            return dma;
-          }
-          const iommu = routeIommuSpanRead(address, length);
-          if (iommu !== null) {
-            return iommu;
-          }
+          this.transact(MailOp.MoveSpan, (): void => {
+            this.storeWord(0, from);
+            this.storeWord(1, to);
+            Atomics.store(this.control, MailSlot.Width, length);
+          }, null, memorySpanTimeoutMs(length));
+          noteMemoryPace(readMailboxText(this.buffer));
+        }
+
+        /**
+         * 从连续的字节 u64 地址读出一整段八位组。
+         * 返回的是拷贝，搬运区可以立刻再给下一次用。
+         */
+        public readByteSpan(address: bigint, length: number): Uint8Array {
           const out = new Uint8Array(length);
+          this.readByteSpanInto(address, length, out, 0);
+          return out;
+        }
+
+        /** Read a byte-address span into a caller-owned destination without allocating a copy. */
+        public readByteSpanInto(address: bigint, length: number, target: Uint8Array, targetOffset: number): void {
+          if (!Number.isInteger(length) || length < 0 || checkedByteRange(address, length) === null) {
+            throw new Error(`${linkPrefix} span address is outside u64`);
+          }
+          if (!Number.isSafeInteger(targetOffset) || targetOffset < 0 || targetOffset + length > target.length) {
+            throw new Error(`${linkPrefix} span destination is too small`);
+          }
+          const bitAddress = requireBitOfByte(address);
+          const routed: Uint8Array | null =
+            routeEntropySpanRead(bitAddress, length)
+            ?? routeClockSpanRead(bitAddress, length)
+            ?? routeDmaSpanRead(bitAddress, length)
+            ?? routeZxd2SpanRead(bitAddress, length)
+            ?? routeIommuSpanRead(bitAddress, length);
+          if (routed !== null) {
+            target.set(routed, targetOffset);
+            return;
+          }
           let offset = 0;
           while (offset < length) {
             const run = spanTake(length - offset);
             this.ensureSpan(run);
-            const bit = address + BigInt(offset) * 8n;
+            const at = address + BigInt(offset);
             this.transact(MailOp.ReadSpan, (): void => {
-              this.storeWord(0, bit);
+              this.storeWord(0, at);
               Atomics.store(this.control, MailSlot.Width, run);
-            }, null, 30000);
-            out.set(this.span.subarray(0, run), offset);
+            }, null, memorySpanTimeoutMs(run));
+            target.set(this.span.subarray(0, run), targetOffset + offset);
             offset += run;
             if (offset < length) {
               spanFilled(run);
@@ -354,7 +527,6 @@ export namespace ZerOS {
           if (length > 0) {
             noteMemoryPace(readMailboxText(this.buffer));
           }
-          return out;
         }
 
         /**

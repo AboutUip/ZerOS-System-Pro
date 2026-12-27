@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Motherboard.Slot.Memory.Slot
- * @description MemorySlot：内存可插拔插座（ZVHP1 §4.1 / §4.3）
+ * @description MemorySlot：内存可插拔插座（ZVHP2 §4.1 / §4.3）
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -59,7 +59,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 校验 Memory Provider 是否满足 ZVHP1 §4.2 / §4.2.1。
+         * 校验 Memory Provider 是否满足 ZVHP2 §4.2 / §4.2.1。
          * 不合法则返回 false（调用方保持 Active 不变）。
          */
         function isValidMemoryProvider(provider: MemoryProvider): boolean {
@@ -81,7 +81,7 @@ export namespace ZerOS {
           ) {
             return false;
           }
-          if (provider.ActiveProtocol !== "ZMP1") {
+          if (provider.ActiveProtocol !== "ZMP2") {
             return false;
           }
           // 领域门面：必须暴露可调用的 Test 与 Initialize（运行时形态校验）
@@ -104,12 +104,12 @@ export namespace ZerOS {
         let activeMemoryProvider: MemoryProvider | null = null;
 
         /**
-         * MemorySlot：ZVHP1 规范插座对象名。
+         * MemorySlot：ZVHP2 规范插座对象名。
          * 谁来 Bind 由主板决定，不由内存自己决定。
          */
         export const MemorySlot = {
           /**
-           * 绑定（替换）Active Memory Provider（ZVHP1 规范方法名 `Bind`）。
+           * 绑定（替换）Active Memory Provider（ZVHP2 规范方法名 `Bind`）。
            * 非法 Provider：拒绝且 Active 保持不变。
            */
           Bind(provider: MemoryProvider): void {
@@ -120,7 +120,7 @@ export namespace ZerOS {
           },
 
           /**
-           * 取得当前 Active Provider（ZVHP1 规范方法名 `GetActive`）。
+           * 取得当前 Active Provider（ZVHP2 规范方法名 `GetActive`）。
            * 未绑定返回 null，不抛错。
            */
           GetActive(): MemoryProvider | null {

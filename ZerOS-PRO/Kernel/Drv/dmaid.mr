@@ -1,4 +1,4 @@
-/* 只公布 ZDMA1 这一窗的身份：32 位 MAGIC 是不是 ZBAR。
+/* 只公布 ZDMA2 这一窗的身份：32 位 MAGIC 是不是 ZBAR。
    窗口字节基址是 DmaWindow.BarBaseBytes 3762421760，位址是它乘 8。
    MAGIC 的字节偏移是 BarRegister.Magic，即 0。不另排一套地址。
    不写寄存器，不排描述符环，不敲门铃，不打开 DMA_ENABLE，不动 HEAD、TAIL、IOMMU，也不登记 IRQ。
@@ -18,7 +18,7 @@ enum DmaidResult: long {
 
 /* 字节基址 3762421760 乘 8。Octet 是相邻八位组的位距。 */
 enum DmaidMmio: long {
-  BarBase = 30099374080L,
+  BarBase = 77310459904L,
   Octet = 8
 }
 
@@ -27,7 +27,7 @@ enum DmaidReg: long {
   Magic = 0
 }
 
-/* ZBAR1 MAGIC。小端 32 位读出的字是 ASCII “ZBAR”。 */
+/* ZBAR2 MAGIC。小端 32 位读出的字是 ASCII “ZBAR”。 */
 enum DmaidMagic: long {
   Zbar = 0x5241425A
 }

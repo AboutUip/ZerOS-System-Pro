@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -21,8 +22,8 @@ struct Generated {
   std::string text;
   std::vector<DebugSite> sites;
   /** 对象级链接的数据元信息：常量区从 kHeap+constStart 排到 constEnd（相对地址）。 */
-  int constStart = 0;
-  int constEnd = 0;
+  int64_t constStart = 0;
+  int64_t constEnd = 0;
 };
 
 }  // namespace obr

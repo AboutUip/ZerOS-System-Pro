@@ -5,4 +5,17 @@ deRfun parkTimer(long caller, long address): long;
 deRfun parkSignal(long sender, long target, long signal): long;
 deRfun parkTask(long home): long;
 deRfun parkForget(long caller): void;
+/* D2 fork shadow 挂起父核占位（kind=6）与释放清理。 */
+deRfun parkForkWait(long caller): void;
+deRfun parkForkWake(long caller): void;
+deRfun parkCapacity(): long;
 deRfun parkPump(long input, long io): void;
+/* Event-wait slice: console line reader, sync wait registration, stop/continue
+   suspend/resume, and per-event drain used from the supervisor batch loop. */
+deRfun parkConline(long caller): long;
+deRfun parkSyncStart(long caller, long fd, long writing): void;
+deRfun parkSyncReady(long caller): long;
+deRfun parkSyncRearm(long caller): long;
+deRfun parkSuspend(long caller): void;
+deRfun parkResume(long caller): void;
+deRfun parkEventService(): void;

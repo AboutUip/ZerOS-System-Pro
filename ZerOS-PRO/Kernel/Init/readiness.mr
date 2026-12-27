@@ -1,0 +1,72 @@
+/* 冷引导设备就绪表。每个设备的依赖与状态都落在共享内存里，主板和诊断探针只读。 */
+enum ReadyDev: long {
+  Trap = 0,
+  Vm = 1,
+  Cpu = 2,
+  Sched = 3,
+  Clock = 4,
+  Vfs = 5,
+  Rng = 6,
+  Zirq = 7,
+  IrqDispatch = 8,
+  Zxd2 = 9,
+  Zbar = 10,
+  Zdma = 11,
+  Ziommu = 12,
+  Nic = 13,
+  Gpu = 14,
+  Fd = 15,
+  Ptty = 16,
+  Proc = 17,
+  Console = 18,
+  Conline = 19,
+  Lockdep = 20,
+  Audit = 21,
+  Auth = 22,
+  Session = 23,
+  Count = 24
+}
+
+/* 状态值：0 就绪，-2 未选/未跑，-3 依赖未满足跳过，负的非 -2/-3 是初始化错误码。 */
+enum ReadyState: long {
+  Magic = 0x52454144314C3630,
+  Version = 1,
+  Ready = 0,
+  NotRun = -2,
+  Skipped = -3
+}
+
+/* 每格 64 位。前 16 格是头，接着 32 格设备状态，再 32 格设备依赖位图。 */
+enum ReadyLayout: long {
+  Base = 630060000,
+  Magic = 0,
+  Version = 1,
+  Mode = 2,
+  WaveCount = 3,
+  Wave = 4,
+  DeviceCount = 5,
+  ReadyCount = 6,
+  FailedCount = 7,
+  SkippedCount = 8,
+  SelectedMask = 9,
+  Result = 10,
+  StatusBase = 16,
+  DepBase = 48,
+  SlotCount = 80
+}
+
+/* 正常启动选全部 24 个设备（位 0..23）；诊断启动只选核心检查设备，
+   Rng 供 /dev/random 自检需要，Zirq/ZXD2/DMA/IOMMU/NIC/GPU 位保持 0。 */
+const long ReadyMaskAll = 16777215L;
+const long ReadyMaskDiagnostic = 16744575L;
+
+deRfun readinessReset(long mode, long selectedMask, long waves): void;
+deRfun readinessDeps(long id): long;
+deRfun readinessDepOk(long id): long;
+deRfun readinessBegin(long id): long;
+deRfun readinessMark(long id, long code): long;
+deRfun readinessSkip(long id): void;
+deRfun readinessWave(long wave): void;
+deRfun readinessStatus(long id): long;
+deRfun readinessResult(long result): void;
+deRfun readinessReadyMask(): long;

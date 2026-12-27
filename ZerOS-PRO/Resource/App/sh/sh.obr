@@ -41,14 +41,13 @@ import draw;
 import win;
 import work;
 import bstate;
+import memory;
 
 
 /* 包一层 __zap__ 块是内联护栏：导入调用只留在这层包装里。
    ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun u8(long addr): long {
-  __zap__ {
-  }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 
@@ -63,7 +62,7 @@ deRfun attach(long home): long {
   if (putText(obr::proc::path(home) + 64L, 0L, "/dev/con") < 1L) {
     return 1L;
   }
-  obr::oct::le64(obr::proc::path(home), 8L);
+  memory::store64(8L, obr::proc::path(home));
   long opened = obr::proc::open(home, 2L);
   if (opened != 0L) {
     return 1L;
@@ -82,43 +81,104 @@ deRfun attach(long home): long {
 /* 读到提交、Ctrl-D 或 Ctrl-C 才返回。清屏和补全留在这一行里。
    1 提交，2 Ctrl-D，3 Ctrl-C，0 是读端已经关掉，-1 是读失败。 */
 deRfun readLine(long home, long state, long work, long env, long gathering): long {
+  long bytesAt = obr::proc::bytes(home);
+  long tempAt = bytesAt + 32768L * 8L;
+  long echoAt = bytesAt + 65536L * 8L;
   while (1) {
-    long status = obr::proc::read(home, 0L, 0L, 1L);
+    long status = obr::proc::read(home, 0L, 0L, 64L);
     if (status != 0L) {
       return -1L;
     }
-    if (obr::proc::slot(home, 320L) < 1L) {
+    long got = obr::proc::slot(home, 320L);
+    if (got < 1L) {
       return 0L;
     }
-    long unit = u8(obr::proc::bytes(home));
-    if (unit == 30L) {
-      if (winNext(home) < 0L) { sayErr(home, "sh: cannot switch terminal\n"); }
-      continue;
-    }
-    long beforeLen = obr::line::editLen(state);
-    long beforeCur = obr::line::editCursor(state);
-    long action = obr::line::editFeed(state, unit);
-    if (action == 1L) {
-      sayByte(home, work, 10L);
-      return 1L;
-    }
-    if (action == 2L) {
-      return 2L;
-    }
-    if (action == 3L) {
-      return 3L;
-    }
-    if (action == 4L) {
-      sayByte(home, work, 12L);
-      obr::oct::le64(prevAt(work), 0L);
-      paintEdit(home, state, work);
-    } else if (action == 5L) {
-      if (gathering == 0L) {
-        completeLine(home, state, work, env);
-        paintEdit(home, state, work);
+    /* 读缓冲暂存到独立区，回显合并后可安全复用 bytesAt 作写缓冲。 */
+    memory::move(tempAt, bytesAt, got);
+    long echoLen = 0L;
+    long index = 0L;
+    while (index < got) {
+      long unit = (memory::loadOctet(tempAt + index * 8L) & 255L);
+      index = index + 1L;
+      if (unit == 30L) {
+        if (echoLen > 0L) {
+          saySpan(home, work, echoAt, echoLen);
+          echoLen = 0L;
+        }
+        if (winNext(home) < 0L) { sayErr(home, "sh: cannot switch terminal\n"); }
+        continue;
       }
-    } else {
-      paintStep(home, state, work, beforeLen, beforeCur);
+      long beforeLen = obr::line::editLen(state);
+      long beforeCur = obr::line::editCursor(state);
+      long action = obr::line::editFeed(state, unit);
+      if (action == 1L) {
+        memory::storeOctet(10L, (echoAt) + (echoLen) * 8L);
+        echoLen = echoLen + 1L;
+        saySpan(home, work, echoAt, echoLen);
+        return 1L;
+      }
+      if (action == 2L) {
+        if (echoLen > 0L) { saySpan(home, work, echoAt, echoLen); }
+        return 2L;
+      }
+      if (action == 3L) {
+        if (echoLen > 0L) { saySpan(home, work, echoAt, echoLen); }
+        return 3L;
+      }
+      if (action == 4L) {
+        if (echoLen > 0L) {
+          saySpan(home, work, echoAt, echoLen);
+          echoLen = 0L;
+        }
+        sayByte(home, work, 12L);
+        memory::store64(0L, prevAt(work));
+        paintEdit(home, state, work);
+      } else if (action == 5L) {
+        if (gathering == 0L) {
+          if (echoLen > 0L) {
+            saySpan(home, work, echoAt, echoLen);
+            echoLen = 0L;
+          }
+          completeLine(home, state, work, env);
+          paintEdit(home, state, work);
+        }
+      } else {
+        long afterLen = obr::line::editLen(state);
+        long afterCur = obr::line::editCursor(state);
+        if (afterLen == beforeLen && afterCur == beforeCur) {
+          continue;
+        }
+        if (afterCur == afterLen && beforeCur == beforeLen && afterLen == beforeLen + 1L) {
+          long added = obr::line::editAt(state, afterLen - 1L);
+          memory::storeOctet(added, (echoAt) + (echoLen) * 8L);
+          echoLen = echoLen + 1L;
+          long cols = 1L;
+          if (added >= 128L && added < 192L) {
+            cols = 0L;
+          }
+          memory::store64((memory::load64(prevAt(work))) + cols, prevAt(work));
+          continue;
+        }
+        if (afterCur == afterLen && beforeCur == beforeLen && beforeLen > 0L && afterLen == beforeLen - 1L) {
+          memory::storeOctet(8L, (echoAt) + (echoLen) * 8L);
+          memory::storeOctet(32L, (echoAt) + (echoLen + 1L) * 8L);
+          memory::storeOctet(8L, (echoAt) + (echoLen + 2L) * 8L);
+          echoLen = echoLen + 3L;
+          long shown = (memory::load64(prevAt(work)));
+          if (shown > 0L) {
+            memory::store64(shown - 1L, prevAt(work));
+          }
+          continue;
+        }
+        if (echoLen > 0L) {
+          saySpan(home, work, echoAt, echoLen);
+          echoLen = 0L;
+        }
+        paintStep(home, state, work, beforeLen, beforeCur);
+      }
+    }
+    if (echoLen > 0L) {
+      saySpan(home, work, echoAt, echoLen);
     }
   }
   return -1L;
@@ -185,7 +245,7 @@ deRfun writeFd(long home, long fd, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -226,9 +286,9 @@ deRfun main(array[string] args): int {
     linger();
     return shStop(0L);
   }
-  long state = obr::proc::alloc(home, 131072L);
-  long out = obr::proc::alloc(home, 262144L);
-  long work = obr::proc::alloc(home, 65536L);
+  long state = obr::proc::alloc(home, 1024L);
+  long out = obr::proc::alloc(home, 512L);
+  long work = obr::proc::alloc(home, 458752L);
   long env = obr::proc::alloc(home, envSpan());
   long envTmp = obr::proc::alloc(home, envSpan());
   long body = obr::proc::alloc(home, 131072L);
@@ -237,53 +297,37 @@ deRfun main(array[string] args): int {
     linger();
     return shStop(0L);
   }
+  parseReset(out);
   bsInit(bs);
   obr::line::editInit(state);
   envInit(home, env);
   envInit(home, envTmp);
   envLoadInherited(home, env);
   envLoadFile(home, env, "/etc/environment", 0L);
-  /* login 在派生参数里留下目标 uid/gid。shell 先在 root 身份下读到它，再自己降权；
-     后面的用户环境、profile 和所有子任务都按目标用户权限走。 */
-  long loginUidVal = 0L;
-  long loginUidLen = 0L;
-  if (envByName(env, work, "LOGIN_UID", &loginUidVal, &loginUidLen) == 1L) {
-    long wantUid = parseDec(loginUidVal, loginUidLen);
-    long loginGidVal = 0L;
-    long loginGidLen = 0L;
-    long wantGid = 0L;
-    if (envByName(env, work, "LOGIN_GID", &loginGidVal, &loginGidLen) == 1L) {
-      wantGid = parseDec(loginGidVal, loginGidLen);
-    }
-    obr::proc::setuid(home, wantUid, wantGid);
-    long key = paintAt(work);
-    long keyLen = putText(key, 0L, "LOGIN_UID");
-    envRemove(env, key, keyLen);
-    keyLen = putText(key, 0L, "LOGIN_GID");
-    envRemove(env, key, keyLen);
-  }
-  obr::oct::put(cwdAt(work), 0L, 47L);
-  obr::oct::le64(cwdLenAt(work), 1L);
+  memory::storeOctet(47L, (cwdAt(work)) + (0L) * 8L);
+  memory::store64(1L, cwdLenAt(work));
   if (obr::proc::getcwd(home) == 0L) {
     long seenCwd = obr::proc::slot(home, 256L);
-    if (seenCwd > 0L && seenCwd <= 512L) {
+    if (seenCwd > 0L && seenCwd <= 8192L) {
       long step = 0L;
       while (step < seenCwd) {
-        obr::oct::put(cwdAt(work) + step * 8L, 0L, u8(obr::proc::bytes(home) + step * 8L));
+        memory::storeOctet(u8(obr::proc::bytes(home) + step * 8L), (cwdAt(work) + step * 8L) + (0L) * 8L);
         step = step + 1L;
       }
-      obr::oct::le64(cwdLenAt(work), seenCwd);
+      memory::store64(seenCwd, cwdLenAt(work));
     }
   }
-  obr::oct::le64(prevAt(work), 0L);
-  obr::oct::le64(poolAt(work), 0L);
-  obr::oct::le64(nestAt(work), 0L);
-  obr::oct::le64(scratchBufAt(work), 0L);
-  obr::oct::le64(lineBufAt(work), 0L);
-  obr::oct::le64(outOffAt(work), 0L);
-  obr::oct::le64(trackAt(work, 0L), 0L);
-  obr::oct::le64(trackAt(work, 1L), 0L);
-  obr::oct::le64(trackAt(work, 2L), 0L);
+  memory::store64(0L, prevAt(work));
+  /* 2 表示还没查过 root 身份；首行提示符查询后缓存 0/1。 */
+  memory::store64(2L, promptRootAt(work));
+  memory::store64(0L, poolAt(work));
+  memory::store64(0L, nestAt(work));
+  memory::store64(0L, scratchBufAt(work));
+  memory::store64(0L, lineBufAt(work));
+  memory::store64(0L, outOffAt(work));
+  memory::store64(0L, trackAt(work, 0L));
+  memory::store64(0L, trackAt(work, 1L));
+  memory::store64(0L, trackAt(work, 2L));
   long name = paintAt(work);
   long nameLen = putText(name, 0L, "PATH");
   long value = scratchAt(work);
@@ -300,10 +344,10 @@ deRfun main(array[string] args): int {
   envHomePath(env, homePathAt(work), "/.environment");
   envLoadPath(home, env, homePathAt(work), 1L);
   nameLen = putText(name, 0L, "PWD");
-  long cwdLen = obr::oct::le64(cwdLenAt(work));
+  long cwdLen = (memory::load64(cwdLenAt(work)));
   long cwdStep = 0L;
   while (cwdStep < cwdLen) {
-    obr::oct::put(value + cwdStep * 8L, 0L, u8(cwdAt(work) + cwdStep * 8L));
+    memory::storeOctet(u8(cwdAt(work) + cwdStep * 8L), (value + cwdStep * 8L) + (0L) * 8L);
     cwdStep = cwdStep + 1L;
   }
   envSet(env, name, nameLen, value, cwdLen);
@@ -317,13 +361,13 @@ deRfun main(array[string] args): int {
     }
     long userStep = 0L;
     while (userStep < userLen) {
-      obr::oct::put(userAt(work) + userStep * 8L, 0L, u8(userVal + userStep * 8L));
+      memory::storeOctet(u8(userVal + userStep * 8L), (userAt(work) + userStep * 8L) + (0L) * 8L);
       userStep = userStep + 1L;
     }
   }
-  obr::oct::le64(userLenAt(work), userLen);
+  memory::store64(userLen, userLenAt(work));
   /* 启动文件里的 export/unset 不回写用户环境；只有交互命令才持久化。 */
-  obr::oct::le64(work + 56192L, 1L);
+  memory::store64(1L, work + 56192L);
   long profileLen = 0L;
   envReadText(home, "/etc/profile", body, 131072L, &profileLen);
   if (profileLen > 0L) {
@@ -370,7 +414,7 @@ deRfun main(array[string] args): int {
       userAt = userEnd + 1L;
     }
   }
-  obr::oct::le64(work + 56192L, 0L);
+  memory::store64(0L, work + 56192L);
   paintPrompt(home, work, 0L);
   long code = 0L;
   long gathering = 0L;
@@ -415,7 +459,7 @@ deRfun main(array[string] args): int {
       say(home, work, "^C\n");
       paintPrompt(home, work, code);
     } else if (gathering == 1L) {
-      long closed = absorbLine(state, out, body, hdCursor, &tooBig);
+      long closed = absorbLine(home, state, out, hdCursor, &tooBig);
       obr::line::editClear(state);
       if (closed == 1L) {
         hdCursor = hdCursor + 1L;
@@ -441,27 +485,35 @@ deRfun main(array[string] args): int {
       } else {
         paintMark(home, work);
       }
-    } else if (parseLine(obr::line::lineBytes(state), obr::line::editLen(state), out, code) != 0L) {
-      say(home, work, "sh: syntax error\n");
-      code = 2L;
-      obr::line::editClear(state);
-      paintPrompt(home, work, code);
-    } else if (hdCount(out) > 0L) {
-      obr::line::editBodySet(state, 1L);
-      obr::line::editClear(state);
-      gathering = 1L;
-      hdCursor = 0L;
-      tooBig = 0L;
-      paintMark(home, work);
     } else {
-      long leaving = 0L;
-      code = runParsed(home, bs, state, work, out, env, envTmp, code, body, &leaving);
-      obr::line::editClear(state);
-      if (leaving == 1L) {
-        code = exitTrap(home, bs, state, work, env, envTmp, code);
-        return shStop(0L);
+      long parsed = parseLine(obr::line::lineBytes(state), obr::line::editLen(state), out, code);
+      if (parsed != 0L) {
+        if (parsed == 2L) {
+          say(home, work, "sh: out of memory\n");
+          code = 1L;
+        } else {
+          say(home, work, "sh: syntax error\n");
+          code = 2L;
+        }
+        obr::line::editClear(state);
+        paintPrompt(home, work, code);
+      } else if (hdCount(out) > 0L) {
+        obr::line::editBodySet(state, 1L);
+        obr::line::editClear(state);
+        gathering = 1L;
+        hdCursor = 0L;
+        tooBig = 0L;
+        paintMark(home, work);
+      } else {
+        long leaving = 0L;
+        code = runParsed(home, bs, state, work, out, env, envTmp, code, body, &leaving);
+        obr::line::editClear(state);
+        if (leaving == 1L) {
+          code = exitTrap(home, bs, state, work, env, envTmp, code);
+          return shStop(0L);
+        }
+        paintPrompt(home, work, code);
       }
-      paintPrompt(home, work, code);
     }
   }
   return shStop(0L);

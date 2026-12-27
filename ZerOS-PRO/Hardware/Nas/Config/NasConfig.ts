@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nas.Config
- * @description ZNP1 固定常量
+ * @description ZNP2 固定常量
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -19,12 +19,12 @@ export namespace ZerOS {
     export namespace Nas {
       export const NasConfig = {
         /** 协议标识。扩展插头的 DeviceProtocol 必须逐字是这个字符串。 */
-        Protocol: "ZNP1",
-        /** 交换协议。ActiveProtocol 必须是 ZXD1。 */
-        ExchangeProtocol: "ZXD1",
+        Protocol: "ZNP2",
+        /** 交换协议。ActiveProtocol 必须是 ZXD2。 */
+        ExchangeProtocol: "ZXD2",
         /** 一个字的八位组数。 */
         WordOctets: 8,
-        /** 路径八位组上界。 */
+        /** 路径八位组上界。与内核 VfsPathMax、sysconf PATH_MAX、obr::path::norm 一致。 */
         PathMax: 8192,
         /**
          * 一次批量搬运的下界，八位组。
@@ -36,20 +36,20 @@ export namespace ZerOS {
          * 一次读取，以及多次写入合在一起的八位组上界。
          * 超过则状态 7。8 个八位组的控制字不放大；大于 65535 的读取走按句柄一次读取。
          */
-        TransferCeil: 268435456,
+        TransferCeil: 536870912,
         /**
-         * 一次执行能写下的阶段上界。
-         * 成功应答只有两个八位组放长度，所以这一次不得超过 65535。更长的写入要重新开会话再写下一截。
+         * 旧字会话兼容入口一次执行能写下的阶段上界。
+         * 二进制 OFFER write64 与 CARRY 不走这个阶段，单次可到 TransferCeil。
          */
         StageMax: 65535,
         /** 同时打开的句柄上界。句柄从 1 起。 */
-        HandleMax: 32,
+        HandleMax: 4096,
         /** 官方参考实现 Bind 的扩展口。协议不强制这个编号。 */
         OfficialPort: 2,
         /**
          * 参考服务的地址。
          * 与 Server/serve.mjs 的监听必须相同。协议不规定这个 URL。
-         * 一条长连接，每条文本帧是一笔 JSON。
+         * 一条长连接，只传 ZNP2 二进制帧；文本帧按 1003 关闭。
          */
         ServiceUrl: "ws://127.0.0.1:8765/fs",
         /** 一次服务询问的等待上限，毫秒。超时视为未就绪。 */

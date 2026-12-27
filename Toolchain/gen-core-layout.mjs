@@ -3,22 +3,24 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-/* Core layout spike / isolation.
-   Reads MachineSpec.cores.json + BringupSpec.cores.json and emits cores-only
-   constants. Never writes the old MachineLayout/ApBoot/Layout files.
-   The spike report goes to the local workspace: ZEROS_DEV_ROOT when set,
-   otherwise the repository's ignored default local directory. */
+/* Core layout example profile.
+   Reads the core-topology example profile MachineSpec.cores.json +
+   BringupSpec.cores.json and emits cores-only constants. Never writes the
+   main MachineLayout/ApBoot/Layout files. Supports --check and --root=<repo>. */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
+const checkOnly = process.argv.includes("--check");
+const rootArg = process.argv.find((arg) => arg.startsWith("--root="));
+const root = rootArg === undefined ? repo : path.resolve(rootArg.slice("--root=".length));
 const devRoot = process.env.ZEROS_DEV_ROOT
   ? path.resolve(process.env.ZEROS_DEV_ROOT)
-  : path.join(repo, "dev");
-const machinePath = path.join(repo, "ZEROS-PRO/Hardware/Machine/MachineSpec.cores.json");
-const bringupPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/BringupSpec.cores.json");
-const tsPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/MachineLayout.cores.generated.ts");
-const apPath = path.join(repo, "ZEROS-PRO/Hardware/Machine/ApBoot.cores.generated.ts");
-const hppPath = path.join(repo, "Compiler/ObrCompiler/src/codegen/Layout.cores.generated.hpp");
+  : path.join(root, "dev");
+const machinePath = path.join(root, "ZerOS-PRO/Hardware/Machine/MachineSpec.cores.json");
+const bringupPath = path.join(root, "ZerOS-PRO/Hardware/Machine/BringupSpec.cores.json");
+const tsPath = path.join(root, "ZerOS-PRO/Hardware/Machine/MachineLayout.cores.generated.ts");
+const apPath = path.join(root, "ZerOS-PRO/Hardware/Machine/ApBoot.cores.generated.ts");
+const hppPath = path.join(root, "Compiler/ObrCompiler/src/codegen/Layout.cores.generated.hpp");
 const spikePath = path.join(devRoot, "Debug/cores/layout-spike.json");
 
 function fail(message) {
@@ -45,7 +47,8 @@ function readJson(file, label) {
 
 const machine = readJson(machinePath, "MachineSpec.cores");
 const bringup = readJson(bringupPath, "BringupSpec.cores");
-if (machine.schema !== "zeros.machine.spec/1") fail(`unexpected MachineSpec schema ${String(machine.schema)}`);
+if (machine.schema !== "zeros.machine.cores-profile/1") fail(`unexpected MachineSpec core profile schema ${String(machine.schema)}`);
+if (machine.addressBits !== undefined) integer(machine.addressBits, "addressBits", 1);
 if (bringup.schema !== "zeros.bringup.cores/1") fail(`unexpected BringupSpec schema ${String(bringup.schema)}`);
 
 const coreCount = integer(machine.coreCount, "coreCount", 1);
@@ -53,15 +56,14 @@ const resident = integer(machine.residentCore, "residentCore", 0);
 const sandbox = integer(machine.sandboxCore, "sandboxCore", 0);
 const loader = integer(machine.loaderCore, "loaderCore", 0);
 const users = Array.isArray(machine.userCores) ? machine.userCores.map((item, index) => integer(item, `userCores[${index}]`, 0)) : fail("userCores must be an array");
-if (coreCount !== 8) fail(`cores coreCount must be 8, got ${coreCount}`);
-if (resident !== 0) fail(`cores residentCore must be 0, got ${resident}`);
-if (sandbox !== 0) fail(`cores sandboxCore must be 0 (sandbox off), got ${sandbox}`);
+if (coreCount < 1 || coreCount > 32) fail(`cores coreCount must be 1..32, got ${coreCount}`);
+if (resident >= coreCount || sandbox >= coreCount || loader >= coreCount) fail("cores role is outside coreCount");
 if (machine.sandboxMode !== "off") fail("cores sandboxMode must be off");
 if (loader !== 3) fail(`cores loaderCore must be 3, got ${loader}`);
-const expectedUsers = [1, 2, 3, 4, 5, 6, 7];
-if (users.length !== expectedUsers.length || users.some((item, index) => item !== expectedUsers[index])) {
-  fail(`cores userCores must be ${JSON.stringify(expectedUsers)}, got ${JSON.stringify(users)}`);
+if (users.length < 1 || users.some((item) => item < 1 || item >= coreCount)) {
+  fail(`cores userCores must be a non-empty subset of 1..${String(coreCount - 1)}, got ${JSON.stringify(users)}`);
 }
+const expectedUsers = users;
 
 const dataFloorBits = integer(machine.dataFloorBits, "dataFloorBits", 1);
 const slotBits = integer(machine.slotBits, "slotBits", 1);
@@ -78,15 +80,18 @@ const tvbrCores = Array.isArray(tvbr.cores) ? tvbr.cores.map((item, index) => in
 if (tvbrBytesPerCore !== 1024) fail(`tvbr.bytesPerCore must be 1024, got ${tvbrBytesPerCore}`);
 if (tvbrStrideBytes !== 4096) fail(`tvbr.strideBytes must be 4096, got ${tvbrStrideBytes}`);
 if (tvbrAlign !== 4096) fail(`tvbr.alignBytes must be 4096, got ${tvbrAlign}`);
-if (tvbrCores.length !== 8 || tvbrCores.some((item, index) => item !== index)) fail("tvbr.cores must be 0..7");
+if (tvbrCores.length !== coreCount || tvbrCores.some((item, index) => item !== index)) {
+  fail(`tvbr.cores must be 0..${String(coreCount - 1)}`);
+}
 if (tvbrBaseBytes % tvbrAlign !== 0) fail("tvbr.baseBytes is not 4 KiB aligned");
 const tvbrTotalBytes = tvbrCores.length * tvbrStrideBytes;
 
 const ap = bringup.apBoot;
 if (ap === null || typeof ap !== "object") fail("apBoot must be an object");
 const probeCores = Array.isArray(ap.probeCores) ? ap.probeCores.map((item, index) => integer(item, `apBoot.probeCores[${index}]`, 0)) : fail("apBoot.probeCores must be an array");
-if (probeCores.length !== expectedUsers.length || probeCores.some((item, index) => item !== expectedUsers[index])) {
-  fail(`apBoot.probeCores must be ${JSON.stringify(expectedUsers)}, got ${JSON.stringify(probeCores)}`);
+const expectedProbes = Array.from({ length: coreCount - 1 }, (_, index) => index + 1);
+if (probeCores.length !== expectedProbes.length || probeCores.some((item, index) => item !== expectedProbes[index])) {
+  fail(`apBoot.probeCores must be ${JSON.stringify(expectedProbes)}, got ${JSON.stringify(probeCores)}`);
 }
 const record = ap.record;
 const recordBaseBytes = integer(record.baseBytes, "apBoot.record.baseBytes", 1);
@@ -96,7 +101,7 @@ const recordAlign = integer(record.alignBytes, "apBoot.record.alignBytes", 1);
 const recordMax = integer(record.maxAps, "apBoot.record.maxAps", 1);
 const recordLimit = integer(record.limitBytes, "apBoot.record.limitBytes", 1);
 if (recordBytes !== 256) fail(`record.bytes must be 256, got ${recordBytes}`);
-if (recordMax !== 7) fail(`record.maxAps must be 7, got ${recordMax}`);
+if (recordMax !== coreCount - 1) fail(`record.maxAps must be ${String(coreCount - 1)}, got ${recordMax}`);
 if (recordBaseBytes % recordAlign !== 0) fail("record.baseBytes is not aligned");
 const recordEnd = recordBaseBytes + recordMax * recordStride;
 if (recordEnd > recordLimit) fail(`record table ends at ${recordEnd}, past ${recordLimit}`);
@@ -113,7 +118,7 @@ const kcpuAlign = integer(kcpu.alignBytes, "apBoot.kcpu.alignBytes", 1);
 const kcpuMax = integer(kcpu.maxAps, "apBoot.kcpu.maxAps", 1);
 const kcpuPlacement = String(kcpu.placement);
 if (kcpuPlacement !== "slotTop") fail(`kcpu.placement must be slotTop, got ${kcpuPlacement}`);
-if (kcpuMax !== 7) fail(`kcpu.maxAps must be 7, got ${kcpuMax}`);
+if (kcpuMax !== coreCount - 1) fail(`kcpu.maxAps must be ${String(coreCount - 1)}, got ${kcpuMax}`);
 if (reserveBytes % kcpuAlign !== 0) fail("kcpu.reserveBytes is not aligned");
 if (controlBytes !== 32768) fail(`kcpu.controlBytes must be 32768, got ${controlBytes}`);
 if (bootBytes !== 16384 || irqBytes !== 16384 || estkBytes !== 16384) fail("kcpu boot/IRQ/ESTK must be 16384 each");
@@ -183,11 +188,11 @@ export namespace ZerOS {
     export namespace Machine {
       export const CoreLayout = {
         Schema: "zeros.machine.spec/1",
-        ResidentCore: 0,
-        SandboxCore: 0,
-        SandboxMode: "off",
-        LoaderCore: 3,
-        UserCores: [1, 2, 3, 4, 5, 6, 7] as const,
+        ResidentCore: ${String(resident)},
+        SandboxCore: ${String(sandbox)},
+        SandboxMode: "${String(machine.sandboxMode)}",
+        LoaderCore: ${String(loader)},
+        UserCores: [${expectedUsers.join(", ")}] as const,
         SlotBits: ${fmt(slotBits)},
         DataFloorBits: ${fmt(dataFloorBits)},
         KcpuReserveBytes: ${fmt(reserveBytes)},
@@ -216,8 +221,8 @@ export namespace ZerOS {
     export namespace Machine {
       export const CoreApBoot = {
         Schema: "zeros.bringup.cores/1",
-        ProbeCores: [1, 2, 3, 4, 5, 6, 7] as const,
-        MaxAps: 7,
+        ProbeCores: [${probeCores.join(", ")}] as const,
+        MaxAps: ${String(recordMax)},
         RecordBaseBits(core: number): bigint {
           return (${fmt(recordBaseBytes)} + BigInt(core) * ${fmt(recordStride)}) * 8n;
         },
@@ -253,7 +258,7 @@ export namespace ZerOS {
   }
 }
 `;
-const hpp = `// @generated cores C++ layout. Source: MachineSpec.cores.json / BringupSpec.cores.json.
+const hpp = `// @generated cores C++ layout. Source: MachineSpec.cores.json / BringupSpec.cores.json; specs ${machineHash} / ${bringupHash}.
 #pragma once
 #include <cstdint>
 namespace obr::cores {
@@ -288,14 +293,13 @@ const stale = [];
 function emit(file, text) {
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : null;
   if (current !== text) {
-    stale.push(path.relative(repo, file));
+    stale.push(path.relative(root, file).split(path.sep).join("/"));
     if (!checkOnly) {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, text, "utf8");
     }
   }
 }
-const checkOnly = process.argv.includes("--check");
 emit(tsPath, ts);
 emit(apPath, apTs);
 emit(hppPath, hpp);

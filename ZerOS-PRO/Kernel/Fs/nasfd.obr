@@ -70,6 +70,11 @@ deRfun nasCounted(long path): long {
 /* 父目录在节点表里的静态目录时按它的写权限判断。动态节点是客根目录的影子，
    权限以 NAS 为准，这里不拿影子的模式拦删除、建目录和新建文件。根目录也不算系统目录。 */
 deRfun nasfdParentDenied(long counted, long len): long {
+  long pid = procCurrentPid();
+  if (nasPermitParent(counted, pid, procCapsEffective(pid)) != 0L) {
+    return 1L;
+  }
+  /* ????????????????????? */
   long cut = len;
   while (cut > 1L) {
     if (memory::loadOctet(counted + 64L + (cut - 1L) * 8L) == 47L) {
@@ -83,10 +88,10 @@ deRfun nasfdParentDenied(long counted, long len): long {
   long slashAt = counted + 64L + (cut - 1L) * 8L;
   long saved = memory::loadOctet(slashAt);
   memory::storeOctet(0L, slashAt);
-  long parent = vfsResolveUser(procCwd(procCurrentPid()), (counted + 64L) / 8L);
+  long parent = vfsResolveUser(procCwd(pid), (counted + 64L) / 8L);
   long denied = 0L;
-  if (parent > 0L && parent < 300L && vfsKind(parent) == 1L
-      && vfsPermit(parent, procEuid(procCurrentPid()), procEgid(procCurrentPid()), procCapsEffective(procCurrentPid()), 2L) != 0L) {
+  if (parent > 0L && vfsSystem(parent) == 1L && vfsKind(parent) == 1L
+      && vfsPermitPid(parent, pid, procCapsEffective(pid), 2L) != 0L) {
     denied = 1L;
   }
   memory::storeOctet(saved, slashAt);
@@ -95,10 +100,43 @@ deRfun nasfdParentDenied(long counted, long len): long {
 
 deRfun nasfdOpen(long table, long path, long flags, long node): long {
   long counted = nasCounted(path);
-  long kind = 0L;
-  long size = 0L;
-  long seen = obr::nas::statAt(counted, &kind, &size);
-  if (seen == 0L && kind == 2L) {
+  long mode = nasMode(flags);
+  /* 先直接打开。正常文件的读、写、读写和追加都只需这一笔 NAS 往返；
+     目录和不存在才需要额外判断。 */
+  long pid = procCurrentPid();
+  long caps = procCapsEffective(pid);
+  long want = 4L;
+  if (flags == 1L || flags == 3L) { want = 2L; }
+  else if (flags == 2L) { want = 6L; }
+  long ekind = 0L;
+  long esize = 0L;
+  long emode = 0L;
+  long euid = 0L;
+  long egid = 0L;
+  long est = obr::nas::statMeta64At(counted, &ekind, &esize, &emode, &euid, &egid);
+  long created = 0L;
+  if (est == 0L) {
+    if (nasPermitPath(counted, pid, caps, want) != 0L) {
+      auditAppend(pid, 12L, 0L, want, -13L);
+      return -1L;
+    }
+  } else if (est == 2L) {
+    if (mode == 0L) {
+      return -2L;
+    }
+    if (nasPermitParent(counted, pid, caps) != 0L) {
+      return -1L;
+    }
+    created = 1L;
+  } else {
+    return -5L;
+  }
+  long handle = 0L;
+  long opened = obr::nas::openAt(counted, mode, &handle);
+  if (opened == 4L) {
+    if (flags != 0L) {
+      return -21L;
+    }
     if (node < 0L || vfsKind(node) != 1L) {
       long made = vfsMkdirUser(procCwd(procCurrentPid()), path, 493L, procEuid(procCurrentPid()), procEgid(procCurrentPid()), procCapsEffective(procCurrentPid()));
       if (made < 0L) {
@@ -108,17 +146,14 @@ deRfun nasfdOpen(long table, long path, long flags, long node): long {
     }
     return fdOpenNode(table, node, flags);
   }
-  long mode = nasMode(flags);
-  if (seen != 0L && mode == 0L) {
-    return 0L - nasErrno(seen);
-  }
-  /* 新建文件时，父目录是静态系统目录就要有写权限；已经有这个文件时不看父目录。 */
-  if (seen == 2L && mode != 0L && nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
-    return -1L;
-  }
-  long handle = 0L;
-  long opened = obr::nas::openAt(counted, mode, &handle);
-  if (opened == 2L && mode != 0L) {
+  if (opened != 0L) {
+    if (opened != 2L || mode == 0L) {
+      return 0L - nasErrno(opened);
+    }
+    /* 新建文件时，父目录是静态系统目录就要有写权限；已经有这个文件时不看父目录。 */
+    if (nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
+      return -1L;
+    }
     /* 父目录只在节点表里，客根上还没有这一层。先补上再创建文件。
        父目录必须先在节点表里认出来，不能为一条根本不存在的路径造出父目录。 */
     long len = memory::load64(counted);
@@ -144,9 +179,17 @@ deRfun nasfdOpen(long table, long path, long flags, long node): long {
       memory::storeOctet(0L, counted + 64L + len * 8L);
       opened = obr::nas::openAt(counted, mode, &handle);
     }
+    if (opened != 0L) {
+      return 0L - nasErrno(opened);
+    }
   }
-  if (opened != 0L) {
-    return 0L - nasErrno(opened);
+  if (created == 1L) {
+    long newMode = 438L & ~procUmask(pid, 0L, 0L);
+    long mst = obr::nas::metaAt(counted, newMode, procEuid(pid), procEgid(pid));
+    if (mst != 0L) {
+      obr::nas::close(handle);
+      return nasErrno(mst);
+    }
   }
   long anchor = node;
   if (anchor < 0L) {
@@ -196,15 +239,14 @@ deRfun nasfdUnlink(long home): long {
   long pid = procCurrentPid();
   long counted = nasCounted(path);
   long node = vfsResolveUser(procCwd(pid), path);
-  /* 节点 0 到 299 是 initramfs、设备和控制台。客根上的同名项不能借删除把表里的节点删掉。 */
-  if (node >= 0L && node < 300L) {
-    return -1L;
-  }
   /* 父目录是节点表里的系统目录时，没有写权限就不删里面的项。 */
   if (nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
     return -1L;
   }
-  if (node >= 300L) {
+  if (node >= 0L) {
+    if (vfsSystem(node) == 1L) {
+      return -1L;
+    }
     /* 先摘节点表里的影子。节点表里还有孩子时直接交回 12，客根上的正文不动。
        影子摘掉之后再删客根上的项，删不掉时也不会先把客根上的目录删掉。 */
     long dropped = vfsUnlinkUser(procCwd(pid), path, procEuid(pid), procCapsEffective(pid));
@@ -275,6 +317,10 @@ deRfun nasfdUtime(long home): long {
     return 13L;
   }
   long counted = nasCounted(path);
+  long upid = procCurrentPid();
+  if (nasPermitPath(counted, upid, procCapsEffective(upid), 2L) != 0L) {
+    return -1L;
+  }
   long setAccess = memory::load64(home + 128L);
   long setModify = memory::load64(home + 192L);
   long access = memory::load64(home + 256L);

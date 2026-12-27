@@ -14,11 +14,11 @@ deRfun putNum(long addr, long at, long value): long;
 deRfun spanNum(long addr, long count, long* value): long;
 /* 跨度与字符串逐字节比较。相同返回 1。 */
 deRfun spanSame(long addr, long count, string text): long;
-/* 字符串写到 fd，调用方控制在 4096 八位组以内。 */
+/* 字符串写到 fd，调用方控制在 ioOctets 八位组以内。 */
 deRfun writeStr(long home, long fd, string text): void;
 /* 诊断字符串写描述符 2。 */
 deRfun writeErr(long home, string text): void;
-/* 隔 8 位跨度写 fd，每次最多 4096。成功 0，写失败 1。 */
+/* 隔 8 位跨度写 fd，每次最多 ioOctets。成功 0，写失败 1。 */
 deRfun writeSpan(long home, long fd, long offset, long addr, long count): long;
 /* 十进制整数写 fd。 */
 deRfun writeNum(long home, long fd, long value): void;

@@ -6,137 +6,86 @@
    history、clear 是本壳原有扩展，保留。已发过的编号不改：cd=2、exit=4、history=5、clear=6。 */
 #DYN
 #LINK /sh.obr, /draw.obr, /work.obr, /span.obr, /env.obr, /cd.obr, /run.obr, /complete.obr, /parse.obr, /builtin.obr, /expand.obr, /edit-check.obr, /bcore.obr, /bstate.obr, /bvar.obr, /bflow.obr, /bopt.obr, /bjob.obr, /bcmd.obr, /bio.obr, /builtin-check.obr
-import obr.sys.oct;
+import memory;
 import builtin;
 
-/* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
-   ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
+/* 内建名哈希：h = (h * 131 + octet) % 1000000007。表里 39 个名字没有碰撞。
+   只比较命中的那一个名字，外部命令不再逐个跑完所有内建比较。 */
 deRfun bytesEq(long addr, long count, string text): long {
-  __zap__ {
+  if (count != (long)length(text)) {
+    return 0L;
   }
-  return obr::oct::eq(addr, count, text);
+  long index = 0L;
+  while (index < count) {
+    long wanted = text[index];
+    long got = memory::loadOctet(addr + index * 8L);
+    if (got < 0L) {
+      got = got + 256L;
+    }
+    if (got != wanted) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return 1L;
 }
 
 
 deRfun builtinId(long addr, long count): long {
-  if (bytesEq(addr, count, ":") == 1L) {
-    return 1L;
+  if (count < 1L || count > 12L) {
+    return 0L;
   }
-  if (bytesEq(addr, count, "cd") == 1L) {
-    return 2L;
+  long hash = 0L;
+  long index = 0L;
+  while (index < count) {
+    long octet = memory::loadOctet(addr + index * 8L);
+    if (octet < 0L) {
+      octet = octet + 256L;
+    }
+    hash = (hash * 131L + octet) % 1000000007L;
+    index = index + 1L;
   }
-  if (bytesEq(addr, count, ".") == 1L) {
-    return 3L;
+  switch (hash) {
+    case 58L: return bytesEq(addr, count, ":") == 1L ? 1L : 0L;
+    case 13069L: return bytesEq(addr, count, "cd") == 1L ? 2L : 0L;
+    case 46L: return bytesEq(addr, count, ".") == 1L ? 3L : 0L;
+    case 229130382L: return bytesEq(addr, count, "exit") == 1L ? 4L : 0L;
+    case 939900139L: return bytesEq(addr, count, "history") == 1L ? 5L : 0L;
+    case 400031886L: return bytesEq(addr, count, "clear") == 1L ? 6L : 0L;
+    case 811100696L: return bytesEq(addr, count, "alias") == 1L ? 7L : 0L;
+    case 12941L: return bytesEq(addr, count, "bg") == 1L ? 8L : 0L;
+    case 119020504L: return bytesEq(addr, count, "break") == 1L ? 9L : 0L;
+    case 68314951L: return bytesEq(addr, count, "command") == 1L ? 10L : 0L;
+    case 608234392L: return bytesEq(addr, count, "continue") == 1L ? 11L : 0L;
+    case 228769865L: return bytesEq(addr, count, "echo") == 1L ? 12L : 0L;
+    case 229095004L: return bytesEq(addr, count, "eval") == 1L ? 13L : 0L;
+    case 229129841L: return bytesEq(addr, count, "exec") == 1L ? 14L : 0L;
+    case 122123860L: return bytesEq(addr, count, "export") == 1L ? 15L : 0L;
+    case 258925113L: return bytesEq(addr, count, "false") == 1L ? 16L : 0L;
+    case 13461L: return bytesEq(addr, count, "fc") == 1L ? 17L : 0L;
+    case 13465L: return bytesEq(addr, count, "fg") == 1L ? 18L : 0L;
+    case 992110593L: return bytesEq(addr, count, "getopts") == 1L ? 19L : 0L;
+    case 235481250L: return bytesEq(addr, count, "hash") == 1L ? 20L : 0L;
+    case 240215470L: return bytesEq(addr, count, "jobs") == 1L ? 21L : 0L;
+    case 242361898L: return bytesEq(addr, count, "kill") == 1L ? 22L : 0L;
+    case 757629178L: return bytesEq(addr, count, "newgrp") == 1L ? 23L : 0L;
+    case 1937721L: return bytesEq(addr, count, "pwd") == 1L ? 24L : 0L;
+    case 258028442L: return bytesEq(addr, count, "read") == 1L ? 25L : 0L;
+    case 504267677L: return bytesEq(addr, count, "readonly") == 1L ? 26L : 0L;
+    case 69082676L: return bytesEq(addr, count, "return") == 1L ? 27L : 0L;
+    case 1986862L: return bytesEq(addr, count, "set") == 1L ? 28L : 0L;
+    case 103107524L: return bytesEq(addr, count, "shift") == 1L ? 29L : 0L;
+    case 399924048L: return bytesEq(addr, count, "times") == 1L ? 30L : 0L;
+    case 262747729L: return bytesEq(addr, count, "trap") == 1L ? 31L : 0L;
+    case 262750338L: return bytesEq(addr, count, "true") == 1L ? 32L : 0L;
+    case 262869810L: return bytesEq(addr, count, "type") == 1L ? 33L : 0L;
+    case 844182795L: return bytesEq(addr, count, "ulimit") == 1L ? 34L : 0L;
+    case 703212227L: return bytesEq(addr, count, "umask") == 1L ? 35L : 0L;
+    case 388674319L: return bytesEq(addr, count, "unalias") == 1L ? 36L : 0L;
+    case 705767391L: return bytesEq(addr, count, "unset") == 1L ? 37L : 0L;
+    case 269201317L: return bytesEq(addr, count, "wait") == 1L ? 38L : 0L;
+    default: return 0L;
   }
-  if (bytesEq(addr, count, "exit") == 1L) {
-    return 4L;
-  }
-  if (bytesEq(addr, count, "history") == 1L) {
-    return 5L;
-  }
-  if (bytesEq(addr, count, "clear") == 1L) {
-    return 6L;
-  }
-  if (bytesEq(addr, count, "alias") == 1L) {
-    return 7L;
-  }
-  if (bytesEq(addr, count, "bg") == 1L) {
-    return 8L;
-  }
-  if (bytesEq(addr, count, "break") == 1L) {
-    return 9L;
-  }
-  if (bytesEq(addr, count, "command") == 1L) {
-    return 10L;
-  }
-  if (bytesEq(addr, count, "continue") == 1L) {
-    return 11L;
-  }
-  if (bytesEq(addr, count, "echo") == 1L) {
-    return 12L;
-  }
-  if (bytesEq(addr, count, "eval") == 1L) {
-    return 13L;
-  }
-  if (bytesEq(addr, count, "exec") == 1L) {
-    return 14L;
-  }
-  if (bytesEq(addr, count, "export") == 1L) {
-    return 15L;
-  }
-  if (bytesEq(addr, count, "false") == 1L) {
-    return 16L;
-  }
-  if (bytesEq(addr, count, "fc") == 1L) {
-    return 17L;
-  }
-  if (bytesEq(addr, count, "fg") == 1L) {
-    return 18L;
-  }
-  if (bytesEq(addr, count, "getopts") == 1L) {
-    return 19L;
-  }
-  if (bytesEq(addr, count, "hash") == 1L) {
-    return 20L;
-  }
-  if (bytesEq(addr, count, "jobs") == 1L) {
-    return 21L;
-  }
-  if (bytesEq(addr, count, "kill") == 1L) {
-    return 22L;
-  }
-  if (bytesEq(addr, count, "newgrp") == 1L) {
-    return 23L;
-  }
-  if (bytesEq(addr, count, "pwd") == 1L) {
-    return 24L;
-  }
-  if (bytesEq(addr, count, "read") == 1L) {
-    return 25L;
-  }
-  if (bytesEq(addr, count, "readonly") == 1L) {
-    return 26L;
-  }
-  if (bytesEq(addr, count, "return") == 1L) {
-    return 27L;
-  }
-  if (bytesEq(addr, count, "set") == 1L) {
-    return 28L;
-  }
-  if (bytesEq(addr, count, "shift") == 1L) {
-    return 29L;
-  }
-  if (bytesEq(addr, count, "times") == 1L) {
-    return 30L;
-  }
-  if (bytesEq(addr, count, "trap") == 1L) {
-    return 31L;
-  }
-  if (bytesEq(addr, count, "true") == 1L) {
-    return 32L;
-  }
-  if (bytesEq(addr, count, "type") == 1L) {
-    return 33L;
-  }
-  if (bytesEq(addr, count, "ulimit") == 1L) {
-    return 34L;
-  }
-  if (bytesEq(addr, count, "umask") == 1L) {
-    return 35L;
-  }
-  if (bytesEq(addr, count, "unalias") == 1L) {
-    return 36L;
-  }
-  if (bytesEq(addr, count, "unset") == 1L) {
-    return 37L;
-  }
-  if (bytesEq(addr, count, "wait") == 1L) {
-    return 38L;
-  }
-  if (bytesEq(addr, count, "su") == 1L) {
-    return 39L;
-  }
-  return 0L;
 }
 
 

@@ -34,7 +34,7 @@ deRfun writeErr(long home, string text): void {
       count = 512;
     }
     string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
+    long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), chunk);
     if (wrote > 0L) {
       obr::proc::write(home, 2L, 0L, wrote);
     }
@@ -66,13 +66,13 @@ deRfun isFlag(string word): long {
   return 1L;
 }
 
-/* 读进字节区再按同一块写出。一次最多 4096 个八位组。描述符 0 不关闭。 */
+/* 读进字节区再按同一块写出。一次最多 ioOctets 个八位组。描述符 0 不关闭。 */
 deRfun pour(long home, long fd, long outFd): long {
   long offset = 0L;
   long outAt = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
@@ -82,16 +82,16 @@ deRfun pour(long home, long fd, long outFd): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       long pending = n;
       while (pending > 0L) {
         long chunk = pending;
-        if (chunk > 4096L) {
-          chunk = 4096L;
+        if (chunk > obr::proc::ioOctets()) {
+          chunk = obr::proc::ioOctets();
         }
-        if (obr::proc::write(home, outFd, outAt, chunk) != 0L) {
+        if (obr::proc::writeFrom(home, outFd, outAt, obr::proc::bytes(home) + (n - pending) * 8L, chunk) != 0L) {
           return 1L;
         }
         long wrote = obr::proc::slot(home, 320L);

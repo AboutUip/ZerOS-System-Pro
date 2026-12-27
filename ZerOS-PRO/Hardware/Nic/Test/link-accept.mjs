@@ -749,15 +749,17 @@ function noteFrame(side, frame, origin) {
   }
   if (found.kind === "synack") {
     side.sawSynAck = true;
-    if (found.tcp.total !== 40) {
+    const header = ((frame[46] ?? 0) >> 4) * 4;
+    if (found.tcp.total !== 20 + header + found.tcp.payLen) {
       side.badLength = true;
     }
-    console.error(`${origin} SYN+ACK 序号 ${found.tcp.seq} 确认 ${found.tcp.ack} 帧长 ${frame.length} 总长度 ${found.tcp.total}`);
+    console.error(`${origin} SYN+ACK 序号 ${found.tcp.seq} 确认 ${found.tcp.ack} 帧长 ${frame.length} 总长度 ${found.tcp.total} 头长 ${header}`);
     return;
   }
   if (found.kind === "echo") {
     side.sawEcho = true;
-    if (found.tcp.total !== 44) {
+    const header = ((frame[46] ?? 0) >> 4) * 4;
+    if (found.tcp.total !== 20 + header + found.tcp.payLen) {
       side.badLength = true;
     }
     console.error(`${origin} 回显 4 字节 序号 ${found.tcp.seq} 帧长 ${frame.length} 总长度 ${found.tcp.total}`);
@@ -888,6 +890,11 @@ async function scriptedRecv(side, address, capacity) {
 
 async function handleSvc(side, service) {
   const memory = side.memory;
+  if (service === 30n) {
+    if (side.clockStart === undefined) side.clockStart = Date.now();
+    writeI64(memory, homeBit + 128n, BigInt(Date.now() - side.clockStart));
+    return 0n;
+  }
   if (service === 41n) {
     const reply = await nic(side.socket, 0, new Uint8Array());
     const status = reply[0] ?? 2;
@@ -1079,7 +1086,7 @@ async function main() {
       const take = (chunk) => {
         const text = chunk.toString();
         serverLog.push(text);
-        if (text.includes("ZNC1 NIC")) {
+        if (text.includes("ZNC2 NIC")) {
           clearTimeout(timer);
           resolve();
         }

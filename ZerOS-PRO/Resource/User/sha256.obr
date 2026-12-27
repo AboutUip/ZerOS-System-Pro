@@ -154,14 +154,12 @@ deRfun sha256(long address, long length, long outAddress): long {
     }
   }
   long bits = length * 8L;
-  block[63L] = bits & 0xFFL;
-  block[62L] = (bits >> 8L) & 0xFFL;
-  block[61L] = (bits >> 16L) & 0xFFL;
-  block[60L] = (bits >> 24L) & 0xFFL;
-  block[59L] = (bits >> 32L) & 0xFFL;
-  block[58L] = (bits >> 40L) & 0xFFL;
-  block[57L] = (bits >> 48L) & 0xFFL;
-  block[56L] = (bits >> 56L) & 0xFFL;
+  long at = 63L;
+  while (at >= 56L) {
+    block[at] = bits % 256L;
+    bits = bits / 256L;
+    at = at - 1L;
+  }
   shaBlockGlobal();
   index = 0L;
   while (index < 8L) {

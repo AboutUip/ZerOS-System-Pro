@@ -98,6 +98,7 @@ Generated Generator::run(Unit& unit) {
     if (unit.shared && unit.exports.empty()) fail("动态库没有导出");
     jumpTables_ = !unit.shared && !unit.pie && unit.imports.empty();
     itables_ = jumpTables_;
+    explicitReloc_ = unit.pie || unit.shared;
     failChecks_ = unit.version >= 2;
     /* M-H：panic 的收尾口径。`-pie` 是 build-guest 给每个用户程序（含 /bin）的标记，
        有内核就有 fd 2 与服务 28：写诊断后按服务 28 交出退出码 255（= -1 的八位组口径），
@@ -244,7 +245,7 @@ Generated Generator::run(Unit& unit) {
     {
       /* main 外面的启动指令没有语句。不把它们记到 deRfun 那一行。 */
       const SiteGuard guard(*this, DebugSite{});
-      emit("place r0, " + std::to_string(kStack));
+      emitAddressValue(0, kStack);
       emit("store.64 r0, " + std::to_string(kSp));
       /* M2 触发点 (d)：任务入口把影子记录链根清零（每任务一个字，窗口私有），
          并把 __dtor_sweep 的标号存进清扫入口单元（reap(task) 钩子读它换恢复 PC）。

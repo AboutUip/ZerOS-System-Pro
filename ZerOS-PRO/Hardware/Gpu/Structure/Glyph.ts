@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Gpu.Glyph
- * @description ZGP1 封闭字形
+ * @description ZGP2 封闭字形
  *
  * ---------------------------------------------------------------------------
  * 文件职责

@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nas.NasOpcode
- * @description ZNP1 操作码
+ * @description ZNP2 操作码
  *
  * ---------------------------------------------------------------------------
  * 文件职责

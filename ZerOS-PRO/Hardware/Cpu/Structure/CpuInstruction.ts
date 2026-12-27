@@ -117,6 +117,9 @@ export namespace ZerOS {
         | { readonly Op: "repeat"; readonly Result: number; readonly To: number; readonly Value: number; readonly Count: number }
         | { readonly Op: "span"; readonly Result: number; readonly Address: number; readonly Count: number; readonly Low: number; readonly High: number }
         | { readonly Op: "scan"; readonly Result: number; readonly Address: number; readonly Count: number; readonly Mode: number; readonly State: number }
+        | { readonly Op: "scanv"; readonly Result: number; readonly Address: number; readonly Count: number; readonly State: number; readonly Needle: number }
+        | { readonly Op: "compare"; readonly Result: number; readonly Left: number; readonly Right: number; readonly Count: number }
+        | { readonly Op: "sum16"; readonly Result: number; readonly Address: number; readonly Count: number; readonly Seed: number }
         | { readonly Op: "carry"; readonly Destination: number; readonly Port: number; readonly Handle: number; readonly Offset: number; readonly Address: number; readonly Count: number }
         | { readonly Op: "offer"; readonly Destination: number; readonly Port: number; readonly Request: number; readonly Length: number; readonly Reply: number; readonly Limit: number }
         | { readonly Op: "port.state"; readonly Destination: number; readonly Port: number }
@@ -532,6 +535,37 @@ export namespace ZerOS {
             throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
           }
           return { Op: "scan", Result: result, Address: address, Count: count, Mode: mode, State: state };
+        }
+        if (head === "scanv" && parts.length === 6) {
+          const result = registerOf(parts[1] ?? "");
+          const address = registerOf(parts[2] ?? "");
+          const count = registerOf(parts[3] ?? "");
+          const state = registerOf(parts[4] ?? "");
+          const needle = registerOf(parts[5] ?? "");
+          if (result === null || address === null || count === null || state === null || needle === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "scanv", Result: result, Address: address, Count: count, State: state, Needle: needle };
+        }
+        if (head === "compare" && parts.length === 5) {
+          const result = registerOf(parts[1] ?? "");
+          const left = registerOf(parts[2] ?? "");
+          const right = registerOf(parts[3] ?? "");
+          const count = registerOf(parts[4] ?? "");
+          if (result === null || left === null || right === null || count === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "compare", Result: result, Left: left, Right: right, Count: count };
+        }
+        if (head === "sum16" && parts.length === 5) {
+          const result = registerOf(parts[1] ?? "");
+          const address = registerOf(parts[2] ?? "");
+          const count = registerOf(parts[3] ?? "");
+          const seed = registerOf(parts[4] ?? "");
+          if (result === null || address === null || count === null || seed === null) {
+            throw new Error(`[ZerOS.Hardware.Cpu.CpuInstruction] 无法解析 ${trimmed}`);
+          }
+          return { Op: "sum16", Result: result, Address: address, Count: count, Seed: seed };
         }
         if (head === "move" && parts.length === 5) {
           const result = registerOf(parts[1] ?? "");
@@ -974,6 +1008,12 @@ export namespace ZerOS {
         if (instruction.Op === "move") {
           return `move r${String(instruction.Result)}, r${String(instruction.To)}, r${String(instruction.From)}, r${String(instruction.Count)}`;
         }
+        if (instruction.Op === "compare") {
+          return `compare r${String(instruction.Result)}, r${String(instruction.Left)}, r${String(instruction.Right)}, r${String(instruction.Count)}`;
+        }
+        if (instruction.Op === "sum16") {
+          return `sum16 r${String(instruction.Result)}, r${String(instruction.Address)}, r${String(instruction.Count)}, r${String(instruction.Seed)}`;
+        }
         if (instruction.Op === "prod") {
           return `prod r${String(instruction.Result)}, r${String(instruction.Dest)}, r${String(instruction.Left)}, r${String(instruction.Right)}, r${String(instruction.Count)}`;
         }
@@ -994,6 +1034,9 @@ export namespace ZerOS {
         }
         if (instruction.Op === "scan") {
           return `scan r${String(instruction.Result)}, r${String(instruction.Address)}, r${String(instruction.Count)}, r${String(instruction.Mode)}, r${String(instruction.State)}`;
+        }
+        if (instruction.Op === "scanv") {
+          return `scanv r${String(instruction.Result)}, r${String(instruction.Address)}, r${String(instruction.Count)}, r${String(instruction.State)}, r${String(instruction.Needle)}`;
         }
         if (instruction.Op === "carry") {
           return `carry r${String(instruction.Destination)}, r${String(instruction.Port)}, r${String(instruction.Handle)}, r${String(instruction.Offset)}, r${String(instruction.Address)}, r${String(instruction.Count)}`;

@@ -13,7 +13,7 @@ deRfun chargePages(): long {
   if (taken < 0L) {
     taken = 0L;
   }
-  long shellBits = (MachineTaskPoolLimitBits - MachineTaskPoolOriginBits) / 8L / 32768L * 32768L;
+  long shellBits = (MachineTaskPoolLimitBits - MachineTaskPoolUsableOriginBits) / 8L / 32768L * 32768L;
   long core = 0L;
   while (core < MachineCoreCount) {
     if (procByCore(core) > 0L) {

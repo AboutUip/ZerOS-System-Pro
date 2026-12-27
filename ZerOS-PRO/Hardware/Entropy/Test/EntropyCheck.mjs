@@ -1,5 +1,5 @@
 /**
- * ZRNG1 参考设备自检运行器。
+ * ZRNG2 参考设备自检运行器。
  * 用 esbuild 把带命名空间的 TypeScript 打成一份临时脚本，跑完立刻删掉。
  * 记录留在 dev/Debug/rng-hw-20261210/。不占用 5173。
  */
@@ -52,7 +52,7 @@ try {
 }
 
 const record = {
-  protocol: "ZRNG1",
+  protocol: "ZRNG2",
   device: "trng0",
   passed: failed === null,
   error: failed,
@@ -61,7 +61,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZRNG1 entropy device self-check",
+  "ZRNG2 entropy device self-check",
   failed === null ? "PASS" : "FAIL",
 ];
 if (failed !== null) {

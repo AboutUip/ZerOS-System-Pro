@@ -300,8 +300,8 @@ deRfun affinityProcessWindowTest(): long {
   long record = 1130000L + 50L * 64L;
   memory::store64(1L, 1136000L + (43L) * 64L);
   obr::os::bound(core, window, slot);
-  memory::store64(query(1L, 8L, core), record + 6L * 64L);
-  memory::store64(query(1L, 9L, core), record + 7L * 64L);
+  memory::store64(procCoreHome(core), record + 6L * 64L);
+  memory::store64(procCoreSpan(core), record + 7L * 64L);
   long table = fdTableAlloc();
   if (table < 0L) {
     memory::store64(1L, record + 2L * 64L);
@@ -376,7 +376,7 @@ deRfun affinityLoadUser(string path, long core, long* size): long {
   long bytes = 0L;
   long status = obr::nas::stat(path, &kind, &bytes);
   if (status != 0L) return status;
-  if (kind != 1L || bytes < 64L || bytes > 33554432L) return -7L;
+  if (kind != 1L || bytes < 64L || bytes > loaderImageBudget()) return -7L;
   long handle = 0L;
   status = obr::nas::open(path, 0L, &handle);
   if (status != 0L) return status;
@@ -404,8 +404,8 @@ deRfun affinityLoadUser(string path, long core, long* size): long {
   affinityUserStatus(64L, 1L);
   obr::os::install(core, loaderImageAt(), bytes);
   affinityUserStatus(65L, 1L);
-  affinityUserStatus(68L, query(1L, 8L, core));
-  affinityUserStatus(69L, query(1L, 9L, core));
+  affinityUserStatus(68L, procCoreHome(core));
+  affinityUserStatus(69L, procCoreSpan(core));
   *size = bytes;
   return 0L;
 }

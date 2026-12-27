@@ -16,10 +16,13 @@ declare const GPUTextureUsage: {
 
 declare const GPUBufferUsage: {
   readonly VERTEX: number;
+  readonly INDEX: number;
   readonly COPY_DST: number;
   readonly COPY_SRC: number;
   readonly UNIFORM: number;
+  readonly STORAGE: number;
   readonly MAP_READ: number;
+  readonly QUERY_RESOLVE: number;
 };
 
 declare const GPUMapMode: {

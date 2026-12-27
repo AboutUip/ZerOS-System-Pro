@@ -1,224 +1,55 @@
-/* 登录程序。读 /etc/passwd 和 /etc/shadow，认证后按目标用户派生 /os/sh。
-   没有用户名就不读键盘：写 login: username required，退出 1。
-   这些调用没有口令可对，停下来等输入会占住壳。
-   有一个用户名时只跑一轮，壳退出后 login 也退出。再多的操作数拒绝。
-   下标 0 是程序名。一项一个参数，不把短旗标粘成一串，不认等号赋值。
-   单独一项 -- 之后都是操作数。
-   旗标：-f、-p、-h、--help。
-   -f：有效用户是 0 时跳过口令。不是 0 就拒绝。用户号来自 obr.proc.id。
-   -p：先收下已有环境。PATH 和 TZ 已经有就不覆盖。
-   HOME、USER、LOGNAME、SHELL、PWD、LOGIN_UID、LOGIN_GID 仍然写下。
-   保留的其它名字最多 32 条、4096 个八位组。
-   库做不到、这里也不做：没有 utmp，不能记远端主机。-h 是帮助，不是主机名。
-   没有口令时效，没有 lastlog。passwd 里的 shell 字段不采用，固定 /os/sh。
-   obr.text.hash 是 djb2，对不上影子文件里的 FNV-1a，摘要留在本文件。
-   obr.term.in 不回显星号，口令仍从描述符 0 逐字节读。
-   obr.proc.spawn 的 start 现在不拉起程序，壳仍走 obr.proc.proc 的 spawn。 */
+/* 交互登录门禁。无参数时循环读用户名/口令；一个用户名时只跑一次。
+   所有账户都验证 shadow 中的 PBKDF2-SHA256 记录，空/锁定摘要一律拒绝。
+   认证成功后经内核 token/commit 原子切换身份并 exec /os/sh；本进程不留 root 壳。 */
 #VERSION 2
 #DYN
-import obr.env.args;
-import obr.env.env;
-import obr.fs.file;
-import obr.fs.item;
 import obr.proc.exit;
 import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
 import obr.text.cut;
-import obr.text.num;
-import obr.text.text;
+import userlib;
 
 deRfun stop(long code): int {
   long got = obr::exit::once(code);
   return (int)got;
 }
 
-deRfun myEuid(long home): long {
-  if (obr::proc::ident(home) != 0L) {
-    return 0L;
-  }
-  return obr::proc::slot(home, 256L);
-}
-
-deRfun enterDir(long home, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 1L;
-  }
-  return obr::proc::chdir(home);
-}
-
-deRfun errPut(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  if (count > 4096L) {
-    count = 4096L;
-  }
-  int index = 0;
-  while (index < raw && (long)index < count) {
-    long scalar = text[index];
-    obr::oct::put(obr::proc::bytes(home), index, scalar & 255L);
-    index = index + 1;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
-deRfun say(long home, string text): void {
-  obr::print::text(home, text);
-  obr::print::flush(home);
-}
-
 deRfun usage(long home): int {
-  obr::print::text(home, "usage: login [-f] [-p] [-h] [--] [username]\n");
-  obr::print::flush(home);
+  ubSay(home, "usage: login [-p] [-h] [--] [username]\n");
   return stop(0L);
 }
 
-deRfun loadText(string path): string {
-  try {
-    return obr::file::read(path);
-  } catch (fail e) {
-    return "";
-  }
-}
-
-deRfun trimCr(string line): string {
+deRfun trimLine(string line): string {
   int n = length(line);
-  if (n < 1) {
-    return line;
+  while (n > 0) {
+    long last = line[n - 1];
+    if (last != 13L) { break; }
+    n = n - 1;
   }
-  long last = line[n - 1];
-  if (last != 13L) {
-    return line;
-  }
-  return line.sub(0, n - 1);
+  if (n == length(line)) { return line; }
+  return line.sub(0, n);
 }
 
-deRfun fieldAt(string line, long which): string {
+deRfun fieldOf(string line, long which): string {
   try {
     array[string] parts = obr::cut::parts(line, ":");
-    int n = length(parts);
-    if (which < 0L || which >= (long)n) {
-      return "";
-    }
+    if (which < 0L || which >= (long)length(parts)) { return ""; }
     return parts[(int)which];
   } catch (fail e) {
     return "";
   }
 }
 
-deRfun fieldCount(string line): long {
+deRfun findShadowHash(string shadow, string user): string {
   try {
-    array[string] parts = obr::cut::parts(line, ":");
-    int n = length(parts);
-    return n;
-  } catch (fail e) {
-    return 0L;
-  }
-}
-
-/* 32 位 FNV-1a，8 个小写十六进制字符。每个标量只取低 8 位，和键盘八位组一致。 */
-deRfun hashText(string text): string {
-  long value = 2166136261L;
-  int raw = length(text);
-  int index = 0;
-  while (index < raw) {
-    long scalar = text[index];
-    value = value ^ (scalar & 255L);
-    value = (value * 16777619L) % 4294967296L;
-    index = index + 1;
-  }
-  string digits = "0123456789abcdef";
-  string out = "";
-  long div = 268435456L;
-  while (div > 0L) {
-    long nib = (value / div) % 16L;
-    out = out + digits[(int)nib];
-    div = div / 16L;
-  }
-  return out;
-}
-
-deRfun readLine(long home, long mask, long cap): string {
-  string line = "";
-  while (1 == 1) {
-    long status = obr::proc::read(home, 0L, 0L, 1L);
-    if (status != 0L) {
-      return line;
-    }
-    long got = obr::proc::slot(home, 320L);
-    if (got < 1L) {
-      return line;
-    }
-    long ch = obr::oct::get(obr::proc::bytes(home)) & 255L;
-    if (ch == 10L || ch == 13L) {
-      break;
-    }
-    if (ch == 8L || ch == 127L) {
-      int n = length(line);
-      if (n > 0) {
-        line = line.sub(0, n - 1);
-        string rub = "";
-        rub = rub + (char)8;
-        rub = rub + (char)32;
-        rub = rub + (char)8;
-        say(home, rub);
-      }
-      continue;
-    }
-    if (ch < 32L) {
-      continue;
-    }
-    if ((long)length(line) < cap) {
-      line = line + (char)ch;
-      if (mask == 0L) {
-        string echo = "";
-        echo = echo + (char)ch;
-        say(home, echo);
-      } else {
-        say(home, "*");
-      }
-    }
-  }
-  say(home, "\n");
-  return line;
-}
-
-deRfun attachConsole(long home): void {
-  if (obr::text::put(obr::proc::path(home), "/dev/con") != 0L) {
-    return;
-  }
-  if (obr::proc::open(home, 2L) != 0L) {
-    return;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  if (obr::proc::dup2(home, fd, 0L) != 0L) {
-    return;
-  }
-  if (obr::proc::dup2(home, fd, 1L) != 0L) {
-    return;
-  }
-  if (obr::proc::dup2(home, fd, 2L) != 0L) {
-    return;
-  }
-  if (fd > 2L) {
-    obr::proc::close(home, fd);
-  }
-}
-
-deRfun findHash(string name): string {
-  string text = loadText("/etc/shadow");
-  try {
-    array[string] lines = obr::cut::parts(text, "\n");
+    array[string] lines = obr::cut::parts(shadow, "\n");
     int n = length(lines);
-    int index = 0;
-    while (index < n) {
-      string line = trimCr(lines[index]);
-      if (fieldCount(line) >= 2L && fieldAt(line, 0L) == name) {
-        return fieldAt(line, 1L);
+    int i = 0;
+    while (i < n) {
+      string line = trimLine(lines[i]);
+      if (length(line) > 0 && fieldOf(line, 0L) == user) {
+        return fieldOf(line, 1L);
       }
-      index = index + 1;
+      i = i + 1;
     }
   } catch (fail e) {
     return "";
@@ -226,316 +57,91 @@ deRfun findHash(string name): string {
   return "";
 }
 
-deRfun knownUser(string name, out long uid, out long gid, out string homeDir): long {
-  uid = 0L;
-  gid = 0L;
-  homeDir = "";
-  string text = loadText("/etc/passwd");
-  try {
-    array[string] lines = obr::cut::parts(text, "\n");
-    int n = length(lines);
-    int index = 0;
-    while (index < n) {
-      string line = trimCr(lines[index]);
-      if (fieldCount(line) >= 4L && fieldAt(line, 0L) == name) {
-        long uidValue = 0L;
-        long gidValue = 0L;
-        try {
-          uidValue = obr::num::parse(fieldAt(line, 1L));
-          gidValue = obr::num::parse(fieldAt(line, 2L));
-        } catch (fail bad) {
-          return 0L;
-        }
-        string dir = fieldAt(line, 3L);
-        if (length(dir) < 1) {
-          return 0L;
-        }
-        uid = uidValue;
-        gid = gidValue;
-        homeDir = dir;
-        return 1L;
-      }
-      index = index + 1;
-    }
-  } catch (fail e) {
-    return 0L;
-  }
-  return 0L;
-}
-
-deRfun ensureHome(string path, long uid, long gid): void {
-  try {
-    obr::item::make(path);
-  } catch (fail e) {
-  }
-  try {
-    obr::item::owner(path, uid, gid);
-  } catch (fail e) {
-  }
-  try {
-    obr::item::permit(path, 448L);
-  } catch (fail e) {
-  }
-}
-
-deRfun clearArgs(long home): void {
-  long base = obr::proc::args(home);
-  long at = 0L;
-  while (at < 213248L) {
-    obr::oct::le64(base + at, 0L);
-    at = at + 64L;
-  }
-}
-
-deRfun addEnv(long base, long index, long* offset, string text): void {
-  long len = obr::text::span(text);
-  if (len < 0L) {
-    len = 0L;
-  }
-  obr::oct::le64(base + 8448L + index * 64L, len);
-  if (len > 0L) {
-    obr::text::encode(base + 82176L + *offset * 8L, len, text);
-  }
-  *offset = *offset + len;
-}
-
-deRfun kept(string name): long {
-  if (name == "PATH" || name == "HOME" || name == "USER" || name == "LOGNAME") {
-    return 1L;
-  }
-  if (name == "SHELL" || name == "TZ" || name == "PWD") {
-    return 1L;
-  }
-  if (name == "LOGIN_UID" || name == "LOGIN_GID") {
-    return 1L;
-  }
-  return 0L;
-}
-
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long count = length(args);
-  long index = 1L;
-  long ended = 0L;
-  long force = 0L;
-  long preserve = 0L;
-  long oneShot = 0L;
-  long operands = 0L;
-  string user = "";
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int oneShot = 0;
+  string givenUser = "";
   while (index < count) {
-    string item = "";
-    try {
-      item = obr::args::at(args, index);
-    } catch (fail e) {
-      item = "";
-    }
-    int raw = length(item);
-    long dash = 0L;
-    if (raw > 1) {
-      long lead = item[0];
-      if (lead == 45L) {
-        dash = 1L;
-      }
-    }
-    if (ended == 0L && item == "--") {
-      ended = 1L;
-    } else if (ended == 0L && (item == "-h" || item == "--help")) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
       return usage(home);
-    } else if (ended == 0L && item == "-f") {
-      force = 1L;
-    } else if (ended == 0L && item == "-p") {
-      preserve = 1L;
-    } else if (ended == 0L && dash == 1L) {
-      errPut(home, "login: invalid option\n");
+    } else if (ended == 0 && item == "-p") {
+      /* 保留用户名环境变量；仍使用干净 HOME/USER/PATH。 */
+    } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      ubErr(home, "login: invalid option\n");
       return stop(1L);
     } else {
-      if (operands == 0L) {
-        user = item;
+      if (oneShot == 1) {
+        ubErr(home, "login: too many operands\n");
+        return stop(1L);
       }
-      operands = operands + 1L;
+      oneShot = 1;
+      givenUser = item;
     }
-    index = index + 1L;
+    index = index + 1;
   }
-  if (operands > 1L) {
-    errPut(home, "login: too many operands\n");
-    return stop(1L);
-  }
-  if (operands == 1L) {
-    oneShot = 1L;
-  }
-  long euid = myEuid(home);
-  if (force == 1L && euid != 0L) {
-    errPut(home, "login: permission denied\n");
-    return stop(1L);
-  }
-  /* 命令行没有用户名。交互提示会停在 zeros login:，壳要等 Ctrl-C。这里直接失败。 */
-  if (operands == 0L) {
-    errPut(home, "login: username required\n");
-    return stop(1L);
-  }
-  /* 只有真正进入交互登录才接管控制台。--help 和参数诊断保留调用者的重定向。 */
-  attachConsole(home);
-  long given = 0L;
-  if (operands == 1L && length(user) > 0) {
-    given = 1L;
-  }
-  long autoTried = 0L;
-  long exitCode = 0L;
-  while (1 == 1) {
-    euid = myEuid(home);
-    if (given == 0L && euid == 0L && autoTried == 0L) {
-      autoTried = 1L;
-      string rootHash = findHash("root");
-      if (length(rootHash) < 1) {
-        user = "root";
-        given = 1L;
-      }
-    }
-    if (given == 0L) {
-      say(home, "zeros login: ");
-      obr::proc::command(home);
-      obr::proc::prompt(home, 0L);
-      user = readLine(home, 0L, 64L);
-      /* 控制台没有下一行时读会马上交回空串。再绕回去会把登录提示刷满屏幕。 */
+  while (1L == 1L) {
+    string user = "";
+    if (oneShot == 1) {
+      user = givenUser;
+    } else {
+      ubSay(home, "zeros login: ");
+      user = ubReadLine(home, 0L, 64L);
       if (length(user) < 1) {
         return stop(1L);
       }
-      given = 1L;
     }
     long uid = 0L;
     long gid = 0L;
     string homeDir = "";
-    if (knownUser(user, uid, gid, homeDir) != 1L) {
-      say(home, "login: unknown user\n");
-      if (oneShot == 1L) {
-        exitCode = 1L;
-        break;
-      }
-      given = 0L;
-      user = "";
+    string shell = "";
+    if (ubLookupName(home, user, &uid, &gid, &homeDir, &shell) != 0L) {
+      ubSay(home, "Login incorrect\n");
+      if (oneShot == 1) { return stop(1L); }
       continue;
     }
-    string hash = findHash(user);
-    if (force == 0L && length(hash) > 0) {
-      say(home, "Password: ");
-      obr::proc::command(home);
-      obr::proc::prompt(home, 0L);
-      string secret = readLine(home, 1L, 128L);
-      if (hashText(secret) != hash) {
-        say(home, "login: authentication failure\n");
-        if (oneShot == 1L) {
-          exitCode = 1L;
-          break;
-        }
-        given = 0L;
-        user = "";
-        continue;
-      }
-    }
-    if (euid == 0L) {
-      ensureHome(homeDir, uid, gid);
-    }
-    if (enterDir(home, homeDir) != 0L) {
-      say(home, "login: cannot enter home directory\n");
-      exitCode = 1L;
-      break;
-    }
-    list[string] extra = new list[string]();
-    string pathVal = "/bin:/os:/kernel";
-    string tzVal = "Asia/Shanghai";
-    if (preserve == 1L) {
-      try {
-        string cur = obr::env::get("PATH");
-        if (length(cur) > 0) {
-          pathVal = cur;
-        }
-      } catch (fail e) {
-      }
-      try {
-        string cur = obr::env::get("TZ");
-        if (length(cur) > 0) {
-          tzVal = cur;
-        }
-      } catch (fail e) {
-      }
-      array[string] names = obr::env::names();
-      int n = length(names);
-      int at = 0;
-      while (at < n && length(extra) < 32) {
-        string name = names[at];
-        if (kept(name) == 0L && length(name) > 0) {
-          try {
-            string val = obr::env::get(name);
-            string row = name + "=" + val;
-            if (obr::text::span(row) > 0L && obr::text::span(row) <= 4096L) {
-              extra.push(row);
-            }
-          } catch (fail e) {
-          }
-        }
-        at = at + 1;
-      }
-    }
-    clearArgs(home);
-    long base = obr::proc::args(home);
-    string shell = "/os/sh";
-    long shellLen = obr::text::span(shell);
-    obr::oct::le64(base, 1L);
-    obr::oct::le64(base + 256L, shellLen);
-    obr::oct::le64(base + 128L, shellLen);
-    obr::text::encode(base + 16640L, shellLen, shell);
-    obr::text::put(obr::proc::path(home), shell);
-    long envUsed = 0L;
-    long slot = 0L;
-    addEnv(base, slot, &envUsed, "PATH=" + pathVal);
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "HOME=" + homeDir);
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "USER=" + user);
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "LOGNAME=" + user);
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "SHELL=/os/sh");
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "TZ=" + tzVal);
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "PWD=" + homeDir);
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "LOGIN_UID=" + obr::num::text(uid));
-    slot = slot + 1L;
-    addEnv(base, slot, &envUsed, "LOGIN_GID=" + obr::num::text(gid));
-    slot = slot + 1L;
-    int extraN = length(extra);
-    int extraAt = 0;
-    while (extraAt < extraN && slot < 40L && envUsed < 4096L) {
-      string row = extra[extraAt];
-      long rowLen = obr::text::span(row);
-      if (rowLen > 0L && envUsed + rowLen <= 4096L) {
-        addEnv(base, slot, &envUsed, row);
-        slot = slot + 1L;
-      }
-      extraAt = extraAt + 1;
-    }
-    obr::oct::le64(base + 64L, slot);
-    obr::oct::le64(base + 192L, envUsed);
-    /* 子进程在被调度之前就是目标用户号。login 自己仍留在原来的用户号。 */
-    long spawned = obr::proc::spawnSession(home, uid, gid, 0L);
-    if (spawned != 0L && spawned != -1L) {
-      say(home, "login: cannot start shell\n");
-      exitCode = 1L;
-      break;
-    }
-    long childPid = obr::proc::slot(home, 192L);
-    if (childPid > 1L) {
-      obr::proc::wait(home, childPid);
-    }
-    if (oneShot == 0L) {
-      given = 0L;
-      user = "";
-      autoTried = 1L;
+    long slen = 0L;
+    if (ubAuthRead(home, 2L, 16000L, &slen) != 0L) {
+      ubSay(home, "Login incorrect\n");
+      if (oneShot == 1) { return stop(1L); }
       continue;
     }
-    break;
+    string shadow = ubReadStringBits(ubAuthData(home), slen);
+    string hash = findShadowHash(shadow, user);
+    if (length(hash) < 16 || hash[0] == '!' || hash[0] == '*') {
+      ubSay(home, "Login incorrect\n");
+      if (oneShot == 1) { return stop(1L); }
+      continue;
+    }
+    ubSay(home, "Password: ");
+    string secret = ubReadLine(home, 1L, 128L);
+    if (ubVerifyPassword(secret, hash) != 1L) {
+      ubSay(home, "Login incorrect\n");
+      if (oneShot == 1) { return stop(1L); }
+      continue;
+    }
+    ubBuildShellArgs(home, user, homeDir);
+    long token = ubMint(home, uid, gid, 1L);
+    if (token <= 0L) {
+      ubErr(home, "login: authentication commit failed\n");
+      return stop(1L);
+    }
+    if (ubCommit(home, token) != 0L) {
+      ubErr(home, "login: authentication commit failed\n");
+      return stop(1L);
+    }
+    if (ubChdir(home, homeDir) != 0L) {
+      ubErr(home, "login: cannot enter home directory\n");
+      return stop(1L);
+    }
+    ubExecShell(home);
+    ubErr(home, "login: cannot start shell\n");
+    return stop(1L);
   }
-  return stop(exitCode);
+  return stop(1L);
 }

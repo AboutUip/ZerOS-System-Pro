@@ -1,17 +1,17 @@
 /**
  * @module ZerOS.Hardware.Irq.Zirq1Registers
- * @description ZIRQ1 只读快照与寄存器视图投影
+ * @description ZIRQ2 只读快照与寄存器视图投影
  *
  * 纯视图模块：不修改线状态、不持有控制器状态。控制器把线数组和诊断计数传入，
  * 这里生成稳定的 Zirq1Snapshot/Zirq1Registers。
  */
 
 import {
-  ZIRQ1_ABI,
-  ZIRQ1_CAPS,
-  ZIRQ1_LINE_COUNT,
-  ZIRQ1_MAGIC,
-  ZIRQ1_MAGIC_U32,
+  ZIRQ2_ABI,
+  ZIRQ2_CAPS,
+  ZIRQ2_LINE_COUNT,
+  ZIRQ2_MAGIC,
+  ZIRQ2_MAGIC_U32,
   type Zirq1Registers,
   type Zirq1Snapshot,
 } from "./Zirq1Types.ts";
@@ -50,10 +50,10 @@ export function buildSnapshot(
     }
   }
   return Object.freeze({
-    magic: ZIRQ1_MAGIC,
-    abi: ZIRQ1_ABI,
-    lineCount: ZIRQ1_LINE_COUNT,
-    caps: ZIRQ1_CAPS,
+    magic: ZIRQ2_MAGIC,
+    abi: ZIRQ2_ABI,
+    lineCount: ZIRQ2_LINE_COUNT,
+    caps: ZIRQ2_CAPS,
     rawStatus,
     pending,
     active,
@@ -80,14 +80,14 @@ export function buildRegisters(
     affinity.push(line.affinity);
   }
   const msiData: number[] = [];
-  for (let index = 0; index < ZIRQ1_LINE_COUNT; index += 1) {
+  for (let index = 0; index < ZIRQ2_LINE_COUNT; index += 1) {
     msiData.push(0);
   }
   return Object.freeze({
-    magic: ZIRQ1_MAGIC_U32,
-    abi: ZIRQ1_ABI,
-    lineCount: ZIRQ1_LINE_COUNT,
-    caps: ZIRQ1_CAPS,
+    magic: ZIRQ2_MAGIC_U32,
+    abi: ZIRQ2_ABI,
+    lineCount: ZIRQ2_LINE_COUNT,
+    caps: ZIRQ2_CAPS,
     rawStatus: state.rawStatus,
     pending: state.pending,
     active: state.active,

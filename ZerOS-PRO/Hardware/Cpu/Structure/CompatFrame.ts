@@ -6,7 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 用户八位组地址换成尾区里的线性位地址，以及 19 个字的陷入帧。
- * 不取指，也不改别的核心。全机只有一份兼容任务的规则在 CPU 运行时。
+ * 不取指，也不改别的核心。多个兼容任务共享尾区的规则在 CPU 运行时。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -31,7 +31,7 @@ export namespace ZerOS {
       const CompatUserFloor = ConfigRoot.Hardware.Cpu.Config.CompatUserFloor;
       type NativeState = StateRoot.Hardware.Cpu.NativeState;
 
-      /** 尾区起点的线性位地址。映射区到这里为止，不包含这 16 MiB。 */
+      /** 尾区起点的线性位地址。映射区到这里为止，不包含配置的兼容尾区。 */
       export const CompatTailOrigin = BigInt(MapEndBits);
       const spaceBytes = BigInt(CompatSpaceBytes);
       const userFloor = BigInt(CompatUserFloor);

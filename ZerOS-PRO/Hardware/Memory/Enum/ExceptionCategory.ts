@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 单独承载 ZMP1 §4.11.2 ExceptionCategory 取值与规范档名常量。
+ * 单独承载 ZMP2 §4.11.2 ExceptionCategory 取值与规范档名常量。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -18,12 +18,12 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * 异常类别五档（ZMP1 §4.11.2）：仅 0x00–0x04。
+       * 异常类别五档（ZMP2 §4.11.2）：仅 0x00–0x04。
        */
       export type ExceptionCategory = 0x00 | 0x01 | 0x02 | 0x03 | 0x04;
 
       /**
-       * ExceptionCategory 规范档名常量（与 ZMP1 §4.11.2 一致）。
+       * ExceptionCategory 规范档名常量（与 ZMP2 §4.11.2 一致）。
        */
       export const ExceptionCategoryCode = {
         /** 0x00：可忽略 */

@@ -1,34 +1,113 @@
-/* POSIX mkdir 的选定子集。形式是
-   mkdir [-h|--help] [-p|--parents] [-m|--mode mode] [-v|--verbose] [--] dir...
-   一项一个参数。不把短旗标粘成 -pm，不认 --mode=755。值是下一项。下标 0 是程序名。
-   -h 和 --help 把用法写到标准输出，然后退出 0。
-   单独一项 -- 之后都是操作数。选项必须写在操作数前面。
-   不认识的旗标是 mkdir: invalid option，退出 1。
-   -p 把缺的目录从左到右逐层建出来。最后一层已经是目录则成功。
-   没有 -p 时，目标已存在或父目录不在都失败。
-   -m 只接受 1 到 4 位八进制，可以有前导 0，只留下低 9 位。
-   只套到这次新建的最后一层。已经存在的目录不改。
-   模式在服务 10 建目录时一起落下：调用方在 +384 写标签、+448 写权限。
-   没有标签时内核用 0755 去掉 umask。这一版不再另调 chmod。
-   -v 每新建一层，向标准输出写 mkdir: created directory '路径'。
-   没有操作数时写 mkdir: missing operand，退出 1。
-   别的失败写 mkdir: 路径: 原因 到标准错误，然后继续后面的操作数。
-   有失败则最终退出 1，全部成功退出 0。
-   库做不到、这里不假装的：
-   符号模式（u+rwx 这一类）。obr.fs 和 obr.text 都没有符号模式解析。
-   写 mkdir: invalid mode，退出 1。
-   当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。 */
+/* mkdir：创建目录，对齐 GNU coreutils 的参数与输出。
+   形式：mkdir [OPTION]... DIRECTORY...
+   选项：-m/--mode=MODE（八进制或符号模式）、-p/--parents、-v/--verbose、--help、--version。
+   -Z 和 --context[=CTX] 按 GNU 选项接受，但客机没有 SELinux/SMACK，不做上下文设置。
+   短选项可组合（-pv、-pm755），-m 可粘值或取下一项；长选项可 --mode=755 或 --mode 755，
+   可出现在操作数前后（GNU getopt 置换）；-- 结束选项。
+   成功输出到标准输出：mkdir: created directory '路径'（每新建一层一条）。
+   错误写标准错误：mkdir: cannot create directory '路径': 原因；继续后面的操作数，最终退出 1。
+   缺操作数、未知/缺值选项按 GNU 文案并附 Try 'mkdir --help' for more information.。
+   -p 按路径前缀逐层创建，父层已存在是目录则跳过；非目录组件按 GNU 用该前缀报错。
+   -m 只套到本次新建的最后一层；内核服务 10 只保留低 9 位权限（特殊位 4755 在本客机被截掉）。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.oct;
 import obr.sys.print;
+import obr.text.text;
 
-/* 服务 10 的可选模式口。内核 nasfd.obr 里有同一份数。 */
 const long MkdirModeTagSlot = 384L;
 const long MkdirModeValueSlot = 448L;
 const long MkdirModeTag = 0x5A45524F534D4B44L;
+
+deRfun writeErr(long home, string text): void {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
+  }
+}
+
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
+}
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun optionError(long home, string text): int {
+  writeErr(home, "mkdir: " + text + "\nTry 'mkdir --help' for more information.\n");
+  return stop(home, 1L);
+}
+
+deRfun helpText(): string {
+  return "Usage: mkdir [OPTION]... DIRECTORY...\nCreate the DIRECTORY(ies), if they do not already exist.\n\nMandatory arguments to long options are mandatory for short options too.\n  -m, --mode=MODE   set file mode (as in chmod), not a=rwx - umask\n  -p, --parents     no error if existing, make parent directories as needed\n  -v, --verbose     print a message for each created directory\n  -Z                   set SELinux security context of each created directory\n                         to the default type\n      --context[=CTX]  like -Z, or if CTX is specified then set the SELinux\n                         or SMACK security context to CTX\n      --help     display this help and exit\n      --version  output version information and exit\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/mkdir>\nor available locally via: info '(coreutils) mkdir invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "mkdir (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie.\n";
+}
+
+deRfun reason(long status): string {
+  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
+  if (status == 2L || status == -2L) { return "No such file or directory"; }
+  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
+  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
+  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
+  if (status == 11L || status == -17L) { return "File exists"; }
+  if (status == 12L || status == -39L) { return "Directory not empty"; }
+  if (status == 13L || status == -22L) { return "Invalid argument"; }
+  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
+  if (status == 14L || status == -14L) { return "Bad address"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -38L) { return "Function not implemented"; }
+  if (status == -9L) { return "Bad file descriptor"; }
+  return "Unknown error";
+}
+
+deRfun complain(long home, string path, long status): void {
+  writeErr(home, "mkdir: cannot create directory '" + path + "': " + reason(status) + "\n");
+}
+
+deRfun created(long home, string path): long {
+  if (sayText(home, "mkdir: created directory '" + path + "'\n") != 0L) {
+    writeErr(home, "mkdir: write error\n");
+    return 1L;
+  }
+  return 0L;
+}
 
 deRfun mkdirTag(long home, long hasMode, long mode): void {
   obr::oct::le64(home + MkdirModeTagSlot, 0L);
@@ -38,133 +117,27 @@ deRfun mkdirTag(long home, long hasMode, long mode): void {
   }
 }
 
-deRfun mkdirErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  while (index < count) {
-    long chunk = count - index;
-    if (chunk > 4096L) {
-      chunk = 4096L;
-    }
-    long cursor = 0L;
-    while (cursor < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + cursor * 8L, 0L, text[index + cursor]);
-      cursor = cursor + 1L;
-    }
-    if (obr::proc::write(home, 2L, 0L, chunk) != 0L) {
-      return;
-    }
-    index = index + chunk;
-  }
-}
-
-deRfun mkdirOut(long home, string text): void {
-  obr::print::text(home, text);
-}
-
-deRfun mkdirStop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
-}
-
-deRfun mkdirHelp(long home): int {
-  mkdirOut(home, "usage: mkdir [-h|--help] [-p|--parents] [-m|--mode mode] [-v|--verbose] [--] dir...\n");
-  return mkdirStop(home, 0L);
-}
-
-deRfun mkdirOctal(string text, long* mode): long {
-  int count = length(text);
-  if (count < 1 || count > 4) {
-    return 0L;
-  }
-  long value = 0L;
-  int index = 0;
-  while (index < count) {
-    char digit = text[index];
-    int code = (int)digit;
-    if (code < 48 || code > 55) {
-      return 0L;
-    }
-    value = value * 8L + (long)code - 48L;
-    index = index + 1;
-  }
-  *mode = value % 512L;
-  return 1L;
-}
-
-deRfun mkdirWhy(long home, long status): void {
-  if (status == -1L || status == 1L || status == -13L) {
-    mkdirErr(home, "Permission denied");
-    return;
-  }
-  if (status == 2L || status == -2L) {
-    mkdirErr(home, "No such file or directory");
-    return;
-  }
-  if (status == 3L || status == -3L) {
-    mkdirErr(home, "Not a directory");
-    return;
-  }
-  if (status == 6L || status == 7L || status == -36L) {
-    mkdirErr(home, "File name too long");
-    return;
-  }
-  if (status == 8L || status == 5L || status == -5L) {
-    mkdirErr(home, "Input/output error");
-    return;
-  }
-  if (status == 11L || status == -17L) {
-    mkdirErr(home, "File exists");
-    return;
-  }
-  if (status == 12L || status == -39L) {
-    mkdirErr(home, "Directory not empty");
-    return;
-  }
-  if (status == 13L || status == -22L) {
-    mkdirErr(home, "Invalid argument");
-    return;
-  }
-  if (status == -28L) {
-    mkdirErr(home, "No space left on device");
-    return;
-  }
-  if (status == -38L) {
-    mkdirErr(home, "Function not implemented");
-    return;
-  }
-  mkdirErr(home, "Unknown error");
-}
-
-deRfun mkdirPlantSpan(long home, string path, int count): long {
-  long addr = obr::proc::path(home);
-  if (count < 0 || count > 8192) {
+/* 把路径按 UTF-8 写进请求路径区（计数字符串）。超过 8192 八位组返回 6。 */
+deRfun plantPath(long home, string path): long {
+  long span = obr::text::span(path);
+  if (span < 0L || span > 8192L) {
     return 6L;
   }
-  obr::oct::le64(addr, (long)count);
-  int index = 0;
-  while (index < count) {
-    obr::oct::put(addr + 64L + (long)index * 8L, 0L, path[index]);
-    index = index + 1;
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 6L;
   }
   return 0L;
 }
 
-deRfun mkdirPlant(long home, string path): long {
-  return mkdirPlantSpan(home, path, length(path));
-}
-
-deRfun mkdirDirectory(long kind): long {
+deRfun isDir(long kind): long {
   if (kind == 2L || kind == 4L || kind == 6L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun mkdirLook(long home, string path, long* kind): long {
-  long planted = mkdirPlant(home, path);
+deRfun look(long home, string path, long* kind): long {
+  long planted = plantPath(home, path);
   if (planted != 0L) {
     return planted;
   }
@@ -175,8 +148,8 @@ deRfun mkdirLook(long home, string path, long* kind): long {
   return status;
 }
 
-deRfun mkdirMake(long home, string path, long hasMode, long mode): long {
-  long planted = mkdirPlant(home, path);
+deRfun makeDir(long home, string path, long hasMode, long mode): long {
+  long planted = plantPath(home, path);
   if (planted != 0L) {
     return planted;
   }
@@ -186,142 +159,170 @@ deRfun mkdirMake(long home, string path, long hasMode, long mode): long {
   return status;
 }
 
-deRfun mkdirComplain(long home, string path, long status): void {
-  mkdirErr(home, "mkdir: ");
-  mkdirErr(home, path);
-  mkdirErr(home, ": ");
-  mkdirWhy(home, status);
-  mkdirErr(home, "\n");
-}
-
-/* 0 成功。非 0 是要报告的状态。没有 -p 时目标已经存在也算 File exists。 */
-deRfun mkdirEnsure(long home, string path, long last, long hasMode, long mode, long verbose): long {
-  long kind = 0L;
-  long status = mkdirLook(home, path, &kind);
-  if (status == 0L) {
-    /* 这个函数只服务没有 -p 的写法；目标已经是目录也算 File exists。 */
-    if (mkdirDirectory(kind) == 1L) {
-      return 11L;
-    }
-    if (last == 1L) {
-      return 11L;
-    }
-    return 3L;
-  }
-  if (status != 2L) {
-    return status;
-  }
-  status = mkdirMake(home, path, hasMode, mode);
-  if (status != 0L) {
-    long again = 0L;
-    long looked = mkdirLook(home, path, &again);
-    if (looked == 0L && mkdirDirectory(again) == 1L) {
-      return 0L;
-    }
-    return status;
-  }
-  if (verbose == 1L) {
-    mkdirOut(home, "mkdir: created directory '");
-    mkdirOut(home, path);
-    mkdirOut(home, "'\n");
-  }
-  return 0L;
-}
-
-deRfun mkdirEnsureAt(long home, string path, int count, long last, long hasMode, long mode, long verbose): long {
-  long kind = 0L;
-  long planted = mkdirPlantSpan(home, path, count);
-  if (planted != 0L) {
-    return planted;
-  }
-  long status = obr::proc::stat(home);
-  if (status == 0L) {
-    kind = obr::proc::slot(home, 128L);
-    if (mkdirDirectory(kind) == 0L) {
-      if (last == 1L) {
-        return 11L;
-      }
-      return 3L;
-    }
+/* 八进制模式：1 到 4 位有效数字（可带前导 0），只留低 9 位给客机。 */
+deRfun parseOctal(string text, long* mode): long {
+  int count = length(text);
+  if (count < 1) {
     return 0L;
   }
-  if (status != 2L) {
-    return status;
-  }
-  planted = mkdirPlantSpan(home, path, count);
-  if (planted != 0L) {
-    return planted;
-  }
-  long wantMode = 0L;
-  if (last == 1L && hasMode == 1L) {
-    wantMode = 1L;
-  }
-  mkdirTag(home, wantMode, mode);
-  status = obr::proc::mkdir(home);
-  mkdirTag(home, 0L, 0L);
-  if (status != 0L) {
-    planted = mkdirPlantSpan(home, path, count);
-    if (planted == 0L && obr::proc::stat(home) == 0L && mkdirDirectory(obr::proc::slot(home, 128L)) == 1L) {
-      return 0L;
-    }
-    return status;
-  }
-  if (verbose == 1L) {
-    mkdirOut(home, "mkdir: created directory '");
-    int shown = 0;
-    while (shown < count) {
-      obr::print::byte(home, path[shown]);
-      shown = shown + 1;
-    }
-    mkdirOut(home, "'\n");
-  }
-  return 0L;
-}
-
-deRfun mkdirOne(long home, string path, long parents, long hasMode, long mode, long verbose): long {
-  if (length(path) < 1) {
-    mkdirComplain(home, path, 2L);
-    return 1L;
-  }
-  if (parents == 0L) {
-    long status = mkdirEnsure(home, path, 1L, hasMode, mode, verbose);
-    if (status != 0L) {
-      mkdirComplain(home, path, status);
-      return 1L;
-    }
-    return 0L;
-  }
-  int count = length(path);
+  long value = 0L;
   int index = 0;
-  int saw = 0;
+  int digits = 0;
   while (index < count) {
-    while (index < count && path[index] == '/') {
-      index = index + 1;
+    char ch = text[index];
+    long code = (long)ch;
+    if (code < 48L || code > 55L) {
+      return 0L;
     }
-    if (index >= count) {
-      break;
+    if (digits > 0 || code != 48L) {
+      digits = digits + 1;
     }
-    while (index < count && path[index] != '/') {
-      index = index + 1;
+    if (digits > 4) {
+      return 0L;
     }
-    saw = 1;
-    int look = index;
-    while (look < count && path[look] == '/') {
-      look = look + 1;
+    value = value * 8L + (code - 48L);
+    if (value > 4095L) {
+      return 0L;
     }
-    long last = 0L;
-    if (look >= count) {
-      last = 1L;
-    }
-    long status = mkdirEnsureAt(home, path, index, last, hasMode, mode, verbose);
-    if (status != 0L) {
-      mkdirComplain(home, path, status);
-      return 1L;
-    }
+    index = index + 1;
   }
-  if (saw == 0) {
+  *mode = value % 512L;
+  return 1L;
+}
+
+deRfun classMask(char who): long {
+  if (who == 'u') { return 448L; }
+  if (who == 'g') { return 56L; }
+  if (who == 'o') { return 7L; }
+  return 511L;
+}
+
+deRfun shiftMask(long mask, char who): long {
+  if (who == 'u') { return mask * 64L; }
+  if (who == 'g') { return mask * 8L; }
+  if (who == 'o') { return mask; }
+  return mask;
+}
+
+/* 取某个用户类当前的 rwx 三位，用于 u/g/o 复制。 */
+deRfun classBits(long mode, char who): long {
+  long v = mode & 511L;
+  if (who == 'u') { return (v / 64L) % 8L; }
+  if (who == 'g') { return (v / 8L) % 8L; }
+  if (who == 'o') { return v % 8L; }
+  return 0L;
+}
+
+deRfun applyPerm(long mode, long whoMask, char op, long permBits): long {
+  long masked = permBits & whoMask;
+  if (op == '+') {
+    return (mode | masked) & 511L;
+  }
+  if (op == '-') {
+    return (mode & (511L ^ masked)) & 511L;
+  }
+  return ((mode & (511L ^ whoMask)) | masked) & 511L;
+}
+
+/* 符号模式：u/g/o/a + + - = + rwxXst 及 u/g/o 复制，逗号分隔，从 0777 开始应用。 */
+deRfun parseSymbolic(string text, long* mode): long {
+  int count = length(text);
+  if (count < 1) {
     return 0L;
   }
+  long value = 511L;
+  int at = 0;
+  while (at < count) {
+    long whoMask = 0L;
+    long sawWho = 0L;
+    while (at < count) {
+      char ch = text[at];
+      if (ch == 'u' || ch == 'g' || ch == 'o' || ch == 'a') {
+        whoMask = whoMask | classMask(ch);
+        sawWho = 1L;
+        at = at + 1;
+      } else {
+        break;
+      }
+    }
+    if (at >= count) {
+      return 0L;
+    }
+    char op = text[at];
+    if (op != '+' && op != '-' && op != '=') {
+      return 0L;
+    }
+    at = at + 1;
+    if (sawWho == 0L) {
+      whoMask = 511L;
+    }
+    long perms = 0L;
+    while (at < count && text[at] != ',') {
+      char ch = text[at];
+      if (ch == 'r') {
+        perms = perms | 292L;
+      } else if (ch == 'w') {
+        perms = perms | 146L;
+      } else if (ch == 'x' || ch == 'X') {
+        perms = perms | 73L;
+      } else if (ch == 's' || ch == 't') {
+        // 特殊位在本客机内核只留低 9 位，语法接受但不落盘。
+      } else if (ch == 'u' || ch == 'g' || ch == 'o') {
+        long bits = classBits(value, ch);
+        perms = perms | (bits * 64L) | (bits * 8L) | bits;
+      } else {
+        return 0L;
+      }
+      at = at + 1;
+    }
+    value = applyPerm(value, whoMask, op, perms);
+    if (at < count) {
+      if (text[at] != ',') {
+        return 0L;
+      }
+      at = at + 1;
+      if (at >= count) {
+        return 0L;
+      }
+    }
+  }
+  *mode = value & 511L;
+  return 1L;
+}
+
+deRfun parseMode(string raw, long* mode): long {
+  int count = length(raw);
+  if (count < 1) {
+    return 0L;
+  }
+  long code = (long)raw[0];
+  if (code >= 48L && code <= 55L) {
+    return parseOctal(raw, mode);
+  }
+  return parseSymbolic(raw, mode);
+}
+
+/* 长选项：1=mode 2=parents 3=verbose 4=help 5=version 6=context(Z) 0 unknown -1 ambiguous */
+deRfun longMatch(string name): long {
+  if (name == "mode") { return 1L; }
+  if (name == "parents") { return 2L; }
+  if (name == "verbose") { return 3L; }
+  if (name == "help") { return 4L; }
+  if (name == "version") { return 5L; }
+  if (name == "context") { return 6L; }
+  int nlen = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (nlen > 0) {
+    if (nlen < 5 && "mode".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 8 && "parents".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+    if (nlen < 8 && "context".sub(0, nlen) == name) { hits = hits + 1L; code = 6L; }
+  }
+  if (hits == 1L) { return code; }
+  if (hits > 1L) { return -1L; }
   return 0L;
 }
 
@@ -334,54 +335,200 @@ deRfun main(array[string] args): int {
   long verbose = 0L;
   long hasMode = 0L;
   long mode = 0L;
-  while (index < count && ended == 0L) {
-    string word = args[(int)index];
-    if (word == "--") {
-      index = index + 1L;
+  list[string] ops = new list[string]();
+  while (index < count) {
+    string item = args[(int)index];
+    if (ended == 0L && item == "--") {
       ended = 1L;
-    } else if (length(word) < 2 || word[0] != '-') {
-      ended = 1L;
-    } else if (word == "-h" || word == "--help") {
-      return mkdirHelp(home);
-    } else if (word == "-p" || word == "--parents") {
-      parents = 1L;
       index = index + 1L;
-    } else if (word == "-v" || word == "--verbose") {
-      verbose = 1L;
-      index = index + 1L;
-    } else if (word == "-m" || word == "--mode") {
-      index = index + 1L;
-      if (index >= count) {
-        mkdirErr(home, "mkdir: invalid mode\n");
-        return mkdirStop(home, 1L);
+    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) { eq = pos; }
+        pos = pos + 1;
       }
-      string raw = args[(int)index];
-      if (mkdirOctal(raw, &mode) == 0L) {
-        mkdirErr(home, "mkdir: invalid mode\n");
-        return mkdirStop(home, 1L);
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      long hasAttached = 0L;
+      string attached = "";
+      if (eq >= 0) {
+        attached = item.sub(eq + 1, length(item) - (eq + 1));
+        hasAttached = 1L;
       }
-      hasMode = 1L;
+      long which = longMatch(name);
+      if (which == 4L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--help' doesn't allow an argument"); }
+        sayText(home, helpText());
+        return stop(home, 0L);
+      }
+      if (which == 5L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--version' doesn't allow an argument"); }
+        sayText(home, versionText());
+        return stop(home, 0L);
+      }
+      if (which == 2L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--parents' doesn't allow an argument"); }
+        parents = 1L;
+      } else if (which == 3L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--verbose' doesn't allow an argument"); }
+        verbose = 1L;
+      } else if (which == 6L) {
+        // -Z/--context 在客机没有 SELinux 上下文，接受但不改变目录上下文。
+      } else if (which == 1L) {
+        string raw = "";
+        if (hasAttached == 1L) {
+          raw = attached;
+        } else {
+          index = index + 1L;
+          if (index >= count) {
+            return optionError(home, "option '--mode' requires an argument");
+          }
+          raw = args[(int)index];
+        }
+        if (parseMode(raw, &mode) == 0L) {
+          writeErr(home, "mkdir: invalid mode '" + raw + "'\n");
+          return stop(home, 1L);
+        }
+        hasMode = 1L;
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else {
+        return optionError(home, "unrecognized option '--" + name + "'");
+      }
+      index = index + 1L;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      int pos = 1;
+      long stopCluster = 0L;
+      while (pos < length(item) && stopCluster == 0L) {
+        char ch = item[pos];
+        if (ch == 'p') {
+          parents = 1L;
+          pos = pos + 1;
+        } else if (ch == 'v') {
+          verbose = 1L;
+          pos = pos + 1;
+        } else if (ch == 'Z') {
+          pos = pos + 1;
+        } else if (ch == 'm') {
+          string raw = "";
+          if (pos + 1 < length(item)) {
+            raw = item.sub(pos + 1, length(item) - (pos + 1));
+          } else {
+            index = index + 1L;
+            if (index >= count) {
+              return optionError(home, "option requires an argument -- 'm'");
+            }
+            raw = args[(int)index];
+          }
+          if (parseMode(raw, &mode) == 0L) {
+            writeErr(home, "mkdir: invalid mode '" + raw + "'\n");
+            return stop(home, 1L);
+          }
+          hasMode = 1L;
+          stopCluster = 1L;
+        } else {
+          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        }
+      }
       index = index + 1L;
     } else {
-      mkdirErr(home, "mkdir: invalid option\n");
-      return mkdirStop(home, 1L);
+      ops.push(item);
+      index = index + 1L;
     }
   }
-  if (index >= count) {
-    mkdirErr(home, "mkdir: missing operand\n");
-    return mkdirStop(home, 1L);
+  int total = length(ops);
+  if (total < 1) {
+    writeErr(home, "mkdir: missing operand\nTry 'mkdir --help' for more information.\n");
+    return stop(home, 1L);
   }
   long failed = 0L;
-  while (index < count) {
-    string path = args[(int)index];
-    if (mkdirOne(home, path, parents, hasMode, mode, verbose) != 0L) {
+  int cursor = 0;
+  while (cursor < total) {
+    string path = ops[cursor];
+    int plen = length(path);
+    if (plen < 1) {
+      complain(home, path, 2L);
       failed = 1L;
+    } else if (parents == 0L) {
+      long status = makeDir(home, path, hasMode, mode);
+      if (status != 0L) {
+        complain(home, path, status);
+        failed = 1L;
+      } else if (verbose == 1L) {
+        if (created(home, path) != 0L) { return stop(home, 1L); }
+      }
+    } else {
+      int pos = 0;
+      long saw = 0L;
+      while (pos < plen) {
+        while (pos < plen && path[pos] == '/') {
+          pos = pos + 1;
+        }
+        if (pos >= plen) {
+          break;
+        }
+        while (pos < plen && path[pos] != '/') {
+          pos = pos + 1;
+        }
+        saw = 1L;
+        int lookAt = pos;
+        while (lookAt < plen && path[lookAt] == '/') {
+          lookAt = lookAt + 1;
+        }
+        long last = 0L;
+        if (lookAt >= plen) {
+          last = 1L;
+        }
+        string prefix = path.sub(0, pos);
+        long kind = 0L;
+        long state = look(home, prefix, &kind);
+        if (state == 0L) {
+          if (isDir(kind) == 1L) {
+            continue;
+          }
+          if (last == 1L) {
+            complain(home, prefix, 11L);
+          } else {
+            complain(home, prefix, 3L);
+          }
+          failed = 1L;
+          pos = plen;
+          break;
+        }
+        if (state != 2L && state != -2L) {
+          complain(home, prefix, state);
+          failed = 1L;
+          pos = plen;
+          break;
+        }
+        long wantMode = 0L;
+        if (last == 1L && hasMode == 1L) {
+          wantMode = 1L;
+        }
+        long made = makeDir(home, prefix, wantMode, mode);
+        if (made != 0L) {
+          long again = 0L;
+          long check = look(home, prefix, &again);
+          if (check == 0L && isDir(again) == 1L) {
+            continue;
+          }
+          complain(home, prefix, made);
+          failed = 1L;
+          pos = plen;
+          break;
+        }
+        if (verbose == 1L) {
+          if (created(home, prefix) != 0L) { return stop(home, 1L); }
+        }
+      }
+      if (saw == 0L) {
+        // 全是斜杠：根目录已经存在，-p 下视为成功。
+      }
     }
-    index = index + 1L;
+    cursor = cursor + 1;
   }
-  long code = 0L;
-  if (failed == 1L) {
-    code = 1L;
+  if (failed != 0L) {
+    return stop(home, 1L);
   }
-  return mkdirStop(home, code);
+  return stop(home, 0L);
 }

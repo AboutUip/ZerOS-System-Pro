@@ -1,4 +1,4 @@
-/* ZNC1 参考网卡。
+/* ZNC2 参考网卡。
    一条 WebSocket 连接，串行 request/reply。
    回环、UDP 和虚拟交换机只搬原始以太网帧。
    radio 在链路打开前只认本地扫描/连接帧，链路打开后只搬原始以太网帧。
@@ -22,14 +22,45 @@ mod sha1;
 mod switch;
 mod wire;
 mod ws;
+mod znc2;
+#[allow(dead_code)]
+mod protocol_constants_generated;
 
 use std::env;
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 
-use switch::{parse_startup_segment, VirtualSwitch};
+use switch::{parse_startup_segment, LinkShape, VirtualSwitch};
 use wire::Wire;
+
+#[cfg(windows)]
+fn tune_socket_buffers(stream: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn setsockopt(
+            socket: usize,
+            level: i32,
+            optname: i32,
+            optval: *const u8,
+            optlen: i32,
+        ) -> i32;
+    }
+    const SOL_SOCKET: i32 = 0xffff;
+    const SO_RCVBUF: i32 = 0x1002;
+    const SO_SNDBUF: i32 = 0x1001;
+    let socket = stream.as_raw_socket() as usize;
+    let size: i32 = 4 * 1024 * 1024;
+    let value = &size as *const i32 as *const u8;
+    unsafe {
+        let _ = setsockopt(socket, SOL_SOCKET, SO_RCVBUF, value, 4);
+        let _ = setsockopt(socket, SOL_SOCKET, SO_SNDBUF, value, 4);
+    }
+}
+
+#[cfg(not(windows))]
+fn tune_socket_buffers(_stream: &TcpStream) {}
 
 const DEFAULT_ADDR: &str = "127.0.0.1:8766";
 const PATH: &str = "/nic";
@@ -52,40 +83,98 @@ const STATUS_BAD_ARG: u8 = 7;
 /* 线种类：0 loopback、1 UDP、2 独立虚拟交换机。 */
 const WIRE_VIRTUAL: u8 = 2;
 
+const HELP_LINE: &str = "zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|virtual:SEGMENT|loopback|udp:HOST:PORT|radio] [--delay-ms N] [--rate-mbit N] [--loss-percent N]";
+
+#[derive(Clone, Debug)]
 struct Options {
     addr: String,
     wire: String,
+    delay_ms: Option<f64>,
+    rate_mbit: Option<f64>,
+    loss_percent: Option<f64>,
 }
 
-fn parse_args() -> Options {
+impl Options {
+    fn shape(&self) -> Result<Option<LinkShape>, String> {
+        if self.delay_ms.is_none() && self.rate_mbit.is_none() && self.loss_percent.is_none() {
+            return Ok(None);
+        }
+        let delay_ms = self.delay_ms.unwrap_or(0.0);
+        if !delay_ms.is_finite() || delay_ms < 0.0 {
+            return Err("--delay-ms must be finite and >= 0".to_string());
+        }
+        if let Some(rate) = self.rate_mbit {
+            if !rate.is_finite() || rate <= 0.0 {
+                return Err("--rate-mbit must be finite and > 0".to_string());
+            }
+        }
+        let loss_percent = self.loss_percent.unwrap_or(0.0);
+        if !loss_percent.is_finite() || !(0.0..=100.0).contains(&loss_percent) {
+            return Err("--loss-percent must be finite and in 0..=100".to_string());
+        }
+        let loss_ppm = (loss_percent * 10_000.0).round().clamp(0.0, 1_000_000.0) as u32;
+        Ok(Some(LinkShape {
+            one_way: std::time::Duration::from_secs_f64(delay_ms / 1000.0),
+            rate_mbit: self.rate_mbit,
+            loss_ppm,
+        }))
+    }
+}
+
+fn parse_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    args.next().ok_or_else(|| format!("{flag} requires a value"))
+}
+
+fn parse_number(flag: &str, text: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .map_err(|_| format!("{flag} expects a number, got {text}"))
+}
+
+fn parse_options<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut options = Options {
         addr: DEFAULT_ADDR.to_string(),
         wire: "virtual".to_string(),
+        delay_ms: None,
+        rate_mbit: None,
+        loss_percent: None,
     };
-    let mut args = env::args().skip(1);
+    let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--addr" => {
-                if let Some(value) = args.next() {
-                    options.addr = value;
-                }
+            "--addr" => options.addr = parse_value(&mut args, "--addr")?,
+            "--wire" => options.wire = parse_value(&mut args, "--wire")?,
+            "--delay-ms" => {
+                let value = parse_value(&mut args, "--delay-ms")?;
+                options.delay_ms = Some(parse_number("--delay-ms", &value)?);
             }
-            "--wire" => {
-                if let Some(value) = args.next() {
-                    options.wire = value;
-                }
+            "--rate-mbit" => {
+                let value = parse_value(&mut args, "--rate-mbit")?;
+                options.rate_mbit = Some(parse_number("--rate-mbit", &value)?);
             }
-            "--help" | "-h" => {
-                println!("zeros-nic [--addr 127.0.0.1:8766] [--wire virtual|virtual:SEGMENT|loopback|udp:HOST:PORT|radio]");
-                std::process::exit(0);
+            "--loss-percent" => {
+                let value = parse_value(&mut args, "--loss-percent")?;
+                options.loss_percent = Some(parse_number("--loss-percent", &value)?);
             }
-            _ => {
-                eprintln!("unknown argument: {arg}");
-                std::process::exit(2);
-            }
+            _ => return Err(format!("unknown argument: {arg}")),
         }
     }
-    options
+    options.shape()?;
+    Ok(options)
+}
+
+fn parse_args() -> Options {
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        println!("{HELP_LINE}");
+        std::process::exit(0);
+    }
+    match parse_options(args) {
+        Ok(options) => options,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(2);
+        }
+    }
 }
 
 fn status_reply(status: u8) -> Vec<u8> {
@@ -283,6 +372,52 @@ fn dispatch(
     }
 }
 
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0usize;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' => {
+                if at + 2 >= bytes.len() {
+                    return None;
+                }
+                let high = hex_value(bytes[at + 1])?;
+                let low = hex_value(bytes[at + 2])?;
+                out.push((high << 4) | low);
+                at += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                at += 1;
+            }
+            value => {
+                out.push(value);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn query_wire(query: &str) -> Option<String> {
+    for part in query.split('&') {
+        if let Some(value) = part.strip_prefix("wire=") {
+            return percent_decode(value);
+        }
+    }
+    None
+}
+
 fn handle_client_virtual(
     mut stream: TcpStream,
     switch: Arc<Mutex<VirtualSwitch>>,
@@ -294,16 +429,43 @@ fn handle_client_virtual(
             return Ok(());
         }
     };
-    if request.path != PATH {
+    let (path, query) = match request.path.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (request.path.as_str(), ""),
+    };
+    if path != PATH && path != znc2::PATH_ZNC2 {
         ws::write_http_error(&mut stream, "404 Not Found")?;
         return Ok(());
     }
+    let znc2_path = path == znc2::PATH_ZNC2;
+    let requested_wire = if znc2_path { query_wire(query) } else { None };
     ws::write_handshake(&mut stream, &request.key)?;
     let port = match switch.lock() {
         Ok(mut switch) => switch.register(),
         Err(_) => return Ok(()),
     };
+    if let Some(text) = requested_wire {
+        let configured = match switch.lock() {
+            Ok(mut switch) => switch.configure_port(port, &text).is_ok(),
+            Err(_) => false,
+        };
+        if !configured {
+            if let Ok(mut switch) = switch.lock() {
+                switch.unregister(port);
+            }
+            let _ = ws::write_close(&mut stream);
+            return Ok(());
+        }
+    }
     println!("virtual port {port} open");
+    if znc2_path {
+        let result = znc2::handle_session(&mut stream, &switch, port);
+        if let Ok(mut switch) = switch.lock() {
+            switch.unregister(port);
+        }
+        println!("virtual port {port} close");
+        return result;
+    }
     let mut radio_port = None;
     let result = loop {
         let frame = match ws::read_frame(&mut stream) {
@@ -399,6 +561,17 @@ fn main() {
         }
     };
     let virtual_wire = startup_segment.is_some();
+    let shape = match options.shape() {
+        Ok(shape) => shape,
+        Err(error) => {
+            eprintln!("shape: {error}");
+            std::process::exit(2);
+        }
+    };
+    if shape.is_some() && !virtual_wire {
+        eprintln!("shape: --delay-ms/--rate-mbit/--loss-percent require --wire virtual[:SEGMENT]");
+        std::process::exit(2);
+    }
     if !virtual_wire {
         let mut startup_wire = Wire::loopback();
         if let Err(error) = startup_wire.configure(&options.wire) {
@@ -413,17 +586,35 @@ fn main() {
             std::process::exit(1);
         }
     };
-    println!("ZNC1 NIC ws://{0}{1}", options.addr, PATH);
+    println!("NIC legacy ws://{0}{1}", options.addr, PATH);
+    println!("ZNC2 NIC ws://{0}{1}", options.addr, znc2::PATH_ZNC2);
     println!("wire {0}", options.wire);
-    let switch = Arc::new(Mutex::new(VirtualSwitch::with_segment(
+    if let Some(active) = shape {
+        println!(
+            "shape one_way_ms={:.3} rate_mbit={} loss_percent={:.3}",
+            active.one_way.as_secs_f64() * 1000.0,
+            active
+                .rate_mbit
+                .map(|value| format!("{value:.3}"))
+                .unwrap_or_else(|| "off".to_string()),
+            active.loss_ppm as f64 / 10_000.0
+        );
+    }
+    let mut switch_state = VirtualSwitch::with_segment(
         startup_segment.unwrap_or_else(|| "default".to_string()),
-    )));
+    );
+    if let Some(active) = shape {
+        switch_state.set_link_shape(active);
+    }
+    let switch = Arc::new(Mutex::new(switch_state));
     let gate = Arc::new(Mutex::new(()));
     for incoming in listener.incoming() {
         let stream = match incoming {
             Ok(stream) => stream,
             Err(_) => continue,
         };
+        let _ = stream.set_nodelay(true);
+        tune_socket_buffers(&stream);
         if virtual_wire {
             let switch = Arc::clone(&switch);
             std::thread::spawn(move || {
@@ -671,5 +862,47 @@ mod virtual_config_tests {
         assert!(radio.is_none());
         assert_eq!(super::dispatch(&switch, left, &mut radio, &ethernet), vec![0]);
         assert_eq!(super::dispatch(&switch, right, &mut None, &[2])[0], 0);
+    }
+
+    #[test]
+    fn shaping_cli_options_parse_and_validate() {
+        let options = super::parse_options(
+            [
+                "--addr",
+                "127.0.0.1:18770",
+                "--wire",
+                "virtual:lab",
+                "--delay-ms",
+                "10",
+                "--rate-mbit",
+                "100",
+                "--loss-percent",
+                "0",
+            ]
+            .iter()
+            .map(|value| value.to_string()),
+        )
+        .unwrap();
+        assert_eq!(options.addr, "127.0.0.1:18770");
+        assert_eq!(options.wire, "virtual:lab");
+        let shape = options.shape().unwrap().unwrap();
+        assert_eq!(shape.one_way, std::time::Duration::from_millis(10));
+        assert_eq!(shape.rate_mbit, Some(100.0));
+        assert_eq!(shape.loss_ppm, 0);
+
+        assert!(super::parse_options(Vec::<String>::new()).unwrap().shape().unwrap().is_none());
+        for bad in [
+            vec!["--delay-ms", "-1"],
+            vec!["--delay-ms", "nan"],
+            vec!["--rate-mbit", "0"],
+            vec!["--loss-percent", "101"],
+            vec!["--delay-ms"],
+            vec!["--unknown"],
+        ] {
+            assert!(
+                super::parse_options(bad.iter().map(|value| value.to_string())).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
     }
 }

@@ -271,6 +271,24 @@ export namespace ZerOS {
       export const NativeEscapeSpan = 69;
 
       /**
+       * ZCP3 scanv。五个寄存器：结果、源位地址、八位组个数、12 字状态位地址、needle。
+       * 结果 0 表示成功；-22 INVALID、-75 OVERFLOW，状态不变。客程序可以写。
+       */
+      export const NativeEscapeScanv = 70;
+
+      /**
+       * ZCP3 memory::compare。四个寄存器：结果、左位地址、右位地址、八位组个数。
+       * 按无符号八位组字典序返回 -1 / 0 / 1；非法个数返回 -22，地址未对齐停机。
+       */
+      export const NativeEscapeCompare = 71;
+
+      /**
+       * memory::sum16。四个寄存器：结果、源位地址、八位组个数、无符号 64 位 seed。
+       * 返回折叠后的单补码 16 位校验和累加值（0..65535）。客程序可以写。
+       */
+      export const NativeEscapeSum16 = 0x48;
+
+      /**
        * 数组元素位地址。三个寄存器字节：结果、数组、下标。
        * 结果字节的第 7 位为 0 时，越界把 rax 写成 -1 并停止；为 1 时不停止，把 rdi（ZAP 的 r1）写成 0 或 1。
        * 客核心可以执行。空指针停止且不改寄存器。成功才把元素位地址写入结果。
@@ -357,10 +375,19 @@ export namespace ZerOS {
           || opcode === NativeEscapeSmpCas
           || opcode === NativeEscapeMove
           || opcode === NativeEscapeRepeat
+          || opcode === NativeEscapeCompare
+          || opcode === NativeEscapeSum16
+          || opcode === NativeEscapeWxor
         ) {
           return 4;
         }
-        if (opcode === NativeEscapeCharacter || opcode === NativeEscapeSpan) {
+        if (
+          opcode === NativeEscapeCharacter
+          || opcode === NativeEscapeSpan
+          || opcode === NativeEscapeScanv
+          || opcode === NativeEscapeProd
+          || opcode === NativeEscapeMac
+        ) {
           return 5;
         }
         if (opcode === NativeEscapeAccel || opcode === NativeEscapeCarry || opcode === NativeEscapeOffer

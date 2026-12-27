@@ -30,7 +30,7 @@ deRfun writeErr(long home, string text): void {
       piece = 512;
     }
     string part = text.sub(offset, piece);
-    long count = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
     if (count > 0L) {
       obr::proc::write(home, 2L, 0L, count);
     }
@@ -100,19 +100,23 @@ deRfun validField(long at, long len): long {
 deRfun slurp(long home, long fd, long text, long* total): void {
   long filled = 0L;
   while (filled < 65536L) {
-    if (obr::proc::read(home, fd, filled, 4096L) != 0L) {
+    long ask = 65536L - filled;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, fd, filled, ask) != 0L) {
       break;
     }
     long got = obr::proc::slot(home, 320L);
     if (got <= 0L) {
       break;
     }
-    if (got > 4096L) {
-      got = 4096L;
+    if (got > ask) {
+      got = ask;
     }
     obr::oct::copy(obr::proc::bytes(home), text + filled * 8L, got);
     filled = filled + got;
-    if (got < 4096L) {
+    if (got < ask) {
       break;
     }
   }
@@ -123,8 +127,8 @@ deRfun spill(long home, long fd, long text, long total): long {
   long offset = 0L;
   while (offset < total) {
     long chunk = total - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(text + offset * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, offset, chunk) != 0L) {

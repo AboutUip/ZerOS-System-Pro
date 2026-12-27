@@ -1,0 +1,47 @@
+#VERSION 2
+import board;
+import obr.gpu;
+import obr.draw.ui;
+import obr.draw.font;
+import obr.text.text;
+import obr.sys.os;
+
+deRfun main(): int {
+  long q = query(1L, 8L, 0L);
+  if (q != 7L) return 1;
+  long a = gpu::accel(46L, 1.5D, 2.5D, 3.5D, 4.5D);
+  if (a != 42L) return 2;
+  obr::ui::clear(0x112233L, 0x80L);
+  obr::ui::clip(1L, 2L, 3L, 4L);
+  obr::ui::unclip();
+  obr::ui::present();
+  long f = obr::font::face(11L, 22L, 33L);
+  if (f != 55L) return 3;
+  obr::font::select(1L, 2L, 3L);
+  obr::font::draw(4L, 5L);
+  long ps = port::state(2L);
+  if (ps != 77L) return 4;
+  long pc = port::char(2L, 3L);
+  if (pc != 88L) return 5;
+  long x = xchg(1L, 0L, 99L);
+  if (x != 123L) return 6;
+  long b = bulk(2L, 1000L, 20L);
+  if (b != 21L) return 7;
+  long c = carry(2L, 1L, 2L, 1000L, 20L);
+  if (c != 22L) return 8;
+  long o = offer(2L, 1000L, 20L, 2000L, 30L);
+  if (o != 23L) return 9;
+  obr::os::gate();
+  obr::os::dwell(16L);
+  long w = obr::ui::width();
+  if (w != 640L) return 10;
+  obr::ui::rect(1L, 2L, 3L, 4L, 0x112233L, 255L);
+  array[long] scalars = new array[long](2);
+  scalars[0] = 65L;
+  scalars[1] = 20013L;
+  string text = obr::text::from(scalars, 2L);
+  if (length(text) != 2) return 11;
+  if (text[0] != 'A') return 12;
+  if ((long)text[1] != 20013L) return 13;
+  return 0;
+}

@@ -79,7 +79,7 @@ export namespace ZerOS {
       export const ReferenceGpuProvider: GpuProviderRoot.Hardware.Motherboard.Slot.GpuProvider = {
         ProviderId: "ZerOS-Reference-Gpu",
         ProviderVendor: "ZerOS-Team",
-        ActiveProtocol: "ZGP1",
+        ActiveProtocol: ConfigRoot.Hardware.Gpu.Config.ActiveProtocol,
         get FrameWidth(): number {
           return frameSize().width;
         },

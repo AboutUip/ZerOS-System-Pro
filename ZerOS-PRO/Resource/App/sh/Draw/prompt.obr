@@ -36,8 +36,12 @@ deRfun promptLabel(long paint, long at, long from, long len): long {
 }
 
 deRfun promptHeader(long home, long work, long paint, long at): long {
-  boolean root = obr::proc::ident(home) == 0L && obr::proc::slot(home, 256L) == 0L;
-  memory::store64(root ? 1L : 0L, promptRootAt(work));
+  long known = memory::load64(promptRootAt(work));
+  if (known < 0L || known > 1L) {
+    known = (obr::proc::ident(home) == 0L && obr::proc::slot(home, 256L) == 0L) ? 1L : 0L;
+    memory::store64(known, promptRootAt(work));
+  }
+  boolean root = known == 1L;
   at = promptColor(paint, at, 34L);
   at = promptText(paint, at, "┌──(");
   at = promptColor(paint, at, root ? 31L : 36L);
@@ -50,7 +54,7 @@ deRfun promptHeader(long home, long work, long paint, long at): long {
   at = promptText(paint, at, ")─[");
   at = promptColor(paint, at, 97L);
   long len = memory::load64(cwdLenAt(work));
-  if (len > 0L && len <= 512L) { at = promptLabel(paint, at, cwdAt(work), len); }
+  if (len > 0L && len <= 8192L) { at = promptLabel(paint, at, cwdAt(work), len); }
   else { at = promptText(paint, at, "/"); }
   at = promptColor(paint, at, 34L);
   return promptText(paint, at, "]\n");

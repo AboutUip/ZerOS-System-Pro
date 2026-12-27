@@ -1,4 +1,4 @@
-/* 只读 ZBAR1 DEVICE_REV，把原始 32 位字交出去。
+/* 只读 ZBAR2 DEVICE_REV，把原始 32 位字交出去。
    先问 dmaidIdentify。窗口对不上就返回 Closed，DEVICE_REV 不读，调用方的指针也不写。
    对得上时按字节偏移 12 读一次 32 位。这个偏移不是 ABI 的 4，不是 DEVICE_ID 的 8，也不是 CAP_BITS_LO 的 16。
    读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。

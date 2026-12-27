@@ -1,7 +1,9 @@
 /* 仅负责交还固件画笔。初始化期间固件画四方块，收到停笔确认后监督核才能清屏。
-   探针只记时，不能替代共享标志或显卡的 present。 */
+   探针只记时，不能替代共享标志或显卡的 present。
+   失败路径先停笔再画错误屏：错误屏按已发布面板宽度排 ASCII，字体就绪时再画中文。 */
 import handoff;
 import termtheme;
+import errscreen;
 import obr.sys.atomic;
 import obr.sys.os;
 import obr.draw.ui;
@@ -13,7 +15,8 @@ deRfun handoffBegin(): void {
   memory::fence();
 }
 
-deRfun handoffFinish(long pid): void {
+/* 请固件停笔并等回执。失败屏与诊断屏都先走这一步，再清屏绘制。 */
+deRfun handoffStopPen(): void {
   volatile long* stop = (volatile long*)FirmwareStop;
   volatile long* ack = (volatile long*)FirmwareStopped;
   *stop = 1L;
@@ -21,11 +24,14 @@ deRfun handoffFinish(long pid): void {
   /* 等待只发生在转交画笔时。让固件完成在途帧；空屏障会反复刷写共享页。 */
   while (*ack == 0L) { obr::os::dwell(1L); }
   memory::store64(38L, FirmwareStage);
+}
+
+deRfun handoffFinish(long pid): void {
+  handoffStopPen();
   if (pid <= 0L) {
-    obr::ui::clear(0L, 255L);
-    obr::ui::text(8L, 8L, 16L, "Boot failed: check /temp/boot.log", 16777215L, 255L);
-  } else {
-    termSurface(0L);
+    errorScreenShow(1L, pid);
+    return;
   }
+  termSurface(0L);
   obr::ui::present();
 }

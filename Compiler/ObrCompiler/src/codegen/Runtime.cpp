@@ -25,7 +25,7 @@ void Generator::bump() {
     emit("place r5, 0");
     emit("eq r1, r4, r5");
     emit("jz r1, " + ready);
-    emit("place r4, " + std::to_string(kHeap));
+    emitAddressValue(4, kHeap);
     emit(ready + ":");
     copy(0, 4);
     emit("add r4, r4, r2");
@@ -38,7 +38,7 @@ void Generator::emitString(const std::string& text) {
     emit("place r5, 0");
     emit("eq r0, r4, r5");
     emit("jz r0, " + ready);
-    emit("place r4, " + std::to_string(kHeap));
+    emitAddressValue(4, kHeap);
     emit(ready + ":");
     copy(0, 4);
     std::vector<std::uint32_t> scalars;
@@ -100,7 +100,7 @@ void Generator::layoutConstStrings() {
 void Generator::emitConstValue(int address, TypeKind type, const Expr& value) {
     if (value.kind == Expr::Kind::LitStringStatic) {
       if (value.integer < 0 || value.integer >= static_cast<long long>(stringAddresses_.size())) fail("字符串常量编号越界");
-      emit("place r0, " + std::to_string(stringAddresses_[static_cast<std::size_t>(value.integer)]));
+      emitAddressValue(0, stringAddresses_[static_cast<std::size_t>(value.integer)]);
     } else if (value.kind == Expr::Kind::LitFloat) {
       emit("place r0, " + floatBits(value.number));
     } else if (value.kind == Expr::Kind::LitInt || value.kind == Expr::Kind::LitBool || value.kind == Expr::Kind::LitChar) {
@@ -109,14 +109,14 @@ void Generator::emitConstValue(int address, TypeKind type, const Expr& value) {
       emit("place r0, 0");
     } else if (value.kind == Expr::Kind::ClassConst) {
       if (value.integer < 0 || value.integer >= static_cast<long long>(classAddresses_.size())) fail("类常量编号越界");
-      emit("place r0, " + std::to_string(classAddresses_[static_cast<std::size_t>(value.integer)]));
+      emitAddressValue(0, classAddresses_[static_cast<std::size_t>(value.integer)]);
     } else if (value.kind == Expr::Kind::StructConst) {
       if (value.integer < 0 || value.integer >= static_cast<long long>(structAddresses_.size())) fail("结构体常量编号越界");
-      emit("place r0, " + std::to_string(structAddresses_[static_cast<std::size_t>(value.integer)]));
+      emitAddressValue(0, structAddresses_[static_cast<std::size_t>(value.integer)]);
     } else {
       fail("常量字段值不是常量");
     }
-    emit("place r5, " + std::to_string(address));
+    emitAddressValue(5, address);
     emitStore(type);
   }
 
@@ -128,11 +128,11 @@ void Generator::emitConstStringInit() {
       if (!utf8Scalars(text, scalars)) fail("字符串常量里有不合法的 UTF-8");
       const int address = stringAddresses_[index];
       emit("place r1, " + std::to_string(scalars.size()));
-      emit("place r5, " + std::to_string(address));
+      emitAddressValue(5, address);
       emit("sti.64 r1, r5");
       for (std::size_t item = 0; item < scalars.size(); item += 1) {
         emit("place r1, " + std::to_string(scalars[item]));
-        emit("place r5, " + std::to_string(address + 64 + static_cast<int>(item) * 32));
+        emitAddressValue(5, address + 64 + static_cast<int>(item) * 32);
         emit("sti.32 r1, r5");
       }
     }
@@ -158,14 +158,14 @@ void Generator::emitConstStringInit() {
       if (item.values.size() != decl->fields.size()) fail("类常量字段数不对 " + item.typeName);
       if (decl->headerWords > 0) {
         emit("place r0, " + std::to_string(decl->id));
-        emit("place r5, " + std::to_string(classAddresses_[index]));
+        emitAddressValue(5, classAddresses_[index]);
         emit("sti.64 r0, r5");
       }
       for (std::size_t field = 0; field < decl->fields.size(); field += 1) {
         emitConstValue(classAddresses_[index] + decl->fields[field].offset, decl->fields[field].type, item.values[field]);
       }
     }
-    emit("place r1, " + std::to_string(stringHeapEnd_));
+    emitAddressValue(1, stringHeapEnd_);
     emit("store.64 r1, " + std::to_string(kHeapPtr));
   }
 
@@ -227,6 +227,22 @@ void Generator::emitStringEqRoutine() {
     emit("ldi.64 r4, r2");
     emit("eq r0, r3, r4");
     emit("jz r0, sseq_no");
+    /* Scalar payloads are length*4 bytes; compare handles up to 256 MiB in one
+       block. Longer strings keep the scalar fallback to preserve exact limits. */
+    emit("place r5, 67108864");
+    emit("gt r0, r3, r5");
+    emit("jnz r0, sseq_slow");
+    emit("place r5, 64");
+    emit("add r1, r1, r5");
+    emit("add r2, r2, r5");
+    emit("place r5, 4");
+    emit("mul r3, r3, r5");
+    emit("compare r0, r1, r2, r3");
+    emit("place r5, 0");
+    emit("eq r0, r0, r5");
+    emit("load.64 r7, " + cell(kStrEqLinkCell));
+    emit("ret");
+    emit("sseq_slow:");
     emit("store.64 r1, " + cell(kStrEqLeftCell));
     emit("store.64 r2, " + cell(kStrEqRightCell));
     emit("store.64 r3, " + cell(kStrEqLenCell));
@@ -296,7 +312,7 @@ void Generator::emitConcatRoutine() {
     emit("place r5, 0");
     emit("eq r1, r4, r5");
     emit("jz r1, shave");
-    emit("place r4, " + std::to_string(kHeap));
+    emitAddressValue(4, kHeap);
     emit("shave:");
     copy(1, 4);
     emit("add r4, r4, r0");
@@ -415,7 +431,7 @@ void Generator::emitFromRoutine() {
     emit("place r5, 0");
     emit("eq r1, r4, r5");
     emit("jz r1, sfromhave");
-    emit("place r4, " + std::to_string(kHeap));
+    emitAddressValue(4, kHeap);
     emit("sfromhave:");
     copy(1, 4);
     emit("add r4, r4, r0");

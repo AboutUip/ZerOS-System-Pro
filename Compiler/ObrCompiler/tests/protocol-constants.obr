@@ -1,0 +1,25 @@
+import obr.protocol.generated;
+
+deRfun main(): int {
+  if (ProtocolRegistryVersion != 3L) return 1;
+  if (ProtocolCount != 20L) return 2;
+  if (ProtocolTombstoneCount != 21L) return 3;
+  if (ProtocolFormatCount != 5L) return 4;
+  if (ProtocolWireWordBytes != 8L) return 5;
+  if (ProtocolWireSqWords != 12L || ProtocolWireSqBytes != 96L || ProtocolWireSqAlignBytes != 8L) return 6;
+  if (ProtocolWireCqWords != 8L || ProtocolWireCqBytes != 64L) return 7;
+  if (ProtocolWireVectorWords != 2L || ProtocolWireVectorBytes != 16L || ProtocolWireVectorAlignBytes != 8L) return 8;
+  if (ProtocolRightsRead != 1L || ProtocolRightsWrite != 2L || ProtocolRightsExec != 4L) return 9;
+  if (ProtocolRightsManage != 8L || ProtocolRightsGrant != 16L || ProtocolRightsMask != 31L) return 10;
+  if (ProtocolImageHeaderBytes != 64L || ProtocolImageDirectoryEntryBytes != 48L) return 11;
+  if (ProtocolImageDirectoryEntryWords != 6L) return 12;
+  if (ProtocolFormatKind_zbin_executable != 1L || ProtocolFormatKind_zbin_archive != 5L) return 13;
+  if (ProtocolSectionCODE != 1L || ProtocolSectionCODERights != 5L) return 14;
+  if (ProtocolSectionMEMBERS != 7L) return 15;
+  if (ProtocolSourceIdentity == "") return 16;
+  if (ProtocolLayoutSha == "") return 17;
+  if (ProtocolTreeSha == "") return 18;
+  if (ProtocolVectorsSha == "") return 19;
+  if (ProtocolVectorsJson == "") return 20;
+  return 0;
+}

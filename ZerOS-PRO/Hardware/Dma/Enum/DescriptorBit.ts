@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Dma.DescriptorBit
- * @description ZDMA1 描述符 FLAGS 与 STATUS
+ * @description ZDMA2 描述符 FLAGS 与 STATUS
  *
  * ---------------------------------------------------------------------------
  * 文件职责

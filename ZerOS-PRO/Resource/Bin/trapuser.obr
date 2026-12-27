@@ -1,0 +1,34 @@
+/* H2 诊断探针：在用户核执行一条特权指令，验证真实客机陷入的定位与故障隔离。
+   正常应触发 privileged instruction（Code 22），只终止当前用户进程，shell 继续响应。
+   -h 或 --help 只打印用法并以 0 退出。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.sys.os;
+import obr.sys.print;
+
+deRfun stop(long home, long code): int {
+  obr::print::flush(home);
+  obr::exit::once(code);
+  return 0;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  while (index < count) {
+    string item = args[index];
+    if (item == "-h" || item == "--help") {
+      obr::print::text(home, "usage: trapuser [-h|--help]\n");
+      obr::print::text(home, "  execute a privileged hertz instruction on this user core\n");
+      return stop(home, 0L);
+    }
+    index = index + 1;
+  }
+  /* 用户任务不能改核频率；这里触发特权指令故障，内核应回收本进程而不停机。 */
+  obr::os::hertz(0L, 1L);
+  obr::print::text(home, "trapuser: privileged instruction did not fault\n");
+  return stop(home, 1L);
+}

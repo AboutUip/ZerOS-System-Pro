@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Iommu.IommuSelfCheck
- * @description ZIOMMU1 参考设备自检
+ * @description ZIOMMU2 参考设备自检
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -60,6 +60,7 @@ export namespace ZerOS {
       const PteBytes = ConfigRoot.Hardware.Iommu.PteBytes;
       const TableEntries = ConfigRoot.Hardware.Iommu.TableEntries;
       const GuardBytes = ConfigRoot.Hardware.Iommu.GuardBytes;
+      const PaLimit = ConfigRoot.Hardware.Iommu.PaLimit;
       const QuiesceMs = ConfigRoot.Hardware.Iommu.QuiesceMs;
       const BlockBytes = ConfigRoot.Hardware.Iommu.BlockBytes;
       const MmioBits = ConfigRoot.Hardware.Iommu.MmioBits;
@@ -137,6 +138,12 @@ export namespace ZerOS {
       function expectTrue(value: boolean, label: string): void {
         if (!value) {
           fail(`${label} is false`);
+        }
+      }
+
+      function expectBigEqual(actual: bigint, expected: bigint, label: string): void {
+        if (actual !== expected) {
+          fail(`${label} got ${String(actual)} expected ${String(expected)}`);
         }
       }
 
@@ -241,7 +248,7 @@ export namespace ZerOS {
         writeAt(device, IommuRegister.Ctrl, word);
       }
 
-      function leaf(device: IommuDevice, domain: number, iova: number): number {
+      function leaf(device: IommuDevice, domain: number, iova: number): bigint {
         const pte = device.pteAt(domain, iova);
         if (pte === null) {
           fail(`pte missing at ${String(iova)}`);
@@ -302,7 +309,7 @@ export namespace ZerOS {
           expectTrue(snap.bound, "bound");
           expectTrue(snap.tablesHeld, "empty tables held");
           expectEqual(snap.device, 1000 + index, "device id");
-          expectTrue(device.pteAt(domain, FirstIova) === 0, "empty leaf");
+          expectTrue(device.pteAt(domain, FirstIova) === 0n, "empty leaf");
         }
         const extra = device.bind(1000);
         if (extra.ok) {
@@ -334,7 +341,7 @@ export namespace ZerOS {
         expectPa(device, domain, FirstIova + 0x10, BusAccess.Read, RamA + 0x10);
         expectTranslate(device, domain, 0, BusAccess.Read, FaultReason.OutOfRange);
         expectTranslate(device, domain, 0xffff, BusAccess.Write, FaultReason.OutOfRange);
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "mapped page remains");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "mapped page remains");
         expectEqual(device.faultRecord()?.iova ?? -1, 0, "first guard fault sticks");
       }
 
@@ -342,7 +349,7 @@ export namespace ZerOS {
         const domain = bind(device, 22);
         enable(device, false);
         expectTranslate(device, domain, RamA, BusAccess.Read, FaultReason.OutOfRange);
-        expectEqual(device.pteAt(domain, RamA) ?? -1, 0, "no identity pte");
+        expectTrue(device.pteAt(domain, RamA) === 0n, "no identity pte");
         const record = device.faultRecord();
         if (record === null) {
           fail("identity miss left no record");
@@ -371,18 +378,19 @@ export namespace ZerOS {
         expectPa(device, domain, ThirdIova, BusAccess.Read, RamC);
         expectPa(device, domain, ThirdIova, BusAccess.Write, RamC);
         const both = leaf(device, domain, ThirdIova);
-        expectEqual(both & (PteBit.Execute | PteBit.User), 0, "no X or U");
-        expectEqual(both & (PteBit.Present | PteBit.Accessed | PteBit.Dirty), PteBit.Present | PteBit.Accessed | PteBit.Dirty, "A and D installed");
+        expectTrue((both & (PteBit.Execute | PteBit.User)) === 0n, "no X or U");
+        const installed = PteBit.Present | PteBit.Accessed | PteBit.Dirty;
+        expectTrue((both & installed) === installed, "A and D installed");
         const from = leaf(device, domain, SecondIova);
-        expectEqual(from & PteBit.Read, 0, "from-device stays write-only");
+        expectTrue((from & PteBit.Read) === 0n, "from-device stays write-only");
         expectTranslate(device, domain, SecondIova, BusAccess.Read, FaultReason.Permission);
         const after = leaf(device, domain, SecondIova);
-        expectEqual(after, from, "permission fault does not remap");
+        expectBigEqual(after, from, "permission fault does not remap");
         expectTrue(device.domainSnapshot(domain).frozen, "permission freezes");
         expectEqual(device.faultRecord()?.iova ?? -1, SecondIova, "permission address");
       }
 
-      function checkTwoLevel(device: IommuDevice): void {
+      function checkThreeLevel(device: IommuDevice): void {
         const low = 0x003ff000;
         /* 0x00400000 是上一页的保护页。下一张 PGD 从再后一页开始，仍然跨过 22 位边界。 */
         const high = 0x00401000;
@@ -395,6 +403,23 @@ export namespace ZerOS {
         expectTrue(leaf(device, domain, low) !== leaf(device, domain, high), "two leaves");
       }
 
+      /** 5 GiB 页和 RAM 最后一页都能装进 64 位 PTE；8 GiB 之外仍拒绝。 */
+      function checkHighPhysical(device: IommuDevice): void {
+        const domain = bind(device, 55);
+        const highIova = GuardBytes + PageBytes * 12;
+        const highPa = 0x1_4000_0000;
+        mapAt(device, domain, highIova, highPa, MapPerm.Both);
+        enable(device, false);
+        expectPa(device, domain, highIova + 0x123, BusAccess.Write, highPa + 0x123);
+        const highPte = leaf(device, domain, highIova);
+        expectBigEqual((highPte >> PtePfn.Shift) & PtePfn.Mask, BigInt(Math.floor(highPa / PageBytes)), "high pfn");
+        const topIova = highIova + PageBytes * 4;
+        const topPa = PaLimit - PageBytes;
+        mapAt(device, domain, topIova, topPa, MapPerm.Both);
+        expectPa(device, domain, topIova + 0x20, BusAccess.Read, topPa + 0x20);
+        expectMap(device.map(domain, topIova + PageBytes, PaLimit, MapPerm.Both), MapReason.BadAddress, "past PaLimit");
+      }
+
       function checkDisabled(device: IommuDevice): void {
         const domain = bind(device, 26);
         mapAt(device, domain, FirstIova, RamA, MapPerm.Both);
@@ -402,8 +427,8 @@ export namespace ZerOS {
         const before = leaf(device, domain, FirstIova);
         enable(device, true);
         expectTranslate(device, domain, FirstIova, BusAccess.Read, FaultReason.OutOfRange);
-        expectEqual(leaf(device, domain, FirstIova), before, "frozen page is not rewritten");
-        expectEqual((before >>> PtePfn.Shift) & PtePfn.Mask, RamA >>> PtePfn.Shift, "pfn unchanged");
+        expectBigEqual(leaf(device, domain, FirstIova), before, "frozen page is not rewritten");
+        expectBigEqual((before >> PtePfn.Shift) & PtePfn.Mask, BigInt(Math.floor(RamA / PageBytes)), "pfn unchanged");
       }
 
       function checkReservedLeaf(device: IommuDevice): void {
@@ -416,7 +441,7 @@ export namespace ZerOS {
           fail(`plant leaf ${wrote.reason}`);
         }
         expectTranslate(device, domain, FirstIova, BusAccess.Read, FaultReason.Reserved);
-        expectEqual(leaf(device, domain, FirstIova) & PteBit.Execute, PteBit.Execute, "X bit stays");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Execute) === PteBit.Execute, "X bit stays");
         expectTranslate(device, domain, FirstIova, BusAccess.Read, FaultReason.Reserved);
         const snap = device.domainSnapshot(domain);
         expectTrue(snap.isolated, "repeat fault isolates");
@@ -433,7 +458,7 @@ export namespace ZerOS {
           fail(`plant pgd ${planted.reason}`);
         }
         expectTranslate(device, domain, FirstIova, BusAccess.Read, FaultReason.Reserved);
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "leaf remains after pgd fault");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "leaf remains after pgd fault");
       }
 
       function checkIovaHi(device: IommuDevice): void {
@@ -453,7 +478,7 @@ export namespace ZerOS {
         }
         expectEqual(record.iova, FirstIova, "IOVA_HI low half");
         expectEqual(readAt(device, IommuRegister.FaultStatus) & FaultStatusBit.IovaHi, FaultStatusBit.IovaHi, "FAULT_STATUS hi");
-        expectEqual(leaf(device, domain, FirstIova) & PteBit.Present, PteBit.Present, "hi fault keeps pte");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) === PteBit.Present, "hi fault keeps pte");
       }
 
       function checkIrq(device: IommuDevice): void {
@@ -487,7 +512,7 @@ export namespace ZerOS {
         expectEqual(readAt(device, IommuRegister.InvalidateComplete), CompleteBit.Done, "address complete");
         expectPa(device, domain, FirstIova, BusAccess.Read, RamA);
         expectStep(device.releaseTables(domain), StepReason.NotCovered, "address invalidate");
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "pte after address invalidate");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "pte after address invalidate");
         invalidateDomain(device, domain);
         expectEqual(readAt(device, IommuRegister.InvalidateComplete), CompleteBit.Done, "domain complete");
         const released = device.releaseTables(domain);
@@ -505,11 +530,11 @@ export namespace ZerOS {
         invalidateDomain(device, domain);
         mapAt(device, domain, SecondIova, RamB, MapPerm.Both);
         expectStep(device.releaseTables(domain), StepReason.NotCovered, "stale complete");
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "old pte remains");
-        expectTrue((leaf(device, domain, SecondIova) & PteBit.Present) !== 0, "new pte remains");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "old pte remains");
+        expectTrue((leaf(device, domain, SecondIova) & PteBit.Present) !== 0n, "new pte remains");
       }
 
-      function checkStall(device: IommuDevice): number {
+      function checkStall(device: IommuDevice): bigint {
         const domain = bind(device, 33);
         mapAt(device, domain, FirstIova, RamA, MapPerm.Both);
         enable(device, true);
@@ -524,10 +549,10 @@ export namespace ZerOS {
         expectEqual(readAt(device, IommuRegister.Status) & StatusBit.Error, StatusBit.Error, "timeout error");
         expectEqual(readAt(device, IommuRegister.Status) & StatusBit.Ready, 0, "timeout not ready");
         expectStep(device.releaseTables(domain), StepReason.InvalidatePending, "timeout release");
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "timeout keeps pte");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "timeout keeps pte");
         writeAt(device, IommuRegister.Ctrl, CtrlBit.Reset);
         expectEqual(readAt(device, IommuRegister.Ctrl) & CtrlBit.Enable, CtrlBit.Enable, "reset ignored while timed out");
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "reset does not free a timed-out domain");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "reset does not free a timed-out domain");
         device.injectInvalidateStall(false);
         expectEqual(readAt(device, IommuRegister.InvalidateComplete), 0, "unstall does not finish a quarantine");
         expectStep(device.releaseTables(domain), StepReason.InvalidatePending, "quarantine release");
@@ -561,7 +586,7 @@ export namespace ZerOS {
         if (!marked.ok) {
           fail(`resetDevice ${marked.reason}`);
         }
-        expectEqual(leaf(device, domain, FirstIova), pte, "device reset keeps tables");
+        expectBigEqual(leaf(device, domain, FirstIova), pte, "device reset keeps tables");
         expectTranslate(device, domain, FirstIova, BusAccess.Read, FaultReason.OutOfRange);
         invalidateDomain(device, domain);
         const released = device.releaseTables(domain);
@@ -669,7 +694,7 @@ export namespace ZerOS {
         expectEqual(readAt(device, IommuRegister.InvalidateComplete), CompleteBit.Done, "bad domain completes");
         expectEqual(readAt(device, IommuRegister.Status) & StatusBit.Error, StatusBit.Error, "bad domain error");
         expectStep(device.releaseTables(domain), StepReason.NotCovered, "bad domain does not cover");
-        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0, "bad command keeps pte");
+        expectTrue((leaf(device, domain, FirstIova) & PteBit.Present) !== 0n, "bad command keeps pte");
       }
 
       function checkIdleReset(device: IommuDevice): void {
@@ -721,8 +746,11 @@ export namespace ZerOS {
         mark("permissions");
         checkPermissions(createIommuDevice());
 
-        mark("two-level");
-        checkTwoLevel(createIommuDevice());
+        mark("three-level");
+        checkThreeLevel(createIommuDevice());
+
+        mark("high-pa");
+        checkHighPhysical(createIommuDevice());
 
         mark("disabled");
         checkDisabled(createIommuDevice());
@@ -747,7 +775,7 @@ export namespace ZerOS {
 
         mark("stall-timeout");
         const kept = checkStall(createIommuDevice());
-        expectTrue(kept !== 0, "quarantine pte");
+        expectTrue(kept !== 0n, "quarantine pte");
 
         mark("stall-recover");
         checkStallRecovers(createIommuDevice());

@@ -19,7 +19,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * UnitCount 上界：2^32 = 4294967296（ZMP1 §4.4）。
+       * UnitCount 上界：2^32 = 4294967296（ZMP2 §4.4）。
        *
        * 最后一颗的 UnitOrdinal 是 UnitCount − 1，并且必须仍是 Uint32。
        * 因此颗粒张数可以等于 4294967296，但不能再大。

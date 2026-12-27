@@ -29,7 +29,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 一个必选用例的观察结果（ZMP1 §4.22）。
+       * 一个必选用例的观察结果（ZMP2 §4.22）。
        * Passed 只用整数 0 或 1。通过时 Summary 必须是空字符串。
        */
       export interface MemoryTestCaseResult {

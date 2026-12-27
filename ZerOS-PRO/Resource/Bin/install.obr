@@ -67,7 +67,7 @@ deRfun sayErr(long home, string text): void {
       chunk = 512L;
     }
     string part = text.sub((int)offset, (int)chunk);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
     if (wrote < 0L) {
       return;
     }
@@ -367,7 +367,7 @@ deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
   long offset = 0L;
   long going = 1L;
   while (going == 1L) {
-    if (obr::proc::read(home, srcFd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, srcFd, offset, obr::proc::ioOctets()) != 0L) {
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
@@ -377,16 +377,16 @@ deRfun copyBytes(long home, long srcFd, long dstFd, long chunk): long {
     if (n == 0L) {
       going = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       obr::oct::copy(obr::proc::bytes(home), chunk, n);
       long pending = n;
       long at = 0L;
       while (pending > 0L) {
         long part = pending;
-        if (part > 4096L) {
-          part = 4096L;
+        if (part > obr::proc::ioOctets()) {
+          part = obr::proc::ioOctets();
         }
         obr::oct::copy(chunk + at * 8L, obr::proc::bytes(home), part);
         if (obr::proc::write(home, dstFd, offset, part) != 0L) {
@@ -657,7 +657,7 @@ deRfun main(array[string] args): int {
     }
     return stop(home, 0L);
   }
-  long chunk = obr::proc::alloc(home, 4096L * 8L);
+  long chunk = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   if (chunk == 0L) {
     sayErr(home, "install: out of memory\n");
     return stop(home, 1L);

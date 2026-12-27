@@ -6,7 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 这些编号只出现在无扩展名的程序文件里。
- * 它们不是 ZCP1 的机器码，也不是主板内存通道的操作码。
+ * 它们不是 ZCP3 的机器码，也不是主板内存通道的操作码。
  * 同一条指令在 ZAP 里仍是一行助记符。编号只为了跳过那一次文本解析。
  * 编译器 `Compiler/ObrCompiler/src/image/Write.cpp` 必须使用同一张表。
  *
@@ -162,7 +162,7 @@ export namespace ZerOS {
       export const ProgramBinaryFill = 76;
       /**
        * 四个寄存器：结果、目的位地址、源位地址、八位组个数。
-       * 顺序与 ZCP1 的 move 相同。个数为 0 时结果为 0；为负或大于 268435456 时结果为 -22，且不写存储。
+       * 顺序与 ZCP3 的 move 相同。个数为 0 时结果为 0；为负或大于 268435456 时结果为 -22，且不写存储。
        */
       export const ProgramBinaryMove = 94;
       /** 五个寄存器：结果、目的、左、右、字数。学校乘法，目的写 2n 个 64 位字。 */
@@ -181,6 +181,12 @@ export namespace ZerOS {
       /** 五个寄存器：结果、源位地址、个数、下界、上界。数连续落在闭区间里的八位组。 */
       export const ProgramBinarySpan = 100;
       export const ProgramBinaryScan = 101;
+      /** 五个寄存器：结果、源位地址、个数、12 字状态地址、needle。 */
+      export const ProgramBinaryScanv = 103;
+      /** 四个寄存器：结果、左位地址、右位地址、八位组个数。按无符八位组字典序比较。 */
+      export const ProgramBinaryCompare = 104;
+      /** 四个寄存器：结果、源位地址、八位组个数、无符号 64 位 seed。单补码 16 位校验和累加器。 */
+      export const ProgramBinarySum16 = 105;
       /** 两个寄存器：字形节点、缩放。 */
       export const ProgramBinaryGpuScale = 102;
       /** 六个寄存器：目的、扩展口、句柄、偏移、位元地址、八位组个数。 */

@@ -11,14 +11,14 @@ deRfun cwdLenAt(long work): long {
 }
 
 deRfun cwdAt(long work): long {
-  return work + 64L;
+  return work + 65536L;
 }
 
 deRfun prevAt(long work): long {
   return work + 28736L;
 }
 
-/* 画面缓冲 2048 个八位组。管道表在 30848 结束，here-document 在 60000 起。 */
+/* 画面缓冲 2048 个八位组。管道表在 30848 结束；here-document 描述符和读端在堆里。 */
 deRfun screenAt(long work): long {
   return work + 32768L;
 }

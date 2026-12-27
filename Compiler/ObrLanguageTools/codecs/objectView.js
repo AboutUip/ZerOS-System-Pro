@@ -3,6 +3,9 @@
  * 这两个扩展是构建中间产物，不是 Obr 源语言，因此不注册语法高亮。
  */
 
+const protocolConstants = require("../src/protocolConstants.generated.js");
+const zbinView = require("./zbinView");
+
 const OBJECT_MAGIC = [0x5a, 0x4c, 0x4f, 0x31];
 const ARCHIVE_MAGIC = [0x5a, 0x4c, 0x41, 0x31];
 
@@ -51,8 +54,12 @@ function isArchive(bytes) {
   return hasMagic(bytes, ARCHIVE_MAGIC);
 }
 
+function isZbin(bytes) {
+  return zbinView.isZbin(bytes);
+}
+
 function isLinkProduct(bytes) {
-  return isObject(bytes) || isArchive(bytes);
+  return isObject(bytes) || isArchive(bytes) || isZbin(bytes);
 }
 
 function parseObject(bytes) {
@@ -113,8 +120,9 @@ function parseArchive(bytes) {
   return { formatVersion: u32(bytes, 4), members };
 }
 
-function formatObjectText(bytes) {
-  if (!isLinkProduct(bytes)) return "; 不是 ZLO1 对象或 ZLA1 归档\n";
+function formatObjectText(bytes, debugText = null) {
+  if (isZbin(bytes)) return zbinView.formatZbinText(bytes, debugText);
+  if (!isLinkProduct(bytes)) return "; 不是 ZLO1/ZLA1/ZBIN 对象或归档\n";
   if (isArchive(bytes)) {
     const archive = parseArchive(bytes);
     if (archive.error) return `; ${archive.error}\n`;
@@ -139,9 +147,11 @@ function formatObjectText(bytes) {
 
 function renderObjectHtml(bytes, debugText) {
   if (!isLinkProduct(bytes)) {
-    return `<!DOCTYPE html><html><body><p>这不是 ZLO1 对象或 ZLA1 归档。</p></body></html>`;
+    return `<!DOCTYPE html><html><body><p>这不是 ZLO1 对象、ZLA1 归档或 ZBIN 容器。</p></body></html>`;
   }
-  const body = isArchive(bytes) ? archiveHtml(bytes) : objectHtml(bytes);
+  const body = isZbin(bytes)
+    ? `<pre>${escapeHtml(zbinView.formatZbinText(bytes, debugText))}</pre>`
+    : isArchive(bytes) ? archiveHtml(bytes) : objectHtml(bytes);
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><style>
     body{font-family:var(--vscode-font-family);padding:16px;color:var(--vscode-foreground)}
     table{border-collapse:collapse;margin:12px 0}th,td{border:1px solid var(--vscode-panel-border);padding:3px 8px;text-align:left}
@@ -171,4 +181,12 @@ function archiveHtml(bytes) {
     <table><thead><tr><th>成员</th><th>offset</th><th>size</th></tr></thead><tbody>${rows}</tbody></table>`;
 }
 
-module.exports = { isObject, isArchive, isLinkProduct, formatObjectText, renderObjectHtml };
+module.exports = {
+  isObject,
+  isArchive,
+  isZbin,
+  isLinkProduct,
+  formatObjectText,
+  renderObjectHtml,
+  protocolSourceIdentity: protocolConstants.PROTOCOL_SOURCE_IDENTITY
+};

@@ -357,6 +357,10 @@ deRfun nic::recv(long address, long capacity): long {
   return count;
 }
 
+deRfun nic::recvWait(long address, long capacity, long waitMs): long {
+  return nic::recv(address, capacity);
+}
+
 deRfun ckReset(long failMode): void {
   memory::store64(0L, tapeAt());
   memory::store64(0L, tapeAt() + 64L);

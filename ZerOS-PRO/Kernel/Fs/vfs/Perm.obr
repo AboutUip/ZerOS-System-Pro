@@ -1,16 +1,31 @@
-/* 权限。chmod、chown 和 vfsPermit。
-   不持有节点表。保护位、属主和 mode 经节点侧入口读写，判断顺序与原来相同。 */
+/* 权限。chmod、chown 与 vfsPermit；不持有节点表。
+   附加组通过 procInGroup 查询；NAS 路径按真实元数据做 DAC/受保护树检查。 */
 import vfs;
 import Share;
+import proc;
+import memory;
+import obr.sys.nas;
+
+deRfun permTextOct(string text, long index): long {
+  long value = (long)text[(int)index];
+  return value & 255L;
+}
+
+deRfun vfsPermitHas(long caps, long bit): long {
+  if (bit < 0L || bit > 62L) {
+    return 0L;
+  }
+  return (caps / (1L << bit)) % 2L;
+}
 
 deRfun vfsChmod(long node, long mode, long uid, long caps): long {
   if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) {
     return -9L;
   }
-  if (vfsProtect(node) != 0L && (caps / (1L << 35L)) % 2L != 1L) {
+  if (vfsProtect(node) != 0L && vfsPermitHas(caps, 35L) != 1L) {
     return -13L;
   }
-  if (uid != 0L && uid != vfsOwnerUid(node) && (caps / (1L << 3L)) % 2L != 1L) {
+  if (uid != 0L && uid != vfsOwnerUid(node) && vfsPermitHas(caps, 3L) != 1L) {
     return -1L;
   }
   vfsSetMode(node, mode & 4095L);
@@ -21,10 +36,10 @@ deRfun vfsChown(long node, long uid, long gid, long callerUid, long caps): long 
   if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L || uid < 0L || gid < 0L) {
     return -9L;
   }
-  if (vfsProtect(node) != 0L && (caps / (1L << 35L)) % 2L != 1L) {
+  if (vfsProtect(node) != 0L && vfsPermitHas(caps, 35L) != 1L) {
     return -13L;
   }
-  if (callerUid != 0L && (caps / 1L) % 2L != 1L) {
+  if (callerUid != 0L && vfsPermitHas(caps, 0L) != 1L) {
     return -1L;
   }
   vfsSetOwners(node, uid, gid);
@@ -39,8 +54,7 @@ deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long {
   long protectedRead = (protect % 2L) == 1L && (want / 4L) % 2L == 1L ? 1L : 0L;
   long protectedWrite = (protect / 2L) % 2L == 1L && (want / 2L) % 2L == 1L ? 1L : 0L;
   if (protectedRead == 1L || protectedWrite == 1L) {
-    /* CAP_FS_ETC 是受保护树的唯一通行证；持有者不必再满足 DAC 0600。 */
-    if ((caps / (1L << 35L)) % 2L != 1L) {
+    if (vfsPermitHas(caps, 35L) != 1L) {
       return -1L;
     }
     return 0L;
@@ -74,4 +88,190 @@ deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long {
     return -1L;
   }
   return 0L;
+}
+
+deRfun vfsPermitPid(long node, long pid, long caps, long want): long {
+  if (pid < 1L || node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) {
+    return -1L;
+  }
+  long uid = procEuid(pid);
+  long gid = procEgid(pid);
+  long protect = vfsProtect(node);
+  long protectedRead = (protect % 2L) == 1L && (want / 4L) % 2L == 1L ? 1L : 0L;
+  long protectedWrite = (protect / 2L) % 2L == 1L && (want / 2L) % 2L == 1L ? 1L : 0L;
+  if (protectedRead == 1L || protectedWrite == 1L) {
+    return vfsPermitHas(caps, 35L) == 1L ? 0L : -1L;
+  }
+  if (want == 0L) {
+    return 0L;
+  }
+  if (uid == 0L && protect == 0L) {
+    if (want % 2L == 0L) {
+      return 0L;
+    }
+    long execute = vfsMode(node) % 8L;
+    if ((vfsMode(node) / 64L) % 2L == 1L || (vfsMode(node) / 8L) % 2L == 1L) {
+      execute = 1L;
+    }
+    return execute == 1L ? 0L : -1L;
+  }
+  long bits = vfsMode(node) % 8L;
+  if (vfsOwnerUid(node) == uid) {
+    bits = (vfsMode(node) / 64L) % 8L;
+  } else if (vfsOwnerGid(node) == gid || (vfsOwnerGid(node) > 0L && procInGroup(pid, vfsOwnerGid(node)) == 1L)) {
+    bits = (vfsMode(node) / 8L) % 8L;
+  }
+  if ((want / 4L) % 2L == 1L && (bits / 4L) % 2L != 1L) {
+    return -1L;
+  }
+  if ((want / 2L) % 2L == 1L && (bits / 2L) % 2L != 1L) {
+    return -1L;
+  }
+  if (want % 2L == 1L && bits % 2L != 1L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+/* NAS 路径按计数字符串（长度在 +0，八位组从 +64 起隔 8 位）判断。 */
+deRfun nasPathLen(long counted): long {
+  return memory::load64(counted);
+}
+
+deRfun nasPathByte(long counted, long index): long {
+  return memory::loadOctet(counted + 64L + index * 8L) & 255L;
+}
+
+deRfun nasPathEqual(long counted, string path): long {
+  long len = nasPathLen(counted);
+  int raw = length(path);
+  if (len != (long)raw) {
+    return 0L;
+  }
+  long i = 0L;
+  while (i < len) {
+    if (nasPathByte(counted, i) != permTextOct(path, i)) {
+      return 0L;
+    }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun nasPathUnderEtc(long counted): long {
+  long len = nasPathLen(counted);
+  if (len < 4L) {
+    return 0L;
+  }
+  if (nasPathByte(counted, 0L) != 47L || nasPathByte(counted, 1L) != 101L
+      || nasPathByte(counted, 2L) != 116L || nasPathByte(counted, 3L) != 99L) {
+    return 0L;
+  }
+  if (len == 4L) {
+    return 1L;
+  }
+  return nasPathByte(counted, 4L) == 47L ? 1L : 0L;
+}
+
+deRfun nasPermitMeta(long fuid, long fgid, long fmode, long pid, long caps, long want): long {
+  if (want == 0L) {
+    return 0L;
+  }
+  long mode = fmode & 511L;
+  if (vfsPermitHas(caps, 1L) == 1L) {
+    if (want % 2L == 1L) {
+      long anyx = 0L;
+      if (((mode / 64L) % 8L) % 2L == 1L || ((mode / 8L) % 8L) % 2L == 1L || (mode % 8L) % 2L == 1L) {
+        anyx = 1L;
+      }
+      return anyx == 1L ? 0L : -1L;
+    }
+    return 0L;
+  }
+  long uid = procEuid(pid);
+  long gid = procEgid(pid);
+  long bits = mode % 8L;
+  if (uid == fuid) {
+    bits = (mode / 64L) % 8L;
+  } else if (fgid == gid || (fgid >= 0L && procInGroup(pid, fgid) == 1L)) {
+    bits = (mode / 8L) % 8L;
+  }
+  if ((want / 4L) % 2L == 1L && (bits / 4L) % 2L != 1L) { return -1L; }
+  if ((want / 2L) % 2L == 1L && (bits / 2L) % 2L != 1L) { return -1L; }
+  if (want % 2L == 1L && bits % 2L != 1L) { return -1L; }
+  return 0L;
+}
+
+/* 0 允许；-1 拒绝；2 目标不存在；其它负数由 NAS 映射。 */
+deRfun nasPermitPath(long counted, long pid, long caps, long want): long {
+  long len = nasPathLen(counted);
+  if (len < 1L || len > 8192L || nasPathByte(counted, 0L) != 47L) {
+    return -1L;
+  }
+  /* 受保护 /etc 树：写都要 CAP_FS_ETC；shadow/sudoers 读也要 CAP_FS_ETC。 */
+  if (nasPathUnderEtc(counted) == 1L) {
+    if ((want / 2L) % 2L == 1L && vfsPermitHas(caps, 35L) != 1L) {
+      return -1L;
+    }
+    if (vfsPermitHas(caps, 35L) != 1L
+        && ((want / 4L) % 2L == 1L || (want % 2L) == 1L)
+        && (nasPathEqual(counted, "/etc/shadow") == 1L || nasPathEqual(counted, "/etc/sudoers") == 1L)) {
+      return -1L;
+    }
+  }
+  /* 祖先目录必须有执行权限。 */
+  long scan = 1L;
+  while (scan < len) {
+    if (nasPathByte(counted, scan) == 47L) {
+      long cut = scan;
+      memory::store64(cut, counted);
+      long akind = 0L;
+      long asize = 0L;
+      long amode = 0L;
+      long auid = 0L;
+      long agid = 0L;
+      long ast = obr::nas::statMeta64At(counted, &akind, &asize, &amode, &auid, &agid);
+      memory::store64(len, counted);
+      if (ast == 0L && akind == 2L) {
+        if (nasPermitMeta(auid, agid, amode, pid, caps, 1L) != 0L) {
+          return -1L;
+        }
+      }
+    }
+    scan = scan + 1L;
+  }
+  long kind = 0L;
+  long size = 0L;
+  long mode = 0L;
+  long fuid = 0L;
+  long fgid = 0L;
+  long st = obr::nas::statMeta64At(counted, &kind, &size, &mode, &fuid, &fgid);
+  if (st == 2L) {
+    return 2L;
+  }
+  if (st != 0L) {
+    return -1L;
+  }
+  if (nasPermitMeta(fuid, fgid, mode, pid, caps, want) != 0L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+/* 对父目录检查写+执行（2|1）；用于新建、删除、mkdir 等。 */
+deRfun nasPermitParent(long counted, long pid, long caps): long {
+  long len = nasPathLen(counted);
+  if (len < 1L || nasPathByte(counted, 0L) != 47L) {
+    return -1L;
+  }
+  long cut = len;
+  while (cut > 1L && nasPathByte(counted, cut - 1L) != 47L) {
+    cut = cut - 1L;
+  }
+  long parentLen = cut > 1L ? cut - 1L : 1L;
+  memory::store64(parentLen, counted);
+  long st = nasPermitPath(counted, pid, caps, 3L);
+  memory::store64(len, counted);
+  if (st == 0L) { return 0L; }
+  return -1L;
 }

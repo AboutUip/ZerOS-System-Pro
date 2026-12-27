@@ -234,6 +234,12 @@ export namespace ZerOS {
         row = paint(lines, `SITE ${site}`, row, Margin, fieldWidth, frame.height, fit);
         row += gap;
         row = paint(lines, `TIME ${time}`, row, Margin, fieldWidth, frame.height, fit);
+        row += gap;
+        const request = record.Request.length > 0 ? asciiText(record.Request) : "0";
+        row = paint(lines, `REQ ${request}`, row, Margin, fieldWidth, frame.height, fit);
+        row += gap;
+        const address = record.Address.length > 0 ? asciiText(record.Address) : "-";
+        row = paint(lines, `ADDR ${address}`, row, Margin, fieldWidth, frame.height, fit);
         row += blank;
         const stack = record.Stack.length > 0 ? record.Stack : record.HostStack;
         row = paint(lines, `STACK TRACE (${String(stack.length)} FRAMES)`, row, Margin, fieldWidth, frame.height, fit);
@@ -244,12 +250,21 @@ export namespace ZerOS {
             row = paint(lines, `STACK ${asciiText(item)}`, row, Margin, fieldWidth, frame.height, fit);
           }
         }
+        if (record.OmittedHostFrames > 0) {
+          row = paint(lines, `STACK OMITTED ${String(record.OmittedHostFrames)} FRAMES`, row, Margin, fieldWidth, frame.height, fit);
+        }
         if (record.GuestStack.length > 0) {
           row += blank;
           row = paint(lines, `GUEST STACK (${String(record.GuestStack.length)} FRAMES)`, row, Margin, fieldWidth, frame.height, fit);
           for (const item of record.GuestStack) {
             row = paint(lines, `GUEST ${asciiText(item)}`, row, Margin, fieldWidth, frame.height, fit);
           }
+        }
+        if (record.OmittedGuestFrames > 0) {
+          row = paint(lines, `GUEST OMITTED ${String(record.OmittedGuestFrames)} FRAMES`, row, Margin, fieldWidth, frame.height, fit);
+        }
+        if (record.Truncated) {
+          row = paint(lines, "RECORD TRUNCATED; see crash log for explicit limits.", row, Margin, fieldWidth, frame.height, fit);
         }
         row += blank;
         row = paint(lines, "STOPPED HERE", row, Margin, fieldWidth, frame.height, fit);
@@ -392,7 +407,7 @@ export namespace ZerOS {
        * 640×480 的通电核对必须放下协议行和整段调用栈。
        * 这一档若也用 16 像素，STACK 会被挤出帧外，核对失败，机器不通电。
        */
-      type TextFit = {
+      interface TextFit {
         readonly glyph: number;
         readonly line: number;
         readonly scale: number;

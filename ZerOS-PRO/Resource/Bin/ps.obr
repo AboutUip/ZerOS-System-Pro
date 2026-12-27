@@ -25,14 +25,14 @@
    -o 盖过 -f 和 -l，严格按用户给的顺序和表头输出。认这 15 个名字：
    args comm etime group nice pcpu pgid pid ppid rgroup ruser time tty user vsz。
    多个 -o 按出现顺序拼。等号后面直到该参数结束是表头。
-   选择列表最多 16 项，再多写 ps: invalid list；-o 最多 16 列，再多写 ps: invalid format。
+   选择列表和 -o 列数按需在堆里增长，没有固定 16 项上限；格式非法仍写 invalid format。
    表头和数据共用一套列定义：数字列右对齐，文本列左对齐，列间恰好一个空格。
    每套格式的列号和列宽在 show 开头一次算好，表头和数据行共用同一份数组，
    数据循环不再重新算列。最后一列不右补齐，行尾不补空格；输出先攒在 print 缓冲，由 finish 一次 flush，
    不在每行单独写盘，避免命令还没退出就卡在控制台写出上。
    固定列宽：PID/PPID/UID/RUSER/GID/PGID 5，RGROUP 6，TTY 3，TIME 5，
    ELAPSED 7，NI 3，%CPU 4，VSZ 6，S 1；CMD 16（非最后一列时截到 16；
-   最后一列不补齐，保留完整名字）。
+   最后一列不补齐，保留完整名字）。行输出缓冲按实际列宽与表头动态增长，不再固定 240 字节。
    -o 的表头比固定列宽更长时，这一列的列宽按表头长度放大，数据行跟着同一宽度对齐。
    -n 只核对路径在不在，不读内容。长于 8192 写 ps: namelist too long。
    打不开写 ps: 路径: cannot access。
@@ -55,9 +55,61 @@ import obr.proc.proc;
 import obr.env.args;
 import obr.text.text;
 import obr.text.num;
+import memory;
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    if (oldUsed <= 1024L) {
+      long copyIndex = 0L;
+      while (copyIndex < oldUsed) {
+        memory::storeOctet(u8(ptr + copyIndex * 8L), block + copyIndex * 8L);
+        copyIndex = copyIndex + 1L;
+      }
+    } else {
+      memory::move(block, ptr, oldUsed);
+    }
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
 deRfun writeErr(long home, string text): void {
@@ -77,8 +129,8 @@ deRfun writeSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long index = 0L;
     while (index < chunk) {
@@ -181,12 +233,11 @@ deRfun colId(long addr, long len): long {
    服务 33 写 +320，服务 4 写 +128..+640，旧的 obr.sys::invoke 和 statAt/access
    还把 +0..+1472 清零，读写和 print 落盘又占 +131072。列数和列号一旦被这些
    协议字盖掉，useCol 会取到 0，paintField 末尾就把每一栏都画成状态字母，
-   画面成为一串 S 和 R。这里单独分配：
-   前 139 个字是选项，随后 240 个八位组是当前行，再留 32 个八位组给数字。
+   画面成为一串 S 和 R。这里单独分配一块控制块：
    0 有选择项  1 全部  2 去掉会话首领  3 -f  4 -l  5 列数
-   6 起 16 个列号，22 起表头地址，38 起表头长度。
-   54 进程号个数，55 起 16 个。71 有效用户，88 真实用户，105 真实组，
-   122 进程组。
+   6 列号数组指针  7 容量  8 表头地址数组指针  9 容量  10 表头长度数组指针  11 容量
+   12 行动态缓冲指针  13 字节容量  14 数字倒序暂存指针
+   20 起六组选择列表，每组 3 字：个数、数组指针、容量（pid/euid/uid/gid/pgid/session）。
    格式模式和选择模式由 ready 通过 out 参数交给 main 和 show，不放 static，
    也不靠这块内存；show 在画表头前把列号/宽度一次抄进数组，表头和数据行
    共用同一份。 */
@@ -220,25 +271,52 @@ deRfun optZero(long home): void {
   }
 }
 
-deRfun pushCol(long home, long id, long header, long headerLen): long {
-  long count = optGet(home, 5L);
-  if (count >= 16L) {
+deRfun ensureLongArray(long home, long ptrSlot, long capSlot, long used, long need): long {
+  long cap = optGet(home, capSlot);
+  if (need <= cap) {
+    return 1L;
+  }
+  long ptr = optGet(home, ptrSlot);
+  long nextCap = cap * 8L;
+  long grown = growBytes(home, ptr, cap * 8L, used * 8L, need * 8L, &nextCap);
+  if (grown == 0L) {
     return 0L;
   }
-  optSet(home, 6L + count, id);
-  optSet(home, 22L + count, header);
-  optSet(home, 38L + count, headerLen);
+  optSet(home, ptrSlot, grown);
+  optSet(home, capSlot, nextCap / 8L);
+  return 1L;
+}
+
+deRfun pushCol(long home, long id, long header, long headerLen): long {
+  long count = optGet(home, 5L);
+  if (ensureLongArray(home, 6L, 7L, count, count + 1L) == 0L) {
+    return 0L;
+  }
+  if (ensureLongArray(home, 8L, 9L, count, count + 1L) == 0L) {
+    return 0L;
+  }
+  if (ensureLongArray(home, 10L, 11L, count, count + 1L) == 0L) {
+    return 0L;
+  }
+  *(long*)(optGet(home, 6L) + count * 64L) = id;
+  *(long*)(optGet(home, 8L) + count * 64L) = header;
+  *(long*)(optGet(home, 10L) + count * 64L) = headerLen;
   optSet(home, 5L, count + 1L);
   return 1L;
 }
 
-deRfun pushId(long home, long countSlot, long value): long {
-  long count = optGet(home, countSlot);
-  if (count >= 16L) {
+deRfun listBase(long listId): long {
+  return 20L + listId * 3L;
+}
+
+deRfun pushId(long home, long listId, long value): long {
+  long base = listBase(listId);
+  long count = optGet(home, base);
+  if (ensureLongArray(home, base + 1L, base + 2L, count, count + 1L) == 0L) {
     return 0L;
   }
-  optSet(home, countSlot + 1L + count, value);
-  optSet(home, countSlot, count + 1L);
+  *(long*)(optGet(home, base + 1L) + count * 64L) = value;
+  optSet(home, base, count + 1L);
   return 1L;
 }
 
@@ -326,7 +404,7 @@ deRfun feed(long home, long addr, long len, long* need, long* saw): long {
 
 /* mode 0 是进程号、会话或组号，写进 countSlot。mode 1 是用户号，非数字是登录名。
    mode 2 是终端名，这台机器只有一块控制台，列表非空就把全部任务选上。失败时已经写了诊断。 */
-deRfun scanList(long home, long addr, long len, long mode, long countSlot): long {
+deRfun scanList(long home, long addr, long len, long mode, long listId): long {
   long index = 0L;
   long need = 1L;
   long tokens = 0L;
@@ -367,7 +445,7 @@ deRfun scanList(long home, long addr, long len, long mode, long countSlot): long
           }
           return 1L;
         }
-        if (pushId(home, countSlot, value) == 0L) {
+        if (pushId(home, listId, value) == 0L) {
           writeErr(home, "ps: invalid list\n");
           return 1L;
         }
@@ -429,37 +507,7 @@ deRfun psPack(long home, string text, long* addr, long* count): long {
   return 1L;
 }
 
-/* op 1 放下缓冲并清个数。op 2 追加一个会话号，满了返回 0。op 3 交回个数。其余是查找。 */
-deRfun sessionBox(long op, long a, long b): long {
-  static long buf = 0L;
-  static long n = 0L;
-  if (op == 1L) {
-    buf = a;
-    n = 0L;
-    return 0L;
-  }
-  if (op == 2L) {
-    if (n >= 16L || buf == 0L) {
-      return 0L;
-    }
-    *(long*)(buf + n * 64L) = a;
-    n = n + 1L;
-    return 1L;
-  }
-  if (op == 3L) {
-    return n;
-  }
-  long index = 0L;
-  while (index < n) {
-    if ((*(long*)(buf + index * 64L)) == a) {
-      return 1L;
-    }
-    index = index + 1L;
-  }
-  return 0L;
-}
-
-deRfun psTakeSessions(string text): long {
+deRfun psTakeSessions(long home, string text): long {
   int n = length(text);
   int index = 0;
   int tokens = 0;
@@ -496,7 +544,7 @@ deRfun psTakeSessions(string text): long {
       } catch (fail missed) {
         return 1L;
       }
-      if (sessionBox(2L, value, 0L) == 0L) {
+      if (pushId(home, 5L, value) == 0L) {
         return 1L;
       }
       tokens = tokens + 1;
@@ -530,12 +578,6 @@ deRfun ready(long home, array[string] args, long* fmtOut, long* selOut): long {
     return 1L;
   }
   optZero(home);
-  long box = obr::proc::alloc(home, 16L * 64L);
-  if (box == 0L) {
-    writeErr(home, "ps: cannot read process list\n");
-    return 1L;
-  }
-  sessionBox(1L, box, 0L);
   int count = length(args);
   int index = 1;
   int ended = 0;
@@ -610,7 +652,7 @@ deRfun ready(long home, array[string] args, long* fmtOut, long* selOut): long {
       if (obr::text::same(flag, "-s") == 1L) {
         optSet(home, 0L, 1L);
         listPick = 1L;
-        if (psTakeSessions(value) != 0L) {
+        if (psTakeSessions(home, value) != 0L) {
           writeErr(home, "ps: invalid list\n");
           return 1L;
         }
@@ -644,13 +686,13 @@ deRfun ready(long home, array[string] args, long* fmtOut, long* selOut): long {
         } else if (obr::text::same(flag, "-u") == 1L) {
           optSet(home, 0L, 1L);
           listPick = 1L;
-          if (scanList(home, addr, span, 1L, 71L) != 0L) {
+          if (scanList(home, addr, span, 1L, 1L) != 0L) {
             return 1L;
           }
         } else if (obr::text::same(flag, "-U") == 1L) {
           optSet(home, 0L, 1L);
           listPick = 1L;
-          if (scanList(home, addr, span, 1L, 88L) != 0L) {
+          if (scanList(home, addr, span, 1L, 2L) != 0L) {
             return 1L;
           }
         } else if (obr::text::same(flag, "-t") == 1L) {
@@ -662,19 +704,19 @@ deRfun ready(long home, array[string] args, long* fmtOut, long* selOut): long {
         } else if (obr::text::same(flag, "-p") == 1L) {
           optSet(home, 0L, 1L);
           listPick = 1L;
-          if (scanList(home, addr, span, 0L, 54L) != 0L) {
+          if (scanList(home, addr, span, 0L, 0L) != 0L) {
             return 1L;
           }
         } else if (obr::text::same(flag, "-g") == 1L) {
           optSet(home, 0L, 1L);
           listPick = 1L;
-          if (scanList(home, addr, span, 0L, 122L) != 0L) {
+          if (scanList(home, addr, span, 0L, 4L) != 0L) {
             return 1L;
           }
         } else {
           optSet(home, 0L, 1L);
           listPick = 1L;
-          if (scanList(home, addr, span, 0L, 105L) != 0L) {
+          if (scanList(home, addr, span, 0L, 3L) != 0L) {
             return 1L;
           }
         }
@@ -719,24 +761,59 @@ deRfun ready(long home, array[string] args, long* fmtOut, long* selOut): long {
   return 0L;
 }
 
-/* 一行最多 240 个八位组，紧跟在 139 个选项字后面。数字暂存在行缓冲之后。 */
-deRfun lineAt(long home): long {
-  return optBase(home, 0L) + 139L * 64L;
+deRfun lineBuf(long home): long {
+  return optGet(home, 12L);
+}
+
+deRfun lineEnsure(long home, long* at, long extra): long {
+  long need = *at + extra;
+  long cap = optGet(home, 13L);
+  if (need <= cap) {
+    return 1L;
+  }
+  long nextCap = cap;
+  long grown = growBytes(home, optGet(home, 12L), cap, *at, need, &nextCap);
+  if (grown == 0L) {
+    writeErr(home, "ps: out of memory\n");
+    return 0L;
+  }
+  optSet(home, 12L, grown);
+  optSet(home, 13L, nextCap);
+  return 1L;
 }
 
 deRfun lineSpace(long home, long* at, long count): void {
+  if (count < 1L) {
+    return;
+  }
+  if (lineEnsure(home, at, count) == 0L) {
+    return;
+  }
+  long line = lineBuf(home);
   long index = 0L;
-  while (index < count && *at < 240L) {
-    obr::oct::put(lineAt(home) + *at * 8L, 0L, 32L);
+  while (index < count) {
+    memory::storeOctet(32L, line + (*at) * 8L);
     *at = *at + 1L;
     index = index + 1L;
   }
 }
 
 deRfun linePut(long home, long* at, long addr, long count): void {
+  if (count < 1L) {
+    return;
+  }
+  if (lineEnsure(home, at, count) == 0L) {
+    return;
+  }
+  long line = lineBuf(home);
+  if (count > 64L) {
+    memory::move(line + (*at) * 8L, addr, count);
+    *at = *at + count;
+    return;
+  }
   long index = 0L;
-  while (index < count && *at < 240L) {
-    obr::oct::put(lineAt(home) + *at * 8L, 0L, u8(addr + index * 8L));
+  while (index < count) {
+    memory::storeOctet(u8(addr + index * 8L), line + (*at) * 8L);
     *at = *at + 1L;
     index = index + 1L;
   }
@@ -752,11 +829,14 @@ deRfun lineText(long home, long* at, string text, long width, long right): void 
   if (right == 1L) {
     lineSpace(home, at, pad);
   }
-  long index = 0L;
-  while (index < count && *at < 240L) {
-    obr::oct::put(lineAt(home) + *at * 8L, 0L, text[index]);
-    *at = *at + 1L;
-    index = index + 1L;
+  if (lineEnsure(home, at, count) != 0L) {
+    long line = lineBuf(home);
+    long index = 0L;
+    while (index < count) {
+      memory::storeOctet(text[index], line + (*at) * 8L);
+      *at = *at + 1L;
+      index = index + 1L;
+    }
   }
   if (right == 0L) {
     lineSpace(home, at, pad);
@@ -783,14 +863,21 @@ deRfun lineNum(long home, long* at, long value, long width): void {
   if (value < 0L) {
     value = 0L;
   }
-  long rev = lineAt(home) + 240L * 8L;
+  long rev = optGet(home, 14L);
+  if (rev == 0L) {
+    rev = obr::proc::alloc(home, 32L * 8L);
+    if (rev == 0L) {
+      return;
+    }
+    optSet(home, 14L, rev);
+  }
   long count = 0L;
   if (value == 0L) {
-    obr::oct::put(rev, 0L, 48L);
+    memory::storeOctet(48L, rev);
     count = 1L;
   } else {
     while (value > 0L && count < 20L) {
-      obr::oct::put(rev + count * 8L, 0L, 48L + (value % 10L));
+      memory::storeOctet(48L + (value % 10L), rev + count * 8L);
       value = value / 10L;
       count = count + 1L;
     }
@@ -800,9 +887,13 @@ deRfun lineNum(long home, long* at, long value, long width): void {
     pad = width - count;
   }
   lineSpace(home, at, pad);
-  while (count > 0L && *at < 240L) {
+  if (lineEnsure(home, at, count) == 0L) {
+    return;
+  }
+  long line = lineBuf(home);
+  while (count > 0L) {
     count = count - 1L;
-    obr::oct::put(lineAt(home) + *at * 8L, 0L, u8(rev + count * 8L));
+    memory::storeOctet(u8(rev + count * 8L), line + (*at) * 8L);
     *at = *at + 1L;
   }
   lineSpace(home, at, 1L);
@@ -814,7 +905,7 @@ deRfun lineFlush(long home, long count): void {
   if (count < 1L) {
     return;
   }
-  obr::print::out(home, lineAt(home), count);
+  obr::print::out(home, lineBuf(home), count);
 }
 
 /* 最后一列不右补齐；这里只把最后一个分隔空格换成换行，不读行缓冲、不再循环。 */
@@ -822,12 +913,8 @@ deRfun lineBreak(long home, long at): void {
   if (at < 1L) {
     return;
   }
-  long end = at;
-  if (end > 240L) {
-    end = 240L;
-  }
-  obr::oct::put(lineAt(home) + (end - 1L) * 8L, 0L, 10L);
-  lineFlush(home, end);
+  memory::storeOctet(10L, lineBuf(home) + (at - 1L) * 8L);
+  lineFlush(home, at);
 }
 
 deRfun colWidth(long id): long {
@@ -877,9 +964,6 @@ deRfun useCount(long home, long mode): long {
     if (count < 1L) {
       return 4L;
     }
-    if (count > 16L) {
-      count = 16L;
-    }
     return count;
   }
   if (mode == 1L || mode == 2L) {
@@ -890,7 +974,7 @@ deRfun useCount(long home, long mode): long {
 
 deRfun useCol(long home, long mode, long index): long {
   if (mode == 3L && optGet(home, 5L) >= 1L) {
-    return optGet(home, 6L + index);
+    return (*(long*)(optGet(home, 6L) + index * 64L));
   }
   if (mode == 1L) {
     if (index == 0L) {
@@ -950,9 +1034,8 @@ deRfun useCol(long home, long mode, long index): long {
 deRfun useWidth(long home, long mode, long index, long id): long {
   long width = colWidth(id);
   if (mode == 3L) {
-    long header = optGet(home, 22L + index);
-    long headerLen = optGet(home, 38L + index);
-    if (header >= home && headerLen >= 0L && headerLen <= 8192L && headerLen > width) {
+    long headerLen = (*(long*)(optGet(home, 10L) + index * 64L));
+    if (headerLen > width) {
       width = headerLen;
     }
   }
@@ -1036,17 +1119,16 @@ deRfun snapName(long base, long row): long {
   return base + row * 1280L + 768L;
 }
 
-deRfun listed(long home, long countSlot, long value): long {
-  long count = optGet(home, countSlot);
+deRfun listed(long home, long listId, long value): long {
+  long base = listBase(listId);
+  long count = optGet(home, base);
   if (count < 0L) {
     return 0L;
   }
-  if (count > 16L) {
-    count = 16L;
-  }
+  long ptr = optGet(home, base + 1L);
   long index = 0L;
   while (index < count) {
-    if (optGet(home, countSlot + 1L + index) == value) {
+    if ((*(long*)(ptr + index * 64L)) == value) {
       return 1L;
     }
     index = index + 1L;
@@ -1058,7 +1140,7 @@ deRfun listed(long home, long countSlot, long value): long {
 deRfun sidOf(long base, long rows, long pid): long {
   long guard = 0L;
   long current = pid;
-  while (guard < 16L) {
+  while (guard <= rows) {
     long row = 0L;
     long found = 0L;
     long parent = 0L;
@@ -1095,22 +1177,22 @@ deRfun wanted(long home, long base, long rows, long row, long mine, long mode): 
   if (optGet(home, 2L) == 1L && pid != psSid(pid, base, rows)) {
     return 1L;
   }
-  if (listed(home, 54L, pid) == 1L) {
+  if (listed(home, 0L, pid) == 1L) {
     return 1L;
   }
-  if (listed(home, 71L, euid) == 1L) {
+  if (listed(home, 1L, euid) == 1L) {
     return 1L;
   }
-  if (listed(home, 88L, uid) == 1L) {
+  if (listed(home, 2L, uid) == 1L) {
     return 1L;
   }
-  if (listed(home, 105L, gid) == 1L) {
+  if (listed(home, 3L, gid) == 1L) {
     return 1L;
   }
-  if (listed(home, 122L, psGroup(pid)) == 1L) {
+  if (listed(home, 4L, psGroup(pid)) == 1L) {
     return 1L;
   }
-  if (sessionBox(0L, psSid(pid, base, rows), 0L) == 1L) {
+  if (listed(home, 5L, psSid(pid, base, rows)) == 1L) {
     return 1L;
   }
   return 0L;
@@ -1227,16 +1309,32 @@ deRfun paintField(long home, long* at, long id, long base, long row, long width)
   lineText(home, at, "-", width, 0L);
 }
 
-deRfun takeTasks(long home, long base): long {
+deRfun takeTasks(long home, long* basePtr): long {
   long index = 0L;
   long count = 0L;
-  while (count < 64L) {
+  long base = 0L;
+  long capBytes = 0L;
+  while (1L) {
     long status = obr::proc::task(home, index);
     if (status == 2L) {
+      *basePtr = base;
       return count;
     }
     if (status != 0L) {
+      *basePtr = base;
       return -1L;
+    }
+    long needBytes = (count + 1L) * 160L;
+    if (needBytes > capBytes) {
+      long nextCap = capBytes;
+      long grown = growBytes(home, base, capBytes, count * 160L, needBytes, &nextCap);
+      if (grown == 0L) {
+        writeErr(home, "ps: out of memory\n");
+        *basePtr = base;
+        return -1L;
+      }
+      base = grown;
+      capBytes = nextCap;
     }
     long row = base + count * 1280L;
     long word = 0L;
@@ -1257,20 +1355,17 @@ deRfun takeTasks(long home, long base): long {
     long next = obr::proc::slot(home, 320L);
     count = count + 1L;
     if (next <= index) {
+      *basePtr = base;
       return count;
     }
     index = next;
   }
-  return count;
 }
 
 /* 在已经抄好的快照里找这个 pid。找不到说明进程在两次读取之间退出了。 */
 deRfun rowOf(long base, long rows, long pid): long {
   long row = 0L;
   long end = rows;
-  if (end > 64L) {
-    end = 64L;
-  }
   while (row < end) {
     if (snap(base, row, 0L) == pid) {
       return row;
@@ -1281,12 +1376,8 @@ deRfun rowOf(long base, long rows, long pid): long {
 }
 
 deRfun show(long home, long mine, long fmt, long sel): long {
-  long base = obr::proc::alloc(home, 81920L);
-  if (base == 0L) {
-    writeErr(home, "ps: cannot read process list\n");
-    return 1L;
-  }
-  long rows = takeTasks(home, base);
+  long base = 0L;
+  long rows = takeTasks(home, &base);
   if (rows < 0L) {
     writeErr(home, "ps: cannot read process list\n");
     return 1L;
@@ -1295,8 +1386,8 @@ deRfun show(long home, long mine, long fmt, long sel): long {
   long columns = useCount(home, fmt);
   /* 列号、宽度、表头在一次填好，表头和数据行都只读这份数组。
      这样即使 optBase 在表头之后被写掉，数据行也不会退回默认列。 */
-  array[long] ids = new array[long](16);
-  array[long] widths = new array[long](16);
+  array[long] ids = new array[long]((int)columns);
+  array[long] widths = new array[long]((int)columns);
   if (ids == null || widths == null) {
     writeErr(home, "ps: cannot read process list\n");
     return 1L;
@@ -1308,9 +1399,9 @@ deRfun show(long home, long mine, long fmt, long sel): long {
     long header = 0L;
     long headerLen = 0L;
     if (fmt == 3L) {
-      long placed = optGet(home, 22L + index);
-      long placedLen = optGet(home, 38L + index);
-      if (placed >= home && placedLen >= 0L && placedLen <= 8192L) {
+      long placed = (*(long*)(optGet(home, 8L) + index * 64L));
+      long placedLen = (*(long*)(optGet(home, 10L) + index * 64L));
+      if (placed >= home && placedLen >= 0L) {
         header = placed;
         headerLen = placedLen;
       }
@@ -1332,7 +1423,7 @@ deRfun show(long home, long mine, long fmt, long sel): long {
      打印用刚返回的 live 快照，两边 pid 对上才印。 */
   long cursor = 0L;
   long seen = 0L;
-  while (seen < 64L) {
+  while (1L) {
     long status = obr::proc::task(home, cursor);
     if (status == 2L) {
       break;

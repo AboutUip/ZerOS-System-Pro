@@ -1,0 +1,199 @@
+#VERSION 2
+import memory;
+
+interface IShape {
+  deRfun area(): long;
+}
+class Rect implements IShape {
+  long w;
+  long h;
+  deRfun Rect(long w, long h): void { this.w = w; this.h = h; }
+  deRfun area(): long { return w * h; }
+}
+class Square implements IShape {
+  long side;
+  deRfun Square(long side): void { this.side = side; }
+  deRfun area(): long { return side * side; }
+}
+class Base {
+  long v;
+  deRfun Base(long x): void { v = x; }
+  @Destruct deRfun drop(): void { v = v + 100L; }
+}
+
+struct Pair { long a; long b; }
+struct Buf {
+  long w0; long w1; long w2; long w3; long w4; long w5; long w6; long w7;
+  long w8; long w9; long w10; long w11; long w12; long w13; long w14; long w15;
+}
+struct ScanState {
+  long s0; long s1; long s2; long s3; long s4; long s5;
+  long s6; long s7; long s8; long s9; long s10; long s11;
+}
+struct ScanWords {
+  long inWord; long line; long charState;
+  long lines; long words; long chars; long longest; long pad;
+}
+
+async deRfun bump(long x): long { return x + 1L; }
+async deRfun twiceAsync(): long {
+  long a = await bump(20L);
+  long b = await bump(a);
+  return b;
+}
+
+deRfun main(): int {
+  /* interfaces, virtual dispatch, classes, destructors. */
+  IShape r = new Rect(3L, 4L);
+  IShape s = new Square(5L);
+  if (r.area() != 12L) return 1;
+  if (s.area() != 25L) return 2;
+  Base keep = new Base(7L);
+
+  /* span[byte] in ZCP3 uses byte addressing / byte strides. */
+  Buf raw;
+  long i = 0L;
+  while (i < 16L) { memory::storeOctet(0L, (long)&raw + i); i = i + 1L; }
+  span[byte] sp = span[byte]((long)&raw, 8L);
+  if (sp.data != (long)&raw || sp.count != 8L) return 3;
+  sp[0] = (byte)65;
+  sp[3] = (byte)200;
+  if ((long)sp[0] != 65L || (long)sp[3] != 200L) return 4;
+  span[byte] sub = sp.sub(1L, 4L);
+  if (sub.data != sp.data + 1L || sub.count != 4L) return 5;
+  sub[1] = (byte)66;
+  if ((long)sp[2] != 66L) return 6;
+  span[long] longs = span[long]((long)&raw + 16L, 2L);
+  longs[0] = 7L;
+  longs[1] = 9L;
+  if (longs[0] + longs[1] != 16L) return 7;
+  try {
+    var[byte] bad = sp[8];
+    return 8;
+  } catch (fail e) {
+    if (e.code != 1L) return 9;
+  }
+
+  /* map/set: put/get/has/remove, scalar/string/float keys, aggregate values. */
+  map[string, long] cfg = new map[string, long]();
+  cfg.put("hz", 30L);
+  cfg["w"] = 2L;
+  if (length(cfg) != 2) return 10;
+  if (!cfg.has("hz") || cfg.has("missing")) return 11;
+  if (cfg.get("w") != 2L) return 12;
+  cfg.remove("w");
+  if (length(cfg) != 1 || cfg.has("w")) return 13;
+  if (cfg["hz"] != 30L) return 14;
+  map[double, long] fm = new map[double, long]();
+  fm[1.5D] = 4L;
+  if (fm[1.5D] != 4L) return 15;
+  map[string, Pair] pm = new map[string, Pair]();
+  Pair one;
+  one.a = 11L; one.b = 22L;
+  pm.put("pair", one);
+  Pair back = pm.get("pair");
+  if (back.a != 11L || back.b != 22L) return 16;
+  set[long] seen = new set[long]();
+  seen.add(5L);
+  seen.add(5L);
+  seen.add(6L);
+  if (length(seen) != 2 || !seen.has(5L) || seen.has(7L)) return 17;
+  seen.remove(5L);
+  if (seen.has(5L) || !seen.has(6L) || length(seen) != 1) return 18;
+  try {
+    var[long] miss = cfg["none"];
+    return 19;
+  } catch (fail e) {
+    if (e.code != 3L) return 20;
+  }
+
+  /* aggregate list elements. */
+  list[Pair] pairs = new list[Pair]();
+  Pair p;
+  p.a = 3L; p.b = 4L;
+  pairs.push(p);
+  p.a = 99L;
+  Pair got = pairs.pop();
+  if (got.a != 3L || got.b != 4L) return 21;
+  pairs.push(p);
+  long total = 0L;
+  for (var[Pair] item in pairs) { total = total + item.a + item.b; }
+  if (total != 103L) return 22;
+
+  /* async/await yields on await. */
+  if (twiceAsync() != 22L) return 23;
+
+  /* memory::spread and memory::scan / scanv. */
+  Buf src;
+  Buf cells;
+  Buf attrs;
+  memory::storeOctet(65L, (long)&src + 0L);
+  memory::storeOctet(66L, (long)&src + 1L);
+  memory::storeOctet(67L, (long)&src + 2L);
+  if (memory::spread((long)&cells, (long)&attrs, (long)&src, 4660L, 3L) != 3L) return 24;
+  if (memory::load32((long)&cells + 0L) != 65L) return 25;
+  if (memory::load32((long)&cells + 8L) != 67L) return 26;
+  if (memory::load64((long)&attrs + 16L) != 4660L) return 27;
+  Buf text;
+  memory::storeOctet(72L, (long)&text + 0L);
+  memory::storeOctet(105L, (long)&text + 1L);
+  memory::storeOctet(10L, (long)&text + 2L);
+  memory::storeOctet(65L, (long)&text + 3L);
+  memory::storeOctet(66L, (long)&text + 4L);
+  memory::storeOctet(200L, (long)&text + 5L);
+  if (memory::scan((long)&text, 6L, 0L, 0L) != 1L) return 28;
+  if (memory::scan((long)&text, 6L, 1L, 0L) != 5L) return 29;
+  if (memory::scan((long)&text, 6L, 2L, 0L) != (2L * 4294967296L + 3L)) return 30;
+  if (memory::scan((long)&text, 3L, 3L, 0L) != 3L) return 31;
+  if (memory::scan((long)&text, 6L, 4L, 0L) != 1L) return 32;
+  if (memory::scan((long)&text, 6L, 5L, 65L) != 1L) return 33;
+  if (memory::scan((long)&text, 6L, 6L, 1L * 256L + 10L) != (1L * 4294967296L + 3L)) return 34;
+  ScanWords sw;
+  sw.inWord = 0L; sw.line = 0L; sw.charState = 0L;
+  sw.lines = 0L; sw.words = 0L; sw.chars = 0L; sw.longest = 0L; sw.pad = 0L;
+  if (memory::scan((long)&text, 6L, 7L, (long)&sw) != 0L) return 35;
+  if (sw.lines != 1L || sw.words != 2L || sw.chars != 5L || sw.longest != 2L || sw.line != 3L) return 36;
+  ScanState st;
+  st.s0 = 0L; st.s1 = 0L; st.s2 = 0L; st.s3 = 0L; st.s4 = 0L; st.s5 = 0L;
+  st.s6 = 0L; st.s7 = 0L; st.s8 = 0L; st.s9 = 0L; st.s10 = 0L; st.s11 = 0L;
+  if (memory::scanv((long)&text, 3L, (long)&st, 72L) != 0L) return 37;
+  if (st.s0 != 1L || st.s3 != 3L || st.s5 != 1L) return 38;
+
+  /* block-lowering loops over local buffers. */
+  Buf a;
+  Buf b;
+  i = 0L;
+  while (i < 16L) { memory::storeOctet(10L + i, (long)&a + i); i = i + 1L; }
+  i = 0L;
+  while (i < 16L) { memory::storeOctet(memory::loadOctet((long)&a + i), (long)&b + i); i = i + 1L; }
+  i = 0L;
+  while (i < 16L && memory::loadOctet((long)&a + i) == 10L) i = i + 1L;
+  if (i != 1L) return 39;
+  i = 0L;
+  while (i < 16L) { if (memory::loadOctet((long)&a + i) == 20L) break; i = i + 1L; }
+  if (i != 10L) return 40;
+  long hits = 0L;
+  i = 0L;
+  while (i < 16L) { if (memory::loadOctet((long)&a + i) == 15L) hits = hits + 1L; i = i + 1L; }
+  if (hits != 1L) return 41;
+  i = 0L;
+  while (i < 16L && memory::loadOctet((long)&a + i) == memory::loadOctet((long)&b + i)) i = i + 1L;
+  if (i != 16L) return 42;
+
+  Buf va;
+  Buf vb;
+  Buf vc;
+  memory::store32(10L, (long)&va + 0L);
+  memory::store32(20L, (long)&va + 4L);
+  memory::store32(3L, (long)&vb + 0L);
+  memory::store32(4L, (long)&vb + 4L);
+  i = 0L;
+  while (i < 2L) {
+    memory::store32(memory::load32((long)&va + i * 4L) + memory::load32((long)&vb + i * 4L), (long)&vc + i * 4L);
+    i = i + 1L;
+  }
+  if (memory::load32((long)&vc + 0L) != 13L) return 44;
+  if (memory::load32((long)&vc + 4L) != 24L) return 45;
+  if (keep.v != 7L) return 43;
+  return 0;
+}

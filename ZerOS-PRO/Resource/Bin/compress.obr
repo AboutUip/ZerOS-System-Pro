@@ -30,7 +30,7 @@ deRfun writeErr(long home, string text): void {
       piece = 512;
     }
     string part = text.sub(offset, piece);
-    long count = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
     if (count > 0L) {
       obr::proc::write(home, 2L, 0L, count);
     }
@@ -84,15 +84,15 @@ deRfun plant(long home, string path): long {
 }
 
 deRfun outFill(long home): long {
-  return obr::oct::le64(obr::proc::bytes(home) + 524288L);
+  return obr::oct::le64(obr::proc::bytes(home) + obr::proc::ioOctets() * 8L);
 }
 
 deRfun outSetFill(long home, long value): void {
-  obr::oct::le64(obr::proc::bytes(home) + 524288L, value);
+  obr::oct::le64(obr::proc::bytes(home) + obr::proc::ioOctets() * 8L, value);
 }
 
 deRfun outData(long home): long {
-  return obr::proc::bytes(home) + 524288L + 64L;
+  return obr::proc::bytes(home) + obr::proc::ioOctets() * 8L + 64L;
 }
 
 deRfun hexDigit(long n): long {
@@ -129,8 +129,8 @@ deRfun emitFd(long home, long fd, long* off, long from, long count): long {
   long at = *off;
   while (pending > 0L) {
     long chunk = pending;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(from + moved * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, at, chunk) != 0L) {
@@ -266,7 +266,7 @@ deRfun flushAcc(long home, long fd, long* outOff, long* acc, long* accBits): lon
 deRfun compressStream(long home, long inFd, long outFd, long startOff, long maxbits, long verbose, long* origOut, long* compOut): long {
   outSetFill(home, 0L);
   long tab = obr::proc::alloc(home, 65536L * 128L);
-  long hold = obr::proc::alloc(home, 4096L * 8L);
+  long hold = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   if (tab == 0L || hold == 0L) {
     return 1L;
   }
@@ -295,7 +295,7 @@ deRfun compressStream(long home, long inFd, long outFd, long startOff, long maxb
     if (bufPos >= bufLen) {
       long tries = 0L;
       while (tries < 4L) {
-        if (obr::proc::read(home, inFd, inOff, 4096L) != 0L) {
+        if (obr::proc::read(home, inFd, inOff, obr::proc::ioOctets()) != 0L) {
           return 1L;
         }
         bufLen = obr::proc::slot(home, 320L);
@@ -307,8 +307,8 @@ deRfun compressStream(long home, long inFd, long outFd, long startOff, long maxb
       if (bufLen < 1L) {
         break;
       }
-      if (bufLen > 4096L) {
-        bufLen = 4096L;
+      if (bufLen > obr::proc::ioOctets()) {
+        bufLen = obr::proc::ioOctets();
       }
       obr::oct::copy(obr::proc::bytes(home), hold, bufLen);
       inOff = inOff + bufLen;

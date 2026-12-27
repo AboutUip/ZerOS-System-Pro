@@ -1,16 +1,11 @@
-/* 用户态 1 号任务。用 -pie -slot 0 编译，放到 /kernel/init。
-   只派生 /os/session，然后等待。显示和壳由会话拉起。
-   会话停在空转上，这里等不到它退出，驱动才能在这次等待之后放行。 */
+/* 兼容的 1 号任务映像。正常冷启动由 Kernel/Init/start.obr 调用内核服务管理器 serviceInit()，按
+   /etc/init.conf 声明启动服务；本映像只保留空转等待，不承载启动策略，也不硬编码登录或 shell。 */
 import memory;
 import obr.sys.os;
 import obr.proc.proc;
-import obr.text.text;
 
 deRfun main(): int {
   long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), "/os/session") == 0L) {
-    obr::proc::spawn(home, 0L);
-  }
   while (1) {
     memory::store64(0L, home + 128L);
     if (obr::os::svc(21L) == 2L) {

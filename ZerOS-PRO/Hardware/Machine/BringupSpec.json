@@ -26,13 +26,13 @@
   "apBoot": {
     "probeCore": 3,
     "record": {
-      "baseBytes": 32967424,
+      "baseBytes": 32221952,
       "bytes": 256,
       "alignBytes": 64,
       "maxAps": 1
     },
     "kcpu": {
-      "baseBytes": 32968704,
+      "baseBytes": 32223232,
       "controlBytes": 32768,
       "bootStackBytes": 16384,
       "emergencyStackBytes": 16384,

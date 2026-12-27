@@ -53,6 +53,9 @@ export deRfun stream::read(long conn, long timeoutMs): long {
    tcp::send 的返回值原样交回。成功是 0，要等对端确认这一段。
    不把 -7 或 0 改写成别的状态。不在这里复制发送循环。 */
 export deRfun stream::write(long conn, long length): long {
+  if (length < 1L || length > 1460L) {
+    return -7L;
+  }
   long home = streamWindow();
   return tcp::send(home, conn, home + 262144L, length);
 }

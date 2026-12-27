@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Cpu.Config
- * @description ZCP1 固定边界与官方核心数标定
+ * @description ZCP3 固定边界与官方核心数标定
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
  * CoreCountMin / CoreCountMax 是协议固定常量。
  * OfficialCoreCount 只是这一份官方实现的声明，不是协议常量。
- * 单核社区实现把 CoreCount 标成 1 仍然符合 ZCP1。
+ * 单核社区实现把 CoreCount 标成 1 仍然符合 ZCP3。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -22,22 +22,22 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       export namespace Config {
-        /** 领域协议标识。必须与 ZCP1 逐字一致。 */
-        export const ActiveProtocol = "ZCP1";
+        /** 领域协议标识。必须与 ZCP3 逐字一致。 */
+        export const ActiveProtocol = "ZCP3";
 
-        /** ZCP1 核心数下限。 */
+        /** ZCP3 核心数下限。 */
         export const CoreCountMin = 1;
 
-        /** ZCP1 核心数上限。超过这个数的声明不符合协议。 */
+        /** ZCP3 核心数上限。超过这个数的声明不符合协议。 */
         export const CoreCountMax = 256;
 
-        /** ZCP1 每个核心的寄存器个数。编号是 0 至 7。 */
+        /** ZCP3 每个核心的寄存器个数。编号是 0 至 7。 */
         export const RegisterCount = 8;
 
-        /** ZCP1 上下文槽个数下限。实现至少要声明 1 个槽。 */
+        /** ZCP3 上下文槽个数下限。实现至少要声明 1 个槽。 */
         export const SlotCountMin = 1;
 
-        /** ZCP1 上下文槽个数上限。超过这个数的声明不符合协议。 */
+        /** ZCP3 上下文槽个数上限。超过这个数的声明不符合协议。 */
         export const SlotCountMax = 256;
 
         /** 核心频率下限，含端点。单位是 Hz。 */

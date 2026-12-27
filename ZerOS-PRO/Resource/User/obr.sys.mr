@@ -44,6 +44,8 @@ deRfun authCommit(long token, long flagsAt): long;
 deRfun getrandom(long address, long count, long flags): long;
 deRfun getrlimit(long resource, long address): long;
 deRfun setrlimit(long resource, long address): long;
+/* 系统调用 95。参数为 POSIX sysconf 选择号或本系统扩展选择号；未知返回 -22。 */
+deRfun sysconf(long name): long;
 deRfun procCount(): long;
 deRfun procRead(long index, long address): long;
 deRfun memInfo(long address): long;

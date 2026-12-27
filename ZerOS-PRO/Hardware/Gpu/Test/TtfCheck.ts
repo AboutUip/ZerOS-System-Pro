@@ -135,6 +135,23 @@ export namespace ZerOS {
         return demoFont();
       }
 
+      /** 带中文映射的方块字体：U+4E2D / U+6587 指向 64×64 实心方块，U+003F 指向 32×32 方块。 */
+      export function cjkFontBytes(): Uint8Array {
+        const blobs = [glyphEmpty(), rectangle(64, 64), rectangle(32, 32)];
+        const packed = packGlyphs(blobs);
+        const cmap = cmapTable([{
+          platform: 3,
+          encoding: 10,
+          body: format12([
+            { start: 0x3f, end: 0x3f, glyph: 2 },
+            { start: 0x41, end: 0x41, glyph: 1 },
+            { start: 0x4e2d, end: 0x4e2d, glyph: 1 },
+            { start: 0x6587, end: 0x6587, glyph: 1 },
+          ]),
+        }]);
+        return faceAround(blobs.length, packed, cmap, [0, 64, 64]);
+      }
+
       /* ---------------------------------------------------------------------- */
       /* 3. 断言                                                                 */
       /* ---------------------------------------------------------------------- */

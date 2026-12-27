@@ -125,7 +125,7 @@ deRfun fetch::run(long home): long {
 
   /* (5) GET / ，Host 仍是域名。状态码由 httpreq::get 解析。 */
   keep(home, fetch::WordStage, fetch::StageGet);
-  status = httpreq::get(home, conn, fetch::Path, fetch::HostName);
+  status = httpreq::getTimeout(home, conn, fetch::Path, fetch::HostName, fetch::BodyWait);
   long got = memory::load64(home + httpreq::ReceivedAt);
   long body = memory::load64(home + httpreq::ReceivedAt + 64L);
   /* 头已经收全但这一段还没有正文时，再收一段。这段全部算响应体。 */

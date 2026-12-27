@@ -54,7 +54,7 @@ deRfun fail(long code, long saw): long {
 }
 
 deRfun main(): long {
-  conScrollBind(Ring);
+  conScrollBindLayout(Ring, 8L, 128L);
   conScrollRows(Rows);
   /* (1) A 到 F 六行，屏幕只有 4 行。滚出去的是 A B C，顶行应是 D。 */
   long row = 0L;

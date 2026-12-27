@@ -342,3 +342,16 @@ deRfun obr::proc::close(long home, long fd): long {
   memory::store64(0L, HostMeta + MetaWhich);
   return 0L;
 }
+
+deRfun obr::proc::readInto(long home, long fd, long offset, long address, long count): long {
+  long status = obr::proc::read(home, fd, offset, count);
+  if (status != 0L) { return status; }
+  long got = obr::proc::slot(home, 320L);
+  memory::move(address, obr::proc::bytes(home), got);
+  return 0L;
+}
+
+deRfun obr::proc::writeFrom(long home, long fd, long offset, long address, long count): long {
+  memory::move(obr::proc::bytes(home), address, count);
+  return obr::proc::write(home, fd, offset, count);
+}

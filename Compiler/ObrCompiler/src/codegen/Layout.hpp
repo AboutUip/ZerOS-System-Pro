@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cstdint>
+
 #include "../Diagnostic.hpp"
 #include "Layout.generated.hpp"
 
@@ -10,17 +12,17 @@ namespace obr {
 // 栈指针若也放在起点，内联进调用方之后这次写入会把栈指针盖成参数，下一次调用越界。
 // 栈数据从 kStack 往上长。指针字放在栈数据前一个字，落在数据下限和栈之间的空隙里。
 // 初值全部来自 MachineSpec → Layout.generated.hpp；这里不再手写。
-inline int kSp = obr::layout::kSpAtBits;
-inline int kStack = obr::layout::kStackAtBits;
-inline int kFrame = obr::layout::kFrameAtBits;
-inline int kStatic = obr::layout::kStaticAtBits;
-inline int kHeapPtr = obr::layout::kHeapPtrAtBits;
-inline int kHeap = obr::layout::kHeapAtBits;
+inline std::int64_t kSp = obr::layout::kSpAtBits;
+inline std::int64_t kStack = obr::layout::kStackAtBits;
+inline std::int64_t kFrame = obr::layout::kFrameAtBits;
+inline std::int64_t kStatic = obr::layout::kStaticAtBits;
+inline std::int64_t kHeapPtr = obr::layout::kHeapPtrAtBits;
+inline std::int64_t kHeap = obr::layout::kHeapAtBits;
 // 界面库的原点栈、按键边沿和运行时参数。每个槽 64 位。
-inline int kUi = obr::layout::kUiAtBits;
+inline std::int64_t kUi = obr::layout::kUiAtBits;
 /* 对象级链接的编译期数据基址：常量字符串/结构体/类常量从 kHeap+kConstBase
    开始排；普通单文件编译和源码级链接都用 0。 */
-inline int kConstBase = 0;
+inline std::int64_t kConstBase = 0;
 /* M2 触发点 (d)：影子析构记录链的运行时单元（索引同 kUi 单元块，155-157 空位）。
    链根每任务一个字（窗口私有，任务入口清零），不占任务结构 19 字。 */
 constexpr int kDtorRootCell = 155;
@@ -40,9 +42,9 @@ constexpr int kStrEqIndexCell = 176;
    随后第一次压栈会盖掉最后一个参数，被调用方读到 0。槽要比最长的参数表多。 */
 constexpr int kTemps = 32;
 constexpr int kWordStride = 64;
-inline int kStackStride = obr::layout::kStackStrideBits;
-inline int kHeapStride = obr::layout::kHeapStrideBits;
-inline int kStaticStride = obr::layout::kStaticStrideBits;
+inline std::int64_t kStackStride = obr::layout::kStackStrideBits;
+inline std::int64_t kHeapStride = obr::layout::kHeapStrideBits;
+inline std::int64_t kStaticStride = obr::layout::kStaticStrideBits;
 /* 任务窗口布局的地址下限。窗口基址由内核分配，CPU install 把数据地址加上
    windowOrigin - kTaskDataFloor。 */
 constexpr int kTaskDataFloor = obr::layout::kTaskDataFloorBits;
@@ -89,7 +91,7 @@ inline void applyUser() {
 inline void applySlot(int slot) {
   if (slot == 0) return;
   if (slot < 0 || slot > obr::layout::kMaxCompilerSlot) fail("核心槽不在编译器的 0 到 kMaxCompilerSlot");
-  const int delta = slot * obr::layout::kSlotBits;
+  const std::int64_t delta = static_cast<std::int64_t>(slot) * obr::layout::kSlotBits;
   kSp += delta;
   kStack += delta;
   kFrame += delta;

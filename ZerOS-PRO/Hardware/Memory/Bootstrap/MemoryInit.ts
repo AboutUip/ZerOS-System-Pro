@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 提供 ZMP1 §4.14 / §4.22 规范名 `MemoryInit`：挂在 `MachineMemory.MemoryInit`。
+ * 提供 ZMP2 §4.14 / §4.22 规范名 `MemoryInit`：挂在 `MachineMemory.MemoryInit`。
  * 本文件不认识 Boot、Kernel 或主板。谁来调用由坐座的主机决定。
  *
  * `Test` 是统一测试入口：无参数，一次跑完登记表里的全部用例，不发布总控。
@@ -44,13 +44,13 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * MemoryInit 入口（ZMP1 §4.14、§4.22）。
+       * MemoryInit 入口（ZMP2 §4.14、§4.22）。
        * 规范方法只有 `Test` 与 `Initialize`，都无参数、无返回值。
        */
       export interface MemoryInit {
         /**
          * 实现内品牌标记：标明此对象为 MemoryInit 入口。
-         * 非 ZMP1 互操作必选字段。
+         * 非 ZMP2 互操作必选字段。
          */
         readonly __MemoryInitBrand: "MemoryInit";
 
@@ -72,13 +72,13 @@ export namespace ZerOS {
         readonly Exceptions: readonly MemoryExceptionRoot.Hardware.Memory.MemoryException[];
 
         /**
-         * 统一测试入口（ZMP1 §4.22 规范方法名 `Test`）。
+         * 统一测试入口（ZMP2 §4.22 规范方法名 `Test`）。
          * 按登记表顺序跑完每一个用例。不写入 `MachineMemory.MemoryController`。
          */
         Test(): void;
 
         /**
-         * 执行内存初始化（ZMP1 §4.14 规范方法名 `Initialize`）。
+         * 执行内存初始化（ZMP2 §4.14 规范方法名 `Initialize`）。
          *
          * 语义：
          *   (1) 若 MachineMemory.MemoryController 已非 null → 直接返回（幂等，不重抽 MemoryId）
@@ -201,7 +201,7 @@ export namespace ZerOS {
             new MemoryControllerRoot.Hardware.Memory.MemoryController();
           const lengths: number[] = [];
           for (const unit of controller.Units.values()) {
-            lengths.push(unit.Cells.length);
+            lengths.push(unit.SizeBytes);
           }
           const total: bigint = CapacityRoot.Hardware.Memory.totalOctetCount(lengths);
           if (total < 1n) {

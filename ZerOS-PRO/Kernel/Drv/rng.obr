@@ -1,4 +1,4 @@
-/* P4 ZRNG1 ChaCha20 DRBG。20 轮、256-bit key、64-bit counter、64-bit nonce。
+/* P4 ZRNG2 ChaCha20 DRBG。20 轮、256-bit key、64-bit counter、64-bit nonce。
    种子从 trng0 的 DATA 读原始 32 位字。ChaCha 仍在这里，不向宿主借。
    启动和重播种检查重复字节，设备没就绪或 FIFO 不够 10 个字就失败关闭。
    向量 52 的重播种是 rngIrqReseed，步骤不在这一刀改。中断入口不在这一份。

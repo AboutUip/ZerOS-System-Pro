@@ -1,0 +1,187 @@
+{
+  "schema": "zeros.machine.profiles/1",
+  "description": "Example/regression resource profiles. Protocol invariants and platform/device sections come from MachineSpec.json + Toolchain/spec-check.mjs; each profile overrides only variable resources on a copy of MachineSpec.json.",
+  "profiles": [
+    {
+      "name": "1c-768mib",
+      "description": "Minimal single-core configuration with non-power-of-two 768 MiB RAM; core 0 is the only user core and no resident/sandbox/loader role is reserved.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 1,
+        "residentCore": 0,
+        "sandboxCore": 0,
+        "loaderCore": 0,
+        "userCores": [
+          0
+        ],
+        "ram": {
+          "unitCount": 384
+        }
+      }
+    },
+    {
+      "name": "4c-4gib",
+      "description": "Four-core configuration: resident core 2, sandbox core 1, loader core 3, one user core 3.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 4,
+        "userCores": [
+          3
+        ],
+        "ram": {
+          "unitCount": 2048
+        }
+      }
+    },
+    {
+      "name": "7c-1554mib",
+      "description": "Seven-core configuration with odd 777 x 2 MiB = 1554 MiB non-power-of-two RAM.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 7,
+        "userCores": [
+          3,
+          4,
+          5,
+          6
+        ],
+        "ram": {
+          "unitCount": 777
+        }
+      }
+    },
+    {
+      "name": "8c-8gib",
+      "description": "Eight-core configuration with 8 GiB RAM.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 8,
+        "userCores": [
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "ram": {
+          "unitCount": 4096
+        }
+      }
+    },
+    {
+      "name": "5c-1w",
+      "description": "Worker-core scaling profile: 5 machine cores (resident 2, sandbox 1, loader/shell 3), user cores 3..4, one spawnable worker core (4), 8 GiB RAM same as 16c-8gib.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 5,
+        "residentCore": 2,
+        "sandboxCore": 1,
+        "loaderCore": 3,
+        "userCores": [
+          3,
+          4
+        ],
+        "ram": {
+          "unitCount": 4096
+        }
+      }
+    },
+    {
+      "name": "8c-4w",
+      "description": "Worker-core scaling profile: 8 machine cores (resident 2, sandbox 1, loader/shell 3), user cores 3..7, four spawnable worker cores (4..7), 8 GiB RAM same as 16c-8gib.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 8,
+        "residentCore": 2,
+        "sandboxCore": 1,
+        "loaderCore": 3,
+        "userCores": [
+          3,
+          4,
+          5,
+          6,
+          7
+        ],
+        "ram": {
+          "unitCount": 4096
+        }
+      }
+    },
+    {
+      "name": "11c-7w",
+      "description": "Worker-core scaling profile: 11 machine cores (resident 2, sandbox 1, loader/shell 3), user cores 3..10, seven spawnable worker cores (4..10), 8 GiB RAM same as 16c-8gib.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 11,
+        "residentCore": 2,
+        "sandboxCore": 1,
+        "loaderCore": 3,
+        "userCores": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "ram": {
+          "unitCount": 4096
+        }
+      }
+    },
+    {
+      "name": "16c-8gib",
+      "description": "Sixteen-core configuration with 8 GiB RAM.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 16,
+        "userCores": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "ram": {
+          "unitCount": 4096
+        }
+      }
+    },
+    {
+      "name": "16c-16gib",
+      "description": "Sixteen-core configuration with 16 GiB RAM on the same 37-bit physical address line.",
+      "overrides": {
+        "addressBits": 37,
+        "coreCount": 16,
+        "userCores": [
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "ram": {
+          "unitCount": 8192
+        }
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@
    询问走已经有的 Access，系统调用号留在 obr::proc::access。
    读权限位走系统调用 67，号留在 obr::proc::statAt。缓冲是已有的字节窗，不另划。
    系统调用号和 home 都不交给调用方。
-   一窗仍是 262144 个八位组，move 仍是 268435456。目录那一窗的 131072 不在这里改。
+   改名正文经服务 78/79 直接读写调用方堆暂存；move 仍是 268435456。目录那一窗的 131072 不在这里改。
    这一片不是整库升级。 */
 #VERSION 2
 import memory;
@@ -32,8 +32,6 @@ const long ItemGotSlot = 320L;
 /* 服务 5 的标志。0 只读。1 只写并截断，没有这个路径时由客机建出来。 */
 const long ItemReadOnly = 0L;
 const long ItemWriteNew = 1L;
-/* 服务 7 和 8 一次最多这么多个八位组。和 obr.fs.file 的窗相同，不改小。 */
-const long ItemWindowOctets = 262144L;
 /* move 一条指令能搬的上限。再长的正文这一片拒绝，不另造更小的窗。 */
 const long ItemMoveOctets = 268435456L;
 
@@ -207,7 +205,7 @@ deRfun itemShut(long home, long fd): void {
   long bits = 0L;
   long shut = 0L;
   if (size > 0L) {
-    /* (3) 整段正文的暂存按八位组数乘 8。段长仍是已有的一窗，不改成逐字节。 */
+    /* (3) 整段正文直接读入调用方暂存。 */
     bits = size * 8L;
     scratch = obr::proc::alloc(home, bits);
     if (scratch == 0L || scratch < home) {
@@ -228,19 +226,12 @@ deRfun itemShut(long home, long fd): void {
     long filled = 0L;
     while (filled < size) {
       long chunk = size - filled;
-      if (chunk > ItemWindowOctets) {
-        chunk = ItemWindowOctets;
-      }
-      status = obr::proc::read(home, fd, filled, chunk);
+      status = obr::proc::readInto(home, fd, filled, scratch + filled * 8L, chunk);
       if (status != 0L) {
         throw fail.of(itemMap(status));
       }
       long got = obr::proc::slot(home, ItemGotSlot);
       if (got < 1L || got > chunk) {
-        throw fail.of(obr::item::Status::Io);
-      }
-      long moved = memory::move(scratch + filled * 8L, obr::proc::bytes(home), got);
-      if (moved != got) {
         throw fail.of(obr::item::Status::Io);
       }
       filled = filled + got;
@@ -266,14 +257,7 @@ deRfun itemShut(long home, long fd): void {
   long sent = 0L;
   while (sent < size) {
     long chunk = size - sent;
-    if (chunk > ItemWindowOctets) {
-      chunk = ItemWindowOctets;
-    }
-    long moved = memory::move(obr::proc::bytes(home), scratch + sent * 8L, chunk);
-    if (moved != chunk) {
-      throw fail.of(obr::item::Status::Io);
-    }
-    status = obr::proc::write(home, fd, sent, chunk);
+    status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
     if (status != 0L) {
       throw fail.of(itemMap(status));
     }

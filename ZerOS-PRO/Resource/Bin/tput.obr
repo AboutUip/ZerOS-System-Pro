@@ -304,7 +304,11 @@ deRfun readStdin(long home): string {
   string all = "";
   long offset = 0L;
   while (offset < 8192L) {
-    if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
+    long ask = 8192L - offset;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, 0L, offset, ask) != 0L) {
       return "";
     }
     long count = obr::proc::slot(home, 320L);
@@ -314,8 +318,8 @@ deRfun readStdin(long home): string {
     if (count == 0L) {
       return all;
     }
-    if (count > 4096L) {
-      count = 4096L;
+    if (count > ask) {
+      count = ask;
     }
     long ok = 0L;
     string part = obr::text::decode(obr::proc::bytes(home), count, &ok);

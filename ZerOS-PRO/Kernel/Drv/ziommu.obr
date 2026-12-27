@@ -1,4 +1,5 @@
 import ziommu;
+import machine;
 
 class ZiommuEnt {
   long used;
@@ -8,25 +9,55 @@ class ZiommuEnt {
   long active;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
-deRfun ziommuSlots(): array[ZiommuEnt] {
-  static array[ZiommuEnt] table = new array[ZiommuEnt](16);
+const long ZiommuInitialSlots = 16L;
+
+/* 域表按需倍增；初始 16 槽只是起步容量，不是域号上限。 */
+deRfun ziommuSlots(long need): array[ZiommuEnt] {
+  static array[ZiommuEnt] table = new array[ZiommuEnt](ZiommuInitialSlots);
+  static var[long] cap = ZiommuInitialSlots;
   static var[long] ready = 0L;
   if (ready == 0L) {
     long index = 0L;
-    while (index < 16L) {
+    while (index < cap) {
       table[index] = new ZiommuEnt();
       index = index + 1L;
     }
     ready = 1L;
   }
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return table;
+      }
+      nextCap = grown;
+    }
+    array[ZiommuEnt] next = new array[ZiommuEnt](nextCap);
+    long index = 0L;
+    while (index < cap) {
+      next[index] = table[index];
+      index = index + 1L;
+    }
+    while (index < nextCap) {
+      next[index] = new ZiommuEnt();
+      index = index + 1L;
+    }
+    table = next;
+    cap = nextCap;
+  }
   return table;
 }
 
+deRfun ziommuCapacity(): long {
+  return (long)length(ziommuSlots(0L));
+}
+
 deRfun ziommuInit(): long {
-  array[ZiommuEnt] table = ziommuSlots();
+  array[ZiommuEnt] table = ziommuSlots(0L);
+  long cap = (long)length(table);
   long index = 0L;
-  while (index < 16L) {
+  while (index < cap) {
     table[index].used = 0L;
     table[index].owner = 0L;
     table[index].base = 0L;
@@ -71,15 +102,47 @@ deRfun ziommuInit(): long {
     return -10L;
   }
   ziommuDetach(2L, 3L);
+  /* 回归：真实越过旧 16 域上限，并再扩一档确认没有新的 32 域硬编码。 */
+  if (ziommuAttach(16L, 4L, 0x60000000L, 0x8000L) != 0L
+      || ziommuActive(16L) != 1L || ziommuOwner(16L) != 4L
+      || ziommuBase(16L) != 0x60000000L || ziommuSize(16L) != 0x8000L
+      || ziommuCapacity() < 32L) {
+    return -11L;
+  }
+  if (ziommuAttach(31L, 5L, 0x70000000L, 0x1000L) != 0L
+      || ziommuActive(31L) != 1L || ziommuOwner(31L) != 5L) {
+    return -12L;
+  }
+  if (ziommuAttach(32L, 6L, 0x80000000L, 0x2000L) != 0L
+      || ziommuActive(32L) != 1L || ziommuOwner(32L) != 6L
+      || ziommuCapacity() < 64L) {
+    return -13L;
+  }
+  if (ziommuDetach(16L, 4L) != 0L || ziommuActive(16L) != 0L) {
+    return -14L;
+  }
+  if (ziommuDetach(31L, 5L) != 0L || ziommuActive(31L) != 0L) {
+    return -15L;
+  }
+  if (ziommuDetach(32L, 6L) != 0L || ziommuActive(32L) != 0L) {
+    return -16L;
+  }
   return 0L;
 }
 
 deRfun ziommuAttach(long domain, long pid, long base, long size): long {
-  if (domain < 0L || domain >= 16L || pid < 1L || pid > 512L
+  if (domain < 0L || pid < 1L
       || base < 0L || (base % 4096L) != 0L || size < 1L) {
     return -22L;
   }
-  array[ZiommuEnt] table = ziommuSlots();
+  long need = domain + 1L;
+  if (need <= 0L) {
+    return -22L;
+  }
+  array[ZiommuEnt] table = ziommuSlots(need);
+  if (domain >= (long)length(table)) {
+    return -22L;
+  }
   if (table[domain].active == 1L) {
     return -16L;
   }
@@ -92,10 +155,13 @@ deRfun ziommuAttach(long domain, long pid, long base, long size): long {
 }
 
 deRfun ziommuDetach(long domain, long pid): long {
-  if (domain < 0L || domain >= 16L) {
+  if (domain < 0L) {
     return -22L;
   }
-  array[ZiommuEnt] table = ziommuSlots();
+  array[ZiommuEnt] table = ziommuSlots(0L);
+  if (domain >= (long)length(table)) {
+    return -22L;
+  }
   if (table[domain].active != 1L || table[domain].owner != pid) {
     return -1L;
   }
@@ -105,29 +171,45 @@ deRfun ziommuDetach(long domain, long pid): long {
 }
 
 deRfun ziommuBase(long domain): long {
-  if (domain < 0L || domain >= 16L) {
+  if (domain < 0L) {
     return 0L;
   }
-  return ziommuSlots()[domain].base;
+  array[ZiommuEnt] table = ziommuSlots(0L);
+  if (domain >= (long)length(table)) {
+    return 0L;
+  }
+  return table[domain].base;
 }
 
 deRfun ziommuSize(long domain): long {
-  if (domain < 0L || domain >= 16L) {
+  if (domain < 0L) {
     return 0L;
   }
-  return ziommuSlots()[domain].size;
+  array[ZiommuEnt] table = ziommuSlots(0L);
+  if (domain >= (long)length(table)) {
+    return 0L;
+  }
+  return table[domain].size;
 }
 
 deRfun ziommuOwner(long domain): long {
-  if (domain < 0L || domain >= 16L) {
+  if (domain < 0L) {
     return 0L;
   }
-  return ziommuSlots()[domain].owner;
+  array[ZiommuEnt] table = ziommuSlots(0L);
+  if (domain >= (long)length(table)) {
+    return 0L;
+  }
+  return table[domain].owner;
 }
 
 deRfun ziommuActive(long domain): long {
-  if (domain < 0L || domain >= 16L) {
+  if (domain < 0L) {
     return 0L;
   }
-  return ziommuSlots()[domain].active;
+  array[ZiommuEnt] table = ziommuSlots(0L);
+  if (domain >= (long)length(table)) {
+    return 0L;
+  }
+  return table[domain].active;
 }

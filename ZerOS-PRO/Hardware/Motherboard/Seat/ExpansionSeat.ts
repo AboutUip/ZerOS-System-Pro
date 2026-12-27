@@ -19,8 +19,6 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
-import { ZerOS as KeyboardRoot } from "../../Keyboard/ActiveProvider/Provider";
-import { ZerOS as KeyboardConfigRoot } from "../../Keyboard/Config/KeyboardConfig";
 import { ZerOS as NasRoot } from "../../Nas/ActiveProvider/Provider";
 import { ZerOS as NasConfigRoot } from "../../Nas/Config/NasConfig";
 import { ZerOS as NicRoot } from "../../Nic/ActiveProvider/Provider";
@@ -33,15 +31,13 @@ import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Motherboard {
-      const PortCount = ConfigRoot.Hardware.Motherboard.ExpansionConfig.PortCount;
       const PortStateEmpty = ConfigRoot.Hardware.Motherboard.ExpansionConfig.PortStateEmpty;
+      const Capacity = PortRoot.Hardware.Motherboard.Slot.Capacity;
       const Get = PortRoot.Hardware.Motherboard.Slot.Get;
       const State = PortRoot.Hardware.Motherboard.Slot.State;
       const Bind = PortRoot.Hardware.Motherboard.Slot.Bind;
       const Load = PortRoot.Hardware.Motherboard.Slot.Load;
       const Boot = PortRoot.Hardware.Motherboard.Slot.Boot;
-      const OfficialPort = KeyboardConfigRoot.Hardware.Keyboard.KeyboardConfig.OfficialPort;
-      const ActiveKeyboardProvider = KeyboardRoot.Hardware.Keyboard.ActiveKeyboardProvider;
       const NicPort = NicConfigRoot.Hardware.Nic.NicConfig.OfficialPort;
       const ActiveNicProvider = NicRoot.Hardware.Nic.ActiveNicProvider;
       const NasPort = NasConfigRoot.Hardware.Nas.NasConfig.OfficialPort;
@@ -55,11 +51,9 @@ export namespace ZerOS {
        * 没有 Bind 的口保持为空，不视为失败。
        */
       export function bootExpansionPorts(): void {
-        if (Get(OfficialPort) === null) {
-          Bind(OfficialPort, ActiveKeyboardProvider);
-        }
+        /* 键盘/指针走 ZKP2/ZPP2 共享输入环，不再绑定旧扩展口 provider；口 0/1 保持空置。 */
         /*
-         * 沙盒（口 1，ZSP1）暂时不绑定，口 1 让给网卡（ZNC1）。
+         * 沙盒（口 1，ZSP2）暂时不绑定，口 1 让给网卡（ZNC2）。
          * 恢复沙盒时重新引入 Sandbox/ActiveProvider/Provider 和
          * Sandbox/Config/SandboxConfig，并把这里的 Bind 换回 SandboxPort。
          */
@@ -80,7 +74,7 @@ export namespace ZerOS {
           Load(NasPort);
           Boot(NasPort);
         }
-        for (let index = 0; index < PortCount; index += 1) {
+        for (let index = 0; index < Capacity(); index += 1) {
           if (Get(index) === null || State(index) !== PortStateEmpty) {
             continue;
           }

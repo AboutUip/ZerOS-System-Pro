@@ -74,7 +74,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Cpu/ZCP3.schema.json",
         "version": 3,
-        "sha256": "93e7d77def78105c9bfb4a5a158873dcd1d8bb42f08c8d3b4a9e7c8dc5d58a81"
+        "sha256": "63a78d5aefa8dffb176cc208227aab33b9bc1102afae59deca120d9a7d7c4a88"
       },
       "consumers": [
         {
@@ -153,8 +153,12 @@
       },
       "consumers": [
         {
-          "path": "ZerOS-PRO/Hardware/Keyboard/ActiveProvider/Provider.ts",
-          "symbol": "ActiveKeyboardProvider"
+          "path": "ZerOS-PRO/Hardware/Keyboard/Structure/InputProtocol.ts",
+          "symbol": "createKeyboardEventQueue"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Keyboard/Host/InputHostBridge.ts",
+          "symbol": "KeyboardHostQueue"
         }
       ],
       "consumerPhase": "P1",
@@ -178,8 +182,12 @@
       },
       "consumers": [
         {
-          "path": "ZerOS-PRO/Hardware/Pointer/ActiveProvider/Provider.ts",
-          "symbol": "ActivePointerProvider"
+          "path": "ZerOS-PRO/Hardware/Keyboard/Structure/InputProtocol.ts",
+          "symbol": "createPointerEventQueue"
+        },
+        {
+          "path": "ZerOS-PRO/Hardware/Keyboard/Host/InputHostBridge.ts",
+          "symbol": "PointerHostQueue"
         }
       ],
       "consumerPhase": "P1",
@@ -224,7 +232,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXD2.schema.json",
         "version": 2,
-        "sha256": "45b411831277fb572facae64239334067e248f495d6d6c414c2a1c14d9f222e3"
+        "sha256": "ecbf08df4b03ffbb96671ddfc873c6b2bc016ee25ab8d75d2e552002b8bf5310"
       },
       "consumers": [
         {
@@ -233,7 +241,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "a86b33134bf8186746a52d6fff49459e9a95b338419b9a06aa99fc3a1ffd7073"
+      "documentSha256": "01c595f1d9bc2733fd4587d74e6997d7595ac41908c0991c1f4d3acf284dcbea"
     },
     {
       "id": "ZSP2",
@@ -299,7 +307,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Nic/ZNC2.schema.json",
         "version": 2,
-        "sha256": "bc99f797f94da25b3eafcec6688a4927aabbb07212e77ea958ce0efd00151b6e"
+        "sha256": "eadd02030092810e0f5fb577431d7accf0299d7bf23606ab3c06e106c4bb83c0"
       },
       "consumers": [
         {
@@ -308,7 +316,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "aba0025cf7450d3b727af168bd76593dc7ce1e3619bcba6071ed3bb0c73a2759"
+      "documentSha256": "c0aa8e7ff584cf212aeb59e4bda915a40aa955c1c6b0aa741799ad639ea804d5"
     },
     {
       "id": "ZBAR2",

@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Cpu.FaultCode
- * @description ZCP1 指令失败错误码
+ * @description ZCP3 指令失败错误码
  *
  * ---------------------------------------------------------------------------
  * 文件职责

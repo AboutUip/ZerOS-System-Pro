@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Dma.DmaDevice
- * @description ZDMA1 参考设备的 BAR0
+ * @description ZDMA2 参考设备的 BAR0
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 上电复位后实现 BAR0：第 0 页是 ZBAR1，`0x1000` 起是两个队列的环寄存器，
+ * 上电复位后实现 BAR0：第 0 页是 ZBAR2，`0x1000` 起是两个队列的环寄存器，
  * 寄存器页后面紧跟两页门铃。门铃页只写 offset 0 的 TAIL。
  * 不接主板，不写驱动。这一台设备自己的映射判断仍用测试映射，原来的自检继续走这条路径。
  * 把队列查找接到 IOMMU 域的适配在 `IommuLookup`，不从这里接主板。
@@ -160,12 +160,12 @@ export namespace ZerOS {
        * 上电复位的一块 dma0。
        * 复位后两个队列的 DMA_ENABLE 都是 0。写门铃只推进 TAIL，退休要等 `service`。
        */
-      export function createDmaDevice(): DeviceRoot.Hardware.Dma.DmaDevice {
+      export function createDmaDevice(options: { readonly batchBytes?: number } = {}): DeviceRoot.Hardware.Dma.DmaDevice {
         assertLayout();
         const map = createTestMap();
         const queues: DmaQueueEngine[] = [];
         for (let index = 0; index < QueueCount; index += 1) {
-          queues.push(createDmaQueue((iova, length, toDev, fromDev) => map.lookup(iova, length, toDev, fromDev)));
+          queues.push(createDmaQueue((iova, length, toDev, fromDev) => map.lookup(iova, length, toDev, fromDev), options));
         }
         const caps = capabilityList();
         let barError = 0;

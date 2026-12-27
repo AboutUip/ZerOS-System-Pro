@@ -1,15 +1,15 @@
 /**
  * @module ZerOS.Hardware.Irq.Zirq1Arbitration
- * @description ZIRQ1 纯仲裁：PENDING 位图、优先级、CPU mask 与亲和性筛选
+ * @description ZIRQ2 纯仲裁：PENDING 位图、优先级、CPU mask 与亲和性筛选
  *
  * 本模块不修改任何线状态，也不持有控制器状态。所有输入显式传入，返回
  * ZirqPickResult；控制器只负责转交结果。
  */
 
 import {
-  ZIRQ1_ALL_CPUS,
-  ZIRQ1_ALL_LINES,
-  ZIRQ1_CPU_COUNT_MAX,
+  ZIRQ2_ALL_CPUS,
+  ZIRQ2_ALL_LINES,
+  ZIRQ2_CPU_COUNT_MAX,
   type ZirqCpuMask,
   type ZirqPickResult,
 } from "./Zirq1Types.ts";
@@ -74,14 +74,14 @@ function pickFailure(
 export function pickPendingLine(
   lines: readonly LineState[],
   cpu: number,
-  onlineCpuMask: ZirqCpuMask = ZIRQ1_ALL_CPUS,
-  cpuAllowedMask: number = ZIRQ1_ALL_LINES,
+  onlineCpuMask: ZirqCpuMask = ZIRQ2_ALL_CPUS,
+  cpuAllowedMask: number = ZIRQ2_ALL_LINES,
 ): ZirqPickResult {
   const online = normalizeMask(onlineCpuMask);
   const allowedValid = Number.isInteger(cpuAllowedMask)
     && cpuAllowedMask >= 0
-    && cpuAllowedMask <= ZIRQ1_ALL_LINES;
-  if (!Number.isInteger(cpu) || cpu < 0 || cpu >= ZIRQ1_CPU_COUNT_MAX) {
+    && cpuAllowedMask <= ZIRQ2_ALL_LINES;
+  if (!Number.isInteger(cpu) || cpu < 0 || cpu >= ZIRQ2_CPU_COUNT_MAX) {
     return pickFailure(lines, "INVALID_CPU", cpu, countPending(lines), 0, 0, 0, 0);
   }
   if (online === null || !allowedValid) {

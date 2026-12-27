@@ -780,6 +780,14 @@ function normalizeStatus(value) {
     }
     status[key] = number;
   }
+  for (const key of ["Overwritten", "Rejected", "Written", "Capacity", "PageBytes", "Status"]) {
+    if (value[key] !== undefined && Number.isFinite(Number(value[key]))) {
+      status[key] = Number(value[key]);
+    }
+  }
+  if (typeof value.Audit === "boolean") {
+    status.Audit = value.Audit;
+  }
   return status;
 }
 

@@ -31,10 +31,14 @@ import { ZerOS as InstructionRoot } from "../Structure/MemoryInstruction";
 import { ZerOS as MailboxRoot } from "../Host/Mailbox";
 import { ZerOS as EntropyLineRoot } from "./EntropyLine";
 import { ZerOS as ClockLineRoot } from "./ClockLine";
+import { ZerOS as Zxd2LineRoot } from "./Zxd2Line";
 import { ZerOS as MemoryLinkRoot } from "../Host/MemoryLink";
+import { ZerOS as SyncMemoryMailboxRoot } from "../Host/SyncMemoryMailbox";
 import { ZerOS as SpanBudgetRoot } from "../Host/SpanBudget";
 import { ZerOS as OpcodeRoot } from "../Enum/MemoryOpcode";
 import { ZerOS as MapRoot } from "../../Cpu/Map/LinearMap";
+import { ZerOS as SmpLockRoot } from "../../Cpu/Native/SmpLockPage";
+import { ZerOS as InputRingRoot } from "../../Input/Host/InputRingPage";
 import { ZerOS as PortRoot } from "../Slot/Expansion/ExpansionPort";
 import { ZerOS as QueryRoot } from "../Host/HardwareQuery";
 import { ZerOS as SandboxRuntimeRoot } from "../../Sandbox/Bootstrap/SandboxRuntime";
@@ -45,11 +49,22 @@ import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
 import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
+import { ZerOS as ByteAddressRoot } from "../../Memory/Structure/ByteAddress";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Motherboard {
       const seatPrefix = "[ZerOS.Hardware.Motherboard.CpuSeat]";
+      const byteAddressOfBit = ByteAddressRoot.Hardware.Memory.byteAddressOfBit;
+      const bitAddressOfByte = ByteAddressRoot.Hardware.Memory.bitAddressOfByte;
+
+      function requireByteAddressOfBit(address: bigint): bigint {
+        const byteAddress = byteAddressOfBit(address);
+        if (byteAddress === null) {
+          throw new Error(`${seatPrefix} address is not an aligned byte address`);
+        }
+        return byteAddress;
+      }
       const createMemoryInstruction = InstructionRoot.Hardware.Motherboard.createMemoryInstruction;
       const ExecuteLoad = ExecuteRoot.Hardware.Motherboard.ExecuteLoad;
       const ExecuteStore = ExecuteRoot.Hardware.Motherboard.ExecuteStore;
@@ -62,6 +77,7 @@ export namespace ZerOS {
       let splashReadback = true;
       const applyGpuCommand = GpuSeatRoot.Hardware.Motherboard.applyGpuCommand;
       const applyGpuBatch = GpuSeatRoot.Hardware.Motherboard.applyGpuBatch;
+      const queueGpuBatch = GpuSeatRoot.Hardware.Motherboard.queueGpuBatch;
       const pullInbox = InboxRoot.Hardware.Motherboard.pullInbox;
       const drainInboxThrough = InboxRoot.Hardware.Motherboard.drainInboxThrough;
       const Exchange = PortRoot.Hardware.Motherboard.Slot.Exchange;
@@ -73,10 +89,80 @@ export namespace ZerOS {
       const State = PortRoot.Hardware.Motherboard.Slot.State;
       const queryHardware = QueryRoot.Hardware.Motherboard.queryHardware;
       const sharedMemoryLink = MemoryLinkRoot.Hardware.Motherboard.sharedMemoryLink;
+      const SyncMemoryKind = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryKind;
+      const SyncMemoryStatus = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryStatus;
+      const SyncMemorySlot = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemorySlot;
+      const SyncMemoryWord = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryWord;
+      const SyncMemoryLaneBytes = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryLaneBytes;
+      const SyncMemoryControlBytes = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryControlBytes;
+      const syncMemoryControlView = SyncMemoryMailboxRoot.Hardware.Motherboard.syncMemoryControl;
+      const syncMemoryWordView = SyncMemoryMailboxRoot.Hardware.Motherboard.syncMemoryWords;
       const watchEntropyLine = EntropyLineRoot.Hardware.Motherboard.watchEntropyLine;
       const watchClockLine = ClockLineRoot.Hardware.Motherboard.watchClockLine;
+      const watchZxd2Line = Zxd2LineRoot.Hardware.Motherboard.watchZxd2Line;
       const EntropyLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.EntropyLine;
       const ClockLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.ClockLine;
+      const Zxd2LineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.Zxd2Line;
+
+      /* One NAS OFFER is normally in flight at a time; reuse its request copy so
+         multi-megabyte writes do not churn the young generation every command. */
+      let offerRequestScratch = new Uint8Array(0);
+      let offerRequestBusy = false;
+      const releaseNothing = (): void => undefined;
+      const DirectCarryDetachThreshold = 262144;
+
+      /* Large direct CARRY replies arrive as fresh WebSocket ArrayBuffers.
+         They are copied into published memory here and are never cached, so
+         release the backing store immediately instead of letting external
+         memory accumulate until a major GC pause lands inside a read. */
+      function releaseDirectCarryReply(bytes: Uint8Array): void {
+        if (bytes.length <= DirectCarryDetachThreshold) {
+          return;
+        }
+        const buffer = bytes.buffer;
+        if (!(buffer instanceof ArrayBuffer) || buffer.byteLength <= DirectCarryDetachThreshold) {
+          return;
+        }
+        const detachable = buffer as unknown as {
+          readonly detached?: boolean;
+          transfer?: (newLength?: number) => unknown;
+        };
+        if (detachable.detached === true || typeof detachable.transfer !== "function") {
+          return;
+        }
+        try {
+          detachable.transfer(0);
+        } catch {
+          /* Older engines may refuse; the bytes were already copied. */
+        }
+      }
+
+      function acquireOfferRequest(address: bigint, length: number): { readonly request: Uint8Array; readonly release: () => void } {
+        if (length === 0) {
+          return { request: new Uint8Array(0), release: releaseNothing };
+        }
+        const byteAddress = requireByteAddressOfBit(address);
+        if (offerRequestBusy) {
+          return { request: sharedMemoryLink().readByteSpan(byteAddress, length), release: releaseNothing };
+        }
+        if (offerRequestScratch.length < length) {
+          offerRequestScratch = new Uint8Array(length);
+        }
+        const request = offerRequestScratch.subarray(0, length);
+        offerRequestBusy = true;
+        try {
+          sharedMemoryLink().readByteSpanInto(byteAddress, length, request, 0);
+        } catch (error: unknown) {
+          offerRequestBusy = false;
+          throw error;
+        }
+        return {
+          request,
+          release: (): void => {
+            offerRequestBusy = false;
+          },
+        };
+      }
 
       /**
        * 方向 2：空队列返回 -1。有事件时交出 40 个八位组，调用方先回复核心再写入共享内存。
@@ -105,7 +191,7 @@ export namespace ZerOS {
 
       /** 快照已经交给核心之后再写入共享内存，避免这次搬运挡住固件读缓存。 */
       export function commitDirectionSnapshot(destination: bigint, snapshot: Uint8Array): void {
-        sharedMemoryLink().writeSpan(destination, snapshot);
+        sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(destination), snapshot);
       }
 
       /**
@@ -127,6 +213,81 @@ export namespace ZerOS {
         for (const item of waiting) {
           commitDirectionSnapshot(item.at, item.bytes);
         }
+      }
+
+      interface SyncMemoryChannel {
+        readonly controlView: Int32Array;
+        readonly words: BigInt64Array;
+        readonly lane: Uint8Array;
+      }
+      let syncMemoryChannel: SyncMemoryChannel | null = null;
+
+      /**
+       * Handle a synchronous machine-memory request from a system ZBIN image.
+       * The CPU worker blocks on the shared mailbox while the board performs
+       * the same word/span access path used by native core commands.
+       */
+      function onSyncMemoryRequest(): void {
+        const channel = syncMemoryChannel;
+        if (channel === null) {
+          return;
+        }
+        const control = channel.controlView;
+        const words = channel.words;
+        const lane = channel.lane;
+        const kind = Atomics.load(control, SyncMemorySlot.Kind);
+        const opcode = Atomics.load(control, SyncMemorySlot.Opcode);
+        const length = Atomics.load(control, SyncMemorySlot.Length);
+        const address = Atomics.load(words, SyncMemoryWord.Address);
+        const data = Atomics.load(words, SyncMemoryWord.Data);
+        void (async (): Promise<void> => {
+          try {
+            if (kind === SyncMemoryKind.WordRead) {
+              const one = await settleOne(1, opcode, address, 0n, 0, 0, 0, 0);
+              Atomics.store(words, SyncMemoryWord.Result, BigInt.asUintN(64, one.value));
+            } else if (kind === SyncMemoryKind.WordWrite) {
+              await settleOne(1, opcode, address, data, 0, 0, 0, 0);
+            } else if (kind === SyncMemoryKind.BulkRead) {
+              if (!Number.isInteger(length) || length < 0 || length > SyncMemoryLaneBytes) {
+                throw new Error(`${seatPrefix} sync memory bulk read length is out of range`);
+              }
+              const byteAddress = requireByteAddressOfBit(address);
+              await demandBytes(address, length);
+              sharedMemoryLink().readByteSpanInto(byteAddress, length, lane, 0);
+              if (length > 0) {
+                noteModeSpan(address, lane.subarray(0, length), "span-r");
+              }
+            } else if (kind === SyncMemoryKind.BulkWrite) {
+              if (!Number.isInteger(length) || length < 0 || length > SyncMemoryLaneBytes) {
+                throw new Error(`${seatPrefix} sync memory bulk write length is out of range`);
+              }
+              const byteAddress = requireByteAddressOfBit(address);
+              await demandBytes(address, length);
+              const bytes = lane.subarray(0, length);
+              sharedMemoryLink().writeByteSpan(byteAddress, bytes);
+              if (length > 0) {
+                noteModeSpan(address, bytes, "span-w");
+                noteDebugSpan(address, bytes);
+                noteFirmwareSpan(address, bytes);
+                flushSnapshots();
+              }
+            } else {
+              throw new Error(`${seatPrefix} sync memory request kind is invalid`);
+            }
+            Atomics.store(control, SyncMemorySlot.Status, SyncMemoryStatus.Ok);
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : `${seatPrefix} machine memory access failed`;
+            const encoded = new TextEncoder().encode(message);
+            const count = Math.min(encoded.length, lane.length);
+            if (count > 0) {
+              lane.set(encoded.subarray(0, count), 0);
+            }
+            Atomics.store(control, SyncMemorySlot.ErrorLength, count);
+            Atomics.store(control, SyncMemorySlot.Status, SyncMemoryStatus.Failed);
+          }
+          Atomics.add(control, SyncMemorySlot.Wake, 1);
+          Atomics.notify(control, SyncMemorySlot.Wake);
+        })();
       }
       const MailMessage = MailboxRoot.Hardware.Motherboard.MailMessage;
       const SpanCeilBytes = MailboxRoot.Hardware.Motherboard.SpanCeilBytes;
@@ -154,6 +315,7 @@ export namespace ZerOS {
       const traceInstant = TracePageRoot.Hardware.Diagnostics.traceInstant;
       const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
       const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
+      const perfProbeBuffer = PerfProbeRoot.Hardware.Diagnostics.perfProbeBuffer;
       const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
       const TraceOp = TraceOpRoot.Hardware.Diagnostics.TraceOp;
       const TraceLayer = TraceOpRoot.Hardware.Diagnostics.TraceLayer;
@@ -218,65 +380,9 @@ export namespace ZerOS {
        */
       const TaskDiagBase = 4416n;
 
-      /** 固件键盘环：6528 是写入次数，6656 起五个槽，每槽两个字加一个关联号。 */
-      const KeyRingCount = 6528n;
-      const KeyRingBase = 6656n;
       /** 和 Bios 的 6592、内核 FirmwareBreak 是同一个字。主板只置共享旗标，监督核自己把 1 写进这个字。 */
       const foregroundBreakShared = new SharedArrayBuffer(4);
       const foregroundBreakView = new Int32Array(foregroundBreakShared);
-      const KeyRingStride = 128n;
-      const KeyRingSlots = 5n;
-      let lastKeyCount = -1n;
-
-      function readSharedWord(address: bigint): bigint {
-        const bytes = sharedMemoryLink().readSpan(address, 8);
-        if (bytes.length < 8) {
-          return 0n;
-        }
-        let value = 0n;
-        for (let index = 0; index < 8; index += 1) {
-          value |= BigInt(bytes[index] ?? 0) << BigInt(index * 8);
-        }
-        return value;
-      }
-
-      /** 键盘环次数增加时，按槽里的关联号发一条客侧消费事件。 */
-      function noteKeyRingCount(): void {
-        try {
-          const count = readSharedWord(KeyRingCount);
-          if (lastKeyCount < 0n) {
-            lastKeyCount = count > 0n ? count - 1n : 0n;
-          }
-          while (lastKeyCount < count) {
-            lastKeyCount += 1n;
-            const slot = (lastKeyCount - 1n) % KeyRingSlots;
-            const at = KeyRingBase + slot * KeyRingStride;
-            /* poll 在次数增加前把本次 ZKP1 关联号写到 5120；这里读同一个号。 */
-            const packed = readSharedWord(at);
-            const unit = packed & 65535n;
-            const ctrl = (packed & 131072n) !== 0n;
-            /* ZKP1 的 Ctrl 加字母。C 的低五位是 3，和行规程里的中断字节相同。 */
-            if (ctrl && (unit === 67n || unit === 99n)) {
-              notifyCpuBreak();
-            }
-            const correlation = (packed / 4294967296n) & 0xffffn;
-            if (correlation === 0n) {
-              continue;
-            }
-            traceInstant(
-              TraceOp.KeyConsumed,
-              TraceLayer.Host,
-              -1,
-              Number(correlation & 0xffffn),
-              Number(packed % 65536n),
-            );
-            /* 松开键的 poll 也会成功，但环次数不增加。只在这里通知 CPU，避免把下一次按下提前记成已取。 */
-            notifyCpuRing();
-          }
-        } catch {
-          /* 环不可读时不影响键盘。 */
-        }
-      }
 
       function emitTaskDiagWord(word: bigint): void {
         const kind = Number(word % 16n);
@@ -301,9 +407,6 @@ export namespace ZerOS {
         if (address === TaskDiagBase) {
           emitTaskDiagWord(value);
         }
-        if (address === KeyRingCount) {
-          noteKeyRingCount();
-        }
       }
 
       /** 原生核整段写回时，取出诊断字那一个整字。 */
@@ -311,9 +414,6 @@ export namespace ZerOS {
         const word = spanWord(address, bytes, TaskDiagBase);
         if (word !== null) {
           emitTaskDiagWord(word);
-        }
-        if (spanWord(address, bytes, KeyRingCount) !== null) {
-          noteKeyRingCount();
         }
       }
 
@@ -455,9 +555,48 @@ export namespace ZerOS {
       }
       const toMemoryOpcode = OpcodeRoot.Hardware.Motherboard.toMemoryOpcode;
       const memoryOpcodeWidth = OpcodeRoot.Hardware.Motherboard.memoryOpcodeWidth;
+      const inputRingContainsBit = InputRingRoot.Hardware.Input.inputRingContainsBit;
+      const inputRingReadWide = InputRingRoot.Hardware.Input.inputRingReadWide;
+      const inputRingWriteWide = InputRingRoot.Hardware.Input.inputRingWriteWide;
       const machineMap = MapRoot.Hardware.Cpu.machineMap;
-      const bringIn = MapRoot.Hardware.Cpu.bringIn;
+      const bringInRanges = MapRoot.Hardware.Cpu.bringInRanges;
       const ChannelDirectionRead = 0;
+
+      /**
+       * ZKP2/ZPP2 输入环不在主存阵列里，而在 InputRingPage 的独立共享页上。
+       * 解释执行的固件（Bios）访存会经主板的内存通道；这里把落在输入环位段的
+       * 读写直接送到共享页，原生内核则由 NativeCore 走同一份字节。宽度与主存
+       * 通道一致：16/32/64 位读按有符号扩展回寄存器。
+       */
+      function inputRingMemory(
+        opcode: number,
+        address: bigint,
+        data: bigint,
+      ): { readonly hit: false } | { readonly hit: true; readonly isStore: boolean; readonly value: bigint } {
+        if (address < 0n || address % 8n !== 0n || !inputRingContainsBit(Number(address))) {
+          return { hit: false };
+        }
+        const memoryOpcode = toMemoryOpcode(opcode);
+        if (memoryOpcode === null) {
+          return { hit: false };
+        }
+        const bits = memoryOpcodeWidth(memoryOpcode);
+        if (bits !== 8 && bits !== 16 && bits !== 32 && bits !== 64) {
+          return { hit: false };
+        }
+        const count = bits / 8;
+        if (memoryOpcodeDirection(memoryOpcode) === ChannelDirectionRead) {
+          const raw = inputRingReadWide(Number(address), count);
+          if (raw === null) {
+            throw new Error(`${seatPrefix} input ring read is outside the page`);
+          }
+          return { hit: true, isStore: false, value: count === 1 ? raw : BigInt.asIntN(bits, raw) };
+        }
+        if (!inputRingWriteWide(Number(address), count, data)) {
+          throw new Error(`${seatPrefix} input ring write is outside the page`);
+        }
+        return { hit: true, isStore: true, value: 0n };
+      }
 
       interface LiveCore {
         readonly worker: Worker;
@@ -467,6 +606,7 @@ export namespace ZerOS {
       let cpuWorker: Worker | null = null;
       let entropyLineWatching = false;
       let clockLineWatching = false;
+      let zxd2LineWatching = false;
       let declared = 0;
       const live = new Map<number, LiveCore>();
 
@@ -688,6 +828,7 @@ export namespace ZerOS {
               }
               /* 提交即完成。副本稍后送到页面，监督核不必等这一帧扫完。 */
               const hand = beginHandoff(batch);
+              void hand.accepted.catch((): void => undefined);
               void hand.frame.then((frame): void => {
                 perfMark(PerfProbeKind.GpuPresent, probeId, frame.frameWidth, frame.frameHeight, 0);
                 perfCounter(PerfProbeKind.GpuPresent);
@@ -695,18 +836,35 @@ export namespace ZerOS {
                   frame.bitmap?.close();
                 }
               }, (): void => undefined);
-              /* 非默认档会在进轮询前先 present 一次。提交若一直不应，固件就看不到 5952，
-                 4096 也写不上。到点仍把这一拍交回，画面可以晚到。 */
-              await Promise.race([
-                hand.accepted.then((): void => undefined, (): void => undefined),
-                new Promise<void>((resolve): void => {
-                  setTimeout(resolve, 250);
-                }),
-              ]);
+              /* 提交即交回：命令和提交已经在同一条消息里进入显卡线程，监督核
+                 不再等返回 accepted；帧由 hand.frame 在显卡完成后送回。 */
               replyCore(port, true, true, 0n, "");
               return;
             }
-            const id = await applyGpuCommand(record);
+            const outcome = await applyGpuCommand(record);
+            const outputBytes = outcome.bytes;
+            const computeDst = record["computeDst"];
+            if (outputBytes !== null) {
+              if (typeof computeDst !== "number" || !Number.isSafeInteger(computeDst) || computeDst < 0 || computeDst % 8 !== 0) {
+                replyCore(port, false, true, 0n, `${seatPrefix} compute output address is invalid`);
+                return;
+              }
+              const expected = record["computeBytes"];
+              if (typeof expected === "number" && expected !== outputBytes.byteLength) {
+                replyCore(port, false, true, 0n, `${seatPrefix} compute output byte length mismatch`);
+                return;
+              }
+              const target = BigInt(computeDst);
+              await demandBytes(target, outputBytes.byteLength);
+              sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(target), outputBytes);
+              noteModeSpan(target, outputBytes, "span-w");
+              noteDebugSpan(target, outputBytes);
+              noteFirmwareSpan(target, outputBytes);
+              flushSnapshots();
+              replyCore(port, true, false, BigInt(outputBytes.byteLength), "");
+              return;
+            }
+            const id = outcome.value;
             if (id === null) {
               replyCore(port, true, true, 0n, "");
               return;
@@ -741,15 +899,13 @@ export namespace ZerOS {
           }
           batch.push(item as Record<string, unknown>);
         }
-        void (async (): Promise<void> => {
-          try {
-            await applyGpuBatch(batch);
-            port.postMessage({ kind: "gpu-batch-result", ok: true, message: "" });
-          } catch (error: unknown) {
-            const message = error instanceof Error ? error.message : `${seatPrefix} the GPU batch failed`;
-            port.postMessage({ kind: "gpu-batch-result", ok: false, message });
-          }
-        })();
+        try {
+          queueGpuBatch(batch);
+          port.postMessage({ kind: "gpu-batch-result", ok: true, message: "" });
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : `${seatPrefix} the GPU batch failed`;
+          port.postMessage({ kind: "gpu-batch-result", ok: false, message });
+        }
       }
 
       /**
@@ -757,17 +913,24 @@ export namespace ZerOS {
        * 搬运失败不写半页。普通内存地址直接返回。
        */
       async function demandBytes(address: bigint, byteCount: number): Promise<void> {
-        await bringIn(
+        const byteAddress = byteAddressOfBit(address);
+        if (byteAddress === null) {
+          return;
+        }
+        await bringInRanges(
           machineMap(),
-          address,
+          byteAddress,
           byteCount,
-          async (page): Promise<Uint8Array | null> => {
+          async (run): Promise<Uint8Array | null> => {
             try {
-              const carried = await Carry(page.port, page.handle, page.offset, page.count);
+              if (run.offset > BigInt(Number.MAX_SAFE_INTEGER)) {
+                return null;
+              }
+              const carried = await Carry(run.port, run.handle, Number(run.offset), run.count);
               if (carried === null) {
                 return null;
               }
-              if (carried.status !== 0 || carried.bytes.length !== page.count) {
+              if (carried.status !== 0 || carried.bytes.length !== run.count) {
                 return null;
               }
               return carried.bytes;
@@ -776,7 +939,7 @@ export namespace ZerOS {
             }
           },
           (at, bytes): void => {
-            sharedMemoryLink().writeSpan(at, bytes);
+            sharedMemoryLink().writeByteSpan(at, bytes);
           },
         );
       }
@@ -817,7 +980,12 @@ export namespace ZerOS {
             port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
             return;
           }
-          port.postMessage({ kind: "port-result", ok: true, value: address, message: "" });
+          const bitAddress = bitAddressOfByte(address);
+          if (bitAddress === null) {
+            port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
+            return;
+          }
+          port.postMessage({ kind: "port-result", ok: true, value: bitAddress, message: "" });
           return;
         }
         const address = record["address"];
@@ -826,18 +994,31 @@ export namespace ZerOS {
           port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
           return;
         }
-        const region = machineMap().region(address, length);
+        const byteAddress = byteAddressOfBit(address);
+        if (byteAddress === null) {
+          port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
+          return;
+        }
+        const region = machineMap().region(byteAddress, length);
         if (region === null) {
           port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
           return;
         }
         try {
-          sharedMemoryLink().writeSpan(region.address, new Uint8Array(region.octets));
+          /* Zero in bounded chunks instead of allocating the whole mapping. */
+          const zero = new Uint8Array(1024 * 1024);
+          let cleared = 0n;
+          while (cleared < region.octets) {
+            const remaining = region.octets - cleared;
+            const take = remaining < BigInt(zero.length) ? Number(remaining) : zero.length;
+            sharedMemoryLink().writeByteSpan(region.address + cleared, zero.subarray(0, take));
+            cleared += BigInt(take);
+          }
         } catch {
           port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
           return;
         }
-        if (!machineMap().unmap(address, length)) {
+        if (!machineMap().unmap(byteAddress, length)) {
           port.postMessage({ kind: "port-result", ok: false, value: 0n, message: "map request was rejected" });
           return;
         }
@@ -860,6 +1041,10 @@ export namespace ZerOS {
             if (typeof index !== "number" || typeof handle !== "number" || typeof offset !== "number" || typeof address !== "bigint" || typeof count !== "number") {
               throw new Error(`${seatPrefix} fill command is incomplete`);
             }
+            const byteAddress = byteAddressOfBit(address);
+            if (byteAddress === null) {
+              throw new Error(`${seatPrefix} fill address is not an aligned byte address`);
+            }
             void Carry(index, handle, offset, count).then(async (carried) => {
               if (carried === null) {
                 port.postMessage({ kind: "port-result", ok: false, value: 0n, message: `${seatPrefix} this port cannot fill` });
@@ -872,20 +1057,26 @@ export namespace ZerOS {
               try {
                 /* 整段一次写完时，主板线程停在内存事务里，F12 和设置页的绘制都要等这次装入结束。
                    每 32KiB 让出一次消息循环，键盘和固件交换才能插进来。 */
-                const piece = 32768;
+                const piece = 1048576;
                 const bytes = carried.bytes;
-                let cursor = 0;
-                while (cursor < bytes.length) {
-                  const next = Math.min(bytes.length, cursor + piece);
-                  sharedMemoryLink().writeSpan(address + BigInt(cursor) * 8n, bytes.subarray(cursor, next));
-                  cursor = next;
-                  if (cursor < bytes.length) {
-                    await new Promise<void>((resolve): void => {
-                      setTimeout(resolve, 0);
-                    });
+                if (bytes.length <= piece) {
+                  sharedMemoryLink().writeByteSpan(byteAddress, bytes);
+                } else {
+                  let cursor = 0;
+                  while (cursor < bytes.length) {
+                    const next = Math.min(bytes.length, cursor + piece);
+                    sharedMemoryLink().writeByteSpan(byteAddress + BigInt(cursor), bytes.subarray(cursor, next));
+                    cursor = next;
+                    if (cursor < bytes.length) {
+                      await new Promise<void>((resolve): void => {
+                        setTimeout(resolve, 0);
+                      });
+                    }
                   }
                 }
-                port.postMessage({ kind: "port-result", ok: true, value: BigInt(bytes.length), message: "" });
+                const carriedLength = bytes.length;
+                releaseDirectCarryReply(bytes);
+                port.postMessage({ kind: "port-result", ok: true, value: BigInt(carriedLength), message: "" });
               } catch (error: unknown) {
                 const message = error instanceof Error ? error.message : `${seatPrefix} a handle read failed`;
                 port.postMessage({ kind: "port-result", ok: false, value: 0n, message });
@@ -908,8 +1099,8 @@ export namespace ZerOS {
             if (requestLength < 0 || replyMax < 0 || requestLength > 268435456 || replyMax > 268435456) {
               throw new Error(`${seatPrefix} offer length is out of range`);
             }
-            const request = requestLength === 0 ? new Uint8Array(0) : sharedMemoryLink().readSpan(requestAddress, requestLength);
-            void Offer(index, request, replyMax).then((offered) => {
+            const lease = acquireOfferRequest(requestAddress, requestLength);
+            void Offer(index, lease.request, replyMax).then((offered) => {
               if (offered === null) {
                 port.postMessage({ kind: "port-result", ok: false, value: 0n, message: `${seatPrefix} this port cannot offer` });
                 return;
@@ -921,7 +1112,7 @@ export namespace ZerOS {
               }
               try {
                 if (offered.bytes.length > 0) {
-                  sharedMemoryLink().writeSpan(replyAddress, offered.bytes);
+                  sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(replyAddress), offered.bytes);
                 }
                 port.postMessage({ kind: "port-result", ok: true, value: BigInt(offered.bytes.length), message: "" });
               } catch (error: unknown) {
@@ -931,7 +1122,7 @@ export namespace ZerOS {
             }).catch((error: unknown) => {
               const message = error instanceof Error ? error.message : `${seatPrefix} an offer failed`;
               port.postMessage({ kind: "port-result", ok: false, value: 0n, message });
-            });
+            }).finally(lease.release);
             return;
           }
           if (kind === "fill") {
@@ -949,7 +1140,7 @@ export namespace ZerOS {
               port.postMessage({ kind: "port-result", ok: true, value: BigInt(-drained.status), message: "" });
               return;
             }
-            sharedMemoryLink().writeSpan(address, drained.bytes);
+            sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(address), drained.bytes);
             port.postMessage({ kind: "port-result", ok: true, value: BigInt(drained.bytes.length), message: "" });
             return;
           }
@@ -1150,6 +1341,13 @@ export namespace ZerOS {
         d: number,
       ): Promise<SettledAccess> {
         if (tag === 1) {
+          const ring = inputRingMemory(opcode, address, data);
+          if (ring.hit) {
+            if (!ring.isStore) {
+              noteModeLoad(address, ring.value);
+            }
+            return { value: ring.value, found: 0, span: null };
+          }
           /* 编译器帧指针格是普通内存。装入程序占着 NAS 搬运时，按页调入会一直等。 */
           if (address !== 70729728n) {
             await demandAccess(address, opcode);
@@ -1247,7 +1445,7 @@ export namespace ZerOS {
           if (drained.status !== 0) {
             return { value: BigInt(-drained.status), found: 0, span: null };
           }
-          sharedMemoryLink().writeSpan(address, drained.bytes);
+          sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(address), drained.bytes);
           return { value: BigInt(drained.bytes.length), found: 0, span: null };
         }
         if (tag === 6) {
@@ -1258,15 +1456,22 @@ export namespace ZerOS {
           if (carried.status !== 0) {
             return { value: BigInt(-carried.status), found: 0, span: null };
           }
-          sharedMemoryLink().writeSpan(address, carried.bytes);
-          return { value: BigInt(carried.bytes.length), found: 0, span: null };
+          sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(address), carried.bytes);
+          const carriedLength = carried.bytes.length;
+          releaseDirectCarryReply(carried.bytes);
+          return { value: BigInt(carriedLength), found: 0, span: null };
         }
         if (tag === 10) {
           if (!Number.isInteger(b) || !Number.isInteger(c) || b < 0 || c < 0 || b > 268435456 || c > 268435456) {
             throw new Error(`${seatPrefix} offer length is out of range`);
           }
-          const request = b === 0 ? new Uint8Array(0) : sharedMemoryLink().readSpan(address, b);
-          const offered = await Offer(a, request, c);
+          const lease = acquireOfferRequest(address, b);
+          let offered: Awaited<ReturnType<typeof Offer>>;
+          try {
+            offered = await Offer(a, lease.request, c);
+          } finally {
+            lease.release();
+          }
           if (offered === null) {
             throw new Error(`${seatPrefix} this port cannot offer`);
           }
@@ -1275,7 +1480,7 @@ export namespace ZerOS {
             return { value: BigInt(-status), found: 0, span: null };
           }
           if (offered.bytes.length > 0) {
-            sharedMemoryLink().writeSpan(data, offered.bytes);
+            sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(data), offered.bytes);
           }
           return { value: BigInt(offered.bytes.length), found: 0, span: null };
         }
@@ -1370,6 +1575,10 @@ export namespace ZerOS {
 
       function onCoreExec(port: MessagePort, data: unknown): void {
         const record = asRecord(data);
+        if (record?.["kind"] === "sync-memory") {
+          onSyncMemoryRequest();
+          return;
+        }
         if (record?.["kind"] === "inbox") {
           const word = pullInbox();
           port.postMessage({
@@ -1384,7 +1593,22 @@ export namespace ZerOS {
           return;
         }
         if (record?.["kind"] === "xchg" || record?.["kind"] === "fill" || record?.["kind"] === "carry" || record?.["kind"] === "offer" || record?.["kind"] === "mmap" || record?.["kind"] === "munmap" || record?.["kind"] === "port-state" || record?.["kind"] === "port-char" || record?.["kind"] === "port-byte" || record?.["kind"] === "query" || record?.["kind"] === "query-span") {
-          onCorePort(port, record);
+          const tag = record["tag"];
+          if (typeof tag === "number") {
+            const raw = port;
+            const tagged = {
+              postMessage(message: unknown): void {
+                if (typeof message === "object" && message !== null) {
+                  raw.postMessage({ ...(message as Record<string, unknown>), tag });
+                } else {
+                  raw.postMessage(message);
+                }
+              },
+            } as unknown as MessagePort;
+            onCorePort(tagged, record);
+          } else {
+            onCorePort(port, record);
+          }
           return;
         }
         if (record?.["kind"] === "gpu") {
@@ -1403,21 +1627,21 @@ export namespace ZerOS {
           const address = record["address"];
           const bytes = record["bytes"];
           if (typeof address !== "bigint" || !(bytes instanceof Uint8Array) || bytes.length < 1 || bytes.length > SpanCeilBytes || address < 0n || address % 8n !== 0n) {
-            port.postMessage({ kind: "store-span-result", ok: false, message: `${seatPrefix} native store failed` });
+            port.postMessage({ kind: "store-span-result", ok: false, message: `${seatPrefix} native store failed`, tag: record["tag"] });
             return;
           }
           void (async (): Promise<void> => {
             try {
               await demandBytes(address, bytes.length);
-              sharedMemoryLink().writeSpan(address, bytes);
+              sharedMemoryLink().writeByteSpan(requireByteAddressOfBit(address), bytes);
               noteModeSpan(address, bytes, "span-w");
               noteDebugSpan(address, bytes);
               noteFirmwareSpan(address, bytes);
               flushSnapshots();
-              port.postMessage({ kind: "store-span-result", ok: true, message: "" });
+              port.postMessage({ kind: "store-span-result", ok: true, message: "", tag: record["tag"] });
             } catch (error: unknown) {
               const message = error instanceof Error ? error.message : `${seatPrefix} native store failed`;
-              port.postMessage({ kind: "store-span-result", ok: false, message });
+              port.postMessage({ kind: "store-span-result", ok: false, message, tag: record["tag"] });
             }
           })();
           return;
@@ -1426,7 +1650,7 @@ export namespace ZerOS {
           const addresses = record["addresses"];
           const parts = record["parts"];
           if (!isUnknownList(addresses) || !isUnknownList(parts) || addresses.length !== parts.length || addresses.length < 2 || addresses.length > 128) {
-            port.postMessage({ kind: "store-spans-result", ok: false, message: `${seatPrefix} native store failed` });
+            port.postMessage({ kind: "store-spans-result", ok: false, message: `${seatPrefix} native store failed`, tag: record["tag"] });
             return;
           }
           const runs: { readonly address: bigint; readonly bytes: Uint8Array }[] = [];
@@ -1443,16 +1667,23 @@ export namespace ZerOS {
             try {
               for (const run of runs) {
                 await demandBytes(run.address, run.bytes.length);
-                sharedMemoryLink().writeSpan(run.address, run.bytes);
+              }
+              sharedMemoryLink().writeByteSpans(
+                runs.map((run): { readonly address: bigint; readonly bytes: Uint8Array } => ({
+                  address: requireByteAddressOfBit(run.address),
+                  bytes: run.bytes,
+                })),
+              );
+              for (const run of runs) {
                 noteModeSpan(run.address, run.bytes, "span-w");
                 noteDebugSpan(run.address, run.bytes);
                 noteFirmwareSpan(run.address, run.bytes);
               }
               flushSnapshots();
-              port.postMessage({ kind: "store-spans-result", ok: true, message: "" });
+              port.postMessage({ kind: "store-spans-result", ok: true, message: "", tag: record["tag"] });
             } catch (error: unknown) {
               const message = error instanceof Error ? error.message : `${seatPrefix} native store failed`;
-              port.postMessage({ kind: "store-spans-result", ok: false, message });
+              port.postMessage({ kind: "store-spans-result", ok: false, message, tag: record["tag"] });
             }
           })();
           return;
@@ -1461,18 +1692,42 @@ export namespace ZerOS {
           const address = record["address"];
           const length = record["length"];
           if (typeof address !== "bigint" || typeof length !== "number" || !Number.isInteger(length) || length < 1 || length > SpanCeilBytes || address < 0n || address % 8n !== 0n) {
-            port.postMessage({ kind: "load-span-result", ok: false, bytes: null, message: `${seatPrefix} install memory access` });
+            port.postMessage({ kind: "load-span-result", ok: false, bytes: null, message: `${seatPrefix} install memory access`, tag: record["tag"] });
             return;
           }
           void (async (): Promise<void> => {
             try {
               await demandBytes(address, length);
-              const bytes = sharedMemoryLink().readSpan(address, length);
+              const bytes = sharedMemoryLink().readByteSpan(requireByteAddressOfBit(address), length);
               noteModeSpan(address, bytes, "span-r");
-              port.postMessage({ kind: "load-span-result", ok: true, bytes, message: "" });
+              port.postMessage({ kind: "load-span-result", ok: true, bytes, message: "", tag: record["tag"] });
             } catch (error: unknown) {
               const message = error instanceof Error ? error.message : `${seatPrefix} install memory access`;
-              port.postMessage({ kind: "load-span-result", ok: false, bytes: null, message });
+              port.postMessage({ kind: "load-span-result", ok: false, bytes: null, message, tag: record["tag"] });
+            }
+          })();
+          return;
+        }
+        if (record?.["kind"] === "move-span") {
+          const from = record["from"];
+          const to = record["to"];
+          const length = record["length"];
+          if (typeof from !== "bigint" || typeof to !== "bigint" || typeof length !== "number"
+            || !Number.isInteger(length) || length < 1 || length > SpanCeilBytes
+            || from < 0n || to < 0n || from % 8n !== 0n || to % 8n !== 0n) {
+            port.postMessage({ kind: "move-span-result", ok: false, message: `${seatPrefix} native move failed`, tag: record["tag"] });
+            return;
+          }
+          void (async (): Promise<void> => {
+            try {
+              await demandBytes(from, length);
+              await demandBytes(to, length);
+              sharedMemoryLink().moveByteSpan(requireByteAddressOfBit(from), requireByteAddressOfBit(to), length);
+              flushSnapshots();
+              port.postMessage({ kind: "move-span-result", ok: true, message: "", tag: record["tag"] });
+            } catch (error: unknown) {
+              const message = error instanceof Error ? error.message : `${seatPrefix} native move failed`;
+              port.postMessage({ kind: "move-span-result", ok: false, message, tag: record["tag"] });
             }
           })();
           return;
@@ -1495,6 +1750,20 @@ export namespace ZerOS {
         }
         void (async (): Promise<void> => {
           try {
+            const ring = inputRingMemory(opcode, address, word);
+            if (ring.hit) {
+              if (!ring.isStore) {
+                noteModeLoad(address, ring.value);
+              }
+              port.postMessage({
+                kind: "exec-result",
+                ok: true,
+                isStore: ring.isStore,
+                value: ring.value,
+                message: "",
+              });
+              return;
+            }
             /* 编译器帧指针格是普通内存。装入程序占着 NAS 搬运时，按页调入会一直等。 */
             if (address !== 70729728n) {
               await demandAccess(address, opcode);
@@ -1531,6 +1800,17 @@ export namespace ZerOS {
         worker.postMessage({ kind: "trace", buffer });
       }
 
+      /** 把性能探针页交给 CPU 线程与全部核心线程；未创建时绑定消息会补带。 */
+      export function attachPerfProbe(buffer: SharedArrayBuffer | null): void {
+        const worker = cpuWorker;
+        if (worker !== null) {
+          worker.postMessage({ kind: "perf-probe", buffer });
+        }
+        for (const entry of live.values()) {
+          entry.worker.postMessage({ kind: "perf-probe", buffer });
+        }
+      }
+
       function mountOne(ordinal: number): void {
         const worker = QueuedRoot.Hardware.Motherboard.openCoreWorker(ordinal);
         const boardChannel = new MessageChannel();
@@ -1551,6 +1831,9 @@ export namespace ZerOS {
             cpuPort: cpuChannel.port2,
             metrics: QueryRoot.Hardware.Motherboard.openQueryPage(),
             trace: traceBuffer(),
+            perf: perfProbeBuffer(),
+            ramPool: sharedMemoryLink().ramPool,
+            ramDirectory: sharedMemoryLink().ramDirectory,
           },
           [boardChannel.port2, cpuChannel.port2],
         );
@@ -1566,7 +1849,7 @@ export namespace ZerOS {
         const supported = BoardSupportRoot.Hardware.Motherboard.SupportedCpuProtocols;
         const worker = QueuedRoot.Hardware.Motherboard.openCpuWorker();
         cpuWorker = worker;
-        /* 电平在主板线程上变。转到 CPU 线程，由那一台已经存在的 ZIRQ1 登记并跟随。 */
+        /* 电平在主板线程上变。转到 CPU 线程，由那一台已经存在的 ZIRQ2 登记并跟随。 */
         if (!entropyLineWatching) {
           entropyLineWatching = true;
           watchEntropyLine((line, high): void => {
@@ -1587,6 +1870,16 @@ export namespace ZerOS {
             current.postMessage({ kind: ClockLineMessage, line, high });
           });
         }
+        if (!zxd2LineWatching) {
+          zxd2LineWatching = true;
+          watchZxd2Line((line, high): void => {
+            const current = cpuWorker;
+            if (current === null) {
+              return;
+            }
+            current.postMessage({ kind: Zxd2LineMessage, line, high });
+          });
+        }
         MetricPageRoot.Hardware.Motherboard.onDisplayBeat((): void => {
           worker.postMessage({ kind: "beat" });
         });
@@ -1605,14 +1898,37 @@ export namespace ZerOS {
           `${seatPrefix} the CPU thread is not ready`,
         );
         await ready;
+        const memoryChannel = new MessageChannel();
+        memoryChannel.port1.onmessage = (event: MessageEvent): void => {
+          onCoreExec(memoryChannel.port1, event.data as unknown);
+        };
+        memoryChannel.port1.start();
+        const syncMemoryControl = new SharedArrayBuffer(SyncMemoryControlBytes);
+        const syncMemoryLane = new SharedArrayBuffer(SyncMemoryLaneBytes);
+        syncMemoryChannel = {
+          controlView: syncMemoryControlView(syncMemoryControl),
+          words: syncMemoryWordView(syncMemoryControl),
+          lane: new Uint8Array(syncMemoryLane),
+        };
+        const memoryLink = sharedMemoryLink();
         worker.postMessage({
           kind: "bind",
           supported,
           clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
           metrics: QueryRoot.Hardware.Motherboard.openQueryPage(),
           trace: traceBuffer(),
+          perf: perfProbeBuffer(),
+          /* 主板与 CPU 线程共用同一块 32 KiB 锁页，kernelRead 才能读到 Smp 页。 */
+          lock: SmpLockRoot.Hardware.Cpu.smpLockBuffer(),
+          /* ZKP2/ZPP2 客机输入环共享页。宿主写帧，监督核直接读取同一份字节。 */
+          inputRing: InputRingRoot.Hardware.Input.inputRingBuffer(),
           break: foregroundBreakShared,
-        });
+          memoryPort: memoryChannel.port2,
+          syncMemoryControl,
+          syncMemoryLane,
+          ramPool: memoryLink.ramPool,
+          ramDirectory: memoryLink.ramDirectory,
+        }, [memoryChannel.port2]);
         const seated = await waitMessage(
           worker,
           (record): boolean => record["kind"] === "seated",
@@ -1886,13 +2202,13 @@ export namespace ZerOS {
       export function noteFirmwareSetup(): void {
         try {
           const link = sharedMemoryLink();
-          const handed = link.readSpan(6336n, 8);
+          const handed = link.readByteSpan(792n, 8);
           if ((handed[0] ?? 0) !== 0) {
             return;
           }
           const mode = new Uint8Array(8);
           mode[0] = 2;
-          link.writeSpan(4096n, mode);
+          link.writeByteSpan(512n, mode);
         } catch {
           return;
         }
@@ -1912,7 +2228,7 @@ export namespace ZerOS {
         const bytes = new Uint8Array(8);
         bytes[0] = 1;
         try {
-          sharedMemoryLink().writeSpan(6592n, bytes);
+          sharedMemoryLink().writeByteSpan(824n, bytes);
         } catch {
           /* 共享页还没接上时，旗标仍能把正在做的调用拉回空转。 */
         }

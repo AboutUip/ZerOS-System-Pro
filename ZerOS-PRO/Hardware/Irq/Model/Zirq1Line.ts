@@ -1,15 +1,15 @@
 /**
  * @module ZerOS.Hardware.Irq.Zirq1Line
- * @description ZIRQ1 单线状态、线号/掩码/优先级校验与快照投影
+ * @description ZIRQ2 单线状态、线号/掩码/优先级校验与快照投影
  *
  * 本模块只负责“一条线是什么”，不负责仲裁或控制器生命周期。调用方拥有
  * LineState 数组；这里不保存全局状态。
  */
 
 import {
-  ZIRQ1_ALL_CPUS,
-  ZIRQ1_LAST_LINE,
-  ZIRQ1_VECTOR_BASE,
+  ZIRQ2_ALL_CPUS,
+  ZIRQ2_LAST_LINE,
+  ZIRQ2_VECTOR_BASE,
   type ZirqCpuMask,
   type ZirqLineSnapshot,
   type ZirqTrigger,
@@ -41,7 +41,7 @@ export interface LineState {
 }
 
 export function isLineNumber(line: number): boolean {
-  return Number.isInteger(line) && line >= 0 && line <= ZIRQ1_LAST_LINE;
+  return Number.isInteger(line) && line >= 0 && line <= ZIRQ2_LAST_LINE;
 }
 
 export function isTrigger(value: unknown): value is ZirqTrigger {
@@ -54,13 +54,13 @@ export function normalizePriority(value: number): number | null {
 
 export function normalizeMask(value: ZirqCpuMask): bigint | null {
   if (typeof value === "bigint") {
-    return value >= 0n && value <= ZIRQ1_ALL_CPUS ? value : null;
+    return value >= 0n && value <= ZIRQ2_ALL_CPUS ? value : null;
   }
   if (!Number.isSafeInteger(value) || value < 0) {
     return null;
   }
   const converted = BigInt(value);
-  return converted <= ZIRQ1_ALL_CPUS ? converted : null;
+  return converted <= ZIRQ2_ALL_CPUS ? converted : null;
 }
 
 export function bitForLine(line: number): number {
@@ -78,7 +78,7 @@ export function hasCpu(mask: bigint, cpu: number): boolean {
 export function blankLine(line: number): LineState {
   return {
     line,
-    vector: ZIRQ1_VECTOR_BASE + line,
+    vector: ZIRQ2_VECTOR_BASE + line,
     registered: false,
     masked: false,
     trigger: "level",
@@ -127,7 +127,7 @@ export function lineSnapshot(state: LineState): ZirqLineSnapshot {
   });
 }
 
-/** 线号到 ZCP2 外部向量的唯一静态映射；越界返回 -1。 */
+/** 线号到 ZCP3 外部向量的唯一静态映射；越界返回 -1。 */
 export function zirqVectorForLine(line: number): number {
-  return isLineNumber(line) ? ZIRQ1_VECTOR_BASE + line : -1;
+  return isLineNumber(line) ? ZIRQ2_VECTOR_BASE + line : -1;
 }

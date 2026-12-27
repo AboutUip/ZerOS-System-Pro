@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nas.NasVerb
- * @description ZNP1 动词
+ * @description ZNP2 动词
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -51,6 +51,18 @@ export namespace ZerOS {
 
       /** 客根已存字节和所在卷还能用的字节。请求只有 8 字节头，应答 16 字节。 */
       export const NasVerbSpace = 12;
+
+      /** ZNP2 list：head 加 cursor，再用路径续传同一快照。 */
+      export const NasVerbList = 13;
+
+      /** ZNP2 release：丢弃一个目录快照。 */
+      export const NasVerbRelease = 14;
+
+      /** ZNP2 64 位文件大小查看。 */
+      export const NasVerbStat64 = 15;
+
+      /** ZNP2 64 位偏移写入：16 B 头（verb 16、mode 0、reserved u32 0、handle u16、offset u64）后接数据。 */
+      export const NasVerbWrite64 = 16;
     }
   }
 }

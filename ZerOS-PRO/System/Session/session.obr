@@ -1,28 +1,16 @@
-/* 1 号拉起的会话。用 -pie -slot 0 编译，放到 /os/session。
-   先拉起显示程序，再拉起 /os/sh。没有那份就跳过。
-   然后空转。不写控制台，也不发显卡。显示策略留在显示程序里。 */
+/* 兼容的旧会话映像。正常启动由内核服务管理器按 /etc/init.conf 启动各服务；此处不再硬编码
+   display、login 或 shell，只保留空转等待，避免任何绕过配置的隐式启动项。 */
+import memory;
 import obr.sys.os;
 import obr.proc.proc;
-import obr.text.text;
-import obr.draw.ui;
-
-deRfun launch(long home, string path): void {
-  if (obr::text::put(obr::proc::path(home), path) == 0L) {
-    obr::proc::spawn(home, 0L);
-  }
-}
 
 deRfun main(): int {
-  long bar = obr::ui::title(16L);
-  long content = obr::ui::below(0L, 16L);
-  if (content != bar) {
-    bar = 0L;
-  }
-  if (obr::ui::hit(4L, 4L, 0L, 0L, 640L, bar) != 1L && bar != 0L) {
-    bar = 0L;
-  }
   long home = obr::proc::home();
-  launch(home, "/os/display");
-  launch(home, "/bin/login");
+  while (1) {
+    memory::store64(0L, home + 128L);
+    if (obr::os::svc(21L) == 2L) {
+      obr::os::yield();
+    }
+  }
   return 0;
 }

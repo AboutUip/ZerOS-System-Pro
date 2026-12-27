@@ -9,6 +9,7 @@
    相同退出 0。有差异或一边先结束退出 1。打开、读、写失败退出 2。
    不认识的旗标写 cmp: invalid option，退出 1。 */
 #DYN
+import memory;
 import obr.sys.print;
 import obr.sys.oct;
 import obr.proc.proc;
@@ -19,7 +20,11 @@ import obr.text.num;
 import obr.text.base;
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
 }
 
 deRfun writeErr(long home, string text): void {
@@ -31,7 +36,7 @@ deRfun writeErr(long home, string text): void {
       piece = 512;
     }
     string part = text.sub(offset, piece);
-    long count = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), part);
     if (count > 0L) {
       obr::proc::write(home, 2L, 0L, count);
     }
@@ -105,8 +110,9 @@ deRfun openRead(long home, string path, long* fd): long {
   return 0L;
 }
 
-deRfun pull(long home, long fd, long buf, long* fileOff, long* got): long {
-  if (obr::proc::read(home, fd, *fileOff, 4096L) != 0L) {
+deRfun pull(long home, long fd, long buf, long* fileOff, long* got, long* eof): long {
+  /* 缓冲多留一个八位组，按 1048577 要；短读说明已到文件尾，不再单独做一次空读。 */
+  if (obr::proc::readInto(home, fd, *fileOff, buf, 1048577L) != 0L) {
     writeErr(home, "cmp: read error\n");
     return 2L;
   }
@@ -115,13 +121,20 @@ deRfun pull(long home, long fd, long buf, long* fileOff, long* got): long {
     writeErr(home, "cmp: read error\n");
     return 2L;
   }
-  if (n > 4096L) {
-    n = 4096L;
+  if (n > 1048577L) {
+    n = 1048577L;
   }
-  obr::oct::copy(obr::proc::bytes(home), buf, n);
   *fileOff = *fileOff + n;
   *got = n;
+  *eof = n < 1048577L ? 1L : 0L;
   return 0L;
+}
+
+deRfun countLines(long addr, long count): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  return memory::scan(addr, count, 0L, 0L);
 }
 
 /* mode 0 只报第一处，1 是 -l，2 是 -s。skip 两边先丢掉。limit 小于 0 表示不截断。 */
@@ -136,33 +149,47 @@ deRfun compare(long home, long mode, long fd1, long fd2, long buf1, long buf2, s
   long live2 = 1L;
   long pos = 0L;
   long newlines = 0L;
+  long lineBase = 0L;
   long differed = 0L;
   long seen = 0L;
   long skip1 = skip;
   long skip2 = skip;
+  long eof1 = 0L;
+  long eof2 = 0L;
   while (live1 == 1L || live2 == 1L) {
     if (live1 == 1L && cur1 >= n1) {
-      long got = 0L;
-      if (pull(home, fd1, buf1, &off1, &got) != 0L) {
-        return 2L;
+      if (n1 > 0L) {
+        lineBase = lineBase + countLines(buf1, n1);
       }
-      if (got == 0L) {
+      if (eof1 == 1L) {
         live1 = 0L;
       } else {
-        n1 = got;
-        cur1 = 0L;
+        long got = 0L;
+        if (pull(home, fd1, buf1, &off1, &got, &eof1) != 0L) {
+          return 2L;
+        }
+        if (got == 0L) {
+          live1 = 0L;
+        } else {
+          n1 = got;
+          cur1 = 0L;
+        }
       }
     }
     if (live2 == 1L && cur2 >= n2) {
-      long got = 0L;
-      if (pull(home, fd2, buf2, &off2, &got) != 0L) {
-        return 2L;
-      }
-      if (got == 0L) {
+      if (eof2 == 1L) {
         live2 = 0L;
       } else {
-        n2 = got;
-        cur2 = 0L;
+        long got = 0L;
+        if (pull(home, fd2, buf2, &off2, &got, &eof2) != 0L) {
+          return 2L;
+        }
+        if (got == 0L) {
+          live2 = 0L;
+        } else {
+          n2 = got;
+          cur2 = 0L;
+        }
       }
     }
     if (live1 == 0L && live2 == 0L) {
@@ -204,6 +231,59 @@ deRfun compare(long home, long mode, long fd1, long fd2, long buf1, long buf2, s
       }
       return 1L;
     }
+    /* 两边都对齐且有余量时先整段比较；相等就跳过整块，不等再按 64 KiB 找差异块，
+       块内退回 64 位字和逐字节定位。行号只在发现差异时用 memory::scan 补扫当前块前缀。 */
+    if (skip1 == 0L && skip2 == 0L && limit < 0L
+        && cur1 % 8L == 0L && cur2 % 8L == 0L) {
+      long span = n1 - cur1;
+      if (n2 - cur2 < span) {
+        span = n2 - cur2;
+      }
+      if (span > 0L) {
+        if (memory::compare(buf1 + cur1 * 8L, buf2 + cur2 * 8L, span) == 0L) {
+          cur1 = cur1 + span;
+          cur2 = cur2 + span;
+          pos = pos + span;
+          seen = seen + span;
+          continue;
+        }
+        long step = 65536L;
+        while (cur1 + step <= n1 && cur2 + step <= n2) {
+          if (memory::compare(buf1 + cur1 * 8L, buf2 + cur2 * 8L, step) != 0L) {
+            break;
+          }
+          cur1 = cur1 + step;
+          cur2 = cur2 + step;
+          pos = pos + step;
+          seen = seen + step;
+        }
+      }
+      while (cur1 + 8L <= n1 && cur2 + 8L <= n2) {
+        if (memory::load64(buf1 + cur1 * 8L) != memory::load64(buf2 + cur2 * 8L)) {
+          break;
+        }
+        cur1 = cur1 + 8L;
+        cur2 = cur2 + 8L;
+        pos = pos + 8L;
+        seen = seen + 8L;
+      }
+    }
+    if (cur1 % 8L == 0L && cur2 % 8L == 0L
+        && n1 - cur1 >= 8L && n2 - cur2 >= 8L
+        && (limit < 0L || seen + 8L <= limit)) {
+      long w1 = memory::load64(buf1 + cur1 * 8L);
+      long w2 = memory::load64(buf2 + cur2 * 8L);
+      if (w1 == w2) {
+        cur1 = cur1 + 8L;
+        cur2 = cur2 + 8L;
+        pos = pos + 8L;
+        seen = seen + 8L;
+        continue;
+      }
+    }
+    if (cur1 >= n1 || cur2 >= n2) {
+      continue;
+    }
     long b1 = u8(buf1 + cur1 * 8L);
     long b2 = u8(buf2 + cur2 * 8L);
     if (b1 != b2) {
@@ -218,7 +298,8 @@ deRfun compare(long home, long mode, long fd1, long fd2, long buf1, long buf2, s
         }
         differed = 1L;
       } else {
-        string line = name1 + " " + name2 + " differ: char " + obr::num::text(byteNo) + ", line " + obr::num::text(newlines + 1L) + "\n";
+        long lineNo = lineBase + countLines(buf1, cur1) + 1L;
+        string line = name1 + " " + name2 + " differ: char " + obr::num::text(byteNo) + ", line " + obr::num::text(lineNo) + "\n";
         if (say(home, line) != 0L) {
           return 2L;
         }
@@ -320,9 +401,10 @@ deRfun main(array[string] args): int {
     }
     return stop(home, 2L);
   }
-  long buf1 = obr::proc::alloc(home, 4096L * 8L);
-  long buf2 = obr::proc::alloc(home, 4096L * 8L);
-  if (buf1 == 0L || buf2 == 0L) {
+  long buffers = obr::proc::alloc(home, 16777344L);
+  long buf1 = buffers;
+  long buf2 = buffers + 8388672L;
+  if (buffers == 0L) {
     writeErr(home, "cmp: out of memory\n");
     if (fd1 != 0L) {
       obr::proc::close(home, fd1);
@@ -333,11 +415,6 @@ deRfun main(array[string] args): int {
     return stop(home, 2L);
   }
   long status = compare(home, mode, fd1, fd2, buf1, buf2, name1, name2, skip, limit);
-  if (fd1 != 0L) {
-    obr::proc::close(home, fd1);
-  }
-  if (fd2 != 0L) {
-    obr::proc::close(home, fd2);
-  }
+  /* 进程马上退出，描述符交给退出路径统一关闭，省掉两次服务往返。 */
   return stop(home, status);
 }

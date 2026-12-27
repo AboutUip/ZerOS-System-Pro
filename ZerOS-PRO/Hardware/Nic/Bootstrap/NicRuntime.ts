@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nic.NicRuntime
- * @description ZNC1 会话与参考服务
+ * @description ZNC2 会话与参考服务
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -23,33 +23,40 @@
 /* -------------------------------------------------------------------------- */
 
 import { ZerOS as ConfigRoot } from "../Config/NicConfig";
-import { ZerOS as OpcodeRoot } from "../Enum/NicOpcode";
 import { ZerOS as StatusRoot } from "../Enum/NicStatus";
+import { ZerOS as WireRoot } from "../Structure/NicWire";
+import { ZerOS as SessionRoot } from "./NicWireSession";
 
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Nic {
-      const ServiceUrl = ConfigRoot.Hardware.Nic.NicConfig.ServiceUrl;
+      const ServiceUrlZNC2 = ConfigRoot.Hardware.Nic.NicConfig.ServiceUrlZNC2;
       const ServiceTimeoutMs = ConfigRoot.Hardware.Nic.NicConfig.ServiceTimeoutMs;
       const FrameMax = ConfigRoot.Hardware.Nic.NicConfig.FrameMax;
       const QueueDepth = ConfigRoot.Hardware.Nic.NicConfig.QueueDepth;
       const WordOctets = ConfigRoot.Hardware.Nic.NicConfig.WordOctets;
-      const NicOpcodeInfo = OpcodeRoot.Hardware.Nic.NicOpcodeInfo;
-      const NicOpcodeSend = OpcodeRoot.Hardware.Nic.NicOpcodeSend;
-      const NicOpcodeReceive = OpcodeRoot.Hardware.Nic.NicOpcodeReceive;
-      const NicOpcodeConfig = OpcodeRoot.Hardware.Nic.NicOpcodeConfig;
-      const NicOpcodePing = OpcodeRoot.Hardware.Nic.NicOpcodePing;
+      const ZNC2FrameBytes = BigInt(ConfigRoot.Hardware.Nic.NicConfig.ZNC2FrameBytes);
+      const ZNC2BatchBytes = BigInt(ConfigRoot.Hardware.Nic.NicConfig.ZNC2BatchBytes);
+      const ZNC2Packets = BigInt(ConfigRoot.Hardware.Nic.NicConfig.ZNC2Packets);
+      const ZNC2Queues = BigInt(ConfigRoot.Hardware.Nic.NicConfig.ZNC2Queues);
       const NicStatusOk = StatusRoot.Hardware.Nic.NicStatusOk;
       const NicStatusEmpty = StatusRoot.Hardware.Nic.NicStatusEmpty;
       const NicStatusNotReady = StatusRoot.Hardware.Nic.NicStatusNotReady;
       const NicStatusTooLong = StatusRoot.Hardware.Nic.NicStatusTooLong;
+      const NicStatusBusy = StatusRoot.Hardware.Nic.NicStatusBusy;
       const NicStatusBadArgument = StatusRoot.Hardware.Nic.NicStatusBadArgument;
+      const NicStatusLost = StatusRoot.Hardware.Nic.NicStatusLost;
+      const WireStatus = WireRoot.Hardware.Nic.NicWireStatus;
       const ControlInfo = ConfigRoot.Hardware.Nic.NicConfig.ControlInfo;
       const ControlConfig = ConfigRoot.Hardware.Nic.NicConfig.ControlConfig;
+      const ControlSelect = ConfigRoot.Hardware.Nic.NicConfig.ControlSelect;
+      const ControlQueues = ConfigRoot.Hardware.Nic.NicConfig.ControlQueues;
+      const decodeNicBatch = WireRoot.Hardware.Nic.decodeNicBatch;
+      const encodeNicBatch = WireRoot.Hardware.Nic.encodeNicBatch;
+      const NicFrameHeaderBytes = WireRoot.Hardware.Nic.NicFrameHeaderBytes;
       const WireLoopback = ConfigRoot.Hardware.Nic.NicConfig.WireLoopback;
       const WireUdp = ConfigRoot.Hardware.Nic.NicConfig.WireUdp;
       const WireVirtual = ConfigRoot.Hardware.Nic.NicConfig.WireVirtual;
-      const runtimePrefix = "[ZerOS.Hardware.Nic.NicRuntime]";
 
       /* -------------------------------------------------------------------- */
       /* 2. 类型                                                               */
@@ -69,147 +76,143 @@ export namespace ZerOS {
         readonly bytes: Uint8Array;
       }
 
-      interface NicWaiter {
-        done: boolean;
-        readonly resolve: (bytes: Uint8Array) => void;
-        readonly reject: (error: Error) => void;
-        readonly timer: ReturnType<typeof setTimeout>;
+      /* -------------------------------------------------------------------- */
+      /* 3. ZNC2 会话                                                          */
+      /* -------------------------------------------------------------------- */
+
+      let session: SessionRoot.Hardware.Nic.NicWireSession | null = null;
+      let sessionUrl: string | null = null;
+      let serviceUrlZNC2: string = ServiceUrlZNC2;
+      let generation = 0n;
+      let wireText = "virtual";
+      let wireKind: number = WireVirtual;
+      let selectedTxQueue = 1;
+      let selectedTxMode = 0;
+      const pendingByQueue = new Map<number, Uint8Array[]>();
+      const queueCount = Number(ZNC2Queues);
+
+      function pendingFor(queue: number): Uint8Array[] {
+        let list = pendingByQueue.get(queue);
+        if (list === undefined) {
+          list = [];
+          pendingByQueue.set(queue, list);
+        }
+        return list;
       }
 
-      /* -------------------------------------------------------------------- */
-      /* 3. 会话                                                               */
-      /* -------------------------------------------------------------------- */
+      function validQueue(queue: number): boolean {
+        return Number.isInteger(queue) && queue >= 1 && queue <= queueCount;
+      }
 
-      let socket: WebSocket | null = null;
-      let opening: Promise<WebSocket> | null = null;
-      const waiters: NicWaiter[] = [];
+      function clearPending(): void {
+        pendingByQueue.clear();
+      }
+
+      function errorStatus(error: unknown): number {
+        if (error instanceof Error && error.name === "NicWireLostError") {
+          return NicStatusLost;
+        }
+        return NicStatusNotReady;
+      }
+
+      /** 选择后续 raw/batch 发送使用的 TX 队列和模式；由 guest 控制字设置。 */
+      export function selectTx(queue: number, mode = 0): number {
+        if (!validQueue(queue) || (mode !== 0 && mode !== 1)) {
+          return NicStatusBadArgument;
+        }
+        selectedTxQueue = queue;
+        selectedTxMode = mode;
+        return NicStatusOk;
+      }
+
+      export function txSelection(): { readonly queue: number; readonly mode: number } {
+        return { queue: selectedTxQueue, mode: selectedTxMode };
+      }
+
+      export function queueCounts(): { readonly rx: number; readonly tx: number } {
+        return { rx: queueCount, tx: queueCount };
+      }
+
+      /** 测试和嵌入环境切换 ZNC2 端点；关闭旧会话。 */
+      export function setNicServiceUrl(url: string): void {
+        if (typeof url !== "string" || !url.startsWith("ws://")) {
+          throw new Error("[ZerOS.Hardware.Nic.NicRuntime] ZNC2 URL 必须以 ws:// 开头");
+        }
+        closeSession();
+        serviceUrlZNC2 = url;
+      }
+
+      /** 关闭当前 ZNC2 会话，下一笔操作重新连接。 */
+      export function closeNicService(): void {
+        closeSession();
+      }
 
       function empty(): Uint8Array {
         return new Uint8Array(0);
       }
 
-      function asBytes(data: unknown): Uint8Array | null {
-        if (data instanceof ArrayBuffer) {
-          return new Uint8Array(data);
+      function mapWireStatus(status: number): number {
+        if (status === WireStatus.Ok) {
+          return NicStatusOk;
         }
-        if (data instanceof Uint8Array) {
-          return data;
+        if (status === WireStatus.Again) {
+          return NicStatusBusy;
         }
-        return null;
+        if (status === WireStatus.Small) {
+          return NicStatusTooLong;
+        }
+        if (status === WireStatus.Invalid) {
+          return NicStatusBadArgument;
+        }
+        if (status === WireStatus.Lost) {
+          return NicStatusLost;
+        }
+        return NicStatusNotReady;
       }
 
-      function settleWaiter(waiter: NicWaiter, bytes: Uint8Array | null, error: Error | null): void {
-        if (waiter.done) {
-          return;
-        }
-        waiter.done = true;
-        clearTimeout(waiter.timer);
-        const at = waiters.indexOf(waiter);
-        if (at >= 0) {
-          waiters.splice(at, 1);
-        }
-        if (bytes !== null) {
-          waiter.resolve(bytes);
-          return;
-        }
-        waiter.reject(error ?? new Error(`${runtimePrefix} 服务没有应答`));
+      function sessionUrlFor(text: string): string {
+        const separator = serviceUrlZNC2.includes("?") ? "&" : "?";
+        return `${serviceUrlZNC2}${separator}wire=${encodeURIComponent(text)}`;
       }
 
-      function dropSocket(current: WebSocket): void {
-        if (socket === current) {
-          socket = null;
-        }
-        const pending = waiters.splice(0, waiters.length);
-        const error = new Error(`${runtimePrefix} 服务没有应答`);
-        for (const waiter of pending) {
-          settleWaiter(waiter, null, error);
+      function closeSession(): void {
+        const old = session;
+        session = null;
+        sessionUrl = null;
+        clearPending();
+        if (old !== null) {
+          old.close();
         }
       }
 
-      function openSocket(): Promise<WebSocket> {
-        if (socket !== null && socket.readyState === WebSocket.OPEN) {
-          return Promise.resolve(socket);
+      async function ensureSession(): Promise<SessionRoot.Hardware.Nic.NicWireSession> {
+        const url = sessionUrlFor(wireText);
+        if (session !== null && sessionUrl === url && session.isOpen) {
+          return session;
         }
-        if (opening !== null) {
-          return opening;
+        if (session !== null) {
+          closeSession();
         }
-        const pending = new Promise<WebSocket>((resolve, reject): void => {
-          let settled = false;
-          const fail = (error: Error): void => {
-            if (settled) {
-              return;
-            }
-            settled = true;
-            if (opening === pending) {
-              opening = null;
-            }
-            reject(error);
-          };
-          const next = new WebSocket(ServiceUrl);
-          next.binaryType = "arraybuffer";
-          const timer = setTimeout((): void => {
-            next.close();
-            fail(new Error(`${runtimePrefix} 服务没有应答`));
-          }, ServiceTimeoutMs);
-          next.addEventListener("open", (): void => {
-            if (settled) {
-              return;
-            }
-            settled = true;
-            clearTimeout(timer);
-            socket = next;
-            if (opening === pending) {
-              opening = null;
-            }
-            resolve(next);
-          });
-          next.addEventListener("message", (event: MessageEvent): void => {
-            const waiter = waiters.shift();
-            if (waiter === undefined) {
-              return;
-            }
-            const data: unknown = event.data;
-            const bytes = asBytes(data);
-            if (bytes === null) {
-              settleWaiter(waiter, null, new Error(`${runtimePrefix} 服务答复不是字节`));
-              return;
-            }
-            settleWaiter(waiter, bytes, null);
-          });
-          next.addEventListener("close", (): void => {
-            clearTimeout(timer);
-            fail(new Error(`${runtimePrefix} 服务没有应答`));
-            dropSocket(next);
-          });
-          next.addEventListener("error", (): void => {
-            fail(new Error(`${runtimePrefix} 服务没有应答`));
-          });
-        });
-        opening = pending;
-        return pending;
-      }
-
-      async function post(message: Uint8Array): Promise<Uint8Array> {
-        const current = await openSocket();
-        return await new Promise<Uint8Array>((resolve, reject): void => {
-          const waiter: NicWaiter = {
-            done: false,
-            resolve,
-            reject,
-            timer: setTimeout((): void => {
-              settleWaiter(waiter, null, new Error(`${runtimePrefix} 服务没有应答`));
-              current.close();
-            }, ServiceTimeoutMs),
-          };
-          waiters.push(waiter);
-          try {
-            const outbound = new Uint8Array(message.length);
-            outbound.set(message);
-            current.send(outbound);
-          } catch {
-            settleWaiter(waiter, null, new Error(`${runtimePrefix} 服务没有应答`));
-          }
-        });
+        generation += 1n;
+        const next = new SessionRoot.Hardware.Nic.NicWireSession(url, {
+          endpoint: 1n,
+          generation,
+          frameBytes: ZNC2FrameBytes,
+          batchBytes: ZNC2BatchBytes,
+          packets: ZNC2Packets,
+          rxQueues: ZNC2Queues,
+          txQueues: ZNC2Queues,
+        }, { timeoutMs: ServiceTimeoutMs });
+        try {
+          await next.open();
+        } catch (error: unknown) {
+          next.close();
+          throw error instanceof Error ? error : new Error("ZNC2 session failed");
+        }
+        session = next;
+        sessionUrl = url;
+        clearPending();
+        return next;
       }
 
       /* -------------------------------------------------------------------- */
@@ -257,8 +260,12 @@ export namespace ZerOS {
       /** 读取能力。服务没启动时返回未就绪，不抛出。 */
       export async function readInfo(): Promise<NicInfo> {
         try {
-          const reply = await post(Uint8Array.of(NicOpcodeInfo));
-          return decodeInfo(reply);
+          const current = await ensureSession();
+          const reply = await current.link();
+          if (reply.status !== WireStatus.Ok || reply.link === null) {
+            return { status: NicStatusNotReady, frameMax: 0, queueDepth: 0, wireKind: 0 };
+          }
+          return { status: NicStatusOk, frameMax: FrameMax, queueDepth: QueueDepth, wireKind };
         } catch {
           return { status: NicStatusNotReady, frameMax: 0, queueDepth: 0, wireKind: 0 };
         }
@@ -379,6 +386,20 @@ export namespace ZerOS {
         if (op === ControlInfo) {
           return encodeInfo(await readInfo());
         }
+        if (op === ControlSelect) {
+          const queue = (payload[1] ?? 0) + (payload[2] ?? 0) * 256;
+          const mode = payload[3] ?? 0;
+          return statusWord(selectTx(queue, mode));
+        }
+        if (op === ControlQueues) {
+          const bytes = new Uint8Array(WordOctets);
+          bytes[0] = NicStatusOk;
+          bytes[1] = queueCount & 255;
+          bytes[2] = (queueCount >>> 8) & 255;
+          bytes[3] = queueCount & 255;
+          bytes[4] = (queueCount >>> 8) & 255;
+          return bytes;
+        }
         if (op !== ControlConfig) {
           return statusWord(NicStatusBadArgument);
         }
@@ -386,81 +407,289 @@ export namespace ZerOS {
         if (text === null) {
           return statusWord(NicStatusBadArgument);
         }
-        return statusWord(await configureWire(text));
+        return statusWord(configureWire(text));
       }
 
-      /** 发送一帧原始以太网报文。返回状态，不返回帧。 */
-      export async function sendFrame(frame: Uint8Array): Promise<number> {
+      function batchLimits(): {
+        readonly frameBytes: bigint;
+        readonly batchBytes: bigint;
+        readonly packets: bigint;
+        readonly minFrameBytes: number;
+      } {
+        return {
+          frameBytes: ZNC2FrameBytes,
+          batchBytes: ZNC2BatchBytes,
+          packets: ZNC2Packets,
+          minFrameBytes: NicFrameHeaderBytes,
+        };
+      }
+
+      /** 发送一帧原始以太网报文到指定队列，返回状态。 */
+      export async function sendRawFrame(frame: Uint8Array, queue = 1): Promise<number> {
         /* 射频命令和 virtual:NAME 都走已有的 configureWire，不新造操作码。
            这两段都不是以太网帧，不能交给发送路径。 */
         const radioText = offeredRadioText(frame);
         if (radioText !== null) {
           return configureWire(radioText);
         }
-        const wireText = offeredVirtualText(frame);
-        if (wireText !== null) {
-          if (!virtualSegmentAllowed(wireText)) {
+        const wireOffer = offeredVirtualText(frame);
+        if (wireOffer !== null) {
+          if (!virtualSegmentAllowed(wireOffer)) {
             return NicStatusBadArgument;
           }
-          return configureWire(wireText);
+          return configureWire(wireOffer);
+        }
+        if (!validQueue(queue)) {
+          return NicStatusBadArgument;
         }
         if (frame.length > FrameMax) {
           return NicStatusTooLong;
         }
-        const message = new Uint8Array(1 + frame.length);
-        message[0] = NicOpcodeSend;
-        message.set(frame, 1);
         try {
-          const reply = await post(message);
-          return reply[0] ?? NicStatusNotReady;
-        } catch {
-          return NicStatusNotReady;
+          const current = await ensureSession();
+          const reply = queue === 1
+            ? await current.sendFrames([frame])
+            : await current.sendFramesQueue(queue, [frame]);
+          if (reply.status !== WireStatus.Ok || reply.sent !== 1n) {
+            return mapWireStatus(reply.status);
+          }
+          return NicStatusOk;
+        } catch (error: unknown) {
+          return errorStatus(error);
         }
       }
 
-      /** 取走一帧原始以太网报文。没有帧时状态是空。 */
-      export async function receiveFrame(limit: number): Promise<NicReply> {
-        const capacity = Math.min(limit, FrameMax);
-        if (!Number.isInteger(limit) || limit < 0) {
+      /** 发送一帧原始以太网报文。返回状态，不返回帧。 */
+      export async function sendFrame(frame: Uint8Array): Promise<number> {
+        return await sendRawFrame(frame, 1);
+      }
+
+      /** 发送已编码的 ZNC2 批帧到指定 TX 队列，返回状态和已接收前缀帧数。 */
+      export async function sendBatchBytes(
+        batch: Uint8Array,
+        queue = 1,
+      ): Promise<{ readonly status: number; readonly sent: bigint }> {
+        if (!validQueue(queue)) {
+          return { status: NicStatusBadArgument, sent: 0n };
+        }
+        let owned: Uint8Array<ArrayBuffer>;
+        if (batch.buffer instanceof ArrayBuffer) {
+          owned = new Uint8Array(batch.buffer, batch.byteOffset, batch.byteLength);
+        } else {
+          const copy = new Uint8Array(batch.byteLength);
+          copy.set(batch);
+          owned = copy;
+        }
+        try {
+          decodeNicBatch(owned, batchLimits());
+        } catch {
+          return { status: NicStatusBadArgument, sent: 0n };
+        }
+        try {
+          const current = await ensureSession();
+          const reply = await current.sendBatchQueue(queue, owned);
+          if (reply.status !== WireStatus.Ok || reply.sent === null) {
+            return { status: mapWireStatus(reply.status), sent: 0n };
+          }
+          return { status: NicStatusOk, sent: reply.sent };
+        } catch (error: unknown) {
+          return { status: errorStatus(error), sent: 0n };
+        }
+      }
+
+      /** 从指定队列取出一帧原始以太网报文。没有帧时状态是空。 */
+      export async function receiveFrameQueue(
+        queue: number,
+        limit: number,
+        waitMs?: number,
+      ): Promise<NicReply> {
+        if (!validQueue(queue) || !Number.isInteger(limit) || limit < 0) {
           return { status: NicStatusBadArgument, bytes: empty() };
         }
-        try {
-          const reply = await post(Uint8Array.of(NicOpcodeReceive));
-          const status = reply[0] ?? NicStatusNotReady;
-          if (status !== NicStatusOk) {
-            return { status, bytes: empty() };
-          }
-          const bytes = reply.subarray(1);
-          if (bytes.length > capacity) {
+        if (waitMs !== undefined && (!Number.isInteger(waitMs) || waitMs < 0)) {
+          return { status: NicStatusBadArgument, bytes: empty() };
+        }
+        const wait = waitMs === undefined ? 0 : Math.min(waitMs, 60000);
+        const capacity = Math.min(limit, FrameMax);
+        const pending = pendingFor(queue);
+        const queued = pending.shift();
+        if (queued !== undefined) {
+          if (queued.length > capacity) {
+            pending.unshift(queued);
             return { status: NicStatusTooLong, bytes: empty() };
           }
-          return { status, bytes };
-        } catch {
-          return { status: NicStatusNotReady, bytes: empty() };
+          return { status: NicStatusOk, bytes: queued };
+        }
+        try {
+          const current = await ensureSession();
+          const reply = queue === 1
+            ? await current.receive(8 + capacity, wait > 0 ? wait : undefined)
+            : await current.receiveQueue(queue, 8 + capacity, wait > 0 ? wait : undefined);
+          if (reply.status === WireStatus.Again) {
+            return { status: NicStatusEmpty, bytes: empty() };
+          }
+          if (reply.status === WireStatus.Small) {
+            return { status: NicStatusTooLong, bytes: empty() };
+          }
+          if (reply.status !== WireStatus.Ok || reply.frames === null || reply.frames.length === 0) {
+            return { status: mapWireStatus(reply.status), bytes: empty() };
+          }
+          const first = reply.frames[0];
+          if (first === undefined) {
+            return { status: NicStatusEmpty, bytes: empty() };
+          }
+          const bytes = new Uint8Array(first.length);
+          bytes.set(first);
+          for (let index = 1; index < reply.frames.length; index += 1) {
+            const extra = reply.frames[index];
+            if (extra !== undefined) {
+              const copy = new Uint8Array(extra.length);
+              copy.set(extra);
+              pending.push(copy);
+            }
+          }
+          if (bytes.length > capacity) {
+            pending.unshift(bytes);
+            return { status: NicStatusTooLong, bytes: empty() };
+          }
+          return { status: NicStatusOk, bytes };
+        } catch (error: unknown) {
+          return { status: errorStatus(error), bytes: empty() };
         }
       }
 
-      /** 配置网卡的线。载荷是 ASCII：loopback、virtual、virtual:NAME 或 udp:HOST:PORT。 */
-      export async function configureWire(text: string): Promise<number> {
-        const encoded = new TextEncoder().encode(text);
-        const message = new Uint8Array(1 + encoded.length);
-        message[0] = NicOpcodeConfig;
-        message.set(encoded, 1);
-        try {
-          const reply = await post(message);
-          return reply[0] ?? NicStatusNotReady;
-        } catch {
-          return NicStatusNotReady;
+      /** 取走一帧原始以太网报文（默认队列 1）。没有帧时状态是空。 */
+      export async function receiveFrame(limit: number, waitMs?: number): Promise<NicReply> {
+        return await receiveFrameQueue(1, limit, waitMs);
+      }
+
+      /**
+       * 取指定队列的一批帧，bytes 为 ZNC2 批编码 `(u64 size, frame)`。
+       * 先在已预取帧中组批；不足时向会话请求，limit 为批字节上限。
+       */
+      export async function receiveBatch(
+        queue: number,
+        limit: number,
+        waitMs?: number,
+      ): Promise<NicReply> {
+        if (!validQueue(queue) || !Number.isInteger(limit) || limit < 0) {
+          return { status: NicStatusBadArgument, bytes: empty() };
         }
+        if (waitMs !== undefined && (!Number.isInteger(waitMs) || waitMs < 0)) {
+          return { status: NicStatusBadArgument, bytes: empty() };
+        }
+        const wait = waitMs === undefined ? 0 : Math.min(waitMs, 60000);
+        const pending = pendingFor(queue);
+        if (pending.length > 0) {
+          const chosen: Uint8Array[] = [];
+          let total = 0;
+          for (const frame of pending) {
+            if (chosen.length >= Number(ZNC2Packets)) {
+              break;
+            }
+            const need = 8 + frame.length;
+            if (total + need > limit || BigInt(total + need) > ZNC2BatchBytes) {
+              if (chosen.length === 0) {
+                return { status: NicStatusTooLong, bytes: empty() };
+              }
+              break;
+            }
+            chosen.push(frame);
+            total += need;
+          }
+          pending.splice(0, chosen.length);
+          const encoded = encodeNicBatch(chosen, batchLimits());
+          return { status: NicStatusOk, bytes: encoded };
+        }
+        try {
+          const current = await ensureSession();
+          const requestLimit = Math.min(limit, Number(ZNC2BatchBytes));
+          const reply = queue === 1
+            ? await current.receive(requestLimit, wait > 0 ? wait : undefined)
+            : await current.receiveQueue(queue, requestLimit, wait > 0 ? wait : undefined);
+          if (reply.status === WireStatus.Again) {
+            return { status: NicStatusEmpty, bytes: empty() };
+          }
+          if (reply.status === WireStatus.Small) {
+            return { status: NicStatusTooLong, bytes: empty() };
+          }
+          if (reply.status !== WireStatus.Ok || reply.batch === null || reply.batch.length === 0) {
+            return { status: mapWireStatus(reply.status), bytes: empty() };
+          }
+          if (reply.batch.length > limit) {
+            return { status: NicStatusTooLong, bytes: empty() };
+          }
+          const out = new Uint8Array(reply.batch.length);
+          out.set(reply.batch);
+          return { status: NicStatusOk, bytes: out };
+        } catch (error: unknown) {
+          return { status: errorStatus(error), bytes: empty() };
+        }
+      }
+
+      export async function statsQueue(queue: number): Promise<{
+        readonly status: number;
+        readonly stats: {
+          readonly txFrames: bigint;
+          readonly rxFrames: bigint;
+          readonly dropped: bigint;
+          readonly backlog: bigint;
+        } | null;
+      }> {
+        if (!validQueue(queue)) {
+          return { status: NicStatusBadArgument, stats: null };
+        }
+        try {
+          const current = await ensureSession();
+          const reply = await current.statsQueue(queue);
+          if (reply.status !== WireStatus.Ok || reply.stats === null) {
+            return { status: mapWireStatus(reply.status), stats: null };
+          }
+          return { status: NicStatusOk, stats: reply.stats };
+        } catch (error: unknown) {
+          return { status: errorStatus(error), stats: null };
+        }
+      }
+
+      /** 配置网卡的线。载荷是 ASCII：loopback、virtual、virtual:NAME。 */
+      export function configureWire(text: string): number {
+        const trimmed = text.trim().toLowerCase();
+        if (trimmed === "loopback" || trimmed === "lo") {
+          closeSession();
+          wireText = "loopback";
+          wireKind = WireLoopback;
+          return NicStatusOk;
+        }
+        if (trimmed === "virtual") {
+          closeSession();
+          wireText = "virtual";
+          wireKind = WireVirtual;
+          return NicStatusOk;
+        }
+        if (trimmed.startsWith("virtual:")) {
+          if (!virtualSegmentAllowed(trimmed)) {
+            return NicStatusBadArgument;
+          }
+          closeSession();
+          wireText = trimmed;
+          wireKind = WireVirtual;
+          return NicStatusOk;
+        }
+        /* ZNC2 /nic2 虚拟端点当前只挂虚拟交换端口；UDP/radio 仍由旧路径承载。 */
+        if (trimmed.startsWith("udp:") || trimmed.startsWith("udp=") || trimmed.startsWith("radio")) {
+          return NicStatusBadArgument;
+        }
+        return NicStatusBadArgument;
       }
 
       /** 探活。 */
       export async function ping(): Promise<number> {
         try {
-          const reply = await post(Uint8Array.of(NicOpcodePing));
-          return reply[0] ?? NicStatusNotReady;
-        } catch {
-          return NicStatusNotReady;
+          const current = await ensureSession();
+          const reply = await current.stats();
+          return reply.status === WireStatus.Ok ? NicStatusOk : mapWireStatus(reply.status);
+        } catch (error: unknown) {
+          return errorStatus(error);
         }
       }
 

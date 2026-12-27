@@ -1,12 +1,12 @@
 /**
- * Standalone ZIRQ1 M1 runner. Executes the shared case table and writes real
- * evidence under ZIRQ1_EVIDENCE_DIR (default: OS temp directory):
+ * Standalone ZIRQ2 M1 runner. Executes the shared case table and writes real
+ * evidence under ZIRQ2_EVIDENCE_DIR (default: OS temp directory):
  *   <name>.json  case names + pass/fail + model snapshot
  *   <name>.log   short human-readable transcript
  *
- * Optional env: ZIRQ1_EVIDENCE_NAME (default "m1"), ZIRQ1_EVIDENCE_SLICE,
- * ZIRQ1_EVIDENCE_STATUS. The runner never writes a repo-local evidence path by
- * default; callers that want local evidence set ZIRQ1_EVIDENCE_DIR explicitly.
+ * Optional env: ZIRQ2_EVIDENCE_NAME (default "m1"), ZIRQ2_EVIDENCE_SLICE,
+ * ZIRQ2_EVIDENCE_STATUS. The runner never writes a repo-local evidence path by
+ * default; callers that want local evidence set ZIRQ2_EVIDENCE_DIR explicitly.
  *
  * Run from the repo root:
  *   node ZerOS-PRO/Hardware/Irq/Test/Zirq1Check.mjs
@@ -22,18 +22,18 @@ import { runZirq1Cases } from "./Zirq1Cases.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(here, "../../../..");
-const evidenceDir = process.env.ZIRQ1_EVIDENCE_DIR === undefined
+const evidenceDir = process.env.ZIRQ2_EVIDENCE_DIR === undefined
   ? path.join(os.tmpdir(), "zeros-zirq1")
-  : path.resolve(process.env.ZIRQ1_EVIDENCE_DIR);
-const evidenceName = process.env.ZIRQ1_EVIDENCE_NAME === undefined
+  : path.resolve(process.env.ZIRQ2_EVIDENCE_DIR);
+const evidenceName = process.env.ZIRQ2_EVIDENCE_NAME === undefined
   ? "m1"
-  : process.env.ZIRQ1_EVIDENCE_NAME;
-const evidenceSlice = process.env.ZIRQ1_EVIDENCE_SLICE === undefined
+  : process.env.ZIRQ2_EVIDENCE_NAME;
+const evidenceSlice = process.env.ZIRQ2_EVIDENCE_SLICE === undefined
   ? "/ M1"
-  : process.env.ZIRQ1_EVIDENCE_SLICE;
-const evidenceStatus = process.env.ZIRQ1_EVIDENCE_STATUS === undefined
+  : process.env.ZIRQ2_EVIDENCE_SLICE;
+const evidenceStatus = process.env.ZIRQ2_EVIDENCE_STATUS === undefined
   ? "M1 PASS"
-  : process.env.ZIRQ1_EVIDENCE_STATUS;
+  : process.env.ZIRQ2_EVIDENCE_STATUS;
 const evidenceJson = path.join(evidenceDir, `${evidenceName}.json`);
 const evidenceLog = path.join(evidenceDir, `${evidenceName}.log`);
 
@@ -92,11 +92,11 @@ const payload = {
   contract: [
     "Hardware-Contract.md §2",
     "ADR-013-Device-Bus-BAR.md §2.3",
-    "ADR-002-ZCP2-ISA.md D4",
+    "ADR-002-ZCP3-ISA.md D4",
   ],
   notes: [
     "PRIO is 4-bit with 0 as the highest priority per Hardware-Contract §2.1.",
-    "TRIGGER is host wiring/config; ZIRQ1 has no TRIGGER MMIO register.",
+    "TRIGGER is host wiring/config; ZIRQ2 has no TRIGGER MMIO register.",
     "M1 does not implement MSI; CAPS.bit1 is 0.",
     "SPURIOUS/MISSED are saturating u32 W1C counters; storm is a host diagnostic.",
   ],
@@ -112,7 +112,7 @@ fs.writeFileSync(evidenceJson, `${JSON.stringify(payload, jsonReplacer, 2)}\n`);
 const snapshot = model.snapshot;
 const registers = model.registers;
 const logLines = [
-  "ZIRQ1 host model check",
+  "ZIRQ2 host model check",
   `slice: ${evidenceSlice}`,
   `status: ${payload.status}`,
   "scope: host model only; no CPU/kernel integration; NOT PASSED",

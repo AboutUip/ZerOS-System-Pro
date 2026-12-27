@@ -1,0 +1,4 @@
+/* Kernel shared dynamic arena in the resident arbitration region. */
+deRfun kernelArenaAlign(long bits): long;
+deRfun kernelArenaAlloc(long needBits): long;
+deRfun kernelArenaFree(long base, long bitsIn): void;

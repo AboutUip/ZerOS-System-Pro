@@ -1,8 +1,12 @@
 /* P3 会话表 + wtmp 环。authCommit 登记会话；exit 关闭；who/last 只读。 */
 deRfun sessionInit(): long;
 deRfun sessionAdd(long pid, long uid, long ttyNode, long sid): long;
+/* 同一 uid 的登录会话上限跟随控制台槽容量（初始 8，可随 consoleReserve 增长）。 */
+deRfun sessionUidLimit(): long;
 /* 已登录会话中的本地终端，不消耗新的登录许可。 */
 deRfun sessionTerminal(long pid, long uid, long ttyNode, long sid): long;
+/* ???????????????? uid? */
+deRfun sessionSetUid(long pid, long uid): long;
 deRfun sessionRemove(long pid): long;
 deRfun sessionCount(): long;
 deRfun sessionUidCount(long uid): long;

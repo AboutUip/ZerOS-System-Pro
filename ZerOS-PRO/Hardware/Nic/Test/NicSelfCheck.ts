@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nic.NicSelfCheck
- * @description ZNC1 宿主侧自检
+ * @description ZNC2 宿主侧自检
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -23,6 +23,7 @@
 import { ZerOS as ConfigRoot } from "../Config/NicConfig";
 import { ZerOS as StatusRoot } from "../Enum/NicStatus";
 import { ZerOS as RuntimeRoot } from "../Bootstrap/NicRuntime";
+import { ZerOS as WireRoot } from "../Structure/NicWire";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -38,6 +39,10 @@ export namespace ZerOS {
       const controlConfigText = RuntimeRoot.Hardware.Nic.controlConfigText;
       const offeredVirtualText = RuntimeRoot.Hardware.Nic.offeredVirtualText;
       const virtualSegmentAllowed = RuntimeRoot.Hardware.Nic.virtualSegmentAllowed;
+      const encodeNicConfig = WireRoot.Hardware.Nic.encodeNicConfig;
+      const decodeNicConfig = WireRoot.Hardware.Nic.decodeNicConfig;
+      const encodeNicBatch = WireRoot.Hardware.Nic.encodeNicBatch;
+      const decodeNicBatch = WireRoot.Hardware.Nic.decodeNicBatch;
       const checkPrefix = "[ZerOS.Hardware.Nic.NicSelfCheck]";
 
       function fail(message: string): never {
@@ -46,8 +51,35 @@ export namespace ZerOS {
 
       /** 引导时调用。只用内存里的字，不打开套接字。 */
       export function runNicSelfCheck(): void {
-        if (Protocol !== "ZNC1") {
-          fail("协议标识不是 ZNC1");
+        if (Protocol !== "ZNC2") {
+          fail("协议标识不是 ZNC2");
+        }
+        const exampleConfig = {
+          endpoint: 1n,
+          generation: 1n,
+          frameBytes: 1048576n,
+          batchBytes: 16777216n,
+          packets: 1024n,
+          rxQueues: 8n,
+          txQueues: 8n,
+        };
+        const configBytes = encodeNicConfig(exampleConfig);
+        const decodedConfig = decodeNicConfig(configBytes);
+        if (decodedConfig.frameBytes !== exampleConfig.frameBytes
+          || decodedConfig.batchBytes !== exampleConfig.batchBytes
+          || decodedConfig.packets !== exampleConfig.packets
+          || decodedConfig.rxQueues !== exampleConfig.rxQueues
+          || decodedConfig.txQueues !== exampleConfig.txQueues) {
+          fail("ZNC2 配置编码往返不一致");
+        }
+        const sampleFrame = new Uint8Array(14);
+        const batchBytes = encodeNicBatch([sampleFrame], {
+          frameBytes: exampleConfig.frameBytes,
+          batchBytes: exampleConfig.batchBytes,
+          packets: exampleConfig.packets,
+        });
+        if (decodeNicBatch(batchBytes).length !== 1) {
+          fail("ZNC2 帧批编码往返不一致");
         }
         if (FrameMax < 1500) {
           fail("帧上界小于最小以太网帧");

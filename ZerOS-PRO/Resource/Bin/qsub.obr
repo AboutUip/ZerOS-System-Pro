@@ -36,7 +36,7 @@ deRfun err(long home, string text): void {
       n = 512;
     }
     string piece = text.sub(at, n);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, piece);
+    long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), piece);
     if (wrote > 0L) {
       obr::proc::write(home, 2L, 0L, wrote);
     }
@@ -114,7 +114,7 @@ deRfun readIn(long home, ref long ok): string {
   long offset = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, 0L, offset, obr::proc::ioOctets()) != 0L) {
       ok = 0L;
       return "";
     }
@@ -122,6 +122,9 @@ deRfun readIn(long home, ref long ok): string {
     if (got < 0L) {
       ok = 0L;
       return "";
+    }
+    if (got > obr::proc::ioOctets()) {
+      got = obr::proc::ioOctets();
     }
     if (got == 0L) {
       reading = 0L;
@@ -134,7 +137,7 @@ deRfun readIn(long home, ref long ok): string {
       }
       all = all + piece;
       offset = offset + got;
-      if (got < 4096L) {
+      if (got < obr::proc::ioOctets()) {
         reading = 0L;
       }
     }

@@ -1,34 +1,23 @@
-/* POSIX groups。形式是 groups [user...]。
-   接受 -h 和 --help。不认识的旗标写 groups: invalid option，然后退出 1。
-   单独一项 -- 之后都是用户操作数。单独一个 - 是用户名，不是旗标。
-   一项一个参数，不把短旗标粘成一串，不认等号后面的值。下标 0 是程序名。
-   旗标扫描按 obr.env.args 的规则。当前 obrc 读这份清单时拒绝 ../text/num.obr，所以不 import obr.env.args。
-   无操作数时写有效组标识的十进制和换行。
-   有操作数时，只有整段是十进制数字且等于有效用户标识，才写有效组标识；
-   其它名字写 groups: unknown user，这一项算失败。有一项失败则最终退出 1。
-   读不到有效用户号或有效组号时写 groups: cannot read identity，退出 1。
-   库做不到的：没有用户名数据库，也没有补充组列表。
-   obr.proc.id 只有 uid、euid、gid、egid，没有 getgroups。
-   obr.fs、obr.text、obr.env、obr.stat 都对不上用户名，所以不加 -n 或按名查组的旗标。 */
+/* POSIX groups：打印用户所属组名。形式 groups [user...]。 */
+#VERSION 2
 #DYN
-import obr.sys.print;
+import obr.fs.file;
+import obr.proc.proc;
 import obr.proc.exit;
 import obr.proc.id;
-import obr.proc.proc;
-import obr.text.num;
+import obr.sys.print;
 import obr.text.text;
-
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
+import obr.text.num;
 
 deRfun stop(long home, long code): int {
   obr::print::flush(home);
   obr::exit::once(code);
   return (int)code;
+}
+
+deRfun sayErr(long home, string text): void {
+  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (n > 0L) { obr::proc::write(home, 2L, 0L, n); }
 }
 
 deRfun usage(long home): int {
@@ -37,38 +26,214 @@ deRfun usage(long home): int {
   return stop(home, 0L);
 }
 
-/* 从第一个标量起都必须是 0 到 9。溢出或空串不是数字。成功写成 *out。 */
-deRfun digits(string text, long* out): long {
-  int count = length(text);
-  if (count < 1) {
-    return 0L;
+deRfun loadText(string path): string {
+  try {
+    return obr::file::read(path);
+  } catch (fail e) {
+    return "";
   }
-  long value = 0L;
-  int index = 0;
-  while (index < count) {
-    long bit = text[index];
-    if (bit < 48L || bit > 57L) {
-      return 0L;
-    }
-    long digit = bit - 48L;
-    if (value > 922337203685477580L || (value == 922337203685477580L && digit > 7L)) {
-      return 0L;
-    }
-    value = value * 10L + digit;
-    index = index + 1;
+}
+
+deRfun trimLine(string line): string {
+  int n = length(line);
+  while (n > 0) {
+    long last = line[n - 1];
+    if (last != 13L) { break; }
+    n = n - 1;
   }
-  *out = value;
+  if (n == length(line)) { return line; }
+  return line.sub(0, n);
+}
+
+deRfun fieldOf(string line, long which): string {
+  int n = length(line);
+  long field = 0L;
+  int start = 0;
+  int i = 0;
+  while (i <= n) {
+    long split = 0L;
+    if (i == n) { split = 1L; }
+    else if ((long)line[i] == 58L) { split = 1L; }
+    if (split == 1L) {
+      if (field == which) {
+        if (i <= start) { return ""; }
+        return line.sub(start, i - start);
+      }
+      field = field + 1L;
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+deRfun parseDec(string text, long* out): long {
+  int n = length(text);
+  if (n < 1) { return 0L; }
+  long v = 0L;
+  int i = 0;
+  while (i < n) {
+    long ch = text[i];
+    if (ch < 48L || ch > 57L) { return 0L; }
+    v = v * 10L + (ch - 48L);
+    i = i + 1;
+  }
+  *out = v;
   return 1L;
 }
 
-deRfun showEgid(long home, long egid): long {
-  if (egid < 0L) {
-    writeErr(home, "groups: cannot read identity\n");
-    return 1L;
+deRfun csvHas(string list, string item): long {
+  int n = length(list);
+  int start = 0;
+  int i = 0;
+  while (i <= n) {
+    if (i == n || (long)list[i] == 44L) {
+      if (i > start && i - start == length(item)) {
+        string part = list.sub(start, i - start);
+        if (part == item) { return 1L; }
+      }
+      start = i + 1;
+    }
+    i = i + 1;
   }
-  obr::print::text(home, obr::num::text(egid));
-  obr::print::text(home, "\n");
   return 0L;
+}
+
+deRfun passwdByUid(string passwd, long uid, string* name, long* gid): long {
+  int n = length(passwd);
+  int at = 0;
+  while (at < n) {
+    int stopAt = at;
+    while (stopAt < n && (long)passwd[stopAt] != 10L) { stopAt = stopAt + 1; }
+    if (stopAt > at) {
+      string line = trimLine(passwd.sub(at, stopAt - at));
+      if (length(line) > 0) {
+        long v = 0L;
+        if (parseDec(fieldOf(line, 1L), &v) == 1L && v == uid) {
+          long g = 0L;
+          if (parseDec(fieldOf(line, 2L), &g) == 1L) {
+            *name = fieldOf(line, 0L);
+            *gid = g;
+            return 1L;
+          }
+        }
+      }
+    }
+    at = stopAt + 1;
+  }
+  return 0L;
+}
+
+deRfun passwdByName(string passwd, string user, long* uid, long* gid): long {
+  int n = length(passwd);
+  int at = 0;
+  while (at < n) {
+    int stopAt = at;
+    while (stopAt < n && (long)passwd[stopAt] != 10L) { stopAt = stopAt + 1; }
+    if (stopAt > at) {
+      string line = trimLine(passwd.sub(at, stopAt - at));
+      if (length(line) > 0 && fieldOf(line, 0L) == user) {
+        long u = 0L;
+        long g = 0L;
+        if (parseDec(fieldOf(line, 1L), &u) == 1L && parseDec(fieldOf(line, 2L), &g) == 1L) {
+          *uid = u;
+          *gid = g;
+          return 1L;
+        }
+        return 0L;
+      }
+    }
+    at = stopAt + 1;
+  }
+  return 0L;
+}
+
+deRfun groupName(string groups, long gid): string {
+  int n = length(groups);
+  int at = 0;
+  while (at < n) {
+    int stopAt = at;
+    while (stopAt < n && (long)groups[stopAt] != 10L) { stopAt = stopAt + 1; }
+    if (stopAt > at) {
+      string line = trimLine(groups.sub(at, stopAt - at));
+      if (length(line) > 0) {
+        long v = 0L;
+        if (parseDec(fieldOf(line, 2L), &v) == 1L && v == gid) {
+          return fieldOf(line, 0L);
+        }
+      }
+    }
+    at = stopAt + 1;
+  }
+  return "";
+}
+
+deRfun showGroups(long home, string passwd, string groupText, string user, long primary, long egid): void {
+  array[long] list = new array[long](48);
+  long count = 0L;
+  if (primary > 0L || length(user) > 0) {
+    list[(int)count] = primary;
+    count = count + 1L;
+  }
+  int n = length(groupText);
+  int at = 0;
+  while (at < n && count < 48L) {
+    int stopAt = at;
+    while (stopAt < n && (long)groupText[stopAt] != 10L) { stopAt = stopAt + 1; }
+    if (stopAt > at) {
+      string line = trimLine(groupText.sub(at, stopAt - at));
+      if (length(line) > 0) {
+        long gid = 0L;
+        if (parseDec(fieldOf(line, 2L), &gid) == 1L) {
+          long want = 0L;
+          if (gid == primary || (length(user) > 0 && csvHas(fieldOf(line, 3L), user) == 1L)) {
+            want = 1L;
+          }
+          if (want == 1L) {
+            long seen = 0L;
+            long k = 0L;
+            while (k < count) {
+              if (list[(int)k] == gid) { seen = 1L; }
+              k = k + 1L;
+            }
+            if (seen == 0L) {
+              list[(int)count] = gid;
+              count = count + 1L;
+            }
+          }
+        }
+      }
+    }
+    at = stopAt + 1;
+  }
+  if (egid >= 0L) {
+    long seen = 0L;
+    long k = 0L;
+    while (k < count) {
+      if (list[(int)k] == egid) { seen = 1L; }
+      k = k + 1L;
+    }
+    if (seen == 0L && count < 48L) {
+      list[(int)count] = egid;
+      count = count + 1L;
+    }
+  }
+  string line = "";
+  long i = 0L;
+  while (i < count) {
+    if (i > 0L) { line = line + " "; }
+    long g = list[(int)i];
+    string gn = groupName(groupText, g);
+    if (length(gn) > 0) {
+      line = line + gn;
+    } else {
+      line = line + obr::num::text(g);
+    }
+    i = i + 1L;
+  }
+  obr::print::text(home, line);
+  obr::print::text(home, "\n");
+  obr::print::flush(home);
 }
 
 deRfun main(array[string] args): int {
@@ -84,7 +249,7 @@ deRfun main(array[string] args): int {
     } else if (item == "-h" || item == "--help") {
       return usage(home);
     } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
-      writeErr(home, "groups: invalid option\n");
+      sayErr(home, "groups: invalid option\n");
       return stop(home, 1L);
     } else {
       ended = 1;
@@ -93,28 +258,46 @@ deRfun main(array[string] args): int {
   long euid = obr::id::euid();
   long egid = obr::id::egid();
   if (euid < 0L || egid < 0L) {
-    writeErr(home, "groups: cannot read identity\n");
+    sayErr(home, "groups: cannot read identity\n");
     return stop(home, 1L);
   }
+  string passwd = loadText("/etc/passwd");
+  string groupText = loadText("/etc/group");
   if (index >= count) {
-    return stop(home, showEgid(home, egid));
+    string name = "";
+    long primary = 0L;
+    if (passwdByUid(passwd, euid, &name, &primary) == 0L) {
+      primary = egid;
+    }
+    showGroups(home, passwd, groupText, name, primary, egid);
+    return stop(home, 0L);
   }
   long failed = 0L;
   while (index < count) {
-    string name = args[index];
-    long num = 0L;
-    if (digits(name, &num) == 1L && num == euid) {
-      if (showEgid(home, egid) != 0L) {
-        failed = 1L;
-      }
+    string operand = args[index];
+    string name = "";
+    long primary = 0L;
+    long found = 0L;
+    long uid = 0L;
+    long gid = 0L;
+    if (passwdByName(passwd, operand, &uid, &gid) == 1L) {
+      name = operand;
+      primary = gid;
+      found = 1L;
     } else {
-      writeErr(home, "groups: unknown user\n");
+      long numeric = 0L;
+      if (parseDec(operand, &numeric) == 1L && passwdByUid(passwd, numeric, &name, &primary) == 1L) {
+        found = 1L;
+      }
+    }
+    if (found == 0L) {
+      sayErr(home, "groups: unknown user\n");
       failed = 1L;
+    } else {
+      showGroups(home, passwd, groupText, name, primary, primary);
     }
     index = index + 1;
   }
-  if (failed == 1L) {
-    return stop(home, 1L);
-  }
+  if (failed == 1L) { return stop(home, 1L); }
   return stop(home, 0L);
 }

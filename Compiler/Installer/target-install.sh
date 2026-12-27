@@ -209,7 +209,7 @@ nginx -t || die "nginx configuration is invalid"
 # NAS process. Root/ and Server/ are siblings under /opt/zeros/nas.
 cat > /etc/systemd/system/zeros-nas.service <<'EOF'
 [Unit]
-Description=ZerOS NAS (ZNP1)
+Description=ZerOS NAS (ZNP2)
 After=local-fs.target
 Before=lightdm.service
 

@@ -2,15 +2,16 @@
 /**
  * 内核快速构建入口。
  *
- * 默认：每个内核源文件 `obrc -c -S` -> `.zlo`（源对象，跳过代码生成），内容缓存命中则复用，最后 `obrld -slot 2` 全量重建内核。
- * `--full`：仍走旧的整根内核一次编译路径，不需要 .zlo/缓存/obrld。
+ * 默认：ZBIN/ZCP3 全量内核编译（`-zbin --heap-bytes 33554432 --bit-address-memory`）。
+ * `--legacy`：旧链路，每个内核源文件 `obrc -c -S --legacy` -> `.zlo` 后 `obrld --legacy -slot 2`。
+ * `--full`：在 ZBIN 默认路径下等同默认；在 `--legacy` 下走旧整根一次编译。
  * 默认并行度是宿主可用并行度；`--jobs 1` 可强制串行。所有产物顺序在链接时固定。
  */
 import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { kernelTarget, paths } from "../../../../Toolchain/Build/Plan.mjs";
+import { kernelTarget, kernelZbinArgs, paths } from "../../../../Toolchain/Build/Plan.mjs";
 import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
 import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
 import { resolveJobs, runPool } from "../../../../Toolchain/Build/Pool.mjs";
@@ -26,7 +27,9 @@ const obrld = path.join(p.compiler, `obrld${exe}`);
 function usage() {
   return [
     "用法：node ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs [选项]",
-    "  --full              旧全量内核编译（不用 .zlo/缓存/obrld）",
+    "  --full              全量内核编译（ZBIN 默认路径；--legacy 下为旧全量编译）",
+    "  --zbin              显式选择 ZBIN/ZCP3 内核构建（现为默认）",
+    "  --legacy            切换回旧 ZPB1/ZNB1/ZLO1 内核链路（.zlo/缓存/obrld）",
     "  --object            对象级链接（实验；对象用 -c 编译，不走 -S）",
     "  --jobs N|auto       并行编译数；默认 auto",
     "  --cache-dir DIR     缓存目录；默认 .cache/obr",
@@ -45,6 +48,8 @@ function usage() {
 function parseArgs(argv) {
   const options = {
     full: false,
+    zbin: false,
+    legacy: false,
     jobs: "auto",
     cacheDir: defaultCacheDir(repoRoot),
     force: false,
@@ -61,6 +66,8 @@ function parseArgs(argv) {
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--full") options.full = true;
+    else if (arg === "--zbin") options.zbin = true;
+    else if (arg === "--legacy") options.legacy = true;
     else if (arg === "--force") options.force = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--verbose") options.verbose = true;
@@ -86,6 +93,7 @@ function parseArgs(argv) {
       throw new Error(`未知参数 ${arg}`);
     }
   }
+  if (options.legacy && options.zbin) throw new Error("--legacy 不能与 --zbin 同时使用");
   options.jobs = resolveJobs(options.jobs);
   return options;
 }
@@ -113,45 +121,101 @@ function relative(file) {
   return path.relative(repoRoot, file).split(path.sep).join("/");
 }
 
+/* Every kernel output goes through the same shared ImageContract as Boot/Load,
+   CPU install/seat and provisioning (effective imageBytes, exact structure). */
+async function validateKernelImage(file) {
+  const host = await import("../../../../Toolchain/image-contract-host.mjs");
+  const bytes = new Uint8Array(fs.readFileSync(file));
+  const inspection = host.inspectImageBytes(bytes, {
+    role: "exec",
+    maxEffectiveImageBytes: BigInt(host.imageBudgetOctets()),
+  });
+  if (inspection.kind !== 1 || !inspection.executable || !inspection.loadable) {
+    throw new Error(`内核映像不是可装入的可执行映像 format=${inspection.format} kind=${String(inspection.kind)}`);
+  }
+  return inspection;
+}
+
 function importNames(text) {
   const names = [];
   for (const match of text.matchAll(/^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/gm)) names.push(match[1]);
   return names;
 }
 
+const SiblingImplementations = new Set(["obr.sys.math", "obr.sys.os", "obr.sys.smp", "obr.draw.font", "obr.draw.ui", "obr.gpu"]);
+
+function headerRelatives(name) {
+  const relatives = [`${name}.mr`];
+  if (name.includes(".")) relatives.push(`${name.replace(/\./g, "/")}.mr`);
+  return relatives;
+}
+
+function resolveHeaderFile(name, directories) {
+  for (const directory of directories) {
+    for (const relative of headerRelatives(name)) {
+      const candidate = path.join(directory, relative);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
 function headerHashes(source, includes, extraHeaders = []) {
   const directories = [path.dirname(source), ...includes];
   const seen = new Map();
+  const seenFiles = new Set();
   const missing = [];
-  function visit(name, from) {
+  let visit = null;
+  const visitFileImports = (file) => {
+    if (seenFiles.has(file)) return;
+    seenFiles.add(file);
+    for (const inner of importNames(fs.readFileSync(file, "utf8"))) visit(inner);
+  };
+  visit = (name) => {
     if (seen.has(name)) return;
-    let found = null;
-    for (const directory of directories) {
-      const candidate = path.join(directory, `${name}.mr`);
-      if (fs.existsSync(candidate)) {
-        found = candidate;
-        break;
-      }
-    }
+    const found = resolveHeaderFile(name, directories);
     if (found === null) {
       seen.set(name, null);
       missing.push(name);
       return;
     }
+    seen.set(name, "#visiting");
     const text = fs.readFileSync(found, "utf8");
-    seen.set(name, sha256(text));
-    for (const inner of importNames(text)) visit(inner, found);
-  }
-  for (const name of importNames(fs.readFileSync(source, "utf8"))) visit(name, source);
-  for (const name of extraHeaders) visit(name, source);
+    let digest = sha256(text);
+    const base = found.endsWith(".mr") ? found.slice(0, -3) : found;
+    const manifestPath = `${base}.manifest`;
+    if (fs.existsSync(manifestPath)) {
+      const manifest = fs.readFileSync(manifestPath, "utf8");
+      digest = sha256(`${digest}\nmanifest\n${manifest}`);
+      for (const line of manifest.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("impl ")) continue;
+        const impl = trimmed.slice("impl ".length).trim();
+        if (impl.length === 0) continue;
+        const implPath = path.resolve(path.dirname(manifestPath), impl);
+        if (!fs.existsSync(implPath)) continue;
+        digest = sha256(`${digest}\nimpl\n${implPath}\n${fs.readFileSync(implPath, "utf8")}`);
+        visitFileImports(implPath);
+      }
+    }
+    if (SiblingImplementations.has(name)) {
+      const sibling = `${base}.obr`;
+      if (fs.existsSync(sibling)) {
+        digest = sha256(`${digest}\nobr\n${fs.readFileSync(sibling, "utf8")}`);
+        visitFileImports(sibling);
+      }
+    }
+    seen.set(name, digest);
+    for (const inner of importNames(text)) visit(inner);
+  };
+  for (const name of importNames(fs.readFileSync(source, "utf8"))) visit(name);
+  for (const name of extraHeaders) visit(name);
   return {
     hashes: [...seen.entries()].sort(([left], [right]) => left.localeCompare(right)),
     missing: missing.sort(),
   };
 }
 
-/* 内核/驱动源文件经常不 import 自己目录的模块头（例如 frame.obr 实现 fs.mr 的
-   frameEpoch）。分离编译时把这些目录头作为 public-header 传给 obrc。 */
 function publicHeadersFor(source) {
   const dir = path.dirname(source);
   const rel = path.relative(repoRoot, dir).split(path.sep).join("/");
@@ -163,14 +227,15 @@ function publicHeadersFor(source) {
     .sort();
 }
 
-async function fullBuild(output, debug) {
-  const args = [obrc, ...target.sources, ...(debug ? ["-debug"] : []), ...target.linkFlags, ...target.includes.flatMap((dir) => ["-I", dir]), "-o", output];
-  await run(args, "全量内核编译");
+async function fullBuild(output, debug, zbin = true) {
+  const mode = zbin ? [...kernelZbinArgs] : ["--legacy"];
+  const args = [obrc, ...target.sources, ...mode, ...(debug ? ["-debug"] : []), ...target.linkFlags, ...target.includes.flatMap((dir) => ["-I", dir]), "-o", output];
+  await run(args, zbin ? "ZBIN 全量内核编译" : "旧全量内核编译");
 }
 
 async function linkObjects(objects, output, debug, objectLink) {
-  const args = [obrld, ...objects, ...target.linkFlags, ...(debug ? ["-debug"] : []), ...(objectLink ? ["--object"] : []), "-o", output];
-  await run(args, "内核链接");
+  const args = [obrld, ...objects, "--legacy", ...target.linkFlags, ...(debug ? ["-debug"] : []), ...(objectLink ? ["--object"] : []), ...target.includes.flatMap((dir) => ["-I", dir]), "-o", output];
+  await run(args, "旧内核链接");
 }
 
 async function main() {
@@ -185,21 +250,63 @@ async function main() {
     return;
   }
   if (!fs.existsSync(obrc)) throw new Error(`找不到 ${obrc}`);
-  if (!options.full && !fs.existsSync(obrld)) throw new Error(`找不到 ${obrld}`);
+  if (options.legacy && !fs.existsSync(obrld)) throw new Error(`找不到 ${obrld}`);
+  if (!options.legacy && options.objectLink) throw new Error("--object 只用于旧链路（请加 --legacy）");
   if (options.objectLink && options.full) throw new Error("--object 不能与 --full 同用");
   if (options.objectLink && options.verifyFull) throw new Error("--object 暂不支持 --verify-full（对象级产物不保证与源码级全量逐字节一致）");
 
   const started = Date.now();
+  if (!options.legacy) {
+    if (options.dryRun) {
+      process.stdout.write(`zbin: ${target.output}\n`);
+      return;
+    }
+    fs.mkdirSync(path.dirname(target.output), { recursive: true });
+    await fullBuild(target.output, options.debug, true);
+    const fullInspection = await validateKernelImage(target.output);
+    process.stdout.write(
+      `kernel image ok format=${fullInspection.format} fileBytes=${fullInspection.fileBytes.toString()} effectiveImageBytes=${fullInspection.effectiveImageBytes.toString()}\n`,
+    );
+    const builtHash = hashFile(target.output);
+    let verify = "";
+    if (options.verifyFull) {
+      const fullPath = path.join(options.cacheDir, `verify-${process.pid}-${Date.now()}`);
+      await fullBuild(fullPath, options.debug, true);
+      const fullHash = hashFile(fullPath);
+      fs.rmSync(fullPath, { force: true });
+      fs.rmSync(`${fullPath}.debug`, { force: true });
+      if (fullHash !== builtHash) throw new Error(`verify full kernel hash mismatch full=${fullHash} built=${builtHash}`);
+      verify = ` full=${fullHash}`;
+    }
+    process.stdout.write(`kernel-full ok ${relative(target.output)} sha256=${builtHash}${verify} ms=${Date.now() - started}\n`);
+    return;
+  }
   if (options.full) {
     if (options.dryRun) {
       process.stdout.write(`full: ${target.output}\n`);
       return;
     }
     fs.mkdirSync(path.dirname(target.output), { recursive: true });
-    await fullBuild(target.output, options.debug);
-    process.stdout.write(`kernel-full ok ${relative(target.output)} sha256=${hashFile(target.output)} ms=${Date.now() - started}\n`);
+    await fullBuild(target.output, options.debug, false);
+    const fullInspection = await validateKernelImage(target.output);
+    process.stdout.write(
+      `kernel image ok format=${fullInspection.format} fileBytes=${fullInspection.fileBytes.toString()} effectiveImageBytes=${fullInspection.effectiveImageBytes.toString()}\n`,
+    );
+    const builtHash = hashFile(target.output);
+    let verify = "";
+    if (options.verifyFull) {
+      const fullPath = path.join(options.cacheDir, `verify-${process.pid}-${Date.now()}`);
+      await fullBuild(fullPath, options.debug, false);
+      const fullHash = hashFile(fullPath);
+      fs.rmSync(fullPath, { force: true });
+      fs.rmSync(`${fullPath}.debug`, { force: true });
+      if (fullHash !== builtHash) throw new Error(`verify full kernel hash mismatch full=${fullHash} built=${builtHash}`);
+      verify = ` full=${fullHash}`;
+    }
+    process.stdout.write(`kernel-full ok ${relative(target.output)} sha256=${builtHash}${verify} ms=${Date.now() - started}\n`);
     return;
   }
+
 
   const compilerHash = hashFile(obrc);
   const linkerHash = hashFile(obrld);
@@ -208,8 +315,8 @@ async function main() {
      对象里的派生地址（kStatic±槽、kUi+单元）不需要再做文本重定位。
      默认 -S 只写源/头摘要，供 obrld 源码级重建。 */
   const objectFlags = options.objectLink
-    ? [...(options.debug ? ["-c", "-debug"] : ["-c"]), ...target.linkFlags]
-    : (options.debug ? ["-c", "-S", "-debug"] : ["-c", "-S"]);
+    ? [...(options.debug ? ["-c", "-debug"] : ["-c"]), "--legacy", ...target.linkFlags]
+    : [...(options.debug ? ["-c", "-S", "-debug"] : ["-c", "-S"]), "--legacy"];
   const tasks = target.sources.map((source) => {
     const relativeSource = relative(source);
     const publicHeaders = publicHeadersFor(source);
@@ -269,7 +376,14 @@ async function main() {
   });
   objects.push(...results);
   fs.mkdirSync(path.dirname(target.output), { recursive: true });
-  const key = linkKey(objects, [...target.linkFlags, ...(options.debug ? ["-debug"] : []), ...(options.objectLink ? ["--object"] : []), `linker:${linkerHash}`], target.id);
+  /* -S 对象不含清单 impl 正文；把每个源的头/清单/impl 摘要带进链接键，避免改实现后命中旧链接缓存。 */
+  const headerKey = sha256(JSON.stringify(tasks.map((task) => ({
+    source: task.relativeSource,
+    hashes: task.headers.hashes,
+    publicHeaders: task.publicHeaders,
+    missing: task.headers.missing,
+  }))));
+  const key = linkKey(objects, ["--legacy", ...target.linkFlags, ...(options.debug ? ["-debug"] : []), ...(options.objectLink ? ["--object"] : []), ...target.includes, `headers:${headerKey}`, `linker:${linkerHash}`], target.id);
   let linkHit = false;
   if (options.linkCache && !options.force && !options.debug) {
     linkHit = await readLinkCache(options.cacheDir, key, target.output);
@@ -278,11 +392,15 @@ async function main() {
     await linkObjects(objects, target.output, options.debug, options.objectLink);
     if (options.linkCache && !options.debug) await writeLinkCache(options.cacheDir, key, target.output, { target: target.id });
   }
+  const inspection = await validateKernelImage(target.output);
+  process.stdout.write(
+    `kernel image ok format=${inspection.format} fileBytes=${inspection.fileBytes.toString()} effectiveImageBytes=${inspection.effectiveImageBytes.toString()}\n`,
+  );
   const hash = hashFile(target.output);
   let verify = "";
   if (options.verifyFull) {
     const fullPath = path.join(options.cacheDir, `verify-${process.pid}-${Date.now()}`);
-    await fullBuild(fullPath, options.debug);
+    await fullBuild(fullPath, options.debug, false);
     const fullHash = hashFile(fullPath);
     fs.rmSync(fullPath, { force: true });
     fs.rmSync(`${fullPath}.debug`, { force: true });

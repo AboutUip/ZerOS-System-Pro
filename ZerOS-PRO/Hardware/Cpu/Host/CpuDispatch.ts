@@ -26,10 +26,11 @@ import { ZerOS as CpuIrqRoot } from "../Bootstrap/CpuIrq";
 import { ZerOS as CpuSlotRoot } from "../../Motherboard/Slot/Cpu/CpuSlot";
 import { ZerOS as CpuSelfCheckRoot } from "../Test/CpuSelfCheck";
 import { ZerOS as InstructionRoot } from "../Structure/CpuInstruction";
-import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
+import { ZerOS as ImageContractRoot } from "../Native/ImageContract";
 import { ZerOS as DebugRunRoot } from "../../Debug/Host/DebugRun";
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
+import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
 import { ZerOS as CoreApBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZerOS as NativeCoreRoot } from "../Native/NativeCore";
 import { ZerOS as StateRoot } from "../Structure/NativeState";
@@ -39,6 +40,7 @@ import { ZerOS as ConfigRoot } from "../Config/CpuConfig";
 import { ZerOS as IrqStackWitnessRoot } from "../Native/IrqStackWitness";
 import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
 import { ZerOS as WakeLatencyRoot } from "../Native/WakeLatency";
+import { ZerOS as InputRingRoot } from "../../Input/Host/InputRingPage";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -47,14 +49,15 @@ export namespace ZerOS {
       const CpuSlot = CpuSlotRoot.Hardware.Motherboard.Slot.CpuSlot;
       const acceptMountedCore = RuntimeRoot.Hardware.Cpu.acceptMountedCore;
       const adoptHostClock = RuntimeRoot.Hardware.Cpu.adoptHostClock;
+      const bindNativeMemoryPort = RuntimeRoot.Hardware.Cpu.bindNativeMemoryPort;
+      const bindMachineMemoryBridge = RuntimeRoot.Hardware.Cpu.bindMachineMemoryBridge;
+      const bindMachineRamPool = RuntimeRoot.Hardware.Cpu.bindMachineRamPool;
       const noteCpuIdentity = RuntimeRoot.Hardware.Cpu.noteCpuIdentity;
       const adoptMetricPage = RuntimeRoot.Hardware.Cpu.adoptMetricPage;
       const dropCore = RuntimeRoot.Hardware.Cpu.dropCore;
       const runCpuSelfCheck = CpuSelfCheckRoot.Hardware.Cpu.runCpuSelfCheck;
       const runCpuRegisterCheck = CpuSelfCheckRoot.Hardware.Cpu.runCpuRegisterCheck;
       const parseCpuInstruction = InstructionRoot.Hardware.Cpu.parseCpuInstruction;
-      const decodeProgramBinary = BinaryRoot.Hardware.Cpu.decodeProgramBinary;
-      const isProgramBinary = BinaryRoot.Hardware.Cpu.isProgramBinary;
       const runSequence = RuntimeRoot.Hardware.Cpu.runSequence;
       const parkInstalledFaults = RuntimeRoot.Hardware.Cpu.parkInstalledFaults;
       const presentFaultFrame = RuntimeRoot.Hardware.Cpu.presentFaultFrame;
@@ -64,17 +67,27 @@ export namespace ZerOS {
       const releaseGateWait = RuntimeRoot.Hardware.Cpu.releaseGateWait;
       const seatImage = RuntimeRoot.Hardware.Cpu.seatImage;
       const seatNativeImage = RuntimeRoot.Hardware.Cpu.seatNativeImage;
+      const seatZbinImage = RuntimeRoot.Hardware.Cpu.seatZbinImage;
+      const nativeInstallTestZbinImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestZbinImage;
+      const zcp3CoreReport = RuntimeRoot.Hardware.Cpu.zcp3CoreReport;
+      const readZcp3Memory = RuntimeRoot.Hardware.Cpu.readZcp3Memory;
+      const zcp3ExportAddress = RuntimeRoot.Hardware.Cpu.zcp3ExportAddress;
       const schedule = RuntimeRoot.Hardware.Cpu.schedule;
       const startedRun = RuntimeRoot.Hardware.Cpu.startedRun;
       const debugRunDecision = DebugRunRoot.Hardware.Debug.debugRunDecision;
       const attachTracePage = TracePageRoot.Hardware.Diagnostics.attachTracePage;
       const detachTracePage = TracePageRoot.Hardware.Diagnostics.detachTracePage;
+      const attachPerfProbePage = PerfProbeRoot.Hardware.Diagnostics.attachPerfProbePage;
+      const detachPerfProbePage = PerfProbeRoot.Hardware.Diagnostics.detachPerfProbePage;
+      const perfProbeEnabled = PerfProbeRoot.Hardware.Diagnostics.perfProbeEnabled;
+      const notePerfProbeActive = RuntimeRoot.Hardware.Cpu.notePerfProbeActive;
       const DebugRunMessage = MailboxRoot.Hardware.Motherboard.MailMessage.DebugRun;
       const DebugResultMessage = MailboxRoot.Hardware.Motherboard.MailMessage.DebugResult;
       const IrqTestMessage = MailboxRoot.Hardware.Motherboard.MailMessage.IrqTest;
       const IrqTestResultMessage = MailboxRoot.Hardware.Motherboard.MailMessage.IrqTestResult;
       const EntropyLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.EntropyLine;
       const ClockLineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.ClockLine;
+      const Zxd2LineMessage = MailboxRoot.Hardware.Motherboard.MailMessage.Zxd2Line;
       const runCpuIrqTest = CpuIrqRoot.Hardware.Cpu.runCpuIrqTest;
       const noteDeviceLevel = CpuIrqRoot.Hardware.Cpu.noteDeviceLevel;
       const scheduleIrq = RuntimeRoot.Hardware.Cpu.scheduleIrq;
@@ -86,6 +99,9 @@ export namespace ZerOS {
       const nativeZirqEntry = RuntimeRoot.Hardware.Cpu.nativeZirqEntry;
       const nativeRelease = RuntimeRoot.Hardware.Cpu.nativeRelease;
       const nativeInstallTestImage = RuntimeRoot.Hardware.Cpu.nativeInstallTestImage;
+      const supervisorOrdinal = RuntimeRoot.Hardware.Cpu.supervisorOrdinal;
+      const ImageOctetLimit = RuntimeRoot.Hardware.Cpu.ImageOctetLimit;
+      const inspectImage = ImageContractRoot.Hardware.Cpu.inspectImage;
       const nativeApBootDirect = RuntimeRoot.Hardware.Cpu.nativeApBootDirect;
       const nativeBound = RuntimeRoot.Hardware.Cpu.nativeBound;
       const zapTrapPage = RuntimeRoot.Hardware.Cpu.zapTrapPage;
@@ -102,6 +118,8 @@ export namespace ZerOS {
       const runNativeOnCore = NativeCoreRoot.Hardware.Cpu.runNativeOnCore;
       const guestTimerArmed = NativeCoreRoot.Hardware.Cpu.guestTimerArmed;
       const guestTimerProbeTrace = NativeCoreRoot.Hardware.Cpu.guestTimerProbeTrace;
+      const nativeDataPathMetrics = NativeCoreRoot.Hardware.Cpu.nativeDataPathMetrics;
+      const resetNativeDataPathMetrics = NativeCoreRoot.Hardware.Cpu.resetNativeDataPathMetrics;
       const freshNativeState = StateRoot.Hardware.Cpu.freshNativeState;
       const cpuIrqSnapshot = CpuIrqRoot.Hardware.Cpu.cpuIrqSnapshot;
       const NativeRdi = RegisterRoot.Hardware.Cpu.NativeRdi;
@@ -139,6 +157,39 @@ export namespace ZerOS {
         return supported;
       }
 
+      function readLibraries(value: unknown): { readonly name: string; readonly bytes: Uint8Array }[] | null {
+        if (value === undefined) {
+          return [];
+        }
+        if (!Array.isArray(value)) {
+          return null;
+        }
+        const libraries: { readonly name: string; readonly bytes: Uint8Array }[] = [];
+        for (const item of value) {
+          if (typeof item !== "object" || item === null || Array.isArray(item)) {
+            return null;
+          }
+          const record = item as Record<string, unknown>;
+          const name = record["name"];
+          const bytes = record["bytes"];
+          if (typeof name !== "string" || name.length < 1 || !(bytes instanceof Uint8Array)) {
+            return null;
+          }
+          libraries.push({ name, bytes });
+        }
+        return libraries;
+      }
+
+      function attachCpuPerfProbe(buffer: unknown): void {
+        if (buffer instanceof SharedArrayBuffer) {
+          attachPerfProbePage(buffer);
+          notePerfProbeActive(perfProbeEnabled());
+          return;
+        }
+        detachPerfProbePage();
+        notePerfProbeActive(false);
+      }
+
       function onBind(record: Record<string, unknown>): void {
         const supported = readSupported(record);
         if (supported?.includes(provider.ActiveProtocol) !== true) {
@@ -163,14 +214,36 @@ export namespace ZerOS {
         if (trace instanceof SharedArrayBuffer) {
           attachTracePage(trace);
         }
+        const perf = record["perf"];
+        if (perf instanceof SharedArrayBuffer) {
+          attachCpuPerfProbe(perf);
+        }
         /* 与主板 kernelRead 共用同一块 LockSharedPage。没交上来就继续用线程本地页。 */
         const lock = record["lock"];
         if (lock instanceof SharedArrayBuffer) {
           RuntimeRoot.Hardware.Cpu.bindSharedLock(lock);
         }
+        const inputRing = record["inputRing"];
+        if (inputRing instanceof SharedArrayBuffer) {
+          InputRingRoot.Hardware.Input.bindInputRingBuffer(inputRing);
+        }
         const foregroundBreak = record["break"];
         if (foregroundBreak instanceof SharedArrayBuffer) {
           RuntimeRoot.Hardware.Cpu.bindSupervisorBreak(foregroundBreak);
+        }
+        const memoryPort = record["memoryPort"];
+        if (memoryPort instanceof MessagePort) {
+          bindNativeMemoryPort(memoryPort);
+        }
+        const syncMemoryControl = record["syncMemoryControl"];
+        const syncMemoryLane = record["syncMemoryLane"];
+        if (syncMemoryControl instanceof SharedArrayBuffer && syncMemoryLane instanceof SharedArrayBuffer) {
+          bindMachineMemoryBridge(syncMemoryControl, syncMemoryLane);
+        }
+        const ramPool = record["ramPool"];
+        const ramDirectory = record["ramDirectory"];
+        if (ramPool instanceof SharedArrayBuffer && ramDirectory instanceof SharedArrayBuffer) {
+          bindMachineRamPool(ramPool, ramDirectory);
         }
         /* 用户核 halt 时没有系统调用把它送进保持位；监督核可能睡在
            nativeWaitLatch。它只等按键和显示拍。显示拍的 writeMetric 在共享页上，
@@ -261,33 +334,27 @@ export namespace ZerOS {
        * `binary` 是无扩展名程序文件的字节，直接解码。
        * `lines` 仍是 ZAP 文本，先做助记符解析。两者都缺才算不完整。
        */
-      /** zeros.zap/1：64 B 头 + UTF-8 ZAP 文本。头校验在 Toolchain loader 已做；
-          这里是浏览器侧的最小防线：magic/版本/头长/负载长度。 */
-      function zapLines(binary: Uint8Array): string[] | null {
-        if (binary.length < 64) return null;
-        if (binary[0] !== 0x5a || binary[1] !== 0x5a || binary[2] !== 0x41 || binary[3] !== 0x50) return null;
-        const version = (binary[4] ?? 0) | ((binary[5] ?? 0) << 8);
-        if (version !== 1) return null;
-        const headerBytes = (binary[6] ?? 0) | ((binary[7] ?? 0) << 8);
-        if (headerBytes !== 64) return null;
-        const payloadBytes = ((binary[12] ?? 0) | ((binary[13] ?? 0) << 8) | ((binary[14] ?? 0) << 16) | ((binary[15] ?? 0) << 24)) >>> 0;
-        if (binary.length !== 64 + payloadBytes) return null;
-        const text = new TextDecoder().decode(binary.subarray(64));
-        return text.split(/\r?\n/).filter((line) => line.length > 0);
-      }
-
+      /** 二进制交付走共享 ImageContract 严格校验；ZPB1/ZZAP 都从同一内容键解析缓存取结果。 */
       function stepsOf(record: Record<string, unknown>): InstructionRoot.Hardware.Cpu.CpuInstruction[] | null {
         const binary = record["binary"];
         if (binary instanceof Uint8Array) {
-          if (isProgramBinary(binary)) {
-            return decodeProgramBinary(binary);
+          let inspection;
+          try {
+            inspection = inspectImage(binary, {
+              role: "any",
+              maxEffectiveImageBytes: BigInt(ImageOctetLimit),
+            });
+          } catch {
+            return null;
           }
-          const zap = zapLines(binary);
-          if (zap === null) {
+          if (inspection.program !== null) {
+            return inspection.program.steps;
+          }
+          if (inspection.zap === null) {
             return null;
           }
           const steps: InstructionRoot.Hardware.Cpu.CpuInstruction[] = [];
-          for (const line of zap) {
+          for (const line of inspection.zap.lines) {
             const step = parseCpuInstruction(line);
             if (step !== null) {
               steps.push(step);
@@ -323,6 +390,22 @@ export namespace ZerOS {
           return;
         }
         const binary = record["binary"];
+        if (binary instanceof Uint8Array && binary.length >= 4 && binary[0] === 0x5a && binary[1] === 0x42 && binary[2] === 0x49 && binary[3] === 0x4e) {
+          const libraries = readLibraries(record["libraries"]);
+          if (libraries === null) {
+            postFault(`${seatPrefix} zbin libraries are incomplete`);
+            return;
+          }
+          try {
+            seatZbinImage(ordinal, binary, libraries);
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : `${seatPrefix} install failed`;
+            postFault(message);
+            return;
+          }
+          globalThis.postMessage({ kind: "ok" });
+          return;
+        }
         if (binary instanceof Uint8Array && binary.length >= 4 && binary[0] === 0x5a && binary[1] === 0x4e && binary[2] === 0x42 && binary[3] === 0x31) {
           try {
             seatNativeImage(ordinal, binary);
@@ -397,6 +480,32 @@ export namespace ZerOS {
       function onRun(record: Record<string, unknown>): void {
         /* Logo 已是 ZNB1。解释序列解不开它，不启动的话引导停在内存阶段。 */
         const binary = record["binary"];
+        if (binary instanceof Uint8Array && binary.length >= 4
+          && binary[0] === 0x5a && binary[1] === 0x42 && binary[2] === 0x49 && binary[3] === 0x4e) {
+          const libraries = readLibraries(record["libraries"]);
+          if (libraries === null) {
+            postFault(`${seatPrefix} zbin libraries are incomplete`);
+            return;
+          }
+          try {
+            seatZbinImage(0, binary, libraries);
+            schedule(0);
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : `${seatPrefix} ZBIN image did not start`;
+            postFault(message);
+            return;
+          }
+          void startedRun(0).then(
+            (): void => {
+              globalThis.postMessage({ kind: "ok" });
+            },
+            (error: unknown): void => {
+              const message = error instanceof Error ? error.message : `${seatPrefix} ZBIN image failed`;
+              postFault(message);
+            },
+          );
+          return;
+        }
         if (binary instanceof Uint8Array && binary.length >= 4
           && binary[0] === 0x5a && binary[1] === 0x4e && binary[2] === 0x42 && binary[3] === 0x31) {
           try {
@@ -483,6 +592,14 @@ export namespace ZerOS {
           onGuest(record);
           return;
         }
+        if (kind === "zbin-query") {
+          onZbinQuery(record);
+          return;
+        }
+        if (kind === "zbin-schedule") {
+          onZbinSchedule(record);
+          return;
+        }
         if (kind === "beat") {
           RuntimeRoot.Hardware.Cpu.releaseGateWait();
           RuntimeRoot.Hardware.Cpu.pokeFirmwareIfAttention();
@@ -519,6 +636,10 @@ export namespace ZerOS {
           }
           return;
         }
+        if (kind === "perf-probe") {
+          attachCpuPerfProbe(record["buffer"]);
+          return;
+        }
         if (kind === DebugRunMessage) {
           onDebug(record);
           return;
@@ -528,7 +649,7 @@ export namespace ZerOS {
           return;
         }
         /* 主板送来的设备电平。trng0 和时钟比较器都只送进已有控制器，不等客程序把中断取走。 */
-        if (kind === EntropyLineMessage || kind === ClockLineMessage) {
+        if (kind === EntropyLineMessage || kind === ClockLineMessage || kind === Zxd2LineMessage) {
           onDeviceLine(record);
         }
       }
@@ -623,7 +744,7 @@ export namespace ZerOS {
 
       /** Run each irq.* escape once under a real compat/U-mode native frame. */
       async function runCompatIrqPriv(cpu: number, line: number): Promise<CpuIrqCompatOp[]> {
-        /* Compat code must live in the 16 MiB tail and the core must be able to
+        /* Compat code lives in the configured compat tail and the core must be able to
            fetch/store it. Temporarily widen the bound; restore it in finally. */
         const base = CompatProbeBase;
         const savedFrame = readNativeFrame(cpu);
@@ -702,6 +823,22 @@ export namespace ZerOS {
         if (op === "preemptLatency") {
           return { ok: true, code: "OK", preempt: PreemptLatencyRoot.Hardware.Cpu.preemptLatency() };
         }
+        if (op === "dataPathMetrics") {
+          const cpu = readCommandNumber(record["cpu"]);
+          const count = provider.CoreCount;
+          const metrics: unknown[] = [];
+          if (cpu !== null) {
+            if (cpu < 0 || cpu >= count) return { ok: false, code: "INVALID_COMMAND" };
+            metrics.push(nativeDataPathMetrics(cpu));
+          } else {
+            for (let core = 0; core < count; core += 1) metrics.push(nativeDataPathMetrics(core));
+          }
+          if (record["reset"] === true) {
+            if (cpu !== null) resetNativeDataPathMetrics(cpu);
+            else for (let core = 0; core < count; core += 1) resetNativeDataPathMetrics(core);
+          }
+          return { ok: true, code: "OK", dataPath: metrics };
+        }
         if (op === "wakeLatency") {
           return { ok: true, code: "OK", wake: WakeLatencyRoot.Hardware.Cpu.wakeLatency() };
         }
@@ -768,10 +905,11 @@ export namespace ZerOS {
           };
         }
         if (op === "publishCores") {
-          /* 八颗核一起交回私有缓存。进度字还在核心缓冲里时，宿主直接读仍是旧值。 */
-          const flags = ["0", "0", "0", "0", "0", "0", "0", "0"];
+          /* 全部声明核一起交回私有缓存。进度字还在核心缓冲里时，宿主直接读仍是旧值。 */
+          const count = provider.CoreCount;
+          const flags = new Array<string>(count).fill("0");
           const jobs: Promise<void>[] = [];
-          for (let cpu = 0; cpu < 8; cpu += 1) {
+          for (let cpu = 0; cpu < count; cpu += 1) {
             const ordinal = cpu;
             jobs.push(publishDirtyBounded(ordinal, 2000).then((ok): void => {
               flags[ordinal] = ok ? "1" : "0";
@@ -850,17 +988,102 @@ export namespace ZerOS {
           } catch {
             return { ok: false, code: "RESEAT_IMAGE" };
           }
-          if (image.length < 12 || image.length > 2 * 1024 * 1024) {
+          /* 与 CPU install/seat 共用 ImageContract 严格校验和有效 imageBytes 预算；
+             不合格的映像在释放核心 3 之前就拒绝，原程序与 Shell 保持原样。 */
+          let inspection;
+          try {
+            inspection = inspectImage(image, {
+              role: "exec",
+              maxEffectiveImageBytes: BigInt(ImageOctetLimit),
+            });
+          } catch {
             return { ok: false, code: "RESEAT_IMAGE" };
           }
-          await nativeRelease(0, 3n);
-          await nativeInstallTestImage(0, 3n, image);
-          const status = await nativeApBootDirect(0, 3);
-          return {
-            ok: status === 0,
-            code: status === 0 ? "OK" : "AP_RESEAT_FAILED",
-            status,
-          };
+          if (image.length < 12 || image.length > ImageOctetLimit) {
+            return { ok: false, code: "RESEAT_IMAGE" };
+          }
+          const gate = supervisorOrdinal();
+          if (gate === null || gate === 3) {
+            return { ok: false, code: "RESEAT_UNAVAILABLE" };
+          }
+          if (inspection.format === "ZNB1") {
+            if (inspection.native === null) {
+              return { ok: false, code: "RESEAT_IMAGE" };
+            }
+            await nativeRelease(gate, 3n);
+            await nativeInstallTestImage(gate, 3n, image);
+            const status = await nativeApBootDirect(gate, 3);
+            return {
+              ok: status === 0,
+              code: status === 0 ? "OK" : "AP_RESEAT_FAILED",
+              status,
+              format: "ZNB1",
+              imageBytes: inspection.effectiveImageBytes.toString(),
+            };
+          }
+          if (inspection.format === "ZBIN") {
+            if (!inspection.executable || !inspection.loadable || inspection.kind !== 1
+              || inspection.zbin === null || inspection.plan === null) {
+              return { ok: false, code: "RESEAT_IMAGE" };
+            }
+            let status = -1;
+            try {
+              /* 候选解析/规划/分配在释放旧核心 3 之前完成；失败保持旧程序与只读映射。 */
+              await nativeInstallTestZbinImage(gate, 3n, image);
+              status = await nativeApBootDirect(gate, 3);
+            } catch (error: unknown) {
+              return {
+                ok: false,
+                code: "RESEAT_FAILED",
+                message: error instanceof Error ? error.message : String(error),
+              };
+            }
+            const report = zcp3CoreReport(3);
+            let dataHex: string | null = null;
+            try {
+              const address = zcp3ExportAddress(3, null, "data_out");
+              if (address !== null) {
+                dataHex = hexOf(readZcp3Memory(3, address, 32));
+              }
+            } catch {
+              dataHex = null;
+            }
+            return {
+              ok: status === 0,
+              code: status === 0 ? "OK" : "AP_RESEAT_FAILED",
+              status,
+              format: "ZBIN",
+              imageBytes: inspection.effectiveImageBytes.toString(),
+              readonlyImage: inspection.readOnlyImage,
+              zcp3: report,
+              dataHex,
+            };
+          }
+          return { ok: false, code: "RESEAT_IMAGE" };
+        }
+        if (op === "zbinState") {
+          const cpu = readCommandNumber(record["cpu"]);
+          if (cpu === null) {
+            return { ok: false, code: "INVALID_CPU" };
+          }
+          const report = zcp3CoreReport(cpu);
+          let dataHex: string | null = null;
+          const symbol = record["symbol"];
+          if (report !== null && typeof symbol === "string") {
+            const moduleName = typeof record["module"] === "string" ? record["module"] : null;
+            const address = zcp3ExportAddress(cpu, moduleName, symbol);
+            if (address !== null) {
+              const length = readCommandNumber(record["length"]) ?? 32;
+              if (length >= 1 && length <= 4096) {
+                try {
+                  dataHex = hexOf(readZcp3Memory(cpu, address, length));
+                } catch {
+                  dataHex = null;
+                }
+              }
+            }
+          }
+          return { ok: true, code: "OK", coreState: debugCoreState(cpu), zbinState: report, dataHex };
         }
         if (op === "guestSpan") {
           const cpu = readCommandNumber(record["cpu"]);
@@ -1118,6 +1341,77 @@ export namespace ZerOS {
       function ticketOf(record: Record<string, unknown>): number {
         const ticket = record["ticket"];
         return typeof ticket === "number" ? ticket : 0;
+      }
+
+      /** Schedule an already-seated ZBIN/ZCP3 core and report when its run settles. */
+      function onZbinSchedule(record: Record<string, unknown>): void {
+        const ticket = ticketOf(record);
+        const ordinal = readCommandNumber(record["ordinal"]);
+        if (ordinal === null) {
+          globalThis.postMessage({ kind: "zbin-scheduled", ticket, ok: false, message: `${seatPrefix} invalid zbin schedule core` });
+          return;
+        }
+        let run: Promise<void>;
+        try {
+          schedule(ordinal);
+          run = startedRun(ordinal);
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : `${seatPrefix} zbin schedule failed`;
+          globalThis.postMessage({ kind: "zbin-scheduled", ticket, ok: false, message });
+          return;
+        }
+        void run.then(
+          (): void => {
+            globalThis.postMessage({ kind: "zbin-scheduled", ticket, ok: true, message: "" });
+          },
+          (error: unknown): void => {
+            const message = error instanceof Error ? error.message : `${seatPrefix} zbin run failed`;
+            globalThis.postMessage({ kind: "zbin-scheduled", ticket, ok: false, message });
+          },
+        );
+      }
+
+      /** Host-only ZBIN/ZCP3 state/memory/export query for probes and diagnostics. */
+      function onZbinQuery(record: Record<string, unknown>): void {
+        const ticket = ticketOf(record);
+        const ordinal = readCommandNumber(record["ordinal"]);
+        if (ordinal === null) {
+          globalThis.postMessage({ kind: "zbin-result", ticket, ok: false, message: `${seatPrefix} invalid zbin query core` });
+          return;
+        }
+        const report = zcp3CoreReport(ordinal);
+        if (report === null) {
+          globalThis.postMessage({ kind: "zbin-result", ticket, ok: false, message: `${seatPrefix} core has no zbin program` });
+          return;
+        }
+        let memoryHex: string | null = null;
+        const address = record["address"];
+        const length = record["length"];
+        if (typeof address === "bigint" && typeof length === "number") {
+          try {
+            memoryHex = hexOf(readZcp3Memory(ordinal, address, length));
+          } catch (error: unknown) {
+            const message = error instanceof Error ? error.message : `${seatPrefix} zbin memory read failed`;
+            globalThis.postMessage({ kind: "zbin-result", ticket, ok: false, message, report });
+            return;
+          }
+        }
+        let exportAddress: string | null = null;
+        const symbol = record["symbol"];
+        if (typeof symbol === "string") {
+          const module = record["module"];
+          const moduleName = typeof module === "string" ? module : null;
+          const resolved = zcp3ExportAddress(ordinal, moduleName, symbol);
+          exportAddress = resolved === null ? null : `0x${resolved.toString(16)}`;
+        }
+        globalThis.postMessage({
+          kind: "zbin-result",
+          ticket,
+          ok: true,
+          report,
+          memoryHex,
+          exportAddress,
+        });
       }
 
       function postGuest(ticket: number, ok: boolean, message: string, registers: readonly bigint[]): void {

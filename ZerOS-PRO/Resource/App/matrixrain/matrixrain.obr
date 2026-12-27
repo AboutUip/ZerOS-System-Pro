@@ -9,6 +9,7 @@ import obr.proc.proc;
 import obr.sys.os;
 import obr.sys.print;
 import memory;
+import board;
 
 deRfun argCount(long home): long {
   return memory::load64(obr::proc::args(home));
@@ -113,36 +114,15 @@ deRfun fadeColor(long level): long {
 
 /* 建帧之后指针在 r1。座位和字段写死，避免再占一个参数。 */
 deRfun beatInto(long* slot): void {
-  __zap__ {
-    or r6, r1, r1
-    place r1, 4
-    place r2, 3
-    place r3, 0
-    query r0, r1, r2, r3
-    sti.64 r0, r6
-  }
+  *slot = query(4L, 3L, 0L);
 }
 
 deRfun hzInto(long* slot): void {
-  __zap__ {
-    or r6, r1, r1
-    place r1, 4
-    place r2, 2
-    place r3, 0
-    query r0, r1, r2, r3
-    sti.64 r0, r6
-  }
+  *slot = query(4L, 2L, 0L);
 }
 
 deRfun entropyInto(long* slot): void {
-  __zap__ {
-    or r6, r1, r1
-    place r1, 1
-    place r2, 20
-    place r3, 0
-    query r0, r1, r2, r3
-    sti.64 r0, r6
-  }
+  *slot = query(1L, 20L, 0L);
 }
 
 deRfun readBeat(): long {
@@ -164,15 +144,7 @@ deRfun readEntropy(): long {
 }
 
 deRfun keyPut(long word, long* slot): void {
-  __zap__ {
-    or r6, r2, r2
-    or r3, r1, r1
-    place r1, 0
-    place r2, 1
-    xchg r1, r2, r3
-    or r0, r3, r3
-    sti.64 r0, r6
-  }
+  *slot = xchg(0L, 1L, word);
 }
 
 deRfun keyAsk(long word): long {

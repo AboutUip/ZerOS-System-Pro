@@ -1,46 +1,56 @@
-/* basename：取出路径最后一段，可选地去掉后缀，写到标准输出并换行。
-   只做这一件事。不打开文件，不访问文件系统。
-
-   用法：basename [-a] [-s suffix] [-z] [-h] [--help] [--] string [suffix]
-   下标 0 是程序名。一项一个参数，短旗标不粘成 -abc，不认 --name=value。
-   值是下一项。单独一项 -- 之后都是操作数。第一个不是旗标的词也结束旗标。
-   -h 与 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 basename: invalid option，然后 obr::exit::once(1)。
-   -s 或 -a 后面没有值，写 basename: option requires an argument。
-
-   没有 -a 也没有 -s 时，仍是一个路径，再可选一个后缀。
-   零个操作数写 basename: missing operand。多于两个写 basename: too many arguments。
-   有 -a 或 -s 时，每个操作数都是路径，后缀只用 -s 给出的那一个。
-   整串都是斜杠时结果是 /。末尾斜杠先去掉，再取最后一段。
-   后缀为空、不是结尾、或和整段相同，都不删。删的时候用 obr.text.tail。
-   -z 在每条结果后面写一个空八位组，不再写换行。
-
-   还缺、库做不到，所以不假装：
-   obr.fs.piece 的 name 会丢掉 . 和 ..，根路径又是失败，所以最后一段不调用它。
-   --suffix= 这种等号形式不认。没有用户名或统计要查。 */
+/* basename：取出路径最后一段，可选地去掉后缀，对齐 GNU coreutils。
+   形式：basename NAME [SUFFIX] 或 basename OPTION... NAME...
+   选项：-a/--multiple、-s/--suffix=SUFFIX（隐含 -a）、-z/--zero、--help、--version。
+   短选项可组合，-s 可粘值或取下一项；长选项可 --suffix=SUFFIX 或 --suffix SUFFIX。
+   与 GNU basename 一致：第一个非选项操作数结束选项解析（不做选项置换）；-- 结束选项。
+   无 -a/-s 时最多两个操作数 NAME [SUFFIX]，多出报 extra operand；-a/-s 时每个都是 NAME。
+   规则：去掉末尾斜杠；全斜杠得到 /；空串得到空串；不解析 . 和 ..。
+   后缀为空、与整段相同或不是结尾时不删。输出默认换行，-z 用 NUL。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.print;
-import obr.text.tail;
 import obr.text.text;
 
 deRfun writeErr(long home, string text): void {
-  int total = length(text);
+  int count = length(text);
   int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
     }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
     if (wrote > 0L) {
       obr::proc::write(home, 2L, 0L, wrote);
     }
-    at = at + count;
+    at = at + room;
   }
+}
+
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
 }
 
 deRfun stop(long home, long code): int {
@@ -49,25 +59,17 @@ deRfun stop(long home, long code): int {
   return (int)code;
 }
 
-/* 下标 0 是程序名。越界不取。一项就是一项，不在这里拆短旗标。 */
-deRfun argOf(array[string] args, long index): string {
-  int count = length(args);
-  if (index < 0L || index >= (long)count) {
-    return "";
-  }
-  int slot = (int)index;
-  return args[slot];
+deRfun optionError(long home, string text): int {
+  writeErr(home, "basename: " + text + "\nTry 'basename --help' for more information.\n");
+  return stop(home, 1L);
 }
 
-deRfun isFlag(string item): long {
-  int count = length(item);
-  if (count < 2) {
-    return 0L;
-  }
-  if (item[0] != '-') {
-    return 0L;
-  }
-  return 1L;
+deRfun helpText(): string {
+  return "Usage: basename NAME [SUFFIX]\n  or:  basename OPTION... NAME...\nPrint NAME with any leading directory components removed.\nIf specified, also remove a trailing SUFFIX.\n\nMandatory arguments to long options are mandatory for short options too.\n  -a, --multiple       support multiple arguments and treat each as a NAME\n  -s, --suffix=SUFFIX  remove a trailing SUFFIX; implies -a\n  -z, --zero           end each output line with NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nExamples:\n  basename /usr/bin/sort          -> \"sort\"\n  basename include/stdio.h .h     -> \"stdio\"\n  basename -s .h include/stdio.h  -> \"stdio\"\n  basename -a any/str1 any/str2   -> \"str1\" followed by \"str2\"\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/basename>\nor available locally via: info '(coreutils) basename invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "basename (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie.\n";
 }
 
 /* 每个标量都是斜杠才算。空串不是，结果不能因此变成 /。 */
@@ -102,81 +104,178 @@ deRfun baseOf(string path): string {
   return path.sub(start, end - start);
 }
 
-/* 和整段相同不删，否则会得到空结果。对不上就留下原段。 */
+/* 后缀比整段短且正好是结尾才删；等于整段或为空保留。 */
 deRfun strip(string name, string suffix): string {
-  if (length(suffix) < 1) {
+  int nlen = length(name);
+  int slen = length(suffix);
+  if (slen < 1 || nlen <= slen) {
     return name;
   }
-  if (name == suffix) {
-    return name;
-  }
-  try {
-    return obr::tail::rest(name, suffix);
-  } catch (fail miss) {
-    if (miss.code == obr::tail::Status::Missing) {
+  int start = nlen - slen;
+  int index = 0;
+  while (index < slen) {
+    if (name[start + index] != suffix[index]) {
       return name;
     }
-    return name;
+    index = index + 1;
   }
+  return name.sub(0, start);
 }
 
-deRfun emitName(long home, string path, string suffix, long zero): long {
-  string name = strip(baseOf(path), suffix);
-  if (zero == 1L) {
-    char nul = '\0';
-    name = name + nul;
-  } else {
-    name = name + "\n";
+/* 1=middle; 2=help; 3=version; 0 unknown; -1 ambiguous */
+deRfun longMatch(string name): long {
+  if (name == "multiple") { return 1L; }
+  if (name == "suffix") { return 4L; }
+  if (name == "zero") { return 5L; }
+  if (name == "help") { return 2L; }
+  if (name == "version") { return 3L; }
+  int nlen = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (nlen > 0) {
+    if (nlen < 8 && "multiple".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 6 && "suffix".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+    if (nlen < 4 && "zero".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
   }
-  return obr::print::text(home, name);
+  if (hits == 1L) { return code; }
+  if (hits > 1L) { return -1L; }
+  return 0L;
+}
+
+deRfun emitName(long home, string path, string suffix, long zero): int {
+  if (sayText(home, strip(baseOf(path), suffix)) != 0L) {
+    writeErr(home, "basename: write error\n");
+    return 1;
+  }
+  if (zero == 1L) {
+    if (obr::print::byte(home, 0L) != 0L) {
+      writeErr(home, "basename: write error\n");
+      return 1;
+    }
+  } else if (sayText(home, "\n") != 0L) {
+    writeErr(home, "basename: write error\n");
+    return 1;
+  }
+  return 0;
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
   int total = length(args);
-  long index = 1L;
+  int index = 1;
   long ended = 0L;
   long multi = 0L;
   long zero = 0L;
   string suffix = "";
-  list[string] ops = new list[string]();
-  while (index < (long)total) {
-    string item = argOf(args, index);
-    if (ended == 0L && item == "--") {
+  while (index < total && ended == 0L) {
+    string item = args[index];
+    if (item == "--") {
       ended = 1L;
-    } else if (ended == 0L && (item == "-h" || item == "--help")) {
-      obr::print::text(home, "usage: basename [-a] [-s suffix] [-z] [-h] [--help] [--] string [suffix]\n");
-      obr::print::flush(home);
-      obr::exit::once(0L);
-      return 0;
-    } else if (ended == 0L && item == "-a") {
-      multi = 1L;
-    } else if (ended == 0L && item == "-z") {
-      zero = 1L;
-    } else if (ended == 0L && item == "-s") {
-      index = index + 1L;
-      if (index >= (long)total) {
-        writeErr(home, "basename: option requires an argument\n");
-        return stop(home, 1L);
+      index = index + 1;
+    } else if (length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) {
+          eq = pos;
+        }
+        pos = pos + 1;
       }
-      suffix = argOf(args, index);
-      multi = 1L;
-    } else if (ended == 0L && isFlag(item) == 1L) {
-      writeErr(home, "basename: invalid option\n");
-      return stop(home, 1L);
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      string attached = "";
+      long hasAttached = 0L;
+      if (eq >= 0) {
+        attached = item.sub(eq + 1, length(item) - (eq + 1));
+        hasAttached = 1L;
+      }
+      long which = longMatch(name);
+      if (which == 2L) {
+        if (hasAttached == 1L) {
+          return optionError(home, "option '--help' doesn't allow an argument");
+        }
+        sayText(home, helpText());
+        return stop(home, 0L);
+      }
+      if (which == 3L) {
+        if (hasAttached == 1L) {
+          return optionError(home, "option '--version' doesn't allow an argument");
+        }
+        sayText(home, versionText());
+        return stop(home, 0L);
+      }
+      if (which == 1L) {
+        if (hasAttached == 1L) {
+          return optionError(home, "option '--multiple' doesn't allow an argument");
+        }
+        multi = 1L;
+      } else if (which == 5L) {
+        if (hasAttached == 1L) {
+          return optionError(home, "option '--zero' doesn't allow an argument");
+        }
+        zero = 1L;
+      } else if (which == 4L) {
+        if (hasAttached == 1L) {
+          suffix = attached;
+        } else {
+          index = index + 1;
+          if (index >= total) {
+            return optionError(home, "option '--suffix' requires an argument");
+          }
+          suffix = args[index];
+        }
+        multi = 1L;
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else {
+        return optionError(home, "unrecognized option '--" + name + "'");
+      }
+      index = index + 1;
+    } else if (length(item) > 1 && item[0] == '-') {
+      int pos = 1;
+      long stopCluster = 0L;
+      while (pos < length(item) && stopCluster == 0L) {
+        char ch = item[pos];
+        if (ch == 'a') {
+          multi = 1L;
+          pos = pos + 1;
+        } else if (ch == 'z') {
+          zero = 1L;
+          pos = pos + 1;
+        } else if (ch == 's') {
+          if (pos + 1 < length(item)) {
+            suffix = item.sub(pos + 1, length(item) - (pos + 1));
+          } else {
+            index = index + 1;
+            if (index >= total) {
+              return optionError(home, "option requires an argument -- 's'");
+            }
+            suffix = args[index];
+          }
+          multi = 1L;
+          stopCluster = 1L;
+        } else {
+          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        }
+      }
+      index = index + 1;
     } else {
       ended = 1L;
-      ops.push(item);
     }
-    index = index + 1L;
+  }
+  list[string] ops = new list[string]();
+  while (index < total) {
+    ops.push(args[index]);
+    index = index + 1;
   }
   int count = length(ops);
   if (count < 1) {
-    writeErr(home, "basename: missing operand\n");
+    writeErr(home, "basename: missing operand\nTry 'basename --help' for more information.\n");
     return stop(home, 1L);
   }
   if (multi == 0L && count > 2) {
-    writeErr(home, "basename: too many arguments\n");
+    writeErr(home, "basename: extra operand '" + ops[2] + "'\nTry 'basename --help' for more information.\n");
     return stop(home, 1L);
   }
   if (multi == 0L) {
@@ -184,16 +283,14 @@ deRfun main(array[string] args): int {
     if (count == 2) {
       use = ops[1];
     }
-    if (emitName(home, ops[0], use, zero) != 0L) {
-      writeErr(home, "basename: write error\n");
+    if (emitName(home, ops[0], use, zero) != 0) {
       return stop(home, 1L);
     }
     return stop(home, 0L);
   }
   int cursor = 0;
   while (cursor < count) {
-    if (emitName(home, ops[cursor], suffix, zero) != 0L) {
-      writeErr(home, "basename: write error\n");
+    if (emitName(home, ops[cursor], suffix, zero) != 0) {
       return stop(home, 1L);
     }
     cursor = cursor + 1;

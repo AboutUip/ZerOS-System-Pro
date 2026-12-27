@@ -1,11 +1,14 @@
 /* 终端共用一份更纱黑体。只在启动时读 NAS、打开字体面；不画提示符，不申请进程窗口。
-   显卡打开后持有字形表副本，装入区随即归还给程序装入器。 */
+   字体暂存使用专用映像暂存区，显卡打开后持有字形表副本，该区随即归还给程序装入器。 */
 import termface;
 import machine;
 import obr.sys.nas;
 import obr.draw.font;
 import obr.draw.ui;
 import memory;
+
+/* 分块读入专用映像暂存区；每块都校验状态和完整长度，失败保持 ASCII 退路。 */
+const long TermFaceReadChunkOctets = 4194304L;
 
 deRfun faceState(long id): long {
   static long active = 0L;
@@ -35,16 +38,27 @@ deRfun termFaceOpen(): long {
   long kind = 0L;
   long size = 0L;
   if (obr::nas::stat(path, &kind, &size) != 0L || kind != 1L) { return 0L; }
-  long base = MachineWindowLimitBits;
-  /* 不进入 NAS 请求/应答缓冲。坏头、短读、文件缺失都保持可用的 ASCII 退路。 */
-  if (size < 12L || size > MachineFontFileOctetsMax || size > (MachineNasHoldBits - base) / 8L) {
+  long base = MachineImageStageOriginBits;
+  /* 专用暂存区不进入 NAS 请求/应答缓冲或监督核槽尾。坏头、短读、文件缺失都保持可用的 ASCII 退路。 */
+  if (size < 12L || size > MachineFontFileOctetsMax || size > MachineImageStageBits / 8L) {
     return 0L;
   }
   long handle = 0L;
   if (obr::nas::open(path, 0L, &handle) != 0L) { return 0L; }
-  long got = 0L;
-  long status = obr::nas::read(handle, 0L, base, size, &got);
+  long offset = 0L;
+  long status = 0L;
+  while (offset < size) {
+    long room = size - offset;
+    if (room > TermFaceReadChunkOctets) { room = TermFaceReadChunkOctets; }
+    long got = 0L;
+    status = obr::nas::read(handle, offset, base + offset * 8L, room, &got);
+    if (status != 0L || got != room) {
+      if (status == 0L) { status = 8L; }
+      break;
+    }
+    offset = offset + got;
+  }
   obr::nas::close(handle);
-  if (status != 0L || got != size || memory::load32(base) != 256L) { return 0L; }
+  if (status != 0L || offset != size || memory::load32(base) != 256L) { return 0L; }
   return faceState(obr::font::face(base, size, termFontSize()));
 }

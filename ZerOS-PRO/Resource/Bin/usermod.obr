@@ -1,0 +1,239 @@
+/* usermod：由 root 修改账户字段、附加组、锁定状态。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.cut;
+import userlib;
+
+deRfun stop(long code): int {
+  long got = obr::exit::once(code);
+  return (int)got;
+}
+
+deRfun usage(long home): int {
+  ubSay(home, "usage: usermod [-l newname] [-u uid] [-g group] [-d home] [-s shell] [-G groups] [-a] [-L|-U] [-h] username\n");
+  return stop(0L);
+}
+
+deRfun hasGid(array[long] gids, long count, long gid): long {
+  long i = 0L;
+  while (i < count) {
+    if (gids[(int)i] == gid) { return 1L; }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun currentGroups(string groupText, string user, array[long] gids, long count, long cap): long {
+  int n = length(groupText);
+  int at = 0;
+  while (at < n && count < cap) {
+    int stop = at;
+    while (stop < n && (long)groupText[stop] != 10L) { stop = stop + 1; }
+    int end = stop;
+    while (end > at) {
+      long last = (long)groupText[end - 1];
+      if (last == 13L) { end = end - 1; } else { break; }
+    }
+    if (end > at) {
+      string line = groupText.sub(at, end - at);
+      if ((long)line[0] != 35L) {
+        string members = ubFieldOf(line, 3L);
+        if (ubCsvHas(members, user) == 1L) {
+          long gid = 0L;
+          if (ubParseDec(ubFieldOf(line, 2L), &gid) == 1L && hasGid(gids, count, gid) == 0L) {
+            gids[(int)count] = gid;
+            count = count + 1L;
+          }
+        }
+      }
+    }
+    at = stop + 1;
+  }
+  return count;
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  int haveUser = 0;
+  int haveNew = 0;
+  int haveUid = 0;
+  int haveGid = 0;
+  int haveHome = 0;
+  int haveShell = 0;
+  int haveGroups = 0;
+  int append = 0;
+  int mode = 0;
+  string user = "";
+  string newName = "";
+  string homeDir = "";
+  string shell = "";
+  string groupList = "";
+  long uid = -1L;
+  long gid = -1L;
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && item == "-a") {
+      append = 1;
+    } else if (ended == 0 && item == "-L") {
+      mode = 1;
+    } else if (ended == 0 && item == "-U") {
+      mode = 2;
+    } else if (ended == 0 && (item == "-l" || item == "-u" || item == "-g" || item == "-d" || item == "-s" || item == "-G")) {
+      string opt = item;
+      index = index + 1;
+      if (index >= count) {
+        ubErr(home, "usermod: option requires an argument\n");
+        return stop(1L);
+      }
+      string val = args[index];
+      if (opt == "-l") {
+        if (length(val) < 1) {
+          ubErr(home, "usermod: invalid new name\n");
+          return stop(1L);
+        }
+        newName = val;
+        haveNew = 1;
+      } else if (opt == "-u") {
+        if (ubParseDec(val, &uid) != 1L) {
+          ubErr(home, "usermod: invalid uid\n");
+          return stop(1L);
+        }
+        haveUid = 1;
+      } else if (opt == "-g") {
+        string groupText = "";
+        if (ubReadAccount(home, 3L, 16000L, &groupText) != 0L) {
+          ubErr(home, "usermod: cannot read group database\n");
+          return stop(1L);
+        }
+        long numeric = 0L;
+        if (ubParseDec(val, &numeric) == 1L) {
+          string gname = "";
+          if (ubGroupByGid(groupText, numeric, &gname) == 1L) {
+            gid = numeric;
+          } else {
+            ubErr(home, "usermod: unknown group '" + val + "'\n");
+            return stop(1L);
+          }
+        } else if (ubGroupByName(groupText, val, &gid) != 1L) {
+          ubErr(home, "usermod: unknown group '" + val + "'\n");
+          return stop(1L);
+        }
+        haveGid = 1;
+      } else if (opt == "-d") {
+        homeDir = val;
+        haveHome = 1;
+      } else if (opt == "-s") {
+        shell = val;
+        haveShell = 1;
+      } else if (opt == "-G") {
+        groupList = val;
+        haveGroups = 1;
+      }
+    } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      ubErr(home, "usermod: invalid option\n");
+      return stop(1L);
+    } else {
+      if (haveUser == 1) {
+        ubErr(home, "usermod: too many arguments\n");
+        return stop(1L);
+      }
+      haveUser = 1;
+      user = item;
+    }
+    index = index + 1;
+  }
+  if (haveUser == 0 || length(user) < 1) {
+    ubErr(home, "usermod: username required\n");
+    return stop(1L);
+  }
+  long gidCount = 0L;
+  array[long] gids = new array[long](32);
+  if (haveGroups == 1) {
+    string groupText = "";
+    if (ubReadAccount(home, 3L, 16000L, &groupText) != 0L) {
+      ubErr(home, "usermod: cannot read group database\n");
+      return stop(1L);
+    }
+    if (append == 1) {
+      gidCount = currentGroups(groupText, user, gids, gidCount, 32L);
+    }
+    try {
+      array[string] names = obr::cut::parts(groupList, ",");
+      int gn = length(names);
+      int gi = 0;
+      while (gi < gn) {
+        string gname = names[gi];
+        if (length(gname) > 0) {
+          long g = 0L;
+          if (ubGroupByName(groupText, gname, &g) != 1L) {
+            ubErr(home, "usermod: unknown group '" + gname + "'\n");
+            return stop(1L);
+          }
+          if (hasGid(gids, gidCount, g) == 0L) {
+            if (gidCount >= 32L) {
+              ubErr(home, "usermod: too many groups\n");
+              return stop(1L);
+            }
+            gids[(int)gidCount] = g;
+            gidCount = gidCount + 1L;
+          }
+        }
+        gi = gi + 1;
+      }
+    } catch (fail e) {
+      ubErr(home, "usermod: invalid group list\n");
+      return stop(1L);
+    }
+  } else if (append == 1) {
+    append = 0;
+  }
+  if (haveNew == 1 || haveUid == 1 || haveGid == 1 || haveHome == 1 || haveShell == 1) {
+    long rc = ubModifyUser(home, user, haveNew == 1 ? newName : "", haveUid == 1 ? uid : -1L, haveGid == 1 ? gid : -1L, haveHome == 1 ? homeDir : "", haveShell == 1 ? shell : "");
+    if (rc != 0L) {
+      if (rc == -2L) {
+        ubErr(home, "usermod: user '" + user + "' does not exist\n");
+      } else if (rc == -17L) {
+        ubErr(home, "usermod: user or uid already exists\n");
+      } else if (rc == -22L) {
+        ubErr(home, "usermod: invalid field\n");
+      } else if (rc == -1L) {
+        ubErr(home, "usermod: permission denied or root account protected\n");
+      } else {
+        ubErr(home, "usermod: failed (" + ubDec(rc) + ")\n");
+      }
+      return stop(1L);
+    }
+  }
+  string finalName = haveNew == 1 ? newName : user;
+  if (haveGroups == 1) {
+    long grc = ubSetGroups(home, finalName, gids, gidCount);
+    if (grc != 0L) {
+      ubErr(home, "usermod: cannot update group membership (" + ubDec(grc) + ")\n");
+      return stop(1L);
+    }
+  }
+  if (mode == 1 || mode == 2) {
+    long lrc = ubSetLock(home, finalName, mode == 1 ? 1L : 0L);
+    if (lrc != 0L) {
+      if (lrc == -22L) {
+        ubErr(home, "usermod: account lock state unchanged or invalid\n");
+      } else if (lrc == -2L) {
+        ubErr(home, "usermod: user does not exist\n");
+      } else {
+        ubErr(home, "usermod: cannot update shadow (" + ubDec(lrc) + ")\n");
+      }
+      return stop(1L);
+    }
+  }
+  ubSay(home, "usermod: user '" + user + "' updated\n");
+  return stop(0L);
+}

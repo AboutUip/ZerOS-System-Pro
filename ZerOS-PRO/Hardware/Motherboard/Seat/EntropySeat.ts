@@ -5,10 +5,10 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 只把已经落地的 ZRNG1 参考设备按 MachineSpec 的 BAR 和 IRQ 20 坐上。
+ * 只把已经落地的 ZRNG2 参考设备按 MachineSpec 的 BAR 和 IRQ 20 坐上。
  * 座位提供原始熵。ChaCha20 仍在内核驱动里，不搬进这里。
  * 不改其它设备的座位，也不把驱动阶段写成已经做完。
- * 电平变化只发布给监听。CPU 线程上已有的那一台 ZIRQ1 自己登记并跟随，这里不另做控制器。
+ * 电平变化只发布给监听。CPU 线程上已有的那一台 ZIRQ2 自己登记并跟随，这里不另做控制器。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -23,7 +23,7 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
-import draftSpec from "../../Machine/MachineSpec.v2.draft.json" with { type: "json" };
+import machineSpec from "../../Machine/MachineSpec.json" with { type: "json" };
 import { ZerOS as ConfigRoot } from "../../Entropy/Config/EntropyConfig";
 import { ZerOS as TrngRegRoot } from "../../Entropy/Enum/TrngRegister";
 import { ZerOS as DeviceHost } from "../../Entropy/Host/TrngDevice";
@@ -101,10 +101,10 @@ export namespace ZerOS {
       }
 
       function section(key: "mmioAperture" | "iommu"): Record<string, unknown> {
-        if (!Object.hasOwn(draftSpec, key)) {
+        if (!Object.hasOwn(machineSpec, key)) {
           fail(`MachineSpec ${key} is missing`);
         }
-        const value: unknown = draftSpec[key];
+        const value: unknown = machineSpec[key];
         if (!isRecord(value)) {
           fail(`MachineSpec ${key} is missing`);
         }
@@ -181,7 +181,7 @@ export namespace ZerOS {
           fail("trng0 IRQ line does not match MachineSpec");
         }
         device = created;
-        /* 刚坐上时线是低的。监听若已接上 ZIRQ1，会按现有登记把这条线记成未拉高。 */
+        /* 刚坐上时线是低的。监听若已接上 ZIRQ2，会按现有登记把这条线记成未拉高。 */
         noteLine(created);
       }
 

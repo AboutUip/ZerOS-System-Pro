@@ -103,7 +103,9 @@ export namespace ZerOS {
       async function settledCounts(outAt: number, errAt: number): Promise<readonly [bigint, bigint]> {
         let out = await readWord(outAt);
         let err = await readWord(errAt);
-        for (let turn = 0; turn < 6; turn += 1) {
+        for (let turn = 0; turn < 12; turn += 1) {
+          /* CPU 线程把抓取环和计数异步落到主板，先让这一次写有机会全部可见。 */
+          await sleep(20);
           const nextOut = await readWord(outAt);
           const nextErr = await readWord(errAt);
           if (nextOut === out && nextErr === err) {
@@ -111,7 +113,6 @@ export namespace ZerOS {
           }
           out = nextOut;
           err = nextErr;
-          await sleep(20);
         }
         return [out, err];
       }
@@ -132,6 +133,7 @@ export namespace ZerOS {
 
       async function runInGuest(command: string): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
         await shellReady();
+        await settledCounts(ScratchBaseBits, ErrCountBits);
         const beforeOut = await readWord(ScratchBaseBits);
         const beforeErr = await readWord(ErrCountBits);
         const beforePrompt = traceStatus().Prompts;

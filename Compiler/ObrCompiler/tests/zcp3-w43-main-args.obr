@@ -1,0 +1,10 @@
+#VERSION 2
+deRfun main(array[string] args): int {
+  if (length(args) != 2) return 1;
+  if (length(args[0]) != 4) return 2;
+  if (args[0][0] != 'p') return 3;
+  if (args[0][3] != 'g') return 4;
+  if (length(args[1]) != 1) return 5;
+  if ((long)args[1][0] != 20013L) return 6;
+  return 0;
+}

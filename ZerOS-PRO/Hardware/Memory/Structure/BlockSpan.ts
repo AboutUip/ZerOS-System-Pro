@@ -1,6 +1,10 @@
 /**
  * @module ZerOS.Hardware.Memory.BlockSpan
- * @description 内存块位元跨度的精确整数运算（ZMP1 §4.20）
+ * @description 内存块位元跨度的精确整数运算（ZMP1 §4.20 兼容层）
+ *
+ * 兼容边界：这里只服务旧 ZMP1 位元块 API（MemoryBlock/MemoryController 的
+ * Cut/Release/块端口与 ZMP1 自检）。ZMP1 字节 u64 主路径不导入本模块；
+ * 新代码用 ByteAddress / SparseByteSpace / MemoryController 字节端口。
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -31,8 +35,9 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 位元线上的一个落点。两个字段都已经过 Uint32 门闩。
-       * 这是运算结果，不是协议里的另一个地址类型名。
+       * ZMP1 位元线上的一个落点。两个字段都已经过 Uint32 门闩。
+       * 这是旧块协议的位元运算结果；ZMP1 字节 u64 路径使用
+       * MemoryController.locateLinearOctet / SparseByteSpace，不经这里。
        */
       export interface LinearPlace {
         readonly UnitOrdinal: Uint32Root.Hardware.Memory.Uint32;
@@ -59,7 +64,8 @@ export namespace ZerOS {
       }
 
       /**
-       * 第 blockIndex 块的半开线性区间 [Start, Start+Length)。
+       * ZMP1 块协议的半开线性位元区间 [Start, Start+Length)。
+       * 新字节路径不使用位元块区间。
        *
        * Start = floor(blockIndex × total / blockCount)
        * End   = floor((blockIndex+1) × total / blockCount)

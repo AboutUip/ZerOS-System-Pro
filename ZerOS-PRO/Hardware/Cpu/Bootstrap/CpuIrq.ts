@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Cpu.CpuIrq
- * @description ZIRQ1 控制器与 CPU-local IRQ 状态的宿主桥（M2a）
+ * @description ZIRQ2 控制器与 CPU-local IRQ 状态的宿主桥（M2a）
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 持有唯一的 ZIRQ1 控制器实例，以及每核的 CPU-local IRQ_ACTIVE/IRQ_NEST/
+ * 持有唯一的 ZIRQ2 控制器实例，以及每核的 CPU-local IRQ_ACTIVE/IRQ_NEST/
  * IRQ_MASK。NativeCore 在指令边界调用 peek/pick；trap return 调用 complete。
- * 本模块不实现 device MMIO，也不提供第二条 EOI 路径；EOI 只经过 ZIRQ1 模型的
+ * 本模块不实现 device MMIO，也不提供第二条 EOI 路径；EOI 只经过 ZIRQ2 模型的
  * eoiLine。设备电平只走这一台控制器的 registerLine / raiseLine / lowerLine。
  *
  * M2a 的测试入口是 runCpuIrqTest：只由调试宿主消息调用，不编译进客程序，
@@ -23,6 +23,7 @@
 
 import { ZerOS as CheckedEntryRoot } from "../Structure/CheckedEntry";
 import {
+  ZIRQ2_CPU_COUNT_MAX,
   createZirq1Controller,
   type ZirqCpuMask,
   type ZirqLineConfig,
@@ -44,14 +45,14 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Cpu {
       const checkedEntry = CheckedEntryRoot.Hardware.Cpu.checkedEntry;
-      const CpuCount = 8;
+      const CpuCount = ZIRQ2_CPU_COUNT_MAX;
       const controller: Zirq1Controller = createZirq1Controller();
       /** wait table bridge; completion returns waiters to the caller. */
       const irqWait = createIrqWaitTable();
       /** Completed waiters awaiting a K-only irq.wait.take on their CPU/line. */
       const completedWaiters = new Map<number, IrqWaiter[]>();
 
-      /** 1 = masked。CPU IMR 与 ZIRQ1 MASK 是两套状态：这里是 CPU-local。 */
+      /** 1 = masked。CPU IMR 与 ZIRQ2 MASK 是两套状态：这里是 CPU-local。 */
       const cpuMask = new Array<number>(CpuCount).fill(0);
       const cpuActive = new Array<number>(CpuCount).fill(0);
       const cpuNest = new Array<number>(CpuCount).fill(0);
@@ -68,7 +69,7 @@ export namespace ZerOS {
       const nestedLines = new Set<number>();
 
       /**
-       * Kernel-only ZIRQ1 MMIO aperture. It lives in the last two 4 KiB pages
+       * Kernel-only ZIRQ2 MMIO aperture. It lives in the last two 4 KiB pages
        * of the 32-bit bit-address line, so it is 4 KiB aligned and outside the
        * kernel image and the AP startup windows. Addresses below are linear
        * bit addresses; the device accepts 32-bit little-endian registers only.
@@ -99,7 +100,7 @@ export namespace ZerOS {
       let mmioLastError = "OK";
 
       export interface Zirq1MmioAccess {
-        /** true when the address belongs to the ZIRQ1 aperture. */
+        /** true when the address belongs to the ZIRQ2 aperture. */
         readonly hit: boolean;
         readonly ok: boolean;
         readonly code: string;
@@ -170,6 +171,13 @@ export namespace ZerOS {
             const line = (offset - 0x100) / 4;
             return snapshot.lines[line]?.priority ?? 0;
           }
+          if (offset >= 0x180 && offset < 0x280 && (offset - 0x180) % 4 === 0) {
+            const raw = offset - 0x180;
+            const high = raw % 8 === 4;
+            const line = (raw - (high ? 4 : 0)) / 8;
+            const affinity = snapshot.lines[line]?.affinity ?? 0n;
+            return Number(high ? ((affinity >> 32n) & 0xffffffffn) : (affinity & 0xffffffffn));
+          }
           if (offset >= MmioMsiDataBaseOffset && offset < MmioMsiDataBaseOffset + 32 * 4
             && (offset - MmioMsiDataBaseOffset) % 4 === 0) {
             const line = (offset - MmioMsiDataBaseOffset) / 4;
@@ -218,6 +226,28 @@ export namespace ZerOS {
           return code === "OK"
             ? { hit: true, ok: true, code: "OK", value: 0n }
             : mmioSoftError(code);
+        }
+        if (offset >= 0x100 && offset < 0x180 && (offset - 0x100) % 4 === 0) {
+          const line = (offset - 0x100) / 4;
+          const result = controller.setPriority(line, word);
+          mmioWriteCount += 1;
+          return result.ok
+            ? { hit: true, ok: true, code: "OK", value: 0n }
+            : mmioSoftError(result.code);
+        }
+        if (offset >= 0x180 && offset < 0x280 && (offset - 0x180) % 4 === 0) {
+          const raw = offset - 0x180;
+          const high = raw % 8 === 4;
+          const line = (raw - (high ? 4 : 0)) / 8;
+          const current = controller.lineState(line)?.affinity ?? 0n;
+          const next = high
+            ? (current & 0xffffffffn) | (BigInt(word) << 32n)
+            : (current & 0xffffffff00000000n) | BigInt(word);
+          const result = controller.setAffinity(line, next);
+          mmioWriteCount += 1;
+          return result.ok
+            ? { hit: true, ok: true, code: "OK", value: 0n }
+            : mmioSoftError(result.code);
         }
         if (offset === MmioMsiAddrLoOffset || offset === MmioMsiAddrHiOffset) {
           if (offset === MmioMsiAddrLoOffset) {
@@ -332,7 +362,7 @@ export namespace ZerOS {
         return mmioRegisterWrite(offset, word);
       }
 
-      /** True when the address belongs to the ZIRQ1 aperture; no side effects. */
+      /** True when the address belongs to the ZIRQ2 aperture; no side effects. */
       export function zirq1MmioRange(address: bigint, widthBits: number): boolean {
         if (address < MmioRegisterPageBits || address >= MmioEndBits) {
           return false;
@@ -433,7 +463,7 @@ export namespace ZerOS {
         return validCpu(cpu) ? checkedEntry(cpuNest[cpu]) : 0;
       }
 
-      /** 只看是否有可投递线，不 ack、不改 CPU/ZIRQ1 状态。 */
+      /** 只看是否有可投递线，不 ack、不改 CPU/ZIRQ2 状态。 */
       export function peekCpuIrq(cpu: number): CpuIrqDelivery | null {
         if (!validCpu(cpu)) {
           return null;
@@ -559,7 +589,7 @@ export namespace ZerOS {
         return irqWait.snapshot();
       }
 
-      /** 唯一 EOI 路径：始终经过 ZIRQ1 模型，再清 CPU-local active/mask。 */
+      /** 唯一 EOI 路径：始终经过 ZIRQ2 模型，再清 CPU-local active/mask。 */
       export function eoiCpuIrq(cpu: number, line: number): { ok: boolean; code: string } {
         if (!validCpu(cpu)) {
           return { ok: false, code: "INVALID_CPU" };
@@ -624,7 +654,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 把一条设备电平送进这一台 ZIRQ1。
+       * 把一条设备电平送进这一台 ZIRQ2。
        * 还没登记时按电平线登记；已经登记的不改触发方式、优先级和屏蔽。
        * 只在电平边沿调用 raise 或 lower。一直为高时不再次 raise，避免把风暴计数打上去。
        * lower 只拉低原始电平。pending 锁存仍按这台控制器原来的电平语义留下，这里不 EOI。
@@ -764,6 +794,7 @@ export namespace ZerOS {
         };
         readonly preempt?: unknown;
         readonly wake?: unknown;
+        readonly dataPath?: unknown;
         readonly perLine?: readonly { readonly cpu: number; readonly line: number; readonly woken: number; readonly code: string; readonly elapsedMs: number }[];
         readonly irqWait?: IrqWaitSnapshot;
         readonly compatOps?: readonly CpuIrqCompatOp[];
@@ -775,6 +806,12 @@ export namespace ZerOS {
         readonly compatUnchanged?: boolean;
         readonly snapshot?: CpuIrqSnapshot;
         readonly mmio?: Zirq1MmioSnapshot;
+        readonly format?: string;
+        readonly imageBytes?: string;
+        readonly readonlyImage?: boolean;
+        readonly zcp3?: unknown;
+        readonly zbinState?: unknown;
+        readonly dataHex?: string | null;
       }
 
       async function runBurst(

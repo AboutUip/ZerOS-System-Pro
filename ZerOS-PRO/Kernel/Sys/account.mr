@@ -1,5 +1,9 @@
-/* 账户表。口令核对和 sudoers 查询在这里。
-   不改调用者的用户号；换号由 accountSwitch 在核对通过之后单独做。 */
+/* 账户/组数据库。单一来源是客根 /etc 文件；写入口只在这里。 */
+deRfun accountInit(): long;
 deRfun accountKnown(long uid, long gid): long;
+deRfun accountLockedByUid(long uid): long;
 deRfun accountSudo(long uid): long;
 deRfun accountSwitch(long pid, long uid, long gid, long passAt, long passLen): long;
+deRfun accountApply(long pid, long uid, long gid): long;
+/* 服务 100 的账户/组操作入口（op 在 home+128，字符串和组表在字节区）。 */
+deRfun accountService(long home, long pid): long;

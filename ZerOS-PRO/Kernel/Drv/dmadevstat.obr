@@ -1,4 +1,4 @@
-/* 只读 ZBAR1 DEVICE_STATUS，把原始 32 位字交出去。
+/* 只读 ZBAR2 DEVICE_STATUS，把原始 32 位字交出去。
    先问 dmaidIdentify。窗口对不上就返回 Closed，DEVICE_STATUS 不读，调用方的指针也不写。
    对得上时按字节偏移 44 读一次 32 位。这个偏移不是 RESET_STATUS 的 40，也不是 ERROR 的 48。
    读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。

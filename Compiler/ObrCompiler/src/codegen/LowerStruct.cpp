@@ -7,22 +7,17 @@
 namespace obr {
 
 void Generator::emitStructCopyFrom(int count, int dstAddrSlot) {
+  if (count <= 0) return;
   const int src = words_ + temp_;
   hold();
   storeSlot(src, TypeKind::Long);
-  for (int j = 0; j < count; j += 1) {
-    loadSlot(src, TypeKind::Long);
-    emit("place r5, " + std::to_string(j * 64));
-    emit("add r0, r0, r5");
-    emit("ldi.64 r0, r0");
-    emit("or r1, r0, r0");
-    loadSlot(dstAddrSlot, TypeKind::Long);
-    emit("place r5, " + std::to_string(j * 64));
-    emit("add r0, r0, r5");
-    copy(5, 0);
-    copy(0, 1);
-    emit("sti.64 r0, r5");
-  }
+  /* Whole-struct copy is one memory::move; addresses stay bit-addressed while
+     the count is bytes (8 octets per scalar word). */
+  loadSlot(src, TypeKind::Long);
+  copy(1, 0);
+  loadSlot(dstAddrSlot, TypeKind::Long);
+  emit("place r2, " + std::to_string(count * 8));
+  emit("move r3, r0, r1, r2");
   release();
   frameHeld_ = false;
 }
@@ -31,23 +26,16 @@ void Generator::emitStructCopyFrom(int count, int dstAddrSlot) {
    ceil(bits/8) 个八位组——写进 wire 缓冲时不能把块尾填充盖到相邻字段上。 */
 
 void Generator::emitPackedCopyFrom(int bits, int dstAddrSlot) {
+  const int octets = (bits + 7) / 8;
+  if (octets <= 0) return;
   const int src = words_ + temp_;
   hold();
   storeSlot(src, TypeKind::Long);
-  const int octets = (bits + 7) / 8;
-  for (int j = 0; j < octets; j += 1) {
-    loadSlot(src, TypeKind::Long);
-    emit("place r5, " + std::to_string(j * 8));
-    emit("add r0, r0, r5");
-    emit("ldi.octet r0, r0");
-    emit("place r1, 255");
-    emit("and r1, r0, r1");
-    loadSlot(dstAddrSlot, TypeKind::Long);
-    emit("place r5, " + std::to_string(j * 8));
-    emit("add r5, r0, r5");
-    copy(0, 1);
-    emit("sti.octet r0, r5");
-  }
+  loadSlot(src, TypeKind::Long);
+  copy(1, 0);
+  loadSlot(dstAddrSlot, TypeKind::Long);
+  emit("place r2, " + std::to_string(octets));
+  emit("move r3, r0, r1, r2");
   release();
   frameHeld_ = false;
 }
@@ -110,7 +98,7 @@ void Generator::emitStructBox(int count) {
   emit("place r5, 0");
   emit("eq r0, r4, r5");
   emit("jz r0, " + ready);
-  emit("place r4, " + std::to_string(kHeap));
+  emitAddressValue(4, kHeap);
   emit(ready + ":");
   copy(0, 4);
   emit("place r1, " + std::to_string(count * 64));
@@ -119,19 +107,11 @@ void Generator::emitStructBox(int count) {
   const int base = words_ + temp_;
   hold();
   storeSlot(base, TypeKind::Long);
-  for (int j = 0; j < count; j += 1) {
-    loadSlot(src, TypeKind::Long);
-    emit("place r5, " + std::to_string(j * 64));
-    emit("add r0, r0, r5");
-    emit("ldi.64 r0, r0");
-    emit("or r1, r0, r0");
-    loadSlot(base, TypeKind::Long);
-    emit("place r5, " + std::to_string(j * 64));
-    emit("add r0, r0, r5");
-    copy(5, 0);
-    copy(0, 1);
-    emit("sti.64 r0, r5");
-  }
+  loadSlot(src, TypeKind::Long);
+  copy(1, 0);
+  loadSlot(base, TypeKind::Long);
+  emit("place r2, " + std::to_string(count * 8));
+  emit("move r3, r0, r1, r2");
   loadSlot(base, TypeKind::Long);
   release();
   release();

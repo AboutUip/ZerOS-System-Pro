@@ -99,7 +99,7 @@ deRfun u8(long addr): long {
 }
 
 deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -109,8 +109,8 @@ deRfun writeSpan(long home, long addr, long count): void {
   long done = 0L;
   while (done < count) {
     long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long index = 0L;
     while (index < chunk) {
@@ -466,7 +466,7 @@ deRfun pour(long home, long inFd, long outFd): long {
   long outOff = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, inFd, inOff, 4096L) != 0L) {
+    if (obr::proc::read(home, inFd, inOff, obr::proc::ioOctets()) != 0L) {
       writeErr(home, "mv: read error\n");
       return -1L;
     }
@@ -478,14 +478,14 @@ deRfun pour(long home, long inFd, long outFd): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       long pending = n;
       while (pending > 0L) {
         long chunk = pending;
-        if (chunk > 4096L) {
-          chunk = 4096L;
+        if (chunk > obr::proc::ioOctets()) {
+          chunk = obr::proc::ioOctets();
         }
         if (obr::proc::write(home, outFd, outOff, chunk) != 0L) {
           writeErr(home, "mv: write error\n");

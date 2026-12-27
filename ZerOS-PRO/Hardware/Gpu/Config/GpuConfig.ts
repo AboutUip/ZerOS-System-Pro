@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Gpu.Config
- * @description ZGP1 固定边界与官方帧尺寸标定
+ * @description ZGP2 固定边界与官方帧尺寸标定
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -19,28 +19,25 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Gpu {
       export namespace Config {
-        /** 领域协议标识。必须与 ZGP1 逐字一致。 */
-        export const ActiveProtocol = "ZGP1";
+        /** 领域协议标识。与 ZGP2 规范一致。 */
+        export const ActiveProtocol = "ZGP2";
 
         /** 帧边长下限。 */
         export const FrameEdgeMin = 1;
 
-        /** 帧边长上限。 */
-        export const FrameEdgeMax = 16384;
+        /** 帧边长上限。按 ZGP2 扩展配置支持 8K。 */
+        export const FrameEdgeMax = 32768;
 
         /** 像素个数上限。宽乘高不得超过它。 */
-        export const FramePixelMaxCount = 16777216;
+        export const FramePixelMaxCount = 67108864;
 
         /** 像素整数上界。 */
         export const PixelMax = 16777215;
 
-        /** 节点树最多同时存在的节点数，含根。 */
-        export const NodeMaxCount = 4096;
-
-        /** 一个文本节点最多保存的字形个数。 */
-        export const GlyphRunMaxCount = 1024;
-
-        /** 节点坐标与边长的绝对值上限，含端点。 */
+        /**
+         * 节点坐标与边长的绝对值上限，含端点。
+         * 节点总数与单个文本节点的字形数不设协议常数，按实际内存增长。
+         */
         export const NodeSpanMax = 16777216;
 
         /**

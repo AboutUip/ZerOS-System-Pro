@@ -1,0 +1,14 @@
+#VERSION 2
+import zcp3strlib;
+export deRfun tick(): long {
+  static long seq = 100L;
+  static long inner = 5L;
+  seq = seq + 1L;
+  inner = inner + 1L;
+  return seq + inner;
+}
+export deRfun label(long x): string {
+  string pre = "v" + (char)48;
+  if (x > 0L) return pre + "x";
+  return "zero";
+}

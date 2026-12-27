@@ -24,7 +24,7 @@ node ZerOS-PRO/Hardware/Shell/Server/serve.mjs
 GET http://127.0.0.1:8773/exec?command=<命令>
 ```
 
-`command` 放在查询字符串里，按 URL 编码。没有这个参数、空字符串、或长于 8192 个字符时不执行，HTTP 状态是 400。别的方法或别的路径是 405。
+`command` 放在查询字符串里，按 URL 编码。没有这个参数或空字符串时不执行，HTTP 状态是 400；命令长度只受实际请求缓冲和内存约束。别的方法或别的路径是 405。
 
 壳回到提示符之后 HTTP 状态是 200，正文是 JSON：
 

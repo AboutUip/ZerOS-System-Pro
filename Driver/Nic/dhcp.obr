@@ -22,6 +22,14 @@ const long DhcpBroadcastIp = 4294967295L;
 const long DhcpOffer = 2L;
 const long DhcpAck = 5L;
 const long DhcpDiscover = 1L;
+
+deRfun dhcpNow(long home): long {
+  long status = obr::os::svc(30L);
+  if (status != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
 const long DhcpRequestKind = 3L;
 
 deRfun dhcpU8(long address): long {
@@ -357,17 +365,15 @@ deRfun dhcpPaint(long frame, long mac, long kind, long requested, long server): 
    装不下的长帧是 -4，继续等，不当成这次失败。
    预算用尽返回 -4，不写出参。 */
 deRfun dhcpWait(long home, long timeoutMs, long kind, long mac, long* ip, long* mask, long* gateway, long* server): long {
-  long limit = timeoutMs / 10L;
-  if (limit < 1L) {
-    limit = 1L;
-  }
-  long quiet = 0L;
-  long looked = 0L;
-  long cap = limit * 256L;
+  long deadline = dhcpNow(home) + timeoutMs;
   long rx = home + 163840L;
-  while (quiet < limit && looked < cap) {
-    looked = looked + 1L;
-    long got = nic::recv(rx, 1600L);
+  while (true) {
+    long now = dhcpNow(home);
+    long wait = deadline - now;
+    if (wait < 0L) {
+      wait = 0L;
+    }
+    long got = nic::recvWait(rx, 1600L, wait);
     if (got > 0L) {
       long status = dhcp::read(rx, got, kind, dhcp::Transaction, mac, ip, mask, gateway, server);
       if (status == 0L) {
@@ -381,8 +387,9 @@ deRfun dhcpWait(long home, long timeoutMs, long kind, long mac, long* ip, long* 
     if (got == -4L) {
       continue;
     }
-    obr::os::dwell(10L);
-    quiet = quiet + 1L;
+    if (wait == 0L || dhcpNow(home) >= deadline) {
+      return -4L;
+    }
   }
   return -4L;
 }
@@ -404,6 +411,8 @@ deRfun dhcp::request(long home, long mac, long timeoutMs, long* ip, long* mask, 
     }
     return -7L;
   }
+  long startNow = dhcpNow(home);
+  long deadline = startNow + timeoutMs;
   /* (2) 只接受事务号相同的 OFFER。服务器标识留给下一步的选项 54。 */
   long offerIp = 0L;
   long offerMask = 0L;
@@ -433,7 +442,12 @@ deRfun dhcp::request(long home, long mac, long timeoutMs, long* ip, long* mask, 
   long ackMask = 0L;
   long ackGateway = 0L;
   long ackServer = 0L;
-  status = dhcpWait(home, timeoutMs, DhcpAck, mac, &ackIp, &ackMask, &ackGateway, &ackServer);
+  long ackNow = dhcpNow(home);
+  long ackRemaining = deadline - ackNow;
+  if (ackRemaining < 0L) {
+    ackRemaining = 0L;
+  }
+  status = dhcpWait(home, ackRemaining, DhcpAck, mac, &ackIp, &ackMask, &ackGateway, &ackServer);
   if (status != 0L) {
     return status;
   }

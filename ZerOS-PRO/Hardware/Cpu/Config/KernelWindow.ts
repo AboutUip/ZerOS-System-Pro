@@ -6,7 +6,7 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 只把 MachineSpec 派生出的内核窗口投影成对外契约，不再手写地址。
- * 这些数不是 ZCP1 / ZMP1 的协议字段，也不属于客程序。
+ * 这些数不是 ZCP3 / ZMP2 的协议字段，也不属于客程序。
  * 客程序在 Kernel/ 的 .obr 里。官方这几颗核心共用一条位元线，
  * 编译器却把栈和堆写在固定位地址上，所以核心 2 的数据必须整段错开。
  * 通电前由主板上电入口调用核对。这里不描述主板协议。
@@ -47,6 +47,7 @@ export namespace ZerOS {
         readonly WindowLimit: number;
         readonly ImageStageOrigin: number;
         readonly ImageStageOctets: number;
+        readonly ImageBudgetOctets: number;
         readonly ImageStageBits: number;
       }
 
@@ -57,6 +58,7 @@ export namespace ZerOS {
       const CompilerHeap = Machine.CompilerHeapAtBits;
       const CompilerHeapBits = Machine.CompilerHeapStrideBits;
       const ImageStageOctets = Machine.ImageStageOctets;
+      const ImageBudgetOctets = Machine.ImageBudgetOctets;
       const AddressSlot = Machine.ResidentCore * Machine.SlotBits;
       const CompilerImageLimit = Machine.CompilerImageLimitBits;
 
@@ -90,6 +92,7 @@ export namespace ZerOS {
         /** 入口映像的暂存起点。生成器已按 8 位对齐。 */
         ImageStageOrigin: Machine.ImageStageOriginBits,
         ImageStageOctets,
+        ImageBudgetOctets,
         /** 暂存占的位数。八位组数乘 8。 */
         ImageStageBits: Machine.ImageStageBits,
       };

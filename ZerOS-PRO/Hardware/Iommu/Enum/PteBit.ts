@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Iommu.PteBit
- * @description 32 位页表项的位
+ * @description 64 位页表项的位
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 位序按 Sync-Contract §4，ADR-013 §2.5 要求 IOMMU 复用这张表。
- * ADR-003 §2.2 把同一张表展开成两级都要看的权限。
- * 这里不另排一套 DMA 专用的页表位。IOMMU 安装时 X 和 U 保持 0。
+ * 位序沿用 Sync-Contract §4 / ADR-013 §2.5，IOMMU 复用同一张表。
+ * 参考实现把 64 位 PTE 的低 33 位用于 21 位 PFN + 12 位标志，高位保留为 0。
+ * 这里不另排一套 DMA 专用的页表位。IOMMU 安装时 X / U 保持 0。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -23,48 +23,52 @@ export namespace ZerOS {
       /* 1. 权限与软件位                                                     */
       /* ------------------------------------------------------------------ */
 
-      /** bit0–7 与 bit10–11。名字与 Sync-Contract 的 PTE 表一致。 */
+      /** bit0..bit11。名字与 Sync-Contract 的 PTE 表一致。 */
       export const PteBit = {
-        /** bit0。两级都为 1，这一页才存在。 */
-        Present: 0x1,
+        /** bit0。三级都置 1，这一页才存在。 */
+        Present: 0x1n,
         /** bit1。设备可读。 */
-        Read: 0x2,
+        Read: 0x2n,
         /** bit2。设备可写。 */
-        Write: 0x4,
-        /** bit3。1 才可执行。IOMMU 映射必须保持 0。 */
-        Execute: 0x8,
+        Write: 0x4n,
+        /** bit3。置 1 才可执行。IOMMU 映射必须保持 0。 */
+        Execute: 0x8n,
         /** bit4。用户页。IOMMU 映射必须保持 0。 */
-        User: 0x10,
+        User: 0x10n,
         /** bit5。只允许出现在叶项。上一级为 1 就是保留位故障。 */
-        Global: 0x20,
+        Global: 0x20n,
         /** bit6。安装时置 1。 */
-        Accessed: 0x40,
+        Accessed: 0x40n,
         /** bit7。安装时置 1。 */
-        Dirty: 0x80,
+        Dirty: 0x80n,
         /** bit10。软件位，硬件忽略。 */
-        ProtNone: 0x400,
+        ProtNone: 0x400n,
         /** bit11。软件位，硬件忽略。 */
-        Cow: 0x800,
+        Cow: 0x800n,
       } as const;
 
       /* ------------------------------------------------------------------ */
       /* 2. MAT 与 PFN                                                       */
       /* ------------------------------------------------------------------ */
 
-      /** bit8–9。0 WB，1 UC，2 Device，3 是保留编码。 */
+      /** bit8..bit9：WB / UC / Device；3 是保留编码。 */
       export const PteMat = {
-        Shift: 8,
-        Mask: 0x300,
-        Wb: 0,
-        Uc: 1,
-        Device: 2,
-        Reserved: 3,
+        Shift: 8n,
+        Mask: 0x300n,
+        Wb: 0n,
+        Uc: 1n,
+        Device: 2n,
+        Reserved: 3n,
       } as const;
 
-      /** bit12–31。20 位物理页号。 */
+      /**
+       * bit12 起的物理页号。
+       * 21 位覆盖 8 GiB / 4 KiB = 2^21 页，正好到当前 MachineSpec 的 RAM 上界。
+       */
       export const PtePfn = {
-        Shift: 12,
-        Mask: 0xfffff,
+        Shift: 12n,
+        Bits: 21,
+        Mask: (1n << 21n) - 1n,
       } as const;
     }
   }

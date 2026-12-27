@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Nas.NasStatus
- * @description ZNP1 状态
+ * @description ZNP2 状态
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -58,6 +58,9 @@ export namespace ZerOS {
 
       /** 操作码、槽、长度或打开方式不在范围内。 */
       export const NasStatusBadArgument = 13;
+
+      /** 目录快照已过期或已经释放。 */
+      export const NasStatusStale = 14;
     }
   }
 }

@@ -1,5 +1,5 @@
 /**
- * ZDMA1 座位核对。
+ * ZDMA2 座位核对。
  * 用 esbuild 打一份临时脚本，跑完立刻删掉。
  * 记录留在 dev/Debug/dma-seat-20261210/。不占用 5173、5181 或 8765。
  */
@@ -53,7 +53,7 @@ try {
 if (failed === null) {
   if (
     report === null
-    || report.protocol !== "ZDMA1"
+    || report.protocol !== "ZDMA2"
     || report.complete !== false
     || report.irqWired !== false
     || report.registerHit !== true
@@ -67,7 +67,7 @@ if (failed === null) {
 
 const record = {
   device: "dma0",
-  protocol: "ZDMA1",
+  protocol: "ZDMA2",
   complete: false,
   irqWired: false,
   passed: failed === null,
@@ -77,7 +77,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZDMA1 seat",
+  "ZDMA2 seat",
   record.passed ? "PASS" : "FAIL",
   "complete: false",
   "irq: none",

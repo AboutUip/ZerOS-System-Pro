@@ -2,7 +2,7 @@
  * @module ZerOS.Hardware.Irq.IrqWait
  * @description 纯 IRQ wait 表：per-(cpu,line) generation、原子 arm/complete/cancel。
  *
- * 本模块不依赖 CPU、ZIRQ1 控制器或 scheduler。调用方必须在自己的
+ * 本模块不依赖 CPU、ZIRQ2 控制器或 scheduler。调用方必须在自己的
  * waitq/IRQ 锁内调用；complete 返回需要唤醒的 waiter，由调用方执行
  * waitqWake + need_resched。generation 用于防止 lost wake：
  *
@@ -15,8 +15,8 @@
  */
 
 import {
-  ZIRQ1_CPU_COUNT_MAX,
-  ZIRQ1_LINE_COUNT,
+  ZIRQ2_CPU_COUNT_MAX,
+  ZIRQ2_LINE_COUNT,
 } from "./Zirq1Types.ts";
 
 export type IrqWaitState = "ARMED" | "WOKEN" | "CANCELLED";
@@ -61,8 +61,8 @@ export interface IrqWaitSnapshot {
   readonly generations: readonly number[];
 }
 
-const CPU_COUNT = ZIRQ1_CPU_COUNT_MAX;
-const LINE_COUNT = ZIRQ1_LINE_COUNT;
+const CPU_COUNT = ZIRQ2_CPU_COUNT_MAX;
+const LINE_COUNT = ZIRQ2_LINE_COUNT;
 const CELL_COUNT = CPU_COUNT * LINE_COUNT;
 
 function cellIndex(cpu: number, line: number): number {

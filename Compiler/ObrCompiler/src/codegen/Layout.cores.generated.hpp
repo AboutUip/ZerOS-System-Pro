@@ -1,4 +1,4 @@
-// @generated cores C++ layout. Source: MachineSpec.cores.json / BringupSpec.cores.json.
+// @generated cores C++ layout. Source: MachineSpec.cores.json / BringupSpec.cores.json; specs 9d309d5d61db7010 / 869d91e6167f516a.
 #pragma once
 #include <cstdint>
 namespace obr::cores {

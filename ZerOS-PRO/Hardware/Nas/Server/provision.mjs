@@ -11,6 +11,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -19,8 +20,12 @@ const resourceFont = path.resolve(here, "../../../Resource/Font");
 const resourceTimeZones = path.resolve(here, "../../../Resource/TimeZone/zoneinfo");
 const resourceEnvironment = path.resolve(here, "../../../Resource/Etc/environment");
 const resourceProfile = path.resolve(here, "../../../Resource/Etc/profile");
+const resourceRc = path.resolve(here, "../../../Resource/Etc/rc");
+const resourceInitConf = path.resolve(here, "../../../Resource/Etc/init.conf");
 const resourcePasswd = path.resolve(here, "../../../Resource/Etc/passwd");
 const resourceShadow = path.resolve(here, "../../../Resource/Etc/shadow");
+const resourceGroup = path.resolve(here, "../../../Resource/Etc/group");
+const resourceSudoers = path.resolve(here, "../../../Resource/Etc/sudoers");
 const resourceNetwork = path.resolve(here, "../../../Resource/Etc/network.conf");
 const resourceRelease = path.resolve(here, "../../../Resource/Etc/os-release");
 const driverSource = path.resolve(here, "../../../../Driver/Display/panel.obr");
@@ -60,6 +65,126 @@ export function seedVarLog() {
   fs.mkdirSync(path.join(root, "var", "log"), { recursive: true });
 }
 
+/** 客根运行所需的标准空目录。只建目录，不改写已经存在的文件。 */
+export function seedRuntimeDirs() {
+  for (const dir of ["temp", "tmp", "share/man"]) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+  }
+}
+
+/** /etc/rc 登录入口脚本。缺文件才从资源目录放一份，已有内容不覆盖。 */
+export function seedRc() {
+  if (!fs.existsSync(resourceRc)) {
+    throw new Error(`没有 /etc/rc 资源 ${resourceRc}`);
+  }
+  const etc = path.join(root, "etc");
+  fs.mkdirSync(etc, { recursive: true });
+  const dest = path.join(etc, "rc");
+  if (!fs.existsSync(dest)) {
+    fs.copyFileSync(resourceRc, dest);
+  }
+}
+
+/** 客机内核 ZXD2 启动自检所需的确定性 512 MiB 夹具与数据文件。 */
+/** Seed /etc/init.conf only when absent; runtime enable/disable edits stay intact. */
+export function seedInitConf() {
+  if (!fs.existsSync(resourceInitConf)) {
+    throw new Error(`missing /etc/init.conf resource ${resourceInitConf}`);
+  }
+  const etc = path.join(root, "etc");
+  fs.mkdirSync(etc, { recursive: true });
+  const dest = path.join(etc, "init.conf");
+  if (!fs.existsSync(dest)) {
+    fs.copyFileSync(resourceInitConf, dest);
+  }
+}
+
+export function seedZxd2Fixture() {
+  const tmp = path.join(root, "tmp");
+  fs.mkdirSync(tmp, { recursive: true });
+  const bigPath = path.join(tmp, "big512.bin");
+  const bigBytes = 536870912;
+  const headValue = 0x12345678;
+  const tailValue = 0x9abcdef0;
+  let valid = false;
+  try {
+    if (fs.statSync(bigPath).size === bigBytes) {
+      const fd = fs.openSync(bigPath, "r");
+      const head = Buffer.alloc(4);
+      const tail = Buffer.alloc(4);
+      try {
+        fs.readSync(fd, head, 0, 4, 0);
+        fs.readSync(fd, tail, 0, 4, bigBytes - 4);
+      } finally {
+        fs.closeSync(fd);
+      }
+      valid = head.readUInt32LE(0) === headValue && tail.readUInt32LE(0) === tailValue;
+    }
+  } catch {
+    valid = false;
+  }
+  if (!valid) {
+    const fd = fs.openSync(bigPath, "w");
+    try {
+      const chunk = Buffer.alloc(1024 * 1024, 0x5a);
+      for (let index = 0; index < bigBytes / chunk.length; index += 1) {
+        fs.writeSync(fd, chunk, 0, chunk.length, index * chunk.length);
+      }
+      const head = Buffer.alloc(4);
+      const tail = Buffer.alloc(4);
+      head.writeUInt32LE(headValue, 0);
+      tail.writeUInt32LE(tailValue, 0);
+      fs.writeSync(fd, head, 0, 4, 0);
+      fs.writeSync(fd, tail, 0, 4, bigBytes - 4);
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+  const dataPath = path.join(tmp, "zxd2-data.txt");
+  if (!fs.existsSync(dataPath)) {
+    fs.writeFileSync(dataPath, "hello zxd2");
+  }
+}
+
+/** 新客卷的权限/属主侧车。已有条目保留，只补齐标准系统路径。 */
+export function seedVolumeMeta() {
+  const metaPath = path.join(root, ".zeros-meta.json");
+  let metadata = {};
+  if (fs.existsSync(metaPath)) {
+    const parsed = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      metadata = parsed;
+    }
+  }
+  const defaults = {
+    "/home/root": { mode: 448, uid: 0, gid: 0 },
+    "/home/guest": { mode: 448, uid: 1000, gid: 1000 },
+    "/etc": { mode: 493, uid: 0, gid: 0 },
+    "/home": { mode: 493, uid: 0, gid: 0 },
+    "/tmp": { mode: 511, uid: 0, gid: 0 },
+    "/etc/passwd": { mode: 420, uid: 0, gid: 0 },
+    "/etc/shadow": { mode: 384, uid: 0, gid: 0 },
+    "/etc/group": { mode: 420, uid: 0, gid: 0 },
+    "/etc/sudoers": { mode: 288, uid: 0, gid: 0 },
+    "/etc/init.conf": { mode: 420, uid: 0, gid: 0 },
+    "/tmp/zxd2-data.txt": { mode: 384, uid: 0, gid: 0 },
+  };
+  let changed = false;
+  for (const [key, value] of Object.entries(defaults)) {
+    if (metadata[key] === undefined) {
+      metadata[key] = value;
+      changed = true;
+    }
+  }
+  if (changed || !fs.existsSync(metaPath)) {
+    const ordered = {};
+    for (const key of Object.keys(metadata).sort((left, right) => left.localeCompare(right, "en"))) {
+      ordered[key] = metadata[key];
+    }
+    fs.writeFileSync(metaPath, `${JSON.stringify(ordered)}\n`);
+  }
+}
+
 /** 系统环境变量文件。缺文件时从资源目录放一份，已有内容不覆盖。 */
 export function seedEnvironment() {
   if (!fs.existsSync(resourceEnvironment)) {
@@ -81,7 +206,7 @@ export function seedHome() {
 
 /** 用户数据库。缺文件时从资源目录放一份，已有内容不覆盖。 */
 export function seedUsers() {
-  for (const [source, name] of [[resourcePasswd, "passwd"], [resourceShadow, "shadow"]]) {
+  for (const [source, name] of [[resourcePasswd, "passwd"], [resourceShadow, "shadow"], [resourceGroup, "group"], [resourceSudoers, "sudoers"]]) {
     if (!fs.existsSync(source)) {
       throw new Error(`没有用户数据库资源 ${source}`);
     }
@@ -219,6 +344,22 @@ export function copyTimeZones() {
   setTreeMode(destDir, 0o444, 0o555);
 }
 
+export function validateProvisionedImages() {
+  const validator = path.join(here, "provision-images.mjs");
+  const repoRoot = path.resolve(here, "../../../..");
+  const firmware = path.join(repoRoot, "Toolchain", "Zap");
+  const args = [validator];
+  if (fs.existsSync(firmware) && fs.statSync(firmware).isDirectory()) {
+    args.push("--firmware", firmware);
+  }
+  const checked = spawnSync(process.execPath, args, { encoding: "utf8" });
+  if (checked.status !== 0) {
+    const detail = (checked.stderr || checked.stdout || checked.error?.message || "provision image validation failed").trim();
+    throw new Error(detail);
+  }
+  return checked.stdout;
+}
+
 function isDirectRun() {
   const entry = process.argv[1];
   if (entry === undefined) {
@@ -231,12 +372,21 @@ if (isDirectRun()) {
   seedDisplay();
   seedDebug();
   seedVarLog();
+  seedRuntimeDirs();
+  seedRc();
+  seedInitConf();
   seedEnvironment();
   seedHome();
   seedProfile();
   seedUsers();
   seedNetwork();
   seedRelease();
+  seedZxd2Fixture();
+  seedVolumeMeta();
   copyFonts();
   copyTimeZones();
+  const summary = validateProvisionedImages();
+  if (summary.length > 0) {
+    process.stdout.write(summary);
+  }
 }

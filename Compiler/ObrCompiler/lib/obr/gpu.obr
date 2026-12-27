@@ -1,0 +1,31 @@
+/* 客机 ZGP2 通用计算/纹理/三角形函数体。只发已有 gpu::accel（操作码 44..49），不新增 CPU 指令。 */
+import obr.gpu;
+
+deRfun obr::gpu::dispatch(long dst, long left, long right, long count, long op): long {
+  long packed = count * 4L + op;
+  return gpu::accel(44L, (double)dst, (double)left, (double)right, (double)packed);
+}
+
+deRfun obr::gpu::reduce(long dst, long src, long count, long op): long {
+  long packed = count * 4L + op;
+  return gpu::accel(45L, (double)dst, (double)src, (double)packed, 0.0);
+}
+
+deRfun obr::gpu::texture(long width, long height, long address, long id): long {
+  return gpu::accel(46L, (double)address, (double)width, (double)height, (double)id);
+}
+
+deRfun obr::gpu::triangles(long vertices, long indices, long vertexCount, long indexCount, long textureId): long {
+  long packed = indexCount * 1048576L + vertexCount;
+  return gpu::accel(47L, (double)vertices, (double)indices, (double)packed, (double)textureId);
+}
+
+deRfun obr::gpu::pixel(long x, long y): long {
+  return gpu::accel(48L, (double)x, (double)y, 0.0, 0.0);
+}
+
+deRfun obr::gpu::instances(long vertices, long indices, long vertexCount, long indexCount, long instanceCount, long textureId): long {
+  long packed = indexCount * 1048576L + vertexCount;
+  long packedInstances = instanceCount * 1048576L + textureId;
+  return gpu::accel(49L, (double)vertices, (double)indices, (double)packed, (double)packedInstances);
+}

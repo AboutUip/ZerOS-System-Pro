@@ -36,6 +36,12 @@ export namespace ZerOS {
       const traceBuffer = TracePageRoot.Hardware.Diagnostics.traceBuffer;
 
       let gpuWorker: Worker | null = null;
+      let softwareGpu = false;
+
+      /** 页面 ?gpu=software 只影响显卡线程选路，不改协议或客机服务列表。 */
+      export function setSoftwareGpu(enabled: boolean): void {
+        softwareGpu = enabled;
+      }
 
       /**
        * 显卡线程一次只能有一个 onmessage。
@@ -44,6 +50,7 @@ export namespace ZerOS {
        * 这里改成一条监听、一队等待。回复交给第一个认领它的等待，别的等待继续留着。
        */
       interface GpuWaiter {
+        readonly requestId: number;
         accept: (record: Record<string, unknown>) => boolean;
         resolve: (record: Record<string, unknown>) => void;
         reject: (error: Error) => void;
@@ -52,6 +59,16 @@ export namespace ZerOS {
 
       const gpuWaiters: GpuWaiter[] = [];
       let gpuHooked = false;
+      let nextGpuRequestId = 1;
+
+      function allocateGpuRequestId(): number {
+        const id = nextGpuRequestId;
+        nextGpuRequestId += 1;
+        if (nextGpuRequestId > 0x7fffffff) {
+          nextGpuRequestId = 1;
+        }
+        return id;
+      }
       let gpuWidth = 0;
       let gpuHeight = 0;
       let gpuMemoryBytes = 0;
@@ -154,15 +171,31 @@ export namespace ZerOS {
             return;
           }
           if (record["kind"] === "fault" && typeof record["message"] === "string") {
-            const waiter = gpuWaiters.shift();
+            const replyId = record["requestId"];
+            const index = typeof replyId === "number" && Number.isInteger(replyId)
+              ? gpuWaiters.findIndex((waiter): boolean => waiter.requestId === replyId)
+              : 0;
+            if (index < 0 || index >= gpuWaiters.length) {
+              return;
+            }
+            const waiter = gpuWaiters[index];
             if (waiter === undefined) {
               return;
             }
+            gpuWaiters.splice(index, 1);
             clearTimeout(waiter.timer);
             waiter.reject(new Error(record["message"]));
             return;
           }
-          const index = gpuWaiters.findIndex((waiter): boolean => waiter.accept(record));
+          const replyId = record["requestId"];
+          let index = -1;
+          if (typeof replyId === "number" && Number.isInteger(replyId)) {
+            index = gpuWaiters.findIndex((waiter): boolean => waiter.requestId === replyId && waiter.accept(record));
+          }
+          if (index < 0) {
+            index = gpuWaiters.findIndex((waiter): boolean => waiter.accept(record)
+              && (waiter.requestId === -1 || typeof replyId !== "number"));
+          }
           if (index < 0) {
             return;
           }
@@ -181,10 +214,12 @@ export namespace ZerOS {
         accept: (record: Record<string, unknown>) => boolean,
         timeoutMessage: string,
         timeoutMs = 30000,
+        requestId = -1,
       ): Promise<Record<string, unknown>> {
         hookGpu(worker);
         return new Promise((resolve, reject): void => {
           const waiter = {
+            requestId,
             accept,
             resolve,
             reject,
@@ -214,16 +249,21 @@ export namespace ZerOS {
           (record): boolean => record["kind"] === "ready",
           `${seatPrefix} the GPU thread is not ready`,
         );
+        const bindId = allocateGpuRequestId();
         worker.postMessage({
           kind: "bind",
           supported,
+          software: softwareGpu,
           clockOrigin: ClockRoot.Hardware.Clock.clockOrigin(),
           trace: traceBuffer(),
+          requestId: bindId,
         });
         const seated = await waitMessage(
           worker,
           (record): boolean => record["kind"] === "seated",
           `${seatPrefix} the GPU is not seated`,
+          30000,
+          bindId,
         );
         const frameWidth = seated["frameWidth"];
         const frameHeight = seated["frameHeight"];
@@ -244,11 +284,14 @@ export namespace ZerOS {
         gpuId = providerId;
         gpuVendor = providerVendor;
         gpuProtocol = protocol;
-        worker.postMessage({ kind: "exercise" });
+        const exerciseId = allocateGpuRequestId();
+        worker.postMessage({ kind: "exercise", requestId: exerciseId });
         const exercised = await waitMessage(
           worker,
           (record): boolean => record["kind"] === "ok",
           `${seatPrefix} the GPU self-check did not finish`,
+          30000,
+          exerciseId,
         );
         notePace(exercised);
       }
@@ -266,11 +309,14 @@ export namespace ZerOS {
         if (worker === null) {
           throw new Error(`${seatPrefix} the GPU is not seated yet`);
         }
-        worker.postMessage({ kind: "present" });
+        const requestId = allocateGpuRequestId();
+        worker.postMessage({ kind: "present", requestId });
         const frame = await waitMessage(
           worker,
           (record): boolean => record["kind"] === "frame",
           `${seatPrefix} the GPU did not present a frame`,
+          30000,
+          requestId,
         );
         const frameWidth = frame["frameWidth"];
         const frameHeight = frame["frameHeight"];
@@ -299,11 +345,14 @@ export namespace ZerOS {
         if (worker === null) {
           throw new Error(`${seatPrefix} the GPU is not seated yet`);
         }
-        worker.postMessage({ kind: "present", view: true });
+        const requestId = allocateGpuRequestId();
+        worker.postMessage({ kind: "present", view: true, requestId });
         const frame = await waitMessage(
           worker,
           (record): boolean => record["kind"] === "frame",
           `${seatPrefix} the GPU did not present a picture`,
+          30000,
+          requestId,
         );
         const frameWidth = frame["frameWidth"];
         const frameHeight = frame["frameHeight"];
@@ -381,10 +430,13 @@ export namespace ZerOS {
           const missing = Promise.reject(new Error(`${seatPrefix} the GPU is not seated yet`));
           return { accepted: missing, frame: missing };
         }
+        const requestId = allocateGpuRequestId();
         const accepted = waitMessage(
           worker,
           (record): boolean => record["kind"] === "accepted",
           `${seatPrefix} the GPU did not accept the picture`,
+          30000,
+          requestId,
         ).then((): void => undefined);
         const frame = accepted.then((): Promise<{
           readonly frameWidth: number;
@@ -399,6 +451,8 @@ export namespace ZerOS {
             worker,
             (record): boolean => record["kind"] === "frame",
             `${seatPrefix} the GPU did not present a picture`,
+            30000,
+            requestId,
           ).then((pict) => readSurface(pict));
         });
         worker.postMessage({
@@ -406,6 +460,7 @@ export namespace ZerOS {
           view: true,
           handoff: true,
           commands: commands ?? [],
+          requestId,
         });
         return { accepted, frame };
       }
@@ -423,19 +478,28 @@ export namespace ZerOS {
       }
 
       /**
+       * 一条显卡命令的答复。普通命令只有数值；ZGP2 计算还带回写回客机内存的输出字节。
+       */
+      export interface GpuCommandReply {
+        readonly value: number | null;
+        readonly bytes: Uint8Array | null;
+      }
+
+      /**
        * 把一条显卡命令原样送进显卡线程。
        * clear / plot / character 成功时只等 ok，不读像素。
        */
-      export async function applyGpuCommand(record: Record<string, unknown>): Promise<number | null> {
+      export async function applyGpuCommand(record: Record<string, unknown>): Promise<GpuCommandReply> {
         const worker = gpuWorker;
         const gpuOp = record["gpuOp"];
         if (worker === null || typeof gpuOp !== "string") {
           throw new Error(`${seatPrefix} the gpu command is incomplete`);
         }
+        const requestId = allocateGpuRequestId();
         if (gpuOp === "clear") {
-          worker.postMessage({ kind: "clear", pixel: record["pixel"] });
+          worker.postMessage({ kind: "clear", pixel: record["pixel"], requestId });
         } else if (gpuOp === "plot") {
-          worker.postMessage({ kind: "plot", x: record["x"], y: record["y"], pixel: record["pixel"] });
+          worker.postMessage({ kind: "plot", x: record["x"], y: record["y"], pixel: record["pixel"], requestId });
         } else if (gpuOp === "character") {
           worker.postMessage({
             kind: "character",
@@ -444,6 +508,7 @@ export namespace ZerOS {
             code: record["code"],
             foreground: record["foreground"],
             background: record["background"],
+            requestId,
           });
         } else if (
           gpuOp === "box"
@@ -460,7 +525,7 @@ export namespace ZerOS {
           || gpuOp === "store"
           || gpuOp === "accel"
         ) {
-          worker.postMessage({ ...record, kind: gpuOp });
+          worker.postMessage({ ...record, kind: gpuOp, requestId });
         } else {
           throw new Error(`${seatPrefix} the gpu command was not recognized`);
         }
@@ -471,18 +536,21 @@ export namespace ZerOS {
           (message): boolean => message["kind"] === "ok",
           `${seatPrefix} the gpu command did not finish`,
           quick ? 400 : 30000,
+          requestId,
         );
         const id = reply["id"];
         notePace(reply);
         noteFrame(reply);
+        const rawBytes = reply["bytes"];
+        const bytes = rawBytes instanceof Uint8Array ? rawBytes.slice() : null;
         if (typeof id === "number") {
-          return id;
+          return { value: id, bytes };
         }
         const value = reply["value"];
         if (typeof value === "number") {
-          return value;
+          return { value, bytes };
         }
-        return null;
+        return { value: null, bytes };
       }
 
       /**
@@ -494,14 +562,67 @@ export namespace ZerOS {
         if (worker === null) {
           throw new Error(`${seatPrefix} the GPU is not seated yet`);
         }
-        worker.postMessage({ kind: "batch", commands });
+        const requestId = allocateGpuRequestId();
+        worker.postMessage({ kind: "batch", commands, requestId });
         const reply = await waitMessage(
           worker,
           (message): boolean => message["kind"] === "ok",
           `${seatPrefix} the GPU batch did not finish`,
+          30000,
+          requestId,
         );
         notePace(reply);
         noteFrame(reply);
+      }
+
+      /**
+       * Queue a GPU batch in FIFO order without waiting for the GPU worker.
+       * Later GPU messages posted by this seat follow it in the same queue, so
+       * presents and readbacks keep their submission order.
+       */
+      export function queueGpuBatch(commands: readonly Record<string, unknown>[]): void {
+        const worker = gpuWorker;
+        if (worker === null) {
+          throw new Error(`${seatPrefix} the GPU is not seated yet`);
+        }
+        const requestId = allocateGpuRequestId();
+        worker.postMessage({ kind: "batch", commands, requestId });
+      }
+
+      /** G3-R 验收只读诊断：取显卡线程里的字形/纹理/GPU/队列/预算计数。 */
+      export async function readGpuDiagnostics(): Promise<Record<string, unknown> | null> {
+        const worker = gpuWorker;
+        if (worker === null) {
+          return null;
+        }
+        const requestId = allocateGpuRequestId();
+        worker.postMessage({ kind: "diagnostics", requestId });
+        const reply = await waitMessage(
+          worker,
+          (message): boolean => message["kind"] === "diagnostics",
+          `${seatPrefix} the GPU diagnostics did not finish`,
+          30000,
+          requestId,
+        );
+        return asRecord(reply["data"]);
+      }
+
+      /** G3-R 验收钩子：模拟真实 device.lost 并等待重建前的销毁完成。 */
+      export async function debugLoseGpuDevice(): Promise<Record<string, unknown>> {
+        const worker = gpuWorker;
+        if (worker === null) {
+          throw new Error(`${seatPrefix} the GPU is not seated yet`);
+        }
+        const requestId = allocateGpuRequestId();
+        worker.postMessage({ kind: "debug-lose-device", requestId });
+        const reply = await waitMessage(
+          worker,
+          (message): boolean => message["kind"] === "ok",
+          `${seatPrefix} the GPU device loss did not finish`,
+          30000,
+          requestId,
+        );
+        return reply;
       }
     }
   }

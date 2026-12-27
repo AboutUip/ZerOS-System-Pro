@@ -1,9 +1,7 @@
 /* 崩溃说明。把一次失败的全部已知字段追加到 /var/log/crash.log。
-   七个字段是 code、source、text、core、index、op、site；栈一帧一行，不截断。
-   正文只写可打印 ASCII，一行一个字段，首尾各有一行 begin/end。
-   先在自己的暂存里拼完整条，放不下就返回 -28 且不碰盘，不留半条。
-   不归类失败，不画错误帧，也不决定哪颗核该停。调用方把字段交进来。
-   暂存是 622000000 起的 16 KiB，夹在 bootlog 的 620000000 与壳的 631000000 之间。 */
+   字段含完整地址、请求号和栈帧；正文只写可打印 ASCII，一行一个字段。
+   16 KiB 暂存只作为流式缓冲：写满就通过 NAS 追加写入下一块，不再因超长静默返回 -28。
+   失败时保留第一个错误状态，不把半条假装成完整成功。 */
 import crashlog;
 import memory;
 import obr.sys.nas;
@@ -11,8 +9,8 @@ import obr.sys.nas;
 deRfun crashLogBase(): long { return 622000000L; }
 deRfun crashLogRoom(): long { return 16384L; }
 
-/* mark 1 清空这条说明，mark 2 记一次放不下。add 是这一笔新增的八位组数。
-   返回已用八位组数；放不下时返回 -1。 */
+/* mark 1 清空 used/over；mark 2 置 over；add<0 清 used；否则累加 used。
+   兼容旧调用：over 非零时返回 -1。 */
 deRfun crashLogState(long add, long mark): long {
   static long used = 0L;
   static long over = 0L;
@@ -34,14 +32,75 @@ deRfun crashLogState(long add, long mark): long {
   return used;
 }
 
-deRfun crashLogPut(long octet): void {
+/* mode 0 读 handle，1 写 handle，2 读 status，3 写 status，4 读 total，5 加 total，6 读 written。 */
+deRfun crashLogSession(long mode, long value): long {
+  static long handle = 0L;
+  static long status = 0L;
+  static long total = 0L;
+  static long written = 0L;
+  if (mode == 0L) {
+    return handle;
+  }
+  if (mode == 1L) {
+    handle = value;
+    return handle;
+  }
+  if (mode == 2L) {
+    return status;
+  }
+  if (mode == 3L) {
+    if (status == 0L) {
+      status = value;
+    }
+    return status;
+  }
+  if (mode == 4L) {
+    return total;
+  }
+  if (mode == 5L) {
+    total = total + value;
+    return total;
+  }
+  if (mode == 6L) {
+    return written;
+  }
+  written = written + value;
+  return written;
+}
+
+/* 把暂存里的正文刷到已打开的 handle。每块不计入 caller 的字段状态。 */
+deRfun crashLogFlush(): void {
   long used = crashLogState(0L, 0L);
-  if (used < 0L) {
+  long handle = crashLogSession(0L, 0L);
+  if (used <= 0L || handle <= 0L) {
     return;
   }
-  if (used >= crashLogRoom()) {
-    crashLogState(0L, 2L);
+  long wrote = 0L;
+  long status = obr::nas::write(handle, 0L, crashLogBase(), used, &wrote);
+  if (status != 0L) {
+    crashLogSession(3L, status);
     return;
+  }
+  if (wrote != used) {
+    crashLogSession(3L, -5L);
+    return;
+  }
+  crashLogSession(7L, used);
+  crashLogState(-1L, 0L);
+}
+
+deRfun crashLogPut(long octet): void {
+  if (crashLogSession(2L, 0L) != 0L) {
+    return;
+  }
+  long used = crashLogState(0L, 0L);
+  if (used < 0L || used >= crashLogRoom()) {
+    crashLogFlush();
+    used = crashLogState(0L, 0L);
+    if (crashLogSession(2L, 0L) != 0L || used < 0L || used >= crashLogRoom()) {
+      crashLogSession(3L, -28L);
+      return;
+    }
   }
   memory::storeOctet(octet & 255L, crashLogBase() + used * 8L);
   crashLogState(1L, 0L);
@@ -98,35 +157,12 @@ deRfun crashLogLine(string name, string value): void {
   crashLogPut(10L);
 }
 
-/* 追加一条崩溃说明。成功返回 0；暂存放不下返回 -28；其余返回 NAS 状态。 */
-deRfun crashLogAppend(long code, long source, long core, long index, string op, string site, string text, array[string] stack): long {
-  crashLogState(0L, 1L);
-  crashLogText("[crash] begin");
-  crashLogPut(10L);
-  crashLogField("code", code);
-  crashLogField("source", source);
-  crashLogLine("text", text);
-  crashLogField("core", core);
-  crashLogField("index", index);
-  crashLogLine("op", op);
-  crashLogLine("site", site);
-  long frames = 0L;
-  if (stack != null) {
-    frames = (long)length(stack);
-  }
-  crashLogField("stackCount", frames);
-  long frame = 0L;
-  while (frame < frames) {
-    crashLogLine("stack", stack[frame]);
-    frame = frame + 1L;
-  }
-  crashLogText("[crash] end");
-  crashLogPut(10L);
-  long size = crashLogState(0L, 0L);
-  if (size < 0L) {
-    return -28L;
-  }
-  /* 目录不在就建；已经有这一层也算成功。 */
+/* 追加一条完整崩溃说明。成功返回 0；其余返回负的 NAS/格式状态。
+   地址和请求号是完整十进制/十六进制文本；栈逐帧写入，缓冲满则分块刷盘。 */
+deRfun crashLogAppendFull(long code, long source, long core, long index, string address, string request, long at, string op, string site, string text, array[string] stack): long {
+  crashLogState(1L, 1L);
+  crashLogSession(3L, 0L);
+  crashLogSession(1L, 0L);
   long made = obr::nas::mkdir("/var");
   if (made != 0L && made != 11L) {
     return made;
@@ -140,14 +176,49 @@ deRfun crashLogAppend(long code, long source, long core, long index, string op, 
   if (status != 0L) {
     return status;
   }
-  long wrote = 0L;
-  status = obr::nas::write(handle, 0L, crashLogBase(), size, &wrote);
-  long closed = obr::nas::close(handle);
-  if (status != 0L) {
-    return status;
+  crashLogSession(1L, handle);
+  crashLogText("[crash] begin");
+  crashLogPut(10L);
+  crashLogField("code", code);
+  crashLogField("source", source);
+  crashLogLine("text", text);
+  crashLogField("core", core);
+  crashLogField("index", index);
+  crashLogLine("op", op);
+  crashLogLine("site", site);
+  crashLogLine("address", address);
+  crashLogLine("request", request);
+  crashLogField("at", at);
+  long frames = 0L;
+  if (stack != null) {
+    frames = (long)length(stack);
   }
-  if (wrote != size) {
+  crashLogField("stackCount", frames);
+  long frame = 0L;
+  while (frame < frames) {
+    crashLogLine("stack", stack[frame]);
+    frame = frame + 1L;
+  }
+  crashLogText("[crash] end");
+  crashLogPut(10L);
+  crashLogFlush();
+  long failed = crashLogSession(2L, 0L);
+  long wrote = crashLogSession(6L, 0L);
+  long closed = obr::nas::close(handle);
+  crashLogSession(1L, 0L);
+  if (failed != 0L) {
+    return failed;
+  }
+  if (closed != 0L) {
+    return closed;
+  }
+  if (wrote < 1L) {
     return -5L;
   }
-  return closed;
+  return 0L;
+}
+
+/* 兼容旧字段顺序；完整版额外带地址、请求号和会话时刻。 */
+deRfun crashLogAppend(long code, long source, long core, long index, string op, string site, string text, array[string] stack): long {
+  return crashLogAppendFull(code, source, core, index, "-", "0", 0L, op, site, text, stack);
 }

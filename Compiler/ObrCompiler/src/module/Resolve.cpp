@@ -171,7 +171,7 @@ void rejectImplPath(const std::string& path, const std::string& manifestDirector
 /* 这些库的函数体在头文件旁边的同名 .obr。完整链接时自动并进，调用方不必再写上命令行。
    atomic 仍是内建，不在这里。 */
 bool linkSiblingObr(const std::string& module) {
-  return module == "obr.sys.math" || module == "obr.sys.os" || module == "obr.sys.smp" || module == "obr.draw.font" || module == "obr.draw.ui";
+  return module == "obr.sys.math" || module == "obr.sys.os" || module == "obr.sys.smp" || module == "obr.draw.font" || module == "obr.draw.ui" || module == "obr.gpu";
 }
 
 std::string siblingObrPath(const std::string& headerPath) {

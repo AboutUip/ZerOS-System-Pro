@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Cpu.TrngIrqCheck
- * @description trng0 的电平线 20 进入现有 ZIRQ1
+ * @description trng0 的电平线 20 进入现有 ZIRQ2
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -103,7 +103,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 把座位上的电平送进这一进程里的那一台 ZIRQ1。
+       * 把座位上的电平送进这一进程里的那一台 ZIRQ2。
        * 正式机器由主板把同一对线号和电平交给 CPU 线程，处理函数还是 noteDeviceLevel。
        */
       function followSeat(): void {

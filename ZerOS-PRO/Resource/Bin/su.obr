@@ -1,0 +1,144 @@
+/* su：在子进程中切换到目标用户后 exec /os/sh；父壳身份不变。
+   非 root 调用者必须验证目标账户口令；所有目标（含 root）都要通过内核 token 提交。 */
+#VERSION 2
+#DYN
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.cut;
+import userlib;
+
+deRfun stop(long code): int {
+  long got = obr::exit::once(code);
+  return (int)got;
+}
+
+deRfun usage(long home): int {
+  ubSay(home, "usage: su [-l] [-h] [--] [username]\n");
+  return stop(0L);
+}
+
+deRfun trimLine(string line): string {
+  int n = length(line);
+  while (n > 0) {
+    long last = line[n - 1];
+    if (last != 13L) { break; }
+    n = n - 1;
+  }
+  if (n == length(line)) { return line; }
+  return line.sub(0, n);
+}
+
+deRfun fieldOf(string line, long which): string {
+  try {
+    array[string] parts = obr::cut::parts(line, ":");
+    if (which < 0L || which >= (long)length(parts)) { return ""; }
+    return parts[(int)which];
+  } catch (fail e) {
+    return "";
+  }
+}
+
+deRfun findShadowHash(string shadow, string user): string {
+  try {
+    array[string] lines = obr::cut::parts(shadow, "\n");
+    int n = length(lines);
+    int i = 0;
+    while (i < n) {
+      string line = trimLine(lines[i]);
+      if (length(line) > 0 && fieldOf(line, 0L) == user) {
+        return fieldOf(line, 1L);
+      }
+      i = i + 1;
+    }
+  } catch (fail e) {
+    return "";
+  }
+  return "";
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  int index = 1;
+  int ended = 0;
+  string target = "root";
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0 && item == "--") {
+      ended = 1;
+    } else if (ended == 0 && (item == "-h" || item == "--help")) {
+      return usage(home);
+    } else if (ended == 0 && (item == "-l" || item == "-")) {
+      /* 总是使用新用户的干净环境。 */
+    } else if (ended == 0 && length(item) >= 2 && item[0] == '-') {
+      if (item == "-c") {
+        ubErr(home, "su: -c is not supported; use sudo <command>\n");
+      } else {
+        ubErr(home, "su: invalid option\n");
+      }
+      return stop(1L);
+    } else {
+      target = item;
+    }
+    index = index + 1;
+  }
+  if (obr::proc::ident(home) != 0L) {
+    ubErr(home, "su: cannot read identity\n");
+    return stop(1L);
+  }
+  long selfUid = obr::proc::slot(home, 128L);
+  long selfGid = obr::proc::slot(home, 192L);
+  long targetUid = 0L;
+  long targetGid = 0L;
+  string homeDir = "";
+  string shell = "";
+  if (ubLookupName(home, target, &targetUid, &targetGid, &homeDir, &shell) != 0L) {
+    ubErr(home, "su: unknown user\n");
+    return stop(1L);
+  }
+  if (selfUid != targetUid || selfGid != targetGid) {
+    if (selfUid != 0L) {
+      long slen = 0L;
+      if (ubAuthRead(home, 2L, 16000L, &slen) != 0L) {
+        ubErr(home, "su: authentication failure\n");
+        return stop(1L);
+      }
+      string shadow = ubReadStringBits(ubAuthData(home), slen);
+      string hash = findShadowHash(shadow, target);
+      long hlen = length(hash);
+      if (hlen < 16L || hash[0] == '!' || hash[0] == '*') {
+        ubErr(home, "su: authentication failure\n");
+        return stop(1L);
+      }
+      ubErr(home, "Password: ");
+      string secret = ubReadLine(home, 1L, 128L);
+      if (ubVerifyPassword(secret, hash) != 1L) {
+        ubErr(home, "su: authentication failure\n");
+        return stop(1L);
+      }
+    }
+    ubBuildShellArgs(home, target, homeDir);
+    long token = ubMint(home, targetUid, targetGid, 2L);
+    if (token <= 0L) {
+      ubErr(home, "su: authentication failure\n");
+      return stop(1L);
+    }
+    if (ubCommit(home, token) != 0L) {
+      ubErr(home, "su: cannot switch user\n");
+      return stop(1L);
+    }
+    if (ubChdir(home, homeDir) != 0L) {
+      ubErr(home, "su: cannot enter home directory\n");
+      return stop(1L);
+    }
+  } else {
+    ubBuildShellArgs(home, target, homeDir);
+    if (ubChdir(home, homeDir) != 0L) {
+      ubErr(home, "su: cannot enter home directory\n");
+      return stop(1L);
+    }
+  }
+  ubExecShell(home);
+  ubErr(home, "su: cannot start shell\n");
+  return stop(1L);
+}

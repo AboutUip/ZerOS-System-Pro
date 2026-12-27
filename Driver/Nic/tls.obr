@@ -1,11 +1,21 @@
 /* TLS 1.3 客户端：x25519、AES-128-GCM、SHA-256，套件 TLS_AES_128_GCM_SHA256。
    只在调用方已经连上的 TCP 上握手和收发。不解析域名，不组 HTTP，不校验证书链。
    Finished 对不上就失败。窗口里的大缓冲位置写在 tls.mr，不占用 TCP 和 https 正文区。
-   八位组地址都是 ZMP1 位地址，相邻隔 8 位。移位只用于 32 位以内的 AES；
+   八位组地址都是 ZMP2 位地址，相邻隔 8 位。移位只用于 32 位以内的 AES；
    25519 的进位用乘除，避免「移位先收成 32 位」。 */
 import tls;
 import memory;
 import tcp;
+import obr.proc.proc;
+import obr.sys.os;
+
+deRfun tlsNow(long home): long {
+  long status = obr::os::svc(30L);
+  if (status != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
 
 const long FeX1 = 0L;
 const long FeX2 = 16L;
@@ -58,9 +68,20 @@ const long ScMsg = 1900L;
 const long ScApp = 2000L;
 const long ScScalar = 3000L;
 const long ScPoint = 3200L;
-/* 握手明文在 HttpAt 前部拼齐。一条记录放不下的证书会拆到下一条，不能当成坏记录丢掉。
-   尾部只在解开这一条时借用，https 发请求时握手已经结束。 */
-const long HsAsmMax = 45056L;
+/* TLS 1.3 记录明文上限是 2^14 字节。握手/抄本按连接从客堆动态增长，
+   不再把证书链或大请求塞进固定小窗。HsStageOff 仍指向应用明文区，
+   与 HTTPS 的原始接收区隔开。 */
+const long TlsPlainLimit = 16384L;
+const long TlsBufferMax = 33554432L;
+const long TlsPendingMax = 384L;
+const long MetaMagicOff = 536L;
+const long MetaHomeOff = 544L;
+const long HsPtrOff = 560L;
+const long HsCapOff = 568L;
+const long TrPtrOff = 576L;
+const long TrCapOff = 584L;
+const long PendingOff = 640L;
+const long MetaMagic = 741852963L;
 const long HsStageOff = 45056L;
 
 deRfun tlsStage(long home, long stage): void {
@@ -141,6 +162,119 @@ deRfun tlsKeys(long home, long conn): long {
 
 deRfun tlsKeyAt(long home, long conn, long byteOff): long {
   return tlsKeys(home, conn) + byteOff * 8L;
+}
+
+deRfun tlsStateByte(long home, long conn, long byteOff): long {
+  return tlsState(home, conn) + byteOff * 8L;
+}
+
+/* 同核换程序时窗口里可能留有旧指针；只认本 home 写下的元数据，旧值直接清零。 */
+deRfun tlsMetaEnsure(long home, long conn): void {
+  long magic = memory::load64(tlsStateByte(home, conn, MetaMagicOff));
+  long owner = memory::load64(tlsStateByte(home, conn, MetaHomeOff));
+  if (magic != MetaMagic || owner != home) {
+    memory::store64(0L, tlsStateByte(home, conn, HsPtrOff));
+    memory::store64(0L, tlsStateByte(home, conn, HsCapOff));
+    memory::store64(0L, tlsStateByte(home, conn, TrPtrOff));
+    memory::store64(0L, tlsStateByte(home, conn, TrCapOff));
+  }
+  memory::store64(MetaMagic, tlsStateByte(home, conn, MetaMagicOff));
+  memory::store64(home, tlsStateByte(home, conn, MetaHomeOff));
+}
+
+/* 按需倍增保留旧内容。旧块由调用方释放，返回值 0 表示分配失败。 */
+deRfun tlsGrowBlock(long home, long oldPtr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L || need > TlsBufferMax) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return oldPtr;
+  }
+  long next = oldCap;
+  if (next < 4096L) {
+    next = 4096L;
+  }
+  while (next < need) {
+    if (next > TlsBufferMax / 2L) {
+      next = TlsBufferMax;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && oldPtr != 0L && oldPtr >= home) {
+    tlsCopy(block, oldPtr, oldUsed);
+  }
+  if (oldPtr != 0L && oldPtr >= home && oldCap > 0L) {
+    obr::proc::free(home, oldPtr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
+}
+
+deRfun tlsHsEnsure(long home, long conn, long need): long {
+  if (home <= 0L || conn < 0L || conn > 3L || need < 0L) {
+    return 0L;
+  }
+  long ptr = memory::load64(tlsStateByte(home, conn, HsPtrOff));
+  long cap = memory::load64(tlsStateByte(home, conn, HsCapOff));
+  long nextCap = cap;
+  long block = tlsGrowBlock(home, ptr, cap, tlsW(home, conn, 10L), need, &nextCap);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  memory::store64(block, tlsStateByte(home, conn, HsPtrOff));
+  memory::store64(nextCap, tlsStateByte(home, conn, HsCapOff));
+  return block;
+}
+
+deRfun tlsHsFree(long home, long conn): void {
+  if (home <= 0L || conn < 0L || conn > 3L) {
+    return;
+  }
+  long ptr = memory::load64(tlsStateByte(home, conn, HsPtrOff));
+  long cap = memory::load64(tlsStateByte(home, conn, HsCapOff));
+  if (ptr != 0L && ptr >= home && cap > 0L) {
+    obr::proc::free(home, ptr, cap * 8L);
+  }
+  memory::store64(0L, tlsStateByte(home, conn, HsPtrOff));
+  memory::store64(0L, tlsStateByte(home, conn, HsCapOff));
+}
+
+deRfun tlsTrEnsure(long home, long conn, long need): long {
+  if (home <= 0L || conn < 0L || conn > 3L || need < 0L) {
+    return 0L;
+  }
+  long ptr = memory::load64(tlsStateByte(home, conn, TrPtrOff));
+  long cap = memory::load64(tlsStateByte(home, conn, TrCapOff));
+  long nextCap = cap;
+  long block = tlsGrowBlock(home, ptr, cap, tlsW(home, conn, 6L), need, &nextCap);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  memory::store64(block, tlsStateByte(home, conn, TrPtrOff));
+  memory::store64(nextCap, tlsStateByte(home, conn, TrCapOff));
+  return block;
+}
+
+deRfun tlsTrFree(long home, long conn): void {
+  if (home <= 0L || conn < 0L || conn > 3L) {
+    return;
+  }
+  long ptr = memory::load64(tlsStateByte(home, conn, TrPtrOff));
+  long cap = memory::load64(tlsStateByte(home, conn, TrCapOff));
+  if (ptr != 0L && ptr >= home && cap > 0L) {
+    obr::proc::free(home, ptr, cap * 8L);
+  }
+  memory::store64(0L, tlsStateByte(home, conn, TrPtrOff));
+  memory::store64(0L, tlsStateByte(home, conn, TrCapOff));
 }
 
 deRfun tlsEq(long left, long right, long count): long {
@@ -2410,18 +2544,39 @@ deRfun tlsLabel(long home, long secretAt, string label, long ctxAt, long ctxLen,
 
 deRfun tlsTrans(long home, long conn, long src, long count): long {
   long len = tlsW(home, conn, 6L);
-  if (count < 0L || len + count > tls::TransBytes) {
+  if (count < 0L || len < 0L || len + count < 0L || len + count > TlsBufferMax) {
     return tls::FailRecord;
   }
-  if (count > 0L) {
-    tlsCopy(home + tls::TransAt + len * 8L, src, count);
+  long need = len + count;
+  long ptr = 0L;
+  if (need > 0L) {
+    ptr = tlsTrEnsure(home, conn, need);
+    if (ptr == 0L || ptr < home) {
+      return tls::FailRecord;
+    }
+    if (count > 0L) {
+      tlsCopy(ptr + len * 8L, src, count);
+    }
   }
-  tlsSetW(home, conn, 6L, len + count);
+  tlsSetW(home, conn, 6L, need);
   return 0L;
 }
 
 deRfun tlsHashTrans(long home, long conn, long destAt): long {
-  if (tlsSha(home + tls::TransAt, tlsW(home, conn, 6L), destAt) != 0L) {
+  long len = tlsW(home, conn, 6L);
+  if (len < 0L || len > TlsBufferMax) {
+    return tls::FailRecord;
+  }
+  long ptr = 0L;
+  if (len > 0L) {
+    ptr = memory::load64(tlsStateByte(home, conn, TrPtrOff));
+    if (ptr == 0L || ptr < home) {
+      return tls::FailRecord;
+    }
+  } else {
+    ptr = tlsScratch(home, 0L);
+  }
+  if (tlsSha(ptr, len, destAt) != 0L) {
     return tls::FailCrypto;
   }
   return 0L;
@@ -2433,6 +2588,19 @@ deRfun tlsPull(long home, long conn, long timeoutMs): long {
     return got;
   }
   long len = tlsW(home, conn, 4L);
+  long off = tlsW(home, conn, 5L);
+  if (len < 0L || off < 0L || off > len) {
+    return tls::FailRecord;
+  }
+  /* 已消费的记录从前面移走，长连接不会因累计收满固定窗而拒绝下一段。 */
+  if (off > 0L) {
+    if (len > off) {
+      tlsCopy(home + tls::RxAt, home + tls::RxAt + off * 8L, len - off);
+    }
+    len = len - off;
+    tlsSetW(home, conn, 4L, len);
+    tlsSetW(home, conn, 5L, 0L);
+  }
   if (len + got > tls::RxBytes) {
     return tls::FailRecord;
   }
@@ -2441,14 +2609,17 @@ deRfun tlsPull(long home, long conn, long timeoutMs): long {
   return got;
 }
 
-deRfun tlsWire(long home, long conn, long address, long count): long {
+/* TLS 记录整段交给 TCP；外部路径的分段由 tcp.obr 按协商 MSS/路径 MTU 处理，
+   不把 1460 B 外链分段尺寸回灌成 TLS 应用块长。 */
+deRfun tlsWire(long home, long conn, long address, long count, long deadline): long {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 1460L) {
-      chunk = 1460L;
+    long left = deadline - tlsNow(home);
+    if (left < 0L) {
+      left = 0L;
     }
-    long sent = tcp::send(home, conn, address + offset * 8L, chunk);
+    long sent = tcp::sendTimeout(home, conn, address + offset * 8L, chunk, left);
     if (sent != 0L) {
       return sent;
     }
@@ -2474,11 +2645,24 @@ deRfun tlsNonce(long home, long ivAt, long seq): void {
   }
 }
 
-deRfun tlsSeal(long home, long conn, long data, long count, long inner): long {
-  if (count < 0L || count > 4096L) {
+deRfun tlsSeal(long home, long conn, long data, long count, long inner, long deadline): long {
+  if (count < 0L || count > TlsPlainLimit) {
     return tls::FailArg;
   }
-  long plain = home + tls::TxAt + 65536L;
+  /* 明文与记录各自使用按需堆块，单条记录可达到 TLS 1.3 的 2^14 字节上限，
+     不与固定窗口里的应用明文或握手拼装区互相覆盖。 */
+  long plainBits = (count + 1L) * 8L;
+  long recordBytes = count + 22L;
+  long recordBits = recordBytes * 8L;
+  long plain = obr::proc::alloc(home, plainBits);
+  if (plain == 0L || plain < home) {
+    return tls::FailArg;
+  }
+  long record = obr::proc::alloc(home, recordBits);
+  if (record == 0L || record < home) {
+    obr::proc::free(home, plain, plainBits);
+    return tls::FailArg;
+  }
   if (count > 0L) {
     tlsCopy(plain, data, count);
   }
@@ -2491,9 +2675,10 @@ deRfun tlsSeal(long home, long conn, long data, long count, long inner): long {
   tlsPut8(aad, 3L, recLen / 256L);
   tlsPut8(aad, 4L, recLen);
   tlsNonce(home, tlsKeyAt(home, conn, KCiv), tlsW(home, conn, 2L));
-  long record = home + tls::TxAt;
   long code = tlsGcm(tlsKeyAt(home, conn, KCkey), tlsScratch(home, ScNonce), aad, 5L, plain, count + 1L, record + 40L, record + (5L + count + 1L) * 8L, 0L);
   if (code != 0L) {
+    obr::proc::free(home, record, recordBits);
+    obr::proc::free(home, plain, plainBits);
     return code;
   }
   tlsPut8(record, 0L, 23L);
@@ -2503,27 +2688,49 @@ deRfun tlsSeal(long home, long conn, long data, long count, long inner): long {
   tlsPut8(record, 4L, recLen);
   long recBytes = 5L + recLen;
   if (tlsW(home, conn, 12L) == 1L) {
-    tlsCopy(home + tls::TxAt + 131072L, record, recBytes);
+    if (recBytes > TlsPendingMax) {
+      obr::proc::free(home, record, recordBits);
+      obr::proc::free(home, plain, plainBits);
+      return tls::FailRecord;
+    }
+    tlsCopy(tlsStateByte(home, conn, PendingOff), record, recBytes);
     tlsSetW(home, conn, 11L, recBytes);
     tlsSetW(home, conn, 12L, 0L);
     tlsSetW(home, conn, 2L, tlsW(home, conn, 2L) + 1L);
+    obr::proc::free(home, record, recordBits);
+    obr::proc::free(home, plain, plainBits);
     return 0L;
   }
   long pend = tlsW(home, conn, 11L);
+  long result = 0L;
   if (pend > 0L) {
-    tlsCopy(home + tls::TxAt + 98304L, record, recBytes);
-    tlsCopy(record, home + tls::TxAt + 131072L, pend);
-    tlsCopy(record + pend * 8L, home + tls::TxAt + 98304L, recBytes);
-    code = tlsWire(home, conn, record, pend + recBytes);
-    tlsSetW(home, conn, 11L, 0L);
+    if (pend > TlsPendingMax) {
+      obr::proc::free(home, record, recordBits);
+      obr::proc::free(home, plain, plainBits);
+      return tls::FailRecord;
+    }
+    long combBytes = pend + recBytes;
+    long combBits = combBytes * 8L;
+    long comb = obr::proc::alloc(home, combBits);
+    if (comb == 0L || comb < home) {
+      obr::proc::free(home, record, recordBits);
+      obr::proc::free(home, plain, plainBits);
+      return tls::FailArg;
+    }
+    tlsCopy(comb, tlsStateByte(home, conn, PendingOff), pend);
+    tlsCopy(comb + pend * 8L, record, recBytes);
+    result = tlsWire(home, conn, comb, combBytes, deadline);
+    obr::proc::free(home, comb, combBits);
   } else {
-    code = tlsWire(home, conn, record, recBytes);
+    result = tlsWire(home, conn, record, recBytes, deadline);
   }
-  if (code != 0L) {
-    return code;
+  if (result == 0L) {
+    tlsSetW(home, conn, 11L, 0L);
+    tlsSetW(home, conn, 2L, tlsW(home, conn, 2L) + 1L);
   }
-  tlsSetW(home, conn, 2L, tlsW(home, conn, 2L) + 1L);
-  return 0L;
+  obr::proc::free(home, record, recordBits);
+  obr::proc::free(home, plain, plainBits);
+  return result;
 }
 
 deRfun tlsStrip(long plain, long count, long* inner, long* clen): long {
@@ -2833,7 +3040,7 @@ deRfun tlsCheckFinished(long home, long conn, long bodyAt): long {
   return 0L;
 }
 
-deRfun tlsFinishClient(long home, long conn): long {
+deRfun tlsFinishClient(long home, long conn, long deadline): long {
   tlsCopy(tlsScratch(home, 7100L), tlsKeyAt(home, conn, KSkey), 16L);
   tlsCopy(tlsScratch(home, 7116L), tlsKeyAt(home, conn, KSiv), 12L);
   long th = tlsScratch(home, ScTh);
@@ -2860,7 +3067,7 @@ deRfun tlsFinishClient(long home, long conn): long {
   tlsPut8(msg, 3L, 32L);
   /* 先收好 Finished，和后面的 GET 合成一段再写。对端看到单独的 Finished 会在两秒内关掉。 */
   tlsSetW(home, conn, 12L, 1L);
-  code = tlsSeal(home, conn, msg, 36L, 22L);
+  code = tlsSeal(home, conn, msg, 36L, 22L, deadline);
   if (code != 0L) {
     return code;
   }
@@ -2879,6 +3086,8 @@ deRfun tlsFinishClient(long home, long conn): long {
   tlsSetW(home, conn, 2L, 0L);
   tlsSetW(home, conn, 3L, 0L);
   tlsSetW(home, conn, 1L, 2L);
+  tlsHsFree(home, conn);
+  tlsTrFree(home, conn);
   tlsStage(home, 8L);
   return 2L;
 }
@@ -2903,7 +3112,7 @@ deRfun tlsHands(long home, long conn, long plain, long count): long {
       if (code != 0L) {
         return code;
       }
-      return tlsFinishClient(home, conn);
+      return tlsFinishClient(home, conn, tlsNow(home) + 1000L);
     }
     long code = tlsTrans(home, conn, plain + cursor * 8L, 4L + hlen);
     if (code != 0L) {
@@ -2921,7 +3130,7 @@ deRfun tlsDrain(long home, long conn): long {
   long round = 0L;
   while (round < 16L) {
     /* 缓冲里没有下一段就马上返回。空等会吃掉对端等 Finished 的时间。 */
-    long got = tlsPull(home, conn, 10L);
+    long got = tlsPull(home, conn, 0L);
     if (got == -4L || got == 0L) {
       return 0L;
     }
@@ -2951,16 +3160,22 @@ deRfun tlsReady(long home, long conn): long {
 
 /* 把新解开的握手字节接在还没拼完的那条后面。凑齐一条才写入抄本。
    Finished 对上之后返回 2，调用方就此结束握手。半条留在缓冲里等下一条记录。 */
-deRfun tlsAssemble(long home, long conn, long src, long count): long {
+deRfun tlsAssemble(long home, long conn, long src, long count, long deadline): long {
   long len = tlsW(home, conn, 10L);
-  if (count < 0L || len < 0L || len + count > HsAsmMax) {
+  if (count < 0L || len < 0L || len + count < 0L || len + count > TlsBufferMax) {
     return tls::FailRecord;
   }
-  long base = home + tls::HttpAt;
+  long total = len + count;
+  long base = 0L;
+  if (total > 0L) {
+    base = tlsHsEnsure(home, conn, total);
+    if (base == 0L || base < home) {
+      return tls::FailRecord;
+    }
+  }
   if (count > 0L) {
     tlsCopy(base + len * 8L, src, count);
   }
-  long total = len + count;
   long cursor = 0L;
   while (cursor + 4L <= total) {
     long kind = tlsGet8(base, cursor);
@@ -2980,7 +3195,7 @@ deRfun tlsAssemble(long home, long conn, long src, long count): long {
       if (code != 0L) {
         return code;
       }
-      return tlsFinishClient(home, conn);
+      return tlsFinishClient(home, conn, deadline);
     }
     long code = tlsTrans(home, conn, base + cursor * 8L, 4L + hlen);
     if (code != 0L) {
@@ -2990,15 +3205,13 @@ deRfun tlsAssemble(long home, long conn, long src, long count): long {
   }
   long rest = total - cursor;
   if (cursor > 0L && rest > 0L) {
-    long bounce = base + HsStageOff * 8L;
-    tlsCopy(bounce, base + cursor * 8L, rest);
-    tlsCopy(base, bounce, rest);
+    tlsCopy(base, base + cursor * 8L, rest);
   }
   tlsSetW(home, conn, 10L, rest);
   return 0L;
 }
 
-deRfun tlsConsume(long home, long conn): long {
+deRfun tlsConsume(long home, long conn, long deadline): long {
   long off = tlsW(home, conn, 5L);
   long base = home + tls::RxAt;
   long kind = tlsGet8(base, off);
@@ -3056,7 +3269,7 @@ deRfun tlsConsume(long home, long conn): long {
   if (inner != 22L) {
     return tls::FailRecord;
   }
-  return tlsAssemble(home, conn, plain, clen);
+  return tlsAssemble(home, conn, plain, clen, deadline);
 }
 
 deRfun tlsLive(long home, long conn): long {
@@ -3071,6 +3284,9 @@ deRfun tlsPrepareConn(long home, long conn): long {
     return tls::FailArg;
   }
   tlsAnchor();
+  tlsMetaEnsure(home, conn);
+  tlsHsFree(home, conn);
+  tlsTrFree(home, conn);
   long index = 0L;
   while (index < 10L) {
     tlsSetW(home, conn, index, 0L);
@@ -3094,6 +3310,9 @@ deRfun tls::handshake(long home, long conn, string host, long timeoutMs): long {
   if (tlsLive(home, conn) == 0L || timeoutMs < 0L) {
     return tls::FailArg;
   }
+  tlsMetaEnsure(home, conn);
+  tlsHsFree(home, conn);
+  tlsTrFree(home, conn);
   long prepared = tlsW(home, conn, 9L);
   long index = 0L;
   while (index < 9L) {
@@ -3122,17 +3341,20 @@ deRfun tls::handshake(long home, long conn, string host, long timeoutMs): long {
     return bytes;
   }
   tlsStage(home, 21L);
-  long sent = tlsWire(home, conn, home + tls::TxAt, bytes);
+  long deadline = tlsNow(home) + timeoutMs;
+  long sent = tlsWire(home, conn, home + tls::TxAt, bytes, deadline);
   if (sent != 0L) {
     return sent;
   }
   tlsStage(home, 3L);
-  long spins = 0L;
-  while (spins < 48L) {
-    spins = spins + 1L;
+  while (1L) {
     long ready = tlsReady(home, conn);
     if (ready == 1L) {
-      long got = tlsPull(home, conn, timeoutMs);
+      long remaining = deadline - tlsNow(home);
+      if (remaining < 0L) {
+        remaining = 0L;
+      }
+      long got = tlsPull(home, conn, remaining);
       if (got < 0L) {
         return got;
       }
@@ -3145,7 +3367,7 @@ deRfun tls::handshake(long home, long conn, string host, long timeoutMs): long {
     } else if (ready < 0L) {
       return ready;
     } else {
-      long step = tlsConsume(home, conn);
+      long step = tlsConsume(home, conn, deadline);
       if (step == 2L) {
         return 0L;
       }
@@ -3158,19 +3380,24 @@ deRfun tls::handshake(long home, long conn, string host, long timeoutMs): long {
 }
 
 deRfun tls::send(long home, long conn, long data, long length): long {
-  if (tlsLive(home, conn) == 0L || tlsW(home, conn, 1L) != 2L || length < 0L) {
+  return tls::sendTimeout(home, conn, data, length, 1000L);
+}
+
+deRfun tls::sendTimeout(long home, long conn, long data, long length, long timeoutMs): long {
+  if (tlsLive(home, conn) == 0L || tlsW(home, conn, 1L) != 2L || length < 0L || timeoutMs < 0L) {
     return tls::FailArg;
   }
   if (data <= 0L && length > 0L) {
     return tls::FailArg;
   }
+  long deadline = tlsNow(home) + timeoutMs;
   long offset = 0L;
   while (offset < length) {
     long chunk = length - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > TlsPlainLimit) {
+      chunk = TlsPlainLimit;
     }
-    long code = tlsSeal(home, conn, data + offset * 8L, chunk, 23L);
+    long code = tlsSeal(home, conn, data + offset * 8L, chunk, 23L, deadline);
     if (code != 0L) {
       return code;
     }
@@ -3206,12 +3433,15 @@ deRfun tls::recv(long home, long conn, long dest, long destMax, long timeoutMs):
   if (readyNow >= 0L) {
     return readyNow;
   }
-  long spins = 0L;
-  while (spins < 32L) {
-    spins = spins + 1L;
+  long deadline = tlsNow(home) + timeoutMs;
+  while (1L) {
     long ready = tlsReady(home, conn);
     if (ready == 1L) {
-      long got = tlsPull(home, conn, timeoutMs);
+      long remaining = deadline - tlsNow(home);
+      if (remaining < 0L) {
+        remaining = 0L;
+      }
+      long got = tlsPull(home, conn, remaining);
       if (got < 0L) {
         return got;
       }
@@ -3263,13 +3493,16 @@ deRfun tls::shutdown(long home, long conn): long {
   if (tlsLive(home, conn) == 0L) {
     return tls::FailArg;
   }
+  tlsMetaEnsure(home, conn);
   long code = 0L;
   if (tlsW(home, conn, 1L) == 2L) {
     long msg = tlsScratch(home, ScMsg);
     tlsPut8(msg, 0L, 1L);
     tlsPut8(msg, 1L, 0L);
-    code = tlsSeal(home, conn, msg, 2L, 21L);
+    code = tlsSeal(home, conn, msg, 2L, 21L, tlsNow(home) + 1000L);
   }
+  tlsHsFree(home, conn);
+  tlsTrFree(home, conn);
   tlsSetW(home, conn, 0L, 0L);
   tlsSetW(home, conn, 1L, 0L);
   return code;

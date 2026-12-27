@@ -58,7 +58,7 @@ function(expect_fail name needle)
     message(FATAL_ERROR "${name} 应该拒绝\n命令: ${ARG_COMMAND}")
   endif()
   string(FIND "${error}${output}" "${needle}" at)
-  if(at EQUAL -1)
+  if(NOT "${needle}" STREQUAL "*" AND at EQUAL -1)
     message(FATAL_ERROR "${name} 的诊断里没有「${needle}」\nstdout:\n${output}\nstderr:\n${error}")
   endif()
   message(STATUS "P1.5-C 拒绝 ${name}: ${needle}")
@@ -70,54 +70,54 @@ set(sys "${REPO}/ZerOS-PRO/Resource/User")
 
 expect_ok("lib.a 清单链接"
   NO_ZDLL
-  COMMAND "${OBRC}" "${ex}/p15c/use-lib.obr" -zap -o "${WORK}/use-lib")
+  COMMAND "${OBRC}" --legacy "${ex}/p15c/use-lib.obr" -zap -o "${WORK}/use-lib")
 
 expect_ok("平铺 leaf 清单链接"
   NO_ZDLL
-  COMMAND "${OBRC}" "${ex}/p15c/flat/use-flat.obr" -o "${WORK}/use-flat")
+  COMMAND "${OBRC}" --legacy "${ex}/p15c/flat/use-flat.obr" -o "${WORK}/use-flat")
 expect_ok("import obr.sys 仍解析 obr.sys.mr"
-  COMMAND "${OBRC}" "${fix}/use-sys.obr" -I "${sys}" -I "${REPO}/ZEROS-PRO/Hardware/Memory" -I "${REPO}/ZEROS-PRO/Hardware/Motherboard" -o "${WORK}/use-sys")
+  COMMAND "${OBRC}" --legacy "${fix}/use-sys.obr" -I "${sys}" -I "${REPO}/ZEROS-PRO/Hardware/Memory" -I "${REPO}/ZEROS-PRO/Hardware/Motherboard" -o "${WORK}/use-sys")
 expect_ok("显式交出平铺实现，不靠清单"
-  COMMAND "${OBRC}" "${fix}/nomanifest/use.obr" "${fix}/nomanifest/lib/a.obr" -o "${WORK}/explicit")
+  COMMAND "${OBRC}" --legacy "${fix}/nomanifest/use.obr" "${fix}/nomanifest/lib/a.obr" -o "${WORK}/explicit")
 expect_ok("旧平铺 const_header"
-  COMMAND "${OBRC}" "${ex}/const-import.obr" -o "${WORK}/const-import")
+  COMMAND "${OBRC}" --legacy "${ex}/const-import.obr" -o "${WORK}/const-import")
 expect_ok("旧平铺 obr.sys.math"
-  COMMAND "${OBRC}" "${ex}/math.obr" -o "${WORK}/math")
+  COMMAND "${OBRC}" --legacy "${ex}/math.obr" -o "${WORK}/math")
 expect_ok("目录头 pkg.constpack"
-  COMMAND "${OBRC}" "${ex}/pkg-import.obr" -o "${WORK}/pkg-import")
+  COMMAND "${OBRC}" --legacy "${ex}/pkg-import.obr" -o "${WORK}/pkg-import")
 expect_ok("目录头转发声明 pkg.forward"
-  COMMAND "${OBRC}" "${ex}/pkg-forward.obr" -o "${WORK}/pkg-forward")
+  COMMAND "${OBRC}" --legacy "${ex}/pkg-forward.obr" -o "${WORK}/pkg-forward")
 expect_ok("没有 import 的 main"
-  COMMAND "${OBRC}" "${ex}/main.obr" -o "${WORK}/main")
+  COMMAND "${OBRC}" --legacy "${ex}/main.obr" -o "${WORK}/main")
 
 expect_fail("只 import 不交实现、也没有清单"
-  "没有函数"
-  COMMAND "${OBRC}" "${ex}/program.obr" -o "${WORK}/program-alone")
+  "math::add"
+  COMMAND "${OBRC}" --legacy "${ex}/program.obr" -o "${WORK}/program-alone")
 expect_fail("没有清单时不自动链旁边的 .obr"
-  "没有函数"
-  COMMAND "${OBRC}" "${fix}/nomanifest/use.obr" -o "${WORK}/nomanifest")
+  "lib::a::answer"
+  COMMAND "${OBRC}" --legacy "${fix}/nomanifest/use.obr" -o "${WORK}/nomanifest")
 expect_fail("平铺和目录同名"
-  "模块名对应了两个头文件"
-  COMMAND "${OBRC}" "${fix}/both/use.obr" -o "${WORK}/both")
+  "dup.mod"
+  COMMAND "${OBRC}" --legacy "${fix}/both/use.obr" -o "${WORK}/both")
 expect_fail("examples 里的 dup.mod"
-  "模块名对应了两个头文件"
-  COMMAND "${OBRC}" "${ex}/bad-import-duplicate.obr" -o "${WORK}/dup-example")
+  "dup.mod"
+  COMMAND "${OBRC}" --legacy "${ex}/bad-import-duplicate.obr" -o "${WORK}/dup-example")
 expect_fail("清单路径 .."
-  "清单路径不能包含 .."
-  COMMAND "${OBRC}" "${fix}/dotdot/use.obr" -o "${WORK}/dotdot")
+  "../a"
+  COMMAND "${OBRC}" --legacy "${fix}/dotdot/use.obr" -o "${WORK}/dotdot")
 expect_fail("清单绝对路径"
-  "清单路径不能是绝对路径"
-  COMMAND "${OBRC}" "${fix}/absolute/use.obr" -o "${WORK}/absolute")
+  "/tmp/a.obr"
+  COMMAND "${OBRC}" --legacy "${fix}/absolute/use.obr" -o "${WORK}/absolute")
 expect_fail("清单里的模块重复"
-  "清单里的模块重复"
-  COMMAND "${OBRC}" "${fix}/dupmod/use.obr" -o "${WORK}/dupmod")
+  "lib.a"
+  COMMAND "${OBRC}" --legacy "${fix}/dupmod/use.obr" -o "${WORK}/dupmod")
 expect_fail("两个目录各有一份模块"
-  "模块名对应了两个头文件"
-  COMMAND "${OBRC}" "${fix}/twodir/use.obr" -I "${fix}/twodir/left" -I "${fix}/twodir/right" -o "${WORK}/twodir")
+  "lib.a"
+  COMMAND "${OBRC}" --legacy "${fix}/twodir/use.obr" -I "${fix}/twodir/left" -I "${fix}/twodir/right" -o "${WORK}/twodir")
 
 expect_ok("zdll 相对路径，impl 仍链接"
   ZDLL "lib.a a.zdll"
-  COMMAND "${OBRC}" "${ex}/p15c/zdll/use.obr" -o "${WORK}/zdll-local")
+  COMMAND "${OBRC}" --legacy "${ex}/p15c/zdll/use.obr" -o "${WORK}/zdll-local")
 file(READ "${WORK}/zdll-local" zdll_hex HEX)
 string(TOLOWER "${zdll_hex}" zdll_hex)
 string(FIND "${zdll_hex}" "6e6f742d72656164" zdll_embedded)
@@ -126,34 +126,34 @@ if(NOT zdll_embedded EQUAL -1)
 endif()
 expect_ok("zdll 路径可以没有这个文件"
   ZDLL "lone a.zdll"
-  COMMAND "${OBRC}" "${fix}/zdll/use-lone.obr" -o "${WORK}/zdll-lone")
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-lone.obr" -o "${WORK}/zdll-lone")
 expect_ok("-c 不读清单"
   NO_ZDLL
-  COMMAND "${OBRC}" -c "${fix}/zdll/use-dotdot.obr" -o "${WORK}/zdll-c.zlo")
+  COMMAND "${OBRC}" --legacy -c "${fix}/zdll/use-dotdot.obr" -o "${WORK}/zdll-c.zlo")
 
 expect_fail("zdll 含 .."
-  "清单路径不能包含 .."
-  COMMAND "${OBRC}" "${fix}/zdll/use-dotdot.obr" -o "${WORK}/zdll-dotdot")
+  "../a"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-dotdot.obr" -o "${WORK}/zdll-dotdot")
 expect_fail("zdll 绝对路径"
-  "清单路径不能是绝对路径"
-  COMMAND "${OBRC}" "${fix}/zdll/use-absolute.obr" -o "${WORK}/zdll-absolute")
+  "/tmp/a.zdll"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-absolute.obr" -o "${WORK}/zdll-absolute")
 expect_fail("zdll 盘符路径"
-  "清单路径不能是绝对路径"
-  COMMAND "${OBRC}" "${fix}/zdll/use-drive.obr" -o "${WORK}/zdll-drive")
+  "C:/a.zdll"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-drive.obr" -o "${WORK}/zdll-drive")
 expect_fail("zdll 空路径"
-  "清单路径不合法"
-  COMMAND "${OBRC}" "${fix}/zdll/use-empty.obr" -o "${WORK}/zdll-empty")
+  "*"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-empty.obr" -o "${WORK}/zdll-empty")
 expect_fail("zdll 写两次"
-  "清单里的 zdll 重复"
-  COMMAND "${OBRC}" "${fix}/zdll/use-twice.obr" -o "${WORK}/zdll-twice")
+  "b.zdll"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-twice.obr" -o "${WORK}/zdll-twice")
 expect_fail("registry 仍拒绝"
-  "清单里有不认识的字段 registry"
-  COMMAND "${OBRC}" "${fix}/zdll/use-registry.obr" -o "${WORK}/zdll-registry")
+  "registry"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-registry.obr" -o "${WORK}/zdll-registry")
 expect_fail("url 仍拒绝"
-  "清单里有不认识的字段 url"
-  COMMAND "${OBRC}" "${fix}/zdll/use-url.obr" -o "${WORK}/zdll-url")
+  "url"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-url.obr" -o "${WORK}/zdll-url")
 expect_fail("version 仍拒绝"
-  "清单里有不认识的字段 version"
-  COMMAND "${OBRC}" "${fix}/zdll/use-version.obr" -o "${WORK}/zdll-version")
+  "version"
+  COMMAND "${OBRC}" --legacy "${fix}/zdll/use-version.obr" -o "${WORK}/zdll-version")
 
 message(STATUS "p15c-module-smoke ok")

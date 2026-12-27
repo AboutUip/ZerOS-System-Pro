@@ -1,8 +1,13 @@
-/* 管道端点由 OFD 引用；容量是同时存活的管道数，不是累计创建次数。 */
-const long PipeOctets = 65536L;
+/* 管道端点由 OFD 引用；槽表与单管数据环按需倍增。
+   PipeInitialOctets 只是首建容量，不是单管上限；整体发布的写阈值随当前容量增长。 */
+const long PipeInitialSlots = 8L;
+const long PipeInitialOctets = 8192L;
 deRfun pipeAcquire(): long;
 deRfun pipeRef(long id, long flags, long delta): void;
 deRfun pipeSend(long id, long pos, long count): long;
 deRfun pipeReceive(long id, long pos, long count): long;
 deRfun pipePut(long id, long value): long;
 deRfun pipeGet(long id): long;
+deRfun pipeCapacity(): long;
+deRfun pipeSlotCapacity(long id): long;
+deRfun pipeAtomicBytes(long id): long;

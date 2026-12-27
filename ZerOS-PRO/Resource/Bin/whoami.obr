@@ -1,40 +1,13 @@
-/* POSIX whoami。写出有效用户号的十进制和一个换行。
-   入口是 deRfun main(array[string] args): int。下标 0 是程序名。
-   参数按 obr.env.args：一项一个参数，不把短旗标粘成一串，不认 --name=value。
-   值是下一项。单独一项 -- 之后都是操作数。单独一个 - 是操作数。
-   第一个不是旗标的词也结束旗标。
-   -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
-   不认识的旗标写 whoami: invalid option，然后 obr::exit::once(1)。
-   出现操作数写 whoami: too many arguments，退出 1。
-   号来自 obr.proc.id 的 euid。活着的进程这一条不失败，所以不再写 cannot read user id。
-   还缺、库做不到，所以不假装：没有用户名数据库，obr.fs.file 能读 /etc/passwd 的正文，
-   但没有按号查名字的函数，这里仍只印数字。--version 这几组没有版本字符串。
-   标准输出用 obr.sys.print 的 text。退出只用 obr.proc.exit 的 once。 */
+/* POSIX whoami。从 /etc/passwd 按有效用户号查用户名并输出。 */
 #VERSION 2
 #DYN
+import obr.fs.file;
+import memory;
 import obr.proc.exit;
 import obr.proc.id;
 import obr.proc.proc;
 import obr.sys.print;
 import obr.text.num;
-import obr.text.text;
-
-deRfun writeErr(long home, string text): void {
-  int total = length(text);
-  int at = 0;
-  while (at < total) {
-    int count = total - at;
-    if (count > 512) {
-      count = 512;
-    }
-    string chunk = text.sub(at, count);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, chunk);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + count;
-  }
-}
 
 deRfun stop(long code): int {
   long home = obr::proc::home();
@@ -50,14 +23,76 @@ deRfun usage(): int {
 }
 
 deRfun isFlag(string word): long {
-  int n = length(word);
-  if (n < 2) {
-    return 0L;
-  }
-  if (word[0] != '-') {
-    return 0L;
-  }
+  if (length(word) < 2) { return 0L; }
+  if (word[0] != '-') { return 0L; }
   return 1L;
+}
+
+deRfun sayErr(long home, string text): void {
+  long n = length(text);
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet((long)text[(int)i], obr::proc::bytes(home) + i * 8L);
+    i = i + 1L;
+  }
+  if (n > 0L) { obr::proc::write(home, 2L, 0L, n); }
+}
+
+deRfun fieldOf(string line, long which): string {
+  int n = length(line);
+  long field = 0L;
+  int start = 0;
+  int i = 0;
+  while (i <= n) {
+    long split = 0L;
+    if (i == n) { split = 1L; }
+    else if ((long)line[i] == 58L) { split = 1L; }
+    if (split == 1L) {
+      if (field == which) {
+        if (i <= start) { return ""; }
+        return line.sub(start, i - start);
+      }
+      field = field + 1L;
+      start = i + 1;
+    }
+    i = i + 1;
+  }
+  return "";
+}
+
+deRfun parseDec(string text, long* out): long {
+  int n = length(text);
+  if (n < 1) { return 0L; }
+  long v = 0L;
+  int i = 0;
+  while (i < n) {
+    long ch = text[i];
+    if (ch < 48L || ch > 57L) { return 0L; }
+    v = v * 10L + (ch - 48L);
+    i = i + 1;
+  }
+  *out = v;
+  return 1L;
+}
+
+deRfun nameByUid(string passwd, long uid): string {
+  int n = length(passwd);
+  int at = 0;
+  while (at < n) {
+    int stopAt = at;
+    while (stopAt < n && (long)passwd[stopAt] != 10L) { stopAt = stopAt + 1; }
+    if (stopAt > at) {
+      string line = passwd.sub(at, stopAt - at);
+      if (length(line) > 0) {
+        long v = 0L;
+        if (parseDec(fieldOf(line, 1L), &v) == 1L && v == uid) {
+          return fieldOf(line, 0L);
+        }
+      }
+    }
+    at = stopAt + 1;
+  }
+  return "";
 }
 
 deRfun main(array[string] args): int {
@@ -73,17 +108,29 @@ deRfun main(array[string] args): int {
     } else if (word == "-h" || word == "--help") {
       return usage();
     } else if (isFlag(word) == 1L) {
-      writeErr(home, "whoami: invalid option\n");
+      sayErr(home, "whoami: invalid option\n");
       return stop(1L);
     } else {
       options = 0L;
     }
   }
   if (index < count) {
-    writeErr(home, "whoami: too many arguments\n");
+    sayErr(home, "whoami: too many arguments\n");
     return stop(1L);
   }
-  obr::print::text(home, obr::num::text(obr::id::euid()));
+  long uid = obr::id::euid();
+  string name = "";
+  try {
+    string passwd = obr::file::read("/etc/passwd");
+    name = nameByUid(passwd, uid);
+  } catch (fail e) {
+    name = "";
+  }
+  if (length(name) > 0) {
+    obr::print::text(home, name);
+  } else {
+    obr::print::text(home, obr::num::text(uid));
+  }
   obr::print::text(home, "\n");
   return stop(0L);
 }

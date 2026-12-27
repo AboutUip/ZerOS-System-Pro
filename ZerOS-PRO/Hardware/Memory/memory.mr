@@ -18,6 +18,9 @@ deRfun metric(long kind): long;
    count 为 0 返回 0。count 为负或大于 268435456 返回 -22，并且不写存储。
    其余一次搬完，返回个数。搬完就到下一条，可以回到调度。 */
 deRfun move(long to, long from, long count): long;
+/* 字节 u64 地址版本：to/from 是字节地址，编译器先检查 0..2^60-1 再折成
+   memory::move 的位地址；越界返回 -22，不访问存储。不新增 CPU 指令。 */
+deRfun moveBytes(long to, long from, long count): long;
 /* 把 src 起的 count 个八位组展开成格子。每个八位组写成 cells 上的 32 位，
    同一个 attr 写成 attrs 上的 64 位。格子步长 32 位，属性步长 64 位，源步长 8 位。
    count 为 0 返回 0。为负或大于 268435456 返回 -22，并且不写存储。客程序可以写。 */
@@ -40,7 +43,34 @@ deRfun span(long address, long count, long low, long high): long;
            返回 (新状态 << 32) | 本块字符数。收尾时调用方把 got 补进字符数。
    mode 4：数不可打印八位组（不是 9、10、13、32..126）。返回个数。
    mode 5：数等于 state 低 8 位的八位组。返回个数。
-   count 为 0 返回 0。count 为负、大于 268435456，或 mode 不在 0..5，返回 -22，不读存储。
+   mode 6：state 低 8 位是分隔符，state>>8 是目标序号（从 1 起）。
+            一次扫完，返回 (分隔符总数 << 32) | 前缀长度；前缀长度是第目标个分隔符
+            之后的字节数，没到目标时为 0。用于 head 不再二分重扫。
+   mode 7：state 是 7 个 64 位字的结果缓冲区位地址（按 64 位对齐、可读写）。
+            字 0 是跨块的词状态，字 1 是当前行长度，字 2 是 UTF-8 状态；
+            字 3..6 是累计的行、词、字符、最长行，本块结果加进去。
+            一次扫描同时算完，返回 0。用于 wc 不再按指标重复扫描。
+   count 为 0 返回 0。count 为负、大于 268435456，或 mode 不在 0..7，返回 -22，不读存储。
    地址没按 8 位对齐时停机。客程序可以写。 */
 deRfun scan(long address, long count, long mode, long state): long;
+/* 按无符号八位组比较 left 和 right 各 count 个八位组。相等返回 0，left 较小返回 -1，
+   left 较大返回 1。count 为 0 返回 0；为负或大于 268435456 返回 -22，不读存储。
+   两段地址没按 8 位对齐时停机。客程序可以写。 */
+deRfun compare(long left, long right, long count): long;
+/* ZCP3 的 scanv。一次扫描更新 12 个 64 位字：
+   lines、words、longest、scalars、other、hits、inWord、column、
+   need、partial、minCode、needle。
+   状态按 64 位对齐；need 非零允许跨块续传，调用方最后检查 need=0。
+   非法 UTF-8 返回 -22（INVALID），计数越界返回 -75（OVERFLOW），两者都不写状态。
+   count 为 0 返回 0；count 为负或大于 268435456 返回 -22。地址按 8 位对齐。 */
+deRfun scanv(long address, long count, long state, long needle): long;
+/* 通用 RFC1071 单补码 16 位校验和累加器（只累加，不取反）。
+   从 address 起读 count 个八位组；地址是位地址，相邻八位组隔 8 位。
+   输入按大端 16 位字解释，末尾奇数字节作为高八位、低八位为 0。
+   所有 16 位字与进位都回卷加进无符号 64 位 seed（seed 可以大于 16 位），
+   返回折叠后的 16 位值 0..65535（含 end-around carry）。
+   count 为 0 返回 fold16(seed)，不读存储；count 为负或大于 268435456 返回 -22，
+   不读存储。地址未按 8 位对齐或越出存储时停机，结果寄存器保持原值。
+   客程序可以写，指令名 sum16。 */
+deRfun sum16(long address, long count, long seed): long;
 }

@@ -51,7 +51,7 @@ export namespace ZerOS {
        * `read` / `write` 的 offset 相对寄存器块起点，不是总线地址。
        * `bits` 必须是 32。实时钟和偏移也在这块里。
        * `source` / `hz` / `seed` 是启动时从规格读来的，不是客机寄存器。
-       * `irqLine` 是送进现有 ZIRQ1 的线号。协议向量仍由只读 VECTOR 给出，不从这里投进客程序。
+       * `irqLine` 是送进现有 ZIRQ2 的线号。协议向量仍由只读 VECTOR 给出，不从这里投进客程序。
        */
       export interface TimerDevice {
         /** 规格里的时间源。这一只设备只可能是宿主单调纳秒。 */
@@ -64,7 +64,7 @@ export namespace ZerOS {
         write(offset: number, bits: number, value: number): MmioRoot.Hardware.Clock.MmioResult;
         /** 电平线当前是否为高。高表示到期且仍武装。 */
         lineAsserted(): boolean;
-        /** 现有 ZIRQ1 上这一只钟使用的线号。 */
+        /** 现有 ZIRQ2 上这一只钟使用的线号。 */
         irqLine(): number;
       }
     }

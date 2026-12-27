@@ -6,7 +6,8 @@
  * 文件职责
  * ---------------------------------------------------------------------------
  * 实现 Font.md 第 3 节：包围盒取整、非零环绕、离曲线中点、四分之一像素细分、
- * 复合字形的平移与缩放。不抗锯齿，不执行字形指令，不调用宿主字体引擎。
+ * 复合字形的平移与缩放。每像素 4×4 固定子采样得到 0..255 覆盖率，边缘平滑；
+ * 不执行字形指令，不调用宿主字体引擎。
  * 同一个字形两次光栅的覆盖必须逐字节相同。没有随机采样。
  * 成功的掩码按字体面、字形号和字号留一份。缺字都落到字形 0，不能每个标量重走一遍轮廓。
  *
@@ -615,13 +616,24 @@ export namespace ZerOS {
         }
         const coverage = new Uint8Array(width * height);
         const scale = units / ppem;
+        /* 4×4 固定子采样：像素内任一位置落在轮廓里都计入覆盖率，输出仍是 0..255 A8。 */
+        const sampleCount = 4;
+        const sampleTotal = sampleCount * sampleCount;
         for (let row = 0; row < height; row += 1) {
           /* 第 0 行是包围盒最上边，所以行号越大，字体 y 越小。 */
-          const y = (top - row - 0.5) * scale;
           for (let col = 0; col < width; col += 1) {
-            const x = (left + col + 0.5) * scale;
-            if (covered(x, y, polys)) {
-              coverage[row * width + col] = 255;
+            let hits = 0;
+            for (let sampleY = 0; sampleY < sampleCount; sampleY += 1) {
+              const y = (top - row - (sampleY + 0.5) / sampleCount) * scale;
+              for (let sampleX = 0; sampleX < sampleCount; sampleX += 1) {
+                const x = (left + col + (sampleX + 0.5) / sampleCount) * scale;
+                if (covered(x, y, polys)) {
+                  hits += 1;
+                }
+              }
+            }
+            if (hits > 0) {
+              coverage[row * width + col] = Math.round((hits * 255) / sampleTotal);
             }
           }
         }

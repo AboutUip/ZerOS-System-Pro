@@ -1,4 +1,4 @@
-/* 只读 ZIOMMU1 的 FAULT_IRQ 原始字。
+/* 只读 ZIOMMU2 的 FAULT_IRQ 原始字。
    窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
    FAULT_IRQ 的字节偏移是 0x014。低 8 位是线号，掩码 0xFF，公布的线是 31。
    待决是 bit8，值 0x100。有故障冻住域时这一位置上。

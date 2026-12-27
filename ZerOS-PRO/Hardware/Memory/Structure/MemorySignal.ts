@@ -25,7 +25,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * 一条内存信号（ZMP1 §4.13）。
+       * 一条内存信号（ZMP2 §4.13）。
        * 同一 SignalCode 与 Subject 在数组里只留一条。
        */
       export interface MemorySignal {

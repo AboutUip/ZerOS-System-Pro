@@ -604,7 +604,7 @@ deRfun runStream(M4* m4, long fd): void {
   long fileOff = 0L;
   long more = 1L;
   while (more == 1L) {
-    if (obr::proc::read(m4.home, fd, fileOff, 4096L) != 0L) {
+    if (obr::proc::read(m4.home, fd, fileOff, obr::proc::ioOctets()) != 0L) {
       more = 0L;
       break;
     }

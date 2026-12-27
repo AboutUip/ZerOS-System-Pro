@@ -1,0 +1,193 @@
+/* 客机 ZGP2 纹理与索引三角形服务验收：在客机内存放一张 2x2 RGBA8 纹理和
+   一个屏幕坐标三角形，调用 obr.gpu::texture / triangles 后显式读回三个代表像素。 */
+#VERSION 2
+import memory;
+import obr.gpu;
+import obr.proc.proc;
+import obr.sys.print;
+
+deRfun putNum(long home, long value): void {
+  if (value < 0L) {
+    obr::print::byte(home, 45L);
+    value = 0L - value;
+  }
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + (value / div) % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun finish(long home, long code): int {
+  obr::print::flush(home);
+  obr::proc::exit(home, code);
+  return (int)code;
+}
+
+deRfun putByte(long at, long value): void {
+  memory::storeOctet(value, at);
+}
+
+deRfun putVertex(long at, long xBits, long yBits, long uBits, long vBits, long red, long green, long blue, long alpha): void {
+  memory::store32(xBits, at);
+  memory::store32(yBits, at + 32L);
+  memory::store32(0L, at + 64L);
+  memory::store32(uBits, at + 96L);
+  memory::store32(vBits, at + 128L);
+  putByte(at + 160L, red);
+  putByte(at + 168L, green);
+  putByte(at + 176L, blue);
+  putByte(at + 184L, alpha);
+}
+
+/* 客机用 Obr 整数运算缩放正规格化 f32 坐标：每乘 2 阶码加 1。 */
+deRfun scaleF32(long bits, long power): long {
+  return bits + power * 8388608L;
+}
+
+deRfun putInstance(long at, long txBits, long tyBits, long sxBits, long syBits, long red, long green, long blue, long alpha): void {
+  memory::store32(txBits, at);
+  memory::store32(tyBits, at + 32L);
+  memory::store32(sxBits, at + 64L);
+  memory::store32(syBits, at + 96L);
+  putByte(at + 128L, red);
+  putByte(at + 136L, green);
+  putByte(at + 144L, blue);
+  putByte(at + 152L, alpha);
+  memory::store32(0L, at + 160L);
+}
+
+deRfun failValue(long home, string label, long actual, long expected): int {
+  obr::print::text(home, "gpudraw fail ");
+  obr::print::text(home, label);
+  obr::print::text(home, " got=");
+  putNum(home, actual);
+  obr::print::text(home, " want=");
+  putNum(home, expected);
+  obr::print::text(home, "\n");
+  return finish(home, 1L);
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  long base = obr::proc::bytes(home);
+  /* 先把整帧清黑，后面读回的留白像素才有确定背景。 */
+  gpu::accel(3L, 0.0, 0.0, 0.0, 1.0);
+  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
+  long tex = base;
+  /* 2x2 RGBA8: TL red, TR green, BL blue, BR white. */
+  putByte(tex, 255L); putByte(tex + 8L, 0L); putByte(tex + 16L, 0L); putByte(tex + 24L, 255L);
+  putByte(tex + 32L, 0L); putByte(tex + 40L, 255L); putByte(tex + 48L, 0L); putByte(tex + 56L, 255L);
+  putByte(tex + 64L, 0L); putByte(tex + 72L, 0L); putByte(tex + 80L, 255L); putByte(tex + 88L, 255L);
+  putByte(tex + 96L, 255L); putByte(tex + 104L, 255L); putByte(tex + 112L, 255L); putByte(tex + 120L, 255L);
+  long textureId = obr::gpu::texture(2L, 2L, tex, 0L);
+  if (textureId < 1L) {
+    return failValue(home, "texture", textureId, 1L);
+  }
+  long verts = base + 256L;
+  /* f32 bits: 4.0=1082130432, 60.0=1114636288, 1.0=1065353216, 0.0=0. */
+  putVertex(verts, 1082130432L, 1082130432L, 0L, 0L, 255L, 255L, 255L, 255L);
+  putVertex(verts + 192L, 1114636288L, 1082130432L, 1065353216L, 0L, 255L, 255L, 255L, 255L);
+  putVertex(verts + 384L, 1082130432L, 1114636288L, 0L, 1065353216L, 255L, 255L, 255L, 255L);
+  long indices = base + 1024L;
+  memory::store32(0L, indices);
+  memory::store32(1L, indices + 32L);
+  memory::store32(2L, indices + 64L);
+  long drew = obr::gpu::triangles(verts, indices, 3L, 3L, textureId);
+  if (drew != 0L) {
+    return failValue(home, "triangles", drew, 0L);
+  }
+  long red = obr::gpu::pixel(10L, 10L);
+  if (red != 16711680L) {
+    return failValue(home, "red", red, 16711680L);
+  }
+  long green = obr::gpu::pixel(50L, 10L);
+  if (green != 65280L) {
+    return failValue(home, "green", green, 65280L);
+  }
+  long blue = obr::gpu::pixel(10L, 50L);
+  if (blue != 255L) {
+    return failValue(home, "blue", blue, 255L);
+  }
+  long black = obr::gpu::pixel(50L, 50L);
+  if (black != 0L) {
+    return failValue(home, "black", black, 0L);
+  }
+  /* 第二阶段：客机几何变换把 4..60 的三角形放大 2 倍成 8..120 后重画。 */
+  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
+  long s4 = scaleF32(1082130432L, 1L);
+  long s60 = scaleF32(1114636288L, 1L);
+  putVertex(verts, s4, s4, 0L, 0L, 255L, 255L, 255L, 255L);
+  putVertex(verts + 192L, s60, s4, 1065353216L, 0L, 255L, 255L, 255L, 255L);
+  putVertex(verts + 384L, s4, s60, 0L, 1065353216L, 255L, 255L, 255L, 255L);
+  long redrew = obr::gpu::triangles(verts, indices, 3L, 3L, textureId);
+  if (redrew != 0L) {
+    return failValue(home, "scaled-triangles", redrew, 0L);
+  }
+  long scaledRed = obr::gpu::pixel(10L, 10L);
+  if (scaledRed != 16711680L) {
+    return failValue(home, "scaled-red", scaledRed, 16711680L);
+  }
+  long scaledGreen = obr::gpu::pixel(100L, 10L);
+  if (scaledGreen != 65280L) {
+    return failValue(home, "scaled-green", scaledGreen, 65280L);
+  }
+  long scaledBlue = obr::gpu::pixel(10L, 100L);
+  if (scaledBlue != 255L) {
+    return failValue(home, "scaled-blue", scaledBlue, 255L);
+  }
+  long scaledBlack = obr::gpu::pixel(100L, 100L);
+  if (scaledBlack != 0L) {
+    return failValue(home, "scaled-black", scaledBlack, 0L);
+  }
+  /* 第三阶段：同一小三角形用实例合成画两次（红在 4,4；蓝在 20,4）。 */
+  gpu::accel(5L, 1.0, 0.0, 0.0, 0.0);
+  putVertex(verts, 0L, 0L, 0L, 0L, 255L, 255L, 255L, 255L);
+  putVertex(verts + 192L, 1090519040L, 0L, 1065353216L, 0L, 255L, 255L, 255L, 255L);
+  putVertex(verts + 384L, 0L, 1090519040L, 0L, 1065353216L, 255L, 255L, 255L, 255L);
+  memory::store32(0L, indices);
+  memory::store32(1L, indices + 32L);
+  memory::store32(2L, indices + 64L);
+  long instanceTable = indices + 96L;
+  putInstance(instanceTable, 1082130432L, 1082130432L, 1065353216L, 1065353216L, 255L, 0L, 0L, 255L);
+  putInstance(instanceTable + 192L, 1101004800L, 1082130432L, 1065353216L, 1065353216L, 0L, 0L, 255L, 255L);
+  long inst = obr::gpu::instances(verts, indices, 3L, 3L, 2L, 0L);
+  if (inst != 0L) {
+    return failValue(home, "instances", inst, 0L);
+  }
+  long instRed = obr::gpu::pixel(5L, 5L);
+  if (instRed != 16711680L) {
+    return failValue(home, "inst-red", instRed, 16711680L);
+  }
+  long instBlue = obr::gpu::pixel(21L, 5L);
+  if (instBlue != 255L) {
+    return failValue(home, "inst-blue", instBlue, 255L);
+  }
+  long instBlack = obr::gpu::pixel(15L, 5L);
+  if (instBlack != 0L) {
+    return failValue(home, "inst-black", instBlack, 0L);
+  }
+  obr::print::text(home, "gpudraw ok texture=");
+  putNum(home, textureId);
+  obr::print::text(home, " rgb=");
+  putNum(home, red);
+  obr::print::text(home, "/");
+  putNum(home, green);
+  obr::print::text(home, "/");
+  putNum(home, blue);
+  obr::print::text(home, " scaled=");
+  putNum(home, scaledRed);
+  obr::print::text(home, "/");
+  putNum(home, scaledGreen);
+  obr::print::text(home, "/");
+  putNum(home, scaledBlue);
+  obr::print::text(home, " inst=");
+  putNum(home, instRed);
+  obr::print::text(home, "/");
+  putNum(home, instBlue);
+  obr::print::text(home, "\n");
+  return finish(home, 0L);
+}

@@ -1,47 +1,152 @@
-/* 鼠标驱动。固件和客程序用这些函数读最近一次事件，不自己拼六个字。 */
+/* 固件阶段直接从共享 ZPP2 指针环读取事件；不再经扩展口 3 的旧 ZPP2 查询。
+   状态字：0 当前序号，1 x(像素)，2 y(像素)，3 wheelY(1/256 px)，4 buttons，
+   5 wheelX，6 上次 buttons，7 归类 kind，8 归类 button，9 sequence。 */
 import pointer;
-import board;
+import inputwire;
+import memory;
+
+deRfun pointerState(): array[long] {
+  static array[long] state = new array[long](16);
+  return state;
+}
+
+deRfun pointerLoad(): long {
+  if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer
+      || memory::load64(InputPointerBaseBits + InputHdrReady) != 1L) {
+    return 0L;
+  }
+  long head = memory::load64(InputPointerBaseBits + InputHdrConsumer);
+  long tail = memory::load64(InputPointerBaseBits + InputHdrProducer);
+  if (memory::load64(InputPointerBaseBits + InputHdrOverflow) != 0L) {
+    memory::store64(0L, InputPointerBaseBits + InputHdrOverflow);
+    memory::store64(tail, InputPointerBaseBits + InputHdrConsumer);
+    pointerState()[0L] = 0L;
+    return 0L;
+  }
+  if (head >= tail) {
+    pointerState()[0L] = 0L;
+    return 0L;
+  }
+  long seq = head + 1L;
+  array[long] state = pointerState();
+  if (state[0L] == seq) {
+    return 1L;
+  }
+  long slot = (seq - 1L) % InputPointerSlots;
+  long eventAt = InputPointerEventBits + slot * InputPointerStrideBits;
+  if (memory::load64(eventAt) != seq) {
+    return 0L;
+  }
+  long px = memory::load64(eventAt + 320L);
+  long py = memory::load64(eventAt + 384L);
+  state[0L] = seq;
+  state[1L] = px / 256L;
+  state[2L] = py / 256L;
+  state[3L] = memory::load64(eventAt + 640L);
+  state[4L] = memory::load64(eventAt + 704L);
+  state[5L] = memory::load64(eventAt + 576L);
+  state[7L] = 0L;
+  state[8L] = 0L;
+  state[9L] = seq;
+  /* 按键边沿优先于移动；没有边沿时滚轮为 3，否则为 0 移动（拖动时 kind 也是 0）。 */
+  long diff = state[4L] ^ state[6L];
+  if (diff != 0L) {
+    long bit = 0L;
+    long mask = 1L;
+    while (bit < 5L && diff % (mask * 2L) < mask) {
+      bit = bit + 1L;
+      mask = mask * 2L;
+    }
+    if (bit < 5L) {
+      state[8L] = bit + 1L;
+      state[7L] = (state[4L] / mask) % 2L != 0L ? 1L : 2L;
+    }
+  } else if (state[3L] != 0L || state[5L] != 0L) {
+    state[7L] = 3L;
+  }
+  return 1L;
+}
 
 deRfun pointer::count(): long {
-  return xchg(3L, 1L, 0L);
+  if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer) {
+    return 0L;
+  }
+  return memory::load64(InputPointerBaseBits + InputHdrProducer);
 }
 
 deRfun pointer::kind(): long {
-  return xchg(3L, 1L, 1L);
+  if (pointerLoad() == 0L) { return 0L; }
+  return pointerState()[7L];
 }
 
 deRfun pointer::button(): long {
-  return xchg(3L, 1L, 2L);
+  if (pointerLoad() == 0L) { return 0L; }
+  return pointerState()[8L];
 }
 
 deRfun pointer::x(): long {
-  return xchg(3L, 1L, 3L);
+  if (pointerLoad() == 0L) { return 0L; }
+  long x = pointerState()[1L];
+  return x < 0L ? 0L : x;
 }
 
 deRfun pointer::y(): long {
-  return xchg(3L, 1L, 4L);
+  if (pointerLoad() == 0L) { return 0L; }
+  long y = pointerState()[2L];
+  return y < 0L ? 0L : y;
 }
 
 deRfun pointer::modifiers(): long {
-  return xchg(3L, 1L, 5L);
+  return 0L;
 }
 
 deRfun pointer::wheel(): long {
-  return xchg(3L, 1L, 6L);
+  if (pointerLoad() == 0L) { return 0L; }
+  long wy = pointerState()[3L];
+  if (wy > 0L) { return 1L; }
+  if (wy < 0L) { return 65535L; }
+  return 0L;
 }
 
 deRfun pointer::held(): long {
-  return xchg(3L, 1L, 7L);
+  if (pointerLoad() == 0L) { return 0L; }
+  return pointerState()[4L];
 }
 
 deRfun pointer::depth(): long {
-  return xchg(3L, 1L, 8L);
+  if (memory::load64(InputPointerBaseBits + InputHdrMagic) != InputMagicPointer
+      || memory::load64(InputPointerBaseBits + InputHdrReady) != 1L) {
+    return 0L;
+  }
+  long head = memory::load64(InputPointerBaseBits + InputHdrConsumer);
+  long tail = memory::load64(InputPointerBaseBits + InputHdrProducer);
+  if (memory::load64(InputPointerBaseBits + InputHdrOverflow) != 0L) {
+    memory::store64(0L, InputPointerBaseBits + InputHdrOverflow);
+    memory::store64(tail, InputPointerBaseBits + InputHdrConsumer);
+    pointerState()[0L] = 0L;
+    return 0L;
+  }
+  if (head >= tail) {
+    pointerState()[0L] = 0L;
+    return 0L;
+  }
+  return tail - head;
 }
 
 deRfun pointer::pop(): long {
-  return xchg(3L, 1L, 9L);
+  if (pointerLoad() == 0L) {
+    return pointer::depth();
+  }
+  array[long] state = pointerState();
+  state[6L] = state[4L];
+  state[0L] = 0L;
+  long head = memory::load64(InputPointerBaseBits + InputHdrConsumer) + 1L;
+  memory::store64(head, InputPointerBaseBits + InputHdrConsumer);
+  long tail = memory::load64(InputPointerBaseBits + InputHdrProducer);
+  return head < tail ? tail - head : 0L;
 }
 
 deRfun pointer::correlation(): long {
-  return xchg(3L, 1L, 10L);
+  if (pointerLoad() == 0L) { return 0L; }
+  return pointerState()[9L];
 }

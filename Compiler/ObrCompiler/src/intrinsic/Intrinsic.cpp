@@ -43,10 +43,16 @@ const OpcodeSpec* opcodeSpec(const std::string& name) {
       {"memory::hertz", "mem.hertz", TypeKind::Void, 1, 0, false, false},
       {"memory::metric", "mem.metric", TypeKind::Long, 1, 1, false, false},
       {"memory::move", "move", TypeKind::Long, 3, 1, false, false},
+      /* 字节 u64 地址搬移：编译期做地址范围检查与 ×8，再发出同一条 move 指令。
+         旧 memory::move 的位地址约定不变；不新增 CPU 指令。 */
+      {"memory::moveBytes", "moveBytes", TypeKind::Long, 3, 1, false, false},
       {"memory::spread", "spread", TypeKind::Long, 5, 1, false, false},
       {"memory::repeat", "repeat", TypeKind::Long, 3, 1, false, false},
       {"memory::span", "span", TypeKind::Long, 4, 1, false, false},
       {"memory::scan", "scan", TypeKind::Long, 4, 1, false, false},
+      {"memory::scanv", "scanv", TypeKind::Long, 4, 1, false, false},
+      {"memory::compare", "compare", TypeKind::Long, 3, 1, false, false},
+      {"memory::sum16", "sum16", TypeKind::Long, 3, 1, false, false},
       {"obr::os::schedule", "schedule", TypeKind::Void, 1, 0, false, false},
       {"obr::os::slice", "slice", TypeKind::Void, 1, 0, false, false},
       {"obr::os::pass", "pass", TypeKind::Void, 2, 0, false, false},
@@ -149,6 +155,22 @@ bool libraryFunction(const Function& function) {
      cas/fetchAdd 仍是内建：-pie 走信箱 84/85，裸映像停机。 */
   if (function.name == "obr::atomic::cas") return atomicShape(function, 3, TypeKind::Long);
   if (function.name == "obr::atomic::fetchAdd") return atomicShape(function, 2, TypeKind::Long);
+  /* zcp3 low-level generic instruction declarations: only the opt-in -zbin
+     backend lowers them to registered zcp3 instructions. */
+  if (function.name == "obr::zcp3::movev") return sameShape(function, {TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::locate") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::transcode") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::spreadPattern") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::vector") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::submit") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::complete") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::waitAny") return sameShape(function, {TypeKind::Long, TypeKind::Long, TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::trapReturn") return sameShape(function, {TypeKind::Long}, TypeKind::Void);
+  if (function.name == "obr::zcp3::trapSet") return sameShape(function, {TypeKind::Long, TypeKind::Long}, TypeKind::Void);
+  if (function.name == "obr::zcp3::nop") return sameShape(function, {}, TypeKind::Void);
+  if (function.name == "obr::zcp3::halt") return sameShape(function, {}, TypeKind::Void);
+  if (function.name == "obr::zcp3::svc") return sameShape(function, {TypeKind::Long}, TypeKind::Long);
+  if (function.name == "obr::zcp3::yield") return sameShape(function, {}, TypeKind::Void);
   /* obr.sys.math 的八个函数改由旁边的 .obr 提供函数体，不再是内建库。 */
   return false;
 }

@@ -2,15 +2,15 @@
  * 五件套一键门禁（Toolchain/gate.mjs，Toolchain 下 npm run gate）。
  *
  * 五件套是什么（顺序即执行顺序，任一失败立即以非 0 退出并标注是哪一件）：
- *   ① 编译器回归：$ZEROS_DEV_ROOT/Debug/plan2/regress.mjs——本地探针；缺失时跳过；
+ *   ① 编译器构建与 ctest：仓库内 build.ps1 / build.sh；
  *   ② Toolchain npm test：check-consistency + ztrace-corpus 语料表 + repo-checks
  *      + protocol-check + lint-SKILL 单源一致性；
  *   ③ 客根映像：node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs；
  *   ④ m2d 探针 9 例：$ZEROS_DEV_ROOT/Debug/plan2/m2d-record-probe.mjs——本地探针，缺失时跳过；
- *   ⑤ 扩展 lint 探针：$ZEROS_DEV_ROOT/Debug/plan2/extension-lint-probe.mjs——本地探针，缺失时跳过。
+ *   ⑤ Obr Language Tools 测试：仓库内 node --test。
  *
  * 本地探针根目录：环境变量 ZEROS_DEV_ROOT；未设置时沿用仓库根已忽略的默认本地目录。
- * 探针目录属于本地工作区，不随仓库交付，干净克隆会自动跳过 ①④⑤。
+ * 探针目录属于本地工作区，不随仓库交付，干净克隆会自动跳过第 4 件。
  *
  * 何时必须跑：任何编译器（Compiler/ObrCompiler）、内核（ZerOS-PRO/Kernel 等）、宿主
  * （ZerOS-PRO/Hardware/Nas/Server 等）改动后，合入前必须五件套全绿。语言表面变更还要
@@ -38,9 +38,10 @@ const devRoot = process.env.ZEROS_DEV_ROOT
 const STEPS = [
   {
     id: 1,
-    name: "编译器回归（本地探针，缺失时跳过）",
-    probe: "Debug/plan2/regress.mjs",
-    run: (probe) => ({ file: process.execPath, args: [probe], cwd: repoRoot })
+    name: "编译器构建与 ctest（仓库内）",
+    run: () => process.platform === "win32"
+      ? { file: "powershell", args: ["-ExecutionPolicy", "Bypass", "-File", "Compiler/ObrCompiler/build.ps1"], cwd: repoRoot }
+      : { file: "bash", args: ["Compiler/ObrCompiler/build.sh"], cwd: repoRoot }
   },
   {
     id: 2,
@@ -60,9 +61,16 @@ const STEPS = [
   },
   {
     id: 5,
-    name: "extension-lint-probe（本地探针，缺失时跳过）",
-    probe: "Debug/plan2/extension-lint-probe.mjs",
-    run: (probe) => ({ file: process.execPath, args: [probe], cwd: repoRoot })
+    name: "Obr Language Tools 测试（仓库内）",
+    run: () => ({
+      file: process.execPath,
+      args: [
+        "--test",
+        "Compiler/ObrLanguageTools/test/language.test.js",
+        "Compiler/ObrLanguageTools/test/compiler.test.js"
+      ],
+      cwd: repoRoot
+    })
   }
 ];
 

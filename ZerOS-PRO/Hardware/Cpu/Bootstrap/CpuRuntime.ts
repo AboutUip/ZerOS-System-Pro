@@ -38,6 +38,9 @@ import { ZerOS as MachineLayoutRoot } from "../../Machine/MachineLayout.generate
 import { ZerOS as BringupRoot } from "../../Machine/TrapCtl.generated";
 import { ZerOS as ApBootRoot } from "../../Machine/ApBoot.generated";
 import { ZerOS as ClockRoot } from "../../Clock/Bootstrap/HostClock";
+import { ZerOS as ClockConfigRoot } from "../../Clock/Config/ClockConfig";
+import { ZerOS as ClockWindowRoot } from "../../Clock/Config/ClockWindow";
+import { ZerOS as TimerRegisterRoot } from "../../Clock/Enum/TimerRegister";
 import { ZerOS as CoreRunStateRoot } from "../Enum/CoreRunState";
 import { ZerOS as MetricKindRoot } from "../Enum/MetricKind";
 import { ZerOS as HertzRoot } from "../Structure/Hertz";
@@ -45,9 +48,14 @@ import { ZerOS as OpcodeRoot } from "../../Motherboard/Enum/MemoryOpcode";
 import { ZerOS as DirectionRoot } from "../../Motherboard/Enum/ChannelDirection";
 import { type ZerOS as CommandResultRoot } from "../Structure/CpuCommandResult";
 import { ZerOS as InstructionValueRoot, type ZerOS as InstructionRoot } from "../Structure/CpuInstruction";
-import { ZerOS as NativeHeaderRoot } from "../Native/NativeHeader";
+import { ZerOS as ImageContractRoot } from "../Native/ImageContract";
+import { ZerOS as ZbinRuntimeRoot } from "../Native/ZbinRuntime";
+import { ZerOS as Zcp3CoreRoot } from "../Native/Zcp3Core";
 import { ZerOS as IrqStackWitnessRoot } from "../Native/IrqStackWitness";
 import { ZerOS as SmpLockRoot } from "../Native/SmpLockPage";
+import { ZerOS as InputRingRoot } from "../../Input/Host/InputRingPage";
+import { ZerOS as InputLayoutRoot } from "../../Input/Config/InputWireLayout";
+import { ZerOS as SyncMemoryMailboxRoot } from "../../Motherboard/Host/SyncMemoryMailbox";
 import { ZerOS as PreemptLatencyRoot } from "../Native/PreemptLatency";
 import { ZerOS as ZapTrapRoot } from "./ZapTrap";
 import { ZerOS as CpuIrqRoot } from "./CpuIrq";
@@ -55,7 +63,13 @@ import { ZerOS as CoreBootRoot } from "../../Machine/ApBoot.cores.generated";
 import { ZerOS as CoreMachineRoot } from "../../Machine/MachineLayout.cores.generated";
 import { ZerOS as NativeStateRoot } from "../Structure/NativeState";
 import { ZerOS as CompatRoot } from "../Structure/CompatFrame";
-import { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
+import { ZerOS as CompatOwnersRoot } from "../Structure/CompatOwners";
+import type { ZerOS as BinaryRoot } from "../Structure/ProgramBinary";
+import { ZerOS as ScanvRoot } from "../Structure/Scanv";
+import { ZerOS as CompareRoot } from "../../Memory/Compare";
+import { ZerOS as ChecksumRoot } from "../../Memory/Checksum";
+import { ZerOS as RamPagePoolRoot } from "../../Memory/Space/RamPagePool";
+import { ZerOS as GpuConfigRoot } from "../../Gpu/Config/GpuConfig";
 import { ZerOS as MailboxRoot } from "../../Motherboard/Host/Mailbox";
 import { ZerOS as MetricPageRoot } from "../../Motherboard/Host/MetricPage";
 import { ZerOS as NativeRegisterRoot } from "../Enum/NativeRegister";
@@ -64,6 +78,7 @@ import { ZerOS as FaultRecordRoot } from "../Structure/FaultRecord";
 import { ZerOS as DebugLogRoot } from "../../Debug/Host/DebugLog";
 import { ZerOS as TracePageRoot } from "../../Diagnostics/Host/TracePage";
 import { ZerOS as PerfProbeRoot } from "../../Diagnostics/Host/PerfProbePage";
+import { ZerOS as PerfProbeEntryRoot } from "../../Diagnostics/Structure/PerfProbeEntry";
 import { ZerOS as TraceOpRoot } from "../../Diagnostics/Enum/TraceOp";
 
 export namespace ZerOS {
@@ -115,9 +130,19 @@ export namespace ZerOS {
       const memoryOpcodeDirection = OpcodeRoot.Hardware.Motherboard.memoryOpcodeDirection;
       const toMemoryOpcode = OpcodeRoot.Hardware.Motherboard.toMemoryOpcode;
       const ChannelDirectionRead = DirectionRoot.Hardware.Motherboard.ChannelDirectionRead;
-      const decodeProgramImage = BinaryRoot.Hardware.Cpu.decodeProgramImage;
-      const nativeCodeBytes = NativeHeaderRoot.Hardware.Cpu.nativeCodeBytes;
-      const nativeSymbols = NativeHeaderRoot.Hardware.Cpu.nativeSymbols;
+      const inspectImage = ImageContractRoot.Hardware.Cpu.inspectImage;
+      const createImageParseCache = ImageContractRoot.Hardware.Cpu.createImageParseCache;
+      const ZbinRuntimeClass = ZbinRuntimeRoot.Hardware.Cpu.ZbinRuntime;
+      type ZbinRuntimeInstallation = ZbinRuntimeRoot.Hardware.Cpu.ZbinRuntimeInstallation;
+      type ZbinRuntime = ZbinRuntimeRoot.Hardware.Cpu.ZbinRuntime;
+      type ZbinRuntimeLibraryInput = ZbinRuntimeRoot.Hardware.Cpu.ZbinRuntimeLibraryInput;
+      type Zcp3Platform = Zcp3CoreRoot.Hardware.Cpu.Zcp3Platform;
+      type Zcp3RunResult = Zcp3CoreRoot.Hardware.Cpu.Zcp3RunResult;
+      type Zcp3MemoryMapping = Zcp3CoreRoot.Hardware.Cpu.Zcp3MemoryMapping;
+      const Zcp3Status = Zcp3CoreRoot.Hardware.Cpu.Zcp3Status;
+      const Zcp3ExecError = Zcp3CoreRoot.Hardware.Cpu.Zcp3ExecError;
+      const Zcp3ServiceWait = Zcp3CoreRoot.Hardware.Cpu.Zcp3ServiceWait;
+      const Zcp3MemoryAccessErrorClass = Zcp3CoreRoot.Hardware.Cpu.Zcp3MemoryAccessError;
       const irqStackWitness = IrqStackWitnessRoot.Hardware.Cpu.irqStackWitness;
       const parseZapTrapHandler = ZapTrapRoot.Hardware.Cpu.parseZapTrapHandler;
       const zapTrapPageBits = ZapTrapRoot.Hardware.Cpu.zapTrapPageBits;
@@ -129,6 +154,14 @@ export namespace ZerOS {
       const zirq1MmioWrite = CpuIrqRoot.Hardware.Cpu.zirq1MmioWrite;
       const zirq1MmioRange = CpuIrqRoot.Hardware.Cpu.zirq1MmioRange;
       const cpuIrqNest = CpuIrqRoot.Hardware.Cpu.cpuIrqNest;
+      const maskCpuIrq = CpuIrqRoot.Hardware.Cpu.maskCpuIrq;
+      const unmaskCpuIrq = CpuIrqRoot.Hardware.Cpu.unmaskCpuIrq;
+      const irqWaitGeneration = CpuIrqRoot.Hardware.Cpu.irqWaitGeneration;
+      const irqWaitActive = CpuIrqRoot.Hardware.Cpu.irqWaitActive;
+      const irqWaitComplete = CpuIrqRoot.Hardware.Cpu.irqWaitComplete;
+      const irqWaitArm = CpuIrqRoot.Hardware.Cpu.irqWaitArm;
+      const irqWaitCancel = CpuIrqRoot.Hardware.Cpu.irqWaitCancel;
+      const irqWaitTake = CpuIrqRoot.Hardware.Cpu.irqWaitTake;
       const lineMeta = CpuIrqRoot.Hardware.Cpu.lineMeta;
       const CoreApBoot = CoreBootRoot.Hardware.Machine.CoreApBoot;
       const CoreUserCores = new Set<number>(CoreMachineRoot.Hardware.Machine.CoreLayout.UserCores);
@@ -156,6 +189,8 @@ export namespace ZerOS {
       const RelocateSlotBits = ConfigRoot.Hardware.Cpu.Config.RelocateSlotBits;
       const RelocateDataFloor = ConfigRoot.Hardware.Cpu.Config.RelocateDataFloor;
       const Machine = MachineLayoutRoot.Hardware.Machine;
+      const FrameEdgeMax = GpuConfigRoot.Hardware.Gpu.Config.FrameEdgeMax;
+      const FramePixelMaxCount = GpuConfigRoot.Hardware.Gpu.Config.FramePixelMaxCount;
       const BringupLayout = BringupRoot.Hardware.Machine.BringupLayout;
       const ApBootLayout = ApBootRoot.Hardware.Machine.ApBootLayout;
       interface ApRuntimeRecord {
@@ -244,6 +279,61 @@ export namespace ZerOS {
        * 在目标 ZAP 核的新序列尾部追加已登记的直线 handler。
        * 只追加，不改入口 stub/原有跳转；追加后让 worker 下次重发整段。
        */
+      /**
+       * ????????????????????????????????????
+       * ????????????????????????????????
+       */
+      function rememberWorkerProgram(core: MountedCore, key: string): void {
+        const at = core.workerProgramKeys.indexOf(key);
+        if (at >= 0) {
+          core.workerProgramKeys.splice(at, 1);
+        }
+        core.workerProgramKeys.push(key);
+        while (core.workerProgramKeys.length > 16) {
+          core.workerProgramKeys.shift();
+        }
+      }
+
+      function scheduleProgramPrefetch(
+        ordinal: number,
+        core: MountedCore,
+        steps: readonly CpuInstruction[],
+        programKey: string | null = null,
+      ): void {
+        if (steps.length === 0) {
+          return;
+        }
+        core.installedKey = programKey;
+        if (programKey !== null && core.workerProgramKeys.includes(programKey)) {
+          core.heldProgram = steps;
+          core.heldProgramKey = programKey;
+          return;
+        }
+        setTimeout((): void => {
+          if (cores.get(ordinal) !== core || core.installed !== steps || core.heldProgram === steps) {
+            return;
+          }
+          core.heldProgram = steps;
+          core.heldProgramKey = programKey;
+          try {
+            const known = programKey !== null && core.workerProgramKeys.includes(programKey);
+            core.port.postMessage({
+              kind: "prefetch",
+              ...(known ? {} : { steps }),
+              ...(programKey === null ? {} : { programKey }),
+            });
+            if (programKey !== null && !known) {
+              rememberWorkerProgram(core, programKey);
+            }
+          } catch {
+            if (core.heldProgram === steps) {
+              core.heldProgram = null;
+              core.heldProgramKey = null;
+            }
+          }
+        }, 0);
+      }
+
       function appendZapHandlers(ordinal: number, steps: CpuInstruction[]): CpuInstruction[] {
         const state = zapCores.get(ordinal);
         if (state === undefined || state.handlers.size === 0) {
@@ -266,6 +356,8 @@ export namespace ZerOS {
         state.trapRegs = null;
         const core = requireOrdinal(ordinal);
         core.heldProgram = null;
+        core.heldProgramKey = null;
+        core.installedKey = null;
         activeProgram.delete(ordinal);
         return appended;
       }
@@ -309,10 +401,56 @@ export namespace ZerOS {
       const SmpLockLimitBitBig = SmpLockBaseBitBig + BigInt(SmpLockRoot.Hardware.Cpu.SmpLockBitLength);
       const smpLockReadSpan = SmpLockRoot.Hardware.Cpu.smpLockReadSpan;
       const smpLockWriteSpan = SmpLockRoot.Hardware.Cpu.smpLockWriteSpan;
+      const smpLockReadByte = SmpLockRoot.Hardware.Cpu.smpLockReadByte;
+      const smpLockWriteByte = SmpLockRoot.Hardware.Cpu.smpLockWriteByte;
+      const smpLockView = SmpLockRoot.Hardware.Cpu.smpLockView;
+      const smpLockIndex = SmpLockRoot.Hardware.Cpu.smpLockIndex;
+      const InputRingBaseBitBig = BigInt(InputLayoutRoot.Hardware.Input.InputRingBaseBit);
+      const InputRingEndBitBig = BigInt(InputLayoutRoot.Hardware.Input.InputRingEndBit);
+      const inputRingReadWide = InputRingRoot.Hardware.Input.inputRingReadWide;
+      const inputRingWriteWide = InputRingRoot.Hardware.Input.inputRingWriteWide;
+      const inputRingReadSpan = InputRingRoot.Hardware.Input.inputRingReadSpan;
+      const inputRingWriteSpan = InputRingRoot.Hardware.Input.inputRingWriteSpan;
+      const SyncMemoryKind = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryKind;
+      const SyncMemoryStatus = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryStatus;
+      const SyncMemorySlot = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemorySlot;
+      const SyncMemoryWord = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryWord;
+      const SyncMemoryLaneBytes = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryLaneBytes;
+      const SyncMemoryControlBytes = SyncMemoryMailboxRoot.Hardware.Motherboard.SyncMemoryControlBytes;
+      const syncMemoryControlView = SyncMemoryMailboxRoot.Hardware.Motherboard.syncMemoryControl;
+      const syncMemoryWordView = SyncMemoryMailboxRoot.Hardware.Motherboard.syncMemoryWords;
+      const MemoryOpcodeLoadOctet = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeLoadOctet;
+      const MemoryOpcodeStoreOctet = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeStoreOctet;
+      const MemoryOpcodeLoad16 = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeLoad16;
+      const MemoryOpcodeStore16 = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeStore16;
+      const MemoryOpcodeLoad32 = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeLoad32;
+      const MemoryOpcodeStore32 = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeStore32;
+      const MemoryOpcodeLoad64 = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeLoad64;
+      const MemoryOpcodeStore64 = OpcodeRoot.Hardware.Motherboard.MemoryOpcodeStore64;
+      const KernelZbinAddressBase = 1n << 40n;
+      const KernelZbinAddressLimit = KernelZbinAddressBase + (256n * 1024n * 1024n);
+      const KernelZbinTrapStackBase = KernelZbinAddressBase + (240n * 1024n * 1024n);
+      const KernelZbinTrapStackBytes = 65536;
+      const KernelZbinTrapStackTop = KernelZbinTrapStackBase + BigInt(KernelZbinTrapStackBytes);
       const compatDescriptor = CompatRoot.Hardware.Cpu.compatDescriptor;
       const runtimePrefix = "[ZerOS.Hardware.Cpu.CpuRuntime]";
-      /** 一次装入最多读这么多个八位组。再长就拒绝，避免一条指令扫完整条地址线。 */
-      const InstallOctetLimit = 16777216;
+      /** 一次装入/附件与批量扫描最多处理这么多八位组；来自 MachineSpec 生成的有效映像预算。 */
+      const InstallOctetLimit = Machine.ImageBudgetOctets;
+      /** 供宿主 CPU 控制面与安装路径共用的有效 imageBytes 上限。 */
+      export const ImageOctetLimit = InstallOctetLimit;
+      /** 解释器 move 的 span 续体块上限：>1 MiB 不分配全长临时缓冲。 */
+      const MoveChunkOctets = 1048576;
+      /** 跨核心读取每次搬运的分块大小；不是资源长度上限，总长按实际读出动态拼接。 */
+      const ReadChunkOctets = 4194304;
+      const scanvBytes = ScanvRoot.Hardware.Cpu.scanvBytes;
+      const scanCountLines = ScanvRoot.Hardware.Cpu.scanCountLines;
+      const scanCountOther = ScanvRoot.Hardware.Cpu.scanCountOther;
+      const scanCountByte = ScanvRoot.Hardware.Cpu.scanCountByte;
+      const scanDelimiter = ScanvRoot.Hardware.Cpu.scanDelimiter;
+      const ScanvWords = ScanvRoot.Hardware.Cpu.ScanvWords;
+      const compareOctets = CompareRoot.Hardware.Memory.compareOctets;
+      const sum16Octets = ChecksumRoot.Hardware.Memory.sum16Octets;
+      const fold16 = ChecksumRoot.Hardware.Memory.fold16;
 
       /** 一批出核心访问的结果。hostFault 非空时由 CPU 线程换成原来的失败语句。 */
       interface AccessOutcome {
@@ -323,6 +461,35 @@ export namespace ZerOS {
         readonly hostFault: string;
         /** 这一批里方向 2 带回了一次事件。下一拍突发写完环之后再清入站标记。 */
         readonly key: boolean;
+      }
+
+      interface Zcp3SvcVector {
+        readonly address: bigint;
+        readonly length: bigint;
+      }
+
+      interface Zcp3IntrinsicPending {
+        readonly group: bigint;
+        readonly operation: bigint;
+        readonly args: readonly bigint[];
+      }
+
+      interface Zcp3SvcPending {
+        readonly envelopeAddress: bigint;
+        readonly header: readonly bigint[];
+        readonly op: number;
+        readonly objectValue: bigint;
+        readonly inputs: readonly Zcp3SvcVector[];
+        readonly outputs: readonly Zcp3SvcVector[];
+        readonly replyAddress: bigint;
+        readonly kind: "legacy" | "intrinsic";
+        readonly intrinsic: Zcp3IntrinsicPending | null;
+        phase: "new" | "waiting" | "ready";
+        subStep: number;
+        readonly partial: bigint[];
+        legacyService: number;
+        readyStatus: number;
+        readyValue: bigint;
       }
 
       interface MountedCore {
@@ -389,6 +556,10 @@ export namespace ZerOS {
         faultIndex: number | null;
         /** 最近一次局部执行结束时核心线程交回的 8 个寄存器。 */
         lastRegisters: readonly bigint[] | null;
+        /** 交回这些寄存器的停点；未带寄存器时是空。 */
+        lastBurstStop: number | null;
+        /** 最近一拍的停点是 svc，且窗口外写入已由工作者交上主板。 */
+        lastBurstPrepped: boolean;
         /** 最近一次 svc 前交回的编译器栈指针；没有交回时是空。 */
         lastSp: bigint | null;
         /** 0 表示一直跑到 halt。其它正数是每轮最多执行的指令数。 */
@@ -409,6 +580,9 @@ export namespace ZerOS {
         guest: boolean;
         /** 这颗核心的工作者里已经装上的指令序列。同一份不再重复送。 */
         heldProgram: readonly CpuInstruction[] | null;
+        heldProgramKey: string | null;
+        installedKey: string | null;
+        workerProgramKeys: string[];
         /** 原生帧。空表示这颗核心没有正在执行的原生指令。 */
         native: NativeState | null;
         /**
@@ -422,8 +596,28 @@ export namespace ZerOS {
         nativeCode: Uint8Array | null;
         /** nativeCode[0] 对应的线性位地址。 */
         nativeBase: bigint | null;
+        /** 代码代：每次装入/切上下文换序号，预解码缓存不得跨代复用。 */
+        nativeGeneration: number;
         /** 刚装入、还没开始跑。停机之后不再置上，避免从第一条重跑。 */
         nativeArmed: boolean;
+        /** ZBIN/ZCP3 安装；空表示这颗核心没有 ZCP3 程序。 */
+        zcp3: ZbinRuntimeInstallation | null;
+        /** True when the installed ZBIN is a system image with the physical bridge. */
+        zcp3System: boolean;
+        /** Exported ZIRQ2 external interrupt entry for a system ZBIN image. */
+        zcp3IrqEntry: bigint | null;
+        /** Dedicated ZCP3 trap/IRQ stack top for a system ZBIN image. */
+        zcp3TrapStackTop: bigint;
+        /** 该核心的 ZBIN 事务运行时（按内容解析缓存、库替换原子切换）。 */
+        zcp3Runtime: ZbinRuntime | null;
+        /** 刚装入、还没开始跑。停机之后不再置上，避免从第一条重跑。 */
+        zcp3Armed: boolean;
+        /** 最近一次 ZCP3 故障定位，供查询/错误帧读取。 */
+        zcp3Fault: string | null;
+        /** Guest ZBIN libraries staged before the next install/launch. */
+        zcp3StagedLibraries: Uint8Array[];
+        /** Pending ZCP3 svc envelope waiting for the guest supervisor reply. */
+        zcp3Svc: Zcp3SvcPending | null;
         /** 监督核要求这颗核心在下一条指令边界停下。 */
         preemptRequested: boolean;
         /**
@@ -443,6 +637,16 @@ export namespace ZerOS {
         cutResolve: (() => void) | null;
       }
 
+      /** 代码代序号：装入、兼容帧和上下文恢复都换一代，预解码缓存按此失效。 */
+      let nativeGenerationSeq = 0;
+      function nextNativeGeneration(): number {
+        nativeGenerationSeq = (nativeGenerationSeq + 1) >>> 0;
+        if (nativeGenerationSeq === 0) {
+          nativeGenerationSeq = 1;
+        }
+        return nativeGenerationSeq;
+      }
+
       /** 与公共时钟的宿主节拍相同。短于它的等待不挂起。 */
       const HostTickMs = 1;
 
@@ -453,25 +657,37 @@ export namespace ZerOS {
       let gateOrdinal: number | null = null;
       /** 上次向监督核注入 timer 向量的宿主墙钟。过渡运输，换成真实 IRQ。 */
       let lastTimerInject = performance.now();
-      /** 兼容计时器默认关闭。fire 是实际投递的 0x11，lost 是 latch 忙时错过的周期。 */
-      const hostTimer = { enabled: false, fire: 0, lost: 0, lateMax: 0 };
+      /** 驻留监督核的宿主 timer 周期。纯计算进程靠它从闩上醒来并做时间片抢占。 */
+      const HostTimerIntervalMs = 10;
+      /** 监督核 timer 周期注入。只投给驻留监督核；测试或沙盒自建的 gate 仍按显式调用走。 */
+      const hostTimer = { enabled: true, fire: 0, lost: 0, lateMax: 0 };
+      function hostTimerGate(ordinal: number): boolean {
+        return hostTimer.enabled
+          && gateOrdinal !== null
+          && ordinal === gateOrdinal
+          && ordinal === Machine.ResidentCore;
+      }
       const perfCounter = PerfProbeRoot.Hardware.Diagnostics.perfCounter;
       const perfMark = PerfProbeRoot.Hardware.Diagnostics.perfMark;
+      const perfProbeNotePrompt = PerfProbeRoot.Hardware.Diagnostics.perfProbeNotePrompt;
+      const PerfProbeKind = PerfProbeEntryRoot.Hardware.Diagnostics.PerfProbeKind;
+      /** 探针页未挂上时新加的计时/计数路径只走一个布尔分支，不进入模块调用。 */
+      let perfProbeActive = false;
+      export function notePerfProbeActive(active: boolean): void {
+        perfProbeActive = active;
+      }
 
-      /** 到点才投递 0x11；只在 gate 核、latch 空时调用。 */
+      /** 到点才投递 0x11；只在驻留监督核、latch 空时调用。 */
       function timerVectorDue(ordinal: number): bigint {
-        if (!hostTimer.enabled) {
-          return 0n;
-        }
-        if (gateOrdinal === null || ordinal !== gateOrdinal) {
+        if (!hostTimerGate(ordinal)) {
           return 0n;
         }
         const now = performance.now();
         const elapsed = now - lastTimerInject;
-        if (elapsed < 10) {
+        if (elapsed < HostTimerIntervalMs) {
           return 0n;
         }
-        const late = elapsed - 10;
+        const late = elapsed - HostTimerIntervalMs;
         if (late > hostTimer.lateMax) {
           hostTimer.lateMax = late;
         }
@@ -483,25 +699,25 @@ export namespace ZerOS {
       }
       /** latch 忙时记一次错过的 timer 周期，避免把 0x11 覆盖到真实 svc 上。 */
       function timerNoteBusy(ordinal: number): void {
-        if (!hostTimer.enabled || gateOrdinal === null || ordinal !== gateOrdinal) {
+        if (!hostTimerGate(ordinal)) {
           return;
         }
         const now = performance.now();
-        if (now - lastTimerInject >= 20) {
+        if (now - lastTimerInject >= HostTimerIntervalMs * 2) {
           hostTimer.lost += 1;
           perfCounter(25, 1);
           lastTimerInject = now;
         }
       }
-      /** 正在跑兼容任务的核心。全机同时一份。没有时是空。 */
-      let compatOwner: number | null = null;
+      /** 共享兼容尾区的多个任务所有者；不再限制为全机单份。 */
+      const compatOwners = new CompatOwnersRoot.Hardware.Cpu.CompatOwners();
       /** 从 ZNB1 导出表解析出的固定 timer 入口（native 位地址）。 */
       const timerEntryPc = new Map<number, bigint>();
       /** 每核 TVBR sysreg #0（4 KiB 对齐的 35-bit 位地址）。 */
       const tvbrBases = new Map<number, bigint>();
       /** 从 ZNB1 导出表解析出的 IPI 入口。 */
       const ipiEntryPc = new Map<number, bigint>();
-      /** M2a：从 ZNB1 导出表解析出的 ZIRQ1 外部向量入口（0x20..0x3F 共用）。 */
+      /** M2a：从 ZNB1 导出表解析出的 ZIRQ2 外部向量入口（0x20..0x3F 共用）。 */
       const zirqEntryPc = new Map<number, bigint>();
       /** 已投递但 native 核尚未在指令边界接收的 IPI。 */
       interface NativeIpiPending {
@@ -510,42 +726,6 @@ export namespace ZerOS {
       }
       const nativeIpiPending = new Map<number, NativeIpiPending>();
 
-      /* ------------------------------------------------------------------ */
-      /* 每核 syscall 快路                                             */
-      /* ------------------------------------------------------------------ */
-      /*
-       * 内核在 supervisor hold 低地址发布每核 pid/ppid/tid/pending 缓存。
-       * 这里的快路只读这份缓存；GetPid/GetPpid/GetTid/Null/Sigpending 和
-       * smpbench 的 0x7E 快照在调用核自己的 runSequence 里直接完成，不再把
-       * svc 放进监督核的 latch。0x7E 的计数是真实快路调用数加内核 gate 计数，
-       * 写回原有 sample 环，仍由内核 0x7F 一次性落 NAS。
-       */
-      const FastSvcCacheBaseBits = 1073152n;
-      const FastSvcCacheStrideBits = 512n;
-      const FastSvcMagic = 0x5a43504bn;
-      const FastSvcMagicNot = 0xa5bcafb4n;
-      const FastSvcRingCountBits = 1080000n;
-      const FastSvcRingTimeBits = 1100000n;
-
-      interface FastSvcIdentity {
-        readonly pid: bigint;
-        readonly ppid: bigint;
-        readonly tid: bigint;
-      }
-      interface FastSvcSignal {
-        valid: boolean;
-        needsGate: boolean;
-        pending: bigint;
-      }
-      /** null 还没确认；true 是 cores 快路内核；false 是旧内核，不再探测。 */
-      let fastSvcKernel: boolean | null = null;
-      let fastSvcProbes = 0;
-      const fastSvcIdentity = new Map<number, FastSvcIdentity>();
-      const fastSvcSignal = new Map<number, FastSvcSignal>();
-      /** 每核 8 个 i64：valid/pid/ppid/tid/pending/signalValid/fastCalls/reserved。
-          128 字之后是 8 核 × 5 样本 × 2 字（count/time）的共享 sample 环。 */
-      const fastSvcShared = new SharedArrayBuffer(256 * 8);
-      const fastSvcView = new BigInt64Array(fastSvcShared);
       /**
        * 每核一个 32 位字，挂载时交给核心线程。
        * 0 没有抢占。1 表示能吸收的突发已经在核心线程里，要在下一个 128 条边界停下。
@@ -576,374 +756,12 @@ export namespace ZerOS {
         }
         Atomics.store(absorbPreemptView, ordinal, requested ? 1 : 0);
       }
-      const FastSvcRingWords = 128;
-      /* 0 armed、1 start release、2 end release、3 expected、4 start arrived、5 end arrived。 */
-      const fastSvcControl = new SharedArrayBuffer(32);
-      const fastSvcControlView = new Int32Array(fastSvcControl);
-      function fastSvcPublishShared(
-        ordinal: number,
-        pid: bigint,
-        ppid: bigint,
-        tid: bigint,
-        pending: bigint,
-        signalValid: boolean,
-      ): void {
-        const base = ordinal * 8;
-        Atomics.store(fastSvcView, base + 1, pid);
-        Atomics.store(fastSvcView, base + 2, ppid);
-        Atomics.store(fastSvcView, base + 3, tid);
-        Atomics.store(fastSvcView, base + 4, pending);
-        Atomics.store(fastSvcView, base + 5, signalValid ? 1n : 0n);
-        Atomics.store(fastSvcView, base, 1n);
-      }
-
-      function fastSvcClearShared(ordinal: number): void {
-        const base = ordinal * 8;
-        Atomics.store(fastSvcView, base, 0n);
-        Atomics.store(fastSvcView, base + 5, 0n);
-      }
-
-      function fastSvcInvalidateSignalShared(ordinal: number): void {
-        Atomics.store(fastSvcView, ordinal * 8 + 5, 0n);
-      }
-
-      function fastSvcSignalState(ordinal: number): FastSvcSignal {
-        let state = fastSvcSignal.get(ordinal);
-        if (state === undefined) {
-          state = { valid: false, needsGate: true, pending: 0n };
-          fastSvcSignal.set(ordinal, state);
-        }
-        return state;
-      }
-
-      function fastSvcForgetCore(ordinal: number): void {
-        fastSvcIdentity.delete(ordinal);
-        const state = fastSvcSignalState(ordinal);
-        state.valid = false;
-        state.needsGate = true;
-        fastSvcClearShared(ordinal);
-      }
-
-      /**
-       * 有调用要进 gate。调用者自己的缓存由内核在回复前重新发布，下一次快路
-       * 可以重读。只有确实可能改到别的进程 pending 的调用才让别的核重走 gate：
-       * exit 只影响父进程，kill 和 pty 读写影响别的任务。
-       */
-      function fastSvcNoteGate(caller: number, nr: bigint): void {
-        if (fastSvcKernel !== true) {
-          return;
-        }
-        const own = fastSvcSignalState(caller);
-        own.valid = false;
-        own.needsGate = false;
-        fastSvcInvalidateSignalShared(caller);
-        if (nr === 1n || nr === 2n) {
-          const child = fastSvcIdentity.get(caller);
-          const parentPid = child?.ppid ?? -1n;
-          for (let core = 1; core <= 7; core += 1) {
-            if (core === caller) {
-              continue;
-            }
-            const state = fastSvcSignalState(core);
-            const parent = fastSvcIdentity.get(core);
-            state.valid = false;
-            state.needsGate = parentPid > 0n && parent?.pid === parentPid;
-            if (state.needsGate) {
-              fastSvcInvalidateSignalShared(core);
-            }
-          }
-          return;
-        }
-        if (nr === 62n || nr === 9n || nr === 10n) {
-          for (let core = 1; core <= 7; core += 1) {
-            if (core === caller) {
-              continue;
-            }
-            const state = fastSvcSignalState(core);
-            state.valid = false;
-            state.needsGate = true;
-            fastSvcInvalidateSignalShared(core);
-          }
-        }
-      }
-
-      /** gate 回复落地。内核已重新发布调用者缓存，所以允许下一次直接重读。 */
-      function fastSvcReplyDelivered(ordinal: number): void {
-        const state = fastSvcSignalState(ordinal);
-        state.valid = false;
-        state.needsGate = false;
-        fastSvcInvalidateSignalShared(ordinal);
-      }
-
-      function fastSvcLe64(bytes: Uint8Array, offset: number): bigint {
+      function bytesLe64(bytes: Uint8Array, offset: number): bigint {
         let value = 0n;
         for (let index = 7; index >= 0; index -= 1) {
           value = (value << 8n) | BigInt(bytes[offset + index] ?? 0);
         }
         return value;
-      }
-
-      function fastSvcBytes(value: bigint): Uint8Array {
-        const bytes = new Uint8Array(8);
-        let rest = value;
-        for (let index = 0; index < 8; index += 1) {
-          bytes[index] = Number(rest & 0xffn);
-          rest >>= 8n;
-        }
-        return bytes;
-      }
-
-      interface FastSvcCacheRead {
-        readonly pid: bigint;
-        readonly ppid: bigint;
-        readonly tid: bigint;
-        readonly pending: bigint;
-      }
-
-      async function fastSvcReadCache(ordinal: number): Promise<FastSvcCacheRead | null> {
-        const address = FastSvcCacheBaseBits + BigInt(ordinal) * FastSvcCacheStrideBits;
-        const bytes = await readSpan(ordinal, address, 64);
-        if (bytes.length < 64) {
-          return null;
-        }
-        if (fastSvcLe64(bytes, 0) !== FastSvcMagic || fastSvcLe64(bytes, 8) !== FastSvcMagicNot) {
-          return null;
-        }
-        return {
-          pid: fastSvcLe64(bytes, 16),
-          ppid: fastSvcLe64(bytes, 24),
-          tid: fastSvcLe64(bytes, 32),
-          pending: fastSvcLe64(bytes, 40),
-        };
-      }
-
-      async function fastSvcIdentityGet(ordinal: number): Promise<FastSvcIdentity | null> {
-        const cached = fastSvcIdentity.get(ordinal);
-        if (cached !== undefined) {
-          return cached;
-        }
-        const cache = await fastSvcReadCache(ordinal);
-        if (cache === null) {
-          return null;
-        }
-        const identity: FastSvcIdentity = { pid: cache.pid, ppid: cache.ppid, tid: cache.tid };
-        fastSvcIdentity.set(ordinal, identity);
-        const signal = fastSvcSignalState(ordinal);
-        if (!signal.valid && !signal.needsGate) {
-          signal.pending = cache.pending;
-          signal.valid = true;
-        }
-        fastSvcPublishShared(ordinal, cache.pid, cache.ppid, cache.tid, signal.pending, signal.valid);
-        return identity;
-      }
-
-      async function fastSvcSignalGet(ordinal: number): Promise<bigint | null> {
-        const signal = fastSvcSignalState(ordinal);
-        if (signal.valid) {
-          return signal.pending;
-        }
-        if (signal.needsGate) {
-          return null;
-        }
-        const cache = await fastSvcReadCache(ordinal);
-        if (cache === null) {
-          return null;
-        }
-        signal.pending = cache.pending;
-        signal.valid = true;
-        const identity = fastSvcIdentity.get(ordinal);
-        if (identity !== undefined) {
-          fastSvcPublishShared(ordinal, identity.pid, identity.ppid, identity.tid, cache.pending, true);
-        }
-        return signal.pending;
-      }
-
-      /** 绝对地址两段写：快路发布的 sample 环在监督核窗口里，不走 guest bound。 */
-      function fastSvcStoreSpans(
-        ordinal: number,
-        addresses: readonly bigint[],
-        parts: readonly Uint8Array[],
-      ): Promise<void> {
-        const core = requireOrdinal(ordinal);
-        if (core.span !== null || core.deposited !== null || core.pending !== null) {
-          return Promise.reject(new Error(`${runtimePrefix} fast syscall store is busy`));
-        }
-        return new Promise<void>((resolve, reject): void => {
-          core.deposited = resolve;
-          core.depositReject = reject;
-          core.port.postMessage({ kind: "store-spans", addresses: addresses.slice(), parts: parts.slice() });
-        });
-      }
-
-      function fastSvcStoreOne(ordinal: number, address: bigint, bytes: Uint8Array): Promise<void> {
-        const core = requireOrdinal(ordinal);
-        if (core.span !== null || core.deposited !== null || core.pending !== null) {
-          return Promise.reject(new Error(`${runtimePrefix} fast syscall store is busy`));
-        }
-        return new Promise<void>((resolve, reject): void => {
-          core.deposited = resolve;
-          core.depositReject = reject;
-          core.port.postMessage({ kind: "store-span", address, bytes });
-        });
-      }
-
-      function fastSvcCount(ordinal: number): bigint {
-        return Atomics.add(fastSvcView, ordinal * 8 + 6, 1n) + 1n;
-      }
-
-      /** 把共享 sample 环里的快路计数/时刻抄进内核的 0x7F 落盘环。 */
-      async function fastSvcFlushRing(ordinal: number): Promise<void> {
-        const addresses: bigint[] = [];
-        const parts: Uint8Array[] = [];
-        for (let core = 1; core <= 7; core += 1) {
-          for (let sample = 0; sample < 5; sample += 1) {
-            const cell = BigInt((core * 5 + sample) * 64);
-            const slot = FastSvcRingWords + (core * 5 + sample) * 2;
-            const count = Atomics.load(fastSvcView, slot);
-            if (count <= 0n) {
-              continue;
-            }
-            addresses.push(FastSvcRingCountBits + cell);
-            parts.push(fastSvcBytes(count));
-            addresses.push(FastSvcRingTimeBits + cell);
-            parts.push(fastSvcBytes(Atomics.load(fastSvcView, slot + 1)));
-          }
-        }
-        if (addresses.length >= 2) {
-          await fastSvcStoreSpans(ordinal, addresses, parts);
-        }
-      }
-
-      interface FastSvcOutcome {
-        readonly handled: boolean;
-        readonly value: bigint;
-      }
-      const FastSvcMiss: FastSvcOutcome = { handled: false, value: 0n };
-
-      /**
-       * 调用核自己的系统调用快路。只接受 cores 已发布缓存的用户核。
-       * 任何不认识的状态都返回 miss，让原 gate 路径照旧处理。
-       */
-      async function fastSvcTry(ordinal: number, service: bigint): Promise<FastSvcOutcome> {
-        if (ordinal < 1 || ordinal > 7 || service !== 16n) {
-          return FastSvcMiss;
-        }
-        const core = requireOrdinal(ordinal);
-        if (!core.guest) {
-          return FastSvcMiss;
-        }
-        const home = core.boundOrigin;
-        if (home === 0n || core.boundLength <= 0n) {
-          return FastSvcMiss;
-        }
-        if (fastSvcKernel === null) {
-          fastSvcProbes += 1;
-          if (fastSvcProbes > 64) {
-            fastSvcKernel = false;
-            return FastSvcMiss;
-          }
-          try {
-            /* 从调用核自己读：监督核可能正拿着 span/pending，不能去抢它的访问槽。 */
-            const bytes = await readSpan(ordinal, FastSvcCacheBaseBits, 64);
-            if (bytes.length >= 64
-              && fastSvcLe64(bytes, 0) === FastSvcMagic
-              && fastSvcLe64(bytes, 8) === FastSvcMagicNot) {
-              fastSvcKernel = true;
-            }
-          } catch {
-            // 未读到完整快速调用标志时，只走正常监督核分发，不能推断该内核支持缓存。
-            return FastSvcMiss;
-          }
-          if (fastSvcKernel !== true) {
-            return FastSvcMiss;
-          }
-        }
-        if (!fastSvcKernel) {
-          return FastSvcMiss;
-        }
-        const nrBytes = await readSpan(ordinal, home, 8);
-        const nr = fastSvcLe64(nrBytes, 0);
-        if (nr === 0n) {
-          fastSvcCount(ordinal);
-          return { handled: true, value: 0n };
-        }
-        if (nr === 0x7dn) {
-          const mode = fastSvcLe64(await readSpan(ordinal, home + 448n, 8), 0);
-          fastSvcCount(ordinal);
-          if (mode === 1n) {
-            /* 壳在 spawn 之后 arm，expected = spawned + 1（自己）。 */
-            const expected = fastSvcLe64(await readSpan(ordinal, home + 384n, 8), 0);
-            Atomics.store(fastSvcControlView, 0, 1);
-            Atomics.store(fastSvcControlView, 1, 0);
-            Atomics.store(fastSvcControlView, 2, 0);
-            Atomics.store(fastSvcControlView, 3, Math.max(1, Math.min(7, Number(expected))));
-            Atomics.store(fastSvcControlView, 4, 0);
-            Atomics.store(fastSvcControlView, 5, 0);
-            Atomics.notify(fastSvcControlView, 0);
-            return { handled: true, value: 0n };
-          }
-          if (mode === 3n || mode === 4n) {
-            /* worker 不可用时的保守回退：计数 + 轮询 release。 */
-            const index = mode === 4n ? 5 : 4;
-            const release = mode === 4n ? 2 : 1;
-            const expected = Atomics.load(fastSvcControlView, 3);
-            const arrived = Atomics.add(fastSvcControlView, index, 1) + 1;
-            if (arrived >= expected) {
-              Atomics.store(fastSvcControlView, release, 1);
-              Atomics.notify(fastSvcControlView, release);
-            }
-            while (Atomics.load(fastSvcControlView, release) === 0) {
-              await new Promise<void>((resolve): void => {
-                setTimeout(resolve, 1);
-              });
-            }
-            return { handled: true, value: 0n };
-          }
-          return { handled: true, value: 0n };
-        }
-        if (nr === 3n || nr === 4n || nr === 5n) {
-          const identity = await fastSvcIdentityGet(ordinal);
-          if (identity === null) {
-            fastSvcNoteGate(ordinal, nr);
-            return FastSvcMiss;
-          }
-          fastSvcCount(ordinal);
-          const value = nr === 3n ? identity.pid : (nr === 4n ? identity.ppid : identity.tid);
-          return { handled: true, value };
-        }
-        if (nr === 138n) {
-          const pending = await fastSvcSignalGet(ordinal);
-          if (pending === null) {
-            fastSvcNoteGate(ordinal, nr);
-            return FastSvcMiss;
-          }
-          fastSvcCount(ordinal);
-          return { handled: true, value: pending };
-        }
-        if (nr === 0x7en) {
-          const sample = fastSvcLe64(await readSpan(ordinal, home + 448n, 8), 0);
-          if (sample < 0n || sample > 4n) {
-            fastSvcNoteGate(ordinal, nr);
-            return FastSvcMiss;
-          }
-          const calls = fastSvcCount(ordinal);
-          const slot = FastSvcRingWords + (ordinal * 5 + Number(sample)) * 2;
-          Atomics.store(fastSvcView, slot, calls);
-          Atomics.store(fastSvcView, slot + 1, BigInt(Date.now()));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2021, 0x7e);
-          return { handled: true, value: 0n };
-        }
-        if (nr === 0x7fn) {
-          await fastSvcFlushRing(ordinal);
-          await fastSvcStoreOne(ordinal, 1120000n, fastSvcBytes(1n));
-          if (gateOrdinal !== null) {
-            nativeForgetRange(gateOrdinal, FastSvcRingCountBits, 5008);
-          }
-          fastSvcCount(ordinal);
-          return { handled: true, value: 0n };
-        }
-        fastSvcNoteGate(ordinal, nr);
-        return FastSvcMiss;
       }
 
       /**
@@ -1011,6 +829,7 @@ export namespace ZerOS {
       const idleParked = new Set<number>();
       /** 空转或 dwell 在等「有真实工作了」。用微任务叫醒，避免在调用方栈上重入。 */
       const schedWaiters: (() => void)[] = [];
+      const gateLatchWaiters: (() => void)[] = [];
 
       /**
        * 这颗核心正在执行的指令序列。
@@ -1160,7 +979,7 @@ export namespace ZerOS {
         if (field === 19) {
           return core.latch !== null ? 1n : 0n;
         }
-        /* P4/ZRNG1 宿主熵源：每次查询取 64 位。 */
+        /* P4/ZRNG2 宿主熵源：每次查询取 64 位。 */
         if (field === 20) {
           const words = new Uint32Array(2);
           const cryptoApi = globalThis.crypto;
@@ -1340,6 +1159,8 @@ export namespace ZerOS {
           stopKind: 0,
           faultIndex: null,
           lastRegisters: null,
+          lastBurstStop: null,
+          lastBurstPrepped: false,
           lastSp: null,
           sliceQuota: 0,
           sliceLeft: 0,
@@ -1349,12 +1170,25 @@ export namespace ZerOS {
           svcDest: null,
           guest: false,
           heldProgram: null,
+          heldProgramKey: null,
+          installedKey: null,
+          workerProgramKeys: [],
           native: null,
           nativeReply: null,
           nativeWindow: null,
           nativeCode: null,
           nativeBase: null,
+          nativeGeneration: 0,
           nativeArmed: false,
+          zcp3: null,
+          zcp3System: false,
+          zcp3IrqEntry: null,
+          zcp3TrapStackTop: 0n,
+          zcp3Runtime: null,
+          zcp3Armed: false,
+          zcp3Fault: null,
+          zcp3StagedLibraries: [],
+          zcp3Svc: null,
           preemptRequested: false,
           preemptResolve: null,
           installCut: false,
@@ -1365,11 +1199,9 @@ export namespace ZerOS {
           onCoreMessage(core, event.data as unknown, ordinal);
         };
         cores.set(ordinal, core);
-        /* 快路共享页只交一次；worker 没有它时仍然走原 gate。 */
+        /* 每核抢占共享字只交一次；worker 没有它时仍然走原 gate。 */
         port.postMessage({
-          kind: "fast-init",
-          buffer: fastSvcShared,
-          control: fastSvcControl,
+          kind: "worker-init",
           preempt: absorbPreemptShared,
         });
         /* 卸下时标记已写成 0。不立刻写回的话，别的核心会把这颗新挂上的核心读成没有挂载。 */
@@ -1392,7 +1224,6 @@ export namespace ZerOS {
         core.cutResolve = null;
         core.installCut = false;
         core.blockToken = null;
-        fastSvcForgetCore(ordinal);
         cores.delete(ordinal);
         sequenceBusy.delete(ordinal);
         preemptMeasuring.delete(ordinal);
@@ -1456,6 +1287,8 @@ export namespace ZerOS {
           if (resolve === null || reject === null) {
             return;
           }
+          core.lastBurstStop = null;
+          core.lastBurstPrepped = false;
           const reportedRegisters = record["registers"];
           if (Array.isArray(reportedRegisters) && reportedRegisters.length === RegisterCount) {
             const next: bigint[] = [];
@@ -1469,6 +1302,11 @@ export namespace ZerOS {
             }
             if (valid) {
               core.lastRegisters = next;
+              const stopCursor = record["cursor"];
+              if (typeof stopCursor === "number" && Number.isInteger(stopCursor)) {
+                core.lastBurstStop = stopCursor;
+                core.lastBurstPrepped = record["prepped"] === true;
+              }
             }
           }
           if (record["ok"] !== true) {
@@ -1590,6 +1428,14 @@ export namespace ZerOS {
           }
           return;
         }
+        if (record["kind"] === "svc-prepped") {
+          const resolve = svcPrepWait.get(core);
+          svcPrepWait.delete(core);
+          if (resolve !== undefined) {
+            resolve(record["ok"] !== false);
+          }
+          return;
+        }
         if (record["kind"] === "span") {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 93, 0);
           const resolve = core.span;
@@ -1680,7 +1526,7 @@ export namespace ZerOS {
        * 用户核失败只停自己，监督核继续跑，由内核按「已停止、原因 0」收掉那个任务。
        */
       function userCore(ordinal: number): boolean {
-        return ordinal >= 3 && ordinal <= 7;
+        return ordinal >= 3 && ordinal < declaredCoreCount;
       }
 
       /**
@@ -1859,8 +1705,18 @@ export namespace ZerOS {
         const snapshot = coreSnapshot(ordinal, noted?.index ?? 0);
         const guestStack = snapshot === null
           ? []
-          : [`sp=${snapshot.StackPointer}`, `range=${snapshot.StackStart}..${snapshot.StackEnd}`];
-        const record = faultFromText(message, ordinal, noted?.index ?? 0, noted?.op ?? "", stack, traceNow(), guestStack);
+          : [
+            `pc=${snapshot.Pc}`,
+            `sp=${snapshot.StackPointer}`,
+            `stack=${snapshot.StackStart}..${snapshot.StackEnd}`,
+            `index=${String(noted?.index ?? 0)}`,
+            `op=${noted?.op ?? "-"}`,
+            ...(snapshot.Registers.length > 0 ? [`registers=${snapshot.Registers.join(",")}`] : []),
+            ...(snapshot.StackBytes.length > 0 ? [`stackBytes=${snapshot.StackBytes}`] : []),
+          ];
+        const rawPc = snapshot?.Pc ?? "";
+        const fullAddress = rawPc.startsWith("0x") ? `0x${BigInt(rawPc).toString(16)}` : null;
+        const record = faultFromText(message, ordinal, noted?.index ?? 0, noted?.op ?? "", stack, traceNow(), guestStack, 0, fullAddress);
         rememberFault(record);
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, TraceHostEvent.Fault, record.Code);
         const guestTask = userCore(ordinal) && requireOrdinal(ordinal).guest;
@@ -1891,9 +1747,14 @@ export namespace ZerOS {
           index: record.Index,
           op: record.Op,
           site: record.Site,
+          address: record.Address,
+          request: record.Request,
           at: record.At,
           stack: record.Stack,
           guestStack: record.GuestStack,
+          omittedHostFrames: record.OmittedHostFrames,
+          omittedGuestFrames: record.OmittedGuestFrames,
+          truncated: record.Truncated,
           window: record.Window,
         });
         return machine;
@@ -1930,6 +1791,10 @@ export namespace ZerOS {
         /* 新的可运行核心要叫醒停在空转或 dwell 上的人。叫醒排到当前栈结束之后，避免重入。 */
         notifySched();
         const core = requireOrdinal(ordinal);
+        const waitingZcp3 = core.zcp3Svc;
+        if (waitingZcp3 !== null && waitingZcp3.phase === "waiting" && core.latch === null) {
+          return;
+        }
         /* 回复来了就结束固件空转，接着跑留下的客程序。 */
         core.blockToken = null;
         core.state = CoreStateRunning;
@@ -1980,6 +1845,22 @@ export namespace ZerOS {
           }
           core.nativeArmed = false;
           const run = startNativeImage(ordinal);
+          core.started = run;
+          void run.catch((error: unknown): void => {
+            reportInstalledFault(ordinal, error);
+          });
+          return;
+        }
+        const zcp3Image = core.zcp3 !== null
+          && core.installed === null
+          && core.native === null
+          && (core.zcp3Armed || core.stopKind === StopReasonYielded);
+        if (zcp3Image) {
+          if (sequenceBusy.has(ordinal)) {
+            return;
+          }
+          core.zcp3Armed = false;
+          const run = startZcp3Image(ordinal);
           core.started = run;
           void run.catch((error: unknown): void => {
             reportInstalledFault(ordinal, error);
@@ -2382,39 +2263,20 @@ export namespace ZerOS {
       }
 
       const publishWait = new Map<MountedCore, (record: Record<string, unknown>) => void>();
+      const svcPrepWait = new Map<MountedCore, (ok: boolean) => void>();
 
-      /**
-       * 客核心把栈指针那个字交上主板。
-       * 这个字在栈数据前面，不是窗口起点。分配长度写在起点，走普通落盘。
-       * 核心先把私有的 8 个字节交回来，再走原来的落盘。落盘不丢掉核心里的那一份。
-       * 没有这 8 个字节时直接继续，调用仍然送出。
-       */
-      function publishSp(ordinal: number): Promise<void> {
+      async function prepareSyscall(ordinal: number): Promise<void> {
         const core = requireOrdinal(ordinal);
-        if (publishWait.has(core)) {
-          fail("stack word publish is already waiting");
+        if (svcPrepWait.has(core)) {
+          fail("system call prepare is already waiting");
         }
-        const delivered = new Promise<Record<string, unknown>>((resolve): void => {
-          publishWait.set(core, (record): void => {
-            resolve(record);
-          });
-          core.port.postMessage({ kind: "publish-sp" });
+        const ok = await new Promise<boolean>((resolve): void => {
+          svcPrepWait.set(core, resolve);
+          core.port.postMessage({ kind: "svc-prep" });
         });
-        return delivered.then(async (record): Promise<void> => {
-          if (record["ok"] !== true || record["present"] !== true) {
-            return;
-          }
-          const address = record["address"];
-          const bytes = record["bytes"];
-          if (typeof address !== "bigint" || !(bytes instanceof Uint8Array) || bytes.length !== 8) {
-            return;
-          }
-          try {
-            await writeSpan(ordinal, address, bytes);
-          } catch {
-            /* 交不出去时调用仍然继续。监督核读到 0，分配会失败，客程序自己处理。 */
-          }
-        });
+        if (!ok) {
+          fail("native store failed");
+        }
       }
 
       /**
@@ -2448,7 +2310,7 @@ export namespace ZerOS {
        * 超过 timeoutMs 仍没回答也返回：晚到的回答看见完成函数已经摘掉，不再改这次的结果。
        */
       export function publishDirtyBounded(ordinal: number, timeoutMs: number): Promise<boolean> {
-        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal > 7) {
+        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= declaredCoreCount) {
           return Promise.resolve(false);
         }
         if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 10000) {
@@ -2696,6 +2558,83 @@ export namespace ZerOS {
       let svcMemMax = 0;
       /** 最近打开、还没被提示符关掉的命令 span。访存兜底挂到它下面。 */
       let activeCommand = 0;
+      /** A0 计时：一条命令内的首次输出/首次 flush/是否已见退出。 */
+      let perfCommandOpen = false;
+      let perfFirstOutputSeen = false;
+      let perfFlushSeen = false;
+      let perfSawExit = false;
+      /**
+       * A0 计时点在系统调用边界上的统一落点。
+       * 注释中的阶段名与 PerfProbeKind 一一对应，不依赖 ZTrace 是否开启。
+       */
+      function perfServiceTraceable(service: number): boolean {
+        const base = service & 0xffff;
+        /* cp data uses 78/79; open 5; deferred close in exit 28; wait/reap 21.
+           Idle shell console polling (7/8) is intentionally excluded so trace-off
+           PerfProbe does not record a mark pair per polling syscall. */
+        return base === 4 || base === 5 || base === 6
+          || base === 21 || base === 28 || base === 78 || base === 79;
+      }
+      function perfMarkService(kind: number, ordinal: number, service: number): void {
+        perfMark(kind, service & 0xffff, ordinal, 0, 0, ordinal, ordinal);
+      }
+      function perfBeginService(ordinal: number, service: number): void {
+        if (!perfProbeActive) {
+          return;
+        }
+        const base = service & 0xffff;
+        if (perfServiceTraceable(service)) {
+          perfMarkService(PerfProbeKind.SvcEnter, ordinal, service);
+        }
+        if (service === CommandService) {
+          perfCommandOpen = true;
+          perfFirstOutputSeen = false;
+          perfFlushSeen = false;
+          perfSawExit = false;
+          perfMark(PerfProbeKind.CommandStart, service, ordinal, 0, 0, ordinal);
+        } else if (base === PromptService) {
+          if (perfCommandOpen && !perfSawExit) {
+            perfMark(PerfProbeKind.OperationComplete, service >>> 16, ordinal, 0, 0, ordinal);
+            perfCounter(PerfProbeKind.OperationComplete);
+          }
+          perfCommandOpen = false;
+          perfMark(PerfProbeKind.Prompt, service >>> 16, ordinal, 0, 0, ordinal);
+          perfCounter(PerfProbeKind.Prompt);
+          perfProbeNotePrompt(service >>> 16, ordinal);
+        } else if (service === 17 || service === 88) {
+          perfMark(PerfProbeKind.Spawn, service, ordinal, 0, 0, ordinal);
+          perfCounter(PerfProbeKind.Spawn);
+        } else if (service === 28) {
+          perfSawExit = true;
+          perfMark(PerfProbeKind.OperationComplete, ordinal, 0, 0, 0, ordinal);
+          perfCounter(PerfProbeKind.OperationComplete);
+        } else if (service === 8 || service === 79) {
+          if (perfCommandOpen && !perfFirstOutputSeen) {
+            perfFirstOutputSeen = true;
+            perfMark(PerfProbeKind.FirstOutput, service, ordinal, 0, 0, ordinal);
+            perfCounter(PerfProbeKind.FirstOutput);
+          }
+        }
+      }
+
+      function perfEndService(ordinal: number, service: number): void {
+        if (!perfProbeActive) {
+          return;
+        }
+        const base = service & 0xffff;
+        if (perfServiceTraceable(service)) {
+          perfMarkService(PerfProbeKind.SvcLeave, ordinal, service);
+        }
+        if (service === 79 && !perfFlushSeen) {
+          perfFlushSeen = true;
+          perfMark(PerfProbeKind.Flush, service, ordinal, 0, 0, ordinal);
+          perfCounter(PerfProbeKind.Flush);
+        }
+        if (base === 21) {
+          perfMark(PerfProbeKind.Reap, service, ordinal, 0, 0, ordinal);
+          perfCounter(PerfProbeKind.Reap);
+        }
+      }
 
       /** 当前核应该挂到哪个 span；无法确定时为 0。 */
       function traceParentOf(ordinal: number): number {
@@ -2762,6 +2701,7 @@ export namespace ZerOS {
        * 服务 36 自己开命令根，服务 35 先关命令根再记提示符。
        */
       function beginSvcSpan(ordinal: number, service: number): void {
+        perfBeginService(ordinal, service);
         attributeSvcMemory(service);
         const command = commandSpans.get(ordinal);
         if (service === CommandService) {
@@ -2820,6 +2760,7 @@ export namespace ZerOS {
         if (open === undefined) {
           return;
         }
+        perfEndService(ordinal, open.Service);
         attributeSvcMemory(open.Service);
         svcSpans.delete(ordinal);
         if (gateSvcSpan === open.Span) {
@@ -2879,11 +2820,14 @@ export namespace ZerOS {
        */
       let gateWake = false;
 
-      export function nativeWaitLatch(): Promise<void> {
+      export function nativeWaitLatch(ignoreKeyRing = false): Promise<void> {
         /* 环里已经有键时不能睡。这一拍的取指还没读到，睡下去要等下一拍显示才醒。 */
-        if (nativeGatePending() || keyRingFresh || gateWake) {
+        if (nativeGatePending() || (!ignoreKeyRing && keyRingFresh) || gateWake) {
           gateWake = false;
           return Promise.resolve();
+        }
+        if (perfProbeActive) {
+          perfCounter(PerfProbeKind.PassiveBlock, 1);
         }
         return new Promise((resolve): void => {
           let settled = false;
@@ -2899,12 +2843,12 @@ export namespace ZerOS {
             gateWaits.delete(wake);
             resolve();
           };
-          if (hostTimer.enabled) {
-            /* gate 核停在 latch 上时每 10 ms 醒一次，让 nativeTake 能投递 timer。 */
-            timer = setTimeout(wake, 10);
+          if (hostTimer.enabled && gateOrdinal === Machine.ResidentCore) {
+            /* 驻留监督核停在 latch 上时每 10 ms 醒一次，让 nativeTake 能投递 timer。 */
+            timer = setTimeout(wake, HostTimerIntervalMs);
           }
           gateWaits.add(wake);
-          if (nativeGatePending() || keyRingFresh || gateWake) {
+          if (nativeGatePending() || (!ignoreKeyRing && keyRingFresh) || gateWake) {
             gateWake = false;
             wake();
           }
@@ -2949,7 +2893,6 @@ export namespace ZerOS {
       /* 入站次数只在主板上增加。监督核读到环之后才算取完。
          写环当时就记账的话，这一拍还拿着旧计数，conPump 会错过这一键。 */
       let pendingHandled = 0;
-
       export function noteKeyRing(): void {
         keyRingFresh = true;
         pendingHandled += 1;
@@ -2989,8 +2932,14 @@ export namespace ZerOS {
         return gateOrdinal !== null && ordinal === gateOrdinal;
       }
 
+      /** Host-only bridge: current gate/supervisor core ordinal (null before gate()). */
+      export function supervisorOrdinal(): number | null {
+        return gateOrdinal;
+      }
+
       export function requestSupervisorBreak(): void {
         supervisorBreak = true;
+        machineFirmwareBreakWord = 1n;
         if (supervisorBreakView !== null) {
           Atomics.store(supervisorBreakView, 0, 1);
         }
@@ -3022,6 +2971,7 @@ export namespace ZerOS {
 
       export function clearSupervisorBreakArm(): void {
         supervisorBreak = false;
+        machineFirmwareBreakWord = 0n;
         if (supervisorBreakView !== null) {
           Atomics.store(supervisorBreakView, 0, 0);
         }
@@ -3079,6 +3029,9 @@ export namespace ZerOS {
 
       /** 等到下一次 notifySched。没有超时，所以不会按 Hz 冻住后来才变得可运行的客程序。 */
       function waitSched(): Promise<void> {
+        if (perfProbeActive) {
+          perfCounter(PerfProbeKind.PassiveBlock, 1);
+        }
         return new Promise((resolve): void => {
           schedWaiters.push((): void => {
             resolve();
@@ -3103,6 +3056,9 @@ export namespace ZerOS {
       };
 
       function yieldHostTurn(): Promise<void> {
+        if (perfProbeActive) {
+          perfCounter(PerfProbeKind.ActiveWait, 1);
+        }
         return new Promise((resolve): void => {
           hostYieldWaiters.push(resolve);
           if (!hostYieldArmed) {
@@ -3139,6 +3095,16 @@ export namespace ZerOS {
         }
       };
 
+      /** 刚收到一次键后的短窗口：固件正在写环，让出一次宏任务即可，不按空闲路径等 8 ms。 */
+      let firmwareHotUntil = 0;
+
+      function noteFirmwareHot(milliseconds = 12): void {
+        const until = performance.now() + milliseconds;
+        if (until > firmwareHotUntil) {
+          firmwareHotUntil = until;
+        }
+      }
+
       function yieldFirmwareTurn(): Promise<void> {
         if (firmwareOwed) {
           firmwareOwed = false;
@@ -3166,6 +3132,9 @@ export namespace ZerOS {
           /* 引导阶段靠通道，加载圈才走得动。
              终端铺上之后，入站计数一变就起来 poll。定时器只是计数没变时的退路。 */
           if (!nativeTerminalLive()) {
+            if (perfProbeActive) {
+              perfCounter(PerfProbeKind.ActiveWait, 1);
+            }
             firmwareChannel.port2.postMessage(epoch);
             return;
           }
@@ -3174,12 +3143,18 @@ export namespace ZerOS {
             const current = Atomics.load(mark, 0);
             /* 已在队列里的事件不会再通知一次。等 current 改变会让当前的松开和
                下一次按下各多等一轮定时器。只交出本回合，保留其它核调度机会。 */
-            if (current > 0) {
+            if (current > 0 || performance.now() < firmwareHotUntil) {
+              if (perfProbeActive) {
+                perfCounter(PerfProbeKind.ActiveWait, 1);
+              }
               firmwareChannel.port2.postMessage(epoch);
               return;
             }
             const waited = Atomics.waitAsync(mark, 0, current, 8);
             if (waited.async) {
+              if (perfProbeActive) {
+                perfCounter(PerfProbeKind.PassiveBlock, 1);
+              }
               void waited.value.then((): void => {
                 finish();
               });
@@ -3188,6 +3163,9 @@ export namespace ZerOS {
               finish();
               return;
             }
+          }
+          if (perfProbeActive) {
+            perfCounter(PerfProbeKind.PassiveBlock, 1);
           }
           firmwareTimer = setTimeout(finish, 8);
         });
@@ -3445,17 +3423,6 @@ export namespace ZerOS {
         notifySched();
         try {
           while (performance.now() < deadline) {
-            /* 客程序还在算、监督核手里有调用、或固件欠着一次收键时，只让出这一拍。
-               这一支仍走消息通道，不改成定时器。计时窗里的 getpid 靠连续让出把线程交回去，
-               整段睡掉会把每秒次数打下去。 */
-            if (
-              guestActuallyExecuting(ordinal)
-              || supervisorNeedsCpu()
-              || (ordinal !== 0 && firmwareOwesKeyPoll())
-            ) {
-              await yieldHostTurn();
-              continue;
-            }
             /* 装入核在等固件把 4096 写成 1。固件若停在让出上，先把它拉起来。
                拉起之后按墙钟等剩余毫秒，不再把这次等待挂在消息通道上。
                通道那一次让出若没有回来，循环就停在 await 上，期限到了也不会再看一眼。
@@ -3465,9 +3432,22 @@ export namespace ZerOS {
               pokeFirmwareYield();
             }
             const left = deadline - performance.now();
-            if (left < HostTickMs) {
+            if (left <= 0) {
               break;
             }
+            if (left < HostTickMs) {
+              /* A 1 ms dwell used to fall through this branch without waiting,
+                 turning kernel polling loops into tens of thousands of
+                 synchronous bridge round-trips per second.  Wait out the last
+                 sub-tick slice as a real short timer so dwell(1) yields at
+                 least one host tick without spinning. */
+              await new Promise<void>((resolve): void => {
+                setTimeout(resolve, Math.max(1, Math.ceil(left)));
+              });
+              break;
+            }
+            /* 等待期间不连续让出：客程序在跑时其它核的 dwell 仍走墙钟或
+               waitSched，避免每秒数十万次消息通道空转和真实取指争同一线程。 */
             await Promise.race([waitSpan(left), waitSched()]);
           }
         } finally {
@@ -3755,7 +3735,7 @@ export namespace ZerOS {
        * 量「客核正在被吸收的突发里」从置上共享抢占字到离开运行态的墙钟。
        * 字只在这一拍已经交给核心线程之后置 1。没有抢占时，1 毫秒和 10 万条上限都不改短。
        * stopIfPreempted 仍看宿主上的 preemptRequested。核心线程看的是共享字，不是这个布尔。
-       * 没停在指令边界、或这一拍不是 512 到 1024 条的客核突发，都不算进样本。
+       * 没停在指令边界、或这一拍不是统一 1 毫秒时间片下的客核突发，都不算进样本。
        */
       export async function collectAbsorbPreempt(sampleCount: number): Promise<{
         readonly ok: boolean;
@@ -3800,14 +3780,14 @@ export namespace ZerOS {
         const emptySkip = { notInBurst: 0, outsideStretch: 0, notStopped: 0 };
         const probeNote = [
           "CpuRuntime.collectAbsorbPreempt 只在突发已经交给核心线程时用 Atomics 把共享抢占字置 1。",
-          "核心线程每 128 条读这个字。字是 0 时仍跑满 1 毫秒或 10 万条。宿主布尔不能代替这次读取。",
-          "不能吸收的指令仍马上停。引导的 2048 条上限没有拉长，也没有拉短。",
+          "核心线程每 128 条读这个字。字是 0 时仍跑满 1 毫秒时间片或 10 万条安全上限。宿主布尔不能代替这次读取。",
+          "所有解释突发共用时间切片，不再有按引导或终端状态切换的条件条数预算。",
         ] as const;
         const workload = {
           guestOrdinal: 1,
-          burstCap: 1024,
+          burstCap: BurstCap,
           loop: "128 条 add 加 jmp 回到这 128 条",
-          stretch: "计时器把客核这一拍收成 1024 条；没有抢占时仍跑满 1 毫秒或最多 10 万条。共享字为 1 时在 128 条边界停下",
+          stretch: "统一 1 毫秒时间片与 10 万条安全上限；共享字为 1 时在 128 条边界停下",
         };
         const failReport = (message: string, loopError = ""): {
           ok: false;
@@ -3916,7 +3896,7 @@ export namespace ZerOS {
         guest.stopKind = 0;
         guest.sliceQuota = 0;
         guest.sliceLeft = 0;
-        /* 只借计时器把突发上限收成 1024。不登记陷入范围，到点也不会改指令流。 */
+        /* 借计时器模拟外部事件；新调度不按计时器把突发压成固定条数，仍使用统一 1 毫秒时间片。 */
         const zap = zapCoreState(guestOrdinal);
         zap.range = null;
         zap.ipiPending = null;
@@ -3995,7 +3975,7 @@ export namespace ZerOS {
             }
             const limit = absorbBurstLimit.get(guestOrdinal) ?? -1;
             const markedGuest = absorbBurstGuest.get(guestOrdinal) === true;
-            if (!markedGuest || limit < 512 || limit > 1024) {
+            if (!markedGuest || limit !== BurstCap) {
               outsideStretch += 1;
               await yieldHostTurn();
               continue;
@@ -4099,7 +4079,7 @@ export namespace ZerOS {
             ? `真实停下的样本只有 ${String(samples.length)}，循环先失败了。`
             : `真实停下的样本只有 ${String(samples.length)}，没有把没发生的请求算成 0。`;
         } else {
-          attribution = `collectAbsorbPreempt 在突发已经交给核心线程之后用 Atomics 把共享字置 1。核心线程每 128 条读一次，读到 1 就停。字是 0 时仍跑满 1 毫秒或 10 万条。${String(capHits)} 次先到了 10 万条，${String(earlyStops)} 次在 10 万条之前返回。`;
+          attribution = `collectAbsorbPreempt 在突发已经交给核心线程之后用 Atomics 把共享字置 1。核心线程每 128 条读一次，读到 1 就停。字是 0 时仍跑到 1 毫秒时间片或 10 万条安全上限。${String(capHits)} 次先到了 10 万条，${String(earlyStops)} 次在 10 万条之前返回。`;
           if (p50Ms !== null && p99Ms !== null && maxMs !== null) {
             attribution += ` p50 是 ${msText(p50Ms)} 毫秒，p99 是 ${msText(p99Ms)} 毫秒，最大值是 ${msText(maxMs)} 毫秒。`;
           }
@@ -4294,7 +4274,7 @@ export namespace ZerOS {
             ipiPending = nativeIpiPeek(guestOrdinal) !== null;
             const code = new Uint8Array([0xeb, 0xfe, 0x0f, 0x3f, 0x22, 0x00, 0xf4]);
             const symbol = "timerTrapEntry";
-            const image = new Uint8Array(12 + code.length + 4 + 1 + symbol.length + 4);
+            const image = new Uint8Array(12 + code.length + 4 + 1 + symbol.length + 4 + 8);
             image[0] = 0x5a;
             image[1] = 0x4e;
             image[2] = 0x42;
@@ -4312,6 +4292,7 @@ export namespace ZerOS {
             }
             cursor += symbol.length;
             image[cursor] = 2;
+            cursor += 4;
             await nativeInstallTestImage(0, BigInt(guestOrdinal), image);
             guestMarked = requireOrdinal(guestOrdinal).guest;
             hooks.reset(guestOrdinal);
@@ -4840,7 +4821,9 @@ export namespace ZerOS {
 
       /**
        * 抢占请求到了就停在这条。
-       * 先从正在执行的集合里拿走，再叫醒监督核，避免它看见核心仍忙。
+       * 停机原因和下一个执行点先落稳；等待抢占的监督核由 runSequence 的
+       * finally 在 sequenceBusy 清掉、回复落完后再叫醒，避免它抢在同一条
+       * 序列收尾前读到半截寄存器或仍标记忙碌的核心。否则它看见核心仍忙。
        */
       function stopIfPreempted(ordinal: number, cursor: number): boolean {
         const core = requireOrdinal(ordinal);
@@ -4853,11 +4836,6 @@ export namespace ZerOS {
         noteStop(ordinal, StopReasonYielded, cursor, instructionOp(ordinal, cursor), "");
         park(ordinal, cursor, 1);
         sequenceBusy.delete(ordinal);
-        const resolve = core.preemptResolve;
-        core.preemptResolve = null;
-        if (resolve !== null) {
-          resolve();
-        }
         return true;
       }
 
@@ -5055,7 +5033,7 @@ export namespace ZerOS {
       /** 兼容任务可以访问尾区（含页 0 的陷入帧）。页 0 只放行宿主侧的帧读写跨度；
           用户指令碰页 0 由 compatUserOfBit 单独拒掉，不靠这道窗口判断。 */
       function compatTailOk(ordinal: number, address: bigint, bits: number): boolean {
-        if (compatOwner !== ordinal || bits < 1) {
+        if (!compatOwners.has(ordinal) || bits < 1) {
           return false;
         }
         const low = BigInt(MapEndBits);
@@ -5209,6 +5187,8 @@ export namespace ZerOS {
         cursor: number,
         steps: readonly CpuInstruction[] | null,
         limit: number,
+        inject: { readonly register: number; readonly value: bigint } | null = null,
+        programKey: string | null = null,
       ): Promise<{ readonly cursor: number; readonly executed: number }> {
         const core = requireOrdinal(ordinal);
         if (core.state !== CoreStateRunning) {
@@ -5259,6 +5239,8 @@ export namespace ZerOS {
             guest: core.guest,
             trace: traceParentOf(ordinal),
             ...(steps === null ? {} : { steps }),
+            ...(inject === null ? {} : { inject }),
+            ...(programKey === null ? {} : { programKey }),
           });
         });
       }
@@ -5408,20 +5390,24 @@ export namespace ZerOS {
       const paintQueue = new Map<number, Record<string, unknown>[]>();
 
       /**
-       * 下一次加速命令要附带的字形标量。
+       * 下一次加速命令要附带的字形标量，按核心隔离。
        * 监督核在自己的缓冲里抄完再调用加速，避免每行字符串都先把数据窗刷到主板上。
-       * 只活到紧接着的那一次 nativeAccel，免得串到别的绘制上。
+       * 只活到紧接在该核心上的那一次 FontDraw，别的核心取自己的槽，不能拿走这里的字节。
        */
-      let stagedFont: Uint8Array | null = null;
+      const stagedFont = new Map<number, Uint8Array>();
 
-      /** 把刚从本核心缓冲抄出的标量交给下一次画字符串。 */
-      export function stageNativeFont(bytes: Uint8Array): void {
-        stagedFont = bytes;
+      /** 把刚从本核心缓冲抄出的标量交给该核心下一次画字符串；null 清掉旧暂存。 */
+      export function stageNativeFont(ordinal: number, bytes: Uint8Array | null): void {
+        if (bytes === null) {
+          stagedFont.delete(ordinal);
+          return;
+        }
+        stagedFont.set(ordinal, bytes);
       }
 
-      function takeStagedFont(): Uint8Array | null {
-        const held = stagedFont;
-        stagedFont = null;
+      function takeStagedFont(ordinal: number): Uint8Array | null {
+        const held = stagedFont.get(ordinal) ?? null;
+        stagedFont.delete(ordinal);
         return held;
       }
 
@@ -5453,8 +5439,7 @@ export namespace ZerOS {
        * 先单独送一队再呈现的话，每个键都要多等一次显卡往返。
        * 这条在显卡接受该帧时返回。画面副本由主板在返回之后交到页面。
        */
-      export async function nativePresent(ordinal: number): Promise<void> {
-        refuseGpu(ordinal);
+      async function presentHost(ordinal: number): Promise<void> {
         const queued = takePaintQueue(ordinal);
         const message: Record<string, unknown> = { kind: "gpu", gpuOp: "present", resolved: true };
         if (queued.length > 0) {
@@ -5464,6 +5449,11 @@ export namespace ZerOS {
         if (ordinal === 2) {
           noteTerminalLive();
         }
+      }
+
+      export async function nativePresent(ordinal: number): Promise<void> {
+        refuseGpu(ordinal);
+        await presentHost(ordinal);
       }
 
       /**
@@ -5495,7 +5485,7 @@ export namespace ZerOS {
        * 做一步固定功能绘制。
        * 操作码是整数。四个参数是二进制 64 的位型。结果写回调用方的原生寄存器。
        */
-      export async function nativeAccel(
+      async function accelHost(
         ordinal: number,
         operation: bigint,
         a: bigint,
@@ -5503,8 +5493,231 @@ export namespace ZerOS {
         c: bigint,
         d: bigint,
       ): Promise<bigint> {
-        refuseGpu(ordinal);
-        const staged = takeStagedFont();
+        const numericOp = Number(operation);
+        if (numericOp === 44 || numericOp === 45) {
+          const decoded = new DataView(new ArrayBuffer(8));
+          const asInt = (bits: bigint): number | null => {
+            decoded.setBigInt64(0, BigInt.asIntN(64, bits), true);
+            const value = decoded.getFloat64(0, true);
+            if (!Number.isSafeInteger(value)) {
+              return null;
+            }
+            return value;
+          };
+          const dstBit = asInt(a);
+          const firstBit = asInt(b);
+          let secondBit: number | null = null;
+          let packed: number | null;
+          if (numericOp === 44) {
+            secondBit = asInt(c);
+            packed = asInt(d);
+          } else {
+            packed = asInt(c);
+          }
+          if (
+            dstBit === null || firstBit === null || packed === null
+            || dstBit < 0 || firstBit < 0 || dstBit % 8 !== 0 || firstBit % 8 !== 0
+            || (numericOp === 44 && (secondBit === null || secondBit < 0 || secondBit % 8 !== 0))
+            || packed < 4
+          ) {
+            fail("compute arguments are invalid");
+          }
+          const count = Math.floor(packed / 4);
+          const opArg = packed - count * 4;
+          if (!Number.isSafeInteger(count) || count < 1 || count > 4194304 || opArg < 0 || opArg > 3) {
+            fail("compute arguments are invalid");
+          }
+          const byteLength = count * 4;
+          const firstBytes = await nativeReadSpan(ordinal, BigInt(firstBit), byteLength);
+          if (firstBytes.length !== byteLength) {
+            fail("compute input read was short");
+          }
+          let combined: Uint8Array;
+          if (numericOp === 44) {
+            const secondBytes = await nativeReadSpan(ordinal, BigInt(secondBit ?? 0), byteLength);
+            if (secondBytes.length !== byteLength) {
+              fail("compute input read was short");
+            }
+            combined = new Uint8Array(byteLength * 2);
+            combined.set(firstBytes, 0);
+            combined.set(secondBytes, byteLength);
+          } else {
+            combined = firstBytes;
+          }
+          await flushPaintQueue(ordinal);
+          const outcomeBytes = numericOp === 44 ? byteLength : 4;
+          await gpu(ordinal, {
+            kind: "gpu",
+            gpuOp: "accel",
+            resolved: true,
+            register: 0,
+            operation,
+            a,
+            b,
+            c,
+            d,
+            bytes: combined,
+            computeDst: dstBit,
+            computeBytes: outcomeBytes,
+          });
+          nativeForgetRange(ordinal, BigInt(dstBit), outcomeBytes);
+          return BigInt(outcomeBytes);
+        }
+        if (numericOp === 46 || numericOp === 47 || numericOp === 48 || numericOp === 49) {
+          const decoded = new DataView(new ArrayBuffer(8));
+          const asInt = (bits: bigint): number | null => {
+            decoded.setBigInt64(0, BigInt.asIntN(64, bits), true);
+            const value = decoded.getFloat64(0, true);
+            if (!Number.isSafeInteger(value)) {
+              return null;
+            }
+            return value;
+          };
+          let bytes: Uint8Array | undefined;
+          if (numericOp === 46) {
+            const address = asInt(a);
+            const width = asInt(b);
+            const height = asInt(c);
+            const textureId = asInt(d);
+            if (
+              address === null || width === null || height === null || textureId === null
+              || address < 0 || address % 8 !== 0
+              || width < 1 || height < 1 || width > FrameEdgeMax || height > FrameEdgeMax
+              || textureId < 0 || textureId > 1048576
+            ) {
+              fail("texture upload arguments are invalid");
+            }
+            const pixels = width * height;
+            if (!Number.isSafeInteger(pixels) || pixels > FramePixelMaxCount) {
+              fail("texture upload size is invalid");
+            }
+            const byteLength = pixels * 4;
+            if (!Number.isSafeInteger(byteLength) || BigInt(address) + BigInt(byteLength) * 8n > BigInt(Machine.LineBits)) {
+              fail("texture upload size is invalid");
+            }
+            bytes = await nativeReadSpan(ordinal, BigInt(address), byteLength);
+            if (bytes.length !== byteLength) {
+              fail("texture upload input read was short");
+            }
+          } else if (numericOp === 47) {
+            const verticesBit = asInt(a);
+            const indicesBit = asInt(b);
+            const packed = asInt(c);
+            const textureId = asInt(d);
+            if (
+              verticesBit === null || indicesBit === null || packed === null || textureId === null
+              || verticesBit < 0 || indicesBit < 0 || verticesBit % 8 !== 0 || indicesBit % 8 !== 0
+              || textureId < 0 || textureId > 1048576 || packed < 1
+            ) {
+              fail("triangle arguments are invalid");
+            }
+            const vertexCount = packed % 1048576;
+            const indexCount = Math.floor(packed / 1048576);
+            if (
+              vertexCount < 1 || vertexCount > 1048576
+              || indexCount < 3 || indexCount > 1048576 || indexCount % 3 !== 0
+            ) {
+              fail("triangle counts are invalid");
+            }
+            const vertexBytes = vertexCount * 24;
+            const indexBytes = indexCount * 4;
+            const vertices = await nativeReadSpan(ordinal, BigInt(verticesBit), vertexBytes);
+            const indices = await nativeReadSpan(ordinal, BigInt(indicesBit), indexBytes);
+            if (vertices.length !== vertexBytes || indices.length !== indexBytes) {
+              fail("triangle input read was short");
+            }
+            bytes = new Uint8Array(vertexBytes + indexBytes);
+            bytes.set(vertices, 0);
+            bytes.set(indices, vertexBytes);
+          } else if (numericOp === 49) {
+            const verticesBit = asInt(a);
+            const indicesBit = asInt(b);
+            const packed = asInt(c);
+            const packedInstances = asInt(d);
+            if (
+              verticesBit === null || indicesBit === null || packed === null || packedInstances === null
+              || verticesBit < 0 || indicesBit < 0 || verticesBit % 8 !== 0 || indicesBit % 8 !== 0
+              || packed < 1 || packedInstances < 1048576
+            ) {
+              fail("instance draw arguments are invalid");
+            }
+            const vertexCount = packed % 1048576;
+            const indexCount = Math.floor(packed / 1048576);
+            const instanceCount = Math.floor(packedInstances / 1048576);
+            const textureId = packedInstances % 1048576;
+            if (
+              vertexCount < 1 || vertexCount > 1048576
+              || indexCount < 3 || indexCount > 1048576 || indexCount % 3 !== 0
+              || instanceCount < 1 || instanceCount > 1048576 || textureId < 0 || textureId >= 1048576
+            ) {
+              fail("instance draw counts are invalid");
+            }
+            const vertexBytes = vertexCount * 24;
+            const indexBytes = indexCount * 4;
+            const instanceBytes = instanceCount * 24;
+            const vertices = await nativeReadSpan(ordinal, BigInt(verticesBit), vertexBytes);
+            const indices = await nativeReadSpan(ordinal, BigInt(indicesBit), indexBytes);
+            const instances = await nativeReadSpan(
+              ordinal,
+              BigInt(indicesBit) + BigInt(indexBytes) * 8n,
+              instanceBytes,
+            );
+            if (vertices.length !== vertexBytes || indices.length !== indexBytes || instances.length !== instanceBytes) {
+              fail("instance draw input read was short");
+            }
+            bytes = new Uint8Array(vertexBytes + indexBytes + instanceBytes);
+            bytes.set(vertices, 0);
+            bytes.set(indices, vertexBytes);
+            bytes.set(instances, vertexBytes + indexBytes);
+          }
+          await flushPaintQueue(ordinal);
+          const message: Record<string, unknown> = {
+            kind: "gpu",
+            gpuOp: "accel",
+            resolved: true,
+            register: 0,
+            operation,
+            a,
+            b,
+            c,
+            d,
+          };
+          if (bytes !== undefined) {
+            message["bytes"] = bytes;
+          }
+          const result = await gpu(ordinal, message);
+          return result.Value;
+        }
+        /* 字形标量只属于紧接在该核心上的 FontDraw；其它加速命令不能消费或丢弃它。 */
+        let staged = operation === 42n ? takeStagedFont(ordinal) : null;
+        /* 原生字体面直接按位地址读文件，字节按实际长度分块取回；参数不合法时交给显卡拒绝。 */
+        if (operation === 40n && staged === null) {
+          const decodedFont = new DataView(new ArrayBuffer(8));
+          const fontInt = (bits: bigint): number | null => {
+            decodedFont.setBigInt64(0, BigInt.asIntN(64, bits), true);
+            const value = decodedFont.getFloat64(0, true);
+            if (!Number.isSafeInteger(value)) {
+              return null;
+            }
+            return value;
+          };
+          const address = fontInt(a);
+          const length = fontInt(b);
+          const ppem = fontInt(c);
+          if (
+            address !== null
+            && length !== null
+            && ppem !== null
+            && address >= 0
+            && address % 8 === 0
+            && length >= 1
+            && ppem >= 1
+            && ppem <= 256
+            && BigInt(address) + BigInt(length) * 8n <= BigInt(Machine.LineBits)
+          ) {
+            staged = await nativeReadSpan(ordinal, BigInt(address), length);
+          }
+        }
         /*
          * 监督核和固件的矩形、字形都先攒着，呈现时一次送进显卡。
          * 固件设置页每个字都单独往返时，一帧要几十上百次消息，画面要等 5 到 20 秒。
@@ -5512,7 +5725,9 @@ export namespace ZerOS {
          * 监督核画字符串时，标量已经抄在 staged 里，队列带着这些字节，显卡不必再读线性位元。
          * 缓冲里缺标量时先读回八位组再入队，不把这一行单独送进显卡。
          */
-        if (ordinal === 0 && operation !== 40n) {
+        /* Frame/GenTexture/FontFace 有可观察返回值，不能混进无返回的绘制队列。 */
+        const queueablePaint = operation !== 29n && operation !== 38n && operation !== 39n && operation !== 40n;
+        if (ordinal === 0 && queueablePaint) {
           queuePaint(ordinal, {
             gpuOp: "accel",
             operation: Number(operation),
@@ -5523,7 +5738,7 @@ export namespace ZerOS {
           });
           return 0n;
         }
-        if (ordinal === 2 && operation !== 40n && (operation !== 42n || staged !== null)) {
+        if (ordinal === 2 && queueablePaint && (operation !== 42n || staged !== null)) {
           const item: Record<string, unknown> = {
             gpuOp: "accel",
             operation: Number(operation),
@@ -5561,9 +5776,10 @@ export namespace ZerOS {
             && address >= 0
             && address % 8 === 0
             && glyphs > 0
-            && glyphs <= 4096
+            && glyphs <= Math.floor(Number.MAX_SAFE_INTEGER / 4)
+            && BigInt(address) + BigInt(glyphs) * 32n <= BigInt(Machine.LineBits)
           ) {
-            const bytes = await nativeReadSpan(ordinal, BigInt(address / 8), glyphs * 4);
+            const bytes = await nativeReadSpan(ordinal, BigInt(address), glyphs * 4);
             if (bytes.length === glyphs * 4) {
               queuePaint(ordinal, {
                 gpuOp: "accel",
@@ -5598,6 +5814,18 @@ export namespace ZerOS {
         return result.Value;
       }
 
+      export async function nativeAccel(
+        ordinal: number,
+        operation: bigint,
+        a: bigint,
+        b: bigint,
+        c: bigint,
+        d: bigint,
+      ): Promise<bigint> {
+        refuseGpu(ordinal);
+        return await accelHost(ordinal, operation, a, b, c, d);
+      }
+
       /** 读回借走的 ZAP 寄存器。不占一拍。 */
       async function borrowRegister(ordinal: number, slot: number): Promise<bigint> {
         return peekRegister(ordinal, slot);
@@ -5620,20 +5848,24 @@ export namespace ZerOS {
       }
 
       /** 交换扩展口的 8 个八位组。结果是换回来的那个字。 */
-      export async function nativeExchange(ordinal: number, port: bigint, direction: bigint, data: bigint): Promise<bigint> {
-        refuseGuest(ordinal, "xchg");
-        const saved = await readRegisters(ordinal);
-        try {
-          await placeMany(ordinal, [1, 2, 3], [port, direction, data]);
-          await beginCommand(ordinal, { kind: "xchg", port: 1, direction: 2, data: 3 });
-          return await borrowRegister(ordinal, 3);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
-        }
+      async function exchangeHost(ordinal: number, port: bigint, direction: bigint, data: bigint): Promise<bigint> {
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "xchg",
+          port,
+          direction,
+          data,
+        });
+        return result.Value;
       }
 
-      /** 按句柄把扩展口上的字节写到位地址。回复是实际写下的个数。 */
-      export async function nativeCarry(
+      export async function nativeExchange(ordinal: number, port: bigint, direction: bigint, data: bigint): Promise<bigint> {
+        refuseGuest(ordinal, "xchg");
+        return await exchangeHost(ordinal, port, direction, data);
+      }
+
+      async function carryHost(
         ordinal: number,
         port: bigint,
         handle: bigint,
@@ -5641,7 +5873,6 @@ export namespace ZerOS {
         address: bigint,
         count: bigint,
       ): Promise<bigint> {
-        refuseGuest(ordinal, "carry");
         if (address < 0n || address % 8n !== 0n) {
           fail("carry address is not aligned");
         }
@@ -5651,29 +5882,46 @@ export namespace ZerOS {
         if (count > 0n) {
           withinBound(ordinal, address, Number(count) * 8);
         }
-        const saved = await readRegisters(ordinal);
-        try {
-          await placeMany(ordinal, [1, 2, 3, 4, 5], [port, handle, offset, address, count]);
-          await beginCommand(ordinal, {
-            kind: "carry",
-            destination: 0,
-            port: 1,
-            handle: 2,
-            offset: 3,
-            address: 4,
-            count: 5,
-          });
-          return await borrowRegister(ordinal, 0);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
+        const portNumber = nativeHostNumber(port);
+        const handleNumber = nativeHostNumber(handle);
+        const offsetNumber = nativeHostOffset(offset);
+        if (portNumber === null || handleNumber === null || offsetNumber === null) {
+          fail("fill command is incomplete");
         }
+        const direct = nativeDirectHost(
+          ordinal,
+          { kind: "carry", port: portNumber, handle: handleNumber, offset: offsetNumber, address, count: Number(count) },
+          "a handle read failed",
+        );
+        if (direct !== null) {
+          return direct;
+        }
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "carry",
+          port,
+          handle,
+          offset,
+          address,
+          count,
+        });
+        return result.Value;
       }
 
-      /**
-       * 把请求八位组交给扩展口，应答写到另一段位地址。
-       * 成功时结果是写下的个数。失败时是设备状态的相反数，并且不应答。
-       */
-      export async function nativeOffer(
+      export async function nativeCarry(
+        ordinal: number,
+        port: bigint,
+        handle: bigint,
+        offset: bigint,
+        address: bigint,
+        count: bigint,
+      ): Promise<bigint> {
+        refuseGuest(ordinal, "carry");
+        return await carryHost(ordinal, port, handle, offset, address, count);
+      }
+
+      async function offerHost(
         ordinal: number,
         port: bigint,
         request: bigint,
@@ -5681,7 +5929,6 @@ export namespace ZerOS {
         reply: bigint,
         limit: bigint,
       ): Promise<bigint> {
-        refuseGuest(ordinal, "offer");
         if (request < 0n || request % 8n !== 0n || reply < 0n || reply % 8n !== 0n) {
           fail("offer address is not aligned");
         }
@@ -5694,27 +5941,51 @@ export namespace ZerOS {
         if (limit > 0n) {
           withinBound(ordinal, reply, Number(limit) * 8);
         }
-        const saved = await readRegisters(ordinal);
-        try {
-          await placeMany(ordinal, [1, 2, 3, 4, 5], [port, request, length, reply, limit]);
-          await beginCommand(ordinal, {
-            kind: "offer",
-            destination: 0,
-            port: 1,
-            request: 2,
-            length: 3,
-            reply: 4,
-            limit: 5,
-          });
-          return await borrowRegister(ordinal, 0);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
+        const portNumber = nativeHostNumber(port);
+        if (portNumber === null) {
+          fail("offer command is incomplete");
         }
+        const direct = nativeDirectHost(
+          ordinal,
+          {
+            kind: "offer",
+            port: portNumber,
+            request,
+            length: Number(length),
+            reply,
+            limit: Number(limit),
+          },
+          "an offer failed",
+        );
+        if (direct !== null) {
+          return direct;
+        }
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "offer",
+          port,
+          request,
+          length,
+          reply,
+          limit,
+        });
+        return result.Value;
       }
 
-      /** 把扩展口已经准备好的应答写到位地址。至多搬运上界个八位组。 */
-      export async function nativeFill(ordinal: number, port: bigint, address: bigint, count: bigint): Promise<bigint> {
-        refuseGuest(ordinal, "fill");
+      export async function nativeOffer(
+        ordinal: number,
+        port: bigint,
+        request: bigint,
+        length: bigint,
+        reply: bigint,
+        limit: bigint,
+      ): Promise<bigint> {
+        refuseGuest(ordinal, "offer");
+        return await offerHost(ordinal, port, request, length, reply, limit);
+      }
+
+      async function fillHost(ordinal: number, port: bigint, address: bigint, count: bigint): Promise<bigint> {
         if (address < 0n || address % 8n !== 0n) {
           fail("fill address is not aligned");
         }
@@ -5724,55 +5995,111 @@ export namespace ZerOS {
         if (count > 0n) {
           withinBound(ordinal, address, Number(count) * 8);
         }
-        const saved = await readRegisters(ordinal);
-        try {
-          await place(ordinal, 1, port);
-          await place(ordinal, 2, address);
-          await place(ordinal, 3, count);
-          await beginCommand(ordinal, { kind: "fill", destination: 0, port: 1, address: 2, count: 3 });
-          return await borrowRegister(ordinal, 0);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
+        const portNumber = nativeHostNumber(port);
+        if (portNumber === null) {
+          fail("carry command is incomplete");
         }
+        const direct = nativeDirectHost(
+          ordinal,
+          { kind: "fill", port: portNumber, address, count: Number(count) },
+          "this port cannot carry",
+        );
+        if (direct !== null) {
+          return direct;
+        }
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "fill",
+          port,
+          address,
+          count,
+        });
+        return result.Value;
+      }
+
+      export async function nativeFill(ordinal: number, port: bigint, address: bigint, count: bigint): Promise<bigint> {
+        refuseGuest(ordinal, "fill");
+        return await fillHost(ordinal, port, address, count);
+      }
+
+      async function portStateHost(ordinal: number, port: bigint): Promise<bigint> {
+        const portNumber = nativeHostNumber(port);
+        if (portNumber === null) {
+          fail("port state command is incomplete");
+        }
+        const direct = nativeDirectHost(ordinal, { kind: "port-state", port: portNumber }, "port state failed");
+        if (direct !== null) {
+          return direct;
+        }
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "port-state",
+          port,
+        });
+        return result.Value;
       }
 
       export async function nativePortState(ordinal: number, port: bigint): Promise<bigint> {
         refuseGuest(ordinal, "port.state");
-        const saved = await readRegisters(ordinal);
-        try {
-          await place(ordinal, 1, port);
-          await beginCommand(ordinal, { kind: "port-state", destination: 0, port: 1 });
-          return await borrowRegister(ordinal, 0);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
+        return await portStateHost(ordinal, port);
+      }
+
+      async function portCharHost(ordinal: number, port: bigint, offset: bigint): Promise<bigint> {
+        const portNumber = nativeHostNumber(port);
+        const offsetNumber = nativeHostNumber(offset);
+        if (portNumber === null || offsetNumber === null) {
+          fail("device id command is incomplete");
         }
+        const direct = nativeDirectHost(
+          ordinal,
+          { kind: "port-char", port: portNumber, offset: offsetNumber },
+          "device id read failed",
+        );
+        if (direct !== null) {
+          return direct;
+        }
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "port-char",
+          port,
+          offset,
+        });
+        return result.Value;
       }
 
       export async function nativePortChar(ordinal: number, port: bigint, offset: bigint): Promise<bigint> {
         refuseGuest(ordinal, "port.char");
-        const saved = await readRegisters(ordinal);
-        try {
-          await place(ordinal, 1, port);
-          await place(ordinal, 2, offset);
-          await beginCommand(ordinal, { kind: "port-char", destination: 0, port: 1, offset: 2 });
-          return await borrowRegister(ordinal, 0);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
-        }
+        return await portCharHost(ordinal, port, offset);
       }
 
       export async function nativePortByte(ordinal: number, port: bigint, field: bigint, offset: bigint): Promise<bigint> {
         refuseGuest(ordinal, "port.byte");
-        const saved = await readRegisters(ordinal);
-        try {
-          await place(ordinal, 1, port);
-          await place(ordinal, 2, field);
-          await place(ordinal, 3, offset);
-          await beginCommand(ordinal, { kind: "port-byte", destination: 0, port: 1, field: 2, offset: 3 });
-          return await borrowRegister(ordinal, 0);
-        } finally {
-          await restoreBorrowed(ordinal, saved);
+        const portNumber = nativeHostNumber(port);
+        const fieldNumber = nativeHostNumber(field);
+        const offsetNumber = nativeHostNumber(offset);
+        if (portNumber === null || fieldNumber === null || offsetNumber === null) {
+          fail("device field command is incomplete");
         }
+        const direct = nativeDirectHost(
+          ordinal,
+          { kind: "port-byte", port: portNumber, field: fieldNumber, offset: offsetNumber },
+          "device field read failed",
+        );
+        if (direct !== null) {
+          return direct;
+        }
+        const result = await beginCommand(ordinal, {
+          kind: "host",
+          resolved: true,
+          op: "port-byte",
+          port,
+          field,
+          offset,
+        });
+        return result.Value;
       }
 
       export async function nativeMap(ordinal: number, port: bigint, handle: bigint, length: bigint): Promise<bigint> {
@@ -5843,6 +6170,40 @@ export namespace ZerOS {
         return writeSpan(ordinal, address, bytes);
       }
 
+      /**
+       * 把主板上的一段线性内存搬到另一处，不经过核心页缓存。
+       * 有原生内存端口时由主板一次完成；没有端口时退回整段读和写。
+       */
+      export async function nativeMoveSpan(ordinal: number, from: bigint, to: bigint, length: number): Promise<void> {
+        if (!Number.isInteger(length) || length < 1 || length > MailboxSpanBytes
+          || from < 0n || to < 0n || from % 8n !== 0n || to % 8n !== 0n) {
+          fail("native move is outside the window");
+        }
+        if (!boundOk(ordinal, from, length * 8) || !boundOk(ordinal, to, length * 8)) {
+          fail("native move is outside the window");
+        }
+        if (nativeDirectEligible(ordinal)) {
+          await new Promise<void>((resolve, reject): void => {
+            const direct = nativeDirectSpan(ordinal, { kind: "move-span", from, to, length }, (record): void => {
+              if (record["ok"] === true) {
+                resolve();
+                return;
+              }
+              reject(new Error(memoryErrorMessage(record, "native move failed")));
+            });
+            if (!direct) {
+              reject(new Error("native move failed"));
+            }
+          });
+          return;
+        }
+        const bytes = await readSpan(ordinal, from, length);
+        if (bytes.length !== length) {
+          fail("native move read was short");
+        }
+        await writeSpan(ordinal, to, bytes);
+      }
+
       /** Host-only test write to a supervisor-hold word; bypasses a guest bound. */
       export function debugWriteSpan(ordinal: number, address: bigint, bytes: Uint8Array): Promise<void> {
         return writeSpan(ordinal, address, bytes);
@@ -5886,9 +6247,9 @@ export namespace ZerOS {
 
       export function nativePaceBudget(ordinal: number): number {
         const core = requireOrdinal(ordinal);
-        /* 监督核的同步突发要短：它和客核共用一条执行线程，一次跑太久会把换人、
-           键环和显示拍排到后面。5 千条大约是一圈主循环的量级。 */
-        const budget = ordinal === 2 ? Math.min(paceBudget(core.Hertz), 2500) : paceBudget(core.Hertz);
+        /* 所有核心共用统一墙钟切片：NativeCore 每 1 毫秒或 64 条检查边界返回，
+           不再按监督核身份压成固定条数。显式 slice 配额仍优先。 */
+        const budget = paceBudget(core.Hertz);
         if (core.sliceQuota > 0 && core.sliceLeft < budget) {
           return Math.max(core.sliceLeft, 0);
         }
@@ -5968,12 +6329,12 @@ export namespace ZerOS {
         wakeGate(ordinal);
       }
 
-      export function readNativeProgram(ordinal: number): { code: Uint8Array; base: bigint; state: NativeState } | null {
+      export function readNativeProgram(ordinal: number): { code: Uint8Array; base: bigint; state: NativeState; generation: number } | null {
         const core = requireOrdinal(ordinal);
         if (core.nativeCode === null || core.nativeBase === null || core.native === null) {
           return null;
         }
-        return { code: core.nativeCode, base: core.nativeBase, state: core.native };
+        return { code: core.nativeCode, base: core.nativeBase, state: core.native, generation: core.nativeGeneration };
       }
 
       /** 装入切断了还在跑的取指。不是程序失败，循环退出后由装入换上新映像。 */
@@ -6061,6 +6422,46 @@ export namespace ZerOS {
         return target;
       }
 
+      /** D1：解析结果按内容缓存（SHA-256 内容键，不看路径/时间戳）。 */
+      const ProgramImageCacheEntries = 16;
+      const ProgramImageCacheBytes = 8 * 1024 * 1024;
+      const imageParseCache = createImageParseCache(ProgramImageCacheEntries, ProgramImageCacheBytes);
+      let nextProgramImageId = 1;
+      const programImageIds = new WeakMap<ProgramImage, number>();
+      /** 按映像编号和窗口位移缓存已经重定位好的指令序列，反复派生同一程序不再重建对象。 */
+      const relocatedProgramCache = new Map<string, CpuInstruction[]>();
+      const RelocatedProgramCacheEntries = 24;
+
+      function decodeProgramImageCached(octets: Uint8Array): ProgramImage {
+        perfCounter(PerfProbeKind.CacheLookup, 1);
+        const before = imageParseCache.stats();
+        const inspection = inspectImage(octets, {
+          role: "any",
+          cache: imageParseCache,
+          maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+        });
+        const after = imageParseCache.stats();
+        if (after.hits > before.hits) {
+          perfCounter(PerfProbeKind.CacheHit, 1);
+          perfMark(PerfProbeKind.CacheHit, after.entries, octets.length);
+        } else {
+          perfCounter(PerfProbeKind.CacheMiss, 1);
+          perfMark(PerfProbeKind.CacheMiss, octets.length, octets.length);
+        }
+        if (after.evictions > before.evictions) {
+          perfCounter(PerfProbeKind.CacheEvict, after.evictions - before.evictions);
+        }
+        if (inspection.format !== "ZPB1" || inspection.program === null) {
+          fail("program image");
+        }
+        const image = inspection.program;
+        if (!programImageIds.has(image)) {
+          programImageIds.set(image, nextProgramImageId);
+          nextProgramImageId += 1;
+        }
+        return image;
+      }
+
       function coreOrdinal(value: bigint): number | null {
         if (value < 0n || value >= BigInt(declaredCoreCount)) {
           return null;
@@ -6081,6 +6482,14 @@ export namespace ZerOS {
           return Promise.resolve();
         }
         const core = requireOrdinal(ordinal);
+        if (core.zcp3System && core.zcp3 !== null) {
+          try {
+            core.zcp3.memory.writeRange(address, BigInt(bytes.length), bytes);
+            return Promise.resolve();
+          } catch (error: unknown) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
         if (core.installCut) {
           return Promise.reject(new InstallCut());
         }
@@ -6088,6 +6497,16 @@ export namespace ZerOS {
           installFail("memory access failed");
         }
         return new Promise<void>((resolve, reject): void => {
+          const direct = nativeDirectSpan(ordinal, { kind: "store-span", address, bytes }, (record): void => {
+            if (record["ok"] === true) {
+              resolve();
+              return;
+            }
+            reject(new Error(memoryErrorMessage(record, "native store failed")));
+          });
+          if (direct) {
+            return;
+          }
           core.deposited = resolve;
           core.depositReject = reject;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 90, 1);
@@ -6101,6 +6520,21 @@ export namespace ZerOS {
        */
       function writeSpans(ordinal: number, addresses: readonly bigint[], parts: readonly Uint8Array[]): Promise<void> {
         const core = requireOrdinal(ordinal);
+        if (core.zcp3System && core.zcp3 !== null) {
+          try {
+            for (let index = 0; index < addresses.length; index += 1) {
+              const address = addresses[index];
+              const bytes = parts[index];
+              if (address === undefined || bytes === undefined) {
+                return Promise.reject(new Error("memory access write is incomplete"));
+              }
+              core.zcp3.memory.writeRange(address, BigInt(bytes.length), bytes);
+            }
+            return Promise.resolve();
+          } catch (error: unknown) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
         if (core.installCut) {
           return Promise.reject(new InstallCut());
         }
@@ -6108,6 +6542,16 @@ export namespace ZerOS {
           installFail("memory access failed");
         }
         return new Promise<void>((resolve, reject): void => {
+          const direct = nativeDirectSpan(ordinal, { kind: "store-spans", addresses: addresses.slice(), parts: parts.slice() }, (record): void => {
+            if (record["ok"] === true) {
+              resolve();
+              return;
+            }
+            reject(new Error(memoryErrorMessage(record, "native store failed")));
+          });
+          if (direct) {
+            return;
+          }
           core.deposited = resolve;
           core.depositReject = reject;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 90, 2);
@@ -6116,12 +6560,999 @@ export namespace ZerOS {
       }
 
       /** 向正在执行的核心要一段八位组。核心先交自己写过的，其余再问主板。 */
+      /** 原生映像没有解释器私有写缓存。CPU 线程直接问主板，省掉核心工作者的两次转发。 */
+      let nativeMemoryPort: MessagePort | null = null;
+      let nativeMemoryTag = 0;
+      const nativeMemoryWaits = new Map<number, (record: Record<string, unknown>) => void>();
+
+      export function bindNativeMemoryPort(port: MessagePort): void {
+        nativeMemoryPort = port;
+        port.onmessage = (event: MessageEvent): void => {
+          const record = event.data as Record<string, unknown> | null;
+          if (record === null || typeof record !== "object") {
+            return;
+          }
+          const tag = record["tag"];
+          if (typeof tag !== "number") {
+            return;
+          }
+          const settle = nativeMemoryWaits.get(tag);
+          if (settle === undefined) {
+            return;
+          }
+          nativeMemoryWaits.delete(tag);
+          settle(record);
+        };
+        port.start();
+      }
+
+      /* -------------------------------------------------------------------- */
+      /* System ZBIN machine physical memory bridge                           */
+      /* -------------------------------------------------------------------- */
+
+      interface MachineMemoryBridge {
+        readonly control: Int32Array;
+        readonly words: BigInt64Array;
+        readonly lane: Uint8Array;
+      }
+
+      let machineMemoryBridge: MachineMemoryBridge | null = null;
+      let machineMemorySequence = 0;
+      const machineBridgeDecoder = new TextDecoder("utf-8", { fatal: false });
+      const MachineMaxSafeBig = BigInt(Number.MAX_SAFE_INTEGER);
+      const ClockBarBaseBytes = ClockWindowRoot.Hardware.Clock.BarBaseBytes;
+      const ClockBarEndBytes = ClockBarBaseBytes + ClockWindowRoot.Hardware.Clock.BarSizeBytes;
+      const ClockBarStartBitNum = ClockBarBaseBytes * 8;
+      const ClockBarEndBitNum = ClockBarEndBytes * 8;
+      const ClockTimerRegister = TimerRegisterRoot.Hardware.Clock.TimerRegister;
+      const ClockZclkMagic = ClockConfigRoot.Hardware.Clock.ZclkMagic;
+      const ClockZclkVersion = ClockConfigRoot.Hardware.Clock.ZclkVersion;
+      const ClockCoreCount = ClockConfigRoot.Hardware.Clock.CoreCount;
+      const ClockTimerVector = ClockConfigRoot.Hardware.Clock.TimerVector;
+      const FirmwareBreakWordBitNumber = 6592;
+      let machineFirmwareBreakWord = 0n;
+      let machineClockLocalActive = true;
+      let machineClockCountLatch = 0n;
+      let machineClockCountReady = false;
+      let machineClockRealtimeLatch = 0n;
+      let machineClockRealtimeReady = false;
+      function machineClockSampleNow(): bigint {
+        return BigInt(Math.floor(performance.now() * 1000000));
+      }
+      function machineClockLow32(value: bigint): bigint {
+        return BigInt(Number(value & 0xffffffffn));
+      }
+      function machineClockHigh32(value: bigint): bigint {
+        return BigInt(Number((value >> 32n) & 0xffffffffn));
+      }
+      function machineFirmwareBreakWrite(bitAddress: number, width: number, value: bigint): boolean {
+        if (bitAddress !== FirmwareBreakWordBitNumber || width !== 8) {
+          return false;
+        }
+        const word = BigInt.asUintN(64, value);
+        machineFirmwareBreakWord = word;
+        if (word === 0n) {
+          clearSupervisorBreakArm();
+        }
+        return true;
+      }
+      function machineFirmwareBreakRead(bitAddress: number, width: number): bigint | null {
+        if (bitAddress !== FirmwareBreakWordBitNumber || width !== 8) {
+          return null;
+        }
+        return machineFirmwareBreakWord;
+      }
+      function machineClockReadWordNumber(bitAddress: number, width: number): bigint | null {
+        if (!machineClockLocalActive || width !== 4 || bitAddress % 8 !== 0) {
+          return null;
+        }
+        const byteAddress = bitAddress / 8;
+        if (byteAddress < ClockBarBaseBytes || byteAddress + 4 > ClockBarEndBytes || (byteAddress - ClockBarBaseBytes) % 4 !== 0) {
+          return null;
+        }
+        const offset = byteAddress - ClockBarBaseBytes;
+        if (offset === ClockTimerRegister.Magic) return BigInt(ClockZclkMagic);
+        if (offset === ClockTimerRegister.Version) return BigInt(ClockZclkVersion);
+        if (offset === ClockTimerRegister.CoreCount) return BigInt(ClockCoreCount);
+        if (offset === ClockTimerRegister.Vector) return BigInt(ClockTimerVector);
+        if (offset === ClockTimerRegister.CoreSelect
+          || offset === ClockTimerRegister.Mode
+          || offset === ClockTimerRegister.Command
+          || offset === ClockTimerRegister.Status
+          || offset === ClockTimerRegister.DeadlineLo
+          || offset === ClockTimerRegister.DeadlineHi
+          || offset === ClockTimerRegister.OffsetLo
+          || offset === ClockTimerRegister.OffsetHi) {
+          return 0n;
+        }
+        if (offset === ClockTimerRegister.CountLo) {
+          const sample = machineClockSampleNow();
+          machineClockCountLatch = sample;
+          machineClockCountReady = true;
+          return machineClockLow32(sample);
+        }
+        if (offset === ClockTimerRegister.CountHi) {
+          if (!machineClockCountReady) {
+            machineClockCountLatch = machineClockSampleNow();
+            machineClockCountReady = true;
+          }
+          return machineClockHigh32(machineClockCountLatch);
+        }
+        if (offset === ClockTimerRegister.RealtimeLo) {
+          const sample = machineClockSampleNow();
+          machineClockRealtimeLatch = sample;
+          machineClockRealtimeReady = true;
+          return machineClockLow32(sample);
+        }
+        if (offset === ClockTimerRegister.RealtimeHi) {
+          if (!machineClockRealtimeReady) {
+            machineClockRealtimeLatch = machineClockSampleNow();
+            machineClockRealtimeReady = true;
+          }
+          return machineClockHigh32(machineClockRealtimeLatch);
+        }
+        return null;
+      }
+      function machineClockReadLocal(address: bigint, width: number): bigint | null {
+        if (!machineClockLocalActive || width !== 4 || address < 0n || address > MachineMaxSafeBig || (address & 7n) !== 0n) {
+          return null;
+        }
+        return machineClockReadWordNumber(Number(address), width);
+      }
+      const InputRingBaseBitNum = Number(InputRingBaseBitBig);
+      const InputRingEndBitNum = Number(InputRingEndBitBig);
+      const SmpLockBaseBitNum = Number(SmpLockBaseBitBig);
+      const SmpLockLimitBitNum = Number(SmpLockLimitBitBig);
+      const machinePageViews = new Map<number, DataView>();
+      let machineLastPageId = -1;
+      let machineLastPageView: DataView | null = null;
+
+      function machineDirectPageView(byteAddress: number): DataView | null {
+        const pageId = Math.floor(byteAddress / 4096);
+        if (pageId === machineLastPageId && machineLastPageView !== null) {
+          return machineLastPageView;
+        }
+        const known = machinePageViews.get(pageId);
+        if (known !== undefined) {
+          machineLastPageId = pageId;
+          machineLastPageView = known;
+          return known;
+        }
+        const page = RamPagePoolRoot.Hardware.Memory.ramPageViewNumber(pageId * 4096);
+        if (page === null) {
+          return null;
+        }
+        const view = new DataView(page.buffer, page.byteOffset, page.length);
+        if (machinePageViews.size < 1024) {
+          machinePageViews.set(pageId, view);
+        }
+        machineLastPageId = pageId;
+        machineLastPageView = view;
+        return view;
+      }
+
+      export function bindMachineRamPool(poolBuffer: SharedArrayBuffer, directoryBuffer: SharedArrayBuffer): void {
+        RamPagePoolRoot.Hardware.Memory.bindRamPageView(poolBuffer, directoryBuffer);
+      }
+
+      export function bindMachineMemoryBridge(controlBuffer: SharedArrayBuffer, laneBuffer: SharedArrayBuffer): void {
+        if (controlBuffer.byteLength < SyncMemoryControlBytes || laneBuffer.byteLength !== SyncMemoryLaneBytes) {
+          machineMemoryBridge = null;
+          return;
+        }
+        machineMemoryBridge = {
+          control: syncMemoryControlView(controlBuffer),
+          words: syncMemoryWordView(controlBuffer),
+          lane: new Uint8Array(laneBuffer),
+        };
+      }
+
+      function machineMemoryFail(status: number, message: string, address: bigint): never {
+        throw new Zcp3MemoryAccessErrorClass(status, message, address);
+      }
+
+      function machineMemoryBridgeCall(
+        kind: number,
+        opcode: number,
+        address: bigint,
+        data: bigint,
+        length: number,
+        payload: Uint8Array | null = null,
+      ): void {
+        if (machineClockLocalActive && (kind === SyncMemoryKind.WordWrite || kind === SyncMemoryKind.BulkWrite)) {
+          const clockStartBit = BigInt(ClockBarBaseBytes) * 8n;
+          const clockEndBit = BigInt(ClockBarEndBytes) * 8n;
+          const spanBits = kind === SyncMemoryKind.BulkWrite ? BigInt(Math.max(0, length)) * 8n : BigInt(Math.max(0, length));
+          if (address < clockEndBit && address + spanBits > clockStartBit) {
+            machineClockLocalActive = false;
+          }
+        }
+        const bridge = machineMemoryBridge;
+        const port = nativeMemoryPort;
+        if (bridge === null || port === null) {
+          machineMemoryFail(Zcp3Status.Denied, "machine memory bridge is not attached", address);
+        }
+        if (payload !== null) {
+          if (payload.length > bridge.lane.length) {
+            machineMemoryFail(Zcp3Status.Overflow, "machine memory bridge payload is too large", address);
+          }
+          bridge.lane.set(payload, 0);
+        }
+        machineMemorySequence += 1;
+        Atomics.store(bridge.words, SyncMemoryWord.Address, BigInt.asIntN(64, address));
+        Atomics.store(bridge.words, SyncMemoryWord.Data, BigInt.asIntN(64, data));
+        Atomics.store(bridge.control, SyncMemorySlot.Kind, kind);
+        Atomics.store(bridge.control, SyncMemorySlot.Opcode, opcode);
+        Atomics.store(bridge.control, SyncMemorySlot.Length, length);
+        Atomics.store(bridge.control, SyncMemorySlot.Seq, machineMemorySequence);
+        Atomics.store(bridge.control, SyncMemorySlot.Status, SyncMemoryStatus.Busy);
+        port.postMessage({ kind: "sync-memory" });
+        const started = performance.now();
+        for (;;) {
+          const status = Atomics.load(bridge.control, SyncMemorySlot.Status);
+          if (status === SyncMemoryStatus.Ok) {
+            return;
+          }
+          if (status === SyncMemoryStatus.Failed) {
+            const rawLength = Atomics.load(bridge.control, SyncMemorySlot.ErrorLength);
+            const count = Math.max(0, Math.min(rawLength, bridge.lane.length));
+            const message = machineBridgeDecoder.decode(bridge.lane.subarray(0, count));
+            machineMemoryFail(
+              Zcp3Status.Fault,
+              message.length > 0 ? message : "machine memory access failed",
+              address,
+            );
+          }
+          if (performance.now() - started > 60000) {
+            machineMemoryFail(Zcp3Status.Timeout, "machine memory bridge timed out", address);
+          }
+          const token = Atomics.load(bridge.control, SyncMemorySlot.Wake);
+          const statusNow = Atomics.load(bridge.control, SyncMemorySlot.Status);
+          if (statusNow !== SyncMemoryStatus.Busy) {
+            continue;
+          }
+          Atomics.wait(bridge.control, SyncMemorySlot.Wake, token, 1);
+        }
+      }
+
+      function machineMemoryOpcode(width: number, write: boolean): number {
+        if (width === 1) return write ? MemoryOpcodeStoreOctet : MemoryOpcodeLoadOctet;
+        if (width === 2) return write ? MemoryOpcodeStore16 : MemoryOpcodeLoad16;
+        if (width === 4) return write ? MemoryOpcodeStore32 : MemoryOpcodeLoad32;
+        return write ? MemoryOpcodeStore64 : MemoryOpcodeLoad64;
+      }
+
+      function machineInputRingIntersects(address: bigint, endBit: bigint): boolean {
+        return address < InputRingEndBitBig && endBit > InputRingBaseBitBig;
+      }
+
+      function machineSmpLockIntersects(address: bigint, endBit: bigint): boolean {
+        return address < SmpLockLimitBitBig && endBit > SmpLockBaseBitBig;
+      }
+
+      function machinePhysicalReadWord(address: bigint, width: number): bigint {
+        if (!Number.isInteger(width) || width < 1 || width > 8) {
+          machineMemoryFail(Zcp3Status.Invalid, "machine memory word width is invalid", address);
+        }
+        if (width !== 1 && width !== 2 && width !== 4 && width !== 8) {
+          let value = 0n;
+          for (let index = 0; index < width; index += 1) {
+            const byte = machinePhysicalReadWord(address + BigInt(index) * 8n, 1);
+            value |= byte << BigInt(index * 8);
+          }
+          return value;
+        }
+        if (address < 0n || (address & 7n) !== 0n) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory address is not octet aligned", address);
+        }
+        if (address <= MachineMaxSafeBig) {
+          const firmware = machineFirmwareBreakRead(Number(address), width);
+          if (firmware !== null) {
+            return firmware;
+          }
+        }
+        const clockLocal = machineClockReadLocal(address, width);
+        if (clockLocal !== null) {
+          return clockLocal;
+        }
+        if (address <= MachineMaxSafeBig) {
+          const bitAddress = Number(address);
+          const bits = width * 8;
+          const endNum = bitAddress + bits;
+          if (endNum <= Machine.LineBits
+            && !(bitAddress < InputRingEndBitNum && endNum > InputRingBaseBitNum)
+            && !(bitAddress < SmpLockLimitBitNum && endNum > SmpLockBaseBitNum)) {
+            const byteAddress = bitAddress / 8;
+            const offset = byteAddress & 4095;
+            if (offset + width <= 4096) {
+              const view = machineDirectPageView(byteAddress);
+              if (view !== null) {
+                if (width === 1) return BigInt(view.getUint8(offset));
+                if (width === 2) return BigInt(view.getUint16(offset, true));
+                if (width === 4) return BigInt(view.getUint32(offset, true));
+                return view.getBigUint64(offset, true);
+              }
+            }
+          }
+        }
+        const endBit = address + BigInt(width * 8);
+        if (machineInputRingIntersects(address, endBit)) {
+          if (address < InputRingBaseBitBig || endBit > InputRingEndBitBig) {
+            machineMemoryFail(Zcp3Status.Fault, "input ring access crosses the ring boundary", address);
+          }
+          const raw = inputRingReadWide(Number(address), width);
+          if (raw === null) {
+            machineMemoryFail(Zcp3Status.Fault, "input ring read failed", address);
+          }
+          return BigInt.asUintN(width * 8, raw);
+        }
+        if (machineSmpLockIntersects(address, endBit)) {
+          if (address < SmpLockBaseBitBig || endBit > SmpLockLimitBitBig) {
+            machineMemoryFail(Zcp3Status.Fault, "shared lock page access crosses the page boundary", address);
+          }
+          let value = 0n;
+          for (let index = 0; index < width; index += 1) {
+            const byte = smpLockReadByte(address + BigInt(index) * 8n);
+            if (byte === null) {
+              machineMemoryFail(Zcp3Status.Fault, "shared lock page read failed", address);
+            }
+            value |= BigInt(byte) << BigInt(index * 8);
+          }
+          return value;
+        }
+        const directRead = RamPagePoolRoot.Hardware.Memory.ramReadWord(address / 8n, width);
+        if (directRead !== null) {
+          return directRead;
+        }
+        machineMemoryBridgeCall(SyncMemoryKind.WordRead, machineMemoryOpcode(width, false), address, 0n, width);
+        const bridge = machineMemoryBridge;
+        if (bridge === null) {
+          machineMemoryFail(Zcp3Status.Denied, "machine memory bridge is not attached", address);
+        }
+        return BigInt.asUintN(width * 8, Atomics.load(bridge.words, SyncMemoryWord.Result));
+      }
+
+      function machinePhysicalWriteWord(address: bigint, width: number, value: bigint): void {
+        if (!Number.isInteger(width) || width < 1 || width > 8) {
+          machineMemoryFail(Zcp3Status.Invalid, "machine memory word width is invalid", address);
+        }
+        if (width !== 1 && width !== 2 && width !== 4 && width !== 8) {
+          for (let index = 0; index < width; index += 1) {
+            machinePhysicalWriteWord(
+              address + BigInt(index) * 8n,
+              1,
+              (value >> BigInt(index * 8)) & 0xffn,
+            );
+          }
+          return;
+        }
+        if (address < 0n || (address & 7n) !== 0n) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory address is not octet aligned", address);
+        }
+        if (address <= MachineMaxSafeBig) {
+          machineFirmwareBreakWrite(Number(address), width, value);
+        }
+        if (address <= MachineMaxSafeBig) {
+          const bitAddress = Number(address);
+          const bits = width * 8;
+          const endNum = bitAddress + bits;
+          if (endNum <= Machine.LineBits
+            && !(bitAddress < InputRingEndBitNum && endNum > InputRingBaseBitNum)
+            && !(bitAddress < SmpLockLimitBitNum && endNum > SmpLockBaseBitNum)) {
+            const byteAddress = bitAddress / 8;
+            const offset = byteAddress & 4095;
+            if (offset + width <= 4096) {
+              const view = machineDirectPageView(byteAddress);
+              if (view !== null) {
+                if (width === 1) {
+                  view.setUint8(offset, Number(value & 0xffn));
+                } else if (width === 2) {
+                  view.setUint16(offset, Number(value & 0xffffn), true);
+                } else if (width === 4) {
+                  view.setUint32(offset, Number(value & 0xffffffffn), true);
+                } else {
+                  view.setBigUint64(offset, BigInt.asUintN(64, value), true);
+                }
+                return;
+              }
+            }
+          }
+        }
+        const endBit = address + BigInt(width * 8);
+        if (machineInputRingIntersects(address, endBit)) {
+          if (address < InputRingBaseBitBig || endBit > InputRingEndBitBig) {
+            machineMemoryFail(Zcp3Status.Fault, "input ring access crosses the ring boundary", address);
+          }
+          if (!inputRingWriteWide(Number(address), width, BigInt.asUintN(width * 8, value))) {
+            machineMemoryFail(Zcp3Status.Fault, "input ring write failed", address);
+          }
+          return;
+        }
+        if (machineSmpLockIntersects(address, endBit)) {
+          if (address < SmpLockBaseBitBig || endBit > SmpLockLimitBitBig) {
+            machineMemoryFail(Zcp3Status.Fault, "shared lock page access crosses the page boundary", address);
+          }
+          for (let index = 0; index < width; index += 1) {
+            const byte = Number((value >> BigInt(index * 8)) & 0xffn);
+            if (!smpLockWriteByte(address + BigInt(index) * 8n, byte)) {
+              machineMemoryFail(Zcp3Status.Fault, "shared lock page write failed", address);
+            }
+          }
+          return;
+        }
+        if (RamPagePoolRoot.Hardware.Memory.ramWriteWord(address / 8n, width, value)) {
+          return;
+        }
+        machineMemoryBridgeCall(SyncMemoryKind.WordWrite, machineMemoryOpcode(width, true), address, value, width);
+      }
+
+      function machinePhysicalRange(address: bigint, length: bigint): number {
+        if (address < 0n || (address & 7n) !== 0n) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory span address is not octet aligned", address);
+        }
+        if (length < 0n || length > BigInt(Number.MAX_SAFE_INTEGER)) {
+          machineMemoryFail(Zcp3Status.Overflow, "machine memory span length is out of range", address);
+        }
+        const endBit = address + length * 8n;
+        if (endBit > BigInt(Machine.LineBits)) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory span exceeds the memory line", address);
+        }
+        return Number(length);
+      }
+
+      function machinePhysicalSpanRun(address: bigint, remaining: number, cap: number): number {
+        let bits = BigInt(remaining < cap ? remaining : cap) * 8n;
+        const endBit = address + bits;
+        const boundaries = [
+          InputRingBaseBitBig,
+          InputRingEndBitBig,
+          SmpLockBaseBitBig,
+          SmpLockLimitBitBig,
+          BigInt(Machine.LineBits),
+        ];
+        for (const boundary of boundaries) {
+          if (boundary > address && boundary < endBit) {
+            bits = boundary - address;
+          }
+        }
+        const bytes = Number(bits / 8n);
+        if (!Number.isSafeInteger(bytes) || bytes < 1) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory span is not octet aligned", address);
+        }
+        return bytes;
+      }
+
+      function machinePhysicalReadSpan(address: bigint, length: bigint): Uint8Array {
+        const total = machinePhysicalRange(address, length);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        while (offset < total) {
+          const bitAt = address + BigInt(offset) * 8n;
+          const run = machinePhysicalSpanRun(bitAt, total - offset, SyncMemoryLaneBytes);
+          if (bitAt >= InputRingBaseBitBig && bitAt < InputRingEndBitBig) {
+            const part = inputRingReadSpan(bitAt, run);
+            if (part === null) {
+              machineMemoryFail(Zcp3Status.Fault, "input ring span read failed", bitAt);
+            }
+            out.set(part, offset);
+          } else if (bitAt >= SmpLockBaseBitBig && bitAt < SmpLockLimitBitBig) {
+            const part = smpLockReadSpan(bitAt, run);
+            if (part === null) {
+              machineMemoryFail(Zcp3Status.Fault, "shared lock page span read failed", bitAt);
+            }
+            out.set(part, offset);
+          } else {
+            const byteBase = bitAt / 8n;
+            const span = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(byteBase, run);
+            if (span !== null) {
+              out.set(span, offset);
+            } else {
+              let direct = true;
+              let done = 0;
+              while (done < run) {
+                const address = byteBase + BigInt(done);
+                const page = RamPagePoolRoot.Hardware.Memory.ramPageBytes(address);
+                if (page === null) {
+                  direct = false;
+                  break;
+                }
+                const pageOffset = Number(address & 4095n);
+                let take = 4096 - pageOffset;
+                if (take > run - done) take = run - done;
+                out.set(page.subarray(pageOffset, pageOffset + take), offset + done);
+                done += take;
+              }
+              if (!direct) {
+                machineMemoryBridgeCall(SyncMemoryKind.BulkRead, 0, bitAt, 0n, run);
+                const bridge = machineMemoryBridge;
+                if (bridge === null) {
+                  machineMemoryFail(Zcp3Status.Denied, "machine memory bridge is not attached", bitAt);
+                }
+                out.set(bridge.lane.subarray(0, run), offset);
+              }
+            }
+          }
+          offset += run;
+        }
+        return out;
+      }
+
+      function machinePhysicalWriteSpan(address: bigint, bytes: Uint8Array): void {
+        const total = machinePhysicalRange(address, BigInt(bytes.length));
+        let offset = 0;
+        while (offset < total) {
+          const bitAt = address + BigInt(offset) * 8n;
+          const run = machinePhysicalSpanRun(bitAt, total - offset, SyncMemoryLaneBytes);
+          const part = bytes.subarray(offset, offset + run);
+          if (bitAt >= InputRingBaseBitBig && bitAt < InputRingEndBitBig) {
+            if (!inputRingWriteSpan(bitAt, part)) {
+              machineMemoryFail(Zcp3Status.Fault, "input ring span write failed", bitAt);
+            }
+          } else if (bitAt >= SmpLockBaseBitBig && bitAt < SmpLockLimitBitBig) {
+            if (!smpLockWriteSpan(bitAt, part)) {
+              machineMemoryFail(Zcp3Status.Fault, "shared lock page span write failed", bitAt);
+            }
+          } else {
+            const byteBase = bitAt / 8n;
+            const span = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(byteBase, run);
+            if (span !== null) {
+              span.set(part);
+            } else {
+              let direct = true;
+              let done = 0;
+              while (done < run) {
+                const address = byteBase + BigInt(done);
+                if (RamPagePoolRoot.Hardware.Memory.ramPageBytes(address) === null) {
+                  direct = false;
+                  break;
+                }
+                const pageOffset = Number(address & 4095n);
+                let take = 4096 - pageOffset;
+                if (take > run - done) take = run - done;
+                done += take;
+              }
+              if (direct) {
+                done = 0;
+                while (done < run) {
+                  const address = byteBase + BigInt(done);
+                  const page = RamPagePoolRoot.Hardware.Memory.ramPageBytes(address);
+                  if (page === null) {
+                    direct = false;
+                    break;
+                  }
+                  const pageOffset = Number(address & 4095n);
+                  let take = 4096 - pageOffset;
+                  if (take > run - done) take = run - done;
+                  page.set(part.subarray(done, done + take), pageOffset);
+                  done += take;
+                }
+              }
+              if (!direct) {
+                machineMemoryBridgeCall(SyncMemoryKind.BulkWrite, 0, bitAt, 0n, run, part);
+              }
+            }
+          }
+          offset += run;
+        }
+      }
+
+      function machinePhysicalFillSpan(address: bigint, length: bigint, value: number): void {
+        const total = machinePhysicalRange(address, length);
+        const byte = value & 0xff;
+        let offset = 0;
+        while (offset < total) {
+          const bitAt = address + BigInt(offset) * 8n;
+          const run = machinePhysicalSpanRun(bitAt, total - offset, SyncMemoryLaneBytes);
+          if (bitAt >= InputRingBaseBitBig && bitAt < InputRingEndBitBig) {
+            const part = new Uint8Array(run);
+            part.fill(byte);
+            if (!inputRingWriteSpan(bitAt, part)) {
+              machineMemoryFail(Zcp3Status.Fault, "input ring span fill failed", bitAt);
+            }
+          } else if (bitAt >= SmpLockBaseBitBig && bitAt < SmpLockLimitBitBig) {
+            const part = new Uint8Array(run);
+            part.fill(byte);
+            if (!smpLockWriteSpan(bitAt, part)) {
+              machineMemoryFail(Zcp3Status.Fault, "shared lock page span fill failed", bitAt);
+            }
+          } else {
+            const byteBase = bitAt / 8n;
+            const span = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(byteBase, run);
+            if (span !== null) {
+              span.fill(byte);
+            } else {
+              let direct = true;
+              let done = 0;
+              while (done < run) {
+                const address = byteBase + BigInt(done);
+                if (RamPagePoolRoot.Hardware.Memory.ramPageBytes(address) === null) {
+                  direct = false;
+                  break;
+                }
+                const pageOffset = Number(address & 4095n);
+                let take = 4096 - pageOffset;
+                if (take > run - done) take = run - done;
+                done += take;
+              }
+              if (direct) {
+                done = 0;
+                while (done < run) {
+                  const address = byteBase + BigInt(done);
+                  const page = RamPagePoolRoot.Hardware.Memory.ramPageBytes(address);
+                  if (page === null) {
+                    direct = false;
+                    break;
+                  }
+                  const pageOffset = Number(address & 4095n);
+                  let take = 4096 - pageOffset;
+                  if (take > run - done) take = run - done;
+                  page.fill(byte, pageOffset, pageOffset + take);
+                  done += take;
+                }
+              }
+              if (!direct) {
+                const bridge = machineMemoryBridge;
+                const port = nativeMemoryPort;
+                if (bridge === null || port === null) {
+                  machineMemoryFail(Zcp3Status.Denied, "machine memory bridge is not attached", bitAt);
+                }
+                bridge.lane.fill(byte, 0, run);
+                machineMemoryBridgeCall(SyncMemoryKind.BulkWrite, 0, bitAt, 0n, run);
+              }
+            }
+          }
+          offset += run;
+        }
+      }
+
+      function machinePhysicalCompareSpan(left: bigint, right: bigint, length: bigint): number | null {
+        const total = machinePhysicalRange(left, length);
+        machinePhysicalRange(right, length);
+        if (total === 0) {
+          return 0;
+        }
+        const rightEnd = right + length * 8n;
+        const leftEnd = left + length * 8n;
+        if ((left < InputRingEndBitBig && leftEnd > InputRingBaseBitBig)
+          || (right < InputRingEndBitBig && rightEnd > InputRingBaseBitBig)
+          || (left < SmpLockLimitBitBig && leftEnd > SmpLockBaseBitBig)
+          || (right < SmpLockLimitBitBig && rightEnd > SmpLockBaseBitBig)) {
+          return null;
+        }
+        const leftSpan = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(left / 8n, total);
+        if (leftSpan === null) {
+          return null;
+        }
+        const rightSpan = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(right / 8n, total);
+        if (rightSpan === null) {
+          return null;
+        }
+        let index = 0;
+        if ((leftSpan.byteOffset & 3) === 0 && (rightSpan.byteOffset & 3) === 0) {
+          const words = total >>> 2;
+          const leftWords = new Uint32Array(leftSpan.buffer, leftSpan.byteOffset, words);
+          const rightWords = new Uint32Array(rightSpan.buffer, rightSpan.byteOffset, words);
+          for (let word = 0; word < words; word += 1) {
+            if (leftWords[word] !== rightWords[word]) {
+              const at = word * 4;
+              for (let octet = at; octet < at + 4; octet += 1) {
+                const difference = (leftSpan[octet] ?? 0) - (rightSpan[octet] ?? 0);
+                if (difference !== 0) {
+                  return difference < 0 ? -1 : 1;
+                }
+              }
+            }
+          }
+          index = words * 4;
+        }
+        while (index < total) {
+          const difference = (leftSpan[index] ?? 0) - (rightSpan[index] ?? 0);
+          if (difference !== 0) {
+            return difference < 0 ? -1 : 1;
+          }
+          index += 1;
+        }
+        return 0;
+      }
+
+      function machinePhysicalMoveSpan(source: bigint, dest: bigint, length: bigint): boolean {
+        const total = machinePhysicalRange(source, length);
+        machinePhysicalRange(dest, length);
+        if (total === 0) {
+          return true;
+        }
+        const sourceEnd = source + length * 8n;
+        const destEnd = dest + length * 8n;
+        if ((source < InputRingEndBitBig && sourceEnd > InputRingBaseBitBig)
+          || (dest < InputRingEndBitBig && destEnd > InputRingBaseBitBig)
+          || (source < SmpLockLimitBitBig && sourceEnd > SmpLockBaseBitBig)
+          || (dest < SmpLockLimitBitBig && destEnd > SmpLockBaseBitBig)) {
+          return false;
+        }
+        if ((source & 7n) !== 0n || (dest & 7n) !== 0n) {
+          return false;
+        }
+        const sourceByte = source >> 3n;
+        const destByte = dest >> 3n;
+        const from = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(sourceByte, total);
+        if (from === null) {
+          return false;
+        }
+        const to = RamPagePoolRoot.Hardware.Memory.ramSpanBytes(destByte, total);
+        if (to === null) {
+          return false;
+        }
+        const sourceEndByte = sourceByte + BigInt(total);
+        const destEndByte = destByte + BigInt(total);
+        if (to.buffer === from.buffer && destByte < sourceEndByte && sourceByte < destEndByte) {
+          return false;
+        }
+        if ((to.byteOffset & 7) === 0 && (from.byteOffset & 7) === 0 && (total & 7) === 0) {
+          const dst64 = new Float64Array(to.buffer, to.byteOffset, total >>> 3);
+          const src64 = new Float64Array(from.buffer, from.byteOffset, total >>> 3);
+          dst64.set(src64);
+        } else {
+          to.set(from);
+        }
+        return true;
+      }
+
+      function machinePhysicalReadWordNumber(bitAddress: number, width: number): bigint {
+        if (!Number.isInteger(width) || width < 1 || width > 8) {
+          machineMemoryFail(Zcp3Status.Invalid, "machine memory word width is invalid", BigInt(bitAddress));
+        }
+        if (width !== 1 && width !== 2 && width !== 4 && width !== 8) {
+          let value = 0n;
+          for (let index = 0; index < width; index += 1) {
+            value |= machinePhysicalReadWordNumber(bitAddress + index * 8, 1) << BigInt(index * 8);
+          }
+          return value;
+        }
+        if (!Number.isSafeInteger(bitAddress) || bitAddress < 0 || bitAddress % 8 !== 0) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory address is not octet aligned", BigInt(bitAddress));
+        }
+        if (bitAddress === FirmwareBreakWordBitNumber && width === 8) {
+          return machineFirmwareBreakWord;
+        }
+        if (machineClockLocalActive && width === 4
+          && bitAddress >= ClockBarStartBitNum && bitAddress < ClockBarEndBitNum) {
+          const clockLocal = machineClockReadWordNumber(bitAddress, width);
+          if (clockLocal !== null) {
+            return clockLocal;
+          }
+        }
+        const bits = width * 8;
+        const endNum = bitAddress + bits;
+        if (endNum <= Machine.LineBits
+          && !(bitAddress < InputRingEndBitNum && endNum > InputRingBaseBitNum)
+          && !(bitAddress < SmpLockLimitBitNum && endNum > SmpLockBaseBitNum)) {
+          const byteAddress = bitAddress / 8;
+          const offset = byteAddress & 4095;
+          if (offset + width <= 4096) {
+            const pageId = Math.floor(byteAddress / 4096);
+            let view = pageId === machineLastPageId ? machineLastPageView : null;
+            view ??= machineDirectPageView(byteAddress);
+            if (view !== null) {
+              if (width === 1) return BigInt(view.getUint8(offset));
+              if (width === 2) return BigInt(view.getUint16(offset, true));
+              if (width === 4) return BigInt(view.getUint32(offset, true));
+              return view.getBigUint64(offset, true);
+            }
+          }
+        }
+        return machinePhysicalReadWord(BigInt(bitAddress), width);
+      }
+
+      function machinePhysicalWriteWordNumber(bitAddress: number, width: number, value: bigint): void {
+        if (!Number.isInteger(width) || width < 1 || width > 8) {
+          machineMemoryFail(Zcp3Status.Invalid, "machine memory word width is invalid", BigInt(bitAddress));
+        }
+        if (width !== 1 && width !== 2 && width !== 4 && width !== 8) {
+          for (let index = 0; index < width; index += 1) {
+            machinePhysicalWriteWordNumber(
+              bitAddress + index * 8,
+              1,
+              (value >> BigInt(index * 8)) & 0xffn,
+            );
+          }
+          return;
+        }
+        if (!Number.isSafeInteger(bitAddress) || bitAddress < 0 || bitAddress % 8 !== 0) {
+          machineMemoryFail(Zcp3Status.Fault, "machine memory address is not octet aligned", BigInt(bitAddress));
+        }
+        if (bitAddress === FirmwareBreakWordBitNumber && width === 8) {
+          machineFirmwareBreakWrite(bitAddress, width, value);
+          machinePhysicalWriteWord(BigInt(bitAddress), width, value);
+          return;
+        }
+        const bits = width * 8;
+        const endNum = bitAddress + bits;
+        if (endNum <= Machine.LineBits
+          && !(bitAddress < InputRingEndBitNum && endNum > InputRingBaseBitNum)
+          && !(bitAddress < SmpLockLimitBitNum && endNum > SmpLockBaseBitNum)) {
+          const byteAddress = bitAddress / 8;
+          const offset = byteAddress & 4095;
+          if (offset + width <= 4096) {
+            const pageId = Math.floor(byteAddress / 4096);
+            let view = pageId === machineLastPageId ? machineLastPageView : null;
+            view ??= machineDirectPageView(byteAddress);
+            if (view !== null) {
+              if (width === 1) {
+                view.setUint8(offset, Number(value & 0xffn));
+              } else if (width === 2) {
+                view.setUint16(offset, Number(value & 0xffffn), true);
+              } else if (width === 4) {
+                view.setUint32(offset, Number(value & 0xffffffffn), true);
+              } else {
+                view.setBigUint64(offset, BigInt.asUintN(64, value), true);
+              }
+              return;
+            }
+          }
+        }
+        machinePhysicalWriteWord(BigInt(bitAddress), width, value);
+      }
+
+      function makeMachinePhysicalBridgeMapping(): Zcp3MemoryMapping {
+        return {
+          kind: "bridge",
+          start: 0n,
+          length: BigInt(Machine.LineBits),
+          readable: true,
+          writable: true,
+          executable: false,
+          label: "machine:physical",
+          read: (offset: bigint, width: number): bigint => machinePhysicalReadWord(offset, width),
+          write: (offset: bigint, value: bigint, width: number): void => {
+            machinePhysicalWriteWord(offset, width, value);
+          },
+          readNumber: (offset: number, width: number): bigint => machinePhysicalReadWordNumber(offset, width),
+          writeNumber: (offset: number, value: bigint, width: number): void => {
+            machinePhysicalWriteWordNumber(offset, width, value);
+          },
+          readBytes: (offset: bigint, length: bigint): Uint8Array => machinePhysicalReadSpan(offset, length),
+          writeBytes: (offset: bigint, bytes: Uint8Array): void => {
+            machinePhysicalWriteSpan(offset, bytes);
+          },
+          fillBytes: (offset: bigint, length: bigint, value: number): void => {
+            machinePhysicalFillSpan(offset, length, value);
+          },
+          compareBytes: (leftOffset: bigint, rightOffset: bigint, length: bigint): number | null => {
+            return machinePhysicalCompareSpan(leftOffset, rightOffset, length);
+          },
+          moveBytes: (sourceOffset: bigint, destOffset: bigint, length: bigint): boolean => {
+            return machinePhysicalMoveSpan(sourceOffset, destOffset, length);
+          },
+        };
+      }
+
+      function nativeDirectEligible(ordinal: number): boolean {
+        if (nativeMemoryPort === null) {
+          return false;
+        }
+        const core = cores.get(ordinal);
+        /* A firmware OBR program may start on a core that still carries the previous native logo state. */
+        if (activeProgram.has(ordinal)) {
+          return false;
+        }
+        if (core === undefined) {
+          return false;
+        }
+        if (core.native !== null && core.installed === null && core.nativeCode !== null) {
+          return true;
+        }
+        /* System ZCP3 kernels run on the CPU thread itself; route their device
+           port commands straight to the board seat instead of bouncing through
+           the per-core ZAP worker. */
+        return core.zcp3System && core.zcp3 !== null && core.installed === null;
+      }
+
+      function nativeDirectSpan(
+        ordinal: number,
+        message: Record<string, unknown>,
+        onResult: (record: Record<string, unknown>) => void,
+      ): boolean {
+        const port = nativeMemoryPort;
+        if (port === null || !nativeDirectEligible(ordinal)) {
+          return false;
+        }
+        /* Host service fast path is retired; FastPath perf now observes only
+           this native direct-memory port fast path, never a user service reply. */
+        if (perfProbeActive) {
+          perfCounter(PerfProbeKind.FastPath, 1);
+        }
+        const tag = nativeMemoryTag + 1;
+        nativeMemoryTag = tag;
+        nativeMemoryWaits.set(tag, onResult);
+        try {
+          port.postMessage({ ...message, tag });
+        } catch (error: unknown) {
+          nativeMemoryWaits.delete(tag);
+          onResult({ ok: false, message: error instanceof Error ? error.message : "memory access failed" });
+        }
+        return true;
+      }
+
+      function memoryErrorMessage(record: Record<string, unknown>, fallback: string): string {
+        const message = record["message"];
+        return typeof message === "string" && message.length > 0 ? message : fallback;
+      }
+
+      /** 原生核心的宿主端口不走中间核心工作者；CPU 线程直接问主板并带回同步结果。 */
+      function nativeDirectHost(
+        ordinal: number,
+        message: Record<string, unknown>,
+        fallback: string,
+      ): Promise<bigint> | null {
+        if (!nativeDirectEligible(ordinal)) {
+          return null;
+        }
+        return new Promise<bigint>((resolve, reject): void => {
+          const sent = nativeDirectSpan(ordinal, message, (record): void => {
+            if (record["ok"] === true) {
+              const value = record["value"];
+              resolve(typeof value === "bigint" ? value : 0n);
+              return;
+            }
+            reject(new Error(memoryErrorMessage(record, fallback)));
+          });
+          if (!sent) {
+            reject(new Error(fallback));
+          }
+        });
+      }
+
+      function nativeHostNumber(value: bigint): number | null {
+        if (value < -16777216n || value > 0xffffffffn) {
+          return null;
+        }
+        return Number(value);
+      }
+
+      function nativeHostOffset(value: bigint): number | null {
+        if (value < 0n || value > BigInt(Number.MAX_SAFE_INTEGER)) {
+          return null;
+        }
+        return Number(value);
+      }
+
       function readSpan(ordinal: number, address: bigint, length: number): Promise<Uint8Array> {
+        if (!Number.isSafeInteger(length) || length < 0) {
+          return Promise.reject(new Error("memory access length is out of range"));
+        }
+        if (length <= ReadChunkOctets) {
+          return readSpanOnce(ordinal, address, length);
+        }
+        return (async (): Promise<Uint8Array> => {
+          const out = new Uint8Array(length);
+          let offset = 0;
+          while (offset < length) {
+            const room = length - offset;
+            const take = room < ReadChunkOctets ? room : ReadChunkOctets;
+            const part = await readSpanOnce(ordinal, address + BigInt(offset) * 8n, take);
+            if (part.length !== take) {
+              throw new Error("memory access read was short");
+            }
+            out.set(part, offset);
+            offset += take;
+          }
+          return out;
+        })();
+      }
+
+      function readSpanOnce(ordinal: number, address: bigint, length: number): Promise<Uint8Array> {
         const lockSpan = smpLockReadSpan(address, length);
         if (lockSpan !== null) {
           return Promise.resolve(lockSpan);
         }
         const core = requireOrdinal(ordinal);
+        if (core.zcp3System && core.zcp3 !== null) {
+          try {
+            return Promise.resolve(core.zcp3.memory.readRange(address, BigInt(length)));
+          } catch (error: unknown) {
+            return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+          }
+        }
         if (core.installCut) {
           return Promise.reject(new InstallCut());
         }
@@ -6129,6 +7560,16 @@ export namespace ZerOS {
           installFail("memory access failed");
         }
         return new Promise<Uint8Array>((resolve, reject): void => {
+          const direct = nativeDirectSpan(ordinal, { kind: "load-span", address, length }, (record): void => {
+            if (record["ok"] === true && record["bytes"] instanceof Uint8Array) {
+              resolve(record["bytes"]);
+              return;
+            }
+            reject(new Error(memoryErrorMessage(record, "install memory access failed")));
+          });
+          if (direct) {
+            return;
+          }
           core.span = resolve;
           core.spanReject = reject;
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 92, 0);
@@ -6171,19 +7612,32 @@ export namespace ZerOS {
         }
         withinBound(ordinal, to, countNum * 8);
         withinBound(ordinal, from, countNum * 8);
-        const bytes = new Uint8Array(countNum);
-        let filled = 0;
-        while (filled < countNum) {
-          const room = countNum - filled;
-          const take = room < InstallOctetLimit ? room : InstallOctetLimit;
-          const part = await readSpan(ordinal, from + BigInt(filled) * 8n, take);
-          if (part.length !== take) {
-            fail("move length is out of range");
+        /* 按 memmove 方向分块执行；单块封顶 1 MiB，任何长度的 move 都不分配全长临时副本。 */
+        const spanBits = BigInt(countNum) * 8n;
+        const backward = to > from && to < from + spanBits;
+        if (!backward) {
+          let done = 0;
+          while (done < countNum) {
+            const take = Math.min(MoveChunkOctets, countNum - done);
+            const part = await readSpan(ordinal, from + BigInt(done) * 8n, take);
+            if (part.length !== take) {
+              fail("move length is out of range");
+            }
+            await writeSpan(ordinal, to + BigInt(done) * 8n, part);
+            done += take;
           }
-          bytes.set(part, filled);
-          filled += take;
+        } else {
+          let remaining = countNum;
+          while (remaining > 0) {
+            const take = Math.min(MoveChunkOctets, remaining);
+            remaining -= take;
+            const part = await readSpan(ordinal, from + BigInt(remaining) * 8n, take);
+            if (part.length !== take) {
+              fail("move length is out of range");
+            }
+            await writeSpan(ordinal, to + BigInt(remaining) * 8n, part);
+          }
         }
-        await writeSpan(ordinal, to, bytes);
         await place(ordinal, result, count);
       }
 
@@ -6238,13 +7692,13 @@ export namespace ZerOS {
         }
         const cellBytes = new Uint8Array(countNum * 4);
         const attrBytes = new Uint8Array(countNum * 8);
+        const attrView = new DataView(attrBytes.buffer);
+        const paintLow = Number(paint & 0xffffffffn);
+        const paintHigh = Number((paint >> 32n) & 0xffffffffn);
         for (let index = 0; index < countNum; index += 1) {
           cellBytes[index * 4] = octets[index] ?? 0;
-          let rest = paint;
-          for (let byte = 0; byte < 8; byte += 1) {
-            attrBytes[index * 8 + byte] = Number(rest & 255n);
-            rest >>= 8n;
-          }
+          attrView.setUint32(index * 8, paintLow, true);
+          attrView.setUint32(index * 8 + 4, paintHigh, true);
         }
         await writeSpan(ordinal, cells, cellBytes);
         await writeSpan(ordinal, attrs, attrBytes);
@@ -6358,6 +7812,120 @@ export namespace ZerOS {
       }
 
       /** 按 mode 扫 count 个八位组。语义写在 ZerOS-PRO/Hardware/Memory/memory.mr 的 scan 声明旁。 */
+      /** memory::compare：无符号八位组字典序，返回 -1 / 0 / 1。整段读回后一次比较，不逐字节往返。 */
+      async function programCompare(
+        ordinal: number,
+        result: number,
+        leftReg: number,
+        rightReg: number,
+        countReg: number,
+      ): Promise<void> {
+        requireRegister(result);
+        requireRegister(leftReg);
+        requireRegister(rightReg);
+        requireRegister(countReg);
+        const left = await peekRegister(ordinal, leftReg);
+        const right = await peekRegister(ordinal, rightReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const bits = countRaw & (width - 1n);
+        const count = bits >= sign ? bits - width : bits;
+        if (count < 0n || count > 268435456n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (left < 0n || right < 0n || left % 8n !== 0n || right % 8n !== 0n) {
+          fail("compare address is not aligned");
+        }
+        const total = Number(count);
+        if (!Number.isSafeInteger(total) || total < 1) {
+          fail("compare length is out of range");
+        }
+        withinBound(ordinal, left, total * 8);
+        withinBound(ordinal, right, total * 8);
+        let done = 0;
+        let answer = 0n;
+        while (done < total) {
+          const room = total - done;
+          const take = room < 1048576 ? room : 1048576;
+          const a = await readSpan(ordinal, left + BigInt(done) * 8n, take);
+          const b = await readSpan(ordinal, right + BigInt(done) * 8n, take);
+          if (a.length !== take || b.length !== take) {
+            fail("compare length is out of range");
+          }
+          const order = compareOctets(a, b);
+          if (order !== 0) {
+            answer = BigInt(order);
+            break;
+          }
+          done += take;
+        }
+        await place(ordinal, result, answer);
+      }
+
+      /**
+       * memory::sum16：RFC1071 单补码 16 位校验和累加器（不取反）。
+       * 输入按大端 16 位字；末尾奇数字节作为高八位、低八位为 0。
+       * seed 按无符号 64 位折叠加入；非法个数写 -22 且不读存储，个数 0 写 fold16(seed)。
+       * 地址没按 8 位对齐或越出窗口时失败且不改结果寄存器。
+       */
+      async function programSum16(
+        ordinal: number,
+        result: number,
+        addressReg: number,
+        countReg: number,
+        seedReg: number,
+      ): Promise<void> {
+        requireRegister(result);
+        requireRegister(addressReg);
+        requireRegister(countReg);
+        requireRegister(seedReg);
+        const address = await peekRegister(ordinal, addressReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const seedRaw = await peekRegister(ordinal, seedReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const bits = countRaw & (width - 1n);
+        const count = bits >= sign ? bits - width : bits;
+        if (count < 0n || count > 268435456n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        const seed = seedRaw & (width - 1n);
+        let sum = fold16(seed);
+        if (count === 0n) {
+          await place(ordinal, result, BigInt(sum));
+          return;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          fail("sum16 address is not aligned");
+        }
+        const total = Number(count);
+        if (!Number.isSafeInteger(total) || total < 1) {
+          fail("sum16 length is out of range");
+        }
+        withinBound(ordinal, address, total * 8);
+        /* 1 MiB 是偶数长度：除最后一块外，相邻 16 位字不会跨块错位。 */
+        const chunk = 1048576;
+        let done = 0;
+        while (done < total) {
+          const room = total - done;
+          const take = room < chunk ? room : chunk;
+          const part = await readSpan(ordinal, address + BigInt(done) * 8n, take);
+          if (part.length !== take) {
+            fail("sum16 length is out of range");
+          }
+          sum = sum16Octets(part, BigInt(sum));
+          done += take;
+        }
+        await place(ordinal, result, BigInt(sum));
+      }
+
       async function programScan(
         ordinal: number,
         result: number,
@@ -6385,9 +7953,12 @@ export namespace ZerOS {
         const mode = decode(modeRaw);
         const modeNum = Number(mode);
         const state = decode(stateRaw);
-        if (count < 0n || count > 268435456n || mode < 0n || mode > 5n) {
+        if (count < 0n || count > 268435456n || mode < 0n || mode > 7n) {
           await place(ordinal, result, -22n);
           return;
+        }
+        if (mode === 7n && (state < 0n || state % 64n !== 0n)) {
+          fail("scan state is not aligned");
         }
         if (count === 0n) {
           await place(ordinal, result, 0n);
@@ -6414,6 +7985,36 @@ export namespace ZerOS {
         let hi = 128 + Number((state >> 10n) & 63n);
         let chars = 0;
         const target = Number(state & 0xffn);
+        /* mode 6：state 低 8 位是分隔符，高位是目标第几个。返回（分隔符总数 << 32）| 前缀长度。 */
+        let foundPrefix = 0;
+        let foundCount = 0;
+        const findDelim = Number(state & 0xffn);
+        const findTarget = Number(state >> 8n);
+        /* mode 7：一次扫描同时算行、词、字符和最长行；state 指向 7 个 64 位字。 */
+        let allInWord = 0;
+        let allCurrentLine = 0;
+        let allNeed = 0;
+        let allGot = 0;
+        let allLo = 128;
+        let allHi = 191;
+        let allLines = 0;
+        let allWords = 0;
+        let allChars = 0;
+        let allLongest = 0;
+        if (modeNum === 7) {
+          const words = await readWords(ordinal, state, 7);
+          allInWord = Number((words[0] ?? 0n) & 1n);
+          allCurrentLine = Number((words[1] ?? 0n) & 0xffffffffn);
+          const charState = Number((words[2] ?? 0n) & 0xffffn);
+          allNeed = charState & 3;
+          allGot = (charState >> 2) & 3;
+          allLo = 128 + ((charState >> 4) & 63);
+          allHi = 128 + ((charState >> 10) & 63);
+          allLines = Number(words[3] ?? 0n);
+          allWords = Number(words[4] ?? 0n);
+          allChars = Number(words[5] ?? 0n);
+          allLongest = Number(words[6] ?? 0n);
+        }
         let done = 0;
         while (done < countNum) {
           const room = countNum - done;
@@ -6422,10 +8023,24 @@ export namespace ZerOS {
           if (part.length !== take) {
             fail("scan length is out of range");
           }
-          for (const octet of part) {
-            if (modeNum === 0) {
-              if (octet === 10) lines += 1;
-            } else if (modeNum === 1) {
+          if (modeNum === 0) {
+            lines += scanCountLines(part);
+          } else if (modeNum === 4) {
+            nonPrintable += scanCountOther(part);
+          } else if (modeNum === 5) {
+            matched += scanCountByte(part, target);
+          } else if (modeNum === 6) {
+            const packedPart = scanDelimiter(part, findDelim, findTarget);
+            const partCount = Number(packedPart >> 32n);
+            const partPrefix = Number(packedPart & 0xffffffffn);
+            if (foundPrefix === 0 && partPrefix > 0) {
+              foundPrefix = done + partPrefix;
+            }
+            foundCount += partCount;
+          } else {
+          for (const octetValue of part) {
+            const octet = octetValue;
+            if (modeNum === 1) {
               const blank = octet === 9 || octet === 10 || octet === 11 || octet === 12 || octet === 13 || octet === 32;
               if (!blank) {
                 if (inWord === 0) {
@@ -6511,14 +8126,109 @@ export namespace ZerOS {
                   chars += 1;
                 }
               }
-            } else if (modeNum === 4) {
-              const printable = octet === 9 || octet === 10 || octet === 13 || (octet >= 32 && octet <= 126);
-              if (!printable) nonPrintable += 1;
-            } else if (octet === target) {
-              matched += 1;
+            } else if (modeNum === 7) {
+              if (octet === 10) {
+                allLines += 1;
+                if (allCurrentLine > allLongest) allLongest = allCurrentLine;
+                allCurrentLine = 0;
+              } else {
+                allCurrentLine += 1;
+              }
+              const blank = octet === 9 || octet === 10 || octet === 11 || octet === 12 || octet === 13 || octet === 32;
+              if (!blank) {
+                if (allInWord === 0) {
+                  allWords += 1;
+                  allInWord = 1;
+                }
+              } else {
+                allInWord = 0;
+              }
+              let again = true;
+              while (again) {
+                again = false;
+                if (allNeed > 0) {
+                  if (octet >= allLo && octet <= allHi) {
+                    allGot += 1;
+                    allNeed -= 1;
+                    if (allNeed === 0) {
+                      allChars += 1;
+                      allGot = 0;
+                    } else {
+                      allLo = 128;
+                      allHi = 191;
+                    }
+                  } else {
+                    allChars += allGot;
+                    allGot = 0;
+                    allNeed = 0;
+                    again = true;
+                  }
+                } else if (octet < 128) {
+                  allChars += 1;
+                } else if (octet < 194) {
+                  allChars += 1;
+                } else if (octet < 224) {
+                  allNeed = 1;
+                  allGot = 1;
+                  allLo = 128;
+                  allHi = 191;
+                } else if (octet === 224) {
+                  allNeed = 2;
+                  allGot = 1;
+                  allLo = 160;
+                  allHi = 191;
+                } else if (octet < 237) {
+                  allNeed = 2;
+                  allGot = 1;
+                  allLo = 128;
+                  allHi = 191;
+                } else if (octet === 237) {
+                  allNeed = 2;
+                  allGot = 1;
+                  allLo = 128;
+                  allHi = 159;
+                } else if (octet < 240) {
+                  allNeed = 2;
+                  allGot = 1;
+                  allLo = 128;
+                  allHi = 191;
+                } else if (octet === 240) {
+                  allNeed = 3;
+                  allGot = 1;
+                  allLo = 144;
+                  allHi = 191;
+                } else if (octet < 244) {
+                  allNeed = 3;
+                  allGot = 1;
+                  allLo = 128;
+                  allHi = 191;
+                } else if (octet === 244) {
+                  allNeed = 3;
+                  allGot = 1;
+                  allLo = 128;
+                  allHi = 143;
+                } else {
+                  allChars += 1;
+                }
+              }
             }
           }
+          }
           done += take;
+        }
+        if (modeNum === 7) {
+          const charState = BigInt(allNeed) | (BigInt(allGot) << 2n) | (BigInt(allLo - 128) << 4n) | (BigInt(allHi - 128) << 10n);
+          await writeWords(ordinal, state, [
+            BigInt(allInWord),
+            BigInt(allCurrentLine),
+            charState,
+            BigInt(allLines),
+            BigInt(allWords),
+            BigInt(allChars),
+            BigInt(allLongest),
+          ]);
+          await place(ordinal, result, 0n);
+          return;
         }
         let packed = 0n;
         if (modeNum === 0) {
@@ -6532,10 +8242,91 @@ export namespace ZerOS {
           packed = (next << 32n) | BigInt(chars);
         } else if (modeNum === 4) {
           packed = BigInt(nonPrintable);
-        } else {
+        } else if (modeNum === 5) {
           packed = BigInt(matched);
+        } else {
+          packed = (BigInt(foundCount) << 32n) | BigInt(foundPrefix);
         }
         await place(ordinal, result, packed);
+      }
+
+      /**
+       * ZCP3 scanv：读 12 字状态，按块扫描，只在整段成功后写回。
+       * 非法 UTF-8 返回 INVALID(-22)，计数越界返回 OVERFLOW(-75)，状态保持不变。
+       */
+      async function programScanv(
+        ordinal: number,
+        result: number,
+        addressReg: number,
+        countReg: number,
+        stateReg: number,
+        needleReg: number,
+      ): Promise<void> {
+        requireRegister(result);
+        requireRegister(addressReg);
+        requireRegister(countReg);
+        requireRegister(stateReg);
+        requireRegister(needleReg);
+        const address = await peekRegister(ordinal, addressReg);
+        const countRaw = await peekRegister(ordinal, countReg);
+        const state = await peekRegister(ordinal, stateReg);
+        const needleRaw = await peekRegister(ordinal, needleReg);
+        const width = 1n << 64n;
+        const sign = 1n << 63n;
+        const decode = (raw: bigint): bigint => {
+          const bits = raw & (width - 1n);
+          return bits >= sign ? bits - width : bits;
+        };
+        const count = decode(countRaw);
+        const needle = decode(needleRaw);
+        if (count < 0n || count > 268435456n || needle < 0n || needle > 255n) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        if (count === 0n) {
+          await place(ordinal, result, 0n);
+          return;
+        }
+        if (address < 0n || address % 8n !== 0n) {
+          fail("scanv address is not aligned");
+        }
+        if (state < 0n || state % 64n !== 0n) {
+          fail("scanv state is not aligned");
+        }
+        const stateEnd = state + BigInt(ScanvWords) * 64n;
+        const dataEnd = address + count * 8n;
+        if (state < dataEnd && address < stateEnd) {
+          await place(ordinal, result, -22n);
+          return;
+        }
+        const initial = await readWords(ordinal, state, ScanvWords);
+        if (initial.length !== ScanvWords) {
+          fail("scanv state length is out of range");
+        }
+        initial[11] = needle;
+        let current: readonly bigint[] = initial;
+        const countNum = Number(count);
+        if (!Number.isSafeInteger(countNum) || countNum < 1) {
+          fail("scanv length is out of range");
+        }
+        let done = 0;
+        while (done < countNum) {
+          const room = countNum - done;
+          const take = room < InstallOctetLimit ? room : InstallOctetLimit;
+          const part = await readSpan(ordinal, address + BigInt(done) * 8n, take);
+          if (part.length !== take) {
+            fail("scanv length is out of range");
+          }
+          const outcome = scanvBytes(part, current);
+          if (!outcome.ok) {
+            await place(ordinal, result, BigInt(outcome.status));
+            return;
+          }
+          current = outcome.state;
+          done += take;
+        }
+        await writeWords(ordinal, state, current);
+        await place(ordinal, result, 0n);
       }
 
       /** 读 count 个 64 位字。位地址按 64 对齐，字与字相隔 64 位。 */
@@ -6673,11 +8464,18 @@ export namespace ZerOS {
         }
         withinBound(ordinal, dest, countNum * 64);
         withinBound(ordinal, src, countNum * 64);
-        const old = await readWords(ordinal, dest, countNum);
-        const from = await readWords(ordinal, src, countNum);
-        const mask = (1n << 64n) - 1n;
-        const out = old.map((value, index) => (value ^ (from[index] ?? 0n)) & mask);
-        await writeWords(ordinal, dest, out);
+        const length = countNum * 8;
+        const old = await readSpan(ordinal, dest, length);
+        const from = await readSpan(ordinal, src, length);
+        if (old.length !== length || from.length !== length) {
+          fail("limb length is out of range");
+        }
+        /* 按字节异或与 64 位字异或逐位相同，不需要逐字拼 BigInt。 */
+        const out = new Uint8Array(length);
+        for (let index = 0; index < length; index += 1) {
+          out[index] = (old[index] ?? 0) ^ (from[index] ?? 0);
+        }
+        await writeSpan(ordinal, dest, out);
         await place(ordinal, result, BigInt(countNum));
       }
 
@@ -6775,6 +8573,53 @@ export namespace ZerOS {
 
       /** 装入或卸下成功后清掉上一份程序留下的私有写入。 */
       /** 把装入后的入口 kSp 值直接放进核心私有窗口缓存，第一次 prologue 就能读到。 */
+      /** Direct shared-RAM write for install seeding when the target pages are mapped. */
+      function directRamWriteSpan(address: bigint, bytes: Uint8Array): boolean {
+        if (address < 0n || (address & 7n) !== 0n) {
+          return false;
+        }
+        const endBit = address + BigInt(bytes.length) * 8n;
+        if (endBit > BigInt(Machine.LineBits)) {
+          return false;
+        }
+        if (address < SmpLockLimitBitBig && endBit > SmpLockBaseBitBig) {
+          return false;
+        }
+        if (address < InputRingEndBitBig && endBit > InputRingBaseBitBig) {
+          return false;
+        }
+        const startByte = address / 8n;
+        let offset = 0;
+        while (offset < bytes.length) {
+          const page = RamPagePoolRoot.Hardware.Memory.ramPageBytes(startByte + BigInt(offset));
+          if (page === null) {
+            return false;
+          }
+          const pageOffset = Number((startByte + BigInt(offset)) & 4095n);
+          let take = 4096 - pageOffset;
+          if (take > bytes.length - offset) {
+            take = bytes.length - offset;
+          }
+          offset += take;
+        }
+        offset = 0;
+        while (offset < bytes.length) {
+          const byteAddress = startByte + BigInt(offset);
+          const page = RamPagePoolRoot.Hardware.Memory.ramPageBytes(byteAddress);
+          if (page === null) {
+            return false;
+          }
+          const pageOffset = Number(byteAddress & 4095n);
+          let take = 4096 - pageOffset;
+          if (take > bytes.length - offset) {
+            take = bytes.length - offset;
+          }
+          page.set(bytes.subarray(offset, offset + take), pageOffset);
+          offset += take;
+        }
+        return true;
+      }
+
       function seedPrivate(ordinal: number, address: bigint, bytes: Uint8Array): Promise<void> {
         const core = requireOrdinal(ordinal);
         if (core.cacheSeeded !== null || core.pending !== null) {
@@ -6863,8 +8708,11 @@ export namespace ZerOS {
         });
       }
 
-      /** 官方标定的上下文槽。槽留下寄存器、下一条、已装入序列，以及别人读不到的写入。槽不是进程。 */
-      const ContextSlotCount = OfficialSlotCount;
+      /** 官方标定的上下文槽。槽留下寄存器、下一条、已装入序列，以及别人读不到的写入。槽不是进程。
+       *  0..255 与旧 reap 变体 256..511 保持原义；调度器扩展槽从 512 起按需在宿主槽数组里分配。 */
+      const OfficialContextSlotCount = OfficialSlotCount;
+      const LegacyReapSlotLimit = OfficialContextSlotCount * 2;
+      const ContextSlotLimit = 65536;
 
       /** 一颗核心上别人读不到的八位组、临时字和帧字。地址不换算到别的核心。 */
       interface PrivateOctets {
@@ -6880,6 +8728,7 @@ export namespace ZerOS {
         cursor: number | null;
         registers: readonly bigint[];
         steps: InstructionRoot.Hardware.Cpu.CpuInstruction[];
+        installedKey: string | null;
         exports: ProgramSymbol[];
         imports: ProgramSymbol[];
         stopKind: number;
@@ -6893,18 +8742,19 @@ export namespace ZerOS {
         nativeWindow: bigint | null;
         nativeCode: Uint8Array | null;
         nativeBase: bigint | null;
+        nativeGeneration: number;
         nativeArmed: boolean;
       }
 
       const emptyCache: PrivateOctets = { addresses: [], bytes: [], scratch: [], frameHeld: false, frame: 0n };
 
-      const contextSlots: HeldContext[] = [];
-      for (let index = 0; index < ContextSlotCount; index += 1) {
-        contextSlots.push({
+      function emptyContext(): HeldContext {
+        return {
           filled: false,
           cursor: null,
           registers: [],
           steps: [],
+          installedKey: null,
           exports: [],
           imports: [],
           stopKind: 0,
@@ -6918,8 +8768,20 @@ export namespace ZerOS {
           nativeWindow: null,
           nativeCode: null,
           nativeBase: null,
+          nativeGeneration: 0,
           nativeArmed: false,
-        });
+        };
+      }
+
+      const contextSlots: (HeldContext | undefined)[] = [];
+
+      function contextStorage(slot: number): HeldContext {
+        let held = contextSlots[slot];
+        if (held === undefined) {
+          held = emptyContext();
+          contextSlots[slot] = held;
+        }
+        return held;
       }
 
       function copyNative(frame: NativeState | null): NativeState | null {
@@ -7049,6 +8911,7 @@ export namespace ZerOS {
         core.native = null;
         core.nativeCode = null;
         core.nativeBase = null;
+        core.nativeGeneration = nextNativeGeneration();
         core.nativeArmed = false;
         core.stopKind = 0;
         if (core.state === CoreStateRunning && !sequenceBusy.has(ordinal)) {
@@ -7139,6 +9002,9 @@ export namespace ZerOS {
         if (requireOrdinal(gateOrdinal).latch !== null) {
           return false;
         }
+        if (perfProbeActive) {
+          perfCounter(PerfProbeKind.Fallback, 1);
+        }
         beginSvcSpan(ordinal, Number(service));
         openSvc.set(ordinal, Number(service));
         pass(ordinal, gateOrdinal, (BigInt(ordinal) << 32n) | service);
@@ -7166,7 +9032,6 @@ export namespace ZerOS {
         const value = take(ordinal);
         openSvc.delete(ordinal);
         endSvcSpan(ordinal);
-        fastSvcReplyDelivered(ordinal);
         core.nativeReply = null;
         core.stopKind = 0;
         return { reg, value };
@@ -7216,7 +9081,8 @@ export namespace ZerOS {
         const hasYield = chosen.native !== null && chosen.nativeReply === null && chosen.stopKind === StopReasonYielded;
         const hasSvc = chosen.nativeReply !== null || chosen.svcDest !== null;
         const hasImage = chosen.nativeArmed && chosen.nativeCode !== null && chosen.native !== null;
-        if (!hasZap && !hasYield && !hasSvc && !hasImage) {
+        const hasZcp3 = chosen.zcp3 !== null && (chosen.zcp3Armed || chosen.stopKind === StopReasonYielded);
+        if (!hasZap && !hasYield && !hasSvc && !hasImage && !hasZcp3) {
           requireOrdinal(ordinal).Executed += 1;
           return false;
         }
@@ -7233,19 +9099,44 @@ export namespace ZerOS {
         return true;
       }
 
-      /** 卸下兼容任务时清掉这 16 MiB。按默认上限一次写完，短于绝对上限，不必拆开。 */
+      /** 最后一个兼容任务卸下时清零整个配置尾区；多任务共享期间不清。 */
       async function zeroCompatTail(caller: number): Promise<void> {
         const chunk = SpanDefaultBytes;
-        const zeros = new Uint8Array(chunk);
         const origin = BigInt(MapEndBits);
         let offset = 0;
         while (offset < CompatSpaceBytes) {
-          await writeSpan(caller, origin + BigInt(offset) * 8n, zeros);
-          offset += chunk;
+          const take = Math.min(chunk, CompatSpaceBytes - offset);
+          await writeSpan(caller, origin + BigInt(offset) * 8n, new Uint8Array(take));
+          offset += take;
         }
       }
 
       /** 卸下另一颗已经停止的核心。可访问长度变成 0，调用方随后再交还挂载状态。 */
+      /**
+       * Drop a stale user service still queued on the supervisor latch for a
+       * core that is being released. Removing the host pseudo-dispatch makes
+       * high-frequency syscall loops (e.g. getpid) pass through the gate, so a
+       * process killed by the signal pump can leave one request behind; that
+       * request must not be answered into the next tenant of the same core.
+       */
+      function releaseDropGateService(ordinal: number): void {
+        if (gateOrdinal === null || gateOrdinal === ordinal) {
+          return;
+        }
+        const gate = cores.get(gateOrdinal);
+        if (gate === undefined) {
+          return;
+        }
+        const packed = gate.latch;
+        if (packed === null) {
+          return;
+        }
+        if (packed >= 0n && (packed >> 32n) === BigInt(ordinal)) {
+          gate.latch = null;
+          notifySched();
+        }
+      }
+
       export async function nativeRelease(ordinal: number, target: bigint): Promise<void> {
         const to = coreOrdinal(target);
         if (to === null || to === ordinal || !supervisor(ordinal)) {
@@ -7256,9 +9147,8 @@ export namespace ZerOS {
         if (chosen.state !== CoreStateHalted || sequenceBusy.has(to)) {
           fail("release target is not halted");
         }
-        if (compatOwner === to) {
+        if (compatOwners.remove(to)) {
           await zeroCompatTail(ordinal);
-          compatOwner = null;
         }
         chosen.installed = null;
         clearNativeHold(chosen);
@@ -7276,7 +9166,7 @@ export namespace ZerOS {
         chosen.boundLength = 0n;
         chosen.latch = null;
         chosen.guest = false;
-        fastSvcForgetCore(to);
+        releaseDropGateService(to);
         await wipeRegisters(to);
         await clearPrivate(to, "release");
         apRuntimeRecords.delete(to);
@@ -7338,7 +9228,50 @@ export namespace ZerOS {
        * 查询一个座位。
        * 座位 1 在这条线程上回答。其它座位把三个整数放进暂存寄存器，走和 ZAP 相同的查询命令，再把结果取回来。
        */
-      export async function nativeQuery(ordinal: number, seat: bigint, field: bigint, index: bigint): Promise<bigint> {
+      async function nativeQuerySlow(
+        ordinal: number,
+        seatNumber: number,
+        fieldNumber: number,
+        indexNumber: number,
+      ): Promise<bigint> {
+        if (seatNumber !== 1) {
+          if (requireOrdinal(ordinal).guest) {
+            requireOrdinal(ordinal).Executed += 1;
+            return 0n;
+          }
+          const direct = nativeDirectHost(
+            ordinal,
+            { kind: "query", seat: seatNumber, field: fieldNumber, index: indexNumber },
+            "query command failed",
+          );
+          if (direct !== null) {
+            return direct;
+          }
+          const result = await beginCommand(ordinal, {
+            kind: "host",
+            resolved: true,
+            op: "query",
+            seat: seatNumber,
+            field: fieldNumber,
+            index: indexNumber,
+          });
+          return result.Value;
+        }
+        const value = queryCpu(fieldNumber, indexNumber);
+        if (fieldNumber === 2 || fieldNumber === 3 || fieldNumber === 4) {
+          const values: bigint[] = [];
+          for (let stepIndex = 0; stepIndex < 32; stepIndex += 1) {
+            values.push(queryCpu(fieldNumber, indexNumber + stepIndex));
+          }
+          await rememberQuery(ordinal, seatNumber, fieldNumber, indexNumber, values);
+        } else if (fieldNumber === 0 || fieldNumber === 1) {
+          await rememberQuery(ordinal, seatNumber, fieldNumber, indexNumber, [value]);
+        }
+        requireOrdinal(ordinal).Executed += 1;
+        return value;
+      }
+
+      export function nativeQuery(ordinal: number, seat: bigint, field: bigint, index: bigint): bigint | Promise<bigint> {
         const seatNumber = numberFromRegister(seat);
         const fieldNumber = numberFromRegister(field);
         const indexNumber = numberFromRegister(index);
@@ -7350,15 +9283,11 @@ export namespace ZerOS {
           requireOrdinal(ordinal).Executed += 1;
           return value;
         }
-        /* seat 1 的 5–12 都是活字段，任何 index 都直接读实时核心状态。
-           指标页是异步发布的：刚 bound/install 完就读页，可能拿到上一个任务的
-           窗口（甚至 0），驱动把 home 记成 0，SIGTERM 导出就会写到低地址。 */
         if (seatNumber === 1 && fieldNumber >= 5 && fieldNumber <= 19) {
           const live = queryCpu(fieldNumber, indexNumber);
           requireOrdinal(ordinal).Executed += 1;
           return live;
         }
-        /* 解释执行的查询先读指标页。墙上时钟字段不在页上，需实时向主板时钟芯片查询。 */
         const published = MetricPageRoot.Hardware.Motherboard.readMetric(seatNumber, fieldNumber, indexNumber);
         if (published.kind === "missing") {
           if (published.reason === "port") {
@@ -7373,36 +9302,7 @@ export namespace ZerOS {
           requireOrdinal(ordinal).Executed += 1;
           return published.value;
         }
-        if (seatNumber !== 1) {
-          /* 客核心正在执行这条查询。再在同一颗核上跑查询命令会等自己，永远回不来。
-             页上没有的字符读成 0，调用方把它当成标识结束。 */
-          if (requireOrdinal(ordinal).guest) {
-            requireOrdinal(ordinal).Executed += 1;
-            return 0n;
-          }
-          const saved = await readRegisters(ordinal);
-          try {
-            await place(ordinal, 1, seat);
-            await place(ordinal, 2, field);
-            await place(ordinal, 3, index);
-            await beginCommand(ordinal, { kind: "query", register: 0, seat: 1, field: 2, index: 3 });
-            return await borrowRegister(ordinal, 0);
-          } finally {
-            await restoreBorrowed(ordinal, saved);
-          }
-        }
-        const value = queryCpu(fieldNumber, indexNumber);
-        if (fieldNumber === 2 || fieldNumber === 3 || fieldNumber === 4) {
-          const values: bigint[] = [];
-          for (let stepIndex = 0; stepIndex < 32; stepIndex += 1) {
-            values.push(queryCpu(fieldNumber, indexNumber + stepIndex));
-          }
-          await rememberQuery(ordinal, seatNumber, fieldNumber, indexNumber, values);
-        } else if (fieldNumber === 0 || fieldNumber === 1) {
-          await rememberQuery(ordinal, seatNumber, fieldNumber, indexNumber, [value]);
-        }
-        requireOrdinal(ordinal).Executed += 1;
-        return value;
+        return nativeQuerySlow(ordinal, seatNumber, fieldNumber, indexNumber);
       }
 
       /** 把调用方线性位元上的程序映像装到另一颗核心。成功后目标仍停止。 */
@@ -7430,6 +9330,53 @@ export namespace ZerOS {
           installFail("test image target");
         }
         await installNativeImage(ordinal, to, targetCore, 0n, octets);
+        requireOrdinal(ordinal).Executed += 1;
+      }
+
+      /**
+       * Host-only D1 test bridge: install a ZBIN AP/core image onto a halted
+       * target. Candidate parsing/planning/allocation happens before the old
+       * target state is released, so malformed/over-budget/unsatisfiable
+       * images leave the previous core program and mappings untouched.
+       */
+      export async function nativeInstallTestZbinImage(
+        ordinal: number,
+        target: bigint,
+        octets: Uint8Array,
+      ): Promise<void> {
+        const to = coreOrdinal(target);
+        if (to === null || to === ordinal || !supervisor(ordinal)) {
+          installFail("test image target");
+        }
+        const targetCore = cores.get(to);
+        if (targetCore === undefined) {
+          installFail("test image target");
+        }
+        const candidate = buildZbinInstallation(targetCore, to, octets, undefined, undefined, 0n, -1n);
+        await nativeRelease(ordinal, target);
+        targetCore.installed = null;
+        clearZapRange(to);
+        clearNativeHold(targetCore);
+        clearZcp3Hold(targetCore);
+        targetCore.zcp3 = candidate.installation;
+        targetCore.zcp3System = candidate.systemImage;
+        targetCore.zcp3IrqEntry = candidate.irqEntry;
+        targetCore.zcp3TrapStackTop = candidate.trapStackTop;
+        targetCore.zcp3Runtime = candidate.runtime;
+        targetCore.zcp3Armed = true;
+        targetCore.zcp3Fault = null;
+        targetCore.zcp3Svc = null;
+        targetCore.exports = [];
+        targetCore.imports = [];
+        targetCore.resumeCursor = null;
+        targetCore.stopKind = 0;
+        targetCore.svcDest = null;
+        targetCore.sliceQuota = 0;
+        targetCore.sliceLeft = 0;
+        targetCore.boundOrigin = 0n;
+        targetCore.boundLength = -1n;
+        targetCore.guest = false;
+        targetCore.latch = null;
         requireOrdinal(ordinal).Executed += 1;
       }
 
@@ -7686,6 +9633,23 @@ export namespace ZerOS {
 
       /** 按 core + record 启动一个 AP；KCPU 在该 core slot 顶部。 */
       /** 把 TVBR 基址和 timer 向量项（0x11）发布到 AP 的槽顶表。 */
+      /** BSP 也需要的 ZIRQ 向量表。只写 0x20..0x3f，不碰 timer/IPI。 */
+      async function publishBspZirqVectors(cpu: number): Promise<void> {
+        const zirqEntry = zirqEntryPc.get(cpu) ?? 0n;
+        if (zirqEntry === 0n) {
+          return;
+        }
+        const base = CoreApBoot.TvbrBaseBits(cpu);
+        for (let vector = 0x20; vector <= 0x3f; vector += 1) {
+          const entry = new Uint8Array(16);
+          const view = new DataView(entry.buffer);
+          view.setBigUint64(0, zirqEntry, true);
+          view.setBigUint64(8, 3n, true);
+          await writeSpan(cpu, base + BigInt(vector) * 128n, entry);
+        }
+        nativeTvbrSet(cpu, base);
+      }
+
       async function publishCoreTvbr(cpu: number): Promise<void> {
         const base = CoreApBoot.TvbrBaseBits(cpu);
         const writeEntry = async (vector: number, handler: bigint): Promise<void> => {
@@ -7818,16 +9782,85 @@ export namespace ZerOS {
           } catch {
             return failAp(-5);
           }
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2005, Number(apRecordWord(ackBytes, 0) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2006, Number(apRecordWord(ackBytes, 1) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2007, Number(apRecordWord(ackBytes, 2) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2008, Number(apRecordWord(ackBytes, 3) & 0xffffffffn));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2005, apRecordWord(ackBytes, 0));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2006, apRecordWord(ackBytes, 1));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2007, apRecordWord(ackBytes, 2));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2008, apRecordWord(ackBytes, 3));
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2009, core.stopKind);
           if (ackBytes.length !== 0x28
             || apRecordWord(ackBytes, 0) !== 0x32435041n
             || apRecordWord(ackBytes, 1) !== 1n
             || apRecordWord(ackBytes, 2) !== BigInt(cpu)
             || apRecordWord(ackBytes, 3) !== nonce) {
+            return failAp(-5);
+          }
+          runtime.ack = true;
+          runtime.state = "online";
+          runtime.status = 0;
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2004, cpu);
+          return 0;
+        } catch {
+          return failAp(-5);
+        }
+      }
+
+      /**
+       * 启动已由 nativeInstallTestZbinImage 装入的 ZBIN AP/核心映像。
+       * ZBIN 在 Zcp3Memory 只读映射中执行，平台启动帧/TVBR/窗口仍按同一 AP
+       * 契约建立；正常 halt 且至少退休一条指令且无故障才算 online。
+       */
+      async function nativeApBootDirectZcp3(ordinal: number, cpu: number, core: MountedCore): Promise<number> {
+        if (core.zcp3 === null) return -2;
+        const kcpu = CoreApBoot.KcpuBaseBits(cpu);
+        const bound = CoreApBoot.StartupWindowBaseBits(cpu);
+        const length = CoreApBoot.StartupWindowBits;
+        const runtime: ApRuntimeRecord = {
+          cpu, state: "booting", ack: false, nonce: 0n, recordBits: 0n,
+          kcpuBaseBits: kcpu, ackBits: CoreApBoot.AckBits(cpu), startedAt: performance.now(), status: 0,
+        };
+        apRuntimeRecords.set(cpu, runtime);
+        const failAp = (result: number): number => {
+          runtime.state = "failed";
+          runtime.ack = false;
+          runtime.status = result;
+          return result;
+        };
+        try {
+          const canaryBits = kcpu + CoreCanaryReserveBits - 64n;
+          const canary = new Uint8Array(8);
+          new DataView(canary.buffer).setBigUint64(0, 0x41504b43414e4152n, true);
+          await writeSpan(cpu, canaryBits, canary);
+          await writeSpan(cpu, kcpu, new Uint8Array(512));
+          const frame = new Uint8Array(0xE0);
+          const view = new DataView(frame.buffer);
+          view.setBigUint64(0x000, 0x5550434bn, true);
+          view.setBigUint64(0x008, 1n, true);
+          view.setBigUint64(0x010, BigInt(cpu), true);
+          view.setBigUint64(0x020, CoreApBoot.AckBits(cpu), true);
+          view.setBigUint64(0x028, kcpu + CoreBootStackTopBits, true);
+          view.setBigUint64(0x030, kcpu + CoreIrqStackTopBits, true);
+          await writeSpan(cpu, kcpu, frame);
+          await publishCoreTvbr(cpu);
+          await nativeBound(ordinal, BigInt(cpu), bound, length);
+          const baseline = core.Executed;
+          core.zcp3Armed = true;
+          core.stopKind = 0;
+          core.zcp3Fault = null;
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2003, cpu);
+          schedule(cpu);
+          const deadline = performance.now() + 5000;
+          while (coreState(cpu) !== CoreStateHalted && performance.now() < deadline) {
+            await new Promise<void>((resolve): void => {
+              setTimeout(resolve, 1);
+            });
+          }
+          if (coreState(cpu) !== CoreStateHalted) {
+            nativeQuarantine(cpu);
+            return failAp(-110);
+          }
+          if (core.Executed <= baseline) return failAp(-5);
+          const report = zcp3CoreReport(cpu);
+          if (report === null || !report.halted || report.faulted || report.fault !== null || report.retired <= 0) {
             return failAp(-5);
           }
           runtime.ack = true;
@@ -7852,6 +9885,7 @@ export namespace ZerOS {
         if (coreState(cpu) !== CoreStateHalted || sequenceBusy.has(cpu) || core.resumeCursor !== null || core.stopKind !== 0) {
           return -16;
         }
+        if (core.zcp3 !== null) return await nativeApBootDirectZcp3(ordinal, cpu, core);
         if (core.nativeCode === null || core.nativeBase === null) return -2;
         const kcpu = CoreApBoot.KcpuBaseBits(cpu);
         const ackBits = CoreApBoot.AckBits(cpu);
@@ -7928,10 +9962,10 @@ export namespace ZerOS {
           } catch {
             return failAp(-5);
           }
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2005, Number(apRecordWord(ackBytes, 0) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2006, Number(apRecordWord(ackBytes, 1) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2007, Number(apRecordWord(ackBytes, 2) & 0xffffffffn));
-          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2008, Number(apRecordWord(ackBytes, 3) & 0xffffffffn));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2005, apRecordWord(ackBytes, 0));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2006, apRecordWord(ackBytes, 1));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2007, apRecordWord(ackBytes, 2));
+          traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2008, apRecordWord(ackBytes, 3));
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2009, core.stopKind);
           if (ackBytes.length !== 0x28
             || apRecordWord(ackBytes, 0) !== 0x32435041n
@@ -8209,7 +10243,7 @@ export namespace ZerOS {
         return ipiEntryPc.get(ordinal) ?? 0n;
       }
 
-      /** M2a：从 AP/内核映像导出的 ZIRQ1 外部向量入口。 */
+      /** M2a：从 AP/内核映像导出的 ZIRQ2 外部向量入口。 */
       export function nativeZirqEntry(ordinal: number): bigint {
         return zirqEntryPc.get(ordinal) ?? 0n;
       }
@@ -8334,6 +10368,7 @@ export namespace ZerOS {
         state.reg[NativeRsp] = userRsp;
         core.nativeCode = new Uint8Array(0);
         core.nativeBase = rip;
+        core.nativeGeneration = nextNativeGeneration();
         core.native = state;
         core.nativeArmed = true;
       }
@@ -8349,12 +10384,12 @@ export namespace ZerOS {
         if (length !== 32n || address < 0n || address % 8n !== 0n) {
           admitFail("descriptor");
         }
-        if (compatOwner !== null) {
-          admitFail("compat task");
-        }
         const to = coreOrdinal(target);
         if (to === null || to === ordinal) {
           admitFail("target core is not halted");
+        }
+        if (compatOwners.has(to)) {
+          admitFail("compat task");
         }
         const targetCore = cores.get(to);
         if (targetCore === undefined) {
@@ -8382,28 +10417,19 @@ export namespace ZerOS {
         targetCore.sliceQuota = 0;
         targetCore.sliceLeft = 0;
         markGuest(to);
-        fastSvcForgetCore(to);
-        compatOwner = to;
+        compatOwners.add(to);
         requireOrdinal(ordinal).Executed += 1;
       }
 
       /** 把已停止核心抄进槽。目标和槽号是寄存器里的值。不改这颗核心。 */
       export async function nativeCapture(ordinal: number, target: bigint, slot: bigint): Promise<void> {
         await captureContext(ordinal, target, slot);
-        const captured = coreOrdinal(target);
-        if (captured !== null) {
-          fastSvcForgetCore(captured);
-        }
         requireOrdinal(ordinal).Executed += 1;
       }
 
       /** 把槽放回已停止核心。放回后仍然停止，要另一次调度才继续。 */
       export async function nativeRestore(ordinal: number, target: bigint, slot: bigint): Promise<void> {
         await restoreContext(ordinal, target, slot);
-        const restored = coreOrdinal(target);
-        if (restored !== null) {
-          fastSvcForgetCore(restored);
-        }
         requireOrdinal(ordinal).Executed += 1;
       }
 
@@ -8450,7 +10476,11 @@ export namespace ZerOS {
       }
 
       function contextSlot(value: bigint): number | null {
-        if (value < 0n || value >= BigInt(ContextSlotCount)) {
+        if (value < 0n || value >= BigInt(ContextSlotLimit)) {
+          return null;
+        }
+        const official = BigInt(OfficialContextSlotCount);
+        if (value >= official && value < BigInt(LegacyReapSlotLimit)) {
           return null;
         }
         const slot = Number(value);
@@ -8492,7 +10522,7 @@ export namespace ZerOS {
         if (targetCore.installed === null && targetCore.native === null) {
           contextFail("capture", "target has no program");
         }
-        if (compatOwner === target) {
+        if (compatOwners.has(target)) {
           contextFail("capture", "compat task");
         }
         const zap = zapCores.get(target);
@@ -8501,19 +10531,18 @@ export namespace ZerOS {
         }
         const registers = await readImage(target);
         const cache = await readPrivate(target);
-        const held = contextSlots[slot];
-        if (held === undefined) {
-          contextFail("capture", "slot is out of range");
-        }
+        const held = contextStorage(slot);
         held.filled = true;
         held.cursor = targetCore.resumeCursor;
         held.registers = registers.slice();
-        held.steps = targetCore.installed === null ? [] : targetCore.installed.slice();
+        held.steps = targetCore.installed ?? [];
+        held.installedKey = targetCore.installed === null ? null : targetCore.installedKey;
         held.native = copyNative(targetCore.native);
         held.nativeReply = targetCore.nativeReply;
         held.nativeWindow = targetCore.nativeWindow;
         held.nativeCode = targetCore.nativeCode === null ? null : targetCore.nativeCode.slice();
         held.nativeBase = targetCore.nativeBase;
+        held.nativeGeneration = targetCore.nativeGeneration;
         held.nativeArmed = targetCore.nativeArmed;
         held.exports = copySymbols(targetCore.exports);
         held.imports = copySymbols(targetCore.imports);
@@ -8536,18 +10565,18 @@ export namespace ZerOS {
 
       /**
        * 把槽放回已停止的核心。放回后仍然停止，要另一次 schedule 才继续。私有写入整份替换，地址不换算。
-       * 槽号 OfficialSlotCount（256）起是 reap 变体（M2 触发点 (d)，2026-11-06）：放回 槽号-256 的上下文，
+       * 官方槽号 OfficialSlotCount（256）起是旧 reap 变体（M2 触发点 (d)，2026-11-06）：放回 槽号-256 的上下文，
        * 并把恢复 PC 换成槽内私有字节里的清扫入口（映像入口单元写下的 __dtor_sweep 标号），
        * 丢掉没回复的系统调用状态——被放弃的任务从清扫入口跑一次、清理后正常退出。
-       * 操作数域扩展，不是新指令；0 到 255 的原语义不变（与内核 slotLimit() 同一标定，
-       * 早先注释写「8 到 15」是 8 槽时代的旧约定，2026-11-08 修正）。
+       * 0 到 255 的原语义不变；调度器扩展槽从 512 起，宿主按需增长存储。
        */
       async function restoreContext(caller: number, targetValue: bigint, slotValue: bigint): Promise<void> {
         if (!supervisor(caller)) {
           contextFail("restore", "requires the supervisor");
         }
-        const reap = slotValue >= BigInt(ContextSlotCount);
-        const slot = contextSlot(reap ? slotValue - BigInt(ContextSlotCount) : slotValue);
+        const official = BigInt(OfficialContextSlotCount);
+        const reap = slotValue >= official && slotValue < BigInt(LegacyReapSlotLimit);
+        const slot = contextSlot(reap ? slotValue - official : slotValue);
         const target = coreOrdinal(targetValue);
         if (target === null || target === caller || slot === null) {
           contextFail("restore", "target core is not halted");
@@ -8578,7 +10607,7 @@ export namespace ZerOS {
           const cell = words[DtorSweepCellIndex];
           reapSweep = cell ?? 0n;
         }
-        if (compatOwner === target || held.native?.compat === true) {
+        if (compatOwners.has(target) || held.native?.compat === true) {
           contextFail("restore", "compat task");
         }
         await plantRegisters(target, held.registers);
@@ -8587,12 +10616,23 @@ export namespace ZerOS {
         /* 换人后读缓存随上下文作废：上一份任务留下的读缓存不属于这份上下文，
            监督核又可能刚改过窗口（fd/计数/读回正文），留着会读到旧值（M2-(d) reap）。 */
         targetCore.port.postMessage({ kind: "forget-reads" });
-        targetCore.installed = held.steps.length === 0 ? null : held.steps.slice();
+        targetCore.installed = held.steps.length === 0 ? null : held.steps;
+        targetCore.installedKey = held.installedKey;
+        if (targetCore.installed !== null
+          && held.installedKey !== null
+          && targetCore.workerProgramKeys.includes(held.installedKey)) {
+          targetCore.heldProgram = targetCore.installed;
+          targetCore.heldProgramKey = held.installedKey;
+        } else {
+          targetCore.heldProgram = null;
+          targetCore.heldProgramKey = null;
+        }
         targetCore.native = copyNative(held.native);
         targetCore.nativeReply = held.nativeReply;
         targetCore.nativeWindow = held.nativeWindow;
         targetCore.nativeCode = held.nativeCode === null ? null : held.nativeCode.slice();
         targetCore.nativeBase = held.nativeBase;
+        targetCore.nativeGeneration = nextNativeGeneration();
         targetCore.nativeArmed = held.nativeArmed;
         targetCore.exports = copySymbols(held.exports);
         targetCore.imports = copySymbols(held.imports);
@@ -8617,6 +10657,9 @@ export namespace ZerOS {
             targetCore.resumeCursor = null;
             targetCore.stopKind = 0;
             targetCore.installed = null;
+            targetCore.installedKey = null;
+            targetCore.heldProgram = null;
+            targetCore.heldProgramKey = null;
           }
           targetCore.latch = null;
           targetCore.nativeReply = null;
@@ -8642,12 +10685,61 @@ export namespace ZerOS {
         });
       }
 
+      /** 装入前一次消息里清寄存器、清私有写缓存并作废读缓存。 */
+      function resetForInstall(ordinal: number): Promise<void> {
+        const core = requireOrdinal(ordinal);
+        if (core.wiped !== null || core.pending !== null) {
+          installFail("target core is not halted");
+        }
+        return new Promise((resolve): void => {
+          core.wiped = (): void => {
+            core.wiped = null;
+            core.cachePlanted = null;
+            resolve();
+          };
+          core.port.postMessage({ kind: "reset" });
+        });
+      }
+
       /**
        * 把一份动态库接到已停止核心的指令末尾。
        * 库按 0 号核心的窗口编译。数据重定位加上 `目标编号 × 槽距`，跳转编号加上接入点。
        * 库自己的导入必须已经能在这颗核心上找到，否则整次失败，目标保持原样。
        * 同名导出已经都在时不再追加。返回值是入口编号，由调用方写入结果寄存器。
        */
+      /**
+       * 把 ZBIN 共享库接到当前 ZCP3 主安装：按主/库导入的未加载模块名匹配，
+       * installLibrary 原子构建新安装；失败时 runtime 与 core.zcp3 保持旧状态。
+       * 下一次装入新进程会新建 ZbinRuntime 并从文件系统再取库内容。
+       */
+      function stageZbinLibrary(
+        targetCore: MountedCore,
+        octets: Uint8Array,
+      ): bigint {
+        let inspection;
+        try {
+          inspection = inspectImage(octets, {
+            role: "any",
+            cache: imageParseCache,
+            maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+          });
+        } catch {
+          attachFail("program image");
+        }
+        if (inspection.format !== "ZBIN" || inspection.zbin === null || inspection.kind !== 2) {
+          attachFail("is not a dynamic library");
+        }
+        let total = 0;
+        for (const item of targetCore.zcp3StagedLibraries) {
+          total += item.length;
+        }
+        if (targetCore.zcp3StagedLibraries.length >= 64 || total + octets.length > InstallOctetLimit) {
+          attachFail("too many staged libraries");
+        }
+        targetCore.zcp3StagedLibraries.push(Uint8Array.from(octets));
+        return 0n;
+      }
+
       async function attachImage(caller: number, targetValue: bigint, address: bigint, length: bigint): Promise<bigint> {
         if (!supervisor(caller)) {
           attachFail("requires the supervisor");
@@ -8656,14 +10748,6 @@ export namespace ZerOS {
         if (target === null || target === caller) {
           attachFail("target core is not halted");
         }
-        await preempt(target, 10);
-        const targetCore = cores.get(target);
-        if (targetCore?.state !== CoreStateHalted || sequenceBusy.has(target)) {
-          attachFail("target core is not halted");
-        }
-        if (targetCore.installed === null) {
-          attachFail("target has no program");
-        }
         if (address < 0n || address % 8n !== 0n) {
           attachFail("address is not 8-aligned");
         }
@@ -8671,9 +10755,27 @@ export namespace ZerOS {
           attachFail("length is out of range");
         }
         const octets = await readSpan(caller, address, Number(length));
+        if (octets[0] === 0x5a && octets[1] === 0x42 && octets[2] === 0x49 && octets[3] === 0x4e) {
+          const targetCore = cores.get(target);
+          if (targetCore === undefined) {
+            attachFail("target core is not halted");
+          }
+          return stageZbinLibrary(targetCore, octets);
+        }
+        await preempt(target, 10);
+        const targetCore = cores.get(target);
+        if (targetCore?.state !== CoreStateHalted || sequenceBusy.has(target)) {
+          attachFail("target core is not halted");
+        }
+        if (targetCore.installed === null && targetCore.zcp3 === null) {
+          attachFail("target has no program");
+        }
+        if (targetCore.installed === null) {
+          attachFail("target has no program");
+        }
         let image: ProgramImage;
         try {
-          image = decodeProgramImage(octets);
+          image = decodeProgramImageCached(octets);
         } catch {
           attachFail("program image");
         }
@@ -8748,7 +10850,15 @@ export namespace ZerOS {
         for (const item of image.symbols) {
           nextExports.push({ name: item.name, index: item.index + codeBase });
         }
+        /* 动态库按固定顺序接入。把主映像位移和每份库的内容编号串成缓存键，
+           同一命令再次装入时可直接复用核心线程里的已解码程序和紧凑表。 */
+        const imageId = programImageIds.get(image) ?? 0;
+        const priorKey = targetCore.installedKey;
+        const attachedKey = priorKey !== null && imageId > 0
+          ? `${priorKey}+l${String(imageId)}`
+          : null;
         targetCore.installed = prefix.concat(library);
+        scheduleProgramPrefetch(target, targetCore, targetCore.installed, attachedKey);
         targetCore.exports = nextExports;
         targetCore.imports = nextImports;
         return BigInt(head.index + codeBase);
@@ -8783,17 +10893,31 @@ export namespace ZerOS {
         if (!supervisor(caller)) {
           installFail("program image");
         }
-        const code = nativeCodeBytes(octets);
-        if (code === null) {
+        if (octets.length < 12 || octets.length > InstallOctetLimit) {
           installFail("program image");
         }
+        let inspection;
+        try {
+          inspection = inspectImage(octets, {
+            role: "exec",
+            cache: imageParseCache,
+            maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+          });
+        } catch {
+          installFail("program image");
+        }
+        if (inspection.format !== "ZNB1" || inspection.native === null) {
+          installFail("program image");
+        }
+        const parsed = inspection.native;
+        const code = parsed.code;
         traceInstant(TraceOp.HostEvent, TraceLayer.Host, caller, 2010, target);
         await preempt(target, 6);
         if (targetCore.state !== CoreStateHalted || sequenceBusy.has(target)) {
           installFail("target core is not halted");
         }
-        await wipeRegisters(target);
-        await clearPrivate(target, "install");
+        /* reset 一次消息同时清寄存器、私有写缓存并作废读缓存，少一次跨线程往返。 */
+        await resetForInstall(target);
         /* 上一份程序的静态就绪标志还留在同一段地址。
            原生映像不走 ExecuteLoad 对这面标志的改写，标志仍是 1 时会跳过初始化，
            接着把长度是 0 的旧指针当下标表，检查失败就 halt。
@@ -8802,9 +10926,10 @@ export namespace ZerOS {
         targetCore.installed = null;
         clearZapRange(target);
         clearNativeHold(targetCore);
+        clearZcp3Hold(targetCore);
         placeNative(targetCore, target, code, address + 96n);
-        const symbols = nativeSymbols(octets);
-        const timerEntry = symbols?.find((item) => item.name === "timerTrapEntry") ?? null;
+        const symbols = parsed.symbols;
+        const timerEntry = symbols.find((item) => item.name === "timerTrapEntry") ?? null;
         if (timerEntry === null) {
           timerEntryPc.delete(target);
         } else {
@@ -8827,7 +10952,7 @@ export namespace ZerOS {
             }
           }
         }
-        const ipiEntry = symbols?.find((item) => item.name === "ipiTrapEntry") ?? null;
+        const ipiEntry = symbols.find((item) => item.name === "ipiTrapEntry") ?? null;
         if (ipiEntry === null) {
           ipiEntryPc.delete(target);
         } else {
@@ -8837,7 +10962,7 @@ export namespace ZerOS {
           }
           ipiEntryPc.set(target, nativeBase + BigInt(ipiEntry.index) * 8n);
         }
-        const zirqEntry = symbols?.find((item) => item.name === "zirqTrapEntry") ?? null;
+        const zirqEntry = symbols.find((item) => item.name === "zirqTrapEntry") ?? null;
         if (zirqEntry === null) {
           zirqEntryPc.delete(target);
         } else {
@@ -8846,6 +10971,7 @@ export namespace ZerOS {
             installFail("native base");
           }
           zirqEntryPc.set(target, nativeBase + BigInt(zirqEntry.index) * 8n);
+          await publishBspZirqVectors(target);
         }
         targetCore.exports = [];
         targetCore.imports = [];
@@ -8869,14 +10995,10 @@ export namespace ZerOS {
         /* 装载是宿主边界。只在监督核正在处理 svc 时记，启动期没有父的装载不记。 */
         const span = gateSvcSpan === 0
           ? 0
-          : traceSpanBegin(TraceOp.Install, TraceLayer.Core, caller, gateSvcSpan, Number(BigInt.asIntN(32, targetValue)), Number(BigInt.asIntN(32, length)));
+          : traceSpanBegin(TraceOp.Install, TraceLayer.Core, caller, gateSvcSpan, targetValue, length);
         try {
           await installImageInner(caller, targetValue, address, length);
         } finally {
-          const forgotten = coreOrdinal(targetValue);
-          if (forgotten !== null) {
-            fastSvcForgetCore(forgotten);
-          }
           if (span !== 0) {
             traceSpanEnd(TraceOp.InstallEnd, TraceLayer.Core, caller, span, 0, 0);
           }
@@ -8902,22 +11024,31 @@ export namespace ZerOS {
           installFail("length is out of range");
         }
         const octets = await readSpan(caller, address, Number(length));
+        if (octets[0] === 0x5a && octets[1] === 0x42 && octets[2] === 0x49 && octets[3] === 0x4e) {
+          await installZbinImage(caller, target, targetCore, octets);
+          return;
+        }
         if (octets[0] === 0x5a && octets[1] === 0x4e && octets[2] === 0x42 && octets[3] === 0x31) {
           await installNativeImage(caller, target, targetCore, address, octets);
           return;
         }
-        /* zeros.zap/1：64 B 头 + UTF-8 ZAP 文本；无重定位，直接按行装到目标。 */
+        /* zeros.zap/1：共享契约严格校验头、可执行位、负载长度/UTF-8/摘要；无重定位，直接按行装到目标。 */
         if (octets[0] === 0x5a && octets[1] === 0x5a && octets[2] === 0x41 && octets[3] === 0x50) {
-          if (octets.length < 64 || ((octets[6] ?? 0) | ((octets[7] ?? 0) << 8)) !== 64) {
+          let inspection;
+          try {
+            inspection = inspectImage(octets, {
+              role: "exec",
+              cache: imageParseCache,
+              maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+            });
+          } catch {
             installFail("program image");
           }
-          const payloadBytes = ((octets[12] ?? 0) | ((octets[13] ?? 0) << 8) | ((octets[14] ?? 0) << 16) | ((octets[15] ?? 0) << 24)) >>> 0;
-          if (octets.length !== 64 + payloadBytes) {
+          if (inspection.zap === null) {
             installFail("program image");
           }
-          const text = new TextDecoder().decode(octets.subarray(64));
           const steps: CpuInstruction[] = [];
-          for (const line of text.split(/\r?\n/)) {
+          for (const line of inspection.zap.lines) {
             if (line.length === 0) continue;
             const step = parseCpuInstruction(line);
             if (step !== null) steps.push(step);
@@ -8928,24 +11059,40 @@ export namespace ZerOS {
           seatImage(target, steps);
           const seated = requireOrdinal(target);
           seated.installed = appendZapHandlers(target, seated.installed ?? steps);
+          scheduleProgramPrefetch(target, seated, seated.installed);
           return;
         }
         let image: ProgramImage;
         try {
-          image = decodeProgramImage(octets);
+          image = decodeProgramImageCached(octets);
         } catch {
           installFail("program image");
         }
         if (image.kind === 2) {
           installFail("dynamic library");
         }
-        const placed = image.steps.slice();
         /* 旧布局按核心槽重定位。任务窗口布局在 install 之前已经 bound，
            数据地址加上 windowOrigin - DataFloor；两种布局共用这条公式。 */
         const bias = targetCore.boundLength > 0n
           ? targetCore.boundOrigin - BigInt(RelocateDataFloor)
           : BigInt(target) * BigInt(RelocateSlotBits);
-        for (const reloc of image.relocs) {
+        const imageId = programImageIds.get(image) ?? 0;
+        const hasHandlers = (zapCores.get(target)?.handlers.size ?? 0) > 0;
+        const installedKey = !hasHandlers && imageId > 0 ? `img${String(imageId)}:b${bias.toString(36)}` : null;
+        const cachedPlaced = installedKey === null ? undefined : relocatedProgramCache.get(installedKey);
+        let placed: CpuInstruction[];
+        perfCounter(PerfProbeKind.CacheLookup, 1);
+        if (installedKey !== null && cachedPlaced !== undefined) {
+          relocatedProgramCache.delete(installedKey);
+          relocatedProgramCache.set(installedKey, cachedPlaced);
+          placed = cachedPlaced;
+          perfCounter(PerfProbeKind.CacheHit, 1);
+          perfMark(PerfProbeKind.CacheHit, installedKey.length, targetValue, bias);
+        } else {
+          perfCounter(PerfProbeKind.CacheMiss, 1);
+          perfMark(PerfProbeKind.CacheMiss, installedKey?.length ?? 0, targetValue, bias);
+          placed = image.steps.slice();
+          for (const reloc of image.relocs) {
           const current = placed[reloc.index];
           if (current === undefined) {
             installFail("relocation");
@@ -8992,12 +11139,23 @@ export namespace ZerOS {
             }
           }
         }
+          if (installedKey !== null) {
+            relocatedProgramCache.set(installedKey, placed);
+            while (relocatedProgramCache.size > RelocatedProgramCacheEntries) {
+              const oldest = relocatedProgramCache.keys().next().value;
+              if (oldest === undefined) {
+                break;
+              }
+              relocatedProgramCache.delete(oldest);
+              perfCounter(PerfProbeKind.CacheEvict, 1);
+            }
+          }
+        }
         await preempt(target, 7);
         if (targetCore.state !== CoreStateHalted || sequenceBusy.has(target)) {
           installFail("target core is not halted");
         }
-        await wipeRegisters(target);
-        await clearPrivate(target, "install");
+        await resetForInstall(target);
         /* -pie 入口 stub 把 kStack 写进 kSp 单元。解释器的私有窗口缓存可能在
            同核 install/release 时被清掉；这里把同一个值直接写进真实内存，
            保证 prologue 读到的帧基址不是 0。 */
@@ -9013,11 +11171,15 @@ export namespace ZerOS {
             octets[index] = Number(rest & 0xffn);
             rest >>= 8n;
           }
-          await writeSpan(target, entryStore.Address, octets);
+          if (!directRamWriteSpan(entryStore.Address, octets)) {
+            await writeSpan(target, entryStore.Address, octets);
+          }
           await seedPrivate(target, entryStore.Address, octets);
         }
         await seedLegacyStack(target, null);
+        clearZcp3Hold(targetCore);
         targetCore.installed = appendZapHandlers(target, placed);
+        scheduleProgramPrefetch(target, targetCore, targetCore.installed, installedKey);
         clearNativeHold(targetCore);
         targetCore.exports = copySymbols(image.symbols);
         targetCore.imports = copySymbols(image.imports);
@@ -9053,6 +11215,7 @@ export namespace ZerOS {
         state.reg[NativeRsp] = hardwareRsp(ordinal);
         core.nativeCode = code;
         core.nativeBase = base;
+        core.nativeGeneration = nextNativeGeneration();
         core.native = state;
         core.nativeArmed = true;
       }
@@ -9067,12 +11230,26 @@ export namespace ZerOS {
         if (targetCore.state !== CoreStateHalted || sequenceBusy.has(ordinal)) {
           fail("target core is not halted");
         }
-        const code = nativeCodeBytes(octets);
-        if (code === null) {
+        if (octets.length < 12 || octets.length > InstallOctetLimit) {
           fail("program image");
         }
+        let inspection;
+        try {
+          inspection = inspectImage(octets, {
+            role: "exec",
+            cache: imageParseCache,
+            maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+          });
+        } catch {
+          fail("program image");
+        }
+        if (inspection.format !== "ZNB1" || inspection.native === null) {
+          fail("program image");
+        }
+        const code = inspection.native.code;
         targetCore.installed = null;
         clearNativeHold(targetCore);
+        clearZcp3Hold(targetCore);
         placeNative(targetCore, ordinal, code, 96n);
         targetCore.exports = [];
         targetCore.imports = [];
@@ -9085,7 +11262,6 @@ export namespace ZerOS {
         targetCore.boundLength = -1n;
         targetCore.guest = false;
         targetCore.latch = null;
-        fastSvcForgetCore(ordinal);
       }
 
       export function seatImage(ordinal: number, steps: readonly CpuInstruction[]): void {
@@ -9096,6 +11272,7 @@ export namespace ZerOS {
         targetCore.installed = steps.slice();
         clearZapRange(ordinal);
         clearNativeHold(targetCore);
+        clearZcp3Hold(targetCore);
         targetCore.exports = [];
         targetCore.imports = [];
         targetCore.resumeCursor = null;
@@ -9107,7 +11284,2611 @@ export namespace ZerOS {
            0/-1 会让用户在 install 后丢失 home，shell4 只能靠二次 bound 补救。 */
         targetCore.guest = false;
         targetCore.latch = null;
-        fastSvcForgetCore(ordinal);
+      }
+
+      /* -------------------------------------------------------------------- */
+      /* ZBIN/ZCP3 核心装入与调度                                              */
+      /* -------------------------------------------------------------------- */
+
+      /* Guest layout inside the 8 MiB task window (LoaderProcessSpanBits =
+         67,108,864 bits = 8 MiB bytes):
+            [0, 1 MiB)     legacy ABI home frame, paths, bytes, args block
+            [1 MiB, 2 MiB) bridge staging for paths and transfer vectors
+            [2 MiB, 4 MiB) kernel guestAlloc arena (service 2 bump floor)
+            [4 MiB, 8 MiB) ZBIN image, DATA/BSS and stack (address space)
+         */
+
+      const GuestZbinBaseOffsetBytes = 4194304n;
+      const GuestZbinStageOffsetBytes = 1048576n;
+      const GuestZbinArenaOffsetBytes = 2097152n;
+      const GuestZbinArenaBytes = 2097152n;
+      const Zcp3BridgeMaxTransferBytes = 1048576n;
+      const Zcp3BridgeMaxVectors = 64n;
+
+      function zcp3ReadU64(bytes: Uint8Array, at: number): bigint {
+        let value = 0n;
+        for (let index = 7; index >= 0; index -= 1) {
+          value = (value << 8n) | BigInt(bytes[at + index] ?? 0);
+        }
+        return value;
+      }
+
+      function zcp3U64Bytes(value: bigint): Uint8Array {
+        const out = new Uint8Array(8);
+        let current = BigInt.asUintN(64, value);
+        for (let index = 0; index < 8; index += 1) {
+          out[index] = Number(current & 0xffn);
+          current >>= 8n;
+        }
+        return out;
+      }
+
+      function zcp3WireStatusFromErrno(errno: bigint): { readonly status: number; readonly detail: bigint } {
+        if (errno >= 0n) {
+          return { status: Zcp3Status.Ok, detail: 0n };
+        }
+        const detail = -errno;
+        if (errno === -1n || errno === -13n) return { status: Zcp3Status.Denied, detail };
+        if (errno === -2n || errno === -3n || errno === -10n) return { status: Zcp3Status.NotFound, detail };
+        if (errno === -5n) return { status: 14, detail };
+        if (errno === -11n) return { status: Zcp3Status.Again, detail };
+        if (errno === -12n) return { status: Zcp3Status.Resource, detail };
+        if (errno === -14n) return { status: Zcp3Status.Fault, detail };
+        if (errno === -16n) return { status: Zcp3Status.Busy, detail };
+        if (errno === -17n) return { status: 17, detail };
+        if (errno === -39n) return { status: Zcp3Status.Busy, detail };
+        if (errno === -22n || errno === -20n || errno === -21n) return { status: Zcp3Status.Invalid, detail };
+        if (errno === -7n || errno === -34n || errno === -36n) return { status: Zcp3Status.Overflow, detail };
+        if (errno === -38n) return { status: Zcp3Status.Unsupported, detail };
+        if (errno === -110n) return { status: Zcp3Status.Timeout, detail };
+        if (errno === -6n || errno === -9n) return { status: Zcp3Status.Invalid, detail };
+        return { status: Zcp3Status.Invalid, detail };
+      }
+
+      /* Legacy guest directory services return positive compact codes (0 is
+         success). Map them to registered ZX/ZCP3 status values, preserving
+         the original code in CQ detail for diagnostics. */
+      function zcp3WireStatusFromLegacyPositive(code: bigint): { readonly status: number; readonly detail: bigint } {
+        if (code === 0n) {
+          return { status: Zcp3Status.Ok, detail: 0n };
+        }
+        if (code === 1n) return { status: Zcp3Status.Denied, detail: code };
+        if (code === 2n) return { status: Zcp3Status.NotFound, detail: code };
+        if (code === 3n || code === 4n || code === 6n || code === 13n || code === 14n) {
+          return { status: Zcp3Status.Invalid, detail: code };
+        }
+        if (code === 7n) return { status: Zcp3Status.Resource, detail: code };
+        if (code === 11n) return { status: 17, detail: code };
+        if (code === 12n || code === 16n) return { status: Zcp3Status.Busy, detail: code };
+        return { status: 14, detail: code };
+      }
+
+      function zcp3RangesOverlap(aStart: bigint, aEnd: bigint, bStart: bigint, bEnd: bigint): boolean {
+        return aStart < bEnd && bStart < aEnd;
+      }
+
+      function zcp3CheckSvcOverlap(
+        envelopeAddress: bigint,
+        replyAddress: bigint,
+        inPointer: bigint,
+        inCount: bigint,
+        outPointer: bigint,
+        outCount: bigint,
+        inputs: readonly Zcp3SvcVector[],
+        outputs: readonly Zcp3SvcVector[],
+      ): void {
+        const envelopeEnd = envelopeAddress + 96n;
+        const replyEnd = replyAddress === 0n ? 0n : replyAddress + 64n;
+        const inTableEnd = inPointer === 0n ? 0n : inPointer + inCount * 16n;
+        const outTableEnd = outPointer === 0n ? 0n : outPointer + outCount * 16n;
+        const overlapFail = (detail: string, address: bigint): never => {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, `svc overlapping storage: ${detail}`, address);
+        };
+        if (replyAddress !== 0n) {
+          if (zcp3RangesOverlap(replyAddress, replyEnd, envelopeAddress, envelopeEnd)) {
+            overlapFail("reply CQ overlaps envelope", replyAddress);
+          }
+          if (inPointer !== 0n && zcp3RangesOverlap(replyAddress, replyEnd, inPointer, inTableEnd)) {
+            overlapFail("reply CQ overlaps input vector table", replyAddress);
+          }
+          if (outPointer !== 0n && zcp3RangesOverlap(replyAddress, replyEnd, outPointer, outTableEnd)) {
+            overlapFail("reply CQ overlaps output vector table", replyAddress);
+          }
+          for (const input of inputs) {
+            if (zcp3RangesOverlap(replyAddress, replyEnd, input.address, input.address + input.length)) {
+              overlapFail("reply CQ overlaps input bytes", replyAddress);
+            }
+          }
+        }
+        for (let index = 0; index < outputs.length; index += 1) {
+          const output = outputs[index];
+          if (output === undefined) {
+            continue;
+          }
+          const start = output.address;
+          const end = start + output.length;
+          if (zcp3RangesOverlap(start, end, envelopeAddress, envelopeEnd)) {
+            overlapFail("output bytes overlap envelope", start);
+          }
+          if (replyAddress !== 0n && zcp3RangesOverlap(start, end, replyAddress, replyEnd)) {
+            overlapFail("output bytes overlap reply CQ", start);
+          }
+          if (inPointer !== 0n && zcp3RangesOverlap(start, end, inPointer, inTableEnd)) {
+            overlapFail("output bytes overlap input vector table", start);
+          }
+          if (outPointer !== 0n && zcp3RangesOverlap(start, end, outPointer, outTableEnd)) {
+            overlapFail("output bytes overlap output vector table", start);
+          }
+          for (const input of inputs) {
+            if (zcp3RangesOverlap(start, end, input.address, input.address + input.length)) {
+              overlapFail("output bytes overlap input bytes", start);
+            }
+          }
+          for (let other = index + 1; other < outputs.length; other += 1) {
+            const next = outputs[other];
+            if (next === undefined) {
+              continue;
+            }
+            if (zcp3RangesOverlap(start, end, next.address, next.address + next.length)) {
+              overlapFail("output bytes overlap another output", start);
+            }
+          }
+        }
+      }
+
+      function zcp3TotalVectorBytes(vectors: readonly Zcp3SvcVector[]): bigint {
+        let total = 0n;
+        for (const vector of vectors) {
+          total += vector.length;
+        }
+        return total;
+      }
+
+      function zcp3ReadInputBytes(installation: ZbinRuntimeInstallation, vectors: readonly Zcp3SvcVector[]): Uint8Array {
+        const total = zcp3TotalVectorBytes(vectors);
+        const out = new Uint8Array(Number(total));
+        let at = 0;
+        for (const vector of vectors) {
+          const bytes = installation.readMemory(vector.address, Number(vector.length));
+          out.set(bytes, at);
+          at += bytes.length;
+        }
+        return out;
+      }
+
+      function zcp3WriteOutputBytes(
+        installation: ZbinRuntimeInstallation,
+        vectors: readonly Zcp3SvcVector[],
+        bytes: Uint8Array,
+      ): number {
+        let at = 0;
+        for (const vector of vectors) {
+          if (at >= bytes.length) {
+            break;
+          }
+          const take = Math.min(bytes.length - at, Number(vector.length));
+          if (take > 0) {
+            installation.memory.writeRange(vector.address, BigInt(take), bytes.subarray(at, at + take));
+            at += take;
+          }
+        }
+        return at;
+      }
+
+      function zcp3WriteOutputWords(
+        installation: ZbinRuntimeInstallation,
+        vectors: readonly Zcp3SvcVector[],
+        words: readonly bigint[],
+      ): number {
+        const bytes = new Uint8Array(words.length * 8);
+        for (let index = 0; index < words.length; index += 1) {
+          bytes.set(zcp3U64Bytes(words[index] ?? 0n), index * 8);
+        }
+        return zcp3WriteOutputBytes(installation, vectors, bytes);
+      }
+
+      function zcp3WriteCq(
+        installation: ZbinRuntimeInstallation,
+        header: readonly bigint[],
+        replyAddress: bigint,
+        status: number,
+        used: bigint,
+        detail: bigint,
+      ): void {
+        if (replyAddress === 0n) {
+          return;
+        }
+        const cq = new Uint8Array(64);
+        for (let index = 0; index < 4; index += 1) {
+          cq.set(zcp3U64Bytes(header[index] ?? 0n), index * 8);
+        }
+        cq.set(zcp3U64Bytes(BigInt(status)), 32);
+        cq.set(zcp3U64Bytes(used), 40);
+        cq.set(zcp3U64Bytes(detail), 48);
+        const timestamp = BigInt(Math.floor(performance.now() * 1000000));
+        cq.set(zcp3U64Bytes(timestamp), 56);
+        installation.memory.writeRange(replyAddress, 64n, cq);
+      }
+
+      function zcp3ParseVectors(
+        memory: ZbinRuntimeInstallation["memory"],
+        pointer: bigint,
+        count: bigint,
+        write: boolean,
+        envelopeAddress: bigint,
+      ): Zcp3SvcVector[] {
+        if (count === 0n) {
+          if (pointer !== 0n) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, "svc empty vector table pointer must be zero", envelopeAddress);
+          }
+          return [];
+        }
+        if (pointer === 0n || (pointer & 7n) !== 0n) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "svc vector table pointer is not 8-byte aligned", pointer);
+        }
+        if (count > Zcp3BridgeMaxVectors) {
+          throw new Zcp3ExecError(Zcp3Status.Overflow, "svc vector count exceeds the bridge limit", pointer);
+        }
+        const tableBytes = count * 16n;
+        try {
+          memory.validateRange(pointer, tableBytes, { read: true, allowDevice: false });
+        } catch (error: unknown) {
+          if (error instanceof Zcp3MemoryAccessErrorClass) {
+            throw new Zcp3ExecError(error.status, `svc vector table: ${error.detail}`, error.address);
+          }
+          throw error;
+        }
+        const table = memory.readRange(pointer, tableBytes, { allowDevice: false });
+        const vectors: Zcp3SvcVector[] = [];
+        let total = 0n;
+        const countNumber = Number(count);
+        for (let index = 0; index < countNumber; index += 1) {
+          const address = zcp3ReadU64(table, index * 16);
+          const length = zcp3ReadU64(table, index * 16 + 8);
+          if (length === 0n) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, "svc vector length must be positive", address);
+          }
+          total += length;
+          if (total > Zcp3BridgeMaxTransferBytes) {
+            throw new Zcp3ExecError(Zcp3Status.Overflow, "svc vector bytes exceed the bridge limit", address);
+          }
+          try {
+            memory.validateRange(address, length, write ? { write: true, allowDevice: false } : { read: true, allowDevice: false });
+          } catch (error: unknown) {
+            if (error instanceof Zcp3MemoryAccessErrorClass) {
+              throw new Zcp3ExecError(error.status, `svc vector buffer: ${error.detail}`, error.address);
+            }
+            throw error;
+          }
+          vectors.push({ address, length });
+        }
+        return vectors;
+      }
+
+      function zcp3MinOutputBytes(op: number): bigint {
+        if (op === 1) return 40n;
+        if (op === 2 || op === 3 || op === 5 || op === 8 || op === 10 || op === 14 || op === 18) return 8n;
+        if (op === 9) return 72n;
+        if (op === 13) return 16n;
+        return 0n;
+      }
+
+      function zcp3OpSupported(op: number): boolean {
+        return op === 1 || op === 2 || op === 3 || op === 4 || op === 5 || op === 6
+          || op === 7 || op === 8 || op === 9 || op === 10 || op === 13 || op === 14 || op === 18
+          || op === 30 || op === 31 || op === 32 || op === 33;
+      }
+
+      function zcp3PathBytes(installation: ZbinRuntimeInstallation, inputs: readonly Zcp3SvcVector[]): Uint8Array | null {
+        const bytes = zcp3ReadInputBytes(installation, inputs);
+        if (bytes.length < 1 || bytes.length > 8192) {
+          return null;
+        }
+        if (bytes.includes(0)) {
+          return null;
+        }
+        return bytes;
+      }
+
+      function zcp3LocalReply(
+        installation: ZbinRuntimeInstallation,
+        header: readonly bigint[],
+        replyAddress: bigint,
+        status: number,
+        used = 0n,
+        detail = 0n,
+      ): number {
+        zcp3WriteCq(installation, header, replyAddress, status, used, detail);
+        return status;
+      }
+
+      const zcp3IntrinsicDouble = new DataView(new ArrayBuffer(8));
+      const zcp3IntrinsicMagic = 0x4f4252n;
+      const zcp3IntrinsicMaxArgs = 128;
+
+      function zcp3IntrinsicDoubleBits(value: number): bigint {
+        zcp3IntrinsicDouble.setFloat64(0, value, true);
+        return zcp3IntrinsicDouble.getBigUint64(0, true);
+      }
+
+      function zcp3IntrinsicIntBits(value: bigint): bigint {
+        const integer = Number(BigInt.asIntN(64, value));
+        if (!Number.isSafeInteger(integer)) {
+          throw new Zcp3ExecError(Zcp3Status.Overflow, "intrinsic integer exceeds binary64 exact range");
+        }
+        return zcp3IntrinsicDoubleBits(integer);
+      }
+
+      function zcp3IntrinsicDecodeInt(bits: bigint): number | null {
+        zcp3IntrinsicDouble.setBigInt64(0, BigInt.asIntN(64, bits), true);
+        const value = zcp3IntrinsicDouble.getFloat64(0, true);
+        return Number.isSafeInteger(value) ? value : null;
+      }
+
+      function zcp3QueuePaintSync(
+        ordinal: number,
+        mounted: MountedCore,
+        installation: ZbinRuntimeInstallation,
+        numericOp: number,
+        a: bigint,
+        b: bigint,
+        c: bigint,
+        d: bigint,
+      ): bigint | null {
+        if (numericOp === 44 || numericOp === 45 || numericOp === 46 || numericOp === 47
+          || numericOp === 48 || numericOp === 49) {
+          return null;
+        }
+        const queueablePaint = numericOp !== 29 && numericOp !== 38 && numericOp !== 39 && numericOp !== 40;
+        if (ordinal === 0 && queueablePaint) {
+          queuePaint(0, { gpuOp: "accel", operation: numericOp, a, b, c, d });
+          return 0n;
+        }
+        if (ordinal === 2 && queueablePaint) {
+          if (numericOp === 42) {
+            const staged = takeStagedFont(2);
+            if (staged !== null) {
+              queuePaint(2, { gpuOp: "accel", operation: numericOp, a, b, c, d, bytes: staged });
+              return 0n;
+            }
+            const decoded = new DataView(new ArrayBuffer(8));
+            const asInt = (bits: bigint): number | null => {
+              decoded.setBigInt64(0, BigInt.asIntN(64, bits), true);
+              const value = decoded.getFloat64(0, true);
+              return Number.isSafeInteger(value) ? value : null;
+            };
+            const address = asInt(a);
+            const glyphs = asInt(b);
+            if (
+              address !== null
+              && glyphs !== null
+              && address >= 0
+              && address % 8 === 0
+              && glyphs > 0
+              && glyphs <= Math.floor(Number.MAX_SAFE_INTEGER / 4)
+              && BigInt(address) + BigInt(glyphs) * 32n <= BigInt(Machine.LineBits)
+            ) {
+              const byteLength = glyphs * 4;
+              if (byteLength <= ReadChunkOctets) {
+                const glyphBits = BigInt(address);
+                const lockSpan = smpLockReadSpan(glyphBits, byteLength);
+                if (lockSpan !== null && lockSpan.length === byteLength) {
+                  queuePaint(2, { gpuOp: "accel", operation: numericOp, a, b, c, d, bytes: lockSpan.slice() });
+                  return 0n;
+                }
+                if (mounted.zcp3System && mounted.zcp3 === installation) {
+                  const bytes = installation.memory.readRange(glyphBits, BigInt(byteLength));
+                  if (bytes.length === byteLength) {
+                    queuePaint(2, { gpuOp: "accel", operation: numericOp, a, b, c, d, bytes: bytes.slice() });
+                    return 0n;
+                  }
+                }
+              }
+            }
+            return null;
+          }
+          queuePaint(2, { gpuOp: "accel", operation: numericOp, a, b, c, d });
+          return 0n;
+        }
+        return null;
+      }
+
+      function tryZcp3IntrinsicSync(
+        ordinal: number,
+        mounted: MountedCore,
+        installation: ZbinRuntimeInstallation,
+        address: bigint,
+        group: bigint,
+        operation: bigint,
+        args: readonly bigint[],
+      ): bigint | null {
+        const arg = (index: number, name: string): bigint => {
+          const value = args[index];
+          if (value === undefined) {
+            throw new Zcp3ExecError(
+              Zcp3Status.Invalid,
+              `intrinsic ${name} missing argument ${String(index)}`,
+              address,
+            );
+          }
+          return value;
+        };
+        const exactArgs = (count: number, name: string): void => {
+          if (args.length !== count) {
+            throw new Zcp3ExecError(
+              Zcp3Status.Invalid,
+              `intrinsic ${name} expects ${String(count)} arguments, got ${String(args.length)}`,
+              address,
+            );
+          }
+        };
+        try {
+          if (group === 1n) {
+            switch (operation) {
+              case 1n:
+                exactArgs(1, "os.schedule");
+                nativeSchedule(ordinal, arg(0, "os.schedule"));
+                return 0n;
+              case 2n:
+                exactArgs(1, "os.slice");
+                nativeSlice(ordinal, arg(0, "os.slice"));
+                return 0n;
+              case 3n:
+                exactArgs(2, "os.pass");
+                nativePass(ordinal, arg(0, "os.pass"), arg(1, "os.pass"));
+                return 0n;
+              case 6n: {
+                exactArgs(1, "os.take");
+                const pointer = arg(0, "os.take");
+                if (ordinal === gateOrdinal && mounted.latch === null) {
+                  return null;
+                }
+                const taken = nativeTake(ordinal);
+                if (pointer !== 0n) {
+                  try {
+                    installation.memory.validateRange(pointer, 8n, { write: true, allowDevice: false });
+                    installation.memory.writeRange(pointer, 8n, zcp3U64Bytes(taken.value));
+                  } catch (error: unknown) {
+                    if (error instanceof Zcp3MemoryAccessErrorClass) {
+                      throw new Zcp3ExecError(error.status, `os.take pointer: ${error.detail}`, error.address);
+                    }
+                    throw error;
+                  }
+                }
+                return taken.found;
+              }
+              case 7n: {
+                exactArgs(3, "os.bound");
+                const targetArg = arg(0, "os.bound");
+                const origin = arg(1, "os.bound");
+                const length = arg(2, "os.bound");
+                const to = coreOrdinal(targetArg);
+                if (to !== null && supervisor(ordinal)
+                  && origin >= 0n && length >= 0n && origin + length >= origin) {
+                  const chosen = requireOrdinal(to);
+                  if (to === ordinal || (chosen.state === CoreStateHalted && !sequenceBusy.has(to))) {
+                    chosen.boundOrigin = origin;
+                    chosen.boundLength = length;
+                    markGuest(to);
+                    requireOrdinal(ordinal).Executed += 1;
+                    return 0n;
+                  }
+                }
+                return null;
+              }
+              case 8n:
+                exactArgs(0, "os.gate");
+                if (!nativeGate(ordinal)) {
+                  throw new Error("gate already has a supervisor");
+                }
+                return 0n;
+              case 15n:
+                exactArgs(0, "os.tvbrRead");
+                return nativeTvbrBase(ordinal);
+              case 16n:
+                exactArgs(1, "os.tvbrWrite");
+                return BigInt(nativeTvbrSet(ordinal, arg(0, "os.tvbrWrite")));
+              case 17n:
+                exactArgs(1, "os.irqMask");
+                return maskCpuIrq(ordinal, numberFromRegister(arg(0, "os.irqMask"))).ok ? 0n : -22n;
+              case 18n:
+                exactArgs(1, "os.irqUnmask");
+                return unmaskCpuIrq(ordinal, numberFromRegister(arg(0, "os.irqUnmask"))).ok ? 0n : -22n;
+              case 19n:
+                exactArgs(1, "os.irqEoi");
+                return eoiCpuIrq(ordinal, numberFromRegister(arg(0, "os.irqEoi"))).ok ? 0n : -22n;
+              case 20n:
+                exactArgs(0, "os.irqNesting");
+                return BigInt(cpuIrqNest(ordinal));
+              case 21n: {
+                exactArgs(2, "os.irqWaitGeneration");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitGeneration"));
+                const line = numberFromRegister(arg(1, "os.irqWaitGeneration"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitGeneration(cpu, line));
+              }
+              case 22n: {
+                exactArgs(2, "os.irqWaitActive");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitActive"));
+                const line = numberFromRegister(arg(1, "os.irqWaitActive"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitActive(cpu, line));
+              }
+              case 23n: {
+                exactArgs(5, "os.irqWaitArm");
+                const result = irqWaitArm(
+                  numberFromRegister(arg(0, "os.irqWaitArm")),
+                  numberFromRegister(arg(1, "os.irqWaitArm")),
+                  numberFromRegister(arg(2, "os.irqWaitArm")),
+                  numberFromRegister(arg(3, "os.irqWaitArm")),
+                  numberFromRegister(arg(4, "os.irqWaitArm")),
+                );
+                return result.status === "ARMED" ? 0n : result.status === "ALREADY_COMPLETED" ? 1n : -22n;
+              }
+              case 24n:
+                exactArgs(1, "os.irqWaitCancel");
+                return irqWaitCancel(numberFromRegister(arg(0, "os.irqWaitCancel"))) === null ? 0n : 1n;
+              case 25n: {
+                exactArgs(2, "os.irqWaitComplete");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitComplete"));
+                const line = numberFromRegister(arg(1, "os.irqWaitComplete"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitComplete(cpu, line).woken[0]?.taskId ?? 0);
+              }
+              case 26n: {
+                exactArgs(2, "os.irqWaitTake");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitTake"));
+                const line = numberFromRegister(arg(1, "os.irqWaitTake"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitTake(cpu, line)?.taskId ?? 0);
+              }
+              case 29n:
+                exactArgs(1, "os.zapTrapDisarm");
+                return BigInt(zapTrapDisarm(ordinal, numberFromRegister(arg(0, "os.zapTrapDisarm"))));
+              case 31n:
+                exactArgs(0, "os.onlineMask");
+                return BigInt(zapOnlineMask(ordinal));
+              case 32n:
+                exactArgs(1, "os.zapTrapStats");
+                return zapTrapStats(ordinal, numberFromRegister(arg(0, "os.zapTrapStats")));
+              case 36n:
+                exactArgs(0, "os.core");
+                return BigInt(ordinal);
+              case 39n:
+                exactArgs(2, "os.hertz");
+                nativeHertz(ordinal, arg(0, "os.hertz"), arg(1, "os.hertz"));
+                return 0n;
+              case 43n: {
+                if (mounted.guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(1, "os.smpLoad");
+                const index = smpLockIndex(arg(0, "os.smpLoad"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                return Atomics.load(smpLockView(), index);
+              }
+              case 44n: {
+                if (mounted.guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(2, "os.smpStore");
+                const index = smpLockIndex(arg(0, "os.smpStore"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                Atomics.store(smpLockView(), index, BigInt.asIntN(64, arg(1, "os.smpStore")));
+                return 0n;
+              }
+              case 45n: {
+                if (mounted.guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(3, "os.smpCas");
+                const index = smpLockIndex(arg(0, "os.smpCas"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                const expected = BigInt.asIntN(64, arg(1, "os.smpCas"));
+                const desired = BigInt.asIntN(64, arg(2, "os.smpCas"));
+                const old = Atomics.compareExchange(smpLockView(), index, expected, desired);
+                return old === expected ? 0n : 1n;
+              }
+              case 46n: {
+                if (mounted.guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(2, "os.smpFetchAdd");
+                const index = smpLockIndex(arg(0, "os.smpFetchAdd"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                return Atomics.add(smpLockView(), index, BigInt.asIntN(64, arg(1, "os.smpFetchAdd")));
+              }
+              default:
+                return null;
+            }
+          }
+          if (group === 2n) {
+            if (operation !== 1n) {
+              return null;
+            }
+            exactArgs(3, "query");
+            const seatNumber = numberFromRegister(arg(0, "query"));
+            const fieldNumber = numberFromRegister(arg(1, "query"));
+            const indexNumber = numberFromRegister(arg(2, "query"));
+            if (mounted.guest && !guestMayQuery(ordinal, seatNumber, fieldNumber, indexNumber)) {
+              fail("privileged instruction");
+            }
+            if (seatNumber === 1 && fieldNumber === 20 && indexNumber === 0) {
+              const value = queryCpu(20, 0);
+              mounted.Executed += 1;
+              return value;
+            }
+            if (seatNumber === 1 && fieldNumber >= 5 && fieldNumber <= 19) {
+              const value = queryCpu(fieldNumber, indexNumber);
+              mounted.Executed += 1;
+              return value;
+            }
+            return null;
+          }
+          if (group === 3n) {
+            if (operation !== 1n) {
+              return null;
+            }
+            exactArgs(5, "gpu.accel");
+            const subOp = arg(0, "gpu.accel");
+            return zcp3QueuePaintSync(
+              ordinal,
+              mounted,
+              installation,
+              Number(subOp),
+              arg(1, "gpu.accel"),
+              arg(2, "gpu.accel"),
+              arg(3, "gpu.accel"),
+              arg(4, "gpu.accel"),
+            );
+          }
+          if (group === 5n) {
+            if (operation === 2n) {
+              exactArgs(3, "font.select");
+              const a = zcp3IntrinsicIntBits(arg(0, "font.select"));
+              const b = zcp3IntrinsicIntBits(arg(1, "font.select"));
+              const c = zcp3IntrinsicIntBits(arg(2, "font.select"));
+              const d = zcp3IntrinsicIntBits(0n);
+              return zcp3QueuePaintSync(ordinal, mounted, installation, 41, a, b, c, d);
+            }
+            if (operation === 3n) {
+              exactArgs(2, "font.draw");
+              const a = zcp3IntrinsicIntBits(arg(0, "font.draw"));
+              const b = zcp3IntrinsicIntBits(arg(1, "font.draw"));
+              const c = zcp3IntrinsicIntBits(0n);
+              const d = zcp3IntrinsicIntBits(0n);
+              return zcp3QueuePaintSync(ordinal, mounted, installation, 42, a, b, c, d);
+            }
+            return null;
+          }
+          if (group === 6n) {
+            if (operation === 1n) {
+              exactArgs(2, "ui.clear");
+              const color = BigInt.asUintN(64, arg(0, "ui.clear"));
+              const alpha = BigInt.asUintN(64, arg(1, "ui.clear"));
+              const red = Number(color / 65536n) / 255;
+              const green = Number((color / 256n) % 256n) / 255;
+              const blue = Number(color % 256n) / 255;
+              const opacity = Number(alpha) / 255;
+              const colored = zcp3QueuePaintSync(
+                ordinal,
+                mounted,
+                installation,
+                3,
+                zcp3IntrinsicDoubleBits(red),
+                zcp3IntrinsicDoubleBits(green),
+                zcp3IntrinsicDoubleBits(blue),
+                zcp3IntrinsicDoubleBits(opacity),
+              );
+              if (colored === null) return null;
+              return zcp3QueuePaintSync(
+                ordinal,
+                mounted,
+                installation,
+                5,
+                zcp3IntrinsicDoubleBits(1),
+                zcp3IntrinsicDoubleBits(0),
+                zcp3IntrinsicDoubleBits(0),
+                zcp3IntrinsicDoubleBits(0),
+              );
+            }
+            if (operation === 2n) {
+              exactArgs(4, "ui.clip");
+              const first = zcp3QueuePaintSync(
+                ordinal,
+                mounted,
+                installation,
+                23,
+                zcp3IntrinsicIntBits(4n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+              );
+              if (first === null) return null;
+              if (ordinal === 0 || ordinal === 2) {
+                queuePaint(ordinal, {
+                  gpuOp: "accel",
+                  operation: 2,
+                  a: zcp3IntrinsicIntBits(arg(0, "ui.clip")),
+                  b: zcp3IntrinsicIntBits(arg(1, "ui.clip")),
+                  c: zcp3IntrinsicIntBits(arg(2, "ui.clip")),
+                  d: zcp3IntrinsicIntBits(arg(3, "ui.clip")),
+                });
+                return 0n;
+              }
+              return null;
+            }
+            if (operation === 3n) {
+              exactArgs(0, "ui.unclip");
+              return zcp3QueuePaintSync(
+                ordinal,
+                mounted,
+                installation,
+                24,
+                zcp3IntrinsicIntBits(4n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+              );
+            }
+            return null;
+          }
+          return null;
+        } catch (error: unknown) {
+          if (error instanceof Zcp3ExecError) {
+            throw error;
+          }
+          if (error instanceof Zcp3MemoryAccessErrorClass) {
+            throw new Zcp3ExecError(error.status, error.detail, error.address);
+          }
+          const message = error instanceof Error ? error.message : "intrinsic service failed";
+          const denied = message.includes("privileged") || message.includes("requires the supervisor");
+          throw new Zcp3ExecError(denied ? Zcp3Status.Denied : Zcp3Status.Invalid, message, address);
+        }
+      }
+
+      function zcp3IntrinsicEnvelope(
+        ordinal: number,
+        mounted: MountedCore,
+        installation: ZbinRuntimeInstallation,
+        address: bigint,
+        words: readonly bigint[],
+      ): bigint | null {
+        if (words[1] !== 1n) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "intrinsic envelope version must be 1", address);
+        }
+        for (const index of [2, 5, 8, 9, 10, 11]) {
+          if ((words[index] ?? 0n) !== 0n) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, `intrinsic envelope reserved word ${String(index)} must be 0`, address);
+          }
+        }
+        const group = words[3] ?? 0n;
+        const operation = words[4] ?? 0n;
+        if (group < 1n || group > 6n) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "intrinsic envelope group is outside 1 to 6", address);
+        }
+        const argcRaw = words[7] ?? 0n;
+        if (argcRaw > BigInt(zcp3IntrinsicMaxArgs)) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "intrinsic argument count exceeds the bridge limit", address);
+        }
+        const argc = Number(argcRaw);
+        const argPtr = words[6] ?? 0n;
+        const args: bigint[] = [];
+        if (argc > 0) {
+          if (argPtr === 0n || (argPtr & 7n) !== 0n) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, "intrinsic argument pointer is not 8-byte aligned", argPtr);
+          }
+          const tableBytes = BigInt(argc * 8);
+          try {
+            installation.memory.validateRange(argPtr, tableBytes, { read: true, allowDevice: false });
+          } catch (error: unknown) {
+            if (error instanceof Zcp3MemoryAccessErrorClass) {
+              throw new Zcp3ExecError(error.status, `intrinsic argument array: ${error.detail}`, error.address);
+            }
+            throw error;
+          }
+          let raw: Uint8Array;
+          try {
+            raw = installation.memory.readRange(argPtr, tableBytes, { allowDevice: false });
+          } catch (error: unknown) {
+            if (error instanceof Zcp3MemoryAccessErrorClass) {
+              throw new Zcp3ExecError(error.status, `intrinsic argument array: ${error.detail}`, error.address);
+            }
+            throw error;
+          }
+          for (let index = 0; index < argc; index += 1) {
+            args.push(zcp3ReadU64(raw, index * 8));
+          }
+        }
+        const fast = tryZcp3IntrinsicSync(ordinal, mounted, installation, address, group, operation, args);
+        if (fast !== null) {
+          return fast;
+        }
+        const pending: Zcp3SvcPending = {
+          envelopeAddress: address,
+          header: words,
+          op: 0,
+          objectValue: 0n,
+          inputs: [],
+          outputs: [],
+          replyAddress: 0n,
+          kind: "intrinsic",
+          intrinsic: { group, operation, args },
+          phase: "new",
+          subStep: 0,
+          partial: [],
+          legacyService: 0,
+          readyStatus: 0,
+          readyValue: 0n,
+        };
+        mounted.zcp3Svc = pending;
+        return null;
+      }
+
+      async function zcp3IntrinsicWriteback(
+        ordinal: number,
+        core: MountedCore,
+        installation: ZbinRuntimeInstallation,
+        bitAddress: bigint,
+        byteLength: number,
+      ): Promise<void> {
+        if (byteLength <= 0) {
+          return;
+        }
+        if (bitAddress < 0n || (bitAddress & 7n) !== 0n) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "intrinsic writeback address is not 8-byte aligned", bitAddress);
+        }
+        /* A system ZBIN image addresses machine physical memory directly;
+           the board already wrote to that physical range. */
+        if (core.zcp3System && bitAddress < BigInt(Machine.LineBits)) {
+          return;
+        }
+        const byteAddress = bitAddress / 8n;
+        try {
+          installation.memory.validateRange(byteAddress, BigInt(byteLength), { write: true, allowDevice: false });
+        } catch (error: unknown) {
+          if (error instanceof Zcp3MemoryAccessErrorClass) {
+            throw new Zcp3ExecError(error.status, `intrinsic writeback: ${error.detail}`, error.address);
+          }
+          throw error;
+        }
+        const bytes = await readSpan(ordinal, bitAddress, byteLength);
+        if (bytes.length !== byteLength) {
+          throw new Zcp3ExecError(Zcp3Status.Fault, "intrinsic writeback read was short", bitAddress);
+        }
+        try {
+          installation.memory.writeRange(byteAddress, BigInt(byteLength), bytes);
+        } catch (error: unknown) {
+          if (error instanceof Zcp3MemoryAccessErrorClass) {
+            throw new Zcp3ExecError(error.status, `intrinsic writeback: ${error.detail}`, error.address);
+          }
+          throw error;
+        }
+      }
+
+      async function executeZcp3Intrinsic(
+        ordinal: number,
+        core: MountedCore,
+        installation: ZbinRuntimeInstallation,
+        pending: Zcp3SvcPending,
+      ): Promise<bigint> {
+        const intrinsic = pending.intrinsic;
+        if (intrinsic === null) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "intrinsic request is incomplete", pending.envelopeAddress);
+        }
+        const address = pending.envelopeAddress;
+        const guest = core.guest;
+        const group = intrinsic.group;
+        const operation = intrinsic.operation;
+        const args = intrinsic.args;
+        const arg = (index: number, name: string): bigint => {
+          const value = args[index];
+          if (value === undefined) {
+            throw new Zcp3ExecError(
+              Zcp3Status.Invalid,
+              `intrinsic ${name} missing argument ${String(index)}`,
+              address,
+            );
+          }
+          return value;
+        };
+        const exactArgs = (count: number, name: string): void => {
+          if (args.length !== count) {
+            throw new Zcp3ExecError(
+              Zcp3Status.Invalid,
+              `intrinsic ${name} expects ${String(count)} arguments, got ${String(args.length)}`,
+              address,
+            );
+          }
+        };
+        try {
+          if (group === 1n) {
+            switch (operation) {
+              case 1n:
+                exactArgs(1, "os.schedule");
+                nativeSchedule(ordinal, arg(0, "os.schedule"));
+                return 0n;
+              case 2n:
+                exactArgs(1, "os.slice");
+                nativeSlice(ordinal, arg(0, "os.slice"));
+                return 0n;
+              case 3n:
+                exactArgs(2, "os.pass");
+                nativePass(ordinal, arg(0, "os.pass"), arg(1, "os.pass"));
+                return 0n;
+              case 6n: {
+                exactArgs(1, "os.take");
+                const pointer = arg(0, "os.take");
+                let taken = nativeTake(ordinal);
+                if (taken.found === 0n && ordinal === gateOrdinal) {
+                  await nativeWaitLatch(true);
+                  taken = nativeTake(ordinal);
+                }
+                if (pointer !== 0n) {
+                  try {
+                    installation.memory.validateRange(pointer, 8n, { write: true, allowDevice: false });
+                    installation.memory.writeRange(pointer, 8n, zcp3U64Bytes(taken.value));
+                  } catch (error: unknown) {
+                    if (error instanceof Zcp3MemoryAccessErrorClass) {
+                      throw new Zcp3ExecError(error.status, `os.take pointer: ${error.detail}`, error.address);
+                    }
+                    throw error;
+                  }
+                }
+                return taken.found;
+              }
+              case 7n:
+                exactArgs(3, "os.bound");
+                await nativeBound(ordinal, arg(0, "os.bound"), arg(1, "os.bound"), arg(2, "os.bound"));
+                return 0n;
+              case 8n:
+                exactArgs(0, "os.gate");
+                if (!nativeGate(ordinal)) {
+                  throw new Error("gate already has a supervisor");
+                }
+                return 0n;
+              case 9n:
+                exactArgs(1, "os.release");
+                await nativeRelease(ordinal, arg(0, "os.release"));
+                return 0n;
+              case 12n:
+                exactArgs(1, "os.apBoot");
+                return BigInt(await nativeApBoot(ordinal, arg(0, "os.apBoot")));
+              case 13n:
+                exactArgs(2, "os.apBootCore");
+                return BigInt(await nativeApBootCore(ordinal, numberFromRegister(arg(0, "os.apBootCore")), arg(1, "os.apBootCore")));
+              case 14n:
+                exactArgs(1, "os.apBootDirect");
+                return BigInt(await nativeApBootDirect(ordinal, numberFromRegister(arg(0, "os.apBootDirect"))));
+              case 15n:
+                exactArgs(0, "os.tvbrRead");
+                return nativeTvbrBase(ordinal);
+              case 16n:
+                exactArgs(1, "os.tvbrWrite");
+                return BigInt(nativeTvbrSet(ordinal, arg(0, "os.tvbrWrite")));
+              case 17n:
+                exactArgs(1, "os.irqMask");
+                return maskCpuIrq(ordinal, numberFromRegister(arg(0, "os.irqMask"))).ok ? 0n : -22n;
+              case 18n:
+                exactArgs(1, "os.irqUnmask");
+                return unmaskCpuIrq(ordinal, numberFromRegister(arg(0, "os.irqUnmask"))).ok ? 0n : -22n;
+              case 19n:
+                exactArgs(1, "os.irqEoi");
+                return eoiCpuIrq(ordinal, numberFromRegister(arg(0, "os.irqEoi"))).ok ? 0n : -22n;
+              case 20n:
+                exactArgs(0, "os.irqNesting");
+                return BigInt(cpuIrqNest(ordinal));
+              case 21n: {
+                exactArgs(2, "os.irqWaitGeneration");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitGeneration"));
+                const line = numberFromRegister(arg(1, "os.irqWaitGeneration"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitGeneration(cpu, line));
+              }
+              case 22n: {
+                exactArgs(2, "os.irqWaitActive");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitActive"));
+                const line = numberFromRegister(arg(1, "os.irqWaitActive"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitActive(cpu, line));
+              }
+              case 23n: {
+                exactArgs(5, "os.irqWaitArm");
+                const result = irqWaitArm(
+                  numberFromRegister(arg(0, "os.irqWaitArm")),
+                  numberFromRegister(arg(1, "os.irqWaitArm")),
+                  numberFromRegister(arg(2, "os.irqWaitArm")),
+                  numberFromRegister(arg(3, "os.irqWaitArm")),
+                  numberFromRegister(arg(4, "os.irqWaitArm")),
+                );
+                return result.status === "ARMED" ? 0n : result.status === "ALREADY_COMPLETED" ? 1n : -22n;
+              }
+              case 24n:
+                exactArgs(1, "os.irqWaitCancel");
+                return irqWaitCancel(numberFromRegister(arg(0, "os.irqWaitCancel"))) === null ? 0n : 1n;
+              case 25n: {
+                exactArgs(2, "os.irqWaitComplete");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitComplete"));
+                const line = numberFromRegister(arg(1, "os.irqWaitComplete"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitComplete(cpu, line).woken[0]?.taskId ?? 0);
+              }
+              case 26n: {
+                exactArgs(2, "os.irqWaitTake");
+                const cpu = numberFromRegister(arg(0, "os.irqWaitTake"));
+                const line = numberFromRegister(arg(1, "os.irqWaitTake"));
+                if (cpu < 0 || cpu > 255 || line < 0 || line > 31) return -22n;
+                return BigInt(irqWaitTake(cpu, line)?.taskId ?? 0);
+              }
+              case 27n:
+                exactArgs(4, "os.zapTrapLoad");
+                return BigInt(await zapTrapLoad(
+                  ordinal,
+                  numberFromRegister(arg(0, "os.zapTrapLoad")),
+                  numberFromRegister(arg(1, "os.zapTrapLoad")),
+                  arg(2, "os.zapTrapLoad"),
+                  numberFromRegister(arg(3, "os.zapTrapLoad")),
+                ));
+              case 28n:
+                exactArgs(2, "os.zapTrapArm");
+                return BigInt(await zapTrapArm(
+                  ordinal,
+                  numberFromRegister(arg(0, "os.zapTrapArm")),
+                  numberFromRegister(arg(1, "os.zapTrapArm")),
+                ));
+              case 29n:
+                exactArgs(1, "os.zapTrapDisarm");
+                return BigInt(zapTrapDisarm(ordinal, numberFromRegister(arg(0, "os.zapTrapDisarm"))));
+              case 30n:
+                exactArgs(3, "os.ipiSend");
+                return BigInt(await zapIpiSend(
+                  ordinal,
+                  numberFromRegister(arg(0, "os.ipiSend")),
+                  numberFromRegister(arg(1, "os.ipiSend")),
+                  arg(2, "os.ipiSend"),
+                ));
+              case 31n:
+                exactArgs(0, "os.onlineMask");
+                return BigInt(zapOnlineMask(ordinal));
+              case 32n:
+                exactArgs(1, "os.zapTrapStats");
+                return zapTrapStats(ordinal, numberFromRegister(arg(0, "os.zapTrapStats")));
+              case 33n:
+                exactArgs(1, "os.dwell");
+                await nativeDwell(ordinal, arg(0, "os.dwell"));
+                return 0n;
+              case 34n:
+                exactArgs(3, "os.mmap");
+                return await nativeMap(ordinal, arg(0, "os.mmap"), arg(1, "os.mmap"), arg(2, "os.mmap"));
+              case 35n:
+                exactArgs(2, "os.munmap");
+                await nativeUnmap(ordinal, arg(0, "os.munmap"), arg(1, "os.munmap"));
+                return 0n;
+              case 36n:
+                exactArgs(0, "os.core");
+                return BigInt(ordinal);
+              case 37n:
+                exactArgs(3, "os.install");
+                await nativeInstall(ordinal, arg(0, "os.install"), arg(1, "os.install"), arg(2, "os.install"));
+                return 0n;
+              case 38n:
+                exactArgs(3, "os.admit");
+                await nativeAdmit(ordinal, arg(0, "os.admit"), arg(1, "os.admit"), arg(2, "os.admit"));
+                return 0n;
+              case 39n:
+                exactArgs(2, "os.hertz");
+                nativeHertz(ordinal, arg(0, "os.hertz"), arg(1, "os.hertz"));
+                return 0n;
+              case 40n:
+                exactArgs(2, "os.capture");
+                await nativeCapture(ordinal, arg(0, "os.capture"), arg(1, "os.capture"));
+                return 0n;
+              case 41n:
+                exactArgs(2, "os.restore");
+                await nativeRestore(ordinal, arg(0, "os.restore"), arg(1, "os.restore"));
+                return 0n;
+              case 42n:
+                exactArgs(3, "os.attach");
+                return await nativeAttach(ordinal, arg(0, "os.attach"), arg(1, "os.attach"), arg(2, "os.attach"));
+              case 43n: {
+                if (guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(1, "os.smpLoad");
+                const index = smpLockIndex(arg(0, "os.smpLoad"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                return Atomics.load(smpLockView(), index);
+              }
+              case 44n: {
+                if (guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(2, "os.smpStore");
+                const index = smpLockIndex(arg(0, "os.smpStore"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                Atomics.store(smpLockView(), index, BigInt.asIntN(64, arg(1, "os.smpStore")));
+                return 0n;
+              }
+              case 45n: {
+                if (guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(3, "os.smpCas");
+                const index = smpLockIndex(arg(0, "os.smpCas"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                const expected = BigInt.asIntN(64, arg(1, "os.smpCas"));
+                const desired = BigInt.asIntN(64, arg(2, "os.smpCas"));
+                const old = Atomics.compareExchange(smpLockView(), index, expected, desired);
+                return old === expected ? 0n : 1n;
+              }
+              case 46n: {
+                if (guest) throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic shared lock operation", address);
+                exactArgs(2, "os.smpFetchAdd");
+                const index = smpLockIndex(arg(0, "os.smpFetchAdd"));
+                if (index === null) throw new Zcp3ExecError(Zcp3Status.Invalid, "shared lock offset is invalid", address);
+                return Atomics.add(smpLockView(), index, BigInt.asIntN(64, arg(1, "os.smpFetchAdd")));
+              }
+              default:
+                throw new Zcp3ExecError(
+                  Zcp3Status.Unsupported,
+                  `intrinsic OS operation ${operation.toString()} is not supported`,
+                  address,
+                );
+            }
+          }
+          if (group === 2n) {
+            if (operation !== 1n) {
+              throw new Zcp3ExecError(
+                Zcp3Status.Unsupported,
+                `intrinsic Query operation ${operation.toString()} is not supported`,
+                address,
+              );
+            }
+            exactArgs(3, "query");
+            const result = nativeQuery(ordinal, arg(0, "query"), arg(1, "query"), arg(2, "query"));
+            return typeof result === "bigint" ? result : await result;
+          }
+          if (group === 3n) {
+            if (operation === 1n) {
+              exactArgs(5, "gpu.accel");
+              const subOp = arg(0, "gpu.accel");
+              const a = arg(1, "gpu.accel");
+              const b = arg(2, "gpu.accel");
+              const c = arg(3, "gpu.accel");
+              const d = arg(4, "gpu.accel");
+              const result = await accelHost(ordinal, subOp, a, b, c, d);
+              if (subOp === 44n || subOp === 45n) {
+                const dstBit = zcp3IntrinsicDecodeInt(a);
+                const packed = zcp3IntrinsicDecodeInt(subOp === 44n ? d : c);
+                if (dstBit !== null && dstBit >= 0 && dstBit % 8 === 0 && packed !== null && packed >= 4) {
+                  const count = Math.floor(packed / 4);
+                  const outputBytes = subOp === 44n ? count * 4 : 4;
+                  if (Number.isSafeInteger(outputBytes) && outputBytes > 0) {
+                    await zcp3IntrinsicWriteback(ordinal, core, installation, BigInt(dstBit), outputBytes);
+                  }
+                }
+              }
+              return result;
+            }
+            if (operation === 2n) {
+              exactArgs(0, "gpu.present");
+              await presentHost(ordinal);
+              return 0n;
+            }
+            throw new Zcp3ExecError(
+              Zcp3Status.Unsupported,
+              `intrinsic GPU operation ${operation.toString()} is not supported`,
+              address,
+            );
+          }
+          if (group === 4n) {
+            if (guest) {
+              const keyboardRead = operation === 3n && args[0] === 0n && args[1] === 1n;
+              if (!keyboardRead) {
+                throw new Zcp3ExecError(Zcp3Status.Denied, "privileged intrinsic port operation", address);
+              }
+            }
+            switch (operation) {
+              case 1n:
+                exactArgs(1, "port.state");
+                return await portStateHost(ordinal, arg(0, "port.state"));
+              case 2n:
+                exactArgs(2, "port.char");
+                return await portCharHost(ordinal, arg(0, "port.char"), arg(1, "port.char"));
+              case 3n: {
+                exactArgs(3, "port.xchg");
+                const direction = arg(1, "port.xchg");
+                const data = arg(2, "port.xchg");
+                const result = await exchangeHost(ordinal, arg(0, "port.xchg"), direction, data);
+                if (direction === 2n && data >= 0n && data % 8n === 0n) {
+                  await zcp3IntrinsicWriteback(ordinal, core, installation, data, 40);
+                }
+                return result;
+              }
+              case 4n:
+                exactArgs(3, "port.bulk");
+                return await fillHost(ordinal, arg(0, "port.bulk"), arg(1, "port.bulk"), arg(2, "port.bulk"));
+              case 5n: {
+                exactArgs(5, "port.offer");
+                const reply = arg(3, "port.offer");
+                const limit = arg(4, "port.offer");
+                const result = await offerHost(
+                  ordinal,
+                  arg(0, "port.offer"),
+                  arg(1, "port.offer"),
+                  arg(2, "port.offer"),
+                  reply,
+                  limit,
+                );
+                if (limit > 0n && limit <= 268435456n && reply >= 0n && reply % 8n === 0n) {
+                  await zcp3IntrinsicWriteback(ordinal, core, installation, reply, Number(limit));
+                }
+                return result;
+              }
+              case 6n: {
+                exactArgs(5, "port.carry");
+                const target = arg(3, "port.carry");
+                const count = arg(4, "port.carry");
+                const result = await carryHost(
+                  ordinal,
+                  arg(0, "port.carry"),
+                  arg(1, "port.carry"),
+                  arg(2, "port.carry"),
+                  target,
+                  count,
+                );
+                if (count > 0n && count <= 268435456n && target >= 0n && target % 8n === 0n) {
+                  await zcp3IntrinsicWriteback(ordinal, core, installation, target, Number(count));
+                }
+                return result;
+              }
+              default:
+                throw new Zcp3ExecError(
+                  Zcp3Status.Unsupported,
+                  `intrinsic Port operation ${operation.toString()} is not supported`,
+                  address,
+                );
+            }
+          }
+          if (group === 5n) {
+            if (operation === 1n) {
+              exactArgs(3, "font.face");
+              return await accelHost(
+                ordinal,
+                40n,
+                zcp3IntrinsicIntBits(arg(0, "font.face")),
+                zcp3IntrinsicIntBits(arg(1, "font.face")),
+                zcp3IntrinsicIntBits(arg(2, "font.face")),
+                zcp3IntrinsicIntBits(0n),
+              );
+            }
+            if (operation === 2n) {
+              exactArgs(3, "font.select");
+              await accelHost(
+                ordinal,
+                41n,
+                zcp3IntrinsicIntBits(arg(0, "font.select")),
+                zcp3IntrinsicIntBits(arg(1, "font.select")),
+                zcp3IntrinsicIntBits(arg(2, "font.select")),
+                zcp3IntrinsicIntBits(0n),
+              );
+              return 0n;
+            }
+            if (operation === 3n) {
+              exactArgs(2, "font.draw");
+              await accelHost(
+                ordinal,
+                42n,
+                zcp3IntrinsicIntBits(arg(0, "font.draw")),
+                zcp3IntrinsicIntBits(arg(1, "font.draw")),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+              );
+              return 0n;
+            }
+            throw new Zcp3ExecError(
+              Zcp3Status.Unsupported,
+              `intrinsic Font operation ${operation.toString()} is not supported`,
+              address,
+            );
+          }
+          if (group === 6n) {
+            if (operation === 1n) {
+              exactArgs(2, "ui.clear");
+              const color = BigInt.asUintN(64, arg(0, "ui.clear"));
+              const alpha = BigInt.asUintN(64, arg(1, "ui.clear"));
+              const red = Number(color / 65536n) / 255;
+              const green = Number((color / 256n) % 256n) / 255;
+              const blue = Number(color % 256n) / 255;
+              const opacity = Number(alpha) / 255;
+              await accelHost(
+                ordinal,
+                3n,
+                zcp3IntrinsicDoubleBits(red),
+                zcp3IntrinsicDoubleBits(green),
+                zcp3IntrinsicDoubleBits(blue),
+                zcp3IntrinsicDoubleBits(opacity),
+              );
+              await accelHost(
+                ordinal,
+                5n,
+                zcp3IntrinsicDoubleBits(1),
+                zcp3IntrinsicDoubleBits(0),
+                zcp3IntrinsicDoubleBits(0),
+                zcp3IntrinsicDoubleBits(0),
+              );
+              return 0n;
+            }
+            if (operation === 2n) {
+              exactArgs(4, "ui.clip");
+              await accelHost(
+                ordinal,
+                23n,
+                zcp3IntrinsicIntBits(4n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+              );
+              await accelHost(
+                ordinal,
+                2n,
+                zcp3IntrinsicIntBits(arg(0, "ui.clip")),
+                zcp3IntrinsicIntBits(arg(1, "ui.clip")),
+                zcp3IntrinsicIntBits(arg(2, "ui.clip")),
+                zcp3IntrinsicIntBits(arg(3, "ui.clip")),
+              );
+              return 0n;
+            }
+            if (operation === 3n) {
+              exactArgs(0, "ui.unclip");
+              await accelHost(
+                ordinal,
+                24n,
+                zcp3IntrinsicIntBits(4n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+                zcp3IntrinsicIntBits(0n),
+              );
+              return 0n;
+            }
+            if (operation === 4n) {
+              exactArgs(0, "ui.present");
+              await presentHost(ordinal);
+              return 0n;
+            }
+            throw new Zcp3ExecError(
+              Zcp3Status.Unsupported,
+              `intrinsic UI operation ${operation.toString()} is not supported`,
+              address,
+            );
+          }
+          throw new Zcp3ExecError(Zcp3Status.Unsupported, "intrinsic group is not supported", address);
+        } catch (error: unknown) {
+          if (error instanceof Zcp3ExecError) {
+            throw error;
+          }
+          if (error instanceof Zcp3MemoryAccessErrorClass) {
+            throw new Zcp3ExecError(error.status, error.detail, error.address);
+          }
+          const message = error instanceof Error ? error.message : "intrinsic service failed";
+          const denied = message.includes("privileged") || message.includes("requires the supervisor");
+          throw new Zcp3ExecError(denied ? Zcp3Status.Denied : Zcp3Status.Invalid, message, address);
+        }
+      }
+
+      function handleZcp3SvcHook(
+        ordinal: number,
+        envelope: Uint8Array,
+        address: bigint,
+        core: Zcp3CoreRoot.Hardware.Cpu.Zcp3Core,
+      ): number | bigint | null {
+        const mounted = requireOrdinal(ordinal);
+        const installation = mounted.zcp3;
+        if (installation?.core !== core) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "svc has no installed ZCP3 image", address);
+        }
+        const existing = mounted.zcp3Svc;
+        if (existing !== null) {
+          if (existing.phase === "ready" && existing.envelopeAddress === address) {
+            mounted.zcp3Svc = null;
+            return existing.kind === "intrinsic" ? existing.readyValue : existing.readyStatus;
+          }
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "svc already waits for a reply", address);
+        }
+        const words: bigint[] = [];
+        for (let index = 0; index < 12; index += 1) {
+          words.push(zcp3ReadU64(envelope, index * 8));
+        }
+        if (words[0] === zcp3IntrinsicMagic) {
+          return zcp3IntrinsicEnvelope(ordinal, mounted, installation, address, words);
+        }
+        const opRaw = words[4] ?? 0n;
+        const objectValue = words[5] ?? 0n;
+        const replyAddress = words[11] ?? 0n;
+        if (replyAddress !== 0n) {
+          if ((replyAddress & 7n) !== 0n) {
+            throw new Zcp3ExecError(Zcp3Status.Invalid, "svc reply CQ is not 8-byte aligned", replyAddress);
+          }
+          try {
+            installation.memory.validateRange(replyAddress, 64n, { write: true, allowDevice: false });
+          } catch (error: unknown) {
+            if (error instanceof Zcp3MemoryAccessErrorClass) {
+              throw new Zcp3ExecError(error.status, `svc reply CQ: ${error.detail}`, error.address);
+            }
+            throw error;
+          }
+        }
+        const inPointer = words[6] ?? 0n;
+        const inCount = words[7] ?? 0n;
+        const outPointer = words[8] ?? 0n;
+        const outCount = words[9] ?? 0n;
+        const inputs = zcp3ParseVectors(installation.memory, inPointer, inCount, false, address);
+        const outputs = zcp3ParseVectors(installation.memory, outPointer, outCount, true, address);
+        zcp3CheckSvcOverlap(address, replyAddress, inPointer, inCount, outPointer, outCount, inputs, outputs);
+        const outTotal = zcp3TotalVectorBytes(outputs);
+        const inTotal = zcp3TotalVectorBytes(inputs);
+        const deadline = words[10] ?? 0n;
+        if (deadline !== 0n) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Unsupported);
+        }
+        if (opRaw < 1n || opRaw > 56n) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Unsupported);
+        }
+        const op = Number(opRaw);
+        if (!zcp3OpSupported(op)) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Unsupported);
+        }
+        const acceptsInput = op === 2 || op === 5 || op === 8 || op === 9 || op === 10 || op === 18
+          || op === 31 || op === 32 || op === 33;
+        if (!acceptsInput && inTotal !== 0n) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+        }
+        if (op === 10) {
+          if (inTotal !== 16n) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+          }
+          const lseekInput = zcp3ReadInputBytes(installation, inputs);
+          if (zcp3ReadU64(lseekInput, 8) > 2n) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+          }
+        }
+        if (op === 18 && (inTotal < 8n || inTotal > 16n)) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+        }
+        const needed = zcp3MinOutputBytes(op);
+        if (outTotal < needed) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Small, 0n, needed);
+        }
+        if (op === 4 && objectValue > 255n) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+        }
+        if (op === 5 && objectValue > 3n) {
+          return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+        }
+        if (op === 18) {
+          const bytes = zcp3ReadInputBytes(installation, inputs);
+          const length = zcp3ReadU64(bytes, 0);
+          const rights = bytes.length >= 16 ? zcp3ReadU64(bytes, 8) : 3n;
+          if (objectValue !== 0n) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+          }
+          if (length === 0n) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+          }
+          if (length > GuestZbinArenaBytes) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Resource);
+          }
+          if (rights !== 3n) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Denied, 0n, rights);
+          }
+        }
+        if (op === 2 || op === 5 || op === 9 || op === 31 || op === 32 || op === 33) {
+          if (zcp3PathBytes(installation, inputs) === null) {
+            return zcp3LocalReply(installation, words, replyAddress, Zcp3Status.Invalid);
+          }
+        }
+        if (gateOrdinal === null || gateOrdinal === ordinal) {
+          throw new Zcp3ExecError(Zcp3Status.Unsupported, "svc has no supervisor", address);
+        }
+        if (mounted.boundOrigin <= 0n || mounted.boundLength <= 0n) {
+          throw new Zcp3ExecError(Zcp3Status.Denied, "svc requires a bound guest window", address);
+        }
+        const pending: Zcp3SvcPending = {
+          envelopeAddress: address,
+          header: words,
+          op,
+          objectValue,
+          inputs,
+          outputs,
+          replyAddress,
+          kind: "legacy",
+          intrinsic: null,
+          phase: "new",
+          subStep: 0,
+          partial: [],
+          legacyService: 0,
+          readyStatus: 0,
+          readyValue: 0n,
+        };
+        mounted.zcp3Svc = pending;
+        return null;
+      }
+
+      function makeZcp3Platform(ordinal: number): Zcp3Platform {
+        return {
+          fence: (): void => undefined,
+          svc: (envelope: Uint8Array, address: bigint, core: Zcp3CoreRoot.Hardware.Cpu.Zcp3Core): number | bigint | null => (
+            handleZcp3SvcHook(ordinal, envelope, address, core)
+          ),
+        };
+      }
+
+      function clearZcp3Hold(core: MountedCore): void {
+        core.zcp3 = null;
+        core.zcp3System = false;
+        core.zcp3IrqEntry = null;
+        core.zcp3TrapStackTop = 0n;
+        core.zcp3Runtime = null;
+        core.zcp3Armed = false;
+        core.zcp3Fault = null;
+        core.zcp3Svc = null;
+        core.zcp3StagedLibraries = [];
+      }
+
+      async function syncZcp3Dirty(
+        ordinal: number,
+        core: MountedCore,
+        installation: ZbinRuntimeInstallation,
+      ): Promise<void> {
+        if (core.boundLength <= 0n) {
+          return;
+        }
+        const boundStartBytes = core.boundOrigin / 8n;
+        const boundEndBytes = boundStartBytes + core.boundLength / 8n;
+        const ranges = installation.memory.dirtyRanges();
+        const chunk = 1048576n;
+        for (const range of ranges) {
+          if (range.start < boundStartBytes || range.end > boundEndBytes) {
+            continue;
+          }
+          let at = range.start;
+          while (at < range.end) {
+            const remaining = range.end - at;
+            const take = remaining > chunk ? chunk : remaining;
+            const bytes = installation.readMemory(at, Number(take));
+            await writeSpan(ordinal, at * 8n, bytes);
+            at += take;
+          }
+        }
+        installation.memory.clearDirtyRanges();
+      }
+
+      async function zcp3WriteHomeWord(
+        ordinal: number,
+        homeBits: bigint,
+        offsetBits: bigint,
+        value: bigint,
+      ): Promise<void> {
+        await writeSpan(ordinal, homeBits + offsetBits, zcp3U64Bytes(value));
+      }
+
+      async function zcp3ReadHomeWord(ordinal: number, homeBits: bigint, offsetBits: bigint): Promise<bigint> {
+        const bytes = await readSpan(ordinal, homeBits + offsetBits, 8);
+        return zcp3ReadU64(bytes, 0);
+      }
+
+      async function zcp3WriteHomePath(ordinal: number, homeBits: bigint, bytes: Uint8Array): Promise<void> {
+        const block = new Uint8Array(8 + bytes.length);
+        block.set(zcp3U64Bytes(BigInt(bytes.length)), 0);
+        block.set(bytes, 8);
+        await writeSpan(ordinal, homeBits + 16384n, block);
+      }
+
+      async function prepareZcp3LegacyCall(
+        ordinal: number,
+        core: MountedCore,
+        pending: Zcp3SvcPending,
+      ): Promise<void> {
+        const installation = core.zcp3;
+        if (installation === null) {
+          throw new Zcp3ExecError(Zcp3Status.Invalid, "svc has no installed ZCP3 image", pending.envelopeAddress);
+        }
+        const homeBits = core.boundOrigin;
+        const homeBytes = homeBits / 8n;
+        const stageBytes = homeBytes + GuestZbinStageOffsetBytes;
+        const stageBits = stageBytes * 8n;
+        await writeSpan(ordinal, homeBits, new Uint8Array(512));
+        switch (pending.op) {
+          case 1: {
+            if (pending.subStep === 0) {
+              await zcp3WriteHomeWord(ordinal, homeBits, 0n, 3n);
+              pending.legacyService = 16;
+            } else if (pending.subStep === 1) {
+              await zcp3WriteHomeWord(ordinal, homeBits, 0n, 4n);
+              pending.legacyService = 16;
+            } else {
+              pending.legacyService = 32;
+            }
+            return;
+          }
+          case 2: {
+            const path = zcp3PathBytes(installation, pending.inputs);
+            if (path === null) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "spawn path is invalid", pending.envelopeAddress);
+            }
+            await zcp3WriteHomePath(ordinal, homeBits, path);
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            pending.legacyService = 17;
+            return;
+          }
+          case 3:
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            pending.legacyService = 21;
+            return;
+          case 4:
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            pending.legacyService = 28;
+            return;
+          case 5: {
+            const path = zcp3PathBytes(installation, pending.inputs);
+            if (path === null) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "open path is invalid", pending.envelopeAddress);
+            }
+            await zcp3WriteHomePath(ordinal, homeBits, path);
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            pending.legacyService = 5;
+            return;
+          }
+          case 6:
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            pending.legacyService = 6;
+            return;
+          case 7: {
+            const capacity = Number(zcp3TotalVectorBytes(pending.outputs));
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            await zcp3WriteHomeWord(ordinal, homeBits, 192n, 0n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 256n, BigInt(capacity));
+            await zcp3WriteHomeWord(ordinal, homeBits, 384n, capacity > 0 ? stageBits : 0n);
+            pending.legacyService = 78;
+            return;
+          }
+          case 8: {
+            const bytes = zcp3ReadInputBytes(installation, pending.inputs);
+            if (bytes.length > 0) {
+              await writeSpan(ordinal, stageBits, bytes);
+            }
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            await zcp3WriteHomeWord(ordinal, homeBits, 192n, 0n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 256n, BigInt(bytes.length));
+            await zcp3WriteHomeWord(ordinal, homeBits, 384n, bytes.length > 0 ? stageBits : 0n);
+            pending.legacyService = 79;
+            return;
+          }
+          case 9: {
+            const path = zcp3PathBytes(installation, pending.inputs);
+            if (path === null) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "stat path is invalid", pending.envelopeAddress);
+            }
+            await zcp3WriteHomePath(ordinal, homeBits, path);
+            pending.legacyService = 4;
+            return;
+          }
+          case 10: {
+            const input = zcp3ReadInputBytes(installation, pending.inputs);
+            const offset = zcp3ReadU64(input, 0);
+            const whence = zcp3ReadU64(input, 8);
+            if (whence > 2n) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "lseek whence is invalid", pending.envelopeAddress);
+            }
+            await writeSpan(ordinal, stageBits, zcp3U64Bytes(offset));
+            await zcp3WriteHomeWord(ordinal, homeBits, 0n, 13n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, whence);
+            await zcp3WriteHomeWord(ordinal, homeBits, 384n, stageBytes);
+            await zcp3WriteHomeWord(ordinal, homeBits, 448n, pending.objectValue);
+            await zcp3WriteHomeWord(ordinal, homeBits, 1024n, 13n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 1088n, 13n);
+            pending.legacyService = 16;
+            return;
+          }
+          case 13:
+            pending.legacyService = 20;
+            return;
+          case 14:
+            await zcp3WriteHomeWord(ordinal, homeBits, 128n, pending.objectValue);
+            pending.legacyService = 24;
+            return;
+          case 18: {
+            const bytes = zcp3ReadInputBytes(installation, pending.inputs);
+            const length = zcp3ReadU64(bytes, 0);
+            await zcp3WriteHomeWord(ordinal, homeBits, 0n, length * 8n);
+            pending.legacyService = 2;
+            return;
+          }
+          case 30:
+            pending.legacyService = 29;
+            return;
+          case 31: {
+            const path = zcp3PathBytes(installation, pending.inputs);
+            if (path === null) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "chdir path is invalid", pending.envelopeAddress);
+            }
+            /* Legacy syscall path format: u64 byte length immediately before
+               the NUL-terminated path bytes; the NAS fallback in Chdir reads
+               the length word at a0-8 and the bytes at a0. */
+            const staged = new Uint8Array(8 + path.length + 1);
+            staged.set(zcp3U64Bytes(BigInt(path.length)), 0);
+            staged.set(path, 8);
+            await writeSpan(ordinal, stageBits, staged);
+            await zcp3WriteHomeWord(ordinal, homeBits, 0n, 83n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 448n, stageBytes + 8n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 1024n, 83n);
+            await zcp3WriteHomeWord(ordinal, homeBits, 1088n, 83n);
+            pending.legacyService = 16;
+            return;
+          }
+          case 32: {
+            const path = zcp3PathBytes(installation, pending.inputs);
+            if (path === null) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "mkdir path is invalid", pending.envelopeAddress);
+            }
+            await zcp3WriteHomePath(ordinal, homeBits, path);
+            pending.legacyService = 10;
+            return;
+          }
+          case 33: {
+            const path = zcp3PathBytes(installation, pending.inputs);
+            if (path === null) {
+              throw new Zcp3ExecError(Zcp3Status.Invalid, "remove path is invalid", pending.envelopeAddress);
+            }
+            await zcp3WriteHomePath(ordinal, homeBits, path);
+            pending.legacyService = 11;
+            return;
+          }
+          default:
+            throw new Zcp3ExecError(Zcp3Status.Unsupported, "svc operation is not supported", pending.envelopeAddress);
+        }
+      }
+
+      async function submitZcp3LegacyCall(ordinal: number, core: MountedCore, pending: Zcp3SvcPending): Promise<void> {
+        const gate = gateOrdinal;
+        if (gate === null || gate === ordinal) {
+          throw new Zcp3ExecError(Zcp3Status.Unsupported, "svc has no supervisor", pending.envelopeAddress);
+        }
+        const gateCore = requireOrdinal(gate);
+        while (gateCore.latch !== null) {
+          releaseGateWait();
+          await yieldHostTurn();
+        }
+        pass(ordinal, gate, (BigInt(ordinal) << 32n) | BigInt(pending.legacyService));
+        pending.phase = "waiting";
+        core.zcp3Armed = true;
+        core.svcDest = 0;
+        park(ordinal, 0, 2);
+      }
+
+      async function processZcp3LegacyReply(
+        ordinal: number,
+        core: MountedCore,
+        pending: Zcp3SvcPending,
+        rawReplyValue: bigint,
+      ): Promise<boolean> {
+        /* Legacy guest services return signed errno values; ZAP register
+           latches may carry them as either signed or two's-complement u64. */
+        const replyValue = BigInt.asIntN(64, rawReplyValue);
+        const installation = core.zcp3;
+        if (installation === null) {
+          return false;
+        }
+        const homeBits = core.boundOrigin;
+        const homeBytes = homeBits / 8n;
+        const stageBits = (homeBytes + GuestZbinStageOffsetBytes) * 8n;
+        const finish = (status: number, used = 0n, detail = 0n): Promise<boolean> => {
+          zcp3WriteCq(installation, pending.header, pending.replyAddress, status, used, detail);
+          pending.readyStatus = status;
+          pending.phase = "ready";
+          return Promise.resolve(false);
+        };
+        const finishErrno = async (errno: bigint): Promise<boolean> => {
+          const mapped = zcp3WireStatusFromErrno(errno);
+          return await finish(mapped.status, 0n, mapped.detail);
+        };
+        switch (pending.op) {
+          case 1: {
+            if (pending.subStep === 0) {
+              if (replyValue < 0n) return await finishErrno(replyValue);
+              if (replyValue === 0n) return await finish(Zcp3Status.Fault);
+              pending.partial[0] = replyValue;
+              pending.subStep = 1;
+              return true;
+            }
+            if (pending.subStep === 1) {
+              if (replyValue < 0n) return await finishErrno(replyValue);
+              pending.partial[1] = replyValue;
+              pending.subStep = 2;
+              return true;
+            }
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const uid = await zcp3ReadHomeWord(ordinal, homeBits, 256n);
+            const gid = await zcp3ReadHomeWord(ordinal, homeBits, 320n);
+            const pid = pending.partial[0] ?? 0n;
+            const ppid = pending.partial[1] ?? 0n;
+            zcp3WriteOutputWords(installation, pending.outputs, [pid, ppid, pid, uid, gid]);
+            return await finish(Zcp3Status.Ok, 40n);
+          }
+          case 2: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const pid = await zcp3ReadHomeWord(ordinal, homeBits, 192n);
+            zcp3WriteOutputWords(installation, pending.outputs, [pid]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 3: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const code = await zcp3ReadHomeWord(ordinal, homeBits, 192n);
+            zcp3WriteOutputWords(installation, pending.outputs, [code]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 4: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            return await finish(Zcp3Status.Ok);
+          }
+          case 5: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const fd = await zcp3ReadHomeWord(ordinal, homeBits, 192n);
+            zcp3WriteOutputWords(installation, pending.outputs, [fd]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 6: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            return await finish(Zcp3Status.Ok);
+          }
+          case 7: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const gotRaw = await zcp3ReadHomeWord(ordinal, homeBits, 320n);
+            const capacity = Number(zcp3TotalVectorBytes(pending.outputs));
+            if (gotRaw < 0n || gotRaw > BigInt(capacity)) {
+              return await finish(Zcp3Status.Fault, 0n, gotRaw);
+            }
+            const got = Number(gotRaw);
+            if (got > 0) {
+              const bytes = await readSpan(ordinal, stageBits, got);
+              zcp3WriteOutputBytes(installation, pending.outputs, bytes);
+            }
+            return await finish(Zcp3Status.Ok, gotRaw);
+          }
+          case 8: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const wrote = await zcp3ReadHomeWord(ordinal, homeBits, 320n);
+            zcp3WriteOutputWords(installation, pending.outputs, [wrote]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 9: {
+            if (replyValue !== 0n) {
+              if (replyValue < 0n) return await finishErrno(replyValue);
+              const mapped = zcp3WireStatusFromLegacyPositive(replyValue);
+              return await finish(mapped.status, 0n, mapped.detail);
+            }
+            const statWords: bigint[] = [];
+            for (let index = 0; index < 9; index += 1) {
+              statWords.push(await zcp3ReadHomeWord(ordinal, homeBits, 128n + BigInt(index) * 64n));
+            }
+            zcp3WriteOutputWords(installation, pending.outputs, statWords);
+            return await finish(Zcp3Status.Ok, 72n);
+          }
+          case 10: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            zcp3WriteOutputWords(installation, pending.outputs, [BigInt.asUintN(64, replyValue)]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 13: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const reading = await zcp3ReadHomeWord(ordinal, homeBits, 128n);
+            const writing = await zcp3ReadHomeWord(ordinal, homeBits, 192n);
+            zcp3WriteOutputWords(installation, pending.outputs, [reading, writing]);
+            return await finish(Zcp3Status.Ok, 16n);
+          }
+          case 14: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const fd = await zcp3ReadHomeWord(ordinal, homeBits, 192n);
+            zcp3WriteOutputWords(installation, pending.outputs, [fd]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 18: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            if (replyValue === 0n) return await finish(Zcp3Status.Resource);
+            const input = zcp3ReadInputBytes(installation, pending.inputs);
+            const length = zcp3ReadU64(input, 0);
+            const address = replyValue / 8n;
+            const arenaStart = homeBytes + GuestZbinArenaOffsetBytes;
+            const arenaEnd = arenaStart + GuestZbinArenaBytes;
+            if (replyValue % 8n !== 0n || address < arenaStart || address + length > arenaEnd) {
+              return await finish(Zcp3Status.Resource);
+            }
+            zcp3WriteOutputWords(installation, pending.outputs, [address]);
+            return await finish(Zcp3Status.Ok, 8n);
+          }
+          case 30: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const lengthRaw = await zcp3ReadHomeWord(ordinal, homeBits, 256n);
+            if (lengthRaw <= 0n || lengthRaw > Zcp3BridgeMaxTransferBytes) {
+              return await finish(Zcp3Status.Fault, 0n, lengthRaw);
+            }
+            if (lengthRaw > zcp3TotalVectorBytes(pending.outputs)) {
+              return await finish(Zcp3Status.Small, 0n, lengthRaw);
+            }
+            const bytes = await readSpan(ordinal, homeBits + 131072n, Number(lengthRaw));
+            zcp3WriteOutputBytes(installation, pending.outputs, bytes);
+            return await finish(Zcp3Status.Ok, lengthRaw);
+          }
+          case 31: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            return await finish(replyValue === 0n ? Zcp3Status.Ok : Zcp3Status.Fault, 0n, replyValue);
+          }
+          case 32:
+          case 33: {
+            if (replyValue < 0n) return await finishErrno(replyValue);
+            const mapped = zcp3WireStatusFromLegacyPositive(replyValue);
+            return await finish(mapped.status, 0n, mapped.detail);
+          }
+          default:
+            return await finish(Zcp3Status.Unsupported);
+        }
+      }
+
+      interface ZbinInstallationCandidate {
+        readonly runtime: ZbinRuntime;
+        readonly installation: ZbinRuntimeInstallation;
+        readonly systemImage: boolean;
+        readonly irqEntry: bigint | null;
+        readonly trapStackTop: bigint;
+      }
+
+      function inferStagedZbinLibraries(
+        mainInspection: ReturnType<typeof inspectImage>,
+        staged: readonly Uint8Array[],
+      ): ZbinRuntimeLibraryInput[] {
+        if (staged.length === 0) {
+          return [];
+        }
+        const mainImage = mainInspection.zbin;
+        if (mainImage === null) {
+          installFail("program image");
+        }
+        const requirements = new Map<string, Set<string>>();
+        const addRequirements = (imports: readonly { readonly moduleName: string | null; readonly name: string }[]): void => {
+          for (const symbol of imports) {
+            if (symbol.moduleName === null) {
+              continue;
+            }
+            let names = requirements.get(symbol.moduleName);
+            if (names === undefined) {
+              names = new Set<string>();
+              requirements.set(symbol.moduleName, names);
+            }
+            names.add(symbol.name);
+          }
+        };
+        addRequirements(mainImage.imports);
+        if (requirements.size === 0) {
+          installFail("no matching module");
+        }
+        const parsed = staged.map((bytes: Uint8Array): {
+          readonly bytes: Uint8Array;
+          readonly image: NonNullable<ReturnType<typeof inspectImage>["zbin"]>;
+          used: boolean;
+        } => {
+          let inspection: ReturnType<typeof inspectImage>;
+          try {
+            inspection = inspectImage(bytes, {
+              role: "any",
+              cache: imageParseCache,
+              maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+            });
+          } catch {
+            installFail("is not a dynamic library");
+          }
+          if (inspection.format !== "ZBIN" || inspection.zbin === null || inspection.kind !== 2) {
+            installFail("is not a dynamic library");
+          }
+          return { bytes, image: inspection.zbin, used: false };
+        });
+        const assigned = new Map<string, ZbinRuntimeLibraryInput>();
+        let progress = true;
+        while (progress) {
+          progress = false;
+          for (const library of parsed) {
+            if (library.used) {
+              continue;
+            }
+            const exported = new Set<string>();
+            for (const symbol of library.image.exports) {
+              exported.add(symbol.name);
+            }
+            const matching: string[] = [];
+            for (const [moduleName, names] of requirements) {
+              if (assigned.has(moduleName)) {
+                continue;
+              }
+              let all = true;
+              for (const name of names) {
+                if (!exported.has(name)) {
+                  all = false;
+                  break;
+                }
+              }
+              if (all) {
+                matching.push(moduleName);
+              }
+            }
+            if (matching.length === 1) {
+              const moduleName = matching[0];
+              if (moduleName === undefined) {
+                continue;
+              }
+              assigned.set(moduleName, { name: moduleName, bytes: Uint8Array.from(library.bytes) });
+              library.used = true;
+              addRequirements(library.image.imports);
+              progress = true;
+              break;
+            }
+          }
+        }
+        for (const library of parsed) {
+          if (library.used) {
+            continue;
+          }
+          const exported = new Set<string>();
+          for (const symbol of library.image.exports) {
+            exported.add(symbol.name);
+          }
+          const matching: string[] = [];
+          for (const [moduleName, names] of requirements) {
+            if (assigned.has(moduleName)) {
+              continue;
+            }
+            let all = true;
+            for (const name of names) {
+              if (!exported.has(name)) {
+                all = false;
+                break;
+              }
+            }
+            if (all) {
+              matching.push(moduleName);
+            }
+          }
+          installFail(matching.length > 1 ? "ambiguous module" : "no matching module");
+        }
+        return [...assigned.values()];
+      }
+
+      /**
+       * 先构建候选 ZBIN 运行时与安装，不改目标核心；任何解析、规划、依赖、
+       * 重定位或分配失败都保持旧安装和旧库不变。
+       */
+      function buildZbinInstallation(
+        targetCore: MountedCore,
+        targetOrdinal: number,
+        octets: Uint8Array,
+        libraries?: readonly ZbinRuntimeLibraryInput[],
+        stagedLibraries?: readonly Uint8Array[],
+        boundOrigin: bigint = targetCore.boundOrigin,
+        boundLength: bigint = targetCore.boundLength,
+        systemImage = false,
+      ): ZbinInstallationCandidate {
+        if (!(octets instanceof Uint8Array)) {
+          installFail("program image");
+        }
+        if (octets.length < 64 || octets.length > InstallOctetLimit) {
+          installFail("program image");
+        }
+        let inspection: ReturnType<typeof inspectImage>;
+        try {
+          inspection = inspectImage(octets, {
+            role: "any",
+            cache: imageParseCache,
+            maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+          });
+        } catch {
+          installFail("program image");
+        }
+        if (inspection.format !== "ZBIN" || inspection.zbin === null || !inspection.loadable) {
+          installFail("program image");
+        }
+        if (inspection.kind !== 1 && inspection.kind !== 3) {
+          installFail("program image");
+        }
+        let effectiveLibraries = libraries;
+        if ((effectiveLibraries === undefined || effectiveLibraries.length === 0)
+          && stagedLibraries !== undefined && stagedLibraries.length > 0) {
+          effectiveLibraries = inferStagedZbinLibraries(inspection, stagedLibraries);
+        }
+        const system = systemImage && boundLength <= 0n;
+        let addressSpace: { start: bigint; end: bigint } | undefined;
+        let memoryLimitBytes: bigint | undefined;
+        let extraMappings: Zcp3MemoryMapping[] | undefined;
+        if (boundLength > 0n) {
+          if (boundOrigin < 0n || boundOrigin % 8n !== 0n) {
+            installFail("bound is not byte aligned");
+          }
+          const startBytes = boundOrigin / 8n;
+          const spanBytes = boundLength / 8n;
+          if (spanBytes <= GuestZbinBaseOffsetBytes) {
+            installFail("bound is too small for a ZBIN guest");
+          }
+          addressSpace = {
+            start: startBytes + GuestZbinBaseOffsetBytes,
+            end: startBytes + spanBytes,
+          };
+          memoryLimitBytes = spanBytes - GuestZbinBaseOffsetBytes;
+          const arena = new Uint8Array(Number(GuestZbinArenaBytes));
+          extraMappings = [{
+            kind: "ram",
+            start: startBytes + GuestZbinArenaOffsetBytes,
+            memory: arena,
+            readable: true,
+            writable: true,
+            executable: false,
+            label: "guest:arena",
+          }];
+        } else if (system) {
+          /* Bare-metal ZBIN system images run byte-addressed at a high base
+             above the machine bit line so low numeric values stay physical
+             bit addresses handled by the synchronous machine bridge. */
+          addressSpace = {
+            start: KernelZbinAddressBase,
+            end: KernelZbinAddressLimit,
+          };
+          extraMappings = [
+            makeMachinePhysicalBridgeMapping(),
+            {
+              kind: "ram",
+              start: KernelZbinTrapStackBase,
+              memory: new Uint8Array(KernelZbinTrapStackBytes),
+              readable: true,
+              writable: true,
+              executable: false,
+              label: "system:trap-stack",
+            },
+          ];
+        }
+        const role: "exec" | "driver" = inspection.kind === 3 ? "driver" : "exec";
+        let runtime: ZbinRuntime;
+        let installation: ZbinRuntimeInstallation;
+        try {
+          runtime = new ZbinRuntimeClass({
+            parseCache: imageParseCache,
+            maxEffectiveImageBytes: BigInt(InstallOctetLimit),
+            platform: makeZcp3Platform(targetOrdinal),
+            ...(addressSpace === undefined ? {} : { addressSpace }),
+            ...(memoryLimitBytes === undefined ? {} : { memoryLimitBytes }),
+            ...(extraMappings === undefined ? {} : { extraMappings }),
+          });
+          const loadOptions: {
+            role: "exec" | "driver";
+            supervisor?: boolean;
+            libraries?: readonly ZbinRuntimeLibraryInput[];
+          } = { role };
+          if (system) {
+            loadOptions.supervisor = true;
+          }
+          if (effectiveLibraries !== undefined && effectiveLibraries.length > 0) {
+            loadOptions.libraries = effectiveLibraries;
+          }
+          installation = runtime.loadExecutable(octets, loadOptions);
+        } catch (error: unknown) {
+          const message = error instanceof Error ? error.message : "program image";
+          installFail(message);
+        }
+        let irqEntry: bigint | null = null;
+        let trapStackTop = 0n;
+        if (system) {
+          installation.memory.setDirtyTracking(false);
+          trapStackTop = KernelZbinTrapStackTop;
+          installation.core.armInterruptTrapStack(trapStackTop);
+          irqEntry = installation.exportAddress(null, "zirqTrapEntry");
+        }
+        return { runtime, installation, systemImage: system, irqEntry, trapStackTop };
+      }
+
+      /**
+       * 宿主/客机 install 共用入口：先验证/构建候选，再抢占并原子换上新安装；
+       * 失败时旧程序、旧库与旧地址空间保持不变。目标核心保持停止，由 schedule 启动。
+       */
+      async function installZbinImage(
+        caller: number,
+        target: number,
+        targetCore: MountedCore,
+        octets: Uint8Array,
+      ): Promise<void> {
+        const staged = targetCore.zcp3StagedLibraries;
+        targetCore.zcp3StagedLibraries = [];
+        const candidate = buildZbinInstallation(
+          targetCore,
+          target,
+          octets,
+          undefined,
+          staged,
+          targetCore.boundOrigin,
+          targetCore.boundLength,
+          true,
+        );
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, caller, 2010, target);
+        await preempt(target, 6);
+        if (targetCore.state !== CoreStateHalted || sequenceBusy.has(target)) {
+          installFail("target core is not halted");
+        }
+        await resetForInstall(target);
+        targetCore.installed = null;
+        clearZapRange(target);
+        clearNativeHold(targetCore);
+        targetCore.exports = [];
+        targetCore.imports = [];
+        targetCore.resumeCursor = null;
+        targetCore.stopKind = 0;
+        targetCore.svcDest = null;
+        targetCore.sliceQuota = 0;
+        targetCore.sliceLeft = 0;
+        targetCore.zcp3 = candidate.installation;
+        targetCore.zcp3System = candidate.systemImage;
+        targetCore.zcp3IrqEntry = candidate.irqEntry;
+        targetCore.zcp3TrapStackTop = candidate.trapStackTop;
+        targetCore.zcp3Runtime = candidate.runtime;
+        targetCore.zcp3Armed = true;
+        targetCore.zcp3Fault = null;
+        targetCore.zcp3Svc = null;
+        markGuest(target);
+        inheritCommand(caller, target);
+      }
+
+      /** 宿主直接装入 ZBIN 到已停止核心（CpuDispatch seat/run 与测试桥共用）。 */
+      export function seatZbinImage(
+        ordinal: number,
+        octets: Uint8Array,
+        libraries?: readonly ZbinRuntimeLibraryInput[],
+      ): void {
+        const targetCore = requireOrdinal(ordinal);
+        if (targetCore.state !== CoreStateHalted || sequenceBusy.has(ordinal)) {
+          fail("target core is not halted");
+        }
+        const candidate = buildZbinInstallation(targetCore, ordinal, octets, libraries);
+        targetCore.installed = null;
+        clearZapRange(ordinal);
+        clearNativeHold(targetCore);
+        targetCore.zcp3 = candidate.installation;
+        targetCore.zcp3System = candidate.systemImage;
+        targetCore.zcp3IrqEntry = candidate.irqEntry;
+        targetCore.zcp3TrapStackTop = candidate.trapStackTop;
+        targetCore.zcp3Runtime = candidate.runtime;
+        targetCore.zcp3Armed = true;
+        targetCore.zcp3Fault = null;
+        targetCore.zcp3StagedLibraries = [];
+        targetCore.zcp3Svc = null;
+        targetCore.exports = [];
+        targetCore.imports = [];
+        targetCore.resumeCursor = null;
+        targetCore.stopKind = 0;
+        targetCore.svcDest = null;
+        targetCore.sliceQuota = 0;
+        targetCore.sliceLeft = 0;
+        targetCore.guest = false;
+        targetCore.latch = null;
+      }
+
+      async function syncZcp3Memory(
+        ordinal: number,
+        core: MountedCore,
+        installation: ZbinRuntimeInstallation,
+      ): Promise<void> {
+        try {
+          await syncZcp3Dirty(ordinal, core, installation);
+        } catch {
+          /* 旧核已卸载或内存端口瞬时忙时不把停机变成新的故障。 */
+        }
+      }
+
+      async function runZcp3Image(ordinal: number): Promise<void> {
+        const core = requireOrdinal(ordinal);
+        const installation = core.zcp3;
+        if (installation === null) {
+          throw new Error("zcp3 image cannot start");
+        }
+        if (sequenceBusy.has(ordinal)) {
+          fail("this core is already running another program");
+        }
+        sequenceBusy.add(ordinal);
+        traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 2018, 102);
+        try {
+          const pendingResume = core.zcp3Svc;
+          if (pendingResume !== null && pendingResume.phase === "waiting") {
+            if (core.latch === null) {
+              core.zcp3Armed = true;
+              core.svcDest = 0;
+              park(ordinal, 0, 2);
+              return;
+            }
+            const reply = take(ordinal);
+            core.svcDest = null;
+            core.stopKind = 0;
+            core.zcp3Armed = false;
+            const another = await processZcp3LegacyReply(ordinal, core, pendingResume, reply);
+            if (another) {
+              await prepareZcp3LegacyCall(ordinal, core, pendingResume);
+              await submitZcp3LegacyCall(ordinal, core, pendingResume);
+              return;
+            }
+          }
+          let result: Zcp3RunResult | null = null;
+          let lastIntrinsicYieldAt = performance.now();
+          let activeExternalIrq: { readonly line: number; readonly vector: number; readonly trigger: string } | null = null;
+          const settleExternalIrqReturn = (): void => {
+            if (activeExternalIrq === null) {
+              return;
+            }
+            if (installation.core.state().trapDepth !== 0) {
+              return;
+            }
+            completeCpuIrq(ordinal, activeExternalIrq.line);
+            activeExternalIrq = null;
+          };
+          for (;;) {
+            settleExternalIrqReturn();
+            if (activeExternalIrq === null
+              && core.zcp3Svc === null
+              && core.zcp3System
+              && core.zcp3IrqEntry !== null
+              && installation.core.state().trapDepth === 0) {
+              const pending = peekCpuIrq(ordinal);
+              if (pending !== null && pending.vector >= 0x20 && pending.vector <= 0x3f) {
+                const delivery = pickCpuIrq(ordinal);
+                if (delivery !== null) {
+                  let entered = false;
+                  try {
+                    entered = installation.core.enterExternalTrap(
+                      core.zcp3IrqEntry,
+                      BigInt(lineMeta(delivery.line)),
+                    );
+                  } catch {
+                    entered = false;
+                  }
+                  if (entered) {
+                    activeExternalIrq = delivery;
+                  } else {
+                    completeCpuIrq(ordinal, delivery.line);
+                  }
+                }
+              }
+            }
+
+            if (core.installCut) {
+              core.preemptRequested = false;
+              return;
+            }
+            if (core.preemptRequested) {
+              core.preemptRequested = false;
+              noteFetchPreempt(ordinal);
+              core.stopKind = StopReasonYielded;
+              core.zcp3Armed = true;
+              noteStop(ordinal, StopReasonYielded, 0, "zcp3", "");
+              halt(ordinal);
+              return;
+            }
+            const sliceAt = performance.now();
+            try {
+              result = installation.runSlice(BurstCap, {
+                preemptStride: 64,
+                shouldPreempt: (): boolean => (
+                  core.preemptRequested
+                  || core.installCut
+                  || performance.now() - sliceAt >= 1
+                ),
+              });
+            } catch (error: unknown) {
+              if (error instanceof Zcp3ServiceWait) {
+                const pending = core.zcp3Svc;
+                if (pending?.phase !== "new") {
+                  throw error;
+                }
+                await syncZcp3Dirty(ordinal, core, installation);
+                if (pending.kind === "intrinsic") {
+                  let value: bigint;
+                  try {
+                    value = await executeZcp3Intrinsic(ordinal, core, installation, pending);
+                  } catch (intrinsicError: unknown) {
+                    core.zcp3Svc = null;
+                    throw intrinsicError;
+                  }
+                  pending.readyValue = BigInt.asUintN(64, value);
+                  pending.phase = "ready";
+                  const consumed = installation.runSlice(1, { shouldPreempt: (): boolean => false });
+                  core.Executed += consumed.steps;
+                  if (consumed.kind === "halt" || consumed.kind === "yield" || consumed.kind === "fault") {
+                    result = consumed;
+                    break;
+                  }
+                  if (performance.now() - lastIntrinsicYieldAt >= HostTickMs) {
+                    lastIntrinsicYieldAt = performance.now();
+                    await yieldHostTurn();
+                  }
+                  continue;
+                }
+                await prepareZcp3LegacyCall(ordinal, core, pending);
+                await submitZcp3LegacyCall(ordinal, core, pending);
+                return;
+              }
+              throw error;
+            }
+            if (result.kind === "service-wait") {
+              const pending = core.zcp3Svc;
+              if (pending?.phase !== "new") {
+                core.zcp3Svc = null;
+                throw new Error("ZCP3 service wait has no pending request");
+              }
+              await syncZcp3Dirty(ordinal, core, installation);
+              if (pending.kind === "intrinsic") {
+                let value: bigint;
+                try {
+                  value = await executeZcp3Intrinsic(ordinal, core, installation, pending);
+                } catch (intrinsicError: unknown) {
+                  core.zcp3Svc = null;
+                  throw intrinsicError;
+                }
+                pending.readyValue = BigInt.asUintN(64, value);
+                pending.phase = "ready";
+                const consumed = installation.runSlice(1, { shouldPreempt: (): boolean => false });
+                core.Executed += consumed.steps;
+                if (consumed.kind === "halt" || consumed.kind === "yield" || consumed.kind === "fault") {
+                  result = consumed;
+                  break;
+                }
+                if (performance.now() - lastIntrinsicYieldAt >= HostTickMs) {
+                  lastIntrinsicYieldAt = performance.now();
+                  await yieldHostTurn();
+                }
+                continue;
+              }
+              await prepareZcp3LegacyCall(ordinal, core, pending);
+              await submitZcp3LegacyCall(ordinal, core, pending);
+              return;
+            }
+            core.Executed += result.steps;
+            if (result.kind === "limit" || result.kind === "preempted") {
+              await yieldHostTurn();
+              continue;
+            }
+            break;
+          }
+          const outcome: Zcp3RunResult = result;
+          if (outcome.kind === "halt") {
+            core.stopKind = 0;
+            core.resumeCursor = null;
+            core.svcDest = null;
+            core.zcp3Armed = false;
+            core.zcp3Fault = null;
+            core.zcp3Svc = null;
+            noteStop(ordinal, StopReasonHalted, 0, "zcp3", "");
+            await syncZcp3Memory(ordinal, core, installation);
+            halt(ordinal);
+            publishCpuQuery();
+            wakeGate(ordinal);
+            releaseGateWait();
+            return;
+          }
+          if (outcome.kind === "yield") {
+            core.stopKind = StopReasonYielded;
+            core.zcp3Armed = true;
+            noteStop(ordinal, StopReasonYielded, 0, "zcp3", "");
+            halt(ordinal);
+            wakeGate(ordinal);
+            releaseGateWait();
+            return;
+          }
+          const fault = outcome.fault;
+          const detail = fault === null
+            ? "ZCP3 fault"
+            : `${fault.code} at 0x${fault.pc.toString(16)}: ${fault.detail}`;
+          core.zcp3Fault = detail;
+          core.zcp3Armed = false;
+          core.stopKind = 0;
+          core.resumeCursor = null;
+          core.svcDest = null;
+          core.zcp3Svc = null;
+          halt(ordinal);
+          publishCpuQuery();
+          throw new Error(detail);
+        } finally {
+          sequenceBusy.delete(ordinal);
+          idleParked.delete(ordinal);
+          const wake = core.preemptResolve;
+          if (wake !== null) {
+            core.preemptResolve = null;
+            core.preemptRequested = false;
+            wake();
+          }
+          const cutWake = core.cutResolve;
+          if (cutWake !== null) {
+            core.cutResolve = null;
+            core.installCut = false;
+            cutWake();
+          }
+        }
+      }
+
+      function startZcp3Image(ordinal: number): Promise<void> {
+        return runZcp3Image(ordinal);
+      }
+
+      export interface Zcp3CoreReport {
+        readonly installed: boolean;
+        readonly armed: boolean;
+        readonly stopKind: number;
+        readonly stateCode: number;
+        readonly pc: string;
+        readonly retired: number;
+        readonly halted: boolean;
+        readonly faulted: boolean;
+        readonly fault: string | null;
+        readonly registers: readonly string[];
+        readonly imageKind: number;
+        readonly moduleOrder: readonly string[];
+        readonly mappings: readonly {
+          readonly label: string;
+          readonly start: string;
+          readonly length: string;
+          readonly rights: string;
+        }[];
+      }
+
+      /** Host-only diagnostic: ZCP3 core state, registers, fault and readonly mappings. */
+      export function zcp3CoreReport(ordinal: number): Zcp3CoreReport | null {
+        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= declaredCoreCount) {
+          return null;
+        }
+        const core = cores.get(ordinal);
+        if (core === undefined) {
+          return null;
+        }
+        if (core.zcp3 === null) {
+          return null;
+        }
+        const installation = core.zcp3;
+        const state = installation.core.state();
+        const mappings = installation.memory.describeMappings().map((item) => ({
+          label: item.label ?? "mapping",
+          start: `0x${item.start.toString(16)}`,
+          length: item.length.toString(),
+          rights: `${item.readable ? "r" : "-"}${item.writable ? "w" : "-"}${item.executable ? "x" : "-"}`,
+        }));
+        return {
+          installed: true,
+          armed: core.zcp3Armed,
+          stopKind: core.stopKind,
+          stateCode: core.state,
+          pc: `0x${state.pc.toString(16)}`,
+          retired: state.retired,
+          halted: state.halted,
+          faulted: state.faulted,
+          fault: core.zcp3Fault,
+          registers: state.registers.map((value: bigint): string => value.toString()),
+          imageKind: installation.plan.kind,
+          moduleOrder: installation.moduleOrder.slice(),
+          mappings,
+        };
+      }
+
+      /** Host-only diagnostic: read bytes from the installed ZCP3 image mapping. */
+      export function readZcp3Memory(ordinal: number, address: bigint, length: number): Uint8Array {
+        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= declaredCoreCount) {
+          fail("no such core");
+        }
+        if (!Number.isInteger(length) || length < 0 || length > 1048576) {
+          fail("zcp3 read length is out of range");
+        }
+        const core = requireOrdinal(ordinal);
+        if (core.zcp3 === null) {
+          fail("core has no zcp3 program");
+        }
+        return core.zcp3.readMemory(address, length);
+      }
+
+      /** Host-only diagnostic: resolve an exported symbol in the installed ZCP3 image. */
+      export function zcp3ExportAddress(ordinal: number, moduleName: string | null, symbolName: string): bigint | null {
+        if (!Number.isInteger(ordinal) || ordinal < 0 || ordinal >= declaredCoreCount) {
+          return null;
+        }
+        const core = cores.get(ordinal);
+        if (core === undefined) {
+          return null;
+        }
+        if (core.zcp3 === null) {
+          return null;
+        }
+        return core.zcp3.exportAddress(moduleName, symbolName);
       }
 
       /**
@@ -9123,6 +13904,7 @@ export namespace ZerOS {
         core.installed = null;
         clearZapRange(ordinal);
         clearNativeHold(core);
+        clearZcp3Hold(core);
         core.exports = [];
         core.imports = [];
         core.resumeCursor = null;
@@ -9172,7 +13954,7 @@ export namespace ZerOS {
           return -1;
         }
         if (external !== null) {
-          /* Validate the ZIRQ1 vector and the vIRQ frame before ack. */
+          /* Validate the ZIRQ2 vector and the vIRQ frame before ack. */
           if (cause !== external.vector
             || external.vector < 0x20 || external.vector > 0x3f
             || external.line !== external.vector - 0x20
@@ -9251,7 +14033,7 @@ export namespace ZerOS {
             state.lastStatus = 2;
           }
           /* Straight-line ZAP cannot execute irq.* escapes. The bridge performs
-             the sole ZIRQ1 EOI for an edge line after the handler returned; a
+             the sole ZIRQ2 EOI for an edge line after the handler returned; a
              level line stays active until the driver lowers and EOIs it. */
           let eoiStatus = 1;
           if (state.externalTrigger === "edge") {
@@ -9301,8 +14083,17 @@ export namespace ZerOS {
         let sliceAt = performance.now();
         /* 方向 2 带回一次事件之后，下一拍突发里固件才把键写入环。写完再清入站标记。 */
         let releaseKeyAttention = false;
+        let deliverReply: { readonly register: number; readonly value: bigint } | null = null;
+        const settleDeliver = async (): Promise<void> => {
+          if (deliverReply !== null) {
+            const pending = deliverReply;
+            deliverReply = null;
+            await place(ordinal, pending.register, pending.value);
+          }
+        };
         try {
         activeProgram.set(ordinal, steps);
+        clearZcp3Hold(started);
         schedule(ordinal);
         if (deliver !== null) {
           if (started.latch === null) {
@@ -9339,9 +14130,8 @@ export namespace ZerOS {
             started.svcDest = null;
             openSvc.delete(ordinal);
             endSvcSpan(ordinal);
-            fastSvcReplyDelivered(ordinal);
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 78, 0);
-            await place(ordinal, deliver, reply);
+            deliverReply = { register: deliver, value: reply };
             traceInstant(TraceOp.HostEvent, TraceLayer.Host, ordinal, 79, 0);
           }
         }
@@ -9353,11 +14143,20 @@ export namespace ZerOS {
             globalThis.postMessage({ kind: "boot-mark", name: "next-" + (next === undefined ? "end" : next.Op) });
           }
           if (leaveForFaultFrame(ordinal)) {
+            await settleDeliver();
             return;
           }
           if (blockedTrap && zap !== undefined && !zap.trapActive) {
+            await settleDeliver();
             park(ordinal, cursor, 2);
             return;
+          }
+          /* syscall 回复必须在任何 trap 帧保存寄存器之前写回，否则处理程序返回时会覆盖掉回复。 */
+          /* 普通路径把回复随下一次突发一起注入，省掉单独 place 往返；
+             只有即将进入 trap/异常帧、需要宿主先看见寄存器时才提前写回。 */
+          if (deliverReply !== null && zap !== undefined
+            && (zap.trapActive || zap.ipiPending !== null || zap.timerArmed || zap.range !== null)) {
+            await settleDeliver();
           }
           if (zap !== undefined && zap.trapActive && cursor >= zap.trapEnd) {
             cursor = await finishZapTrap(ordinal, zap);
@@ -9410,19 +14209,21 @@ export namespace ZerOS {
               }
             }
           }
+          if (deliverReply !== null && requireOrdinal(ordinal).preemptRequested) {
+            await settleDeliver();
+          }
           if (zap?.trapActive !== true && stopIfPreempted(ordinal, cursor)) {
+            await settleDeliver();
             return;
           }
           if (zap?.trapActive !== true && started.sliceQuota > 0 && started.sliceLeft <= 0) {
+            await settleDeliver();
             noteStop(ordinal, StopReasonYielded, cursor, instructionOp(ordinal, cursor), "");
             park(ordinal, cursor, 1);
             return;
           }
-          const budget = ordinal === 2 ? Math.min(paceBudget(started.Hertz), 2500) : paceBudget(started.Hertz);
+          const budget = paceBudget(started.Hertz);
           let room = started.sliceQuota > 0 && started.sliceLeft < budget ? started.sliceLeft : budget;
-          if (zap !== undefined && (zap.timerArmed || zap.ipiPending !== null) && room > 1024) {
-            room = 1024;
-          }
           if (zap?.trapActive === true) {
             const left = zap.trapEnd - cursor;
             if (left < 1) {
@@ -9460,25 +14261,30 @@ export namespace ZerOS {
           }
           /* 续跑时不重复送整段程序。游标回到 0 的循环也沿用工作者里的那一份。
              后台若每次都把整段再克隆一遍，会把壳的系统调用拖长。 */
-          /* 终端还没铺上时，别的核心一次跑满本拍会占住这条线程。
-             固件的 Starting 和加载圈就停在上一帧。收成 2048 条，只有这一拍真的跑满才让出。
-             频率、paceBudget 和驱动的时间片数都不改。 */
-          let bootShare = false;
-          if (!terminalLive && ordinal !== 0 && room > 2048) {
-            room = 2048;
-            bootShare = true;
-          }
-          /* 终端铺上之后，固件一次突发若跑满十万条，键要等这一拍结束才进得了环。
-             收成四千条，大约 1 毫秒。入队的键在下一次突发里就能被 poll 看见。
-             客程序仍用原来的上限，计算不会被这条截断。 */
-          if (terminalLive && ordinal === 0 && room > 4096) {
-            room = 4096;
-          }
+          /* 解释执行与原生执行共用 1 毫秒墙钟切片：CoreDispatch 每 128 条检查抢占字与
+             切片时间，到点返回；外层再按 HostTickMs 让出并检查 ZAP 定时器/IRQ。
+             不再按引导态、终端态或核身份设置条件条数预算。 */
           const coreNow = requireOrdinal(ordinal);
           const sendSteps = coreNow.heldProgram === steps ? null : steps;
-          let span = await runBurst(ordinal, cursor, sendSteps, room);
+          const programKey = coreNow.installed === steps ? coreNow.installedKey : null;
+          const inject = deliverReply;
+          deliverReply = null;
+          let span: { readonly cursor: number; readonly executed: number };
+          try {
+            span = await runBurst(ordinal, cursor, sendSteps, room, inject, programKey);
+          } catch (error) {
+            if (sendSteps !== null || programKey === null || !(error instanceof Error) || !error.message.includes("cached program is missing")) {
+              throw error;
+            }
+            /* 工作线程缓存被别的程序挤掉时补发整段，不把缓存失配变成命令失败。 */
+            span = await runBurst(ordinal, cursor, steps, room, inject, programKey);
+          }
           if (sendSteps !== null) {
             coreNow.heldProgram = steps;
+            coreNow.heldProgramKey = programKey;
+          }
+          if (programKey !== null) {
+            rememberWorkerProgram(coreNow, programKey);
           }
           if (span.executed < 1 && span.cursor === cursor && cursor < steps.length) {
             const stalled = steps[cursor];
@@ -9488,6 +14294,7 @@ export namespace ZerOS {
           }
           requireOrdinal(ordinal).Executed += span.executed;
           cursor = span.cursor;
+
           const watch = globalThis as { __watchBurst?: boolean };
           if (ordinal === 0 && watch.__watchBurst === true) {
             watch.__watchBurst = false;
@@ -9511,12 +14318,6 @@ export namespace ZerOS {
             pokeYield();
           }
           await chargePace(requireOrdinal(ordinal), span.executed);
-          /* 短突发已经把线程交回来了。循环顶端的 1 毫秒检查仍会把固件排进来。
-             终端还没呈现时，如果每个只跑了一两百条的 getpid 都再让一次，
-             7 个核每次往返都多等一轮消息。只有真的跑满 2048 条才让出。 */
-          if (bootShare && span.executed >= 2048) {
-            await yieldHostTurn();
-          }
           if (zap !== undefined && zap.trapActive && cursor >= zap.trapEnd) {
             cursor = await finishZapTrap(ordinal, zap);
             continue;
@@ -9564,6 +14365,7 @@ export namespace ZerOS {
                  这里只记下「下一拍突发会把键写入环」，写完再清入站标记。 */
               if (ordinal === 0 && outcome.key) {
                 releaseKeyAttention = true;
+                noteFirmwareHot();
               }
               if (!outcome.ok) {
                 requireOrdinal(ordinal).faultIndex = cursor;
@@ -9683,7 +14485,8 @@ export namespace ZerOS {
             const hasYield = chosen.native !== null && chosen.nativeReply === null && chosen.stopKind === StopReasonYielded;
             const hasSvc = chosen.nativeReply !== null || chosen.svcDest !== null;
             const hasImage = chosen.nativeArmed && chosen.nativeCode !== null && chosen.native !== null;
-            if (!hasZap && !hasYield && !hasSvc && !hasImage) {
+            const hasZcp3 = chosen.zcp3 !== null && (chosen.zcp3Armed || chosen.stopKind === StopReasonYielded);
+            if (!hasZap && !hasYield && !hasSvc && !hasImage && !hasZcp3) {
               requireOrdinal(ordinal).Executed += 1;
               cursor += 1;
               if (consume(ordinal, cursor, 1)) {
@@ -9725,6 +14528,7 @@ export namespace ZerOS {
             }
             chosen.installed = null;
             clearNativeHold(chosen);
+            clearZcp3Hold(chosen);
             chosen.exports = [];
             chosen.imports = [];
             chosen.resumeCursor = null;
@@ -9736,6 +14540,7 @@ export namespace ZerOS {
             chosen.boundLength = 0n;
             chosen.latch = null;
             chosen.guest = false;
+            releaseDropGateService(target);
             await wipeRegisters(target);
             await clearPrivate(target, "release");
             requireOrdinal(ordinal).Executed += 1;
@@ -9798,17 +14603,17 @@ export namespace ZerOS {
             if (gateOrdinal === null || gateOrdinal === ordinal) {
               fail("syscall has no supervisor");
             }
-            const service = await peekRegister(ordinal, step.Service);
+            const svcCore = requireOrdinal(ordinal);
+            const freshBurst = svcCore.lastBurstStop === cursor && svcCore.lastRegisters !== null;
+            const service = freshBurst
+              ? (svcCore.lastRegisters?.[step.Service] ?? await peekRegister(ordinal, step.Service))
+              : await peekRegister(ordinal, step.Service);
             if (service < 0n || service > 0xffffffffn) {
               fail("syscall service is out of range");
             }
-            /* 调用核自己能答复的 syscall 不再进监督核 latch。 */
-            const fast = await fastSvcTry(ordinal, service);
-            if (fast.handled) {
-              await place(ordinal, step.Destination, fast.value);
-              requireOrdinal(ordinal).Executed += 1;
-              cursor += 1;
-              continue;
+            /* All user syscalls and services go through the supervisor gate; the host never answers or caches a user service result. */
+            if (perfProbeActive) {
+              perfCounter(PerfProbeKind.Fallback, 1);
             }
             /*
              * 退出码由 obr.proc::exit 写在 home+128，再调用服务 28。
@@ -9833,21 +14638,29 @@ export namespace ZerOS {
             }
             /* 监督核的保持位一次只有一条。先把栈和脏页交出去，这两次等待期间别的核心可能先交上调用。
                等保持位空了再立刻交。中间不能再等待，否则刚看过是空的，交的时候又满了，这次调用会把客程序打停。 */
-            if (requireOrdinal(ordinal).guest) {
+            if (svcCore.guest && !(freshBurst && svcCore.lastBurstPrepped)) {
               /* svc 边界作废本核心读缓存（M2-(d) reap）：监督核会在这次调用里改窗口
                  （fd、计数、读回正文），留着缓存就读到旧值。 */
-              requireOrdinal(ordinal).port.postMessage({ kind: "forget-reads" });
-              await publishSp(ordinal);
-              await publishDirty(ordinal);
+              await prepareSyscall(ordinal);
             }
             const gate = requireOrdinal(gateOrdinal);
             while (gate.latch !== null) {
+              /* 监督核可能正在为定时抢占等这颗核停在边界；停在 svc 前再等保持位会与
+                 那次 capture 互锁。先在当前指令边界让给抢占，恢复后再重试这条 svc。 */
+              if (stopIfPreempted(ordinal, cursor)) {
+                return;
+              }
               /* 保持位里还有上一条调用。让出这一回合，等监督核取走。
                  不设次数上限。一次呈现或装入可以比几千次消息通道更久，
                  次数一满会把还停在这条调用上的壳打成失败，提示符就出不来。
                  看见保持位满着时把误停在闩上的监督核叫醒，让它去取。 */
               releaseGateWait();
-              await yieldHostTurn();
+              await new Promise<void>((resolve): void => {
+                gateLatchWaiters.push(resolve);
+              });
+            }
+            if (stopIfPreempted(ordinal, cursor)) {
+              return;
             }
             pass(ordinal, gateOrdinal, (BigInt(ordinal) << 32n) | service);
             openSvc.set(ordinal, Number(service));
@@ -9970,7 +14783,7 @@ export namespace ZerOS {
               const bits = value & (width - 1n);
               return bits >= sign ? bits - width : bits;
             };
-            const length = asSigned(fastSvcLe64(bytes, 0));
+            const length = asSigned(bytesLe64(bytes, 0));
             const indexSigned = asSigned(index);
             if (indexSigned < 0n || indexSigned >= length) {
               if (step.Signal) {
@@ -10017,6 +14830,7 @@ export namespace ZerOS {
             }
             if (ordinal === 0 && exchanged.Value >= 0n) {
               releaseKeyAttention = true;
+              noteFirmwareHot();
             } else if (ordinal === 0 && terminalLive && exchanged.Value < 0n) {
               /* 这次交换是空的。下一圈先让出，不要在同一毫秒里把收件箱再问一遍。
                  写出要走主板时，不再排在一串空轮询后面。 */
@@ -10289,21 +15103,32 @@ export namespace ZerOS {
               globalThis.postMessage({ kind: "boot-mark", name: "present-leave" });
             }
           } else if (step.Op === "move") {
-            await programMove(ordinal, step.Result, step.To, step.From, step.Count);
+                        await programMove(ordinal, step.Result, step.To, step.From, step.Count);
           } else if (step.Op === "spread") {
-            await programSpread(ordinal, step.Result, step.Cells, step.Attrs, step.Src, step.Attr, step.Count);
+                        await programSpread(ordinal, step.Result, step.Cells, step.Attrs, step.Src, step.Attr, step.Count);
           } else if (step.Op === "repeat") {
-            await programRepeat(ordinal, step.Result, step.To, step.Value, step.Count);
+                        await programRepeat(ordinal, step.Result, step.To, step.Value, step.Count);
           } else if (step.Op === "span") {
-            await programSpan(ordinal, step.Result, step.Address, step.Count, step.Low, step.High);
+                        await programSpan(ordinal, step.Result, step.Address, step.Count, step.Low, step.High);
           } else if (step.Op === "scan") {
-            await programScan(ordinal, step.Result, step.Address, step.Count, step.Mode, step.State);
+                        await programScan(ordinal, step.Result, step.Address, step.Count, step.Mode, step.State);
+          } else if (step.Op === "scanv") {
+                        await programScanv(ordinal, step.Result, step.Address, step.Count, step.State, step.Needle);
+          } else if (step.Op === "compare") {
+                        await programCompare(ordinal, step.Result, step.Left, step.Right, step.Count);
+          } else if (step.Op === "sum16") {
+                        await programSum16(ordinal, step.Result, step.Address, step.Count, step.Seed);
           } else if (step.Op === "prod") {
-            await programProd(ordinal, step.Result, step.Dest, step.Left, step.Right, step.Count);
+                        await programProd(ordinal, step.Result, step.Dest, step.Left, step.Right, step.Count);
           } else if (step.Op === "mac") {
-            await programMac(ordinal, step.Result, step.Dest, step.Scalar, step.Src, step.Count);
+                        await programMac(ordinal, step.Result, step.Dest, step.Scalar, step.Src, step.Count);
           } else if (step.Op === "wxor") {
-            await programWxor(ordinal, step.Result, step.Dest, step.Src, step.Count);
+                        await programWxor(ordinal, step.Result, step.Dest, step.Src, step.Count);
+          } else if (step.Op === "tag" || step.Op === "pass.task") {
+            /* Legacy scheduler task-tag instructions are not part of the
+               current ZCP3 service path. Reject them explicitly instead of
+               silently advancing past an unimplemented operation. */
+            fail("legacy task tag instruction is not supported");
           }
           cursor += 1;
           if (consume(ordinal, cursor, 1)) {
@@ -10602,7 +15427,6 @@ export namespace ZerOS {
         }
         target.latch = data;
         target.passOrigin = requireOrdinal(fromOrdinal).boundOrigin;
-        target.port.postMessage({ kind: "pass", data });
         if (gateOrdinal !== null && toOrdinal === gateOrdinal) {
           traceInstant(TraceOp.HostEvent, TraceLayer.Host, fromOrdinal, 70, 0);
           releaseGateWait();
@@ -10617,7 +15441,12 @@ export namespace ZerOS {
           fail("latch is empty");
         }
         core.latch = null;
-        core.port.postMessage({ kind: "take" });
+        if (ordinal === gateOrdinal && gateLatchWaiters.length > 0) {
+          const pending = gateLatchWaiters.splice(0, gateLatchWaiters.length);
+          for (const wake of pending) {
+            wake();
+          }
+        }
         notifySched();
         return value;
       }

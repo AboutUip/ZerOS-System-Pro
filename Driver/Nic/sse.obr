@@ -5,6 +5,15 @@
 import sse;
 import https;
 import memory;
+import obr.sys.os;
+
+deRfun sseNow(long home): long {
+  long status = obr::os::svc(30L);
+  if (status != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
 
 /* 半行暂存。一次 https 应答最多盖住 BodyAt 到 BodyLenAt 的 8192 个八位组，
    所以半行先整段搬到这里，下一块再接上。调用方不要读这些字。 */
@@ -391,13 +400,22 @@ deRfun sse::collect(long home, string url, string keyName, string keyValue, long
   if (timeoutMs < 0L) {
     return -7L;
   }
-  long conn = https::open(home, "GET", url, keyName, keyValue, 0L, 0L, timeoutMs);
+  long deadline = sseNow(home) + timeoutMs;
+  long openLeft = deadline - sseNow(home);
+  if (openLeft < 0L) {
+    openLeft = 0L;
+  }
+  long conn = https::open(home, "GET", url, keyName, keyValue, 0L, 0L, openLeft);
   if (conn < 0L) {
     return conn;
   }
   long filled = 0L;
   for (;;) {
-    long got = https::read(home, conn, timeoutMs);
+    long left = deadline - sseNow(home);
+    if (left < 0L) {
+      left = 0L;
+    }
+    long got = https::read(home, conn, left);
     if (got == 0L) {
       break;
     }

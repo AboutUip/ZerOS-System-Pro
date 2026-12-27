@@ -24,19 +24,23 @@ deRfun nqsLoad(long home, long st, long buf, long pathAt, long pathLen): long {
   long fd = obr::proc::slot(home, 192L);
   long total = 0L;
   while (total < 65536L) {
-    if (obr::proc::read(home, fd, total, 4096L) != 0L) {
+    long ask = 65536L - total;
+    if (ask > obr::proc::ioOctets()) {
+      ask = obr::proc::ioOctets();
+    }
+    if (obr::proc::read(home, fd, total, ask) != 0L) {
       break;
     }
     long got = obr::proc::slot(home, 320L);
     if (got <= 0L) {
       break;
     }
-    if (got > 4096L) {
-      got = 4096L;
+    if (got > ask) {
+      got = ask;
     }
     obr::oct::copy(obr::proc::bytes(home), buf + total * 8L, got);
     total = total + got;
-    if (got < 4096L) {
+    if (got < ask) {
       break;
     }
   }
@@ -220,15 +224,19 @@ deRfun nqsSave(long home, long st, long buf, long pathAt, long pathLen): long {
   long off = 0L;
   while (off < at) {
     long chunk = at - off;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
-    obr::oct::copy(out + off * 8L, obr::proc::bytes(home), chunk);
-    if (obr::proc::write(home, fd, off, chunk) != 0L) {
+    if (obr::proc::writeFrom(home, fd, off, out + off * 8L, chunk) != 0L) {
       obr::proc::close(home, fd);
       return 1L;
     }
-    off = off + chunk;
+    long wrote = obr::proc::slot(home, 320L);
+    if (wrote < 1L || wrote > chunk) {
+      obr::proc::close(home, fd);
+      return 1L;
+    }
+    off = off + wrote;
   }
   obr::proc::close(home, fd);
   return 0L;

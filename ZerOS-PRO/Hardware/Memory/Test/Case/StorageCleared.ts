@@ -37,29 +37,39 @@ export namespace ZerOS {
           if (controller.Units.size < 1) {
             return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 0, "临时总控没有颗粒");
           }
-          for (const unit of controller.Units.values()) {
+          const ordered = controller.UnitsByOrdinal;
+          const step = Math.max(1, Math.floor(ordered.length / 16));
+          for (let ordinal = 0; ordinal < ordered.length; ordinal += 1) {
+            const unit = ordered[ordinal];
+            if (unit === undefined) {
+              return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 0, "颗粒序号空洞");
+            }
             if (unit.InitState === active) {
-              if (unit.CellCount !== expected || unit.Cells.length !== unitSize) {
+              if (unit.CellCount !== expected || unit.SizeBytes !== unitSize) {
                 return ResultRoot.Hardware.Memory.memoryTestCaseResult(
                   name,
                   0,
                   "正式可用颗粒的容量与标定不一致",
                 );
               }
-              let index = 0;
-              while (index < unit.Cells.length) {
-                const octet = unit.Cells[index];
-                if (octet === undefined || octet !== 0) {
-                  return ResultRoot.Hardware.Memory.memoryTestCaseResult(
-                    name,
-                    0,
-                    `八位组 ${String(index)} 不是 0`,
-                  );
+              /* 懒提交后只抽 16 颗和已提交颗粒；走字节页读，不为自检物化整颗。 */
+              if (ordinal === 0 || ordinal === ordered.length - 1 || ordinal % step === 0 || unit.IsCommitted) {
+                const samples = [0, Math.min(4096, unit.SizeBytes - 1), unit.SizeBytes - 1];
+                for (const index of samples) {
+                  const probe = new Uint8Array(1);
+                  unit.ReadBytes(index, probe, 0, 1);
+                  const octet = probe[0];
+                  if (octet === undefined || octet !== 0) {
+                    return ResultRoot.Hardware.Memory.memoryTestCaseResult(
+                      name,
+                      0,
+                      `八位组 ${String(index)} 不是 0`,
+                    );
+                  }
                 }
-                index += 1;
               }
             } else if (unit.InitState === fault || unit.InitState === unrecoverable) {
-              if (unit.CellCount !== 0 || unit.Cells.length !== 0) {
+              if (unit.CellCount !== 0 || unit.SizeBytes !== 0) {
                 return ResultRoot.Hardware.Memory.memoryTestCaseResult(
                   name,
                   0,

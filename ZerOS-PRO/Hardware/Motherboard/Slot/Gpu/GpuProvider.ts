@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Motherboard.Slot.Gpu.Provider
- * @description Gpu Provider 形态（ZVHP1 + ZGP1）
+ * @description Gpu Provider 形态（ZVHP2 + ZGP2）
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -27,7 +27,7 @@ export namespace ZerOS {
       export namespace Slot {
         /**
          * Gpu Provider。
-         * FrameWidth / FrameHeight 是这份实现的帧尺寸。方法名与 ZGP1 逐字一致。
+         * FrameWidth / FrameHeight 是这份实现的帧尺寸。方法名与 ZGP2 逐字一致。
          */
         export interface GpuProvider {
           readonly ProviderId: ProviderMetaRoot.Hardware.Motherboard.Slot.ProviderId;

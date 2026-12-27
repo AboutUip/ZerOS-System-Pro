@@ -1,7 +1,7 @@
 /* HTTPS 客户端。函数体在 https.obr。
    只做一件事：把 https://主机/路径 收成一次 HTTP/1.1，经 tcp::connect 的 443 和 tls 握手送出去。
    不做这些事：不接受 http://，不写死密钥，不改 tcp、http、net 的实现。
-   地址都是 ZMP1 位地址，相邻八位组隔 8 位。
+   地址都是 ZMP2 位地址，相邻八位组隔 8 位。
    其他程序按这一份签名调用。响应正文在 home + BodyAt，八位组数在 home + BodyLenAt。 */
 
 namespace https {
@@ -19,7 +19,8 @@ const long StatusAt = 852032L;
 deRfun header(long home, string name, string value): long;
 
 /* 做完连接、握手、发送，并收完这一次响应。成功返回状态码 100..599，失败返回负数。
-   正文在 home + BodyAt，个数在 home + BodyLenAt。正文可以分几次到达，这里接到 8192 个八位组为止。
+   正文在 home + BodyAt，个数在 home + BodyLenAt。正文可以分几次到达，TLS 单条记录按 2^14 字节上限流式接收；
+   这里接到 8192 个八位组为止，更大的正文用 open/read 循环取。
    url 只接受 https://主机/路径。
    keyName 为空时不写这一对。keyName 是 Authorization 时，值已经以 "Bearer " 开头就原样写上，
    否则写成 Authorization: Bearer 和 keyValue。其它非空名字写成 keyName: keyValue，以后 API-KEY 走这一对。

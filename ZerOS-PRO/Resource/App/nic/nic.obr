@@ -30,19 +30,23 @@ deRfun sameFrame(long left, long right, long count): long {
   return 1L;
 }
 
+deRfun finish(long home, long code): int {
+  obr::print::flush(home);
+  obr::proc::exit(home, code);
+  return 0;
+}
+
 deRfun main(): int {
   long home = obr::proc::home();
   long configured = nic::configure(0L, 0L, 0L);
   if (configured != 0L) {
     obr::print::text(home, "nic configure failed\n");
-    obr::print::flush(home);
-    return 1;
+    return finish(home, 1L);
   }
   long status = nic::selfCheck();
   if (status != 0L) {
     obr::print::text(home, "nic self-check failed\n");
-    obr::print::flush(home);
-    return 1;
+    return finish(home, 1L);
   }
   long tx = home + 131072L;
   long rx = home + 163840L;
@@ -68,16 +72,13 @@ deRfun main(): int {
   long sent = nic::send(tx, 18L);
   if (sent != 0L) {
     obr::print::text(home, "nic send failed\n");
-    obr::print::flush(home);
-    return 1;
+    return finish(home, 1L);
   }
   long got = nic::recv(rx, 64L);
   if (got != 18L || sameFrame(tx, rx, 18L) == 0L) {
     obr::print::text(home, "nic loopback failed\n");
-    obr::print::flush(home);
-    return 1;
+    return finish(home, 1L);
   }
   obr::print::text(home, "nic self-check ok\n");
-  obr::print::flush(home);
-  return 0;
+  return finish(home, 0L);
 }

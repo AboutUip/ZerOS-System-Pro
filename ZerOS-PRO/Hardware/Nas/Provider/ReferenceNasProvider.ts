@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 把 ZNP1 装成扩展口能 Bind 的插头。
+ * 把 ZNP2 装成扩展口能 Bind 的插头。
  * Load 与 Boot 不连接 Node。服务没启动时，交换返回未就绪。
  *
  * ---------------------------------------------------------------------------
@@ -33,6 +33,7 @@ export namespace ZerOS {
       const drainPull = RuntimeRoot.Hardware.Nas.drainPull;
       const readHandle = RuntimeRoot.Hardware.Nas.readHandle;
       const offerCall = RuntimeRoot.Hardware.Nas.offerCall;
+      const queueCall = RuntimeRoot.Hardware.Nas.queueCall;
       const runNasSelfCheck = SelfCheckRoot.Hardware.Nas.runNasSelfCheck;
 
       /**
@@ -61,6 +62,13 @@ export namespace ZerOS {
         },
         Offer(request: Uint8Array, replyMax: number): Promise<{ readonly status: number; readonly bytes: Uint8Array }> {
           return offerCall(request, replyMax);
+        },
+        Queue(queue: number, op: number, object: number, inputs: readonly Uint8Array[], outputs: readonly number[]): Promise<{
+          readonly status: number;
+          readonly detail: number;
+          readonly result: Uint8Array;
+        }> {
+          return queueCall(queue, op, object, inputs, outputs);
         },
       };
     }

@@ -5,12 +5,12 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 仅承载 MemoryUnit 类：Cells、CellCount、UnitOrdinal、InitState、
+ * 仅承载 MemoryUnit 类：CellCount、UnitOrdinal、InitState、SparseByteSpace 分页正文、
  * Events / Signals / Exceptions，以及颗粒内端口 ReadBit / WriteBit / ReadOctet / WriteOctet。
  * 枚举量、Uint32 门闩、八位组门闩与 CellCount 推导已拆至 Enum/、Structure/。
  * 不提供跨颗粒地址（那在总控上）。本颗上的多八位组整数是小端，并且不得跨出本颗。
  *
- * 异常策略（实现侧约定，非 ZMP1 强制）：
+ * 异常策略（实现侧约定，非 ZMP2 强制）：
  *   优先写入 Exceptions；先检查 → 再 try；可处理自消化；不可处理再抛。
  *
  * ---------------------------------------------------------------------------
@@ -40,6 +40,9 @@ import { ZerOS as SignalCodeRoot } from "../Enum/SignalCode";
 import { ZerOS as SideChannelRoot } from "../Structure/SideChannel";
 import { ZerOS as IntegerWidthRoot } from "../Enum/IntegerWidth";
 import { ZerOS as LittleEndianRoot } from "../Structure/LittleEndian";
+import { ZerOS as SparseSpaceRoot } from "../Space/SparseByteSpace";
+import { ZerOS as RamPagePoolRoot } from "../Space/RamPagePool";
+import { ZerOS as BitCompatRoot } from "../Compatibility/Zmp1BitProtocol";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -57,18 +60,95 @@ export namespace ZerOS {
        */
       export class MemoryUnit {
         /**
-         * 八位组序列（ZMP1 §4.15 规范字段名 `Cells`）。
-         *
-         * 成功实例化：长度 = UnitSizeBytes，每个八位组为整数 0（从而 8 个位元全为 0）。
-         * 失败实例化：长度 = 0。
-         * 八位组是位元的紧凑载体，元素值 0–255 不是位元取值。
-         * 位序：下标 0 为首八位组；八位组内位偏移 0 是最低有效位。
-         * 改一位的端口是 WriteBit，改整组的端口是 WriteOctet。对下标直接赋值不是协议写端口。
+         * 八位组容量（ZMP2 §4.15 `UnitSizeBytes`）。
+         * 生产正文完全由 SparseByteSpace 以 4 KiB 页按需承载；不再提供整颗
+         * 连续 Cells 数组或物化入口，读写必须经字节/位端口与 ReadBytes/WriteBytes。
          */
-        public readonly Cells: Uint8Array;
+        public readonly SizeBytes: number = 0;
+        private space: SparseSpaceRoot.Hardware.Memory.SparseByteSpace | null = null;
+
+        /** 是否已经建立分页后备元数据（首次端口访问后为真）。诊断和测试用。 */
+        public get IsCommitted(): boolean {
+          return this.space !== null;
+        }
+
+        /** 已实际分配的页字节数；未触达页不分配。 */
+        public get ResidentBytes(): bigint {
+          return this.space === null ? 0n : this.space.residentBytes();
+        }
+
+        private ensureSpace(): SparseSpaceRoot.Hardware.Memory.SparseByteSpace {
+          if (this.space === null) {
+            const space = SparseSpaceRoot.Hardware.Memory.createSparseByteSpace(4096);
+            const id = space.reserve(0n, BigInt(this.SizeBytes));
+            if (id === null) {
+              throw new Error("[ZerOS.Hardware.Memory.MemoryUnit] 无法保留颗粒字节区间");
+            }
+            const basePage = Number(this.UnitOrdinal) * Math.max(1, Math.floor(this.SizeBytes / 4096));
+            space.setPageAllocator((pageIndex: bigint): Uint8Array | null => {
+              if (pageIndex < 0n || pageIndex > BigInt(Number.MAX_SAFE_INTEGER)) {
+                return null;
+              }
+              return RamPagePoolRoot.Hardware.Memory.allocateRamPage(basePage + Number(pageIndex));
+            });
+            this.space = space;
+          }
+          return this.space;
+        }
+
+        private readOctetAt(index: number): number {
+          return this.ensureSpace().readByte(BigInt(index));
+        }
+
+        private writeOctetAt(index: number, value: number): void {
+          this.ensureSpace().writeByte(BigInt(index), value);
+        }
+
+        /** 从颗粒内局部字节下标读入目标切片；未写入页按零页返回且不分配。 */
+        public ReadBytes(local: number, target: Uint8Array, targetOffset: number, count: number): void {
+          if (!Number.isSafeInteger(local) || local < 0 || !Number.isSafeInteger(count) || count < 0 || local + count > this.SizeBytes) {
+            throw new RangeError("[ZerOS.Hardware.Memory.MemoryUnit] ReadBytes range is outside the unit");
+          }
+          if (count === 0) {
+            return;
+          }
+          this.ensureSpace().readInto(BigInt(local), BigInt(count), target, targetOffset);
+        }
+
+        /** 把源切片写入颗粒内局部字节下标；只分配本次触达的页。 */
+        public WriteBytes(local: number, source: Uint8Array, sourceOffset: number, count: number): void {
+          if (!Number.isSafeInteger(local) || local < 0 || !Number.isSafeInteger(count) || count < 0 || local + count > this.SizeBytes) {
+            throw new RangeError("[ZerOS.Hardware.Memory.MemoryUnit] WriteBytes range is outside the unit");
+          }
+          if (count === 0) {
+            return;
+          }
+          this.ensureSpace().write(BigInt(local), source, sourceOffset, BigInt(count));
+        }
+
+        /** Release 清零一个八位组；只触达已有页，不分配新页。 */
+        public ClearOctet(octetIndex: number): void {
+          if (!Number.isSafeInteger(octetIndex) || octetIndex < 0 || octetIndex >= this.SizeBytes) {
+            return;
+          }
+          if (this.space !== null) {
+            this.space.fill(BigInt(octetIndex), 1n, 0);
+          }
+        }
+
+        /** Release 清零一个位元；只触达已有页，不分配新页。 */
+        public ClearBit(octetIndex: number, bit: number): void {
+          if (!Number.isSafeInteger(octetIndex) || octetIndex < 0 || octetIndex >= this.SizeBytes || bit < 0 || bit > 7) {
+            return;
+          }
+          if (this.space !== null) {
+            const current = this.space.readByte(BigInt(octetIndex));
+            this.space.writeByte(BigInt(octetIndex), current & (0xff ^ (1 << bit)));
+          }
+        }
 
         /**
-         * 位元个数（ZMP1 §4.15 规范字段名 `CellCount`）。
+         * 位元个数（ZMP2 §4.15 规范字段名 `CellCount`）。
          *
          * 成功实例化：必须等于 UnitSizeBytes × BitsPerByte，且为 Uint32。
          * 失败实例化：必须为 0。
@@ -76,7 +156,7 @@ export namespace ZerOS {
         public readonly CellCount: Uint32Root.Hardware.Memory.Uint32;
 
         /**
-         * 颗粒序号（ZMP1 §4.19 规范字段名 `UnitOrdinal`）。
+         * 颗粒序号（ZMP2 §4.19 规范字段名 `UnitOrdinal`）。
          *
          * 由总控按创建顺序指定：0 起、连续、不重复，且小于 UnitCount。
          * 阶段 D 升到 0x4 时不得改写。它不是 UnitIndexId，也不是 MemoryId。
@@ -84,29 +164,29 @@ export namespace ZerOS {
         public readonly UnitOrdinal: Uint32Root.Hardware.Memory.Uint32;
 
         /**
-         * 初始化状态（ZMP1 §4.12 主路径）。
+         * 初始化状态（ZMP2 §4.12 主路径）。
          * 本类（实例化）：操作前 0x0 → 进行中 0x1 → 成功 0x3 / 失败 0x2 / Abort 0x5。
          * 总控在全部初始化逻辑完成后：成功路径 0x3 → 0x4（正式可用）。
          */
         public InitState: UnitInitStateRoot.Hardware.Memory.UnitInitState;
 
         /**
-         * 事件数组（ZMP1 §4.13）：元素为 MemoryEvent 壳。
+         * 事件数组（ZMP2 §4.13）：元素为 MemoryEvent 壳。
          */
         public readonly Events: MemoryEventRoot.Hardware.Memory.MemoryEvent[];
 
         /**
-         * 信号数组（ZMP1 §4.13）：元素为 MemorySignal 壳。
+         * 信号数组（ZMP2 §4.13）：元素为 MemorySignal 壳。
          */
         public readonly Signals: MemorySignalRoot.Hardware.Memory.MemorySignal[];
 
         /**
-         * 异常数组（ZMP1 §4.13）：元素为 MemoryException。
+         * 异常数组（ZMP2 §4.13）：元素为 MemoryException。
          */
         public readonly Exceptions: MemoryExceptionRoot.Hardware.Memory.MemoryException[];
 
         /**
-         * 构造一颗内存单元（ZMP1 主路径阶段 A→B→C）。
+         * 构造一颗内存单元（ZMP2 主路径阶段 A→B→C）。
          *
          * 流水线：
          *   (1) 侧信道空数组；InitState = 0x0（未执行任何操作前）
@@ -134,7 +214,6 @@ export namespace ZerOS {
           this.UnitOrdinal =
             gatedOrdinal ?? Uint32Root.Hardware.Memory.Uint32Zero;
           if (gatedOrdinal === null) {
-            this.Cells = new Uint8Array(0);
             this.CellCount = Uint32Root.Hardware.Memory.Uint32Zero;
             this.recordExceptionOrAbort({
               ExceptionCode:
@@ -164,7 +243,6 @@ export namespace ZerOS {
           // —— (4) 先检查：非 Uint32 或小于 1（Abort → 无法恢复终局 0x5）——
           // 存储体先置空，再记异常：异常工厂若抛出，字段也已经赋值。
           if (size === null || size < 1) {
-            this.Cells = new Uint8Array(0);
             this.CellCount = Uint32Root.Hardware.Memory.Uint32Zero;
             this.recordExceptionOrAbort({
               ExceptionCode:
@@ -190,7 +268,6 @@ export namespace ZerOS {
           const cellCount: Uint32Root.Hardware.Memory.Uint32 | null =
             CellCountRoot.Hardware.Memory.cellCountFromUnitSize(size);
           if (cellCount === null) {
-            this.Cells = new Uint8Array(0);
             this.CellCount = Uint32Root.Hardware.Memory.Uint32Zero;
             this.recordExceptionOrAbort({
               ExceptionCode:
@@ -214,38 +291,9 @@ export namespace ZerOS {
             return;
           }
 
-          // —— (6) 分配八位组并清零：成功 → 0x3；失败 → 空存储体 + 0x2 ——
-          // 局部变量承接分配结果，避免 catch 路径对 readonly 字段二次赋值。
-          let allocated: Uint8Array;
-          try {
-            /* Uint8Array 规范保证零初始化；不要 fill(0) 重复写 8.5 GiB。 */
-            allocated = new Uint8Array(size);
-          } catch (caught: unknown) {
-            this.Cells = new Uint8Array(0);
-            this.CellCount = Uint32Root.Hardware.Memory.Uint32Zero;
-            this.recordExceptionOrAbort({
-              ExceptionCode:
-                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue
-                  .Unspecified,
-              ExceptionCategory:
-                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode
-                  .Severe,
-              ExceptionSummary: `分配 Cells 失败（请求八位组数=${String(size)}）`,
-              ExceptionChain: {
-                Source: "ZerOS.Hardware.Memory.MemoryUnit.constructor",
-                Cause:
-                  caught instanceof Error
-                    ? { Name: caught.name, Message: caught.message }
-                    : { Raw: String(caught) },
-              },
-            });
-            this.InitState =
-              UnitInitStateRoot.Hardware.Memory.UnitInitStateCode.InitFault;
-            this.recordLifecycle();
-            return;
-          }
-
-          this.Cells = allocated;
+          // —— (6) 只记长度；SparseByteSpace 元数据与页在首次端口访问时按需建立 ——
+          // 8 GiB 由 4096 颗 2 MiB 颗粒组成，构造时一次分配会把浏览器内存直接吃满。
+          this.SizeBytes = size;
           this.CellCount = cellCount;
           this.InitState =
             UnitInitStateRoot.Hardware.Memory.UnitInitStateCode.InitComplete;
@@ -311,7 +359,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 读取一个位元（ZMP1 §4.17 规范方法名 `ReadBit`）。
+         * 读取一个位元（ZMP2 §4.17 规范方法名 `ReadBit`）。
          *
          * 成功时返回 0 或 1。失败时先写入本单元 Exceptions，再抛出，
          * 因此不会用返回值冒充成功。检查顺序：正式可用 → 下标。
@@ -320,7 +368,7 @@ export namespace ZerOS {
           CellIndex: Uint32Root.Hardware.Memory.Uint32,
         ): BitValueRoot.Hardware.Memory.BitValue {
           this.requireActiveForPort();
-          const place: BitPlace | null = this.locateBit(CellIndex);
+          const place: BitCompatRoot.Hardware.Memory.UnitBitSite | null = this.locateBit(CellIndex);
           if (place === null) {
             this.failPort({
               ExceptionCode:
@@ -339,49 +387,12 @@ export namespace ZerOS {
             });
           }
 
-          const octet: number | undefined = this.Cells[place.OctetIndex];
-          if (octet === undefined) {
-            this.failPort({
-              ExceptionCode:
-                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue
-                  .BitIndexOutOfRange,
-              ExceptionCategory:
-                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode
-                  .Abort,
-              ExceptionSummary: `八位组下标 ${String(place.OctetIndex)} 没有载体`,
-              ExceptionChain: {
-                Source: "ZerOS.Hardware.Memory.MemoryUnit.ReadBit",
-                Field: "OctetIndex",
-                Value: place.OctetIndex,
-              },
-            });
-          }
-
-          // 协议观察式：整数商再对 2 取余。权重是 2^BitOffset，偏移 0 为最低有效位。
-          const extracted: number =
-            Math.floor(octet / place.Weight) % 2;
-          if (extracted === 0) {
-            return 0;
-          }
-          if (extracted === 1) {
-            return 1;
-          }
-          this.failPort({
-            ExceptionCode:
-              ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue.Unspecified,
-            ExceptionCategory:
-              ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode.Abort,
-            ExceptionSummary: `位元观察结果 ${String(extracted)} 不是 0 或 1`,
-            ExceptionChain: {
-              Source: "ZerOS.Hardware.Memory.MemoryUnit.ReadBit",
-              Field: "BitValue",
-              Value: extracted,
-            },
-          });
+          const octet: number = this.readOctetAt(place.octetIndex);
+          return BitCompatRoot.Hardware.Memory.readBitFromOctet(octet, place);
         }
 
         /**
-         * 写入一个位元（ZMP1 §4.17 规范方法名 `WriteBit`）。
+         * 写入一个位元（ZMP2 §4.17 规范方法名 `WriteBit`）。
          *
          * 只改目标位。失败时存储体保持调用前的样子，并先记异常再抛出。
          * 检查顺序：正式可用 → 下标 → 位元值。
@@ -391,7 +402,7 @@ export namespace ZerOS {
           BitValue: number,
         ): void {
           this.requireActiveForPort();
-          const place: BitPlace | null = this.locateBit(CellIndex);
+          const place: BitCompatRoot.Hardware.Memory.UnitBitSite | null = this.locateBit(CellIndex);
           if (place === null) {
             this.failPort({
               ExceptionCode:
@@ -427,32 +438,13 @@ export namespace ZerOS {
             });
           }
 
-          const octet: number | undefined = this.Cells[place.OctetIndex];
-          if (octet === undefined) {
-            this.failPort({
-              ExceptionCode:
-                ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue
-                  .BitIndexOutOfRange,
-              ExceptionCategory:
-                ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode
-                  .Abort,
-              ExceptionSummary: `八位组下标 ${String(place.OctetIndex)} 没有载体`,
-              ExceptionChain: {
-                Source: "ZerOS.Hardware.Memory.MemoryUnit.WriteBit",
-                Field: "OctetIndex",
-                Value: place.OctetIndex,
-              },
-            });
-          }
-
-          // 清位用 0xFF 异或权重，避免对八位组做有符号取反。置位只打开这一位。
-          const cleared: number = octet & (0xff ^ place.Weight);
-          const next: number = BitValue === 0 ? cleared : cleared | place.Weight;
-          this.Cells[place.OctetIndex] = next & 0xff;
+          const octet: number = this.readOctetAt(place.octetIndex);
+          const next = BitCompatRoot.Hardware.Memory.writeBitInOctet(octet, place, BitValue === 0 ? 0 : 1);
+          this.writeOctetAt(place.octetIndex, next & 0xff);
         }
 
         /**
-         * 读取一个八位组（ZMP1 §4.18 规范方法名 `ReadOctet`）。
+         * 读取一个八位组（ZMP2 §4.18 规范方法名 `ReadOctet`）。
          *
          * 成功时返回 0–255 的整数，也就是该载体里 8 个位元的当前打包值。
          * 失败时先写入本单元 Exceptions，再抛出。检查顺序：正式可用 → 下标。
@@ -470,21 +462,19 @@ export namespace ZerOS {
               ExceptionCategory:
                 ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode
                   .Abort,
-              ExceptionSummary: `OctetIndex=${String(OctetIndex)} 越出八位组范围 length=${String(this.Cells.length)}`,
+              ExceptionSummary: `OctetIndex=${String(OctetIndex)} 越出八位组范围 length=${String(this.SizeBytes)}`,
               ExceptionChain: {
                 Source: "ZerOS.Hardware.Memory.MemoryUnit.ReadOctet",
                 Field: "OctetIndex",
                 Value: OctetIndex,
-                OctetCount: this.Cells.length,
+                OctetCount: this.SizeBytes,
               },
             });
           }
 
-          const octet: number | undefined = this.Cells[index];
+          const octet: number = this.readOctetAt(index);
           const gated: OctetValueRoot.Hardware.Memory.OctetValue | null =
-            octet === undefined
-              ? null
-              : OctetValueRoot.Hardware.Memory.toOctetValue(octet);
+            OctetValueRoot.Hardware.Memory.toOctetValue(octet);
           if (gated === null) {
             this.failPort({
               ExceptionCode:
@@ -505,7 +495,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 写入一个八位组（ZMP1 §4.18 规范方法名 `WriteOctet`）。
+         * 写入一个八位组（ZMP2 §4.18 规范方法名 `WriteOctet`）。
          *
          * 这一下改掉该组里的全部 8 个位元，其它八位组保持不变。
          * 检查顺序：正式可用 → 下标 → 写入值。失败时不写入。
@@ -524,12 +514,12 @@ export namespace ZerOS {
               ExceptionCategory:
                 ExceptionCategoryRoot.Hardware.Memory.ExceptionCategoryCode
                   .Abort,
-              ExceptionSummary: `OctetIndex=${String(OctetIndex)} 越出八位组范围 length=${String(this.Cells.length)}`,
+              ExceptionSummary: `OctetIndex=${String(OctetIndex)} 越出八位组范围 length=${String(this.SizeBytes)}`,
               ExceptionChain: {
                 Source: "ZerOS.Hardware.Memory.MemoryUnit.WriteOctet",
                 Field: "OctetIndex",
                 Value: OctetIndex,
-                OctetCount: this.Cells.length,
+                OctetCount: this.SizeBytes,
               },
             });
           }
@@ -553,11 +543,11 @@ export namespace ZerOS {
             });
           }
 
-          this.Cells[index] = gated;
+          this.writeOctetAt(index, gated);
         }
 
         /**
-         * 读取一个小端整数（ZMP1 §4.24 规范方法名 `ReadInteger`）。
+         * 读取一个小端整数（ZMP2 §4.24 规范方法名 `ReadInteger`）。
          * 宽度只允许 2、4、8。跨度必须整段落在本颗里面。
          * 检查顺序：正式可用 → 宽度 → 跨度。
          */
@@ -582,7 +572,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 写入一个小端整数（ZMP1 §4.24 规范方法名 `WriteInteger`）。
+         * 写入一个小端整数（ZMP2 §4.24 规范方法名 `WriteInteger`）。
          * 最低下标的八位组是最低有效字节。失败时一个八位组都不改。
          * 检查顺序：正式可用 → 宽度 → 跨度 → 值。
          */
@@ -677,7 +667,7 @@ export namespace ZerOS {
               },
             });
           }
-          if (BigInt(octetIndex) + BigInt(width) > BigInt(this.Cells.length)) {
+          if (BigInt(octetIndex) + BigInt(width) > BigInt(this.SizeBytes)) {
             this.failPort({
               ExceptionCode:
                 ExceptionCodeRoot.Hardware.Memory.ExceptionCodeValue
@@ -776,42 +766,22 @@ export namespace ZerOS {
          */
         private locateBit(
           cellIndex: Uint32Root.Hardware.Memory.Uint32,
-        ): BitPlace | null {
+        ): BitCompatRoot.Hardware.Memory.UnitBitSite | null {
           const gated: Uint32Root.Hardware.Memory.Uint32 | null =
             Uint32Root.Hardware.Memory.toUint32(cellIndex);
           if (gated === null || gated >= this.CellCount) {
             return null;
           }
-
-          const bitsPerByte: MemoryConfigRoot.Hardware.Memory.BitsPerByte =
-            MemoryConfigRoot.Hardware.Memory.Config.BitsPerByte;
-          // CellIndex 落在 Uint32 内，除以 8 仍是精确整数，不经过舍入。
-          const octetIndex: number =
-            (gated - (gated % bitsPerByte)) / bitsPerByte;
-          const bitOffset: number = gated % bitsPerByte;
-          if (
-            !Number.isInteger(octetIndex) ||
-            !Number.isInteger(bitOffset) ||
-            bitOffset < 0 ||
-            bitOffset > 7
-          ) {
+          /* 配置面 BitsPerByte 固定为 8；位元协议由 Zmp1BitProtocol 隔离换算。 */
+          const site = BitCompatRoot.Hardware.Memory.splitUnitBitCell(gated);
+          if (site === null || site.octetIndex >= this.SizeBytes) {
             return null;
           }
-
-          let weight = 1;
-          let step = 0;
-          while (step < bitOffset) {
-            weight *= 2;
-            step += 1;
-          }
-          return {
-            OctetIndex: octetIndex,
-            Weight: weight,
-          };
+          return site;
         }
 
         /**
-         * 八位组下标必须是 Uint32，并且小于 Cells 的长度。
+         * 八位组下标必须是 Uint32，并且小于颗粒字节容量。
          * 失败颗粒长度为 0，因此没有任何合法下标。
          */
         private locateOctet(
@@ -819,7 +789,7 @@ export namespace ZerOS {
         ): number | null {
           const gated: Uint32Root.Hardware.Memory.Uint32 | null =
             Uint32Root.Hardware.Memory.toUint32(octetIndex);
-          if (gated === null || gated >= this.Cells.length) {
+          if (gated === null || gated >= this.SizeBytes) {
             return null;
           }
           return gated;
@@ -842,14 +812,6 @@ export namespace ZerOS {
         }
       }
 
-      /**
-       * 位元在八位组载体中的位置。Weight = 2^BitOffset，且 BitOffset 0 是最低有效位。
-       * 只在本文件的端口实现里使用，不是协议字段。
-       */
-      interface BitPlace {
-        readonly OctetIndex: number;
-        readonly Weight: number;
-      }
     }
   }
 }

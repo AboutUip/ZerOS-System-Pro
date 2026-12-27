@@ -185,3 +185,59 @@ test("真实 worker 收到版本增量后拒绝旧版本位置", async t => {
   assert.equal((await send(1)).data, undefined);
   assert.deepEqual(names((await send(2)).data), ["New"]);
 });
+test("镜像反汇编支持 ZPB1 版本 3、导入模块名与新增操作码", () => {
+  const { decodeImage, formatImageText } = require("../codecs/imageView");
+  const u16 = value => [value & 0xff, (value >> 8) & 0xff];
+  const u32 = value => [value & 0xff, (value >> 8) & 0xff, (value >> 16) & 0xff, (value >> 24) & 0xff];
+  const code = [
+    54, 0, 0, 1, 2, 3, 4, 5,       // gpu.accel
+    103, 0, 0, 1, 2, 3, 4,         // scanv
+    104, 0, 0, 1, 2, 3,            // compare
+    105, 0, 0, 1, 2, 3,            // sum16
+    93, 0, 0, 1, 2                 // aidx signal
+  ];
+  const link = [
+    ...u16(1), ...u16(0), ...u32(1), ...u32(1), ...u32(0),
+    4, ...Buffer.from("main", "ascii"), ...u32(0),
+    3, ...Buffer.from("foo", "ascii"),
+    1, ...Buffer.from("m", "ascii"), ...u32(2)
+  ];
+  const bytes = Uint8Array.from([
+    0x5a, 0x50, 0x42, 0x31, ...u16(3), ...u16(1), ...u32(5), ...u32(code.length),
+    ...code, ...link
+  ]);
+  const image = decodeImage(bytes);
+  assert.equal(image.ok, true, image.error);
+  assert.equal(image.version, 3);
+  assert.equal(image.span, code.length);
+  assert.equal(image.steps.length, 5);
+  assert.equal(image.steps[0].text, "gpu.accel r0, r1, r2, r3, r4, r5");
+  assert.equal(image.steps[1].text, "scanv r0, r1, r2, r3, r4");
+  assert.equal(image.steps[2].text, "compare r0, r1, r2, r3");
+  assert.equal(image.steps[3].text, "sum16 r0, r1, r2, r3");
+  assert.equal(image.steps[4].text, "aidx r0, r1, r2, 1");
+  assert.deepEqual(image.imports, [{ name: "foo", module: "m", index: 2 }]);
+  const text = formatImageText(bytes, "");
+  assert.match(text, /版本 3/);
+  assert.match(text, /foo <- m @ 2/);
+});
+test("原生镜像反汇编支持新增 escape 编码", () => {
+  const { decodeNative } = require("../codecs/nativeView");
+  const regs = [0, 7, 6, 2, 1, 8];
+  const code = [
+    0x0f, 0x3f, 0x46, ...regs.slice(0, 5), // scanv r0..r4
+    0x0f, 0x3f, 0x3e, ...regs.slice(0, 4), // move r0..r3
+    0x0f, 0x3f, 0x43, ...regs.slice(0, 6), // spread r0..r5
+    0x0f, 0x3f, 0x48, ...regs.slice(0, 4)  // sum16 r0..r3
+  ];
+  const header = [0x5a, 0x4e, 0x42, 0x31, 1, 0, 0, 0,
+    code.length & 0xff, (code.length >> 8) & 0xff, (code.length >> 16) & 0xff, (code.length >> 24) & 0xff];
+  const image = decodeNative(Uint8Array.from([...header, ...code]));
+  assert.equal(image.ok, true, image.error);
+  assert.deepEqual(image.steps.map(step => step.text), [
+    "scanv r0, r1, r2, r3, r4",
+    "move r0, r1, r2, r3",
+    "spread r0, r1, r2, r3, r4, r5",
+    "sum16 r0, r1, r2, r3"
+  ]);
+});

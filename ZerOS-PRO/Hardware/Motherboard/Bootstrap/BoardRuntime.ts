@@ -27,6 +27,7 @@ import { ZerOS as ExpansionSeatRoot } from "../Seat/ExpansionSeat";
 import { ZerOS as GpuSeatRoot } from "../Seat/GpuSeat";
 import { ZerOS as ClockSeatRoot } from "../Seat/ClockSeat";
 import { ZerOS as DmaSeatRoot } from "../Seat/DmaSeat";
+import { ZerOS as Zxd2SeatRoot } from "../Seat/Zxd2Seat";
 import { ZerOS as IommuSeatRoot } from "../Seat/IommuSeat";
 import { ZerOS as EntropySeatRoot } from "../Seat/EntropySeat";
 import { ZerOS as MemorySeatRoot } from "../Seat/MemorySeat";
@@ -72,12 +73,14 @@ export namespace ZerOS {
         ]);
         /* 只加 trng0。ChaCha 仍在驱动里，这里不改其它设备的座位。 */
         EntropySeatRoot.Hardware.Motherboard.seatEntropy();
-        /* 时钟窗坐上后，比较器电平交给 CPU 线程上已有的 ZIRQ1。协议向量不从这里送进客程序。 */
+        /* 时钟窗坐上后，比较器电平交给 CPU 线程上已有的 ZIRQ2。协议向量不从这里送进客程序。 */
         ClockSeatRoot.Hardware.Motherboard.seatClock();
-        /* ZDMA1 只坐窗口。合同没有分配 IRQ，不向已有的 ZIRQ1 登记线。 */
+        /* ZDMA2 只坐窗口。合同没有分配 IRQ，不向已有的 ZIRQ2 登记线。 */
         DmaSeatRoot.Hardware.Motherboard.seatDma();
-        /* ZIOMMU1 只坐窗口。devices 没有这台设备，模型故障线不送进已有的 ZIRQ1。 */
+        /* ZIOMMU2 只坐窗口。devices 没有这台设备，模型故障线不送进已有的 ZIRQ2。 */
         IommuSeatRoot.Hardware.Motherboard.seatIommu();
+        /* ZXD2 的 SQ/CQ 和门铃都在 BAR 内，完成线 23 交给 CPU 线程上的 ZIRQ2。 */
+        Zxd2SeatRoot.Hardware.Motherboard.seatZxd2();
         if (logo instanceof Uint8Array) {
           await CpuSeatRoot.Hardware.Motherboard.runInstructionBinary(logo);
         } else {

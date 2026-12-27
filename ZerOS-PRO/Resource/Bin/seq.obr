@@ -122,40 +122,6 @@ deRfun parseWord(string word, long* out): long {
   }
 }
 
-deRfun padEqual(string body, long width): string {
-  long count = (long)length(body);
-  if (count >= width) {
-    return body;
-  }
-  long neg = 0L;
-  int start = 0;
-  if (count > 0L) {
-    char ch = body[0];
-    long bit = ch;
-    if (bit == 45L) {
-      neg = 1L;
-      start = 1;
-    }
-  }
-  long zeros = width - count;
-  string out = "";
-  if (neg == 1L) {
-    out = "-";
-  }
-  while (zeros > 0L) {
-    out = out + "0";
-    zeros = zeros - 1L;
-  }
-  int n = length(body);
-  int index = start;
-  while (index < n) {
-    char ch = body[index];
-    out = out + ch;
-    index = index + 1;
-  }
-  return out;
-}
-
 deRfun show(long home, string text): long {
   if (obr::print::text(home, text) != 0L) {
     writeErr(home, "seq: write error\n");
@@ -164,12 +130,56 @@ deRfun show(long home, string text): long {
   return 0L;
 }
 
-deRfun decimalText(long value): string {
-  if (value == 0L) {
-    return "0";
+deRfun showByte(long home, long octet): long {
+  if (obr::print::byte(home, octet) != 0L) {
+    writeErr(home, "seq: write error\n");
+    return 1L;
   }
+  return 0L;
+}
+
+/* 十进制宽度，等于旧 decimalText(value) 的标量数（负数含负号）。 */
+deRfun decimalWidth(long value): long {
   if (value == lowestLong()) {
-    return "-9223372036854775808";
+    return 20L;
+  }
+  long width = 0L;
+  long mag = value;
+  if (value < 0L) {
+    width = 1L;
+    mag = 0L - value;
+  }
+  if (mag == 0L) {
+    return width + 1L;
+  }
+  while (mag > 0L) {
+    width = width + 1L;
+    mag = mag / 10L;
+  }
+  return width;
+}
+
+/* 直接逐位写入标准输出缓冲，不再为每个数拼字符串：
+   旧版每个数字在 64 KiB 旧堆上分配字符盒与拼接串，长序列会越界覆盖客堆里的打印缓冲。 */
+deRfun emitOne(long home, long value, long equal, long width): long {
+  if (value == lowestLong()) {
+    if (showByte(home, 45L) != 0L) {
+      return 1L;
+    }
+    if (equal == 1L) {
+      long zeros = width - 20L;
+      while (zeros > 0L) {
+        if (showByte(home, 48L) != 0L) {
+          return 1L;
+        }
+        zeros = zeros - 1L;
+      }
+    }
+    if (obr::print::text(home, "9223372036854775808") != 0L) {
+      writeErr(home, "seq: write error\n");
+      return 1L;
+    }
+    return 0L;
   }
   long neg = 0L;
   long mag = value;
@@ -177,25 +187,43 @@ deRfun decimalText(long value): string {
     neg = 1L;
     mag = 0L - value;
   }
-  string out = "";
-  while (mag > 0L) {
-    long digit = mag % 10L;
-    mag = mag / 10L;
-    char ch = (char)(digit + 48L);
-    out = ch + out;
+  long digits = 0L;
+  if (mag == 0L) {
+    digits = 1L;
+  } else {
+    long probe = mag;
+    while (probe > 0L) {
+      digits = digits + 1L;
+      probe = probe / 10L;
+    }
   }
-  if (neg == 1L) {
-    return "-" + out;
+  if (neg == 1L && showByte(home, 45L) != 0L) {
+    return 1L;
   }
-  return out;
-}
-
-deRfun emitOne(long home, long value, long equal, long width): long {
-  string body = decimalText(value);
   if (equal == 1L) {
-    body = padEqual(body, width);
+    long zeros = width - digits - neg;
+    while (zeros > 0L) {
+      if (showByte(home, 48L) != 0L) {
+        return 1L;
+      }
+      zeros = zeros - 1L;
+    }
   }
-  return show(home, body);
+  long div = 1L;
+  while (div <= mag / 10L) {
+    div = div * 10L;
+  }
+  while (div >= 1L) {
+    long digit = (mag / div) % 10L;
+    if (showByte(home, digit + 48L) != 0L) {
+      return 1L;
+    }
+    if (div == 1L) {
+      break;
+    }
+    div = div / 10L;
+  }
+  return 0L;
 }
 
 deRfun emitSeq(long home, long start, long step, long last, string sep, long equal, long width): long {
@@ -336,8 +364,8 @@ deRfun main(array[string] args): int {
   }
   long width = 0L;
   if (equal == 1L) {
-    long w0 = (long)length(decimalText(start));
-    long w1 = (long)length(decimalText(last));
+    long w0 = decimalWidth(start);
+    long w1 = decimalWidth(last);
     width = w0;
     if (w1 > width) {
       width = w1;

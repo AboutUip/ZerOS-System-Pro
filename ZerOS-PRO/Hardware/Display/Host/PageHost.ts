@@ -107,6 +107,16 @@ export namespace ZerOS {
         const page = MotherboardRoot.Hardware.Motherboard.Motherboard;
         const saveDisplaySize = NasRuntimeRoot.Hardware.Nas.saveDisplaySize;
         const installWindowFollow = FollowRoot.Hardware.Display.installWindowFollow;
+        /** 固定档按物理像素一比一显示；auto 由 FollowWindow 用 100% CSS 铺满视口。 */
+        function showFixedCanvas(target: HTMLCanvasElement, width: number, height: number): void {
+          const ratio = Number.isFinite(window.devicePixelRatio) && window.devicePixelRatio > 0
+            ? window.devicePixelRatio
+            : 1;
+          target.style.display = "block";
+          target.style.width = `${String(width / ratio)}px`;
+          target.style.height = `${String(height / ratio)}px`;
+        }
+        showFixedCanvas(canvas, display.Width, display.Height);
         /* auto 跟窗口；固定档仍走原来的换帧。监听在 install 里，这里只把结果交给显示器。 */
         const windowFollow = installWindowFollow(canvas, {
           current: (): { readonly width: number; readonly height: number } => ({
@@ -122,6 +132,9 @@ export namespace ZerOS {
           apply: (width, height, followWindow): void => {
             display.SetResolution(width, height);
             page.PublishPanel(width, height, display.Hertz);
+            if (!followWindow) {
+              showFixedCanvas(canvas, width, height);
+            }
             void saveDisplaySize(width, height, followWindow);
           },
         });
@@ -176,10 +189,10 @@ export namespace ZerOS {
           clear: (): void => {
             TracePageRoot.Hardware.Diagnostics.clearTrace();
           },
-          status: (): { readonly Records: number; readonly Pending: number; readonly Dropped: number; readonly Prompts: number } => TracePageRoot.Hardware.Diagnostics.traceStatus(),
+          status: (): ReturnType<typeof TracePageRoot.Hardware.Diagnostics.traceStatus> => TracePageRoot.Hardware.Diagnostics.traceStatus(),
           perfSnapshot: (limit = 8192): PerfProbeSnapshot => PerfProbeRoot.Hardware.Diagnostics.perfProbeSnapshot(limit),
-          perfMark: (kind: number, id = 0, a = 0, b = 0, c = 0): void => {
-            PerfProbeRoot.Hardware.Diagnostics.perfMark(kind, id, a, b, c);
+          perfMark: (kind: number, id: number | bigint | string = 0, a: number | bigint | string = 0, b: number | bigint | string = 0, c: number | bigint | string = 0, request: number | bigint | string = 0): void => {
+            PerfProbeRoot.Hardware.Diagnostics.perfMark(kind, id, a, b, c, -1, request);
           },
           perfClear: (): void => {
             PerfProbeRoot.Hardware.Diagnostics.clearPerfProbe();
@@ -210,11 +223,9 @@ export namespace ZerOS {
             }
             void loadTraceMaps();
           } else {
-            if (TracePageRoot.Hardware.Diagnostics.traceBuffer() !== null) {
-              page.Trace(null);
-              TracePageRoot.Hardware.Diagnostics.closeTracePage();
-              (globalThis as DebugMapWindow).__zerosDebugMaps = new Map();
-            }
+            /* 调试关闭时仍保留一张只记提示符计数和退出码的页；shell 桥靠它判断命令完成。 */
+            page.Trace(TracePageRoot.Hardware.Diagnostics.openTracePage(true));
+            (globalThis as DebugMapWindow).__zerosDebugMaps = new Map();
             page.PerfProbe(null);
             PerfProbeRoot.Hardware.Diagnostics.closePerfProbePage();
           }
@@ -239,6 +250,30 @@ export namespace ZerOS {
           }
           applyDebugSwitch(byte === 1);
         });
+        /* G3-R 压测可见性验收只在显式带 ?g3r=1 时挂诊断钩子；平时页面不暴露。 */
+        if (new URLSearchParams(location.search).get("g3r") === "1") {
+          const host = globalThis as {
+            __zerosG3R?: {
+              readonly diagnostics: () => Promise<Record<string, unknown> | null>;
+              readonly loseDevice: () => Promise<Record<string, unknown> | null>;
+              readonly display: () => { readonly width: number; readonly height: number; readonly hertz: number };
+              readonly status: () => ReturnType<typeof TracePageRoot.Hardware.Diagnostics.traceStatus>;
+              readonly faultCount: () => number;
+            };
+          };
+          host.__zerosG3R = {
+            diagnostics: (): Promise<Record<string, unknown> | null> => page.G3rDiagnostics(),
+            loseDevice: (): Promise<Record<string, unknown> | null> => page.G3rLoseDevice(),
+            display: (): { readonly width: number; readonly height: number; readonly hertz: number } => ({
+              width: display.Width,
+              height: display.Height,
+              hertz: display.Hertz,
+            }),
+            status: (): ReturnType<typeof TracePageRoot.Hardware.Diagnostics.traceStatus> =>
+              TracePageRoot.Hardware.Diagnostics.traceStatus(),
+            faultCount: (): number => page.Faults().length,
+          };
+        }
         void import("../../Motherboard/Bootstrap/FirmwarePower");
       }
 

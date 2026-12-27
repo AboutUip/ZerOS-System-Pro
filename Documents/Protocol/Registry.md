@@ -8,16 +8,16 @@
 |---|---|---|---|---|---|---|---|---|
 | `ZMP2` | ZerOS Memory Protocol | `ZMP` | 内存协议 | normative | 64 位字节寻址、稀疏映射与可见性 | `e801809aed9b694d00ebe29a902f829b0dd45da7c9fca849fee56965142ccc80` | P1 | [ZMP2.md](./PhysicalHardware/Memory/ZMP2.md) |
 | `ZVHP2` | ZerOS Virtual Hardware Pluggable Protocol | `ZVHP` | 可插拔虚拟硬件协议 | normative | 整机拓扑、能力发现与引导交接 | `4538048eb41fc5caa6c08d1137a2bae2c834c1494e10312857d07e53249a1f53` | P1 | [ZVHP2.md](./PhysicalHardware/PluggableVirtualHardware/ZVHP2.md) |
-| `ZCP3` | ZerOS CPU Protocol | `ZCP` | CPU 协议 | normative | ZAP 统一指令、上下文与异步执行 | `93e7d77def78105c9bfb4a5a158873dcd1d8bb42f08c8d3b4a9e7c8dc5d58a81` | P1 | [ZCP3.md](./PhysicalHardware/Cpu/ZCP3.md) |
+| `ZCP3` | ZerOS CPU Protocol | `ZCP` | CPU 协议 | normative | ZAP 统一指令、上下文与异步执行 | `63a78d5aefa8dffb176cc208227aab33b9bc1102afae59deca120d9a7d7c4a88` | P1 | [ZCP3.md](./PhysicalHardware/Cpu/ZCP3.md) |
 | `ZGP2` | ZerOS GPU Protocol | `ZGP` | 显卡协议 | normative | 驻留图形资源、批绘制、计算与时间线 | `f4bffc36ba7501f4aa16d659e1fc6c5899b7f4d457ce860cb59dcd7139f2e985` | P1 | [ZGP2.md](./PhysicalHardware/Gpu/ZGP2.md) |
 | `ZDP2` | ZerOS Display Protocol | `ZDP` | 显示器协议 | normative | 多输出、损伤区域与呈现反馈 | `0313857007b9dabf3cf7f02258afa82642c5130a122b616528aa8f0c95d0ffa7` | P1 | [ZDP2.md](./PhysicalHardware/Display/ZDP2.md) |
 | `ZKP2` | ZerOS Keyboard Protocol | `ZKP` | 键盘协议 | normative | 键盘、组合输入与失步恢复 | `152d34d6fcdf3bde5b96fd209a7facd9f372651194df9a7b086f12cf3f79647c` | P1 | [ZKP2.md](./PhysicalHardware/Keyboard/ZKP2.md) |
 | `ZPP2` | ZerOS Pointer Protocol | `ZPP` | 鼠标协议 | normative | 指针采样、相对位移与滚轮 | `18505267c939d3d365f9c0aa731f6424158a415350c455f5be0f4b2fed3435c9` | P1 | [ZPP2.md](./PhysicalHardware/Pointer/ZPP2.md) |
 | `ZXP2` | ZerOS Expansion Port Protocol | `ZXP` | 扩展口协议 | normative | 逻辑端口、多队列绑定与热拔插 | `0aba5b44e86df63938e048307a0697cca4a85d1dfbbb27f9b5a08f190ee88314` | P1 | [ZXP2.md](./PhysicalHardware/Expansion/ZXP2.md) |
-| `ZXD2` | ZerOS Expansion Data Exchange Protocol | `ZXD` | 扩展口数据交换协议 | normative | 统一二进制提交、完成与流控 | `45b411831277fb572facae64239334067e248f495d6d6c414c2a1c14d9f222e3` | P1 | [ZXD2.md](./PhysicalHardware/Expansion/ZXD2.md) |
+| `ZXD2` | ZerOS Expansion Data Exchange Protocol | `ZXD` | 扩展口数据交换协议 | normative | 统一二进制提交、完成与流控 | `ecbf08df4b03ffbb96671ddfc873c6b2bc016ee25ab8d75d2e552002b8bf5310` | P1 | [ZXD2.md](./PhysicalHardware/Expansion/ZXD2.md) |
 | `ZSP2` | ZerOS Sandbox Protocol | `ZSP` | 沙盒协议 | normative | 隔离程序运行与资源结算 | `341001af986f0e8d4a7d1a9061740fb357e4c84441b670c963bb8537507b80b7` | P1 | [ZSP2.md](./PhysicalHardware/Sandbox/ZSP2.md) |
 | `ZNP2` | ZerOS NAS Protocol | `ZNP` | NAS 协议 | normative | 二进制文件、目录快照与持久化 | `a6f711f7edd09dc4a1e7a1a3972e053b6019958997120875d67f2a614638f337` | P1 | [ZNP2.md](./PhysicalHardware/Nas/ZNP2.md) |
-| `ZNC2` | ZerOS NIC Protocol | `ZNC` | 网卡协议 | normative | 内链批传、外链帧与收发队列 | `bc99f797f94da25b3eafcec6688a4927aabbb07212e77ea958ce0efd00151b6e` | P1 | [ZNC2.md](./PhysicalHardware/Nic/ZNC2.md) |
+| `ZNC2` | ZerOS NIC Protocol | `ZNC` | 网卡协议 | normative | 内链批传、外链帧与收发队列 | `eadd02030092810e0f5fb577431d7accf0299d7bf23606ab3c06e106c4bb83c0` | P1 | [ZNC2.md](./PhysicalHardware/Nic/ZNC2.md) |
 | `ZBAR2` | ZerOS BAR Protocol | `ZBAR` | 设备 BAR 协议 | normative | 资源窗口、寄存器与门铃 | `374d860656b931baae2a4aa8cec5513e003b06ecdf5c78a9cac54d613b5a9e4b` | P1 | [ZBAR2.md](./PhysicalHardware/Bus/ZBAR2.md) |
 | `ZIRQ2` | ZerOS IRQ Protocol | `ZIRQ` | IRQ 控制器协议 | normative | 向量路由、合并与无丢失唤醒 | `51638045c4630a10e71a76ecb84683aab4a906b3a1778acd50d2a698216c3aac` | P1 | [ZIRQ2.md](./PhysicalHardware/Bus/ZIRQ2.md) |
 | `ZDMA2` | ZerOS DMA Protocol | `ZDMA` | DMA 协议 | normative | 批量 DMA、散聚与完成 | `5cb36d39fa81d23eb8195f42319481fec821924989738c055dc9619fada01e0f` | P1 | [ZDMA2.md](./PhysicalHardware/Bus/ZDMA2.md) |

@@ -1,4 +1,4 @@
-/* 只读 ZBAR1 BAR_COUNT 这一只 32 位字。
+/* 只读 ZBAR2 BAR_COUNT 这一只 32 位字。
    先调用 dmaidIdentify。窗口对不上就返回 Closed，不写 count，也不读 BAR_COUNT。
    对得上时，按字节偏移 24 读一次 32 位，与 4294967295 相与，把这一字放进 count，返回 Ok。
    公布的原词是 1。1 是真实的 BAR 个数。函数留下设备读到的整词，不把 1 换成 0，也不另造一个个数。
@@ -20,7 +20,7 @@ enum DmabarResult: long {
   Closed = -5
 }
 
-/* 相对窗口起点的字节偏移。ZBAR1 BAR_COUNT 在 24。这一刀只读这一只。 */
+/* 相对窗口起点的字节偏移。ZBAR2 BAR_COUNT 在 24。这一刀只读这一只。 */
 enum DmabarReg: long {
   BarCount = 24
 }

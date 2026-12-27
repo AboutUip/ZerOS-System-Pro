@@ -5,7 +5,7 @@ file(REMOVE_RECURSE "${WORK}")
 file(MAKE_DIRECTORY "${WORK}")
 
 execute_process(
-  COMMAND "${OBRC}" "${FIXTURE}" -zap -debug -slot 0 -o "${WORK}/loop-counter"
+  COMMAND "${OBRC}" --legacy "${FIXTURE}" -zap -debug -slot 0 -o "${WORK}/loop-counter"
   WORKING_DIRECTORY "${WORK}"
   RESULT_VARIABLE result
   OUTPUT_VARIABLE output

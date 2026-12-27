@@ -33,9 +33,9 @@ function(run_or_fail)
   endif()
 endfunction()
 
-run_or_fail("${OBRC}" -c a.obr -o a.zlo)
-run_or_fail("${OBRC}" -c b.obr -I . -o b.zlo)
-run_or_fail("${OBRLD}" a.zlo b.zlo -pie -slot 0 -debug -o app)
+run_or_fail("${OBRC}" --legacy -c a.obr -o a.zlo)
+run_or_fail("${OBRC}" --legacy -c b.obr -I . -o b.zlo)
+run_or_fail("${OBRLD}" --legacy a.zlo b.zlo -pie -slot 0 -debug -o app)
 
 if(NOT EXISTS "${WORK}/a.zlo" OR NOT EXISTS "${WORK}/b.zlo" OR NOT EXISTS "${WORK}/app")
   message(FATAL_ERROR "缺少 .zlo 或最终映像")

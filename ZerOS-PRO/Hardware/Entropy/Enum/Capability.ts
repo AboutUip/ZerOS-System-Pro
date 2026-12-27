@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Entropy.Capability
- * @description ZBAR1 能力项编号与标志
+ * @description ZBAR2 能力项编号与标志
  *
  * ---------------------------------------------------------------------------
  * 文件职责

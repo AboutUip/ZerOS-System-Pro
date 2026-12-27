@@ -1,4 +1,4 @@
-/* 描述符自检。8 个发送槽、8 个接收槽，只数 cookie 和 pending。
+/* 描述符自检。多队列描述符环按需创建队列与槽，只数 cookie 和 pending。
    不碰扩展口，也不接收客程序的服务 41 到 45。模块名用 nicdesc，
    避免和用户态网卡头 nic.mr 在同一次链接里撞名。 */
 deRfun nicInit(): long;
@@ -11,3 +11,17 @@ deRfun nicRxCount(): long;
 deRfun nicTxPending(): long;
 deRfun nicRxPending(): long;
 deRfun nicErrors(): long;
+/* 多队列描述符环：队列与槽按需分配；深度/帧上限可标定。 */
+deRfun nicRingReset(long depth): long;
+deRfun nicRingSetDepth(long queueId, long direction, long depth): long;
+deRfun nicRingSetMax(long frameBytes): long;
+deRfun nicRingMax(): long;
+deRfun nicRingQueueCount(): long;
+deRfun nicTxQueue(long queueId, long cookie, long length): long;
+deRfun nicRxQueue(long queueId, long cookie, long length): long;
+deRfun nicCompleteTxQueue(long queueId, long cookie, long bytes): long;
+deRfun nicCompleteRxQueue(long queueId, long cookie, long bytes): long;
+deRfun nicTxCountQueue(long queueId): long;
+deRfun nicRxCountQueue(long queueId): long;
+deRfun nicTxPendingQueue(long queueId): long;
+deRfun nicRxPendingQueue(long queueId): long;

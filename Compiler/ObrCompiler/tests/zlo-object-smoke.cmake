@@ -34,9 +34,9 @@ function(run_or_fail)
   endif()
 endfunction()
 
-run_or_fail("${OBRC}" -c a.obr -pie -slot 0 -o a.zlo)
-run_or_fail("${OBRC}" -c b.obr -pie -slot 0 -I . -o b.zlo)
-run_or_fail("${OBRLD}" a.zlo b.zlo -pie -slot 0 --object -zap -o app-object)
+run_or_fail("${OBRC}" --legacy -c a.obr -pie -slot 0 -o a.zlo)
+run_or_fail("${OBRC}" --legacy -c b.obr -pie -slot 0 -I . -o b.zlo)
+run_or_fail("${OBRLD}" --legacy a.zlo b.zlo -pie -slot 0 --object -zap -o app-object)
 
 if(NOT EXISTS "${WORK}/app-object" OR NOT EXISTS "${WORK}/app-object.zap")
   message(FATAL_ERROR "对象级链接缺少最终映像或 ZAP 文本")
@@ -78,8 +78,8 @@ deRfun main(): int {
   return 0;
 }
 ]=])
-run_or_fail("${OBRC}" -c c.obr -pie -slot 0 -o c.zlo)
-run_or_fail("${OBRLD}" c.zlo --object -pie -slot 0 -zap -o app-const)
+run_or_fail("${OBRC}" --legacy -c c.obr -pie -slot 0 -o c.zlo)
+run_or_fail("${OBRLD}" --legacy c.zlo --object -pie -slot 0 -zap -o app-const)
 file(READ "${WORK}/app-const.zap" const_zap)
 string(FIND "${const_zap}" "__const_init:" init_label)
 string(FIND "${const_zap}" "link r6, o0___const_init" init_call)
@@ -92,8 +92,8 @@ if(NOT const_hex STREQUAL "5a504231" AND NOT const_hex STREQUAL "5a4e4231")
 endif()
 
 # 对象级 -debug：按对象 DEBUG 段合并最终 .debug，二进制字节不变。
-run_or_fail("${OBRLD}" a.zlo b.zlo --object -pie -slot 0 -debug -o app-debug)
-run_or_fail("${OBRLD}" a.zlo b.zlo --object -pie -slot 0 -o app-nodebug)
+run_or_fail("${OBRLD}" --legacy a.zlo b.zlo --object -pie -slot 0 -debug -o app-debug)
+run_or_fail("${OBRLD}" --legacy a.zlo b.zlo --object -pie -slot 0 -o app-nodebug)
 if(NOT EXISTS "${WORK}/app-debug.debug")
   message(FATAL_ERROR "对象级 -debug 没有生成 .debug")
 endif()
@@ -121,15 +121,15 @@ deRfun main(): int {
   return 1;
 }
 ]=])
-run_or_fail("${OBRC}" -c dyn.obr -pie -slot 0 -I . -o dyn.zlo)
-run_or_fail("${OBRLD}" dyn.zlo --object -pie -slot 0 --dynamic -zap -o app-dynamic)
+run_or_fail("${OBRC}" --legacy -c dyn.obr -pie -slot 0 -I . -o dyn.zlo)
+run_or_fail("${OBRLD}" --legacy dyn.zlo --object -pie -slot 0 --dynamic -zap -o app-dynamic)
 file(READ "${WORK}/app-dynamic.zap" dynamic_zap)
 string(FIND "${dynamic_zap}" "zextAdd:" dynamic_stub)
 string(FIND "${dynamic_zap}" "call zextAdd" dynamic_call)
 if(dynamic_stub EQUAL -1 OR dynamic_call EQUAL -1)
   message(FATAL_ERROR "对象级 --dynamic 没有保留导入桩\n${dynamic_zap}")
 endif()
-execute_process(COMMAND "${OBRLD}" dyn.zlo --object -pie -slot 0 -o app-static
+execute_process(COMMAND "${OBRLD}" --legacy dyn.zlo --object -pie -slot 0 -o app-static
   WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE static_result
   OUTPUT_VARIABLE static_output ERROR_VARIABLE static_error)
 if(static_result EQUAL 0)
@@ -139,8 +139,8 @@ string(FIND "${static_error}" "extAdd" unresolved_word)
 if(unresolved_word EQUAL -1)
   message(FATAL_ERROR "未解析导入的错误不明确:\n${static_error}")
 endif()
-run_or_fail("${OBRLD}" dyn.zlo --object -pie -slot 0 --dynamic-module dyn -o app-dynamic-mod)
-execute_process(COMMAND "${OBRLD}" dyn.zlo --object -pie -slot 0 --dynamic-module other -o app-dynamic-other
+run_or_fail("${OBRLD}" --legacy dyn.zlo --object -pie -slot 0 --dynamic-module dyn -o app-dynamic-mod)
+execute_process(COMMAND "${OBRLD}" --legacy dyn.zlo --object -pie -slot 0 --dynamic-module other -o app-dynamic-other
   WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE other_result
   OUTPUT_VARIABLE other_output ERROR_VARIABLE other_error)
 if(other_result EQUAL 0)
@@ -148,8 +148,8 @@ if(other_result EQUAL 0)
 endif()
 
 # 动态库路径：没有 main，导出 zloAdd，输出 .zdll。
-run_or_fail("${OBRC}" -c a.obr -shared -slot 0 -o a-shared.zlo)
-run_or_fail("${OBRLD}" a-shared.zlo --object -shared -slot 0 -o lib-object)
+run_or_fail("${OBRC}" --legacy -c a.obr -shared -slot 0 -o a-shared.zlo)
+run_or_fail("${OBRLD}" --legacy a-shared.zlo --object -shared -slot 0 -o lib-object)
 if(NOT EXISTS "${WORK}/lib-object.zdll")
   message(FATAL_ERROR "对象级动态库没有生成 .zdll")
 endif()
@@ -159,16 +159,16 @@ if(NOT lib_hex STREQUAL "5a504231" AND NOT lib_hex STREQUAL "5a4e4231")
 endif()
 
 # 归档入口：同一个对象级链接从 .zla 读取成员。
-run_or_fail("${OBRAR}" r lib.zla a.zlo b.zlo)
-run_or_fail("${OBRLD}" lib.zla --object -pie -slot 0 -o app-archive)
+run_or_fail("${OBRAR}" --legacy r lib.zla a.zlo b.zlo)
+run_or_fail("${OBRLD}" --legacy lib.zla --object -pie -slot 0 -o app-archive)
 file(READ "${WORK}/app-archive" archive_hex HEX LIMIT 4)
 if(NOT archive_hex STREQUAL "5a504231" AND NOT archive_hex STREQUAL "5a4e4231")
   message(FATAL_ERROR "对象级归档链接不是 ZPB1/ZNB1: ${archive_hex}")
 endif()
 
 # `-c -S` 源对象没有 CODE，对象级链接必须明确拒绝。
-run_or_fail("${OBRC}" -c -S a.obr -o a-source.zlo)
-execute_process(COMMAND "${OBRLD}" a-source.zlo -pie -slot 0 --object -o app-source
+run_or_fail("${OBRC}" --legacy -c -S a.obr -o a-source.zlo)
+execute_process(COMMAND "${OBRLD}" --legacy a-source.zlo -pie -slot 0 --object -o app-source
   WORKING_DIRECTORY "${WORK}" RESULT_VARIABLE source_result
   OUTPUT_VARIABLE source_output ERROR_VARIABLE source_error)
 if(source_result EQUAL 0)

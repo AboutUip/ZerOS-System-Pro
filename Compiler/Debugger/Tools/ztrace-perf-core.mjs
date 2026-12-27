@@ -85,6 +85,39 @@ function number(value, fallback = 0) {
   return Number.isFinite(n) ? n : fallback;
 }
 
+function join64(low, high) {
+  const lo = BigInt(Math.trunc(number(low, 0)) | 0) & 0xffffffffn;
+  const hi = BigInt(Math.trunc(number(high, 0)) | 0);
+  return BigInt.asIntN(64, (hi << 32n) | lo);
+}
+
+function field64(entry, base) {
+  const value = join64(entry?.[base], entry?.[`${base}High`]);
+  const asNumber = Number(value);
+  return Number.isSafeInteger(asNumber) ? asNumber : value;
+}
+
+function requestText(entry) {
+  if (entry === null || entry === undefined) return "-";
+  if (typeof entry.Req === "number" || typeof entry.ReqHigh === "number") {
+    const value = join64(entry.Req, entry.ReqHigh);
+    if (value === 0n) return "-";
+    return `0x${BigInt.asUintN(64, value).toString(16)}`;
+  }
+  const raw = entry.Request ?? entry.req ?? 0;
+  if (typeof raw === "bigint") return raw === 0n ? "-" : `0x${BigInt.asUintN(64, raw).toString(16)}`;
+  if (typeof raw === "string" && raw.trim().length > 0 && raw !== "0" && raw !== "-") {
+    try {
+      const parsed = BigInt(raw);
+      return parsed === 0n ? "-" : `0x${BigInt.asUintN(64, parsed).toString(16)}`;
+    } catch {
+      return raw;
+    }
+  }
+  const n = number(raw, 0);
+  return n === 0 ? "-" : `0x${BigInt.asUintN(64, BigInt(Math.trunc(n))).toString(16)}`;
+}
+
 function serviceName(id) {
   return SERVICE_NAMES[id] ?? `svc ${id}`;
 }
@@ -118,8 +151,9 @@ function pairSpans(entries, startOp, endOp) {
         duration: Math.max(0, number(entry.At) - number(start.At)),
         core: number(start.Core),
         parent: number(start.Parent),
-        a0: number(start.A0),
-        a1: number(start.A1),
+        a0: field64(start, "A0"),
+        a1: field64(start, "A1"),
+        request: requestText(start),
       });
     }
   }
@@ -132,8 +166,9 @@ function pairSpans(entries, startOp, endOp) {
       duration: null,
       core: number(start.Core),
       parent: number(start.Parent),
-      a0: number(start.A0),
-      a1: number(start.A1),
+      a0: field64(start, "A0"),
+      a1: field64(start, "A1"),
+      request: requestText(start),
     });
   }
   return { paired, unpaired };
@@ -296,6 +331,11 @@ const PROBE_KIND = {
   Screenshot: 10,
   ConsoleDirty: 22,
   GpuPresent: 23,
+  FirstOutput: 35,
+  OperationComplete: 36,
+  Flush: 37,
+  Reap: 38,
+  PromptPresent: 39,
 };
 
 function probeEntries(snapshot) {
@@ -320,6 +360,23 @@ const PROBE_COUNTER_NAME = {
   9: "raf",
   22: "console-dirty",
   23: "gpu-present",
+  27: "cache-lookup",
+  28: "cache-hit",
+  29: "cache-miss",
+  30: "cache-evict",
+  31: "cache-invalidate",
+  32: "fault",
+  33: "request",
+  34: "trace-overwrite",
+  35: "first-output",
+  36: "operation-complete",
+  37: "flush",
+  38: "reap",
+  39: "prompt-present",
+  40: "fast-path",
+  41: "fallback",
+  42: "active-wait",
+  43: "passive-block",
 };
 
 function summarizeProbe(snapshot, traceEntries = []) {
@@ -404,9 +461,15 @@ function summarizeProbe(snapshot, traceEntries = []) {
     mode: snapshot.Mode ?? "event",
     records: Number(snapshot.Records ?? entries.length),
     dropped: Number(snapshot.Dropped ?? 0),
+    overwritten: Number(snapshot.Overwritten ?? 0),
+    rejected: Number(snapshot.Rejected ?? 0),
+    written: Number(snapshot.Written ?? snapshot.Records ?? entries.length),
     capacity: Number(snapshot.Capacity ?? 0),
+    pageBytes: Number(snapshot.PageBytes ?? 0),
+    audit: snapshot.Audit === true,
     clock: Number(snapshot.Clock ?? 0),
     events: entries.length,
+    requests: entries.filter((entry) => requestText(entry) !== "-").length,
     counters,
     counts: {
       pageKey: pageCount,
@@ -448,13 +511,13 @@ function summarizeInsn(entries, programStart, programEnd, programCore, image, de
   const inRange = [];
   const outOfRange = [];
   for (const entry of all) {
-    const pc = number(entry.A0);
+    const pc = field64(entry, "A0");
     if (staticInstructions !== null && pc >= staticInstructions) outOfRange.push(entry);
     else inRange.push(entry);
   }
   const buckets = new Map();
   const bucketFor = (entry) => {
-    const pc = number(entry.A0);
+    const pc = field64(entry, "A0");
     const mapped = mapSample(debugMap, pc, image?.mode === "native" ? "native" : "zap");
     const label = mapped
       ? (mapped.function || `${mapped.file}:${mapped.line}`)
@@ -473,7 +536,7 @@ function summarizeInsn(entries, programStart, programEnd, programCore, image, de
   let previous = null;
   for (const entry of inRange) {
     const bucket = bucketFor(entry);
-    const units = Math.max(1, number(entry.A1, 1));
+    const units = Math.max(1, number(field64(entry, "A1"), 1));
     bucket.units += units;
     bucket.samples += 1;
     buckets.set(`${bucket.name}\t${bucket.file}\t${bucket.line}`, bucket);
@@ -486,8 +549,8 @@ function summarizeInsn(entries, programStart, programEnd, programCore, image, de
     }
     previous = { entry, key: `${bucket.name}\t${bucket.file}\t${bucket.line}` };
   }
-  const targetUnits = inRange.reduce((sum, entry) => sum + Math.max(1, number(entry.A1, 1)), 0);
-  const outsideUnits = outOfRange.reduce((sum, entry) => sum + Math.max(1, number(entry.A1, 1)), 0);
+  const targetUnits = inRange.reduce((sum, entry) => sum + Math.max(1, number(field64(entry, "A1"), 1)), 0);
+  const outsideUnits = outOfRange.reduce((sum, entry) => sum + Math.max(1, number(field64(entry, "A1"), 1)), 0);
   return {
     samples: all.length,
     units: targetUnits + outsideUnits,
@@ -917,6 +980,10 @@ export function analyzeCommand(capture, options = {}) {
     quality: {
       records: command.status?.Records ?? null,
       dropped: command.status?.Dropped ?? null,
+      overwritten: command.status?.Overwritten ?? null,
+      rejected: command.status?.Rejected ?? null,
+      capacity: command.status?.Capacity ?? null,
+      audit: command.status?.Audit ?? null,
       pending: command.status?.Pending ?? null,
       faults: Array.isArray(command.faults) ? command.faults.length : null,
       stops: Array.isArray(command.stops) ? command.stops.length : null,

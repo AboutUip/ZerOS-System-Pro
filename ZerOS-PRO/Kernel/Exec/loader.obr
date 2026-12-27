@@ -1,14 +1,46 @@
 /* ZZAP loader。布局常量来自 MachineLayout 生成块；
    读 NAS 用 obr.sys.nas，校验 ZZAP 头后 install 到目标核心。 */
 import loader;
+import proc;
 import machine;
+import imagecheck;
 import dynbind;
 import memory;
+import vfs;
 import obr.sys.nas;
 import obr.sys.os;
 
+/* 用户映像暂存独占任务池起始的 64 MiB，后面再留 4 KiB 给动态库名字/路径暂存；
+   之后是独立装入缓存区（6 MiB + 槽头），不再借用监督核槽尾，也不与大字体、
+   装入缓存或 NAS 目录窗重叠。槽头按内容哈希索引：有效位、内容哈希、大小、
+   最近使用时刻与路径长度，不再用路径/修改时间当缓存键。 */
+const long LoaderCacheSlots = MachineLoaderCacheSlots;
+const long LoaderCacheImageBits = MachineLoaderCacheImageBits;
+const long LoaderCacheMetaBits = MachineLoaderCacheMetaBits;
+const long LoaderCacheHeaderBits = MachineLoaderCacheHeaderBits;
+
 deRfun loaderImageAt(): long {
-  return MachineWindowLimitBits;
+  return MachineImageStageOriginBits;
+}
+
+deRfun loaderScratchAt(): long {
+  return MachineImageStageOriginBits + MachineImageStageBits;
+}
+
+deRfun loaderImageBudget(): long {
+  return MachineImageBudgetOctets;
+}
+
+deRfun loaderCacheBase(): long {
+  return MachineLoaderCacheOriginBits;
+}
+
+deRfun loaderCacheMeta(long slot): long {
+  return loaderCacheBase() + slot * LoaderCacheMetaBits;
+}
+
+deRfun loaderCacheData(long slot): long {
+  return loaderCacheBase() + LoaderCacheHeaderBits + slot * LoaderCacheImageBits;
 }
 
 deRfun loaderArena(long core): long {
@@ -19,44 +51,236 @@ deRfun loaderSlot(): long {
   return MachineSlotBits;
 }
 
-/* 校验 zeros.zap/1 头。长度/魔数/版本/头长/可执行位/payload 长度任一不符即拒绝；
-   SHA-256 在 的完整校验器接入，这里先冻结头与长度语义。 */
-deRfun loaderCheckZap(long size): long {
-  long base = loaderImageAt();
-  if (size < 16L || size > 33554432L) {
-    return -8L;
+/* 进程地址窗从任务池按 8 MiB 量子分配，可按需释放复用。
+   终端仍用 40 MiB（5 量子）；这样多个进程可各占独立窗口并在同核换入换出，
+   不再把核心的固定槽当成进程独占地址空间。 */
+const long LoaderWindowQuantumBits = 67108864L;
+const long LoaderWindowMapWords = 32L;
+const long LoaderProcessSpanBits = 67108864L;
+
+deRfun loaderWindowMap(): array[long] {
+  static array[long] map = new array[long](LoaderWindowMapWords);
+  return map;
+}
+
+deRfun loaderWindowQuanta(long span): long {
+  if (span <= 0L) {
+    return 0L;
   }
-  /* ZPB1 版本 3 是链接映像。头不是 64 字节的 ZZAP，交给宿主 install 解码。 */
-  if (memory::loadOctet(base) == 90L && memory::loadOctet(base + 8L) == 80L && memory::loadOctet(base + 16L) == 66L && memory::loadOctet(base + 24L) == 49L) {
-    if (memory::load16(base + 32L) != 3L) {
-      return -8L;
+  return (span + LoaderWindowQuantumBits - 1L) / LoaderWindowQuantumBits;
+}
+
+deRfun loaderWindowCapacity(): long {
+  long bits = MachineTaskPoolLimitBits - MachineTaskPoolUsableOriginBits;
+  if (bits <= 0L) {
+    return 0L;
+  }
+  long cap = bits / LoaderWindowQuantumBits;
+  if (cap > LoaderWindowMapWords * 32L) {
+    cap = LoaderWindowMapWords * 32L;
+  }
+  return cap;
+}
+
+deRfun loaderWindowMark(long index, long value): long {
+  if (index < 0L) {
+    return -22L;
+  }
+  array[long] map = loaderWindowMap();
+  long word = index / 32L;
+  if (word < 0L || word >= LoaderWindowMapWords) {
+    return -22L;
+  }
+  long bit = 1L << (index % 32L);
+  long had = (map[word] / bit) % 2L;
+  if (value != 0L) {
+    map[word] = map[word] | bit;
+  } else {
+    map[word] = map[word] & ~bit;
+  }
+  return had;
+}
+
+/* 记录每个量子是否曾被分配过：全新窗口的内存仍是机器上电/清零后的零，
+   只有回收复用的窗口才需要重新清空。 */
+deRfun loaderWindowTouched(long index, long value): long {
+  static array[long] map = new array[long](LoaderWindowMapWords);
+  if (index < 0L) {
+    return -22L;
+  }
+  long word = index / 32L;
+  if (word < 0L || word >= LoaderWindowMapWords) {
+    return -22L;
+  }
+  long bit = 1L << (index % 32L);
+  long had = (map[word] / bit) % 2L;
+  if (value >= 0L) {
+    if (value != 0L) {
+      map[word] = map[word] | bit;
+    } else {
+      map[word] = map[word] & ~bit;
+    }
+  }
+  return had;
+}
+
+deRfun loaderWindowAllocReused(long value): long {
+  static var[long] reused = 0L;
+  if (value >= 0L) {
+    reused = value;
+  }
+  return reused;
+}
+
+deRfun loaderWindowUsed(long index): long {
+  array[long] map = loaderWindowMap();
+  long word = index / 32L;
+  if (word < 0L || word >= LoaderWindowMapWords) {
+    return 1L;
+  }
+  long bit = 1L << (index % 32L);
+  return (map[word] / bit) % 2L;
+}
+
+deRfun loaderWindowAlloc(long span): long {
+  long quanta = loaderWindowQuanta(span);
+  long cap = loaderWindowCapacity();
+  if (quanta <= 0L || quanta > cap) {
+    return 0L;
+  }
+  long start = 0L;
+  while (start + quanta <= cap) {
+    long freeRun = 1L;
+    long probe = 0L;
+    while (probe < quanta) {
+      if (loaderWindowUsed(start + probe) != 0L) {
+        freeRun = 0L;
+        probe = quanta;
+      } else {
+        probe = probe + 1L;
+      }
+    }
+    if (freeRun == 1L) {
+      long reused = 0L;
+      long mark = 0L;
+      while (mark < quanta) {
+        if (loaderWindowTouched(start + mark, -1L) != 0L) {
+          reused = 1L;
+        }
+        mark = mark + 1L;
+      }
+      mark = 0L;
+      while (mark < quanta) {
+        loaderWindowMark(start + mark, 1L);
+        loaderWindowTouched(start + mark, 1L);
+        mark = mark + 1L;
+      }
+      loaderWindowAllocReused(reused);
+      return MachineTaskPoolUsableOriginBits + start * LoaderWindowQuantumBits;
+    }
+    start = start + 1L;
+  }
+  return 0L;
+}
+
+deRfun loaderWindowUsedQuanta(): long {
+  long cap = loaderWindowCapacity();
+  long used = 0L;
+  long index = 0L;
+  while (index < cap) {
+    if (loaderWindowUsed(index) != 0L) {
+      used = used + 1L;
+    }
+    index = index + 1L;
+  }
+  return used;
+}
+
+deRfun loaderWindowFree(long origin, long span): long {
+  if (origin != MachineTaskPoolUsableOriginBits) {
+    long delta = origin - MachineTaskPoolUsableOriginBits;
+    if (delta < 0L || delta % LoaderWindowQuantumBits != 0L) {
+      return -22L;
+    }
+    if (origin >= MachineTaskPoolLimitBits) {
+      return -22L;
+    }
+  }
+  long index = (origin - MachineTaskPoolUsableOriginBits) / LoaderWindowQuantumBits;
+  long quanta = loaderWindowQuanta(span);
+  long cap = loaderWindowCapacity();
+  if (quanta <= 0L || index < 0L || index + quanta > cap) {
+    return -22L;
+  }
+  long i = 0L;
+  while (i < quanta) {
+    loaderWindowMark(index + i, 0L);
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+/* 共享 imagecheck 校验器：ZNB1/ZPB1/ZZAP 的版本、种类、权限、截断与尾部填充
+   以及 MachineImageBudgetOctets 有效 imageBytes 判据全部由同一入口给出。 */
+deRfun loaderCheckZap(long size): long {
+  return loaderCheckZapAt(loaderImageAt(), size);
+}
+
+deRfun loaderCacheSlotOf(long base): long {
+  long start = loaderCacheData(0L);
+  long offset = base - start;
+  if (offset < 0L || offset >= LoaderCacheSlots * LoaderCacheImageBits) {
+    return -1L;
+  }
+  if (offset % LoaderCacheImageBits != 0L) {
+    return -1L;
+  }
+  return offset / LoaderCacheImageBits;
+}
+
+deRfun loaderCacheValid(long base, long size, long bit): long {
+  long slot = loaderCacheSlotOf(base);
+  if (slot < 0L) {
+    return 0L;
+  }
+  long meta = loaderCacheMeta(slot);
+  if (memory::load64(meta) != 1L || memory::load64(meta + 128L) != size) {
+    return 0L;
+  }
+  return (memory::load64(meta + 320L) / bit) % 2L;
+}
+
+deRfun loaderCacheMarkValid(long base, long size, long bit): void {
+  long slot = loaderCacheSlotOf(base);
+  if (slot < 0L) {
+    return;
+  }
+  long meta = loaderCacheMeta(slot);
+  if (memory::load64(meta) != 1L || memory::load64(meta + 128L) != size) {
+    return;
+  }
+  memory::store64(memory::load64(meta + 320L) | bit, meta + 320L);
+}
+
+deRfun loaderCheckZapAt(long base, long size): long {
+  /* 同一缓存槽内容已按哈希确认时，角色校验结果可复用；槽被覆盖时校验位清零。 */
+
+  /* 与 CPU/宿主共用 imagecheck 的严格格式与有效 imageBytes 判据。 */
+  long roleBit = 1L << ImagecheckRoleExec;
+  if (loaderCacheSlotOf(base) >= 0L && loaderCacheValid(base, size, roleBit) != 0L) {
+    return 0L;
+  }
+  long checked = imagecheckValidAt(base, size, ImagecheckRoleExec);
+  if (checked == 0L) {
+    if (loaderCacheSlotOf(base) >= 0L) {
+      loaderCacheMarkValid(base, size, roleBit);
     }
     return 0L;
   }
-  if (size < 64L) {
-    return -8L;
+  if (checked == ImagecheckSizeError) {
+    return -7L;
   }
-  if (memory::loadOctet(base) != 90L || memory::loadOctet(base + 8L) != 90L) {
-    return -8L;
-  }
-  if (memory::loadOctet(base + 16L) != 65L || memory::loadOctet(base + 24L) != 80L) {
-    return -8L;
-  }
-  long version = memory::load16(base + 32L);
-  long headerBytes = memory::load16(base + 48L);
-  long flags = memory::load32(base + 64L);
-  long payloadBytes = memory::load32(base + 96L);
-  if (version != 1L || headerBytes != 64L) {
-    return -8L;
-  }
-  /* 语言里 `&` 只表示取地址；位 0 用取模读。 */
-  if (flags % 2L == 0L) {
-    return -8L;
-  }
-  if (payloadBytes < 1L || size != 64L + payloadBytes) {
-    return -8L;
-  }
-  return 0L;
+  return -8L;
 }
 
 /* 分块读满 bytes：整段请求，短读后余量 落到 loaderImageAt()+offset*8。
@@ -88,28 +312,379 @@ deRfun loaderFill(long handle, long bytes, long* size): long {
   return 0L;
 }
 
-deRfun loaderReadPath(long pathAt, long* size): long {
+/* 单次读到 EOF：打开后一次 carry 取整份文件，省去 stat 的额外往返。
+   返回实际字节数；目录由 open 返回 4 映射为原来的 -13。 */
+deRfun loaderReadAll(long handle, long* size): long {
   *size = 0L;
+  long got = 0L;
+  long status = obr::nas::read(handle, 0L, loaderImageAt(), MachineImageBudgetOctets, &got);
+  long tries = 0L;
+  while (status == 1L && tries < 3L) {
+    obr::os::dwell(1L);
+    got = 0L;
+    status = obr::nas::read(handle, 0L, loaderImageAt(), MachineImageBudgetOctets, &got);
+    tries = tries + 1L;
+  }
+  if (status != 0L) {
+    return status;
+  }
+  if (got < 0L || got > MachineImageBudgetOctets) {
+    return -7L;
+  }
+  *size = got;
+  return 0L;
+}
+
+/* 内容寻址装入缓存：槽头字段依次为有效位、内容哈希、大小、最近使用时刻、
+   路径长度（+0/+64/+128/+192/+256 位）。先读到候选槽并计算内容哈希，再按哈希
+   查已有槽；换库即使路径、大小、时间戳相同，只要内容变了就不会返回旧槽。 */
+deRfun loaderCacheFlag(long mode, long value): long {
+  static var[long] enabled = 0L;
+  if (mode == 1L) { enabled = value; }
+  return enabled;
+}
+deRfun loaderCacheTick(): long {
+  static var[long] tick = 0L;
+  tick = tick + 1L;
+  return tick;
+}
+/* 1 = /lib 暂存区正持有当前主映像（>1 MiB 或 loaderReadString），小文件走旧槽读路径；
+   0 = 暂存区可作小文件候选缓冲，先比对内容再决定是否换出缓存槽。 */
+deRfun loaderStageBusy(long mode): long {
+  static var[long] busy = 0L;
+  if (mode == 1L) { busy = 1L; }
+  else if (mode == 2L) { busy = 0L; }
+  return busy;
+}
+deRfun loaderCacheState(long mode, long value): long {
+  return loaderCacheFlag(mode, value);
+}
+deRfun loaderCacheReset(): void {
+  long slot = 0L;
+  while (slot < LoaderCacheSlots) {
+    memory::store64(0L, loaderCacheMeta(slot));
+    slot = slot + 1L;
+  }
+  loaderCacheFlag(1L, 1L);
+}
+deRfun loaderContentHashInto(long base, long bytes, long* out): void {
+  __zap__ {
+    const r20,0,0,0,0,0
+    const r9,0,0,0,0,2166136261
+    mov r10,r1,0,0,0,0
+    const r12,0,0,0,0,3
+    shl r0,r2,r12,0,0,0
+    add r11,r10,r0,0,0,0
+    const r14,0,0,0,0,1099511628211
+    const r15,0,0,0,0,256
+    const r17,0,0,0,0,64
+    add r16,r10,r15,0,0,0
+    ult r12,r11,r16,0,0,0
+    jnz 0,r12,0,0,0,224
+    load r13,r10,0,0,8,0
+    xor r9,r9,r13,0,0,0
+    mul r9,r9,r14,0,0,0
+    load r13,r10,0,0,8,64
+    xor r9,r9,r13,0,0,0
+    mul r9,r9,r14,0,0,0
+    load r13,r10,0,0,8,128
+    xor r9,r9,r13,0,0,0
+    mul r9,r9,r14,0,0,0
+    load r13,r10,0,0,8,192
+    xor r9,r9,r13,0,0,0
+    mul r9,r9,r14,0,0,0
+    add r10,r10,r15,0,0,0
+    jz 0,r20,0,0,0,-272
+    add r16,r10,r17,0,0,0
+    ult r12,r11,r16,0,0,0
+    jnz 0,r12,0,0,0,80
+    load r13,r10,0,0,8,0
+    xor r9,r9,r13,0,0,0
+    mul r9,r9,r14,0,0,0
+    add r10,r10,r17,0,0,0
+    jz 0,r20,0,0,0,-128
+    ult r12,r10,r11,0,0,0
+    jz 0,r12,0,0,0,96
+    load r13,r10,0,0,1,0
+    xor r9,r9,r13,0,0,0
+    mul r9,r9,r14,0,0,0
+    const r12,0,0,0,0,8
+    add r10,r10,r12,0,0,0
+    jz 0,r20,0,0,0,-128
+    store 0,r3,r9,0,8,0
+  }
+}
+deRfun loaderCacheFind(long hash, long size): long {
+  if (loaderCacheFlag(0L, 0L) != 1L) {
+    return -1L;
+  }
+  long slot = 0L;
+  while (slot < LoaderCacheSlots) {
+    long meta = loaderCacheMeta(slot);
+    if (memory::load64(meta) == 1L
+        && memory::load64(meta + 64L) == hash
+        && memory::load64(meta + 128L) == size) {
+      memory::store64(loaderCacheTick(), meta + 192L);
+      return slot;
+    }
+    slot = slot + 1L;
+  }
+  return -1L;
+}
+deRfun loaderContentHash(long base, long bytes): long {
+  long value = 0L;
+  loaderContentHashInto(base, bytes, &value);
+  return value;
+}
+
+deRfun loaderCacheCompare(long base, long bytes): long {
+  if (loaderCacheFlag(0L, 0L) != 1L) {
+    return -1L;
+  }
+  long slot = 0L;
+  while (slot < LoaderCacheSlots) {
+    long meta = loaderCacheMeta(slot);
+    if (memory::load64(meta) == 1L
+        && memory::load64(meta + 128L) == bytes
+        && memory::compare(loaderCacheData(slot), base, bytes) == 0L) {
+      memory::store64(loaderCacheTick(), meta + 192L);
+      return slot;
+    }
+    slot = slot + 1L;
+  }
+  return -1L;
+}
+
+deRfun loaderCacheVictim(): long {
+  long slot = 0L;
+  long victim = 0L;
+  long oldest = 0L;
+  while (slot < LoaderCacheSlots) {
+    long meta = loaderCacheMeta(slot);
+    if (memory::load64(meta) != 1L) {
+      return slot;
+    }
+    long used = memory::load64(meta + 192L);
+    if (slot == 0L || used < oldest) {
+      oldest = used;
+      victim = slot;
+    }
+    slot = slot + 1L;
+  }
+  return victim;
+}
+deRfun loaderCacheSave(long hash, long size, long pathLen, long slot): void {
+  long meta = loaderCacheMeta(slot);
+  memory::store64(0L, meta);
+  memory::store64(hash, meta + 64L);
+  memory::store64(size, meta + 128L);
+  memory::store64(loaderCacheTick(), meta + 192L);
+  memory::store64(pathLen, meta + 256L);
+  /* 新内容还没有经过角色校验；清掉复用槽留下的校验位。 */
+  memory::store64(0L, meta + 320L);
+  memory::store64(1L, meta);
+}
+deRfun loaderReadAllAt(long handle, long dest, long expected, long* size): long {
+  *size = 0L;
+  long offset = 0L;
+  while (offset < expected) {
+    long piece = expected - offset;
+    long got = 0L;
+    long status = obr::nas::read(handle, offset, dest + offset * 8L, piece, &got);
+    long tries = 0L;
+    while (status == 1L && tries < 3L) {
+      obr::os::dwell(1L);
+      got = 0L;
+      status = obr::nas::read(handle, offset, dest + offset * 8L, piece, &got);
+      tries = tries + 1L;
+    }
+    if (status != 0L) {
+      return status;
+    }
+    if (got < 1L || got > piece) {
+      return -5L;
+    }
+    offset = offset + got;
+  }
+  *size = offset;
+  return 0L;
+}
+deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
+  *size = 0L;
+  *baseOut = 0L;
+  long len = memory::load64(pathAt);
+  if (len < 1L || len > VfsPathMax) {
+    return -7L;
+  }
+  if (loaderStageBusy(0L) == 0L) {
+    if (loaderCacheFlag(0L, 0L) != 1L) {
+      loaderCacheReset();
+    }
+    long fastHandle = 0L;
+    long fastStatus = obr::nas::openAt(pathAt, 0L, &fastHandle);
+    if (fastStatus == 4L) {
+      return -13L;
+    }
+    if (fastStatus != 0L) {
+      return fastStatus;
+    }
+    long fastBytes = 0L;
+    fastStatus = loaderReadAll(fastHandle, &fastBytes);
+    if (fastStatus == 0L && fastBytes == MachineImageBudgetOctets) {
+      long fastExtra = 0L;
+      long fastTailStatus = obr::nas::read(fastHandle, fastBytes, loaderScratchAt(), 1L, &fastExtra);
+      if (fastTailStatus != 0L) {
+        fastStatus = fastTailStatus;
+      } else if (fastExtra > 0L) {
+        fastStatus = -7L;
+      }
+    }
+    obr::nas::close(fastHandle);
+    if (fastStatus != 0L) {
+      return fastStatus;
+    }
+    if (fastBytes < 12L || fastBytes > MachineImageBudgetOctets) {
+      return -7L;
+    }
+    long fastStage = loaderImageAt();
+    if (fastBytes <= LoaderCacheImageBits) {
+      long fastSame = loaderCacheCompare(fastStage, fastBytes);
+      if (fastSame >= 0L) {
+        *size = fastBytes;
+        *baseOut = loaderCacheData(fastSame);
+        return 0L;
+      }
+      long fastSlot = loaderCacheVictim();
+      long fastDest = loaderCacheData(fastSlot);
+      memory::store64(0L, loaderCacheMeta(fastSlot));
+      memory::move(fastDest, fastStage, fastBytes);
+      long fastHash = 0L;
+      loaderContentHashInto(fastDest, fastBytes, &fastHash);
+      long fastHit = loaderCacheFind(fastHash, fastBytes);
+      if (fastHit >= 0L) {
+        *size = fastBytes;
+        *baseOut = loaderCacheData(fastHit);
+        return 0L;
+      }
+      loaderCacheSave(fastHash, fastBytes, len, fastSlot);
+      *size = fastBytes;
+      *baseOut = fastDest;
+      return 0L;
+    }
+    loaderStageBusy(1L);
+    *size = fastBytes;
+    *baseOut = fastStage;
+    return 0L;
+  }
   long kind = 0L;
-  long bytes = 0L;
-  long status = obr::nas::statAt(pathAt, &kind, &bytes);
+  long fileSize = 0L;
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long status = obr::nas::statMeta64At(pathAt, &kind, &fileSize, &mode, &uid, &gid);
   if (status != 0L) {
     return status;
   }
   if (kind != 1L) {
     return -13L;
   }
-  if (bytes < 64L || bytes > 33554432L) {
+  /* imageBytes 在打开前就按共享有效预算核对，超长文件不得被截断后装入。 */
+  if (fileSize < 12L || fileSize > MachineImageBudgetOctets) {
     return -7L;
+  }
+  if (loaderCacheFlag(0L, 0L) != 1L) {
+    loaderCacheReset();
   }
   long handle = 0L;
   status = obr::nas::openAt(pathAt, 0L, &handle);
+  if (status == 4L) {
+    return -13L;
+  }
   if (status != 0L) {
     return status;
   }
-  status = loaderFill(handle, bytes, size);
+  if (fileSize <= LoaderCacheImageBits && loaderStageBusy(0L) == 0L) {
+    /* 先把候选文件读进独立暂存区，按内容与所有有效槽比对；命中时不换出任何槽，
+       避免工作集等于槽数时顺序访问在比对前先把待用内容逐出。 */
+    long slot = loaderCacheVictim();
+    long dest = loaderCacheData(slot);
+    long stage = loaderImageAt();
+    long bytes = 0L;
+    status = loaderReadAllAt(handle, stage, fileSize, &bytes);
+    obr::nas::close(handle);
+    if (status != 0L) {
+      return status;
+    }
+    if (bytes < 12L || bytes > LoaderCacheImageBits || bytes != fileSize) {
+      return -7L;
+    }
+    long same = loaderCacheCompare(stage, bytes);
+    if (same >= 0L) {
+      *size = bytes;
+      *baseOut = loaderCacheData(same);
+      return 0L;
+    }
+    memory::store64(0L, loaderCacheMeta(slot));
+    memory::move(dest, stage, bytes);
+    long hash = 0L;
+    loaderContentHashInto(dest, bytes, &hash);
+    long hit = loaderCacheFind(hash, bytes);
+    if (hit >= 0L) {
+      *size = bytes;
+      *baseOut = loaderCacheData(hit);
+      return 0L;
+    }
+    loaderCacheSave(hash, bytes, len, slot);
+    *size = bytes;
+    *baseOut = dest;
+    return 0L;
+  }
+  if (fileSize <= LoaderCacheImageBits) {
+    long slot = loaderCacheVictim();
+    long dest = loaderCacheData(slot);
+    memory::store64(0L, loaderCacheMeta(slot));
+    long bytes = 0L;
+    status = loaderReadAllAt(handle, dest, fileSize, &bytes);
+    obr::nas::close(handle);
+    if (status != 0L) {
+      return status;
+    }
+    if (bytes < 12L || bytes > LoaderCacheImageBits || bytes != fileSize) {
+      return -7L;
+    }
+    long same = loaderCacheCompare(dest, bytes);
+    if (same >= 0L) {
+      *size = bytes;
+      *baseOut = loaderCacheData(same);
+      return 0L;
+    }
+    long hash = 0L;
+    loaderContentHashInto(dest, bytes, &hash);
+    long hit = loaderCacheFind(hash, bytes);
+    if (hit >= 0L) {
+      *size = bytes;
+      *baseOut = loaderCacheData(hit);
+      return 0L;
+    }
+    loaderCacheSave(hash, bytes, len, slot);
+    *size = bytes;
+    *baseOut = dest;
+    return 0L;
+  }
+  /* 大于缓存槽的文件落在 loaderImageAt 专用暂存；缓存区独立，不必关闭缓存。 */
+  long bytes = 0L;
+  status = loaderReadAll(handle, &bytes);
   obr::nas::close(handle);
-  return status;
+  if (status != 0L) {
+    return status;
+  }
+  if (bytes < 12L || bytes > MachineImageBudgetOctets || bytes != fileSize) {
+    return -7L;
+  }
+  loaderStageBusy(1L);
+  *size = bytes;
+  *baseOut = loaderImageAt();
+  return 0L;
 }
 
 deRfun loaderReadString(string path, long* size): long {
@@ -117,52 +692,164 @@ deRfun loaderReadString(string path, long* size): long {
   if (obr::nas::ready() != 1L) {
     return -19L;
   }
+  int count = length(path);
+  if (count < 1 || (long)count > VfsPathMax) {
+    return 7L;
+  }
   long kind = 0L;
-  long bytes = 0L;
-  long status = obr::nas::stat(path, &kind, &bytes);
-  if (status != 0L) {
-    return status;
+  long fileSize = 0L;
+  long seen = obr::nas::stat64(path, &kind, &fileSize);
+  if (seen != 0L) {
+    return seen;
   }
   if (kind != 1L) {
     return -13L;
   }
-  if (bytes < 64L || bytes > 33554432L) {
+  if (fileSize < 12L || fileSize > MachineImageBudgetOctets) {
     return -7L;
   }
   long handle = 0L;
-  status = obr::nas::open(path, 0L, &handle);
+  long status = obr::nas::open(path, 0L, &handle);
+  if (status == 4L) {
+    return -13L;
+  }
   if (status != 0L) {
     return status;
   }
-  status = loaderFill(handle, bytes, size);
+  long bytes = 0L;
+  status = loaderReadAll(handle, &bytes);
   obr::nas::close(handle);
-  return status;
+  if (status != 0L) {
+    return status;
+  }
+  if (bytes < 12L || bytes > MachineImageBudgetOctets || bytes != fileSize) {
+    return -7L;
+  }
+  loaderStageBusy(1L);
+  *size = bytes;
+  return 0L;
+}
+
+/* 真实容量回归：/temp/l59large 为 16 MiB 的确定性模式文件，超过旧监督核槽尾 16,316,416 B，
+   也越过旧 NAS 目录窗起点 15,087,432 B。读入专用暂存后核对跨旧边界样本，再查一次 NAS 仍可用。 */
+deRfun loaderStageByte(long base, long offset): long {
+  return memory::loadOctet(base + offset * 8L) & 255L;
+}
+
+deRfun loaderStageCheck(): long {
+  long expected = MachineImageStageOctets / 4L;
+  long size = 0L;
+  long status = loaderReadString("/temp/l59large", &size);
+  if (status != 0L) {
+    return status > 0L ? 0L - status : status;
+  }
+  if (size != expected) {
+    return -101L;
+  }
+  long base = loaderImageAt();
+  if (loaderStageByte(base, 0L) != 41L) {
+    return -102L;
+  }
+  if (loaderStageByte(base, 8746440L) != (8746440L * 73L + 41L) % 256L) {
+    return -103L;
+  }
+  if (loaderStageByte(base, 15087432L) != (15087432L * 73L + 41L) % 256L) {
+    return -104L;
+  }
+  if (loaderStageByte(base, 16316416L) != (16316416L * 73L + 41L) % 256L) {
+    return -105L;
+  }
+  if (loaderStageByte(base, expected - 1L) != ((expected - 1L) * 73L + 41L) % 256L) {
+    return -106L;
+  }
+  long kind = 0L;
+  long seen = 0L;
+  if (obr::nas::stat("/temp/l59large", &kind, &seen) != 0L || kind != 1L || seen != expected) {
+    return -107L;
+  }
+  return 0L;
 }
 
 deRfun loaderPrepare(long core, long size): long {
   return loaderPrepareAt(core, size, loaderArena(core), loaderSlot());
 }
 
-/* 任务内存是安装时重定位的依据，换入同一核心的其它任务不能复用这段内存。 */
-deRfun loaderPrepareAt(long core, long size, long origin, long span): long {
-  long status = loaderCheckZap(size);
-  if (status != 0L) {
-    return status;
+deRfun loaderByte(long bit): long {
+  long value = memory::loadOctet(bit);
+  if (value < 0L) {
+    value = value + 256L;
   }
-  obr::os::bound(core, origin, span);
-  obr::os::install(core, loaderImageAt(), size);
-  obr::os::bound(core, origin, span);
-  /* ZPB1 的导入还指着 halt 桩。进入 main 之前按模块名接上 /lib。ZZAP 在这里直接返回 0。 */
-  return dynbindAfter(core, size);
+  return value;
 }
 
-/* 用户 execve/spawn 的装载入口：路径是用户窗口里的计数字符串。 */
+deRfun loaderIsZbin(long base, long size): long {
+  if (size < 64L) {
+    return 0L;
+  }
+  if (loaderByte(base) != 90L) { return 0L; }
+  if (loaderByte(base + 8L) != 66L) { return 0L; }
+  if (loaderByte(base + 16L) != 73L) { return 0L; }
+  if (loaderByte(base + 24L) != 78L) { return 0L; }
+  return 1L;
+}
+
+deRfun loaderPrepareBase(long core, long size, long origin, long span, long base): long {
+  long status = loaderCheckZapAt(base, size);
+  if (status != 0L) {
+    loaderStageBusy(2L);
+    return status;
+  }
+  long isZbin = loaderIsZbin(base, size);
+  if (isZbin == 1L) {
+    /* ZBIN 主映像必须在 install 前拿到 /lib 共享库；宿主原子构建候选
+       安装，库或导入不满足时旧核心映像与空间保持不变。 */
+    status = dynbindZbinAt(core, size, base);
+    if (status != 0L) {
+      loaderStageBusy(2L);
+      return status;
+    }
+  }
+  procBound(core, origin, span);
+  obr::os::install(core, base, size);
+  procBound(core, origin, span);
+  if (isZbin == 1L) {
+    loaderStageBusy(2L);
+    return 0L;
+  }
+  /* ZPB1 的导入还指着 halt 桩。进入 main 之前按模块名接上 /lib。ZZAP 在这里直接返回 0。 */
+  status = dynbindAfterAt(core, size, base);
+  loaderStageBusy(2L);
+  return status;
+}
+
+/* 任务内存是安装时重定位的依据，换入同一核心的其它任务不能复用这段内存。 */
+deRfun loaderPrepareAt(long core, long size, long origin, long span): long {
+  return loaderPrepareBase(core, size, origin, span, loaderImageAt());
+}
+
+/* 用户 execve/spawn 的装载入口：路径是用户窗口里的计数字符串。
+   每次装入都从任务池分配独立地址窗，绑定到目标核心后再 install，
+   因此同一核心可容纳多个进程的独立窗口，迁移时只需重绑窗口。 */
 deRfun loaderInstall(long core, long pathAt, long* size): long {
-  long status = loaderReadPath(pathAt, size);
+  long base = 0L;
+  long status = loaderReadPath(pathAt, size, &base);
   if (status != 0L) {
     return status;
   }
-  return loaderPrepare(core, *size);
+  long origin = loaderWindowAlloc(LoaderProcessSpanBits);
+  if (origin <= 0L) {
+    loaderStageBusy(2L);
+    return -12L;
+  }
+  /* 任务池区域可能被引导期或设备传输写过；每次装入前清零窗口可见区，
+     不能只依赖“上电零”的假设，否则首个进程的元数据单元可能是脏的。 */
+  memory::repeat(origin, 0L, LoaderProcessSpanBits / 8L);
+  status = loaderPrepareBase(core, *size, origin, LoaderProcessSpanBits, base);
+  if (status != 0L) {
+    loaderWindowFree(origin, LoaderProcessSpanBits);
+    return status;
+  }
+  return 0L;
 }
 
 /* 引导 /os/sh：失败时返回非 0，start 保持 fallback。 */
@@ -211,7 +898,7 @@ deRfun loaderTest(): long {
   }
 
   obr::os::gate();
-  obr::os::bound(3L, loaderArena(3L), loaderSlot());
+  procBound(3L, loaderArena(3L), loaderSlot());
   obr::os::install(3L, base, 64L + programLength);
   obr::os::schedule(3L);
   return 0L;

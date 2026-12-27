@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Dma.DmaQueue
- * @description 一个 ZDMA1 队列的环寄存器和按序退休
+ * @description 一个 ZDMA2 队列的环寄存器和按序退休
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -80,6 +80,11 @@ export namespace ZerOS {
       /** 调用方提供的 IOVA 查询。队列不持有区间表，也不知道域号。 */
       export type QueueLookup = (iova: number, length: number, toDev: boolean, fromDev: boolean) => MapQuery;
 
+      /** 可标定的队列能力。batchBytes 为单描述符净载荷上限，缺省用参考模型默认值。 */
+      export interface DmaQueueOptions {
+        readonly batchBytes?: number;
+      }
+
       /* ------------------------------------------------------------------ */
       /* 2. 成功 TO_DEV 的读数                                               */
       /* ------------------------------------------------------------------ */
@@ -116,7 +121,11 @@ export namespace ZerOS {
        * 上电后的一个空队列。
        * `HEAD` 不单独保存。它始终是 `COMPLETED mod N`，避免出现第二套完成计数。
        */
-      export function createDmaQueue(lookup: QueueLookup): DmaQueueEngine {
+      export function createDmaQueue(lookup: QueueLookup, options: DmaQueueOptions = {}): DmaQueueEngine {
+        const lengthMax = options.batchBytes ?? LengthMaxBytes;
+        if (!Number.isInteger(lengthMax) || lengthMax < LengthMin || lengthMax > 0xffffffff) {
+          throw new RangeError(`${queuePrefix} batchBytes must be an integer in 1..4294967295`);
+        }
         let baseLo = 0;
         let baseHi = 0;
         let ringLog = 0;
@@ -280,7 +289,7 @@ export namespace ZerOS {
           if ((desc.status & ~StatusBit.Own) !== 0) {
             return reject(DmaErrorBit.Reserved);
           }
-          if (desc.length < LengthMin || desc.length > LengthMaxBytes) {
+          if (desc.length < LengthMin || desc.length > lengthMax) {
             return reject(DmaErrorBit.OutOfRange);
           }
           const toDev = (desc.flags & FlagBit.ToDev) !== 0;

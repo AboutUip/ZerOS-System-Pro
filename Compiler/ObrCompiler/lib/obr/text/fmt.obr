@@ -15,7 +15,7 @@ deRfun fmtDigit(long digit): long {
   if (base < 2L || base > 36L) {
     throw fail.of(1);
   }
-  if (width < 0L || width > 256L) {
+  if (width < 0L) {
     throw fail.of(2);
   }
   if (fill < 0L || fill > 255L) {
@@ -87,21 +87,49 @@ deRfun fmtDigit(long digit): long {
 
 @Fails deRfun obr::fmt::format(string spec, long value): string {
   long count = length(spec);
-  if (count < 1L || count > 256L) {
+  if (count < 1L) {
     throw fail.of(4);
   }
-  array[long] out = new array[long](1024);
+  array[long] out = new array[long](64L);
   long at = 0L;
   long index = 0L;
   long converted = 0L;
   while (index < count) {
     long unit = spec[index];
     if (unit != 37L) {
+      if (at >= (long)length(out)) {
+        long oldCap = (long)length(out);
+        long nextCap = oldCap * 2L;
+        if (nextCap <= oldCap) {
+          throw fail.of(4);
+        }
+        array[long] grown = new array[long](nextCap);
+        long moveIndex = 0L;
+        while (moveIndex < oldCap) {
+          grown[moveIndex] = out[moveIndex];
+          moveIndex = moveIndex + 1L;
+        }
+        out = grown;
+      }
       out[at] = unit;
       at = at + 1L;
       index = index + 1L;
     } else {
       if (index + 1L < count && (long)spec[index + 1L] == 37L) {
+        if (at >= (long)length(out)) {
+          long oldCap = (long)length(out);
+          long nextCap = oldCap * 2L;
+          if (nextCap <= oldCap) {
+            throw fail.of(4);
+          }
+          array[long] grown = new array[long](nextCap);
+          long moveIndex = 0L;
+          while (moveIndex < oldCap) {
+            grown[moveIndex] = out[moveIndex];
+            moveIndex = moveIndex + 1L;
+          }
+          out = grown;
+        }
         out[at] = 37L;
         at = at + 1L;
         index = index + 2L;
@@ -127,7 +155,7 @@ deRfun fmtDigit(long digit): long {
         long width = 0L;
         while (index < count && (long)spec[index] >= 48L && (long)spec[index] <= 57L) {
           width = width * 10L + ((long)spec[index] - 48L);
-          if (width > 256L) {
+          if (width < 0L) {
             throw fail.of(2);
           }
           index = index + 1L;
@@ -165,8 +193,19 @@ deRfun fmtDigit(long digit): long {
           if (upper != 0L && pieceUnit >= 97L && pieceUnit <= 122L) {
             pieceUnit = pieceUnit - 32L;
           }
-          if (at >= 1024L) {
-            throw fail.of(4);
+          if (at >= (long)length(out)) {
+            long oldCap = (long)length(out);
+            long nextCap = oldCap * 2L;
+            if (nextCap <= oldCap) {
+              throw fail.of(4);
+            }
+            array[long] grown = new array[long](nextCap);
+            long moveIndex = 0L;
+            while (moveIndex < oldCap) {
+              grown[moveIndex] = out[moveIndex];
+              moveIndex = moveIndex + 1L;
+            }
+            out = grown;
           }
           out[at] = pieceUnit;
           at = at + 1L;
@@ -183,7 +222,7 @@ deRfun fmtDigit(long digit): long {
 }
 
 @Fails deRfun obr::fmt::pad(string text, long width, long fill, long align): string {
-  if (width < 0L || width > 256L) {
+  if (width < 0L) {
     throw fail.of(2);
   }
   if (fill < 0L || fill > 255L) {

@@ -13,7 +13,15 @@
       4,
       5,
       6,
-      7
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
     ]
   },
   "apBoot": {
@@ -24,14 +32,22 @@
       4,
       5,
       6,
-      7
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
     ],
     "record": {
       "baseBytes": 132096,
       "bytes": 256,
       "strideBytes": 256,
       "alignBytes": 64,
-      "maxAps": 7,
+      "maxAps": 15,
       "limitBytes": 33685504
     },
     "kcpu": {
@@ -43,7 +59,7 @@
       "estkBytes": 16384,
       "guardBytes": 64,
       "alignBytes": 4096,
-      "maxAps": 7
+      "maxAps": 15
     },
     "startupWindow": {
       "kind": "slot",

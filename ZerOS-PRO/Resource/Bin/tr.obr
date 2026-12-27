@@ -674,9 +674,9 @@ deRfun pour(long home, array[long] map, array[long] sqz, long deleting): long {
   long reading = 1L;
   long seen = 0L;
   long last = 0L;
-  array[long] produced = new array[long](4096);
+  array[long] produced = new array[long]((int)obr::proc::ioOctets());
   while (reading == 1L) {
-    if (obr::proc::read(home, 0L, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, 0L, offset, obr::proc::ioOctets()) != 0L) {
       err(home, "tr: read error\n");
       return 1L;
     }
@@ -688,8 +688,8 @@ deRfun pour(long home, array[long] map, array[long] sqz, long deleting): long {
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       array[long] input = new array[long]((int)n);
       long index = 0L;

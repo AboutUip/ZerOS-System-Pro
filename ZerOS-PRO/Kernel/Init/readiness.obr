@@ -1,0 +1,168 @@
+/* 依赖排序的设备就绪账本。单核监督核串行调用各家 init，但按波次批处理互不依赖的设备；
+   每个设备的依赖位图、状态码和波次写进固定共享区，headless 探针直接读回核对。
+   不调用任何设备初始化函数，也不改变设备自己的状态。 */
+import readiness;
+import bootlog;
+import memory;
+
+const long ReadyOk = 0L;
+const long ReadyNotRun = -2L;
+const long ReadySkipped = -3L;
+
+deRfun readyCell(long slot): long {
+  return (long)ReadyLayout::Base + slot * 64L;
+}
+
+deRfun readyStore(long slot, long value): void {
+  memory::store64(value, readyCell(slot));
+}
+
+deRfun readyLoad(long slot): long {
+  return memory::load64(readyCell(slot));
+}
+
+/* 依赖表是确定性的位图：只允许依赖编号更小的设备。波次按它排，诊断子集按同表判定。 */
+deRfun readinessDeps(long id): long {
+  if (id == (long)ReadyDev::Trap) { return 0L; }
+  if (id == (long)ReadyDev::Vm) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::Cpu) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::Sched) { return 1L << (long)ReadyDev::Cpu; }
+  if (id == (long)ReadyDev::Clock) { return 1L << (long)ReadyDev::Sched; }
+  if (id == (long)ReadyDev::Vfs) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::Rng) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::Zirq) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::IrqDispatch) { return 1L << (long)ReadyDev::Zirq; }
+  if (id == (long)ReadyDev::Zxd2) {
+    return (1L << (long)ReadyDev::Zirq) | (1L << (long)ReadyDev::IrqDispatch);
+  }
+  if (id == (long)ReadyDev::Zbar || id == (long)ReadyDev::Zdma || id == (long)ReadyDev::Ziommu
+      || id == (long)ReadyDev::Nic || id == (long)ReadyDev::Gpu) {
+    return 1L << (long)ReadyDev::Trap;
+  }
+  if (id == (long)ReadyDev::Fd) { return 1L << (long)ReadyDev::Vfs; }
+  if (id == (long)ReadyDev::Ptty) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::Proc) {
+    return (1L << (long)ReadyDev::Cpu) | (1L << (long)ReadyDev::Sched) | (1L << (long)ReadyDev::Fd);
+  }
+  if (id == (long)ReadyDev::Console) {
+    return (1L << (long)ReadyDev::Proc) | (1L << (long)ReadyDev::Vfs);
+  }
+  if (id == (long)ReadyDev::Conline) { return 1L << (long)ReadyDev::Console; }
+  if (id == (long)ReadyDev::Lockdep || id == (long)ReadyDev::Audit) { return 1L << (long)ReadyDev::Trap; }
+  if (id == (long)ReadyDev::Auth) {
+    return (1L << (long)ReadyDev::Proc) | (1L << (long)ReadyDev::Fd);
+  }
+  if (id == (long)ReadyDev::Session) {
+    return (1L << (long)ReadyDev::Console) | (1L << (long)ReadyDev::Sched);
+  }
+  return 0L;
+}
+
+deRfun readinessReset(long mode, long selectedMask, long waves): void {
+  long slot = 0L;
+  while (slot < (long)ReadyLayout::SlotCount) {
+    readyStore(slot, 0L);
+    slot = slot + 1L;
+  }
+  readyStore((long)ReadyLayout::Magic, (long)ReadyState::Magic);
+  readyStore((long)ReadyLayout::Version, (long)ReadyState::Version);
+  readyStore((long)ReadyLayout::Mode, mode);
+  readyStore((long)ReadyLayout::WaveCount, waves);
+  readyStore((long)ReadyLayout::Wave, -1L);
+  readyStore((long)ReadyLayout::DeviceCount, (long)ReadyDev::Count);
+  readyStore((long)ReadyLayout::SelectedMask, selectedMask);
+  readyStore((long)ReadyLayout::Result, ReadyNotRun);
+  long id = 0L;
+  while (id < (long)ReadyDev::Count) {
+    readyStore((long)ReadyLayout::StatusBase + id, ReadyNotRun);
+    readyStore((long)ReadyLayout::DepBase + id, readinessDeps(id));
+    id = id + 1L;
+  }
+}
+
+deRfun readinessStatus(long id): long {
+  if (id < 0L || id >= (long)ReadyDev::Count) {
+    return -22L;
+  }
+  return readyLoad((long)ReadyLayout::StatusBase + id);
+}
+
+deRfun readinessDepOk(long id): long {
+  long deps = readinessDeps(id);
+  long candidate = 0L;
+  while (candidate < id) {
+    long bit = (long)(1L << candidate);
+    if ((long)(deps & bit) != 0L) {
+      if (readyLoad((long)ReadyLayout::StatusBase + candidate) != ReadyOk) {
+        return 0L;
+      }
+    }
+    candidate = candidate + 1L;
+  }
+  return 1L;
+}
+
+/* 未选中或被依赖挡住的设备直接记状态，调用方只执行返回 1 的。 */
+deRfun readinessBegin(long id): long {
+  if (id < 0L || id >= (long)ReadyDev::Count) {
+    return 0L;
+  }
+  long selected = readyLoad((long)ReadyLayout::SelectedMask);
+  long bit = (long)(1L << id);
+  if ((long)(selected & bit) == 0L) {
+    return 0L;
+  }
+  if (readyLoad((long)ReadyLayout::StatusBase + id) != ReadyNotRun) {
+    return 0L;
+  }
+  if (readinessDepOk(id) != 1L) {
+    readinessSkip(id);
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun readinessSkip(long id): void {
+  readyStore((long)ReadyLayout::StatusBase + id, ReadySkipped);
+  readyStore((long)ReadyLayout::SkippedCount, readyLoad((long)ReadyLayout::SkippedCount) + 1L);
+}
+
+deRfun readinessMark(long id, long code): long {
+  if (id < 0L || id >= (long)ReadyDev::Count) {
+    return code;
+  }
+  long previous = readyLoad((long)ReadyLayout::StatusBase + id);
+  if (previous == ReadyNotRun) {
+    readyStore((long)ReadyLayout::StatusBase + id, code);
+    if (code == ReadyOk) {
+      readyStore((long)ReadyLayout::ReadyCount, readyLoad((long)ReadyLayout::ReadyCount) + 1L);
+    } else {
+      readyStore((long)ReadyLayout::FailedCount, readyLoad((long)ReadyLayout::FailedCount) + 1L);
+    }
+  }
+  bootLogNum("ready ", id);
+  bootLogNum("code ", code);
+  return code;
+}
+
+deRfun readinessWave(long wave): void {
+  readyStore((long)ReadyLayout::Wave, wave);
+  bootLogNum("wave ", wave);
+}
+
+deRfun readinessResult(long result): void {
+  readyStore((long)ReadyLayout::Result, result);
+  bootLogNum("diag result ", result);
+}
+
+deRfun readinessReadyMask(): long {
+  long mask = 0L;
+  long id = 0L;
+  while (id < (long)ReadyDev::Count) {
+    if (readyLoad((long)ReadyLayout::StatusBase + id) == ReadyOk) {
+      mask = (long)(mask | (long)(1L << id));
+    }
+    id = id + 1L;
+  }
+  return mask;
+}

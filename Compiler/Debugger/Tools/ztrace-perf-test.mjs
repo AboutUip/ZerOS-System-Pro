@@ -210,6 +210,39 @@ test("probe input and frame pairing", () => {
   assert.equal(analysis.probe.summary.rafMs.median, 0.1);
 });
 
+test("probe wide fields and explicit overwrite/drop counters", () => {
+  const capture = syntheticCapture();
+  const probe = {
+    Enabled: true,
+    Mode: "event",
+    Records: 4,
+    Dropped: 9,
+    Overwritten: 7,
+    Rejected: 2,
+    Written: 13,
+    Capacity: 512,
+    PageBytes: 1024 + 512 * 64,
+    Audit: true,
+    Clock: 0,
+    Counters: { 28: 3, 29: 1 },
+    Entries: [
+      { Kind: 1, KindName: "page-key", At: 1_000_000, Id: 99, Request: "1234605616436508552", RequestHex: "0x1122334455667788", A: 0, B: 65, C: 0 },
+      { Kind: 2, KindName: "host-key", At: 1_000_100, Id: 99, Request: 0, A: 65, B: 7, C: 0 },
+      { Kind: 3, KindName: "ring-key", At: 1_000_200, Id: 99, Request: 0, A: 65, B: 0, C: 0 },
+    ],
+  };
+  const analysis = analyzeCommand(capture, { commandIndex: 0, program: image, debugMap: null, probe });
+  assert.equal(analysis.probe.overwritten, 7);
+  assert.equal(analysis.probe.rejected, 2);
+  assert.equal(analysis.probe.written, 13);
+  assert.equal(analysis.probe.capacity, 512);
+  assert.equal(analysis.probe.pageBytes, 1024 + 512 * 64);
+  assert.equal(analysis.probe.audit, true);
+  assert.equal(analysis.probe.requests, 1);
+  assert.equal(analysis.probe.counters["cache-hit"], 3);
+  assert.equal(analysis.probe.counters["cache-miss"], 1);
+});
+
 test("compare reports uses noise range", () => {
   const base = {
     schema: PERF_SCHEMA,

@@ -115,7 +115,7 @@ deRfun u8(long addr): long {
 
 /* 诊断写描述符 2。正文按 UTF-8 放进字节区再写，不走标准输出。 */
 deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -165,13 +165,13 @@ deRfun pushType(Opt* opt, long kind, long size): long {
   return 0L;
 }
 
-/* 路径八位组写到标准错误。一次最多 4096。 */
+/* 路径八位组写到标准错误。一次最多 ioOctets。 */
 deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long index = 0L;
     while (index < chunk) {
@@ -799,7 +799,7 @@ deRfun openNext(In* in, array[string] names): long {
   return 0L;
 }
 
-/* 读一次最多 4096。实际个数在 slot 320，马上抄进自己的缓冲。
+/* 读一次最多 ioOctets。实际个数在 slot 320，马上抄进自己的缓冲。
    写也用字节区开头，不抄走的话下一行会把刚读到的字节盖掉。
    0 个是这个文件结束。读失败立刻退出。 */
 deRfun fill(In* in, array[string] names): long {
@@ -810,7 +810,7 @@ deRfun fill(In* in, array[string] names): long {
         return 0L;
       }
     }
-    if (obr::proc::read(in.home, in.fd, in.off, 4096L) != 0L) {
+    if (obr::proc::read(in.home, in.fd, in.off, obr::proc::ioOctets()) != 0L) {
       die(in.home, "od: read error\n");
       return 0L;
     }
@@ -827,8 +827,8 @@ deRfun fill(In* in, array[string] names): long {
       }
       in.fd = -1L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       obr::oct::copy(obr::proc::bytes(in.home), in.buf, n);
       in.pos = 0L;
@@ -1030,7 +1030,7 @@ deRfun main(array[string] args): int {
     obr::oct::le64(opt.sizes, 2L);
     opt.typeCount = 1L;
   }
-  long readBuf = obr::proc::alloc(home, 4096L * 8L);
+  long readBuf = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   long cur = obr::proc::alloc(home, 16L * 8L);
   long prev = obr::proc::alloc(home, 16L * 8L);
   long digits = obr::proc::alloc(home, 32L * 8L);

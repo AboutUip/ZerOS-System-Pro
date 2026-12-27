@@ -2,12 +2,10 @@
 const long FirmwareLoaded = 5952L;
 const long FirmwareStop = 6272L;
 const long FirmwareStopped = 6336L;
-const long FirmwareKeyCount = 6528L;
-/* 键盘次数和槽之间的空档。Ctrl+C 先写 1，不等固件把键放进环。监督核处理完写回 0。 */
+/* Ctrl+C 旧共享中断旗标，主板置 1，监督核消费后清 0。 */
 const long FirmwareBreak = 6592L;
-const long FirmwareKeys = 6656L;
-const long FirmwareKeySlots = 5L;
-const long FirmwareKeyStride = 128L;
-const long FirmwareStage = FirmwareKeys + FirmwareKeySlots * FirmwareKeyStride;
+/* 引导阶段字：旧 5 槽键盘环（6528..7296）已退役，阶段字固定 7296。 */
+const long FirmwareStage = 7296L;
 deRfun handoffBegin(): void;
+deRfun handoffStopPen(): void;
 deRfun handoffFinish(long pid): void;

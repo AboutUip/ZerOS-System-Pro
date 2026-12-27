@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Entropy.TrngRegister
- * @description ZRNG1 寄存器偏移
+ * @description ZRNG2 寄存器偏移
  *
  * ---------------------------------------------------------------------------
  * 文件职责

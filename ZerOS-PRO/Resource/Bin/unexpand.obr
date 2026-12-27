@@ -316,7 +316,7 @@ deRfun pour(long home, Tabs* tabs, long buf, long work, long fd, long all): long
   long carryLen = 0L;
   long carryAt = work + lineMax() * 8L;
   while (1L == 1L) {
-    if (obr::proc::read(home, fd, readOff, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, readOff, obr::proc::ioOctets()) != 0L) {
       err("unexpand: read error\n");
       return 1L;
     }
@@ -399,7 +399,7 @@ deRfun pour(long home, Tabs* tabs, long buf, long work, long fd, long all): long
 }
 
 deRfun workBits(): long {
-  return (lineMax() * 2L + 4096L) * 8L;
+  return (lineMax() * 2L + obr::proc::ioOctets()) * 8L;
 }
 
 deRfun pourFile(long home, Tabs* tabs, long buf, long work, long all, string path): long {

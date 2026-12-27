@@ -9,7 +9,7 @@
  * 版本 2 的导入项是符号名、模块名、指令编号。模块名只用来对齐目录，接入仍按符号名。
  * 版本 3 在第 12 个八位组写下指令区字节数，指令从第 16 个起，目录格式与版本 2 相同。
  * 读回来的结构和 parseCpuInstruction 得到的是同一种指令，执行路径不变。
- * 这不是 ZCP1 机器码。标号和 call 必须在写入之前已经收成指令编号。
+ * 这不是 ZCP3 机器码。标号和 call 必须在写入之前已经收成指令编号。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -122,6 +122,9 @@ export namespace ZerOS {
       const ProgramBinaryRepeat = CodeRoot.Hardware.Cpu.ProgramBinaryRepeat;
       const ProgramBinarySpan = CodeRoot.Hardware.Cpu.ProgramBinarySpan;
       const ProgramBinaryScan = CodeRoot.Hardware.Cpu.ProgramBinaryScan;
+      const ProgramBinaryScanv = CodeRoot.Hardware.Cpu.ProgramBinaryScanv;
+      const ProgramBinaryCompare = CodeRoot.Hardware.Cpu.ProgramBinaryCompare;
+      const ProgramBinarySum16 = CodeRoot.Hardware.Cpu.ProgramBinarySum16;
       const ProgramBinaryCarry = CodeRoot.Hardware.Cpu.ProgramBinaryCarry;
       const ProgramBinaryOffer = CodeRoot.Hardware.Cpu.ProgramBinaryOffer;
   const ProgramBinaryTag = CodeRoot.Hardware.Cpu.ProgramBinaryTag;
@@ -411,6 +414,18 @@ export namespace ZerOS {
           case "scan":
             writeCode(writer, ProgramBinaryScan);
             writeRegisters(writer, [step.Result, step.Address, step.Count, step.Mode, step.State]);
+            return;
+          case "scanv":
+            writeCode(writer, ProgramBinaryScanv);
+            writeRegisters(writer, [step.Result, step.Address, step.Count, step.State, step.Needle]);
+            return;
+          case "compare":
+            writeCode(writer, ProgramBinaryCompare);
+            writeRegisters(writer, [step.Result, step.Left, step.Right, step.Count]);
+            return;
+          case "sum16":
+            writeCode(writer, ProgramBinarySum16);
+            writeRegisters(writer, [step.Result, step.Address, step.Count, step.Seed]);
             return;
           case "carry":
             writeCode(writer, ProgramBinaryCarry);
@@ -951,6 +966,34 @@ export namespace ZerOS {
             State: readRegister(reader),
           };
         }
+        if (code === ProgramBinaryScanv) {
+          return {
+            Op: "scanv",
+            Result: readRegister(reader),
+            Address: readRegister(reader),
+            Count: readRegister(reader),
+            State: readRegister(reader),
+            Needle: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinaryCompare) {
+          return {
+            Op: "compare",
+            Result: readRegister(reader),
+            Left: readRegister(reader),
+            Right: readRegister(reader),
+            Count: readRegister(reader),
+          };
+        }
+        if (code === ProgramBinarySum16) {
+          return {
+            Op: "sum16",
+            Result: readRegister(reader),
+            Address: readRegister(reader),
+            Count: readRegister(reader),
+            Seed: readRegister(reader),
+          };
+        }
         if (code === ProgramBinaryCarry) {
           return {
             Op: "carry",
@@ -1250,11 +1293,11 @@ export namespace ZerOS {
       }
 
       const LinkNameMax = 64;
-      /* 交互壳的导入或导出超过 256。个数在映像里已经是 32 位，与 LinkRelocMax 一样停在 65536。 */
-      const LinkExportMax = 65536;
-      const LinkImportMax = 65536;
-      /* 对象级 20 源 shell 有 11348 条重定位；与 obrld/Write.cpp 的上限同步。 */
-      const LinkRelocMax = 65536;
+      /* ZPB1 链接目录统一门槛：导出、导入、重定位共用 65536。 */
+      const LinkDirectoryMax = 65536;
+      const LinkExportMax = LinkDirectoryMax;
+      const LinkImportMax = LinkDirectoryMax;
+      const LinkRelocMax = LinkDirectoryMax;
 
       function readU16(reader: Reader): number {
         if (reader.at + 2 > reader.end) {

@@ -123,14 +123,13 @@ deRfun putDec(long base, long offset, long value): long {
   return at;
 }
 
-/* 在 [start, start + LineMax] 内找 CR LF。找到时 *lineEnd 是 CR 的下标，返回 1。
-   行长正好是 LineMax 时，CR 落在 start + LineMax。再长、截断、或裸 CR/LF 都返回 0。
+/* 在 [start, count) 内找 CR LF。找到时 *lineEnd 是 CR 的下标，返回 1。
+   截断、裸 CR/LF、非法控制字符都返回 0；不设固定行长上限。
    下标大于等于 count 的八位组不读。 */
 deRfun findCrlf(long base, long count, long start, long* lineEnd): long {
-  long limit = start + http::LineMax;
   long index = start;
-  while (index < limit) {
-    if (index >= count) {
+  while (index < count) {
+    if (index + 1L >= count) {
       return 0L;
     }
     long ch = byteAt(base, index);
@@ -138,9 +137,6 @@ deRfun findCrlf(long base, long count, long start, long* lineEnd): long {
       return 0L;
     }
     if (ch == 13L) {
-      if (index + 1L >= count) {
-        return 0L;
-      }
       if (byteAt(base, index + 1L) != 10L) {
         return 0L;
       }
@@ -152,20 +148,7 @@ deRfun findCrlf(long base, long count, long start, long* lineEnd): long {
     }
     index = index + 1L;
   }
-  if (index >= count) {
-    return 0L;
-  }
-  if (byteAt(base, index) != 13L) {
-    return 0L;
-  }
-  if (index + 1L >= count) {
-    return 0L;
-  }
-  if (byteAt(base, index + 1L) != 10L) {
-    return 0L;
-  }
-  *lineEnd = index;
-  return 1L;
+  return 0L;
 }
 
 deRfun statusLine(long base, long start, long end, long* status): long {
@@ -366,14 +349,8 @@ deRfun http::encodeRequest(long home, string method, string target, string host,
   long hostLine = (long)length("Host: ") + (long)length(host);
   long lengthLine = (long)length("Content-Length: ") + decWidth(bodyLen);
   long closeLine = (long)length("Connection: close");
-  if (requestLine > http::LineMax || hostLine > http::LineMax) {
-    return -7L;
-  }
-  if (lengthLine > http::LineMax || closeLine > http::LineMax) {
-    return -7L;
-  }
   long total = requestLine + 2L + hostLine + 2L + lengthLine + 2L + closeLine + 2L + 2L + bodyLen;
-  if (total > http::MessageMax) {
+  if (total < 0L) {
     return -7L;
   }
   long base = home + http::RequestAt;

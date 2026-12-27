@@ -4,8 +4,8 @@
   "version": 2,
   "fullName": "ZerOS NIC Protocol",
   "document": "PhysicalHardware/Nic/ZNC2.md",
-  "documentSha256": "aba0025cf7450d3b727af168bd76593dc7ce1e3619bcba6071ed3bb0c73a2759",
-  "fieldTableSha256": "2014465511b523d09a6ebc4aee8c1bfa7fe7523171c911499b91fd9d619a7a2a",
+  "documentSha256": "c0aa8e7ff584cf212aeb59e4bda915a40aa955c1c6b0aa741799ad639ea804d5",
+  "fieldTableSha256": "0fdcd0b44e65fddac55bc0bc6f22ca54f3c3022d08bbfa914776aac1dbcc9485",
   "tables": [
     {
       "name": "Config",
@@ -63,12 +63,27 @@
         {
           "code": 3,
           "name": "rx",
-          "contract": "limit -> batch:bytes ; 1..packets，至少一帧或等待事件"
+          "contract": "limit [waitMs] -> batch:bytes ; 1..packets，至少一帧或等待事件；waitMs 可选，超时回 AGAIN"
         },
         {
           "code": 4,
           "name": "stats",
           "contract": "-> txFrames rxFrames dropped backlog ; 当前代累计与待收帧数"
+        },
+        {
+          "code": 5,
+          "name": "txQueue",
+          "contract": "queue,batch:bytes -> sent ; 队列号 1..txQueues，批语义同 tx"
+        },
+        {
+          "code": 6,
+          "name": "rxQueue",
+          "contract": "queue,limit [waitMs] -> batch:bytes ; 队列号 1..rxQueues，语义同 rx"
+        },
+        {
+          "code": 7,
+          "name": "statsQueue",
+          "contract": "queue -> txFrames rxFrames dropped backlog ; 队列计数与该 RX 队列的 dropped/backlog"
         }
       ]
     }

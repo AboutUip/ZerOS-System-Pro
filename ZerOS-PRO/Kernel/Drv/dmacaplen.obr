@@ -1,4 +1,4 @@
-/* 只读 ZBAR1 CAP_LIST_LEN，把原始 32 位字交出去。
+/* 只读 ZBAR2 CAP_LIST_LEN，把原始 32 位字交出去。
    先问 dmaidIdentify。窗口对不上就返回 Closed，CAP_LIST_LEN 不读，调用方的指针也不写。
    对得上时按字节偏移 32 读一次 32 位。这个偏移不是 CAP_LIST_OFF 的 28，也不是 RESET_CTRL 的 36。
    读出的 int 带着符号，交出去之前先留下低 32 位。掩码是 DmaidWord::Mask，也就是 4294967295。

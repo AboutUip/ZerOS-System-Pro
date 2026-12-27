@@ -1,0 +1,17 @@
+#VERSION 2
+import zcp3strlib;
+deRfun localTick(): long {
+  static long n = 1L;
+  n = n + 1L;
+  return n;
+}
+deRfun main(): int {
+  if (tick() != 107L) return 1;
+  if (tick() != 109L) return 2;
+  if (localTick() != 2L) return 3;
+  if (localTick() != 3L) return 4;
+  string s = label(1L);
+  if (s != "v0x") return 5;
+  if (label(0L) != "zero") return 6;
+  return 0;
+}

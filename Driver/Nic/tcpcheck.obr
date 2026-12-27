@@ -100,11 +100,11 @@ deRfun ckSyn(long frame): long {
   if (ckU16(frame, 34L) != 49152L || ckU16(frame, 36L) != 80L || ckU32(frame, 38L) != 4096L || ckU32(frame, 42L) != 0L) {
     return 14L;
   }
-  /* 数据偏移 5，SYN，固定窗口 4096。 */
-  if (ckU8(frame + 46L * 8L) != 80L || ckU8(frame + 47L * 8L) != 2L || ckU16(frame, 48L) != 4096L) {
+  /* 数据偏移 5，SYN，默认窗口 16384。 */
+  if (ckU8(frame + 46L * 8L) != 80L || ckU8(frame + 47L * 8L) != 2L || ckU16(frame, 48L) != 16384L) {
     return 15L;
   }
-  long sums = ckSums(frame, 20L, 9933L, 48015L);
+  long sums = ckSums(frame, 20L, 9933L, 35727L);
   if (sums != 0L) {
     return sums;
   }
@@ -159,10 +159,10 @@ deRfun ckHandshake(long frame): long {
   if (got != 54L || ckU8(frame + 47L * 8L) != 16L || ckU32(frame, 38L) != 4097L || ckU32(frame, 42L) != 101L) {
     return 50L;
   }
-  if (ckU16(frame, 48L) != 4096L) {
+  if (ckU16(frame, 48L) != 16384L) {
     return 51L;
   }
-  long sums = ckSums(frame, 20L, 9932L, 47899L);
+  long sums = ckSums(frame, 20L, 9932L, 35611L);
   if (sums != 0L) {
     return sums;
   }
@@ -210,10 +210,10 @@ deRfun ckHandshake(long frame): long {
     return step;
   }
   got = tcpPaintSegment(frame, 35184372088833L, 2199023255553L, 167772162L, 167772161L, 49152L, 80L, 4097L, 101L, 17L, 3L, 0L, 0L);
-  if (got != 54L || ckU8(frame + 47L * 8L) != 17L || ckU16(frame, 48L) != 4096L) {
+  if (got != 54L || ckU8(frame + 47L * 8L) != 17L || ckU16(frame, 48L) != 16384L) {
     return 70L;
   }
-  sums = ckSums(frame, 20L, 9931L, 47898L);
+  sums = ckSums(frame, 20L, 9931L, 35610L);
   if (sums != 0L) {
     return sums;
   }

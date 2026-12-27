@@ -124,11 +124,138 @@ deRfun vfsPathEqual(string left, string right): long {
   return 1L;
 }
 
+/* 路径哈希索引。静态表 294 项，动态节点增减时同步维护；冲突线性探测。 */
+const long VfsIndexBuckets = 1024L;
+
+deRfun vfsIndexTable(): array[long] {
+  static array[long] buckets = new array[long](VfsIndexBuckets);
+  return buckets;
+}
+
+deRfun vfsIndexReady(long mode): long {
+  static var[long] ready = 0L;
+  if (mode == 1L) { ready = 1L; }
+  else if (mode == 2L) { ready = 2L; }
+  else if (mode == 3L) { ready = 0L; }
+  return ready;
+}
+
+deRfun vfsHashText(string path): long {
+  long hash = 5381L;
+  long count = (long)length(path);
+  while (count > 1L && (long)path[count - 1L] == 47L) {
+    count = count - 1L;
+  }
+  long index = 0L;
+  while (index < count) {
+    hash = (hash * 33L + ((long)path[index] & 255L)) % VfsIndexBuckets;
+    index = index + 1L;
+  }
+  return hash;
+}
+
+deRfun vfsHashUser(long address): long {
+  long count = 0L;
+  while (count < VfsPathMax && memory::loadOctet(address * 8L + count * 8L) != 0L) {
+    count = count + 1L;
+  }
+  while (count > 1L && memory::loadOctet(address * 8L + (count - 1L) * 8L) == 47L) {
+    count = count - 1L;
+  }
+  long hash = 5381L;
+  long index = 0L;
+  while (index < count) {
+    long byte = memory::loadOctet(address * 8L + index * 8L);
+    hash = (hash * 33L + (byte & 255L)) % VfsIndexBuckets;
+    index = index + 1L;
+  }
+  return hash;
+}
+
+deRfun vfsIndexAdd(long node): void {
+  if (node < 0L || node >= vfsCapacity()) { return; }
+  long kind = vfsKind(node);
+  if (kind == 0L || kind == 5L) { return; }
+  string path = vfsPathOf(node);
+  if (length(path) < 1) { return; }
+  array[long] buckets = vfsIndexTable();
+  long slot = vfsHashText(path);
+  long probe = 0L;
+  while (probe < VfsIndexBuckets) {
+    long tag = buckets[slot];
+    if (tag <= 0L) {
+      buckets[slot] = node + 1L;
+      return;
+    }
+    if (tag == node + 1L) { return; }
+    slot = (slot + 1L) % VfsIndexBuckets;
+    probe = probe + 1L;
+  }
+  /* 哈希表满了就退回按节点表扫描，节点数不再受桶数限制。 */
+  vfsIndexReady(3L);
+}
+
+deRfun vfsIndexRemove(long node): void {
+  array[long] buckets = vfsIndexTable();
+  long tag = node + 1L;
+  long slot = 0L;
+  while (slot < VfsIndexBuckets) {
+    if (buckets[slot] == tag) {
+      buckets[slot] = -1L;
+      return;
+    }
+    slot = slot + 1L;
+  }
+}
+
+deRfun vfsIndexRebuild(): void {
+  array[long] buckets = vfsIndexTable();
+  long slot = 0L;
+  while (slot < VfsIndexBuckets) {
+    buckets[slot] = 0L;
+    slot = slot + 1L;
+  }
+  vfsIndexReady(2L);
+  long index = 0L;
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
+    if (index == PtyFirstNode) {
+      index = PtyNodeLimit;
+      continue;
+    }
+    long kind = vfsKind(index);
+    if (kind != 0L && kind != 5L) {
+      vfsIndexAdd(index);
+    }
+    index = index + 1L;
+  }
+  if (vfsIndexReady(0L) == 2L) {
+    vfsIndexReady(1L);
+  }
+}
+
 deRfun vfsLookup(string path): long {
   long pty = vfsPtyNode(vfsPtyIndex(path));
   if (pty != -1L) {
     return pty;
   }
+  array[long] buckets = vfsIndexTable();
+  long slot = vfsHashText(path);
+  long probe = 0L;
+  while (probe < VfsIndexBuckets) {
+    long tag = buckets[slot];
+    if (tag == 0L) { break; }
+    if (tag > 0L) {
+      long node = tag - 1L;
+      if (node >= 0L && node < vfsCapacity() && vfsKind(node) != 0L && vfsKind(node) != 5L
+          && vfsPathEqual(vfsPathOf(node), path) == 1L) {
+        return node;
+      }
+    }
+    slot = (slot + 1L) % VfsIndexBuckets;
+    probe = probe + 1L;
+  }
+  if (vfsIndexReady(0L) == 1L) { return -2L; }
   long index = 0L;
   long limit = vfsScanEnd(0L, 0L);
   while (index < limit) {
@@ -144,6 +271,9 @@ deRfun vfsLookup(string path): long {
 
 deRfun vfsPathEqualUser(string path, long address): long {
   long pathLength = (long)length(path);
+  if (pathLength < 1L || pathLength > VfsPathMax) {
+    return 0L;
+  }
   long index = 0L;
   while (index < pathLength) {
     long byte = memory::loadOctet(address * 8L + index * 8L);
@@ -153,10 +283,10 @@ deRfun vfsPathEqualUser(string path, long address): long {
     index = index + 1L;
   }
   /* 末尾斜杠仍是这个目录。bin/ 和 /bin/ 都要落到 /bin，不能当成另一个名字。 */
-  while (memory::loadOctet(address * 8L + index * 8L) == 47L) {
+  while (index < VfsPathMax && memory::loadOctet(address * 8L + index * 8L) == 47L) {
     index = index + 1L;
   }
-  if (memory::loadOctet(address * 8L + index * 8L) != 0L) {
+  if (index >= VfsPathMax || memory::loadOctet(address * 8L + index * 8L) != 0L) {
     return 0L;
   }
   return 1L;
@@ -167,6 +297,23 @@ deRfun vfsLookupUser(long address): long {
   if (pty != -1L) {
     return pty;
   }
+  array[long] buckets = vfsIndexTable();
+  long slot = vfsHashUser(address);
+  long probe = 0L;
+  while (probe < VfsIndexBuckets) {
+    long tag = buckets[slot];
+    if (tag == 0L) { break; }
+    if (tag > 0L) {
+      long node = tag - 1L;
+      if (node >= 0L && node < vfsCapacity() && vfsKind(node) != 0L && vfsKind(node) != 5L
+          && vfsPathEqualUser(vfsPathOf(node), address) == 1L) {
+        return node;
+      }
+    }
+    slot = (slot + 1L) % VfsIndexBuckets;
+    probe = probe + 1L;
+  }
+  if (vfsIndexReady(0L) == 1L) { return -2L; }
   long index = 0L;
   long limit = vfsScanEnd(0L, 0L);
   while (index < limit) {
@@ -289,6 +436,10 @@ deRfun vfsResolveUser(long cwd, long address): long {
       }
       long offset = 0L;
       while (ok == 1L) {
+        if (offset >= VfsPathMax) {
+          ok = 0L;
+          break;
+        }
         long ch = memory::loadOctet(address * 8L + offset * 8L);
         if (ch == 0L) {
           break;
@@ -322,7 +473,7 @@ deRfun vfsResolveUser(long cwd, long address): long {
 deRfun vfsBinNode(long address): long {
   long index = 0L;
   long start = 0L;
-  while (1) {
+  while (index < VfsPathMax) {
     long ch = memory::loadOctet(address * 8L + index * 8L);
     if (ch == 0L) {
       break;
@@ -331,6 +482,9 @@ deRfun vfsBinNode(long address): long {
       start = index + 1L;
     }
     index = index + 1L;
+  }
+  if (index >= VfsPathMax) {
+    return -2L;
   }
   long node = 0L;
   long limit = vfsScanEnd(0L, 0L);

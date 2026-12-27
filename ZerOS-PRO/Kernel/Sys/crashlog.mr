@@ -1,2 +1,4 @@
 /* 一次崩溃说明，追加到 /var/log/crash.log。字段与宿主 FaultRecord 同名。 */
 deRfun crashLogAppend(long code, long source, long core, long index, string op, string site, string text, array[string] stack): long;
+/* 带完整地址、请求号和会话时刻的版本；缓冲按 16 KiB 分块流式追加，不因单条超长静默失败。 */
+deRfun crashLogAppendFull(long code, long source, long core, long index, string address, string request, long at, string op, string site, string text, array[string] stack): long;

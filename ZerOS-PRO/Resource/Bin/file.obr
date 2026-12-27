@@ -21,8 +21,9 @@
    --version。没有版本字符串。
    没有路径、也没有 -f 时读标准输入，名字写 (standard input)。
    打开失败写 file: 路径: No such file or directory，继续，最终 1。
-    只读前 4 KiB 判类；ASCII/不可打印/高位字节走 memory::scan 与 memory::span，不再整文件逐字节。
-   读失败写 file: read error，立刻 1。 */
+    整条流按 16×ioOctets() 块一次读完判定：ASCII/不可打印走 memory::scan mode 4，
+   严格 UTF-8 走 memory::scanv 12 字状态跨块续传（块边界拆开的多字节序列不误判），
+   超过旧 4 KiB/4096 块的内容也参与分类；读失败写 file: read error，立刻 1。 */
 #VERSION 2
 #DYN
 import memory;
@@ -67,40 +68,162 @@ deRfun isDir(long kind): long {
   return 0L;
 }
 
-deRfun asciiOk(long bit): long {
-  if (bit == 9L || bit == 10L || bit == 13L) {
+/* 0 目录，1 空，2 ASCII，3 UTF-8，4 data。dry 为 1 时不看正文。 */
+deRfun classifyDry(long size): long {
+  if (size == 0L) {
     return 1L;
   }
-  if (bit >= 32L && bit <= 126L) {
+  return 4L;
+}
+
+deRfun zeroScanvState(long state): void {
+  long index = 0L;
+  while (index < 12L) {
+    memory::store64(0L, state + index * 64L);
+    index = index + 1L;
+  }
+}
+
+/* 重扫前 total 字节补齐 UTF-8 状态（仅在可定位的普通文件首次遇到非 ASCII 时调用）。
+   返回 0 扫描完成，1 读错误，2 UTF-8 非法（状态已不可信）。 */
+deRfun restartScanv(long home, long fd, long buf, long cap, long total, long state): long {
+  long moved = obr::proc::seek(home, fd, 0L, 0L);
+  if (moved < 0L) {
     return 1L;
+  }
+  long at = 0L;
+  while (at < total) {
+    long want = total - at;
+    if (want > cap) { want = cap; }
+    if (obr::proc::readInto(home, fd, at, buf, want) != 0L) {
+      return 1L;
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got <= 0L) {
+      return 1L;
+    }
+    if (got > want) { got = want; }
+    if (memory::scanv(buf, got, state, 0L) != 0L) {
+      return 2L;
+    }
+    at = at + got;
   }
   return 0L;
 }
 
-/* 0 目录，1 空，2 ASCII，3 UTF-8，4 data。dry 为 1 时不看正文。 */
-deRfun classify(long data, long size, long dry): long {
-  if (dry == 1L) {
-    if (size == 0L) {
-      return 1L;
-    }
-    return 4L;
-  }
-  if (size == 0L) {
+/* 从描述符当前位置一次读完判类。返回 0 成功（*outClass 写出），1 读错误。
+   buffer 为 16×ioOctets()*8 位（4 MiB），readInto 直达；普通文件短读即 EOF，
+   不再多打一次空读；UTF-8 状态跨块保留到 EOF。
+   seekable=1 的普通文件先用快的非可打印字节扫描：整份纯 ASCII 时不必逐块
+   跑 scanv；首次出现高位/控制字节再回到文件头补齐状态，之后照常续扫。 */
+deRfun classifyFd(long home, long fd, long* outClass, long seekable): long {
+  long cap = seekable == 1L ? obr::proc::ioOctets() * 16L : obr::proc::ioOctets();
+  long buf = obr::proc::alloc(home, cap * 8L);
+  if (buf == 0L) {
     return 1L;
   }
-  /* 原生扫一遍：非打印八位组为 0 就是 ASCII。高位字节再决定要不要试 UTF-8。
-     不再逐字节解释执行，也不再为整个文件申请 256 KiB。 */
-  if (memory::scan(data, size, 4L, 0L) == 0L) {
-    return 2L;
+  long state = 0L;
+  long useScanv = seekable == 1L ? 0L : 1L;
+  if (useScanv == 1L) {
+    state = obr::proc::alloc(home, 12L * 64L);
+    if (state == 0L) {
+      obr::proc::free(home, buf, cap * 8L);
+      return 1L;
+    }
+    zeroScanvState(state);
   }
-  if (memory::span(data, size, 128L, 255L) > 0L) {
-    long ok = 0L;
-    obr::text::decode(data, size, &ok);
-    if (ok == 1L) {
-      return 3L;
+  long offset = 0L;
+  long total = 0L;
+  long nonPrintable = 0L;
+  long utf8Ok = 1L;
+  long reading = 1L;
+  long failed = 0L;
+  while (reading == 1L) {
+    if (obr::proc::readInto(home, fd, offset, buf, cap) != 0L) {
+      failed = 1L;
+      reading = 0L;
+    } else {
+      long n = obr::proc::slot(home, 320L);
+      if (n < 0L) {
+        failed = 1L;
+        reading = 0L;
+      } else if (n == 0L) {
+        reading = 0L;
+      } else {
+        if (n > cap) {
+          n = cap;
+        }
+        total = total + n;
+        if (useScanv == 0L) {
+          long bad = memory::scan(buf, n, 4L, 0L);
+          if (bad > 0L) {
+            nonPrintable = nonPrintable + bad;
+            state = obr::proc::alloc(home, 12L * 64L);
+            if (state == 0L) {
+              failed = 1L;
+              reading = 0L;
+            } else {
+              zeroScanvState(state);
+              long rs = restartScanv(home, fd, buf, cap, total, state);
+              if (rs == 1L) {
+                failed = 1L;
+                reading = 0L;
+              } else if (rs == 2L) {
+                utf8Ok = 0L;
+              }
+              useScanv = 1L;
+            }
+          }
+        } else if (utf8Ok == 1L) {
+          if (seekable == 1L) {
+            if (memory::scanv(buf, n, state, 0L) != 0L) {
+              utf8Ok = 0L;
+            }
+          } else {
+            nonPrintable = nonPrintable + memory::scan(buf, n, 4L, 0L);
+            if (memory::scanv(buf, n, state, 0L) != 0L) {
+              utf8Ok = 0L;
+            }
+          }
+        }
+        if (failed == 0L) {
+          offset = offset + n;
+          if (seekable == 1L && n < cap) {
+            reading = 0L;
+          }
+        }
+      }
     }
   }
-  return 4L;
+  long cls = 4L;
+  if (failed == 0L) {
+    if (total == 0L) {
+      cls = 1L;
+    } else if (utf8Ok == 1L) {
+      long need = 0L;
+      long scalars = total;
+      if (state != 0L) {
+        need = memory::load64(state + 8L * 64L);
+        scalars = memory::load64(state + 3L * 64L);
+      }
+      if (need == 0L) {
+        if (nonPrintable == 0L) {
+          cls = 2L;
+        } else if (total > scalars) {
+          cls = 3L;
+        }
+      }
+    }
+  }
+  obr::proc::free(home, buf, cap * 8L);
+  if (state != 0L) {
+    obr::proc::free(home, state, 12L * 64L);
+  }
+  if (failed != 0L) {
+    return 1L;
+  }
+  *outClass = cls;
+  return 0L;
 }
 
 /* mime 为 1 时只写已经分出的那几类。magic 的 MIME 不在这里编。 */
@@ -142,33 +265,6 @@ deRfun emitLine(long home, string label, long kind, long brief, long mime, strin
   obr::print::text(home, typeText(kind, mime) + "\n");
 }
 
-/* 从 fd 读到 buf，最多 max 个八位组。成功返回 0，*size 是读到的个数。 */
-deRfun readAll(long home, long fd, long buf, long max, long* size): long {
-  long total = 0L;
-  long offset = 0L;
-  while (total < max) {
-    long room = max - total;
-    if (room > 4096L) {
-      room = 4096L;
-    }
-    if (obr::proc::read(home, fd, offset, room) != 0L) {
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      return 1L;
-    }
-    if (n == 0L) {
-      break;
-    }
-    memory::move(buf + total * 8L, obr::proc::bytes(home), n);
-    total = total + n;
-    offset = offset + n;
-  }
-  *size = total;
-  return 0L;
-}
-
 /* 路径放进服务用的计数字符串。放不下或打不开都按没有这个文件。 */
 deRfun describePath(long home, string path, long dry, long brief, long mime, string sep, long* failed): long {
   if (obr::text::put(obr::proc::path(home), path) != 0L) {
@@ -188,7 +284,7 @@ deRfun describePath(long home, string path, long dry, long brief, long mime, str
     return 0L;
   }
   if (dry == 1L) {
-    emitLine(home, path, classify(0L, size, 1L), brief, mime, sep);
+    emitLine(home, path, classifyDry(size), brief, mime, sep);
     return 0L;
   }
   if (obr::proc::open(home, 0L) != 0L) {
@@ -197,40 +293,25 @@ deRfun describePath(long home, string path, long dry, long brief, long mime, str
     return 0L;
   }
   long fd = obr::proc::slot(home, 192L);
-  long buf = obr::proc::alloc(home, 4096L * 8L);
-  if (buf == 0L) {
+  long cls = 4L;
+  if (classifyFd(home, fd, &cls, 1L) != 0L) {
     obr::proc::close(home, fd);
     err(home, "file: read error\n");
     return 1L;
   }
-  long got = 0L;
-  if (readAll(home, fd, buf, 4096L, &got) != 0L) {
-    obr::proc::free(home, buf, 4096L * 8L);
-    obr::proc::close(home, fd);
-    err(home, "file: read error\n");
-    return 1L;
-  }
-  long cls = classify(buf, got, 0L);
-  obr::proc::free(home, buf, 4096L * 8L);
   obr::proc::close(home, fd);
   emitLine(home, path, cls, brief, mime, sep);
   return 0L;
 }
 
 deRfun describeStdin(long home, long dry, long brief, long mime, string sep): long {
-  long buf = obr::proc::alloc(home, 4096L * 8L);
-  if (buf == 0L) {
-    err(home, "file: read error\n");
-    return 1L;
+  long cls = 4L;
+  if (dry == 0L) {
+    if (classifyFd(home, 0L, &cls, 0L) != 0L) {
+      err(home, "file: read error\n");
+      return 1L;
+    }
   }
-  long got = 0L;
-  if (readAll(home, 0L, buf, 4096L, &got) != 0L) {
-    obr::proc::free(home, buf, 4096L * 8L);
-    err(home, "file: read error\n");
-    return 1L;
-  }
-  long cls = classify(buf, got, dry);
-  obr::proc::free(home, buf, 4096L * 8L);
   string label = "(standard input)";
   if (brief == 1L) {
     label = "";

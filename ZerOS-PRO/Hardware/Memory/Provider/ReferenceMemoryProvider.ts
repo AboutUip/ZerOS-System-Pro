@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Memory.Provider.Reference
- * @description 参考内存 Provider（ZVHP1 + ZMP1）
+ * @description 参考内存 Provider（ZVHP2 + ZMP2）
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -36,7 +36,7 @@ export namespace ZerOS {
         {
           ProviderId: "ZerOS-Reference-Memory",
           ProviderVendor: "ZerOS-Team",
-          ActiveProtocol: "ZMP1",
+          ActiveProtocol: "ZMP2",
           MachineMemory: {
             MemoryInit: MemoryInitRoot.Hardware.Memory.MemoryInitInstance,
           },

@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Motherboard.ExpansionConfig
- * @description ZXP1 / ZXD1 的固定边界
+ * @description ZXP2 / ZXD2 的固定边界
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -19,12 +19,12 @@ export namespace ZerOS {
     export namespace Motherboard {
       export namespace ExpansionConfig {
         /** 扩展口协议标识。 */
-        export const PortProtocol = "ZXP1";
+        export const PortProtocol = "ZXP2";
 
         /** 数据交换协议标识。 */
-        export const ExchangeProtocol = "ZXD1";
+        export const ExchangeProtocol = "ZXD2";
 
-        /** 口的个数。编号是 0 至 3。 */
+        /** 官方参考标定的起始口数；ExpansionPort 可按实际端口配置/绑定增长，不再封顶 4。 */
         export const PortCount = 4;
 
         /** 空。 */
@@ -45,8 +45,8 @@ export namespace ZerOS {
         /** 一次载荷的最长八位组数。 */
         export const PayloadMaxLength = 4096;
 
-        /** DeviceProtocol 的最长字符数。 */
-        export const DeviceProtocolMaxLength = 64;
+        /** DeviceProtocol 的最长字符数；协议名称按端口实际字段长度处理，不设 64 字符固定上限。 */
+        export const DeviceProtocolMaxLength = Number.MAX_SAFE_INTEGER;
       }
     }
   }

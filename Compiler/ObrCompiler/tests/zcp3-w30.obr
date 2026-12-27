@@ -1,0 +1,207 @@
+#VERSION 2
+import memory;
+
+struct Pair {
+  long a;
+  long b;
+}
+struct Holder {
+  Pair p;
+  long z;
+}
+@Packed struct Wire {
+  byte tag;
+  short code;
+  byte tail;
+}
+
+deRfun add(long a, long b): long { return a + b; }
+deRfun mul(long a, long b): long { return a * b; }
+deRfun maxOf(long a, long b): long { if (a > b) return a; return b; }
+deRfun apply(fn(long,long):long f, long a, long b): long { return f(a, b); }
+deRfun runTable(array[fn(long,long):long] table, long a, long b): long {
+  return table[0](a, b) + table[1](a, b);
+}
+
+@Fails deRfun guarded(long v): long {
+  if (v < 0L) throw fail.of(9, "negative");
+  return v * 3L;
+}
+deRfun twiceVal(long v): long { return v + v; }
+@Fails deRfun invoke(@Fails fn(long):long f, long v): long {
+  var[long] r = f(v)?;
+  return r;
+}
+
+@Fails deRfun parse(int n): int {
+  if (n < 0) throw fail.of(7, "negative");
+  return n + 1;
+}
+@Fails deRfun twice(int n): int {
+  var[int] v = parse(n)?;
+  return parse(v)?;
+}
+@Fails deRfun twiceCatch(int n): int {
+  try {
+    var[int] r = parse(n)?;
+    return r + 10;
+  } catch (fail e) {
+    if (e.code != 7L) return -99;
+    return 100;
+  }
+}
+
+deRfun mix(double a, int b): double { return a * 2.0D + b; }
+deRfun sumList(list[long] xs): long {
+  long s = 0L;
+  for (var[long] v in xs) { s += v; }
+  return s;
+}
+
+deRfun main(): int {
+  /* float / double: arithmetic, conversions, NaN, signed zero, memory ops. */
+  double x = 1.5D;
+  float y = 2.0;
+  double z = mix(x, 3);
+  if (z != 6.0D || z == 5.0D) return 1;
+  if (!(y == 2.0) || y != 2.0) return 2;
+  if ((long)z != 6L || (double)7 != 7.0D) return 3;
+  double nanv = 0.0D / 0.0D;
+  if (nanv == nanv || !(nanv != nanv)) return 4;
+  double negZero = -0.0D;
+  if (negZero || negZero != 0.0D || !(!negZero)) return 5;
+  double acc = 1.0D;
+  acc += 2.5D;
+  acc++;
+  if (acc != 4.5D || (int)(-3.9D) != -3) return 6;
+  float fa = 1.5;
+  if ((double)fa != 1.5D || !(fa == 1.5)) return 7;
+  long faddr = (long)&x;
+  memory::storeFloat64(3.25D, faddr);
+  if (memory::loadFloat64(faddr) != 3.25D) return 8;
+  long f32slot = 0L;
+  memory::storeFloat32(0x40490fdbL, (long)&f32slot);
+  if (memory::loadFloat32((long)&f32slot) != 0x40490fdbL) return 9;
+
+  /* Function pointers: parameters, array elements, returns, @Fails widening. */
+  var[fn(long,long):long] fp = &maxOf;
+  if (apply(fp, 9, 2) != 9L) return 10;
+  array[fn(long,long):long] table = new array[fn(long,long):long](2);
+  table[0] = &add;
+  table[1] = &mul;
+  if (runTable(table, 3, 4) != 19L) return 11;
+  var[fn(long,long):long] direct = &mul;
+  if (direct(5, 6) != 30L) return 12;
+  if (fp == null) return 13;
+  var[fn(long,long):long] none = null;
+  if (none != null) return 14;
+  var[@Fails fn(long):long] safe = &twiceVal;
+  var[@Fails fn(long):long] risky = &guarded;
+  try {
+    if (invoke(safe, 4) != 8L) return 15;
+  } catch (fail e) {
+    return 16;
+  }
+  try {
+    var[long] r = risky(-2)?;
+    return 17;
+  } catch (fail e) {
+    if (e.code != 9L) return 18;
+  }
+  try {
+    invoke(risky, -1);
+    return 19;
+  } catch (fail e) {
+    if (e.code != 9L || e.cause == null) return 20;
+  }
+  try {
+    none(1, 2);
+    return 21;
+  } catch (fail e) {
+    if (e.code != 4L) return 22;
+  }
+
+  /* Failure values: @Fails propagation wraps cause, try catches, defer runs. */
+  try {
+    var[int] ok = twice(1);
+    if (ok != 3) return 30;
+  } catch (fail e) {
+    return 31;
+  }
+  try {
+    twice(-1);
+    return 32;
+  } catch (fail e) {
+    if (e.code != 7L || e.cause == null || e.cause.code != 7L) return 33;
+    if (length(e.cause.note) != 8 || e.cause.note != "negative") return 34;
+  }
+  if (twiceCatch(-5) != 100) return 35;
+  long cleaned = 0L;
+  int caught = 0;
+  try {
+    defer cleaned = cleaned * 10L + 1L;
+    throw fail.of(11);
+  } catch (fail e) {
+    if (e.code != 11L || cleaned != 1L) return 36;
+    caught = 1;
+  }
+  if (caught != 1 || parse(4) != 5) return 37;
+
+  /* List: growth, index/compound assignment, for-in, pop, failure code 2. */
+  list[long] xs = new list[long]();
+  if (length(xs) != 0 || xs == null) return 40;
+  long i = 0L;
+  while (i < 12L) { xs.push(i * 2L); i += 1L; }
+  if (length(xs) != 12 || xs[0] != 0L || xs[11] != 22L) return 41;
+  xs[5] += 100L;
+  if (xs[5] != 110L) return 42;
+  if (sumList(xs) != (0L + 2L + 4L + 6L + 8L + 110L + 12L + 14L + 16L + 18L + 20L + 22L)) return 43;
+  if (xs.pop() != 22L || length(xs) != 11) return 44;
+  try {
+    list[long] empty = new list[long]();
+    var[long] v = empty.pop();
+    return 45;
+  } catch (fail e) {
+    if (e.code != 2L) return 46;
+  }
+  list[byte] bs = new list[byte]();
+  bs.push((byte)200);
+  bs.push((byte)5);
+  if ((long)bs[0] != 200L || (long)bs[1] != 5L) return 47;
+  bs[0] = (byte)7;
+  if ((long)bs[0] != 7L) return 48;
+  list[double] ds = new list[double]();
+  ds.push(1.5D);
+  ds.push((double)2);
+  if (ds[0] + ds[1] != 3.5D) return 49;
+
+  /* Struct/packed-struct arrays and aggregate for-in elements. */
+  array[Pair] ps = new array[Pair](3);
+  if (length(ps) != 3) return 50;
+  ps[0].a = 10L; ps[0].b = 11L;
+  ps[1] = ps[0];
+  ps[1].b += 5L;
+  ps[2].a = 30L; ps[2].b = 40L;
+  if (ps[1].a != 10L || ps[1].b != 16L) return 51;
+  long sum = 0L;
+  for (var[Pair] it in ps) { sum += it.a + it.b; }
+  if (sum != 10L + 11L + 10L + 16L + 30L + 40L) return 52;
+  array[Holder] hs = new array[Holder](1);
+  hs[0].p.a = 5L; hs[0].p.b = 6L; hs[0].z = 7L;
+  if (hs[0].p.a + hs[0].p.b + hs[0].z != 18L) return 53;
+  Holder h = hs[0];
+  if (h.p.b != 6L || h.z != 7L) return 54;
+  array[Wire] ws = new array[Wire](2);
+  ws[0].tag = (byte)42; ws[0].code = (short)4660; ws[0].tail = (byte)7;
+  ws[1].tag = (byte)1; ws[1].code = (short)2; ws[1].tail = (byte)3;
+  if ((long)ws[0].tag != 42L || (long)ws[0].code != 4660L || (long)ws[0].tail != 7L) return 55;
+  if ((long)ws[1].tag != 1L || (long)ws[1].code != 2L || (long)ws[1].tail != 3L) return 56;
+  Wire w0;
+  w0.tag = (byte)42; w0.code = (short)4660; w0.tail = (byte)7;
+  long wb = (long)&w0;
+  if (memory::loadOctet(wb) != 42L || memory::load16(wb + 1L) != 4660L ||
+      memory::loadOctet(wb + 3L) != 7L) return 57;
+  Wire w1 = w0;
+  if ((long)w1.code != 4660L || (long)w1.tag != 42L) return 58;
+  return 0;
+}

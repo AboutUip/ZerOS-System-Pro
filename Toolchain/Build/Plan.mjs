@@ -2,6 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+/* Default ZBIN/ZCP3 kernel build flags shared by build-kernel and build-guest. */
+export const kernelZbinArgs = ["-zbin", "--heap-bytes", "33554432", "--bit-address-memory"];
+
 export function paths(repoRoot) {
   const product = path.join(repoRoot, "ZerOS-PRO");
   const root = path.join(product, "Hardware", "Nas", "Root");
@@ -15,9 +18,86 @@ export function paths(repoRoot) {
     memory: path.join(product, "Hardware", "Memory"),
     board: path.join(product, "Hardware", "Motherboard"),
     display: path.join(repoRoot, "Driver", "Display"),
+    gpu: path.join(repoRoot, "Driver", "Gpu"),
     nic: path.join(repoRoot, "Driver", "Nic"),
     time: path.join(repoRoot, "Driver", "Time"),
   };
+}
+
+/**
+ * Boot three ROM stages (Logo/Bios/Load). The same list is compiled into the
+ * firmware module and validated through the shared ImageContract.
+ */
+export function firmwareTargets(repoRoot) {
+  const p = paths(repoRoot);
+  const product = p.product;
+  const kernel = path.join(product, "Kernel");
+  const gpuDriver = path.join(p.repoRoot, "Driver/Gpu/gl.obr");
+  const includes = [
+    path.join(product, "Hardware/Gpu"),
+    path.join(p.repoRoot, "Driver/Gpu"),
+    p.board,
+    p.memory,
+    path.join(kernel, "Fs"),
+    path.join(kernel, "Mm"),
+    path.join(kernel, "Exec"),
+  ];
+  const outputDir = path.join(p.repoRoot, "Toolchain", "Zap");
+  const make = (id, sources, exportName, slot, role) => {
+    const linkFlags = slot === undefined ? [] : ["-slot", String(slot)];
+    return {
+      id,
+      name: id,
+      sources,
+      includes,
+      linkFlags,
+      flags: [...includes.flatMap((dir) => ["-I", dir]), ...linkFlags, "-debug"],
+      output: path.join(outputDir, id),
+      exportName,
+      slot: slot ?? null,
+      imageRole: role,
+      debug: true,
+    };
+  };
+  return [
+    make(
+      "Bios",
+      [
+        path.join(product, "Boot/Bios.obr"),
+        path.join(product, "Boot/Keys.obr"),
+        path.join(product, "Boot/Splash.obr"),
+        path.join(product, "Boot/Panel.obr"),
+        path.join(product, "Boot/SetupPanel.obr"),
+        path.join(product, "Boot/Clear.obr"),
+        path.join(p.repoRoot, "Driver/Pointer/pointer.obr"),
+        path.join(p.lib, "obr/draw/widget.obr"),
+        path.join(p.lib, "obr/sys/nas.obr"),
+        path.join(p.display, "panel.obr"),
+        gpuDriver,
+      ],
+      "biosProgram",
+      undefined,
+      "exec",
+    ),
+    make(
+      "Logo",
+      [path.join(product, "Boot/Logo.obr"), gpuDriver],
+      "logoProgram",
+      undefined,
+      "exec",
+    ),
+    make(
+      "Load",
+      [
+        path.join(product, "Boot/Load.obr"),
+        path.join(kernel, "Exec/imagecheck.obr"),
+        path.join(p.lib, "obr/sys/nas.obr"),
+      ],
+      "loadProgram",
+      3,
+      "exec",
+    ),
+  ];
 }
 
 export function kernelTarget(repoRoot) {
@@ -67,6 +147,8 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Init", "start.obr"),
       path.join(kernel, "Init", "handoff.obr"),
       path.join(kernel, "Init", "bootlog.obr"),
+      path.join(kernel, "Init", "readiness.obr"),
+      path.join(kernel, "Init", "errscreen.obr"),
       path.join(kernel, "Test", "bootcheck.obr"),
       path.join(kernel, "Sys", "dispatch.obr"),
       path.join(kernel, "Proc", "terminals.obr"),
@@ -76,11 +158,13 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Sys", "session.obr"),
       path.join(kernel, "Sys", "auth.obr"),
       path.join(kernel, "Sys", "account.obr"),
+      path.join(kernel, "Sys", "service.obr"),
       path.join(kernel, "Sys", "syscall.obr"),
       path.join(kernel, "Sys", "user.obr"),
       path.join(kernel, "Sys", "audit.obr"),
       path.join(kernel, "Mm", "vm.obr"),
       path.join(kernel, "Mm", "pages.obr"),
+      path.join(kernel, "Mm", "arena.obr"),
       path.join(kernel, "Mm", "charge.obr"),
       path.join(kernel, "Obj", "lock.obr"),
       path.join(kernel, "Obj", "slockdep.obr"),
@@ -100,6 +184,7 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Drv", "clkdeadline.obr"),
       path.join(kernel, "Drv", "clkirq.obr"),
       path.join(kernel, "Drv", "irqdispatch.obr"),
+      path.join(kernel, "Drv", "zxd2.obr"),
       path.join(kernel, "Drv", "zirq.obr"),
       path.join(kernel, "Drv", "zbar.obr"),
       path.join(kernel, "Drv", "zdma.obr"),
@@ -127,11 +212,13 @@ export function kernelSources(repoRoot) {
       path.join(kernel, "Fs", "termtheme.obr"),
       path.join(p.display, "monocell.obr"),
       path.join(kernel, "Fs", "console.obr"),
+      path.join(kernel, "Fs", "inputwire.obr"),
       path.join(kernel, "Fs", "keyboard.obr"),
       path.join(kernel, "Fs", "vfs", "GuestDir.obr"),
       path.join(kernel, "Fs", "vfs", "GuestStat.obr"),
       path.join(kernel, "Fs", "conline.obr"),
       path.join(kernel, "Shell", "shell.obr"),
+      path.join(kernel, "Exec", "imagecheck.obr"),
       path.join(kernel, "Exec", "loader.obr"),
       path.join(kernel, "Exec", "dynbind.obr"),
       path.join(kernel, "Exec", "guestsvc.obr"),
@@ -157,6 +244,7 @@ export function kernelSources(repoRoot) {
       p.display,
       p.memory,
       p.board,
+      p.nic,
       p.lib,
     ],
     linkFlags: ["-slot", "2"],
@@ -294,6 +382,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     ["lib/obr.sys.oct", [path.join(p.lib, "obr", "sys", "oct.obr")], sharedIncludeDirs],
     ["lib/obr.fs.path", [path.join(p.lib, "obr", "fs", "path.obr")], sharedIncludeDirs],
     ["lib/obr.text.line", [path.join(p.lib, "obr", "text", "line.obr")], sharedIncludeDirs],
+    ["lib/obr.proc.exit", [path.join(p.lib, "obr", "proc", "exit.obr")], sharedIncludeDirs],
     ["lib/obr.sys.io", [path.join(p.lib, "obr", "sys", "io.obr"), path.join(p.lib, "obr", "sys", "print.obr"), proc, path.join(p.lib, "obr", "sys", "oct.obr"), text], sharedIncludeDirs],
     ["lib/nic", [path.join(p.nic, "niclib.obr")], [p.nic, p.memory, p.board]],
     ["lib/time", [path.join(p.time, "time.obr"), proc], [p.time, p.memory, p.board, p.lib]],
@@ -319,7 +408,7 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     driverTargets.push([name, path.join(repoRoot, "Driver/Test", `${name}.obr`), path.join(p.root, "drivers", `${name}.zo`)]);
   }
   for (const [id, source, output, extra = {}] of driverTargets) {
-    make(`drivers/${id}`, [source], output, userIncludeDirs, ["-pie", "-slot", "0", "-flat"], { meta: { chmod: 0o755, ...extra } });
+    make(`drivers/${id}`, [source], output, userIncludeDirs, ["-pie", "-slot", "0", "-flat"], { meta: { chmod: 0o755, driver: true, ...extra } });
   }
 
   const bin = path.join(p.product, "Resource/Bin");
@@ -334,6 +423,9 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import obr.text.fmt")) extra.push(path.join(p.lib, "obr", "text", "fmt.obr"), text);
     if (source.includes("import net")) extra.push(path.join(p.nic, "net.obr"), path.join(p.nic, "niclib.obr"));
     if (source.includes("import obr.sys.print")) extra.push(path.join(p.lib, "obr", "sys", "print.obr"));
+    if (source.includes("import obr.sys.oct")) extra.push(path.join(p.lib, "obr", "sys", "oct.obr"));
+    if (source.includes("import obr.proc.exit")) extra.push(path.join(p.lib, "obr", "proc", "exit.obr"));
+    if (source.includes("import time")) extra.push(path.join(p.time, "time.obr"));
     const binlib = path.join(bin, "lib", "binutil.obr");
     if (source.includes("import binutil") || source.includes("import terminfo") || source.includes("import sccslib") || source.includes("import nqslib")) extra.push(binlib);
     if (source.includes("import terminfo")) extra.push(path.join(bin, "lib", "terminfo.obr"));
@@ -341,7 +433,19 @@ export function guestTargets(repoRoot, { debugMaps = false } = {}) {
     if (source.includes("import editlib")) extra.push(path.join(bin, "lib", "editlib.obr"));
     if (source.includes("import screen")) extra.push(path.join(bin, "lib", "screen.obr"));
     if (source.includes("import sccslib")) extra.push(path.join(bin, "lib", "sccslib.obr"));
-    make(`bin/${name.slice(0, -4)}`, [file, proc, ...new Set(extra)], path.join(p.root, "bin", name.slice(0, -4)), [...binIncludes, bin, path.join(bin, "lib")], ["-pie", "-slot", "0"]);
+    if (source.includes("import userlib")) extra.push(path.join(bin, "lib", "userlib.obr"));
+    const binDirs = new Set([...binIncludes, bin, path.join(bin, "lib")]);
+    if (source.includes("import panel")) {
+      extra.push(path.join(p.display, "panel.obr"), path.join(p.gpu, "gl.obr"));
+      binDirs.add(p.display);
+      binDirs.add(p.gpu);
+      binDirs.add(path.join(p.product, "Hardware/Gpu"));
+    } else if (source.includes("import gl")) {
+      extra.push(path.join(p.gpu, "gl.obr"));
+      binDirs.add(p.gpu);
+      binDirs.add(path.join(p.product, "Hardware/Gpu"));
+    }
+    make(`bin/${name.slice(0, -4)}`, [file, proc, ...new Set(extra)], path.join(p.root, "bin", name.slice(0, -4)), [...binDirs], ["-pie", "-slot", "0"]);
   }
 
   return targets;

@@ -35,8 +35,6 @@ export namespace ZerOS {
       const AlignEnd = AlignRoot.Hardware.Gpu.AlignEnd;
       const NodeKindBox = KindRoot.Hardware.Gpu.NodeKindBox;
       const NodeKindText = KindRoot.Hardware.Gpu.NodeKindText;
-      const NodeMaxCount = ConfigRoot.Hardware.Gpu.Config.NodeMaxCount;
-      const GlyphRunMaxCount = ConfigRoot.Hardware.Gpu.Config.GlyphRunMaxCount;
       const NodeSpanMax = ConfigRoot.Hardware.Gpu.Config.NodeSpanMax;
       const GlyphWidth = GlyphRoot.Hardware.Gpu.GlyphWidth;
       const GlyphHeight = GlyphRoot.Hardware.Gpu.GlyphHeight;
@@ -128,8 +126,9 @@ export namespace ZerOS {
       }
 
       function reserveId(): number {
-        if (nodes.size >= NodeMaxCount || nextId > 2147483647) {
-          fail("节点个数已经到达 4096");
+        /* 节点数没有协议常数。只保留节点编号本身的安全上界，由运行内存决定规模。 */
+        if (!Number.isSafeInteger(nextId) || nextId > 2147483647) {
+          fail("节点编号已经到达上限");
         }
         const id = nextId;
         nextId += 1;
@@ -214,7 +213,7 @@ export namespace ZerOS {
       /** 停机画面把 8 像素字形放大。1 到 3 之外不改。盒子忽略。 */
       export function scaleNode(nodeId: number, scale: number): void {
         const node = nodes.get(nodeId);
-        if (node === undefined || node.Kind !== NodeKindText) {
+        if (node?.Kind !== NodeKindText) {
           fail("放大只用于文本");
         }
         if (!Number.isInteger(scale) || scale < 1 || scale > 3) {
@@ -258,7 +257,7 @@ export namespace ZerOS {
         node.Background = background;
       }
 
-      /** 往文本末尾追加一个字形。编码非法或已经满员时不追加。 */
+      /** 往文本末尾追加一个字形。编码非法时不追加，长度按实际内存增长。 */
       export function glyphNode(nodeId: number, code: number): void {
         const node = nodes.get(nodeId);
         if (node?.Kind !== NodeKindText) {
@@ -266,9 +265,6 @@ export namespace ZerOS {
         }
         if (glyphRow(code, 0) === null) {
           fail("字形编码不在 0x20 到 0x7E");
-        }
-        if (node.Glyphs.length >= GlyphRunMaxCount) {
-          fail("文本的字形已经到达 1024");
         }
         node.Glyphs.push(code);
       }

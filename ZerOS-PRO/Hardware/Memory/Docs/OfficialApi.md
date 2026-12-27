@@ -73,7 +73,7 @@
 
 | 成员 | 官方含义 |
 |------|----------|
-| `Cells` | 八位组序列。成功时长度等于 `UnitSizeBytes` 且每个八位组为 `0`；失败时长度为 `0` |
+| `ReadBytes` / `WriteBytes` | 字节 u64 分段页读写；正文由 `SparseByteSpace` 按 4 KiB 页懒提交，`ResidentBytes` 给出实际驻留页字节，不提供整颗 `Cells` 连续数组 |
 | `CellCount` | 成功时等于 `UnitSizeBytes × BitsPerByte`；失败时为 `0` |
 | `UnitOrdinal` | 创建时写入的序号。阶段 D 不改它 |
 | `InitState` | 构造结束时为 `0x3`（成功）、`0x2`（分配失败）或 `0x5`（颗粒大小非法，或序号不是 Uint32）。`promoteToActive()` 只允许从 `0x3` 升到 `0x4` |
@@ -82,9 +82,9 @@
 | `ReadBit` / `WriteBit` / `ReadOctet` / `WriteOctet` | 与 ZMP1 同名。失败顺序是正式可用、下标、写入值 |
 | `ReadInteger(OctetIndex, OctetWidth)` / `WriteInteger(OctetIndex, OctetWidth, IntegerValue)` | 小端。宽度只接受 `2`、`4`、`8`。跨度必须整段落在本颗。`IntegerValue` 是 `bigint`。失败顺序是正式可用、宽度、跨度、值 |
 
-构造顺序：侧信道空数组且 `InitState = 0x0`，然后 `0x1`，再检查序号、大小、计算 `CellCount`、分配并 `fill(0)`。非法大小写入 `IllegalUnitSizeBytes` / `Abort` 后进入 `0x5`。序号不是 Uint32 时写入 `Unspecified` / `Abort` 后进入 `0x5`。分配抛错时写入 `Unspecified` / `Severe` 后进入 `0x2`，存储体为空。
+构造顺序：侧信道空数组且 `InitState = 0x0`，然后 `0x1`，再检查序号、大小、计算 `CellCount`；分页元数据与页在首次端口访问时按需建立，不为 8 GiB 启动预分配。非法大小写入 `IllegalUnitSizeBytes` / `Abort` 后进入 `0x5`。序号不是 Uint32 时写入 `Unspecified` / `Abort` 后进入 `0x5`。
 
-端口失败时：存储体不变，向本颗粒 `Exceptions` 追加一条 `Abort`，再抛出 `[ZerOS.Hardware.Memory.MemoryUnit]`。对 `Cells` 下标直接赋值不是这些端口。`Release` 清零走的是总控直接改 `Cells`，不经过这些端口。
+端口失败时：存储体不变，向本颗粒 `Exceptions` 追加一条 `Abort`，再抛出 `[ZerOS.Hardware.Memory.MemoryUnit]`。`Release` 清零经 `ClearOctet` / `ClearBit` 只改已有页，不触发整颗物化。
 
 ### `MemoryController`
 
@@ -97,12 +97,13 @@
 | `Events` / `Signals` | 构造收尾追加 `ShallowCutCompleted`（`Subject` 为块数），并写入 `Ready`。`Deepen` 成功追加 `Deepened`。`Claim` / `Release` 成功追加 `Claimed` / `Released` |
 | `Exceptions` | 总控级 `MemoryException` 数组 |
 | `ReadBit` / `WriteBit` / `ReadOctet` / `WriteOctet` / `ReadInteger` / `WriteInteger` | 第一个参数是 `UnitOrdinal`。先检查序号，再转交那一颗 |
-| `ReadLinearBit(LinearBitIndex)` / `WriteLinearBit(LinearBitIndex, BitValue)` | `LinearBitIndex` 是 `bigint`。地址 0 是第 0 颗的位元 0 |
-| `ReadLinearInteger` / `WriteLinearInteger` | 可以跨颗粒。线性写入先查宽度和值，再查跨度 |
+| `ReadLinearOctet(LinearByteIndex)` / `WriteLinearOctet(LinearByteIndex, OctetValue)` | 字节 u64 单八位组端口，先做 bigint 区间定位再转局部分页索引 |
+| `ReadLinearBit(LinearBitIndex)` / `WriteLinearBit(LinearBitIndex, BitValue)` | 旧 ZMP1 1 位协议兼容入口，经 `Compatibility/Zmp1BitProtocol` 严格隔离；新路径用字节端口 |
+| `ReadLinearInteger` / `WriteLinearInteger` | 可以跨颗粒；下标是字节 u64。线性写入先查宽度和值，再查跨度 |
 | `Claim(BlockIndex, Owner)` / `Release(BlockIndex, Owner)` | 只针对浅切根。`Claim` 不改存储体。`Release` 成功时先把该根跨度内的位元清成 0，再把 `Owner` 放回 `null` |
 | `SetHertz(Hertz)` / `Metric(Kind)` | ZMP1 §4.27。`SetHertz` 把 Hz 改到 `1` 至 `1000000000`，并重新记下这条频率的时间起点；超出范围则失败且不改已记下的 Hz。`Metric` 的 `Kind` 为 `0` 时返回当前 Hz，为 `1` 时返回已完成条数。两者成功时各记一次已完成访问 |
 
-构造顺序：检查 `UnitCount`；循环 `new MemoryUnit(序号)`；冻结关联表；浅切 `Blocks`；只对 `InitState === 0x3` 的颗粒调用 `promoteToActive()`。`0x2` 与 `0x5` 保持不动。晋升不改 `Cells` / `CellCount` / `UnitOrdinal` / `Blocks`。
+构造顺序：检查 `UnitCount`；循环 `new MemoryUnit(序号)`；冻结关联表；浅切 `Blocks`；只对 `InitState === 0x3` 的颗粒调用 `promoteToActive()`。`0x2` 与 `0x5` 保持不动。晋升不改 `CellCount` / `UnitOrdinal` / `Blocks` / 分页正文。
 
 序号越界记在总控上，标号 `UnitOrdinalOutOfRange`，然后抛出 `[ZerOS.Hardware.Memory.MemoryController]`。序号合法之后若颗粒端口失败，异常只记在那一颗上。
 

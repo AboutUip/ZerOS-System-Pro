@@ -12,10 +12,6 @@
 namespace obr {
 namespace {
 
-constexpr int64_t kFoldLimit = 1048576;
-
-bool canEmit(int64_t value) { return value > -kFoldLimit && value < kFoldLimit; }
-
 bool parseImm(const std::string& token, int64_t& value) {
   if (token.empty()) return false;
   std::size_t index = 0;
@@ -115,12 +111,10 @@ bool preserves(int64_t imm, int width) {
   return false;
 }
 
-/** 不小于数据下限的正立即数在 -pie 里会加窗口位移。负数和算出来的小结果不会。 */
-std::string immAddr(int64_t imm) {
-  if (canEmit(imm)) return "c:" + std::to_string(imm);
-  if (imm >= kFoldLimit) return "r:" + std::to_string(imm);
-  return "n:" + std::to_string(imm);
-}
+/** load/store 的绝对立即数天然是数据地址，按地址身份跟踪，不按数值区间猜测。 */
+std::string immAddr(int64_t imm) { return "r:" + std::to_string(imm); }
+
+std::string constId(int64_t imm) { return "c:" + std::to_string(imm); }
 
 bool compilerCell(int64_t addr) {
   static const int64_t kBase[] = {
@@ -159,8 +153,8 @@ std::string addOff(const std::string& addr, int64_t delta) {
   int64_t sum = 0;
   if (!add64(number, delta, sum)) return "";
   if (kind == 'r') return "r:" + std::to_string(sum);
-  if (canEmit(sum)) return "c:" + std::to_string(sum);
-  return "n:" + std::to_string(sum);
+  if (kind == 'c') return "c:" + std::to_string(sum);
+  return "";
 }
 
 struct Reg {
@@ -187,7 +181,7 @@ struct Line {
 bool numericId(const std::string& id, int64_t& number) {
   if (id.size() < 3 || id[1] != ':') return false;
   const char kind = id[0];
-  if (kind != 'c' && kind != 'r' && kind != 'n') return false;
+  if (kind != 'c' && kind != 'r') return false;
   return parseImm(id.substr(2), number);
 }
 
@@ -215,7 +209,7 @@ bool spanOverlap(int64_t left, int leftWidth, int64_t right, int rightWidth) {
 /**
  * 地址按位。同一条装入推出来的两个槽，区间相交才冲突。
  * 另一次装入、或槽和绝对地址，都可能指到同一处，按冲突处理。
- * 绝对地址只和同一类（会重定位、小立即数、大负数）比区间；类不同就不会是同一格。
+ * 绝对地址只和同一类（显式重定位地址、普通常量）比区间；类不同就不会是同一格。
  */
 bool overlap(const std::string& left, int leftWidth, const std::string& right, int rightWidth) {
   if (left.empty() || right.empty()) return true;
@@ -318,7 +312,7 @@ void setSmall(Reg& reg, int64_t imm) {
   reg.emitOk = true;
   reg.imm = imm;
   reg.hasAddr = true;
-  reg.addr = "c:" + std::to_string(imm);
+  reg.addr = constId(imm);
 }
 
 std::string placeOf(int dest, int64_t imm) { return "place r" + std::to_string(dest) + ", " + std::to_string(imm); }
@@ -379,13 +373,10 @@ bool arithmetic(const std::string& op, int64_t left, int64_t right, int64_t& out
   }
   if (op == "shl") {
     if (right < 0 || right > 63) return false;
-    int64_t cur = left;
-    for (int64_t step = 0; step < right; step += 1) {
-      if (cur >= kFoldLimit / 2 || cur < -(kFoldLimit / 2)) return false;
-      cur *= 2;
-    }
-    out = cur;
-    return canEmit(cur);
+    const __int128 value = static_cast<__int128>(left) << right;
+    if (value > INT64_MAX || value < INT64_MIN) return false;
+    out = static_cast<int64_t>(value);
+    return true;
   }
   if (op == "shr") {
     if (right < 0 || right > 63) return false;
@@ -480,12 +471,32 @@ Live liveOf(const std::string& line) {
     return live;
   }
   if (head == "call") return live;
+  /* ZCP3 block ops: side-effecting on memory, so Keep (never dropped), with their
+     register uses/defs modelled so dead pure instructions before them can still go. */
+  if (head == "move" || head == "repeat" || head == "compare" || head == "sum16") {
+    live.kind = LiveKind::Keep;
+    if (view.nregs >= 1) {
+      live.hasDef = true;
+      live.def = view.regs[0];
+    }
+    for (int index = 1; index < view.nregs && index < 4; index += 1) addUse(live, view.regs[index]);
+    return live;
+  }
+  if (head == "span" || head == "scan" || head == "scanv") {
+    live.kind = LiveKind::Keep;
+    if (view.nregs >= 1) {
+      live.hasDef = true;
+      live.def = view.regs[0];
+    }
+    for (int index = 1; index < view.nregs && index < 5; index += 1) addUse(live, view.regs[index]);
+    return live;
+  }
   if (head == "jz" || head == "jnz" || head == "jmp") {
     live.kind = LiveKind::Keep;
     if (view.nregs >= 1) addUse(live, view.regs[0]);
     return live;
   }
-  if (head == "place") {
+  if (head == "place" || head == "place.addr") {
     live.kind = LiveKind::Pure;
     if (view.nregs >= 1) {
       live.hasDef = true;
@@ -706,15 +717,18 @@ void forward(const std::vector<Line>& input, std::vector<Line>& output) {
       output.push_back(line);
       continue;
     }
-    if (head == "place" && view.nregs >= 1) {
+    if ((head == "place" || head == "place.addr") && view.nregs >= 1) {
       Reg next;
       if (view.immOk) {
-        if (canEmit(view.imm)) {
+        if (head == "place.addr") {
+          next.hasAddr = true;
+          next.addr = immAddr(view.imm);
+        } else {
           next.emitOk = true;
           next.imm = view.imm;
+          next.hasAddr = true;
+          next.addr = constId(view.imm);
         }
-        next.hasAddr = true;
-        next.addr = immAddr(view.imm);
       }
       machine.regs[view.regs[0]] = next;
       output.push_back(line);
@@ -752,6 +766,12 @@ void forward(const std::vector<Line>& input, std::vector<Line>& output) {
       }
       continue;
     }
+    if ((head == "move" || head == "repeat") && view.nregs >= 4
+      && machine.regs[view.regs[3]].emitOk && machine.regs[view.regs[3]].imm == 0) {
+      /* Spec: zero length touches no data and returns zero (both callers ignore the result). */
+      writeSmall(output, line, view.regs[0], 0, machine);
+      continue;
+    }
     if (head == "load.scale" && view.nregs >= 1) {
       machine.regs[view.regs[0]] = {};
       output.push_back(line);
@@ -770,11 +790,9 @@ void forward(const std::vector<Line>& input, std::vector<Line>& output) {
     if (head == "not" && view.nregs >= 2) {
       const Reg source = machine.regs[view.regs[1]];
       if (source.emitOk) {
-        const int64_t result = -source.imm - 1;
-        if (canEmit(result)) {
-          writeSmall(output, line, view.regs[0], result, machine);
-          continue;
-        }
+        const __int128 result = -static_cast<__int128>(source.imm) - 1;
+        writeSmall(output, line, view.regs[0], static_cast<int64_t>(result), machine);
+        continue;
       }
       machine.regs[view.regs[0]] = {};
       output.push_back(line);
@@ -793,7 +811,7 @@ void forward(const std::vector<Line>& input, std::vector<Line>& output) {
       }
       if (left.emitOk && right.emitOk) {
         int64_t result = 0;
-        if (arithmetic(head, left.imm, right.imm, result) && canEmit(result)) {
+        if (arithmetic(head, left.imm, right.imm, result)) {
           writeSmall(output, line, dest, result, machine);
           continue;
         }

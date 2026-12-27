@@ -1,12 +1,33 @@
 /* 初版 UDP 回显自检：向网关的 7 端口发 "netecho"，再等对端把同一数据报回显。
-   对端是本地工作区 Debug/nic/peer.mjs 的 udp-echo 模式（ZEROS_DEV_ROOT，不交付）；不建 socket 表、不做分片。 */
+   对端是本地工作区 Debug/nic/peer.mjs 的 udp-echo 模式（ZEROS_DEV_ROOT，不交付）；不建 socket 表、不做分片。
+   ARP 解析、发送和等待回显共用一个 500 ms 的绝对预算，为壳调度、进程启动和
+   提示符回显留出余量，使沉默目的地的实时交互请求总时间 <= 800 ms；正常回显
+   到达时 recvWait 立即唤醒，不会睡满预算。
+   需要更长等待的显式命令（如 ping -W）使用单独的用户可见参数。 */
 import net;
 import memory;
 import obr.sys.print;
 import obr.proc.proc;
 
+const long EchoBudgetMs = 500L;
+
 deRfun payloadAt(long home): long {
-  return home + 200704L;
+  return home + net::UdpPayloadAt;
+}
+
+deRfun nowMs(long home): long {
+  if (obr::proc::clock(home) != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
+
+deRfun remainingMs(long deadline, long home): long {
+  long left = deadline - nowMs(home);
+  if (left < 0L) {
+    return 0L;
+  }
+  return left;
 }
 
 deRfun num(long home, long value): void {
@@ -70,7 +91,8 @@ deRfun main(): int {
     return finish(home, 1L);
   }
   fill(home);
-  long sent = net::udpSend(home, cfg, cfg.gateway, 7L, 7L, payloadAt(home), 7L);
+  long deadline = nowMs(home) + EchoBudgetMs;
+  long sent = net::udpSendTimeout(home, cfg, cfg.gateway, 7L, 7L, payloadAt(home), 7L, remainingMs(deadline, home));
   if (sent != net::StatusOk) {
     obr::print::text(home, "netecho: send failed ");
     num(home, sent);
@@ -78,7 +100,7 @@ deRfun main(): int {
     obr::print::flush(home);
     return finish(home, sent == net::StatusTimeout ? 4L : 1L);
   }
-  long got = net::udpRecv(home, cfg, 7L, 1000L);
+  long got = net::udpRecv(home, cfg, 7L, remainingMs(deadline, home));
   if (got < 0L) {
     obr::print::text(home, "netecho: recv failed ");
     num(home, 0L - got);

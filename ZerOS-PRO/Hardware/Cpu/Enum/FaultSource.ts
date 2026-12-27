@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Cpu.FaultSource
- * @description ZCP1 指令失败来源
+ * @description ZCP3 指令失败来源
  *
  * ---------------------------------------------------------------------------
  * 文件职责

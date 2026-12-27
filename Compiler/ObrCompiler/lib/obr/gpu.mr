@@ -1,0 +1,25 @@
+/* ZGP2 通用计算入口。地址是位地址，向上对齐到 8 位；目标不得与任何源重叠。 */
+namespace obr {
+namespace gpu {
+/* dispatch：dst、left、right 各为 count 个小端 u32。op：0 加，1 减，2 乘，3 异或，模 2^32。
+   结果由显卡写回 dst，返回写入的字节数（count * 4）。失败时目标不动。 */
+deRfun dispatch(long dst, long left, long right, long count, long op): long;
+/* reduce：src 为 count 个小端 u32，结果一个 u32 写到 dst。op：0 加，1 最小，2 最大，3 异或。
+   成功返回 4。失败时目标不动。 */
+deRfun reduce(long dst, long src, long count, long op): long;
+/* 上传 RGBA8 预乘像素到纹理。address 是源像素位地址，id 为 0 时新建并返回编号，非 0 时覆盖。 */
+deRfun texture(long width, long height, long address, long id): long;
+/* 绘制索引三角形。vertices 每项 24 B：x,y,z,u,v 小端 f32 + RGBA8 预乘颜色；
+   indices 为 indexCount 个小端 u32；textureId 为 0 时使用顶点颜色。成功返回 0。 */
+deRfun triangles(long vertices, long indices, long vertexCount, long indexCount, long textureId): long;
+/* 显式读回帧上的一像素，返回 0xRRGGBB。只用于验收，不是常规呈现路径。 */
+deRfun pixel(long x, long y): long;
+/* 实例化索引三角形：实例表紧接在 indices 表之后（每项 24 B：平移 x,y 小端 f32，
+   缩放 sx,sy 小端 f32，RGBA8 染色，后 4 B 保留）。成功返回 0。 */
+deRfun instances(long vertices, long indices, long vertexCount, long indexCount, long instanceCount, long textureId): long;
+}
+}
+/* 客机通用计算、纹理、三角形与实例合成只使用已有的 gpu.accel 指令。 */
+namespace gpu {
+deRfun accel(long op, double a, double b, double c, double d): long;
+}

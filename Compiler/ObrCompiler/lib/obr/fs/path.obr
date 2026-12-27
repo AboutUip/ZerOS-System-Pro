@@ -26,14 +26,19 @@ deRfun u8(long addr): long {
 }
 
 
+const long NormPathMax = 8192L;
+
 deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long scratch, long* outLen): long {
   long filled = 0L;
   long relAbs = 0L;
+  if (relLen < 0L || cwdLen < 0L) {
+    return 7L;
+  }
   if (relLen > 0L && u8(rel) == 47L) {
     relAbs = 1L;
   }
   if (relAbs == 1L) {
-    if (relLen > 512L) {
+    if (relLen > NormPathMax) {
       return 7L;
     }
     copyBytes(rel, scratch, relLen);
@@ -43,7 +48,7 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
       putByte(scratch, 0L, 47L);
       filled = 1L;
     } else {
-      if (cwdLen > 512L) {
+      if (cwdLen > NormPathMax) {
         return 7L;
       }
       copyBytes(cwd, scratch, cwdLen);
@@ -51,13 +56,13 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
     }
     if (relLen > 0L) {
       if (filled < 1L || u8(scratch + (filled - 1L) * 8L) != 47L) {
-        if (filled >= 512L) {
+        if (filled >= NormPathMax) {
           return 7L;
         }
         putByte(scratch, filled, 47L);
         filled = filled + 1L;
       }
-      if (filled + relLen > 512L) {
+      if (relLen > NormPathMax - filled) {
         return 7L;
       }
       copyBytes(rel, scratch + filled * 8L, relLen);
@@ -93,7 +98,7 @@ deRfun pathNorm(long cwd, long cwdLen, long rel, long relLen, long dest, long sc
     if (out == 1L && u8(dest) == 47L) {
       out = 0L;
     }
-    if (out + 1L + size > 512L) {
+    if (out + 1L + size > NormPathMax) {
       return 7L;
     }
     putByte(dest, out, 47L);

@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Cpu.IommuGate
- * @description 原生取指对 ZIOMMU1 寄存器窗的一次访问
+ * @description 原生取指对 ZIOMMU2 寄存器窗的一次访问
  *
  * ---------------------------------------------------------------------------
  * 文件职责

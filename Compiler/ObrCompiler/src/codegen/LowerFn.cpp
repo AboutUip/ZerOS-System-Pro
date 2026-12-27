@@ -27,7 +27,7 @@ void Generator::emitCallTarget(int slot) {
      r7 是链接寄存器，调用前的值本就要被 place r7 覆盖，借它安全。 */
   const int at = locate(slot);
   if (at < 0) {
-    emit("place r7, " + std::to_string(kStatic + (-at - 1) * 128 + 64));
+    emitAddressValue(7, kStatic + (-at - 1) * 128 + 64);
   } else {
     emit("load.64 r7, " + std::to_string(kFrame));
     emit("place r0, " + std::to_string(at * 64));

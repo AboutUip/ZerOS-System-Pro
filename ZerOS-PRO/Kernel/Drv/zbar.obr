@@ -1,4 +1,5 @@
 import zbar;
+import machine;
 
 class ZbarEnt {
   long used;
@@ -100,7 +101,7 @@ deRfun zbarRegister(long base, long length, long flags): long {
 }
 
 deRfun zbarClaim(long bar, long pid): long {
-  if (bar < 0L || bar >= 16L || pid < 1L || pid > 512L) {
+  if (bar < 0L || bar >= 16L || pid < 1L) {
     return -22L;
   }
   array[ZbarEnt] table = zbarSlots();

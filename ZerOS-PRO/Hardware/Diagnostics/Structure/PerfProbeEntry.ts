@@ -1,5 +1,6 @@
 /**
  * PerfProbe 记录与快照的公共形状。只描述宿主侧诊断数据，不是协议。
+ * 宽字段（地址/请求号）超过 JS 安全整数时以十进制字符串保留完整 64 位；安全范围内仍用 number。
  */
 export namespace ZerOS {
   export namespace Hardware {
@@ -31,6 +32,32 @@ export namespace ZerOS {
         TimerFire: 24,
         TimerLost: 25,
         TimerLate: 26,
+        CacheLookup: 27,
+        CacheHit: 28,
+        CacheMiss: 29,
+        CacheEvict: 30,
+        CacheInvalidate: 31,
+        Fault: 32,
+        Request: 33,
+        TraceOverwrite: 34,
+        /** A0 计时点：命令首次向标准输出写出。 */
+        FirstOutput: 35,
+        /** A0 计时点：子进程退出/操作完成。 */
+        OperationComplete: 36,
+        /** A0 计时点：标准输出缓冲冲刷完成。 */
+        Flush: 37,
+        /** A0 计时点：父进程 wait 收割返回。 */
+        Reap: 38,
+        /** A0 计时点：提示符对应的帧实际呈现。 */
+        PromptPresent: 39,
+        /** 等待路径计数：系统调用快速路径。 */
+        FastPath: 40,
+        /** 等待路径计数：回退到监督核 gate。 */
+        Fallback: 41,
+        /** 等待路径计数：协作让出式主动等待。 */
+        ActiveWait: 42,
+        /** 等待路径计数：定时器/事件阻塞式被动等待。 */
+        PassiveBlock: 43,
       } as const;
 
       export type PerfProbeKind = typeof PerfProbeKind[keyof typeof PerfProbeKind];
@@ -62,7 +89,26 @@ export namespace ZerOS {
         [PerfProbeKind.TimerFire]: "timer-fire",
         [PerfProbeKind.TimerLost]: "timer-lost",
         [PerfProbeKind.TimerLate]: "timer-late",
+        [PerfProbeKind.CacheLookup]: "cache-lookup",
+        [PerfProbeKind.CacheHit]: "cache-hit",
+        [PerfProbeKind.CacheMiss]: "cache-miss",
+        [PerfProbeKind.CacheEvict]: "cache-evict",
+        [PerfProbeKind.CacheInvalidate]: "cache-invalidate",
+        [PerfProbeKind.Fault]: "fault",
+        [PerfProbeKind.Request]: "request",
+        [PerfProbeKind.TraceOverwrite]: "trace-overwrite",
+        [PerfProbeKind.FirstOutput]: "first-output",
+        [PerfProbeKind.OperationComplete]: "operation-complete",
+        [PerfProbeKind.Flush]: "flush",
+        [PerfProbeKind.Reap]: "reap",
+        [PerfProbeKind.PromptPresent]: "prompt-present",
+        [PerfProbeKind.FastPath]: "fast-path",
+        [PerfProbeKind.Fallback]: "fallback",
+        [PerfProbeKind.ActiveWait]: "active-wait",
+        [PerfProbeKind.PassiveBlock]: "passive-block",
       };
+
+      export type PerfProbeWide = number | string;
 
       export interface PerfProbeRecord {
         readonly Seq: number;
@@ -71,9 +117,29 @@ export namespace ZerOS {
         readonly Core: number;
         readonly At: number;
         readonly Id: number;
-        readonly A: number;
-        readonly B: number;
-        readonly C: number;
+        readonly Request: PerfProbeWide;
+        readonly RequestHex: string;
+        readonly A: PerfProbeWide;
+        readonly B: PerfProbeWide;
+        readonly C: PerfProbeWide;
+        readonly AHex: string;
+        readonly BHex: string;
+        readonly CHex: string;
+      }
+
+      export interface PerfProbeClockCalibration {
+        /** 已完成跨 Worker 时钟校准的线程数。 */
+        readonly Samples: number;
+        /** 最近一次标定的 Worker→页线程偏移（微秒）。 */
+        readonly LastOffsetMicros: number;
+        /** 最近一次标定的单程误差上界（微秒）。 */
+        readonly LastErrorMicros: number;
+        /** 全部样本中的最大误差上界（微秒）。 */
+        readonly MaxErrorMicros: number;
+        /** 页线程 timeOrigin（毫秒）。 */
+        readonly OwnerTimeOriginMs: number;
+        /** 页线程单调纪元起点（毫秒）。 */
+        readonly OwnerEpochMs: number;
       }
 
       export interface PerfProbeSnapshot {
@@ -81,8 +147,14 @@ export namespace ZerOS {
         readonly Mode?: "event" | "counter";
         readonly Records: number;
         readonly Dropped: number;
+        readonly Overwritten: number;
+        readonly Rejected: number;
+        readonly Written: number;
         readonly Capacity: number;
+        readonly PageBytes: number;
+        readonly Audit: boolean;
         readonly Clock: number;
+        readonly ClockCalibration: PerfProbeClockCalibration;
         readonly Entries: readonly PerfProbeRecord[];
         readonly Counters: Readonly<Record<string, number>>;
       }

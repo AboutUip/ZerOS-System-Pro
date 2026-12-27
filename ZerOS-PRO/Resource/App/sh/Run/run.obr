@@ -26,15 +26,14 @@ import bcmd;
 import bio;
 import bjob;
 import Run.run;
+import memory;
 
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
    ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun u8(long addr): long {
-  __zap__ {
-  }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 
@@ -71,7 +70,7 @@ deRfun doHistory(long home, long state, long work): long {
 
 
 /* 重解析的解析区按嵌套深度分槽：eval 和别名展开可以再进 runText，不能共用一块。
-   每槽：解析结果 262144 字节 + here-document 正文 131072 字节。
+   每槽：解析结果 262144 位 + 保留 131072 位；here-document 正文按需在堆里增长。
    池指针和下面的登记都放在工作区（work.obr），不用 static。
    #DYN 程序和挂上的 .zdll 共用同一段静态区，同槽位会互相覆盖。 */
 deRfun runOut(long home, long work, long depth): long {
@@ -86,14 +85,14 @@ deRfun runOut(long home, long work, long depth): long {
 
 deRfun runDepth(long work, long op): long {
   long slot = nestAt(work);
-  long depth = obr::oct::le64(slot);
+  long depth = (memory::load64(slot));
   if (op > 0L) {
-    obr::oct::le64(slot, depth + 1L);
+    memory::store64(depth + 1L, slot);
     return depth;
   }
   if (depth > 0L) {
     depth = depth - 1L;
-    obr::oct::le64(slot, depth);
+    memory::store64(depth, slot);
   }
   return depth;
 }
@@ -102,10 +101,10 @@ deRfun runDepth(long work, long op): long {
 /* 文本和引号暂存共用一块：文本在 parseLine 后就死了，嵌套里可以重用。 */
 deRfun runScratch(long home, long work): long {
   long slot = scratchBufAt(work);
-  long buf = obr::oct::le64(slot);
+  long buf = (memory::load64(slot));
   if (buf == 0L) {
     buf = obr::proc::alloc(home, 32768L * 8L);
-    obr::oct::le64(slot, buf);
+    memory::store64(buf, slot);
   }
   return buf;
 }
@@ -115,30 +114,30 @@ deRfun runScratch(long home, long work): long {
    runList 进来先用 op 0 清一次，条数才和 pidAt 的下标对得上。 */
 deRfun runTrack(long work, long op, long value): long {
   long tally = trackAt(work, 0L);
-  long count = obr::oct::le64(tally);
+  long count = (memory::load64(tally));
   if (op == 0L) {
-    obr::oct::le64(tally, 0L);
-    obr::oct::le64(trackAt(work, 1L), 0L);
-    obr::oct::le64(trackAt(work, 2L), 0L);
+    memory::store64(0L, tally);
+    memory::store64(0L, trackAt(work, 1L));
+    memory::store64(0L, trackAt(work, 2L));
     return 0L;
   }
   if (op == 1L) {
-    obr::oct::le64(trackAt(work, 1L), value);
-    obr::oct::le64(trackAt(work, 2L), 1L);
-    obr::oct::le64(tally, count + 1L);
+    memory::store64(value, trackAt(work, 1L));
+    memory::store64(1L, trackAt(work, 2L));
+    memory::store64(count + 1L, tally);
     return count;
   }
   if (op == 2L) {
-    obr::oct::le64(trackAt(work, 2L), 0L);
+    memory::store64(0L, trackAt(work, 2L));
     return 0L;
   }
   if (op == 3L) {
     return count;
   }
   if (op == 4L) {
-    return obr::oct::le64(trackAt(work, 2L));
+    return (memory::load64(trackAt(work, 2L)));
   }
-  return obr::oct::le64(trackAt(work, 1L));
+  return (memory::load64(trackAt(work, 1L)));
 }
 
 
@@ -150,12 +149,16 @@ deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, lo
     sayMissing(home, work, "sh: ", cmdArgAt(cmd, command), cmdArgLen(cmd, command), ": command not found\n");
     return 127L;
   }
-  if (packArgs(home, work, out, cmd, command) != 0L || packEnv(home, envTmp) != 0L) {
+  if (packArgs(home, work, out, cmd, command) != 0L) {
     say(home, work, "sh: argument list too long\n");
     return 1L;
   }
+  if (packEnv(home, envTmp) != 0L) {
+    say(home, work, "sh: environment too large\n");
+    return 1L;
+  }
   plantRaw(home, destAt(work), got);
-  long spawnCore = obr::oct::le64(work + 50048L);
+  long spawnCore = (memory::load64(work + 50048L));
   long spawned = obr::proc::spawn(home, spawnCore);
   if (spawned != 0L) {
     string why = ": cannot execute\n";
@@ -171,7 +174,7 @@ deRfun dispatchExternal(long home, long bs, long work, long out, long envTmp, lo
   }
   long pid = obr::proc::slot(home, 192L);
   long slot = runTrack(work, 1L, pid);
-  obr::oct::le64(pidAt(work, slot), pid);
+  memory::store64(pid, pidAt(work, slot));
   return -1L;
 }
 
@@ -278,8 +281,6 @@ deRfun doBuiltin(long home, long bs, long state, long work, long out, long env, 
       return bvUnset(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     case 38L:
       return bjWait(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
-    case 39L:
-      return bsu(home, bs, state, work, out, env, envTmp, body, cmd, command, status, leaving);
     default:
       return -1L;
   }
@@ -298,9 +299,15 @@ deRfun runText(long home, long bs, long state, long work, long env, long envTmp,
   long out = runOut(home, work, depth);
   long body = out + 262144L;
   long code = 0L;
-  if (parseLine(text, textLen, out, status) != 0L) {
-    sayErr(home, "sh: syntax error\n");
-    code = 2L;
+  long parsed = parseLine(text, textLen, out, status);
+  if (parsed != 0L) {
+    if (parsed == 2L) {
+      sayErr(home, "sh: out of memory\n");
+      code = 1L;
+    } else {
+      sayErr(home, "sh: syntax error\n");
+      code = 2L;
+    }
   } else if (hdCount(out) > 0L) {
     sayErr(home, "sh: here-document not supported here\n");
     code = 2L;
@@ -372,10 +379,8 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
   if (hit >= 0L) {
     long cached = bsHashPathAt(bs, hit);
     long cachedLen = bsHashPathLen(bs, hit);
-    plantRaw(home, cached, cachedLen);
-    long kind = fileKind(home);
-    if (kind == 1L || kind == 5L) {
-      obr::oct::copy(cached, destAt(work), cachedLen);
+    if (cachedLen >= 1L) {
+      memory::move(destAt(work), cached, cachedLen);
       return cachedLen;
     }
   }
@@ -394,19 +399,19 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
       cursor = cursor + 1L;
     }
     long compLen = cursor - start;
-    long join = work + 42000L;
+    long join = joinAt(work);
     long joined = 0L;
     if (compLen == 0L) {
       joined = normalize(work, name, nameLen);
     } else {
-      obr::oct::copy(path + start * 8L, join, compLen);
+      memory::move(join, path + start * 8L, compLen);
       joined = compLen;
       if (u8(join + (joined - 1L) * 8L) != 47L) {
-        obr::oct::put(join + joined * 8L, 0L, 47L);
+        memory::storeOctet(47L, (join + joined * 8L) + (0L) * 8L);
         joined = joined + 1L;
       }
-      if (joined + nameLen <= 1024L) {
-        obr::oct::copy(name, join + joined * 8L, nameLen);
+      if (joined + nameLen <= 8192L) {
+        memory::move(join + joined * 8L, name, nameLen);
         joined = joined + nameLen;
         joined = normalize(work, join, joined);
       } else {
@@ -417,6 +422,7 @@ deRfun resolve(long home, long bs, long work, long env, long name, long nameLen)
       plantRaw(home, destAt(work), joined);
       long kind = fileKind(home);
       if (kind == 1L || kind == 5L) {
+        bsHashPut(bs, name, nameLen, destAt(work), joined);
         return joined;
       }
     }
@@ -540,71 +546,7 @@ deRfun waitCode(long home, long pid): long {
 }
 
 
-/* 结束词在命令区后面。布局和 edit.obr 一致，头文件不导出。 */
-deRfun hdBase(long out): long {
-  return out + 102400L;
-}
-
-
-deRfun hdSlot(long out, long index): long {
-  return hdBase(out) + 64L + index * 1280L;
-}
-
-
-deRfun hdCount(long out): long {
-  return obr::oct::le64(hdBase(out));
-}
-
-
-deRfun hdCmd(long out, long index): long {
-  return obr::oct::le64(hdSlot(out, index));
-}
-
-
-deRfun hdStrip(long out, long index): long {
-  return obr::oct::le64(hdSlot(out, index) + 64L);
-}
-
-
-deRfun hdDelimLen(long out, long index): long {
-  return obr::oct::le64(hdSlot(out, index) + 128L);
-}
-
-
-deRfun hdBodyLen(long out, long index): long {
-  return obr::oct::le64(hdSlot(out, index) + 192L);
-}
-
-
-deRfun hdSetBody(long out, long index, long length): void {
-  obr::oct::le64(hdSlot(out, index) + 192L, length);
-}
-
-
-deRfun hdDelimAt(long out, long index): long {
-  return hdSlot(out, index) + 256L;
-}
-
-
-/* 这一命令的标准输入若已被 < 占上，here-document 只读掉并丢掉。否则最后一份才接到描述符 0。 */
-deRfun hdLast(long out, long cmd): long {
-  if (cmd < 0L) {
-    return -1L;
-  }
-  if (cmdRedir(cmdOf(out, cmd)) == 3L) {
-    return -1L;
-  }
-  long total = hdCount(out);
-  long found = -1L;
-  long index = 0L;
-  while (index < total) {
-    if (hdCmd(out, index) == cmd) {
-      found = index;
-    }
-    index = index + 1L;
-  }
-  return found;
-}
+/* here-document 描述符和字段读写由 parse 导出。 */
 
 
 deRfun sameBytes(long left, long leftLen, long right, long rightLen): long {
@@ -622,28 +564,10 @@ deRfun sameBytes(long left, long leftLen, long right, long rightLen): long {
 }
 
 
-/* 一份正文最多 4096 个八位组，含每行末尾的换行。四份并排，互不覆盖。 */
-deRfun bodyAt(long body, long index): long {
-  return body + index * 32768L;
-}
-
-
-deRfun appendBody(long dest, long have, long src, long count): long {
-  if (have < 0L || count < 0L || have + count + 1L > 4096L) {
-    return -1L;
-  }
-  long index = 0L;
-  while (index < count) {
-    obr::oct::put(dest + (have + index) * 8L, 0L, u8(src + index * 8L));
-    index = index + 1L;
-  }
-  obr::oct::put(dest + (have + count) * 8L, 0L, 10L);
-  return have + count + 1L;
-}
-
-
-/* 结束行返回 1，正文行返回 0。<<- 先去掉行首制表符再比、再收下。 */
-deRfun absorbLine(long state, long out, long body, long index, long* tooBig): long {
+/* 结束行返回 1，正文行返回 0。<<- 先去掉行首制表符再比、再收下。
+   生效的正文块从堆按需倍增，容量不够时复制旧内容并释放旧块；分配或扩容失败把 tooBig 置 1，
+   仍继续吞到结束行，不当成成功。 */
+deRfun absorbLine(long home, long state, long out, long index, long* tooBig): long {
   long line = obr::line::lineBytes(state);
   long lineLen = obr::line::editLen(state);
   long skip = 0L;
@@ -658,21 +582,61 @@ deRfun absorbLine(long state, long out, long body, long index, long* tooBig): lo
     return 1L;
   }
   if (*tooBig == 0L && hdLast(out, hdCmd(out, index)) == index) {
-    long next = appendBody(bodyAt(body, index), hdBodyLen(out, index), from, count);
-    if (next < 0L) {
+    long have = hdBodyLen(out, index);
+    long need = have + count + 1L;
+    if (have < 0L || count < 0L || need <= have) {
       *tooBig = 1L;
-    } else {
-      hdSetBody(out, index, next);
+      return 0L;
     }
+    long addr = hdBodyAddr(out, index);
+    long cap = hdBodyCap(out, index);
+    if (need > cap) {
+      long next = cap;
+      if (next < 1024L) {
+        next = 1024L;
+      }
+      while (next < need) {
+        long grown = next + next;
+        if (grown <= next) {
+          *tooBig = 1L;
+          return 0L;
+        }
+        next = grown;
+      }
+      long made = obr::proc::alloc(home, next * 8L);
+      if (made == 0L || made < home) {
+        *tooBig = 1L;
+        return 0L;
+      }
+      if (have > 0L && addr != 0L) {
+        if (memory::move(made, addr, have) != have) {
+          obr::proc::free(home, made, next * 8L);
+          *tooBig = 1L;
+          return 0L;
+        }
+      }
+      if (addr != 0L) {
+        obr::proc::free(home, addr, cap * 8L);
+      }
+      hdSetBodyAddr(out, index, made);
+      hdSetBodyCap(out, index, next);
+      addr = made;
+    }
+    if (count > 0L && memory::move(addr + have * 8L, from, count) != count) {
+      *tooBig = 1L;
+      return 0L;
+    }
+    memory::storeOctet(10L, addr + (have + count) * 8L);
+    hdSetBodyLen(out, index, need);
   }
   return 0L;
 }
 
 
-/* 控制台写不看文件偏移，管道一满又会把写的人睡下。正文先放在堆里，不超过 4096 才一次写进管道。
-   成功返回读端。超过 4096 或没写完返回 -1。建不出管道返回 -2。 */
+/* 正文块本身就在堆里，直接经服务 79 写进动态管道；不再复制到固定窗口，也不再按 4096 截断。
+   成功返回读端。正文写失败返回 -3，参数非法返回 -1，建不出管道返回 -2。 */
 deRfun attachHere(long home, long addr, long count): long {
-  if (count < 0L || count > 4096L) {
+  if (count < 0L) {
     return -1L;
   }
   if (obr::proc::pipe(home) != 0L) {
@@ -681,16 +645,15 @@ deRfun attachHere(long home, long addr, long count): long {
   long reading = obr::proc::slot(home, 128L);
   long writing = obr::proc::slot(home, 192L);
   if (count > 0L) {
-    long index = 0L;
-    long bytes = obr::proc::bytes(home);
-    while (index < count) {
-      obr::oct::put(bytes + index * 8L, 0L, u8(addr + index * 8L));
-      index = index + 1L;
-    }
-    if (obr::proc::write(home, writing, 0L, count) != 0L || obr::proc::slot(home, 320L) != count) {
+    if (addr == 0L) {
       closeFd(home, reading);
       closeFd(home, writing);
-      return -1L;
+      return -3L;
+    }
+    if (obr::proc::writeFrom(home, writing, 0L, addr, count) != 0L || obr::proc::slot(home, 320L) != count) {
+      closeFd(home, reading);
+      closeFd(home, writing);
+      return -3L;
     }
   }
   closeFd(home, writing);
@@ -703,21 +666,22 @@ deRfun dropWrite(long home, long work, long index, long pipes): void {
   if (index < 0L || index >= pipes) {
     return;
   }
-  long wr = obr::oct::le64(pipeWriteAt(work, index));
+  long wr = (memory::load64(pipeWriteAt(work, index)));
   if (wr >= 0L) {
     closeFd(home, wr);
-    obr::oct::le64(pipeWriteAt(work, index), -1L);
+    memory::store64(-1L, pipeWriteAt(work, index));
   }
 }
 
 
-deRfun closeHere(long home, long work): void {
+deRfun closeHere(long home, long out): void {
   long index = 0L;
-  while (index < 4L) {
-    long fd = obr::oct::le64(hereFdAt(work, index));
+  long total = hdCount(out);
+  while (index < total) {
+    long fd = hdFd(out, index);
     if (fd >= 0L) {
       closeFd(home, fd);
-      obr::oct::le64(hereFdAt(work, index), -1L);
+      hdSetFd(out, index, -1L);
     }
     index = index + 1L;
   }
@@ -727,6 +691,8 @@ deRfun closeHere(long home, long work): void {
 deRfun hereFail(long home, long work, long got): void {
   if (got == -2L) {
     say(home, work, "sh: pipe failed\n");
+  } else if (got == -3L) {
+    say(home, work, "sh: here-document write failed\n");
   } else {
     say(home, work, "sh: here-document too large\n");
   }
@@ -759,12 +725,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     return 1L;
   }
   runTrack(work, 0L, 0L);
-  obr::oct::le64(work + 50048L, 0L);
-  long slot = 0L;
-  while (slot < 4L) {
-    obr::oct::le64(hereFdAt(work, slot), -1L);
-    slot = slot + 1L;
-  }
+  memory::store64(0L, work + 50048L);
   long pipes = count - 1L;
   long index = 0L;
   long lazy = listHere(out, first, count);
@@ -773,22 +734,22 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
       if (obr::proc::pipe(home) != 0L) {
         long back = 0L;
         while (back < index) {
-          closeFd(home, obr::oct::le64(pipeReadAt(work, back)));
-          closeFd(home, obr::oct::le64(pipeWriteAt(work, back)));
+          closeFd(home, (memory::load64(pipeReadAt(work, back))));
+          closeFd(home, (memory::load64(pipeWriteAt(work, back))));
           back = back + 1L;
         }
-        closeHere(home, work);
+        closeHere(home, out);
         say(home, work, "sh: pipe failed\n");
         return 1L;
       }
-      obr::oct::le64(pipeReadAt(work, index), obr::proc::slot(home, 128L));
-      obr::oct::le64(pipeWriteAt(work, index), obr::proc::slot(home, 192L));
+      memory::store64(obr::proc::slot(home, 128L), pipeReadAt(work, index));
+      memory::store64(obr::proc::slot(home, 192L), pipeWriteAt(work, index));
       index = index + 1L;
     }
   } else {
     while (index < pipes) {
-      obr::oct::le64(pipeReadAt(work, index), -1L);
-      obr::oct::le64(pipeWriteAt(work, index), -1L);
+      memory::store64(-1L, pipeReadAt(work, index));
+      memory::store64(-1L, pipeWriteAt(work, index));
       index = index + 1L;
     }
   }
@@ -798,7 +759,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
   long pids = 0L;
   index = 0L;
   while (index < count) {
-    if (lazy == 1L && index < pipes && obr::oct::le64(pipeReadAt(work, index)) < 0L) {
+    if (lazy == 1L && index < pipes && (memory::load64(pipeReadAt(work, index))) < 0L) {
       if (obr::proc::pipe(home) != 0L) {
         say(home, work, "sh: pipe failed\n");
         lastStatus = 1L;
@@ -806,8 +767,8 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
         index = count;
         continue;
       }
-      obr::oct::le64(pipeReadAt(work, index), obr::proc::slot(home, 128L));
-      obr::oct::le64(pipeWriteAt(work, index), obr::proc::slot(home, 192L));
+      memory::store64(obr::proc::slot(home, 128L), pipeReadAt(work, index));
+      memory::store64(obr::proc::slot(home, 192L), pipeWriteAt(work, index));
     }
     long cmd = cmdOf(out, first + index);
     long argc = cmdArgc(cmd);
@@ -818,21 +779,21 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     long hereFd = -1L;
     long live = -1L;
     if (index > 0L) {
-      inFd = obr::oct::le64(pipeReadAt(work, index - 1L));
+      inFd = (memory::load64(pipeReadAt(work, index - 1L)));
     }
     if (index + 1L < count) {
-      outFd = obr::oct::le64(pipeWriteAt(work, index));
+      outFd = (memory::load64(pipeWriteAt(work, index)));
     }
     live = hdLast(out, first + index);
     if (live >= 0L) {
-      hereFd = obr::oct::le64(hereFdAt(work, live));
+      hereFd = hdFd(out, live);
       if (hereFd < 0L) {
-        if (index > 0L && inFd >= 0L && inFd == obr::oct::le64(pipeReadAt(work, index - 1L))) {
+        if (index > 0L && inFd >= 0L && inFd == (memory::load64(pipeReadAt(work, index - 1L)))) {
           closeFd(home, inFd);
-          obr::oct::le64(pipeReadAt(work, index - 1L), -1L);
+          memory::store64(-1L, pipeReadAt(work, index - 1L));
           inFd = -1L;
         }
-        hereFd = attachHere(home, bodyAt(body, live), hdBodyLen(out, live));
+        hereFd = attachHere(home, hdBodyAddr(out, live), hdBodyLen(out, live));
         if (hereFd < 0L) {
           hereFail(home, work, hereFd);
           lastStatus = 1L;
@@ -840,7 +801,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
           index = count;
           continue;
         }
-        obr::oct::le64(hereFdAt(work, live), hereFd);
+        hdSetFd(out, live, hereFd);
       }
       inFd = hereFd;
     }
@@ -851,7 +812,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
         if (opened < 0L) {
           if (hereFd >= 0L) {
             closeFd(home, hereFd);
-            obr::oct::le64(hereFdAt(work, live), -1L);
+            hdSetFd(out, live, -1L);
           }
           sayMissing(home, work, "sh: ", cmdRedirAt(cmd), cmdRedirLen(cmd), ": No such file or directory\n");
           lastStatus = 1L;
@@ -863,7 +824,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
       }
       if (hereFd >= 0L) {
         closeFd(home, hereFd);
-        obr::oct::le64(hereFdAt(work, live), -1L);
+        hdSetFd(out, live, -1L);
         hereFd = -1L;
       }
       if (lazy == 1L) {
@@ -884,7 +845,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
         steered = 0L;
       } else {
         closeFd(home, hereFd);
-        obr::oct::le64(hereFdAt(work, live), -1L);
+        hdSetFd(out, live, -1L);
         hereFd = -1L;
         inFd = 0L;
       }
@@ -919,7 +880,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
       } else {
         /* fd 1 换成了重定向目标，输出位移从头记：`>` 是截断后从 0 写，
            `>>` 由内核按追加处理、不看位移，管道也不看。 */
-        obr::oct::le64(outOffAt(work), 0L);
+        memory::store64(0L, outOffAt(work));
       }
     }
     if (extra >= 0L && extra != 0L && extra != 1L) {
@@ -927,7 +888,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     }
     if (hereFd >= 0L && hereFd != 0L && hereFd != 1L) {
       closeFd(home, hereFd);
-      obr::oct::le64(hereFdAt(work, live), -1L);
+      hdSetFd(out, live, -1L);
       hereFd = -1L;
     }
     if (steered == 0L) {
@@ -952,7 +913,15 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
       id = builtinId(cmdArgAt(cmd, command), cmdArgLen(cmd, command));
     }
     /* 赋值都进 envTmp；特殊内建和纯赋值行按 POSIX 再落进壳环境。 */
-    copyEnv(env, envTmp);
+    if (copyEnv(env, envTmp) != 0L) {
+      restore(home, saveIn, 0L);
+      restore(home, saveOut, 1L);
+      sayErr(home, "sh: out of memory\n");
+      lastStatus = 1L;
+      lastExternal = 0L;
+      index = count;
+      continue;
+    }
     long cursor = 0L;
     while (cursor < command) {
       long word = cmdArgAt(cmd, cursor);
@@ -972,7 +941,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     } else {
       long code = 0L;
       /* 管道前一段可能已经占着任何用户核；统一交给内核选择。 */
-      obr::oct::le64(work + 50048L, 0L);
+      memory::store64(0L, work + 50048L);
       code = runWord(home, bs, state, work, out, env, envTmp, body, cmd, command, prior, leaving, 1L);
       if (code >= 0L) {
         lastStatus = code;
@@ -1001,26 +970,26 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
   index = 0L;
   while (index < pipes) {
     /* 关掉这一支管道的写端。 */
-    closeFd(home, obr::oct::le64(pipeWriteAt(work, index)));
+    closeFd(home, (memory::load64(pipeWriteAt(work, index))));
     index = index + 1L;
   }
-  closeHere(home, work);
+  closeHere(home, out);
   if (back == 1L) {
     index = 0L;
     while (index < pipes) {
-      closeFd(home, obr::oct::le64(pipeReadAt(work, index)));
-      obr::oct::le64(pipeReadAt(work, index), -1L);
+      closeFd(home, (memory::load64(pipeReadAt(work, index))));
+      memory::store64(-1L, pipeReadAt(work, index));
       index = index + 1L;
     }
     if (pids > 0L) {
-      long pid0 = obr::oct::le64(pidAt(work, 0L));
+      long pid0 = (memory::load64(pidAt(work, 0L)));
       long pid1 = 0L;
       long pid2 = 0L;
       if (pids > 1L) {
-        pid1 = obr::oct::le64(pidAt(work, 1L));
+        pid1 = (memory::load64(pidAt(work, 1L)));
       }
       if (pids > 2L) {
-        pid2 = obr::oct::le64(pidAt(work, 2L));
+        pid2 = (memory::load64(pidAt(work, 2L)));
       }
       long noted = bjNote(home, work, out, first, count, pid0, pid1, pid2, pids);
       if (noted != 0L) {
@@ -1031,7 +1000,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
         }
         index = 0L;
         while (index < pids) {
-          waitCode(home, obr::oct::le64(pidAt(work, index)));
+          waitCode(home, (memory::load64(pidAt(work, index))));
           index = index + 1L;
         }
         return 1L;
@@ -1042,7 +1011,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
   }
   index = 0L;
   while (index < pids) {
-    long pid = obr::oct::le64(pidAt(work, index));
+    long pid = (memory::load64(pidAt(work, index)));
     long code = waitCode(home, pid);
     if (lastExternal == 1L && pid == lastPid) {
       lastStatus = code;
@@ -1050,7 +1019,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
     if (index == 0L) {
       long closing = 0L;
       while (closing < pipes) {
-        closeFd(home, obr::oct::le64(pipeReadAt(work, closing)));
+        closeFd(home, (memory::load64(pipeReadAt(work, closing))));
         closing = closing + 1L;
       }
     }
@@ -1061,8 +1030,8 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
   if (pids == 0L) {
     index = 0L;
     while (index < pipes) {
-      closeFd(home, obr::oct::le64(pipeReadAt(work, index)));
-      obr::oct::le64(pipeReadAt(work, index), -1L);
+      closeFd(home, (memory::load64(pipeReadAt(work, index))));
+      memory::store64(-1L, pipeReadAt(work, index));
       index = index + 1L;
     }
   }
@@ -1070,7 +1039,7 @@ deRfun runList(long home, long bs, long state, long work, long out, long list, l
 }
 
 
-/* out 里已经是拆好的命令。here-document 的正文在 body，一份 4096 个八位组。
+/* out 里已经是拆好的命令。here-document 正文由 parse 描述符指向按需增长的堆块。
    set -e：独立列表（没有 &&/|| 连着）失败就让壳退出，状态就是失败值。 */
 deRfun runParsed(long home, long bs, long state, long work, long out, long env, long envTmp, long previous, long body, long* leaving): long {
   /* 这一行开始执行。宿主在 svc 边界开命令 span，提示符再关。 */

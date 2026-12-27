@@ -1,0 +1,240 @@
+/* service：管理 /etc/init.conf 里的服务启动项并查询运行状态。
+   服务端是内核服务 101；本命令自己不解析配置，也不直接启动进程。
+   用法：
+     service [list]
+     service status NAME
+     service start|stop|restart NAME
+     service enable|disable NAME
+     service reload
+     service -h|--help
+   读操作对所有用户开放；启停与配置修改由内核要求 CAP_SERVICE。退出码 0 成功、1 失败。 */
+#VERSION 2
+#DYN
+import obr.sys.os;
+import obr.sys.print;
+import obr.proc.exit;
+import obr.proc.proc;
+import obr.text.text;
+import obr.text.num;
+import memory;
+
+deRfun svcDec(long value): string {
+  return obr::num::text(value);
+}
+
+deRfun svcErr(long home, string text): void {
+  long n = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  if (n > 0L) {
+    obr::proc::write(home, 2L, 0L, n);
+  }
+}
+
+deRfun svcStop(long home, long code): int {
+  obr::print::flush(home);
+  long got = obr::exit::once(code);
+  return (int)got;
+}
+
+deRfun svcHelp(long home): int {
+  obr::print::text(home, "usage: service [COMMAND] [NAME]\n");
+  obr::print::text(home, "Manage ZerOS services configured in /etc/init.conf.\n\n");
+  obr::print::text(home, "  list                     list services (default)\n");
+  obr::print::text(home, "  status NAME              show service state\n");
+  obr::print::text(home, "  start NAME               start a service\n");
+  obr::print::text(home, "  stop NAME                stop a service\n");
+  obr::print::text(home, "  restart NAME             restart a service\n");
+  obr::print::text(home, "  enable NAME              enable a service at boot\n");
+  obr::print::text(home, "  disable NAME             disable a service at boot\n");
+  obr::print::text(home, "  reload                   reload /etc/init.conf\n");
+  obr::print::text(home, "  -h, --help               show this help and exit\n");
+  return svcStop(home, 0L);
+}
+
+deRfun svcCall(long home, long op, long a0): long {
+  memory::store64(op, home + 128L);
+  memory::store64(a0, home + 192L);
+  return obr::os::svc(101L);
+}
+
+deRfun svcPutName(long home, string name): long {
+  if (length(name) < 1 || length(name) > 32) { return 0L; }
+  long base = obr::proc::bytes(home);
+  long n = obr::text::encode(base, 63L, name);
+  if (n < 1L) { return 0L; }
+  memory::storeOctet(0L, base + n * 8L);
+  return 1L;
+}
+
+deRfun svcReadName(long home): string {
+  long base = obr::proc::bytes(home);
+  long len = 0L;
+  while (len < 64L) {
+    long ch = memory::loadOctet(base + len * 8L) & 255L;
+    if (ch == 0L) { break; }
+    len = len + 1L;
+  }
+  if (len < 1L) { return ""; }
+  long ok = 0L;
+  string name = obr::text::decode(base, len, &ok);
+  if (ok != 1L) { return ""; }
+  return name;
+}
+
+deRfun svcWord(long home, long slot): long {
+  return memory::load64(home + 640L + slot * 64L);
+}
+
+deRfun svcStateText(long state): string {
+  if (state == 1L) { return "running"; }
+  if (state == 2L) { return "failed"; }
+  return "stopped";
+}
+
+deRfun svcRestartText(long value): string {
+  if (value == 2L) { return "always"; }
+  if (value == 1L) { return "on-failure"; }
+  return "never";
+}
+
+deRfun svcReport(long home, string name, string action, long code): int {
+  if (code == 0L) {
+    obr::print::text(home, name + ": " + action + "\n");
+    return 0;
+  }
+  if (code == -13L) {
+    svcErr(home, "service: permission denied\n");
+  } else if (code == -2L) {
+    svcErr(home, "service: unknown service: " + name + "\n");
+  } else if (code == -16L) {
+    svcErr(home, "service: resource busy: " + name + "\n");
+  } else if (code == -22L) {
+    svcErr(home, "service: invalid service or configuration\n");
+  } else if (code == -7L) {
+    svcErr(home, "service: configuration too large\n");
+  } else {
+    svcErr(home, "service: " + action + " failed (" + svcDec(code) + ")\n");
+  }
+  return 1;
+}
+
+deRfun svcList(long home): int {
+  long count = svcCall(home, 1L, 0L);
+  if (count < 0L) {
+    svcErr(home, "service: cannot read service table\n");
+    return 1;
+  }
+  obr::print::text(home, "NAME STATE ENABLED PID CONSOLE\n");
+  long index = 0L;
+  while (index < count) {
+    long rc = svcCall(home, 2L, index);
+    if (rc != 0L) {
+      svcErr(home, "service: cannot read service entry\n");
+      return 1;
+    }
+    string name = svcReadName(home);
+    long enabled = svcWord(home, 0L);
+    long state = svcWord(home, 1L);
+    long pid = svcWord(home, 2L);
+    long slot = svcWord(home, 3L);
+    obr::print::text(home, name + " " + svcStateText(state) + " "
+        + (enabled == 1L ? "yes" : "no") + " " + svcDec(pid) + " " + svcDec(slot) + "\n");
+    index = index + 1L;
+  }
+  return 0;
+}
+
+deRfun svcStatus(long home, string name): int {
+  if (svcPutName(home, name) == 0L) {
+    svcErr(home, "service: invalid service name\n");
+    return 1;
+  }
+  long rc = svcCall(home, 3L, 0L);
+  if (rc != 0L) {
+    if (rc == -2L) { svcErr(home, "service: unknown service: " + name + "\n"); }
+    else if (rc == -22L) { svcErr(home, "service: invalid service name\n"); }
+    else { svcErr(home, "service: status failed (" + svcDec(rc) + ")\n"); }
+    return 1;
+  }
+  string shown = svcReadName(home);
+  long enabled = svcWord(home, 0L);
+  long state = svcWord(home, 1L);
+  long pid = svcWord(home, 2L);
+  long slot = svcWord(home, 3L);
+  long restart = svcWord(home, 4L);
+  long restarts = svcWord(home, 5L);
+  long lastExit = svcWord(home, 6L);
+  long uid = svcWord(home, 7L);
+  long gid = svcWord(home, 8L);
+  obr::print::text(home, "name: " + (length(shown) > 0 ? shown : name) + "\n");
+  obr::print::text(home, "state: " + svcStateText(state) + "\n");
+  obr::print::text(home, "enabled: " + (enabled == 1L ? "yes" : "no") + "\n");
+  obr::print::text(home, "pid: " + svcDec(pid) + "\n");
+  obr::print::text(home, "console: " + svcDec(slot) + "\n");
+  obr::print::text(home, "restart: " + svcRestartText(restart) + "\n");
+  obr::print::text(home, "restarts: " + svcDec(restarts) + "\n");
+  obr::print::text(home, "last-exit: " + svcDec(lastExit) + "\n");
+  obr::print::text(home, "uid: " + svcDec(uid) + "\n");
+  obr::print::text(home, "gid: " + svcDec(gid) + "\n");
+  return 0;
+}
+
+deRfun svcMutate(long home, string action, string name, long op): int {
+  if (svcPutName(home, name) == 0L) {
+    svcErr(home, "service: invalid service name\n");
+    return 1;
+  }
+  long rc = svcCall(home, op, 0L);
+  return svcReport(home, name, action, rc);
+}
+
+deRfun main(array[string] args): int {
+  long home = obr::proc::home();
+  int count = length(args);
+  string command = "list";
+  string name = "";
+  if (count >= 2) {
+    command = args[1];
+  }
+  if (command == "-h" || command == "--help") {
+    return svcHelp(home);
+  }
+  if (command == "list") {
+    if (count != 2) {
+      svcErr(home, "service: list takes no operands\n");
+      return 1;
+    }
+    long rc = svcList(home);
+    return svcStop(home, rc);
+  }
+  if (command == "reload") {
+    if (count != 2) {
+      svcErr(home, "service: reload takes no operands\n");
+      return 1;
+    }
+    long rc = svcCall(home, 9L, 0L);
+    if (rc == 0L) {
+      obr::print::text(home, "service: reloaded\n");
+      return svcStop(home, 0L);
+    }
+    return svcStop(home, svcReport(home, "config", "reload", rc));
+  }
+  if (command == "status" || command == "start" || command == "stop" || command == "restart"
+      || command == "enable" || command == "disable") {
+    if (count != 3) {
+      svcErr(home, "service: " + command + " requires exactly one service name\n");
+      return 1;
+    }
+    name = args[2];
+    if (command == "status") {
+      return svcStop(home, svcStatus(home, name));
+    }
+    long op = 4L;
+    if (command == "stop") { op = 5L; }
+    else if (command == "restart") { op = 6L; }
+    else if (command == "enable") { op = 7L; }
+    else if (command == "disable") { op = 8L; }
+    return svcStop(home, svcMutate(home, command, name, op));
+  }
+  svcErr(home, "service: invalid command: " + command + "\nTry 'service --help' for more information.\n");
+  return 1;
+}

@@ -70,6 +70,8 @@ struct Thread {
   long needResched;
 }
 
+deRfun procCapacity(): long;
+deRfun procAlloc(long ppid): long;
 deRfun procInit(): long;
 deRfun procCurrentPid(): long;
 deRfun procSetCurrent(long pid): long;
@@ -77,7 +79,36 @@ deRfun procFdTable(long pid): long;
 deRfun procBindCore(long pid, long core): long;
 deRfun procCore(long pid): long;
 deRfun procByCore(long core): long;
+deRfun procCoreOwners(): array[long];
+deRfun procCoreOwnerMask(long mode, long bits): long;
+deRfun procCoreHome(long core): long;
+deRfun procCoreSpan(long core): long;
+deRfun procBound(long core, long origin, long span): void;
+deRfun procUnbound(long core): void;
+deRfun procCoreLow(long mask): long;
+deRfun procQueuedState(long mode, long delta): long;
 deRfun procSpawn(long ppid, long core, long fdTable): long;
+/* 上下文/地址窗与核解耦的调度接口。 */
+deRfun procSetActive(long core, long pid): void;
+deRfun procWindowBase(long pid): long;
+deRfun procWindowSpan(long pid): long;
+deRfun procLoaded(long pid): long;
+deRfun procSetWindowOwned(long pid, long owned): long;
+deRfun procCtxSlotBase(): long;
+deRfun procCtxSlotCapacity(): long;
+deRfun procCtxSlotUsed(): long;
+deRfun procCtxSlotOwner(long slot): long;
+deRfun procThreadCtxSlot(long tid): long;
+deRfun procThreadResident(long tid): long;
+deRfun procThreadPid(long tid): long;
+deRfun procSetThreadQueued(long tid, long value): long;
+deRfun procQueueThread(long tid): long;
+deRfun procDequeueThread(long tid): long;
+deRfun procActivateOnCore(long pid, long core): long;
+deRfun procCtxCapture(long pid, long core, long allowSvc): long;
+deRfun procCtxRestore(long pid, long core): long;
+deRfun procRelocate(long pid, long core): long;
+deRfun procPrepareInstall(long core): long;
 deRfun procSetWait(long pid, long statusAt): long;
 deRfun procWaiting(long pid): long;
 deRfun procExitNotify(long pid, long code, long* parentPid): long;
@@ -91,6 +122,10 @@ deRfun procEuid(long pid): long;
 deRfun procGid(long pid): long;
 deRfun procEgid(long pid): long;
 deRfun procUmask(long pid, long mode, long set): long;
+/* 每进程 rlimit：resource 0..15。read 返回 1 表示已显式设置并写入 current/maximum，
+   返回 0 表示仍用内核默认，-3 表示进程非法。write 返回 0 或 -3/-22。 */
+deRfun procLimitRead(long pid, long resource, long* current, long* maximum): long;
+deRfun procLimitWrite(long pid, long resource, long current, long maximum): long;
 deRfun procSetUid(long pid, long uid, long gid): long;
 /* 任意 uid/gid 变更；仅 auth login_commit 的 token 路径使用。 */
 deRfun procSetUidForced(long pid, long uid, long gid): long;
@@ -100,12 +135,18 @@ deRfun procCapsEffective(long pid): long;
 deRfun procCapsBounding(long pid): long;
 deRfun procSetCaps(long pid, long permitted, long effective): long;
 deRfun procCap(long pid, long bit): long;
+deRfun procGroupsCopy(long parent, long child): void;
+deRfun procSetGroups(long pid, array[long] groups, long count): long;
+deRfun procGroupCount(long pid): long;
+deRfun procGroupAt(long pid, long index): long;
+deRfun procInGroup(long pid, long gid): long;
 deRfun procSignal(long pid, long sig): long;
 /* 向整个进程组投递；用于 pty line discipline 的 SIGINT/SIGTSTP/SIGQUIT。 */
 deRfun procSignalJob(long pgid, long sig, long except): long;
 deRfun procSignalGroup(long pgid, long sig): long;
 deRfun procTakeSignal(long pid): long;
 deRfun procSignalPending(long pid): long;
+deRfun procSignalAny(): long;
 deRfun procSetSignalMask(long pid, long mask): long;
 deRfun procSignalMask(long pid): long;
 deRfun procSignalIgnore(long pid, long sig, long action): long;
@@ -114,6 +155,11 @@ deRfun procSignalHandled(long pid, long sig): long;
 deRfun procTakeUnhandledSignal(long pid): long;
 deRfun procClearSignal(long pid, long sig): long;
 deRfun procPgid(long pid): long;
+/* 索引遍历：pgid 组成员链与全局进程链；0 表示结束。 */
+deRfun procGroupFirst(long pgid): long;
+deRfun procGroupNext(long pid): long;
+deRfun procAllFirst(): long;
+deRfun procAllNext(long pid): long;
 deRfun procSetPgid(long pid, long pgid): long;
 deRfun procSid(long pid): long;
 deRfun procSetSid(long pid): long;
@@ -143,6 +189,11 @@ deRfun threadChooseCore(long mask): long;
 deRfun threadSetAffinity(long tid, long mask): long;
 deRfun threadMigrate(long tid, long core): long;
 deRfun threadSetState(long tid, long state): long;
+/* 原子 waitq wake/timer -> thread BLOCKED->RUNNABLE + rq 入队。
+   内部按 waitqLock 后 schedLock 顺序持锁（owner>0）；成功返回唤醒数，
+   任一等待者非法或入队失败则回滚已改线程、WOKEN 槽与队列 seq。 */
+deRfun waitqWakeRunnable(long queue, long count, long owner): long;
+deRfun waitqTimerRunnable(long queue, long now, long owner): long;
 deRfun procFork(long parent): long;
 deRfun procExit(long pid, long code): long;
 deRfun procWait(long parent): long;
@@ -150,3 +201,48 @@ deRfun procWait(long parent): long;
 deRfun procWaitFor(long parent, long target): long;
 deRfun procState(long pid): long;
 deRfun procWaitStatus(): long;
+/* D2 fork+exec / orphan / thread lifecycle helpers. */
+deRfun procForkUser(long parent, long childCore): long;
+deRfun procForkShadowAbort(long child): long;
+deRfun procForkShadowRelease(long child): long;
+deRfun procForkHold(long pid): long;
+deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span): long;
+deRfun procIdleCore(long exclude): long;
+deRfun procSetWindow(long pid, long base, long span, long owned, long loaded): long;
+deRfun procWindowOwned(long pid): long;
+deRfun procGuestHeapGet(long pid, long slot): long;
+deRfun procGuestHeapSet(long pid, long slot, long value): void;
+deRfun procGuestHeapReset(long pid): void;
+deRfun procArgOctet(long bit): long;
+deRfun procTextOkBits(long bit, long bytes): long;
+deRfun procArgsOkAt(long base): long;
+deRfun procArgsCopyBlocks(long fromBase, long toBase): void;
+deRfun procArgsBuildPath(long toBase, long pathBits, long pathLen): void;
+/* Build argv block from exec path and newline-separated extra args (one arg per line). */
+deRfun procArgsBuild(long toBase, string execPath, string argLines): long;
+deRfun procUserThreadCreate(long pid): long;
+deRfun procUserThreadExit(long pid, long tid): long;
+deRfun procExecCleanThreads(long pid): void;
+deRfun procSetProgramToken(long pid, long token, long core): long;
+/* D2 fork/thread window lease and per-thread context switching. */
+deRfun procWindowAddRef(long base, long span, long owned): long;
+deRfun procWindowDetach(long pid): long;
+deRfun procLeaseCanClaim(long pid, long tid): long;
+deRfun procLeaseRunnable(long pid, long tid, long core): long;
+deRfun procLeaseWakeCan(long pid, long tid): long;
+deRfun procLeaseWakeReady(long pid, long tid, long core): long;
+deRfun procLeaseRelease(long pid, long tid, long core, long save): long;
+deRfun procRuntimeTid(long pid, long core): long;
+deRfun procBlockMigrate(long pid, long tid, long core): long;
+deRfun procCoreHasRunnable(long core): long;
+deRfun procThreadCtxCapture(long tid, long core, long allowSvc): long;
+deRfun procThreadCtxRestore(long tid, long core): long;
+deRfun procActivateThreadOnCore(long tid, long core): long;
+deRfun procClearCoreKey(long core): long;
+deRfun procThreadTakeLaunch(long tid, long* value): long;
+deRfun procForkChildArm(long child, long tid, long slot): long;
+deRfun procForkAbortNew(long child): long;
+deRfun procUserClone(long pid, long callerCore, long flags, long stack, long ptid, long ctid, long tls, long reserved): long;
+deRfun procUserThreadExitCurrent(long pid, long tid, long core): long;
+deRfun procCtxSlotAlloc(long tid): long;
+deRfun procCtxSlotRelease(long slot): void;

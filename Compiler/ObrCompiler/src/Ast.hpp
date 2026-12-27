@@ -196,6 +196,8 @@ struct Function {
   bool separateExport = false;
   /** 头文件里有声明、这份程序里没有函数体。调用先跳到 halt，等 attach 改成库里的编号。 */
   bool imported = false;
+  /** 该导入来自 #DYN 源文件可传递 import 的头文件，ZBIN 里按模块作用域导入保留。 */
+  bool dynamicImport = false;
   bool asyncFun = false;
   bool callfunNone = false;
   /** `@Overwrite`：声明覆盖基类同签名方法。签名校验后该方法槽走方法表派发。 */
@@ -329,6 +331,8 @@ struct Unit {
   bool pie = false;
   /** `obrc -c`：只验证并生成对象代码，不要求 main。 */
   bool compileOnly = false;
+  /** 显式 `-zbin`/`-zcp3` 后端：允许该后端已实现、旧后端仍保持原拒绝语义的语言子集。 */
+  bool zcp3 = false;
   /** `obrld`：多对象合并链接；跨对象可见性按所有源文件的头文件 import 重算。 */
   bool linking = false;
   /** 本单元分配的 static 槽数；`.zlo` 元数据和链接布局用。 */

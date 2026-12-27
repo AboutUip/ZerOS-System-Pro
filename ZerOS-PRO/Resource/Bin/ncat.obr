@@ -44,7 +44,7 @@ deRfun stop(long home, long code): int {
 }
 
 deRfun err(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -54,8 +54,8 @@ deRfun errSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
@@ -199,7 +199,7 @@ deRfun stream(long home, long fd, long fromStdin, long* inputAt, long filter, lo
   }
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, readOffset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, readOffset, obr::proc::ioOctets()) != 0L) {
       err(home, "ncat: read error\n");
       return 1L;
     }
@@ -211,8 +211,8 @@ deRfun stream(long home, long fd, long fromStdin, long* inputAt, long filter, lo
     if (count == 0L) {
       reading = 0L;
     } else {
-      if (count > 4096L) {
-        count = 4096L;
+      if (count > obr::proc::ioOctets()) {
+        count = obr::proc::ioOctets();
       }
       if (filter == 0L) {
         if (obr::print::out(home, obr::proc::bytes(home), count) != 0L) {

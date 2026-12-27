@@ -1,0 +1,55 @@
+#VERSION 2
+import board;
+
+/* Migrated legacy __zap__ wrappers: query/xchg/port* lower through the
+   intrinsic-service envelope and store into caller-provided slots. */
+deRfun panelQuery(long field, long* slot): void {
+  *slot = query(4L, field, 0L);
+}
+
+deRfun beatInto(long* slot): void {
+  *slot = query(4L, 3L, 0L);
+}
+
+deRfun hzInto(long* slot): void {
+  *slot = query(4L, 2L, 0L);
+}
+
+deRfun entropyInto(long* slot): void {
+  *slot = query(1L, 20L, 0L);
+}
+
+deRfun keyPut(long word, long* slot): void {
+  *slot = xchg(0L, 1L, word);
+}
+
+deRfun portStateInto(long port, long* slot): void {
+  *slot = port::state(port);
+}
+
+deRfun portCharInto(long port, long index, long* slot): void {
+  *slot = port::char(port, index);
+}
+
+deRfun main(): int {
+  static long slot = 0L;
+  panelQuery(0L, &slot);
+  if (slot != 4000L) return 1;
+  panelQuery(1L, &slot);
+  if (slot != 4010L) return 2;
+  beatInto(&slot);
+  if (slot != 4030L) return 3;
+  hzInto(&slot);
+  if (slot != 4020L) return 4;
+  entropyInto(&slot);
+  if (slot != 1200L) return 5;
+  keyPut(9L, &slot);
+  if (slot != 16L) return 6;
+  keyPut(0L, &slot);
+  if (slot != 7L) return 7;
+  portStateInto(2L, &slot);
+  if (slot != 7L) return 8;
+  portCharInto(2L, 3L, &slot);
+  if (slot != 203L) return 9;
+  return 0;
+}

@@ -56,8 +56,8 @@ try {
 }
 
 const record = {
-  dma: "ZDMA1",
-  iommu: "ZIOMMU1",
+  dma: "ZDMA2",
+  iommu: "ZIOMMU2",
   seated: false,
   motherboard: "not-attached",
   driver: false,
@@ -68,7 +68,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZDMA1 queue lookup via ZIOMMU1 domain",
+  "ZDMA2 queue lookup via ZIOMMU2 domain",
   "host model only; motherboard is not attached; virtual hardware is not complete",
   failed === null ? "PASS" : "FAIL",
 ];
@@ -114,7 +114,7 @@ function rejectReport(actual) {
   if (actual.defaultDeny !== true || actual.identityMap !== false) {
     return "[ZerOS.Hardware.Dma.DmaIommuCheck] domain policy drifted";
   }
-  if (!Array.isArray(actual.cases) || actual.cases.length !== 6) {
+  if (!Array.isArray(actual.cases) || actual.cases.length !== 7) {
     return "[ZerOS.Hardware.Dma.DmaIommuCheck] case list drifted";
   }
   return null;

@@ -1,30 +1,72 @@
-/* POSIX head。形式是 head [-n number] [-c number] [-q] [-v] [-z] [file...]。
-   接受 -h 和 --help。不认识的旗标写 head: invalid option，立刻退出 1。
-   单独一项 -- 之后都是文件名。第一个不是旗标的参数也结束旗标。单独一个 - 读标准输入，不关闭描述符 0。
-   一项一个参数，不把短旗标粘成一串，不认等号后面的值，也不认 -n10。值是下一项。下标 0 是程序名。
-   旗标扫描按 obr.env.args 的规则。当前 obrc 读这份清单时拒绝 ../text/num.obr，所以不 import obr.env.args。
-   缺省打印每个文件的前 10 行。行以字节 10 结束。-z 时行以字节 0 结束。
-   文件末尾没有分隔字节的那一段也算一行。-n 和 -c 后写的生效，数字必须大于 0。
-   0、负数、正号、空缺都写 head: invalid number，退出 1。不做旧写法 head -10。
-   没写 -q 时，两个及以上文件才写标题 ==> 名字 <==。-v 即使只有一个文件也写标题。-q 不写标题。
-   第一个文件前不多写空行，后面的文件在标题前多一个换行。没有文件就读标准输入。
-   打开失败写 head: 路径: No such file or directory，继续后面的文件，最终退出 1。
-   读失败写 head: read error，继续后面的文件。写失败写 head: write error，立刻退出 1。
-   库做不到的：从末尾倒数的 -n -K 需要先拿到全部正文。obr.fs.file 的 read 按 UTF-8 收成字符串，二进制会失败。
-    行模式一次读最多 64 KiB，用 memory::scan 数分隔字节，再二分找第 N 个分隔位置。
-   obr.fs.fd 的 read 同样收成字符串。管道没有可先量完的长度，所以这一版仍只做从头数的正数。 */
+/* head：输出每个文件开头的行或字节，对齐 GNU coreutils。
+   选项：-c/--bytes=[-]NUM、-n/--lines=[-]NUM、-q/--quiet/--silent、-v/--verbose、
+   -z/--zero-terminated、--help、--version；也接受旧写法 -NUM（等于 -n NUM）。
+   短选项可组合（-qv、-n5、-n -2、-c-3），长选项可用 = 或下一项取值；
+   GNU getopt 置换操作数；-- 结束选项；无文件或 - 读标准输入。
+   NUM 支持 GNU 后缀 b/kB/K/KiB/MB/M/MiB/GB/G/...（Z/Y 饱和到 long 上限）。
+   -n 负数表示输出除最后 N 行外的全部；-c 负数表示除最后 N 字节外的全部。
+   常规文件负数按 stat 大小 + 倒读定位，流（管道/标准输入）用动态环流式保留末尾 N 行/字节。
+   多文件（或 -v）输出 ==> 名字 <== 标题，标准输入标题为 ==> 'standard input' <==，
+   第一个标题前无空行，后续标题前多一个换行；打开失败不打印该文件标题。
+   打开/读失败继续后面的文件最终退出 1；写失败立刻退出 1；错误文案对齐 GNU。 */
+#VERSION 2
 #DYN
 import memory;
 import obr.sys.print;
 import obr.proc.exit;
 import obr.proc.proc;
+import obr.proc.yield;
 import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
+const long HeadChunk = 262144L;
+
+deRfun yieldOnce(): void {
+  try {
+    obr::yield::once();
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) { return; }
   }
+}
+
+deRfun writeErr(long home, string text): void {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote > 0L) {
+      obr::proc::write(home, 2L, 0L, wrote);
+    }
+    at = at + room;
+  }
+}
+
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
+    if (wrote < 0L) {
+      return 1L;
+    }
+    if (wrote > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
 }
 
 deRfun stop(long home, long code): int {
@@ -33,40 +75,166 @@ deRfun stop(long home, long code): int {
   return (int)code;
 }
 
-deRfun usage(long home): int {
-  obr::print::text(home, "usage: head [-n number] [-c number] [-q] [-v] [-z] [file...]\n");
-  obr::print::text(home, "  -h, --help  print this help and exit\n");
-  obr::print::text(home, "  -n number   print the first number lines\n");
-  obr::print::text(home, "  -c number   print the first number bytes\n");
-  obr::print::text(home, "  -q          never print file headers\n");
-  obr::print::text(home, "  -v          always print file headers\n");
-  obr::print::text(home, "  -z          lines end at NUL\n");
-  return stop(home, 0L);
+deRfun optionError(long home, string text): int {
+  writeErr(home, "head: " + text + "\nTry 'head --help' for more information.\n");
+  return stop(home, 1L);
 }
 
-deRfun positive(string text, long* out): long {
-  int count = length(text);
-  if (count < 1) {
+deRfun helpText(): string {
+  return "Usage: head [OPTION]... [FILE]...\nPrint the first 10 lines of each FILE to standard output.\nWith more than one FILE, precede each with a header giving the file name.\n\nWith no FILE, or when FILE is -, read standard input.\n\nMandatory arguments to long options are mandatory for short options too.\n  -c, --bytes=[-]NUM       print the first NUM bytes of each file;\n                             with the leading '-', print all but the last\n                             NUM bytes of each file\n  -n, --lines=[-]NUM       print the first NUM lines instead of the first 10;\n                             with the leading '-', print all but the last\n                             NUM lines of each file\n  -q, --quiet, --silent    never print headers giving file names\n  -v, --verbose            always print headers giving file names\n  -z, --zero-terminated    line delimiter is NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nNUM may have a multiplier suffix:\nb 512, kB 1000, K 1024, MB 1000*1000, M 1024*1024,\nGB 1000*1000*1000, G 1024*1024*1024, and so on for T, P, E, Z, Y.\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/head>\nor available locally via: info '(coreutils) head invocation'\n";
+}
+
+deRfun versionText(): string {
+  return "head (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie and Jim Meyering.\n";
+}
+
+deRfun reason(long status): string {
+  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
+  if (status == 2L || status == -2L) { return "No such file or directory"; }
+  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
+  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
+  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
+  if (status == 11L || status == -17L) { return "File exists"; }
+  if (status == 12L || status == -39L) { return "Directory not empty"; }
+  if (status == 13L || status == -22L) { return "Invalid argument"; }
+  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -38L) { return "Function not implemented"; }
+  if (status == -9L) { return "Bad file descriptor"; }
+  return "Input/output error";
+}
+
+deRfun plantPath(long home, string path): long {
+  long span = obr::text::span(path);
+  if (span < 0L || span > 8192L) {
+    return 6L;
+  }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 6L;
+  }
+  return 0L;
+}
+
+deRfun lowOctet(long addr): long {
+  long value = memory::loadOctet(addr);
+  if (value < 0L) { value = value + 256L; }
+  return value;
+}
+
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) { return 0L; }
+  if (need <= oldCap) { return ptr; }
+  long next = oldCap;
+  if (next < obr::proc::ioOctets()) { next = obr::proc::ioOctets(); }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) { next = need; break; }
+    next = next * 2L;
+  }
+  if (next < need) { next = need; }
+  if (next > 1152921504606846975L) { return 0L; }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) { return 0L; }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
+}
+
+deRfun freeOptional(long home, long block, long bytes): void {
+  if (block != 0L && block >= home && bytes > 0L) {
+    obr::proc::free(home, block, bytes * 8L);
+  }
+}
+
+/* 解析 GNU 数字后缀；返回 1 成功。factor 饱和到 long 上限。 */
+deRfun suffixFactor(string suffix, long* factor): long {
+  int n = length(suffix);
+  *factor = 1L;
+  if (n == 0) { return 1L; }
+  if (n == 1 && suffix[0] == 'b') {
+    *factor = 512L;
+    return 1L;
+  }
+  char lead = suffix[0];
+  long exp = -1L;
+  if (lead == 'k' || lead == 'K') { exp = 1L; }
+  else if (lead == 'M' || lead == 'm') { exp = 2L; }
+  else if (lead == 'G' || lead == 'g') { exp = 3L; }
+  else if (lead == 'T' || lead == 't') { exp = 4L; }
+  else if (lead == 'P' || lead == 'p') { exp = 5L; }
+  else if (lead == 'E' || lead == 'e') { exp = 6L; }
+  else if (lead == 'Z' || lead == 'z') { exp = 7L; }
+  else if (lead == 'Y' || lead == 'y') { exp = 8L; }
+  if (exp < 1L) { return 0L; }
+  long base = 1024L;
+  if (n == 2 && suffix[1] == 'B') {
+    base = 1000L;
+  } else if (n == 3 && suffix[1] == 'i' && suffix[2] == 'B') {
+    base = 1024L;
+  } else if (n != 1) {
     return 0L;
   }
+  long value = 1L;
+  long i = 0L;
+  while (i < exp) {
+    if (value > 9223372036854775807L / base) {
+      value = 9223372036854775807L;
+    } else {
+      value = value * base;
+    }
+    i = i + 1L;
+  }
+  *factor = value;
+  return 1L;
+}
+
+/* 成功返回 1；negative=1 表示带前导 '-'。溢出饱和到 long 上限。 */
+deRfun parseCount(string token, long* magnitude, long* negative): long {
+  int n = length(token);
+  int at = 0;
+  long neg = 0L;
+  if (n < 1) { return 0L; }
+  if (token[0] == '-') {
+    neg = 1L;
+    at = 1;
+  } else if (token[0] == '+') {
+    at = 1;
+  }
+  if (at >= n) { return 0L; }
   long value = 0L;
-  int index = 0;
-  while (index < count) {
-    long bit = text[index];
-    if (bit < 48L || bit > 57L) {
-      return 0L;
-    }
-    long digit = bit - 48L;
+  long digits = 0L;
+  while (at < n) {
+    char ch = token[at];
+    long code = (long)ch;
+    if (code < 48L || code > 57L) { break; }
+    long digit = code - 48L;
     if (value > 922337203685477580L || (value == 922337203685477580L && digit > 7L)) {
-      return 0L;
+      value = 9223372036854775807L;
+    } else {
+      value = value * 10L + digit;
     }
-    value = value * 10L + digit;
-    index = index + 1;
+    digits = digits + 1L;
+    at = at + 1;
   }
-  if (value < 1L) {
-    return 0L;
+  if (digits < 1L) { return 0L; }
+  string suffix = "";
+  if (at < n) {
+    suffix = token.sub(at, n - at);
   }
-  *out = value;
+  long factor = 1L;
+  if (suffixFactor(suffix, &factor) == 0L) { return 0L; }
+  if (value > 0L && factor > 9223372036854775807L / value) {
+    value = 9223372036854775807L;
+  } else {
+    value = value * factor;
+  }
+  *magnitude = value;
+  *negative = neg;
   return 1L;
 }
 
@@ -81,83 +249,92 @@ deRfun emitReady(long home, long side, long count): long {
   return 0L;
 }
 
+deRfun reportReadError(long home, string name, long status): void {
+  if (name == "") {
+    writeErr(home, "head: error reading 'standard input': " + reason(status) + "\n");
+  } else {
+    writeErr(home, "head: error reading '" + name + "': " + reason(status) + "\n");
+  }
+}
+
 /* 字节 10 或 -z 的 0 结束一行。数满 lines 就停。返回 0 成功，1 读失败，2 写失败。
-   整块用 memory::scan 数分隔字节；只在前缀够数时二分找第 lines 个分隔字节的位置。
-   不再逐字节解释执行。 */
-deRfun pourLines(long home, long side, long fd, long lines, long delim): long {
+   直接从客堆侧缓冲读入，首块 4 KiB；不够 lines 才倍增到 256 KiB，普通文件前几行
+   不再为一次请求搬运整块 256 KiB。整块用 memory::scan 数分隔字节，不再逐字节执行。 */
+deRfun pourLines(long home, long side, long fd, long lines, long delim, string name): long {
   long offset = 0L;
   long left = lines;
+  long chunk = 4096L;
   while (left > 0L) {
-    if (obr::proc::read(home, fd, offset, 65536L) != 0L) {
-      writeErr(home, "head: read error\n");
+    if (chunk > 262144L) {
+      chunk = 262144L;
+    }
+    long readStatus = obr::proc::readInto(home, fd, offset, side, chunk);
+    if (readStatus == 14L || readStatus == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (readStatus != 0L) {
+      reportReadError(home, name, readStatus);
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 0L) {
-      writeErr(home, "head: read error\n");
+      reportReadError(home, name, 5L);
       return 1L;
     }
     if (n == 0L) {
       return 0L;
     }
-    if (n > 65536L) {
-      n = 65536L;
+    if (n > chunk) {
+      n = chunk;
     }
-    long base = obr::proc::bytes(home);
-    long found = 0L;
-    if (delim == 10L) {
-      found = memory::scan(base, n, 0L, 0L);
-    } else {
-      found = memory::scan(base, n, 5L, delim);
+    /* 一次扫描同时拿到本块分隔符总数和第 left 个分隔符的前缀长度，不再二分重扫。 */
+    long scanLeft = left;
+    if (scanLeft > 36028797018963967L) {
+      scanLeft = 36028797018963967L;
     }
+    long packed = memory::scan(side, n, 6L, scanLeft * 256L + delim);
+    long found = packed % 4294967296L;
+    long count = packed / 4294967296L;
     long keep = 0L;
-    if (found < left) {
+    if (found == 0L) {
       keep = n;
-      left = left - found;
+      left = left - count;
     } else {
-      long lo = 1L;
-      long hi = n;
-      while (lo < hi) {
-        long mid = (lo + hi) / 2L;
-        long got = 0L;
-        if (delim == 10L) {
-          got = memory::scan(base, mid, 0L, 0L);
-        } else {
-          got = memory::scan(base, mid, 5L, delim);
-        }
-        if (got >= left) {
-          hi = mid;
-        } else {
-          lo = mid + 1L;
-        }
-      }
-      keep = lo;
+      keep = found;
       left = 0L;
     }
-    memory::move(side, base, keep);
     if (emitReady(home, side, keep) != 0L) {
       return 2L;
     }
     offset = offset + n;
+    if (chunk < 262144L) {
+      chunk = chunk + chunk;
+    }
   }
   return 0L;
 }
 
-deRfun pourBytes(long home, long side, long fd, long count): long {
+deRfun pourBytes(long home, long side, long fd, long count, string name): long {
   long offset = 0L;
   long seen = 0L;
   while (seen < count) {
     long ask = count - seen;
-    if (ask > 65536L) {
-      ask = 65536L;
+    if (ask > 262144L) {
+      ask = 262144L;
     }
-    if (obr::proc::read(home, fd, offset, ask) != 0L) {
-      writeErr(home, "head: read error\n");
+    long readStatus = obr::proc::readInto(home, fd, offset, side, ask);
+    if (readStatus == 14L || readStatus == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (readStatus != 0L) {
+      reportReadError(home, name, readStatus);
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 0L) {
-      writeErr(home, "head: read error\n");
+      reportReadError(home, name, 5L);
       return 1L;
     }
     if (n == 0L) {
@@ -166,7 +343,6 @@ deRfun pourBytes(long home, long side, long fd, long count): long {
     if (n > ask) {
       n = ask;
     }
-    memory::move(side, obr::proc::bytes(home), n);
     if (emitReady(home, side, n) != 0L) {
       return 2L;
     }
@@ -176,171 +352,582 @@ deRfun pourBytes(long home, long side, long fd, long count): long {
   return 0L;
 }
 
-deRfun pourFile(long home, long side, string path, long mode, long lines, long bytes, long delim): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    writeErr(home, "head: " + path + ": No such file or directory\n");
-    return 1L;
-  }
-  if (obr::proc::open(home, 0L) != 0L) {
-    writeErr(home, "head: " + path + ": No such file or directory\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
-  long status = 0L;
-  if (mode == 1L) {
-    status = pourBytes(home, side, fd, bytes);
-  } else {
-    status = pourLines(home, side, fd, lines, delim);
-  }
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
-  }
-  return status;
-}
-
-deRfun title(long home, long side, string path, long lead): long {
-  if (lead != 0L) {
-    if (obr::print::text(home, "\n==> ") != 0L) {
-      writeErr(home, "head: write error\n");
-      return 2L;
+/* 正向复制 [start, end)。返回 0 成功，1 读失败，2 写失败。 */
+deRfun pourRange(long home, long side, long fd, long start, long end, string name): long {
+  long pos = start;
+  while (pos < end) {
+    long ask = end - pos;
+    if (ask > 262144L) {
+      ask = 262144L;
     }
-  } else if (obr::print::text(home, "==> ") != 0L) {
-    writeErr(home, "head: write error\n");
-    return 2L;
-  }
-  long count = obr::text::encode(side, 8192L, path);
-  if (count < 0L) {
-    writeErr(home, "head: write error\n");
-    return 2L;
-  }
-  if (emitReady(home, side, count) != 0L) {
-    return 2L;
-  }
-  if (obr::print::text(home, " <==\n") != 0L) {
-    writeErr(home, "head: write error\n");
-    return 2L;
+    long readStatus = obr::proc::readInto(home, fd, pos, side, ask);
+    if (readStatus == 14L || readStatus == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (readStatus != 0L) {
+      reportReadError(home, name, readStatus);
+      return 1L;
+    }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) {
+      reportReadError(home, name, 5L);
+      return 1L;
+    }
+    if (n == 0L) { return 0L; }
+    if (n > ask) { n = ask; }
+    if (emitReady(home, side, n) != 0L) { return 2L; }
+    pos = pos + n;
   }
   return 0L;
 }
 
-deRfun takeNumber(array[string] args, int* index, int count, long* out): long {
-  *index = *index + 1;
-  if (*index >= count) {
-    return 0L;
+/* 从流里复制全部。 */
+deRfun copyAll(long home, long side, long fd, string name): long {
+  long offset = 0L;
+  while (1L) {
+    long readStatus = obr::proc::readInto(home, fd, offset, side, 262144L);
+    if (readStatus == 14L || readStatus == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (readStatus != 0L) {
+      reportReadError(home, name, readStatus);
+      return 1L;
+    }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) {
+      reportReadError(home, name, 5L);
+      return 1L;
+    }
+    if (n == 0L) { return 0L; }
+    if (n > 262144L) { n = 262144L; }
+    if (emitReady(home, side, n) != 0L) { return 2L; }
+    offset = offset + n;
   }
-  if (positive(args[*index], out) == 0L) {
-    return 0L;
+  return 0L;
+}
+
+/* 倒数第 target 个分隔符之后的偏移；找不到返回 0。 */
+deRfun findMarkAfter(long buf, long count, long target, long mark): long {
+  if (target < 1L || count < 1L) { return 0L; }
+  long packed = memory::scan(buf, count, 6L, target * 256L + mark);
+  long hits = packed / 4294967296L;
+  if (hits < target) { return 0L; }
+  return packed % 4294967296L;
+}
+
+/* 常规文件 -n -K：倒读定位“除最后 K 行外”的截止偏移。 */
+deRfun findHeadCut(long home, long fd, long side, long size, long count, long mark, string name): long {
+  if (count == 0L) { return size; }
+  if (size <= 0L) { return 0L; }
+  obr::proc::seek(home, fd, size - 1L, 0L);
+  long readStatus = obr::proc::readInto(home, fd, size - 1L, side, 1L);
+  if (readStatus == 14L || readStatus == -11L) {
+    yieldOnce();
+    obr::proc::seek(home, fd, size - 1L, 0L);
+    readStatus = obr::proc::readInto(home, fd, size - 1L, side, 1L);
   }
-  *index = *index + 1;
-  return 1L;
+  if (readStatus != 0L) {
+    reportReadError(home, name, readStatus);
+    return -1L;
+  }
+  long lastN = obr::proc::slot(home, 320L);
+  if (lastN != 1L) {
+    reportReadError(home, name, 5L);
+    return -1L;
+  }
+  long target = count;
+  if (lowOctet(side) == mark) {
+    if (target < 9223372036854775807L) { target = target + 1L; }
+  }
+  long pos = size;
+  long seen = 0L;
+  while (pos > 0L) {
+    long ask = pos;
+    if (ask > 262144L) { ask = 262144L; }
+    long base = pos - ask;
+    obr::proc::seek(home, fd, base, 0L);
+    long st = obr::proc::readInto(home, fd, base, side, ask);
+    if (st == 14L || st == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (st != 0L) {
+      reportReadError(home, name, st);
+      return -1L;
+    }
+    long got = obr::proc::slot(home, 320L);
+    if (got != ask) {
+      reportReadError(home, name, 5L);
+      return -1L;
+    }
+    long hits = memory::scan(side, got, 5L, mark);
+    if (seen + hits >= target) {
+      long needFromEnd = target - seen;
+      long rank = hits - needFromEnd + 1L;
+      long prefix = findMarkAfter(side, got, rank, mark);
+      return base + prefix;
+    }
+    seen = seen + hits;
+    pos = base;
+  }
+  return 0L;
+}
+
+/* 流式 -c -K：动态尾环保留最后 K 字节，之前的内容边读边写出。 */
+deRfun streamNegBytes(long home, long side, long fd, long count, string name): long {
+  if (count == 0L) {
+    return copyAll(home, side, fd, name);
+  }
+  long ring = 0L;
+  long ringCap = 0L;
+  long ringUsed = 0L;
+  long offset = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    long readStatus = obr::proc::readInto(home, fd, offset, side, 262144L);
+    if (readStatus == 14L || readStatus == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (readStatus != 0L) {
+      freeOptional(home, ring, ringCap);
+      reportReadError(home, name, readStatus);
+      return 1L;
+    }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) {
+      freeOptional(home, ring, ringCap);
+      reportReadError(home, name, 5L);
+      return 1L;
+    }
+    if (n == 0L) {
+      reading = 0L;
+    } else {
+      if (n > 262144L) { n = 262144L; }
+      long nextCap = ringCap;
+      long grown = growBytes(home, ring, ringCap, ringUsed, ringUsed + n, &nextCap);
+      if (grown == 0L) {
+        freeOptional(home, ring, ringCap);
+        writeErr(home, "head: out of memory\n");
+        return 1L;
+      }
+      ring = grown;
+      ringCap = nextCap;
+      memory::move(ring + ringUsed * 8L, side, n);
+      ringUsed = ringUsed + n;
+      offset = offset + n;
+      if (ringUsed > count) {
+        long drop = ringUsed - count;
+        if (emitReady(home, ring, drop) != 0L) {
+          freeOptional(home, ring, ringCap);
+          return 2L;
+        }
+        memory::move(ring, ring + drop * 8L, count);
+        ringUsed = count;
+      }
+    }
+  }
+  freeOptional(home, ring, ringCap);
+  return 0L;
+}
+
+/* 流式 -n -K：动态环保留最后 K 行，较早的整行边读边写出。 */
+deRfun streamNegLines(long home, long side, long fd, long count, long mark, string name): long {
+  if (count == 0L) {
+    return copyAll(home, side, fd, name);
+  }
+  long ring = 0L;
+  long ringCap = 0L;
+  long ringUsed = 0L;
+  long ringMarks = 0L;
+  long offset = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    long readStatus = obr::proc::readInto(home, fd, offset, side, 262144L);
+    if (readStatus == 14L || readStatus == -11L) {
+      yieldOnce();
+      continue;
+    }
+    if (readStatus != 0L) {
+      freeOptional(home, ring, ringCap);
+      reportReadError(home, name, readStatus);
+      return 1L;
+    }
+    long n = obr::proc::slot(home, 320L);
+    if (n < 0L) {
+      freeOptional(home, ring, ringCap);
+      reportReadError(home, name, 5L);
+      return 1L;
+    }
+    if (n == 0L) {
+      reading = 0L;
+    } else {
+      if (n > 262144L) { n = 262144L; }
+      long nextCap = ringCap;
+      long grown = growBytes(home, ring, ringCap, ringUsed, ringUsed + n, &nextCap);
+      if (grown == 0L) {
+        freeOptional(home, ring, ringCap);
+        writeErr(home, "head: out of memory\n");
+        return 1L;
+      }
+      ring = grown;
+      ringCap = nextCap;
+      memory::move(ring + ringUsed * 8L, side, n);
+      ringUsed = ringUsed + n;
+      offset = offset + n;
+      ringMarks = ringMarks + memory::scan(side, n, 5L, mark);
+      long lines = ringMarks;
+      if (ringUsed > 0L && lowOctet(ring + (ringUsed - 1L) * 8L) != mark) {
+        lines = lines + 1L;
+      }
+      while (lines > count) {
+        long prefix = findMarkAfter(ring, ringUsed, 1L, mark);
+        if (prefix < 1L) { break; }
+        if (emitReady(home, ring, prefix) != 0L) {
+          freeOptional(home, ring, ringCap);
+          return 2L;
+        }
+        long remain = ringUsed - prefix;
+        if (remain > 0L) {
+          memory::move(ring, ring + prefix * 8L, remain);
+        }
+        ringUsed = remain;
+        if (ringMarks > 0L) { ringMarks = ringMarks - 1L; }
+        lines = ringMarks;
+        if (ringUsed > 0L && lowOctet(ring + (ringUsed - 1L) * 8L) != mark) {
+          lines = lines + 1L;
+        }
+      }
+    }
+  }
+  freeOptional(home, ring, ringCap);
+  return 0L;
+}
+
+deRfun title(long home, string label, long lead): long {
+  if (sayText(home, "") != 0L) { return 1L; }
+  if (lead != 0L) {
+    if (sayText(home, "\n") != 0L) {
+      writeErr(home, "head: write error\n");
+      return 1L;
+    }
+  }
+  if (sayText(home, "==> " + label + " <==\n") != 0L) {
+    writeErr(home, "head: write error\n");
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun processInput(long home, long side, long fd, string path, long isStdin, long modeBytes, long magnitude, long negative, long delim): long {
+  long name = 0L;
+  long seekable = 0L;
+  long size = -1L;
+  if (isStdin == 0L) {
+    long planted = plantPath(home, path);
+    if (planted == 0L) {
+      if (obr::proc::stat(home) == 0L) {
+        long kind = obr::proc::slot(home, 128L);
+        long statSize = obr::proc::slot(home, 192L);
+        if ((kind == 1L || kind == 5L) && statSize >= 0L) {
+          seekable = 1L;
+          size = statSize;
+        }
+      }
+    }
+  } else {
+    long probe = obr::proc::seek(home, fd, 0L, 2L);
+    if (probe >= 0L) {
+      seekable = 2L;
+      size = probe;
+      obr::proc::seek(home, fd, 0L, 0L);
+    }
+  }
+  string errName = path;
+  if (isStdin == 1L) { errName = ""; }
+  if (negative == 0L) {
+    if (modeBytes == 1L) {
+      return pourBytes(home, side, fd, magnitude, errName);
+    }
+    return pourLines(home, side, fd, magnitude, delim, errName);
+  }
+  if (size >= 0L && seekable != 0L) {
+    if (modeBytes == 1L) {
+      long end = size - magnitude;
+      if (size <= magnitude) { end = 0L; }
+      if (end <= 0L) { return 0L; }
+      return pourRange(home, side, fd, 0L, end, errName);
+    }
+    long cut = findHeadCut(home, fd, side, size, magnitude, delim, errName);
+    if (cut < 0L) { return 1L; }
+    if (cut <= 0L) { return 0L; }
+    obr::proc::seek(home, fd, 0L, 0L);
+    return pourRange(home, side, fd, 0L, cut, errName);
+  }
+  if (modeBytes == 1L) {
+    return streamNegBytes(home, side, fd, magnitude, errName);
+  }
+  return streamNegLines(home, side, fd, magnitude, delim, errName);
+}
+
+/* 1=bytes 2=lines 3=quiet 4=silent 5=verbose 6=zero-terminated 7=help 8=version
+   0 unknown -1 ambiguous */
+deRfun longMatch(string name): long {
+  if (name == "bytes") { return 1L; }
+  if (name == "lines") { return 2L; }
+  if (name == "quiet") { return 3L; }
+  if (name == "silent") { return 4L; }
+  if (name == "verbose") { return 5L; }
+  if (name == "zero-terminated") { return 6L; }
+  if (name == "help") { return 7L; }
+  if (name == "version") { return 8L; }
+  int nlen = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (nlen > 0) {
+    if (nlen < 6 && "bytes".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 6 && "lines".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 6 && "quiet".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+    if (nlen < 7 && "silent".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+    if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+    if (nlen < 16 && "zero-terminated".sub(0, nlen) == name) { hits = hits + 1L; code = 6L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 7L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 8L; }
+  }
+  if (hits == 1L) { return code; }
+  if (hits > 1L) { return -1L; }
+  return 0L;
+}
+
+deRfun numberErrorText(string text): void {
+  writeErr(obr::proc::home(), text);
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  long lines = 10L;
-  long bytes = 0L;
-  long mode = 0L;
+  long modeBytes = 0L;
+  long magnitude = 10L;
+  long negative = 0L;
   long quiet = 0L;
   long verbose = 0L;
   long delim = 10L;
   int count = length(args);
   int index = 1;
-  int ended = 0;
-  while (index < count && ended == 0) {
+  long ended = 0L;
+  list[string] ops = new list[string]();
+  while (index < count) {
     string item = args[index];
-    if (item == "--") {
+    if (ended == 0L && item == "--") {
+      ended = 1L;
       index = index + 1;
-      ended = 1;
-    } else if (item == "-h" || item == "--help") {
-      return usage(home);
-    } else if (item == "-n") {
-      if (takeNumber(args, &index, count, &lines) == 0L) {
-        writeErr(home, "head: invalid number\n");
-        return stop(home, 1L);
+    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) { eq = pos; }
+        pos = pos + 1;
       }
-      mode = 0L;
-    } else if (item == "-c") {
-      if (takeNumber(args, &index, count, &bytes) == 0L) {
-        writeErr(home, "head: invalid number\n");
-        return stop(home, 1L);
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      string attached = "";
+      long hasAttached = 0L;
+      if (eq >= 0) {
+        attached = item.sub(eq + 1, length(item) - (eq + 1));
+        hasAttached = 1L;
       }
-      mode = 1L;
-    } else if (item == "-q") {
-      quiet = 1L;
-      verbose = 0L;
+      long which = longMatch(name);
+      if (which == 7L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--help' doesn't allow an argument"); }
+        sayText(home, helpText());
+        return stop(home, 0L);
+      }
+      if (which == 8L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--version' doesn't allow an argument"); }
+        sayText(home, versionText());
+        return stop(home, 0L);
+      }
+      if (which == 1L || which == 2L) {
+        string value = attached;
+        if (hasAttached == 0L) {
+          index = index + 1;
+          if (index >= count) {
+            if (which == 1L) { return optionError(home, "option '--bytes' requires an argument"); }
+            return optionError(home, "option '--lines' requires an argument");
+          }
+          value = args[index];
+        }
+        long mag = 0L;
+        long neg = 0L;
+        if (parseCount(value, &mag, &neg) == 0L) {
+          string shown = value;
+          if (length(value) > 1 && value[0] == '-') {
+            shown = value.sub(1, length(value) - 1);
+          }
+          if (which == 1L) {
+            writeErr(home, "head: invalid number of bytes: '" + shown + "'\n");
+          } else {
+            writeErr(home, "head: invalid number of lines: '" + shown + "'\n");
+          }
+          return stop(home, 1L);
+        }
+        magnitude = mag;
+        negative = neg;
+        modeBytes = (which == 1L) ? 1L : 0L;
+      } else if (which == 3L || which == 4L) {
+        if (hasAttached == 1L) {
+          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+        }
+        quiet = 1L;
+        verbose = 0L;
+      } else if (which == 5L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--verbose' doesn't allow an argument"); }
+        verbose = 1L;
+        quiet = 0L;
+      } else if (which == 6L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--zero-terminated' doesn't allow an argument"); }
+        delim = 0L;
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else {
+        return optionError(home, "unrecognized option '--" + name + "'");
+      }
       index = index + 1;
-    } else if (item == "-v") {
-      verbose = 1L;
-      quiet = 0L;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      if (item[1] >= '0' && item[1] <= '9') {
+        string token = item.sub(1, length(item) - 1);
+        long mag = 0L;
+        long neg = 0L;
+        if (parseCount(token, &mag, &neg) == 0L) {
+          writeErr(home, "head: invalid number of lines: '" + token + "'\n");
+          return stop(home, 1L);
+        }
+        magnitude = mag;
+        negative = 0L;
+        modeBytes = 0L;
+      } else {
+        int pos = 1;
+        long stopCluster = 0L;
+        while (pos < length(item) && stopCluster == 0L) {
+          char ch = item[pos];
+          if (ch == 'q') {
+            quiet = 1L;
+            verbose = 0L;
+            pos = pos + 1;
+          } else if (ch == 'v') {
+            verbose = 1L;
+            quiet = 0L;
+            pos = pos + 1;
+          } else if (ch == 'z') {
+            delim = 0L;
+            pos = pos + 1;
+          } else if (ch == 'n' || ch == 'c') {
+            string value = "";
+            if (pos + 1 < length(item)) {
+              value = item.sub(pos + 1, length(item) - (pos + 1));
+            } else {
+              index = index + 1;
+              if (index >= count) {
+                return optionError(home, "option requires an argument -- '" + (char)ch + "'");
+              }
+              value = args[index];
+            }
+            long mag = 0L;
+            long neg = 0L;
+            if (parseCount(value, &mag, &neg) == 0L) {
+              string shown = value;
+              if (length(value) > 1 && value[0] == '-') {
+                shown = value.sub(1, length(value) - 1);
+              }
+              if (ch == 'c') {
+                writeErr(home, "head: invalid number of bytes: '" + shown + "'\n");
+              } else {
+                writeErr(home, "head: invalid number of lines: '" + shown + "'\n");
+              }
+              return stop(home, 1L);
+            }
+            magnitude = mag;
+            negative = neg;
+            modeBytes = (ch == 'c') ? 1L : 0L;
+            stopCluster = 1L;
+          } else {
+            return optionError(home, "invalid option -- '" + (char)ch + "'");
+          }
+        }
+      }
       index = index + 1;
-    } else if (item == "-z") {
-      delim = 0L;
-      index = index + 1;
-    } else if (length(item) >= 1 && item[0] == '-' && item != "-") {
-      writeErr(home, "head: invalid option\n");
-      return stop(home, 1L);
     } else {
-      ended = 1;
+      ops.push(item);
+      index = index + 1;
     }
   }
-  long side = obr::proc::alloc(home, 65536L * 8L);
+  long side = obr::proc::alloc(home, 262144L * 8L);
   if (side == 0L) {
     writeErr(home, "head: out of memory\n");
     return stop(home, 1L);
   }
   long failed = 0L;
-  if (index >= count) {
-    long status = 0L;
-    if (mode == 1L) {
-      status = pourBytes(home, side, 0L, bytes);
-    } else {
-      status = pourLines(home, side, 0L, lines, delim);
-    }
-    if (status == 2L) {
-      return stop(home, 1L);
-    }
-    if (status != 0L) {
-      failed = 1L;
-    }
-    if (failed != 0L) {
-      return stop(home, 1L);
-    }
-    return stop(home, 0L);
-  }
-  int files = count - index;
-  int begin = index;
+  int files = length(ops);
   long headers = 0L;
   if (quiet == 0L && (verbose == 1L || files >= 2)) {
     headers = 1L;
   }
-  while (index < count) {
-    string path = args[index];
+  long shown = 0L;
+  if (files < 1) {
     if (headers == 1L) {
-      long lead = 0L;
-      if (index > begin) {
-        lead = 1L;
-      }
-      if (title(home, side, path, lead) != 0L) {
+      if (title(home, "'standard input'", 0L) != 0L) {
         return stop(home, 1L);
       }
     }
-    long status = 0L;
-    if (path == "-") {
-      if (mode == 1L) {
-        status = pourBytes(home, side, 0L, bytes);
+    long status = processInput(home, side, 0L, "", 1L, modeBytes, magnitude, negative, delim);
+    if (status == 2L) { return stop(home, 1L); }
+    if (status != 0L) { failed = 1L; }
+  } else {
+    int cursor = 0;
+    while (cursor < files) {
+      string path = ops[cursor];
+      if (path == "-") {
+        if (headers == 1L) {
+          long lead = 0L;
+          if (shown > 0L) { lead = 1L; }
+          if (title(home, "'standard input'", lead) != 0L) {
+            return stop(home, 1L);
+          }
+          shown = shown + 1L;
+        }
+        long status = processInput(home, side, 0L, "", 1L, modeBytes, magnitude, negative, delim);
+        if (status == 2L) { return stop(home, 1L); }
+        if (status != 0L) { failed = 1L; }
       } else {
-        status = pourLines(home, side, 0L, lines, delim);
+        long planted = plantPath(home, path);
+        if (planted != 0L) {
+          writeErr(home, "head: cannot open '" + path + "' for reading: " + reason(planted) + "\n");
+          failed = 1L;
+        } else {
+          long opened = obr::proc::open(home, 0L);
+          if (opened != 0L) {
+            writeErr(home, "head: cannot open '" + path + "' for reading: " + reason(opened) + "\n");
+            failed = 1L;
+          } else {
+            long fd = obr::proc::slot(home, 192L);
+            if (headers == 1L) {
+              long lead = 0L;
+              if (shown > 0L) { lead = 1L; }
+              if (title(home, path, lead) != 0L) {
+                if (fd != 0L) { obr::proc::close(home, fd); }
+                return stop(home, 1L);
+              }
+              shown = shown + 1L;
+            }
+            long status = processInput(home, side, fd, path, 0L, modeBytes, magnitude, negative, delim);
+            if (fd != 0L) { obr::proc::close(home, fd); }
+            if (status == 2L) { return stop(home, 1L); }
+            if (status != 0L) { failed = 1L; }
+          }
+        }
       }
-    } else {
-      status = pourFile(home, side, path, mode, lines, bytes, delim);
+      cursor = cursor + 1;
     }
-    if (status == 2L) {
-      return stop(home, 1L);
-    }
-    if (status != 0L) {
-      failed = 1L;
-    }
-    index = index + 1;
   }
   if (failed != 0L) {
     return stop(home, 1L);

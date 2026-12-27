@@ -6,6 +6,7 @@ const long TermCursor = 0x81e6eaL;
 const long TermEdge = 24L;
 const long TermTop = 16L;
 const long TermBar = 40L;
+deRfun termSync(): void;
 deRfun termRows(): long;
 deRfun termCols(): long;
 deRfun termInk(long style): long;

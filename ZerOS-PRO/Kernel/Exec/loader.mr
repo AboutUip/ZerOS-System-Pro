@@ -1,12 +1,22 @@
 /* ZZAP loader：构造最小映像的测试入口 + NAS 装载/校验入口。
    真正的用户进程表由 Proc/Sys 接在 loaderInstall 之上。 */
 deRfun loaderImageAt(): long;
+deRfun loaderImageBudget(): long;
+deRfun loaderScratchAt(): long;
 deRfun loaderArena(long core): long;
 deRfun loaderSlot(): long;
+deRfun loaderWindowAlloc(long span): long;
+deRfun loaderWindowFree(long origin, long span): long;
+deRfun loaderWindowCapacity(): long;
+deRfun loaderWindowUsedQuanta(): long;
 deRfun loaderCheckZap(long size): long;
+deRfun loaderCheckZapAt(long base, long size): long;
 deRfun loaderPrepareAt(long core, long size, long origin, long span): long;
 deRfun loaderPrepare(long core, long size): long;
+deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long;
 deRfun loaderInstall(long core, long pathAt, long* size): long;
 deRfun loaderBoot(string path, long core, long* size): long;
 deRfun loaderReadString(string path, long* size): long;
+deRfun loaderCacheState(long mode, long value): long;
+deRfun loaderStageCheck(): long;
 deRfun loaderTest(): long;

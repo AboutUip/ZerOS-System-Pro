@@ -19,6 +19,7 @@ try {
   const file = path.join(temp, "transfer");
   execFileSync(path.join(p.compiler, process.platform === "win32" ? "obrc.exe" : "obrc"), [
     path.join(hw, "Dma/Test/Transfer.obr"),
+    "--legacy",
     ...["dmaid", "dmaq", "dmacopy"].map(name => path.join(driver, name + ".obr")),
     "-I", driver, "-I", p.memory, "-o", file,
   ], { stdio: "inherit" });

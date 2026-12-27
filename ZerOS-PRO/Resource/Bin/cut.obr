@@ -10,7 +10,7 @@
    GNU --complement 和 --output-delimiter。
    多字节分隔符。obr.text.cut 能按字符串切开，POSIX 的 -d 仍只要一个八位组。
    -b 和 -c 要原始八位组。obr.fs.file 的 read 收成标量后分不出字节和字符，
-   所以读文件仍走 obr.proc.proc。一行正文超过 8192 个八位组就失败。 */
+   所以读文件仍走 obr.proc.proc。行正文、选择范围和输出都按需在堆里增长。 */
 #VERSION 2
 #DYN
 import obr.sys.print;
@@ -19,6 +19,7 @@ import obr.proc.proc;
 import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
+import memory;
 import obr.text.num;
 
 struct Cut {
@@ -27,11 +28,14 @@ struct Cut {
   long suppress;
   long sawDelim;
   long delim;
+  long line;
+  long lineCap;
+  long out;
+  long outCap;
 }
 
 struct Walk {
   long line;
-  long pick;
   long mode;
   long charNo;
   long out;
@@ -43,39 +47,51 @@ struct Walk {
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
 }
 
-deRfun lineMax(): long {
-  return 8192L;
-}
-
-deRfun readMax(): long {
-  return 4096L;
-}
-
-deRfun posMax(): long {
-  return 8193L;
-}
-
-deRfun linePtr(long buf): long {
-  return buf;
-}
-
-deRfun readPtr(long buf): long {
-  return buf + lineMax() * 8L;
-}
-
-deRfun pickPtr(long buf): long {
-  return buf + (lineMax() + readMax()) * 8L;
-}
-
-deRfun outPtr(long buf): long {
-  return buf + (lineMax() + readMax() + posMax() + 1L) * 8L;
-}
-
-deRfun blockBits(): long {
-  return (lineMax() + readMax() + posMax() + 1L + lineMax() + 1L) * 8L;
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
 deRfun stop(long home, long code): int {
@@ -104,14 +120,18 @@ deRfun writeOut(long home, long addr, long count): long {
   if (count < 1L) {
     return 0L;
   }
-  int n = (int)count;
-  array[long] scalars = new array[long](n);
-  int index = 0;
-  while (index < n) {
-    scalars[index] = u8(addr + (long)index * 8L);
-    index = index + 1;
+  if (count <= 64L) {
+    long index = 0L;
+    while (index < count) {
+      if (obr::print::byte(home, u8(addr + index * 8L)) != 0L) {
+        sayErr(home, "cut: write error\n");
+        return 2L;
+      }
+      index = index + 1L;
+    }
+    return 0L;
   }
-  if (obr::print::text(home, obr::text::from(scalars, count)) != 0L) {
+  if (obr::print::out(home, addr, count) != 0L) {
     sayErr(home, "cut: write error\n");
     return 2L;
   }
@@ -119,7 +139,7 @@ deRfun writeOut(long home, long addr, long count): long {
 }
 
 deRfun putOctet(long out, long* filled, long value): void {
-  obr::oct::put(out + *filled * 8L, 0L, value);
+  memory::storeOctet(value, out + *filled * 8L);
   *filled = *filled + 1L;
 }
 
@@ -131,40 +151,23 @@ deRfun putFrom(long out, long* filled, long src, long count): void {
   }
 }
 
-deRfun chosen(long pick, long pos): long {
-  if (pos < 1L || pos > posMax()) {
+/* ranges 每三个 long 一段：lo、hi、openEnd。重叠区间只返回一次选中。 */
+deRfun chosen(list[long] ranges, long pos): long {
+  if (pos < 1L) {
     return 0L;
   }
-  if (u8(pick + pos * 8L) == 1L) {
-    return 1L;
+  long count = (long)length(ranges);
+  long index = 0L;
+  while (index + 2L < count) {
+    long lo = ranges[(int)index];
+    long hi = ranges[(int)(index + 1L)];
+    long open = ranges[(int)(index + 2L)];
+    if (pos >= lo && (open == 1L || pos <= hi)) {
+      return 1L;
+    }
+    index = index + 3L;
   }
   return 0L;
-}
-
-deRfun clearPick(long pick): void {
-  long pos = 0L;
-  while (pos <= posMax()) {
-    obr::oct::put(pick + pos * 8L, 0L, 0L);
-    pos = pos + 1L;
-  }
-}
-
-deRfun mark(long pick, long lo, long hi, long openEnd): void {
-  long end = hi;
-  if (openEnd == 1L) {
-    end = posMax();
-  }
-  if (end > posMax()) {
-    end = posMax();
-  }
-  long pos = lo;
-  if (pos < 1L) {
-    pos = 1L;
-  }
-  while (pos <= end) {
-    obr::oct::put(pick + pos * 8L, 0L, 1L);
-    pos = pos + 1L;
-  }
 }
 
 deRfun allDigits(string text): long {
@@ -199,7 +202,7 @@ deRfun decimal(string text, long* out): long {
   }
 }
 
-deRfun acceptSeg(string text, long pick): long {
+deRfun acceptSeg(string text, list[long] ranges): long {
   int n = length(text);
   if (n < 1) {
     return 0L;
@@ -222,7 +225,9 @@ deRfun acceptSeg(string text, long pick): long {
     if (decimal(text, &num) == 0L) {
       return 0L;
     }
-    mark(pick, num, num, 0L);
+    ranges.push(num);
+    ranges.push(num);
+    ranges.push(0L);
     return 1L;
   }
   if (hy == 0) {
@@ -230,7 +235,9 @@ deRfun acceptSeg(string text, long pick): long {
     if (n < 2 || decimal(text.sub(1, n - 1), &m) == 0L) {
       return 0L;
     }
-    mark(pick, 1L, m, 0L);
+    ranges.push(1L);
+    ranges.push(m);
+    ranges.push(0L);
     return 1L;
   }
   if (hy + 1 == n) {
@@ -238,7 +245,9 @@ deRfun acceptSeg(string text, long pick): long {
     if (decimal(text.sub(0, hy), &num) == 0L) {
       return 0L;
     }
-    mark(pick, num, 0L, 1L);
+    ranges.push(num);
+    ranges.push(0L);
+    ranges.push(1L);
     return 1L;
   }
   long lo = 0L;
@@ -252,11 +261,13 @@ deRfun acceptSeg(string text, long pick): long {
   if (lo > hi) {
     return 0L;
   }
-  mark(pick, lo, hi, 0L);
+  ranges.push(lo);
+  ranges.push(hi);
+  ranges.push(0L);
   return 1L;
 }
 
-deRfun acceptList(string text, long pick): long {
+deRfun acceptList(string text, list[long] ranges): long {
   int n = length(text);
   if (n < 1) {
     return 0L;
@@ -269,7 +280,7 @@ deRfun acceptList(string text, long pick): long {
       split = 1;
     }
     if (split == 1) {
-      if (acceptSeg(text.sub(start, index - start), pick) == 0L) {
+      if (acceptSeg(text.sub(start, index - start), ranges) == 0L) {
         return 0L;
       }
       start = index + 1;
@@ -279,19 +290,19 @@ deRfun acceptList(string text, long pick): long {
   return 1L;
 }
 
-deRfun takeBytes(long line, long len, long pick, long out, long* filled): void {
+deRfun takeBytes(long line, long len, list[long] ranges, long out, long* filled): void {
   long index = 0L;
   while (index < len) {
-    if (chosen(pick, index + 1L) == 1L) {
+    if (chosen(ranges, index + 1L) == 1L) {
       putOctet(out, filled, u8(line + index * 8L));
     }
     index = index + 1L;
   }
 }
 
-deRfun useSpan(Walk* w, long from, long count, long* filled): void {
+deRfun useSpan(Walk* w, list[long] ranges, long from, long count, long* filled): void {
   if (w.mode == 2L) {
-    if (chosen(w.pick, w.charNo) == 1L) {
+    if (chosen(ranges, w.charNo) == 1L) {
       putFrom(w.out, filled, w.line + from * 8L, count);
     }
     w.charNo = w.charNo + 1L;
@@ -299,7 +310,7 @@ deRfun useSpan(Walk* w, long from, long count, long* filled): void {
     long hit = 0L;
     long index = 0L;
     while (index < count) {
-      if (chosen(w.pick, from + index + 1L) == 1L) {
+      if (chosen(ranges, from + index + 1L) == 1L) {
         hit = 1L;
       }
       index = index + 1L;
@@ -310,7 +321,7 @@ deRfun useSpan(Walk* w, long from, long count, long* filled): void {
   }
 }
 
-deRfun feed(Walk* w, long b, long index, long* filled): void {
+deRfun feed(Walk* w, list[long] ranges, long b, long index, long* filled): void {
   long again = 1L;
   long ub = b;
   while (again == 1L) {
@@ -320,7 +331,7 @@ deRfun feed(Walk* w, long b, long index, long* filled): void {
         w.got = w.got + 1L;
         w.need = w.need - 1L;
         if (w.need == 0L) {
-          useSpan(w, w.start, w.got, filled);
+          useSpan(w, ranges, w.start, w.got, filled);
           w.got = 0L;
         } else {
           w.lo = 128L;
@@ -329,7 +340,7 @@ deRfun feed(Walk* w, long b, long index, long* filled): void {
       } else {
         long back = 0L;
         while (back < w.got) {
-          useSpan(w, w.start + back, 1L, filled);
+          useSpan(w, ranges, w.start + back, 1L, filled);
           back = back + 1L;
         }
         w.got = 0L;
@@ -337,9 +348,9 @@ deRfun feed(Walk* w, long b, long index, long* filled): void {
         again = 1L;
       }
     } else if (ub < 128L) {
-      useSpan(w, index, 1L, filled);
+      useSpan(w, ranges, index, 1L, filled);
     } else if (ub < 194L) {
-      useSpan(w, index, 1L, filled);
+      useSpan(w, ranges, index, 1L, filled);
     } else if (ub < 224L) {
       w.need = 1L;
       w.got = 1L;
@@ -389,25 +400,24 @@ deRfun feed(Walk* w, long b, long index, long* filled): void {
       w.lo = 128L;
       w.hi = 143L;
     } else {
-      useSpan(w, index, 1L, filled);
+      useSpan(w, ranges, index, 1L, filled);
     }
   }
 }
 
-deRfun sealWalk(Walk* w, long* filled): void {
+deRfun sealWalk(Walk* w, list[long] ranges, long* filled): void {
   long back = 0L;
   while (back < w.got) {
-    useSpan(w, w.start + back, 1L, filled);
+    useSpan(w, ranges, w.start + back, 1L, filled);
     back = back + 1L;
   }
   w.got = 0L;
   w.need = 0L;
 }
 
-deRfun takeUnits(long line, long len, long pick, long mode, long out, long* filled): void {
+deRfun takeUnits(long line, long len, list[long] ranges, long mode, long out, long* filled): void {
   Walk w;
   w.line = line;
-  w.pick = pick;
   w.mode = mode;
   w.charNo = 1L;
   w.out = out;
@@ -418,10 +428,10 @@ deRfun takeUnits(long line, long len, long pick, long mode, long out, long* fill
   w.start = 0L;
   long index = 0L;
   while (index < len) {
-    feed(&w, u8(line + index * 8L), index, filled);
+    feed(&w, ranges, u8(line + index * 8L), index, filled);
     index = index + 1L;
   }
-  sealWalk(&w, filled);
+  sealWalk(&w, ranges, filled);
 }
 
 deRfun hasDelim(long line, long len, long delim): long {
@@ -435,7 +445,7 @@ deRfun hasDelim(long line, long len, long delim): long {
   return 0L;
 }
 
-deRfun emitFields(long home, long line, long len, long hasNl, long pick, Cut* job, long out): long {
+deRfun emitFields(long home, long line, long len, long hasNl, list[long] ranges, Cut* job, long out): long {
   long filled = 0L;
   if (hasDelim(line, len, job.delim) == 0L) {
     if (job.suppress == 1L) {
@@ -462,7 +472,7 @@ deRfun emitFields(long home, long line, long len, long hasNl, long pick, Cut* jo
       hit = 1L;
     }
     if (hit == 1L) {
-      if (chosen(pick, field) == 1L) {
+      if (chosen(ranges, field) == 1L) {
         if (emitted == 1L) {
           putOctet(out, &filled, job.delim);
         }
@@ -486,18 +496,24 @@ deRfun emitFields(long home, long line, long len, long hasNl, long pick, Cut* jo
   return writeOut(home, out, filled);
 }
 
-deRfun emitLine(long home, long buf, long lineLen, long hasNl, Cut* job): long {
-  long line = linePtr(buf);
-  long out = outPtr(buf);
-  long pick = pickPtr(buf);
+deRfun emitLine(long home, Cut* job, list[long] ranges, long lineLen, long hasNl): long {
+  long line = job.line;
+  long nextCap = job.outCap;
+  long out = growBytes(home, job.out, job.outCap, 0L, lineLen + 1L, &nextCap);
+  if (out == 0L) {
+    sayErr(home, "cut: out of memory\n");
+    return 1L;
+  }
+  job.out = out;
+  job.outCap = nextCap;
   if (job.mode == 3L) {
-    return emitFields(home, line, lineLen, hasNl, pick, job, out);
+    return emitFields(home, line, lineLen, hasNl, ranges, job, out);
   }
   long filled = 0L;
   if (job.mode == 1L && job.widen == 0L) {
-    takeBytes(line, lineLen, pick, out, &filled);
+    takeBytes(line, lineLen, ranges, out, &filled);
   } else {
-    takeUnits(line, lineLen, pick, job.mode, out, &filled);
+    takeUnits(line, lineLen, ranges, job.mode, out, &filled);
   }
   if (hasNl == 1L) {
     putOctet(out, &filled, 10L);
@@ -505,11 +521,12 @@ deRfun emitLine(long home, long buf, long lineLen, long hasNl, Cut* job): long {
   return writeOut(home, out, filled);
 }
 
-deRfun consume(long home, long fd, long* fileAt, long buf, Cut* job): long {
+deRfun consume(long home, long fd, long* fileAt, Cut* job, list[long] ranges): long {
   long lineLen = 0L;
   long reading = 1L;
+  long chunkSize = obr::proc::ioOctets();
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, *fileAt, readMax()) != 0L) {
+    if (obr::proc::read(home, fd, *fileAt, chunkSize) != 0L) {
       sayErr(home, "cut: read error\n");
       return 1L;
     }
@@ -521,31 +538,35 @@ deRfun consume(long home, long fd, long* fileAt, long buf, Cut* job): long {
     if (n == 0L) {
       reading = 0L;
       if (lineLen > 0L) {
-        return emitLine(home, buf, lineLen, 0L, job);
+        return emitLine(home, job, ranges, lineLen, 0L);
       }
     } else {
-      if (n > readMax()) {
-        n = readMax();
+      if (n > chunkSize) {
+        n = chunkSize;
       }
-      obr::oct::copy(obr::proc::bytes(home), readPtr(buf), n);
       *fileAt = *fileAt + n;
       long index = 0L;
-      long line = linePtr(buf);
-      long raw = readPtr(buf);
+      long raw = obr::proc::bytes(home);
       while (index < n) {
         long b = u8(raw + index * 8L);
         if (b == 10L) {
-          long status = emitLine(home, buf, lineLen, 1L, job);
+          long status = emitLine(home, job, ranges, lineLen, 1L);
           if (status != 0L) {
             return status;
           }
           lineLen = 0L;
         } else {
-          if (lineLen >= lineMax()) {
-            sayErr(home, "cut: line too long\n");
-            return 1L;
+          if (lineLen >= job.lineCap) {
+            long nextCap = job.lineCap;
+            long line = growBytes(home, job.line, job.lineCap, lineLen, lineLen + 1L, &nextCap);
+            if (line == 0L) {
+              sayErr(home, "cut: out of memory\n");
+              return 1L;
+            }
+            job.line = line;
+            job.lineCap = nextCap;
           }
-          obr::oct::put(line + lineLen * 8L, 0L, b);
+          memory::storeOctet(b, job.line + lineLen * 8L);
           lineLen = lineLen + 1L;
         }
         index = index + 1L;
@@ -555,7 +576,7 @@ deRfun consume(long home, long fd, long* fileAt, long buf, Cut* job): long {
   return 0L;
 }
 
-deRfun cutFile(long home, string path, long buf, Cut* job): long {
+deRfun cutFile(long home, string path, Cut* job, list[long] ranges): long {
   if (obr::text::span(path) < 0L || obr::text::span(path) > 8192L) {
     sayErr(home, "cut: " + path + ": No such file or directory\n");
     return 1L;
@@ -570,7 +591,7 @@ deRfun cutFile(long home, string path, long buf, Cut* job): long {
   }
   long fd = obr::proc::slot(home, 192L);
   long off = 0L;
-  long status = consume(home, fd, &off, buf, job);
+  long status = consume(home, fd, &off, job, ranges);
   if (fd != 0L) {
     obr::proc::close(home, fd);
   }
@@ -585,12 +606,11 @@ deRfun main(array[string] args): int {
   job.suppress = 0L;
   job.sawDelim = 0L;
   job.delim = 9L;
-  long buf = obr::proc::alloc(home, blockBits());
-  if (buf == 0L) {
-    return die(home, "cut: out of memory\n");
-  }
-  long pick = pickPtr(buf);
-  clearPick(pick);
+  job.line = 0L;
+  job.lineCap = 0L;
+  job.out = 0L;
+  job.outCap = 0L;
+  list[long] ranges = new list[long]();
   int index = 1;
   int count = length(args);
   int ended = 0;
@@ -637,7 +657,7 @@ deRfun main(array[string] args): int {
           return die(home, "cut: missing list\n");
         }
         index = index + 1;
-        if (acceptList(list, pick) == 0L) {
+        if (acceptList(list, ranges) == 0L) {
           return die(home, "cut: invalid list\n");
         }
       } else if (obr::text::same(item, "-d") == 1L) {
@@ -685,7 +705,7 @@ deRfun main(array[string] args): int {
   long failed = 0L;
   long stdinAt = 0L;
   if (length(ops) < 1) {
-    long status = consume(home, 0L, &stdinAt, buf, &job);
+    long status = consume(home, 0L, &stdinAt, &job, ranges);
     if (status == 2L) {
       return stop(home, 1L);
     }
@@ -698,9 +718,9 @@ deRfun main(array[string] args): int {
     string path = ops[file];
     long status = 0L;
     if (length(path) == 1 && path[0] == '-') {
-      status = consume(home, 0L, &stdinAt, buf, &job);
+      status = consume(home, 0L, &stdinAt, &job, ranges);
     } else {
-      status = cutFile(home, path, buf, &job);
+      status = cutFile(home, path, &job, ranges);
     }
     if (status == 2L) {
       return stop(home, 1L);
@@ -710,7 +730,12 @@ deRfun main(array[string] args): int {
     }
     file = file + 1;
   }
-  obr::proc::free(home, buf, blockBits());
+  if (job.line != 0L) {
+    obr::proc::free(home, job.line, job.lineCap * 8L);
+  }
+  if (job.out != 0L) {
+    obr::proc::free(home, job.out, job.outCap * 8L);
+  }
   if (failed != 0L) {
     return stop(home, 1L);
   }

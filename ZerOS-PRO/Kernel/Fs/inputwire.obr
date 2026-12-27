@@ -1,0 +1,36 @@
+/* ZKP2 / ZPP2 客机输入环初始化。宿主只写事件槽和生产者序号；
+   内核写配置头与就绪字。两边共用同一块映射页，读到的字节立即可见。 */
+import inputwire;
+import machine;
+import memory;
+import obr.sys.atomic;
+
+deRfun inputWireInitRing(long base, long magic, long events, long param): void {
+  /* 固件阶段宿主可能已经初始化环并发布/消费过事件；保留生产/消费序号与溢出计数。 */
+  if (memory::load64(base + InputHdrMagic) == magic) {
+    if (memory::load64(base + InputHdrReady) != 1L) {
+      memory::store64(1L, base + InputHdrReady);
+    }
+    return;
+  }
+  memory::store64(1L, base + InputHdrGeneration);
+  memory::store64(events, base + InputHdrEvents);
+  memory::store64(param, base + InputHdrParam);
+  memory::store64(0L, base + InputHdrProducer);
+  memory::store64(0L, base + InputHdrConsumer);
+  memory::store64(0L, base + InputHdrOverflow);
+  memory::store64(0L, base + InputHdrOverflowCount);
+  memory::store64(0L, base + InputHdrInvalid);
+  memory::store64(magic, base + InputHdrMagic);
+  memory::store64(1L, base + InputHdrReady);
+}
+
+deRfun inputWireInit(): void {
+  /* 控制台动态区起点发布给宿主缓存；槽表指针和容量由控制台在首个槽分配时填写。 */
+  memory::store64(MachineConsoleArenaOriginBits, MachineSupervisorOriginBits + 13376L);
+  memory::store64(0L, MachineSupervisorOriginBits + 13440L);
+  memory::store64(0L, MachineSupervisorOriginBits + 13504L);
+  inputWireInitRing(InputKbdBaseBits, InputMagicKbd, InputKbdSlots, InputKbdTextBytes);
+  inputWireInitRing(InputPointerBaseBits, InputMagicPointer, InputPointerSlots, InputPointerPointers);
+  memory::fence();
+}

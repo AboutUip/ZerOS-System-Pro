@@ -1,18 +1,18 @@
 /* 自动生成，不要手改。源：Toolchain/gen-machine-layout.mjs + Hardware/Machine/BringupSpec.json */
-/* bringup spec 827059c63d22b22e */
+/* bringup spec 740f940d68ccfe6a */
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Machine {
       export const ApBootLayout = {
         Schema: "zeros.bringup.spec/1",
         ProbeCore: 3n,
-        RecordBaseBytes: 100207360n,
-        RecordBaseBits: 801658880n,
+        RecordBaseBytes: 99461888n,
+        RecordBaseBits: 795695104n,
         RecordBytes: 256n,
         RecordAlignBytes: 64n,
         MaxAps: 1n,
-        KcpuBaseBytes: 100208640n,
-        KcpuBaseBits: 801669120n,
+        KcpuBaseBytes: 99463168n,
+        KcpuBaseBits: 795705344n,
         KcpuControlBytes: 32768n,
         KcpuBootStackBytes: 16384n,
         KcpuEmergencyStackBytes: 16384n,
@@ -27,16 +27,16 @@ export namespace ZerOS {
         KcpuNonceOffsetBytes: 120n,
         KcpuNonceOffsetBits: 960n,
         BootStackTopOffsetBytes: 49152n,
-        BootStackTopBits: 802062336n,
+        BootStackTopBits: 796098560n,
         IrqStackTopOffsetBytes: 81920n,
-        IrqStackTopBits: 802324480n,
+        IrqStackTopBits: 796360704n,
         DeadlineMs: 5000n,
-        StartupWindowBaseBytes: 100208640n,
-        StartupWindowBaseBits: 801669120n,
+        StartupWindowBaseBytes: 99463168n,
+        StartupWindowBaseBits: 795705344n,
         StartupWindowEndBytes: 134348800n,
         StartupWindowEndBits: 1074790400n,
-        StartupWindowBytes: 34140160n,
-        StartupWindowBits: 273121280n,
+        StartupWindowBytes: 34885632n,
+        StartupWindowBits: 279085056n,
       } as const;
     }
   }

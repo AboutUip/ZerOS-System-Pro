@@ -10,7 +10,7 @@ enum ClkResult: long {
 }
 
 enum ClkMmio: long {
-  BarBase = 30098849792L,
+  BarBase = 77309935616L,
   Octet = 8
 }
 

@@ -1,2 +1,3 @@
-/* 打开文件的文本。lsof 只调用这一次。 */
-deRfun opensFill(long home): long;
+/* 打开文件的分页文本。+128 返回本页字节数，+320 返回下一页游标（0 结束）；
+   +192 输入游标，+256 输入本页容量。 */
+deRfun opensFill(long home, long caller): long;

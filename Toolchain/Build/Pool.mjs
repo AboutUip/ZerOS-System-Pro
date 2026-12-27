@@ -32,10 +32,10 @@ export async function runPool(items, limit, worker) {
 }
 
 export function resolveJobs(value) {
-  /* 24 逻辑核上开 24 个 obrc 会把 Vite/NAS/宿主一起挤慢（实测 118s，16 个约 29s）。
-     留出宿主余量，auto 上限 16；单核机器仍是 1。 */
+  /* auto 直接采用宿主可用并行度；显式正整数与 auto 共用同一无固定上限口径，
+     与 Build/Interactive.mjs 的池大小一致。 */
   if (value === "auto") {
-    return Math.max(1, Math.min(16, os.availableParallelism?.() ?? os.cpus().length));
+    return Math.max(1, os.availableParallelism?.() ?? os.cpus().length);
   }
   const number = Number(value);
   if (!Number.isInteger(number) || number < 1) throw new Error(`jobs 必须是正整数或 auto，收到 ${value}`);

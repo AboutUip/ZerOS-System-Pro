@@ -109,6 +109,8 @@ class Generator {
   std::vector<int> extraMemo_;
   /** `obrc -c` 的对象要留下给别的单元链接的函数，不做整程序可达性裁剪。 */
   bool keepAll_ = false;
+  /** PIE/shared 生成显式 place.addr 数据地址标记；不再按立即数数值区间猜测。 */
+  bool explicitReloc_ = false;
   /** 最终映像里从 main、导出和取地址到达的函数。1 = 要留下。 */
   std::vector<int> live_;
   bool kept(int index) const;
@@ -129,6 +131,7 @@ class Generator {
   const std::vector<UnionDecl>* unions_ = nullptr;
 
   void emit(const std::string& line);
+  void emitAddressValue(int reg, long long value);
   void write(const std::string& line);
   void expandLoad(int reg, int base);
   void expandStore(int reg, int base);
@@ -187,6 +190,8 @@ class Generator {
      访存面；cas/fetchAdd 走监督核信箱服务 84/85；fence 在 guest 发 svc 86、裸映像走
      逃逸边界 flush。 */
   void emitAtomic(const Expr& expr, const Function& target);
+  /** memory::moveBytes：字节 u64 地址检查、折成位地址后发出同一条 move。 */
+  void emitMoveBytes(const Expr& expr, const Function& target);
   /** 基址 + 变址 × 8/16/32/64 位收成一条带比例的访存。对不上时不写指令。 */
   bool tryScaled(const Expr& address, const Expr* value, TypeKind type);
   void emitZap(const std::string& body, int startLine);
@@ -464,6 +469,13 @@ class Generator {
   void emitStmtSwitch(const Stmt& stmt, TypeKind ret);
   void emitStmtForIn(const Stmt& stmt, TypeKind ret);
   void emitStmtWhile(const Stmt& stmt, TypeKind ret);
+  void emitStmtWhileScalar(const Stmt& stmt, TypeKind ret);
+  /** 识别可静态证明安全的字节循环并降级为 repeat/move/span（LowerBlock.cpp）。 */
+  bool tryEmitBlockLoop(const Stmt& stmt, TypeKind ret);
+  /** compare/memcmp equality probe loop: compare fast path falls back to scalar. */
+  bool tryEmitBlockCompareLoop(const Stmt& stmt, TypeKind ret);
+  /** Byte-statistics loop (hits/lines/other): scanv fast path with scalar fallback. */
+  bool tryEmitBlockScanvLoop(const Stmt& stmt, TypeKind ret);
   void emitStmtFor(const Stmt& stmt, TypeKind ret);
   void emitStmtReturn(const Stmt& stmt, TypeKind ret);
   void emitStmtTry(const Stmt& stmt, TypeKind ret);

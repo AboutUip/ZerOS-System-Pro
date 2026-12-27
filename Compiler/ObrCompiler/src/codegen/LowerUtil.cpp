@@ -121,12 +121,12 @@ bool Generator::tryScaled(const Expr& address, const Expr* value, TypeKind type)
 void Generator::emitAddress(const Expr& expr) {
   if (expr.kind == Expr::Kind::StructConst) {
     if (expr.integer < 0 || expr.integer >= static_cast<long long>(structAddresses_.size())) fail("结构体常量编号越界");
-    emit("place r0, " + std::to_string(structAddresses_[static_cast<std::size_t>(expr.integer)]));
+    emitAddressValue(0, structAddresses_[static_cast<std::size_t>(expr.integer)]);
     return;
   }
   if (expr.kind == Expr::Kind::ClassConst) {
     if (expr.integer < 0 || expr.integer >= static_cast<long long>(classAddresses_.size())) fail("类常量编号越界");
-    emit("place r0, " + std::to_string(classAddresses_[static_cast<std::size_t>(expr.integer)]));
+    emitAddressValue(0, classAddresses_[static_cast<std::size_t>(expr.integer)]);
     return;
   }
   if (expr.kind == Expr::Kind::Member) {
@@ -173,7 +173,7 @@ ParamMode Generator::outModeOf(int slot) const {
 void Generator::emitSlotAddress(int slot) {
   const int at = locate(slot);
   if (at < 0) {
-    emit("place r0, " + std::to_string(kStatic + (-at - 1) * 128 + 64));
+    emitAddressValue(0, kStatic + (-at - 1) * 128 + 64);
     return;
   }
   if (!frameHeld_) frameBase();

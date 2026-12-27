@@ -5,31 +5,59 @@
 import obr.sys.oct;
 import obr.proc.proc;
 import Layout.span;
+import memory;
 
 
 /* 空 __zap__ 块是内联护栏：导入调用只留在这一层包装里。
    ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun u8(long addr): long {
-  __zap__ {
-  }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 
-/* 工作区：目录和上一行列数在 work.obr。这里是整理用的两段、路径暂存、子任务和管道两端。
-   画面缓冲在 draw，不占用 paintAt。补全前缀在 +60800，公共前缀在 +62848，各 256 个八位组。分配是 65536 位。 */
+/* 平台参数窗口 ABI（与 Compiler/ObrCompiler/src/codegen/Args.cpp、内核 spawn 共用数值）：
+   argv 最多 128 项、正文合计 8192 字节；环境单独限 128 项、合计 16384 字节。
+   解析和展开只受任务堆约束，只有装进 ABI 窗口时在这里检查。 */
+deRfun argEntryMax(): long {
+  return 128L;
+}
+
+
+deRfun argByteMax(): long {
+  return 8192L;
+}
+
+
+deRfun envEntryMax(): long {
+  return 128L;
+}
+
+
+deRfun envByteMax(): long {
+  return 16384L;
+}
+
+
+/* 工作区：目录和上一行列数在 work.obr。旧布局保留在 +0..+65536 位，
+   路径相关缓冲追加在 6 个 8192 字节块中（每块 65536 位）：cwd/dest/scratch/paint/join/oldCwd。
+   画面缓冲在 draw，不占用 paintAt。补全前缀在 +60800，公共前缀在 +62848，各 256 个八位组。分配是 458752 位。 */
 deRfun destAt(long work): long {
-  return work + 4160L;
+  return work + 131072L;
 }
 
 
 deRfun scratchAt(long work): long {
-  return work + 8256L;
+  return work + 196608L;
 }
 
 
 deRfun paintAt(long work): long {
-  return work + 12352L;
+  return work + 262144L;
+}
+
+
+deRfun joinAt(long work): long {
+  return work + 327680L;
 }
 
 
@@ -48,12 +76,6 @@ deRfun pipeWriteAt(long work, long index): long {
 }
 
 
-/* 这一行最多四份 here-document。读端记在这里，-1 表示还没有或已经关掉。 */
-deRfun hereFdAt(long work, long index): long {
-  return work + 60000L + index * 64L;
-}
-
-
 deRfun compNameAt(long work): long {
   return work + 60800L;
 }
@@ -68,7 +90,7 @@ deRfun putText(long addr, long at, string text): long {
   int raw = length(text);
   int index = 0;
   while (index < raw) {
-    obr::oct::put(addr + (at + index) * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (addr + (at + index) * 8L) + (0L) * 8L);
     index = index + 1;
   }
   long next = at + raw;
@@ -77,8 +99,8 @@ deRfun putText(long addr, long at, string text): long {
 
 
 deRfun plantRaw(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  memory::store64(count, obr::proc::path(home));
+  memory::move(obr::proc::path(home) + 64L, addr, count);
 }
 
 

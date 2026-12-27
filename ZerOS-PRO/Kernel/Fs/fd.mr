@@ -21,15 +21,25 @@ deRfun fdNasOf(long table, long fd): long;
 /* pty master/slave：role 1 = master、2 = slave；ptyId 是 ptty 槽。 */
 deRfun fdOpenPty(long table, long node, long flags, long ptyId, long role): long;
 deRfun fdPty(long table, long fd, long role): long;
+/* 阻塞读写事件等待队列（按对象惰性分配；0 表示未接事件）。 */
+deRfun fdWaitQueue(long table, long fd, long writing): long;
 deRfun fdClose(long table, long fd): long;
-/* 关闭 [first, 256) 的全部 fd；login_commit 的 fd 清理使用。 */
+/* 关闭 [first, 当前高水位) 的全部 fd；login_commit 的 fd 清理使用。 */
 deRfun fdCloseFrom(long table, long first): long;
 deRfun fdRead(long table, long fd, long count): long;
 deRfun fdReadUser(long table, long fd, long address, long count): long;
+/* 客机 7/78 的显式偏移读：仅当偏移领先当前 OFD 时定位，流设备忽略偏移。 */
+deRfun fdReadAtUser(long table, long fd, long address, long offset, long count): long;
 deRfun fdWriteUser(long table, long fd, long address, long count): long;
+/* 客机 7/8 服务带显式偏移：定位文件按更大的偏移定位写，非定位对象和旧调用顺序写。 */
+deRfun fdWriteAtUser(long table, long fd, long address, long offset, long count): long;
 deRfun fdGetdents(long table, long fd, long address, long count): long;
 deRfun fdNode(long table, long fd): long;
 deRfun fdUsed(long table, long fd): long;
+/* 每张 fd 表当前实际倍增到的槽数；0 表示尚未分配或表号非法。 */
+deRfun fdSlotCount(long table): long;
+/* 资源查询使用的有效 FD 容量：已分配表按实际槽数，未分配表按起步槽数。 */
+deRfun fdCapacity(long table): long;
 deRfun fdIsPipe(long table, long fd): long;
 deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long;
 deRfun fdDup(long table, long fd): long;
@@ -44,3 +54,4 @@ deRfun fdSeek(long table, long fd, long offset, long whence): long;
 deRfun fdPipe(long table, long* readFd, long* writeFd): long;
 deRfun fdWriteByte(long table, long fd, long value): long;
 deRfun fdReadByte(long table, long fd): long;
+deRfun fdCapacityCheck(): long;

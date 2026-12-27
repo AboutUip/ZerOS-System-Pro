@@ -12,6 +12,21 @@ namespace obr {
 namespace parse {
 
   SourceFile Parser::parseFile() {
+    try {
+      return parseFileBody();
+    } catch (const Error& error) {
+      int line = 0;
+      if (!tokens_.empty()) {
+        const std::size_t at = static_cast<std::size_t>(
+            at_ >= 0 && at_ < static_cast<int>(tokens_.size()) ? at_ : static_cast<int>(tokens_.size()) - 1);
+        line = tokens_[at].line;
+      }
+      if (line > 0) fail("line " + std::to_string(line) + ": " + error.what());
+      throw;
+    }
+  }
+
+  SourceFile Parser::parseFileBody() {
     SourceFile file;
     while (tokens_[static_cast<std::size_t>(at_)].kind == Tok::Version) {
       const std::string line = tokens_[static_cast<std::size_t>(at_)].text;
@@ -340,7 +355,7 @@ namespace parse {
   }
 
   bool Parser::looksLikeDecl() const {
-    if (!check(Tok::Ident)) return false;
+    if (!check(Tok::Ident) && !check(Tok::Fn) && !check(Tok::At)) return false;
     if (genericDeclAhead()) return true;
     int index = at_;
     if (!scanTypeAt(index)) return false;

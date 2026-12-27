@@ -208,6 +208,13 @@ deRfun gl::frame(long edge): long {
 }
 
 deRfun gl::resize(long width, long height): long {
+  /* 先把边界挡在驱动里，非法值不再送给显卡 Fault。与 DisplayConfig/GpuConfig 一致。 */
+  if (width < 1L || height < 1L || width > 32768L || height > 32768L) {
+    return -22L;
+  }
+  if (width * height > 67108864L) {
+    return -22L;
+  }
   return gpu::accel(39L, width, height, 0.0, 0.0);
 }
 

@@ -556,7 +556,7 @@ ObjectData readObjectBytes(const std::vector<uint8_t>& data, const std::string& 
   }
 
   if (!meta.empty()) {
-    std::map<std::string, int> values;
+    std::map<std::string, int64_t> values;
     std::istringstream input(std::string(meta.begin(), meta.end()));
     std::string line;
     while (std::getline(input, line)) {
@@ -566,12 +566,12 @@ ObjectData readObjectBytes(const std::vector<uint8_t>& data, const std::string& 
       const std::string key = line.substr(0, at);
       if (key.rfind("layout.", 0) != 0) continue;
       try {
-        values[key] = std::stoi(line.substr(at + 1));
+        values[key] = std::stoll(line.substr(at + 1));
       } catch (...) {
         values.erase(key);
       }
     }
-    auto number = [&](const char* key, int& out) {
+    auto number = [&](const char* key, int64_t& out) {
       const auto found = values.find(key);
       if (found == values.end()) return false;
       out = found->second;

@@ -4,6 +4,7 @@
    到 950 并且入队成功之后，这枚线程留在队列里，直到调度钟跨过本周期的 1000 边界才可以再成为 current。 */
 import sched;
 import cpu;
+import machine;
 import lock;
 import memory;
 import swaitq;
@@ -45,26 +46,56 @@ class ThreadSched {
   long quietUntil;
 }
 
-deRfun schedThreads(): array[ThreadSched] {
-  static array[ThreadSched] threads = new array[ThreadSched](16);
+const long SchedThreadInitial = 64L;
+const long SchedSleepInitialPairs = 8L;
+
+/* 调度记账表按线程号按需倍增；下标直接使用 tid，不再对固定线程总数取模。 */
+deRfun schedThreadsFor(long need): array[ThreadSched] {
+  static array[ThreadSched] threads = new array[ThreadSched](SchedThreadInitial);
   static var[long] ready = 0L;
+  long cap = (long)length(threads);
   if (ready == 0L) {
     long index = 0L;
-    while (index < 16L) {
+    while (index < cap) {
       threads[index] = new ThreadSched();
       index = index + 1L;
     }
     ready = 1L;
   }
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return threads;
+      }
+      nextCap = grown;
+    }
+    array[ThreadSched] next = new array[ThreadSched](nextCap);
+    long index = 0L;
+    while (index < cap) {
+      next[index] = threads[index];
+      index = index + 1L;
+    }
+    while (index < nextCap) {
+      next[index] = new ThreadSched();
+      index = index + 1L;
+    }
+    threads = next;
+  }
   return threads;
+}
+
+deRfun schedThreads(): array[ThreadSched] {
+  return schedThreadsFor(0L);
 }
 
 deRfun schedPreemptDisable(long tid): long {
   if (tid < 0L) {
     return -22L;
   }
-  array[ThreadSched] threads = schedThreads();
-  long index = tid % 16L;
+  array[ThreadSched] threads = schedThreadsFor(tid + 1L);
+  long index = tid;
   threads[index].preemptCount = threads[index].preemptCount + 1L;
   return threads[index].preemptCount;
 }
@@ -73,8 +104,8 @@ deRfun schedPreemptEnable(long tid): long {
   if (tid < 0L) {
     return -22L;
   }
-  array[ThreadSched] threads = schedThreads();
-  long index = tid % 16L;
+  array[ThreadSched] threads = schedThreadsFor(tid + 1L);
+  long index = tid;
   if (threads[index].preemptCount > 0L) {
     threads[index].preemptCount = threads[index].preemptCount - 1L;
   }
@@ -89,8 +120,8 @@ deRfun schedNeedResched(long tid): long {
   if (tid < 0L) {
     return -22L;
   }
-  array[ThreadSched] threads = schedThreads();
-  threads[tid % 16L].needResched = 1L;
+  array[ThreadSched] threads = schedThreadsFor(tid + 1L);
+  threads[tid].needResched = 1L;
   return 0L;
 }
 
@@ -167,15 +198,55 @@ deRfun schedPreemptCount(long tid): long {
   if (tid < 0L) {
     return -22L;
   }
+  /* Read-only query: threads that never entered the scheduling table have
+     preemptCount 0. Do not grow by an arbitrary caller-supplied tid. */
   array[ThreadSched] threads = schedThreads();
-  return threads[tid % 16L].preemptCount;
+  if (tid >= (long)length(threads)) {
+    return 0L;
+  }
+  return threads[tid].preemptCount;
 }
 
 /* 本调度器上次用 cpuSetCurrent 写上的线程。空位是 0，与 cpuInit 相同。
    头文件没有读取 current 的函数，这里记下自己写过的值，不另建运行队列。 */
 deRfun schedInstalled(): array[long] {
-  static array[long] installed = new array[long](8);
+  static array[long] installed = new array[long](MachineCoreCount);
   return installed;
+}
+
+/* 运行时调度器在装入/换入/换出上下文时同步这里记录的当前 tid。 */
+deRfun schedSetRunning(long cpu, long tid): long {
+  if (cpu < 0L || cpu >= MachineCoreCount || tid < 0L) {
+    return -22L;
+  }
+  schedInstalled()[cpu] = tid;
+  if (tid > 0L) {
+    array[ThreadSched] threads = schedThreadsFor(tid + 1L);
+    long nowMs = schedClock();
+    long period = nowMs / RtPeriodMs;
+    if (period != threads[tid].period) {
+      threads[tid].usedMs = 0L;
+      threads[tid].period = period;
+    }
+    threads[tid].stamp = nowMs;
+    threads[tid].stampReady = 1L;
+  }
+  return 0L;
+}
+
+deRfun schedRunning(long cpu): long {
+  if (cpu < 0L || cpu >= MachineCoreCount) {
+    return -22L;
+  }
+  return schedInstalled()[cpu];
+}
+
+deRfun schedClearRunning(long cpu): long {
+  if (cpu < 0L || cpu >= MachineCoreCount) {
+    return -22L;
+  }
+  schedInstalled()[cpu] = 0L;
+  return 0L;
 }
 
 /* 写入这一枚线程的调度策略。记账槽与抢占计数相同，下标是 tid % 16。
@@ -187,13 +258,13 @@ deRfun schedSetPolicy(long tid, long policy): long {
   if (policy != RtPolicyNormal && policy != RtPolicyFifo && policy != RtPolicyRr) {
     return -22L;
   }
-  array[ThreadSched] threads = schedThreads();
-  threads[tid % 16L].policy = policy;
+  array[ThreadSched] threads = schedThreadsFor(tid + 1L);
+  threads[tid].policy = policy;
   return 0L;
 }
 
 deRfun schedPick(long cpu): long {
-  if (cpu < 0L || cpu >= 8L) {
+  if (cpu < 0L || cpu >= MachineCoreCount) {
     return -22L;
   }
   long tid = cpuDequeue(cpu);
@@ -212,7 +283,7 @@ deRfun schedPick(long cpu): long {
    队列是空的，或者里面全是还在让出的线程，就返回 0，current 保持调用前的值。
    非法核心号仍是 -22。cpuSetCurrent 失败仍是 -19。放回队列失败则把那个失败码交回去。 */
 deRfun schedTakeReady(long cpu, long nowMs): long {
-  if (cpu < 0L || cpu >= 8L) {
+  if (cpu < 0L || cpu >= MachineCoreCount) {
     return -22L;
   }
   long period = nowMs / RtPeriodMs;
@@ -224,7 +295,10 @@ deRfun schedTakeReady(long cpu, long nowMs): long {
     if (tid < 0L) {
       return 0L;
     }
-    if (tid > 0L && threads[tid % 16L].quietUntil > period) {
+    if (tid > 0L) {
+      threads = schedThreadsFor(tid + 1L);
+    }
+    if (tid > 0L && threads[tid].quietUntil > period) {
       long back = cpuEnqueue(cpu, tid);
       if (back != 0L) {
         return back;
@@ -250,12 +324,12 @@ deRfun schedSchedule(long cpu): long {
         记账槽与抢占计数相同，下标是 tid % 16。 */
   long nowMs = schedClock();
   long running = 0L;
-  if (cpu >= 0L && cpu < 8L) {
+  if (cpu >= 0L && cpu < MachineCoreCount) {
     running = schedInstalled()[cpu];
   }
   if (running > 0L) {
-    array[ThreadSched] threads = schedThreads();
-    long index = running % 16L;
+    array[ThreadSched] threads = schedThreadsFor(running + 1L);
+    long index = running;
     long period = nowMs / RtPeriodMs;
     /* (2) 周期号变了就先把本周期 usedMs 清零。
           同一周期里，只累加这枚线程连续占着 current 的毫秒。 */
@@ -303,10 +377,10 @@ deRfun schedSchedule(long cpu): long {
   long picked = schedTakeReady(cpu, nowMs);
   if (picked > 0L && picked != running) {
     if (running > 0L) {
-      schedThreads()[running % 16L].stampReady = 0L;
+      schedThreadsFor(running + 1L)[running].stampReady = 0L;
     }
-    array[ThreadSched] threads = schedThreads();
-    long index = picked % 16L;
+    array[ThreadSched] threads = schedThreadsFor(picked + 1L);
+    long index = picked;
     long period = nowMs / RtPeriodMs;
     if (period != threads[index].period) {
       threads[index].usedMs = 0L;
@@ -321,54 +395,256 @@ deRfun schedSchedule(long cpu): long {
   return picked;
 }
 
-deRfun schedSleepers(): array[long] {
-  static array[long] sleepers = new array[long](16);
+/* 休眠登记按需倍增，初始 8 对；不再在满 8 项时返回 ENOMEM。
+   每条 tid 只占一个槽：重复 arm 更新截止时间；取消回收槽位。
+   meta: 0=minDeadline（0 表示立即检查）, 1=active, 2=scanCursor, 3=batches. */
+deRfun schedSleepersFor(long needPairs): array[long] {
+  static array[long] sleepers = new array[long](SchedSleepInitialPairs * 2L);
+  long pairs = (long)length(sleepers) / 2L;
+  if (needPairs > pairs) {
+    long nextPairs = pairs;
+    while (nextPairs < needPairs) {
+      long grown = nextPairs * 2L;
+      if (grown <= nextPairs) {
+        return sleepers;
+      }
+      nextPairs = grown;
+    }
+    array[long] next = new array[long](nextPairs * 2L);
+    long index = 0L;
+    while (index < pairs * 2L) {
+      next[index] = sleepers[index];
+      index = index + 1L;
+    }
+    sleepers = next;
+  }
   return sleepers;
 }
 
-deRfun schedSleepOn(long tid, long ticks): long {
-  if (ticks < 0L) {
-    return -22L;
-  }
-  array[long] sleepers = schedSleepers();
-  long index = 0L;
-  while (index < 8L) {
-    if (sleepers[index * 2L] == 0L) {
-      sleepers[index * 2L] = tid;
-      sleepers[index * 2L + 1L] = schedClock() + ticks;
-      return 0L;
-    }
-    index = index + 1L;
-  }
-  return -11L;
+deRfun schedSleepers(): array[long] {
+  return schedSleepersFor(0L);
 }
 
-deRfun schedSleeping(long tid): long {
-  array[long] sleepers = schedSleepers();
+deRfun schedSleepSlotCapacity(): long {
+  return (long)length(schedSleepersFor(0L)) / 2L;
+}
+
+deRfun schedSleepMeta(): array[long] {
+  static array[long] meta = new array[long](4L);
+  return meta;
+}
+
+deRfun schedSleepTimerScans(): long {
+  return schedSleepMeta()[3L];
+}
+
+/* tid -> 槽号+1 索引，顺序分配/查询 O(1)；按需倍增。 */
+deRfun schedSleepIndexFor(long need): array[long] {
+  static array[long] index = new array[long](SchedThreadInitial);
+  long cap = (long)length(index);
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      long grown = nextCap * 2L;
+      if (grown <= nextCap) {
+        return index;
+      }
+      nextCap = grown;
+    }
+    array[long] next = new array[long](nextCap);
+    long cursor = 0L;
+    while (cursor < cap) {
+      next[cursor] = index[cursor];
+      cursor = cursor + 1L;
+    }
+    index = next;
+  }
+  return index;
+}
+
+deRfun schedSleepRecomputeMin(): long {
+  array[long] sleepers = schedSleepersFor(0L);
+  long pairs = (long)length(sleepers) / 2L;
+  long best = 0L;
   long index = 0L;
-  while (index < 8L) {
-    if (sleepers[index * 2L] == tid) {
-      return 1L;
+  while (index < pairs) {
+    if (sleepers[index * 2L] != 0L) {
+      long deadline = sleepers[index * 2L + 1L];
+      if (best == 0L || deadline < best) {
+        best = deadline;
+      }
     }
     index = index + 1L;
+  }
+  return best;
+}
+
+deRfun schedSleepOn(long tid, long ticks): long {
+  if (ticks < 0L || tid <= 0L) {
+    return -22L;
+  }
+  long now = schedClock();
+  long deadline = now + ticks;
+  if (deadline < now) {
+    return -22L;
+  }
+  array[long] sleepers = schedSleepersFor(0L);
+  long pairs = (long)length(sleepers) / 2L;
+  array[long] index = schedSleepIndexFor(tid + 1L);
+  long slotEnc = index[tid];
+  if (slotEnc > 0L) {
+    long existing = slotEnc - 1L;
+    if (existing < pairs && sleepers[existing * 2L] == tid) {
+      sleepers[existing * 2L + 1L] = deadline;
+      array[long] meta = schedSleepMeta();
+      if (meta[1L] <= 0L || meta[0L] == 0L || deadline < meta[0L]) {
+        meta[0L] = deadline;
+      }
+      return 0L;
+    }
+    index[tid] = 0L;
+  }
+  array[long] meta = schedSleepMeta();
+  long cursor = meta[2L];
+  if (cursor < 0L || cursor >= pairs) {
+    cursor = 0L;
+  }
+  long chosen = -1L;
+  long scanned = 0L;
+  while (scanned < pairs) {
+    if (sleepers[cursor * 2L] == 0L) {
+      chosen = cursor;
+    }
+    if (chosen >= 0L) {
+      break;
+    }
+    cursor = cursor + 1L;
+    if (cursor >= pairs) {
+      cursor = 0L;
+    }
+    scanned = scanned + 1L;
+  }
+  if (chosen < 0L) {
+    chosen = pairs;
+    sleepers = schedSleepersFor(pairs + 1L);
+    cursor = 0L;
+  } else {
+    cursor = cursor + 1L;
+    if (cursor >= pairs) {
+      cursor = 0L;
+    }
+  }
+  sleepers[chosen * 2L] = tid;
+  sleepers[chosen * 2L + 1L] = deadline;
+  index = schedSleepIndexFor(tid + 1L);
+  index[tid] = chosen + 1L;
+  meta = schedSleepMeta();
+  long wasEmpty = meta[1L] <= 0L ? 1L : 0L;
+  meta[1L] = meta[1L] + 1L;
+  meta[2L] = cursor;
+  if (wasEmpty == 1L || meta[0L] == 0L || deadline < meta[0L]) {
+    meta[0L] = deadline;
   }
   return 0L;
 }
 
+deRfun schedSleepCancel(long tid): long {
+  if (tid <= 0L) {
+    return 0L;
+  }
+  array[long] index = schedSleepIndexFor(0L);
+  if (tid >= (long)length(index)) {
+    return 0L;
+  }
+  long slotEnc = index[tid];
+  if (slotEnc <= 0L) {
+    return 0L;
+  }
+  long slot = slotEnc - 1L;
+  array[long] sleepers = schedSleepersFor(0L);
+  long pairs = (long)length(sleepers) / 2L;
+  if (slot >= pairs || sleepers[slot * 2L] != tid) {
+    index[tid] = 0L;
+    return 0L;
+  }
+  long deadline = sleepers[slot * 2L + 1L];
+  long pair = slot * 2L;
+  sleepers[pair] = 0L;
+  sleepers[pair + 1L] = 0L;
+  index[tid] = 0L;
+  array[long] meta = schedSleepMeta();
+  if (meta[1L] > 0L) {
+    meta[1L] = meta[1L] - 1L;
+  }
+  if (meta[1L] <= 0L) {
+    meta[0L] = 0L;
+  } else if (meta[0L] == 0L || deadline <= meta[0L]) {
+    meta[0L] = schedSleepRecomputeMin();
+  }
+  return 1L;
+}
+
+deRfun schedSleeping(long tid): long {
+  if (tid <= 0L) {
+    return 0L;
+  }
+  array[long] index = schedSleepIndexFor(0L);
+  if (tid >= (long)length(index)) {
+    return 0L;
+  }
+  long slotEnc = index[tid];
+  if (slotEnc <= 0L) {
+    return 0L;
+  }
+  long slot = slotEnc - 1L;
+  array[long] sleepers = schedSleepersFor(0L);
+  long pairs = (long)length(sleepers) / 2L;
+  if (slot >= pairs) {
+    return 0L;
+  }
+  return sleepers[slot * 2L] == tid ? 1L : 0L;
+}
+
 deRfun schedTimerTick(): long {
   schedClockState(2L, 0L);
-  array[long] sleepers = schedSleepers();
-  long now = schedClock();
-  long woken = 0L;
-  long index = 0L;
-  while (index < 8L) {
-    if (sleepers[index * 2L] != 0L && sleepers[index * 2L + 1L] <= now) {
-      sleepers[index * 2L] = 0L;
-      sleepers[index * 2L + 1L] = 0L;
-      woken = woken + 1L;
-    }
-    index = index + 1L;
+  array[long] meta = schedSleepMeta();
+  if (meta[1L] <= 0L) {
+    return 0L;
   }
+  long now = schedClock();
+  if (meta[0L] != 0L && now < meta[0L]) {
+    return 0L;
+  }
+  meta[3L] = meta[3L] + 1L;
+  array[long] sleepers = schedSleepersFor(0L);
+  array[long] index = schedSleepIndexFor(0L);
+  long pairs = (long)length(sleepers) / 2L;
+  long woken = 0L;
+  long nextMin = 0L;
+  long slot = 0L;
+  while (slot < pairs) {
+    long tid = sleepers[slot * 2L];
+    if (tid != 0L) {
+      long deadline = sleepers[slot * 2L + 1L];
+      if (deadline <= now) {
+        long pair = slot * 2L;
+        sleepers[pair] = 0L;
+        sleepers[pair + 1L] = 0L;
+        if (tid > 0L && tid < (long)length(index) && index[tid] == slot + 1L) {
+          index[tid] = 0L;
+        }
+        woken = woken + 1L;
+      } else if (nextMin == 0L || deadline < nextMin) {
+        nextMin = deadline;
+      }
+    }
+    slot = slot + 1L;
+  }
+  meta[1L] = meta[1L] - woken;
+  if (meta[1L] < 0L) {
+    meta[1L] = 0L;
+  }
+  meta[0L] = nextMin;
   return woken;
 }
 
@@ -389,6 +665,18 @@ deRfun schedSleep(long ticks): long {
 /* product waitqueue storage lives in the 32 KiB LockSharedPage.
    The 64-slot/8-queue state machine is in swaitq.obr; these wrappers keep the
    existing sched.obr API while removing the per-core WaitEnt arrays. */
+deRfun waitqCapacity(): long {
+  return swqSlotCapacity();
+}
+
+deRfun waitqQueueCapacity(): long {
+  return swqQueueCapacity();
+}
+
+deRfun waitqPlant(long slot, long queue, long tid, long state): void {
+  swqPlant(slot, queue, tid, state);
+}
+
 deRfun waitqReset(): void {
   swqReset();
 }
@@ -411,7 +699,7 @@ deRfun schedSleepBlocked(long tid): long {
 }
 
 deRfun waitqWait(long queue, long tid, long expected): long {
-  if (queue < 0L || queue >= 8L || tid < 0L) {
+  if (queue < 0L || tid < 0L) {
     return -22L;
   }
   if (schedSleepBlocked(tid) == 1L) {
@@ -437,6 +725,10 @@ deRfun waitqWake(long queue, long count): long {
 
 deRfun waitqTimer(long queue, long now): long {
   return swqTimer(queue, now);
+}
+
+deRfun waitqTimerAll(long now): long {
+  return swqTimerAll(now);
 }
 
 deRfun waitqWoken(long queue, long tid): long {
@@ -476,8 +768,8 @@ deRfun schedPushTicks(long ticks): void {
 
 /* 自检结束时把记账槽放回 new 出来的样子。不碰抢占计数。 */
 deRfun schedClearThread(long tid): void {
-  array[ThreadSched] threads = schedThreads();
-  long index = tid % 16L;
+  array[ThreadSched] threads = schedThreadsFor(tid + 1L);
+  long index = tid;
   threads[index].policy = 0L;
   threads[index].usedMs = 0L;
   threads[index].period = 0L;
@@ -783,6 +1075,13 @@ deRfun schedInit(): long {
   }
   if (waitqWoken(0L, 7L) != 1L) {
     return -23L;
+  }
+  long swq = swqSelfTest();
+  if (swq != 0L) {
+    return -200L + swq;
+  }
+  if (schedSleepOn(0L, 1L) != -22L || schedSleepOn(1L, -1L) != -22L) {
+    return -70L;
   }
   long throttle = schedThrottleSelfCheck();
   if (throttle != 0L) {

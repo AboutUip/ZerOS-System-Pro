@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Motherboard.IommuSeatCheck
- * @description ZIOMMU1 座位与一次寄存器读
+ * @description ZIOMMU2 座位与一次寄存器读
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 核对座位基址、长度和协议原文 ZIOMMU1，并确认一次 32 位读打到设备，而不是内存颗粒。
+ * 核对座位基址、长度和协议原文 ZIOMMU2，并确认一次 32 位读打到设备，而不是内存颗粒。
  * 同时核对原生页填充把这一窗挖掉，避免寄存器读留成 0。
  * 不登记 IRQ，不编译驱动，不占用预览端口，也不把驱动阶段记成已经做完。
  * 失败句子是英文 ASCII。
@@ -84,7 +84,7 @@ export namespace ZerOS {
         readonly clearOfClock: true;
         readonly clearOfDma: true;
         readonly clearOfSpacer: true;
-        /** 合同没有把线号分配给这台设备，座位没有向 ZIRQ1 登记。 */
+        /** 合同没有把线号分配给这台设备，座位没有向 ZIRQ2 登记。 */
         readonly irqWired: false;
         readonly complete: false;
       }
@@ -256,7 +256,7 @@ export namespace ZerOS {
       }
 
       /**
-       * 坐上 ZIOMMU1，读 DOMAIN_COUNT。
+       * 坐上 ZIOMMU2，读 DOMAIN_COUNT。
        * 复位后的 STATUS 是 0，和颗粒里的 0 分不开，所以用域数这一个非零只读字。
        * 坐上之前同一次访问不命中，那条路径才会进内存颗粒。
        */
@@ -270,8 +270,8 @@ export namespace ZerOS {
         if (!info.seated || info.baseBytes !== BarBaseBytes || info.barBytes !== BarSizeBytes) {
           fail("IOMMU seat does not match the published BAR");
         }
-        if (info.protocol !== "ZIOMMU1") {
-          fail("IOMMU protocol text is not ZIOMMU1");
+        if (info.protocol !== "ZIOMMU2") {
+          fail("IOMMU protocol text is not ZIOMMU2");
         }
         checkSeparation();
         checkPageExcluded();

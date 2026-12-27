@@ -27,7 +27,7 @@ export namespace ZerOS {
         readonly value: number;
       }
 
-      /** 总线 fault。寄存器内容不因这次访问改变，但 ZBAR1 ERROR.BUS 会置位。 */
+      /** 总线 fault。寄存器内容不因这次访问改变，但 ZBAR2 ERROR.BUS 会置位。 */
       export interface MmioFailed {
         readonly ok: false;
         readonly fault: FaultRoot.Hardware.Entropy.MmioFaultCode;

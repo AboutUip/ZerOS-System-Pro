@@ -1,5 +1,5 @@
 /**
- * ZCLK1 规格读回自检运行器。
+ * ZCLK2 规格读回自检运行器。
  * 用 esbuild 把带命名空间的 TypeScript 打成一份临时脚本，子进程跑完就删掉。
  * 记录留在 dev/Debug/clk-spec-20261210/。不占用 5173 或 5181。
  * 这一步没有驱动，没有向 CPU 投递，也没有记账。
@@ -21,7 +21,7 @@ const bundlePath = path.join(outDir, "clock-spec-check.bundle.mjs");
 const entryPath = path.join(outDir, "clock-spec-check.entry.mjs");
 const logPath = path.join(outDir, "clock-spec-check.log");
 const jsonPath = path.join(outDir, "clock-spec-check.json");
-const specPath = path.join(repo, "ZerOS-PRO", "Hardware", "Machine", "MachineSpec.v2.draft.json");
+const specPath = path.join(repo, "ZerOS-PRO", "Hardware", "Machine", "MachineSpec.json");
 
 const expectedCases = [
   "identity",
@@ -98,7 +98,7 @@ try {
 }
 
 const record = {
-  protocol: "ZCLK1",
+  protocol: "ZCLK2",
   device: "timer",
   spec: "clock",
   seated: false,
@@ -112,7 +112,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZCLK1 clock spec self-check",
+  "ZCLK2 clock spec self-check",
   failed === null ? "PASS" : "FAIL",
   "seated: no",
   "driver: no",

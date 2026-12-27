@@ -1,0 +1,5 @@
+deRfun main(): int {
+  long flag = 0L;
+  assert flag != 0L, "boom";
+  return 0;
+}

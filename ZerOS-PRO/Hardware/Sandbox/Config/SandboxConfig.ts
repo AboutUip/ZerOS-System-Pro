@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Sandbox.SandboxConfig
- * @description ZSP1 固定常量与官方标定
+ * @description ZSP2 固定常量与官方标定
  *
  * ---------------------------------------------------------------------------
  * 文件职责
@@ -22,23 +22,23 @@ export namespace ZerOS {
       const Machine = MachineLayoutRoot.Hardware.Machine;
       export const SandboxConfig = {
         /** 协议标识。扩展插头的 DeviceProtocol 必须逐字是这个字符串。 */
-        Protocol: "ZSP1",
-        /** 交换协议。ActiveProtocol 必须是 ZXD1。 */
-        ExchangeProtocol: "ZXD1",
+        Protocol: "ZSP2",
+        /** 交换协议。ActiveProtocol 必须是 ZXD2。 */
+        ExchangeProtocol: "ZXD2",
         /** 一个字的八位组数。 */
         WordOctets: 8,
-        /** 程序文本的最长八位组数。超出则这次追加失败，已有文本不动。 */
-        TextMax: 4096,
-        /** 故障说明最多保留的字符数。更长的说明在这里截断。 */
-        FaultMax: 256,
+        /** 官方参考实现的默认文本预算；createSandboxRuntime 可按端口/配置覆盖，不再固定 4096。 */
+        TextMax: Number.MAX_SAFE_INTEGER,
+        /** 官方参考实现的默认故障说明预算；可覆盖，默认不截断到 256。 */
+        FaultMax: Number.MAX_SAFE_INTEGER,
         /** 官方参考实现 Bind 的扩展口。键盘占用口 0。 */
         OfficialPort: 1,
         /**
-         * 客程序借用的核心。地址按这一号的槽距重定位。
+         * 官方参考实现默认借用的客核心，按机器实际核心数派生而非写死 1。
+         * 具体运行实例还可由 createSandboxRuntime({ guestCore }) 指定；地址按该核槽距重定位。
          * 这颗核不是沙盒专座：没在跑客程序时由内核调度空转，跑完再从空转的第一条继续。
-         * 口 0 上的固件循环占用核心 0，沙盒不再单独占一颗停机的核。
          */
-        GuestCore: 1,
+        GuestCore: Math.max(1, Machine.CoreCount - 1),
         /**
          * 非协议。客核心的数据映像相对编译器默认地址错开的位数。
          * 编译器把栈、帧和堆放在固定位地址上，那些地址正被核心 0 的固件使用。

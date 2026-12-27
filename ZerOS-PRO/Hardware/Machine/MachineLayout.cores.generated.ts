@@ -1,4 +1,4 @@
-/* @generated cores machine layout. Source: MachineSpec.cores.json; spec ece2c2800a41d93d. */
+/* @generated cores machine layout. Source: MachineSpec.cores.json; spec 9d309d5d61db7010. */
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Machine {
@@ -8,7 +8,7 @@ export namespace ZerOS {
         SandboxCore: 0,
         SandboxMode: "off",
         LoaderCore: 3,
-        UserCores: [1, 2, 3, 4, 5, 6, 7] as const,
+        UserCores: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const,
         SlotBits: 268435456n,
         DataFloorBits: 1048576n,
         KcpuReserveBytes: 131072n,

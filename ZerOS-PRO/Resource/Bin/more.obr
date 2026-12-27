@@ -77,7 +77,7 @@ deRfun putText(long addr, long at, string text): long {
 }
 
 deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -87,8 +87,8 @@ deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     obr::proc::write(home, 2L, 0L, chunk);
@@ -122,8 +122,8 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
     if (writeReady(home, place, chunk) != 0L) {
@@ -168,7 +168,7 @@ deRfun readCount(long addr, long len, long* out): long {
 }
 
 /* 状态：+0 读偏移，+64 页内行数，+128 上一行是否空（-s），+192 输入结束，
-   +256 行缓冲长度，+320 起 4096 八位组行缓冲。 */
+   +256 行缓冲长度，+320 起 ioOctets 八位组行缓冲。 */
 deRfun prompt(long home): long {
   obr::print::flush(home);
   long cursor = 0L;
@@ -176,7 +176,7 @@ deRfun prompt(long home): long {
   long have = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, 0L, cursor, 4096L) != 0L) {
+    if (obr::proc::read(home, 0L, cursor, obr::proc::ioOctets()) != 0L) {
       return 0L;
     }
     long n = obr::proc::slot(home, 320L);
@@ -263,7 +263,7 @@ deRfun pushLine(long home, long state, long* place, long pageSize, long optS, lo
     return 0L;
   }
   long len = loadWord(state + 256L);
-  if (len >= 4096L) {
+  if (len >= obr::proc::ioOctets()) {
     return 1L;
   }
   putOctet(octet, state + 320L + len * 8L);
@@ -291,7 +291,7 @@ deRfun finishLine(long home, long state, long* place, long optS, long optE): lon
 }
 
 deRfun scanFd(long home, long fd, long state, long* place, long pageSize, long optS, long optE): long {
-  long hold = obr::proc::alloc(home, 32768L);
+  long hold = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   if (hold == 0L) {
     writeErr(home, "more: out of memory\n");
     return 1L;
@@ -299,7 +299,7 @@ deRfun scanFd(long home, long fd, long state, long* place, long pageSize, long o
   long offset = loadWord(state);
   long reading = 1L;
   while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
       writeErr(home, "more: read error\n");
       return 1L;
     }
@@ -311,8 +311,8 @@ deRfun scanFd(long home, long fd, long state, long* place, long pageSize, long o
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       long copied = 0L;
       while (copied < n) {
@@ -429,7 +429,7 @@ deRfun main(array[string] args): int {
   } catch (fail missing) {
     return finish(home, 1L);
   }
-  long state = obr::proc::alloc(home, 33088L);
+  long state = obr::proc::alloc(home, 320L + obr::proc::ioOctets() * 8L);
   if (state == 0L) {
     return finish(home, 1L);
   }

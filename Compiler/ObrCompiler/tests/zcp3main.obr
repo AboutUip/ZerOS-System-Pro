@@ -1,0 +1,6 @@
+import zcp3lib;
+
+deRfun main(): int {
+  if (triple(7L) != 21L) return 1;
+  return 0;
+}

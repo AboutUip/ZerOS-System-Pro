@@ -1,92 +1,350 @@
-/* 有界字节管道。只在回绕处分成两段；等待由调用门负责，不能让监督核在满环里 yield。
-   读写引用归零后可以复用，未读数据不能进入下一条管道。 */
+/* 动态字节管道。槽表按需倍增，单管数据环从内核仲裁区按需分配/倍增。
+   环按 8 位字节连续存放为位地址，段搬运直接 memory::move；回绕处拆段，
+   读写引用归零后释放环并复用槽。容量以内整体发布，空间不足返回 -11。 */
 import pipe;
-import machine;
 import memory;
-import console;
+import swaitq;
+import arena;
+
+const long PipePackOctets = 8L;
 
 class PipeBuffer {
   long readers;
   long writers;
   long head;
   long count;
+  long cap;
+  long ringBase;
 }
 
-deRfun pipeBuffers(): array[PipeBuffer] {
-  static array[PipeBuffer] buffers = new array[PipeBuffer](MachinePipeCount);
+deRfun pipeSlots(long need): array[PipeBuffer] {
+  static array[PipeBuffer] buffers = new array[PipeBuffer](PipeInitialSlots);
+  long cap = (long)length(buffers);
+  if (need <= cap) {
+    return buffers;
+  }
+  long nextCap = cap;
+  while (nextCap < need) {
+    long grown = nextCap * 2L;
+    if (grown <= nextCap) {
+      return buffers;
+    }
+    nextCap = grown;
+  }
+  array[PipeBuffer] next = new array[PipeBuffer](nextCap);
+  long index = 0L;
+  while (index < cap) {
+    next[index] = buffers[index];
+    index = index + 1L;
+  }
+  buffers = next;
   return buffers;
 }
 
-deRfun pipeBase(long id): long {
-  return MachineMemSlotTableOriginBits + ConStride * ConsoleCapacity + (id - 1L) * PipeOctets * 8L;
+deRfun pipeCapacity(): long {
+  return (long)length(pipeSlots(0L));
+}
+
+deRfun pipeAt(long id): PipeBuffer {
+  array[PipeBuffer] buffers = pipeSlots(0L);
+  if (id < 1L || id > (long)length(buffers)) {
+    return null;
+  }
+  return buffers[id - 1L];
+}
+
+deRfun pipeActive(PipeBuffer ring): long {
+  if (ring == null || (ring.readers == 0L && ring.writers == 0L)) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun pipeSlotCapacity(long id): long {
+  PipeBuffer ring = pipeAt(id);
+  if (pipeActive(ring) == 0L) {
+    return 0L;
+  }
+  if (ring.cap < PipeInitialOctets) {
+    return PipeInitialOctets;
+  }
+  return ring.cap;
+}
+
+/* 小写整体发布阈值不是固定常量：当前有效容量就是整体发布阈值，随扩环增长。 */
+deRfun pipeAtomicBytes(long id): long {
+  return pipeSlotCapacity(id);
+}
+
+/* 当前有效容量：未分配 ring 前按首建容量计，之后等于实际环长。 */
+deRfun pipeEffectiveCap(PipeBuffer ring): long {
+  if (ring.cap < PipeInitialOctets) {
+    return PipeInitialOctets;
+  }
+  return ring.cap;
 }
 
 deRfun pipeAcquire(): long {
-  array[PipeBuffer] buffers = pipeBuffers();
-  for (long i = 0L; i < MachinePipeCount; i = i + 1L) {
-    if (buffers[i] == null) { buffers[i] = new PipeBuffer(); }
-    PipeBuffer ring = buffers[i];
+  array[PipeBuffer] buffers = pipeSlots(0L);
+  long cap = (long)length(buffers);
+  long index = 0L;
+  while (index < cap) {
+    if (buffers[index] == null) {
+      buffers[index] = new PipeBuffer();
+    }
+    PipeBuffer ring = buffers[index];
     if (ring.readers == 0L && ring.writers == 0L) {
       ring.head = 0L;
       ring.count = 0L;
-      return i + 1L;
+      return index + 1L;
     }
+    index = index + 1L;
   }
-  return -23L;
+  buffers = pipeSlots(cap + 1L);
+  if (cap >= (long)length(buffers)) {
+    return -23L;
+  }
+  buffers[cap] = new PipeBuffer();
+  buffers[cap].head = 0L;
+  buffers[cap].count = 0L;
+  return cap + 1L;
+}
+
+deRfun pipeReleaseRing(PipeBuffer ring): void {
+  if (ring.ringBase != 0L && ring.cap > 0L) {
+    kernelArenaFree(ring.ringBase, ring.cap * 8L);
+  }
+  ring.ringBase = 0L;
+  ring.cap = 0L;
+  ring.head = 0L;
+  ring.count = 0L;
 }
 
 deRfun pipeRef(long id, long flags, long delta): void {
-  PipeBuffer ring = pipeBuffers()[id - 1L];
-  if (flags % 2L == 1L) { ring.writers = ring.writers + delta; }
-  else { ring.readers = ring.readers + delta; }
+  PipeBuffer ring = pipeAt(id);
+  if (ring == null) {
+    return;
+  }
+  if (flags % 2L == 1L) {
+    ring.writers = ring.writers + delta;
+  } else {
+    ring.readers = ring.readers + delta;
+  }
+  if (ring.readers <= 0L) {
+    ring.readers = 0L;
+  }
+  if (ring.writers <= 0L) {
+    ring.writers = 0L;
+  }
+  if (ring.readers == 0L && ring.writers == 0L) {
+    pipeReleaseRing(ring);
+  }
+  swqEventWake(SwqEventPipe, id, 1000000L);
+}
+
+deRfun pipeReadByte(PipeBuffer ring, long pos): long {
+  return memory::loadOctet(ring.ringBase + pos * 8L) & 255L;
+}
+
+deRfun pipeWriteByte(PipeBuffer ring, long pos, long value): void {
+  memory::storeOctet(value & 255L, ring.ringBase + pos * 8L);
+}
+
+deRfun pipeGrow(PipeBuffer ring, long need): long {
+  if (need <= ring.cap) {
+    return 0L;
+  }
+  long nextCap = ring.cap;
+  if (nextCap < PipeInitialOctets) {
+    nextCap = PipeInitialOctets;
+  }
+  while (nextCap < need) {
+    long grown = nextCap * 2L;
+    if (grown <= nextCap) {
+      return -12L;
+    }
+    nextCap = grown;
+  }
+  long nextBase = kernelArenaAlloc(nextCap * 8L);
+  if (nextBase == 0L) {
+    return -12L;
+  }
+  long oldBase = ring.ringBase;
+  long oldCap = ring.cap;
+  long oldCount = ring.count;
+  long oldHead = ring.head;
+  if (oldBase != 0L && oldCount > 0L) {
+    long first = oldCap - oldHead;
+    if (first > oldCount) {
+      first = oldCount;
+    }
+    memory::move(nextBase, oldBase + oldHead * 8L, first);
+    if (oldCount > first) {
+      memory::move(nextBase + first * 8L, oldBase, oldCount - first);
+    }
+  }
+  if (oldBase != 0L && oldCap > 0L) {
+    kernelArenaFree(oldBase, oldCap * 8L);
+  }
+  ring.ringBase = nextBase;
+  ring.cap = nextCap;
+  ring.head = 0L;
+  return 0L;
+}
+
+/* 写一段连续环区间；ringPos 到 ringPos+len 不超过 cap。整段 memory::move。 */
+deRfun pipeWriteSegment(PipeBuffer ring, long ringPos, long sourceBit, long len): void {
+  if (len <= 0L) {
+    return;
+  }
+  memory::move(ring.ringBase + ringPos * 8L, sourceBit, len);
+}
+
+/* 从连续环区间读一段到目标位地址。整段 memory::move。 */
+deRfun pipeReadSegment(PipeBuffer ring, long ringPos, long destBit, long len): void {
+  if (len <= 0L) {
+    return;
+  }
+  memory::move(destBit, ring.ringBase + ringPos * 8L, len);
 }
 
 deRfun pipeSend(long id, long pos, long count): long {
-  PipeBuffer ring = pipeBuffers()[id - 1L];
-  if (count == 0L) { return 0L; }
-  if (ring.readers == 0L) { return -32L; }
-  long room = PipeOctets - ring.count;
-  if (room == 0L || (count <= 4096L && count > room)) { return -11L; }
-  if (count > room) { count = room; }
-  long tail = (ring.head + ring.count) % PipeOctets;
-  long first = PipeOctets - tail;
-  if (first > count) { first = count; }
-  long base = pipeBase(id);
-  memory::move(base + tail * 8L, pos, first);
-  if (count > first) { memory::move(base, pos + first * 8L, count - first); }
-  ring.count = ring.count + count;
-  return count;
+  PipeBuffer ring = pipeAt(id);
+  if (ring == null) {
+    return -9L;
+  }
+  if (count < 0L) {
+    return -22L;
+  }
+  if (count == 0L) {
+    return 0L;
+  }
+  if (ring.readers == 0L) {
+    return -32L;
+  }
+  /* 小写（<= atomicBytes）整体发布：空间不足整体等待，不短写也不扩环。
+     大写（> atomicBytes）允许正短写：先按实际剩余空间发布前缀，调用方按
+     actual bytes 前进；只有空环才按需扩到整笔可容纳，保持单次大写入能力。
+     失败路径不改容量和已发布数据。 */
+  long atomic = pipeEffectiveCap(ring);
+  if (ring.cap < PipeInitialOctets) {
+    long initial = pipeGrow(ring, PipeInitialOctets);
+    if (initial != 0L) {
+      return initial;
+    }
+  }
+  long room = ring.cap - ring.count;
+  long limit = count;
+  if (count > atomic && ring.count == 0L) {
+    if (count > ring.cap) {
+      long grown = pipeGrow(ring, count);
+      if (grown != 0L) {
+        return grown;
+      }
+      room = ring.cap - ring.count;
+    }
+  } else if (count > room) {
+    if (count > atomic && room > 0L) {
+      limit = room;
+    } else {
+      return -11L;
+    }
+  }
+  if (limit > room) {
+    return -11L;
+  }
+  long tail = ring.head + ring.count;
+  if (tail >= ring.cap) {
+    tail = tail - ring.cap;
+  }
+  long first = ring.cap - tail;
+  if (first > limit) {
+    first = limit;
+  }
+  pipeWriteSegment(ring, tail, pos, first);
+  if (limit > first) {
+    pipeWriteSegment(ring, 0L, pos + first * 8L, limit - first);
+  }
+  ring.count = ring.count + limit;
+  swqEventWake(SwqEventPipe, id, 1000000L);
+  return limit;
 }
 
 deRfun pipeReceive(long id, long pos, long count): long {
-  PipeBuffer ring = pipeBuffers()[id - 1L];
-  if (count == 0L) { return 0L; }
-  if (ring.count == 0L) { return ring.writers == 0L ? 0L : -11L; }
-  if (count > ring.count) { count = ring.count; }
-  long first = PipeOctets - ring.head;
-  if (first > count) { first = count; }
-  long base = pipeBase(id);
-  memory::move(pos, base + ring.head * 8L, first);
-  if (count > first) { memory::move(pos + first * 8L, base, count - first); }
-  ring.head = (ring.head + count) % PipeOctets;
+  PipeBuffer ring = pipeAt(id);
+  if (ring == null) {
+    return -9L;
+  }
+  if (count < 0L) {
+    return -22L;
+  }
+  if (count == 0L) {
+    return 0L;
+  }
+  if (ring.count == 0L) {
+    return ring.writers == 0L ? 0L : -11L;
+  }
+  if (ring.ringBase == 0L) {
+    return -9L;
+  }
+  if (count > ring.count) {
+    count = ring.count;
+  }
+  long first = ring.cap - ring.head;
+  if (first > count) {
+    first = count;
+  }
+  pipeReadSegment(ring, ring.head, pos, first);
+  if (count > first) {
+    pipeReadSegment(ring, 0L, pos + first * 8L, count - first);
+  }
+  ring.head = ring.head + count;
+  if (ring.head >= ring.cap) {
+    ring.head = ring.head - ring.cap;
+  }
   ring.count = ring.count - count;
+  swqEventWake(SwqEventPipe, id, 1000000L);
   return count;
 }
 
 deRfun pipePut(long id, long value): long {
-  PipeBuffer ring = pipeBuffers()[id - 1L];
-  if (ring.readers == 0L) { return -32L; }
-  if (ring.count == PipeOctets) { return -11L; }
-  long tail = (ring.head + ring.count) % PipeOctets;
-  memory::storeOctet(value, pipeBase(id) + tail * 8L);
+  PipeBuffer ring = pipeAt(id);
+  if (ring == null) {
+    return -9L;
+  }
+  if (ring.readers == 0L) {
+    return -32L;
+  }
+  if (ring.count >= ring.cap || ring.ringBase == 0L) {
+    long target = ring.cap < PipeInitialOctets ? PipeInitialOctets : ring.cap * 2L;
+    long grown = pipeGrow(ring, target);
+    if (grown != 0L) {
+      return grown;
+    }
+  }
+  long tail = ring.head + ring.count;
+  if (tail >= ring.cap) {
+    tail = tail - ring.cap;
+  }
+  pipeWriteByte(ring, tail, value & 255L);
   ring.count = ring.count + 1L;
+  swqEventWake(SwqEventPipe, id, 1000000L);
   return 0L;
 }
+
 deRfun pipeGet(long id): long {
-  PipeBuffer ring = pipeBuffers()[id - 1L];
-  if (ring.count == 0L) { return -11L; }
-  long value = memory::loadOctet(pipeBase(id) + ring.head * 8L) & 255L;
-  ring.head = (ring.head + 1L) % PipeOctets;
+  PipeBuffer ring = pipeAt(id);
+  if (ring == null) {
+    return -9L;
+  }
+  if (ring.count == 0L) {
+    return -11L;
+  }
+  long value = pipeReadByte(ring, ring.head);
+  ring.head = ring.head + 1L;
+  if (ring.head >= ring.cap) {
+    ring.head = 0L;
+  }
   ring.count = ring.count - 1L;
   return value;
 }

@@ -1,0 +1,5 @@
+import zcp3lib;
+
+deRfun triple(long x): long {
+  return x * 3L;
+}

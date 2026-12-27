@@ -15,7 +15,7 @@ import path from "node:path";
 
 const Host = "127.0.0.1";
 const Port = 8773;
-const CommandMax = 8192;
+const DefaultMaxHeaderSize = 16 * 1024 * 1024;
 const AcceptGuid = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /** 当前这一页。页面关掉或刷新时套接字断开，下一条命令不再交给旧客机。 */
@@ -45,11 +45,16 @@ function sendText(socket, text) {
   let header;
   if (payload.length < 126) {
     header = Buffer.from([0x81, payload.length]);
-  } else {
+  } else if (payload.length <= 0xffff) {
     header = Buffer.alloc(4);
     header[0] = 0x81;
     header[1] = 126;
     header.writeUInt16BE(payload.length, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x81;
+    header[1] = 127;
+    header.writeBigUInt64BE(BigInt(payload.length), 2);
   }
   socket.write(Buffer.concat([header, payload]));
 }
@@ -89,8 +94,8 @@ function takeCommand(requestUrl) {
     return { status: 405, body: { code: -1, stdout: "", stderr: "method or path is not supported" } };
   }
   const command = url.searchParams.get("command");
-  if (command === null || command.length < 1 || command.length > CommandMax) {
-    return { status: 400, body: { code: -1, stdout: "", stderr: "command is missing or too long" } };
+  if (command === null || command.length < 1) {
+    return { status: 400, body: { code: -1, stdout: "", stderr: "command is missing" } };
   }
   return { status: 200, command };
 }
@@ -151,8 +156,16 @@ function attachSession(request, socket) {
         size = buffer.readUInt16BE(2);
         header = 4;
       } else if (length === 127) {
-        socket.destroy();
-        return;
+        if (buffer.length < 10) {
+          return;
+        }
+        const wide = buffer.readBigUInt64BE(2);
+        if (wide > BigInt(Number.MAX_SAFE_INTEGER)) {
+          socket.destroy();
+          return;
+        }
+        size = Number(wide);
+        header = 10;
       }
       const masked = (buffer[1] & 0x80) !== 0;
       const maskBytes = masked ? 4 : 0;
@@ -208,8 +221,11 @@ function attachSession(request, socket) {
   });
 }
 
-export function startShellServer(port) {
-  const server = http.createServer((request, response) => {
+export function startShellServer(port, options = {}) {
+  const maxHeaderSize = Number.isInteger(options.maxHeaderSize) && options.maxHeaderSize > 0
+    ? options.maxHeaderSize
+    : DefaultMaxHeaderSize;
+  const server = http.createServer({ maxHeaderSize }, (request, response) => {
     void handleExec(request, response).catch((error) => {
       const message = error instanceof Error ? error.message : "shell bridge failed";
       sendJson(response, 500, { code: -1, stdout: "", stderr: message });

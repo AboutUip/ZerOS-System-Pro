@@ -52,9 +52,21 @@ export namespace ZerOS {
         readonly report: () => string;
         readonly dump: () => readonly TraceEntry[];
         readonly clear: () => void;
-        readonly status: () => { readonly Records: number; readonly Pending: number; readonly Dropped: number; readonly Prompts: number };
+        readonly status: () => {
+          readonly Records: number;
+          readonly Pending: number;
+          readonly Dropped: number;
+          readonly Prompts: number;
+          readonly Overwritten?: number;
+          readonly Rejected?: number;
+          readonly Written?: number;
+          readonly Capacity?: number;
+          readonly PageBytes?: number;
+          readonly Audit?: boolean;
+          readonly Status?: number;
+        };
         readonly perfSnapshot?: (limit?: number) => PerfProbeSnapshot;
-        readonly perfMark?: (kind: number, id?: number, a?: number, b?: number, c?: number) => void;
+        readonly perfMark?: (kind: number, id?: number | bigint | string, a?: number | bigint | string, b?: number | bigint | string, c?: number | bigint | string, request?: number | bigint | string) => void;
         readonly perfClear?: () => void;
       }
 
@@ -107,16 +119,16 @@ export namespace ZerOS {
             clear: (): void => {
               hooks.clear();
             },
-            status: (): { readonly Records: number; readonly Pending: number; readonly Dropped: number; readonly Prompts: number } => hooks.status(),
+            status: (): ReturnType<DebugHooks["status"]> => hooks.status(),
           },
           perf: {
             snapshot: (limit = 8192): PerfProbeSnapshot | null => {
               if (!debugEnabled()) return null;
               return hooks.perfSnapshot?.(limit) ?? null;
             },
-            mark: (kind: number, id = 0, a = 0, b = 0, c = 0): void => {
+            mark: (kind: number, id: number | bigint | string = 0, a: number | bigint | string = 0, b: number | bigint | string = 0, c: number | bigint | string = 0, request: number | bigint | string = 0): void => {
               if (!debugEnabled()) return;
-              hooks.perfMark?.(kind, id, a, b, c);
+              hooks.perfMark?.(kind, id, a, b, c, request);
             },
             clear: (): void => {
               if (!debugEnabled()) return;

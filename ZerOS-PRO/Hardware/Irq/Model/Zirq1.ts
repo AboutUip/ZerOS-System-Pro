@@ -1,6 +1,6 @@
 /**
  * @module ZerOS.Hardware.Irq.Zirq1
- * @description ZIRQ1 宿主侧模型的稳定公开门面
+ * @description ZIRQ2 宿主侧模型的稳定公开门面
  *
  * 实现按职责拆分：
  * - Zirq1Types：常量、寄存器偏移、公开类型

@@ -363,7 +363,10 @@ void Generator::prepareInline() {
       state[static_cast<std::size_t>(index)] = 1;
       const int body = costFn(index);
       bodySize[static_cast<std::size_t>(index)] = body;
-      const bool ok = forced(index) ? body * 2 < 8 : !copiesGrow(sites[static_cast<std::size_t>(index)], body);
+      /* 无循环的小函数（访问器、掩码、地址换算）每处展开都省掉一整套建帧/拆帧；
+         即使调用点很多也按大小阈值展开，不用调用点数量回退到整帧调用。 */
+      const bool tiny = body <= 64;
+      const bool ok = forced(index) ? body * 2 < 8 : (tiny || !copiesGrow(sites[static_cast<std::size_t>(index)], body));
       if (ok) inlineOk_[static_cast<std::size_t>(index)] = 1;
       state[static_cast<std::size_t>(index)] = 2;
     };

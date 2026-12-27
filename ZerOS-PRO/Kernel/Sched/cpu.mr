@@ -28,14 +28,19 @@ deRfun cpuResched(long id): long;
 deRfun cpuClearResched(long id): long;
 deRfun cpuReschedPending(long id): long;
 deRfun cpuIpiPending(long id): long;
+deRfun cpuQueueCapacity(long id): long;
 deRfun cpuEnqueue(long id, long tid): long;
+/* 线程退出时清掉 rq 成员/权重/vruntime 记账，避免 tid 复用继承旧调度状态。 */
+deRfun cpuForgetThread(long tid): long;
 deRfun cpuDequeue(long id): long;
 deRfun cpuRemove(long id, long tid): long;
 deRfun cpuRqCount(long id): long;
+deRfun cpuRqContains(long id, long tid): long;
 /* WFQ/CFS 最小面：权重、vruntime、最小 vruntime 选取、跨 CPU 迁移。 */
 deRfun cpuSetWeight(long tid, long weight): long;
 deRfun cpuWeightOf(long tid): long;
 deRfun cpuVtimeOf(long tid): long;
+deRfun cpuRefundVtime(long tid): void;
 deRfun cpuPickWeighted(long id): long;
 deRfun cpuMigrate(long from, long to, long tid): long;
 deRfun cpuRqWeight(long id): long;

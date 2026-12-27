@@ -1,447 +1,1383 @@
-/* tail 打印文件末尾。缺省等于 -n 10。行以换行结束，-z 时以八位组 0 结束。
-   末尾没有分隔的那一段也算一行。空文件是 0 行。
-   接受的旗标：-n --lines -c --bytes -q --quiet --silent -v --verbose -z --zero-terminated -h --help。
-   -n 和 --lines 按行，-c 和 --bytes 按字节。两个都写了，后写的生效。
-   个数是下一项，可以带 + 或 -。没有符号或带 -，从末尾数。带 +，从开头第这一行或这一个字节起，下标从 1 起。
-   -n +1 是全文。-n 0 和 -c 0 是空输出且成功，并且不读正文。带 + 的 0 不合法。
-   不把个数粘在旗标上：-n10 不是 -n。不认 --lines=10 这种等号。
-   -q --quiet --silent 不写标题。-v --verbose 即使一个文件也写标题。后写的覆盖先写的。
-   缺省是两个及以上文件才写 ==> 名字 <==。第一个写出的文件前不多空行，后面的标题前多一个换行。
-   -z 和 --zero-terminated 用八位组 0 当行尾，只影响按行，不影响按字节。
-   下标 0 是程序名。单独一项 -- 之后都是操作数，那里的 -n 是文件名。
-   没有文件就读标准输入。单独一个 - 也读标准输入，不关闭描述符 0。
-   打开失败写 tail: 路径: No such file or directory，继续后面的文件，最终退出 1。
-   不认识的旗标写 tail: invalid option，退出 1。
-   个数不合法写 tail: invalid number，退出 1。
-   -f 和 --follow 写 tail: follow not supported，退出 1。
-   正文超过 262144 个八位组写 tail: file too large，这个文件失败，后面的继续。正好 262144 仍然成功。
-   库做不到、这里不做：-F、--retry、--pid、--max-unchanged-stats、-s 和 --sleep-interval。
-   没有「文件又长了一截」的等待，obr.proc.doze 只能睡，不能代替跟随。
-   标准输出的说明和标题走 obr.sys.print 的 text，正文八位组走同一模块的 out。
-   标准错误走描述符 2。退出走 obr.proc.exit 的 once。 */
+/* tail：输出文件末尾，对齐 GNU coreutils。
+   选项：-c/--bytes=[+]NUM、-n/--lines=[+]NUM、-q/--quiet/--silent、-v/--verbose、
+   -z/--zero-terminated、-f/--follow[=descriptor|name]、-F（=--follow=name --retry）、
+   --retry、--pid=PID、--max-unchanged-stats=N、-s/--sleep-interval=N、--help、--version。
+   也接受旧写法 -NUM（等于 -n NUM）和开头 +NUM（等于 -n +NUM）。
+   短选项可组合（-qv、-n5、-n+2、-c2、-fq），长选项可带 = 值或取下一项；
+   GNU getopt 置换操作数；-- 结束选项；无文件或 - 读标准输入。
+   NUM 支持 GNU 后缀 b/kB/K/KiB/MB/M/MiB/...；+N 从第 N 行/字节起（+0 同 +1），
+   -N 或不带符号表示最后 N 行/字节；-n 0 与 -c 0 输出为空且不读正文。
+   -f 用真实轮询实现：间隔睡眠后用 stat/readInto/seek 跟读追加内容；--follow=name /
+   -F / --retry 在文件缺失或被替换时按名字重新打开，--max-unchanged-stats 周期性重开，
+   --pid 检测任务表中 PID 是否仍存活（僵尸算死亡），-s 支持小数秒。
+   标题格式 ==> 名字 <==，标准输入标题为 ==> 'standard input' <==；
+   打开失败不打印该文件标题；多文件跟进换文件时打印标题；错误写标准错误并继续，最终状态按 GNU。 */
+#VERSION 2
 #DYN
 import obr.proc.exit;
 import obr.proc.proc;
-import obr.sys.oct;
+import obr.proc.rest;
+import obr.proc.yield;
 import obr.sys.print;
-import obr.text.num;
 import obr.text.text;
+import memory;
+
+const long TailChunkOctets = 262144L;
+
+deRfun yieldOnce(): void {
+  try {
+    obr::yield::once();
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) { return; }
+  }
+}
 
 deRfun err(long home, string text): void {
-  obr::print::flush(home);
   int count = length(text);
-  int done = 0;
-  while (done < count) {
-    int chunk = count - done;
-    if (chunk > 1024) {
-      chunk = 1024;
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
     }
-    string part = text.sub(done, chunk);
+    string part = text.sub(at, room);
     long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
     if (n > 0L) {
       obr::proc::write(home, 2L, 0L, n);
     }
-    done = done + chunk;
+    at = at + room;
   }
+}
+
+deRfun sayText(long home, string text): long {
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long n = obr::text::encode(obr::proc::bytes(home), 8192L, part);
+    if (n < 0L) { return 1L; }
+    if (n > 0L) {
+      if (obr::print::out(home, obr::proc::bytes(home), n) != 0L) {
+        return 1L;
+      }
+    }
+    at = at + room;
+  }
+  return 0L;
 }
 
 deRfun stop(long home, long code): int {
   obr::print::flush(home);
   obr::exit::once(code);
-  if (code == 0L) {
-    return 0;
-  }
-  return 1;
+  return (int)code;
 }
 
-deRfun usage(long home): void {
-  obr::print::text(home, "usage: tail [-n number|--lines number] [-c number|--bytes number] [-q|--quiet|--silent] [-v|--verbose] [-z|--zero-terminated] [-h|--help] [--] [file...]\n");
+deRfun optionError(long home, string text): int {
+  err(home, "tail: " + text + "\nTry 'tail --help' for more information.\n");
+  return stop(home, 1L);
 }
 
-deRfun nth(array[string] args, int index): string {
-  return args[index];
+deRfun helpText(): string {
+  return "Usage: tail [OPTION]... [FILE]...\nPrint the last 10 lines of each FILE to standard output.\nWith more than one FILE, precede each with a header giving the file name.\n\nWith no FILE, or when FILE is -, read standard input.\n\nMandatory arguments to long options are mandatory for short options too.\n  -c, --bytes=[+]NUM       output the last NUM bytes; or use -c +NUM to\n                             output starting with byte NUM of each file\n  -f, --follow[={name|descriptor}]\n                           output appended data as the file grows;\n                             an absent option argument means 'descriptor'\n  -F                       same as --follow=name --retry\n  -n, --lines=[+]NUM       output the last NUM lines, instead of the last 10;\n                             or use -n +NUM to output starting with line NUM\n      --max-unchanged-stats=N\n                           with --follow=name, reopen a FILE which has not\n                             changed size after N (default 5) iterations\n                             to see if it has been unlinked or renamed\n                             (this is the usual case of rotated log files);\n                             with inotify, this option is rarely useful\n      --pid=PID            with -f, terminate after process ID, PID dies\n  -q, --quiet, --silent    never output headers giving file names\n      --retry              keep trying to open a file if it is inaccessible\n  -s, --sleep-interval=N   with -f, sleep for approximately N seconds\n                             (default 1.0) between iterations;\n                             with inotify and --pid=P, check process P at\n                             least once every N seconds\n  -v, --verbose            always output headers giving file names\n  -z, --zero-terminated    line delimiter is NUL, not newline\n      --help     display this help and exit\n      --version  output version information and exit\n\nNUM may have a multiplier suffix:\nb 512, kB 1000, K 1024, MB 1000*1000, M 1024*1024,\nGB 1000*1000*1000, G 1024*1024*1024, and so on for T, P, E, Z, Y.\nBinary prefixes can be used, too: KiB=K, MiB=M, and so on.\n\nWith --follow (-f), tail defaults to following the file descriptor, which\nmeans that even if a tail'ed file is renamed, tail will continue to track\nits end.  This default behavior is not desirable when you really want to\ntrack the actual name of the file, not the file descriptor (e.g., log\nrotation).  Use --follow=name in that case.  That causes tail to track the\nnamed file in a way that accommodates renaming, removal and creation.\n\nGNU coreutils online help: <https://www.gnu.org/software/coreutils/>\nReport any translation bugs to <https://translationproject.org/team/>\nFull documentation <https://www.gnu.org/software/coreutils/tail>\nor available locally via: info '(coreutils) tail invocation'\n";
 }
 
-deRfun bodyMax(): long {
-  return 262144L;
+deRfun versionText(): string {
+  return "tail (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Paul Rubin, David MacKenzie, Ian Lance Taylor,\nand Jim Meyering.\n";
 }
 
-/* 成功返回 1。magnitude 不带符号。fromEnd 为 1 表示从末尾数。带 + 的 0 拒绝。 */
-deRfun parseCount(string text, long* magnitude, long* fromEnd): long {
-  int count = length(text);
-  if (count < 1) {
-    return 0L;
-  }
-  long endSide = 1L;
-  int cut = 0;
-  long lead = text[0];
-  if (lead == 43L) {
-    endSide = 0L;
-    cut = 1;
-  } else if (lead == 45L) {
-    endSide = 1L;
-    cut = 1;
-  }
-  if (cut >= count) {
-    return 0L;
-  }
-  string digits = text;
-  if (cut == 1) {
-    digits = text.sub(1, count - 1);
-  }
-  long value = 0L;
-  try {
-    value = obr::num::parse(digits);
-  } catch (fail caught) {
-    long ignored = caught.code;
-    if (ignored == ignored) {
-      return 0L;
-    }
-  }
-  if (value < 0L) {
-    return 0L;
-  }
-  if (endSide == 0L && value == 0L) {
-    return 0L;
-  }
-  *magnitude = value;
-  *fromEnd = endSide;
-  return 1L;
+deRfun reason(long status): string {
+  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
+  if (status == 2L || status == -2L) { return "No such file or directory"; }
+  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
+  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
+  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
+  if (status == 11L || status == -17L) { return "File exists"; }
+  if (status == 12L || status == -39L) { return "Directory not empty"; }
+  if (status == 13L || status == -22L) { return "Invalid argument"; }
+  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
+  if (status == -28L) { return "No space left on device"; }
+  if (status == -38L) { return "Function not implemented"; }
+  if (status == -9L) { return "Bad file descriptor"; }
+  return "Input/output error";
 }
 
-deRfun countLines(long buf, long size, long mark): long {
-  long lines = 0L;
-  long index = 0L;
-  while (index < size) {
-    if (obr::oct::get(buf + index * 8L) == mark) {
-      lines = lines + 1L;
-    }
-    index = index + 1L;
+deRfun plantPath(long home, string path): long {
+  long span = obr::text::span(path);
+  if (span < 0L || span > 8192L) {
+    return 6L;
   }
-  if (size > 0L) {
-    if (obr::oct::get(buf + (size - 1L) * 8L) != mark) {
-      lines = lines + 1L;
-    }
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return 6L;
   }
-  return lines;
-}
-
-deRfun skipLines(long buf, long size, long skip, long mark): long {
-  long index = 0L;
-  long seen = 0L;
-  while (index < size && seen < skip) {
-    if (obr::oct::get(buf + index * 8L) == mark) {
-      seen = seen + 1L;
-    }
-    index = index + 1L;
-  }
-  return index;
-}
-
-deRfun takeTail(long buf, long* kept, long chunk, long count, long room): void {
-  long have = *kept;
-  if (have + count <= room) {
-    obr::oct::copy(chunk, buf + have * 8L, count);
-    *kept = have + count;
-    return;
-  }
-  if (count >= room) {
-    obr::oct::copy(chunk + (count - room) * 8L, buf, room);
-    *kept = room;
-    return;
-  }
-  long drop = have + count - room;
-  long stay = have - drop;
-  obr::oct::copy(buf + drop * 8L, buf, stay);
-  obr::oct::copy(chunk, buf + stay * 8L, count);
-  *kept = room;
-}
-
-deRfun trimLines(long buf, long* kept, long need, long mark): void {
-  long have = *kept;
-  long lines = countLines(buf, have, mark);
-  if (lines <= need) {
-    return;
-  }
-  long start = skipLines(buf, have, lines - need, mark);
-  if (start >= have) {
-    *kept = 0L;
-    return;
-  }
-  if (start > 0L) {
-    obr::oct::copy(buf + start * 8L, buf, have - start);
-    *kept = have - start;
-  }
-}
-
-deRfun startAt(long buf, long size, long byLine, long magnitude, long mark): long {
-  if (byLine == 0L) {
-    if (magnitude > size) {
-      return size;
-    }
-    return magnitude - 1L;
-  }
-  return skipLines(buf, size, magnitude - 1L, mark);
-}
-
-deRfun needBody(long fromEnd, long magnitude): long {
-  if (fromEnd == 1L && magnitude == 0L) {
-    return 0L;
-  }
-  return 1L;
-}
-
-deRfun readBody(long home, long fd, long buf, long byLine, long fromEnd, long magnitude, long mark, long* kept, long* cursor): long {
-  long offset = *cursor;
-  long total = 0L;
-  long have = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
-      *cursor = offset;
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
-    if (n < 0L) {
-      *cursor = offset;
-      return 1L;
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > 4096L) {
-        n = 4096L;
-      }
-      if (total + n > bodyMax()) {
-        *cursor = offset + n;
-        return 2L;
-      }
-      if (fromEnd == 1L && byLine == 0L) {
-        takeTail(buf, &have, obr::proc::bytes(home), n, magnitude);
-      } else {
-        obr::oct::copy(obr::proc::bytes(home), buf + have * 8L, n);
-        have = have + n;
-        if (fromEnd == 1L) {
-          trimLines(buf, &have, magnitude, mark);
-        }
-      }
-      total = total + n;
-      offset = offset + n;
-    }
-  }
-  *cursor = offset;
-  *kept = have;
   return 0L;
 }
 
-deRfun say(long home, string text): long {
-  if (obr::print::text(home, text) != 0L) {
+deRfun lowOctet(long addr): long {
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+/* 堆块按需倍增，容量和旧内容都以八位组计；保留旧内容并释放旧块。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < obr::proc::ioOctets()) {
+    next = obr::proc::ioOctets();
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
+}
+
+deRfun freeOptional(long home, long block, long bytes): void {
+  if (block != 0L && block >= home && bytes > 0L) {
+    obr::proc::free(home, block, bytes * 8L);
+  }
+}
+
+deRfun markCount(long buf, long count, long mark): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  return memory::scan(buf, count, 5L, mark);
+}
+
+/* 第 target 个分隔符之后的字节数（相对 buf）；不够 target 个返回 0。 */
+deRfun findMarkAfter(long buf, long count, long target, long mark): long {
+  if (target < 1L || count < 1L) {
+    return 0L;
+  }
+  long packed = memory::scan(buf, count, 6L, target * 256L + mark);
+  long hits = packed / 4294967296L;
+  if (hits < target) {
+    return 0L;
+  }
+  return packed % 4294967296L;
+}
+
+/* 通过服务 78 直读调用方堆块。返回 0 成功，1 读失败；Again(14) 收成 0 字节。 */
+deRfun readSome(long home, long fd, long offset, long buf, long want, long* got): long {
+  *got = 0L;
+  /* 普通文件显式定位，倒读扫描后可回到更早偏移；管道/PTY 的 -29 忽略。 */
+  long moved = obr::proc::seek(home, fd, offset, 0L);
+  if (moved < 0L && moved != -29L) {
+    return 1L;
+  }
+  long status = obr::proc::readInto(home, fd, offset, buf, want);
+  if (status == 14L) {
+    return 0L;
+  }
+  if (status != 0L) {
+    return 1L;
+  }
+  long n = obr::proc::slot(home, 320L);
+  if (n < 0L) {
+    return 1L;
+  }
+  if (n > want) {
+    n = want;
+  }
+  *got = n;
+  return 0L;
+}
+
+deRfun emitBuf(long home, long buf, long count): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  if (obr::print::out(home, buf, count) != 0L) {
     err(home, "tail: write error\n");
     return 2L;
   }
   return 0L;
 }
 
-deRfun banner(long home, string path, long lead): long {
+/* 正向流式写出 [start, end)。返回 0 成功，1 读失败，2 写失败。 */
+deRfun copyRange(long home, long fd, long buf, long start, long end): long {
+  long pos = start;
+  while (pos < end) {
+    long ask = end - pos;
+    if (ask > TailChunkOctets) {
+      ask = TailChunkOctets;
+    }
+    long got = 0L;
+    if (readSome(home, fd, pos, buf, ask, &got) != 0L) {
+      err(home, "tail: read error\n");
+      return 1L;
+    }
+    if (got == 0L) {
+      return 0L;
+    }
+    if (emitBuf(home, buf, got) != 0L) {
+      return 2L;
+    }
+    pos = pos + got;
+    if (got < ask) {
+      return 0L;
+    }
+  }
+  return 0L;
+}
+
+/* 可定位普通文件从末尾数行：倒读 256 KiB 块找起始偏移，不在内存保留整份文件。 */
+deRfun findTailStart(long home, long fd, long buf, long size, long count, long mark, long* start): long {
+  *start = 0L;
+  if (size <= 0L || count < 1L || count >= size) {
+    return 0L;
+  }
+  long target = count;
+  long pos = size;
+  long seen = 0L;
+  long first = 1L;
+  while (pos > 0L) {
+    long ask = pos;
+    if (ask > TailChunkOctets) {
+      ask = TailChunkOctets;
+    }
+    long base = pos - ask;
+    long got = 0L;
+    if (readSome(home, fd, base, buf, ask, &got) != 0L || got != ask) {
+      err(home, "tail: read error\n");
+      return 1L;
+    }
+    if (first == 1L) {
+      first = 0L;
+      if (lowOctet(buf + (got - 1L) * 8L) == mark && target < 9223372036854775807L) {
+        target = target + 1L;
+      }
+    }
+    long hits = markCount(buf, got, mark);
+    if (seen + hits >= target) {
+      long needFromEnd = target - seen;
+      long rankFromStart = hits - needFromEnd + 1L;
+      long prefix = findMarkAfter(buf, got, rankFromStart, mark);
+      *start = base + prefix;
+      return 0L;
+    }
+    seen = seen + hits;
+    pos = base;
+  }
+  *start = 0L;
+  return 0L;
+}
+
+/* 管道/不可定位流从末尾数：按需倍增尾环保留最后 magnitude 字节或最后 magnitude 行。 */
+deRfun emitTailStream(long home, long fd, long buf, long byLine, long magnitude, long mark, long* cursor): long {
+  long ring = 0L;
+  long ringCap = 0L;
+  long ringUsed = 0L;
+  long marks = 0L;
+  long pos = *cursor;
+  long failed = 0L;
+  while (failed == 0L) {
+    long got = 0L;
+    if (readSome(home, fd, pos, buf, TailChunkOctets, &got) != 0L) {
+      err(home, "tail: read error\n");
+      failed = 1L;
+    } else if (got == 0L) {
+      break;
+    } else {
+      long nextCap = ringCap;
+      long grown = growBytes(home, ring, ringCap, ringUsed, ringUsed + got, &nextCap);
+      if (grown == 0L) {
+        freeOptional(home, ring, ringCap);
+        err(home, "tail: out of memory\n");
+        return 1L;
+      }
+      ring = grown;
+      ringCap = nextCap;
+      memory::move(ring + ringUsed * 8L, buf, got);
+      ringUsed = ringUsed + got;
+      pos = pos + got;
+      if (byLine == 0L) {
+        if (ringUsed > magnitude) {
+          long drop = ringUsed - magnitude;
+          memory::move(ring, ring + drop * 8L, magnitude);
+          ringUsed = magnitude;
+        }
+      } else {
+        marks = marks + markCount(buf, got, mark);
+        long lines = marks;
+        if (ringUsed > 0L && lowOctet(ring + (ringUsed - 1L) * 8L) != mark) {
+          lines = lines + 1L;
+        }
+        if (lines > magnitude) {
+          long dropLines = lines - magnitude;
+          long prefix = findMarkAfter(ring, ringUsed, dropLines, mark);
+          long remain = ringUsed - prefix;
+          if (remain > 0L) {
+            memory::move(ring, ring + prefix * 8L, remain);
+          }
+          ringUsed = remain;
+          marks = marks - dropLines;
+        }
+      }
+    }
+  }
+  *cursor = pos;
+  if (failed != 0L) {
+    freeOptional(home, ring, ringCap);
+    return 1L;
+  }
+  long status = emitBuf(home, ring, ringUsed);
+  freeOptional(home, ring, ringCap);
+  return status;
+}
+
+/* 从开头第 magnitude 行/字节起流式写出剩余正文；对文件和不可定位流都适用。 */
+deRfun streamFromStart(long home, long fd, long buf, long byLine, long magnitude, long mark, long* cursor): long {
+  long skip = magnitude - 1L;
+  long emitting = 0L;
+  long pos = *cursor;
+  while (1L) {
+    long got = 0L;
+    if (readSome(home, fd, pos, buf, TailChunkOctets, &got) != 0L) {
+      err(home, "tail: read error\n");
+      return 1L;
+    }
+    if (got == 0L) {
+      break;
+    }
+    pos = pos + got;
+    *cursor = pos;
+    if (emitting == 1L) {
+      if (emitBuf(home, buf, got) != 0L) {
+        return 2L;
+      }
+    } else if (byLine == 0L) {
+      if (skip >= got) {
+        skip = skip - got;
+      } else {
+        if (emitBuf(home, buf + skip * 8L, got - skip) != 0L) {
+          return 2L;
+        }
+        skip = 0L;
+        emitting = 1L;
+      }
+    } else {
+      if (skip > 0L) {
+        long hits = markCount(buf, got, mark);
+        if (hits < skip) {
+          skip = skip - hits;
+        } else {
+          long prefix = findMarkAfter(buf, got, skip, mark);
+          if (prefix < got) {
+            if (emitBuf(home, buf + prefix * 8L, got - prefix) != 0L) {
+              return 2L;
+            }
+          }
+          skip = 0L;
+          emitting = 1L;
+        }
+      } else {
+        if (emitBuf(home, buf, got) != 0L) {
+          return 2L;
+        }
+        emitting = 1L;
+      }
+    }
+  }
+  return 0L;
+}
+
+deRfun say(long home, string text): long {
+  if (sayText(home, text) != 0L) {
+    err(home, "tail: write error\n");
+    return 2L;
+  }
+  return 0L;
+}
+
+deRfun banner(long home, string label, long lead): long {
   if (lead == 1L) {
     if (say(home, "\n") != 0L) {
       return 2L;
     }
   }
-  if (say(home, "==> ") != 0L) {
-    return 2L;
-  }
-  if (length(path) > 0) {
-    if (say(home, path) != 0L) {
-      return 2L;
-    }
-  }
-  if (say(home, " <==\n") != 0L) {
-    return 2L;
-  }
-  return 0L;
+  return say(home, "==> " + label + " <==\n");
 }
 
-deRfun release(long home, long fd): void {
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
+/* GNU 数值后缀；factor 饱和到 long 上限。 */
+deRfun suffixFactor(string suffix, long* factor): long {
+  int n = length(suffix);
+  *factor = 1L;
+  if (n == 0) { return 1L; }
+  if (n == 1 && suffix[0] == 'b') {
+    *factor = 512L;
+    return 1L;
   }
+  char lead = suffix[0];
+  long exp = -1L;
+  if (lead == 'k' || lead == 'K') { exp = 1L; }
+  else if (lead == 'M' || lead == 'm') { exp = 2L; }
+  else if (lead == 'G' || lead == 'g') { exp = 3L; }
+  else if (lead == 'T' || lead == 't') { exp = 4L; }
+  else if (lead == 'P' || lead == 'p') { exp = 5L; }
+  else if (lead == 'E' || lead == 'e') { exp = 6L; }
+  else if (lead == 'Z' || lead == 'z') { exp = 7L; }
+  else if (lead == 'Y' || lead == 'y') { exp = 8L; }
+  if (exp < 1L) { return 0L; }
+  long base = 1024L;
+  if (n == 2 && suffix[1] == 'B') {
+    base = 1000L;
+  } else if (n == 3 && suffix[1] == 'i' && suffix[2] == 'B') {
+    base = 1024L;
+  } else if (n != 1) {
+    return 0L;
+  }
+  long value = 1L;
+  long i = 0L;
+  while (i < exp) {
+    if (value > 9223372036854775807L / base) {
+      value = 9223372036854775807L;
+    } else {
+      value = value * base;
+    }
+    i = i + 1L;
+  }
+  *factor = value;
+  return 1L;
 }
 
-deRfun emitFile(long home, long buf, string path, long useStdin, long byLine, long fromEnd, long magnitude, long mark, long* shown, long* stdinAt, long titles): long {
-  long fd = 0L;
-  if (useStdin == 0L) {
-    long span = obr::text::span(path);
-    if (span < 0L || span > 8192L || obr::text::put(obr::proc::path(home), path) != 0L) {
-      err(home, "tail: " + path + ": No such file or directory\n");
-      return 1L;
-    }
-    if (obr::proc::open(home, 0L) != 0L) {
-      err(home, "tail: " + path + ": No such file or directory\n");
-      return 1L;
-    }
-    fd = obr::proc::slot(home, 192L);
+/* 成功返回 1。fromEnd=1 表示从末尾数；fromEnd=0 表示从开头第 N 个起。带 + 的 0 归一成 1。 */
+deRfun parseCount(string text, long* magnitude, long* fromEnd): long {
+  int n = length(text);
+  if (n < 1) { return 0L; }
+  int at = 0;
+  long endSide = 1L;
+  if (text[0] == '+') {
+    endSide = 0L;
+    at = 1;
+  } else if (text[0] == '-') {
+    endSide = 1L;
+    at = 1;
   }
-  long kept = 0L;
-  if (needBody(fromEnd, magnitude) == 1L) {
-    long cursor = 0L;
-    if (useStdin == 1L) {
-      cursor = *stdinAt;
+  if (at >= n) { return 0L; }
+  long value = 0L;
+  long digits = 0L;
+  while (at < n) {
+    char ch = text[at];
+    long code = (long)ch;
+    if (code < 48L || code > 57L) { break; }
+    long digit = code - 48L;
+    if (value > 922337203685477580L || (value == 922337203685477580L && digit > 7L)) {
+      value = 9223372036854775807L;
+    } else {
+      value = value * 10L + digit;
     }
-    long readStatus = readBody(home, fd, buf, byLine, fromEnd, magnitude, mark, &kept, &cursor);
-    if (useStdin == 1L) {
-      *stdinAt = cursor;
-    }
-    if (readStatus == 2L) {
-      err(home, "tail: file too large\n");
-      release(home, fd);
-      return 1L;
-    }
-    if (readStatus != 0L) {
-      err(home, "tail: read error\n");
-      release(home, fd);
-      return 1L;
-    }
+    digits = digits + 1L;
+    at = at + 1;
   }
-  if (titles == 1L) {
-    long lead = 0L;
-    if (*shown != 0L) {
-      lead = 1L;
-    }
-    if (banner(home, path, lead) != 0L) {
-      release(home, fd);
-      return 2L;
-    }
-    *shown = 1L;
+  if (digits < 1L) { return 0L; }
+  string suffix = "";
+  if (at < n) {
+    suffix = text.sub(at, n - at);
   }
-  if (needBody(fromEnd, magnitude) == 1L && kept > 0L) {
-    long start = 0L;
-    long span = kept;
-    if (fromEnd == 0L) {
-      start = startAt(buf, kept, byLine, magnitude, mark);
-      span = kept - start;
+  long factor = 1L;
+  if (suffixFactor(suffix, &factor) == 0L) { return 0L; }
+  if (value > 0L && factor > 9223372036854775807L / value) {
+    value = 9223372036854775807L;
+  } else {
+    value = value * factor;
+  }
+  if (endSide == 0L && value == 0L) {
+    value = 1L;
+  }
+  *magnitude = value;
+  *fromEnd = endSide;
+  return 1L;
+}
+
+deRfun parseSeconds(string text, long* sec, long* nanos): long {
+  int n = length(text);
+  if (n < 1) { return 0L; }
+  int at = 0;
+  long whole = 0L;
+  long wholeDigits = 0L;
+  while (at < n) {
+    char ch = text[at];
+    long code = (long)ch;
+    if (code < 48L || code > 57L) { break; }
+    if (whole > 1000000000L) {
+      whole = 1000000000L;
+    } else {
+      whole = whole * 10L + (code - 48L);
     }
-    if (span > 0L) {
-      if (obr::print::out(home, buf + start * 8L, span) != 0L) {
-        err(home, "tail: write error\n");
-        release(home, fd);
-        return 2L;
+    wholeDigits = wholeDigits + 1L;
+    at = at + 1;
+  }
+  long frac = 0L;
+  long fracDigits = 0L;
+  if (at < n && text[at] == '.') {
+    at = at + 1;
+    while (at < n) {
+      char ch = text[at];
+      long code = (long)ch;
+      if (code < 48L || code > 57L) { break; }
+      if (fracDigits < 9L) {
+        frac = frac * 10L + (code - 48L);
+        fracDigits = fracDigits + 1L;
       }
+      at = at + 1;
     }
   }
-  release(home, fd);
+  if (wholeDigits == 0L && fracDigits == 0L) { return 0L; }
+  if (at != n) { return 0L; }
+  while (fracDigits < 9L) {
+    frac = frac * 10L;
+    fracDigits = fracDigits + 1L;
+  }
+  *sec = whole;
+  *nanos = frac;
+  return 1L;
+}
+
+deRfun parsePid(string text, long* pid): long {
+  int n = length(text);
+  if (n < 1) { return 0L; }
+  long value = 0L;
+  int at = 0;
+  while (at < n) {
+    long code = (long)text[at];
+    if (code < 48L || code > 57L) { return 0L; }
+    if (value > 922337203685477580L) { return 0L; }
+    value = value * 10L + (code - 48L);
+    at = at + 1;
+  }
+  if (value < 1L) { return 0L; }
+  *pid = value;
+  return 1L;
+}
+
+deRfun parseLongNumber(string text, long* out): long {
+  int n = length(text);
+  if (n < 1) { return 0L; }
+  long value = 0L;
+  int at = 0;
+  while (at < n) {
+    long code = (long)text[at];
+    if (code < 48L || code > 57L) { return 0L; }
+    if (value > 922337203685477580L) { return 0L; }
+    value = value * 10L + (code - 48L);
+    at = at + 1;
+  }
+  *out = value;
+  return 1L;
+}
+
+/* 1=bytes 2=lines 3=quiet 4=silent 5=verbose 6=zero-terminated 7=follow
+   8=retry 9=pid 10=max-unchanged-stats 11=sleep-interval 12=help 13=version
+   0 unknown -1 ambiguous */
+deRfun longMatch(string name): long {
+  if (name == "bytes") { return 1L; }
+  if (name == "lines") { return 2L; }
+  if (name == "quiet") { return 3L; }
+  if (name == "silent") { return 4L; }
+  if (name == "verbose") { return 5L; }
+  if (name == "zero-terminated") { return 6L; }
+  if (name == "follow") { return 7L; }
+  if (name == "retry") { return 8L; }
+  if (name == "pid") { return 9L; }
+  if (name == "max-unchanged-stats") { return 10L; }
+  if (name == "sleep-interval") { return 11L; }
+  if (name == "help") { return 12L; }
+  if (name == "version") { return 13L; }
+  int nlen = length(name);
+  long hits = 0L;
+  long code = 0L;
+  if (nlen > 0) {
+    if (nlen < 6 && "bytes".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
+    if (nlen < 6 && "lines".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
+    if (nlen < 6 && "quiet".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
+    if (nlen < 7 && "silent".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
+    if (nlen < 8 && "verbose".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
+    if (nlen < 16 && "zero-terminated".sub(0, nlen) == name) { hits = hits + 1L; code = 6L; }
+    if (nlen < 7 && "follow".sub(0, nlen) == name) { hits = hits + 1L; code = 7L; }
+    if (nlen < 6 && "retry".sub(0, nlen) == name) { hits = hits + 1L; code = 8L; }
+    if (nlen < 4 && "pid".sub(0, nlen) == name) { hits = hits + 1L; code = 9L; }
+    if (nlen < 20 && "max-unchanged-stats".sub(0, nlen) == name) { hits = hits + 1L; code = 10L; }
+    if (nlen < 15 && "sleep-interval".sub(0, nlen) == name) { hits = hits + 1L; code = 11L; }
+    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 12L; }
+    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 13L; }
+  }
+  if (hits == 1L) { return code; }
+  if (hits > 1L) { return -1L; }
   return 0L;
+}
+
+deRfun pidAlive(long home, long target): long {
+  long cursor = 0L;
+  long guard = 0L;
+  while (guard < 200000L) {
+    long st = obr::proc::task(home, cursor);
+    if (st == 2L) { return 0L; }
+    if (st != 0L) { return 0L; }
+    long base = obr::proc::bytes(home);
+    long pid = memory::load64(base);
+    long state = memory::load64(base + 2L * 64L);
+    long next = obr::proc::slot(home, 320L);
+    if (pid == target && state != 5L) {
+      return 1L;
+    }
+    if (next <= cursor) {
+      return 0L;
+    }
+    cursor = next;
+    guard = guard + 1L;
+  }
+  return 0L;
+}
+
+deRfun anyPidAlive(long home, list[long] pids): long {
+  int count = length(pids);
+  int i = 0;
+  while (i < count) {
+    if (pidAlive(home, pids[i]) == 1L) {
+      return 1L;
+    }
+    i = i + 1;
+  }
+  return 0L;
+}
+
+deRfun sleepFor(long sec, long nanos): void {
+  if (sec <= 0L && nanos <= 0L) {
+    yieldOnce();
+    return;
+  }
+  try {
+    obr::rest::span(sec, nanos);
+  } catch (fail ignored) {
+    yieldOnce();
+  }
+}
+
+/* 初始尾部输出；返回 0 成功，1 读失败，2 写失败；*outPos 记录读到的位置。 */
+deRfun outputInitial(long home, long buf, long fd, long byLine, long fromEnd, long magnitude, long mark, long seekable, long size, long* outPos): long {
+  *outPos = 0L;
+  if (fromEnd == 1L && magnitude == 0L) {
+    if (seekable == 1L) {
+      *outPos = size;
+    }
+    return 0L;
+  }
+  if (fromEnd == 0L) {
+    long cursor = 0L;
+    long status = streamFromStart(home, fd, buf, byLine, magnitude, mark, &cursor);
+    *outPos = cursor;
+    return status;
+  }
+  if (seekable == 1L) {
+    if (byLine == 0L) {
+      long start = 0L;
+      if (magnitude < size) {
+        start = size - magnitude;
+      }
+      long status = copyRange(home, fd, buf, start, size);
+      *outPos = size;
+      return status;
+    }
+    long start = 0L;
+    long status = findTailStart(home, fd, buf, size, magnitude, mark, &start);
+    if (status == 0L) {
+      status = copyRange(home, fd, buf, start, size);
+    }
+    *outPos = size;
+    return status;
+  }
+  long cursor = 0L;
+  long status = emitTailStream(home, fd, buf, byLine, magnitude, mark, &cursor);
+  *outPos = cursor;
+  return status;
+}
+
+deRfun followEmit(long home, long buf, long count, long titles, string label, long index, long* lastHeader): long {
+  if (count < 1L) {
+    return 0L;
+  }
+  if (titles == 1L && *lastHeader != index) {
+    if (say(home, "\n==> " + label + " <==\n") != 0L) {
+      return 2L;
+    }
+    *lastHeader = index;
+  }
+  return emitBuf(home, buf, count);
 }
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
   int count = length(args);
   int index = 1;
-  int ended = 0;
+  long ended = 0L;
   long byLine = 1L;
   long fromEnd = 1L;
   long magnitude = 10L;
   long mark = 10L;
-  int quiet = 0;
-  int verbose = 0;
-  while (index < count && ended == 0) {
-    string item = nth(args, index);
-    if (item == "--") {
+  long quiet = 0L;
+  long verbose = 0L;
+  long follow = 0L;
+  long followName = 0L;
+  long retry = 0L;
+  long maxUnchanged = 5L;
+  long sleepSec = 1L;
+  long sleepNanos = 0L;
+  list[long] pids = new list[long]();
+  list[string] ops = new list[string]();
+  while (index < count) {
+    string item = args[index];
+    if (ended == 0L && item == "--") {
+      ended = 1L;
       index = index + 1;
-      ended = 1;
-    } else if (item == "-h" || item == "--help") {
-      usage(home);
-      return stop(home, 0L);
-    } else if (item == "-q" || item == "--quiet" || item == "--silent") {
-      quiet = 1;
-      verbose = 0;
-      index = index + 1;
-    } else if (item == "-v" || item == "--verbose") {
-      verbose = 1;
-      quiet = 0;
-      index = index + 1;
-    } else if (item == "-z" || item == "--zero-terminated") {
-      mark = 0L;
-      index = index + 1;
-    } else if (item == "-f" || item == "--follow") {
-      err(home, "tail: follow not supported\n");
-      return stop(home, 1L);
-    } else if (item == "-n" || item == "--lines" || item == "-c" || item == "--bytes") {
-      long lineMode = 1L;
-      if (item == "-c" || item == "--bytes") {
-        lineMode = 0L;
+    } else if (ended == 0L && length(item) > 2 && item[0] == '-' && item[1] == '-') {
+      int eq = -1;
+      int pos = 2;
+      while (pos < length(item)) {
+        if (item[pos] == '=' && eq < 0) { eq = pos; }
+        pos = pos + 1;
+      }
+      string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
+      string attached = "";
+      long hasAttached = 0L;
+      if (eq >= 0) {
+        attached = item.sub(eq + 1, length(item) - (eq + 1));
+        hasAttached = 1L;
+      }
+      long which = longMatch(name);
+      if (which == 12L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--help' doesn't allow an argument"); }
+        sayText(home, helpText());
+        return stop(home, 0L);
+      }
+      if (which == 13L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--version' doesn't allow an argument"); }
+        sayText(home, versionText());
+        return stop(home, 0L);
+      }
+      if (which == 3L || which == 4L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--" + name + "' doesn't allow an argument"); }
+        quiet = 1L;
+        verbose = 0L;
+      } else if (which == 5L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--verbose' doesn't allow an argument"); }
+        verbose = 1L;
+        quiet = 0L;
+      } else if (which == 6L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--zero-terminated' doesn't allow an argument"); }
+        mark = 0L;
+      } else if (which == 8L) {
+        if (hasAttached == 1L) { return optionError(home, "option '--retry' doesn't allow an argument"); }
+        retry = 1L;
+      } else if (which == 7L) {
+        follow = 1L;
+        if (hasAttached == 1L) {
+          if (attached == "name") {
+            followName = 1L;
+          } else if (attached == "descriptor") {
+            followName = 0L;
+          } else {
+            err(home, "tail: invalid argument '" + attached + "' for '--follow'\nValid arguments are:\n  - 'descriptor'\n  - 'name'\nTry 'tail --help' for more information.\n");
+            return stop(home, 1L);
+          }
+        } else {
+          followName = 0L;
+        }
+      } else if (which == 1L || which == 2L || which == 9L || which == 10L || which == 11L) {
+        string value = attached;
+        if (hasAttached == 0L) {
+          index = index + 1;
+          if (index >= count) {
+            if (which == 1L) { return optionError(home, "option '--bytes' requires an argument"); }
+            if (which == 2L) { return optionError(home, "option '--lines' requires an argument"); }
+            if (which == 9L) { return optionError(home, "option '--pid' requires an argument"); }
+            if (which == 10L) { return optionError(home, "option '--max-unchanged-stats' requires an argument"); }
+            return optionError(home, "option '--sleep-interval' requires an argument");
+          }
+          value = args[index];
+        }
+        if (which == 1L || which == 2L) {
+          long mag = 0L;
+          long endSide = 1L;
+          if (parseCount(value, &mag, &endSide) == 0L) {
+            string shown = value;
+            if (length(value) > 1 && value[0] == '-') {
+              shown = value.sub(1, length(value) - 1);
+            }
+            if (which == 1L) {
+              err(home, "tail: invalid number of bytes: '" + shown + "'\n");
+            } else {
+              err(home, "tail: invalid number of lines: '" + shown + "'\n");
+            }
+            return stop(home, 1L);
+          }
+          magnitude = mag;
+          fromEnd = endSide;
+          byLine = (which == 2L) ? 1L : 0L;
+        } else if (which == 9L) {
+          long pid = 0L;
+          if (parsePid(value, &pid) == 0L) {
+            err(home, "tail: invalid PID: '" + value + "'\n");
+            return stop(home, 1L);
+          }
+          pids.push(pid);
+        } else if (which == 10L) {
+          long number = 0L;
+          if (parseLongNumber(value, &number) == 0L) {
+            err(home, "tail: invalid maximum number of unchanged stats between opens: '" + value + "'\n");
+            return stop(home, 1L);
+          }
+          maxUnchanged = number;
+        } else {
+          long sec = 0L;
+          long nanos = 0L;
+          if (parseSeconds(value, &sec, &nanos) == 0L) {
+            err(home, "tail: invalid number of seconds: '" + value + "'\n");
+            return stop(home, 1L);
+          }
+          sleepSec = sec;
+          sleepNanos = nanos;
+        }
+      } else if (which < 0L) {
+        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else {
+        return optionError(home, "unrecognized option '--" + name + "'");
       }
       index = index + 1;
-      if (index >= count) {
-        err(home, "tail: invalid number\n");
-        return stop(home, 1L);
-      }
-      string numText = nth(args, index);
-      index = index + 1;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-' && item[1] >= '0' && item[1] <= '9') {
+      string token = item.sub(1, length(item) - 1);
       long mag = 0L;
       long endSide = 1L;
-      if (parseCount(numText, &mag, &endSide) == 0L) {
-        err(home, "tail: invalid number\n");
+      if (parseCount(token, &mag, &endSide) == 0L) {
+        err(home, "tail: invalid number of lines: '" + token + "'\n");
         return stop(home, 1L);
       }
       magnitude = mag;
-      fromEnd = endSide;
-      byLine = lineMode;
-    } else if (length(item) >= 2 && item[0] == '-') {
-      err(home, "tail: invalid option\n");
-      return stop(home, 1L);
+      fromEnd = 1L;
+      byLine = 1L;
+      index = index + 1;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '+' && item[1] >= '0' && item[1] <= '9' && length(ops) == 0) {
+      long mag = 0L;
+      long endSide = 1L;
+      if (parseCount(item, &mag, &endSide) == 0L) {
+        err(home, "tail: invalid number of lines: '" + item + "'\n");
+        return stop(home, 1L);
+      }
+      magnitude = mag;
+      fromEnd = 0L;
+      byLine = 1L;
+      index = index + 1;
+    } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
+      int pos = 1;
+      long stopCluster = 0L;
+      while (pos < length(item) && stopCluster == 0L) {
+        char ch = item[pos];
+        if (ch == 'q') {
+          quiet = 1L;
+          verbose = 0L;
+          pos = pos + 1;
+        } else if (ch == 'v') {
+          verbose = 1L;
+          quiet = 0L;
+          pos = pos + 1;
+        } else if (ch == 'z') {
+          mark = 0L;
+          pos = pos + 1;
+        } else if (ch == 'f') {
+          follow = 1L;
+          followName = 0L;
+          pos = pos + 1;
+        } else if (ch == 'F') {
+          follow = 1L;
+          followName = 1L;
+          retry = 1L;
+          pos = pos + 1;
+        } else if (ch == 'n' || ch == 'c' || ch == 's') {
+          string value = "";
+          if (pos + 1 < length(item)) {
+            value = item.sub(pos + 1, length(item) - (pos + 1));
+          } else {
+            index = index + 1;
+            if (index >= count) {
+              return optionError(home, "option requires an argument -- '" + (char)ch + "'");
+            }
+            value = args[index];
+          }
+          if (ch == 's') {
+            long sec = 0L;
+            long nanos = 0L;
+            if (parseSeconds(value, &sec, &nanos) == 0L) {
+              err(home, "tail: invalid number of seconds: '" + value + "'\n");
+              return stop(home, 1L);
+            }
+            sleepSec = sec;
+            sleepNanos = nanos;
+          } else {
+            long mag = 0L;
+            long endSide = 1L;
+            if (parseCount(value, &mag, &endSide) == 0L) {
+              string shown = value;
+              if (length(value) > 1 && value[0] == '-') {
+                shown = value.sub(1, length(value) - 1);
+              }
+              if (ch == 'c') {
+                err(home, "tail: invalid number of bytes: '" + shown + "'\n");
+              } else {
+                err(home, "tail: invalid number of lines: '" + shown + "'\n");
+              }
+              return stop(home, 1L);
+            }
+            magnitude = mag;
+            fromEnd = endSide;
+            byLine = (ch == 'n') ? 1L : 0L;
+          }
+          stopCluster = 1L;
+        } else {
+          return optionError(home, "invalid option -- '" + (char)ch + "'");
+        }
+      }
+      index = index + 1;
     } else {
-      ended = 1;
+      ops.push(item);
+      index = index + 1;
     }
   }
+  if (retry == 1L && follow == 0L) {
+    err(home, "tail: warning: --retry ignored; --retry is useful only when following\n");
+  }
+  if (retry == 1L && follow == 1L && followName == 0L) {
+    err(home, "tail: warning: --retry only effective for the initial open\n");
+  }
   long buf = 0L;
-  if (needBody(fromEnd, magnitude) == 1L) {
-    buf = obr::proc::alloc(home, bodyMax() * 8L);
+  long needBuf = follow;
+  if (fromEnd == 1L && magnitude == 0L) {
+    needBuf = follow;
+  } else {
+    needBuf = 1L;
+  }
+  if (needBuf == 1L) {
+    buf = obr::proc::alloc(home, TailChunkOctets * 8L);
     if (buf == 0L) {
       err(home, "tail: out of memory\n");
       return stop(home, 1L);
     }
   }
-  long shown = 0L;
-  long stdinAt = 0L;
-  int failed = 0;
-  int operands = 0;
-  if (index < count) {
-    operands = count - index;
-  }
+  int operands = length(ops);
   long titles = 0L;
-  if (quiet == 1) {
-    titles = 0L;
-  } else if (verbose == 1) {
-    titles = 1L;
-  } else if (operands >= 2) {
+  if (quiet == 0L && (verbose == 1L || operands >= 2)) {
     titles = 1L;
   }
-  if (operands == 0) {
-    long status = emitFile(home, buf, "", 1L, byLine, fromEnd, magnitude, mark, &shown, &stdinAt, titles);
-    if (status == 2L) {
-      return stop(home, 1L);
+  long shown = 0L;
+  long lastHeader = -1L;
+  long failed = 0L;
+  /* 跟进状态，按操作数并行存储。 */
+  list[string] fsPath = new list[string]();
+  list[string] fsLabel = new list[string]();
+  list[long] fsStdin = new list[long]();
+  list[long] fsFd = new list[long]();
+  list[long] fsPos = new list[long]();
+  list[long] fsSeekable = new list[long]();
+  list[long] fsLastSize = new list[long]();
+  list[long] fsLastModify = new list[long]();
+  list[long] fsUnchanged = new list[long]();
+  list[long] fsActive = new list[long]();
+  int stateCount = 0;
+  if (operands < 1) {
+    long pos = 0L;
+    if (titles == 1L) {
+      if (banner(home, "'standard input'", 0L) != 0L) { return stop(home, 1L); }
+      shown = 1L;
+      lastHeader = 0L;
     }
-    if (status != 0L) {
-      failed = 1;
+    long status = outputInitial(home, buf, 0L, byLine, fromEnd, magnitude, mark, 0L, 0L, &pos);
+    if (status == 2L) { return stop(home, 1L); }
+    if (status != 0L) { failed = 1L; }
+    if (follow == 1L) {
+      fsPath.push("");
+      fsLabel.push("'standard input'");
+      fsStdin.push(1L);
+      fsFd.push(0L);
+      fsPos.push(pos);
+      fsSeekable.push(0L);
+      fsLastSize.push(0L);
+      fsLastModify.push(0L);
+      fsUnchanged.push(0L);
+      fsActive.push(1L);
+      stateCount = 1;
+    }
+  } else {
+    int cursor = 0;
+    while (cursor < operands) {
+      string path = ops[cursor];
+      long isStdin = 0L;
+      if (path == "-") { isStdin = 1L; }
+      string label = path;
+      if (isStdin == 1L) { label = "'standard input'"; }
+      if (isStdin == 1L) {
+        if (titles == 1L) {
+          long lead = 0L;
+          if (shown > 0L) { lead = 1L; }
+          if (banner(home, label, lead) != 0L) { return stop(home, 1L); }
+          shown = shown + 1L;
+          lastHeader = cursor;
+          if (follow == 0L) { lastHeader = -1L; }
+        }
+        long pos = 0L;
+        long status = outputInitial(home, buf, 0L, byLine, fromEnd, magnitude, mark, 0L, 0L, &pos);
+        if (status == 2L) { return stop(home, 1L); }
+        if (status != 0L) { failed = 1L; }
+        if (follow == 1L) {
+          fsPath.push(path);
+          fsLabel.push(label);
+          fsStdin.push(1L);
+          fsFd.push(0L);
+          fsPos.push(pos);
+          fsSeekable.push(0L);
+          fsLastSize.push(0L);
+          fsLastModify.push(0L);
+          fsUnchanged.push(0L);
+          fsActive.push(1L);
+          stateCount = stateCount + 1;
+          if (titles == 1L) { lastHeader = stateCount - 1; }
+        }
+      } else {
+        long planted = plantPath(home, path);
+        long seekable = 0L;
+        long size = 0L;
+        long modify = 0L;
+        if (planted == 0L) {
+          if (obr::proc::stat(home) == 0L) {
+            long kind = obr::proc::slot(home, 128L);
+            long statSize = obr::proc::slot(home, 192L);
+            modify = obr::proc::slot(home, 576L);
+            if ((kind == 1L || kind == 5L) && statSize >= 0L) {
+              seekable = 1L;
+              size = statSize;
+            }
+          }
+          planted = plantPath(home, path);
+        }
+        if (planted != 0L) {
+          err(home, "tail: cannot open '" + path + "' for reading: " + reason(planted) + "\n");
+          if (follow == 1L && retry == 1L) {
+            fsPath.push(path);
+            fsLabel.push(label);
+            fsStdin.push(0L);
+            fsFd.push(-1L);
+            fsPos.push(0L);
+            fsSeekable.push(0L);
+            fsLastSize.push(-1L);
+            fsLastModify.push(-1L);
+            fsUnchanged.push(0L);
+            fsActive.push(1L);
+            stateCount = stateCount + 1;
+          } else {
+            failed = 1L;
+          }
+          cursor = cursor + 1;
+          continue;
+        }
+        long opened = obr::proc::open(home, 0L);
+        if (opened != 0L) {
+          err(home, "tail: cannot open '" + path + "' for reading: " + reason(opened) + "\n");
+          if (follow == 1L && retry == 1L) {
+            fsPath.push(path);
+            fsLabel.push(label);
+            fsStdin.push(0L);
+            fsFd.push(-1L);
+            fsPos.push(0L);
+            fsSeekable.push(0L);
+            fsLastSize.push(-1L);
+            fsLastModify.push(-1L);
+            fsUnchanged.push(0L);
+            fsActive.push(1L);
+            stateCount = stateCount + 1;
+          } else {
+            failed = 1L;
+          }
+          cursor = cursor + 1;
+          continue;
+        }
+        long fd = obr::proc::slot(home, 192L);
+        if (titles == 1L) {
+          long lead = 0L;
+          if (shown > 0L) { lead = 1L; }
+          if (banner(home, label, lead) != 0L) {
+            if (fd != 0L) { obr::proc::close(home, fd); }
+            return stop(home, 1L);
+          }
+          shown = shown + 1L;
+          lastHeader = cursor;
+          if (follow == 0L) { lastHeader = -1L; }
+        }
+        long pos = 0L;
+        long status = outputInitial(home, buf, fd, byLine, fromEnd, magnitude, mark, seekable, size, &pos);
+        if (status == 2L) {
+          if (fd != 0L) { obr::proc::close(home, fd); }
+          return stop(home, 1L);
+        }
+        if (status != 0L) { failed = 1L; }
+        if (follow == 1L) {
+          fsPath.push(path);
+          fsLabel.push(label);
+          fsStdin.push(0L);
+          fsFd.push(fd);
+          fsPos.push(pos);
+          fsSeekable.push(seekable);
+          fsLastSize.push(size);
+          fsLastModify.push(modify);
+          fsUnchanged.push(0L);
+          fsActive.push(1L);
+          stateCount = stateCount + 1;
+          if (titles == 1L) { lastHeader = stateCount - 1; }
+        } else if (fd != 0L) {
+          obr::proc::close(home, fd);
+        }
+      }
+      cursor = cursor + 1;
     }
   }
-  while (index < count) {
-    string path = nth(args, index);
-    long useStdin = 0L;
-    if (path == "-") {
-      useStdin = 1L;
+  if (follow == 1L) {
+    while (1L) {
+      if (length(pids) > 0 && anyPidAlive(home, pids) == 0L) {
+        break;
+      }
+      long activeCount = 0L;
+      int sc = 0;
+      while (sc < stateCount) {
+        if (fsActive[sc] == 1L) { activeCount = activeCount + 1L; }
+        sc = sc + 1;
+      }
+      if (activeCount == 0L) {
+        break;
+      }
+      sleepFor(sleepSec, sleepNanos);
+      if (length(pids) > 0 && anyPidAlive(home, pids) == 0L) {
+        break;
+      }
+      sc = 0;
+      while (sc < stateCount) {
+        if (fsActive[sc] == 1L) {
+          string path = fsPath[sc];
+          long isStdin = fsStdin[sc];
+          long fd = fsFd[sc];
+          long pos = fsPos[sc];
+          if (isStdin == 1L) {
+            long reading = 1L;
+            while (reading == 1L) {
+              long got = 0L;
+              if (readSome(home, 0L, pos, buf, TailChunkOctets, &got) != 0L) {
+                err(home, "tail: read error\n");
+                fsActive[sc] = 0L;
+                failed = 1L;
+                reading = 0L;
+              } else if (got == 0L) {
+                reading = 0L;
+              } else {
+                if (followEmit(home, buf, got, titles, fsLabel[sc], sc, &lastHeader) != 0L) {
+                  return stop(home, 1L);
+                }
+                pos = pos + got;
+                if (got < TailChunkOctets) { reading = 0L; }
+              }
+            }
+            fsPos[sc] = pos;
+          } else if (followName == 1L) {
+            long planted = plantPath(home, path);
+            long exists = 0L;
+            long size = 0L;
+            long modify = 0L;
+            long kind = 0L;
+            if (planted == 0L) {
+              if (obr::proc::stat(home) == 0L) {
+                kind = obr::proc::slot(home, 128L);
+                size = obr::proc::slot(home, 192L);
+                modify = obr::proc::slot(home, 576L);
+                exists = 1L;
+              }
+            }
+            if (exists == 0L) {
+              if (fd >= 0L) {
+                if (fd != 0L) { obr::proc::close(home, fd); }
+                fsFd[sc] = -1L;
+              }
+              if (retry == 1L) {
+                fsUnchanged[sc] = 0L;
+              } else {
+                err(home, "tail: '" + path + "' has become inaccessible: No such file or directory\n");
+                fsActive[sc] = 0L;
+                failed = 1L;
+              }
+            } else {
+              if (fd < 0L) {
+                long p2 = plantPath(home, path);
+                if (p2 != 0L) {
+                  if (retry == 1L) { sc = sc + 1; continue; }
+                  fsActive[sc] = 0L;
+                  failed = 1L;
+                } else {
+                  long opened = obr::proc::open(home, 0L);
+                  if (opened != 0L) {
+                    if (retry == 1L) { sc = sc + 1; continue; }
+                    err(home, "tail: cannot open '" + path + "' for reading: " + reason(opened) + "\n");
+                    fsActive[sc] = 0L;
+                    failed = 1L;
+                  } else {
+                    fd = obr::proc::slot(home, 192L);
+                    fsFd[sc] = fd;
+                    pos = 0L;
+                    fsUnchanged[sc] = 0L;
+                    fsLastSize[sc] = size;
+                    fsLastModify[sc] = modify;
+                  }
+                }
+              }
+              if (fsActive[sc] == 1L) {
+                if ((kind == 1L || kind == 5L) && size >= 0L) {
+                  if (size < pos && pos > 0L) {
+                    err(home, "tail: " + path + ": file truncated\n");
+                    pos = 0L;
+                  }
+                  if (size == fsLastSize[sc] && modify == fsLastModify[sc]) {
+                    fsUnchanged[sc] = fsUnchanged[sc] + 1L;
+                    if (maxUnchanged >= 0L && fsUnchanged[sc] >= maxUnchanged) {
+                      long p3 = plantPath(home, path);
+                      if (p3 == 0L) {
+                        long opened = obr::proc::open(home, 0L);
+                        if (opened == 0L) {
+                          long newfd = obr::proc::slot(home, 192L);
+                          if (fd != 0L && fd >= 0L) { obr::proc::close(home, fd); }
+                          fd = newfd;
+                          fsFd[sc] = fd;
+                          if (size < pos) { pos = 0L; }
+                        }
+                      }
+                      fsUnchanged[sc] = 0L;
+                    }
+                  } else {
+                    fsUnchanged[sc] = 0L;
+                  }
+                  fsLastSize[sc] = size;
+                  fsLastModify[sc] = modify;
+                }
+                if (fd >= 0L) {
+                  long reading = 1L;
+                  while (reading == 1L) {
+                    long got = 0L;
+                    if (readSome(home, fd, pos, buf, TailChunkOctets, &got) != 0L) {
+                      err(home, "tail: read error\n");
+                      fsActive[sc] = 0L;
+                      failed = 1L;
+                      reading = 0L;
+                    } else if (got == 0L) {
+                      reading = 0L;
+                    } else {
+                      if (followEmit(home, buf, got, titles, fsLabel[sc], sc, &lastHeader) != 0L) {
+                        return stop(home, 1L);
+                      }
+                      pos = pos + got;
+                      if (got < TailChunkOctets) { reading = 0L; }
+                    }
+                  }
+                }
+              }
+            }
+            fsPos[sc] = pos;
+          } else {
+            if (fd < 0L) {
+              long p0 = plantPath(home, path);
+              if (p0 == 0L) {
+                long opened0 = obr::proc::open(home, 0L);
+                if (opened0 == 0L) {
+                  fd = obr::proc::slot(home, 192L);
+                  fsFd[sc] = fd;
+                  pos = 0L;
+                }
+              }
+              if (fd < 0L) {
+                if (retry == 1L) {
+                  fsPos[sc] = pos;
+                  sc = sc + 1;
+                  continue;
+                }
+                err(home, "tail: cannot open '" + path + "' for reading: No such file or directory\n");
+                fsActive[sc] = 0L;
+                failed = 1L;
+              }
+            }
+            long planted = plantPath(home, path);
+            if (planted == 0L) {
+              if (obr::proc::stat(home) == 0L) {
+                long kind = obr::proc::slot(home, 128L);
+                long size = obr::proc::slot(home, 192L);
+                if ((kind == 1L || kind == 5L) && size >= 0L && size < pos && pos > 0L) {
+                  err(home, "tail: " + path + ": file truncated\n");
+                  pos = 0L;
+                }
+              }
+            }
+            if (fd >= 0L) {
+              long reading = 1L;
+              while (reading == 1L) {
+                long got = 0L;
+                if (readSome(home, fd, pos, buf, TailChunkOctets, &got) != 0L) {
+                  err(home, "tail: read error\n");
+                  fsActive[sc] = 0L;
+                  failed = 1L;
+                  reading = 0L;
+                } else if (got == 0L) {
+                  reading = 0L;
+                } else {
+                  if (followEmit(home, buf, got, titles, fsLabel[sc], sc, &lastHeader) != 0L) {
+                    return stop(home, 1L);
+                  }
+                  pos = pos + got;
+                  if (got < TailChunkOctets) { reading = 0L; }
+                }
+              }
+            }
+            fsPos[sc] = pos;
+          }
+        }
+        sc = sc + 1;
+      }
     }
-    long status = emitFile(home, buf, path, useStdin, byLine, fromEnd, magnitude, mark, &shown, &stdinAt, titles);
-    if (status == 2L) {
-      return stop(home, 1L);
-    }
-    if (status != 0L) {
-      failed = 1;
-    }
-    index = index + 1;
   }
-  if (failed != 0) {
+  if (failed != 0L) {
     return stop(home, 1L);
   }
   return stop(home, 0L);

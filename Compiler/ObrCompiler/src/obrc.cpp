@@ -7,6 +7,8 @@
 #include "image/Write.hpp"
 #include "image/Native.hpp"
 #include "image/Object.hpp"
+#include "zcp3/Zcp3Backend.hpp"
+#include "protocol/ProtocolConstants.generated.hpp"
 #include "Utf8.hpp"
 
 #include <filesystem>
@@ -15,6 +17,11 @@
 #include <sstream>
 #include <string>
 #include <vector>
+
+static_assert(obr::protocol::kProtocolCount == 20);
+static_assert(obr::protocol::kFormatCount == 5);
+static_assert(obr::protocol::kWireSqBytes == 96);
+static_assert(obr::protocol::kImageHeaderBytes == 64);
 
 namespace {
 
@@ -48,6 +55,19 @@ bool exists(const std::string& path) {
   return static_cast<bool>(input);
 }
 
+bool parseUnsigned(const std::string& text, uint64_t& value) {
+  if (text.empty()) return false;
+  uint64_t result = 0;
+  for (char item : text) {
+    if (item < '0' || item > '9') return false;
+    const uint64_t digit = static_cast<uint64_t>(item - '0');
+    if (result > (UINT64_MAX - digit) / 10u) return false;
+    result = result * 10u + digit;
+  }
+  value = result;
+  return true;
+}
+
 std::vector<std::string> builtinLibraries(const char* argv0) {
   std::vector<std::string> directories;
   std::error_code error;
@@ -64,7 +84,12 @@ obr::SourceFile loadSource(const std::string& input, int languageVersion, bool s
     obr::fail("只接受 .obr 源文件 " + input);
   }
   const std::string sourceText = readFile(input);
-  obr::SourceFile source = obr::parseSource(sourceText, false);
+  obr::SourceFile source;
+  try {
+    source = obr::parseSource(sourceText, false);
+  } catch (const obr::Error& error) {
+    obr::fail(input + ": " + error.what());
+  }
   source.path = input;
   source.text = sourceText;
   source.separate = separate;
@@ -77,17 +102,23 @@ obr::SourceFile loadSource(const std::string& input, int languageVersion, bool s
 }
 
 void usage() {
-  std::cerr << "用法: obrc 文件.obr [更多.obr ...] [-I 头文件目录 ...] [-version 1|2] [-slot 核心号] [-shared] [-pie] [-zap] [-debug] -o 程序\n";
+  std::cerr << "用法: obrc 文件.obr [更多.obr ...] [-I 头文件目录 ...] [-version 1|2] [-slot 核心号] [-shared] [-pie] [-debug] -o 程序\n";
+  std::cerr << "      默认走 ZBIN/ZCP3（64 寄存器、16 B 指令、字节指针+统一装载期重定位）；--legacy 选择旧 ZPB1/ZNB1/ZLO1 后端。\n";
   std::cerr << "      obrc -c 文件.obr [-I ...] [-version 1|2] [-slot 核心号] [-pie|-shared|-flat] [-const-base N] [-static-base N] [-debug] [-o 文件.zlo]：只编译成一个可链接对象；布局参数只决定 CODE 里的绝对地址。\n";
   std::cerr << "      obrc -c -S 文件.obr ...：只写源/头/符号对象，跳过代码生成。\n";
   std::cerr << "      -version 缺省是 2，也是当前最高语言版本。它必须大于等于每个源文件写出的 #VERSION。\n";
   std::cerr << "      源文件没写 #VERSION 时，按这次的 -version 编译。同一个编译单元不能混用 1 和 2。\n";
-  std::cerr << "      默认只写无扩展名二进制。-zap 才在旁边写文本，用来对照调试。\n";
+  std::cerr << "      默认只写无扩展名二进制；-debug 写 obr-zbin-debug 侧车。--legacy 下 -zap 才在旁边写文本对照调试。\n";
   std::cerr << "      -debug 在二进制旁边再写 .debug 对照表。二进制与不加 -debug 时逐字节相同。\n";
-  std::cerr << "      -shared 编动态库，必须 -slot 0，并且不能有 main。二进制后缀是 .zdll。\n";
+  std::cerr << "      -shared 编动态库（ZBIN kind=2；旧后端仍须 -slot 0 且不能有 main）。输出后缀是 .zdll。\n";
   std::cerr << "      -pie 编可重定位的可执行程序，必须 -slot 0。装入时再按目标核心挪数据地址。\n";
   std::cerr << "      -flat 编任务窗口布局的程序：栈/静态/堆在窗口内，由 spawnFlat 分配窗口。\n";
   std::cerr << "      -o 以 .zap 结尾时，二进制写在去掉这个后缀的路径上。\n";
+  std::cerr << "      -zbin / -zcp3：显式选择 ZBIN/ZCP3 后端（现为默认），写 ZBIN 可执行/共享/驱动或 -c 对象；支持欧布子集见 README。\n";
+  std::cerr << "      -driver / --driver：ZBIN kind=3 驱动映像，不能与 -c/-shared 同用（仅 ZBIN 后端）。\n";
+  std::cerr << "      --heap-bytes N：ZBIN 堆大小（4096 倍数，1048576..536870912，默认 1048576）。\n";
+  std::cerr << "      --bit-address-memory：ZBIN 系统映像按机器位地址内存语义编译（仅 ZBIN 后端）。\n";
+  std::cerr << "      -legacy / --legacy：切换回旧 ZPB1/ZNB1/ZLO1 后端及其 -slot/-pie/-flat/-S/-zap 布局选项。\n";
   std::cerr << "      完整编译读取头文件旁边的同名 .manifest（只读），把 impl 列出的 .obr 并进这一次链接。zdll 至多一行相对路径，只检查路径，不装载。-c 不读这份清单。\n";
 }
 
@@ -99,15 +130,24 @@ struct Options {
   int slot = 0;
   int languageVersion = 2;
   bool shared = false;
+  bool driver = false;
   bool pie = false;
   bool flat = false;
   bool writeZap = false;
+  bool blockLower = true;
   bool debug = false;
   bool compileOnly = false;
   bool sourceOnly = false;
+  bool zbin = false;
+  bool zbinRequested = false;
+  bool legacy = false;
+  bool guestPanic = false;
   int constBase = 0;
   int staticBase = 0;
   bool constBaseSet = false;
+  uint64_t heapBytes = 1048576u;
+  bool heapBytesSet = false;
+  bool bitMemory = false;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -116,6 +156,10 @@ Options parseOptions(int argc, char** argv) {
     const std::string arg = argv[index];
     if (arg == "-shared") {
       options.shared = true;
+      continue;
+    }
+    if (arg == "-driver" || arg == "--driver") {
+      options.driver = true;
       continue;
     }
     if (arg == "-pie") {
@@ -128,6 +172,32 @@ Options parseOptions(int argc, char** argv) {
     }
     if (arg == "-zap") {
       options.writeZap = true;
+      continue;
+    }
+    if (arg == "-zbin" || arg == "-zcp3") {
+      options.zbinRequested = true;
+      continue;
+    }
+    if (arg == "-legacy" || arg == "--legacy") {
+      options.legacy = true;
+      continue;
+    }
+    if (arg == "-no-block-lower") {
+      options.blockLower = false;
+      continue;
+    }
+    if (arg == "--guest-panic" || arg == "-guest-panic") {
+      options.guestPanic = true;
+      continue;
+    }
+    if (arg == "--heap-bytes" && index + 1 < argc) {
+      const std::string text = argv[++index];
+      if (!parseUnsigned(text, options.heapBytes)) obr::fail("--heap-bytes 必须是非负十进制整数");
+      options.heapBytesSet = true;
+      continue;
+    }
+    if (arg == "--bit-address-memory") {
+      options.bitMemory = true;
       continue;
     }
     if (arg == "-debug") {
@@ -167,7 +237,9 @@ Options parseOptions(int argc, char** argv) {
       for (char item : text) {
         if (item < '0' || item > '9') obr::fail("-slot 不是十进制核心号");
         options.slot = options.slot * 10 + (item - '0');
-        if (options.slot > 255) obr::fail("-slot 超出 255");
+        if (options.slot > obr::layout::kMaxCompilerSlot) {
+          obr::fail("-slot 超出编译器核心槽上限 " + std::to_string(obr::layout::kMaxCompilerSlot));
+        }
       }
       continue;
     }
@@ -214,12 +286,19 @@ int main(int argc, char** argv) {
     const int slot = options.slot;
     const int languageVersion = options.languageVersion;
     const bool shared = options.shared;
+    const bool driver = options.driver;
     const bool pie = options.pie;
     const bool flat = options.flat;
     const bool writeZap = options.writeZap;
+    const bool blockLower = options.blockLower;
+    obr::setBlockLowerEnabled(blockLower);
     const bool debug = options.debug;
     const bool compileOnly = options.compileOnly;
     const bool sourceOnly = options.sourceOnly;
+    if (options.legacy && options.zbinRequested) {
+      obr::fail("-legacy/--legacy 不能与 -zbin/-zcp3 同时使用");
+    }
+    const bool zbin = !options.legacy;
     const int constBase = options.constBase;
     const int staticBase = options.staticBase;
     const bool constBaseSet = options.constBaseSet;
@@ -227,8 +306,25 @@ int main(int argc, char** argv) {
       usage();
       return 2;
     }
+    if (driver && !zbin) {
+      obr::fail("-driver is supported only by the ZBIN/ZCP3 backend (remove --legacy)");
+    }
     if (!compileOnly && staticBase != 0) {
       obr::fail("-static-base 只能和 -c 一起使用");
+    }
+    if ((options.heapBytesSet || options.bitMemory) && !zbin) {
+      obr::fail("--heap-bytes/--bit-address-memory 只用于 ZBIN/ZCP3（去掉 --legacy）");
+    }
+    if (zbin) {
+      if (driver && (compileOnly || shared)) obr::fail("-zbin -driver cannot be combined with -c or -shared");
+      if (sourceOnly) obr::fail("-S / --source-object 只属于旧 ZLO1 对象；ZBIN 不支持（用 --legacy）");
+      if (writeZap) obr::fail("-zap 是旧 ZAP 文本；ZBIN 用 -debug 写 obr-zbin-debug 侧车（用 --legacy）");
+      /* `-pie`, `-flat` and `-slot 0..7` are accepted as build-command
+         compatibility flags. ZBIN/ZCP3 images are loader-relocated with a
+         unified frame/stack layout, so legacy slot/window address math is
+         never applied and the emitted bytes stay independent of these flags. */
+      if (compileOnly && shared) obr::fail("-zbin -c 只生成 kind=4 对象，不能同时写 -shared");
+      if (constBaseSet || staticBase != 0) obr::fail("-const-base/-static-base 属于旧布局；ZBIN 不使用（用 --legacy）");
     }
     std::vector<obr::SourceFile> sources;
     std::vector<obr::HeaderFile> headers;
@@ -255,17 +351,32 @@ int main(int argc, char** argv) {
         bool covered = false;
         for (const std::string& imported : source.imports) {
           if (imported.find('.') == std::string::npos) continue;
-          const std::string header = obr::resolveModuleHeader(imported, directories);
-          std::error_code error;
-          if (std::filesystem::equivalent(header, bare, error) && !error) covered = true;
+          try {
+            const std::string header = obr::resolveModuleHeader(imported, directories);
+            std::error_code error;
+            if (std::filesystem::equivalent(header, bare, error) && !error) covered = true;
+          } catch (const std::filesystem::filesystem_error&) {
+            /* 非 UTF-8 本机编码目录只影响启发式自动补头；不因此中止编译。 */
+          }
         }
         if (covered) continue;
         bool found = false;
+        const std::string wantedHeader = base + ".mr";
         for (const std::string& directory : directories) {
-          if (exists(directory + "/" + base + ".mr")) {
-            found = true;
-            break;
+          /* Windows 下不比较区分大小写；读不出目录时退回其他目录/显式 import。 */
+          try {
+            std::error_code listError;
+            for (const std::filesystem::directory_entry& entry : std::filesystem::directory_iterator(directory, listError)) {
+              if (listError) break;
+              if (entry.path().filename() == std::filesystem::path(wantedHeader)) {
+                found = true;
+                break;
+              }
+            }
+          } catch (const std::filesystem::filesystem_error&) {
+            /* 非 UTF-8 本机编码目录：跳过这个启发式目录。 */
           }
+          if (found) break;
         }
         if (found) source.imports.push_back(base);
       }
@@ -290,17 +401,21 @@ int main(int argc, char** argv) {
     if (compileOnly) {
       if (inputs.size() != 1) obr::fail("-c 一次只接受一个主 .obr");
       if (writeZap) obr::fail("-zap 只在链接阶段使用");
-      if (shared && slot != 0) obr::fail("动态库必须 -slot 0");
-      if (pie && shared) obr::fail("动态库不要再写 -pie");
-      if (pie && slot != 0) obr::fail("可重定位程序必须 -slot 0");
+      if (!zbin) {
+        if (shared && slot != 0) obr::fail("动态库必须 -slot 0");
+        if (pie && shared) obr::fail("动态库不要再写 -pie");
+        if (pie && slot != 0) obr::fail("可重定位程序必须 -slot 0");
+      }
       if (output.empty()) {
         output = inputs[0].size() >= 4 ? inputs[0].substr(0, inputs[0].size() - 4) + ".zlo" : inputs[0] + ".zlo";
       }
     }
-    if (shared && slot != 0) obr::fail("动态库必须 -slot 0");
-    if (pie && shared) obr::fail("动态库不要再写 -pie");
-    if (pie && slot != 0) obr::fail("可重定位程序必须 -slot 0");
-    if (!compileOnly || !sourceOnly) {
+    if (!zbin) {
+      if (shared && slot != 0) obr::fail("动态库必须 -slot 0");
+      if (pie && shared) obr::fail("动态库不要再写 -pie");
+      if (pie && slot != 0) obr::fail("可重定位程序必须 -slot 0");
+    }
+    if (!zbin && (!compileOnly || !sourceOnly)) {
       /* 完整编译与完整对象共用同一套布局：-flat 走任务窗口，-pie/-shared 走
          用户紧凑布局，内核仍走 -slot。源对象（-S）不生成代码，不需要布局。 */
       if (flat) {
@@ -333,7 +448,14 @@ int main(int argc, char** argv) {
     unit.shared = shared;
     unit.pie = pie;
     unit.compileOnly = compileOnly;
+    unit.zcp3 = zbin;
     obr::check(unit);
+    if (zbin) {
+      if (options.guestPanic && compileOnly) obr::fail("--guest-panic 只能用于完整 ZBIN 可执行/动态库编译");
+      return obr::writeZcp3CompiledUnit(unit, output, compileOnly, shared, debug, options.guestPanic, driver,
+                                        options.heapBytes, options.bitMemory);
+    }
+    if (options.guestPanic) obr::fail("--guest-panic 只配 ZBIN/ZCP3 使用");
     if (compileOnly) {
       if (sourceOnly) {
         /* 只供 obrld 的源码级全量重建：对象里保留源/头/符号，不跑代码生成。 */
@@ -352,7 +474,7 @@ int main(int argc, char** argv) {
     if (shared && (binaryPath.size() < 5 || binaryPath.compare(binaryPath.size() - 5, 5, ".zdll") != 0)) {
       binaryPath += ".zdll";
     }
-    if (namedZap || writeZap) writeFile(zapPath, generated.text);
+    if (namedZap || writeZap) writeFile(zapPath, obr::publicZap(generated.text));
     obr::writeProgramBinary(binaryPath, generated.text, unit, debug ? &generated.sites : nullptr);
     return 0;
   } catch (const obr::Error& error) {

@@ -18,7 +18,7 @@ export namespace ZerOS {
   export namespace Hardware {
     export namespace Memory {
       /**
-       * 位元规范取值（ZMP1 §4.15）：仅 0 或 1。
+       * 位元规范取值（ZMP2 §4.15）：仅 0 或 1。
        * 封闭二值，禁止追加第三值；不是可增长编码表。
        */
       export type BitValue = 0 | 1;

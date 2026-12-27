@@ -8,7 +8,7 @@
    -h 和 --help 把用法写到标准输出，然后 obr::exit::once(0)。
    不认识的旗标写 what: invalid option，然后 obr::exit::once(1)。
    多个文件且没有 -s 时，每次匹配前写路径、冒号和一个空格。
-   标识跨过 4096 边界时接着写。读到文件末尾仍未遇到终止符也补一个换行。
+   标识跨过读块边界时接着写。读到文件末尾仍未遇到终止符也补一个换行。
    打开失败写 what: 路径: No such file or directory，继续后面的文件，最终退出 1。
    读失败写 what: read error。写出失败写 what: write error。分配失败写 what: out of memory。
    还缺、库做不到，所以不假装：--version。obr.fs.file 按 UTF-8 读文本，
@@ -24,7 +24,7 @@ import obr.text.text;
 
 /* 不切 sub。和 obr.sys.oct 放在同一个编译单元里时，sub 会让这份 obrc 写不出 move。 */
 deRfun writeErr(long home, string text): void {
-  long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long wrote = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (wrote > 0L) {
     obr::proc::write(home, 2L, 0L, wrote);
   }
@@ -74,7 +74,7 @@ deRfun oneChar(long bit): string {
 
 /* 1 是写出失败。匹配正文先收成字符串再交给 text，避免和读入字节区抢同一块。 */
 deRfun scanFile(long home, long fd, string path, long prefix, long stopOne, long* failed): long {
-  long hold = obr::proc::alloc(home, 32768L);
+  long hold = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   if (hold == 0L) {
     writeErr(home, "what: out of memory\n");
     *failed = 1L;
@@ -88,7 +88,7 @@ deRfun scanFile(long home, long fd, string path, long prefix, long stopOne, long
   long h2 = 0L;
   string piece = "";
   while (done == 0L) {
-    if (obr::proc::read(home, fd, offset, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, offset, obr::proc::ioOctets()) != 0L) {
       writeErr(home, "what: read error\n");
       *failed = 1L;
       return 0L;
@@ -108,8 +108,8 @@ deRfun scanFile(long home, long fd, string path, long prefix, long stopOne, long
       }
       done = 1L;
     } else {
-      if (n > 4096L) {
-        n = 4096L;
+      if (n > obr::proc::ioOctets()) {
+        n = obr::proc::ioOctets();
       }
       long copyAt = 0L;
       while (copyAt < n) {

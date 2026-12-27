@@ -532,6 +532,10 @@ void Checker::checkExprNew(Expr& expr) {
       if (expr.integer == -6) {
         for (Expr& argument : expr.kids) checkExpr(argument);
         repair(expr.type, expr.pointee, expr.alt, expr.typeName, expr.altName);
+        if (zcp3_ && (expr.type == TypeKind::Set || expr.type == TypeKind::Map) &&
+            expr.pointee == TypeKind::Union) {
+          fail("集合的键不能是 union");
+        }
         if (expr.type == TypeKind::Array) {
           if (expr.kids.size() != 1 || !integral(expr.kids[0].type)) fail("array 的 new 要一个整数长度");
         } else if (!expr.kids.empty()) {
@@ -824,6 +828,7 @@ void Checker::checkExprAssign(Expr& expr) {
           const bool rhsOk = rhs.kind == Expr::Kind::Name || rhs.kind == Expr::Kind::Member
             || (rhs.kind == Expr::Kind::Binary && rhs.op == Tok::LBracket)
             || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
+            || rhs.kind == Expr::Kind::Dispatch
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("span 整值赋值的右边必须是变量、字段、下标或调用结果");
         } else if (dest == TypeKind::Struct || expr.kids[1].type == TypeKind::Struct) {
@@ -833,6 +838,7 @@ void Checker::checkExprAssign(Expr& expr) {
           const bool rhsOk = rhs.kind == Expr::Kind::Name || rhs.kind == Expr::Kind::Member
             || (rhs.kind == Expr::Kind::Binary && rhs.op == Tok::LBracket)
             || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
+            || rhs.kind == Expr::Kind::Dispatch
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("结构体整值赋值的右边必须是变量、字段、下标或调用结果");
         } else if (dest == TypeKind::Union || expr.kids[1].type == TypeKind::Union) {
@@ -842,6 +848,7 @@ void Checker::checkExprAssign(Expr& expr) {
           const bool rhsOk = rhs.kind == Expr::Kind::Name || rhs.kind == Expr::Kind::Member
             || (rhs.kind == Expr::Kind::Binary && rhs.op == Tok::LBracket)
             || rhs.kind == Expr::Kind::Call || rhs.kind == Expr::Kind::VirtualCall
+            || rhs.kind == Expr::Kind::Dispatch
             || (rhs.kind == Expr::Kind::Unary && rhs.op == Tok::Star);
           if (!rhsOk) fail("union 整值赋值的右边必须是变量、字段、下标或调用结果");
         } else if (volatileOnlyMismatch(expr.kids[1], dest, expr.kids[0].typeName, expr.kids[0].pointee, expr.kids[0].volatilePointee)) {
@@ -937,7 +944,11 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
     }
     if (expr.op == Tok::Lt || expr.op == Tok::Le || expr.op == Tok::Gt || expr.op == Tok::Ge) {
       const bool sameChar = left == TypeKind::Char && right == TypeKind::Char;
-      if (!sameChar && (left != right || !integral(left))) fail("关系运算只能比较相同的整数类型");
+      const bool floatRelational = zcp3_ && left == right
+        && (left == TypeKind::Float || left == TypeKind::Double);
+      if (!sameChar && !floatRelational && (left != right || !integral(left))) {
+        fail("关系运算只能比较相同的整数类型");
+      }
       expr.type = TypeKind::Boolean;
       return;
     }

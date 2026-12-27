@@ -77,7 +77,7 @@ deRfun outPath(long op, long addr, long len): long {
 }
 
 deRfun lay(long addr, string text): long {
-  return obr::text::encode(addr, 4096L, text);
+  return obr::text::encode(addr, obr::proc::ioOctets(), text);
 }
 
 deRfun isNameChar(long o): long {
@@ -261,8 +261,8 @@ deRfun yaccRun(long home, long st, long src, array[string] args): int {
   long options = 1L;
   long wantD = 0L;
   long wantV = 0L;
-  long prefix = obr::proc::alloc(home, 4096L);
-  long symPrefix = obr::proc::alloc(home, 4096L);
+  long prefix = obr::proc::alloc(home, obr::proc::ioOctets());
+  long symPrefix = obr::proc::alloc(home, obr::proc::ioOctets());
   long fileBuf = obr::proc::alloc(home, 65536L);
   long outBuf = obr::proc::alloc(home, 65536L);
   if (prefix == 0L || symPrefix == 0L || fileBuf == 0L || outBuf == 0L) {
@@ -349,38 +349,46 @@ deRfun yaccRun(long home, long st, long src, array[string] args): int {
     }
     long fd = obr::proc::slot(home, 192L);
     while (srcLen < 65536L) {
-      if (obr::proc::read(home, fd, srcLen, 4096L) != 0L) {
+      long ask = 65536L - srcLen;
+      if (ask > obr::proc::ioOctets()) {
+        ask = obr::proc::ioOctets();
+      }
+      if (obr::proc::read(home, fd, srcLen, ask) != 0L) {
         break;
       }
       long got = obr::proc::slot(home, 320L);
       if (got <= 0L) {
         break;
       }
-      if (got > 4096L) {
-        got = 4096L;
+      if (got > ask) {
+        got = ask;
       }
       obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
-      if (got < 4096L) {
+      if (got < ask) {
         break;
       }
     }
     obr::proc::close(home, fd);
   } else {
     while (srcLen < 65536L) {
-      if (obr::proc::read(home, 0L, srcLen, 4096L) != 0L) {
+      long ask = 65536L - srcLen;
+      if (ask > obr::proc::ioOctets()) {
+        ask = obr::proc::ioOctets();
+      }
+      if (obr::proc::read(home, 0L, srcLen, ask) != 0L) {
         break;
       }
       long got = obr::proc::slot(home, 320L);
       if (got <= 0L) {
         break;
       }
-      if (got > 4096L) {
-        got = 4096L;
+      if (got > ask) {
+        got = ask;
       }
       obr::oct::copy(obr::proc::bytes(home), src + srcLen * 8L, got);
       srcLen = srcLen + got;
-      if (got < 4096L) {
+      if (got < ask) {
         break;
       }
     }
@@ -798,7 +806,7 @@ deRfun emitAction(long home, long fd, long src, long at, long len, long symLen):
 
 deRfun yaccGen(long home, long st, long src, long sec2, long srcLen, long hdr, long hdrLen, long prefix, long prefixLen, long symPrefix, long symLen, long wantD, long wantV): int {
   /* 输出文件名：<prefix>.tab.c 等。 */
-  long name = obr::proc::alloc(home, 4096L);
+  long name = obr::proc::alloc(home, obr::proc::ioOctets());
   long out = 1L;
   long outAt = outPath(2L, 0L, 0L);
   long outLen = outPath(3L, 0L, 0L);

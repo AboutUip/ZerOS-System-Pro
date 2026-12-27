@@ -429,10 +429,12 @@ namespace sema {
         const std::string name = shortFunctionName(method.name);
         resolveType(method.ret, method.retPointee, method.retName);
         repair(method.ret, method.retPointee, method.retAlt, method.retName, method.retAltName);
-        if (method.ret == TypeKind::Struct) fail("接口方法不能返回结构体 " + decl.name + "::" + name);
-        if (method.ret == TypeKind::Union) fail("接口方法不能返回 union " + decl.name + "::" + name);
-        /* M-B：接口派发按字传参，span 两字值暂不进接口方法（同结构体；M-C 后随 out 再评估）。 */
-        if (method.ret == TypeKind::Span) fail("接口方法不能返回 span " + decl.name + "::" + name);
+        if (!zcp3_) {
+          if (method.ret == TypeKind::Struct) fail("接口方法不能返回结构体 " + decl.name + "::" + name);
+          if (method.ret == TypeKind::Union) fail("接口方法不能返回 union " + decl.name + "::" + name);
+          /* M-B：接口派发按字传参，span 两字值暂不进接口方法（同结构体；M-C 后随 out 再评估）。 */
+          if (method.ret == TypeKind::Span) fail("接口方法不能返回 span " + decl.name + "::" + name);
+        }
         std::string key = name + "(";
         for (Param& param : method.params) {
           resolveType(param.type, param.pointee, param.typeName);
@@ -440,8 +442,9 @@ namespace sema {
           /* M-B：span/结构体两字值暂不按值进接口方法（同展平密度约束）。
              M-C：out/ref 形参是一个地址字，收 span/结构体出参没有密度问题，放行。 */
           if (param.type == TypeKind::Void
-            || (param.mode == ParamMode::None && (param.type == TypeKind::Struct || param.type == TypeKind::Union
-              || param.type == TypeKind::Span))) {
+            || (!zcp3_ && param.mode == ParamMode::None
+              && (param.type == TypeKind::Struct || param.type == TypeKind::Union
+                || param.type == TypeKind::Span))) {
             fail("接口方法参数类型不对 " + decl.name + "::" + name);
           }
           if (key.back() != '(') key += ",";

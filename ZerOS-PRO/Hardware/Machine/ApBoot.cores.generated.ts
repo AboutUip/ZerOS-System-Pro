@@ -1,11 +1,11 @@
-/* @generated cores AP layout. Source: BringupSpec.cores.json; spec 5019a48d9a34d007. */
+/* @generated cores AP layout. Source: BringupSpec.cores.json; spec 869d91e6167f516a. */
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Machine {
       export const CoreApBoot = {
         Schema: "zeros.bringup.cores/1",
-        ProbeCores: [1, 2, 3, 4, 5, 6, 7] as const,
-        MaxAps: 7,
+        ProbeCores: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const,
+        MaxAps: 15,
         RecordBaseBits(core: number): bigint {
           return (132096n + BigInt(core) * 256n) * 8n;
         },

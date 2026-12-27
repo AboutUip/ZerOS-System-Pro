@@ -33,6 +33,7 @@ namespace sema {
     unitClasses_ = &unit.classConstants;
     shared_ = unit.shared;
     pie_ = unit.pie;
+    zcp3_ = unit.zcp3;
     version_ = unit.version;
     currentModule_.clear();
     if (!unit.interfaces.empty() && version_ < 2) fail("interface 需要 #VERSION 2");
@@ -77,11 +78,11 @@ namespace sema {
     layoutClasses(unit.classes);
     layoutEnums(unit.enums);
     loadConstants(unit.consts);
+    resolveSignatures();
     validateInterfaces(unit.classes);
     for (std::size_t index = 0; index < unit.classes.size(); index += 1) {
       unit.classes[index].id = unit.classes[index].headerWords > 0 ? static_cast<int>(index) + 1 : 0;
     }
-    resolveSignatures();
     validateFnTypes();
     validateOverrides();
     validateDestructors();

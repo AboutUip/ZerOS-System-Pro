@@ -5,25 +5,35 @@
 import vm;
 import trap;
 import memory;
+import machine;
+
+const long VmPageBytes = MachineVmPageBytes;
+const long VmUserBaseBytes = MachineVmUserBaseBytes;
+const long VmBrkBaseBytes = MachineVmBrkBaseBytes;
 
 deRfun vmMap(long length): long {
-  if (length <= 0L || length > vmPageCapacity() * 4096L) {
+  long capacityBytes = vmPageCapacity() * VmPageBytes;
+  if (length <= 0L || length > capacityBytes) {
     return -22L;
   }
-  long pages = (length + 4095L) / 4096L;
+  long pages = (length + VmPageBytes - 1L) / VmPageBytes;
   long first = vmAllocRun(pages);
   if (first < 0L) {
     return first;
   }
-  return 0x10000000L + first * 4096L;
+  return VmUserBaseBytes + first * VmPageBytes;
 }
 
 deRfun vmUnmap(long address, long length): long {
-  if (address < 0x10000000L || length <= 0L) {
+  long capacityBytes = vmPageCapacity() * VmPageBytes;
+  if (length <= 0L || length > capacityBytes || address < VmUserBaseBytes || address >= vmUserLimit() || address % VmPageBytes != 0L) {
     return -22L;
   }
-  long first = (address - 0x10000000L) / 4096L;
-  long pages = (length + 4095L) / 4096L;
+  long first = (address - VmUserBaseBytes) / VmPageBytes;
+  long pages = (length + VmPageBytes - 1L) / VmPageBytes;
+  if (pages <= 0L || first > vmPageCapacity() - pages) {
+    return -22L;
+  }
   if (vmFreeRun(first, pages) != 0L) {
     return -22L;
   }
@@ -31,18 +41,21 @@ deRfun vmUnmap(long address, long length): long {
 }
 
 deRfun vmBrk(long requested): long {
-  static var[long] current = 0x20000000L;
+  static var[long] current = MachineVmBrkBaseBytes;
   if (requested == 0L) {
     return current;
   }
   if (requested < 0L) {
     return -22L;
   }
+  if (requested > vmUserLimit()) {
+    return -12L;
+  }
   if (requested < current) {
     current = requested;
     return current;
   }
-  long pages = (requested - current + 4095L) / 4096L;
+  long pages = (requested - current + VmPageBytes - 1L) / VmPageBytes;
   if (vmAllocRun(pages) < 0L) {
     return -12L;
   }
@@ -51,18 +64,22 @@ deRfun vmBrk(long requested): long {
 }
 
 deRfun vmUserBase(): long {
-  return 0x10000000L;
+  return VmUserBaseBytes;
 }
 
 deRfun vmUserLimit(): long {
-  return vmUserBase() + vmPageCapacity() * 4096L;
+  long capacityBytes = vmPageCapacity() * VmPageBytes;
+  if (capacityBytes <= 0L || capacityBytes > 9223372036854775807L - VmUserBaseBytes) {
+    return VmUserBaseBytes;
+  }
+  return VmUserBaseBytes + capacityBytes;
 }
 
 deRfun vmUserIndex(long address): long {
   if (address < vmUserBase() || address >= vmUserLimit()) {
     return -1L;
   }
-  return (address - vmUserBase()) / 4096L;
+  return (address - vmUserBase()) / VmPageBytes;
 }
 
 /* 页不在用户窗口里，或位图仍是空闲：本次 fault 不能解析。已映射返回 0。 */
@@ -83,8 +100,8 @@ deRfun vmSpanUnmapped(long address, long count): long {
     if (handleMmFault(address + offset) != 0L) {
       return 1L;
     }
-    long pageOff = (address + offset) % 4096L;
-    long step = 4096L - pageOff;
+    long pageOff = (address + offset) % VmPageBytes;
+    long step = VmPageBytes - pageOff;
     if (step > count - offset) {
       step = count - offset;
     }
@@ -96,11 +113,12 @@ deRfun vmSpanUnmapped(long address, long count): long {
   return 0L;
 }
 
+/* 一条块搬运完成，不再按八位组解释执行。参数是字节 u64 地址；moveBytes 自己
+   处理地址范围并折成位地址，重叠由 move 处理。失败不会留下半段。 */
 deRfun copyMove(long to, long from, long count): long {
-  long index = 0L;
-  while (index < count) {
-    memory::storeOctet(memory::loadOctet((from + index) * 8L), (to + index) * 8L);
-    index = index + 1L;
+  long moved = memory::moveBytes(to, from, count);
+  if (moved < 0L) {
+    return moved;
   }
   return 0L;
 }
@@ -253,6 +271,15 @@ deRfun vmFaultProbe(): long {
   if (memory::loadOctet((long)&dstCell) != 90L) {
     return -47L;
   }
+  if (copyMove(0L, 0L, -1L) != -22L) {
+    return -48L;
+  }
+  if (copyMove(-1L, 0L, 1L) != -22L) {
+    return -49L;
+  }
+  if (copyMove(1152921504606846976L, 0L, 1L) != -22L) {
+    return -50L;
+  }
   return 0L;
 }
 
@@ -333,7 +360,7 @@ deRfun vmInit(): long {
     return -18L;
   }
   long mapped = vmMap(8192L);
-  if (mapped != 0x10002000L) {
+  if (mapped != vmUserBase() + 2L * VmPageBytes) {
     return -19L;
   }
   if (vmUnmap(mapped, 8192L) != 0L) {
@@ -348,7 +375,7 @@ deRfun vmInit(): long {
   if (vmFreePage(1L) != 0L) {
     return -23L;
   }
-  if (vmUnmap(0x10000000L, 8192L) != -22L) {
+  if (vmUnmap(vmUserBase(), 8192L) != -22L) {
     return -24L;
   }
   if (vmFreePage(0L) != 0L) {

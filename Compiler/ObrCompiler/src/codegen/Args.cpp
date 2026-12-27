@@ -73,7 +73,7 @@ void Generator::emitArgsHeap() {
   emit("place r5, 0");
   emit("eq r1, r4, r5");
   emit("jz r1, " + ready);
-  emit("place r4, " + std::to_string(kHeap));
+  emitAddressValue(4, kHeap);
   emit(ready + ":");
   emit("or r0, r4, r4");
   emit("add r4, r4, r3");

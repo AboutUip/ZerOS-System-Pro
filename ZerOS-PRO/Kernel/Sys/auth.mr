@@ -5,3 +5,7 @@ deRfun authInit(): long;
 deRfun authMint(long pid, long targetUid, long targetGid, long ttyFd, long purpose): long;
 deRfun authCommit(long pid, long token, long flagsAt): long;
 deRfun authActive(long token): long;
+
+/* ???????????? pid/ruid/rgid/ctty???????? exec shell? */
+deRfun authMintSession(long pid, long targetUid, long targetGid, long purpose): long;
+deRfun authCommitInPlace(long pid, long token): long;

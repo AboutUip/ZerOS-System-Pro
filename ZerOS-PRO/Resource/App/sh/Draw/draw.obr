@@ -24,7 +24,7 @@ import work;
 deRfun octetAt(long addr): long {
   __zap__ {
   }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 deRfun columnCount(long addr, long count): long {
@@ -53,7 +53,7 @@ deRfun columnCount(long addr, long count): long {
 deRfun moveOctets(long from, long to, long count): void {
   __zap__ {
   }
-  obr::oct::copy(from, to, count);
+  memory::move(to, from, count);
 }
 
 /* 标准输出的写出：八位组先摆进派生窗口的字节区，一次交给描述符 1。
@@ -61,7 +61,7 @@ deRfun moveOctets(long from, long to, long count): void {
    内核交回的个数续写。写失败就丢下没写走的部分：管道没有读者时字节就该丢，
    不能像缓冲流那样留到下一次输出再冒出来。 */
 deRfun outSend(long home, long work, long count): void {
-  long place = obr::oct::le64(outOffAt(work));
+  long place = (memory::load64(outOffAt(work)));
   long offset = 0L;
   while (offset < count) {
     long left = count - offset;
@@ -74,7 +74,7 @@ deRfun outSend(long home, long work, long count): void {
     }
     offset = offset + wrote;
   }
-  obr::oct::le64(outOffAt(work), place + count);
+  memory::store64(place + count, outOffAt(work));
 }
 
 
@@ -83,7 +83,7 @@ deRfun outText(long home, long work, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   outSend(home, work, count);
@@ -117,15 +117,15 @@ deRfun saySpan(long home, long work, long addr, long count): void {
 deRfun sayByte(long home, long work, long value): void {
   __zap__ {
   }
-  obr::oct::put(obr::proc::bytes(home), 0L, value);
+  memory::storeOctet(value, (obr::proc::bytes(home)) + (0L) * 8L);
   outSend(home, work, 1L);
 }
 
 deRfun sayBack(long home, long work): void {
   long paint = screenAt(work);
-  obr::oct::put(paint, 0L, 8L);
-  obr::oct::put(paint + 8L, 0L, 32L);
-  obr::oct::put(paint + 16L, 0L, 8L);
+  memory::storeOctet(8L, (paint) + (0L) * 8L);
+  memory::storeOctet(32L, (paint + 8L) + (0L) * 8L);
+  memory::storeOctet(8L, (paint + 16L) + (0L) * 8L);
   saySpan(home, work, paint, 3L);
 }
 
@@ -145,7 +145,7 @@ deRfun errPut(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, octetAt(addr + (offset + index) * 8L));
+      memory::storeOctet(octetAt(addr + (offset + index) * 8L), (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -164,7 +164,7 @@ deRfun sayErr(long home, string text): void {
   }
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   obr::proc::write(home, 2L, 0L, count);
@@ -177,7 +177,7 @@ deRfun sayErrSpan(long home, long addr, long count): void {
 }
 
 deRfun sayErrByte(long home, long value): void {
-  obr::oct::put(obr::proc::bytes(home), 0L, value);
+  memory::storeOctet(value, (obr::proc::bytes(home)) + (0L) * 8L);
   obr::proc::write(home, 2L, 0L, 1L);
 }
 
@@ -190,13 +190,13 @@ deRfun sayErrMissing(long home, string lead, long addr, long count, string tail)
 /* 编辑只重画第二行，清屏则恢复完整提示符。长度按可见列而非带颜色的字节数计算。 */
 deRfun paintEdit(long home, long state, long work): void {
   long paint = screenAt(work);
-  long prev = obr::oct::le64(prevAt(work));
-  obr::oct::put(paint, 0L, 13L);
+  long prev = (memory::load64(prevAt(work)));
+  memory::storeOctet(13L, (paint) + (0L) * 8L);
   long at = 1L;
   long promptCols = PromptColumns;
   if (obr::line::editBody(state) == 1L) {
-    obr::oct::put(paint, 1L, 62L);
-    obr::oct::put(paint, 2L, 32L);
+    memory::storeOctet(62L, (paint) + (1L) * 8L);
+    memory::storeOctet(32L, (paint) + (2L) * 8L);
     at = 3L;
     promptCols = 2L;
   } else {
@@ -215,19 +215,19 @@ deRfun paintEdit(long home, long state, long work): void {
   }
   long spaces = 0L;
   while (spaces < pad && at < 2000L) {
-    obr::oct::put(paint + at * 8L, 0L, 32L);
+    memory::storeOctet(32L, (paint + at * 8L) + (0L) * 8L);
     at = at + 1L;
     spaces = spaces + 1L;
   }
   long backs = pad + (lineCols - cursorCols);
   long step = 0L;
   while (step < backs && at < 2000L) {
-    obr::oct::put(paint + at * 8L, 0L, 8L);
+    memory::storeOctet(8L, (paint + at * 8L) + (0L) * 8L);
     at = at + 1L;
     step = step + 1L;
   }
   saySpan(home, work, paint, at);
-  obr::oct::le64(prevAt(work), shown);
+  memory::store64(shown, prevAt(work));
 }
 
 /* 普通按键只追加或删掉行尾一个字节。整行重画会把提示符再送一遍。
@@ -245,14 +245,14 @@ deRfun paintStep(long home, long state, long work, long beforeLen, long beforeCu
     if (added >= 128L && added < 192L) {
       cols = 0L;
     }
-    obr::oct::le64(prevAt(work), obr::oct::le64(prevAt(work)) + cols);
+    memory::store64((memory::load64(prevAt(work))) + cols, prevAt(work));
     return;
   }
   if (afterCur == afterLen && beforeCur == beforeLen && beforeLen > 0L && afterLen == beforeLen - 1L) {
     sayBack(home, work);
-    long shown = obr::oct::le64(prevAt(work));
+    long shown = (memory::load64(prevAt(work)));
     if (shown > 0L) {
-      obr::oct::le64(prevAt(work), shown - 1L);
+      memory::store64(shown - 1L, prevAt(work));
     }
     return;
   }
@@ -262,7 +262,7 @@ deRfun paintStep(long home, long state, long work, long beforeLen, long beforeCu
 /* 收 here-document 时不画正常提示符，只写 > 和一个空格。 */
 deRfun paintMark(long home, long work): void {
   say(home, work, "> ");
-  obr::oct::le64(prevAt(work), 2L);
+  memory::store64(2L, prevAt(work));
 }
 
 deRfun paintPrompt(long home, long work, long code): void {
@@ -270,7 +270,7 @@ deRfun paintPrompt(long home, long work, long code): void {
   long at = promptHeader(home, work, paint, 0L);
   at = promptInput(work, paint, at);
   saySpan(home, work, paint, at);
-  obr::oct::le64(prevAt(work), PromptColumns);
+  memory::store64(PromptColumns, prevAt(work));
   /* 提示符画完再发服务 35。退出码在服务号高 16 位，宿主这时已经能看见。 */
   obr::proc::prompt(home, code);
 }

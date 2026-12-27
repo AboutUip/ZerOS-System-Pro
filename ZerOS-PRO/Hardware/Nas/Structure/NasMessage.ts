@@ -5,7 +5,7 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 这是官方插头和官方 Node 服务之间的 JSON，不是 ZNP1。
+ * 这是官方插头和官方 Node 服务之间的二进制 ZNP2 请求/答复结构，不是 JSON 文本帧。
  * 第三方设备可以不使用这份结构，只要扩展口上的 8 个八位组符合协议。
  *
  * ---------------------------------------------------------------------------
@@ -28,19 +28,23 @@ export namespace ZerOS {
         readonly offset: number;
         readonly length: number;
         readonly index: number;
-        readonly data: string;
+        readonly dataBytes: Uint8Array;
         /** 列目录时一次能放下的应答八位组。0 表示仍按一项名字返回。 */
         readonly limit: number;
+        /** ZNP2 list 的目录快照；0 表示新建。 */
+        readonly snapshot: number;
+        /** ZNP2 list 已返回的项数。 */
+        readonly cursor: number;
       }
 
-      /** 参考服务的答复。data 是结果八位组的 base64。 */
+      /** 参考服务的答复。正文只放在 dataBytes 二进制向量里。 */
       export interface NasReply {
         readonly status: number;
         readonly kind: number;
         readonly size: number;
         readonly handle: number;
         readonly name: string;
-        readonly data: string;
+        readonly dataBytes: Uint8Array;
         /** 读到或写下的八位组数。查看和打开不用它。 */
         readonly length: number;
         /**
@@ -54,6 +58,14 @@ export namespace ZerOS {
         /** 属主/组；宿主不支持时是 0。 */
         readonly uid: number;
         readonly gid: number;
+        /** ZNP2 list 的快照号。 */
+        readonly snapshot?: number;
+        /** ZNP2 list 下一批的 cursor。 */
+        readonly next?: number;
+        /** ZNP2 list 当前快照总项数。 */
+        readonly total?: number;
+        /** ZNP2 list 是否已经到末尾。 */
+        readonly end?: number;
       }
     }
   }

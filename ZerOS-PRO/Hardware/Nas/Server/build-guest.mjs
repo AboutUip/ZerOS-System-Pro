@@ -12,6 +12,7 @@
  * 需要时用本地工作区的 App/build.mjs 按名字单独编进 /app。
  * sh 的客路径仍是 /os/sh。其它程序写成 /app/目录名。*-check.obr 只在宿主编过，不装进客根。
  * 不写 .zap。编完再跑 provision.mjs，已有的 /boot/display 和 /boot/debug 不覆盖。
+ * 默认走旧 ZPB1/ZNB1/ZLO1 客程序构建（现有 Obr 用户态仍使用位地址/KABI 兼容 ABI）；--zbin 选择 ZBIN/ZCP3 并行客程序构建。
  * 默认不生成 .debug；需要 B2 源行映射时显式加 --debug-maps。
  * 普通构建会删除旧的 kernel/start.debug 和 os/sh.debug，避免用旧表错误归属源行。
  */
@@ -21,11 +22,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { guestTargets, materializeTemporary } from "../../../../Toolchain/Build/Plan.mjs";
+import { guestTargets, kernelZbinArgs, materializeTemporary } from "../../../../Toolchain/Build/Plan.mjs";
 import { cacheKey, commitCache, defaultCacheDir, hashFile, pruneCache, readCache, sha256 } from "../../../../Toolchain/Build/Cache.mjs";
 import { clearLinkCache, linkKey, readLinkCache, writeLinkCache } from "../../../../Toolchain/Build/LinkCache.mjs";
 import { resolveJobs, runPool } from "../../../../Toolchain/Build/Pool.mjs";
 
+const SiblingImplementations = new Set(["obr.sys.math", "obr.sys.os", "obr.sys.smp", "obr.draw.font", "obr.draw.ui", "obr.gpu"]);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../../..");
 const product = path.resolve(repo, "ZerOS-PRO");
@@ -48,6 +50,8 @@ function parseOptions(argv) {
     verify: false,
     incremental: false,
     full: false,
+    zbin: false,
+    legacy: false,
     force: false,
     dryRun: false,
     verbose: false,
@@ -64,6 +68,8 @@ function parseOptions(argv) {
     else if (arg === "--verify") options.verify = true;
     else if (arg === "--incremental") options.incremental = true;
     else if (arg === "--full") options.full = true;
+    else if (arg === "--zbin") options.zbin = true;
+    else if (arg === "--legacy") options.legacy = true;
     else if (arg === "--force") options.force = true;
     else if (arg === "--dry-run") options.dryRun = true;
     else if (arg === "--verbose") options.verbose = true;
@@ -84,6 +90,14 @@ function parseOptions(argv) {
       }
     }
   }
+  if (options.legacy && options.zbin) throw new Error("--legacy 不能与 --zbin 同时使用");
+  if (options.serial && options.zbin) throw new Error("--serial 不能与 --zbin 同时使用");
+  if (options.serial) options.legacy = true;
+  /* Shipped Obr userland still uses the legacy bit-address home/KABI ABI.
+     Keep legacy guest outputs as the product default; new ZCP3/ZBIN guests
+     remain available through the explicit --zbin path. */
+  options.zbin = options.zbin && !options.serial;
+  options.legacy = !options.zbin;
   options.jobs = resolveJobs(options.jobs);
   if (options.serial) options.jobs = 1;
   /* 增量路径的对象只作语法/缓存键，obrld 会按完整程序重建；链接缓存是最终产物级别的缓存，
@@ -104,10 +118,11 @@ if (!debugMaps) {
   }
 }
 
-/* 默认走 modern 全量并行；--serial 明确回退到下面的旧串行路径。
-   --incremental 是迭代快路径：对象缓存 + 链接缓存，obrld 仍按完整程序重建，产物与全量逐字节一致。 */
-const modern = !options.serial && (options.incremental || options.full || options.force || options.dryRun
-  || options.verify || options.verbose || options.jobs !== 1 || options.cacheDirSet || options.linkCache || options.clearLinkCache);
+/* 默认是 modern 全量并行 legacy 客程序构建；不加并行选项时走旧串行路径；--zbin 选择 ZBIN 并行构建。
+   --incremental 是迭代快路径：ZBIN 按目标内容缓存，旧链路用对象缓存 + 链接缓存。 */
+const modernRequested = options.incremental || options.full || options.force || options.dryRun
+  || options.verify || options.verbose || options.jobs !== 1 || options.cacheDirSet || options.linkCache || options.clearLinkCache;
+const modern = !options.serial && (!options.legacy || modernRequested);
 if (modern) {
   const code = await runModernBuild(options);
   process.exit(code);
@@ -136,7 +151,7 @@ function run(args) {
 function compile(sources, output, extra) {
   fs.mkdirSync(path.dirname(output), { recursive: true });
   try {
-    run([...sources, ...extra, "-o", output]);
+    run([...sources, "--legacy", ...extra, "-o", output]);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`${sources[0]}\n${detail}`);
@@ -167,33 +182,77 @@ function runAsync(args, label) {
 }
 
 function importNames(text) {
-  return [...text.matchAll(/^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/gm)].map((match) => match[1]);
+  const names = [];
+  for (const match of text.matchAll(/^\s*import\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/gm)) names.push(match[1]);
+  return names;
+}
+
+function headerRelatives(name) {
+  const relatives = [`${name}.mr`];
+  if (name.includes(".")) relatives.push(`${name.replace(/\./g, "/")}.mr`);
+  return relatives;
+}
+
+function resolveHeaderFile(name, directories) {
+  for (const directory of directories) {
+    for (const relative of headerRelatives(name)) {
+      const candidate = path.join(directory, relative);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
 }
 
 function headerHashes(source, includes) {
   const directories = [path.dirname(source), ...includes];
   const seen = new Map();
+  const seenFiles = new Set();
   const missing = [];
-  function visit(name) {
+  let visit = null;
+  const visitFileImports = (file) => {
+    if (seenFiles.has(file)) return;
+    seenFiles.add(file);
+    for (const inner of importNames(fs.readFileSync(file, "utf8"))) visit(inner);
+  };
+  visit = (name) => {
     if (seen.has(name)) return;
-    let found = null;
-    for (const directory of directories) {
-      const candidate = path.join(directory, `${name}.mr`);
-      if (fs.existsSync(candidate)) {
-        found = candidate;
-        break;
-      }
-    }
+    const found = resolveHeaderFile(name, directories);
     if (found === null) {
       seen.set(name, null);
       missing.push(name);
       return;
     }
+    seen.set(name, "#visiting");
     const text = fs.readFileSync(found, "utf8");
-    seen.set(name, sha256(text));
+    let digest = sha256(text);
+    const base = found.endsWith(".mr") ? found.slice(0, -3) : found;
+    const manifestPath = `${base}.manifest`;
+    if (fs.existsSync(manifestPath)) {
+      const manifest = fs.readFileSync(manifestPath, "utf8");
+      digest = sha256(`${digest}\nmanifest\n${manifest}`);
+      for (const line of manifest.split(/\r?\n/)) {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith("impl ")) continue;
+        const impl = trimmed.slice("impl ".length).trim();
+        if (impl.length === 0) continue;
+        const implPath = path.resolve(path.dirname(manifestPath), impl);
+        if (!fs.existsSync(implPath)) continue;
+        digest = sha256(`${digest}\nimpl\n${implPath}\n${fs.readFileSync(implPath, "utf8")}`);
+        visitFileImports(implPath);
+      }
+    }
+    if (SiblingImplementations.has(name)) {
+      const sibling = `${base}.obr`;
+      if (fs.existsSync(sibling)) {
+        digest = sha256(`${digest}\nobr\n${fs.readFileSync(sibling, "utf8")}`);
+        visitFileImports(sibling);
+      }
+    }
+    seen.set(name, digest);
     for (const inner of importNames(text)) visit(inner);
-  }
+  };
   for (const name of importNames(fs.readFileSync(source, "utf8"))) visit(name);
+
   return {
     hashes: [...seen.entries()].sort(([left], [right]) => left.localeCompare(right)),
     missing: missing.sort(),
@@ -210,15 +269,28 @@ function finalizeTarget(target, output) {
   if (target.chmod !== undefined && fs.existsSync(output)) fs.chmodSync(output, target.chmod);
 }
 
-async function compileFullTarget(target, output) {
+function compileTargetArgs(target, zbin) {
+  const extra = zbin
+    ? [
+        "-zbin",
+        ...(target.id === "kernel" ? kernelZbinArgs.slice(1) : []),
+        ...(target.driver === true ? ["-driver"] : []),
+      ]
+    : ["--legacy"];
+  return [compiler, ...target.sources, ...extra, ...target.flags];
+}
+
+async function compileFullTarget(target, output, zbin = false) {
   fs.mkdirSync(path.dirname(output), { recursive: true });
+  const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
   try {
-    await runAsync([compiler, ...target.sources, ...target.flags, "-o", output], target.id);
+    await runAsync([...compileTargetArgs(target, zbin), "-o", writtenOutput], target.id);
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new Error(`${target.sources[0]}\n${detail}`);
   }
-  finalizeTarget(target, output);
+  finalizeTarget(target, writtenOutput);
+  return writtenOutput;
 }
 
 function removeObsoleteNicArtifacts() {
@@ -237,29 +309,124 @@ function runProvision() {
     const detail = (provision.stderr || provision.stdout || provision.error?.message || "provision 失败").trim();
     throw new Error(detail);
   }
+  if (provision.stdout && provision.stdout.trim().length > 0) {
+    process.stdout.write(provision.stdout);
+  }
 }
 
 /* 验证增量/链接产物与整单元编译逐字节一致。当前只验内核：它跨模块最多，启动路径最敏感。
    --verify 是门禁用，不进入默认构建；全量并行构建也可以加，代价是再编一次内核。 */
 async function verifyKernel(targets) {
   const target = targets.find((item) => item.id === "kernel");
-  if (target === undefined) throw new Error("verify: 目标表里没有 kernel");
+  if (target === undefined) throw new Error("verify: 目标里没有 kernel");
   const temporary = path.join(os.tmpdir(), `zeros-verify-kernel-${process.pid}-${Date.now()}`);
   try {
-    await runAsync([compiler, ...target.sources, ...target.flags, "-o", temporary], "verify/kernel");
+    const installed = fs.existsSync(target.output) ? fs.readFileSync(target.output) : null;
+    const installedZbin = installed !== null
+      && installed.length >= 4
+      && installed[0] === 0x5a && installed[1] === 0x42 && installed[2] === 0x49 && installed[3] === 0x4e;
+    const modeArgs = installedZbin ? [...kernelZbinArgs] : ["--legacy"];
+    await runAsync([compiler, ...target.sources, ...modeArgs, ...target.flags, "-o", temporary], "verify/kernel");
     const want = sha256(fs.readFileSync(target.output));
     const got = sha256(fs.readFileSync(temporary));
     if (want !== got) {
-      throw new Error(`verify kernel: 全量编译与当前产物不一致 want=${want} got=${got}`);
+      throw new Error(`verify kernel: 全量输出与当前产物不一致 want=${want} got=${got}`);
     }
     process.stdout.write(`verify kernel ok sha256=${want}\n`);
   } finally {
     fs.rmSync(temporary, { force: true });
+    fs.rmSync(`${temporary}.debug`, { force: true });
   }
 }
 
-async function runModernBuild(options) {
+function zbinTargetKey(target, compilerHash) {
+  const flags = [
+    "-zbin",
+    ...(target.id === "kernel" ? kernelZbinArgs.slice(1) : []),
+    ...(target.driver === true ? ["-driver"] : []),
+    ...target.linkFlags,
+  ];
+  const sources = target.sources.map((source) => ({
+    path: relative(source),
+    sha256: hashFile(source),
+    headers: headerHashes(source, target.includes),
+  }));
+  return cacheKey({
+    format: "zbin1",
+    abiVersion: 1,
+    languageVersion: 2,
+    compiler: compilerHash,
+    target: target.id,
+    flags,
+    includes: target.includes.map(relative),
+    sources,
+  });
+}
+
+async function runZbinBuild(options, targets, started) {
   const incremental = options.incremental && !options.full;
+  const compilerHash = hashFile(compiler);
+  let hits = 0;
+  let misses = 0;
+  if (incremental) fs.mkdirSync(options.cacheDir, { recursive: true });
+  await runPool(targets, options.jobs, async (target) => {
+    const temporary = target.temporary === true;
+    const output = materializeTemporary(target);
+    const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
+    try {
+      const debugRequested = target.debug === true || (options.debugMaps && (target.id === "kernel" || target.id === "os/sh"));
+      const cacheable = incremental && !temporary && !options.force && !debugRequested;
+      if (cacheable) {
+        const key = zbinTargetKey(target, compilerHash);
+        const cached = await readCache(options.cacheDir, key);
+        if (cached !== null) {
+          fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
+          fs.copyFileSync(cached.path, writtenOutput);
+          fs.rmSync(`${writtenOutput}.debug`, { force: true });
+          finalizeTarget(target, writtenOutput);
+          hits += 1;
+          if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
+          return;
+        }
+        const tempDir = path.join(options.cacheDir, `.zbin-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+        fs.mkdirSync(tempDir, { recursive: true });
+        try {
+          const tempOutput = path.join(tempDir, path.basename(writtenOutput));
+          await compileFullTarget(target, tempOutput, true);
+          const committed = await commitCache(options.cacheDir, key, tempOutput, {
+            compiler: compilerHash,
+            target: target.id,
+            flags: "-zbin",
+            includes: target.includes.map(relative),
+            sources: target.sources.map(relative),
+            format: "zbin1",
+          });
+          fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
+          fs.copyFileSync(committed.path, writtenOutput);
+          fs.rmSync(`${writtenOutput}.debug`, { force: true });
+          finalizeTarget(target, writtenOutput);
+        } finally {
+          fs.rmSync(tempDir, { recursive: true, force: true });
+        }
+        misses += 1;
+        if (options.verbose) process.stdout.write(`miss ${target.id}\n`);
+        return;
+      }
+      await compileFullTarget(target, output, true);
+    } finally {
+      if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
+    }
+  });
+  if (options.verify) await verifyKernel(targets);
+  if (options.cacheMaxBytes > 0) await pruneCache(options.cacheDir, options.cacheMaxBytes);
+  removeObsoleteNicArtifacts();
+  runProvision();
+  const cacheStatus = incremental ? ` hits=${hits} misses=${misses}` : "";
+  process.stdout.write(`guest ok mode=${incremental ? "zbin-cache" : "zbin-full"} targets=${targets.length}${cacheStatus} jobs=${options.jobs} ms=${Date.now() - started}\n`);
+  return 0;
+}
+
+async function runModernBuild(options) {
   if (options.clearLinkCache) {
     await clearLinkCache(options.cacheDir);
     process.stdout.write(`guest link-cache cleared ${relative(options.cacheDir)}\n`);
@@ -267,17 +434,31 @@ async function runModernBuild(options) {
   }
   const targets = guestTargets(repo, { debugMaps: options.debugMaps });
   if (options.dryRun) {
-    process.stdout.write(`mode=${incremental ? "incremental" : "full"} jobs=${options.jobs} targets=${targets.length}\n`);
+    const zbinIncremental = options.zbin && options.incremental && !options.full;
+    const legacyIncremental = !options.zbin && options.incremental && !options.full;
+    const mode = options.zbin ? (zbinIncremental ? "zbin-cache" : "zbin-full") : (legacyIncremental ? "incremental" : "full");
+    process.stdout.write(`mode=${mode} jobs=${options.jobs} targets=${targets.length}\n`);
     for (const target of targets) {
       const output = target.temporary ? target.outputName : relative(target.output);
-      process.stdout.write(`${incremental ? "zlo" : "full"}: ${target.id} -> ${output} sources=${target.sources.length}\n`);
+      /* The shipped kernel is always ZBIN/ZCP3 even when guest userland is
+         built in legacy mode; --serial keeps the historical all-legacy path. */
+      const kernelZbin = target.id === "kernel" && !options.serial;
+      const kind = kernelZbin
+        ? (options.zbin && zbinIncremental ? "zbin-cache" : "zbin")
+        : options.zbin
+          ? (zbinIncremental ? "zbin-cache" : "zbin")
+          : (legacyIncremental ? "zlo" : "full");
+      process.stdout.write(`${kind}: ${target.id} -> ${output} sources=${target.sources.length}\n`);
     }
     return 0;
   }
   if (!fs.existsSync(compiler)) throw new Error(`找不到宿主编译器 ${compiler}`);
+  const started = Date.now();
+  if (options.zbin) return await runZbinBuild(options, targets, started);
+
+  const incremental = options.incremental && !options.full;
   const obrld = path.join(path.dirname(compiler), process.platform === "win32" ? "obrld.exe" : "obrld");
   if (incremental && !fs.existsSync(obrld)) throw new Error(`找不到 ${obrld}`);
-  const started = Date.now();
   let hits = 0;
   let misses = 0;
   let linkHits = 0;
@@ -287,7 +468,7 @@ async function runModernBuild(options) {
       const temporary = target.temporary === true;
       const output = materializeTemporary(target);
       try {
-        await compileFullTarget(target, output);
+        await compileFullTarget(target, output, target.id === "kernel");
       } finally {
         if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
       }
@@ -314,7 +495,7 @@ async function runModernBuild(options) {
     }
     const temp = path.join(options.cacheDir, `${key}.tmp-${process.pid}-${Math.random().toString(16).slice(2)}`);
     fs.mkdirSync(path.dirname(temp), { recursive: true });
-    await runAsync([compiler, "-c", "-S", source, "-o", temp, "-version", "2", ...includes.flatMap((dir) => ["-I", dir])], relative(source));
+    await runAsync([compiler, "-c", "-S", "--legacy", source, "-o", temp, "-version", "2", ...includes.flatMap((dir) => ["-I", dir])], relative(source));
     const committed = await commitCache(options.cacheDir, key, temp, {
       compiler: compilerHash,
       source: relative(source),
@@ -322,7 +503,7 @@ async function runModernBuild(options) {
       headers: headers.hashes,
       missingHeaders: headers.missing,
       includes: includes.map(relative),
-      flags: ["-c", "-S"],
+      flags: ["-c", "-S", "--legacy"],
       languageVersion: 2,
       format: "zlo1",
     });
@@ -334,10 +515,60 @@ async function runModernBuild(options) {
     const temporary = target.temporary === true;
     const output = materializeTemporary(target);
     const objects = [];
+    const headerKeys = [];
     try {
+      if (target.id === "kernel") {
+        /* Kernel format stays ZBIN/ZCP3 while guest userland keeps the legacy
+           object/link cache pipeline. Reuse the ZBIN content cache so repeated
+           guest builds do not recompile the kernel every time. */
+        const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
+        const debugRequested = target.debug === true || options.debugMaps;
+        const cacheable = !temporary && !options.force && !debugRequested;
+        if (cacheable) {
+          const key = zbinTargetKey(target, compilerHash);
+          const cached = await readCache(options.cacheDir, key);
+          if (cached !== null) {
+            fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
+            fs.copyFileSync(cached.path, writtenOutput);
+            fs.rmSync(`${writtenOutput}.debug`, { force: true });
+            finalizeTarget(target, writtenOutput);
+            hits += 1;
+            if (options.verbose) process.stdout.write(`hit  ${target.id}\n`);
+            return;
+          }
+          const tempDir = path.join(options.cacheDir, `.zbin-tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+          fs.mkdirSync(tempDir, { recursive: true });
+          try {
+            const tempOutput = path.join(tempDir, path.basename(writtenOutput));
+            await compileFullTarget(target, tempOutput, true);
+            const committed = await commitCache(options.cacheDir, key, tempOutput, {
+              compiler: compilerHash,
+              target: target.id,
+              flags: "-zbin",
+              includes: target.includes.map(relative),
+              sources: target.sources.map(relative),
+              format: "zbin1",
+            });
+            fs.mkdirSync(path.dirname(writtenOutput), { recursive: true });
+            fs.copyFileSync(committed.path, writtenOutput);
+            fs.rmSync(`${writtenOutput}.debug`, { force: true });
+            finalizeTarget(target, writtenOutput);
+          } finally {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+          }
+          misses += 1;
+          if (options.verbose) process.stdout.write(`miss ${target.id}\n`);
+          return;
+        }
+        await compileFullTarget(target, output, true);
+        fs.rmSync(`${output}.debug`, { force: true });
+        finalizeTarget(target, output);
+        return;
+      }
       for (const source of target.sources) {
         const sourceRelative = relative(source);
         const headers = headerHashes(source, target.includes);
+        headerKeys.push({ source: sourceRelative, hashes: headers.hashes, missing: headers.missing });
         const key = cacheKey({
           format: "zlo1",
           abiVersion: 1,
@@ -347,16 +578,20 @@ async function runModernBuild(options) {
           sourceHash: sha256(fs.readFileSync(source)),
           headers: headers.hashes,
           includes: target.includes.map(relative),
-          flags: ["-c", "-S"],
+          flags: ["-c", "-S", "--legacy"],
         });
         if (!inflight.has(key)) inflight.set(key, buildObject(source, target.includes, key, headers));
         objects.push(await inflight.get(key));
       }
       fs.mkdirSync(path.dirname(output), { recursive: true });
       const dynamic = target.sources.some((source) => fs.readFileSync(source, "utf8").includes("#DYN"));
-      const linkFlags = [...target.linkFlags, ...(dynamic ? ["--dynamic"] : [])];
+      const linkFlags = ["--legacy", ...target.linkFlags, ...(dynamic ? ["--dynamic"] : [])];
+      const linkIncludes = target.includes.flatMap((dir) => ["-I", dir]);
       const writtenOutput = target.linkFlags.includes("-shared") && !output.endsWith(".zdll") ? `${output}.zdll` : output;
-      const key = linkKey(objects, [...linkFlags, `linker:${linkerHash}`], target.id);
+      /* -c -S 对象只有入口源；obrld 会按清单拉入 impl 源。链接缓存键必须同时含头/清单/impl 摘要，
+         否则改实现文件后仍会命中旧产物。 */
+      const headerKey = sha256(JSON.stringify(headerKeys));
+      const key = linkKey(objects, [...linkFlags, ...target.includes, `headers:${headerKey}`, `linker:${linkerHash}`], target.id);
       let linkHit = false;
       if (options.linkCache && !options.force && !options.debugMaps) {
         linkHit = await readLinkCache(options.cacheDir, key, writtenOutput);
@@ -364,7 +599,7 @@ async function runModernBuild(options) {
       }
       if (!linkHit) {
         try {
-          await runAsync([obrld, ...objects, ...linkFlags, "-o", output], target.id);
+          await runAsync([obrld, ...objects, ...linkFlags, ...linkIncludes, "-o", output], target.id);
         } catch (error) {
           const detail = error instanceof Error ? error.message : String(error);
           throw new Error(`${target.id}\n${detail}`);
@@ -376,7 +611,7 @@ async function runModernBuild(options) {
       if (temporary) fs.rmSync(path.dirname(output), { recursive: true, force: true });
     }
   });
-  if (options.verify) await verifyKernel(targets);
+  if (options.verify) await verifyKernel(targets, false);
   if (options.cacheMaxBytes > 0) await pruneCache(options.cacheDir, options.cacheMaxBytes);
   removeObsoleteNicArtifacts();
   runProvision();
@@ -411,6 +646,7 @@ compile(
     path.resolve(kernel, "Exec/drv.obr"),
     path.resolve(kernel, "Exec/boot.obr"),
     path.resolve(kernel, "Exec/spawn.obr"),
+    path.resolve(kernel, "Exec/imagecheck.obr"),
     path.resolve(product, "System/Loader/loader.obr"),
     path.resolve(kernel, "Font/font.obr"),
     path.resolve(kernel, "Text/utf8.obr"),
@@ -641,6 +877,15 @@ for (const name of names) {
   if (source.includes("import obr.sys.print")) {
     extra.push(path.resolve(lib, "obr", "sys", "print.obr"));
   }
+  if (source.includes("import obr.sys.oct")) {
+    extra.push(path.resolve(lib, "obr", "sys", "oct.obr"));
+  }
+  if (source.includes("import obr.proc.exit")) {
+    extra.push(path.resolve(lib, "obr", "proc", "exit.obr"));
+  }
+  if (source.includes("import time")) {
+    extra.push(path.resolve(timeDriver, "time.obr"));
+  }
   /* Bin/lib 下的公共源：按 import 追加，老命令不 import 就不进编译单元。
      同一公共源可能被多条 import 规则命中（如 binutil+nqslib），去重防重复定义。 */
   const binlib = path.resolve(bin, "lib", "binutil.obr");
@@ -662,6 +907,9 @@ for (const name of names) {
   if (source.includes("import sccslib")) {
     extra.push(path.resolve(bin, "lib", "sccslib.obr"));
   }
+  if (source.includes("import userlib")) {
+    extra.push(path.resolve(bin, "lib", "userlib.obr"));
+  }
   compile(
     /* 同一公共源可能被多条 import 规则命中（obr.text.fmt 会带 obr.text.text），按路径去重防重复定义。 */
     [path.resolve(bin, name), arg, proc, ...new Set(extra)],
@@ -674,4 +922,7 @@ const provision = spawnSync(process.execPath, [path.resolve(here, "provision.mjs
 if (provision.status !== 0) {
   const detail = (provision.stderr || provision.stdout || provision.error?.message || "provision 失败").trim();
   throw new Error(detail);
+}
+if (provision.stdout && provision.stdout.trim().length > 0) {
+  process.stdout.write(provision.stdout);
 }

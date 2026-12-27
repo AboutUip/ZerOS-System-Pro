@@ -10,7 +10,7 @@
      Compiler/ObrCompiler/README.md「窗口槽登记表」与 Kernel/Docs/README.md；
    - memory::fence() 在 guest 映像（-pie）编译成一次轻量 svc 86（回复 0）；svc 边界由宿主
      执行 publishDirty + forget-reads，即 release+acquire 全屏障。裸映像/内核自身没有监督核，
-     走上位已有的逃逸边界 flush 路径（dwell 0），不加 CPU 指令、不改 ZCP1。
+     走上位已有的逃逸边界 flush 路径（dwell 0），不加 CPU 指令、不改 ZCP3。
      内核 syscall.obr 编的是裸映像，这条必须留在 dwell 0，不能改成 svc。
    裸映像/动态库没有监督核信箱，cas/fetchAdd 仍编成不可恢复停机；内核单线程不需要它们。 */
 namespace obr {

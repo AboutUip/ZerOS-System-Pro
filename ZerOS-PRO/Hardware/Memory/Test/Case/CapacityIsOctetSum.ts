@@ -22,7 +22,7 @@ export namespace ZerOS {
           const controller = TemporaryRoot.Hardware.Memory.openTemporaryController();
           const lengths: number[] = [];
           for (const unit of controller.Units.values()) {
-            lengths.push(unit.Cells.length);
+            lengths.push(unit.SizeBytes);
           }
           const total = CapacityRoot.Hardware.Memory.totalOctetCount(lengths);
           let manual = 0n;

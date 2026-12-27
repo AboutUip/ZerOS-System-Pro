@@ -1,0 +1,192 @@
+/* 错误屏：背景、ASCII 字段、字体就绪后的中文行都在这里画。
+   调用者必须先写完停笔握手并等回执，这里只读回 6272/6336 写进共享记录。
+   面板宽高取自已发布的查询页（座位 4），不再写死 640×480。
+   没有字体面时保持 ASCII 退路，不把中文交给点阵字形。 */
+import errscreen;
+import termface;
+import machine;
+import memory;
+import board;
+import obr.draw.font;
+import obr.draw.ui;
+import Gpu.gpu;
+
+const long ErrorBackground = 30935L;
+const long ErrorInk = 16777215L;
+const long ErrorChineseInk = 16765514L;
+
+deRfun errorCell(long field): long {
+  return ErrorScreen::Base + field * 64L;
+}
+
+deRfun errorStore(long field, long value): void {
+  memory::store64(value, errorCell(field));
+}
+
+deRfun errorLoad(long field): long {
+  return memory::load64(errorCell(field));
+}
+
+/* 查询座位 4 已发布的面板宽高。写进调用方给的静态格，和 ui.obr 同一写法。 */
+private deRfun errorPanelQuery(long field, long* slot): void {
+  *slot = query(4L, field, 0L);
+}
+
+deRfun errorPanelWidth(): long {
+  static long slot = 0L;
+  errorPanelQuery(0L, &slot);
+  return slot;
+}
+
+deRfun errorPanelHeight(): long {
+  static long slot = 0L;
+  errorPanelQuery(1L, &slot);
+  return slot;
+}
+
+/* 把非负整数按 ASCII 字形写到 x，返回写完后的横坐标。 */
+deRfun errorNumber(long x, long y, long size, long value, long ink, long* lines): long {
+  long step = obr::ui::advance(size);
+  if (value < 0L) {
+    obr::ui::glyph(45L, x, y, size, ink, 255L);
+    x = x + step;
+    value = 0L - value;
+  }
+  long scale = 1L;
+  while (value / scale >= 10L) {
+    scale = scale * 10L;
+  }
+  while (scale > 0L) {
+    long digit = (value / scale) % 10L;
+    obr::ui::glyph(48L + digit, x, y, size, ink, 255L);
+    x = x + step;
+    scale = scale / 10L;
+  }
+  *lines = *lines + 1L;
+  return x;
+}
+
+/* 一行 ASCII 字段，返回下一行起点。 */
+deRfun errorAscii(long x, long y, long size, string text, long ink, long* lines): long {
+  obr::ui::text(x, y, size, text, ink, 255L);
+  *lines = *lines + 1L;
+  return y + size + 10L;
+}
+
+/* 字体面可用时用真 TTF 画中文；颜色通过加速器当前画笔设置，再复位成白。 */
+deRfun errorTint(long rgb): void {
+  double red = (double)(rgb / 65536L) / 255.0;
+  double green = (double)((rgb / 256L) % 256L) / 255.0;
+  double blue = (double)(rgb % 256L) / 255.0;
+  gpu::accel(6L, red, green, blue, 1.0);
+}
+
+deRfun errorChinese(long face, long size, long x, long baseline, string text, long ink): long {
+  long count = (long)length(text);
+  if (face <= 0L || count <= 0L) {
+    return 0L;
+  }
+  long index = 0L;
+  while (index < count) {
+    memory::store32((long)text[index], MachineFontBaseBits + index * 32L);
+    index = index + 1L;
+  }
+  errorTint(ink);
+  obr::font::select(face, x, baseline);
+  obr::font::draw(MachineFontBaseBits, count);
+  errorTint(ErrorInk);
+  return count;
+}
+
+deRfun errorScreenShow(long mode, long code): long {
+  long panelW = errorPanelWidth();
+  long panelH = errorPanelHeight();
+  if (panelW < 320L || panelH < 240L) {
+    panelW = obr::ui::width();
+    panelH = obr::ui::height();
+  }
+  if (panelW < 320L || panelH < 240L) {
+    panelW = 640L;
+    panelH = 480L;
+  }
+  long size = panelW >= 640L ? 16L : 8L;
+  long margin = 24L;
+  long y = 32L;
+  long lines = 0L;
+  long face = termFace();
+  long chinese = 0L;
+  long firstScalar = 0L;
+
+  obr::ui::clear(ErrorBackground, 255L);
+  if (mode == 2L) {
+    y = errorAscii(margin, y, size, "ZEROS DIAG FAULT", ErrorInk, &lines);
+    y = errorAscii(margin, y, size, "stage: diagnostic fault", ErrorInk, &lines);
+    y = errorAscii(margin, y, size, "fault: injected check", ErrorInk, &lines);
+  } else if (mode == 3L) {
+    y = errorAscii(margin, y, size, "ZEROS DIAG CHECK", ErrorInk, &lines);
+    y = errorAscii(margin, y, size, "stage: diagnostic boot", ErrorInk, &lines);
+    if (code == 0L) {
+      y = errorAscii(margin, y, size, "result: OK", ErrorInk, &lines);
+    } else {
+      y = errorAscii(margin, y, size, "result: FAIL", ErrorInk, &lines);
+    }
+  } else {
+    y = errorAscii(margin, y, size, "ZEROS BOOT ERROR", ErrorInk, &lines);
+    y = errorAscii(margin, y, size, "stage: kernel boot", ErrorInk, &lines);
+    y = errorAscii(margin, y, size, "fault: boot handoff", ErrorInk, &lines);
+  }
+  obr::ui::text(margin, y, size, "code:", ErrorInk, 255L);
+  errorNumber(margin + 6L * obr::ui::advance(size), y, size, code, ErrorInk, &lines);
+  y = y + size + 10L;
+
+  obr::ui::text(margin, y, size, "panel:", ErrorInk, 255L);
+  long px = margin + 7L * obr::ui::advance(size);
+  px = errorNumber(px, y, size, panelW, ErrorInk, &lines);
+  obr::ui::glyph(120L, px, y, size, ErrorInk, 255L);
+  px = errorNumber(px + obr::ui::advance(size), y, size, panelH, ErrorInk, &lines);
+  y = y + size + 10L;
+
+  y = errorAscii(margin, y, size, "pen: stopped", ErrorInk, &lines);
+  if (face > 0L) {
+    y = errorAscii(margin, y, size, "font: ready", ErrorInk, &lines);
+  } else {
+    y = errorAscii(margin, y, size, "font: not ready ascii-only", ErrorInk, &lines);
+  }
+  y = errorAscii(margin, y, size, "log: /temp/boot.log", ErrorInk, &lines);
+
+  if (face > 0L) {
+    string cjk = "系统启动失败 请检查日志";
+    if (mode == 3L && code == 0L) {
+      cjk = "诊断启动检查通过";
+    }
+    long count = (long)length(cjk);
+    if (count > 0L) {
+      firstScalar = (long)cjk[0];
+    }
+    long fontPpem = termFontSize();
+    long baseline = panelH - 48L;
+    if (baseline < y + fontPpem + 8L) {
+      baseline = y + fontPpem + 8L;
+    }
+    chinese = errorChinese(face, fontPpem, margin, baseline, cjk, ErrorChineseInk);
+  }
+
+  errorStore(ErrorField::Magic, ErrorScreen::Magic);
+  errorStore(ErrorField::Version, ErrorScreen::Version);
+  errorStore(ErrorField::Mode, mode);
+  errorStore(ErrorField::Code, code);
+  errorStore(ErrorField::PanelWidth, panelW);
+  errorStore(ErrorField::PanelHeight, panelH);
+  errorStore(ErrorField::FontFace, face);
+  errorStore(ErrorField::AsciiLines, lines);
+  errorStore(ErrorField::ChineseCount, chinese);
+  errorStore(ErrorField::ChineseFirst, firstScalar);
+  errorStore(ErrorField::PenStopRequested, memory::load64(6272L));
+  errorStore(ErrorField::PenStoppedAck, memory::load64(6336L));
+  errorStore(ErrorField::Background, ErrorBackground);
+  errorStore(ErrorField::AsciiInk, ErrorInk);
+  errorStore(ErrorField::ChineseInk, ErrorChineseInk);
+  errorStore(ErrorField::PresentCount, errorLoad(ErrorField::PresentCount) + 1L);
+  obr::ui::present();
+  return 0L;
+}

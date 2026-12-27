@@ -1,4 +1,4 @@
-/* 只把 ZIOMMU1 的故障线使能写进 CTRL，并读回这一个字。
+/* 只把 ZIOMMU2 的故障线使能写进 CTRL，并读回这一个字。
    窗口位址用 iommuid 公布的 IommuidMmio::BarBase、Octet 和 32 位掩码。这里不另写一个基址。
    对不上这个位址时返回 Closed，不读设备，也不写设备。
    CTRL 的字节偏移是 0x000。这一刀只写故障线使能 0x2，并且只写一次。

@@ -16,6 +16,7 @@ import parse;
 import draw;
 import Run.run;
 import bcmd;
+import memory;
 
 
 deRfun bcEchoHelp(long at, long len): long {
@@ -203,7 +204,10 @@ deRfun bcCommand(long home, long bs, long state, long work, long out, long env, 
     return bcmdSayWhat(home, bs, work, env, cmdArgAt(cmd, at), cmdArgLen(cmd, at), mode - 1L);
   }
   if (forcePath == 1L) {
-    copyEnv(env, envTmp);
+    if (copyEnv(env, envTmp) != 0L) {
+      sayErr(home, "sh: out of memory\n");
+      return 1L;
+    }
     envSet(envTmp, scratchAt(work), putText(scratchAt(work), 0L, "PATH"),
            scratchAt(work) + 256L, putText(scratchAt(work) + 256L, 0L, "/bin:/os:/kernel"));
   }
@@ -257,7 +261,7 @@ deRfun bcReadCwd(long home, long dest): long {
   if (count < 1L || count > 8192L) {
     return -1L;
   }
-  obr::oct::copy(obr::proc::bytes(home), dest, count);
+  memory::move(dest, obr::proc::bytes(home), count);
   return count;
 }
 
@@ -338,7 +342,7 @@ deRfun bcPwd(long home, long bs, long state, long work, long out, long env, long
     }
   }
   if (outLen < 1L) {
-    long physical = work + 42000L;
+    long physical = joinAt(work);
     long physicalLen = bcReadCwd(home, physical);
     if (physicalLen < 1L) {
       sayErr(home, "sh: pwd: cannot get current directory\n");

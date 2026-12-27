@@ -1,13 +1,14 @@
 /**
  * @module ZerOS.Hardware.Iommu.PageTable
- * @description 两级 4 KiB 页表
+ * @description 三级 4 KiB 页表，64 位 PTE
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 只保存一个域的 PGD 和叶表，并按 Sync-Contract / ADR-003 的位做一次行走。
+ * 只保存一个域的根表、中间表和叶表，并按 Sync-Contract / ADR-003 的位做一次行走。
  * 不分配 IOVA，不记故障，也不碰 MMIO。
- * 上一级的 PFN 指向叶表；叶项的 PFN 才是设备最终访问的物理页。
+ * 上一级的 PFN 指向下一级表；叶项的 PFN 才是设备最终访问的物理页。
+ * 64 位 PTE 的低 33 位是 21 位 PFN + 12 位标志，高位保留为 0。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -29,6 +30,7 @@ export namespace ZerOS {
     export namespace Iommu {
       const PageBits = ConfigRoot.Hardware.Iommu.PageBits;
       const PageBytes = ConfigRoot.Hardware.Iommu.PageBytes;
+      const Levels = ConfigRoot.Hardware.Iommu.Levels;
       const TableEntries = ConfigRoot.Hardware.Iommu.TableEntries;
       const PteBit = PteRoot.Hardware.Iommu.PteBit;
       const PteMat = PteRoot.Hardware.Iommu.PteMat;
@@ -39,10 +41,10 @@ export namespace ZerOS {
       /* 2. 行走结果                                                         */
       /* ------------------------------------------------------------------ */
 
-      /** 两级都 present，并且没有保留位。`pa` 已加上页内偏移。 */
+      /** 每一级 present，并且没有保留位。`pa` 已加上页内偏移。 */
       export interface WalkHit {
         readonly kind: "hit";
-        readonly pte: number;
+        readonly pte: bigint;
         readonly pa: number;
         readonly read: boolean;
         readonly write: boolean;
@@ -53,7 +55,7 @@ export namespace ZerOS {
         readonly kind: "miss";
       }
 
-      /** MAT=3、IOMMU 禁止的 X/U，或上一级带了 G。 */
+      /** MAT=3、IOMMU 禁止的 X/U，或非叶项带 G。 */
       export interface WalkReserved {
         readonly kind: "reserved";
       }
@@ -61,22 +63,22 @@ export namespace ZerOS {
       /** 一次行走的三种结局。权限不够不算保留位，由调用方看 `read` / `write`。 */
       export type WalkResult = WalkHit | WalkMiss | WalkReserved;
 
-      /** 一个域持有的页表。释放之后 `readLeaf` 返回 null，表示表已经不在。 */
+      /** 一个域持有的页表。释放之后 `readLeaf` 返回 null，表示表已经不在了。 */
       export interface PageTables {
         held(): boolean;
-        /** 建一张空的 PGD。重复调用不换掉已经存在的表。 */
+        /** 建一张空的根表。重复调用不换掉已经存在的表。 */
         hold(): void;
-        /** 丢掉 PGD 和全部叶表。调用方必须先确认失效已经完成。 */
+        /** 丢掉根表和全部下级表。调用方必须先确认失效已经完成。 */
         release(): void;
-        /** 叶项原字。表已释放时是 null；这一页还没有叶表时是 0。 */
-        readLeaf(iova: number): number | null;
+        /** 叶项原字。表已释放时是 null；这一页还没有叶表时是 0n。 */
+        readLeaf(iova: number): bigint | null;
         /**
-         * 写叶项，并按这一页的方向把 R/W 或进上一级。
-         * 上一级已经带上的权限只增不减，这样同一张叶表里可以并存只读页和只写页。
+         * 写叶项，并按这一页的方向把 R/W 或进每一级。
+         * 上级已经带上的权限只增不减，这样同一张叶表里可以并存只读页和只写页。
          */
-        writeLeaf(iova: number, pte: number, grantRead: boolean, grantWrite: boolean): void;
-        /** 往已存在的上一级或进位。没有上一级时不动。 */
-        orPgd(iova: number, bits: number): boolean;
+        writeLeaf(iova: number, pte: bigint, grantRead: boolean, grantWrite: boolean): void;
+        /** 往已经存在的根表项里或进若干位，不新建表项。 */
+        orPgd(iova: number, bits: bigint): boolean;
         walk(iova: number): WalkResult;
       }
 
@@ -84,70 +86,75 @@ export namespace ZerOS {
       /* 3. 建表                                                             */
       /* ------------------------------------------------------------------ */
 
-      function u32(value: number): number {
-        return value >>> 0;
-      }
-
       function indexBits(): number {
         const bits = Math.log2(TableEntries);
-        /* 10+10 才能盖住 32 位 IOVA。不是 2 的幂就无法分成两级索引。 */
         if (!Number.isInteger(bits) || bits <= 0) {
           throw new Error(`${tablePrefix} tableEntries is not a power of two`);
         }
         return bits;
       }
 
+      function levelShift(level: number): number {
+        return PageBits + indexBits() * (Levels - 1 - level);
+      }
+
+      function indexAt(iova: number, level: number): number {
+        const unit = 2 ** levelShift(level);
+        return Math.floor(iova / unit) % TableEntries;
+      }
+
       /**
        * 把物理页编成叶项。
-       * 安装时置 A|D，X 和 U 保持 0，MAT 用 WB。这是合同写的安装结果，不是行走时再补的位。
+       * 安装时置 A|D，X 与 U 保持 0，MAT 是 WB。这是合同写的安装结果，不是行走时再补的位。
        */
-      export function encodeLeaf(pa: number, read: boolean, write: boolean): number {
-        const pfn = (pa >>> PtePfn.Shift) & PtePfn.Mask;
-        let pte = PteBit.Present | PteBit.Accessed | PteBit.Dirty | u32(pfn << PtePfn.Shift);
+      export function encodeLeaf(pa: number, read: boolean, write: boolean): bigint {
+        const pfn = BigInt(Math.floor(pa / PageBytes));
+        if (pfn < 0n || pfn > PtePfn.Mask) {
+          throw new Error(`${tablePrefix} physical page number is outside the PTE`);
+        }
+        let pte = PteBit.Present | PteBit.Accessed | PteBit.Dirty | (pfn << PtePfn.Shift);
         if (read) {
           pte |= PteBit.Read;
         }
         if (write) {
           pte |= PteBit.Write;
         }
-        return u32(pte);
+        return pte;
       }
 
-      function levelReserved(pte: number, pgd: boolean): boolean {
+      function levelReserved(pte: bigint, nonLeaf: boolean): boolean {
         /* P=0 时硬件忽略后面的位，不能把软件留下的 PFN 当成保留位故障。 */
-        if ((pte & PteBit.Present) === 0) {
+        if ((pte & PteBit.Present) === 0n) {
           return false;
         }
-        const mat = (pte >>> PteMat.Shift) & 0x3;
+        const mat = (pte >> PteMat.Shift) & PteMat.Mask;
         if (mat === PteMat.Reserved) {
           return true;
         }
-        if ((pte & PteBit.Execute) !== 0 || (pte & PteBit.User) !== 0) {
+        if ((pte & PteBit.Execute) !== 0n || (pte & PteBit.User) !== 0n) {
           return true;
         }
-        return pgd && (pte & PteBit.Global) !== 0;
+        return nonLeaf && (pte & PteBit.Global) !== 0n;
       }
 
       /**
        * 空表。`hold` 之前行走一定是 miss，这样域的默认就是拒绝。
        */
       export function createPageTables(): PageTables {
-        const pgdShift = PageBits + indexBits();
-        const indexMask = TableEntries - 1;
-        let root: Uint32Array | null = null;
+        let root: BigUint64Array | null = null;
         /* 下标 0 故意空着，避免叶表 PFN 和「没有表」分不清。 */
-        let frames: (Uint32Array | null)[] = [null];
+        let frames: (BigUint64Array | null)[] = [null];
 
         function allocFrame(): number {
           const id = frames.length;
-          if (id > PtePfn.Mask) {
+          if (id > Number(PtePfn.Mask)) {
             throw new Error(`${tablePrefix} page-table frame space is exhausted`);
           }
-          frames.push(new Uint32Array(TableEntries));
+          frames.push(new BigUint64Array(TableEntries));
           return id;
         }
 
-        function wordAt(table: Uint32Array, index: number): number {
+        function wordAt(table: BigUint64Array, index: number): bigint {
           const word = table[index];
           if (word === undefined) {
             throw new Error(`${tablePrefix} page-table index is outside the table`);
@@ -155,38 +162,57 @@ export namespace ZerOS {
           return word;
         }
 
-        function leafTable(iova: number, create: boolean, grantRead: boolean, grantWrite: boolean): Uint32Array | null {
-          const pgdRoot = root;
-          if (pgdRoot === null) {
-            return null;
-          }
-          const vpn1 = (iova >>> pgdShift) & indexMask;
-          let pgd = wordAt(pgdRoot, vpn1);
-          if ((pgd & PteBit.Present) === 0) {
+        function childTable(
+          parent: BigUint64Array,
+          index: number,
+          create: boolean,
+          grantRead: boolean,
+          grantWrite: boolean,
+        ): BigUint64Array | null {
+          let pte = wordAt(parent, index);
+          if ((pte & PteBit.Present) === 0n) {
             if (!create) {
               return null;
             }
             const id = allocFrame();
-            pgd = u32(PteBit.Present | PteBit.Accessed | PteBit.Dirty | u32(id << PtePfn.Shift));
+            pte = PteBit.Present | PteBit.Accessed | PteBit.Dirty
+              | (BigInt(id) << PtePfn.Shift);
           } else if (create) {
             /* 再次安装只补 A|D 和这一页需要的方向，不把已经允许的方向清掉。 */
-            pgd = u32(pgd | PteBit.Accessed | PteBit.Dirty);
+            pte |= PteBit.Accessed | PteBit.Dirty;
           }
           if (create && grantRead) {
-            pgd = u32(pgd | PteBit.Read);
+            pte |= PteBit.Read;
           }
           if (create && grantWrite) {
-            pgd = u32(pgd | PteBit.Write);
+            pte |= PteBit.Write;
           }
           if (create) {
-            pgdRoot[vpn1] = pgd;
+            parent[index] = pte;
           }
-          const frameId = (pgd >>> PtePfn.Shift) & PtePfn.Mask;
+          const frameId = Number((pte >> PtePfn.Shift) & PtePfn.Mask);
           const table = frames[frameId];
           if (table === undefined || table === null) {
             return null;
           }
           return table;
+        }
+
+        function leafTable(
+          iova: number,
+          create: boolean,
+          grantRead: boolean,
+          grantWrite: boolean,
+        ): BigUint64Array | null {
+          const rootTable = root;
+          if (rootTable === null) {
+            return null;
+          }
+          const mid = childTable(rootTable, indexAt(iova, 0), create, grantRead, grantWrite);
+          if (mid === null) {
+            return null;
+          }
+          return childTable(mid, indexAt(iova, 1), create, grantRead, grantWrite);
         }
 
         return {
@@ -197,78 +223,90 @@ export namespace ZerOS {
             if (root !== null) {
               return;
             }
-            root = new Uint32Array(TableEntries);
+            root = new BigUint64Array(TableEntries);
           },
           release(): void {
             root = null;
             frames = [null];
           },
-          readLeaf(iova: number): number | null {
+          readLeaf(iova: number): bigint | null {
             if (root === null) {
               return null;
             }
             const table = leafTable(iova, false, false, false);
             if (table === null) {
-              return 0;
+              return 0n;
             }
-            const vpn0 = (iova >>> PageBits) & indexMask;
-            return wordAt(table, vpn0);
+            return wordAt(table, indexAt(iova, 2));
           },
-          writeLeaf(iova: number, pte: number, grantRead: boolean, grantWrite: boolean): void {
+          writeLeaf(iova: number, pte: bigint, grantRead: boolean, grantWrite: boolean): void {
             const table = leafTable(iova, true, grantRead, grantWrite);
             if (table === null) {
               throw new Error(`${tablePrefix} page table is not held`);
             }
-            const vpn0 = (iova >>> PageBits) & indexMask;
-            table[vpn0] = u32(pte);
+            table[indexAt(iova, 2)] = pte;
           },
-          orPgd(iova: number, bits: number): boolean {
-            const pgdRoot = root;
-            if (pgdRoot === null) {
+          orPgd(iova: number, bits: bigint): boolean {
+            const rootTable = root;
+            if (rootTable === null) {
               return false;
             }
-            const vpn1 = (iova >>> pgdShift) & indexMask;
-            const pgd = wordAt(pgdRoot, vpn1);
-            if ((pgd & PteBit.Present) === 0) {
+            const index = indexAt(iova, 0);
+            const pte = wordAt(rootTable, index);
+            if ((pte & PteBit.Present) === 0n) {
               return false;
             }
-            pgdRoot[vpn1] = u32(pgd | bits);
+            rootTable[index] = pte | bits;
             return true;
           },
           walk(iova: number): WalkResult {
-            const pgdRoot = root;
-            if (pgdRoot === null) {
+            const rootTable = root;
+            if (rootTable === null) {
               return { kind: "miss" };
             }
-            const table = leafTable(iova, false, false, false);
-            const vpn1 = (iova >>> pgdShift) & indexMask;
-            const pgd = wordAt(pgdRoot, vpn1);
-            if ((pgd & PteBit.Present) === 0) {
+            const rootPte = wordAt(rootTable, indexAt(iova, 0));
+            if ((rootPte & PteBit.Present) === 0n) {
               return { kind: "miss" };
             }
-            /* 上一级先看保留位。G 只能出现在叶项，出现在这里就是坏表。 */
-            if (levelReserved(pgd, true)) {
+            if (levelReserved(rootPte, true)) {
               return { kind: "reserved" };
             }
-            if (table === null) {
+            const midId = Number((rootPte >> PtePfn.Shift) & PtePfn.Mask);
+            const mid = frames[midId];
+            if (mid === undefined || mid === null) {
               return { kind: "reserved" };
             }
-            const vpn0 = (iova >>> PageBits) & indexMask;
-            const pte = wordAt(table, vpn0);
-            if ((pte & PteBit.Present) === 0) {
+            const midPte = wordAt(mid, indexAt(iova, 1));
+            if ((midPte & PteBit.Present) === 0n) {
+              return { kind: "miss" };
+            }
+            if (levelReserved(midPte, true)) {
+              return { kind: "reserved" };
+            }
+            const leafId = Number((midPte >> PtePfn.Shift) & PtePfn.Mask);
+            const leaf = frames[leafId];
+            if (leaf === undefined || leaf === null) {
+              return { kind: "reserved" };
+            }
+            const pte = wordAt(leaf, indexAt(iova, 2));
+            if ((pte & PteBit.Present) === 0n) {
               return { kind: "miss" };
             }
             if (levelReserved(pte, false)) {
               return { kind: "reserved" };
             }
-            const pfn = (pte >>> PtePfn.Shift) & PtePfn.Mask;
-            const pa = u32(u32(pfn << PtePfn.Shift) + (iova & (PageBytes - 1)));
+            const pfn = (pte >> PtePfn.Shift) & PtePfn.Mask;
+            const pa = Number((pfn << PtePfn.Shift) + BigInt(iova % PageBytes));
             return {
               kind: "hit",
               pte,
               pa,
-              read: (pgd & PteBit.Read) !== 0 && (pte & PteBit.Read) !== 0,
-              write: (pgd & PteBit.Write) !== 0 && (pte & PteBit.Write) !== 0,
+              read: (rootPte & PteBit.Read) !== 0n
+                && (midPte & PteBit.Read) !== 0n
+                && (pte & PteBit.Read) !== 0n,
+              write: (rootPte & PteBit.Write) !== 0n
+                && (midPte & PteBit.Write) !== 0n
+                && (pte & PteBit.Write) !== 0n,
             };
           },
         };

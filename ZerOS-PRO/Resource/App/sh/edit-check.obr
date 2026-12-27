@@ -69,7 +69,7 @@ deRfun plant(long addr, string text): long {
 }
 
 deRfun lineIs(long state, string text): long {
-  return bytesEq(state + 4096L, obr::line::editLen(state), text);
+  return bytesEq(obr::line::lineBytes(state), obr::line::editLen(state), text);
 }
 
 deRfun feedText(long state, string text): long {
@@ -178,25 +178,54 @@ deRfun editCases(): void {
   expect(obr::line::editCursor(state) == 3L, 35L);
   obr::line::editClear(state);
   long fill = 0L;
-  while (fill < 240L) {
+  while (fill < 600L) {
     obr::line::editFeed(state, 97L);
     fill = fill + 1L;
   }
-  expect(obr::line::editLen(state) == 240L && obr::line::editFeed(state, 98L) == 0L && obr::line::editLen(state) == 240L, 36L);
+  expect(obr::line::editLen(state) == 600L && obr::line::editFeed(state, 98L) == 0L && obr::line::editLen(state) == 601L, 36L);
+  expect(obr::line::editAt(state, 599L) == 97L && obr::line::editAt(state, 600L) == 98L, 180L);
+  obr::line::editClear(state);
+  long histFill = 0L;
+  while (histFill < 300L) {
+    obr::line::editFeed(state, 99L);
+    histFill = histFill + 1L;
+  }
+  expect(obr::line::editFeed(state, 10L) == 1L && obr::line::editHistCount(state) == 1L, 181L);
   obr::line::editInit(state);
   long round = 0L;
-  while (round < 33L) {
+  while (round < 40L) {
     obr::line::editFeed(state, 65L + round % 26L);
     obr::line::editFeed(state, 10L);
     obr::line::editClear(state);
     round = round + 1L;
   }
-  expect(obr::line::editHistCount(state) == 32L, 37L);
+  expect(obr::line::editHistCount(state) == 40L, 37L);
   long got = 0L;
   long dest = blobAt();
-  expect(obr::line::editHist(state, 0L, dest, &got) == 0L && got == 1L && obr::oct::get(dest) == 66L, 38L);
-  expect(obr::line::editHist(state, 31L, dest, &got) == 0L && obr::oct::get(dest) == 71L, 39L);
-  expect(obr::line::editHist(state, 32L, dest, &got) == 1L, 40L);
+  expect(obr::line::editHist(state, 0L, dest, &got) == 0L && got == 1L && obr::oct::get(dest) == 65L, 38L);
+  expect(obr::line::editHist(state, 39L, dest, &got) == 0L && obr::oct::get(dest) == 78L, 39L);
+  expect(obr::line::editHist(state, 40L, dest, &got) == 1L, 40L);
+  obr::line::editFeed(state, 27L);
+  obr::line::editFeed(state, 91L);
+  obr::line::editFeed(state, 65L);
+  expect(obr::line::editLen(state) == 1L && obr::line::editFeed(state, 10L) == 1L && obr::line::editHistCount(state) == 40L, 182L);
+  obr::line::editInit(state);
+  long longRound = 0L;
+  while (longRound < 400L) {
+    obr::line::editFeed(state, 100L);
+    longRound = longRound + 1L;
+  }
+  expect(obr::line::editFeed(state, 10L) == 1L && obr::line::editHistCount(state) == 1L, 183L);
+  obr::line::editClear(state);
+  obr::line::editFeed(state, 27L);
+  obr::line::editFeed(state, 91L);
+  obr::line::editFeed(state, 65L);
+  expect(obr::line::editLen(state) == 400L && obr::line::editAt(state, 399L) == 100L, 184L);
+  obr::line::editFeed(state, 27L);
+  obr::line::editFeed(state, 91L);
+  obr::line::editFeed(state, 66L);
+  expect(obr::line::editLen(state) == 0L, 185L);
+  obr::line::editInit(state);
   obr::line::editInit(state);
   expect(obr::line::editFeed(state, 27L) == 0L && obr::line::editFeed(state, 65L) == 0L && obr::line::editLen(state) == 0L, 41L);
   long echoLen = plant(dest, "echo");
@@ -227,25 +256,9 @@ deRfun argIs(long cmd, long index, string text): long {
   return bytesEq(cmdArgAt(cmd, index), cmdArgLen(cmd, index), text);
 }
 
-/* 结束词区和 edit.obr 相同：out+102400 起，四格，步长 1280。头文件不导出这些读法。 */
-deRfun hdSlot(long out, long index): long {
-  return out + 102400L + 64L + index * 1280L;
-}
-
-deRfun hdCount(long out): long {
-  return obr::oct::le64(out + 102400L);
-}
-
-deRfun hdDelimLen(long out, long index): long {
-  return obr::oct::le64(hdSlot(out, index) + 128L);
-}
-
-deRfun hdDelimAt(long out, long index): long {
-  return hdSlot(out, index) + 256L;
-}
-
 deRfun parseCases(): void {
   long out = outAt();
+  parseReset(out);
   expect(feedCmd("", 0L) == 0L && listCount(out) == 0L, 50L);
   expect(feedCmd("   ", 0L) == 0L && listCount(out) == 0L, 51L);
   expect(feedCmd("echo hi", 0L) == 0L && listCount(out) == 1L, 52L);
@@ -351,6 +364,10 @@ deRfun parseCases(): void {
   expect(argIs(cmdOf(out, 0L), 1L, "/temp/*") == 1L && argLiteral(out, 0L, 1L, 6L) == 1L && argLiteral(out, 0L, 1L, 0L) == 0L, 156L);
   expect(feedCmd("echo \"/temp/\"*", 0L) == 0L, 157L);
   expect(argIs(cmdOf(out, 0L), 1L, "/temp/*") == 1L && argLiteral(out, 0L, 1L, 0L) == 1L && argLiteral(out, 0L, 1L, 6L) == 0L, 158L);
+  expect(feedCmd("cat <<A <<B <<C", 0L) == 0L && hdCount(out) == 3L, 174L);
+  expect(hdDelimLen(out, 2L) == 1L && bytesEq(hdDelimAt(out, 2L), 1L, "C") == 1L, 175L);
+  expect(feedCmd("cat <<A <<B; cat <<C <<D; cat <<E <<F", 0L) == 0L && hdCount(out) == 6L, 176L);
+  expect(feedCmd("cat <<", 0L) == 1L, 177L);
 }
 
 

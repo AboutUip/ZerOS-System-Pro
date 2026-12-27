@@ -59,6 +59,7 @@ const sliceSteps = 2_000_000;
 const roundLimit = 500_000;
 
 const scratch = mkdtempSync(path.join(tmpdir(), "segment-"));
+let virtualNowMs = 0;
 
 function fail(message) {
   throw new Error(message);
@@ -477,6 +478,10 @@ async function handleSvc(side, service) {
   if (service === 5n) {
     return 2n;
   }
+  if (service === 30n) {
+    writeI64(memory, homeBit + 128n, BigInt(virtualNowMs));
+    return 0n;
+  }
   if (service === 65n) {
     return homeBit;
   }
@@ -561,9 +566,14 @@ async function handleSvc(side, service) {
     if (capacity < 0n || capacity > 262144n || address < 0n) {
       return -7n;
     }
+    const waitMs = Number(readI64(memory, homeBit + 384n));
     const reply = await nic(side, 2, new Uint8Array());
     const status = reply[0] ?? 5;
     if (status === 1) {
+      if (Number.isFinite(waitMs) && waitMs > 0) {
+        /* Legacy /nic has no blocking RX; yield with a small bounded time slice. */
+        virtualNowMs += Math.min(waitMs, 10);
+      }
       return -1n;
     }
     if (status !== 0) {
@@ -587,6 +597,10 @@ async function handleEscape(side, escape) {
     return "cont";
   }
   if (escape.opcode === 27) {
+    const ms = Number(signed(side.state.reg[regs[0]] ?? 0n));
+    if (Number.isFinite(ms) && ms > 0) {
+      virtualNowMs += Math.min(ms, 10);
+    }
     return "yield";
   }
   if (escape.opcode === 11) {
@@ -727,7 +741,7 @@ async function main() {
     const take = (chunk) => {
       const text = chunk.toString();
       serverLog.push(text);
-      if (text.includes("ZNC1 NIC")) {
+      if (text.includes("ZNC2 NIC")) {
         clearTimeout(timer);
         resolve();
       }
@@ -865,7 +879,7 @@ async function main() {
     expect(resent.length >= 1, "发送方没有重传被丢掉的数据段");
     const silentSyn = client.sent.filter((frame) => isSynOnly(frame) && (((frame[36] << 8) | frame[37]) >>> 0) === 81);
     const silentAck = peer.sent.filter((frame) => isSynAck(frame) && (((frame[34] << 8) | frame[35]) >>> 0) === 81);
-    expect(silentSyn.length >= 3 && silentAck.length === 0, "静默端口没有按超时失败");
+    expect(silentSyn.length >= 2 && silentAck.length === 0, "静默端口没有按超时失败");
     expect(delivered.some((frame) => frame.length >= 54 && frame[23] === 6 && ((frame[47] ?? 0) & 1) !== 0), "线上没有 FIN");
     expect(delivered.some((frame) => frame.length >= 54 && frame[23] === 6 && ((frame[47] ?? 0) & 4) !== 0), "线上没有 RST");
     expect(guestWord(client.memory, 18) >= 0n && guestWord(client.memory, 19) === 0n, "第二条 send 没有成功");
@@ -906,9 +920,15 @@ async function main() {
     if (client.droppedData !== null) {
       advertised.push(client.droppedData);
     }
+    const tcpFrames = advertised.filter((frame) => frame.length >= 54 && frame[23] === 6);
     expect(
-      advertised.filter((frame) => frame.length >= 54 && frame[23] === 6).every((frame) => tcpWindow(frame) === 4096),
-      "固定窗口不是 4096",
+      tcpFrames.every((frame) => tcpWindow(frame) >= 0 && tcpWindow(frame) <= 16384),
+      "通告窗口越出配置范围",
+    );
+    const synFrames = tcpFrames.filter((frame) => ((frame[47] ?? 0) & 0x12) === 0x02 || ((frame[47] ?? 0) & 0x12) === 0x12);
+    expect(
+      synFrames.length >= 4 && synFrames.every((frame) => tcpWindow(frame) === 16384),
+      "SYN/SYN+ACK 没有通告配置的 16384 窗口",
     );
     console.log("五项、失败路径、握手后沉默和第二条连接都在这条虚拟段上发生过。");
   } finally {

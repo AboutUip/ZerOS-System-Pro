@@ -8,23 +8,63 @@
 #include "image/Object.hpp"
 #include "image/ObjectLink.hpp"
 #include "image/Write.hpp"
+#include "image/ZbinEmitter.hpp"
+#include "zcp3/Zcp3Backend.hpp"
 #include "module/Resolve.hpp"
+#include "protocol/ProtocolConstants.generated.hpp"
 
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
 #include <vector>
+
+static_assert(obr::protocol::kProtocolCount == 20);
+static_assert(obr::protocol::kFormatCount == 5);
+static_assert(obr::protocol::kWireCqBytes == 64);
+static_assert(obr::protocol::kImageDirectoryEntryBytes == 48);
 
 namespace {
 
 void usage() {
-  std::cerr << "用法: obrld 文件.zlo|文件.zla [更多 ...] [-slot 核心号] [-shared] [-pie] [-flat] [-debug] [-zap] -o 程序\n";
+  std::cerr << "用法: obrld 文件.zlo|文件.zla [更多 ...] [-slot 核心号] [-shared] [-pie] [-flat] [-debug] -o 程序\n";
+  std::cerr << "      默认链 ZBIN kind=4 对象/kind=5 归档；--legacy 选择旧 ZLO1/ZLA1 链接器（可配 -zap/-slot 布局规则）。\n";
   std::cerr << "      -c 编译出的 .zlo 在这里链接；-slot/-shared/-pie/-flat 只属于链接阶段。\n";
   std::cerr << "      -debug 在输出旁写 .debug；-zap 在输出旁写 ZAP 文本。\n";
   std::cerr << "      --dynamic 允许所有未解析导入；--dynamic-module 名字 只允许指定模块。\n";
   std::cerr << "      --object 对象级链接：直接拼 CODE/SYMBOLS，不重新解析源码（实验；静态导入需全部解析）。\n";
+  std::cerr << "      -zbin / -zcp3：显式选择 ZBIN/ZCP3 链接（现为默认）；-driver 产 kind=3，-shared 产 kind=2；--entry 名字/--stack 字节只用于 ZBIN。\n";
+  std::cerr << "      -legacy / --legacy：切换回旧 ZLO1/ZLA1 组合链接器；旧 --object/-zap/-slot 规则只在旧后端。\n";
+}
+
+bool parseUnsigned(const std::string& text, uint64_t& value) {
+  if (text.empty()) return false;
+  std::size_t index = 0;
+  int base = 10;
+  if (text.size() >= 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X')) {
+    base = 16;
+    index = 2;
+  }
+  if (index >= text.size()) return false;
+  uint64_t result = 0;
+  for (; index < text.size(); index += 1) {
+    const char item = text[index];
+    int digit = -1;
+    if (item >= '0' && item <= '9') digit = item - '0';
+    else if (base == 16 && item >= 'a' && item <= 'f') digit = item - 'a' + 10;
+    else if (base == 16 && item >= 'A' && item <= 'F') digit = item - 'A' + 10;
+    if (digit < 0 || digit >= base) return false;
+    if (result > (std::numeric_limits<uint64_t>::max() - static_cast<uint64_t>(digit)) / static_cast<uint64_t>(base)) {
+      return false;
+    }
+    result = result * static_cast<uint64_t>(base) + static_cast<uint64_t>(digit);
+  }
+  value = result;
+  return true;
 }
 
 struct ImportRef {
@@ -33,25 +73,11 @@ struct ImportRef {
   std::string object;
 };
 
-obr::HeaderFile toHeader(const obr::StoredHeader& stored) {
-  obr::SourceFile parsed = obr::parseSource(stored.text, true);
-  obr::HeaderFile header;
-  header.name = stored.name;
-  header.path = stored.path;
-  header.text = stored.text;
-  header.imports = parsed.imports;
-  header.decls = std::move(parsed.functions);
-  header.structs = std::move(parsed.structs);
-  header.unions = std::move(parsed.unions);
-  header.enums = std::move(parsed.enums);
-  header.consts = std::move(parsed.consts);
-  return header;
-}
-
 struct Options {
   std::vector<std::string> inputs;
   std::string output;
   std::vector<std::string> dynamicModules;
+  std::vector<std::string> includes;
   int slot = 0;
   bool shared = false;
   bool pie = false;
@@ -59,8 +85,16 @@ struct Options {
   bool debug = false;
   bool writeZap = false;
   bool objectMode = false;
+  bool driver = false;
   bool dynamicAll = false;
   bool help = false;
+  bool zbin = false;
+  bool zbinRequested = false;
+  bool legacy = false;
+  bool entrySet = false;
+  bool stackSet = false;
+  std::string entrySymbol = "main";
+  uint64_t stackBytes = 65536;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -69,6 +103,10 @@ Options parseOptions(int argc, char** argv) {
     const std::string arg = argv[index];
     if (arg == "-shared") {
       options.shared = true;
+      continue;
+    }
+    if (arg == "-driver" || arg == "--driver") {
+      options.driver = true;
       continue;
     }
     if (arg == "-pie") {
@@ -91,12 +129,34 @@ Options parseOptions(int argc, char** argv) {
       options.objectMode = true;
       continue;
     }
+    if (arg == "-zbin" || arg == "-zcp3") {
+      options.zbinRequested = true;
+      continue;
+    }
+    if (arg == "-legacy" || arg == "--legacy") {
+      options.legacy = true;
+      continue;
+    }
+    if (arg == "--entry" && index + 1 < argc) {
+      options.entrySymbol = argv[++index];
+      options.entrySet = true;
+      continue;
+    }
+    if (arg == "--stack" && index + 1 < argc) {
+      if (!parseUnsigned(argv[++index], options.stackBytes)) obr::fail("--stack 必须是非负整数");
+      options.stackSet = true;
+      continue;
+    }
     if (arg == "--dynamic") {
       options.dynamicAll = true;
       continue;
     }
     if (arg == "--dynamic-module" && index + 1 < argc) {
       options.dynamicModules.push_back(argv[++index]);
+      continue;
+    }
+    if (arg == "-I" && index + 1 < argc) {
+      options.includes.push_back(argv[++index]);
       continue;
     }
     if (arg == "-o" && index + 1 < argc) {
@@ -110,7 +170,9 @@ Options parseOptions(int argc, char** argv) {
       for (char item : text) {
         if (item < '0' || item > '9') obr::fail("-slot 不是十进制核心号");
         options.slot = options.slot * 10 + (item - '0');
-        if (options.slot > 255) obr::fail("-slot 超出 255");
+        if (options.slot > obr::layout::kMaxCompilerSlot) {
+          obr::fail("-slot 超出编译器核心槽上限 " + std::to_string(obr::layout::kMaxCompilerSlot));
+        }
       }
       continue;
     }
@@ -134,6 +196,7 @@ int main(int argc, char** argv) {
     std::vector<std::string>& dynamicModules = options.dynamicModules;
     const int slot = options.slot;
     const bool shared = options.shared;
+    const bool driver = options.driver;
     const bool pie = options.pie;
     const bool flat = options.flat;
     const bool debug = options.debug;
@@ -148,9 +211,24 @@ int main(int argc, char** argv) {
       usage();
       return 2;
     }
+    if (options.legacy && options.zbinRequested) {
+      obr::fail("-legacy/--legacy 不能与 -zbin/-zcp3 同时使用");
+    }
+    const bool zbin = !options.legacy;
+    if (driver && !zbin) {
+      obr::fail("-driver is supported only by the ZBIN/ZCP3 backend (remove --legacy)");
+    }
+    if (zbin) {
+      return obr::linkZbinCli(inputs, output, shared, driver, debug, writeZap, pie, flat, slot,
+                              objectMode, dynamicAll, dynamicModules, options.entrySet,
+                              options.entrySymbol, options.stackBytes);
+    }
     if (shared && slot != 0) obr::fail("动态库必须 -slot 0");
     if (pie && shared) obr::fail("动态库不要再写 -pie");
     if (pie && slot != 0) obr::fail("可重定位程序必须 -slot 0");
+    if (options.entrySet || options.stackSet) {
+      obr::fail("--entry/--stack 只用于 ZBIN 模式");
+    }
     if (objectMode) {
       return obr::linkObjectInputs(inputs, output, slot, shared, pie, flat, writeZap, debug,
                                    dynamicAll, dynamicModules);
@@ -158,7 +236,6 @@ int main(int argc, char** argv) {
 
     std::vector<obr::SourceFile> sources;
     std::vector<obr::HeaderFile> headers;
-    std::map<std::string, obr::StoredHeader> storedHeaders;
     std::map<std::string, std::string> exports;
     std::vector<ImportRef> undefined;
     std::set<std::string> definedNames;
@@ -174,14 +251,6 @@ int main(int argc, char** argv) {
       }
       for (const obr::Function& function : source.functions) definedNames.insert(obr::linkSymbol(function.name));
       sources.push_back(std::move(source));
-      for (const obr::StoredHeader& stored : object.headers) {
-        const auto found = storedHeaders.find(stored.name);
-        if (found != storedHeaders.end()) {
-          if (found->second.text != stored.text) obr::fail("同名头文件内容不一致 " + stored.name);
-          continue;
-        }
-        storedHeaders[stored.name] = stored;
-      }
       for (const obr::ObjectSymbol& symbol : object.symbols) {
         if (symbol.binding == 2) {
           undefined.push_back(ImportRef{symbol.name, symbol.module, label});
@@ -223,18 +292,20 @@ int main(int argc, char** argv) {
     }
     /* 与 obrc 同一套顺序：先按源文件 import 收录，缺的传递依赖再插到导入者前。
        对象里仅为导出提示附带、且没有被已装载头引用的 public-header 仍不参与链接。 */
-    std::map<std::string, obr::HeaderFile> parsedHeaders;
-    const auto importsOf = [&](const std::string& name) {
-      const auto found = storedHeaders.find(name);
-      if (found == storedHeaders.end()) obr::fail("对象缺少头文件 " + name);
-      obr::HeaderFile header = toHeader(found->second);
-      const std::vector<std::string> imports = header.imports;
-      parsedHeaders.emplace(name, std::move(header));
-      return imports;
-    };
-    std::vector<std::string> order;
-    obr::collectModuleOrder(sources, importsOf, order);
-    for (const std::string& name : order) headers.push_back(std::move(parsedHeaders.find(name)->second));
+    obr::expandManifestSources(sources, headers, options.includes, argv[0], [&](const std::string& path) {
+      std::ifstream input(path, std::ios::binary);
+      if (!input) obr::fail("cannot open " + path);
+      std::ostringstream buffer;
+      buffer << input.rdbuf();
+      const std::string text = buffer.str();
+      obr::SourceFile source = obr::parseSource(text, false);
+      source.path = path;
+      source.text = text;
+      source.separate = false;
+      if (!source.versionSet) source.version = 2;
+      return source;
+    });
+    obr::assignModuleNames(sources, headers);
 
     if (flat) {
       obr::applyFlat();
@@ -269,7 +340,7 @@ int main(int argc, char** argv) {
     if (namedZap || writeZap) {
       std::ofstream zap(zapPath, std::ios::binary);
       if (!zap) obr::fail("写不出 " + zapPath);
-      zap << generated.text;
+      zap << obr::publicZap(generated.text);
     }
     obr::writeProgramBinary(binaryPath, generated.text, unit, debug ? &generated.sites : nullptr);
     return 0;

@@ -58,11 +58,11 @@ function roundTripAcrossUnits(
       ? null
       : TemporaryRoot.Hardware.Memory.unitAtOrdinal(controller, nextOrdinal);
   const active = UnitInitStateRoot.Hardware.Memory.UnitInitStateCode.Active;
-  if (next?.InitState !== active || next.Cells.length < 1 || unit.Cells.length < 1) {
+  if (next?.InitState !== active || next.SizeBytes < 1 || unit.SizeBytes < 1) {
     return "第二颗不能承接跨颗粒整数";
   }
-  const at = BigInt(unit.Cells.length) - 1n;
-  const last = Uint32Root.Hardware.Memory.uint32OrThrow(unit.Cells.length - 1, name);
+  const at = BigInt(unit.SizeBytes) - 1n;
+  const last = Uint32Root.Hardware.Memory.uint32OrThrow(unit.SizeBytes - 1, name);
   const zero = Uint32Root.Hardware.Memory.uint32OrThrow(0, name);
   controller.WriteLinearInteger(at, 2, 0x0181n);
   const low = unit.ReadOctet(last);
@@ -116,7 +116,7 @@ export namespace ZerOS {
               `低八位组 ${String(low)}，高八位组 ${String(high)}，拼回 ${packed.toString()}`,
             );
           }
-          if (unit.Cells.length < 8) {
+          if (unit.SizeBytes < 8) {
             return ResultRoot.Hardware.Memory.memoryTestCaseResult(name, 0, "正式可用颗粒装不下宽度 8");
           }
           const wide = roundTripWider(unit, name);

@@ -1,7 +1,8 @@
 {
   "schema": "zeros.machine.spec/1",
-  "addressBits": 32,
-  "coreCount": 8,
+  "addressUnit": "bit",
+  "addressBits": 37,
+  "coreCount": 16,
   "residentCore": 2,
   "sandboxCore": 1,
   "loaderCore": 3,
@@ -10,13 +11,21 @@
     4,
     5,
     6,
-    7
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15
   ],
   "dataFloorBits": 1048576,
   "slotBits": 268435456,
   "officialSlotCount": 256,
   "ram": {
-    "unitCount": 256,
+    "unitCount": 4096,
     "unitSizeBytes": 2097152,
     "shallowPolicy": "per-unit",
     "deepDimension": 8
@@ -25,11 +34,16 @@
     "spaceBytes": 16777216,
     "userFloorBytes": 4096
   },
+  "vm": {
+    "pageBytes": 4096,
+    "userBaseBytes": 268435456,
+    "brkBaseBytes": 536870912
+  },
   "font": {
-    "fileOctetsMax": 33554432
+    "fileOctetsMax": 67108864
   },
   "pool": {
-    "mapReserveOctets": 67108864,
+    "mapReserveOctets": 268435456,
     "legacyRegionOctets": 35651584,
     "largeRegionOctets": 41943040
   },
@@ -44,7 +58,8 @@
     "stackStrideBits": 524288,
     "heapStrideBits": 67108864,
     "staticStrideBits": 65536,
-    "imageStageOctets": 2097152,
+    "imageStageOctets": 67108864,
+    "imageBudgetOctets": 67108864,
     "taskDataFloorBits": 1048576,
     "user": {
       "spAtBits": 5636096,
@@ -62,44 +77,36 @@
   },
   "kernel": {
     "taskCount": 512,
+    "procLimit": 4096,
+    "threadLimit": 16384,
     "taskWords": 19,
     "slotCount": 256,
     "inodeCount": 512,
     "dentryCount": 512,
-    "pipeCount": 64,
     "deviceCount": 16,
     "ringRoomBytes": 4096,
     "pathDepth": 128,
     "scratchBytes": 8192,
-    "memSlots": 6,
-    "memCapBytes": 1048576,
-    "nasHoldOctets": 90176,
+    "nasHoldOctets": 1228984,
+    "loaderCacheSlots": 6,
+    "loaderCacheSlotOctets": 1048576,
+    "loaderCachePathOctets": 8192,
     "tableOffsetBits": 65536,
     "inodeStrideBits": 768,
     "dentryStrideBits": 384,
     "nameStrideBits": 4096,
     "ofdCount": 2048,
     "ofdStrideBits": 384,
-    "pipeStrideBits": 448,
     "devStrideBits": 768,
     "bucketCount": 512,
     "fileCount": 4096,
     "fileStrideBits": 128
   },
   "console": {
-    "cols": 160,
-    "rows": 48,
     "cellBits": 32,
     "attrBits": 64,
-    "stateBits": 1856,
-    "headBits": 1024,
-    "lineTableBits": 3072,
-    "inputQueueBits": 4096,
-    "gridEndBits": 253952,
-    "commBaseBits": 262144,
-    "commStrideBits": 320,
-    "attrBaseBits": 425984,
-    "attrEndBits": 917504
+    "rowHeaderBits": 64,
+    "headerBits": 1024
   },
   "window": {
     "bits": 4194304,
@@ -108,5 +115,65 @@
     "highBaseBits": 167772160,
     "argBlockBits": 4194304,
     "heapOffsetBits": 720896
-  }
+  },
+  "clock": {
+    "source": "host-monotonic-ns",
+    "hz": 1000000000,
+    "seed": 0
+  },
+  "irq": {
+    "controller": "ZIRQ2",
+    "lines": 32,
+    "msi": "optional"
+  },
+  "iommu": {
+    "iovaBits": 32,
+    "pageBits": 12,
+    "levels": 3,
+    "pteBytes": 8,
+    "tableEntries": 512,
+    "guardBytes": 65536,
+    "domains": "per-device",
+    "defaultDeny": true,
+    "identityMap": false,
+    "baseBytes": 9663713280,
+    "fault_irq": 31,
+    "domain_count": 16
+  },
+  "mmioAperture": {
+    "baseBytes": 9663709184,
+    "sizeBytes": 515866624,
+    "alignmentBytes": 4096
+  },
+  "entropy": {
+    "deviceId": "trng0",
+    "barIndex": 0,
+    "fifoWords": 64
+  },
+  "devices": [
+    {
+      "deviceId": "trng0",
+      "class": "TRNG",
+      "owner": "kernel",
+      "reserved_for": "none",
+      "claim_policy": "kernel-only",
+      "bars": [
+        {
+          "barIndex": 0,
+          "barSizeBytes": 8192,
+          "regBlockOffsetBytes": 4096,
+          "regBlockSizeBytes": 4096,
+          "doorbellPages": 0
+        }
+      ],
+      "irqLine": 20,
+      "msi": false,
+      "dmaQueues": 0,
+      "coherency": "coherent",
+      "reset": {
+        "method": "mmio",
+        "maxMs": 100
+      }
+    }
+  ]
 }

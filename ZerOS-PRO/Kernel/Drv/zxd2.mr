@@ -1,0 +1,127 @@
+/* ZXD2 客机控制队列与数据队列 1 的 MMIO 驱动。
+   BAR 在 IOMMU 原生页之后，SQ/CQ/输入/结果都在 BAR 内。
+   控制队列 poll + 数据队列 NAS stat/open/read/write/close。 */
+
+enum Zxd2Mmio: long {
+  BarBase = 77311508480L,
+  Octet = 8
+}
+
+enum Zxd2Reg: long {
+  Magic = 0,
+  Abi = 4,
+  Endpoint = 8,
+  Generation = 12,
+  Queues = 16,
+  Depth = 20,
+  Caps = 24,
+  CompletedLo = 28,
+  CompletedHi = 32,
+  SqTail = 36,
+  CqHead = 40,
+  CqTail = 44,
+  IrqStatus = 48,
+  IrqMask = 52,
+  Error = 56,
+  Status = 60,
+  SqBase = 64,
+  CqBase = 68,
+  ResultBase = 72,
+  InputBase = 76,
+  LeaseState = 80,
+  LeaseAcquire = 84,
+  LeaseRelease = 88,
+  LeaseIovaLo = 92,
+  LeaseIovaHi = 96,
+  LeaseBytes = 100,
+  RegionCount = 104,
+  RegionSize = 108,
+  RegionRights = 112,
+  RegionWidths = 116,
+  BigState = 120,
+  BigIovaLo = 124,
+  BigIovaHi = 128,
+  BigBytesReg = 132,
+  BigHeadLo = 136,
+  BigTailLo = 140,
+  BigPaLo = 144,
+  BigPaHi = 148,
+  QueueRegBase = 256,
+  QueueStride = 40,
+  QueueSqTail = 0,
+  QueueCqHead = 4,
+  QueueCqTail = 8,
+  QueueIrqStatus = 12,
+  QueueSqBase = 16,
+  QueueCqBase = 20,
+  QueueCredits = 32,
+  SqRing = 4096,
+  SqRingStride = 384,
+  CqRing = 8192,
+  CqRingStride = 256,
+  ResultRing = 12288,
+  ResultRingStride = 256,
+  InputRing = 14848,
+  QueueDepth = 4,
+  QueueMax = 8,
+  BulkBase = 16384
+}
+
+enum Zxd2Magic: long {
+  Word = 0x3244585A,
+  Abi = 1
+}
+
+enum Zxd2Irq: long {
+  BaseLine = 22,
+  Count = 9,
+  LineShift = 2,
+  LineMask = 63
+}
+
+/* 中断入口写，启动线程读。字是 64 位，不是设备寄存器。 */
+enum Zxd2Witness: long {
+  Base = 630040000,
+  Done = 0,
+  Status = 1,
+  Used = 2,
+  Ready = 3,
+  DataSize = 4,
+  ReadBytes = 5,
+  Written = 6,
+  Queues = 7,
+  BulkBytes = 8,
+  BulkHead = 9,
+  Width8 = 10,
+  PerQueue = 11,
+  BigUsed = 12,
+  BigOk = 13,
+  RealUsed = 14,
+  RealOk = 15,
+  BigPaLo = 30,
+  BigPaHi = 31,
+  RouteBase = 20
+}
+
+deRfun zxd2Init(): long;
+deRfun zxd2Done(): long;
+deRfun zxd2Status(): long;
+deRfun zxd2Ready(): long;
+deRfun zxd2DataSize(): long;
+deRfun zxd2ReadBytes(): long;
+deRfun zxd2Written(): long;
+deRfun zxd2Queues(): long;
+deRfun zxd2BulkBytes(): long;
+deRfun zxd2BulkHead(): long;
+deRfun zxd2Width8(): long;
+deRfun zxd2PerQueue(): long;
+deRfun zxd2BigUsed(): long;
+deRfun zxd2BigOk(): long;
+deRfun zxd2RealUsed(): long;
+deRfun zxd2RealOk(): long;
+deRfun zxd2BigPaLo(): long;
+deRfun zxd2BigPaHi(): long;
+deRfun zxd2Routes(): long;
+deRfun zxd2BenchSubmit(long queue): long;
+deRfun zxd2BenchSubmitKernel(long queue): long;
+deRfun zxd2BenchSubmitMode(long queue, long kernelWait): long;

@@ -103,6 +103,10 @@ deRfun showName(long base, long* used, long cap, long kind): void {
     showText(base, used, cap, "rename");
     return;
   }
+  if (kind == 18L) {
+    showText(base, used, cap, "service");
+    return;
+  }
   showDec(base, used, cap, kind);
 }
 
@@ -140,6 +144,9 @@ deRfun sysshowFill(long home): long {
   long scratch = base + 32768L;
   long cap = 4096L;
   long used = 0L;
+  showText(base, &used, cap, "AUDIT OVERWRITTEN ");
+  showDec(base, &used, cap, auditOverwritten());
+  showPut(base, &used, cap, 10L);
   if (raw == 0L) {
     showText(base, &used, cap, "SEQ PID KIND NAME ARG0 ARG1 RESULT\n");
   } else {

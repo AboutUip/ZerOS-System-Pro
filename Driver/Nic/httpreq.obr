@@ -7,6 +7,15 @@ import httpreq;
 import http;
 import tcp;
 import memory;
+import obr.sys.os;
+
+deRfun httpreqNow(long home): long {
+  long status = obr::os::svc(30L);
+  if (status != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
 
 deRfun copyBody(long home, string body): long {
   long count = (long)length(body);
@@ -55,17 +64,24 @@ deRfun bodyOctets(long base, long count): long {
   return -1L;
 }
 
-deRfun exchange(long home, long conn, long wrote): long {
+deRfun exchange(long home, long conn, long wrote, long timeoutMs): long {
   noteDelivery(home, -1L, -1L);
   if (wrote < 0L) {
     return wrote;
   }
-  long sent = tcp::send(home, conn, home + http::RequestAt, wrote);
+  if (timeoutMs < 0L) {
+    return -7L;
+  }
+  long deadline = httpreqNow(home) + timeoutMs;
+  long sent = tcp::sendTimeout(home, conn, home + http::RequestAt, wrote, timeoutMs);
   if (sent != 0L) {
     return sent;
   }
-  /* 公网往返可能超过 1 秒。虚拟段上对端一有数据就返回，不会多等。 */
-  long got = tcp::recv(home, conn, 4000L);
+  long left = deadline - httpreqNow(home);
+  if (left < 0L) {
+    left = 0L;
+  }
+  long got = tcp::recv(home, conn, left);
   if (got < 0L) {
     noteDelivery(home, got, -1L);
     return got;
@@ -85,10 +101,18 @@ deRfun exchange(long home, long conn, long wrote): long {
 }
 
 deRfun httpreq::get(long home, long conn, string target, string host): long {
-  return exchange(home, conn, http::encodeRequest(home, "GET", target, host, 0L, 0L));
+  return httpreq::getTimeout(home, conn, target, host, 4000L);
+}
+
+deRfun httpreq::getTimeout(long home, long conn, string target, string host, long timeoutMs): long {
+  return exchange(home, conn, http::encodeRequest(home, "GET", target, host, 0L, 0L), timeoutMs);
 }
 
 deRfun httpreq::post(long home, long conn, string target, string host, string body): long {
+  return httpreq::postTimeout(home, conn, target, host, body, 4000L);
+}
+
+deRfun httpreq::postTimeout(long home, long conn, string target, string host, string body, long timeoutMs): long {
   long count = copyBody(home, body);
   if (count < 0L) {
     return count;
@@ -97,5 +121,5 @@ deRfun httpreq::post(long home, long conn, string target, string host, string bo
   if (count > 0L) {
     scratch = home + 8192L;
   }
-  return exchange(home, conn, http::encodeRequest(home, "POST", target, host, scratch, count));
+  return exchange(home, conn, http::encodeRequest(home, "POST", target, host, scratch, count), timeoutMs);
 }

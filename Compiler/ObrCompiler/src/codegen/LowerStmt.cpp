@@ -1,8 +1,10 @@
 #include "Generator.hpp"
 #include "../type/Type.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 
 namespace obr {
 
@@ -339,7 +341,7 @@ void Generator::emitStmtDecl(const Stmt& stmt, TypeKind ret) {
       if (stmt.isStatic) {
         const std::string skip = fresh("e");
         const int flag = kStatic + (-stmt.slot - 1) * 128;
-        emit("place r5, " + std::to_string(flag));
+        emitAddressValue(5, flag);
         emit("ldi.64 r1, r5");
         emit("place r2, 0");
         emit("eq r1, r1, r2");
@@ -355,7 +357,7 @@ void Generator::emitStmtDecl(const Stmt& stmt, TypeKind ret) {
         storeSlot(stmt.slot, stmt.type);
         if (hasInit) remember(stmt.slot, stmt.expr);
         emit("place r1, 1");
-        emit("place r5, " + std::to_string(flag));
+        emitAddressValue(5, flag);
         emit("sti.64 r1, r5");
         emit(skip + ":");
         return;
@@ -432,7 +434,7 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
           }
           loadSlot(selector, TypeKind::String);
           copy(1, 0);
-          emit("place r2, " + std::to_string(stringAddresses_[static_cast<std::size_t>(arm.expr.integer)]));
+          emitAddressValue(2, stringAddresses_[static_cast<std::size_t>(arm.expr.integer)]);
           emitStringEq();
           emit("jnz r0, " + labels[index]);
         }
@@ -456,16 +458,57 @@ void Generator::emitStmtSwitch(const Stmt& stmt, TypeKind ret) {
         const int selector = words_ + temp_;
         hold();
         storeSlot(selector, stmt.expr.type);
-        for (std::size_t index = 0; index < stmt.body.size(); index += 1) {
-          const Stmt& arm = stmt.body[index];
-          if (arm.kind != Stmt::Kind::Case) continue;
-          loadSlot(selector, stmt.expr.type);
-          emit("place r1, " + std::to_string(arm.expr.integer));
-          emit("eq r0, r0, r1");
-          emit("jnz r0, " + labels[index]);
+        if (cases.size() >= 8) {
+          /* 稀疏整数 switch：按 case 值做平衡二分，避免几十项顺序比较链。 */
+          std::vector<std::pair<long long, std::string>> sorted = cases;
+          std::sort(sorted.begin(), sorted.end(), [](const auto& left, const auto& right) {
+            return left.first < right.first;
+          });
+          std::function<void(int, int)> search = [&](int lo, int hi) {
+            if (lo > hi) {
+              emit("place r1, 1");
+              emit("jnz r1, " + defaultLabel);
+              return;
+            }
+            const int mid = lo + (hi - lo) / 2;
+            loadSlot(selector, stmt.expr.type);
+            emit("place r1, " + std::to_string(sorted[static_cast<std::size_t>(mid)].first));
+            emit("eq r0, r0, r1");
+            emit("jnz r0, " + sorted[static_cast<std::size_t>(mid)].second);
+            if (lo < mid) {
+              const std::string left = fresh("b");
+              loadSlot(selector, stmt.expr.type);
+              emit("place r1, " + std::to_string(sorted[static_cast<std::size_t>(mid)].first));
+              emit("lt r0, r0, r1");
+              emit("jnz r0, " + left);
+              if (mid < hi) {
+                search(mid + 1, hi);
+              } else {
+                emit("place r1, 1");
+                emit("jnz r1, " + defaultLabel);
+              }
+              emit(left + ":");
+              search(lo, mid - 1);
+            } else if (mid < hi) {
+              search(mid + 1, hi);
+            } else {
+              emit("place r1, 1");
+              emit("jnz r1, " + defaultLabel);
+            }
+          };
+          search(0, static_cast<int>(sorted.size()) - 1);
+        } else {
+          for (std::size_t index = 0; index < stmt.body.size(); index += 1) {
+            const Stmt& arm = stmt.body[index];
+            if (arm.kind != Stmt::Kind::Case) continue;
+            loadSlot(selector, stmt.expr.type);
+            emit("place r1, " + std::to_string(arm.expr.integer));
+            emit("eq r0, r0, r1");
+            emit("jnz r0, " + labels[index]);
+          }
+          emit("place r1, 1");
+          emit("jnz r1, " + defaultLabel);
         }
-        emit("place r1, 1");
-        emit("jnz r1, " + defaultLabel);
       }
       breakTargets_.push_back(end);
       const std::string savedFallthrough = fallthrough_;
@@ -644,6 +687,11 @@ void Generator::emitStmtForIn(const Stmt& stmt, TypeKind ret) {
     }
 
 void Generator::emitStmtWhile(const Stmt& stmt, TypeKind ret) {
+      if (tryEmitBlockLoop(stmt, ret)) return;
+      emitStmtWhileScalar(stmt, ret);
+    }
+
+void Generator::emitStmtWhileScalar(const Stmt& stmt, TypeKind ret) {
       const std::string head = fresh("w");
       const std::string end = fresh("d");
       loops_.push_back({end, head});

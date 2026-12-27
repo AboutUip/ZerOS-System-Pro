@@ -25,7 +25,7 @@ void Generator::gen(const Expr& expr) {
     }
     if (expr.kind == Expr::Kind::LitStringStatic) {
       if (expr.integer < 0 || expr.integer >= static_cast<long long>(stringAddresses_.size())) fail("字符串常量编号越界");
-      emit("place r0, " + std::to_string(stringAddresses_[static_cast<std::size_t>(expr.integer)]));
+      emitAddressValue(0, stringAddresses_[static_cast<std::size_t>(expr.integer)]);
       return;
     }
     if (expr.kind == Expr::Kind::LitNull || expr.kind == Expr::Kind::LitUndefined) {
@@ -34,12 +34,12 @@ void Generator::gen(const Expr& expr) {
     }
     if (expr.kind == Expr::Kind::StructConst) {
       if (expr.integer < 0 || expr.integer >= static_cast<long long>(structAddresses_.size())) fail("结构体常量编号越界");
-      emit("place r0, " + std::to_string(structAddresses_[static_cast<std::size_t>(expr.integer)]));
+      emitAddressValue(0, structAddresses_[static_cast<std::size_t>(expr.integer)]);
       return;
     }
     if (expr.kind == Expr::Kind::ClassConst) {
       if (expr.integer < 0 || expr.integer >= static_cast<long long>(classAddresses_.size())) fail("类常量编号越界");
-      emit("place r0, " + std::to_string(classAddresses_[static_cast<std::size_t>(expr.integer)]));
+      emitAddressValue(0, classAddresses_[static_cast<std::size_t>(expr.integer)]);
       return;
     }
     if (expr.kind == Expr::Kind::Await) {
@@ -95,7 +95,7 @@ void Generator::gen(const Expr& expr) {
       }
       const auto known = knownAddr_.find(locate(static_cast<int>(expr.integer)));
       if (known != knownAddr_.end()) {
-        emit("place r0, " + std::to_string(known->second));
+        emitAddressValue(0, known->second);
         return;
       }
       loadSlot(static_cast<int>(expr.integer), expr.type);
@@ -310,6 +310,46 @@ void Generator::genCallStruct(const Expr& expr, const Function& target) {
         return;
       }
 
+void Generator::emitMoveBytes(const Expr& expr, const Function& target) {
+  (void)target;
+  int slots[3] = {-1, -1, -1};
+  for (std::size_t index = 0; index < 3; index += 1) {
+    gen(expr.kids[index]);
+    const int slot = words_ + temp_;
+    hold();
+    storeSlot(slot, TypeKind::Long);
+    slots[index] = slot;
+  }
+  const std::string bad = fresh("mbad");
+  const std::string done = fresh("mbdone");
+  auto checkAddress = [&](int slot, int reg) {
+    loadSlot(slot, TypeKind::Long);
+    copy(reg, 0);
+    emit("place r5, 0");
+    emit("lt r6, r" + std::to_string(reg) + ", r5");
+    emit("jnz r6, " + bad);
+    emit("place r5, 1152921504606846975");
+    emit("gt r6, r" + std::to_string(reg) + ", r5");
+    emit("jnz r6, " + bad);
+  };
+  checkAddress(slots[0], 1);
+  checkAddress(slots[1], 2);
+  emit("place r5, 3");
+  emit("shl r1, r1, r5");
+  emit("shl r2, r2, r5");
+  loadSlot(slots[2], TypeKind::Long);
+  copy(3, 0);
+  /* 地址已在 u64 半区内折成位地址，未溢出；count 的既有范围/重叠语义交给 move。 */
+  emit("move r0, r1, r2, r3");
+  emit("place r6, 1");
+  emit("jnz r6, " + done);
+  emit(bad + ":");
+  emit("place r0, -22");
+  emit(done + ":");
+  temp_ -= 3;
+  frameHeld_ = false;
+}
+
 void Generator::genCall(const Expr& expr) {
       if (expr.integer == -2) {
         genCallDeref(expr);
@@ -354,6 +394,10 @@ void Generator::genCall(const Expr& expr) {
         return;
       }
       const Function& target = (*functions_)[static_cast<std::size_t>(expr.integer)];
+      if (target.name == "memory::moveBytes") {
+        emitMoveBytes(expr, target);
+        return;
+      }
       /* 结构体值传递（缺口 1/2/3 收口）：结构体实参展平成字；结构体返回走隐藏目的地址。
          M-B：span 两字值同一路（值语义 = 结构体值语义）。
          M-C：out/ref 实参是一个地址字，不参与展平判定。 */
@@ -513,7 +557,7 @@ void Generator::genNew(const Expr& expr) {
       emit("place r5, 0");
       emit("eq r0, r4, r5");
       emit("jz r0, " + ready);
-      emit("place r4, " + std::to_string(kHeap));
+      emitAddressValue(4, kHeap);
       emit(ready + ":");
       copy(0, 4);
       emit("place r1, " + std::to_string(bits));
@@ -580,6 +624,10 @@ void Generator::genNew(const Expr& expr) {
     }
 
 void Generator::genCast(const Expr& expr) {
+      if (expr.type == TypeKind::Ptr && !expr.kids.empty() && expr.kids[0].kind == Expr::Kind::LitInt) {
+        emitAddressValue(0, expr.kids[0].integer);
+        return;
+      }
       gen(expr.kids[0]);
       /* -5 是 Sema 标的类引用向下强转：按对象头 class ID 做运行时检查。
          检查失败先 halt；M3 落地失败值后这里改抛出，不再停机。 */
@@ -1105,7 +1153,7 @@ bool Generator::tryEmitInto(const Expr& expr, int dest) {
   }
   const auto known = knownAddr_.find(locate(static_cast<int>(expr.integer)));
   if (known != knownAddr_.end()) {
-    emit("place " + reg + ", " + std::to_string(known->second));
+    emitAddressValue(dest, known->second);
     return true;
   }
   address(static_cast<int>(expr.integer));

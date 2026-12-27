@@ -365,7 +365,7 @@ void Generator::emitCollectFailRoutines() {
     emit("eq r1, r4, r5");
     const std::string ready = "obrfail_ready";
     emit("jz r1, " + ready);
-    emit("place r4, " + std::to_string(kHeap));
+    emitAddressValue(4, kHeap);
     emit(ready + ":");
     emit("or r5, r4, r4");
     emit("place r1, 256");
@@ -396,7 +396,7 @@ void Generator::emitCollectHeapRoutine() {  emit("obrcheap:");
   emit("place r5, 0");
   emit("eq r1, r4, r5");
   emit("jz r1, obrcheap_ready");
-  emit("place r4, " + std::to_string(kHeap));
+  emitAddressValue(4, kHeap);
   emit("obrcheap_ready:");
   emit("store.64 r4, " + cell(kCheapBase));
   emit("add r4, r4, r0");

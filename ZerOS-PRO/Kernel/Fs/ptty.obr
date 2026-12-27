@@ -1,9 +1,16 @@
 /* P3 Unix98 pty。每个 PtySlot 是一对 master/slave：
    master 写入 -> line discipline -> slave 输入环；slave 写入 -> master 输出环。
    termios bit0 canonical、bit1 echo、bit2 isig；默认 7。
-   队列按字节保存，数组元素是 64-bit 槽；容量 64 对。 */
+   槽表和输入/行/输出缓冲都按需倍增，不再有 256 对、1024/256/2048 字节的固定上限。 */
 import ptty;
+import machine;
 import memory;
+import swaitq;
+
+const long PtyInitialSlots = 8L;
+const long PtyInitialInput = 64L;
+const long PtyInitialLine = 64L;
+const long PtyInitialOutput = 128L;
 
 class PtySlot {
   long used;
@@ -21,35 +28,62 @@ class PtySlot {
   long inHead;
   long inTail;
   long inCount;
+  long inCap;
   array[long] input;
   long lineCount;
+  long lineCap;
   array[long] line;
   long outHead;
   long outTail;
   long outCount;
+  long outCap;
   array[long] output;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
-deRfun pttySlots(): array[PtySlot] {
-  static array[PtySlot] slots = new array[PtySlot](256);
+/* 槽表按需增长；只有真正打开时才建对象，空槽不占缓冲。 */
+deRfun pttyWakeBoth(long id): void {
+  swqEventWake(SwqEventPtyIn, id, 1000000L);
+  swqEventWake(SwqEventPtyOut, id, 1000000L);
+}
+
+deRfun pttySlots(long need): array[PtySlot] {
+  static array[PtySlot] slots = new array[PtySlot](PtyInitialSlots);
+  static var[long] cap = PtyInitialSlots;
   static var[long] ready = 0L;
   if (ready == 0L) {
     long index = 0L;
-    while (index < 256L) {
+    while (index < cap) {
       slots[index] = new PtySlot();
       index = index + 1L;
     }
     ready = 1L;
   }
+  if (need > cap) {
+    long nextCap = cap;
+    while (nextCap < need) {
+      nextCap = nextCap * 2L;
+    }
+    array[PtySlot] next = new array[PtySlot](nextCap);
+    long index = 0L;
+    while (index < cap) {
+      next[index] = slots[index];
+      index = index + 1L;
+    }
+    while (index < nextCap) {
+      next[index] = new PtySlot();
+      index = index + 1L;
+    }
+    slots = next;
+    cap = nextCap;
+  }
   return slots;
 }
 
 deRfun pttyCapacity(): long {
-  return 256L;
+  return (long)length(pttySlots(0L));
 }
 
-/* 曾经分配到的最高槽 + 1。空洞不把上界收回，扫描停在这里，不再每次扫满 256。 */
+/* 曾经分配到的最高槽 + 1。空洞不把上界收回，扫描停在这里，不再每次扫满整表。 */
 deRfun pttyLimit(long mode, long value): long {
   static var[long] limit = 0L;
   if (mode == 1L) {
@@ -61,97 +95,110 @@ deRfun pttyLimit(long mode, long value): long {
 }
 
 deRfun pttyReady(long id): long {
-  array[PtySlot] slots = pttySlots();
-  if (id < 0L || id >= 256L || slots[id].used == 0L) {
+  array[PtySlot] slots = pttySlots(0L);
+  if (id < 0L || id >= (long)length(slots) || slots[id].used == 0L) {
     return 0L;
   }
   return 1L;
 }
 
-deRfun pttyPushIn(long id, long octet): long {
-  array[PtySlot] slots = pttySlots();
-  if (slots[id].inCount >= 1024L) {
-    return -11L;
+/* 环缓冲保留逻辑顺序，扩容时只整理一次，之后按容量取模。 */
+deRfun pttyGrowIn(PtySlot view, long need): void {
+  if (view.input == null) {
+    view.input = new array[long](PtyInitialInput);
+    view.inCap = PtyInitialInput;
   }
+  if (view.inCap < 1L) { view.inCap = PtyInitialInput; }
+  if (need <= view.inCap) { return; }
+  long cap = view.inCap;
+  while (cap < need) { cap = cap * 2L; }
+  array[long] next = new array[long](cap);
+  long index = 0L;
+  while (index < view.inCount) {
+    next[index] = view.input[(view.inHead + index) % view.inCap];
+    index = index + 1L;
+  }
+  view.input = next;
+  view.inCap = cap;
+  view.inHead = 0L;
+  view.inTail = view.inCount;
+}
+
+deRfun pttyGrowOut(PtySlot view, long need): void {
+  if (view.output == null) {
+    view.output = new array[long](PtyInitialOutput);
+    view.outCap = PtyInitialOutput;
+  }
+  if (view.outCap < 1L) { view.outCap = PtyInitialOutput; }
+  if (need <= view.outCap) { return; }
+  long cap = view.outCap;
+  while (cap < need) { cap = cap * 2L; }
+  array[long] next = new array[long](cap);
+  long index = 0L;
+  while (index < view.outCount) {
+    next[index] = view.output[(view.outHead + index) % view.outCap];
+    index = index + 1L;
+  }
+  view.output = next;
+  view.outCap = cap;
+  view.outHead = 0L;
+  view.outTail = view.outCount;
+}
+
+deRfun pttyGrowLine(PtySlot view, long need): void {
+  if (view.line == null) {
+    view.line = new array[long](PtyInitialLine);
+    view.lineCap = PtyInitialLine;
+  }
+  if (view.lineCap < 1L) { view.lineCap = PtyInitialLine; }
+  if (need <= view.lineCap) { return; }
+  long cap = view.lineCap;
+  while (cap < need) { cap = cap * 2L; }
+  array[long] next = new array[long](cap);
+  long index = 0L;
+  while (index < view.lineCount) {
+    next[index] = view.line[index];
+    index = index + 1L;
+  }
+  view.line = next;
+  view.lineCap = cap;
+}
+
+deRfun pttyPushIn(long id, long octet): long {
+  array[PtySlot] slots = pttySlots(0L);
+  pttyGrowIn(slots[id], slots[id].inCount + 1L);
   slots[id].input[slots[id].inTail] = octet % 256L;
-  slots[id].inTail = (slots[id].inTail + 1L) % 1024L;
+  slots[id].inTail = (slots[id].inTail + 1L) % slots[id].inCap;
   slots[id].inCount = slots[id].inCount + 1L;
   return 0L;
 }
 
 deRfun pttyPushOut(long id, long octet): long {
-  array[PtySlot] slots = pttySlots();
-  if (slots[id].outCount >= 2048L) {
-    return -11L;
-  }
+  array[PtySlot] slots = pttySlots(0L);
+  pttyGrowOut(slots[id], slots[id].outCount + 1L);
   slots[id].output[slots[id].outTail] = octet % 256L;
-  slots[id].outTail = (slots[id].outTail + 1L) % 2048L;
+  slots[id].outTail = (slots[id].outTail + 1L) % slots[id].outCap;
   slots[id].outCount = slots[id].outCount + 1L;
   return 0L;
 }
 
+deRfun pttyPushLine(long id, long octet): void {
+  array[PtySlot] slots = pttySlots(0L);
+  pttyGrowLine(slots[id], slots[id].lineCount + 1L);
+  slots[id].line[slots[id].lineCount] = octet % 256L;
+  slots[id].lineCount = slots[id].lineCount + 1L;
+}
+
 deRfun pttyEcho(long id, long octet): long {
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if ((slots[id].termios / 2L) % 2L == 1L) {
     return pttyPushOut(id, octet);
   }
   return 0L;
 }
 
-deRfun pttyOpenMaster(long uid, long pid): long {
-  array[PtySlot] slots = pttySlots();
-  long uidCount = 0L;
-  long pidCount = 0L;
-  long scan = 0L;
-  long limit = pttyLimit(0L, 0L);
-  while (scan < limit) {
-    if (slots[scan].used == 1L) {
-      if (slots[scan].ownerUid == uid) {
-        uidCount = uidCount + 1L;
-      }
-      if (slots[scan].creatorPid == pid) {
-        pidCount = pidCount + 1L;
-      }
-    }
-    scan = scan + 1L;
-  }
-  if (uidCount >= 64L || pidCount >= 16L) {
-    return -28L;
-  }
-  long index = 0L;
-  while (index < limit) {
-    if (slots[index].used == 0L) {
-      slots[index].used = 1L;
-      slots[index].locked = 1L;
-      slots[index].masterRefs = 1L;
-      slots[index].slaveRefs = 0L;
-      slots[index].termios = 7L;
-      slots[index].fgPgid = 1L;
-      slots[index].ownerUid = uid;
-      slots[index].creatorPid = pid;
-      slots[index].rows = 24L;
-      slots[index].cols = 80L;
-      slots[index].hangup = 0L;
-      slots[index].pendingSignal = 0L;
-      slots[index].inHead = 0L;
-      slots[index].inTail = 0L;
-      slots[index].inCount = 0L;
-      slots[index].input = new array[long](1024);
-      slots[index].lineCount = 0L;
-      slots[index].line = new array[long](256);
-      slots[index].outHead = 0L;
-      slots[index].outTail = 0L;
-      slots[index].outCount = 0L;
-      slots[index].output = new array[long](2048);
-      pttyLimit(1L, index + 1L);
-      return index;
-    }
-    index = index + 1L;
-  }
-  if (limit >= 256L) {
-    return -28L;
-  }
-  index = limit;
+deRfun pttyInitSlot(long index, long uid, long pid): void {
+  array[PtySlot] slots = pttySlots(0L);
   slots[index].used = 1L;
   slots[index].locked = 1L;
   slots[index].masterRefs = 1L;
@@ -167,22 +214,35 @@ deRfun pttyOpenMaster(long uid, long pid): long {
   slots[index].inHead = 0L;
   slots[index].inTail = 0L;
   slots[index].inCount = 0L;
-  slots[index].input = new array[long](1024);
   slots[index].lineCount = 0L;
-  slots[index].line = new array[long](256);
   slots[index].outHead = 0L;
   slots[index].outTail = 0L;
   slots[index].outCount = 0L;
-  slots[index].output = new array[long](2048);
-  pttyLimit(1L, index + 1L);
-  return index;
+}
+
+deRfun pttyOpenMaster(long uid, long pid): long {
+  long limit = pttyLimit(0L, 0L);
+  long index = 0L;
+  while (index < limit) {
+    array[PtySlot] slots = pttySlots(0L);
+    if (slots[index].used == 0L) {
+      pttyInitSlot(index, uid, pid);
+      pttyLimit(1L, index + 1L);
+      return index;
+    }
+    index = index + 1L;
+  }
+  pttySlots(limit + 1L);
+  pttyInitSlot(limit, uid, pid);
+  pttyLimit(1L, limit + 1L);
+  return limit;
 }
 
 deRfun pttyOpenSlave(long id, long uid): long {
   if (pttyReady(id) == 0L) {
     return -5L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (slots[id].locked == 1L || slots[id].masterRefs == 0L) {
     return -5L;
   }
@@ -202,6 +262,7 @@ deRfun pttyOpenSlave(long id, long uid): long {
     slots[id].outCount = 0L;
   }
   slots[id].slaveRefs = slots[id].slaveRefs + 1L;
+  pttyWakeBoth(id);
   return 0L;
 }
 
@@ -209,7 +270,7 @@ deRfun pttyRelease(long id, long role): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (role == 1L) {
     if (slots[id].masterRefs > 0L) {
       slots[id].masterRefs = slots[id].masterRefs - 1L;
@@ -234,6 +295,7 @@ deRfun pttyRelease(long id, long role): long {
     slots[id].outCount = 0L;
     slots[id].lineCount = 0L;
   }
+  pttyWakeBoth(id);
   return 0L;
 }
 
@@ -241,14 +303,14 @@ deRfun pttyLocked(long id): long {
   if (pttyReady(id) == 0L) {
     return 0L;
   }
-  return pttySlots()[id].locked;
+  return pttySlots(0L)[id].locked;
 }
 
 deRfun pttyUnlock(long id): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  pttySlots()[id].locked = 0L;
+  pttySlots(0L)[id].locked = 0L;
   return 0L;
 }
 
@@ -256,7 +318,7 @@ deRfun pttyLock(long id): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  pttySlots()[id].locked = 1L;
+  pttySlots(0L)[id].locked = 1L;
   return 0L;
 }
 
@@ -271,19 +333,19 @@ deRfun pttyOwner(long id): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  return pttySlots()[id].ownerUid;
+  return pttySlots(0L)[id].ownerUid;
 }
 
 deRfun pttyHangup(long id): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  pttySlots()[id].hangup = 1L;
+  pttySlots(0L)[id].hangup = 1L;
   return 0L;
 }
 
 deRfun pttyMasterCount(): long {
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long count = 0L;
   long index = 0L;
   long limit = pttyLimit(0L, 0L);
@@ -297,7 +359,7 @@ deRfun pttyMasterCount(): long {
 }
 
 deRfun pttySlaveCount(): long {
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long count = 0L;
   long index = 0L;
   long limit = pttyLimit(0L, 0L);
@@ -311,7 +373,7 @@ deRfun pttySlaveCount(): long {
 }
 
 deRfun pttyBytesIn(): long {
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long count = 0L;
   long index = 0L;
   long limit = pttyLimit(0L, 0L);
@@ -325,7 +387,7 @@ deRfun pttyBytesIn(): long {
 }
 
 deRfun pttyBytesOut(): long {
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long count = 0L;
   long index = 0L;
   long limit = pttyLimit(0L, 0L);
@@ -342,7 +404,7 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
   if (pttyReady(id) == 0L || count < 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (slots[id].masterRefs == 0L) {
     return -5L;
   }
@@ -387,11 +449,13 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
         long lineIndex = 0L;
         while (lineIndex < slots[id].lineCount) {
           if (pttyPushIn(id, slots[id].line[lineIndex]) != 0L) {
+            pttyWakeBoth(id);
             return index > 0L ? index : -11L;
           }
           lineIndex = lineIndex + 1L;
         }
         if (pttyPushIn(id, 10L) != 0L) {
+          pttyWakeBoth(id);
           return index > 0L ? index : -11L;
         }
         slots[id].lineCount = 0L;
@@ -413,20 +477,16 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
         index = index + 1L;
         continue;
       }
-      if (octet >= 32L && octet <= 126L) {
-        if (slots[id].lineCount >= 256L) {
-          return index > 0L ? index : -11L;
-        }
-        slots[id].line[slots[id].lineCount] = octet;
-        slots[id].lineCount = slots[id].lineCount + 1L;
-        if (echo == 1L) {
-          pttyPushOut(id, octet);
-        }
+      /* canonical 接受任意非特殊字节（含 UTF-8、ESC 与非信号控制字节），行缓冲按需增长。 */
+      pttyPushLine(id, octet);
+      if (echo == 1L && (octet >= 32L || octet >= 128L || octet == 27L)) {
+        pttyPushOut(id, octet);
       }
       index = index + 1L;
       continue;
     }
     if (pttyPushIn(id, octet) != 0L) {
+      pttyWakeBoth(id);
       return index > 0L ? index : -11L;
     }
     if (echo == 1L) {
@@ -434,6 +494,7 @@ deRfun pttyMasterWrite(long id, long address, long count): long {
     }
     index = index + 1L;
   }
+  pttyWakeBoth(id);
   return count;
 }
 
@@ -441,7 +502,7 @@ deRfun pttyMasterRead(long id, long address, long count): long {
   if (pttyReady(id) == 0L || count < 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (count == 0L) {
     return 0L;
   }
@@ -451,7 +512,7 @@ deRfun pttyMasterRead(long id, long address, long count): long {
   long index = 0L;
   while (index < count && slots[id].outCount > 0L) {
     long octet = slots[id].output[slots[id].outHead];
-    slots[id].outHead = (slots[id].outHead + 1L) % 2048L;
+    slots[id].outHead = (slots[id].outHead + 1L) % slots[id].outCap;
     slots[id].outCount = slots[id].outCount - 1L;
     memory::storeOctet(octet, address * 8L + index * 8L);
     index = index + 1L;
@@ -463,7 +524,7 @@ deRfun pttySlaveRead(long id, long address, long count): long {
   if (pttyReady(id) == 0L || count < 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (count == 0L) {
     return 0L;
   }
@@ -473,7 +534,7 @@ deRfun pttySlaveRead(long id, long address, long count): long {
   long index = 0L;
   while (index < count && slots[id].inCount > 0L) {
     long octet = slots[id].input[slots[id].inHead];
-    slots[id].inHead = (slots[id].inHead + 1L) % 1024L;
+    slots[id].inHead = (slots[id].inHead + 1L) % slots[id].inCap;
     slots[id].inCount = slots[id].inCount - 1L;
     memory::storeOctet(octet, address * 8L + index * 8L);
     index = index + 1L;
@@ -488,7 +549,7 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
   if (pttyReady(id) == 0L || count < 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (slots[id].masterRefs == 0L) {
     return -5L;
   }
@@ -500,14 +561,17 @@ deRfun pttySlaveWrite(long id, long address, long count): long {
     }
     if (octet == 10L) {
       if (pttyPushOut(id, 13L) != 0L) {
+        swqEventWake(SwqEventPtyOut, id, 1000000L);
         return index > 0L ? index : -11L;
       }
     }
     if (pttyPushOut(id, octet) != 0L) {
+      swqEventWake(SwqEventPtyOut, id, 1000000L);
       return index > 0L ? index : -11L;
     }
     index = index + 1L;
   }
+  swqEventWake(SwqEventPtyOut, id, 1000000L);
   return count;
 }
 
@@ -515,7 +579,7 @@ deRfun pttyTermios(long id, long mode, long value): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long old = slots[id].termios;
   if (mode == 1L) {
     slots[id].termios = value % 8L;
@@ -527,7 +591,7 @@ deRfun pttyFlush(long id, long mode): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   if (mode == 2L) {
     slots[id].inHead = 0L;
     slots[id].inTail = 0L;
@@ -541,6 +605,7 @@ deRfun pttyFlush(long id, long mode): long {
     slots[id].outTail = 0L;
     slots[id].outCount = 0L;
   }
+  pttyWakeBoth(id);
   return 0L;
 }
 
@@ -548,30 +613,30 @@ deRfun pttyRows(long id): long {
   if (pttyReady(id) == 0L) {
     return 0L;
   }
-  return pttySlots()[id].rows;
+  return pttySlots(0L)[id].rows;
 }
 
 deRfun pttyCols(long id): long {
   if (pttyReady(id) == 0L) {
     return 0L;
   }
-  return pttySlots()[id].cols;
+  return pttySlots(0L)[id].cols;
 }
 
 deRfun pttySetWinsize(long id, long rows, long cols): long {
   if (pttyReady(id) == 0L || rows < 1L || rows > 65535L || cols < 1L || cols > 65535L) {
     return -22L;
   }
-  pttySlots()[id].rows = rows;
-  pttySlots()[id].cols = cols;
+  pttySlots(0L)[id].rows = rows;
+  pttySlots(0L)[id].cols = cols;
   return 0L;
 }
 
 deRfun pttySetFg(long id, long pgid): long {
-  if (pttyReady(id) == 0L || pgid < 1L || pgid > 512L) {
+  if (pttyReady(id) == 0L || pgid < 1L) {
     return -22L;
   }
-  pttySlots()[id].fgPgid = pgid;
+  pttySlots(0L)[id].fgPgid = pgid;
   return 0L;
 }
 
@@ -579,23 +644,23 @@ deRfun pttyGetFg(long id): long {
   if (pttyReady(id) == 0L) {
     return -22L;
   }
-  return pttySlots()[id].fgPgid;
+  return pttySlots(0L)[id].fgPgid;
 }
 
 deRfun pttyTakeSignal(long id): long {
   if (pttyReady(id) == 0L) {
     return 0L;
   }
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long signal = slots[id].pendingSignal;
   slots[id].pendingSignal = 0L;
   return signal;
 }
 
 deRfun pttyInit(): long {
-  array[PtySlot] slots = pttySlots();
+  array[PtySlot] slots = pttySlots(0L);
   long index = 0L;
-  while (index < 256L) {
+  while (index < (long)length(slots)) {
     slots[index].used = 0L;
     slots[index].masterRefs = 0L;
     slots[index].slaveRefs = 0L;
@@ -680,9 +745,9 @@ deRfun pttyInit(): long {
   if (pttyMasterWrite(masterB, ttyTest + 500L, 3L) != 3L) {
     return -17L;
   }
-  if (pttySlots()[masterA].used != 1L || pttySlots()[masterB].used != 1L
-      || pttySlots()[masterA].masterRefs != 1L || pttySlots()[masterB].masterRefs != 1L
-      || pttySlots()[masterA].slaveRefs != 1L || pttySlots()[masterB].slaveRefs != 1L) {
+  if (pttySlots(0L)[masterA].used != 1L || pttySlots(0L)[masterB].used != 1L
+      || pttySlots(0L)[masterA].masterRefs != 1L || pttySlots(0L)[masterB].masterRefs != 1L
+      || pttySlots(0L)[masterA].slaveRefs != 1L || pttySlots(0L)[masterB].slaveRefs != 1L) {
     return -18L;
   }
   long gotA = pttySlaveRead(masterA, ttyTest + 625L, 8L);
@@ -692,7 +757,7 @@ deRfun pttyInit(): long {
     return -19L;
   }
   /* 读空 A 不能动 B：A 的输入环归零，B 仍保留自己的 3 字节。 */
-  if (pttySlots()[masterA].inCount != 0L || pttySlots()[masterB].inCount != 3L) {
+  if (pttySlots(0L)[masterA].inCount != 0L || pttySlots(0L)[masterB].inCount != 3L) {
     return -20L;
   }
   long gotB = pttySlaveRead(masterB, ttyTest + 750L, 8L);
@@ -707,6 +772,85 @@ deRfun pttyInit(): long {
   }
   if (pttyReady(masterA) != 0L || pttyReady(masterB) != 0L) {
     return -23L;
+  }
+  /* 扩容回归：真实越过旧 256 行、1024 输入、2048 输出上限，源/目标放在尚未装入映像的专用暂存区。 */
+  long bigByte = MachineImageStageOriginBits / 8L;
+  long src = bigByte;
+  long dst = bigByte + 8192L;
+  long ptyGrow = pttyOpenMaster(0L, 0L);
+  if (ptyGrow != 0L || pttyUnlock(ptyGrow) != 0L || pttyOpenSlave(ptyGrow, 0L) != 0L) {
+    return -24L;
+  }
+  long lineLen = 512L;
+  long i = 0L;
+  while (i < lineLen) {
+    memory::storeOctet(65L, (src + i) * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(10L, (src + lineLen) * 8L);
+  if (pttyMasterWrite(ptyGrow, src, lineLen + 1L) != lineLen + 1L) {
+    return -25L;
+  }
+  long gotBig = pttySlaveRead(ptyGrow, dst, lineLen + 1L);
+  if (gotBig != lineLen + 1L || memory::loadOctet(dst * 8L) != 65L
+      || memory::loadOctet((dst + lineLen) * 8L) != 10L) {
+    return -26L;
+  }
+  if (pttyTermios(ptyGrow, 1L, 0L) != 7L) {
+    return -27L;
+  }
+  long echoed = pttyMasterRead(ptyGrow, dst, 1024L);
+  if (echoed != lineLen + 1L || memory::loadOctet(dst * 8L) != 65L) {
+    return -27L;
+  }
+  i = 0L;
+  while (i < 2048L) {
+    memory::storeOctet(66L, (src + i) * 8L);
+    i = i + 1L;
+  }
+  if (pttyMasterWrite(ptyGrow, src, 2048L) != 2048L) {
+    return -28L;
+  }
+  gotBig = pttySlaveRead(ptyGrow, dst, 2048L);
+  if (gotBig != 2048L || memory::loadOctet(dst * 8L) != 66L
+      || memory::loadOctet((dst + 2047L) * 8L) != 66L) {
+    return -29L;
+  }
+  i = 0L;
+  while (i < 4096L) {
+    memory::storeOctet(67L, (src + i) * 8L);
+    i = i + 1L;
+  }
+  if (pttySlaveWrite(ptyGrow, src, 4096L) != 4096L) {
+    return -30L;
+  }
+  gotBig = pttyMasterRead(ptyGrow, dst, 4096L);
+  if (gotBig != 4096L || memory::loadOctet(dst * 8L) != 67L
+      || memory::loadOctet((dst + 4095L) * 8L) != 67L) {
+    return -31L;
+  }
+  if (pttyRelease(ptyGrow, 2L) != 0L || pttyRelease(ptyGrow, 1L) != 0L) {
+    return -32L;
+  }
+  long opened = 0L;
+  long last = -1L;
+  while (opened < 260L) {
+    long slotId = pttyOpenMaster(0L, 0L);
+    if (slotId < 0L) {
+      return -33L;
+    }
+    last = slotId;
+    opened = opened + 1L;
+  }
+  if (last != 259L || pttyCapacity() < 260L) {
+    return -34L;
+  }
+  long releaseId = 0L;
+  while (releaseId < opened) {
+    if (pttyReady(releaseId) != 1L || pttyRelease(releaseId, 1L) != 0L) {
+      return -35L;
+    }
+    releaseId = releaseId + 1L;
   }
   return 0L;
 }

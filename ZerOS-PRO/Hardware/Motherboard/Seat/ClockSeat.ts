@@ -8,7 +8,7 @@
  * 把已经落地的定时器寄存器按公布的窗口坐上。
  * 时间源仍是 HostClock.nowNs，这里不另记起点，也不另造一只钟。
  * 32 位访问交给设备。更宽或没对齐的访问命中并失败，不落到内存颗粒。
- * 设备算出的电平只发布给监听。CPU 线程上已有的那一台 ZIRQ1 自己登记并跟随。
+ * 设备算出的电平只发布给监听。CPU 线程上已有的那一台 ZIRQ2 自己登记并跟随。
  * 不把协议向量 0x11 送进客程序，不改 trng0 的座位，也不把驱动阶段写成已经做完。
  *
  * ---------------------------------------------------------------------------
@@ -24,7 +24,7 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
-import draftSpec from "../../Machine/MachineSpec.v2.draft.json" with { type: "json" };
+import machineSpec from "../../Machine/MachineSpec.json" with { type: "json" };
 import { ZerOS as ClockConfigRoot } from "../../Clock/Config/ClockConfig";
 import { ZerOS as WindowRoot } from "../../Clock/Config/ClockWindow";
 import { ZerOS as EntropyRoot } from "../../Entropy/Config/EntropyConfig";
@@ -67,7 +67,7 @@ export namespace ZerOS {
         readonly message: string;
       }
 
-      /** 坐上之后给驱动和自检看的窗口。线号进现有 ZIRQ1。协议向量不从这里送进客程序。 */
+      /** 坐上之后给驱动和自检看的窗口。线号进现有 ZIRQ2。协议向量不从这里送进客程序。 */
       export interface ClockSeatInfo {
         readonly baseBytes: number;
         readonly barBytes: number;
@@ -101,10 +101,10 @@ export namespace ZerOS {
       }
 
       function section(key: "mmioAperture" | "iommu"): Record<string, unknown> {
-        if (!Object.hasOwn(draftSpec, key)) {
+        if (!Object.hasOwn(machineSpec, key)) {
           fail(`MachineSpec ${key} is missing`);
         }
-        const value: unknown = draftSpec[key];
+        const value: unknown = machineSpec[key];
         if (!isRecord(value)) {
           fail(`MachineSpec ${key} is missing`);
         }

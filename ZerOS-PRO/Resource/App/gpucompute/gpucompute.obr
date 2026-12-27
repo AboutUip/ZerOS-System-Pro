@@ -1,0 +1,90 @@
+/* 客机 ZGP2 通用计算入口验收：通过 obr.gpu 在客机内存上运行 dispatch/reduce，
+   逐项核对结果并确认结果字节已经写回调用方窗口。不画控制台，不改系统状态。 */
+#VERSION 2
+import memory;
+import obr.gpu;
+import obr.proc.proc;
+import obr.sys.print;
+
+const long Elements = 4096L;
+
+deRfun putNum(long home, long value): void {
+  if (value < 0L) {
+    obr::print::byte(home, 45L);
+    value = 0L - value;
+  }
+  long div = 1L;
+  while (div < 1000000000L && value / div >= 10L) {
+    div = div * 10L;
+  }
+  while (div > 0L) {
+    obr::print::byte(home, 48L + (value / div) % 10L);
+    div = div / 10L;
+  }
+}
+
+deRfun finish(long home, long code): int {
+  obr::print::flush(home);
+  obr::proc::exit(home, code);
+  return (int)code;
+}
+
+deRfun main(): int {
+  long home = obr::proc::home();
+  long base = obr::proc::bytes(home);
+  long left = base;
+  long right = base + Elements * 32L;
+  long out = base + Elements * 64L;
+  long reduced = base + Elements * 96L;
+  long i = 0L;
+  while (i < Elements) {
+    long a = (i * 2654435761L + 12345L) & 2147483647L;
+    long b = (i * 40503L + (i & 255L)) & 2147483647L;
+    memory::store32(a, left + i * 32L);
+    memory::store32(b, right + i * 32L);
+    memory::store32(0L, out + i * 32L);
+    i = i + 1L;
+  }
+  long wrote = obr::gpu::dispatch(out, left, right, Elements, 0L);
+  long mismatches = 0L;
+  i = 0L;
+  while (i < Elements) {
+    long a = memory::load32(left + i * 32L) & 4294967295L;
+    long b = memory::load32(right + i * 32L) & 4294967295L;
+    long got = memory::load32(out + i * 32L) & 4294967295L;
+    long want = (a + b) & 4294967295L;
+    if (got != want) {
+      mismatches = mismatches + 1L;
+    }
+    i = i + 1L;
+  }
+  long expectedXor = 0L;
+  i = 0L;
+  while (i < Elements) {
+    expectedXor = (expectedXor ^ (memory::load32(left + i * 32L) & 4294967295L)) & 4294967295L;
+    i = i + 1L;
+  }
+  memory::store32(0L, reduced);
+  long reducedBytes = obr::gpu::reduce(reduced, left, Elements, 3L);
+  long gotXor = memory::load32(reduced) & 4294967295L;
+  if (wrote != Elements * 4L || reducedBytes != 4L || mismatches != 0L || gotXor != expectedXor) {
+    obr::print::text(home, "gpucompute fail wrote=");
+    putNum(home, wrote);
+    obr::print::text(home, " reduce=");
+    putNum(home, reducedBytes);
+    obr::print::text(home, " mismatch=");
+    putNum(home, mismatches);
+    obr::print::text(home, " xor=");
+    putNum(home, gotXor);
+    obr::print::text(home, " expect=");
+    putNum(home, expectedXor);
+    obr::print::text(home, "\n");
+    return finish(home, 1L);
+  }
+  obr::print::text(home, "gpucompute ok elements=");
+  putNum(home, Elements);
+  obr::print::text(home, " xor=");
+  putNum(home, gotXor);
+  obr::print::text(home, "\n");
+  return finish(home, 0L);
+}

@@ -40,7 +40,7 @@
 
 画布的 `width` / `height` 属性就是分辨率。
 
-auto 不是 ZDP1 的一档分辨率。设置里选了 auto 之后，页面听 `window` 的 `resize`，用画布内容盒的整数宽高调用换帧，再 `PublishPanel`，客程序下一次 `obr::ui::width` / `height` 就看到新尺寸。固定的五档不跟窗口。选了 auto 不用刷新页面。模式记在 `/boot/display` 的第五个八位组：`1` 是 auto，`0` 是固定档；文件只有四个八位组时仍是固定档。
+auto 不是 ZDP1 的一档分辨率。设置里选了 auto 之后，页面听 `window` 的 `resize` 和 `devicePixelRatio` 变化，用画布内容盒的 CSS 宽高乘以 `devicePixelRatio` 收成设备物理像素后调用换帧，再 `PublishPanel`，客程序下一次 `obr::ui::width` / `height` 就看到新尺寸；一个帧缓冲像素对应一个物理屏幕像素，浏览器不再把 2048 位图拉伸成 2560 屏幕像素。固定的五档不跟窗口，按设备物理像素一比一显示。选了 auto 不用刷新页面。模式记在 `/boot/display` 的第五个八位组：`1` 是 auto，`0` 是固定档；文件只有四个八位组时仍是固定档。
 
 ## 页面封印不是协议
 

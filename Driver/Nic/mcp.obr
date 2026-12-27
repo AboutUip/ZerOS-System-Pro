@@ -4,6 +4,15 @@
    响应仍由 https 写在 ReplyAt。result 写在 resultAt，长度写在 resultLenAt。 */
 import mcp;
 import memory;
+import obr.sys.os;
+
+deRfun mcpNow(long home): long {
+  long status = obr::os::svc(30L);
+  if (status != 0L) {
+    return 0L;
+  }
+  return memory::load64(home + 128L);
+}
 
 deRfun octet(long base, long index): long {
   return memory::loadOctet(base + index * 8L) & 255L;
@@ -24,7 +33,7 @@ deRfun mcp::resultLenAt(long home): long {
 }
 
 deRfun mcp::requestAt(long home): long {
-  /* 1179648。在结果长度字和 SSE 事件块之后，也不落进 589824 的接收槽。 */
+  /* 1179648。在结果长度字和 SSE 事件块之后，不落进 TCP 接收帧/环区。 */
   return home + 65536L * 18L;
 }
 
@@ -525,11 +534,11 @@ deRfun mcp::accept(long home, long body, long count): long {
   return 0L;
 }
 
-deRfun postJson(long home, string url, string keyName, string keyValue, long bodyLen): long {
+deRfun postJson(long home, string url, string keyName, string keyValue, long bodyLen, long timeoutMs): long {
   if (bodyLen < 0L) {
     return bodyLen;
   }
-  long status = https::request(home, "POST", url, keyName, keyValue, mcp::requestAt(home), bodyLen, mcp::Timeout);
+  long status = https::request(home, "POST", url, keyName, keyValue, mcp::requestAt(home), bodyLen, timeoutMs);
   if (status < 0L) {
     return status;
   }
@@ -547,11 +556,12 @@ deRfun mcp::initialize(long home, string url, string keyName, string keyValue): 
   if ((long)length(url) < 1L) {
     return -1L;
   }
+  long deadline = mcpNow(home) + mcp::Timeout;
   long wrote = mcp::packInitialize(mcp::requestAt(home));
   if (wrote < 0L) {
     return wrote;
   }
-  long got = postJson(home, url, keyName, keyValue, wrote);
+  long got = postJson(home, url, keyName, keyValue, wrote, mcp::Timeout);
   if (got != 0L) {
     return got;
   }
@@ -560,7 +570,11 @@ deRfun mcp::initialize(long home, string url, string keyName, string keyValue): 
   if (note < 0L) {
     return note;
   }
-  long status = https::request(home, "POST", url, keyName, keyValue, mcp::requestAt(home), note, mcp::Timeout);
+  long left = deadline - mcpNow(home);
+  if (left < 0L) {
+    left = 0L;
+  }
+  long status = https::request(home, "POST", url, keyName, keyValue, mcp::requestAt(home), note, left);
   if (status < 0L) {
     return status;
   }
@@ -575,7 +589,7 @@ deRfun mcp::toolsList(long home, string url, string keyName, string keyValue): l
   if (wrote < 0L) {
     return wrote;
   }
-  return postJson(home, url, keyName, keyValue, wrote);
+  return postJson(home, url, keyName, keyValue, wrote, mcp::Timeout);
 }
 
 deRfun mcp::toolsCall(long home, string url, string keyName, string keyValue, string name, string argsJson): long {
@@ -586,5 +600,5 @@ deRfun mcp::toolsCall(long home, string url, string keyName, string keyValue, st
   if (wrote < 0L) {
     return wrote;
   }
-  return postJson(home, url, keyName, keyValue, wrote);
+  return postJson(home, url, keyName, keyValue, wrote, mcp::Timeout);
 }

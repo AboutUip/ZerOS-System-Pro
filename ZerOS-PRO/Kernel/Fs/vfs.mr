@@ -1,5 +1,8 @@
 /* 只读 VFS：initramfs 静态表 + 路径查找；NAS 路径随后接上。
    节点索引是稳定句柄；真正的 inode/dentry 对象随后接入。 */
+/* 统一路径上限：与 procUserCStringOk、sysconf PATH_MAX、obr::path::norm 一致。 */
+const long VfsPathMax = 8192L;
+const long VfsNameMax = 512L;
 struct VfsNode {
   long kind;
   long size;
@@ -13,8 +16,13 @@ struct VfsNode {
 
 deRfun vfsInit(): long;
 deRfun vfsCapacity(): long;
+deRfun vfsSystem(long node): long;
+deRfun vfsCapacityCheck(): long;
 deRfun vfsLookup(string path): long;
 deRfun vfsLookupUser(long address): long;
+deRfun vfsIndexAdd(long node): void;
+deRfun vfsIndexRemove(long node): void;
+deRfun vfsIndexRebuild(): void;
 /* 相对路径解析：cwd 是当前目录节点；绝对路径直接走 vfsLookupUser。 */
 deRfun vfsResolveUser(long cwd, long address): long;
 deRfun vfsPathOf(long node): string;
@@ -35,6 +43,14 @@ deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long;
 deRfun vfsRenameUser(long cwd, long oldAddress, long newAddress, long uid, long caps): long;
 /* want: bit2 read、bit1 write、bit0 exec；返回 0 允许，-1 拒绝。 */
 deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long;
+/* 按进程有效身份与附加组判断静态 VFS 节点权限。 */
+deRfun vfsPermitPid(long node, long pid, long caps, long want): long;
+/* NAS 路径权限：0 允许，-1 拒绝，2 不存在。counted 为计数字符串位地址。 */
+deRfun nasPermitPath(long counted, long pid, long caps, long want): long;
+/* NAS 父目录写+执行检查：0 允许，-1 拒绝。 */
+deRfun nasPermitParent(long counted, long pid, long caps): long;
+deRfun nasPathEqual(long counted, string path): long;
+deRfun nasPathUnderEtc(long counted): long;
 /* 从用户 C 路径取 basename，匹配 /bin/<name>，返回节点或 -2。 */
 deRfun vfsBinNode(long address): long;
 deRfun vfsData(long node): string;

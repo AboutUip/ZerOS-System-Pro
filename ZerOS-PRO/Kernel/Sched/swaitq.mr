@@ -1,11 +1,41 @@
-/* shared-page product waitqueue interface (staged; not wired yet). */
+/* product waitqueue interface: dynamic slots and queue sequences. */
+/* Runtime per-object event waitqueue families. */
+const long SwqEventTimer = 1L;
+const long SwqEventConsole = 2L;
+const long SwqEventPtyIn = 3L;
+const long SwqEventPtyOut = 4L;
+const long SwqEventPipe = 5L;
+const long SwqEventProcWait = 6L;
+const long SwqEventInitialQueue = 32L;
+const long SwqEventInitialMap = 8L;
+deRfun swqSlotCapacity(): long;
+deRfun swqQueueCapacity(): long;
 deRfun swqReset(): void;
 deRfun swqSeq(long queue): long;
 deRfun swqWait(long queue, long tid, long expected): long;
 deRfun swqSetDeadline(long queue, long tid, long deadline): long;
 deRfun swqWake(long queue, long count): long;
 deRfun swqTimer(long queue, long now): long;
+deRfun swqTimerAll(long now): long;
 deRfun swqWoken(long queue, long tid): long;
+/* 原子 wake->runnable 所需的事务辅助：查看/枚举/回滚/消费 WOKEN 槽。 */
+deRfun swqWokenPending(long queue): long;
+deRfun swqNextWokenSlot(long queue, long afterSlot): long;
+deRfun swqSlotTid(long slot): long;
+deRfun swqRollbackWokenSlot(long slot): long;
+deRfun swqConsumeWokenSlot(long slot): long;
+deRfun swqRestoreSeq(long queue, long value): long;
 deRfun swqRemove(long queue, long tid): long;
 deRfun swqWaiting(long queue): long;
+deRfun swqSlotState(long slot): long;
+deRfun swqPlant(long slot, long queue, long tid, long state): void;
 deRfun swqSelfTest(): long;
+deRfun swqEpoch(): long;
+/* Runtime per-object event queue registry and ready-queue wake hints. */
+deRfun swqEventQueueFor(long which, long id): long;
+deRfun swqEventQueue(long which, long id): long;
+deRfun swqEventWake(long which, long id, long count): long;
+deRfun swqEventTimer(long queue, long now): long;
+deRfun swqMarkReady(long queue): void;
+deRfun swqReadyNext(): long;
+deRfun swqReadyPending(): long;

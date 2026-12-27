@@ -314,7 +314,7 @@ total=... top=...
 
 手工把单个 `.obr` 编译进 `Hardware/Nas/Root/bin` 只适合语法检查，不能作为运行时证据：NAS/内核会按整根布局装入，零散替换容易出现旧二进制或半写入。运行时验收统一走：
 
-1. **编译器**：跑 `Compiler/ObrCompiler/build.ps1`（Linux/WSL 用 `Compiler/ObrCompiler/build.sh`）；仓库内跑 `Compiler/ObrCompiler/tools/golden-check.mjs` 和 `method-meter.mjs`。`<local-dev-root>/Debug/plan2/regress.mjs` 是本地探针，干净克隆没有时跳过。
+1. **编译器**：跑 `Compiler/ObrCompiler/build.ps1`（Linux/WSL 用 `Compiler/ObrCompiler/build.sh`）；仓库内跑 `Compiler/ObrCompiler/tools/golden-check.mjs` 和 `method-meter.mjs`。`node Toolchain/gate.mjs` 的第 1 件直接运行同一构建脚本的 ctest，不再依赖本地例子回归探针。第 5 件直接运行 `Compiler/ObrLanguageTools/test/language.test.js` 与 `compiler.test.js`。
 2. **整根客映像**：`node ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs`。失败时按报错文件复现；不要在失败的根上继续手工补二进制。成功后确认 `Root/kernel/start`、`Root/bin/*` 时间戳一致。
 3. **服务重启**：重开 NAS（`node ZerOS-PRO/Hardware/Nas/Server/serve.mjs`）与 Vite 5173；确认 `boot/debug` 字节 01。
 4. **ztrace 冒烟**：`ztrace --command "pwd"` 回提示符、`errors=0`；再跑全量语料（171 条）。

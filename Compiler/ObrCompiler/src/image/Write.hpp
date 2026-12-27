@@ -16,4 +16,7 @@ namespace obr {
  */
 void writeProgramBinary(const std::string& path, const std::string& zapText, const Unit& unit, const std::vector<DebugSite>* sites);
 
+/** 公开 .zap 文本：把内部 place.addr 数据地址标记还原为普通 place。 */
+std::string publicZap(const std::string& text);
+
 }  // namespace obr

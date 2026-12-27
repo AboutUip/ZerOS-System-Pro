@@ -40,7 +40,7 @@ export namespace ZerOS {
       /* -------------------------------------------------------------------- */
 
       /**
-       * 浅切刚完成时，每一块的 NestingDepth 必须为 1（ZMP1 §4.16）。
+       * 浅切刚完成时，每一块的 NestingDepth 必须为 1（ZMP2 §4.16）。
        * 1 表示这块占住第一层。子块的深度由 Deepen 写成父深度 + 1，不用本常量。
        */
       export const NestingDepthAtShallowCut: Uint32Root.Hardware.Memory.Uint32 =
@@ -99,39 +99,39 @@ export namespace ZerOS {
        */
       export class MemoryBlock {
         /**
-         * 所属浅切根的下标（ZMP1 §4.16 / §4.21）。
+         * 所属浅切根的下标（ZMP2 §4.16 / §4.21）。
          * 根块：0 ≤ BlockIndex < ShallowDimension。
          * 子块：抄父块的 BlockIndex，不另占一个全局下标。
          */
         public readonly BlockIndex: Uint32Root.Hardware.Memory.Uint32;
 
         /**
-         * 子块在父块 Children 里的下标（ZMP1 §4.21）。
+         * 子块在父块 Children 里的下标（ZMP2 §4.21）。
          * 浅切根没有这个身份，官方用 null 表示协议上的「不适用」。
          */
         public readonly ChildIndex: Uint32Root.Hardware.Memory.Uint32 | null;
 
         /**
-         * 当前嵌套深度（ZMP1 §4.16）。
+         * 当前嵌套深度（ZMP2 §4.16）。
          * 浅切根为 1。子块为父深度 + 1，并且不得超过 DeepDimension。
          * Deepen 不改写本字段。
          */
         public readonly NestingDepth: Uint32Root.Hardware.Memory.Uint32;
 
         /**
-         * 本块覆盖的位元个数（ZMP1 §4.20）。
+         * 本块覆盖的位元个数（ZMP2 §4.20）。
          * 必须是 Uint32。浅切时若有一块更长，整次浅切失败，不会留下半截序列。
          */
         public readonly BitLength: Uint32Root.Hardware.Memory.Uint32;
 
         /**
-         * 直接子块（ZMP1 §4.21）。浅切完成时为空。
+         * 直接子块（ZMP2 §4.21）。浅切完成时为空。
          * Deepen 成功后长度等于 ShallowDimension，并按 ChildIndex 升序冻结。
          */
         public Children: readonly MemoryBlock[];
 
         /**
-         * 浅切根的主人（ZMP1 §4.26）。null 表示还没有人领取。
+         * 浅切根的主人（ZMP2 §4.26）。null 表示还没有人领取。
          * 子块不单独领取，始终保持 null。
          */
         public Owner: Uint32Root.Hardware.Memory.Uint32 | null;
@@ -183,7 +183,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 读取本块内的一个位元（ZMP1 §4.20 规范方法名 `ReadBit`）。
+         * 读取本块内的一个位元（ZMP2 §4.20 规范方法名 `ReadBit`）。
          * 偏移先过本块的 BitLength；通过之后才转交颗粒，颗粒再检查自己是否 0x4。
          */
         public ReadBit(
@@ -211,7 +211,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 写入本块内的一个位元（ZMP1 §4.20 规范方法名 `WriteBit`）。
+         * 写入本块内的一个位元（ZMP2 §4.20 规范方法名 `WriteBit`）。
          * 只改映射到的那一位。偏移非法时存储体不变，异常记在总控上。
          */
         public WriteBit(
@@ -240,7 +240,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 把本块再切一刀（ZMP1 §4.21 规范方法名 `Deepen`）。
+         * 把本块再切一刀（ZMP2 §4.21 规范方法名 `Deepen`）。
          *
          * 检查顺序：先看深度是否已经到顶，再看是否已经有子块。
          * 成功时父块的 NestingDepth 与 BitLength 都不变，存储体也不变。
@@ -374,7 +374,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 读取块内一个八位组（ZMP1 §4.25 规范方法名 `ReadOctet`）。
+         * 读取块内一个八位组（ZMP2 §4.25 规范方法名 `ReadOctet`）。
          * 这一组是块内连续 8 个位元，位元 0 是最低有效位。不必对齐颗粒的八位组边界。
          */
         public ReadOctet(
@@ -409,7 +409,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 写入块内一个八位组（ZMP1 §4.25 规范方法名 `WriteOctet`）。
+         * 写入块内一个八位组（ZMP2 §4.25 规范方法名 `WriteOctet`）。
          * 先确认 8 个位元都落在块内，再改它们。非法值不改存储体。
          */
         public WriteOctet(
@@ -472,7 +472,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 读取块内一个小端整数（ZMP1 §4.25 规范方法名 `ReadInteger`）。
+         * 读取块内一个小端整数（ZMP2 §4.25 规范方法名 `ReadInteger`）。
          * 宽度 2、4、8，按块内八位组计，最低下标是最低有效字节。
          */
         public ReadInteger(
@@ -529,7 +529,7 @@ export namespace ZerOS {
         }
 
         /**
-         * 写入块内一个小端整数（ZMP1 §4.25 规范方法名 `WriteInteger`）。
+         * 写入块内一个小端整数（ZMP2 §4.25 规范方法名 `WriteInteger`）。
          * 跨度或值不合法时不改存储体。
          */
         public WriteInteger(

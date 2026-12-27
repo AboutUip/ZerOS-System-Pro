@@ -179,8 +179,10 @@ namespace sema {
   void Checker::validateDesc(const std::string& desc) {
     /* M-B：槽密度区不用 span——集合元素不能是 span（元素槽是一字，span 是两字值）。 */
     if (desc.rfind("span[", 0) == 0) fail("集合元素不能是 span");
-    /* M-G：union 是裸重解释的值，集合元素没有装箱通道。 */
-    if (findUnion(desc) != nullptr) fail("集合元素不能是 union");
+    /* M-G：union 是裸重解释的值，集合元素没有装箱通道。显式 -zbin 后端已实现
+       array/list 的内联 union 元素搬运（值块拷贝、下标地址、for-in），set/map 键
+       仍由各自的键类型检查拒绝。旧默认后端保持原拒绝语义。 */
+    if (!zcp3_ && findUnion(desc) != nullptr) fail("集合元素不能是 union");
     if (desc.rfind("array[", 0) == 0 || desc.rfind("list[", 0) == 0 || desc.rfind("set[", 0) == 0) {
       validateDesc(unwrap(desc));
       return;

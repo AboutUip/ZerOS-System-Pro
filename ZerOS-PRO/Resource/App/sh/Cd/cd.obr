@@ -10,21 +10,20 @@ import parse;
 import draw;
 import work;
 import cd;
+import memory;
 
 
 /* 包一层 __zap__ 块是内联护栏：导入调用只留在这层包装里。
    ZAP 映像的导入调用点上限 256，包装被内联展开会把每个调用点都变成一次导入引用。 */
 deRfun u8(long addr): long {
-  __zap__ {
-  }
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
 }
 
 
 /* 把相对路径收成绝对路径，写进 dest。成功返回长度，失败返回 -1。 */
 deRfun normalize(long work, long rel, long relLen): long {
   long got = 0L;
-  long cwdLen = obr::oct::le64(cwdLenAt(work));
+  long cwdLen = (memory::load64(cwdLenAt(work)));
   if (obr::path::norm(cwdAt(work), cwdLen, rel, relLen, destAt(work), scratchAt(work), &got) != 0L) {
     return -1L;
   }
@@ -33,17 +32,17 @@ deRfun normalize(long work, long rel, long relLen): long {
 
 
 deRfun setCwd(long work, long addr, long count): void {
-  if (count < 1L || count > 512L) {
+  if (count < 1L || count > 8192L) {
     return;
   }
-  obr::oct::copy(addr, cwdAt(work), count);
-  obr::oct::le64(cwdLenAt(work), count);
+  memory::move(cwdAt(work), addr, count);
+  memory::store64(count, cwdLenAt(work));
 }
 
 
 /* 当前目录先抄出来。normalize 会占用 scratch，不能把旧路径放在那里。 */
 deRfun oldCwdAt(long work): long {
-  return work + 36000L;
+  return work + 393216L;
 }
 
 
@@ -53,7 +52,7 @@ deRfun cdText(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -71,7 +70,7 @@ deRfun cdSpan(long home, long addr, long count): void {
     }
     long index = 0L;
     while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
+      memory::storeOctet(u8(addr + (offset + index) * 8L), (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -178,12 +177,12 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
           if (out == 1L && u8(dest) == 47L) {
             out = 0L;
           }
-          if (size > 512L || out + 1L + size > 512L) {
+          if (size > 8192L || out + 1L + size > 8192L) {
             return -3L;
           }
-          obr::oct::put(dest + out * 8L, 0L, 47L);
+          memory::storeOctet(47L, (dest + out * 8L) + (0L) * 8L);
           out = out + 1L;
-          obr::oct::copy(addr + start * 8L, dest + out * 8L, size);
+          memory::move(dest + out * 8L, addr + start * 8L, size);
           out = out + size;
         }
       }
@@ -191,7 +190,7 @@ deRfun foldCd(long home, long work, long base, long baseLen, long rel, long relL
     pass = pass + 1L;
   }
   if (out < 1L) {
-    obr::oct::put(dest, 0L, 47L);
+    memory::storeOctet(47L, (dest) + (0L) * 8L);
     out = 1L;
   }
   return out;
@@ -243,10 +242,10 @@ deRfun pullCwd(long home, long dest): long {
     return -1L;
   }
   long count = obr::proc::slot(home, 256L);
-  if (count < 1L || count > 512L) {
+  if (count < 1L || count > 8192L) {
     return -1L;
   }
-  obr::oct::copy(obr::proc::bytes(home), dest, count);
+  memory::move(dest, obr::proc::bytes(home), count);
   return count;
 }
 
@@ -255,8 +254,8 @@ deRfun pullCwd(long home, long dest): long {
    -P 成功后再取 getcwd，作为 pwd -P 会打印的那条；读不到就走回旧目录。
    成功才写 PWD 和 OLDPWD。要打印时写的是这条新绝对路径，走标准输出。 */
 deRfun applyCd(long home, long work, long env, long pathLen, long logical, long printPath): long {
-  long oldLen = obr::oct::le64(cwdLenAt(work));
-  obr::oct::copy(cwdAt(work), oldCwdAt(work), oldLen);
+  long oldLen = (memory::load64(cwdLenAt(work)));
+  memory::move(oldCwdAt(work), cwdAt(work), oldLen);
   plantRaw(home, destAt(work), pathLen);
   long status = obr::proc::chdir(home);
   if (status != 0L) {
@@ -297,7 +296,7 @@ deRfun applyCd(long home, long work, long env, long pathLen, long logical, long 
 
 /* 把 CDPATH 的一段和目录名拼到 join。空段或单独一个点就是目录名本身。 */
 deRfun joinCd(long work, long comp, long compLen, long rel, long relLen): long {
-  long at = work + 42000L;
+  long at = joinAt(work);
   long filled = 0L;
   long bare = 0L;
   if (compLen == 0L) {
@@ -307,22 +306,22 @@ deRfun joinCd(long work, long comp, long compLen, long rel, long relLen): long {
     bare = 1L;
   }
   if (bare == 0L) {
-    if (compLen + 1L + relLen > 1024L) {
+    if (compLen + 1L + relLen > 8192L) {
       return -1L;
     }
-    obr::oct::copy(comp, at, compLen);
+    memory::move(at, comp, compLen);
     filled = compLen;
     if (u8(at + (filled - 1L) * 8L) != 47L) {
-      obr::oct::put(at + filled * 8L, 0L, 47L);
+      memory::storeOctet(47L, (at + filled * 8L) + (0L) * 8L);
       filled = filled + 1L;
     }
-    obr::oct::copy(rel, at + filled * 8L, relLen);
+    memory::move(at + filled * 8L, rel, relLen);
     return filled + relLen;
   }
-  if (relLen > 1024L) {
+  if (relLen > 8192L) {
     return -1L;
   }
-  obr::oct::copy(rel, at, relLen);
+  memory::move(at, rel, relLen);
   return relLen;
 }
 
@@ -396,7 +395,7 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
   }
   /* -L 用壳上的 PWD。-P 且操作数相对时用内核的当前目录，.. 才是物理上的上一层。 */
   long base = cwdAt(work);
-  long baseLen = obr::oct::le64(cwdLenAt(work));
+  long baseLen = (memory::load64(cwdLenAt(work)));
   if (logical == 0L && u8(rel) != 47L) {
     baseLen = pullCwd(home, paintAt(work));
     if (baseLen < 1L) {
@@ -422,7 +421,7 @@ deRfun doCd(long home, long work, long cmd, long env, long begin): long {
         long compLen = cursor - start;
         long joined = joinCd(work, cdVal + start * 8L, compLen, rel, relLen);
         if (joined > 0L) {
-          got = lookDir(home, work, base, baseLen, work + 42000L, joined);
+          got = lookDir(home, work, base, baseLen, joinAt(work), joined);
           if (got > 0L) {
             found = 1L;
             if (compLen > 0L && (compLen != 1L || u8(cdVal + start * 8L) != 46L)) {

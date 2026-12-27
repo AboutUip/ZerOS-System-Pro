@@ -17,14 +17,17 @@
    不保留上下文行，所以没有 -A、-B、-C。输入本来就是八位组，没有单独的二进制探测，所以没有 -a。
    -h 是帮助，不是不写文件名。obr.stat.lstat 能区分符号链接，但它调用 obr.sys，这里不 import obr.sys，
    所以 -R 不另做；-r 走 proc::stat，会跟着链接进入目录。
-   至多 32 个模式。每个模式不含换行至多 512 个八位组。行不含分隔字节超过 8192 就是 line too long。
-   字符就是八位组。-F 是字面搜索。0 个模式时任何行都不匹配；再加 -v 则每一行都选中。 */
+    模式个数、模式长度、模式文件、一行正文、编译指令/字符类/槽位、回溯栈都不再设固定上限：
+    模式正文与行缓存放堆上按需增长，表达式缓冲区按需增长，模式文件流式拆行，执行每 4096 步让出一次处理器以响应取消。
+    字符就是八位组。-F 是字面搜索。0 个模式时任何行都不匹配；再加 -v 则每一行都选中。 */
 #DYN
 import obr.sys.print;
 import obr.sys.oct;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.text.text;
+import obr.proc.yield;
+import memory;
 
 deRfun get64(long addr): long {
   return *(long*)addr;
@@ -32,44 +35,6 @@ deRfun get64(long addr): long {
 
 deRfun put64(long addr, long value): void {
   *(long*)addr = value;
-}
-
-/* 模式个数、单条模式、模式文件、一行正文。正好卡在上限上仍然合法。 */
-deRfun patMax(): long {
-  return 32L;
-}
-
-deRfun patTextMax(): long {
-  return 512L;
-}
-
-deRfun fileTextMax(): long {
-  return 8192L;
-}
-
-deRfun lineMax(): long {
-  return 8192L;
-}
-
-deRfun chunkMax(): long {
-  return 4096L;
-}
-
-deRfun insMax(): long {
-  return 4096L;
-}
-
-deRfun classMax(): long {
-  return 128L;
-}
-
-/* 复杂量词每个用三个槽。直线量词不占槽。 */
-deRfun slotMax(): long {
-  return 64L;
-}
-
-deRfun frameMax(): long {
-  return 1024L;
 }
 
 /* 帧头 28 个字，后面 64 个槽。0 是备用程序计数器，1 是字符串位置，
@@ -108,12 +73,26 @@ struct Box {
   long silent;
   long invert;
   long whole;
-  long pats;
   long npat;
+  long patOffs;
+  long patCap;
+  long patBody;
+  long patLen;
+  long patBodyCap;
   long info;
+  long infoCap;
   long caps;
   long slots;
+  long slotMax;
   long stack;
+  long frameCap;
+  long jumpBuf;
+  long jumpCap;
+  long scratchBuf;
+  long scratchCap;
+  long lineBuf;
+  long lineCap;
+  long stage;
   long trial;
   long snap;
   long many;
@@ -122,14 +101,19 @@ struct Box {
   long cap;
   long delim;
   long headed;
+  long work;
+  long oom;
 }
 
-/* 编译一个模式。err 1 是非法模式，2 是太复杂。jumps 记下还没填的跳转。 */
+/* 编译一个模式。err 1 是非法模式，2 是太复杂，3 是内存不足。各缓冲区按需增长。 */
 struct Prog {
+  long home;
   long code;
   long count;
+  long codeCap;
   long classes;
   long classCount;
+  long classCap;
   long slotCount;
   long groups;
   long ere;
@@ -137,11 +121,160 @@ struct Prog {
   long err;
   long jumps;
   long jumpTop;
+  long jumpCap;
   long scratch;
+  long scratchCap;
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
+  return (memory::loadOctet(addr) & 255L);
+}
+
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    if (oldUsed <= 1024L) {
+      long copyIndex = 0L;
+      while (copyIndex < oldUsed) {
+        memory::storeOctet(u8(ptr + copyIndex * 8L), block + copyIndex * 8L);
+        copyIndex = copyIndex + 1L;
+      }
+    } else {
+      memory::move(block, ptr, oldUsed);
+    }
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
+}
+
+deRfun appendDyn(long home, long* bufPtr, long* capPtr, long* lenPtr, long addr, long count): long {
+  if (count < 1L) {
+    return 1L;
+  }
+  long have = *lenPtr;
+  long need = have + count;
+  if (need > *capPtr) {
+    long nextCap = *capPtr;
+    long grown = growBytes(home, *bufPtr, *capPtr, have, need, &nextCap);
+    if (grown == 0L) {
+      writeErr(home, "grep: out of memory\n");
+      return 0L;
+    }
+    *bufPtr = grown;
+    *capPtr = nextCap;
+  }
+  if (count <= 64L) {
+    long index = 0L;
+    while (index < count) {
+      memory::storeOctet(u8(addr + index * 8L), *bufPtr + (have + index) * 8L);
+      index = index + 1L;
+    }
+  } else {
+    memory::move(*bufPtr + have * 8L, addr, count);
+  }
+  *lenPtr = need;
+  return 1L;
+}
+
+deRfun appendLine(Box* box, long* lineLen, long addr, long count): long {
+  if (count < 1L) {
+    return 1L;
+  }
+  long have = *lineLen;
+  long need = have + count;
+  if (need > box.lineCap) {
+    long nextCap = box.lineCap;
+    long grown = growBytes(box.home, box.lineBuf, box.lineCap, have, need, &nextCap);
+    if (grown == 0L) {
+      writeErr(box.home, "grep: out of memory\n");
+      box.oom = 1L;
+      return 0L;
+    }
+    box.lineBuf = grown;
+    box.lineCap = nextCap;
+  }
+  if (count <= 64L) {
+    long index = 0L;
+    while (index < count) {
+      memory::storeOctet(u8(addr + index * 8L), box.lineBuf + (have + index) * 8L);
+      index = index + 1L;
+    }
+  } else {
+    memory::move(box.lineBuf + have * 8L, addr, count);
+  }
+  *lineLen = need;
+  return 1L;
+}
+
+deRfun progressYield(): void {
+  try {
+    obr::yield::once();
+  } catch (fail ignored) {
+    long unused = ignored.code;
+    if (unused == unused) {
+    }
+  }
+}
+
+deRfun ensureFrame(Box* box, long depth): long {
+  if (depth < box.frameCap) {
+    return 1L;
+  }
+  long next = box.frameCap;
+  if (next < 16L) {
+    next = 16L;
+  }
+  while (next <= depth) {
+    if (next > 1152921504606846975L / 2L) {
+      next = depth + 1L;
+      break;
+    }
+    next = next * 2L;
+  }
+  long strideBytes = frameWords() * 8L;
+  long oldBytes = box.frameCap * strideBytes;
+  long needBytes = next * strideBytes;
+  long nextCap = oldBytes;
+  long grown = growBytes(box.home, box.stack, oldBytes, oldBytes, needBytes, &nextCap);
+  if (grown == 0L) {
+    writeErr(box.home, "grep: out of memory\n");
+    box.oom = 1L;
+    return 0L;
+  }
+  box.stack = grown;
+  box.frameCap = nextCap / strideBytes;
+  return 1L;
 }
 
 deRfun copyWords(long from, long to, long count): void {
@@ -172,12 +305,45 @@ deRfun putIns(long code, long pc, long op, long a, long b, long c, long d, long 
   put64(at + 448L, 0L);
 }
 
+deRfun ensureProgCode(Prog* p, long insCount): long {
+  long need = insCount * 64L;
+  if (need <= p.codeCap) {
+    return 1L;
+  }
+  long nextCap = p.codeCap;
+  long oldUsed = p.count * 64L;
+  long grown = growBytes(p.home, p.code, p.codeCap, oldUsed, need, &nextCap);
+  if (grown == 0L) {
+    writeErr(p.home, "grep: out of memory\n");
+    p.err = 3L;
+    return 0L;
+  }
+  p.code = grown;
+  p.codeCap = nextCap;
+  return 1L;
+}
+
+deRfun ensureProgScratch(Prog* p, long bytes): long {
+  if (bytes <= p.scratchCap) {
+    return 1L;
+  }
+  long nextCap = p.scratchCap;
+  long grown = growBytes(p.home, p.scratch, p.scratchCap, 0L, bytes, &nextCap);
+  if (grown == 0L) {
+    writeErr(p.home, "grep: out of memory\n");
+    p.err = 3L;
+    return 0L;
+  }
+  p.scratch = grown;
+  p.scratchCap = nextCap;
+  return 1L;
+}
+
 deRfun emit(Prog* p, long op, long a, long b, long c, long d, long e): long {
   if (p.err != 0L) {
     return 0L;
   }
-  if (p.count >= insMax()) {
-    p.err = 2L;
+  if (ensureProgCode(p, p.count + 1L) == 0L) {
     return 0L;
   }
   long index = p.count;
@@ -196,7 +362,7 @@ deRfun writeErr(long home, string text): void {
   long count = raw;
   long index = 0L;
   while (index < count) {
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, text[index]);
+    memory::storeOctet(text[index], (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   if (count > 0L) {
@@ -208,12 +374,12 @@ deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long index = 0L;
     while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
+      memory::storeOctet(u8(addr + (offset + index) * 8L), (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
       index = index + 1L;
     }
     obr::proc::write(home, 2L, 0L, chunk);
@@ -232,7 +398,9 @@ deRfun miss(long home, long addr, long count, long silent): void {
 
 deRfun plant(long home, long addr, long count): void {
   put64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  if (count > 0L) {
+    memory::move(obr::proc::path(home) + 64L, addr, count);
+  }
 }
 
 deRfun isDash(long addr, long count): long {
@@ -249,7 +417,7 @@ deRfun openRead(long home, long addr, long count, long silent, long* fd): long {
     *fd = 0L;
     return 0L;
   }
-  if (count < 0L || count > fileTextMax()) {
+  if (count < 0L || count > 8192L) {
     miss(home, addr, count, silent);
     return 1L;
   }
@@ -273,7 +441,7 @@ deRfun shut(long home, long fd): void {
 deRfun sideBuf(long home): long {
   static long storage = 0L;
   if (storage == 0L || storage < home) {
-    storage = obr::proc::alloc(home, 4096L * 8L);
+    storage = obr::proc::alloc(home, obr::proc::ioOctets() * 8L);
   }
   return storage;
 }
@@ -287,10 +455,10 @@ deRfun writeReady(long home, long* place, long count): long {
   }
   while (pending > 0L) {
     long chunk = pending;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
-    obr::oct::copy(obr::proc::bytes(home), buf, chunk);
+    memory::move(buf, obr::proc::bytes(home), chunk);
     if (obr::print::out(home, buf, chunk) != 0L) {
       writeErr(home, "grep: write error\n");
       return 1L;
@@ -298,7 +466,7 @@ deRfun writeReady(long home, long* place, long count): long {
     pending = pending - chunk;
     *place = *place + chunk;
     if (pending > 0L) {
-      obr::oct::copy(obr::proc::bytes(home) + chunk * 8L, obr::proc::bytes(home), pending);
+      memory::move(obr::proc::bytes(home), obr::proc::bytes(home) + chunk * 8L, pending);
     }
   }
   return 0L;
@@ -308,10 +476,10 @@ deRfun emitSpan(long home, long* place, long addr, long count): long {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
-    obr::oct::copy(addr + offset * 8L, obr::proc::bytes(home), chunk);
+    memory::move(obr::proc::bytes(home), addr + offset * 8L, chunk);
     if (writeReady(home, place, chunk) != 0L) {
       return 1L;
     }
@@ -326,7 +494,7 @@ deRfun writeText(long home, long* place, string text): long {
   long index = 0L;
   while (index < count) {
     long ch = text[index];
-    obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, ch);
+    memory::storeOctet(ch, (obr::proc::bytes(home) + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
   if (count == 0L) {
@@ -336,7 +504,7 @@ deRfun writeText(long home, long* place, string text): long {
 }
 
 deRfun writeByte(long home, long* place, long bit): long {
-  obr::oct::put(obr::proc::bytes(home), 0L, bit);
+  memory::storeOctet(bit, (obr::proc::bytes(home)) + (0L) * 8L);
   return writeReady(home, place, 1L);
 }
 
@@ -355,7 +523,7 @@ deRfun writeDec(long home, long* place, long value): long {
   long base = obr::proc::bytes(home);
   while (div > 0L) {
     long digit = value / div;
-    obr::oct::put(base + mark * 8L, 0L, 48L + digit);
+    memory::storeOctet(48L + digit, (base + mark * 8L) + (0L) * 8L);
     mark = mark + 1L;
     value = value % div;
     div = div / 10L;
@@ -390,6 +558,12 @@ deRfun sameByte(long left, long right, long ignore): long {
 }
 
 deRfun eqSpan(long left, long right, long count, long ignore): long {
+  if (ignore == 0L && count > 1024L) {
+    if (memory::compare(left, right, count) == 0L) {
+      return 1L;
+    }
+    return 0L;
+  }
   long index = 0L;
   while (index < count) {
     if (sameByte(u8(left + index * 8L), u8(right + index * 8L), ignore) == 0L) {
@@ -400,27 +574,50 @@ deRfun eqSpan(long left, long right, long count, long ignore): long {
   return 1L;
 }
 
-/* 长度字在前 32 个字里。正文从 2048 位起，每条 512 个八位组、隔 8 位。 */
-deRfun patLenAt(long pats, long index): long {
-  return pats + index * 64L;
+/* patOffs 每项两个字：正文偏移（八位组）和长度。正文放可扩 arena。 */
+deRfun patLenAt(Box* box, long index): long {
+  return get64(box.patOffs + index * 128L + 64L);
 }
 
-deRfun patTextAt(long pats, long index): long {
-  return pats + 2048L + index * 4096L;
+deRfun patTextAt(Box* box, long index): long {
+  long off = get64(box.patOffs + index * 128L);
+  return box.patBody + off * 8L;
 }
 
 deRfun addOne(Box* box, long addr, long count): long {
-  if (count > patTextMax()) {
-    writeErr(box.home, "grep: pattern too long\n");
+  if (count < 0L) {
+    writeErr(box.home, "grep: invalid pattern\n");
     return 1L;
   }
-  if (box.npat >= patMax()) {
-    writeErr(box.home, "grep: too many patterns\n");
-    return 1L;
+  if (count > 0L && box.patLen + count > box.patBodyCap) {
+    long nextCap = box.patBodyCap;
+    long grown = growBytes(box.home, box.patBody, box.patBodyCap, box.patLen, box.patLen + count, &nextCap);
+    if (grown == 0L) {
+      writeErr(box.home, "grep: out of memory\n");
+      return 1L;
+    }
+    box.patBody = grown;
+    box.patBodyCap = nextCap;
+  }
+  if (box.npat >= box.patCap) {
+    long capBytes = box.patCap * 16L;
+    long needBytes = (box.npat + 1L) * 16L;
+    long nextCap = capBytes;
+    long grownOffs = growBytes(box.home, box.patOffs, capBytes, box.npat * 16L, needBytes, &nextCap);
+    if (grownOffs == 0L) {
+      writeErr(box.home, "grep: out of memory\n");
+      return 1L;
+    }
+    box.patOffs = grownOffs;
+    box.patCap = nextCap / 16L;
   }
   long index = box.npat;
-  put64(patLenAt(box.pats, index), count);
-  obr::oct::copy(addr, patTextAt(box.pats, index), count);
+  put64(box.patOffs + index * 128L, box.patLen);
+  put64(box.patOffs + index * 128L + 64L, count);
+  if (count > 0L) {
+    memory::move(box.patBody + box.patLen * 8L, addr, count);
+    box.patLen = box.patLen + count;
+  }
   box.npat = index + 1L;
   return 0L;
 }
@@ -449,44 +646,6 @@ deRfun splitAdd(Box* box, long addr, long count): long {
   return 0L;
 }
 
-/* 把整个文件读进 buf。超过 8192 就停。返回 0 成功，1 失败，诊断已经写过。 */
-deRfun readAll(Box* box, long fd, long buf, long* got): long {
-  long total = 0L;
-  long offset = 0L;
-  long reading = 1L;
-  while (reading == 1L) {
-    if (obr::proc::read(box.home, fd, offset, chunkMax()) != 0L) {
-      if (box.silent == 0L) {
-        writeErr(box.home, "grep: read error\n");
-      }
-      return 1L;
-    }
-    long n = obr::proc::slot(box.home, 320L);
-    if (n < 0L) {
-      if (box.silent == 0L) {
-        writeErr(box.home, "grep: read error\n");
-      }
-      return 1L;
-    }
-    if (n == 0L) {
-      reading = 0L;
-    } else {
-      if (n > chunkMax()) {
-        n = chunkMax();
-      }
-      if (total + n > fileTextMax()) {
-        writeErr(box.home, "grep: pattern file too large\n");
-        return 1L;
-      }
-      obr::oct::copy(obr::proc::bytes(box.home), buf + total * 8L, n);
-      total = total + n;
-      offset = offset + n;
-    }
-  }
-  *got = total;
-  return 0L;
-}
-
 deRfun finish(long home, long code): int {
   obr::print::flush(home);
   obr::exit::once(code);
@@ -502,7 +661,7 @@ deRfun capAddr(long caps, long group, long which): long {
 }
 
 deRfun mark(long addr, long bit): void {
-  obr::oct::put(addr + bit * 8L, 0L, 1L);
+  memory::storeOctet(1L, (addr + bit * 8L) + (0L) * 8L);
 }
 
 deRfun markSpan(long addr, long lo, long hi): void {
@@ -517,9 +676,9 @@ deRfun fillNot(long addr): void {
   long index = 0L;
   while (index < 256L) {
     if (u8(addr + index * 8L) == 0L) {
-      obr::oct::put(addr + index * 8L, 0L, 1L);
+      memory::storeOctet(1L, (addr + index * 8L) + (0L) * 8L);
     } else {
-      obr::oct::put(addr + index * 8L, 0L, 0L);
+      memory::storeOctet(0L, (addr + index * 8L) + (0L) * 8L);
     }
     index = index + 1L;
   }
@@ -545,18 +704,27 @@ deRfun takeClass(Prog* p): long {
   if (p.err != 0L) {
     return 0L;
   }
-  if (p.classCount >= classMax()) {
-    p.err = 2L;
-    return 0L;
+  long cls = p.classCount;
+  long need = (cls + 1L) * 256L;
+  if (need > p.classCap) {
+    long nextCap = p.classCap;
+    long grown = growBytes(p.home, p.classes, p.classCap, cls * 256L, need, &nextCap);
+    if (grown == 0L) {
+      writeErr(p.home, "grep: out of memory\n");
+      p.err = 3L;
+      return 0L;
+    }
+    p.classes = grown;
+    p.classCap = nextCap;
   }
-  long addr = p.classes + p.classCount * 2048L;
-  p.classCount = p.classCount + 1L;
+  long addr = p.classes + cls * 2048L;
   long index = 0L;
   while (index < 256L) {
-    obr::oct::put(addr + index * 8L, 0L, 0L);
+    memory::storeOctet(0L, (addr + index * 8L) + (0L) * 8L);
     index = index + 1L;
   }
-  return addr;
+  p.classCount = cls + 1L;
+  return cls;
 }
 
 deRfun isName(long pat, long at, long count, string text): long {
@@ -696,10 +864,11 @@ deRfun compileClass(Prog* p, long pat, long len, long* pos): long {
     neg = 1L;
     *pos = *pos + 1L;
   }
-  long addr = takeClass(p);
+  long cls = takeClass(p);
   if (p.err != 0L) {
     return 0L;
   }
+  long addr = p.classes + cls * 2048L;
   if (*pos >= len) {
     p.err = 1L;
     return 0L;
@@ -773,7 +942,7 @@ deRfun compileClass(Prog* p, long pat, long len, long* pos): long {
   if (p.ignore == 1L) {
     fillCase(addr);
   }
-  return addr;
+  return cls;
 }
 
 deRfun readNum(long pat, long len, long* pos, long* out): long {
@@ -923,9 +1092,17 @@ deRfun pushJump(Prog* p, long hole): void {
   if (p.err != 0L) {
     return;
   }
-  if (p.jumpTop >= 512L) {
-    p.err = 2L;
-    return;
+  long need = (p.jumpTop + 1L) * 8L;
+  if (need > p.jumpCap) {
+    long nextCap = p.jumpCap;
+    long grown = growBytes(p.home, p.jumps, p.jumpCap, p.jumpTop * 8L, need, &nextCap);
+    if (grown == 0L) {
+      writeErr(p.home, "grep: out of memory\n");
+      p.err = 3L;
+      return;
+    }
+    p.jumps = grown;
+    p.jumpCap = nextCap;
   }
   put64(p.jumps + p.jumpTop * 64L, hole);
   p.jumpTop = p.jumpTop + 1L;
@@ -933,10 +1110,6 @@ deRfun pushJump(Prog* p, long hole): void {
 
 deRfun takeSlot(Prog* p): long {
   if (p.err != 0L) {
-    return 0L;
-  }
-  if (p.slotCount >= slotMax()) {
-    p.err = 2L;
     return 0L;
   }
   long slot = p.slotCount;
@@ -988,8 +1161,7 @@ deRfun relocIns(long src, long dst, long delta): void {
 /* 直线量词收成一条 QRUN。原子挪到它后面。width 非负时，每次正好吃这么多个字节。 */
 deRfun wrapQrun(Prog* p, long start, long minv, long maxv, long width): void {
   long atomLen = p.count - start;
-  if (start + 1L + atomLen > insMax()) {
-    p.err = 2L;
+  if (ensureProgCode(p, start + 1L + atomLen) == 0L) {
     return;
   }
   long index = atomLen;
@@ -1005,6 +1177,9 @@ deRfun wrapQrun(Prog* p, long start, long minv, long maxv, long width): void {
    不封顶时前奏是 9 条，封顶时是 11 条，后面再加 9 条收尾。原子整体平移。 */
 deRfun wrapComplex(Prog* p, long start, long minv, long maxv): void {
   long atomLen = p.count - start;
+  if (ensureProgScratch(p, atomLen * 64L) == 0L) {
+    return;
+  }
   long index = 0L;
   while (index < atomLen) {
     copyWords(insAt(p.code, start + index), insAt(p.scratch, index), 8L);
@@ -1016,8 +1191,7 @@ deRfun wrapComplex(Prog* p, long start, long minv, long maxv): void {
     limited = 1L;
     delta = 11L;
   }
-  if (start + delta + atomLen + 9L > insMax()) {
-    p.err = 2L;
+  if (ensureProgCode(p, start + delta + atomLen + 9L) == 0L) {
     return;
   }
   long posSlot = takeSlot(p);
@@ -1171,11 +1345,11 @@ deRfun compileAtom(Prog* p, long pat, long len, long* pos): void {
     return;
   }
   if (bit == 91L) {
-    long addr = compileClass(p, pat, len, pos);
+    long cls = compileClass(p, pat, len, pos);
     if (p.err != 0L) {
       return;
     }
-    emit(p, opClass(), addr, 0L, 0L, 0L, 0L);
+    emit(p, opClass(), cls, 0L, 0L, 0L, 0L);
     return;
   }
   if (bit == 92L) {
@@ -1372,11 +1546,16 @@ deRfun compilePattern(Prog* p, long pat, long len): void {
 }
 
 /* 重放直线原子。成功才把 trial 抄回 caps。失败不改 caps。返回新的位置，失败是 -1。 */
-deRfun replay(long code, long pc0, long n, long line, long lineLen, long sp0, long caps, long trial, long ignore): long {
+deRfun replay(Box* box, long code, long pc0, long n, long line, long lineLen, long sp0, long caps, long trial, long ignore, long classes): long {
   copyWords(caps, trial, 18L);
   long sp = sp0;
   long index = 0L;
   while (index < n) {
+    box.work = box.work + 1L;
+    if (box.work >= 4096L) {
+      box.work = 0L;
+      progressYield();
+    }
     long pc = pc0 + index;
     long op = word(code, pc, 0L);
     if (op == opChar()) {
@@ -1397,7 +1576,7 @@ deRfun replay(long code, long pc0, long n, long line, long lineLen, long sp0, lo
         return -1L;
       }
       long bit = u8(line + sp * 8L);
-      if (u8(word(code, pc, 1L) + bit * 8L) == 0L) {
+      if (u8(classes + word(code, pc, 1L) * 2048L + bit * 8L) == 0L) {
         return -1L;
       }
       sp = sp + 1L;
@@ -1440,17 +1619,21 @@ deRfun replay(long code, long pc0, long n, long line, long lineLen, long sp0, lo
 }
 
 /* 从 entry 起尽量多吃。空成功只计一次，避免打转。caps 结束时恢复成进入时的样子。 */
-deRfun probe(Box* box, long code, long atom, long alen, long entry, long minv, long maxv, long line, long lineLen, long* kOut): long {
+deRfun probe(Box* box, long code, long classes, long atom, long alen, long entry, long minv, long maxv, long line, long lineLen, long* kOut): long {
   copyWords(box.caps, box.snap, 18L);
   long k = 0L;
   long cursor = entry;
-  long guard = 0L;
   long stoppedRun = 0L;
-  while (stoppedRun == 0L && guard < 9000L) {
+  while (stoppedRun == 0L) {
+    box.work = box.work + 1L;
+    if (box.work >= 4096L) {
+      box.work = 0L;
+      progressYield();
+    }
     if (maxv >= 0L && k >= maxv) {
       stoppedRun = 1L;
     } else {
-      long nsp = replay(code, atom, alen, line, lineLen, cursor, box.caps, box.trial, box.ignore);
+      long nsp = replay(box, code, atom, alen, line, lineLen, cursor, box.caps, box.trial, box.ignore, classes);
       if (nsp < 0L) {
         stoppedRun = 1L;
       } else if (nsp == cursor) {
@@ -1459,26 +1642,22 @@ deRfun probe(Box* box, long code, long atom, long alen, long entry, long minv, l
       } else {
         k = k + 1L;
         cursor = nsp;
-        guard = guard + 1L;
       }
     }
   }
   copyWords(box.snap, box.caps, 18L);
-  if (guard >= 9000L && stoppedRun == 0L) {
-    return -1L;
-  }
   *kOut = k;
   return 0L;
 }
 
-deRfun applyK(Box* box, long code, long atom, long alen, long entry, long k, long line, long lineLen): long {
+deRfun applyK(Box* box, long code, long classes, long atom, long alen, long entry, long k, long line, long lineLen): long {
   if (k == 0L) {
     return entry;
   }
   long cursor = entry;
   long index = 0L;
   while (index < k) {
-    long nsp = replay(code, atom, alen, line, lineLen, cursor, box.caps, box.trial, box.ignore);
+    long nsp = replay(box, code, atom, alen, line, lineLen, cursor, box.caps, box.trial, box.ignore, classes);
     if (nsp < 0L) {
       return -1L;
     }
@@ -1489,7 +1668,7 @@ deRfun applyK(Box* box, long code, long atom, long alen, long entry, long k, lon
 }
 
 deRfun pushSplit(Box* box, long* depth, long alt, long sp, long slotCount): long {
-  if (*depth >= frameMax()) {
+  if (ensureFrame(box, *depth) == 0L) {
     return -1L;
   }
   long fr = frameAt(box.stack, *depth);
@@ -1504,7 +1683,7 @@ deRfun pushSplit(Box* box, long* depth, long alt, long sp, long slotCount): long
 
 /* 从 from 开始试这一条程序。needAll 为 1 时必须吃到行尾。
    返回 1 匹配，0 不匹配，-1 回溯栈溢出或量词空转保护触发。 */
-deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineLen, long from, long needAll): long {
+deRfun run(Box* box, long code, long nins, long slotCount, long classes, long line, long lineLen, long from, long needAll): long {
   long index = 0L;
   while (index < 18L) {
     put64(box.caps + index * 64L, -1L);
@@ -1520,12 +1699,11 @@ deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineL
   long depth = 0L;
   long fail = 0L;
   long live = 1L;
-  long steps = 0L;
   while (live == 1L) {
-    /* 空转的量词会让这一圈停不下来。超过预算就当模式太复杂，调用方退出。 */
-    steps = steps + 1L;
-    if (steps > 4000L) {
-      return -1L;
+    box.work = box.work + 1L;
+    if (box.work >= 4096L) {
+      box.work = 0L;
+      progressYield();
     }
     while (fail == 1L && live == 1L) {
       if (depth == 0L) {
@@ -1557,7 +1735,7 @@ deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineL
           if (width >= 0L) {
             sp = entry + k * width;
           } else {
-            sp = applyK(box, code, atom, alen, entry, k, line, lineLen);
+            sp = applyK(box, code, classes, atom, alen, entry, k, line, lineLen);
             if (sp < 0L) {
               return -1L;
             }
@@ -1592,7 +1770,7 @@ deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineL
             fail = 1L;
           }
         } else if (op == opClass()) {
-          if (sp < lineLen && u8(word(code, pc, 1L) + u8(line + sp * 8L) * 8L) != 0L) {
+          if (sp < lineLen && u8(classes + word(code, pc, 1L) * 2048L + u8(line + sp * 8L) * 8L) != 0L) {
             sp = sp + 1L;
             pc = pc + 1L;
           } else {
@@ -1685,12 +1863,12 @@ deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineL
           long maxv = word(code, pc, 4L);
           long width = word(code, pc, 5L);
           long k = 0L;
-          if (probe(box, code, atom, alen, sp, minv, maxv, line, lineLen, &k) != 0L) {
+          if (probe(box, code, classes, atom, alen, sp, minv, maxv, line, lineLen, &k) != 0L) {
             return -1L;
           }
           if (k < minv) {
             fail = 1L;
-          } else if (depth >= frameMax()) {
+          } else if (ensureFrame(box, depth) == 0L) {
             return -1L;
           } else {
             long entry = sp;
@@ -1705,7 +1883,7 @@ deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineL
             if (width >= 0L) {
               sp = entry + k * width;
             } else {
-              sp = applyK(box, code, atom, alen, entry, k, line, lineLen);
+              sp = applyK(box, code, classes, atom, alen, entry, k, line, lineLen);
               if (sp < 0L) {
                 return -1L;
               }
@@ -1721,13 +1899,13 @@ deRfun run(Box* box, long code, long nins, long slotCount, long line, long lineL
   return 0L;
 }
 
-deRfun searchOne(Box* box, long code, long nins, long slotCount, long line, long lineLen): long {
+deRfun searchOne(Box* box, long code, long nins, long slotCount, long classes, long line, long lineLen): long {
   if (box.whole == 1L) {
-    return run(box, code, nins, slotCount, line, lineLen, 0L, 1L);
+    return run(box, code, nins, slotCount, classes, line, lineLen, 0L, 1L);
   }
   long start = 0L;
   while (start <= lineLen) {
-    long rel = run(box, code, nins, slotCount, line, lineLen, start, 0L);
+    long rel = run(box, code, nins, slotCount, classes, line, lineLen, start, 0L);
     if (rel != 0L) {
       return rel;
     }
@@ -1780,10 +1958,10 @@ deRfun chosen(Box* box, long line, long len): long {
   while (index < box.npat && any == 0L) {
     long rel = 0L;
     if (box.fixed == 1L) {
-      rel = findFixed(patTextAt(box.pats, index), get64(patLenAt(box.pats, index)), line, len, box.ignore, box.whole);
+      rel = findFixed(patTextAt(box, index), patLenAt(box, index), line, len, box.ignore, box.whole);
     } else {
-      long at = box.info + index * 192L;
-      rel = searchOne(box, get64(at), get64(at + 64L), get64(at + 128L), line, len);
+      long at = box.info + index * 256L;
+      rel = searchOne(box, get64(at), get64(at + 64L), get64(at + 128L), get64(at + 192L), line, len);
     }
     if (rel < 0L) {
       return -1L;
@@ -1803,7 +1981,7 @@ deRfun chosen(Box* box, long line, long len): long {
 }
 
 deRfun readChunk(Box* box, long fd, long stage, long* fileOff, long* got): long {
-  if (obr::proc::read(box.home, fd, *fileOff, chunkMax()) != 0L) {
+  if (obr::proc::read(box.home, fd, *fileOff, obr::proc::ioOctets()) != 0L) {
     if (box.silent == 0L) {
       writeErr(box.home, "grep: read error\n");
     }
@@ -1816,26 +1994,25 @@ deRfun readChunk(Box* box, long fd, long stage, long* fileOff, long* got): long 
     }
     return 1L;
   }
-  if (n > chunkMax()) {
-    n = chunkMax();
+  if (n > obr::proc::ioOctets()) {
+    n = obr::proc::ioOctets();
   }
-  obr::oct::copy(obr::proc::bytes(box.home), stage, n);
+  memory::move(stage, obr::proc::bytes(box.home), n);
   *fileOff = *fileOff + n;
   *got = n;
   return 0L;
 }
 
-/* 正文写在 buf 开头，暂存从 8192 个八位组之后开始。
-   见到字节 10 就结束这一行。文件在换行之后结束，不会多出一行。
+/* 正文写在 box.lineBuf，暂存块在 box.stage；行缓冲按需在堆里翻倍。
+   见到分隔字节就结束这一行。文件在换行之后结束，不会多出一行。
    末尾没有换行时，已经收下的八位组仍是一行。没有行时 *has 是 0。 */
-deRfun nextLine(Box* box, long fd, long buf, long* fileOff, long* hold, long* cursor, long* lineLen, long* has): long {
-  long stage = buf + lineMax() * 8L;
+deRfun nextLine(Box* box, long fd, long* fileOff, long* hold, long* cursor, long* lineLen, long* has): long {
   *lineLen = 0L;
   long more = 1L;
   while (more == 1L) {
     if (*cursor >= *hold) {
       long got = 0L;
-      if (readChunk(box, fd, stage, fileOff, &got) != 0L) {
+      if (readChunk(box, fd, box.stage, fileOff, &got) != 0L) {
         return 1L;
       }
       *hold = got;
@@ -1849,17 +2026,45 @@ deRfun nextLine(Box* box, long fd, long buf, long* fileOff, long* hold, long* cu
         return 0L;
       }
     }
-    long bit = u8(stage + *cursor * 8L);
+    long avail = *hold - *cursor;
+    if (avail >= 256L) {
+      long packed = memory::scan(box.stage + *cursor * 8L, avail, 6L, box.delim + 256L);
+      long prefix = packed % 4294967296L;
+      if (prefix > 0L) {
+        long seg = prefix - 1L;
+        if (seg > 0L) {
+          if (appendLine(box, lineLen, box.stage + *cursor * 8L, seg) == 0L) {
+            return 1L;
+          }
+        }
+        *cursor = *cursor + prefix;
+        *has = 1L;
+        return 0L;
+      }
+      if (appendLine(box, lineLen, box.stage + *cursor * 8L, avail) == 0L) {
+        return 1L;
+      }
+      *cursor = *hold;
+      continue;
+    }
+    long bit = u8(box.stage + *cursor * 8L);
     *cursor = *cursor + 1L;
     if (bit == box.delim) {
       *has = 1L;
       return 0L;
     }
-    if (*lineLen >= lineMax()) {
-      writeErr(box.home, "grep: line too long\n");
-      return 1L;
+    if (*lineLen >= box.lineCap) {
+      long nextCap = box.lineCap;
+      long grown = growBytes(box.home, box.lineBuf, box.lineCap, *lineLen, *lineLen + 1L, &nextCap);
+      if (grown == 0L) {
+        writeErr(box.home, "grep: out of memory\n");
+        box.oom = 1L;
+        return 1L;
+      }
+      box.lineBuf = grown;
+      box.lineCap = nextCap;
     }
-    obr::oct::put(buf + *lineLen * 8L, 0L, bit);
+    memory::storeOctet(bit, box.lineBuf + *lineLen * 8L);
     *lineLen = *lineLen + 1L;
   }
   return 0L;
@@ -1867,7 +2072,7 @@ deRfun nextLine(Box* box, long fd, long buf, long* fileOff, long* hold, long* cu
 
 /* 返回 0 这一文件处理完，1 致命错误，2 是 -q 已经找到匹配。*any 记下有没有选中行。
    *place 是标准输出已经写下的偏移，多个文件接着往下加。 */
-deRfun scan(Box* box, long fd, long isIn, long name, long nameLen, long buf, long* any, long* place): long {
+deRfun scan(Box* box, long fd, long isIn, long name, long nameLen, long* any, long* place): long {
   long off = 0L;
   long hold = 0L;
   long at = 0L;
@@ -1877,16 +2082,18 @@ deRfun scan(Box* box, long fd, long isIn, long name, long nameLen, long buf, lon
   long count = 0L;
   long reading = 1L;
   while (reading == 1L) {
-    if (nextLine(box, fd, buf, &off, &hold, &at, &len, &has) != 0L) {
+    if (nextLine(box, fd, &off, &hold, &at, &len, &has) != 0L) {
       return 1L;
     }
     if (has == 0L) {
       reading = 0L;
     } else {
       lineNo = lineNo + 1L;
-      long sel = chosen(box, buf, len);
+      long sel = chosen(box, box.lineBuf, len);
       if (sel < 0L) {
-        writeErr(box.home, "grep: pattern too complex\n");
+        if (box.oom == 0L) {
+          writeErr(box.home, "grep: pattern too complex\n");
+        }
         return 1L;
       }
       if (sel == 1L) {
@@ -1924,7 +2131,7 @@ deRfun scan(Box* box, long fd, long isIn, long name, long nameLen, long buf, lon
                 return 1L;
               }
             }
-            if (emitSpan(box.home, place, buf, len) != 0L) {
+            if (emitSpan(box.home, place, box.lineBuf, len) != 0L) {
               return 1L;
             }
             if (writeByte(box.home, place, box.delim) != 0L) {
@@ -1955,30 +2162,129 @@ deRfun scan(Box* box, long fd, long isIn, long name, long nameLen, long buf, lon
   return 0L;
 }
 
-deRfun loadPatFile(Box* box, long addr, long count, long buf): long {
+deRfun loadPatFile(Box* box, long addr, long count): long {
+  long fd = 0L;
+  long owned = 0L;
   if (isDash(addr, count) == 1L) {
     if (box.stdinUsed == 1L) {
       writeErr(box.home, "grep: standard input used twice\n");
       return 1L;
     }
     box.stdinUsed = 1L;
-    long got = 0L;
-    if (readAll(box, 0L, buf, &got) != 0L) {
+  } else {
+    if (openRead(box.home, addr, count, box.silent, &fd) != 0L) {
       return 1L;
     }
-    return splitAdd(box, buf, got);
+    owned = 1L;
   }
-  long fd = 0L;
-  if (openRead(box.home, addr, count, box.silent, &fd) != 0L) {
-    return 1L;
+  long block = obr::proc::ioOctets();
+  long offset = 0L;
+  long total = 0L;
+  long lastNl = 0L;
+  long cur = 0L;
+  long curCap = 0L;
+  long curLen = 0L;
+  long failed = 0L;
+  long reading = 1L;
+  while (reading == 1L && failed == 0L) {
+    if (obr::proc::read(box.home, fd, offset, block) != 0L) {
+      if (box.silent == 0L) {
+        writeErr(box.home, "grep: read error\n");
+      }
+      failed = 1L;
+    } else {
+      long n = obr::proc::slot(box.home, 320L);
+      if (n < 0L) {
+        if (box.silent == 0L) {
+          writeErr(box.home, "grep: read error\n");
+        }
+        failed = 1L;
+      } else if (n == 0L) {
+        reading = 0L;
+      } else {
+        if (n > block) {
+          n = block;
+        }
+        long raw = obr::proc::bytes(box.home);
+        long index = 0L;
+        while (index < n && failed == 0L) {
+          long remaining = n - index;
+          if (remaining >= 256L) {
+            long packed = memory::scan(raw + index * 8L, remaining, 6L, 266L);
+            long prefix = packed % 4294967296L;
+            if (prefix > 0L) {
+              long seg = prefix - 1L;
+              if (seg > 0L && appendDyn(box.home, &cur, &curCap, &curLen, raw + index * 8L, seg) == 0L) {
+                failed = 1L;
+              } else if (failed == 0L) {
+                if (addOne(box, cur, curLen) != 0L) {
+                  failed = 1L;
+                } else {
+                  curLen = 0L;
+                  total = total + seg + 1L;
+                  lastNl = 1L;
+                }
+              }
+              index = index + prefix;
+            } else {
+              if (appendDyn(box.home, &cur, &curCap, &curLen, raw + index * 8L, remaining) == 0L) {
+                failed = 1L;
+              } else {
+                total = total + remaining;
+                lastNl = 0L;
+              }
+              index = n;
+            }
+          } else {
+            long bit = u8(raw + index * 8L);
+            if (bit == 10L) {
+              if (addOne(box, cur, curLen) != 0L) {
+                failed = 1L;
+              } else {
+                curLen = 0L;
+              }
+            } else {
+              if (curLen >= curCap) {
+                long nextCap = curCap;
+                long grown = growBytes(box.home, cur, curCap, curLen, curLen + 1L, &nextCap);
+                if (grown == 0L) {
+                  writeErr(box.home, "grep: out of memory\n");
+                  failed = 1L;
+                } else {
+                  cur = grown;
+                  curCap = nextCap;
+                }
+              }
+              if (failed == 0L) {
+                memory::storeOctet(bit, cur + curLen * 8L);
+                curLen = curLen + 1L;
+              }
+            }
+            if (failed == 0L) {
+              total = total + 1L;
+              lastNl = bit == 10L ? 1L : 0L;
+            }
+            index = index + 1L;
+          }
+        }
+        if (failed == 0L) {
+          offset = offset + n;
+        }
+      }
+    }
   }
-  long got = 0L;
-  long status = readAll(box, fd, buf, &got);
-  shut(box.home, fd);
-  if (status != 0L) {
-    return 1L;
+  if (failed == 0L && total > 0L && lastNl == 0L) {
+    if (addOne(box, cur, curLen) != 0L) {
+      failed = 1L;
+    }
   }
-  return splitAdd(box, buf, got);
+  if (cur != 0L && curCap > 0L) {
+    obr::proc::free(box.home, cur, curCap * 8L);
+  }
+  if (owned == 1L && fd != 0L) {
+    shut(box.home, fd);
+  }
+  return failed;
 }
 
 deRfun grab(long home, long bits, long* out): long {
@@ -1995,8 +2301,8 @@ deRfun grab(long home, long bits, long* out): long {
 deRfun plainPattern(Box* box): long {
   long index = 0L;
   while (index < box.npat) {
-    long len = get64(patLenAt(box.pats, index));
-    long text = patTextAt(box.pats, index);
+    long len = patLenAt(box, index);
+    long text = patTextAt(box, index);
     long at = 0L;
     while (at < len) {
       long bit = u8(text + at * 8L);
@@ -2010,37 +2316,64 @@ deRfun plainPattern(Box* box): long {
   return 1L;
 }
 
-deRfun compileAll(Box* box, long jumps, long scratch): long {
+deRfun compileAll(Box* box): long {
+  if (box.npat > 0L) {
+    long needBytes = box.npat * 32L;
+    if (needBytes > box.infoCap) {
+      long nextCap = box.infoCap;
+      long grown = growBytes(box.home, box.info, box.infoCap, 0L, needBytes, &nextCap);
+      if (grown == 0L) {
+        writeErr(box.home, "grep: out of memory\n");
+        return 1L;
+      }
+      box.info = grown;
+      box.infoCap = nextCap;
+    }
+  }
   long index = 0L;
   while (index < box.npat) {
-    long code = 0L;
-    long classes = 0L;
-    if (grab(box.home, insMax() * 8L * 64L, &code) != 0L) {
-      return 1L;
-    }
-    if (grab(box.home, classMax() * 256L * 8L, &classes) != 0L) {
-      return 1L;
-    }
     Prog prog;
-    prog.code = code;
-    prog.classes = classes;
+    prog.home = box.home;
+    prog.code = 0L;
+    prog.count = 0L;
+    prog.codeCap = 0L;
+    prog.classes = 0L;
+    prog.classCount = 0L;
+    prog.classCap = 0L;
+    prog.slotCount = 0L;
+    prog.groups = 0L;
     prog.ere = box.ere;
     prog.ignore = box.ignore;
-    prog.jumps = jumps;
-    prog.scratch = scratch;
-    compilePattern(&prog, patTextAt(box.pats, index), get64(patLenAt(box.pats, index)));
+    prog.err = 0L;
+    prog.jumps = box.jumpBuf;
+    prog.jumpTop = 0L;
+    prog.jumpCap = box.jumpCap;
+    prog.scratch = box.scratchBuf;
+    prog.scratchCap = box.scratchCap;
+    compilePattern(&prog, patTextAt(box, index), patLenAt(box, index));
+    box.jumpBuf = prog.jumps;
+    box.jumpCap = prog.jumpCap;
+    box.scratchBuf = prog.scratch;
+    box.scratchCap = prog.scratchCap;
     if (prog.err == 1L) {
       writeErr(box.home, "grep: invalid pattern\n");
       return 1L;
     }
-    if (prog.err != 0L) {
+    if (prog.err == 2L) {
       writeErr(box.home, "grep: pattern too complex\n");
       return 1L;
     }
-    long at = box.info + index * 192L;
-    put64(at, code);
+    if (prog.err != 0L) {
+      return 1L;
+    }
+    long at = box.info + index * 256L;
+    put64(at, prog.code);
     put64(at + 64L, prog.count);
     put64(at + 128L, prog.slotCount);
+    put64(at + 192L, prog.classes);
+    if (prog.slotCount > box.slotMax) {
+      box.slotMax = prog.slotCount;
+    }
     index = index + 1L;
   }
   return 0L;
@@ -2070,28 +2403,61 @@ deRfun digits(string text, long* out): long {
   return 1L;
 }
 
-deRfun putPat(Box* box, string text, long buf, long split): long {
-  long count = obr::text::encode(buf, fileTextMax(), text);
-  if (count < 0L) {
-    writeErr(box.home, "grep: pattern too long\n");
-    return 1L;
+deRfun encodeDyn(long home, string text, long* ptr, long* cap): long {
+  long need = obr::text::span(text);
+  if (need < 0L) {
+    return -1L;
   }
-  if (split == 0L) {
-    return addOne(box, buf, count);
+  if (need > *cap) {
+    long nextCap = *cap;
+    long grown = growBytes(home, *ptr, *cap, 0L, need, &nextCap);
+    if (grown == 0L) {
+      return -1L;
+    }
+    *ptr = grown;
+    *cap = nextCap;
   }
-  if (count == 0L) {
-    return addOne(box, buf, 0L);
+  if (need == 0L) {
+    return 0L;
   }
-  return splitAdd(box, buf, count);
+  return obr::text::encode(*ptr, *cap, text);
 }
 
-deRfun putPatFile(Box* box, string text, long buf): long {
-  long count = obr::text::encode(buf, fileTextMax(), text);
+deRfun putPat(Box* box, string text, long split): long {
+  long tb = 0L;
+  long tcap = 0L;
+  long count = encodeDyn(box.home, text, &tb, &tcap);
   if (count < 0L) {
-    writeErr(box.home, "grep: pattern too long\n");
+    writeErr(box.home, "grep: pattern encoding failed\n");
     return 1L;
   }
-  return loadPatFile(box, buf, count, buf);
+  long status = 0L;
+  if (split == 0L) {
+    status = addOne(box, tb, count);
+  } else if (count == 0L) {
+    status = addOne(box, tb, 0L);
+  } else {
+    status = splitAdd(box, tb, count);
+  }
+  if (tb != 0L && tcap > 0L) {
+    obr::proc::free(box.home, tb, tcap * 8L);
+  }
+  return status;
+}
+
+deRfun putPatFile(Box* box, string text): long {
+  long tb = 0L;
+  long tcap = 0L;
+  long count = encodeDyn(box.home, text, &tb, &tcap);
+  if (count < 0L) {
+    writeErr(box.home, "grep: pattern file name too long\n");
+    return 1L;
+  }
+  long status = loadPatFile(box, tb, count);
+  if (tb != 0L && tcap > 0L) {
+    obr::proc::free(box.home, tb, tcap * 8L);
+  }
+  return status;
 }
 
 deRfun openPath(long home, string path, long silent, long* fd): long {
@@ -2193,7 +2559,7 @@ deRfun listEntries(long home, string dir, list[string] names, list[long] kinds, 
           }
           long kind = *(long*)(at + 64L);
           long size = *(long*)(at + 128L);
-          obr::oct::copy(at + 576L, scratch, nameLen);
+          memory::move(scratch, at + 576L, nameLen);
           long ok = 0L;
           string name = obr::text::decode(scratch, nameLen, &ok);
           if (ok != 1L) {
@@ -2221,7 +2587,7 @@ deRfun minFixed(Box* box): long {
   long index = 0L;
   long best = -1L;
   while (index < box.npat) {
-    long len = get64(patLenAt(box.pats, index));
+    long len = patLenAt(box, index);
     if (best < 0L || len < best) {
       best = len;
     }
@@ -2307,7 +2673,7 @@ deRfun addPath(long home, string path, list[string] out, long recur, long depth,
 
 /* 一项一个参数。-e、-f、-m 的值是下一项。-- 之后都是操作数。
    返回 0 成功，1 是已经写过的错误，-2 是 -h/--help，-3 是不认识的旗标。 */
-deRfun walk(Box* box, long apply, long buf, long* fileAt, long* saw, array[string] args): long {
+deRfun walk(Box* box, long apply, long* fileAt, long* saw, array[string] args): long {
   int index = 1;
   int count = length(args);
   int ended = 0;
@@ -2395,10 +2761,10 @@ deRfun walk(Box* box, long apply, long buf, long* fileAt, long* saw, array[strin
       } else if (apply == 1L) {
         *saw = 1L;
         if (item == "-e") {
-          if (putPat(box, value, buf, 1L) != 0L) {
+          if (putPat(box, value, 1L) != 0L) {
             return 1L;
           }
-        } else if (putPatFile(box, value, buf) != 0L) {
+        } else if (putPatFile(box, value) != 0L) {
           return 1L;
         }
       } else {
@@ -2429,24 +2795,38 @@ deRfun main(array[string] args): int {
   box.invert = 0L;
   box.whole = 0L;
   box.npat = 0L;
+  box.patOffs = 0L;
+  box.patCap = 0L;
+  box.patBody = 0L;
+  box.patLen = 0L;
+  box.patBodyCap = 0L;
+  box.info = 0L;
+  box.infoCap = 0L;
+  box.caps = 0L;
+  box.slots = 0L;
+  box.slotMax = 0L;
+  box.stack = 0L;
+  box.frameCap = 0L;
+  box.jumpBuf = 0L;
+  box.jumpCap = 0L;
+  box.scratchBuf = 0L;
+  box.scratchCap = 0L;
+  box.lineBuf = 0L;
+  box.lineCap = 0L;
+  box.stage = 0L;
+  box.trial = 0L;
+  box.snap = 0L;
   box.many = 0L;
   box.stdinUsed = 0L;
   box.recur = 0L;
   box.cap = -1L;
   box.delim = 10L;
   box.headed = 0L;
+  box.work = 0L;
+  box.oom = 0L;
   long fileAt = 0L;
   long saw = 0L;
-  long buf = 0L;
-  if (grab(home, fileTextMax() * 8L, &buf) != 0L) {
-    return finish(home, 2L);
-  }
-  long pats = 0L;
-  if (grab(home, 32L * 64L + 32L * 512L * 8L, &pats) != 0L) {
-    return finish(home, 2L);
-  }
-  box.pats = pats;
-  long mark = walk(&box, 0L, buf, &fileAt, &saw, args);
+  long mark = walk(&box, 0L, &fileAt, &saw, args);
   if (mark == -2L) {
     return finish(home, 0L);
   }
@@ -2462,13 +2842,13 @@ deRfun main(array[string] args): int {
       return finish(home, 2L);
     }
     int slot = (int)fileAt;
-    if (putPat(&box, args[slot], buf, 0L) != 0L) {
+    if (putPat(&box, args[slot], 0L) != 0L) {
       return finish(home, 2L);
     }
     fileAt = fileAt + 1L;
   } else {
     box.npat = 0L;
-    mark = walk(&box, 1L, buf, &fileAt, &saw, args);
+    mark = walk(&box, 1L, &fileAt, &saw, args);
     if (mark == -2L) {
       return finish(home, 0L);
     }
@@ -2525,20 +2905,7 @@ deRfun main(array[string] args): int {
     box.many = 1L;
   }
   if (box.fixed == 0L && box.npat > 0L) {
-    long jumps = 0L;
-    long scratch = 0L;
-    if (grab(home, 512L * 64L, &jumps) != 0L) {
-      return finish(home, 2L);
-    }
-    if (grab(home, insMax() * 8L * 64L, &scratch) != 0L) {
-      return finish(home, 2L);
-    }
-    long info = 0L;
-    if (grab(home, 32L * 3L * 64L, &info) != 0L) {
-      return finish(home, 2L);
-    }
-    box.info = info;
-    if (compileAll(&box, jumps, scratch) != 0L) {
+    if (compileAll(&box) != 0L) {
       return finish(home, 2L);
     }
     long caps = 0L;
@@ -2546,16 +2913,13 @@ deRfun main(array[string] args): int {
       return finish(home, 2L);
     }
     box.caps = caps;
-    long slots = 0L;
-    if (grab(home, slotMax() * 64L, &slots) != 0L) {
-      return finish(home, 2L);
+    if (box.slotMax > 0L) {
+      long slots = 0L;
+      if (grab(home, box.slotMax * 64L, &slots) != 0L) {
+        return finish(home, 2L);
+      }
+      box.slots = slots;
     }
-    box.slots = slots;
-    long stack = 0L;
-    if (grab(home, frameMax() * frameWords() * 64L, &stack) != 0L) {
-      return finish(home, 2L);
-    }
-    box.stack = stack;
     long trial = 0L;
     if (grab(home, 18L * 64L, &trial) != 0L) {
       return finish(home, 2L);
@@ -2567,15 +2931,16 @@ deRfun main(array[string] args): int {
     }
     box.snap = snap;
   }
-  long line = 0L;
-  if (grab(home, (lineMax() + chunkMax()) * 8L, &line) != 0L) {
+  long stageBlock = 0L;
+  if (grab(home, obr::proc::ioOctets() * 8L, &stageBlock) != 0L) {
     return finish(home, 2L);
   }
+  box.stage = stageBlock;
   long any = 0L;
   long bad = 0L;
   long place = 0L;
   if (nfiles == 0L && box.recur == 0L) {
-    long status = scan(&box, 0L, 1L, 0L, 0L, line, &any, &place);
+    long status = scan(&box, 0L, 1L, 0L, 0L, &any, &place);
     if (status == 2L) {
       return finish(home, 0L);
     }
@@ -2583,13 +2948,15 @@ deRfun main(array[string] args): int {
       return finish(home, 2L);
     }
   } else {
+    long nameBuf = 0L;
+    long nameCap = 0L;
     int index = 0;
     int total = length(files);
     while (index < total) {
       string path = files[index];
       long nameLen = 0L;
       if (path != "-") {
-        nameLen = obr::text::encode(buf, fileTextMax(), path);
+        nameLen = encodeDyn(home, path, &nameBuf, &nameCap);
         if (nameLen < 0L) {
           writeErr(home, "grep: name too long\n");
           return finish(home, 2L);
@@ -2603,7 +2970,7 @@ deRfun main(array[string] args): int {
       if (openPath(home, path, box.silent, &fd) != 0L) {
         bad = 1L;
       } else {
-        long status = scan(&box, fd, isIn, buf, nameLen, line, &any, &place);
+        long status = scan(&box, fd, isIn, nameBuf, nameLen, &any, &place);
         shut(home, fd);
         if (status == 2L) {
           return finish(home, 0L);

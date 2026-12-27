@@ -24,11 +24,46 @@ deRfun userExited(): long {
   return -1000L;
 }
 
-deRfun userHome(long caller): long {
-  return query(1L, 8L, caller);
+/* 调度器已在核上完成让出/迁移/换人；监督循环不再向旧核重复 pass/schedule。 */
+deRfun userRescheduled(): long {
+  return -1002L;
 }
 
-/* 向量 0x03 的兜底：无法由 VM 解析的 fault 以 SIGSEGV 状态终止进程。 */
+/* 当前非主用户线程执行 ThreadExit 后，由 dispatch 在同一核心换入下一上下文。 */
+deRfun userThreadExited(): long {
+  return -1004L;
+}
+
+deRfun userHome(long caller): long {
+  return procCoreHome(caller);
+}
+
+/* D2 real fork：子进程共享父基窗口但持有独立快照和宿主上下文槽。父进程立即
+   返回子 pid 继续运行；子上下文在首次被调度时恢复并让 Fork 返回 0。 */
+deRfun userFork(long caller, long pid): long {
+  long child = procForkUser(pid, caller);
+  if (child < 0L) {
+    return child;
+  }
+  long tid = threadPrimary(child);
+  if (tid <= 0L) {
+    procForkAbortNew(child);
+    return -3L;
+  }
+  long slot = procCtxSlotAlloc(tid);
+  if (slot < 0L) {
+    procForkAbortNew(child);
+    return slot;
+  }
+  obr::os::capture(caller, slot);
+  if (procForkChildArm(child, tid, slot) != 0L) {
+    procCtxSlotRelease(slot);
+    procForkAbortNew(child);
+    return -3L;
+  }
+  return child;
+}
+
 deRfun userFault(long caller): long {
   long pid = procByCore(caller);
   if (pid < 1L) {
@@ -39,31 +74,25 @@ deRfun userFault(long caller): long {
   if (status != 0L) {
     return status;
   }
-  if (parent > 0L) {
-    long parentCore = procCore(parent);
-    if (parentCore >= 0L) {
-      obr::os::pass(parentCore, pid);
-      obr::os::schedule(parentCore);
-    }
-  }
-  obr::os::release(caller);
-  return userExited();
+  procUnbound(caller);
+  parkForget(caller);
+  terminalExit(pid);
+  return UserExited;
 }
 
 deRfun userSyscall(long caller): long {
   long home = userHome(caller);
-  TrapFrame* frame = (TrapFrame*)home;
   long pid = procByCore(caller);
   if (pid < 1L) {
     return -3L;
   }
-  long nr = frame.regs.rax;
-  long a0 = frame.regs.rdi;
-  long a1 = frame.regs.rsi;
-  long a2 = frame.regs.rdx;
-  long a3 = frame.regs.r10;
-  long a4 = frame.regs.r8;
-  long a5 = frame.regs.r9;
+  long nr = memory::load64(home);
+  long a0 = memory::load64(home + 448L);
+  long a1 = memory::load64(home + 384L);
+  long a2 = memory::load64(home + 128L);
+  long a3 = memory::load64(home + 640L);
+  long a4 = memory::load64(home + 512L);
+  long a5 = memory::load64(home + 576L);
   procSetCurrent(pid);
   if (nr == SyscallNo::Spawn) {
     if (a5 == 1L) { return terminalSwitch(caller, a0); }
@@ -72,24 +101,44 @@ deRfun userSyscall(long caller): long {
   }
   if (nr == SyscallNo::Nanosleep) { return parkTimer(caller, a0); }
   if (nr == SyscallNo::Kill) { return parkSignal(pid, a0, a1); }
-  if (nr == SyscallNo::Exit) {
+  if (nr == SyscallNo::Fork) {
+    return userFork(caller, pid);
+  }
+  if (nr == SyscallNo::Clone) {
+    return procUserClone(pid, caller, a0, a1, a2, a3, a4, a5);
+  }
+  if (nr == SyscallNo::ThreadExit) {
+    if (a1 != 0L) { return -22L; }
+    long primary = threadPrimary(pid);
+    long current = procRuntimeTid(pid, caller);
+    long target = a0;
+    if (target == 0L) { target = current; }
+    if (target <= 0L || target == primary) { return -22L; }
+    if (target == current) {
+      long status = procUserThreadExitCurrent(pid, current, caller);
+      if (status != 0L) { return status; }
+      return UserThreadExited;
+    }
+    return procUserThreadExit(pid, target);
+  }
+  if (nr == SyscallNo::Execve) {
+    long result = syscallExec(pid, caller, a0, a1, a2);
+    if (result == SyscallExecStarted) {
+      return UserRescheduled;
+    }
+    return result;
+  }
+  if (nr == SyscallNo::Exit || nr == SyscallNo::ExitGroup) {
     long parent = 0L;
     long status = procExitNotify(pid, a0, &parent);
     if (status != 0L) {
       return status;
     }
-    if (parent > 0L) {
-      long parentCore = procCore(parent);
-      if (parentCore >= 0L) {
-        obr::os::pass(parentCore, pid);
-        obr::os::schedule(parentCore);
-      }
-    }
     /* 调用者的 svc 永远不返回；卸下这颗核心，让装载器可复用。 */
-    obr::os::release(caller);
+    procUnbound(caller);
     parkForget(caller);
     terminalExit(pid);
-    return userExited();
+    return UserExited;
   }
   if (nr == SyscallNo::Wait4) {
     if (a1 != 0L && procUserAccessOk(pid, a1, 8L) == 0L) {
@@ -105,9 +154,10 @@ deRfun userSyscall(long caller): long {
     }
     return reaped;
   }
-  long result = syscallFrame(frame);
+  long result = syscallFrameBits(home);
   /* 信号在 syscall 返回边界交付；默认终止，忽略作业控制/子进程类信号。
      完整 handler/sigframe 在 P3 后续接入。 */
+  if (procSignalAny() == 0L) { return result; }
   long delivered = procTakeUnhandledSignal(pid);
   if (delivered != 0L) {
     if (delivered != 17L && delivered != 18L && delivered != 19L
@@ -117,15 +167,10 @@ deRfun userSyscall(long caller): long {
       if (status != 0L) {
         return status;
       }
-      if (parent > 0L) {
-        long parentCore = procCore(parent);
-        if (parentCore >= 0L) {
-          obr::os::pass(parentCore, pid);
-          obr::os::schedule(parentCore);
-        }
-      }
-      obr::os::release(caller);
-      return userExited();
+      procUnbound(caller);
+      parkForget(caller);
+      terminalExit(pid);
+      return UserExited;
     }
   }
   return result;

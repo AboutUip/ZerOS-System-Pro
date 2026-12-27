@@ -27,6 +27,10 @@ deRfun obr::proc::bytes(long home): long {
   return home + 131072L;
 }
 
+deRfun obr::proc::ioOctets(): long {
+  return 262144L;
+}
+
 /* 4194304 拆成 65536*64。可重定位程序会把不小于 1048576 的立即数当成数据地址。 */
 deRfun obr::proc::args(long home): long {
   return home + 65536L * 64L;
@@ -45,19 +49,56 @@ deRfun obr::proc::read(long home, long fd, long offset, long count): long {
   memory::store64(fd, home + 128L);
   memory::store64(offset, home + 192L);
   memory::store64(count, home + 256L);
+  memory::store64(obr::proc::bytes(home), home + 384L);
   return obr::os::svc(7L);
+}
+
+deRfun obr::proc::readInto(long home, long fd, long offset, long address, long count): long {
+  memory::store64(fd, home + 128L);
+  memory::store64(offset, home + 192L);
+  memory::store64(count, home + 256L);
+  memory::store64(address, home + 384L);
+  return obr::os::svc(78L);
+}
+
+deRfun obr::proc::writeFrom(long home, long fd, long offset, long address, long count): long {
+  memory::store64(fd, home + 128L);
+  memory::store64(offset, home + 192L);
+  memory::store64(count, home + 256L);
+  memory::store64(address, home + 384L);
+  return obr::os::svc(79L);
 }
 
 deRfun obr::proc::write(long home, long fd, long offset, long count): long {
   memory::store64(fd, home + 128L);
   memory::store64(offset, home + 192L);
   memory::store64(count, home + 256L);
+  memory::store64(obr::proc::bytes(home), home + 384L);
   return obr::os::svc(8L);
 }
 
 deRfun obr::proc::close(long home, long fd): long {
   memory::store64(fd, home + 128L);
   return obr::os::svc(6L);
+}
+
+/* 系统调用 13：帧里 rdi=fd、rsi=u64 偏移字节地址、rdx=whence。
+   偏移值放在未用的帧槽 home+192，调用后不依赖 OFD 只前进不能回退的约束。 */
+deRfun obr::proc::seek(long home, long fd, long offset, long whence): long {
+  long word = 0L;
+  while (word <= 1472L) {
+    memory::store64(0L, home + word);
+    word = word + 64L;
+  }
+  memory::store64(offset, home + 192L);
+  long where = (home + 192L) / 8L;
+  memory::store64(13L, home);
+  memory::store64(fd, home + 448L);
+  memory::store64(where, home + 384L);
+  memory::store64(whence, home + 128L);
+  memory::store64(13L, home + 1024L);
+  memory::store64(13L, home + 1088L);
+  return obr::os::svc(16L);
 }
 
 deRfun obr::proc::dup(long home, long fd): long {
@@ -171,7 +212,7 @@ deRfun obr::proc::chdir(long home): long {
   /* 16 是用户帧入口；若直接 svc(16)，内核会把上一次遗留的 rax 当成调用号。 */
   long path = obr::proc::path(home);
   long count = memory::load64(path);
-  if (count < 1L || count > 512L) { return 6L; }
+  if (count < 1L || count > 8192L) { return 6L; }
   memory::storeOctet(0L, path + 64L + count * 8L);
   memory::store64(83L, home);
   memory::store64((path + 64L) / 8L, home + 448L);
@@ -299,8 +340,15 @@ deRfun obr::proc::syslog(long home): long {
   return obr::os::svc(168L);
 }
 
-deRfun obr::proc::lsof(long home): long {
+/* 服务 169。+192 是下一游标，+256 是本页容量；读到 +128 的字节数和 +320 的下一页游标。 */
+deRfun obr::proc::lsofPage(long home, long cursor, long capacity): long {
+  memory::store64(cursor, home + 192L);
+  memory::store64(capacity, home + 256L);
   return obr::os::svc(169L);
+}
+
+deRfun obr::proc::lsof(long home): long {
+  return obr::proc::lsofPage(home, 0L, 32768L);
 }
 
 /* 服务 35。提示符诊断标记；退出码放在服务号高 16 位，宿主在 svc 边界记 prompt 事件。 */

@@ -30,6 +30,8 @@ import { ZerOS as GlyphRoot } from "../Structure/Glyph";
 import { ZerOS as PixelRoot } from "../Structure/Pixel";
 import { ZerOS as SceneRoot } from "../Structure/SceneTree";
 import { ZerOS as AccelRoot } from "./WebGpuAccel";
+import { ZerOS as ProtocolHostRoot } from "../Host/GpuProtocolHost";
+import type { ZerOS as ProtocolHostTypes } from "../Host/GpuProtocolHost";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -44,11 +46,88 @@ export namespace ZerOS {
       const spend = ClockRoot.Hardware.Gpu.spend;
       const resizeAccel = AccelRoot.Hardware.Gpu.resize;
       const blitAccel = AccelRoot.Hardware.Gpu.blit;
+      const blitCurrentAccel = AccelRoot.Hardware.Gpu.blitCurrent;
       const snapshotAccel = AccelRoot.Hardware.Gpu.snapshot;
       const handoffAccel = AccelRoot.Hardware.Gpu.handoffSnapshot;
       const gpuNeedsSubmit = AccelRoot.Hardware.Gpu.gpuNeedsSubmit;
       const noteGpuPublished = AccelRoot.Hardware.Gpu.noteGpuPublished;
+      const GpuProtocolHost = ProtocolHostRoot.Hardware.Gpu.GpuProtocolHost;
       const runtimePrefix = "[ZerOS.Hardware.Gpu.GpuRuntime]";
+
+      const protocolHost = new GpuProtocolHost();
+      const ComputeWorkItemsMax = 4194304;
+      export type ComputeRoute = "webgpu" | "reference";
+      export interface ComputeRouteProfile {
+        readonly elements: number;
+        readonly webgpuTotalMs: number | null;
+        readonly referenceTotalMs: number;
+        readonly chosen: ComputeRoute;
+      }
+      const computeRouteProfiles = new Map<number, ComputeRouteProfile>();
+      let lastComputeProfiles: readonly ComputeRouteProfile[] = [];
+
+      /** 按已测交叉点选路；未标定时优先真实 WebGPU，再回退参考设备。 */
+      export function computeRouteFor(elements: number): ComputeRoute {
+        if (computeRouteProfiles.size === 0) {
+          return "webgpu";
+        }
+        const exact = computeRouteProfiles.get(elements);
+        if (exact !== undefined) {
+          return exact.chosen;
+        }
+        let best: ComputeRouteProfile | null = null;
+        let distance = Infinity;
+        for (const profile of computeRouteProfiles.values()) {
+          const current = Math.abs(profile.elements - elements);
+          if (current < distance) {
+            distance = current;
+            best = profile;
+          }
+        }
+        return best?.chosen ?? "webgpu";
+      }
+
+      /**
+       * 对一组元素规模分别测量真实 WebGPU 与参考设备的总耗时并记录交叉点；
+       * 后续 gpuComputeDispatch/gpuComputeReduce 按最近标定规模选路。
+       */
+      export async function gpuComputeProfile(sizes: readonly number[]): Promise<readonly ComputeRouteProfile[]> {
+        const unique = [...new Set(sizes)];
+        if (unique.length < 1) {
+          throw new Error("[ZerOS.Hardware.Gpu.GpuRuntime] compute profile needs at least one size");
+        }
+        for (const size of unique) {
+          if (!Number.isInteger(size) || size < 1 || size > ComputeWorkItemsMax) {
+            throw new Error(`[ZerOS.Hardware.Gpu.GpuRuntime] compute profile size is invalid: ${String(size)}`);
+          }
+        }
+        const profiles: ComputeRouteProfile[] = [];
+        for (const elements of unique) {
+          const left = new Uint32Array(elements);
+          const right = new Uint32Array(elements);
+          for (let index = 0; index < elements; index += 1) {
+            left[index] = (Math.imul(index, 2654435761) + 12345) >>> 0;
+            right[index] = (Math.imul(index, 40503) + (index & 0xff)) >>> 0;
+          }
+          const reference = protocolHost.computeDispatch(left, right, 0);
+          const webgpu = await AccelRoot.Hardware.Gpu.computeDispatch(left, right, 0);
+          const webgpuTotalMs = webgpu === null ? null : webgpu.timings.totalMs;
+          const chosen: ComputeRoute = webgpuTotalMs !== null && webgpuTotalMs <= reference.timings.totalMs
+            ? "webgpu"
+            : "reference";
+          profiles.push({ elements, webgpuTotalMs, referenceTotalMs: reference.timings.totalMs, chosen });
+        }
+        computeRouteProfiles.clear();
+        for (const profile of profiles) {
+          computeRouteProfiles.set(profile.elements, profile);
+        }
+        lastComputeProfiles = profiles;
+        return profiles;
+      }
+
+      export function gpuComputeProfileSnapshot(): readonly ComputeRouteProfile[] {
+        return lastComputeProfiles;
+      }
 
       let frameWidth = 0;
       let frameHeight = 0;
@@ -65,6 +144,8 @@ export namespace ZerOS {
       let presentReplays = 0;
       /** 这一段有新的场景或加速命令。下一次 present 必须走原来的提交。 */
       let forceRealPresent = false;
+      /** 位图交接的提交可以重叠，但复制、回收与交回页面必须保持请求顺序。 */
+      let handoffTail: Promise<void> = Promise.resolve();
 
       function fail(message: string): never {
         throw new Error(`${runtimePrefix} ${message}`);
@@ -93,6 +174,7 @@ export namespace ZerOS {
         touchFrame();
         SceneRoot.Hardware.Gpu.resetScene(width, height);
         resizeAccel(width, height);
+        protocolHost.configureFrame(width, height);
       }
 
       export function videoBytes(): number {
@@ -178,6 +260,7 @@ export namespace ZerOS {
         touchFrame();
         SceneRoot.Hardware.Gpu.resetScene(width, height);
         resizeAccel(width, height);
+        protocolHost.configureFrame(width, height);
       }
 
       function begin(): void {
@@ -257,6 +340,70 @@ export namespace ZerOS {
         return presentReplays;
       }
 
+      /** 当前 live ZGP2 设备快照：代、帧面、fence、占用与计数。 */
+      export function gpuProtocolSnapshot(): ProtocolHostTypes.Hardware.Gpu.GpuProtocolSnapshot {
+        return protocolHost.snapshot();
+      }
+
+      /** 模拟设备丢失并换代，返回新代；旧代资源全部失效。 */
+      export function gpuProtocolLoseDevice(): bigint {
+        return protocolHost.loseDevice();
+      }
+
+      /** 通过 live ZGP2 设备运行一次 dispatch 批并回读结果。 */
+      export function gpuProtocolDispatch(
+        left: Uint32Array,
+        right: Uint32Array,
+        op: number,
+      ): ProtocolHostTypes.Hardware.Gpu.GpuComputeResult {
+        return protocolHost.computeDispatch(left, right, op);
+      }
+
+      /** 通过 live ZGP2 设备运行一次 reduce 批。 */
+      export function gpuProtocolReduce(
+        values: Uint32Array,
+        op: number,
+      ): ProtocolHostTypes.Hardware.Gpu.GpuReduceResult {
+        return protocolHost.computeReduce(values, op);
+      }
+
+      /**
+       * 客机 ZGP2 compute 入口：有真实 WebGPU 设备时走 compute shader，
+       * 不可用或设备未提供适配器时退回 live ZGP2 参考设备，不伪造硬件计时。
+       */
+      export async function gpuComputeDispatch(
+        left: Uint32Array,
+        right: Uint32Array,
+        op: number,
+      ): Promise<ProtocolHostTypes.Hardware.Gpu.GpuComputeResult> {
+        if (computeRouteFor(left.length) === "webgpu") {
+          const accelerated = await AccelRoot.Hardware.Gpu.computeDispatch(left, right, op);
+          if (accelerated !== null) {
+            return accelerated;
+          }
+        }
+        return protocolHost.computeDispatch(left, right, op);
+      }
+
+      /** 客机 ZGP2 reduce 入口：按交叉点标定选路，未标定优先真实 WebGPU，失败回退参考设备。 */
+      export async function gpuComputeReduce(
+        values: Uint32Array,
+        op: number,
+      ): Promise<ProtocolHostTypes.Hardware.Gpu.GpuReduceResult> {
+        if (computeRouteFor(values.length) === "webgpu") {
+          const accelerated = await AccelRoot.Hardware.Gpu.computeReduce(values, op);
+          if (accelerated !== null) {
+            return accelerated;
+          }
+        }
+        return protocolHost.computeReduce(values, op);
+      }
+
+      /** 读回最近一次同步的 ZGP2 帧面字节（RGBA8）。 */
+      export function gpuProtocolDownloadFrame(): Uint8Array {
+        return protocolHost.downloadFrame();
+      }
+
       function pictureStable(): boolean {
         if (heldKind === "none" || frameEpoch !== heldEpoch) {
           return false;
@@ -267,12 +414,15 @@ export namespace ZerOS {
         return !gpuNeedsSubmit();
       }
 
-      function holdPixels(copy: Uint32Array, epoch: number, width: number, height: number): void {
+      function holdPixels(epoch: number, width: number, height: number): void {
         if (heldBitmap !== null) {
           heldBitmap.close();
           heldBitmap = null;
         }
-        heldPixels = copy;
+        /* The frame itself is immutable while the epoch matches (touchFrame bumps
+           it on every mutation), so replay slices the frame on demand instead of
+           retaining a second full-frame copy. */
+        heldPixels = frame;
         heldKind = "pixels";
         heldEpoch = epoch;
         heldWidth = width;
@@ -321,6 +471,24 @@ export namespace ZerOS {
         return heldPixels.slice();
       }
 
+      /** 复制最近一次交出的画面，不检查当前帧是否仍然稳定。 */
+      async function heldViewCopy(): Promise<ImageBitmap | Uint32Array | null> {
+        if (heldKind === "bitmap" && heldBitmap !== null) {
+          try {
+            const clone = await createImageBitmap(heldBitmap);
+            presentReplays += 1;
+            return clone;
+          } catch {
+            return null;
+          }
+        }
+        if (heldKind === "pixels" && heldPixels !== null && heldPixels.length === frameWidth * frameHeight) {
+          presentReplays += 1;
+          return heldPixels.slice();
+        }
+        return null;
+      }
+
       /** 上一帧的位图或像素。位图要另做一张才能再转交，不向颜色目标提交。 */
       async function replayView(): Promise<ImageBitmap | Uint32Array | null> {
         if (!pictureStable()) {
@@ -356,10 +524,10 @@ export namespace ZerOS {
             }
           }
           await blitAccel(frame, frameWidth, frameHeight);
-          const copy = frame.slice();
-          holdPixels(copy, frameEpoch, frameWidth, frameHeight);
+          holdPixels(frameEpoch, frameWidth, frameHeight);
+          protocolHost.presentPixels(frame, frameWidth, frameHeight);
           await spend(frame.length);
-          return copy.slice();
+          return frame.slice();
         } finally {
           end();
         }
@@ -394,10 +562,10 @@ export namespace ZerOS {
             return bitmap;
           }
           await blitAccel(frame, frameWidth, frameHeight);
-          const copy = frame.slice();
-          holdPixels(copy, frameEpoch, frameWidth, frameHeight);
+          holdPixels(frameEpoch, frameWidth, frameHeight);
+          protocolHost.presentPixels(frame, frameWidth, frameHeight);
           await spend(frame.length);
-          return copy.slice();
+          return frame.slice();
         } finally {
           end();
         }
@@ -406,6 +574,7 @@ export namespace ZerOS {
       /**
        * 提交这一帧后就结束绘图锁。位图在 picture 里稍后交回。
        * 锁若留到副本完成，下一条字形会因为上一条还没画完而失败。
+       * 多个 present 可以连续提交，但复制、回收和交回页面的顺序必须与请求一致。
        */
       export function handoffView(): {
         readonly accepted: Promise<void>;
@@ -429,6 +598,12 @@ export namespace ZerOS {
           };
         });
         const forced = consumeForce();
+        const previous = handoffTail;
+        let release!: () => void;
+        const current = new Promise<void>((resolve): void => {
+          release = resolve;
+        });
+        handoffTail = previous.then((): Promise<void> => current, (): Promise<void> => current);
         const picture = (async (): Promise<ImageBitmap | Uint32Array> => {
           let open = false;
           try {
@@ -437,6 +612,7 @@ export namespace ZerOS {
               begin();
               end();
               acceptHandoff();
+              await previous;
               const held = await replayView();
               if (held !== null) {
                 await spend(1);
@@ -454,20 +630,36 @@ export namespace ZerOS {
             open = false;
             acceptHandoff();
             const bitmap = await hand.picture;
+            await previous;
             if (bitmap !== null) {
               await holdBitmap(bitmap, epoch, width, height);
               await spend(1);
               return bitmap;
             }
+            /* 没有新位图时优先复制颜色目标当前内容，不把启动时留下的旧帧当作正常画面。 */
             begin();
             open = true;
-            await blitAccel(frame, frameWidth, frameHeight);
-            const copy = frame.slice();
-            holdPixels(copy, frameEpoch, frameWidth, frameHeight);
-            await spend(frame.length);
+            let fallback: ImageBitmap | Uint32Array | null = null;
+            if (await blitCurrentAccel(frame, width, height)) {
+              holdPixels(frameEpoch, width, height);
+              protocolHost.presentPixels(frame, frameWidth, frameHeight);
+              await spend(frame.length);
+              fallback = frame.slice();
+            } else {
+              fallback = await heldViewCopy();
+              if (fallback !== null) {
+                await spend(1);
+              }
+            }
             end();
             open = false;
-            return copy.slice();
+            if (fallback === null) {
+              holdPixels(frameEpoch, frameWidth, frameHeight);
+              protocolHost.presentPixels(frame, frameWidth, frameHeight);
+              await spend(frame.length);
+              fallback = frame.slice();
+            }
+            return fallback;
           } catch (error: unknown) {
             if (open) {
               end();
@@ -475,6 +667,8 @@ export namespace ZerOS {
             const wrapped = error instanceof Error ? error : new Error("present handoff failed");
             rejectHandoff(wrapped);
             throw wrapped;
+          } finally {
+            release();
           }
         })();
         return { accepted, picture };

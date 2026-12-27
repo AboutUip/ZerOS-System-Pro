@@ -1,6 +1,7 @@
 /* 记录会话的生存期；不在这里派生进程或处理键盘。 */
 import session;
 import console;
+import machine;
 import memory;
 import sched;
 
@@ -23,22 +24,30 @@ class WtmpEnt {
   long seq;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
-deRfun sessionSlots(): array[SessionEnt] {
-  static array[SessionEnt] table = new array[SessionEnt](ConsoleCapacity);
-  static var[long] ready = 0L;
-  if (ready == 0L) {
+/* 会话槽数跟控制台槽数一起增长；new array 只给引用槽，首次进入时逐槽 new 出对象。 */
+deRfun sessionSlots(long need): array[SessionEnt] {
+  static array[SessionEnt] table = new array[SessionEnt](4L);
+  long cap = (long)length(table);
+  if (need > cap) {
+    long next = cap;
+    while (next < need) { next = next * 2L; }
+    array[SessionEnt] grown = new array[SessionEnt](next);
     long index = 0L;
-    while (index < ConsoleCapacity) {
-      table[index] = new SessionEnt();
+    while (index < cap) {
+      grown[index] = table[index];
       index = index + 1L;
     }
-    ready = 1L;
+    table = grown;
+    cap = next;
+  }
+  long index = 0L;
+  while (index < cap) {
+    if (table[index] == null) { table[index] = new SessionEnt(); }
+    index = index + 1L;
   }
   return table;
 }
 
-/* new array 只给引用槽，元素是 null；首次进入时逐槽 new 出对象。 */
 deRfun wtmpSlots(): array[WtmpEnt] {
   static array[WtmpEnt] table = new array[WtmpEnt](256);
   static var[long] ready = 0L;
@@ -75,10 +84,11 @@ deRfun wtmpAppend(long pid, long uid, long ttyNode, long state): void {
 }
 
 deRfun sessionInit(): long {
-  array[SessionEnt] table = sessionSlots();
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
   array[WtmpEnt] wtmp = wtmpSlots();
   long index = 0L;
-  while (index < ConsoleCapacity) {
+  while (index < cap) {
     table[index].pid = 0L;
     table[index].uid = 0L;
     table[index].ttyNode = 0L;
@@ -116,9 +126,55 @@ deRfun sessionInit(): long {
     return -7L;
   }
   sessionRemove(3L);
+  /* 登录会话容量跟随控制台槽：同一 uid 至少允许 8 个并发登录会话。 */
+  long uidLimit = sessionUidLimit();
+  if (uidLimit < 8L) {
+    return -8L;
+  }
+  long held = 0L;
+  while (held < 8L) {
+    long slotSame = sessionAdd(10L + held, 0L, 11L, 10L + held);
+    if (slotSame < 0L) {
+      long undo = 0L;
+      while (undo < held) {
+        sessionRemove(10L + undo);
+        undo = undo + 1L;
+      }
+      return -9L;
+    }
+    held = held + 1L;
+  }
+  if (sessionCount() < 8L || sessionUidCount(0L) < 8L) {
+    long undo = 0L;
+    while (undo < 8L) {
+      sessionRemove(10L + undo);
+      undo = undo + 1L;
+    }
+    return -10L;
+  }
+  if (uidLimit == 8L) {
+    long overflow = sessionAdd(18L, 0L, 11L, 18L);
+    if (overflow >= 0L) {
+      sessionRemove(18L);
+      long undo = 0L;
+      while (undo < 8L) {
+        sessionRemove(10L + undo);
+        undo = undo + 1L;
+      }
+      return -11L;
+    }
+  }
+  long released = 0L;
+  while (released < 8L) {
+    sessionRemove(10L + released);
+    released = released + 1L;
+  }
+  if (sessionCount() != 0L) {
+    return -12L;
+  }
   /* 自检会话不出现在用户看到的 utmp/wtmp 中。 */
   index = 0L;
-  while (index < ConsoleCapacity) {
+  while (index < cap) {
     table[index] = new SessionEnt();
     index = index + 1L;
   }
@@ -126,22 +182,26 @@ deRfun sessionInit(): long {
   return 0L;
 }
 
+deRfun sessionUidLimit(): long {
+  return consoleCapacity();
+}
+
 deRfun sessionAdd(long pid, long uid, long ttyNode, long sid): long {
-  if (pid < 1L || pid > 512L) {
+  if (pid < 1L) {
     return -22L;
   }
-  array[SessionEnt] table = sessionSlots();
-  if (sessionUidCount(uid) >= 4L) {
+  if (sessionUidCount(uid) >= sessionUidLimit()) {
     return -23L;
   }
   return sessionTerminal(pid, uid, ttyNode, sid);
 }
 
 deRfun sessionTerminal(long pid, long uid, long ttyNode, long sid): long {
-  if (pid < 1L || pid > 512L) { return -22L; }
-  array[SessionEnt] table = sessionSlots();
+  if (pid < 1L) { return -22L; }
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
   long index = 0L;
-  while (index < ConsoleCapacity) {
+  while (index < cap) {
     if (table[index].state != 1L) {
       table[index].pid = pid;
       table[index].uid = uid;
@@ -158,10 +218,26 @@ deRfun sessionTerminal(long pid, long uid, long ttyNode, long sid): long {
   return -23L;
 }
 
-deRfun sessionRemove(long pid): long {
-  array[SessionEnt] table = sessionSlots();
+deRfun sessionSetUid(long pid, long uid): long {
+  if (pid < 1L || uid < 0L) { return -22L; }
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
   long index = 0L;
-  while (index < ConsoleCapacity) {
+  while (index < cap) {
+    if (table[index].state == 1L && table[index].pid == pid) {
+      table[index].uid = uid;
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  return -2L;
+}
+
+deRfun sessionRemove(long pid): long {
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
+  long index = 0L;
+  while (index < cap) {
     if (table[index].state == 1L && table[index].pid == pid) {
       table[index].state = 2L;
       table[index].endMs = schedClock();
@@ -174,10 +250,11 @@ deRfun sessionRemove(long pid): long {
 }
 
 deRfun sessionCount(): long {
-  array[SessionEnt] table = sessionSlots();
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
   long count = 0L;
   long index = 0L;
-  while (index < ConsoleCapacity) {
+  while (index < cap) {
     if (table[index].state == 1L) {
       count = count + 1L;
     }
@@ -187,10 +264,11 @@ deRfun sessionCount(): long {
 }
 
 deRfun sessionUidCount(long uid): long {
-  array[SessionEnt] table = sessionSlots();
+  long cap = consoleCapacity();
+  array[SessionEnt] table = sessionSlots(cap);
   long count = 0L;
   long index = 0L;
-  while (index < ConsoleCapacity) {
+  while (index < cap) {
     if (table[index].state == 1L && table[index].uid == uid) {
       count = count + 1L;
     }
@@ -200,10 +278,11 @@ deRfun sessionUidCount(long uid): long {
 }
 
 deRfun sessionRead(long index, long address): long {
-  if (index < 0L || index >= ConsoleCapacity) {
+  long cap = consoleCapacity();
+  if (index < 0L || index >= cap) {
     return -22L;
   }
-  array[SessionEnt] table = sessionSlots();
+  array[SessionEnt] table = sessionSlots(cap);
   long base = address * 8L;
   memory::store64(table[index].pid, base);
   memory::store64(table[index].uid, base + 8L * 8L);

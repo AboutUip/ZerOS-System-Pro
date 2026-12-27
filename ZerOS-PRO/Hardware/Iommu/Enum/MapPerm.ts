@@ -17,7 +17,7 @@
 export namespace ZerOS {
   export namespace Hardware {
     export namespace Iommu {
-      /** 叶页表项的 R/W。两级 AND 之后仍然是这一档。 */
+      /** 叶页表项的 R/W。每级 AND 之后仍然是这一档。 */
       export const MapPerm = {
         /** 设备读内存。R=1，W=0。 */
         ToDevice: "to-device",

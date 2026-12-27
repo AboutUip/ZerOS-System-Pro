@@ -44,7 +44,7 @@ deRfun peek(long addr): long {
 
 deRfun writeErr(string text): void {
   long home = obr::proc::home();
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -284,7 +284,7 @@ deRfun validateManifest(long home, string path): long {
     return 0L;
   }
   long fd = obr::proc::slot(home, 192L);
-  obr::proc::read(home, fd, 0L, 4096L);
+  obr::proc::read(home, fd, 0L, obr::proc::ioOctets());
   long got = obr::proc::slot(home, 320L);
   obr::proc::close(home, fd);
   if (got < 1L) {
@@ -332,7 +332,7 @@ deRfun info(long home, string path): int {
     return stop(1L);
   }
   long fd = obr::proc::slot(home, 192L);
-  obr::proc::read(home, fd, 0L, 4096L);
+  obr::proc::read(home, fd, 0L, obr::proc::ioOctets());
   long got = obr::proc::slot(home, 320L);
   obr::proc::close(home, fd);
   if (got < 1L) {

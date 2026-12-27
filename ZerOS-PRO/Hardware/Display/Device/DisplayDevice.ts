@@ -32,6 +32,7 @@ import { ZerOS as SplashRoot } from "./SplashDots";
 import { ZerOS as RingRoot } from "./SplashRing";
 import { ZerOS as HertzRoot } from "../Structure/Hertz";
 import { ZerOS as ResolutionRoot } from "../Structure/Resolution";
+import { ZerOS as ProtocolRoot } from "../Structure/DisplayProtocol";
 
 export namespace ZerOS {
   export namespace Hardware {
@@ -39,8 +40,16 @@ export namespace ZerOS {
       const DefaultWidth = ConfigRoot.Hardware.Display.Config.DefaultWidth;
       const DefaultHeight = ConfigRoot.Hardware.Display.Config.DefaultHeight;
       const DefaultHertz = ConfigRoot.Hardware.Display.Config.DefaultHertz;
+      const MaxEdge = ConfigRoot.Hardware.Display.Config.MaxEdge;
+      const MaxPixelCount = ConfigRoot.Hardware.Display.Config.MaxPixelCount;
       const isHertz = HertzRoot.Hardware.Display.isHertz;
       const isResolution = ResolutionRoot.Hardware.Display.isResolution;
+      const createDisplayProtocolCore = ProtocolRoot.Hardware.Display.createDisplayProtocolCore;
+      const Zdp2Status = ProtocolRoot.Hardware.Display.Zdp2Status;
+      const unionDamageRects = ProtocolRoot.Hardware.Display.unionDamageRects;
+      type DamageRect = ProtocolRoot.Hardware.Display.DamageRect;
+      type FeedbackResult = ProtocolRoot.Hardware.Display.FeedbackResult;
+      type PendingInfo = ProtocolRoot.Hardware.Display.PendingInfo;
       const captureSplash = SplashRoot.Hardware.Display.captureSplash;
       const sameSplash = SplashRoot.Hardware.Display.sameSplash;
       const splashPhase = SplashRoot.Hardware.Display.splashPhase;
@@ -67,8 +76,8 @@ export namespace ZerOS {
         /** 当前刷新率。 */
         private hertz = DefaultHertz;
 
-        /** 按像素存放的帧缓冲。下标 0 是左上角。 */
-        private framebuffer = new Uint32Array(DefaultWidth * DefaultHeight);
+        /** 按像素存放的帧缓冲。下标 0 是左上角；GPU 帧转交后可接管外部缓冲。 */
+        private framebuffer: Uint32Array = new Uint32Array(DefaultWidth * DefaultHeight);
 
         /** 唯一面板。 */
         private canvas: HTMLCanvasElement | null = null;
@@ -136,6 +145,96 @@ export namespace ZerOS {
         /** 抽样画布的上下文。按频繁读回创建，读到的是刚画上的那一格。画布由这个上下文留着。 */
         private eyeContext: CanvasRenderingContext2D | null = null;
 
+        /** ZDP2 协议核心：模式代、票据、fence、损伤并集与呈现反馈。 */
+        private readonly protocol = createDisplayProtocolCore({
+          outputs: 1,
+          edge: MaxEdge,
+          pixels: MaxPixelCount,
+          frames: 4,
+          nowNs: (): number => Math.round(performance.now() * 1e6),
+        });
+        private protocolEpoch = 0;
+        private nextFence = 1;
+        private lastTicket = 0;
+        private lastDamage: readonly DamageRect[] = [];
+        /** 三面轮换的 ZDP2 surface 编号；每次成功 present 前进一格。 */
+        private readonly surfaceIds = ["out1-swap0", "out1-swap1", "out1-swap2"] as const;
+        private surfaceCursor = 0;
+        private lastSurfaceId: string = this.surfaceIds[0];
+
+        public constructor() {
+          const configured = this.protocol.configure(1, this.width, this.height);
+          if (configured.status === Zdp2Status.Ok) {
+            this.protocolEpoch = configured.epoch;
+            this.protocol.setPeriod(1, Math.round(1e9 / this.hertz));
+          }
+        }
+
+        /** 当前 ZDP2 模式代。 */
+        public get Epoch(): number {
+          return this.protocolEpoch;
+        }
+
+        /** 最近一次成功呈现的票据。 */
+        public get LastTicket(): number {
+          return this.lastTicket;
+        }
+
+        /** 最近一次呈现使用的三面槽位编号。 */
+        public get LastSurface(): string {
+          return this.lastSurfaceId;
+        }
+
+        /** 最近一次呈现的归一化损伤并集。 */
+        public get LastDamage(): readonly DamageRect[] {
+          return this.lastDamage;
+        }
+
+        /** 查询某张票据的呈现反馈。 */
+        public Feedback(ticket: number): FeedbackResult {
+          return this.protocol.feedback(ticket);
+        }
+
+        /** 当前待呈现帧的协议状态。 */
+        public Pending(): PendingInfo {
+          return this.protocol.pending(1);
+        }
+
+        /** 当前模式与实测周期。 */
+        public Mode(): ProtocolRoot.Hardware.Display.ModeResult {
+          return this.protocol.mode(1);
+        }
+
+        /** 开始一帧 ZDP2 呈现。返回 fence；调用方画完后用 finishPresent 收尾。 */
+        private beginPresent(damage?: readonly DamageRect[]): { readonly fence: number; readonly ticket: number } | null {
+          const fence = this.nextFence;
+          this.nextFence += 1;
+          const surfaceId = this.surfaceIds[this.surfaceCursor] ?? this.surfaceIds[0];
+          const presented = this.protocol.present(
+            1,
+            this.protocolEpoch,
+            { id: surfaceId, width: this.width, height: this.height, format: "RGBA8" },
+            fence,
+            damage ?? [],
+          );
+          if (presented.status !== Zdp2Status.Ok) {
+            return null;
+          }
+          this.lastTicket = presented.ticket;
+          this.lastSurfaceId = surfaceId;
+          this.surfaceCursor = (this.surfaceCursor + 1) % this.surfaceIds.length;
+          this.lastDamage = damage === undefined || damage.length === 0
+            ? [{ x: 0, y: 0, w: this.width, h: this.height }]
+            : unionDamageRects(damage);
+          return { fence, ticket: presented.ticket };
+        }
+
+        /** 像素已经贴上画布后完成 fence 与锁存，供 feedback 查询真实显示时刻。 */
+        private finishPresent(fence: number): void {
+          this.protocol.signalFence(fence);
+          this.protocol.latch(1, Math.round(performance.now() * 1e6));
+        }
+
         /** 当前宽度。 */
         public get Width(): number {
           return this.width;
@@ -189,9 +288,17 @@ export namespace ZerOS {
           if (!isResolution(width, height)) {
             throw new Error(`${displayPrefix} 分辨率超出协议范围`);
           }
+          const configured = this.protocol.configure(1, width, height);
+          if (configured.status !== Zdp2Status.Ok) {
+            throw new Error(`${displayPrefix} ZDP2 模式配置被拒绝`);
+          }
+          this.protocolEpoch = configured.epoch;
           this.width = width;
           this.height = height;
+          this.surfaceCursor = 0;
+          this.lastSurfaceId = this.surfaceIds[0];
           this.framebuffer = new Uint32Array(width * height);
+          this.protocol.setPeriod(1, Math.round(1e9 / this.hertz));
           if (this.context !== null) {
             this.applyCanvasSize();
             this.Redraw();
@@ -207,6 +314,7 @@ export namespace ZerOS {
             throw new Error(`${displayPrefix} 刷新率超出协议范围`);
           }
           this.hertz = hertz;
+          this.protocol.setPeriod(1, Math.round(1e9 / hertz));
           if (this.context !== null) {
             this.resetTimeline();
           }
@@ -216,11 +324,16 @@ export namespace ZerOS {
          * 把帧缓冲整幅画到面板上。
          * 先检查全部像素，通过之后才写入画布，因此非法像素不会留下半幅。
          */
-        public Redraw(): void {
+        public Redraw(damage?: readonly DamageRect[]): void {
           if (this.context === null) {
             throw new Error(`${displayPrefix} 面板还没有接上`);
           }
+          const present = this.beginPresent(damage);
+          if (present === null) {
+            throw new Error(`${displayPrefix} ZDP2 拒绝这一帧`);
+          }
           this.paint();
+          this.finishPresent(present.fence);
         }
 
         /**
@@ -228,7 +341,7 @@ export namespace ZerOS {
          * 尺寸必须已经和面板一致。贴上之后这一幅算画过，节拍不再用帧缓冲盖住它。
          * 启动画面如果还在换色，到这里停止：这一张已经是下一幅画面。
          */
-        public ShowBitmap(bitmap: ImageBitmap): void {
+        public ShowBitmap(bitmap: ImageBitmap, damage?: readonly DamageRect[]): void {
           const context = this.context;
           if (context === null) {
             bitmap.close();
@@ -237,6 +350,11 @@ export namespace ZerOS {
           if (bitmap.width !== this.width || bitmap.height !== this.height) {
             bitmap.close();
             throw new Error(`${displayPrefix} 位图尺寸和面板不一致`);
+          }
+          const present = this.beginPresent(damage);
+          if (present === null) {
+            bitmap.close();
+            throw new Error(`${displayPrefix} ZDP2 拒绝这一帧`);
           }
           /* 先在小画布上认方标，再贴主画布。主画布不读回，设置界面才不会被读像素拖死。 */
           let bootTerminal = false;
@@ -278,6 +396,7 @@ export namespace ZerOS {
           this.splash = null;
           this.splashDone = true;
           this.shown = true;
+          this.finishPresent(present.fence);
           if (this.bootLoading) {
             this.holdLoading();
             return;
@@ -379,6 +498,13 @@ export namespace ZerOS {
             bitmap.close();
             throw new Error(`${displayPrefix} 位图超出面板`);
           }
+          const present = this.beginPresent([
+            { x: originX, y: originY, w: bitmap.width, h: bitmap.height },
+          ]);
+          if (present === null) {
+            bitmap.close();
+            throw new Error(`${displayPrefix} ZDP2 拒绝这一帧`);
+          }
           try {
             context.drawImage(bitmap, originX, originY);
           } finally {
@@ -387,6 +513,7 @@ export namespace ZerOS {
           this.splash = null;
           this.splashDone = true;
           this.shown = true;
+          this.finishPresent(present.fence);
           if (this.bootLoading) {
             this.holdLoading();
           }
@@ -584,20 +711,22 @@ export namespace ZerOS {
           this.splash = captureSplash(source, this.width, this.height);
         }
 
-        /** 把一份像素拆进画布。来源可以是帧缓冲，也可以是换过色的 logo。 */
-        private paintPixels(source: Uint32Array): void {
+        /** 按当前分辨率复用 ImageData；尺寸变化时重造。 */
+        private ensureImage(): ImageData {
           const context = this.context;
           if (context === null) {
             throw new Error(`${displayPrefix} 面板还没有接上`);
           }
           let image = this.image;
-          if (image === null) {
-            image = context.createImageData(this.width, this.height);
-            this.image = image;
-          } else if (image.width !== this.width || image.height !== this.height) {
+          if (image?.width !== this.width || image.height !== this.height) {
             image = context.createImageData(this.width, this.height);
             this.image = image;
           }
+          return image;
+        }
+
+        /** 一趟完成像素合法性检查和 RGBA 展开；发现非法像素就在落盘前抛出。 */
+        private convertPixels(source: Uint32Array, image: ImageData): void {
           const data = image.data;
           const length = source.length;
           const pixelMax = ConfigRoot.Hardware.Display.Config.PixelMax;
@@ -612,27 +741,22 @@ export namespace ZerOS {
             data[offset + 2] = pixel & 255;
             data[offset + 3] = 255;
           }
+        }
+
+        /** 把一份像素拆进画布。来源可以是帧缓冲，也可以是换过色的 logo。 */
+        private paintPixels(source: Uint32Array): void {
+          const context = this.context;
+          if (context === null) {
+            throw new Error(`${displayPrefix} 面板还没有接上`);
+          }
+          const image = this.ensureImage();
+          this.convertPixels(source, image);
           context.putImageData(image, 0, 0);
           this.shown = true;
         }
 
-        /**
-         * 拆开每个像素再写入画布。
-         * 任一像素不合法就在 putImageData 之前抛出，画布保持上一幅。
-         * 不按宿主字节序整块拷贝。透明通道固定为 255，它不是协议像素的一部分。
-         * 位图对象按分辨率复用。检查和拆开放在同一趟，避免每一帧先走一遍再走一遍。
-         * 启动画面在换色期间不把原帧直接送上画布，红点按当前节拍盖上去。
-         */
-        private paint(): void {
-          this.observeSplash();
-          const splash = this.splash;
-          if (splash !== null) {
-            const phase = splashPhase(splash, performance.now());
-            this.paintPixels(composeSplash(splash, phase));
-            splash.shownPhase = phase;
-            return;
-          }
-          this.paintPixels(this.framebuffer);
+        /** 像素上屏后的启动画面/加载方标状态机。 */
+        private afterPixelPaint(): void {
           if (this.bootLoading) {
             /* 终端纸色不是黑的；角上是终端纸色就说明终端帧已经到了。
                先记下，等首提示符再交还，免得方标在壳装好前停住。 */
@@ -654,6 +778,60 @@ export namespace ZerOS {
           } else if (this.loading) {
             this.stopLoading();
           }
+        }
+
+        /**
+         * 接管一份已经转交的完整 24 位像素帧：一趟检查并展开到 RGBA，
+         * 直接成为当前帧缓冲，不再逐像素验证后再全量复制一遍。
+         * 任一像素不合法都在改画布和替换帧缓冲之前抛出。
+         */
+        public PresentFrame(pixels: Uint32Array, damage?: readonly DamageRect[]): void {
+          if (this.context === null) {
+            throw new Error(`${displayPrefix} 面板还没有接上`);
+          }
+          if (pixels.length !== this.width * this.height) {
+            throw new Error(`${displayPrefix} 帧长度不是宽乘高`);
+          }
+          const image = this.ensureImage();
+          this.convertPixels(pixels, image);
+          this.framebuffer = pixels;
+          const present = this.beginPresent(damage);
+          if (present === null) {
+            throw new Error(`${displayPrefix} ZDP2 拒绝这一帧`);
+          }
+          this.observeSplash();
+          const splash = this.splash;
+          if (splash !== null) {
+            const phase = splashPhase(splash, performance.now());
+            this.paintPixels(composeSplash(splash, phase));
+            splash.shownPhase = phase;
+            this.finishPresent(present.fence);
+            return;
+          }
+          this.context.putImageData(image, 0, 0);
+          this.shown = true;
+          this.afterPixelPaint();
+          this.finishPresent(present.fence);
+        }
+
+        /**
+         * 拆开每个像素再写入画布。
+         * 任一像素不合法就在 putImageData 之前抛出，画布保持上一幅。
+         * 不按宿主字节序整块拷贝。透明通道固定为 255，它不是协议像素的一部分。
+         * 位图对象按分辨率复用。检查和拆开放在同一趟，避免每一帧先走一遍再走一遍。
+         * 启动画面在换色期间不把原帧直接送上画布，红点按当前节拍盖上去。
+         */
+        private paint(): void {
+          this.observeSplash();
+          const splash = this.splash;
+          if (splash !== null) {
+            const phase = splashPhase(splash, performance.now());
+            this.paintPixels(composeSplash(splash, phase));
+            splash.shownPhase = phase;
+            return;
+          }
+          this.paintPixels(this.framebuffer);
+          this.afterPixelPaint();
         }
 
         /** 帧缓冲里方标那一格是蓝、角上是黑。终端纸色和停机蓝对不上。 */

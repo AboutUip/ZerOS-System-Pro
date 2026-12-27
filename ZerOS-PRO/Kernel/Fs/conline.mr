@@ -6,5 +6,7 @@ deRfun conlineHeld(): long;
 deRfun conlineService(long caller): long;
 /* 输入环里已经有整行，或输入已经结束时，把挂起的那一次交回去。 */
 deRfun conlinePump(): void;
+deRfun conlineRetry(long caller): long;
+deRfun conlineAbandon(long caller): void;
 /* 引导自检：喂入 hello 和换行，核对正文里没有换行。 */
 deRfun conlineCheck(): long;

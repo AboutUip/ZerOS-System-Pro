@@ -1,5 +1,5 @@
 /**
- * Deterministic ZIRQ1 M1 cases. Kept as plain ESM so both the standalone evidence
+ * Deterministic ZIRQ2 M1 cases. Kept as plain ESM so both the standalone evidence
  * runner and `node --test` execute exactly the same assertions.
  */
 
@@ -7,11 +7,11 @@ import assert from "node:assert/strict";
 
 import {
   createZirq1Controller,
-  ZIRQ1_ALL_CPUS,
-  ZIRQ1_CAPS,
-  ZIRQ1_LINE_COUNT,
-  ZIRQ1_MAGIC_U32,
-  ZIRQ1_VECTOR_BASE,
+  ZIRQ2_ALL_CPUS,
+  ZIRQ2_CAPS,
+  ZIRQ2_LINE_COUNT,
+  ZIRQ2_MAGIC_U32,
+  ZIRQ2_VECTOR_BASE,
 } from "../Model/Zirq1.ts";
 
 const bit = (line) => (1 << line) >>> 0;
@@ -32,26 +32,26 @@ export const cases = [
     run() {
       const irq = createZirq1Controller();
       const initial = irq.snapshot();
-      assert.equal(initial.lineCount, ZIRQ1_LINE_COUNT);
-      assert.equal(initial.lines.length, ZIRQ1_LINE_COUNT);
+      assert.equal(initial.lineCount, ZIRQ2_LINE_COUNT);
+      assert.equal(initial.lines.length, ZIRQ2_LINE_COUNT);
       assert.equal(initial.lines.every((line) => line.registered === false), true);
       assert.equal(initial.pending, 0);
       assert.equal(initial.active, 0);
       assert.equal(initial.mask, 0);
-      assert.equal(irq.readRegisters().magic, ZIRQ1_MAGIC_U32);
+      assert.equal(irq.readRegisters().magic, ZIRQ2_MAGIC_U32);
 
       const auto = createZirq1Controller({ autoRegisterLines: true });
       assert.equal(auto.snapshot().lines.every((line) => line.registered === true), true);
       auto.reset();
       assert.equal(auto.snapshot().lines.every((line) => line.registered === false), true);
 
-      for (const bad of [-1, ZIRQ1_LINE_COUNT, 1.5, Number.NaN]) {
+      for (const bad of [-1, ZIRQ2_LINE_COUNT, 1.5, Number.NaN]) {
         expectError(irq.raiseLine(bad), "INVALID_LINE", `raise ${String(bad)}`);
         expectError(irq.lowerLine(bad), "INVALID_LINE", `lower ${String(bad)}`);
         expectError(irq.ackLine(bad), "INVALID_LINE", `ack ${String(bad)}`);
         expectError(irq.eoiLine(bad), "INVALID_LINE", `eoi ${String(bad)}`);
       }
-      expectError(irq.registerLine(ZIRQ1_LINE_COUNT), "INVALID_LINE", "register 32");
+      expectError(irq.registerLine(ZIRQ2_LINE_COUNT), "INVALID_LINE", "register 32");
       expectError(irq.registerLine(2, { priority: 16 }), "INVALID_PRIORITY", "register priority 16");
       expectError(irq.registerLine(2, { affinity: -1 }), "INVALID_AFFINITY", "register affinity -1");
 
@@ -88,7 +88,7 @@ export const cases = [
       const picked = irq.pickPending(0);
       expectOk(picked, "pick before mask");
       assert.equal(picked.line, 3);
-      assert.equal(picked.vector, ZIRQ1_VECTOR_BASE + 3);
+      assert.equal(picked.vector, ZIRQ2_VECTOR_BASE + 3);
 
       expectOk(irq.maskLine(3), "mask 3");
       state = irq.snapshot();
@@ -117,7 +117,7 @@ export const cases = [
 
       const claimed = irq.ackLine(4);
       expectOk(claimed, "ack 4");
-      assert.equal(claimed.vector, ZIRQ1_VECTOR_BASE + 4);
+      assert.equal(claimed.vector, ZIRQ2_VECTOR_BASE + 4);
       let state = irq.snapshot();
       assert.equal(has(state.pending, 4), false);
       assert.equal(has(state.active, 4), true);
@@ -250,7 +250,7 @@ export const cases = [
       expectOk(irq.raiseLine(10), "raise 10");
       expectOk(irq.raiseLine(11), "raise 11");
 
-      const none = irq.pickPending(0, ZIRQ1_ALL_CPUS);
+      const none = irq.pickPending(0, ZIRQ2_ALL_CPUS);
       expectError(none, "NO_ELIGIBLE_LINE", "cpu 0 is not in affinity");
       assert.equal(none.affinityBlocked, 2);
       assert.equal(none.pending, bit(10) | bit(11));
@@ -278,16 +278,16 @@ export const cases = [
       assert.equal(offline.pendingCount, 1);
       expectError(irq.pickPending(4, 1n << 3n), "CPU_OFFLINE", "cpu 4 not online");
 
-      const cpu4 = irq.pickPending(4, ZIRQ1_ALL_CPUS);
+      const cpu4 = irq.pickPending(4, ZIRQ2_ALL_CPUS);
       expectOk(cpu4, "cpu 4 affinity");
       assert.equal(cpu4.line, 11);
       expectOk(irq.ackLine(11), "ack 11");
 
       expectOk(irq.raiseLine(10), "raise 10 for cpu mask");
-      const cpuMasked = irq.pickPending(3, ZIRQ1_ALL_CPUS, (~bit(10)) >>> 0);
+      const cpuMasked = irq.pickPending(3, ZIRQ2_ALL_CPUS, (~bit(10)) >>> 0);
       expectError(cpuMasked, "NO_ELIGIBLE_LINE", "cpu mask blocks");
       assert.equal(cpuMasked.cpuMaskBlocked, 1);
-      const cpuAllowed = irq.pickPending(3, ZIRQ1_ALL_CPUS, bit(10));
+      const cpuAllowed = irq.pickPending(3, ZIRQ2_ALL_CPUS, bit(10));
       expectOk(cpuAllowed, "cpu mask allows");
       assert.equal(cpuAllowed.line, 10);
     },
@@ -402,8 +402,8 @@ export const cases = [
 
       const state = irq.snapshot();
       assert.equal(state.magic, "ZIRQ");
-      assert.equal(state.lineCount, ZIRQ1_LINE_COUNT);
-      assert.equal(state.caps, ZIRQ1_CAPS);
+      assert.equal(state.lineCount, ZIRQ2_LINE_COUNT);
+      assert.equal(state.caps, ZIRQ2_CAPS);
       assert.equal(state.rawStatus, bit(1) | bit(5));
       assert.equal(state.pending, bit(1));
       assert.equal(state.active, bit(5));
@@ -416,7 +416,7 @@ export const cases = [
       assert.equal(line1.trigger, "level");
       assert.equal(line1.priority, 0);
       assert.equal(line1.affinity, 0b10n);
-      assert.equal(line1.vector, ZIRQ1_VECTOR_BASE + 1);
+      assert.equal(line1.vector, ZIRQ2_VECTOR_BASE + 1);
       assert.equal(line1.pending, true);
       assert.equal(line1.asserted, true);
 
@@ -427,20 +427,20 @@ export const cases = [
       assert.equal(line5.trigger, "edge");
       assert.equal(line5.priority, 15);
       assert.equal(line5.affinity, 0b100000n);
-      assert.equal(line5.vector, ZIRQ1_VECTOR_BASE + 5);
+      assert.equal(line5.vector, ZIRQ2_VECTOR_BASE + 5);
       assert.equal(line5.active, true);
       assert.equal(line5.pending, false);
 
       const registers = irq.readRegisters();
-      assert.equal(registers.magic, ZIRQ1_MAGIC_U32);
-      assert.equal(registers.lineCount, ZIRQ1_LINE_COUNT);
-      assert.equal(registers.caps, ZIRQ1_CAPS);
+      assert.equal(registers.magic, ZIRQ2_MAGIC_U32);
+      assert.equal(registers.lineCount, ZIRQ2_LINE_COUNT);
+      assert.equal(registers.caps, ZIRQ2_CAPS);
       assert.equal(registers.rawStatus, state.rawStatus);
       assert.equal(registers.pending, state.pending);
       assert.equal(registers.active, state.active);
       assert.equal(registers.mask, state.mask);
-      assert.equal(registers.priority.length, ZIRQ1_LINE_COUNT);
-      assert.equal(registers.affinity.length, ZIRQ1_LINE_COUNT);
+      assert.equal(registers.priority.length, ZIRQ2_LINE_COUNT);
+      assert.equal(registers.affinity.length, ZIRQ2_LINE_COUNT);
       assert.equal(registers.priority[1], 0);
       assert.equal(registers.priority[5], 15);
       assert.equal(registers.affinity[1], 0b10n);

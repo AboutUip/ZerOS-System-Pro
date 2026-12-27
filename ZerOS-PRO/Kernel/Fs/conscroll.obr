@@ -1,33 +1,26 @@
-/* 终端回滚。屏幕是一段有界行环的窗口。
+/* 终端回滚。屏幕是一段按当前列宽排布的行环的窗口。
    只记已经滚出活动网格顶部的行，并记住视图离最新内容有多远。
-   不绘制，不读键盘，不取鼠标；鼠标由 console.obr 在 conFeed 里取走再把滚轮字交来。
-   行环放在调用方给的窗口地址上，不在映像里放一张全 0 的大表。
+   不绘制，不读键盘，不取鼠标；鼠标由 console.obr 在 consoleTakePointer 里取走再交滚轮行数。
 
-   活动网格仍是最新的那一屏，存在原来的格子里。
-   回滚只保留从顶部滚出去的行。视图 back 是窗口相对活动网格顶向上移了几行：
-   0 表示正看着最新一屏；变大就看更早的行。到 0 或到最老的一行就停。
-
+   行环放在调用方给的窗口基址上，容量由调用方按可用内存传入，不再写死 128 行。
    区域从 base 起：
-   +0 起 6 个字留给指针轮询落地（console 把 home 设成 base-131072），这里不存放状态。
-   +384 已初始化，+448 行数，+512 最老一行的槽，+576 视图，+640 屏幕行数。
-   +1024 起是行环。每行 15424 位：长度字、160 个 32 位格子、160 个 64 位属性。
-   容量 128 行。128×15424+1024 = 1975296 位，接在属性阵 +917504 之后，
-   仍在编译器栈（窗口 +67125248）下面，中间留着几百万位。 */
+   +384 已初始化，+448 行数，+512 最老一行的槽，+576 视图，+640 屏幕行数，
+   +704 列数，+768 容量，+832 每行位宽。
+   行环从 +1024 起；每行：长度字 64 位、cols 个 32 位格子、cols 个 64 位属性。 */
 import conscroll;
 import memory;
 
-const long ConScrollCap = 128L;
 const long ConScrollHead = 1024L;
-const long ConScrollStride = 15424L;
-const long ConScrollCells = 64L;
-const long ConScrollAttrs = 5184L;
-const long ConScrollCellBytes = 640L;
-const long ConScrollAttrBytes = 1280L;
+const long ConScrollLenBits = 64L;
 const long ConScrollInited = 384L;
 const long ConScrollCount = 448L;
 const long ConScrollOrigin = 512L;
 const long ConScrollView = 576L;
 const long ConScrollRowsAt = 640L;
+const long ConScrollColsAt = 704L;
+const long ConScrollCapAt = 768L;
+const long ConScrollRowBitsAt = 832L;
+const long ConScrollBaseAt = 896L;
 
 /* 行环起点只放这一份。op 1 写入，其余读取。 */
 deRfun conScrollAt(long op, long value): long {
@@ -50,22 +43,54 @@ deRfun conScrollPut(long offset, long value): void {
   memory::store64(value, conScrollAt(0L, 0L) + offset);
 }
 
-/* (1) 记住窗口里的行环起点。
-   (2) 同一块并且已经写过字头就不动，避免每次换行把历史清掉。
-   (3) 第一次只写字头，不把 128 行扫成 0。没记入的槽不会被读。 */
-deRfun conScrollBind(long base): void {
+deRfun conScrollRowBits(long cols): long {
+  if (cols < 1L) { cols = 1L; }
+  return ((ConScrollLenBits + cols * 96L + 63L) / 64L) * 64L;
+}
+
+/* 控制台走 conScrollBindLayout 按实际列宽和可用内存绑定。 */
+deRfun conScrollBindLayout(long base, long cols, long cap): void {
   if (base == 0L) {
     return;
   }
   conScrollAt(1L, base);
-  if (memory::load64(base + ConScrollInited) == 1L) {
+  if (cols < 1L) { cols = 1L; }
+  if (cap < 1L) { cap = 1L; }
+  long rowBits = conScrollRowBits(cols);
+  if (memory::load64(base + ConScrollInited) == 1L
+      && memory::load64(base + ConScrollBaseAt) == base
+      && memory::load64(base + ConScrollColsAt) == cols
+      && memory::load64(base + ConScrollCapAt) == cap
+      && memory::load64(base + ConScrollRowBitsAt) == rowBits) {
     return;
   }
   memory::store64(1L, base + ConScrollInited);
+  memory::store64(base, base + ConScrollBaseAt);
   memory::store64(0L, base + ConScrollCount);
   memory::store64(0L, base + ConScrollOrigin);
   memory::store64(0L, base + ConScrollView);
   memory::store64(0L, base + ConScrollRowsAt);
+  memory::store64(cols, base + ConScrollColsAt);
+  memory::store64(cap, base + ConScrollCapAt);
+  memory::store64(rowBits, base + ConScrollRowBitsAt);
+}
+
+/* 屏幕区搬到新基址后沿用原行环内容，只写新基址和扩大的容量。 */
+deRfun conScrollResizeBase(long base, long cols, long cap): void {
+  if (base == 0L) {
+    return;
+  }
+  conScrollAt(1L, base);
+  if (cols < 1L) { cols = 1L; }
+  if (cap < 1L) { cap = 1L; }
+  if (memory::load64(base + ConScrollInited) != 1L) {
+    conScrollBindLayout(base, cols, cap);
+    return;
+  }
+  memory::store64(base, base + ConScrollBaseAt);
+  memory::store64(cols, base + ConScrollColsAt);
+  memory::store64(cap, base + ConScrollCapAt);
+  memory::store64(conScrollRowBits(cols), base + ConScrollRowBitsAt);
 }
 
 deRfun conScrollRows(long rows): void {
@@ -74,9 +99,6 @@ deRfun conScrollRows(long rows): void {
   }
   if (rows < 1L) {
     rows = 0L;
-  }
-  if (rows > 48L) {
-    rows = 48L;
   }
   conScrollPut(ConScrollRowsAt, rows);
 }
@@ -93,6 +115,13 @@ deRfun conScrollCount(): long {
     return 0L;
   }
   return conScrollField(ConScrollCount);
+}
+
+deRfun conScrollCapacity(): long {
+  if (conScrollAt(0L, 0L) == 0L) {
+    return 0L;
+  }
+  return conScrollField(ConScrollCapAt);
 }
 
 deRfun conScrollClear(): void {
@@ -113,70 +142,127 @@ deRfun conScrollFollow(): void {
 
 deRfun conScrollSlot(long index): long {
   long origin = conScrollField(ConScrollOrigin);
+  long cap = conScrollField(ConScrollCapAt);
+  if (cap < 1L) { cap = 1L; }
   long slot = origin + index;
-  if (slot >= ConScrollCap) {
-    slot = slot - ConScrollCap;
+  if (slot >= cap) {
+    slot = slot - cap;
   }
-  return conScrollAt(0L, 0L) + ConScrollHead + slot * ConScrollStride;
+  long rowBits = conScrollField(ConScrollRowBitsAt);
+  return conScrollAt(0L, 0L) + ConScrollHead + slot * rowBits;
 }
 
 /* (1) 满了就盖掉最老的一行，槽号跟着向前转。
    (2) 没满就接在最新一行后面，行数加一。
    (3) 整行按八位组一次搬走。长度另记，绘制只画出这一行真正有的格子。 */
 deRfun conScrollSave(long len, long cellAt, long attrAt): void {
-  if (conScrollAt(0L, 0L) == 0L) {
+  long base = conScrollAt(0L, 0L);
+  if (base == 0L) {
     return;
   }
+  long cols = memory::load64(base + ConScrollColsAt);
+  if (cols < 1L) { cols = 1L; }
+  long cap = memory::load64(base + ConScrollCapAt);
+  if (cap < 1L) { cap = 1L; }
   if (len < 0L) {
     len = 0L;
   }
-  if (len > 160L) {
-    len = 160L;
+  if (len > cols) {
+    len = cols;
   }
-  long count = conScrollField(ConScrollCount);
-  long origin = conScrollField(ConScrollOrigin);
+  long count = memory::load64(base + ConScrollCount);
+  long origin = memory::load64(base + ConScrollOrigin);
   long slot = 0L;
-  if (count >= ConScrollCap) {
+  if (count >= cap) {
     slot = origin;
     origin = origin + 1L;
-    if (origin >= ConScrollCap) {
+    if (origin >= cap) {
       origin = 0L;
     }
-    conScrollPut(ConScrollOrigin, origin);
+    memory::store64(origin, base + ConScrollOrigin);
   } else {
     slot = origin + count;
-    if (slot >= ConScrollCap) {
-      slot = slot - ConScrollCap;
+    if (slot >= cap) {
+      slot = slot - cap;
     }
     count = count + 1L;
-    conScrollPut(ConScrollCount, count);
+    memory::store64(count, base + ConScrollCount);
   }
-  long at = conScrollAt(0L, 0L) + ConScrollHead + slot * ConScrollStride;
+  long rowBits = memory::load64(base + ConScrollRowBitsAt);
+  long at = base + ConScrollHead + slot * rowBits;
   memory::store64(len, at);
-  /* 只搬走这一行真正有的格子。整行 160 格逐字节写进还没装入的回滚页时，
-     一次 ls /bin 会攒下几十万个脏字节，监督核停在这次写出里。 */
   if (len > 0L) {
-    memory::move(at + ConScrollCells, cellAt, len * 4L);
-    memory::move(at + ConScrollAttrs, attrAt, len * 8L);
+    memory::move(at + ConScrollLenBits, cellAt, len * 4L);
+    memory::move(at + ConScrollLenBits + cols * 32L, attrAt, len * 8L);
   }
 }
 
 /* 视图已经离开最新一行时，新行记在环的末尾，窗口仍指着原来的那些行。
    正跟着最新一行时什么都不改，调用方照旧把画面滚下去。 */
-deRfun conScrollNote(): void {
-  if (conScrollAt(0L, 0L) == 0L) {
+deRfun conScrollAppendAt(long base, long len, long cellAt, long attrAt): void {
+  if (base == 0L) {
     return;
   }
-  long back = conScrollField(ConScrollView);
+  long cols = memory::load64(base + ConScrollColsAt);
+  if (cols < 1L) { cols = 1L; }
+  long cap = memory::load64(base + ConScrollCapAt);
+  if (cap < 1L) { cap = 1L; }
+  if (len < 0L) {
+    len = 0L;
+  }
+  if (len > cols) {
+    len = cols;
+  }
+  long count = memory::load64(base + ConScrollCount);
+  long origin = memory::load64(base + ConScrollOrigin);
+  long slot = 0L;
+  if (count >= cap) {
+    slot = origin;
+    origin = origin + 1L;
+    if (origin >= cap) {
+      origin = 0L;
+    }
+    memory::store64(origin, base + ConScrollOrigin);
+  } else {
+    slot = origin + count;
+    if (slot >= cap) {
+      slot = slot - cap;
+    }
+    count = count + 1L;
+    memory::store64(count, base + ConScrollCount);
+  }
+  long rowBits = memory::load64(base + ConScrollRowBitsAt);
+  long at = base + ConScrollHead + slot * rowBits;
+  memory::store64(len, at);
+  if (len > 0L) {
+    memory::move(at + ConScrollLenBits, cellAt, len * 4L);
+    memory::move(at + ConScrollLenBits + cols * 32L, attrAt, len * 8L);
+  }
+  long back = memory::load64(base + ConScrollView);
+  if (back >= 1L) {
+    back = back + 1L;
+    if (back > count) {
+      back = count;
+    }
+    memory::store64(back, base + ConScrollView);
+  }
+}
+
+deRfun conScrollNote(): void {
+  long base = conScrollAt(0L, 0L);
+  if (base == 0L) {
+    return;
+  }
+  long back = memory::load64(base + ConScrollView);
   if (back < 1L) {
     return;
   }
   back = back + 1L;
-  long count = conScrollField(ConScrollCount);
+  long count = memory::load64(base + ConScrollCount);
   if (back > count) {
     back = count;
   }
-  conScrollPut(ConScrollView, back);
+  memory::store64(back, base + ConScrollView);
 }
 
 /* 和固件 wheelDy 同一套：低 16 位是垂直补码，向下为正。 */
@@ -191,19 +277,13 @@ deRfun conScrollDy(long raw): long {
   return dy;
 }
 
-/* (1) 0 不翻。
-   (2) 非 0 至少翻 1 行，格数就是垂直分量的绝对值。
-   (3) 一次最多一屏。到最老或最新就停。视图变了回 1。 */
-deRfun conScrollWheel(long raw): long {
+/* 按已折算好的行数翻页：负数向上看更早的行，正数向下回最新。 */
+deRfun conScrollWheelLines(long dy): long {
   if (conScrollAt(0L, 0L) == 0L) {
     return 0L;
   }
   long rows = conScrollField(ConScrollRowsAt);
-  if (rows < 1L) {
-    return 0L;
-  }
-  long dy = conScrollDy(raw);
-  if (dy == 0L) {
+  if (rows < 1L || dy == 0L) {
     return 0L;
   }
   long step = dy;
@@ -237,6 +317,13 @@ deRfun conScrollWheel(long raw): long {
   return 1L;
 }
 
+/* (1) 0 不翻。
+   (2) 非 0 至少翻 1 行，格数就是垂直分量的绝对值。
+   (3) 一次最多一屏。到最老或最新就停。视图变了回 1。 */
+deRfun conScrollWheel(long raw): long {
+  return conScrollWheelLines(conScrollDy(raw));
+}
+
 /* 屏幕第 row 行。回 0：活动网格第 live 行。回 1：回滚里的那一行。 */
 deRfun conScrollSource(long row, out long live, out long cellAt, out long len, out long attrAt): long {
   live = 0L;
@@ -268,9 +355,11 @@ deRfun conScrollSource(long row, out long live, out long cellAt, out long len, o
     index = count - 1L;
   }
   long at = conScrollSlot(index);
+  long cols = conScrollField(ConScrollColsAt);
+  if (cols < 1L) { cols = 1L; }
   live = -1L;
-  cellAt = at + ConScrollCells;
+  cellAt = at + ConScrollLenBits;
   len = memory::load64(at);
-  attrAt = at + ConScrollAttrs;
+  attrAt = at + ConScrollLenBits + cols * 32L;
   return 1L;
 }

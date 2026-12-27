@@ -135,7 +135,7 @@ deRfun readStdin(): string {
   string all = "";
   while (1L == 1L) {
     try {
-      string chunk = obr::fd::read(0L, 4096L);
+      string chunk = obr::fd::read(0L, obr::proc::ioOctets());
       if (length(chunk) == 0) {
         break;
       }

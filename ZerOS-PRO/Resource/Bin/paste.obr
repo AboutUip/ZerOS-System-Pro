@@ -6,11 +6,11 @@
    不认识的旗标写 paste: invalid option 到标准错误，然后 obr::exit::once(1)。
    单独一个 - 是标准输入，不关闭描述符 0。一次命令里只能出现一次。
    再出现写 paste: standard input used twice，退出 1，不打开、不写结果。
-   缺参数写 paste: missing operand。空串、末尾落单的反斜杠、展开后超过 64 项，
-   都写 paste: invalid delimiter。
+   缺参数写 paste: missing operand。空串、末尾落单的反斜杠，
+   都写 paste: invalid delimiter；分隔项按需在堆里增长。
    -s 可以重复。后写的 -d 覆盖先写的。没有 -d 时，分隔项只有一个制表，字节 9。
-   POSIX 只有 -s 和 -d。描述符一共 8 个，0、1、2 已经占着，
-   obr.fs 和 obr.proc 不能把并列再多打开。库做不到更多列。
+   POSIX 只有 -s 和 -d。并列时每个文件占一个描述符；进程 FD 表按容量动态增长，
+   列数也按文件数动态建立，不再有固定列数/文件数上限。
 
    分隔串里的转义只认这四个：\\ 是反斜杠，\n 是 10，\t 是 9，\0 是空项。
    空项不写任何字节，也不是字节 0。别的 \x 是字节 x 本身。
@@ -22,18 +22,18 @@
    下标从 0 起，跨轮接着数，不在每一轮清零。
    最后一格后面不再用分隔项，改写一个字节 10。
    分隔项本身是 10 时，就在那里断行，后面的格接在下一行。
-   先把全部文件打开再读。描述符一共 8 个，0、1、2 已经占着。
-   除标准输入外最多再打开 5 个文件。再多写 paste: too many files，退出 1，不写结果。
-   标准输入不占这 5 个名额。
+   先把全部文件打开再读。并列时每个文件占一个描述符，列数按文件数动态建立，
+   不再限制固定 5 个文件；打开文件数只受进程描述符表现有容量约束。
+   标准输入不占普通文件名额。
 
-   有 -s 是串行。一次只打开一个文件，读完关上再开下一个，不受 5 个的限制。
+   有 -s 是串行。一次只打开一个文件，读完关上再开下一个，不受文件数限制。
    没有文件就串标准输入。一个文件里的各行用循环分隔项接起来。
    最后一行后面不再放分隔项，改写字节 10。空文件什么都不写。
    只有一行时，这一行加上字节 10。每个文件的分隔下标从 0 重新开始。
 
    行以字节 10 分割。文件末尾没有换行的那一段仍是一行。
    输出按上面的规则补字节 10，不把输入里已经有的换行再写一遍。
-   一行不含换行超过 8192 个八位组，写 paste: line too long，退出 1。
+   行正文按需在堆里增长，不再设固定行长上限。
    打开失败写 paste: 路径: No such file or directory，立刻退出 1。
    并列时还没写任何结果。串行时前面的文件可能已经写出，仍然立刻停。
    读失败写 paste: read error。写失败写 paste: write error。都是立刻退出 1。
@@ -47,11 +47,15 @@ import obr.proc.proc;
 import obr.sys.oct;
 import obr.sys.print;
 import obr.text.text;
+import memory;
 
-/* 并列时一份输入一份状态。buf 里前 8192 个八位组是当前行，后面 4096 个是还没拆的读入。
+/* 并列时一份输入一份状态。buf 是当前行，carry 是还没拆的读入，两块都按需增长。
    描述符 0 的 owned 是 0，不关。 */
 struct Col {
   long buf;
+  long lineCap;
+  long carry;
+  long carryCap;
   long fd;
   long fileOff;
   long carryPos;
@@ -61,43 +65,52 @@ struct Col {
   long owned;
 }
 
-/* 不含换行的正文上限。 */
-deRfun lineMax(): long {
-  return 8192L;
-}
-
-/* 一次 read 或 write 的上限。 */
-deRfun chunkMax(): long {
-  return 4096L;
-}
-
-/* 展开后的分隔项上限。再多就拒绝。 */
-deRfun delimMax(): long {
-  return 64L;
-}
-
-/* 并列时除标准输入以外还能打开的文件数。0、1、2 已经占着，一共 8 个描述符。 */
-deRfun fileCap(): long {
-  return 5L;
+/* 把堆块扩到至少 need 个八位组，保留旧内容并释放旧块。容量以字节计。 */
+deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
+  *outCap = oldCap;
+  if (need < 0L) {
+    return 0L;
+  }
+  if (need <= oldCap) {
+    return ptr;
+  }
+  long next = oldCap;
+  if (next < 1024L) {
+    next = 1024L;
+  }
+  while (next < need) {
+    if (next > 1152921504606846975L / 2L) {
+      next = need;
+      break;
+    }
+    next = next * 2L;
+  }
+  if (next < need) {
+    next = need;
+  }
+  if (next > 1152921504606846975L) {
+    return 0L;
+  }
+  long block = obr::proc::alloc(home, next * 8L);
+  if (block == 0L || block < home) {
+    return 0L;
+  }
+  if (oldUsed > 0L && ptr != 0L && ptr >= home) {
+    memory::move(block, ptr, oldUsed);
+  }
+  if (ptr != 0L && ptr >= home && oldCap > 0L) {
+    obr::proc::free(home, ptr, oldCap * 8L);
+  }
+  *outCap = next;
+  return block;
 }
 
 deRfun u8(long addr): long {
-  return obr::oct::get(addr);
-}
-
-/* 行正文在块的开头。相邻八位组隔 8 位。 */
-deRfun bodyAt(long buf): long {
-  return buf;
-}
-
-/* 刚 read 进来、还没拆进行的那一段。写结果会盖住字节区，所以不能留在那里。 */
-deRfun carryAt(long buf): long {
-  return buf + lineMax() * 8L;
-}
-
-/* alloc 的单位是位。一行 8192 个八位组，再加一次读的 4096。 */
-deRfun blockBits(): long {
-  return (lineMax() + chunkMax()) * 8L;
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
 }
 
 /* 诊断写描述符 2。正文按 UTF-8 放进字节区再写，不走标准输出。 */
@@ -141,19 +154,16 @@ deRfun lay(long home, string text, long* addr, long* len): long {
   return 1L;
 }
 
-/* 路径按八位组抄到描述符 2，不经过字符串。一次最多 4096。 */
+/* 路径按八位组抄到描述符 2，不经过字符串。 */
 deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
+  long block = obr::proc::ioOctets();
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
+    if (chunk > block) {
+      chunk = block;
     }
-    long index = 0L;
-    while (index < chunk) {
-      obr::oct::put(obr::proc::bytes(home) + index * 8L, 0L, u8(addr + (offset + index) * 8L));
-      index = index + 1L;
-    }
+    memory::move(obr::proc::bytes(home), addr + offset * 8L, chunk);
     obr::proc::write(home, 2L, 0L, chunk);
     offset = offset + chunk;
   }
@@ -167,8 +177,10 @@ deRfun miss(long home, long addr, long count): void {
 
 /* 长度字在路径起点，八位组从 +64 起、隔 8 位。计数字符串最长 8192。 */
 deRfun plant(long home, long addr, long count): void {
-  obr::oct::le64(obr::proc::path(home), count);
-  obr::oct::copy(addr, obr::proc::path(home) + 64L, count);
+  memory::store64(count, obr::proc::path(home));
+  if (count > 0L) {
+    memory::move(obr::proc::path(home) + 64L, addr, count);
+  }
 }
 
 /* 单独一个减号才是标准输入。更长的名字只是路径。 */
@@ -207,15 +219,40 @@ deRfun delimByte(long base, long index): long {
   return obr::oct::le64(base + index * (2L * 64L) + 64L);
 }
 
-/* 把分隔串展开进 base。成功写成 *outCount 并返回 1。
-   末尾落单的反斜杠、超过 64 项、展开后一项都没有，都返回 0，不改 *outCount。 */
-deRfun compileDelim(long base, long at, long len, long* outCount): long {
+/* 把分隔串展开进 *basePtr。成功写成 *outCount 并返回 1。
+   末尾落单的反斜杠、展开后一项都没有，返回 0，不改 *outCount；项数按需增长。 */
+deRfun compileDelim(long home, long* basePtr, long* capPtr, long at, long len, long* outCount): long {
   long items = 0L;
   long i = 0L;
   while (i < len) {
-    if (items >= delimMax()) {
-      return 0L;
+    if (items >= *capPtr) {
+      long next = *capPtr;
+      if (next < 8L) {
+        next = 8L;
+      }
+      while (next <= items) {
+        if (next > 1152921504606846975L / 2L) {
+          return 0L;
+        }
+        next = next * 2L;
+      }
+      long made = obr::proc::alloc(home, next * 128L);
+      if (made == 0L || made < home) {
+        return 0L;
+      }
+      if (items > 0L && *basePtr != 0L) {
+        if (memory::move(made, *basePtr, items * 16L) != items * 16L) {
+          obr::proc::free(home, made, next * 128L);
+          return 0L;
+        }
+      }
+      if (*basePtr != 0L && *capPtr > 0L) {
+        obr::proc::free(home, *basePtr, (*capPtr) * 128L);
+      }
+      *basePtr = made;
+      *capPtr = next;
     }
+    long base = *basePtr;
     long b = u8(at + i * 8L);
     if (b == 92L) {
       if (i + 1L >= len) {
@@ -248,11 +285,10 @@ deRfun compileDelim(long base, long at, long len, long* outCount): long {
   return 1L;
 }
 
-/* 文件名阶段。第二个 - 立刻拒绝。并列时路径超过 5 个也拒绝。还没打开，也没写结果。 */
-deRfun screen(long home, array[string] names, long serial): long {
+/* 文件名阶段。第二个 - 立刻拒绝；文件数由并列列数组动态承载。 */
+deRfun screen(long home, array[string] names): long {
   int count = length(names);
   long dashes = 0L;
-  long paths = 0L;
   int scan = 0;
   while (scan < count) {
     if (names[scan] == "-") {
@@ -261,58 +297,43 @@ deRfun screen(long home, array[string] names, long serial): long {
         writeErr(home, "paste: standard input used twice\n");
         return 1L;
       }
-    } else {
-      paths = paths + 1L;
     }
     scan = scan + 1;
   }
-  if (serial == 0L && paths > fileCap()) {
-    writeErr(home, "paste: too many files\n");
-    return 1L;
-  }
-  return 0L;
-}
-
-/* 字节区开头已经放好 count 个八位组。收成字符串后交给标准输出。失败返回 1。 */
-deRfun writeReady(long home, long* outAt, long count): long {
-  if (count < 1L) {
-    return 0L;
-  }
-  int n = (int)count;
-  array[long] scalars = new array[long](n);
-  long index = 0L;
-  while (index < count) {
-    scalars[(int)index] = u8(obr::proc::bytes(home) + index * 8L);
-    index = index + 1L;
-  }
-  string line = obr::text::from(scalars, count);
-  if (obr::print::text(home, line) != 0L) {
-    writeErr(home, "paste: write error\n");
-    return 1L;
-  }
-  *outAt = *outAt + count;
   return 0L;
 }
 
 deRfun emitByte(long home, long* outAt, long value): long {
-  obr::oct::put(obr::proc::bytes(home), 0L, value);
-  return writeReady(home, outAt, 1L);
+  if (obr::print::byte(home, value) != 0L) {
+    writeErr(home, "paste: write error\n");
+    return 1L;
+  }
+  *outAt = *outAt + 1L;
+  return 0L;
 }
 
-/* addr 上的八位组相邻隔 8 位。按 4096 搬进字节区再写到描述符 1。 */
+/* addr 上的八位组相邻隔 8 位，直接交给 print::out 流式写出任意长度。 */
 deRfun emitSpan(long home, long* outAt, long addr, long count): long {
-  long done = 0L;
-  while (done < count) {
-    long chunk = count - done;
-    if (chunk > chunkMax()) {
-      chunk = chunkMax();
-    }
-    obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
-    if (writeReady(home, outAt, chunk) != 0L) {
-      return 1L;
-    }
-    done = done + chunk;
+  if (count < 1L) {
+    return 0L;
   }
+  if (count <= 64L) {
+    long index = 0L;
+    while (index < count) {
+      if (obr::print::byte(home, u8(addr + index * 8L)) != 0L) {
+        writeErr(home, "paste: write error\n");
+        return 1L;
+      }
+      index = index + 1L;
+    }
+    *outAt = *outAt + count;
+    return 0L;
+  }
+  if (obr::print::out(home, addr, count) != 0L) {
+    writeErr(home, "paste: write error\n");
+    return 1L;
+  }
+  *outAt = *outAt + count;
   return 0L;
 }
 
@@ -329,8 +350,21 @@ deRfun emitDelim(long home, long* outAt, long base, long count, long* cursor): l
   return emitByte(home, outAt, delimByte(base, which));
 }
 
-deRfun prep(Col* col, long buf, long fd, long owned): void {
-  col.buf = buf;
+deRfun initCol(Col* col): void {
+  col.buf = 0L;
+  col.lineCap = 0L;
+  col.carry = 0L;
+  col.carryCap = 0L;
+  col.fd = 0L;
+  col.fileOff = 0L;
+  col.carryPos = 0L;
+  col.carryLen = 0L;
+  col.lineLen = 0L;
+  col.eof = 0L;
+  col.owned = 0L;
+}
+
+deRfun prep(Col* col, long fd, long owned): void {
   col.fd = fd;
   col.fileOff = 0L;
   col.carryPos = 0L;
@@ -346,30 +380,19 @@ deRfun shutOwned(long home, Col* col): void {
   }
 }
 
-/* 没有数组。并列最多 6 列：5 个路径再加标准输入。按编号拿那一列。 */
-deRfun pick(long index, Col* c0, Col* c1, Col* c2, Col* c3, Col* c4, Col* c5): Col* {
-  if (index == 0L) {
-    return c0;
-  }
-  if (index == 1L) {
-    return c1;
-  }
-  if (index == 2L) {
-    return c2;
-  }
-  if (index == 3L) {
-    return c3;
-  }
-  if (index == 4L) {
-    return c4;
-  }
-  return c5;
-}
-
-/* 从 fileOff 读，最多 4096，马上抄进暂存。实际个数在 slot 320。0 是结束。
+/* 从 fileOff 读一个 ioOctets 块，抄进按需增长的暂存。实际个数在 slot 320。0 是结束。
    偏移按抄走的个数累加，不要每次从 0 读。失败返回 1。 */
 deRfun fillCarry(long home, Col* col): long {
-  if (obr::proc::read(home, col.fd, col.fileOff, chunkMax()) != 0L) {
+  long block = obr::proc::ioOctets();
+  long nextCap = col.carryCap;
+  long carry = growBytes(home, col.carry, col.carryCap, 0L, block, &nextCap);
+  if (carry == 0L) {
+    writeErr(home, "paste: out of memory\n");
+    return 1L;
+  }
+  col.carry = carry;
+  col.carryCap = nextCap;
+  if (obr::proc::read(home, col.fd, col.fileOff, block) != 0L) {
     writeErr(home, "paste: read error\n");
     return 1L;
   }
@@ -378,10 +401,12 @@ deRfun fillCarry(long home, Col* col): long {
     writeErr(home, "paste: read error\n");
     return 1L;
   }
-  if (n > chunkMax()) {
-    n = chunkMax();
+  if (n > block) {
+    n = block;
   }
-  obr::oct::copy(obr::proc::bytes(home), carryAt(col.buf), n);
+  if (n > 0L) {
+    memory::move(col.carry, obr::proc::bytes(home), n);
+  }
   col.fileOff = col.fileOff + n;
   col.carryPos = 0L;
   col.carryLen = n;
@@ -409,16 +434,22 @@ deRfun takeLine(long home, Col* col): long {
         return 0L;
       }
     }
-    long bit = u8(carryAt(col.buf) + col.carryPos * 8L);
+    long bit = u8(col.carry + col.carryPos * 8L);
     col.carryPos = col.carryPos + 1L;
     if (bit == 10L) {
       return 0L;
     }
-    if (col.lineLen >= lineMax()) {
-      writeErr(home, "paste: line too long\n");
-      return 2L;
+    if (col.lineLen >= col.lineCap) {
+      long nextCap = col.lineCap;
+      long grown = growBytes(home, col.buf, col.lineCap, col.lineLen, col.lineLen + 1L, &nextCap);
+      if (grown == 0L) {
+        writeErr(home, "paste: out of memory\n");
+        return 2L;
+      }
+      col.buf = grown;
+      col.lineCap = nextCap;
     }
-    obr::oct::put(bodyAt(col.buf) + col.lineLen * 8L, 0L, bit);
+    memory::storeOctet(bit, col.buf + col.lineLen * 8L);
     col.lineLen = col.lineLen + 1L;
   }
   return 2L;
@@ -436,7 +467,7 @@ deRfun serialOne(long home, Col* col, long delim, long delimCount, long* outAt):
     return 0L;
   }
   while (status == 0L) {
-    if (emitSpan(home, outAt, bodyAt(col.buf), col.lineLen) != 0L) {
+    if (emitSpan(home, outAt, col.buf, col.lineLen) != 0L) {
       return 1L;
     }
     status = takeLine(home, col);
@@ -458,16 +489,12 @@ deRfun serialOne(long home, Col* col, long delim, long delimCount, long* outAt):
 
 /* 没有文件就串标准输入。有文件就开一个、接完、关上，再开下一个。 */
 deRfun runSerial(long home, array[string] names, long delim, long delimCount): long {
-  long buf = obr::proc::alloc(home, blockBits());
-  if (buf == 0L) {
-    writeErr(home, "paste: out of memory\n");
-    return 1L;
-  }
   Col col;
+  initCol(&col);
   long outAt = 0L;
   int count = length(names);
   if (count == 0) {
-    prep(&col, buf, 0L, 0L);
+    prep(&col, 0L, 0L);
     if (serialOne(home, &col, delim, delimCount, &outAt) != 0L) {
       return 1L;
     }
@@ -477,13 +504,13 @@ deRfun runSerial(long home, array[string] names, long delim, long delimCount): l
   while (index < count) {
     string name = names[index];
     if (name == "-") {
-      prep(&col, buf, 0L, 0L);
+      prep(&col, 0L, 0L);
     } else {
       long fd = 0L;
       if (openPath(home, name, &fd) != 0L) {
         return 1L;
       }
-      prep(&col, buf, fd, 1L);
+      prep(&col, fd, 1L);
     }
     if (serialOne(home, &col, delim, delimCount, &outAt) != 0L) {
       return 1L;
@@ -494,14 +521,9 @@ deRfun runSerial(long home, array[string] names, long delim, long delimCount): l
   return 0L;
 }
 
-/* 先占好每一列的块，再打开路径。打开失败时结果还没写。下标跨轮保留。 */
+/* 列记录放进 list[Col] 按文件数动态增长；先占好每一列，再打开路径。
+   打开失败时结果还没写。列下标跨轮保留。 */
 deRfun runParallel(long home, array[string] names, long delim, long delimCount): long {
-  Col c0;
-  Col c1;
-  Col c2;
-  Col c3;
-  Col c4;
-  Col c5;
   int count = length(names);
   long cols = 1L;
   long bare = 1L;
@@ -509,34 +531,29 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
     cols = (long)count;
     bare = 0L;
   }
-  if (cols > fileCap() + 1L) {
-    writeErr(home, "paste: too many files\n");
-    return 1L;
-  }
+  list[Col] columns = new list[Col]();
   long n = 0L;
   while (n < cols) {
-    long buf = obr::proc::alloc(home, blockBits());
-    if (buf == 0L) {
-      writeErr(home, "paste: out of memory\n");
-      return 1L;
-    }
-    Col* col = pick(n, &c0, &c1, &c2, &c3, &c4, &c5);
-    prep(col, buf, 0L, 0L);
+    Col col;
+    initCol(&col);
+    prep(&col, 0L, 0L);
+    columns.push(col);
     n = n + 1L;
   }
   if (bare == 0L) {
     int cursor = 0;
     n = 0L;
     while (cursor < count) {
-      Col* col = pick(n, &c0, &c1, &c2, &c3, &c4, &c5);
+      Col col = columns[(int)n];
       string name = names[cursor];
       if (name != "-") {
         long fd = 0L;
         if (openPath(home, name, &fd) != 0L) {
           return 1L;
         }
-        prep(col, col.buf, fd, 1L);
+        prep(&col, fd, 1L);
       }
+      columns[(int)n] = col;
       n = n + 1L;
       cursor = cursor + 1;
     }
@@ -548,8 +565,9 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
     long any = 0L;
     n = 0L;
     while (n < cols) {
-      Col* col = pick(n, &c0, &c1, &c2, &c3, &c4, &c5);
-      long status = takeLine(home, col);
+      Col col = columns[(int)n];
+      long status = takeLine(home, &col);
+      columns[(int)n] = col;
       if (status == 2L) {
         return 1L;
       }
@@ -563,8 +581,8 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
     } else {
       n = 0L;
       while (n < cols) {
-        Col* col = pick(n, &c0, &c1, &c2, &c3, &c4, &c5);
-        if (emitSpan(home, &outAt, bodyAt(col.buf), col.lineLen) != 0L) {
+        Col col = columns[(int)n];
+        if (emitSpan(home, &outAt, col.buf, col.lineLen) != 0L) {
           return 1L;
         }
         if (n + 1L < cols) {
@@ -580,7 +598,9 @@ deRfun runParallel(long home, array[string] names, long delim, long delimCount):
   }
   n = 0L;
   while (n < cols) {
-    shutOwned(home, pick(n, &c0, &c1, &c2, &c3, &c4, &c5));
+    Col col = columns[(int)n];
+    shutOwned(home, &col);
+    columns[(int)n] = col;
     n = n + 1L;
   }
   return 0L;
@@ -599,8 +619,9 @@ deRfun usage(long home): int {
 
 deRfun main(array[string] args): int {
   long home = obr::proc::home();
-  /* 64 项，每项两个字。没有 -d 时先放一个制表。 */
-  long delim = obr::proc::alloc(home, delimMax() * 2L * 64L);
+  /* 每项两个字，先放一个制表，遇到更长的 -d 按需增长。 */
+  long delimCap = 8L;
+  long delim = obr::proc::alloc(home, delimCap * 128L);
   if (delim == 0L) {
     writeErr(home, "paste: out of memory\n");
     return finish(home, 1L);
@@ -636,7 +657,7 @@ deRfun main(array[string] args): int {
           writeErr(home, "paste: out of memory\n");
           return finish(home, 1L);
         }
-        if (len == 0L || compileDelim(delim, at, len, &delimCount) == 0L) {
+        if (len == 0L || compileDelim(home, &delim, &delimCap, at, len, &delimCount) == 0L) {
           writeErr(home, "paste: invalid delimiter\n");
           return finish(home, 1L);
         }
@@ -655,7 +676,7 @@ deRfun main(array[string] args): int {
     names[nameAt] = args[index + nameAt];
     nameAt = nameAt + 1;
   }
-  if (screen(home, names, serial) != 0L) {
+  if (screen(home, names) != 0L) {
     return finish(home, 1L);
   }
   long status = 0L;

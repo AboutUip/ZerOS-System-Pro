@@ -7,6 +7,7 @@ import proc;
 import fd;
 import vfs;
 import memory;
+import machine;
 import guestdir;
 import gueststat;
 import nasfd;
@@ -19,21 +20,114 @@ import charge;
 import obr.text.text;
 import obr.sys.nas;
 
+/* 窗口起点只认运行时 bound 查询；没有绑定窗口时返回 0，由 guestSvc 拒绝，
+   不再退回旧固定 home = 1 MiB + 核号 × 槽距的地址公式。 */
 deRfun guestHome(long caller): long {
-  long home = query(1L, 8L, caller);
-  if (home == 0L) {
-    home = 1048576L + caller * 268435456L;
-  }
-  return home;
+  return procCoreHome(caller);
 }
 
-deRfun guestHeaps(): array[long] {
-  static array[long] bump = new array[long](513);
-  return bump;
-}
-
+/* 每 pid 的堆 bump 与空闲链头移入 proc.obr（procGuestHeap*），
+   以便 exec 等非 guestsvc 模块在替换映像后同一处复位。 */
 deRfun guestReset(long pid): void {
-  guestHeaps()[pid] = 0L;
+  if (pid < 0L || pid > procCapacity()) {
+    return;
+  }
+  procGuestHeapReset(pid);
+}
+
+/* 堆块头在载荷前 128 位：+0 是载荷位数（64 位对齐），+64 在用时是 -1，
+   空闲时是链表下一个块头地址（升序地址、相邻空闲块合并）。 */
+deRfun guestHeapNodeOk(long node, long floor, long bound): long {
+  if (node < floor || node + 128L > bound || node % 64L != 0L) {
+    return 0L;
+  }
+  long cap = memory::load64(node);
+  if (cap < 64L || cap > 268435456L || cap % 64L != 0L) {
+    return 0L;
+  }
+  if (node + 128L + cap > bound) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun guestFree(long caller): long {
+  long home = guestHome(caller);
+  long pid = procByCore(caller);
+  if (pid < 1L || pid > procCapacity()) {
+    return 1L;
+  }
+  long block = memory::load64(home);
+  long floor = home + 16777216L;
+  long bound = home + procCoreSpan(caller);
+  if (block < floor + 128L || block % 64L != 0L) {
+    return 1L;
+  }
+  long head = block - 128L;
+  if (guestHeapNodeOk(head, floor, bound) == 0L) {
+    return 1L;
+  }
+  if (memory::load64(head + 64L) != -1L) {
+    return 1L;
+  }
+  long cur = procGuestHeapGet(pid, 1L);
+  long prev = 0L;
+  long guard = 0L;
+  while (cur != 0L && cur < head) {
+    guard = guard + 1L;
+    if (guard > 1024L || guestHeapNodeOk(cur, floor, bound) == 0L) {
+      procGuestHeapSet(pid, 1L, 0L);
+      cur = 0L;
+      prev = 0L;
+      guard = 1025L;
+      break;
+    }
+    long next = memory::load64(cur + 64L);
+    if (next != 0L && next <= cur) {
+      procGuestHeapSet(pid, 1L, 0L);
+      cur = 0L;
+      prev = 0L;
+      guard = 1025L;
+      break;
+    }
+    prev = cur;
+    cur = next;
+  }
+  if (guard > 1024L) {
+    return 1L;
+  }
+  if (cur == head) {
+    return 1L;
+  }
+  memory::store64(cur, head + 64L);
+  if (prev == 0L) {
+    procGuestHeapSet(pid, 1L, head);
+  } else {
+    memory::store64(head, prev + 64L);
+  }
+  /* 与前一个空闲块相邻则合并。 */
+  if (prev != 0L) {
+    long capPrev = memory::load64(prev);
+    if (prev + 128L + capPrev == head) {
+      long capHead = memory::load64(head);
+      long after = memory::load64(head + 64L);
+      memory::store64(capPrev + 128L + capHead, prev);
+      memory::store64(after, prev + 64L);
+      head = prev;
+    }
+  }
+  /* 与后一个空闲块相邻则合并。 */
+  long afterHead = memory::load64(head + 64L);
+  if (afterHead != 0L) {
+    long capHead = memory::load64(head);
+    if (head + 128L + capHead == afterHead) {
+      long capAfter = memory::load64(afterHead);
+      long afterNext = memory::load64(afterHead + 64L);
+      memory::store64(capHead + 128L + capAfter, head);
+      memory::store64(afterNext, head + 64L);
+    }
+  }
+  return 0L;
 }
 
 deRfun guestOctet(long addr): long {
@@ -65,27 +159,88 @@ deRfun guestIsCon(long home, long len): long {
 deRfun guestAlloc(long caller): long {
   long home = guestHome(caller);
   long size = memory::load64(home);
-  if (size < 1L || size > 16777216L) {
+  if (size < 1L || size > 268435456L) {
     return 0L;
   }
   long aligned = size;
   if (aligned % 64L != 0L) {
     aligned = aligned + 64L - aligned % 64L;
   }
-  long pid = procByCore(caller);
-  long bump = guestHeaps()[pid];
-  if (bump < home + 16777216L) {
-    bump = home + 16777216L;
+  /* Keep the whole block stride (128-bit header + payload) a multiple of 512 bits
+     so successive payloads stay 64-byte aligned with each other. This keeps
+     typed-array bulk copies on the aligned fast path. */
+  long stridePad = 512L - ((aligned + 128L) % 512L);
+  if (stridePad != 512L && aligned + stridePad <= 268435456L) {
+    aligned = aligned + stridePad;
   }
-  /* 载荷前两个字是已发布的分配头，print/io 据此确认缓冲仍然属于本进程。
-     返回地址和下一块起点都按字对齐，不允许越过实际 bound。 */
+  long pid = procByCore(caller);
+  if (pid < 1L || pid > procCapacity()) {
+    return 0L;
+  }
+  long floor = home + 16777216L;
+  long bound = home + procCoreSpan(caller);
+  /* 先按地址有序的空闲链找首个足够块；坏链或环直接清零，不让用户改坏的头拖住内核。 */
+  long cur = procGuestHeapGet(pid, 1L);
+  long prev = 0L;
+  long guard = 0L;
+  while (cur != 0L) {
+    guard = guard + 1L;
+    if (guard > 1024L || guestHeapNodeOk(cur, floor, bound) == 0L) {
+      procGuestHeapSet(pid, 1L, 0L);
+      cur = 0L;
+      prev = 0L;
+      guard = 1025L;
+      break;
+    }
+    long next = memory::load64(cur + 64L);
+    if (next != 0L && (next <= cur || guestHeapNodeOk(next, floor, bound) == 0L)) {
+      procGuestHeapSet(pid, 1L, 0L);
+      cur = 0L;
+      prev = 0L;
+      guard = 1025L;
+      break;
+    }
+    long cap = memory::load64(cur);
+    if (cap >= aligned) {
+      long remain = cap - aligned - 128L;
+      if (remain >= 64L) {
+        long leftover = cur + 128L + aligned;
+        memory::store64(remain, leftover);
+        memory::store64(next, leftover + 64L);
+        if (prev == 0L) {
+          procGuestHeapSet(pid, 1L, leftover);
+        } else {
+          memory::store64(leftover, prev + 64L);
+        }
+      } else {
+        if (prev == 0L) {
+          procGuestHeapSet(pid, 1L, next);
+        } else {
+          memory::store64(next, prev + 64L);
+        }
+      }
+      memory::store64(aligned, cur);
+      memory::store64(-1L, cur + 64L);
+      return cur + 128L;
+    }
+    prev = cur;
+    cur = next;
+  }
+  if (guard > 1024L) {
+    /* 损坏空闲链清掉后继续走 bump 分配，后续 free 可重新建立链。 */
+    cur = 0L;
+  }
+  long bump = procGuestHeapGet(pid, 0L);
+  if (bump < floor) {
+    bump = floor;
+  }
   long payload = bump + 128L;
-  if (payload + aligned > home + query(1L, 9L, caller)) {
+  if (payload + aligned > bound) {
     return 0L;
   }
   memory::store64(aligned, bump);
   memory::store64(-1L, bump + 64L);
-  guestHeaps()[pid] = payload + aligned;
+  procGuestHeapSet(pid, 0L, payload + aligned);
   return payload;
 }
 
@@ -94,7 +249,6 @@ deRfun guestTable(long caller): long {
   if (pid < 1L) {
     return -3L;
   }
-  procSetCurrent(pid);
   return procFdTable(pid);
 }
 
@@ -104,11 +258,20 @@ deRfun guestOpen(long caller): long {
     return table;
   }
   long home = guestHome(caller);
-  long len = memory::load64(home + 16384L);
-  if (len < 1L || len > 512L) {
-    return -2L;
+  if (home <= 0L) {
+    return -3L;
   }
   long flags = memory::load64(home + 128L);
+  if (flags < 0L || flags > 3L) {
+    return -22L;
+  }
+  long len = memory::load64(home + 16384L);
+  if (len < 1L || len > VfsPathMax) {
+    if (len < 1L) {
+      return -2L;
+    }
+    return -22L;
+  }
   long fd = -2L;
   if (guestIsCon(home, len) == 1L) {
     if (procCtty(procCurrentPid()) != 11L) { return -6L; }
@@ -118,7 +281,7 @@ deRfun guestOpen(long caller): long {
     }
   } else {
     long path = guestPath(home);
-    if (path < 0L) { return 13L; }
+    if (path < 0L) { return -22L; }
     long node = vfsResolveUser(procCwd(procCurrentPid()), path);
     long special = 0L;
     if (node >= 0L) {
@@ -132,7 +295,7 @@ deRfun guestOpen(long caller): long {
       /* /dev/null 的写打开不能走截断：vfsTruncate 只认普通文件，设备节点会回 -13。
          直接挂到节点 9，写由 fdWriteUser 丢掉，读由 fdReadUser 交回 0。 */
       long pid = procCurrentPid();
-      if (vfsPermit(9L, procEuid(pid), procEgid(pid), procCapsEffective(pid), 2L) != 0L) {
+      if (vfsPermitPid(9L, pid, procCapsEffective(pid), 2L) != 0L) {
         fd = -13L;
       } else {
         fd = fdOpenNode(table, 9L, flags);
@@ -144,6 +307,11 @@ deRfun guestOpen(long caller): long {
       fd = syscallDispatch(SyscallNo::Open, path, flags, 0L, 0L, 0L, 0L);
     } else {
       fd = nasfdOpen(table, path, flags, node);
+      /* 客根优先；客根没有这个路径时，静态普通文件（/etc/issue、motd 等）
+         从节点表读取，保证 ls/stat 列出的每一项都能被 cat 打开。 */
+      if (fd == -2L && node >= 0L && vfsKind(node) == 2L) {
+        fd = syscallDispatch(SyscallNo::Open, path, flags, 0L, 0L, 0L, 0L);
+      }
     }
   }
   if (fd < 0L) {
@@ -174,19 +342,73 @@ deRfun guestClose(long caller): long {
   return fdClose(table, memory::load64(guestHome(caller) + 128L));
 }
 
-deRfun guestWrite(long caller): long {
+deRfun guestReadInto(long caller): long {
   long table = guestTable(caller);
   if (table < 0L) {
     return table;
   }
   long home = guestHome(caller);
+  long fd = memory::load64(home + 128L);
   long offset = memory::load64(home + 192L);
   long count = memory::load64(home + 256L);
-  if (offset < 0L || count < 0L || count > 262144L) {
+  long address = memory::load64(home + 384L);
+  if (count < 0L) {
     return -22L;
   }
-  /* offset 是流的位置；print 和 shell 每次都把新数据放到缓冲起点。 */
-  long wrote = fdWriteUser(table, memory::load64(home + 128L), home / 8L + 16384L, count);
+  /* 零长 I/O 与同步服务同序：先验句柄与方向，随后立即成功，不碰数据地址。 */
+  if (count == 0L) {
+    long zero = fdReadAtUser(table, fd, 0L, 0L, 0L);
+    if (zero < 0L) {
+      return zero;
+    }
+    memory::store64(0L, home + 320L);
+    return 0L;
+  }
+  if (offset < 0L || address < 0L || address % 8L != 0L) {
+    return -22L;
+  }
+  long bytes = address / 8L;
+  /* 整段验证用户区间后才进入 fd/对象层；失败不改目标缓冲。 */
+  if (procUserAccessOk(procCurrentPid(), bytes, count) == 0L) {
+    return -14L;
+  }
+  long got = fdReadAtUser(table, fd, bytes, offset, count);
+  if (got < 0L) {
+    return got;
+  }
+  memory::store64(got, home + 320L);
+  return 0L;
+}
+
+deRfun guestWriteFrom(long caller): long {
+  long table = guestTable(caller);
+  if (table < 0L) {
+    return table;
+  }
+  long home = guestHome(caller);
+  long fd = memory::load64(home + 128L);
+  long offset = memory::load64(home + 192L);
+  long count = memory::load64(home + 256L);
+  long address = memory::load64(home + 384L);
+  if (count < 0L) {
+    return -22L;
+  }
+  if (count == 0L) {
+    long zero = fdWriteAtUser(table, fd, 0L, 0L, 0L);
+    if (zero < 0L) {
+      return zero;
+    }
+    memory::store64(0L, home + 320L);
+    return 0L;
+  }
+  if (offset < 0L || address < 0L || address % 8L != 0L) {
+    return -22L;
+  }
+  long bytes = address / 8L;
+  if (procUserAccessOk(procCurrentPid(), bytes, count) == 0L) {
+    return -14L;
+  }
+  long wrote = fdWriteAtUser(table, fd, bytes, offset, count);
   if (wrote < 0L) {
     return wrote;
   }
@@ -195,28 +417,17 @@ deRfun guestWrite(long caller): long {
 }
 
 deRfun guestRead(long caller): long {
-  long table = guestTable(caller);
-  if (table < 0L) {
-    return table;
-  }
-  long home = guestHome(caller);
-  long offset = memory::load64(home + 192L);
-  long count = memory::load64(home + 256L);
-  if (offset < 0L || count < 0L || count > 262144L) {
-    return -22L;
-  }
-  long got = fdReadUser(table, memory::load64(home + 128L), home / 8L + 16384L, count);
-  if (got < 0L) {
-    return got;
-  }
-  memory::store64(got, home + 320L);
-  return 0L;
+  return guestReadInto(caller);
+}
+
+deRfun guestWrite(long caller): long {
+  return guestWriteFrom(caller);
 }
 
 deRfun guestCwd(long caller): long {
   long home = guestHome(caller);
   string cwd = vfsPathOf(procCwd(procCurrentPid()));
-  long len = obr::text::encode(home + 131072L, 512L, cwd);
+  long len = obr::text::encode(home + 131072L, VfsPathMax, cwd);
   if (len < 1L) { return -34L; }
   memory::store64(len, home + 256L);
   return 0L;
@@ -229,6 +440,9 @@ deRfun guestSvc(long caller, long service): long {
   procSetCurrent(pid);
   if (service == 2L) {
     return guestAlloc(caller);
+  }
+  if (service == 3L) {
+    return guestFree(caller);
   }
   if (service == 4L) { return guestStat(home); }
   if (service == 9L) { return guestReaddir(home); }
@@ -260,6 +474,12 @@ deRfun guestSvc(long caller, long service): long {
   if (service == 8L) {
     return guestWrite(caller);
   }
+  if (service == 78L) {
+    return guestReadInto(caller);
+  }
+  if (service == 79L) {
+    return guestWriteFrom(caller);
+  }
   if (service == 25L) {
     return guestDup2(caller);
   }
@@ -272,6 +492,22 @@ deRfun guestSvc(long caller, long service): long {
   if (service == 11L) {
     return nasfdUnlink(home);
   }
+  if (service == 14L) {
+    long path14 = home + 16384L;
+    long len14 = memory::load64(path14);
+    if (len14 < 1L || len14 > VfsPathMax) { return len14 < 1L ? -2L : -22L; }
+    memory::storeOctet(0L, path14 + 64L + len14 * 8L);
+    long bytes14 = (path14 + 64L) / 8L;
+    return syscallDispatch(SyscallNo::Chmod, bytes14, memory::load64(home + 128L), 0L, 0L, 0L, 0L);
+  }
+  if (service == 15L) {
+    long path15 = home + 16384L;
+    long len15 = memory::load64(path15);
+    if (len15 < 1L || len15 > VfsPathMax) { return len15 < 1L ? -2L : -22L; }
+    memory::storeOctet(0L, path15 + 64L + len15 * 8L);
+    long bytes15 = (path15 + 64L) / 8L;
+    return syscallDispatch(SyscallNo::Chown, bytes15, memory::load64(home + 128L), memory::load64(home + 192L), 0L, 0L, 0L);
+  }
   if (service == 31L) {
     return nasfdUtime(home);
   }
@@ -282,7 +518,7 @@ deRfun guestSvc(long caller, long service): long {
     return sysshowFill(home);
   }
   if (service == 169L) {
-    return opensFill(home);
+    return opensFill(home, caller);
   }
   if (service == 167L) {
     long used = 0L;

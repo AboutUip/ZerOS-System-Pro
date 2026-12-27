@@ -45,7 +45,7 @@ export namespace ZerOS {
         const slash = Math.max(file.lastIndexOf("/"), file.lastIndexOf("\\"));
         const base = slash >= 0 ? file.slice(slash + 1) : file;
         let out = "";
-        for (let index = 0; index < base.length && out.length < 40; index += 1) {
+        for (let index = 0; index < base.length && out.length < 96; index += 1) {
           const code = base.charCodeAt(index);
           if (code >= 0x20 && code <= 0x7e) {
             out += base.charAt(index);
@@ -56,7 +56,7 @@ export namespace ZerOS {
 
       function asciiName(name: string): string {
         let out = "";
-        for (let index = 0; index < name.length && out.length < 32; index += 1) {
+        for (let index = 0; index < name.length && out.length < 96; index += 1) {
           const code = name.charCodeAt(index);
           if (code >= 0x20 && code <= 0x7e) {
             out += name.charAt(index);
@@ -191,10 +191,10 @@ export namespace ZerOS {
         return runs;
       }
 
-      /** 按编号查出 `文件:行 函数`。没有这一段时是 `-`。 */
-      export function lookupSite(runs: readonly DebugSiteRun[], index: number): string {
+      /** 按编号或原生位地址找出源位置段；没有时返回 null。 */
+      export function lookupSiteRun(runs: readonly DebugSiteRun[], index: number): DebugSiteRun | null {
         if (!Number.isInteger(index) || index < 0) {
-          return "-";
+          return null;
         }
         let low = 0;
         let high = runs.length - 1;
@@ -202,7 +202,7 @@ export namespace ZerOS {
           const mid = low + Math.floor((high - low) / 2);
           const run = runs[mid];
           if (run === undefined) {
-            return "-";
+            return null;
           }
           if (index < run.From) {
             high = mid - 1;
@@ -212,10 +212,18 @@ export namespace ZerOS {
             low = mid + 1;
             continue;
           }
-          const site = `${run.File}:${String(run.Line)} ${run.Name}`;
-          return site.length > 80 ? site.slice(0, 80) : site;
+          return run;
         }
-        return "-";
+        return null;
+      }
+
+      /** 按编号查出 `文件:行 函数`。没有这一段时是 `-`；不再按旧 80 字符硬裁。 */
+      export function lookupSite(runs: readonly DebugSiteRun[], index: number): string {
+        const run = lookupSiteRun(runs, index);
+        if (run === null) {
+          return "-";
+        }
+        return `${run.File}:${String(run.Line)} ${run.Name}`;
       }
 
       /**

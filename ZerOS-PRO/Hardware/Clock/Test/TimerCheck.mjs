@@ -1,5 +1,5 @@
 /**
- * ZCLK1 定时器自检运行器。
+ * ZCLK2 定时器自检运行器。
  * 用 esbuild 把带命名空间的 TypeScript 打成一份临时脚本，子进程跑完就删掉。
  * 记录留在 dev/Debug/clk-realtime-20261210/。不占用 5173 或 5181。
  */
@@ -73,7 +73,7 @@ try {
 }
 
 const record = {
-  protocol: "ZCLK1",
+  protocol: "ZCLK2",
   device: "timer",
   realtime: "monotonic-plus-signed-offset",
   seated: false,
@@ -85,7 +85,7 @@ const record = {
 fs.writeFileSync(jsonPath, `${JSON.stringify(record, null, 2)}\n`);
 
 const lines = [
-  "ZCLK1 realtime offset self-check",
+  "ZCLK2 realtime offset self-check",
   failed === null ? "PASS" : "FAIL",
   "seated: no",
   "driver: no",

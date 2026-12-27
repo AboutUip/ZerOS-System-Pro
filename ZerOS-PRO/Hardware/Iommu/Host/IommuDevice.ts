@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Iommu.IommuDevice
- * @description ZIOMMU1 平台块
+ * @description ZIOMMU2 平台块
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 上电后提供合同点名的控制寄存器、16 个空域和两级页表。
+ * 上电后提供合同点名的控制寄存器、16 个空域和三级 64 位页表。
  * 故障只冻住该域并记住第一笔地址和原因，不改页表，也不自动再映射。
  * 失效只丢掉 IOTLB。页表和 IOVA 要等 INVALIDATE_COMPLETE，并且这次失效盖住了该域，才释放。
  * 不导入 Dma，不接主板，也不发客机中断。故障线只在本块的状态里置位。
@@ -100,7 +100,8 @@ export namespace ZerOS {
       type WalkResult = TableRoot.Hardware.Iommu.WalkResult;
 
       const InvalidateKnown = InvalidateBit.Address | InvalidateBit.Domain | InvalidateBit.All;
-      const PageMask = PageBytes - 1;
+      /** Bounded per-domain IOTLB; eviction drops only a cache entry. */
+      const IotlbMaxEntries = 4096;
 
       /** 一次翻译留下的 IOTLB 项。失效会删它，但不会因此放掉页表。 */
       interface Cached {
@@ -143,7 +144,7 @@ export namespace ZerOS {
 
       function pageBase(value: number): number {
         /* `~` 的结果要先变回无符号，否则高半区 IOVA 会被当成负数。 */
-        return u32(u32(value) & u32(~PageMask));
+        return value - (value % PageBytes);
       }
 
       function wantsWrite(access: BusAccessCode): boolean {
@@ -170,14 +171,24 @@ export namespace ZerOS {
       /* 2. 设备                                                             */
       /* ------------------------------------------------------------------ */
 
+      /** 可标定的参考模型能力。domainCount 缺省取 MachineSpec 的 16 域。 */
+      export interface IommuDeviceOptions {
+        readonly domainCount?: number;
+      }
+
       /**
        * 上电复位的一块 IOMMU。
        * 域是空的，翻译关闭，所以不会出现恒等映射。
-       * 域数、线号和基址都取 Config，自检再拿它们和 MachineSpec 对。
+       * 域数缺省取 Config，也可按设备配置覆盖；线号和基址仍取 Config。
        */
-      export function createIommuDevice(): IommuDevice {
+      export function createIommuDevice(options: IommuDeviceOptions = {}): IommuDevice {
+        const domainCount = options.domainCount ?? DomainCount;
+        /* STATUS 的已绑定域计数只有 bit8..15 八位，寄存器能力上限为 255。 */
+        if (!Number.isInteger(domainCount) || domainCount < 1 || domainCount > 255) {
+          throw new RangeError(`${devicePrefix} domainCount must be an integer in 1..255`);
+        }
         const slots: Slot[] = [];
-        for (let index = 0; index < DomainCount; index += 1) {
+        for (let index = 0; index < domainCount; index += 1) {
           slots.push({
             bound: false,
             device: 0,
@@ -218,7 +229,7 @@ export namespace ZerOS {
         }
 
         function slotAt(domain: number): Slot | null {
-          if (!Number.isInteger(domain) || domain < 0 || domain >= DomainCount) {
+          if (!Number.isInteger(domain) || domain < 0 || domain >= domainCount) {
             return null;
           }
           const slot = slots[domain];
@@ -322,12 +333,15 @@ export namespace ZerOS {
         }
 
         function checkPa(pa: number): MapReasonCode | null {
-          if (!Number.isInteger(pa) || pa < 0 || (pa % PageBytes) !== 0 || pa + PageBytes > PaLimit) {
+          if (!Number.isInteger(pa) || pa < 0 || (pa % PageBytes) !== 0) {
             return MapReason.BadAddress;
           }
-          /* 设备寄存器和 MSI 门铃都在这块窗口里，不能变成 DMA 能写到的页。 */
+          /* MMIO 先判：高地址窗口不能被 DMA 映射，也不应报成普通越界。 */
           if (hitsMmio(pa)) {
             return MapReason.Mmio;
+          }
+          if (pa + PageBytes > PaLimit) {
+            return MapReason.BadAddress;
           }
           return null;
         }
@@ -564,7 +578,7 @@ export namespace ZerOS {
             return complete ? CompleteBit.Done : 0;
           }
           if (offset === IommuRegister.DomainCount) {
-            return DomainCount;
+            return domainCount;
           }
           return 0;
         }
@@ -644,7 +658,7 @@ export namespace ZerOS {
               noteFault(slot, domain, iova, FaultReason.Permission);
               return failTranslate(FaultReason.Permission);
             }
-            return { ok: true, pa: u32(cached.paBase + (u32(iova) & PageMask)) };
+            return { ok: true, pa: cached.paBase + (iova % PageBytes) };
           }
           const walked: WalkResult = slot.tables.walk(iova);
           if (walked.kind === "miss") {
@@ -660,6 +674,12 @@ export namespace ZerOS {
             noteFault(slot, domain, iova, FaultReason.Permission);
             return failTranslate(FaultReason.Permission);
           }
+          if (!slot.iotlb.has(base) && slot.iotlb.size >= IotlbMaxEntries) {
+            const oldest = slot.iotlb.keys().next().value;
+            if (oldest !== undefined) {
+              slot.iotlb.delete(oldest);
+            }
+          }
           slot.iotlb.set(base, {
             paBase: pageBase(walked.pa),
             read: walked.read,
@@ -668,7 +688,7 @@ export namespace ZerOS {
           return { ok: true, pa: walked.pa };
         }
 
-        function install(slot: Slot, iova: number, pte: number, grantRead: boolean, grantWrite: boolean): MapResult {
+        function install(slot: Slot, iova: number, pte: bigint, grantRead: boolean, grantWrite: boolean): MapResult {
           const reserved = reserve(slot, iova);
           if (reserved !== null) {
             return { ok: false, reason: reserved };
@@ -708,7 +728,7 @@ export namespace ZerOS {
                 return { ok: false, reason: BindReason.Busy };
               }
             }
-            for (let domain = 0; domain < DomainCount; domain += 1) {
+            for (let domain = 0; domain < domainCount; domain += 1) {
               const slot = slots[domain];
               if (slot === undefined || slot.bound) {
                 continue;
@@ -744,15 +764,15 @@ export namespace ZerOS {
             if (existing === null) {
               return { ok: false, reason: MapReason.NoTables };
             }
-            if ((existing & PteBit.Present) !== 0) {
+            if ((existing & PteBit.Present) !== 0n) {
               return { ok: false, reason: MapReason.Overlap };
             }
             const bits = permBits(perm);
             return install(gated.slot, iova, encodeLeaf(pa, bits.read, bits.write), bits.read, bits.write);
           },
-          plantPte(domain: number, iova: number, pte: number): MapResult {
-            if (!Number.isInteger(pte) || pte < 0 || pte > U32Max) {
-              throw new Error(`${devicePrefix} PTE is not a 32-bit word`);
+          plantPte(domain: number, iova: number, pte: bigint): MapResult {
+            if (typeof pte !== "bigint" || pte < 0n || pte > 0xffffffffffffffffn) {
+              throw new Error(`${devicePrefix} PTE is not a 64-bit word`);
             }
             const gated = gate(domain);
             if (!gated.ok) {
@@ -763,11 +783,11 @@ export namespace ZerOS {
               return { ok: false, reason: iovaFault };
             }
             /* 原始叶项可以带上禁止位。上一级仍给 R|W，行走才会走到这一项而不是提前缺页。 */
-            return install(gated.slot, iova, pte >>> 0, true, true);
+            return install(gated.slot, iova, pte, true, true);
           },
-          plantPgdBits(domain: number, iova: number, bits: number): MapResult {
-            if (!Number.isInteger(bits) || bits < 0 || bits > U32Max) {
-              throw new Error(`${devicePrefix} PGD bits are not a 32-bit word`);
+          plantPgdBits(domain: number, iova: number, bits: bigint): MapResult {
+            if (typeof bits !== "bigint" || bits < 0n || bits > 0xffffffffffffffffn) {
+              throw new Error(`${devicePrefix} PGD bits are not a 64-bit word`);
             }
             const gated = gate(domain);
             if (!gated.ok) {
@@ -777,7 +797,7 @@ export namespace ZerOS {
             if (iovaFault !== null) {
               return { ok: false, reason: iovaFault };
             }
-            if (!gated.slot.tables.orPgd(iova, bits >>> 0)) {
+            if (!gated.slot.tables.orPgd(iova, bits)) {
               return { ok: false, reason: MapReason.BadAddress };
             }
             gated.slot.iotlb.clear();
@@ -940,7 +960,7 @@ export namespace ZerOS {
               repeatFaults: slot.repeatFaults,
             };
           },
-          pteAt(domain: number, iova: number): number | null {
+          pteAt(domain: number, iova: number): bigint | null {
             if (!Number.isInteger(iova) || iova < 0 || iova > U32Max) {
               throw new Error(`${devicePrefix} IOVA is not a 32-bit address`);
             }

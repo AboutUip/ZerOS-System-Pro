@@ -1,16 +1,16 @@
 /**
  * @module ZerOS.Hardware.Irq.Zirq1Controller
- * @description ZIRQ1 控制器状态机、公开 API、计数器与 EOI/ack 流程
+ * @description ZIRQ2 控制器状态机、公开 API、计数器与 EOI/ack 流程
  *
  * 控制器只持有 32 条线和全局诊断计数；仲裁、单线投影、快照/寄存器投影分别在
  * Zirq1Arbitration/Zirq1Line/Zirq1Registers。这里不接入 CPU/TVBR/内核。
  */
 
 import {
-  ZIRQ1_ALL_CPUS,
-  ZIRQ1_ALL_LINES,
-  ZIRQ1_DEFAULT_STORM_THRESHOLD,
-  ZIRQ1_LINE_COUNT,
+  ZIRQ2_ALL_CPUS,
+  ZIRQ2_ALL_LINES,
+  ZIRQ2_DEFAULT_STORM_THRESHOLD,
+  ZIRQ2_LINE_COUNT,
   type Zirq1Controller,
   type Zirq1Options,
   type Zirq1Registers,
@@ -37,11 +37,11 @@ import { pickPendingLine } from "./Zirq1Arbitration.ts";
 import { buildRegisters, buildSnapshot, type Zirq1Diagnostics } from "./Zirq1Registers.ts";
 
 function normalizeStormThreshold(value: number): number | null {
-  return Number.isInteger(value) && value >= 0 && value <= ZIRQ1_ALL_LINES ? value : null;
+  return Number.isInteger(value) && value >= 0 && value <= ZIRQ2_ALL_LINES ? value : null;
 }
 
 function bumpU32(value: number): number {
-  return value >= ZIRQ1_ALL_LINES ? ZIRQ1_ALL_LINES : value + 1;
+  return value >= ZIRQ2_ALL_LINES ? ZIRQ2_ALL_LINES : value + 1;
 }
 
 function bumpSafe(value: number): number {
@@ -61,32 +61,32 @@ function okLine(line: number): ZirqResult {
 }
 
 /**
- * 创建一台 ZIRQ1 控制器。实例之间没有共享状态；所有输入都是显式的，测试可复现。
+ * 创建一台 ZIRQ2 控制器。实例之间没有共享状态；所有输入都是显式的，测试可复现。
  */
 export function createZirq1Controller(options: Zirq1Options = {}): Zirq1Controller {
   const defaultTrigger = options.defaultTrigger ?? "level";
   if (!isTrigger(defaultTrigger)) {
-    throw new RangeError("ZIRQ1 defaultTrigger 必须是 level 或 edge");
+    throw new RangeError("ZIRQ2 defaultTrigger 必须是 level 或 edge");
   }
   const defaultPriority = options.defaultPriority ?? 0;
   if (normalizePriority(defaultPriority) === null) {
-    throw new RangeError("ZIRQ1 defaultPriority 必须是 0..15");
+    throw new RangeError("ZIRQ2 defaultPriority 必须是 0..15");
   }
-  const checkedDefaultAffinity = normalizeMask(options.defaultAffinity ?? ZIRQ1_ALL_CPUS);
+  const checkedDefaultAffinity = normalizeMask(options.defaultAffinity ?? ZIRQ2_ALL_CPUS);
   if (checkedDefaultAffinity === null) {
-    throw new RangeError("ZIRQ1 defaultAffinity 必须是 64-bit CPU mask");
+    throw new RangeError("ZIRQ2 defaultAffinity 必须是 64-bit CPU mask");
   }
   const defaultAffinity: bigint = checkedDefaultAffinity;
   const checkedStormThreshold = normalizeStormThreshold(
-    options.stormThreshold ?? ZIRQ1_DEFAULT_STORM_THRESHOLD,
+    options.stormThreshold ?? ZIRQ2_DEFAULT_STORM_THRESHOLD,
   );
   if (checkedStormThreshold === null) {
-    throw new RangeError("ZIRQ1 stormThreshold 必须是 0..0xFFFFFFFF");
+    throw new RangeError("ZIRQ2 stormThreshold 必须是 0..0xFFFFFFFF");
   }
   const initialStormThreshold: number = checkedStormThreshold;
 
   const lines: LineState[] = [];
-  for (let index = 0; index < ZIRQ1_LINE_COUNT; index += 1) {
+  for (let index = 0; index < ZIRQ2_LINE_COUNT; index += 1) {
     lines[index] = blankLine(index);
   }
 
@@ -250,8 +250,8 @@ export function createZirq1Controller(options: Zirq1Options = {}): Zirq1Controll
 
   function pickPending(
     cpu: number,
-    onlineCpuMask: ZirqCpuMask = ZIRQ1_ALL_CPUS,
-    cpuAllowedMask: number = ZIRQ1_ALL_LINES,
+    onlineCpuMask: ZirqCpuMask = ZIRQ2_ALL_CPUS,
+    cpuAllowedMask: number = ZIRQ2_ALL_LINES,
   ): ZirqPickResult {
     return pickPendingLine(lines, cpu, onlineCpuMask, cpuAllowedMask);
   }
@@ -423,7 +423,7 @@ export function createZirq1Controller(options: Zirq1Options = {}): Zirq1Controll
   }
 
   function reset(): void {
-    for (let index = 0; index < ZIRQ1_LINE_COUNT; index += 1) {
+    for (let index = 0; index < ZIRQ2_LINE_COUNT; index += 1) {
       lines[index] = blankLine(index);
     }
     spurious = 0;
@@ -436,7 +436,7 @@ export function createZirq1Controller(options: Zirq1Options = {}): Zirq1Controll
   }
 
   const controller: Zirq1Controller = {
-    lineCount: ZIRQ1_LINE_COUNT,
+    lineCount: ZIRQ2_LINE_COUNT,
     registerLine,
     raiseLine,
     lowerLine,
@@ -460,7 +460,7 @@ export function createZirq1Controller(options: Zirq1Options = {}): Zirq1Controll
   };
 
   if (options.autoRegisterLines === true) {
-    for (let index = 0; index < ZIRQ1_LINE_COUNT; index += 1) {
+    for (let index = 0; index < ZIRQ2_LINE_COUNT; index += 1) {
       registerLine(index);
     }
   }

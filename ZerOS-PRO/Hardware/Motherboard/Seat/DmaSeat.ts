@@ -1,13 +1,13 @@
 /**
  * @module ZerOS.Hardware.Motherboard.DmaSeat
- * @description 主板上的 ZDMA1 座位
+ * @description 主板上的 ZDMA2 座位
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
  * 把已经落地的 DMA 寄存器按公布的窗口坐上。
  * 32 位访问交给设备。更宽或没对齐的访问命中并失败，不落到内存颗粒。
- * MachineSpec 没有 dma 设备，ZDMA1 也没有分配主板 IRQ。模型自检用的线号留在设备里，不送进 ZIRQ1。
+ * MachineSpec 没有 dma 设备，ZDMA2 也没有分配主板 IRQ。模型自检用的线号留在设备里，不送进 ZIRQ2。
  * 不改 trng0 和时钟的座位，也不把驱动阶段写成已经做完。
  *
  * ---------------------------------------------------------------------------
@@ -23,7 +23,7 @@
 /* 1. 导入                                                                     */
 /* -------------------------------------------------------------------------- */
 
-import draftSpec from "../../Machine/MachineSpec.v2.draft.json" with { type: "json" };
+import machineSpec from "../../Machine/MachineSpec.json" with { type: "json" };
 import { ZerOS as DmaConfigRoot } from "../../Dma/Config/DmaConfig";
 import { ZerOS as WindowRoot } from "../../Dma/Config/DmaWindow";
 import { ZerOS as EntropyRoot } from "../../Entropy/Config/EntropyConfig";
@@ -68,7 +68,7 @@ export namespace ZerOS {
 
       /**
        * 坐上之后给自检看的窗口。
-       * `protocol` 是 ZDMA1 原文。这里没有 IRQ：合同没有分配线。
+       * `protocol` 是 ZDMA2 原文。这里没有 IRQ：合同没有分配线。
        */
       export interface DmaSeatInfo {
         readonly baseBytes: number;
@@ -103,10 +103,10 @@ export namespace ZerOS {
       }
 
       function section(key: "mmioAperture" | "iommu"): Record<string, unknown> {
-        if (!Object.hasOwn(draftSpec, key)) {
+        if (!Object.hasOwn(machineSpec, key)) {
           fail(`MachineSpec ${key} is missing`);
         }
-        const value: unknown = draftSpec[key];
+        const value: unknown = machineSpec[key];
         if (!isRecord(value)) {
           fail(`MachineSpec ${key} is missing`);
         }
@@ -180,7 +180,7 @@ export namespace ZerOS {
       /**
        * 坐上已经落地的 DMA 设备。
        * 重复调用直接返回，不换一台设备，也不改 trng0 和时钟。
-       * 合同没有 IRQ，这里不向 ZIRQ1 登记线。
+       * 合同没有 IRQ，这里不向 ZIRQ2 登记线。
        */
       export function seatDma(): void {
         if (device !== null) {

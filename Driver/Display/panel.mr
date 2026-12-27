@@ -3,7 +3,9 @@ namespace panel {
 /* 还没有 /boot/display 时用这一档。BIOS 和换分辨率可以再改文件，文件不是启动前提。 */
 deRfun defaultWidth(): long;
 deRfun defaultHeight(): long;
-/* 把颜色目标和面板换成这个宽高。成功返回 0。边长不合法时失败。 */
+/* 宽高是否落在显示与显卡共同支持的范围：每边 1 到 32768，总像素不超过 67108864。 */
+deRfun valid(long width, long height): long;
+/* 把颜色目标和面板换成这个宽高。成功返回 0；越界返回 -22，旧帧不动。 */
 deRfun apply(long width, long height): long;
 /* 进入 auto。不在这里换帧。页面按当前窗口客户区再调用 resize。成功返回 0。 */
 deRfun follow(): long;

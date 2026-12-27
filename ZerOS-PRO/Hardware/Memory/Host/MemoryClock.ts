@@ -62,7 +62,7 @@ export namespace ZerOS {
       }
 
       /**
-       * ZMP1 §4.27 `SetHertz`。
+       * ZMP2 §4.27 `SetHertz`。
        * 超出 1 到 1000000000 时失败，已记下的 Hz 和时间起点都不动。
        * 成功时换上新值，重新记下这条频率自己的时间起点，并记一次已完成访问。
        */
@@ -76,7 +76,7 @@ export namespace ZerOS {
       }
 
       /**
-       * ZMP1 §4.27 `Metric`。
+       * ZMP2 §4.27 `Metric`。
        * Kind 0 返回当前 Hz，Kind 1 返回已完成条数。其它 Kind 失败，条数不加。
        * 成功时先记一次已完成访问，再返回，所以条数包含这一次。
        */

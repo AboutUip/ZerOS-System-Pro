@@ -2,11 +2,7 @@
    不写 import run：和 obr.proc.run 的 run.mr 撞名。
    带后台标记的列表派生外部命令后立刻返回。jobs、fg、bg 在 bjob。 */
 deRfun argHome(long home): long;
-deRfun hdSlot(long out, long index): long;
-deRfun hdCount(long out): long;
-deRfun hdDelimLen(long out, long index): long;
-deRfun hdDelimAt(long out, long index): long;
-deRfun absorbLine(long state, long out, long body, long index, long* tooBig): long;
+deRfun absorbLine(long home, long state, long out, long index, long* tooBig): long;
 /* 按 PATH 或斜杠找可执行文件，写进 destAt(work)，返回长度。bs 里的 hash 表先查。 */
 deRfun resolve(long home, long bs, long work, long env, long name, long nameLen): long;
 /* 重新解析一段文本并执行。eval、. 和别名展开都走这里。 */

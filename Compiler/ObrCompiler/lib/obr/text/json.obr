@@ -2,6 +2,9 @@
 import obr.text.json;
 import obr.text.text;
 
+/* 递归嵌套是内部资源上限：超过时按格式错误失败，不让栈无限增长。 */
+const long JsonDepthMax = 64L;
+
 deRfun jsonSpan(string text): int {
   return length(text);
 }
@@ -20,6 +23,7 @@ class Json {
   string source;
   int at;
   int bad;
+  int depth;
   list[long] kinds;
   list[long] heads;
   list[long] links;
@@ -32,6 +36,7 @@ class Json {
     source = input;
     at = 0;
     bad = 0;
+    depth = 0;
     kinds = new list[long]();
     heads = new list[long]();
     links = new list[long]();
@@ -39,10 +44,6 @@ class Json {
     bodies = new list[string]();
     names = new list[string]();
     top = -1L;
-    if (jsonSpan(input) > 512) {
-      bad = 1;
-      return;
-    }
     top = parseValue();
     skip();
     if (bad != 0 || top < 0L || at < jsonSpan(source)) {
@@ -161,10 +162,6 @@ class Json {
   }
 
   deRfun add(long k, string body, string name): long {
-    if (jsonRows(kinds) >= 64L) {
-      bad = 1;
-      return -1L;
-    }
     long id = jsonRows(kinds);
     kinds.push(k);
     heads.push(-1L);
@@ -393,11 +390,20 @@ class Json {
       return -1L;
     }
     char unit = source[at];
-    if (unit == '{') {
-      return parseObject();
-    }
-    if (unit == '[') {
-      return parseArray();
+    if (unit == '{' || unit == '[') {
+      if ((long)depth >= JsonDepthMax) {
+        bad = 1;
+        return -1L;
+      }
+      depth = depth + 1;
+      long nested = -1L;
+      if (unit == '{') {
+        nested = parseObject();
+      } else {
+        nested = parseArray();
+      }
+      depth = depth - 1;
+      return nested;
     }
     if (unit == '"') {
       return parseString();

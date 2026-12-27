@@ -1,0 +1,126 @@
+#VERSION 2
+import memory;
+import obr.zcp3;
+import obr.sys.atomic;
+
+struct Buf {
+  long w0; long w1; long w2; long w3; long w4; long w5; long w6; long w7;
+  long w8; long w9; long w10; long w11; long w12; long w13; long w14; long w15;
+}
+struct MoveTable { long to; long from; long bytes; }
+struct TransRecord { long target; long capacity; long direction; }
+struct Descriptor { long base; long count; }
+struct QueueOut { long w0; long w1; long w2; long w3; long w4; long w5; long w6; long w7; }
+struct WaitTable { long b0; long q0; long b1; long q1; }
+struct Envelope { long e0; long e1; long e2; long e3; long e4; long e5; long e6; long e7; long e8; long e9; long e10; long e11; }
+deRfun trapSetProbe(long entry, long stackTop): void {
+  obr::zcp3::trapSet(entry, stackTop);
+}
+deRfun trapReturnProbe(long frame): void {
+  obr::zcp3::trapReturn(frame);
+}
+deRfun haltProbe(): void {
+  obr::zcp3::halt();
+}
+
+deRfun main(): int {
+  Buf a;
+  Buf b;
+  Buf c;
+  long i = 0L;
+  while (i < 16L) {
+    memory::storeOctet(65L + i, (long)&a + i);
+    memory::storeOctet(0L, (long)&b + i);
+    memory::storeOctet(0L, (long)&c + i);
+    i = i + 1L;
+  }
+  /* movev: copy two triples from a to c then b to c. */
+  MoveTable t0;
+  t0.to = (long)&c + 0L;
+  t0.from = (long)&a + 0L;
+  t0.bytes = 8L;
+  if (obr::zcp3::movev((long)&t0, 1L) != 8L) return 1;
+  if (memory::loadOctet((long)&c + 0L) != 65L) return 2;
+  if (memory::loadOctet((long)&c + 7L) != 72L) return 3;
+  MoveTable t1;
+  t1.to = (long)&c + 8L;
+  t1.from = (long)&a + 8L;
+  t1.bytes = 8L;
+  if (obr::zcp3::movev((long)&t1, 1L) != 8L) return 4;
+  if (memory::loadOctet((long)&c + 8L) != 73L) return 5;
+  if (memory::loadOctet((long)&c + 15L) != 80L) return 6;
+
+  /* locate: nth occurrence and missing result. */
+  memory::storeOctet(90L, (long)&a + 3L);
+  memory::storeOctet(90L, (long)&a + 9L);
+  if (obr::zcp3::locate((long)&a, 16L, 90L, 1L) != 3L) return 7;
+  if (obr::zcp3::locate((long)&a, 16L, 90L, 2L) != 9L) return 8;
+  if (obr::zcp3::locate((long)&a, 16L, 91L, 1L) != -1L) return 9;
+
+  /* spreadPattern. */
+  memory::storeOctet(1L, (long)&b + 0L);
+  memory::storeOctet(2L, (long)&b + 1L);
+  memory::storeOctet(3L, (long)&b + 2L);
+  if (obr::zcp3::spreadPattern((long)&c, (long)&b, 3L, 10L) != 10L) return 10;
+  if (memory::loadOctet((long)&c + 0L) != 1L) return 11;
+  if (memory::loadOctet((long)&c + 4L) != 2L) return 12;
+  if (memory::loadOctet((long)&c + 8L) != 3L) return 13;
+
+  /* transcode UTF-8 "A" + U+00E9 to UTF-32 and back. */
+  memory::storeOctet(65L, (long)&a + 0L);
+  memory::storeOctet(0xC3L, (long)&a + 1L);
+  memory::storeOctet(0xA9L, (long)&a + 2L);
+  TransRecord rec;
+  rec.target = (long)&c + 0L;
+  rec.capacity = 64L;
+  rec.direction = 0L;
+  if (obr::zcp3::transcode((long)&a, 3L, (long)&rec) != 8L) return 14;
+  if (memory::load32((long)&c + 0L) != 65L) return 15;
+  if (memory::load32((long)&c + 4L) != 233L) return 16;
+  rec.target = (long)&b + 0L;
+  rec.capacity = 64L;
+  rec.direction = 1L;
+  if (obr::zcp3::transcode((long)&c, 8L, (long)&rec) != 3L) return 17;
+  if (memory::loadOctet((long)&b + 0L) != 65L) return 18;
+  if (memory::loadOctet((long)&b + 1L) != -61L) return 19;
+  if (memory::loadOctet((long)&b + 2L) != -87L) return 20;
+
+  /* vector add over two u32 elements. */
+  memory::store32(10L, (long)&a + 0L);
+  memory::store32(20L, (long)&a + 4L);
+  memory::store32(3L, (long)&b + 0L);
+  memory::store32(4L, (long)&b + 4L);
+  Descriptor da;
+  Descriptor db;
+  Descriptor dc;
+  da.base = (long)&a;
+  da.count = 2L;
+  db.base = (long)&b;
+  db.count = 2L;
+  dc.base = (long)&c;
+  dc.count = 2L;
+  if (obr::zcp3::vector((long)&da, (long)&db, (long)&dc, 0L) != 2L) return 21;
+  if (memory::load32((long)&c + 0L) != 13L) return 22;
+  if (memory::load32((long)&c + 4L) != 24L) return 23;
+
+  /* atomics on an aligned local. */
+  long cell = 5L;
+  obr::atomic::store((volatile long*)&cell, 7L, obr::atomic::MemoryOrder::Release);
+  if (obr::atomic::load((volatile long*)&cell, obr::atomic::MemoryOrder::Acquire) != 7L) return 24;
+  long old = obr::atomic::cas((volatile long*)&cell, 7L, 11L, obr::atomic::MemoryOrder::SeqCst);
+  if (old != 7L || cell != 11L) return 25;
+  old = obr::atomic::fetchAdd((volatile long*)&cell, 5L, obr::atomic::MemoryOrder::Acquire);
+  if (old != 11L || cell != 16L) return 26;
+
+  /* queue instructions + yield + svc (host hooks in runtime test). */
+  Envelope env;
+  env.e0 = 7L; env.e1 = 1L; env.e2 = 2L; env.e3 = 3L; env.e4 = 4L; env.e5 = 5L;
+  env.e6 = 0L; env.e7 = 0L; env.e8 = 12345L; env.e9 = 0L; env.e10 = 0L; env.e11 = 0L;
+  if (obr::zcp3::submit(9L, (long)&env, 1L) != 1L) return 27;
+  QueueOut out;
+  if (obr::zcp3::complete(9L, 2L, (long)&out, 1L) != 1L) return 28;
+  if (obr::zcp3::waitAny((long)&env, 1L, 33L) != 0L) return 29;
+  if (obr::zcp3::svc((long)&env) != 7L) return 30;
+  obr::zcp3::yield();
+  return 0;
+}

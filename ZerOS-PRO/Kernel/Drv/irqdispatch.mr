@@ -1,0 +1,3 @@
+/* 外部中断入口的链接锚点。zirqTrapEntry 由内核映像导出，
+   irqDispatchReady 只让链接器保留整个分发模块。 */
+deRfun irqDispatchReady(): long;

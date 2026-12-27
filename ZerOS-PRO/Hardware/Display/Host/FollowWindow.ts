@@ -5,10 +5,11 @@
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 只在 auto 时，用 window 的 resize 把画布客户区交给显示器。
- * 不轮询，不刷新页面。固定档不改画布的 CSS，窗口拉伸也不换分辨率。
- * 客户区是画布内容盒，不含浏览器边框和工具栏。夹取在 FitClient。
- * 宽高差不到 1 像素时不再向显卡提交一次。
+ * 只在 auto 时，用 window 的 resize 把画布客户区的物理像素交给显示器。
+ * 不轮询，不刷新页面。固定档不改画布的 CSS 比例，窗口拉伸也不换分辨率。
+ * 客户区是画布内容盒，不含浏览器边框和工具栏；乘以 devicePixelRatio 换算成设备像素，
+ * 让一个帧缓冲像素落在一个物理屏幕上，避免浏览器把 2048 位图拉伸到 2560 设备像素。
+ * 夹取在 FitClient。宽高差不到 1 像素时不再向显卡提交一次。
  *
  * ---------------------------------------------------------------------------
  * 代码组织（严格优先级，自上而下，禁止打乱）
@@ -59,7 +60,13 @@ export namespace ZerOS {
         /* 改 CSS 时浏览器可能同步再派一次 resize。这一层还在量，就不要嵌套再量。 */
         let measuring = false;
 
-        /** 让画布铺满视口，再读内容盒。百分比高度要先给 html 和 body，否则会停在位图高度。 */
+        /** 浏览器缩放或跨屏时 DPR 会变；按设备物理像素提交才能一像素对一像素。 */
+        function pixelRatio(): number {
+          const ratio = window.devicePixelRatio;
+          return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+        }
+
+        /** 让画布铺满视口，再读内容盒并换算成物理像素。百分比高度要先给 html 和 body，否则会停在位图高度。 */
         function measure(): { readonly width: number; readonly height: number } | null {
           measuring = true;
           try {
@@ -71,8 +78,10 @@ export namespace ZerOS {
             canvas.style.display = "block";
             canvas.style.width = "100%";
             canvas.style.height = "100%";
-            /* clientWidth 是内容盒的整数像素，不含窗口边框，也不含滚动条（上面已经藏掉）。 */
-            return fitClient(canvas.clientWidth, canvas.clientHeight);
+            /* getBoundingClientRect 保留分数 CSS 像素，乘 DPR 后四舍五入到设备像素。 */
+            const rect = canvas.getBoundingClientRect();
+            const ratio = pixelRatio();
+            return fitClient(Math.round(rect.width * ratio), Math.round(rect.height * ratio));
           } finally {
             measuring = false;
           }
@@ -113,6 +122,22 @@ export namespace ZerOS {
         }
 
         window.addEventListener("resize", onWindowResize);
+        let ratioWatch: MediaQueryList | null = null;
+        function watchPixelRatio(): void {
+          if (typeof window.matchMedia !== "function") {
+            return;
+          }
+          if (ratioWatch !== null) {
+            ratioWatch.removeEventListener("change", onRatioChange);
+          }
+          ratioWatch = window.matchMedia(`(resolution: ${String(pixelRatio())}dppx)`);
+          ratioWatch.addEventListener("change", onRatioChange, { once: true });
+        }
+        function onRatioChange(): void {
+          watchPixelRatio();
+          onWindowResize();
+        }
+        watchPixelRatio();
 
         return {
           /** 固件选了 auto，或启动时读到 auto。立刻按当前客户区交一次。 */

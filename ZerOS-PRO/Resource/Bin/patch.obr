@@ -22,7 +22,7 @@ deRfun u8(long addr): long {
 }
 
 deRfun writeErr(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
+  long count = obr::text::encode(obr::proc::bytes(home), obr::proc::ioOctets(), text);
   if (count > 0L) {
     obr::proc::write(home, 2L, 0L, count);
   }
@@ -65,8 +65,8 @@ deRfun writeErrSpan(long home, long addr, long count): void {
   long offset = 0L;
   while (offset < count) {
     long chunk = count - offset;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     long index = 0L;
     while (index < chunk) {
@@ -104,22 +104,31 @@ deRfun miss(long home, long addr, long count): void {
 
 deRfun readAll(long home, long fd, long* buf, long* len): long {
   long total = 0L;
-  long cap = 4096L;
-  long block = obr::proc::alloc(home, cap * 64L);
+  long cap = obr::proc::ioOctets();
+  long block = obr::proc::alloc(home, cap * 8L);
   if (block == 0L) {
     return 1L;
   }
   while (1L == 1L) {
-    if (obr::proc::read(home, fd, total, 4096L) != 0L) {
+    if (obr::proc::read(home, fd, total, obr::proc::ioOctets()) != 0L) {
       return 1L;
     }
     long n = obr::proc::slot(home, 320L);
     if (n < 1L) {
       break;
     }
+    if (n > obr::proc::ioOctets()) {
+      n = obr::proc::ioOctets();
+    }
     if (total + n > cap) {
-      long ncap = cap * 2L;
-      long nblock = obr::proc::alloc(home, ncap * 64L);
+      long ncap = cap;
+      while (ncap < total + n && ncap <= 4611686018427387903L) {
+        ncap = ncap * 2L;
+      }
+      if (ncap < total + n) {
+        return 1L;
+      }
+      long nblock = obr::proc::alloc(home, ncap * 8L);
       if (nblock == 0L) {
         return 1L;
       }
@@ -249,7 +258,7 @@ deRfun applyNormal(long home, long fileBuf, long fileLen, list[long] lines, long
   return 0L;
 }
 
-deRfun writeLines(long home, long fd, long buf, list[long] starts, long count): long {
+deRfun writeLines(long home, long fd, long buf, list[long] starts, long count, long bufLen): long {
   long i = 0L;
   long off = 0L;
   while (i < count) {
@@ -258,22 +267,32 @@ deRfun writeLines(long home, long fd, long buf, list[long] starts, long count): 
     if (i + 1L < count) {
       en = starts[i + 1L] - 1L;
     } else {
-      en = lineLen(buf, 999999L, st) + st;
+      en = lineLen(buf, bufLen, st) + st;
     }
     long ln = en - st;
     if (ln > 0L) {
-      long chunk = ln;
-      if (chunk > 4096L) {
-        chunk = 4096L;
+      long done = 0L;
+      while (done < ln) {
+        long chunk = ln - done;
+        if (chunk > obr::proc::ioOctets()) {
+          chunk = obr::proc::ioOctets();
+        }
+        if (obr::proc::writeFrom(home, fd, off, buf + (st + done) * 8L, chunk) != 0L) {
+          return 1L;
+        }
+        long wrote = obr::proc::slot(home, 320L);
+        if (wrote < 1L || wrote > chunk) {
+          return 1L;
+        }
+        off = off + wrote;
+        done = done + wrote;
       }
-      obr::oct::copy(buf + st * 8L, obr::proc::bytes(home), chunk);
-      if (obr::proc::write(home, fd, off, chunk) != 0L) {
-        return 1L;
-      }
-      off = off + chunk;
     }
     obr::oct::put(obr::proc::bytes(home), 0L, 10L);
-    if (obr::proc::write(home, fd, off, 1L) != 0L) {
+    if (obr::proc::writeFrom(home, fd, off, obr::proc::bytes(home), 1L) != 0L) {
+      return 1L;
+    }
+    if (obr::proc::slot(home, 320L) != 1L) {
       return 1L;
     }
     off = off + 1L;
@@ -506,8 +525,8 @@ deRfun main(array[string] args): int {
       long off = 0L;
       while (off < fileLen) {
         long chunk = fileLen - off;
-        if (chunk > 4096L) {
-          chunk = 4096L;
+        if (chunk > obr::proc::ioOctets()) {
+          chunk = obr::proc::ioOctets();
         }
         obr::oct::copy(fileBuf + off * 8L, obr::proc::bytes(home), chunk);
         if (obr::proc::write(home, bak, off, chunk) != 0L) {
@@ -527,7 +546,7 @@ deRfun main(array[string] args): int {
     }
     outFd = obr::proc::slot(home, 192L);
   }
-  if (writeLines(home, outFd, fileBuf, lines, lineCount) != 0L) {
+  if (writeLines(home, outFd, fileBuf, lines, lineCount, fileLen) != 0L) {
     obr::proc::close(home, outFd);
     return finish(home, 1L);
   }

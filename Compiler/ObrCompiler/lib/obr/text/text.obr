@@ -166,7 +166,7 @@ deRfun obr::text::decode(long addr, long count, long* ok): string {
 
 deRfun obr::text::put(long address, string text): long {
   long count = obr::text::span(text);
-  if (count < 0L || count > 8192L) {
+  if (count < 0L) {
     return 7L;
   }
   if (obr::text::encode(address + 64L, count, text) != count) {

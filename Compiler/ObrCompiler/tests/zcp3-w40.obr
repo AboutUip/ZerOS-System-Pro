@@ -1,0 +1,164 @@
+#VERSION 2
+import memory;
+import obr.zcp3;
+import obr.sys.atomic;
+
+union Bits {
+  long whole;
+  int low;
+}
+struct Pair {
+  long a;
+  long b;
+}
+@Packed struct Wire {
+  byte tag;
+  short code;
+  byte tail;
+}
+interface IPair {
+  deRfun pair(Pair p): Pair;
+}
+class PairImpl implements IPair {
+  long bias;
+  deRfun PairImpl(long b): void { bias = b; }
+  deRfun pair(Pair p): Pair {
+    Pair r;
+    r.a = p.a + bias;
+    r.b = p.b - bias;
+    return r;
+  }
+}
+class PairBase {
+  long factor;
+  deRfun PairBase(long f): void { factor = f; }
+  deRfun pair(Pair p): Pair {
+    Pair r;
+    r.a = p.a + factor;
+    r.b = p.b + factor;
+    return r;
+  }
+}
+class PairDouble : PairBase {
+  deRfun PairDouble(long f): void { PairBase(f); }
+  @Overwrite deRfun pair(Pair p): Pair {
+    Pair r;
+    r.a = p.a * factor;
+    r.b = p.b * factor;
+    return r;
+  }
+}
+class BigCtor {
+  long value;
+  deRfun BigCtor(long a, long b, long c, long d, long e, long f, long g, long h, long i): void {
+    value = a + b + c + d + e + f + g + h + i;
+  }
+}
+struct ScanState {
+  long w0; long w1; long w2; long w3; long w4; long w5;
+  long w6; long w7; long w8; long w9; long w10; long w11;
+}
+
+deRfun sum10(long a, long b, long c, long d, long e, long f, long g, long h, long i, long j): long {
+  return a + b * 2L + c * 3L + d * 4L + e * 5L + f * 6L + g * 7L + h * 8L + i * 9L + j * 10L;
+}
+deRfun mixArgs(Pair p, long a, long b, long c, long d, long e, long f, long g, byte z, short s, int k): long {
+  return p.a + p.b + a + b + c + d + e + f + g + (long)z + (long)s + (long)k;
+}
+export deRfun zapStore(long address): long {
+  __zap__ {
+    const r20,0,0,0,0,77
+    nop
+    store 0,r1,r20,0,8,0
+  }
+  return 0L;
+}
+
+deRfun main(): int {
+  /* __zap__ canonical ZCP3 lines execute in place. */
+  long cell = 0L;
+  if (zapStore((long)&cell) != 0L || cell != 77L) return 1;
+  obr::zcp3::nop();
+
+  /* Array/list union elements and packed struct elements. */
+  array[Bits] bits = new array[Bits](2);
+  bits[0].whole = 42L;
+  bits[1].low = 7;
+  if (bits[0].whole != 42L || (long)bits[1].low != 7L) return 2;
+  list[Bits] listBits = new list[Bits]();
+  Bits one;
+  one.whole = 99L;
+  listBits.push(one);
+  Bits back = listBits.pop();
+  if (back.whole != 99L) return 3;
+  array[Wire] wires = new array[Wire](2);
+  wires[0].tag = (byte)5; wires[0].code = (short)258; wires[0].tail = (byte)9;
+  if ((long)wires[0].tag != 5L || (long)wires[0].code != 258L || (long)wires[0].tail != 9L) return 4;
+
+  /* Interface and virtual dispatch with aggregate parameters/returns. */
+  Pair p;
+  p.a = 10L;
+  p.b = 20L;
+  IPair iface = new PairImpl(5L);
+  Pair q = iface.pair(p);
+  if (q.a != 15L || q.b != 15L) return 5;
+  PairBase base = new PairDouble(3L);
+  Pair r = base.pair(p);
+  if (r.a != 30L || r.b != 60L) return 6;
+
+  /* >8 argument words: direct call, aggregate argument, constructor, byte/short/int. */
+  if (sum10(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L) != 385L) return 7;
+  if (mixArgs(p, 1L, 2L, 3L, 4L, 5L, 6L, 7L, (byte)8, (short)9, 10) != 85L) return 8;
+  BigCtor made = new BigCtor(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L);
+  if (made.value != 45L) return 9;
+
+  /* Float/double relational operators and NaN ordering. */
+  double lo = 1.5D;
+  double hi = 2.5D;
+  if (!(lo < hi) || !(lo <= hi) || !(hi > lo) || !(hi >= lo)) return 10;
+  if (lo > hi || lo >= hi || hi < lo || hi <= lo) return 11;
+  double nanv = 0.0D / 0.0D;
+  if (nanv < hi || nanv <= hi || nanv > lo || nanv >= lo) return 12;
+  float fl = 1.25F;
+  if (!(fl < 2.0F) || !(2.0F > fl)) return 13;
+
+  /* Software memory clock/metric model. */
+  memory::hertz(1234L);
+  if (memory::metric(0L) != 1234L) return 14;
+  long m1 = memory::metric(1L);
+  long m2 = memory::metric(1L);
+  if (m2 != m1 + 1L) return 15;
+  memory::hertz(0L);
+  if (memory::metric(0L) != 1234L) return 16;
+  if (memory::metric(9L) != -1L) return 17;
+
+  /* scanv: exact state update, MAX_SAFE overflow returns -75 without state changes. */
+  ScanState a;
+  ScanState b;
+  a.w0 = 0L; a.w1 = 0L; a.w2 = 0L; a.w3 = 0L; a.w4 = 0L; a.w5 = 0L;
+  a.w6 = 0L; a.w7 = 0L; a.w8 = 0L; a.w9 = 0L; a.w10 = 0L; a.w11 = 0L;
+  memory::storeOctet(65L, (long)&a + 0L);
+  memory::storeOctet(10L, (long)&a + 1L);
+  memory::storeOctet(66L, (long)&a + 2L);
+  memory::storeOctet(67L, (long)&a + 3L);
+  if (memory::scanv((long)&a, 4L, (long)&b, 65L) != 0L) return 18;
+  if (b.w0 != 1L || b.w1 != 2L || b.w3 != 4L || b.w4 != 1L || b.w5 != 1L ||
+      b.w7 != 2L || b.w11 != 65L) return 19;
+  b.w0 = 9007199254740991L;
+  long savedNeedle = b.w11;
+  if (memory::scanv((long)&a + 1L, 1L, (long)&b, 66L) != -75L) return 20;
+  if (b.w0 != 9007199254740991L || b.w11 != savedNeedle || b.w1 != 2L) return 21;
+  b.w0 = 9007199254740990L;
+  if (memory::scanv((long)&a + 1L, 1L, (long)&b, 66L) != 0L) return 22;
+  if (b.w0 != 9007199254740991L || b.w11 != 66L) return 23;
+  b.w0 = 7L;
+  b.w1 = 8L;
+  memory::storeOctet(0xff, (long)&a + 4L);
+  if (memory::scanv((long)&a + 4L, 1L, (long)&b, 66L) != -22L) return 24;
+  if (b.w0 != 7L || b.w1 != 8L || b.w11 != 66L) return 25;
+  b.w0 = 0L; b.w1 = 0L; b.w2 = 9007199254740991L; b.w7 = 9007199254740991L; b.w8 = 0L;
+  b.w9 = 0L; b.w10 = 0L; b.w11 = 0L;
+  if (memory::scanv((long)&a + 0L, 2L, (long)&b, 0L) != -75L) return 26;
+  if (b.w0 != 0L || b.w7 != 9007199254740991L || b.w11 != 0L) return 27;
+  return 0;
+}

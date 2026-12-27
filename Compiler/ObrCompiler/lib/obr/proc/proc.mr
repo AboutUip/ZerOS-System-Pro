@@ -10,7 +10,7 @@
    +448 stat 交回访问时间。+576 修改时间。+640 状态时间。三个都是从 Unix 纪元起的毫秒。
    +12288 附近是调用帧。
    +16384 请求路径，排法见 obr.text.text。最长 8192 个八位组。一个分量在内核里最长 512。
-   +131072 读写和目录项的八位组，相邻隔 8 位，不是计数字符串。一次最多 262144 个八位组。
+   +131072 旧式便利字节区起点；服务 7/8 的实际缓冲位地址在 +384，调用方自己给出并可越过这一固定起点。
    返回值就是内核状态，0 是成功。等待时子任务还在跑，这次调用不返回。 */
 namespace obr {
 namespace proc {
@@ -18,20 +18,29 @@ namespace proc {
 deRfun home(): long;
 /* 请求路径的起点，home + 16384。 */
 deRfun path(long home): long;
-/* 读写字节的起点，home + 131072。一次最多 262144 个八位组。 */
+/* 读写字节的便利起点，home + 131072。实际长度受任务映射窗口约束。 */
 deRfun bytes(long home): long;
+/* 命令流式读写统一块长（262144 八位组），不再各命令各写 4 KiB。 */
+deRfun ioOctets(): long;
 /* 参数块的起点，界限起点之后 512 KiB。客程序用这个地址，不必自己拆立即数。 */
 deRfun args(long home): long;
 /* 读窗口里的一个字。offset 是上面列出的位偏移。 */
 deRfun slot(long home, long offset): long;
 /* 服务 5。路径已在 +16384。标志 0 只读，1 只写并截断，2 读写，3 追加。成功时描述符在 +192。 */
 deRfun open(long home, long flags): long;
-/* 服务 7。字节在 +131072。实际个数在 +320。 */
+/* 服务 7。缓冲位地址在 +384（库默认填 bytes(home)）。实际个数在 +320。 */
 deRfun read(long home, long fd, long offset, long count): long;
-/* 服务 8。字节在 +131072。实际个数在 +320。 */
+/* 服务 8。缓冲位地址在 +384（库默认填 bytes(home)）。实际个数在 +320。 */
 deRfun write(long home, long fd, long offset, long count): long;
+/* 服务 78/79：直接读写调用者缓冲区（位地址，按八位组对齐）。参数在
+   home+128 fd、+192 偏移、+256 个数、+384 缓冲区位地址；实际个数在 +320。 */
+deRfun readInto(long home, long fd, long offset, long address, long count): long;
+deRfun writeFrom(long home, long fd, long offset, long address, long count): long;
 /* 服务 6。 */
 deRfun close(long home, long fd): long;
+/* 系统调用 13（Lseek）。offset 是有符号 64 位，whence 0 起点/1 当前/2 末尾。
+   返回新偏移或负错误；管道/PTY 返回 -29。 */
+deRfun seek(long home, long fd, long offset, long whence): long;
 /* 服务 24。成功时新描述符在 +192，是该任务最小的空位。没有空位是 7。旧描述符不存在是 -1。 */
 deRfun dup(long home, long fd): long;
 /* 服务 25。to 不在 0 到 7，或旧描述符不存在，是 -1。两个号码相同则回复 0，不关闭。 */
@@ -110,8 +119,10 @@ deRfun task(long home, long start): long;
 deRfun space(long home): long;
 /* 服务 168。审计环最近 32 条写在字节区，个数在 +128。 */
 deRfun syslog(long home): long;
-/* 服务 169。打开的描述符写在字节区，个数在 +128。 */
+/* 服务 169。打开的描述符分页写在字节区，+128 是本页个数，+320 是下一页游标（0 结束）；
+   +192 是输入游标，+256 是输入本页容量。lsof(home) 取第一页。 */
 deRfun lsof(long home): long;
+deRfun lsofPage(long home, long cursor, long capacity): long;
 /* 服务 35。客程序画完一行后调用；只回复 0。code 放在服务号的高 16 位，宿主在 svc 边界记下退出码。 */
 deRfun prompt(long home, long code): long;
 /* 服务 36。客程序开始处理一行输入时调用；只回复 0。宿主在 svc 边界开一段 span。 */

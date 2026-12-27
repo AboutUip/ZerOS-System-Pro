@@ -5,6 +5,7 @@
  */
 
 const { parseDebug, siteFor, formatSite } = require("./debugSidecar");
+const protocolConstants = require("../src/protocolConstants.generated.js");
 
 const LOAD_NAME = {
   1: "load.bit",
@@ -120,7 +121,26 @@ const NAMED = {
   81: ["dwell", 1],
   82: ["mmap", 4],
   83: ["munmap", 2],
-  84: ["admit", 3]
+  84: ["admit", 3],
+  85: ["offer", 6],
+  86: ["tag", 2],
+  87: ["pass.task", 3],
+  88: ["trap.return", 1],
+  89: ["trap.arm", 2],
+  90: ["trap.disarm", 0],
+  91: ["ap.boot", 2],
+  94: ["move", 4],
+  95: ["prod", 5],
+  96: ["mac", 5],
+  97: ["wxor", 4],
+  98: ["spread", 6],
+  99: ["repeat", 4],
+  100: ["span", 5],
+  101: ["scan", 5],
+  102: ["gpu.scale", 2],
+  103: ["scanv", 5],
+  104: ["compare", 4],
+  105: ["sum16", 4]
 };
 
 function readU16(bytes, offset) {
@@ -215,6 +235,11 @@ function decodeStep(bytes, at, index) {
     const target = readU32(bytes, cursor + 1);
     return { index, text: `${names[code]} ${destination}, ${target}`, next: cursor + 5 };
   }
+  if (code === 92 || code === 93) {
+    const parts = regs(bytes, cursor, 3);
+    const flag = code === 93 ? ", 1" : "";
+    return { index, text: `aidx ${parts.join(", ")}${flag}`, next: cursor + 3 };
+  }
   const named = NAMED[code];
   if (!named) {
     throw new Error(`指令编号 ${code} 无法识别`);
@@ -224,7 +249,7 @@ function decodeStep(bytes, at, index) {
   return { index, text, next: cursor + named[1] };
 }
 
-function readName(bytes, offset) {
+function readNameOnly(bytes, offset) {
   need(bytes, offset, 1, "符号名");
   const length = bytes[offset];
   if (length < 1 || length > 64) {
@@ -239,13 +264,18 @@ function readName(bytes, offset) {
     }
     name += String.fromCharCode(byte);
   }
-  need(bytes, offset + 1 + length, 4, "符号编号");
-  return { name, index: readU32(bytes, offset + 1 + length), next: offset + 1 + length + 4 };
+  return { name, next: offset + 1 + length };
+}
+
+function readName(bytes, offset) {
+  const item = readNameOnly(bytes, offset);
+  need(bytes, item.next, 4, "符号编号");
+  return { name: item.name, index: readU32(bytes, item.next), next: item.next + 4 };
 }
 
 function readSymbols(bytes, offset, count, steps, label) {
-  if (count > 256) {
-    throw new Error(`${label}个数 ${count} 超过 256`);
+  if (count > 65536) {
+    throw new Error(`${label}个数 ${count} 超过 65536`);
   }
   const items = [];
   let cursor = offset;
@@ -256,6 +286,26 @@ function readSymbols(bytes, offset, count, steps, label) {
     }
     items.push({ name: item.name, index: item.index });
     cursor = item.next;
+  }
+  return { items, next: cursor };
+}
+
+function readImports(bytes, offset, count, steps, label) {
+  if (count > 65536) {
+    throw new Error(`${label}个数 ${count} 超过 65536`);
+  }
+  const items = [];
+  let cursor = offset;
+  for (let index = 0; index < count; index += 1) {
+    const named = readNameOnly(bytes, cursor);
+    const module = readNameOnly(bytes, named.next);
+    need(bytes, module.next, 4, "导入编号");
+    const site = readU32(bytes, module.next);
+    if (site >= steps) {
+      throw new Error(`${label} ${named.name} 的编号 ${site} 越出 ${steps} 条指令`);
+    }
+    items.push({ name: named.name, module: module.name, index: site });
+    cursor = module.next + 4;
   }
   return { items, next: cursor };
 }
@@ -274,9 +324,9 @@ function decodeLink(bytes, offset, steps) {
     throw new Error(`链接标志 ${flags} 必须是 0`);
   }
   const exports = readSymbols(bytes, offset + 16, exportCount, steps, "导出");
-  const imports = readSymbols(bytes, exports.next, importCount, steps, "导入");
-  if (relocCount > 4096) {
-    throw new Error(`重定位 ${relocCount} 条，超过 4096`);
+  const imports = readImports(bytes, exports.next, importCount, steps, "导入");
+  if (relocCount > 65536) {
+    throw new Error(`重定位 ${relocCount} 条，超过 65536`);
   }
   const relocs = [];
   let cursor = imports.next;
@@ -302,6 +352,7 @@ function decodeImage(bytes) {
     version: 0,
     endian: 0,
     count: 0,
+    span: 0,
     kind: 1,
     symbols: [],
     imports: [],
@@ -313,11 +364,15 @@ function decodeImage(bytes) {
     image.error = "文件短于 12 个字节，没有程序头。";
     return image;
   }
+  if (bytes[0] !== 0x5a || bytes[1] !== 0x50 || bytes[2] !== 0x42 || bytes[3] !== 0x31) {
+    image.error = "魔数不是 ZPB1。";
+    return image;
+  }
   image.version = readU16(bytes, 4);
   image.endian = readU16(bytes, 6);
   image.count = readU32(bytes, 8);
-  if (image.version !== 1 && image.version !== 2) {
-    image.error = `版本 ${image.version} 无法识别。只接受 1 和 2。`;
+  if (image.version !== 1 && image.version !== 2 && image.version !== 3) {
+    image.error = `版本 ${image.version} 无法识别。只接受 1、2 和 3。`;
     return image;
   }
   if (image.endian !== 1) {
@@ -325,13 +380,29 @@ function decodeImage(bytes) {
   }
   try {
     let cursor = 12;
+    let payloadEnd = bytes.length;
+    if (image.version === 3) {
+      need(bytes, 12, 4, "指令区长度");
+      image.span = readU32(bytes, 12);
+      cursor = 16;
+      payloadEnd = 16 + image.span;
+      if (payloadEnd > bytes.length) {
+        throw new Error(`指令区长度 ${image.span} 越出文件。`);
+      }
+    }
     for (let index = 0; index < image.count; index += 1) {
+      if (cursor >= payloadEnd) {
+        throw new Error(`指令数 ${image.count} 多于指令区里的记录。`);
+      }
       const step = decodeStep(bytes, cursor, index);
       image.steps.push(step);
       cursor = step.next;
     }
+    if (image.version === 3 && cursor !== payloadEnd) {
+      throw new Error(`指令区结束于 ${cursor}，与头部长度 ${payloadEnd} 不一致。`);
+    }
     image.consumed = cursor;
-    if (image.version === 2) {
+    if (image.version >= 2) {
       const link = decodeLink(bytes, cursor, image.steps.length);
       image.kind = link.kind;
       image.symbols = link.symbols;
@@ -352,10 +423,10 @@ function decodeImage(bytes) {
 }
 
 function kindText(image) {
-  if (image.version === 2 && image.kind === 2) {
+  if (image.version >= 2 && image.kind === 2) {
     return "动态库";
   }
-  if (image.version === 2 && image.kind === 1) {
+  if (image.version >= 2 && image.kind === 1) {
     return "可执行程序";
   }
   return "可执行程序";
@@ -451,7 +522,7 @@ function renderImageHtml(bytes, debugText) {
   const endianText = image.endian === 1 ? "小端" : `字节序标记 ${image.endian}`;
   const warning = image.error.length > 0 ? `<p class="warn">${escapeHtml(image.error)}</p>` : "";
   const link =
-    image.version === 2
+    image.version >= 2
       ? `<section>
       <h2>导出 ${image.symbols.length}</h2>
       ${symbolRows(image.symbols, "没有导出。")}
@@ -501,7 +572,7 @@ function renderImageHtml(bytes, debugText) {
       <span class="chip">版本 ${image.version}</span>
       <span class="chip">${endianText}</span>
       <span class="chip">指令 ${image.steps.length}${image.count !== image.steps.length ? ` / 声明 ${image.count}` : ""}</span>
-      <span class="chip">字节 ${bytes.length}</span>
+      <span class="chip">字节 ${bytes.length}${image.version === 3 ? ` · 指令区 ${image.span}` : ""}</span>
       ${debug ? `<span class="chip">对照表 obr-debug ${debug.version}</span>` : `<span class="chip">没有 .debug</span>`}
     </div>
     ${warning}
@@ -563,14 +634,14 @@ function formatImageText(bytes, debugText) {
   if (image.error.length > 0) {
     lines.push(`; ${image.error}`);
   }
-  if (image.version === 2) {
+  if (image.version >= 2) {
     lines.push("; 导出");
     for (const item of image.symbols) {
       lines.push(`;   ${item.name} @ ${item.index}`);
     }
     lines.push("; 导入");
     for (const item of image.imports) {
-      lines.push(`;   ${item.name} @ ${item.index}`);
+      lines.push(`;   ${item.name} <- ${item.module ?? ""} @ ${item.index}`);
     }
     lines.push("; 重定位");
     for (const item of image.relocs) {
@@ -590,5 +661,6 @@ function formatImageText(bytes, debugText) {
 module.exports = {
   decodeImage,
   renderImageHtml,
-  formatImageText
+  formatImageText,
+  protocolSourceIdentity: protocolConstants.PROTOCOL_SOURCE_IDENTITY
 };

@@ -127,14 +127,14 @@ deRfun writeErr(long home, string text): void {
   writeStr(home, 2L, text);
 }
 
-/* 隔 8 位的八位组跨度写到 fd。每次最多 4096 个。offset 按写出量推进。
+/* 隔 8 位的八位组跨度写到 fd。每次最多 ioOctets 个。offset 按写出量推进。
    成功返回 0，写失败返回 1。控制台和管道不看偏移。 */
 deRfun writeSpan(long home, long fd, long offset, long addr, long count): long {
   long done = 0L;
   while (done < count) {
     long chunk = count - done;
-    if (chunk > 4096L) {
-      chunk = 4096L;
+    if (chunk > obr::proc::ioOctets()) {
+      chunk = obr::proc::ioOctets();
     }
     obr::oct::copy(addr + done * 8L, obr::proc::bytes(home), chunk);
     if (obr::proc::write(home, fd, offset + done, chunk) != 0L) {

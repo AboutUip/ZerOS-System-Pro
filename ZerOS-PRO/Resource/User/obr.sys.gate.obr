@@ -197,3 +197,15 @@ deRfun obr::sys::setuid(long uid): long {
 deRfun obr::sys::setgid(long gid): long {
   return obr::sys::invoke(106L, gid, 0L, 0L, 0L, 0L, 0L);
 }
+
+deRfun obr::sys::sysconf(long name): long {
+  return obr::sys::invoke(95L, name, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::getrlimit(long resource, long address): long {
+  return obr::sys::invoke(89L, resource, address / 8L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::sys::setrlimit(long resource, long address): long {
+  return obr::sys::invoke(90L, resource, address / 8L, 0L, 0L, 0L, 0L);
+}

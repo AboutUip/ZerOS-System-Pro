@@ -1,11 +1,11 @@
 /**
  * @module ZerOS.Hardware.Iommu.IommuConfig
- * @description ZIOMMU1 参考设备的合同常量
+ * @description ZIOMMU2 参考设备的合同常量
  *
  * ---------------------------------------------------------------------------
  * 文件职责
  * ---------------------------------------------------------------------------
- * 只放 `MachineSpec.v2.draft.json` 的 `iommu` / `mmioAperture` 和合同已经写明的页表形状、空指针保护区、静默时限。
+ * 只放 `MachineSpec.json` 的 `iommu` / `mmioAperture` 和合同已经写明的页表形状、空指针保护区、静默时限。
  * 不保存域，不走页表，也不解释寄存器访问。
  * 位和偏移在 Enum。这里不把域数改小，也不另造一套页长。
  *
@@ -25,8 +25,8 @@ export namespace ZerOS {
       /* 1. 协议身份                                                         */
       /* ------------------------------------------------------------------ */
 
-      /** 平台块协议。必须与 ZIOMMU1 逐字一致。 */
-      export const ActiveProtocol = "ZIOMMU1";
+      /** 平台块协议。必须与 ZIOMMU2 逐字一致。 */
+      export const ActiveProtocol = "ZIOMMU2";
 
       /**
        * 每设备一个域。
@@ -45,7 +45,7 @@ export namespace ZerOS {
       /* ------------------------------------------------------------------ */
 
       /** `iommu.baseBytes`。平台块物理基址，只读规格，不在这里改。 */
-      export const BaseBytes = 3762327552;
+      export const BaseBytes = 9663713280;
 
       /** `iommu.fault_irq`。故障线号，规格写的是 31。 */
       export const FaultIrq = 31;
@@ -57,7 +57,7 @@ export namespace ZerOS {
       export const IovaBits = 32;
 
       /** `mmioAperture.baseBytes`。设备 MMIO 窗口，不能被映射进 DMA 域。 */
-      export const ApertureBase = 3762323456;
+      export const ApertureBase = 9663709184;
 
       /** `mmioAperture.sizeBytes`。 */
       export const ApertureBytes = 515866624;
@@ -72,14 +72,14 @@ export namespace ZerOS {
       /** 4 KiB。由 `pageBits` 得出，不另写一个更小的页。 */
       export const PageBytes = 1 << PageBits;
 
-      /** `iommu.levels`。v1 只有两级。 */
-      export const Levels = 2;
+      /** `iommu.levels`。三级 9+9+9+12 位索引覆盖 32 位 IOVA。 */
+      export const Levels = 3;
 
-      /** `iommu.pteBytes`。页表项 4 字节。 */
-      export const PteBytes = 4;
+      /** `iommu.pteBytes`。页表项 8 字节。 */
+      export const PteBytes = 8;
 
-      /** `iommu.tableEntries`。每一级 1024 项。 */
-      export const TableEntries = 1024;
+      /** `iommu.tableEntries`。每一级 512 项，512×8 = 4 KiB。 */
+      export const TableEntries = 512;
 
       /**
        * `iommu.guardBytes`。
@@ -93,11 +93,11 @@ export namespace ZerOS {
        */
       export const IovaLimit = 2 ** IovaBits;
 
-      /** PTE 的 PFN 是 bit12–31，物理页号最多 20 位。 */
-      export const PfnBits = 20;
+      /** PTE 的 PFN 从 bit12 起，物理页号最多 21 位。 */
+      export const PfnBits = 21;
 
-      /** 能放进 32 位 PTE 的最高页对齐物理地址。 */
-      export const PaLimit = (1 << PfnBits) * PageBytes;
+      /** 能放进 64 位 PTE 的最高页对齐物理地址，当前为 8 GiB。 */
+      export const PaLimit = 2 ** PfnBits * PageBytes;
 
       /* ------------------------------------------------------------------ */
       /* 4. 时限与 MMIO 窗口                                                 */

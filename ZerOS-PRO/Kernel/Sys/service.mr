@@ -1,0 +1,24 @@
+/* 服务/自启管理模块。配置唯一来源是 /etc/init.conf；内核负责解析、身份与能力隔离、启动与监督。 */
+const long ServiceCap = 38L;
+
+/* 服务 101 的操作号；读操作对任意用户开放，写操作要求 CAP_SERVICE。 */
+const long SvcOpCount = 1L;
+const long SvcOpInfo = 2L;
+const long SvcOpStatus = 3L;
+const long SvcOpStart = 4L;
+const long SvcOpStop = 5L;
+const long SvcOpRestart = 6L;
+const long SvcOpEnable = 7L;
+const long SvcOpDisable = 8L;
+const long SvcOpReload = 9L;
+
+/* 启动阶段按 /etc/init.conf 拉起首批服务，返回首个服务 pid；无服务或配置错误返回负值。 */
+deRfun serviceInit(): long;
+/* 服务 101 的统一请求入口，布局沿用 op/参数/结果窗口约定。 */
+deRfun serviceService(long home, long pid): long;
+/* 由监督循环周期调用：对到期且允许重启的服务重新拉起。 */
+deRfun servicePump(): void;
+/* 进程退出通知：终止或信号退出的服务在这里更新状态并安排重启。 */
+deRfun serviceProcessExit(long pid, long code): void;
+/* 终端切换需要按槽位拉起配置好的控制台服务时调用。 */
+deRfun serviceConsoleStartSlot(long slot, long parent): long;

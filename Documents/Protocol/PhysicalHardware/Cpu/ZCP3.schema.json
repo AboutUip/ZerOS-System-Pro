@@ -5,7 +5,7 @@
   "fullName": "ZerOS CPU Protocol",
   "document": "PhysicalHardware/Cpu/ZCP3.md",
   "documentSha256": "4928b7303201e2ee409d18fd19115ca01de0e5510b785b61d45be0763e1a0351",
-  "fieldTableSha256": "ec2cb4ca5de59d884bf3a583d085d485ecb5ed3d4f01bda231902da0e5cc17c1",
+  "fieldTableSha256": "1076cb6dfbf8bc33b6671f0fb9d00e53e27e3763c18f3104e61528449e1ef25b",
   "tables": [
     {
       "name": "Config",
@@ -349,6 +349,11 @@
           "code": 52,
           "name": "trapset",
           "contract": "仅监督态，登记 A 为本核陷入入口，B 为该核陷入栈顶"
+        },
+        {
+          "code": 53,
+          "name": "sum16",
+          "contract": "A 起 B 字节按大端 16 位字一补码累加并折叠进位到 C 种子，D=16 位校验和"
         }
       ]
     }
