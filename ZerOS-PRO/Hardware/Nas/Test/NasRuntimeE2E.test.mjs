@@ -161,9 +161,7 @@ test("客机运行时 list/release 快照往返", async () => {
     assert.equal((await runtime.queueCall(1, 10, 0, [new Uint8Array(Buffer.from("/d"))], [])).status, 0);
   } finally {
     module.Runtime.Hardware.Nas.closeNasService();
-    await started.store.closeAll();
-    started.server.closeAllConnections?.();
-    await new Promise((resolve) => started.server.close(resolve));
+    await started.close();
     fs.rmSync(root, { recursive: true, force: true });
     fs.rmSync(bundlePath, { force: true });
   }
@@ -191,7 +189,8 @@ test("OFFER write64 在 4 GiB 以上偏移创建稀疏文件", async () => {
     write.writeUInt16LE(handle, 6);
     write.writeBigUInt64LE(0x100000000n, 8);
     write.set(Buffer.from("xyz"), 16);
-    const wrote = await runtime.offerCall(new Uint8Array(write), 8);
+    /* 宿主文件系统扩展 >4 GiB 逻辑大小时可能需数秒；这是真实主机 I/O 延迟，不是协议拒绝。 */
+    const wrote = await runtime.offerCall(new Uint8Array(write), 8, 120000);
     assert.equal(wrote.status, 0);
     assert.equal(wrote.bytes.length, 8);
     assert.equal(new DataView(wrote.bytes.buffer, wrote.bytes.byteOffset, wrote.bytes.byteLength).getBigUint64(0, true), 3n);
@@ -217,9 +216,7 @@ test("OFFER write64 在 4 GiB 以上偏移创建稀疏文件", async () => {
     assert.equal(got.toString("utf8"), "xyz");
   } finally {
     module.Runtime.Hardware.Nas.closeNasService();
-    await started.store.closeAll();
-    started.server.closeAllConnections?.();
-    await new Promise((resolve) => started.server.close(resolve));
+    await started.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -289,9 +286,7 @@ test("小读自动合并与写后失效", async () => {
   } finally {
     module.Runtime.Hardware.Nas.resetReadCache();
     module.Runtime.Hardware.Nas.closeNasService();
-    await started.store.closeAll();
-    started.server.closeAllConnections?.();
-    await new Promise((resolve) => started.server.close(resolve));
+    await started.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -334,9 +329,7 @@ test("CARRY 从 4 GiB 以上偏移读取", async () => {
     await runtime.offerCall(Uint8Array.from([3, 0, 0, 0, 0, 0, handle & 0xff, (handle >> 8) & 0xff]), 0);
   } finally {
     module.Runtime.Hardware.Nas.closeNasService();
-    await started.store.closeAll();
-    started.server.closeAllConnections?.();
-    await new Promise((resolve) => started.server.close(resolve));
+    await started.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -367,9 +360,7 @@ test("运行时引导与调试辅助只走二进制 OFFER/CARRY，不使用 JSON
     assert.equal(truncated.Text, "hello");
   } finally {
     module.Runtime.Hardware.Nas.closeNasService();
-    await started.store.closeAll();
-    started.server.closeAllConnections?.();
-    await new Promise((resolve) => started.server.close(resolve));
+    await started.close();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

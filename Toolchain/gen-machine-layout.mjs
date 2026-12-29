@@ -388,6 +388,8 @@ export function derive(spec) {
   for (const core of userCores) {
     if (core >= coreCount) fail(`userCores 里的 ${String(core)} 越出 coreCount`);
   }
+  const userCoreMask = userCores.reduce((mask, core) => mask + 2 ** core, 0);
+  if (!Number.isSafeInteger(userCoreMask)) fail("userCores 掩码超出安全整数");
 
   const ram = spec.ram ?? {};
   const unitCount = integer(ram.unitCount, "ram.unitCount", 1);
@@ -648,7 +650,7 @@ export function derive(spec) {
   }
 
   return {
-    addressUnit, addressBits, coreCount, residentCore, sandboxCore, loaderCore, userCores,
+    addressUnit, addressBits, coreCount, residentCore, sandboxCore, loaderCore, userCoreMask, userCores,
     dataFloorBits, slotBits, officialSlotCount,
     vmPageBytes, vmUserBaseBytes, vmBrkBaseBytes,
     unitCount, unitSizeBytes, bitsPerByte, ramBits, lineBits, ramBytes, lineBytes, shallowDimension, deepDimension,

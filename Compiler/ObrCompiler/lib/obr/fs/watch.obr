@@ -1,0 +1,34 @@
+/* 文件系统变更监视；服务 102 的序列和结果槽都留在私有 ABI。 */
+import obr.fs.watch;
+import obr.abi.core;
+import obr.sys.status;
+
+@Fails deRfun obr::watch::sequence(): long {
+  long seq = obr::abi::watchSeq();
+  if (seq < 0L) {
+    throw fail.of((obr::status::Status)seq);
+  }
+  return seq;
+}
+
+@Fails deRfun obr::watch::poll(long seq, string path): long {
+  if (seq < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long found = obr::abi::watchPoll(seq, path);
+  if (found < 0L) {
+    throw fail.of((obr::status::Status)found);
+  }
+  return found;
+}
+
+@Fails deRfun obr::watch::pollAny(long seq): long {
+  if (seq < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long found = obr::abi::watchPollAny(seq);
+  if (found < 0L) {
+    throw fail.of((obr::status::Status)found);
+  }
+  return found;
+}

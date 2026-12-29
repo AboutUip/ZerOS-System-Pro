@@ -91,6 +91,29 @@ deRfun benchClearCpuSignals(): void {
   }
 }
 
+deRfun benchCoreUsable(long core): long {
+  if (procCoreSchedulable(core) != 1L) {
+    return 0L;
+  }
+  return cpuOnline(core);
+}
+
+deRfun benchOtherCore(long exclude, long reverse): long {
+  long core = 0L;
+  long step = 1L;
+  if (reverse == 1L) {
+    core = MachineCoreCount - 1L;
+    step = -1L;
+  }
+  while (core >= 0L && core < MachineCoreCount) {
+    if (core != exclude && benchCoreUsable(core) == 1L) {
+      return core;
+    }
+    core = core + step;
+  }
+  return -1L;
+}
+
 /* Live 16-core queue/migration: per-core rq must hold >8 queued threads, and
    RUNNABLE/BLOCKED migration must update rq counts and IPI/resched flags. */
 deRfun benchMigration(): long {
@@ -108,11 +131,15 @@ deRfun benchMigration(): long {
   }
   benchClearCpuSignals();
   long from = threadCore(tid);
-  if (from < 1L || from >= MachineCoreCount) {
+  if (benchCoreUsable(from) != 1L) {
     threadExit(tid);
     return -43L;
   }
-  long target = from == MachineCoreCount - 1L ? 1L : MachineCoreCount - 1L;
+  long target = benchOtherCore(from, 1L);
+  if (target < 1L) {
+    threadExit(tid);
+    return -43L;
+  }
   long fromBefore = cpuRqCount(from);
   long targetBefore = cpuRqCount(target);
   long moved = threadSetAffinity(tid, 1L << target);
@@ -129,7 +156,11 @@ deRfun benchMigration(): long {
   }
   benchClearCpuSignals();
   threadSetState(tid, 2L);
-  long blockedTo = target == 1L ? 2L : 1L;
+  long blockedTo = benchOtherCore(target, 0L);
+  if (blockedTo < 1L) {
+    threadExit(tid);
+    return -46L;
+  }
   threadSetAffinity(tid, (1L << target) | (1L << blockedTo));
   long blockedBefore = cpuRqCount(blockedTo);
   if (threadMigrate(tid, blockedTo) != 0L || threadState(tid) != 2L
@@ -143,8 +174,12 @@ deRfun benchMigration(): long {
   const long perCore = 24L;
   array[long] tids = new array[long](MachineCoreCount * perCore);
   long created = 0L;
-  long core = 1L;
+  long core = 0L;
   while (core < MachineCoreCount) {
+    if (benchCoreUsable(core) != 1L) {
+      core = core + 1L;
+      continue;
+    }
     long before = cpuRqCount(core);
     long count = 0L;
     while (count < perCore) {
@@ -215,7 +250,7 @@ deRfun benchGuestIrq(): long {
   }
   long pid = procCurrentPid();
   long core = procCore(pid);
-  if (core < 3L || core >= MachineCoreCount || core == target) {
+  if (procCoreSchedulable(core) != 1L || core == target) {
     return -31L;
   }
   long home = userHome(core);
@@ -713,11 +748,15 @@ deRfun d2SchedulerCheck(): long {
   long tid = threadCreate(pid);
   if (tid < 1L) return -60L;
   long from = threadCore(tid);
-  if (from < 1L || from >= MachineCoreCount) {
+  if (benchCoreUsable(from) != 1L) {
     threadExit(tid);
     return -61L;
   }
-  long target = from == MachineCoreCount - 1L ? 1L : MachineCoreCount - 1L;
+  long target = benchOtherCore(from, 1L);
+  if (target < 1L) {
+    threadExit(tid);
+    return -61L;
+  }
   long fromBefore = cpuRqCount(from);
   long targetBefore = cpuRqCount(target);
   if (cpuRqContains(from, tid) != 1L) {
@@ -753,7 +792,11 @@ deRfun d2SchedulerCheck(): long {
     return -68L;
   }
   benchClearCpuSignals();
-  long other = target == 1L ? 2L : 1L;
+  long other = benchOtherCore(target, 0L);
+  if (other < 1L) {
+    threadExit(tid);
+    return -69L;
+  }
   long otherBefore = cpuRqCount(other);
   if (threadMigrate(tid, other) != -22L || threadCore(tid) != target
       || cpuRqCount(other) != otherBefore || cpuRqContains(other, tid) != 0L) {
@@ -787,11 +830,8 @@ deRfun d2SchedulerCheck(): long {
   benchClearCpuSignals();
 
   /* 5. >512 runnable threads on one core, queue capacity grows past 512. */
-  long targetCore = MachineCoreCount - 1L;
-  if (cpuOnline(targetCore) != 1L) {
-    targetCore = 1L;
-  }
-  if (targetCore < 1L || targetCore >= MachineCoreCount) return -79L;
+  long targetCore = benchOtherCore(-1L, 1L);
+  if (targetCore < 1L) return -79L;
   long targetBase = cpuRqCount(targetCore);
   long perTarget = 520L;
   array[long] tids = new array[long](perTarget);
@@ -846,7 +886,7 @@ deRfun d2SchedulerCheck(): long {
   long created = 0L;
   long core = 1L;
   while (core < MachineCoreCount && fail == 0L) {
-    if (cpuOnline(core) == 1L) {
+    if (benchCoreUsable(core) == 1L) {
       long n = 0L;
       while (n < perCore && fail == 0L) {
         long t = threadCreate(pid);
@@ -868,7 +908,7 @@ deRfun d2SchedulerCheck(): long {
   core = 1L;
   long pickedOk = 0L;
   while (core < MachineCoreCount && fail == 0L) {
-    if (cpuOnline(core) == 1L) {
+    if (benchCoreUsable(core) == 1L) {
       long found = 0L;
       long guard = 0L;
       long rqNow = cpuRqCount(core);
@@ -1224,7 +1264,7 @@ deRfun d2RqWakePhases(long stop): long {
     long core = -1L;
     long c = MachineCoreCount - 1L;
     while (c >= 1L) {
-      if (cpuOnline(c) == 1L && cpuRqCount(c) == 0L) {
+      if (benchCoreUsable(c) == 1L && cpuRqCount(c) == 0L) {
         core = c;
         break;
       }
@@ -1233,7 +1273,7 @@ deRfun d2RqWakePhases(long stop): long {
     if (core < 0L) {
       c = 1L;
       while (c < MachineCoreCount) {
-        if (cpuOnline(c) == 1L) {
+        if (benchCoreUsable(c) == 1L) {
           core = c;
           break;
         }
@@ -1372,7 +1412,7 @@ deRfun d2RqWakePhases(long stop): long {
     long core = -1L;
     long c = 1L;
     while (c < MachineCoreCount) {
-      if (cpuOnline(c) == 1L && cpuRqCount(c) == 0L) {
+      if (benchCoreUsable(c) == 1L && cpuRqCount(c) == 0L) {
         core = c;
         break;
       }
@@ -1455,7 +1495,7 @@ deRfun d2RqWakePhases(long stop): long {
     long onlineCores = 0L;
     long c = 1L;
     while (c < MachineCoreCount) {
-      if (cpuOnline(c) == 1L) {
+      if (benchCoreUsable(c) == 1L) {
         onlineCores = onlineCores + 1L;
       }
       c = c + 1L;
@@ -1473,7 +1513,7 @@ deRfun d2RqWakePhases(long stop): long {
       long made = 0L;
       c = 1L;
       while (c < MachineCoreCount && result == 0L) {
-        if (cpuOnline(c) == 1L) {
+        if (benchCoreUsable(c) == 1L) {
           baseRq[c] = cpuRqCount(c);
           long n = 0L;
           while (n < perCore && result == 0L) {
@@ -1505,7 +1545,7 @@ deRfun d2RqWakePhases(long stop): long {
       long coreB = -1L;
       c = 1L;
       while (c < MachineCoreCount) {
-        if (cpuOnline(c) == 1L) {
+        if (benchCoreUsable(c) == 1L) {
           if (coreA < 0L) {
             coreA = c;
           } else if (coreB < 0L) {
@@ -1589,7 +1629,7 @@ deRfun d2RqWakePhases(long stop): long {
       }
       c = 1L;
       while (c < MachineCoreCount && result == 0L) {
-        if (cpuOnline(c) == 1L && cpuRqCount(c) != baseRq[c]) {
+        if (benchCoreUsable(c) == 1L && cpuRqCount(c) != baseRq[c]) {
           result = -270L;
         }
         c = c + 1L;
@@ -1609,7 +1649,7 @@ deRfun d2RqWakePhases(long stop): long {
     long cur = cpuCurrent();
     long c = 1L;
     while (c < MachineCoreCount) {
-      if (cpuOnline(c) == 1L && c != cur) {
+      if (benchCoreUsable(c) == 1L && c != cur) {
         core = c;
         break;
       }
@@ -1618,7 +1658,7 @@ deRfun d2RqWakePhases(long stop): long {
     if (core < 0L) {
       c = 1L;
       while (c < MachineCoreCount) {
-        if (cpuOnline(c) == 1L) {
+        if (benchCoreUsable(c) == 1L) {
           core = c;
           break;
         }
@@ -1820,7 +1860,7 @@ deRfun d2RqWakePhases(long stop): long {
         long coreB = -1L;
         c = 1L;
         while (c < MachineCoreCount) {
-          if (cpuOnline(c) == 1L && c != cur) {
+          if (benchCoreUsable(c) == 1L && c != cur) {
             if (coreA < 0L) {
               coreA = c;
             } else if (coreB < 0L) {
@@ -2028,7 +2068,7 @@ deRfun d2RqWakePhases(long stop): long {
       long coreB = -1L;
       long c = 1L;
       while (c < MachineCoreCount) {
-        if (cpuOnline(c) == 1L) {
+        if (benchCoreUsable(c) == 1L) {
           if (coreA < 0L) {
             coreA = c;
           } else if (coreB < 0L) {

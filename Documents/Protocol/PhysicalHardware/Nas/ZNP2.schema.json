@@ -4,8 +4,8 @@
   "version": 2,
   "fullName": "ZerOS NAS Protocol",
   "document": "PhysicalHardware/Nas/ZNP2.md",
-  "documentSha256": "6ba8b172428eeb8ba465734765451f43dffc12e88d2a49e64e8f7b7cda7c2b23",
-  "fieldTableSha256": "253aa18678148e7efb5bea5ed45961f3245a4984e1e7552185491864577055d2",
+  "documentSha256": "7c54d9c0785cada24c375384e5541bd174f27c10d78f3db70f544d95616a41ba",
+  "fieldTableSha256": "34898c4685ee3b2b624f096b13bdb0fcff683262e1dcc7f86202c3288d70a313",
   "tables": [
     {
       "name": "Config",
@@ -119,6 +119,41 @@
           "code": 14,
           "name": "syncdir",
           "contract": "path:text -> - ; 持久化本目录此前的变更"
+        },
+        {
+          "code": 15,
+          "name": "stat64",
+          "contract": "path:text -> meta64 ; 64 位 size、i64 纳秒 modified、完整 mode、uid、gid"
+        },
+        {
+          "code": 16,
+          "name": "write64",
+          "contract": "handle offset:u64 data:bytes -> written ; 64 位偏移写入，返回已接收前缀 B"
+        },
+        {
+          "code": 17,
+          "name": "statx",
+          "contract": "path:text -> statx ; 完整 12 位 mode、稳定 dev/ino/nlink、generation 与安全上下文"
+        },
+        {
+          "code": 18,
+          "name": "getxattr",
+          "contract": "path:text name:text -> value:bytes ; 扩展属性值，不存在 NOTFOUND"
+        },
+        {
+          "code": 19,
+          "name": "setxattr",
+          "contract": "path:text name:text value:bytes -> - ; 写入 user.*/trusted.*/security.* 扩展属性"
+        },
+        {
+          "code": 20,
+          "name": "listxattr",
+          "contract": "path:text -> names:bytes ; NUL 分隔的属性名，无属性为空"
+        },
+        {
+          "code": 21,
+          "name": "removexattr",
+          "contract": "path:text name:text -> - ; 删除扩展属性，不存在 NOTFOUND"
         }
       ]
     }

@@ -1,33 +1,24 @@
-/* stat。按路径读客根上的种类、长度、权限和三个时间。
-   时间是从 Unix 纪元起的毫秒，原样写出。
-   没有路径写 stat: missing operand。没有这个路径写 stat: 路径: No such file or directory。
-   -h 和 --help 把用法写到标准输出，退出 0。 */
+/* stat。按路径读元数据：种类、长度、权限、属主、设备、inode、链接和时间，
+   以及安全上下文标签。时间是从 Unix 纪元起的毫秒，原样写出。
+   失败通过 obr.sys.status 的 reason() 写标准错误；不直接接触窗口或旧 home API。
+   没有路径写 stat: missing operand。 -h 和 --help 把用法写到标准输出，退出 0。 */
 #VERSION 2
 #DYN
+import obr.fs.info;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.status;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.text.num;
-import obr.text.text;
 
-deRfun err(long home, string text): void {
-  long count = obr::text::encode(obr::proc::bytes(home), 4096L, text);
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
+const long ExitOk = 0L;
+const long ExitFailure = 1L;
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
-  obr::exit::once(code);
-  return 0;
-}
-
-deRfun kindName(long kind): string {
-  if (kind == 2L) {
+deRfun kindName(obr::info::Kind kind): string {
+  if (kind == obr::info::Kind::Directory) {
     return "directory";
   }
-  if (kind == 3L) {
+  if (kind == obr::info::Kind::Device) {
     return "device";
   }
   return "file";
@@ -44,53 +35,67 @@ deRfun octal(long mode): string {
   return out;
 }
 
-deRfun one(long home, string path): long {
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    err(home, "stat: " + path + ": No such file or directory\n");
-    return 1L;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() < 0L) {
+    obr::stderr::write("stat: write error\n");
+    if (code == ExitOk) {
+      code = ExitFailure;
+    }
   }
-  if (obr::proc::stat(home) != 0L) {
-    err(home, "stat: " + path + ": No such file or directory\n");
-    return 1L;
+  obr::exit::once(code);
+  return (int)code;
+}
+
+deRfun fail(string text): long {
+  obr::stderr::line("stat: " + text);
+  return ExitFailure;
+}
+
+deRfun one(string path): long {
+  obr::info::Info found;
+  try {
+    found = obr::info::stat(path);
+  } catch (fail bad) {
+    long code = bad.code;
+    return fail(path + ": " + obr::status::reason(code));
   }
-  long kind = obr::proc::slot(home, 128L);
-  long size = obr::proc::slot(home, 192L);
-  long mode = obr::proc::slot(home, 256L);
-  long access = obr::proc::slot(home, 448L);
-  long modify = obr::proc::slot(home, 576L);
-  long change = obr::proc::slot(home, 640L);
   string body = "File: " + path + "\n";
-  body = body + "Size: " + obr::num::text(size) + "\n";
-  body = body + "Type: " + kindName(kind) + "\n";
-  body = body + "Mode: " + octal(mode) + "\n";
-  body = body + "Access: " + obr::num::text(access) + "\n";
-  body = body + "Modify: " + obr::num::text(modify) + "\n";
-  body = body + "Change: " + obr::num::text(change) + "\n";
-  if (obr::print::text(home, body) != 0L) {
-    return 1L;
+  body = body + "Size: " + obr::num::text(found.size) + "\n";
+  body = body + "Type: " + kindName(found.kind) + "\n";
+  body = body + "Mode: " + octal(found.mode) + "\n";
+  body = body + "Device: " + obr::num::text(found.dev) + "\n";
+  body = body + "Inode: " + obr::num::text(found.ino) + "\n";
+  body = body + "Links: " + obr::num::text(found.nlink) + "\n";
+  body = body + "Access: " + obr::num::text(found.access) + "\n";
+  body = body + "Modify: " + obr::num::text(found.modify) + "\n";
+  body = body + "Change: " + obr::num::text(found.change) + "\n";
+  body = body + "Context: " + found.context + "\n";
+  if (obr::stdout::text(body) != 0L) {
+    return fail("write error");
   }
-  return 0L;
+  return ExitOk;
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   if (count < 2) {
-    err(home, "stat: missing operand\n");
-    return stop(home, 1L);
+    obr::stderr::write("stat: missing operand\n");
+    return stop(ExitFailure);
   }
   int index = 1;
-  long failed = 0L;
+  long failed = ExitOk;
   while (index < count) {
     string item = args[index];
     if (item == "-h" || item == "--help") {
-      obr::print::text(home, "usage: stat [-h|--help] file...\n");
-      return stop(home, 0L);
+      if (obr::stdout::text("usage: stat [-h|--help] file...\n") != 0L) {
+        return stop(ExitFailure);
+      }
+      return stop(ExitOk);
     }
-    if (one(home, item) != 0L) {
-      failed = 1L;
+    if (one(item) != ExitOk) {
+      failed = ExitFailure;
     }
     index = index + 1;
   }
-  return stop(home, failed);
+  return stop(failed);
 }

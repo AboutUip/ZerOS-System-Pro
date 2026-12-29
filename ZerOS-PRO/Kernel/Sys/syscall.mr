@@ -92,6 +92,7 @@ enum SyscallNo: long {
   ProcRead = 155,
   MemInfo = 156,
   VfsInfo = 157,
+  /* a0=256 字节输出缓冲；a2=0 保留控制终端查询，a2=1 查询 a1 中的 fd。 */
   TtyName = 159,
   /* K-only irq.wait(line, timeout); U gets -EACCES. */
   IrqWait = 160,
@@ -119,6 +120,12 @@ const long SyscallExecStarted = -1003L;
 deRfun irqWait(long line, long timeout): long;
 deRfun irqWaitOn(long cpu, long line, long timeout): long;
 deRfun syscallDispatch(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long;
+/* TtyName(159)：byFd=0 保留控制终端语义；byFd=1 查询 fd，不回落控制终端。 */
+deRfun syscallTtyName(long pid, long fdTable, long address, long fd, long byFd): long;
+/* openat 已校验路径与 flags 的内部实现；供内核原生聚焦测试直接复用。 */
+deRfun syscallOpenat(long fdTable, long dirfd, long path, long flags, long pid): long;
+/* rename(78) 的规范化、后端路由与 NAS 错误映射；供内核原生聚焦测试复用。 */
+deRfun syscallRename(long pid, long oldAddress, long newAddress): long;
 /* Execve(35)：a0 是 C 路径字节地址；a1=0 合成 argv[0]=path/env 空，a1=1 使用
    home+MachineWindowArgBlockBits 的参数/环境块（同 spawn）；a2 必须为 0。
    先在空闲核原子装入并复制参数，成功后才释放旧核/旧窗口并切换；失败不碰旧映像。 */
@@ -128,5 +135,7 @@ deRfun syscallFrameBits(long home): long;
 deRfun syscallRunFrame(long home): long;
 deRfun syscallKill(long sender, long target, long sig): long;
 deRfun syscallKillAudit(long sender, long target, long sig): long;
+/* pty 主端的同步写与客机服务写共用行规程信号投递，非主端无操作。 */
+deRfun syscallPtySignal(long fdTable, long fd): void;
 /* 内核自检：sysconf 真值、动态 FD 容量、每进程 rlimit 继承/隔离。 */
 deRfun sysconfCapacityCheck(): long;

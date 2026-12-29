@@ -15,19 +15,9 @@ import memory;
 import obr.sys.print;
 import obr.proc.exit;
 import obr.proc.proc;
-import obr.proc.yield;
 import obr.text.text;
 
 const long HeadChunk = 262144L;
-
-deRfun yieldOnce(): void {
-  try {
-    obr::yield::once();
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) { return; }
-  }
-}
 
 deRfun writeErr(long home, string text): void {
   int count = length(text);
@@ -269,10 +259,6 @@ deRfun pourLines(long home, long side, long fd, long lines, long delim, string n
       chunk = 262144L;
     }
     long readStatus = obr::proc::readInto(home, fd, offset, side, chunk);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       reportReadError(home, name, readStatus);
       return 1L;
@@ -324,10 +310,6 @@ deRfun pourBytes(long home, long side, long fd, long count, string name): long {
       ask = 262144L;
     }
     long readStatus = obr::proc::readInto(home, fd, offset, side, ask);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       reportReadError(home, name, readStatus);
       return 1L;
@@ -361,10 +343,6 @@ deRfun pourRange(long home, long side, long fd, long start, long end, string nam
       ask = 262144L;
     }
     long readStatus = obr::proc::readInto(home, fd, pos, side, ask);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       reportReadError(home, name, readStatus);
       return 1L;
@@ -387,10 +365,6 @@ deRfun copyAll(long home, long side, long fd, string name): long {
   long offset = 0L;
   while (1L) {
     long readStatus = obr::proc::readInto(home, fd, offset, side, 262144L);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       reportReadError(home, name, readStatus);
       return 1L;
@@ -423,11 +397,6 @@ deRfun findHeadCut(long home, long fd, long side, long size, long count, long ma
   if (size <= 0L) { return 0L; }
   obr::proc::seek(home, fd, size - 1L, 0L);
   long readStatus = obr::proc::readInto(home, fd, size - 1L, side, 1L);
-  if (readStatus == 14L || readStatus == -11L) {
-    yieldOnce();
-    obr::proc::seek(home, fd, size - 1L, 0L);
-    readStatus = obr::proc::readInto(home, fd, size - 1L, side, 1L);
-  }
   if (readStatus != 0L) {
     reportReadError(home, name, readStatus);
     return -1L;
@@ -449,10 +418,6 @@ deRfun findHeadCut(long home, long fd, long side, long size, long count, long ma
     long base = pos - ask;
     obr::proc::seek(home, fd, base, 0L);
     long st = obr::proc::readInto(home, fd, base, side, ask);
-    if (st == 14L || st == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (st != 0L) {
       reportReadError(home, name, st);
       return -1L;
@@ -487,10 +452,6 @@ deRfun streamNegBytes(long home, long side, long fd, long count, string name): l
   long reading = 1L;
   while (reading == 1L) {
     long readStatus = obr::proc::readInto(home, fd, offset, side, 262144L);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       freeOptional(home, ring, ringCap);
       reportReadError(home, name, readStatus);
@@ -546,10 +507,6 @@ deRfun streamNegLines(long home, long side, long fd, long count, long mark, stri
   long reading = 1L;
   while (reading == 1L) {
     long readStatus = obr::proc::readInto(home, fd, offset, side, 262144L);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       freeOptional(home, ring, ringCap);
       reportReadError(home, name, readStatus);

@@ -136,10 +136,27 @@ deRfun readOctal(string text): long {
     value = value * 8L + (digit - 48L);
     index = index + 1;
   }
-  return value & 511L;
+  return value & 4095L;
 }
 
-deRfun applyMode(long current, string text): long {
+/* Apply one symbolic clause with rwx, X, u/g/o copy and s/S/t/T special bits. */
+deRfun chmodClause(long value, long whoMask, long op, long permBits, long spSet, long clearSpecial): long {
+  long low = value & 511L;
+  long high = value & 3584L;
+  if (op == 43L) {
+    low = low | (permBits & whoMask);
+    high = high | spSet;
+  } else if (op == 45L) {
+    low = low & (511L ^ (permBits & whoMask));
+    high = high & (3584L ^ spSet);
+  } else {
+    low = (low & (511L ^ whoMask)) | (permBits & whoMask);
+    high = (high & (3584L ^ clearSpecial)) | spSet;
+  }
+  return low | high;
+}
+
+deRfun applyMode(long current, long isDir, string text): long {
   long octal = readOctal(text);
   if (octal >= 0L) {
     return octal;
@@ -148,7 +165,7 @@ deRfun applyMode(long current, string text): long {
   if (n < 1) {
     return -1L;
   }
-  long mode = current & 511L;
+  long mode = current & 4095L;
   int index = 0;
   while (index < n) {
     long whoU = 0L;
@@ -187,6 +204,12 @@ deRfun applyMode(long current, string text): long {
     long permR = 0L;
     long permW = 0L;
     long permX = 0L;
+    long permXUpper = 0L;
+    long permS = 0L;
+    long permT = 0L;
+    long copyU = 0L;
+    long copyG = 0L;
+    long copyO = 0L;
     while (index < n) {
       long bit = text[index];
       if (bit == 44L) {
@@ -198,6 +221,18 @@ deRfun applyMode(long current, string text): long {
         permW = 1L;
       } else if (bit == 120L) {
         permX = 1L;
+      } else if (bit == 88L) {
+        permXUpper = 1L;
+      } else if (bit == 115L || bit == 83L) {
+        permS = 1L;
+      } else if (bit == 116L || bit == 84L) {
+        permT = 1L;
+      } else if (bit == 117L) {
+        copyU = (mode / 64L) % 8L;
+      } else if (bit == 103L) {
+        copyG = (mode / 8L) % 8L;
+      } else if (bit == 111L) {
+        copyO = mode % 8L;
       } else {
         return -1L;
       }
@@ -208,52 +243,39 @@ deRfun applyMode(long current, string text): long {
       whoG = 1L;
       whoO = 1L;
     }
+    long whoMask = 0L;
+    if (whoU == 1L) { whoMask = whoMask | 448L; }
+    if (whoG == 1L) { whoMask = whoMask | 56L; }
+    if (whoO == 1L) { whoMask = whoMask | 7L; }
     long bits = 0L;
-    long clear = 0L;
+    if (permR == 1L) { bits = bits | 292L; }
+    if (permW == 1L) { bits = bits | 146L; }
+    if (permX == 1L) { bits = bits | 73L; }
+    if (permXUpper == 1L && (isDir == 1L || (long)(mode & 73L) != 0L)) {
+      bits = bits | 73L;
+    }
     if (whoU == 1L) {
-      clear = clear | 448L;
-      if (permR == 1L) {
-        bits = bits | 256L;
-      }
-      if (permW == 1L) {
-        bits = bits | 128L;
-      }
-      if (permX == 1L) {
-        bits = bits | 64L;
-      }
+      bits = bits | (copyU * 64L) | (copyG * 64L) | (copyO * 64L);
     }
     if (whoG == 1L) {
-      clear = clear | 56L;
-      if (permR == 1L) {
-        bits = bits | 32L;
-      }
-      if (permW == 1L) {
-        bits = bits | 16L;
-      }
-      if (permX == 1L) {
-        bits = bits | 8L;
-      }
+      bits = bits | (copyU * 8L) | (copyG * 8L) | (copyO * 8L);
     }
     if (whoO == 1L) {
-      clear = clear | 7L;
-      if (permR == 1L) {
-        bits = bits | 4L;
-      }
-      if (permW == 1L) {
-        bits = bits | 2L;
-      }
-      if (permX == 1L) {
-        bits = bits | 1L;
-      }
+      bits = bits | copyU | copyG | copyO;
     }
-    long masked = mode & 511L;
-    if (op == 43L) {
-      mode = masked | bits;
-    } else if (op == 45L) {
-      mode = masked & (511L ^ bits);
-    } else {
-      mode = (masked & (511L ^ clear)) | bits;
+    long spSet = 0L;
+    if (permS == 1L) {
+      if (whoU == 1L) { spSet = spSet | 2048L; }
+      if (whoG == 1L) { spSet = spSet | 1024L; }
     }
+    if (permT == 1L) {
+      if (whoO == 1L) { spSet = spSet | 512L; }
+    }
+    long clearSpecial = 0L;
+    if (whoU == 1L) { clearSpecial = clearSpecial | 2048L; }
+    if (whoG == 1L) { clearSpecial = clearSpecial | 1024L; }
+    if (whoO == 1L) { clearSpecial = clearSpecial | 512L; }
+    mode = chmodClause(mode, whoMask, op, bits, spSet, clearSpecial);
     if (index < n) {
       long comma = text[index];
       if (comma != 44L) {
@@ -265,7 +287,7 @@ deRfun applyMode(long current, string text): long {
       }
     }
   }
-  return mode & 511L;
+  return mode & 4095L;
 }
 
 deRfun loadMode(string path, long* kind, long* mode): long {
@@ -294,7 +316,7 @@ deRfun walkPath(ChmodOpt opt, list[string] seen, string path, long depth): long 
   }
   long fresh = opt.modeBits;
   if (opt.absolute == 0L) {
-    fresh = applyMode(oldMode, opt.modeText);
+    fresh = applyMode(oldMode, dirKind(kind), opt.modeText);
   }
   if (fresh < 0L) {
     if (opt.quiet == 0L) {
@@ -307,7 +329,7 @@ deRfun walkPath(ChmodOpt opt, list[string] seen, string path, long depth): long 
   if (obr::text::put(obr::proc::path(home), path) != 0L || obr::proc::chmod(home, fresh) != 0L) {
     note(opt.quiet, "chmod: ", path, ": cannot change mode\n");
     failed = 1L;
-  } else if (opt.verbose == 1L || (opt.changes == 1L && (oldMode & 511L) != (fresh & 511L))) {
+  } else if (opt.verbose == 1L || (opt.changes == 1L && (long)(oldMode & 4095L) != (long)(fresh & 4095L))) {
     show("chmod: mode of " + path + " changed to " + obr::num::text(fresh) + "\n");
   }
   if (opt.recursive != 1L || dirKind(kind) != 1L) {
@@ -436,7 +458,7 @@ deRfun main(array[string] args): int {
       return stop(1L);
     }
     absolute = 1L;
-    modeBits = mode & 511L;
+    modeBits = mode & 4095L;
   } else {
     if (index >= count) {
       complain("chmod: missing operand\n");
@@ -444,7 +466,7 @@ deRfun main(array[string] args): int {
     }
     modeText = takeAt(args, index);
     index = index + 1L;
-    if (applyMode(0L, modeText) < 0L) {
+    if (applyMode(0L, 0L, modeText) < 0L) {
       while (index < count) {
         if (quiet == 0L) {
           complain("chmod: invalid mode\n");

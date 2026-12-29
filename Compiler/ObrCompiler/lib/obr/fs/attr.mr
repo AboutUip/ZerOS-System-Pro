@@ -1,0 +1,30 @@
+/* 统一扩展属性与安全上下文。调用方只给路径、属性名和值缓冲；
+   失败是 @Fails，状态使用 obr.sys.status::Status。 */
+namespace obr {
+namespace attr {
+/* setBytes 的写入方式：覆盖、仅新建、仅替换。 */
+const long SetDefault = 0L;
+const long Create = 1L;
+const long Replace = 2L;
+/* 单个扩展属性值或属性名列表的八位组上限。 */
+const long MaxBytes = 4096L;
+/* 读取安全上下文标签。 */
+@Fails deRfun getContext(string path): string;
+/* 设置安全上下文标签；内核按 VFS/NAS 元数据校验权限与标签格式。 */
+@Fails deRfun setContext(string path, string context): void;
+/* 读取扩展属性到调用方缓冲区（位地址，容量 capacity 个八位组）。 */
+@Fails deRfun getXattr(string path, string name, long outBits, long capacity, out long got): void;
+/* 写入扩展属性；flags 0 覆盖，1 仅新建，2 仅替换。 */
+@Fails deRfun setXattr(string path, string name, long valueBits, long valueLen, long flags): void;
+/* 列出扩展属性名（NUL 分隔）到调用方缓冲区。 */
+@Fails deRfun listXattr(string path, long outBits, long capacity, out long got): void;
+/* 删除一条扩展属性。 */
+@Fails deRfun removeXattr(string path, string name): void;
+/* 读取任意二进制值。返回元素均为 0..255 的八位组数组，支持 NUL 与非 UTF-8。 */
+@Fails deRfun getBytes(string path, string name): array[long];
+/* 写入任意二进制值；每个元素必须在 0..255，长度不得超过 MaxBytes。 */
+@Fails deRfun setBytes(string path, string name, array[long] value, long flags): void;
+/* 解码 NUL 分隔且以 NUL 结尾的 UTF-8 属性名列表。空列表得到空 list。 */
+@Fails deRfun names(string path): list[string];
+}
+}

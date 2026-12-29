@@ -1,0 +1,149 @@
+#VERSION 2
+
+struct Inner { int number; }
+struct Outer { Inner inner; long other; }
+@Packed struct Packed {
+  byte head;
+  byte small;
+  short middle;
+  int word;
+  long wide;
+  byte tail;
+}
+union Bits { long whole; short half; byte first; }
+class Box { long total; }
+
+deRfun pickOuter(Outer* value, ref int calls): Outer* {
+  calls++;
+  return value;
+}
+
+deRfun pickList(list[int] values, ref int calls, ref int order): list[int] {
+  calls++;
+  order = order * 10 + 1;
+  return values;
+}
+
+deRfun growIndex(list[int] values, ref int calls, ref int order): int {
+  calls++;
+  order = order * 10 + 2;
+  for (int i = 0; i < 64; i++) { values.push(i); }
+  return 0;
+}
+
+deRfun pickPointer(int* value, ref int calls): int* {
+  calls++;
+  return value;
+}
+
+deRfun bumpRef(ref int value): int {
+  int old = value++;
+  ++value;
+  return old;
+}
+
+deRfun staticValue(): long {
+  static long value = 4L;
+  return value++;
+}
+
+deRfun main(): int {
+  int local = 1;
+  int oldLocal = local++;
+  if (oldLocal != 1 || local != 2) return 1;
+  ++local;
+  local--;
+  if (local != 2) return 2;
+
+  Outer outer;
+  int memberCalls = 0;
+  long* raw = (long*)&outer;
+  *raw = 0x0000000100000005L;
+  int oldMember = pickOuter(&outer, memberCalls).inner.number++;
+  if (memberCalls != 1 || oldMember != 5 || *raw != 6L) return 3;
+  outer.other = 9L;
+  --outer.other;
+  if (outer.other != 8L) return 4;
+
+  Packed packed;
+  packed.head = (byte)0x5A;
+  packed.tail = (byte)0xA5;
+  packed.small = (byte)255;
+  packed.middle = (short)-32768;
+  packed.word = 2147483647;
+  packed.wide = 41L;
+  byte oldByte = packed.small++;
+  short oldShort = packed.middle--;
+  int newWord = ++packed.word;
+  long oldLong = packed.wide++;
+  if (oldByte != (byte)255 || packed.small != (byte)0) return 5;
+  if (oldShort != (short)-32768 || packed.middle != (short)32767) return 6;
+  if (newWord != (-2147483647 - 1) || packed.word != (-2147483647 - 1)) return 7;
+  if (oldLong != 41L || packed.wide != 42L) return 8;
+  if (packed.head != (byte)0x5A || packed.tail != (byte)0xA5) return 9;
+
+  Bits bits;
+  bits.whole = 0x1122334455667788L;
+  short oldUnion = bits.half++;
+  if (oldUnion != (short)0x7788 || bits.whole != 0x1122334455667789L) return 10;
+
+  Box box = new Box();
+  box.total = 10L;
+  long oldBox = box.total--;
+  if (oldBox != 10L || box.total != 9L) return 11;
+  ++box.total;
+  if (box.total != 10L) return 12;
+
+  array[int] numbers = new array[int](2);
+  numbers[0] = 7;
+  int arrayIndex = 0;
+  int oldArray = numbers[arrayIndex++]++;
+  if (arrayIndex != 1 || oldArray != 7 || numbers[0] != 8) return 13;
+  --numbers[0];
+  if (numbers[0] != 7) return 14;
+
+  list[int] values = new list[int]();
+  values.push(9);
+  int baseCalls = 0;
+  int indexCalls = 0;
+  int order = 0;
+  int oldList = pickList(values, baseCalls, order)[growIndex(values, indexCalls, order)]++;
+  if (baseCalls != 1 || indexCalls != 1 || order != 12) return 15;
+  if (oldList != 9 || values[0] != 10 || length(values) != 65) return 16;
+
+  byte spanValue = (byte)255;
+  var[span[byte]] bytes = span[byte]((long)&spanValue, 1);
+  int spanIndex = 0;
+  byte oldSpan = bytes[spanIndex++]++;
+  if (spanIndex != 1 || oldSpan != (byte)255 || spanValue != (byte)0) return 17;
+  ++bytes[0];
+  if (spanValue != (byte)1) return 18;
+
+  int pointed = 5;
+  int* pointer = &pointed;
+  int oldPointer = (*pointer)++;
+  if (oldPointer != 5 || pointed != 6) return 19;
+  --(*pointer);
+  int pointerCalls = 0;
+  (*pickPointer(pointer, pointerCalls))++;
+  if (pointerCalls != 1 || pointed != 6) return 20;
+
+  long volatileValue = 40L;
+  volatile long* volatilePointer = (volatile long*)(long)&volatileValue;
+  long oldVolatile = (*volatilePointer)++;
+  if (oldVolatile != 40L || volatileValue != 41L) return 21;
+
+  int referenced = 8;
+  int oldRef = bumpRef(referenced);
+  if (oldRef != 8 || referenced != 10) return 22;
+
+  double floating = 1.5D;
+  double* doublePointer = &floating;
+  double oldDouble = (*doublePointer)++;
+  if (oldDouble != 1.5D || floating != 2.5D) return 23;
+  --(*doublePointer);
+  if (floating != 1.5D) return 24;
+
+  if (staticValue() != 4L || staticValue() != 5L) return 25;
+  return 0;
+}

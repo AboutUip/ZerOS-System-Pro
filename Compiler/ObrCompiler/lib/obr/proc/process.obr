@@ -1,0 +1,194 @@
+/* 统一进程/任务接口；参数块、窗口槽与旧状态转换都留在私有 ABI。 */
+import obr.proc.process;
+import obr.abi.core;
+import obr.sys.status;
+
+deRfun obr::process::identify(): obr::process::Identity {
+  obr::process::Identity out;
+  out.pid = obr::abi::pid();
+  out.ppid = obr::abi::ppid();
+  out.tid = obr::abi::tid();
+  out.uid = obr::abi::uid();
+  out.euid = obr::abi::euid();
+  out.gid = obr::abi::gid();
+  out.egid = obr::abi::egid();
+  return out;
+}
+
+@Fails deRfun obr::process::count(): long {
+  long count = obr::abi::procCount();
+  if (count < 0L) {
+    throw fail.of((obr::status::Status)count);
+  }
+  return count;
+}
+
+@Fails deRfun obr::process::at(long index): obr::process::ProcessInfo {
+  long pid = 0L;
+  long ppid = 0L;
+  long uid = 0L;
+  long state = 0L;
+  long core = 0L;
+  long exitCode = 0L;
+  long status = obr::abi::procRead(index, &pid, &ppid, &uid, &state, &core, &exitCode);
+  if (status == (long)obr::status::Status::Invalid) {
+    throw fail.of(obr::status::Status::Missing);
+  }
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  obr::process::ProcessInfo info;
+  info.pid = pid;
+  info.ppid = ppid;
+  info.uid = uid;
+  info.state = state;
+  info.core = core;
+  info.exitCode = exitCode;
+  return info;
+}
+
+@Fails deRfun obr::process::find(long pid): obr::process::ProcessInfo {
+  if (pid < 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = obr::process::count()?;
+  long index = 0L;
+  while (index < count) {
+    obr::process::ProcessInfo info = obr::process::at(index)?;
+    if (info.pid == pid) {
+      return info;
+    }
+    index = index + 1L;
+  }
+  throw fail.of(obr::status::Status::Missing);
+}
+
+@Fails deRfun obr::process::isAlive(long pid): boolean {
+  try {
+    obr::process::ProcessInfo info = obr::process::find(pid)?;
+    return info.state != 5L;
+  } catch (fail bad) {
+    if (bad.code == (long)obr::status::Status::Missing) {
+      return false;
+    }
+    throw bad;
+  }
+}
+
+@Fails deRfun obr::process::spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long {
+  long status = obr::abi::spawn(path, argv, env, stdIn, stdOut, core);
+  if (status < 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  return status;
+}
+
+@Fails deRfun obr::process::run(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): obr::process::WaitResult {
+  long child = obr::process::spawn(path, argv, env, stdIn, stdOut, core)?;
+  return obr::process::wait(child)?;
+}
+
+@Fails deRfun obr::process::exec(string path, array[string] argv, array[string] env): void {
+  long status = obr::abi::exec(path, argv, env);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::process::fork(): long {
+  long child = obr::abi::forkProcess();
+  if (child < 0L) {
+    throw fail.of((obr::status::Status)child);
+  }
+  return child;
+}
+
+@Fails deRfun obr::process::wait(long pid): obr::process::WaitResult {
+  long code = 0L;
+  long got = obr::abi::wait(pid, &code);
+  if (got < 0L) {
+    throw fail.of((obr::status::Status)got);
+  }
+  obr::process::WaitResult out;
+  out.pid = got;
+  out.code = code;
+  return out;
+}
+
+deRfun obr::process::exit(long code): long {
+  return obr::abi::exit(code);
+}
+
+@Fails deRfun obr::process::send(long pid, long sig): void {
+  long status = obr::abi::kill(pid, sig);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::process::setAction(long sig, long action): void {
+  if (action < 0L || action > 2L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::signalAction(sig, action);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::process::pending(): long {
+  long mask = obr::abi::signalPending();
+  if (mask < 0L) {
+    throw fail.of((obr::status::Status)mask);
+  }
+  return mask;
+}
+
+@Fails deRfun obr::process::clear(long sig): void {
+  long status = obr::abi::signalClear(sig);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::process::mask(long bits): long {
+  if (bits < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long old = obr::abi::signalMask(bits);
+  if (old < 0L) {
+    throw fail.of((obr::status::Status)old);
+  }
+  return old;
+}
+
+@Fails deRfun obr::process::processGroup(long pid): long {
+  long group = obr::abi::getpgid(pid);
+  if (group < 0L) {
+    throw fail.of((obr::status::Status)group);
+  }
+  return group;
+}
+
+@Fails deRfun obr::process::setProcessGroup(long pid, long pgid): void {
+  long status = obr::abi::setpgid(pid, pgid);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::process::session(long pid): long {
+  long sid = obr::abi::getsid(pid);
+  if (sid < 0L) {
+    throw fail.of((obr::status::Status)sid);
+  }
+  return sid;
+}
+
+@Fails deRfun obr::process::createSession(): long {
+  long sid = obr::abi::setsid();
+  if (sid < 0L) {
+    throw fail.of((obr::status::Status)sid);
+  }
+  return sid;
+}

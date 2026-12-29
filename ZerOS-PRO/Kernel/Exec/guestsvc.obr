@@ -412,6 +412,8 @@ deRfun guestWriteFrom(long caller): long {
   if (wrote < 0L) {
     return wrote;
   }
+  /* 与同步 Write 共用主端行规程信号投递，不能只在 syscall.obr 处理。 */
+  syscallPtySignal(table, fd);
   memory::store64(wrote, home + 320L);
   return 0L;
 }
@@ -438,41 +440,12 @@ deRfun guestSvc(long caller, long service): long {
   long pid = procByCore(caller);
   if (pid < 1L || home <= 0L) { return -3L; }
   procSetCurrent(pid);
+  /* 控制台与命令流最常走堆、直接读写、打开/关闭、stat/list；这些分支放在最前。 */
   if (service == 2L) {
     return guestAlloc(caller);
   }
   if (service == 3L) {
     return guestFree(caller);
-  }
-  if (service == 4L) { return guestStat(home); }
-  if (service == 9L) { return guestReaddir(home); }
-  if (service == 34L) { return guestList(home); }
-  if (service == 20L) {
-    long reading = 0L;
-    long writing = 0L;
-    long result = fdPipe(procFdTable(pid), &reading, &writing);
-    if (result < 0L) { return result; }
-    memory::store64(reading, home + 128L);
-    memory::store64(writing, home + 192L);
-    return 0L;
-  }
-  if (service == 24L) {
-    long copied = fdDup(procFdTable(pid), memory::load64(home + 128L));
-    if (copied < 0L) { return copied; }
-    memory::store64(copied, home + 192L);
-    return 0L;
-  }
-  if (service == 5L) {
-    return guestOpen(caller);
-  }
-  if (service == 6L) {
-    return guestClose(caller);
-  }
-  if (service == 7L) {
-    return guestRead(caller);
-  }
-  if (service == 8L) {
-    return guestWrite(caller);
   }
   if (service == 78L) {
     return guestReadInto(caller);
@@ -480,11 +453,23 @@ deRfun guestSvc(long caller, long service): long {
   if (service == 79L) {
     return guestWriteFrom(caller);
   }
-  if (service == 25L) {
-    return guestDup2(caller);
+  if (service == 7L) {
+    return guestRead(caller);
   }
-  if (service == 29L) {
-    return guestCwd(caller);
+  if (service == 8L) {
+    return guestWrite(caller);
+  }
+  if (service == 5L) {
+    return guestOpen(caller);
+  }
+  if (service == 6L) {
+    return guestClose(caller);
+  }
+  if (service == 4L) { return guestStat(home); }
+  if (service == 9L) { return guestReaddir(home); }
+  if (service == 34L) { return guestList(home); }
+  if (service == 65L) {
+    return guestHome(caller);
   }
   if (service == 10L) {
     return nasfdMkdir(home);
@@ -508,31 +493,32 @@ deRfun guestSvc(long caller, long service): long {
     long bytes15 = (path15 + 64L) / 8L;
     return syscallDispatch(SyscallNo::Chown, bytes15, memory::load64(home + 128L), memory::load64(home + 192L), 0L, 0L, 0L);
   }
+  if (service == 20L) {
+    long reading = 0L;
+    long writing = 0L;
+    long result = fdPipe(procFdTable(pid), &reading, &writing);
+    if (result < 0L) { return result; }
+    memory::store64(reading, home + 128L);
+    memory::store64(writing, home + 192L);
+    return 0L;
+  }
+  if (service == 24L) {
+    long copied = fdDup(procFdTable(pid), memory::load64(home + 128L));
+    if (copied < 0L) { return copied; }
+    memory::store64(copied, home + 192L);
+    return 0L;
+  }
+  if (service == 25L) {
+    return guestDup2(caller);
+  }
+  if (service == 29L) {
+    return guestCwd(caller);
+  }
   if (service == 31L) {
     return nasfdUtime(home);
   }
   if (service == 35L || service == 36L) {
     return 0L;
-  }
-  if (service == 168L) {
-    return sysshowFill(home);
-  }
-  if (service == 169L) {
-    return opensFill(home, caller);
-  }
-  if (service == 167L) {
-    long used = 0L;
-    long avail = 0L;
-    long status = obr::nas::space(&used, &avail);
-    if (status != 0L) {
-      return -5L;
-    }
-    memory::store64(used, home + 128L);
-    memory::store64(avail, home + 192L);
-    return 0L;
-  }
-  if (service == 65L) {
-    return guestHome(caller);
   }
   /* 服务 156。总页数和空闲页写在字节区开头两个字。页大小是 4096。
      空闲页去掉已经 bound 的窗口。分配器自己的计数不含这些窗口。 */
@@ -545,6 +531,23 @@ deRfun guestSvc(long caller, long service): long {
     memory::store64(totalPages, home + 131072L);
     memory::store64(freePages, home + 131072L + 64L);
     return 0L;
+  }
+  if (service == 167L) {
+    long used = 0L;
+    long avail = 0L;
+    long status = obr::nas::space(&used, &avail);
+    if (status != 0L) {
+      return -5L;
+    }
+    memory::store64(used, home + 128L);
+    memory::store64(avail, home + 192L);
+    return 0L;
+  }
+  if (service == 168L) {
+    return sysshowFill(home);
+  }
+  if (service == 169L) {
+    return opensFill(home, caller);
   }
   return -38L;
 }

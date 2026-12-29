@@ -1,0 +1,8 @@
+# 路径相对本文件。公开无 home 阻塞字节流。
+module obr.fs.stream
+impl stream.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../mem/heap.obr
+impl ../text/text.obr
+impl ../sys/status.obr

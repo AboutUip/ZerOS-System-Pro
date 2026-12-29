@@ -1,0 +1,302 @@
+/* Native map[K,V] key-only for-in in legacy ZNB1 and ZCP3/ZBIN. Result 0. */
+#VERSION 2
+
+enum Stage: long {
+  First = 1,
+  Second = 2
+}
+
+class Witness {
+  long sum;
+  deRfun Witness(): void { sum = 0L; }
+}
+
+interface Value {
+  deRfun get(): long;
+}
+
+class Item implements Value {
+  long held;
+  deRfun Item(long value): void { held = value; }
+  deRfun get(): long { return held; }
+}
+
+deRfun mark(Witness witness, long value): void {
+  witness.sum += value;
+}
+
+deRfun identity(long value): long { return value + 1L; }
+
+deRfun fill(map[int, long] values, ref long calls): map[int, long] {
+  calls += 1L;
+  values.put(1, 10L);
+  values.put(2, 20L);
+  values.put(3, 30L);
+  return values;
+}
+
+deRfun main(): int {
+  /* var[K], one source evaluation, key/value separation, and value copies. */
+  map[int, long] values = new map[int, long]();
+  long calls = 0L;
+  long keySum = 0L;
+  long valueSum = 0L;
+  long count = 0L;
+  for (var[int] key in fill(values, calls)) {
+    keySum += key;
+    valueSum += values[key];
+    count += 1L;
+    key = 99;
+  }
+  if (calls != 1L) return 101;
+  if (count != 3L || keySum != 6L || valueSum != 60L) return 102;
+  if (!values.has(1) || !values.has(2) || !values.has(3) || values.has(99)) return 2;
+  if (values[1] != 10L || values[2] != 20L || values[3] != 30L) return 3;
+
+  /* Plain K declaration; continue and per-iteration defer. */
+  Witness witness = new Witness();
+  long controlled = 0L;
+  for (int key in values) {
+    defer mark(witness, (long)key);
+    if (key == 2) continue;
+    controlled += values[key];
+  }
+  if (controlled != 40L || witness.sum != 6L) return 4;
+
+  /* Existing variable form. */
+  int existing = 0;
+  keySum = 0L;
+  valueSum = 0L;
+  for (existing in values) {
+    keySum += existing;
+    valueSum += values[existing];
+  }
+  if (keySum != 6L || valueSum != 60L) return 5;
+
+  /* Empty map and break with defer. */
+  map[int, long] empty = new map[int, long]();
+  for (var[int] key in empty) return 6;
+  map[int, long] one = new map[int, long]();
+  one.put(9, 90L);
+  for (int key in one) {
+    defer mark(witness, (long)key);
+    if (one[key] != 90L) return 7;
+    break;
+  }
+  if (witness.sum != 15L) return 8;
+
+  /* put/rehash cannot extend the initial-count bound. */
+  map[int, long] growing = new map[int, long]();
+  growing.put(10, 100L);
+  growing.put(20, 200L);
+  count = 0L;
+  for (int key in growing) {
+    count += 1L;
+    if (count == 1L) {
+      growing.put(100, 1000L);
+      growing.put(101, 1010L);
+      growing.put(102, 1020L);
+      growing.put(103, 1030L);
+      growing.put(104, 1040L);
+      growing.put(105, 1050L);
+      growing.put(106, 1060L);
+      growing.put(107, 1070L);
+      growing.put(108, 1080L);
+      growing.put(109, 1090L);
+    }
+  }
+  if (count != 2L || length(growing) != 12) return 9;
+  if (growing[100] != 1000L || growing[109] != 1090L) return 10;
+
+  /* Removing the current key obeys the current-count bound. */
+  map[int, long] shrinking = new map[int, long]();
+  shrinking.put(1, 10L);
+  shrinking.put(2, 20L);
+  shrinking.put(3, 30L);
+  count = 0L;
+  for (int key in shrinking) {
+    count += 1L;
+    shrinking.remove(key);
+  }
+  if (count != 2L || length(shrinking) != 1) return 11;
+
+  /* There is no clear primitive: removing every key clears the map. */
+  map[int, long] clearing = new map[int, long]();
+  clearing.put(5, 50L);
+  clearing.put(6, 60L);
+  clearing.put(7, 70L);
+  count = 0L;
+  for (int key in clearing) {
+    count += 1L;
+    clearing.remove(5);
+    clearing.remove(6);
+    clearing.remove(7);
+  }
+  if (count != 1L || length(clearing) != 0) return 12;
+
+  /* Scalar and enum keys; values are read only through map[key]. */
+  map[byte, long] bytes = new map[byte, long]();
+  bytes.put((byte)4, 40L);
+  bytes.put((byte)5, 50L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (byte key in bytes) {
+    keySum += key;
+    valueSum += bytes[key];
+  }
+  if (keySum != 9L || valueSum != 90L) return 13;
+
+  map[short, long] shorts = new map[short, long]();
+  shorts.put((short)-2, 20L);
+  shorts.put((short)3, 30L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (short key in shorts) {
+    keySum += key;
+    valueSum += shorts[key];
+  }
+  if (keySum != 1L || valueSum != 50L) return 14;
+
+  map[long, int] longs = new map[long, int]();
+  longs.put(10L, 1);
+  longs.put(20L, 2);
+  keySum = 0L;
+  int intValueSum = 0;
+  for (long key in longs) {
+    keySum += key;
+    intValueSum += longs[key];
+  }
+  if (keySum != 30L || intValueSum != 3) return 15;
+
+  map[float, long] floats = new map[float, long]();
+  floats.put(1.5, 15L);
+  floats.put(2.5, 25L);
+  float floatKeySum = 0.0;
+  valueSum = 0L;
+  for (float key in floats) {
+    floatKeySum += key;
+    valueSum += floats[key];
+  }
+  if (floatKeySum != 4.0 || valueSum != 40L) return 16;
+
+  map[double, long] doubles = new map[double, long]();
+  doubles.put(3.5D, 35L);
+  doubles.put(4.5D, 45L);
+  double doubleKeySum = 0.0D;
+  valueSum = 0L;
+  for (double key in doubles) {
+    doubleKeySum += key;
+    valueSum += doubles[key];
+  }
+  if (doubleKeySum != 8.0D || valueSum != 80L) return 17;
+
+  map[boolean, long] booleans = new map[boolean, long]();
+  booleans.put(true, 10L);
+  booleans.put(false, 20L);
+  count = 0L;
+  valueSum = 0L;
+  boolean sawTrue = false;
+  boolean sawFalse = false;
+  for (boolean key in booleans) {
+    count += 1L;
+    valueSum += booleans[key];
+    if (key) sawTrue = true;
+    else sawFalse = true;
+  }
+  if (count != 2L || valueSum != 30L || !sawTrue || !sawFalse) return 18;
+
+  map[char, long] chars = new map[char, long]();
+  chars.put('A', 1L);
+  chars.put('B', 2L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (char key in chars) {
+    keySum += (long)key;
+    valueSum += chars[key];
+  }
+  if (keySum != 131L || valueSum != 3L) return 19;
+
+  map[Stage, long] stages = new map[Stage, long]();
+  stages.put(Stage::First, 10L);
+  stages.put(Stage::Second, 20L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (Stage key in stages) {
+    keySum += (long)key;
+    valueSum += stages[key];
+  }
+  if (keySum != 3L || valueSum != 30L) return 20;
+
+  map[string, long] strings = new map[string, long]();
+  strings.put("alpha", 10L);
+  strings.put("beta", 20L);
+  count = 0L;
+  valueSum = 0L;
+  for (string key in strings) {
+    if (key != "alpha" && key != "beta") return 21;
+    valueSum += strings[key];
+    count += 1L;
+  }
+  if (count != 2L || valueSum != 30L) return 22;
+
+  /* Raw-pointer, class, interface and function-pointer keys. */
+  long scalar = 41L;
+  map[long*, long] pointers = new map[long*, long]();
+  pointers.put(&scalar, 410L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (long* key in pointers) {
+    keySum += *key;
+    valueSum += pointers[key];
+  }
+  if (keySum != 41L || valueSum != 410L) return 23;
+  map[long*, long] emptyPointers = new map[long*, long]();
+  for (long* key in emptyPointers) return 24;
+
+  map[Witness, long] witnesses = new map[Witness, long]();
+  witnesses.put(witness, 15L);
+  count = 0L;
+  for (Witness key in witnesses) {
+    count += 1L;
+    if (key != witness || witnesses[key] != 15L) return 25;
+    key = null;
+  }
+  if (count != 1L || !witnesses.has(witness)) return 26;
+
+  Item item = new Item(42L);
+  Value interfaceValue = item;
+  map[Value, long] interfaces = new map[Value, long]();
+  interfaces.put(interfaceValue, 420L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (Value key in interfaces) {
+    keySum += key.get();
+    valueSum += interfaces[key];
+  }
+  if (keySum != 42L || valueSum != 420L) return 27;
+
+  map[fn(long):long, long] callbacks = new map[fn(long):long, long]();
+  var[fn(long):long] callback = &identity;
+  callbacks.put(callback, 420L);
+  keySum = 0L;
+  valueSum = 0L;
+  for (var[fn(long):long] key in callbacks) {
+    keySum += key(41L);
+    valueSum += callbacks[key];
+  }
+  if (keySum != 42L || valueSum != 420L) return 28;
+
+  /* The value description never participates in loop-variable matching. */
+  map[int, string] textValues = new map[int, string]();
+  textValues.put(1, "one");
+  textValues.put(2, "two");
+  count = 0L;
+  for (int key in textValues) {
+    if (key == 1 && textValues[key] != "one") return 29;
+    if (key == 2 && textValues[key] != "two") return 30;
+    count += 1L;
+  }
+  if (count != 2L) return 31;
+
+  return 0;
+}

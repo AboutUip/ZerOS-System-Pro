@@ -1,0 +1,185 @@
+/* 统一路径操作；所有路径编码、窗口和错误转换都在私有 ABI。 */
+import obr.fs.ops;
+import obr.abi.core;
+import obr.fs.info;
+import obr.sys.status;
+
+@Fails deRfun obr::ops::makeDirectory(string path): void {
+  obr::ops::DirectoryOptions options;
+  options.hasMode = 0L;
+  options.mode = 0L;
+  options.contextKind = obr::ops::ContextKind::Inherit;
+  options.context = "";
+  obr::ops::makeDirectoryWith(path, options);
+}
+
+@Fails deRfun obr::ops::makeDirectoryMode(string path, long mode): void {
+  obr::ops::DirectoryOptions options;
+  options.hasMode = 1L;
+  options.mode = mode;
+  options.contextKind = obr::ops::ContextKind::Inherit;
+  options.context = "";
+  obr::ops::makeDirectoryWith(path, options);
+}
+
+@Fails deRfun obr::ops::makeDirectoryWith(string path, obr::ops::DirectoryOptions options): void {
+  if (options.hasMode < 0L || options.hasMode > 1L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (options.hasMode == 1L && (options.mode < 0L || options.mode > 4095L)) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long contextKind = (long)options.contextKind;
+  if (contextKind < 0L || contextKind > 2L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (contextKind == 2L && length(options.context) < 1) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (contextKind != 2L && length(options.context) != 0) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::makeDirectoryContext(path, options.mode, options.hasMode,
+    options.context, contextKind);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+/* 一层已存在时，只有目录才算成功。其它种类或元数据查询失败都保留最初
+   makeDirectory/makeDirectoryMode 的失败，避免用后续错误覆盖原始原因。 */
+@Fails deRfun opsMakeDirectoryStep(string path, long hasMode, long mode): void {
+  try {
+    if (hasMode == 0L) {
+      obr::ops::makeDirectory(path);
+    } else {
+      obr::ops::makeDirectoryMode(path, mode);
+    }
+  } catch (fail denied) {
+    try {
+      obr::info::Info found = obr::info::stat(path);
+      if (found.kind == obr::info::Kind::Directory) {
+        return;
+      }
+    } catch (fail looked) {
+    }
+    throw denied;
+  }
+}
+
+/* 从左到右保留每个路径分量的解析语义。重复斜杠只合并分隔符；. 和 ..
+   不做词法折叠，因此 file/../child 仍会先在 file 处明确失败。 */
+@Fails deRfun opsMakeDirectories(string path, long hasMode, long mode): void {
+  int count = length(path);
+  if (count == 0) {
+    throw fail.of(obr::status::Status::Missing);
+  }
+  int index = 0;
+  int absolute = 0;
+  if (path[0] == '/') {
+    absolute = 1;
+  }
+  string built = "";
+  while (index < count) {
+    while (index < count && path[index] == '/') {
+      index = index + 1;
+    }
+    if (index >= count) {
+      break;
+    }
+    int start = index;
+    while (index < count && path[index] != '/') {
+      index = index + 1;
+    }
+    string segment = path.sub(start, index - start);
+    if (length(built) == 0) {
+      if (absolute == 1) {
+        built = "/" + segment;
+      } else {
+        built = segment;
+      }
+    } else {
+      built = built + "/" + segment;
+    }
+    opsMakeDirectoryStep(built, hasMode, mode);
+  }
+}
+
+@Fails deRfun obr::ops::makeDirectories(string path): void {
+  opsMakeDirectories(path, 0L, 0L);
+}
+
+@Fails deRfun obr::ops::makeDirectoriesMode(string path, long mode): void {
+  /* 即使 path 只有斜杠也先验证，非法模式不能在无创建步骤时漏过。 */
+  if (mode < 0L || mode > 4095L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  opsMakeDirectories(path, 1L, mode);
+}
+
+@Fails deRfun obr::ops::remove(string path): void {
+  long status = obr::abi::remove(path);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::rename(string from, string to): void {
+  long status = obr::abi::rename(from, to);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::chmod(string path, long mode): void {
+  if (mode < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::chmod(path, mode);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::chown(string path, long uid, long gid): void {
+  if (uid < 0L || gid < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::chown(path, uid, gid);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::setTimes(string path, long access, long modify): void {
+  long status = obr::abi::setTimes(path, access, modify);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::access(string path, long how): void {
+  if (how < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long status = obr::abi::access(path, how);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::chdir(string path): void {
+  long status = obr::abi::chdir(path);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::ops::cwd(): string {
+  string path = "";
+  long status = obr::abi::cwd(&path);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  return path;
+}

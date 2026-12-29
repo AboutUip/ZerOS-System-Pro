@@ -636,8 +636,18 @@ void Generator::emitInterfaceCallOnTemp(const std::string& ifaceName, int method
   if (!method.params.empty()) {
     failAt("interface dispatch helper only supports zero-argument methods");
   }
-  if (aggregateType(method.ret)) {
-    failAt("interface dispatch helper does not support aggregate returns");
+  const bool aggregateResult = aggregateType(method.ret);
+  const std::size_t destTemp = aggregateResult ? reserveTemp() : 0;
+  if (aggregateResult) {
+    // resultTemp is the first word of the caller-reserved aggregate block.
+    // Pass its address before the receiver, matching Function::retSlot ABI.
+    emitMov(0, 63);
+    const uint64_t offset = tempOffset(resultTemp);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+    storeTemp(destTemp, 0);
   }
   std::vector<std::pair<int, int>> candidates;
   for (const ClassDecl& decl : unit_.classes) {
@@ -660,14 +670,18 @@ void Generator::emitInterfaceCallOnTemp(const std::string& ifaceName, int method
     emitConst(11, static_cast<uint64_t>(candidate.first));
     emitRegOp(op::kEq, 12, 10, 11);
     emitBranchIfZero(12, next);
-    loadTemp(1, objTemp);
     const Function& fn = unit_.functions[static_cast<std::size_t>(candidate.second)];
-    emitSymbolCall(62, functionSymbol(candidate.second), 12);
+    if (aggregateResult) {
+      emitInvokeWithWords(functionSymbol(candidate.second), {destTemp, objTemp});
+    } else {
+      loadTemp(1, objTemp);
+      emitSymbolCall(62, functionSymbol(candidate.second), 12);
+    }
     if (fn.fails) emitFailCheckFromR1(true);
-    if (method.ret != TypeKind::Void) {
+    if (method.ret != TypeKind::Void && !aggregateResult) {
       normalizeType(method.ret);
       if (resultTemp != 0) storeTemp(resultTemp, 0);
-    } else {
+    } else if (method.ret == TypeKind::Void) {
       emitConst(0, 0);
     }
     emitJump(done);

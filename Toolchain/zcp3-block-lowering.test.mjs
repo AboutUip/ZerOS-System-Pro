@@ -16,7 +16,9 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+const obrc = process.env.OBRC
+  ? path.resolve(process.env.OBRC)
+  : path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
@@ -357,6 +359,7 @@ for (let round = 0; round < 8; round += 1) {
 
 const stats = {
   cases: 0,
+  dynamicCases: 0,
   scalarInstructions: 0,
   optimizedInstructions: 0,
   scalarBlockOps: 0,
@@ -551,8 +554,222 @@ deRfun main(): int {
     "partial literal vector overlap preserves scalar semantics",
   );
 
+  /* Dynamic span[byte] bases: only .data/.count snapshots are eligible.  All
+     cases execute both images and compare return values plus the complete
+     absolute byte window, including bytes before and after each span. */
+  const DYNAMIC_BASE = 600000;
+  const DYNAMIC_WINDOW_START = DYNAMIC_BASE - 32;
+  const DYNAMIC_WINDOW_BYTES = 2112;
+  const dynamicAddr = (offset) => `${String(DYNAMIC_BASE + offset)}L`;
+  const dynamicSource = (body) => `#VERSION 2
+import memory;
+deRfun main(): int {
+  array[long] keep = new array[long](1);
+  keep[0] = 1L;
+${body}
+  return 0;
+}
+`;
+  const initBytes = (offset, values) => values.map((value, index) =>
+    `  memory::storeOctet(${String(value)}L, ${dynamicAddr(offset + index)});`).join("\n");
+  const runDynamicCase = (name, body, expectedOps = {}) => {
+    const source = dynamicSource(body);
+    const scalarBytes = compile(name, source, true);
+    const optimizedBytes = compile(name, source, false);
+    const scalarMetrics = metrics(path.join(work, `${name}-scalar.zbin`));
+    const optimizedMetrics = metrics(path.join(work, `${name}-opt.zbin`));
+    for (const [op, count] of Object.entries(expectedOps)) {
+      if (count === 0) assert.equal(optimizedMetrics[op], scalarMetrics[op], `${name}: optimized ${op} must stay scalar`);
+      else assert.ok(optimizedMetrics[op] >= scalarMetrics[op] + count, `${name}: optimized ${op} must be present`);
+    }
+    const scalarRun = execute(scalarBytes, `${name}-scalar`);
+    const optimizedRun = execute(optimizedBytes, `${name}-opt`);
+    assert.equal(optimizedRun.r0, scalarRun.r0, `${name}: return value mismatch`);
+    assert.deepEqual(
+      Buffer.from(optimizedRun.readAbsolute(DYNAMIC_WINDOW_START, DYNAMIC_WINDOW_BYTES)),
+      Buffer.from(scalarRun.readAbsolute(DYNAMIC_WINDOW_START, DYNAMIC_WINDOW_BYTES)),
+      `${name}: complete dynamic byte window mismatch`,
+    );
+    stats.dynamicCases += 1;
+    return { source, scalarBytes, optimizedBytes, scalarMetrics, optimizedMetrics, scalarRun, optimizedRun };
+  };
+
+  const dynamicPositive = [
+    initBytes(64, Array.from({ length: 24 }, (_, index) => 65 + (index * 17) % 50)),
+    initBytes(192, Array.from({ length: 24 }, (_, index) => index === 8 ? 61 : 60)),
+    initBytes(256, Array.from({ length: 24 }, (_, index) => index === 9 ? 66 : 67)),
+    initBytes(320, Array.from({ length: 24 }, (_, index) => 70 + (index * 7) % 40)),
+    initBytes(384, Array.from({ length: 24 }, (_, index) => index === 10 ? 9 : 70 + (index * 7) % 40)),
+    initBytes(448, Array.from({ length: 24 }, (_, index) => index % 4 === 0 ? 65 : 90 + index % 20)),
+    `  span[byte] fill = span[byte](${dynamicAddr(0)}, 24L);
+  long i = 1L;
+  while (i < fill.count) { memory::storeOctet(77L, fill.data + i); i = i + 1L; }
+  memory::store64(i, ${dynamicAddr(1024)});
+  span[byte] copyDst = span[byte](${dynamicAddr(128)}, 24L);
+  span[byte] copySrc = span[byte](${dynamicAddr(64)}, 24L);
+  i = 2L;
+  while (i < copyDst.count) {
+    memory::storeOctet(memory::loadOctet(copySrc.data + i), copyDst.data + i);
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1032)});
+  span[byte] prefix = span[byte](${dynamicAddr(192)}, 24L);
+  i = 1L;
+  while (i < prefix.count && memory::loadOctet(prefix.data + i) == 60L) { i = i + 1L; }
+  memory::store64(i, ${dynamicAddr(1040)});
+  span[byte] search = span[byte](${dynamicAddr(256)}, 24L);
+  i = 2L;
+  while (i < search.count) {
+    if (memory::loadOctet(search.data + i) == 66L) break;
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1048)});
+  span[byte] cmpA = span[byte](${dynamicAddr(320)}, 24L);
+  span[byte] cmpB = span[byte](${dynamicAddr(384)}, 24L);
+  i = 1L;
+  while (i < cmpA.count && memory::loadOctet(cmpA.data + i) == memory::loadOctet(cmpB.data + i)) {
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1056)});
+  span[byte] stat = span[byte](${dynamicAddr(448)}, 24L);
+  long hits = 0L;
+  i = 1L;
+  while (i < stat.count) {
+    if (memory::loadOctet(stat.data + i) == 65L) { hits = hits + 1L; }
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1064)});
+  memory::store64(hits, ${dynamicAddr(1072)});`,
+  ].join("\n");
+  runDynamicCase("dynamic-span-all-byte-ops", dynamicPositive,
+    { repeat: 1, move: 1, span: 1, locate: 1, compare: 1, scan: 1 });
+
+  runDynamicCase("dynamic-span-capacity-fallback", [
+    initBytes(0, new Array(24).fill(0x5a)),
+    initBytes(64, Array.from({ length: 16 }, (_, index) => 65 + index)),
+    `  span[byte] dst = span[byte](${dynamicAddr(0)}, 4L);
+  long i = 0L;
+  while (i < 8L) { memory::storeOctet(81L, dst.data + i); i = i + 1L; }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { repeat: 1 });
+
+  runDynamicCase("dynamic-span-offset-capacity-fallback", [
+    initBytes(0, new Array(24).fill(0x5b)),
+    `  span[byte] dst = span[byte](${dynamicAddr(0)}, 8L);
+  long i = 0L;
+  while (i < 8L) { memory::storeOctet(84L, dst.data + 4L + i); i = i + 1L; }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { repeat: 1 });
+
+  runDynamicCase("dynamic-span-negative-start", [
+    initBytes(0, new Array(16).fill(0x33)),
+    `  span[byte] dst = span[byte](${dynamicAddr(0)}, 8L);
+  long i = 0L - 2L;
+  while (i < 2L) { memory::storeOctet(82L, dst.data + i); i = i + 1L; }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { repeat: 1 });
+
+  runDynamicCase("dynamic-span-empty-loop", [
+    initBytes(0, new Array(16).fill(0x44)),
+    `  span[byte] dst = span[byte](${dynamicAddr(0)}, 0L);
+  long i = 3L;
+  while (i < 3L) { memory::storeOctet(83L, dst.data + i); i = i + 1L; }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { repeat: 1 });
+
+  const overlapInit = initBytes(0, Array.from({ length: 24 }, (_, index) => 40 + index));
+  runDynamicCase("dynamic-span-copy-safe-overlap", [
+    overlapInit,
+    `  span[byte] dst = span[byte](${dynamicAddr(0)}, 16L);
+  span[byte] src = span[byte](${dynamicAddr(4)}, 16L);
+  long i = 0L;
+  while (i < 12L) {
+    memory::storeOctet(memory::loadOctet(src.data + i), dst.data + i);
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { move: 1 });
+
+  runDynamicCase("dynamic-span-copy-wrong-overlap", [
+    overlapInit,
+    `  span[byte] dst = span[byte](${dynamicAddr(4)}, 16L);
+  span[byte] src = span[byte](${dynamicAddr(0)}, 16L);
+  long i = 0L;
+  while (i < 12L) {
+    memory::storeOctet(memory::loadOctet(src.data + i), dst.data + i);
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { move: 1 });
+
+  runDynamicCase("dynamic-span-source-capacity-fallback", [
+    initBytes(0, new Array(24).fill(0x66)),
+    initBytes(64, Array.from({ length: 24 }, (_, index) => 70 + index)),
+    `  span[byte] dst = span[byte](${dynamicAddr(0)}, 16L);
+  span[byte] src = span[byte](${dynamicAddr(64)}, 4L);
+  long i = 0L;
+  while (i < dst.count) {
+    memory::storeOctet(memory::loadOctet(src.data + i), dst.data + i);
+    i = i + 1L;
+  }
+  memory::store64(i, ${dynamicAddr(1024)});`,
+  ].join("\n"), { move: 1 });
+
+  /* The span header immediately follows anchor in the frame.  Writing through
+     the span therefore aliases its own snapshot; the frame guard must retain
+     scalar ordering rather than treating the header as a two-byte buffer. */
+  {
+    const name = "dynamic-span-self-header";
+    const body = `  long anchor = 0L;
+  span[byte] self = span[byte]((long)&anchor + 8L, 2L);
+  long i = 0L;
+  while (i < 2L) { memory::storeOctet(0L, self.data + i); i = i + 1L; }
+  memory::store64(self.data, ${dynamicAddr(1024)});
+  memory::store64(i, ${dynamicAddr(1032)});`;
+    const source = dynamicSource(body);
+    const scalarBytes = compile(name, source, true);
+    const optimizedBytes = compile(name, source, false);
+    const scalarMetrics = metrics(path.join(work, `${name}-scalar.zbin`));
+    const optimizedMetrics = metrics(path.join(work, `${name}-opt.zbin`));
+    assert.ok(optimizedMetrics.repeat > scalarMetrics.repeat, `${name}: guarded repeat is emitted`);
+    const scalarRun = execute(scalarBytes, `${name}-scalar`, scalarMetrics.peakFrameBytes);
+    const optimizedRun = execute(optimizedBytes, `${name}-opt`, optimizedMetrics.peakFrameBytes);
+    assert.equal(optimizedRun.r0, scalarRun.r0);
+    const frameBytes = Math.min(scalarMetrics.peakFrameBytes, optimizedMetrics.peakFrameBytes);
+    assert.deepEqual(Buffer.from(optimizedRun.readLocal(0, frameBytes)),
+      Buffer.from(scalarRun.readLocal(0, frameBytes)), `${name}: frame bytes differ`);
+    assert.deepEqual(
+      Buffer.from(optimizedRun.readAbsolute(DYNAMIC_WINDOW_START, DYNAMIC_WINDOW_BYTES)),
+      Buffer.from(scalarRun.readAbsolute(DYNAMIC_WINDOW_START, DYNAMIC_WINDOW_BYTES)),
+      `${name}: result bytes differ`,
+    );
+    stats.dynamicCases += 1;
+  }
+
+  /* MMIO and volatile remain negative.  MMIO is compiled and inspected only;
+     executing its scalar fallback would intentionally target the MMIO hole. */
+  {
+    const name = "dynamic-span-mmio";
+    const source = dynamicSource(`  span[byte] dst = span[byte](68719476736L, 4L);
+  long i = 0L;
+  while (i < 4L) { memory::storeOctet(65L, dst.data + i); i = i + 1L; }`);
+    const scalarBytes = compile(name, source, true);
+    const optimizedBytes = compile(name, source, false);
+    assert.ok(scalarBytes.length > 0 && optimizedBytes.length > 0);
+    const scalarMetrics = metrics(path.join(work, `${name}-scalar.zbin`));
+    const optimizedMetrics = metrics(path.join(work, `${name}-opt.zbin`));
+    assert.ok(optimizedMetrics.repeat > scalarMetrics.repeat, `${name}: runtime MMIO guard must be emitted`);
+    stats.dynamicCases += 1;
+  }
+  runDynamicCase("dynamic-span-volatile-negative", `  long cell = 65L;
+  volatile long* value = (volatile long*)&cell;
+  span[byte] dst = span[byte](${dynamicAddr(0)}, 4L);
+  long i = 0L;
+  while (i < 4L) { memory::storeOctet(*value, dst.data + i); i = i + 1L; }`,
+    { repeat: 0 });
+
   console.log(
-    `zcp3-block-lowering: cases=${String(stats.cases)} scalarInsns=${String(stats.scalarInstructions)} ` +
+    `zcp3-block-lowering: cases=${String(stats.cases)} dynamicCases=${String(stats.dynamicCases)} scalarInsns=${String(stats.scalarInstructions)} ` +
     `optimizedInsns=${String(stats.optimizedInstructions)} scalarBlockOps=${String(stats.scalarBlockOps)} ` +
     `optimizedBlockOps=${String(stats.optimizedBlockOps)} (repeat=${String(stats.repeat)} move=${String(stats.move)} ` +
     `span=${String(stats.span)} locate=${String(stats.locate)} compare=${String(stats.compare)} scan=${String(stats.scan)} ` +

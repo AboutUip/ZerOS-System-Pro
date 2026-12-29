@@ -1,63 +1,62 @@
-/* 不带 home 的流。每次调用先取 home，再把同一个 home 交给 obr::io。
-   不持有 4096 八位组缓冲，不实现读写，不 import obr.sys.print。
-   失败值原样交出去，不另造状态号。 */
+/* 不带 home 参数的流兼容层。每次调用经私有 ABI 取窗口，再交给 obr::io。
+   不持有缓冲，不实现读写，失败值原样交出去。 */
 #VERSION 2
 #DYN
 import obr.sys.flow;
 import obr.sys.io;
-import obr.proc.proc;
+import obr.abi.core;
 
 @Fails deRfun obr::flow::print(string text): void {
-  long home = obr::proc::home();
-  obr::io::print(home, text);
+  long window = obr::abi::home();
+  obr::io::print(window, text);
 }
 
 @Fails deRfun obr::flow::println(string text): void {
-  long home = obr::proc::home();
-  obr::io::println(home, text);
+  long window = obr::abi::home();
+  obr::io::println(window, text);
 }
 
 @Fails deRfun obr::flow::printBytes(span[byte] buf): void {
-  long home = obr::proc::home();
-  obr::io::printBytes(home, buf);
+  long window = obr::abi::home();
+  obr::io::printBytes(window, buf);
 }
 
 @Fails deRfun obr::flow::flush(): void {
-  long home = obr::proc::home();
-  obr::io::flush(home);
+  long window = obr::abi::home();
+  obr::io::flush(window);
 }
 
 @Fails deRfun obr::flow::read(long fd, long offset, span[byte] buf): long {
-  long home = obr::proc::home();
-  return obr::io::read(home, fd, offset, buf);
+  long window = obr::abi::home();
+  return obr::io::read(window, fd, offset, buf);
 }
 
 @Fails deRfun obr::flow::write(long fd, long offset, span[byte] buf): long {
-  long home = obr::proc::home();
-  return obr::io::write(home, fd, offset, buf);
+  long window = obr::abi::home();
+  return obr::io::write(window, fd, offset, buf);
 }
 
 @Fails deRfun obr::flow::writeAll(long fd, long offset, span[byte] buf): long {
-  long home = obr::proc::home();
-  return obr::io::writeAll(home, fd, offset, buf);
+  long window = obr::abi::home();
+  return obr::io::writeAll(window, fd, offset, buf);
 }
 
 @Fails deRfun obr::flow::writeText(long fd, long offset, string text): long {
-  long home = obr::proc::home();
-  return obr::io::writeText(home, fd, offset, text);
+  long window = obr::abi::home();
+  return obr::io::writeText(window, fd, offset, text);
 }
 
 @Fails deRfun obr::flow::lineOpen(long fd): long {
-  long home = obr::proc::home();
-  return obr::io::lineOpen(home, fd);
+  long window = obr::abi::home();
+  return obr::io::lineOpen(window, fd);
 }
 
 deRfun obr::flow::lineClose(long state): void {
-  long home = obr::proc::home();
-  obr::io::lineClose(home, state);
+  long window = obr::abi::home();
+  obr::io::lineClose(window, state);
 }
 
 @Fails deRfun obr::flow::readLine(long state, span[byte] line, out long used): long {
-  long home = obr::proc::home();
-  return obr::io::readLine(home, state, line, used);
+  long window = obr::abi::home();
+  return obr::io::readLine(window, state, line, used);
 }

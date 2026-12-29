@@ -439,6 +439,13 @@ void Generator::compileAddress(const Expr& expr) {
     compileArrayElementAddress(expr);
     return;
   }
+  if (expr.kind == Expr::Kind::Call && aggregateType(expr.type)) {
+    /* Aggregate direct and indirect calls both leave their destination block
+       address in r0.  Member access can use that address directly, including
+       a nested field chain such as makeHolder().pair.first. */
+    compileExpr(expr);
+    return;
+  }
   failAt("address-of only supports variables, members, array/list/span elements and *pointer in the ZCP3 subset");
 }
 
@@ -533,12 +540,23 @@ void Generator::compileUpdate(const Expr& expr) {
     nextTemp_ = base;
     return;
   }
+  uint8_t width = 8;
+  if (target.kind == Expr::Kind::Member) {
+    width = widthForField(target);
+    if (width == 0) failAt("packed field width is not supported");
+  } else if (target.kind == Expr::Kind::Unary ||
+             (target.kind == Expr::Kind::Name && target.integer >= 0) ||
+             (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty() &&
+              target.kids[0].type == TypeKind::Span)) {
+    /* ref 形参、span 元素和 *指针按点类型宽度；普通/static/集合槽仍是 64 位。 */
+    width = typeWidth(type);
+  }
   const std::size_t addrTemp = reserveTemp();
   compileAddress(target);
   storeTemp(addrTemp, 0);
   loadTemp(9, addrTemp);
-  emitMov(0, 9);
-  emitLoadValue(type);
+  emitLoad(0, 9, width, 0);
+  normalizeType(type);
   std::size_t oldTemp = 0;
   if (!expr.prefix) {
     oldTemp = reserveTemp();
@@ -550,18 +568,13 @@ void Generator::compileUpdate(const Expr& expr) {
   } else {
     emitConst(9, 1);
     emitRegOp(expr.op == Tok::PlusPlus ? op::kAdd : op::kSub, 0, 0, 9);
-    narrowArithmetic(type);
+    normalizeType(type);
   }
   const std::size_t resultTemp = reserveTemp();
   storeTemp(resultTemp, 0);
   loadTemp(0, addrTemp);
   loadTemp(9, resultTemp);
-  if (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket &&
-      !target.kids.empty() && (target.kids[0].type == TypeKind::List || target.kids[0].type == TypeKind::Array)) {
-    emitStore(0, 9, 8, 0);
-  } else {
-    emitStoreValue(type);
-  }
+  emitStore(0, 9, width, 0);
   if (expr.prefix) loadTemp(0, resultTemp);
   else loadTemp(0, oldTemp);
   nextTemp_ = base;
@@ -1700,6 +1713,74 @@ void Generator::compileFailOf(const Expr& expr) {
   nextTemp_ = base;
 }
 
+void Generator::resolveFnDesc(const std::string& desc, TypeKind& type, std::string& typeName) const {
+  std::string text = desc;
+  if (text.rfind("volatile ", 0) == 0) text = text.substr(9);
+  typeName.clear();
+  if (text == "void") type = TypeKind::Void;
+  else if (text == "byte") type = TypeKind::Byte;
+  else if (text == "short") type = TypeKind::Short;
+  else if (text == "int") type = TypeKind::Int;
+  else if (text == "long") type = TypeKind::Long;
+  else if (text == "float") type = TypeKind::Float;
+  else if (text == "double") type = TypeKind::Double;
+  else if (text == "boolean") type = TypeKind::Boolean;
+  else if (text == "char") type = TypeKind::Char;
+  else if (text == "string") type = TypeKind::String;
+  else if (text == "undefined") type = TypeKind::Undefined;
+  else if (fnTypeText(text)) {
+    type = TypeKind::Fn;
+    typeName = text;
+  } else if (text.rfind("span[", 0) == 0 && text.back() == ']') {
+    type = TypeKind::Span;
+    typeName = text.substr(5, text.size() - 6);
+  } else if (text.rfind("array[", 0) == 0) type = TypeKind::Array;
+  else if (text.rfind("list[", 0) == 0) type = TypeKind::List;
+  else if (text.rfind("set[", 0) == 0) type = TypeKind::Set;
+  else if (text.rfind("map[", 0) == 0) type = TypeKind::Map;
+  else if (text.size() > 1 && text.back() == '*') {
+    type = TypeKind::Ptr;
+    typeName = text.substr(0, text.size() - 1);
+  } else {
+    for (const EnumDecl& decl : unit_.enums) {
+      if (decl.name == text) {
+        type = decl.underlying;
+        typeName = text;
+        return;
+      }
+    }
+    for (const StructDecl& decl : unit_.structs) {
+      if (decl.name == text) {
+        type = TypeKind::Struct;
+        typeName = text;
+        return;
+      }
+    }
+    for (const UnionDecl& decl : unit_.unions) {
+      if (decl.name == text) {
+        type = TypeKind::Union;
+        typeName = text;
+        return;
+      }
+    }
+    for (const ClassDecl& decl : unit_.classes) {
+      if (decl.name == text) {
+        type = TypeKind::Ptr;
+        typeName = text;
+        return;
+      }
+    }
+    for (const InterfaceDecl& decl : unit_.interfaces) {
+      if (decl.name == text) {
+        type = TypeKind::Interface;
+        typeName = text;
+        return;
+      }
+    }
+    failAt("unknown function pointer type descriptor '" + desc + "'");
+  }
+}
+
 void Generator::compileIndirectCall(const Expr& expr) {
   if (expr.kids.empty()) failAt("indirect call is missing its callee");
   const Expr& callee = expr.kids[0];
@@ -1712,11 +1793,21 @@ void Generator::compileIndirectCall(const Expr& expr) {
   if (params.size() + 1 != expr.kids.size()) {
     failAt("function pointer call argument count mismatch");
   }
-  if (params.size() > 8) {
-    failAt("function pointer call needs more than 8 argument words");
+  TypeKind retType = TypeKind::None;
+  std::string retTypeName;
+  resolveFnDesc(retDesc, retType, retTypeName);
+  if (!supportedType(retType, retTypeName)) {
+    failAt("function pointer call has an unsupported return type");
   }
+  if (retType != expr.type || (aggregateType(retType) && retTypeName != expr.typeName)) {
+    failAt("function pointer return type does not match the checked call");
+  }
+  const bool returnsAggregate = aggregateType(retType);
+  const int retWords = returnsAggregate ? valueWords(retType, retTypeName) : 0;
   const bool callFails = fnTypeFails(callee.typeName);
   const std::size_t base = nextTemp_;
+  std::size_t firstRetTemp = 0;
+  if (retWords > 0) firstRetTemp = reserveTempBlock(static_cast<std::size_t>(retWords));
   const std::size_t targetTemp = reserveTemp();
   compileExpr(callee);
   storeTemp(targetTemp, 0);
@@ -1729,11 +1820,16 @@ void Generator::compileIndirectCall(const Expr& expr) {
   emitFailureRoute(true);
   bindLabel(nonNull);
   std::vector<std::size_t> argSlots;
-  argSlots.reserve(params.size());
   for (std::size_t index = 0; index < params.size(); index += 1) {
     const Expr& argument = expr.kids[index + 1];
     std::string desc;
     const ParamMode mode = fnParamMode(params[index], desc);
+    TypeKind want = TypeKind::None;
+    std::string wantName;
+    resolveFnDesc(desc, want, wantName);
+    if (!supportedType(want, wantName)) {
+      failAt("function pointer call has an unsupported parameter type");
+    }
     if (mode != ParamMode::None) {
       compileAddress(argument);
       const std::size_t slot = reserveTemp();
@@ -1741,25 +1837,56 @@ void Generator::compileIndirectCall(const Expr& expr) {
       argSlots.push_back(slot);
       continue;
     }
+    if (aggregateType(want)) {
+      const int words = valueWords(want, wantName);
+      const std::size_t srcTemp = reserveTemp();
+      compileExpr(argument);
+      storeTemp(srcTemp, 0);
+      for (int word = 0; word < words; word += 1) {
+        const std::size_t slot = reserveTemp();
+        loadTemp(9, srcTemp);
+        emitLoad(10, 9, 8, static_cast<int64_t>(word) * 8);
+        storeTemp(slot, 10);
+        argSlots.push_back(slot);
+      }
+      continue;
+    }
     compileExpr(argument);
-    TypeKind want = TypeKind::None;
-    if (desc == "float") want = TypeKind::Float;
-    else if (desc == "double") want = TypeKind::Double;
-    if (floatingType(want)) emitConvertValue(argument.type, want);
-    else normalizeType(argument.type);
+    emitConvertValue(argument.type, want);
     const std::size_t slot = reserveTemp();
     storeTemp(slot, 0);
     argSlots.push_back(slot);
   }
-  for (std::size_t index = 0; index < argSlots.size(); index += 1) {
-    loadTemp(static_cast<uint8_t>(index + 1), argSlots[index]);
+  std::vector<std::size_t> callWords;
+  callWords.reserve(argSlots.size() + 1);
+  if (returnsAggregate) {
+    const std::size_t destTemp = reserveTemp();
+    emitMov(0, 63);
+    const uint64_t offset = tempOffset(firstRetTemp);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+    storeTemp(destTemp, 0);
+    callWords.push_back(destTemp);
   }
+  callWords.insert(callWords.end(), argSlots.begin(), argSlots.end());
   loadTemp(12, targetTemp);
-  emitCallReg(62, 12);
+  emitInvokeWithWords(callWords, 12);
   if (callFails) emitFailCheckFromR1(true);
   nextTemp_ = base;
-  if (expr.type == TypeKind::Void) emitConst(0, 0);
-  else normalizeType(expr.type);
+  if (retType == TypeKind::Void) {
+    emitConst(0, 0);
+  } else if (returnsAggregate) {
+    emitMov(0, 63);
+    const uint64_t offset = tempOffset(firstRetTemp);
+    if (offset != 0) {
+      emitConst(9, offset);
+      emitRegOp(op::kAdd, 0, 0, 9);
+    }
+  } else {
+    normalizeType(retType);
+  }
 }
 
 void Generator::compileBuiltinCall(const Expr& expr, const Function& target) {

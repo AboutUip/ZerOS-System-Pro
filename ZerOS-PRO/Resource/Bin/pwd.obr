@@ -6,63 +6,26 @@
    与当前一致才打印 PWD，否则退回物理路径。保持临时切换后恢复原目录。 */
 #VERSION 2
 #DYN
-import obr.sys.print;
-import obr.proc.proc;
 import obr.proc.exit;
-import obr.env.cwd;
+import obr.sys.stdout;
+import obr.sys.stderr;
+import obr.fs.ops;
 import obr.env.env;
-import obr.env.chdir;
-import obr.text.text;
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() < 0L) {
+    obr::stderr::write("pwd: write error\n");
+    if (code == 0L) {
+      code = 1L;
     }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
   }
-}
-
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
-}
-
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "pwd: " + text + "\nTry 'pwd --help' for more information.\n");
-  return stop(home, 1L);
+deRfun optionError(string text): int {
+  obr::stderr::write("pwd: " + text + "\nTry 'pwd --help' for more information.\n");
+  return stop(1L);
 }
 
 deRfun helpText(): string {
@@ -73,7 +36,6 @@ deRfun versionText(): string {
   return "pwd (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Jim Meyering.\n";
 }
 
-/* 绝对路径，分量里没有空串、. 和 ..。单独一个 / 可以。 */
 deRfun logicalOk(string path): long {
   int count = length(path);
   if (count < 1) {
@@ -112,7 +74,6 @@ deRfun logicalOk(string path): long {
   return 1L;
 }
 
-/* 1=logical; 2=physical; 3=help; 4=version; 0 unknown; -1 ambiguous */
 deRfun longMatch(string name): long {
   if (name == "logical") { return 1L; }
   if (name == "physical") { return 2L; }
@@ -133,7 +94,6 @@ deRfun longMatch(string name): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long logical = 0L;
   long ended = 0L;
   long operands = 0L;
@@ -154,15 +114,21 @@ deRfun main(array[string] args): int {
       long which = longMatch(name);
       if (which == 3L || which == 4L || which == 1L || which == 2L) {
         if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+          return optionError("option '--" + name + "' doesn't allow an argument");
         }
         if (which == 3L) {
-          sayText(home, helpText());
-          return stop(home, 0L);
+          if (obr::stdout::text(helpText()) != 0L) {
+            obr::stderr::write("pwd: write error\n");
+            return stop(1L);
+          }
+          return stop(0L);
         }
         if (which == 4L) {
-          sayText(home, versionText());
-          return stop(home, 0L);
+          if (obr::stdout::text(versionText()) != 0L) {
+            obr::stderr::write("pwd: write error\n");
+            return stop(1L);
+          }
+          return stop(0L);
         }
         if (which == 1L) {
           logical = 1L;
@@ -170,9 +136,9 @@ deRfun main(array[string] args): int {
           logical = 0L;
         }
       } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
+        return optionError("option '--" + name + "' is ambiguous");
       } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
+        return optionError("unrecognized option '--" + name + "'");
       }
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
       int pos = 1;
@@ -183,7 +149,7 @@ deRfun main(array[string] args): int {
         } else if (ch == 'P') {
           logical = 0L;
         } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
+          return optionError("invalid option -- '" + (char)ch + "'");
         }
         pos = pos + 1;
       }
@@ -193,25 +159,25 @@ deRfun main(array[string] args): int {
     index = index + 1;
   }
   if (operands > 0L) {
-    writeErr(home, "pwd: ignoring non-option arguments\n");
+    obr::stderr::write("pwd: ignoring non-option arguments\n");
   }
   string physical = "";
   try {
-    physical = obr::cwd::read();
+    physical = obr::ops::cwd()?;
   } catch (fail missed) {
-    writeErr(home, "pwd: cannot get current directory\n");
-    return stop(home, 1L);
+    obr::stderr::write("pwd: cannot get current directory\n");
+    return stop(1L);
   }
   if (physical == "") {
-    writeErr(home, "pwd: cannot get current directory\n");
-    return stop(home, 1L);
+    obr::stderr::write("pwd: cannot get current directory\n");
+    return stop(1L);
   }
   string out = physical;
   if (logical == 1L) {
     string pwd = "";
     long have = 0L;
     try {
-      pwd = obr::env::get("PWD");
+      pwd = obr::env::get("PWD")?;
       have = 1L;
     } catch (fail missed) {
       have = 0L;
@@ -219,7 +185,7 @@ deRfun main(array[string] args): int {
     if (have == 1L && logicalOk(pwd) == 1L) {
       long moved = 0L;
       try {
-        obr::chdir::to(pwd);
+        obr::ops::chdir(pwd)?;
         moved = 1L;
       } catch (fail missed) {
         moved = 0L;
@@ -228,21 +194,21 @@ deRfun main(array[string] args): int {
         string seen = "";
         long saw = 0L;
         try {
-          seen = obr::cwd::read();
+          seen = obr::ops::cwd()?;
           saw = 1L;
         } catch (fail missed) {
           saw = 0L;
         }
         long restored = 0L;
         try {
-          obr::chdir::to(physical);
+          obr::ops::chdir(physical)?;
           restored = 1L;
         } catch (fail missed) {
           restored = 0L;
         }
         if (restored == 0L) {
-          writeErr(home, "pwd: cannot restore current directory\n");
-          return stop(home, 1L);
+          obr::stderr::write("pwd: cannot restore current directory\n");
+          return stop(1L);
         }
         if (saw == 1L && seen == physical) {
           out = pwd;
@@ -250,9 +216,9 @@ deRfun main(array[string] args): int {
       }
     }
   }
-  if (sayText(home, out) != 0L || sayText(home, "\n") != 0L) {
-    writeErr(home, "pwd: write error\n");
-    return stop(home, 1L);
+  if (obr::stdout::text(out) != 0L || obr::stdout::text("\n") != 0L) {
+    obr::stderr::write("pwd: write error\n");
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

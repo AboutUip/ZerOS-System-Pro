@@ -24,7 +24,9 @@ deRfun printCap(): long {
 
 /* 堆块头在指针前两个字：载荷位数，使用中的链字是 -1。对得上才是这一份缓冲。 */
 deRfun bufferLive(long home, long storage): long {
-  if (storage < home) {
+  /* 堆头两个字位于 storage-128 和 storage-64。先证明两个字都在窗口里，
+     不能只检查 storage >= home 就把窗口起点当成有效堆块解引用。 */
+  if (storage < home + 128L) {
     return 0L;
   }
   if (memory::load64(storage - 64L) != -1L) {
@@ -53,7 +55,7 @@ deRfun hold(long home, long op, long arg, long* buf, long* used, long* place, lo
       return 0L;
     }
     storage = obr::proc::alloc(home, printCap() * 8L);
-    if (storage < home) {
+    if (storage < home + 128L) {
       storage = 0L;
       return 0L;
     }

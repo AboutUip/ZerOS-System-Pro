@@ -1,0 +1,11 @@
+/* 无 home 的堆入口；窗口由私有 ABI 运行时取得。 */
+import obr.mem.heap;
+import obr.abi.core;
+
+deRfun obr::mem::alloc(long size): long {
+  return obr::abi::alloc(size);
+}
+
+deRfun obr::mem::free(long block, long size): long {
+  return obr::abi::free(block, size);
+}

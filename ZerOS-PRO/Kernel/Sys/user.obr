@@ -80,26 +80,25 @@ deRfun userFault(long caller): long {
   return UserExited;
 }
 
-deRfun userSyscall(long caller): long {
+deRfun userSyscallWithNr(long caller, long nr): long {
   long home = userHome(caller);
   long pid = procByCore(caller);
   if (pid < 1L) {
     return -3L;
   }
-  long nr = memory::load64(home);
   long a0 = memory::load64(home + 448L);
   long a1 = memory::load64(home + 384L);
   long a2 = memory::load64(home + 128L);
   long a3 = memory::load64(home + 640L);
   long a4 = memory::load64(home + 512L);
   long a5 = memory::load64(home + 576L);
-  procSetCurrent(pid);
   if (nr == SyscallNo::Spawn) {
     if (a5 == 1L) { return terminalSwitch(caller, a0); }
     if (a5 != 0L) { return -22L; }
     return userSpawn(caller, a0, a2, a3, a4, 0L);
   }
   if (nr == SyscallNo::Nanosleep) { return parkTimer(caller, a0); }
+  if (nr == SyscallNo::ClockNanosleep) { return parkClock(caller, a0, a1, a2, a3); }
   if (nr == SyscallNo::Kill) { return parkSignal(pid, a0, a1); }
   if (nr == SyscallNo::Fork) {
     return userFork(caller, pid);
@@ -154,7 +153,10 @@ deRfun userSyscall(long caller): long {
     }
     return reaped;
   }
-  long result = syscallFrameBits(home);
+  /* 已经取出的六个参数直接交给分发器，不再为每个 syscall 重新读一遍帧。 */
+  long result = syscallDispatch(nr, a0, a1, a2, a3, a4, a5);
+  memory::store64(result, home);
+  memory::store64(result < 0L ? -result : 0L, home + 1152L);
   /* 信号在 syscall 返回边界交付；默认终止，忽略作业控制/子进程类信号。
      完整 handler/sigframe 在 P3 后续接入。 */
   if (procSignalAny() == 0L) { return result; }
@@ -174,4 +176,12 @@ deRfun userSyscall(long caller): long {
     }
   }
   return result;
+}
+
+deRfun userSyscall(long caller): long {
+  long home = userHome(caller);
+  if (home <= 0L) {
+    return -3L;
+  }
+  return userSyscallWithNr(caller, memory::load64(home));
 }

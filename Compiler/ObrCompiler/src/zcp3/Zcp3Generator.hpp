@@ -260,6 +260,7 @@ class Generator {
   std::size_t helperCallSymbol(const std::string& name, uint8_t linkReg = 62);
   void emitSymbolCall(uint8_t linkReg, std::size_t symbol, uint8_t targetReg);
   void emitInvokeWithWords(std::size_t symbol, const std::vector<std::size_t>& wordTemps);
+  void emitInvokeWithWords(const std::vector<std::size_t>& wordTemps, uint8_t targetReg);
   std::size_t emitSymbolAddress(uint8_t reg, std::size_t symbol, int64_t addend = 0);
   void addCodeReloc(std::size_t instruction, std::size_t symbol, int64_t addend = 0);
   void addDataReloc(uint64_t offset, std::size_t symbol, int64_t addend = 0);
@@ -335,6 +336,7 @@ class Generator {
   void compileWhile(const Stmt& stmt);
   void compileFor(const Stmt& stmt);
   void compileForIn(const Stmt& stmt);
+  void compileSpanForIn(const Stmt& stmt);
   void compileIterableForIn(const Stmt& stmt);
   void compileSwitch(const Stmt& stmt);
   void compileReturn(const Stmt& stmt);
@@ -378,6 +380,7 @@ class Generator {
   bool inlineEligibility(int index);
   bool tryInlineCall(const Expr& expr, const Function& target, int targetIndex);
   void compileFailOf(const Expr& expr);
+  void resolveFnDesc(const std::string& desc, TypeKind& type, std::string& typeName) const;
   void compileIndirectCall(const Expr& expr);
   void compileBuiltinCall(const Expr& expr, const Function& target);
   void compileMemoryBuiltin(const Expr& expr, const Function& target);

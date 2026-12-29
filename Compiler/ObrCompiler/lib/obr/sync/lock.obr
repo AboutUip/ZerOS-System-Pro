@@ -1,0 +1,43 @@
+/* 统一阻塞互斥锁；管道描述符与等待细节留在私有 ABI。 */
+#VERSION 2
+import obr.sync.lock;
+import obr.abi.core;
+import obr.sys.status;
+
+@Fails deRfun obr::lock::open(): obr::lock::Lock {
+  long reader = 0L;
+  long writer = 0L;
+  long status = obr::abi::lockCreate(&reader, &writer);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  obr::lock::Lock out;
+  out.reader = reader;
+  out.writer = writer;
+  return out;
+}
+
+@Fails deRfun obr::lock::acquire(obr::lock::Lock lock): void {
+  long status = obr::abi::lockAcquire(lock.reader);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::lock::release(obr::lock::Lock lock): void {
+  long status = obr::abi::lockRelease(lock.writer);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::lock::close(obr::lock::Lock lock): void {
+  long first = obr::abi::close(lock.reader);
+  long second = obr::abi::close(lock.writer);
+  if (first != 0L) {
+    throw fail.of((obr::status::Status)first);
+  }
+  if (second != 0L) {
+    throw fail.of((obr::status::Status)second);
+  }
+}

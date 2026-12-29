@@ -1,0 +1,205 @@
+/* Security label validation and mandatory policy hooks shared by VFS and NAS. */
+import security;
+import memory;
+
+deRfun secHasCap(long caps, long bit): long {
+  if (bit < 0L || bit > 62L) { return 0L; }
+  return (caps / (1L << bit)) % 2L;
+}
+
+deRfun secU8(long bits, long index): long {
+  return memory::loadOctet(bits + index * 8L) & 255L;
+}
+
+deRfun secCharOk(long ch, long allowColon): long {
+  if (ch >= 65L && ch <= 90L) { return 1L; }
+  if (ch >= 97L && ch <= 122L) { return 1L; }
+  if (ch >= 48L && ch <= 57L) { return 1L; }
+  if (ch == 95L || ch == 46L || ch == 45L || ch == 64L || ch == 42L) { return 1L; }
+  if (allowColon == 1L && ch == 58L) { return 1L; }
+  return 0L;
+}
+
+deRfun securityValidRaw(long bits, long len): long {
+  if (len < 1L || len > 255L) { return 0L; }
+  long colons = 0L;
+  long i = 0L;
+  while (i < len) {
+    long ch = secU8(bits, i);
+    if (ch < 32L || ch > 126L) { return 0L; }
+    if (ch == 58L) { colons = colons + 1L; }
+    if (secCharOk(ch, 1L) == 0L) { return 0L; }
+    i = i + 1L;
+  }
+  if (colons == 0L) { return 1L; }
+  if (colons < 2L) { return 0L; }
+  long start = 0L;
+  long fields = 0L;
+  i = 0L;
+  while (i <= len) {
+    if (i == len || secU8(bits, i) == 58L) {
+      if (i == start) { return 0L; }
+      fields = fields + 1L;
+      start = i + 1L;
+    }
+    i = i + 1L;
+  }
+  return fields >= 3L ? 1L : 0L;
+}
+
+deRfun securityValid(string ctx): long {
+  int raw = length(ctx);
+  long len = raw;
+  if (len < 1L || len > 255L) { return 0L; }
+  long colons = 0L;
+  long i = 0L;
+  while (i < len) {
+    long ch = (long)ctx[(int)i];
+    if (ch < 32L || ch > 126L) { return 0L; }
+    if (ch == 58L) { colons = colons + 1L; }
+    if (secCharOk(ch, 1L) == 0L) { return 0L; }
+    i = i + 1L;
+  }
+  if (colons == 0L) { return 1L; }
+  if (colons < 2L) { return 0L; }
+  return 1L;
+}
+
+deRfun secFieldIs(long bits, long start, long end, string token): long {
+  int n = length(token);
+  if (end - start != (long)n) { return 0L; }
+  long i = 0L;
+  while (i < (long)n) {
+    long ch = (long)token[(int)i];
+    if (ch < 0L) { ch = ch + 256L; }
+    if (secU8(bits, start + i) != ch) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun secIsSecretRaw(long bits, long len): long {
+  long colons = 0L;
+  long i = 0L;
+  while (i < len) {
+    if (secU8(bits, i) == 58L) { colons = colons + 1L; }
+    i = i + 1L;
+  }
+  if (colons == 0L) {
+    return secFieldIs(bits, 0L, len, "Secret");
+  }
+  long start = 0L;
+  long field = 0L;
+  i = 0L;
+  while (i <= len) {
+    if (i == len || secU8(bits, i) == 58L) {
+      if (field == 2L && secFieldIs(bits, start, i, "secret_t") == 1L) { return 1L; }
+      field = field + 1L;
+      start = i + 1L;
+    }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun securityPermitRaw(long bits, long len, long uid, long gid, long caps, long want): long {
+  long unusedA = uid;
+  long unusedB = gid;
+  if (want == 0L || len <= 0L || (unusedA + unusedB) < 0L) { return 0L; }
+  if (secIsSecretRaw(bits, len) == 1L && secHasCap(caps, SecurityCap) != 1L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+deRfun secFieldIsText(string ctx, long start, long end, string token): long {
+  int n = length(token);
+  if (end - start != (long)n) { return 0L; }
+  long i = 0L;
+  while (i < (long)n) {
+    long ch = (long)token[(int)i];
+    long got = (long)ctx[(int)(start + i)];
+    if (ch < 0L) { ch = ch + 256L; }
+    if (got < 0L) { got = got + 256L; }
+    if (got != ch) { return 0L; }
+    i = i + 1L;
+  }
+  return 1L;
+}
+
+deRfun secIsSecretText(string ctx): long {
+  long len = (long)length(ctx);
+  long colons = 0L;
+  long i = 0L;
+  while (i < len) {
+    if ((long)ctx[(int)i] == 58L) { colons = colons + 1L; }
+    i = i + 1L;
+  }
+  if (colons == 0L) {
+    return secFieldIsText(ctx, 0L, len, "Secret");
+  }
+  long start = 0L;
+  long field = 0L;
+  i = 0L;
+  while (i <= len) {
+    if (i == len || (long)ctx[(int)i] == 58L) {
+      if (field == 2L && secFieldIsText(ctx, start, i, "secret_t") == 1L) { return 1L; }
+      field = field + 1L;
+      start = i + 1L;
+    }
+    i = i + 1L;
+  }
+  return 0L;
+}
+
+deRfun securityPermitText(string ctx, long uid, long gid, long caps, long want): long {
+  long unusedA = uid;
+  long unusedB = gid;
+  if (want == 0L || length(ctx) < 1 || (unusedA + unusedB) < 0L) { return 0L; }
+  if (secIsSecretText(ctx) == 1L && secHasCap(caps, SecurityCap) != 1L) {
+    return -1L;
+  }
+  return 0L;
+}
+
+deRfun secStarts(string path, string prefix): long {
+  int n = length(prefix);
+  if (length(path) < n) { return 0L; }
+  int i = 0;
+  while (i < n) {
+    if (path[i] != prefix[i]) { return 0L; }
+    i = i + 1;
+  }
+  return 1L;
+}
+
+deRfun securityPathContext(string path): string {
+  if (path == "/") { return "system_u:object_r:root_t:s0"; }
+  if (path == "/etc/shadow" || path == "/etc/shadow.test" || path == "/etc/sudoers") {
+    return "system_u:object_r:secret_t:s0";
+  }
+  if (path == "/etc" || secStarts(path, "/etc/") == 1L) { return "system_u:object_r:etc_t:s0"; }
+  if (path == "/tmp" || secStarts(path, "/tmp/") == 1L) { return "system_u:object_r:tmp_t:s0"; }
+  if (path == "/home") { return "system_u:object_r:home_t:s0"; }
+  if (path == "/home/guest" || secStarts(path, "/home/guest/") == 1L) {
+    return "user_u:object_r:user_home_t:s0";
+  }
+  if (path == "/home/root" || secStarts(path, "/home/root/") == 1L) {
+    return "system_u:object_r:admin_home_t:s0";
+  }
+  if (secStarts(path, "/home/") == 1L) { return "user_u:object_r:home_t:s0"; }
+  if (path == "/bin" || secStarts(path, "/bin/") == 1L
+      || path == "/os" || secStarts(path, "/os/") == 1L
+      || path == "/app" || secStarts(path, "/app/") == 1L
+      || path == "/kernel" || secStarts(path, "/kernel/") == 1L
+      || path == "/drivers" || secStarts(path, "/drivers/") == 1L
+      || path == "/lib" || secStarts(path, "/lib/") == 1L) {
+    return "system_u:object_r:bin_t:s0";
+  }
+  if (path == "/dev" || secStarts(path, "/dev/") == 1L) { return "system_u:object_r:device_t:s0"; }
+  if (path == "/var/run" || secStarts(path, "/var/run/") == 1L) { return "system_u:object_r:var_run_t:s0"; }
+  if (path == "/var/log" || secStarts(path, "/var/log/") == 1L) { return "system_u:object_r:var_log_t:s0"; }
+  if (path == "/var" || secStarts(path, "/var/") == 1L) { return "system_u:object_r:var_t:s0"; }
+  if (path == "/boot" || secStarts(path, "/boot/") == 1L) { return "system_u:object_r:boot_t:s0"; }
+  return "system_u:object_r:default_t:s0";
+}

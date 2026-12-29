@@ -8,6 +8,7 @@ import syscall;
 import trap;
 import memory;
 import board;
+import machine;
 import loader;
 import fd;
 import vfs;
@@ -41,7 +42,7 @@ deRfun affinityBit(long mask, long core): long {
 
 deRfun affinitySubset(long mask, long allowed): long {
   long core = 0L;
-  while (core < 8L) {
+  while (core < MachineCoreCount) {
     if (affinityBit(mask, core) != 0L && affinityBit(allowed, core) == 0L) {
       return 0L;
     }
@@ -52,8 +53,8 @@ deRfun affinitySubset(long mask, long allowed): long {
 
 deRfun affinityFirstCores(long online, long which): long {
   long found = 0L;
-  long core = 1L;
-  while (core < 8L) {
+  long core = 0L;
+  while (core < MachineCoreCount) {
     if (affinityBit(online, core) == 1L) {
       if (found == which) {
         return core;
@@ -66,8 +67,8 @@ deRfun affinityFirstCores(long online, long which): long {
 }
 
 deRfun affinityClearSignals(): void {
-  long core = 1L;
-  while (core < 8L) {
+  long core = 0L;
+  while (core < MachineCoreCount) {
     cpuIpiTake(core);
     cpuClearResched(core);
     core = core + 1L;
@@ -78,7 +79,7 @@ deRfun affinityClearSignals(): void {
 deRfun affinitySelfTest(long pid): long {
   long pass = 0L;
   long fail = 0L;
-  long online = cpuOnlineMask() & 254L;
+  long online = cpuOnlineMask() & MachineUserCoreMask;
   long core1 = affinityFirstCores(online, 0L);
   long core2 = affinityFirstCores(online, 1L);
   long core3 = affinityFirstCores(online, 2L);
@@ -211,17 +212,24 @@ deRfun affinitySelfTest(long pid): long {
 
   /* syscall 161/162：EINVAL 由真实分发器返回；pid1 无窗口时 get 是 EFAULT。 */
   long invalidZero = trapEntry(SyscallNo::SchedSetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
-  long invalidBit8 = trapEntry(SyscallNo::SchedSetaffinity, 0L, 256L, 0L, 0L, 0L, 0L);
+  long invalidRange = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L << MachineCoreCount, 0L, 0L, 0L, 0L);
   long invalidCore0 = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L, 0L, 0L, 0L, 0L);
+  long invalidReserved = trapEntry(SyscallNo::SchedSetaffinity, 0L, (1L << 1L) | (1L << 2L), 0L, 0L, 0L, 0L);
   long validSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, maskA, 0L, 0L, 0L, 0L);
   long getNoWindow = trapEntry(SyscallNo::SchedGetaffinity, 0L, 0L, 0L, 0L, 0L, 0L);
   affinityRecordSet(28L, invalidZero);
-  affinityRecordSet(29L, invalidBit8);
+  affinityRecordSet(29L, invalidRange);
   affinityRecordSet(30L, invalidCore0);
   affinityRecordSet(31L, validSet);
   affinityRecordSet(32L, getNoWindow);
-  if (invalidZero == -22L && invalidBit8 == -22L && invalidCore0 == -22L) {
+  if (invalidZero == -22L && invalidRange == -22L && invalidCore0 == -22L) {
     pass = pass | (1L << 10L);
+  } else {
+    fail = fail + 1L;
+  }
+  affinityRecordSet(40L, invalidReserved);
+  if (invalidReserved == -22L) {
+    pass = pass | (1L << 17L);
   } else {
     fail = fail + 1L;
   }
@@ -257,12 +265,14 @@ deRfun affinitySelfTest(long pid): long {
   affinityClearSignals();
 
   /* 空交集：把 core7 暂时标离线，只含 core7 的掩码必须 EINVAL。 */
-  cpuApplyOnlineMask(126L);
-  long offlineSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, 128L, 0L, 0L, 0L, 0L);
-  long onlineRestore = cpuApplyOnlineMask(254L);
+  long onlineSaved = cpuOnlineMask();
+  long offlineMask = onlineSaved - (1L << core3);
+  cpuApplyOnlineMask(offlineMask);
+  long offlineSet = trapEntry(SyscallNo::SchedSetaffinity, 0L, 1L << core3, 0L, 0L, 0L, 0L);
+  long onlineRestore = cpuApplyOnlineMask(onlineSaved);
   affinityRecordSet(38L, offlineSet);
   affinityRecordSet(39L, cpuOnlineMask());
-  if (offlineSet == -22L && onlineRestore == 0L && cpuOnlineMask() == 254L) {
+  if (offlineSet == -22L && onlineRestore == 0L && cpuOnlineMask() == onlineSaved) {
     pass = pass | (1L << 16L);
   } else {
     fail = fail + 1L;

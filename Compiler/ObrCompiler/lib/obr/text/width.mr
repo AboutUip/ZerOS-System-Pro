@@ -1,0 +1,11 @@
+/* Unicode 14.0.0 terminal display width data and helpers.
+   scalar() returns 0 for controls/combining/format characters, 2 for
+   East Asian Wide/Fullwidth and emoji presentation columns, else 1.
+   tab() advances to the next eight-column tab stop. */
+namespace obr {
+namespace width {
+deRfun scalar(long cp): long;
+deRfun tab(long column): long;
+deRfun text(string text): long;
+}
+}

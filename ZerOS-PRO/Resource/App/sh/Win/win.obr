@@ -8,11 +8,6 @@ import obr.text.text;
 
 deRfun winInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   long h = obr::proc::home();
-  long offset = 0L;
-  while (offset <= 1472L) {
-    memory::store64(0L, h + offset);
-    offset = offset + 64L;
-  }
   memory::store64(nr, h);
   memory::store64(a2, h + 128L);
   memory::store64(a1, h + 384L);
@@ -22,6 +17,7 @@ deRfun winInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5):
   memory::store64(a3, h + 640L);
   memory::store64(nr, h + 1024L);
   memory::store64(nr, h + 1088L);
+  memory::store64(0L, h + 1152L);
   return obr::os::svc(16L);
 }
 

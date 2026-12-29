@@ -293,6 +293,17 @@ namespace sema {
     if (findEnum(desc) != nullptr || findClass(desc) != nullptr || findStruct(desc) != nullptr
       || findUnion(desc) != nullptr) expr.typeName = desc;
     if (expr.type == TypeKind::Ptr && desc.size() > 1 && desc.back() == '*') expr.typeName = desc.substr(0, desc.size() - 1);
+    /* 裸指针元素描述与变量槽同形：long* 的点类型放 pointee，枚举名留 typeName。
+       集合方法、下标、for-in 和解引用因此共享同一份精确类型信息。 */
+    if (expr.type == TypeKind::Ptr && expr.pointee == TypeKind::None && !expr.typeName.empty()) {
+      const std::string pointeeName = expr.typeName;
+      const TypeKind pointee = kindOfName(pointeeName);
+      if (pointee != TypeKind::Ptr) {
+        expr.pointee = pointee;
+        if (pointee != TypeKind::Struct && pointee != TypeKind::Union
+          && findEnum(pointeeName) == nullptr) expr.typeName.clear();
+      }
+    }
   }
 
   bool Checker::sameCollection(const Expr& expr, TypeKind kind, const std::string& typeName, const std::string& altName) const {
@@ -327,6 +338,8 @@ namespace sema {
     if (kind == TypeKind::Ptr) {
       if (expr.kind == Expr::Kind::LitNull) return true;
       if (expr.type != TypeKind::Ptr) return false;
+      /* 调用方给出裸指针点类型时逐位一致；类引用 pointee=None，仍允许向基类加宽。 */
+      if (pointee != TypeKind::None && expr.pointee != pointee) return false;
       /* M-D：volatile↔普通指针隐式互转拒绝；都是 volatile 时点类型逐位一致（不放宽）。 */
       if (expr.volatilePointee != volatilePointee) return false;
       if (volatilePointee && (expr.pointee != pointee || expr.typeName != typeName)) return false;

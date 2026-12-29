@@ -1,3 +1,7 @@
 # 路径相对本文件。函数体和头文件在同一目录。
 module obr.fs.fd
 impl fd.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr

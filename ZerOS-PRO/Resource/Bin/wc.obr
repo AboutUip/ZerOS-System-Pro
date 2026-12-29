@@ -17,8 +17,8 @@ import memory;
 import obr.sys.print;
 import obr.proc.exit;
 import obr.proc.proc;
-import obr.proc.yield;
 import obr.text.text;
+import obr.text.width;
 
 struct Count {
   long lines;
@@ -34,15 +34,6 @@ struct Pick {
   long bytes;
   long chars;
   long longest;
-}
-
-deRfun yieldOnce(): void {
-  try {
-    obr::yield::once();
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) { return; }
-  }
 }
 
 deRfun writeErr(long home, string text): void {
@@ -139,29 +130,6 @@ deRfun plantPath(long home, string path): long {
 }
 
 /* 显示宽度近似 GNU wcwidth：组合/控制宽 0，CJK/全角/emoji 宽 2，其余可打印宽 1。 */
-deRfun displayWidth(long cp): long {
-  if (cp < 32L || cp == 127L) { return 0L; }
-  if (cp < 127L) { return 1L; }
-  if (cp >= 768L && cp <= 879L) { return 0L; }
-  if (cp >= 6832L && cp <= 6911L) { return 0L; }
-  if (cp >= 7616L && cp <= 7679L) { return 0L; }
-  if (cp >= 8400L && cp <= 8447L) { return 0L; }
-  if (cp >= 65024L && cp <= 65039L) { return 0L; }
-  if (cp == 8203L || cp == 8204L || cp == 8205L || cp == 65279L) { return 0L; }
-  if (cp >= 8206L && cp <= 8231L) { return 0L; }
-  if (cp >= 4352L && cp <= 4447L) { return 2L; }
-  if (cp >= 11904L && cp <= 42191L) { return 2L; }
-  if (cp >= 44032L && cp <= 55203L) { return 2L; }
-  if (cp >= 63744L && cp <= 64255L) { return 2L; }
-  if (cp >= 65040L && cp <= 65049L) { return 2L; }
-  if (cp >= 65072L && cp <= 65103L) { return 2L; }
-  if (cp >= 65280L && cp <= 65519L) { return 2L; }
-  if (cp >= 65520L && cp <= 65535L) { return 2L; }
-  if (cp >= 127744L && cp <= 129791L) { return 2L; }
-  if (cp >= 131072L && cp <= 262141L) { return 2L; }
-  return 1L;
-}
-
 /* 动态字节缓冲，用于 --files0-from 的名单读取。 */
 deRfun growBytes(long home, long ptr, long oldCap, long oldUsed, long need, long* outCap): long {
   *outCap = oldCap;
@@ -235,10 +203,6 @@ deRfun loadNames(long home, string spec, list[string] names, long* failed): long
   long reading = 1L;
   while (reading == 1L) {
     long status = obr::proc::readInto(home, fd, offset, buf, cap);
-    if (status == 14L || status == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (status != 0L) {
       freeOptional(home, body, bodyCap);
       obr::proc::free(home, buf, cap * 8L);
@@ -378,10 +342,6 @@ deRfun tally(long home, long fd, Count* one, Pick* pick): int {
   long reading = 1L;
   while (reading == 1L) {
     long readStatus = obr::proc::readInto(home, fd, offset, buf, cap);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (readStatus != 0L) {
       obr::proc::free(home, buf, cap * 8L);
       writeErr(home, "wc: read error\n");
@@ -459,13 +419,13 @@ deRfun tally(long home, long fd, Count* one, Pick* pick): int {
                 if (cur > one.longest) { one.longest = cur; }
                 cur = 0L;
               } else if (scalar == 9L) {
-                cur = cur + 8L - (cur % 8L);
+                cur = obr::width::tab(cur);
                 if (cur > one.longest) { one.longest = cur; }
               } else if (scalar == 13L) {
                 if (cur > one.longest) { one.longest = cur; }
                 cur = 0L;
               } else {
-                cur = cur + displayWidth(scalar);
+                cur = cur + obr::width::scalar(scalar);
                 if (cur > one.longest) { one.longest = cur; }
               }
             }

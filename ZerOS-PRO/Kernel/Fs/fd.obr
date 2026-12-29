@@ -12,6 +12,7 @@ import pipe;
 import swaitq;
 import shellcap;
 import machine;
+import fsmeta;
 import obr.sys.nas;
 
 const long FdInitialSlots = 64L;
@@ -40,6 +41,8 @@ class OfdSlot {
   long ptyRole;
   /* 客根句柄。0 表示这一份打开不在客根上。 */
   long nas;
+  long nasPathHash;
+  string nasPath;
 }
 
 /* 每进程 fd 表引用按需倍增，不再预建固定进程上限。 */
@@ -487,6 +490,8 @@ deRfun ofdClaim(long index, long node, long flags, long pipeId): long {
   table[index].ptyId = -1L;
   table[index].ptyRole = 0L;
   table[index].nas = 0L;
+  table[index].nasPathHash = 0L;
+  table[index].nasPath = "";
   ofdCursor(1L, index + 1L);
   return index;
 }
@@ -557,6 +562,8 @@ deRfun ofdPut(long ofd): long {
       obr::nas::close(table[ofd].nas);
     }
     table[ofd].nas = 0L;
+    table[ofd].nasPathHash = 0L;
+    table[ofd].nasPath = "";
     table[ofd].node = 0L;
     table[ofd].offset = 0L;
     table[ofd].flags = 0L;
@@ -594,6 +601,61 @@ deRfun fdNasSet(long ofd, long handle): void {
     return;
   }
   table[ofd].nas = handle;
+}
+
+deRfun fdNasSetHash(long ofd, long hash): void {
+  if (ofd < 0L) {
+    return;
+  }
+  array[OfdSlot] table = ofdSlots();
+  if (ofd >= (long)length(table) || table[ofd] == null) {
+    return;
+  }
+  table[ofd].nasPathHash = hash;
+}
+
+deRfun fdNasSetCounted(long ofd, long counted): void {
+  string path = vfsCountedText(counted);
+  if ((long)length(path) < 1L) { return; }
+  array[OfdSlot] table = ofdSlots();
+  if (ofd < 0L || ofd >= (long)length(table) || table[ofd] == null) { return; }
+  table[ofd].nasPath = path;
+  table[ofd].nasPathHash = fsEventPathHash(path);
+}
+
+/* NAS rename 已提交后，源及其后代的打开对象跟随新路径；被覆盖目标的打开对象
+   保留旧路径/hash，写事件不会误记到替换后的新对象。 */
+deRfun fdNasRenamePaths(string oldPath, string newPath): void {
+  long oldLength = (long)length(oldPath);
+  if (oldLength < 1L || (long)length(newPath) < 1L) { return; }
+  array[OfdSlot] table = ofdSlots();
+  long index = 0L;
+  while (index < (long)length(table)) {
+    OfdSlot slot = table[index];
+    if (slot != null && slot.refs > 0L && slot.nas > 0L) {
+      string path = slot.nasPath;
+      long pathLength = (long)length(path);
+      long match = pathLength == oldLength ? 1L : 0L;
+      if (pathLength > oldLength && (long)path[oldLength] == 47L) { match = 1L; }
+      long cursor = 0L;
+      while (match == 1L && cursor < oldLength) {
+        if (cursor >= pathLength || (long)path[cursor] != (long)oldPath[cursor]) { match = 0L; }
+        cursor = cursor + 1L;
+      }
+      if (match == 1L) {
+        string suffix = path.sub(oldLength, pathLength - oldLength);
+        slot.nasPath = newPath + suffix;
+        slot.nasPathHash = fsEventPathHash(slot.nasPath);
+      }
+    }
+    index = index + 1L;
+  }
+}
+
+deRfun fdNasPathText(long ofd): string {
+  array[OfdSlot] table = ofdSlots();
+  if (ofd < 0L || ofd >= (long)length(table) || table[ofd] == null) { return ""; }
+  return table[ofd].nasPath;
 }
 
 deRfun fdOfd(long table, long fd): long {
@@ -662,7 +724,8 @@ deRfun fdPty(long table, long fd, long role): long {
   return tableOfd[ofd].ptyId;
 }
 
-/* 阻塞读写对应的每对象事件等待队列；0 表示该对象暂未接事件，保留轮询回退。 */
+/* 阻塞读写对应的每对象事件等待队列。返回 -11 的对象必须在这里给出队列；
+   0 只保留给不会返回 -11 的对象，调度层仍会在无队列时走重试回退而不泄漏 -11。 */
 deRfun fdWaitQueue(long table, long fd, long writing): long {
   long ofd = fdOfd(table, fd);
   if (ofd < 0L) {
@@ -914,6 +977,8 @@ deRfun fdRead(long table, long fd, long count): long {
   return got;
 }
 
+/* 阻塞读写遇到 -11 只表示当前不可进行，由 dispatch/park 挂起重试；
+   客程序只会看到 0 字节 EOF、实际字节数或真实错误。 */
 deRfun fdReadUser(long table, long fd, long address, long count): long {
   long ofd = fdOfd(table, fd);
   if (ofd < 0L) {
@@ -1052,6 +1117,7 @@ deRfun fdReadAtUser(long table, long fd, long address, long offset, long count):
   return fdReadUser(table, fd, address, count);
 }
 
+/* 写方向与读方向同契约：-11 留在内核等待层，不交回客程序。 */
 deRfun fdWriteUser(long table, long fd, long address, long count): long {
   long ofd = fdOfd(table, fd);
   if (ofd < 0L) {
@@ -1092,6 +1158,9 @@ deRfun fdWriteUser(long table, long fd, long address, long count): long {
       return -5L;
     }
     tableOfd[ofd].offset = tableOfd[ofd].offset + wrote;
+    if (wrote > 0L) {
+      fsEventHash(tableOfd[ofd].nasPathHash, FsEventModify);
+    }
     return wrote;
   }
   long node = tableOfd[ofd].node;
@@ -1213,6 +1282,19 @@ deRfun fdIsPipe(long table, long fd): long {
   }
   array[OfdSlot] tableOfd = ofdSlots();
   return tableOfd[ofd].pipeId != 0L ? 1L : 0L;
+}
+
+/* poll 只查询管道读端状态；写端、非管道和无效 fd 都按 -22 拒绝。 */
+deRfun fdPipeReadable(long table, long fd): long {
+  long ofd = fdOfd(table, fd);
+  if (ofd < 0L) {
+    return -22L;
+  }
+  array[OfdSlot] tableOfd = ofdSlots();
+  if (tableOfd[ofd].pipeId == 0L || tableOfd[ofd].flags != 0L) {
+    return -22L;
+  }
+  return pipeReadable(tableOfd[ofd].pipeId);
 }
 
 deRfun fdNode(long table, long fd): long {

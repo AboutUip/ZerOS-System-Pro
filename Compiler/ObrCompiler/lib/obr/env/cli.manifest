@@ -1,0 +1,4 @@
+# 路径相对本文件。公开无 home 命令行解析。
+module obr.env.cli
+impl cli.obr
+impl ../sys/status.obr

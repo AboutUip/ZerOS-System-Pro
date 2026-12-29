@@ -5,38 +5,26 @@ import board;
 import obr.sys.os;
 import obr.text.text;
 
+/* 任务迁移后本核 boundOrigin 会改变；每次读取实时窗口，不能缓存首次查询值。 */
 deRfun obr::sys::home(): long {
   return query(1L, 8L, obr::os::core());
 }
 
 /* 用户帧 = ADR-002 的 256 B TrapFrame：16 GPR + 5 metadata + reserved + hw。
-   rax 是 syscall 号/返回，参数在 rdi/rsi/rdx/r10/r8/r9；svc(16) 是 过渡运输。 */
+   rax 是 syscall 号/返回，参数在 rdi/rsi/rdx/r10/r8/r9；svc(16) 是 过渡运输。
+   只写本 ABI 实际读取的号、六个参数和 errno 槽，避免每次清空整个 256 B 帧。 */
 deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   long h = obr::sys::home();
   memory::store64(nr, h);
-  memory::store64(0L, h + 64L);
   memory::store64(a2, h + 128L);
-  memory::store64(0L, h + 192L);
-  memory::store64(0L, h + 256L);
-  memory::store64(0L, h + 320L);
   memory::store64(a1, h + 384L);
   memory::store64(a0, h + 448L);
   memory::store64(a4, h + 512L);
   memory::store64(a5, h + 576L);
   memory::store64(a3, h + 640L);
-  memory::store64(0L, h + 704L);
-  memory::store64(0L, h + 768L);
-  memory::store64(0L, h + 832L);
-  memory::store64(0L, h + 896L);
-  memory::store64(0L, h + 960L);
   memory::store64(nr, h + 1024L);
   memory::store64(nr, h + 1088L);
   memory::store64(0L, h + 1152L);
-  memory::store64(0L, h + 1216L);
-  memory::store64(0L, h + 1280L);
-  memory::store64(0L, h + 1344L);
-  memory::store64(0L, h + 1408L);
-  memory::store64(0L, h + 1472L);
   long reply = obr::os::svc(0x10L);
   obr::sys::sigdispatch();
   return reply;
@@ -212,16 +200,22 @@ deRfun obr::sys::sigaction(long sig, fn(long): void handler, long action): long 
   return obr::sys::invoke(137L, sig, action, 0L, 0L, 0L, 0L);
 }
 
-/* 在每次 syscall 返回后交付 handled 信号；inSignal 防重入，sigwait 时暂停。 */
+/* 在每次 syscall 返回后交付 handled 信号；inSignal 防重入，sigwait 时暂停。
+   只有旧 sigaction(action=2) 安装过用户 handler 时才需要轮询 sigpending；
+   普通命令和没有旧 handler 的程序不再为每次 syscall 多发一次 138 号系统调用。 */
 deRfun obr::sys::sigdispatch(): void {
   static var[long] inSignal = 0L;
-  if (inSignal == 1L || obr::sys::sigWaitState(0L, 0L) == 1L) {
+  if (inSignal == 1L || obr::sys::sigWaitState(0L, 0L) == 1L
+      || obr::sys::sigHandledState(0L, 0L) != 1L) {
     return;
   }
   inSignal = 1L;
   long loop = 0L;
   while (loop < 16L) {
     long pending = obr::sys::sigpending();
+    if (pending == 0L) {
+      break;
+    }
     long blocked = obr::sys::sigBlockedState(0L, 0L);
     long index = 1L;
     long found = 0L;

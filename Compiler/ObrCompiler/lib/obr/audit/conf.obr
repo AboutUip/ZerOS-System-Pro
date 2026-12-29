@@ -1,33 +1,16 @@
-/* 只按键读这一次配置。不改时钟，不改页大小函数，不写配置。
-   调用方写 ask(key)，不写 home，也不写系统调用号。
-   这一文件只做这一件事：调用 obr::sys::invoke(95, key, 0, 0, 0, 0, 0)。
-   95 留在这个函数里。不 import obr.sys.os，不 import memory，不改 obr.sys 的签名。
-   不调用 obr::clock::scale，也不调用 obr::span::octets。
-   key 原样送进去。0、正数和负数调用前都不拒绝。
-   内核按运行时布局回答：键 0 ARG_MAX、2 CLK_TCK、4 动态 OPEN_MAX、
-   30 页大小、84 在线核数、200 LINE_MAX、201 NAME_MAX、202 PATH_MAX。
-   未知键交回 -22。成功值不是固定白名单，按内核交回的非负数原样返回。
-   -22 收成 Argument，号码 114。114 是新的，不复用 111。
-   其余负数收成 Denied，号码 -1；原来的号码不交出去。
-   不使用 1 到 113 当状态号。不新增指令。
-   这一片不是整库升级。 */
+/* 兼容入口：配置查询统一走私有 ABI；旧 Status 枚举值保持不变。 */
 #VERSION 2
 import obr.audit.conf;
-import obr.sys;
+import obr.abi.core;
+import obr.sys.status;
 
 @Fails deRfun obr::conf::ask(long key): long {
-  /* (1) 95 留在这一函数。a0 是 key，原样送进去。后五个参数是 0。
-     这里不比较 key，也不拒绝。0 和负数都继续往下走。
-     不取 home。不调用 obr::clock::scale，也不调用 obr::span::octets。 */
-  long status = obr::sys::invoke(95L, key, 0L, 0L, 0L, 0L, 0L);
-  /* (2) 成功把交回的 long 原样返回，不抛出。0 和任意正数都是有效回值。 */
+  long status = obr::abi::sysconf(key);
   if (status >= 0L) {
     return status;
   }
-  /* (3) 内核交回 -22。收成 Argument，号码 114。原来的 -22 不交出去。 */
   if (status == -22L) {
     throw fail.of(obr::conf::Status::Argument);
   }
-  /* (4) 其余负数收成 Denied，号码 -1。不使用 1 到 113。 */
   throw fail.of(obr::conf::Status::Denied);
 }

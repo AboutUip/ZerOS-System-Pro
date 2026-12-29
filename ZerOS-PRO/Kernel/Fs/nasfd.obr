@@ -14,12 +14,40 @@ import proc;
 import audit;
 import guestdir;
 import memory;
+import security;
+import fsmeta;
 import obr.sys.nas;
 
 /* 服务 10 的可选模式口。客程序不共享头文件，mkdir.obr 里有一份相同的数。 */
 const long NasMkdirTagSlot = 384L;
 const long NasMkdirValueSlot = 448L;
 const long NasMkdirModeTag = 0x5A45524F534D4B44L;
+const long NasMkdirContextTagSlot = 512L;
+const long NasMkdirContextLenSlot = 576L;
+const long NasMkdirContextBits = 2048L;
+const long NasMkdirContextTag = 0x5A45524F534D4B43L;
+
+deRfun nasfdParentInfo(long counted, long* pmode, long* puid, long* pgid): long {
+  long len = memory::load64(counted);
+  if (len < 1L || len > 8192L) { return -1L; }
+  long cut = len;
+  while (cut > 1L && memory::loadOctet(counted + 64L + (cut - 1L) * 8L) != 47L) {
+    cut = cut - 1L;
+  }
+  long parentLen = cut > 1L ? cut - 1L : 1L;
+  memory::store64(parentLen, counted);
+  long kind = 0L; long size = 0L; long mode = 0L; long uid = 0L; long gid = 0L;
+  long dev = 0L; long ino = 0L; long nlink = 1L; long ctxLen = 0L;
+  long st = obr::nas::statxAt(counted, &kind, &size, &mode, &uid, &gid, &dev, &ino, &nlink, 0L, 0L, &ctxLen);
+  memory::store64(len, counted);
+  if (st == 0L) {
+    *pmode = mode;
+    *puid = uid;
+    *pgid = gid;
+    return 0L;
+  }
+  return -1L;
+}
 
 deRfun nasErrno(long status): long {
   if (status == 2L) {
@@ -74,7 +102,7 @@ deRfun nasfdParentDenied(long counted, long len): long {
   if (nasPermitParent(counted, pid, procCapsEffective(pid)) != 0L) {
     return 1L;
   }
-  /* ????????????????????? */
+  /* 截掉末级名字，只解析到父目录，再恢复原路径上的斜杠。 */
   long cut = len;
   while (cut > 1L) {
     if (memory::loadOctet(counted + 64L + (cut - 1L) * 8L) == 47L) {
@@ -185,11 +213,19 @@ deRfun nasfdOpen(long table, long path, long flags, long node): long {
   }
   if (created == 1L) {
     long newMode = 438L & ~procUmask(pid, 0L, 0L);
-    long mst = obr::nas::metaAt(counted, newMode, procEuid(pid), procEgid(pid));
+    long pMode = 0L; long pUid = 0L; long pGid = 0L;
+    long newGid = procEgid(pid);
+    if (nasfdParentInfo(counted, &pMode, &pUid, &pGid) == 0L && (long)(pMode & 1024L) != 0L) {
+      newGid = pGid;
+    }
+    long mst = obr::nas::metaAt(counted, newMode, procEuid(pid), newGid);
     if (mst != 0L) {
       obr::nas::close(handle);
       return nasErrno(mst);
     }
+    fsEventCounted(counted, FsEventCreate);
+  } else if (mode != 0L) {
+    fsEventCounted(counted, FsEventModify);
   }
   long anchor = node;
   if (anchor < 0L) {
@@ -201,6 +237,7 @@ deRfun nasfdOpen(long table, long path, long flags, long node): long {
     return ofd;
   }
   fdNasSet(ofd, handle);
+  fdNasSetCounted(ofd, counted);
   long index = fdTakeSlot(table, ofd);
   if (index < 0L) {
     ofdPut(ofd);
@@ -243,6 +280,9 @@ deRfun nasfdUnlink(long home): long {
   if (nasfdParentDenied(counted, memory::load64(counted)) == 1L) {
     return -1L;
   }
+  if (nasStickyDenied(counted, pid, procCapsEffective(pid)) == 1L) {
+    return -1L;
+  }
   if (node >= 0L) {
     if (vfsSystem(node) == 1L) {
       return -1L;
@@ -257,11 +297,13 @@ deRfun nasfdUnlink(long home): long {
     if (seen != 0L && seen != 2L) {
       return nasErrno(seen);
     }
+    fsEventCounted(counted, FsEventDelete);
     auditAppend(pid, 16L, node, 0L, 0L);
     return 0L;
   }
   long seen = obr::nas::unlinkAt(counted);
   if (seen == 0L) {
+    fsEventCounted(counted, FsEventDelete);
     auditAppend(pid, 16L, 0L, 0L, 0L);
     return 0L;
   }
@@ -297,13 +339,34 @@ deRfun nasfdMkdir(long home): long {
   /* 先抄走可选模式。NAS 请求走监督核槽，不依赖调用者的 home，但这里仍先固定下来。 */
   long mode = 493L & ~procUmask(pid, 0L, 0L);
   if (memory::load64(home + NasMkdirTagSlot) == NasMkdirModeTag) {
-    mode = memory::load64(home + NasMkdirValueSlot) & 511L;
+    mode = memory::load64(home + NasMkdirValueSlot) & 4095L;
+  }
+  long hasContext = 0L;
+  long contextLen = 0L;
+  if (memory::load64(home + NasMkdirContextTagSlot) == NasMkdirContextTag) {
+    contextLen = memory::load64(home + NasMkdirContextLenSlot);
+    if (contextLen < 0L || contextLen > 255L) { return 13L; }
+    if (contextLen > 0L) {
+      if (procCap(pid, SecurityCap) != 1L) { return -1L; }
+      if (securityValidRaw(home + NasMkdirContextBits, contextLen) == 0L) { return 13L; }
+      hasContext = 1L;
+    }
+  }
+  long gid = procEgid(pid);
+  long pMode = 0L; long pUid = 0L; long pGid = 0L;
+  if (nasfdParentInfo(counted, &pMode, &pUid, &pGid) == 0L && (long)(pMode & 1024L) != 0L) {
+    mode = mode | 1024L;
+    gid = pGid;
   }
   long made = obr::nas::mkdirAt(counted);
   if (made != 0L) {
     return nasErrno(made);
   }
-  long stamped = obr::nas::metaAt(counted, mode, procEuid(pid), procEgid(pid));
+  long stamped = obr::nas::metaAt(counted, mode, procEuid(pid), gid);
+  if (stamped == 0L && hasContext == 1L) {
+    stamped = obr::nas::setxattrAt(counted, "security.selinux", home + NasMkdirContextBits, contextLen);
+  }
+  fsEventCounted(counted, FsEventCreate);
   auditAppend(pid, 15L, 0L, mode, stamped);
   if (stamped != 0L) {
     return nasErrno(stamped);
@@ -343,6 +406,9 @@ deRfun nasfdUtime(long home): long {
   long status = obr::nas::utimeAt(counted, access, modify);
   if (status != 0L) {
     return nasErrno(status);
+  }
+  if (modify != 0L) {
+    fsEventCounted(counted, FsEventAttrib);
   }
   return 0L;
 }

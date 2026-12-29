@@ -4,39 +4,30 @@
    接受 -h 和 --help：用法写到标准输出，然后退出 0。
    不认识的旗标写 true: invalid option，退出 1。
    还缺、库做不到：--version。obr.fs、obr.text、obr.proc、obr.env、obr.stat
-   都没有这条命令的版本字符串，这里不假装印出版本。
-   obr.env.args 的清单写了 ../text/num.obr，obrc 报「清单路径不能包含 ..」，
-   所以这里不 import 它。取词仍按它的规则：下标 0 是程序名，一项一个旗标。 */
+   都没有这条命令的版本字符串，这里不假装印出版本。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
 deRfun stop(long code): int {
+  if (obr::stdout::flush() < 0L) {
+    obr::stderr::write("true: write error\n");
+    if (code == 0L) {
+      code = 1L;
+    }
+  }
   obr::exit::once(code);
   return 0;
 }
 
 deRfun err(string text): void {
-  try {
-    obr::fd::write(2L, text);
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == 0L) {
-      return;
-    }
-  }
+  obr::stderr::write(text);
 }
 
 deRfun help(): int {
-  long home = obr::proc::home();
-  if (obr::print::text(home, "usage: true [-h] [--help] [--] [operand...]\n") != 0L) {
-    err("true: write error\n");
-    return stop(1L);
-  }
-  if (obr::print::flush(home) != 0L) {
+  if (obr::stdout::text("usage: true [-h] [--help] [--] [operand...]\n") != 0L) {
     err("true: write error\n");
     return stop(1L);
   }

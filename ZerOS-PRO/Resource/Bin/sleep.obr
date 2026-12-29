@@ -3,41 +3,29 @@
    小数只留小数点后前四位，再往后的截掉。(这四位 + 5) / 10 四舍五入到毫秒。
    满 1000 进到秒。整数部分超过 1000000 秒则拒绝。
    单独一项 -- 之后是操作数。-h 和 --help 把用法写到标准输出，然后退出 0。
-   一项一个参数，不把短旗标粘成一串，不认等号后面的值。值是下一项。
+   一项一个参数，不把短旗标粘成一串，不认等号后面的值。
    下标 0 是程序名。以 - 开头、从第二格起又不是十进制数的词，写 sleep: invalid option。
    纯数字的 -1 带减号，按负数拒绝，写 sleep: invalid time interval。
-   暂停用 obr.proc.rest 的 span，一次交出整秒和剩余毫秒换成的纳秒。
-   库做不到、因此没有的旗标：--version（obr.fs、obr.text、obr.proc、obr.env、obr.stat
-   没有版本字符串）。s/m/h/d 后缀不是旗标，这条仍只要一个秒数。    当前 obrc 对 obr.env.args 的清单报「清单路径不能包含 .. ../text/num.obr」，这里不 import 该模块。规则仍按那一份。
-*/
+   暂停用 obr.time.stamp 的睡眠接口。
+   库做不到、因此没有的旗标：--version。s/m/h/d 后缀不是旗标，这条仍只要一个秒数。 */
+#VERSION 2
 #DYN
-import obr.sys.print;
-import obr.sys.oct;
-import obr.proc.proc;
+import obr.sys.stdout;
+import obr.sys.stderr;
 import obr.proc.exit;
-import obr.proc.rest;
+import obr.time.stamp;
 
 deRfun usage(): string {
   return "usage: sleep [-h|--help] [--] seconds\n";
 }
 
-deRfun writeErr(long home, string text): void {
-  int raw = length(text);
-  long count = raw;
-  long index = 0L;
-  long base = obr::proc::bytes(home);
-  while (index < count) {
-    char ch = text[(int)index];
-    long bit = ch;
-    obr::oct::put(base + index * 8L, 0L, bit);
-    index = index + 1L;
-  }
-  if (count > 0L) {
-    obr::proc::write(home, 2L, 0L, count);
-  }
-}
-
 deRfun stop(long code): int {
+  if (obr::stdout::flush() < 0L) {
+    obr::stderr::write("sleep: write error\n");
+    if (code == 0L) {
+      code = 1L;
+    }
+  }
   obr::exit::once(code);
   if (code == 0L) {
     return 0;
@@ -45,9 +33,11 @@ deRfun stop(long code): int {
   return 1;
 }
 
-deRfun help(long home): int {
-  obr::print::text(home, usage());
-  obr::print::flush(home);
+deRfun help(): int {
+  if (obr::stdout::text(usage()) != 0L) {
+    obr::stderr::write("sleep: write error\n");
+    return stop(1L);
+  }
   return stop(0L);
 }
 
@@ -143,7 +133,6 @@ deRfun leadReady(string word): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   int count = length(args);
   int index = 1;
   long opt = 1L;
@@ -155,9 +144,9 @@ deRfun main(array[string] args): int {
       index = index + 1;
       opt = 0L;
     } else if (word == "-h" || word == "--help") {
-      return help(home);
+      return help();
     } else if (leadReady(word) == 1L) {
-      writeErr(home, "sleep: invalid option\n");
+      obr::stderr::write("sleep: invalid option\n");
       return stop(1L);
     } else {
       opt = 0L;
@@ -170,23 +159,23 @@ deRfun main(array[string] args): int {
     cursor = cursor + 1;
   }
   if (found == 0L) {
-    writeErr(home, "sleep: missing operand\n");
+    obr::stderr::write("sleep: missing operand\n");
     return stop(1L);
   }
   if (found > 1L) {
-    writeErr(home, "sleep: too many arguments\n");
+    obr::stderr::write("sleep: too many arguments\n");
     return stop(1L);
   }
   long seconds = 0L;
   long millis = 0L;
   if (scale(operand, &seconds, &millis) == 0L) {
-    writeErr(home, "sleep: invalid time interval\n");
+    obr::stderr::write("sleep: invalid time interval\n");
     return stop(1L);
   }
   try {
-    obr::rest::span(seconds, millis * 1000000L)?;
+    obr::stamp::sleep(seconds, millis * 1000000L)?;
   } catch (fail bad) {
-    writeErr(home, "sleep: invalid time interval\n");
+    obr::stderr::write("sleep: invalid time interval\n");
     return stop(1L);
   }
   return stop(0L);

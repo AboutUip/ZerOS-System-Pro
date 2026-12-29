@@ -4,8 +4,8 @@
    这里不返回到调用方。 */
 #VERSION 2
 import obr.proc.exit;
-import obr.proc.proc;
+import obr.abi.core;
 
 export deRfun obr::exit::once(long code): long {
-  return obr::proc::exit(obr::proc::home(), code);
+  return obr::abi::exit(code);
 }

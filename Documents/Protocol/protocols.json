@@ -232,7 +232,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Expansion/ZXD2.schema.json",
         "version": 2,
-        "sha256": "ecbf08df4b03ffbb96671ddfc873c6b2bc016ee25ab8d75d2e552002b8bf5310"
+        "sha256": "df4a860fa7abc2ba991e375194a16fd9ced1689408ce7e5de3cd39641d5a3d51"
       },
       "consumers": [
         {
@@ -241,7 +241,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "01c595f1d9bc2733fd4587d74e6997d7595ac41908c0991c1f4d3acf284dcbea"
+      "documentSha256": "188c3e06cb4b7fbbdd61fd207c28947b19c50b05df2fae630ccbe7888c29b5c1"
     },
     {
       "id": "ZSP2",
@@ -282,7 +282,7 @@
       "schema": {
         "path": "Documents/Protocol/PhysicalHardware/Nas/ZNP2.schema.json",
         "version": 2,
-        "sha256": "a6f711f7edd09dc4a1e7a1a3972e053b6019958997120875d67f2a614638f337"
+        "sha256": "d46a95552aaa73a33720e3c6586d50610e2b9ca3f2af135414d5429c83f917c1"
       },
       "consumers": [
         {
@@ -291,7 +291,7 @@
         }
       ],
       "consumerPhase": "P1",
-      "documentSha256": "6ba8b172428eeb8ba465734765451f43dffc12e88d2a49e64e8f7b7cda7c2b23"
+      "documentSha256": "7c54d9c0785cada24c375384e5541bd174f27c10d78f3db70f544d95616a41ba"
     },
     {
       "id": "ZNC2",

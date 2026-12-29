@@ -1,0 +1,21 @@
+/* Shared backslash escape parser for echo/printf and other text tools.
+   Units are bytes stored eight bits apart at addr. parse() returns one
+   decoded item per call without interpreting policy (unknown/invalid/stop
+   are reported to the caller). */
+const long EscKindChar = 0L;
+const long EscKindByte = 1L;
+const long EscKindScalar = 2L;
+const long EscKindStop = 3L;
+const long EscKindUnknown = 4L;
+const long EscKindInvalid = 5L;
+const long EscKindBackslash = 6L;
+
+namespace obr {
+namespace escape {
+deRfun valid(long scalar): long;
+deRfun parse(long addr, long count, long index, long* kind, long* value, long* next): void;
+deRfun utf8Len(long scalar): long;
+deRfun utf8Pack(long scalar): long;
+deRfun encode(long dest, long scalar): long;
+}
+}

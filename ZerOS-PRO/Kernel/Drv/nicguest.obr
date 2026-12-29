@@ -1,9 +1,36 @@
 /* 客程序够到扩展口的唯一入口。
    做：服务 41 探测，42 发送，43 接收，44 自检，45 配线，都调用已经有的 niccore。
-   不做：不组以太网，不读路径，不画控制台，不另建页表。 */
+   不做：不组以太网，不读路径，不画控制台，不另建页表。
+   niccore 最终交给 host offer/carry 的地址是裸机器位地址；服务边界必须先把
+   (address, length) 约束到调用者自己的窗口内，否则收发帧会越权读写内核或其他进程。 */
 import nicguest;
 import niccore;
 import user;
+import proc;
+import memory;
+
+const long NicMaxFrameBytes = 1048576L;
+
+deRfun nicGuestRange(long core, long home, long length, long allowZero): long {
+  long address = memory::load64(home + 192L);
+  if (address < 0L || address % 8L != 0L) {
+    return -7L;
+  }
+  if (length < 0L || length > NicMaxFrameBytes) {
+    return -7L;
+  }
+  if (length == 0L) {
+    return allowZero == 1L ? 0L : -7L;
+  }
+  long pid = procByCore(core);
+  if (pid < 1L) {
+    return -14L;
+  }
+  if (procUserAccessOk(pid, address / 8L, length) == 0L) {
+    return -14L;
+  }
+  return 0L;
+}
 
 deRfun nicGuest(long core, long service): long {
   long home = userHome(core);
@@ -14,9 +41,17 @@ deRfun nicGuest(long core, long service): long {
     return niccore::probe(home);
   }
   if (service == 42L) {
+    long checked = nicGuestRange(core, home, memory::load64(home + 128L), 0L);
+    if (checked != 0L) {
+      return checked;
+    }
     return niccore::send(home);
   }
   if (service == 43L) {
+    long checked = nicGuestRange(core, home, memory::load64(home + 128L), 1L);
+    if (checked != 0L) {
+      return checked;
+    }
     return niccore::receive(home);
   }
   if (service == 44L) {

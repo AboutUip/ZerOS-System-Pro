@@ -21,3 +21,10 @@
 |<a id="n12"></a>12|`setmeta`|mode uid gid modified path:text -> - ; 原子修改权限、属主、组与时间|
 |<a id="n13"></a>13|`resize`|handle length -> - ; 扩展部分逻辑零|
 |<a id="n14"></a>14|`syncdir`|path:text -> - ; 持久化本目录此前的变更|
+|<a id="n15"></a>15|`stat64`|path:text -> meta64 ; 64 位 size、i64 纳秒 modified、完整 mode、uid、gid|
+|<a id="n16"></a>16|`write64`|handle offset:u64 data:bytes -> written ; 64 位偏移写入，返回已接收前缀 B|
+|<a id="n17"></a>17|`statx`|path:text -> statx ; 完整 12 位 mode、稳定 dev/ino/nlink、generation 与安全上下文|
+|<a id="n18"></a>18|`getxattr`|path:text name:text -> value:bytes ; 扩展属性值，不存在 NOTFOUND|
+|<a id="n19"></a>19|`setxattr`|path:text name:text value:bytes -> - ; 写入 user.*/trusted.*/security.* 扩展属性|
+|<a id="n20"></a>20|`listxattr`|path:text -> names:bytes ; NUL 分隔的属性名，无属性为空|
+|<a id="n21"></a>21|`removexattr`|path:text name:text -> - ; 删除扩展属性，不存在 NOTFOUND|

@@ -1,0 +1,24 @@
+/* 统一目录接口。调用方给路径，得到带元数据的目录项列表或名字列表。
+   不通过单个字段微模块拼装；失败是 @Fails，状态使用 obr.sys.status::Status。 */
+import obr.fs.info;
+
+namespace obr {
+namespace directory {
+/* 一项目录记录。 */
+struct Entry {
+  string name;
+  obr::info::Kind kind;
+  long size;
+  long mode;
+  long uid;
+  long gid;
+  long access;
+  long modify;
+  long change;
+}
+/* 列出目录项，保留服务返回的顺序。 */
+@Fails deRfun list(string path): list[obr::directory::Entry];
+/* 只列出名字，顺序与 list 相同。 */
+@Fails deRfun names(string path): list[string];
+}
+}

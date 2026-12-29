@@ -29,7 +29,8 @@ for (const retired of [
   assert.equal(line.includes(retired), false, `line.obr retired ${retired}`);
 }
 for (const required of [
-  "import obr.proc.proc;",
+  "import obr.abi.core;",
+  "obr::abi::alloc(bits)",
   "deRfun ensureLine(long state, long need): long",
   "deRfun ensureStash(long state, long need): long",
   "deRfun ensureHistTable(long state, long need): long",

@@ -26,7 +26,7 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${suffix}`);
 for (const [label, tool] of [["obrc", obrc], ["obrld", obrld]]) {
   assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
@@ -56,7 +56,7 @@ async function loadRuntime() {
 const { Runtime } = await loadRuntime();
 const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
 const examples = path.join(repo, "Compiler/ObrCompiler/examples");
-const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
+const libInclude = process.env.OBRC ? path.join(path.dirname(obrc), "lib") : path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 const nicInclude = path.join(repo, "Driver/Nic");

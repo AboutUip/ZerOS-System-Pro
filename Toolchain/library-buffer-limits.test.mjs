@@ -16,6 +16,7 @@ const ioMr = read("Compiler/ObrCompiler/lib/obr/sys/io.mr");
 const print = read("Compiler/ObrCompiler/lib/obr/sys/print.obr");
 const printMr = read("Compiler/ObrCompiler/lib/obr/sys/print.mr");
 const term = read("Compiler/ObrCompiler/lib/obr/term/out.obr");
+const abiObr = read("Compiler/ObrCompiler/lib/obr/abi/core.obr");
 
 assert.ok(!io.includes("512L + 4096L * 8L"), "line reader cache no longer fixed at 4 KiB");
 assert.ok(io.includes("const long LineCacheOctets = 262144L;"), "line cache matches 256 KiB data window");
@@ -35,8 +36,10 @@ assert.ok(printMr.includes("262144"), "print.mr documents the unified buffer");
 assert.ok(!term.includes("TermOutWindowOctets"), "term.out no longer has a 256 KiB window cap constant");
 assert.ok(!term.includes("const long TermOutWindowOctets"), "term.out no longer chunks through 262144 window");
 assert.ok(!term.includes("memory::move"), "term.out no longer copies scratch into window via memory::move");
-assert.ok(term.includes("TermOutDirectOctets = 4194304L"), "term.out uses direct service 79 chunks");
-assert.ok(term.includes("obr::proc::writeFrom"), "term.out writes directly from scratch");
-assert.ok(term.includes("while (sent < count)"), "term.out loops arbitrary lengths");
+assert.ok(abiObr.includes("AbiDirectWriteOctets = 4194304L"), "direct text writer uses service 79 chunks");
+assert.ok(abiObr.includes("obr::proc::writeFrom"), "direct text writer writes from scratch in private ABI");
+assert.ok(abiObr.includes("while (sent < count)"), "direct text writer loops arbitrary lengths");
+assert.ok(term.includes("obr::abi::writeTextDirect"), "term.out delegates direct streaming write to ABI");
+assert.equal(term.includes("obr::proc::"), false, "term.out does not call raw home-taking proc API");
 
 console.log("library-buffer-limits: io/print/term unified 256 KiB window, dynamic line cache, direct >256 KiB streaming");

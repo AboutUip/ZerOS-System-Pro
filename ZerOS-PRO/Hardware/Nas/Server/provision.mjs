@@ -156,18 +156,25 @@ export function seedVolumeMeta() {
       metadata = parsed;
     }
   }
+  const etc = "system_u:object_r:etc_t:s0";
+  const homeCtx = "system_u:object_r:home_t:s0";
+  const guestCtx = "user_u:object_r:user_home_t:s0";
+  const rootCtx = "system_u:object_r:admin_home_t:s0";
+  const tmpCtx = "system_u:object_r:tmp_t:s0";
+  const secret = "system_u:object_r:secret_t:s0";
   const defaults = {
-    "/home/root": { mode: 448, uid: 0, gid: 0 },
-    "/home/guest": { mode: 448, uid: 1000, gid: 1000 },
-    "/etc": { mode: 493, uid: 0, gid: 0 },
-    "/home": { mode: 493, uid: 0, gid: 0 },
-    "/tmp": { mode: 511, uid: 0, gid: 0 },
-    "/etc/passwd": { mode: 420, uid: 0, gid: 0 },
-    "/etc/shadow": { mode: 384, uid: 0, gid: 0 },
-    "/etc/group": { mode: 420, uid: 0, gid: 0 },
-    "/etc/sudoers": { mode: 288, uid: 0, gid: 0 },
-    "/etc/init.conf": { mode: 420, uid: 0, gid: 0 },
-    "/tmp/zxd2-data.txt": { mode: 384, uid: 0, gid: 0 },
+    "/": { mode: 493, uid: 0, gid: 0, context: "system_u:object_r:root_t:s0", defaultContext: "system_u:object_r:default_t:s0" },
+    "/home/root": { mode: 448, uid: 0, gid: 0, context: rootCtx, defaultContext: rootCtx },
+    "/home/guest": { mode: 448, uid: 1000, gid: 1000, context: guestCtx, defaultContext: guestCtx },
+    "/etc": { mode: 493, uid: 0, gid: 0, context: etc, defaultContext: etc },
+    "/home": { mode: 493, uid: 0, gid: 0, context: homeCtx, defaultContext: "user_u:object_r:home_t:s0" },
+    "/tmp": { mode: 511, uid: 0, gid: 0, context: tmpCtx, defaultContext: tmpCtx },
+    "/etc/passwd": { mode: 420, uid: 0, gid: 0, context: etc },
+    "/etc/shadow": { mode: 384, uid: 0, gid: 0, context: secret },
+    "/etc/group": { mode: 420, uid: 0, gid: 0, context: etc },
+    "/etc/sudoers": { mode: 288, uid: 0, gid: 0, context: secret },
+    "/etc/init.conf": { mode: 420, uid: 0, gid: 0, context: etc },
+    "/tmp/zxd2-data.txt": { mode: 384, uid: 0, gid: 0, context: tmpCtx },
   };
   let changed = false;
   for (const [key, value] of Object.entries(defaults)) {

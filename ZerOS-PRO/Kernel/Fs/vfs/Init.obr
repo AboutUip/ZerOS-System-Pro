@@ -6,6 +6,7 @@ import memory;
 
 deRfun vfsInit(): long {
   vfsInitFill();
+  vfsContextInit();
   /* 静态节点止于 293。此后查找不再扫到 512；pts 按号命中，不进这条扫描。 */
   vfsScanEnd(2L, 294L);
   vfsIndexRebuild();

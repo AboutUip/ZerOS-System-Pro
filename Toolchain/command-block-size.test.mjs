@@ -17,15 +17,15 @@ const files = ["dd", "cat", "head", "wc", "awk"].map((name) => ({
 }));
 
 for (const item of files) {
-  assert.ok(item.text.includes("262144") || item.text.includes("obr::proc::ioOctets()"),
+  assert.ok(item.text.includes("262144") || item.text.includes("obr::proc::ioOctets()") || item.text.includes("obr::stream::chunkOctets()"),
     `${item.name}.obr keeps the 256 KiB chunk as its upper bound or unit`);
 }
 
 const cat = files.find((item) => item.name === "cat").text;
 const catPour = cat.slice(cat.indexOf("deRfun pourFdInner"));
-assert.ok(cat.includes("long cap = obr::proc::ioOctets();"));
-assert.ok(catPour.includes("obr::proc::readInto(home, fd, offset, buf, cap)"));
-assert.ok(catPour.includes("obr::proc::writeFrom(home, 1L, opt.outOff, base + done * 8L, chunk)"));
+assert.ok(cat.includes("long cap = obr::stream::chunkOctets();"));
+assert.ok(catPour.includes("obr::stream::readInto(fd, offset, buf, cap)"));
+assert.ok(catPour.includes("obr::stream::writeFrom(obr::stream::StandardOut, opt.outOff, base + done * 8L, chunk)"));
 assert.ok(!catPour.includes("65536L"), "cat plain stream path has no 64 KiB block");
 
 const head = files.find((item) => item.name === "head").text;

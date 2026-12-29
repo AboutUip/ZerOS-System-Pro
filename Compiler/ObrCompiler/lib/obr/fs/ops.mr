@@ -1,0 +1,51 @@
+/* 统一文件系统路径操作。调用方只给路径/模式/属主；消息窗口与旧服务状态
+   由私有 ABI 处理。失败是 @Fails，状态使用 obr.sys.status::Status。 */
+namespace obr {
+namespace ops {
+/* 与内核 Access 的模式字一致。 */
+const long AccessExists = 0L;
+const long AccessExecute = 1L;
+const long AccessWrite = 2L;
+const long AccessRead = 4L;
+/* 目录安全上下文来源：继承父目录、采用系统默认，或使用调用方显式标签。 */
+enum ContextKind : long {
+  Inherit = 0,
+  Default = 1,
+  Explicit = 2
+}
+/* 一层目录的完整创建选项。hasMode 只能是 0/1；mode 是完整 12 位模式。 */
+struct DirectoryOptions {
+  long hasMode;
+  long mode;
+  obr::ops::ContextKind contextKind;
+  string context;
+}
+/* 使用当前 umask/默认模式和继承上下文建立一层目录。 */
+@Fails deRfun makeDirectory(string path): void;
+/* 使用显式 12 位模式和继承上下文建立一层目录。 */
+@Fails deRfun makeDirectoryMode(string path, long mode): void;
+/* 按 DirectoryOptions 建立一层目录。显式上下文不能为空；非显式模式不得附带标签。 */
+@Fails deRfun makeDirectoryWith(string path, obr::ops::DirectoryOptions options): void;
+/* 逐级建立路径中缺失的目录；已有目录成功，已有非目录保留创建失败。 */
+@Fails deRfun makeDirectories(string path): void;
+/* 以显式 12 位模式逐级建立缺失目录；已有目录的模式不被修改。 */
+@Fails deRfun makeDirectoriesMode(string path, long mode): void;
+/* 删除文件或空目录。 */
+@Fails deRfun remove(string path): void;
+/* 把 from 改名为 to。 */
+@Fails deRfun rename(string from, string to): void;
+/* 修改 12 位权限位。 */
+@Fails deRfun chmod(string path, long mode): void;
+/* 修改属主和属组。 */
+@Fails deRfun chown(string path, long uid, long gid): void;
+/* 成对设置访问和修改时间；二者都是从 Unix 纪元起的完整 long 毫秒值。
+   不创建、打开或截断路径，也不改变 mode/uid/gid；首版不提供单独保留或 UTIME_OMIT。 */
+@Fails deRfun setTimes(string path, long access, long modify): void;
+/* 按 Access 模式字询问路径是否可用。 */
+@Fails deRfun access(string path, long how): void;
+/* 修改当前工作目录。 */
+@Fails deRfun chdir(string path): void;
+/* 读取当前工作目录。 */
+@Fails deRfun cwd(): string;
+}
+}

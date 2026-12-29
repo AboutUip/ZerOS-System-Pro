@@ -80,6 +80,11 @@ export namespace ZerOS {
       const NasVerbUtime = VerbRoot.Hardware.Nas.NasVerbUtime;
       const NasVerbMeta = VerbRoot.Hardware.Nas.NasVerbMeta;
       const NasVerbSpace = VerbRoot.Hardware.Nas.NasVerbSpace;
+      const NasVerbStatx = VerbRoot.Hardware.Nas.NasVerbStatx;
+      const NasVerbGetxattr = VerbRoot.Hardware.Nas.NasVerbGetxattr;
+      const NasVerbSetxattr = VerbRoot.Hardware.Nas.NasVerbSetxattr;
+      const NasVerbListxattr = VerbRoot.Hardware.Nas.NasVerbListxattr;
+      const NasVerbRemovexattr = VerbRoot.Hardware.Nas.NasVerbRemovexattr;
       const NasFrameKindOffer = FrameRoot.Hardware.Nas.NasFrameKindOffer;
       const NasFrameKindCarry = FrameRoot.Hardware.Nas.NasFrameKindCarry;
       const NasFrameKindControl = FrameRoot.Hardware.Nas.NasFrameKindControl;
@@ -1584,7 +1589,7 @@ export namespace ZerOS {
         const mode = request[1] ?? 0;
         const start = u32(request[2] ?? 0, request[3] ?? 0, request[4] ?? 0, request[5] ?? 0);
         const span = u16(request[6] ?? 0, request[7] ?? 0);
-        if (verb === NasVerbOpen || verb === NasVerbClose || verb === NasVerbWrite || verb === NasVerbWrite64 || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbUtime || verb === NasVerbMeta) {
+        if (verb === NasVerbOpen || verb === NasVerbClose || verb === NasVerbWrite || verb === NasVerbWrite64 || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbUtime || verb === NasVerbMeta || verb === NasVerbSetxattr || verb === NasVerbRemovexattr) {
           invalidateReadCache();
         }
         if (verb === NasVerbWrite) {
@@ -1655,7 +1660,7 @@ export namespace ZerOS {
           }
           return listed;
         }
-        const withPath = verb === NasVerbStat || verb === NasVerbStat64 || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbReaddir || verb === NasVerbUtime || verb === NasVerbMeta;
+        const withPath = verb === NasVerbStat || verb === NasVerbStat64 || verb === NasVerbStatx || verb === NasVerbOpen || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbReaddir || verb === NasVerbUtime || verb === NasVerbMeta || verb === NasVerbGetxattr || verb === NasVerbSetxattr || verb === NasVerbListxattr || verb === NasVerbRemovexattr;
         if (withPath) {
           const first = takePath(request, 8);
           if (first === null) {
@@ -1676,6 +1681,22 @@ export namespace ZerOS {
             }
             if (second.next !== request.length) {
               return { status: NasStatusBadName, bytes: empty };
+            }
+          } else if (verb === NasVerbGetxattr || verb === NasVerbRemovexattr) {
+            const second = takePath(request, first.next);
+            if (second === null) {
+              return { status: NasStatusBadName, bytes: empty };
+            }
+            if (second.next !== request.length) {
+              return { status: NasStatusBadArgument, bytes: empty };
+            }
+          } else if (verb === NasVerbSetxattr) {
+            const second = takePath(request, first.next);
+            if (second === null) {
+              return { status: NasStatusBadName, bytes: empty };
+            }
+            if (request.length - second.next > TransferCeil) {
+              return { status: NasStatusTooLong, bytes: empty };
             }
           } else if (first.next !== request.length) {
             return { status: NasStatusBadArgument, bytes: empty };

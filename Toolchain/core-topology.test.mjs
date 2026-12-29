@@ -37,6 +37,7 @@ assert.match(apBoot, /MaxAps: 15,/, "max APs");
 const machineMr = read("ZerOS-PRO/Kernel/Mm/machine.mr");
 const machineConstants = new Map([...machineMr.matchAll(/^const long Machine(\w+) = (\d+)L;/gm)].map((match) => [match[1], Number(match[2])]));
 assert.equal(machineConstants.get("CoreCount"), 16, "machine.mr core count");
+assert.equal(machineConstants.get("UserCoreMask"), machine.userCores.reduce((mask, core) => mask + 2 ** core, 0), "machine.mr user core mask matches MachineSpec");
 assert.equal(machineConstants.get("CoreWindowEndBits"), machineConstants.get("DataFloorBits") + 16 * machineConstants.get("SlotBits"), "core window end");
 assert.ok(machineConstants.get("CoreWindowEndBits") < machineConstants.get("RamBits"), "core windows fit in RAM");
 

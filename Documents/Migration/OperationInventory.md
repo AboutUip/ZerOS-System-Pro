@@ -9,21 +9,21 @@
 | 类别 | 数量 |
 | --- | ---: |
 | withdrawn protocols | 21 |
-| new registered operations | 239 |
+| new registered operations | 246 |
 | legacy SyscallNo entries | 92 |
-| legacy kernel services | 49 |
+| legacy kernel services | 50 |
 | legacy unimplemented service call sites | 50 |
 | boot/fault paths | 12 |
-| active library/driver files | 508 |
+| active library/driver files | 550 |
 | legacy userland copies | 62 |
 | platform devices | 1 |
 | protocol endpoints | 20 |
 | commands | 198 |
 | command option literals | 1399 |
 | build targets | 236 |
-| build source files | 371 |
+| build source files | 373 |
 
-处置分布：new-operation=108，guest-combination=833，explicit-cancel=72；missingCapabilities=0。
+处置分布：new-operation=109，guest-combination=875，explicit-cancel=72；missingCapabilities=0。
 
 ## 已撤销旧协议（explicit-cancel + productSignoff）
 
@@ -56,7 +56,7 @@
 | 分类 | 数量 |
 | --- | ---: |
 | cpu-instruction | 54 |
-| device-operation | 101 |
+| device-operation | 108 |
 | draw-compute | 10 |
 | status | 18 |
 | system-call | 56 |
@@ -207,6 +207,7 @@
 | 93 | guest-combination | `ZKABI2.KABIOperation.identity`, `ZKABI2.KABIOperation.audit` | 按 uid/gid 派生、带口令切换身份、查询能否 sudo。 |
 | 100 | guest-combination | `ZKABI2.KABIOperation.identity`, `ZKABI2.KABIOperation.audit` | 账户/组数据库、口令校验记录与认证 token 服务。 |
 | 101 | guest-combination | `ZKABI2.KABIOperation.identity`, `ZKABI2.KABIOperation.audit` | 服务/自启管理：读取并持久化 `/etc/init.conf`，按依赖启动、查询状态、启停/重启服务，按配置策略监督重启，要求写操作具备 CAP_SERVICE。 |
+| 102 | new-operation | `ZNP2.NPOperation.statx`, `ZNP2.NPOperation.getxattr`, `ZNP2.NPOperation.setxattr`, `ZNP2.NPOperation.listxattr`, `ZNP2.NPOperation.removexattr` | FS metadata: statx (12-bit mode, stable dev/ino/nlink, security context), xattr/security labels (relabel requires CAP_FS_ETC), path watch events. |
 | 156 | guest-combination | `ZKABI2.KABIOperation.budget`, `ZPMM2.PMMOperation.usage` | 总页数和空闲页写到字节区开头两个字。 |
 | 167 | guest-combination | `ZKABI2.KABIOperation.stat`, `ZKABI2.KABIOperation.budget` | NAS 空间、syslog 审计文本、打开文件列表。 |
 | 168 | new-operation | `ZKABI2.KABIOperation.audit` | NAS 空间、syslog 审计文本、打开文件列表。 |
@@ -231,7 +232,7 @@
 
 ## 库、设备、命令选项与消费者
 
-- 活动库/驱动文件：508 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
+- 活动库/驱动文件：550 个（含 `Compiler/ObrCompiler/lib/obr` 与 `Driver` 的 `.mr/.obr`，全部 guest-combination）。
 - legacy userland 副本：62 个，全部不在构建目标源集合中。
 - 平台设备：1 个（来自 `MachineSpec.json`）；协议端点：20 个。
 - 命令：198 个（全部绑定 `ztrace-corpus.json`），选项字面量：1399 个，逐项列于 JSON。
@@ -240,13 +241,13 @@
 | --- | ---: | ---: | ---: |
 | `ZMP2` | 1 | 57 | 1 |
 | `ZVHP2` | 1 | 18 | 0 |
-| `ZCP3` | 1 | 58 | 1 |
+| `ZCP3` | 1 | 59 | 1 |
 | `ZGP2` | 1 | 22 | 2 |
 | `ZDP2` | 1 | 8 | 0 |
 | `ZKP2` | 2 | 20 | 2 |
 | `ZPP2` | 2 | 21 | 2 |
 | `ZXP2` | 1 | 6 | 0 |
-| `ZXD2` | 1 | 35 | 3 |
+| `ZXD2` | 1 | 36 | 4 |
 | `ZSP2` | 1 | 6 | 0 |
 | `ZNP2` | 1 | 20 | 2 |
 | `ZNC2` | 1 | 27 | 0 |

@@ -90,10 +90,20 @@ namespace sema {
     }
     if (expr.kind == Expr::Kind::Update) {
       checkExpr(expr.kids[0]);
-      if (expr.kids[0].kind != Expr::Kind::Name) fail("++ 和 -- 只能用于变量");
-      if (!numeric(expr.kids[0].type)) fail("++ 和 -- 只能用于数值");
-      if (findEnum(expr.kids[0].typeName) != nullptr) fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
-      expr.type = expr.kids[0].type;
+      const Expr& target = expr.kids[0];
+      if (mapSubscript(target)) fail("map 下标不能用于 ++ 和 --");
+      if (target.kind == Expr::Kind::Member && !target.kids.empty() && target.kids[0].type == TypeKind::Span) {
+        fail("span 的 .data 和 .count 只读");
+      }
+      if (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket && !target.kids.empty()
+        && target.kids[0].type != TypeKind::Array && target.kids[0].type != TypeKind::List
+        && target.kids[0].type != TypeKind::Span) {
+        fail("++ 和 -- 只能用于数值左值");
+      }
+      if (!assignableLValue(target)) fail("++ 和 -- 只能用于数值左值");
+      if (!numeric(target.type)) fail("++ 和 -- 只能用于数值");
+      if (findEnum(target.typeName) != nullptr) fail("整数不能隐式赋给枚举，要写枚举名或显式转换");
+      expr.type = target.type;
       return;
     }
     if (expr.kind == Expr::Kind::Assign) {
@@ -156,10 +166,14 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         const Expr& object = expr.kids[0];
         const std::string& method = expr.text;
         auto element = [&](Expr& target) { fillDesc(target, object.type == TypeKind::Map ? object.altName : object.typeName); };
+        auto collectionFits = [&](const Expr& actual, const Expr& want) {
+          return fits(actual, want.type, want.typeName, want.alt, want.altName,
+            ParamMode::None, want.pointee, want.volatilePointee);
+        };
         if (object.type == TypeKind::List && method == "push" && expr.kids.size() == 2) {
           Expr want;
           element(want);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+          if (!collectionFits(expr.kids[1], want)) {
             rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
             fail("push 的元素类型不一致");
           }
@@ -180,7 +194,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (keyed && method == "has" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+          if (!collectionFits(expr.kids[1], want)) {
             rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
             fail("has 的键类型不一致");
           }
@@ -191,7 +205,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (object.type == TypeKind::Set && method == "add" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+          if (!collectionFits(expr.kids[1], want)) {
             rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
             fail("add 的元素类型不一致");
           }
@@ -204,7 +218,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
           Expr value;
           fillDesc(key, object.typeName);
           fillDesc(value, object.altName);
-          if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName) || !fits(expr.kids[2], value.type, value.typeName, value.alt, value.altName)) {
+          if (!collectionFits(expr.kids[1], key) || !collectionFits(expr.kids[2], value)) {
             rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
             rejectForeignEnum(value.typeName, value.type, expr.kids[2].typeName, expr.kids[2].type);
             fail("put 的键或值类型不一致");
@@ -216,7 +230,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (keyed && method == "remove" && expr.kids.size() == 2) {
           Expr want;
           fillDesc(want, object.typeName);
-          if (!fits(expr.kids[1], want.type, want.typeName, want.alt, want.altName)) {
+          if (!collectionFits(expr.kids[1], want)) {
             rejectForeignEnum(want.typeName, want.type, expr.kids[1].typeName, expr.kids[1].type);
             fail("remove 的键类型不一致");
           }
@@ -227,7 +241,7 @@ void Checker::checkExprCollectionCall(Expr& expr) {
         if (object.type == TypeKind::Map && method == "get" && expr.kids.size() == 2) {
           Expr key;
           fillDesc(key, object.typeName);
-          if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName)) {
+          if (!collectionFits(expr.kids[1], key)) {
             rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
             fail("get 的键类型不一致");
           }
@@ -894,7 +908,8 @@ void Checker::checkExprBinary(Expr& expr) {    checkExpr(expr.kids[0]);
         if (expr.kids[0].pointee == TypeKind::Union) fail("集合的键不能是 union");
         Expr key;
         fillDesc(key, expr.kids[0].typeName);
-        if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName)) {
+        if (!fits(expr.kids[1], key.type, key.typeName, key.alt, key.altName,
+          ParamMode::None, key.pointee, key.volatilePointee)) {
           rejectForeignEnum(key.typeName, key.type, expr.kids[1].typeName, expr.kids[1].type);
           fail("下标的键类型不一致");
         }

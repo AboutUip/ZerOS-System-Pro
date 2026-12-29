@@ -1,0 +1,182 @@
+#VERSION 2
+
+@Packed struct ByteCells {
+  byte first;
+  byte second;
+  byte third;
+  byte fourth;
+}
+
+@Packed struct IntCells {
+  int first;
+  int second;
+  int third;
+}
+
+struct LongCells {
+  long first;
+  long second;
+  long third;
+}
+
+enum Stage: long {
+  First = 1,
+  Second = 2,
+  Third = 3
+}
+
+struct StageCells {
+  Stage first;
+  Stage second;
+  Stage third;
+}
+
+struct PointerCells {
+  long* first;
+  long* second;
+}
+
+deRfun byteSource(ByteCells* cells, ref long calls): span[byte] {
+  calls += 1L;
+  return span[byte]((long)cells, 4L);
+}
+
+class Witness {
+  long sum;
+  deRfun Witness(): void { sum = 0L; }
+}
+
+deRfun mark(Witness witness, long value): void {
+  witness.sum = witness.sum * 10L + value;
+}
+
+deRfun spanIdentity(long value): long { return value + 1L; }
+
+deRfun main(): int {
+  ByteCells bytes;
+  bytes.first = (byte)1;
+  bytes.second = (byte)2;
+  bytes.third = (byte)3;
+  bytes.fourth = (byte)4;
+
+  /* var[T] declaration, one source evaluation, and value-not-alias elements. */
+  long calls = 0L;
+  long byteSum = 0L;
+  for (var[byte] value in byteSource(&bytes, calls)) {
+    byteSum += value;
+    value = (byte)99;
+  }
+  if (calls != 1L || byteSum != 10L) return 1;
+  if ((long)bytes.first != 1L || (long)bytes.second != 2L
+      || (long)bytes.third != 3L || (long)bytes.fourth != 4L) return 2;
+
+  /* Plain T declaration, per-iteration defer, continue and break. */
+  span[byte] byteSpan = span[byte]((long)&bytes, 4L);
+  long controlled = 0L;
+  Witness witness = new Witness();
+  for (byte value in byteSpan) {
+    defer mark(witness, (long)value);
+    if (value == (byte)2) continue;
+    if (value == (byte)4) break;
+    controlled += value;
+  }
+  if (controlled != 4L || witness.sum != 1234L) return 3;
+
+  /* Existing-variable declaration form. */
+  byte existing = (byte)0;
+  long existingSum = 0L;
+  for (existing in byteSpan) existingSum += existing;
+  if (existingSum != 10L || existing != (byte)4) return 4;
+
+  /* Empty and negative counts never enter the body. */
+  span[byte] empty = span[byte]((long)&bytes, 0L);
+  for (var[byte] value in empty) return 5;
+  span[byte] negative = span[byte]((long)&bytes, -1L);
+  for (var[byte] value in negative) return 6;
+
+  /* The data/count header is snapshots; later element writes remain visible. */
+  IntCells ints;
+  ints.first = 1;
+  ints.second = 2;
+  ints.third = 3;
+  IntCells replacement;
+  replacement.first = 90;
+  replacement.second = 91;
+  replacement.third = 92;
+  span[int] intSpan = span[int]((long)&ints, 3L);
+  long intSum = 0L;
+  long iterations = 0L;
+  for (int value in intSpan) {
+    iterations += 1L;
+    intSum += value;
+    if (iterations == 1L) {
+      intSpan = span[int]((long)&replacement, 1L);
+      ints.second = 20;
+    }
+  }
+  if (iterations != 3L || intSum != 24L) return 7;
+  if (intSpan.data != (long)&replacement || intSpan.count != 1L) return 8;
+
+  LongCells longs;
+  longs.first = 10L;
+  longs.second = 20L;
+  longs.third = 30L;
+  span[long] longSpan = span[long]((long)&longs, 3L);
+  long longSum = 0L;
+  long longValue = 0L;
+  for (longValue in longSpan) longSum += longValue;
+  if (longSum != 60L) return 9;
+
+  StageCells stages;
+  stages.first = Stage::First;
+  stages.second = Stage::Second;
+  stages.third = Stage::Third;
+  span[Stage] stageSpan = span[Stage]((long)&stages, 3L);
+  long stageSum = 0L;
+  for (var[Stage] stage in stageSpan) stageSum += (long)stage;
+  if (stageSum != 6L) return 10;
+
+  long left = 7L;
+  long right = 11L;
+  PointerCells pointers;
+  pointers.first = &left;
+  pointers.second = &right;
+  span[long*] pointerSpan = span[long*]((long)&pointers, 2L);
+  long pointerSum = 0L;
+  for (long* pointer in pointerSpan) pointerSum += *pointer;
+  if (pointerSum != 18L) return 11;
+
+  short shortValue = (short)-123;
+  span[short] shortSpan = span[short]((long)&shortValue, 1L);
+  for (short item in shortSpan) if (item != (short)-123) return 12;
+
+  boolean booleanValue = true;
+  span[boolean] booleanSpan = span[boolean]((long)&booleanValue, 1L);
+  for (boolean item in booleanSpan) if (!item) return 13;
+
+  char charValue = 'A';
+  span[char] charSpan = span[char]((long)&charValue, 1L);
+  for (char item in charSpan) if (item != 'A') return 14;
+
+  float floatValue = 1.5;
+  span[float] floatSpan = span[float]((long)&floatValue, 1L);
+  for (float item in floatSpan) if (item != 1.5) return 15;
+
+  double doubleValue = 2.5D;
+  span[double] doubleSpan = span[double]((long)&doubleValue, 1L);
+  for (double item in doubleSpan) if (item != 2.5D) return 16;
+
+  var[fn(long):long] callback = &spanIdentity;
+  span[fn(long):long] callbackSpan = span[fn(long):long]((long)&callback, 1L);
+  for (var[fn(long):long] item in callbackSpan) {
+    if (item(41L) != 42L) return 17;
+  }
+
+  /* Class names are already references, unlike scalar T*. */
+  Witness witnessPointer = witness;
+  span[Witness] witnessSpan = span[Witness]((long)&witnessPointer, 1L);
+  for (Witness item in witnessSpan) item.sum = 4321L;
+  if (witness.sum != 4321L) return 18;
+
+  return 0;
+}

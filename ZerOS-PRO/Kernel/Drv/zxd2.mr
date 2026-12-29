@@ -100,6 +100,11 @@ enum Zxd2Witness: long {
   RealOk = 15,
   BigPaLo = 30,
   BigPaHi = 31,
+  RealStatus = 32,
+  RealDetail = 33,
+  RealWait = 34,
+  RealError = 35,
+  RealDeviceStatus = 36,
   RouteBase = 20
 }
 
@@ -119,6 +124,11 @@ deRfun zxd2BigUsed(): long;
 deRfun zxd2BigOk(): long;
 deRfun zxd2RealUsed(): long;
 deRfun zxd2RealOk(): long;
+deRfun zxd2RealStatus(): long;
+deRfun zxd2RealDetail(): long;
+deRfun zxd2RealWait(): long;
+deRfun zxd2RealError(): long;
+deRfun zxd2RealDeviceStatus(): long;
 deRfun zxd2BigPaLo(): long;
 deRfun zxd2BigPaHi(): long;
 deRfun zxd2Routes(): long;

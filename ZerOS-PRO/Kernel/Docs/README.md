@@ -22,6 +22,7 @@
 | 14、15 | 修改文件权限和属主，经 nas 同步 NAS 元数据。 |
 | 100 | 账户/组数据库、口令校验记录与认证 token 服务。 |
 | 101 | 服务/自启管理：读取并持久化 `/etc/init.conf`，按依赖启动、查询状态、启停/重启服务，按配置策略监督重启，要求写操作具备 CAP_SERVICE。 |
+| 102 | FS metadata: statx (12-bit mode, stable dev/ino/nlink, security context), xattr/security labels (relabel requires CAP_FS_ETC), path watch events. |
 | 16 | 用户帧入口，包括退出、等待、计时、身份、信号和 110 派生。 |
 | 17 | 客核请求派生并继承标准流；无调用者时是时钟通知。 |
 | 18、19 | 发送信号及读取挂起信号。 |
@@ -40,10 +41,33 @@
 | 156 | 总页数和空闲页写到字节区开头两个字。 |
 | 167、168、169 | NAS 空间、syslog 审计文本、打开文件列表。 |
 
+## 系统调用授权边界
+`Sys/syscall.obr` 的 `syscallPolicyClass` / `syscallPolicyError` 是用户 `svc(16)` 进入内核前的统一授权清单，分支内不再散落 PID/euid 判断：
+- **公开系统调用**：进程、文件、管道、时钟、信号、只读统计和用户自身资源接口。
+- **平台桥接**：`IrqGate(163)`、`BenchGate(130)`、`BenchFull(131)`、`ShellExec(164)` 必须持有 `CAP_PLATFORM_BRIDGE`（bit 39）。`root.default` 携带该位；低权限账户、登录门禁和普通用户 shell 不携带，调用返回 `-13`。
+- **硬件窗口**：`IrqGate` 的 `peek/poke` 只接受 IRQ 寄存器页内 `0..4092` 且 4 字节对齐的偏移，门铃只接受 `0..31` 线号；负数、越界、未对齐统一返回 `-22`，不再能通过负偏移访问内核内存。
+- **设备收发窗口**：服务 `41..45`（`nicGuest`）的发送/接收缓冲区地址在进入 `niccore` 前由 `procUserAccessOk` 整段约束在调用者窗口内，宿主 `offer`/`carry` 不再接受来自客程序的跨进程或内核裸地址。
+- **内核专用**：`IrqWait(160)` 只放行内核主体（`procIsKernel(pid) == 1`）。
+- **认证提交**：`AuthCommit(99)` 检查 `CAP_AUTH`，并先验证 flags 缓冲位于调用者窗口内再读取。
+
+新增需要宿主、硬件或内核权限的入口时，必须先登记到该策略并补回归测试。
+
+## 系统调用热路径
+- 低编号公开 syscall 直接返回公开策略；`Read`/`Write`/`Open`/`Openat`/`Close`/`Fstat`/`Ioctl` 和常见无 fd 系统调用集中在 fd 表查找附近，冷系统调用后置。
+- `userSyscallWithNr` 复用 `dispatchUser` 已读取的调用号，窗口参数只读一次并直接交给 `syscallDispatch`，不再经 `syscallFrameBits` 重读整帧。
+- 客机文件/堆/目录服务（2、3、5..9、34、78、79 等）在 `dispatchUser` 与 `guestSvc` 前置，避免每次读写成串比较无关服务号。
+- `obr::sys::home` / `obr::proc::home` 缓存窗口起点；用户帧只写 ABI 使用的字段，不再每次清空 256 B TrapFrame。旧信号分发仅在安装过用户 handler 时轮询 `sigpending`，空待处理掩码直接跳过位扫描。
+
 ## 终端和作业
 启动后在壳的读行处按 F12 切到下一块。110 的第六个参数为 0 时普通派生，为 1 时仅当前终端壳可以请求 `/os/sh` 换台。新进程有自己的内存和文件表；切回时从原调用返回。控制台数见 `Fs/console.mr`。
 
 `Sched/park.obr` 保存读写、等待子进程和定时等待的回复位置。空管道有写端时等数据，写端全关才返回 EOF。STOP/TSTP 保留等待原因，CONT 后按原等待条件继续；`fg` 要等待真正退出。以 root 执行 `sudo` 不能证明普通用户获得过授权。
+
+## 阻塞读写契约
+- 服务 7、8、78、79 与 `SyscallNo::Read`/`Write` 在数据暂不可用或写侧暂满时，把 `-11` 留在内核的 `dispatch`/`park` 等待层挂起并重试；客程序只会收到成功（实际个数在帧槽）或真实错误，读回 0 字节表示 EOF。旧的正数 `14` 不再是客程序契约。
+- `parkGuestIo`/`parkGuestWriting` 统一判定阻塞读写服务与方向；`fdWaitQueue` 为 pipe、PTY 读和控制台读提供等待队列，`parkRead`/`parkSyncStart` 挂起，`parkResolve`/`parkPump`/`dispatchSyncPoll` 在仍返回 `-11` 时继续等待，不把 `-11` 交回用户。
+- 命令只在写侧按实际字节数续写短写；不得为阻塞 I/O 手写 `yield`/重试循环。`obr::yield::once()` 只留给长计算或退避等主动让出场景。
+- 同步 `Write` 与客机服务 7、8、79 共用 `Sys/syscall.obr` 的 `syscallPtySignal`，在 PTY 主端写入后把行规程信号投递给前台进程组；`Exec/guestsvc.obr` 不再绕过这条路径。`Toolchain/fixtures/pty-signal-native.obr` 与 `node Toolchain/termio-native.test.mjs` 覆盖两条原生调用路径，真实客机的 `node Toolchain/process-enumeration.test.mjs` 以 `PROCESS_ASYNC_SIGNAL_OK` 验证服务 79 写入产生的异步信号。
 
 ## 服务与自启管理
 `/etc/init.conf` 是自启服务的唯一配置源，按节声明 `exec`、可重复的 `arg`、`user`/`group`、`console`（1 起始的控制台槽）、`restart`（`never`/`on-failure`/`always`）、`after` 与 `enabled`。

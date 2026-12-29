@@ -13,7 +13,7 @@ description: >-
 
 ## 模块怎么放
 
-官方库在 `Compiler/ObrCompiler/lib/obr/` 的第二层。根上只有组目录，没有模块文件。组是 `audit`、`draw`、`env`、`fs`、`proc`、`stat`、`sys`、`term`、`text`、`time`。
+官方库在 `Compiler/ObrCompiler/lib/obr/` 的第二层。根上只有组目录，没有模块文件。组是 `abi`（私有窗口运行时，只给公共库实现使用）、`audit`、`draw`、`env`、`fs`、`mem`、`proc`、`stat`、`sys`、`term`、`text`、`time`。
 
 模块名是 `obr.<组>.<模块>`。用户写的 `import` 不带 `.mr`。磁盘上头文件仍是 `lib/obr/<组>/<模块>.mr`，函数体仍是旁边的同名 `.obr`。清单跟着头文件，例如 `lib/obr/env/args.manifest`。
 
@@ -64,13 +64,21 @@ description: >-
 
 ## env
 
-- `obr.env.args`：从 `main` 的 `array[string]` 里认旗标、取值、按下标取一项，或从某个起点交出后面的每一项。`has`、`value`、`number`、`at`、`rest` 是这五条入口。
+- `obr.env.args`（旧兼容）：从 `main` 的 `array[string]` 里认旗标、取值、按下标取一项，或从某个起点交出后面的每一项。`has`、`value`、`number`、`at`、`rest` 是这五条入口。
+- `obr.env.cli`：无 home 的标准命令行解析，`at`、`has`、`value`、`number`、`rest` 只使用规范负 errno 状态。
 - `obr.env.chdir`：`to` 把当前目录改成给出的路径，走系统调用 83。
 - `obr.env.cwd`：`read` 读出当前目录，交回路径字符串，走系统调用 82。
 - `obr.env.env`：`get`、`set`、`clear` 按名字读写或删掉一条环境变量。`names` 列出已经发布的名字，`number` 把值收成整数。
 
 ## fs
 
+- `obr.fs.attr`：无 home 的扩展属性与安全上下文接口，`getContext`/`setContext`、`getXattr`/`setXattr`/`listXattr`/`removeXattr` 统一使用规范负 errno 状态。裸缓冲接口保留零拷贝；`getBytes`/`setBytes` 用元素 0…255 的 `array[long]` 读写至多 4096 个任意八位组（含 NUL 与非 UTF-8），flags 0/1/2 是覆盖/仅新建/仅替换，`names` 解码以 NUL 分隔并以 NUL 结尾的 UTF-8 属性名列表。缺失属性是 `NoData`（旧 Replace ABI 无法区分属性缺失与路径缺失，二者都映射为 `NoData`），小缓冲是 `Range`，非法 flags、越界字节和畸形名称列表是 `Invalid`。
+- `obr.fs.binary`：无 home 的路径级安全二进制文件接口，`read`/`write`/`append` 用元素 0…255 的 `array[long]` 读取、覆盖或追加文件，单次至多 262144 个八位组；读取在超限前实际探测下一个字节并抛 `TooBig`。`copy` 以至多 262144 个八位组分块复制普通文件，持续处理短读到 EOF，目标不存在时创建；同路径或相同非零 `(dev, ino)`、非普通文件抛 `Invalid`。所有路径负责关闭已打开的描述符，流操作失败优先于关闭失败。
+- `obr.fs.directory`：无 home 的统一目录接口，`list` 返回带种类/长度/模式/属主/时间的 `Entry` 列表，`names` 返回名字列表。
+- `obr.fs.info`：无 home 的统一元数据接口，`stat(path)` 一次取得种类、长度、12 位模式、属主、设备号、inode、链接数、三个毫秒时间和安全上下文。
+- `obr.fs.ops`：无 home 的路径操作，`makeDirectory`/`makeDirectoryMode`/`makeDirectoryWith`、`makeDirectories`/`makeDirectoriesMode`、`remove`、`rename`、`chmod`、`chown`、`setTimes`、`access`、`chdir`、`cwd`。`DirectoryOptions` 同时表达可选的完整 12 位 mode 与 `ContextKind.Inherit/Default/Explicit`；显式上下文必须非空，非显式模式不得附带标签。`makeDirectories` 是旧 `obr.fs.layer.make` 的公共替代，逐级创建缺失父目录，已存在目录成功，已有文件等冲突保留原创建异常；支持绝对/相对路径与重复斜杠，`.`、`..` 按实际路径顺序逐级解析而不做词法折叠，空路径抛 `Missing`。`makeDirectoriesMode` 对每个新建层传递完整 12 位 mode，不修改已有目录模式，越界 mode 在创建前抛 `Invalid`。`setTimes(path, access, modify)` 成对设置访问与修改时间，参数是从 Unix 纪元起的完整有符号 `long` 毫秒值；不创建、打开或截断路径，不改变 mode/uid/gid，首版不提供单独保留或 `UTIME_OMIT`。
+- `obr.fs.stream`：无 home 的阻塞字节流基础层，拥有标准描述符和打开模式常量，提供 `open`/`readInto`/`writeFrom`/`writeAll`/`seek`/`close`/`writeText`。`readBytes`/`writeBytes` 用元素 0…255 的 `array[long]` 安全读写至多 262144 个任意八位组（含 NUL 与非 UTF-8）；读取返回实际长度或 EOF 空数组，写入处理短写，非法参数、偏移溢出和异常后端计数分别映射为 `Invalid`/`Io`，临时堆块在后端失败与释放失败路径均有明确处理。`writeAll` 的成功返回值是实际写入的总字节数，不是 0 状态；`writeBytes` 确认完整写入后才把这个值归一为 0 再交给 `streamRelease`，短写仍映射为 `Io`。
+- `obr.fs.watch`：无 home 的文件系统变更监视，`sequence`、`poll`、`pollAny`。
 - `obr.fs.access`：`check` 按路径和方式查看能不能用。失败收成这一模块自己的状态枚举。
 - `obr.fs.at`：`open` 按目录描述符和路径打开一条已经存在的路径，交回描述符。它只打开。
 - `obr.fs.dir`：`names` 列出这一层的名字，`current`、`change` 读写当前目录。`make`、`remove` 建立或删掉一层目录。
@@ -78,7 +86,7 @@ description: >-
 - `obr.fs.file`：`read`、`write` 按路径读写整段文本。`append` 接到末尾，`copy` 复制到另一个路径，`line` 从路径读出下一行。
 - `obr.fs.item`：`look`、`make`、`remove`、`rename` 按路径查看、建目录、删除或改名。`permit`、`owner`、`reach`、`mode` 改权限、改属主、询问能不能用，或读出已有权限位。
 - `obr.fs.keep`：`open` 打开路径并保留已有内容。它保持原有正文，走打开而不是创建那条系统调用 6。
-- `obr.fs.layer`：`make` 沿一条路径把缺的目录逐层建出来，每一层调用 `obr.fs.item` 的 `make`。
+- `obr.fs.layer`（旧兼容）：`make` 沿一条路径把缺的目录逐层建出来，每一层调用 `obr.fs.item` 的 `make`；新代码改用无 home、规范负 errno 的 `obr.fs.ops.makeDirectories`。
 - `obr.fs.mk`：`file` 创建或截断一个普通文件，交回描述符。
 - `obr.fs.mode`：`place` 改一条路径的权限位，走系统调用 70。
 - `obr.fs.name`：`move` 重命名一个普通文件。`drop` 删掉一个普通文件。
@@ -90,8 +98,13 @@ description: >-
 - `obr.fs.rw`：`open` 按读写打开一条已经存在的路径，并保留已有内容。
 - `obr.fs.seek`：`move` 把一个已打开描述符的读写位置挪到新的地方。
 
+## mem
+
+- `obr.mem.heap`：无 home 的任务窗口堆入口，`alloc` 分配位数载荷，`free` 释放并返回规范状态。
+
 ## proc
 
+- `obr.proc.process`：无 home 的统一进程接口，`identify` 读身份；`count`/`at` 以弱一致视图枚举进程，`at` 一次读出 `ProcessInfo(pid,ppid,uid,state,core,exitCode)` 的完整记录；`find(pid)` 按进程号取得同一完整记录，非法 PID 抛 `Invalid`，未登记或枚举期间消失抛 `Missing`，僵尸记录仍原样返回；`isAlive` 复用 `find`，把未登记进程与僵尸（state 5）视为不存活；`spawn`/`run`/`exec` 接收 argv/env、标准流和核心号；`wait` 返回 `WaitResult`；`fork`、`exit`、信号/掩码/动作和进程组/会话接口统一使用规范负 errno 状态。
 - `obr.proc.bind`：`own`、`seat` 读写当前进程主线程的 CPU 亲和掩码。`of`、`give` 对调用方给出的那一个线程做同样的读和写。
 - `obr.proc.blank`：`once` 做一次空的系统调用，走系统调用 0。成功时把交回的 0 原样返回。
 - `obr.proc.brk`：`at` 读或移动进程断点，走系统调用 30。请求地址原样送入。
@@ -168,6 +181,11 @@ description: >-
 
 ## sys
 
+- `obr.sys.status`：公共状态/错误码库，定义规范负 errno 值、`fromKernel`、`fromLegacy` 与面向用户的 `reason` 文本；`CrossDevice = -18`（`EXDEV`）用于跨 VFS/NAS、跨卷或跨后端 rename 的明确拒绝，禁止退化为复制后删除；`NoData = -61` 表示扩展属性等数据项不存在。
+- `obr.sys.stdin`：无 home 的标准输入，`readInto` 直接读入调用方缓冲。
+- `obr.sys.stdout`：无 home 的标准输出，复用缓冲输出桥，提供 `out`/`byte`/`text`/`fill`/`flush`。
+- `obr.sys.stderr`：无 home 的无缓冲标准错误，提供 `write`/`line`/`flush`。
+- `obr.sync.lock`：无 home 的阻塞互斥锁，`open`、`acquire`、`release`、`close` 以内核管道等待队列阻塞等待，不忙等。
 - `obr.sys.atomic`：`load`、`store` 的函数体在旁边的 `.obr`，是客程序也能写的 volatile 解引用。`cas`、`fetchAdd`、`fence` 按有没有 `-pie` 在编译期选择。内存序是 `Acquire`、`Release`、`SeqCst`。
 - `obr.sys.entropy`：`take` 向熵源要一段八位组并收成字符串。`taken`、`flagged`、`marked` 把系统调用交回的个数原样返回。`block` 到 `fifth` 在交回够长时读出缓冲里对应的一个 64 位字。
 - `obr.sys.flow`：`print`、`println`、`printBytes`、`flush`、`read`、`write`、`writeAll`、`writeText`、`lineOpen`、`lineClose`、`readLine` 与 `obr.sys.io` 对应，调用方不传 home。函数体在库里取 home，再交给 `obr.sys.io`。源码库。不要和 `obr.sys.print` 写同一个流。
@@ -191,6 +209,7 @@ description: >-
 - `obr.term.out`：`write` 写出一段。`println` 写一行并换行。`decimal`、`hex` 各写一行十进制或小写十六进制。
 - `obr.term.pty`：`number` 读伪终端主端的 pts 号。`latch` 写锁。调用方自己打开设备。
 - `obr.term.term`：`front` 读出一个文件描述符上的前台进程组。`seat` 把这个组设成调用方给出的进程组。
+- `obr.term.termio`：无 home 的统一终端接口，`mode`/`setMode`、`size`、`path`、`foreground`/`setForeground`、`claim`/`release` 统一使用规范负 errno 状态。
 - `obr.term.tty`：`path` 读出自己的控制终端路径，走系统调用 159。
 - `obr.term.win`：`rows`、`cols` 读伪终端从端的行数和列数。`place` 写入这一对尺寸。`third`、`fourth` 读窗口缓冲里的后两个字。
 
@@ -213,9 +232,27 @@ description: >-
 
 ## time
 
+- `obr.time.stamp`：无 home 的统一时间接口，`realtime` 返回秒+纳秒 `Instant`，`monotonic` 返回毫秒，`sleep`/`sleepMilliseconds` 睡眠并使用规范负 errno 状态。
 - `obr.time.beat`：`ticks`、`system`、`children`、`childsystem` 各读 times 缓冲里的一个 64 位字。它只读这一次的计数。
 - `obr.time.clock`：`now` 读调度时钟的毫秒。`scale` 读多少个 `now` 单位合成一秒。
 - `obr.time.tick`：`seconds`、`nanos` 只读时钟缓冲里的秒和纳秒，走系统调用 91。
 - `obr.time.times`：`read` 一次读出 times 缓冲里的四个字，走系统调用 94。
 - `obr.time.usage`：`take` 以及随后的各个字入口，按 `who` 读这一次资源用量。
 - `obr.time.when`：`seconds`、`fraction` 读时钟的整秒和剩余纳秒，走系统调用 91。
+
+## 流与终端回归
+
+真实客机已用 `node Toolchain/process-enumeration.test.mjs` 验收 `obr.fs.stream.writeBytes` 的成功路径：输出包含 `PROCESS_WRITE_BYTES_OK`，并以 `PROCESS_ASYNC_SIGNAL_OK` 验证服务 79 的 PTY 信号投递；进程结果为 0，最终标记是 `PROCESS_ENUMERATION_OK`。本次输出保存在 `dev/tmp/process-enumeration-writebytes-fixed.log`。
+
+原生回归使用以下命令，它们不能代替上面的真实客机验收：
+
+```bash
+node Toolchain/binary-file-native.test.mjs
+node Toolchain/public-stdlib.test.mjs
+node Toolchain/stream-bytes-stdlib.test.mjs
+node Toolchain/termio-native.test.mjs
+node Toolchain/blocking-io-contract.test.mjs
+node Toolchain/process-enumeration-native.test.mjs
+```
+
+`obr.fs.binary` 的独立真实客程序探针尚未完成，不得把上述 `binary-file-native` 通过写成真实客机覆盖。尝试扩展该探针时遇到 `obr::stream::MaxBytes` 跨模块常量求值错误；直接给 `binary.mr` 加 `import obr.fs.stream;` 后仍复现，根因尚未定位，临时的二进制客程序探针已撤回。

@@ -5,6 +5,7 @@ import board;
 import obr.sys.os;
 import obr.text.text;
 
+/* 任务可能跨核迁移；窗口查询必须反映当前核的实时 boundOrigin。 */
 deRfun obr::sys::home(): long {
   return query(1L, 8L, obr::os::core());
 }
@@ -12,29 +13,15 @@ deRfun obr::sys::home(): long {
 deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   long h = obr::sys::home();
   memory::store64(nr, h);
-  memory::store64(0L, h + 64L);
   memory::store64(a2, h + 128L);
-  memory::store64(0L, h + 192L);
-  memory::store64(0L, h + 256L);
-  memory::store64(0L, h + 320L);
   memory::store64(a1, h + 384L);
   memory::store64(a0, h + 448L);
   memory::store64(a4, h + 512L);
   memory::store64(a5, h + 576L);
   memory::store64(a3, h + 640L);
-  memory::store64(0L, h + 704L);
-  memory::store64(0L, h + 768L);
-  memory::store64(0L, h + 832L);
-  memory::store64(0L, h + 896L);
-  memory::store64(0L, h + 960L);
   memory::store64(nr, h + 1024L);
   memory::store64(nr, h + 1088L);
   memory::store64(0L, h + 1152L);
-  memory::store64(0L, h + 1216L);
-  memory::store64(0L, h + 1280L);
-  memory::store64(0L, h + 1344L);
-  memory::store64(0L, h + 1408L);
-  memory::store64(0L, h + 1472L);
   return obr::os::svc(0x10L);
 }
 

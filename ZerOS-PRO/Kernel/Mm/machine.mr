@@ -4,6 +4,7 @@ const long MachineCoreCount = 16L;
 const long MachineResidentCore = 2L;
 const long MachineSandboxCore = 1L;
 const long MachineLoaderCore = 3L;
+const long MachineUserCoreMask = 65528L;
 const long MachineDataFloorBits = 1048576L;
 const long MachineSlotBits = 268435456L;
 const long MachineOfficialSlotCount = 256L;

@@ -550,12 +550,83 @@ void Generator::compileFor(const Stmt& stmt) {
 }
 
 void Generator::compileForIn(const Stmt& stmt) {
+  if (stmt.expr.type == TypeKind::Span) {
+    compileSpanForIn(stmt);
+    return;
+  }
+  if (stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map) {
+    /* ZCP3 sets/maps are dense arrays (remove swaps in the last slot). Map
+       slots are key/value pairs, but for-in reads only the key at offset 0.
+       Keep the initial count as an upper bound, but reload count, capacity
+       and data on every iteration so add/put/remove cannot leave a stale
+       address or read beyond the current allocation. */
+    const char* collectionName = stmt.expr.type == TypeKind::Set ? "set" : "map";
+    const int slotStride = stmt.expr.type == TypeKind::Set ? 8 : 16;
+    if (stmt.slot < 0) failAt(std::string(collectionName) + " for-in variable has no stack slot");
+    if (aggregateType(stmt.type) || !supportedValueType(stmt.type)) {
+      failAt(std::string(collectionName) + " for-in variable must be a scalar or reference value");
+    }
+    const std::size_t base = nextTemp_;
+    const std::size_t objTemp = reserveTemp();
+    const std::size_t lenTemp = reserveTemp();
+    const std::size_t idxTemp = reserveTemp();
+    compileExpr(stmt.expr);
+    storeTemp(objTemp, 0);
+    loadTemp(9, objTemp);
+    emitCheckNotNull(9);
+    loadTemp(9, objTemp);
+    emitLoad(10, 9, 8, 0);
+    storeTemp(lenTemp, 10);
+    emitConst(0, 0);
+    storeTemp(idxTemp, 0);
+    const int headLabel = newLabel();
+    const int stepLabel = newLabel();
+    const int endLabel = newLabel();
+    bindLabel(headLabel);
+    loadTemp(9, idxTemp);
+    loadTemp(10, lenTemp);
+    emitRegOp(op::kUlt, 0, 9, 10);
+    emitBranchIfZero(0, endLabel);
+    loadTemp(9, objTemp);
+    emitLoad(10, 9, 8, 0);
+    loadTemp(9, idxTemp);
+    emitRegOp(op::kUlt, 0, 9, 10);
+    emitBranchIfZero(0, endLabel);
+    loadTemp(9, objTemp);
+    emitLoad(10, 9, 8, 8);
+    loadTemp(9, idxTemp);
+    emitRegOp(op::kUlt, 0, 9, 10);
+    emitBranchIfZero(0, endLabel);
+    loadTemp(9, objTemp);
+    emitLoad(9, 9, 8, 16);
+    loadTemp(10, idxTemp);
+    emitConst(11, static_cast<uint64_t>(slotStride));
+    emitRegOp(op::kMul, 10, 10, 11);
+    emitRegOp(op::kAdd, 9, 9, 10);
+    emitLoad(0, 9, typeWidth(stmt.type), 0);
+    normalizeType(stmt.type);
+    storeSlot(stmt.slot, 0);
+    loops_.push_back(LoopTarget{endLabel, stepLabel, true, scopes_.size()});
+    pushScope();
+    compileStmtList(stmt.body);
+    popScope(true);
+    loops_.pop_back();
+    bindLabel(stepLabel);
+    loadTemp(9, idxTemp);
+    emitConst(10, 1);
+    emitRegOp(op::kAdd, 9, 9, 10);
+    storeTemp(idxTemp, 9);
+    emitJump(headLabel);
+    bindLabel(endLabel);
+    nextTemp_ = base;
+    return;
+  }
   const bool isString = stmt.expr.type == TypeKind::String;
   const bool isArray = stmt.expr.type == TypeKind::Array;
   const bool isList = stmt.expr.type == TypeKind::List;
   if (!isString && !isArray && !isList) {
     if (interfaceDecl("Iterable") == nullptr) {
-      failAt("for-in requires string, array, list or an Iterable interface in the ZCP3 subset");
+      failAt("for-in requires string, array, list, set, map or an Iterable interface in the ZCP3 subset");
     }
     bool iterable = false;
     if (stmt.expr.type == TypeKind::Ptr) {
@@ -563,7 +634,7 @@ void Generator::compileForIn(const Stmt& stmt) {
     } else if (stmt.expr.type == TypeKind::Interface && stmt.expr.typeName == "Iterable") {
       iterable = true;
     }
-    if (!iterable) failAt("for-in only supports string, array, list and Iterable values in the ZCP3 subset");
+    if (!iterable) failAt("for-in only supports string, array, list, set, map and Iterable values in the ZCP3 subset");
     compileIterableForIn(stmt);
     return;
   }
@@ -674,12 +745,70 @@ void Generator::compileForIn(const Stmt& stmt) {
   nextTemp_ = base;
 }
 
+void Generator::compileSpanForIn(const Stmt& stmt) {
+  if (stmt.slot < 0) failAt("span for-in variable has no stack slot");
+  if (aggregateType(stmt.type) || !supportedValueType(stmt.type)) {
+    failAt("span for-in variable must be a scalar or pointer value");
+  }
+  const int stride = spanStrideBytes(stmt.expr.pointee);
+  const std::size_t base = nextTemp_;
+  const std::size_t spanTemp = reserveTemp();
+  const std::size_t dataTemp = reserveTemp();
+  const std::size_t lenTemp = reserveTemp();
+  const std::size_t idxTemp = reserveTemp();
+
+  // Evaluate the source once and snapshot both header words. The loop address
+  // uses only this data/count pair, while each load still reads live elements.
+  compileExpr(stmt.expr);
+  storeTemp(spanTemp, 0);
+  loadTemp(9, spanTemp);
+  emitCheckNotNull(9);
+  loadTemp(9, spanTemp);
+  emitLoad(10, 9, 8, 0);
+  storeTemp(dataTemp, 10);
+  emitLoad(10, 9, 8, 8);
+  storeTemp(lenTemp, 10);
+  emitConst(0, 0);
+  storeTemp(idxTemp, 0);
+
+  const int headLabel = newLabel();
+  const int stepLabel = newLabel();
+  const int endLabel = newLabel();
+  bindLabel(headLabel);
+  loadTemp(9, idxTemp);
+  loadTemp(10, lenTemp);
+  // Signed comparison keeps empty and negative counts out of the loop.
+  emitRegOp(op::kLt, 0, 9, 10);
+  emitBranchIfZero(0, endLabel);
+  loadTemp(9, dataTemp);
+  loadTemp(10, idxTemp);
+  emitConst(11, static_cast<uint64_t>(stride));
+  emitRegOp(op::kMul, 10, 10, 11);
+  emitRegOp(op::kAdd, 9, 9, 10);
+  emitLoad(0, 9, typeWidth(stmt.type), 0);
+  normalizeType(stmt.type);
+  storeSlot(stmt.slot, 0);
+
+  loops_.push_back(LoopTarget{endLabel, stepLabel, true, scopes_.size()});
+  pushScope();
+  compileStmtList(stmt.body);
+  popScope(true);
+  loops_.pop_back();
+  bindLabel(stepLabel);
+  loadTemp(9, idxTemp);
+  emitConst(10, 1);
+  emitRegOp(op::kAdd, 9, 9, 10);
+  storeTemp(idxTemp, 9);
+  emitJump(headLabel);
+  bindLabel(endLabel);
+  nextTemp_ = base;
+}
+
 void Generator::compileIterableForIn(const Stmt& stmt) {
   if (stmt.slot < 0) failAt("for-in variable has no stack slot");
-  if (aggregateType(stmt.type)) {
-    failAt("for-in over Iterable with aggregate element type is not supported by the ZCP3 subset");
-  }
-  if (!supportedValueType(stmt.type)) failAt("for-in variable type is not supported");
+  const bool isAggregate = aggregateType(stmt.type);
+  if (!isAggregate && !supportedValueType(stmt.type)) failAt("for-in variable type is not supported");
+  if (!supportedType(stmt.type, stmt.typeName)) failAt("for-in variable type is not supported");
   const InterfaceDecl* iface = interfaceDecl("Iterable");
   if (iface == nullptr) failAt("Iterable interface is not declared");
   int hasNext = -1;
@@ -690,9 +819,16 @@ void Generator::compileIterableForIn(const Stmt& stmt) {
     if (methodName == "next") next = static_cast<int>(index);
   }
   if (hasNext < 0 || next < 0) failAt("Iterable interface requires hasNext() and next()");
+  int aggregateBytes = 0;
+  if (isAggregate) {
+    aggregateBytes = aggregateTypeBytes(stmt.type, stmt.typeName);
+    if (aggregateBytes <= 0) failAt("for-in aggregate element has no bytes");
+  }
   const std::size_t base = nextTemp_;
   const std::size_t objTemp = reserveTemp();
-  const std::size_t resultTemp = reserveTemp();
+  const std::size_t resultTemp = isAggregate
+      ? reserveTempBlock(static_cast<std::size_t>(valueWords(stmt.type, stmt.typeName)))
+      : reserveTemp();
   compileExpr(stmt.expr);
   storeTemp(objTemp, 0);
   loadTemp(9, objTemp);
@@ -705,9 +841,27 @@ void Generator::compileIterableForIn(const Stmt& stmt) {
   loadTemp(9, resultTemp);
   emitBranchIfZero(9, endLabel);
   emitInterfaceCallOnTemp("Iterable", next, objTemp, resultTemp);
-  loadTemp(0, resultTemp);
-  normalizeType(stmt.type);
-  storeSlot(stmt.slot, 0);
+  if (isAggregate) {
+    // next() wrote the hidden return destination. Copy that value into the
+    // loop variable so mutations in the body cannot write back to the result.
+    emitMov(9, 63);
+    const uint64_t srcOffset = tempOffset(resultTemp);
+    if (srcOffset != 0) {
+      emitConst(11, srcOffset);
+      emitRegOp(op::kAdd, 9, 9, 11);
+    }
+    emitMov(10, 63);
+    const uint64_t dstOffset = frameOffset(stmt.slot);
+    if (dstOffset != 0) {
+      emitConst(11, dstOffset);
+      emitRegOp(op::kAdd, 10, 10, 11);
+    }
+    emitCopyBytes(10, 9, static_cast<uint64_t>(aggregateBytes));
+  } else {
+    loadTemp(0, resultTemp);
+    normalizeType(stmt.type);
+    storeSlot(stmt.slot, 0);
+  }
   loops_.push_back(LoopTarget{endLabel, stepLabel, true, scopes_.size()});
   pushScope();
   compileStmtList(stmt.body);

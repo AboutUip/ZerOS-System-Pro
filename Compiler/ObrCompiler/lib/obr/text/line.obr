@@ -3,7 +3,7 @@
    行、暂存和历史条目都从任务堆按需分配/倍增，不再有 240 字节行长或固定 32 条历史上限。
    调用方状态块只需 1024 位根：长度/光标/历史游标/暂存长度/转义状态/正文标志和堆指针。 */
 import memory;
-import obr.proc.proc;
+import obr.abi.core;
 import obr.text.line;
 
 
@@ -40,21 +40,12 @@ deRfun lineStateOk(long state): long {
 }
 
 
-deRfun lineHome(): long {
-  return obr::proc::home();
-}
-
-
 deRfun lineAlloc(long bits): long {
   if (bits < 1L) {
     return 0L;
   }
-  long home = lineHome();
-  if (home <= 0L) {
-    return 0L;
-  }
-  long block = obr::proc::alloc(home, bits);
-  if (block == 0L || block < home) {
+  long block = obr::abi::alloc(bits);
+  if (block < 1L) {
     return 0L;
   }
   return block;
@@ -65,10 +56,7 @@ deRfun lineFree(long block, long bits): void {
   if (block == 0L || bits < 1L) {
     return;
   }
-  long home = lineHome();
-  if (home > 0L) {
-    obr::proc::free(home, block, bits);
-  }
+  obr::abi::free(block, bits);
 }
 
 

@@ -17,7 +17,7 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { computeProtocolFingerprint, verifyReleaseIntegrity } from "./release-integrity.mjs";
-import { readZipDirectory } from "./release-zip.mjs";
+import { extractZip, readZipDirectory } from "./release-zip.mjs";
 import { inspectProvisionedImages } from "../ZerOS-PRO/Hardware/Nas/Server/provision-images.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -383,7 +383,7 @@ export function verifyZip(zipPath) {
   const zipProblems = zipListing.problems.map((problem) => `zip: ${problem}`);
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-release-verify-"));
   try {
-    execFileSync("tar.exe", ["-xf", zipAbs, "-C", temp], { stdio: "pipe" });
+    extractZip(zipAbs, temp);
     const entries = fs.readdirSync(temp);
     const root = entries.length === 1 && fs.statSync(path.join(temp, entries[0])).isDirectory()
       ? path.join(temp, entries[0])

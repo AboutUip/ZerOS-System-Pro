@@ -1,0 +1,19 @@
+/* 统一时间接口。实时钟返回秒+纳秒；单调时间返回毫秒；
+   睡眠以秒/纳秒或毫秒表达。失败是 @Fails，状态使用 obr.sys.status::Status。 */
+namespace obr {
+namespace stamp {
+/* 实时钟时刻，相对 Unix 纪元。 */
+struct Instant {
+  long seconds;
+  long nanos;
+}
+/* 读取实时钟。 */
+@Fails deRfun realtime(): obr::stamp::Instant;
+/* 读取单调时钟毫秒。 */
+@Fails deRfun monotonic(): long;
+/* 按秒和纳秒睡眠；参数原样交给内核校验。 */
+@Fails deRfun sleep(long seconds, long nanoseconds): void;
+/* 按毫秒睡眠；负数失败为 Invalid。 */
+@Fails deRfun sleepMilliseconds(long milliseconds): void;
+}
+}

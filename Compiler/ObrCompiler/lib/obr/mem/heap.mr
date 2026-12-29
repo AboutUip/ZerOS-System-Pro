@@ -1,0 +1,9 @@
+/* 任务窗口堆。调用方只给位数和块地址，不传 home。 */
+namespace obr {
+namespace mem {
+/* 分配 size 位；成功返回载荷地址，失败返回 0。 */
+deRfun alloc(long size): long;
+/* 释放此前分配的块；成功返回 0，失败返回 obr.sys.status::Status 负状态。 */
+deRfun free(long block, long size): long;
+}
+}

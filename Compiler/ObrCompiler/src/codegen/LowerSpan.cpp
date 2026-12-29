@@ -252,4 +252,63 @@ void Generator::emitSpanStore(TypeKind type) {
   emit("sti.64 r0, r5");
 }
 
+/* span for-in 不走 Iterable：源表达式只求值一次，入口快照两字头；循环变量
+   是逐元素值拷贝。元素地址每轮由快照 data + index × stride 重新计算，所以
+   改写原 span 头不影响本轮，而底层元素写入对后续迭代可见。 */
+void Generator::emitSpanForIn(const Stmt& stmt, TypeKind ret) {
+  dtorFrames_.push_back(DtorFrame{{}, true, false});
+  const int data = words_ + temp_;
+  hold();
+  const int len = words_ + temp_;
+  hold();
+  emitSpanObjectWords(stmt.expr, data, len);
+  const int index = words_ + temp_;
+  hold();
+  emit("place r0, 0");
+  storeSlot(index, TypeKind::Long);
+  const std::string head = fresh("w");
+  const std::string step = fresh("w");
+  const std::string end = fresh("d");
+  loops_.push_back({end, step});
+  breakTargets_.push_back(end);
+  emit(head + ":");
+  loadSlot(index, TypeKind::Long);
+  copy(1, 0);
+  loadSlot(len, TypeKind::Long);
+  copy(2, 0);
+  /* index 从 0 起；有符号比较同时保证负 count 不进入。 */
+  emit("lt r0, r1, r2");
+  emit("jz r0, " + end);
+  loadSlot(index, TypeKind::Long);
+  emit("place r1, " + std::to_string(spanStride(stmt.expr.pointee)));
+  emit("mul r0, r0, r1");
+  copy(1, 0);
+  loadSlot(data, TypeKind::Long);
+  emit("add r0, r0, r1");
+  copy(5, 0);
+  emitSpanLoad(stmt.type);
+  storeSlot(stmt.slot, stmt.type);
+
+  /* 体是每轮的作用域，与 array for-in 共用 defer/析构和 continue 目标。 */
+  dtorFrames_.push_back(DtorFrame{});
+  for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
+  emitFrameEndDtors(dtorFrames_.back());
+  dtorFrames_.pop_back();
+  emit(step + ":");
+  loadSlot(index, TypeKind::Long);
+  emit("place r1, 1");
+  emit("add r0, r0, r1");
+  storeSlot(index, TypeKind::Long);
+  emit("place r1, 1");
+  emit("jnz r1, " + head);
+  emit(end + ":");
+  emitFrameEndDtors(dtorFrames_.back());
+  dtorFrames_.pop_back();
+  breakTargets_.pop_back();
+  loops_.pop_back();
+  release();
+  release();
+  release();
+}
+
 }  // namespace obr

@@ -1,5 +1,14 @@
 /* Process/Thread skeleton：字段按 ADR-004/005、Sync-Contract §1/§7。
    先冻结对象字段；Mm 仍以句柄表示，页表和分配器随后接入。 */
+/* Single capability vocabulary for syscall policy and kernel services. */
+const long CapChown = 0L;
+const long CapFowner = 3L;
+const long CapSetuid = 7L;
+const long CapFsEtc = 35L;
+const long CapService = 38L;
+const long CapPlatformBridge = 39L;
+const long CapAuth = 40L;
+
 struct Cred {
   long uid;
   long gid;
@@ -74,6 +83,8 @@ deRfun procCapacity(): long;
 deRfun procAlloc(long ppid): long;
 deRfun procInit(): long;
 deRfun procCurrentPid(): long;
+/* 进程 1 是内核引导主体，不作为用户映像装载；K-only 入口只放行这一主体。 */
+deRfun procIsKernel(long pid): long;
 deRfun procSetCurrent(long pid): long;
 deRfun procFdTable(long pid): long;
 deRfun procBindCore(long pid, long core): long;
@@ -127,6 +138,8 @@ deRfun procUmask(long pid, long mode, long set): long;
 deRfun procLimitRead(long pid, long resource, long* current, long* maximum): long;
 deRfun procLimitWrite(long pid, long resource, long current, long maximum): long;
 deRfun procSetUid(long pid, long uid, long gid): long;
+/* Exec setuid/setgid: update effective ids from file mode/owner without rewriting real ids. */
+deRfun procExecSetIds(long pid, long mode, long fileUid, long fileGid): long;
 /* 任意 uid/gid 变更；仅 auth login_commit 的 token 路径使用。 */
 deRfun procSetUidForced(long pid, long uid, long gid): long;
 deRfun procRootCaps(): long;
@@ -176,7 +189,8 @@ deRfun threadCreate(long pid): long;
 deRfun threadExit(long tid): long;
 deRfun threadCount(long pid): long;
 deRfun threadTotal(): long;
-/* 用户核 1..7；core0 是管理核，不是用户放置目标。 */
+/* 运行时用户核由 MachineSpec 的 MachineUserCoreMask 决定；0/1/2 为保留核。 */
+deRfun procCoreSchedulable(long core): long;
 deRfun procUserCoresOnline(): long;
 deRfun threadPrimary(long pid): long;
 deRfun threadAffinity(long tid): long;

@@ -466,7 +466,7 @@ deRfun svcPickCore(): long {
   if (core > 0L) { return core; }
   long candidate = 4L;
   while (candidate < MachineCoreCount) {
-    if (cpuOnline(candidate) == 1L) {
+    if (cpuOnline(candidate) == 1L && procCoreSchedulable(candidate) == 1L) {
       long active = procByCore(candidate);
       long usable = 1L;
       if (active > 0L) {
@@ -482,7 +482,7 @@ deRfun svcPickCore(): long {
 
 deRfun svcSpawnDaemon(string path, string argLines, long uid, long gid): long {
   long core = svcPickCore();
-  if (core < 4L || core >= MachineCoreCount) { return -16L; }
+  if (core < 4L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) { return -16L; }
   long prepared = procPrepareInstall(core);
   if (prepared != 0L) { return prepared; }
   if (obr::text::put(SvcPathBits, path) != 0L) { return -7L; }

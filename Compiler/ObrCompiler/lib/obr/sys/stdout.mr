@@ -1,0 +1,12 @@
+/* 标准输出的无 home 入口。保持 obr.sys.print 的缓冲和 flush 语义，
+   调用方不传 home，也不接触窗口缓冲。 */
+namespace obr {
+namespace stdout {
+/* from 起 count 个八位组，相邻隔 8 位。返回 0 是成功。 */
+deRfun out(long from, long count): long;
+deRfun byte(long octet): long;
+deRfun text(string text): long;
+deRfun fill(long octet, long count): long;
+deRfun flush(): long;
+}
+}

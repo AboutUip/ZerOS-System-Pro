@@ -10,13 +10,31 @@
    错误文案对齐 GNU：cat: 路径: 原因；选项错误附 Try 'cat --help' for more information.。 */
 #VERSION 2
 #DYN
-import obr.fs.fd;
+import obr.fs.stream;
+import obr.mem.heap;
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.print;
-import obr.proc.yield;
-import obr.text.text;
+import obr.sys.status;
+import obr.sys.stdout;
 import memory;
+
+const long ExitOk = 0L;
+const long ExitFailure = 1L;
+
+const long PourOk = 0L;
+const long PourReadError = 1L;
+const long PourWriteError = 2L;
+
+const long OptNone = 0L;
+const long OptShowAll = 1L;
+const long OptNumberNonblank = 2L;
+const long OptShowEnds = 3L;
+const long OptNumber = 4L;
+const long OptSqueezeBlank = 5L;
+const long OptShowTabs = 6L;
+const long OptShowNonprinting = 7L;
+const long OptHelp = 8L;
+const long OptVersion = 9L;
+const long OptAmbiguous = -1L;
 
 struct CatOpt {
   long unbuffered;
@@ -32,66 +50,33 @@ struct CatOpt {
   long atStart;
 }
 
-deRfun yieldOnce(): void {
-  try {
-    obr::yield::once();
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) {
-      return;
-    }
-  }
+/* 诊断输出失败不覆盖主读写错误或退出码；只尽力写到标准错误。 */
+deRfun writeErr(string text): void {
+  obr::stream::writeText(obr::stream::StandardErr, text);
 }
 
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
+deRfun stop(long code): int {
+  if (obr::stdout::flush() < 0L) {
+    writeErr("cat: write error\n");
+    if (code == ExitOk) {
+      code = ExitFailure;
     }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
   }
-}
-
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
-}
-
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "cat: " + text + "\nTry 'cat --help' for more information.\n");
-  return stop(home, 1L);
+deRfun sayText(string text): long {
+  if (obr::stdout::text(text) < 0L) {
+    writeErr("cat: write error\n");
+    return PourWriteError;
+  }
+  return PourOk;
+}
+
+deRfun optionError(string text): int {
+  writeErr("cat: " + text + "\nTry 'cat --help' for more information.\n");
+  return stop(ExitFailure);
 }
 
 deRfun helpText(): string {
@@ -100,22 +85,6 @@ deRfun helpText(): string {
 
 deRfun versionText(): string {
   return "cat (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by Torbjorn Granlund and Richard M. Stallman.\n";
-}
-
-deRfun reason(long status): string {
-  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
-  if (status == 2L || status == -2L) { return "No such file or directory"; }
-  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
-  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
-  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
-  if (status == 11L || status == -17L) { return "File exists"; }
-  if (status == 12L || status == -39L) { return "Directory not empty"; }
-  if (status == 13L || status == -22L) { return "Invalid argument"; }
-  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
-  if (status == -28L) { return "No space left on device"; }
-  if (status == -38L) { return "Function not implemented"; }
-  if (status == -9L) { return "Bad file descriptor"; }
-  return "Input/output error";
 }
 
 deRfun plainOpt(CatOpt* opt): long {
@@ -128,23 +97,23 @@ deRfun plainOpt(CatOpt* opt): long {
   return 1L;
 }
 
-deRfun putByte(long home, long unit): long {
-  if (obr::print::byte(home, unit) != 0L) {
-    return 2L;
+deRfun putByte(long unit): long {
+  if (obr::stdout::byte(unit) < 0L) {
+    return PourWriteError;
   }
-  return 0L;
+  return PourOk;
 }
 
-deRfun putNum(long home, long value): long {
+deRfun putNum(long value): long {
   if (value >= 10L) {
-    if (putNum(home, value / 10L) != 0L) {
-      return 2L;
+    if (putNum(value / 10L) != PourOk) {
+      return PourWriteError;
     }
   }
-  return putByte(home, 48L + (value % 10L));
+  return putByte(48L + (value % 10L));
 }
 
-deRfun putWidth(long home, long value, long width): long {
+deRfun putWidth(long value, long width): long {
   long mag = value;
   long digits = 1L;
   while (mag >= 10L) {
@@ -152,18 +121,18 @@ deRfun putWidth(long home, long value, long width): long {
     mag = mag / 10L;
   }
   while (digits < width) {
-    if (putByte(home, 32L) != 0L) {
-      return 2L;
+    if (putByte(32L) != PourOk) {
+      return PourWriteError;
     }
     digits = digits + 1L;
   }
-  if (putNum(home, value) != 0L) {
-    return 2L;
+  if (putNum(value) != PourOk) {
+    return PourWriteError;
   }
-  return putByte(home, 9L);
+  return putByte(9L);
 }
 
-deRfun putShown(long home, long unit, long tabs, long show, long force): long {
+deRfun putShown(long unit, long tabs, long show, long force): long {
   long b = unit;
   if (b < 0L) {
     b = b + 256L;
@@ -173,36 +142,36 @@ deRfun putShown(long home, long unit, long tabs, long show, long force): long {
   }
   if (show == 0L && force == 0L) {
     if (b == 9L && tabs == 1L) {
-      if (putByte(home, 94L) != 0L) { return 2L; }
-      return putByte(home, 73L);
+      if (putByte(94L) != PourOk) { return PourWriteError; }
+      return putByte(73L);
     }
-    return putByte(home, b);
+    return putByte(b);
   }
   if (b == 9L) {
     if (tabs == 1L || force == 1L) {
-      if (putByte(home, 94L) != 0L) { return 2L; }
-      return putByte(home, 73L);
+      if (putByte(94L) != PourOk) { return PourWriteError; }
+      return putByte(73L);
     }
-    return putByte(home, 9L);
+    return putByte(9L);
   }
   if (b >= 128L) {
-    if (putByte(home, 77L) != 0L) { return 2L; }
-    if (putByte(home, 45L) != 0L) { return 2L; }
-    return putShown(home, b - 128L, tabs, show, 1L);
+    if (putByte(77L) != PourOk) { return PourWriteError; }
+    if (putByte(45L) != PourOk) { return PourWriteError; }
+    return putShown(b - 128L, tabs, show, 1L);
   }
   if (b == 127L) {
-    if (putByte(home, 94L) != 0L) { return 2L; }
-    return putByte(home, 63L);
+    if (putByte(94L) != PourOk) { return PourWriteError; }
+    return putByte(63L);
   }
   if (b < 32L) {
-    if (putByte(home, 94L) != 0L) { return 2L; }
-    return putByte(home, b + 64L);
+    if (putByte(94L) != PourOk) { return PourWriteError; }
+    return putByte(b + 64L);
   }
-  return putByte(home, b);
+  return putByte(b);
 }
 
 /* 处理内容模式的一个字节：行号、空行压缩、行尾 $、制表符和可见字符。 */
-deRfun catByte(long home, long b, CatOpt* opt): long {
+deRfun catByte(long b, CatOpt* opt): long {
   if (b == 10L) {
     long blank = 0L;
     if (opt.atStart == 1L) {
@@ -211,88 +180,69 @@ deRfun catByte(long home, long b, CatOpt* opt): long {
     if (opt.squeeze == 1L && blank == 1L && opt.prevBlank == 1L) {
       opt.atStart = 1L;
       opt.prevBlank = 1L;
-      return 0L;
+      return PourOk;
     }
     if (opt.atStart == 1L && opt.nonblank == 0L && opt.number == 1L) {
-      if (putWidth(home, opt.lineNo, 6L) != 0L) {
-        return 2L;
+      if (putWidth(opt.lineNo, 6L) != PourOk) {
+        return PourWriteError;
       }
       opt.lineNo = opt.lineNo + 1L;
     }
     if (opt.ends == 1L) {
-      if (putByte(home, 36L) != 0L) {
-        return 2L;
+      if (putByte(36L) != PourOk) {
+        return PourWriteError;
       }
     }
-    if (putByte(home, 10L) != 0L) {
-      return 2L;
+    if (putByte(10L) != PourOk) {
+      return PourWriteError;
     }
     opt.prevBlank = blank;
     opt.atStart = 1L;
-    return 0L;
+    return PourOk;
   }
   if (opt.atStart == 1L) {
     if (opt.nonblank == 1L || opt.number == 1L) {
-      if (putWidth(home, opt.lineNo, 6L) != 0L) {
-        return 2L;
+      if (putWidth(opt.lineNo, 6L) != PourOk) {
+        return PourWriteError;
       }
       opt.lineNo = opt.lineNo + 1L;
     }
     opt.prevBlank = 0L;
     opt.atStart = 0L;
   }
-  return putShown(home, b, opt.tabs, opt.show, 0L);
+  return putShown(b, opt.tabs, opt.show, 0L);
 }
 
-/* 返回 0 成功，1 读失败，2 写失败。不在这一函数里保存字符串。
-   plain 模式 readInto/writeFrom 直达堆缓冲，不经过 print 缓冲，也没有额外尾部搬运。
-   内容模式的状态在 opt 里，跨文件连续（行号、空行、行首状态）。 */
-deRfun pourFdInner(long home, long fd, long buf, long cap, CatOpt* opt, string name): long {
+/* 返回 PourOk 成功、PourReadError 读失败、PourWriteError 写失败。
+   不在这一函数里保存字符串。plain 模式 readInto/writeFrom 直达堆缓冲，
+   不经过 print 缓冲，也没有额外尾部搬运。内容模式的状态在 opt 里，
+   跨文件连续（行号、空行、行首状态）。 */
+deRfun pourFdInner(long fd, long buf, long cap, CatOpt* opt, string name): long {
   long offset = 0L;
   long plain = plainOpt(opt);
   long reading = 1L;
   while (reading == 1L) {
-    long readStatus = obr::proc::readInto(home, fd, offset, buf, cap);
-    if (readStatus == 14L || readStatus == -11L) {
-      yieldOnce();
-      continue;
-    }
-    if (readStatus != 0L) {
-      writeErr(home, "cat: " + name + ": " + reason(readStatus) + "\n");
-      return 1L;
-    }
-    long n = obr::proc::slot(home, 320L);
+    long n = obr::stream::readInto(fd, offset, buf, cap);
     if (n < 0L) {
-      writeErr(home, "cat: " + name + ": Input/output error\n");
-      return 1L;
+      writeErr("cat: " + name + ": " + obr::status::reason(n) + "\n");
+      return PourReadError;
     }
     if (n == 0L) {
       reading = 0L;
     } else {
-      if (n > cap) {
-        n = cap;
-      }
       long base = buf;
       if (plain == 1L) {
         long done = 0L;
         while (done < n) {
           long chunk = n - done;
-          if (chunk > cap) {
-            chunk = cap;
+          long wrote = obr::stream::writeFrom(obr::stream::StandardOut, opt.outOff, base + done * 8L, chunk);
+          if (wrote < 0L) {
+            writeErr("cat: write error: " + obr::status::reason(wrote) + "\n");
+            return PourWriteError;
           }
-          long writeStatus = obr::proc::writeFrom(home, 1L, opt.outOff, base + done * 8L, chunk);
-          if (writeStatus == 14L || writeStatus == -11L) {
-            yieldOnce();
-            continue;
-          }
-          if (writeStatus != 0L) {
-            writeErr(home, "cat: write error: " + reason(writeStatus) + "\n");
-            return 2L;
-          }
-          long wrote = obr::proc::slot(home, 320L);
           if (wrote < 1L || wrote > chunk) {
-            writeErr(home, "cat: write error\n");
-            return 2L;
+            writeErr("cat: write error\n");
+            return PourWriteError;
           }
           opt.outOff = opt.outOff + wrote;
           done = done + wrote;
@@ -301,57 +251,53 @@ deRfun pourFdInner(long home, long fd, long buf, long cap, CatOpt* opt, string n
         long index = 0L;
         while (index < n) {
           long b = (memory::loadOctet(base + index * 8L) & 255L);
-          if (catByte(home, b, opt) != 0L) {
-            writeErr(home, "cat: write error\n");
-            return 2L;
+          if (catByte(b, opt) != PourOk) {
+            writeErr("cat: write error\n");
+            return PourWriteError;
           }
           index = index + 1L;
         }
       }
       /* 每一块都交出去。整文件攒到退出才刷的话，短文件看起来像没有反应。 */
-      if (plain == 0L && obr::print::flush(home) != 0L) {
-        writeErr(home, "cat: write error\n");
-        return 2L;
+      if (plain == 0L && obr::stdout::flush() < 0L) {
+        writeErr("cat: write error\n");
+        return PourWriteError;
       }
       offset = offset + n;
     }
   }
-  return 0L;
+  return PourOk;
 }
 
 deRfun pourFd(long fd, CatOpt* opt, string name): long {
-  long home = obr::proc::home();
-  long cap = obr::proc::ioOctets();
-  long buf = obr::proc::alloc(home, cap * 8L);
+  long cap = obr::stream::chunkOctets();
+  long buf = obr::mem::alloc(cap * 8L);
   if (buf == 0L) {
-    writeErr(home, "cat: out of memory\n");
-    return 1L;
+    writeErr("cat: out of memory\n");
+    return PourReadError;
   }
-  long status = pourFdInner(home, fd, buf, cap, opt, name);
-  obr::proc::free(home, buf, cap * 8L);
+  long status = pourFdInner(fd, buf, cap, opt, name);
+  long freed = obr::mem::free(buf, cap * 8L);
+  if (freed < 0L) {
+    writeErr("cat: heap error\n");
+    if (status == PourOk) {
+      return PourReadError;
+    }
+  }
   return status;
 }
 
 deRfun pourPath(string path, CatOpt* opt): long {
-  long home = obr::proc::home();
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    writeErr(home, "cat: " + path + ": File name too long\n");
-    return 1L;
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    writeErr("cat: " + path + ": " + obr::status::reason(fd) + "\n");
+    return PourReadError;
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    writeErr(home, "cat: " + path + ": File name too long\n");
-    return 1L;
-  }
-  long opened = obr::proc::open(home, 0L);
-  if (opened != 0L) {
-    writeErr(home, "cat: " + path + ": " + reason(opened) + "\n");
-    return 1L;
-  }
-  long fd = obr::proc::slot(home, 192L);
   long status = pourFd(fd, opt, path);
-  if (fd != 0L) {
-    obr::proc::close(home, fd);
+  long closed = obr::stream::close(fd);
+  if (closed < 0L && status == PourOk) {
+    writeErr("cat: " + path + ": " + obr::status::reason(closed) + "\n");
+    return PourReadError;
   }
   return status;
 }
@@ -359,56 +305,55 @@ deRfun pourPath(string path, CatOpt* opt): long {
 /* 1=show-all 2=number-nonblank 3=show-ends 4=number 5=squeeze-blank
    6=show-tabs 7=show-nonprinting 8=help 9=version 0 unknown -1 ambiguous */
 deRfun longMatch(string name): long {
-  if (name == "show-all") { return 1L; }
-  if (name == "number-nonblank") { return 2L; }
-  if (name == "show-ends") { return 3L; }
-  if (name == "number") { return 4L; }
-  if (name == "squeeze-blank") { return 5L; }
-  if (name == "show-tabs") { return 6L; }
-  if (name == "show-nonprinting") { return 7L; }
-  if (name == "help") { return 8L; }
-  if (name == "version") { return 9L; }
+  if (name == "show-all") { return OptShowAll; }
+  if (name == "number-nonblank") { return OptNumberNonblank; }
+  if (name == "show-ends") { return OptShowEnds; }
+  if (name == "number") { return OptNumber; }
+  if (name == "squeeze-blank") { return OptSqueezeBlank; }
+  if (name == "show-tabs") { return OptShowTabs; }
+  if (name == "show-nonprinting") { return OptShowNonprinting; }
+  if (name == "help") { return OptHelp; }
+  if (name == "version") { return OptVersion; }
   int nlen = length(name);
   long hits = 0L;
-  long code = 0L;
+  long code = OptNone;
   if (nlen > 0) {
-    if (nlen < 8 && "show-all".sub(0, nlen) == name) { hits = hits + 1L; code = 1L; }
-    if (nlen < 15 && "number-nonblank".sub(0, nlen) == name) { hits = hits + 1L; code = 2L; }
-    if (nlen < 9 && "show-ends".sub(0, nlen) == name) { hits = hits + 1L; code = 3L; }
-    if (nlen < 6 && "number".sub(0, nlen) == name) { hits = hits + 1L; code = 4L; }
-    if (nlen < 13 && "squeeze-blank".sub(0, nlen) == name) { hits = hits + 1L; code = 5L; }
-    if (nlen < 9 && "show-tabs".sub(0, nlen) == name) { hits = hits + 1L; code = 6L; }
-    if (nlen < 16 && "show-nonprinting".sub(0, nlen) == name) { hits = hits + 1L; code = 7L; }
-    if (nlen < 4 && "help".sub(0, nlen) == name) { hits = hits + 1L; code = 8L; }
-    if (nlen < 7 && "version".sub(0, nlen) == name) { hits = hits + 1L; code = 9L; }
+    if (nlen < length("show-all") && "show-all".sub(0, nlen) == name) { hits = hits + 1L; code = OptShowAll; }
+    if (nlen < length("number-nonblank") && "number-nonblank".sub(0, nlen) == name) { hits = hits + 1L; code = OptNumberNonblank; }
+    if (nlen < length("show-ends") && "show-ends".sub(0, nlen) == name) { hits = hits + 1L; code = OptShowEnds; }
+    if (nlen < length("number") && "number".sub(0, nlen) == name) { hits = hits + 1L; code = OptNumber; }
+    if (nlen < length("squeeze-blank") && "squeeze-blank".sub(0, nlen) == name) { hits = hits + 1L; code = OptSqueezeBlank; }
+    if (nlen < length("show-tabs") && "show-tabs".sub(0, nlen) == name) { hits = hits + 1L; code = OptShowTabs; }
+    if (nlen < length("show-nonprinting") && "show-nonprinting".sub(0, nlen) == name) { hits = hits + 1L; code = OptShowNonprinting; }
+    if (nlen < length("help") && "help".sub(0, nlen) == name) { hits = hits + 1L; code = OptHelp; }
+    if (nlen < length("version") && "version".sub(0, nlen) == name) { hits = hits + 1L; code = OptVersion; }
   }
   if (hits == 1L) { return code; }
-  if (hits > 1L) { return -1L; }
-  return 0L;
+  if (hits > 1L) { return OptAmbiguous; }
+  return OptNone;
 }
 
 deRfun applyLong(long which, CatOpt* opt): void {
-  if (which == 1L) {
+  if (which == OptShowAll) {
     opt.show = 1L;
     opt.ends = 1L;
     opt.tabs = 1L;
-  } else if (which == 2L) {
+  } else if (which == OptNumberNonblank) {
     opt.nonblank = 1L;
-  } else if (which == 3L) {
+  } else if (which == OptShowEnds) {
     opt.ends = 1L;
-  } else if (which == 4L) {
+  } else if (which == OptNumber) {
     opt.number = 1L;
-  } else if (which == 5L) {
+  } else if (which == OptSqueezeBlank) {
     opt.squeeze = 1L;
-  } else if (which == 6L) {
+  } else if (which == OptShowTabs) {
     opt.tabs = 1L;
-  } else if (which == 7L) {
+  } else if (which == OptShowNonprinting) {
     opt.show = 1L;
   }
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   CatOpt opt;
   opt.unbuffered = 0L;
   opt.number = 0L;
@@ -439,26 +384,30 @@ deRfun main(array[string] args): int {
       }
       string name = item.sub(2, (eq >= 0) ? eq - 2 : length(item) - 2);
       long which = longMatch(name);
-      if (which == 8L || which == 9L) {
+      if (which == OptHelp || which == OptVersion) {
         if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+          return optionError("option '--" + name + "' doesn't allow an argument");
         }
-        if (which == 8L) {
-          sayText(home, helpText());
-          return stop(home, 0L);
+        if (which == OptHelp) {
+          if (sayText(helpText()) != PourOk) {
+            return stop(ExitFailure);
+          }
+          return stop(ExitOk);
         }
-        sayText(home, versionText());
-        return stop(home, 0L);
+        if (sayText(versionText()) != PourOk) {
+          return stop(ExitFailure);
+        }
+        return stop(ExitOk);
       }
-      if (which >= 1L && which <= 7L) {
+      if (which >= OptShowAll && which <= OptShowNonprinting) {
         if (eq >= 0) {
-          return optionError(home, "option '--" + name + "' doesn't allow an argument");
+          return optionError("option '--" + name + "' doesn't allow an argument");
         }
         applyLong(which, &opt);
-      } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
+      } else if (which == OptAmbiguous) {
+        return optionError("option '--" + name + "' is ambiguous");
       } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
+        return optionError("unrecognized option '--" + name + "'");
       }
       index = index + 1L;
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
@@ -490,7 +439,7 @@ deRfun main(array[string] args): int {
         } else if (ch == 'v') {
           opt.show = 1L;
         } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
+          return optionError("invalid option -- '" + (char)ch + "'");
         }
         pos = pos + 1;
       }
@@ -503,33 +452,33 @@ deRfun main(array[string] args): int {
   long failed = 0L;
   int count = length(ops);
   if (count < 1) {
-    long status = pourFd(0L, &opt, "-");
-    if (status == 2L) {
-      return stop(home, 1L);
+    long status = pourFd(obr::stream::StandardIn, &opt, "-");
+    if (status == PourWriteError) {
+      return stop(ExitFailure);
     }
-    if (status != 0L) {
+    if (status != PourOk) {
       failed = 1L;
     }
   }
   int cursor = 0;
   while (cursor < count) {
     string item = ops[cursor];
-    long status = 0L;
+    long status = PourOk;
     if (item == "-") {
-      status = pourFd(0L, &opt, "-");
+      status = pourFd(obr::stream::StandardIn, &opt, "-");
     } else {
       status = pourPath(item, &opt);
     }
-    if (status == 2L) {
-      return stop(home, 1L);
+    if (status == PourWriteError) {
+      return stop(ExitFailure);
     }
-    if (status != 0L) {
+    if (status != PourOk) {
       failed = 1L;
     }
     cursor = cursor + 1;
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(ExitFailure);
   }
-  return stop(home, 0L);
+  return stop(ExitOk);
 }

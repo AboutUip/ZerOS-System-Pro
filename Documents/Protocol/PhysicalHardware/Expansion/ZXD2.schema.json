@@ -4,7 +4,7 @@
   "version": 2,
   "fullName": "ZerOS Expansion Data Exchange Protocol",
   "document": "PhysicalHardware/Expansion/ZXD2.md",
-  "documentSha256": "01c595f1d9bc2733fd4587d74e6997d7595ac41908c0991c1f4d3acf284dcbea",
+  "documentSha256": "188c3e06cb4b7fbbdd61fd207c28947b19c50b05df2fae630ccbe7888c29b5c1",
   "fieldTableSha256": "85d65a99985dd941a5f05f2c1d9447089f25e6bbb52b1960892836cc3ae26c63",
   "tables": [
     {

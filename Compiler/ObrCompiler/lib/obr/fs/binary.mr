@@ -1,0 +1,16 @@
+/* 路径级安全二进制文件接口。元素固定为 0…255 的 array[long]，
+   单次最多处理 obr.fs.stream::MaxBytes 个八位组；失败使用规范负 errno。 */
+namespace obr {
+namespace binary {
+const long MaxBytes = obr::stream::MaxBytes;
+/* 读取整个文件；EOF 或空文件返回空数组。超过 MaxBytes 抛 TooBig。 */
+@Fails deRfun read(string path): array[long];
+/* 创建或截断 path，并完整写入 value。 */
+@Fails deRfun write(string path, array[long] value): void;
+/* 把 value 完整追加到 path 末尾；文件不存在时按后端打开语义创建。 */
+@Fails deRfun append(string path, array[long] value): void;
+/* 分块复制普通文件，单次至多使用 MaxBytes 个八位组的数组。
+   源或已存在的目标不是普通文件、或预检发现二者是同一文件时抛 Invalid。 */
+@Fails deRfun copy(string from, string to): void;
+}
+}

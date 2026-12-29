@@ -1,0 +1,83 @@
+/* 统一进程/任务接口。调用方使用 argv/env 数组、标准流和核心号，
+   不接触 home、窗口参数块或旧分散模块。失败是 @Fails，
+   状态使用 obr.sys.status::Status 的规范负 errno 值。 */
+namespace obr {
+namespace process {
+const long SignalTerminate = 15L;
+const long SignalKill = 9L;
+const long SignalStop = 19L;
+const long SignalContinue = 18L;
+const long ActionDefault = 0L;
+const long ActionIgnore = 1L;
+const long ActionHandle = 2L;
+const long AnyChild = 0L;
+const long AnyCore = 0L;
+/* 当前任务身份。 */
+struct Identity {
+  long pid;
+  long ppid;
+  long tid;
+  long uid;
+  long euid;
+  long gid;
+  long egid;
+}
+/* wait 的结果：子进程号和 0..255 退出码。 */
+struct WaitResult {
+  long pid;
+  long code;
+}
+/* 一次进程记录读取的六项字段。state 和 exitCode 保留内核原值。 */
+struct ProcessInfo {
+  long pid;
+  long ppid;
+  long uid;
+  long state;
+  long core;
+  long exitCode;
+}
+/* 当前登记的进程数。与 at 的多次调用只承诺弱一致，不是全局原子快照。 */
+@Fails deRfun count(): long;
+/* 读取第 index 份完整进程记录；下标越界或记录已消失时抛 Missing。 */
+@Fails deRfun at(long index): obr::process::ProcessInfo;
+/* 按 pid 查找完整进程记录。pid 小于 1 时抛 Invalid；未登记或记录
+   在枚举期间消失时抛 Missing。state == 5 的僵尸记录仍原样返回。 */
+@Fails deRfun find(long pid): obr::process::ProcessInfo;
+/* pid 未登记或 state == 5 时返回 false，其余已登记状态返回 true。
+   pid 小于 1 时抛 Invalid。枚举过程同样只承诺弱一致。 */
+@Fails deRfun isAlive(long pid): boolean;
+/* 读取当前任务身份。 */
+deRfun identify(): obr::process::Identity;
+/* 拉起 path，参数和环境分别来自 argv/env；stdIn/stdOut 是父任务描述符，
+   传 0/1 继承标准流；core 为 0 由内核选核。 */
+@Fails deRfun spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long;
+/* 拉起并等待退出，返回 WaitResult。 */
+@Fails deRfun run(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): obr::process::WaitResult;
+/* 用新映像替换当前任务；成功不返回旧映像。 */
+@Fails deRfun exec(string path, array[string] argv, array[string] env): void;
+/* 复制当前任务，返回子进程号。 */
+@Fails deRfun fork(): long;
+/* 等待 pid 退出；pid 为 AnyChild 时等待任意子进程。 */
+@Fails deRfun wait(long pid): obr::process::WaitResult;
+/* 以退出码结束当前任务。 */
+deRfun exit(long code): long;
+/* 向 pid 发信号；信号 0 只做存在性探测。 */
+@Fails deRfun send(long pid, long sig): void;
+/* 设置信号处理方式 ActionDefault/ActionIgnore/ActionHandle。 */
+@Fails deRfun setAction(long sig, long action): void;
+/* 读取当前任务的待处理信号掩码。 */
+@Fails deRfun pending(): long;
+/* 清除当前任务的指定待处理信号位。 */
+@Fails deRfun clear(long sig): void;
+/* 换上信号阻塞掩码并返回旧掩码。 */
+@Fails deRfun mask(long bits): long;
+/* 查询进程组号。 */
+@Fails deRfun processGroup(long pid): long;
+/* 设置进程组号。 */
+@Fails deRfun setProcessGroup(long pid, long pgid): void;
+/* 查询会话号。 */
+@Fails deRfun session(long pid): long;
+/* 创建新会话，返回会话号。 */
+@Fails deRfun createSession(): long;
+}
+}

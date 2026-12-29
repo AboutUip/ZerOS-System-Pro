@@ -58,6 +58,35 @@ deRfun sumList(list[long] xs): long {
   return s;
 }
 
+deRfun sum9(long a, long b, long c, long d, long e, long f, long g, long h, long i): long {
+  return a + b + c + d + e + f + g + h + i;
+}
+deRfun sum10(long a, long b, long c, long d, long e, long f, long g, long h, long i, long j): long {
+  return a + b + c + d + e + f + g + h + i + j;
+}
+deRfun sum17(long a, long b, long c, long d, long e, long f, long g, long h, long i,
+             long j, long k, long l, long m, long n, long o, long p, long q): long {
+  return a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q;
+}
+deRfun outRef10(long a, long b, long c, long d, long e, long f, long g,
+                out long h, ref long i, out long j): long {
+  h = a + b;
+  i += a + b;
+  j = i * 10L;
+  return a + b + c + d + e + f + g;
+}
+@Fails deRfun guarded10(long a, long b, long c, long d, long e, long f, long g, long h,
+                        long failure, out long result): long {
+  if (failure != 0L) throw fail.of(failure);
+  result = a + b + c + d + e + f + g + h;
+  return a + b + c + d + e + f + g + h;
+}
+@Fails deRfun relay10(@Fails fn(long,long,long,long,long,long,long,long,long,out long):long f,
+                      long a, long b, long c, long d, long e, long f0, long g, long h,
+                      long failure, long* result): long {
+  return f(a, b, c, d, e, f0, g, h, failure, *result)?;
+}
+
 deRfun main(): int {
   /* float / double: arithmetic, conversions, NaN, signed zero, memory ops. */
   double x = 1.5D;
@@ -119,6 +148,52 @@ deRfun main(): int {
     return 21;
   } catch (fail e) {
     if (e.code != 4L) return 22;
+  }
+
+  /* Indirect calls share the >8-word stack argument ABI with direct calls. */
+  var[fn(long,long,long,long,long,long,long,long,long):long] fp9 = &sum9;
+  var[fn(long,long,long,long,long,long,long,long,long,long):long] fp10 = &sum10;
+  if (fp9(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L) != 45L) return 60;
+  if (fp10(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L) != 55L) return 61;
+  var[fn(long,long,long,long,long,long,long,long,long,long,long,long,long,long,long,long,long):long] fp17 = &sum17;
+  if (fp17(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L, 11L, 12L, 13L, 14L, 15L, 16L, 17L) != 153L) return 72;
+  if (fp10(1L, 2L, 3L, 4L, 5L, 6L, 7L,
+           fp9(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L),
+           fp9(2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L), 10L) != 137L) return 62;
+  var[fn(long,long,long,long,long,long,long,out long,ref long,out long):long] outRef = &outRef10;
+  long oh = -1L;
+  long oi = 2L;
+  long oj = -1L;
+  if (outRef(1L, 2L, 3L, 4L, 5L, 6L, 7L, oh, oi, oj) != 28L ||
+      oh != 3L || oi != 5L || oj != 50L) return 63;
+  var[@Fails fn(long,long,long,long,long,long,long,long,long,out long):long] checked10 = &guarded10;
+  long result10 = -1L;
+  try {
+    if ((checked10(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 0L, result10)?) != 36L ||
+        result10 != 36L) return 64;
+  } catch (fail e) {
+    return 65;
+  }
+  result10 = -1L;
+  try {
+    checked10(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 19L, result10);
+    return 66;
+  } catch (fail e) {
+    if (e.code != 19L || result10 != -1L) return 67;
+  }
+  result10 = -2L;
+  try {
+    relay10(checked10, 1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 23L, &result10);
+    return 68;
+  } catch (fail e) {
+    if (e.code != 23L || e.cause == null || result10 != -2L) return 69;
+  }
+  var[fn(long,long,long,long,long,long,long,long,long,long):long] none10 = null;
+  try {
+    none10(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L, 10L);
+    return 70;
+  } catch (fail e) {
+    if (e.code != 4L) return 71;
   }
 
   /* Failure values: @Fails propagation wraps cause, try catches, defer runs. */

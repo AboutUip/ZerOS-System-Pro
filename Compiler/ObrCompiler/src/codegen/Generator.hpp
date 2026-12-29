@@ -296,6 +296,8 @@ class Generator {
   void emitSpanSubTo(const Expr& expr, int dstAddrSlot);
   /* span 对象的两字取进两个已持有的槽（dataSlot/lenSlot）；构造/子切片/调用结果先落临时块。 */
   void emitSpanObjectWords(const Expr& object, int dataSlot, int lenSlot);
+  /* span for-in：入口快照 data/count，逐轮按下标读取底层元素值。 */
+  void emitSpanForIn(const Stmt& stmt, TypeKind ret);
   /* 下标元素地址（含越界检查）：出来时元素位地址在 r0。 */
   void emitSpanIndexAddress(const Expr& object, const Expr& index);
   /* 越界失败块收尾：r1 = fail（code 1）或 0，走 emitFailCheck 归宿链。 */

@@ -18,7 +18,6 @@ import obr.stat.type;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.proc.signal;
-import obr.proc.yield;
 import obr.sys.print;
 import obr.text.text;
 
@@ -94,17 +93,6 @@ deRfun openOut(long home, string path, long append, long* fd): long {
   return 0L;
 }
 
-deRfun yieldOnce(): void {
-  try {
-    obr::yield::once();
-  } catch (fail ignored) {
-    long unused = ignored.code;
-    if (unused == unused) {
-      return;
-    }
-  }
-}
-
 /* writeFrom 直接从调用方字节缓冲写到 fd，短写续传；返回 0 成功，1 写失败。 */
 deRfun writeFdFrom(long home, long fd, long buf, long count, long* off): long {
   long done = 0L;
@@ -115,10 +103,6 @@ deRfun writeFdFrom(long home, long fd, long buf, long count, long* off): long {
       chunk = cap;
     }
     long status = obr::proc::writeFrom(home, fd, *off, buf + done * 8L, chunk);
-    if (status == 14L || status == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (status != 0L) {
       return 1L;
     }
@@ -200,10 +184,6 @@ deRfun main(array[string] args): int {
   long outOff = 0L;
   while (1 == 1) {
     long status = obr::proc::readInto(home, 0L, inOff, buf, cap);
-    if (status == 14L || status == -11L) {
-      yieldOnce();
-      continue;
-    }
     if (status != 0L) {
       obr::proc::free(home, buf, cap * 8L);
       sayErr("tee: read error\n");

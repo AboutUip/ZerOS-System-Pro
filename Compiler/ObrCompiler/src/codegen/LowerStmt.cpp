@@ -544,6 +544,109 @@ void Generator::emitStmtForIn(const Stmt& stmt, TypeKind ret) {
         emitStringForIn(stmt, ret);
         return;
       }
+      if (stmt.expr.type == TypeKind::Span) {
+        emitSpanForIn(stmt, ret);
+        return;
+      }
+      if (stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map) {
+        /* set/map 的 ZNB1 布局：对象 +0 个数、+64 容量、+128 槽指针；
+           set 每槽 128 位、map 每槽 192 位（状态 +0：0 空 / 1 占用 / 2 墓碑，
+           键 +64；map 的值 +128，不参与 for-in）。
+           入口只固定对象与初始元素数；每轮重读当前个数、容量和槽指针，
+           因而 add/put 触发 rehash、remove 留墓碑或逐项 remove 清空都不会读失效槽。 */
+        const int slotStride = stmt.expr.type == TypeKind::Set ? 128 : 192;
+        dtorFrames_.push_back(DtorFrame{{}, true, false});
+        gen(stmt.expr);
+        const int object = words_ + temp_;
+        hold();
+        storeSlot(object, TypeKind::Long);
+        loadSlot(object, TypeKind::Long);
+        emit("ldi.64 r0, r0");
+        const int initialCount = words_ + temp_;
+        hold();
+        storeSlot(initialCount, TypeKind::Long);
+        const int index = words_ + temp_;
+        hold();
+        emit("place r0, 0");
+        storeSlot(index, TypeKind::Long);
+        const int yielded = words_ + temp_;
+        hold();
+        emit("place r0, 0");
+        storeSlot(yielded, TypeKind::Long);
+        const std::string head = fresh("w");
+        const std::string step = fresh("w");
+        const std::string end = fresh("d");
+        loops_.push_back({end, step});
+        breakTargets_.push_back(end);
+        emit(head + ":");
+        loadSlot(yielded, TypeKind::Long);
+        copy(1, 0);
+        loadSlot(initialCount, TypeKind::Long);
+        copy(2, 0);
+        emit("lt r0, r1, r2");
+        emit("jz r0, " + end);
+        loadSlot(object, TypeKind::Long);
+        emit("ldi.64 r0, r0");
+        copy(2, 0);
+        loadSlot(yielded, TypeKind::Long);
+        copy(1, 0);
+        emit("lt r0, r1, r2");
+        emit("jz r0, " + end);
+        loadSlot(object, TypeKind::Long);
+        copy(1, 0);
+        emit("place r0, 64");
+        emit("add r0, r1, r0");
+        emit("ldi.64 r0, r0");
+        copy(2, 0);
+        loadSlot(index, TypeKind::Long);
+        copy(1, 0);
+        emit("lt r0, r1, r2");
+        emit("jz r0, " + end);
+        loadSlot(object, TypeKind::Long);
+        copy(1, 0);
+        emit("place r0, 128");
+        emit("add r0, r1, r0");
+        emit("ldi.64 r0, r0");
+        copy(1, 0);
+        loadSlot(index, TypeKind::Long);
+        emit("place r2, " + std::to_string(slotStride));
+        emit("mul r0, r0, r2");
+        emit("add r0, r0, r1");
+        copy(5, 0);
+        emit("ldi.64 r0, r5");
+        emit("place r1, 1");
+        emit("eq r0, r0, r1");
+        emit("jz r0, " + step);
+        emit("place r0, 64");
+        emit("add r5, r5, r0");
+        emit("ldi.64 r0, r5");
+        storeSlot(stmt.slot, stmt.type);
+        loadSlot(yielded, TypeKind::Long);
+        emit("place r1, 1");
+        emit("add r0, r0, r1");
+        storeSlot(yielded, TypeKind::Long);
+        dtorFrames_.push_back(DtorFrame{});
+        for (const Stmt& inner : stmt.body) emitStmt(inner, ret);
+        emitFrameEndDtors(dtorFrames_.back());
+        dtorFrames_.pop_back();
+        emit(step + ":");
+        loadSlot(index, TypeKind::Long);
+        emit("place r1, 1");
+        emit("add r0, r0, r1");
+        storeSlot(index, TypeKind::Long);
+        emit("place r1, 1");
+        emit("jnz r1, " + head);
+        emit(end + ":");
+        emitFrameEndDtors(dtorFrames_.back());
+        dtorFrames_.pop_back();
+        breakTargets_.pop_back();
+        loops_.pop_back();
+        release();
+        release();
+        release();
+        release();
+        return;
+      }
       dtorFrames_.push_back(DtorFrame{{}, true, false});
       if (stmt.expr.type != TypeKind::Array && stmt.expr.type != TypeKind::List) {
         const InterfaceDecl* iterable = findInterface("Iterable");

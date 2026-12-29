@@ -10,6 +10,7 @@ deRfun userExited(): long;
 deRfun userRescheduled(): long;
 deRfun userThreadExited(): long;
 deRfun userSyscall(long caller): long;
+deRfun userSyscallWithNr(long caller, long nr): long;
 /* 向量 0x03：不可解析的 fault；投递 SIGSEGV 状态并回收核心。 */
 deRfun userFault(long caller): long;
 deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, long hold): long;

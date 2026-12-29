@@ -219,7 +219,8 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
   if (parent < 1L) {
     return -3L;
   }
-  /* 路径是计数串而非 C 串。先判长度字和完整正文，再向 NAS 发请求。 */
+  /* 路径是计数串而非 C 串。先校验用户窗口，再规范化为客根绝对路径；
+     权限检查和装载必须使用同一份规范化路径。 */
   if (pathAt % 8L != 0L || procUserAccessOk(parent, pathAt / 8L, 8L) == 0L) {
     return -14L;
   }
@@ -228,13 +229,26 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
     return -22L;
   }
   memory::storeOctet(0L, pathAt + 64L + length * 8L);
-  long node = vfsLookupUser(pathAt / 8L + 8L);
-  if (node >= 0L && vfsPermitPid(node, parent, procCapsEffective(parent), 1L) != 0L) {
-    return -13L;
+  long index = 0L;
+  while (index < length) {
+    long octet = memory::loadOctet(pathAt + 64L + index * 8L) & 255L;
+    if (octet == 0L) { return -22L; }
+    memory::storeOctet(octet, VfsScratchPathBits + index * 8L);
+    index = index + 1L;
   }
-  if (memory::loadOctet(pathAt + 64L) == 47L) {
-    long nast = nasPermitPath(pathAt, parent, procCapsEffective(parent), 1L);
-    if (nast == -1L) { return -13L; }
+  memory::storeOctet(0L, VfsScratchPathBits + length * 8L);
+  long normalized = vfsNormalizeUser(procCwd(parent), VfsScratchPathBits / 8L, VfsScratchPath2Bits);
+  if (normalized < 1L) {
+    return normalized == -36L ? -36L : -22L;
+  }
+  long launchPath = VfsScratchPath2Bits;
+  long launchByte = (launchPath + 64L) / 8L;
+  long caps = procCapsEffective(parent);
+  long isNas = 0L;
+  long node = -1L;
+  long authorized = vfsGuardPath(launchPath, launchByte, parent, caps, 1L, &isNas, &node);
+  if (authorized != 0L) {
+    return authorized;
   }
   if (core < 0L) {
     /* 不再要求独占核心：选在线、可抢占/空闲且 rq 负载最小的核 4..15。 */
@@ -242,7 +256,7 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
     long bestLoad = 0L;
     long candidate = 4L;
     while (candidate < MachineCoreCount) {
-      if (cpuOnline(candidate) == 1L) {
+      if (procCoreSchedulable(candidate) == 1L && cpuOnline(candidate) == 1L) {
         long active = procByCore(candidate);
         long usable = 1L;
         if (active > 0L) {
@@ -267,10 +281,10 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
     }
     core = best;
   }
-  if (core < 4L || core >= MachineCoreCount) {
+  if (core < 4L || core >= MachineCoreCount || procCoreSchedulable(core) != 1L) {
     return -16L;
   }
-  /* 2/1：host/guest online 模型没把核心列为用户 CPU 时，不落任务。 */
+  /* host/guest online 模型没把核心列为在线用户 CPU 时，不落任务。 */
   if (cpuOnline(core) != 1L) {
     return -16L;
   }
@@ -285,7 +299,7 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
     return prepared;
   }
   long size = 0L;
-  long status = loaderInstall(core, pathAt, &size);
+  long status = loaderInstall(core, launchPath, &size);
   if (status != 0L) {
     /* spawn 失败必须是负 errno；NAS/loader 有正数错误码，调用方按 pid 用时会把它们当成功。 */
     return status > 0L ? 0L - status : status;
@@ -315,7 +329,7 @@ deRfun userSpawn(long caller, long pathAt, long stdIn, long stdOut, long core, l
     procUnbound(core);
     return child;
   }
-  procSetProgramToken(child, spawnProgramToken(pathAt, length), core);
+  procSetProgramToken(child, spawnProgramToken(launchPath, normalized), core);
   procSetWindowOwned(child, 1L);
   /* 只取实际匹配节点的文件能力，不能按最后一个路径分量借用另一文件的能力。 */
   long binNode = node;

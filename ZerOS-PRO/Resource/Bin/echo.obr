@@ -1,18 +1,20 @@
 /* echo：按 GNU coreutils /bin/echo 的规则输出参数。
-   单独一个 --help 或 --version 打印用法/版本；与其它参数同现时按普通参数打印。
-   开头连续的、只由 n/e/E 组成的短选项簇被识别（如 -ne、-nE、-nn），
-   遇到第一个不是这种选项的词就停止解析；-- 不是选项结束标记，而是普通参数；
-   未知选项如 -z、-h 也按普通参数原样打印，不报错。
+   单独一项 --help / --version 打印用法/版本；与其它参数同现时按普通参数打印。
+   开头连续的、只含 n/e/E 组成的短选项簇被识别（如 -ne、-nE、-nn），
+   遇到第一个不是这种选项的词就停止解析；-- 不是选项结束标记，而是普通参数。
    -n 去掉末尾换行；-e 解释反斜杠转义；-E 关闭转义（默认）；同一簇里后写的 e/E 生效。
-   -e 识别：\\ \a \b \c \e \E \f \n \r \t \v \0NNN \xHH \uHHHH \UHHHHHHHH
-   以及 GNU echo 支持的 \NNN（1 到 3 位八进制）。\c 立刻停止所有后续输出并抑制末尾换行。
-   未知转义保留反斜杠和原字符。参数之间一个空格，默认末尾换行。 */
+   -e 通过共享 obr.text.escape 解析：\\ \a \b \c \e \E \f \n \r \t \v \0NNN \xHH \uHHHH \UHHHHHHHH
+   以及 GNU echo 支持的 \NNN（1..3 位八进制）。\c 立刻停止所有后续输出并抑制末尾换行。
+   未知转义保留反斜杠和原字符；非法 Unicode 标量或截断的 Unicode 转义输出 '?'，不写非法 UTF-8。
+   参数之间一个空格，默认末尾换行。*/
 #VERSION 2
 #DYN
+import memory;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.print;
 import obr.text.text;
+import obr.text.escape;
 
 deRfun writeErr(long home, string text): void {
   int count = length(text);
@@ -60,144 +62,55 @@ deRfun emitText(long home, string text): long {
   return 0L;
 }
 
-deRfun emitUnit(long home, long scalar): long {
-  long cp = scalar;
-  if (cp < 128L) {
-    return obr::print::byte(home, cp);
-  }
-  if (cp < 2048L) {
-    if (obr::print::byte(home, 192L + cp / 64L) != 0L) { return 1L; }
-    return obr::print::byte(home, 128L + cp % 64L);
-  }
-  if (cp < 65536L) {
-    if (obr::print::byte(home, 224L + cp / 4096L) != 0L) { return 1L; }
-    if (obr::print::byte(home, 128L + (cp / 64L) % 64L) != 0L) { return 1L; }
-    return obr::print::byte(home, 128L + cp % 64L);
-  }
-  if (obr::print::byte(home, 240L + cp / 262144L) != 0L) { return 1L; }
-  if (obr::print::byte(home, 128L + (cp / 4096L) % 64L) != 0L) { return 1L; }
-  if (obr::print::byte(home, 128L + (cp / 64L) % 64L) != 0L) { return 1L; }
-  return obr::print::byte(home, 128L + cp % 64L);
-}
-
-deRfun isOctal(char ch): long {
-  long code = (long)ch;
-  if (code >= 48L && code <= 55L) {
+deRfun emitByte(long home, long value): long {
+  if (obr::print::byte(home, value & 255L) != 0L) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun hexValue(char ch): long {
-  long code = (long)ch;
-  if (code >= 48L && code <= 57L) { return code - 48L; }
-  if (code >= 65L && code <= 70L) { return code - 55L; }
-  if (code >= 97L && code <= 102L) { return code - 87L; }
-  return -1L;
-}
-
-deRfun validScalar(long cp): long {
-  if (cp < 0L || cp > 1114111L) { return 0L; }
-  if (cp >= 55296L && cp <= 57343L) { return 0L; }
-  return 1L;
-}
-
 /* 返回 1 表示遇到 \c 停止。 */
 deRfun escapeWord(long home, string word, long* stopped): long {
-  int count = length(word);
-  int pos = 0;
+  long addr = obr::proc::bytes(home);
+  long count = obr::text::encode(addr, 262144L, word);
+  if (count < 0L) {
+    return 2L;
+  }
+  long scratch = addr + 9000L * 8L;
+  long pos = 0L;
   while (pos < count) {
-    char ch = word[pos];
-    if (ch != '\\') {
-      if (emitUnit(home, (long)ch) != 0L) {
-        return 2L;
-      }
-      pos = pos + 1;
-      continue;
+    long kind = EscKindChar;
+    long value = 0L;
+    long next = pos;
+    obr::escape::parse(addr, count, pos, &kind, &value, &next);
+    if (next <= pos) {
+      next = pos + 1L;
     }
-    if (pos + 1 >= count) {
-      if (obr::print::byte(home, 92L) != 0L) {
-        return 2L;
-      }
-      pos = pos + 1;
-      continue;
-    }
-    pos = pos + 1;
-    char esc = word[pos];
-    pos = pos + 1;
-    long code = (long)esc;
-    if (code == 97L) { if (obr::print::byte(home, 7L) != 0L) { return 2L; } }
-    else if (code == 98L) { if (obr::print::byte(home, 8L) != 0L) { return 2L; } }
-    else if (code == 99L) { *stopped = 1L; return 0L; }
-    else if (code == 101L || code == 69L) { if (obr::print::byte(home, 27L) != 0L) { return 2L; } }
-    else if (code == 102L) { if (obr::print::byte(home, 12L) != 0L) { return 2L; } }
-    else if (code == 110L) { if (obr::print::byte(home, 10L) != 0L) { return 2L; } }
-    else if (code == 114L) { if (obr::print::byte(home, 13L) != 0L) { return 2L; } }
-    else if (code == 116L) { if (obr::print::byte(home, 9L) != 0L) { return 2L; } }
-    else if (code == 118L) { if (obr::print::byte(home, 11L) != 0L) { return 2L; } }
-    else if (code == 92L) { if (obr::print::byte(home, 92L) != 0L) { return 2L; } }
-    else if (code == 120L) {
-      long value = 0L;
-      long digits = 0L;
-      while (pos < count && digits < 2L) {
-        long h = hexValue(word[pos]);
-        if (h < 0L) { break; }
-        value = value * 16L + h;
-        pos = pos + 1;
-        digits = digits + 1L;
-      }
-      if (digits == 0L) {
-        if (obr::print::byte(home, 92L) != 0L) { return 2L; }
-        if (obr::print::byte(home, 120L) != 0L) { return 2L; }
-      } else if (obr::print::byte(home, value % 256L) != 0L) {
-        return 2L;
-      }
-    } else if (code == 117L || code == 85L) {
-      long limit = 4L;
-      if (code == 85L) { limit = 8L; }
-      long value = 0L;
-      long digits = 0L;
-      while (pos < count && digits < limit) {
-        long h = hexValue(word[pos]);
-        if (h < 0L) { break; }
-        if (value <= 1114111L) {
-          value = value * 16L + h;
-        } else {
-          value = 1114112L;
+    pos = next;
+    if (kind == EscKindChar) {
+      if (emitByte(home, value) != 0L) { return 2L; }
+    } else if (kind == EscKindByte) {
+      if (emitByte(home, value) != 0L) { return 2L; }
+    } else if (kind == EscKindScalar) {
+      long bytes = obr::escape::encode(scratch, value);
+      long index = 0L;
+      while (index < bytes) {
+        if (obr::print::byte(home, memory::loadOctet(scratch + index * 8L)) != 0L) {
+          return 2L;
         }
-        pos = pos + 1;
-        digits = digits + 1L;
+        index = index + 1L;
       }
-      if (digits == 0L) {
-        if (obr::print::byte(home, 92L) != 0L) { return 2L; }
-        if (obr::print::byte(home, code) != 0L) { return 2L; }
-      } else if (validScalar(value) == 1L) {
-        if (emitUnit(home, value) != 0L) { return 2L; }
-      } else if (obr::print::byte(home, 63L) != 0L) {
-        return 2L;
-      }
-    } else if (code >= 48L && code <= 55L) {
-      long value = 0L;
-      long digits = 0L;
-      if (code == 48L) {
-        while (pos < count && digits < 3L && isOctal(word[pos]) == 1L) {
-          value = value * 8L + (long)word[pos] - 48L;
-          pos = pos + 1;
-          digits = digits + 1L;
-        }
-      } else {
-        value = code - 48L;
-        digits = 1L;
-        while (pos < count && digits < 3L && isOctal(word[pos]) == 1L) {
-          value = value * 8L + (long)word[pos] - 48L;
-          pos = pos + 1;
-          digits = digits + 1L;
-        }
-      }
-      if (obr::print::byte(home, value % 256L) != 0L) { return 2L; }
+    } else if (kind == EscKindStop) {
+      *stopped = 1L;
+      return 0L;
+    } else if (kind == EscKindBackslash) {
+      if (emitByte(home, 92L) != 0L) { return 2L; }
+    } else if (kind == EscKindUnknown) {
+      if (emitByte(home, 92L) != 0L) { return 2L; }
+      if (emitByte(home, value) != 0L) { return 2L; }
     } else {
-      if (obr::print::byte(home, 92L) != 0L) { return 2L; }
-      if (emitUnit(home, code) != 0L) { return 2L; }
+      /* EscKindInvalid：代理项、超范围标量、截断转义都不写非法 UTF-8。 */
+      if (emitByte(home, 63L) != 0L) { return 2L; }
     }
   }
   return 0L;
@@ -276,7 +189,7 @@ deRfun main(array[string] args): int {
   long first = 1L;
   while (index < total && stopped == 0L) {
     if (first == 0L) {
-      if (obr::print::byte(home, 32L) != 0L) {
+      if (emitByte(home, 32L) != 0L) {
         failed = 1L;
         stopped = 1L;
       }
@@ -302,7 +215,7 @@ deRfun main(array[string] args): int {
     return stop(home, 1L);
   }
   if (noNewline == 0L && stopped == 0L) {
-    if (obr::print::byte(home, 10L) != 0L) {
+    if (emitByte(home, 10L) != 0L) {
       writeErr(home, "echo: write error\n");
       return stop(home, 1L);
     }

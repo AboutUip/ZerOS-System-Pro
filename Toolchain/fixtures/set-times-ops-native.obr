@@ -1,0 +1,108 @@
+#VERSION 2
+import memory;
+import obr.fs.ops;
+import obr.sys.status;
+
+const long FakeCalls = 134217728L;
+const long FakeScenario = FakeCalls + 64L;
+const long FakeStatus = FakeCalls + 128L;
+const long FakeAccess = FakeCalls + 192L;
+const long FakeModify = FakeCalls + 256L;
+const long FakeBad = FakeCalls + 320L;
+const long FakeOpenCalls = FakeCalls + 384L;
+const long FakeWriteCalls = FakeCalls + 448L;
+const long FakeTruncateCalls = FakeCalls + 512L;
+
+deRfun fakeRead(long slot): long {
+  return memory::load64(slot);
+}
+
+deRfun fakeReset(long scenario, long status): void {
+  memory::store64(0L, FakeCalls);
+  memory::store64(scenario, FakeScenario);
+  memory::store64(status, FakeStatus);
+  memory::store64(0L, FakeAccess);
+  memory::store64(0L, FakeModify);
+  memory::store64(0L, FakeBad);
+  memory::store64(0L, FakeOpenCalls);
+  memory::store64(0L, FakeWriteCalls);
+  memory::store64(0L, FakeTruncateCalls);
+}
+
+deRfun fakeContentCalls(): long {
+  return fakeRead(FakeOpenCalls) + fakeRead(FakeWriteCalls) + fakeRead(FakeTruncateCalls);
+}
+
+deRfun obr::abi::setTimes(string path, long access, long modify): long {
+  memory::store64(fakeRead(FakeCalls) + 1L, FakeCalls);
+  memory::store64(access, FakeAccess);
+  memory::store64(modify, FakeModify);
+  long scenario = fakeRead(FakeScenario);
+  if (scenario == 1L && path != "/tmp/时间") { memory::store64(1L, FakeBad); }
+  if (scenario == 2L && path != "") { memory::store64(1L, FakeBad); }
+  if (scenario == 3L && path != "/missing") { memory::store64(1L, FakeBad); }
+  if (scenario == 4L && path != "/denied") { memory::store64(1L, FakeBad); }
+  if (scenario == 5L && path != "/too-long") { memory::store64(1L, FakeBad); }
+  if (scenario == 6L && path != "/invalid") { memory::store64(1L, FakeBad); }
+  return fakeRead(FakeStatus);
+}
+
+deRfun obr::abi::open(string path, long flags): long {
+  memory::store64(fakeRead(FakeOpenCalls) + 1L, FakeOpenCalls);
+  return -5L;
+}
+
+deRfun obr::abi::writeFrom(long fd, long offset, long address, long count): long {
+  memory::store64(fakeRead(FakeWriteCalls) + 1L, FakeWriteCalls);
+  return -5L;
+}
+
+deRfun obr::abi::truncate(string path): long {
+  memory::store64(fakeRead(FakeTruncateCalls) + 1L, FakeTruncateCalls);
+  return -5L;
+}
+
+deRfun expectError(string path, long access, long modify, long expected): int {
+  try {
+    obr::ops::setTimes(path, access, modify);
+    return 90;
+  } catch (fail bad) {
+    if (bad.code != expected) { return 91; }
+  }
+  return 0;
+}
+
+deRfun checkCall(long calls, long access, long modify): int {
+  if (fakeRead(FakeCalls) != calls || fakeRead(FakeAccess) != access || fakeRead(FakeModify) != modify) { return 1; }
+  if (fakeRead(FakeBad) != 0L || fakeContentCalls() != 0L) { return 1; }
+  return 0;
+}
+
+deRfun main(): int {
+  long maximum = 9223372036854775807L;
+  long minimum = 0L - maximum - 1L;
+  fakeReset(1L, 0L);
+  obr::ops::setTimes("/tmp/时间", maximum, minimum);
+  if (checkCall(1L, maximum, minimum) != 0) { return 1; }
+
+  fakeReset(2L, 0L);
+  obr::ops::setTimes("", -1234567890123L, 9876543210987L);
+  if (checkCall(1L, -1234567890123L, 9876543210987L) != 0) { return 2; }
+
+  fakeReset(3L, -2L);
+  if (expectError("/missing", 1L, 2L, -2L) != 0) { return 3; }
+  if (checkCall(1L, 1L, 2L) != 0) { return 4; }
+
+  fakeReset(4L, -1L);
+  if (expectError("/denied", 3L, 4L, -1L) != 0) { return 5; }
+  if (checkCall(1L, 3L, 4L) != 0) { return 6; }
+
+  fakeReset(5L, -36L);
+  if (expectError("/too-long", 5L, 6L, -36L) != 0) { return 7; }
+  if (checkCall(1L, 5L, 6L) != 0) { return 8; }
+
+  fakeReset(6L, -22L);
+  if (expectError("/invalid", 7L, 8L, -22L) != 0) { return 9; }
+  if (checkCall(1L, 7L, 8L) != 0) { return 10; }
+  return 0;
+}

@@ -1,0 +1,155 @@
+#VERSION 2
+import memory;
+import fixture;
+
+const long FakeCount = 200000000L;
+const long FakeValid = 200000064L;
+const long FakeStatus = 200000128L;
+const long FakeReads = 200000192L;
+
+deRfun fakeReset(long count, long valid, long status): void {
+  memory::store64(count, FakeCount);
+  memory::store64(valid, FakeValid);
+  memory::store64(status, FakeStatus);
+  memory::store64(0L, FakeReads);
+}
+
+deRfun fakeReads(): long {
+  return memory::load64(FakeReads);
+}
+
+deRfun obr::abi::procCount(): long {
+  long status = memory::load64(FakeStatus);
+  if (status != 0L) { return status; }
+  return memory::load64(FakeCount);
+}
+
+deRfun obr::abi::procRead(long index, long* pid, long* ppid, long* user, long* state, long* core, long* code): long {
+  memory::store64(memory::load64(FakeReads) + 1L, FakeReads);
+  long status = memory::load64(FakeStatus);
+  if (status != 0L) { return status; }
+  if (index < 0L || index >= memory::load64(FakeValid)) { return -22L; }
+  *pid = (index + 1L) * 10L;
+  *ppid = index + 1L;
+  *user = 100L + index;
+  *state = index == 2L ? 5L : 1L;
+  *core = index % 4L;
+  *code = index == 2L ? 7L : 0L;
+  return 0L;
+}
+
+deRfun expectAtMissing(long index): long {
+  try {
+    obr::process::ProcessInfo unused = obr::process::at(index)?;
+    if (unused.pid == 0L) { return 90L; }
+    return 91L;
+  } catch (fail bad) {
+    if (bad.code != -2L) { return 92L; }
+  }
+  return 0L;
+}
+
+deRfun expectAliveInvalid(long pid): long {
+  try {
+    boolean unused = obr::process::isAlive(pid)?;
+    if (unused) { return 93L; }
+    return 94L;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 95L; }
+  }
+  return 0L;
+}
+
+deRfun expectFindError(long pid, long code): long {
+  try {
+    obr::process::ProcessInfo unused = obr::process::find(pid)?;
+    if (unused.pid == 0L) { return 96L; }
+    return 97L;
+  } catch (fail bad) {
+    if (bad.code != code) { return 98L; }
+  }
+  return 0L;
+}
+
+@Fails deRfun checks(): long {
+  fakeReset(4L, 4L, 0L);
+  if ((obr::process::count()?) != 4L) { return 1L; }
+  obr::process::ProcessInfo info = obr::process::at(1L)?;
+  if (info.pid != 20L || info.ppid != 2L || info.uid != 101L) { return 2L; }
+  if (info.state != 1L || info.core != 1L || info.exitCode != 0L) { return 3L; }
+  if (fakeReads() != 1L) { return 4L; }
+  info = obr::process::at(2L)?;
+  if (info.pid != 30L || info.state != 5L || info.exitCode != 7L) { return 5L; }
+  if (expectAtMissing(-1L) != 0L) { return 6L; }
+  if (expectAtMissing(4L) != 0L) { return 7L; }
+
+  fakeReset(4L, 4L, 0L);
+  info = obr::process::find(20L)?;
+  if (info.pid != 20L || info.ppid != 2L || info.uid != 101L) { return 27L; }
+  if (info.state != 1L || info.core != 1L || info.exitCode != 0L || fakeReads() != 2L) { return 28L; }
+  info = obr::process::find(30L)?;
+  if (info.pid != 30L || info.state != 5L || info.exitCode != 7L) { return 29L; }
+  if (expectFindError(999L, -2L) != 0L) { return 30L; }
+  fakeReset(4L, 4L, 0L);
+  if (expectFindError(0L, -22L) != 0L || expectFindError(-1L, -22L) != 0L) { return 31L; }
+  if (fakeReads() != 0L) { return 32L; }
+
+  fakeReset(4L, 4L, 0L);
+  if (!obr::process::isAlive(40L)?) { return 8L; }
+  if (fakeReads() != 4L) { return 9L; }
+  fakeReset(4L, 4L, 0L);
+  if (obr::process::isAlive(30L)?) { return 10L; }
+  if (fakeReads() != 3L) { return 11L; }
+  fakeReset(4L, 4L, 0L);
+  if (obr::process::isAlive(999L)?) { return 12L; }
+  if (fakeReads() != 4L) { return 13L; }
+  fakeReset(4L, 4L, 0L);
+  if (expectAliveInvalid(0L) != 0L || expectAliveInvalid(-1L) != 0L) { return 14L; }
+  if (fakeReads() != 0L) { return 15L; }
+
+  /* A process can disappear between count and the indexed reads. */
+  fakeReset(4L, 2L, 0L);
+  if (obr::process::isAlive(30L)?) { return 16L; }
+  if (expectAtMissing(2L) != 0L) { return 17L; }
+  if (expectFindError(30L, -2L) != 0L) { return 33L; }
+
+  fakeReset(4L, 4L, -5L);
+  long caught = 0L;
+  try {
+    long unused = obr::process::count()?;
+    if (unused == 0L) { return 18L; }
+    return 19L;
+  } catch (fail bad) {
+    if (bad.code == -5L) { caught = 1L; }
+  }
+  if (caught != 1L) { return 20L; }
+  caught = 0L;
+  try {
+    obr::process::ProcessInfo unused = obr::process::at(0L)?;
+    if (unused.pid == 0L) { return 21L; }
+    return 22L;
+  } catch (fail bad) {
+    if (bad.code == -5L) { caught = 1L; }
+  }
+  if (caught != 1L) { return 23L; }
+  caught = 0L;
+  try {
+    boolean unused = obr::process::isAlive(10L)?;
+    if (unused) { return 24L; }
+    return 25L;
+  } catch (fail bad) {
+    if (bad.code == -5L) { caught = 1L; }
+  }
+  if (caught != 1L) { return 26L; }
+  return 0L;
+}
+
+deRfun main(): int {
+  long code = 0L;
+  try {
+    code = checks()?;
+  } catch (fail bad) {
+    return 200;
+  }
+  return (int)code;
+}

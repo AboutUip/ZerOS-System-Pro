@@ -118,7 +118,7 @@ deRfun procLimitsCopy(long parent, long child): void {
   table[childIndex].limitMask = table[parentIndex].limitMask;
 }
 
-/* root.default：0..14 除 10、18..31、32..37、40..42。 */
+/* root.default：0..14 除 10、18..31、32..38、40..42；root 还得到平台桥能力 39。 */
 deRfun procRootCaps(): long {
   long caps = 0L;
   long index = 0L;
@@ -143,6 +143,7 @@ deRfun procRootCaps(): long {
     caps = caps | (1L << index);
     index = index + 1L;
   }
+  caps = caps | (1L << CapPlatformBridge);
   return caps;
 }
 
@@ -592,13 +593,19 @@ deRfun threadCursor(long mode, long value): long {
 /* 在线用户核只有 1..7；core0 是管理核。
    cpuInit 之前 online 全为 0 时先按 1..7 处理，真正的掩码校验仍以
    cpuOnlineMask 为准。 */
-deRfun procUserCoresOnline(): long {
-  long all = (1L << MachineCoreCount) - 2L;
-  long mask = cpuOnlineMask() & all;
-  if (mask == 0L) {
-    return all;
+deRfun procCoreSchedulable(long core): long {
+  if (core < 0L || core >= MachineCoreCount) {
+    return 0L;
   }
-  return mask;
+  return (MachineUserCoreMask / (1L << core)) % 2L;
+}
+
+deRfun procUserCoresOnline(): long {
+  long onlineMask = cpuOnlineMask();
+  if (onlineMask == 0L) {
+    return MachineUserCoreMask;
+  }
+  return onlineMask & MachineUserCoreMask;
 }
 
 deRfun threadPrimary(long pid): long {
@@ -621,18 +628,15 @@ deRfun threadPrimary(long pid): long {
 /* mask 必须非 0、只含在线用户核（1..7），且与在线集相交非空。
    位测试用除法/取模，避免 32-bit int 位运算与 64-bit long 比较的类型冲突。 */
 deRfun threadMaskValid(long mask): long {
-  long all = (1L << MachineCoreCount) - 2L;
-  if (mask <= 0L || mask > all) {
-    return 0L;
-  }
-  if (mask % 2L != 0L) {
+  long limit = 1L << MachineCoreCount;
+  if (mask <= 0L || mask >= limit) {
     return 0L;
   }
   long onlineCount = 0L;
-  long core = 1L;
+  long core = 0L;
   while (core < MachineCoreCount) {
     if ((mask / (1L << core)) % 2L != 0L) {
-      if (cpuOnline(core) != 1L) {
+      if (procCoreSchedulable(core) != 1L || cpuOnline(core) != 1L) {
         return 0L;
       }
       onlineCount = onlineCount + 1L;
@@ -648,10 +652,11 @@ deRfun threadChooseCore(long mask): long {
   long best = -1L;
   long bestLoad = 0L;
   long step = 0L;
-  long userCores = MachineCoreCount - 1L;
-  while (step < userCores) {
-    long core = ((cursor - 1L + step) % userCores) + 1L;
-    if ((mask / (1L << core)) % 2L != 0L && cpuOnline(core) == 1L) {
+  long slots = MachineCoreCount - 1L;
+  while (step < slots) {
+    long core = ((cursor - 1L + step) % slots) + 1L;
+    if (procCoreSchedulable(core) == 1L && cpuOnline(core) == 1L
+        && (mask / (1L << core)) % 2L != 0L) {
       long load = cpuRqCount(core);
       if (load < 0L) {
         load = 0L;
@@ -664,7 +669,7 @@ deRfun threadChooseCore(long mask): long {
     step = step + 1L;
   }
   if (best > 0L) {
-    cursor = best % userCores + 1L;
+    cursor = best % slots + 1L;
   }
   return best;
 }
@@ -791,12 +796,13 @@ deRfun threadCreate(long pid): long {
   if (primary > 0L) {
     inherited = table[primary - 1L].cpuMask;
   }
+  inherited = inherited & MachineUserCoreMask;
   if (inherited == 0L) {
     inherited = procUserCoresOnline();
   }
   long core = -1L;
   long processCore = procSlotsFor(0L)[pid - 1L].core;
-  if (primary == 0L && processCore >= 1L && processCore < MachineCoreCount && cpuOnline(processCore) == 1L) {
+  if (primary == 0L && procCoreSchedulable(processCore) == 1L && cpuOnline(processCore) == 1L) {
     /* 主线程被进程窗口绑定到 proc.core；不能把地址空间搬到另一个核。 */
     core = processCore;
     if ((inherited / (1L << core)) % 2L == 0L) {
@@ -904,7 +910,8 @@ deRfun threadExit(long tid): long {
    投递 resched IPI。BLOCKED 线程只改 core，不伪造 rq 成员。
    迁移失败保持原 core/rq 成员不变。 */
 deRfun threadMigrate(long tid, long core): long {
-  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount) {
+  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount
+      || procCoreSchedulable(core) != 1L) {
     return -22L;
   }
   array[ThreadEntry] table = threadSlots();
@@ -1010,7 +1017,7 @@ deRfun threadSetState(long tid, long state): long {
   if (old == state) {
     if (state == 1L && table[index].queued == 0L) {
       long holdCore = table[index].core;
-      if (holdCore < 1L || holdCore >= MachineCoreCount || cpuOnline(holdCore) != 1L) {
+      if (procCoreSchedulable(holdCore) != 1L || cpuOnline(holdCore) != 1L) {
         return -19L;
       }
       long requeued = cpuEnqueue(holdCore, tid);
@@ -1030,7 +1037,7 @@ deRfun threadSetState(long tid, long state): long {
     return 0L;
   }
   long core = table[index].core;
-  if (core < 1L || core >= MachineCoreCount || cpuOnline(core) != 1L) {
+  if (procCoreSchedulable(core) != 1L || cpuOnline(core) != 1L) {
     return -19L;
   }
   if (table[index].queued != 1L) {
@@ -1728,6 +1735,10 @@ deRfun procCurrentPid(): long {
   return procCurrentMode(0L, 0L);
 }
 
+deRfun procIsKernel(long pid): long {
+  return pid == 1L ? 1L : 0L;
+}
+
 deRfun procSetCurrent(long pid): long {
   if (pid < 1L) {
     return -3L;
@@ -1870,10 +1881,10 @@ deRfun procCoreOwnerMask(long mode, long bits): long {
 }
 
 deRfun procCoreLow(long mask): long {
-  long bits = mask & 0xFFF8L;
+  long bits = mask & MachineUserCoreMask;
   if (bits == 0L) { return 0L; }
-  bits = bits >> 3L;
-  long core = 3L;
+  bits = bits >> MachineLoaderCore;
+  long core = MachineLoaderCore;
   long low8 = bits & 0xFFL;
   if (low8 == 0L) {
     core = core + 8L;
@@ -2171,7 +2182,7 @@ deRfun procDequeueThread(long tid): long {
 
 /* 把一个已恢复/刚装入的主线程标记为某核当前上下文：离队、resident=1。 */
 deRfun procActivateOnCore(long pid, long core): long {
-  if (pid < 1L || pid > procCapacity() || core < 1L || core >= MachineCoreCount) {
+  if (pid < 1L || pid > procCapacity() || procCoreSchedulable(core) != 1L) {
     return -22L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
@@ -2257,7 +2268,7 @@ deRfun procThreadFrameSync(long homeBits, long spanBits): void {
 }
 
 deRfun procThreadFrameCapture(long tid, long core, long syscallBoundary): void {
-  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount) { return; }
+  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) { return; }
   array[ThreadEntry] threads = threadSlots();
   long index = tid - 1L;
   if (threads[index].tid != tid) { return; }
@@ -2276,7 +2287,7 @@ deRfun procThreadFrameCapture(long tid, long core, long syscallBoundary): void {
 }
 
 deRfun procThreadFrameRestore(long tid, long core): void {
-  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount) { return; }
+  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) { return; }
   array[ThreadEntry] threads = threadSlots();
   long index = tid - 1L;
   if (threads[index].tid != tid) { return; }
@@ -2294,7 +2305,7 @@ deRfun procThreadFrameRestore(long tid, long core): void {
 /* 把某一用户线程的当前上下文捕获到调度器宿主槽。成功后释放该进程在
    窗口组上的 active 名额（共享窗口先写回快照），核心上的进程索引清空。 */
 deRfun procThreadCtxCapture(long tid, long core, long allowSvc): long {
-  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount || core == MachineResidentCore) {
+  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) {
     return -22L;
   }
   array[ThreadEntry] threads = threadSlots();
@@ -2383,7 +2394,7 @@ deRfun procClearCoreKey(long core): long {
 
 /* 把指定线程的上下文槽放回目标核心，装回共享组快照并占用窗口 active。 */
 deRfun procThreadCtxRestore(long tid, long core): long {
-  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount || core == MachineResidentCore) {
+  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) {
     return -22L;
   }
   array[ThreadEntry] threads = threadSlots();
@@ -2474,7 +2485,7 @@ deRfun procCtxRestore(long pid, long core): long {
 
 /* 把一个已恢复/刚阻塞唤醒的指定用户线程标为某核当前上下文。 */
 deRfun procActivateThreadOnCore(long tid, long core): long {
-  if (tid < 1L || tid > threadCapacity() || core < 1L || core >= MachineCoreCount) {
+  if (tid < 1L || tid > threadCapacity() || procCoreSchedulable(core) != 1L) {
     return -22L;
   }
   array[ThreadEntry] threads = threadSlots();
@@ -2515,7 +2526,7 @@ deRfun procActivateThreadOnCore(long tid, long core): long {
    捕获到调度器槽并排回同核 rq；若旧进程停在系统调用/阻塞门里则拒绝（-16），
    调用方改选其它核，不能破坏按核登记的等待状态。 */
 deRfun procPrepareInstall(long core): long {
-  if (core < 1L || core >= MachineCoreCount || core == MachineResidentCore) {
+  if (procCoreSchedulable(core) != 1L) {
     return -22L;
   }
   long active = procByCore(core);
@@ -2547,6 +2558,9 @@ deRfun procPrepareInstall(long core): long {
 deRfun procBindCore(long pid, long core): long {
   if (pid < 1L || pid > procCapacity() || core < -1L || core >= MachineCoreCount) {
     return -3L;
+  }
+  if (core >= 0L && procCoreSchedulable(core) != 1L) {
+    return -22L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
   if (table[pid - 1L].pid != pid || table[pid - 1L].state == 2L) {
@@ -2583,6 +2597,9 @@ deRfun procRelocate(long pid, long core): long {
   if (pid < 1L || pid > procCapacity() || core < -1L || core >= MachineCoreCount) {
     return -22L;
   }
+  if (core >= 0L && procCoreSchedulable(core) != 1L) {
+    return -22L;
+  }
   array[ProcEntry] table = procSlotsFor(0L);
   if (table[pid - 1L].pid != pid || table[pid - 1L].state == 2L) {
     return -3L;
@@ -2602,7 +2619,7 @@ deRfun procSpawn(long ppid, long core, long fdTable): long {
   if (ppid < 0L || ppid > procCapacity() || core < -1L || core >= MachineCoreCount || fdTable < 0L) {
     return -3L;
   }
-  if (core >= 0L && (core == 0L || core == MachineResidentCore)) {
+  if (core >= 0L && procCoreSchedulable(core) != 1L) {
     return -16L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
@@ -2951,6 +2968,24 @@ deRfun procSetUid(long pid, long uid, long gid): long {
     table[index].capsPermitted = 0L;
     table[index].capsEffective = 0L;
     table[index].capsInheritable = 0L;
+  }
+  return 0L;
+}
+
+deRfun procExecSetIds(long pid, long mode, long fileUid, long fileGid): long {
+  if (pid < 1L || pid > procCapacity() || fileUid < 0L || fileGid < 0L) {
+    return -22L;
+  }
+  array[ProcEntry] table = procSlotsFor(0L);
+  long index = pid - 1L;
+  if (table[index].pid != pid) {
+    return -3L;
+  }
+  if ((long)(mode & 2048L) != 0L) {
+    table[index].euid = fileUid;
+  }
+  if ((long)(mode & 1024L) != 0L) {
+    table[index].egid = fileGid;
   }
   return 0L;
 }
@@ -3979,7 +4014,7 @@ deRfun procIdleCoreAny(long exclude): long {
   }
   long core = 3L;
   while (core < MachineCoreCount) {
-    if (core != exclude && core != MachineResidentCore && cpuOnline(core) == 1L
+    if (core != exclude && procCoreSchedulable(core) == 1L && cpuOnline(core) == 1L
         && procByCore(core) == 0L && query(1L, 5L, core) == 0L && query(1L, 13L, core) == 0L) {
       return core;
     }
@@ -3992,7 +4027,7 @@ deRfun procIdleCoreAny(long exclude): long {
    释放 active。返回实际迁移的线程数。同核的 fork 子进程 exec 后可能已换到另一
    窗口；阻塞核会被等待门占住，这些线程若不迁走就再也没有核可跑。 */
 deRfun procBlockMigrate(long pid, long tid, long core): long {
-  if (pid < 1L || core < 1L || core >= MachineCoreCount) { return 0L; }
+  if (pid < 1L || procCoreSchedulable(core) != 1L) { return 0L; }
   array[ProcEntry] table = procSlotsFor(0L);
   if (pid > (long)length(table) || table[pid - 1L].pid != pid) { return 0L; }
   if (cpuRqCount(core) <= 0L) {
@@ -4039,7 +4074,7 @@ deRfun procBlockMigrate(long pid, long tid, long core): long {
 }
 
 deRfun procCoreHasRunnable(long core): long {
-  if (core < 3L || core >= MachineCoreCount) { return 0L; }
+  if (procCoreSchedulable(core) != 1L) { return 0L; }
   if (cpuRqCount(core) <= 0L) { return 0L; }
   if (procQueuedState(0L, 0L) <= 0L) { return 0L; }
   array[ThreadEntry] threads = threadSlots();
@@ -4257,7 +4292,7 @@ deRfun procAbortChild(long child): void {
    子进程 exec/exit；父立即返回子 pid，子上下文首次恢复时从 Fork 返回 0。
    同基窗口通过 activePid/activeTid 串行化，切换时由内核搬运快照。 */
 deRfun procForkUser(long parent, long childCore): long {
-  if (parent < 1L || parent > procCapacity() || childCore < 1L || childCore >= MachineCoreCount) {
+  if (parent < 1L || parent > procCapacity() || procCoreSchedulable(childCore) != 1L) {
     return -22L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
@@ -4510,7 +4545,7 @@ deRfun procForkShadowRelease(long child): long {
       loaderWindowFree(snap, snapSpan);
     }
     long parentCore = table[parent - 1L].core;
-    if (parentCore >= 3L && parentCore < MachineCoreCount) {
+    if (procCoreSchedulable(parentCore) == 1L) {
       parkForkWake(parentCore);
       obr::os::pass(parentCore, child);
       obr::os::schedule(parentCore);
@@ -4527,7 +4562,7 @@ deRfun procForkShadowRelease(long child): long {
 }
 
 deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span): long {
-  if (pid < 1L || pid > procCapacity() || newCore < 1L || newCore >= MachineCoreCount) {
+  if (pid < 1L || pid > procCapacity() || procCoreSchedulable(newCore) != 1L) {
     return -22L;
   }
   array[ProcEntry] table = procSlotsFor(0L);
@@ -4577,7 +4612,7 @@ deRfun procExecSwitch(long pid, long oldCore, long newCore, long base, long span
 deRfun procIdleCore(long exclude): long {
   long core = 4L;
   while (core < MachineCoreCount) {
-    if (core != exclude && cpuOnline(core) == 1L && procByCore(core) == 0L
+    if (core != exclude && procCoreSchedulable(core) == 1L && cpuOnline(core) == 1L && procByCore(core) == 0L
         && query(1L, 5L, core) == 0L && query(1L, 13L, core) == 0L) {
       return core;
     }
@@ -4885,7 +4920,7 @@ deRfun procUserClone(long pid, long callerCore, long flags, long stack, long pti
   if (flags == 0L && stack == 0L && ptid == 0L && ctid == 0L && tls == 0L && reserved == 0L) {
     return procUserThreadCreate(pid);
   }
-  if (pid < 1L || pid > procCapacity() || callerCore < 3L || callerCore >= MachineCoreCount) {
+  if (pid < 1L || pid > procCapacity() || procCoreSchedulable(callerCore) != 1L) {
     return -22L;
   }
   if (reserved != 0L) { return -22L; }

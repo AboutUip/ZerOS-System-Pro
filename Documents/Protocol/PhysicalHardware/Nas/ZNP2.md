@@ -31,6 +31,8 @@
 
 绝对路径以 / 起，不含 NUL、空段、点段或尾斜线（根 / 除外），按 UTF-8 字节精确区分，1..pathBytes，权限和卷边界逐级检查。meta 是七字 (object,type,size,modified,mode,uid,gid)，type 1 文件/2 目录，目录 size=0，modified 为 Unix 有符号 ns，mode/permission 0..4095；uid、gid 是无符号标识。entries 重复 (meta,name:text)，name 是单一非空路径段。按名字的无符号字节字典序，冻结增删改前的一致视图，cursor 是已返回项数，next 是累计数，end 为 0/1；不足一项 SMALL，不得跳项。快照过期 STALE。目标非空目录、异类替换、移动到自身子树均拒绝。
 
+stat64 与 write64 扩展超过 32 位的长度和偏移：stat64 给出 u64 size、i64 纳秒 modified 及完整 mode/uid/gid；write64 把 64 位偏移和写入字节放在同一请求中。statx 返回完整 12 位 mode（含 setuid、setgid、sticky）、稳定 dev/ino/nlink 与 generation，并携带安全上下文标签；同一对象的 ino 在改名后保持不变，删除后不复用，generation 随元数据变化递增。扩展属性名为带命名空间的 UTF-8 文本（user.*、trusted.*、security.*），值为任意字节，listxattr 以 NUL 分隔属性名；setxattr 与 removexattr 改变 generation，不存在的属性报 NOTFOUND。安全上下文与默认上下文由文件系统持久化并沿目录继承，显式重标与安全策略校验由内核执行，不能仅凭调用者有效 uid 放行。
+
 ## 4. 本协议不规定
 
 不规定实现语言、内部分配算法、线程数或默认设备型号；不得将这些条件、模拟频率或未列公式当作符合性要求。
@@ -46,3 +48,4 @@
 ## 6. 修订记录
 
 2026-12-13：建立独立主标识；旧布局、编号、上限和隐式默认值均不继承。
+2026-12-28：登记 stat64、write64 与 statx/xattr 操作（15..21），补充 12 位模式、稳定文件身份、安全上下文与扩展属性语义。

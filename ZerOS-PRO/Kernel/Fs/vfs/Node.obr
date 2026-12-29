@@ -6,6 +6,8 @@ import console;
 import machine;
 import Share;
 import memory;
+import security;
+import fsmeta;
 
 const long VfsInitialSlots = 320L;
 
@@ -37,6 +39,9 @@ class NodeEnt {
   long bulkOffset;
   long bulkSize;
   long bulkReady;
+  string securityContext;
+  string defaultContext;
+  string xattrData;
 }
 
 deRfun vfsNodeNew(): NodeEnt {
@@ -53,6 +58,9 @@ deRfun vfsNodeNew(): NodeEnt {
   item.bulkOffset = 0L;
   item.bulkSize = 0L;
   item.bulkReady = 0L;
+  item.securityContext = "";
+  item.defaultContext = "";
+  item.xattrData = "";
   return item;
 }
 
@@ -146,6 +154,12 @@ deRfun vfsFileCaps(long node): long {
     return 0L;
   }
   return table[node].fileCaps;
+}
+
+deRfun vfsSetFileCaps(long node, long caps): void {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) { return; }
+  table[node].fileCaps = caps;
 }
 
 deRfun vfsUsedCount(): long {
@@ -531,6 +545,7 @@ deRfun vfsMakeWritable(long node): long {
   table[node].poolOffset = offset;
   table[node].capacity = 4096L;
   table[node].size = size;
+  fsEventString(table[node].path, 3L);
   return 0L;
 }
 
@@ -593,6 +608,7 @@ deRfun vfsWriteUser(long node, long offset, long address, long count): long {
   if (offset + count > table[node].size) {
     table[node].size = offset + count;
   }
+  fsEventString(table[node].path, 3L);
   return count;
 }
 
@@ -608,6 +624,7 @@ deRfun vfsTruncate(long node): long {
     }
   }
   table[node].size = 0L;
+  fsEventString(table[node].path, 3L);
   return 0L;
 }
 
@@ -668,7 +685,8 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
       }
     }
   }
-  if (parent < 0L || parent >= vfsCapacity() || table[parent].kind != 1L) {
+  if (parent < 0L || parent >= vfsCapacity() || table[parent].kind != 1L
+      || (long)length(table[parent].path) < 1L) {
     return -2L;
   }
   long nameLen = 0L;
@@ -719,17 +737,35 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
   if ((long)length(path) == 0L) {
     return -12L;
   }
+  long createdMode = mode & 4095L;
+  long createdGid = gid;
+  if ((long)(table[parent].mode & 1024L) != 0L) {
+    createdGid = table[parent].ownerGid;
+    if (kind == 1L) {
+      createdMode = createdMode | 1024L;
+    }
+  }
+  string parentContext = table[parent].defaultContext;
+  if ((long)length(parentContext) == 0L) {
+    parentContext = table[parent].securityContext;
+  }
+  if ((long)length(parentContext) == 0L) {
+    parentContext = securityPathContext(table[parent].path);
+  }
   table[node].kind = kind;
   table[node].size = 0L;
   table[node].data = "";
   table[node].baseName = "";
-  table[node].mode = mode & 4095L;
+  table[node].mode = createdMode;
   table[node].ownerUid = uid;
-  table[node].ownerGid = gid;
+  table[node].ownerGid = createdGid;
   table[node].fileCaps = 0L;
   table[node].protect = 0L;
   table[node].system = 0L;
   table[node].path = path;
+  table[node].securityContext = parentContext;
+  table[node].defaultContext = parentContext;
+  table[node].xattrData = "";
   table[node].writable = 0L;
   table[node].poolOffset = 0L;
   table[node].capacity = 0L;
@@ -748,6 +784,7 @@ deRfun vfsCreateNode(long cwd, long address, long kind, long mode, long uid, lon
   vfsAttachChild(parent, node);
   vfsScanEnd(1L, node + 1L);
   vfsIndexAdd(node);
+  fsEventString(path, 1L);
   return node;
 }
 
@@ -778,6 +815,12 @@ deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long {
   if (table[node].kind == 1L && vfsChildAt(node, 0L) >= 0L) {
     return -39L;
   }
+  if ((long)(table[parent].mode & 512L) != 0L && uid != 0L
+      && (caps / (1L << 3L)) % 2L != 1L
+      && uid != table[parent].ownerUid && uid != table[node].ownerUid) {
+    return -1L;
+  }
+  string removedPath = table[node].path;
   vfsDetachChild(node);
   vfsIndexRemove(node);
   table[node].kind = 0L;
@@ -792,87 +835,172 @@ deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long {
   table[node].fileCaps = 0L;
   table[node].protect = 0L;
   table[node].nameOctets = 0L;
+  table[node].securityContext = "";
+  table[node].defaultContext = "";
+  table[node].xattrData = "";
+  fsEventString(removedPath, 2L);
+  return 0L;
+}
+
+deRfun vfsRenamePermit(long node, long uid, long caps, long pid, long want): long {
+  if (node < 0L || node >= vfsCapacity() || vfsKind(node) == 0L) { return -2L; }
+  if (vfsProtect(node) != 0L && (caps / (1L << 35L)) % 2L != 1L) { return -1L; }
+  long allowed = pid > 0L ? vfsPermitPid(node, pid, caps, want) : vfsPermit(node, uid, 0L, caps, want);
+  return allowed == 0L ? 0L : -13L;
+}
+
+deRfun vfsRenameSearch(long node, long uid, long caps, long pid): long {
+  array[NodeEnt] table = vfsSlots();
+  long cursor = node;
+  while (cursor >= 0L && cursor < vfsCapacity()) {
+    long allowed = vfsRenamePermit(cursor, uid, caps, pid, 1L);
+    if (allowed != 0L) { return allowed; }
+    if (cursor == 0L) { return 0L; }
+    cursor = table[cursor].parentNode;
+  }
+  return -2L;
+}
+
+deRfun vfsRenameSticky(long parent, long child, long uid, long caps): long {
+  array[NodeEnt] table = vfsSlots();
+  if (parent < 0L || child < 0L || uid == 0L || (caps / (1L << 3L)) % 2L == 1L) { return 0L; }
+  if ((long)(table[parent].mode & 512L) == 0L) { return 0L; }
+  if (uid == table[parent].ownerUid || uid == table[child].ownerUid) { return 0L; }
+  return -1L;
+}
+
+deRfun vfsRenameUnder(string path, string root): long {
+  long rootLength = (long)length(root);
+  if ((long)length(path) < rootLength) { return 0L; }
+  long index = 0L;
+  while (index < rootLength) {
+    if ((long)path[index] != (long)root[index]) { return 0L; }
+    index = index + 1L;
+  }
+  return (long)length(path) == rootLength || (long)path[rootLength] == 47L ? 1L : 0L;
+}
+
+/* 两个 counted 路径已经由同一 cwd 独立规范化。先完成全部检查与路径分配，
+   提交阶段只改指针/标量并重建既有哈希桶，不再构造新字符串或扩容节点表。 */
+deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, long pid): long {
+  string oldPath = vfsCountedText(oldCounted);
+  string newPath = vfsCountedText(newCounted);
+  if ((long)length(oldPath) < 1L || (long)length(newPath) < 1L) { return -36L; }
+  long node = vfsLookup(oldPath);
+  if (node < 0L) { return -2L; }
+  array[NodeEnt] table = vfsSlots();
+  long oldNeedDir = memory::load64(oldCounted - 64L);
+  long newNeedDir = memory::load64(newCounted - 64L);
+  if (oldNeedDir == 1L && table[node].kind != 1L) { return -20L; }
+  if (newNeedDir == 1L && table[node].kind != 1L) { return -20L; }
+  if (oldPath == newPath) { return 0L; }
+  if (node == 0L) { return -16L; }
+  if (vfsSystem(node) == 1L || (table[node].kind != 1L && table[node].kind != 2L)) { return -1L; }
+  long target = vfsLookup(newPath);
+  if (target == 0L) { return -16L; }
+  if (target >= 0L && vfsSystem(target) == 1L) { return -1L; }
+  if (newNeedDir == 1L && table[node].kind != 1L) { return -20L; }
+  if (target >= 0L) {
+    if (table[node].kind == 1L && table[target].kind != 1L) { return -20L; }
+    if (table[node].kind != 1L && table[target].kind == 1L) { return -21L; }
+    if (table[target].kind == 1L && vfsChildAt(target, 0L) >= 0L) { return -39L; }
+  }
+  long oldParent = table[node].parentNode;
+  long newParent = vfsLookup(vfsParentText(newPath));
+  if (oldParent < 0L || oldParent >= vfsCapacity() || table[oldParent].kind != 1L) { return -2L; }
+  if (newParent < 0L) { return -2L; }
+  if (table[newParent].kind != 1L) { return -20L; }
+  long cursor = newParent;
+  while (cursor >= 0L && cursor < vfsCapacity()) {
+    if (cursor == node) { return -22L; }
+    if (cursor == 0L) { break; }
+    cursor = table[cursor].parentNode;
+  }
+  long allowed = vfsRenameSearch(oldParent, uid, caps, pid);
+  if (allowed != 0L) { return allowed; }
+  if (newParent != oldParent) {
+    allowed = vfsRenameSearch(newParent, uid, caps, pid);
+    if (allowed != 0L) { return allowed; }
+  }
+  allowed = vfsRenamePermit(oldParent, uid, caps, pid, 3L);
+  if (allowed != 0L) { return allowed; }
+  allowed = vfsRenamePermit(newParent, uid, caps, pid, 3L);
+  if (allowed != 0L) { return allowed; }
+  allowed = vfsRenameSticky(oldParent, node, uid, caps);
+  if (allowed != 0L) { return allowed; }
+  if (target >= 0L) {
+    allowed = vfsRenameSticky(newParent, target, uid, caps);
+    if (allowed != 0L) { return allowed; }
+  }
+
+  long count = 0L;
+  long index = 0L;
+  long limit = vfsScanEnd(0L, 0L);
+  while (index < limit) {
+    if (table[index].kind != 0L && vfsRenameUnder(table[index].path, oldPath) == 1L) {
+      count = count + 1L;
+    }
+    index = index + 1L;
+  }
+  array[long] nodes = new array[long](count);
+  array[string] paths = new array[string](count);
+  array[string] names = new array[string](count);
+  long used = 0L;
+  index = 0L;
+  while (index < limit) {
+    string from = table[index].path;
+    if (table[index].kind != 0L && vfsRenameUnder(from, oldPath) == 1L) {
+      string suffix = from.sub((long)length(oldPath), (long)length(from) - (long)length(oldPath));
+      string moved = newPath + suffix;
+      if ((long)length(moved) > VfsPathMax) { return -36L; }
+      long cut = (long)length(moved);
+      while (cut > 0L && (long)moved[cut - 1L] != 47L) { cut = cut - 1L; }
+      nodes[used] = index;
+      paths[used] = moved;
+      names[used] = moved.sub(cut, (long)length(moved) - cut);
+      used = used + 1L;
+    }
+    index = index + 1L;
+  }
+  if (used != count || count < 1L) { return -5L; }
+
+  string targetPath = target >= 0L ? table[target].path : "";
+  if (target >= 0L) {
+    vfsDetachChild(target);
+    vfsIndexRemove(target);
+    /* 保留对象正文与元数据，旧 OFD/cwd 仍引用原对象；空路径使其不再可查找，
+       也不进入动态空槽分配，后续新建不会把旧句柄突然接到另一个 inode。 */
+    table[target].path = "";
+    table[target].baseName = "";
+    table[target].nameOctets = 0L;
+    table[target].listOrdinal = -1L;
+    table[target].listNode = -1L;
+  }
+  vfsDetachChild(node);
+  long at = 0L;
+  while (at < count) {
+    long current = nodes[at];
+    table[current].path = paths[at];
+    table[current].baseName = names[at];
+    table[current].nameOctets = (long)length(names[at]);
+    at = at + 1L;
+  }
+  vfsAttachChild(newParent, node);
+  vfsIndexRebuild();
+  if (target >= 0L) { fsEventString(targetPath, 2L); }
+  fsEventString(oldPath, 2L);
+  fsEventString(newPath, 5L);
   return 0L;
 }
 
 deRfun vfsRenameUser(long cwd, long oldAddress, long newAddress, long uid, long caps): long {
-  long node = vfsResolveUser(cwd, oldAddress);
-  if (node < 0L) {
-    return -2L;
-  }
-  if (vfsSystem(node) == 1L) {
-    return -1L;
-  }
-  array[NodeEnt] table = vfsSlots();
-  if (table[node].kind != 2L) {
-    return -1L;
-  }
-  long oldParent = vfsParentNode(node);
-  if (oldParent < 0L || vfsPermit(oldParent, uid, 0L, caps, 2L) != 0L) {
-    return -13L;
-  }
-  long newParent = cwd;
-  long start = 0L;
-  if (memory::loadOctet(newAddress * 8L) == 47L) {
-    long index = 0L;
-    long lastSlash = 0L;
-    while (1) {
-      long ch = memory::loadOctet(newAddress * 8L + index * 8L);
-      if (ch == 0L) {
-        break;
-      }
-      if (ch == 47L) {
-        lastSlash = index;
-      }
-      index = index + 1L;
-    }
-    start = lastSlash + 1L;
-    if (lastSlash == 0L) {
-      newParent = 0L;
-    } else {
-      newParent = vfsPrefixNode(newAddress, lastSlash);
-      if (newParent < 0L) {
-        return -2L;
-      }
-    }
-  }
-  if (newParent < 0L || newParent >= vfsCapacity() || table[newParent].kind != 1L) {
-    return -2L;
-  }
-  if (vfsPermit(newParent, uid, 0L, caps, 2L) != 0L) {
-    return -13L;
-  }
-  long nameLen = 0L;
-  while (1) {
-    long ch = memory::loadOctet(newAddress * 8L + (start + nameLen) * 8L);
-    if (ch == 0L) {
-      break;
-    }
-    if (ch == 47L) {
-      return -22L;
-    }
-    nameLen = nameLen + 1L;
-    if (nameLen > VfsNameMax) {
-      return -36L;
-    }
-  }
-  if (nameLen < 1L) {
-    return -22L;
-  }
-  string newPath = vfsMakePath(newParent, newAddress * 8L + start * 8L, nameLen);
-  if ((long)length(newPath) == 0L) {
-    return -12L;
-  }
-  if (vfsLookup(newPath) >= 0L) {
-    return -17L;
-  }
-  vfsDetachChild(node);
-  vfsIndexRemove(node);
-  table[node].path = newPath;
-  vfsPackName(node);
-  vfsAttachChild(newParent, node);
-  vfsIndexAdd(node);
-  return 0L;
+  const long oldBits = 644300032L;
+  const long newBits = 644365760L;
+  long normalized = vfsNormalizeUser(cwd, oldAddress, oldBits);
+  if (normalized < 0L) { return normalized; }
+  normalized = vfsNormalizeUser(cwd, newAddress, newBits);
+  if (normalized < 0L) { return normalized; }
+  return vfsRenameCounted(oldBits, newBits, uid, caps, 0L);
 }
 
 /* 别的文件看不见 NodeEnt。这些入口只搬字段，判断仍留在调用方。 */
@@ -917,6 +1045,93 @@ deRfun vfsSetOwners(long node, long uid, long gid): long {
   table[node].ownerUid = uid;
   table[node].ownerGid = gid;
   return 0L;
+}
+
+deRfun vfsContext(long node): string {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
+    return "";
+  }
+  return table[node].securityContext;
+}
+
+deRfun vfsDefaultContext(long node): string {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
+    return "";
+  }
+  return table[node].defaultContext;
+}
+
+deRfun vfsSetContext(long node, string ctx, long updateDefault): long {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
+    return -9L;
+  }
+  string old = table[node].securityContext;
+  table[node].securityContext = ctx;
+  if (updateDefault == 1L || (long)length(table[node].defaultContext) == 0L || table[node].defaultContext == old) {
+    table[node].defaultContext = ctx;
+  }
+  fsEventString(table[node].path, 4L);
+  return 0L;
+}
+
+deRfun vfsSetDefaultContext(long node, string ctx): long {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
+    return -9L;
+  }
+  table[node].defaultContext = ctx;
+  fsEventString(table[node].path, 4L);
+  return 0L;
+}
+
+deRfun vfsXattrRaw(long node): string {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
+    return "";
+  }
+  return table[node].xattrData;
+}
+
+deRfun vfsSetXattrRaw(long node, string data): long {
+  array[NodeEnt] table = vfsSlots();
+  if (node < 0L || node >= vfsCapacity() || table[node].kind == 0L) {
+    return -9L;
+  }
+  table[node].xattrData = data;
+  fsEventString(table[node].path, 4L);
+  return 0L;
+}
+
+deRfun vfsNlink(long node): long {
+  long kind = vfsKind(node);
+  if (kind == 1L) {
+    return 2L;
+  }
+  return 1L;
+}
+
+deRfun vfsContextInit(): void {
+  array[NodeEnt] table = vfsSlots();
+  long index = 0L;
+  while (index < 294L) {
+    if (table[index].kind != 0L) {
+      string path = table[index].path;
+      string ctx = securityPathContext(path);
+      table[index].securityContext = ctx;
+      if (path == "/") {
+        table[index].defaultContext = "system_u:object_r:default_t:s0";
+      } else if (path == "/home") {
+        table[index].defaultContext = "user_u:object_r:home_t:s0";
+      } else {
+        table[index].defaultContext = ctx;
+      }
+      table[index].xattrData = "";
+    }
+    index = index + 1L;
+  }
 }
 
 /* 静态只读文件只在启动时从字符串表展开一次到八位组池，之后读取走整段搬运。 */

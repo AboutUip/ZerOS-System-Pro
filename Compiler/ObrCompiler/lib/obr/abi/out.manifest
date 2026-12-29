@@ -1,0 +1,8 @@
+# 路径相对本文件。私有输出桥；旧 print 实现随它进入编译单元。
+module obr.abi.out
+impl out.obr
+impl core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr
+impl ../sys/print.obr

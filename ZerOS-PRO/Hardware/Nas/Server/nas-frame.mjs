@@ -55,6 +55,12 @@ export const NasVerbRelease = 14;
 export const NasVerbStat64 = 15;
 /** ZNP2 64 位偏移写入：16 B 头（verb 16、mode 0、reserved u32 0、handle u16、offset u64）后接数据。 */
 export const NasVerbWrite64 = 16;
+/** ZNP2 stable metadata/statx, xattr and security context operations. */
+export const NasVerbStatx = 17;
+export const NasVerbGetxattr = 18;
+export const NasVerbSetxattr = 19;
+export const NasVerbListxattr = 20;
+export const NasVerbRemovexattr = 21;
 
 const MaxSafeOffset = BigInt(Number.MAX_SAFE_INTEGER);
 
@@ -303,6 +309,7 @@ function emptyRequest() {
     limit: 0,
     snapshot: 0,
     cursor: 0,
+    name: "",
   };
 }
 
@@ -401,6 +408,52 @@ export function parseOfferRequest(request, replyMax) {
         snapshot: Number(snapshot),
         cursor: Number(cursor),
         limit,
+      },
+    };
+  }
+  if (verb === NasVerbStatx || verb === NasVerbListxattr) {
+    const first = takePath(bytes, 8);
+    if (first === null) return rejected(NasStatusBadName);
+    if (first.next !== bytes.length) return rejected(NasStatusBadArgument);
+    return {
+      status: NasStatusOk,
+      verb,
+      request: {
+        ...emptyRequest(),
+        op: verb === NasVerbStatx ? "statx" : "listxattr",
+        path: first.text,
+      },
+    };
+  }
+  if (verb === NasVerbGetxattr || verb === NasVerbSetxattr || verb === NasVerbRemovexattr) {
+    const first = takePath(bytes, 8);
+    if (first === null) return rejected(NasStatusBadName);
+    const second = takePath(bytes, first.next);
+    if (second === null) return rejected(NasStatusBadName);
+    if (verb === NasVerbGetxattr || verb === NasVerbRemovexattr) {
+      if (second.next !== bytes.length) return rejected(NasStatusBadArgument);
+      return {
+        status: NasStatusOk,
+        verb,
+        request: {
+          ...emptyRequest(),
+          op: verb === NasVerbGetxattr ? "getxattr" : "removexattr",
+          path: first.text,
+          name: second.text,
+        },
+      };
+    }
+    const data = bytes.subarray(second.next);
+    if (data.length > NasFrameTransferCeil) return rejected(NasStatusTooLong);
+    return {
+      status: NasStatusOk,
+      verb,
+      request: {
+        ...emptyRequest(),
+        op: "setxattr",
+        path: first.text,
+        name: second.text,
+        dataBytes: data,
       },
     };
   }
@@ -529,6 +582,56 @@ function badReply(message) {
 export function encodeOfferReply(verb, reply) {
   if (typeof reply !== "object" || reply === null) {
     throw badReply("答复不是对象");
+  }
+  if (verb === NasVerbStatx) {
+    if (reply.kind !== KindFile && reply.kind !== KindDirectory) {
+      throw badReply("查看的种类不对");
+    }
+    if (!Number.isSafeInteger(reply.size) || reply.size < 0 || reply.size > 1099511627776) {
+      throw badReply("查看的大小不对");
+    }
+    const stamp = typeof reply.mtimeNs === "bigint"
+      ? reply.mtimeNs
+      : Number.isSafeInteger(reply.mtime)
+        ? BigInt(reply.mtime) * 1000000n
+        : null;
+    if (stamp === null || stamp < -9223372036854775808n || stamp > 9223372036854775807n) {
+      throw badReply("查看的修改时间不是有符号纳秒");
+    }
+    if (!Number.isSafeInteger(reply.mode) || reply.mode < 0 || reply.mode > 0o7777
+      || !Number.isSafeInteger(reply.uid) || reply.uid < 0 || reply.uid > 0xffffffff
+      || !Number.isSafeInteger(reply.gid) || reply.gid < 0 || reply.gid > 0xffffffff
+      || !Number.isSafeInteger(reply.dev) || reply.dev < 0 || reply.dev > 0xffffffff
+      || !Number.isSafeInteger(reply.ino) || reply.ino < 1 || !Number.isSafeInteger(reply.generation ?? 1)
+      || !Number.isSafeInteger(reply.nlink) || reply.nlink < 1 || reply.nlink > 0xffffffff) {
+      throw badReply("查看的扩展元数据不对");
+    }
+    const context = typeof reply.context === "string" ? reply.context : "";
+    const contextBytes = Buffer.from(context, "utf8");
+    if (contextBytes.length > 255) throw badReply("安全上下文过长");
+    const bytes = Buffer.alloc(320);
+    bytes[0] = reply.kind;
+    bytes.writeBigUInt64LE(BigInt(reply.size), 8);
+    bytes.writeBigInt64LE(stamp, 16);
+    bytes.writeUInt32LE(reply.mode, 24);
+    bytes.writeUInt32LE(reply.uid, 28);
+    bytes.writeUInt32LE(reply.gid, 32);
+    bytes.writeUInt32LE(reply.dev, 36);
+    bytes.writeBigUInt64LE(BigInt(reply.ino), 40);
+    bytes.writeUInt32LE(reply.nlink, 48);
+    bytes.writeBigUInt64LE(BigInt(reply.generation ?? 1), 52);
+    bytes.writeUInt16LE(contextBytes.length, 60);
+    contextBytes.copy(bytes, 64);
+    return bytes;
+  }
+  if (verb === NasVerbGetxattr || verb === NasVerbListxattr) {
+    if (!(reply.dataBytes instanceof Uint8Array)) {
+      throw badReply("扩展属性没有数据");
+    }
+    return Buffer.from(reply.dataBytes.buffer, reply.dataBytes.byteOffset, reply.dataBytes.byteLength);
+  }
+  if (verb === NasVerbSetxattr || verb === NasVerbRemovexattr) {
+    return Buffer.alloc(0);
   }
   if (verb === NasVerbStat64) {
     if (reply.kind !== KindFile && reply.kind !== KindDirectory) {

@@ -1,0 +1,299 @@
+#VERSION 2
+import memory;
+import fixture;
+
+const long FakeOpenStatus = 210000000L;
+const long FakeOpenFlags = 210000064L;
+const long FakeReadSize = 210000128L;
+const long FakeReadStatus = 210000192L;
+const long FakeReadCalls = 210000256L;
+const long FakeWriteStatus = 210000320L;
+const long FakeWriteCount = 210000384L;
+const long FakeWriteOffset = 210000448L;
+const long FakeWriteFirst = 210000512L;
+const long FakeWriteLast = 210000576L;
+const long FakeCloseStatus = 210000640L;
+const long FakeCloseCalls = 210000704L;
+const long FakeOpenCalls = 210000768L;
+const long FakeSecondOpenStatus = 210000832L;
+const long FakeOpenFirstFlags = 210000896L;
+const long FakeReadCount = 210000960L;
+const long FakeWriteCalls = 210001024L;
+const long FakeWriteTotal = 210001088L;
+const long FakeTargetStatus = 210001152L;
+const long FakeSourceKind = 210001216L;
+const long FakeTargetKind = 210001280L;
+const long FakeSourceDev = 210001344L;
+const long FakeTargetDev = 210001408L;
+const long FakeSourceIno = 210001472L;
+const long FakeTargetIno = 210001536L;
+
+deRfun fakeReset(): void {
+  memory::store64(7L, FakeOpenStatus);
+  memory::store64(-1L, FakeOpenFlags);
+  memory::store64(0L, FakeReadSize);
+  memory::store64(0L, FakeReadStatus);
+  memory::store64(0L, FakeReadCalls);
+  memory::store64(0L, FakeWriteStatus);
+  memory::store64(0L, FakeWriteCount);
+  memory::store64(-1L, FakeWriteOffset);
+  memory::store64(-1L, FakeWriteFirst);
+  memory::store64(-1L, FakeWriteLast);
+  memory::store64(0L, FakeCloseStatus);
+  memory::store64(0L, FakeCloseCalls);
+  memory::store64(0L, FakeOpenCalls);
+  memory::store64(0L, FakeSecondOpenStatus);
+  memory::store64(-1L, FakeOpenFirstFlags);
+  memory::store64(obr::stream::MaxBytes, FakeReadCount);
+  memory::store64(0L, FakeWriteCalls);
+  memory::store64(0L, FakeWriteTotal);
+  memory::store64(0L, FakeTargetStatus);
+  memory::store64((long)obr::info::Kind::File, FakeSourceKind);
+  memory::store64((long)obr::info::Kind::File, FakeTargetKind);
+  memory::store64(0L, FakeSourceDev);
+  memory::store64(0L, FakeTargetDev);
+  memory::store64(0L, FakeSourceIno);
+  memory::store64(0L, FakeTargetIno);
+}
+
+deRfun obr::stream::open(string path, long flags): long {
+  long calls = memory::load64(FakeOpenCalls) + 1L;
+  memory::store64(calls, FakeOpenCalls);
+  if (calls == 1L) { memory::store64(flags, FakeOpenFirstFlags); }
+  memory::store64(flags, FakeOpenFlags);
+  if (calls == 2L && memory::load64(FakeSecondOpenStatus) != 0L) {
+    return memory::load64(FakeSecondOpenStatus);
+  }
+  return memory::load64(FakeOpenStatus);
+}
+
+@Fails deRfun obr::info::stat(string path): obr::info::Info {
+  boolean source = path == "source";
+  long status = source ? 0L : memory::load64(FakeTargetStatus);
+  if (status != 0L) { throw fail.of((obr::status::Status)status); }
+  obr::info::Info out;
+  out.kind = (obr::info::Kind)memory::load64(source ? FakeSourceKind : FakeTargetKind);
+  out.size = 0L;
+  out.mode = 0L;
+  out.uid = 0L;
+  out.gid = 0L;
+  out.dev = memory::load64(source ? FakeSourceDev : FakeTargetDev);
+  out.ino = memory::load64(source ? FakeSourceIno : FakeTargetIno);
+  out.nlink = 1L;
+  out.access = 0L;
+  out.modify = 0L;
+  out.change = 0L;
+  out.context = "";
+  return out;
+}
+
+@Fails deRfun obr::stream::readBytes(long fd, long offset, long count): array[long] {
+  memory::store64(memory::load64(FakeReadCalls) + 1L, FakeReadCalls);
+  long status = memory::load64(FakeReadStatus);
+  if (status != 0L) { throw fail.of((obr::status::Status)status); }
+  long size = memory::load64(FakeReadSize);
+  long available = size - offset;
+  if (available < 0L) { available = 0L; }
+  long wanted = memory::load64(FakeReadCount);
+  long limited = count < wanted ? count : wanted;
+  long got = limited < available ? limited : available;
+  array[long] out = new array[long](got);
+  long at = 0L;
+  if (got <= 1024L) {
+    while (at < got) {
+      long unit = (offset + at) % 256L;
+      if (offset + at == 1L) { unit = 0L; }
+      if (offset + at == 2L) { unit = 255L; }
+      out[(int)at] = unit;
+      at = at + 1L;
+    }
+  }
+  return out;
+}
+
+@Fails deRfun obr::stream::writeBytes(long fd, long offset, array[long] value): void {
+  long status = memory::load64(FakeWriteStatus);
+  if (status != 0L) { throw fail.of((obr::status::Status)status); }
+  long count = (long)length(value);
+  memory::store64(memory::load64(FakeWriteCalls) + 1L, FakeWriteCalls);
+  memory::store64(memory::load64(FakeWriteTotal) + count, FakeWriteTotal);
+  memory::store64(count, FakeWriteCount);
+  memory::store64(offset, FakeWriteOffset);
+  if (count > 0L) {
+    memory::store64(value[0], FakeWriteFirst);
+    memory::store64(value[(int)count - 1], FakeWriteLast);
+  }
+}
+
+deRfun obr::stream::close(long fd): long {
+  memory::store64(memory::load64(FakeCloseCalls) + 1L, FakeCloseCalls);
+  return memory::load64(FakeCloseStatus);
+}
+
+deRfun expectReadError(long code): long {
+  try {
+    array[long] unused = obr::binary::read("bad")?;
+    if (length(unused) == 0) { return 90L; }
+    return 91L;
+  } catch (fail bad) {
+    if (bad.code != code) { return 92L; }
+  }
+  return 0L;
+}
+
+deRfun expectWriteError(string path, long code): long {
+  array[long] value = new array[long](1);
+  value[0] = 255L;
+  try {
+    obr::binary::write(path, value)?;
+    return 93L;
+  } catch (fail bad) {
+    if (bad.code != code) { return 94L; }
+  }
+  return 0L;
+}
+
+deRfun expectCopyPathsError(string from, string to, long code): long {
+  try {
+    obr::binary::copy(from, to)?;
+    return 95L;
+  } catch (fail bad) {
+    if (bad.code != code) { return 96L; }
+  }
+  return 0L;
+}
+
+@Fails deRfun checks(): long {
+  fakeReset();
+  memory::store64(4L, FakeReadSize);
+  array[long] got = obr::binary::read("data")?;
+  if (length(got) != 4 || got[0] != 0L || got[1] != 0L || got[2] != 255L || got[3] != 3L) { return 1L; }
+  if (memory::load64(FakeOpenFlags) != 0L || memory::load64(FakeCloseCalls) != 1L) { return 2L; }
+  if (memory::load64(FakeReadCalls) != 1L) { return 3L; }
+
+  fakeReset();
+  got = obr::binary::read("empty")?;
+  if (length(got) != 0 || memory::load64(FakeCloseCalls) != 1L) { return 4L; }
+
+  fakeReset();
+  memory::store64(obr::binary::MaxBytes, FakeReadSize);
+  got = obr::binary::read("exact")?;
+  if ((long)length(got) != obr::binary::MaxBytes || memory::load64(FakeReadCalls) != 2L) { return 5L; }
+  if (memory::load64(FakeCloseCalls) != 1L) { return 6L; }
+
+  fakeReset();
+  memory::store64(obr::binary::MaxBytes + 1L, FakeReadSize);
+  if (expectReadError(-7L) != 0L) { return 7L; }
+  if (memory::load64(FakeReadCalls) != 2L || memory::load64(FakeCloseCalls) != 1L) { return 8L; }
+
+  fakeReset();
+  memory::store64(-5L, FakeReadStatus);
+  if (expectReadError(-5L) != 0L || memory::load64(FakeCloseCalls) != 1L) { return 9L; }
+  fakeReset();
+  memory::store64(-2L, FakeOpenStatus);
+  if (expectReadError(-2L) != 0L || memory::load64(FakeCloseCalls) != 0L) { return 10L; }
+  fakeReset();
+  memory::store64(-9L, FakeCloseStatus);
+  if (expectReadError(-9L) != 0L || memory::load64(FakeCloseCalls) != 1L) { return 11L; }
+
+  array[long] value = new array[long](3);
+  value[0] = 0L;
+  value[1] = 128L;
+  value[2] = 255L;
+  fakeReset();
+  obr::binary::write("new", value)?;
+  if (memory::load64(FakeOpenFlags) != 1L || memory::load64(FakeWriteCount) != 3L) { return 12L; }
+  if (memory::load64(FakeWriteOffset) != 0L || memory::load64(FakeWriteFirst) != 0L || memory::load64(FakeWriteLast) != 255L) { return 13L; }
+  if (memory::load64(FakeCloseCalls) != 1L) { return 14L; }
+
+  fakeReset();
+  obr::binary::append("old", value)?;
+  if (memory::load64(FakeOpenFlags) != 3L || memory::load64(FakeWriteCount) != 3L || memory::load64(FakeCloseCalls) != 1L) { return 15L; }
+
+  fakeReset();
+  memory::store64(-5L, FakeWriteStatus);
+  memory::store64(-9L, FakeCloseStatus);
+  if (expectWriteError("write", -5L) != 0L || memory::load64(FakeCloseCalls) != 1L) { return 16L; }
+  fakeReset();
+  memory::store64(-9L, FakeCloseStatus);
+  if (expectWriteError("close", -9L) != 0L || memory::load64(FakeCloseCalls) != 1L) { return 17L; }
+  fakeReset();
+  memory::store64(-2L, FakeOpenStatus);
+  if (expectWriteError("missing", -2L) != 0L || memory::load64(FakeCloseCalls) != 0L) { return 18L; }
+
+  fakeReset();
+  memory::store64(4L, FakeReadSize);
+  obr::binary::copy("source", "target")?;
+  if (memory::load64(FakeOpenFirstFlags) != 0L || memory::load64(FakeOpenFlags) != 1L) { return 19L; }
+  if (memory::load64(FakeReadCalls) != 2L || memory::load64(FakeWriteCalls) != 1L || memory::load64(FakeWriteTotal) != 4L) { return 20L; }
+  if (memory::load64(FakeWriteOffset) != 0L || memory::load64(FakeWriteFirst) != 0L || memory::load64(FakeWriteLast) != 3L || memory::load64(FakeCloseCalls) != 2L) { return 21L; }
+
+  fakeReset();
+  obr::binary::copy("source", "target")?;
+  if (memory::load64(FakeReadCalls) != 1L || memory::load64(FakeWriteCalls) != 0L || memory::load64(FakeCloseCalls) != 2L) { return 22L; }
+
+  fakeReset();
+  memory::store64(obr::binary::MaxBytes + 1L, FakeReadSize);
+  obr::binary::copy("source", "target")?;
+  if (memory::load64(FakeReadCalls) != 3L || memory::load64(FakeWriteCalls) != 2L || memory::load64(FakeWriteTotal) != obr::binary::MaxBytes + 1L) { return 23L; }
+  if (memory::load64(FakeWriteOffset) != obr::binary::MaxBytes || memory::load64(FakeWriteCount) != 1L || memory::load64(FakeWriteLast) != 0L) { return 24L; }
+
+  fakeReset();
+  memory::store64(5L, FakeReadSize);
+  memory::store64(2L, FakeReadCount);
+  obr::binary::copy("source", "target")?;
+  if (memory::load64(FakeReadCalls) != 4L || memory::load64(FakeWriteCalls) != 3L || memory::load64(FakeWriteTotal) != 5L) { return 25L; }
+  if (memory::load64(FakeWriteOffset) != 4L || memory::load64(FakeWriteCount) != 1L || memory::load64(FakeWriteLast) != 4L) { return 26L; }
+
+  fakeReset();
+  memory::store64((long)obr::info::Kind::Directory, FakeSourceKind);
+  if (expectCopyPathsError("source", "target", -22L) != 0L || memory::load64(FakeOpenCalls) != 0L) { return 27L; }
+  fakeReset();
+  memory::store64((long)obr::info::Kind::Device, FakeTargetKind);
+  if (expectCopyPathsError("source", "target", -22L) != 0L || memory::load64(FakeOpenCalls) != 0L) { return 28L; }
+  fakeReset();
+  if (expectCopyPathsError("source", "source", -22L) != 0L || memory::load64(FakeOpenCalls) != 0L) { return 29L; }
+  fakeReset();
+  memory::store64(9L, FakeSourceDev);
+  memory::store64(9L, FakeTargetDev);
+  memory::store64(17L, FakeSourceIno);
+  memory::store64(17L, FakeTargetIno);
+  if (expectCopyPathsError("source", "target", -22L) != 0L || memory::load64(FakeOpenCalls) != 0L) { return 30L; }
+
+  fakeReset();
+  memory::store64(-2L, FakeTargetStatus);
+  obr::binary::copy("source", "target")?;
+  if (memory::load64(FakeOpenCalls) != 2L || memory::load64(FakeCloseCalls) != 2L) { return 31L; }
+  fakeReset();
+  memory::store64(-5L, FakeTargetStatus);
+  if (expectCopyPathsError("source", "target", -5L) != 0L || memory::load64(FakeOpenCalls) != 0L) { return 32L; }
+
+  fakeReset();
+  memory::store64(-1L, FakeOpenStatus);
+  if (expectCopyPathsError("source", "target", -1L) != 0L || memory::load64(FakeCloseCalls) != 0L) { return 33L; }
+  fakeReset();
+  memory::store64(-2L, FakeSecondOpenStatus);
+  if (expectCopyPathsError("source", "target", -2L) != 0L || memory::load64(FakeCloseCalls) != 1L) { return 34L; }
+  fakeReset();
+  memory::store64(-5L, FakeReadStatus);
+  memory::store64(-9L, FakeCloseStatus);
+  if (expectCopyPathsError("source", "target", -5L) != 0L || memory::load64(FakeCloseCalls) != 2L) { return 35L; }
+  fakeReset();
+  memory::store64(1L, FakeReadSize);
+  memory::store64(-5L, FakeWriteStatus);
+  memory::store64(-9L, FakeCloseStatus);
+  if (expectCopyPathsError("source", "target", -5L) != 0L || memory::load64(FakeCloseCalls) != 2L) { return 36L; }
+  fakeReset();
+  memory::store64(-9L, FakeCloseStatus);
+  if (expectCopyPathsError("source", "target", -9L) != 0L || memory::load64(FakeCloseCalls) != 2L) { return 37L; }
+  return 0L;
+}
+
+deRfun main(): int {
+  try {
+    long code = checks()?;
+    return (int)code;
+  } catch (fail bad) {
+    return 200;
+  }
+}

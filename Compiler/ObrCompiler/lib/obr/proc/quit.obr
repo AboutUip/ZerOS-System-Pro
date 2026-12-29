@@ -1,5 +1,5 @@
 /* 开发者退出整组。调用方写 all()，不写参数，也不写 home。
-   这一文件只做这一件事：调用 obr::sys::invoke(2, 0, 0, 0, 0, 0, 0)。
+   这一文件只做这一件事：调用 obr::abi::syscallRaw(2, 0, 0, 0, 0, 0, 0)。
    2 留在这里。它是内核表里的 ExitGroup。不 import obr.sys.os，不 import obr.proc.proc，不 import memory，不改 obr.sys 的签名。
    调用方不传 home，这里也不取 home。六个参数都是 0，调用前不另做检查。
    内核分发器没有 ExitGroup 的分支。Exit 的号码是 1，后面是 Fork。
@@ -12,12 +12,11 @@
    这一片不是整库升级。 */
 #VERSION 2
 import obr.proc.quit;
-import obr.sys;
-
+import obr.abi.core;
 @Fails deRfun obr::quit::all(): long {
   /* (1) 2 留在这一模块。七个参数里号码是 2，其余六个是 0。
      调用方不传 home，这里也不取 home。2 是内核表里的 ExitGroup。 */
-  long status = obr::sys::invoke(2L, 0L, 0L, 0L, 0L, 0L, 0L);
+  long status = obr::abi::syscallRaw(2L, 0L, 0L, 0L, 0L, 0L, 0L);
   /* (2) 交回 0 是成功。原样交回，不抛出，也不收成 Denied 或 Unsupported。
      正数和负数都不走这一支。 */
   if (status == 0L) {

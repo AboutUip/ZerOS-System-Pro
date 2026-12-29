@@ -33,16 +33,16 @@ assert.match(check.stdout, /\[operation-inventory\] archive ok/);
 
 const s = inventory.summary;
 assert.equal(s.oldProtocols, 21);
-assert.equal(s.newOperations, 239);
+assert.equal(s.newOperations, 246);
 assert.deepEqual(s.newOperationCategories, {
   "cpu-instruction": 54,
-  "device-operation": 101,
+  "device-operation": 108,
   "draw-compute": 10,
   status: 18,
   "system-call": 56,
 });
 assert.equal(s.legacySyscalls, 92);
-assert.equal(s.legacyKernelServices, 49);
+assert.equal(s.legacyKernelServices, 50);
 assert.equal(s.legacyServiceCallSites, 50);
 assert.equal(s.bootFaultPaths, 12);
 assert.equal(s.legacyUserlandCopies, 62);
@@ -56,7 +56,7 @@ assert.equal(s.missingCapabilities, 0);
 assert.equal(s.dispositions["explicit-cancel"], 21 + 1 + 50);
 assert.equal(s.dispositions["new-operation"] + s.dispositions["guest-combination"] + s.dispositions["explicit-cancel"] > 0, true);
 assert.equal(inventory.buildTargets.targets, 236);
-assert.equal(inventory.buildTargets.sourceFiles.length, 371);
+assert.equal(inventory.buildTargets.sourceFiles.length, 373);
 assert.equal(inventory.buildTargets.sourceFiles.includes("ZerOS-PRO/Kernel/Exec/imagecheck.obr"), true);
 assert.equal(inventory.buildTargets.sourceFiles.some((rel) => rel.startsWith("ZerOS-PRO/Resource/User/")), false);
 assert.equal(inventory.missingCapabilities.length, 0);
@@ -167,4 +167,4 @@ try {
   fs.writeFileSync(path.join(repo, mdRel), originalMarkdown, "utf8");
 }
 
-console.log(`operation-inventory: 21 withdrawn protocols / 239 new operations / 92 legacy syscalls / 49 legacy services / ${String(s.legacyServiceCallSites)} cancelled call sites / 12 boot-fault paths / ${String(s.activeLibrariesAndDrivers)} library-driver files / 62 legacy copies / 198 commands (${String(s.commandOptions)} options); build targets 236 guarded; 10 negative mutations rejected`);
+console.log(`operation-inventory: 21 withdrawn protocols / 246 new operations / 92 legacy syscalls / 50 legacy services / ${String(s.legacyServiceCallSites)} cancelled call sites / 12 boot-fault paths / ${String(s.activeLibrariesAndDrivers)} library-driver files / 62 legacy copies / 198 commands (${String(s.commandOptions)} options); build targets 236 guarded; 10 negative mutations rejected`);

@@ -3,6 +3,9 @@
 /* 统一路径上限：与 procUserCStringOk、sysconf PATH_MAX、obr::path::norm 一致。 */
 const long VfsPathMax = 8192L;
 const long VfsNameMax = 512L;
+/* 内核路径规范化暂存区：两段 8 KiB counted 路径；每段前 64 位留作目录边带。 */
+const long VfsScratchPathBits = 644100032L;
+const long VfsScratchPath2Bits = 644165760L;
 struct VfsNode {
   long kind;
   long size;
@@ -30,6 +33,9 @@ deRfun vfsKind(long node): long;
 deRfun vfsSize(long node): long;
 deRfun vfsMode(long node): long;
 deRfun vfsFileCaps(long node): long;
+deRfun vfsContext(long node): string;
+deRfun vfsDefaultContext(long node): string;
+deRfun vfsNlink(long node): long;
 /* chmod/fchmod：owner 或 CAP_FOWNER；受保护树额外要求 CAP_FS_ETC。 */
 deRfun vfsChmod(long node, long mode, long uid, long caps): long;
 deRfun vfsUsedCount(): long;
@@ -39,16 +45,27 @@ deRfun vfsChown(long node, long uid, long gid, long callerUid, long caps): long;
 deRfun vfsCreateUser(long cwd, long address, long mode, long uid, long gid, long caps): long;
 deRfun vfsMkdirUser(long cwd, long address, long mode, long uid, long gid, long caps): long;
 deRfun vfsUnlinkUser(long cwd, long address, long uid, long caps): long;
-/* rename：仅动态普通文件；目标已存在返回 EEXIST。 */
+/* rename：双路径先按同一 cwd 独立规范化；counted +8 保存末尾目录约束。 */
+deRfun vfsNormalizeUser(long cwd, long address, long dest): long;
+deRfun vfsCountedText(long counted): string;
+deRfun vfsParentText(string path): string;
+deRfun vfsRenameCounted(long oldCounted, long newCounted, long uid, long caps, long pid): long;
 deRfun vfsRenameUser(long cwd, long oldAddress, long newAddress, long uid, long caps): long;
+/* 与 vfsRenameUser 同语义，但 DAC 使用指定进程的 egid 与附加组。 */
+deRfun vfsRenameUserPid(long cwd, long oldAddress, long newAddress, long pid): long;
 /* want: bit2 read、bit1 write、bit0 exec；返回 0 允许，-1 拒绝。 */
 deRfun vfsPermit(long node, long uid, long gid, long caps, long want): long;
 /* 按进程有效身份与附加组判断静态 VFS 节点权限。 */
 deRfun vfsPermitPid(long node, long pid, long caps, long want): long;
 /* NAS 路径权限：0 允许，-1 拒绝，2 不存在。counted 为计数字符串位地址。 */
 deRfun nasPermitPath(long counted, long pid, long caps, long want): long;
+/* 统一路径授权门：同时检查存在的 VFS 节点与 NAS 路径，任一拒绝即 -13；
+   两者都不存在返回 -2；成功返回 0，并给出是否 NAS 及 VFS 节点（-1 表示无）。 */
+deRfun vfsGuardPath(long counted, long pathByte, long pid, long caps, long want,
+                    long* isNasOut, long* nodeOut): long;
 /* NAS 父目录写+执行检查：0 允许，-1 拒绝。 */
 deRfun nasPermitParent(long counted, long pid, long caps): long;
+deRfun nasStickyDenied(long counted, long pid, long caps): long;
 deRfun nasPathEqual(long counted, string path): long;
 deRfun nasPathUnderEtc(long counted): long;
 /* 从用户 C 路径取 basename，匹配 /bin/<name>，返回节点或 -2。 */

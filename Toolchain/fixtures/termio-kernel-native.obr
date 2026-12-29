@@ -1,0 +1,98 @@
+#VERSION 2
+import memory;
+import fixture;
+
+const long FakeAccess = 180000000L;
+const long FakeCtty = FakeAccess + 64L;
+const long FakeLastFd = FakeAccess + 128L;
+const long FakePtyCalls = FakeAccess + 192L;
+const long OutputAddress = 1000000L;
+
+deRfun fakeRead(long slot): long {
+  return memory::load64(slot);
+}
+
+deRfun fakeWrite(long slot, long value): void {
+  memory::store64(value, slot);
+}
+
+deRfun fakeReset(): void {
+  fakeWrite(FakeAccess, 1L);
+  fakeWrite(FakeCtty, 11L);
+  fakeWrite(FakeLastFd, -999L);
+  fakeWrite(FakePtyCalls, 0L);
+}
+
+deRfun procUserAccessOk(long pid, long address, long count): long {
+  if (pid != 9L || address != OutputAddress || count != 256L) { return 0L; }
+  return fakeRead(FakeAccess);
+}
+
+deRfun procCtty(long pid): long {
+  if (pid != 9L) { return -1L; }
+  return fakeRead(FakeCtty);
+}
+
+deRfun fdNode(long table, long fd): long {
+  if (table != 23L) { return -1L; }
+  fakeWrite(FakeLastFd, fd);
+  if (fd == 0L) { return 11L; }
+  if (fd == 37L) { return 56L; }
+  if (fd == 3L) { return 300L; }
+  if (fd == 4L) { return 400L; }
+  return -1L;
+}
+
+deRfun fdPty(long table, long fd, long role): long {
+  fakeWrite(FakePtyCalls, fakeRead(FakePtyCalls) + 1L);
+  if (table == 23L && fd == 37L && role == 2L) { return 37L; }
+  return -1L;
+}
+
+deRfun vfsPathOf(long node): string {
+  if (node == 11L) { return "/dev/console"; }
+  if (node == 56L) { return "/dev/pts/37"; }
+  return "/not-a-terminal";
+}
+
+deRfun outputIs(string expected): long {
+  long count = (long)length(expected);
+  long index = 0L;
+  while (index < count) {
+    if ((long)memory::loadOctet(OutputAddress * 8L + index * 8L) != (long)expected[index]) {
+      return 0L;
+    }
+    index = index + 1L;
+  }
+  if ((long)memory::loadOctet(OutputAddress * 8L + count * 8L) != 0L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun main(): int {
+  fakeReset();
+  if (syscallTtyName(9L, 23L, OutputAddress, 999L, 0L) != 0L) { return 1; }
+  if (outputIs("/dev/console") != 1L || fakeRead(FakeLastFd) != -999L) { return 2; }
+
+  fakeReset();
+  if (syscallTtyName(9L, 23L, OutputAddress, 37L, 1L) != 0L) { return 3; }
+  if (outputIs("/dev/pts/37") != 1L || fakeRead(FakeLastFd) != 37L) { return 4; }
+
+  fakeReset();
+  if (syscallTtyName(9L, 23L, OutputAddress, 0L, 1L) != 0L) { return 5; }
+  if (outputIs("/dev/console") != 1L || fakeRead(FakePtyCalls) != 0L) { return 6; }
+
+  /* Ordinary file and pipe never fall back to the available control terminal. */
+  fakeReset();
+  if (syscallTtyName(9L, 23L, OutputAddress, 3L, 1L) != -25L) { return 7; }
+  if (syscallTtyName(9L, 23L, OutputAddress, 4L, 1L) != -25L) { return 8; }
+  if (syscallTtyName(9L, 23L, OutputAddress, 5L, 1L) != -9L) { return 9; }
+
+  fakeWrite(FakeCtty, -1L);
+  if (syscallTtyName(9L, 23L, OutputAddress, 0L, 0L) != -6L) { return 10; }
+  if (syscallTtyName(9L, 23L, OutputAddress, 0L, 2L) != -22L) { return 11; }
+  fakeWrite(FakeAccess, 0L);
+  if (syscallTtyName(9L, 23L, OutputAddress, 37L, 1L) != -14L) { return 12; }
+  return 0;
+}

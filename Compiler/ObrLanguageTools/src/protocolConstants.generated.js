@@ -6,14 +6,14 @@ const PROTOCOL_SOURCE_IDENTITY = {
   "protocolCount": 20,
   "tombstoneCount": 21,
   "formatCount": 5,
-  "protocolRegistrySha256": "8e4be599a2fd16cf726d64c4ccf228940817c0b3bf89179940bb34307414abb1",
-  "schemasSha256": "51f953c90fb9a7deae3b2ee7c5212b31b84f1fb9dee6aad45dce75ade564b67c",
-  "documentsSha256": "e6eafe1af3e6bd7f5f7c64fb00f1f9382bfbc0d00b5d4b95604b623f2f1033b3",
+  "protocolRegistrySha256": "b36735ba82402e72efb8731a33c5e9f582555db3eaf9180a462118b920924329",
+  "schemasSha256": "6ee909b7b60d105ad4d7340ada62eb3dc70f2ecefa46f1bb1d2e219906b94986",
+  "documentsSha256": "c98a8b45982cd1f2fe0385be4f4333d4db99cd511e1b5d4810f8267a5c18ad5e",
   "formatsSha256": "4855e1972519c78d942be4998a82cc68665d6c97738fbe9278ae7521f887f5fc",
   "wireSha256": "18678846d7f30170c8f0a48bbc173142e79b9a5a447525edae5d8511247b9bec",
-  "protocolTreeSha256": "33b1cb53d266431e19bc89fb8a8c33cf76de5bdb7218c99777834a5ed0f305ce",
-  "layoutSha256": "01c6f835d01d76ec31835decc57c4769ce403db711b0b2545e49c01f53fe4219",
-  "sourceIdentitySha256": "43f902e44945718077e7d3cc83b517f355b76b42280f0f65874791f45b3ddd04"
+  "protocolTreeSha256": "c5a01cc174681b83ec19863f907185a4608cfdd26f134b0a18d968c2e304081e",
+  "layoutSha256": "902ec59f999919216d7dd170a72e6582af6b15101da5158cb3d3d91efde66599",
+  "sourceIdentitySha256": "61d8d7a44953e4dcc219e2a6be342892b63bf9a09164dea7a7d6df7b65a61f98"
 };
 const PROTOCOL_IMAGE_HEADER_BYTES_BIGINT = 64n;
 const PROTOCOL_IMAGE_DIRECTORY_ENTRY_BYTES_BIGINT = 48n;
@@ -1500,9 +1500,9 @@ const PROTOCOL_LIST = [
     "document": "Documents/Protocol/PhysicalHardware/Expansion/ZXD2.md",
     "schemaPath": "Documents/Protocol/PhysicalHardware/Expansion/ZXD2.schema.json",
     "schemaVersion": 2,
-    "schemaSha256": "ecbf08df4b03ffbb96671ddfc873c6b2bc016ee25ab8d75d2e552002b8bf5310",
-    "documentSha256": "01c595f1d9bc2733fd4587d74e6997d7595ac41908c0991c1f4d3acf284dcbea",
-    "cacheKey": "ZXD2@2:ecbf08df4b03ffbb:01c595f1d9bc2733",
+    "schemaSha256": "df4a860fa7abc2ba991e375194a16fd9ced1689408ce7e5de3cd39641d5a3d51",
+    "documentSha256": "188c3e06cb4b7fbbdd61fd207c28947b19c50b05df2fae630ccbe7888c29b5c1",
+    "cacheKey": "ZXD2@2:df4a860fa7abc2ba:188c3e06cb4b7fbb",
     "consumers": [
       {
         "path": "ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts",
@@ -1853,9 +1853,9 @@ const PROTOCOL_LIST = [
     "document": "Documents/Protocol/PhysicalHardware/Nas/ZNP2.md",
     "schemaPath": "Documents/Protocol/PhysicalHardware/Nas/ZNP2.schema.json",
     "schemaVersion": 2,
-    "schemaSha256": "a6f711f7edd09dc4a1e7a1a3972e053b6019958997120875d67f2a614638f337",
-    "documentSha256": "6ba8b172428eeb8ba465734765451f43dffc12e88d2a49e64e8f7b7cda7c2b23",
-    "cacheKey": "ZNP2@2:a6f711f7edd09dc4:6ba8b172428eeb8b",
+    "schemaSha256": "d46a95552aaa73a33720e3c6586d50610e2b9ca3f2af135414d5429c83f917c1",
+    "documentSha256": "7c54d9c0785cada24c375384e5541bd174f27c10d78f3db70f544d95616a41ba",
+    "cacheKey": "ZNP2@2:d46a95552aaa73a3:7c54d9c0785cada2",
     "consumers": [
       {
         "path": "ZerOS-PRO/Hardware/Nas/ActiveProvider/Provider.ts",
@@ -2032,6 +2032,48 @@ const PROTOCOL_LIST = [
             "code": 14,
             "name": "syncdir",
             "contract": "path:text -> - ; 持久化本目录此前的变更"
+          },
+          {
+            "index": 14,
+            "code": 15,
+            "name": "stat64",
+            "contract": "path:text -> meta64 ; 64 位 size、i64 纳秒 modified、完整 mode、uid、gid"
+          },
+          {
+            "index": 15,
+            "code": 16,
+            "name": "write64",
+            "contract": "handle offset:u64 data:bytes -> written ; 64 位偏移写入，返回已接收前缀 B"
+          },
+          {
+            "index": 16,
+            "code": 17,
+            "name": "statx",
+            "contract": "path:text -> statx ; 完整 12 位 mode、稳定 dev/ino/nlink、generation 与安全上下文"
+          },
+          {
+            "index": 17,
+            "code": 18,
+            "name": "getxattr",
+            "contract": "path:text name:text -> value:bytes ; 扩展属性值，不存在 NOTFOUND"
+          },
+          {
+            "index": 18,
+            "code": 19,
+            "name": "setxattr",
+            "contract": "path:text name:text value:bytes -> - ; 写入 user.*/trusted.*/security.* 扩展属性"
+          },
+          {
+            "index": 19,
+            "code": 20,
+            "name": "listxattr",
+            "contract": "path:text -> names:bytes ; NUL 分隔的属性名，无属性为空"
+          },
+          {
+            "index": 20,
+            "code": 21,
+            "name": "removexattr",
+            "contract": "path:text name:text -> - ; 删除扩展属性，不存在 NOTFOUND"
           }
         ]
       }
@@ -3939,14 +3981,14 @@ const PROTOCOL_VECTORS = {
     "protocolCount": 20,
     "tombstoneCount": 21,
     "formatCount": 5,
-    "protocolRegistrySha256": "8e4be599a2fd16cf726d64c4ccf228940817c0b3bf89179940bb34307414abb1",
-    "schemasSha256": "51f953c90fb9a7deae3b2ee7c5212b31b84f1fb9dee6aad45dce75ade564b67c",
-    "documentsSha256": "e6eafe1af3e6bd7f5f7c64fb00f1f9382bfbc0d00b5d4b95604b623f2f1033b3",
+    "protocolRegistrySha256": "b36735ba82402e72efb8731a33c5e9f582555db3eaf9180a462118b920924329",
+    "schemasSha256": "6ee909b7b60d105ad4d7340ada62eb3dc70f2ecefa46f1bb1d2e219906b94986",
+    "documentsSha256": "c98a8b45982cd1f2fe0385be4f4333d4db99cd511e1b5d4810f8267a5c18ad5e",
     "formatsSha256": "4855e1972519c78d942be4998a82cc68665d6c97738fbe9278ae7521f887f5fc",
     "wireSha256": "18678846d7f30170c8f0a48bbc173142e79b9a5a447525edae5d8511247b9bec",
-    "protocolTreeSha256": "33b1cb53d266431e19bc89fb8a8c33cf76de5bdb7218c99777834a5ed0f305ce",
-    "layoutSha256": "01c6f835d01d76ec31835decc57c4769ce403db711b0b2545e49c01f53fe4219",
-    "sourceIdentitySha256": "43f902e44945718077e7d3cc83b517f355b76b42280f0f65874791f45b3ddd04"
+    "protocolTreeSha256": "c5a01cc174681b83ec19863f907185a4608cfdd26f134b0a18d968c2e304081e",
+    "layoutSha256": "902ec59f999919216d7dd170a72e6582af6b15101da5158cb3d3d91efde66599",
+    "sourceIdentitySha256": "61d8d7a44953e4dcc219e2a6be342892b63bf9a09164dea7a7d6df7b65a61f98"
   },
   "config": [
     {
@@ -5067,7 +5109,7 @@ const PROTOCOL_VECTORS = {
     },
     {
       "protocol": "ZXD2",
-      "expectedCacheKey": "ZXD2@2:ecbf08df4b03ffbb:01c595f1d9bc2733",
+      "expectedCacheKey": "ZXD2@2:df4a860fa7abc2ba:188c3e06cb4b7fbb",
       "fields": [
         {
           "name": "transferBytes",
@@ -5319,7 +5361,7 @@ const PROTOCOL_VECTORS = {
     },
     {
       "protocol": "ZNP2",
-      "expectedCacheKey": "ZNP2@2:a6f711f7edd09dc4:6ba8b172428eeb8b",
+      "expectedCacheKey": "ZNP2@2:d46a95552aaa73a3:7c54d9c0785cada2",
       "fields": [
         {
           "name": "fileBytes",
@@ -7064,7 +7106,14 @@ const PROTOCOL_VECTORS = {
         11,
         12,
         13,
-        14
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21
       ],
       "vectors": [
         {
@@ -7072,7 +7121,7 @@ const PROTOCOL_VECTORS = {
           "expect": "OK"
         },
         {
-          "code": 14,
+          "code": 21,
           "expect": "OK"
         },
         {
@@ -7080,7 +7129,7 @@ const PROTOCOL_VECTORS = {
           "expect": "UNKNOWN_CODE"
         },
         {
-          "code": 15,
+          "code": 22,
           "expect": "UNKNOWN_CODE"
         }
       ]
@@ -7657,7 +7706,7 @@ const PROTOCOL_VECTORS = {
     "expectTable": "UNKNOWN_TABLE",
     "expectCode": "UNKNOWN_CODE"
   },
-  "vectorsSha256": "ff5402ffd216a1e1d35bbd792d706e4628856c6f1f17fd125379bc5cb1a2a4d4"
+  "vectorsSha256": "59894c5b1173589a939bd018e5e0079386f5b37196e9e049249c59a22f1e202d"
 };
 
 function protocolById(id) {

@@ -51,7 +51,7 @@ assert.equal(s.blockSize.ioOctets, 262144);
 assert.equal(s.sourceOnlyFiles, 11);
 assert.equal(s.binSourceFilesInBuild, 203);
 assert.equal(s.binSourceFilesNotInBuild, 11);
-assert.equal(s.buildOnlySourceFiles, 168);
+assert.equal(s.buildOnlySourceFiles, 170);
 assert.deepEqual(s.targetKinds, {
   app: 6,
   command: 198,

@@ -1,0 +1,7 @@
+# 路径相对本文件。公开无 home 阻塞互斥锁。
+module obr.sync.lock
+impl lock.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr

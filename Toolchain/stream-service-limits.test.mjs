@@ -30,11 +30,17 @@ assert.match(proc, /deRfun obr::proc::write[\s\S]*?memory::store64\(obr::proc::b
 assert.match(procMr, /缓冲位地址在 \+384/);
 assert.ok(!/一次最多 262144/.test(procMr), "proc.mr no longer advertises fixed 256 KiB window");
 
+const abi = read("Compiler/ObrCompiler/lib/obr/abi/core.obr");
+assert.match(abi, /deRfun obr::abi::readInto[\s\S]*?obr::proc::readInto\(home, fd, offset, address, count\)/,
+  "private ABI streams reads directly through service 78");
+assert.match(abi, /deRfun obr::abi::writeFrom[\s\S]*?obr::proc::writeFrom\(home, fd, offset, address, count\)/,
+  "private ABI streams writes directly through service 79");
 for (const [name, source] of [["file", file], ["item", item]]) {
   assert.ok(!/262144/.test(source), `${name}.obr has no fixed 256 KiB window constant`);
   assert.ok(!/FsFileWindowOctets|ItemWindowOctets/.test(source), `${name}.obr has no fixed window ceiling`);
-  assert.match(source, /obr::proc::readInto\(/, `${name}.obr streams reads directly into caller scratch`);
-  assert.match(source, /obr::proc::writeFrom\(/, `${name}.obr streams writes directly from caller scratch`);
+  assert.match(source, /obr::abi::readInto\(/, `${name}.obr streams reads directly into caller scratch via ABI`);
+  assert.match(source, /obr::abi::writeFrom\(/, `${name}.obr streams writes directly from caller scratch via ABI`);
+  assert.equal(source.includes("obr::proc::"), false, `${name}.obr does not call raw home-taking proc API`);
 }
 assert.match(file, /const long FsFileLineGrowStart = 65536L;/);
 assert.match(file, /else if \(held == capacity\)/);

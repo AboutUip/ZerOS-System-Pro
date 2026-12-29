@@ -19,6 +19,7 @@ import {
   NasFrameKindOffer,
   NasFrameKindQueue,
   NasFrameMagic,
+  NasFramePayloadCeil,
   NasFrameTransferCeil,
   NasFrameVersion,
   NasHandleMax,
@@ -58,6 +59,7 @@ import {
   Zxd2OpWait,
   Zxd2WireError,
   decodeRemoteSubmit,
+  encodeCq,
   encodeRemoteCompletion,
   monotonicNanoseconds,
 } from "../../Motherboard/Slot/Expansion/zxd2-wire.mjs";
@@ -95,46 +97,60 @@ function webSocketHeader(opcode, length) {
   return header;
 }
 
-function sendFrame(socket, opcode, payload, onWritten = null) {
-  const length = payload.length;
-  const header = webSocketHeader(opcode, length);
-  /* 头和正文分开写，避免为大帧再分配并复制一份整帧。 */
-  socket.cork();
-  try {
-    socket.write(header);
-    if (length > 0) {
-      if (onWritten !== null) {
-        socket.write(payload, onWritten);
-      } else {
-        socket.write(payload);
-      }
-    } else if (onWritten !== null) {
-      onWritten();
+const SocketWriteChunk = 1024 * 1024;
+const socketWriteChains = new WeakMap();
+
+/** 每条连接只有一个线上写者，控制答复不能在异步大帧中间插入另一帧。 */
+function enqueueSocketWrite(socket, write) {
+  const previous = socketWriteChains.get(socket) ?? Promise.resolve();
+  const current = previous.catch(() => {}).then(write);
+  socketWriteChains.set(socket, current);
+  return current.finally(() => {
+    if (socketWriteChains.get(socket) === current) {
+      socketWriteChains.delete(socket);
     }
-  } finally {
-    socket.uncork();
-  }
+  });
+}
+
+/** write 回调才表示这块已交给内核；逐块等待可同时限制写缓冲和临时视图数量。 */
+function writeSocketPart(socket, part) {
+  return (async () => {
+    for (let offset = 0; offset < part.length; offset += SocketWriteChunk) {
+      const chunk = part.subarray(offset, Math.min(offset + SocketWriteChunk, part.length));
+      await new Promise((resolve, reject) => {
+        try {
+          socket.write(chunk, (error) => {
+            if (error) reject(error);
+            else resolve();
+          });
+        } catch (error) {
+          reject(error);
+        }
+      });
+    }
+  })();
+}
+
+function sendFrame(socket, opcode, payload, onWritten = null) {
+  const header = webSocketHeader(opcode, payload.length);
+  return enqueueSocketWrite(socket, async () => {
+    try {
+      await writeSocketPart(socket, header);
+      await writeSocketPart(socket, payload);
+    } finally {
+      if (onWritten !== null) onWritten();
+    }
+  });
 }
 
 function sendBinaryParts(socket, kind, tag, parts, onFlushed = null) {
   let payloadLength = 0;
-  let lastPart = -1;
-  for (let index = 0; index < parts.length; index += 1) {
-    const part = parts[index];
+  for (const part of parts) {
     payloadLength += part.length;
-    if (part.length > 0) {
-      lastPart = index;
-    }
   }
-  let flushed = null;
-  if (onFlushed !== null) {
-    let done = false;
-    flushed = () => {
-      if (!done) {
-        done = true;
-        onFlushed();
-      }
-    };
+  if (payloadLength > NasFramePayloadCeil) {
+    if (onFlushed !== null) onFlushed();
+    return Promise.reject(new NasFrameError(NasStatusTooLong, "答复载荷超出上界", tag, kind));
   }
   const nasHeader = Buffer.allocUnsafe(24);
   nasHeader.writeUInt32LE(NasFrameMagic, 0);
@@ -144,46 +160,32 @@ function sendBinaryParts(socket, kind, tag, parts, onFlushed = null) {
   nasHeader.writeBigUInt64LE(tag, 8);
   nasHeader.writeBigUInt64LE(BigInt(payloadLength), 16);
   const wsHeader = webSocketHeader(0x2, 24 + payloadLength);
-  socket.cork();
-  try {
-    socket.write(wsHeader);
-    socket.write(nasHeader);
-    for (let index = 0; index < parts.length; index += 1) {
-      const part = parts[index];
-      if (part.length === 0) {
-        continue;
+  return enqueueSocketWrite(socket, async () => {
+    try {
+      /* CQ 与正文保持独立视图；大读不再 Buffer.concat 出第二份 512 MiB。 */
+      await writeSocketPart(socket, wsHeader);
+      await writeSocketPart(socket, nasHeader);
+      for (const part of parts) {
+        await writeSocketPart(socket, part);
       }
-      if (index === lastPart && flushed !== null) {
-        socket.write(part, flushed);
-      } else {
-        socket.write(part);
-      }
+    } finally {
+      if (onFlushed !== null) onFlushed();
     }
-    if (lastPart < 0 && flushed !== null) {
-      flushed();
-    }
-  } catch (error) {
-    if (flushed !== null) {
-      flushed();
-    }
-    throw error;
-  } finally {
-    socket.uncork();
-  }
+  });
 }
 
 function sendBinary(socket, kind, tag, payload) {
-  sendBinaryParts(socket, kind, tag, [payload]);
+  return sendBinaryParts(socket, kind, tag, [payload]);
 }
 
 /** 坏帧回一帧状态，连接留着，后面的请求还能用。 */
-function replyFrameError(socket, error) {
+async function replyFrameError(socket, error) {
   const known = error instanceof NasFrameError;
   const status = known ? error.status : NasStatusBadArgument;
   const tag = known ? error.tag : 0n;
   const kind = known ? error.kind : NasFrameKindOffer;
   try {
-    sendBinary(socket, kind, tag, Buffer.from([status]));
+    await sendBinary(socket, kind, tag, Buffer.from([status]));
   } catch {
     socket.destroy();
   }
@@ -367,15 +369,17 @@ async function serveQueue(flow, payload, store) {
       flow.finish(ticket.queue, ticket.tag, status, result.length, monotonicNanoseconds());
       flow.reap(ticket.queue, ticket.tag);
     }
-    return encodeRemoteCompletion({
+    const head = encodeCq({
       endpoint: sq.endpoint,
       generation: sq.generation,
       queue: sq.queue,
       tag: sq.tag,
       status,
       detail,
+      used: BigInt(result.length),
       timestamp: monotonicNanoseconds(),
-    }, result);
+    });
+    return [head, result];
   };
   const inputWord = (index) => {
     const input = inputs[index];
@@ -645,7 +649,7 @@ async function handleBinary(store, socket, payload, flow) {
   try {
     frame = decodeFrame(payload);
   } catch (error) {
-    replyFrameError(socket, error);
+    await replyFrameError(socket, error);
     return;
   }
   let reply;
@@ -668,7 +672,7 @@ async function handleBinary(store, socket, payload, flow) {
   }
   try {
     /* 应答沿用请求的 kind 和 tag；客户端按 FIFO 配对，再核对 tag。 */
-    sendBinaryParts(socket, frame.kind, frame.tag, Array.isArray(reply) ? reply : [reply], releaseReply);
+    await sendBinaryParts(socket, frame.kind, frame.tag, Array.isArray(reply) ? reply : [reply], releaseReply);
   } catch {
     socket.destroy();
   }
@@ -797,20 +801,19 @@ function readFrames(store, socket, flow = createZxd2Flow()) {
     closed = true;
     const payload = Buffer.alloc(2);
     payload.writeUInt16BE(code, 0);
-    try {
-      sendFrame(socket, 0x8, payload);
-    } catch {
+    void sendFrame(socket, 0x8, payload).catch(() => {
       /* 对端已经断开时只收尾。 */
-    }
-    socket.end();
+    }).finally(() => {
+      socket.end();
+    });
   };
 
   let chain = Promise.resolve();
   let controlChain = Promise.resolve();
   const enqueueOn = (tail, task) => {
-    const next = tail.then(task, task).catch((error) => {
+    const next = tail.then(task, task).catch(async (error) => {
       try {
-        replyFrameError(socket, error);
+        await replyFrameError(socket, error);
       } catch {
         socket.destroy();
       }
@@ -847,7 +850,7 @@ function readFrames(store, socket, flow = createZxd2Flow()) {
     } catch (error) {
       if (release !== null) release();
       enqueue(async () => {
-        replyFrameError(socket, error);
+        await replyFrameError(socket, error);
       });
       return;
     }
@@ -881,7 +884,7 @@ function readFrames(store, socket, flow = createZxd2Flow()) {
     if (ticket === null) {
       enqueue(async () => {
         try {
-          sendBinary(socket, frame.kind, frame.tag, Buffer.from([NasStatusTooLong]));
+          await sendBinary(socket, frame.kind, frame.tag, Buffer.from([NasStatusTooLong]));
         } catch {
           socket.destroy();
         } finally {
@@ -984,7 +987,7 @@ function readFrames(store, socket, flow = createZxd2Flow()) {
           return;
         }
         if (opcode === 0x9) {
-          sendFrame(socket, 0x0a, payload);
+          void sendFrame(socket, 0x0a, payload).catch(() => socket.destroy());
           continue;
         }
         if (opcode === 0x0a) {
@@ -1058,6 +1061,7 @@ function attach(store, request, socket) {
 export function startServer(root, port) {
   const store = createStore(root);
   const sockets = new Set();
+  const connections = new Set();
   const server = http.createServer((_request, response) => {
     response.writeHead(426, { "Content-Type": "text/plain; charset=utf-8" });
     response.end("websocket");
@@ -1066,15 +1070,23 @@ export function startServer(root, port) {
     sockets.add(socket);
     /* 每条连接自己的句柄表。页面重载会关掉旧套接字，不带走上一回没关的文件。 */
     const connection = createStore(root);
-    socket.on("close", () => {
+    let finishClose;
+    const state = { closed: new Promise((resolve) => { finishClose = resolve; }) };
+    connections.add(state);
+    let closing = null;
+    const closeConnection = () => {
       sockets.delete(socket);
-      void connection.closeAll();
-    });
+      if (closing === null) {
+        closing = connection.closeAll().finally(() => {
+          connections.delete(state);
+          finishClose();
+        });
+      }
+      return closing;
+    };
+    socket.on("close", closeConnection);
     /* 对端突然断开是 ECONNRESET。不接住的话，这一条套接字会把整个服务带退出。 */
-    socket.on("error", () => {
-      sockets.delete(socket);
-      void connection.closeAll();
-    });
+    socket.on("error", closeConnection);
     attach(connection, request, socket);
   });
   server.on("close", () => {
@@ -1082,12 +1094,32 @@ export function startServer(root, port) {
       socket.destroy();
     }
   });
+  let closeOnce = null;
+  function close() {
+    if (closeOnce === null) {
+      closeOnce = (async () => {
+        await new Promise((resolve, reject) => {
+          server.close((error) => {
+            if (error instanceof Error) {
+              reject(error);
+              return;
+            }
+            resolve();
+          });
+        });
+        /* server.close 不等待 upgrade socket 的异步关闭；连接自己的 store 也关完才算服务停止。 */
+        await Promise.all([...connections].map((state) => state.closed));
+        await store.closeAll();
+      })();
+    }
+    return closeOnce;
+  }
   return new Promise((resolve, reject) => {
     server.once("error", reject);
     server.listen(port, Host, () => {
       const address = server.address();
       const listening = typeof address === "object" && address !== null ? address.port : port;
-      resolve({ server, port: listening, store });
+      resolve({ server, port: listening, store, close });
     });
   });
 }

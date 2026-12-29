@@ -1,75 +1,43 @@
 /* mkdir：创建目录，对齐 GNU coreutils 的参数与输出。
    形式：mkdir [OPTION]... DIRECTORY...
    选项：-m/--mode=MODE（八进制或符号模式）、-p/--parents、-v/--verbose、--help、--version。
-   -Z 和 --context[=CTX] 按 GNU 选项接受，但客机没有 SELinux/SMACK，不做上下文设置。
+   -Z 使用系统默认安全上下文，--context=CTX 使用显式标签；实际校验与权限由内核执行。
    短选项可组合（-pv、-pm755），-m 可粘值或取下一项；长选项可 --mode=755 或 --mode 755，
    可出现在操作数前后（GNU getopt 置换）；-- 结束选项。
    成功输出到标准输出：mkdir: created directory '路径'（每新建一层一条）。
    错误写标准错误：mkdir: cannot create directory '路径': 原因；继续后面的操作数，最终退出 1。
    缺操作数、未知/缺值选项按 GNU 文案并附 Try 'mkdir --help' for more information.。
    -p 按路径前缀逐层创建，父层已存在是目录则跳过；非目录组件按 GNU 用该前缀报错。
-   -m 只套到本次新建的最后一层；内核服务 10 只保留低 9 位权限（特殊位 4755 在本客机被截掉）。 */
+   -m 只套到本次新建的最后一层，保留完整 12 位模式；上下文选项应用到每个新建目录。 */
 #VERSION 2
 #DYN
 import obr.proc.exit;
-import obr.proc.proc;
-import obr.sys.oct;
-import obr.sys.print;
-import obr.text.text;
+import obr.fs.ops;
+import obr.fs.info;
+import obr.sys.status;
+import obr.sys.stdout;
+import obr.sys.stderr;
 
-const long MkdirModeTagSlot = 384L;
-const long MkdirModeValueSlot = 448L;
-const long MkdirModeTag = 0x5A45524F534D4B44L;
-
-deRfun writeErr(long home, string text): void {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote > 0L) {
-      obr::proc::write(home, 2L, 0L, wrote);
-    }
-    at = at + room;
-  }
+deRfun writeErr(string text): void {
+  obr::stderr::write(text);
 }
 
-deRfun sayText(long home, string text): long {
-  int count = length(text);
-  int at = 0;
-  while (at < count) {
-    int room = count - at;
-    if (room > 512) {
-      room = 512;
-    }
-    string part = text.sub(at, room);
-    long wrote = obr::text::encode(obr::proc::bytes(home), 4096L, part);
-    if (wrote < 0L) {
-      return 1L;
-    }
-    if (wrote > 0L) {
-      if (obr::print::out(home, obr::proc::bytes(home), wrote) != 0L) {
-        return 1L;
-      }
-    }
-    at = at + room;
-  }
-  return 0L;
+deRfun sayText(string text): long {
+  return obr::stdout::text(text);
 }
 
-deRfun stop(long home, long code): int {
-  obr::print::flush(home);
+deRfun stop(long code): int {
+  if (obr::stdout::flush() != 0L) {
+    obr::stderr::write("mkdir: write error\n");
+    code = 1L;
+  }
   obr::exit::once(code);
   return (int)code;
 }
 
-deRfun optionError(long home, string text): int {
-  writeErr(home, "mkdir: " + text + "\nTry 'mkdir --help' for more information.\n");
-  return stop(home, 1L);
+deRfun optionError(string text): int {
+  writeErr("mkdir: " + text + "\nTry 'mkdir --help' for more information.\n");
+  return stop(1L);
 }
 
 deRfun helpText(): string {
@@ -80,86 +48,50 @@ deRfun versionText(): string {
   return "mkdir (GNU coreutils) 8.32\nCopyright (C) 2020 Free Software Foundation, Inc.\nLicense GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\nThis is free software: you are free to change and redistribute it.\nThere is NO WARRANTY, to the extent permitted by law.\n\nWritten by David MacKenzie.\n";
 }
 
-deRfun reason(long status): string {
-  if (status == -1L || status == 1L || status == -13L) { return "Permission denied"; }
-  if (status == 2L || status == -2L) { return "No such file or directory"; }
-  if (status == 3L || status == -3L || status == -20L) { return "Not a directory"; }
-  if (status == 4L || status == -4L || status == -21L) { return "Is a directory"; }
-  if (status == 6L || status == 7L || status == -36L) { return "File name too long"; }
-  if (status == 11L || status == -17L) { return "File exists"; }
-  if (status == 12L || status == -39L) { return "Directory not empty"; }
-  if (status == 13L || status == -22L) { return "Invalid argument"; }
-  if (status == 5L || status == 8L || status == -5L || status == -6L || status == -8L) { return "Input/output error"; }
-  if (status == 14L || status == -14L) { return "Bad address"; }
-  if (status == -28L) { return "No space left on device"; }
-  if (status == -38L) { return "Function not implemented"; }
-  if (status == -9L) { return "Bad file descriptor"; }
-  return "Unknown error";
+deRfun complain(string path, long status): void {
+  writeErr("mkdir: cannot create directory '" + path + "': " + obr::status::reason(status) + "\n");
 }
 
-deRfun complain(long home, string path, long status): void {
-  writeErr(home, "mkdir: cannot create directory '" + path + "': " + reason(status) + "\n");
-}
-
-deRfun created(long home, string path): long {
-  if (sayText(home, "mkdir: created directory '" + path + "'\n") != 0L) {
-    writeErr(home, "mkdir: write error\n");
+deRfun created(string path): long {
+  if (sayText("mkdir: created directory '" + path + "'\n") != 0L) {
+    writeErr("mkdir: write error\n");
     return 1L;
-  }
-  return 0L;
-}
-
-deRfun mkdirTag(long home, long hasMode, long mode): void {
-  obr::oct::le64(home + MkdirModeTagSlot, 0L);
-  if (hasMode == 1L) {
-    obr::oct::le64(home + MkdirModeValueSlot, mode);
-    obr::oct::le64(home + MkdirModeTagSlot, MkdirModeTag);
-  }
-}
-
-/* 把路径按 UTF-8 写进请求路径区（计数字符串）。超过 8192 八位组返回 6。 */
-deRfun plantPath(long home, string path): long {
-  long span = obr::text::span(path);
-  if (span < 0L || span > 8192L) {
-    return 6L;
-  }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    return 6L;
   }
   return 0L;
 }
 
 deRfun isDir(long kind): long {
-  if (kind == 2L || kind == 4L || kind == 6L) {
+  if (kind == (long)obr::info::Kind::Directory) {
     return 1L;
   }
   return 0L;
 }
 
-deRfun look(long home, string path, long* kind): long {
-  long planted = plantPath(home, path);
-  if (planted != 0L) {
-    return planted;
+deRfun look(string path, long* kind): long {
+  try {
+    obr::info::Info found = obr::info::stat(path);
+    *kind = (long)found.kind;
+  } catch (fail bad) {
+    return bad.code;
   }
-  long status = obr::proc::stat(home);
-  if (status == 0L) {
-    *kind = obr::proc::slot(home, 128L);
-  }
-  return status;
+  return 0L;
 }
 
-deRfun makeDir(long home, string path, long hasMode, long mode): long {
-  long planted = plantPath(home, path);
-  if (planted != 0L) {
-    return planted;
+deRfun makeDir(string path, long hasMode, long mode, long contextMode, string contextText): long {
+  obr::ops::DirectoryOptions options;
+  options.hasMode = hasMode;
+  options.mode = mode;
+  options.contextKind = (obr::ops::ContextKind)contextMode;
+  options.context = contextText;
+  try {
+    obr::ops::makeDirectoryWith(path, options);
+  } catch (fail bad) {
+    return bad.code;
   }
-  mkdirTag(home, hasMode, mode);
-  long status = obr::proc::mkdir(home);
-  mkdirTag(home, 0L, 0L);
-  return status;
+  return 0L;
 }
 
-/* 八进制模式：1 到 4 位有效数字（可带前导 0），只留低 9 位给客机。 */
+/* 八进制模式：1 到 4 位有效数字（可带前导 0），保留完整 12 位。 */
 deRfun parseOctal(string text, long* mode): long {
   int count = length(text);
   if (count < 1) {
@@ -186,7 +118,7 @@ deRfun parseOctal(string text, long* mode): long {
     }
     index = index + 1;
   }
-  *mode = value % 512L;
+  *mode = value & 4095L;
   return 1L;
 }
 
@@ -213,15 +145,21 @@ deRfun classBits(long mode, char who): long {
   return 0L;
 }
 
-deRfun applyPerm(long mode, long whoMask, char op, long permBits): long {
-  long masked = permBits & whoMask;
+/* Apply one symbolic clause with full 12-bit special bits. */
+deRfun applyClause(long value, long whoMask, char op, long permBits, long spSet, long clearSpecial): long {
+  long low = value & 511L;
+  long high = value & 3584L;
   if (op == '+') {
-    return (mode | masked) & 511L;
+    low = low | (permBits & whoMask);
+    high = high | spSet;
+  } else if (op == '-') {
+    low = low & (511L ^ (permBits & whoMask));
+    high = high & (3584L ^ spSet);
+  } else {
+    low = (low & (511L ^ whoMask)) | (permBits & whoMask);
+    high = (high & (3584L ^ clearSpecial)) | spSet;
   }
-  if (op == '-') {
-    return (mode & (511L ^ masked)) & 511L;
-  }
-  return ((mode & (511L ^ whoMask)) | masked) & 511L;
+  return low | high;
 }
 
 /* 符号模式：u/g/o/a + + - = + rwxXst 及 u/g/o 复制，逗号分隔，从 0777 开始应用。 */
@@ -235,10 +173,31 @@ deRfun parseSymbolic(string text, long* mode): long {
   while (at < count) {
     long whoMask = 0L;
     long sawWho = 0L;
+    long whoU = 0L;
+    long whoG = 0L;
+    long whoO = 0L;
     while (at < count) {
       char ch = text[at];
-      if (ch == 'u' || ch == 'g' || ch == 'o' || ch == 'a') {
-        whoMask = whoMask | classMask(ch);
+      if (ch == 'u') {
+        whoU = 1L;
+        whoMask = whoMask | 448L;
+        sawWho = 1L;
+        at = at + 1;
+      } else if (ch == 'g') {
+        whoG = 1L;
+        whoMask = whoMask | 56L;
+        sawWho = 1L;
+        at = at + 1;
+      } else if (ch == 'o') {
+        whoO = 1L;
+        whoMask = whoMask | 7L;
+        sawWho = 1L;
+        at = at + 1;
+      } else if (ch == 'a') {
+        whoU = 1L;
+        whoG = 1L;
+        whoO = 1L;
+        whoMask = whoMask | 511L;
         sawWho = 1L;
         at = at + 1;
       } else {
@@ -255,27 +214,67 @@ deRfun parseSymbolic(string text, long* mode): long {
     at = at + 1;
     if (sawWho == 0L) {
       whoMask = 511L;
+      whoU = 1L;
+      whoG = 1L;
+      whoO = 1L;
     }
-    long perms = 0L;
+    long r = 0L;
+    long w = 0L;
+    long x = 0L;
+    long xUpper = 0L;
+    long setS = 0L;
+    long upperS = 0L;
+    long setT = 0L;
+    long upperT = 0L;
+    long copyU = 0L;
+    long copyG = 0L;
+    long copyO = 0L;
     while (at < count && text[at] != ',') {
       char ch = text[at];
-      if (ch == 'r') {
-        perms = perms | 292L;
-      } else if (ch == 'w') {
-        perms = perms | 146L;
-      } else if (ch == 'x' || ch == 'X') {
-        perms = perms | 73L;
-      } else if (ch == 's' || ch == 't') {
-        // 特殊位在本客机内核只留低 9 位，语法接受但不落盘。
-      } else if (ch == 'u' || ch == 'g' || ch == 'o') {
-        long bits = classBits(value, ch);
-        perms = perms | (bits * 64L) | (bits * 8L) | bits;
-      } else {
-        return 0L;
-      }
+      if (ch == 'r') { r = 1L; }
+      else if (ch == 'w') { w = 1L; }
+      else if (ch == 'x') { x = 1L; }
+      else if (ch == 'X') { xUpper = 1L; }
+      else if (ch == 's') { setS = 1L; }
+      else if (ch == 'S') { upperS = 1L; }
+      else if (ch == 't') { setT = 1L; }
+      else if (ch == 'T') { upperT = 1L; }
+      else if (ch == 'u') { copyU = classBits(value, 'u'); }
+      else if (ch == 'g') { copyG = classBits(value, 'g'); }
+      else if (ch == 'o') { copyO = classBits(value, 'o'); }
+      else { return 0L; }
       at = at + 1;
     }
-    value = applyPerm(value, whoMask, op, perms);
+    long perms = 0L;
+    if (r == 1L) { perms = perms | 292L; }
+    if (w == 1L) { perms = perms | 146L; }
+    long allowX = x;
+    if (allowX == 0L && xUpper == 1L) {
+      if ((long)(value & 73L) != 0L) { allowX = 1L; }
+    }
+    if (allowX == 1L) { perms = perms | 73L; }
+    if (whoU == 1L) {
+      perms = perms | (copyU * 64L) | (copyG * 64L) | (copyO * 64L);
+    }
+    if (whoG == 1L) {
+      perms = perms | (copyU * 8L) | (copyG * 8L) | (copyO * 8L);
+    }
+    if (whoO == 1L) {
+      perms = perms | copyU | copyG | copyO;
+    }
+    long spSet = 0L;
+    if (setS == 1L || upperS == 1L) {
+      if (whoU == 1L) { spSet = spSet | 2048L; }
+      if (whoG == 1L) { spSet = spSet | 1024L; }
+    }
+    if (setT == 1L || upperT == 1L) {
+      if (whoO == 1L) { spSet = spSet | 512L; }
+    }
+    long clearSpecial = 0L;
+    if (whoU == 1L) { clearSpecial = clearSpecial | 2048L; }
+    if (whoG == 1L) { clearSpecial = clearSpecial | 1024L; }
+    if (whoO == 1L) { clearSpecial = clearSpecial | 512L; }
+    value = applyClause(value, whoMask, op, perms, spSet, clearSpecial);
     if (at < count) {
       if (text[at] != ',') {
         return 0L;
@@ -286,7 +285,7 @@ deRfun parseSymbolic(string text, long* mode): long {
       }
     }
   }
-  *mode = value & 511L;
+  *mode = value & 4095L;
   return 1L;
 }
 
@@ -302,7 +301,6 @@ deRfun parseMode(string raw, long* mode): long {
   return parseSymbolic(raw, mode);
 }
 
-/* 长选项：1=mode 2=parents 3=verbose 4=help 5=version 6=context(Z) 0 unknown -1 ambiguous */
 deRfun longMatch(string name): long {
   if (name == "mode") { return 1L; }
   if (name == "parents") { return 2L; }
@@ -327,7 +325,6 @@ deRfun longMatch(string name): long {
 }
 
 deRfun main(array[string] args): int {
-  long home = obr::proc::home();
   long count = (long)length(args);
   long index = 1L;
   long ended = 0L;
@@ -335,6 +332,8 @@ deRfun main(array[string] args): int {
   long verbose = 0L;
   long hasMode = 0L;
   long mode = 0L;
+  long contextMode = 0L;
+  string contextText = "";
   list[string] ops = new list[string]();
   while (index < count) {
     string item = args[(int)index];
@@ -357,23 +356,33 @@ deRfun main(array[string] args): int {
       }
       long which = longMatch(name);
       if (which == 4L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--help' doesn't allow an argument"); }
-        sayText(home, helpText());
-        return stop(home, 0L);
+        if (hasAttached == 1L) { return optionError("option '--help' doesn't allow an argument"); }
+        sayText(helpText());
+        return stop(0L);
       }
       if (which == 5L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--version' doesn't allow an argument"); }
-        sayText(home, versionText());
-        return stop(home, 0L);
+        if (hasAttached == 1L) { return optionError("option '--version' doesn't allow an argument"); }
+        sayText(versionText());
+        return stop(0L);
       }
       if (which == 2L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--parents' doesn't allow an argument"); }
+        if (hasAttached == 1L) { return optionError("option '--parents' doesn't allow an argument"); }
         parents = 1L;
       } else if (which == 3L) {
-        if (hasAttached == 1L) { return optionError(home, "option '--verbose' doesn't allow an argument"); }
+        if (hasAttached == 1L) { return optionError("option '--verbose' doesn't allow an argument"); }
         verbose = 1L;
       } else if (which == 6L) {
-        // -Z/--context 在客机没有 SELinux 上下文，接受但不改变目录上下文。
+        if (hasAttached == 1L) {
+          if (length(attached) < 1) {
+            writeErr("mkdir: invalid context ''\n");
+            return stop(1L);
+          }
+          contextMode = 2L;
+          contextText = attached;
+        } else {
+          contextMode = 1L;
+          contextText = "";
+        }
       } else if (which == 1L) {
         string raw = "";
         if (hasAttached == 1L) {
@@ -381,19 +390,19 @@ deRfun main(array[string] args): int {
         } else {
           index = index + 1L;
           if (index >= count) {
-            return optionError(home, "option '--mode' requires an argument");
+            return optionError("option '--mode' requires an argument");
           }
           raw = args[(int)index];
         }
         if (parseMode(raw, &mode) == 0L) {
-          writeErr(home, "mkdir: invalid mode '" + raw + "'\n");
-          return stop(home, 1L);
+          writeErr("mkdir: invalid mode '" + raw + "'\n");
+          return stop(1L);
         }
         hasMode = 1L;
       } else if (which < 0L) {
-        return optionError(home, "option '--" + name + "' is ambiguous");
+        return optionError("option '--" + name + "' is ambiguous");
       } else {
-        return optionError(home, "unrecognized option '--" + name + "'");
+        return optionError("unrecognized option '--" + name + "'");
       }
       index = index + 1L;
     } else if (ended == 0L && length(item) > 1 && item[0] == '-') {
@@ -408,6 +417,8 @@ deRfun main(array[string] args): int {
           verbose = 1L;
           pos = pos + 1;
         } else if (ch == 'Z') {
+          contextMode = 1L;
+          contextText = "";
           pos = pos + 1;
         } else if (ch == 'm') {
           string raw = "";
@@ -416,18 +427,18 @@ deRfun main(array[string] args): int {
           } else {
             index = index + 1L;
             if (index >= count) {
-              return optionError(home, "option requires an argument -- 'm'");
+              return optionError("option requires an argument -- 'm'");
             }
             raw = args[(int)index];
           }
           if (parseMode(raw, &mode) == 0L) {
-            writeErr(home, "mkdir: invalid mode '" + raw + "'\n");
-            return stop(home, 1L);
+            writeErr("mkdir: invalid mode '" + raw + "'\n");
+            return stop(1L);
           }
           hasMode = 1L;
           stopCluster = 1L;
         } else {
-          return optionError(home, "invalid option -- '" + (char)ch + "'");
+          return optionError("invalid option -- '" + (char)ch + "'");
         }
       }
       index = index + 1L;
@@ -438,8 +449,8 @@ deRfun main(array[string] args): int {
   }
   int total = length(ops);
   if (total < 1) {
-    writeErr(home, "mkdir: missing operand\nTry 'mkdir --help' for more information.\n");
-    return stop(home, 1L);
+    writeErr("mkdir: missing operand\nTry 'mkdir --help' for more information.\n");
+    return stop(1L);
   }
   long failed = 0L;
   int cursor = 0;
@@ -447,15 +458,15 @@ deRfun main(array[string] args): int {
     string path = ops[cursor];
     int plen = length(path);
     if (plen < 1) {
-      complain(home, path, 2L);
+      complain(path, 2L);
       failed = 1L;
     } else if (parents == 0L) {
-      long status = makeDir(home, path, hasMode, mode);
+      long status = makeDir(path, hasMode, mode, contextMode, contextText);
       if (status != 0L) {
-        complain(home, path, status);
+        complain(path, status);
         failed = 1L;
       } else if (verbose == 1L) {
-        if (created(home, path) != 0L) { return stop(home, 1L); }
+        if (created(path) != 0L) { return stop(1L); }
       }
     } else {
       int pos = 0;
@@ -481,22 +492,22 @@ deRfun main(array[string] args): int {
         }
         string prefix = path.sub(0, pos);
         long kind = 0L;
-        long state = look(home, prefix, &kind);
+        long state = look(prefix, &kind);
         if (state == 0L) {
           if (isDir(kind) == 1L) {
             continue;
           }
           if (last == 1L) {
-            complain(home, prefix, 11L);
+            complain(prefix, 11L);
           } else {
-            complain(home, prefix, 3L);
+            complain(prefix, 3L);
           }
           failed = 1L;
           pos = plen;
           break;
         }
         if (state != 2L && state != -2L) {
-          complain(home, prefix, state);
+          complain(prefix, state);
           failed = 1L;
           pos = plen;
           break;
@@ -505,20 +516,20 @@ deRfun main(array[string] args): int {
         if (last == 1L && hasMode == 1L) {
           wantMode = 1L;
         }
-        long made = makeDir(home, prefix, wantMode, mode);
+        long made = makeDir(prefix, wantMode, mode, contextMode, contextText);
         if (made != 0L) {
           long again = 0L;
-          long check = look(home, prefix, &again);
+          long check = look(prefix, &again);
           if (check == 0L && isDir(again) == 1L) {
             continue;
           }
-          complain(home, prefix, made);
+          complain(prefix, made);
           failed = 1L;
           pos = plen;
           break;
         }
         if (verbose == 1L) {
-          if (created(home, prefix) != 0L) { return stop(home, 1L); }
+          if (created(prefix) != 0L) { return stop(1L); }
         }
       }
       if (saw == 0L) {
@@ -528,7 +539,7 @@ deRfun main(array[string] args): int {
     cursor = cursor + 1;
   }
   if (failed != 0L) {
-    return stop(home, 1L);
+    return stop(1L);
   }
-  return stop(home, 0L);
+  return stop(0L);
 }

@@ -14,9 +14,9 @@
 | `ZKP2` | ZerOS Keyboard Protocol | `ZKP` | 键盘协议 | normative | 键盘、组合输入与失步恢复 | `152d34d6fcdf3bde5b96fd209a7facd9f372651194df9a7b086f12cf3f79647c` | P1 | [ZKP2.md](./PhysicalHardware/Keyboard/ZKP2.md) |
 | `ZPP2` | ZerOS Pointer Protocol | `ZPP` | 鼠标协议 | normative | 指针采样、相对位移与滚轮 | `18505267c939d3d365f9c0aa731f6424158a415350c455f5be0f4b2fed3435c9` | P1 | [ZPP2.md](./PhysicalHardware/Pointer/ZPP2.md) |
 | `ZXP2` | ZerOS Expansion Port Protocol | `ZXP` | 扩展口协议 | normative | 逻辑端口、多队列绑定与热拔插 | `0aba5b44e86df63938e048307a0697cca4a85d1dfbbb27f9b5a08f190ee88314` | P1 | [ZXP2.md](./PhysicalHardware/Expansion/ZXP2.md) |
-| `ZXD2` | ZerOS Expansion Data Exchange Protocol | `ZXD` | 扩展口数据交换协议 | normative | 统一二进制提交、完成与流控 | `ecbf08df4b03ffbb96671ddfc873c6b2bc016ee25ab8d75d2e552002b8bf5310` | P1 | [ZXD2.md](./PhysicalHardware/Expansion/ZXD2.md) |
+| `ZXD2` | ZerOS Expansion Data Exchange Protocol | `ZXD` | 扩展口数据交换协议 | normative | 统一二进制提交、完成与流控 | `df4a860fa7abc2ba991e375194a16fd9ced1689408ce7e5de3cd39641d5a3d51` | P1 | [ZXD2.md](./PhysicalHardware/Expansion/ZXD2.md) |
 | `ZSP2` | ZerOS Sandbox Protocol | `ZSP` | 沙盒协议 | normative | 隔离程序运行与资源结算 | `341001af986f0e8d4a7d1a9061740fb357e4c84441b670c963bb8537507b80b7` | P1 | [ZSP2.md](./PhysicalHardware/Sandbox/ZSP2.md) |
-| `ZNP2` | ZerOS NAS Protocol | `ZNP` | NAS 协议 | normative | 二进制文件、目录快照与持久化 | `a6f711f7edd09dc4a1e7a1a3972e053b6019958997120875d67f2a614638f337` | P1 | [ZNP2.md](./PhysicalHardware/Nas/ZNP2.md) |
+| `ZNP2` | ZerOS NAS Protocol | `ZNP` | NAS 协议 | normative | 二进制文件、目录快照与持久化 | `d46a95552aaa73a33720e3c6586d50610e2b9ca3f2af135414d5429c83f917c1` | P1 | [ZNP2.md](./PhysicalHardware/Nas/ZNP2.md) |
 | `ZNC2` | ZerOS NIC Protocol | `ZNC` | 网卡协议 | normative | 内链批传、外链帧与收发队列 | `eadd02030092810e0f5fb577431d7accf0299d7bf23606ab3c06e106c4bb83c0` | P1 | [ZNC2.md](./PhysicalHardware/Nic/ZNC2.md) |
 | `ZBAR2` | ZerOS BAR Protocol | `ZBAR` | 设备 BAR 协议 | normative | 资源窗口、寄存器与门铃 | `374d860656b931baae2a4aa8cec5513e003b06ecdf5c78a9cac54d613b5a9e4b` | P1 | [ZBAR2.md](./PhysicalHardware/Bus/ZBAR2.md) |
 | `ZIRQ2` | ZerOS IRQ Protocol | `ZIRQ` | IRQ 控制器协议 | normative | 向量路由、合并与无丢失唤醒 | `51638045c4630a10e71a76ecb84683aab4a906b3a1778acd50d2a698216c3aac` | P1 | [ZIRQ2.md](./PhysicalHardware/Bus/ZIRQ2.md) |

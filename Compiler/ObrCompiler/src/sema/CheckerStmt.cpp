@@ -183,16 +183,25 @@ void Checker::checkStmtForIn(Stmt& stmt) {
       Expr element;
       if (stmt.expr.type == TypeKind::String) {
         element.type = TypeKind::Char;
-      } else if (stmt.expr.type == TypeKind::Array || stmt.expr.type == TypeKind::List) {
+      } else if (stmt.expr.type == TypeKind::Array || stmt.expr.type == TypeKind::List
+        || stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map
+        || stmt.expr.type == TypeKind::Span) {
         if (stmt.expr.typeName.empty()) fail("for-in 的集合缺少元素类型");
         fillDesc(element, stmt.expr.typeName);
+        if ((stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map)
+          && (element.type == TypeKind::Struct || element.type == TypeKind::Union
+            || element.type == TypeKind::Span)) {
+          fail(stmt.expr.type == TypeKind::Map
+            ? "map for-in 的键不能是 struct、union 或 span"
+            : "set for-in 的元素不能是 struct、union 或 span");
+        }
       } else {
         const InterfaceDecl* iterable = findInterface("Iterable");
-        if (iterable == nullptr) fail("for-in 目前只支持 array、list、string，或实现了 Iterable 的类");
+        if (iterable == nullptr) fail("for-in 目前只支持 array、list、set、map、span、string，或实现了 Iterable 的类");
         if (stmt.expr.type == TypeKind::Ptr) {
           if (!classImplements(stmt.expr.typeName, "Iterable")) fail("for-in 的类没有实现 Iterable");
         } else if (stmt.expr.type != TypeKind::Interface || stmt.expr.typeName != "Iterable") {
-          fail("for-in 目前只支持 array、list、string，或实现了 Iterable 的类");
+          fail("for-in 目前只支持 array、list、set、map、span、string，或实现了 Iterable 的类");
         }
         const Function* hasNext = nullptr;
         const Function* next = nullptr;
@@ -226,9 +235,21 @@ void Checker::checkStmtForIn(Stmt& stmt) {
         stmt.typeName = slot->typeName;
         stmt.altName = slot->altName;
       }
+      const bool namedAggregate = stmt.type == TypeKind::Struct || stmt.type == TypeKind::Union
+        || stmt.type == TypeKind::Span;
+      const bool exactSpanType = stmt.expr.type == TypeKind::Span
+        && (element.type == TypeKind::Fn || stmt.type == TypeKind::Fn
+          || findEnum(element.typeName) != nullptr || findEnum(stmt.typeName) != nullptr);
+      /* set/map 都按“键描述”精确比较；map 的 alt/altName 是值描述，不参与
+         循环变量匹配，只有嵌套集合作为键时 element 自己的 alt/altName 才比较。 */
+      const bool exactKeyedType = stmt.expr.type == TypeKind::Set || stmt.expr.type == TypeKind::Map;
       const bool same = element.type == stmt.type
+        && (stmt.type != TypeKind::Ptr || element.pointee == stmt.pointee)
         && element.volatilePointee == stmt.volatilePointee
-        && ((stmt.type != TypeKind::Ptr && stmt.type != TypeKind::Interface) || element.typeName == stmt.typeName);
+        && (!exactKeyedType || (element.typeName == stmt.typeName && element.alt == stmt.alt
+          && element.altName == stmt.altName))
+        && ((stmt.type != TypeKind::Ptr && stmt.type != TypeKind::Interface && !namedAggregate && !exactSpanType)
+          || element.typeName == stmt.typeName);
       if (!same) fail("for-in 变量类型和集合元素类型不一致");
       rejectForeignEnum(stmt.typeName, stmt.type, element.typeName, element.type);
       push();

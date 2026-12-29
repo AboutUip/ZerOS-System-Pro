@@ -1,0 +1,277 @@
+#VERSION 2
+import memory;
+import fixture;
+
+const long FakeBlock = 134217728L;
+const long FakeCapture = FakeBlock + 4194304L;
+const long FakeState = FakeCapture + 4194304L;
+const long FakeReadStatus = 0L;
+const long FakeReadCount = 64L;
+const long FakeReadCalls = 128L;
+const long FakeReadFd = 192L;
+const long FakeReadOffset = 256L;
+const long FakeLastReadCount = 320L;
+const long FakeWriteLimit = 384L;
+const long FakeWriteCalls = 448L;
+const long FakeWriteErrorCall = 512L;
+const long FakeWriteZero = 576L;
+const long FakeWriteTotal = 640L;
+const long FakeLastWriteOffset = 704L;
+const long FakeLastWriteCount = 768L;
+const long FakeAllocCalls = 832L;
+const long FakeFreeCalls = 896L;
+const long FakeAllocError = 960L;
+const long FakeFreeError = 1024L;
+const long FakeLastSlot = FakeFreeError;
+
+deRfun fakeRead(long slot): long { return memory::load64(FakeState + slot); }
+deRfun fakeWrite(long slot, long value): void { memory::store64(value, FakeState + slot); }
+deRfun fakeReset(): void {
+  long slot = 0L;
+  while (slot <= FakeLastSlot) {
+    fakeWrite(slot, 0L);
+    slot = slot + 64L;
+  }
+}
+deRfun fakeCapture(long at, long value): void {
+  memory::storeOctet(value, FakeCapture + at * 8L);
+}
+deRfun fakeCaptured(long at): long {
+  return memory::loadOctet(FakeCapture + at * 8L) & 255L;
+}
+deRfun fakeData(array[long] value): void {
+  long at = 0L;
+  while (at < (long)length(value)) {
+    fakeCapture(at, value[(int)at]);
+    at = at + 1L;
+  }
+}
+
+deRfun obr::mem::alloc(long size): long {
+  if (fakeRead(FakeAllocError) == 1L) { return 0L; }
+  fakeWrite(FakeAllocCalls, fakeRead(FakeAllocCalls) + 1L);
+  return FakeBlock;
+}
+
+deRfun obr::mem::free(long block, long size): long {
+  if (block != FakeBlock || size < 8L) { return -22L; }
+  fakeWrite(FakeFreeCalls, fakeRead(FakeFreeCalls) + 1L);
+  return fakeRead(FakeFreeError);
+}
+
+deRfun obr::abi::readInto(long fd, long offset, long address, long count): long {
+  fakeWrite(FakeReadCalls, fakeRead(FakeReadCalls) + 1L);
+  fakeWrite(FakeReadFd, fd);
+  fakeWrite(FakeReadOffset, offset);
+  fakeWrite(FakeLastReadCount, count);
+  long status = fakeRead(FakeReadStatus);
+  if (status != 0L) { return status; }
+  long got = fakeRead(FakeReadCount);
+  long at = 0L;
+  while (at < got && at < count) {
+    memory::storeOctet(fakeCaptured(at), address + at * 8L);
+    at = at + 1L;
+  }
+  return got;
+}
+
+deRfun obr::abi::writeFrom(long fd, long offset, long address, long count): long {
+  long call = fakeRead(FakeWriteCalls) + 1L;
+  fakeWrite(FakeWriteCalls, call);
+  fakeWrite(FakeLastWriteOffset, offset);
+  fakeWrite(FakeLastWriteCount, count);
+  if (fakeRead(FakeWriteErrorCall) == call) { return -32L; }
+  if (fakeRead(FakeWriteZero) == 1L) { return 0L; }
+  long allowed = count;
+  long limit = fakeRead(FakeWriteLimit);
+  if (limit > 0L && allowed > limit) { allowed = limit; }
+  long total = fakeRead(FakeWriteTotal);
+  long at = 0L;
+  while (at < allowed) {
+    fakeCapture(total + at, memory::loadOctet(address + at * 8L));
+    at = at + 1L;
+  }
+  fakeWrite(FakeWriteTotal, total + allowed);
+  return allowed;
+}
+
+deRfun expectBytes(array[long] got, array[long] expected): int {
+  if (length(got) != length(expected)) { return 1; }
+  long at = 0L;
+  while (at < (long)length(expected)) {
+    if (got[(int)at] != expected[(int)at]) { return 2; }
+    at = at + 1L;
+  }
+  return 0;
+}
+
+@Fails deRfun main(): int {
+  array[long] bytes = new array[long](4);
+  bytes[0] = 0L; bytes[1] = 255L; bytes[2] = 128L; bytes[3] = 65L;
+
+  /* Binary reads return the actual byte count and normalize unsigned octets. */
+  fakeReset();
+  fakeData(bytes);
+  fakeWrite(FakeReadCount, 4L);
+  array[long] got = obr::stream::readBytes(7L, 100L, 10L)?;
+  if (expectBytes(got, bytes) != 0) { return 1; }
+  if (fakeRead(FakeReadFd) != 7L || fakeRead(FakeReadOffset) != 100L || fakeRead(FakeLastReadCount) != 10L) { return 2; }
+  if (fakeRead(FakeAllocCalls) != 1L || fakeRead(FakeFreeCalls) != 1L) { return 3; }
+
+  fakeReset();
+  array[long] eof = obr::stream::readBytes(7L, 0L, 10L)?;
+  if (length(eof) != 0 || fakeRead(FakeReadCalls) != 1L || fakeRead(FakeFreeCalls) != 1L) { return 4; }
+
+  fakeReset();
+  fakeWrite(FakeReadStatus, -5L);
+  fakeWrite(FakeFreeError, -22L);
+  try {
+    got = obr::stream::readBytes(7L, 0L, 10L)?;
+    return 5;
+  } catch (fail bad) {
+    if (bad.code != -5L) { return 6; }
+  }
+  if (fakeRead(FakeFreeCalls) != 1L) { return 7; }
+
+  fakeReset();
+  fakeWrite(FakeReadCount, 11L);
+  try {
+    got = obr::stream::readBytes(7L, 0L, 10L)?;
+    return 8;
+  } catch (fail bad) {
+    if (bad.code != -5L) { return 9; }
+  }
+  if (fakeRead(FakeFreeCalls) != 1L) { return 10; }
+
+  fakeReset();
+  fakeWrite(FakeFreeError, -22L);
+  try {
+    got = obr::stream::readBytes(7L, 0L, 0L)?;
+    return 11;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 12; }
+  }
+
+  fakeReset();
+  fakeWrite(FakeAllocError, 1L);
+  try {
+    got = obr::stream::readBytes(7L, 0L, 10L)?;
+    return 13;
+  } catch (fail bad) {
+    if (bad.code != -12L) { return 14; }
+  }
+  if (fakeRead(FakeFreeCalls) != 0L) { return 15; }
+
+  fakeReset();
+  try {
+    got = obr::stream::readBytes(7L, -1L, 1L)?;
+    return 16;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 17; }
+  }
+  try {
+    got = obr::stream::readBytes(7L, 0L, -1L)?;
+    return 18;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 19; }
+  }
+  try {
+    got = obr::stream::readBytes(7L, 0L, obr::stream::MaxBytes + 1L)?;
+    return 20;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 21; }
+  }
+  if (fakeRead(FakeAllocCalls) != 0L || fakeRead(FakeReadCalls) != 0L) { return 22; }
+
+  /* Writes preserve all bytes and retry short writes with the right offsets. */
+  fakeReset();
+  fakeWrite(FakeWriteLimit, 2L);
+  obr::stream::writeBytes(9L, 500L, bytes)?;
+  if (fakeRead(FakeWriteCalls) != 2L || fakeRead(FakeWriteTotal) != 4L) { return 23; }
+  if (fakeRead(FakeLastWriteOffset) != 502L || fakeRead(FakeLastWriteCount) != 2L) { return 24; }
+  long at = 0L;
+  while (at < 4L) {
+    if (fakeCaptured(at) != bytes[(int)at]) { return 25; }
+    at = at + 1L;
+  }
+  if (fakeRead(FakeFreeCalls) != 1L) { return 26; }
+
+  fakeReset();
+  array[long] empty = new array[long](0);
+  obr::stream::writeBytes(9L, 0L, empty)?;
+  if (fakeRead(FakeWriteCalls) != 0L || fakeRead(FakeAllocCalls) != 1L || fakeRead(FakeFreeCalls) != 1L) { return 27; }
+
+  fakeReset();
+  array[long] badBytes = new array[long](1);
+  badBytes[0] = -1L;
+  try {
+    obr::stream::writeBytes(9L, 0L, badBytes)?;
+    return 28;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 29; }
+  }
+  badBytes[0] = 256L;
+  try {
+    obr::stream::writeBytes(9L, 0L, badBytes)?;
+    return 30;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 31; }
+  }
+  array[long] missing = null;
+  try {
+    obr::stream::writeBytes(9L, 0L, missing)?;
+    return 32;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 33; }
+  }
+  try {
+    obr::stream::writeBytes(9L, 9223372036854775806L, bytes)?;
+    return 34;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 35; }
+  }
+  if (fakeRead(FakeAllocCalls) != 0L || fakeRead(FakeWriteCalls) != 0L) { return 36; }
+
+  fakeReset();
+  fakeWrite(FakeWriteZero, 1L);
+  try {
+    obr::stream::writeBytes(9L, 0L, bytes)?;
+    return 37;
+  } catch (fail bad) {
+    if (bad.code != -5L) { return 38; }
+  }
+  if (fakeRead(FakeFreeCalls) != 1L) { return 39; }
+
+  fakeReset();
+  fakeWrite(FakeWriteLimit, 2L);
+  fakeWrite(FakeWriteErrorCall, 2L);
+  try {
+    obr::stream::writeBytes(9L, 0L, bytes)?;
+    return 40;
+  } catch (fail bad) {
+    if (bad.code != -32L) { return 41; }
+  }
+  if (fakeRead(FakeWriteTotal) != 2L || fakeRead(FakeFreeCalls) != 1L) { return 42; }
+
+  fakeReset();
+  fakeWrite(FakeFreeError, -22L);
+  try {
+    obr::stream::writeBytes(9L, 0L, bytes)?;
+    return 43;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 44; }
+  }
+
+  fakeReset();
+  if (obr::stream::writeAll(9L, 9223372036854775806L, FakeBlock, 4L) != -22L) { return 45; }
+  if (fakeRead(FakeWriteCalls) != 0L) { return 46; }
+  fakeReset();
+  try {
+    got = obr::stream::readBytes(7L, 9223372036854775806L, 4L)?;
+    return 47;
+  } catch (fail bad) {
+    if (bad.code != -22L) { return 48; }
+  }
+  if (fakeRead(FakeReadCalls) != 0L || fakeRead(FakeAllocCalls) != 0L) { return 49; }
+  return 0;
+}

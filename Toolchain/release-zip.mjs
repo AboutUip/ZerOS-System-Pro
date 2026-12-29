@@ -12,6 +12,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { deflateRawSync } from "node:zlib";
 import { fileURLToPath } from "node:url";
 
@@ -149,6 +150,21 @@ export function createDeterministicZip(stageDirInput, zipPathInput) {
     directories: directories.length,
     entries: total,
   };
+}
+
+export function extractZip(zipPathInput, destinationInput) {
+  const zipPath = path.resolve(zipPathInput);
+  /* Windows bsdtar extracts ZIP; Git's GNU tar cannot. Passing only the basename
+     also prevents bsdtar from treating a drive-letter path as a remote archive. */
+  const windowsRoot = process.env.SystemRoot ?? process.env.WINDIR
+    ?? path.join(path.parse(process.execPath).root, "Windows");
+  const tar = process.platform === "win32"
+    ? path.join(windowsRoot, "System32", "tar.exe")
+    : "tar";
+  execFileSync(tar, ["-xf", path.basename(zipPath), "-C", path.resolve(destinationInput)], {
+    cwd: path.dirname(zipPath),
+    stdio: "pipe",
+  });
 }
 
 export function readZipDirectory(zipPathInput) {

@@ -96,6 +96,7 @@ import obr.term.win;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.stat.blocks;
+import obr.stat.nlink;
 import obr.stat.node;
 import memory;
 import obr.sys.oct;
@@ -503,7 +504,7 @@ deRfun joinShow(string parent, string name): string {
    now 为 0 时先只记下目录记录里已经有的字段。
    节点、链接和块数要再做系统调用，那些调用会写进目录批读用的同一块字节区。
    批读还没抄完就调用，下一条的名字长度会被盖掉，整层变成 cannot read。 */
-deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long mode, long uid, long gid, long stamp, long opt, string path, long now): void {
+deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long mode, long uid, long gid, long stamp, long opt, string path, long now, long home): void {
   memory::store64(nameLen, entry);
   memory::store64(kind, entry + 64L);
   memory::store64(size, entry + 128L);
@@ -522,7 +523,13 @@ deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long 
   }
   if (now == 1L) {
     int plen = length(path);
-    if (plen > 0 && plen <= 255) {
+    if (home > 0L) {
+      inode = obr::proc::slot(home, 768L);
+      if ((memory::load64(opt)) == 1L) {
+        links = obr::proc::slot(home, 832L);
+        if (links < 1L) { links = 1L; }
+      }
+    } else if (plen > 0 && plen <= 255) {
       if ((memory::load64(opt + 448L)) == 1L) {
         try {
           inode = obr::node::of(path);
@@ -530,7 +537,15 @@ deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long 
           inode = 0L;
         }
       }
-      /* 内核 stat 把链接数固定写成 1。不再为这一栏对每个名字做一次 stat。 */
+      if ((memory::load64(opt)) == 1L) {
+        try {
+          links = obr::nlink::of(path);
+        } catch (fail e) {
+          links = 1L;
+        }
+      }
+    }
+    if (plen > 0 && plen <= 255) {
       if ((memory::load64(opt + 640L)) == 1L) {
         try {
           long raw = obr::blocks::of(path);
@@ -551,9 +566,9 @@ deRfun putEntry(long entry, long name, long nameLen, long kind, long size, long 
 /* 目录记录已经全部抄出字节区之后，再按路径补节点、链接和块数。 */
 deRfun enrich(long home, long opt, long entries, long n, string parent): void {
   long wantNode = (memory::load64(opt + 448L));
+  long wantLinks = (memory::load64(opt));
   long wantBlock = (memory::load64(opt + 640L));
-  /* 长格式的链接数就是 1，不在这里按路径再 stat。-i 和 -s 仍要补节点和块数。 */
-  if (wantNode != 1L && wantBlock != 1L) {
+  if (wantNode != 1L && wantLinks != 1L && wantBlock != 1L) {
     return;
   }
   int plen = length(parent);
@@ -576,6 +591,15 @@ deRfun enrich(long home, long opt, long entries, long n, string parent): void {
           inode = 0L;
         }
         memory::store64(inode, entry + 512L);
+      }
+      if (wantLinks == 1L) {
+        long links = 1L;
+        try {
+          links = obr::nlink::of(full);
+        } catch (fail e) {
+          links = 1L;
+        }
+        memory::store64(links, entry + 576L);
       }
       if (wantBlock == 1L) {
         try {
@@ -714,7 +738,7 @@ deRfun addDot(long home, long opt, long entries, long n, long nameAt, long nameL
       stamp = 0L;
     }
   }
-  putEntry(entryAt(entries, n), nameAt, nameLen, 2L, size, mode, uid, gid, stamp, opt, "", 0L);
+  putEntry(entryAt(entries, n), nameAt, nameLen, 2L, size, mode, uid, gid, stamp, opt, "", 0L, 0L);
 }
 
 /* 0 相同，1 左边的名字应排在后面，2 左边应排在前面。 */
@@ -1331,7 +1355,7 @@ deRfun emitMode(long home, long opt, long kind, long mode): long {
     type = 63L;
   }
   memory::storeOctet(type, (dest) + (0L) * 8L);
-  long bits = mode % 512L;
+  long bits = mode & 511L;
   long flag = 256L;
   long index = 0L;
   while (index < 9L) {
@@ -1347,6 +1371,15 @@ deRfun emitMode(long home, long opt, long kind, long mode): long {
       if (which == 2L) {
         ch = 120L;
       }
+    }
+    if (index == 2L && (long)(mode & 2048L) != 0L) {
+      ch = ch == 120L ? 115L : 83L;
+    }
+    if (index == 5L && (long)(mode & 1024L) != 0L) {
+      ch = ch == 120L ? 115L : 83L;
+    }
+    if (index == 8L && (long)(mode & 512L) != 0L) {
+      ch = ch == 120L ? 116L : 84L;
     }
     memory::storeOctet(ch, (dest + (index + 1L) * 8L) + (0L) * 8L);
     flag = flag / 2L;
@@ -1790,7 +1823,7 @@ deRfun writeLong(long home, long opt, long entry): long {
   }
   memory::storeOctet(type, buf + n * 8L);
   n = n + 1L;
-  long perm = bits % 512L;
+  long perm = bits & 4095L;
   long flag = 256L;
   long bit = 0L;
   while (bit < 9L) {
@@ -1800,6 +1833,15 @@ deRfun writeLong(long home, long opt, long entry): long {
       if (which == 0L) { ch = 114L; }
       if (which == 1L) { ch = 119L; }
       if (which == 2L) { ch = 120L; }
+    }
+    if (bit == 2L && (long)(bits & 2048L) != 0L) {
+      ch = ch == 120L ? 115L : 83L;
+    }
+    if (bit == 5L && (long)(bits & 1024L) != 0L) {
+      ch = ch == 120L ? 115L : 83L;
+    }
+    if (bit == 8L && (long)(bits & 512L) != 0L) {
+      ch = ch == 120L ? 116L : 84L;
     }
     memory::storeOctet(ch, buf + n * 8L);
     n = n + 1L;
@@ -2430,8 +2472,8 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
   }
   string parentText = "";
   /* 目录记录已经包含短格式所需的全部字段。只有额外 stat 才需要拼绝对路径。 */
-  /* 长格式不再为链接数拼绝对路径。只有 -i 和 -s 还要按路径补字段。 */
-  boolean needPath = (memory::load64(opt + 448L)) == 1L || (memory::load64(opt + 640L)) == 1L;
+  /* 长格式补真实链接数；-i 和 -s 分别补节点和块数。 */
+  boolean needPath = (memory::load64(opt)) == 1L || (memory::load64(opt + 448L)) == 1L || (memory::load64(opt + 640L)) == 1L;
   if (needPath && dirLen > 0L && dirLen <= 255L) {
     parentText = octetsToText(dir, dirLen);
   }
@@ -2611,7 +2653,7 @@ deRfun fillDir(long home, long opt, long frame, long dir, long dirLen, long head
                 }
                 string full = "";
                 if (needPath) { full = joinShow(parentText, octetsToText(nameSrc, nameLen)); }
-                putEntry(entry, namePooled, nameLen, kind, size, mode, uid, gid, stamp, opt, full, 0L);
+                putEntry(entry, namePooled, nameLen, kind, size, mode, uid, gid, stamp, opt, full, 0L, 0L);
                 poolUsed = poolUsed + nameLen * 8L;
                 memory::store64(poolUsed, poolBlock);
                 n = n + 1L;
@@ -3175,7 +3217,7 @@ deRfun main(array[string] args): int {
       if (entry == 0L) {
         return fail(home, "ls: out of memory\n");
       }
-      putEntry(entry, path, pathLen, kind, size, mode, uid, gid, stamp, opt, operand, 1L);
+      putEntry(entry, path, pathLen, kind, size, mode, uid, gid, stamp, opt, operand, 1L, home);
       fileN = fileN + 1L;
     }
   }

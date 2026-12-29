@@ -1,7 +1,13 @@
 /* 只登记尚未回复的用户门。状态跟随调用者，不用循环次数模拟墙钟。 */
+/* 客机阻塞读写服务：7/8 走共享窗，78/79 直达调用方缓冲。 */
+deRfun parkGuestIo(long service): long;
+deRfun parkGuestWriting(long service): long;
 deRfun parkRead(long caller, long service): long;
 deRfun parkWait(long caller, long target, long address, long service): long;
 deRfun parkTimer(long caller, long address): long;
+/* clock_nanosleep 的 realtime/monotonic 相对与 TIMER_ABSTIME 等待入口。 */
+deRfun parkClock(long caller, long clockId, long flags, long request, long remain): long;
+deRfun parkTimerRemain(long caller): void;
 deRfun parkSignal(long sender, long target, long signal): long;
 deRfun parkTask(long home): long;
 deRfun parkForget(long caller): void;

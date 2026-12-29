@@ -11,3 +11,5 @@ deRfun pipeGet(long id): long;
 deRfun pipeCapacity(): long;
 deRfun pipeSlotCapacity(long id): long;
 deRfun pipeAtomicBytes(long id): long;
+/* poll 的内核内部只读状态查询：1 可读（有字节或 EOF），0 暂不可读，-9 管道号无效。 */
+deRfun pipeReadable(long id): long;

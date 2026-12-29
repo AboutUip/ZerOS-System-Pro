@@ -1,7 +1,8 @@
 /* 管道读端 poll 夹具。main 返回 0 时 rax 为 0。
    写端还在且没有字节：返回 0，不标记可读。
-   最后一个写端关闭后，没有字节也标记可读。
-   负数 fd、不认识的标志返回 -22。
+   单个和多个字节都可读，重复 poll 不消费，读取保持 FIFO。
+   最后一个写端关闭后，剩余字节先于 EOF，空管道也标记可读。
+   负数 fd、写端和不认识的标志返回 -22。
    不测 select，不测设备。 */
 import poll;
 import fd;
@@ -64,6 +65,11 @@ deRfun main(): int {
   mark = 0L;
   if (poll(table, readFd, PollIn, mark) != 1L || mark != PollIn) {
     return 12;
+  }
+  /* 重复查询也不能消费，且每次都要重写 revents。 */
+  mark = 7L;
+  if (poll(table, readFd, PollIn, mark) != 1L || mark != PollIn) {
+    return 30;
   }
   if (fdReadUser(table, readFd, PollReadAt, 1L) != 1L) {
     return 13;
@@ -133,6 +139,61 @@ deRfun main(): int {
   }
   if (fdReadUser(table, readB, PollReadAt, 1L) != 0L) {
     return 29;
+  }
+
+  /* 多字节保持 FIFO；空管道、重复 poll、写端关闭前后都不改变字节顺序。 */
+  long readC = 0L;
+  long writeC = 0L;
+  if (fdPipe(table, &readC, &writeC) != 0L) {
+    return 31;
+  }
+  mark = 7L;
+  if (poll(table, readC, PollIn, mark) != 0L || mark != 0L) {
+    return 32;
+  }
+  mark = 7L;
+  if (poll(table, writeC, PollIn, mark) != -22L || mark != 0L) {
+    return 33;
+  }
+  if (fdWriteByte(table, writeC, 66L) != 0L
+      || fdWriteByte(table, writeC, 67L) != 0L
+      || fdWriteByte(table, writeC, 68L) != 0L) {
+    return 34;
+  }
+  mark = 0L;
+  if (poll(table, readC, PollIn, mark) != 1L || mark != PollIn) {
+    return 35;
+  }
+  mark = 7L;
+  if (poll(table, readC, PollIn, mark) != 1L || mark != PollIn) {
+    return 36;
+  }
+  if (fdClose(table, writeC) != 0L) {
+    return 37;
+  }
+  /* 写端关闭时，尚未读走的字节仍按原顺序先于 EOF 交付。 */
+  mark = 0L;
+  if (poll(table, readC, PollIn, mark) != 1L || mark != PollIn) {
+    return 38;
+  }
+  if (fdReadUser(table, readC, PollReadAt, 1L) != 1L
+      || memory::loadOctet(PollReadAt * 8L) != 66L) {
+    return 39;
+  }
+  if (fdReadUser(table, readC, PollReadAt, 1L) != 1L
+      || memory::loadOctet(PollReadAt * 8L) != 67L) {
+    return 40;
+  }
+  if (fdReadUser(table, readC, PollReadAt, 1L) != 1L
+      || memory::loadOctet(PollReadAt * 8L) != 68L) {
+    return 41;
+  }
+  mark = 7L;
+  if (poll(table, readC, PollIn, mark) != 1L || mark != PollIn) {
+    return 42;
+  }
+  if (fdReadUser(table, readC, PollReadAt, 1L) != 0L) {
+    return 43;
   }
   return 0;
 }

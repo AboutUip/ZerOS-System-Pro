@@ -69,7 +69,7 @@ assert.ok(dispatch.includes("if (syncResult == -11L && (nr == 9L || nr == 10L)) 
 assert.ok(dispatch.includes("return syscallKillAudit(pid, memory::load64(home + 128L), memory::load64(home + 192L));"));
 assert.ok(dispatch.includes("if (state.syncKind != 0L) {"));
 assert.ok(dispatch.includes("long result = syscallDispatch(state.syncKind, state.syncFd, state.syncAddr, state.syncCount, 0L, 0L, 0L);"));
-assert.ok(dispatch.includes("state.syncKind = 0L;\n            state.parked = 0L;\n            parkForget(core);\n            obr::os::pass(core, -4L);\n            obr::os::schedule(core);"));
+assert.ok(dispatch.includes("state.syncKind = 0L;\n            state.parked = 0L;\n            parkTimerRemain(core);\n            parkForget(core);\n            obr::os::pass(core, -4L);\n            obr::os::schedule(core);"));
 assert.ok(dispatch.includes("dispatchApplyPendingStop(core, procByCore(core));"));
 assert.ok(dispatch.includes("dispatchCoreStates()[core].pendingStopSig = delivered;"));
 assert.ok(dispatch.includes("procSignal(pid, delivered);"));

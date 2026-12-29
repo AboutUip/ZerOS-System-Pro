@@ -1,0 +1,357 @@
+#VERSION 2
+import obr.fs.attr;
+import obr.mem.heap;
+import obr.sys.status;
+import obr.text.text;
+import memory;
+
+const long FakeBlock = 134217728L;
+const long FakeCapture = FakeBlock + 65536L;
+const long FakeState = FakeBlock + 131072L;
+const long FakeGetStatus = 0L;
+const long FakeListStatus = 64L;
+const long FakeSetStatus = 128L;
+const long FakeGetLength = 192L;
+const long FakeListLength = 256L;
+const long FakeAllocCalls = 320L;
+const long FakeFreeCalls = 384L;
+const long FakeFreeError = 448L;
+const long FakeAllocError = 512L;
+const long FakeLastFlags = 576L;
+const long FakeLastSetLength = 640L;
+
+deRfun fakeRead(long slot): long {
+  return memory::load64(FakeState + slot);
+}
+
+deRfun fakeWrite(long slot, long value): void {
+  memory::store64(value, FakeState + slot);
+}
+
+deRfun fakeReset(): void {
+  long at = 0L;
+  while (at <= FakeLastSetLength) {
+    fakeWrite(at, 0L);
+    at = at + 64L;
+  }
+}
+
+deRfun fakeCapture(long at, long value): void {
+  memory::storeOctet(value, FakeCapture + at * 8L);
+}
+
+deRfun obr::mem::alloc(long size): long {
+  if (fakeRead(FakeAllocError) == 1L) { return 0L; }
+  fakeWrite(FakeAllocCalls, fakeRead(FakeAllocCalls) + 1L);
+  return FakeBlock;
+}
+
+deRfun obr::mem::free(long block, long size): long {
+  if (block != FakeBlock || size < 8L) { return -22L; }
+  fakeWrite(FakeFreeCalls, fakeRead(FakeFreeCalls) + 1L);
+  return fakeRead(FakeFreeError);
+}
+
+deRfun obr::abi::getContext(string path, string* out): long {
+  *out = "";
+  return -38L;
+}
+
+deRfun obr::abi::setContext(string path, string context): long {
+  return -38L;
+}
+
+deRfun obr::abi::removeXattr(string path, string name): long {
+  return -38L;
+}
+
+deRfun obr::abi::getXattr(string path, string name, long outBits, long capacity, long* got): long {
+  *got = 0L;
+  long status = fakeRead(FakeGetStatus);
+  if (status != 0L) { return status; }
+  long count = fakeRead(FakeGetLength);
+  if (count > capacity) { return -34L; }
+  long at = 0L;
+  while (at < count) {
+    memory::storeOctet(memory::loadOctet(FakeCapture + at * 8L), outBits + at * 8L);
+    at = at + 1L;
+  }
+  *got = count;
+  return 0L;
+}
+
+deRfun obr::abi::setXattr(string path, string name, long valueBits, long valueLen, long flags): long {
+  fakeWrite(FakeLastFlags, flags);
+  fakeWrite(FakeLastSetLength, valueLen);
+  long at = 0L;
+  while (at < valueLen) {
+    fakeCapture(at, memory::loadOctet(valueBits + at * 8L));
+    at = at + 1L;
+  }
+  return fakeRead(FakeSetStatus);
+}
+
+deRfun obr::abi::listXattr(string path, long outBits, long capacity, long* got): long {
+  *got = 0L;
+  long status = fakeRead(FakeListStatus);
+  if (status != 0L) { return status; }
+  long count = fakeRead(FakeListLength);
+  if (count > capacity) { return -34L; }
+  long at = 0L;
+  while (at < count) {
+    memory::storeOctet(memory::loadOctet(FakeCapture + at * 8L), outBits + at * 8L);
+    at = at + 1L;
+  }
+  *got = count;
+  return 0L;
+}
+
+deRfun main(): int {
+  if (obr::status::fromKernel(-61L) != -61L) { return 1; }
+  if (obr::status::fromLegacy(7L) != -23L) { return 2; }
+  if (obr::status::reason(-61L) != "No data available") { return 3; }
+
+  /* Empty values allocate and release a real temporary block. */
+  fakeReset();
+  array[long] empty = new array[long](0);
+  obr::attr::setBytes("/tmp/a", "user.empty", empty, obr::attr::SetDefault);
+  if (fakeRead(FakeLastSetLength) != 0L || fakeRead(FakeLastFlags) != 0L) { return 10; }
+  fakeWrite(FakeGetLength, 0L);
+  array[long] emptyGot = obr::attr::getBytes("/tmp/a", "user.empty");
+  if (length(emptyGot) != 0 || fakeRead(FakeAllocCalls) != 2L || fakeRead(FakeFreeCalls) != 2L) { return 11; }
+
+  /* NUL and non-UTF-8 bytes survive both directions unchanged. */
+  fakeReset();
+  array[long] binary = new array[long](5);
+  binary[0] = 0L; binary[1] = 255L; binary[2] = 128L; binary[3] = 0L; binary[4] = 65L;
+  obr::attr::setBytes("/tmp/a", "user.binary", binary, obr::attr::Create);
+  if (fakeRead(FakeLastFlags) != 1L || fakeRead(FakeLastSetLength) != 5L) { return 20; }
+  long at = 0L;
+  fakeWrite(FakeGetLength, 5L);
+  array[long] binaryGot = obr::attr::getBytes("/tmp/a", "user.binary");
+  if (length(binaryGot) != 5) { return 22; }
+  if (binaryGot[0] != 0L || binaryGot[1] != 255L || binaryGot[2] != 128L
+    || binaryGot[3] != 0L || binaryGot[4] != 65L) { return 23; }
+  if (fakeRead(FakeAllocCalls) != 2L || fakeRead(FakeFreeCalls) != 2L) { return 24; }
+
+  /* The full 4096-octet payload is accepted with replace semantics. */
+  fakeReset();
+  array[long] big = new array[long](4096);
+  int index = 0;
+  while (index < 4096) {
+    big[index] = (long)(index % 256);
+    index = index + 1;
+  }
+  obr::attr::setBytes("/tmp/a", "user.big", big, obr::attr::Replace);
+  if (fakeRead(FakeLastFlags) != 2L || fakeRead(FakeLastSetLength) != 4096L) { return 30; }
+  fakeWrite(FakeGetLength, 4096L);
+  array[long] bigGot = obr::attr::getBytes("/tmp/a", "user.big");
+  index = 0;
+  while (index < 4096) {
+    if (bigGot[index] != (long)(index % 256)) { return 31; }
+    index = index + 1;
+  }
+  if (fakeRead(FakeAllocCalls) != 2L || fakeRead(FakeFreeCalls) != 2L) { return 32; }
+
+  /* Invalid flags, out-of-range octets and oversized input do not allocate. */
+  fakeReset();
+  try {
+    obr::attr::setBytes("/tmp/a", "user.big", binary, 3L);
+    return 40;
+  } catch (fail e) {
+    if (e.code != -22L) { return 41; }
+  }
+  try {
+    obr::attr::setBytes("/tmp/a", "user.big", binary, -1L);
+    return 42;
+  } catch (fail e) {
+    if (e.code != -22L) { return 43; }
+  }
+  array[long] bad = new array[long](2);
+  bad[0] = 0L; bad[1] = 256L;
+  try {
+    obr::attr::setBytes("/tmp/a", "user.big", bad, 0L);
+    return 44;
+  } catch (fail e) {
+    if (e.code != -22L) { return 45; }
+  }
+  bad[1] = -1L;
+  try {
+    obr::attr::setBytes("/tmp/a", "user.big", bad, 0L);
+    return 46;
+  } catch (fail e) {
+    if (e.code != -22L) { return 47; }
+  }
+  array[long] tooBig = new array[long](4097);
+  try {
+    obr::attr::setBytes("/tmp/a", "user.big", tooBig, 0L);
+    return 48;
+  } catch (fail e) {
+    if (e.code != -22L) { return 49; }
+  }
+  try {
+    obr::attr::setBytes("/tmp/a", "user.big", null, 0L);
+    return 50;
+  } catch (fail e) {
+    if (e.code != -22L) { return 51; }
+  }
+  if (fakeRead(FakeAllocCalls) != 0L || fakeRead(FakeFreeCalls) != 0L) { return 52; }
+
+  /* Missing attributes and backend failures release their temporary blocks. */
+  fakeReset();
+  fakeWrite(FakeGetStatus, -61L);
+  try {
+    array[long] missing = obr::attr::getBytes("/tmp/a", "user.absent");
+    return 60;
+  } catch (fail e) {
+    if (e.code != -61L) { return 61; }
+  }
+  fakeWrite(FakeSetStatus, -17L);
+  try {
+    obr::attr::setBytes("/tmp/a", "user.binary", binary, obr::attr::Create);
+    return 62;
+  } catch (fail e) {
+    if (e.code != -17L) { return 63; }
+  }
+  fakeWrite(FakeSetStatus, -61L);
+  try {
+    obr::attr::setBytes("/tmp/a", "user.absent", binary, obr::attr::Replace);
+    return 64;
+  } catch (fail e) {
+    if (e.code != -61L) { return 65; }
+  }
+  if (fakeRead(FakeAllocCalls) != 3L || fakeRead(FakeFreeCalls) != 3L) { return 66; }
+
+  /* Small raw buffers retain zero-copy and report Range, not legacy Full. */
+  fakeReset();
+  fakeWrite(FakeGetLength, 2L);
+  long got = 99L;
+  try {
+    obr::attr::getXattr("/tmp/a", "user.binary", FakeCapture, 1L, got);
+    return 70;
+  } catch (fail e) {
+    if (e.code != -34L || got != 99L) { return 71; }
+  }
+  fakeWrite(FakeListLength, 2L);
+  try {
+    obr::attr::listXattr("/tmp/a", FakeCapture, 1L, got);
+    return 72;
+  } catch (fail e) {
+    if (e.code != -34L || got != 99L) { return 73; }
+  }
+
+  /* Valid, empty and non-ASCII name lists. */
+  fakeReset();
+  string listed = "user.a";
+  at = 0L;
+  while (at < 6L) {
+    fakeCapture(at, (long)listed[(int)at]);
+    at = at + 1L;
+  }
+  fakeCapture(6L, 0L);
+  string unicode = "user.é";
+  long encoded = obr::text::encode(FakeCapture + 7L * 8L, 7L, unicode);
+  if (encoded != 7L) { return 80; }
+  fakeCapture(14L, 0L);
+  fakeWrite(FakeListLength, 15L);
+  list[string] validNames = obr::attr::names("/tmp/a");
+  if (length(validNames) != 2 || validNames[0] != "user.a" || validNames[1] != unicode) { return 81; }
+  fakeWrite(FakeListLength, 0L);
+  list[string] noNames = obr::attr::names("/tmp/a");
+  if (length(noNames) != 0 || fakeRead(FakeAllocCalls) != 2L || fakeRead(FakeFreeCalls) != 2L) { return 82; }
+
+  /* Missing terminator, empty names and malformed UTF-8 are rejected. */
+  fakeReset();
+  fakeWrite(FakeListLength, 6L);
+  try {
+    list[string] malformed = obr::attr::names("/tmp/a");
+    return 90;
+  } catch (fail e) {
+    if (e.code != -22L) { return 91; }
+  }
+  fakeCapture(0L, 0L);
+  fakeWrite(FakeListLength, 1L);
+  try {
+    list[string] malformed = obr::attr::names("/tmp/a");
+    return 92;
+  } catch (fail e) {
+    if (e.code != -22L) { return 93; }
+  }
+  fakeCapture(0L, 65L); fakeCapture(1L, 0L); fakeCapture(2L, 0L);
+  fakeWrite(FakeListLength, 3L);
+  try {
+    list[string] malformed = obr::attr::names("/tmp/a");
+    return 94;
+  } catch (fail e) {
+    if (e.code != -22L) { return 95; }
+  }
+  fakeCapture(0L, 195L); fakeCapture(1L, 40L); fakeCapture(2L, 0L);
+  try {
+    list[string] malformed = obr::attr::names("/tmp/a");
+    return 96;
+  } catch (fail e) {
+    if (e.code != -22L) { return 97; }
+  }
+  if (fakeRead(FakeAllocCalls) != 4L || fakeRead(FakeFreeCalls) != 4L) { return 98; }
+
+  /* Allocation failures do not free; release failures surface as Invalid. */
+  fakeReset();
+  fakeWrite(FakeAllocError, 1L);
+  try {
+    array[long] noMemory = obr::attr::getBytes("/tmp/a", "user.binary");
+    return 100;
+  } catch (fail e) {
+    if (e.code != -12L) { return 101; }
+  }
+  try {
+    obr::attr::setBytes("/tmp/a", "user.binary", binary, 0L);
+    return 102;
+  } catch (fail e) {
+    if (e.code != -12L) { return 103; }
+  }
+  try {
+    list[string] noMemoryNames = obr::attr::names("/tmp/a");
+    return 104;
+  } catch (fail e) {
+    if (e.code != -12L) { return 105; }
+  }
+  if (fakeRead(FakeAllocCalls) != 0L || fakeRead(FakeFreeCalls) != 0L) { return 106; }
+
+  fakeReset();
+  fakeWrite(FakeFreeError, -22L);
+  fakeWrite(FakeGetLength, 0L);
+  try {
+    array[long] releaseFailure = obr::attr::getBytes("/tmp/a", "user.empty");
+    return 110;
+  } catch (fail e) {
+    if (e.code != -22L) { return 111; }
+  }
+  try {
+    obr::attr::setBytes("/tmp/a", "user.empty", empty, 0L);
+    return 112;
+  } catch (fail e) {
+    if (e.code != -22L) { return 113; }
+  }
+  fakeWrite(FakeListLength, 0L);
+  try {
+    list[string] releaseNames = obr::attr::names("/tmp/a");
+    return 114;
+  } catch (fail e) {
+    if (e.code != -22L) { return 115; }
+  }
+  if (fakeRead(FakeAllocCalls) != 3L || fakeRead(FakeFreeCalls) != 3L) { return 116; }
+
+  /* The original backend error wins if releasing also fails. */
+  fakeReset();
+  fakeWrite(FakeFreeError, -22L);
+  fakeWrite(FakeGetStatus, -61L);
+  try {
+    array[long] originalError = obr::attr::getBytes("/tmp/a", "user.absent");
+    return 120;
+  } catch (fail e) {
+    if (e.code != -61L) { return 121; }
+  }
+  if (fakeRead(FakeFreeCalls) != 1L) { return 122; }
+
+  return 0;
+}

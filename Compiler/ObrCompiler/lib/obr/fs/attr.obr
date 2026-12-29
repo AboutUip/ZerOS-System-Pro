@@ -1,0 +1,199 @@
+/* 统一扩展属性与安全上下文；窗口与旧状态转换留在私有 ABI。 */
+import obr.fs.attr;
+import obr.abi.core;
+import obr.mem.heap;
+import obr.sys.status;
+import obr.text.text;
+import memory;
+
+/* 保留首个失败；否则把临时块释放失败交给调用方。 */
+private deRfun attrRelease(long block, long size, long status): long {
+  long released = obr::mem::free(block, size);
+  if (status != 0L) { return status; }
+  return released;
+}
+
+@Fails deRfun obr::attr::getContext(string path): string {
+  string text = "";
+  long status = obr::abi::getContext(path, &text);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  return text;
+}
+
+@Fails deRfun obr::attr::setContext(string path, string context): void {
+  long status = obr::abi::setContext(path, context);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::attr::getXattr(string path, string name, long outBits, long capacity, out long got): void {
+  long count = 0L;
+  long status = obr::abi::getXattr(path, name, outBits, capacity, &count);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  got = count;
+}
+
+@Fails deRfun obr::attr::setXattr(string path, string name, long valueBits, long valueLen, long flags): void {
+  long status = obr::abi::setXattr(path, name, valueBits, valueLen, flags);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::attr::listXattr(string path, long outBits, long capacity, out long got): void {
+  long count = 0L;
+  long status = obr::abi::listXattr(path, outBits, capacity, &count);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  got = count;
+}
+
+@Fails deRfun obr::attr::removeXattr(string path, string name): void {
+  long status = obr::abi::removeXattr(path, name);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::attr::getBytes(string path, string name): array[long] {
+  long size = obr::attr::MaxBytes * 8L;
+  long block = obr::mem::alloc(size);
+  if (block == 0L) {
+    throw fail.of(obr::status::Status::NoMemory);
+  }
+  long count = 0L;
+  long status = obr::abi::getXattr(path, name, block, obr::attr::MaxBytes, &count);
+  if (status == 0L && (count < 0L || count > obr::attr::MaxBytes)) {
+    status = (long)obr::status::Status::Io;
+  }
+  if (status != 0L) {
+    status = attrRelease(block, size, status);
+    throw fail.of((obr::status::Status)status);
+  }
+  array[long] out = new array[long](count);
+  long at = 0L;
+  while (at < count) {
+    out[(int)at] = memory::loadOctet(block + at * 8L) & 255L;
+    at = at + 1L;
+  }
+  status = attrRelease(block, size, 0L);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  return out;
+}
+
+@Fails deRfun obr::attr::setBytes(string path, string name, array[long] value, long flags): void {
+  if (value == null) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (flags != obr::attr::SetDefault && flags != obr::attr::Create && flags != obr::attr::Replace) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long count = (long)length(value);
+  if (count > obr::attr::MaxBytes) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long at = 0L;
+  while (at < count) {
+    long unit = value[(int)at];
+    if (unit < 0L || unit > 255L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    at = at + 1L;
+  }
+  long size = count * 8L;
+  if (size == 0L) { size = 8L; }
+  long block = obr::mem::alloc(size);
+  if (block == 0L) {
+    throw fail.of(obr::status::Status::NoMemory);
+  }
+  at = 0L;
+  while (at < count) {
+    memory::storeOctet(value[(int)at], block + at * 8L);
+    at = at + 1L;
+  }
+  long status = obr::abi::setXattr(path, name, block, count, flags);
+  status = attrRelease(block, size, status);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::attr::names(string path): list[string] {
+  long size = obr::attr::MaxBytes * 8L;
+  long block = obr::mem::alloc(size);
+  if (block == 0L) {
+    throw fail.of(obr::status::Status::NoMemory);
+  }
+  long count = 0L;
+  long status = obr::abi::listXattr(path, block, obr::attr::MaxBytes, &count);
+  if (status == 0L && (count < 0L || count > obr::attr::MaxBytes)) {
+    status = (long)obr::status::Status::Io;
+  }
+  if (status != 0L) {
+    status = attrRelease(block, size, status);
+    throw fail.of((obr::status::Status)status);
+  }
+
+  /* 语言堆没有 GC；decode 也会先分配标量数组。先用 next 做零分配校验，
+     后端错误和畸形列表不留下不可回收的结果 list 或解码临时数组。 */
+  long start = 0L;
+  long at = 0L;
+  while (at < count) {
+    if (memory::loadOctet(block + at * 8L) == 0L) {
+      if (at == start) {
+        status = (long)obr::status::Status::Invalid;
+        break;
+      }
+      long cursor = 0L;
+      while (cursor < at - start) {
+        long scalar = 0L;
+        long next = obr::text::next(block + start * 8L, at - start, cursor, &scalar);
+        if (next < 0L) {
+          status = (long)obr::status::Status::Invalid;
+          break;
+        }
+        cursor = next;
+      }
+      if (status != 0L) { break; }
+      start = at + 1L;
+    }
+    at = at + 1L;
+  }
+  if (status == 0L && start != count) {
+    status = (long)obr::status::Status::Invalid;
+  }
+  if (status != 0L) {
+    status = attrRelease(block, size, status);
+    throw fail.of((obr::status::Status)status);
+  }
+
+  list[string] out = new list[string]();
+  start = 0L;
+  at = 0L;
+  while (at < count) {
+    if (memory::loadOctet(block + at * 8L) == 0L) {
+      long ok = 0L;
+      string name = obr::text::decode(block + start * 8L, at - start, &ok);
+      if (ok != 1L) {
+        status = (long)obr::status::Status::Invalid;
+        break;
+      }
+      out.push(name);
+      start = at + 1L;
+    }
+    at = at + 1L;
+  }
+  status = attrRelease(block, size, status);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  return out;
+}

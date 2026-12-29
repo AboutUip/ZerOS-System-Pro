@@ -1,0 +1,15 @@
+/* Filesystem metadata, xattr/security context and watch event service (102). */
+const long FsEventCreate = 1L;
+const long FsEventDelete = 2L;
+const long FsEventModify = 3L;
+const long FsEventAttrib = 4L;
+const long FsEventRename = 5L;
+
+deRfun fsEventPathHash(string path): long;
+deRfun fsEventCountedHash(long counted): long;
+deRfun fsEventHash(long hash, long kind): void;
+deRfun fsEventString(string path, long kind): void;
+deRfun fsEventCounted(long counted, long kind): void;
+deRfun fsEventCurrent(): long;
+deRfun fsEventPoll(long seq, long pathHash): long;
+deRfun fsmetaService(long home, long pid): long;

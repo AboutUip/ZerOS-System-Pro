@@ -11,7 +11,9 @@
    +12288 附近是调用帧。
    +16384 请求路径，排法见 obr.text.text。最长 8192 个八位组。一个分量在内核里最长 512。
    +131072 旧式便利字节区起点；服务 7/8 的实际缓冲位地址在 +384，调用方自己给出并可越过这一固定起点。
-   返回值就是内核状态，0 是成功。等待时子任务还在跑，这次调用不返回。 */
+   返回值就是内核状态，0 是成功。等待时子任务还在跑，这次调用不返回。
+   阻塞读写在数据未就绪或写侧满时由内核挂起并重试，不向客程序交回 -11；
+   负值才是真实错误，读回 0 字节是 EOF，写侧按 +320 的实际个数续写短写。 */
 namespace obr {
 namespace proc {
 /* 本核心的界限起点。 */
@@ -162,5 +164,15 @@ deRfun loadlib(long home): long;
 deRfun devio(long home, long dir): long;
 /* 服务 26。index 为 -1 时返回系统字体的份数。否则成功时 +128 是引导时在不在，+192 是八位组数，+512 是路径。下标越界是 -1。 */
 deRfun font(long home, long index): long;
+/* Service 102 filesystem metadata/security context/watch helpers. */
+deRfun getContext(long home, string path, string* out): long;
+deRfun setContext(long home, string path, string context): long;
+deRfun getXattr(long home, string path, string name, long outBits, long outCap, long* got): long;
+deRfun setXattr(long home, string path, string name, long valueBits, long valueLen, long flags): long;
+deRfun listXattr(long home, string path, long outBits, long outCap, long* got): long;
+deRfun removeXattr(long home, string path, string name): long;
+deRfun watchSeq(long home): long;
+deRfun watchPoll(long home, long seq, string path): long;
+deRfun mkdirContext(long home, long hasMode, long mode, string context, long defaultOnly): long;
 }
 }

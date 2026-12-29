@@ -14,8 +14,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
-import { readZipDirectory } from "./release-zip.mjs";
+import { extractZip, readZipDirectory } from "./release-zip.mjs";
 import { inspectImageBytes } from "./image-contract-host.mjs";
 
 export function sha256Bytes(bytes) {
@@ -646,7 +645,7 @@ function checkLanguageTools(root, version, problems, summary) {
   }
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-vsix-check-"));
   try {
-    execFileSync("tar.exe", ["-xf", vsixPath, "-C", temp], { stdio: "pipe" });
+    extractZip(vsixPath, temp);
     const innerPackagePath = path.join(temp, "extension", "package.json");
     if (fs.existsSync(innerPackagePath)) {
       const inner = JSON.parse(fs.readFileSync(innerPackagePath, "utf8"));

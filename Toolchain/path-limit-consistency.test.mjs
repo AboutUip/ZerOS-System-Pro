@@ -29,6 +29,7 @@ const procLib = read("Compiler/ObrCompiler/lib/obr/proc/proc.obr");
 const pathLib = read("Compiler/ObrCompiler/lib/obr/fs/path.obr");
 const pathMr = read("Compiler/ObrCompiler/lib/obr/fs/path.mr");
 const cwdLib = read("Compiler/ObrCompiler/lib/obr/env/cwd.obr");
+const abiObr = read("Compiler/ObrCompiler/lib/obr/abi/core.obr");
 const span = read("ZEROS-PRO/Resource/App/sh/Layout/span.obr");
 const work = read("ZEROS-PRO/Resource/App/sh/Layout/work.obr");
 const sh = read("ZEROS-PRO/Resource/App/sh/sh.obr");
@@ -75,7 +76,8 @@ assert.ok(procLib.includes("count < 1L || count > 8192L"), "proc chdir accepts 8
 assert.ok(pathLib.includes("const long NormPathMax = 8192L;"), "obr path.norm uses 8192 path ceiling");
 assert.ok(!pathLib.includes("> 512L"), "obr path.norm no longer rejects at 512");
 assert.ok(pathMr.includes("8192"), "path.mr documents unified path ceiling");
-assert.ok(cwdLib.includes("obr::sys::invoke(82L, byteAddress, 8192L"), "obr cwd reads up to 8192 bytes");
+assert.ok(cwdLib.includes("obr::abi::cwd") && abiObr.includes("const long AbiPathMax = 8192L;")
+  && abiObr.includes("obr::os::svc(29L)"), "obr cwd reads up to unified 8192-byte path ceiling through ABI");
 
 assert.ok(span.includes("return work + 131072L;") && span.includes("return work + 196608L;") && span.includes("return work + 262144L;") && span.includes("return work + 327680L;") && span.includes("deRfun joinAt"), "shell dest/scratch/paint/join buffers are 8192 bytes");
 assert.ok(work.includes("return work + 65536L;"), "shell cwd buffer is 8192 bytes");

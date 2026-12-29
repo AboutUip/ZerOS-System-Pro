@@ -59,6 +59,7 @@ import obr.proc.exit;
 import obr.env.args;
 import obr.text.text;
 import obr.text.num;
+import obr.text.escape;
 
 /* 一次转换已经收下的标志、宽度和精度。kind 是转换字节。 */
 struct Field {
@@ -579,83 +580,71 @@ deRfun emitPlain(long home, long* filled, long* place, long addr, long len, long
 deRfun nextUnit(long addr, long len, long cursor, long* unit, long* kind): long {
   *unit = 0L;
   *kind = 2L;
-  long ch = u8(addr + cursor * 8L);
-  if (ch != 92L) {
-    *unit = ch;
+  static var[long] pendingCursor = -1L;
+  static var[long] pendingAfter = 0L;
+  static var[long] pendingBytes = 0L;
+  static var[long] pendingLeft = 0L;
+  if (cursor == 0L) {
+    pendingCursor = -1L;
+    pendingLeft = 0L;
+  }
+  if (cursor == pendingCursor && pendingLeft > 0L) {
+    *unit = pendingBytes % 256L;
+    pendingBytes = pendingBytes / 256L;
+    pendingLeft = pendingLeft - 1L;
     *kind = 0L;
+    if (pendingLeft == 0L) {
+      long after = pendingAfter;
+      pendingCursor = -1L;
+      return after;
+    }
+    pendingCursor = cursor + 1L;
     return cursor + 1L;
   }
-  if (cursor + 1L >= len) {
-    return cursor;
+  long parsedKind = EscKindChar;
+  long value = 0L;
+  long after = cursor;
+  obr::escape::parse(addr, len, cursor, &parsedKind, &value, &after);
+  if (after <= cursor) {
+    return cursor + 1L;
   }
-  long next = u8(addr + (cursor + 1L) * 8L);
-  if (next == 92L) {
-    *unit = 92L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next == 97L) {
-    *unit = 7L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next == 98L) {
-    *unit = 8L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next == 99L) {
+  if (parsedKind == EscKindStop) {
     *kind = 1L;
-    return cursor + 2L;
+    return after;
   }
-  if (next == 102L) {
-    *unit = 12L;
-    *kind = 0L;
-    return cursor + 2L;
+  if (parsedKind == EscKindInvalid || parsedKind == EscKindBackslash) {
+    return after;
   }
-  if (next == 110L) {
-    *unit = 10L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next == 114L) {
-    *unit = 13L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next == 116L) {
-    *unit = 9L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next == 118L) {
-    *unit = 11L;
-    *kind = 0L;
-    return cursor + 2L;
-  }
-  if (next >= 48L && next <= 55L) {
-    long value = 0L;
-    long used = 0L;
-    long at = cursor + 1L;
-    while (used < 3L && at < len) {
-      long dig = u8(addr + at * 8L);
-      if (dig < 48L || dig > 55L) {
-        break;
-      }
-      value = value * 8L + (dig - 48L);
-      used = used + 1L;
-      at = at + 1L;
-    }
+  if (parsedKind == EscKindByte) {
     if (value > 255L) {
-      return at;
+      return after;
     }
-    *unit = value;
+    *unit = value & 255L;
     *kind = 0L;
-    return at;
+    return after;
   }
-  *unit = next;
+  if (parsedKind == EscKindScalar) {
+    long total = obr::escape::utf8Len(value);
+    if (total < 1L) {
+      return after;
+    }
+    long packed = obr::escape::utf8Pack(value);
+    if (total == 1L) {
+      *unit = packed & 255L;
+      *kind = 0L;
+      return after;
+    }
+    *unit = packed % 256L;
+    *kind = 0L;
+    pendingBytes = packed / 256L;
+    pendingLeft = total - 1L;
+    pendingAfter = after;
+    pendingCursor = cursor + 1L;
+    return cursor + 1L;
+  }
+  *unit = value & 255L;
   *kind = 0L;
-  return cursor + 2L;
+  return after;
 }
 
 /* 先把转义走完，确认没有非法转义，再按宽度写出。\c 把 *halt 设成 1。 */

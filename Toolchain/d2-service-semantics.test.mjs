@@ -100,7 +100,7 @@ assert.ok(spawn.includes("while (eq < len && userArgOctet(itemBit + eq * 8L) != 
 assert.ok(spawn.includes("if (eq < 1L || eq >= len) {\n      return 0L;\n    }"));
 assert.ok(spawn.includes("if (userEnvKeySeen(envText, base + 8448L, index, itemBit, eq) == 1L) {\n      return 0L;\n    }"));
 assert.ok(spawn.includes("long source = fdOpenNode(table, consoleNode, 2L);"));
-assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("loaderInstall(core, pathAt, &size)"));
+assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("loaderInstall(core, launchPath, &size)"));
 
 /* Fault/signal/default-stop exit paths clear bound-core caches, release the
    core, clean park state and run terminalExit like exit(1).

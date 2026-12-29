@@ -18,7 +18,7 @@
    权限位若只留低 9 位，-k -g -u 为假。
    内核 Access 拒绝带写位的询问，所以 -w 在这条只读树上为假。
    -r 与 -x 只在路径存在且这次询问不被拒绝时为真，不另读执行位。
-   -t 仍只认描述符 0、1、2。没有按描述符查询终端。 */
+   -t 通过 obr.term.termio 查询任意描述符；普通文件、管道和关闭描述符为假。 */
 #VERSION 2
 #DYN
 import obr.fs.access;
@@ -31,6 +31,7 @@ import obr.stat.type;
 import obr.stat.node;
 import obr.stat.stdev;
 import obr.sys.print;
+import obr.term.termio;
 import obr.text.num;
 
 deRfun stop(long code): int {
@@ -232,6 +233,13 @@ deRfun accessOk(string path, long how): long {
   }
 }
 
+@Fails deRfun terminalTest(long fd): long {
+  if (obr::termio::isTerminal(fd)?) {
+    return 1L;
+  }
+  return 0L;
+}
+
 @Fails deRfun unary(array[string] expr, long* pos, long end): long {
   if (*pos + 1L >= end) {
     return die()?;
@@ -258,10 +266,7 @@ deRfun accessOk(string path, long how): long {
     if (readNum(text, &fd) == 0L) {
       return die()?;
     }
-    if (fd == 0L || fd == 1L || fd == 2L) {
-      return 1L;
-    }
-    return 0L;
+    return terminalTest(fd)?;
   }
   if (flag == "-b" || flag == "-p" || flag == "-S" || flag == "-h" || flag == "-L") {
     return 0L;

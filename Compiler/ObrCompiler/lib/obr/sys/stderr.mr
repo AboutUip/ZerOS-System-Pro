@@ -1,0 +1,12 @@
+/* 标准错误的无 home 入口。无缓冲，直接写到标准错误描述符；
+   返回写入字节数或 obr.sys.status::Status 负状态。 */
+namespace obr {
+namespace stderr {
+/* 写出 text，不追加换行。 */
+deRfun write(string text): long;
+/* 写出 text 和换行，返回写入的总字节数（含换行）或负状态。 */
+deRfun line(string text): long;
+/* 无缓冲流保持 flush 语义；总是返回 0。 */
+deRfun flush(): long;
+}
+}

@@ -17,6 +17,10 @@ deRfun ofdPut(long ofd): long;
 deRfun fdTakeSlot(long table, long ofd): long;
 deRfun fdNas(long ofd): long;
 deRfun fdNasSet(long ofd, long handle): void;
+deRfun fdNasSetHash(long ofd, long hash): void;
+deRfun fdNasSetCounted(long ofd, long counted): void;
+deRfun fdNasRenamePaths(string oldPath, string newPath): void;
+deRfun fdNasPathText(long ofd): string;
 deRfun fdNasOf(long table, long fd): long;
 /* pty master/slave：role 1 = master、2 = slave；ptyId 是 ptty 槽。 */
 deRfun fdOpenPty(long table, long node, long flags, long ptyId, long role): long;
@@ -41,6 +45,8 @@ deRfun fdSlotCount(long table): long;
 /* 资源查询使用的有效 FD 容量：已分配表按实际槽数，未分配表按起步槽数。 */
 deRfun fdCapacity(long table): long;
 deRfun fdIsPipe(long table, long fd): long;
+/* 管道 poll 的内核内部只读查询：1 可读、0 暂不可读；不消费字节，也不放开读端写权限。 */
+deRfun fdPipeReadable(long table, long fd): long;
 deRfun fdTransfer(long fromTable, long fd, long toTable, long target): long;
 deRfun fdDup(long table, long fd): long;
 deRfun fdDup2(long table, long fd, long target): long;

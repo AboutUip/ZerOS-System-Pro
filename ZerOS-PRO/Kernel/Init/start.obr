@@ -398,6 +398,11 @@ deRfun main(): int {
   bootLogNum("zxd2 bigpahi ", zxd2BigPaHi());
   bootLogNum("zxd2 real ", zxd2RealUsed());
   bootLogNum("zxd2 realok ", zxd2RealOk());
+  bootLogNum("zxd2 realstatus ", zxd2RealStatus());
+  bootLogNum("zxd2 realdetail ", zxd2RealDetail());
+  bootLogNum("zxd2 realwait ", zxd2RealWait());
+  bootLogNum("zxd2 realerror ", zxd2RealError());
+  bootLogNum("zxd2 realdevstatus ", zxd2RealDeviceStatus());
   bootLogNum("zxd2 routes ", zxd2Routes());
   if (zxr == 0L) {
     bootLog("ZXD2 MMIO OK");

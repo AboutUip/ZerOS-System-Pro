@@ -1,0 +1,8 @@
+# 路径相对本文件。公开无 home 扩展属性与安全上下文。
+module obr.fs.attr
+impl attr.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../mem/heap.obr
+impl ../text/text.obr
+impl ../sys/status.obr

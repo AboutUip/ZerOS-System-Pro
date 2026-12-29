@@ -10,7 +10,7 @@ import proc;
 import memory;
 import obr.sys.nas;
 
-deRfun statStore(long home, long kind, long size, long mode, long uid, long gid, long stamp): void {
+deRfun statStore(long home, long kind, long size, long mode, long uid, long gid, long stamp, long dev, long ino, long nlink): void {
   if (mode == 0L) {
     mode = 493L;
   }
@@ -23,6 +23,9 @@ deRfun statStore(long home, long kind, long size, long mode, long uid, long gid,
   memory::store64(0L, home + 512L);
   memory::store64(stamp, home + 576L);
   memory::store64(stamp, home + 640L);
+  memory::store64(dev, home + 704L);
+  memory::store64(ino, home + 768L);
+  memory::store64(nlink, home + 832L);
 }
 
 deRfun statFromNode(long node): long {
@@ -41,25 +44,45 @@ deRfun guestStat(long home): long {
   if (path < 0L) {
     return 13L;
   }
-  if (memory::loadOctet(path * 8L) == 47L) {
+  long pid = procCurrentPid();
+  long caps = procCapsEffective(pid);
+  long isNas = 0L;
+  long node = -1L;
+  long permit = vfsGuardPath(home + 16384L, path, pid, caps, 4L, &isNas, &node);
+  if (permit == -2L) {
+    return 2L;
+  }
+  if (permit != 0L) {
+    return 13L;
+  }
+  if (isNas == 1L) {
     long nasKind = 0L;
     long nasSize = 0L;
     long nasMode = 0L;
     long nasUid = 0L;
     long nasGid = 0L;
+    long nasDev = 0L;
+    long nasIno = 0L;
+    long nasNlink = 1L;
+    long nasCtx = 0L;
+    if (obr::nas::statxAt(home + 16384L, &nasKind, &nasSize, &nasMode, &nasUid, &nasGid, &nasDev, &nasIno, &nasNlink, 0L, 0L, &nasCtx) == 0L) {
+      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp(), nasDev, nasIno, nasNlink);
+      return 0L;
+    }
     if (obr::nas::statMeta64At(home + 16384L, &nasKind, &nasSize, &nasMode, &nasUid, &nasGid) == 0L) {
-      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp());
+      long links = nasKind == 2L ? 2L : 1L;
+      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp(), 2L, 0L, links);
       return 0L;
     }
     if (obr::nas::statMetaAt(home + 16384L, &nasKind, &nasSize, &nasMode, &nasUid, &nasGid) == 0L) {
-      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp());
+      long links = nasKind == 2L ? 2L : 1L;
+      statStore(home, nasKind, nasSize, nasMode, nasUid, nasGid, obr::nas::statStamp(), 2L, 0L, links);
       return 0L;
     }
   }
-  long node = vfsResolveUser(procCwd(procCurrentPid()), path);
   if (node < 0L) {
     return 2L;
   }
-  statStore(home, statFromNode(node), vfsSize(node), vfsMode(node), vfsOwnerUid(node), vfsOwnerGid(node), 0L);
+  statStore(home, statFromNode(node), vfsSize(node), vfsMode(node), vfsOwnerUid(node), vfsOwnerGid(node), 0L, 1L, node + 1L, vfsNlink(node));
   return 0L;
 }

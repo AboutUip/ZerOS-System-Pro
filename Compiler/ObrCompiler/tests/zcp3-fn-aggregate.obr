@@ -1,0 +1,205 @@
+#VERSION 2
+
+struct Pair {
+  long a;
+  long b;
+}
+struct Holder {
+  Pair p;
+  long z;
+}
+struct Numbers {
+  long a;
+  long b;
+  long c;
+  long d;
+}
+@Packed struct Wire {
+  byte tag;
+  short code;
+  byte tail;
+}
+union Bits {
+  long whole;
+  int low;
+}
+
+deRfun pairSum(Pair p): long {
+  p.a += 100L;
+  return p.a + p.b;
+}
+deRfun crossPair(long a, long b, long c, long d, long e, long f, long g,
+                 Pair p, long tail): long {
+  return a + b + c + d + e + f + g + p.a * 10L + p.b * 20L + tail;
+}
+deRfun makePair(long a, long b): Pair {
+  Pair r;
+  r.a = a;
+  r.b = b;
+  return r;
+}
+deRfun growPair(long a, long b, long c, long d, long e, long f, long g,
+               Pair p, long tail): Pair {
+  Pair r;
+  r.a = a + b + c + d + e + f + g + p.a + tail;
+  r.b = p.b + tail;
+  return r;
+}
+deRfun makeHolder9(long a, long b, long c, long d, long e, long f,
+                   long g, long h, long i): Holder {
+  Holder r;
+  r.p.a = a + i;
+  r.p.b = b + h;
+  r.z = c + g;
+  return r;
+}
+deRfun crossHolder(long a, long b, long c, long d, long e, long f,
+                   Holder h, long tail): long {
+  return a + b + c + d + e + f + h.p.a + h.p.b * 2L + h.z * 3L + tail;
+}
+deRfun bumpWire(Wire w, long delta): Wire {
+  w.tag = (byte)((long)w.tag + delta);
+  w.code = (short)((long)w.code + delta * 2L);
+  w.tail = (byte)((long)w.tail + delta * 3L);
+  return w;
+}
+deRfun makeBits(long value): Bits {
+  Bits r;
+  r.whole = value;
+  return r;
+}
+deRfun bitsAdd(Bits bits, long delta): long {
+  bits.whole += delta;
+  return bits.whole;
+}
+deRfun spanSum(span[long] values): long {
+  values = values.sub(1L, values.count - 1L);
+  long sum = 0L;
+  long i = 0L;
+  while (i < values.count) {
+    sum += values[i];
+    i += 1L;
+  }
+  return sum;
+}
+deRfun spanTail(span[long] values): span[long] {
+  return values.sub(values.count - 1L, 1L);
+}
+@Fails deRfun checkedPair(long failure, Pair p): Pair {
+  if (failure != 0L) throw fail.of(failure, "checkedPair");
+  Pair r;
+  r.a = p.a + failure + 1L;
+  r.b = p.b + 2L;
+  return r;
+}
+@Fails deRfun relayChecked(@Fails fn(long,Pair):Pair f, long failure, Pair p): Pair {
+  Pair r = f(failure, p)?;
+  return r;
+}
+
+deRfun main(): int {
+  Pair p;
+  p.a = 3L;
+  p.b = 4L;
+  var[fn(Pair):long] pairFn = &pairSum;
+  long directPair = pairSum(p);
+  long indirectPair = pairFn(p);
+  if (directPair != 107L || indirectPair != directPair) return 1;
+  if (p.a != 3L || p.b != 4L) return 2;
+
+  var[fn(long,long,long,long,long,long,long,Pair,long):long] crossPairFn = &crossPair;
+  long directCross = crossPair(1L, 2L, 3L, 4L, 5L, 6L, 7L, p, 8L);
+  long indirectCross = crossPairFn(1L, 2L, 3L, 4L, 5L, 6L, 7L, p, 8L);
+  if (directCross != 146L || indirectCross != directCross) return 3;
+  if (p.a != 3L || p.b != 4L) return 4;
+
+  var[fn(long,long,long,long,long,long,long,long,long):Holder] holderFn = &makeHolder9;
+  var[fn(long,long,long,long,long,long,Holder,long):long] crossHolderFn = &crossHolder;
+  long directNested = crossHolder(1L, 2L, 3L, 4L, 5L, 6L,
+    makeHolder9(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L), 7L);
+  long indirectNested = crossHolderFn(1L, 2L, 3L, 4L, 5L, 6L,
+    holderFn(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L), 7L);
+  if (directNested != 88L || indirectNested != directNested) return 5;
+  Holder madeHolder = holderFn(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L);
+  if (madeHolder.p.a != 10L || madeHolder.p.b != 10L || madeHolder.z != 10L) return 6;
+  if (holderFn(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L).p.a != 10L ||
+      makeHolder9(1L, 2L, 3L, 4L, 5L, 6L, 7L, 8L, 9L).p.b != 10L) return 28;
+
+  var[fn(long,long):Pair] makePairFn = &makePair;
+  Pair made = makePairFn(11L, 12L);
+  if (made.a != 11L || made.b != 12L) return 7;
+  if (makePair(5L, 6L).a != 5L || makePairFn(7L, 8L).b != 8L) return 8;
+  var[fn(long,long,long,long,long,long,long,Pair,long):Pair] growPairFn = &growPair;
+  Pair directGrown = growPair(1L, 2L, 3L, 4L, 5L, 6L, 7L, p, 8L);
+  Pair indirectGrown = growPairFn(1L, 2L, 3L, 4L, 5L, 6L, 7L, p, 8L);
+  if (directGrown.a != 39L || directGrown.b != 12L) return 31;
+  if (indirectGrown.a != directGrown.a || indirectGrown.b != directGrown.b) return 32;
+  if (growPairFn(1L, 2L, 3L, 4L, 5L, 6L, 7L, p, 8L).a != 39L) return 33;
+
+  Wire wire;
+  wire.tag = (byte)5;
+  wire.code = (short)100;
+  wire.tail = (byte)9;
+  var[fn(Wire,long):Wire] wireFn = &bumpWire;
+  Wire directWire = bumpWire(wire, 2L);
+  Wire indirectWire = wireFn(wire, 2L);
+  if ((long)directWire.tag != 7L || (long)directWire.code != 104L || (long)directWire.tail != 15L) return 9;
+  if ((long)indirectWire.tag != (long)directWire.tag ||
+      (long)indirectWire.code != (long)directWire.code ||
+      (long)indirectWire.tail != (long)directWire.tail) return 10;
+  if ((long)wire.tag != 5L || (long)wire.code != 100L || (long)wire.tail != 9L) return 11;
+  if ((long)wireFn(wire, 1L).code != 102L) return 12;
+
+  Bits bits;
+  bits.whole = 40L;
+  var[fn(Bits,long):long] bitsFn = &bitsAdd;
+  if (bitsAdd(bits, 2L) != 42L || bitsFn(bits, 2L) != 42L || bits.whole != 40L) return 13;
+  var[fn(long):Bits] makeBitsFn = &makeBits;
+  Bits madeBits = makeBitsFn(77L);
+  if (madeBits.whole != 77L || makeBitsFn(88L).whole != 88L || makeBits(99L).whole != 99L) return 14;
+
+  Numbers numbers;
+  numbers.a = 2L;
+  numbers.b = 3L;
+  numbers.c = 5L;
+  numbers.d = 7L;
+  span[long] values = span[long]((long)&numbers, 4L);
+  var[fn(span[long]):long] spanFn = &spanSum;
+  if (spanSum(values) != 15L || spanFn(values) != 15L) return 15;
+  if (values.data != (long)&numbers || values.count != 4L) return 16;
+  var[fn(span[long]):span[long]] spanTailFn = &spanTail;
+  if (spanTailFn(values)[0] != 7L || spanTail(values)[0] != 7L) return 17;
+  if (spanTailFn(values).data != (long)&numbers + 24L || spanTailFn(values).count != 1L) return 18;
+
+  var[@Fails fn(long,Pair):Pair] checkedFn = &checkedPair;
+  try {
+    Pair directChecked = checkedPair(0L, p);
+    Pair indirectChecked = checkedFn(0L, p);
+    if (directChecked.a != 4L || directChecked.b != 6L) return 19;
+    if (indirectChecked.a != directChecked.a || indirectChecked.b != directChecked.b) return 20;
+    if (checkedFn(0L, p).b != 6L) return 21;
+  } catch (fail e) {
+    return 22;
+  }
+  try {
+    checkedFn(23L, p);
+    return 24;
+  } catch (fail e) {
+    if (e.code != 23L || e.cause != null) return 25;
+  }
+  try {
+    relayChecked(checkedFn, 29L, p);
+    return 29;
+  } catch (fail e) {
+    if (e.code != 29L || e.cause == null) return 30;
+  }
+
+  var[fn(long,long):Pair] nullMake = null;
+  try {
+    nullMake(1L, 2L);
+    return 26;
+  } catch (fail e) {
+    if (e.code != 4L) return 27;
+  }
+  return 0;
+}

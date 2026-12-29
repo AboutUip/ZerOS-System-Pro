@@ -9,23 +9,27 @@ const Pair ORIGIN = Pair { a = 10L, b = 20L };
 
 interface Iterable {
   deRfun hasNext(): boolean;
-  deRfun next(): long;
+  deRfun next(): Pair;
 }
 
-class Range implements Iterable {
+class PairRange implements Iterable {
   long current;
   long limit;
-  deRfun Range(long limit): void {
+  Pair* source;
+  deRfun PairRange(Pair* source, long limit): void {
     current = 0L;
     this.limit = limit;
+    this.source = source;
   }
   deRfun hasNext(): boolean {
     return current < limit;
   }
-  deRfun next(): long {
-    long value = current;
+  deRfun next(): Pair {
+    Pair result = *source;
+    result.a = result.a + current;
+    result.b = result.b + current;
     current = current + 1L;
-    return value;
+    return result;
   }
 }
 
@@ -39,25 +43,72 @@ class Point {
 
 const Point BASE = Point { x = 3L, y = 4L };
 
+class Witness {
+  long sum;
+  deRfun Witness(): void { sum = 0L; }
+}
+
+class Res {
+  Witness w;
+  long tag;
+  deRfun Res(Witness w, long tag): void {
+    this.w = w;
+    this.tag = tag;
+  }
+  @Destruct deRfun cleanup(): void {
+    w.sum = w.sum * 10L + tag;
+  }
+}
+
+deRfun mark(Witness w, long tag): void {
+  w.sum = w.sum * 10L + tag;
+}
+
 deRfun main(): int {
   if (ORIGIN.a != 10L || ORIGIN.b != 20L) return 1;
   if (BASE.sum() != 7L) return 2;
   var[Point] copy = BASE;
   if (copy.x != 3L || copy.y != 4L) return 3;
 
-  Range range = new Range(4L);
+  /* Concrete class receiver: next() returns through the hidden destination,
+     then each loop variable is an independent value copy. */
+  Pair source;
+  source.a = 10L;
+  source.b = 20L;
+  PairRange range = new PairRange(&source, 3L);
   var[long] sum = 0L;
-  for (var[long] value in range) {
-    sum = sum + value;
+  for (var[Pair] value in range) {
+    sum = sum + value.a + value.b;
+    value.a = 1000L;
+    value.b = 2000L;
   }
-  if (sum != 6L) return 4;
+  if (sum != 96L) return 4;
+  if (source.a != 10L || source.b != 20L) return 5;
+  if (range.current != 3L) return 6;
 
-  Iterable iterator = new Range(3L);
+  /* Iterable interface receiver uses the same aggregate return ABI. */
+  PairRange interfaceRange = new PairRange(&source, 2L);
+  Iterable iterator = interfaceRange;
   var[long] total = 0L;
-  for (var[long] value in iterator) {
-    total = total + value;
+  for (var[Pair] value in iterator) {
+    total = total + value.a + value.b;
+    value.a = -value.a;
   }
-  if (total != 3L) return 5;
+  if (total != 62L) return 7;
+  if (source.a != 10L || source.b != 20L) return 8;
+
+  /* continue / normal scope exit / break run defer then the owned object's
+     destructor in LIFO order: 0 -> 4 -> 41 -> 415 -> 4152 -> 41526 -> 415263. */
+  Witness witness = new Witness();
+  PairRange controlled = new PairRange(&source, 4L);
+  for (var[Pair] value in controlled) {
+    Res owned = new Res(witness, value.a - 9L);
+    defer mark(witness, value.a - 6L);
+    if (value.a == 10L) continue;
+    if (value.a == 12L) break;
+  }
+  if (witness.sum != 415263L) return 9;
+  if (controlled.current != 3L) return 10;
 
   list[long] values = new list[long]();
   values.push(1L);
@@ -69,7 +120,7 @@ deRfun main(): int {
     listSum = listSum + value;
     if (value == 1L) values.push(3L);
   }
-  if (count != 2L || listSum != 3L) return 6;
+  if (count != 2L || listSum != 3L) return 11;
 
   list[long] shrinking = new list[long]();
   shrinking.push(10L);
@@ -82,7 +133,7 @@ deRfun main(): int {
     listSum = listSum + value;
     shrinking.pop();
   }
-  if (count != 2L || listSum != 30L) return 7;
+  if (count != 2L || listSum != 30L) return 12;
 
   array[long] array = new array[long](3);
   array[0] = 1L;
@@ -95,6 +146,11 @@ deRfun main(): int {
     listSum = listSum + value;
     if (value == 1L) array[2] = 30L;
   }
-  if (count != 3L || listSum != 33L) return 8;
+  if (count != 3L || listSum != 33L) return 13;
+
+  span[long] longSpan = span[long]((long)&source, 2L);
+  long spanSum = 0L;
+  for (var[long] value in longSpan) spanSum += value;
+  if (spanSum != 30L) return 14;
   return 0;
 }

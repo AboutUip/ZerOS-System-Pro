@@ -1,0 +1,2101 @@
+/* 私有 ABI 窗口运行时。调用方不接触 home；本模块把旧服务适配成直接结果。 */
+import obr.abi.core;
+import obr.proc.proc;
+import obr.sys.status;
+import obr.text.text;
+import obr.sys.os;
+import memory;
+
+/* 私有窗口布局。公开库只拿字段值，不接触这些偏移。 */
+const long AbiPathMax = 8192L;
+const long AbiMetaDataBits = 393216L;
+const long AbiMetaCtxLenSlot = 704L;
+const long AbiMetaKindSlot = 768L;
+const long AbiMetaSizeSlot = 832L;
+const long AbiMetaModeSlot = 896L;
+const long AbiMetaUidSlot = 960L;
+const long AbiMetaGidSlot = 1024L;
+const long AbiMetaDevSlot = 1088L;
+const long AbiMetaInoSlot = 1152L;
+const long AbiMetaNlinkSlot = 1216L;
+const long AbiMetaModifySlot = 1280L;
+const long AbiMetaAccessSlot = 1344L;
+const long AbiMetaChangeSlot = 1408L;
+const long AbiCStringMax = 8192L;
+/* 参数块布局与内核 spawn.obr 的 userArgsOk 是同一份：argv 128 项/8192 字节，
+   环境 128 项/16384 字节，全部偏移按位地址计。 */
+const long AbiArgBlockBits = 4194304L;
+const long AbiArgWords = 3332L;
+const long AbiArgSlots = 128L;
+const long AbiEnvSlots = 128L;
+const long AbiArgOctets = 8192L;
+const long AbiEnvOctets = 16384L;
+const long AbiArgCountAt = 0L;
+const long AbiEnvCountAt = 64L;
+const long AbiArgBytesAt = 128L;
+const long AbiEnvBytesAt = 192L;
+const long AbiArgLenAt = 256L;
+const long AbiEnvLenAt = 8448L;
+const long AbiArgTextAt = 16640L;
+const long AbiEnvTextAt = 82176L;
+const long AbiListBatchOctets = 131072L;
+const long AbiDirRecordHeadBits = 576L;
+const long AbiNameOctets = 512L;
+/* 终端 ioctl 请求号与 TtyName 缓冲上限；调用方不写这些数。 */
+const long AbiIoctlGetTermios = 0x5401L;
+const long AbiIoctlSetTermios = 0x5402L;
+const long AbiIoctlDrain = 0x5403L;
+const long AbiIoctlFlush = 0x5404L;
+const long AbiIoctlPtyFg = 0x540FL;
+const long AbiIoctlPtySetFg = 0x5410L;
+const long AbiIoctlTermSize = 0x5413L;
+const long AbiIoctlWinPlace = 0x5414L;
+const long AbiIoctlPtyNumber = 0x80045430L;
+const long AbiIoctlPtyLatch = 0x40045431L;
+const long AbiIoctlClaimCtty = 0x540EL;
+const long AbiIoctlReleaseCtty = 0x5422L;
+const long AbiTermPathOctets = 256L;
+const long AbiRunCore = 4L;
+const long AbiDirectWriteOctets = 4194304L;
+
+deRfun obr::abi::home(): long {
+  return obr::proc::home();
+}
+
+deRfun obr::abi::bytes(): long {
+  return obr::proc::bytes(obr::abi::home());
+}
+
+/* 服务 5 的请求路径在 home+16384；路径过长或编码失败统一交 TooLong。 */
+deRfun obr::abi::open(string path, long flags): long {
+  long count = obr::text::span(path);
+  if (count < 0L || count > 8192L) {
+    return (long)obr::status::Status::TooLong;
+  }
+  long home = obr::abi::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return (long)obr::status::Status::TooLong;
+  }
+  long status = obr::proc::open(home, flags);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long fd = obr::proc::slot(home, 192L);
+  if (fd < 0L) {
+    return (long)obr::status::Status::BadHandle;
+  }
+  return fd;
+}
+
+/* 服务 78：状态槽只在这里读，公开返回值是字节数/错误。 */
+deRfun obr::abi::readInto(long fd, long offset, long address, long count): long {
+  long home = obr::abi::home();
+  long status = obr::proc::readInto(home, fd, offset, address, count);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long got = obr::proc::slot(home, 320L);
+  if (got < 0L || got > count) {
+    return (long)obr::status::Status::Io;
+  }
+  return got;
+}
+
+/* 服务 79：状态槽只在这里读，公开返回值是字节数/错误，允许短写。 */
+deRfun obr::abi::writeFrom(long fd, long offset, long address, long count): long {
+  long home = obr::abi::home();
+  long status = obr::proc::writeFrom(home, fd, offset, address, count);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long wrote = obr::proc::slot(home, 320L);
+  if (wrote < 0L || wrote > count) {
+    return (long)obr::status::Status::Io;
+  }
+  return wrote;
+}
+
+deRfun obr::abi::close(long fd): long {
+  return obr::status::fromKernel(obr::proc::close(obr::abi::home(), fd));
+}
+
+deRfun obr::abi::seek(long fd, long offset, long whence): long {
+  long result = obr::proc::seek(obr::abi::home(), fd, offset, whence);
+  if (result < 0L) {
+    return obr::status::fromKernel(result);
+  }
+  return result;
+}
+
+deRfun obr::abi::alloc(long size): long {
+  return obr::proc::alloc(obr::abi::home(), size);
+}
+
+deRfun obr::abi::free(long block, long size): long {
+  long status = obr::proc::free(obr::abi::home(), block, size);
+  if (status == 0L) {
+    return 0L;
+  }
+  return (long)obr::status::Status::Invalid;
+}
+
+deRfun obr::abi::exit(long code): long {
+  return obr::proc::exit(obr::abi::home(), code);
+}
+
+/* 把 UTF-8 文本分块写进 fd；读写失败映射为公共负状态。 */
+deRfun obr::abi::writeText(long fd, string text): long {
+  long home = obr::abi::home();
+  long bits = obr::abi::bytes();
+  long total = 0L;
+  int count = length(text);
+  int at = 0;
+  while (at < count) {
+    int room = count - at;
+    if (room > 512) {
+      room = 512;
+    }
+    string part = text.sub(at, room);
+    long got = obr::text::encode(bits, 4096L, part);
+    if (got < 0L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    long done = 0L;
+    while (done < got) {
+      long status = obr::proc::writeFrom(home, fd, 0L, bits + done * 8L, got - done);
+      if (status != 0L) {
+        return obr::status::fromKernel(status);
+      }
+      long wrote = obr::proc::slot(home, 320L);
+      if (wrote < 1L || wrote > got - done) {
+        return (long)obr::status::Status::Io;
+      }
+      done = done + wrote;
+      total = total + wrote;
+    }
+    at = at + room;
+  }
+  return total;
+}
+
+/* ---------- 私有窗口辅助 ---------- */
+
+/* 经系统调用帧入口发一条调用；参数槽与 obr.sys.invoke 保持同一布局。 */
+deRfun abiSyscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  long home = obr::abi::home();
+  memory::store64(nr, home);
+  memory::store64(a2, home + 128L);
+  memory::store64(a1, home + 384L);
+  memory::store64(a0, home + 448L);
+  memory::store64(a4, home + 512L);
+  memory::store64(a5, home + 576L);
+  memory::store64(a3, home + 640L);
+  memory::store64(nr, home + 1024L);
+  memory::store64(nr, home + 1088L);
+  memory::store64(0L, home + 1152L);
+  return obr::os::svc(16L);
+}
+
+/* 把路径写成服务 4/5/9/10/11/102 用的计数字符串（长度字 + UTF-8 八位组）。 */
+deRfun abiPathPut(string path): long {
+  long count = obr::text::span(path);
+  if (count < 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (count > 8192L) {
+    return (long)obr::status::Status::TooLong;
+  }
+  long home = obr::abi::home();
+  if (obr::text::put(obr::proc::path(home), path) != 0L) {
+    return (long)obr::status::Status::TooLong;
+  }
+  return 0L;
+}
+
+/* 把路径写成内核 C 字符串（结尾 0）到窗口指定位置，返回八位组数或负状态。 */
+deRfun abiCString(string path, long atBit, long maxOctets): long {
+  long count = obr::text::span(path);
+  if (count < 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (count >= maxOctets) {
+    return (long)obr::status::Status::TooLong;
+  }
+  long wrote = obr::text::encode(atBit, maxOctets - 1L, path);
+  if (wrote != count) {
+    return (long)obr::status::Status::TooLong;
+  }
+  memory::storeOctet(0L, atBit + count * 8L);
+  return count;
+}
+
+deRfun abiSaveArgBlock(long base, array[long] saved): void {
+  long index = 0L;
+  while (index < AbiArgWords) {
+    saved[(int)index] = memory::load64(base + index * 64L);
+    index = index + 1L;
+  }
+}
+
+deRfun abiRestoreArgBlock(long base, array[long] saved): void {
+  long index = 0L;
+  while (index < AbiArgWords) {
+    memory::store64(saved[(int)index], base + index * 64L);
+    index = index + 1L;
+  }
+}
+
+/* 文本里不能有 NUL；UTF-8 合法性由 span 检查，返回八位组数或 -1。 */
+deRfun abiTextOctets(string text): long {
+  int count = length(text);
+  int index = 0;
+  while (index < count) {
+    if ((long)text[index] == 0L) {
+      return -1L;
+    }
+    index = index + 1;
+  }
+  return obr::text::span(text);
+}
+
+/* 把 argv/env 写进调用方参数块；不覆盖块里的其它字节。 */
+deRfun abiFillArgBlock(long base, array[string] argv, array[string] env): long {
+  long argc = (long)length(argv);
+  long envc = (long)length(env);
+  if (argc < 1L || argc > AbiArgSlots) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (envc < 0L || envc > AbiEnvSlots) {
+    return (long)obr::status::Status::TooBig;
+  }
+  long argBytes = 0L;
+  long envBytes = 0L;
+  int i = 0;
+  while (i < (int)argc) {
+    long span = abiTextOctets(argv[i]);
+    if (span < 0L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    if (span > AbiArgOctets || argBytes > AbiArgOctets - span) {
+      return (long)obr::status::Status::TooBig;
+    }
+    argBytes = argBytes + span;
+    i = i + 1;
+  }
+  i = 0;
+  while (i < (int)envc) {
+    string item = env[i];
+    long span = abiTextOctets(item);
+    if (span < 1L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    int eq = 0;
+    while (eq < length(item) && item[eq] != '=') {
+      eq = eq + 1;
+    }
+    if (eq < 1 || eq >= length(item)) {
+      return (long)obr::status::Status::Invalid;
+    }
+    int prior = 0;
+    while (prior < i) {
+      string earlier = env[prior];
+      int priorEq = 0;
+      while (priorEq < length(earlier) && earlier[priorEq] != '=') {
+        priorEq = priorEq + 1;
+      }
+      if (priorEq == eq) {
+        int same = 1;
+        int at = 0;
+        while (at < eq) {
+          if (item[at] != earlier[at]) {
+            same = 0;
+          }
+          at = at + 1;
+        }
+        if (same == 1) {
+          return (long)obr::status::Status::Invalid;
+        }
+      }
+      prior = prior + 1;
+    }
+    if (span > AbiEnvOctets || envBytes > AbiEnvOctets - span) {
+      return (long)obr::status::Status::TooBig;
+    }
+    envBytes = envBytes + span;
+    i = i + 1;
+  }
+  memory::store64(argc, base + AbiArgCountAt);
+  memory::store64(envc, base + AbiEnvCountAt);
+  memory::store64(argBytes, base + AbiArgBytesAt);
+  memory::store64(envBytes, base + AbiEnvBytesAt);
+  long filled = 0L;
+  i = 0;
+  while (i < (int)argc) {
+    string item = argv[i];
+    long span = obr::text::span(item);
+    memory::store64(span, base + AbiArgLenAt + (long)i * 64L);
+    if (obr::text::encode(base + AbiArgTextAt + filled * 8L, span, item) != span) {
+      return (long)obr::status::Status::Invalid;
+    }
+    filled = filled + span;
+    i = i + 1;
+  }
+  filled = 0L;
+  i = 0;
+  while (i < (int)envc) {
+    string item = env[i];
+    long span = obr::text::span(item);
+    memory::store64(span, base + AbiEnvLenAt + (long)i * 64L);
+    if (obr::text::encode(base + AbiEnvTextAt + filled * 8L, span, item) != span) {
+      return (long)obr::status::Status::Invalid;
+    }
+    filled = filled + span;
+    i = i + 1;
+  }
+  return 0L;
+}
+
+/* ---------- 文件系统元数据 ---------- */
+
+deRfun obr::abi::statInfo(string path, long* kind, long* size, long* mode, long* uid, long* gid,
+                          long* dev, long* ino, long* nlink, long* access, long* modify, long* change,
+                          string* context): long {
+  *context = "";
+  long home = obr::abi::home();
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  memory::store64(1L, home + 128L);
+  long status = obr::os::svc(102L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long len = memory::load64(home + AbiMetaCtxLenSlot);
+  if (len < 0L || len > 4095L) {
+    return (long)obr::status::Status::Io;
+  }
+  long ok = 0L;
+  string label = obr::text::decode(home + AbiMetaDataBits, len, &ok);
+  if (ok != 1L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long rawKind = memory::load64(home + AbiMetaKindSlot);
+  if (rawKind == 4L || rawKind == 6L) {
+    rawKind = 2L;
+  } else if (rawKind == 5L) {
+    rawKind = 1L;
+  }
+  if (rawKind < 1L || rawKind > 3L) {
+    return (long)obr::status::Status::Io;
+  }
+  *kind = rawKind;
+  *size = memory::load64(home + AbiMetaSizeSlot);
+  *mode = memory::load64(home + AbiMetaModeSlot) & 4095L;
+  *uid = memory::load64(home + AbiMetaUidSlot);
+  *gid = memory::load64(home + AbiMetaGidSlot);
+  *dev = memory::load64(home + AbiMetaDevSlot);
+  *ino = memory::load64(home + AbiMetaInoSlot);
+  *nlink = memory::load64(home + AbiMetaNlinkSlot);
+  *access = memory::load64(home + AbiMetaAccessSlot);
+  *modify = memory::load64(home + AbiMetaModifySlot);
+  *change = memory::load64(home + AbiMetaChangeSlot);
+  *context = label;
+  return 0L;
+}
+
+deRfun obr::abi::listPage(string path, long index, list[long] fields, list[string] names): long {
+  if (index < 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  long home = obr::abi::home();
+  long status = obr::proc::list(home, index);
+  if (status == 2L) {
+    return 0L;
+  }
+  if (status != 0L) {
+    return obr::status::fromLegacy(status);
+  }
+  long count = memory::load64(home + 256L);
+  if (count < 1L) {
+    return 0L;
+  }
+  long at = obr::abi::bytes();
+  long used = 0L;
+  long item = 0L;
+  while (item < count) {
+    long nameLen = memory::load64(at);
+    if (nameLen < 1L || nameLen > AbiNameOctets) {
+      return (long)obr::status::Status::Io;
+    }
+    long recordOctets = 72L + nameLen;
+    if (used + recordOctets > AbiListBatchOctets) {
+      return (long)obr::status::Status::Io;
+    }
+    long ok = 0L;
+    string name = obr::text::decode(at + AbiDirRecordHeadBits, nameLen, &ok);
+    if (ok != 1L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    long kind = memory::load64(at + 64L);
+    if (kind == 4L || kind == 6L) {
+      kind = 2L;
+    } else if (kind == 5L) {
+      kind = 1L;
+    }
+    if (kind < 1L || kind > 3L) {
+      kind = 0L;
+    }
+    fields.push(kind);
+    fields.push(memory::load64(at + 128L));
+    fields.push(memory::load64(at + 192L) & 4095L);
+    fields.push(memory::load64(at + 256L));
+    fields.push(memory::load64(at + 320L));
+    fields.push(memory::load64(at + 384L));
+    fields.push(memory::load64(at + 448L));
+    fields.push(memory::load64(at + 512L));
+    names.push(name);
+    at = at + recordOctets * 8L;
+    used = used + recordOctets;
+    item = item + 1L;
+  }
+  return count;
+}
+
+deRfun obr::abi::makeDirectory(string path, long mode, long hasMode): long {
+  return obr::abi::makeDirectoryContext(path, mode, hasMode, "", 0L);
+}
+
+deRfun obr::abi::makeDirectoryContext(string path, long mode, long hasMode, string context, long contextKind): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  long home = obr::abi::home();
+  long status = 0L;
+  if (hasMode == 0L && contextKind == 0L) {
+    status = obr::proc::mkdir(home);
+  } else {
+    status = obr::proc::mkdirContext(home, hasMode, mode, context, contextKind);
+  }
+  return obr::status::fromLegacy(status);
+}
+
+deRfun obr::abi::remove(string path): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  return obr::status::fromLegacy(obr::proc::unlink(obr::abi::home()));
+}
+
+deRfun obr::abi::rename(string from, string to): long {
+  long scratch = obr::abi::bytes();
+  long left = abiCString(from, scratch, AbiCStringMax);
+  if (left < 0L) {
+    return left;
+  }
+  long second = scratch + AbiCStringMax * 8L;
+  long right = abiCString(to, second, AbiCStringMax);
+  if (right < 0L) {
+    return right;
+  }
+  long status = abiSyscall(78L, scratch / 8L, second / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::chmod(string path, long mode): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  return obr::status::fromLegacy(obr::proc::chmod(obr::abi::home(), mode));
+}
+
+deRfun obr::abi::chown(string path, long uid, long gid): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  return obr::status::fromLegacy(obr::proc::chown(obr::abi::home(), uid, gid));
+}
+
+deRfun obr::abi::setTimes(string path, long access, long modify): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  return obr::status::fromLegacy(obr::proc::utime(obr::abi::home(), 1L, 1L, access, modify));
+}
+
+deRfun obr::abi::access(string path, long how): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  return obr::status::fromLegacy(obr::proc::access(obr::abi::home(), how));
+}
+
+deRfun obr::abi::chdir(string path): long {
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  long status = obr::proc::chdir(obr::abi::home());
+  if (status == 6L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  return obr::status::fromLegacy(status);
+}
+
+deRfun obr::abi::cwd(string* out): long {
+  *out = "";
+  long home = obr::abi::home();
+  long status = obr::os::svc(29L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long len = memory::load64(home + 256L);
+  if (len < 0L || len > AbiPathMax) {
+    return (long)obr::status::Status::TooLong;
+  }
+  long ok = 0L;
+  string text = obr::text::decode(obr::abi::bytes(), len, &ok);
+  if (ok != 1L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  *out = text;
+  return 0L;
+}
+
+/* ---------- 元数据扩展 ---------- */
+
+deRfun obr::abi::getContext(string path, string* out): long {
+  *out = "";
+  string text = "";
+  long status = obr::proc::getContext(obr::abi::home(), path, &text);
+  if (status != 0L) {
+    return obr::status::fromLegacy(status);
+  }
+  *out = text;
+  return 0L;
+}
+
+deRfun obr::abi::setContext(string path, string context): long {
+  return obr::status::fromLegacy(obr::proc::setContext(obr::abi::home(), path, context));
+}
+
+deRfun obr::abi::getXattr(string path, string name, long outBits, long capacity, long* got): long {
+  long count = 0L;
+  long status = obr::proc::getXattr(obr::abi::home(), path, name, outBits, capacity, &count);
+  if (status != 0L) {
+    *got = 0L;
+    /* proc 的 7 仅在这条 xattr ABI 上表示调用方缓冲不足。 */
+    if (status == 7L) { return (long)obr::status::Status::Range; }
+    return obr::status::fromLegacy(status);
+  }
+  if (count < 0L) {
+    *got = 0L;
+    return (long)obr::status::Status::Io;
+  }
+  if (count > capacity) {
+    *got = 0L;
+    return (long)obr::status::Status::Range;
+  }
+  *got = count;
+  return 0L;
+}
+
+deRfun obr::abi::setXattr(string path, string name, long valueBits, long valueLen, long flags): long {
+  long status = obr::proc::setXattr(obr::abi::home(), path, name, valueBits, valueLen, flags);
+  /* fsmeta 的 Replace 对不存在的属性返回 -2；仅在这条 ABI 上按 xattr 语义改成 NoData。
+     旧 ABI 无法区分“属性缺失”和“路径缺失”，因此 Replace 的路径缺失也呈 NoData。 */
+  if (flags == 2L && status == -2L) { return (long)obr::status::Status::NoData; }
+  return obr::status::fromLegacy(status);
+}
+
+deRfun obr::abi::listXattr(string path, long outBits, long capacity, long* got): long {
+  long count = 0L;
+  long status = obr::proc::listXattr(obr::abi::home(), path, outBits, capacity, &count);
+  if (status != 0L) {
+    *got = 0L;
+    /* proc 的 7 仅在这条 xattr ABI 上表示调用方缓冲不足。 */
+    if (status == 7L) { return (long)obr::status::Status::Range; }
+    return obr::status::fromLegacy(status);
+  }
+  if (count < 0L) {
+    *got = 0L;
+    return (long)obr::status::Status::Io;
+  }
+  if (count > capacity) {
+    *got = 0L;
+    return (long)obr::status::Status::Range;
+  }
+  *got = count;
+  return 0L;
+}
+
+deRfun obr::abi::removeXattr(string path, string name): long {
+  return obr::status::fromLegacy(obr::proc::removeXattr(obr::abi::home(), path, name));
+}
+
+deRfun obr::abi::watchSeq(): long {
+  long home = obr::abi::home();
+  memory::store64(10L, home + 128L);
+  long status = obr::os::svc(102L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return memory::load64(home + 704L);
+}
+
+deRfun obr::abi::watchPoll(long seq, string path): long {
+  long home = obr::abi::home();
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  memory::store64(11L, home + 128L);
+  memory::store64(seq, home + 192L);
+  long status = obr::os::svc(102L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return memory::load64(home + 704L);
+}
+
+deRfun obr::abi::watchPollAny(long seq): long {
+  long home = obr::abi::home();
+  memory::store64(12L, home + 128L);
+  memory::store64(seq, home + 192L);
+  long status = obr::os::svc(102L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return memory::load64(home + 704L);
+}
+
+/* ---------- 时间 ---------- */
+
+deRfun obr::abi::realtime(long* seconds, long* nanos): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(91L, 0L, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  *seconds = memory::load64(bits);
+  *nanos = memory::load64(bits + 64L);
+  return 0L;
+}
+
+deRfun obr::abi::monotonicMs(): long {
+  long status = abiSyscall(94L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return status;
+}
+
+deRfun obr::abi::sleepNanos(long seconds, long nanoseconds): long {
+  long bits = obr::abi::bytes();
+  memory::store64(seconds, bits);
+  memory::store64(nanoseconds, bits + 64L);
+  long status = abiSyscall(92L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return 0L;
+}
+
+/* ---------- 进程 ---------- */
+
+deRfun obr::abi::pid(): long { return abiSyscall(3L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::abi::ppid(): long { return abiSyscall(4L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::abi::tid(): long { return abiSyscall(5L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::abi::uid(): long { return abiSyscall(53L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::abi::euid(): long { return abiSyscall(54L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::abi::gid(): long { return abiSyscall(55L, 0L, 0L, 0L, 0L, 0L, 0L); }
+deRfun obr::abi::egid(): long { return abiSyscall(56L, 0L, 0L, 0L, 0L, 0L, 0L); }
+
+deRfun obr::abi::forkProcess(): long {
+  long status = abiSyscall(33L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return status;
+}
+
+deRfun obr::abi::spawn(string path, array[string] argv, array[string] env, long stdIn, long stdOut, long core): long {
+  long home = obr::abi::home();
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  long base = home + AbiArgBlockBits;
+  array[long] saved = new array[long]((int)AbiArgWords);
+  abiSaveArgBlock(base, saved);
+  long filled = abiFillArgBlock(base, argv, env);
+  if (filled != 0L) {
+    abiRestoreArgBlock(base, saved);
+    return filled;
+  }
+  /* 系统调用 110 的 a0 是窗口内的计数字符串位地址；内核 userSpawn 复制参数块到子任务。
+     core 0 与旧服务 17 一致表示由内核选核；syscall 110 本身收的是 -1。 */
+  long wanted = core == 0L ? -1L : core;
+  long child = abiSyscall(110L, obr::proc::path(home), 0L, stdIn, stdOut, wanted, 0L);
+  abiRestoreArgBlock(base, saved);
+  if (child < 1L) {
+    if (child == 0L) {
+      return (long)obr::status::Status::Io;
+    }
+    return obr::status::fromKernel(child);
+  }
+  return child;
+}
+
+deRfun obr::abi::exec(string path, array[string] argv, array[string] env): long {
+  long home = obr::abi::home();
+  long scratch = obr::abi::bytes();
+  long len = abiCString(path, scratch, AbiCStringMax);
+  if (len < 0L) {
+    return len;
+  }
+  long base = home + AbiArgBlockBits;
+  array[long] saved = new array[long]((int)AbiArgWords);
+  abiSaveArgBlock(base, saved);
+  long filled = abiFillArgBlock(base, argv, env);
+  if (filled != 0L) {
+    abiRestoreArgBlock(base, saved);
+    return filled;
+  }
+  long status = abiSyscall(35L, scratch / 8L, 1L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    abiRestoreArgBlock(base, saved);
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    abiRestoreArgBlock(base, saved);
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::wait(long pid, long* code): long {
+  *code = 0L;
+  long home = obr::abi::home();
+  memory::store64(pid, home + 128L);
+  long status = obr::os::svc(21L);
+  if (status < 1L) {
+    if (status == 0L) {
+      return (long)obr::status::Status::Io;
+    }
+    return obr::status::fromKernel(status);
+  }
+  *code = memory::load64(home + 192L);
+  return status;
+}
+
+deRfun obr::abi::kill(long pid, long sig): long {
+  long status = abiSyscall(62L, pid, sig, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::signalAction(long sig, long action): long {
+  long status = abiSyscall(137L, sig, action, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::signalPending(): long {
+  return abiSyscall(138L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::signalClear(long sig): long {
+  long status = abiSyscall(139L, sig, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::signalMask(long bits): long {
+  long status = abiSyscall(114L, 0L, bits, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return status;
+}
+
+deRfun obr::abi::getpgid(long pid): long {
+  long status = abiSyscall(141L, pid, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return status;
+}
+
+deRfun obr::abi::setpgid(long pid, long pgid): long {
+  long status = abiSyscall(140L, pid, pgid, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::getsid(long pid): long {
+  long status = abiSyscall(143L, pid, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return status;
+}
+
+deRfun obr::abi::setsid(): long {
+  long status = abiSyscall(142L, 0L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  return status;
+}
+
+/* ---------- 终端 ---------- */
+
+deRfun obr::abi::termMode(long fd, long* mode): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(111L, fd, AbiIoctlGetTermios, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *mode = memory::load64(bits);
+  return 0L;
+}
+
+deRfun obr::abi::setTermMode(long fd, long mode, long* old): long {
+  *old = 0L;
+  long bits = obr::abi::bytes();
+  memory::store64(mode, bits);
+  long status = abiSyscall(111L, fd, AbiIoctlSetTermios, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  *old = status;
+  return 0L;
+}
+
+deRfun obr::abi::termSize(long fd, long* rows, long* cols): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(111L, fd, AbiIoctlTermSize, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *rows = memory::load64(bits);
+  *cols = memory::load64(bits + 64L);
+  return 0L;
+}
+
+deRfun abiTermPath(long fd, long byFd, string* out): long {
+  *out = "";
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(159L, bits / 8L, fd, byFd, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  long used = 0L;
+  while (used < AbiTermPathOctets) {
+    long unit = memory::loadOctet(bits + used * 8L);
+    unit = unit & 255L;
+    if (unit == 0L) {
+      break;
+    }
+    used = used + 1L;
+  }
+  if (used >= AbiTermPathOctets) {
+    return (long)obr::status::Status::Io;
+  }
+  long ok = 0L;
+  string text = obr::text::decode(bits, used, &ok);
+  if (ok != 1L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  *out = text;
+  return 0L;
+}
+
+deRfun obr::abi::termPath(string* out): long {
+  return abiTermPath(0L, 0L, out);
+}
+
+deRfun obr::abi::termPathAt(long fd, string* out): long {
+  return abiTermPath(fd, 1L, out);
+}
+
+deRfun obr::abi::termForeground(long fd, long* pgid): long {
+  *pgid = 0L;
+  long status = abiSyscall(145L, fd, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  *pgid = status;
+  return 0L;
+}
+
+deRfun obr::abi::setTermForeground(long fd, long pgid): long {
+  long status = abiSyscall(144L, fd, pgid, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::claimTerminal(long fd): long {
+  long status = abiSyscall(111L, fd, AbiIoctlClaimCtty, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::releaseTerminal(long fd): long {
+  long status = abiSyscall(111L, fd, AbiIoctlReleaseCtty, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+/* ---------- 旧公共库适配原语 ---------- */
+
+deRfun obr::abi::statField(string path, long useLstat, long byteOffset, long width, long* value): long {
+  long bits = obr::abi::bytes();
+  long len = abiCString(path, bits, AbiPathMax);
+  if (len < 0L) {
+    return len;
+  }
+  long statBits = bits + AbiPathMax * 8L;
+  long call = useLstat == 1L ? 68L : 67L;
+  long status = abiSyscall(call, bits / 8L, statBits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  if (byteOffset < 0L || byteOffset > 124L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (width == 4L) {
+    long word = memory::load32(statBits + byteOffset * 8L);
+    *value = word & 4294967295L;
+    return 0L;
+  }
+  if (width == 8L) {
+    if (byteOffset > 120L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    *value = memory::load64(statBits + byteOffset * 8L);
+    return 0L;
+  }
+  return (long)obr::status::Status::Invalid;
+}
+
+deRfun obr::abi::times(long* first, long* second, long* third, long* fourth): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(94L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  *first = status;
+  *second = memory::load64(bits + 64L);
+  *third = memory::load64(bits + 128L);
+  *fourth = memory::load64(bits + 192L);
+  return 0L;
+}
+
+deRfun obr::abi::sysconf(long name): long {
+  return abiSyscall(95L, name, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::usage(long who, long field, long* value): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(88L, who, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  if (field >= 0L) {
+    if (field > 17L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    *value = memory::load64(bits + field * 64L);
+  }
+  return 0L;
+}
+
+deRfun obr::abi::openAt(long dirfd, string path, long flags): long {
+  long bits = obr::abi::bytes();
+  long len = abiCString(path, bits, AbiPathMax);
+  if (len < 0L) {
+    return len;
+  }
+  long opened = abiSyscall(7L, dirfd, bits / 8L, flags, 0L, 0L, 0L);
+  if (opened >= 0L) {
+    return opened;
+  }
+  return obr::status::fromKernel(opened);
+}
+
+deRfun obr::abi::unlinkPath(string path): long {
+  long bits = obr::abi::bytes();
+  long len = abiCString(path, bits, AbiPathMax);
+  if (len < 0L) {
+    return len;
+  }
+  long status = abiSyscall(77L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::mkdirRaw(string path): long {
+  long bits = obr::abi::bytes();
+  long len = abiCString(path, bits, AbiPathMax);
+  if (len < 0L) {
+    return len;
+  }
+  long status = abiSyscall(74L, bits / 8L, 493L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::rmdirRaw(string path): long {
+  long bits = obr::abi::bytes();
+  long len = abiCString(path, bits, AbiPathMax);
+  if (len < 0L) {
+    return len;
+  }
+  long status = abiSyscall(76L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::yieldOnce(): long {
+  return abiSyscall(97L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::umask(long mode): long {
+  long old = abiSyscall(85L, mode, 0L, 0L, 0L, 0L, 0L);
+  if (old < 0L) {
+    return obr::status::fromKernel(old);
+  }
+  return old;
+}
+
+deRfun obr::abi::pipePair(long* reading, long* writing): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(18L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *reading = memory::load64(bits);
+  *writing = memory::load64(bits + 64L);
+  return 0L;
+}
+
+deRfun obr::abi::clockSleep(long seconds, long nanoseconds, long* leftSeconds, long* leftNanos): long {
+  long bits = obr::abi::bytes();
+  long rem = bits + 16L * 8L;
+  memory::store64(seconds, bits);
+  memory::store64(nanoseconds, bits + 64L);
+  long status = abiSyscall(93L, 0L, 0L, bits / 8L, rem / 8L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *leftSeconds = memory::load64(rem);
+  *leftNanos = memory::load64(rem + 64L);
+  return 0L;
+}
+
+deRfun obr::abi::consoleLine(string* out): long {
+  *out = "";
+  long status = obr::os::svc(91L);
+  if (status != 0L) {
+    return status;
+  }
+  long home = obr::abi::home();
+  long count = memory::load64(home + 320L);
+  if (count < 0L || count > 262144L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (count == 0L) {
+    return 0L;
+  }
+  long ok = 0L;
+  string text = obr::text::decode(obr::abi::bytes(), count, &ok);
+  if (ok != 1L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  *out = text;
+  return 0L;
+}
+
+deRfun obr::abi::getLimit(long resource, long* current, long* maximum): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(89L, resource, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *current = memory::load64(bits);
+  *maximum = memory::load64(bits + 64L);
+  return 0L;
+}
+
+deRfun obr::abi::setLimit(long resource, long current, long maximum): long {
+  long bits = obr::abi::bytes();
+  memory::store64(current, bits);
+  memory::store64(maximum, bits + 64L);
+  long status = abiSyscall(90L, resource, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::getAffinity(long selector, long* mask): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(162L, selector, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *mask = memory::load64(bits);
+  return 0L;
+}
+
+deRfun obr::abi::setAffinity(long selector, long mask): long {
+  long status = abiSyscall(161L, selector, mask, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::procCount(): long {
+  return abiSyscall(154L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::procRead(long index, long* pid, long* ppid, long* user, long* state, long* core, long* code): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(155L, index, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *pid = memory::load64(bits);
+  *ppid = memory::load64(bits + 64L);
+  *user = memory::load64(bits + 128L);
+  *state = memory::load64(bits + 192L);
+  *core = memory::load64(bits + 256L);
+  *code = memory::load64(bits + 320L);
+  return 0L;
+}
+
+deRfun obr::abi::sessionCount(): long {
+  return abiSyscall(150L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::sessionRead(long index, long* pid, long* user, long* tty, long* sid, long* state, long* start, long* end): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(151L, index, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *pid = memory::load64(bits);
+  *user = memory::load64(bits + 64L);
+  *tty = memory::load64(bits + 128L);
+  *sid = memory::load64(bits + 192L);
+  *state = memory::load64(bits + 256L);
+  *start = memory::load64(bits + 320L);
+  *end = memory::load64(bits + 384L);
+  return 0L;
+}
+
+deRfun obr::abi::vfsInfo(long* limit, long* used): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(157L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *limit = memory::load64(bits);
+  *used = memory::load64(bits + 64L);
+  return 0L;
+}
+
+deRfun obr::abi::memInfo(long* total, long* free): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(156L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *total = memory::load64(bits);
+  *free = memory::load64(bits + 64L);
+  return 0L;
+}
+
+deRfun obr::abi::spawnRaw(string path, long stdIn, long stdOut, long core): long {
+  long home = obr::abi::home();
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  long child = abiSyscall(110L, obr::proc::path(home), 0L, stdIn, stdOut, core, 0L);
+  if (child >= 1L) {
+    return child;
+  }
+  if (child == 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return obr::status::fromKernel(child);
+}
+
+deRfun obr::abi::execRaw(string path): long {
+  long bits = obr::abi::bytes();
+  long len = abiCString(path, bits, AbiPathMax);
+  if (len < 0L) {
+    return len;
+  }
+  long status = abiSyscall(35L, bits / 8L, 0L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::reapLegacy(long* status): long {
+  *status = 0L;
+  long code = 0L;
+  long pid = obr::abi::wait(0L, &code);
+  if (pid < 1L) {
+    if (pid == 0L) {
+      return (long)obr::status::Status::Io;
+    }
+    return pid;
+  }
+  *status = code * 256L;
+  return pid;
+}
+
+deRfun obr::abi::runLegacy(string path, array[string] argv, long* exitCode): long {
+  *exitCode = 0L;
+  long argc = (long)length(argv);
+  if (argc < 1L || argc > AbiArgSlots) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long total = 0L;
+  int i = 0;
+  while (i < (int)argc) {
+    long span = abiTextOctets(argv[i]);
+    if (span < 0L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    if (span > AbiArgOctets || total > AbiArgOctets - span) {
+      return (long)obr::status::Status::TooBig;
+    }
+    total = total + span;
+    i = i + 1;
+  }
+  long home = obr::abi::home();
+  long put = abiPathPut(path);
+  if (put != 0L) {
+    return put;
+  }
+  long base = home + AbiArgBlockBits;
+  array[long] saved = new array[long]((int)AbiArgWords);
+  abiSaveArgBlock(base, saved);
+  memory::store64(argc, base + AbiArgCountAt);
+  memory::store64(total, base + AbiArgBytesAt);
+  long filled = 0L;
+  i = 0;
+  while (i < (int)argc) {
+    string item = argv[i];
+    long span = obr::text::span(item);
+    memory::store64(span, base + AbiArgLenAt + (long)i * 64L);
+    if (obr::text::encode(base + AbiArgTextAt + filled * 8L, span, item) != span) {
+      abiRestoreArgBlock(base, saved);
+      return (long)obr::status::Status::Invalid;
+    }
+    filled = filled + span;
+    i = i + 1;
+  }
+  long child = abiSyscall(110L, obr::proc::path(home), 0L, -1L, -1L, AbiRunCore, 0L);
+  abiRestoreArgBlock(base, saved);
+  if (child < 1L) {
+    if (child == 0L) {
+      return (long)obr::status::Status::Io;
+    }
+    return obr::status::fromKernel(child);
+  }
+  long code = 0L;
+  long waited = obr::abi::wait(0L, &code);
+  if (waited < 1L) {
+    return (long)obr::status::Status::Io;
+  }
+  *exitCode = code;
+  return 0L;
+}
+
+deRfun obr::abi::ptyNumber(long fd, long* number): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(111L, fd, AbiIoctlPtyNumber, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *number = memory::load64(bits);
+  return 0L;
+}
+
+deRfun obr::abi::ptyLatch(long fd, long held): long {
+  long bits = obr::abi::bytes();
+  memory::store64(held, bits);
+  long status = abiSyscall(111L, fd, AbiIoctlPtyLatch, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::termSwap(long fd, long mode, long* old): long {
+  long bits = obr::abi::bytes();
+  memory::store64(mode, bits);
+  long status = abiSyscall(111L, fd, AbiIoctlDrain, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  *old = status;
+  return 0L;
+}
+
+deRfun obr::abi::termFlush(long fd, long mode, long* old): long {
+  long bits = obr::abi::bytes();
+  memory::store64(mode, bits);
+  long status = abiSyscall(111L, fd, AbiIoctlFlush, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  *old = status;
+  return 0L;
+}
+
+deRfun obr::abi::ptyForeground(long fd, long* group): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(111L, fd, AbiIoctlPtyFg, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *group = memory::load64(bits);
+  return 0L;
+}
+
+deRfun obr::abi::ptySetForeground(long fd, long group): long {
+  long bits = obr::abi::bytes();
+  memory::store64(group, bits);
+  long status = abiSyscall(111L, fd, AbiIoctlPtySetFg, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::winSizeFields(long fd, long* rows, long* cols, long* third, long* fourth): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(111L, fd, AbiIoctlTermSize, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *rows = memory::load64(bits);
+  *cols = memory::load64(bits + 64L);
+  *third = memory::load64(bits + 128L);
+  *fourth = memory::load64(bits + 192L);
+  return 0L;
+}
+
+deRfun obr::abi::winPlace(long fd, long rows, long cols): long {
+  long bits = obr::abi::bytes();
+  memory::store64(rows, bits);
+  memory::store64(cols, bits + 64L);
+  long status = abiSyscall(111L, fd, AbiIoctlWinPlace, bits / 8L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+/* ---------- 环境块 ---------- */
+
+deRfun abiEnvBase(): long {
+  return obr::abi::home() + AbiArgBlockBits;
+}
+
+deRfun abiEnvByte(long addr): long {
+  long value = memory::loadOctet(addr);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun abiEnvScalarOk(long cp): long {
+  if (cp < 0L || cp > 1114111L) {
+    return 0L;
+  }
+  if (cp >= 55296L && cp <= 57343L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun abiEnvTake(long at, long len, long cursor, long expect): long {
+  if (cursor < 0L || cursor >= len) {
+    return -1L;
+  }
+  if (abiEnvByte(at + cursor * 8L) != expect) {
+    return -1L;
+  }
+  return cursor + 1L;
+}
+
+deRfun abiEnvFit(long at, long len, long cursor, long scalar): long {
+  if (scalar < 128L) {
+    return abiEnvTake(at, len, cursor, scalar);
+  }
+  if (scalar < 2048L) {
+    long step = abiEnvTake(at, len, cursor, scalar / 64L + 192L);
+    if (step < 0L) {
+      return -1L;
+    }
+    return abiEnvTake(at, len, step, scalar % 64L + 128L);
+  }
+  if (scalar < 65536L) {
+    long step = abiEnvTake(at, len, cursor, scalar / 4096L + 224L);
+    if (step < 0L) {
+      return -1L;
+    }
+    step = abiEnvTake(at, len, step, (scalar / 64L) % 64L + 128L);
+    if (step < 0L) {
+      return -1L;
+    }
+    return abiEnvTake(at, len, step, scalar % 64L + 128L);
+  }
+  long step = abiEnvTake(at, len, cursor, scalar / 262144L + 240L);
+  if (step < 0L) {
+    return -1L;
+  }
+  step = abiEnvTake(at, len, step, (scalar / 4096L) % 64L + 128L);
+  if (step < 0L) {
+    return -1L;
+  }
+  step = abiEnvTake(at, len, step, (scalar / 64L) % 64L + 128L);
+  if (step < 0L) {
+    return -1L;
+  }
+  return abiEnvTake(at, len, step, scalar % 64L + 128L);
+}
+
+deRfun abiEnvMark(long at, long len, string name): long {
+  long count = (long)length(name);
+  long cursor = 0L;
+  long index = 0L;
+  while (index < count) {
+    long next = abiEnvFit(at, len, cursor, (long)name[(int)index]);
+    if (next < 0L) {
+      return -1L;
+    }
+    cursor = next;
+    index = index + 1L;
+  }
+  return abiEnvTake(at, len, cursor, 61L);
+}
+
+deRfun abiEnvPut(long at, long room, string name, string value): long {
+  long nameSpan = obr::text::span(name);
+  long valueSpan = obr::text::span(value);
+  if (nameSpan < 1L || valueSpan < 0L) {
+    return -1L;
+  }
+  if (nameSpan > AbiEnvOctets || valueSpan > AbiEnvOctets) {
+    return -1L;
+  }
+  long need = nameSpan + 1L + valueSpan;
+  if (need > room || need > AbiEnvOctets) {
+    return -1L;
+  }
+  long wrote = obr::text::encode(at, nameSpan, name);
+  if (wrote != nameSpan) {
+    return -1L;
+  }
+  memory::storeOctet(61L, at + nameSpan * 8L);
+  if (valueSpan == 0L) {
+    return need;
+  }
+  wrote = obr::text::encode(at + (nameSpan + 1L) * 8L, valueSpan, value);
+  if (wrote != valueSpan) {
+    return -1L;
+  }
+  return need;
+}
+
+deRfun abiEnvEquals(long at, long len): long {
+  long index = 0L;
+  while (index < len) {
+    if (abiEnvByte(at + index * 8L) == 61L) {
+      return index;
+    }
+    index = index + 1L;
+  }
+  return -1L;
+}
+
+deRfun obr::abi::envCount(long* entries): long {
+  long base = abiEnvBase();
+  long count = memory::load64(base + AbiEnvCountAt);
+  if (count < 0L || count > AbiEnvSlots) {
+    return (long)obr::status::Status::Invalid;
+  }
+  *entries = count;
+  return 0L;
+}
+
+deRfun obr::abi::envNameAt(long index, string* out): long {
+  *out = "";
+  if (index < 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long base = abiEnvBase();
+  long entries = memory::load64(base + AbiEnvCountAt);
+  if (entries < 0L || entries > AbiEnvSlots || index >= entries) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long filled = 0L;
+  long cursor = 0L;
+  while (cursor <= index) {
+    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
+    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
+      return (long)obr::status::Status::Invalid;
+    }
+    long at = base + AbiEnvBytesAt + filled * 8L;
+    if (cursor == index) {
+      long mark = abiEnvEquals(at, len);
+      if (mark < 0L) {
+        return (long)obr::status::Status::Invalid;
+      }
+      long ok = 0L;
+      string name = obr::text::decode(at, mark, &ok);
+      if (ok != 1L) {
+        return (long)obr::status::Status::Invalid;
+      }
+      *out = name;
+      return 0L;
+    }
+    filled = filled + len;
+    cursor = cursor + 1L;
+  }
+  return (long)obr::status::Status::Invalid;
+}
+
+deRfun obr::abi::envGet(string name, string* out): long {
+  *out = "";
+  long count = (long)length(name);
+  long index = 0L;
+  while (index < count) {
+    if (abiEnvScalarOk((long)name[(int)index]) == 0L) {
+      return (long)obr::status::Status::Invalid;
+    }
+    index = index + 1L;
+  }
+  long base = abiEnvBase();
+  long entries = memory::load64(base + AbiEnvCountAt);
+  if (entries < 0L || entries > AbiEnvSlots) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long cursor = 0L;
+  long filled = 0L;
+  while (cursor < entries) {
+    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
+    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
+      return (long)obr::status::Status::Invalid;
+    }
+    long at = base + AbiEnvBytesAt + filled * 8L;
+    long mark = abiEnvMark(at, len, name);
+    if (mark >= 0L) {
+      long ok = 0L;
+      string value = obr::text::decode(at + mark * 8L, len - mark, &ok);
+      if (ok != 1L) {
+        return (long)obr::status::Status::Invalid;
+      }
+      *out = value;
+      return 0L;
+    }
+    filled = filled + len;
+    cursor = cursor + 1L;
+  }
+  return (long)obr::status::Status::Missing;
+}
+
+deRfun obr::abi::envSet(string name, string value): long {
+  long count = (long)length(name);
+  if (count == 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long nameSpan = obr::text::span(name);
+  long valueSpan = obr::text::span(value);
+  if (nameSpan < 1L || valueSpan < 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (nameSpan > AbiEnvOctets || valueSpan > AbiEnvOctets) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long need = nameSpan + 1L + valueSpan;
+  if (need > AbiEnvOctets) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long base = abiEnvBase();
+  long entries = memory::load64(base + AbiEnvCountAt);
+  if (entries < 0L || entries > AbiEnvSlots) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long cursor = 0L;
+  long filled = 0L;
+  long found = -1L;
+  long foundAt = 0L;
+  long foundLen = 0L;
+  while (cursor < entries) {
+    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
+    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
+      return (long)obr::status::Status::Invalid;
+    }
+    if (found < 0L) {
+      long at = base + AbiEnvBytesAt + filled * 8L;
+      long mark = abiEnvMark(at, len, name);
+      if (mark >= 0L) {
+        found = cursor;
+        foundAt = filled;
+        foundLen = len;
+      }
+    }
+    filled = filled + len;
+    cursor = cursor + 1L;
+  }
+  long region = base + AbiEnvBytesAt;
+  if (found >= 0L) {
+    long delta = need - foundLen;
+    if (delta > 0L && filled > AbiEnvOctets - delta) {
+      return (long)obr::status::Status::Invalid;
+    }
+    if (delta != 0L) {
+      long tailFrom = foundAt + foundLen;
+      long tailCount = filled - tailFrom;
+      if (tailCount > 0L) {
+        long moved = memory::move(region + (tailFrom + delta) * 8L, region + tailFrom * 8L, tailCount);
+        if (moved != tailCount) {
+          return (long)obr::status::Status::Invalid;
+        }
+      }
+    }
+    long wrote = abiEnvPut(region + foundAt * 8L, need, name, value);
+    if (wrote != need) {
+      return (long)obr::status::Status::Invalid;
+    }
+    memory::store64(need, base + AbiEnvLenAt + found * 64L);
+    return 0L;
+  }
+  if (entries >= AbiEnvSlots || filled > AbiEnvOctets - need) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long wrote = abiEnvPut(region + filled * 8L, need, name, value);
+  if (wrote != need) {
+    return (long)obr::status::Status::Invalid;
+  }
+  memory::store64(need, base + AbiEnvLenAt + entries * 64L);
+  memory::store64(entries + 1L, base + AbiEnvCountAt);
+  return 0L;
+}
+
+deRfun obr::abi::envClear(string name): long {
+  long count = (long)length(name);
+  if (count == 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long nameSpan = obr::text::span(name);
+  if (nameSpan < 1L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long base = abiEnvBase();
+  long entries = memory::load64(base + AbiEnvCountAt);
+  if (entries < 0L || entries > AbiEnvSlots) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long cursor = 0L;
+  long filled = 0L;
+  long found = -1L;
+  long foundAt = 0L;
+  long foundLen = 0L;
+  while (cursor < entries) {
+    long len = memory::load64(base + AbiEnvLenAt + cursor * 64L);
+    if (len < 0L || len > AbiEnvOctets || filled > AbiEnvOctets - len) {
+      return (long)obr::status::Status::Invalid;
+    }
+    if (found < 0L) {
+      long at = base + AbiEnvBytesAt + filled * 8L;
+      long mark = abiEnvMark(at, len, name);
+      if (mark >= 0L) {
+        found = cursor;
+        foundAt = filled;
+        foundLen = len;
+      }
+    }
+    filled = filled + len;
+    cursor = cursor + 1L;
+  }
+  if (found < 0L) {
+    return (long)obr::status::Status::Missing;
+  }
+  long region = base + AbiEnvBytesAt;
+  long tailFrom = foundAt + foundLen;
+  long tailCount = filled - tailFrom;
+  if (tailCount > 0L) {
+    long moved = memory::move(region + foundAt * 8L, region + tailFrom * 8L, tailCount);
+    if (moved != tailCount) {
+      return (long)obr::status::Status::Invalid;
+    }
+  }
+  long index = found;
+  while (index + 1L < entries) {
+    long next = memory::load64(base + AbiEnvLenAt + (index + 1L) * 64L);
+    memory::store64(next, base + AbiEnvLenAt + index * 64L);
+    index = index + 1L;
+  }
+  memory::store64(entries - 1L, base + AbiEnvCountAt);
+  return 0L;
+}
+
+/* ---------- 审计、票据、登录记录与熵源 ---------- */
+
+deRfun obr::abi::auditCount(): long {
+  return abiSyscall(121L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::auditRead(long index, long* seq, long* pid, long* kind, long* arg0, long* arg1, long* result): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(120L, index, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *seq = memory::load64(bits);
+  *pid = memory::load64(bits + 64L);
+  *kind = memory::load64(bits + 128L);
+  *arg0 = memory::load64(bits + 192L);
+  *arg1 = memory::load64(bits + 256L);
+  *result = memory::load64(bits + 320L);
+  return 0L;
+}
+
+deRfun obr::abi::authMint(long uid, long gid, long ttyFd, long purpose): long {
+  long status = abiSyscall(98L, uid, gid, ttyFd, purpose, 0L, 0L);
+  if (status >= 0L) {
+    return status;
+  }
+  return obr::status::fromKernel(status);
+}
+
+deRfun obr::abi::authCommit(long token, long flags, long sessionFd): long {
+  long bits = obr::abi::bytes();
+  memory::store64(16L, bits);
+  memory::store64(flags, bits + 64L);
+  memory::store64(sessionFd, bits + 128L);
+  memory::store64(0L, bits + 192L);
+  long status = abiSyscall(99L, token, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::wtmpCount(): long {
+  return abiSyscall(152L, 0L, 0L, 0L, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::wtmpRead(long index, long* pid, long* user, long* tty, long* state, long* at, long* seq): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(153L, index, bits / 8L, 0L, 0L, 0L, 0L);
+  if (status < 0L) {
+    return obr::status::fromKernel(status);
+  }
+  if (status != 0L) {
+    return (long)obr::status::Status::Io;
+  }
+  *pid = memory::load64(bits);
+  *user = memory::load64(bits + 64L);
+  *tty = memory::load64(bits + 128L);
+  *state = memory::load64(bits + 192L);
+  *at = memory::load64(bits + 256L);
+  *seq = memory::load64(bits + 320L);
+  return 0L;
+}
+
+deRfun obr::abi::entropyRaw(long count, long flags): long {
+  long bits = obr::abi::bytes();
+  return abiSyscall(112L, bits / 8L, count, flags, 0L, 0L, 0L);
+}
+
+deRfun obr::abi::entropyTake(long count, long flags, string* out): long {
+  *out = "";
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(112L, bits / 8L, count, flags, 0L, 0L, 0L);
+  if (status != count) {
+    return status;
+  }
+  if (count == 0L) {
+    return 0L;
+  }
+  long ok = 0L;
+  string text = obr::text::decode(bits, count, &ok);
+  if (ok != 1L) {
+    return -1L;
+  }
+  *out = text;
+  return count;
+}
+
+deRfun obr::abi::entropyWord(long count, long flags, long wordIndex, long* word): long {
+  long bits = obr::abi::bytes();
+  long status = abiSyscall(112L, bits / 8L, count, flags, 0L, 0L, 0L);
+  if (status != count) {
+    return status;
+  }
+  *word = memory::load64(bits + wordIndex * 64L);
+  return count;
+}
+
+deRfun obr::abi::syscallRaw(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
+  return abiSyscall(nr, a0, a1, a2, a3, a4, a5);
+}
+
+/* 以一对阻塞管道描述符实现互斥锁：空管道等待，持锁者写回一个字节释放。 */
+deRfun obr::abi::lockCreate(long* reader, long* writer): long {
+  long reading = 0L;
+  long writing = 0L;
+  long status = obr::abi::pipePair(&reading, &writing);
+  if (status != 0L) {
+    return status;
+  }
+  long home = obr::abi::home();
+  long bits = obr::abi::bytes();
+  memory::storeOctet(1L, bits);
+  long wrote = obr::proc::writeFrom(home, writing, 0L, bits, 1L);
+  if (wrote != 0L) {
+    obr::proc::close(home, reading);
+    obr::proc::close(home, writing);
+    return obr::status::fromKernel(wrote);
+  }
+  long count = obr::proc::slot(home, 320L);
+  if (count != 1L) {
+    obr::proc::close(home, reading);
+    obr::proc::close(home, writing);
+    return (long)obr::status::Status::Io;
+  }
+  *reader = reading;
+  *writer = writing;
+  return 0L;
+}
+
+deRfun obr::abi::lockAcquire(long reader): long {
+  long home = obr::abi::home();
+  long bits = obr::abi::bytes();
+  long status = obr::proc::readInto(home, reader, 0L, bits, 1L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long count = obr::proc::slot(home, 320L);
+  if (count == 0L) {
+    return (long)obr::status::Status::BrokenPipe;
+  }
+  if (count != 1L) {
+    return (long)obr::status::Status::Io;
+  }
+  long unit = memory::loadOctet(bits);
+  unit = unit & 255L;
+  if (unit != 1L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::lockRelease(long writer): long {
+  long home = obr::abi::home();
+  long bits = obr::abi::bytes();
+  memory::storeOctet(1L, bits);
+  long status = obr::proc::writeFrom(home, writer, 0L, bits, 1L);
+  if (status != 0L) {
+    return obr::status::fromKernel(status);
+  }
+  long count = obr::proc::slot(home, 320L);
+  if (count == 0L) {
+    return (long)obr::status::Status::BrokenPipe;
+  }
+  if (count != 1L) {
+    return (long)obr::status::Status::Io;
+  }
+  return 0L;
+}
+
+deRfun obr::abi::writeTextDirect(long fd, string text): long {
+  long count = obr::text::span(text);
+  if (count < 0L) {
+    return (long)obr::status::Status::Invalid;
+  }
+  if (count == 0L) {
+    return 0L;
+  }
+  long home = obr::abi::home();
+  long bits = count * 8L;
+  long scratch = obr::proc::alloc(home, bits);
+  if (scratch == 0L || scratch < home) {
+    return (long)obr::status::Status::NoMemory;
+  }
+  defer obr::proc::free(home, scratch, bits);
+  if (obr::text::encode(scratch, count, text) != count) {
+    return (long)obr::status::Status::Invalid;
+  }
+  long sent = 0L;
+  while (sent < count) {
+    long chunk = count - sent;
+    if (chunk > AbiDirectWriteOctets) {
+      chunk = AbiDirectWriteOctets;
+    }
+    long status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
+    if (status != 0L) {
+      return obr::status::fromKernel(status);
+    }
+    long wrote = obr::proc::slot(home, 320L);
+    if (wrote < 1L || wrote > chunk) {
+      return (long)obr::status::Status::Io;
+    }
+    sent = sent + wrote;
+  }
+  return sent;
+}

@@ -109,6 +109,26 @@ deRfun zxd2RealOk(): long {
   return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealOk * 64L);
 }
 
+deRfun zxd2RealStatus(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealStatus * 64L);
+}
+
+deRfun zxd2RealDetail(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealDetail * 64L);
+}
+
+deRfun zxd2RealWait(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealWait * 64L);
+}
+
+deRfun zxd2RealError(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealError * 64L);
+}
+
+deRfun zxd2RealDeviceStatus(): long {
+  return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::RealDeviceStatus * 64L);
+}
+
 deRfun zxd2BigPaLo(): long {
   return memory::load64((long)Zxd2Witness::Base + (long)Zxd2Witness::BigPaLo * 64L);
 }
@@ -136,6 +156,14 @@ deRfun zxd2LastSlot(): long {
 
 deRfun zxd2LastUsed(): long {
   return zxd2State()[2];
+}
+
+deRfun zxd2LastDetail(): long {
+  return zxd2State()[5];
+}
+
+deRfun zxd2LastWait(): long {
+  return zxd2State()[6];
 }
 
 deRfun zxd2ResultWord(long slot, long word): long {
@@ -168,6 +196,8 @@ deRfun zxd2Submit(long queue, long op, long inPtr, long inCount, long outCount, 
   tails[queue] = seq + 1L;
   state[3] = slot;
   state[4] = (long)Zxd2Reg::ResultRing + queue * (long)Zxd2Reg::ResultRingStride;
+  state[5] = 0L;
+  state[6] = 0L;
   long doorbell = (long)Zxd2Reg::QueueRegBase + queue * (long)Zxd2Reg::QueueStride + (long)Zxd2Reg::QueueSqTail;
   zxd2Write(doorbell, tails[queue]);
   long spins = 0L;
@@ -175,6 +205,7 @@ deRfun zxd2Submit(long queue, long op, long inPtr, long inCount, long outCount, 
     obr::os::dwell(1L);
     spins = spins + 1L;
   }
+  state[6] = spins;
   if (zxd2Done() != 1L) {
     state[1] = -1L;
     state[2] = 0L;
@@ -189,6 +220,7 @@ deRfun zxd2Submit(long queue, long op, long inPtr, long inCount, long outCount, 
   }
   state[1] = zxd2Get64(cq + 32L);
   state[2] = zxd2Get64(cq + 40L);
+  state[5] = zxd2Get64(cq + 48L);
   return state[1];
 }
 
@@ -331,6 +363,11 @@ deRfun zxd2Init(): long {
   memory::store64(0L, witness + (long)Zxd2Witness::BigOk * 64L);
   memory::store64(0L, witness + (long)Zxd2Witness::RealUsed * 64L);
   memory::store64(0L, witness + (long)Zxd2Witness::RealOk * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealStatus * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealDetail * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealWait * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealError * 64L);
+  memory::store64(0L, witness + (long)Zxd2Witness::RealDeviceStatus * 64L);
   memory::store64(0L, witness + (long)Zxd2Witness::BigPaLo * 64L);
   memory::store64(0L, witness + (long)Zxd2Witness::BigPaHi * 64L);
   long rw = 0L;
@@ -624,7 +661,14 @@ deRfun zxd2Init(): long {
   zxd2Put64((long)Zxd2Reg::InputRing + 0L, h4);
   zxd2Put64((long)Zxd2Reg::InputRing + 8L, 0L);
   zxd2Put64((long)Zxd2Reg::InputRing + 16L, 536870912L);
-  if (zxd2RequestBulk(1L, 2L, (long)Zxd2Reg::InputRing, 24L, 536870912L) != 0L) {
+  long realStatus = zxd2RequestBulk(1L, 2L, (long)Zxd2Reg::InputRing, 24L, 536870912L);
+  memory::store64(realStatus, witness + (long)Zxd2Witness::RealStatus * 64L);
+  memory::store64(zxd2LastUsed(), witness + (long)Zxd2Witness::RealUsed * 64L);
+  memory::store64(zxd2LastDetail(), witness + (long)Zxd2Witness::RealDetail * 64L);
+  memory::store64(zxd2LastWait(), witness + (long)Zxd2Witness::RealWait * 64L);
+  memory::store64(zxd2Read((long)Zxd2Reg::Error), witness + (long)Zxd2Witness::RealError * 64L);
+  memory::store64(zxd2Read((long)Zxd2Reg::Status), witness + (long)Zxd2Witness::RealDeviceStatus * 64L);
+  if (realStatus != 0L) {
     return -59L;
   }
   if (zxd2LastUsed() != 536870912L) {
@@ -635,7 +679,6 @@ deRfun zxd2Init(): long {
       || zxd2Read((long)Zxd2Reg::BigTailLo) != 0x9ABCDEF0L) {
     return -61L;
   }
-  memory::store64(536870912L, witness + (long)Zxd2Witness::RealUsed * 64L);
   memory::store64(1L, witness + (long)Zxd2Witness::RealOk * 64L);
   zxd2Put64((long)Zxd2Reg::InputRing, h4);
   if (zxd2Request(1L, 5L, (long)Zxd2Reg::InputRing, 8L, 0L) != 0L

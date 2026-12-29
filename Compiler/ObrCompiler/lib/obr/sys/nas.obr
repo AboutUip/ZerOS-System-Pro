@@ -647,6 +647,146 @@ deRfun obr::nas::statMeta64At(long path, long* kind, long* size, long* mode, lon
   return 0L;
 }
 
+/* ZNP2 statx：320 B 应答。字节 0 种类，8 大小 u64，16 mtimeNs i64，
+   24 mode u32，28 uid，32 gid，36 dev，40 ino u64，48 nlink u32，
+   52 generation u64，60 ctxLen u16，64 起安全上下文。 */
+deRfun obr::nas::statxAt(long path, long* kind, long* size, long* mode, long* uid, long* gid, long* dev, long* ino, long* nlink, long ctxBits, long ctxCap, long* ctxLen): long {
+  *kind = 0L;
+  *size = 0L;
+  *mode = 0L;
+  *uid = 0L;
+  *gid = 0L;
+  *dev = 0L;
+  *ino = 0L;
+  *nlink = 1L;
+  *ctxLen = 0L;
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > NasPathMax) {
+    return 7L;
+  }
+  nasHead(17L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  long n = nasSubmit(end, 320L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n != 320L) {
+    return 8L;
+  }
+  long base = nasReplyAt();
+  *kind = nasU8(base);
+  *size = nasReadSigned(base + 64L);
+  long mtimeNs = nasReadSigned(base + 128L);
+  *mode = nasRead32(base + 192L);
+  *uid = nasRead32(base + 224L);
+  *gid = nasRead32(base + 256L);
+  *dev = nasRead32(base + 288L);
+  *ino = nasReadSigned(base + 320L);
+  *nlink = nasRead32(base + 384L);
+  long count = nasU8(base + 480L) + nasU8(base + 488L) * 256L;
+  if (count > 255L) { count = 255L; }
+  long copy = count;
+  if (copy > ctxCap) { copy = ctxCap; }
+  if (ctxBits > 0L && ctxCap > 0L) {
+    long i = 0L;
+    while (i < copy) {
+      memory::storeOctet(nasU8(base + 512L + i * 8L), ctxBits + i * 8L);
+      i = i + 1L;
+    }
+  }
+  *ctxLen = copy;
+  memory::store64(mtimeNs / 1000000L, nasMeta(7L));
+  return 0L;
+}
+
+deRfun obr::nas::getxattrAt(long path, string name, long outBits, long outCap, long* got): long {
+  *got = 0L;
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > NasPathMax) {
+    return 7L;
+  }
+  long cap = outCap;
+  if (cap < 0L) { cap = 0L; }
+  if (cap > 65536L) { cap = 65536L; }
+  nasHead(18L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  end = nasPutString(end, name);
+  long n = nasSubmit(end, cap);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n > cap || n > 65536L) {
+    return 8L;
+  }
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet(nasU8(nasReplyAt() + i * 8L), outBits + i * 8L);
+    i = i + 1L;
+  }
+  *got = n;
+  return 0L;
+}
+
+deRfun obr::nas::setxattrAt(long path, string name, long valueBits, long valueLen): long {
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > NasPathMax || valueLen < 0L || valueLen > 65536L) {
+    return 7L;
+  }
+  nasHead(19L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  end = nasPutString(end, name);
+  if (valueLen > 0L) {
+    memory::move(nasAskAt() + end * 8L, valueBits, valueLen);
+  }
+  long n = nasSubmit(end + valueLen, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
+deRfun obr::nas::listxattrAt(long path, long outBits, long outCap, long* got): long {
+  *got = 0L;
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > NasPathMax) {
+    return 7L;
+  }
+  long cap = outCap;
+  if (cap < 0L) { cap = 0L; }
+  if (cap > 65536L) { cap = 65536L; }
+  nasHead(20L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  long n = nasSubmit(end, cap);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  if (n > cap || n > 65536L) {
+    return 8L;
+  }
+  long i = 0L;
+  while (i < n) {
+    memory::storeOctet(nasU8(nasReplyAt() + i * 8L), outBits + i * 8L);
+    i = i + 1L;
+  }
+  *got = n;
+  return 0L;
+}
+
+deRfun obr::nas::removexattrAt(long path, string name): long {
+  long raw = memory::load64(path);
+  if (raw < 0L || raw > NasPathMax) {
+    return 7L;
+  }
+  nasHead(21L, 0L, 0L, 0L);
+  long end = nasPutCounted(8L, path + 64L, raw);
+  end = nasPutString(end, name);
+  long n = nasSubmit(end, 0L);
+  if (n < 0L) {
+    return 0L - n;
+  }
+  return 0L;
+}
+
 deRfun obr::nas::openAt(long path, long mode, long* handle): long {
   *handle = 0L;
   if (mode < 0L || mode > 3L) {

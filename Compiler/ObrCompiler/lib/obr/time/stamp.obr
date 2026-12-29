@@ -1,0 +1,41 @@
+/* 统一时间接口；时钟缓冲与系统调用细节留在私有 ABI。 */
+import obr.time.stamp;
+import obr.abi.core;
+import obr.sys.status;
+
+@Fails deRfun obr::stamp::realtime(): obr::stamp::Instant {
+  long seconds = 0L;
+  long nanos = 0L;
+  long status = obr::abi::realtime(&seconds, &nanos);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  obr::stamp::Instant out;
+  out.seconds = seconds;
+  out.nanos = nanos;
+  return out;
+}
+
+@Fails deRfun obr::stamp::monotonic(): long {
+  long value = obr::abi::monotonicMs();
+  if (value < 0L) {
+    throw fail.of((obr::status::Status)value);
+  }
+  return value;
+}
+
+@Fails deRfun obr::stamp::sleep(long seconds, long nanoseconds): void {
+  long status = obr::abi::sleepNanos(seconds, nanoseconds);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::stamp::sleepMilliseconds(long milliseconds): void {
+  if (milliseconds < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long seconds = milliseconds / 1000L;
+  long nanos = (milliseconds % 1000L) * 1000000L;
+  obr::stamp::sleep(seconds, nanos)?;
+}

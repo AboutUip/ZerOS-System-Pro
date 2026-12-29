@@ -32,6 +32,13 @@ deRfun statAt(long path, long* kind, long* size): long;
 deRfun statMetaAt(long path, long* kind, long* size, long* mode, long* uid, long* gid): long;
 /* ZNP2 64 位大小与元数据；mtimeNs 转为 Unix 毫秒写入 statStamp。 */
 deRfun statMeta64At(long path, long* kind, long* size, long* mode, long* uid, long* gid): long;
+/* ZNP2 statx: full 12-bit mode, stable dev/ino/nlink, and security context. */
+deRfun statxAt(long path, long* kind, long* size, long* mode, long* uid, long* gid, long* dev, long* ino, long* nlink, long ctxBits, long ctxCap, long* ctxLen): long;
+/* ZNP2 extended attributes; path is a counted bit-address string, name is a string. */
+deRfun getxattrAt(long path, string name, long outBits, long outCap, long* got): long;
+deRfun setxattrAt(long path, string name, long valueBits, long valueLen): long;
+deRfun listxattrAt(long path, long outBits, long outCap, long* got): long;
+deRfun removexattrAt(long path, string name): long;
 deRfun openAt(long path, long mode, long* handle): long;
 deRfun mkdirAt(long path): long;
 deRfun unlinkAt(long path): long;

@@ -1,0 +1,8 @@
+# 路径相对本文件。公开无 home 统一目录接口。
+module obr.fs.directory
+impl directory.obr
+impl info.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr

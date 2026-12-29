@@ -1,0 +1,45 @@
+/* 统一路径元数据；窗口、结果槽与旧服务状态转换都留在私有 ABI。 */
+import obr.fs.info;
+import obr.abi.core;
+import obr.sys.status;
+
+deRfun infoKind(long raw): obr::info::Kind {
+  if (raw == 1L) { return obr::info::Kind::File; }
+  if (raw == 2L) { return obr::info::Kind::Directory; }
+  if (raw == 3L) { return obr::info::Kind::Device; }
+  return obr::info::Kind::Unknown;
+}
+
+@Fails deRfun obr::info::stat(string path): obr::info::Info {
+  long kind = 0L;
+  long size = 0L;
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long dev = 0L;
+  long ino = 0L;
+  long nlink = 0L;
+  long access = 0L;
+  long modify = 0L;
+  long change = 0L;
+  string context = "";
+  long status = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
+    &dev, &ino, &nlink, &access, &modify, &change, &context);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  obr::info::Info out;
+  out.kind = infoKind(kind);
+  out.size = size;
+  out.mode = mode;
+  out.uid = uid;
+  out.gid = gid;
+  out.dev = dev;
+  out.ino = ino;
+  out.nlink = nlink;
+  out.access = access;
+  out.modify = modify;
+  out.change = change;
+  out.context = context;
+  return out;
+}

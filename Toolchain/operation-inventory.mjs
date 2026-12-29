@@ -351,6 +351,7 @@ function buildInventory(root) {
     93: { disposition: "guest-combination", composedOf: [k("identity"), k("audit")], note: "sudo 查询由客机认证组合" },
     100: { disposition: "guest-combination", composedOf: [k("identity"), k("audit")], note: "account/auth service" },
     101: { disposition: "guest-combination", composedOf: [k("identity"), k("audit")], note: "service manager configuration, spawn and supervision" },
+    102: { disposition: "new-operation", newOperations: [op("ZNP2", "NPOperation", "statx"), op("ZNP2", "NPOperation", "getxattr"), op("ZNP2", "NPOperation", "setxattr"), op("ZNP2", "NPOperation", "listxattr"), op("ZNP2", "NPOperation", "removexattr")], note: "FS metadata statx, xattr/security labels and watch service" },
     156: { disposition: "guest-combination", composedOf: [k("budget"), op("ZPMM2", "PMMOperation", "usage")], note: "页统计由预算/物理内存用量组合" },
     167: { disposition: "guest-combination", composedOf: [k("stat"), k("budget")], note: "卷空间查询由 stat/预算组合" },
     168: { disposition: "new-operation", newOperations: [k("audit")] },

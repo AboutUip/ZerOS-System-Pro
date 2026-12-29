@@ -631,33 +631,22 @@ deRfun vfsPrefixNode(long address, long length): long {
   return -2L;
 }
 
-/* 由父目录路径 + 用户给出的名字构造动态节点路径。 */
+/* 由父目录路径 + 用户给出的名字构造动态节点路径。
+   名字独立解码后直接拼接，不与 ZXD2 等驱动共享固定 scratch。 */
 deRfun vfsMakePath(long parentNode, long nameAt, long nameLen): string {
   string base = vfsPathOf(parentNode);
-  long total = 0L;
-  long index = 0L;
-  while (index < (long)length(base)) {
-    memory::storeOctet((long)base[index], 630040000L + total * 8L);
-    total = total + 1L;
-    index = index + 1L;
-  }
-  if (total == 0L || memory::loadOctet(630040000L + (total - 1L) * 8L) != 47L) {
-    memory::storeOctet(47L, 630040000L + total * 8L);
-    total = total + 1L;
-  }
-  index = 0L;
-  while (index < nameLen) {
-    memory::storeOctet(memory::loadOctet(nameAt + index * 8L), 630040000L + total * 8L);
-    total = total + 1L;
-    index = index + 1L;
-  }
-  memory::storeOctet(0L, 630040000L + total * 8L);
   long ok = 0L;
-  string result = obr::text::decode(630040000L, total, &ok);
+  string name = obr::text::decode(nameAt, nameLen, &ok);
   if (ok != 1L) {
     return "";
   }
-  return result;
+  if ((long)length(base) == 0L) {
+    return "/" + name;
+  }
+  if ((long)base[(long)length(base) - 1L] != 47L) {
+    return base + "/" + name;
+  }
+  return base + name;
 }
 
 /* 按需生成 /dev/pts/N。十进制后缀一次构造，不依赖固定 scratch。 */
@@ -675,6 +664,114 @@ deRfun vfsPtyPath(long index): string {
   digits[count] = 48L + index % 10L;
   count = count + 1L;
   return "/dev/pts/" + obr::text::from(digits, count);
+}
+
+/* 将用户路径独立归一化为绝对计数字符串。内存地址以位计：dest+0 是 64 位长度，
+   dest+64 起是八位组；dest-64 的边带字保存末尾目录约束，避免改动 NAS counted ABI。
+   调用方须保留 dest 前 64 位，并给 counted 路径与 NUL 留出完整空间。 */
+deRfun vfsNormalizeUser(long cwd, long address, long dest): long {
+  long inputLength = 0L;
+  while (inputLength < VfsPathMax) {
+    if (memory::loadOctet(address * 8L + inputLength * 8L) == 0L) {
+      break;
+    }
+    inputLength = inputLength + 1L;
+  }
+  if (inputLength == 0L) { return -2L; }
+  if (inputLength >= VfsPathMax) { return -36L; }
+  long first = memory::loadOctet(address * 8L) & 255L;
+  string raw = "";
+  if (first == 47L) {
+    long i = 0L;
+    while (i < inputLength) {
+      raw = raw + (char)(memory::loadOctet(address * 8L + i * 8L) & 255L);
+      i = i + 1L;
+    }
+  } else {
+    if (cwd < 0L || cwd >= vfsCapacity() || vfsKind(cwd) != 1L) { return -2L; }
+    string base = vfsPathOf(cwd);
+    if ((long)length(base) < 1L) { return -2L; }
+    raw = base + "/";
+    long i = 0L;
+    while (i < inputLength) {
+      raw = raw + (char)(memory::loadOctet(address * 8L + i * 8L) & 255L);
+      i = i + 1L;
+    }
+  }
+  long last = inputLength - 1L;
+  long needDir = memory::loadOctet(address * 8L + last * 8L) == 47L ? 1L : 0L;
+  long lastStart = 0L;
+  long scan = 0L;
+  while (scan < inputLength) {
+    if (memory::loadOctet(address * 8L + scan * 8L) == 47L) {
+      lastStart = scan + 1L;
+    }
+    scan = scan + 1L;
+  }
+  long lastLength = inputLength - lastStart;
+  if (lastLength == 1L && memory::loadOctet(address * 8L + lastStart * 8L) == 46L) {
+    needDir = 1L;
+  }
+  if (lastLength == 2L && memory::loadOctet(address * 8L + lastStart * 8L) == 46L
+      && memory::loadOctet(address * 8L + (lastStart + 1L) * 8L) == 46L) {
+    needDir = 1L;
+  }
+  string out = "/";
+  long at = 0L;
+  long rawLength = (long)length(raw);
+  while (at < rawLength) {
+    while (at < rawLength && (long)raw[at] == 47L) { at = at + 1L; }
+    if (at >= rawLength) { break; }
+    long start = at;
+    while (at < rawLength && (long)raw[at] != 47L) { at = at + 1L; }
+    long count = at - start;
+    if (count == 1L && (long)raw[start] == 46L) { continue; }
+    if (count == 2L && (long)raw[start] == 46L && (long)raw[start + 1L] == 46L) {
+      long outLength = (long)length(out);
+      if (outLength > 1L) {
+        long cut = outLength;
+        while (cut > 1L && (long)out[cut - 1L] != 47L) { cut = cut - 1L; }
+        out = out.sub(0L, cut <= 1L ? 1L : cut - 1L);
+      }
+      continue;
+    }
+    if (count > VfsNameMax) { return -36L; }
+    long extra = (long)length(out) == 1L ? count : count + 1L;
+    if ((long)length(out) + extra > VfsPathMax) { return -36L; }
+    if ((long)length(out) > 1L) { out = out + "/"; }
+    out = out + raw.sub(start, count);
+  }
+  long outLength = (long)length(out);
+  memory::store64(needDir, dest - 64L);
+  memory::store64(outLength, dest);
+  long i = 0L;
+  while (i < outLength) {
+    memory::storeOctet((long)out[i] & 255L, dest + 64L + i * 8L);
+    i = i + 1L;
+  }
+  memory::storeOctet(0L, dest + 64L + outLength * 8L);
+  return outLength;
+}
+
+deRfun vfsCountedText(long counted): string {
+  long count = memory::load64(counted);
+  if (count < 1L || count > VfsPathMax) { return ""; }
+  string out = "";
+  long index = 0L;
+  while (index < count) {
+    out = out + (char)(memory::loadOctet(counted + 64L + index * 8L) & 255L);
+    index = index + 1L;
+  }
+  return out;
+}
+
+deRfun vfsParentText(string path): string {
+  long count = (long)length(path);
+  if (count <= 1L) { return "/"; }
+  long cut = count;
+  while (cut > 0L && (long)path[cut - 1L] != 47L) { cut = cut - 1L; }
+  if (cut <= 1L) { return "/"; }
+  return path.sub(0L, cut - 1L);
 }
 
 /* 自检用：把一条短路径写进 630005000 的测试缓冲并返回用户地址字。 */

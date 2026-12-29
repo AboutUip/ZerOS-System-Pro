@@ -297,6 +297,10 @@ if (streamHandle > 0) {
   expect(closed.status === 0 && closed.bytes.length === 0, "二进制 OFFER 关闭失败");
 }
 
+/* 故意把连接级句柄留给服务关闭，覆盖 server.close 与 connection.closeAll 的收尾边界。 */
+const abandoned = await offer(pathVector(2, "/abandoned.bin", { mode: 2 }), 64);
+expect(abandoned.status === 0 && abandoned.bytes.length === 2, "服务关闭回归文件打开失败");
+
 /* 坏魔数的完整帧要回状态 13，连接不能死；随后二进制查询仍要通。 */
 const badTag = nextTag();
 const bad = encodeFrame(NasFrameKindOffer, badTag, Buffer.from([0]));
@@ -319,16 +323,7 @@ const textCode = await new Promise((resolveText, rejectText) => {
   ws.addEventListener("error", () => rejectText(new Error("text probe websocket")));
 });
 expect(textCode === 1003, "文本 JSON 帧没有被 1003 拒绝");
-await started.store.closeAll();
-await new Promise((resolve, reject) => {
-  started.server.close((error) => {
-    if (error instanceof Error) {
-      reject(error);
-      return;
-    }
-    resolve();
-  });
-});
+await started.close();
 fs.rmSync(temp, { recursive: true, force: true });
 
 if (failed > 0) {

@@ -1,0 +1,7 @@
+# 路径相对本文件。公开无 home 统一终端接口。
+module obr.term.termio
+impl termio.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr

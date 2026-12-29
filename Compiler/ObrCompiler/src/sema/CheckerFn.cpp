@@ -55,13 +55,13 @@ std::string Checker::fnSignatureOf(const Function& function) const {
   return text;
 }
 
-/* fn 签名只接受单字类型：结构体/span 按值传要展平成多字，函数指针的裸地址
-   不带展平信息。要传聚合体就传指针（`Pair*` / `span[byte]` 是一槽），
-   这条限制写进 SKILL/README（冻结之外的实现边界，如实报错）。 */
+/* ZCP3 的间接调用与直接调用共享聚合 ABI：按值 struct/union/span 逐字展平，
+   聚合返回使用隐藏目的槽。legacy 没有这条编组路径，仍明确拒绝聚合 fn 签名。 */
 void Checker::validateFnTypeText(const std::string& text) const {
   std::vector<std::string> params;
   std::string ret;
   if (!fnTypeParts(text, params, ret)) fail("函数指针签名不完整 " + text);
+  if (zcp3_) return;
   auto rejectAggregate = [&](const std::string& desc) {
     std::string rest;
     fnParamMode(desc, rest);

@@ -26,7 +26,7 @@ assert.ok(runtime.includes("plan.bytes > ReadAheadWindowOctets + ReadAheadAlign"
 assert.ok((runtime.match(/const cached = readCacheLookup\(handle, offset, count\);/g) ?? []).length >= 2, "both CARRY entry points share the cache");
 assert.match(runtime, /invalidateReadCache\(\);\s+const tag = nextFrameTag\(\);/, "queue control calls invalidate cached reads");
 assert.ok(runtime.includes("if (request.op === \"open\" || request.op === \"close\" || request.op === \"write\" || request.op === \"mkdir\" || request.op === \"remove\" || request.op === \"rename\" || request.op === \"utime\")"), "mutating binary requests invalidate cached reads");
-assert.ok(runtime.includes("if (verb === NasVerbOpen || verb === NasVerbClose || verb === NasVerbWrite || verb === NasVerbWrite64 || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbUtime || verb === NasVerbMeta)"), "mutating OFFER verbs invalidate cached reads");
+assert.ok(runtime.includes("if (verb === NasVerbOpen || verb === NasVerbClose || verb === NasVerbWrite || verb === NasVerbWrite64 || verb === NasVerbMkdir || verb === NasVerbRemove || verb === NasVerbRename || verb === NasVerbUtime || verb === NasVerbMeta || verb === NasVerbSetxattr || verb === NasVerbRemovexattr)"), "mutating OFFER verbs invalidate cached reads");
 assert.match(runtime, /export function closeNasService\(\): void \{\s+invalidateReadCache\(\);/, "closing the service drops cached windows");
 
 assert.ok(e2e.includes("小读自动合并与写后失效"), "real NAS E2E covers small-read coalescing");

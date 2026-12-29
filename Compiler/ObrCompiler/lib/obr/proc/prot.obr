@@ -1,5 +1,5 @@
 /* 开发者改一段地址的保护。调用方写 place(address, length, mode)，不写 home，也不写系统调用号。
-   这一文件只做这一件事：调用 obr::sys::invoke(29, address, length, mode, 0, 0, 0)。
+   这一文件只做这一件事：调用 obr::abi::syscallRaw(29, address, length, mode, 0, 0, 0)。
    29 留在这里。它是内核表里的 Mprotect。不 import obr.sys.os，不 import obr.proc.proc，不 import memory，不改 obr.sys 的签名。
    address、length、mode 原样送进去。调用前不检查这三个数，也不取 home。
    内核分发器没有 Mprotect 的分支。Munmap 后面是 Brk。对不上已知号的调用在末尾返回 -38。
@@ -11,12 +11,11 @@
    这一片不是整库升级。 */
 #VERSION 2
 import obr.proc.prot;
-import obr.sys;
-
+import obr.abi.core;
 @Fails deRfun obr::prot::place(long address, long length, long mode): long {
   /* (1) 29 留在这一模块。前三个参数是 address、length、mode，后三个是 0。
      调用方不传 home，这里也不取 home。三个数原样送进去，调用前不检查。 */
-  long status = obr::sys::invoke(29L, address, length, mode, 0L, 0L, 0L);
+  long status = obr::abi::syscallRaw(29L, address, length, mode, 0L, 0L, 0L);
   /* (2) 交回 0 是成功。原样交回，不抛出，也不收成 Denied 或 Unsupported。
      正数和负数都不走这一支。 */
   if (status == 0L) {

@@ -1,0 +1,61 @@
+/* 统一目录接口；分页窗口与旧服务状态转换留在私有 ABI。 */
+import obr.fs.directory;
+import obr.fs.info;
+import obr.abi.core;
+import obr.sys.status;
+
+deRfun directoryKind(long raw): obr::info::Kind {
+  if (raw == 1L) { return obr::info::Kind::File; }
+  if (raw == 2L) { return obr::info::Kind::Directory; }
+  if (raw == 3L) { return obr::info::Kind::Device; }
+  return obr::info::Kind::Unknown;
+}
+
+@Fails deRfun obr::directory::list(string path): list[obr::directory::Entry] {
+  list[obr::directory::Entry] out = new list[obr::directory::Entry]();
+  long index = 0L;
+  long reading = 1L;
+  while (reading == 1L) {
+    list[long] fields = new list[long]();
+    list[string] names = new list[string]();
+    long count = obr::abi::listPage(path, index, fields, names);
+    if (count < 0L) {
+      throw fail.of((obr::status::Status)count);
+    }
+    if (count == 0L) {
+      reading = 0L;
+    } else {
+      long item = 0L;
+      while (item < count) {
+        obr::directory::Entry entry;
+        int at = (int)item;
+        entry.name = names[at];
+        entry.kind = directoryKind(fields[at * 8]);
+        entry.size = fields[at * 8 + 1];
+        entry.mode = fields[at * 8 + 2];
+        entry.uid = fields[at * 8 + 3];
+        entry.gid = fields[at * 8 + 4];
+        entry.access = fields[at * 8 + 5];
+        entry.modify = fields[at * 8 + 6];
+        entry.change = fields[at * 8 + 7];
+        out.push(entry);
+        item = item + 1L;
+      }
+      index = index + count;
+    }
+  }
+  return out;
+}
+
+@Fails deRfun obr::directory::names(string path): list[string] {
+  list[obr::directory::Entry] entries = obr::directory::list(path)?;
+  list[string] out = new list[string]();
+  long count = (long)length(entries);
+  long item = 0L;
+  while (item < count) {
+    obr::directory::Entry entry = entries[(int)item];
+    out.push(entry.name);
+    item = item + 1L;
+  }
+  return out;
+}

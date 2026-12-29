@@ -15,9 +15,9 @@
  */
 import fs from "node:fs";
 import path from "node:path";
-import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { verifyStage } from "./release-check.mjs";
+import { extractZip } from "./release-zip.mjs";
 
 const StateName = "state.json";
 const StateSchema = "zeros.release.install-state/1";
@@ -101,7 +101,7 @@ function install(packagePath, installRootInput, versionInput) {
     if (stat.isDirectory()) {
       fs.cpSync(source, staging, { recursive: true, verbatimSymlinks: true });
     } else {
-      execFileSync("tar.exe", ["-xf", source, "-C", staging], { stdio: "pipe" });
+      extractZip(source, staging);
     }
     const stageRoot = locateStageRoot(staging);
     const verified = verifyStage(stageRoot);

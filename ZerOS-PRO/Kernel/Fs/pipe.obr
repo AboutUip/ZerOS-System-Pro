@@ -76,6 +76,18 @@ deRfun pipeAtomicBytes(long id): long {
   return pipeSlotCapacity(id);
 }
 
+/* 只读查询：有字节或写端全部关闭时可读；不移动 head，也不改变 count。 */
+deRfun pipeReadable(long id): long {
+  PipeBuffer ring = pipeAt(id);
+  if (ring == null) {
+    return -9L;
+  }
+  if (ring.count > 0L || ring.writers == 0L) {
+    return 1L;
+  }
+  return 0L;
+}
+
 /* 当前有效容量：未分配 ring 前按首建容量计，之后等于实际环长。 */
 deRfun pipeEffectiveCap(PipeBuffer ring): long {
   if (ring.cap < PipeInitialOctets) {

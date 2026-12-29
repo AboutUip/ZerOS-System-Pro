@@ -1,0 +1,10 @@
+/* 私有标准输出 ABI 桥。公开 obr.sys.stdout 只转调这里，不接触 home 或窗口缓冲。 */
+namespace obr {
+namespace abiout {
+deRfun printOut(long from, long count): long;
+deRfun printByte(long octet): long;
+deRfun printText(string text): long;
+deRfun printFill(long octet, long count): long;
+deRfun printFlush(): long;
+}
+}

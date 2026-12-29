@@ -1,0 +1,117 @@
+/* 路径级二进制文件；描述符、堆块与短写策略由 obr.fs.stream 统一负责。 */
+import obr.fs.binary;
+import obr.fs.stream;
+import obr.fs.info;
+import obr.sys.status;
+
+@Fails deRfun obr::binary::read(string path): array[long] {
+  long fd = obr::stream::open(path, obr::stream::OpenRead);
+  if (fd < 0L) {
+    throw fail.of((obr::status::Status)fd);
+  }
+  array[long] out = null;
+  try {
+    out = obr::stream::readBytes(fd, 0L, obr::stream::MaxBytes)?;
+    if ((long)length(out) == obr::stream::MaxBytes) {
+      array[long] extra = obr::stream::readBytes(fd, obr::stream::MaxBytes, 1L)?;
+      if (length(extra) != 0) {
+        throw fail.of(obr::status::Status::TooBig);
+      }
+    }
+  } catch (fail bad) {
+    long ignored = obr::stream::close(fd);
+    throw bad;
+  }
+  long status = obr::stream::close(fd);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+  return out;
+}
+
+private @Fails deRfun binaryWriteMode(string path, array[long] value, long flags): void {
+  long fd = obr::stream::open(path, flags);
+  if (fd < 0L) {
+    throw fail.of((obr::status::Status)fd);
+  }
+  try {
+    obr::stream::writeBytes(fd, 0L, value)?;
+  } catch (fail bad) {
+    long ignored = obr::stream::close(fd);
+    throw bad;
+  }
+  long status = obr::stream::close(fd);
+  if (status != 0L) {
+    throw fail.of((obr::status::Status)status);
+  }
+}
+
+@Fails deRfun obr::binary::write(string path, array[long] value): void {
+  binaryWriteMode(path, value, obr::stream::OpenWrite)?;
+}
+
+@Fails deRfun obr::binary::append(string path, array[long] value): void {
+  binaryWriteMode(path, value, obr::stream::OpenAppend)?;
+}
+
+private deRfun binaryClosePair(long input, long output): void {
+  if (output >= 0L) {
+    long ignoredOutput = obr::stream::close(output);
+  }
+  if (input >= 0L) {
+    long ignoredInput = obr::stream::close(input);
+  }
+}
+
+@Fails deRfun obr::binary::copy(string from, string to): void {
+  obr::info::Info source = obr::info::stat(from)?;
+  if (source.kind != obr::info::Kind::File) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  try {
+    obr::info::Info target = obr::info::stat(to)?;
+    if (target.kind != obr::info::Kind::File) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    if (from == to || (source.ino != 0L && source.dev == target.dev && source.ino == target.ino)) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+  } catch (fail bad) {
+    if (bad.code != (long)obr::status::Status::Missing) {
+      throw bad;
+    }
+  }
+
+  long input = obr::stream::open(from, obr::stream::OpenRead);
+  if (input < 0L) {
+    throw fail.of((obr::status::Status)input);
+  }
+  long output = -1L;
+  try {
+    output = obr::stream::open(to, obr::stream::OpenWrite);
+    if (output < 0L) {
+      throw fail.of((obr::status::Status)output);
+    }
+    long offset = 0L;
+    while (true) {
+      array[long] data = obr::stream::readBytes(input, offset, obr::stream::MaxBytes)?;
+      long count = (long)length(data);
+      if (count == 0L) {
+        break;
+      }
+      obr::stream::writeBytes(output, offset, data)?;
+      offset = offset + count;
+    }
+  } catch (fail bad) {
+    binaryClosePair(input, output);
+    throw bad;
+  }
+  long outputStatus = obr::stream::close(output);
+  long inputStatus = obr::stream::close(input);
+  if (outputStatus != 0L) {
+    throw fail.of((obr::status::Status)outputStatus);
+  }
+  if (inputStatus != 0L) {
+    throw fail.of((obr::status::Status)inputStatus);
+  }
+}

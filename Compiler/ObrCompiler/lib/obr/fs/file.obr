@@ -1,26 +1,13 @@
-/* 开发者按路径读写文本，把一段文字追加到末尾，把一个文件复制到另一个路径，
-   或从路径读出下一行。
-   调用方给路径字符串，不写 home，也不写八位组。
-   读一行时调用方只保留一个八位组起点，不自己找换行。
-   追加时原来的正文留在文件里，新文字接在末尾。这一文件不把原文再读出来重写。
-   这一文件不列目录，不画画面，不改 obr.sys.io / obr.proc.proc / obr.fs.path 的签名，
-   也不改 obr.sys、obr.env.env、obr.env.args、obr.fs.item、obr.proc.run 的已有入口。
-   路径用 obr.text.text 放进请求槽。正文经服务 78/79 直接读写调用方堆暂存，不再经固定缓冲窗搬运。
-   单次 move 上限仍是 268435456。复制不删源，读行按需增长直到换行或读满文件。 */
+/* 兼容入口：按路径读写/追加/复制文本与读行统一走私有 ABI；
+   正文仍直接读入/写出调用方堆暂存，旧 Status 枚举值保持不变。 */
 #VERSION 2
 import memory;
 import obr.fs.file;
-import obr.proc.proc;
+import obr.abi.core;
+import obr.sys.status;
 import obr.text.text;
 
-/* stat 的种类在 +128，大小在 +192。打开成功后描述符也在 +192，所以大小要先抄走。 */
-const long KindSlot = 128L;
-const long SizeSlot = 192L;
-const long FdSlot = 192L;
-/* 实际读写个数在 +320。跟 obr.proc.proc 的窗口一致。 */
-const long FsFileCountSlot = 320L;
-/* 服务 5 的标志。0 只读。1 只写并截断，没有这个路径时由客机建出来。
-   3 追加：没有这个路径时由客机建出来，已有正文不截断。 */
+/* 打开标志。0 只读，1 只写并截断/创建，3 追加/创建。 */
 const long ReadOnly = 0L;
 const long WriteNew = 1L;
 const long AppendOpen = 3L;
@@ -28,72 +15,48 @@ const long AppendOpen = 3L;
 const long FsFileMoveOctets = 268435456L;
 const long FsFileLineGrowStart = 65536L;
 
-/* 客机 stat 写在 +128 的种类。1 和 5 是普通文件，2、4、6 是目录。
-   4 在这里是种类，不是打开失败的 NotFile。这个枚举不进公开头。 */
-private enum Kind : long {
-  File = 1,
-  Directory = 2,
-  Device = 3,
-  DirectorySecond = 4,
-  FileSecond = 5,
-  DirectoryThird = 6
-}
-
 deRfun fileMap(long status): obr::file::Status {
-  if (status == (long)obr::file::Status::Denied) {
+  if (status == (long)obr::status::Status::Denied) {
     return obr::file::Status::Denied;
   }
-  if (status == (long)obr::file::Status::Missing) {
+  if (status == (long)obr::status::Status::Missing) {
     return obr::file::Status::Missing;
   }
-  if (status == (long)obr::file::Status::NotDirectory) {
+  if (status == (long)obr::status::Status::NotDirectory) {
     return obr::file::Status::NotDirectory;
   }
-  if (status == (long)obr::file::Status::NotFile) {
+  if (status == (long)obr::status::Status::IsDirectory) {
     return obr::file::Status::NotFile;
   }
-  if (status == (long)obr::file::Status::Name) {
+  if (status == (long)obr::status::Status::TooLong) {
     return obr::file::Status::Name;
   }
-  if (status == (long)obr::file::Status::Full) {
+  if (status == (long)obr::status::Status::Full) {
     return obr::file::Status::Full;
   }
-  if (status == (long)obr::file::Status::Argument) {
+  if (status == (long)obr::status::Status::Invalid) {
     return obr::file::Status::Argument;
   }
-  if (status == (long)obr::file::Status::Again) {
+  if (status == (long)obr::status::Status::Again) {
     return obr::file::Status::Again;
   }
   return obr::file::Status::Io;
 }
 
 deRfun fileIsFile(long kind): long {
-  if (kind == (long)Kind::File) {
-    return 1L;
-  }
-  if (kind == (long)Kind::FileSecond) {
+  if (kind == 1L) {
     return 1L;
   }
   return 0L;
 }
 
-/* 2、4、6 是目录。父路径必须是其中一种，才能在下面建文件。 */
 deRfun fileIsDir(long kind): long {
-  if (kind == (long)Kind::Directory) {
-    return 1L;
-  }
-  if (kind == (long)Kind::DirectorySecond) {
-    return 1L;
-  }
-  if (kind == (long)Kind::DirectoryThird) {
+  if (kind == 2L) {
     return 1L;
   }
   return 0L;
 }
 
-/* 最后一个斜杠之前是父目录。根上的名字，父目录是「/」。
-   没有斜杠时是「.」，交给客机按当前目录看。
-   这里按标量找斜杠，不搬文件正文。47 是「/」。 */
 deRfun fileParent(string path): string {
   long count = (long)length(path);
   long index = count;
@@ -109,38 +72,46 @@ deRfun fileParent(string path): string {
   return ".";
 }
 
-/* 失败离开函数时补上关闭。成功路径已经关过，并把 fd 写成 -1，这里就不再关。 */
-deRfun fileShut(long home, long fd): void {
+deRfun fileShut(long fd): void {
   if (fd >= 0L) {
-    obr::proc::close(home, fd);
+    obr::abi::close(fd);
   }
 }
 
-/* 复制用的暂存。还没分配，或这一段是空文件时，不调用释放。 */
-deRfun fileDrop(long home, long block, long bits): void {
+deRfun fileDrop(long block, long bits): void {
   if (block > 0L && bits > 0L) {
-    obr::proc::free(home, block, bits);
+    obr::abi::free(block, bits);
+  }
+}
+
+/* 读取路径元数据里的种类和大小。错误已映射为 file Status 时抛出。 */
+@Fails deRfun fileMeta(string path, long* kind, long* size): void {
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long dev = 0L;
+  long ino = 0L;
+  long nlink = 0L;
+  long access = 0L;
+  long modify = 0L;
+  long change = 0L;
+  string context = "";
+  long status = obr::abi::statInfo(path, kind, size, &mode, &uid, &gid,
+    &dev, &ino, &nlink, &access, &modify, &change, &context);
+  if (status != 0L) {
+    throw fail.of(fileMap(status));
+  }
+  if (*size < 0L) {
+    throw fail.of(obr::file::Status::Io);
   }
 }
 
 @Fails deRfun obr::file::read(string path): string {
-  /* (1) home 和请求路径都留在库里。调用方只给字符串。 */
-  long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  long status = obr::proc::stat(home);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  /* 种类和大小必须在下一次系统调用之前抄走。打开会把描述符写进 +192。 */
-  long kind = obr::proc::slot(home, KindSlot);
-  long size = obr::proc::slot(home, SizeSlot);
+  long kind = 0L;
+  long size = 0L;
+  fileMeta(path, &kind, &size)?;
   if (fileIsFile(kind) == 0L) {
     throw fail.of(obr::file::Status::NotFile);
-  }
-  if (size < 0L) {
-    throw fail.of(obr::file::Status::Io);
   }
   if (size == 0L) {
     return "";
@@ -148,40 +119,30 @@ deRfun fileDrop(long home, long block, long bits): void {
   if (size > FsFileMoveOctets) {
     throw fail.of(obr::file::Status::Full);
   }
-  /* (2) 整段正文的暂存按八位组数乘 8。一次能读完的也不改成逐字节。 */
   long bits = size * 8L;
-  long scratch = obr::proc::alloc(home, bits);
-  if (scratch == 0L || scratch < home) {
+  long scratch = obr::abi::alloc(bits);
+  if (scratch < 1L) {
     throw fail.of(obr::file::Status::Full);
   }
-  defer obr::proc::free(home, scratch, bits);
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  status = obr::proc::open(home, ReadOnly);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  long fd = obr::proc::slot(home, FdSlot);
+  defer fileDrop(scratch, bits);
+  long fd = obr::abi::open(path, ReadOnly);
   if (fd < 0L) {
-    throw fail.of(obr::file::Status::Io);
+    throw fail.of(fileMap(fd));
   }
-  defer fileShut(home, fd);
-  /* (3) 直接读到调用方暂存，不再经固定起点缓冲复制。 */
+  defer fileShut(fd);
   long filled = 0L;
   while (filled < size) {
     long chunk = size - filled;
-    status = obr::proc::readInto(home, fd, filled, scratch + filled * 8L, chunk);
-    if (status != 0L) {
-      throw fail.of(fileMap(status));
+    long got = obr::abi::readInto(fd, filled, scratch + filled * 8L, chunk);
+    if (got < 0L) {
+      throw fail.of(fileMap(got));
     }
-    long got = obr::proc::slot(home, FsFileCountSlot);
     if (got < 1L || got > chunk) {
       throw fail.of(obr::file::Status::Io);
     }
     filled = filled + got;
   }
-  long shut = obr::proc::close(home, fd);
+  long shut = obr::abi::close(fd);
   fd = -1L;
   if (shut != 0L) {
     throw fail.of(fileMap(shut));
@@ -195,8 +156,6 @@ deRfun fileDrop(long home, long block, long bits): void {
 }
 
 @Fails deRfun obr::file::write(string path, string text): void {
-  /* (1) 先量 UTF-8 的长度。不合法或超过 move 上限时还没打开文件。 */
-  long home = obr::proc::home();
   long count = obr::text::span(text);
   if (count < 0L) {
     throw fail.of(obr::file::Status::Argument);
@@ -208,55 +167,55 @@ deRfun fileDrop(long home, long block, long bits): void {
   long bits = 0L;
   if (count > 0L) {
     bits = count * 8L;
-    scratch = obr::proc::alloc(home, bits);
-    if (scratch == 0L || scratch < home) {
+    scratch = obr::abi::alloc(bits);
+    if (scratch < 1L) {
       throw fail.of(obr::file::Status::Full);
     }
-    defer obr::proc::free(home, scratch, bits);
+    defer fileDrop(scratch, bits);
     if (obr::text::encode(scratch, count, text) != count) {
       throw fail.of(obr::file::Status::Argument);
     }
   }
-  /* (2) 没有这个路径可以创建。已经是目录就停，避免把目录截成文件。 */
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  long status = obr::proc::stat(home);
-  if (status == 0L) {
-    long kind = obr::proc::slot(home, KindSlot);
+  long kind = 0L;
+  long size = 0L;
+  long meta = 0L;
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long dev = 0L;
+  long ino = 0L;
+  long nlink = 0L;
+  long access = 0L;
+  long modify = 0L;
+  long change = 0L;
+  string context = "";
+  meta = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
+    &dev, &ino, &nlink, &access, &modify, &change, &context);
+  if (meta == 0L) {
     if (fileIsFile(kind) == 0L) {
       throw fail.of(obr::file::Status::NotFile);
     }
-  } else if (status != (long)obr::file::Status::Missing) {
-    throw fail.of(fileMap(status));
+  } else if (meta != (long)obr::status::Status::Missing) {
+    throw fail.of(fileMap(meta));
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  status = obr::proc::open(home, WriteNew);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  long fd = obr::proc::slot(home, FdSlot);
+  long fd = obr::abi::open(path, WriteNew);
   if (fd < 0L) {
-    throw fail.of(obr::file::Status::Io);
+    throw fail.of(fileMap(fd));
   }
-  defer fileShut(home, fd);
-  /* (3) 空字符串只截断，不写八位组。其余直接从调用方暂存写入。 */
+  defer fileShut(fd);
   long sent = 0L;
   while (sent < count) {
     long chunk = count - sent;
-    status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
-    if (status != 0L) {
-      throw fail.of(fileMap(status));
+    long wrote = obr::abi::writeFrom(fd, sent, scratch + sent * 8L, chunk);
+    if (wrote < 0L) {
+      throw fail.of(fileMap(wrote));
     }
-    long wrote = obr::proc::slot(home, FsFileCountSlot);
     if (wrote < 1L || wrote > chunk) {
       throw fail.of(obr::file::Status::Io);
     }
     sent = sent + wrote;
   }
-  long shut = obr::proc::close(home, fd);
+  long shut = obr::abi::close(fd);
   fd = -1L;
   if (shut != 0L) {
     throw fail.of(fileMap(shut));
@@ -264,9 +223,6 @@ deRfun fileDrop(long home, long block, long bits): void {
 }
 
 @Fails deRfun obr::file::append(string path, string text): void {
-  /* (1) 先量要接上的 UTF-8。不合法或单段超过 move 上限时还没打开文件。
-     调用方只给路径和文字，home 留在库里。 */
-  long home = obr::proc::home();
   long count = obr::text::span(text);
   if (count < 0L) {
     throw fail.of(obr::file::Status::Argument);
@@ -278,45 +234,51 @@ deRfun fileDrop(long home, long block, long bits): void {
   long bits = 0L;
   if (count > 0L) {
     bits = count * 8L;
-    scratch = obr::proc::alloc(home, bits);
-    if (scratch == 0L || scratch < home) {
+    scratch = obr::abi::alloc(bits);
+    if (scratch < 1L) {
       throw fail.of(obr::file::Status::Full);
     }
-    defer obr::proc::free(home, scratch, bits);
+    defer fileDrop(scratch, bits);
     if (obr::text::encode(scratch, count, text) != count) {
       throw fail.of(obr::file::Status::Argument);
     }
   }
-  /* (2) 已有的普通文件记下大小，新文字从这里接上。大小必须在下一次系统调用之前抄走。
-     没有这个路径时，父目录必须在，才能建立。已经是目录就停，不把目录当成文本。 */
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  long status = obr::proc::stat(home);
+  long kind = 0L;
+  long size = 0L;
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long dev = 0L;
+  long ino = 0L;
+  long nlink = 0L;
+  long access = 0L;
+  long modify = 0L;
+  long change = 0L;
+  string context = "";
+  long status = obr::abi::statInfo(path, &kind, &size, &mode, &uid, &gid,
+    &dev, &ino, &nlink, &access, &modify, &change, &context);
   long at = 0L;
   if (status == 0L) {
-    long kind = obr::proc::slot(home, KindSlot);
-    at = obr::proc::slot(home, SizeSlot);
+    at = size;
     if (fileIsFile(kind) == 0L) {
       throw fail.of(obr::file::Status::NotFile);
     }
     if (at < 0L) {
       throw fail.of(obr::file::Status::Io);
     }
-  } else if (status == (long)obr::file::Status::Missing) {
+  } else if (status == (long)obr::status::Status::Missing) {
     string parent = fileParent(path);
-    if (obr::text::put(obr::proc::path(home), parent) != 0L) {
-      throw fail.of(obr::file::Status::Name);
-    }
-    status = obr::proc::stat(home);
-    if (status != 0L) {
-      if (status == (long)obr::file::Status::Missing) {
+    long pkind = 0L;
+    long psize = 0L;
+    long pmeta = obr::abi::statInfo(parent, &pkind, &psize, &mode, &uid, &gid,
+      &dev, &ino, &nlink, &access, &modify, &change, &context);
+    if (pmeta != 0L) {
+      if (pmeta == (long)obr::status::Status::Missing) {
         throw fail.of(obr::file::Status::NotDirectory);
       }
-      throw fail.of(fileMap(status));
+      throw fail.of(fileMap(pmeta));
     }
-    long kind = obr::proc::slot(home, KindSlot);
-    if (fileIsDir(kind) == 0L) {
+    if (fileIsDir(pkind) == 0L) {
       throw fail.of(obr::file::Status::NotDirectory);
     }
   } else {
@@ -325,35 +287,24 @@ deRfun fileDrop(long home, long block, long bits): void {
   if (at > FsFileMoveOctets || count > FsFileMoveOctets - at) {
     throw fail.of(obr::file::Status::Full);
   }
-  /* (3) 追加打开，不截断。没有这个路径时由客机建出来。
-     空字符串只确保文件在，不写八位组。其余每一段是一次 move 加一次 write。
-     放得进一窗的新文字只走一圈，写在原来的末尾，不把原文再搬一遍。 */
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  status = obr::proc::open(home, AppendOpen);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  long fd = obr::proc::slot(home, FdSlot);
+  long fd = obr::abi::open(path, AppendOpen);
   if (fd < 0L) {
-    throw fail.of(obr::file::Status::Io);
+    throw fail.of(fileMap(fd));
   }
-  defer fileShut(home, fd);
+  defer fileShut(fd);
   long sent = 0L;
   while (sent < count) {
     long chunk = count - sent;
-    status = obr::proc::writeFrom(home, fd, at + sent, scratch + sent * 8L, chunk);
-    if (status != 0L) {
-      throw fail.of(fileMap(status));
+    long wrote = obr::abi::writeFrom(fd, at + sent, scratch + sent * 8L, chunk);
+    if (wrote < 0L) {
+      throw fail.of(fileMap(wrote));
     }
-    long wrote = obr::proc::slot(home, FsFileCountSlot);
     if (wrote < 1L || wrote > chunk) {
       throw fail.of(obr::file::Status::Io);
     }
     sent = sent + wrote;
   }
-  long shut = obr::proc::close(home, fd);
+  long shut = obr::abi::close(fd);
   fd = -1L;
   if (shut != 0L) {
     throw fail.of(fileMap(shut));
@@ -361,17 +312,23 @@ deRfun fileDrop(long home, long block, long bits): void {
 }
 
 @Fails deRfun obr::file::copy(string from, string to): void {
-  /* (1) home 和两条路径都留在库里。先看源。没有，或不是普通文件，还不碰目标。 */
-  long home = obr::proc::home();
-  if (obr::text::put(obr::proc::path(home), from) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  long status = obr::proc::stat(home);
+  long kind = 0L;
+  long size = 0L;
+  long mode = 0L;
+  long uid = 0L;
+  long gid = 0L;
+  long dev = 0L;
+  long ino = 0L;
+  long nlink = 0L;
+  long access = 0L;
+  long modify = 0L;
+  long change = 0L;
+  string context = "";
+  long status = obr::abi::statInfo(from, &kind, &size, &mode, &uid, &gid,
+    &dev, &ino, &nlink, &access, &modify, &change, &context);
   if (status != 0L) {
     throw fail.of(fileMap(status));
   }
-  long kind = obr::proc::slot(home, KindSlot);
-  long size = obr::proc::slot(home, SizeSlot);
   if (fileIsFile(kind) == 0L) {
     throw fail.of(obr::file::Status::NotFile);
   }
@@ -381,113 +338,91 @@ deRfun fileDrop(long home, long block, long bits): void {
   if (size > FsFileMoveOctets) {
     throw fail.of(obr::file::Status::Full);
   }
-  /* (2) 目标已是普通文件就整段换掉。没有这个路径时，父目录必须在，再建立。
-     大小已经抄走。后面的 stat 会重用 +192，不能再从窗口读源的大小。 */
-  if (obr::text::put(obr::proc::path(home), to) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  status = obr::proc::stat(home);
+  long tkind = 0L;
+  long tsize = 0L;
+  status = obr::abi::statInfo(to, &tkind, &tsize, &mode, &uid, &gid,
+    &dev, &ino, &nlink, &access, &modify, &change, &context);
   if (status == 0L) {
-    kind = obr::proc::slot(home, KindSlot);
-    if (fileIsFile(kind) == 0L) {
+    if (fileIsFile(tkind) == 0L) {
       throw fail.of(obr::file::Status::NotFile);
     }
-  } else if (status == (long)obr::file::Status::Missing) {
+  } else if (status == (long)obr::status::Status::Missing) {
     string parent = fileParent(to);
-    if (obr::text::put(obr::proc::path(home), parent) != 0L) {
-      throw fail.of(obr::file::Status::Name);
-    }
-    status = obr::proc::stat(home);
-    if (status != 0L) {
-      if (status == (long)obr::file::Status::Missing) {
+    long pkind = 0L;
+    long psize = 0L;
+    long pmeta = obr::abi::statInfo(parent, &pkind, &psize, &mode, &uid, &gid,
+      &dev, &ino, &nlink, &access, &modify, &change, &context);
+    if (pmeta != 0L) {
+      if (pmeta == (long)obr::status::Status::Missing) {
         throw fail.of(obr::file::Status::NotDirectory);
       }
-      throw fail.of(fileMap(status));
+      throw fail.of(fileMap(pmeta));
     }
-    kind = obr::proc::slot(home, KindSlot);
-    if (fileIsDir(kind) == 0L) {
+    if (fileIsDir(pkind) == 0L) {
       throw fail.of(obr::file::Status::NotDirectory);
     }
   } else {
     throw fail.of(fileMap(status));
   }
-  /* (3) 先把源的正文读入调用方暂存，再打开目标，截断不会丢掉尚未读出的源。 */
   long fd = -1L;
   long scratch = 0L;
   long bits = 0L;
-  defer fileShut(home, fd);
-  defer fileDrop(home, scratch, bits);
+  defer fileShut(fd);
+  defer fileDrop(scratch, bits);
   if (size > 0L) {
     bits = size * 8L;
-    long block = obr::proc::alloc(home, bits);
-    if (block == 0L || block < home) {
+    long block = obr::abi::alloc(bits);
+    if (block < 1L) {
       throw fail.of(obr::file::Status::Full);
     }
     scratch = block;
-    if (obr::text::put(obr::proc::path(home), from) != 0L) {
-      throw fail.of(obr::file::Status::Name);
-    }
-    status = obr::proc::open(home, ReadOnly);
-    if (status != 0L) {
+    status = obr::abi::open(from, ReadOnly);
+    if (status < 0L) {
       throw fail.of(fileMap(status));
     }
-    fd = obr::proc::slot(home, FdSlot);
-    if (fd < 0L) {
-      throw fail.of(obr::file::Status::Io);
-    }
+    fd = status;
     long filled = 0L;
     while (filled < size) {
       long chunk = size - filled;
-      status = obr::proc::readInto(home, fd, filled, scratch + filled * 8L, chunk);
-      if (status != 0L) {
-        throw fail.of(fileMap(status));
+      long got = obr::abi::readInto(fd, filled, scratch + filled * 8L, chunk);
+      if (got < 0L) {
+        throw fail.of(fileMap(got));
       }
-      long got = obr::proc::slot(home, FsFileCountSlot);
       if (got < 1L || got > chunk) {
         throw fail.of(obr::file::Status::Io);
       }
       filled = filled + got;
     }
-    long shut = obr::proc::close(home, fd);
+    long shut = obr::abi::close(fd);
     fd = -1L;
     if (shut != 0L) {
       throw fail.of(fileMap(shut));
     }
   }
-  /* (4) 只写并截断。没有这个路径时由客机建出来。空文件只建或截成空，不写八位组。 */
-  if (obr::text::put(obr::proc::path(home), to) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  status = obr::proc::open(home, WriteNew);
-  if (status != 0L) {
+  status = obr::abi::open(to, WriteNew);
+  if (status < 0L) {
     throw fail.of(fileMap(status));
   }
-  fd = obr::proc::slot(home, FdSlot);
-  if (fd < 0L) {
-    throw fail.of(obr::file::Status::Io);
-  }
+  fd = status;
   long sent = 0L;
   while (sent < size) {
     long chunk = size - sent;
-    status = obr::proc::writeFrom(home, fd, sent, scratch + sent * 8L, chunk);
-    if (status != 0L) {
-      throw fail.of(fileMap(status));
+    long wrote = obr::abi::writeFrom(fd, sent, scratch + sent * 8L, chunk);
+    if (wrote < 0L) {
+      throw fail.of(fileMap(wrote));
     }
-    long wrote = obr::proc::slot(home, FsFileCountSlot);
     if (wrote < 1L || wrote > chunk) {
       throw fail.of(obr::file::Status::Io);
     }
     sent = sent + wrote;
   }
-  long shut = obr::proc::close(home, fd);
+  long shut = obr::abi::close(fd);
   fd = -1L;
   if (shut != 0L) {
     throw fail.of(fileMap(shut));
   }
 }
 
-/* 窗口里的一个八位组。loadOctet 是补码，大于 127 的要加 256。
-   换行和回车都比 127 小，比较时用字符，不把数字写进调用方。 */
 deRfun lineUnit(long addr, long index): long {
   long value = memory::loadOctet(addr + index * 8L);
   if (value < 0L) {
@@ -496,8 +431,6 @@ deRfun lineUnit(long addr, long index): long {
   return value;
 }
 
-/* 在这一段里找换行。找到返回下标，没有返回 -1。
-   只扫已经读进窗口的这一段，不再向文件要下一个八位组。 */
 deRfun lineCut(long addr, long count): long {
   long index = 0L;
   while (index < count) {
@@ -509,7 +442,6 @@ deRfun lineCut(long addr, long count): long {
   return -1L;
 }
 
-/* 把已经落在 addr 的 count 个八位组收成字符串。0 个是空行，不是失败。 */
 @Fails deRfun lineString(long addr, long count): string {
   if (count == 0L) {
     return "";
@@ -523,49 +455,30 @@ deRfun lineCut(long addr, long count): long {
 }
 
 @Fails deRfun obr::file::line(string path, ref long at): string {
-  /* (1) home 和路径留在库里。起点为负是参数不对。
-     空文件，或起点已经到了末尾，都是没有下一行。这时还不打开文件。 */
-  long home = obr::proc::home();
   if (at < 0L) {
     throw fail.of(obr::file::Status::Argument);
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  long status = obr::proc::stat(home);
-  if (status != 0L) {
-    throw fail.of(fileMap(status));
-  }
-  long kind = obr::proc::slot(home, KindSlot);
-  long size = obr::proc::slot(home, SizeSlot);
+  long kind = 0L;
+  long size = 0L;
+  fileMeta(path, &kind, &size)?;
   if (fileIsFile(kind) == 0L) {
     throw fail.of(obr::file::Status::NotFile);
-  }
-  if (size < 0L) {
-    throw fail.of(obr::file::Status::Io);
   }
   if (at >= size) {
     throw fail.of(obr::file::Status::End);
   }
-  if (obr::text::put(obr::proc::path(home), path) != 0L) {
-    throw fail.of(obr::file::Status::Name);
-  }
-  status = obr::proc::open(home, ReadOnly);
-  if (status != 0L) {
+  long status = obr::abi::open(path, ReadOnly);
+  if (status < 0L) {
     throw fail.of(fileMap(status));
   }
-  long fd = obr::proc::slot(home, FdSlot);
-  if (fd < 0L) {
-    throw fail.of(obr::file::Status::Io);
-  }
+  long fd = status;
   long block = 0L;
   long bits = 0L;
   long capacity = 0L;
-  defer fileShut(home, fd);
-  defer fileDrop(home, block, bits);
+  defer fileShut(fd);
+  defer fileDrop(block, bits);
   long pos = at;
   long held = 0L;
-  /* (2) 直接读到按需增长的堆暂存；到换行就停，不按一个八位组重读。 */
   while (pos < size) {
     if (block == 0L) {
       long initial = size - at;
@@ -573,8 +486,8 @@ deRfun lineCut(long addr, long count): long {
         initial = FsFileLineGrowStart;
       }
       bits = initial * 8L;
-      long made = obr::proc::alloc(home, bits);
-      if (made == 0L || made < home) {
+      long made = obr::abi::alloc(bits);
+      if (made < 1L) {
         throw fail.of(obr::file::Status::Full);
       }
       block = made;
@@ -590,16 +503,16 @@ deRfun lineCut(long addr, long count): long {
       }
       long oldBits = bits;
       long newBits = next * 8L;
-      long made = obr::proc::alloc(home, newBits);
-      if (made == 0L || made < home) {
+      long made = obr::abi::alloc(newBits);
+      if (made < 1L) {
         throw fail.of(obr::file::Status::Full);
       }
       long moved = memory::move(made, block, held);
       if (moved != held) {
-        obr::proc::free(home, made, newBits);
+        obr::abi::free(made, newBits);
         throw fail.of(obr::file::Status::Io);
       }
-      obr::proc::free(home, block, oldBits);
+      obr::abi::free(block, oldBits);
       block = made;
       bits = newBits;
       capacity = next;
@@ -608,11 +521,10 @@ deRfun lineCut(long addr, long count): long {
     if (chunk > size - pos) {
       chunk = size - pos;
     }
-    status = obr::proc::readInto(home, fd, pos, block + held * 8L, chunk);
-    if (status != 0L) {
-      throw fail.of(fileMap(status));
+    long got = obr::abi::readInto(fd, pos, block + held * 8L, chunk);
+    if (got < 0L) {
+      throw fail.of(fileMap(got));
     }
-    long got = obr::proc::slot(home, FsFileCountSlot);
     if (got < 1L || got > chunk) {
       throw fail.of(obr::file::Status::Io);
     }
@@ -631,8 +543,8 @@ deRfun lineCut(long addr, long count): long {
           take = take - 1L;
         }
       }
-      string text = lineString(block, take);
-      long shut = obr::proc::close(home, fd);
+      string text = lineString(block, take)?;
+      long shut = obr::abi::close(fd);
       fd = -1L;
       if (shut != 0L) {
         throw fail.of(fileMap(shut));

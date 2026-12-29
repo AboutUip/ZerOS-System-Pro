@@ -1,0 +1,38 @@
+/* 阻塞字节流。调用方只给路径、描述符、偏移、调用方缓冲和个数，
+   不传 home，不读写窗口槽。读取返回实际字节数、0（EOF）或
+   obr.sys.status::Status 负状态；写入返回实际字节数（可短写）或负状态。 */
+namespace obr {
+namespace stream {
+/* 标准描述符。调用方不写裸 0/1/2。 */
+const long StandardIn = 0L;
+const long StandardOut = 1L;
+const long StandardErr = 2L;
+/* open 的模式字。 */
+const long OpenRead = 0L;
+const long OpenWrite = 1L;
+const long OpenReadWrite = 2L;
+const long OpenAppend = 3L;
+/* 命令流式读写及单次安全数组调用的统一块长（262144 个八位组）。 */
+const long MaxBytes = 262144L;
+deRfun chunkOctets(): long;
+/* 打开路径，返回描述符（可为 0）或负错误。flags：0 只读/1 写截断/2 读写/3 追加。 */
+deRfun open(string path, long flags): long;
+/* 经服务 78/79 直接读写调用方缓冲；address 是位地址。 */
+deRfun readInto(long fd, long offset, long address, long count): long;
+deRfun writeFrom(long fd, long offset, long address, long count): long;
+/* 关闭描述符，返回 0 或负错误。 */
+deRfun close(long fd): long;
+/* 定位描述符，返回新偏移或负错误。 */
+deRfun seek(long fd, long offset, long whence): long;
+/* 把 UTF-8 文本写到 fd，返回总字节数或负状态。 */
+deRfun writeText(long fd, string text): long;
+/* 循环写完 count 个八位组，允许底层短写；返回总字节数或负状态。 */
+deRfun writeAll(long fd, long offset, long address, long count): long;
+/* 从 fd/offset 最多读取 count 个八位组，返回元素 0…255 的数组；EOF 返回空数组。
+   count 不能超过 MaxBytes；失败抛出规范状态。 */
+@Fails deRfun readBytes(long fd, long offset, long count): array[long];
+/* 把元素 0…255 的数组完整写到 fd/offset；允许底层短写，但零进度或异常计数是 Io。
+   数组不能超过 MaxBytes；失败抛出规范状态。 */
+@Fails deRfun writeBytes(long fd, long offset, array[long] value): void;
+}
+}

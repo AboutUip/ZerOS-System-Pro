@@ -500,6 +500,12 @@ try {
   {
     const patchedTool = path.join(work, process.platform === "win32" ? "zbin-tool-patched.exe" : "zbin-tool-patched");
     fs.copyFileSync(tool, patchedTool);
+    if (process.platform === "win32") {
+      /* Keep the relocated MinGW tool's runtime closure beside it, not unrelated DLLs from PATH. */
+      for (const dependency of ["libgcc_s_seh-1.dll", "libstdc++-6.dll", "libwinpthread-1.dll"]) {
+        fs.copyFileSync(path.join(path.dirname(tool), dependency), path.join(work, dependency));
+      }
+    }
     fs.appendFileSync(patchedTool, Buffer.from([0x00]));
     const run = build("out-compiler", ["--incremental", "--compiler", patchedTool]);
     assert.equal(run.summary.hits, 0, "compiler binary identity change must miss");

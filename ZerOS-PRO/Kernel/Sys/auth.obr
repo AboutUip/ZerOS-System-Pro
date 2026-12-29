@@ -182,6 +182,14 @@ deRfun authCommit(long pid, long token, long flagsAt): long {
   if (pid < 1L || pid > procCapacity() || token < 1L || token > 64L || flagsAt < 0L) {
     return -22L;
   }
+  /* Only CAP_AUTH binaries may commit, and the flags block must live in
+     the caller's own window before any word is read. */
+  if (procCap(pid, CapAuth) != 1L) {
+    return -1L;
+  }
+  if (procUserAccessOk(pid, flagsAt, 32L) == 0L) {
+    return -14L;
+  }
   array[AuthEnt] table = authSlots();
   long index = token - 1L;
   if (table[index].used == 0L || table[index].token != token || table[index].state != 1L) {

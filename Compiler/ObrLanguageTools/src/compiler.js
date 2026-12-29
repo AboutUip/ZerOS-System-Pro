@@ -43,7 +43,8 @@ async function check({ compiler, file, dirs, signal, snapshot }) {
       await fs.writeFile(path.join(temp, input), snapshot, "utf8");
       dirs = [...new Set([path.dirname(file), ...dirs])];
     }
-    const args = ["-c", "-S", input, ...dirs.flatMap(dir => ["-I", dir]), "-o", "unit.zlo"];
+    /* -S 是旧后端的 source-object 模式；语言服务只做前端诊断，不需要 ZBIN 代码生成。 */
+    const args = ["--legacy", "-c", "-S", input, ...dirs.flatMap(dir => ["-I", dir]), "-o", "unit.zlo"];
     try {
       await run(compiler, args, {
         cwd: temp, windowsHide: true, timeout: 15000, encoding: "utf8",

@@ -148,9 +148,9 @@ for (const required of [
 }
 assert.equal(spawn.includes("213248L / 8L"), false, "spawn copies only actual argv/env bytes");
 assert.equal(spawn.includes("memory::move(toHome + MachineWindowArgBlockBits, fromHome + MachineWindowArgBlockBits"), false);
-assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("loaderInstall(core, pathAt, &size)"),
+assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("loaderInstall(core, launchPath, &size)"),
   "argument window validation precedes loader side effects");
-assert.ok(spawn.indexOf("loaderInstall(core, pathAt, &size)") < spawn.indexOf("userCopyArgs(fromHome, childHome)"),
+assert.ok(spawn.indexOf("loaderInstall(core, launchPath, &size)") < spawn.indexOf("userCopyArgs(fromHome, childHome)"),
   "arg window is copied after loader install");
 assert.ok(argsCpp.includes("emit(\"place r1, 128\");"));
 assert.ok(argsCpp.includes("emit(\"place r1, 8192\");"));

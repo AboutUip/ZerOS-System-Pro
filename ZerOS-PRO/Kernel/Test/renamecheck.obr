@@ -1,0 +1,265 @@
+/* rename 第一阶段原生矩阵。直接执行真实 VFS/权限/OFD/事件实现；main 返回 0 才通过。 */
+import vfs;
+import Share;
+import fd;
+import proc;
+import cpu;
+import memory;
+import fsmeta;
+
+const long RenamePath0 = 630005000L;
+const long RenamePath1 = 630071000L;
+const long RenamePath2 = 630137000L;
+const long RenameCounted0 = 630400000L;
+const long RenameCounted1 = 630466000L;
+
+deRfun renamePath(string text, long slot): long {
+  long base = slot == 0L ? RenamePath0 : (slot == 1L ? RenamePath1 : RenamePath2);
+  long count = (long)length(text);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)text[index] & 255L, base + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, base + count * 8L);
+  return base / 8L;
+}
+
+deRfun renameCounted(string text, long base): long {
+  long count = (long)length(text);
+  memory::store64(0L, base - 64L);
+  memory::store64(count, base);
+  long index = 0L;
+  while (index < count) {
+    memory::storeOctet((long)text[index] & 255L, base + 64L + index * 8L);
+    index = index + 1L;
+  }
+  memory::storeOctet(0L, base + 64L + count * 8L);
+  return base;
+}
+
+deRfun renameDir(string path, long mode, long uid, long gid): long {
+  long node = vfsMkdirUser(0L, renamePath(path, 0L), mode, 0L, 0L, procRootCaps());
+  if (node >= 0L) { vfsSetOwners(node, uid, gid); }
+  return node;
+}
+
+deRfun renameFile(string path, long mode, long uid, long gid): long {
+  long node = vfsCreateUser(0L, renamePath(path, 0L), mode, 0L, 0L, procRootCaps());
+  if (node >= 0L) { vfsSetOwners(node, uid, gid); }
+  return node;
+}
+
+deRfun renameCall(long cwd, string from, string to, long pid): long {
+  long oldAddress = renamePath(from, 0L);
+  long newAddress = renamePath(to, 1L);
+  return vfsRenameUserPid(cwd, oldAddress, newAddress, pid);
+}
+
+deRfun renameUser(long pid, long uid, long gid): void {
+  procSetUidForced(pid, uid, gid);
+  procSetCaps(pid, 0L, 0L);
+}
+
+deRfun renameRoot(long pid): void {
+  procSetUidForced(pid, 0L, 0L);
+  long caps = procRootCaps();
+  procSetCaps(pid, caps, caps);
+}
+
+deRfun renamePut(string text, long node): long {
+  return vfsWriteUser(node, 0L, renamePath(text, 2L), (long)length(text));
+}
+
+deRfun renameByte(long node, long offset): long {
+  long address = renamePath(" ", 2L);
+  if (vfsReadUser(node, offset, address, 1L) != 1L) { return -1L; }
+  return memory::loadOctet(address * 8L) & 255L;
+}
+
+deRfun main(): int {
+  if (cpuApplyOnlineMask(254L) != 0L) { return 1; }
+  if (vfsInit() != 0L) { return 2; }
+  long pid = procAlloc(0L);
+  if (pid < 1L) { return 3; }
+  renameRoot(pid);
+  long table = fdTableAlloc();
+  if (table < 0L) { return 4; }
+  long root = renameDir("/rz", 511L, 0L, 0L);
+  long a = renameDir("/rz/a", 511L, 0L, 0L);
+  long b = renameDir("/rz/b", 511L, 0L, 0L);
+  if (root < 0L || a < 0L || b < 0L) { return 5; }
+
+  /* 两个路径从同一 cwd 独立折叠；移动不改变 inode。 */
+  long file = renameFile("/rz/a/f", 420L, 0L, 0L);
+  if (file < 0L || renameCall(a, "d/../f", "../b//./g", pid) != 0L) { return 10; }
+  if (vfsLookup("/rz/a/f") != -2L || vfsLookup("/rz/b/g") != file) { return 11; }
+  long seq = fsEventCurrent();
+  if (renameCall(b, "x/../g", "/rz//b/g", pid) != 0L || fsEventCurrent() != seq) { return 12; }
+  if (renameCall(b, "missing", "/rz/b/missing", pid) != -2L || fsEventCurrent() != seq) { return 13; }
+  if (renameCall(b, "", "/rz/b/x", pid) != -2L || renameCall(b, "g", "", pid) != -2L) { return 14; }
+  if (renameCall(b, "g", "absent/x", pid) != -2L) { return 15; }
+  if (renameCall(b, "g", "g/child", pid) != -20L) { return 16; }
+  if (vfsNormalizeUser(b, renamePath("g/", 0L), RenameCounted0) != 7L) { return 180; }
+  if (vfsCountedText(RenameCounted0) != "/rz/b/g") { return 181; }
+  if (memory::load64(RenameCounted0 - 64L) != 1L) { return 182; }
+  if (vfsLookup(vfsCountedText(RenameCounted0)) != file) { return 183; }
+  if (vfsNormalizeUser(b, renamePath("/rz/b/h", 1L), RenameCounted1) != 7L) { return 184; }
+  if (vfsCountedText(RenameCounted0) != "/rz/b/g" || vfsLookup(vfsCountedText(RenameCounted0)) != file) { return 185; }
+  long trailingSource = vfsRenameCounted(RenameCounted0, RenameCounted1, 0L, procRootCaps(), pid);
+  if (trailingSource != -20L) {
+    if (trailingSource == 0L) { return 173; }
+    return (int)trailingSource;
+  }
+  if (renameCall(b, "g", "/rz/b/h/", pid) != -20L) { return 171; }
+  string longName = "";
+  while ((long)length(longName) < 513L) { longName = longName + "n"; }
+  if (renameCall(b, "g", longName, pid) != -36L) { return 18; }
+  string longPath = "";
+  while ((long)length(longPath) < 8192L) { longPath = longPath + "p"; }
+  if (vfsNormalizeUser(b, renamePath(longPath, 0L), RenameCounted0) != -36L) { return 19; }
+
+  /* 普通文件同目录移动、目录子树移动及完整元数据保留。 */
+  long same = renameFile("/rz/a/same", 420L, 0L, 0L);
+  if (renameCall(a, "same", "same2", pid) != 0L || vfsLookup("/rz/a/same2") != same) { return 20; }
+  long tree = renameDir("/rz/tree", 365L, 1000L, 2000L);
+  long sub = renameDir("/rz/tree/sub", 416L, 1001L, 2001L);
+  long leaf = renameFile("/rz/tree/sub/leaf", 320L, 1002L, 2002L);
+  if (tree < 0L) { return 300 - (int)tree; }
+  if (sub < 0L) { return 400 - (int)sub; }
+  if (leaf < 0L) { return 500 - (int)leaf; }
+  vfsSetContext(leaf, "user_u:object_r:rename_leaf_t:s0", 1L);
+  vfsSetXattrRaw(leaf, "user.k\0value\0");
+  vfsSetFileCaps(leaf, 1099511627776L);
+  long leafWrite = renamePut("leaf-data", leaf);
+  if (leafWrite != 9L) { return 600 - (int)leafWrite; }
+  long leafFd = fdOpenNode(table, leaf, 2L);
+  long leafDup = fdDup(table, leafFd);
+  if (leafFd < 0L || leafDup < 0L || procSetCwd(pid, sub) != 0L) { return 22; }
+  if (renameCall(0L, "/rz/tree", "/rz/b/tree", pid) != 0L) { return 23; }
+  if (vfsLookup("/rz/tree") != -2L || vfsLookup("/rz/b/tree/sub/leaf") != leaf
+      || vfsPathOf(sub) != "/rz/b/tree/sub" || vfsPathOf(procCwd(pid)) != "/rz/b/tree/sub") { return 24; }
+  if (vfsMode(leaf) != 320L) { return 250; }
+  if (vfsOwnerUid(leaf) != 1002L) { return 251; }
+  if (vfsOwnerGid(leaf) != 2002L) { return 252; }
+  if (vfsContext(leaf) != "user_u:object_r:rename_leaf_t:s0") { return 253; }
+  if (vfsXattrRaw(leaf) != "user.k\0value\0") { return 254; }
+  if (vfsFileCaps(leaf) != 1099511627776L) { return 255; }
+  if (fdNode(table, leafFd) != leaf || fdNode(table, leafDup) != leaf || renameByte(leaf, 0L) != 108L) { return 26; }
+  seq = fsEventCurrent();
+  if (renamePut("L", leaf) != 1L || fsEventPoll(seq, fsEventPathHash("/rz/b/tree/sub/leaf")) == 0L) { return 27; }
+
+  /* 文件覆盖文件：源 fd/dup 跟随，旧目标 fd 仍指向退役对象且不污染新路径。 */
+  long source = renameFile("/rz/a/source", 438L, 0L, 0L);
+  long target = renameFile("/rz/a/target", 438L, 0L, 0L);
+  renamePut("new", source);
+  renamePut("old", target);
+  long sourceFd = fdOpenNode(table, source, 2L);
+  long sourceDup = fdDup(table, sourceFd);
+  long targetFd = fdOpenNode(table, target, 2L);
+  if (sourceFd < 0L || sourceDup < 0L || targetFd < 0L) { return 30; }
+  seq = fsEventCurrent();
+  if (renameCall(a, "source", "target", pid) != 0L
+      || fsEventPoll(seq, fsEventPathHash("/rz/a/target")) == 0L) { return 31; }
+  if (fdNode(table, sourceFd) != source || fdNode(table, sourceDup) != source
+      || fdNode(table, targetFd) != target || target == source || vfsLookup("/rz/a/target") != source) { return 32; }
+  if (renameByte(source, 0L) != 110L || renameByte(target, 0L) != 111L) { return 33; }
+  seq = fsEventCurrent();
+  if (renamePut("X", target) != 1L || fsEventPoll(seq, fsEventPathHash("/rz/a/target")) != 0L
+      || renameByte(source, 0L) != 110L) { return 34; }
+
+  /* 目录覆盖、异类与非空目标。 */
+  long empty = renameDir("/rz/a/empty", 493L, 0L, 0L);
+  long replacement = renameDir("/rz/b/replacement", 493L, 0L, 0L);
+  if (renameCall(b, "replacement", "../a/empty", pid) != 0L || vfsLookup("/rz/a/empty") != replacement) { return 40; }
+  long nonempty = renameDir("/rz/a/nonempty", 493L, 0L, 0L);
+  long child = renameFile("/rz/a/nonempty/child", 420L, 0L, 0L);
+  long otherDir = renameDir("/rz/b/other-dir", 493L, 0L, 0L);
+  if (renameCall(b, "other-dir", "../a/nonempty", pid) != -39L || vfsLookup("/rz/a/nonempty") != nonempty) { return 41; }
+  long plain = renameFile("/rz/b/plain", 420L, 0L, 0L);
+  if (renameCall(b, "plain", "../a/nonempty", pid) != -21L
+      || renameCall(b, "other-dir", "../b/plain", pid) != -20L) { return 42; }
+  if (renameCall(b, "other-dir", "other-dir/child", pid) != -22L
+      || renameCall(b, "other-dir", "other-dir/.", pid) != 0L) { return 43; }
+  if (renameCall(0L, "/", "/rz/root-copy", pid) != -16L
+      || renameCall(0L, "/dev", "/rz/dev-copy", pid) != -1L
+      || renameCall(0L, "/etc/motd", "/rz/motd", pid) != -1L) { return 44; }
+
+  /* 双父 wx 与祖先 search；附加组只在实际所属时授予组权限。 */
+  long deniedOld = renameDir("/rz/denied-old", 365L, 0L, 0L);
+  long deniedFile = renameFile("/rz/denied-old/f", 438L, 0L, 0L);
+  renameUser(pid, 1000L, 1000L);
+  if (renameCall(deniedOld, "f", "g", pid) != -13L) { return 50; }
+  renameRoot(pid);
+  long allowedOld = renameDir("/rz/allowed-old", 511L, 0L, 0L);
+  long allowedFile = renameFile("/rz/allowed-old/f", 438L, 0L, 0L);
+  long deniedNew = renameDir("/rz/denied-new", 365L, 0L, 0L);
+  renameUser(pid, 1000L, 1000L);
+  if (renameCall(allowedOld, "f", "../denied-new/f", pid) != -13L) { return 51; }
+  renameRoot(pid);
+  long outer = renameDir("/rz/outer", 511L, 0L, 0L);
+  long inner = renameDir("/rz/outer/inner", 511L, 0L, 0L);
+  long searchFile = renameFile("/rz/outer/inner/f", 438L, 0L, 0L);
+  vfsSetMode(outer, 384L);
+  renameUser(pid, 1000L, 1000L);
+  if (renameCall(inner, "f", "g", pid) != -13L) { return 52; }
+  renameRoot(pid);
+  vfsSetMode(outer, 511L);
+  long groupDir = renameDir("/rz/group-dir", 504L, 0L, 2000L); /* 0770 */
+  long groupFile = renameFile("/rz/group-dir/f", 438L, 0L, 2000L);
+  renameUser(pid, 1000L, 1000L);
+  if (renameCall(groupDir, "f", "g", pid) != -13L) { return 53; }
+  array[long] groups = new array[long](1L);
+  groups[0L] = 2000L;
+  procSetGroups(pid, groups, 1L);
+  if (renameCall(groupDir, "f", "g", pid) != 0L) { return 54; }
+
+  /* sticky 双父：源与覆盖目标都校验；CAP_FOWNER 可越过。 */
+  renameRoot(pid);
+  long stickyOld = renameDir("/rz/sticky-old", 1023L, 0L, 0L); /* 01777 */
+  long stickyNew = renameDir("/rz/sticky-new", 1023L, 0L, 0L);
+  long otherFile = renameFile("/rz/sticky-old/other", 438L, 1001L, 1001L);
+  long ownFile = renameFile("/rz/sticky-old/own", 438L, 1000L, 1000L);
+  renameUser(pid, 1000L, 1000L);
+  if (renameCall(stickyOld, "other", "mine", pid) != -1L) { return 60; }
+  if (renameCall(stickyOld, "own", "../sticky-new/own", pid) != 0L) { return 61; }
+  renameRoot(pid);
+  long victim = renameFile("/rz/sticky-new/victim", 438L, 1001L, 1001L);
+  long invader = renameFile("/rz/sticky-old/invader", 438L, 1000L, 1000L);
+  renameUser(pid, 1000L, 1000L);
+  if (renameCall(stickyOld, "invader", "../sticky-new/victim", pid) != -1L) { return 62; }
+  procSetCaps(pid, 1L << 3L, 1L << 3L);
+  if (renameCall(stickyOld, "invader", "../sticky-new/victim", pid) != 0L) { return 63; }
+
+  /* 被覆盖空目录若是 cwd，也保留原对象，不切换到来源目录。 */
+  renameRoot(pid);
+  long cwdTarget = renameDir("/rz/a/cwd-target", 493L, 0L, 0L);
+  long cwdSource = renameDir("/rz/b/cwd-source", 493L, 0L, 0L);
+  procSetCwd(pid, cwdTarget);
+  if (renameCall(0L, "/rz/b/cwd-source", "/rz/a/cwd-target", pid) != 0L
+      || procCwd(pid) != cwdTarget || cwdTarget == cwdSource || vfsPathOf(cwdTarget) != "") { return 70; }
+  if (vfsCreateUser(cwdTarget, renamePath("bad", 0L), 438L, 0L, 0L, procRootCaps()) != -2L) { return 71; }
+  procSetCwd(pid, 0L);
+
+  /* NAS OFD 路径索引：源与后代更新，覆盖目标保持旧 hash。 */
+  long sourceOfd = ofdAlloc(0L, 2L, 0L);
+  long childOfd = ofdAlloc(0L, 2L, 0L);
+  long targetOfd = ofdAlloc(0L, 2L, 0L);
+  fdNasSet(sourceOfd, 1L);
+  fdNasSet(childOfd, 2L);
+  fdNasSet(targetOfd, 3L);
+  fdNasSetCounted(sourceOfd, renameCounted("/nas/tree", RenameCounted0));
+  fdNasSetCounted(childOfd, renameCounted("/nas/tree/sub/file", RenameCounted1));
+  fdNasSetCounted(targetOfd, renameCounted("/nas/moved", RenameCounted0));
+  fdNasRenamePaths("/nas/tree", "/nas/moved");
+  if (fdNasPathText(sourceOfd) != "/nas/moved" || fdNasPathText(childOfd) != "/nas/moved/sub/file"
+      || fdNasPathText(targetOfd) != "/nas/moved") { return 80; }
+  /* targetOfd 没有源路径，证明不会被切到源对象；再单独验证目标旧路径不会被重写。 */
+  long retireOfd = ofdAlloc(0L, 2L, 0L);
+  fdNasSet(retireOfd, 4L);
+  fdNasSetCounted(retireOfd, renameCounted("/nas/target", RenameCounted0));
+  fdNasRenamePaths("/nas/source", "/nas/target");
+  if (fdNasPathText(retireOfd) != "/nas/target") { return 81; }
+
+  return 0;
+}

@@ -1,0 +1,113 @@
+/* 统一命令行解析；只处理参数数组，不访问进程窗口。 */
+import obr.env.cli;
+import obr.sys.status;
+
+deRfun cliFind(array[string] args, string flag): int {
+  int count = length(args);
+  int index = 1;
+  while (index < count) {
+    if (args[index] == flag) {
+      return index;
+    }
+    index = index + 1;
+  }
+  return -1;
+}
+
+@Fails deRfun obr::cli::at(array[string] args, long index): string {
+  long count = (long)length(args);
+  if (index < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (index >= count) {
+    throw fail.of(obr::status::Status::Missing);
+  }
+  return args[(int)index];
+}
+
+deRfun obr::cli::has(array[string] args, string flag): boolean {
+  if (cliFind(args, flag) >= 0) {
+    return true;
+  }
+  return false;
+}
+
+@Fails deRfun obr::cli::value(array[string] args, string flag): string {
+  int found = cliFind(args, flag);
+  if (found < 0) {
+    throw fail.of(obr::status::Status::Missing);
+  }
+  int next = found + 1;
+  if (next >= length(args)) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  return args[next];
+}
+
+@Fails deRfun obr::cli::number(array[string] args, string flag): long {
+  string text = obr::cli::value(args, flag)?;
+  int count = length(text);
+  if (count < 1) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  int index = 0;
+  long sign = 1L;
+  if (text[0] == '-') {
+    sign = -1L;
+    index = 1;
+  } else if (text[0] == '+') {
+    index = 1;
+  }
+  if (index >= count) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  long value = 0L;
+  while (index < count) {
+    char ch = text[index];
+    long digit = (long)ch - 48L;
+    if (digit < 0L || digit > 9L) {
+      throw fail.of(obr::status::Status::Invalid);
+    }
+    if (value > 922337203685477580L) {
+      throw fail.of(obr::status::Status::TooBig);
+    }
+    if (value == 922337203685477580L) {
+      if (sign > 0L && digit > 7L) {
+        throw fail.of(obr::status::Status::TooBig);
+      }
+      if (sign < 0L && digit > 8L) {
+        throw fail.of(obr::status::Status::TooBig);
+      }
+      if (sign < 0L && digit == 8L) {
+        if (index != count - 1) {
+          throw fail.of(obr::status::Status::TooBig);
+        }
+        return -9223372036854775807L - 1L;
+      }
+    }
+    value = value * 10L + digit;
+    index = index + 1;
+  }
+  if (sign < 0L) {
+    return -value;
+  }
+  return value;
+}
+
+@Fails deRfun obr::cli::rest(array[string] args, long start): array[string] {
+  long count = (long)length(args);
+  if (start < 0L) {
+    throw fail.of(obr::status::Status::Invalid);
+  }
+  if (start > count) {
+    throw fail.of(obr::status::Status::Missing);
+  }
+  long left = count - start;
+  array[string] out = new array[string]((int)left);
+  long index = 0L;
+  while (index < left) {
+    out[(int)index] = args[(int)(start + index)];
+    index = index + 1L;
+  }
+  return out;
+}

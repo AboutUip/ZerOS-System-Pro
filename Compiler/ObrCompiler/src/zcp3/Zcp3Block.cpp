@@ -20,9 +20,12 @@ struct BaseRef {
   bool literal = false;
   uint64_t address = 0;
   bool local = false;
+  bool span = false;
   int slot = -1;
   int offset = 0;
   int capacity = 0;
+  int dataReg = -1;
+  int countReg = -1;
 };
 
 bool isLitInt(const Expr& expr, long long& value) {
@@ -181,6 +184,21 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
       out.capacity = bytes;
       return true;
     }
+    if (expr.kind == Expr::Kind::Member && expr.type == TypeKind::Long && expr.integer == 0 &&
+        expr.text == "data" && expr.kids.size() == 1) {
+      const Expr& name = expr.kids[0];
+      if (name.kind != Expr::Kind::Name || name.type != TypeKind::Span || name.typeName != "byte") {
+        return false;
+      }
+      const int slot = static_cast<int>(name.integer);
+      if (slot < 0 || isOutRefSlot(slot) || currentFn_ == nullptr || slot + 1 >= currentFn_->words) {
+        return false;
+      }
+      out = BaseRef{};
+      out.span = true;
+      out.slot = slot;
+      return true;
+    }
     if (expr.kind == Expr::Kind::Binary && expr.op == Tok::Plus && expr.kids.size() == 2) {
       long long lit = 0;
       const Expr* other = nullptr;
@@ -189,16 +207,18 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
       if (other == nullptr) return false;
       BaseRef inner;
       if (!parseBase(*other, inner)) return false;
-      if (lit > 0x7fffffffLL) return false;
+      if (lit > 0x7fffffffLL || inner.offset > 0x7fffffffLL - lit) return false;
       if (inner.literal) {
         if (inner.address > UINT64_MAX - static_cast<uint64_t>(lit)) return false;
         inner.address += static_cast<uint64_t>(lit);
         if (inner.address >= kMmioLimit) return false;
       } else {
-        if (lit >= inner.capacity) return false;
         inner.offset += static_cast<int>(lit);
-        inner.capacity -= static_cast<int>(lit);
-        if (inner.capacity <= 0) return false;
+        if (inner.local) {
+          if (lit >= inner.capacity) return false;
+          inner.capacity -= static_cast<int>(lit);
+          if (inner.capacity <= 0) return false;
+        }
       }
       out = inner;
       return true;
@@ -252,6 +272,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
 
   // Loop condition: i < n, optionally combined with an extra test via &&.
   int iSlot = -1;
+  int nCountSpanSlot = -1;
   const Expr* nExpr = nullptr;
   const Expr* extraTest = nullptr;
   bool compoundAnd = false;
@@ -265,11 +286,21 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
     long long lit = 0;
     if (isLitInt(right, lit)) {
       if (lit < 0) return false;
-    } else {
-      if (right.kind != Expr::Kind::Name || right.type != TypeKind::Long || hasVolatile(right)) return false;
+    } else if (right.kind == Expr::Kind::Name) {
+      if (right.type != TypeKind::Long || hasVolatile(right)) return false;
       const int nSlot = static_cast<int>(right.integer);
       if (nSlot < 0 || nSlot == slot || isOutRefSlot(nSlot) || currentFn_ == nullptr ||
           nSlot >= currentFn_->words) return false;
+    } else if (right.kind == Expr::Kind::Member && right.type == TypeKind::Long &&
+               right.integer == 64 && right.text == "count" && right.kids.size() == 1 &&
+               right.kids[0].kind == Expr::Kind::Name && right.kids[0].type == TypeKind::Span &&
+               right.kids[0].typeName == "byte" && !hasVolatile(right)) {
+      const int nSlot = static_cast<int>(right.kids[0].integer);
+      if (nSlot < 0 || nSlot == slot || isOutRefSlot(nSlot) || currentFn_ == nullptr ||
+          nSlot + 1 >= currentFn_->words) return false;
+      nCountSpanSlot = nSlot;
+    } else {
+      return false;
     }
     iSlot = slot;
     nExpr = &right;
@@ -447,7 +478,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
         int k0 = -1;
         int k1 = -1;
         if (parseBound(cond.kids[0], b0, k0) && parseBound(cond.kids[1], b1, k1) &&
-            k0 != k1 && b0.local == b1.local && b0.literal == b1.literal &&
+            k0 != k1 && b0.local == b1.local && b0.literal == b1.literal && b0.span == b1.span &&
             b0.address == b1.address && b0.slot == b1.slot && b0.offset == b1.offset &&
             b0.capacity == b1.capacity) {
           kind = Kind::ByteCount;
@@ -476,6 +507,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
           else if (value.op == Tok::Star) vectorOp = 2;
           else if (value.op == Tok::BitXor) vectorOp = 3;
           if (vectorOp >= 0) {
+            if (la.span || lb.span || bufC.span) return false;
             kind = Kind::Vector; bufA = la; bufB = lb;
           }
         }
@@ -520,6 +552,7 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
   auto anySlotInBases = [&](int slot) -> bool {
     for (const BaseRef& base : bases) {
       if (slotInBase(slot, base)) return true;
+      if (base.span && (slot == base.slot || slot == base.slot + 1)) return true;
     }
     return false;
   };
@@ -580,9 +613,10 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
 
   long long nLiteral = 0;
   const bool nIsLiteral = isLitInt(*nExpr, nLiteral);
+  const bool nIsSpanCount = nCountSpanSlot >= 0;
   if (nIsLiteral && (nLiteral < 0 || static_cast<uint64_t>(nLiteral) > maxFast)) return false;
   int nSlot = -1;
-  if (!nIsLiteral) nSlot = static_cast<int>(nExpr->integer);
+  if (!nIsLiteral && !nIsSpanCount) nSlot = static_cast<int>(nExpr->integer);
 
   int literalNeedle = -1;
   int needleSlot = -1;
@@ -596,9 +630,53 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
   const int fallback = newLabel();
   const int done = newLabel();
 
+  // A span is a pair of ordinary frame words.  Snapshot both words before
+  // entering the loop so an aliased destination cannot change the fast path's
+  // address or capacity part-way through the operation.
+  int nextSpanReg = 23;
+  for (BaseRef& base : bases) {
+    if (!base.span) continue;
+    if (nextSpanReg > 25) return false;
+    base.dataReg = nextSpanReg++;
+    base.countReg = nextSpanReg++;
+    emitMov(28, 63);
+    emitConst(16, frameOffset(base.slot));
+    emitRegOp(op::kAdd, 28, 28, 16);
+    emitLoad(static_cast<uint8_t>(base.dataReg), 28, 8, 0);
+    emitLoad(static_cast<uint8_t>(base.countReg), 28, 8, 8);
+  }
+  for (BaseRef* target : {&bufA, &bufB, &bufC}) {
+    if (!target->span) continue;
+    for (const BaseRef& base : bases) {
+      if (base.span && base.slot == target->slot && base.offset == target->offset) {
+        target->dataReg = base.dataReg;
+        target->countReg = base.countReg;
+        break;
+      }
+    }
+  }
+
+  if (nIsSpanCount) {
+    int countReg = -1;
+    for (const BaseRef& base : bases) {
+      if (base.span && base.slot == nCountSpanSlot) {
+        countReg = base.countReg;
+        break;
+      }
+    }
+    if (countReg >= 0) {
+      emitMov(11, static_cast<uint8_t>(countReg));
+    } else {
+      emitMov(28, 63);
+      emitConst(16, frameOffset(nCountSpanSlot));
+      emitRegOp(op::kAdd, 28, 28, 16);
+      emitLoad(11, 28, 8, 8);
+    }
+  }
+
   loadSlot(10, iSlot);
   if (nIsLiteral) emitConst(11, static_cast<uint64_t>(nLiteral));
-  else loadSlot(11, nSlot);
+  else if (!nIsSpanCount) loadSlot(11, nSlot);
 
   // Runtime guards: negative index -> scalar; empty loop -> done; oversized n -> scalar.
   emitConst(16, 0);
@@ -609,6 +687,27 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
   emitConst(16, maxFast);
   emitRegOp(op::kUlt, 17, 16, 11);
   emitBranchIfNonZero(17, fallback);
+
+  // Dynamic span capacity is checked against the same absolute end index as
+  // the scalar loop.  A constant offset before the index reduces capacity.
+  for (const BaseRef& base : bases) {
+    if (!base.span) continue;
+    emitConst(16, 0);
+    emitRegOp(op::kLt, 17, static_cast<uint8_t>(base.countReg), 16);
+    emitBranchIfNonZero(17, fallback);
+    if (base.offset > 0) {
+      emitConst(16, static_cast<uint64_t>(base.offset));
+      emitRegOp(op::kUlt, 17, static_cast<uint8_t>(base.countReg), 16);
+      emitBranchIfNonZero(17, fallback);
+    }
+    emitMov(27, static_cast<uint8_t>(base.countReg));
+    if (base.offset > 0) {
+      emitConst(16, static_cast<uint64_t>(base.offset));
+      emitRegOp(op::kSub, 27, 27, 16);
+    }
+    emitRegOp(op::kUlt, 17, 27, 11);
+    emitBranchIfNonZero(17, fallback);
+  }
 
   // Literal base ranges must not alias the current frame (including temps/state
   // and loop variables): otherwise scalar byte-by-byte ordering could observe
@@ -645,6 +744,39 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
 
   // count in r12: bytes for byte ops, elements for vector ops.
   emitRegOp(op::kSub, 12, 11, 10);
+
+  // Dynamic spans still carry only an address and a byte count.  Keep the
+  // existing non-MMIO contract, and reject any range that touches the current
+  // frame: scalar loop bookkeeping and span headers would otherwise be read
+  // with different timing by a block instruction.
+  for (const BaseRef& base : bases) {
+    if (!base.span) continue;
+    emitConst(16, kMmioLimit);
+    emitRegOp(op::kUlt, 17, static_cast<uint8_t>(base.dataReg), 16);
+    emitBranchIfZero(17, fallback);
+    emitMov(17, static_cast<uint8_t>(base.dataReg));
+    emitMov(18, 17);
+    if (base.offset > 0) {
+      emitConst(16, static_cast<uint64_t>(base.offset));
+      emitRegOp(op::kAdd, 17, 17, 16);
+      emitRegOp(op::kAdd, 18, 18, 16);
+    }
+    emitRegOp(op::kAdd, 17, 17, 10);
+    emitRegOp(op::kAdd, 18, 18, 11);
+    emitConst(16, kMmioLimit);
+    emitRegOp(op::kUlt, 13, 16, 18);
+    emitBranchIfNonZero(13, fallback);
+    const std::size_t frameConst = emitConst(19, 0);
+    blockFrameGuardConsts_.push_back(frameConst);
+    emitMov(15, 63);
+    emitRegOp(op::kAdd, 15, 15, 19);
+    const int skip = newLabel();
+    emitRegOp(op::kUlt, 13, 17, 15);
+    emitBranchIfZero(13, skip);
+    emitRegOp(op::kUlt, 13, 63, 18);
+    emitBranchIfNonZero(13, fallback);
+    bindLabel(skip);
+  }
 
   if (kind == Kind::Copy && bufA.literal && bufB.literal && bufA.address > bufB.address) {
     const uint64_t diff = bufA.address - bufB.address;
@@ -685,6 +817,12 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
       emitMov(reg, 63);
       emitConst(16, frameOffset(base.slot) + static_cast<uint64_t>(base.offset));
       emitRegOp(op::kAdd, reg, reg, 16);
+    } else if (base.span) {
+      emitMov(reg, static_cast<uint8_t>(base.dataReg));
+      if (base.offset > 0) {
+        emitConst(16, static_cast<uint64_t>(base.offset));
+        emitRegOp(op::kAdd, reg, reg, 16);
+      }
     } else {
       emitConst(reg, base.address);
     }
@@ -707,6 +845,16 @@ bool Generator::tryCompileBlockLoop(const Stmt& stmt) {
   } else if (kind == Kind::Copy) {
     emitBaseAddr(20, bufA, 1);
     emitBaseAddr(21, bufB, 1);
+    if (bufA.span || bufB.span) {
+      const int safe = newLabel();
+      emitRegOp(op::kUlt, 17, 21, 20);  // src < dst
+      emitBranchIfZero(17, safe);       // dst <= src is forward-copy safe
+      emitMov(22, 21);
+      emitRegOp(op::kAdd, 22, 22, 12);
+      emitRegOp(op::kUlt, 17, 20, 22);  // dst < src + count
+      emitBranchIfNonZero(17, fallback);
+      bindLabel(safe);
+    }
     emitBlockOp(op::kMove, 0, 20, 21, 12);
     storeSlot(iSlot, 11);
     emitJump(done);

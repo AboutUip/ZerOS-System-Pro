@@ -2,14 +2,12 @@
    单独一个 - 仍跳过，不当成操作数，也不当成旗标。
    旗标一项一个词。不把短旗标粘成 -abc，不认 --name=value。
    下标 0 是程序名。单独一项 -- 之后都是操作数。
-   -s、--silent、--quiet 不写标准输出。有控制终端退出 0，没有退出 1。
-   没有 -s 时把控制终端路径和换行写到标准输出。没有控制终端时写 not a tty，退出 1。
+   -s、--silent、--quiet 不写标准输出。fd 0 是终端时退出 0，否则退出 1。
+   没有 -s 时把 fd 0 的终端路径和换行写到标准输出。fd 0 不是终端时写 not a tty，退出 1。
    -h 和 --help 把用法写到标准输出，然后退出 0。
    不认识的旗标写 tty: invalid option，退出 1。
-   还缺、这五组库做不到：对任意描述符做 isatty。
-   obr.fs、obr.text、obr.proc、obr.env、obr.stat 都不回答「这个描述符是不是终端」。
-   这里只问 obr.term.tty 的控制终端路径，不假装检查了标准输入以外的描述符。
-   --version 也没有：这五组库没有命令版本字符串。
+   终端判断和路径都只查询 fd 0，不使用控制终端路径兜底。
+   --version 也没有：现有库没有命令版本字符串。
    obr.env.args 的清单写了 ../text/num.obr，obrc 报「清单路径不能包含 ..」，
    所以这里不 import 它。取词仍按它的规则。 */
 #VERSION 2
@@ -18,7 +16,7 @@ import obr.fs.fd;
 import obr.proc.exit;
 import obr.proc.proc;
 import obr.sys.print;
-import obr.term.tty;
+import obr.term.termio;
 
 deRfun stop(long code): int {
   obr::exit::once(code);
@@ -61,6 +59,37 @@ deRfun say(long home, string text): long {
   return 0L;
 }
 
+deRfun report(long home, long silent): long {
+  string name = "";
+  long ok = 0L;
+  try {
+    if (obr::termio::isTerminal(0L)?) {
+      ok = 1L;
+      if (silent == 0L) {
+        name = obr::termio::pathOf(0L)?;
+      }
+    }
+  } catch (fail missed) {
+    long code = missed.code;
+    if (code == code) {
+      ok = 0L;
+    }
+  }
+  if (silent == 0L) {
+    if (ok == 1L) {
+      if (say(home, name + "\n") != 0L) {
+        return 1L;
+      }
+    } else if (say(home, "not a tty\n") != 0L) {
+      return 1L;
+    }
+  }
+  if (ok == 1L) {
+    return 0L;
+  }
+  return 1L;
+}
+
 deRfun main(array[string] args): int {
   int count = length(args);
   int index = 1;
@@ -89,31 +118,5 @@ deRfun main(array[string] args): int {
     err("tty: too many operands\n");
     return stop(2L);
   }
-  string name = "";
-  long ok = 0L;
-  try {
-    name = obr::tty::path();
-    ok = 1L;
-  } catch (fail missed) {
-    long code = missed.code;
-    if (code == (long)obr::tty::Status::Missing || code == (long)obr::tty::Status::TooLong || code == (long)obr::tty::Status::Denied) {
-      ok = 0L;
-    } else {
-      ok = 0L;
-    }
-  }
-  if (silent == 0L) {
-    long home = obr::proc::home();
-    if (ok == 1L) {
-      if (say(home, name + "\n") != 0L) {
-        return stop(1L);
-      }
-    } else if (say(home, "not a tty\n") != 0L) {
-      return stop(1L);
-    }
-  }
-  if (ok == 1L) {
-    return stop(0L);
-  }
-  return stop(1L);
+  return stop(report(obr::proc::home(), silent));
 }

@@ -1,0 +1,24 @@
+/* 标准错误；描述符常量来自 obr.fs.stream，文本写入桥来自私有 ABI。 */
+import obr.sys.stderr;
+import obr.fs.stream;
+import obr.abi.core;
+
+deRfun obr::stderr::write(string text): long {
+  return obr::abi::writeText(obr::stream::StandardErr, text);
+}
+
+deRfun obr::stderr::line(string text): long {
+  long wrote = obr::abi::writeText(obr::stream::StandardErr, text);
+  if (wrote < 0L) {
+    return wrote;
+  }
+  long tail = obr::abi::writeText(obr::stream::StandardErr, "\n");
+  if (tail < 0L) {
+    return tail;
+  }
+  return wrote + tail;
+}
+
+deRfun obr::stderr::flush(): long {
+  return 0L;
+}

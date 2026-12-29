@@ -5,7 +5,10 @@ import memory;
 import obr.sys.os;
 import obr.text.text;
 
-deRfun obr::sys::home(): long { return query(1L, 8L, obr::os::core()); }
+/* 任务可能跨核迁移；窗口查询必须反映当前核的实时 boundOrigin。 */
+deRfun obr::sys::home(): long {
+  return query(1L, 8L, obr::os::core());
+}
 
 deRfun obr::sys::invoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   long base = obr::sys::home();

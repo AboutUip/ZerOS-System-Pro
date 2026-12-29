@@ -1,0 +1,138 @@
+#VERSION 2
+import memory;
+import obr.fs.ops;
+import obr.sys.status;
+import obr.text.text;
+
+const long FakeHome = 150000000L;
+const long FakeCalls = 160000000L;
+const long FakeStatus = FakeCalls + 64L;
+const long FakeSetAccess = FakeCalls + 128L;
+const long FakeSetModify = FakeCalls + 192L;
+const long FakeAccess = FakeCalls + 256L;
+const long FakeModify = FakeCalls + 320L;
+const long FakePathOctets = FakeCalls + 384L;
+const long FakeBad = FakeCalls + 448L;
+const long FakeOpenCalls = FakeCalls + 512L;
+const long FakeWriteCalls = FakeCalls + 576L;
+const long FakeTruncateCalls = FakeCalls + 640L;
+
+deRfun fakeRead(long slot): long {
+  return memory::load64(slot);
+}
+
+deRfun fakeReset(long status): void {
+  memory::store64(0L, FakeCalls);
+  memory::store64(status, FakeStatus);
+  memory::store64(0L, FakeSetAccess);
+  memory::store64(0L, FakeSetModify);
+  memory::store64(0L, FakeAccess);
+  memory::store64(0L, FakeModify);
+  memory::store64(0L, FakePathOctets);
+  memory::store64(0L, FakeBad);
+  memory::store64(0L, FakeOpenCalls);
+  memory::store64(0L, FakeWriteCalls);
+  memory::store64(0L, FakeTruncateCalls);
+}
+
+deRfun fakeContentCalls(): long {
+  return fakeRead(FakeOpenCalls) + fakeRead(FakeWriteCalls) + fakeRead(FakeTruncateCalls);
+}
+
+deRfun obr::abi::home(): long {
+  return FakeHome;
+}
+
+deRfun obr::proc::utime(long home, long setAccess, long setModify, long access, long modify): long {
+  memory::store64(fakeRead(FakeCalls) + 1L, FakeCalls);
+  memory::store64(setAccess, FakeSetAccess);
+  memory::store64(setModify, FakeSetModify);
+  memory::store64(access, FakeAccess);
+  memory::store64(modify, FakeModify);
+  memory::store64(obr::text::len(obr::proc::path(home)), FakePathOctets);
+  if (home != FakeHome) { memory::store64(1L, FakeBad); }
+  return fakeRead(FakeStatus);
+}
+
+deRfun obr::proc::open(long home, long flags): long {
+  memory::store64(fakeRead(FakeOpenCalls) + 1L, FakeOpenCalls);
+  return -5L;
+}
+
+deRfun obr::proc::writeFrom(long home, long fd, long offset, long address, long count): long {
+  memory::store64(fakeRead(FakeWriteCalls) + 1L, FakeWriteCalls);
+  return -5L;
+}
+
+deRfun obr::proc::truncate(long home): long {
+  memory::store64(fakeRead(FakeTruncateCalls) + 1L, FakeTruncateCalls);
+  return -5L;
+}
+
+deRfun fakePathIs(string expected): int {
+  long ok = 0L;
+  string actual = obr::text::decode(obr::proc::path(FakeHome) + 64L, fakeRead(FakePathOctets), &ok);
+  if (ok != 1L || obr::text::same(actual, expected) != 1L) { return 0; }
+  return 1;
+}
+
+deRfun expectError(string path, long access, long modify, long expected): int {
+  try {
+    obr::ops::setTimes(path, access, modify);
+    return 90;
+  } catch (fail bad) {
+    if (bad.code != expected) { return 91; }
+  }
+  return 0;
+}
+
+deRfun checkService(long calls, long access, long modify): int {
+  if (fakeRead(FakeCalls) != calls || fakeRead(FakeAccess) != access || fakeRead(FakeModify) != modify) { return 1; }
+  if (fakeRead(FakeSetAccess) != calls || fakeRead(FakeSetModify) != calls) { return 1; }
+  if (fakeRead(FakeBad) != 0L || fakeContentCalls() != 0L) { return 1; }
+  return 0;
+}
+
+deRfun main(): int {
+  long maximum = 9223372036854775807L;
+  long minimum = 0L - maximum - 1L;
+  fakeReset(0L);
+  obr::ops::setTimes("/tmp/é时间", maximum, minimum);
+  if (checkService(1L, maximum, minimum) != 0) { return 1; }
+  if (fakePathIs("/tmp/é时间") == 0) { return 2; }
+  if (fakeRead(FakePathOctets) != 13L) { return 3; }
+
+  fakeReset(2L);
+  if (expectError("/missing", 11L, 22L, -2L) != 0) { return 4; }
+  if (checkService(1L, 11L, 22L) != 0) { return 5; }
+
+  fakeReset(-1L);
+  if (expectError("/denied", 33L, 44L, -1L) != 0) { return 6; }
+  if (checkService(1L, 33L, 44L) != 0) { return 7; }
+
+  fakeReset(13L);
+  if (expectError("/invalid", 55L, 66L, -22L) != 0) { return 8; }
+  if (checkService(1L, 55L, 66L) != 0) { return 9; }
+
+  fakeReset(2L);
+  if (expectError("", 77L, 88L, -2L) != 0) { return 10; }
+  if (checkService(1L, 77L, 88L) != 0) { return 11; }
+  if (fakeRead(FakePathOctets) != 0L || fakePathIs("") == 0) { return 12; }
+
+  string boundary = "é";
+  while (length(boundary) < 4096) {
+    boundary = boundary + boundary;
+  }
+  if (obr::text::span(boundary) != 8192L) { return 13; }
+  fakeReset(0L);
+  obr::ops::setTimes(boundary, 8192L, -8192L);
+  if (checkService(1L, 8192L, -8192L) != 0) { return 14; }
+  if (fakeRead(FakePathOctets) != 8192L || fakePathIs(boundary) == 0) { return 15; }
+
+  string tooLong = boundary + "a";
+  if (obr::text::span(tooLong) != 8193L) { return 16; }
+  fakeReset(0L);
+  if (expectError(tooLong, 99L, 100L, -36L) != 0) { return 17; }
+  if (checkService(0L, 0L, 0L) != 0) { return 18; }
+  return 0;
+}

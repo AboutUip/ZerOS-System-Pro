@@ -28,7 +28,7 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
-const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const obrld = path.join(repo, "Compiler/ObrCompiler", `obrld${suffix}`);
 const obrar = path.join(repo, "Compiler/ObrCompiler", `obrar${suffix}`);
 const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
@@ -62,7 +62,7 @@ async function loadRuntime() {
 
 const { Runtime } = await loadRuntime();
 const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
-const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
+const libInclude = process.env.OBRC ? path.join(path.dirname(obrc), "lib") : path.join(repo, "Compiler/ObrCompiler/lib");
 const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "zcp3-obr2-"));
 
@@ -128,7 +128,7 @@ function executeZbin(bytes, sourceFile, platform, maxSlices = 64) {
 
 try {
   for (const name of [
-    "zcp3-full.obr", "zcp3-panic.obr", "zcp3-w30.obr",
+    "zcp3-full.obr", "zcp3-panic.obr", "zcp3-w30.obr", "zcp3-fn-aggregate.obr",
     "zcp3-w35.obr", "zcp3-w35-intrinsics.obr", "zcp3-w35-guest-panic.obr",
     "zcp3-w40.obr",
     "zcp3strlib.mr", "zcp3strlib.obr", "zcp3strmain.obr",
@@ -338,6 +338,20 @@ try {
   const w30Run = w30Installed.core.runSlice(400000);
   assert.equal(w30Run.kind, "halt", JSON.stringify(w30Run.fault));
   assert.equal(w30Installed.core.getRegister(0), 0n, "W30 runtime program returns 0");
+
+  /* Aggregate fn parameters/returns use the direct-call ZCP3 ABI. */
+  run(obrc, ["zcp3-fn-aggregate.obr", "-zbin", "-debug", "-o", "fn-aggregate.zbin"]);
+  const aggregateBytes = readBytes("fn-aggregate.zbin");
+  const aggregateImage = zbinView.parseZbin(aggregateBytes);
+  zbinView.validateZbinDebug(readBytes("fn-aggregate.zbin.debug"), aggregateImage);
+  run(obrc, ["zcp3-fn-aggregate.obr", "-zbin", "-debug", "-o", "fn-aggregate-b.zbin"]);
+  assert.deepEqual(readBytes("fn-aggregate-b.zbin"), aggregateBytes, "aggregate fn executable deterministic");
+  assert.deepEqual(readBytes("fn-aggregate-b.zbin.debug"), readBytes("fn-aggregate.zbin.debug"),
+    "aggregate fn sidecar deterministic");
+  const aggregateRun = executeZbin(aggregateBytes, "fn-aggregate.zbin");
+  assert.equal(aggregateRun.result.kind, "halt", JSON.stringify(aggregateRun.result.fault));
+  assert.equal(aggregateRun.installed.core.getRegister(0), 0n,
+    "aggregate fn parameters/returns match direct calls at runtime");
 
   for (const example of ["fn-table.obr", "fail-value.obr"]) {
     const outName = example.replace(/\.obr$/, ".zbin");
@@ -599,6 +613,48 @@ try {
       pattern: /bad-zap-short\.obr:4: main: ZCP3 backend: __zap__: ZCP3 InvalidAsmSyntax/,
       args: ["-zbin", "-I", libInclude],
     },
+    {
+      file: "bad-fn-struct-arg.obr",
+      source: "struct Pair { long a; long b; }\nstruct Other { long a; long b; }\ndeRfun take(Pair p): long { return p.a + p.b; }\ndeRfun main(): int {\n  var[fn(Pair):long] f = &take;\n  Other value;\n  f(value);\n  return 0;\n}\n",
+      pattern: /函数指针调用的实参类型不一致/,
+      args: ["-zbin"],
+    },
+    {
+      file: "bad-fn-union-arg.obr",
+      source: "union Left { long value; }\nunion Right { long value; }\ndeRfun take(Left v): long { return v.value; }\ndeRfun main(): int {\n  var[fn(Left):long] f = &take;\n  Right value;\n  f(value);\n  return 0;\n}\n",
+      pattern: /函数指针调用的实参类型不一致/,
+      args: ["-zbin"],
+    },
+    {
+      file: "bad-fn-span-arg.obr",
+      source: "deRfun take(span[long] values): long { return values.count; }\ndeRfun main(): int {\n  var[fn(span[long]):long] f = &take;\n  span[byte] value = span[byte](0L, 0L);\n  f(value);\n  return 0;\n}\n",
+      pattern: /函数指针调用的实参类型不一致/,
+      args: ["-zbin"],
+    },
+    {
+      file: "bad-fn-struct-signature.obr",
+      source: "struct Pair { long a; long b; }\nstruct Other { long a; long b; }\ndeRfun take(Pair p): long { return p.a + p.b; }\ndeRfun main(): int {\n  var[fn(Other):long] f = &take;\n  return 0;\n}\n",
+      pattern: /赋给/,
+      args: ["-zbin"],
+    },
+    {
+      file: "bad-fn-span-signature.obr",
+      source: "deRfun take(span[long] values): long { return values.count; }\ndeRfun main(): int {\n  var[fn(span[byte]):long] f = &take;\n  return 0;\n}\n",
+      pattern: /赋给/,
+      args: ["-zbin"],
+    },
+    {
+      file: "bad-fn-struct-return-signature.obr",
+      source: "struct Pair { long a; long b; }\nstruct Other { long a; long b; }\ndeRfun make(): Pair { Pair value; return value; }\ndeRfun main(): int {\n  var[fn():Other] f = &make;\n  return 0;\n}\n",
+      pattern: /赋给/,
+      args: ["-zbin"],
+    },
+    {
+      file: "bad-fn-span-return-signature.obr",
+      source: "deRfun make(span[long] values): span[long] { return values; }\ndeRfun main(): int {\n  var[fn(span[long]):span[byte]] f = &make;\n  return 0;\n}\n",
+      pattern: /赋给/,
+      args: ["-zbin"],
+    },
   ];
   for (const item of negatives) {
     writeUtf8(item.file, item.source);
@@ -608,9 +664,26 @@ try {
     assert.equal(fs.existsSync(path.join(work, out)), false, `${item.file} wrote output despite failure`);
   }
 
+  /* Legacy keeps its explicit aggregate fn-signature rejection. */
+  const legacyAggregateFns = [
+    ["struct", "struct Pair { long a; long b; }", "Pair", "value.a + value.b"],
+    ["packed-struct", "@Packed struct Wire { byte tag; short code; }", "Wire", "(long)value.tag"],
+    ["union", "union Bits { long whole; int low; }", "Bits", "value.whole"],
+    ["span", "", "span[long]", "value.count"],
+  ];
+  for (const [label, declaration, type, resultExpr] of legacyAggregateFns) {
+    const file = `legacy-fn-${label}.obr`;
+    writeUtf8(file, `${declaration}\ndeRfun take(${type} value): long { return ${resultExpr}; }\n` +
+      `deRfun main(): int {\n  var[fn(${type}):long] f = &take;\n  return 0;\n}\n`);
+    const out = `legacy-fn-${label}.bin`;
+    const result = run(obrc, [file, "--legacy", "-o", out], 1);
+    assert.match(result.stderr, /fn 的签名只接受单字类型/, `${file}: ${result.stderr}`);
+    assert.equal(fs.existsSync(path.join(work, out)), false, `${file} wrote output despite legacy rejection`);
+  }
+
   console.log(
     "zcp3-obr2: strings/arrays/structs/statics/RO+DATA/switch/goto/for-in/defer/assert/panic/" +
-    "block instructions/svc ABI + float/double/fnptr/@Fails/try-fail/list/struct arrays/" +
+    "block instructions/svc ABI + float/double/fnptr+aggregate-fn/@Fails/try-fail/list/struct arrays/" +
     "classes/interfaces/virtual/ctor+dtor/span/map/set/aggregate-list/async/scan+spread/" +
     "low-level intrinsics+atomics+queue/guest-panic svc ABI/" +
     "real fn-table+fail-value examples/deterministic archive+link/debug maps/legacy byte-identical ok",

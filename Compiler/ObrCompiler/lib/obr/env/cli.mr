@@ -1,0 +1,16 @@
+/* 统一命令行解析。参数是 main 收到的 array[string]（下标 0 是程序名）；
+   纯字符串/数组运算，不接触窗口。失败是 @Fails，状态使用 obr.sys.status::Status。 */
+namespace obr {
+namespace cli {
+/* 下标 0 是程序名；下标 1 起是选项和操作数。 */
+@Fails deRfun at(array[string] args, long index): string;
+/* 从下标 1 起查找整段等于 flag 的参数。 */
+deRfun has(array[string] args, string flag): boolean;
+/* 取出 flag 后面的那一项；没有 flag 是 Missing，flag 在末尾是 Invalid。 */
+@Fails deRfun value(array[string] args, string flag): string;
+/* 取出 flag 后面的十进制整数；空串/非数字是 Invalid，溢出是 TooBig。支持 long 全范围。 */
+@Fails deRfun number(array[string] args, string flag): long;
+/* 从 start 起取出剩余参数；start 超出末尾是 Missing，等于末尾返回空数组。 */
+@Fails deRfun rest(array[string] args, long start): array[string];
+}
+}

@@ -3,6 +3,7 @@ import board;
 import memory;
 import obr.sys.os;
 
+/* 调度会把任务迁到另一颗核，窗口也随 boundOrigin 切换；不能缓存首次查询值。 */
 deRfun obr::proc::home(): long {
   long value = query(1L, 8L, obr::os::core());
   long tries = 0L;
@@ -85,11 +86,6 @@ deRfun obr::proc::close(long home, long fd): long {
 /* 系统调用 13：帧里 rdi=fd、rsi=u64 偏移字节地址、rdx=whence。
    偏移值放在未用的帧槽 home+192，调用后不依赖 OFD 只前进不能回退的约束。 */
 deRfun obr::proc::seek(long home, long fd, long offset, long whence): long {
-  long word = 0L;
-  while (word <= 1472L) {
-    memory::store64(0L, home + word);
-    word = word + 64L;
-  }
   memory::store64(offset, home + 192L);
   long where = (home + 192L) / 8L;
   memory::store64(13L, home);
@@ -154,11 +150,6 @@ deRfun obr::proc::access(long home, long how): long {
   }
   memory::storeOctet(0L, path + 64L + count * 8L);
   long bytes = (path + 64L) / 8L;
-  long offset = 0L;
-  while (offset <= 1472L) {
-    memory::store64(0L, home + offset);
-    offset = offset + 64L;
-  }
   memory::store64(69L, home);
   memory::store64(how, home + 384L);
   memory::store64(bytes, home + 448L);
@@ -185,11 +176,6 @@ deRfun obr::proc::statAt(long home, long buffer): long {
   memory::storeOctet(0L, path + 64L + count * 8L);
   long bytes = (path + 64L) / 8L;
   long slot = buffer / 8L;
-  long offset = 0L;
-  while (offset <= 1472L) {
-    memory::store64(0L, home + offset);
-    offset = offset + 64L;
-  }
   memory::store64(67L, home);
   memory::store64(slot, home + 384L);
   memory::store64(bytes, home + 448L);
@@ -468,4 +454,192 @@ deRfun obr::proc::conline(long home): long {
     return 13L;
   }
   return obr::os::svc(91L);
+}
+
+/* ---------- Service 102: metadata, security context, xattr, watch ---------- */
+const long ProcMetaDataBits = 393216L;
+const long ProcMkdirModeTagSlot = 384L;
+const long ProcMkdirModeValueSlot = 448L;
+const long ProcMkdirModeTag = 0x5A45524F534D4B44L;
+const long ProcMkdirContextTagSlot = 512L;
+const long ProcMkdirContextLenSlot = 576L;
+const long ProcMkdirContextBits = 2048L;
+const long ProcMkdirContextTag = 0x5A45524F534D4B43L;
+
+deRfun procScalarOk(long cp): long {
+  if (cp < 0L || cp > 1114111L) { return 0L; }
+  if (cp >= 55296L && cp <= 57343L) { return 0L; }
+  return 1L;
+}
+
+deRfun procEncode(long bits, long room, string text): long {
+  int raw = length(text);
+  long at = 0L;
+  int index = 0;
+  while (index < raw) {
+    long cp = (long)text[index];
+    if (procScalarOk(cp) == 0L) { return -1L; }
+    long need = 1L;
+    if (cp >= 2048L) { need = cp >= 65536L ? 4L : 3L; }
+    else if (cp >= 128L) { need = 2L; }
+    if (at + need > room) { return -1L; }
+    if (need == 1L) {
+      memory::storeOctet(cp, bits + at * 8L);
+    } else if (need == 2L) {
+      memory::storeOctet(192L + cp / 64L, bits + at * 8L);
+      memory::storeOctet(128L + cp % 64L, bits + (at + 1L) * 8L);
+    } else if (need == 3L) {
+      memory::storeOctet(224L + cp / 4096L, bits + at * 8L);
+      memory::storeOctet(128L + (cp / 64L) % 64L, bits + (at + 1L) * 8L);
+      memory::storeOctet(128L + cp % 64L, bits + (at + 2L) * 8L);
+    } else {
+      memory::storeOctet(240L + cp / 262144L, bits + at * 8L);
+      memory::storeOctet(128L + (cp / 4096L) % 64L, bits + (at + 1L) * 8L);
+      memory::storeOctet(128L + (cp / 64L) % 64L, bits + (at + 2L) * 8L);
+      memory::storeOctet(128L + cp % 64L, bits + (at + 3L) * 8L);
+    }
+    at = at + need;
+    index = index + 1;
+  }
+  return at;
+}
+
+deRfun procPathPut(long home, string path): long {
+  long bits = obr::proc::path(home) + 64L;
+  long count = procEncode(bits, 8192L, path);
+  if (count < 0L) { return 6L; }
+  memory::store64(count, obr::proc::path(home));
+  memory::storeOctet(0L, bits + count * 8L);
+  return 0L;
+}
+
+deRfun procMetaResult(long home): long {
+  return memory::load64(home + 704L);
+}
+
+deRfun obr::proc::getContext(long home, string path, string* out): long {
+  *out = "";
+  if (procPathPut(home, path) != 0L) { return 6L; }
+  memory::store64(2L, home + 128L);
+  long st = obr::os::svc(102L);
+  if (st != 0L) { return st; }
+  long len = procMetaResult(home);
+  string text = "";
+  long i = 0L;
+  while (i < len) {
+    text = text + (char)(memory::loadOctet(home + ProcMetaDataBits + i * 8L) & 255L);
+    i = i + 1L;
+  }
+  *out = text;
+  return 0L;
+}
+
+deRfun obr::proc::setContext(long home, string path, string context): long {
+  if (procPathPut(home, path) != 0L) { return 6L; }
+  long count = procEncode(home + ProcMetaDataBits, 255L, context);
+  if (count < 0L) { return 13L; }
+  memory::store64(7L, home + 128L);
+  memory::store64(count, home + 192L);
+  return obr::os::svc(102L);
+}
+
+deRfun obr::proc::getXattr(long home, string path, string name, long outBits, long outCap, long* got): long {
+  *got = 0L;
+  if (outCap < 0L || outCap > 4096L) { return 13L; }
+  if (procPathPut(home, path) != 0L) { return 6L; }
+  long nameLen = procEncode(home + ProcMetaDataBits, 255L, name);
+  if (nameLen < 1L) { return 13L; }
+  memory::store64(3L, home + 128L);
+  memory::store64(nameLen, home + 192L);
+  long st = obr::os::svc(102L);
+  if (st != 0L) { return st; }
+  long len = procMetaResult(home);
+  if (len > outCap) { return 7L; }
+  long i = 0L;
+  while (i < len) {
+    memory::storeOctet(memory::loadOctet(home + ProcMetaDataBits + i * 8L), outBits + i * 8L);
+    i = i + 1L;
+  }
+  *got = len;
+  return 0L;
+}
+
+deRfun obr::proc::setXattr(long home, string path, string name, long valueBits, long valueLen, long flags): long {
+  if (valueLen < 0L || valueLen > 4096L) { return 13L; }
+  if (procPathPut(home, path) != 0L) { return 6L; }
+  long nameLen = procEncode(home + ProcMetaDataBits, 255L, name);
+  if (nameLen < 1L) { return 13L; }
+  if (valueLen > 0L) {
+    memory::move(home + ProcMetaDataBits + 256L * 8L, valueBits, valueLen);
+  }
+  memory::store64(4L, home + 128L);
+  memory::store64(nameLen, home + 192L);
+  memory::store64(valueLen, home + 256L);
+  memory::store64(flags, home + 320L);
+  return obr::os::svc(102L);
+}
+
+deRfun obr::proc::listXattr(long home, string path, long outBits, long outCap, long* got): long {
+  *got = 0L;
+  if (outCap < 0L || outCap > 4096L) { return 13L; }
+  if (procPathPut(home, path) != 0L) { return 6L; }
+  memory::store64(5L, home + 128L);
+  long st = obr::os::svc(102L);
+  if (st != 0L) { return st; }
+  long len = procMetaResult(home);
+  if (len > outCap) { return 7L; }
+  long i = 0L;
+  while (i < len) {
+    memory::storeOctet(memory::loadOctet(home + ProcMetaDataBits + i * 8L), outBits + i * 8L);
+    i = i + 1L;
+  }
+  *got = len;
+  return 0L;
+}
+
+deRfun obr::proc::removeXattr(long home, string path, string name): long {
+  if (procPathPut(home, path) != 0L) { return 6L; }
+  long nameLen = procEncode(home + ProcMetaDataBits, 255L, name);
+  if (nameLen < 1L) { return 13L; }
+  memory::store64(6L, home + 128L);
+  memory::store64(nameLen, home + 192L);
+  return obr::os::svc(102L);
+}
+
+deRfun obr::proc::watchSeq(long home): long {
+  memory::store64(10L, home + 128L);
+  long st = obr::os::svc(102L);
+  if (st != 0L) { return 0L; }
+  return procMetaResult(home);
+}
+
+deRfun obr::proc::watchPoll(long home, long seq, string path): long {
+  if (procPathPut(home, path) != 0L) { return 0L; }
+  memory::store64(11L, home + 128L);
+  memory::store64(seq, home + 192L);
+  long st = obr::os::svc(102L);
+  if (st != 0L) { return 0L; }
+  return procMetaResult(home);
+}
+
+deRfun obr::proc::mkdirContext(long home, long hasMode, long mode, string context, long defaultOnly): long {
+  memory::store64(0L, home + ProcMkdirModeTagSlot);
+  memory::store64(0L, home + ProcMkdirContextTagSlot);
+  if (hasMode == 1L) {
+    memory::store64(mode & 4095L, home + ProcMkdirModeValueSlot);
+    memory::store64(ProcMkdirModeTag, home + ProcMkdirModeTagSlot);
+  }
+  if (defaultOnly == 1L) {
+    memory::store64(0L, home + ProcMkdirContextLenSlot);
+    memory::store64(ProcMkdirContextTag, home + ProcMkdirContextTagSlot);
+  } else if (defaultOnly == 2L) {
+    long count = procEncode(home + ProcMkdirContextBits, 255L, context);
+    if (count < 1L) { return 13L; }
+    memory::store64(count, home + ProcMkdirContextLenSlot);
+    memory::store64(ProcMkdirContextTag, home + ProcMkdirContextTagSlot);
+  }
+  long st = obr::os::svc(10L);
+  memory::store64(0L, home + ProcMkdirModeTagSlot);
+  memory::store64(0L, home + ProcMkdirContextTagSlot);
+  return st;
 }

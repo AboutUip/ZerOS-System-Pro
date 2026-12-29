@@ -1,0 +1,9 @@
+# 路径相对本文件。公开无 home 标准输出。
+module obr.sys.stdout
+impl stdout.obr
+impl ../abi/out.obr
+impl ../abi/core.obr
+impl ../proc/proc.obr
+impl ../text/text.obr
+impl status.obr
+impl print.obr

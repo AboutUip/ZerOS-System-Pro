@@ -22,6 +22,20 @@ function bytes(text) {
   return new TextEncoder().encode(text);
 }
 
+async function putFile(store, guestPath, text) {
+  const opened = await store.call({ op: "open", path: guestPath, mode: 1 });
+  assert.equal(opened.status, 0);
+  const written = await store.call({
+    op: "write",
+    handle: opened.handle,
+    offset: 0,
+    dataBytes: bytes(text),
+  }, { binary: true });
+  assert.equal(written.status, 0);
+  assert.equal(written.length, Buffer.byteLength(text));
+  assert.equal((await store.call({ op: "close", handle: opened.handle })).status, 0);
+}
+
 test("append 句柄只接受 offset 0，两个句柄原子追加", async () => {
   await withStore(async (store) => {
     const first = await store.call({ op: "open", path: "/a.txt", mode: 3 });
@@ -441,9 +455,350 @@ test("rename 原子替换、跨目录元数据搬运与非法目录移动拒绝"
     assert.equal((await store.call({ op: "rename", from: "/dir", to: "/target" })).status, 12);
     assert.equal(fs.readFileSync(path.join(root, "dir", "inside.txt"), "utf8"), "inside");
     assert.equal(fs.readFileSync(path.join(root, "target", "keep.txt"), "utf8"), "keep");
-    assert.equal((await store.call({ op: "rename", from: "/dst.txt", to: "/target" })).status, 13);
+    assert.equal((await store.call({ op: "rename", from: "/dst.txt", to: "/target" })).status, 4);
+    assert.equal((await store.call({ op: "rename", from: "/dir", to: "/dst.txt" })).status, 3);
   } finally {
     await store.closeAll();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rename 规范化同路径成功 no-op，缺失源报 2 且不失效目录快照", async () => {
+  let renameAttempts = 0;
+  await withStore(async (store, root) => {
+    fs.writeFileSync(path.join(root, "same.txt"), "same");
+    const before = await store.call({ op: "stat64", path: "/same.txt" });
+    assert.equal(before.status, 0);
+    const listed = await store.call({ op: "list", path: "/", snapshot: 0, cursor: 0, limit: 4096 }, { binary: true });
+    assert.equal(listed.status, 0);
+    const same = await store.call({ op: "rename", from: "/same.txt", to: "/unused/../same.txt" });
+    assert.equal(same.status, 0);
+    const missing = await store.call({ op: "rename", from: "/missing.txt", to: "/./missing.txt" });
+    assert.equal(missing.status, 2);
+    assert.equal(renameAttempts, 0);
+    const after = await store.call({ op: "stat64", path: "/same.txt" });
+    assert.equal(after.status, 0);
+    assert.equal(after.mtimeNs, before.mtimeNs);
+    const resumed = await store.call({
+      op: "list", path: "/", snapshot: listed.snapshot, cursor: 0, limit: 4096,
+    }, { binary: true });
+    assert.equal(resumed.status, 0);
+    assert.equal(resumed.snapshot, listed.snapshot);
+    assert.equal((await store.call({ op: "release", snapshot: listed.snapshot })).status, 0);
+  }, {
+    faults: {
+      rename: () => {
+        renameAttempts += 1;
+        throw new Error("no-op 不应触发宿主 rename");
+      },
+    },
+  });
+});
+
+test("rename 覆盖目标旧句柄仍读旧对象，追加与 resize 不污染新对象，源句柄跟随移动", async () => {
+  await withStore(async (store, root) => {
+    fs.writeFileSync(path.join(root, "src.txt"), "new");
+    fs.writeFileSync(path.join(root, "dst.txt"), "old-target");
+    const oldTarget = await store.call({ op: "open", path: "/dst.txt", mode: 2 });
+    const oldAppend = await store.call({ op: "open", path: "/dst.txt", mode: 3 });
+    const moving = await store.call({ op: "open", path: "/src.txt", mode: 0 });
+    assert.equal(oldTarget.status, 0);
+    assert.equal(oldAppend.status, 0);
+    assert.equal(moving.status, 0);
+    assert.equal((await store.call({ op: "rename", from: "/src.txt", to: "/dst.txt" })).status, 0);
+
+    const oldBefore = await store.call({ op: "read", handle: oldTarget.handle, offset: 0, length: 32 }, { binary: true });
+    assert.equal(oldBefore.status, 0);
+    assert.equal(Buffer.from(oldBefore.dataBytes).toString("utf8"), "old-target");
+    assert.equal((await store.call({
+      op: "write", handle: oldAppend.handle, offset: 0, dataBytes: bytes("!"),
+    }, { binary: true })).status, 0);
+    const oldAppended = await store.call({
+      op: "read", handle: oldTarget.handle, offset: 0, length: 32, readScratch: new Uint8Array(32),
+    }, { binary: true });
+    assert.equal(oldAppended.status, 0);
+    assert.equal(Buffer.from(oldAppended.dataBytes).toString("utf8"), "old-target!");
+    assert.equal((await store.call({ op: "resize", handle: oldTarget.handle, length: 4 })).status, 0);
+    const oldResized = await store.call({ op: "read", handle: oldTarget.handle, offset: 0, length: 32 }, { binary: true });
+    assert.equal(oldResized.status, 0);
+    assert.equal(Buffer.from(oldResized.dataBytes).toString("utf8"), "old-");
+
+    const moved = await store.call({ op: "read", handle: moving.handle, offset: 0, length: 32 }, { binary: true });
+    assert.equal(moved.status, 0);
+    assert.equal(Buffer.from(moved.dataBytes).toString("utf8"), "new");
+    const current = await store.call({ op: "open", path: "/dst.txt", mode: 0 });
+    assert.equal(current.status, 0);
+    const currentData = await store.call({ op: "read", handle: current.handle, offset: 0, length: 32 }, { binary: true });
+    assert.equal(currentData.status, 0);
+    assert.equal(Buffer.from(currentData.dataBytes).toString("utf8"), "new");
+    const volume = await store.call({ op: "stat64", path: "/" });
+    assert.equal(volume.status, 0);
+    assert.equal(volume.size, 3);
+    assert.equal((await store.call({ op: "close", handle: current.handle })).status, 0);
+    assert.equal((await store.call({ op: "close", handle: moving.handle })).status, 0);
+    assert.equal((await store.call({ op: "close", handle: oldAppend.handle })).status, 0);
+    assert.equal((await store.call({ op: "close", handle: oldTarget.handle })).status, 0);
+  });
+});
+
+test("同 base 两个 store 的子树 rename 与 unlink 由客根锁串行", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-root-lock-"));
+  fs.mkdirSync(path.join(root, "tree"));
+  fs.writeFileSync(path.join(root, "tree", "child.txt"), "child");
+  let entered;
+  const atRename = new Promise((resolve) => {
+    entered = resolve;
+  });
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  const first = createStore(root, {
+    faults: {
+      rename: async () => {
+        entered();
+        await gate;
+      },
+    },
+  });
+  const second = createStore(root);
+  let renamed;
+  let removed;
+  try {
+    renamed = first.call({ op: "rename", from: "/tree", to: "/moved" });
+    await atRename;
+    let removeSettled = false;
+    removed = second.call({ op: "remove", path: "/tree/child.txt" }).then((reply) => {
+      removeSettled = true;
+      return reply;
+    });
+    for (let index = 0; index < 4; index += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(removeSettled, false);
+    release();
+    assert.equal((await renamed).status, 0);
+    assert.equal((await removed).status, 2);
+    assert.equal(fs.readFileSync(path.join(root, "moved", "child.txt"), "utf8"), "child");
+  } finally {
+    release();
+    await renamed;
+    await removed;
+    await first.closeAll();
+    await second.closeAll();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("rename 宿主提交后 sidecar 写入或替换失败，重开恢复全部元数据", async () => {
+  for (const faultName of ["metadata", "metadataReplace"]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-rename-recover-"));
+    let failMetadata = false;
+    let store = createStore(root, {
+      faults: {
+        [faultName]: () => {
+          if (!failMetadata) return;
+          failMetadata = false;
+          const error = new Error(`injected ${faultName} failure`);
+          error.code = "EIO";
+          throw error;
+        },
+      },
+    });
+    try {
+      await putFile(store, "/source.txt", "new-data");
+      await putFile(store, "/target.txt", "old-data");
+      assert.equal((await store.call({
+        op: "setmeta",
+        path: "/source.txt",
+        mode: 0o640,
+        uid: 41,
+        gid: 42,
+        modified: 1700000000000,
+      })).status, 0);
+      assert.equal((await store.call({
+        op: "setxattr",
+        path: "/source.txt",
+        name: "user.rename_test",
+        dataBytes: bytes("xattr-kept"),
+      }, { binary: true })).status, 0);
+      assert.equal((await store.call({
+        op: "setxattr",
+        path: "/source.txt",
+        name: "security.selinux",
+        dataBytes: bytes("system_u:object_r:rename_test_t:s0"),
+      }, { binary: true })).status, 0);
+      const before = await store.call({ op: "statx", path: "/source.txt" });
+      assert.equal(before.status, 0);
+
+      failMetadata = true;
+      const renamed = await store.call({ op: "rename", from: "/source.txt", to: "/target.txt" });
+      assert.equal(renamed.status, 8, faultName);
+      assert.equal(fs.existsSync(path.join(root, "source.txt")), false);
+      assert.equal(fs.readFileSync(path.join(root, "target.txt"), "utf8"), "new-data");
+      assert.equal(fs.existsSync(path.join(root, ".zeros-rename-journal.json")), true);
+      await store.closeAll();
+
+      store = createStore(root);
+      const after = await store.call({ op: "statx", path: "/target.txt" });
+      assert.equal(after.status, 0, faultName);
+      for (const field of ["mode", "uid", "gid", "dev", "ino", "context"]) {
+        assert.equal(after[field], before[field], `${faultName}: ${field}`);
+      }
+      assert.equal(after.mode, 0o640);
+      assert.equal(after.uid, 41);
+      assert.equal(after.gid, 42);
+      assert.equal(after.context, "system_u:object_r:rename_test_t:s0");
+      const xattr = await store.call({ op: "getxattr", path: "/target.txt", name: "user.rename_test" });
+      assert.equal(xattr.status, 0);
+      assert.equal(Buffer.from(xattr.dataBytes).toString("utf8"), "xattr-kept");
+      assert.equal((await store.call({ op: "stat64", path: "/source.txt" })).status, 2);
+      assert.equal(fs.readFileSync(path.join(root, "target.txt"), "utf8"), "new-data");
+      assert.equal(fs.existsSync(path.join(root, ".zeros-rename-journal.json")), false);
+      assert.deepEqual(fs.readdirSync(root).filter((name) => name.includes(".tmp-")), []);
+    } finally {
+      await store.closeAll();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+});
+
+test("rename journal 清理失败后的重复恢复幂等，不会二次移动或清空目标元数据", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-rename-replay-"));
+  const clearFault = () => {
+    const error = new Error("injected journal cleanup failure");
+    error.code = "EIO";
+    throw error;
+  };
+  let before;
+  let expectedMetadata;
+  try {
+    const store = createStore(root, { faults: { renameJournalClear: clearFault } });
+    try {
+      await putFile(store, "/source.txt", "replay-data");
+      assert.equal((await store.call({
+        op: "setmeta", path: "/source.txt", mode: 0o604, uid: 51, gid: 52, modified: 0,
+      })).status, 0);
+      before = await store.call({ op: "statx", path: "/source.txt" });
+      assert.equal(before.status, 0);
+      /* sidecar 已提交，仅 journal unlink 失败；返回值必须仍是 IO。 */
+      assert.equal((await store.call({ op: "rename", from: "/source.txt", to: "/target.txt" })).status, 8);
+      assert.equal(fs.existsSync(path.join(root, ".zeros-rename-journal.json")), true);
+      expectedMetadata = fs.readFileSync(path.join(root, ".zeros-meta.json"), "utf8");
+    } finally {
+      await store.closeAll();
+    }
+
+    for (let replay = 0; replay < 2; replay += 1) {
+      const recovering = createStore(root, { faults: { renameJournalClear: clearFault } });
+      try {
+        assert.equal((await recovering.call({ op: "ping" })).status, 8);
+        assert.equal(fs.readFileSync(path.join(root, ".zeros-meta.json"), "utf8"), expectedMetadata);
+        assert.equal(fs.readFileSync(path.join(root, "target.txt"), "utf8"), "replay-data");
+        assert.equal(fs.existsSync(path.join(root, "source.txt")), false);
+        assert.equal(fs.existsSync(path.join(root, ".zeros-rename-journal.json")), true);
+      } finally {
+        await recovering.closeAll();
+      }
+    }
+
+    const recovered = createStore(root);
+    try {
+      const after = await recovered.call({ op: "statx", path: "/target.txt" });
+      assert.equal(after.status, 0);
+      assert.equal(after.mode, before.mode);
+      assert.equal(after.uid, before.uid);
+      assert.equal(after.gid, before.gid);
+      assert.equal(after.ino, before.ino);
+      assert.equal(after.context, before.context);
+      assert.equal(fs.existsSync(path.join(root, ".zeros-rename-journal.json")), false);
+    } finally {
+      await recovered.closeAll();
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("同 base 两个 store 的启动恢复与 rename mutation 由根锁串行", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-recovery-lock-"));
+  let failMetadata = false;
+  const original = createStore(root, {
+    faults: {
+      metadata: () => {
+        if (!failMetadata) return;
+        failMetadata = false;
+        const error = new Error("injected metadata failure");
+        error.code = "EIO";
+        throw error;
+      },
+    },
+  });
+  try {
+    await putFile(original, "/source.txt", "source-data");
+    await putFile(original, "/other.txt", "other-data");
+    assert.equal((await original.call({
+      op: "setmeta", path: "/source.txt", mode: 0o640, uid: 61, gid: 62, modified: 0,
+    })).status, 0);
+    failMetadata = true;
+    assert.equal((await original.call({ op: "rename", from: "/source.txt", to: "/target.txt" })).status, 8);
+  } finally {
+    await original.closeAll();
+  }
+
+  let entered;
+  const atRecover = new Promise((resolve) => {
+    entered = resolve;
+  });
+  let release;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  let recoverCalls = 0;
+  const recovering = createStore(root, {
+    faults: {
+      renameRecover: async () => {
+        recoverCalls += 1;
+        entered();
+        await gate;
+      },
+    },
+  });
+  const mutating = createStore(root);
+  let recovered;
+  let mutation;
+  try {
+    recovered = recovering.call({ op: "statx", path: "/target.txt" });
+    await atRecover;
+    let mutationSettled = false;
+    mutation = mutating.call({ op: "rename", from: "/other.txt", to: "/other-moved.txt" }).then((reply) => {
+      mutationSettled = true;
+      return reply;
+    });
+    for (let index = 0; index < 4; index += 1) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    assert.equal(mutationSettled, false);
+    release();
+    const recoveredReply = await recovered;
+    const mutationReply = await mutation;
+    assert.equal(recoveredReply.status, 0);
+    assert.equal(recoveredReply.mode, 0o640);
+    assert.equal(recoveredReply.uid, 61);
+    assert.equal(recoveredReply.gid, 62);
+    assert.equal(mutationReply.status, 0);
+    assert.equal(recoverCalls, 1);
+    assert.equal(fs.readFileSync(path.join(root, "target.txt"), "utf8"), "source-data");
+    assert.equal(fs.readFileSync(path.join(root, "other-moved.txt"), "utf8"), "other-data");
+    assert.equal(fs.existsSync(path.join(root, "source.txt")), false);
+    assert.equal(fs.existsSync(path.join(root, "other.txt")), false);
+    assert.equal(fs.existsSync(path.join(root, ".zeros-rename-journal.json")), false);
+  } finally {
+    release();
+    await recovered;
+    await mutation;
+    await recovering.closeAll();
+    await mutating.closeAll();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

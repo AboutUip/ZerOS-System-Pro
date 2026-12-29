@@ -1,0 +1,19 @@
+/* 统一阻塞互斥锁。锁值由调用方持有；内部用内核管道等待队列实现阻塞获取/释放，
+   不忙等、不轮询。失败是 @Fails，状态使用 obr.sys.status::Status。 */
+namespace obr {
+namespace lock {
+/* 调用方持有的互斥锁句柄。 */
+struct Lock {
+  long reader;
+  long writer;
+}
+/* 建立一把已解锁的互斥锁。 */
+@Fails deRfun open(): obr::lock::Lock;
+/* 阻塞获取锁；同一任务重复获取不可重入。 */
+@Fails deRfun acquire(obr::lock::Lock lock): void;
+/* 释放锁并唤醒下一个等待者。 */
+@Fails deRfun release(obr::lock::Lock lock): void;
+/* 关闭锁的两个描述符；关闭后不可继续使用。 */
+@Fails deRfun close(obr::lock::Lock lock): void;
+}
+}

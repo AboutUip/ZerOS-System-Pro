@@ -26,6 +26,7 @@ import obr.proc.proc;
 import obr.proc.exit;
 import obr.env.args;
 import obr.fs.item;
+import obr.fs.ops;
 import obr.text.text;
 
 deRfun err(long home, string text): void {
@@ -300,6 +301,16 @@ deRfun touchOne(long home, string path, long keep, long setAccess, long setModif
     if (fd > 2L) {
       obr::proc::close(home, fd);
     }
+  }
+  /* 成对更新走公共 home-free API；单项更新保留旧 utime 的“另一侧不变”语义。 */
+  if (setAccess != 0L && setModify != 0L) {
+    try {
+      obr::ops::setTimes(path, access, modify);
+    } catch (fail bad) {
+      blame(home, path, bad.code);
+      return 1L;
+    }
+    return 0L;
   }
   long planted = plant(home, path);
   if (planted != 0L) {

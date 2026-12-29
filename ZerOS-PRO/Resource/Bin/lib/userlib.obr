@@ -166,11 +166,6 @@ deRfun ubCommit(long home, long token): long {
 /* ---------- 原始系统调用（帧布局同 lib/obr.sys） ---------- */
 deRfun ubInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): long {
   long h = obr::proc::home();
-  long off = 0L;
-  while (off <= 1472L) {
-    memory::store64(0L, h + off);
-    off = off + 64L;
-  }
   memory::store64(nr, h);
   memory::store64(a2, h + 128L);
   memory::store64(a1, h + 384L);
@@ -180,6 +175,7 @@ deRfun ubInvoke(long nr, long a0, long a1, long a2, long a3, long a4, long a5): 
   memory::store64(a3, h + 640L);
   memory::store64(nr, h + 1024L);
   memory::store64(nr, h + 1088L);
+  memory::store64(0L, h + 1152L);
   return obr::os::svc(16L);
 }
 

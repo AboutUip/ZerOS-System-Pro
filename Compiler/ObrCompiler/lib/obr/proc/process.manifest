@@ -1,0 +1,7 @@
+# 路径相对本文件。公开无 home 统一进程接口。
+module obr.proc.process
+impl process.obr
+impl ../abi/core.obr
+impl proc.obr
+impl ../text/text.obr
+impl ../sys/status.obr

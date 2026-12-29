@@ -374,6 +374,11 @@ void Generator::emitSymbolCall(uint8_t linkReg, std::size_t symbol, uint8_t targ
 }
 
 void Generator::emitInvokeWithWords(std::size_t symbol, const std::vector<std::size_t>& wordTemps) {
+  emitSymbolAddress(12, symbol);
+  emitInvokeWithWords(wordTemps, 12);
+}
+
+void Generator::emitInvokeWithWords(const std::vector<std::size_t>& wordTemps, uint8_t targetReg) {
   const std::size_t registerWords = wordTemps.size() < 8 ? wordTemps.size() : 8;
   for (std::size_t index = 0; index < registerWords; index += 1) {
     loadTemp(static_cast<uint8_t>(1 + index), wordTemps[index]);
@@ -389,7 +394,7 @@ void Generator::emitInvokeWithWords(std::size_t symbol, const std::vector<std::s
       emitStore(63, 9, 8, static_cast<int64_t>(index) * 8);
     }
   }
-  emitSymbolCall(62, symbol, 12);
+  emitCallReg(62, targetReg);
   if (extraCount > 0) {
     emitConst(9, extraBytes);
     emitRegOp(op::kAdd, 63, 63, 9);
@@ -1977,7 +1982,7 @@ void Generator::emitHelperMapPut() {
   emitBlockOp(op::kMove, 0, 47, 48, 11);
   bindLabel(noOld);
   emitStore(40, 47, 8, 16);
-  emitStore(40, 45, 8, 8);
+  emitStore(40, 46, 8, 8);
   bindLabel(room);
   emitConst(51, 0);  // index
   const int scan = newLabel();
@@ -2140,7 +2145,7 @@ void Generator::emitHelperSetAdd() {
   emitBlockOp(op::kMove, 0, 47, 48, 11);
   bindLabel(noOld);
   emitStore(40, 47, 8, 16);
-  emitStore(40, 45, 8, 8);
+  emitStore(40, 46, 8, 8);
   bindLabel(room);
   emitConst(51, 0);
   const int scan = newLabel();

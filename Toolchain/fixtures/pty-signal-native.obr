@@ -1,0 +1,82 @@
+/* Recording doubles for the production syscallPtySignal helper. */
+const long FakeSignal = 1000000L;
+const long FakeForeground = 1000064L;
+const long FakeTakeCalls = 1000128L;
+const long FakeGroupCalls = 1000192L;
+const long FakeGroup = 1000256L;
+const long FakeDelivered = 1000320L;
+const long FakeLastFd = 1000384L;
+const long FakeLastRole = 1000448L;
+
+deRfun fakeRead(long address): long {
+  return memory::load64(address);
+}
+
+deRfun fakeWrite(long address, long value): void {
+  memory::store64(value, address);
+}
+
+deRfun fakeReset(): void {
+  fakeWrite(FakeSignal, 0L);
+  fakeWrite(FakeForeground, 0L);
+  fakeWrite(FakeTakeCalls, 0L);
+  fakeWrite(FakeGroupCalls, 0L);
+  fakeWrite(FakeGroup, 0L);
+  fakeWrite(FakeDelivered, 0L);
+  fakeWrite(FakeLastFd, -1L);
+  fakeWrite(FakeLastRole, -1L);
+}
+
+deRfun fdPty(long table, long fd, long role): long {
+  fakeWrite(FakeLastFd, fd);
+  fakeWrite(FakeLastRole, role);
+  if (table == 23L && fd == 7L && role == 1L) { return 9L; }
+  return -1L;
+}
+
+deRfun pttyTakeSignal(long id): long {
+  if (id != 9L) { return 0L; }
+  fakeWrite(FakeTakeCalls, fakeRead(FakeTakeCalls) + 1L);
+  return fakeRead(FakeSignal);
+}
+
+deRfun pttyGetFg(long id): long {
+  if (id != 9L) { return -1L; }
+  return fakeRead(FakeForeground);
+}
+
+deRfun procSignalGroup(long pgid, long sig): long {
+  fakeWrite(FakeGroupCalls, fakeRead(FakeGroupCalls) + 1L);
+  fakeWrite(FakeGroup, pgid);
+  fakeWrite(FakeDelivered, sig);
+  return 1L;
+}
+
+deRfun main(): int {
+  fakeReset();
+  fakeWrite(FakeSignal, 2L);
+  fakeWrite(FakeForeground, 42L);
+  syscallPtySignal(23L, 7L);
+  if (fakeRead(FakeLastFd) != 7L || fakeRead(FakeLastRole) != 1L) { return 1; }
+  if (fakeRead(FakeTakeCalls) != 1L || fakeRead(FakeGroupCalls) != 1L) { return 2; }
+  if (fakeRead(FakeGroup) != 42L || fakeRead(FakeDelivered) != 2L) { return 3; }
+
+  fakeReset();
+  fakeWrite(FakeForeground, 42L);
+  syscallPtySignal(23L, 7L);
+  if (fakeRead(FakeTakeCalls) != 1L || fakeRead(FakeGroupCalls) != 0L) { return 4; }
+
+  fakeReset();
+  fakeWrite(FakeSignal, 20L);
+  fakeWrite(FakeForeground, 77L);
+  syscallPtySignal(23L, 7L);
+  if (fakeRead(FakeGroupCalls) != 1L || fakeRead(FakeGroup) != 77L || fakeRead(FakeDelivered) != 20L) { return 5; }
+
+  fakeReset();
+  fakeWrite(FakeSignal, 2L);
+  fakeWrite(FakeForeground, 42L);
+  syscallPtySignal(23L, 8L);
+  if (fakeRead(FakeLastFd) != 8L || fakeRead(FakeLastRole) != 1L) { return 6; }
+  if (fakeRead(FakeTakeCalls) != 0L || fakeRead(FakeGroupCalls) != 0L) { return 7; }
+  return 0;
+}

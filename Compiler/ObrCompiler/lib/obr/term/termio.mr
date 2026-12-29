@@ -1,0 +1,31 @@
+/* 统一终端接口：模式字、窗口大小、描述符/控制终端路径、前台组和控制终端归属。
+   失败是 @Fails，状态使用 obr.sys.status::Status；调用方不接触 home 或窗口。 */
+namespace obr {
+namespace termio {
+/* 终端行列数。 */
+struct Size {
+  long rows;
+  long cols;
+}
+/* 读取终端模式字。 */
+@Fails deRfun mode(long fd): long;
+/* 设置终端模式字，返回旧模式字。 */
+@Fails deRfun setMode(long fd, long mode): long;
+/* 读取终端行列数。 */
+@Fails deRfun size(long fd): obr::termio::Size;
+/* fd 是否引用终端。普通非终端、无终端、无效或关闭的描述符返回 false。 */
+@Fails deRfun isTerminal(long fd): boolean;
+/* fd 引用的终端路径；不查询或回落到当前进程的控制终端。 */
+@Fails deRfun pathOf(long fd): string;
+/* 当前进程的控制终端路径。 */
+@Fails deRfun path(): string;
+/* 读取 fd 的前台进程组号。 */
+@Fails deRfun foreground(long fd): long;
+/* 设置 fd 的前台进程组号。 */
+@Fails deRfun setForeground(long fd, long pgid): void;
+/* 把 fd 收为当前进程的控制终端。 */
+@Fails deRfun claim(long fd): void;
+/* 放开 fd 的控制终端归属。 */
+@Fails deRfun release(long fd): void;
+}
+}

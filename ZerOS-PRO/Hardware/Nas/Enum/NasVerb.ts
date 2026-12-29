@@ -63,6 +63,21 @@ export namespace ZerOS {
 
       /** ZNP2 64 位偏移写入：16 B 头（verb 16、mode 0、reserved u32 0、handle u16、offset u64）后接数据。 */
       export const NasVerbWrite64 = 16;
+
+      /** ZNP2 extended statx: full 12-bit mode, stable dev/ino/nlink, security context. */
+      export const NasVerbStatx = 17;
+
+      /** ZNP2 get extended attribute. */
+      export const NasVerbGetxattr = 18;
+
+      /** ZNP2 set extended attribute. */
+      export const NasVerbSetxattr = 19;
+
+      /** ZNP2 list extended attributes. */
+      export const NasVerbListxattr = 20;
+
+      /** ZNP2 remove extended attribute. */
+      export const NasVerbRemovexattr = 21;
     }
   }
 }

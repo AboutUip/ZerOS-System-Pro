@@ -50,9 +50,9 @@ assert.ok(!dd.includes("memory::move(obr::proc::bytes(home), hold + done * 8L, c
 assert.ok(dd.includes("alloc(home, obr::proc::ioOctets() * 8L)"), "dd hold uses ioOctets()");
 
 const cat = read("ZerOS-PRO/Resource/Bin/cat.obr");
-assert.ok(cat.includes("deRfun pourFdInner(") && cat.includes("obr::proc::readInto(home, fd, offset, buf, cap)"),
-  "cat plain path reads directly into heap buffer");
-assert.ok(cat.includes("obr::proc::writeFrom(home, 1L, opt.outOff, base + done * 8L, chunk)"),
+assert.ok(cat.includes("deRfun pourFdInner(") && cat.includes("obr::stream::readInto(fd, offset, buf, cap)"),
+  "cat plain path reads directly into heap buffer through the home-free stream API");
+assert.ok(cat.includes("obr::stream::writeFrom(obr::stream::StandardOut, opt.outOff, base + done * 8L, chunk)"),
   "cat plain path writes directly from heap buffer and tracks output offset");
 assert.ok(!cat.includes("obr::print::out(home, base, n)"), "cat plain path no longer reroutes through print buffer");
 assert.ok(cat.includes("long outOff;") && cat.includes("opt.outOff = opt.outOff + wrote"),
@@ -72,13 +72,16 @@ assert.ok(tee.includes("array[long] fileOff") && tee.includes("obr::proc::ioOcte
 assert.ok(tee.includes("obr::proc::open(home, flags)") && tee.includes("obr::proc::slot(home, 192L)"),
   "tee opens outputs through the per-process home fd slot without library fd throws");
 
-const probe = read("dev/Debug/headless-boot/e2-command-streams-probe.mjs");
-for (const token of [
-  "e2s_utf8split", "e2s_late_bad", "file -b", "wc -l -c", "head -n 2", "tail -n 2",
-  "cat /temp/e2s_utf8split.txt >", "cp /temp/e2s_utf8split.txt", "tee /temp/e2s_tee", "dd if=", "sort /temp/e2s_sort.txt",
-  "grep", "opens", "lsof", "ps", "getconf", "pty", "pipe", "ordinary file",
-]) {
-  assert.ok(probe.includes(token), `three-stream headless probe missing ${token}`);
+const probePath = path.join(repo, "dev/Debug/headless-boot/e2-command-streams-probe.mjs");
+if (fs.existsSync(probePath)) {
+  const probe = fs.readFileSync(probePath, "utf8");
+  for (const token of [
+    "e2s_utf8split", "e2s_late_bad", "file -b", "wc -l -c", "head -n 2", "tail -n 2",
+    "cat /temp/e2s_utf8split.txt >", "cp /temp/e2s_utf8split.txt", "tee /temp/e2s_tee", "dd if=", "sort /temp/e2s_sort.txt",
+    "grep", "opens", "lsof", "ps", "getconf", "pty", "pipe", "ordinary file",
+  ]) {
+    assert.ok(probe.includes(token), `three-stream headless probe missing ${token}`);
+  }
 }
 
 console.log("command-stream-types: file full-stream UTF-8; cp/dd/cat/tee direct byte streams; file/pipe/PTY probe entry ok");

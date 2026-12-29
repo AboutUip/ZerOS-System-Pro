@@ -1,0 +1,31 @@
+/* 统一路径元数据。调用方只给路径；一次取得种类、长度、12 位权限、属主、
+   设备号、inode、硬链接数、三个毫秒时间与安全上下文。
+   失败是 @Fails，状态使用 obr.sys.status::Status 的规范负 errno 值。 */
+namespace obr {
+namespace info {
+/* 客机路径种类；数值与目录项共用。 */
+enum Kind : long {
+  Unknown = 0,
+  File = 1,
+  Directory = 2,
+  Device = 3
+}
+/* 路径的一项元数据。access/modify/change 是从 Unix 纪元起的毫秒。 */
+struct Info {
+  obr::info::Kind kind;
+  long size;
+  long mode;
+  long uid;
+  long gid;
+  long dev;
+  long ino;
+  long nlink;
+  long access;
+  long modify;
+  long change;
+  string context;
+}
+/* 读取路径元数据；失败抛出 obr.sys.status::Status。 */
+@Fails deRfun stat(string path): obr::info::Info;
+}
+}

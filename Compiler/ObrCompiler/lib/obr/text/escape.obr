@@ -1,0 +1,194 @@
+/* Shared backslash escape parser. Works on byte-spaced buffers so callers
+   keep their own output policy: echo preserves unknown escapes, printf
+   drops the backslash, and both share scalar validation and UTF-8 encoding. */
+#VERSION 2
+import memory;
+import obr.text.escape;
+
+deRfun escU8(long addr, long index): long {
+  long value = memory::loadOctet(addr + index * 8L);
+  if (value < 0L) {
+    value = value + 256L;
+  }
+  return value;
+}
+
+deRfun escHexChar(long ch): long {
+  if (ch >= 48L && ch <= 57L) { return ch - 48L; }
+  if (ch >= 65L && ch <= 70L) { return ch - 55L; }
+  if (ch >= 97L && ch <= 102L) { return ch - 87L; }
+  return -1L;
+}
+
+deRfun escOctalChar(long ch): long {
+  if (ch >= 48L && ch <= 55L) { return ch - 48L; }
+  return -1L;
+}
+
+deRfun obr::escape::valid(long scalar): long {
+  if (scalar < 0L || scalar > 1114111L) {
+    return 0L;
+  }
+  if (scalar >= 55296L && scalar <= 57343L) {
+    return 0L;
+  }
+  return 1L;
+}
+
+deRfun escReadHex(long addr, long count, long start, long limit, long* value, long* digits, long* next): void {
+  long at = start;
+  long used = 0L;
+  long acc = 0L;
+  while (at < count && used < limit) {
+    long h = escHexChar(escU8(addr, at));
+    if (h < 0L) {
+      break;
+    }
+    acc = acc * 16L + h;
+    used = used + 1L;
+    at = at + 1L;
+  }
+  *value = acc;
+  *digits = used;
+  *next = at;
+}
+
+deRfun obr::escape::parse(long addr, long count, long index, long* kind, long* value, long* next): void {
+  *kind = EscKindChar;
+  *value = 0L;
+  *next = index;
+  if (index < 0L || index >= count) {
+    return;
+  }
+  long ch = escU8(addr, index);
+  if (ch != 92L) {
+    *value = ch;
+    *next = index + 1L;
+    return;
+  }
+  if (index + 1L >= count) {
+    *kind = EscKindBackslash;
+    *value = 92L;
+    *next = index + 1L;
+    return;
+  }
+  long at = index + 2L;
+  long esc = escU8(addr, index + 1L);
+  if (esc == 97L) { *kind = EscKindByte; *value = 7L; *next = at; return; }
+  if (esc == 98L) { *kind = EscKindByte; *value = 8L; *next = at; return; }
+  if (esc == 99L) { *kind = EscKindStop; *value = 0L; *next = at; return; }
+  if (esc == 101L || esc == 69L) { *kind = EscKindByte; *value = 27L; *next = at; return; }
+  if (esc == 102L) { *kind = EscKindByte; *value = 12L; *next = at; return; }
+  if (esc == 110L) { *kind = EscKindByte; *value = 10L; *next = at; return; }
+  if (esc == 114L) { *kind = EscKindByte; *value = 13L; *next = at; return; }
+  if (esc == 116L) { *kind = EscKindByte; *value = 9L; *next = at; return; }
+  if (esc == 118L) { *kind = EscKindByte; *value = 11L; *next = at; return; }
+  if (esc == 92L) { *kind = EscKindByte; *value = 92L; *next = at; return; }
+  if (esc == 120L) {
+    long hexValue = 0L;
+    long hexDigits = 0L;
+    long after = at;
+    escReadHex(addr, count, at, 2L, &hexValue, &hexDigits, &after);
+    if (hexDigits == 0L) {
+      *kind = EscKindUnknown;
+      *value = 120L;
+      *next = at;
+      return;
+    }
+    *kind = EscKindByte;
+    *value = hexValue;
+    *next = after;
+    return;
+  }
+  if (esc == 117L || esc == 85L) {
+    long limit = 4L;
+    if (esc == 85L) {
+      limit = 8L;
+    }
+    long hexValue = 0L;
+    long hexDigits = 0L;
+    long after = at;
+    escReadHex(addr, count, at, limit, &hexValue, &hexDigits, &after);
+    if (hexDigits == 0L || obr::escape::valid(hexValue) == 0L) {
+      *kind = EscKindInvalid;
+      *value = 0L;
+      *next = after;
+      return;
+    }
+    *kind = EscKindScalar;
+    *value = hexValue;
+    *next = after;
+    return;
+  }
+  long oct = escOctalChar(esc);
+  if (oct >= 0L) {
+    long acc = 0L;
+    long used = 0L;
+    long pos = index + 1L;
+    if (esc == 48L) {
+      pos = at;
+    }
+    while (pos < count && used < 3L) {
+      long digit = escOctalChar(escU8(addr, pos));
+      if (digit < 0L) {
+        break;
+      }
+      acc = acc * 8L + digit;
+      used = used + 1L;
+      pos = pos + 1L;
+    }
+    *kind = EscKindByte;
+    *value = acc;
+    *next = pos;
+    return;
+  }
+  *kind = EscKindUnknown;
+  *value = esc;
+  *next = at;
+}
+
+deRfun obr::escape::utf8Len(long scalar): long {
+  if (obr::escape::valid(scalar) == 0L) { return 0L; }
+  if (scalar < 128L) { return 1L; }
+  if (scalar < 2048L) { return 2L; }
+  if (scalar < 65536L) { return 3L; }
+  return 4L;
+}
+
+deRfun obr::escape::utf8Pack(long scalar): long {
+  if (obr::escape::valid(scalar) == 0L) { return 0L; }
+  if (scalar < 128L) {
+    return scalar;
+  }
+  if (scalar < 2048L) {
+    long b0 = 192L + scalar / 64L;
+    long b1 = 128L + scalar % 64L;
+    return b0 + b1 * 256L;
+  }
+  if (scalar < 65536L) {
+    long b0 = 224L + scalar / 4096L;
+    long b1 = 128L + (scalar / 64L) % 64L;
+    long b2 = 128L + scalar % 64L;
+    return b0 + b1 * 256L + b2 * 65536L;
+  }
+  long b0 = 240L + scalar / 262144L;
+  long b1 = 128L + (scalar / 4096L) % 64L;
+  long b2 = 128L + (scalar / 64L) % 64L;
+  long b3 = 128L + scalar % 64L;
+  return b0 + b1 * 256L + b2 * 65536L + b3 * 16777216L;
+}
+
+deRfun obr::escape::encode(long dest, long scalar): long {
+  long total = obr::escape::utf8Len(scalar);
+  if (total == 0L) {
+    return 0L;
+  }
+  long packed = obr::escape::utf8Pack(scalar);
+  long index = 0L;
+  while (index < total) {
+    memory::storeOctet(packed % 256L, dest + index * 8L);
+    packed = packed / 256L;
+    index = index + 1L;
+  }
+  return total;
+}

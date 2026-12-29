@@ -116,7 +116,7 @@ deRfun parkCapacity(): long {
    PendingCall(kind=6)。parkFaultSweep/parkPump 都跳过非零 kind，避免把
    正常挂起的父核当作异常停核收尸；子进程释放 shadow 时清掉。 */
 deRfun parkForkWait(long caller): void {
-  if (caller < 3L || caller >= MachineCoreCount) { return; }
+  if (procCoreSchedulable(caller) != 1L) { return; }
   parkForget(caller);
   array[PendingCall] calls = pendingCallsFor(caller + 1L);
   PendingCall call = calls[caller];
@@ -188,7 +188,7 @@ deRfun parkForget(long caller): void {
    is marked BLOCKED and removed from its run queue while it owns a slot; a
    failed registration falls back to the old bounded pump path. */
 deRfun parkWaitEnqueue(long caller, long queue): long {
-  if (caller < 3L || caller >= MachineCoreCount || queue <= 0L) {
+  if (procCoreSchedulable(caller) != 1L || queue <= 0L) {
     return 0L;
   }
   array[PendingCall] calls = pendingCallsFor(caller + 1L);
@@ -227,7 +227,7 @@ deRfun parkWaitEnqueue(long caller, long queue): long {
 }
 
 deRfun parkWaitRearm(long caller): long {
-  if (caller < 3L || caller >= MachineCoreCount) {
+  if (procCoreSchedulable(caller) != 1L) {
     return 0L;
   }
   array[PendingCall] calls = pendingCallsFor(caller + 1L);
@@ -261,6 +261,21 @@ deRfun parkWaitRearm(long caller): long {
   return 1L;
 }
 
+/* 客机阻塞读写服务：7/8 走共享窗，78/79 直达调用方缓冲。 */
+deRfun parkGuestIo(long service): long {
+  if (service == 7L || service == 8L || service == 78L || service == 79L) {
+    return 1L;
+  }
+  return 0L;
+}
+
+deRfun parkGuestWriting(long service): long {
+  if (service == 8L || service == 79L) {
+    return 1L;
+  }
+  return 0L;
+}
+
 deRfun parkRead(long caller, long service): long {
   if (caller < 0L) { return -22L; }
   parkForget(caller);
@@ -273,7 +288,7 @@ deRfun parkRead(long caller, long service): long {
   if (pid >= 1L) {
     long home = userHome(caller);
     long fd = memory::load64(home + 128L);
-    long writing = (service == 8L || service == 79L) ? 1L : 0L;
+    long writing = parkGuestWriting(service);
     queue = fdWaitQueue(procFdTable(pid), fd, writing);
   }
   if (parkWaitEnqueue(caller, queue) == 0L) {
@@ -321,20 +336,13 @@ deRfun parkWait(long caller, long target, long address, long service): long {
   return UserBlocked;
 }
 
-deRfun parkTimer(long caller, long address): long {
-  if (procUserAccessOk(procByCore(caller), address, 16L) == 0L) { return -14L; }
-  long seconds = memory::load64(address * 8L);
-  long ns = memory::load64(address * 8L + 64L);
-  if (seconds < 0L || ns < 0L || ns >= 1000000000L) { return -22L; }
-  if (seconds == 0L && ns == 0L) { return 0L; }
-  long now = 0L;
-  if (clkMonotonic(&now) != 0L) { return -5L; }
-  if (seconds > (9223372036854775807L - now - ns) / 1000000000L) { return -22L; }
+/* 所有定时门都保存单调钟的绝对纳秒截止时间，waitqueue 与事件泵共用这一份。 */
+deRfun parkTimerDeadline(long caller, long deadline): long {
   if (caller < 0L) { return -22L; }
   parkForget(caller);
   array[PendingCall] calls = pendingCallsFor(caller + 1L);
   PendingCall call = calls[caller];
-  call.deadline = now + seconds * 1000000000L + ns;
+  call.deadline = deadline;
   parkSetKind(call, 3L);
   long queue = swqEventQueueFor(SwqEventTimer, 0L);
   if (parkWaitEnqueue(caller, queue) == 0L) {
@@ -346,6 +354,72 @@ deRfun parkTimer(long caller, long address): long {
     swqSetDeadline(queue, call.tid, call.deadline);
   }
   return UserBlocked;
+}
+
+deRfun parkTimer(long caller, long address): long {
+  if (procUserAccessOk(procByCore(caller), address, 16L) == 0L) { return -14L; }
+  long seconds = memory::load64(address * 8L);
+  long ns = memory::load64(address * 8L + 64L);
+  if (seconds < 0L || ns < 0L || ns >= 1000000000L) { return -22L; }
+  if (seconds == 0L && ns == 0L) { return 0L; }
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) { return -5L; }
+  if (seconds > (9223372036854775807L - now - ns) / 1000000000L) { return -22L; }
+  return parkTimerDeadline(caller, now + seconds * 1000000000L + ns);
+}
+
+/* clock_nanosleep：clockid 0=REALTIME、1=MONOTONIC，flags bit0=TIMER_ABSTIME。
+   相对等待使用同一个单调等待门；绝对 realtime 先换算成当前单调时间线上的截止点。
+   相对等待被信号打断时由 parkTimerRemain 写回真实剩余时间；绝对等待不写 remain。 */
+deRfun parkClock(long caller, long clockId, long flags, long request, long remain): long {
+  if ((clockId != 0L && clockId != 1L) || (flags != 0L && flags != 1L)) { return -22L; }
+  long pid = procByCore(caller);
+  if (procUserAccessOk(pid, request, 16L) == 0L) { return -14L; }
+  if (remain != 0L && procUserAccessOk(pid, remain, 16L) == 0L) { return -14L; }
+  if (remain != 0L) {
+    memory::store64(0L, remain * 8L);
+    memory::store64(0L, remain * 8L + 64L);
+  }
+  if (flags == 0L) {
+    long result = parkTimer(caller, request);
+    if (result == UserBlocked && remain != 0L) {
+      pendingCallsFor(caller + 1L)[caller].address = remain;
+    }
+    return result;
+  }
+  long seconds = memory::load64(request * 8L);
+  long ns = memory::load64(request * 8L + 64L);
+  if (seconds < 0L || ns < 0L || ns >= 1000000000L) { return -22L; }
+  long origin = 0L;
+  long readStatus = clockId == 0L ? clkRealtime(&origin) : clkMonotonic(&origin);
+  if (readStatus != 0L) { return -5L; }
+  long originSeconds = origin / 1000000000L;
+  long originNanos = origin % 1000000000L;
+  if (seconds < originSeconds || (seconds == originSeconds && ns <= originNanos)) { return 0L; }
+  long deltaSeconds = seconds - originSeconds;
+  long deltaNanos = ns - originNanos;
+  if (deltaNanos < 0L) {
+    deltaSeconds = deltaSeconds - 1L;
+    deltaNanos = deltaNanos + 1000000000L;
+  }
+  long now = 0L;
+  if (clkMonotonic(&now) != 0L) { return -5L; }
+  if (deltaSeconds > (9223372036854775807L - now - deltaNanos) / 1000000000L) { return -22L; }
+  return parkTimerDeadline(caller, now + deltaSeconds * 1000000000L + deltaNanos);
+}
+
+/* 信号打断相对 clock_nanosleep 时，在丢弃 PendingCall 前保存真实剩余时间。 */
+deRfun parkTimerRemain(long caller): void {
+  if (procCoreSchedulable(caller) != 1L) { return; }
+  PendingCall call = pendingCallsFor(caller + 1L)[caller];
+  if (call.kind != 3L || call.address == 0L) { return; }
+  long now = 0L;
+  long left = 0L;
+  if (clkMonotonic(&now) == 0L && call.deadline > now) {
+    left = call.deadline - now;
+  }
+  memory::store64(left / 1000000000L, call.address * 8L);
+  memory::store64(left % 1000000000L, call.address * 8L + 64L);
 }
 
 deRfun parkConline(long caller): long {
@@ -392,7 +466,7 @@ deRfun parkSyncStart(long caller, long fd, long writing): void {
 }
 
 deRfun parkSyncReady(long caller): long {
-  if (caller < 3L || caller >= MachineCoreCount) { return 0L; }
+  if (procCoreSchedulable(caller) != 1L) { return 0L; }
   array[PendingCall] calls = pendingCallsFor(caller + 1L);
   PendingCall call = calls[caller];
   if (call.kind != 5L) { return 0L; }
@@ -401,7 +475,7 @@ deRfun parkSyncReady(long caller): long {
 }
 
 deRfun parkSyncRearm(long caller): long {
-  if (caller < 3L || caller >= MachineCoreCount) { return 0L; }
+  if (procCoreSchedulable(caller) != 1L) { return 0L; }
   array[PendingCall] calls = pendingCallsFor(caller + 1L);
   PendingCall call = calls[caller];
   if (call.kind != 5L) { return 0L; }
@@ -443,7 +517,7 @@ deRfun parkResume(long caller): void {
 
 deRfun parkSignal(long sender, long target, long signal): long {
   long core = procCore(target);
-  if (core < 3L || core >= MachineCoreCount || procState(target) != 1L) { return -3L; }
+  if (procCoreSchedulable(core) != 1L || procState(target) != 1L) { return -3L; }
   if (procEuid(sender) != 0L && procEuid(sender) != procUid(target)) { return -1L; }
   if (signal == 0L) { return 0L; }
   array[PendingCall] calls = pendingCallsFor(core + 1L);
@@ -551,7 +625,7 @@ deRfun parkTask(long home): long {
     word = word + 1L;
   }
   if (state == 2L) { state = 5L; }
-  else if (core >= 3L && core < MachineCoreCount && pendingCallsFor(core + 1L)[core].stopped != 0L) { state = 4L; }
+  else if (procCoreSchedulable(core) == 1L && pendingCallsFor(core + 1L)[core].stopped != 0L) { state = 4L; }
   long gid = 0L;
   long euid = uid;
   long egid = 0L;
@@ -588,7 +662,7 @@ deRfun parkTask(long home): long {
    监督核在这里发现停核、按 SIGSEGV 收尸并唤醒等待它的父任务。
    这保证用户陷阱只终止该进程，shell 和其他核心继续响应。 */
 deRfun parkFaultSweep(): void {
-  long remaining = procCoreOwnerMask(0L, 0L) & 0xFFF8L;
+  long remaining = procCoreOwnerMask(0L, 0L) & MachineUserCoreMask;
   if (remaining == 0L) { return; }
   array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
   array[long] owners = procCoreOwners();
@@ -644,7 +718,7 @@ deRfun parkReadyListFor(long need): array[long] {
 }
 
 deRfun parkMarkReadyCore(long core): void {
-  if (core < 3L || core >= MachineCoreCount) {
+  if (procCoreSchedulable(core) != 1L) {
     return;
   }
   array[long] state = parkReadyState();
@@ -723,7 +797,8 @@ deRfun parkEpochCheck(): void {
   }
   parkEpochState(1L, epoch);
   array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
-  for (long core = 3L; core < MachineCoreCount; core = core + 1L) {
+  for (long core = 0L; core < MachineCoreCount; core = core + 1L) {
+    if (procCoreSchedulable(core) != 1L) { continue; }
     PendingCall call = calls[core];
     if (call.kind == 0L) { continue; }
     if (call.waiting == 1L) {
@@ -738,7 +813,8 @@ deRfun parkEpochCheck(): void {
 
 deRfun parkCoreForWaiter(long tid, long queue): long {
   array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
-  for (long core = 3L; core < MachineCoreCount; core = core + 1L) {
+  for (long core = 0L; core < MachineCoreCount; core = core + 1L) {
+    if (procCoreSchedulable(core) != 1L) { continue; }
     PendingCall call = calls[core];
     if (call.kind != 0L && call.waiting == 1L && call.queue == queue && call.tid == tid) {
       return core;
@@ -764,7 +840,7 @@ deRfun parkTimerPump(): void {
 }
 
 deRfun parkResolve(long core): void {
-  if (core < 3L || core >= MachineCoreCount) {
+  if (procCoreSchedulable(core) != 1L) {
     return;
   }
   array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
@@ -913,7 +989,7 @@ deRfun parkPump(long input, long io): void {
   }
   array[PendingCall] calls = pendingCallsFor(MachineCoreCount);
   array[long] owners = procCoreOwners();
-  long remaining = procCoreOwnerMask(0L, 0L) & 0xFFF8L;
+  long remaining = procCoreOwnerMask(0L, 0L) & MachineUserCoreMask;
   parkFaultSweep();
   parkTimerPump();
   parkEventDrain();

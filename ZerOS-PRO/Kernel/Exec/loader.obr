@@ -516,6 +516,11 @@ deRfun loaderReadPath(long pathAt, long* size, long* baseOut): long {
   if (len < 1L || len > VfsPathMax) {
     return -7L;
   }
+  long first = memory::loadOctet(pathAt + 64L);
+  if (first < 0L) { first = first + 256L; }
+  if (first != 47L) {
+    return -22L;
+  }
   if (loaderStageBusy(0L) == 0L) {
     if (loaderCacheFlag(0L, 0L) != 1L) {
       loaderCacheReset();

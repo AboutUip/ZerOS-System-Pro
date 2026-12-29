@@ -224,7 +224,9 @@ void Generator::prepareInline() {
         }
         addDtors(stmt.typeName, stmt.type == TypeKind::Interface, into);
       }
-      if (stmt.kind == Stmt::Kind::ForIn && stmt.expr.type != TypeKind::Array && stmt.expr.type != TypeKind::List && stmt.expr.type != TypeKind::String) {
+      if (stmt.kind == Stmt::Kind::ForIn && stmt.expr.type != TypeKind::Array && stmt.expr.type != TypeKind::List
+          && stmt.expr.type != TypeKind::Set && stmt.expr.type != TypeKind::Map
+          && stmt.expr.type != TypeKind::String && stmt.expr.type != TypeKind::Span) {
         const InterfaceDecl* iterable = findInterface("Iterable");
         if (iterable != nullptr) {
           for (int method = 0; method < static_cast<int>(iterable->methods.size()); method += 1) {

@@ -726,12 +726,56 @@ void Generator::genUnary(const Expr& expr) {
 
 void Generator::genUpdate(const Expr& expr) {
       const Expr& target = expr.kids[0];
-      /* M-C：ref 形参的 ++ / -- 经地址字读改写（out 已被 Sema 拒——要读旧值）。 */
-      const ParamMode mode = outModeOf(static_cast<int>(target.integer));
-      if (mode != ParamMode::None) emitIndirectLoad(static_cast<int>(target.integer), target.type);
-      else loadSlot(static_cast<int>(target.integer), target.type);
+      if (target.kind == Expr::Kind::Name) {
+        /* M-C：ref 形参的 ++ / -- 经地址字读改写（out 已被 Sema 拒——要读旧值）。 */
+        const ParamMode mode = outModeOf(static_cast<int>(target.integer));
+        if (mode != ParamMode::None) emitIndirectLoad(static_cast<int>(target.integer), target.type);
+        else loadSlot(static_cast<int>(target.integer), target.type);
+        if (!expr.prefix) {
+          const int saved = words_ + temp_;
+          hold();
+          storeSlot(saved, target.type);
+        }
+        if (target.type == TypeKind::Float || target.type == TypeKind::Double) {
+          emit("place r1, " + floatBits(1));
+          emit(expr.op == Tok::PlusPlus ? "fadd r0, r0, r1" : "fsub r0, r0, r1");
+        } else {
+          emit("place r1, 1");
+          emit(expr.op == Tok::PlusPlus ? "add r0, r0, r1" : "sub r0, r0, r1");
+          narrow(target.type);
+        }
+        if (mode != ParamMode::None) emitIndirectStore(static_cast<int>(target.integer), target.type);
+        else storeSlot(static_cast<int>(target.integer), target.type);
+        knownAddr_.erase(locate(static_cast<int>(target.integer)));
+        if (!expr.prefix) {
+          loadSlot(words_ + temp_ - 1, target.type);
+          release();
+        }
+        return;
+      }
+
+      const bool pointer = target.kind == Expr::Kind::Unary && target.op == Tok::Star;
+      const bool span = target.kind == Expr::Kind::Binary && target.op == Tok::LBracket
+        && !target.kids.empty() && target.kids[0].type == TypeKind::Span;
+      const int address = words_ + temp_;
+      hold();
+      /* 下标的 base/index 先各算一次，再定位列表元素；index 内 push 扩容不会让缓存地址失效。 */
+      if (target.kind == Expr::Kind::Binary && target.op == Tok::LBracket) {
+        if (span) emitSpanIndexAddress(target.kids[0], target.kids[1]);
+        else emitElementAddress(target.kids[0], target.kids[1]);
+      } else {
+        emitAddress(target);
+      }
+      storeSlot(address, TypeKind::Long);
+      copy(5, 0);
+      if (pointer) emitLoad(target.type, target.kids[0].volatilePointee);
+      else if (span) emitSpanLoad(target.type);
+      else if (target.packedAccess) emitPackedLoad(target.type, target.fieldWidth);
+      else emit("ldi.64 r0, r5");
+
+      int saved = 0;
       if (!expr.prefix) {
-        const int saved = words_ + temp_;
+        saved = words_ + temp_;
         hold();
         storeSlot(saved, target.type);
       }
@@ -741,16 +785,22 @@ void Generator::genUpdate(const Expr& expr) {
       } else {
         emit("place r1, 1");
         emit(expr.op == Tok::PlusPlus ? "add r0, r0, r1" : "sub r0, r0, r1");
-        narrow(target.type);
+        truncate(target.type);
       }
-      if (mode != ParamMode::None) emitIndirectStore(static_cast<int>(target.integer), target.type);
-      else storeSlot(static_cast<int>(target.integer), target.type);
-      knownAddr_.erase(locate(static_cast<int>(target.integer)));
+      copy(1, 0);
+      loadSlot(address, TypeKind::Long);
+      copy(5, 0);
+      copy(0, 1);
+      if (pointer) emitStore(target.type, target.kids[0].volatilePointee);
+      else if (span) emitSpanStore(target.type);
+      else if (target.packedAccess) emitPackedStore(target.type, target.fieldWidth);
+      else emit("sti.64 r0, r5");
       if (!expr.prefix) {
-        loadSlot(words_ + temp_ - 1, target.type);
+        loadSlot(saved, target.type);
         release();
       }
-      return;
+      release();
+      frameHeld_ = false;
     }
 
 namespace {

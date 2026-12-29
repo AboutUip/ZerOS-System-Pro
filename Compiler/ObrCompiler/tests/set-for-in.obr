@@ -1,0 +1,270 @@
+/* Native set[T] for-in in both legacy ZNB1 and ZCP3/ZBIN. Result 0. */
+#VERSION 2
+
+enum Stage: long {
+  First = 1,
+  Second = 2
+}
+
+class Witness {
+  long sum;
+  deRfun Witness(): void { sum = 0L; }
+}
+
+interface Value {
+  deRfun get(): long;
+}
+
+class Item implements Value {
+  long held;
+  deRfun Item(long value): void { held = value; }
+  deRfun get(): long { return held; }
+}
+
+deRfun mark(Witness witness, long value): void {
+  witness.sum += value;
+}
+
+deRfun identity(long value): long { return value + 1L; }
+
+deRfun fill(set[int] values, ref long calls): set[int] {
+  calls += 1L;
+  values.add(1);
+  values.add(2);
+  values.add(3);
+  return values;
+}
+
+deRfun main(): int {
+  /* var[T], one source evaluation, value copies, and no sorting assumption. */
+  set[int] values = new set[int]();
+  long calls = 0L;
+  long sum = 0L;
+  long count = 0L;
+  for (var[int] value in fill(values, calls)) {
+    sum += value;
+    count += 1L;
+    value = 99;
+  }
+  if (calls != 1L) return 101;
+  if (count != 3L) return 102;
+  if (sum != 6L) return 103;
+  if (!values.has(1) || !values.has(2) || !values.has(3) || values.has(99)) return 2;
+
+  /* Plain T declaration; continue and per-iteration defer. */
+  Witness witness = new Witness();
+  long controlled = 0L;
+  for (int value in values) {
+    defer mark(witness, (long)value);
+    if (value == 2) continue;
+    controlled += value;
+  }
+  if (controlled != 4L || witness.sum != 6L) return 3;
+
+  /* Existing variable form. */
+  int existing = 0;
+  long existingSum = 0L;
+  for (existing in values) existingSum += existing;
+  if (existingSum != 6L) return 4;
+
+  /* Empty set and break with defer. */
+  set[int] empty = new set[int]();
+  for (var[int] value in empty) return 5;
+  set[int] one = new set[int]();
+  one.add(9);
+  for (int value in one) {
+    defer mark(witness, (long)value);
+    break;
+  }
+  if (witness.sum != 15L) return 6;
+
+  /* add/rehash cannot extend the initial-count bound. */
+  set[int] growing = new set[int]();
+  growing.add(10);
+  growing.add(20);
+  count = 0L;
+  for (int value in growing) {
+    count += 1L;
+    if (count == 1L) {
+      growing.add(100);
+      growing.add(101);
+      growing.add(102);
+      growing.add(103);
+      growing.add(104);
+      growing.add(105);
+      growing.add(106);
+      growing.add(107);
+      growing.add(108);
+      growing.add(109);
+    }
+  }
+  if (count != 2L || length(growing) != 12) return 7;
+
+  /* Removing the current element obeys the current-count bound. */
+  set[int] shrinking = new set[int]();
+  shrinking.add(1);
+  shrinking.add(2);
+  shrinking.add(3);
+  count = 0L;
+  for (int value in shrinking) {
+    count += 1L;
+    shrinking.remove(value);
+  }
+  if (count != 2L || length(shrinking) != 1) return 8;
+
+  /* There is no separate clear primitive: removing every key clears live slots.
+     The next head check sees count 0 and stops without another body execution. */
+  set[int] clearing = new set[int]();
+  clearing.add(5);
+  clearing.add(6);
+  clearing.add(7);
+  count = 0L;
+  for (int value in clearing) {
+    count += 1L;
+    clearing.remove(5);
+    clearing.remove(6);
+    clearing.remove(7);
+  }
+  if (count != 1L || length(clearing) != 0) return 9;
+
+  /* Scalar and enum elements. */
+  set[byte] bytes = new set[byte]();
+  bytes.add((byte)4);
+  bytes.add((byte)5);
+  sum = 0L;
+  for (byte value in bytes) sum += value;
+  if (sum != 9L) return 10;
+
+  set[short] shorts = new set[short]();
+  shorts.add((short)-2);
+  shorts.add((short)3);
+  sum = 0L;
+  for (short value in shorts) sum += value;
+  if (sum != 1L) return 11;
+
+  set[long] longs = new set[long]();
+  longs.add(10L);
+  longs.add(20L);
+  sum = 0L;
+  for (long value in longs) sum += value;
+  if (sum != 30L) return 12;
+
+  set[float] floats = new set[float]();
+  floats.add(1.5);
+  floats.add(2.5);
+  float floatSum = 0.0;
+  for (float value in floats) floatSum += value;
+  if (floatSum != 4.0) return 13;
+
+  set[double] doubles = new set[double]();
+  doubles.add(3.5D);
+  doubles.add(4.5D);
+  double doubleSum = 0.0D;
+  for (double value in doubles) doubleSum += value;
+  if (doubleSum != 8.0D) return 14;
+
+  set[boolean] booleans = new set[boolean]();
+  booleans.add(true);
+  booleans.add(false);
+  count = 0L;
+  boolean sawTrue = false;
+  boolean sawFalse = false;
+  for (boolean value in booleans) {
+    count += 1L;
+    if (value) sawTrue = true;
+    else sawFalse = true;
+  }
+  if (count != 2L || !sawTrue || !sawFalse) return 16;
+
+  set[char] chars = new set[char]();
+  chars.add('A');
+  chars.add('B');
+  sum = 0L;
+  for (char value in chars) sum += (long)value;
+  if (sum != 131L) return 17;
+
+  set[Stage] stages = new set[Stage]();
+  stages.add(Stage::First);
+  stages.add(Stage::Second);
+  sum = 0L;
+  for (Stage value in stages) sum += (long)value;
+  if (sum != 3L) return 18;
+
+  set[string] strings = new set[string]();
+  strings.add("alpha");
+  strings.add("beta");
+  count = 0L;
+  for (string value in strings) {
+    if (value != "alpha" && value != "beta") return 19;
+    count += 1L;
+  }
+  if (count != 2L) return 20;
+
+  /* Pointer, class, interface and function-pointer references. */
+  Stage left = Stage::First;
+  Stage right = Stage::Second;
+  set[Stage*] pointers = new set[Stage*]();
+  pointers.add(&left);
+  pointers.add(&right);
+  sum = 0L;
+  for (Stage* value in pointers) sum += (long)*value;
+  if (sum != 3L) return 21;
+  set[long*] emptyPointers = new set[long*]();
+  for (long* value in emptyPointers) return 21;
+  long scalar = 41L;
+  set[long*] scalarPointers = new set[long*]();
+  scalarPointers.add(&scalar);
+  if (!scalarPointers.has(&scalar)) return 26;
+  sum = 0L;
+  for (long* value in scalarPointers) sum += *value;
+  if (sum != 41L) return 27;
+  scalarPointers.remove(&scalar);
+  if (scalarPointers.has(&scalar)) return 28;
+  list[long*] pointerList = new list[long*]();
+  pointerList.push(&scalar);
+  if (length(pointerList) != 1 || *pointerList[0] != 41L) return 29;
+  sum = 0L;
+  for (long* value in pointerList) sum += *value;
+  if (sum != 41L) return 32;
+  array[long*] pointerArray = new array[long*](1);
+  pointerArray[0] = &scalar;
+  if (*pointerArray[0] != 41L) return 34;
+  sum = 0L;
+  for (long* value in pointerArray) sum += *value;
+  if (sum != 41L) return 35;
+  long mapped = 43L;
+  map[long*, long*] pointerMap = new map[long*, long*]();
+  pointerMap.put(&scalar, &mapped);
+  if (!pointerMap.has(&scalar) || *pointerMap.get(&scalar) != 43L) return 30;
+  pointerMap[&scalar] = &mapped;
+  if (*pointerMap[&scalar] != 43L) return 33;
+  pointerMap.remove(&scalar);
+  if (pointerMap.has(&scalar)) return 31;
+
+  set[Witness] witnesses = new set[Witness]();
+  witnesses.add(witness);
+  count = 0L;
+  for (Witness value in witnesses) {
+    count += 1L;
+    if (value != witness) return 22;
+    value = null;
+  }
+  if (count != 1L || !witnesses.has(witness)) return 23;
+
+  Item item = new Item(42L);
+  Value interfaceValue = item;
+  set[Value] interfaces = new set[Value]();
+  interfaces.add(interfaceValue);
+  sum = 0L;
+  for (Value value in interfaces) sum += value.get();
+  if (sum != 42L) return 24;
+
+  set[fn(long):long] callbacks = new set[fn(long):long]();
+  var[fn(long):long] callback = &identity;
+  callbacks.add(callback);
+  sum = 0L;
+  for (var[fn(long):long] value in callbacks) sum += value(41L);
+  if (sum != 42L) return 25;
+
+  return 0;
+}

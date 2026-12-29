@@ -1,0 +1,12 @@
+/* 文件系统变更监视。调用方给上一次序列号；poll 返回 0（无新事件）或
+   匹配的新序列号。失败是 @Fails，状态使用 obr.sys.status::Status。 */
+namespace obr {
+namespace watch {
+/* 当前全局变更序列号。 */
+@Fails deRfun sequence(): long;
+/* 查询某条路径在 seq 之后的下一个事件序列号；0 表示没有新事件。 */
+@Fails deRfun poll(long seq, string path): long;
+/* 查询任意路径在 seq 之后的下一个事件序列号；0 表示没有新事件。 */
+@Fails deRfun pollAny(long seq): long;
+}
+}
