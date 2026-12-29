@@ -88,19 +88,19 @@ obrld --legacy --object a.zlo b.zlo -pie -slot 0 -o app
 
 | 参数 | 含义 |
 |---|---|
-| `-o 程序` | 输出路径。以 `.zap` 结尾时二进制写到去掉后缀的路径；`-shared` 不以 `.zdll` 结尾时自动补后缀。 |
+| `-o 程序` | 输出路径。旧链路以 `.zap` 结尾时二进制写到去掉后缀的路径，`-shared` 不以 `.zdll` 结尾时自动补后缀；默认 ZBIN 按 `-o` 原样写文件，不做后缀补全。 |
 | `-I 目录` | 增加头文件搜索目录，可重复。查找顺序是输入文件目录、各 `-I` 目录、编译器旁的 `lib/`。 |
 | `-version 1\|2` | 语言版本，缺省 `2`。必须不低于源文件里的 `#VERSION`；同一编译单元不能混用 1 和 2。 |
-| `-slot 核心号` | 旧布局：栈、帧、静态区和堆加上 `核心号 × 268435456`。范围 `0–7`，缺省 `0`。 |
-| `-shared` | 编动态库，必须 `-slot 0`，不能有 `main`，至少导出一个函数；后缀 `.zdll`。 |
-| `-pie` | 编可重定位可执行程序，必须 `-slot 0`，不能和 `-shared` 同时写。 |
-| `-flat` | 任务窗口布局：栈、静态区、堆都在 512KiB 窗口内，由 `spawnFlat` 分配窗口。 |
-| `-zap` | 在二进制旁再写 `.zap` 文本，供调试对照。 |
-| `-debug` | 在二进制旁再写 `.debug` 对照表；二进制与不加 `-debug` 时逐字节相同。 |
-| `-c` | 只编译一个 `.obr` 成 `.zlo`，不链接；禁止 `-slot` / `-flat` / `-shared` / `-pie` / `-zap`。 |
-| `-S` / `--source-object` | 只和 `-c` 一起用：写“源 + 头 + 符号摘要”对象，跳过代码生成；供 `obrld` 源码级重建和构建缓存。 |
+| `-slot 核心号` | 旧布局：栈、帧、静态区和堆加上 `核心号 × 268435456`。范围 `0–15`，缺省 `0`。默认 ZBIN 只把 `-slot 0..15` 当兼容占位，不应用槽位移；`-slot 16+` 拒绝。 |
+| `-shared` | 编动态库，至少导出一个函数。旧链路还必须 `-slot 0`、不能有 `main`，后缀 `.zdll`；默认 ZBIN 写 kind=2 到 `-o` 原路径，不要求 `-slot 0`。 |
+| `-pie` | 旧链路编可重定位可执行程序，必须 `-slot 0`，不能和 `-shared` 同时写；默认 ZBIN 接受为兼容占位，不改变映像字节。 |
+| `-flat` | 旧链路任务窗口布局：栈、静态区、堆都在 512KiB 窗口内，由 `spawnFlat` 分配窗口；默认 ZBIN 接受为兼容占位，不改变映像字节。 |
+| `-zap` | 旧链路在二进制旁再写 `.zap` 文本，供调试对照；默认 ZBIN 拒绝，用 `-debug` 写侧车。 |
+| `-debug` | 在二进制旁再写 `.debug` 对照表/侧车（ZBIN 是 `obr-zbin-debug 1` JSON）；二进制与不加 `-debug` 时逐字节相同。 |
+| `-c` | 只编译一个 `.obr` 成对象，不链接。默认 ZBIN 写 kind=4 对象，接受 `-slot`/`-pie`/`-flat` 兼容占位，拒绝 `-shared`、`-const-base`/`-static-base`、`-S`/`-zap`；旧链路写 `ZLO1`，可带 `-slot`/`-pie`/`-shared`/`-flat`/`-const-base`/`-static-base`，拒绝 `-zap`。 |
+| `-S` / `--source-object` | 只和 `--legacy -c` 一起用：写“源 + 头 + 符号摘要”对象，跳过代码生成；供 `obrld` 源码级重建和构建缓存。默认 ZBIN 拒绝。 |
 | `-public-header 名字` | 分离编译时额外声明哪些头文件里的函数可由本对象导出；可重复。 |
-| `-zbin` / `-zcp3` | 显式选择 ZCP3/ZBIN 后端（当前默认）：64 寄存器、16 B 指令、字节指针，写 ZBIN 可执行（`-c` 写 kind=4 对象，`-shared` 写 kind=2；`-pie`/`-flat`/非零 `-slot 0..7` 作为构建命令兼容选项接受（统一使用装载期重定位 ZCP3 布局，不应用旧核心槽/任务窗口地址偏移；越界 `-slot 16+` 仍拒绝）；`-driver`/`--driver` 写 ZBIN kind=3 驱动映像（不能与 `-c`/`-shared` 同用；`obrld -zbin -driver` 链对象/归档为 kind=3））；`--guest-panic`/`-guest-panic` 选择 fd2+exit255 的 svc 信封 panic 通道；`-no-block-lower` 关闭安全块降级。 |
+| `-zbin` / `-zcp3` | 显式选择 ZCP3/ZBIN 后端（当前默认）：64 寄存器、16 B 指令、字节指针，写 ZBIN 可执行（`-c` 写 kind=4 对象，`-shared` 写 kind=2；`-pie`/`-flat`/非零 `-slot 0..15` 作为构建命令兼容选项接受（统一使用装载期重定位 ZCP3 布局，不应用旧核心槽/任务窗口地址偏移；越界 `-slot 16+` 仍拒绝）；`-driver`/`--driver` 写 ZBIN kind=3 驱动映像（不能与 `-c`/`-shared` 同用；`obrld -zbin -driver` 链对象/归档为 kind=3））；`--guest-panic`/`-guest-panic` 选择 fd2+exit255 的 svc 信封 panic 通道；`-no-block-lower` 关闭安全块降级。 |
 | `-legacy` / `--legacy` | 切回旧 ZPB1/ZNB1/ZLO1/ZLA1 后端及其 `-slot`/`-pie`/`-flat`/`-S`/`-zap` 布局选项；不能与 `-zbin` 同用。 |
 | `--heap-bytes N` | 仅 ZBIN/ZCP3：DATA 零填堆大小，4096 倍数，范围 1048576..536870912，缺省 1048576。系统内核构建使用 33554432。 |
 | `--bit-address-memory` | 仅 ZBIN/ZCP3：按机器位地址内存语义编译（`memory::moveBytes` 字节地址折算位地址，`memory::span`/`scan`/`spread` 助手使用 8 位/元素步长）；系统内核构建使用。 |
@@ -117,7 +117,7 @@ obrld --legacy --object a.zlo b.zlo -pie -slot 0 -o app
 
 `examples/` 里以 `bad-` 开头的源文件应当在编译期被拒绝。运行时才失败的例子不用这个前缀。`ui-meter-runtime.obr` 能通过编译；`meter` 的最大值小于 1 时在运行时失败。
 
-宿主编译器，把语言版本 1 或 2 的 `.obr` 编成程序。`-version` 缺省是 2。默认只写无扩展名二进制，CPU 直接解码。能整段编成已登记的原生指令、又不是 `-pie` 或 `-shared`、也没有导入和重定位时，这份二进制是原生指令映像，魔数 `5A 4E 42 31`。文本寄存器 `r0` 至 `r7` 编成 `rax`、`rdi`、`rsi`、`rdx`、`rcx`、`r8`、`r9`、`r10`。返回值在 `rax`。前六个整数参数依次在 `rdi`、`rsi`、`rdx`、`rcx`、`r8`、`r9`，第 7 个起在软件栈。`rbx`、`rbp`、`r12` 至 `r15` 不分配。`call` 时 `rsp` 按 16 个八位组对齐，没有红色区。`*(long*)(基址 + 变址 * 步长)` 在步长是 8、16、32 或 64 位时收成一条带比例的访存；基址仍是位地址，低 3 位不是 0 时停机。其余仍是原来的程序映像，魔数 `5A 50 42 31`。原来的映像和版本 3 不收带比例的访存，编译器改用普通 `ldi`/`sti`，不因此中止编译。`-zap` 才在旁边写 `.zap`，内容是同一段程序的文本，用来对照调试。`-o` 以 `.zap` 结尾时，二进制写在去掉这个后缀的路径上。写入前会展开标号和 `call`。沙盒仍只接受 ZAP 文本。阶段分开：
+旧链路（`--legacy`）下，宿主编译器把语言版本 1 或 2 的 `.obr` 编成程序（默认 ZCP3/ZBIN 见下文「ZCP3/ZBIN 目标」）。`-version` 缺省是 2。旧链路默认只写无扩展名二进制，CPU 直接解码。能整段编成已登记的原生指令、又不是 `-pie` 或 `-shared`、也没有导入和重定位时，这份二进制是原生指令映像，魔数 `5A 4E 42 31`。文本寄存器 `r0` 至 `r7` 编成 `rax`、`rdi`、`rsi`、`rdx`、`rcx`、`r8`、`r9`、`r10`。返回值在 `rax`。前六个整数参数依次在 `rdi`、`rsi`、`rdx`、`rcx`、`r8`、`r9`，第 7 个起在软件栈。`rbx`、`rbp`、`r12` 至 `r15` 不分配。`call` 时 `rsp` 按 16 个八位组对齐，没有红色区。`*(long*)(基址 + 变址 * 步长)` 在步长是 8、16、32 或 64 位时收成一条带比例的访存；基址仍是位地址，低 3 位不是 0 时停机。其余仍是原来的程序映像，魔数 `5A 50 42 31`。原来的映像和版本 3 不收带比例的访存，编译器改用普通 `ldi`/`sti`，不因此中止编译。`-zap` 才在旁边写 `.zap`，内容是同一段程序的文本，用来对照调试。`-o` 以 `.zap` 结尾时，二进制写在去掉这个后缀的路径上。写入前会展开标号和 `call`。沙盒仍只接受 ZAP 文本。阶段分开：
 
 | 文件 | 职责 |
 |------|------|
@@ -139,8 +139,8 @@ obrld --legacy --object a.zlo b.zlo -pie -slot 0 -o app
 | `image/Write.cpp` | 能编成原生指令时写原生映像，否则把展开后的 ZAP 写成原来的二进制。`-debug` 时在旁边再写 `.debug`，不改这串字节 |
 | `image/Native.cpp` | 写出已登记的原生整数编码和 `0F 3F` 样例，并在启动时核对样例字节 |
 | `image/NativeImage.cpp` | 把展开后的行编成原生指令。有一行编不了就整份退回原来的二进制 |
-| `src/zcp3/` | 显式 `-zbin` 的 ZCP3/ZBIN 后端垂直切片：`Zcp3Generator.hpp` + `Zcp3{Util,Expr,Stmt,Lang,Block,Transcode,Platform,Backend,Cli}.cpp`、`lib/obr.zcp3.mr` 低层声明，以及侧车解析/写出桥 |
-| `obrc.cpp` | 读文件。默认只写无扩展名二进制。`-zap` 才写旁边的文本。`-debug` 写对照表。`-shared` 编动态库，`-pie` 编可重定位程序；`-zbin` 走 ZCP3/ZBIN 后端 |
+| `src/zcp3/` | ZCP3/ZBIN 后端（当前默认；`-zbin`/`-zcp3` 为兼容别名）垂直切片：`Zcp3Generator.hpp` + `Zcp3{Util,Expr,Stmt,Lang,Block,Transcode,Platform,Backend,Cli}.cpp`、`lib/obr.zcp3.mr` 低层声明，以及侧车解析/写出桥 |
+| `obrc.cpp` | 读文件并调度编译流水线。默认走 ZCP3/ZBIN；旧链路（`--legacy`）默认只写无扩展名二进制，`-zap` 才写旁边的文本，`-debug` 写对照表，`-shared` 编动态库，`-pie` 编可重定位程序 |
 
 ## 这一版接受
 
@@ -150,9 +150,9 @@ obrld --legacy --object a.zlo b.zlo -pie -slot 0 -o app
 
 `string + char`、`char + string`、`char + char` 都先把字符装成单标量串，再按原顺序拼接。装箱期间另一侧保存在当前帧里。U+0000 也计一个标量。回归见 `examples/string-char-concat.obr` 和 `Toolchain/Build/CheckConcat.mjs`。
 
-`obrc -slot N` 把栈、帧、静态区和堆加上 `N × 268435456`。`N` 是 `0` 至 `7`。不写或写 `0` 时仍是核心 0 的地址。数据地址由显式地址标记和绝对 `load`/`store` 指令跟踪，普通立即数不再按 `1048576` 等数值区间猜测。
+`obrc -slot N` 把栈、帧、静态区和堆加上 `N × 268435456`。`N` 是 `0` 至 `15`。不写或写 `0` 时仍是核心 0 的地址。数据地址由显式地址标记和绝对 `load`/`store` 指令跟踪，普通立即数不再按 `1048576` 等数值区间猜测。以上是旧链路布局；默认 ZBIN 只接受 `-slot 0..15` 兼容占位，不应用槽位移（`-slot 16+` 拒绝）。
 
-`#DYN` 写在文件开头，不带参数。这个文件 `import` 的头文件里，没有函数体、也不是指令的声明变成导入：调用先跳到 `halt`，等 `attach` 改到库里符号相同的导出。符号把函数名里的 `::` 写成 `_`。导入项依次是符号名、模块名和指令编号。模块名就是 `import` 的名字。操作系统在进入 `main` 之前把每个模块装成 `/lib/模块名.zdll`，同一个模块只装一次。`obrc -shared` 编动态库，必须 `-slot 0`，不能有 `main`，至少导出一个函数。二进制后缀是 `.zdll`；`-o` 不以 `.zdll` 结尾时，在去掉 `.zap` 之后的路径后面补上。数据地址由生成器的显式 `place.addr` 标记及 `load`/`store` 的地址语义记成数据重定位，装入时会加上目标核心的窗口位移；普通整数立即数（包括不小于 `1048576` 的完整 64 位常量）不参与重定位，也不受折叠阈值限制。`obrc -pie` 编可重定位的可执行程序，也必须 `-slot 0`，不能和 `-shared` 一起写。它只记数据重定位，装入时按目标核心加上窗口位移。没有导出、导入，也没有 `-pie` 的程序仍是版本 1。动态库、带导入的程序和 `-pie` 的程序是版本 3：文件头 16 个八位组，第 12 个起是指令区字节数，链接目录紧跟这些指令。版本 2 没有这个长度，目录仍在逐条指令之后。
+`#DYN` 写在文件开头，不带参数。这个文件 `import` 的头文件里，没有函数体、也不是指令的声明变成导入：调用先跳到 `halt`，等 `attach` 改到库里符号相同的导出。符号把函数名里的 `::` 写成 `_`。导入项依次是符号名、模块名和指令编号。模块名就是 `import` 的名字。操作系统在进入 `main` 之前把每个模块装成 `/lib/模块名.zdll`，同一个模块只装一次。旧链路下 `obrc -shared` 编动态库必须 `-slot 0`，不能有 `main`，至少导出一个函数，二进制后缀是 `.zdll`；`-o` 不以 `.zdll` 结尾时，在去掉 `.zap` 之后的路径后面补上。默认 ZBIN 后端不自动补后缀，按 `-o` 原路径写 kind=2（`-slot 0` 等旧布局限制不生效）。数据地址由生成器的显式 `place.addr` 标记及 `load`/`store` 的地址语义记成数据重定位，装入时会加上目标核心的窗口位移；普通整数立即数（包括不小于 `1048576` 的完整 64 位常量）不参与重定位，也不受折叠阈值限制。旧链路下 `obrc -pie` 编可重定位的可执行程序，也必须 `-slot 0`，不能和 `-shared` 一起写（默认 ZBIN 接受 `-pie` 兼容占位，不改变映像字节）。它只记数据重定位，装入时按目标核心加上窗口位移。没有导出、导入，也没有 `-pie` 的程序仍是版本 1。动态库、带导入的程序和 `-pie` 的程序是版本 3：文件头 16 个八位组，第 12 个起是指令区字节数，链接目录紧跟这些指令。版本 2 没有这个长度，目录仍在逐条指令之后。
 
 `obrc -version` 缺省是 `2`，也是当前最高语言版本。源文件没写 `#VERSION` 时按这次的 `-version` 编译。写出的 `#VERSION` 必须小于或等于 `-version`；`-version 2` 仍能单独编译 `#VERSION 1`。`#VERSION 2` 启用对象头、`interface`、`implements` 和函数指针 `fn(...)`。版本 2 的类在偏移 0 放 64 位对象头（class ID），字段从 64 位开始；版本 1 的类布局不变。同一个编译单元不能混用 1 和 2。接口声明写成 `interface 名字 { deRfun 方法(参数): 返回; ... }`，类写成 `class 名字 : 基类 implements 接口1, 接口2 { ... }`；类必须实现全部接口方法。接口变量是 64 位引用，通过对象头 class ID 查 itable 并间接 call；原生映像用 `itable.call`，链接程序和 `-pie` 回退仍用 class ID 比较链。
 
@@ -164,15 +164,17 @@ obrld --legacy --object a.zlo b.zlo -pie -slot 0 -o app
 - 同一个编译单元禁止混用 ABI 1 和 ABI 2；旧二进制继续按 ABI 1 运行，重编到 ABI 2 时字段偏移整体后移 64 位，不能把两边的原始对象内存直接互换。
 - `#VERSION` 只控制本次编译单元；没有单独的语言版本、二进制版本、ABI 版本字段时，以这份记录为准。
 
-`deRfun`、`import`、`.mr` 函数头、`namespace` 与 `::`、多个 `.obr` 一次链接。某个 `.obr` 写了 `import` 时，和已导入头文件签名相同的 `deRfun` 是该声明的实现；对不上头文件的函数仍属于本文件。没有 `import` 的文件仍可单独编译，函数只在该文件内可见。`.mr` 里还可以写 `struct`（可带 `@Packed`）、`union`、`enum` 和 `const`，导入后与源文件里的类型/常量放在一起，名字不能重复。头文件常量先于源文件常量求值，所以源文件常量可以引用头文件常量；头文件常量不能引用源文件常量。M-J 起 `.mr` 可以 `import` 其它头（声明按传递闭包复用，依赖头的常量先求值），顶层可以写 `public` / `private`（缺省 public）。完整编译读取头文件旁边的只读 `.manifest`：`impl` 列出的 `.obr` 并进同一次链接；`zdll` 至多一行相对路径，检查通过后留在这次编译里，标准输出一行 `zdll 模块名 相对路径` 可以读回。仍然不打开、不要求存在、不链进。`-c` 不读清单。细则在「只读清单」。
+`deRfun`、`import`、`.mr` 函数头、`namespace` 与 `::`、多个 `.obr` 一次链接。某个 `.obr` 写了 `import` 时，和已导入头文件签名相同的 `deRfun` 是该声明的实现；对不上头文件的函数仍属于本文件。没有 `import` 的文件仍可单独编译，函数只在该文件内可见。`.mr` 里还可以写 `struct`（可带 `@Packed`）、`union`、`enum` 和 `const`，导入后与源文件里的类型/常量放在一起，名字不能重复。头文件常量先于源文件常量求值（头文件常量引用另一个模块尚未求值的头文件常量时按需先折，见下文「跨模块常量求值」），所以源文件常量可以引用头文件常量；头文件常量不能引用源文件常量。M-J 起 `.mr` 可以 `import` 其它头（声明按传递闭包复用，依赖头的常量先求值），顶层可以写 `public` / `private`（缺省 public）。完整编译读取头文件旁边的只读 `.manifest`：`impl` 列出的 `.obr` 并进同一次链接；`zdll` 至多一行相对路径，检查通过后留在这次编译里，标准输出一行 `zdll 模块名 相对路径` 可以读回。仍然不打开、不要求存在、不链进。`-c` 不读清单。细则在「只读清单」。
 
 不递归、不含 `__zap__` 的函数，只被调用一次时在那一处展开，不另输出函数体。没有循环、没有 `goto` 和标号、没有 `static` 的函数，多次调用时比较展开副本的总量和「一份函数体 + 各处 `call`」：副本更小才在每一处展开，否则只留一份带标签的函数体。不再使用「调用不超过 96 处、展开后不超过 8 条语句」。更长、带循环，或展开会让映像变大的，只输出一份，调用处用 `call`。`main`、`export` 和被取地址的函数始终输出。最终映像不写从 `main`、导出符号和被取地址的函数到不了的函数；分发、函数指针和接口/覆盖表的目标仍保留。`obrc -c` 不按整程序可达性删对象里的函数。
 
 `byte` / `short` / `int` / `long` / `float` / `double` / `boolean` / `char` / `string` / `void`、一层 `类型*` 指针、`fn(参数): 返回` 函数指针（可失败形 `@Fails fn(...)`，见「函数指针 fn(...)」）、`@Packed struct` 与 `union 名字 { 成员; }`、`array[元素]` / `list[元素]` / `set[元素]` / `map[键, 值]`、`&` 取变量地址（`&函数名` 取函数地址）、`*` 读写真值、`(long*)4096` 以及 `(结构体*)地址`、`(枚举*)地址` 这种把整数当成位地址的转换（来源必须是整数），`(类名*)引用` 这种类引用强转（来源必须是类引用：派生→基类免检，基类→派生按对象头 class ID 运行时检查，检查失败停机且 `rax` 是 -1，无关两类拒绝，版本 1 的类没有对象头不能做，`null` 通过；声明里的 `类名*` 仍拒绝）、`(int)` / `(long)` / `(short)` / `(byte)` / `(float)` / `(double)` / `(char)` / `(boolean)` 标量显式转换、`(枚举名)表达式` 显式转成该枚举、`if` / `else`、`while`、`switch` / `case` / `default` / `fallthrough`、`break` / `continue`、`goto 标号` 与单独成句的 `标号:`（同一函数内，可向前或向后跳）、`defer 表达式;`、`assert 表达式 [, "消息"];`、`panic("消息");`（见「defer / assert / panic」）、`?:`、赋值和复合赋值（`long` 赋给 `int` 或 `short`、`int` 赋给 `short` 时按目标位宽截断；`byte` 不与别的数值混用）、`++` / `--`、算术、关系（两侧同一整数类型，或都是 `char`）、相等、位运算、移位、`**`、逻辑短路、字符串拼接、字符串按标量内容相等、`length(字符串)` 与 `length(集合)`、`字符串[下标]`（一个码点，结果是 `char`；`length` 计标量，堆上从 +64 位起每 32 位一个小端标量，源文件按 UTF-8 解开）、`字符串.sub(起始, 个数)`（新字符串，个数为 0 是空串对象；越界和下标同一条路：版本 2 接住时失败值 code 1，没接住停机且 `rax` 为 -1，版本 1 停机；用已有的 `move` 一次搬走）、数组、列表和映射的下标（`m[k]` 和 `get` 一样，`m[k] = v` 和 `put` 一样；集合没有下标）、`static` 变量、`const` 标量常量、`var[类型]`、超过 6 个的参数（从第 7 个起放在栈上）、浮点 `%`（`fmod`）、递归、`0x` 整数字面量（放不进 `int` 或带 `L` 时是 `long`）。
 
-`const 类型 名字 = 初值;` 当前支持 `byte`、`short`、`int`、`long`、`float`、`double`、`boolean`、`char`。初值可为字面量、枚举、已定义常量、一元 `+` / `-` / `~` / `!`、二元算术/比较/逻辑/位运算/移位、三元表达式和标量显式转换；常量在 Sema 阶段替换，不分配运行时槽，不能取地址或赋值。整数常量按声明类型检查范围，溢出报错；需要截断时写显式转换。文件级常量在当前编译单元内可见，`.mr` 常量随 `import` 进入编译单元。`const string` 只接受字符串字面量或已定义字符串常量；内容进入单元级只读字符串表，启动时写到堆起点前，并把堆指针移到表后。`const 结构体` / `const 类` 使用聚合字面量 `Pair { a = 1, b = 2 }` / `Point { x = 1, y = 2 }`，字段名必须齐全且类型一致；结构体目前只支持标量/字符串字段。类常量静态分配对象，按类布局写字段，`#VERSION 2` 类会写对象头 class ID，可用于接口派发；聚合字面量不调用构造函数。动态库暂不支持 `const string`、`const 结构体` 和 `const 类`。常量字符串可以用 `+` 拼接字符串字面量、已定义字符串常量和 `char`。
+`const 类型 名字 = 初值;` 当前支持 `byte`、`short`、`int`、`long`、`float`、`double`、`boolean`、`char`、`string`、结构体和类。初值可为字面量、枚举、已定义常量、一元 `+` / `-` / `~` / `!`、二元算术/比较/逻辑/位运算/移位、三元表达式和标量显式转换；常量在 Sema 阶段替换，不分配运行时槽，不能取地址或赋值。整数常量按声明类型检查范围，溢出报错；需要截断时写显式转换。文件级常量在当前编译单元内可见，`.mr` 常量随 `import` 进入编译单元。`const string` 只接受字符串字面量或已定义字符串常量；内容进入单元级只读字符串表，启动时写到堆起点前，并把堆指针移到表后。`const 结构体` / `const 类` 使用聚合字面量 `Pair { a = 1, b = 2 }` / `Point { x = 1, y = 2 }`，字段名必须齐全且类型一致；常量结构体的字段可写常量表达式（标量、字符串、枚举、`null` 等），但暂不支持嵌套结构体字段；`@Packed` 结构体和 union 不能使用常量聚合字面量；类引用字段可指向 `null` 或兼容的 `const` 类常量（类对象可嵌套引用）。类常量静态分配对象，按类布局写字段，`#VERSION 2` 类会写对象头 class ID，可用于接口派发；聚合字面量不调用构造函数。动态库暂不支持 `const string`、`const 结构体` 和 `const 类`。常量字符串可以用 `+` 拼接字符串字面量、已定义字符串常量和 `char`。
 
-跨模块头文件常量求值已修复：Sema 先登记全部常量的名称、模块归属和私有性，再按声明顺序求值；求值头文件常量时遇到另一个模块尚未求值的头文件常量，会在完成访问检查后按需递归求值（支持任意层 `import`、`obr::` 限定名、循环引用检测，并保存/恢复当前模块与头文件上下文）。同一模块内后向引用、头文件引用源文件常量和私有常量访问仍按原规则拒绝。`obr.fs.binary` 的 `const long MaxBytes = obr::stream::MaxBytes;` 已可独立编译，回归见 `Toolchain/library-const-eval.test.mjs`。
+### 跨模块常量求值
+
+跨模块头文件常量求值已修复：Sema 先登记全部常量的名称、模块归属、私有性和是否来自头文件，再按声明顺序求值；求值头文件常量时遇到另一个模块尚未求值的头文件常量，会在完成访问检查后按需递归求值（支持任意层 `import`、`obr::` 限定名、循环引用检测——互指报「常量循环引用」，并保存/恢复当前模块与头文件上下文）。只有头文件常量引用另一个模块的头文件常量会触发按需先折；同一模块内后向引用、源文件常量之间的后向引用、头文件引用源文件常量和私有常量访问仍按原规则拒绝（分别报「常量只能使用字面量、枚举或已定义常量」和「访问私有常量」）。`obr.fs.binary` 的 `const long MaxBytes = obr::stream::MaxBytes;` 已可独立编译，回归见 `Toolchain/library-const-eval.test.mjs`（覆盖嵌套跨模块头、公开库头、同模块前向、头引用源、私有常量和循环引用；默认 ZBIN 与 `--legacy` 共用同一 Sema 逻辑）。
 
 标量显式转换按目标位宽截断：`int` 保留低 32 位并按有符号解释，`short` 保留低 16 位，`byte` 保留低 8 位，`char` 保留低 21 位并拒绝超出 `U+10FFFF` 的值，`boolean` 按非零为真。浮点转整数向零截断，NaN、Inf 或超出 64 位范围运行时停机。当前后端把 `float` 和 `double` 都存成二进制 64，两者之间的显式转换不改变位型。
 
@@ -580,11 +582,11 @@ obrc lib/obr/sys/io.obr lib/obr/sys/print.obr lib/obr/proc/proc.obr lib/obr/sys/
 
 ## 还没有
 
-`system.mr`、`std::rout`、宏。集合没有垃圾回收。集合没有下标。语言没有 JSON 类型，也没有硬件随机数。
+`system.mr`、`std::rout`、宏。集合没有垃圾回收。`set` 没有下标（数组、列表和 `map` 有下标；`map` 下标支持读取与 `=` 赋值，不支持 `++`/`--` 或复合赋值）。语言没有 JSON 类型，也没有硬件随机数。
 编译期包注册表、网络拉取、热重载、版本求解器都还没有。`#DYN` 运行时动态库由装载路径从 `/lib/<模块>.zdll` attach；清单里的 `zdll` 在完整编译后只留下相对路径，编译期不打开、不链进、不下载、不求解版本。
 没有闭包/lambda（函数指针是裸代码地址，上下文显式传结构体指针；绑定方法取址拒绝）。
-`.zdll` / `import` 的版本化继续后置（M-J 不做，沿 Plan 1 决定）；符号命名规则本身是稳定承诺（见「模块系统（M-J）」）。
-atomic.load/store 是客程序能写的 volatile 解引用（`vld.64` / `vst.64`）。cas/fetchAdd 与 memory::fence 按有没有 `-pie` 在编译期选择（服务 84/85/86，裸映像分别是停机和 `dwell 0`）。单条 atomic.load/store 的缓存动作与窥孔重启仍是运行时余量（清单见「volatile 与原子访问」）。
+`.zdll` / `import` 的版本化继续后置（M-J 不做，沿 Plan 1 决定，尚未实现）；符号命名规则本身是稳定承诺（见「模块系统（M-J）」）。
+atomic.load/store 是客程序能写的 volatile 解引用（`vld.64` / `vst.64`）。cas/fetchAdd 与 memory::fence 按有没有 `-pie` 在编译期选择（服务 84/85/86，裸映像分别是停机和 `dwell 0`）。单条 atomic.load/store 的缓存动作、窥孔重启与 atomic 真并发/fence 顺序的 guest 行为例仍是运行时余量（清单见「volatile 与原子访问」）。
 
 一次编译多个源文件：
 
@@ -658,7 +660,7 @@ obrc main.obr math.obr -o program.zap
 
 ### 只读清单
 
-模块解析和只读清单已经合入。完整编译时，清单还可以有一行本地动态库的相对路径。检查通过后，这条相对路径留在这次编译里，标准输出可以读回。动态库装载、包注册表、网络拉取、热重载、版本求解都还没有。
+模块解析和只读清单已经合入。完整编译时，清单还可以有一行本地动态库的相对路径。检查通过后，这条相对路径留在这次编译里，标准输出可以读回。清单不触发编译期动态库装载；包注册表、网络拉取、热重载、版本求解都还没有。
 
 头文件旁边可以有同名 `.manifest`：`lib/a.mr` 旁边是 `lib/a.manifest`。编译器只读，不写。没有清单时，实现 `.obr` 仍要出现在命令行上，旧的平铺 `import math` 加 `math.obr` 照旧能编过。没有 `zdll` 行的旧清单，链接行为和以前一样。任何 Obr 程序都能用，不是内核专用形式。
 
@@ -750,7 +752,7 @@ obrc --legacy legacy.obr -o legacy.bin                # 旧 ZPB1/ZNB1 后端
 - 服务调用：`obr::os::svc(envelope)` 直接落成已登记 `svc`，把参数当作 8 B 对齐的 96 B ZCP3 请求信封地址（Wire.md 的 `endpoint,generation,queue,tag,op,object,inPtr,inCount,outPtr,outCount,deadline,reply` 12 字），返回状态写入 `r0`；宿主通过 W22 `ZbinRuntime` 的 `platform.svc(envelope,address,core)` 观察/应答，可作为独立 ZBIN 可执行在 `Zcp3Core` 上运行。P6（ZBIN 系统内核）与新旧客程序的边界：系统 ZBIN 内核以 `--heap-bytes 33554432 --bit-address-memory` 构建，低位数值地址经机器物理桥按 legacy 位地址访问主板 RAM/MMIO，外部中断（ZIRQ2）经独立 64 KiB trap 栈与 `zirqTrapEntry` 投递；现有 shipped 用户态仍以 legacy 位地址/KABI 运行，默认 `build-guest` 保持 legacy 客程序输出，`--zbin` 客程序使用 96 B ZKABI2 信封服务，由 `CpuRuntime.handleZcp3SvcHook` 经 supervisor 桥接。
 - 平台内建服务信封（W43，`src/zcp3/Zcp3Platform.cpp`）：`src/zcp3/Zcp3Platform.cpp` 把 ZCP3 没有专用操作码的 OS/query/GPU/port/font/UI 调用收成已登记 `svc`，信封布局为 96 B（8 B 对齐，字 0=`0x4f4252` "OBR"、字 1=1、字 2=`0`、字 3=组别、字 4=操作号、字 5=`0`、字 6=参数数组指针=envelope+96、字 7=参数个数、字 8..11=`0`）；参数数组是紧排小端 `u64`，`double` 以 binary64 位型传入，结果写 `r0`。组别：`1=OS`（`schedule/slice/pass/setTag/passTask/take/bound/gate/release/trapArm/trapDisarm/apBoot/apBootCore/apBootDirect/tvbrRead/tvbrWrite/irqMask/irqUnmask/irqEoi/irqNesting/irqWaitGeneration/irqWaitActive/irqWaitArm/irqWaitCancel/irqWaitComplete/irqWaitTake/zapTrapLoad/zapTrapArm/zapTrapDisarm/ipiSend/onlineMask/zapTrapStats/dwell/mmap/munmap/core/install/admit/hertz/capture/restore/attach` 依次为 1..42，`obr::smp::ldAcquire/stRelease/cas/fetchAdd` 为 43..46）、`2=Query`（op1 `query(seat,field,index)`）、`3=GPU`（op1 `accel` 参数 `[op,a,b,c,d]`，op2 `present`）、`4=Port`（op1 `port::state`、op2 `port::char`、op3 `xchg`、op4 `bulk`/`fill`、op5 `offer`、op6 `carry`）、`5=Font`（op1 `face`、op2 `select`、op3 `draw`）、`6=Ui`（op1 `clear`、op2 `clip`、op3 `unclip`、op4 `present`）；UI 私有零散 `__zap__` 助手（`uiInk`/`uiFill`/`uiEllipse`/`uiRoundRect`/`uiScissor`/`uiGlyphDraw`/`uiBand`/`uiCorner`/`uiQuery`/`uiWriteState`/`uiWriteChar`/`uiWriteWord`）分别落到 GPU/query/Port 服务，`uiInk` 与 `clear` 的颜色通道拆分在生成代码里按旧 `uiInk` 的 `/65536`、`/256 % 256`、`%256`、`/65535.0` 规则计算；`obr::text::from` 落到 `__zcp3_text_from` 助手（严格 Unicode 标量校验，非法停机 `r0=-1`）。产品 `CpuRuntime.handleZcp3SvcHook` 已按该信封实现 dispatcher：OS（schedule/slice/pass/take/bound/gate/release/apBoot*/tvbr/dwell/mmap/munmap/core/install/admit/hertz/capture/restore/attach、irqMask/irqUnmask/irqEoi/irqNesting/irqWaitGeneration/irqWaitActive/irqWaitArm/irqWaitCancel/irqWaitComplete/irqWaitTake、zapTrapLoad/zapTrapArm/zapTrapDisarm/ipiSend/onlineMask/zapTrapStats）、Query、GPU（accel/present）、Port（state/char/xchg/bulk/carry/offer）、Font（face/select/draw）与 UI（clear/clip/unclip/present）经既有 CoreDispatch/board host/GPU 命令桥接并回写 Zcp3 内存（W47 `Toolchain/w47-c1intrinsic.test.mjs` 在真实 CpuDispatch Worker/CpuRuntime 产品路径验证）；OS trapArm/trapDisarm/setTag/passTask/SMP 等操作仍报 Unsupported，完整内核/加载器 product wiring 仍属后续范围。
 - `main(array[string])`：ZBIN 入口序言发 `OS core`（op36）和 `Query(1,8,core)`（group2 op1）服务取 `home`，读取 `home + 524288` 字节处的内核参数块（参数个数在 +0、各条长度在 +32+i*8、UTF-8 八位组从 +2080 起连续存放），校验个数 0..128、单条长度与总长度 <=8192、严格 UTF-8（拒绝过长编码/代理区/越界/截断），在 1 MiB 堆上构造 `array[string]`；非法时停机 `r0=-1`。无参 `main()` 与带一个 `array[string]` 的 `main(array[string])` 均支持；`-pie` 可执行同样使用该入口。
-- `const` 聚合与 `for-in`：`const Struct = Struct{...}` / `const Class = Class{...}` 在 `DATA` 惰性生成静态对象（字段 8 B 槽，class 按 ABI2 写对象头 class ID；字符串字段用 `DATA` 重定位指向 RO 标量串；支持嵌套聚合常量），`compileExpr`/`compileAddress` 返回对象地址；`for-in` 覆盖 `string`/`array`/`list`/`set`/`map`/`span` 以及实现 `Iterable` 接口的类/接口引用（按对象头 class ID 调用 `hasNext()`/`next()`），列表保持初始长度快照并同时检查当前长度（增长不扩循环、缩短提前结束）；set/map 保持初始键数上限并同时检查当前计数与容量，map 只遍历键、值用 `map[key]` 获取。ZCP3 的 `next()` 可返回 struct、`@Packed struct`、union 或 span；聚合结果经隐藏目的槽返回，每轮按值复制到循环变量，修改副本不会回写源值，聚合类型的种类和名称必须完全一致（span 还比较元素类型）。`break`/`continue`、循环体每轮 defer 与析构 LIFO 不变，array/list/span/string 规则不变。
+- `const` 聚合与 `for-in`：`const Struct = Struct{...}` / `const Class = Class{...}` 在 `DATA` 惰性生成静态对象（字段 8 B 槽，class 按 ABI2 写对象头 class ID；字符串字段用 `DATA` 重定位指向 RO 标量串；类引用字段可用 `DATA` 重定位指向另一个 `const` 类对象，但常量结构体暂不支持嵌套结构体字段，`@Packed` 结构体和 union 不能使用常量聚合字面量），`compileExpr`/`compileAddress` 返回对象地址；`for-in` 覆盖 `string`/`array`/`list`/`set`/`map`/`span` 以及实现 `Iterable` 接口的类/接口引用（按对象头 class ID 调用 `hasNext()`/`next()`），列表保持初始长度快照并同时检查当前长度（增长不扩循环、缩短提前结束）；set/map 保持初始键数上限并同时检查当前计数与容量，map 只遍历键、值用 `map[key]` 获取。ZCP3 的 `next()` 可返回 struct、`@Packed struct`、union 或 span；聚合结果经隐藏目的槽返回，每轮按值复制到循环变量，修改副本不会回写源值，聚合类型的种类和名称必须完全一致（span 还比较元素类型）。`break`/`continue`、循环体每轮 defer 与析构 LIFO 不变，array/list/span/string 规则不变。
 - 多源符号：唯一名字/导出/导入保持旧符号名；同名同参数签名冲突时，局部函数在 `符号__参数` 后追加清洗后的模块名与函数下标保证唯一，链接型导入/导出/`main` 仍按 `符号__参数` 并让重复强导出继续报错；`ensureImportSymbol` 对 `#DYN` 可传递导入与非 `#DYN` 强导入分别保留模块作用域或 module-0，保证 ZBIN 对象链接仍能解析强符号。
 - 确定性：符号、导入和重定位按函数/调用顺序生成并排序（CODE/RO/DATA），归档按输入或名称排序，ZCP3 指令与侧车不含时间戳或宿主绝对路径（调试源文件名按仓库路径/文件名归一）。
 

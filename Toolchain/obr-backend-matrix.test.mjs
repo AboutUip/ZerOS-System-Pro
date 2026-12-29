@@ -1,0 +1,853 @@
+/**
+ * Obr language-feature x backend differential matrix.
+ *
+ * Every row compiles a small self-contained Obr source with the default
+ * ZCP3/ZBIN backend (`-zbin`) and with the legacy backend (`--legacy`).
+ * Categories:
+ *   - both: both backends accept and the host executors return the same result
+ *     (ZbinRuntime/Zcp3Core for ZBIN, NativeRun for legacy ZNB1);
+ *   - zcp3-only: only ZCP3 supports the feature/semantics; legacy must reject
+ *     explicitly (or, for byte-address semantics, keep its intentional
+ *     bit-address behavior);
+ *   - legacy-intentional: old format/ZAP/flag chain intentionally kept under
+ *     --legacy; the default backend must reject it explicitly, never silently
+ *     fall back.
+ *
+ * The matrix documentation lives in Compiler/ObrCompiler/tests/backend-matrix.md.
+ */
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
+import { build } from "esbuild";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const repo = path.resolve(here, "..");
+const suffix = process.platform === "win32" ? ".exe" : "";
+const obrc = process.env.OBRC ?? path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
+const obrar = process.env.OBRAR ?? path.join(path.dirname(obrc), `obrar${suffix}`);
+const libInclude = process.env.OBRC
+  ? path.join(path.dirname(obrc), "lib")
+  : path.join(repo, "Compiler/ObrCompiler/lib");
+const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
+const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
+for (const [label, tool] of [["obrc", obrc], ["obrar", obrar]]) {
+  assert.ok(fs.existsSync(tool), `${label} is missing at ${tool}; build ObrCompiler first`);
+}
+const require = createRequire(import.meta.url);
+const zbinView = require(path.join(repo, "Compiler/ObrLanguageTools/codecs/zbinView.js"));
+
+const { outputFiles } = await build({
+  stdin: {
+    contents: `
+      import { ZerOS as Run } from "./Native/NativeRun";
+      import { ZerOS as State } from "./Structure/NativeState";
+      import { ZerOS as Zbin } from "./Native/ZbinRuntime";
+      export const runNative = Run.Hardware.Cpu.runNative;
+      export const freshNativeState = State.Hardware.Cpu.freshNativeState;
+      export const ZbinRuntime = Zbin.Hardware.Cpu.ZbinRuntime;
+    `,
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
+    sourcefile: "obr-backend-matrix-runtime.ts",
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "node",
+  target: "es2022",
+});
+const { runNative, freshNativeState, ZbinRuntime } = await import(
+  "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64"),
+);
+
+/* The current compiler's import lookup trips on non-ASCII Windows paths
+ * (std::filesystem "Illegal byte sequence"), so keep the unique work dir under
+ * the ASCII repo tree and clean it in finally. */
+fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
+const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "obr-backend-matrix-"));
+
+const includeArgs = ["-I", libInclude, "-I", memoryInclude, "-I", boardInclude];
+const simpleSource = "#VERSION 2\ndeRfun main(): int { return 0; }\n";
+
+const sources = {
+  scalarArithmetic: `#VERSION 2
+deRfun add(long a, long b): long { return a + b; }
+deRfun main(): int {
+  long x = add(19L, 23L);
+  if (x != 42L) return 1;
+  if ((x * 2L - 4L) / 5L != 16L) return 2;
+  if ((x + 8L) % 9L != 5L) return 3;
+  return 0;
+}
+`,
+  controlFlow: `#VERSION 2
+deRfun main(): int {
+  long sum = 0L;
+  for (long i = 0L; i < 5L; i++) {
+    if (i == 2L) continue;
+    sum += i;
+  }
+  if (sum != 8L) return 1;
+  long n = 3L;
+  switch (n) {
+    case 1L: return 2;
+    case 3L: sum += 10L; break;
+    default: return 3;
+  }
+  if (sum != 18L) return 4;
+  goto done;
+  sum = 0L;
+done:
+  if (sum != 18L) return 5;
+  return 0;
+}
+`,
+  recursion: `#VERSION 2
+deRfun fact(long n): long { if (n <= 1L) return 1L; return n * fact(n - 1L); }
+deRfun main(): int { if (fact(6L) != 720L) return 1; return 0; }
+`,
+  enumAndConst: `#VERSION 2
+enum Color { Red, Green = 4, Blue }
+const long BASE = 10L;
+deRfun main(): int {
+  Color c = Color::Blue;
+  if (c != 5) return 1;
+  if (BASE + (long)c != 15L) return 2;
+  switch (c) {
+    case Color::Green: return 3;
+    case Color::Blue: return 0;
+    default: return 4;
+  }
+}
+`,
+  constAggregate: `#VERSION 2
+struct Pair { long a; long b; }
+const string GREETING = "hello";
+const Pair ORIGIN = Pair { a = 10L, b = 20L };
+deRfun main(): int {
+  if (length(GREETING) != 5) return 1;
+  if (GREETING[0] != 'h') return 2;
+  if (ORIGIN.a != 10L || ORIGIN.b != 20L) return 3;
+  return 0;
+}
+`,
+  structValuePointer: `#VERSION 2
+struct Inner { int number; }
+struct Outer { Inner inner; long other; }
+deRfun mk(long a, long b): Outer { Outer o; o.inner.number = (int)a; o.other = b; return o; }
+deRfun sum(Outer o): long { o.inner.number += 10; return (long)o.inner.number + o.other; }
+deRfun main(): int {
+  Outer o = mk(5L, 7L);
+  if (o.inner.number != 5 || o.other != 7L) return 1;
+  if (sum(o) != 22L) return 2;
+  if (o.inner.number != 5) return 3;
+  long v = 7L;
+  long* p = &v;
+  *p = 9L;
+  if (v != 9L) return 4;
+  Outer* op = &o;
+  op.other = 11L;
+  if (o.other != 11L) return 5;
+  return 0;
+}
+`,
+  packedUnion: `#VERSION 2
+@Packed struct Wire { byte tag; short code; int word; long wide; byte tail; }
+union Bits { long whole; short half; byte first; }
+deRfun main(): int {
+  Wire w;
+  w.tag = (byte)0x5A;
+  w.code = (short)1000;
+  w.word = 123456;
+  w.wide = 42L;
+  w.tail = (byte)0xA5;
+  if ((long)w.tag != 0x5AL || (long)w.code != 1000L) return 1;
+  if ((long)w.word != 123456L || w.wide != 42L) return 2;
+  if ((long)w.tail != 0xA5L) return 3;
+  Bits b;
+  b.whole = 0x1122334455667788L;
+  if ((long)b.half != 0x7788L) return 4;
+  b.first = (byte)0xAA;
+  if (b.whole != 0x11223344556677AAL) return 5;
+  return 0;
+}
+`,
+  stringAndChar: `#VERSION 2
+deRfun main(): int {
+  string a = "he";
+  string b = "llo";
+  string s = a + b;
+  if (length(s) != 5) return 1;
+  if (s[1] != 'e') return 2;
+  if (s != "hello") return 3;
+  string t = s.sub(1, 3);
+  if (t != "ell") return 4;
+  string z = 'x' + "y";
+  if (z != "xy") return 5;
+  return 0;
+}
+`,
+  arrayAndList: `#VERSION 2
+deRfun main(): int {
+  array[long] a = new array[long](3);
+  a[0] = 4L; a[1] = 5L; a[2] = 6L;
+  long sum = 0L;
+  for (long i = 0L; i < 3L; i++) sum += a[i];
+  if (sum != 15L || length(a) != 3) return 1;
+  list[long] l = new list[long]();
+  l.push(2L); l.push(3L);
+  long x = l.pop();
+  if (x != 3L || l[0] != 2L || length(l) != 1) return 2;
+  return 0;
+}
+`,
+  setAndMap: `#VERSION 2
+deRfun main(): int {
+  set[long] s = new set[long]();
+  s.add(3L); s.add(5L); s.add(3L);
+  if (!s.has(5L) || s.has(4L) || length(s) != 2) return 1;
+  s.remove(3L);
+  if (s.has(3L) || length(s) != 1) return 2;
+  map[long, long] m = new map[long, long]();
+  m.put(7L, 11L);
+  if (m.get(7L) != 11L || !m.has(7L)) return 3;
+  m[7L] = 13L;
+  if (m[7L] != 13L || length(m) != 1) return 4;
+  m.remove(7L);
+  if (m.has(7L) || length(m) != 0) return 5;
+  return 0;
+}
+`,
+  classInterfaceVirtual: `#VERSION 2
+interface Shape { deRfun area(): long; }
+class Rect implements Shape {
+  long w; long h;
+  deRfun Rect(long w, long h): void { this.w = w; this.h = h; }
+  deRfun area(): long { return w * h; }
+}
+class Base { long v; deRfun Base(long v): void { this.v = v; } deRfun get(): long { return v; } }
+class Derived : Base {
+  deRfun Derived(long v): void { Base(v); }
+  @Overwrite deRfun get(): long { return v + 1L; }
+}
+deRfun main(): int {
+  Shape s = new Rect(3L, 4L);
+  if (s.area() != 12L) return 1;
+  Base b = new Derived(7L);
+  if (b.get() != 8L) return 2;
+  Rect r = new Rect(2L, 5L);
+  if (r.area() != 10L) return 3;
+  return 0;
+}
+`,
+  failsTryThrow: `#VERSION 2
+@Fails deRfun pick(long n): long {
+  if (n < 0L) throw fail.of(3L, "neg");
+  return n * 2L;
+}
+deRfun main(): int {
+  try {
+    if (pick(4L) != 8L) return 1;
+    long bad = pick(-1L);
+    if (bad != 0L) return 2;
+  } catch (fail e) {
+    if (e.code != 3L) return 3;
+    return 0;
+  }
+  return 4;
+}
+`,
+  deferLifo: `#VERSION 2
+deRfun mark(long* p, long v): void { *p = *p * 10L + v; }
+deRfun main(): int {
+  long t = 0L;
+  {
+    defer mark(&t, 1L);
+    defer mark(&t, 2L);
+    mark(&t, 3L);
+  }
+  if (t != 321L) return 1;
+  return 0;
+}
+`,
+  spanSlice: `#VERSION 2
+@Packed struct Buf { byte b0; byte b1; byte b2; byte b3; }
+deRfun main(): int {
+  Buf b;
+  b.b0 = (byte)10; b.b1 = (byte)20; b.b2 = (byte)30; b.b3 = (byte)40;
+  span[byte] s = span[byte]((long)&b, 4L);
+  if (s.count != 4L) return 1;
+  if ((long)s[0] != 10L || (long)s[1] != 20L) return 2;
+  s[2] = (byte)31;
+  if ((long)b.b2 != 31L) return 3;
+  span[byte] sub = s.sub(1L, 2L);
+  if ((long)sub[0] != 20L || (long)sub[1] != 31L) return 4;
+  return 0;
+}
+`,
+  fnPointerScalar: `#VERSION 2
+deRfun add(long a, long b): long { return a + b; }
+deRfun mul(long a, long b): long { return a * b; }
+deRfun main(): int {
+  var[fn(long,long):long] f = &add;
+  if (f(2L, 3L) != 5L) return 1;
+  f = &mul;
+  if (f(4L, 5L) != 20L) return 2;
+  return 0;
+}
+`,
+  outRefParams: `#VERSION 2
+deRfun bump(ref long total, out long twice, long by): void {
+  total += by;
+  twice = total * 2L;
+}
+deRfun main(): int {
+  long x = 5L;
+  long y = 0L;
+  bump(x, y, 3L);
+  if (x != 8L || y != 16L) return 1;
+  return 0;
+}
+`,
+  staticLocal: `#VERSION 2
+deRfun next(): long { static long v = 4L; return v++; }
+deRfun main(): int {
+  if (next() != 4L || next() != 5L || next() != 6L) return 1;
+  return 0;
+}
+`,
+  forInStringArray: `#VERSION 2
+deRfun main(): int {
+  string s = "abc";
+  long sum = 0L;
+  for (char c in s) sum += (long)c;
+  if (sum != 294L) return 1;
+  array[long] a = new array[long](3);
+  a[0] = 1L; a[1] = 2L; a[2] = 3L;
+  long total = 0L;
+  for (long v in a) total += v;
+  if (total != 6L) return 2;
+  return 0;
+}
+`,
+  volatileAtomic: `#VERSION 2
+import obr.sys.atomic;
+deRfun main(): int {
+  long cell = 7L;
+  volatile long* p = (volatile long*)(long)&cell;
+  if (obr::atomic::load(p, obr::atomic::MemoryOrder::SeqCst) != 7L) return 1;
+  obr::atomic::store(p, 9L, obr::atomic::MemoryOrder::SeqCst);
+  if (cell != 9L) return 2;
+  if (*p != 9L) return 3;
+  *p = 12L;
+  if (cell != 12L) return 4;
+  return 0;
+}
+`,
+  memoryBuiltins: `#VERSION 2
+import memory;
+struct Buf { long w0; long w1; byte tail; }
+deRfun main(): int {
+  Buf a;
+  a.w0 = 0L; a.w1 = 0L; a.tail = (byte)0;
+  memory::repeat((long)&a, 65L, 9L);
+  if (memory::loadOctet((long)&a) != 65L) return 1;
+  if (memory::compare((long)&a, (long)&a, 9L) != 0L) return 2;
+  if (memory::span((long)&a, 9L, 65L, 65L) != 9L) return 3;
+  return 0;
+}
+`,
+  sharedNegative: `#VERSION 2
+deRfun main(): int {
+  int x = 1;
+  x = "bad";
+  return 0;
+}
+`,
+  zcp3FloatRel: `#VERSION 2
+deRfun main(): int {
+  double a = 1.5D;
+  double b = 2.5D;
+  if (a < b && a <= b && b > a && b >= a) return 0;
+  return 1;
+}
+`,
+  zcp3FnAggregate: `#VERSION 2
+struct Pair { long a; long b; }
+deRfun sum(Pair p): long { return p.a + p.b; }
+deRfun main(): int {
+  var[fn(Pair):long] f = &sum;
+  Pair p;
+  p.a = 2L; p.b = 3L;
+  if (sum(p) != 5L || f(p) != 5L) return 1;
+  return 0;
+}
+`,
+  zcp3InterfaceAggregate: `#VERSION 2
+struct Pair { long a; long b; }
+interface Maker { deRfun get(): Pair; }
+class PairMaker implements Maker {
+  deRfun get(): Pair { Pair p; p.a = 1L; p.b = 2L; return p; }
+}
+deRfun main(): int {
+  Maker m = new PairMaker();
+  Pair p = m.get();
+  if (p.a != 1L || p.b != 2L) return 1;
+  return 0;
+}
+`,
+  zcp3UnionArray: `#VERSION 2
+union U { long whole; int low; }
+deRfun main(): int {
+  array[U] a = new array[U](2);
+  a[0].whole = 7L;
+  a[1].whole = 9L;
+  if (a[0].whole != 7L || a[1].low != 9) return 1;
+  list[U] l = new list[U]();
+  U u;
+  u.whole = 11L;
+  l.push(u);
+  if (l[0].whole != 11L) return 2;
+  return 0;
+}
+`,
+  zcp3Intrinsic: `#VERSION 2
+import obr.zcp3;
+@Packed struct Bytes { byte a; byte b; byte c; byte d; }
+deRfun main(): int {
+  obr::zcp3::nop();
+  Bytes b;
+  b.a = (byte)1; b.b = (byte)9; b.c = (byte)9; b.d = (byte)9;
+  if (obr::zcp3::locate((long)&b, 4L, 9L, 1L) != 1L) return 1;
+  if (obr::zcp3::locate((long)&b, 4L, 9L, 2L) != 2L) return 2;
+  return 0;
+}
+`,
+  canonicalZapLine: `#VERSION 2
+deRfun main(): int {
+  __zap__ {
+    const r1,0,0,0,0,42
+  }
+  return 0;
+}
+`,
+  byteAddressProbe: `#VERSION 2
+import memory;
+@Packed struct Pair { byte a; byte b; }
+deRfun main(): int {
+  Pair p;
+  p.a = (byte)11;
+  p.b = (byte)22;
+  if (memory::loadOctet((long)&p + 1L) != 22L) return 1;
+  return 0;
+}
+`,
+  bitAddressProbe: `#VERSION 2
+import memory;
+@Packed struct Pair { byte a; byte b; }
+deRfun main(): int {
+  Pair p;
+  p.a = (byte)11;
+  p.b = (byte)22;
+  if (memory::loadOctet((long)&p + 8L) != 22L) return 1;
+  return 0;
+}
+`,
+  legacyZapLine: `#VERSION 2
+deRfun main(): int {
+  __zap__ {
+    place r1, 20
+  }
+  return 0;
+}
+`,
+};
+
+function writeUtf8(name, text) {
+  const file = path.join(work, name);
+  fs.writeFileSync(file, text, "utf8");
+  return file;
+}
+function readBytes(file) {
+  return fs.readFileSync(file);
+}
+function magic(file) {
+  return readBytes(file).subarray(0, 4).toString("latin1");
+}
+function assertMagic(file, expected, label = path.basename(file)) {
+  assert.equal(magic(file), expected, `${label}: magic must be ${expected}`);
+}
+function spawnTool(tool, args, expectedStatus) {
+  const result = spawnSync(tool, args, {
+    cwd: work,
+    encoding: "utf8",
+    windowsHide: true,
+    timeout: 120000,
+  });
+  if (expectedStatus !== null) {
+    assert.equal(
+      result.status,
+      expectedStatus,
+      `${path.basename(tool)} ${args.join(" ")} failed (status ${result.status}):\n${result.stdout}\n${result.stderr}`,
+    );
+  }
+  return result;
+}
+function compile(sourcePath, backend, name, extra = [], expectedStatus = 0) {
+  const extension = extra.includes("-c") ? ".zlo" : backend === "zcp3" ? ".zbin" : ".bin";
+  const output = path.join(work, `${name}-${backend === "zcp3" ? "z" : "l"}${extension}`);
+  const args = [
+    sourcePath,
+    ...(backend === "zcp3" ? ["-zbin"] : ["--legacy"]),
+    ...extra,
+    ...includeArgs,
+    "-o",
+    output,
+  ];
+  const result = spawnTool(obrc, args, expectedStatus);
+  if (expectedStatus !== 0) {
+    assert.equal(fs.existsSync(output), false, `${name}: failed ${backend} compile must write no output`);
+  }
+  return { result, output, args };
+}
+function executeZcp3(output) {
+  assertMagic(output, "ZBIN", path.basename(output));
+  const runtime = new ZbinRuntime();
+  const installed = runtime.loadExecutable(readBytes(output), { sourceFile: path.basename(output) });
+  let result;
+  for (let slice = 0; slice < 128; slice += 1) {
+    result = installed.core.runSlice(2_000_000);
+    if (result.kind !== "yield") break;
+  }
+  assert.ok(result, `${path.basename(output)} produced a run result`);
+  return { result, core: installed.core };
+}
+function executeLegacy(output) {
+  assertMagic(output, "ZNB1", path.basename(output));
+  const image = readBytes(output);
+  const memory = new Uint8Array(32 * 1024 * 1024);
+  memory.set(image);
+  const result = runNative(freshNativeState(96n), {
+    limitBit: BigInt(memory.length) * 8n,
+    load: (bit) => memory[Number(bit / 8n)],
+    store: (bit, value) => { memory[Number(bit / 8n)] = value & 0xff; },
+  }, 20_000_000);
+  return { result, reg0: result.state.reg[0] };
+}
+function assertZcp3HaltZero(output, label) {
+  const { result, core } = executeZcp3(output);
+  assert.equal(result.kind, "halt", `${label}: ZCP3 did not halt (${result.fault?.message ?? result.kind})`);
+  assert.equal(core.getRegister(0), 0n, `${label}: ZCP3 r0 must be 0`);
+}
+function assertLegacyHaltZero(output, label) {
+  const { result, reg0 } = executeLegacy(output);
+  assert.equal(result.kind, "halt", `${label}: legacy did not halt`);
+  assert.equal(reg0, 0n, `${label}: legacy r0 must be 0`);
+}
+function compileBothAndRun(name, source) {
+  const sourcePath = writeUtf8(`${name}.obr`, source);
+  const zcp3 = compile(sourcePath, "zcp3", name);
+  assertZcp3HaltZero(zcp3.output, `${name} ZCP3`);
+  const legacy = compile(sourcePath, "legacy", name);
+  assertLegacyHaltZero(legacy.output, `${name} legacy`);
+  return { sourcePath, zcp3, legacy };
+}
+function assertZcp3Only(name, source, legacyPattern) {
+  const sourcePath = writeUtf8(`${name}.obr`, source);
+  const zcp3 = compile(sourcePath, "zcp3", name);
+  assertZcp3HaltZero(zcp3.output, `${name} ZCP3`);
+  const legacy = compile(sourcePath, "legacy", name, [], 1);
+  assert.match(
+    `${legacy.result.stdout}\n${legacy.result.stderr}`,
+    legacyPattern,
+    `${name}: legacy must reject explicitly`,
+  );
+  return { sourcePath, zcp3, legacy };
+}
+
+const rows = [];
+function row(category, name, fn) {
+  try {
+    fn();
+    rows.push({ category, name });
+  } catch (error) {
+    error.message = `[${category}] ${name}: ${error.message}`;
+    throw error;
+  }
+}
+
+try {
+  /* ---------------------------------------------------------------------- */
+  /* both: same language feature, same observable result on both backends.  */
+  /* ---------------------------------------------------------------------- */
+  row("both", "scalar_arithmetic", () => compileBothAndRun("both_scalar_arithmetic", sources.scalarArithmetic));
+  row("both", "control_flow_switch_goto", () => compileBothAndRun("both_control_flow", sources.controlFlow));
+  row("both", "recursion", () => compileBothAndRun("both_recursion", sources.recursion));
+  row("both", "enum_and_const", () => compileBothAndRun("both_enum_const", sources.enumAndConst));
+  row("both", "const_string_and_struct", () => compileBothAndRun("both_const_aggregate", sources.constAggregate));
+  row("both", "struct_value_and_pointer", () => compileBothAndRun("both_struct_pointer", sources.structValuePointer));
+  row("both", "packed_and_union", () => compileBothAndRun("both_packed_union", sources.packedUnion));
+  row("both", "string_and_char", () => compileBothAndRun("both_string_char", sources.stringAndChar));
+  row("both", "array_and_list", () => compileBothAndRun("both_array_list", sources.arrayAndList));
+  row("both", "set_and_map", () => compileBothAndRun("both_set_map", sources.setAndMap));
+  row("both", "class_interface_virtual", () => compileBothAndRun("both_class_interface", sources.classInterfaceVirtual));
+  row("both", "fails_try_throw", () => compileBothAndRun("both_fails_try", sources.failsTryThrow));
+  row("both", "defer_lifo", () => compileBothAndRun("both_defer", sources.deferLifo));
+  row("both", "span_slice", () => compileBothAndRun("both_span", sources.spanSlice));
+  row("both", "function_pointer_scalar", () => compileBothAndRun("both_fnptr", sources.fnPointerScalar));
+  row("both", "out_ref_parameters", () => compileBothAndRun("both_out_ref", sources.outRefParams));
+  row("both", "static_local", () => compileBothAndRun("both_static", sources.staticLocal));
+  row("both", "for_in_string_array", () => compileBothAndRun("both_forin", sources.forInStringArray));
+  row("both", "volatile_and_atomic_load_store", () => compileBothAndRun("both_volatile_atomic", sources.volatileAtomic));
+  row("both", "memory_builtins", () => compileBothAndRun("both_memory_builtins", sources.memoryBuiltins));
+  row("both", "shared_negative_type_error", () => {
+    const sourcePath = writeUtf8("both_negative_type_error.obr", sources.sharedNegative);
+    for (const backend of ["zcp3", "legacy"]) {
+      const compiled = compile(sourcePath, backend, "both_negative_type_error", [], 1);
+      assert.match(
+        `${compiled.result.stdout}\n${compiled.result.stderr}`,
+        /\.obr:\d+: main: 赋值类型不一致/,
+        `${backend}: shared type error diagnostic`,
+      );
+    }
+  });
+
+  /* ---------------------------------------------------------------------- */
+  /* zcp3-only: ZCP3 accepts and runs; legacy rejects explicitly (or keeps  */
+  /* its intentional bit-address semantics for the address-unit row).       */
+  /* ---------------------------------------------------------------------- */
+  row("zcp3-only", "float_relational", () => {
+    assertZcp3Only(
+      "zcp3_float_relational",
+      sources.zcp3FloatRel,
+      /\.obr:\d+: main: 关系运算只能比较相同的整数类型/,
+    );
+  });
+  row("zcp3-only", "fn_aggregate_signature", () => {
+    assertZcp3Only(
+      "zcp3_fn_aggregate_signature",
+      sources.zcp3FnAggregate,
+      /\.obr:\d+: main: fn 的签名只接受单字类型/,
+    );
+  });
+  row("zcp3-only", "interface_aggregate_return", () => {
+    assertZcp3Only(
+      "zcp3_interface_aggregate_return",
+      sources.zcp3InterfaceAggregate,
+      /接口方法不能返回结构体 Maker::get/,
+    );
+  });
+  row("zcp3-only", "union_array_list_elements", () => {
+    assertZcp3Only(
+      "zcp3_union_array_list_elements",
+      sources.zcp3UnionArray,
+      /\.obr:\d+: main: 集合元素不能是 union/,
+    );
+  });
+  row("zcp3-only", "zcp3_low_level_intrinsics", () => {
+    assertZcp3Only(
+      "zcp3_low_level_intrinsics",
+      sources.zcp3Intrinsic,
+      /没有这种库函数 obr::zcp3::nop/,
+    );
+  });
+  row("zcp3-only", "canonical_zcp3_zap_line", () => {
+    assertZcp3Only(
+      "zcp3_canonical_zap_line",
+      sources.canonicalZapLine,
+      /无法编码 const r1,0,0,0,0,42/,
+    );
+  });
+  row("zcp3-only", "byte_address_units", () => {
+    const byteSource = writeUtf8("zcp3_byte_address.obr", sources.byteAddressProbe);
+    const bitSource = writeUtf8("legacy_bit_address.obr", sources.bitAddressProbe);
+
+    const zByte = compile(byteSource, "zcp3", "byte_address");
+    assertZcp3HaltZero(zByte.output, "byte-address probe on ZCP3");
+    const lByte = compile(byteSource, "legacy", "byte_address");
+    const lByteRun = executeLegacy(lByte.output);
+    assert.ok(
+      !(lByteRun.result.kind === "halt" && lByteRun.reg0 === 0n),
+      "legacy bit addresses must not satisfy the ZCP3 byte-address +1 probe",
+    );
+
+    const zBit = compile(bitSource, "zcp3", "bit_address");
+    const zBitRun = executeZcp3(zBit.output);
+    assert.equal(zBitRun.result.kind, "halt", "bit-address probe on ZCP3 halts");
+    assert.notEqual(zBitRun.core.getRegister(0), 0n, "ZCP3 byte addresses must not satisfy the legacy +8 probe");
+    const lBit = compile(bitSource, "legacy", "bit_address");
+    assertLegacyHaltZero(lBit.output, "bit-address probe on legacy");
+  });
+  row("zcp3-only", "zcp3_only_flags", () => {
+    const sourcePath = writeUtf8("zcp3_only_flags.obr", simpleSource);
+    const gp = compile(sourcePath, "zcp3", "zcp3_flag_guest_panic", ["--guest-panic"]);
+    assertMagic(gp.output, "ZBIN");
+    assertZcp3HaltZero(gp.output, "ZCP3 --guest-panic executable");
+    const hb = compile(sourcePath, "zcp3", "zcp3_flag_heap_bit", ["--heap-bytes", "2097152", "--bit-address-memory"]);
+    assertMagic(hb.output, "ZBIN");
+
+    const legacyGp = compile(sourcePath, "legacy", "legacy_flag_guest_panic", ["--guest-panic"], 1);
+    assert.match(legacyGp.result.stderr, /--guest-panic 只配 ZBIN\/ZCP3/);
+    const legacyHb = compile(
+      sourcePath,
+      "legacy",
+      "legacy_flag_heap_bit",
+      ["--heap-bytes", "2097152", "--bit-address-memory"],
+      1,
+    );
+    assert.match(legacyHb.result.stderr, /--heap-bytes\/--bit-address-memory 只用于 ZBIN\/ZCP3/);
+  });
+
+  /* ---------------------------------------------------------------------- */
+  /* legacy-intentional: old ZAP/formats/modes stay under --legacy; ZCP3     */
+  /* rejects them with explicit diagnostics and writes no output.            */
+  /* ---------------------------------------------------------------------- */
+  row("legacy-intentional", "legacy_zap_statement", () => {
+    const sourcePath = writeUtf8("legacy_zap_statement.obr", sources.legacyZapLine);
+    const legacy = compile(sourcePath, "legacy", "legacy_zap_statement");
+    assertLegacyHaltZero(legacy.output, "legacy old ZAP line");
+
+    const zcp3 = compile(sourcePath, "zcp3", "legacy_zap_statement", [], 1);
+    assert.match(
+      zcp3.result.stderr,
+      /legacy_zap_statement\.obr:4: main: ZCP3 backend: __zap__: ZCP3 UnknownOpcode/,
+      "ZCP3 rejects old ZAP line with located error",
+    );
+  });
+  row("legacy-intentional", "legacy_zap_text_flag", () => {
+    const zapSource = writeUtf8("legacy_zap_text.obr", sources.legacyZapLine);
+    const legacy = compile(zapSource, "legacy", "legacy_zap_text", ["-zap"]);
+    assertLegacyHaltZero(legacy.output, "legacy -zap");
+    const zapFile = `${legacy.output}.zap`;
+    assert.ok(fs.existsSync(zapFile), "legacy -zap writes binary.zap");
+    const zapText = fs.readFileSync(zapFile, "utf8");
+    assert.ok(zapText.includes("place r1, 20"), "legacy .zap keeps the raw legacy ZAP line");
+
+    const simple = writeUtf8("zcp3_zap_flag.obr", simpleSource);
+    const zcp3 = compile(simple, "zcp3", "zcp3_zap_flag", ["-zap"], 1);
+    assert.match(zcp3.result.stderr, /-zap 是旧 ZAP 文本/);
+    assert.equal(fs.existsSync(`${zcp3.output}.zap`), false, "failed ZCP3 -zap writes no .zap sidecar");
+  });
+  row("legacy-intentional", "legacy_only_source_object_and_const_base", () => {
+    const sourcePath = writeUtf8("legacy_only_flags.obr", simpleSource);
+
+    const sourceObject = compile(sourcePath, "legacy", "legacy_source_object", ["-c", "-S"]);
+    assertMagic(sourceObject.output, "ZLO1");
+    const zSourceObject = compile(sourcePath, "zcp3", "zcp3_source_object", ["-c", "-S"], 1);
+    assert.match(zSourceObject.result.stderr, /-S \/ --source-object 只属于旧 ZLO1/);
+
+    const constBase = compile(sourcePath, "legacy", "legacy_const_base", ["-const-base", "4096"]);
+    assertMagic(constBase.output, "ZNB1");
+    const zConstBase = compile(sourcePath, "zcp3", "zcp3_const_base", ["-const-base", "4096"], 1);
+    assert.match(zConstBase.result.stderr, /-const-base\/-static-base 属于旧布局/);
+
+    const conflict = compile(sourcePath, "legacy", "legacy_zbin_conflict", ["-zbin"], 1);
+    assert.match(conflict.result.stderr, /-legacy\/--legacy 不能与 -zbin/);
+  });
+  row("legacy-intentional", "legacy_object_and_archive_formats", () => {
+    const sourcePath = writeUtf8("legacy_formats.obr", simpleSource);
+
+    const legacyObject = compile(sourcePath, "legacy", "legacy_format_object", ["-c"]);
+    assertMagic(legacyObject.output, "ZLO1");
+    const zcp3Object = compile(sourcePath, "zcp3", "zcp3_format_object", ["-c"]);
+    assertMagic(zcp3Object.output, "ZBIN");
+    assert.equal(zbinView.parseZbin(readBytes(zcp3Object.output)).kindName, "object");
+
+    spawnTool(obrar, ["r", "legacy-format.zla", path.basename(legacyObject.output), "--legacy"], 0);
+    assertMagic(path.join(work, "legacy-format.zla"), "ZLA1");
+    spawnTool(
+      obrar,
+      ["r", "zbin-format.zla", path.basename(zcp3Object.output), "--zbin", "--sort", "name"],
+      0,
+    );
+    const zbinArchive = path.join(work, "zbin-format.zla");
+    assertMagic(zbinArchive, "ZBIN");
+    assert.equal(zbinView.parseZbin(readBytes(zbinArchive)).kindName, "archive");
+
+    const rejected = spawnTool(
+      obrar,
+      ["r", "mixed-format.zla", path.basename(legacyObject.output)],
+      1,
+    );
+    assert.match(rejected.stderr, /旧 ZLO1|ZLO1/, "default ZBIN archive rejects ZLO1 explicitly");
+    assert.equal(fs.existsSync(path.join(work, "mixed-format.zla")), false);
+  });
+  row("legacy-intentional", "legacy_slot_layout", () => {
+    const sourcePath = writeUtf8("legacy_slot_layout.obr", simpleSource);
+
+    const legacy0 = compile(sourcePath, "legacy", "legacy_slot0");
+    const legacy1 = compile(sourcePath, "legacy", "legacy_slot1", ["-slot", "1"]);
+    assertMagic(legacy0.output, "ZNB1");
+    assertMagic(legacy1.output, "ZNB1");
+    assert.notDeepEqual(
+      readBytes(legacy1.output),
+      readBytes(legacy0.output),
+      "legacy -slot 1 applies old core-slot layout addresses",
+    );
+
+    const zcp30 = compile(sourcePath, "zcp3", "zcp3_slot0");
+    const zcp31 = compile(sourcePath, "zcp3", "zcp3_slot1", ["-slot", "1"]);
+    assertMagic(zcp30.output, "ZBIN");
+    assertMagic(zcp31.output, "ZBIN");
+    assert.deepEqual(
+      readBytes(zcp31.output),
+      readBytes(zcp30.output),
+      "ZCP3 accepts -slot 1 as a compatibility no-op",
+    );
+
+    for (const backend of ["zcp3", "legacy"]) {
+      const rejected = compile(sourcePath, backend, `slot16_${backend}`, ["-slot", "16"], 1);
+      assert.match(rejected.result.stderr, /-slot/, `${backend} rejects -slot 16`);
+    }
+  });
+  row("legacy-intentional", "legacy_pie_flat_modes", () => {
+    const sourcePath = writeUtf8("legacy_pie_flat_modes.obr", simpleSource);
+
+    const zBase = compile(sourcePath, "zcp3", "zcp3_mode_base");
+    const zPie = compile(sourcePath, "zcp3", "zcp3_mode_pie", ["-pie"]);
+    const zFlat = compile(sourcePath, "zcp3", "zcp3_mode_flat", ["-flat"]);
+    for (const item of [zBase, zPie, zFlat]) assertMagic(item.output, "ZBIN");
+    assert.deepEqual(readBytes(zPie.output), readBytes(zBase.output), "ZCP3 -pie is a compatibility no-op");
+    assert.deepEqual(readBytes(zFlat.output), readBytes(zBase.output), "ZCP3 -flat is a compatibility no-op");
+
+    const legacyPie = compile(sourcePath, "legacy", "legacy_mode_pie", ["-pie", "-slot", "0"]);
+    assertMagic(legacyPie.output, "ZPB1");
+    assert.equal(readBytes(legacyPie.output).readUInt16LE(4), 3, "legacy -pie writes ZPB1 v3");
+    const legacyFlat = compile(sourcePath, "legacy", "legacy_mode_flat", ["-pie", "-slot", "0", "-flat"]);
+    assertMagic(legacyFlat.output, "ZPB1");
+    assert.equal(readBytes(legacyFlat.output).readUInt16LE(4), 3, "legacy -flat writes ZPB1 v3");
+  });
+  row("legacy-intentional", "legacy_debug_sidecar_format", () => {
+    const sourcePath = writeUtf8("legacy_debug_sidecar_format.obr", simpleSource);
+
+    const legacy = compile(sourcePath, "legacy", "legacy_debug_format", ["-debug"]);
+    assertMagic(legacy.output, "ZNB1");
+    const legacyDebug = fs.readFileSync(`${legacy.output}.debug`, "utf8");
+    assert.ok(legacyDebug.startsWith("obr-debug 2\n"), "legacy native debug sidecar uses obr-debug 2");
+
+    const zcp3 = compile(sourcePath, "zcp3", "zcp3_debug_format", ["-debug"]);
+    assertMagic(zcp3.output, "ZBIN");
+    const zcp3Debug = fs.readFileSync(`${zcp3.output}.debug`, "utf8");
+    assert.ok(zcp3Debug.startsWith("obr-zbin-debug 1\n"), "ZCP3 debug sidecar uses obr-zbin-debug 1");
+  });
+
+  const counts = {
+    both: rows.filter((item) => item.category === "both").length,
+    "zcp3-only": rows.filter((item) => item.category === "zcp3-only").length,
+    "legacy-intentional": rows.filter((item) => item.category === "legacy-intentional").length,
+  };
+  assert.deepEqual(
+    counts,
+    { both: 21, "zcp3-only": 8, "legacy-intentional": 7 },
+    `matrix row count changed: ${JSON.stringify(counts)}`,
+  );
+  assert.equal(new Set(rows.map((item) => item.name)).size, rows.length, "matrix row names are unique");
+  console.log(
+    `obr-backend-matrix: ${rows.length} rows passed ` +
+      `(both=${counts.both}, zcp3-only=${counts["zcp3-only"]}, legacy-intentional=${counts["legacy-intentional"]})`,
+  );
+} finally {
+  fs.rmSync(work, { recursive: true, force: true });
+}

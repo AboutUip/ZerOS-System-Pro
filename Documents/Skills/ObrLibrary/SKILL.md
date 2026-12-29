@@ -1,7 +1,7 @@
 ---
 name: obr-library
 description: >-
-  说明 ZerOS 当前 Obr 标准库支持什么：模块在 Compiler/ObrCompiler/lib/obr 的十个组目录里，
+  说明 ZerOS 当前 Obr 标准库支持什么：模块在 Compiler/ObrCompiler/lib/obr 的十四个组目录里，
   模块名是 obr.<组>.<模块>，import 不写 .mr。
   写或审查 import obr、#DYN、星号导入或 lib/obr 下的模块时先读本技能。
   语法在 obr-language。一份模块选源码链接还是动态库，按 Documents/Rules/lib-module-link.mdc。
@@ -9,11 +9,11 @@ description: >-
 
 # Obr 标准库
 
-本技能只说明当前库支持什么。语法、类、失败值和指令表面在 `Documents/Skills/ObrLanguage/SKILL.md`。下面的名单与 `Documents/Rules/lib-module-link.mdc` 的定稿一致，并与 `Compiler/ObrCompiler/lib/obr/` 的十个组目录一致。每个模块用一两句说明它提供什么。
+本技能只说明当前库支持什么。语法、类、失败值和指令表面在 `Documents/Skills/ObrLanguage/SKILL.md`。下面的名单与 `Documents/Rules/lib-module-link.mdc` 的定稿一致，并与 `Compiler/ObrCompiler/lib/obr/` 的十四个组目录一致。每个模块用一两句说明它提供什么。
 
 ## 模块怎么放
 
-官方库在 `Compiler/ObrCompiler/lib/obr/` 的第二层。根上只有组目录，没有模块文件。组是 `abi`（私有窗口运行时，只给公共库实现使用）、`audit`、`draw`、`env`、`fs`、`mem`、`proc`、`stat`、`sys`、`term`、`text`、`time`。
+官方库在 `Compiler/ObrCompiler/lib/obr/` 的第二层。根上只有组目录，没有模块文件。组是 `abi`（私有窗口运行时，只给公共库实现使用）、`audit`、`draw`、`env`、`fs`、`mem`、`proc`、`protocol`（生成的协议常量头）、`stat`、`sync`（阻塞互斥锁）、`sys`、`term`、`text`、`time`。
 
 模块名是 `obr.<组>.<模块>`。用户写的 `import` 不带 `.mr`。磁盘上头文件仍是 `lib/obr/<组>/<模块>.mr`，函数体仍是旁边的同名 `.obr`。清单跟着头文件，例如 `lib/obr/env/args.manifest`。
 

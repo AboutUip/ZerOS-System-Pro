@@ -24,14 +24,14 @@ Objective-R 原仓库太远，不作为本方言的权威。那里的草案和�
 
 ## `.zlo` / `obrld`
 
-- `obrc -c foo.obr -I 目录 -o foo.zlo` 只生成 `ZLO1` 可链接对象，不写最终映像；一次只接受一个主 `.obr`。
-- `-c` 不接受 `-slot`、`-flat`、`-shared`、`-pie`、`-zap`。核心号、窗口和最终布局只在 `obrld` 链接时决定。
-- `.zlo` 不是源码，不参与 `import`；`.zlo` 也不替代 `.zdll` / `.zo` 的现有模型。
-- 分离编译的跨文件调用仍由 `.mr` 或 `#LINK` 声明约束；对象携带源文件和头文件正文，供链接器重建完整程序。
-- `obrld` 接受任意数量 `.zlo`，P5 起也接受 `.zla`（`obrar r` 生成）；未解析符号、重复强符号、格式/ABI 不兼容都会明确报错。
+- 默认 `obrc`/`obrld`/`obrar` 走 ZCP3/ZBIN（见「产出」与 README「ZCP3/ZBIN 目标」）：`-c` 写 ZBIN kind=4 对象，归档写 kind=5；旧 `ZLO1`/`ZLA1` 对象模型只在 `--legacy` 下使用，默认 `obrld` 拒绝旧 `ZLO1`/`ZLA1` 输入。
+- `--legacy` 下 `obrc --legacy -c foo.obr -I 目录 -o foo.zlo` 只生成 `ZLO1` 可链接对象，不写最终映像；一次只接受一个主 `.obr`。旧链路对象携带源文件和头文件正文，供链接器重建完整程序；默认 ZBIN 对象按符号和重定位链接，不走源码重建。
+- 旧链路 `-c` 可带 `-slot`/`-pie`/`-shared`/`-flat` 让对象 CODE 直接按最终布局生成，还接受 `-const-base`/`-static-base`，拒绝 `-zap`；默认 ZBIN 的 `-c` 只把 `-slot`/`-pie`/`-flat` 当兼容占位且不改变映像字节，拒绝 `-shared`、`-const-base`/`-static-base`、`-S`/`--source-object` 和 `-zap`。
+- `.zlo` 不是源码，不参与 `import`；`.zlo` 也不替代 `.zdll` / `.zo` 的现有模型。分离编译的跨文件调用仍由 `.mr` 或 `#LINK` 声明约束。
+- `obrld` 默认只接受 ZBIN `kind=4` 对象与 `kind=5` 归档；`--legacy` 接受任意数量 `.zlo` 和 `.zla`（`obrar r` 生成）。未解析符号、重复强符号、格式/ABI 不兼容都会明确报错。
 - `--dynamic` 允许全部未解析导入，`--dynamic-module 名字` 只允许指定模块；`.zdll` 的动态导入模型保持不变。
-- `-debug` 在对象旁写 `.zlo.debug`；链接时 `-debug` 写最终 `.debug`。两者都不改变二进制字节。
-- 默认构建不需要任何新格式；`.zlo`、`.zla` 和 `.cache/` 是显式 opt-in 的中间产物，不提交。
+- `-debug` 在输出对象旁写 `<对象>.debug`（例如 `foo.zlo.debug`）；链接时 `-debug` 写最终 `.debug`（ZBIN 是 `obr-zbin-debug 1` JSON 侧车，旧链路是 `obr-debug 1` 文本）。两者都不改变二进制字节。
+- 整程序直接编译不需要先产出这些中间物；`.zlo`、`.zla` 和 `.cache/` 都是显式 opt-in 的中间产物，不提交。
 
 ## 现在接受
 
@@ -43,17 +43,17 @@ Objective-R 原仓库太远，不作为本方言的权威。那里的草案和�
 
 注释是 `//` 到行尾，以及 `/* */`。字符串里的 `/` 不是注释。块注释没结束则失败。
 
-顶层是 `import 模块名;`、`interface`、`class`、`struct`、`union`、`enum`、`const`、`deRfun`（前可写 `public` / `private`，缺省 public）。`interface 名字 { deRfun 方法(参数): 返回; ... }` 只声明方法；`class 名字 : 基类 implements 接口1, 接口2 { ... }` 用 `implements` 声明接口，类必须实现全部接口方法，签名要一致。接口本身是 64 位引用，不能再写 `*`；实现接口的类必须写 `#VERSION 2`。模块名可以是 `gpu`，也可以是 `obr.fs.file` 这种点分名。用户写的 `import` 不带 `.mr`。查找顺序是各输入 `.obr` 的目录、每个 `-I` 目录，然后是编译器旁的 `lib/`（以及上一级的 `lib/`）。每个目录里先找平铺 `名字.mr`，名字里有点再按点换成目录分隔符（`obr.fs.file` → `obr/fs/file.mr`，`pkg.greeting` → `pkg/greeting.mr`）。官方库是第二层：`Compiler/ObrCompiler/lib/obr/` 下面是组目录，根上没有模块文件。组是 `audit`、`draw`、`env`、`fs`、`proc`、`stat`、`sys`、`term`、`text`、`time`。模块名是 `obr.<组>.<模块>`。头文件是 `lib/obr/<组>/<模块>.mr`，函数体在旁边的同名 `.obr`。`import obr.fs.file;` 找到 `lib/obr/fs/file.mr`。平铺文件和点映射同时存在，或不同目录各有一份不同的头，编译失败「模块名对应了两个头文件」。`import lib.a` 在没有平铺 `lib.a.mr` 时解析 `lib/a.mr`。`import obr.sys` 解析搜索路径上的平铺 `obr.sys.mr`。`sys` 组的模块要写成 `obr.sys.<模块>`。`import obr.<组>.*;` 只装该组目录里的直接子模块，不进入子目录，见「模块与包」。各模块提供什么见 `Documents/Skills/ObrLibrary/SKILL.md`，本技能不罗列库函数。模块名里的 `..`、空段和路径分隔符拒绝。头文件旁边的同名 `.manifest` 只读，见「模块解析与只读清单」。这一片不把用户目录里的 `obr.*` 一律拒绝，因为 `obr.sys.mr` 就在用户程序旁边；包注册表还不做。`.mr` 只放函数头、`struct`、`union`、`enum`、`const`（`struct` 前可以写 `@Packed`），以及 `import` 其它头（声明按传递闭包复用，依赖头的常量先求值）；`.mr` 不能声明 `class` / `interface`。头文件常量按加载顺序先于源文件常量求值；源文件常量可以引用导入的头文件常量，头文件常量不能反过来引用源文件常量。某文件写了 `import` 时，和头文件签名相同的 `deRfun` 就是该声明的实现，重复签名会失败。对不上任何函数头的 `deRfun` 仍是本文件自己的函数，所以程序可以 `import obr.math` 再写自己的 `main`。没有 `import` 的文件可以单独编译，函数只在该文件内可见。头文件里的结构体、枚举和常量，导入后和本文件声明的类型/常量放在同一张表里，名字不能重复。
+顶层是 `import 模块名;`、`interface`、`class`、`struct`、`union`、`enum`、`const`、`deRfun`（前可写 `public` / `private`，缺省 public）。`interface 名字 { deRfun 方法(参数): 返回; ... }` 只声明方法；`class 名字 : 基类 implements 接口1, 接口2 { ... }` 用 `implements` 声明接口，类必须实现全部接口方法，签名要一致。接口本身是 64 位引用，不能再写 `*`；实现接口的类必须写 `#VERSION 2`。模块名可以是 `gpu`，也可以是 `obr.fs.file` 这种点分名。用户写的 `import` 不带 `.mr`。查找顺序是各输入 `.obr` 的目录、每个 `-I` 目录，然后是编译器旁的 `lib/`（以及上一级的 `lib/`）。每个目录里先找平铺 `名字.mr`，名字里有点再按点换成目录分隔符（`obr.fs.file` → `obr/fs/file.mr`，`pkg.greeting` → `pkg/greeting.mr`）。官方库是第二层：`Compiler/ObrCompiler/lib/obr/` 下面是组目录，根上没有模块文件。组是 `abi`、`audit`、`draw`、`env`、`fs`、`mem`、`proc`、`protocol`、`stat`、`sync`、`sys`、`term`、`text`、`time`。模块名是 `obr.<组>.<模块>`。头文件是 `lib/obr/<组>/<模块>.mr`，函数体在旁边的同名 `.obr`。`import obr.fs.file;` 找到 `lib/obr/fs/file.mr`。平铺文件和点映射同时存在，或不同目录各有一份不同的头，编译失败「模块名对应了两个头文件」。`import lib.a` 在没有平铺 `lib.a.mr` 时解析 `lib/a.mr`。`import obr.sys` 解析搜索路径上的平铺 `obr.sys.mr`。`sys` 组的模块要写成 `obr.sys.<模块>`。`import obr.<组>.*;` 只装该组目录里的直接子模块，不进入子目录，见「模块与包」。各模块提供什么见 `Documents/Skills/ObrLibrary/SKILL.md`，本技能不罗列库函数。模块名里的 `..`、空段和路径分隔符拒绝。头文件旁边的同名 `.manifest` 只读，见「模块解析与只读清单」。这一片不把用户目录里的 `obr.*` 一律拒绝，因为 `obr.sys.mr` 就在用户程序旁边；包注册表还不做。`.mr` 只放函数头、`struct`、`union`、`enum`、`const`（`struct` 前可以写 `@Packed`），以及 `import` 其它头（声明按传递闭包复用，依赖头的常量先求值）；`.mr` 不能声明 `class` / `interface`。头文件常量先于源文件常量求值；求值头文件常量时，另一个模块尚未轮到的头文件常量可按需先折（见「跨模块常量求值」）。源文件常量可以引用导入的头文件常量，头文件常量不能反过来引用源文件常量。某文件写了 `import` 时，和头文件签名相同的 `deRfun` 就是该声明的实现，重复签名会失败。对不上任何函数头的 `deRfun` 仍是本文件自己的函数，所以程序可以 `import obr.math` 再写自己的 `main`。没有 `import` 的文件可以单独编译，函数只在该文件内可见。头文件里的结构体、枚举和常量，导入后和本文件声明的类型/常量放在同一张表里，名字不能重复。
 
-`const 类型 名字 = 初值;` 是编译期常量。当前支持 `byte`、`short`、`int`、`long`、`float`、`double`、`boolean`、`char`、`string` 和结构体。初值可以是字面量、枚举值、已定义常量、一元 `+` / `-` / `~` / `!`、二元算术/比较/逻辑/位运算/移位、三元表达式、标量显式转换、`sizeof` / `offsetof` / `alignof` 编译期内建，或结构体聚合字面量 `Pair { a = 1, b = 2 }`。常量在 Sema 阶段替换成值，不分配运行时槽，不能取地址、不能赋值；文件级常量在当前编译单元内可见，`.mr` 里的 `const` 会随 `import` 进入编译单元。`const string` 只接受字符串字面量或已定义字符串常量，内容进入单元级只读字符串表；程序启动时写到堆起点前的静态区，并把堆指针移到表后。`const 结构体` / `const 类` 的聚合字面量按字段名匹配，字段必须齐全、类型一致；结构体目前只支持标量/字符串字段，不支持嵌套结构体。类常量静态分配对象，字段按类布局写入；`#VERSION 2` 类会写对象头 class ID，接口派发可用；聚合字面量不调用构造函数。动态库暂不支持 `const string`、`const 结构体` 和 `const 类`。常量字符串可以用 `+` 拼接字符串字面量、已定义字符串常量和 `char`。整数常量初始化按声明类型检查范围，溢出报错；需要截断时写显式转换，例如 `const byte B = (byte)300;`。
+`const 类型 名字 = 初值;` 是编译期常量。当前支持 `byte`、`short`、`int`、`long`、`float`、`double`、`boolean`、`char`、`string`、结构体和类。初值可以是字面量、枚举值、已定义常量、一元 `+` / `-` / `~` / `!`、二元算术/比较/逻辑/位运算/移位、三元表达式、标量显式转换、`sizeof` / `offsetof` / `alignof` 编译期内建，或结构体聚合字面量 `Pair { a = 1, b = 2 }`。常量在 Sema 阶段替换成值，不分配运行时槽，不能取地址、不能赋值；文件级常量在当前编译单元内可见，`.mr` 里的 `const` 会随 `import` 进入编译单元。`const string` 只接受字符串字面量或已定义字符串常量，内容进入单元级只读字符串表；程序启动时写到堆起点前的静态区，并把堆指针移到表后。`const 结构体` / `const 类` 的聚合字面量按字段名匹配，字段必须齐全、类型一致；常量结构体的字段可写常量表达式（标量、字符串、枚举、`null` 等），但暂不支持嵌套结构体字段；`@Packed` 结构体和 union 不能使用常量聚合字面量；类引用字段可指向 `null` 或兼容的 `const` 类常量（类对象可嵌套引用）。类常量静态分配对象，字段按类布局写入；`#VERSION 2` 类会写对象头 class ID，接口派发可用；聚合字面量不调用构造函数。动态库暂不支持 `const string`、`const 结构体` 和 `const 类`。常量字符串可以用 `+` 拼接字符串字面量、已定义字符串常量和 `char`。整数常量初始化按声明类型检查范围，溢出报错；需要截断时写显式转换，例如 `const byte B = (byte)300;`。
 
-`import obr.sys.os;` 之后可以调用 `obr::os` 的 `schedule`、`slice`、`pass`、`take`、`svc`、`bound`、`gate`、`release`、`yield`、`dwell`、`mmap`、`munmap`、`core`、`install`、`admit`、`hertz`、`capture`、`restore`、`attach`。这些函数没有函数体，调用处各变成一条同名 ZAP。`dwell` 按寄存器里的毫秒等待，必须是 `0` 至 `1000`，等待时核心保持执行中。`mmap(long port, long handle, long length): long` 发出 `mmap`，把扩展口上的句柄按 4096 八位组的页映射进线性位元，返回起始位地址。`munmap(long address, long length): void` 卸下同一次映射。客核心调用这两条会失败。`capture` 把已停止核心抄进该实现声明的槽，编号 `0` 至 `SlotCount - 1`，连同这颗核心上别人读不到的已写入八位组，以及导出和还没接上的导入。协议把 `SlotCount` 定在 `1` 至 `256`，官方标定是 `256`。`restore` 从槽放回并按原地址换上这些八位组，放回后仍停止。没有这种私有写入时集合是空的。`install` 与 `release` 成功会清掉目标上的这份写入。`admit(long core, long address, long length): void` 让另一颗已停止的核心进入兼容任务。`address` 是 32 个八位组描述符的线性位地址，`length` 必须是 32。客核心调用会失败。`attach` 把动态库接到另一颗已停止核心的指令末尾，返回第一个导出的指令编号。`take` 和 `inbox` 一样，把取到的整数写进指针。`obrc -slot N` 把编译器自己的栈、帧、静态区和堆加上 `N × 268435456`，`N` 是 `0` 至 `7`，普通立即数不随槽位移改动。`N` 为 0 时地址和以前相同。`memory::repeat(long to, long value, long count): long` 收成 `repeat`，把值的低 8 位写 `count` 次。`memory::span(long address, long count, long low, long high): long` 收成 `span`，数连续落在闭区间里的八位组。个数为 0 返回 0，非法个数或区间返回 -22。`memory::scan(long address, long count, long mode, long state): long` 收成 `scan`，按 `mode` 扫一段八位组：0 数行、1 数词、2 数最长行、3 数 UTF-8 标量、4 数不可打印八位组、5 数指定八位组；`state` 和返回值的打包方式见 `ZerOS-PRO/Hardware/Memory/memory.mr`。个数为 0 返回 0，非法个数或模式返回 -22。`memory::scanv(long address, long count, long state, long needle): long` 收成 `scanv`，用 `memory.mr` 的 12 字状态一次统计行、词、最长行、UTF-8 标量、不可打印八位组和 needle 命中；成功返回 0，非法 UTF-8 返回 -22，计数越界返回 -75，失败不改状态。`memory::compare(long left, long right, long count): long` 收成 `compare`，按无符号八位组字典序返回 -1、0、1；`count` 为 0 返回 0，为负或大于 268435456 返回 -22，不读存储，地址未按 8 位对齐时停机。`memory::sum16(long address, long count, long seed): long` 收成 `sum16 r0, r1, r2, r3`，按 RFC1071 单补码 16 位累加器把 `address` 起的 `count` 个八位组（按大端 16 位字，末尾奇数字节作为高八位）加到无符号 64 位 `seed`（全部 16 位字与进位回卷折叠），返回 0..65535；`count` 为 0 返回 `fold16(seed)`，为负或大于 268435456 返回 -22，不读存储，地址未按 8 位对齐或越界时停机。客程序调用这些声明，或在 `__zap__` 里写这些指令，都能发出。
+`import obr.sys.os;` 之后可以调用 `obr::os` 的 `schedule`、`slice`、`pass`、`take`、`svc`、`bound`、`gate`、`release`、`yield`、`dwell`、`mmap`、`munmap`、`core`、`install`、`admit`、`hertz`、`capture`、`restore`、`attach`。这些函数没有函数体，调用处各变成一条同名 ZAP。`dwell` 按寄存器里的毫秒等待，必须是 `0` 至 `1000`，等待时核心保持执行中。`mmap(long port, long handle, long length): long` 发出 `mmap`，把扩展口上的句柄按 4096 八位组的页映射进线性位元，返回起始位地址。`munmap(long address, long length): void` 卸下同一次映射。客核心调用这两条会失败。`capture` 把已停止核心抄进该实现声明的槽，编号 `0` 至 `SlotCount - 1`，连同这颗核心上别人读不到的已写入八位组，以及导出和还没接上的导入。协议把 `SlotCount` 定在 `1` 至 `256`，官方标定是 `256`。`restore` 从槽放回并按原地址换上这些八位组，放回后仍停止。没有这种私有写入时集合是空的。`install` 与 `release` 成功会清掉目标上的这份写入。`admit(long core, long address, long length): void` 让另一颗已停止的核心进入兼容任务。`address` 是 32 个八位组描述符的线性位地址，`length` 必须是 32。客核心调用会失败。`attach` 把动态库接到另一颗已停止核心的指令末尾，返回第一个导出的指令编号。`take` 和 `inbox` 一样，把取到的整数写进指针。`obrc -slot N`（旧链路布局）把编译器自己的栈、帧、静态区和堆加上 `N × 268435456`，`N` 是 `0` 至 `15`，普通立即数不随槽位移改动。`N` 为 0 时地址和以前相同；默认 ZBIN 后端接受 `-slot 0..15` 作为兼容占位但不应用槽位移，`-slot 16+` 仍拒绝。`memory::repeat(long to, long value, long count): long` 收成 `repeat`，把值的低 8 位写 `count` 次。`memory::span(long address, long count, long low, long high): long` 收成 `span`，数连续落在闭区间里的八位组。个数为 0 返回 0，非法个数或区间返回 -22。`memory::scan(long address, long count, long mode, long state): long` 收成 `scan`，按 `mode` 扫一段八位组：0 数行、1 数词、2 数最长行、3 数 UTF-8 标量、4 数不可打印八位组、5 数指定八位组；`state` 和返回值的打包方式见 `ZerOS-PRO/Hardware/Memory/memory.mr`。个数为 0 返回 0，非法个数或模式返回 -22；默认 ZCP3/ZBIN 后端由助手展开，模式范围扩到 0..7（mode 6/7 的扩展语义见 README「ZCP3/ZBIN 目标」），`--legacy` 直接收成 `scan` 指令时只接受 0..5。`memory::scanv(long address, long count, long state, long needle): long` 收成 `scanv`，用 `memory.mr` 的 12 字状态一次统计行、词、最长行、UTF-8 标量、不可打印八位组和 needle 命中；成功返回 0，非法 UTF-8 返回 -22，计数越界返回 -75，失败不改状态。`memory::compare(long left, long right, long count): long` 收成 `compare`，按无符号八位组字典序返回 -1、0、1；`count` 为 0 返回 0，为负或大于 268435456 返回 -22，不读存储，地址未按 8 位对齐时停机。`memory::sum16(long address, long count, long seed): long` 收成 `sum16 r0, r1, r2, r3`，按 RFC1071 单补码 16 位累加器把 `address` 起的 `count` 个八位组（按大端 16 位字，末尾奇数字节作为高八位）加到无符号 64 位 `seed`（全部 16 位字与进位回卷折叠），返回 0..65535；`count` 为 0 返回 `fold16(seed)`，为负或大于 268435456 返回 -22，不读存储，地址未按 8 位对齐或越界时停机。客程序调用这些声明，或在 `__zap__` 里写这些指令，都能发出。
 
 文件开头的 `#DYN` 不带参数，可以和 `#LINK` 谁先谁后。写了它的文件，`import` 的头文件里那些没有函数体、也不是指令的声明会变成导入：调用处仍是 `call`，先跳到一条 `halt`。`attach` 再把这条调用改到库里符号相同的导出。没写 `#DYN` 时，这种声明不会变成可调用的函数。导入不会在调用处展开。
 
-`obrc -shared` 编动态库。不能有 `main`，必须 `-slot 0`，至少要有一个 `export deRfun`。只输出这些导出和它们需要的函数。库里的数据地址由显式地址标记与 `load`/`store` 地址语义记成数据重定位，跳转记成代码重定位；普通整数常量不按数值大小被重定位。动态库不能用 `install` 换掉整段程序。二进制后缀是 `.zdll`。`-o` 不以 `.zdll` 结尾时，编译器在去掉 `.zap` 之后的路径后面补上这个后缀。`loadlib` 只按调用者给出的路径装入，不看后缀。导入项依次是符号名、模块名和指令编号。符号名是函数名，其中的 `::` 写成 `_`。模块名就是 `import` 的名字。操作系统在 `#DYN` 程序进入 `main` 之前，把每个模块装成 `/lib/模块名.zdll`，同一个模块只装一次。`attach` 按符号名对上库里的导出。
+`obrc -shared` 编动态库。至少要有一个 `export deRfun`；旧链路还不能有 `main`、必须 `-slot 0`，二进制后缀是 `.zdll`，`-o` 不以 `.zdll` 结尾时在去掉 `.zap` 之后的路径后面补上（默认 ZBIN 按 `-o` 原路径写 kind=2，不自动补后缀，`-slot 0` 等旧布局限制不生效）。只输出这些导出和它们需要的函数。库里的数据地址由显式地址标记与 `load`/`store` 地址语义记成数据重定位，跳转记成代码重定位；普通整数常量不按数值大小被重定位。动态库不能用 `install` 换掉整段程序。`loadlib` 只按调用者给出的路径装入，不看后缀。导入项依次是符号名、模块名和指令编号。符号名是函数名，其中的 `::` 写成 `_`。模块名就是 `import` 的名字。操作系统在 `#DYN` 程序进入 `main` 之前，把每个模块装成 `/lib/模块名.zdll`，同一个模块只装一次。`attach` 按符号名对上库里的导出。
 
-`obrc -pie` 编可重定位的可执行程序。必须 `-slot 0`，不能和 `-shared` 一起写。数据地址由生成器的显式 `place.addr` 标记及 `load`/`store` 的地址语义记成数据重定位，跳转仍是指令编号，不再另记代码重定位。普通整数立即数（含大常量和近 64 位上限常量）不按数值区间参与重定位。`install` 换上整段时，数据加数加上目标核心相对 0 号的窗口位移，代码加数就是新编号。版本 1 的程序仍按 `-slot` 把地址写死。
+`obrc -pie` 编可重定位的可执行程序。旧链路必须 `-slot 0`，不能和 `-shared` 一起写；默认 ZBIN 接受 `-pie` 作为兼容占位，不改变映像字节（见 README「ZCP3/ZBIN 目标」）。数据地址由生成器的显式 `place.addr` 标记及 `load`/`store` 的地址语义记成数据重定位，跳转仍是指令编号，不再另记代码重定位。普通整数立即数（含大常量和近 64 位上限常量）不按数值区间参与重定位。`install` 换上整段时，数据加数加上目标核心相对 0 号的窗口位移，代码加数就是新编号。版本 1 的程序仍按 `-slot` 把地址写死。
 
 `import obr.draw.font;` 由编译器在调用处展开，不生成 `call`，也不编动态库，调用方不写 `#DYN`。`obr.sys.math` 是源码库：同签名函数体已经在 `lib/obr/sys/math.obr`，不再收成内建库展开，和程序一起编译，调用方不写 `#DYN`。这两个模块提供什么见 `Documents/Skills/ObrLibrary/SKILL.md`。同签名函数体已经在时，math 用这份函数体；其余库函数不能再写函数体。用户写的同名 `deRfun` 也按参数类型或个数区分。实参完全一致的那一份优先；没有完全一致时，只有一个可以加宽的候选才选用，多个就编译失败。返回类型不参与选择。接口方法同样按参数区分。`export` 和 `.zdll` 里同名多于一份时，符号在名字后面接 `__` 和参数类型，单独一份仍用原来的符号。
 
@@ -473,7 +473,7 @@ long seen = *cell;
   信箱服务 84/85 串行化（旧值在窗口 `+320`，回复 0 成功、13 地址非法），裸映像/动态库没有信箱
   仍编成停机桩；`memory::fence()` 在 guest 发 svc 86，裸映像/内核走已有逃逸边界 flush（`dwell 0`）。
   单条 load/store 的 acquire/release 缓存动作仍是运行时余量，清单见 README。
-- **运行时余量**：`cas`/`fetchAdd` 信箱服务、`fence` svc、acquire/release 动作落地前，调用都是运行时余量，按 imported 约定编译成停机桩。
+- **运行时余量**：单条 `atomic.load` / `atomic.store` 的 acquire/release 缓存动作和窥孔重启仍都是运行时余量；`cas`/`fetchAdd` 在裸映像/动态库没有监督核信箱时仍按 imported 约定编译成停机桩（guest 已走信箱服务 84/85，`memory::fence()` 在 guest 已走 svc 86），清单见 README「运行时余量清单」。
 
 ### 不可恢复停机 vs 失败值
 
@@ -493,7 +493,7 @@ long seen = *cell;
 
 ## 模块解析与只读清单
 
-模块解析和只读清单已经合入。完整编译时，清单还可以有一行本地动态库的相对路径。检查通过后，这条相对路径留在这次编译里，标准输出可以读回。动态库装载、包注册表、网络拉取、热重载、版本求解都还没有。
+模块解析和只读清单已经合入。完整编译时，清单还可以有一行本地动态库的相对路径。检查通过后，这条相对路径留在这次编译里，标准输出可以读回。清单不触发编译期动态库装载；包注册表、网络拉取、热重载、版本求解都还没有。
 
 查找顺序仍是各输入 `.obr` 的目录、每个 `-I` 目录、编译器旁 `lib/`（以及上一级 `lib/`）。每个目录里先看平铺 `名字.mr`，名字里有点再看点映射，点换成目录分隔符：
 
@@ -551,12 +551,16 @@ version 1
 - `#` 开头的行是注释。
 - 运行时 `#DYN` 仍把模块装成 `/lib/模块名.zdll`。清单里的这一行不改那条装载规则。
 
+## 跨模块常量求值
+
+Sema 在折常量前先登记全部常量声明的名称、模块归属、私有性和是否来自头文件，再按声明顺序求值。求值头文件常量时，若初值引用另一个模块尚未求值的头文件常量（包括 `obr::` 限定名和任意层 `import`），会先完成访问检查，再按需递归折目标常量并继续，同时保存/恢复当前模块与头文件上下文；互指循环会报「常量循环引用」，不会无限递归。
+
+边界不变：同一模块内的后向引用、源文件常量之间的后向引用仍按声明顺序拒绝（报「常量只能使用字面量、枚举或已定义常量」）；头文件常量不能反过来引用源文件常量；`private` 常量跨模块访问在按需求值前仍报「访问私有常量」。只有「头文件常量引用另一个模块的头文件常量」会触发按需先折，源文件常量之间不按需。`obr.fs.binary` 的 `const long MaxBytes = obr::stream::MaxBytes;` 已可单独导入编译；回归见 `Toolchain/library-const-eval.test.mjs`（覆盖嵌套跨模块头、公开库头、同模块前向、头引用源、私有常量和循环引用；默认 ZBIN 与 `--legacy` 共用同一 Sema 逻辑）。
+
 ## 还没有
 
-`system.mr`、`std::rout`、宏。没有多重继承。集合没有垃圾回收。集合没有下标。语言没有 JSON 类型，也没有硬件随机数。
+`system.mr`、`std::rout`、宏。没有多重继承。集合没有垃圾回收。`set` 没有下标（数组、列表和 `map` 有下标；`map` 下标支持读取与 `=` 赋值，不支持 `++`/`--` 或复合赋值，见「现在接受」）。语言没有 JSON 类型，也没有硬件随机数。
 编译期包注册表、网络拉取、热重载、版本求解器都还没有。`#DYN` 运行时动态库由装载路径从 `/lib/<模块>.zdll` attach；清单里的 `zdll` 在完整编译后只留下相对路径，编译期不打开、不链进、不下载、不求解版本。
 没有闭包/lambda：函数指针是裸代码地址，要上下文就显式传结构体指针（绑定方法取址拒绝）。
-`.zdll` / `import` 的版本化后置（M-J 不做）；符号命名规则是稳定承诺。`.mr` 不能声明 `class` / `interface`。
-atomic.load/store 是客程序能写的 volatile 解引用（`vld.64` / `vst.64`）；cas/fetchAdd 与 memory::fence 按有没有 `-pie` 在编译期选择（服务 84/85/86，裸映像分别是停机和 `dwell 0`）；单条 load/store 的缓存动作与窥孔重启仍是余量（见 README 余量清单）。
-
-跨模块常量有一个尚未定位的独立客程序复现：`obr.fs.binary` 的头文件声明 `const long MaxBytes = obr::stream::MaxBytes;` 时，编译报「常量只能使用字面量、枚举或已定义常量 obr::stream::MaxBytes」；给该头文件直接加入 `import obr.fs.stream;` 后仍出现同一错误。这只记录本次复现，不代表已经确认通用的 import 或常量求值根因；编译器尚未因此修改，独立客程序的二进制库覆盖也尚未完成。
+`.zdll` / `import` 的版本化仍后置（M-J 不做，尚未实现）；符号命名规则是稳定承诺。`.mr` 不能声明 `class` / `interface`。
+atomic.load/store 是客程序能写的 volatile 解引用（`vld.64` / `vst.64`）；cas/fetchAdd 与 memory::fence 按有没有 `-pie` 在编译期选择（服务 84/85/86，裸映像分别是停机和 `dwell 0`）；单条 load/store 的缓存动作、窥孔重启与 atomic 真并发/fence 顺序的 guest 行为例仍是余量（见 README 余量清单）。

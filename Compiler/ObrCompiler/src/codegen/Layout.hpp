@@ -38,6 +38,19 @@ constexpr int kStrEqLeftCell = 173;
 constexpr int kStrEqRightCell = 174;
 constexpr int kStrEqLenCell = 175;
 constexpr int kStrEqIndexCell = 176;
+/* 字符串拼接和 obr::text::from 的暂存。177 起继续用 kUi 单元块；
+   旧实现把槽写死在低地址，代码映像长大后会直接盖住代码。 */
+constexpr int kConcatLinkCell = 177;
+constexpr int kConcatLeftCell = 178;
+constexpr int kConcatRightCell = 179;
+constexpr int kConcatLeftLenCell = 180;
+constexpr int kConcatRightLenCell = 181;
+constexpr int kConcatOutCell = 182;
+constexpr int kFromLinkCell = 183;
+constexpr int kFromArrayCell = 184;
+constexpr int kFromCountCell = 185;
+constexpr int kFromStringCell = 186;
+constexpr int kFromIndexCell = 187;
 /* 一次调用会把每个参数都停在临时槽里。九个参数时第八个槽正好压住栈顶，
    随后第一次压栈会盖掉最后一个参数，被调用方读到 0。槽要比最长的参数表多。 */
 constexpr int kTemps = 32;
