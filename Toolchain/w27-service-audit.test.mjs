@@ -20,18 +20,18 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
 
-const cpuRuntime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-const coreDispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-const syscall = read("ZEROS-PRO/Kernel/Sys/syscall.obr");
-const dispatch = read("ZEROS-PRO/Kernel/Sys/dispatch.obr");
-const guestsvc = read("ZEROS-PRO/Kernel/Exec/guestsvc.obr");
-const fd = read("ZEROS-PRO/Kernel/Fs/fd.obr");
-const pipe = read("ZEROS-PRO/Kernel/Fs/pipe.obr");
-const consoleSource = read("ZEROS-PRO/Kernel/Fs/console.obr");
-const node = read("ZEROS-PRO/Kernel/Fs/vfs/Node.obr");
-const session = read("ZEROS-PRO/Kernel/Sys/session.obr");
-const sessionMr = read("ZEROS-PRO/Kernel/Sys/session.mr");
-const auth = read("ZEROS-PRO/Kernel/Sys/auth.obr");
+const cpuRuntime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const coreDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
+const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
+const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
+const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
+const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
+const pipe = read("ZerOS-PRO/Kernel/Fs/pipe.obr");
+const consoleSource = read("ZerOS-PRO/Kernel/Fs/console.obr");
+const node = read("ZerOS-PRO/Kernel/Fs/vfs/Node.obr");
+const session = read("ZerOS-PRO/Kernel/Sys/session.obr");
+const sessionMr = read("ZerOS-PRO/Kernel/Sys/session.mr");
+const auth = read("ZerOS-PRO/Kernel/Sys/auth.obr");
 
 /* 1. No host pseudo-dispatch / cache-only fast path for user services. */
 for (const banned of [

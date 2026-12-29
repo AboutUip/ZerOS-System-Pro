@@ -12,17 +12,17 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const machineSpec = JSON.parse(read("ZEROS-PRO/Hardware/Machine/MachineSpec.json"));
-const generated = read("ZEROS-PRO/Hardware/Machine/MachineLayout.generated.ts");
-const machineMr = read("ZEROS-PRO/Kernel/Mm/machine.mr");
-const loader = read("ZEROS-PRO/Kernel/Exec/loader.obr");
-const dynbind = read("ZEROS-PRO/Kernel/Exec/dynbind.obr");
-const boot = read("ZEROS-PRO/Boot/Load.obr");
-const imagecheck = read("ZEROS-PRO/Kernel/Exec/imagecheck.obr");
-const runtime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-const dispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-const cpuDispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
-const contract = read("ZEROS-PRO/Hardware/Cpu/Native/ImageContract.ts");
+const machineSpec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
+const generated = read("ZerOS-PRO/Hardware/Machine/MachineLayout.generated.ts");
+const machineMr = read("ZerOS-PRO/Kernel/Mm/machine.mr");
+const loader = read("ZerOS-PRO/Kernel/Exec/loader.obr");
+const dynbind = read("ZerOS-PRO/Kernel/Exec/dynbind.obr");
+const boot = read("ZerOS-PRO/Boot/Load.obr");
+const imagecheck = read("ZerOS-PRO/Kernel/Exec/imagecheck.obr");
+const runtime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const dispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
+const cpuDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
+const contract = read("ZerOS-PRO/Hardware/Cpu/Native/ImageContract.ts");
 
 assert.equal(machineSpec.compiler.imageBudgetOctets, 67108864, "MachineSpec imageBudgetOctets is the 64 MiB matrix ceiling");
 assert.equal(machineSpec.compiler.imageStageOctets, 67108864, "MachineSpec imageStageOctets holds 64 MiB");

@@ -13,9 +13,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
-const kernel = (rel) => read(`ZEROS-PRO/Kernel/${rel}`);
+const kernel = (rel) => read(`ZerOS-PRO/Kernel/${rel}`);
 
-const machineSpec = JSON.parse(read("ZEROS-PRO/Hardware/Machine/MachineSpec.json"));
+const machineSpec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
 const machineMr = kernel("Mm/machine.mr");
 const expectedMask = machineSpec.userCores.reduce((mask, core) => mask + 2 ** core, 0);
 assert.match(machineMr, new RegExp(`const long MachineUserCoreMask = ${String(expectedMask)}L;`), "generated user core mask");
@@ -105,7 +105,7 @@ assert.ok(syscall.includes("loaderReadPath(SyscallNasPathBits, &imageSize, &imag
 assert.ok(syscall.includes("if (procCoreSchedulable(callerCore) != 1L) { return -22L; }"), "exec rejects reserved caller cores");
 assert.ok(syscall.includes("long newProgramToken = syscallProgramToken(SyscallNasPathBits + 64L, normalized);"), "exec token uses canonical normalized path");
 assert.ok(syscall.includes("vfsGuardPath(SyscallNasPathBits, pathByte, pid, caps, 4L, &isNas, &node)"), "stat syscall uses path guard");
-const nasFs = read("ZEROS-PRO/Hardware/Nas/Server/nas-fs.mjs");
+const nasFs = read("ZerOS-PRO/Hardware/Nas/Server/nas-fs.mjs");
 assert.ok(nasFs.includes('if (!guestPath.startsWith("/")) {\n    return { status: StatusBadName };\n  }'), "NAS boundary rejects relative guest paths");
 
 console.log("kernel-security-invariants: fsmeta path guard, generated user-core mask, dispatch/park/affinity reserved-core rejection, spawn/exec/loader normalized path authorization ok");

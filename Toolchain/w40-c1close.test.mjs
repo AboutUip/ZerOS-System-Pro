@@ -38,7 +38,7 @@ const zbinView = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/zb
 const debugSidecar = require(path.resolve(repo, "Compiler/ObrLanguageTools/codecs/debugSidecar.js"));
 const fixtures = path.join(repo, "Compiler/ObrCompiler/tests");
 const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
-const memoryInclude = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w40-c1close-"));
 
 async function loadRuntime() {
@@ -50,7 +50,7 @@ async function loadRuntime() {
         export const Core = CoreRoot.Hardware.Cpu;
         export const Runtime = RuntimeRoot.Hardware.Cpu;
       `,
-      resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+      resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
       sourcefile: "w40-c1close-entry.ts",
     },
     bundle: true,

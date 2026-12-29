@@ -117,7 +117,7 @@ export async function loadPressureModules(repoRoot = defaultRepo, bundleOutFile 
   const result = await build({
     stdin: {
       contents: entrySource(),
-      resolveDir: path.join(repoRoot, "ZEROS-PRO/Hardware"),
+      resolveDir: path.join(repoRoot, "ZerOS-PRO/Hardware"),
       sourcefile: "i2-memory-pressure-entry.ts",
     },
     bundle: true,

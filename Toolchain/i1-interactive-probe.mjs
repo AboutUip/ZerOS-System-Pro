@@ -777,10 +777,10 @@ export function buildInteractivePlan(options) {
 /* -------------------------------------------------------------------------- */
 
 function variantPaths(root) {
-  const nasRoot = path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root");
+  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
   return {
     root,
-    nasServer: path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
+    nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
     tempRoot: path.join(nasRoot, "temp"),
     tmpRoot: path.join(nasRoot, "tmp"),
@@ -798,7 +798,7 @@ function hostPathForGuest(root, guestPath) {
   if (!normalized.startsWith("/")) throw new Error(`guest path must be absolute: ${guestPath}`);
   if (normalized.includes("..")) throw new Error(`guest path escapes root: ${guestPath}`);
   const relative = normalized.slice(1).split("/").filter((part) => part.length > 0);
-  return path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root", ...relative);
+  return path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", ...relative);
 }
 
 function fileInfo(file) {
@@ -1178,8 +1178,8 @@ function findNicBinary(options) {
   const candidates = [];
   for (const root of roots) {
     candidates.push(
-      path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release", exe),
-      path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "target", "release", exe),
+      path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release", exe),
+      path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "release", exe),
       path.join(root, "Tools", "nic", exe),
     );
   }

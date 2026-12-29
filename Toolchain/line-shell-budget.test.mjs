@@ -16,9 +16,9 @@ const line = read("Compiler/ObrCompiler/lib/obr/text/line.obr");
 const lineMr = read("Compiler/ObrCompiler/lib/obr/text/line.mr");
 const json = read("Compiler/ObrCompiler/lib/obr/text/json.obr");
 const jsonMr = read("Compiler/ObrCompiler/lib/obr/text/json.mr");
-const editCheck = read("ZEROS-PRO/Resource/App/sh/edit-check.obr");
-const sh = read("ZEROS-PRO/Resource/App/sh/sh.obr");
-const run = read("ZEROS-PRO/Resource/App/sh/Run/run.obr");
+const editCheck = read("ZerOS-PRO/Resource/App/sh/edit-check.obr");
+const sh = read("ZerOS-PRO/Resource/App/sh/sh.obr");
+const run = read("ZerOS-PRO/Resource/App/sh/Run/run.obr");
 const textTest = read("Toolchain/text-library-capacity.test.mjs");
 const pathTest = read("Toolchain/path-limit-consistency.test.mjs");
 

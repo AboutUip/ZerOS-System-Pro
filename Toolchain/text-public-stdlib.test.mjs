@@ -17,7 +17,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib/obr");
 const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
-const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 fs.mkdirSync(path.join(repo, "dev/tmp"), { recursive: true });
 const work = fs.mkdtempSync(path.join(repo, "dev/tmp", "text-public-stdlib-"));
 

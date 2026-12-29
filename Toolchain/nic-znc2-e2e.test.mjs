@@ -35,7 +35,7 @@ const { outputFiles } = await build({
     contents: `export { ZerOS as Session } from "./Bootstrap/NicWireSession";
       export { ZerOS as Wire } from "./Structure/NicWire";
       export { ZerOS as Runtime } from "./Bootstrap/NicRuntime";`,
-    resolveDir: path.resolve(repo, "ZEROS-PRO/Hardware/Nic"),
+    resolveDir: path.resolve(repo, "ZerOS-PRO/Hardware/Nic"),
     sourcefile: "nic-znc2-e2e-entry.ts",
   },
   bundle: true,

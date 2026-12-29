@@ -23,8 +23,8 @@ const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 assert.ok(fs.existsSync(obrc), `obrc is missing at ${obrc}; build ObrCompiler first`);
 const libInclude = path.join(repo, "Compiler/ObrCompiler/lib");
-const memoryInclude = path.join(repo, "ZEROS-PRO/Hardware/Memory");
-const boardInclude = path.join(repo, "ZEROS-PRO/Hardware/Motherboard");
+const memoryInclude = path.join(repo, "ZerOS-PRO/Hardware/Memory");
+const boardInclude = path.join(repo, "ZerOS-PRO/Hardware/Motherboard");
 
 fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
 const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w47-c1intrinsic-"));
@@ -96,7 +96,7 @@ try {
   };
   await build({
     ...shared,
-    entryPoints: [path.resolve(repo, "ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts")],
+    entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts")],
     outfile: path.join(work, "CpuDispatch.mjs"),
   });
   const bootPath = path.join(work, "boot.mjs");

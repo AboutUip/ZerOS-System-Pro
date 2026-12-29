@@ -26,7 +26,7 @@ const { outputFiles } = await build({
       export const resetNativeFastCacheStats = Run.Hardware.Cpu.resetNativeFastCacheStats;
       export const fresh = State.Hardware.Cpu.freshNativeState;
       export const runNativeFetchCheck = Fetch.Hardware.Cpu.runNativeFetchCheck;`,
-    resolveDir: path.resolve(here, "../ZEROS-PRO/Hardware/Cpu"),
+    resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware/Cpu"),
     sourcefile: "native-cutcore-entry.ts",
   },
   bundle: true,

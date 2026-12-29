@@ -187,10 +187,10 @@ export function usage() {
 }
 
 function variantPaths(root) {
-  const nasRoot = path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root");
+  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
   return {
     root,
-    nasServer: path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
+    nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
     viteCli: path.join(root, "Toolchain", "node_modules", "vite", "bin", "vite.js"),
     debugFlag: path.join(nasRoot, "boot", "debug"),

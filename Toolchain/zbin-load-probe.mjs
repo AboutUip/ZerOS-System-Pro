@@ -258,8 +258,8 @@ export async function runZbinLoadProbe(options = {}) {
       logLevel: "warning",
     };
     for (const [name, entry] of [
-      ["CpuDispatch", "ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts"],
-      ["CoreDispatch", "ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts"],
+      ["CpuDispatch", "ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts"],
+      ["CoreDispatch", "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts"],
     ]) {
       await build({ ...shared, entryPoints: [path.resolve(repo, entry)], outfile: path.join(work, `${name}.mjs`) });
     }

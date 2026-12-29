@@ -36,22 +36,22 @@ assert.equal(summary.legacyCoexist.zzapRunOk, true);
 assert.equal(summary.legacyCoexist.zbinClearedByLegacy, true);
 
 /* Guest imagecheck recognizes/validates ZBIN instead of returning -38. */
-const imagecheck = read("ZEROS-PRO/Kernel/Exec/imagecheck.obr");
+const imagecheck = read("ZerOS-PRO/Kernel/Exec/imagecheck.obr");
 assert.ok(imagecheck.includes("deRfun imagecheckZbin("), "imagecheck has strict ZBIN validator");
 assert.ok(imagecheck.includes("imagecheckZbin(base, size, role)"), "imagecheck ZBIN dispatch present");
 assert.ok(!imagecheck.includes("return ImagecheckUnsupportedError;"), "ZBIN magic is no longer rejected with -38");
 assert.ok(imagecheck.includes("ImagecheckSizeError"), "ZBIN effective imageBytes uses shared size error");
-const loader = read("ZEROS-PRO/Kernel/Exec/loader.obr");
+const loader = read("ZerOS-PRO/Kernel/Exec/loader.obr");
 assert.match(loader, /checked == ImagecheckSizeError/);
-const dynbind = read("ZEROS-PRO/Kernel/Exec/dynbind.obr");
+const dynbind = read("ZerOS-PRO/Kernel/Exec/dynbind.obr");
 assert.ok(dynbind.includes("dynbindZbinAt(") && dynbind.includes("dynbindZbinAt(core, size, base)"));
-const systemLoader = read("ZEROS-PRO/System/Loader/loader.obr");
+const systemLoader = read("ZerOS-PRO/System/Loader/loader.obr");
 assert.ok(systemLoader.includes("bindZbinLibs(") && systemLoader.includes("bindZbinLibs(core, home, base, bytes)"));
-const runtime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const runtime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
 assert.ok(runtime.includes("export function seatZbinImage("));
 assert.ok(runtime.includes("async function installZbinImage("));
 assert.ok(runtime.includes("zcp3CoreReport("));
-const dispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
+const dispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
 assert.ok(dispatch.includes("seatZbinImage("));
 assert.ok(dispatch.includes("kind === \"zbin-query\""));
 

@@ -206,7 +206,7 @@ assert.ok(abiObr.includes("if (status == 7L) { return (long)obr::status::Status:
 assert.ok(abiObr.includes("if (flags == 2L && status == -2L) { return (long)obr::status::Status::NoData; }"), "xattr Replace maps a missing attribute to NoData");
 
 /* Kernel statx returns all three timestamps in named metadata slots consumed by ABI. */
-const fsmeta = read("ZEROS-PRO/Kernel/Sys/fsmeta.obr");
+const fsmeta = read("ZerOS-PRO/Kernel/Sys/fsmeta.obr");
 assert.ok(fsmeta.includes("long atime = 0L;") && fsmeta.includes("long ctime = 0L;"));
 assert.ok(fsmeta.includes("memory::store64(atime, home + 1344L);"));
 assert.ok(fsmeta.includes("memory::store64(ctime, home + 1408L);"));
@@ -283,7 +283,7 @@ const pathOfBody = termioObr.slice(termioObr.indexOf("deRfun obr::termio::pathOf
 assert.equal(pathOfBody.includes("termPath("), false, "pathOf never falls back to the controlling-terminal ABI");
 
 /* Migrated stat command uses the public standard layer and preserves output fields. */
-const stat = read("ZEROS-PRO/Resource/Bin/stat.obr");
+const stat = read("ZerOS-PRO/Resource/Bin/stat.obr");
 const statCode = codeOnly(stat);
 assert.equal(hasWord(statCode, "home"), false, "stat has no home identifier");
 for (const forbidden of ["obr::proc::", "obr.sys.print", "obr::print::", "obr::sys::"]) {
@@ -310,7 +310,7 @@ for (const required of [
 }
 
 /* Migrated mkdir uses the same public directory options, metadata and streams. */
-const mkdir = read("ZEROS-PRO/Resource/Bin/mkdir.obr");
+const mkdir = read("ZerOS-PRO/Resource/Bin/mkdir.obr");
 const mkdirCode = codeOnly(mkdir);
 assert.equal(hasWord(mkdirCode, "home"), false, "mkdir has no home identifier");
 for (const forbidden of ["obr::proc::", "obr.sys.print", "obr::print::", "obr::sys::", "MkdirModeTagSlot", "plantPath", "mkdirTag"]) {
@@ -368,7 +368,7 @@ for (const [name, imports] of [
   ["pwd", ["obr.sys.stdout", "obr.sys.stderr", "obr.fs.ops"]],
   ["sleep", ["obr.sys.stdout", "obr.sys.stderr", "obr.time.stamp", "obr.proc.exit"]],
 ]) {
-  const source = read(`ZEROS-PRO/Resource/Bin/${name}.obr`);
+  const source = read(`ZerOS-PRO/Resource/Bin/${name}.obr`);
   const code = codeOnly(source);
   assert.equal(hasWord(code, "home"), false, `${name} has no home identifier`);
   for (const forbidden of ["obr::proc::", "obr.sys.print", "obr::print::", "obr::sys::"]) {
@@ -428,7 +428,7 @@ const processAlive = processObr.slice(
 );
 assert.ok(processAlive.includes("obr::process::find(pid)?") && processAlive.includes("info.state != 5L"),
   "isAlive reuses find and treats zombies as dead");
-const processTail = codeOnly(read("ZEROS-PRO/Resource/Bin/tail.obr"));
+const processTail = codeOnly(read("ZerOS-PRO/Resource/Bin/tail.obr"));
 const tailPidAlive = processTail.slice(
   processTail.indexOf("deRfun pidAlive("),
   processTail.indexOf("deRfun sleepFor("),

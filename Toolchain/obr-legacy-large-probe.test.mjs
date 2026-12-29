@@ -19,7 +19,7 @@ const compiler = process.env.OBRC
   ? path.resolve(process.env.OBRC)
   : path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const tempRoot = path.join(repo, "dev/tmp");
 fs.mkdirSync(tempRoot, { recursive: true });
 const work = fs.mkdtempSync(path.join(tempRoot, "obr-legacy-large-probe-"));

@@ -15,13 +15,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const load = read("ZEROS-PRO/Boot/Load.obr");
+const load = read("ZerOS-PRO/Boot/Load.obr");
 const vite = read("Toolchain/vite.config.ts");
-const runtime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-const dispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
-const imagecheck = read("ZEROS-PRO/Kernel/Exec/imagecheck.obr");
-const machineSpec = JSON.parse(read("ZEROS-PRO/Hardware/Machine/MachineSpec.json"));
-const kernel = fs.readFileSync(path.join(repo, "ZEROS-PRO/Hardware/Nas/Root/kernel/start"));
+const runtime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const dispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
+const imagecheck = read("ZerOS-PRO/Kernel/Exec/imagecheck.obr");
+const machineSpec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
+const kernel = fs.readFileSync(path.join(repo, "ZerOS-PRO/Hardware/Nas/Root/kernel/start"));
 
 /* Boot/Load no longer uses the old 2 MiB/32 MiB caps; shared imagecheck validates
    exact effective imageBytes before CPU install. */
@@ -64,7 +64,7 @@ assert.ok(imagecheck.includes("ImagecheckZapHeaderBytes"), "ZZAP header length i
 
 /* Strict ZNB1 parser is executable and shared by CPU install/seat/AP reseat. */
 const { outputFiles } = await build({
-  entryPoints: [path.resolve(repo, "ZEROS-PRO/Hardware/Cpu/Native/NativeHeader.ts")],
+  entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Cpu/Native/NativeHeader.ts")],
   bundle: true,
   write: false,
   format: "esm",
@@ -76,7 +76,7 @@ const parseNativeImage = module.ZerOS.Hardware.Cpu.parseNativeImage;
 assert.equal(typeof parseNativeImage, "function");
 
 const contractBundle = await build({
-  entryPoints: [path.resolve(repo, "ZEROS-PRO/Hardware/Cpu/Native/ImageContract.ts")],
+  entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Cpu/Native/ImageContract.ts")],
   bundle: true,
   write: false,
   format: "esm",

@@ -13,7 +13,7 @@ const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
 const files = ["dd", "cat", "head", "wc", "awk"].map((name) => ({
   name,
-  text: read(`ZEROS-PRO/Resource/Bin/${name}.obr`),
+  text: read(`ZerOS-PRO/Resource/Bin/${name}.obr`),
 }));
 
 for (const item of files) {

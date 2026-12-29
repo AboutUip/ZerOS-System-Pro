@@ -17,13 +17,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
 
-const syscall = read("ZEROS-PRO/Kernel/Sys/syscall.obr");
-const user = read("ZEROS-PRO/Kernel/Sys/user.obr");
-const dispatch = read("ZEROS-PRO/Kernel/Sys/dispatch.obr");
-const spawn = read("ZEROS-PRO/Kernel/Exec/spawn.obr");
-const guestsvc = read("ZEROS-PRO/Kernel/Exec/guestsvc.obr");
-const fd = read("ZEROS-PRO/Kernel/Fs/fd.obr");
-const pipe = read("ZEROS-PRO/Kernel/Fs/pipe.obr");
+const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
+const user = read("ZerOS-PRO/Kernel/Sys/user.obr");
+const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
+const spawn = read("ZerOS-PRO/Kernel/Exec/spawn.obr");
+const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
+const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
+const pipe = read("ZerOS-PRO/Kernel/Fs/pipe.obr");
 
 /* fd layer: mode enforcement, negative count -> INVALID, zero-length after handle. */
 assert.ok(fd.includes("deRfun fdReadUser(long table, long fd, long address, long count): long"));
@@ -105,7 +105,7 @@ assert.ok(spawn.indexOf("if (userArgsOk(fromHome) == 0L)") < spawn.indexOf("load
 /* Fault/signal/default-stop exit paths clear bound-core caches, release the
    core, clean park state and run terminalExit like exit(1).
    procUnbound clears the cached core home/span before issuing the release. */
-const proc = read("ZEROS-PRO/Kernel/Proc/proc.obr");
+const proc = read("ZerOS-PRO/Kernel/Proc/proc.obr");
 assert.ok(proc.includes("deRfun procUnbound(long core): void {\n  if (core >= 0L && core < MachineCoreCount) {\n    procCoreHomes()[core] = 0L;\n    procCoreSpans()[core] = 0L;\n  }\n  obr::os::release(core);\n}"));
 assert.ok(user.includes("procUnbound(caller);\n  parkForget(caller);\n  terminalExit(pid);\n  return UserExited;"));
 assert.ok(user.includes("procUnbound(caller);\n    parkForget(caller);\n    terminalExit(pid);\n    return UserExited;"));

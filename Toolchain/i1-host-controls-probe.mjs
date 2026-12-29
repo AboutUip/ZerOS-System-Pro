@@ -875,8 +875,8 @@ async function main() {
   const planRuns = planWorkload.collection.runs;
   const plannedRunCount = options.limitRuns === null ? planRuns.length : Math.min(options.limitRuns, planRuns.length);
   const hostBefore = detectHostInfo(options.chrome);
-  const debugPath = path.join(options.root, "ZEROS-PRO/Hardware/Nas/Root/boot/debug");
-  const displayPath = path.join(options.root, "ZEROS-PRO/Hardware/Nas/Root/boot/display");
+  const debugPath = path.join(options.root, "ZerOS-PRO/Hardware/Nas/Root/boot/debug");
+  const displayPath = path.join(options.root, "ZerOS-PRO/Hardware/Nas/Root/boot/display");
   const debugBefore = fs.existsSync(debugPath) ? fs.readFileSync(debugPath) : null;
   const displayBefore = fs.existsSync(displayPath) ? fs.readFileSync(displayPath) : null;
   const processes = [];
@@ -892,7 +892,7 @@ async function main() {
     if (await isPortOpen(I1_HOST_FIXED_PORTS.preview)) throw new Error(`port ${I1_HOST_FIXED_PORTS.preview} already in use`);
     if (await isPortOpen(I1_HOST_FIXED_PORTS.nas)) throw new Error(`port ${I1_HOST_FIXED_PORTS.nas} already in use`);
     if (debugBefore !== null) fs.writeFileSync(debugPath, Buffer.from([0]));
-    nasServer = startLoggedProcess("nas", process.execPath, [path.join(options.root, "ZEROS-PRO/Hardware/Nas/Server/serve.mjs")], options.root, logs, processes);
+    nasServer = startLoggedProcess("nas", process.execPath, [path.join(options.root, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs")], options.root, logs, processes);
     await waitHttp(`http://127.0.0.1:${I1_HOST_FIXED_PORTS.nas}/fs`, 30000);
     hostServer = await createHostPageServer();
     await waitHttp(`http://localhost:${I1_HOST_FIXED_PORTS.preview}/`, 10000);

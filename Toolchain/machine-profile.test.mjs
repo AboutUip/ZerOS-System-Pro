@@ -58,7 +58,7 @@ assert.equal(emitted.configs["MachineSpec.json"].coreCount, 8);
 assert.equal(emitted.configs["MachineSpec.cores.json"].coreCount, 8);
 assert.equal(emitted.configs["BringupSpec.cores.json"].apBoot.kcpu.maxAps, 7);
 
-const baseSpec = JSON.parse(fs.readFileSync(path.join(DEFAULT_REPO_ROOT, "ZEROS-PRO/Hardware/Machine/MachineSpec.json"), "utf8"));
+const baseSpec = JSON.parse(fs.readFileSync(path.join(DEFAULT_REPO_ROOT, "ZerOS-PRO/Hardware/Machine/MachineSpec.json"), "utf8"));
 const fourCore = applyProfileOverrides(baseSpec, { overrides: { coreCount: 4, residentCore: 2, sandboxCore: 1, loaderCore: 3, userCores: [3] } });
 const invalid = validateProfileSpec(fourCore);
 assert.equal(invalid.ok, false, "4-core legacy profile is not a 4-worker scaling profile");
@@ -74,11 +74,11 @@ try {
     assert.ok(fs.existsSync(full), item.path);
     assert.ok(Buffer.byteLength(fs.readFileSync(full)) > 0);
   }
-  const prov = JSON.parse(fs.readFileSync(path.join(target, "ZEROS-PRO/Hardware/Machine/profile-provenance.json"), "utf8"));
+  const prov = JSON.parse(fs.readFileSync(path.join(target, "ZerOS-PRO/Hardware/Machine/profile-provenance.json"), "utf8"));
   assert.equal(prov.profileName, "8c-4w");
   assert.equal(prov.coreCount, 8);
   assert.deepEqual(prov.workerCores, [4, 5, 6, 7]);
-  const spec = JSON.parse(fs.readFileSync(path.join(target, "ZEROS-PRO/Hardware/Machine/MachineSpec.json"), "utf8"));
+  const spec = JSON.parse(fs.readFileSync(path.join(target, "ZerOS-PRO/Hardware/Machine/MachineSpec.json"), "utf8"));
   assert.equal(spec.coreCount, 8);
   assert.throws(() => writeProfileToRoot("8c-4w", DEFAULT_REPO_ROOT), /refusing to overwrite live source root/u);
 } finally {

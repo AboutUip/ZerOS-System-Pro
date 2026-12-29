@@ -135,9 +135,9 @@ try {
     assert.ok(abiObr.includes(marker), `ABI implements ${marker}`);
   }
 
-  const syscallKernel = read("ZEROS-PRO/Kernel/Sys/syscall.obr");
-  const fdKernel = read("ZEROS-PRO/Kernel/Fs/fd.obr");
-  const fdHeader = read("ZEROS-PRO/Kernel/Fs/fd.mr");
+  const syscallKernel = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
+  const fdKernel = read("ZerOS-PRO/Kernel/Fs/fd.obr");
+  const fdHeader = read("ZerOS-PRO/Kernel/Fs/fd.mr");
   assert.ok(syscallKernel.includes("return fdDup3(fdTable, a0, a1, a2);"),
     "Dup3 syscall forwards flags to fdDup3 instead of dropping CLOEXEC");
   assert.ok(fdHeader.includes("deRfun fdPipeOf(long table, long fd): long;")

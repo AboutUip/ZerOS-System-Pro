@@ -13,7 +13,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const cut = read("ZEROS-PRO/Resource/Bin/cut.obr");
+const cut = read("ZerOS-PRO/Resource/Bin/cut.obr");
 assert.ok(!cut.includes("lineMax()"), "cut removed fixed 8192-byte line ceiling");
 assert.ok(!cut.includes("readMax()") && !cut.includes("posMax()") && !cut.includes("blockBits()"),
   "cut retired fixed read/position/block layout");
@@ -23,7 +23,7 @@ assert.ok(cut.includes("deRfun growBytes(") && cut.includes("lineCap") && cut.in
   "cut line and output buffers grow dynamically");
 assert.ok(cut.includes("obr::print::out(home, addr, count)"), "cut streams output through print::out");
 
-const uniq = read("ZEROS-PRO/Resource/Bin/uniq.obr");
+const uniq = read("ZerOS-PRO/Resource/Bin/uniq.obr");
 assert.ok(!uniq.includes("lineMax()") && !uniq.includes("chunkMax()"), "uniq removed fixed line/chunk constants");
 assert.ok(!uniq.includes("uniq: line too long"), "uniq accepts long lines");
 assert.ok(uniq.includes("deRfun growBytes(") && uniq.includes("prevCap") && uniq.includes("curCap"),
@@ -32,7 +32,7 @@ assert.ok(uniq.includes("obr::proc::ioOctets()") && uniq.includes("obr::proc::re
   "uniq stages input in dynamic I/O chunks");
 assert.ok(uniq.includes("defer releaseBlock(home, prev, prevCap)"), "uniq releases grown line buffers");
 
-const paste = read("ZEROS-PRO/Resource/Bin/paste.obr");
+const paste = read("ZerOS-PRO/Resource/Bin/paste.obr");
 assert.ok(!paste.includes("lineMax()") && !paste.includes("chunkMax()") && !paste.includes("delimMax()"),
   "paste removed fixed line/chunk/delimiter constants");
 assert.ok(!paste.includes("paste: line too long"), "paste accepts long lines");
@@ -45,7 +45,7 @@ assert.ok(!paste.includes("fileCap") && !paste.includes("too many files"),
 assert.ok(paste.includes("list[Col]") && paste.includes("columns.push("),
   "paste parallel columns grow dynamically by file count");
 
-const tsort = read("ZEROS-PRO/Resource/Bin/tsort.obr");
+const tsort = read("ZerOS-PRO/Resource/Bin/tsort.obr");
 assert.ok(!tsort.includes("input too large"), "tsort removed 512-word/edge and 256 KiB body errors");
 assert.ok(!tsort.includes("line too long"), "tsort removed 512-byte line ceiling");
 assert.ok(!tsort.includes("262144L") && !tsort.includes("512L"), "tsort has no old 512/262144 size literals");
@@ -64,7 +64,7 @@ assert.ok(!tsort.includes("obr::proc::alloc(t.home, t.bufLen * 8L)"),
 assert.ok(tsort.includes("if (t.bufLen <= 1024L)") && tsort.includes("if (len <= 1024L)"),
   "tsort copies short word/output spans in-process to avoid per-word host moves");
 
-const pr = read("ZEROS-PRO/Resource/Bin/pr.obr");
+const pr = read("ZerOS-PRO/Resource/Bin/pr.obr");
 assert.ok(!pr.includes("lineMax()") && !pr.includes("rowMax()"), "pr removed fixed 1024-byte line / 512-row ceilings");
 assert.ok(!pr.includes("pr: line too long") && !pr.includes("pr: input too large"),
   "pr no longer rejects long lines or many rows");
@@ -76,7 +76,7 @@ assert.ok(pr.includes("obr::proc::ioOctets()"), "pr reads variable-size I/O bloc
 const flushBuf = pr.slice(pr.indexOf("deRfun flushBuf("), pr.indexOf("deRfun putSpaces("));
 assert.ok(!flushBuf.includes("obr::print::flush"), "pr relies on print buffering instead of flushing every line");
 
-const diff = read("ZEROS-PRO/Resource/Bin/diff.obr");
+const diff = read("ZerOS-PRO/Resource/Bin/diff.obr");
 assert.ok(!diff.includes("lineMax()") && !diff.includes("rowMax()") && !diff.includes("chunkMax()") && !diff.includes("bodyMax()"),
   "diff removed fixed line/row/chunk/body constants");
 assert.ok(!diff.includes("diff: line too long") && !diff.includes("diff: too many lines")

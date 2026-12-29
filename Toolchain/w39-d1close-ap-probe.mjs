@@ -28,7 +28,7 @@ import { inspectImageBytes } from "./image-contract-host.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const rootDir = path.join(repo, "ZEROS-PRO/Hardware/Nas/Root");
+const rootDir = path.join(repo, "ZerOS-PRO/Hardware/Nas/Root");
 const headless = path.join(repo, "dev/Debug/headless-boot");
 const defaultPort = 18778;
 const SIZES = [2, 16, 32, 64];
@@ -159,7 +159,7 @@ async function main() {
       faultKind: manifest.faultKind,
       bundles: manifest.bundles,
     };
-    const serve = await import(pathToFileURL(path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/serve.mjs")).href);
+    const serve = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs")).href);
     const started = await serve.startServer(rootDir, options.port);
     server = started.server;
     const machine = await import(pathToFileURL(manifest.machine).href);

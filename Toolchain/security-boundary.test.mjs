@@ -16,12 +16,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const procMr = read("ZEROS-PRO/Kernel/Proc/proc.mr");
-const proc = read("ZEROS-PRO/Kernel/Proc/proc.obr");
-const syscall = read("ZEROS-PRO/Kernel/Sys/syscall.obr");
-const auth = read("ZEROS-PRO/Kernel/Sys/auth.obr");
-const nicguest = read("ZEROS-PRO/Kernel/Drv/nicguest.obr");
-const docs = read("ZEROS-PRO/Kernel/Docs/README.md");
+const procMr = read("ZerOS-PRO/Kernel/Proc/proc.mr");
+const proc = read("ZerOS-PRO/Kernel/Proc/proc.obr");
+const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
+const auth = read("ZerOS-PRO/Kernel/Sys/auth.obr");
+const nicguest = read("ZerOS-PRO/Kernel/Drv/nicguest.obr");
+const docs = read("ZerOS-PRO/Kernel/Docs/README.md");
 
 /* One capability vocabulary, granted to root.default; unprivileged shells get 0. */
 assert.match(procMr, /const long CapPlatformBridge = 39L;/);

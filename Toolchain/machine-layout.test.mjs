@@ -103,7 +103,7 @@ assert.ok(current.ofdBitsWords * 32 >= current.ofdCount);
 assert.equal(current.scratchBaseBits, current.ofdBaseBits + current.ofdBytes + current.ofdBits);
 
 /* 唯一 MachineSpec 同时承载设备/平台不变量；旧 /2 草案已退出。 */
-const draftPath = path.resolve(here, "../ZEROS-PRO/Hardware/Machine/MachineSpec.v2.draft.json");
+const draftPath = path.resolve(here, "../ZerOS-PRO/Hardware/Machine/MachineSpec.v2.draft.json");
 assert.ok(!fs.existsSync(draftPath), "MachineSpec v2 draft must not exist");
 assert.equal(base.schema, "zeros.machine.spec/1");
 assert.equal(base.clock.source, "host-monotonic-ns");

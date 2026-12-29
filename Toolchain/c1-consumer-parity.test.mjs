@@ -128,7 +128,7 @@ for (const [name, entry] of nativeEscapes) {
 for (const name of ["move", "spread", "repeat", "span", "scanv", "compare", "sum16", "prod", "mac", "wxor"]) {
   assert.ok(nativeEscapes.has(name), `NativeImage escape missing ${name}`);
 }
-const nativeEscapeSource = read("ZEROS-PRO/Hardware/Cpu/Enum/NativeEscape.ts");
+const nativeEscapeSource = read("ZerOS-PRO/Hardware/Cpu/Enum/NativeEscape.ts");
 const aritySource = tableEntries(nativeEscapeSource, "export function nativeEscapeArity", "return null;");
 for (const constant of ["NativeEscapeProd", "NativeEscapeMac", "NativeEscapeWxor", "NativeEscapeSum16"]) {
   assert.ok(aritySource.includes(constant), `nativeEscapeArity missing ${constant}`);

@@ -159,7 +159,7 @@ const { outputFiles } = await build({
       export { ZerOS as Wire } from "./Structure/NicWire";
       export { ZerOS as Runtime } from "./Bootstrap/NicRuntime";
       export { ZerOS as Provider } from "./Provider/ReferenceNicProvider";`,
-    resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Nic"),
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Nic"),
     sourcefile: "f1-multiqueue-entry.ts",
   },
   bundle: true,

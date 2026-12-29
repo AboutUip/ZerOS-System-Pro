@@ -11,11 +11,11 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const pipe = read("ZEROS-PRO/Kernel/Fs/pipe.obr");
-const header = read("ZEROS-PRO/Kernel/Fs/pipe.mr");
-const bench = read("ZEROS-PRO/Kernel/Test/bench.obr");
-const machine = read("ZEROS-PRO/Kernel/Mm/machine.mr");
-const spec = JSON.parse(read("ZEROS-PRO/Hardware/Machine/MachineSpec.json"));
+const pipe = read("ZerOS-PRO/Kernel/Fs/pipe.obr");
+const header = read("ZerOS-PRO/Kernel/Fs/pipe.mr");
+const bench = read("ZerOS-PRO/Kernel/Test/bench.obr");
+const machine = read("ZerOS-PRO/Kernel/Mm/machine.mr");
+const spec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
 const generator = read("Toolchain/gen-machine-layout.mjs");
 
 /* Old fixed caps, fixed layout region and fixed 4 KiB threshold leave the main path. */

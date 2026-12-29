@@ -812,10 +812,10 @@ export function computeFirstFlightStopAndWait(frames) {
 /* ------------------------------- capabilities ------------------------------ */
 
 function variantPaths(root) {
-  const nasRoot = path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root");
+  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
   return {
     root,
-    nasServer: path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
+    nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
     tempRoot: path.join(nasRoot, "temp"),
     tmpRoot: path.join(nasRoot, "tmp"),
@@ -825,10 +825,10 @@ function variantPaths(root) {
     kernel: path.join(nasRoot, "kernel", "start"),
     osSh: path.join(nasRoot, "os", "sh"),
     tcpSource: path.join(root, "Driver", "Nic", "tcp.obr"),
-    nicMainSource: path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "src", "main.rs"),
-    nicZnc2Source: path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "src", "znc2.rs"),
-    nicSwitchSource: path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "src", "switch.rs"),
-    nicWireSource: path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "src", "wire.rs"),
+    nicMainSource: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "main.rs"),
+    nicZnc2Source: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "znc2.rs"),
+    nicSwitchSource: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "switch.rs"),
+    nicWireSource: path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "src", "wire.rs"),
     obrc: path.join(root, "Compiler", "ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc"),
   };
 }
@@ -838,7 +838,7 @@ function hostPathForGuest(root, guestPath) {
   if (!normalized.startsWith("/")) throw new Error(`guest path must be absolute: ${guestPath}`);
   if (normalized.includes("..")) throw new Error(`guest path escapes root: ${guestPath}`);
   const relative = normalized.slice(1).split("/").filter((part) => part.length > 0);
-  return path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root", ...relative);
+  return path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", ...relative);
 }
 
 function fileInfo(file) {
@@ -931,8 +931,8 @@ function findNicBinaryForRoot(options, root, variant) {
   }
   const exe = process.platform === "win32" ? "zeros-nic.exe" : "zeros-nic";
   const candidates = [
-    path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release", exe),
-    path.join(root, "ZEROS-PRO", "Hardware", "Nic", "Server", "target", "release", exe),
+    path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "x86_64-pc-windows-gnu", "release", exe),
+    path.join(root, "ZerOS-PRO", "Hardware", "Nic", "Server", "target", "release", exe),
     path.join(root, "Tools", "nic", exe),
   ];
   for (const candidate of candidates) {

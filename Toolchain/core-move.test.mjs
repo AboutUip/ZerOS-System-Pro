@@ -12,8 +12,8 @@ import { build } from "esbuild";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const core = fs.readFileSync(path.join(repo, "ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts"), "utf8");
-const runtime = fs.readFileSync(path.join(repo, "ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts"), "utf8");
+const core = fs.readFileSync(path.join(repo, "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts"), "utf8");
+const runtime = fs.readFileSync(path.join(repo, "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts"), "utf8");
 const strip = (text) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
 const coreCode = strip(core);
 const runtimeCode = strip(runtime);

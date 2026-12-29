@@ -430,8 +430,8 @@ async function loadNative(root, toolchainRoot) {
   const { outputFiles } = await build({
     stdin: {
       contents: `export { ZerOS as NativeRoot } from "./ZerOS-PRO/Hardware/Cpu/Native/NativeRun.ts";
-        export { ZerOS as StateRoot } from "./ZEROS-PRO/Hardware/Cpu/Structure/NativeState.ts";
-        export { ZerOS as ChecksumRoot } from "./ZEROS-PRO/Hardware/Memory/Checksum.ts";`,
+        export { ZerOS as StateRoot } from "./ZerOS-PRO/Hardware/Cpu/Structure/NativeState.ts";
+        export { ZerOS as ChecksumRoot } from "./ZerOS-PRO/Hardware/Memory/Checksum.ts";`,
       resolveDir: root,
       sourcefile: "nic-shaped-link-entry.ts",
     },

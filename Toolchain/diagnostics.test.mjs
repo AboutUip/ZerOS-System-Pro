@@ -37,7 +37,7 @@ const { outputFiles } = await build({
       export const debugMap = DebugMap.Hardware.Debug;
       export const debugLog = DebugLog.Hardware.Debug;
       export const delivery = Delivery.Hardware.Motherboard;`,
-    resolveDir: path.resolve(here, "../ZEROS-PRO/Hardware/Diagnostics"),
+    resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware/Diagnostics"),
     sourcefile: "diagnostics-test-entry.ts",
   },
   bundle: true,

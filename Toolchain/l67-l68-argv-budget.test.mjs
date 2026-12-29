@@ -13,21 +13,21 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const parse = read("ZEROS-PRO/Resource/App/sh/Parse/parse.obr");
-const parseMr = read("ZEROS-PRO/Resource/App/sh/Parse/parse.mr");
-const expand = read("ZEROS-PRO/Resource/App/sh/Expand/expand.obr");
-const env = read("ZEROS-PRO/Resource/App/sh/Env/env.obr");
-const envMr = read("ZEROS-PRO/Resource/App/sh/Env/env.mr");
-const span = read("ZEROS-PRO/Resource/App/sh/Layout/span.obr");
-const spanMr = read("ZEROS-PRO/Resource/App/sh/Layout/span.mr");
-const run = read("ZEROS-PRO/Resource/App/sh/Run/run.obr");
-const bcmd = read("ZEROS-PRO/Resource/App/sh/Builtin/bcmd.obr");
-const bvar = read("ZEROS-PRO/Resource/App/sh/Builtin/bvar.obr");
-const bcore = read("ZEROS-PRO/Resource/App/sh/Builtin/bcore.obr");
-const sh = read("ZEROS-PRO/Resource/App/sh/sh.obr");
-const spawn = read("ZEROS-PRO/Kernel/Exec/spawn.obr");
+const parse = read("ZerOS-PRO/Resource/App/sh/Parse/parse.obr");
+const parseMr = read("ZerOS-PRO/Resource/App/sh/Parse/parse.mr");
+const expand = read("ZerOS-PRO/Resource/App/sh/Expand/expand.obr");
+const env = read("ZerOS-PRO/Resource/App/sh/Env/env.obr");
+const envMr = read("ZerOS-PRO/Resource/App/sh/Env/env.mr");
+const span = read("ZerOS-PRO/Resource/App/sh/Layout/span.obr");
+const spanMr = read("ZerOS-PRO/Resource/App/sh/Layout/span.mr");
+const run = read("ZerOS-PRO/Resource/App/sh/Run/run.obr");
+const bcmd = read("ZerOS-PRO/Resource/App/sh/Builtin/bcmd.obr");
+const bvar = read("ZerOS-PRO/Resource/App/sh/Builtin/bvar.obr");
+const bcore = read("ZerOS-PRO/Resource/App/sh/Builtin/bcore.obr");
+const sh = read("ZerOS-PRO/Resource/App/sh/sh.obr");
+const spawn = read("ZerOS-PRO/Kernel/Exec/spawn.obr");
 const argsCpp = read("Compiler/ObrCompiler/src/codegen/Args.cpp");
-const xargs = read("ZEROS-PRO/Resource/Bin/xargs.obr");
+const xargs = read("ZerOS-PRO/Resource/Bin/xargs.obr");
 
 /* L67 parser: dynamic lists/commands/arguments/words, no old shared layouts. */
 for (const retired of [

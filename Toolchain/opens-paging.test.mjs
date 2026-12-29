@@ -11,14 +11,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const opens = read("ZEROS-PRO/Kernel/Fs/opens.obr");
-const opensHeader = read("ZEROS-PRO/Kernel/Fs/opens.mr");
-const lsof = read("ZEROS-PRO/Resource/Bin/lsof.obr");
+const opens = read("ZerOS-PRO/Kernel/Fs/opens.obr");
+const opensHeader = read("ZerOS-PRO/Kernel/Fs/opens.mr");
+const lsof = read("ZerOS-PRO/Resource/Bin/lsof.obr");
 const procLib = read("Compiler/ObrCompiler/lib/obr/proc/proc.obr");
 const procHeader = read("Compiler/ObrCompiler/lib/obr/proc/proc.mr");
-const guestsvc = read("ZEROS-PRO/Kernel/Exec/guestsvc.obr");
-const fd = read("ZEROS-PRO/Kernel/Fs/fd.obr");
-const fdHeader = read("ZEROS-PRO/Kernel/Fs/fd.mr");
+const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
+const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
+const fdHeader = read("ZerOS-PRO/Kernel/Fs/fd.mr");
 
 /* Old per-listing caps leave opens.obr and lsof.obr. */
 for (const needle of ["pid <= 128L", "slot < 32L", "rows < 64L", "long cap = 4096L", "if (n > 48)", "cap = 4096L"]) {

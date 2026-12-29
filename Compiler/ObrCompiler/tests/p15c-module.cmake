@@ -76,7 +76,7 @@ expect_ok("平铺 leaf 清单链接"
   NO_ZDLL
   COMMAND "${OBRC}" --legacy "${ex}/p15c/flat/use-flat.obr" -o "${WORK}/use-flat")
 expect_ok("import obr.sys 仍解析 obr.sys.mr"
-  COMMAND "${OBRC}" --legacy "${fix}/use-sys.obr" -I "${sys}" -I "${REPO}/ZEROS-PRO/Hardware/Memory" -I "${REPO}/ZEROS-PRO/Hardware/Motherboard" -o "${WORK}/use-sys")
+  COMMAND "${OBRC}" --legacy "${fix}/use-sys.obr" -I "${sys}" -I "${REPO}/ZerOS-PRO/Hardware/Memory" -I "${REPO}/ZerOS-PRO/Hardware/Motherboard" -o "${WORK}/use-sys")
 expect_ok("显式交出平铺实现，不靠清单"
   COMMAND "${OBRC}" --legacy "${fix}/nomanifest/use.obr" "${fix}/nomanifest/lib/a.obr" -o "${WORK}/explicit")
 expect_ok("旧平铺 const_header"

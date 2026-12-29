@@ -11,9 +11,9 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
-const runtime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-const dispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-const native = read("ZEROS-PRO/Hardware/Cpu/Native/NativeCore.ts");
+const runtime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const dispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
+const native = read("ZerOS-PRO/Hardware/Cpu/Native/NativeCore.ts");
 
 /* L29: 1 ms native slice, periodic preemption check, no supervisor 2500 cap. */
 assert.match(native, /const sliceMs = 1;/);

@@ -12,13 +12,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const consoleSource = read("ZEROS-PRO/Kernel/Fs/console.obr");
-const consoleHeader = read("ZEROS-PRO/Kernel/Fs/console.mr");
-const scrollSource = read("ZEROS-PRO/Kernel/Fs/conscroll.obr");
-const scrollHeader = read("ZEROS-PRO/Kernel/Fs/conscroll.mr");
-const bench = read("ZEROS-PRO/Kernel/Test/bench.obr");
-const machine = read("ZEROS-PRO/Kernel/Mm/machine.mr");
-const spec = JSON.parse(read("ZEROS-PRO/Hardware/Machine/MachineSpec.json"));
+const consoleSource = read("ZerOS-PRO/Kernel/Fs/console.obr");
+const consoleHeader = read("ZerOS-PRO/Kernel/Fs/console.mr");
+const scrollSource = read("ZerOS-PRO/Kernel/Fs/conscroll.obr");
+const scrollHeader = read("ZerOS-PRO/Kernel/Fs/conscroll.mr");
+const bench = read("ZerOS-PRO/Kernel/Test/bench.obr");
+const machine = read("ZerOS-PRO/Kernel/Mm/machine.mr");
+const spec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
 const generator = read("Toolchain/gen-machine-layout.mjs");
 const machineEntryPath = path.join(repo, "dev/Debug/headless-boot/lib/machine-entry.ts");
 const g2E2ePath = path.join(repo, "dev/Debug/headless-boot/g2-console-e2e.mjs");
@@ -101,28 +101,28 @@ assert.ok(bench.includes("import console;"));
 
 /* Dependent kernel tables follow consoleCapacity()/dynamic arrays instead of fixed 8. */
 for (const file of [
-  "ZEROS-PRO/Kernel/Sys/session.obr",
-  "ZEROS-PRO/Kernel/Proc/terminals.obr",
-  "ZEROS-PRO/Kernel/Fs/fd.obr",
-  "ZEROS-PRO/Kernel/Fs/termtheme.obr",
-  "ZEROS-PRO/Kernel/Fs/conline.obr",
-  "ZEROS-PRO/Kernel/Fs/vfs/Node.obr",
-  "ZEROS-PRO/Kernel/Fs/vfs/Init.obr",
-  "ZEROS-PRO/Kernel/Sys/auth.obr",
+  "ZerOS-PRO/Kernel/Sys/session.obr",
+  "ZerOS-PRO/Kernel/Proc/terminals.obr",
+  "ZerOS-PRO/Kernel/Fs/fd.obr",
+  "ZerOS-PRO/Kernel/Fs/termtheme.obr",
+  "ZerOS-PRO/Kernel/Fs/conline.obr",
+  "ZerOS-PRO/Kernel/Fs/vfs/Node.obr",
+  "ZerOS-PRO/Kernel/Fs/vfs/Init.obr",
+  "ZerOS-PRO/Kernel/Sys/auth.obr",
 ]) {
   assert.ok(!read(file).includes("ConsoleCapacity"), `${file} has no fixed ConsoleCapacity`);
 }
-assert.ok(read("ZEROS-PRO/Kernel/Sys/session.obr").includes("sessionSlots(long need)"));
-assert.ok(read("ZEROS-PRO/Kernel/Sys/auth.obr").includes("consoleCapacity()"));
-assert.ok(read("ZEROS-PRO/Kernel/Fs/fd.obr").includes("index >= consoleCapacity()"));
-assert.ok(read("ZEROS-PRO/Kernel/Fs/vfs/Node.obr").includes("consoleCapacity() * 56L"));
-assert.ok(read("ZEROS-PRO/Kernel/Fs/vfs/Init.obr").includes("consoleCapacity() * 56L"));
-assert.ok(read("ZEROS-PRO/Kernel/Fs/termtheme.obr").includes("long slots = consoleCapacity();"));
-assert.ok(read("ZEROS-PRO/Kernel/Fs/conline.obr").includes("conlineParked(long need)"));
-assert.ok(read("ZEROS-PRO/Kernel/Proc/terminals.obr").includes("terminalTables(long need)"));
-assert.ok(read("ZEROS-PRO/Kernel/Proc/terminals.obr").includes("terminalBump(long mode, long value)"));
-assert.ok(read("ZEROS-PRO/Kernel/Proc/terminals.obr").includes("terminalBase(long slot)"));
-assert.ok(read("ZEROS-PRO/Kernel/Test/conscroll-check.obr").includes("conScrollBindLayout(Ring, 8L, 128L)"));
+assert.ok(read("ZerOS-PRO/Kernel/Sys/session.obr").includes("sessionSlots(long need)"));
+assert.ok(read("ZerOS-PRO/Kernel/Sys/auth.obr").includes("consoleCapacity()"));
+assert.ok(read("ZerOS-PRO/Kernel/Fs/fd.obr").includes("index >= consoleCapacity()"));
+assert.ok(read("ZerOS-PRO/Kernel/Fs/vfs/Node.obr").includes("consoleCapacity() * 56L"));
+assert.ok(read("ZerOS-PRO/Kernel/Fs/vfs/Init.obr").includes("consoleCapacity() * 56L"));
+assert.ok(read("ZerOS-PRO/Kernel/Fs/termtheme.obr").includes("long slots = consoleCapacity();"));
+assert.ok(read("ZerOS-PRO/Kernel/Fs/conline.obr").includes("conlineParked(long need)"));
+assert.ok(read("ZerOS-PRO/Kernel/Proc/terminals.obr").includes("terminalTables(long need)"));
+assert.ok(read("ZerOS-PRO/Kernel/Proc/terminals.obr").includes("terminalBump(long mode, long value)"));
+assert.ok(read("ZerOS-PRO/Kernel/Proc/terminals.obr").includes("terminalBase(long slot)"));
+assert.ok(read("ZerOS-PRO/Kernel/Test/conscroll-check.obr").includes("conScrollBindLayout(Ring, 8L, 128L)"));
 
 /* MachineSpec/layout generator retire fixed geometry/layout fields and expose the dynamic arena. */
 assert.ok(!("cols" in spec.console) && !("rows" in spec.console));
@@ -142,7 +142,7 @@ assert.ok(!generator.includes("consoleCols"));
 assert.ok(!generator.includes("consoleGridEndBits"));
 assert.ok(!generator.includes("memSlotTableOriginBits"));
 assert.ok(!generator.includes("memBodiesEndBits"));
-const windowCheck = read("ZEROS-PRO/Hardware/Cpu/Test/KernelWindowCheck.ts");
+const windowCheck = read("ZerOS-PRO/Hardware/Cpu/Test/KernelWindowCheck.ts");
 assert.ok(windowCheck.includes("Machine.ConsoleArenaBits"));
 assert.ok(windowCheck.includes("Machine.ConsoleArenaEndBits"));
 assert.ok(!windowCheck.includes("Machine.GridEndBits"));
@@ -159,7 +159,7 @@ if (machineEntry !== null && g2E2e !== null) {
   assert.ok(g2E2e.includes("537919488 + 13504"));
   assert.ok(!g2E2e.includes("3000000"));
 }
-const coreDispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
+const coreDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
 assert.ok(coreDispatch.includes("Machine.ConsoleArenaOriginBits"));
 assert.ok(coreDispatch.includes("Machine.ConsoleArenaBits"));
 assert.ok(!coreDispatch.includes("Machine.ConsoleGridEndBits"));

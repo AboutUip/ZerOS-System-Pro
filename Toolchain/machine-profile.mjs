@@ -2,7 +2,7 @@
 /**
  * Worker-core machine profile resolver/emitter.
  *
- * Resolves a profile from ZEROS-PRO/Hardware/Machine/MachineProfiles.json on
+ * Resolves a profile from ZerOS-PRO/Hardware/Machine/MachineProfiles.json on
  * top of the live 16-core MachineSpec.json (same merge semantics as
  * Toolchain/capacity-profile.test.mjs), validates the fixed boot role map,
  * derives the spawnable worker cores 4..N-1, and produces the profile-specific
@@ -53,11 +53,11 @@ export const ROLE_MODEL = Object.freeze({
   firstWorkerCore: 4,
 });
 
-const PROFILE_REL = "ZEROS-PRO/Hardware/Machine/MachineProfiles.json";
-const SPEC_REL = "ZEROS-PRO/Hardware/Machine/MachineSpec.json";
-const BRINGUP_REL = "ZEROS-PRO/Hardware/Machine/BringupSpec.json";
-const CORES_SPEC_REL = "ZEROS-PRO/Hardware/Machine/MachineSpec.cores.json";
-const CORES_BRINGUP_REL = "ZEROS-PRO/Hardware/Machine/BringupSpec.cores.json";
+const PROFILE_REL = "ZerOS-PRO/Hardware/Machine/MachineProfiles.json";
+const SPEC_REL = "ZerOS-PRO/Hardware/Machine/MachineSpec.json";
+const BRINGUP_REL = "ZerOS-PRO/Hardware/Machine/BringupSpec.json";
+const CORES_SPEC_REL = "ZerOS-PRO/Hardware/Machine/MachineSpec.cores.json";
+const CORES_BRINGUP_REL = "ZerOS-PRO/Hardware/Machine/BringupSpec.cores.json";
 const PROVENANCE_FILE = "profile-provenance.json";
 
 function fail(message) {
@@ -417,7 +417,7 @@ export function writeProfileToRoot(profileName, targetRoot, options = {}) {
   }
   const resolved = resolveProfile(profileName, { repoRoot });
   const bundle = emitBundle(resolved);
-  const machineDir = path.join(root, "ZEROS-PRO", "Hardware", "Machine");
+  const machineDir = path.join(root, "ZerOS-PRO", "Hardware", "Machine");
   fs.mkdirSync(machineDir, { recursive: true });
   const files = [];
   const writeOne = (fileName, value) => {
@@ -453,7 +453,7 @@ export function usage() {
     "Options:",
     "  --list                  Print profiles and validation status as JSON (no writes)",
     "  --emit=<profile>        Emit profile configs/provenance as JSON when no destination is given",
-    "  --out-root=<dir>        With --emit, write configs into <dir>/ZEROS-PRO/Hardware/Machine",
+    "  --out-root=<dir>        With --emit, write configs into <dir>/ZerOS-PRO/Hardware/Machine",
     "  --root=<dir>            Alias for --out-root with --emit; source repo with --list",
     "  --repo=<dir>            Source repo for MachineProfiles.json/MachineSpec.json templates",
     "  --allow-live-root       Explicitly allow writing configs into the live source root (not for tests)",

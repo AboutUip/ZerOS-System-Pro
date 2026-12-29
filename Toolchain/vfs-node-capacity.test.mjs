@@ -12,12 +12,12 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const node = read("ZEROS-PRO/Kernel/Fs/vfs/Node.obr");
-const vfs = read("ZEROS-PRO/Kernel/Fs/vfs.mr");
-const init = read("ZEROS-PRO/Kernel/Fs/vfs/Init.obr");
-const nasfd = read("ZEROS-PRO/Kernel/Fs/nasfd.obr");
-const pathSource = read("ZEROS-PRO/Kernel/Fs/vfs/Path.obr");
-const bench = read("ZEROS-PRO/Kernel/Test/bench.obr");
+const node = read("ZerOS-PRO/Kernel/Fs/vfs/Node.obr");
+const vfs = read("ZerOS-PRO/Kernel/Fs/vfs.mr");
+const init = read("ZerOS-PRO/Kernel/Fs/vfs/Init.obr");
+const nasfd = read("ZerOS-PRO/Kernel/Fs/nasfd.obr");
+const pathSource = read("ZerOS-PRO/Kernel/Fs/vfs/Path.obr");
+const bench = read("ZerOS-PRO/Kernel/Test/bench.obr");
 
 /* Old fixed 512 table / 512 scan end / fixed 64-byte node name region are gone. */
 for (const bad of [

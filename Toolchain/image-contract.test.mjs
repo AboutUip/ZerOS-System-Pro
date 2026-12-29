@@ -20,7 +20,7 @@ const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
 const { outputFiles } = await build({
-  entryPoints: [path.resolve(repo, "ZEROS-PRO/Hardware/Cpu/Native/ImageContract.ts")],
+  entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Cpu/Native/ImageContract.ts")],
   bundle: true,
   write: false,
   format: "esm",
@@ -420,19 +420,19 @@ for (const mib of [2, 16, 32, 64]) {
 /* 5. Consumer integration: Boot/Kernel/System/Sandbox/CPU/provision/install   */
 /* -------------------------------------------------------------------------- */
 
-const boot = read("ZEROS-PRO/Boot/Load.obr");
-const loader = read("ZEROS-PRO/Kernel/Exec/loader.obr");
-const dynbind = read("ZEROS-PRO/Kernel/Exec/dynbind.obr");
-const imagecheck = read("ZEROS-PRO/Kernel/Exec/imagecheck.obr");
-const systemLoader = read("ZEROS-PRO/System/Loader/loader.obr");
-const cpuRuntime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
-const cpuDispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
-const coreDispatch = read("ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
-const sandboxRuntime = read("ZEROS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts");
-const provision = read("ZEROS-PRO/Hardware/Nas/Server/provision.mjs");
+const boot = read("ZerOS-PRO/Boot/Load.obr");
+const loader = read("ZerOS-PRO/Kernel/Exec/loader.obr");
+const dynbind = read("ZerOS-PRO/Kernel/Exec/dynbind.obr");
+const imagecheck = read("ZerOS-PRO/Kernel/Exec/imagecheck.obr");
+const systemLoader = read("ZerOS-PRO/System/Loader/loader.obr");
+const cpuRuntime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const cpuDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts");
+const coreDispatch = read("ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts");
+const sandboxRuntime = read("ZerOS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts");
+const provision = read("ZerOS-PRO/Hardware/Nas/Server/provision.mjs");
 const releaseCheck = read("Toolchain/release-check.mjs");
 const plan = read("Toolchain/Build/Plan.mjs");
-const buildGuest = read("ZEROS-PRO/Hardware/Nas/Server/build-guest.mjs");
+const buildGuest = read("ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs");
 const vite = read("Toolchain/vite.config.ts");
 
 for (const [name, source] of [
@@ -472,7 +472,7 @@ assert.ok(cpuDispatch.includes("inspectImage(image, {"));
 assert.ok(coreDispatch.includes("Machine.ImageBudgetOctets"));
 assert.ok(sandboxRuntime.includes("ImageContractRoot.Hardware.Cpu.inspectImage"));
 assert.ok(sandboxRuntime.includes("validateImage(octets: Uint8Array): ImageInspection"));
-const provisionImages = read("ZEROS-PRO/Hardware/Nas/Server/provision-images.mjs");
+const provisionImages = read("ZerOS-PRO/Hardware/Nas/Server/provision-images.mjs");
 assert.ok(provision.includes("provision-images.mjs") && provision.includes("validateProvisionedImages"));
 assert.ok(provisionImages.includes("validateRootfsImages") && provisionImages.includes("validateProvisionedImages"));
 assert.ok(provisionImages.includes("inspectProvisionedImages"));

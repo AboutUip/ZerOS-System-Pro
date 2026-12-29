@@ -25,7 +25,7 @@ const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 fs.mkdirSync(path.join(repo, "dev", "tmp"), { recursive: true });
 const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w42-c1loop-"));
 
@@ -35,7 +35,7 @@ async function loadRuntime() {
       contents: `import { ZerOS as CoreRoot } from "./Native/Zcp3Core";
         import { ZerOS as RuntimeRoot } from "./Native/ZbinRuntime";
         export const Runtime = RuntimeRoot.Hardware.Cpu;`,
-      resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+      resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
       sourcefile: "w42-c1loop-entry.ts",
     },
     bundle: true, write: false, format: "esm", platform: "node", target: "es2022",

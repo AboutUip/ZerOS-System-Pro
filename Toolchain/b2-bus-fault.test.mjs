@@ -16,7 +16,7 @@ import {
   Zxd2StatusOk,
   Zxd2StatusTimeout,
   createZxd2Flow,
-} from "../ZEROS-PRO/Hardware/Nas/Server/nas-flow.mjs";
+} from "../ZerOS-PRO/Hardware/Nas/Server/nas-flow.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -93,7 +93,7 @@ const { outputFiles } = await build({
       export const createZirq1Controller = Irq.createZirq1Controller;
       export const ZIRQ2_VECTOR_BASE = Irq.ZIRQ2_VECTOR_BASE;
       export const createIrqWaitTable = IrqWait.createIrqWaitTable;`,
-    resolveDir: path.join(repo, "ZEROS-PRO/Hardware"),
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware"),
     sourcefile: "b2-bus-fault-entry.ts",
   },
   bundle: true,

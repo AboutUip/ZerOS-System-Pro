@@ -388,8 +388,8 @@ try {
     logLevel: "warning",
   };
   for (const [name, entry] of [
-    ["CpuDispatch", "ZEROS-PRO/Hardware/Cpu/Host/CpuDispatch.ts"],
-    ["CoreDispatch", "ZEROS-PRO/Hardware/Cpu/Host/CoreDispatch.ts"],
+    ["CpuDispatch", "ZerOS-PRO/Hardware/Cpu/Host/CpuDispatch.ts"],
+    ["CoreDispatch", "ZerOS-PRO/Hardware/Cpu/Host/CoreDispatch.ts"],
   ]) {
     await build({ ...shared, entryPoints: [path.resolve(repo, entry)], outfile: path.join(workerWork, `${name}.mjs`) });
   }
@@ -652,7 +652,7 @@ parentPort.postMessage({ kind: "ready" });
           import { ZerOS as SandboxRoot } from "../Sandbox/Bootstrap/SandboxRuntime";
           export const Runtime = RuntimeRoot.Hardware.Cpu;
           export const Sandbox = SandboxRoot.Hardware.Sandbox;`,
-        resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+        resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
         sourcefile: "w34-runtime-sandbox-entry.ts",
       },
       bundle: true,

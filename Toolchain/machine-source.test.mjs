@@ -48,7 +48,7 @@ const coreOutputs = [
 /* Retired/old entries must not remain in the active source tree. */
 const toolchainEntries = fs.readdirSync(path.join(repo, "Toolchain"));
 assert.equal(toolchainEntries.some((name) => /^gen-p2b8-layout/.test(name)), false, "retired gen-p2b8-layout* entry absent");
-assert.equal(fs.existsSync(path.join(repo, "ZEROS-PRO/Hardware/Machine/MachineSpec.v2.draft.json")), false, "v2 draft absent");
+assert.equal(fs.existsSync(path.join(repo, "ZerOS-PRO/Hardware/Machine/MachineSpec.v2.draft.json")), false, "v2 draft absent");
 const machineSpec = JSON.parse(read(machineSpecRel));
 const bringupSpec = JSON.parse(read(bringupSpecRel));
 const coresSpec = JSON.parse(read(coresSpecRel));

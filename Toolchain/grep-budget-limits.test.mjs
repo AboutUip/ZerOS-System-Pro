@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const grep = fs.readFileSync(path.join(repo, "ZEROS-PRO/Resource/Bin/grep.obr"), "utf8");
+const grep = fs.readFileSync(path.join(repo, "ZerOS-PRO/Resource/Bin/grep.obr"), "utf8");
 
 for (const retired of [
   "patMax()", "patTextMax()", "fileTextMax()", "lineMax()", "chunkMax()",

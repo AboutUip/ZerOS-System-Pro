@@ -12,10 +12,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const fd = read("ZEROS-PRO/Kernel/Fs/fd.obr");
-const fdHeader = read("ZEROS-PRO/Kernel/Fs/fd.mr");
-const bench = read("ZEROS-PRO/Kernel/Test/bench.obr");
-const auth = read("ZEROS-PRO/Kernel/Sys/auth.obr");
+const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
+const fdHeader = read("ZerOS-PRO/Kernel/Fs/fd.mr");
+const bench = read("ZerOS-PRO/Kernel/Test/bench.obr");
+const auth = read("ZerOS-PRO/Kernel/Sys/auth.obr");
 
 /* No fixed old caps or CLOEXEC id packing. */
 assert.ok(!fd.includes("new array[FdSlot](256)"), "FD table is not fixed to 256 slots");

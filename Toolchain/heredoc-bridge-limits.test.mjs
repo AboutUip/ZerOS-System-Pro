@@ -14,20 +14,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const parse = read("ZEROS-PRO/Resource/App/sh/Parse/parse.obr");
-const parseMr = read("ZEROS-PRO/Resource/App/sh/Parse/parse.mr");
-const run = read("ZEROS-PRO/Resource/App/sh/Run/run.obr");
-const runMr = read("ZEROS-PRO/Resource/App/sh/Run/run.mr");
-const sh = read("ZEROS-PRO/Resource/App/sh/sh.obr");
-const editCheck = read("ZEROS-PRO/Resource/App/sh/edit-check.obr");
-const span = read("ZEROS-PRO/Resource/App/sh/Layout/span.obr");
-const spanMr = read("ZEROS-PRO/Resource/App/sh/Layout/span.mr");
-const bjob = read("ZEROS-PRO/Resource/App/sh/Builtin/bjob.obr");
-const shellbridge = read("ZEROS-PRO/Kernel/Drv/shellbridge.obr");
-const hostsh = read("ZEROS-PRO/Resource/Bin/hostsh.obr");
-const shellConfig = read("ZEROS-PRO/Hardware/Shell/Config/ShellConfig.ts");
-const serve = read("ZEROS-PRO/Hardware/Shell/Server/serve.mjs");
-const usage = read("ZEROS-PRO/Hardware/Shell/Docs/Usage.md");
+const parse = read("ZerOS-PRO/Resource/App/sh/Parse/parse.obr");
+const parseMr = read("ZerOS-PRO/Resource/App/sh/Parse/parse.mr");
+const run = read("ZerOS-PRO/Resource/App/sh/Run/run.obr");
+const runMr = read("ZerOS-PRO/Resource/App/sh/Run/run.mr");
+const sh = read("ZerOS-PRO/Resource/App/sh/sh.obr");
+const editCheck = read("ZerOS-PRO/Resource/App/sh/edit-check.obr");
+const span = read("ZerOS-PRO/Resource/App/sh/Layout/span.obr");
+const spanMr = read("ZerOS-PRO/Resource/App/sh/Layout/span.mr");
+const bjob = read("ZerOS-PRO/Resource/App/sh/Builtin/bjob.obr");
+const shellbridge = read("ZerOS-PRO/Kernel/Drv/shellbridge.obr");
+const hostsh = read("ZerOS-PRO/Resource/Bin/hostsh.obr");
+const shellConfig = read("ZerOS-PRO/Hardware/Shell/Config/ShellConfig.ts");
+const serve = read("ZerOS-PRO/Hardware/Shell/Server/serve.mjs");
+const usage = read("ZerOS-PRO/Hardware/Shell/Docs/Usage.md");
 
 /* Parser metadata is a heap linked list; no fixed total/per-command/word caps. */
 const takeHere = parse.slice(parse.indexOf("deRfun takeHere("), parse.indexOf("/* hdWait 为 1"));
@@ -85,7 +85,7 @@ assert.ok(serve.includes("if (command === null || command.length < 1)"), "server
 assert.equal(usage.includes("长于 8192"), false, "usage docs no longer claim 8192 character rejection");
 
 /* Real host bridge behavior across >8192 and >65535 command lengths. */
-const { startShellServer } = await import(pathToFileURL(path.join(repo, "ZEROS-PRO/Hardware/Shell/Server/serve.mjs")).href);
+const { startShellServer } = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Shell/Server/serve.mjs")).href);
 const listening = await startShellServer(0);
 function requestExec(port, requestPath, method = "GET") {
   return new Promise((resolve, reject) => {

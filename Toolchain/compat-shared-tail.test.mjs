@@ -14,7 +14,7 @@ const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
 const { outputFiles } = await build({
-  entryPoints: [path.resolve(repo, "ZEROS-PRO/Hardware/Cpu/Structure/CompatOwners.ts")],
+  entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Cpu/Structure/CompatOwners.ts")],
   bundle: true,
   write: false,
   format: "esm",
@@ -48,7 +48,7 @@ assert.equal(owners.count(), 0);
 owners.clear();
 assert.equal(owners.count(), 0);
 
-const runtime = read("ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
+const runtime = read("ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts");
 assert.equal(/\bcompatOwner\b/.test(runtime), false, "single machine-wide compatOwner retired");
 assert.equal(runtime.includes("全机同时一份"), false, "runtime no longer claims one compat task per machine");
 assert.ok(runtime.includes("const compatOwners = new CompatOwnersRoot.Hardware.Cpu.CompatOwners();"));
@@ -67,12 +67,12 @@ const capture = runtime.slice(runtime.indexOf("async function captureContext("),
 assert.ok(capture.includes("if (compatOwners.has(target))"));
 const restore = runtime.slice(runtime.indexOf("async function restoreContext("), runtime.indexOf("async function restoreContext(") + 4000);
 assert.ok(restore.includes("compatOwners.has(target)"));
-const frame = read("ZEROS-PRO/Hardware/Cpu/Structure/CompatFrame.ts");
+const frame = read("ZerOS-PRO/Hardware/Cpu/Structure/CompatFrame.ts");
 assert.equal(frame.includes("全机只有一份兼容任务"), false);
 assert.ok(frame.includes("多个兼容任务共享尾区"));
 
 /* Tail size comes from MachineSpec config and changes derived layout, not a frozen literal. */
-const spec = JSON.parse(read("ZEROS-PRO/Hardware/Machine/MachineSpec.json"));
+const spec = JSON.parse(read("ZerOS-PRO/Hardware/Machine/MachineSpec.json"));
 const baseLayout = derive(spec);
 const alt = structuredClone(spec);
 alt.compat.spaceBytes = 8 * 1024 * 1024;

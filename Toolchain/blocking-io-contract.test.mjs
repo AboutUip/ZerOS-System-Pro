@@ -15,14 +15,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/gu, "\n");
 
-const dispatch = read("ZEROS-PRO/Kernel/Sys/dispatch.obr");
-const park = read("ZEROS-PRO/Kernel/Sched/park.obr");
-const parkMr = read("ZEROS-PRO/Kernel/Sched/park.mr");
-const fd = read("ZEROS-PRO/Kernel/Fs/fd.obr");
-const guestsvc = read("ZEROS-PRO/Kernel/Exec/guestsvc.obr");
-const user = read("ZEROS-PRO/Kernel/Sys/user.obr");
+const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
+const park = read("ZerOS-PRO/Kernel/Sched/park.obr");
+const parkMr = read("ZerOS-PRO/Kernel/Sched/park.mr");
+const fd = read("ZerOS-PRO/Kernel/Fs/fd.obr");
+const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
+const user = read("ZerOS-PRO/Kernel/Sys/user.obr");
 const procMr = read("Compiler/ObrCompiler/lib/obr/proc/proc.mr");
-const docs = read("ZEROS-PRO/Kernel/Docs/README.md");
+const docs = read("ZerOS-PRO/Kernel/Docs/README.md");
 
 /* One service predicate owns which guest services park on -11 and which are writes. */
 assert.ok(parkMr.includes("deRfun parkGuestIo(long service): long;"));
@@ -89,13 +89,13 @@ assert.ok(interruptAt >= 0 && dispatch.indexOf("parkForget(core);", interruptAt)
 /* Commands: no per-command EAGAIN retry/yield; short-write and EOF loops stay. */
 const cleanCommands = ["cat", "head", "tee", "wc"];
 for (const name of cleanCommands) {
-  const source = read(`ZEROS-PRO/Resource/Bin/${name}.obr`);
+  const source = read(`ZerOS-PRO/Resource/Bin/${name}.obr`);
   assert.equal(source.includes("obr.proc.yield"), false, `${name}.obr does not link yield for I/O retry`);
   assert.equal(/\byieldOnce\b/.test(source), false, `${name}.obr has no yieldOnce helper`);
   assert.equal(/\b14L\b/.test(source), false, `${name}.obr has no legacy +14 Again alias`);
   assert.equal(/\b-11L\b/.test(source), false, `${name}.obr has no user-visible -11 retry branch`);
 }
-const cat = read("ZEROS-PRO/Resource/Bin/cat.obr");
+const cat = read("ZerOS-PRO/Resource/Bin/cat.obr");
 assert.ok(cat.includes("long n = obr::stream::readInto(fd, offset, buf, cap);"));
 assert.ok(cat.includes("if (n < 0L) {"));
 assert.ok(cat.includes("long wrote = obr::stream::writeFrom(obr::stream::StandardOut, opt.outOff, base + done * 8L, chunk);"));
@@ -103,7 +103,7 @@ assert.ok(cat.includes("if (wrote < 0L) {"));
 assert.ok(cat.includes("opt.outOff = opt.outOff + wrote;") && cat.includes("done = done + wrote;"),
   "cat still advances through short writes");
 
-const tail = read("ZEROS-PRO/Resource/Bin/tail.obr");
+const tail = read("ZerOS-PRO/Resource/Bin/tail.obr");
 const tailReadSome = tail.slice(tail.indexOf("deRfun readSome("), tail.indexOf("deRfun emitBuf("));
 assert.equal(tailReadSome.includes("14L"), false, "tail readSome does not treat +14 as Again");
 assert.equal(tailReadSome.includes("-11L"), false, "tail readSome does not retry -11 in userland");
@@ -112,7 +112,7 @@ assert.ok(tail.includes("import obr.proc.yield;") && tail.includes("obr::yield::
 
 /* Sweep all guest resources for the retired dual Again comparison. */
 const legacyAgain = /(?:==\s*14L\s*\|\|[^\n;]*==\s*-11L|==\s*-11L\s*\|\|[^\n;]*==\s*14L)/;
-const resourceRoot = path.join(repo, "ZEROS-PRO/Resource");
+const resourceRoot = path.join(repo, "ZerOS-PRO/Resource");
 const stack = [resourceRoot];
 while (stack.length > 0) {
   const dir = stack.pop();

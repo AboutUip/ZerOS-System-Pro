@@ -14,16 +14,16 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const start = read("ZEROS-PRO/Kernel/Init/start.obr");
-const handoff = read("ZEROS-PRO/Kernel/Init/handoff.obr");
-const handoffMr = read("ZEROS-PRO/Kernel/Init/handoff.mr");
-const readinessMr = read("ZEROS-PRO/Kernel/Init/readiness.mr");
-const readiness = read("ZEROS-PRO/Kernel/Init/readiness.obr");
-const errMr = read("ZEROS-PRO/Kernel/Init/errscreen.mr");
-const errScreen = read("ZEROS-PRO/Kernel/Init/errscreen.obr");
-const board = read("ZEROS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
-const query = read("ZEROS-PRO/Hardware/Motherboard/Host/HardwareQuery.ts");
-const errorPictureSource = read("ZEROS-PRO/Hardware/Motherboard/Host/ErrorPicture.ts");
+const start = read("ZerOS-PRO/Kernel/Init/start.obr");
+const handoff = read("ZerOS-PRO/Kernel/Init/handoff.obr");
+const handoffMr = read("ZerOS-PRO/Kernel/Init/handoff.mr");
+const readinessMr = read("ZerOS-PRO/Kernel/Init/readiness.mr");
+const readiness = read("ZerOS-PRO/Kernel/Init/readiness.obr");
+const errMr = read("ZerOS-PRO/Kernel/Init/errscreen.mr");
+const errScreen = read("ZerOS-PRO/Kernel/Init/errscreen.obr");
+const board = read("ZerOS-PRO/Hardware/Motherboard/Host/BoardDispatch.ts");
+const query = read("ZerOS-PRO/Hardware/Motherboard/Host/HardwareQuery.ts");
+const errorPictureSource = read("ZerOS-PRO/Hardware/Motherboard/Host/ErrorPicture.ts");
 
 /* 1. Readiness ledger: deterministic dependency bitmasks, per-device status, waves. */
 assert.ok(readinessMr.includes("Magic = 0x52454144314C3630"), "readiness record has a stable magic");
@@ -171,7 +171,7 @@ const { outputFiles } = await build({
       import { ZerOS as Picture } from "./Motherboard/Host/ErrorPicture";
       export const fault = Fault.Hardware.Cpu;
       export const picture = Picture.Hardware.Motherboard;`,
-    resolveDir: path.resolve(repo, "ZEROS-PRO/Hardware"),
+    resolveDir: path.resolve(repo, "ZerOS-PRO/Hardware"),
     sourcefile: "w15-error-picture-entry.ts",
   },
   bundle: true,

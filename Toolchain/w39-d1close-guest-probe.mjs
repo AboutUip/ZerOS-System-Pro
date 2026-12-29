@@ -19,7 +19,7 @@ const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
-const rootDir = path.join(repo, "ZEROS-PRO/Hardware/Nas/Root");
+const rootDir = path.join(repo, "ZerOS-PRO/Hardware/Nas/Root");
 const rootTemp = path.join(rootDir, "temp");
 const rootBin = path.join(rootDir, "bin");
 const work = fs.mkdtempSync(path.join(repo, "dev", "tmp", "w39-guest-probe-"));
@@ -236,14 +236,14 @@ try {
   runTool(obrc, [
     probeFile,
     "--legacy",
-    path.join(repo, "ZEROS-PRO/Kernel/Exec/imagecheck.obr"),
+    path.join(repo, "ZerOS-PRO/Kernel/Exec/imagecheck.obr"),
     path.join(repo, "Compiler/ObrCompiler/lib/obr/sys/print.obr"),
     path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/proc.obr"),
     path.join(repo, "Compiler/ObrCompiler/lib/obr/proc/exit.obr"),
-    "-I", path.join(repo, "ZEROS-PRO/Kernel/Exec"),
-    "-I", path.join(repo, "ZEROS-PRO/Kernel/Mm"),
-    "-I", path.join(repo, "ZEROS-PRO/Hardware/Memory"),
-    "-I", path.join(repo, "ZEROS-PRO/Hardware/Motherboard"),
+    "-I", path.join(repo, "ZerOS-PRO/Kernel/Exec"),
+    "-I", path.join(repo, "ZerOS-PRO/Kernel/Mm"),
+    "-I", path.join(repo, "ZerOS-PRO/Hardware/Memory"),
+    "-I", path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
     "-I", path.join(repo, "Compiler/ObrCompiler/lib"),
     "-pie", "-slot", "0",
     "-o", probeBinary,
@@ -280,8 +280,8 @@ try {
     bundles: manifest.bundles,
   };
 
-  const serve = await import(pathToFileURL(path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/serve.mjs")).href);
-  const provision = await import(pathToFileURL(path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/provision.mjs")).href);
+  const serve = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs")).href);
+  const provision = await import(pathToFileURL(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/provision.mjs")).href);
   provision.seedDisplay();
   provision.seedDebug();
   const started = await serve.startServer(rootDir, nasPort);

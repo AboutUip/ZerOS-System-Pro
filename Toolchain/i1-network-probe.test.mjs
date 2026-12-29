@@ -867,7 +867,7 @@ if (fs.existsSync(oldRoot)) {
   assert.equal(oldNic.impairmentOptionsSupported, false);
   assert.ok(oldNic.wireModes.includes("virtual"));
   assert.equal(fs.existsSync(path.join(oldRoot, "Tools", "nic", "zeros-nic.exe")), true);
-  assert.equal(fs.existsSync(path.join(oldRoot, "ZEROS-PRO", "Hardware", "Nas", "Root", "app", "netecho")), true);
+  assert.equal(fs.existsSync(path.join(oldRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "app", "netecho")), true);
 }
 
 console.log("i1-network-probe.test: all checks passed");

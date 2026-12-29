@@ -22,7 +22,7 @@ const { outputFiles } = await build({
       export const perf = Perf.Hardware.Diagnostics;
       export const entry = Entry.Hardware.Diagnostics;
       export const config = Config.Hardware.Diagnostics.PerfProbeConfig;`,
-    resolveDir: path.resolve(repo, "ZEROS-PRO/Hardware/Diagnostics"),
+    resolveDir: path.resolve(repo, "ZerOS-PRO/Hardware/Diagnostics"),
     sourcefile: "a0-timing-test-entry.ts",
   },
   bundle: true,

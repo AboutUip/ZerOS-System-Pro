@@ -11,8 +11,8 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
-const runtime = read("ZEROS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts");
-const e2e = read("ZEROS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs");
+const runtime = read("ZerOS-PRO/Hardware/Nas/Bootstrap/NasRuntime.ts");
+const e2e = read("ZerOS-PRO/Hardware/Nas/Test/NasRuntimeE2E.test.mjs");
 
 assert.ok(runtime.includes("const ReadAheadOctets = ConfigRoot.Hardware.Nas.NasConfig.TransferFloor;"), "read-ahead window follows configured transfer floor");
 assert.ok(runtime.includes("const ReadAheadWindowOctets = ReadAheadOctets * 4;"), "sequential prefetch window is a bounded multiple of the configured floor");

@@ -40,7 +40,7 @@ assert.ok(cp.includes("obr::proc::ioOctets()"), "cp uses the unified stream bloc
 assert.ok(!cp.includes("print::out(home, base, n)") && !cp.includes("memory::move(obr::proc::bytes(home), hold"),
   "cp has no print-buffer detour or home-window copy");
 
-const dd = read("ZEROS-PRO/Resource/Bin/dd.obr");
+const dd = read("ZerOS-PRO/Resource/Bin/dd.obr");
 assert.ok(dd.includes("deRfun take(") && dd.includes("obr::proc::readInto(home, fd, *off, hold, ask)"),
   "dd reads directly into hold");
 assert.ok(dd.includes("deRfun emit(") && dd.includes("obr::proc::writeFrom(home, fd, *outOff, hold + done * 8L, chunk)"),

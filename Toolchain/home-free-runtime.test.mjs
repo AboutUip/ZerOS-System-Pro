@@ -107,7 +107,7 @@ assert.equal(fdImpl.includes("obr::proc::"), false, "fd implementation no longer
 assert.ok(fdImpl.includes("long bits = obr::abi::bytes();"));
 
 /* cat is the first fully home-free command. */
-const cat = read("ZEROS-PRO/Resource/Bin/cat.obr");
+const cat = read("ZerOS-PRO/Resource/Bin/cat.obr");
 assert.equal(hasWord(codeOnly(cat), "home"), false, "cat has no home identifier");
 for (const forbidden of ["obr.fs.fd", "obr::fd::", "obr.proc.proc", "obr.sys.print", "obr.proc.yield", "obr::print::", "obr::proc::", "deRfun reason("]) {
   assert.equal(cat.includes(forbidden), false, `cat does not reference ${forbidden}`);

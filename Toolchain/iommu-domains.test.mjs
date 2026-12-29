@@ -35,7 +35,7 @@ const { outputFiles } = await build({
       export const StatusBit = ISB.Hardware.Iommu.StatusBit;
       export const MapHit = IHIT.Hardware.Dma.MapHit;
       export const createIommuLookup = IL.Hardware.Dma.createIommuLookup;`,
-    resolveDir: path.resolve(here, "../ZEROS-PRO/Hardware"),
+    resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware"),
     sourcefile: "iommu-domains-entry.ts",
   },
   bundle: true,

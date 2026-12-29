@@ -11,15 +11,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const syscall = read("ZEROS-PRO/Kernel/Sys/syscall.obr");
-const dispatch = read("ZEROS-PRO/Kernel/Sys/dispatch.obr");
-const guestsvc = read("ZEROS-PRO/Kernel/Exec/guestsvc.obr");
-const user = read("ZEROS-PRO/Kernel/Sys/user.obr");
+const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
+const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
+const guestsvc = read("ZerOS-PRO/Kernel/Exec/guestsvc.obr");
+const user = read("ZerOS-PRO/Kernel/Sys/user.obr");
 const procLib = read("Compiler/ObrCompiler/lib/obr/proc/proc.obr");
-const userSys = read("ZEROS-PRO/Resource/User/obr.sys.obr");
-const userSysGate = read("ZEROS-PRO/Resource/User/obr.sys.gate.obr");
-const userSysPie = read("ZEROS-PRO/Resource/User/Pie/obr.sys.obr");
-const userLib = read("ZEROS-PRO/Resource/Bin/lib/userlib.obr");
+const userSys = read("ZerOS-PRO/Resource/User/obr.sys.obr");
+const userSysGate = read("ZerOS-PRO/Resource/User/obr.sys.gate.obr");
+const userSysPie = read("ZerOS-PRO/Resource/User/Pie/obr.sys.obr");
+const userLib = read("ZerOS-PRO/Resource/Bin/lib/userlib.obr");
 
 /* Low-number syscalls skip policy classification but still pass through syscallPolicyError. */
 assert.ok(syscall.includes("if (nr < SyscallNo::BenchGate) {\n    return 0L;\n  }"), "policy fast-rejects public syscall numbers");

@@ -26,7 +26,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const suffix = process.platform === "win32" ? ".exe" : "";
 const obrc = path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
-const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 
 function sha256(bytes) {
   return crypto.createHash("sha256").update(bytes).digest("hex");

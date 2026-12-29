@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8").replace(/\r\n/g, "\n");
-const kernel = (rel) => read(`ZEROS-PRO/Kernel/${rel}`);
+const kernel = (rel) => read(`ZerOS-PRO/Kernel/${rel}`);
 
 const syscall = kernel("Sys/syscall.obr");
 const syscallMr = kernel("Sys/syscall.mr");

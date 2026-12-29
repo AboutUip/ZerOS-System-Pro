@@ -30,7 +30,7 @@ const { outputFiles } = await build({
       export const DmaErrorBit = D.Hardware.Dma.DmaErrorBit;
       export const RegisterEffect = E.Hardware.Dma.RegisterEffect;
       export const MapHit = H.Hardware.Dma.MapHit;`,
-    resolveDir: path.resolve(here, "../ZEROS-PRO/Hardware"),
+    resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware"),
     sourcefile: "dma-batch-entry.ts",
   },
   bundle: true,

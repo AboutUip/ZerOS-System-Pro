@@ -12,8 +12,8 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
-const sort = read("ZEROS-PRO/Resource/Bin/sort.obr");
-const tail = read("ZEROS-PRO/Resource/Bin/tail.obr");
+const sort = read("ZerOS-PRO/Resource/Bin/sort.obr");
+const tail = read("ZerOS-PRO/Resource/Bin/tail.obr");
 const proc = read("Compiler/ObrCompiler/lib/obr/proc/proc.obr");
 const procMr = read("Compiler/ObrCompiler/lib/obr/proc/proc.mr");
 

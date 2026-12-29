@@ -35,7 +35,7 @@ async function bundle(entry, extra = "") {
 /* 1. PhysicalMemory compact dirty metadata                                   */
 /* -------------------------------------------------------------------------- */
 {
-  const { M } = await bundle("ZEROS-PRO/Hardware/Memory/Space/PhysicalMemory.ts");
+  const { M } = await bundle("ZerOS-PRO/Hardware/Memory/Space/PhysicalMemory.ts");
   const Mem = M.Hardware.Memory;
   const P = 4096;
   const pmm = Mem.createPhysicalMemory({
@@ -199,7 +199,7 @@ function buildTestFont() {
 }
 
 {
-  const { M } = await bundle("ZEROS-PRO/Hardware/Gpu/Font/FontSession.ts");
+  const { M } = await bundle("ZerOS-PRO/Hardware/Gpu/Font/FontSession.ts");
   const Font = M.Hardware.Gpu;
   const font = buildTestFont();
   const defaults = Font.createFontSession().stats();
@@ -417,8 +417,8 @@ async function flushQueue() {
 }
 
 {
-  const accelPath = path.join(repo, "ZEROS-PRO/Hardware/Gpu/Bootstrap/WebGpuAccel.ts");
-  const fontPath = path.join(repo, "ZEROS-PRO/Hardware/Gpu/Font/FontBytes.ts");
+  const accelPath = path.join(repo, "ZerOS-PRO/Hardware/Gpu/Bootstrap/WebGpuAccel.ts");
+  const fontPath = path.join(repo, "ZerOS-PRO/Hardware/Gpu/Font/FontBytes.ts");
   const { outputFiles } = await build({
     stdin: {
       contents: `export { ZerOS as Accel } from ${JSON.stringify(accelPath)};\nexport { ZerOS as Font } from ${JSON.stringify(fontPath)};\n`,

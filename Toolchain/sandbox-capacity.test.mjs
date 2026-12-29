@@ -11,8 +11,8 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
-const config = read("ZEROS-PRO/Hardware/Sandbox/Config/SandboxConfig.ts");
-const runtimeSource = read("ZEROS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts");
+const config = read("ZerOS-PRO/Hardware/Sandbox/Config/SandboxConfig.ts");
+const runtimeSource = read("ZerOS-PRO/Hardware/Sandbox/Bootstrap/SandboxRuntime.ts");
 
 assert.ok(!config.includes("TextMax: 4096"), "sandbox text budget no longer fixed at 4096");
 assert.ok(!config.includes("FaultMax: 256"), "sandbox fault budget no longer fixed at 256");
@@ -33,7 +33,7 @@ const { outputFiles } = await build({
       export const Config = ConfigRoot.Hardware.Sandbox.SandboxConfig;
       export const createSandboxRuntime = RuntimeRoot.Hardware.Sandbox.createSandboxRuntime;
       export const Machine = MachineRoot.Hardware.Machine;`,
-    resolveDir: path.join(repo, "ZEROS-PRO/Hardware"),
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware"),
     sourcefile: "sandbox-entry.ts",
   },
   bundle: true,

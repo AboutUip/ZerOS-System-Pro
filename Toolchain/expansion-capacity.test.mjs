@@ -11,8 +11,8 @@ import { build } from "esbuild";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
-const configSource = read("ZEROS-PRO/Hardware/Motherboard/Config/ExpansionConfig.ts");
-const portSource = read("ZEROS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts");
+const configSource = read("ZerOS-PRO/Hardware/Motherboard/Config/ExpansionConfig.ts");
+const portSource = read("ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts");
 assert.ok(!configSource.includes("DeviceProtocolMaxLength = 64"), "protocol name cap removed");
 assert.ok(configSource.includes("DeviceProtocolMaxLength = Number.MAX_SAFE_INTEGER"));
 assert.ok(!portSource.includes("[null, null, null, null]"), "port table no longer a fixed 4-element literal");
@@ -23,7 +23,7 @@ const { outputFiles } = await build({
   stdin: {
     contents: `import { ZerOS as P } from "./Slot/Expansion/ExpansionPort";
       export const Slot = P.Hardware.Motherboard.Slot;`,
-    resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Motherboard"),
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Motherboard"),
     sourcefile: "expansion-entry.ts",
   },
   bundle: true,

@@ -18,7 +18,7 @@ const { outputFiles } = await build({
       export const runNative = Run.Hardware.Cpu.runNative;
       export const nativeFaultDetail = Run.Hardware.Cpu.nativeFaultDetail;
       export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.resolve(here, "../ZEROS-PRO/Hardware/Cpu"),
+    resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware/Cpu"),
     sourcefile: "native-fast-entry.ts",
   },
   bundle: true,

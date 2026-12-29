@@ -238,17 +238,17 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
 
 {
   const plan = read("Toolchain/Build/Plan.mjs");
-  const dispatch = read("ZEROS-PRO/Kernel/Sys/dispatch.obr");
-  const syscall = read("ZEROS-PRO/Kernel/Sys/syscall.obr");
-  const docs = read("ZEROS-PRO/Kernel/Docs/README.md");
-  const security = read("ZEROS-PRO/Kernel/Sys/security.mr");
-  const securityObr = read("ZEROS-PRO/Kernel/Sys/security.obr");
-  const fsmeta = read("ZEROS-PRO/Kernel/Sys/fsmeta.obr");
-  const nasfd = read("ZEROS-PRO/Kernel/Fs/nasfd.obr");
+  const dispatch = read("ZerOS-PRO/Kernel/Sys/dispatch.obr");
+  const syscall = read("ZerOS-PRO/Kernel/Sys/syscall.obr");
+  const docs = read("ZerOS-PRO/Kernel/Docs/README.md");
+  const security = read("ZerOS-PRO/Kernel/Sys/security.mr");
+  const securityObr = read("ZerOS-PRO/Kernel/Sys/security.obr");
+  const fsmeta = read("ZerOS-PRO/Kernel/Sys/fsmeta.obr");
+  const nasfd = read("ZerOS-PRO/Kernel/Fs/nasfd.obr");
   const abiCore = read("Compiler/ObrCompiler/lib/obr/abi/core.obr");
-  const perm = read("ZEROS-PRO/Kernel/Fs/vfs/Perm.obr");
-  const node = read("ZEROS-PRO/Kernel/Fs/vfs/Node.obr");
-  const tail = read("ZEROS-PRO/Resource/Bin/tail.obr");
+  const perm = read("ZerOS-PRO/Kernel/Fs/vfs/Perm.obr");
+  const node = read("ZerOS-PRO/Kernel/Fs/vfs/Node.obr");
+  const tail = read("ZerOS-PRO/Resource/Bin/tail.obr");
 
   assert.ok(plan.includes("security.obr") && plan.includes("fsmeta.obr"), "Plan links kernel security/fsmeta modules");
   assert.match(dispatch, /if \(service == 102L\) \{ return fsmetaService\(home, pid\); \}/, "service 102 routed");
@@ -291,9 +291,9 @@ const offerRequest = (verb, payload) => encodeOfferPayload(320, rawOffer(verb, p
 {
   const width = read("Compiler/ObrCompiler/lib/obr/text/width.obr");
   const escape = read("Compiler/ObrCompiler/lib/obr/text/escape.obr");
-  const wc = read("ZEROS-PRO/Resource/Bin/wc.obr");
-  const echo = read("ZEROS-PRO/Resource/Bin/echo.obr");
-  const printfBin = read("ZEROS-PRO/Resource/Bin/printf.obr");
+  const wc = read("ZerOS-PRO/Resource/Bin/wc.obr");
+  const echo = read("ZerOS-PRO/Resource/Bin/echo.obr");
+  const printfBin = read("ZerOS-PRO/Resource/Bin/printf.obr");
 
   assert.ok(width.includes("deRfun obr::width::scalar") && width.includes("deRfun obr::width::tab"), "width library public API");
   assert.ok(width.includes("4e00") && width.includes("200b"), "width table covers CJK and zero-width ranges");

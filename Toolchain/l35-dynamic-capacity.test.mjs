@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
-const kernel = (rel) => read(`ZEROS-PRO/Kernel/${rel}`);
+const kernel = (rel) => read(`ZerOS-PRO/Kernel/${rel}`);
 
 const proc = kernel("Proc/proc.obr");
 const procMr = kernel("Proc/proc.mr");
@@ -112,7 +112,7 @@ function walk(dir) {
     else if (entry.name.endsWith(".obr") && entry.name !== "machine.mr") kernelFiles.push(full);
   }
 }
-walk(path.join(repo, "ZEROS-PRO/Kernel"));
+walk(path.join(repo, "ZerOS-PRO/Kernel"));
 for (const file of kernelFiles) {
   const text = fs.readFileSync(file, "utf8");
   assert.ok(!text.includes("MachineProcLimit"), `${path.relative(repo, file)} has no fixed ProcLimit bound`);

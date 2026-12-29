@@ -17,9 +17,9 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const accept = read("ZEROS-PRO/Hardware/Display/Host/AcceptGpuFrame.ts");
-const deviceSource = read("ZEROS-PRO/Hardware/Display/Device/DisplayDevice.ts");
-const displaySource = read("ZEROS-PRO/Hardware/Display/Bootstrap/Display.ts");
+const accept = read("ZerOS-PRO/Hardware/Display/Host/AcceptGpuFrame.ts");
+const deviceSource = read("ZerOS-PRO/Hardware/Display/Device/DisplayDevice.ts");
+const displaySource = read("ZerOS-PRO/Hardware/Display/Bootstrap/Display.ts");
 assert.ok(!accept.includes("isPixel"), "AcceptGpuFrame no longer runs a separate full-frame pixel validation loop");
 assert.ok(!accept.includes("Framebuffer.set(pixels)"), "AcceptGpuFrame no longer copies the whole frame with set");
 assert.ok(accept.includes("Display.PresentFrame(pixels, damage)"), "AcceptGpuFrame hands pixel ownership to Display.PresentFrame");
@@ -32,7 +32,7 @@ assert.ok(deviceSource.includes("this.convertPixels(source, image);"));
 assert.ok(displaySource.includes("PresentFrame(pixels: Uint32Array"));
 
 const { outputFiles } = await build({
-  entryPoints: [path.resolve(repo, "ZEROS-PRO/Hardware/Display/Device/DisplayDevice.ts")],
+  entryPoints: [path.resolve(repo, "ZerOS-PRO/Hardware/Display/Device/DisplayDevice.ts")],
   bundle: true,
   write: false,
   format: "esm",

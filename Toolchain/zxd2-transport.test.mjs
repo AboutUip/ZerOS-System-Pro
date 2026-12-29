@@ -23,7 +23,7 @@ import {
   Zxd2TransferBytes,
   Zxd2FlowError,
   createZxd2Flow,
-} from "../ZEROS-PRO/Hardware/Nas/Server/nas-flow.mjs";
+} from "../ZerOS-PRO/Hardware/Nas/Server/nas-flow.mjs";
 import {
   decodeCq,
   decodeRemoteSubmit,
@@ -31,7 +31,7 @@ import {
   encodeCq,
   encodeRemoteSubmit,
   encodeSq,
-} from "../ZEROS-PRO/Hardware/Motherboard/Slot/Expansion/zxd2-wire.mjs";
+} from "../ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/zxd2-wire.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
@@ -46,7 +46,7 @@ const { outputFiles } = await build({
       export const Field = R.Hardware.Expansion.Zxd2QueueField;
       export const Config = C.Hardware.Expansion;
       export const Slot = P.Hardware.Motherboard.Slot;`,
-    resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Expansion"),
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Expansion"),
     sourcefile: "zxd2-transport-entry.ts",
   },
   bundle: true,
@@ -288,14 +288,14 @@ const { createZxd2Device, Reg, Field, Config, Slot } = deviceModule;
   pending[1]();
   assert.equal((await first).length, 10);
   assert.equal((await second).length, 20);
-  const port = fs.readFileSync(path.join(repo, "ZEROS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts"), "utf8");
+  const port = fs.readFileSync(path.join(repo, "ZerOS-PRO/Hardware/Motherboard/Slot/Expansion/ExpansionPort.ts"), "utf8");
   assert.ok(!/busy\s*:/.test(port) && !port.includes("seated.busy"), "legacy busy flag removed from ExpansionPort");
   assert.ok(!port.includes("PayloadMaxLength"), "legacy fixed payload cap removed from ExpansionPort");
 }
 
 /* 7. Server control lane and remote queue terminal integration are wired, not dead code. */
 {
-  const serve = fs.readFileSync(path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/serve.mjs"), "utf8");
+  const serve = fs.readFileSync(path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/serve.mjs"), "utf8");
   assert.ok(serve.includes("let controlChain = Promise.resolve();"), "control chain exists");
   assert.ok(serve.includes("enqueueControl(async () =>"), "control frames do not queue behind data chain");
   assert.ok(serve.includes("queueFrameIsControl(frame)"), "SQ queue 0 frames route to control lane");

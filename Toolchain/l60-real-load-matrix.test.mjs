@@ -61,7 +61,7 @@ async function loadRuntimeBundle() {
         export const Runtime = RuntimeRoot.Hardware.Cpu;
         export const Sandbox = SandboxRoot.Hardware.Sandbox;
       `,
-      resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+      resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
       sourcefile: "w31-l60-matrix-entry.ts",
     },
     bundle: true,

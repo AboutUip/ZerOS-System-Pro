@@ -17,8 +17,8 @@ import { derive } from "./gen-machine-layout.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const base = JSON.parse(fs.readFileSync(path.resolve(repo, "ZEROS-PRO/Hardware/Machine/MachineSpec.json"), "utf8"));
-const profileDoc = JSON.parse(fs.readFileSync(path.resolve(repo, "ZEROS-PRO/Hardware/Machine/MachineProfiles.json"), "utf8"));
+const base = JSON.parse(fs.readFileSync(path.resolve(repo, "ZerOS-PRO/Hardware/Machine/MachineSpec.json"), "utf8"));
+const profileDoc = JSON.parse(fs.readFileSync(path.resolve(repo, "ZerOS-PRO/Hardware/Machine/MachineProfiles.json"), "utf8"));
 const current = derive(base);
 
 assert.equal(profileDoc.schema, "zeros.machine.profiles/1");

@@ -51,7 +51,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "i1-storage-random-probe.mjs");
 const repoRoot = path.resolve(here, "..");
 const oldRoot = process.env.ZEROS_I1_OLD_ROOT ?? path.join(repoRoot, "old-root-placeholder");
-const oldFixtureDir = path.join(oldRoot, "ZEROS-PRO", "Hardware", "Nas", "Root", "temp", "test");
+const oldFixtureDir = path.join(oldRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test");
 
 function sha256FileStream(file) {
   const hash = crypto.createHash("sha256");
@@ -419,7 +419,7 @@ if (fs.existsSync(oldFixtureDir)) {
     assert.equal(state.specs[1].sha256, "d26b9f0828affb171e7492e320cc2d83565c7bf71cc4bc36fd79db855208f915");
     assert.equal(state.specs[1].randomness.randomOk, true);
     for (const root of [fakeRootA, fakeRootB]) {
-      const target = path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root", "temp", "test", "rand-1m.bin");
+      const target = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test", "rand-1m.bin");
       assert.ok(fs.existsSync(target), `staged fixture exists ${target}`);
       assert.equal(sha256FileStream(target), state.specs[1].sha256);
       assert.equal(fs.statSync(target).size, 1024 * 1024);
@@ -432,7 +432,7 @@ if (fs.existsSync(oldFixtureDir)) {
     assert.equal(cleanup.snapshotChecks.every((item) => item.ok === true), true);
     assert.equal(cleanup.sourceChecks.every((item) => item.ok === true), true);
     for (const root of [fakeRootA, fakeRootB]) {
-      assert.equal(fs.existsSync(path.join(root, "ZEROS-PRO")), false, "created staging directories must be removed");
+      assert.equal(fs.existsSync(path.join(root, "ZerOS-PRO")), false, "created staging directories must be removed");
     }
     assert.equal(fs.existsSync(path.join(oldFixtureDir, "rand-1m.bin")), true);
     assert.equal(sha256FileStream(path.join(oldFixtureDir, "rand-1m.bin")), state.specs[1].sha256);
@@ -701,7 +701,7 @@ if (fs.existsSync(oldFixtureDir)) {
     assert.equal(report.fixtures.length, 1);
     assert.equal(report.fixtures[0].sizeMiB, 1);
     assert.equal(report.fixtures[0].source, "sealed-old-fixture");
-    const worktreeFixtureDir = path.join(repoRoot, "ZEROS-PRO", "Hardware", "Nas", "Root", "temp", "test");
+    const worktreeFixtureDir = path.join(repoRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test");
     const worktreeFixtureDirBefore = fs.existsSync(worktreeFixtureDir);
     assert.equal(fs.existsSync(path.join(tmp, "out")), false, "dry-run report builder must not write files");
     assert.equal(fs.existsSync(worktreeFixtureDir), worktreeFixtureDirBefore, "dry-run must not stage into worktree");
@@ -822,7 +822,7 @@ if (fs.existsSync(oldRoot)) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "zeros-i1-storage-random-dry-cli-"));
   try {
     const out = path.join(tmp, "out");
-    const newFixtureDir = path.join(repoRoot, "ZEROS-PRO", "Hardware", "Nas", "Root", "temp", "test");
+    const newFixtureDir = path.join(repoRoot, "ZerOS-PRO", "Hardware", "Nas", "Root", "temp", "test");
     const newFixtureDirBefore = fs.existsSync(newFixtureDir);
     const old512Before = fs.existsSync(path.join(oldFixtureDir, "rand-512m.bin"));
     const run = spawnSync(process.execPath, [

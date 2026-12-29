@@ -11,7 +11,7 @@ import { build } from "esbuild";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
-const sourcePath = path.join(repo, "ZEROS-PRO/Hardware/Memory/Host/StorageTick.ts");
+const sourcePath = path.join(repo, "ZerOS-PRO/Hardware/Memory/Host/StorageTick.ts");
 const source = fs.readFileSync(sourcePath, "utf8");
 assert.ok(!/\bsetTimeout\b|\bawait\b|\bsleep\b/.test(source), "StorageTick has no sleep/timer wait");
 assert.ok(source.includes("export const TickWorkMs = 200;"));

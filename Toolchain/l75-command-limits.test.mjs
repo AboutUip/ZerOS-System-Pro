@@ -15,7 +15,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const read = (rel) => fs.readFileSync(path.join(repo, rel), "utf8");
 
-const paste = read("ZEROS-PRO/Resource/Bin/paste.obr");
+const paste = read("ZerOS-PRO/Resource/Bin/paste.obr");
 assert.equal(paste.includes("fileCap"), false, "paste removed the 5-file parallel cap");
 assert.equal(paste.includes("too many files"), false, "paste no longer rejects >5 files");
 assert.equal(paste.includes("deRfun pick("), false, "paste removed the fixed six-column pick helper");
@@ -24,7 +24,7 @@ assert.ok(paste.includes("list[Col] columns = new list[Col]();") && paste.includ
 assert.ok(paste.includes("deRfun growBytes(") && paste.includes("long lineCap;") && paste.includes("long carryCap;"),
   "paste line/carry buffers grow on demand");
 
-const xargs = read("ZEROS-PRO/Resource/Bin/xargs.obr");
+const xargs = read("ZerOS-PRO/Resource/Bin/xargs.obr");
 assert.equal(xargs.includes("4224L"), false, "xargs removed the fixed 64-entry batch layout");
 assert.equal(xargs.includes("69760"), false, "xargs removed the fixed batch block size comment");
 assert.equal(xargs.includes("count >= 64L"), false, "xargs removed the 64-argument batch cap");
@@ -40,7 +40,7 @@ assert.ok(xargs.includes("long lex = 0L;") && xargs.includes("long lexCap = 0L;"
 assert.ok(xargs.includes("needNumber(value, 1L, maxLong(), &number)"),
   "xargs -s parses any positive signed 64-bit value and clamps to the ABI window");
 
-const ps = read("ZEROS-PRO/Resource/Bin/ps.obr");
+const ps = read("ZerOS-PRO/Resource/Bin/ps.obr");
 for (const old of ["sessionBox", "deRfun lineAt(", "if (count >= 16L)", "if (n >= 16L)", "240L"]) {
   assert.equal(ps.includes(old), false, `ps removed old fixed display/selection cap: ${old}`);
 }
@@ -54,7 +54,7 @@ assert.ok(ps.includes("long needBytes = (count + 1L) * 160L;")
   && ps.includes("deRfun takeTasks("), "ps task snapshot grows dynamically");
 assert.ok(ps.includes("while (guard <= rows)"), "ps session walk is bounded by the real snapshot row count");
 
-const make = read("ZEROS-PRO/Resource/Bin/make.obr");
+const make = read("ZerOS-PRO/Resource/Bin/make.obr");
 for (const old of [
   "list[string]", "map[string", "array[string] macroName", "box.macros >= 128L",
   "box.rules >= 64L", "box.fileCount >= 8L", "box.dirCount >= 8L", "box.assignCount >= 64L",

@@ -21,7 +21,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "..");
 const compiler = path.join(repo, "Compiler/ObrCompiler", process.platform === "win32" ? "obrc.exe" : "obrc");
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const work = path.join(repo, "dev", "tmp", `c1-block-lowering-extended-${String(process.pid)}`);
 fs.mkdirSync(work, { recursive: true });
 
@@ -31,7 +31,7 @@ const { outputFiles } = await build({
       import { ZerOS as State } from "./Structure/NativeState";
       export const runNative = Run.Hardware.Cpu.runNative;
       export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+    resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
     sourcefile: "c1-block-ext-native.ts",
   },
   bundle: true,

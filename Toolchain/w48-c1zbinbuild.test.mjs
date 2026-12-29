@@ -37,7 +37,7 @@ async function loadRuntime() {
         import { ZerOS as RuntimeRoot } from "./Native/ZbinRuntime";
         export const Runtime = RuntimeRoot.Hardware.Cpu;
       `,
-      resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+      resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
       sourcefile: "w48-c1zbinbuild-entry.ts",
     },
     bundle: true,
@@ -124,7 +124,7 @@ try {
   /* 4. Build scripts expose non-destructive kernel ZBIN and guest format plans. */
   const guestDefaultPlan = spawnSync(
     process.execPath,
-    [path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--dry-run"],
+    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--dry-run"],
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestDefaultPlan.status, 0, guestDefaultPlan.stderr || guestDefaultPlan.stdout);
@@ -133,7 +133,7 @@ try {
   assert.match(guestDefaultPlan.stdout, /^full: kernel\/init -> /m);
   const guestLegacyPlan = spawnSync(
     process.execPath,
-    [path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--legacy", "--dry-run"],
+    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--legacy", "--dry-run"],
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestLegacyPlan.status, 0, guestLegacyPlan.stderr || guestLegacyPlan.stdout);
@@ -141,21 +141,21 @@ try {
   assert.match(guestLegacyPlan.stdout, /^zbin: kernel -> .*kernel[\\/]start sources=\d+$/m);
   const kernelDefaultPlan = spawnSync(
     process.execPath,
-    [path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--dry-run"],
+    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--dry-run"],
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(kernelDefaultPlan.status, 0, kernelDefaultPlan.stderr || kernelDefaultPlan.stdout);
   assert.match(kernelDefaultPlan.stdout, /^zbin: .*kernel[\\/]start/m);
   const legacyPlan = spawnSync(
     process.execPath,
-    [path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--legacy", "--dry-run"],
+    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--legacy", "--dry-run"],
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(legacyPlan.status, 0, legacyPlan.stderr || legacyPlan.stdout);
   assert.match(legacyPlan.stdout, /^zlo: /m);
   const guestPlan = spawnSync(
     process.execPath,
-    [path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--zbin", "--dry-run"],
+    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-guest.mjs"), "--zbin", "--dry-run"],
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(guestPlan.status, 0, guestPlan.stderr || guestPlan.stdout);
@@ -163,7 +163,7 @@ try {
   assert.match(guestPlan.stdout, /zbin: drivers\/flat-v1 ->/);
   const kernelPlan = spawnSync(
     process.execPath,
-    [path.join(repo, "ZEROS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--zbin", "--dry-run"],
+    [path.join(repo, "ZerOS-PRO/Hardware/Nas/Server/build-kernel.mjs"), "--zbin", "--dry-run"],
     { cwd: repo, encoding: "utf8", windowsHide: true, timeout: 120000 },
   );
   assert.equal(kernelPlan.status, 0, kernelPlan.stderr || kernelPlan.stdout);

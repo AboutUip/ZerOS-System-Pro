@@ -21,7 +21,7 @@ const obrc = process.env.OBRC
   : path.join(repo, "Compiler/ObrCompiler", `obrc${suffix}`);
 const zbinTool = path.join(repo, "Compiler/ObrCompiler", `zbin-tool${suffix}`);
 const lib = path.join(repo, "Compiler/ObrCompiler/lib");
-const memoryDir = path.join(repo, "ZEROS-PRO/Hardware/Memory");
+const memoryDir = path.join(repo, "ZerOS-PRO/Hardware/Memory");
 const work = path.join(repo, "dev", "tmp", `zcp3-block-lowering-${String(process.pid)}`);
 fs.mkdirSync(work, { recursive: true });
 
@@ -31,7 +31,7 @@ async function loadRuntime() {
       contents: `import { ZerOS as CoreRoot } from "./Native/Zcp3Core";
         import { ZerOS as RuntimeRoot } from "./Native/ZbinRuntime";
         export const Runtime = RuntimeRoot.Hardware.Cpu;`,
-      resolveDir: path.join(repo, "ZEROS-PRO/Hardware/Cpu"),
+      resolveDir: path.join(repo, "ZerOS-PRO/Hardware/Cpu"),
       sourcefile: "zcp3-block-lowering-entry.ts",
     },
     bundle: true, write: false, format: "esm", platform: "node", target: "es2022",

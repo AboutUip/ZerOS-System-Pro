@@ -28,7 +28,7 @@ const { outputFiles } = await build({
       export const resetNativeFastCacheStats = Run.Hardware.Cpu.resetNativeFastCacheStats;
       export const nativeMiss = Run.Hardware.Cpu.nativeMiss;
       export const fresh = State.Hardware.Cpu.freshNativeState;`,
-    resolveDir: path.resolve(here, "../ZEROS-PRO/Hardware/Cpu"),
+    resolveDir: path.resolve(here, "../ZerOS-PRO/Hardware/Cpu"),
     sourcefile: "native-block-entry.ts",
   },
   bundle: true,

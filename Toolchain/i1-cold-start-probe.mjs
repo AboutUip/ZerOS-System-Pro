@@ -222,10 +222,10 @@ export function usage() {
 }
 
 function variantPaths(root) {
-  const nasRoot = path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Root");
+  const nasRoot = path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Root");
   return {
     root,
-    nasServer: path.join(root, "ZEROS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
+    nasServer: path.join(root, "ZerOS-PRO", "Hardware", "Nas", "Server", "serve.mjs"),
     nasRoot,
     viteCli: path.join(root, "Toolchain", "node_modules", "vite", "bin", "vite.js"),
     debugFlag: path.join(nasRoot, "boot", "debug"),
@@ -1237,13 +1237,13 @@ async function runProbe(options) {
       "Toolchain/i1-cold-start-probe.mjs": fileInfo(fileURLToPath(import.meta.url)),
       "Toolchain/i1-bench-lib.mjs": fileInfo(path.join(here, "i1-bench-lib.mjs")),
       "Toolchain/vite.config.ts": fileInfo(path.join(options.root, "Toolchain", "vite.config.ts")),
-      "ZEROS-PRO/Hardware/Nas/Server/serve.mjs": fileInfo(paths.nasServer),
-      "ZEROS-PRO/Hardware/Display/Host/PageHost.ts": fileInfo(path.join(options.root, "ZEROS-PRO", "Hardware", "Display", "Host", "PageHost.ts")),
-      "ZEROS-PRO/Hardware/Debug/Host/BootTrace.ts": fileInfo(path.join(options.root, "ZEROS-PRO", "Hardware", "Debug", "Host", "BootTrace.ts")),
-      "ZEROS-PRO/Hardware/Diagnostics/Host/TracePage.ts": fileInfo(path.join(options.root, "ZEROS-PRO", "Hardware", "Diagnostics", "Host", "TracePage.ts")),
-      "ZEROS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts": fileInfo(path.join(options.root, "ZEROS-PRO", "Hardware", "Cpu", "Bootstrap", "CpuRuntime.ts")),
-      "ZEROS-PRO/Hardware/Nas/Root/kernel/start": fileInfo(paths.kernel),
-      "ZEROS-PRO/Hardware/Nas/Root/os/sh": fileInfo(paths.osSh),
+      "ZerOS-PRO/Hardware/Nas/Server/serve.mjs": fileInfo(paths.nasServer),
+      "ZerOS-PRO/Hardware/Display/Host/PageHost.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Display", "Host", "PageHost.ts")),
+      "ZerOS-PRO/Hardware/Debug/Host/BootTrace.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Debug", "Host", "BootTrace.ts")),
+      "ZerOS-PRO/Hardware/Diagnostics/Host/TracePage.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Diagnostics", "Host", "TracePage.ts")),
+      "ZerOS-PRO/Hardware/Cpu/Bootstrap/CpuRuntime.ts": fileInfo(path.join(options.root, "ZerOS-PRO", "Hardware", "Cpu", "Bootstrap", "CpuRuntime.ts")),
+      "ZerOS-PRO/Hardware/Nas/Root/kernel/start": fileInfo(paths.kernel),
+      "ZerOS-PRO/Hardware/Nas/Root/os/sh": fileInfo(paths.osSh),
     },
   });
   fs.writeFileSync(path.join(outDir, "notes.md"), buildNotes(report), "utf8");
